@@ -232,7 +232,6 @@ class LoadQueueRAR(implicit p: Parameters) extends XSModule
     val matchMaskReg = Wire(Vec(LoadQueueRARSize, Bool()))
     for(i <- 0 until LoadQueueRARSize) {
       matchMaskReg(i) := (allocated(i) &
-                         paddrModule.io.releaseViolationMmask(w)(i) &
                          robIdxMask(i) &&
                          released(i))
       }
