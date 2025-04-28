@@ -398,13 +398,13 @@ class Sbuffer(implicit p: Parameters)
   val normalFirstInsertIdx = Mux(firstInsertEven, evenInsertIdx, oddInsertIdx)
   val normalSecondInsertIdx = Mux(sameTag, normalFirstInsertIdx, Mux(secondInsertEven, evenInsertIdx, oddInsertIdx))
   val firstInsertIdx = Mux(tsoActive, tsoTail, normalFirstInsertIdx)
-  val tsoSecondInsertVec = Mux(canMerge(0),
+  val tsoSecondInsertVec = Mux(canMerge(0) || !io.in.req(0).bits.vecValid,
     tsoInsertFirstMask, tsoInsertSecondMask)
   val secondInsertIdx = Mux(sameTag,
     firstInsertIdx,
     Mux(
       tsoActive,
-      Mux(canMerge(0), tsoTail, tsoTail + 1.U),
+      Mux(canMerge(0) || !io.in.req(0).bits.vecValid, tsoTail, tsoTail + 1.U),
       normalSecondInsertIdx
     )
   ) // slow to generate, for debug only
@@ -427,14 +427,15 @@ class Sbuffer(implicit p: Parameters)
 
   io.in.req(0).ready := firstCanInsert
   io.in.req(1).ready := secondCanInsert && io.in.req(0).ready
+  assert(io.in.req(0).valid || !io.in.req(1).valid) // 1 valid implies 0 valid
 
   val tsoTailInc = (
-    Mux(io.in.req(0).fire && !canMerge(0), 1.U, 0.U)
-    +& Mux(io.in.req(1).fire && !canMerge(1) && !sameTag, 1.U, 0.U)
+    Mux(io.in.req(0).fire && io.in.req(0).bits.vecValid && !canMerge(0), 1.U, 0.U)
+    +& Mux(io.in.req(1).fire && io.in.req(1).bits.vecValid && !canMerge(1) && !sameTag, 1.U, 0.U)
   )
-  assert(!(io.in.req(1).fire && canMerge(1)) || sameTag)
-  assert(!(io.in.req(1).fire && canMerge(1)) || canMerge(0))
-  assert(!(io.in.req(1).fire && canMerge(1)) || tsoMergeLast(0))
+  assert(!(io.in.req(1).fire && io.in.req(1).bits.vecValid && canMerge(1)) || sameTag)
+  assert(!(io.in.req(1).fire && io.in.req(1).bits.vecValid && canMerge(1)) || canMerge(0))
+  assert(!(io.in.req(1).fire && io.in.req(1).bits.vecValid && canMerge(1)) || tsoMergeLast(0))
   tsoTail := tsoTail + tsoTailInc
 
   // Some TSO assertions
