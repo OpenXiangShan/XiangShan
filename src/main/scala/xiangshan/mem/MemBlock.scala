@@ -587,7 +587,7 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     left.robIdx.isBeforeSlot(right.robIdx) ||
       (left.robIdx.isSameSlot(right.robIdx) && left.flushItself() && !right.flushItself())
   }
-  val allRedirect = newLoadUnits.map(_.io.rollback) ++ lsq.io.nack_rollback ++ lsq.io.nuke_rollback
+  val allRedirect = newLoadUnits.map(_.io.rollback) ++ lsq.io.nack_rollback ++ lsq.io.stld_nuke_rollback ++ lsq.io.ldld_nuke_rollback
   val selectOldestRedirect = Module(
     new SelectOldest(new Redirect, allRedirect.length, isOlder)
       .suggestName("selectOldestRedirect")
@@ -945,6 +945,7 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     lsq.io.bypass(i) <> newLoadUnits(i).io.uncacheBypass
     // RAW / RAR violation check
     lsq.io.ldu.rawNukeQuery(i) <> newLoadUnits(i).io.rawNukeQuery
+    newLoadUnits(i).io.releaseCheck := lsq.io.ldu.releaseCheck
     lsq.io.ldu.rarNukeQuery(i) <> newLoadUnits(i).io.rarNukeQuery
     // CSR control signals
     newLoadUnits(i).io.csrCtrl <> csrCtrl

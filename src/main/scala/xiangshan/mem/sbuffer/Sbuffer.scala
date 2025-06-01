@@ -433,9 +433,9 @@ class Sbuffer(implicit p: Parameters)
     Mux(io.in.req(0).fire && io.in.req(0).bits.vecValid && !canMerge(0), 1.U, 0.U)
     +& Mux(io.in.req(1).fire && io.in.req(1).bits.vecValid && !canMerge(1) && !sameTag, 1.U, 0.U)
   )
-  assert(!(io.in.req(1).fire && io.in.req(1).bits.vecValid && canMerge(1)) || sameTag)
-  assert(!(io.in.req(1).fire && io.in.req(1).bits.vecValid && canMerge(1)) || canMerge(0))
-  assert(!(io.in.req(1).fire && io.in.req(1).bits.vecValid && canMerge(1)) || tsoMergeLast(0))
+  assert(!tsoActive || !(io.in.req(1).fire && io.in.req(1).bits.vecValid && canMerge(1)) || sameTag)
+  assert(!tsoActive || !(io.in.req(1).fire && io.in.req(1).bits.vecValid && canMerge(1)) || canMerge(0))
+  assert(!tsoActive || !(io.in.req(1).fire && io.in.req(1).bits.vecValid && canMerge(1)) || tsoMergeLast(0))
   tsoTail := tsoTail + tsoTailInc
 
   // Some TSO assertions

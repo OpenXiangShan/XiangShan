@@ -94,6 +94,7 @@ class LsqWrapper(implicit p: Parameters) extends XSModule
     val enq = new LsqEnqIO
     val ldu = new Bundle() {
       val rawNukeQuery = Vec(LoadPipelineWidth, Flipped(new LoadRAWNukeQuery()))
+      val releaseCheck = Valid(new LqPtr)
       val rarNukeQuery = Vec(LoadPipelineWidth, Flipped(new LoadRARNukeQuery()))
       val ldin = Vec(LoadPipelineWidth, Flipped(Decoupled(new LqWriteBundle))) // from load_s3
     }
@@ -114,7 +115,8 @@ class LsqWrapper(implicit p: Parameters) extends XSModule
     val sbuffer = new SbufferWriteIO
     val forward = Flipped(Vec(LoadPipelineWidth, new SQForward))
     val rob = Flipped(new RobLsqIO)
-    val nuke_rollback = Vec(StorePipelineWidth, Output(Valid(new Redirect)))
+    val ldld_nuke_rollback = Vec(1, Output(Valid(new Redirect)))
+    val stld_nuke_rollback = Vec(StorePipelineWidth, Output(Valid(new Redirect)))
     val nack_rollback = Vec(1, Output(Valid(new Redirect))) // uncahce
     // mdp train io
     val mdpTrain        = ValidIO(new Redirect)
@@ -242,7 +244,8 @@ class LsqWrapper(implicit p: Parameters) extends XSModule
   loadQueue.io.lrqAlloc            <> io.lrqAlloc
   io.lrqAllocIndex                := loadQueue.io.lrqAllocIndex
   io.lrqCreditUpdate              := loadQueue.io.lrqCreditUpdate
-  loadQueue.io.nuke_rollback       <> io.nuke_rollback
+  loadQueue.io.ldld_nuke_rollback  <> io.ldld_nuke_rollback
+  loadQueue.io.stld_nuke_rollback       <> io.stld_nuke_rollback
   loadQueue.io.nack_rollback       <> io.nack_rollback
   loadQueue.io.replay              <> io.replay
   loadQueue.io.loadWakeup          <> io.loadWakeup
