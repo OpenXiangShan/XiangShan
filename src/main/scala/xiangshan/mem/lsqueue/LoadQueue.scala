@@ -68,6 +68,14 @@ object LqPtr {
   }
 }
 
+class ReleaseCheck(implicit p: Parameters) extends XSBundle {
+  // The oldest unfinished load
+  val older = new RobPtr()
+
+  // The released address (aligned to cache line)
+  val released = UInt(PAddrBits.W)
+}
+
 // TODO: remove this
 trait HasLoadHelper { this: XSModule =>
   def rdataHelper(uop: DynInst, rdata: UInt): UInt = {
@@ -174,7 +182,7 @@ class LoadQueue(implicit p: Parameters) extends XSModule
     val enq = new LqEnqIO
     val ldu = new Bundle() {
       val rawNukeQuery = Vec(LoadPipelineWidth, Flipped(new LoadRAWNukeQuery()))
-      val releaseCheck = Valid(new LqPtr)
+      val releaseCheck = Valid(new ReleaseCheck)
       val rarNukeQuery = Vec(LoadPipelineWidth, Flipped(new LoadRARNukeQuery()))
       val ldin         = Vec(LoadPipelineWidth, Flipped(Decoupled(new LqWriteBundle))) // from load_s3
     }
@@ -243,7 +251,7 @@ class LoadQueue(implicit p: Parameters) extends XSModule
   loadQueueRAR.io.release   <> io.release
   loadQueueRAR.io.ldWbPtr   <> virtualLoadQueue.io.ldWbPtr
   loadQueueRAR.io.validCount<> io.rarValidCount
-  io.ldu.releaseCheck := loadQueueRAR.io.checkLqIdx
+  io.ldu.releaseCheck := loadQueueRAR.io.check
   loadQueueRAR.io.query     <> io.ldu.rarNukeQuery
 
   /**

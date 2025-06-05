@@ -549,7 +549,7 @@ class LoadUnitS1(param: ExeUnitParams)(
     val unalignTail = DecoupledIO(new LoadStageIO()(p, prevStage(s)))
 
     // Nuke check with StoreUnit
-    val releaseCheck = Flipped(Valid(new LqPtr))
+    val releaseCheck = Flipped(Valid(new ReleaseCheck))
     val staNukeQueryReq = Flipped(Vec(StorePipelineWidth, ValidIO(new StoreNukeQueryReq)))
     val staS2HeadNukeQueryReq = Flipped(Vec(StorePipelineWidth, ValidIO(new StoreNukeQueryReq)))
 
@@ -696,7 +696,8 @@ class LoadUnitS1(param: ExeUnitParams)(
   val nukePAddrMatches = nukeQueryReqs.map(req => nukePAddrMatch(req.paddr, req.matchType, paddr))
   val nukeStoreOlders = nukeQueryReqs.map(req => robIdx.isAfterSlot(req.robIdx))
   val nukeMaskMatches = nukeQueryReqs.map(req => (req.mask & in.mask).orR)
-  val releaseHazard = io.releaseCheck.valid && !tlbMiss && uop.lqIdx > io.releaseCheck.bits
+  val releaseHazard = io.releaseCheck.valid && !tlbMiss && robIdx.isAfterSlot(io.releaseCheck.bits.older) &&
+    paddr(PAddrBits - 1, DCacheLineOffset) === io.releaseCheck.bits.released
   val loadNuke = releaseHazard
   val nuke = loadNuke || Cat((nukeQueryValids lazyZip nukePAddrMatches lazyZip nukeStoreOlders lazyZip nukeMaskMatches).map {
     case (valid, paddrMatch, storeOlder, maskMatch) => valid && paddrMatch && storeOlder && maskMatch
@@ -866,7 +867,7 @@ class LoadUnitS2(param: ExeUnitParams)(
     val stdDataWrite = Input(new StdDataWriteWindow(StdCnt))
 
     // Nuke query from StoreUnit
-    val releaseCheck = Flipped(Valid(new LqPtr))
+    val releaseCheck = Flipped(Valid(new ReleaseCheck))
     val staNukeQueryReq = Flipped(Vec(StorePipelineWidth, ValidIO(new StoreNukeQueryReq)))
     // Nuke query to LQRAR / LQRAW
     val rarNukeQueryReq = DecoupledIO(new LoadNukeQueryReq)
@@ -1047,7 +1048,8 @@ class LoadUnitS2(param: ExeUnitParams)(
   val nukePAddrMatches = nukeQueryReqs.map(req => nukePAddrMatch(req.paddr, req.matchType, paddr))
   val nukeStoreOlders = nukeQueryReqs.map(req => robIdx.isAfterSlot(req.robIdx))
   val nukeMaskMatches = nukeQueryReqs.map(req => (req.mask & in.mask).orR)
-  val releaseHazard = io.releaseCheck.valid && !tlbMiss && uop.lqIdx > io.releaseCheck.bits
+  val releaseHazard = io.releaseCheck.valid && !tlbMiss && robIdx.isAfterSlot(io.releaseCheck.bits.older) &&
+    paddr(PAddrBits - 1, DCacheLineOffset) === io.releaseCheck.bits.released
   val loadNuke = releaseHazard
   val nuke = loadNuke || Cat((nukeQueryValids lazyZip nukePAddrMatches lazyZip nukeStoreOlders lazyZip nukeMaskMatches).map {
     case (valid, paddrMatch, storeOlder, maskMatch) => valid && paddrMatch && storeOlder && maskMatch
@@ -2086,7 +2088,7 @@ class LoadUnitIO(val param: ExeUnitParams)(implicit p: Parameters) extends XSBun
   val staNukeQueryReq = Flipped(Vec(StorePipelineWidth, ValidIO(new StoreNukeQueryReq)))
   val staS2HeadNukeQueryReq = Flipped(Vec(StorePipelineWidth, ValidIO(new StoreNukeQueryReq)))
   // Nuke check with RAR / RAW
-  val releaseCheck = Flipped(Valid(new LqPtr))
+  val releaseCheck = Flipped(Valid(new ReleaseCheck))
   val rarNukeQuery = new LoadRARNukeQuery
   val rawNukeQuery = new LoadRAWNukeQuery
   val rollback = ValidIO(new Redirect)

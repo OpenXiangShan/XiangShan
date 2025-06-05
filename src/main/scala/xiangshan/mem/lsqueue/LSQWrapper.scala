@@ -94,7 +94,7 @@ class LsqWrapper(implicit p: Parameters) extends XSModule
     val enq = new LsqEnqIO
     val ldu = new Bundle() {
       val rawNukeQuery = Vec(LoadPipelineWidth, Flipped(new LoadRAWNukeQuery()))
-      val releaseCheck = Valid(new LqPtr)
+      val releaseCheck = Valid(new ReleaseCheck)
       val rarNukeQuery = Vec(LoadPipelineWidth, Flipped(new LoadRARNukeQuery()))
       val ldin = Vec(LoadPipelineWidth, Flipped(Decoupled(new LqWriteBundle))) // from load_s3
     }
