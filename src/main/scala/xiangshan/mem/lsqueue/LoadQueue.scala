@@ -252,7 +252,9 @@ class LoadQueue(implicit p: Parameters) extends XSModule
   loadQueueRAR.io.ldWbPtr   <> virtualLoadQueue.io.ldWbPtr
   loadQueueRAR.io.validCount<> io.rarValidCount
   io.ldu.releaseCheck := loadQueueRAR.io.check
-  loadQueueRAR.io.query     <> io.ldu.rarNukeQuery
+  loadQueueRAR.io.alloc <> io.enq.req
+  loadQueueRAR.io.doAlloc := io.enq.canAccept
+  loadQueueRAR.io.complete  <> io.ldu.rarNukeQuery
 
   /**
    * LoadQueueRAW

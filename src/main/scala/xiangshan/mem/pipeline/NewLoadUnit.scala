@@ -697,8 +697,9 @@ class LoadUnitS1(param: ExeUnitParams)(
   val nukeStoreOlders = nukeQueryReqs.map(req => robIdx.isAfterSlot(req.robIdx))
   val nukeMaskMatches = nukeQueryReqs.map(req => (req.mask & in.mask).orR)
   val releaseHazard = io.releaseCheck.valid && !tlbMiss && robIdx.isAfterSlot(io.releaseCheck.bits.older) &&
-    paddr(PAddrBits - 1, DCacheLineOffset) === io.releaseCheck.bits.released
-  val loadNuke = releaseHazard
+    paddr(PAddrBits - 1, DCacheLineOffset) === io.releaseCheck.bits.released(PAddrBits - 1, DCacheLineOffset)
+  val loadNuke = Wire(Bool())
+  loadNuke := releaseHazard || RegNext(loadNuke && pipeIn.valid && !pipeIn.ready, false.B)
   val nuke = loadNuke || Cat((nukeQueryValids lazyZip nukePAddrMatches lazyZip nukeStoreOlders lazyZip nukeMaskMatches).map {
     case (valid, paddrMatch, storeOlder, maskMatch) => valid && paddrMatch && storeOlder && maskMatch
   }).orR && paddrEffective
@@ -1049,8 +1050,9 @@ class LoadUnitS2(param: ExeUnitParams)(
   val nukeStoreOlders = nukeQueryReqs.map(req => robIdx.isAfterSlot(req.robIdx))
   val nukeMaskMatches = nukeQueryReqs.map(req => (req.mask & in.mask).orR)
   val releaseHazard = io.releaseCheck.valid && !tlbMiss && robIdx.isAfterSlot(io.releaseCheck.bits.older) &&
-    paddr(PAddrBits - 1, DCacheLineOffset) === io.releaseCheck.bits.released
-  val loadNuke = releaseHazard
+    paddr(PAddrBits - 1, DCacheLineOffset) === io.releaseCheck.bits.released(PAddrBits - 1, DCacheLineOffset)
+  val loadNuke = Wire(Bool())
+  loadNuke := releaseHazard || RegNext(loadNuke && pipeIn.valid && !pipeIn.ready, false.B)
   val nuke = loadNuke || Cat((nukeQueryValids lazyZip nukePAddrMatches lazyZip nukeStoreOlders lazyZip nukeMaskMatches).map {
     case (valid, paddrMatch, storeOlder, maskMatch) => valid && paddrMatch && storeOlder && maskMatch
   }).orR && tlbNotMiss || prevStageNuke
