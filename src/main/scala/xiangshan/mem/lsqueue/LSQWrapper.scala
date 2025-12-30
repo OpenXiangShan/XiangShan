@@ -159,6 +159,7 @@ class LsqWrapper(implicit p: Parameters) extends XSModule
     val specialMode = Output(Bool())
 
     val diffStore = OptionWrapper(debugEn, Flipped(new DiffStoreIO))
+    val csrCtrl = Flipped(new CustomCSRCtrlIO)
   })
 
   val loadQueue = Module(new LoadQueue)
@@ -270,6 +271,7 @@ class LsqWrapper(implicit p: Parameters) extends XSModule
   loadQueue.io.lqEmpty             <> io.lqEmpty
   loadQueue.io.sq.physicalUpperSqIdx <> storeQueue.io.physicalUpperSqIdx
   io.mdpTrain                      := loadQueue.io.mdpTrain
+  loadQueue.io.csrCtrl             <> io.csrCtrl
 
   io.toLsqEnqCtrl.lqRedirectPtr.foreach(_ := loadQueue.io.lqRedirect)
   io.toLsqEnqCtrl.lqDeq.foreach(_ := loadQueue.io.lqDeq)

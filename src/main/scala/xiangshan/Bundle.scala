@@ -663,6 +663,9 @@ class CustomCSRCtrlIO(implicit p: Parameters) extends XSBundle {
   val highDensityRobCompressionEnable = Output(Bool())
   val wfiEnable = Output(Bool())
 
+  // TSO
+  val tsoEnable = Output(Bool())
+
   // distribute csr write signal
   val distributeCsr = new DistributedCSRIO()
   val frontendTrigger = new FrontendTdataDistributeIO()

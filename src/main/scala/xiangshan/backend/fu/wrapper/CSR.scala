@@ -445,6 +445,7 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
       custom.fusionEnable            := csrMod.io.status.custom.fusionEnable
       custom.highDensityRobCompressionEnable := csrMod.io.status.custom.highDensityRobCompressionEnable
       custom.wfiEnable               := csrMod.io.status.custom.wfiEnable
+      custom.tsoEnable               := csrMod.io.status.custom.tsoEnable
       // distribute csr write signal
       // write to frontend and memory
       custom.distributeCsr.w.valid := csrMod.io.distributedWenLegal
