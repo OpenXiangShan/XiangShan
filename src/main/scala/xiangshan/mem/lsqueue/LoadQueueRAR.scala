@@ -209,7 +209,7 @@ class LoadQueueRAR(implicit p: Parameters) extends XSModule
     paddrModule.io.waddr(w) := idx
     paddrModule.io.wdata(w) := genPartialPAddr(c.req.bits.paddr)
     paddrModule.io.wen(w) := c.req.valid
-    sameCycleCompletion = sameCycleCompletion | (Mux(c.req.valid, 1.U(VirtualLoadQueueSize.W), 0.U(VirtualLoadQueueSize.W)) << idx).asUInt
+    sameCycleCompletion = sameCycleCompletion | (Mux(c.req.valid, 1.U(VirtualLoadQueueSize.W), 0.U(VirtualLoadQueueSize.W)) << idx).take(VirtualLoadQueueSize)
 
     // Completion
     when(RegNext(c.req.valid && c.req.bits.dataValid) && !c.revokeLastCycle) {

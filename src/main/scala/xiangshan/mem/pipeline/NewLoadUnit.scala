@@ -1155,6 +1155,9 @@ class LoadUnitS2(param: ExeUnitParams)(
   cause(C_SMF) := troubleMaker && forwardInvalid
   val causeOrR = cause.asUInt.orR
   val shouldReplay = causeOrR || in.shouldFastReplay.get // including fast replay
+  val rarReplayBaseline = troubleMaker && (nuke || sqDataInvalid || uop.storeSetHit && sqAddrInvalid ||
+    needDCacheAccess && (bankConflict || mshrNack))
+  assert(!pipeIn.valid || !rarReplayBaseline || shouldReplay)
 
   def hasHigherPriorityCauses(cause: Vec[Bool], index: Int): Bool = {
     if (index == 0) false.B
