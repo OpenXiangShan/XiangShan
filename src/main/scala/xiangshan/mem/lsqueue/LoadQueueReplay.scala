@@ -301,6 +301,7 @@ class LoadQueueReplay(implicit p: Parameters) extends XSModule
     val sqEmpty = Input(Bool())
     val lqFull  = Output(Bool())
     val ldWbPtr = Input(new LqPtr)
+    val rarFull = Input(Bool())
     val rawFull = Input(Bool())
     val l2_hint  = Input(Vec(cfg.numMemChannels, Valid(new L2ToL1Hint())))
     val tlb_hint = Flipped(new TlbHintIO)
@@ -571,8 +572,7 @@ class LoadQueueReplay(implicit p: Parameters) extends XSModule
     }
     // case C_RAR
     when (cause(i)(LoadReplayCauses.C_RAR)) {
-      XSError(allocated(i), "RAR queue should never block")
-      blocking(i) := false.B
+      blocking(i) := Mux((!io.rarFull || !isAfter(uop(i).lqIdx, io.ldWbPtr)), false.B, blocking(i))
     }
     // case C_RAW
     when (cause(i)(LoadReplayCauses.C_RAW)) {

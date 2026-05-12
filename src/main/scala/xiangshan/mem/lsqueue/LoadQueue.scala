@@ -68,14 +68,6 @@ object LqPtr {
   }
 }
 
-class ReleaseCheck(implicit p: Parameters) extends XSBundle {
-  // The oldest unfinished load
-  val older = new RobPtr()
-
-  // The released address (aligned to cache line)
-  val released = UInt(PAddrBits.W)
-}
-
 // TODO: remove this
 trait HasLoadHelper { this: XSModule =>
   def rdataHelper(uop: DynInst, rdata: UInt): UInt = {
@@ -182,7 +174,6 @@ class LoadQueue(implicit p: Parameters) extends XSModule
     val enq = new LqEnqIO
     val ldu = new Bundle() {
       val rawNukeQuery = Vec(LoadPipelineWidth, Flipped(new LoadRAWNukeQuery()))
-      val releaseCheck = Valid(new ReleaseCheck)
       val rarNukeQuery = Vec(LoadPipelineWidth, Flipped(new LoadRARNukeQuery()))
       val ldin         = Vec(LoadPipelineWidth, Flipped(Decoupled(new LqWriteBundle))) // from load_s3
     }
@@ -208,8 +199,7 @@ class LoadQueue(implicit p: Parameters) extends XSModule
     val replay = Vec(LoadPipelineWidth, Decoupled(new LoadReplayIO))
     val loadWakeup  = Flipped(Vec(cfg.numMemChannels, ValidIO(new DCacheLoadWakeup())))
     val release = Flipped(Valid(new Release))
-    val ldld_nuke_rollback = Vec(1, Output(Valid(new Redirect)))
-    val stld_nuke_rollback = Vec(StorePipelineWidth, Output(Valid(new Redirect)))
+    val nuke_rollback = Vec(StorePipelineWidth, Output(Valid(new Redirect)))
     val nack_rollback = Vec(1, Output(Valid(new Redirect))) // uncachebuffer
     val rob = Flipped(new RobLsqIO)
     val uncache = new UncacheWordIO
@@ -252,10 +242,7 @@ class LoadQueue(implicit p: Parameters) extends XSModule
   loadQueueRAR.io.release   <> io.release
   loadQueueRAR.io.ldWbPtr   <> virtualLoadQueue.io.ldWbPtr
   loadQueueRAR.io.validCount<> io.rarValidCount
-  io.ldu.releaseCheck := loadQueueRAR.io.check
-  loadQueueRAR.io.alloc <> io.enq.req
-  loadQueueRAR.io.doAlloc := io.enq.canAccept
-  loadQueueRAR.io.complete  <> io.ldu.rarNukeQuery
+  loadQueueRAR.io.query     <> io.ldu.rarNukeQuery
   loadQueueRAR.io.csrCtrl   <> io.csrCtrl
 
   /**
@@ -299,8 +286,7 @@ class LoadQueue(implicit p: Parameters) extends XSModule
 
   io.uncache.resp.ready := true.B
 
-  io.ldld_nuke_rollback(0) := loadQueueRAR.io.rollback
-  io.stld_nuke_rollback := loadQueueRAW.io.rollback
+  io.nuke_rollback := loadQueueRAW.io.rollback
   io.nack_rollback(0) := uncacheBuffer.io.rollback
 
   /* <------- DANGEROUS: Don't change sequence here ! -------> */
@@ -325,6 +311,7 @@ class LoadQueue(implicit p: Parameters) extends XSModule
   loadQueueReplay.io.sqDeqPtr         <> io.sq.sqDeqPtr
   loadQueueReplay.io.lqFull           <> io.lq_rep_full
   loadQueueReplay.io.ldWbPtr          <> virtualLoadQueue.io.ldWbPtr
+  loadQueueReplay.io.rarFull          <> loadQueueRAR.io.lqFull
   loadQueueReplay.io.rawFull          <> loadQueueRAW.io.lqFull
   loadQueueReplay.io.l2_hint          <> io.l2_hint
   loadQueueReplay.io.tlb_hint         <> io.tlb_hint
@@ -347,7 +334,7 @@ class LoadQueue(implicit p: Parameters) extends XSModule
   loadQueueReplay.io.replayAllocate <> io.replayAllocate
   io.specialMode := loadQueueReplay.io.specialMode
 
-  val full_mask = Cat(loadQueueRAW.io.lqFull, loadQueueReplay.io.lqFull)
+  val full_mask = Cat(loadQueueRAR.io.lqFull, loadQueueRAW.io.lqFull, loadQueueReplay.io.lqFull)
   XSPerfAccumulate("full_mask_000", full_mask === 0.U)
   XSPerfAccumulate("full_mask_001", full_mask === 1.U)
   XSPerfAccumulate("full_mask_010", full_mask === 2.U)
@@ -356,8 +343,7 @@ class LoadQueue(implicit p: Parameters) extends XSModule
   XSPerfAccumulate("full_mask_101", full_mask === 5.U)
   XSPerfAccumulate("full_mask_110", full_mask === 6.U)
   XSPerfAccumulate("full_mask_111", full_mask === 7.U)
-  XSPerfAccumulate("ldld_nuke_rollback", io.ldld_nuke_rollback.map(_.valid).reduce(_ || _).asUInt)
-  XSPerfAccumulate("stld_nuke_rollback", io.stld_nuke_rollback.map(_.valid).reduce(_ || _).asUInt)
+  XSPerfAccumulate("nuke_rollback", io.nuke_rollback.map(_.valid).reduce(_ || _).asUInt)
   XSPerfAccumulate("nack_rollabck", io.nack_rollback.map(_.valid).reduce(_ || _).asUInt)
 
   // perf cnt
@@ -371,8 +357,7 @@ class LoadQueue(implicit p: Parameters) extends XSModule
     ("full_mask_101", full_mask === 5.U),
     ("full_mask_110", full_mask === 6.U),
     ("full_mask_111", full_mask === 7.U),
-    ("ldld_nuke_rollback", io.ldld_nuke_rollback.map(_.valid).reduce(_ || _).asUInt),
-    ("stld_nuke_rollback", io.stld_nuke_rollback.map(_.valid).reduce(_ || _).asUInt),
+    ("nuke_rollback", io.nuke_rollback.map(_.valid).reduce(_ || _).asUInt),
     ("nack_rollback", io.nack_rollback.map(_.valid).reduce(_ || _).asUInt)
   )
   generatePerfEvent()
