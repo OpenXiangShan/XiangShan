@@ -150,7 +150,7 @@ class TrapEntryEventInput(implicit val p: Parameters) extends Bundle with HasXSP
   val oldSatp = Input(new SatpBundle)
   val oldVsatp = Input(new SatpBundle)
   val mbmc = Input(new MbmcBundle)
-  val mmpt = Option.when(HasBitmapCheck || HasMptCheck) (Input(new MmptBundle)) //HasMptCheck
+  val mmpt = Option.when(HasMptCheck) (Input(new MmptBundle)) //HasMptCheck
   // from mem
   val memExceptionVAddr = Input(UInt(XLEN.W))
   val memExceptionGPAddr = Input(UInt(XLEN.W))
