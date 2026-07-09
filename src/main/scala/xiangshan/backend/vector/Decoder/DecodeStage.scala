@@ -98,6 +98,28 @@ class DecodeStageImp(
   debug.in.exception := in.exception
   out.icountEvent <> debug.out.icountEvent
 
+  // Bind to the next accepted architectural instruction before uop selection
+  // and buffering, so all uops split from a memory instruction keep its hint.
+  val pendingNtl = RegInit(0.U.asTypeOf(Valid(NtlType())))
+  val ntlAfterSlot = Wire(Vec(DecodeWidth + 1, Valid(NtlType())))
+  ntlAfterSlot(0) := pendingNtl
+  for (i <- in.mop.indices) {
+    val instr = in.mop(i).bits.instr
+    val isNtl = BitPat("b0000000_00???_00000_000_00000_0110011") === instr &&
+      instr(22, 20) >= 2.U && instr(22, 20) <= 5.U && !in.fromCSR.singlestep
+    val ctrl = decodeChannels.in.mops(i).bits.ctrl
+    ctrl.isNtlHint := isNtl
+    ctrl.ntl := ntlAfterSlot(i)
+    ntlAfterSlot(i + 1) := ntlAfterSlot(i)
+    when(in.mop(i).fire) {
+      ntlAfterSlot(i + 1).valid := isNtl
+      ntlAfterSlot(i + 1).bits := NtlType(instr(24, 20))
+    }
+  }
+  pendingNtl := ntlAfterSlot(DecodeWidth)
+  when(in.redirect.valid) {
+    pendingNtl.valid := false.B
+  }
 
   for (i <- decodeChannels.in.mops.indices) {
     val inMopBits = in.mop(i).bits
@@ -207,6 +229,8 @@ class DecodeStageImp(
         bits.vxsatWen := uopInfo.vxsatWen
         bits.dirtyVs := uopInfo.dirtyVs
         bits.isMove := uopInfo.isMove
+        bits.isNtlHint := mopInfo.isNtlHint
+        bits.ntl := mopInfo.ntl
         bits.uopIdx := uopInfo.uopIdx
         bits.uopSplitType := 0.U // Todo: remove
         bits.isVset := uopInfo.isVset
