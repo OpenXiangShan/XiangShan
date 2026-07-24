@@ -34,7 +34,7 @@ object TakenCounter extends SaturateCounterFactory {
 
 object UsefulCounter extends SaturateCounterFactory {
   def width(implicit p: Parameters): Int =
-    p(XSCoreParamsKey).frontendParameters.bpuParameters.tageParameters.UsefulCtrWidth
+    p(XSCoreParamsKey).frontendParameters.bpuParameters.tageParameters.MaxUsefulCtrWidth
 
   def Init(implicit p: Parameters): SaturateCounter =
     SaturateCounterInit(width, p(XSCoreParamsKey).frontendParameters.bpuParameters.tageParameters.UsefulCtrInitValue)
@@ -149,6 +149,17 @@ class TageMetaEntry(implicit p: Parameters) extends TageBundle {
   val altTableIdx:       UInt            = UInt(TableIdxWidth.W)
   val altWayIdx:         UInt            = UInt(MaxWayIdxWidth.W)
   val altTakenCtr:       SaturateCounter = TakenCounter()
+}
+
+class TageTableConfig(implicit p: Parameters) extends TageBundle {
+  val numSetsLog2: UInt = UInt(ActiveNumSetsLog2Width.W)
+  val numWays:     UInt = UInt(ActiveNumWaysWidth.W)
+}
+
+class ConstantinConfig(implicit p: Parameters) extends TageBundle {
+  val tableConfigs:   Vec[TageTableConfig] = Vec(NumTables, new TageTableConfig)
+  val tagWidth:       UInt                 = UInt(ActiveTagWidthWidth.W)
+  val usefulCtrWidth: UInt                 = UInt(ActiveUsefulCtrWidthWidth.W)
 }
 
 class TageMeta(implicit p: Parameters) extends TageBundle {
