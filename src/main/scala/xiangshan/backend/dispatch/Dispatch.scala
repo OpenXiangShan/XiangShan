@@ -170,6 +170,9 @@ class Dispatch(implicit p: Parameters) extends XSModule with HasPerfEvents {
     fromRenameUpdate(i).bits.srcStateVl := 0.U // dontCare this
     fromRenameUpdate(i).bits.waitSqIdx := 0.U.asTypeOf(fromRenameUpdate(i).bits.waitSqIdx)
     connectSamePort(fromRenameUpdate(i).bits, fromRename(i).bits)
+    // Currently only DCache NTL is supported. So only 1 bit is needed.
+    fromRenameUpdate(i).bits.ntl := NtlType.toDcacheNtl(
+      fromRename(i).bits.ntl, fromRename(i).bits.fuType, fromRename(i).bits.fuOpType)
     fromRenameUpdate(i).bits.debug.foreach(connectSamePort(_, fromRename(i).bits.debug.get))
     fromRenameUpdate(i).bits.ftqOffset := fromRename(i).bits.ftqOffset
     fromRenameUpdate(i).bits.ftqPtr := fromRename(i).bits.ftqPtr

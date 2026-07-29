@@ -775,7 +775,7 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     val signals = signals_vec(i)
     val newReq = io.queryME(i).req.bits
     io.queryME(i).primary_ready := io.primary_ready
-    io.queryME(i).secondary_ready := should_merge(signals, newReq) && req_valid
+    io.queryME(i).secondary_ready := should_merge(signals, newReq) && !io.miss_req_pipe_reg.cancel && req_valid
     io.queryME(i).secondary_reject := should_reject(signals, newReq)
     io.queryME(i).block_match := signals.block_match && req_valid
   }
