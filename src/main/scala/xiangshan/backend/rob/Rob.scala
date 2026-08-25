@@ -397,7 +397,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   /**
    * Writeback (from execution units)
    */
-  val excpWBs = in.writeback.filter(x => x.bits.params.needExceptionGen).toSeq
+  val excpWBs = in.writeback.filter(x => x.bits.params.needExceptionGen(HasZicfilp)).toSeq
   val branchWBs = in.writeback.filter(_.bits.params.hasBrhFu).toSeq
   private val writebackNeedFlush = excpWBs.map { wb =>
     val bits = wb.bits
@@ -656,6 +656,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   val excpIsFormer = deqExcpIsFormer
   val trapInterrupt = Mux(intrEnable, intrState, 0.U.asTypeOf(new InterruptState))
   out.exception.valid := RegNext(excpHappen)
+  out.exception.bits.ZicfilpELP.foreach(_ := RegEnable(in.ZicfilpELP.get, excpHappen))
   // CtrlBlock reconstructs the exception PC from the FTQ.
   out.exception.bits.pc := DontCare
   out.exception.bits.gpaddr := out.readGPAMemData.gpaddr
@@ -1340,7 +1341,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   println(s"Rob: size $RobSize, numExuWbPorts: $numExuWbPorts, commitwidth: $CommitWidth")
 
   println(s"ExceptionGen:")
-  println(s"num of exceptions: ${params.numException}")
+  println(s"num of exceptions: ${params.numException(HasZicfilp)}")
 
   // Per-slot copy of the full enqueue uop for debug and difftest.
   val debug_microOp = Reg(Vec(RobSize, Vec(2, new EnqRobUop)))
@@ -2496,6 +2497,7 @@ object Rob {
 
     // CSR control and trap state.
     val csr = new RobCSRInIO
+    val ZicfilpELP = OptionWrapper(HasZicfilp, Input(Bool()))
 
     // Commit watchdog control.
     val commitStuckCheckEnable = Input(Bool())

@@ -56,6 +56,9 @@ class RobEntryBundle(implicit p: Parameters) extends XSBundle {
   val formerTraceBlockInPipe = new TracePipe(IretireWidthEncoded)
   val slotNeedFlush = UInt(2.W)
 
+  val ZicfilpJalr = OptionWrapper(HasZicfilp, Bool())
+  val ZicfilpLPAD = OptionWrapper(HasZicfilp, Bool())
+
   def isWritebacked: Bool = !formerNumWb.orR && !latterNumWb.orR
 
   def connectEnq(robEnq: EnqRobUop): Unit = {
@@ -73,6 +76,8 @@ class RobEntryBundle(implicit p: Parameters) extends XSBundle {
     this.needVTB := robEnq.isVset
     this.traceBlockInPipe := robEnq.traceBlockInPipe
     this.slotNeedFlush := robEnq.slotNeedFlush
+    this.ZicfilpJalr.foreach(_ := robEnq.ZicfilpInfos.get.ZicfilpJalr)
+    this.ZicfilpLPAD.foreach(_ := robEnq.ZicfilpLPAD.get)
   }
 }
 
@@ -121,6 +126,9 @@ class RobCommitEntryBundle(implicit p: Parameters) extends XSBundle {
   val debug_fuType = OptionWrapper(backendParams.debugEn, FuType())
   // debug_end
 
+  val ZicfilpJalr = OptionWrapper(HasZicfilp, Bool())
+  val ZicfilpLPAD = OptionWrapper(HasZicfilp, Bool())
+
   def connectCommitEntry(
     robEntry: RobEntryBundle,
     allWritebacked: Bool
@@ -138,6 +146,8 @@ class RobCommitEntryBundle(implicit p: Parameters) extends XSBundle {
     this.ftqIdx := robEntry.ftqIdx
     this.ftqOffset := robEntry.ftqOffset
     this.slotNeedFlush := robEntry.slotNeedFlush
+    this.ZicfilpJalr.foreach(_ := robEntry.ZicfilpJalr.get)
+    this.ZicfilpLPAD.foreach(_ := robEntry.ZicfilpLPAD.get)
     this.traceBlockInPipe := robEntry.traceBlockInPipe
     this.formerTraceIretire := robEntry.formerTraceBlockInPipe.iretire
   }
