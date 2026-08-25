@@ -131,6 +131,7 @@ class DecodeStageImp(
         ctrl.vtype            := inMopBits.vtype
         ctrl.oldVType         := inMopBits.specvtype
         ctrl.rawInst          := inMopBits.instr
+        ctrl.ZicfilpPCAligned.foreach(_ := inMopBits.ZicfilpPCAligned.get)
         ctrl.debug.foreach(_  := inMopBits.debug.get)
     }
   }
@@ -139,6 +140,8 @@ class DecodeStageImp(
     case (mop, i) =>
       mop.ready := decodeChannels.in.mops(i).ready && debug.out.allow(i)
   }
+
+  decodeChannels.in.ZicfilpRedirect.foreach(_ := in.ZicfilpRedirect.get)
 
   out.uop.zipWithIndex.foreach { case (uop, i) =>
     val coUop = decodeChannels.out.uops(i)
@@ -211,6 +214,11 @@ class DecodeStageImp(
         bits.isJ := uopInfo.isJ
         bits.isJr := uopInfo.isJr
         bits.numWB := uopInfo.numWb +& 1.U
+        coUop.bits.zicfilp.foreach { info =>
+          bits.ZicfilpInfos.get := info.info
+          bits.ZicfilpLPAD.get := info.isLPAD
+          bits.exceptionVec(softwareCheck) := info.exception && uopInfo.isFirstUop
+        }
         bits.latency := LatDecoder(bits.fuType, bits.fuOpType)
         bits.debug.foreach{ x =>
           x.pc := mopInfo.debug.get.pc
@@ -303,6 +311,7 @@ object DecodeStage {
     val redirect = Input(ValidIO(new Redirect))
     val isResumeVType = Input(Bool())
     val toRenameValid = Input(Vec(RenameWidth, Bool()))
+    val ZicfilpRedirect = Option.when(HasZicfilp)(Input(ValidIO(Bool())))
 
     // The ready of mop means this mop is accepted by DecodeStage
     // Ready signal depends on valid
