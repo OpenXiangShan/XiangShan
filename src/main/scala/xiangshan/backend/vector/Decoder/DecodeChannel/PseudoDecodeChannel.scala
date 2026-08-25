@@ -2,13 +2,13 @@ package xiangshan.backend.vector.Decoder.DecodeChannel
 
 import chisel3._
 import chisel3.experimental.hierarchy.{instantiable, public}
-import chisel3.util.{BitPat, ValidIO}
+import chisel3.util.{BitPat, ValidIO, is, switch}
 import freechips.rocketchip.rocket.CSRs
 import org.chipsalliance.cde.config.Parameters
 import xiangshan.backend.decode.opcode.OpcodeTraits._
 import sourcecode.{Name => SourceName}
 import top.ArgParser
-import xiangshan.{XSCoreParameters, XSCoreParamsKey}
+import xiangshan.{HasXSParameter, XSCoreParameters, XSCoreParamsKey}
 import xiangshan.CommitType
 import xiangshan.backend.decode.isa.PseudoInstructions
 import xiangshan.backend.decode.isa.Instructions.{MOP_R_N, MOP_RR_N, SSPUSH_X1, SSPUSH_X5, SSPOPCHK_X1, SSPOPCHK_X5, SSRDP}
@@ -44,7 +44,7 @@ class PseudoDecodeChannel(
 
   val instBitFields: XSInstBitFields = in.rawInst.asTypeOf(new XSInstBitFields)
 
-  val patterns = instSeq
+  val patterns = if (HasZicfilp) instSeq else instSeq.filterNot(_ == InstPatterns.LPAD)
 
   val fields = Seq(
     legalField,
@@ -64,6 +64,7 @@ class PseudoDecodeChannel(
     isJField,
     isJrField,
     isMoveField,
+    isLPADField,
   )
 
   val table = new DecodeTable(patterns, fields)
@@ -81,6 +82,10 @@ class PseudoDecodeChannel(
     false.B
   }
 
+  val lpadEnabled = if (HasZicfilp) {
+    in.fromCSR.enableZicfilp.get && in.ZicfilpELP.get && in.ZicfilpPCAligned.get
+  } else false.B
+
   val selImm = Wire(ValidIO(DecodeSelImm()))
   val imm = Wire(UInt(32.W))
 
@@ -89,6 +94,7 @@ class PseudoDecodeChannel(
     selImm.bits,
     Seq(
       DecodeSelImm.I         -> ImmUnion.I.minBitsFromInstr(in.rawInst).ensuring(_.getWidth == ImmUnion.I.len),
+      DecodeSelImm.U         -> ImmUnion.U.minBitsFromInstr(in.rawInst).ensuring(_.getWidth == ImmUnion.U.len),
       DecodeSelImm.UJ        -> ImmUnion.J.minBitsFromInstr(in.rawInst).ensuring(_.getWidth == ImmUnion.J.len),
       DecodeSelImm.CSRRVLENB -> (VLEN / 8).U,
       DecodeSelImm.S         -> ImmUnion.S.minBitsFromInstr(in.rawInst).ensuring(_.getWidth == ImmUnion.S.len),
@@ -97,12 +103,13 @@ class PseudoDecodeChannel(
   )
 
   // Pseudo has priority; only yield allocated SS encodings when SSE is enabled.
-  out.valid := bundle(legalField) && !suppressMopFallback
+  out.valid := bundle(legalField) && !suppressMopFallback && (!bundle(isLPADField) || lpadEnabled)
   out.bits.fuType := bundle(fuTypeField)
   out.bits.opcode := bundle(opcodeField)
   out.bits.src1RenType := bundle(src1Field)
   out.bits.src2RenType := bundle(src2Field)
   out.bits.lsrc1 := Mux(bundle(isMoveField), 0.U, instBitFields.RS1)
+  when(bundle(isLPADField)) { out.bits.lsrc1 := 7.U }
   out.bits.lsrc2 := instBitFields.RS2
   out.bits.ldest := instBitFields.RD
   out.bits.gpWen := bundle(gpWenField) && (out.bits.ldest =/= 0.U)
@@ -142,6 +149,8 @@ object PseudoDecodeChannel {
   class In(implicit p: Parameters) extends Bundle {
     val rawInst = UInt(32.W)
     val fromCSR = new CSRToDecode
+    val ZicfilpELP = Option.when(p(XSCoreParamsKey).HasZicfilp)(Bool())
+    val ZicfilpPCAligned = Option.when(p(XSCoreParamsKey).HasZicfilp)(Bool())
   }
 
   class Out extends Bundle {
@@ -196,6 +205,7 @@ object PseudoDecodeChannel {
     val JALR_RD_ZERO = PseudoInstPattern(PseudoInstructions.JALR_RD_ZERO)
     val MOP_R        = PseudoInstPattern(MOP_R_N)
     val MOP_RR       = PseudoInstPattern(MOP_RR_N)
+    val LPAD         = PseudoInstPattern(PseudoInstructions.LPAD)
   }
 
   val zicfissMopPatterns = Seq(
@@ -238,6 +248,7 @@ object PseudoDecodeChannel {
     JALR_RD_ZERO  -> (JmpOpcodes.jr),
     MOP_R         -> (AluOpcodes.add.S2xRemove + CannotRobCompress),
     MOP_RR        -> (AluOpcodes.add.S2xRemove + CannotRobCompress),
+    LPAD          -> JmpOpcodes.j.copy().setTraits(Src1Gp, Src2Imm(DecodeSelImm.U), CannotRobCompress),
   ) ++
     SeqMap.from[InstPattern, Opcode](CSRR_CR_BLOCK_BACKWARD.map(inst => inst -> (CsrOpcodes.clr.copy()  - Src1Gp + Src2Imm(DecodeSelImm.Z)             - NoSpec + CannotRobCompress))) ++
     SeqMap.from[InstPattern, Opcode](CSRR_CI_BLOCK_BACKWARD.map(inst => inst -> (CsrOpcodes.clri.copy() - Src1Gp + Src2Imm(DecodeSelImm.Z)             - NoSpec + CannotRobCompress))) ++
@@ -386,6 +397,11 @@ object PseudoDecodeChannel {
   val isJrField = new DecodeFieldGen(
     Bool(),
     (op: InstPattern) => (op == JALR_RD_ZERO).toBitPat
+  )
+
+  val isLPADField = new DecodeFieldGen(
+    Bool(),
+    (op: InstPattern) => (op == LPAD).toBitPat,
   )
 
   def makeCSRRallBitPat(csrno: Int): BitPat = {
