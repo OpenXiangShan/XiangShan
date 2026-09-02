@@ -339,7 +339,6 @@ class CMOUnit(implicit p: Parameters) extends DCacheModule {
   val denied = RegInit(false.B)
   val corrupt = RegInit(false.B)
   val no_pending = RegInit(true.B)
-  val req_channel = RegInit(0.U(memChannelBits.W))
 
   state := state_next
 
@@ -374,11 +373,7 @@ class CMOUnit(implicit p: Parameters) extends DCacheModule {
     }
   }
 
-  when (io.req.fire) {
-    req_channel := selectChannel(io.req.bits.address, 0.U)
-  }
-
-  io.channel_sel := Mux(state === s_sreq, req_channel, 0.U)
+  io.channel_sel := Mux(state === s_sreq, selectMemChannel(req.address), 0.U)
 
   io.req.ready := state === s_idle
   assert(!(io.req.fire && io.req.bits.opcode === 3.U), "cbo.zero must not use CCHI REQ")
@@ -571,7 +566,7 @@ class MissEntry(reqNum: Int)(implicit p: Parameters) extends DCacheModule
 
   val full_overwrite = Reg(Bool())
 
-  val channel_sel = Mux(req_valid, selectChannel(req.addr, io.id), 0.U)
+  val channel_sel = Mux(req_valid, selectMemChannel(req.addr, io.id), 0.U)
   io.channel_sel := channel_sel
 
   val got_dataid0 = RegInit(false.B)
@@ -1659,7 +1654,7 @@ class MissQueue(reqNum: Int)(implicit p: Parameters) extends DCacheModule
     io.spec_fabric.candidate(w).bits.id := choice.id
     io.spec_fabric.candidate(w).bits.alias := get_alias(request.bits.vaddr)
     io.spec_fabric.candidate(w).bits.prefetch := !io.l2_pf_store_only
-    io.spec_fabric.candidate(w).bits.channel := selectChannel(request.bits.paddr, choice.id)
+    io.spec_fabric.candidate(w).bits.channel := selectMemChannel(request.bits.paddr, choice.id)
     spec_candidate_fire(w) := io.spec_fabric.candidate(w).fire
     spec_candidate_id(w) := choice.id
     when(request.valid && choice.addressBusy) {
@@ -1847,25 +1842,16 @@ class MissQueue(reqNum: Int)(implicit p: Parameters) extends DCacheModule
     assert(!RegNext(out.valid && PopCount(Cat(in.map(_.valid))) > 1.U))
   }
 
-  def lowestArb[T <: Data](out: DecoupledIO[T], ins: Seq[DecoupledIO[T]]): Unit = {
-    val sel = PriorityEncoderOH(ins.map(_.valid))
-    out.valid := ins.map(_.valid).reduce(_ || _)
-    out.bits := Mux1H(sel, ins.map(_.bits))
-    ins.zip(sel).foreach { case (in, s) => in.ready := out.ready && s }
-  }
-
   for (ch <- 0 until numMemChannels) {
     io.rxdat(ch).ready := true.B
     when (io.rxdat(ch).valid) {
-      assert(CCHIOpcode.CompData.is(io.rxdat(ch).bits.Opcode, io.rxdat(ch).valid),
-        "DnDAT should only be CompData")
-      assert(io.rxdat(ch).bits.TxnID < cfg.nMissEntries.U,
-        "DnDAT TxnID must be MSHR id")
+      assert(CCHIOpcode.CompData.is(io.rxdat(ch).bits.Opcode, io.rxdat(ch).valid), "DnDAT should only be CompData")
+      assert(io.rxdat(ch).bits.TxnID < cfg.nMissEntries.U, "DnDAT TxnID must be MSHR id")
     }
   }
   val rxrspIsCompCMO = (0 until numMemChannels).map { ch =>
     io.rxrsp(ch).valid && CCHIOpcode.CompCMO.is(io.rxrsp(ch).bits.Opcode, io.rxrsp(ch).valid) &&
-      io.rxrsp(ch).bits.TxnID === cmoTxnId.U
+    io.rxrsp(ch).bits.TxnID === cmoTxnId.U
   }
   for (ch <- 0 until numMemChannels) {
     io.rxrsp(ch).ready := Mux(rxrspIsCompCMO(ch), cmo_unit.io.rxrsp.ready, true.B)
@@ -1972,7 +1958,8 @@ class MissQueue(reqNum: Int)(implicit p: Parameters) extends DCacheModule
   }
 
   for(i <- 0 until reqNum) {
-    parallel_regs_channel(i) := selectChannel(active_pipe_regs(i).req.addr, active_pipe_regs(i).mshr_id)
+    parallel_regs_channel(i) := selectMemChannel(
+      parallel_pipe_regs(i).req.addr, parallel_pipe_regs(i).mshr_id)
   }
 
   if (numMemChannels > 1) {
