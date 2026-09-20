@@ -998,6 +998,33 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     }
   }
 
+  // Memory operations become interrupt-safe after their address is classified as
+  // scalar, cacheable, and free of currently visible exceptions. A later
+  // exception writeback has priority and clears the early classification.
+  val memSafeSet = Wire(Vec(RobSize, Bool()))
+  val exceptionClear = Wire(Vec(RobSize, Bool()))
+
+  for (i <- 0 until RobSize) {
+    memSafeSet(i) := in.memStateUpdate.map { update =>
+      update.valid && update.bits.robIdx.value === i.U &&
+        !update.bits.robIdx.needFlush(in.redirect) && update.bits.interruptSafe
+    }.reduce(_ || _)
+    exceptionClear(i) := excpWBs.map { wb =>
+      wb.valid && wb.bits.robIdx.value === i.U &&
+        !wb.bits.robIdx.needFlush(in.redirect) &&
+        (wb.bits.exceptionVec.orR || wb.bits.flushPipe.getOrElse(false.B) ||
+          wb.bits.trigger.map(TriggerAction.isDmode).getOrElse(false.B))
+    }.reduceOption(_ || _).getOrElse(false.B)
+
+    when (robEntries(i).valid && !allocatingByEntry(i)) {
+      when (exceptionClear(i)) {
+        robEntries(i).interruptSafe := false.B
+      }.elsewhen (memSafeSet(i)) {
+        robEntries(i).interruptSafe := true.B
+      }
+    }
+  }
+
   // Forward updates to the entries read for the next commit or walk cycle.
   // Each rdataUpdateValid bit indicates that no uops remain to be written back.
   // TODO: Delete me after remove the dequeue banking
@@ -2467,6 +2494,9 @@ object Rob {
 
     // ROB writeback reports with redirect filtering.
     val writeback: MixedVec[ValidIO[WriteBackRobBundle]] = Flipped(params.genWrite2RobBundles)
+
+    // Early memory interrupt-safety classification.
+    val memStateUpdate = Flipped(Vec(params.LduCnt + params.StaCnt, ValidIO(new RobMemStateUpdate)))
 
     // Accepted redirect.
     val redirect = Input(Valid(new Redirect))
