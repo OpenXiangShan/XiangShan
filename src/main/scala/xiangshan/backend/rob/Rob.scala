@@ -827,6 +827,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   // removes only the latter half of the head entry.
   out.lsq.pendingPtr := Mux(resetsPendingSlot, deqPtr.asFormer, pendingPtrReg)
   out.lsq.pendingPtrNext := RegNext(deqPtrVecNext.head)
+  out.lsq.interruptPending := intrBitSetReg
 
   /**
    * Pointer updates and capacity
@@ -1002,12 +1003,17 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   // scalar, cacheable, and free of currently visible exceptions. A later
   // exception writeback has priority and clears the early classification.
   val memSafeSet = Wire(Vec(RobSize, Bool()))
+  val memSafeClear = Wire(Vec(RobSize, Bool()))
   val exceptionClear = Wire(Vec(RobSize, Bool()))
 
   for (i <- 0 until RobSize) {
     memSafeSet(i) := in.memStateUpdate.map { update =>
       update.valid && update.bits.robIdx.value === i.U &&
         !update.bits.robIdx.needFlush(in.redirect) && update.bits.interruptSafe
+    }.reduce(_ || _)
+    memSafeClear(i) := in.memStateUpdate.map { update =>
+      update.valid && update.bits.robIdx.value === i.U &&
+        !update.bits.robIdx.needFlush(in.redirect) && !update.bits.interruptSafe
     }.reduce(_ || _)
     exceptionClear(i) := excpWBs.map { wb =>
       wb.valid && wb.bits.robIdx.value === i.U &&
@@ -1017,7 +1023,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     }.reduceOption(_ || _).getOrElse(false.B)
 
     when (robEntries(i).valid && !allocatingByEntry(i)) {
-      when (exceptionClear(i)) {
+      when (exceptionClear(i) || memSafeClear(i)) {
         robEntries(i).interruptSafe := false.B
       }.elsewhen (memSafeSet(i)) {
         robEntries(i).interruptSafe := true.B
@@ -2496,7 +2502,7 @@ object Rob {
     val writeback: MixedVec[ValidIO[WriteBackRobBundle]] = Flipped(params.genWrite2RobBundles)
 
     // Early memory interrupt-safety classification.
-    val memStateUpdate = Flipped(Vec(params.LduCnt + params.StaCnt, ValidIO(new RobMemStateUpdate)))
+    val memStateUpdate = Flipped(Vec(params.LduCnt + params.StaCnt + 1, ValidIO(new RobMemStateUpdate)))
 
     // Accepted redirect.
     val redirect = Input(Valid(new Redirect))
@@ -2751,6 +2757,9 @@ object Rob {
     // Ordered replay boundary.
     val pendingPtr = Output(new RobPtr)
     val pendingPtrNext = Output(new RobPtr)
+
+    // Interrupt serialization for store precommit.
+    val interruptPending = Output(Bool())
 
     // MMIO serialization.
     val mmioBusy = Input(Bool())
