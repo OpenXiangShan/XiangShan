@@ -24,6 +24,7 @@ import utility._
 import freechips.rocketchip.diplomacy.{IdRange, LazyModule, LazyModuleImp, TransferSizes}
 import freechips.rocketchip.tilelink.{TLArbiter, TLBundleA, TLBundleD, TLClientNode, TLEdgeOut, TLMasterParameters, TLMasterPortParameters}
 import xiangshan._
+import xiangshan.backend.rob.RobPtr
 import xiangshan.mem._
 import xiangshan.mem.Bundles._
 import xscache.coupledL2.{MemBackTypeMM, MemBackTypeMMField, MemPageTypeNC, MemPageTypeNCField}
@@ -62,6 +63,7 @@ class UncacheEntry(implicit p: Parameters) extends UncacheBundle {
   val mask = UInt(DataBytes.W)
   val nc = Bool()
   val memBackTypeMM = Bool()
+  val robIdx = new RobPtr
 
   val resp_nderr = Bool()
   val resp_derr = Bool()
@@ -78,6 +80,7 @@ class UncacheEntry(implicit p: Parameters) extends UncacheBundle {
     mask := x.mask
     nc := x.nc
     memBackTypeMM := x.memBackTypeMM
+    robIdx := x.robIdx
     resp_nderr := false.B
     resp_derr := false.B
     // fwd_data := 0.U
@@ -113,11 +116,14 @@ class UncacheEntry(implicit p: Parameters) extends UncacheBundle {
     // val resp_fwd_data = VecInit((0 until DataBytes).map(j =>
     //   Mux(fwd_mask(j), fwd_data(8*(j+1)-1, 8*j), data(8*(j+1)-1, 8*j))
     // )).asUInt
+    val isLoadMmio = (cmd === MemoryOpConstants.M_XRD) && !nc
+    val respError = resp_nderr || resp_derr
     val resp_fwd_data = data
     val r = Wire(new UncacheWordResp)
     r := DontCare
-    r.data := resp_fwd_data
+    r.data := Mux(isLoadMmio && respError, 0.U, resp_fwd_data)
     r.id := eid
+    r.robIdx := robIdx
     r.nderr := resp_nderr
     r.nc := nc
     r.is2lq := cmd === MemoryOpConstants.M_XRD
@@ -388,6 +394,7 @@ class UncacheImp(outer: Uncache)extends LazyModuleImp(outer)
   io.lsq.idResp.bits.sid := RegEnable(e0_sid, e0_fire)
   io.lsq.idResp.bits.is2lq := RegEnable(!isStore(e0_req.cmd), e0_fire)
   io.lsq.idResp.bits.nc := RegEnable(e0_req.nc, e0_fire)
+  io.lsq.idResp.bits.robIdx := RegEnable(e0_req.robIdx, e0_fire)
 
   /******************************************************************
    * Uncache Req
@@ -404,7 +411,7 @@ class UncacheImp(outer: Uncache)extends LazyModuleImp(outer)
   val q0_canSentVec = sizeMap(i => states(i).can2Bus())
   val q0_res = PriorityEncoderWithFlag(q0_canSentVec)
   q0_canSentIdx := q0_res._1
-  q0_canSent := q0_res._2 && (io.enableOutstanding || uState === s_idle)
+  q0_canSent := q0_res._2 && (io.enableOutstanding || !q0_res._1.nc || uState === s_idle)
   q0_entry := entries(q0_canSentIdx)
 
   val size = PopCount(q0_entry.mask)
@@ -480,7 +487,7 @@ class UncacheImp(outer: Uncache)extends LazyModuleImp(outer)
       }
     )
   }
-  io.busError.ecc_error.valid := mem_grant.fire && isStore(entries(mem_grant.bits.source)) &&
+  io.busError.ecc_error.valid := mem_grant.fire && !(!isStore(entries(mem_grant.bits.source)) && entries(mem_grant.bits.source).nc) &&
     (mem_grant.bits.denied || mem_grant.bits.corrupt)
   io.busError.ecc_error.bits := entries(mem_grant.bits.source).addr >> blockOffBits << blockOffBits
 

@@ -1014,6 +1014,7 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     stu.io.toSqAddr      <> lsq.io.sta.storeAddrIn(i)
     stu.io.toSqAddrRe    <> lsq.io.sta.storeAddrInRe(i)
     stu.io.toUnalignQueue <> lsq.io.sta.unalignQueueReq(i)
+    stu.io.toMmioQueue    <> lsq.io.sta.mmioQueueReq(i)
     // dtlb
     stu.io.tlb          <> dtlb_st.head.requestor(i)
     stu.io.pmp          <> pmp_check(TlbStartVec(dtlb_st_idx) + i).resp
@@ -1110,7 +1111,7 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     is (s_idle) {
       when (uncacheReq.fire) {
         when (lsq.io.uncache.req.valid) {
-          when (!lsq.io.uncache.req.bits.nc || !io.ooo_to_mem.csrCtrl.uncache_write_outstanding_enable) {
+          when (lsq.io.uncache.req.bits.nc && !io.ooo_to_mem.csrCtrl.uncache_write_outstanding_enable) {
             uncacheState := s_scalar_uncache
           }
         }.otherwise {

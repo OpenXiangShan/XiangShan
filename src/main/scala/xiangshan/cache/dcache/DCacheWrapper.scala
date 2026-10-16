@@ -610,6 +610,7 @@ class UncacheIdResp(implicit p: Parameters) extends DCacheBundle {
   val sid = UInt(UncacheBufferIndexWidth.W)
   val is2lq = Bool()
   val nc = Bool()
+  val robIdx = new RobPtr
 }
 
 class UncacheWordResp(implicit p: Parameters) extends DCacheBundle
@@ -628,6 +629,7 @@ class UncacheWordResp(implicit p: Parameters) extends DCacheBundle
   val corrupt   = Bool()
   val replayCarry = new ReplayCarry(nWays)
   val mshr_id = UInt(log2Up(cfg.nMissEntries).W)  // FIXME: why uncacheWordResp is not merged to baseDcacheResp
+  val robIdx = new RobPtr
 
   val debug_robIdx = UInt(log2Ceil(RobSize).W)
   def dump(cond: Bool) = {
