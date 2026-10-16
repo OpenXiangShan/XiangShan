@@ -50,6 +50,16 @@ object Bundles {
     val data = UInt(XLEN.W)
   }
 
+  // MMIO ordering metadata
+  // Channel 1 = golbal strong ordering across all I/O regions.(fence io,io before and after the access);
+  // Channel 0 = point-to-point (same region);
+  // larger channels order among themselves.
+  class MmioMetaBundle(implicit p: Parameters) extends XSBundle {
+    val order    = Bool() // 0: relaxed; 1: strong
+    val channel  = UInt(MmioChannelWidth.W)
+    val region   = UInt(MmioRegionWidth.W) // only strong order channel 0 is required
+  }
+
   class LqWriteBundle(implicit p: Parameters) extends XSBundle
     with HasVLSUParameters {
     val uop = new DynInst
@@ -60,6 +70,7 @@ object Bundles {
     val mask = UInt((VLEN/8).W)
     val nc = Bool()
     val mmio = Bool()
+    val mmioMeta = new MmioMetaBundle
     val memBackTypeMM = Bool()
     val isHyper = Bool()
     val isForVSnonLeafPTE = Bool()

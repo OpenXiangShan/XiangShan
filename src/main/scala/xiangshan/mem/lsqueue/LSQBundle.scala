@@ -27,7 +27,7 @@ import xiangshan.backend.fu.vector.Bundles.NumLsElem
 import xiangshan.backend.rob.RobPtr
 import xiangshan.cache.{CMOReq, CMOResp, DCacheWordReqWithVaddrAndPfFlag, UncacheWordIO}
 import xiangshan.frontend.ftq.FtqPtr
-import xiangshan.mem.Bundles.{SQForward, StoreMaskBundle}
+import xiangshan.mem.Bundles.{SQForward, StoreMaskBundle, MmioMetaBundle}
 
   class LRQWakeUpCancelBundle(implicit p: Parameters) extends XSBundle {
     val og0Cancel = Bool()
@@ -81,6 +81,32 @@ class UnalignQueueIO(implicit p: Parameters) extends MemBlockBundle {
   val sqIdx              = new SqPtr
   val robIdx             = new RobPtr
   val paddr              = UInt(PAddrBits.W)
+}
+
+class StoreMmioQueueIO(implicit p: Parameters) extends MemBlockBundle {
+  val sqIdx              = new SqPtr
+  val robIdx             = new RobPtr
+  val paddr              = UInt(PAddrBits.W)
+  val mmioMeta           = new MmioMetaBundle
+}
+
+class ActiveMmioScanReqIO(implicit p: Parameters) extends MemBlockBundle {
+  val robIdx             = new RobPtr
+  val isLoad             = Bool()
+  val paddr              = UInt(PAddrBits.W)
+  val mmioMeta           = new MmioMetaBundle
+}
+
+class ActiveMmioScanRespIO(implicit p: Parameters) extends MemBlockBundle {
+  val robIdx             = new RobPtr
+  val mmioCanSend        = Bool()
+  val isLoad             = Bool()
+}
+
+class ActiveMmioScanIO(implicit p: Parameters) extends MemBlockBundle {
+  val req                = DecoupledIO(new ActiveMmioScanReqIO)
+  val resp               = Flipped(DecoupledIO(new ActiveMmioScanRespIO))
+  val empty              = Bool()
 }
 
 class StaUopInfo(implicit p: Parameters) extends MemBlockBundle {
@@ -146,6 +172,7 @@ class StaIO(implicit p: Parameters) extends MemBlockBundle {
   val storeAddrInRe    = Vec(StorePipelineWidth, Input(new StoreAddrIO)) // store more mmio and exception
   // ready indicate unaligned queue reject this unaligned request
   val unalignQueueReq = Vec(StorePipelineWidth, Flipped(DecoupledIO(new UnalignQueueIO)))
+  val mmioQueueReq = Vec(StorePipelineWidth, Flipped(DecoupledIO(new StoreMmioQueueIO)))
 }
 
 class ToCacheIO(implicit p: Parameters) extends MemBlockBundle {
@@ -198,6 +225,7 @@ class StoreQueueIO(val param: ExeUnitParams) (implicit p: Parameters) extends Me
   val forward            = Flipped(Vec(LoadPipelineWidth, new SQForward)) // from loadUnit, forward query
   val toRob              = Output(new toRobIO) // write store request to uncacheBuffer
   val toUncacheBuffer    = new UncacheWordIO
+  val activeMmioScan     = Input(new ActiveMmioScanIO)
   val writeBack          = DecoupledIO(new MemToRob(param))// to backend , used to writeback uop when request is mmio, cmo.
   val wfi                = Flipped(new WfiReqBundle)
   val sqEmpty            = Output(Bool())
@@ -223,6 +251,7 @@ class PhysicalStoreQueueIO(val param: ExeUnitParams) (implicit p: Parameters) ex
   val fromVirtualStoreQueue = Flipped(new VirtualStoreQueueToPhysicalQueueIO(new SqPtr))
   val toRob              = Output(new toRobIO)
   val toUncacheBuffer    = new UncacheWordIO // write store request to uncacheBuffer
+  val activeMmioScan     = Input(new ActiveMmioScanIO)
   val writeBack          = DecoupledIO(new MemToRob(param)) // to backend , used to writeback uop when request is mmio, cmo
   val wfi                = Flipped(new WfiReqBundle)
   val empty              = Output(Bool())
@@ -285,6 +314,7 @@ class VirtualStoreQueueToPhysicalQueueIO(PhysicalQueuePtr: MultiFlagCircularQueu
 
 class ROBToVirtualStoreQueueIO(implicit p: Parameters) extends XSBundle {
   val robHeadPtr         = Input(new RobPtr)
+  val mmioPrecommitPtr   = Input(new RobPtr)
 }
 
 class ToLsqEnqCtrl(hasStore: Boolean, hasLoad: Boolean) (implicit p: Parameters) extends XSBundle {

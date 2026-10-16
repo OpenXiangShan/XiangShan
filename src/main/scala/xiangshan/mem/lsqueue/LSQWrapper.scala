@@ -101,6 +101,7 @@ class LsqWrapper(implicit p: Parameters) extends XSModule
       val storeAddrInRe = Vec(StorePipelineWidth, Input(new StoreAddrIO)) // from store_s2
       // ready indicate unaligned queue reject this unaligned request
       val unalignQueueReq = Vec(StorePipelineWidth, Flipped(DecoupledIO(new UnalignQueueIO)))
+      val mmioQueueReq = Vec(StorePipelineWidth, Flipped(DecoupledIO(new StoreMmioQueueIO)))
     }
     val std = new Bundle() {
       val storeDataIn = Vec(StorePipelineWidth, Flipped(Valid(new StoreQueueDataWrite))) // from store_s0, store data, send to sq from rs
@@ -157,6 +158,7 @@ class LsqWrapper(implicit p: Parameters) extends XSModule
 
   val loadQueue = Module(new LoadQueue)
   val storeQueue = Module(new StoreQueue)
+  val activeMmioQueue = Module(new ActiveMmioQueue)
 
   storeQueue.io.hartId := io.hartId
   storeQueue.io.wfi <> io.wfi
@@ -203,12 +205,14 @@ class LsqWrapper(implicit p: Parameters) extends XSModule
   // store queue wiring
   storeQueue.io.redirect                      <> io.brqRedirect
   storeQueue.io.fromStoreUnit.unalignQueueReq <> io.sta.unalignQueueReq
+  storeQueue.io.fromStoreUnit.mmioQueueReq    <> io.sta.mmioQueueReq
   storeQueue.io.fromStoreUnit.storeAddrIn     <> io.sta.storeAddrIn // from store_s1
   storeQueue.io.fromStoreUnit.storeAddrInRe   <> io.sta.storeAddrInRe // from store_s2
   storeQueue.io.storeDataIn                   <> io.std.storeDataIn // from store_s0
   storeQueue.io.writeToSbuffer                <> io.sbuffer
   storeQueue.io.writeBack                     <> io.mmioStout
   storeQueue.io.fromRob.robHeadPtr            := io.rob.pendingPtr
+  storeQueue.io.fromRob.mmioPrecommitPtr      := io.rob.mmioPrecommitPtr
   storeQueue.io.exceptionInfo                 <> io.stExceptionInfo
   storeQueue.io.sqEmpty                       <> io.sqEmpty
   storeQueue.io.sqFull                        <> io.sqFull
@@ -234,6 +238,7 @@ class LsqWrapper(implicit p: Parameters) extends XSModule
   loadQueue.io.ldu                 <> io.ldu
   loadQueue.io.rob.pendingPtr      := io.rob.pendingPtr
   loadQueue.io.rob.pendingPtrNext  := io.rob.pendingPtrNext
+  loadQueue.io.rob.mmioPrecommitPtr := io.rob.mmioPrecommitPtr
   loadQueue.io.rob.lcommit         := io.rob.lcommit
   loadQueue.io.rob.scommit         := io.rob.scommit
   loadQueue.io.rob.commit          := io.rob.commit
@@ -263,6 +268,31 @@ class LsqWrapper(implicit p: Parameters) extends XSModule
   loadQueue.io.sq.physicalUpperSqIdx <> storeQueue.io.physicalUpperSqIdx
   io.mdpTrain                      := loadQueue.io.mdpTrain
 
+  val loadMmioScan = loadQueue.io.activeMmioScan.req
+  val storeMmioScan = storeQueue.io.activeMmioScan.req
+  val selectLoadMmioScan = loadMmioScan.valid && (
+    !storeMmioScan.valid || loadMmioScan.bits.robIdx < storeMmioScan.bits.robIdx
+  )
+
+  activeMmioQueue.io.scanFromLsq.req.valid := loadMmioScan.valid || storeMmioScan.valid
+  activeMmioQueue.io.scanFromLsq.req.bits := Mux(selectLoadMmioScan, loadMmioScan.bits, storeMmioScan.bits)
+  loadMmioScan.ready := activeMmioQueue.io.scanFromLsq.req.ready && selectLoadMmioScan
+  storeMmioScan.ready := activeMmioQueue.io.scanFromLsq.req.ready && !selectLoadMmioScan
+
+  val activeMmioResp = activeMmioQueue.io.scanFromLsq.resp
+  loadQueue.io.activeMmioScan.resp.valid := activeMmioResp.valid && activeMmioResp.bits.isLoad
+  loadQueue.io.activeMmioScan.resp.bits := activeMmioResp.bits
+  storeQueue.io.activeMmioScan.resp.valid := activeMmioResp.valid && !activeMmioResp.bits.isLoad
+  storeQueue.io.activeMmioScan.resp.bits := activeMmioResp.bits
+  activeMmioResp.ready := Mux(
+    activeMmioResp.bits.isLoad,
+    loadQueue.io.activeMmioScan.resp.ready,
+    storeQueue.io.activeMmioScan.resp.ready
+  )
+
+  activeMmioQueue.io.mmioAccepted.valid := io.uncache.req.fire && !io.uncache.req.bits.nc
+  activeMmioQueue.io.mmioAccepted.bits  := io.uncache.req.bits.robIdx
+
   io.toLsqEnqCtrl.lqRedirectPtr.foreach(_ := loadQueue.io.lqRedirect)
   io.toLsqEnqCtrl.lqDeq.foreach(_ := loadQueue.io.lqDeq)
   io.toLsqEnqCtrl.lqRecoverStall.foreach(_ := loadQueue.io.lqRecoverStall)
@@ -283,7 +313,7 @@ class LsqWrapper(implicit p: Parameters) extends XSModule
     is(s_idle){
       when(io.uncache.req.fire){
         pendingstate :=
-          Mux(io.uncacheOutstanding && io.uncache.req.bits.nc, s_idle,
+          Mux(io.uncacheOutstanding && io.uncache.req.bits.nc || !io.uncache.req.bits.nc, s_idle,
           Mux(selectLq, s_load,
           s_store))
       }
@@ -329,6 +359,9 @@ class LsqWrapper(implicit p: Parameters) extends XSModule
     storeQueue.io.toUncacheBuffer.idResp <> io.uncache.idResp
   }
 
+  activeMmioQueue.io.deq.valid := io.uncache.resp.fire && !io.uncache.resp.bits.nc
+  activeMmioQueue.io.deq.bits.robIdx := io.uncache.resp.bits.robIdx
+
   loadQueue.io.debugTopDown <> io.debugTopDown
   loadQueue.io.replayAllocate <> io.replayAllocate
   io.specialMode := loadQueue.io.specialMode
@@ -336,7 +369,7 @@ class LsqWrapper(implicit p: Parameters) extends XSModule
   assert(!(loadQueue.io.uncache.resp.valid && storeQueue.io.toUncacheBuffer.resp.valid))
   assert(!(loadQueue.io.uncache.idResp.valid && storeQueue.io.toUncacheBuffer.idResp.valid))
   when (!io.uncacheOutstanding) {
-    assert(!((loadQueue.io.uncache.resp.valid || storeQueue.io.toUncacheBuffer.resp.valid) && pendingstate === s_idle))
+    assert(!((io.uncache.resp.valid && io.toUncacheBuffer.resp.bits.nc) && pendingstate === s_idle))
   }
 
   // debug

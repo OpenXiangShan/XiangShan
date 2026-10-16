@@ -201,6 +201,7 @@ class LoadQueue(implicit p: Parameters) extends XSModule
     val rob = Flipped(new RobLsqIO)
     val uncache = new UncacheWordIO
     val exceptionInfo = ValidIO(new MemExceptionInfo())
+    val activeMmioScan = new ActiveMmioScanIO
     val lqFull = Output(Bool())
     val lqDeq = ValidIO(UInt(log2Up(CommitWidth + 1).W))
     val lqRedirect = ValidIO(new LqPtr)
@@ -269,6 +270,7 @@ class LoadQueue(implicit p: Parameters) extends XSModule
   uncacheBuffer.io.bypass <> io.bypass
   uncacheBuffer.io.rob <> io.rob
   uncacheBuffer.io.uncache <> io.uncache
+  uncacheBuffer.io.activeMmioScan <> io.activeMmioScan
 
   io.exceptionInfo <> uncacheBuffer.io.exceptionInfo
 

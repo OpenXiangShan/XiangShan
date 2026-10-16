@@ -29,7 +29,7 @@ import xiangshan.backend.fu.FuConfig.StaCfg
 import xiangshan.backend.fu.FuType
 import xiangshan.backend.rob.RobPtr
 import xiangshan.cache.{DCacheWordReqWithVaddrAndPfFlag, MemoryOpConstants, UncacheWordIO}
-import xiangshan.mem.Bundles.SQForward
+import xiangshan.mem.Bundles.{SQForward, MmioMetaBundle}
 
 class SqPtr(PhysicalSize: Int, Multiple: Int)(implicit p: Parameters) extends MultiFlagCircularQueuePtr[SqPtr](
   PhysicalSize,
@@ -82,6 +82,21 @@ class UqPtr(implicit p: Parameters) extends CircularQueuePtr[UqPtr](
 object UqPtr {
   def apply(f: Bool, v: UInt)(implicit p: Parameters): UqPtr = {
     val ptr = Wire(new UqPtr)
+    ptr.flag := f
+    ptr.value := v
+    ptr
+  }
+}
+
+// Mmio queue Ptr
+class MmioPtr(implicit p: Parameters) extends CircularQueuePtr[MmioPtr](
+  p => p(XSCoreParamsKey).SQMmioQueueSize
+){
+}
+
+object MmioPtr {
+  def apply(f: Bool, v: UInt)(implicit p: Parameters): MmioPtr = {
+    val ptr = Wire(new MmioPtr)
     ptr.flag := f
     ptr.value := v
     ptr
@@ -173,6 +188,13 @@ class UnalignBufferEntry(implicit p: Parameters) extends MemBlockBundle {
 class UnalignQueueForwardEntry(implicit p: Parameters) extends MemBlockBundle {
   val paddr = UInt(PAddrBits.W)
   val sqIdx = new SqPtr
+}
+
+class MmioBufferEntry(implicit p: Parameters) extends MemBlockBundle {
+  val sqIdx              = new SqPtr
+  val robIdx             = new RobPtr
+  val paddr              = UInt(PAddrBits.W)
+  val mmioMeta           = new MmioMetaBundle
 }
 
 class WriteToSbufferReqEntry(implicit p: Parameters) extends MemBlockBundle {
@@ -897,6 +919,12 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
         val paddr         = UInt(PAddrBits.W)
         val sqIdx         = new SqPtr
       }))
+      val fromMmioQueue    = Flipped(DecoupledIO(new Bundle {
+        val mmioMeta      = new MmioMetaBundle
+        val sqIdx         = new SqPtr
+        val isChannel1    = Bool()
+      }))
+      val uncacheFinished = Output(Bool())
       // for debug
       val diffStore       = Option.when(debugEn)(Flipped(new DiffStoreIO))
       // for perf
@@ -1043,10 +1071,28 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
     uncacheState := uncacheStateNext
 
     private val isNC             = isPbmtNC(headDataEntry.memoryType)
+    private val isMMIO           = isMmio(headDataEntry.memoryType) || isPbmtIO(headDataEntry.memoryType)
     private val isPBMTIO         = isPbmtIO(headDataEntry.memoryType)
     private val isMemoryRegion   = isMemory(headDataEntry.memoryType)
     private val uncacheCanHandle = !isCacheable(headDataEntry.memoryType) && !headCtrlEntry.isCbo &&
       headCtrlEntry.allValid && !headCtrlEntry.hasException && headCtrlEntry.committed
+    private val mmioHeadMatch = io.fromMmioQueue.bits.sqIdx === headrdataPtr
+    private val pendingSid = Reg(chiselTypeOf(io.toUncacheBuffer.idResp.bits.sid))
+    private val isChannel1 = RegInit(false.B)
+
+    private val idRespForHead =
+      uncacheState === UncacheState.waitReqAck &&
+      io.toUncacheBuffer.idResp.valid &&
+      !io.toUncacheBuffer.idResp.bits.is2lq &&
+      io.toUncacheBuffer.idResp.bits.mid === headrdataPtr.value
+
+    private val respForHead =
+      uncacheState === UncacheState.waitResp &&
+      io.toUncacheBuffer.resp.fire &&
+      !io.toUncacheBuffer.resp.bits.is2lq &&
+      io.toUncacheBuffer.resp.bits.id === pendingSid
+
+    io.uncacheFinished := (idRespForHead && !isChannel1) || respForHead
 
     switch(uncacheState) {
       is(UncacheState.idle) {
@@ -1056,23 +1102,23 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
       }
       is(UncacheState.sendReq) {
         when(io.toUncacheBuffer.req.fire) {
-          uncacheStateNext := Mux(isNC, UncacheState.waitReqAck, UncacheState.waitResp)
+          isChannel1       := isMMIO && io.fromMmioQueue.bits.isChannel1
+          uncacheStateNext := UncacheState.waitReqAck
         }
       }
       is(UncacheState.waitReqAck) {
         when(io.toUncacheBuffer.idResp.valid && !io.toUncacheBuffer.idResp.bits.is2lq) {
-          assert(isNC && io.toUncacheBuffer.idResp.bits.nc, "only NC store enters `waitReqAck` state")
           assert(io.toUncacheBuffer.idResp.bits.mid === headrdataPtr.value, "rdataPtr mismatch with idResp")
-          uncacheStateNext := UncacheState.idle
+          when(isChannel1) {
+            pendingSid       := io.toUncacheBuffer.idResp.bits.sid
+            uncacheStateNext := UncacheState.waitResp
+          }.otherwise {
+            uncacheStateNext := UncacheState.idle
+          }
         }
       }
       is(UncacheState.waitResp) {
-        when(io.toUncacheBuffer.resp.fire){
-          uncacheStateNext := UncacheState.writeback
-        }
-      }
-      is(UncacheState.writeback) {
-        when(io.writeBack.fire) {
+        when(io.toUncacheBuffer.resp.fire && !io.toUncacheBuffer.resp.bits.is2lq && io.toUncacheBuffer.resp.bits.id === pendingSid){
           uncacheStateNext := UncacheState.idle
         }
       }
@@ -1086,7 +1132,7 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
     else {
       brodenId := headrdataPtr.value
     }
-    io.toUncacheBuffer.req.valid              := uncacheState === UncacheState.sendReq
+    io.toUncacheBuffer.req.valid              := uncacheState === UncacheState.sendReq && (!isMMIO || io.fromMmioQueue.valid && mmioHeadMatch)
     io.toUncacheBuffer.req.bits.cmd           := MemoryOpConstants.M_XWR
     io.toUncacheBuffer.req.bits.vaddr         := headDataEntry.vaddr
     io.toUncacheBuffer.req.bits.addr          := headDataEntry.paddr
@@ -1097,27 +1143,24 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
     io.toUncacheBuffer.req.bits.nc            := isNC //TODO: remove it, why not use memBackTypeMM ?!
     io.toUncacheBuffer.req.bits.id            := brodenId
 
+    io.fromMmioQueue.ready                    := uncacheState === UncacheState.sendReq && isMMIO && mmioHeadMatch && io.toUncacheBuffer.req.ready
     // resp
     io.toUncacheBuffer.resp.ready             := true.B
 
     //stout
-    when(uncacheState === UncacheState.waitResp) {
-      hasHardwareError := io.toUncacheBuffer.resp.fire && io.toUncacheBuffer.resp.bits.corrupt
-    }.elsewhen(cboState === CboState.waitResp){
+    when(cboState === CboState.waitResp){
       hasHardwareError := io.toDCache.resp.fire && io.toDCache.resp.bits.corrupt
-    }.elsewhen(uncacheState === UncacheState.writeback || cboState === CboState.writeback) {
+    }.elsewhen(cboState === CboState.writeback) {
       hasHardwareError := false.B
     }
 
-    when(uncacheState === UncacheState.waitResp) {
-      hasAccessFault := io.toUncacheBuffer.resp.fire && io.toUncacheBuffer.resp.bits.denied
-    }.elsewhen(cboState === CboState.waitResp){
+    when(cboState === CboState.waitResp){
       hasAccessFault := io.toDCache.resp.fire && io.toDCache.resp.bits.denied
-    }.elsewhen(uncacheState === UncacheState.writeback || cboState === CboState.writeback) {
+    }.elsewhen(cboState === CboState.writeback) {
       hasAccessFault := false.B
     }
 
-    val writeBackValid = uncacheState === UncacheState.writeback || cboState === CboState.writeback
+    val writeBackValid = cboState === CboState.writeback
     val writeBackToRob = Wire(new MemToRob(staParams.head))
     writeBackToRob.robIdx := io.fromVirtualStoreQueue.headRobIdx
     writeBackToRob.exceptionVec.zeroInit()
@@ -1389,9 +1432,7 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
         Cat(writeSbufferWire.head.fire, 0.U),
         Cat(writeSbufferWire.map(_.fire))))
     // nc/mmio/cbo deq
-    val ncMove = uncacheState === UncacheState.waitReqAck &&
-      io.toUncacheBuffer.idResp.valid && !io.toUncacheBuffer.idResp.bits.is2lq
-    private val otherMove = ncMove || io.writeBack.fire
+    private val otherMove = io.uncacheFinished || io.writeBack.fire
 
     // [NOTE]: when point a inactive entry, move pointer.
     private val rdataPtrVectorInactiveValid = WireInit(VecInit(Seq.fill(EnsbufferWidth)(false.B)))
@@ -1580,6 +1621,123 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
     }
 
   }
+  /*==================================================================================================================*/
+  /* MmioQueue will save mmio channel, IO region and order.*/
+  private class MmioQueue(val param: ExeUnitParams)(implicit p: Parameters) extends LSQModule {
+    val io = IO(new Bundle {
+      val redirect       = Flipped(ValidIO(new SqPtr))
+      val mmioPrecommitPtr = new RobPtr
+      val fromStaS2      = Vec(StorePipelineWidth, Flipped(DecoupledIO(new StoreMmioQueueIO)))
+      val fromSQ = new Bundle {
+        val addrReadyPtr = Input(new SqPtr)
+      }
+      val activeMmioScan = new ActiveMmioScanIO
+      val toDeqModule    = DecoupledIO(new Bundle {
+        val mmioMeta       = new MmioMetaBundle
+        val sqIdx          = new SqPtr
+        val isChannel1     = Bool()
+      })
+    })
+    private val enqWidth: Int  = io.fromStaS2.length
+    private val queueSize: Int = SQMmioQueueSize
+
+    private val entries    = Reg(Vec(queueSize, new MmioBufferEntry())) // no need to reset!
+    private val allocated  = RegInit(VecInit(Seq.fill(queueSize)(false.B)))
+    private val enqPtr     = RegInit(0.U.asTypeOf(new MmioPtr))
+    private val deqPtr     = RegInit(0.U.asTypeOf(new MmioPtr))
+    private val needCancel = WireInit(VecInit(Seq.fill(queueSize)(false.B)))
+
+    private val headEntry  = entries(deqPtr.value)
+
+    private val empty      = enqPtr.value === deqPtr.value && enqPtr.flag === deqPtr.flag
+    private val full       = enqPtr.value === deqPtr.value && enqPtr.flag =/= deqPtr.flag
+
+    // enq
+    private val canEnq     = io.fromStaS2.map{case port => port.fire} // one-hot
+    private val doEnq      = canEnq.reduce(_ || _)
+    private val doEnqReq   = Mux1H(canEnq, io.fromStaS2.map(_.bits))
+    private val activeMmioEmpty = io.activeMmioScan.empty
+
+    when(doEnq) {
+      entries(enqPtr.value).mmioMeta := doEnqReq.mmioMeta
+      entries(enqPtr.value).robIdx   := doEnqReq.robIdx
+      entries(enqPtr.value).sqIdx    := doEnqReq.sqIdx
+      entries(enqPtr.value).paddr    := doEnqReq.paddr
+    }
+
+    (0 until queueSize).map{i =>
+      val deqCancel = i.U === deqPtr.value && io.toDeqModule.fire
+      when(needCancel(i) || deqCancel) { // when redirect, MmioQueue not allow enqueue.
+        allocated(i) := false.B
+      }.elsewhen((i.U === enqPtr.value) && doEnq){
+        allocated(i) := true.B
+      }
+    }
+
+    // update pointer
+    needCancel.zipWithIndex.map{case (sink, i) =>
+      sink := entries(i).sqIdx.needFlush(io.redirect) && allocated(i)
+    }
+
+    private val redirectCount = PopCount(needCancel)
+
+    when(io.redirect.valid) {
+      enqPtr := enqPtr - redirectCount
+    }.otherwise {
+      when(doEnq) {
+        enqPtr := enqPtr + 1.U
+      }
+    }
+
+    when(io.toDeqModule.fire) {
+      deqPtr := deqPtr + 1.U
+    }
+    // When enqPtr.flag = 1, enqPtr.value = 0, deqPtr.flag=0, deqPtr.value = 0, the API '<'  fails to function correctly.
+    XSError(enqPtr < deqPtr && !full, s"Something wrong in MmioQueue!\n")
+
+    private val isChannel1 = headEntry.mmioMeta.order && headEntry.mmioMeta.channel === 1.U
+    private val scanPending = RegInit(false.B)
+    private val mmioGranted = RegInit(false.B)
+    private val headValid = !empty && allocated(deqPtr.value)
+    private val headCancel = needCancel(deqPtr.value)
+    private val setGrant = io.activeMmioScan.resp.fire && io.activeMmioScan.resp.bits.mmioCanSend
+
+    private val canScan = !empty && allocated(deqPtr.value) && !needCancel(deqPtr.value) &&
+                          headEntry.robIdx === io.mmioPrecommitPtr && !scanPending && !mmioGranted && (
+                          !isChannel1 ||
+                          activeMmioEmpty)
+
+    when (io.activeMmioScan.req.fire) {
+      scanPending := true.B
+    }.elsewhen (io.activeMmioScan.resp.fire) {
+      scanPending := false.B
+    }
+
+    when (io.toDeqModule.fire || needCancel(deqPtr.value)) {
+      mmioGranted := false.B
+    }.elsewhen (setGrant) {
+      mmioGranted := true.B
+    }
+
+    when(io.activeMmioScan.resp.fire && scanPending && !empty && allocated(deqPtr.value) && !needCancel(deqPtr.value)) {
+      assert(io.activeMmioScan.resp.bits.robIdx === headEntry.robIdx, "activeMmioScan mismatch with headEntry")
+    }
+    // connection
+    io.activeMmioScan.req.bits.mmioMeta     := headEntry.mmioMeta
+    io.activeMmioScan.req.bits.robIdx       := headEntry.robIdx
+    io.activeMmioScan.req.bits.paddr        := headEntry.paddr
+    io.activeMmioScan.req.bits.isLoad       := false.B
+    io.activeMmioScan.req.valid             := canScan
+    io.activeMmioScan.resp.ready            := true.B
+
+    io.toDeqModule.bits.mmioMeta                  := headEntry.mmioMeta
+    io.toDeqModule.bits.sqIdx                     := headEntry.sqIdx
+    io.toDeqModule.bits.isChannel1                := isChannel1
+    io.toDeqModule.valid                          := !empty && allocated(deqPtr.value) && !needCancel(deqPtr.value) && mmioGranted
+    io.fromStaS2.map{case sink =>
+      sink.ready := !full && io.fromSQ.addrReadyPtr === sink.bits.sqIdx && !io.redirect.valid
+    }
+  }
 
   val io = IO(new PhysicalStoreQueueIO(param))
   println("PhysicalStoreQueue: size:" + StoreQueuePhysicalSize)
@@ -1635,12 +1793,14 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
   private val forwardModule         = Module(new ForwardModule(param))
   private val deqModule             = Module(new DeqModule(param, new SqPtr))
   private val unalignQueue          = Module(new UnalignQueue(param))
+  private val mmioQueue             = Module(new MmioQueue(param))
 
   val deqPtrExtNext = deqModule.io.deqPtrExtNext
   val sqDeqCnt      = deqModule.io.sqDeqCnt
   val mmioBusy      = deqModule.io.perfMmioBusy
   val diffStore     = deqModule.io.diffStore
   val rdataMoveCnt  = deqModule.io.rdataPtrMoveCnt
+  val uncacheFinished = deqModule.io.uncacheFinished
   val physicalQueueUpper = RegNext(deqPtrExtNext.head + StoreQueuePhysicalSize.U) // maybe have timing issue.
 
   // forward connection
@@ -1684,6 +1844,8 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
   deqModule.io.rdataPtrExt      := rdataPtrExt
   deqModule.io.validCnt         := virtualValidCount
   io.exceptionInfo              := deqModule.io.exceptionInfo
+  deqModule.io.fromMmioQueue    <> mmioQueue.io.toDeqModule
+  io.activeMmioScan             <> mmioQueue.io.activeMmioScan
 
   // unalignQueue connection
   unalignQueue.io.redirect            := io.fromVirtualStoreQueue.redirectPtr
@@ -1692,6 +1854,12 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
     sink <> source
   }
 
+  // mmioQueue connection
+  mmioQueue.io.redirect            := io.fromVirtualStoreQueue.redirectPtr
+  mmioQueue.io.fromSQ.addrReadyPtr := addrReadyPtr
+  mmioQueue.io.fromStaS2.zip(io.fromStoreUnit.mmioQueueReq).map{case (sink, source) =>
+    sink <> source
+  }
 }
 
 
@@ -1721,8 +1889,7 @@ class PhysicalStoreQueue(implicit p: Parameters) extends PhysicalStoreQueueBase 
     )
     needCancel(i) := redirectNeedClean && !entryInRedirectKeepRange
 
-    val ncFinish = io.toUncacheBuffer.idResp.valid && !io.toUncacheBuffer.idResp.bits.is2lq && isPbmtNC(dataEntries(i).memoryType)
-    val handleFinishSet = rdataPtrExt.head.value === i.U && (io.writeBack.fire || ncFinish)
+    val handleFinishSet = rdataPtrExt.head.value === i.U && (io.writeBack.fire || uncacheFinished)
 
     /*================================================================================================================*/
     /*=============================================== sta ctrl =======================================================*/
@@ -1831,8 +1998,8 @@ class PhysicalStoreQueue(implicit p: Parameters) extends PhysicalStoreQueueBase 
       RegNext(!port.bits.tlbMiss && staValidSetVec(j)) && !needCancel(i) //TODO: use valid of s1, will be remove in the future.
     } // at s2 stage of storeUnit
 
-    val staReValid = (0 until staReValidVec.length).map { j =>
-      staReValidVec(j) && io.fromStoreUnit.storeAddrInRe(j).isLastRequest
+    val staReValid = io.fromStoreUnit.storeAddrInRe.zipWithIndex.map { case (port, j) =>
+      staReValidVec(j) && port.isLastRequest && (!port.mmio || port.hasException || io.fromStoreUnit.mmioQueueReq(j).fire)
     }.reduce(_ || _) // at s2 stage of storeUnit
 
     val prefetchSet     = io.fromStoreUnit.storeAddrInRe.zipWithIndex.map { case (port, j) =>
@@ -1943,7 +2110,7 @@ class PhysicalStoreQueue(implicit p: Parameters) extends PhysicalStoreQueueBase 
 
   val addrReadyLookupVec = (0 until IssuePtrMoveStride).map(addrReadyPtr + _.U)
   val addrReadyLookup = addrReadyLookupVec.map(ptr =>
-      (ctrlEntries(ptr.value).addrValid || ctrlEntries(ptr.value).vecInactive) && ptr =/= physicalQueueUpper &&
+      (ctrlEntries(ptr.value).addrValid && !ctrlEntries(ptr.value).waitStoreS2|| ctrlEntries(ptr.value).vecInactive) && ptr =/= physicalQueueUpper &&
         (!redirectNeedClean || ctrlEntries(ptr.value).committed) // wait flag clean. when entry was committed, it won't be cleaned by redirect.
   )
   val nextAddrReadyPtr = MuxCase(addrReadyPtr + PriorityEncoder(VecInit(addrReadyLookup.map(!_) :+ true.B)),
@@ -2209,6 +2376,7 @@ class StoreQueue(implicit p: Parameters) extends LSQModule with HasPerfEvents {
   io.toUncacheBuffer <> physicalQueue.io.toUncacheBuffer
   io.toDCache        <> physicalQueue.io.toDCache
   io.toRob           <> physicalQueue.io.toRob
+  io.activeMmioScan  <> physicalQueue.io.activeMmioScan
   io.sbufferCtrl     <> physicalQueue.io.sbufferCtrl
   io.toLoadQueue     <> physicalQueue.io.toLoadQueue
   io.writeBack       <> physicalQueue.io.writeBack

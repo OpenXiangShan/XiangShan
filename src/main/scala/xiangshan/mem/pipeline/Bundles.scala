@@ -99,6 +99,7 @@ class LoadPipeBundle(
   val pmp = Option.when(param.hasPAddrChecked)(new PMPRespBundle)
   val nc = Option.when(param.hasNC)(Bool())
   val mmio = Option.when(param.hasMMIO)(Bool())
+  val mmioMeta = Option.when(param.hasMMIO)(new Bundles.MmioMetaBundle)
 
   // replay
   val mshrId = Option.when(param.replayFromToLRQ)(UInt(log2Up(cfg.nMissEntries).W)) // valid when `handledByMSHR` is HIGH

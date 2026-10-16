@@ -564,6 +564,10 @@ class StoreUnitS2(param: ExeUnitParams)(
 
     // unalign head sent tlb info to unalign tail
     val unalignHeadTlbHit = Output(Bool())
+    // mmioMeta (channel/region/order) to Store Queue
+    val toMmioQueue = DecoupledIO(new StoreMmioQueueIO)
+    // mmio can't enqueue, need to replay
+    val mmioReplay  = ValidIO(new RSFeedback)
 
     // Prefetch Train
     val prefetchTrainHint = Output(Bool())
@@ -637,6 +641,12 @@ class StoreUnitS2(param: ExeUnitParams)(
   val cacheMiss = io.dcacheResp.fire && io.dcacheResp.bits.miss
   val killDCache = kill || hasException || isUncache
 
+  val mmio_order = pmp.mmio_order
+  val mmio_channel = pmp.mmio_channel
+  val mmio_region = pmp.mmio_region
+  val isPbmtIO = tlbHit && tlbAccessible && Pbmt.isIO(pbmt)
+  val toMmioQueueValid = fire && isMMIO && !hasException // strong order and relaxed both need to enqueue
+  val mmioQueueReplay = toMmioQueueValid && !io.toMmioQueue.ready
   // Pipeline connect
   val pipeOutValid = RegInit(false.B)
   val pipeOutBits = Reg(new StoreStageIO)
@@ -648,6 +658,8 @@ class StoreUnitS2(param: ExeUnitParams)(
   connectSamePort(stageInfo, in)
   stageInfo.uop.exceptionVec(storeAddrMisaligned) := am
   stageInfo.uop.exceptionVec(storeAccessFault) := af
+  stageInfo.uop.vpu.vstart := in.vecVaddrOffset.get >> uop.vpu.veew
+  stageInfo.needRSReplay.get := in.needRSReplay.get || mmioQueueReplay
   stageInfo.hasException.get := hasException
   stageInfo.nc.get := isNC
   stageInfo.mmio.get := isMMIO
@@ -680,6 +692,23 @@ class StoreUnitS2(param: ExeUnitParams)(
   io.toSqAddrRe.size := DontCare
   io.toSqAddrRe.uop := DontCare
   io.toSqAddrRe.isHyper := DontCare
+
+  io.toMmioQueue.valid                      := toMmioQueueValid
+  io.toMmioQueue.bits.mmioMeta.order        := Mux(isPbmtIO, true.B, mmio_order)
+  io.toMmioQueue.bits.mmioMeta.channel      := Mux(isPbmtIO, 1.U, mmio_channel)
+  io.toMmioQueue.bits.mmioMeta.region       := mmio_region
+  io.toMmioQueue.bits.sqIdx                 := uop.sqIdx
+  io.toMmioQueue.bits.robIdx                := uop.robIdx
+  io.toMmioQueue.bits.paddr                 := in.paddr.get
+
+  io.mmioReplay.valid := mmioQueueReplay
+  io.mmioReplay.bits.hit := false.B
+  io.mmioReplay.bits.flushState := false.B
+  io.mmioReplay.bits.robIdx := robIdx
+  io.mmioReplay.bits.sourceType := DontCare
+  io.mmioReplay.bits.sqIdx := uop.sqIdx
+  io.mmioReplay.bits.lqIdx := uop.lqIdx
+  io.mmioReplay.bits.dataInvalidSqIdx := DontCare
 
   if(debugEn) {
     io.toSqAddrRe.debugUop.get := DontCare //TODO: will be remove in the future.
@@ -747,7 +776,7 @@ class StoreUnitS3(param: ExeUnitParams)(
 
   // Scalar/vector store write back
   val wbType = !isUnalignHead && !isHwPrefetch && !in.needRSReplay.get
-  val wbValid = fire && ((!isMMIO && !isCbo) || hasException) && wbType
+  val wbValid = fire && (!isCbo || hasException) && wbType // nc && mmio can writeback
   val wbData = Wire(in.cloneType)
   wbData := in
 
@@ -869,6 +898,8 @@ class StoreUnitIO(val param: ExeUnitParams)(implicit p: Parameters) extends XSBu
   val toSqAddrRe = Output(new StoreAddrIO)
   // UnalignTail req addr, send to sq in s2
   val toUnalignQueue = DecoupledIO(new UnalignQueueIO)
+  // mmio channel/region/order, send to sq in s2
+  val toMmioQueue = DecoupledIO(new StoreMmioQueueIO)
   // Nuke check req to LoadUnit
   val staNukeQueryReq = ValidIO(new StoreNukeQueryReq)
   // Prefetch Train
@@ -928,8 +959,8 @@ class NewStoreUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSM
   io.debugInfo := s1.io.debugInfo
   io.prefetchTrainHintS1 := s1.io.prefetchTrainHint
   io.toUnalignQueue <> s1.io.toUnalignQueue
-  io.feedBackSlow.valid := RegNext(s1.io.feedBackSlow.valid) // for better timing
-  io.feedBackSlow.bits := RegEnable(s1.io.feedBackSlow.bits, s1.io.feedBackSlow.valid)
+  io.feedBackSlow.valid := RegNext(s1.io.feedBackSlow.valid) || s2.io.mmioReplay.valid // for better timing
+  io.feedBackSlow.bits := Mux(s2.io.mmioReplay.valid, s2.io.mmioReplay.bits, RegEnable(s1.io.feedBackSlow.bits, s1.io.feedBackSlow.valid))
   // s2
   s2.io.redirect := io.redirect
   s2.io.pmp := io.pmp
@@ -940,6 +971,7 @@ class NewStoreUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSM
   io.prefetchTrainHintS2 := s2.io.prefetchTrainHint
   io.prefetchTrain.valid := RegNext(s2.io.prefetchTrain.valid) // for better timing
   io.prefetchTrain.bits := RegEnable(s2.io.prefetchTrain.bits, s2.io.prefetchTrain.valid)
+  io.toMmioQueue <> s2.io.toMmioQueue
   // s3
   s3.io.redirect := io.redirect
   io.stout := s3.io.stout

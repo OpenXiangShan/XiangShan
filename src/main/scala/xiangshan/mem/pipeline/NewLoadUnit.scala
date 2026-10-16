@@ -1164,6 +1164,15 @@ class LoadUnitS2(param: ExeUnitParams)(
   stageInfo.pmp.get := pmp
   stageInfo.nc.get := isNC
   stageInfo.mmio.get := isMMIO
+  // PBMT IO attribute: force global strong ordering (channel 1 + strong order).
+  // Non-PBMT-IO MMIO takes channel/region/order from the PMA/PMP result.
+  val mmio_order = pmp.mmio_order
+  val mmio_channel = pmp.mmio_channel
+  val mmio_region = pmp.mmio_region
+  val isPbmtIO = tlbHit && tlbAccessable && Pbmt.isIO(pbmt)
+  stageInfo.mmioMeta.get.order   := Mux(isPbmtIO, true.B, mmio_order)
+  stageInfo.mmioMeta.get.channel := Mux(isPbmtIO, 1.U, mmio_channel)
+  stageInfo.mmioMeta.get.region  := mmio_region
   stageInfo.mshrId.get := io.dcacheResp.bits.mshr_id
   stageInfo.cause.get := cause
   stageInfo.handledByMSHR.get := io.dcacheResp.bits.handled
@@ -1579,6 +1588,7 @@ class LoadUnitS3(param: ExeUnitParams)(
   lqWrite.mask := mask
   lqWrite.nc := in.nc.get || in.isNCReplay()
   lqWrite.mmio := in.mmio.get
+  lqWrite.mmioMeta := in.mmioMeta.get
   lqWrite.memBackTypeMM := !in.pmp.get.mmio
   lqWrite.isHyper := in.tlbException.get.isHyper
   lqWrite.isForVSnonLeafPTE := exceptionIsForVSnonLeafPTE
