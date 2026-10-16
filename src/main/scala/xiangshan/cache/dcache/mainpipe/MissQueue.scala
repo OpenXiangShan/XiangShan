@@ -376,7 +376,7 @@ class CMOUnit(implicit p: Parameters) extends DCacheModule {
     cmoTxnId.U,
     req.address,
     req.opcode,
-    cchiDcacheSrcId(selectCCHIChannel(req.address))
+    cchiDcacheSrcId(io.channel_sel)
   )
 
   io.rxrsp.ready := state === s_wresp
