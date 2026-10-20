@@ -93,7 +93,6 @@ class StoreMmioQueueIO(implicit p: Parameters) extends MemBlockBundle {
 class ActiveMmioScanReqIO(implicit p: Parameters) extends MemBlockBundle {
   val robIdx             = new RobPtr
   val isLoad             = Bool()
-  val paddr              = UInt(PAddrBits.W)
   val mmioMeta           = new MmioMetaBundle
 }
 

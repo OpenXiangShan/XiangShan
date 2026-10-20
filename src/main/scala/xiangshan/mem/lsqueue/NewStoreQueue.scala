@@ -193,7 +193,6 @@ class UnalignQueueForwardEntry(implicit p: Parameters) extends MemBlockBundle {
 class MmioBufferEntry(implicit p: Parameters) extends MemBlockBundle {
   val sqIdx              = new SqPtr
   val robIdx             = new RobPtr
-  val paddr              = UInt(PAddrBits.W)
   val mmioMeta           = new MmioMetaBundle
 }
 
@@ -1662,7 +1661,6 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
       entries(enqPtr.value).mmioMeta := doEnqReq.mmioMeta
       entries(enqPtr.value).robIdx   := doEnqReq.robIdx
       entries(enqPtr.value).sqIdx    := doEnqReq.sqIdx
-      entries(enqPtr.value).paddr    := doEnqReq.paddr
     }
 
     (0 until queueSize).map{i =>
@@ -1725,7 +1723,6 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
     // connection
     io.activeMmioScan.req.bits.mmioMeta     := headEntry.mmioMeta
     io.activeMmioScan.req.bits.robIdx       := headEntry.robIdx
-    io.activeMmioScan.req.bits.paddr        := headEntry.paddr
     io.activeMmioScan.req.bits.isLoad       := false.B
     io.activeMmioScan.req.valid             := canScan
     io.activeMmioScan.resp.ready            := true.B

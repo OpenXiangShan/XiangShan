@@ -28,7 +28,6 @@ class ActiveMmioStatusEntry(implicit p: Parameters) extends XSBundle {
   val valid     = Bool()
   val pending   = Bool()
   val robIdx    = new RobPtr
-  val paddr     = UInt(PAddrBits.W)
   val mmioMeta  = new MmioMetaBundle
 }
 
@@ -62,11 +61,7 @@ class ActiveMmioQueue(implicit p: Parameters) extends XSModule {
   val scanOrder = io.scanFromLsq.req.bits.mmioMeta.order
   val scanChannel = io.scanFromLsq.req.bits.mmioMeta.channel
   val scanRegion = io.scanFromLsq.req.bits.mmioMeta.region
-  val scanPA = io.scanFromLsq.req.bits.paddr
 
-  val scanPaConflictVec = VecInit(entries.map { entry =>
-    entry.valid && entry.paddr === scanPA
-  })
   val scanConflictVec = VecInit(entries.map { entry =>
     entry.valid && entry.mmioMeta.order && Mux(
       scanChannel === 0.U,
@@ -75,10 +70,10 @@ class ActiveMmioQueue(implicit p: Parameters) extends XSModule {
     )
   })
   val mmioCanSend = Mux(
-    !scanPaConflictVec.asUInt.orR,
-    Mux(scanOrder, !scanConflictVec.asUInt.orR, true.B),
-    false.B
-  )
+    scanOrder,
+    !scanConflictVec.asUInt.orR,
+    true.B
+    )
 
   val scanReqValid = RegInit(false.B)
   val scanReq = Reg(new ActiveMmioScanReqIO)
@@ -109,7 +104,6 @@ class ActiveMmioQueue(implicit p: Parameters) extends XSModule {
     entries(freeIdx).valid    := false.B
     entries(freeIdx).mmioMeta := scanReq.mmioMeta
     entries(freeIdx).robIdx   := scanReq.robIdx
-    entries(freeIdx).paddr    := scanReq.paddr
     pendingIdx                := freeIdx
     pendingValid              := true.B
   }

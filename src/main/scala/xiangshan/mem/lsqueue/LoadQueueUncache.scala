@@ -273,7 +273,6 @@ class UncacheEntry(entryIndex: Int)(implicit p: Parameters) extends XSModule
 
 class LoadMmioQueueEntry(implicit p: Parameters) extends MemBlockBundle {
   val robIdx       = new RobPtr
-  val paddr        = UInt(PAddrBits.W)
   val mmioMeta     = new MmioMetaBundle
 }
 
@@ -370,7 +369,6 @@ class LoadMmioQueue(implicit p: Parameters) extends LSQModule {
   io.activeMmioScan.req.valid := canScan
   io.activeMmioScan.req.bits.mmioMeta := ptrMatchEntry.mmioMeta
   io.activeMmioScan.req.bits.robIdx := ptrMatchEntry.robIdx
-  io.activeMmioScan.req.bits.paddr  := ptrMatchEntry.paddr
   io.activeMmioScan.req.bits.isLoad := true.B
 
   val setGrant  = io.activeMmioScan.resp.fire && io.activeMmioScan.resp.bits.mmioCanSend
@@ -528,7 +526,6 @@ class LoadQueueUncache(implicit p: Parameters) extends XSModule
 
   for (w <- 0 until LoadPipelineWidth) {
     loadMmioQueue.io.enq(w).valid := s2_enqValidVec(w) && s2_req(w).mmio
-    loadMmioQueue.io.enq(w).bits.paddr := s2_req(w).paddr
     loadMmioQueue.io.enq(w).bits.robIdx := s2_req(w).uop.robIdx
     loadMmioQueue.io.enq(w).bits.mmioMeta := s2_req(w).mmioMeta
   }
