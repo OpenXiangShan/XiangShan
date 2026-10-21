@@ -181,6 +181,7 @@ class ToCacheIO(implicit p: Parameters) extends MemBlockBundle {
 
 class toRobIO(implicit p: Parameters) extends XSBundle {
   val mmioBusy      = Bool()
+  val mmioPrecommitAdvance = Bool()
 }
 
 class SbufferCtrlIO(implicit p: Parameters) extends XSBundle {

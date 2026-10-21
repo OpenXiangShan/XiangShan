@@ -407,8 +407,13 @@ class RobLsqIO(implicit p: Parameters) extends XSBundle {
   val commit = Output(Bool())
   val pendingPtr = Output(new RobPtr)
   val pendingPtrNext = Output(new RobPtr)
+  val mmioPrecommitPtr = Output(new RobPtr)
 
   val mmioBusy = Input(Bool())
+  // Matching MMIO load
+  // relaxed MMIO or non-channel1 MMIO precommit at idResp from uncache
+  // channel1 MMIO precommit at Resp from uncache
+  val mmioPrecommitAdvance = Input(Bool())
 }
 
 class RobEnqIO(implicit p: Parameters) extends XSBundle {

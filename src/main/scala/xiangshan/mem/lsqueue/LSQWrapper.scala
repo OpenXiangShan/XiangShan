@@ -301,6 +301,9 @@ class LsqWrapper(implicit p: Parameters) extends XSModule
 
   // to rob
   io.rob.mmioBusy                  := RegNext(storeQueue.io.toRob.mmioBusy || loadQueue.io.rob.mmioBusy)
+  io.rob.mmioPrecommitAdvance      := RegNext(loadQueue.io.rob.mmioPrecommitAdvance || storeQueue.io.toRob.mmioPrecommitAdvance)
+
+  assert(!(loadQueue.io.rob.mmioPrecommitAdvance && storeQueue.io.toRob.mmioPrecommitAdvance), "Load and store must not advance the same MMIO precommit pointer")
   // naive uncache arbiter
   val s_idle :: s_load :: s_store :: Nil = Enum(3)
   val pendingstate = RegInit(s_idle)

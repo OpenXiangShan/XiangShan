@@ -175,7 +175,7 @@ class UncacheEntry(entryIndex: Int)(implicit p: Parameters) extends XSModule
   /* control */
   io.flush := flush
   io.rob.mmioBusy := DontCare // will be assign later!
-  io.rob.advanceMmioPrecommitPtr := DontCare // will be assign later!
+  io.rob.mmioPrecommitAdvance := DontCare // will be assign later!
   io.mmioReq := io.uncache.req.valid && req.mmio
   io.mmioSelect := (uncacheState =/= s_idle) && req.mmio
   io.slaveId.valid := slaveAccept
@@ -618,8 +618,8 @@ class LoadQueueUncache(implicit p: Parameters) extends XSModule
   // follow; channel-1 (fence io,io) is only done at response, so the LoadMmioQueue entry
   // is kept and ROB's mmioPrecommitPtr advances at response time.
   val canSendIsChannel1 = loadMmioQueue.io.canSendIsChannel1
-  private val idRespRobIdxHit = io.uncache.idResp.valid && !io.uncache.idResp.bits.nc && io.uncache.idResp.bits.robIdx === io.mmioPrecommitPtr
-  private val respRobIdxHit = io.uncache.resp.valid && !io.uncache.resp.bits.nc && io.uncache.resp.bits.robIdx === io.mmioPrecommitPtr
+  private val idRespRobIdxHit = io.uncache.idResp.valid && !io.uncache.idResp.bits.nc && io.uncache.idResp.bits.robIdx === io.rob.mmioPrecommitPtr
+  private val respRobIdxHit = io.uncache.resp.valid && !io.uncache.resp.bits.nc && io.uncache.resp.bits.robIdx === io.rob.mmioPrecommitPtr
 
   loadMmioQueue.io.mmioResp.valid := Mux(
     canSendIsChannel1,
@@ -658,7 +658,7 @@ class LoadQueueUncache(implicit p: Parameters) extends XSModule
   // rob, for commit-stuck detect
   io.rob.mmioBusy := mmioBusy
   // rob, advance mmioPrecommitPtr: at idResp for normal channels, at response for channel-1
-  io.rob.advanceMmioPrecommitPtr := loadMmioQueue.io.mmioResp.valid
+  io.rob.mmioPrecommitAdvance := loadMmioQueue.io.mmioResp.valid
 
   /******************************************************************
    * Forward Logic

@@ -188,6 +188,7 @@ class ooo_to_mem(implicit p: Parameters) extends MemBlockBundle {
     val commit = Input(Bool())
     val pendingPtr = Input(new RobPtr)
     val pendingPtrNext = Input(new RobPtr)
+    val mmioPrecommitPtr = Input(new RobPtr)
   }
 
   val isStoreException = Input(Bool())
@@ -229,6 +230,7 @@ class mem_to_ooo(implicit p: Parameters) extends MemBlockBundle {
     val gpaddr = Output(UInt(XLEN.W))
     val isForVSnonLeafPTE = Output(Bool())
     val mmioBusy = Output(Bool())
+    val mmioPrecommitAdvance = Output(Bool())
     val lqCanAccept = Output(Bool())
     val sqCanAccept = Output(Bool())
 
@@ -1062,11 +1064,13 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
 
   // Lsq
   io.mem_to_ooo.lsqio.mmioBusy   := lsq.io.rob.mmioBusy
+  io.mem_to_ooo.lsqio.mmioPrecommitAdvance := lsq.io.rob.mmioPrecommitAdvance
   lsq.io.rob.lcommit             := io.ooo_to_mem.lsqio.lcommit
   lsq.io.rob.scommit             := io.ooo_to_mem.lsqio.scommit
   lsq.io.rob.commit              := io.ooo_to_mem.lsqio.commit
   lsq.io.rob.pendingPtr          := io.ooo_to_mem.lsqio.pendingPtr
   lsq.io.rob.pendingPtrNext      := io.ooo_to_mem.lsqio.pendingPtrNext
+  lsq.io.rob.mmioPrecommitPtr    := io.ooo_to_mem.lsqio.mmioPrecommitPtr
 
   //  lsq.io.rob            <> io.lsqio.rob
   lsq.io.enq            <> io.ooo_to_mem.enqLsq

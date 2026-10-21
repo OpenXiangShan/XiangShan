@@ -776,7 +776,7 @@ class StoreUnitS3(param: ExeUnitParams)(
 
   // Scalar/vector store write back
   val wbType = !isUnalignHead && !isHwPrefetch && !in.needRSReplay.get
-  val wbValid = fire && (!isCbo || hasException) && wbType // nc && mmio can writeback
+  val wbValid = fire && ((!isMMIO && !isCbo) || hasException) && wbType
   val wbData = Wire(in.cloneType)
   wbData := in
 

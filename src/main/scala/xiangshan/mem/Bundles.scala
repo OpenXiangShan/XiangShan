@@ -51,7 +51,7 @@ object Bundles {
   }
 
   // MMIO ordering metadata
-  // Channel 1 = golbal strong ordering across all I/O regions.(fence io,io before and after the access);
+  // Channel 1 = global strong ordering across all I/O regions.(fence io,io before and after the access);
   // Channel 0 = point-to-point (same region);
   // larger channels order among themselves.
   class MmioMetaBundle(implicit p: Parameters) extends XSBundle {

@@ -923,7 +923,6 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
         val sqIdx         = new SqPtr
         val isChannel1    = Bool()
       }))
-      val uncacheFinished = Output(Bool())
       // for debug
       val diffStore       = Option.when(debugEn)(Flipped(new DiffStoreIO))
       // for perf
@@ -1079,20 +1078,6 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
     private val pendingSid = Reg(chiselTypeOf(io.toUncacheBuffer.idResp.bits.sid))
     private val isChannel1 = RegInit(false.B)
 
-    private val idRespForHead =
-      uncacheState === UncacheState.waitReqAck &&
-      io.toUncacheBuffer.idResp.valid &&
-      !io.toUncacheBuffer.idResp.bits.is2lq &&
-      io.toUncacheBuffer.idResp.bits.mid === headrdataPtr.value
-
-    private val respForHead =
-      uncacheState === UncacheState.waitResp &&
-      io.toUncacheBuffer.resp.fire &&
-      !io.toUncacheBuffer.resp.bits.is2lq &&
-      io.toUncacheBuffer.resp.bits.id === pendingSid
-
-    io.uncacheFinished := (idRespForHead && !isChannel1) || respForHead
-
     switch(uncacheState) {
       is(UncacheState.idle) {
         when(uncacheCanHandle) {
@@ -1108,16 +1093,23 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
       is(UncacheState.waitReqAck) {
         when(io.toUncacheBuffer.idResp.valid && !io.toUncacheBuffer.idResp.bits.is2lq) {
           assert(io.toUncacheBuffer.idResp.bits.mid === headrdataPtr.value, "rdataPtr mismatch with idResp")
-          when(isChannel1) {
+          when(isNC) {
+            uncacheStateNext := UncacheState.idle
+          }.elsewhen(isChannel1) {
             pendingSid       := io.toUncacheBuffer.idResp.bits.sid
             uncacheStateNext := UncacheState.waitResp
           }.otherwise {
-            uncacheStateNext := UncacheState.idle
+            uncacheStateNext := UncacheState.writeback
           }
         }
       }
       is(UncacheState.waitResp) {
         when(io.toUncacheBuffer.resp.fire && !io.toUncacheBuffer.resp.bits.is2lq && io.toUncacheBuffer.resp.bits.id === pendingSid){
+          uncacheStateNext := UncacheState.writeback
+        }
+      }
+      is(UncacheState.writeback) {
+        when(io.writeBack.fire) {
           uncacheStateNext := UncacheState.idle
         }
       }
@@ -1145,6 +1137,7 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
     io.fromMmioQueue.ready                    := uncacheState === UncacheState.sendReq && isMMIO && mmioHeadMatch && io.toUncacheBuffer.req.ready
     // resp
     io.toUncacheBuffer.resp.ready             := true.B
+    io.toRob.mmioPrecommitAdvance             := isMMIO && uncacheState =/= UncacheState.writeback && uncacheStateNext === UncacheState.writeback
 
     //stout
     when(cboState === CboState.waitResp){
@@ -1159,7 +1152,7 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
       hasAccessFault := false.B
     }
 
-    val writeBackValid = cboState === CboState.writeback
+    val writeBackValid = uncacheState === UncacheState.writeback || cboState === CboState.writeback
     val writeBackToRob = Wire(new MemToRob(staParams.head))
     writeBackToRob.robIdx := io.fromVirtualStoreQueue.headRobIdx
     writeBackToRob.exceptionVec.zeroInit()
@@ -1431,7 +1424,9 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
         Cat(writeSbufferWire.head.fire, 0.U),
         Cat(writeSbufferWire.map(_.fire))))
     // nc/mmio/cbo deq
-    private val otherMove = io.uncacheFinished || io.writeBack.fire
+    val ncMove = uncacheState === UncacheState.waitReqAck && io.toUncacheBuffer.idResp.valid &&
+      io.toUncacheBuffer.idResp.bits.nc && !io.toUncacheBuffer.idResp.bits.is2lq
+    private val otherMove = ncMove || io.writeBack.fire
 
     // [NOTE]: when point a inactive entry, move pointer.
     private val rdataPtrVectorInactiveValid = WireInit(VecInit(Seq.fill(EnsbufferWidth)(false.B)))
@@ -1625,7 +1620,7 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
   private class MmioQueue(val param: ExeUnitParams)(implicit p: Parameters) extends LSQModule {
     val io = IO(new Bundle {
       val redirect       = Flipped(ValidIO(new SqPtr))
-      val mmioPrecommitPtr = new RobPtr
+      val mmioPrecommitPtr = Input(new RobPtr)
       val fromStaS2      = Vec(StorePipelineWidth, Flipped(DecoupledIO(new StoreMmioQueueIO)))
       val fromSQ = new Bundle {
         val addrReadyPtr = Input(new SqPtr)
@@ -1797,7 +1792,6 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
   val mmioBusy      = deqModule.io.perfMmioBusy
   val diffStore     = deqModule.io.diffStore
   val rdataMoveCnt  = deqModule.io.rdataPtrMoveCnt
-  val uncacheFinished = deqModule.io.uncacheFinished
   val physicalQueueUpper = RegNext(deqPtrExtNext.head + StoreQueuePhysicalSize.U) // maybe have timing issue.
 
   // forward connection
@@ -1857,6 +1851,7 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
   mmioQueue.io.fromStaS2.zip(io.fromStoreUnit.mmioQueueReq).map{case (sink, source) =>
     sink <> source
   }
+  mmioQueue.io.mmioPrecommitPtr    := io.mmioPrecommitPtr
 }
 
 
@@ -1885,8 +1880,8 @@ class PhysicalStoreQueue(implicit p: Parameters) extends PhysicalStoreQueueBase 
       i.U >= redirectKeepRangeStart && i.U < redirectKeepRangeEnd
     )
     needCancel(i) := redirectNeedClean && !entryInRedirectKeepRange
-
-    val handleFinishSet = rdataPtrExt.head.value === i.U && (io.writeBack.fire || uncacheFinished)
+    val ncFinish = io.toUncacheBuffer.idResp.valid && !io.toUncacheBuffer.idResp.bits.is2lq && isPbmtNC(dataEntries(i).memoryType)
+    val handleFinishSet = rdataPtrExt.head.value === i.U && (io.writeBack.fire || ncFinish)
 
     /*================================================================================================================*/
     /*=============================================== sta ctrl =======================================================*/
@@ -2396,6 +2391,7 @@ class StoreQueue(implicit p: Parameters) extends LSQModule with HasPerfEvents {
   physicalQueue.io.storeDataIn   <> io.storeDataIn
   physicalQueue.io.fromStoreUnit <> io.fromStoreUnit
   physicalQueue.io.fromVirtualStoreQueue <> virtualStoreQueue.io.toPhysicalQueue
+  physicalQueue.io.mmioPrecommitPtr := io.fromRob.mmioPrecommitPtr
 
   virtualStoreQueue.io.fromPhysicalQueue.deqPtr := physicalQueue.io.sqDeqPtr
   virtualStoreQueue.io.fromPhysicalQueue.deqCount := physicalQueue.io.sqDeq
