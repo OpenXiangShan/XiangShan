@@ -431,6 +431,9 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
       custom.distributeCsr.w.valid := csrMod.io.distributedWenLegal
       custom.distributeCsr.w.bits.addr := waddrReg
       custom.distributeCsr.w.bits.data := wdataReg
+      when(csrMod.io.mhpmeventWrite.w.valid) {
+        custom.distributeCsr := csrMod.io.mhpmeventWrite
+      }
       // trigger
       custom.frontendTrigger := csrMod.io.status.frontendTrigger
       custom.memTrigger      := csrMod.io.status.memTrigger
