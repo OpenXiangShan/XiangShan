@@ -78,11 +78,13 @@ class ActiveMmioQueue(implicit p: Parameters) extends XSModule {
   val scanReqValid = RegInit(false.B)
   val scanReq = Reg(new ActiveMmioScanReqIO)
   val scanReqCanSend = RegInit(false.B)
+  val isChannel1 = RegInit(false.B)
 
   val scanReqFire = io.scanFromLsq.req.fire
   when (scanReqFire) {
     scanReq := io.scanFromLsq.req.bits
     scanReqCanSend := mmioCanSend
+    isChannel1 := scanOrder && scanChannel === 1.U
   }
   scanReqValid := scanReqFire
 
@@ -90,6 +92,7 @@ class ActiveMmioQueue(implicit p: Parameters) extends XSModule {
   io.scanFromLsq.resp.bits.mmioCanSend := scanReqCanSend
   io.scanFromLsq.resp.bits.robIdx := scanReq.robIdx
   io.scanFromLsq.resp.bits.isLoad := scanReq.isLoad
+  io.scanFromLsq.resp.bits.isChannel1 := isChannel1
   io.scanFromLsq.empty := empty
   // io.scanFromLsq.full := full
 
