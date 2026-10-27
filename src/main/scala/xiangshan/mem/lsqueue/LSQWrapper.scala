@@ -292,6 +292,9 @@ class LsqWrapper(implicit p: Parameters) extends XSModule
 
   activeMmioQueue.io.mmioAccepted.valid := io.uncache.req.fire && !io.uncache.req.bits.nc
   activeMmioQueue.io.mmioAccepted.bits  := io.uncache.req.bits.robIdx
+  activeMmioQueue.io.redirect           := io.brqRedirect
+  loadQueue.io.activeMmioScan.empty     := activeMmioQueue.io.scanFromLsq.empty
+  storeQueue.io.activeMmioScan.empty    := activeMmioQueue.io.scanFromLsq.empty
 
   io.toLsqEnqCtrl.lqRedirectPtr.foreach(_ := loadQueue.io.lqRedirect)
   io.toLsqEnqCtrl.lqDeq.foreach(_ := loadQueue.io.lqDeq)
@@ -307,10 +310,12 @@ class LsqWrapper(implicit p: Parameters) extends XSModule
   // naive uncache arbiter
   val s_idle :: s_load :: s_store :: Nil = Enum(3)
   val pendingstate = RegInit(s_idle)
-  val selectLq = (loadQueue.io.uncache.req.valid && !storeQueue.io.toUncacheBuffer.req.valid) || (
-    loadQueue.io.uncache.req.valid && storeQueue.io.toUncacheBuffer.req.valid &&
-    loadQueue.io.uncache.req.bits.robIdx.isBeforeSlot(storeQueue.io.toUncacheBuffer.req.bits.robIdx)
-  )
+  val lqReq = loadQueue.io.uncache.req
+  val sqReq = storeQueue.io.toUncacheBuffer.req
+  val canSendNc = io.uncacheOutstanding || pendingstate === s_idle
+  val loadCanSend = lqReq.valid && (!lqReq.bits.nc || canSendNc)
+  val storeCanSend = sqReq.valid && (!sqReq.bits.nc || canSendNc)
+  val selectLq = loadCanSend && (!storeCanSend || lqReq.bits.robIdx.isBeforeSlot(sqReq.bits.robIdx))
 
   switch(pendingstate){
     is(s_idle){
@@ -322,12 +327,12 @@ class LsqWrapper(implicit p: Parameters) extends XSModule
       }
     }
     is(s_load){
-      when(io.uncache.resp.fire){
+      when(io.uncache.resp.fire && io.uncache.resp.bits.nc){
         pendingstate := s_idle
       }
     }
     is(s_store){
-      when(io.uncache.resp.fire){
+      when(io.uncache.resp.fire && io.uncache.resp.bits.nc){
         pendingstate := s_idle
       }
     }
@@ -341,15 +346,11 @@ class LsqWrapper(implicit p: Parameters) extends XSModule
   loadQueue.io.uncache.idResp.valid := false.B
   storeQueue.io.toUncacheBuffer.resp.valid := false.B
   storeQueue.io.toUncacheBuffer.idResp.valid := false.B
-  when(pendingstate === s_idle){
-    when(selectLq){
+    when(selectLq) {
       io.uncache.req <> loadQueue.io.uncache.req
-    }.otherwise{
+    }.elsewhen(storeCanSend) {
       io.uncache.req <> storeQueue.io.toUncacheBuffer.req
     }
-  }.otherwise{
-    io.uncache.req.valid := false.B
-    io.uncache.req.bits := DontCare
   }
   when (io.uncache.resp.bits.is2lq) {
     io.uncache.resp <> loadQueue.io.uncache.resp
@@ -363,7 +364,7 @@ class LsqWrapper(implicit p: Parameters) extends XSModule
   }
 
   activeMmioQueue.io.deq.valid := io.uncache.resp.fire && !io.uncache.resp.bits.nc
-  activeMmioQueue.io.deq.bits.robIdx := io.uncache.resp.bits.robIdx
+  activeMmioQueue.io.deq.bits := io.uncache.resp.bits.robIdx
 
   loadQueue.io.debugTopDown <> io.debugTopDown
   loadQueue.io.replayAllocate <> io.replayAllocate
@@ -372,7 +373,7 @@ class LsqWrapper(implicit p: Parameters) extends XSModule
   assert(!(loadQueue.io.uncache.resp.valid && storeQueue.io.toUncacheBuffer.resp.valid))
   assert(!(loadQueue.io.uncache.idResp.valid && storeQueue.io.toUncacheBuffer.idResp.valid))
   when (!io.uncacheOutstanding) {
-    assert(!((io.uncache.resp.valid && io.toUncacheBuffer.resp.bits.nc) && pendingstate === s_idle))
+    assert(!((io.uncache.resp.valid && io.uncache.resp.bits.nc) && pendingstate === s_idle))
   }
 
   // debug

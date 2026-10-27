@@ -1128,13 +1128,13 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     }
 
     is (s_scalar_uncache) {
-      when (uncacheResp.fire) {
+      when (lsq.io.uncache.resp.fire && lsq.io.uncache.resp.bits.nc) {
         uncacheState := s_idle
       }
     }
 
     is (s_vector_uncache) {
-      when (uncacheResp.fire) {
+      when (uncacheResp.fire && uncacheResp.bits.nc) {
         uncacheState := s_idle
       }
     }
@@ -1143,13 +1143,15 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   when (lsq.io.uncache.req.valid) {
     uncacheReq <> lsq.io.uncache.req
   }
-  when (io.ooo_to_mem.csrCtrl.uncache_write_outstanding_enable) {
+  when (io.ooo_to_mem.csrCtrl.uncache_write_outstanding_enable ||
+       !uncacheResp.bits.nc || uncacheState === s_scalar_uncache) {
     lsq.io.uncache.resp <> uncacheResp
     lsq.io.uncache.idResp <> uncacheIdResp
-  }.otherwise {
-    when (uncacheState === s_scalar_uncache) {
-      lsq.io.uncache.resp <> uncacheResp
-      lsq.io.uncache.idResp <> uncacheIdResp
+  }
+  when (io.ooo_to_mem.csrCtrl.uncache_write_outstanding_enable ||
+       !uncacheIdResp.bits.nc || uncacheState === s_scalar_uncache) {
+    lsq.io.uncache.resp <> uncacheResp
+    lsq.io.uncache.idResp <> uncacheIdResp
     }
   }
   // delay dcache refill for 1 cycle for better timing

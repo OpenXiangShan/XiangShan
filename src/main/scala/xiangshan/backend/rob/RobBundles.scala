@@ -410,9 +410,9 @@ class RobLsqIO(implicit p: Parameters) extends XSBundle {
   val mmioPrecommitPtr = Output(new RobPtr)
 
   val mmioBusy = Input(Bool())
-  // Matching MMIO load
-  // relaxed MMIO or non-channel1 MMIO precommit at idResp from uncache
-  // channel1 MMIO precommit at Resp from uncache
+  // MMIO load/store
+  // for relaxed MMIO or non-channel1 MMIO, advance mmioPrecommitPtr at idResp from uncache
+  // for channel1 MMIO, advance mmioPrecommitPtr at Resp from uncache
   val mmioPrecommitAdvance = Input(Bool())
 }
 

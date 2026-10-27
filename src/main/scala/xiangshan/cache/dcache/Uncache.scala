@@ -411,7 +411,7 @@ class UncacheImp(outer: Uncache)extends LazyModuleImp(outer)
   val q0_canSentVec = sizeMap(i => states(i).can2Bus())
   val q0_res = PriorityEncoderWithFlag(q0_canSentVec)
   q0_canSentIdx := q0_res._1
-  q0_canSent := q0_res._2 && (io.enableOutstanding || !q0_res._1.nc || uState === s_idle)
+  q0_canSent := q0_res._2 && (io.enableOutstanding || !q0_entry.nc || uState === s_idle)
   q0_entry := entries(q0_canSentIdx)
 
   val size = PopCount(q0_entry.mask)
