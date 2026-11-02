@@ -31,7 +31,7 @@ import xiangshan._
 import xiangshan.backend.rob.{RobDebugRollingIO, RobPtr}
 import xiangshan.cache.wpu._
 import xiangshan.mem.prefetch._
-import xiangshan.mem.Bundles.SbufferForwardReq
+import xiangshan.mem.Bundles.{MmioMetaBundle, SbufferForwardReq}
 import xiangshan.mem.{AddPipelineReg, HasL1PrefetchSourceParameter, HasMemBlockParameters, LqPtr, MemorySize}
 import freechips.rocketchip.tilelink.TLMessages.GrantData
 import xiangshan.mem.L1PrefetchReq
@@ -598,6 +598,7 @@ class UncacheWordReq(implicit p: Parameters) extends DCacheBundle
   val id   = UInt(uncacheIdxBits.W)
   val nc = Bool()
   val memBackTypeMM = Bool()
+  val mmioMeta = new MmioMetaBundle
 
   def dump(cond: Bool) = {
     XSDebug(cond, "UncacheWordReq: cmd: %x addr: %x data: %x mask: %x id: %d\n",
@@ -610,7 +611,6 @@ class UncacheIdResp(implicit p: Parameters) extends DCacheBundle {
   val sid = UInt(UncacheBufferIndexWidth.W)
   val is2lq = Bool()
   val nc = Bool()
-  val robIdx = new RobPtr
 }
 
 class UncacheWordResp(implicit p: Parameters) extends DCacheBundle

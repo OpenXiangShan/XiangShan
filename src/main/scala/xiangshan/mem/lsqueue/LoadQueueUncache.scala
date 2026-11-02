@@ -30,11 +30,6 @@ import xiangshan.backend.fu.FuConfig.LduCfg
 import xiangshan.mem.Bundles._
 import xiangshan.cache._
 
-class LoadMmioSend(implicit p: Parameters) extends MemBlockBundle {
-  val robIdx = new RobPtr
-  val isChannel1 = Bool()
-}
-
 class UncacheEntry(entryIndex: Int)(implicit p: Parameters) extends XSModule
   with HasCircularQueuePtrHelper
   with HasLoadHelper
@@ -49,13 +44,13 @@ class UncacheEntry(entryIndex: Int)(implicit p: Parameters) extends XSModule
     // mmio select
     val mmioSelect = Output(Bool())
     val mmioReq = Output(Bool())
-    val mmioCanSend = Flipped(ValidIO(new LoadMmioSend))
     // slaveId
     val slaveId = ValidIO(UInt(UncacheBufferIndexWidth.W))
 
     /* transaction */
     // from ldu
     val req = Flipped(Valid(new LqWriteBundle))
+    val isChannel1 = Input(Bool())
     // to ldu: mmio, data
     val mmioWakeup = DecoupledIO(new LqPtr)
     val mmioOut = DecoupledIO(new MemExuOutput)
@@ -126,19 +121,17 @@ class UncacheEntry(entryIndex: Int)(implicit p: Parameters) extends XSModule
     * (3) s_resp: wait for response from uncache channel
     * (4) s_wait: wait for loadunit to receive writeback req
     */
-  // canSend from LoadMmioQueue carries the robIdx granted by ROB's mmioPrecommitPtr
-  // and the ActiveMmioStatus channel check; only that UncacheEntry may send.
-  val mmioCanSend = io.mmioCanSend.valid && req.uop.robIdx === io.mmioCanSend.bits.robIdx
+  // MMIO canSend from LoadQueueUncache carries the robIdx granted by ROB's mmioPrecommitPtr
   val isChannel1 = RegInit(false.B)
   val canSendReq = req_valid && !needFlush && Mux(
     req.nc, true.B,
-    mmioCanSend
+    req.uop.robIdx === io.rob.mmioPrecommitPtr
   )
 
-  when(flush || io.req.valid) {
+  when(flush) {
     isChannel1 := false.B
-  }.elsewhen(uncacheState === s_idle && canSendReq && req.mmio) {
-    isChannel1 := io.mmioCanSend.bits.isChannel1
+  }.elsewhen(io.req.valid) {
+    isChannel1 := io.isChannel1
   }
 
   switch (uncacheState) {
@@ -192,7 +185,7 @@ class UncacheEntry(entryIndex: Int)(implicit p: Parameters) extends XSModule
                               Mux(isChannel1, io.uncache.resp.fire, slaveAck && !slaveAccept)
   io.mmioReq := io.uncache.req.valid && req.mmio
   io.mmioSelect := (uncacheState =/= s_idle) && req.mmio
-  io.slaveId.valid := slaveAccept
+  io.slaveId.valid := slaveAccept && uncacheState === s_resp
   io.slaveId.bits := slaveId
 
   /* uncahce req */
@@ -286,6 +279,7 @@ class UncacheEntry(entryIndex: Int)(implicit p: Parameters) extends XSModule
 }
 
 class LoadMmioQueueEntry(implicit p: Parameters) extends MemBlockBundle {
+  val mid          = UInt(log2Up(LoadUncacheBufferSize).W)
   val robIdx       = new RobPtr
   val mmioMeta     = new MmioMetaBundle
 }
@@ -297,9 +291,8 @@ class LoadMmioQueue(implicit p: Parameters) extends LSQModule {
     val mmioPrecommitPtr = Input(new RobPtr)
     val enq = Vec(LoadPipelineWidth, Flipped(ValidIO(new LoadMmioQueueEntry)))
     val freeCount = Output(UInt(log2Ceil(LQMmioQueueSize + 1).W))
-    val activeMmioScan = new ActiveMmioScanIO
-    // the granted entry is a channel-1 (globally strong ordered) access
-    val canSendIsChannel1 = Output(Bool())
+    val toUncache = ValidIO(new LoadMmioQueueEntry)
+    val idResp = Flipped(ValidIO(new UncacheIdResp))
   })
 
   private val queueSize = LQMmioQueueSize
@@ -321,77 +314,53 @@ class LoadMmioQueue(implicit p: Parameters) extends LSQModule {
  /*****************************************************************
    * Enqueue
    *****************************************************************/
-  private val canEnqueue = io.enq.map(_.valid)
-  private val cancelEnq = io.enq.map(enq => enq.bits.robIdx.needFlush(io.redirect))
-  private val enqCount = PopCount(canEnqueue)
+  private val enqValidVec = VecInit(io.enq.map { port => port.valid && !port.bits.robIdx.needFlush(io.redirect)})
 
   for(i <- 0 until LoadPipelineWidth) {
     freeList.io.allocateReq(i) := true.B
-    freeList.io.doAllocate(i) := io.enq(i).valid
-  }
-  for (i <- 0 until LoadPipelineWidth) {
-    when (canEnqueue(i) && !cancelEnq(i)) {
-      entries(freeList.io.allocateSlot(i)) := io.enq(i).bits
-      allocated(freeList.io.allocateSlot(i)) := true.B
+    freeList.io.doAllocate(i) := enqValidVec(i)
+    val offset = PopCount(enqValidVec.take(i))
+    val enqIndex = freeList.io.allocateSlot(offset)
+    when (enqValidVec(i)) {
+      entries(enqIndex) := io.enq(i).bits
+      allocated(enqIndex) := true.B
     }
   }
 
   /*****************************************************************
-   * Dequeue: clear by mmio send to uncacheBuffer or redirect flush
+   * Dequeue: clear by idResp from uncacheBuffer or redirect flush
    *****************************************************************/
   private val needCancel = VecInit((0 until queueSize).map { i =>
     allocated(i) && entries(i).robIdx.needFlush(io.redirect)
   })
-  private val canDeqVec = VecInit((0 until queueSize).map { i =>
-    io.activeMmioScan.resp.fire && io.activeMmioScan.resp.bits.mmioCanSend && allocated(i) && entries(i).robIdx === io.activeMmioScan.resp.bits.robIdx}
+  private val ackMatchVec = VecInit((0 until queueSize).map { i =>
+    io.idResp.valid && allocated(i) && entries(i).mid === io.idResp.bits.mid}
   )
-  private val canDeq = canDeqVec.asUInt.orR
-  freeList.io.free := VecInit((0 until queueSize).map(i => needCancel(i) || canDeqVec(i))).asUInt
+
+  freeList.io.free := VecInit((0 until queueSize).map(i => needCancel(i) || ackMatchVec(i))).asUInt
 
   for(i <- 0 until queueSize) {
-    when (needCancel(i) || (canDeqVec(i))) {
+    when (needCancel(i) || (ackMatchVec(i))) {
       allocated(i) := false.B
     }
   }
   /***********************************************************************************
-  // scan ActiveMmioStatus
-  // Find the entry whose robIdx matches ROB's mmioPrecommitPtr; it (and only it)
-  // is scanned against the ActiveMmioStatus and granted to send.
+  // send to uncachebuffer
+  // Find the entry whose robIdx matches ROB's mmioPrecommitPtr;
+  // it (and only it) is sent the mmioMeta to uncachebuffer.
   ***********************************************************************************/
   private val ptrMatchVec = VecInit((0 until queueSize).map { i =>
-    allocated(i) && entries(i).robIdx === io.mmioPrecommitPtr
+    allocated(i) && !needCancel(i) && entries(i).robIdx === io.mmioPrecommitPtr
   })
   private val ptrMatch = ptrMatchVec.asUInt.orR
   private val ptrMatchEntry = Mux1H(ptrMatchVec, entries)
-  private val isChannel1Entry = ptrMatchEntry.mmioMeta.order && ptrMatchEntry.mmioMeta.channel === 1.U
-  private val headFlush = ptrMatchEntry.robIdx.needFlush(io.redirect)
-  private val isChannel1Send = RegInit(false.B)
-  private val scanPending = RegInit(false.B)
-  private val canScan = ptrMatch && !headFlush && !scanPending && (
-                        !isChannel1Entry ||
-                        io.activeMmioScan.empty)
 
-  io.activeMmioScan.req.valid := canScan
-  io.activeMmioScan.req.bits.mmioMeta := ptrMatchEntry.mmioMeta
-  io.activeMmioScan.req.bits.robIdx := ptrMatchEntry.robIdx
-  io.activeMmioScan.req.bits.isLoad := true.B
+  io.toUncache.valid           := ptrMatchVec.asUInt.orR
+  io.toUncache.bits            := ptrMatchEntry
 
-  io.activeMmioScan.resp.ready := true.B
-
-  when (io.activeMmioScan.req.fire) {
-    scanPending := true.B
-  }.elsewhen (io.activeMmioScan.resp.fire) {
-    scanPending := false.B
-  }
-
-  io.canSendIsChannel1 := isChannel1Send
-
-  XSError(enqCount > io.freeCount, "LoadMmioQueue: overflow\n")
-  for (w <- 0 until LoadPipelineWidth) {
-    XSError(io.enq(w).valid && !freeList.io.canAllocate(w), "LoadMmioQueue: no free entry\n")
-  }
-  XSError(io.activeMmioScan.resp.fire && io.activeMmioScan.resp.bits.mmioCanSend && !canDeq, "LoadMmioQueue: sent robIdx does not match any entry\n")
+  XSError(PopCount(enqValidVec) > freeCount, "LoadMmioQueue: overflow\n")
   XSError(PopCount(ptrMatchVec.asUInt) > 1.U, "LoadMmioQueue: duplicated robIdx matches mmioPrecommitPtr\n")
+  XSError(PopCount(ackMatchVec) > 1.U, "LoadMmioQueue: duplicated MID acknowledgment match\n")
 }
 
 
@@ -421,7 +390,6 @@ class LoadQueueUncache(implicit p: Parameters) extends XSModule
     val rollback = Output(Valid(new Redirect))
     // exception generated by outer bus
     val exceptionInfo = ValidIO(new MemExceptionInfo())
-    val activeMmioScan = new ActiveMmioScanIO
   })
 
   /******************************************************************
@@ -449,8 +417,7 @@ class LoadQueueUncache(implicit p: Parameters) extends XSModule
       e.io.uncache.idResp.bits := DontCare
       e.io.uncache.resp.valid := false.B
       e.io.uncache.resp.bits := DontCare
-      e.io.mmioCanSend.valid := false.B
-      e.io.mmioCanSend.bits  := DontCare
+      e.io.isChannel1 := false.B
       e.io.ncOut.ready := false.B
       e.io.mmioOut.ready := false.B
   }
@@ -499,7 +466,8 @@ class LoadQueueUncache(implicit p: Parameters) extends XSModule
 
   loadMmioQueue.io.redirect <> io.redirect
   loadMmioQueue.io.mmioPrecommitPtr := io.rob.mmioPrecommitPtr
-  loadMmioQueue.io.activeMmioScan <> io.activeMmioScan
+  loadMmioQueue.io.idResp.valid := io.uncache.idResp.valid && !io.uncache.idResp.bits.nc
+  loadMmioQueue.io.idResp.bits  := io.uncache.idResp.bits
   val s2_enqValidVec = Wire(Vec(LoadPipelineWidth, Bool()))
   val s2_enqIndexVec = Wire(Vec(LoadPipelineWidth, UInt()))
 
@@ -522,6 +490,7 @@ class LoadQueueUncache(implicit p: Parameters) extends XSModule
 
   for (w <- 0 until LoadPipelineWidth) {
     loadMmioQueue.io.enq(w).valid := s2_enqValidVec(w) && s2_req(w).mmio
+    loadMmioQueue.io.enq(w).bits.mid := s2_enqIndexVec(w)
     loadMmioQueue.io.enq(w).bits.robIdx := s2_req(w).uop.robIdx
     loadMmioQueue.io.enq(w).bits.mmioMeta := s2_req(w).mmioMeta
   }
@@ -566,20 +535,19 @@ class LoadQueueUncache(implicit p: Parameters) extends XSModule
         when (s2_enqValidVec(w) && (i.U === s2_enqIndexVec(w))) {
           e.io.req.valid := true.B
           e.io.req.bits := s2_req(w)
+          e.io.isChannel1 := s2_req(w).mmio && s2_req(w).mmioMeta.order && s2_req(w).mmioMeta.channel === 1.U
         }
       }
-
+      val mmioMetaMatch = loadMmioQueue.io.toUncache.valid && loadMmioQueue.io.toUncache.bits.robIdx === e.io.uncache.req.bits.robIdx
       // control
       e.io.redirect <> io.redirect
       e.io.rob <> io.rob
-      e.io.mmioCanSend.valid := io.activeMmioScan.resp.valid && io.activeMmioScan.resp.bits.mmioCanSend
-      e.io.mmioCanSend.bits.robIdx := io.activeMmioScan.resp.bits.robIdx
-      e.io.mmioCanSend.bits.isChannel1 := io.activeMmioScan.resp.bits.isChannel1
       // uncache req, writeback
       when (e.io.mmioReq) {
-        mmioReq.valid := e.io.uncache.req.valid
+        mmioReq.valid := e.io.uncache.req.valid && mmioMetaMatch
         mmioReq.bits := e.io.uncache.req.bits
-        e.io.uncache.req.ready := mmioReq.ready
+        mmioReq.bits.mmioMeta := loadMmioQueue.io.toUncache.bits.mmioMeta
+        e.io.uncache.req.ready := mmioReq.ready && mmioMetaMatch
       }.otherwise{
         ncReqArb.io.in(i).valid := e.io.uncache.req.valid
         ncReqArb.io.in(i).bits := e.io.uncache.req.bits
@@ -640,9 +608,10 @@ class LoadQueueUncache(implicit p: Parameters) extends XSModule
   // rob, for commit-stuck detect
   io.rob.mmioBusy := mmioBusy
   // rob, advance mmioPrecommitPtr: at response for channel-1, at idResp for other channels
-  val mmioPrecommitAdvance = entries.map(_.io.rob.mmioPrecommitAdvance).reduce(_ || _)
-  io.rob.mmioPrecommitAdvance := mmioPrecommitAdvance
+  val advanceVec = VecInit(entries.map(_.io.rob.mmioPrecommitAdvance))
+  io.rob.mmioPrecommitAdvance := advanceVec.asUInt.orR
 
+  assert(PopCount(advanceVec) <= 1.U, "Multiple load MMIO precommit advances")
   /******************************************************************
    * Forward Logic
    *

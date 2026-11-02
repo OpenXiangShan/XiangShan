@@ -158,7 +158,6 @@ class LsqWrapper(implicit p: Parameters) extends XSModule
 
   val loadQueue = Module(new LoadQueue)
   val storeQueue = Module(new StoreQueue)
-  val activeMmioQueue = Module(new ActiveMmioQueue)
 
   storeQueue.io.hartId := io.hartId
   storeQueue.io.wfi <> io.wfi
@@ -268,34 +267,6 @@ class LsqWrapper(implicit p: Parameters) extends XSModule
   loadQueue.io.sq.physicalUpperSqIdx <> storeQueue.io.physicalUpperSqIdx
   io.mdpTrain                      := loadQueue.io.mdpTrain
 
-  val loadMmioScan = loadQueue.io.activeMmioScan.req
-  val storeMmioScan = storeQueue.io.activeMmioScan.req
-  val selectLoadMmioScan = loadMmioScan.valid && (
-    !storeMmioScan.valid || loadMmioScan.bits.robIdx < storeMmioScan.bits.robIdx
-  )
-
-  activeMmioQueue.io.scanFromLsq.req.valid := loadMmioScan.valid || storeMmioScan.valid
-  activeMmioQueue.io.scanFromLsq.req.bits := Mux(selectLoadMmioScan, loadMmioScan.bits, storeMmioScan.bits)
-  loadMmioScan.ready := activeMmioQueue.io.scanFromLsq.req.ready && selectLoadMmioScan
-  storeMmioScan.ready := activeMmioQueue.io.scanFromLsq.req.ready && !selectLoadMmioScan
-
-  val activeMmioResp = activeMmioQueue.io.scanFromLsq.resp
-  loadQueue.io.activeMmioScan.resp.valid := activeMmioResp.valid && activeMmioResp.bits.isLoad
-  loadQueue.io.activeMmioScan.resp.bits := activeMmioResp.bits
-  storeQueue.io.activeMmioScan.resp.valid := activeMmioResp.valid && !activeMmioResp.bits.isLoad
-  storeQueue.io.activeMmioScan.resp.bits := activeMmioResp.bits
-  activeMmioResp.ready := Mux(
-    activeMmioResp.bits.isLoad,
-    loadQueue.io.activeMmioScan.resp.ready,
-    storeQueue.io.activeMmioScan.resp.ready
-  )
-
-  activeMmioQueue.io.mmioAccepted.valid := io.uncache.req.fire && !io.uncache.req.bits.nc
-  activeMmioQueue.io.mmioAccepted.bits  := io.uncache.req.bits.robIdx
-  activeMmioQueue.io.redirect           := io.brqRedirect
-  loadQueue.io.activeMmioScan.empty     := activeMmioQueue.io.scanFromLsq.empty
-  storeQueue.io.activeMmioScan.empty    := activeMmioQueue.io.scanFromLsq.empty
-
   io.toLsqEnqCtrl.lqRedirectPtr.foreach(_ := loadQueue.io.lqRedirect)
   io.toLsqEnqCtrl.lqDeq.foreach(_ := loadQueue.io.lqDeq)
   io.toLsqEnqCtrl.lqRecoverStall.foreach(_ := loadQueue.io.lqRecoverStall)
@@ -303,10 +274,13 @@ class LsqWrapper(implicit p: Parameters) extends XSModule
   io.issuePtrExt := storeQueue.io.toLoadQueue.stAddrReadySqPtr
 
   // to rob
-  io.rob.mmioBusy                  := RegNext(storeQueue.io.toRob.mmioBusy || loadQueue.io.rob.mmioBusy)
-  io.rob.mmioPrecommitAdvance      := RegNext(loadQueue.io.rob.mmioPrecommitAdvance || storeQueue.io.toRob.mmioPrecommitAdvance)
+  val loadAdvance = loadQueue.io.rob.mmioPrecommitAdvance
+  val storeAdvance = storeQueue.io.toRob.mmioPrecommitAdvance
 
-  assert(!(loadQueue.io.rob.mmioPrecommitAdvance && storeQueue.io.toRob.mmioPrecommitAdvance), "Load and store must not advance the same MMIO precommit pointer")
+  io.rob.mmioPrecommitAdvance := RegNext(loadAdvance || storeAdvance, false.B)
+  io.rob.mmioBusy             := RegNext(storeQueue.io.toRob.mmioBusy || loadQueue.io.rob.mmioBusy)
+
+  assert(!(loadAdvance && storeAdvance), "Load and store must not advance the same MMIO precommit pointer")
   // naive uncache arbiter
   val s_idle :: s_load :: s_store :: Nil = Enum(3)
   val pendingstate = RegInit(s_idle)
@@ -346,11 +320,10 @@ class LsqWrapper(implicit p: Parameters) extends XSModule
   loadQueue.io.uncache.idResp.valid := false.B
   storeQueue.io.toUncacheBuffer.resp.valid := false.B
   storeQueue.io.toUncacheBuffer.idResp.valid := false.B
-    when(selectLq) {
-      io.uncache.req <> loadQueue.io.uncache.req
-    }.elsewhen(storeCanSend) {
-      io.uncache.req <> storeQueue.io.toUncacheBuffer.req
-    }
+  when(selectLq) {
+    io.uncache.req <> loadQueue.io.uncache.req
+  }.elsewhen(storeCanSend) {
+    io.uncache.req <> storeQueue.io.toUncacheBuffer.req
   }
   when (io.uncache.resp.bits.is2lq) {
     io.uncache.resp <> loadQueue.io.uncache.resp
@@ -362,9 +335,6 @@ class LsqWrapper(implicit p: Parameters) extends XSModule
   }.otherwise {
     storeQueue.io.toUncacheBuffer.idResp <> io.uncache.idResp
   }
-
-  activeMmioQueue.io.deq.valid := io.uncache.resp.fire && !io.uncache.resp.bits.nc
-  activeMmioQueue.io.deq.bits := io.uncache.resp.bits.robIdx
 
   loadQueue.io.debugTopDown <> io.debugTopDown
   loadQueue.io.replayAllocate <> io.replayAllocate

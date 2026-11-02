@@ -86,27 +86,7 @@ class UnalignQueueIO(implicit p: Parameters) extends MemBlockBundle {
 class StoreMmioQueueIO(implicit p: Parameters) extends MemBlockBundle {
   val sqIdx              = new SqPtr
   val robIdx             = new RobPtr
-  val paddr              = UInt(PAddrBits.W)
   val mmioMeta           = new MmioMetaBundle
-}
-
-class ActiveMmioScanReqIO(implicit p: Parameters) extends MemBlockBundle {
-  val robIdx             = new RobPtr
-  val isLoad             = Bool()
-  val mmioMeta           = new MmioMetaBundle
-}
-
-class ActiveMmioScanRespIO(implicit p: Parameters) extends MemBlockBundle {
-  val robIdx             = new RobPtr
-  val mmioCanSend        = Bool()
-  val isLoad             = Bool()
-  val isChannel1         = Bool()
-}
-
-class ActiveMmioScanIO(implicit p: Parameters) extends MemBlockBundle {
-  val req                = DecoupledIO(new ActiveMmioScanReqIO)
-  val resp               = Flipped(DecoupledIO(new ActiveMmioScanRespIO))
-  val empty              = Input(Bool())
 }
 
 class StaUopInfo(implicit p: Parameters) extends MemBlockBundle {
@@ -226,7 +206,6 @@ class StoreQueueIO(val param: ExeUnitParams) (implicit p: Parameters) extends Me
   val forward            = Flipped(Vec(LoadPipelineWidth, new SQForward)) // from loadUnit, forward query
   val toRob              = Output(new toRobIO) // write store request to uncacheBuffer
   val toUncacheBuffer    = new UncacheWordIO
-  val activeMmioScan     = new ActiveMmioScanIO
   val writeBack          = DecoupledIO(new MemToRob(param))// to backend , used to writeback uop when request is mmio, cmo.
   val wfi                = Flipped(new WfiReqBundle)
   val sqEmpty            = Output(Bool())
@@ -252,7 +231,6 @@ class PhysicalStoreQueueIO(val param: ExeUnitParams) (implicit p: Parameters) ex
   val fromVirtualStoreQueue = Flipped(new VirtualStoreQueueToPhysicalQueueIO(new SqPtr))
   val toRob              = Output(new toRobIO)
   val toUncacheBuffer    = new UncacheWordIO // write store request to uncacheBuffer
-  val activeMmioScan     = new ActiveMmioScanIO
   val mmioPrecommitPtr   = Input(new RobPtr)
   val writeBack          = DecoupledIO(new MemToRob(param)) // to backend , used to writeback uop when request is mmio, cmo
   val wfi                = Flipped(new WfiReqBundle)

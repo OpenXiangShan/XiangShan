@@ -699,7 +699,6 @@ class StoreUnitS2(param: ExeUnitParams)(
   io.toMmioQueue.bits.mmioMeta.region       := mmio_region
   io.toMmioQueue.bits.sqIdx                 := uop.sqIdx
   io.toMmioQueue.bits.robIdx                := uop.robIdx
-  io.toMmioQueue.bits.paddr                 := in.paddr.get
 
   io.mmioReplay.valid := mmioQueueReplay
   io.mmioReplay.bits.hit := false.B

@@ -921,7 +921,6 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
       val fromMmioQueue    = Flipped(DecoupledIO(new Bundle {
         val mmioMeta      = new MmioMetaBundle
         val sqIdx         = new SqPtr
-        val isChannel1    = Bool()
       }))
       // for debug
       val diffStore       = Option.when(debugEn)(Flipped(new DiffStoreIO))
@@ -1086,7 +1085,7 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
       }
       is(UncacheState.sendReq) {
         when(io.toUncacheBuffer.req.fire) {
-          isChannel1       := isMMIO && io.fromMmioQueue.bits.isChannel1
+          isChannel1       := isMMIO && io.fromMmioQueue.bits.mmioMeta.order && io.fromMmioQueue.bits.mmioMeta.channel === 1.U
           uncacheStateNext := UncacheState.waitReqAck
         }
       }
@@ -1133,7 +1132,9 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
     io.toUncacheBuffer.req.bits.memBackTypeMM := isMemoryRegion
     io.toUncacheBuffer.req.bits.nc            := isNC //TODO: remove it, why not use memBackTypeMM ?!
     io.toUncacheBuffer.req.bits.id            := brodenId
-
+    io.toUncacheBuffer.req.bits.mmioMeta      := 0.U.asTypeOf(new MmioMetaBundle)
+  
+    when(isMMIO) { io.toUncacheBuffer.req.bits.mmioMeta := io.fromMmioQueue.bits.mmioMeta}
     io.fromMmioQueue.ready                    := uncacheState === UncacheState.sendReq && isMMIO && mmioHeadMatch && io.toUncacheBuffer.req.ready
     // resp
     io.toUncacheBuffer.resp.ready             := true.B
@@ -1625,11 +1626,9 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
       val fromSQ = new Bundle {
         val addrReadyPtr = Input(new SqPtr)
       }
-      val activeMmioScan = new ActiveMmioScanIO
       val toDeqModule    = DecoupledIO(new Bundle {
         val mmioMeta       = new MmioMetaBundle
         val sqIdx          = new SqPtr
-        val isChannel1     = Bool()
       })
     })
     private val enqWidth: Int  = io.fromStaS2.length
@@ -1650,7 +1649,6 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
     private val canEnq     = io.fromStaS2.map{case port => port.fire} // one-hot
     private val doEnq      = canEnq.reduce(_ || _)
     private val doEnqReq   = Mux1H(canEnq, io.fromStaS2.map(_.bits))
-    private val activeMmioEmpty = io.activeMmioScan.empty
 
     when(doEnq) {
       entries(enqPtr.value).mmioMeta := doEnqReq.mmioMeta
@@ -1689,43 +1687,12 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
     XSError(enqPtr < deqPtr && !full, s"Something wrong in MmioQueue!\n")
 
     private val isChannel1 = headEntry.mmioMeta.order && headEntry.mmioMeta.channel === 1.U
-    private val scanPending = RegInit(false.B)
-    private val mmioGranted = RegInit(false.B)
     private val headValid = !empty && allocated(deqPtr.value)
     private val headCancel = needCancel(deqPtr.value)
-    private val setGrant = io.activeMmioScan.resp.fire && io.activeMmioScan.resp.bits.mmioCanSend
-
-    private val canScan = !empty && allocated(deqPtr.value) && !needCancel(deqPtr.value) &&
-                          headEntry.robIdx === io.mmioPrecommitPtr && !scanPending && !mmioGranted && (
-                          !isChannel1 ||
-                          activeMmioEmpty)
-
-    when (io.activeMmioScan.req.fire) {
-      scanPending := true.B
-    }.elsewhen (io.activeMmioScan.resp.fire) {
-      scanPending := false.B
-    }
-
-    when (io.toDeqModule.fire || needCancel(deqPtr.value)) {
-      mmioGranted := false.B
-    }.elsewhen (setGrant) {
-      mmioGranted := true.B
-    }
-
-    when(io.activeMmioScan.resp.fire && scanPending && !empty && allocated(deqPtr.value) && !needCancel(deqPtr.value)) {
-      assert(io.activeMmioScan.resp.bits.robIdx === headEntry.robIdx, "activeMmioScan mismatch with headEntry")
-    }
-    // connection
-    io.activeMmioScan.req.bits.mmioMeta     := headEntry.mmioMeta
-    io.activeMmioScan.req.bits.robIdx       := headEntry.robIdx
-    io.activeMmioScan.req.bits.isLoad       := false.B
-    io.activeMmioScan.req.valid             := canScan
-    io.activeMmioScan.resp.ready            := true.B
 
     io.toDeqModule.bits.mmioMeta                  := headEntry.mmioMeta
     io.toDeqModule.bits.sqIdx                     := headEntry.sqIdx
-    io.toDeqModule.bits.isChannel1                := isChannel1
-    io.toDeqModule.valid                          := !empty && allocated(deqPtr.value) && !needCancel(deqPtr.value) && mmioGranted
+    io.toDeqModule.valid                          := headValid && !headCancel && headEntry.robIdx === io.mmioPrecommitPtr
     io.fromStaS2.map{case sink =>
       sink.ready := !full && io.fromSQ.addrReadyPtr === sink.bits.sqIdx && !io.redirect.valid
     }
@@ -1836,7 +1803,6 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
   deqModule.io.validCnt         := virtualValidCount
   io.exceptionInfo              := deqModule.io.exceptionInfo
   deqModule.io.fromMmioQueue    <> mmioQueue.io.toDeqModule
-  io.activeMmioScan             <> mmioQueue.io.activeMmioScan
 
   // unalignQueue connection
   unalignQueue.io.redirect            := io.fromVirtualStoreQueue.redirectPtr
@@ -2059,7 +2025,7 @@ class PhysicalStoreQueue(implicit p: Parameters) extends PhysicalStoreQueueBase 
        * */
     }//  don't need to set false for low power, it will be set every instruction.
 
-    XSError(!mmioSet && !memBackTypeSet && !hasExceptionSet && staReValid, s"mmio not set but memBackTypeMM is zero! ${i}\n")
+    XSError(!mmioSet && !ncSet && !memBackTypeSet && !hasExceptionSet && staReValid, s"mmio not set but memBackTypeMM is zero! ${i}\n")
 
     /*================================================================================================================*/
     /*=============================================== std ctrl =======================================================*/
@@ -2368,7 +2334,6 @@ class StoreQueue(implicit p: Parameters) extends LSQModule with HasPerfEvents {
   io.toUncacheBuffer <> physicalQueue.io.toUncacheBuffer
   io.toDCache        <> physicalQueue.io.toDCache
   io.toRob           <> physicalQueue.io.toRob
-  io.activeMmioScan  <> physicalQueue.io.activeMmioScan
   io.sbufferCtrl     <> physicalQueue.io.sbufferCtrl
   io.toLoadQueue     <> physicalQueue.io.toLoadQueue
   io.writeBack       <> physicalQueue.io.writeBack

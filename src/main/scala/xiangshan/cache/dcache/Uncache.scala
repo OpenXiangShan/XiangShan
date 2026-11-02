@@ -124,13 +124,13 @@ class UncacheEntry(implicit p: Parameters) extends UncacheBundle {
     r.data := Mux(isLoadMmio && respError, 0.U, resp_fwd_data)
     r.id := eid
     r.robIdx := robIdx
-    r.nderr := resp_nderr
+    r.nderr := resp_nderr && nc
     r.nc := nc
     r.is2lq := cmd === MemoryOpConstants.M_XRD
     r.miss := false.B
     r.replay := false.B
     r.tag_error := false.B
-    r.error := resp_derr
+    r.error := resp_derr && nc
     r
   }
 }
@@ -175,6 +175,11 @@ class UncacheEntryState(implicit p: Parameters) extends DCacheBundle {
     waitSame := false.B
     waitReturn := false.B
   }
+}
+class UncacheMmioMetaEntry(implicit p: Parameters) extends UncacheBundle {
+  val valid     = Bool()
+  val sid       = UInt(UncacheBufferIndexWidth.W)
+  val mmioMeta  = new MmioMetaBundle
 }
 
 class UncacheIO(implicit p: Parameters) extends DCacheBundle {
@@ -238,13 +243,14 @@ class UncacheImp(outer: Uncache)extends LazyModuleImp(outer)
   /******************************************************************
    * Data Structure
    ******************************************************************/
+  require(ActiveMmioSize <= UncacheBufferSize)
 
   val entries = Reg(Vec(UncacheBufferSize, new UncacheEntry))
   val states = RegInit(VecInit(Seq.fill(UncacheBufferSize)(0.U.asTypeOf(new UncacheEntryState))))
   val s_idle :: s_inflight :: s_wait_return :: Nil = Enum(3)
   val uState = RegInit(s_idle)
   val noPending = RegInit(VecInit(Seq.fill(UncacheBufferSize)(true.B)))
-
+  val mmioMetaStatus = RegInit(VecInit(Seq.fill(ActiveMmioSize)(0.U.asTypeOf(new UncacheMmioMetaEntry))))
   // drain buffer
   val entriesEmpty = Wire(Bool())
   val empty = Wire(Bool())
@@ -371,11 +377,26 @@ class UncacheImp(outer: Uncache)extends LazyModuleImp(outer)
   val (e0_allocIdx, e0_canAlloc) = PriorityEncoderWithFlag(e0_invalidVec)
   val e0_allocWaitSame = e0_allocWaitSameVec.reduce(_ || _)
   val e0_sid = Mux(e0_canMerge, e0_mergeIdx, e0_allocIdx)
+
+  val mmioMetaFreeVec = VecInit(mmioMetaStatus.map(entry => !entry.valid))
+  val (mmioMetaAllocIdx, mmioMetaCanAlloc) = PriorityEncoderWithFlag(mmioMetaFreeVec)
+  
+  val e0_isMMIO = !e0_req.nc
+  val e0_isChannel1 = e0_isMMIO && e0_req.mmioMeta.order && e0_req.mmioMeta.channel === 1.U
+  val activeMmio = VecInit(mmioMetaStatus.map(_.valid)).asUInt.orR
+  val activeChannel1 = VecInit(mmioMetaStatus.map { entry => entry.valid && entry.mmioMeta.order && entry.mmioMeta.channel === 1.U}).asUInt.orR
+  val sameGroupConflict = VecInit(mmioMetaStatus.map { entry => entry.valid && entry.mmioMeta.order &&
+                          Mux(e0_req.mmioMeta.channel === 0.U,
+                          entry.mmioMeta.channel === 0.U && entry.mmioMeta.region === e0_req.mmioMeta.region,
+                          entry.mmioMeta.channel === e0_req.mmioMeta.channel)}).asUInt.orR
+  val e0_orderReject = e0_req_valid && e0_isMMIO && (activeChannel1 ||
+                      (e0_isChannel1 && activeMmio) ||
+                      (e0_req.mmioMeta.order && sameGroupConflict))
+  val e0_mmioMetaReject = e0_req_valid && e0_isMMIO && !mmioMetaCanAlloc
   // During a drain, only the request already captured by the skid buffer may
   // enter e0. New LSQ requests are stopped at the skid input.
-  val e0_reject = (do_uarch_drain && !skidOccupied) ||
-    (!e0_canMerge && !e0_invalidVec.asUInt.orR) || e0_rejectVec.reduce(_ || _)
-  req_ready := !e0_reject
+  // Reject an MMIO request at e0 if no MMIO metadata entry is available or an MMIO ordering conflict exists.
+  val e0_reject = do_uarch_drain || (!e0_canMerge && !e0_invalidVec.asUInt.orR) || e0_rejectVec.reduce(_ || _) || e0_orderReject || e0_mmioMetaReject
 
   // e0_fire is used to guarantee that it will not be rejected
   when(e0_canMerge && e0_fire){
@@ -388,13 +409,21 @@ class UncacheImp(outer: Uncache)extends LazyModuleImp(outer)
     }
   }
 
+  when(e0_fire && e0_isMMIO) {
+    mmioMetaStatus(mmioMetaAllocIdx).valid    := true.B
+    mmioMetaStatus(mmioMetaAllocIdx).sid      := e0_sid
+    mmioMetaStatus(mmioMetaAllocIdx).mmioMeta := e0_req.mmioMeta
+  assert(e0_canAlloc && !e0_canMerge, "MMIO must allocate a new Uncache entry")
+  }
+
+  req_ready := !e0_reject
+
   /* e1: return accept */
   io.lsq.idResp.valid := RegNext(e0_fire)
   io.lsq.idResp.bits.mid := RegEnable(e0_req.id, e0_fire)
   io.lsq.idResp.bits.sid := RegEnable(e0_sid, e0_fire)
   io.lsq.idResp.bits.is2lq := RegEnable(!isStore(e0_req.cmd), e0_fire)
   io.lsq.idResp.bits.nc := RegEnable(e0_req.nc, e0_fire)
-  io.lsq.idResp.bits.robIdx := RegEnable(e0_req.robIdx, e0_fire)
 
   /******************************************************************
    * Uncache Req
@@ -487,7 +516,7 @@ class UncacheImp(outer: Uncache)extends LazyModuleImp(outer)
       }
     )
   }
-  io.busError.ecc_error.valid := mem_grant.fire && !(!isStore(entries(mem_grant.bits.source)) && entries(mem_grant.bits.source).nc) &&
+  io.busError.ecc_error.valid := mem_grant.fire && (isStore(entries(mem_grant.bits.source)) || !entries(mem_grant.bits.source).nc) &&
     (mem_grant.bits.denied || mem_grant.bits.corrupt)
   io.busError.ecc_error.bits := entries(mem_grant.bits.source).addr >> blockOffBits << blockOffBits
 
@@ -500,10 +529,15 @@ class UncacheImp(outer: Uncache)extends LazyModuleImp(outer)
   val (r0_canSentIdx, r0_canSent) = PriorityEncoderWithFlag(r0_canSentVec)
   resp.valid := r0_canSent
   resp.bits := entries(r0_canSentIdx).toUncacheWordResp(r0_canSentIdx)
+  val mmioMetaRespMatch = VecInit(mmioMetaStatus.map { entry => entry.valid && entry.sid === resp.bits.id})
   when(resp.fire){
     states(r0_canSentIdx).updateReturn()
   }
-
+  for (i <- 0 until ActiveMmioSize) {
+    when(resp.fire && mmioMetaRespMatch(i)) {
+      mmioMetaStatus(i).valid := false.B
+    }
+  }
 
   /******************************************************************
    * Buffer Flush

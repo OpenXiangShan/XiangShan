@@ -1152,7 +1152,6 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
        !uncacheIdResp.bits.nc || uncacheState === s_scalar_uncache) {
     lsq.io.uncache.resp <> uncacheResp
     lsq.io.uncache.idResp <> uncacheIdResp
-    }
   }
   // delay dcache refill for 1 cycle for better timing
   AddPipelineReg(uncacheReq, uncache.io.lsq.req, false.B)
