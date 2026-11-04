@@ -265,8 +265,11 @@ trait PMPMatchMethod extends PMPConst { this: PMPEntry =>
   * with one more elements mask to help napot match
   * TODO: make mask an element, not an method, for timing opt
   */
-class PMPEntry(implicit p: Parameters) extends PMPBase with PMPMatchMethod {
+class PMPEntry(implicit p: Parameters) extends PMPBase with PMPMatchMethod with HasXSParameter {
   val mask = UInt(PMPAddrBits.W) // help to match in napot
+  val mmio_order   = Bool()
+  val mmio_channel = UInt(MmioChannelWidth.W)
+  val mmio_region  = UInt(MmioRegionWidth.W)
 
   def write_addr(next: PMPConfig, mask: UInt)(paddr: UInt) = {
     mask := Mux(!cfg.addr_locked(next), match_mask(paddr), mask)
@@ -283,6 +286,9 @@ class PMPEntry(implicit p: Parameters) extends PMPBase with PMPMatchMethod {
     this.cfg := cfg
     this.addr := addr
     this.mask := mask
+    this.mmio_order   := false.B
+    this.mmio_channel := 0.U
+    this.mmio_region  := 0.U
   }
 }
 
@@ -356,6 +362,7 @@ class PMP(implicit p: Parameters) extends PMPXSModule with HasXSParameter with P
 
   val pmpMapping = pmp_gen_mapping(pmp_init, NumPMPReal, CSRs.pmpcfg0, CSRs.pmpaddr0, pmp)
   val pmaMapping = pmp_gen_mapping(pma_init, NumPMAReal, PmacfgBase, PmaaddrBase, pma)
+  connectPmaMmioMeta(pma)
   val mapping = pmpMapping ++ pmaMapping
 
   val rdata = Wire(UInt(PMXLEN.W))
@@ -382,12 +389,15 @@ class PMPReqBundle(lgMaxSize: Int = 3)(implicit p: Parameters) extends PMPBundle
 
 }
 
-class PMPRespBundle(implicit p: Parameters) extends PMPBundle {
+class PMPRespBundle(implicit p: Parameters) extends PMPBundle with HasXSParameter {
   val ld = Output(Bool())
   val st = Output(Bool())
   val instr = Output(Bool())
   val mmio = Output(Bool())
   val atomic = Output(Bool())
+  val mmio_order = Output(Bool())
+  val mmio_channel = Output(UInt(MmioChannelWidth.W))
+  val mmio_region  = Output(UInt(MmioRegionWidth.W))
 
   def |(resp: PMPRespBundle): PMPRespBundle = {
     val res = Wire(new PMPRespBundle())
@@ -396,6 +406,9 @@ class PMPRespBundle(implicit p: Parameters) extends PMPBundle {
     res.instr := this.instr || resp.instr
     res.mmio := this.mmio || resp.mmio
     res.atomic := this.atomic || resp.atomic
+    res.mmio_order   := this.mmio_order || resp.mmio_order
+    res.mmio_channel := this.mmio_channel | resp.mmio_channel
+    res.mmio_region  := this.mmio_region | resp.mmio_region
     res
   }
 }
@@ -408,6 +421,9 @@ trait PMPCheckMethod extends PMPConst {
     resp.instr := (TlbCmd.isExec(cmd) || TlbCmd.isReadExec(cmd)) && !cfg.x
     resp.mmio := false.B
     resp.atomic := false.B
+    resp.mmio_order := false.B
+    resp.mmio_channel := 0.U
+    resp.mmio_region  := 0.U
     resp
   }
 
@@ -594,7 +610,7 @@ class PMPChecker
 
   val cmd = if(leaveHitMux) RegEnable(req.cmd, io.req.valid) else req.cmd
   val resp_pmp = pmp_check(cmd, res_pmp.cfg)
-  val resp_pma = pma_check(cmd, res_pma.cfg)
+  val resp_pma = pma_check(cmd, res_pma)
 
   def keyid_check(leaveHitMux: Boolean = false, valid: Bool = true.B, addr: UInt) = {
     val resp = Wire(new PMPRespBundle)
@@ -604,6 +620,9 @@ class PMPChecker
     resp.instr := keyid_nz && !io.check_env.cmode && (io.check_env.mode < 3.U) && io.check_env.keyIDen
     resp.mmio := false.B
     resp.atomic := false.B
+    resp.mmio_order   := false.B
+    resp.mmio_channel := 0.U
+    resp.mmio_region  := 0.U
     if (leaveHitMux) {
       RegEnable(resp, valid)
     } else {

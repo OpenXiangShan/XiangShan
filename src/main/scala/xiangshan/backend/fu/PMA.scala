@@ -48,7 +48,10 @@ case class PMAConfigEntry(
   a: Int = 0,
   x: Boolean = false,
   w: Boolean = false,
-  r: Boolean = false
+  r: Boolean = false,
+  mmio_order: Boolean = true,
+  mmio_channel: Int = 0,
+  mmio_region: Int = 0
 )
 
 trait PMAConst extends PMPConst
@@ -72,7 +75,7 @@ trait MMPMAMethod extends PMAConst with PMAMethod with PMPReadWriteMethodBare {
     for (i <- pma.indices) {
       pma(i).gen(cfg(i), addr(i), mask(i))
     }
-
+    connectPmaMmioMeta(pma)
     val blankCfg = PMXLEN == 32
     val cfg_index_wrapper = (0 until num by 4).zip((0 until num by 4).map(a => blankCfg || (a % pmaCfgPerCSR == 0)))
     val cfg_map = (cfg_index_wrapper).map{ case(i, notempty) => {
@@ -206,18 +209,35 @@ trait PMAMethod extends PMAConst {
   def shift_addr(addr: BigInt) = {
     addr >> 2
   }
+
+  def connectPmaMmioMeta(entries: Vec[PMPEntry]): Unit = {
+    val configs = (
+      PMAConfigs ++
+        Seq.fill(entries.length - PMAConfigs.length)(PMAConfigEntry(0))
+    ).reverse
+
+    entries.zip(configs).foreach { case (entry, conf) =>
+      entry.mmio_order   := conf.mmio_order.B
+      entry.mmio_channel := conf.mmio_channel.U
+      entry.mmio_region  := conf.mmio_region.U
+    }
+  }
 }
 
 trait PMACheckMethod extends PMPConst {
-  def pma_check(cmd: UInt, cfg: PMPConfig) = {
-    val resp = Wire(new PMPRespBundle)
-    resp.ld := (TlbCmd.isRead(cmd) || TlbCmd.isReadExec(cmd)) && !cfg.r || cmd === TlbCmd.atom_read && !cfg.atomic
-    resp.st := Mux(TlbCmd.isAmo(cmd), !cfg.atomic || !cfg.w, Mux(TlbCmd.isWrite(cmd), !cfg.w, false.B))
-    resp.instr := (TlbCmd.isExec(cmd) || TlbCmd.isReadExec(cmd)) && !cfg.x
-    resp.mmio := !cfg.c
-    resp.atomic := cfg.atomic
-    resp
-  }
+  def pma_check(cmd: UInt, entry: PMPEntry): PMPRespBundle = {
+  val cfg = entry.cfg
+  val resp = Wire(new PMPRespBundle)
+  resp.ld := (TlbCmd.isRead(cmd) || TlbCmd.isReadExec(cmd)) && !cfg.r || cmd === TlbCmd.atom_read && !cfg.atomic
+  resp.st := Mux(TlbCmd.isAmo(cmd), !cfg.atomic || !cfg.w, Mux(TlbCmd.isWrite(cmd), !cfg.w, false.B))
+  resp.instr := (TlbCmd.isExec(cmd) || TlbCmd.isReadExec(cmd)) && !cfg.x
+  resp.mmio  := !cfg.c
+  resp.atomic := cfg.atomic
+  resp.mmio_order   := entry.mmio_order
+  resp.mmio_channel := entry.mmio_channel
+  resp.mmio_region  := entry.mmio_region
+  resp
+}
 
   def pma_match_res(leaveHitMux: Boolean = false, valid: Bool = true.B)(
     addr: UInt,
