@@ -6,6 +6,8 @@ import zhujiang.device.AxiDeviceParams
 
 object ZhuJiangNoCTopology {
   private val MemoryOutstanding = 64
+  private val HermesEntries = 32
+  private val HermesOutstanding = 8
 
   def apply(numCores: Int, base: ZJParameters = ZJParameters()): ZJParameters = {
     apply(numCores, base, base.cfgAxiDataBits)
@@ -31,7 +33,13 @@ object ZhuJiangNoCTopology {
     NodeParam(nodeType = NodeType.HF, bankId = 1, hfpId = 1),
     NodeParam(
       nodeType = NodeType.S,
-      axiDevParams = Some(AxiDeviceParams(outstanding = MemoryOutstanding, wrapper = "south", attr = "mem_0"))
+      axiDevParams = Some(AxiDeviceParams(
+        outstanding = MemoryOutstanding,
+        wrapper = "south",
+        attr = "mem_0",
+        hermesEntries = HermesEntries,
+        hermesOutstanding = HermesOutstanding
+      ))
     ),
     NodeParam(nodeType = NodeType.HF, bankId = 0, hfpId = 1),
     NodeParam(nodeType = NodeType.M, axiDevParams = Some(AxiDeviceParams(wrapper = "misc", attr = "hwa"))),
@@ -48,7 +56,13 @@ object ZhuJiangNoCTopology {
     NodeParam(nodeType = NodeType.HF, bankId = 1, hfpId = 1),
     NodeParam(
       nodeType = NodeType.S,
-      axiDevParams = Some(AxiDeviceParams(outstanding = MemoryOutstanding, wrapper = "south", attr = "mem_0"))
+      axiDevParams = Some(AxiDeviceParams(
+        outstanding = MemoryOutstanding,
+        wrapper = "south",
+        attr = "mem_0",
+        hermesEntries = HermesEntries,
+        hermesOutstanding = HermesOutstanding
+      ))
     ),
     NodeParam(nodeType = NodeType.HF, bankId = 0, hfpId = 1),
     NodeParam(nodeType = NodeType.M, axiDevParams = Some(AxiDeviceParams(wrapper = "misc", attr = "hwa"))),

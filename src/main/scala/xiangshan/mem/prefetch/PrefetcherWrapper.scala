@@ -100,6 +100,7 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
     val l1_pf_to_l1 = DecoupledIO(new L1PrefetchReq())
     val l1_pf_to_l2 = Output(new xscache.coupledL2.PrefetchRecv())
     val l1_pf_to_l3 = Output(new xscache.coupledL2.PrefetchRecv())
+    val hermesReq = Decoupled(new xscache.coupledL2.HermesRequest)
     val l2_fdbk_pf_ctrl = Input(new xscache.coupledL2.L2ToL1PfCtrl)
     // TODO: l2_pf degree control internally
   })
@@ -133,6 +134,17 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
   hermesL1.io.enable := l1D_pf_enable && hermesL1Enable.orR
   hermesL1.io.train := io.trainSource.s3_load
   hermesL1.io.l2Feedback := io.l2_fdbk_pf_ctrl.hermesFeedback
+  val streamDdrValid = WireDefault(false.B)
+  val streamDdrAddr = WireDefault(0.U(64.W))
+  val streamDdrHermes = Wire(Decoupled(new xscache.coupledL2.HermesRequest))
+  streamDdrHermes.valid := streamDdrValid
+  streamDdrHermes.bits.addr := streamDdrAddr
+  streamDdrHermes.bits.pc := 0.U
+  streamDdrHermes.bits.source := MemReqSource.Prefetch2L2Stream.id.U
+  val hermesIssueArb = Module(new RRArbiter(new xscache.coupledL2.HermesRequest, 2))
+  hermesIssueArb.io.in(0) <> hermesL1.io.issue
+  hermesIssueArb.io.in(1) <> streamDdrHermes
+  io.hermesReq <> hermesIssueArb.io.out
 
   // init
   io.tlb_req.foreach{ x =>
@@ -290,6 +302,9 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
       Cat(pf.io.l1_req.bits.confidence, 0.U(2.W)), "ss_l1")
     gatePfReq(l2_pf_arb.io.in(IdxStreamStride), pf.io.l2_req, pf.io.l2_req.bits.pfConf, "ss_l2")
     gatePfReq(l3_pf_arb.io.in(IdxStreamStride), pf.io.l3_req, pf.io.l3_req.bits.pfConf, "ss_l3")
+    streamDdrValid := pf.ddr_req.valid
+    streamDdrAddr := pf.ddr_req.bits.addr
+    pf.ddr_req.ready := streamDdrHermes.ready
   })
 
   val bertiOpt: Option[BertiPrefetcher] = if(HasBerti) Some(Module(new BertiPrefetcher())) else None
@@ -346,7 +361,7 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
    *  stride, sms
    */
   l2_pf_req <> Pipeline(in = l2_pf_arb.io.out, depth = L2_PF_REG_CNT, name = Some("pf_to_l2cache_reg"))
-  l2_pf_req.ready := !hermesL1.io.issueValid
+  l2_pf_req.ready := true.B
 
   // load/store prefetch to l3 cache
   l3_pf_req <> Pipeline(in = l3_pf_arb.io.out, depth = L3_PF_REG_CNT, name = Some("pf_to_l3cache_reg"))
@@ -354,16 +369,12 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
 
   io.fromDCache.sms_agt_evict_req.ready := false.B
 
-  io.l1_pf_to_l2.addr_valid := hermesL1.io.issueValid || l2_pf_req.valid
-  io.l1_pf_to_l2.addr := Mux(hermesL1.io.issueValid, hermesL1.io.issuePaddr, l2_pf_req.bits.addr)
-  io.l1_pf_to_l2.pc := Mux(hermesL1.io.issueValid, hermesL1.io.issuePc, 0.U)
-  io.l1_pf_to_l2.pf_source := Mux(
-    hermesL1.io.issueValid,
-    MemReqSource.CPULoadData.id.U,
-    l2_pf_req.bits.source
-  )
+  io.l1_pf_to_l2.addr_valid := l2_pf_req.valid
+  io.l1_pf_to_l2.addr := l2_pf_req.bits.addr
+  io.l1_pf_to_l2.pc := 0.U
+  io.l1_pf_to_l2.pf_source := l2_pf_req.bits.source
   io.l1_pf_to_l2.pf_en := RegNextN(io.pfCtrlFromCSR.l2_pf_enable, L2_PF_REG_CNT, Some(true.B))
-  io.l1_pf_to_l2.hermes := hermesL1.io.issueValid
+  io.l1_pf_to_l2.hermes := false.B
 
   io.l1_pf_to_l3.addr_valid := l3_pf_req.valid
   io.l1_pf_to_l3.addr := l3_pf_req.bits.addr

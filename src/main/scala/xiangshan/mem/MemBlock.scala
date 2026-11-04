@@ -342,6 +342,8 @@ class MemBlockInlined()(implicit p: Parameters) extends LazyModule
   // NOTE: we currently only use one output port to L2 and L3 prefetch sender respectively
   val l2_pf_sender_opt = if (coreParams.prefetcher.nonEmpty)
     Some(BundleBridgeSource(() => new PrefetchRecv)) else None
+  val hermes_sender_opt = if (coreParams.prefetcher.nonEmpty)
+    Some(BundleBridgeSource(() => Decoupled(new xscache.coupledL2.HermesRequest))) else None
   val l3_pf_sender_opt = if (coreParams.prefetcher.nonEmpty)
     Some(BundleBridgeSource(() => new PrefetchRecv)) else None
   val frontendBridge = LazyModule(new FrontendBridge)
@@ -802,6 +804,10 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     prefetcher.io.pmp_resp(i) := pmp_check(k).resp
   }
   l1_pf_req <> prefetcher.io.l1_pf_to_l1
+  outer.hermes_sender_opt match {
+    case Some(sender) => sender.out.head._1 <> prefetcher.io.hermesReq
+    case None => prefetcher.io.hermesReq.ready := true.B
+  }
   outer.l2_pf_sender_opt.foreach(_.out.head._1.addr_valid := prefetcher.io.l1_pf_to_l2.addr_valid)
   outer.l2_pf_sender_opt.foreach(_.out.head._1.addr := prefetcher.io.l1_pf_to_l2.addr)
   outer.l2_pf_sender_opt.foreach(_.out.head._1.pc := prefetcher.io.l1_pf_to_l2.pc)

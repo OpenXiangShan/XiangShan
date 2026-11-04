@@ -220,6 +220,7 @@ class MLPReqFilterBundle(implicit p: Parameters) extends XSBundle with HasL1Pref
   val source = new L1PrefetchSource()
   val debug_va_region = UInt(REGION_TAG_BITS.W)
   val confidence = UInt(1.W)
+  val isDdr = Bool()
 
   def reset(index: Int) = {
     tag := region_hash_tag(index.U)
@@ -230,6 +231,7 @@ class MLPReqFilterBundle(implicit p: Parameters) extends XSBundle with HasL1Pref
     source.value := L1_HW_PREFETCH_NULL
     debug_va_region := 0.U
     confidence := 0.U
+    isDdr := false.B
   }
 
   def tag_match(valid1: Bool, valid2: Bool, new_tag: UInt): Bool = {
@@ -284,6 +286,7 @@ class MLPReqFilterBundle(implicit p: Parameters) extends XSBundle with HasL1Pref
     res.source := x.source
     res.debug_va_region := x.region
     res.confidence := x.confidence
+    res.isDdr := x.isDdr
 
     res
   }
@@ -918,6 +921,7 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
     l3_pf_req_arb.io.in(i).valid := l3_array(i).can_send_pf(l3_valids(i), forward_sent_vec) && !evict
     l3_pf_req_arb.io.in(i).bits.addr := l3_array(i).get_pf_paddr(forward_sent_vec)
     l3_pf_req_arb.io.in(i).bits.pfConf := Cat(l3_array(i).confidence, 0.U(2.W))
+    l3_pf_req_arb.io.in(i).bits.isDdr := l3_array(i).isDdr
     l3_pf_req_arb.io.in(i).bits.source := MuxLookup(l3_array(i).source.value, MemReqSource.Prefetch2L3Unknown.id.U)(Seq(
       L1_HW_PREFETCH_STRIDE -> MemReqSource.Prefetch2L3Stride.id.U,
       L1_HW_PREFETCH_STREAM -> MemReqSource.Prefetch2L3Stream.id.U
@@ -990,6 +994,7 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
 }
 
 class L1Prefetcher(implicit p: Parameters) extends BasePrefecher with HasStreamPrefetchHelper with HasStridePrefetchHelper {
+  val ddr_req = IO(DecoupledIO(new L2PrefetchReq()))
   val pf_ctrl = IO(Input(Vec(L1PrefetcherNum, new PrefetchControlBundle)))
   val stride_train = IO(Flipped(Vec(backendParams.LduCnt + backendParams.HyuCnt, ValidIO(new TrainReqBundle()))))
   val l2PfqBusy = IO(Input(Bool()))
@@ -1003,6 +1008,9 @@ class L1Prefetcher(implicit p: Parameters) extends BasePrefecher with HasStreamP
   val stream_train_filter = Module(new TrainFilter(STREAM_FILTER_SIZE, "stream"))
   val stream_bit_vec_array = Module(new StreamBitVectorArray)
   val pf_queue_filter = Module(new MutiLevelPrefetchFilter)
+  val streamDdrEnable = Constantin.createRecord(
+    s"streamDdrPrefetchEnable${p(XSCoreParamsKey).HartId}", initValue = false
+  )
 
   // for now, if the stream is disabled, train and prefetch process will continue, without sending out and reqs
   // Stream 0, Stride 1
@@ -1082,10 +1090,24 @@ class L1Prefetcher(implicit p: Parameters) extends BasePrefecher with HasStreamP
   pf_queue_filter.io.l2_pf_addr.ready := io.l2_req.ready
 
   val l3_in_pmem = PmemRanges.map(_.cover(pf_queue_filter.io.l3_pf_addr.bits.addr)).reduce(_ || _)
-  io.l3_req.valid := pf_queue_filter.io.l3_pf_addr.valid && l3_in_pmem && io.enable
+  val l3_is_ddr = pf_queue_filter.io.l3_pf_addr.bits.isDdr
+  val l3_can_send = pf_queue_filter.io.l3_pf_addr.valid && l3_in_pmem && io.enable
+  val ddr_can_send = l3_can_send && l3_is_ddr && streamDdrEnable
+  io.l3_req.valid := l3_can_send && !l3_is_ddr
   io.l3_req.bits := pf_queue_filter.io.l3_pf_addr.bits
-  pf_queue_filter.io.l3_pf_addr.ready := io.l3_req.ready
+  ddr_req.valid := ddr_can_send
+  ddr_req.bits.addr := pf_queue_filter.io.l3_pf_addr.bits.addr
+  ddr_req.bits.source := MemReqSource.Prefetch2L2Stream.id.U
+  ddr_req.bits.pfConf := pf_queue_filter.io.l3_pf_addr.bits.pfConf
+  pf_queue_filter.io.l3_pf_addr.ready := Mux(
+    l3_is_ddr,
+    !streamDdrEnable || ddr_req.ready,
+    io.l3_req.ready
+  )
 
+  XSPerfAccumulate("stream_ddr_candidate", l3_can_send && l3_is_ddr)
+  XSPerfAccumulate("stream_ddr_enqueued", ddr_can_send && ddr_req.ready)
+  XSPerfAccumulate("stream_ddr_sent", ddr_req.fire)
   XSPerfAccumulate("l1_pf_issue_fire", io.l1_req.fire)
   XSPerfAccumulate("l2_pf_issue_fire", io.l2_req.fire)
   XSPerfAccumulate("l3_pf_issue_fire", io.l3_req.fire)

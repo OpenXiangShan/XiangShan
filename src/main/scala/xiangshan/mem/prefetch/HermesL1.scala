@@ -32,9 +32,7 @@ class HermesL1(implicit p: Parameters) extends PrefetchModule {
     val train = Input(Vec(LD_TRAIN_WIDTH, ValidIO(new TrainReqBundle())))
     val l2Feedback = Input(ValidIO(new xscache.coupledL2.HermesFeedback))
     val allow = Output(Bool())
-    val issueValid = Output(Bool())
-    val issuePaddr = Output(UInt(PAddrBits.W))
-    val issuePc = Output(UInt(VAddrBits.W))
+    val issue = Decoupled(new xscache.coupledL2.HermesRequest)
   })
 
   val weights = Seq.fill(5) {
@@ -47,6 +45,9 @@ class HermesL1(implicit p: Parameters) extends PrefetchModule {
   val pendingIndices = Reg(Vec(PendingEntries, Vec(5, UInt(TableBits.W))))
   val pendingScore = Reg(Vec(PendingEntries, SInt(ScoreBits.W)))
   val pendingPrediction = Reg(Vec(PendingEntries, Bool()))
+  val pendingQueued = RegInit(VecInit(Seq.fill(PendingEntries)(false.B)))
+  val pendingAge = Reg(Vec(PendingEntries, UInt(16.W)))
+  require(dcacheParameters.blockBytes == 64)
 
   private val TrainingNegativeThreshold = Constantin.createRecord(
     s"hermesL1TrainingNegative${p(XSCoreParamsKey).HartId}",
@@ -55,6 +56,10 @@ class HermesL1(implicit p: Parameters) extends PrefetchModule {
   private val TrainingPositiveThreshold = Constantin.createRecord(
     s"hermesL1TrainingPositive${p(XSCoreParamsKey).HartId}", initValue = 40
   )(ScoreBits - 1, 0).asSInt
+
+  def lineAddr(value: UInt): UInt = {
+    Cat(value(PAddrBits - 1, DCacheLineOffset), 0.U(DCacheLineOffset.W))
+  }
 
   def fold(value: UInt): UInt = {
     value(7, 0) ^ value(15, 8) ^ value(23, 16) ^ value(31, 24)
@@ -89,6 +94,7 @@ class HermesL1(implicit p: Parameters) extends PrefetchModule {
   val selectedPc = selectedTrain.bits.pc
   val selectedVaddr = selectedTrain.bits.vaddr
   val selectedPaddr = selectedTrain.bits.paddr
+  val selectedLineAddr = lineAddr(selectedPaddr)
   val selectedIndices = featureIndices(selectedPc, selectedVaddr)
   val selectedScore = score(selectedIndices)
   val selectedScoreNarrow = selectedScore(ScoreBits - 1, 0).asSInt
@@ -109,12 +115,30 @@ class HermesL1(implicit p: Parameters) extends PrefetchModule {
     history(0) := selectedPc
   }
   io.allow := !io.enable || allowReg
-  io.issueValid := io.enable && trainAny && selectedMiss && selectedAllow
-  io.issuePaddr := selectedPaddr
-  io.issuePc := selectedPc
+  val freePending = VecInit(pendingValid.map(valid => !valid))
+  val pendingLineMatch = VecInit(pendingValid.zip(pendingAddr).map {
+    case (valid, addr) => valid && addr === selectedLineAddr
+  }).asUInt.orR
+  // A pending entry represents a request admitted to the Hermes queue. A
+  // filtered miss must not consume the table, otherwise warmup can leave the
+  // table full and suppress every measured-window request.
+  val issueCandidate = io.enable && trainAny && selectedMiss && selectedAllow &&
+    freePending.asUInt.orR && !pendingLineMatch
+  val issueQ = Module(new Queue(new xscache.coupledL2.HermesRequest, entries = 8))
+  issueQ.io.enq.valid := issueCandidate
+  issueQ.io.enq.bits.addr := selectedLineAddr
+  issueQ.io.enq.bits.pc := selectedPc
+  issueQ.io.enq.bits.source := MemReqSource.CPULoadData.id.U
+  val queuedLineLive = VecInit(pendingValid.zip(pendingAddr).map {
+    case (valid, addr) => valid && addr === issueQ.io.deq.bits.addr
+  }).asUInt.orR
+  io.issue.valid := issueQ.io.deq.valid && queuedLineLive && io.enable
+  io.issue.bits := issueQ.io.deq.bits
+  issueQ.io.deq.ready := io.issue.ready || !queuedLineLive || !io.enable
 
+  val feedbackLineAddr = lineAddr(io.l2Feedback.bits.addr(PAddrBits - 1, 0))
   val pendingAddrMatchL2 = VecInit(pendingValid.zip(pendingAddr).map {
-    case (valid, addr) => valid && addr === io.l2Feedback.bits.addr(PAddrBits - 1, 0)
+    case (valid, addr) => valid && addr === feedbackLineAddr
   })
   val l2Match = io.l2Feedback.valid && pendingAddrMatchL2.asUInt.orR
 
@@ -136,7 +160,7 @@ class HermesL1(implicit p: Parameters) extends PrefetchModule {
     updatePrediction := pendingPrediction(index)
     clearPending := true.B
     clearPendingIndex := index
-  }.elsewhen (trainAny && selectedHit) {
+  }.elsewhen (trainAny && (selectedHit || (selectedMiss && pendingLineMatch))) {
     updateValid := true.B
     updateOffchip := false.B
   }
@@ -154,22 +178,49 @@ class HermesL1(implicit p: Parameters) extends PrefetchModule {
     }
   }
 
+  for (i <- 0 until PendingEntries) {
+    when (pendingValid(i) && !pendingQueued(i)) {
+      when (pendingAge(i) === 0.U) {
+        pendingValid(i) := false.B
+      }.otherwise {
+        pendingAge(i) := pendingAge(i) - 1.U
+      }
+    }
+    when (issueQ.io.deq.fire && pendingValid(i) && pendingAddr(i) === issueQ.io.deq.bits.addr) {
+      pendingQueued(i) := false.B
+    }
+  }
   when (clearPending) {
     pendingValid(clearPendingIndex) := false.B
   }
-
-  val freePending = VecInit(pendingValid.map(valid => !valid))
-  when (trainAny && selectedMiss && freePending.asUInt.orR) {
+  // Keep negative predictions too: a later off-chip outcome must be able to
+  // correct a false negative even when no speculative request was issued.
+  when (issueQ.io.enq.fire) {
     val index = PriorityEncoder(freePending.asUInt)
     pendingValid(index) := true.B
-    pendingAddr(index) := selectedPaddr
+    pendingAddr(index) := selectedLineAddr
     pendingIndices(index) := VecInit(selectedIndices)
     pendingScore(index) := selectedScoreNarrow
     pendingPrediction(index) := selectedPrediction
+    pendingQueued(index) := true.B
+    pendingAge(index) := 65535.U
   }
 
+  XSPerfAccumulate("hermes_l1_req_candidate", issueCandidate)
+  XSPerfAccumulate("hermes_l1_req_enqueued", issueQ.io.enq.fire)
+  XSPerfAccumulate("hermes_l1_req_queue_drop", issueCandidate && !issueQ.io.enq.ready)
+  XSPerfAccumulate("hermes_l1_req_sent", io.issue.fire)
+  XSPerfAccumulate("hermes_l1_req_duplicate", trainAny && selectedMiss && pendingLineMatch)
+  XSPerfAccumulate("hermes_l1_pending_full", issueCandidate && !freePending.asUInt.orR)
+  XSPerfAccumulate("hermes_l1_pending_timeout", PopCount(pendingValid.indices.map(i =>
+    pendingValid(i) && !pendingQueued(i) && pendingAge(i) === 0.U)))
   XSPerfAccumulate("hermes_l1_train_hit", trainAny && selectedHit)
   XSPerfAccumulate("hermes_l1_train_miss", trainAny && selectedMiss)
+  XSPerfAccumulate("hermes_l1_training_label", updateValid)
+  XSPerfAccumulate("hermes_l1_true_positive", updateValid && updatePrediction && updateOffchip)
+  XSPerfAccumulate("hermes_l1_false_positive", updateValid && updatePrediction && !updateOffchip)
+  XSPerfAccumulate("hermes_l1_true_negative", updateValid && !updatePrediction && !updateOffchip)
+  XSPerfAccumulate("hermes_l1_false_negative", updateValid && !updatePrediction && updateOffchip)
   XSPerfAccumulate("hermes_l1_training_update", doWeightUpdate)
   XSPerfAccumulate("hermes_l1_training_skip", updateValid && !doWeightUpdate)
   XSPerfAccumulate("hermes_l1_l2_feedback", l2Match)
