@@ -31,8 +31,9 @@ case class PMParameters
   NumPMA: Int = 64,
   NumPMPReal: Int = 32,
   NumPMAReal: Int = 32, // if pmaReal set num > 32, need fix pmaCfgBase
-
   PlatformGrain: Int = log2Ceil(4*1024), // 4KB, a normal page
+  MmioChannelWidth: Int = 2,
+  MmioRegionWidth: Int = 4,
   mmpma: MMPMAConfig = MMPMAConfig(
     address = 0x38021000,
     mask = 0xfff,

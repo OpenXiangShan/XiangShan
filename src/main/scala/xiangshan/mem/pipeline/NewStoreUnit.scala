@@ -658,7 +658,6 @@ class StoreUnitS2(param: ExeUnitParams)(
   connectSamePort(stageInfo, in)
   stageInfo.uop.exceptionVec(storeAddrMisaligned) := am
   stageInfo.uop.exceptionVec(storeAccessFault) := af
-  stageInfo.uop.vpu.vstart := in.vecVaddrOffset.get >> uop.vpu.veew
   stageInfo.needRSReplay.get := in.needRSReplay.get || mmioQueueReplay
   stageInfo.hasException.get := hasException
   stageInfo.nc.get := isNC

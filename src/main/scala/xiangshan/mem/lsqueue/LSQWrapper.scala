@@ -324,6 +324,9 @@ class LsqWrapper(implicit p: Parameters) extends XSModule
     io.uncache.req <> loadQueue.io.uncache.req
   }.elsewhen(storeCanSend) {
     io.uncache.req <> storeQueue.io.toUncacheBuffer.req
+  }.otherwise {
+    io.uncache.req.valid := false.B
+    io.uncache.req.bits  := DontCare
   }
   when (io.uncache.resp.bits.is2lq) {
     io.uncache.resp <> loadQueue.io.uncache.resp

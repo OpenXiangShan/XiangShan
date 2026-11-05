@@ -114,8 +114,6 @@ case class XSCoreParameters
   SQUnalignQueueSize: Int = 2,
   SQMmioQueueSize: Int = 4,
   ActiveMmioSize: Int = 8,
-  MmioChannelWidth: Int = 2,
-  MmioRegionWidth: Int = 4,
   VlsQueueSize: Int = 8,
   RobSize: Int = 160,
   RabSize: Int = 352,
@@ -810,8 +808,8 @@ trait HasXSParameter {
   def SQUnalignQueueSize = coreParams.SQUnalignQueueSize
   def SQMmioQueueSize = coreParams.SQMmioQueueSize
   def ActiveMmioSize = coreParams.ActiveMmioSize
-  def MmioChannelWidth = coreParams.MmioChannelWidth
-  def MmioRegionWidth = coreParams.MmioRegionWidth
+  def MmioChannelWidth = p(PMParameKey).MmioChannelWidth
+  def MmioRegionWidth = p(PMParameKey).MmioRegionWidth
   def StoreQueueForceWriteSbufferUpper = coreParams.StoreQueuePhysicalSize - 4
   def StoreQueueForceWriteSbufferLower = StoreQueueForceWriteSbufferUpper - 5
   def VirtualLoadQueueMaxStoreQueueSize = VirtualLoadQueueSize max StoreQueuePhysicalSize

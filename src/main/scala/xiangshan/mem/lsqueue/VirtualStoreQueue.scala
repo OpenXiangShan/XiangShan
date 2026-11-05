@@ -172,13 +172,13 @@ class VirtualStoreQueue[PhysicalQueuePtrType <: MultiFlagCircularQueuePtr[Physic
       ctrlEntries(i).allocated := false.B
     }
 
-    // Classify only the live scalar store whose ROB match.
+    // Successful scalar MMIO address checks identify the live store by its ROB slot.
     val mmioAddrChecked = io.mmioAddrCheck.map { checked =>
       checked.valid && checked.bits === dataEntries(i).robIdx
     }.reduce(_ || _)
     when(enqSet || deqCancel || needCancel(i)) {
       ctrlEntries(i).isMmio := false.B
-    }.elsewhen(mmioAddrChecked && ctrlEntries(i).allocated && !ctrlEntries(i).isVec &&
+    }.elsewhen(mmioAddrChecked && ctrlEntries(i).allocated &&
       !dataEntries(i).robIdx.needFlush(io.redirect)) {
       ctrlEntries(i).isMmio := true.B
     }
@@ -417,7 +417,7 @@ class VirtualStoreQueue[PhysicalQueuePtrType <: MultiFlagCircularQueuePtr[Physic
   XSError(state =/= WalkState.idle && io.enq.req.map(_.valid).reduce(_ || _), s"Virtual StoreQueue is walking, but new request enter!\n")
   XSError(isFull(enqPtrVec.head, deqPtrVec.head) && io.enq.req.map(_.valid).reduce(_ || _), s"Virtual StoreQueue is full, but have requestor enter!\n")
   XSError(preCommitRelease.zipWithIndex.map{ case(hit, i) => hit && !retireBaseVec(i) }.reduce(_ || _) &&
-  !preCommitValid && !redirectReg.valid && !RegNext(redirectReg.valid), "Virtual StoreQueue release error!\n")
+  !preCommitValid && !io.redirect.valid && !redirectReg.valid && !RegNext(redirectReg.valid), "Virtual StoreQueue release error!\n")
 }
 
 import top.Generator

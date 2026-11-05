@@ -265,11 +265,11 @@ trait PMPMatchMethod extends PMPConst { this: PMPEntry =>
   * with one more elements mask to help napot match
   * TODO: make mask an element, not an method, for timing opt
   */
-class PMPEntry(implicit p: Parameters) extends PMPBase with PMPMatchMethod with HasXSParameter {
+class PMPEntry(implicit p: Parameters) extends PMPBase with PMPMatchMethod {
   val mask = UInt(PMPAddrBits.W) // help to match in napot
   val mmio_order   = Bool()
-  val mmio_channel = UInt(MmioChannelWidth.W)
-  val mmio_region  = UInt(MmioRegionWidth.W)
+  val mmio_channel = UInt(p(PMParameKey).MmioChannelWidth.W)
+  val mmio_region  = UInt(p(PMParameKey).MmioRegionWidth.W)
 
   def write_addr(next: PMPConfig, mask: UInt)(paddr: UInt) = {
     mask := Mux(!cfg.addr_locked(next), match_mask(paddr), mask)
@@ -389,15 +389,15 @@ class PMPReqBundle(lgMaxSize: Int = 3)(implicit p: Parameters) extends PMPBundle
 
 }
 
-class PMPRespBundle(implicit p: Parameters) extends PMPBundle with HasXSParameter {
+class PMPRespBundle(implicit p: Parameters) extends PMPBundle {
   val ld = Output(Bool())
   val st = Output(Bool())
   val instr = Output(Bool())
   val mmio = Output(Bool())
   val atomic = Output(Bool())
   val mmio_order = Output(Bool())
-  val mmio_channel = Output(UInt(MmioChannelWidth.W))
-  val mmio_region  = Output(UInt(MmioRegionWidth.W))
+  val mmio_channel = Output(UInt(p(PMParameKey).MmioChannelWidth.W))
+  val mmio_region  = Output(UInt(p(PMParameKey).MmioRegionWidth.W))
 
   def |(resp: PMPRespBundle): PMPRespBundle = {
     val res = Wire(new PMPRespBundle())
