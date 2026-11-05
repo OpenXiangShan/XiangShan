@@ -38,6 +38,7 @@ class VirtualStoreQueueDataEntry (implicit p: Parameters) extends MemBlockBundle
 
 class VirtualStoreQueueCtrlEntry (implicit p: Parameters) extends MemBlockBundle {
   val allocated = Bool()
+  val isMmio = Bool()
 }
 
 class VirtualStoreQueue[PhysicalQueuePtrType <: MultiFlagCircularQueuePtr[PhysicalQueuePtrType]] (
@@ -171,6 +172,17 @@ class VirtualStoreQueue[PhysicalQueuePtrType <: MultiFlagCircularQueuePtr[Physic
       ctrlEntries(i).allocated := false.B
     }
 
+    // Classify only the live scalar store whose ROB match.
+    val mmioAddrChecked = io.mmioAddrCheck.map { checked =>
+      checked.valid && checked.bits === dataEntries(i).robIdx
+    }.reduce(_ || _)
+    when(enqSet || deqCancel || needCancel(i)) {
+      ctrlEntries(i).isMmio := false.B
+    }.elsewhen(mmioAddrChecked && ctrlEntries(i).allocated && !ctrlEntries(i).isVec &&
+      !dataEntries(i).robIdx.needFlush(io.redirect)) {
+      ctrlEntries(i).isMmio := true.B
+    }
+
     when(enqSet) {
       dataEntries(i).robIdx := enqBits.uop.robIdx
       dataEntries(i).uopIdx := enqBits.uop.uopIdx
@@ -279,9 +291,10 @@ class VirtualStoreQueue[PhysicalQueuePtrType <: MultiFlagCircularQueuePtr[Physic
 
   deqPtrVec := deqPtrVecNext
 
-  // precommit store, it will be write to sbuffer before rob retire.
+  // MMIO stores use the MMIO ordering head; other stores use the retirement head.
   val preCommitEntry = ctrlEntries(preCommitPtr.value)
-  val preCommitMoveValid = dataEntries(preCommitPtr.value).robIdx.isSameSlot(robHeadPtr) && preCommitEntry.allocated
+  val preCommitRobHead = Mux(preCommitEntry.isMmio, io.fromRob.mmioPrecommitPtr, robHeadPtr)
+  val preCommitMoveValid = dataEntries(preCommitPtr.value).robIdx.isSameSlot(preCommitRobHead) && preCommitEntry.allocated
 
   val preCommitPtrNext = WireInit(preCommitPtr)
   when(redirectReg.valid) { // redirect next cycle update preCommitPtr
@@ -325,7 +338,7 @@ class VirtualStoreQueue[PhysicalQueuePtrType <: MultiFlagCircularQueuePtr[Physic
   )
 
   // pre-commit logic, event driver
-  val preCommitValid = RegNext(preCommitPtr > deqPtrHead || preCommitMoveValid) && !redirectReg.valid // timing is ok?
+  val preCommitValid = RegNext(preCommitPtr > deqPtrHead || preCommitMoveValid) && !redirectReg.valid
   val physicalQueuePreCommitPtr = RegEnable(getEntryEndSqIdx(preCommitPtr), preCommitMoveValid)
   io.toPhysicalQueue.preCommitPtr.valid := preCommitValid
   io.toPhysicalQueue.preCommitPtr.bits  := physicalQueuePreCommitPtr

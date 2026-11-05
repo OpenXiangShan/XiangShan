@@ -1075,6 +1075,8 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
       headCtrlEntry.allValid && !headCtrlEntry.hasException && headCtrlEntry.committed
     private val mmioHeadMatch = io.fromMmioQueue.bits.sqIdx === headrdataPtr
     private val pendingSid = Reg(chiselTypeOf(io.toUncacheBuffer.idResp.bits.sid))
+    // A later store can precommit while this MMIO's writeback is stalled.
+    private val mmioRobIdx = RegEnable(io.fromVirtualStoreQueue.headRobIdx, io.fromMmioQueue.fire)
     private val isChannel1 = RegInit(false.B)
 
     switch(uncacheState) {
@@ -1155,7 +1157,7 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
 
     val writeBackValid = uncacheState === UncacheState.writeback || cboState === CboState.writeback
     val writeBackToRob = Wire(new MemToRob(staParams.head))
-    writeBackToRob.robIdx := io.fromVirtualStoreQueue.headRobIdx
+    writeBackToRob.robIdx := Mux(isMMIO, mmioRobIdx, io.fromVirtualStoreQueue.headRobIdx)
     writeBackToRob.exceptionVec.zeroInit()
     writeBackToRob.exceptionVec(hardwareError) := hasHardwareError
     writeBackToRob.exceptionVec(storeAccessFault) := hasAccessFault // override
@@ -1175,7 +1177,7 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
     io.writeBack.bits := writeBackToRob
 
     io.exceptionInfo.valid             := writeBackValid
-    io.exceptionInfo.bits.robIdx       := io.fromVirtualStoreQueue.headRobIdx
+    io.exceptionInfo.bits.robIdx       := writeBackToRob.robIdx
     io.exceptionInfo.bits.exceptionVec extendFrom writeBackToRob.exceptionVec
     // TODO: why not fullVaddr and why don't have gpaddr ?
     io.exceptionInfo.bits.vaddr        := dataEntries.head.vaddr
@@ -2353,6 +2355,13 @@ class StoreQueue(implicit p: Parameters) extends LSQModule with HasPerfEvents {
   virtualStoreQueue.io.redirect   <> io.redirect
   virtualStoreQueue.io.fromRob    <> io.fromRob
   virtualStoreQueue.io.enq        <> io.enq
+
+  // A successful MMIO metadata enqueue also classifies the matching VSQ entry.
+  virtualStoreQueue.io.mmioAddrCheck.zip(io.fromStoreUnit.mmioQueueReq).foreach { case (checked, req) =>
+    checked.valid := req.fire
+    checked.bits := req.bits.robIdx
+  }
+
   physicalQueue.io.storeDataIn   <> io.storeDataIn
   physicalQueue.io.fromStoreUnit <> io.fromStoreUnit
   physicalQueue.io.fromVirtualStoreQueue <> virtualStoreQueue.io.toPhysicalQueue

@@ -321,6 +321,7 @@ class VirtualStoreQueueIO[PhysicalQueuePtrType <: MultiFlagCircularQueuePtr[Phys
   val enq                = new VirtualStoreQueueEnqIO(PhysicalQueuePtr)
   // from ROB
   val fromRob            = new ROBToVirtualStoreQueueIO
+  val mmioAddrCheck      = Vec(StorePipelineWidth, Flipped(ValidIO(new RobPtr)))
   //to physical queue
   val toPhysicalQueue    = new VirtualStoreQueueToPhysicalQueueIO(PhysicalQueuePtr)
   val fromPhysicalQueue  = new PhysicalQueueToVirtualStoreQueueIO(PhysicalQueuePtr)
