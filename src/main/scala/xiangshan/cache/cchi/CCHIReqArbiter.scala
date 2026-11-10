@@ -10,13 +10,12 @@ import chisel3._
 import chisel3.util._
 import oceanus.compactchi.FlitREQ
 import org.chipsalliance.cde.config.Parameters
-import xiangshan.SpecMissABuffer
 
-/** The DCache upREQ buffer at the MemBlock boundary.
+/** Buffered DCache upREQ arbitration at the MemBlock boundary.
   * S1 candidates arbitrate with ordinary requests before entering the queue.
   * S2 resolves the accepted candidates here, before L2 can observe them.
   */
-class CCHISpecMissBuffer(implicit p: Parameters) extends DCacheModule {
+class CCHIReqArbiter(implicit p: Parameters) extends DCacheModule {
   val io = IO(new Bundle {
     val normal = Flipped(Vec(nCCHIChannels, Decoupled(new FlitREQ)))
     val out = Vec(nCCHIChannels, Decoupled(new FlitREQ))
@@ -41,7 +40,7 @@ class CCHISpecMissBuffer(implicit p: Parameters) extends DCacheModule {
       )
     }
 
-    val buffer = Module(new SpecMissABuffer(new FlitREQ, 2, LoadPipelineWidth, log2Up(cfg.nMissEntries)))
+    val buffer = Module(new SpecMissReqBuffer(new FlitREQ, 2, LoadPipelineWidth, log2Up(cfg.nMissEntries)))
     buffer.io.enq.valid := arb.io.out.valid
     arb.io.out.ready := buffer.io.enq.ready
     buffer.io.enq.bits.data := arb.io.out.bits

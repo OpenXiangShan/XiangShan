@@ -884,6 +884,7 @@ class DCacheIO(implicit p: Parameters) extends DCacheBundle {
   val debugRolling = Flipped(new RobDebugRollingIO)
   val l2_hint = Vec(nCCHIChannels, Input(Valid(new L2ToL1Hint())))
   val cchi = Vec(nCCHIChannels, new CCHIType1Port)
+  val spec = Option.when(coreParams.dcacheParametersOpt.exists(_.enMissTrack))(new SpecMissFabricIO)
   val cmoOpReq = Flipped(DecoupledIO(new CMOReq))
   val cmoOpResp = DecoupledIO(new CMOResp)
   val l1Miss = Output(Bool())
@@ -1003,10 +1004,6 @@ class MissReadyGen(val n: Int)(implicit p: Parameters) extends XSModule {
 
 class DCache()(implicit p: Parameters) extends LazyModule with HasDCacheParameters {
   override def shouldBeInlined: Boolean = false
-
-  val specFabricSource = Option.when(cfg.enMissTrack)(
-    BundleBridgeSource(() => new SpecMissFabricIO)
-  )
 
   val cacheCtrlOpt = cacheCtrlParamsOpt.map(params => LazyModule(new DCacheAXICtrlUnit(params)))
 
@@ -1617,9 +1614,8 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
   for (w <- 0 until LoadPipelineWidth) {
     ldu(w).io.spec_query <> missQueue.io.spec_query(w)
   }
-  outer.specFabricSource match {
-    case Some(source) =>
-      val fabric = source.bundle
+  io.spec match {
+    case Some(fabric) =>
       for (w <- 0 until LoadPipelineWidth) {
         fabric.candidate(w).valid := missQueue.io.spec_fabric.candidate(w).valid
         fabric.candidate(w).bits := missQueue.io.spec_fabric.candidate(w).bits

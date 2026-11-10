@@ -282,10 +282,6 @@ class MemBlockInlined()(implicit p: Parameters) extends LazyModule
   override def shouldBeInlined: Boolean = true
 
   val dcache = LazyModule(new DCacheWrapper())
-  val dcacheSpecSink = Option.when(coreParams.dcacheParametersOpt.exists(_.enMissTrack))(
-    BundleBridgeSink[SpecMissFabricIO](Some(() => new SpecMissFabricIO))
-  )
-  dcacheSpecSink.foreach(_ := dcache.dcache.specFabricSource.get)
   val uncache = LazyModule(new Uncache())
   val ptw = LazyModule(new L2TLBWrapper())
 
@@ -1297,14 +1293,14 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   io.inner_hc_perfEvents <> RegNext(io.outer_hc_perfEvents)
   io.outer_l2PfCtrl := DelayN(io.ooo_to_mem.csrCtrl.pfCtrl.toL2PrefetchCtrl(), 2)
 
-  outer.dcacheSpecSink match {
-    case Some(sink) =>
-      val requests = Module(new CCHISpecMissBuffer)
-      requests.io.spec <> sink.bundle
+  dcache.io.spec match {
+    case Some(spec) =>
+      val reqArbiter = Module(new CCHIReqArbiter)
+      reqArbiter.io.spec <> spec
       for (ch <- 0 until nCCHIChannelsFromDcache) {
         CCHIBuffer(dcache.io.cchi(ch), io.outer_dcache_cchi(ch), bufferUpReq = false)
-        requests.io.normal(ch) <> dcache.io.cchi(ch).upREQ
-        io.outer_dcache_cchi(ch).upREQ <> requests.io.out(ch)
+        reqArbiter.io.normal(ch) <> dcache.io.cchi(ch).upREQ
+        io.outer_dcache_cchi(ch).upREQ <> reqArbiter.io.out(ch)
       }
     case None =>
       for (ch <- 0 until nCCHIChannelsFromDcache) {

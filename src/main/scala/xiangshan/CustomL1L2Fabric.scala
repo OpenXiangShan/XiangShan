@@ -16,7 +16,7 @@ import org.chipsalliance.cde.config.Parameters
 import utility.{MemReqSource, ReqSourceKey}
 import xscache.common.{AliasKey, PrefetchKey}
 import xscache.coupledL2.{IsKeywordKey, MemBackTypeMM, MemPageTypeNC, PCKey, VaddrKey}
-import xiangshan.cache.SpecMissFabricIO
+import xiangshan.cache.{SpecMissFabricIO, SpecMissReqBuffer}
 
 /**
   * The private L1-to-L2 TileLink fabric.
@@ -186,7 +186,7 @@ class CustomL1L2Fabric(
       val committedBySlice = Wire(Vec(node.out.size, Vec(specOwners, Bool())))
       val matchedBySlice = Wire(Vec(node.out.size, Vec(specOwners, Bool())))
       (node.out zip arbitrationOutputs).zipWithIndex.foreach { case (((downstream, _), (arbitrationOut, _)), slice) =>
-        val buffer = Module(new SpecMissABuffer(chiselTypeOf(arbitrationOut.a.bits), a.depth, specOwners, specIdBits))
+        val buffer = Module(new SpecMissReqBuffer(chiselTypeOf(arbitrationOut.a.bits), a.depth, specOwners, specIdBits))
         val winner = VecInit((0 until specOwners).map(w =>
           candidateFire(w) && arbitrationOut.a.bits.address === spec.candidate(w).bits.paddr))
         assert(PopCount(winner) <= 1.U, "multiple SpecMiss owners selected one A output")

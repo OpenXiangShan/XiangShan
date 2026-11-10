@@ -1,9 +1,9 @@
-package xiangshan
+package xiangshan.cache
 
 import chisel3._
 import chisel3.util._
 
-class SpecMissBufferedA[T <: Data](gen: T, nOwners: Int, idBits: Int) extends Bundle {
+class SpecMissBufferedReq[T <: Data](gen: T, nOwners: Int, idBits: Int) extends Bundle {
   val data = gen.cloneType
   val speculative = Bool()
   val committed = Bool()
@@ -11,12 +11,13 @@ class SpecMissBufferedA[T <: Data](gen: T, nOwners: Int, idBits: Int) extends Bu
   val id = UInt(idBits.W)
 }
 
-class SpecMissABuffer[T <: Data](gen: T, depth: Int, nOwners: Int, idBits: Int) extends Module {
+/** Request queue that holds speculative entries until they are committed or canceled. */
+class SpecMissReqBuffer[T <: Data](gen: T, depth: Int, nOwners: Int, idBits: Int) extends Module {
   require(depth >= 2)
   require(nOwners >= 1)
 
   val io = IO(new Bundle {
-    val enq = Flipped(Decoupled(new SpecMissBufferedA(gen, nOwners, idBits)))
+    val enq = Flipped(Decoupled(new SpecMissBufferedReq(gen, nOwners, idBits)))
     val deq = Decoupled(gen.cloneType)
     val resolve = Input(Vec(nOwners, Valid(new Bundle {
       val id = UInt(idBits.W)
@@ -27,7 +28,7 @@ class SpecMissABuffer[T <: Data](gen: T, depth: Int, nOwners: Int, idBits: Int) 
     val committed = Output(Vec(nOwners, Bool()))
   })
 
-  val entries = Reg(Vec(depth, new SpecMissBufferedA(gen, nOwners, idBits)))
+  val entries = Reg(Vec(depth, new SpecMissBufferedReq(gen, nOwners, idBits)))
   val count = RegInit(0.U(log2Ceil(depth + 1).W))
   val occupied = VecInit((0 until depth).map(i => i.U < count))
   val resolved = VecInit((0 until depth).map { i =>
