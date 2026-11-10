@@ -294,7 +294,7 @@ class VirtualStoreQueue[PhysicalQueuePtrType <: MultiFlagCircularQueuePtr[Physic
   // MMIO stores use the MMIO ordering head; other stores use the retirement head.
   val preCommitEntry = ctrlEntries(preCommitPtr.value)
   val preCommitRobHead = Mux(preCommitEntry.isMmio, io.fromRob.mmioPrecommitPtr, robHeadPtr)
-  val preCommitMoveValid = dataEntries(preCommitPtr.value).robIdx.isSameSlot(preCommitRobHead) && preCommitEntry.allocated
+  val preCommitMoveValid = dataEntries(preCommitPtr.value).robIdx.isNotAfterSlot(preCommitRobHead) && preCommitEntry.allocated
 
   val preCommitPtrNext = WireInit(preCommitPtr)
   when(redirectReg.valid) { // redirect next cycle update preCommitPtr
@@ -417,7 +417,7 @@ class VirtualStoreQueue[PhysicalQueuePtrType <: MultiFlagCircularQueuePtr[Physic
   XSError(state =/= WalkState.idle && io.enq.req.map(_.valid).reduce(_ || _), s"Virtual StoreQueue is walking, but new request enter!\n")
   XSError(isFull(enqPtrVec.head, deqPtrVec.head) && io.enq.req.map(_.valid).reduce(_ || _), s"Virtual StoreQueue is full, but have requestor enter!\n")
   XSError(preCommitRelease.zipWithIndex.map{ case(hit, i) => hit && !retireBaseVec(i) }.reduce(_ || _) &&
-  !preCommitValid && !io.redirect.valid && !redirectReg.valid && !RegNext(redirectReg.valid), "Virtual StoreQueue release error!\n")
+  !preCommitValid && !redirectReg.valid && !RegNext(redirectReg.valid), "Virtual StoreQueue release error!\n")
 }
 
 import top.Generator
