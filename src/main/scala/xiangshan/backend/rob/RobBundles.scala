@@ -29,7 +29,7 @@ import xiangshan.backend.fu.vector.Bundles.{Nf, VLmul, VSew}
 import xiangshan.backend.rename.CompressType
 import xiangshan.backend.trace._
 import xiangshan.frontend.ftq.FtqPtr
-import xiangshan.frontend.tracertl.TraceInfo
+import xiangshan.tracertl.TraceInfo
 
 class RobEntryBundle(implicit p: Parameters) extends XSBundle {
   val valid = Bool()
