@@ -424,10 +424,11 @@ class Sbuffer(implicit p: Parameters)
     firstInsertVec,
     Mux(tsoActive, tsoSecondInsertVec, normalSecondInsertVec)
   ) // slow to generate, for debug only
+  // Flows with vecValid=false must not use their invalid address to block dequeue.
   val tsoFirstCanInsert = tsoInsertFirstMask.orR &&
-    !(canMerge(0) && !tsoMergeLast(0))
+    !(io.in.req(0).bits.vecValid && canMerge(0) && !tsoMergeLast(0))
   val tsoSecondCanInsert = tsoSecondInsertVec.orR &&
-    !(canMerge(1) && !(tsoMergeLast(1) && sameTag))
+    !(io.in.req(1).bits.vecValid && canMerge(1) && !(tsoMergeLast(1) && sameTag))
   val firstCanInsert = Mux(tsoActive, tsoFirstCanInsert, normalFirstCanInsert || canMerge(0)) && enqAllowed
   val secondCanInsert = Mux(tsoActive, tsoSecondCanInsert, normalSecondCanInsert || canMerge(1)) &&
     (EnsbufferWidth >= 2).B
@@ -1085,8 +1086,10 @@ class Sbuffer(implicit p: Parameters)
   XSPerfAccumulate("tso_append_1", tsoActive && io.in.req(1).fire && !canMerge(1))
   XSPerfAccumulate("tso_blocked_0", tsoActive && io.in.req(0).valid && !io.in.req(0).ready)
   XSPerfAccumulate("tso_blocked_1", tsoActive && io.in.req(1).valid && !io.in.req(1).ready)
-  XSPerfAccumulate("tso_blocked_dup_0", tsoActive && io.in.req(0).valid && !io.in.req(0).ready && canMerge(0) && !tsoMergeLast(0))
-  XSPerfAccumulate("tso_blocked_dup_1", tsoActive && io.in.req(1).valid && !io.in.req(1).ready && canMerge(1) && !tsoMergeLast(1))
+  XSPerfAccumulate("tso_blocked_dup_0", tsoActive && io.in.req(0).valid && !io.in.req(0).ready &&
+    io.in.req(0).bits.vecValid && canMerge(0) && !tsoMergeLast(0))
+  XSPerfAccumulate("tso_blocked_dup_1", tsoActive && io.in.req(1).valid && !io.in.req(1).ready &&
+    io.in.req(1).bits.vecValid && canMerge(1) && !tsoMergeLast(1))
   XSPerfAccumulate("tso_blocked_seq_1", tsoActive && io.in.req(1).valid && !io.in.req(1).ready && !io.in.req(0).ready)
 
   // val (store_latency_sample, store_latency) = TransactionLatencyCounter(io.lsu.req.fire, io.lsu.resp.fire)
