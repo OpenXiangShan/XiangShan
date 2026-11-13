@@ -23,7 +23,7 @@ class CCHIReqArbiter(implicit p: Parameters) extends DCacheModule {
   })
 
   val buffers = (0 until nCCHIChannels).map { ch =>
-    val arb = Module(new RRArbiter(new FlitREQ, 1 + LoadPipelineWidth))
+    val arb = Module(new RRArbiter(new FlitREQ, 1 + LoadPipelineWidth, initLastGrant = true))
     arb.io.in(0) <> io.normal(ch)
     for (w <- 0 until LoadPipelineWidth) {
       val request = io.spec.candidate(w)
