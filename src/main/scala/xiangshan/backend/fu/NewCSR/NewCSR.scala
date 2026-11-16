@@ -1742,7 +1742,7 @@ class NewCSR(implicit val p: Parameters) extends Module
   io.toDecode.singlestep := io.status.singleStepFlag
 
   io.distributedWenLegal := wenLegalReg && !noCSRIllegalReg
-  io.status.criticalErrorState := criticalErrorState && !dcsr.regOut.CETRIG.asBool
+  io.status.criticalErrorState := criticalErrorState && !(dcsr.regOut.CETRIG.asBool | debugMode)
 
   val criticalErrors = Seq(
     // mnstatus.NMIE is not traced; its reset value would latch a false double trap in TraceRTL.
