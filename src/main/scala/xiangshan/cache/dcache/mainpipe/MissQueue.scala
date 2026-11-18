@@ -1606,9 +1606,9 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     XSPerfAccumulate(s"spec_fabric_commit_$w", reserved_commit(w))
   }
 
-  // Reserve a suffix for speculative candidates after ordinary allocation candidates.
-  // Count only new-allocation leaders, excluding merges, followers and existing reservations.
-  // This bound is independent of the final ordinary ready/fire and fabric ready paths.
+  // Reserve a suffix of the free-entry ranks for speculative candidates. Every
+  // valid ordinary query is counted conservatively so its allocation always
+  // has priority, without feeding the ordinary allocation result into this path.
   val occupied_blocks = entries.map(e =>
     e.io.req_addr.valid -> get_block(e.io.req_addr.bits)
   ) ++ parallel_pipe_regs.map(preg =>
@@ -1621,7 +1621,7 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   val spec_requests = io.spec_query.map(request =>
     request.req.valid -> get_block(request.req.bits.paddr)
   )
-  val normal_bound = PopCount(needs_allocate)
+  val normal_bound = PopCount(query_valid)
   // Pre-encode suffix IDs before the late S1 valids select among them.
   val suffix_choices = (0 until LoadPipelineWidth).map { offset =>
     val rank = normal_bound +& offset.U
