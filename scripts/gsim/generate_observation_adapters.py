@@ -49,10 +49,38 @@ def generate(header, rtl_dir):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--header", type=Path, required=True)
-    parser.add_argument("--rtl-dir", type=Path, required=True)
+    parser.add_argument("--rtl-dir", type=Path)
+    parser.add_argument("--writer-source", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    body = generate(args.header.read_text(), args.rtl_dir)
+    if args.writer_source:
+        declarations = set(re.findall(r"^void (\w+)\(([^\n]*)\);", args.header.read_text(), re.MULTILINE))
+        reader_body = ["#include <cstdint>", ""]
+        for name, arguments in sorted(declarations):
+            if name.endswith("_constantinReader"):
+                if arguments != "uint64_t& _0":
+                    raise ValueError(f"unsupported Constantin ABI: {name}({arguments})")
+                reader = name.removesuffix("_constantinReader") + "_constantin_read"
+                reader_body.extend([
+                    f'extern "C" uint64_t {reader}();',
+                    f"void {name}({arguments}) {{ _0 = {reader}(); }}",
+                    "",
+                ])
+        writer_source = args.writer_source.read_text()
+        writer_names = {name for name, _ in declarations if name.endswith("Writer")}
+        writer_blocks = []
+        for match in re.finditer(
+            r'extern "C" void (\w+)_write\([^;]+;\nvoid (\w+Writer)\([^}]+\}\n',
+            writer_source,
+            re.DOTALL,
+        ):
+            if match.group(2) in writer_names:
+                writer_blocks.append(match.group(0))
+        body = "\n".join(reader_body) + "\n" + "\n".join(writer_blocks)
+    else:
+        if args.rtl_dir is None:
+            raise ValueError("--rtl-dir or --writer-source is required")
+        body = generate(args.header.read_text(), args.rtl_dir)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(body)
     print(f"Generated {args.output}")
