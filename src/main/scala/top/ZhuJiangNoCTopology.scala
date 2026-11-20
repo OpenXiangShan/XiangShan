@@ -17,6 +17,7 @@ object ZhuJiangNoCTopology {
     require(numCores == 1 || numCores == 2, "ZhuJiang system config currently supports one or two cores")
     base.copy(
       nodeNidBits = 8,
+      Y = base.Y.max(4),
       nodeAidBits = 3,
       cfgAxiDataBits = cfgAxiDataBits,
       nodeParams = if (numCores == 1) singleCoreNodeParams else dualCoreNodeParams,
