@@ -423,11 +423,13 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
     t_pc = s2_pc,
     t_va = s2_vaddr
     )
-  val ddr_vaddr = Mux(
+  val ddr_vaddr_raw = Mux(
     s2_decr_mode,
     Cat(region_to_block_addr(s2_region_tag, s2_region_bits) - ddr_depth_const, 0.U(BLOCK_OFFSET.W)),
     Cat(region_to_block_addr(s2_region_tag, s2_region_bits) + ddr_depth_const, 0.U(BLOCK_OFFSET.W))
   )
+  // Addition and subtraction may add a carry bit; keep the target at VAddrBits.
+  val ddr_vaddr = ddr_vaddr_raw(VAddrBits - 1, 0)
   val s2_pf_ddr_req_bits = (new StreamPrefetchReqBundle).getStreamPrefetchReqBundle(
     valid = s2_valid && io.fdbkDegree > 0.U,
     vaddr = ddr_vaddr,
