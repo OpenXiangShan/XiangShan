@@ -119,6 +119,8 @@ class MissQueueRefillInfo(implicit p: Parameters) extends MissReqStoreData {
 
 class MissReq(implicit p: Parameters) extends MissReqWoStoreData {
   val isSpecMiss = Bool()
+  // A STREAM tag miss may merge into an existing owner, but must not allocate.
+  val stream = Bool()
   // store data and store mask will be written to miss queue entry
   // 1 cycle after req.fire() and meta write
   val store_data = UInt((cfg.blockBytes * 8).W)
@@ -142,6 +144,8 @@ class MissResp(implicit p: Parameters) extends DCacheBundle {
   val handled = Bool()
   // Accepted through an existing owner or as a same-cycle follower.
   val merged = Bool()
+  // MainPipe may bypass L1; this does not assert queryMQ.ready or update an MSHR.
+  val streamReady = Bool()
 }
 
 class MissQueueBlockReqBundle(implicit p: Parameters) extends XSBundle {
@@ -1138,11 +1142,11 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     val store_block = Flipped(new MissQueueBlockIO)
 
     // block all way for set to BtoT
-    val evict_set = Input(UInt())
+    val evict_set = Input(UInt(DCacheSetBits.W))
     val btot_ways_for_set = Output(UInt(nWays.W))
 
     // occupy set check
-    val occupy_set = Input(Vec(LoadPipelineWidth, UInt()))
+    val occupy_set = Input(Vec(LoadPipelineWidth, UInt(DCacheSetBits.W)))
     val occupy_fail = Output(Vec(LoadPipelineWidth, Bool()))
 
     // req blocked by wbq
@@ -1232,6 +1236,8 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   val targetMshrId = Wire(Vec(reqNum, UInt(log2Up(cfg.nMissEntries).W)))
   val targetAcceptsLoad = Wire(Vec(reqNum, Bool()))
   val query_valid = VecInit(io.queryMQ.map(_.req.valid))
+  // Only MainPipe (port 0) may classify a STREAM store.
+  val stream = EnableStreamStore.B && io.queryMQ(0).req.bits.stream
   val query_fire = Wire(Vec(reqNum, Bool()))
   val notCancel = (0 until reqNum).map(i => !io.queryMQ(i).req.bits.cancel && !io.wbq_block_miss_req(i))
   val spec_candidate_fire = Wire(Vec(LoadPipelineWidth, Bool()))
@@ -1326,7 +1332,7 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
       val leader = io.queryMQ(j).req.bits
       val follows = if (i == 0) (j > 0).B && mainpipeIsPrefetch else (j < i).B
       follows && blockMatch(i)(j) && aliasMatch(follower, leader) &&
-      (if (j == 0) leader.isFromLoad || leader.isFromStore else true.B)
+      (if (j == 0) !stream && (leader.isFromLoad || leader.isFromStore) else true.B)
     }
   }
   val leaderIdx = VecInit(mergeLeaders(query_valid, sameCycleMerge))
@@ -1336,7 +1342,7 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   // than allocating another owner (e.g. an alias conflict or an AMO).
   val req_reject_vec = VecInit((0 until reqNum).map { i =>
     (0 until i).map { j =>
-      demand_valid(j) && blockMatch(i)(j) && !sameCycleMerge(i)(j)
+      demand_valid(j) && (if (j == 0) !stream else true.B) && blockMatch(i)(j) && !sameCycleMerge(i)(j)
     }.foldLeft(false.B)(_ || _)
   })
   // A MainPipe PF must not allocate separately from a same-block load.
@@ -1361,10 +1367,23 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   }
 
   for(i <- 0 until reqNum) {
-    can_allocate_vec(i) := !req_reject_vec(i) && !ParallelORR(Cat(match_with_entries(i) ++ Seq(match_with_pipe(i))))
+    can_allocate_vec(i) := (if (i == 0) !stream else true.B) &&
+      !req_reject_vec(i) && !ParallelORR(Cat(match_with_entries(i) ++ Seq(match_with_pipe(i))))
     val can_merge_into_entry = ParallelORR(Cat(secondary_ready_vec(i)))
     can_merge_vec(i) := can_merge_into_entry || can_merge_into_pipe(i)
   }
+
+  val streamBlock = get_block(io.queryMQ(0).req.bits.addr)
+  val streamOwner = ParallelORR(Cat(match_with_entries(0))) || match_with_pipe(0) ||
+    parallel_pipe_regs.map(reg => reg.merge && get_block(reg.req.addr) === streamBlock).reduce(_ || _)
+  val streamPending = reserve_valid.zip(reserve_line).map { case (valid, line) =>
+    valid && get_block(line.paddr) === streamBlock
+  } ++ (1 until reqNum).map { i =>
+    query_valid(i) && !io.queryMQ(i).req.bits.cancel && blockMatch(0)(i)
+  }
+  io.resp(0).streamReady := stream && query_valid(0) && notCancel(0) &&
+    !streamOwner && !ParallelORR(Cat(streamPending))
+  io.resp.tail.foreach(_.streamReady := false.B)
 
   val demandAllocCandidates = (0 until reqNum).map { i =>
     demand_valid(i) && (if (i == 0) true.B else isLeader(i)) && can_allocate_vec(i) && !reserved_for_req(i)
@@ -1452,7 +1471,8 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   val spec_requests = io.spec_query.map(request =>
     request.req.valid -> get_block(request.req.bits.paddr)
   )
-  val normal_bound = PopCount(query_valid)
+  // A STREAM query consumes no free-entry rank, including when it merges.
+  val normal_bound = PopCount((query_valid(0) && !stream) +: query_valid.tail)
   // Pre-encode suffix IDs before the late S1 valids select among them.
   val suffix_choices = (0 until LoadPipelineWidth).map { offset =>
     val rank = normal_bound +& offset.U
@@ -1524,6 +1544,14 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     // PF ready is consumption, not proof that its selected load was accepted.
     val followerMerged = !isLeader(i) && (if (i == 0) query_fire(leader) && prefetch_quota_available else true.B)
     io.resp(i).merged := query_fire(i) && (followerMerged || mergeValid(i))
+
+    when(query_valid(i) && io.queryMQ(i).req.bits.stream) {
+      assert(EnableStreamStore.B && (i == 0).B && io.queryMQ(i).req.bits.isFromStore)
+      assert(io.queryMQ(i).req.bits.full_overwrite && !io.queryMQ(i).req.bits.isSpecMiss)
+      assert(!(query_fire(i) && allocValid(i)), "STREAM candidates must not allocate an MSHR")
+      assert(!(io.resp(i).streamReady && io.queryMQ(i).ready))
+      when(query_fire(i)) { assert(io.resp(i).merged && io.resp(i).handled) }
+    }
 
     when (query_valid(i)) {
       assert(leaderIdx(leader) === leader, "same-cycle followers must point directly to a leader")

@@ -127,6 +127,7 @@ class L2TopInlined()(implicit p: Parameters) extends LazyModule
         FPGAPlatform = debugOpts.FPGAPlatform,
         hasMbist = hasMbist,
         PrivateClintRange = if(UsePrivateClint) Some(TIMERRange) else None,
+        enableStreamStore = coreParams.dcacheParametersOpt.exists(_.enableStreamStore),
         sliceCoherentClientMap = sliceCoherentClientMap
       )
       case CHIIssue => p(CHIIssue)

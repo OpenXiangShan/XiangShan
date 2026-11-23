@@ -579,6 +579,8 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
 
   val lsq     = Module(new LsqWrapper)
   val sbuffer = Module(new Sbuffer)
+  val streamDetector = Module(new StreamDetector)
+  sbuffer.io.streamMode := streamDetector.io.streamMode
 
   // Violation rollback: same-ROB redirects that flush themselves take priority.
   def isOlder(left: Redirect, right: Redirect): Bool = {
@@ -615,7 +617,8 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   ptw.io.csr.distributeCsr <> csrCtrl.distributeCsr
   ptw.io.wfi.wfiReq := io.wfi.wfiReq
 
-  io.wfi.wfiSafe := dcache.io.wfi.wfiSafe && uncache.io.wfi.wfiSafe && lsq.io.wfi.wfiSafe && ptw.io.wfi.wfiSafe
+  io.wfi.wfiSafe := dcache.io.wfi.wfiSafe && uncache.io.wfi.wfiSafe && lsq.io.wfi.wfiSafe &&
+    ptw.io.wfi.wfiSafe && !sbuffer.io.streamBusy
 
   val perfEventsPTW = if (!coreParams.softPTW) {
     ptw.getPerfEvents

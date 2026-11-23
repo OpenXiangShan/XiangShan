@@ -54,6 +54,7 @@ case class DCacheParameters
   nMMIOs: Int = 1,
   blockBytes: Int = 64,
   nMaxPrefetchEntry: Int = 1,
+  enableStreamStore: Boolean = false,
   alwaysReleaseData: Boolean = false,
   isKeywordBitsOpt: Option[Boolean] = Some(true),
   enableDataEcc: Boolean = false,
@@ -154,6 +155,9 @@ trait HasDCacheParameters
   require(cfg.nMissEntries < cfg.nReleaseEntries)
   val nEntries = cfg.nMissEntries + cfg.nReleaseEntries + 1 // nMissEntries + nReleaseEntries + 1CMO_Entry
   val releaseIdBase = cfg.nMissEntries + 1
+  val EnableStreamStore = cfg.enableStreamStore
+  val streamSourceBase = nEntries + 1 // Used as TL transaction source ID for stream store requests
+  val clientSourceEnd = streamSourceBase + (if (EnableStreamStore) StoreBufferSize else 0)
   val EnableDataEcc = cacheParams.enableDataEcc
   val EnableTagEcc = cacheParams.enableTagEcc
 
@@ -474,6 +478,7 @@ class DCacheLineReq(implicit p: Parameters) extends DCacheBundle
   val data   = UInt((cfg.blockBytes * 8).W)
   val mask   = UInt(cfg.blockBytes.W)
   val id     = UInt(reqIdWidth.W)
+  val stream = Bool()
   def dump(cond: Bool) = {
     XSDebug(cond, "DCacheLineReq: cmd: %x addr: %x data: %x mask: %x id: %d\n",
       cmd, addr, data, mask, id)
@@ -746,6 +751,7 @@ class DCacheToSbufferIO(implicit p: Parameters) extends DCacheBundle {
   //val refill_hit_resp = ValidIO(new DCacheLineResp)
 
   val replay_resp = ValidIO(new DCacheLineResp)
+  val stream = Option.when(EnableStreamStore)(new StreamStoreIO)
 
   //def hit_resps: Seq[ValidIO[DCacheLineResp]] = Seq(main_pipe_hit_resp, refill_hit_resp)
   def hit_resps: Seq[ValidIO[DCacheLineResp]] = Seq(main_pipe_hit_resp)
@@ -1041,7 +1047,7 @@ class DCache()(implicit p: Parameters) extends LazyModule with HasDCacheParamete
     TLClientNode(Seq(TLMasterPortParameters.v1(
       Seq(TLMasterParameters.v1(
         name = if (i == 0) "dcache" else s"dcache_ch$i",
-        sourceId = IdRange(0, nEntries + 1),
+        sourceId = IdRange(0, clientSourceEnd),
         visibility = visibility,
         supportsProbe = TransferSizes(cfg.blockBytes)
       )),
@@ -1201,7 +1207,9 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
                                          ldu.map(_.io.pseudo_data_error_inj_done).reduce(_|_))
   }
 
-  val errors = Seq(mainPipe.io.error) ++ // store / misc error
+  val streamError = Wire(Valid(new L1CacheErrorInfo))
+  streamError := 0.U.asTypeOf(streamError)
+  val errors = Seq(streamError, mainPipe.io.error) ++ // store / misc error
         ldu.map(_.io.error)// load error
   val error_valid = errors.map(e => e.valid).reduce(_|_)
   io.error.bits <> RegEnable(
@@ -1631,7 +1639,11 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
   // seperately generating miss queue enq ready for better timeing
   val missReadyGen = Module(new MissReadyGen(MissReqPortCount))
 
-  missReadyGen.io.in(MainPipeMissReqPort) <> mainPipe.io.miss_req
+  missReadyGen.io.in(MainPipeMissReqPort).valid := mainPipe.io.miss_req.valid
+  missReadyGen.io.in(MainPipeMissReqPort).bits := mainPipe.io.miss_req.bits
+  // MQ ready keeps its original meaning: an MSHR accepted the request.
+  mainPipe.io.miss_req.ready := missReadyGen.io.in(MainPipeMissReqPort).ready ||
+    missQueue.io.resp(MainPipeMissReqPort).streamReady
   for (w <- 0 until backendParams.LduCnt) {
     missReadyGen.io.in(w + 1) <> ldu(w).io.miss_req
   }
@@ -1664,6 +1676,9 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
   missQueue.io.wbq_block_miss_req := wb.io.block_miss_req
 
   missReadyGen.io.queryMQ <> missQueue.io.queryMQ
+  io.lsu.store.stream.foreach { stream =>
+    stream.classified := mainPipe.io.streamClassified
+  }
   for (w <- 0 until LoadPipelineWidth) {
     ldu(w).io.spec_query <> missQueue.io.spec_query(w)
   }
@@ -1702,7 +1717,17 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
   // ========== Multi-channel support ==========
   // Each channel connects to its corresponding MissQueue TL interface
   for (ch <- 0 until numMemChannels) {
-    buses(ch).a <> missQueue.io.mem_acquire(ch)
+    if (EnableStreamStore) {
+      val stream = io.lsu.store.stream.get
+      val sender = Module(new StreamStoreSender(edges(ch)))
+      sender.io.req <> stream.send(ch)
+      stream.read(ch) := sender.io.read
+      sender.io.data := stream.data(ch)
+      stream.sent(ch) := sender.io.sent
+      TLArbiter.robin(edges(ch), buses(ch).a, missQueue.io.mem_acquire(ch), sender.io.a)
+    } else {
+      buses(ch).a <> missQueue.io.mem_acquire(ch)
+    }
     buses(ch).e <> missQueue.io.mem_finish(ch)
   }
 
@@ -1785,26 +1810,46 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
   // * and timing requirements
   // CHANGE IT WITH CARE
 
-  // connect bus d - route Grant/ReleaseAck to MissQueue or WritebackQueue
+  val streamCompletion = Option.when(EnableStreamStore)(
+    Module(new RRArbiter(new StreamStoreResponse, numMemChannels)))
+  streamCompletion.foreach { arb =>
+    io.lsu.store.stream.get.done <> arb.io.out
+    val done = arb.io.out
+    streamError.valid := done.fire && done.bits.denied
+    streamError.bits.source.l2 := true.B
+    streamError.bits.opType.store := true.B
+    streamError.bits.report_to_beu := true.B
+    streamError.bits.paddr := io.lsu.store.stream.get.donePAddr
+  }
+  // connect bus d - route Grant/ReleaseAck/AccessAck by opcode and source
   for (ch <- 0 until numMemChannels) {
     missQueue.io.mem_grant(ch).valid := false.B
     missQueue.io.mem_grant(ch).bits  := DontCare
     wb.io.mem_grant(ch).valid := false.B
     wb.io.mem_grant(ch).bits  := DontCare
 
-    val busGrant = buses(ch).d.valid && (buses(ch).d.bits.opcode === TLMessages.Grant ||
+    val regularSource = buses(ch).d.bits.source < streamSourceBase.U
+    val busGrant = buses(ch).d.valid && regularSource && (buses(ch).d.bits.opcode === TLMessages.Grant ||
       buses(ch).d.bits.opcode === TLMessages.GrantData || buses(ch).d.bits.opcode === TLMessages.CBOAck)
-    val busReleaseAck = buses(ch).d.valid && buses(ch).d.bits.opcode === TLMessages.ReleaseAck
+    val busReleaseAck = buses(ch).d.valid && regularSource && buses(ch).d.bits.opcode === TLMessages.ReleaseAck
 
     missQueue.io.mem_grant(ch).valid := busGrant
     missQueue.io.mem_grant(ch).bits  := buses(ch).d.bits
     wb.io.mem_grant(ch).valid := busReleaseAck
     wb.io.mem_grant(ch).bits  := buses(ch).d.bits
 
-    buses(ch).d.ready := Mux(busGrant, missQueue.io.mem_grant(ch).ready,
-      Mux(busReleaseAck, wb.io.mem_grant(ch).ready, false.B))
+    val streamAck = EnableStreamStore.B && buses(ch).d.bits.opcode === TLMessages.AccessAck &&
+      buses(ch).d.bits.source >= streamSourceBase.U && buses(ch).d.bits.source < clientSourceEnd.U
+    streamCompletion.foreach { arb =>
+      arb.io.in(ch).valid := buses(ch).d.valid && streamAck
+      arb.io.in(ch).bits.id := buses(ch).d.bits.source - streamSourceBase.U
+      arb.io.in(ch).bits.denied := buses(ch).d.bits.denied
+      when(buses(ch).d.valid && streamAck) { assert(!buses(ch).d.bits.corrupt) }
+    }
+    buses(ch).d.ready := Mux(streamAck, streamCompletion.map(_.io.in(ch).ready).getOrElse(false.B), Mux(busGrant, missQueue.io.mem_grant(ch).ready,
+      Mux(busReleaseAck, wb.io.mem_grant(ch).ready, false.B)))
 
-    assert(!(buses(ch).d.fire && !busGrant && !busReleaseAck))
+    assert(!(buses(ch).d.valid && !busGrant && !busReleaseAck && !streamAck))
   }
 
   //----------------------------------------

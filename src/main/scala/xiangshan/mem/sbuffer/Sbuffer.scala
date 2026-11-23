@@ -47,6 +47,7 @@ trait HasSbufferConst extends HasXSParameter {
   // refill pipe resp and main pipe resp (fixed:only main pipe resp)
   // val NumDcacheWriteResp = 2 // hardcoded
   val NumDcacheWriteResp = 1 // hardcoded
+  val NumMaskFlush = NumDcacheWriteResp + (if (dcacheParameters.enableStreamStore) 1 else 0)
 
   val SbufferIndexWidth: Int = log2Up(StoreBufferSize)
   // paddr = ptag + offset
@@ -64,11 +65,19 @@ trait HasSbufferConst extends HasXSParameter {
   val VWordOffsetWidth: Int = PAddrBits - VWordWidth
 }
 
+class SbufferStreamState extends Bundle {
+  // Ownership starts when a full line is selected, before tag classification.
+  val owned = Bool()
+  val ready = Bool()
+  val waitAck = Bool()
+}
+
 class SbufferEntryState (implicit p: Parameters) extends SbufferBundle {
   val state_valid    = Bool() // this entry is active
   val state_inflight = Bool() // sbuffer is trying to write this entry to dcache
   val w_timeout = Bool() // with timeout resp, waiting for resend store pipeline req timeout
   val w_sameblock_inflight = Bool() // same cache block dcache req is inflight
+  val stream = Option.when(dcacheParameters.enableStreamStore)(new SbufferStreamState)
 
   def isInvalid(): Bool = !state_valid
   def isValid(): Bool = state_valid
@@ -99,7 +108,7 @@ class SbufferData(implicit p: Parameters) extends XSModule with HasSbufferConst 
     // update data and mask when alloc or merge
     val writeReq = Vec(EnsbufferWidth, Flipped(ValidIO(new DataWriteReq)))
     // clean mask when deq
-    val maskFlushReq = Vec(NumDcacheWriteResp, Flipped(ValidIO(new MaskFlushReq)))
+    val maskFlushReq = Vec(NumMaskFlush, Flipped(ValidIO(new MaskFlushReq)))
     val dataOut = Output(Vec(StoreBufferSize, Vec(CacheLineVWords, Vec(VDataBytes, UInt(8.W)))))
     val maskOut = Output(Vec(StoreBufferSize, Vec(CacheLineVWords, Vec(VDataBytes, Bool()))))
   })
@@ -192,7 +201,14 @@ class Sbuffer(implicit p: Parameters)
   extends DCacheModule
     with HasSbufferConst
     with HasPerfEvents {
+  // TODO: Define how STREAM stores coexist with store prefetching.
+  require(!EnableStreamStore || !(EnableStorePrefetchAtIssue || EnableStorePrefetchAtCommit ||
+    EnableStorePrefetchSMS || EnableStorePrefetchSPB),
+    "STREAM stores currently require store prefetching to be disabled")
+
   val io = IO(new Bundle() {
+    val streamMode = Input(Bool())
+    val streamBusy = Output(Bool())
     val hartId = Input(UInt(hartIdLen.W))
     val in = Flipped(new SbufferWriteIO)  //Todo: store logic only support Width == 2 now
     val dcache = Flipped(new DCacheToSbufferIO)
@@ -228,6 +244,12 @@ class Sbuffer(implicit p: Parameters)
   val missqReplayCount = RegInit(VecInit(Seq.fill(StoreBufferSize)(0.U(MissqReplayCountBits.W))))
 
   val sbuffer_out_s0_fire = Wire(Bool())
+  val streamStoreEnable = if (EnableStreamStore) {
+    Constantin.createRecord(s"StreamStoreEnable_${p(XSCoreParamsKey).HartId}", initValue = true)
+  } else {
+    false.B
+  }
+  val streamEnabled = streamStoreEnable && io.streamMode
 
   /*
        idle --[flush]   --> drain   --[buf empty]--> idle
@@ -627,17 +649,32 @@ class Sbuffer(implicit p: Parameters)
 
   val sbuffer_out_s1_ready = Wire(Bool())
 
+  // Stream Logic
+  // Avoid selecting entries written this cycle; prior writes complete before S1 reads data/mask.
+  val streamStableFull = VecInit(widthMap { i =>
+    val updating = writeReq.map(w => w.valid && w.bits.wvec(i)).reduce(_ || _)
+    stateVec(i).isDcacheReqCandidate() && mask(i).asUInt.andR && !updating
+  })
+
+  val streamArb = Module(new RRArbiter(UInt(SbufferIndexWidth.W), StoreBufferSize))
+  for (i <- 0 until StoreBufferSize) {
+    streamArb.io.in(i).valid := streamEnabled && streamStableFull(i)
+    streamArb.io.in(i).bits := i.U
+  }
+
   // ---------------------------------------------------------------------------
   // sbuffer_out_s0
   // ---------------------------------------------------------------------------
 
   val need_drain = needDrain(sbuffer_state)
   val need_replace = do_eviction || (sbuffer_state === x_replace)
+
+  val streamValid = !need_drain && !cohHasTimeOut && !need_replace && streamArb.io.out.valid
   val sbuffer_out_s0_evictionIdx = Mux(missqReplayHasTimeOut,
     missqReplayTimeOutIdx,
     Mux(need_drain,
       drainIdx,
-      Mux(cohHasTimeOut, cohTimeOutIdx, replaceIdx)
+      Mux(cohHasTimeOut, cohTimeOutIdx, Mux(streamValid, streamArb.io.out.bits, replaceIdx))
     )
   )
 
@@ -645,13 +682,38 @@ class Sbuffer(implicit p: Parameters)
   // current eviction should be blocked.
   val sbuffer_out_s0_valid = missqReplayHasTimeOut ||
     stateVec(sbuffer_out_s0_evictionIdx).isDcacheReqCandidate() &&
-    (need_drain || cohHasTimeOut || need_replace)
+    (need_drain || cohHasTimeOut || need_replace || streamValid)
   assert(!(
     stateVec(sbuffer_out_s0_evictionIdx).isDcacheReqCandidate() &&
     !noSameBlockInflight(sbuffer_out_s0_evictionIdx)
   ))
   val sbuffer_out_s0_cango = sbuffer_out_s1_ready
   sbuffer_out_s0_fire := sbuffer_out_s0_valid && sbuffer_out_s0_cango
+
+  // Update Stream Info
+  streamArb.io.out.ready := sbuffer_out_s0_fire && streamValid && !missqReplayHasTimeOut
+  if (EnableStreamStore) {
+    for (i <- 0 until StoreBufferSize) {
+      val stream = stateVec(i).stream.get
+      when(sbuffer_out_s0_evictionIdx === i.U && sbuffer_out_s0_fire) {
+        stream.owned := stream.owned || (streamEnabled && streamStableFull(i))
+      }
+    }
+  }
+
+  val sbuffer_out_s0_stream = if (EnableStreamStore) {
+    stateVec(sbuffer_out_s0_evictionIdx).stream.get.owned ||
+      (streamEnabled && streamStableFull(sbuffer_out_s0_evictionIdx))
+  } else {
+    false.B
+  }
+
+  // Include S0 fire before owned is registered; stay busy through replay and AccessAck.
+  io.streamBusy := false.B
+  if (EnableStreamStore) {
+    io.streamBusy := stateVec.map(_.stream.get.owned).reduce(_ || _) ||
+      (sbuffer_out_s0_fire && sbuffer_out_s0_stream)
+  }
 
   // ---------------------------------------------------------------------------
   // sbuffer_out_s1
@@ -705,6 +767,7 @@ class Sbuffer(implicit p: Parameters)
   io.dcache.req.bits.data  := data(sbuffer_out_s1_evictionIdx).asUInt
   io.dcache.req.bits.mask  := mask(sbuffer_out_s1_evictionIdx).asUInt
   io.dcache.req.bits.id := sbuffer_out_s1_evictionIdx
+  io.dcache.req.bits.stream := RegEnable(sbuffer_out_s0_stream, false.B, sbuffer_out_s0_fire)
 
   XSDebug(sbuffer_out_s1_fire,
     p"send buf [$sbuffer_out_s1_evictionIdx] to Dcache, req fire\n"
@@ -721,6 +784,8 @@ class Sbuffer(implicit p: Parameters)
   io.dcache.hit_resps.map(resp => {
     val dcache_resp_id = resp.bits.id
     when (resp.fire) {
+      // Clean STREAM mark when req accept by dcache
+      stateVec(id_to_sbuffer_id(dcache_resp_id)).stream.foreach(_.owned := false.B)
       stateVec(dcache_resp_id).state_inflight := false.B
       stateVec(dcache_resp_id).state_valid := false.B
       assert(!resp.bits.replay)
@@ -748,6 +813,87 @@ class Sbuffer(implicit p: Parameters)
     maskFlush.valid := resp.fire
     maskFlush.bits.wvec := UIntToOH(resp.bits.id)
   }}
+
+  // STREAM request handler
+  /**
+   * STREAM request handling logic
+   *
+   * This section manages the lifecycle of STREAM requests, including:
+   * 1. Confirming STREAM requests from the MainPipe.
+   * 2. Sending STREAM requests to StreamSender for memory channel access.
+   * 3. Updating the state of STREAM requests based on memory channel responses.
+   *
+   */
+  io.dcache.stream.foreach { stream =>
+    // Handle the confirmed STREAM request from MainPipe
+    val classifiedId = id_to_sbuffer_id(stream.classified.bits)
+    val classifiedStreamState = stateVec(classifiedId).stream.get
+    when(stream.classified.valid) {
+      assert(stateVec(classifiedId).isInflight() && classifiedStreamState.owned)
+      assert(mask(classifiedId).asUInt.andR)
+      assert(!classifiedStreamState.ready && !classifiedStreamState.waitAck)
+      classifiedStreamState.ready := true.B
+    }
+
+    // Sending STREAM requests to the memory channels
+    for (ch <- 0 until numMemChannels) {
+      // Arbiter Logic
+      val descriptors = Module(new RRArbiter(new StreamStoreRequest, StoreBufferSize))
+      for (i <- 0 until StoreBufferSize) {
+        val entryStream = stateVec(i).stream.get
+        val channel = if (numMemChannels > 1 && channelSelByAddr) ptag(i)(memChannelBits - 1, 0) else 0.U
+        descriptors.io.in(i).valid := entryStream.ready && channel === ch.U
+        descriptors.io.in(i).bits.id := i.U
+        descriptors.io.in(i).bits.paddr := getAddr(ptag(i))
+        descriptors.io.in(i).bits.vaddr := getAddr(vtag(i))
+        when(descriptors.io.in(i).fire) { entryStream.ready := false.B }
+      }
+
+      // Sending the selected STREAM request to the corresponding memory channel
+      stream.send(ch) <> descriptors.io.out
+
+      val read = stream.read(ch)
+      stream.data(ch) := data(id_to_sbuffer_id(read.id)).asUInt.asTypeOf(Vec(blockBytes / (l1BusDataWidth / 8), UInt(l1BusDataWidth.W)))(read.beat)
+
+      // Update state
+      val sentStream = stateVec(id_to_sbuffer_id(stream.sent(ch).bits)).stream.get
+      when(stream.sent(ch).valid) {
+        assert(sentStream.owned)
+        sentStream.waitAck := true.B
+      }
+    }
+
+    // Handling the completion of a STREAM request and updating the corresponding state
+    stream.done.ready := true.B
+    val done = stream.done
+    val doneId = id_to_sbuffer_id(done.bits.id)
+    stream.donePAddr := getAddr(ptag(doneId))
+    val doneState = stateVec(doneId)
+    val doneStream = doneState.stream.get   // for BEU report
+
+    when(done.fire) {
+      assert(done.bits.id < StoreBufferSize.U)
+      assert(doneStream.owned && doneState.isInflight())
+      assert(doneStream.waitAck || stream.sent.map(s => s.valid && s.bits === done.bits.id).reduce(_ || _))
+      doneStream := 0.U.asTypeOf(new SbufferStreamState)
+      doneState.state_inflight := false.B
+      doneState.state_valid := false.B
+      doneState.w_timeout := false.B
+    }
+    for (i <- 0 until StoreBufferSize) {
+      when(stateVec(i).w_sameblock_inflight && stateVec(i).state_valid &&
+        RegNext(done.fire, false.B) && waitInflightMask(i) ===
+          UIntToOH(RegEnable(doneId, done.fire), StoreBufferSize)) {
+        stateVec(i).w_sameblock_inflight := false.B
+      }
+    }
+    dataModule.io.maskFlushReq.last.valid := done.fire
+    dataModule.io.maskFlushReq.last.bits.wvec := UIntToOH(doneId, StoreBufferSize)
+
+    XSPerfAccumulate("stream_store_classified", stream.classified.valid)
+    XSPerfAccumulate("stream_store_completed", done.fire && !done.bits.denied)
+    XSPerfAccumulate("stream_store_denied", done.fire && done.bits.denied)
+  }
 
   // replay resp
   val replay_resp_id = io.dcache.replay_resp.bits.id
@@ -781,6 +927,19 @@ class Sbuffer(implicit p: Parameters)
       difftest.data   := data(dcache_resp_id).asTypeOf(Vec(CacheLineBytes, UInt(8.W)))
       difftest.mask   := mask(dcache_resp_id).asUInt
     }}
+
+    // STREAM completion
+    if (EnableStreamStore) {
+      val done = io.dcache.stream.get.done
+      val doneId = id_to_sbuffer_id(done.bits.id)
+      val difftest = DifftestModule(new DiffSbufferEvent, delay = 1)
+      difftest.coreid := io.hartId
+      difftest.index := (1 + NumDcacheWriteResp).U
+      difftest.valid := done.fire && !done.bits.denied
+      difftest.addr := getAddr(ptag(doneId))
+      difftest.data := data(doneId).asTypeOf(Vec(CacheLineBytes, UInt(8.W)))
+      difftest.mask := mask(doneId).asUInt
+    }
   }
 
   // ---------------------- Load Data Forward ---------------------

@@ -465,6 +465,7 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   io.miss_req.bits.vaddrSet := s2_vaddr_set
   io.miss_req.bits.req_coh := s2_hit_coh
   io.miss_req.bits.cancel := s2_request_cancel
+  io.miss_req.bits.stream := false.B
   io.miss_req.bits.isSpecMiss := s2_specmiss_confirm
   io.miss_req.bits.id := s2_spec_id
   io.miss_req.bits.pc := io.lsu.s2_pc
