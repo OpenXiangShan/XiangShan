@@ -245,6 +245,7 @@ class TranslationScenarioChecker:
             "observed_out_of_scope_fetch_pas": [],
             "observed_normal_cfvec_pages": [],
             "observed_normal_cfvec_count": 0,
+            "unattributed_cfvec_occurrences": [],
             "allow_speculative_before_response": False,
             "fetch_observation_ready": True,
             "fetch_observation_not_before": 0,
@@ -338,6 +339,57 @@ class TranslationScenarioChecker:
             and self.active["fetch_observation_ready"]
             and int(cycle) >= int(self.active["fetch_observation_not_before"])
         )
+
+    def _cfvec_pc_attribution(self, pc: Optional[int]) -> str:
+        if pc is None:
+            return "unresolved_ftq_start_pc"
+        if self.active is None:
+            return "no_active_scenario"
+        value = int(pc)
+        outcomes = self.active.get("expected_page_outcomes", ())
+        if not outcomes:
+            return "resolved_pc"
+        for outcome in outcomes:
+            page_base = int(outcome["va"]) & ~0xFFF
+            if page_base <= value < page_base + 0x1000:
+                return "selected_translation_page"
+        return "outside_selected_translation_pages"
+
+    def _observe_unattributed_cfvec_exception(
+        self,
+        cycle: int,
+        *,
+        raw_resolved_pc: Optional[int],
+        pc_attribution: str,
+        actual_fault: str,
+        cross_page: bool,
+        folded_pc: Optional[int],
+        ftq_flag: Optional[int],
+        ftq_value: Optional[int],
+        ftq_offset: Optional[int],
+        resolver_error: Optional[str],
+    ) -> None:
+        if self.active is None:
+            return
+        identity = {
+            "pc_attribution": str(pc_attribution),
+            "raw_resolved_pc": None if raw_resolved_pc is None else int(raw_resolved_pc),
+            "folded_pc": None if folded_pc is None else int(folded_pc),
+            "ftq_flag": None if ftq_flag is None else int(ftq_flag),
+            "ftq_value": None if ftq_value is None else int(ftq_value),
+            "ftq_offset": None if ftq_offset is None else int(ftq_offset),
+            "fault": str(actual_fault),
+            "cross_page": bool(cross_page),
+            "resolver_error": None if resolver_error is None else str(resolver_error),
+        }
+        occurrences = self.active["unattributed_cfvec_occurrences"]
+        existing = next((item for item in occurrences if item["identity"] == identity), None)
+        if existing is None:
+            existing = {"identity": identity, "count": 0, "first_cycle": int(cycle), "last_cycle": int(cycle)}
+            occurrences.append(existing)
+            self._record(cycle, "unattributed_cfvec_exception", **identity)
+        existing["count"] = int(existing["count"]) + 1
+        existing["last_cycle"] = int(cycle)
 
     def observe_ptw_request(self, cycle: int, *, vpn: int, s2xlate: int, get_gpa: int) -> None:
         if self.active is None:
@@ -671,15 +723,20 @@ class TranslationScenarioChecker:
         self,
         cycle: int,
         *,
-        pc: int,
+        pc: Optional[int],
         exception_bits: dict[int, int],
         cross_page: bool = False,
         folded_pc: Optional[int] = None,
+        raw_resolved_pc: Optional[int] = None,
+        ftq_flag: Optional[int] = None,
         ftq_value: Optional[int] = None,
+        ftq_offset: Optional[int] = None,
+        pc_attribution: Optional[str] = None,
+        resolver_error: Optional[str] = None,
     ) -> None:
         if self.active is None:
             return
-        if folded_pc is not None and int(folded_pc) != fold_pc(int(pc)):
+        if pc is not None and folded_pc is not None and int(folded_pc) != fold_pc(int(pc)):
             self._error(
                 cycle,
                 "cfvec_foldpc_mismatch",
@@ -691,16 +748,17 @@ class TranslationScenarioChecker:
         actual_faults = [name for bit, name in _EXCEPTION_BITS.items() if int(exception_bits.get(bit, 0))]
         if not actual_faults:
             if not self._observation_ready(cycle):
-                self._record(cycle, "pre_redirect_cfvec_normal", pc=int(pc), cross_page=bool(cross_page))
+                self._record(cycle, "pre_redirect_cfvec_normal", pc=None if pc is None else int(pc), cross_page=bool(cross_page))
                 return
             if self.active["expected_ptw_requests"] and not self.active["request_seen"]:
-                self._record(cycle, "pre_target_cfvec_normal", pc=int(pc), cross_page=bool(cross_page))
+                self._record(cycle, "pre_target_cfvec_normal", pc=None if pc is None else int(pc), cross_page=bool(cross_page))
                 return
             expected_page = next(
                 (
                     page
                     for page, outcome in zip(self.active["selected_pages"], self.active["expected_page_outcomes"])
                     if bool(outcome.get("ok", False))
+                    and pc is not None
                     and int(outcome["va"]) <= int(pc) < (int(outcome["va"]) & ~0xFFF) + 0x1000
                 ),
                 None,
@@ -717,7 +775,7 @@ class TranslationScenarioChecker:
             self._record(
                 cycle,
                 "pre_redirect_cfvec_exception",
-                pc=int(pc),
+                pc=None if pc is None else int(pc),
                 fault=actual_fault,
                 cross_page=bool(cross_page),
             )
@@ -726,7 +784,7 @@ class TranslationScenarioChecker:
             self._record(
                 cycle,
                 "pre_target_cfvec_exception",
-                pc=int(pc),
+                pc=None if pc is None else int(pc),
                 fault=actual_fault,
                 cross_page=bool(cross_page),
             )
@@ -734,11 +792,31 @@ class TranslationScenarioChecker:
         expected_fault = self.active["expected_fault"]
         if expected_fault is not None and self.active["fault_seen"]:
             return
+        attribution = pc_attribution or (
+            "resolved_pc" if pc is not None else "unresolved_ftq_start_pc"
+        )
+        if pc is None or self._cfvec_pc_attribution(pc) == "outside_selected_translation_pages":
+            self._observe_unattributed_cfvec_exception(
+                cycle,
+                raw_resolved_pc=raw_resolved_pc if raw_resolved_pc is not None else pc,
+                pc_attribution=attribution,
+                actual_fault=actual_fault,
+                cross_page=cross_page,
+                folded_pc=folded_pc,
+                ftq_flag=ftq_flag,
+                ftq_value=ftq_value,
+                ftq_offset=ftq_offset,
+                resolver_error=resolver_error,
+            )
+            return
         self._record(
             cycle,
             "cfvec_exception",
             pc=int(pc),
             folded_pc=None if folded_pc is None else int(folded_pc),
+            ftq_flag=None if ftq_flag is None else int(ftq_flag),
+            ftq_value=None if ftq_value is None else int(ftq_value),
+            ftq_offset=None if ftq_offset is None else int(ftq_offset),
             fault=actual_fault,
             cross_page=bool(cross_page),
         )
@@ -821,16 +899,33 @@ class TranslationScenarioChecker:
             resolver = getattr(self.env.backend_model, "observed_cfvec_snapshot_pc", None)
             if not callable(resolver):
                 raise AssertionError("translation checker requires an FTQ-backed cfVec PC resolver")
+            resolver_error = None
+            try:
+                resolved_pc = int(resolver(snapshot.cfvec, slot))
+            except AssertionError as exc:
+                resolved_pc = None
+                resolver_error = str(exc)
+            attribution = self._cfvec_pc_attribution(resolved_pc)
+            attributed_pc = (
+                resolved_pc
+                if attribution in {"resolved_pc", "selected_translation_page"}
+                else None
+            )
             self.observe_cfvec(
                 cycle,
-                pc=int(resolver(snapshot.cfvec, slot)),
+                pc=attributed_pc,
                 folded_pc=int(sampled_cfvec.foldpc),
+                raw_resolved_pc=resolved_pc,
                 exception_bits={
                     bit: int(bool(sampled_cfvec.exception_bits & (1 << bit)))
                     for bit in _EXCEPTION_BITS
                 },
                 cross_page=bool(sampled_cfvec.cross_page_ipf_fix),
+                ftq_flag=int(sampled_cfvec.ftq_flag),
                 ftq_value=int(sampled_cfvec.ftq_value),
+                ftq_offset=int(sampled_cfvec.ftq_offset),
+                pc_attribution=attribution,
+                resolver_error=resolver_error,
             )
 
     def assert_complete(self) -> dict:
@@ -875,6 +970,14 @@ class TranslationScenarioChecker:
                 continue
             if int(expected["gpaddr"]) not in observed_gpaddrs:
                 missing.append(f"gpaddr_write_page_{expected['page']}")
+        if self.active["unattributed_cfvec_occurrences"]:
+            identities = [dict(item) for item in self.active["unattributed_cfvec_occurrences"]]
+            self._error(
+                getattr(self.env, "current_cycle", 0),
+                "unattributed_cfvec_exception",
+                count=sum(int(item["count"]) for item in identities),
+                identities=identities,
+            )
         if missing:
             self._error(getattr(self.env, "current_cycle", 0), "missing_observation", missing=missing)
         if self.errors:

@@ -1067,3 +1067,76 @@ def test_oracle_does_not_require_untranslated_permission_probe() -> None:
     env.translation_oracle.observe_cfvec(12, pc=scenario.va, exception_bits={12: 1})
 
     assert env.assert_translation_scenario()["error_count"] == 0
+
+
+def test_unattributed_cfvec_exceptions_are_aggregated_and_fail_closed() -> None:
+    env, state = _state(
+        scenario_id="oracle-unattributed-cfvec",
+        va=0x8020_5000,
+        pa=0x8040_5000,
+        pte=TranslationPte(v=1, r=1, x=1, a=1),
+    )
+    _observe_matching_ptw(env, state)
+    env.translation_oracle.observe_fetch_request(
+        12, path="icache", pa=state.expected_outcome["pa"] & ~0x3F
+    )
+    for index in range(81):
+        env.translation_oracle.observe_cfvec(
+            20 + index,
+            pc=0,
+            folded_pc=0,
+            exception_bits={12: 1},
+            ftq_flag=1,
+            ftq_value=3 if index < 40 else 4,
+            ftq_offset=2,
+            pc_attribution="outside_selected_translation_pages",
+        )
+
+    with pytest.raises(AssertionError, match="unattributed_cfvec_exception"):
+        env.assert_translation_scenario()
+
+    errors = env.translation_oracle.get_stats()["errors"]
+    assert [error["reason"] for error in errors] == ["unattributed_cfvec_exception"]
+    assert errors[0]["count"] == 81
+    identities = errors[0]["identities"]
+    assert len(identities) == 2
+    assert all(item["identity"]["ftq_flag"] == 1 for item in identities)
+    assert sorted(item["count"] for item in identities) == [40, 41]
+    assert all(item["identity"]["raw_resolved_pc"] == 0 for item in identities)
+    assert all(item["identity"]["folded_pc"] == 0 for item in identities)
+
+
+def test_unresolved_ftq_pc_is_unattributed_not_a_fake_zero_pc() -> None:
+    env, state = _state(
+        scenario_id="oracle-unresolved-cfvec",
+        va=0x8020_6000,
+        pa=0x8040_6000,
+        pte=TranslationPte(v=1, r=1, x=1, a=1),
+    )
+    _observe_matching_ptw(env, state)
+    env.translation_oracle.observe_fetch_request(
+        12, path="icache", pa=state.expected_outcome["pa"] & ~0x3F
+    )
+    env.translation_oracle.observe_cfvec(
+        20,
+        pc=None,
+        folded_pc=37,
+        exception_bits={12: 1},
+        ftq_flag=1,
+        ftq_value=7,
+        ftq_offset=4,
+        pc_attribution="unresolved_ftq_start_pc",
+        resolver_error="cfVec references an FTQ entry without an observed start PC",
+    )
+
+    with pytest.raises(AssertionError, match="unattributed_cfvec_exception"):
+        env.assert_translation_scenario()
+
+    error = env.translation_oracle.get_stats()["errors"][0]
+    identity = error["identities"][0]["identity"]
+    assert error["reason"] == "unattributed_cfvec_exception"
+    assert identity["raw_resolved_pc"] is None
+    assert identity["pc_attribution"] == "unresolved_ftq_start_pc"
+    assert identity["folded_pc"] == 37
+    assert (identity["ftq_flag"], identity["ftq_value"], identity["ftq_offset"]) == (1, 7, 4)
+    assert "without an observed start PC" in identity["resolver_error"]
