@@ -60,6 +60,7 @@ class MainPipeReq(implicit p: Parameters) extends DCacheBundle {
   // store
   val store_data = UInt((cfg.blockBytes * 8).W)
   val store_mask = UInt(cfg.blockBytes.W)
+  val stream = Bool()
 
   // which word does amo work on?
   val word_idx = UInt(log2Up(cfg.blockBytes * 8 / DataBits).W)
@@ -105,6 +106,7 @@ class MainPipeReq(implicit p: Parameters) extends DCacheBundle {
     req.vaddr := store.vaddr
     req.store_data := store.data
     req.store_mask := store.mask
+    req.stream := store.stream
     req.replace := false.B
     req.error := false.B
     req.id := store.id
@@ -165,15 +167,16 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
     val data_evict = Decoupled(new EccEvictReq)
     // store miss go to miss queue
     val miss_req = DecoupledIO(new MissReq)
-    val miss_resp = Input(new MissResp) // miss resp is used to support plru update
+    val miss_resp = Input(new MissResp) // MSHR handling or STREAM bypass result
     val refill_req = Flipped(DecoupledIO(new MainPipeReq))
     // send miss request to wbq
-    val wbq_conflict_check = Valid(UInt())
+    val wbq_conflict_check = Valid(UInt(PAddrBits.W))
     val wbq_block_miss_req = Input(Bool())
     // store buffer
     val store_req = Flipped(DecoupledIO(new DCacheLineReq))
     val store_replay_resp = ValidIO(new DCacheLineResp)
     val store_hit_resp = ValidIO(new DCacheLineResp)
+    val streamClassified = ValidIO(UInt(reqIdWidth.W))
     // atmoics
     val atomic_req = Flipped(DecoupledIO(new MainPipeReq))
     val atomic_resp = ValidIO(new MainPipeResp)
@@ -227,7 +230,7 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
     // find the way to be replaced
     val replace_way = new ReplacementWayReqIO
 
-    val evict_set = Output(UInt())
+    val evict_set = Output(UInt(idxBits.W))
     val btot_ways_for_set = Input(UInt(nWays.W))
 
     // writeback addr to be replaced
@@ -587,6 +590,20 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   val s2_can_go_to_mq_no_data = (s2_req_miss_without_data && RegEnable(s2_req_miss_without_data && !io.mainpipe_info.s2_replay_to_mq, false.B, s2_valid)) // miss_req in s2 but refill data is invalid, can block 1 cycle
   val s2_can_go_to_mq_evict_fail = s2_replace_block // refill eviction conflicts with in-flight MSHR (BtoT); replay to MQ for another evict way
   val s2_can_go_to_mq_replay = s2_can_go_to_mq_no_data || s2_can_go_to_mq_evict_fail
+
+  val s2_stream_miss = EnableStreamStore.B && RegEnable(s1_isStore, s1_fire) && s2_req.stream && !s2_tag_match &&
+    !s2_tag_ce_recovery && !s2_terminal_tag_uec
+
+  // A STREAM candidate uses the ordinary MQ port: merge if possible, otherwise bypass.
+  // Other virtual aliases are invalidated by L2 using its recorded client alias.
+  io.streamClassified.valid := s2_stream_miss && io.miss_req.fire && io.miss_resp.streamReady
+  io.streamClassified.bits := s2_req.id
+  when(s2_valid && s2_stream_miss) {
+    assert(s2_req.store_mask.andR)
+    // TODO: Define error handling for STREAM classification.
+    assert(!s2_error, "STREAM classification error handling is not implemented")
+  }
+
   val s2_can_go_to_s3 = (s2_sc || s2_req.replace || s2_req.probe ||
     Mux(
       s2_req.miss,
@@ -1051,6 +1068,7 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   miss_req.id := s2_req.id
   miss_req.cancel := s2_grow_perm_fail
   miss_req.isSpecMiss := false.B
+  miss_req.stream := s2_stream_miss
   miss_req.pc := 0.U // MainPipe requests (Store Buffer writeback) don't have a single corresponding PC
   miss_req.full_overwrite := s2_req.isStore && s2_req.store_mask.andR
   miss_req.isBtoT := s2_grow_perm
@@ -1082,7 +1100,12 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   io.store_replay_resp.bits.id := Mux(s3_store_replay_from_ecc,
     s3_req.id, s3_store_replay_from_s2_id)
 
-  val mshr_handled_store_miss = s2_valid && s2_can_go_to_mq && s2_req.isStore && !s2_store_replay_event
+  val mshr_handled_store_miss = s2_valid && s2_can_go_to_mq && s2_req.isStore &&
+    !s2_store_replay_event && !(s2_stream_miss && io.miss_resp.streamReady)
+  when(s2_stream_miss && io.miss_req.fire) {
+    assert(io.miss_resp.streamReady =/= io.miss_resp.handled, "STREAM must either bypass or transfer to an MSHR")
+    assert(io.miss_resp.streamReady || io.miss_resp.merged, "STREAM misses must not allocate a new MSHR")
+  }
   val mshr_handled_store_miss_s3 = RegNext(mshr_handled_store_miss)
   val mshr_handled_store_miss_id_s3 = RegEnable(s2_req.id, mshr_handled_store_miss)
   // If a store is miss and accepted by mshr, tell Sbuffer it is a "hit". Sbuffer releases the entry and mshr provides corresponding st-ld forwarding data.
