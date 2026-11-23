@@ -51,6 +51,17 @@ class FakeDCache()(implicit p: Parameters) extends XSModule with HasDCacheParame
   io.lsu.store.replay_resp := DontCare
   io.lsu.store.main_pipe_hit_resp.valid := RegNext(io.lsu.store.req.valid)
   io.lsu.store.main_pipe_hit_resp.bits.id := RegEnable(io.lsu.store.req.bits.id, io.lsu.store.req.valid)
+  io.lsu.store.stream.foreach { stream =>
+    // FakeDCache completes stores through its ordinary hit response.
+    stream.classified.valid := false.B
+    stream.classified.bits := 0.U
+    stream.send.foreach(_.ready := false.B)
+    stream.read.foreach { read => read.id := 0.U; read.beat := 0.U }
+    stream.sent.foreach { sent => sent.valid := false.B; sent.bits := 0.U }
+    stream.done.valid := false.B
+    stream.done.bits.id := 0.U
+    stream.done.bits.denied := false.B
+  }
   // to atomics
   val amoHelper = Module(new AMOHelper)
   amoHelper.clock := clock
