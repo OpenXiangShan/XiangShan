@@ -63,6 +63,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
 
   private val LduCnt = params.LduCnt
   private val StaCnt = params.StaCnt
+  require(RenameWidth <= CommitWidth)
 
   val in = IO(new In(params))
   val out = IO(new Out(params))
@@ -102,7 +103,8 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
 
   // Dequeue: the current commit candidates start at the ROB head (deqPtr).
   val deqPtrVec = Wire(Vec(CommitWidth, new RobPtr))
-  val deqPtr = deqPtrVec(0)
+  val deqPtr = deqPtrVec.head
+
   // Dequeue pointers for the next cycle after the current commit decision.
   val deqPtrVecNext = Wire(Vec(CommitWidth, Output(new RobPtr)))
   // Let outside know Rob's current deqPtr
@@ -112,21 +114,12 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   // When their value is the same but have different flag, rob is full.
   val isEmpty = enqPtr.isSameEntry(deqPtr)
 
-  // Slot-specific views of the head entry for exception and flush checks.
-  val deqPtrFormer = Wire(new RobPtr)
-  val deqPtrLatter = Wire(new RobPtr)
-
   // 2 * CommitWidth consecutive entry pointers starting at the ROB head.
   val deqPtrGroup = Wire(Vec(2 * CommitWidth, new RobPtr))
   // Width of an entry offset within a commit row.
   val commitOffsetWidth = log2Ceil(CommitWidth)
   // Former slot of the last entry in the current commit row.
   val realCommitLast = deqPtrVec(0).lineHeadPtr.addEntries(Fill(commitOffsetWidth, 1.U)).asFormer
-
-  // Use the former slots of deqPtr and enqPtr for the fflags and vxsat writeback
-  // window [deqPtrCmp, enqPtrCmp). It includes the head and excludes the allocation tail.
-  val deqPtrCmp = Wire(new RobPtr)
-  val enqPtrCmp = Wire(new RobPtr)
 
   // Walk: read one row at a time. walkPtr points to the first entry in the current row.
   val walkPtrVec = Reg(Vec(CommitWidth, new RobPtr))
@@ -168,6 +161,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     vtypeBuffer.in.canEnqForDispatch && !in.fromVecExcpMod.busy
   in.enq.canAccept := allowEnqueue && !hasBlockBackward && rab.in.canEnq &&
     vtypeBuffer.in.canEnq && !in.fromVecExcpMod.busy
+  in.enq.isEmpty := RegNext(isEmpty && !VecInit(in.enq.req.map(_.valid)).asUInt.orR)
 
   // Due to rob compression, a uop may enq rob but share an entry with other uops.
   // In other words, some uops may not allocate a new ROB entry and belong to an existing one.
@@ -291,6 +285,9 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   val commitEntries = (0 until CommitWidth).map { i =>
     deqEntriesBankOrder(deqPtrVec(i).value(commitOffsetWidth - 1, 0))
   }
+  val commitHeadEntry = commitEntries.head
+  val commitHeadValid = commitHeadEntry.commit_v
+
   // When find no snapshot, walk from deqPtr(oldest instruction)
   // Walk will take over deq bank addr and commit is blocked.
   val walkEntries = (0 until CommitWidth).map { i =>
@@ -346,7 +343,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
    * Writeback (from execution units)
    */
   val exuWBs: Seq[ValidIO[WriteBackRobBundle]] = in.exuWriteback
-  val exceptionWBs = in.writeback.filter(x => x.bits.params.needExceptionGen).toSeq
+  val excpWBs = in.writeback.filter(x => x.bits.params.needExceptionGen).toSeq
   val redirectWBs = in.writeback.filter(x => x.bits.redirect.nonEmpty).toSeq
   val branchWBs = in.exuWriteback.filter(_.bits.params.hasBrhFu).toSeq
   // val csrWBs = in.exuWriteback.filter(x => x.bits.params.hasCSR).toSeq
@@ -371,8 +368,6 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   val walkFinished = walkPtrTrue.isAfterSlot(lastWalkPtr)
   // Mask all lanes while the read is prepared, then skip lanes before the walk start.
   val donotNeedWalk = RegInit(VecInit(Seq.fill(CommitWidth)(false.B)))
-  // Per-lane walk validity for the row read in the previous cycle.
-  val shouldWalkVec = Wire(Vec(CommitWidth, Bool()))
 
   /**
    * Walk state
@@ -388,13 +383,16 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   val state = RegInit(s_idle)
   val stateNext = Wire(chiselTypeOf(state))
 
+  val normalState = state === s_idle
+  val walkState = state === s_walk
+
   stateNext := Mux(
     // when redirect is valid or was valid in the previous cycle, switch to s_walk
     in.redirect.valid || RegNext(in.redirect.valid),
     s_walk,
     Mux(
       // when walking is finished and both rab and vtypeBuffer indicate walk end, switch to s_idle
-      state === s_walk && walkFinished &&
+      walkState && walkFinished &&
         rab.in.status.walkEnd && vtypeBuffer.in.status.walkEnd,
       s_idle,
       state
@@ -402,6 +400,9 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   )
   state := stateNext
 
+  // When walk finish, notify RAB and VType buffer
+  rab.in.fromRob.walkEnd := walkState && walkFinished
+  vtypeBuffer.in.fromRob.walkEnd := walkState && walkFinished
 
   /**
    * Recovery snapshots
@@ -423,10 +424,6 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     flushVec = in.snpt.flushVec
   )
 
-  rab.in.redirect := in.redirect.valid
-
-  // TODO:
-  val walkDestSizeDeqGroup = RegInit(VecInit(Seq.fill(CommitWidth)(0.U(log2Up(MaxUopSize + 1).W))))
   val realDestSizeSeq = VecInit(deqEntriesBankOrder.zip(hasCommitted).map{case (r, h) => Mux(h, 0.U, r.realDestSize)})
   val walkDestSizeSeq = VecInit(deqEntriesBankOrder.zip(donotNeedWalk).map{case (r, d) => Mux(d, 0.U, r.realDestSize)})
   val commitSizeSumSeq = VecInit((0 until CommitWidth).map(i => realDestSizeSeq.take(i + 1).reduce(_ +& _)))
@@ -436,10 +433,13 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   val commitSizeSum = PriorityMuxDefault(commitSizeSumCond.reverse.zip(commitSizeSumSeq.reverse), 0.U)
   val walkSizeSum   = PriorityMuxDefault(walkSizeSumCond.reverse.zip(walkSizeSumSeq.reverse), 0.U)
 
-  val deqVlsExceptionNeedCommit = RegInit(false.B)
-  val deqVlsExceptionCommitSize = RegInit(0.U(log2Up(MaxUopSize + 1).W))
+  val deqVlsExcpNeedCommit = RegInit(false.B)
+  val deqVlsExcpCommitSize = RegInit(0.U(log2Up(MaxUopSize + 1).W))
   val deqVlsCanCommit= RegInit(false.B)
-  rab.in.fromRob.commitSize := Mux(deqVlsExceptionNeedCommit, deqVlsExceptionCommitSize, commitSizeSum)
+
+  // Connect ROB's redirect signal to RAB
+  rab.in.redirect := in.redirect.valid
+  rab.in.fromRob.commitSize := Mux(deqVlsExcpNeedCommit, deqVlsExcpCommitSize, commitSizeSum)
   rab.in.fromRob.walkSize := walkSizeSum
   rab.in.snpt := in.snpt
   rab.in.snpt.snptEnq := snptEnq
@@ -451,22 +451,26 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   /**
    * VType buffer interface
    */
-
-  vtypeBuffer.in.redirect := in.redirect.valid
-
   vtypeBuffer.in.req.zip(in.enq.req).zip(enqFireVec).foreach { case ((sink, source), fire) =>
     sink.valid := fire
     sink.bits := source.bits
   }
 
-  private val commitIsVTypeVec = VecInit(out.commits.commitValid.zip(out.commits.info).map { case (valid, info) => out.commits.isCommit && valid && info.needVTB })
+  // Whether commit inst need Vtype buffer
+  private val commitIsVTypeVec = VecInit(out.commits.commitValid.zip(out.commits.info).map {
+    case (valid, info) =>
+      out.commits.isCommit && valid && info.needVTB
+  })
+  // Whether walk inst need Vtype buffer
   private val walkIsVTypeVec = VecInit(out.commits.walkValid.zip(walkEntries).map {
     case (valid, info) => out.commits.isWalk && valid && info.needVTB
   })
   vtypeBuffer.in.fromRob.commitSize := PopCount(commitIsVTypeVec)
   vtypeBuffer.in.fromRob.walkSize := PopCount(walkIsVTypeVec)
+  vtypeBuffer.in.redirect := in.redirect.valid
   vtypeBuffer.in.snpt := in.snpt
   vtypeBuffer.in.snpt.snptEnq := snptEnq
+
   out.toDecode.walkToArchVType := vtypeBuffer.out.toDecode.walkToArchVType
   out.toDecode.commitVType := vtypeBuffer.out.toDecode.commitVType
   out.toDecode.walkVType := vtypeBuffer.out.toDecode.walkVType
@@ -490,6 +494,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   val enqHasWaitForward = VecInit(enqUopsWithFire.map { case (fire, uop) =>
     fire && uop.waitForward
   }).asUInt.orR
+
   when(enqHasBlockBackward) {
     hasBlockBackward := true.B
   }
@@ -504,6 +509,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   val wfiSafe = out.wfi.safeFromMem && out.wfi.safeFromFrontend
   out.wfi.wfiReq := hasWFI
   out.cpuWfi := hasWFI && wfiSafe
+
   // WFI Timeout: 2^20 = 1M cycles
   val wfiCycles = RegInit(0.U(20.W))
   if (wfiResume) {
@@ -513,11 +519,14 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
       wfiCycles := 0.U
     }
   }
+
+  // When wfi time out, clear WFI
   val wfiTimeout = wfiCycles.andR
   when(RegNext(RegNext(in.csr.wfiEvent)) || out.flushOut.valid || wfiTimeout) {
     hasWFI := false.B
   }
 
+  // When enq has wfi ,set WFI.
   val enqHasWFI = VecInit(enqUopsWithFire.map { case (fire, uop) =>
     fire && uop.isWFI && !uop.exceptionVec.orR
   }).asUInt.orR
@@ -525,114 +534,73 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     hasWFI := true.B
   }
 
-  val dispatchNum = Mux(in.enq.canAccept, PopCount(in.enq.req.map(req => req.valid && req.bits.firstUop)), 0.U)
-  in.enq.isEmpty := RegNext(isEmpty && !VecInit(in.enq.req.map(_.valid)).asUInt.orR)
-
   when(!in.wfiEnable) {
     hasWFI := false.B
-  }
-  /**
-   * Vector flush tracking
-   */
-  val vs_idle :: vs_waitVinstr :: vs_waitFlush :: Nil = Enum(3)
-  val vsetvlState = RegInit(vs_idle)
-
-  val firstVInstrFtqPtr = RegInit(0.U.asTypeOf(new FtqPtr))
-  val firstVInstrFtqOffset = RegInit(0.U.asTypeOf(UInt(FetchBlockInstOffsetWidth.W)))
-  val firstVInstrRobIdx = RegInit(RobPtr(false.B, 0.U))
-
-  val enq0 = in.enq.req(0)
-  val enq0IsVset = enq0.bits.isVset && enq0.bits.lastUop && enqFirstUopFireVec(0)
-  val enq0IsVsetFlush = enq0IsVset && enq0.bits.flushPipe
-  val enqIsVInstrVec = in.enq.req.zip(enqFirstUopFireVec).map { case (req, fire) =>
-    FuType.isVArith(req.bits.fuType) && fire
-  }
-  // for vs_idle
-  val firstVInstrIdle = PriorityMux(enqIsVInstrVec.zip(in.enq.req).drop(1) :+ (true.B, 0.U.asTypeOf(in.enq.req(0).cloneType)))
-  // for vs_waitVinstr
-  val enqIsVInstrOrVset = (enqIsVInstrVec(0) || enq0IsVset) +: enqIsVInstrVec.drop(1)
-  val firstVInstrWait = PriorityMux(enqIsVInstrOrVset, in.enq.req)
-  when(vsetvlState === vs_idle) {
-    firstVInstrFtqPtr := firstVInstrIdle.bits.ftqPtr
-    firstVInstrFtqOffset := firstVInstrIdle.bits.ftqOffset
-    firstVInstrRobIdx := firstVInstrIdle.bits.robIdx
-  }.elsewhen(vsetvlState === vs_waitVinstr) {
-    when(Cat(enqIsVInstrOrVset).orR) {
-      firstVInstrFtqPtr := firstVInstrWait.bits.ftqPtr
-      firstVInstrFtqOffset := firstVInstrWait.bits.ftqOffset
-      firstVInstrRobIdx := firstVInstrWait.bits.robIdx
-    }
-  }
-
-  val hasVInstrAfterI = Cat(enqIsVInstrVec(0)).orR
-  when(vsetvlState === vs_idle && !in.redirect.valid) {
-    when(enq0IsVsetFlush) {
-      vsetvlState := Mux(hasVInstrAfterI, vs_waitFlush, vs_waitVinstr)
-    }
-  }.elsewhen(vsetvlState === vs_waitVinstr) {
-    when(in.redirect.valid) {
-      vsetvlState := vs_idle
-    }.elsewhen(Cat(enqIsVInstrOrVset).orR) {
-      vsetvlState := vs_waitFlush
-    }
-  }.elsewhen(vsetvlState === vs_waitFlush) {
-    when(in.redirect.valid) {
-      vsetvlState := vs_idle
-    }
   }
 
   /**
    * Trap: Interrupt and Exceptions
    */
-
-
-  /**
-   * Exception
-   */
-
   // ExceptionGen accept exception enqueue and writeback, and generate oldest exception
-  val exceptionGen = Module(new ExceptionGen(params))
-  val exceptionDataRead = exceptionGen.out.state
+  val excpGen = Module(new ExceptionGen(params))
+  val excpState = excpGen.out.state
+
+  // Slot-specific views of the head entry for exception and flush checks.
+  val deqPtrFormer = WireInit(deqPtr).asFormer
+  val deqPtrLatter = WireInit(deqPtr).asLatter
+
+  val deqHasFlushed = RegInit(false.B)
+  val formerNotFlushed = !deqPtrFormer.needFlush(in.redirect)
+  val latterNotFlushed = !deqPtrLatter.needFlush(in.redirect)
+
+  // Interrupt enable/pending signal.
+  val intrBitSetReg = RegNext(in.csr.intrBitSet)
+  val intrEnable = Wire(Bool())
+  intrEnable := intrBitSetReg && !hasWaitForward && commitHeadEntry.interruptSafe && !deqHasFlushed
+
+  // Exception infomation. Use the dequeue slot's info
+  // TODO: move slot uop back to rob but notice the read port.
+  val deqExcpIsFormer = intrEnable || commitHeadEntry.slotNeedFlush(0)
+  val excpUopInfo = Mux(deqExcpIsFormer, slotUopBuf(deqPtr.value)(0), slotUopBuf(deqPtr.value)(1))
+  // Select the exact slot (former/latter) that should provide exception state for the head entry.
+  val deqExcpRobIdx = Mux(commitHeadEntry.slotNeedFlush(0), deqPtrFormer, deqPtrLatter)
 
   // Forward vector load exception metadata to the rename buffer.
-  rab.in.fromRob.vecLoadExcp.valid := RegNext(exceptionDataRead.valid && exceptionDataRead.bits.isVecLoad)
-  rab.in.fromRob.vecLoadExcp.bits.isStrided := RegEnable(exceptionDataRead.bits.isStrided, exceptionDataRead.valid)
-  rab.in.fromRob.vecLoadExcp.bits.isVlm := RegEnable(exceptionDataRead.bits.isVlm, exceptionDataRead.valid)
+  rab.in.fromRob.vecLoadExcp.valid := RegNext(excpState.valid && excpState.bits.isVecLoad)
+  rab.in.fromRob.vecLoadExcp.bits.isStrided := RegEnable(excpState.bits.isStrided, excpState.valid)
+  rab.in.fromRob.vecLoadExcp.bits.isVlm := RegEnable(excpState.bits.isVlm, excpState.valid)
 
-  val deqPtrEntry = commitEntries(0)
-  val deqPtrEntryValid = deqPtrEntry.commit_v
-  val deqHasFlushed = RegInit(false.B)
-  val intrBitSetReg = RegNext(in.csr.intrBitSet)
-  val intrEnable = intrBitSetReg && !hasWaitForward && deqPtrEntry.interruptSafe && !deqHasFlushed
-  deqPtrFormer := deqPtr
-  deqPtrLatter := deqPtr
-  deqPtrFormer.isFormer := true.B
-  deqPtrLatter.isFormer := false.B
-  val deqExceptionIsFormer = intrEnable || deqPtrEntry.slotNeedFlushMask(0)
-  val deqExceptionUop = Mux(deqExceptionIsFormer, slotUopBuf(deqPtr.value)(0), slotUopBuf(deqPtr.value)(1))
-  // Select the exact slot (former/latter) that should provide exception state for the head entry.
-  val deqExceptionRobIdx = Mux(deqPtrEntry.slotNeedFlushMask(0), deqPtrFormer, deqPtrLatter)
-  val formerNotFlush = !deqPtrFormer.needFlush(in.redirect)
-  val latterNotFlush = !deqPtrLatter.needFlush(in.redirect)
-  val deqNeedFlush = (deqPtrEntry.slotNeedFlushMask(0) && formerNotFlush || deqPtrEntry.slotNeedFlushMask(1) && CompressType.isNotNORMAL(deqPtrEntry.entryPairType) && latterNotFlush) && deqPtrEntry.commit_v && deqPtrEntry.commit_w
-  val deqHitExceptionGenState = exceptionDataRead.valid && exceptionDataRead.bits.robIdx.isSameSlot(deqExceptionRobIdx)
-  val deqNeedFlushAndHitExceptionGenState = deqNeedFlush && deqHitExceptionGenState
-  val exceptionGenStateIsException = exceptionDataRead.bits.exceptionVec.orR
-  val commit_w_delay = RegNext(deqPtrEntry.commit_w)
-  val deqHasException = deqNeedFlushAndHitExceptionGenState && exceptionGenStateIsException && commit_w_delay
-  val deqHasFlushPipe = deqNeedFlushAndHitExceptionGenState && exceptionDataRead.bits.flushPipe && !deqHasException && commit_w_delay
-  val deqHasReplayInst = deqNeedFlushAndHitExceptionGenState && exceptionDataRead.bits.replayInst
-  val deqIsVlsException = deqHasException && deqExceptionUop.isVectorMemory && !exceptionDataRead.bits.isEnqExcp
-  val deqIsVlsFlushPipe = deqHasFlushPipe && deqExceptionUop.isVectorMemory
-  val deqCanException = deqHasException && (!deqIsVlsException || deqVlsCanCommit)
-  val deqCanFlushPipe = deqHasFlushPipe && (!deqIsVlsFlushPipe || deqVlsCanCommit)
-  // delay 2 cycle wait exceptionGen out
+  // Why delay one cycle?
+  val commit_w_delay = RegNext(commitHeadEntry.commit_w)
+  val deqNeedFlush = (
+    commitHeadEntry.slotNeedFlush(0) && formerNotFlushed ||
+    commitHeadEntry.slotNeedFlush(1) &&
+      CompressType.isNotNORMAL(commitHeadEntry.entryPairType) &&
+      latterNotFlushed
+  ) && commitHeadEntry.commit_v && commitHeadEntry.commit_w
+  val deqNeedFlushAndHitExcpGenState = deqNeedFlush && excpState.valid && excpState.bits.robIdx.isSameSlot(deqExcpRobIdx)
+
+  val excpGenStateIsExcp = excpState.bits.excpVec.orR
+  val deqHasExcp = deqNeedFlushAndHitExcpGenState && excpGenStateIsExcp && commit_w_delay
+  val deqHasFlushPipe = deqNeedFlushAndHitExcpGenState && excpState.bits.flushPipe && !deqHasExcp && commit_w_delay
+  val deqHasReplayInst = deqNeedFlushAndHitExcpGenState && excpState.bits.replayInst
+
+  /**
+   * VLS exception
+   */
+
+  // delay 2 cycle wait excpGen out
   // vls exception can be committed only when RAB commit all its reg pairs
-  deqVlsCanCommit := RegNext(RegNext(deqPtrEntry.commit_w)) && rab.in.status.commitEnd
+  // TODO: when vector is ready, check whether vls excp is needed
+  deqVlsCanCommit := RegNext(commit_w_delay) && rab.in.status.commitEnd
+  val deqIsVlsExcp = deqHasExcp && excpUopInfo.isVectorMemory && !excpState.bits.isEnqExcp
+  val deqIsVlsFlushPipe = deqHasFlushPipe && excpUopInfo.isVectorMemory
+  val deqCanExcp = deqHasExcp && (!deqIsVlsExcp || deqVlsCanCommit)
+  val deqCanFlushPipe = deqHasFlushPipe && (!deqIsVlsFlushPipe || deqVlsCanCommit)
 
-  // lock at assertion of deqVlsExceptionNeedCommit until condition not assert
+  // lock at assertion of deqVlsExcpNeedCommit until condition not assert
   val deqVlsExcpLock = RegInit(false.B)
-  val handleVlsExcp = deqIsVlsException && deqVlsCanCommit && !deqVlsExcpLock && state === s_idle
+  val handleVlsExcp = deqIsVlsExcp && deqVlsCanCommit && !deqVlsExcpLock && normalState
   when(handleVlsExcp) {
     deqVlsExcpLock := true.B
   }.elsewhen(deqPtrVec.head =/= deqPtrVecNext.head) {
@@ -640,120 +608,98 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   }
 
   // Only assert once when deqVlsExcp occurs until condition not assert to avoid multi message passed to RAB
-  when (deqVlsExceptionNeedCommit) {
-    deqVlsExceptionNeedCommit := false.B
+  when (deqVlsExcpNeedCommit) {
+    deqVlsExcpNeedCommit := false.B
   }.elsewhen(handleVlsExcp){
-    deqVlsExceptionCommitSize := deqPtrEntry.realDestSize
-    deqVlsExceptionNeedCommit := true.B
+    deqVlsExcpCommitSize := commitHeadEntry.realDestSize
+    deqVlsExcpNeedCommit := true.B
   }
 
-  val isFlushPipe = deqPtrEntry.commit_w && (deqHasFlushPipe || deqHasReplayInst)
-
-  // vsetvl instruction need another one cycle to write to vtype gen
-  val isVsetFlushPipe = deqPtrEntry.commit_w && deqHasFlushed && exceptionDataRead.bits.isVset
-  val isVsetFlushPipeReg = RegNext(isVsetFlushPipe)
-  //  val needModifyFtqIdxOffset = isVsetFlushPipe && (vsetvlState === vs_waitFlush)
-  val needModifyFtqIdxOffset = false.B
-  out.isVsetFlushPipe := isVsetFlushPipe
-  out.toDecode.isResumeVType := vtypeBuffer.out.toDecode.isResumeVType || isVsetFlushPipeReg
+  /**
+   * Flush Out
+   * Report flush to CtrlBlock for redirect handling
+   * Flush out will return to rob cycles later.
+   */
   // out.flushOut will trigger redirect at the next cycle.
   // Block any redirect or commit at the next cycle.
   val lastCycleFlush = RegNext(out.flushOut.valid)
-
-  out.flushOut.valid := (state === s_idle) && deqPtrEntryValid && (intrEnable || deqCanException || deqCanFlushPipe) && !lastCycleFlush
+  out.flushOut.valid := normalState && commitHeadValid && (intrEnable || deqCanExcp || deqCanFlushPipe) && !lastCycleFlush
   out.flushOut.bits := DontCare
-  val flushIsFormer = intrEnable || deqPtrEntry.slotNeedFlushMask(0)
-  val flushBaseIsRVC = Mux(flushIsFormer, deqPtrEntry.slotHeadRvcMask(0), Mux(deqPtrEntry.predTaken, deqPtrEntry.slotHeadRvcMask(1), deqPtrEntry.slotHeadRvcMask(0)))
+  val flushIsFormer = intrEnable || commitHeadEntry.slotNeedFlush(0)
+  val flushBaseIsRVC = Mux(flushIsFormer, commitHeadEntry.slotHeadRvcMask(0), Mux(commitHeadEntry.predTaken, commitHeadEntry.slotHeadRvcMask(1), commitHeadEntry.slotHeadRvcMask(0)))
   out.flushOut.bits.isRVC := flushBaseIsRVC
-  out.flushOut.bits.robIdx := Mux(needModifyFtqIdxOffset, firstVInstrRobIdx, deqPtr)
-  out.flushOut.bits.robIdx.isFormer := Mux(needModifyFtqIdxOffset, true.B, flushIsFormer)
-  out.flushOut.bits.ftqIdx :=
-    Mux(needModifyFtqIdxOffset,
-      firstVInstrFtqPtr,
-      Mux(flushIsFormer,
-        deqPtrEntry.ftqIdx,
-        Mux(deqPtrEntry.predTaken,
-          deqPtrEntry.ftqIdx + 1.U,
-          deqPtrEntry.ftqIdx
-        )
-      )
+  out.flushOut.bits.robIdx := deqPtr
+  out.flushOut.bits.robIdx.isFormer := flushIsFormer
+  out.flushOut.bits.ftqIdx := Mux(
+    flushIsFormer,
+    commitHeadEntry.ftqIdx,
+    Mux(commitHeadEntry.predTaken, commitHeadEntry.ftqIdx + 1.U, commitHeadEntry.ftqIdx)
+  )
+  out.flushOut.bits.ftqOffset := Mux(
+    flushIsFormer,
+    commitHeadEntry.ftqOffset,
+    Mux(
+      commitHeadEntry.predTaken,
+      Mux(commitHeadEntry.slotHeadRvcMask(1), 0.U.asTypeOf(commitHeadEntry.ftqOffset), 1.U.asTypeOf(commitHeadEntry.ftqOffset)),
+      commitHeadEntry.ftqOffset
     )
-  out.flushOut.bits.ftqOffset :=
-    Mux(needModifyFtqIdxOffset,
-      firstVInstrFtqOffset,
-      Mux(flushIsFormer,
-        deqPtrEntry.ftqOffset,
-        Mux(deqPtrEntry.predTaken,
-          Mux(deqPtrEntry.slotHeadRvcMask(1),
-            0.U.asTypeOf(deqPtrEntry.ftqOffset),
-            1.U.asTypeOf(deqPtrEntry.ftqOffset)
-          ),
-          deqPtrEntry.ftqOffset
-        )
-      )
-    )
+  )
   out.flushPcInfo.formerLen := Mux(
-    needModifyFtqIdxOffset || flushIsFormer || deqPtrEntry.predTaken,
+    flushIsFormer || commitHeadEntry.predTaken,
     0.U.asTypeOf(out.flushPcInfo.formerLen),
     formerLenCommit(0)
   )
-  out.flushPcInfo.flushIsRVC := Mux(
-    needModifyFtqIdxOffset,
-    out.flushOut.bits.isRVC,
-    Mux(flushIsFormer, deqPtrEntry.slotHeadRvcMask(0), deqPtrEntry.slotHeadRvcMask(1))
-  )
+  out.flushPcInfo.flushIsRVC := Mux(flushIsFormer, commitHeadEntry.slotHeadRvcMask(0), commitHeadEntry.slotHeadRvcMask(1))
   // TODO: it could use the former instr's ftqIdx and ftqOffset to calculate the latter instr's PC
   // rather than calculate the latter instr's ftqIdx and ftqOffset which could be wrong!!!
 
-  out.flushOut.bits.level := Mux(deqHasReplayInst || intrEnable || deqHasException || needModifyFtqIdxOffset, RedirectLevel.flush, RedirectLevel.flushAfter) // TODO use this to implement "exception next"
-  out.flushOut.bits.interrupt := !isFlushPipe
-  out.flushOut.bits.satpFlush := isFlushPipe && exceptionDataRead.bits.satpFlush
+  out.flushOut.bits.level := Mux(
+    deqHasReplayInst || intrEnable || deqHasExcp,
+    RedirectLevel.flush,
+    RedirectLevel.flushAfter
+  ) // TODO use this to implement "exception next"
 
-  val exceptionHappen = (state === s_idle) && deqPtrEntryValid && (intrEnable || deqCanException) && !lastCycleFlush
-  val exceptionIsFormer = deqExceptionIsFormer
-  val exceptionUop = deqExceptionUop
-  out.exception.valid := RegNext(exceptionHappen)
+  val isFlushPipe = commitHeadEntry.commit_w && (deqHasFlushPipe || deqHasReplayInst)
+  out.flushOut.bits.interrupt := !isFlushPipe
+  out.flushOut.bits.satpFlush := isFlushPipe && excpState.bits.satpFlush
+
+  /**
+   * Exception report to csr
+   * Collect exception information like gpaddr, pc, exception Num and other details.
+   */
+  val excpHappen = normalState && commitHeadValid && (intrEnable || deqCanExcp) && !lastCycleFlush
+  val excpIsFormer = deqExcpIsFormer
+  out.exception.valid := RegNext(excpHappen)
   out.exception.bits.gpaddr := out.readGPAMemData.gpaddr
   out.exception.bits.isForVSnonLeafPTE := out.readGPAMemData.isForVSnonLeafPTE
-  out.exception.bits.commitType := RegEnable(exceptionUop.commitType, exceptionHappen)
-  out.exception.bits.isFormer := RegEnable(exceptionIsFormer, exceptionHappen)
-  out.exception.bits.isStore := RegEnable(FuType.isStore(exceptionUop.fuType), exceptionHappen)
-  out.exception.bits.exceptionVec extendFrom RegEnable(exceptionDataRead.bits.exceptionVec, exceptionHappen)
-  out.exception.bits.satpFlushFirstFetchFault := RegEnable(exceptionDataRead.bits.satpFlushFirstFetchFault && deqHasException, exceptionHappen)
-  out.exception.bits.isFetchMalAddr := RegEnable(exceptionDataRead.bits.isFetchMalAddr && deqHasException, exceptionHappen)
-  out.exception.bits.crossPageIPFFix := RegEnable(exceptionDataRead.bits.crossPageIPFFix, exceptionHappen)
-  out.exception.bits.isInterrupt := RegEnable(intrEnable, exceptionHappen)
-  out.exception.bits.isHls := RegEnable(exceptionUop.isHls, exceptionHappen)
-  out.exception.bits.vls := RegEnable(exceptionUop.isVectorMemory, exceptionHappen)
-  out.exception.bits.trigger := RegEnable(exceptionDataRead.bits.trigger, exceptionHappen)
+  out.exception.bits.commitType := RegEnable(excpUopInfo.commitType, excpHappen)
+  out.exception.bits.isFormer := RegEnable(excpIsFormer, excpHappen)
+  out.exception.bits.isStore := RegEnable(FuType.isStore(excpUopInfo.fuType), excpHappen)
+  out.exception.bits.exceptionVec extendFrom RegEnable(excpState.bits.excpVec, excpHappen)
+  out.exception.bits.satpFlushFirstFetchFault := RegEnable(excpState.bits.satpFlushFirstFetchFault && deqHasExcp, excpHappen)
+  out.exception.bits.isFetchMalAddr := RegEnable(excpState.bits.isFetchMalAddr && deqHasExcp, excpHappen)
+  out.exception.bits.crossPageIPFFix := RegEnable(excpState.bits.crossPageIPFFix, excpHappen)
+  out.exception.bits.isInterrupt := RegEnable(intrEnable, excpHappen)
+  out.exception.bits.isHls := RegEnable(excpUopInfo.isHls, excpHappen)
+  out.exception.bits.vls := RegEnable(excpUopInfo.isVectorMemory, excpHappen)
+  out.exception.bits.trigger := RegEnable(excpState.bits.trigger, excpHappen)
 
   // Difftest drives this observation gate in the section below.
   val diffTrapPending = WireDefault(false.B)
 
   // data will be one cycle after valid
-  out.readGPAMemAddr.valid := exceptionHappen
-  out.readGPAMemAddr.bits.ftqPtr := exceptionDataRead.bits.ftqPtr
-  out.readGPAMemAddr.bits.ftqOffset := exceptionDataRead.bits.ftqOffset
-  out.readGPAMemAddr.bits.isRVC := exceptionDataRead.bits.isRVC
+  out.readGPAMemAddr.valid := excpHappen
+  out.readGPAMemAddr.bits.ftqPtr := excpState.bits.ftqPtr
+  out.readGPAMemAddr.bits.ftqOffset := excpState.bits.ftqOffset
+  out.readGPAMemAddr.bits.isRVC := excpState.bits.isRVC
 
   /**
-   * Commits (and walk)
-   * They share the same width.
+   * When vset flushpipe, report to decode to resume vtype.
    */
-  // T redirect.valid, T+1 use walkPtrVec read robEntries, T+2 start walk, shouldWalkVec used in T+2
-  when(in.redirect.valid){
-    shouldWalkVec := 0.U.asTypeOf(shouldWalkVec)
-  }.elsewhen(RegNext(in.redirect.valid)){
-    shouldWalkVec := 0.U.asTypeOf(shouldWalkVec)
-  }.elsewhen(state === s_walk){
-    shouldWalkVec := VecInit(walkingPtrVec.map(_.isNotAfterSlot(lastWalkPtr)).zip(donotNeedWalk).map(x => x._1 && !x._2))
-  }.otherwise(
-    shouldWalkVec := 0.U.asTypeOf(shouldWalkVec)
-  )
-  rab.in.fromRob.walkEnd := state === s_walk && walkFinished
-  vtypeBuffer.in.fromRob.walkEnd := state === s_walk && walkFinished
-
-  require(RenameWidth <= CommitWidth)
+  // vsetvl instruction need another one cycle to write to vtype gen
+  // TODO: check whether it still works when vector is ready
+  val isVsetFlushPipe = commitHeadEntry.commit_w && deqHasFlushed && excpState.bits.isVset
+  out.toDecode.isResumeVType := vtypeBuffer.out.toDecode.isResumeVType || RegNext(isVsetFlushPipe)
 
   /**
    * CSR flag tracking
@@ -780,10 +726,10 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   val dirtyFs = enqFlagTracker.out.commitSetMask(0)
   val dirtyVs = enqFlagTracker.out.commitSetMask(1)
 
-  deqPtrCmp := deqPtr
-  enqPtrCmp := enqPtr
-  deqPtrCmp.isFormer := true.B
-  enqPtrCmp.isFormer := true.B
+  // Use the former slots of deqPtr and enqPtr for the fflags and vxsat writeback
+  // window [deqPtrCmp, enqPtrCmp). It includes the head and excludes the allocation tail.
+  val deqPtrCmp = WireInit(deqPtr).asFormer
+  val enqPtrCmp = WireInit(enqPtr).asFormer
   private def wbSlotStillValid(robIdx: RobPtr): Bool = {
     val wbEntry = robEntries(robIdx.value) // TODO: this may cause timing issue
     wbEntry.valid && (robIdx.isFormer || CompressType.isNotNORMAL(wbEntry.entryPairType))
@@ -824,29 +770,32 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
       commit.bits := robIdx
   }
 
-  val resetVstart = dirtyVs && !in.vstartIsZero
 
   /**
    * Vector Exception Info
    */
   val vecExcpInfo = RegInit(Valid(new VecExcpInfo).Lit(_.valid -> false.B))
-  vecExcpInfo.valid := exceptionHappen && !intrEnable &&
-    exceptionDataRead.bits.vstartEn && exceptionDataRead.bits.isVecLoad &&
-    !exceptionDataRead.bits.isEnqExcp
-  when (exceptionHappen) {
-    vecExcpInfo.bits.nf := exceptionDataRead.bits.nf
-    vecExcpInfo.bits.vsew := exceptionDataRead.bits.vsew
-    vecExcpInfo.bits.veew := exceptionDataRead.bits.veew
-    vecExcpInfo.bits.vlmul := exceptionDataRead.bits.vlmul
-    vecExcpInfo.bits.isStride := exceptionDataRead.bits.isStrided
-    vecExcpInfo.bits.isIndexed := exceptionDataRead.bits.isIndexed
-    vecExcpInfo.bits.isWhole := exceptionDataRead.bits.isWhole
-    vecExcpInfo.bits.isVlm := exceptionDataRead.bits.isVlm
-    vecExcpInfo.bits.vstart := exceptionDataRead.bits.vstart
+  vecExcpInfo.valid := excpHappen && !intrEnable &&
+    excpState.bits.vstartEn && excpState.bits.isVecLoad &&
+    !excpState.bits.isEnqExcp
+  when (excpHappen) {
+    vecExcpInfo.bits.nf := excpState.bits.nf
+    vecExcpInfo.bits.vsew := excpState.bits.vsew
+    vecExcpInfo.bits.veew := excpState.bits.veew
+    vecExcpInfo.bits.vlmul := excpState.bits.vlmul
+    vecExcpInfo.bits.isStride := excpState.bits.isStrided
+    vecExcpInfo.bits.isIndexed := excpState.bits.isIndexed
+    vecExcpInfo.bits.isWhole := excpState.bits.isWhole
+    vecExcpInfo.bits.isVlm := excpState.bits.isVlm
+    vecExcpInfo.bits.vstart := excpState.bits.vstart
   }
 
-  out.csr.vstart.valid := RegNext(Mux(exceptionHappen && deqHasException, exceptionDataRead.bits.vstartEn, resetVstart))
-  out.csr.vstart.bits := RegNext(Mux(exceptionHappen && deqHasException, exceptionDataRead.bits.vstart, 0.U))
+  out.toVecExcpMod.logicPhyRegMap := rab.out.toVecExcpMod.logicPhyRegMap
+  out.toVecExcpMod.excpInfo := vecExcpInfo
+
+  val resetVstart = dirtyVs && !in.vstartIsZero
+  out.csr.vstart.valid := RegNext(Mux(excpHappen && deqHasExcp, excpState.bits.vstartEn, resetVstart))
+  out.csr.vstart.bits := RegNext(Mux(excpHappen && deqHasExcp, excpState.bits.vstart, 0.U))
 
   /**
    * Retirement eligibility
@@ -875,24 +824,26 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   }.otherwise{
     deqFlushBlockCounter := deqFlushBlockCounter >> 1.U
   }
+
   when(deqHasCommitted){
     deqHasFlushed := false.B
   }.elsewhen(deqNeedFlush && out.flushOut.valid && !out.flushOut.bits.flushItself()){
     deqHasFlushed := true.B
   }
+
   val traceBlock = out.trace.blockCommit
   val blockCommit = misPredBlock || lastCycleFlush || hasWFI || in.redirect.valid ||
     (deqNeedFlush && !deqHasFlushed) || deqFlushBlock || criticalErrorState || traceBlock
 
-  out.commits.isWalk := state === s_walk
-  out.commits.isCommit := state === s_idle && !blockCommit
+  out.commits.isWalk := walkState
+  out.commits.isCommit := normalState && !blockCommit
 
   val walk_v = VecInit(walkingPtrVec.map(ptr => robEntries(ptr.value).valid))
   val commit_vDeqGroup = VecInit(deqEntriesBankOrder.map(_.commit_v))
   val commit_wDeqGroup = VecInit(deqEntriesBankOrder.map(_.commit_w))
   val commit_block = VecInit((0 until CommitWidth).map(i => !commit_wDeqGroup(i) && !hasCommitted(i)))
   val allowOnlyOneCommit = VecInit(deqEntriesBankOrder.map(x =>
-    x.commit_v && (x.slotNeedFlushMask(0) || x.slotNeedFlushMask(1) && CompressType.isNotNORMAL(x.entryPairType))
+    x.commit_v && (x.slotNeedFlush(0) || x.slotNeedFlush(1) && CompressType.isNotNORMAL(x.entryPairType))
   )).asUInt.orR || intrBitSetReg || diffTrapPending
   // for instructions that may block others, we don't allow them to commit
   out.commits.commitValid := PriorityMux(commitValidThisLine, (0 until CommitWidth).map(i => (commitValidThisLine.asUInt >> i).asUInt.asTypeOf(out.commits.commitValid)))
@@ -909,13 +860,6 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     out.commits.info(i).ftqOffset := 0.U
     out.commits.info(i).ftqIdx := entry.ftqIdx - 1.U
     out.commits.robIdx(i) := deqPtrVec(i)
-
-    out.commits.walkValid(i) := shouldWalkVec(i)
-    XSError(
-      state === s_walk &&
-      out.commits.isWalk && state === s_walk && shouldWalkVec(i) &&
-      !walk_v(i),
-      s"The walking entry($i) should be valid\n")
   }
 
   // sync fflags/dirtyFs/vxsat to csr
@@ -1007,7 +951,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   deqPtrGenModule.in.state := state
   deqPtrGenModule.in.deq_v := commit_vDeqGroup
   deqPtrGenModule.in.deq_w := commit_wDeqGroup
-  deqPtrGenModule.in.exception_state := exceptionDataRead
+  deqPtrGenModule.in.excp_state := excpState
   deqPtrGenModule.in.intrBitSetReg := intrBitSetReg
   deqPtrGenModule.in.hasNoSpecExec := hasWaitForward
   deqPtrGenModule.in.allowOnlyOneCommit := allowOnlyOneCommit
@@ -1032,11 +976,11 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   val snapPtrVecForWalk = VecInit((0 until CommitWidth).map(i => snapPtrReadBank.addEntries(i.U).asFormer))
   walkPtrVecNext := Mux(in.redirect.valid,
     Mux(in.snpt.useSnpt, snapPtrVecForWalk, deqPtrVecForWalk),
-    Mux((state === s_walk) && !walkFinished, VecInit(walkPtrVec.map(_.addEntries(CommitWidth.U).asFormer)), walkPtrVec)
+    Mux(walkState && !walkFinished, VecInit(walkPtrVec.map(_.addEntries(CommitWidth.U).asFormer)), walkPtrVec)
   )
   walkPtrTrueNext := Mux(in.redirect.valid,
     Mux(in.snpt.useSnpt, snapshots(in.snpt.snptSelect)(0), deqPtrVecNext(0)),
-    Mux((state === s_walk) && !walkFinished, walkPtrNext, walkPtrTrue)
+    Mux(walkState && !walkFinished, walkPtrNext, walkPtrTrue)
   )
   walkPtrVec := walkPtrVecNext
   walkPtrTrue := walkPtrTrueNext
@@ -1055,12 +999,10 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   }.otherwise{
     donotNeedWalk := 0.U.asTypeOf(donotNeedWalk)
   }
-  walkDestSizeDeqGroup.zip(walkPtrVecNext).map {
-    case (reg, ptrNext) => reg := deqPtrEntry.realDestSize
-  }
   val numValidEntries = distanceBetween(enqPtr, deqPtr)
   val commitCnt = PopCount(out.commits.commitValid)
 
+  val dispatchNum = Mux(in.enq.canAccept, PopCount(in.enq.req.map(req => req.valid && req.bits.firstUop)), 0.U)
   allowEnqueue := numValidEntries + dispatchNum <= (RobSize - RenameWidth).U
   allowEnqueueForDispatch := numValidEntries + dispatchNum <= (RobSize - 2 * RenameWidth).U
 
@@ -1080,7 +1022,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
    */
 
   deqPtrGroup.zipWithIndex.map { case (deq, i) => deq := deqPtrVec(0).addEntries(i.U).asFormer }
-  val commitReadAddr = Mux(state === s_idle, VecInit(deqPtrVec.map(_.value)), VecInit(walkPtrVec.map(_.value)))
+  val commitReadAddr = Mux(normalState, VecInit(deqPtrVec.map(_.value)), VecInit(walkPtrVec.map(_.value)))
 
   val redirectValidReg = RegNext(in.redirect.valid)
   val redirectBegin = Reg(UInt(log2Up(RobSize).W))
@@ -1120,6 +1062,18 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   /**
    * Redirect In
    */
+
+  // After a redirect at T, read the walk row at T+1 and use it from T+2.
+  val canWalk = walkState && !in.redirect.valid && !redirectValidReg
+  out.commits.walkValid := VecInit(walkingPtrVec.zip(donotNeedWalk).map { case (ptr, skip) =>
+    canWalk && !skip && ptr.isNotAfterSlot(lastWalkPtr)
+  })
+
+  for (i <- 0 until CommitWidth) {
+    XSError(out.commits.walkValid(i) && !walk_v(i),
+      s"The walking entry($i) should be valid\n")
+  }
+
   val redirectFlushesLatterOnly = in.redirect.valid &&
     (in.redirect.bits.robIdx.isFormer =/= in.redirect.bits.flushItself())
   val downgradeToFormerByEntry = (0 until RobSize).map { i =>
@@ -1171,21 +1125,21 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     val enqLatterNumWb = Mux1H(enqOH, enqLatterNumWbVec)
     val formerWbCnt = PopCount(in.writeback.map(writeback => writeback.valid && writeback.bits.robIdx.value === i.U && writeback.bits.robIdx.isFormer))
     val latterWbCnt = PopCount(in.writeback.map(writeback => writeback.valid && writeback.bits.robIdx.value === i.U && !writeback.bits.robIdx.isFormer))
-    val slotNeedFlushMask = robEntries(i).slotNeedFlushMask
-    val canWbExceptionNeedFlushSeq = exceptionWBs.zip(in.writebackNeedFlush).map { case (writeback, needFlushWb) =>
+    val slotNeedFlush = robEntries(i).slotNeedFlush
+    val canWbExcpNeedFlushSeq = excpWBs.zip(in.writebackNeedFlush).map { case (writeback, needFlushWb) =>
       writeback.valid && needFlushWb && writeback.bits.robIdx.value === i.U
     }
-    val canWbFormerExceptionNeedFlushSeq = canWbExceptionNeedFlushSeq.zip(exceptionWBs).map {
-      case (canWbExceptionNeedFlush, writeback) => canWbExceptionNeedFlush && writeback.bits.robIdx.isFormer
+    val canWbFormerExcpNeedFlushSeq = canWbExcpNeedFlushSeq.zip(excpWBs).map {
+      case (canWbExcpNeedFlush, writeback) => canWbExcpNeedFlush && writeback.bits.robIdx.isFormer
     }
-    val canWbLaterExceptionNeedFlushSeq = canWbExceptionNeedFlushSeq.zip(exceptionWBs).map {
-      case (canWbExceptionNeedFlush, writeback) => canWbExceptionNeedFlush && !writeback.bits.robIdx.isFormer
+    val canWbLaterExcpNeedFlushSeq = canWbExcpNeedFlushSeq.zip(excpWBs).map {
+      case (canWbExcpNeedFlush, writeback) => canWbExcpNeedFlush && !writeback.bits.robIdx.isFormer
     }
-    val needFlushWriteBack = Cat(canWbExceptionNeedFlushSeq).orR
-    val needFlushWriteBackFormer = Cat(canWbFormerExceptionNeedFlushSeq).orR
-    val needFlushWriteBackLater = Cat(canWbLaterExceptionNeedFlushSeq).orR
+    val needFlushWriteBack = Cat(canWbExcpNeedFlushSeq).orR
+    val needFlushWriteBackFormer = Cat(canWbFormerExcpNeedFlushSeq).orR
+    val needFlushWriteBackLater = Cat(canWbLaterExcpNeedFlushSeq).orR
     when(robEntries(i).valid && needFlushWriteBack){
-      slotNeedFlushMask := slotNeedFlushMask | Cat(needFlushWriteBackLater, needFlushWriteBackFormer)
+      slotNeedFlush := slotNeedFlush | Cat(needFlushWriteBackLater, needFlushWriteBackFormer)
     }
 
     val entry = robEntries(i)
@@ -1193,10 +1147,10 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     when(entry.valid) {
       // Keep canceled counts at zero if another writeback arrives before redirect.
       // A flush marked at enqueue can still have writebacks to count.
-      val clearFormerNumWb = needFlushWriteBackFormer || slotNeedFlushMask(0) && !entry.formerNumWb.orR
+      val clearFormerNumWb = needFlushWriteBackFormer || slotNeedFlush(0) && !entry.formerNumWb.orR
       // An unpaired entry has no latter slot, even if a squashed uop writes back late.
       val clearLatterNumWb = CompressType.isNORMAL(entryPairType) || redirectClearsLatter ||
-        needFlushWriteBackFormer || needFlushWriteBackLater || slotNeedFlushMask.orR && !entry.latterNumWb.orR
+        needFlushWriteBackFormer || needFlushWriteBackLater || slotNeedFlush.orR && !entry.latterNumWb.orR
       assert(clearFormerNumWb || formerWbCnt <= entry.formerNumWb,
         s"ROB entry $i former writeback count underflow")
       assert(clearLatterNumWb || latterWbCnt <= entry.latterNumWb,
@@ -1247,22 +1201,22 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     val latterWbCnt = PopCount(in.writeback.map(writeback =>
       writeback.valid && writeback.bits.robIdx.value === rdataUpdateRobIdx(i) && !writeback.bits.robIdx.isFormer
     ))
-    val slotNeedFlushMask = deqBankRdata(i).slotNeedFlushMask
-    val canWbExceptionNeedFlushSeq = exceptionWBs.zip(in.writebackNeedFlush).map { case (writeback, needFlushWb) =>
+    val slotNeedFlush = deqBankRdata(i).slotNeedFlush
+    val canWbExcpNeedFlushSeq = excpWBs.zip(in.writebackNeedFlush).map { case (writeback, needFlushWb) =>
       writeback.valid && needFlushWb && (writeback.bits.robIdx.value === rdataUpdateRobIdx(i))
     }
-    val canWbFormerExceptionNeedFlushSeq = canWbExceptionNeedFlushSeq.zip(exceptionWBs).map {
-      case (canWbExceptionNeedFlush, writeback) => canWbExceptionNeedFlush && writeback.bits.robIdx.isFormer
+    val canWbFormerExcpNeedFlushSeq = canWbExcpNeedFlushSeq.zip(excpWBs).map {
+      case (canWbExcpNeedFlush, writeback) => canWbExcpNeedFlush && writeback.bits.robIdx.isFormer
     }
-    val canWbLaterExceptionNeedFlushSeq = canWbExceptionNeedFlushSeq.zip(exceptionWBs).map {
-      case (canWbExceptionNeedFlush, writeback) => canWbExceptionNeedFlush && !writeback.bits.robIdx.isFormer
+    val canWbLaterExcpNeedFlushSeq = canWbExcpNeedFlushSeq.zip(excpWBs).map {
+      case (canWbExcpNeedFlush, writeback) => canWbExcpNeedFlush && !writeback.bits.robIdx.isFormer
     }
-    val needFlushWriteBack = Cat(canWbExceptionNeedFlushSeq).orR
-    val needFlushWriteBackFormer = Cat(canWbFormerExceptionNeedFlushSeq).orR
-    val needFlushWriteBackLater = Cat(canWbLaterExceptionNeedFlushSeq).orR
+    val needFlushWriteBack = Cat(canWbExcpNeedFlushSeq).orR
+    val needFlushWriteBackFormer = Cat(canWbFormerExcpNeedFlushSeq).orR
+    val needFlushWriteBackLater = Cat(canWbLaterExcpNeedFlushSeq).orR
     when(deqBankRdataUpdate(i).valid && needFlushWriteBack) {
-      deqBankRdataUpdate(i).slotNeedFlushMask :=
-        slotNeedFlushMask | Cat(needFlushWriteBackLater, needFlushWriteBackFormer)
+      deqBankRdataUpdate(i).slotNeedFlush :=
+        slotNeedFlush | Cat(needFlushWriteBackLater, needFlushWriteBackFormer)
     }
 
     val redirectHitThisEntry = deqBankRdataUpdate(i).valid &&
@@ -1277,9 +1231,9 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     val readEntry = deqBankRdata(i)
     val updatedEntry = deqBankRdataUpdate(i)
     when(readEntry.valid) {
-      val clearFormerNumWb = needFlushWriteBackFormer || slotNeedFlushMask(0) && !readEntry.formerNumWb.orR
+      val clearFormerNumWb = needFlushWriteBackFormer || slotNeedFlush(0) && !readEntry.formerNumWb.orR
       val clearLatterNumWb = CompressType.isNORMAL(entryPairType) || redirectClearsLatter ||
-        needFlushWriteBackFormer || needFlushWriteBackLater || slotNeedFlushMask.orR && !readEntry.latterNumWb.orR
+        needFlushWriteBackFormer || needFlushWriteBackLater || slotNeedFlush.orR && !readEntry.latterNumWb.orR
       assert(clearFormerNumWb || formerWbCnt <= readEntry.formerNumWb,
         s"ROB read slot $i former writeback count underflow")
       assert(clearLatterNumWb || latterWbCnt <= readEntry.latterNumWb,
@@ -1315,54 +1269,54 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     VecInit(walkPtrVecNext.map(_.value))
   )
 
-  exceptionGen.in.redirect <> in.redirect
-  exceptionGen.in.flush := out.flushOut.valid
+  excpGen.in.redirect <> in.redirect
+  excpGen.in.flush := out.flushOut.valid
 
   for (i <- 0 until RenameWidth) {
-    exceptionGen.in.enq(i).valid := enqFireVec(i)
-    exceptionGen.in.enq(i).bits.robIdx := in.enq.req(i).bits.robIdx
-    exceptionGen.in.enq(i).bits.ftqPtr := in.enq.req(i).bits.ftqPtr
-    exceptionGen.in.enq(i).bits.ftqOffset := in.enq.req(i).bits.ftqOffset
-    exceptionGen.in.enq(i).bits.isRVC := in.enq.req(i).bits.isRVC
-    exceptionGen.in.enq(i).bits.exceptionVec := in.enq.req(i).bits.exceptionVec
-    exceptionGen.in.enq(i).bits.satpFlushFirstFetchFault := in.enq.req(i).bits.satpFlushFirstFetchFault
-    exceptionGen.in.enq(i).bits.hasException := in.enq.req(i).bits.hasException
-    exceptionGen.in.enq(i).bits.isEnqExcp := in.enq.req(i).bits.hasException
-    exceptionGen.in.enq(i).bits.isFetchMalAddr := in.enq.req(i).bits.isFetchMalAddr
-    exceptionGen.in.enq(i).bits.flushPipe := in.enq.req(i).bits.flushPipe
-    exceptionGen.in.enq(i).bits.satpFlush := false.B
-    exceptionGen.in.enq(i).bits.isVset := in.enq.req(i).bits.isVset
-    exceptionGen.in.enq(i).bits.replayInst := false.B
+    excpGen.in.enq(i).valid := enqFireVec(i)
+    excpGen.in.enq(i).bits.robIdx := in.enq.req(i).bits.robIdx
+    excpGen.in.enq(i).bits.ftqPtr := in.enq.req(i).bits.ftqPtr
+    excpGen.in.enq(i).bits.ftqOffset := in.enq.req(i).bits.ftqOffset
+    excpGen.in.enq(i).bits.isRVC := in.enq.req(i).bits.isRVC
+    excpGen.in.enq(i).bits.excpVec := in.enq.req(i).bits.exceptionVec // TODO: can we merge all the flush input
+    excpGen.in.enq(i).bits.satpFlushFirstFetchFault := in.enq.req(i).bits.satpFlushFirstFetchFault
+    excpGen.in.enq(i).bits.hasExcp := in.enq.req(i).bits.hasException // FIXME: hasExcp is the same with enqExcp?
+    excpGen.in.enq(i).bits.isEnqExcp := in.enq.req(i).bits.hasException
+    excpGen.in.enq(i).bits.isFetchMalAddr := in.enq.req(i).bits.isFetchMalAddr
+    excpGen.in.enq(i).bits.flushPipe := in.enq.req(i).bits.flushPipe
+    excpGen.in.enq(i).bits.satpFlush := false.B
+    excpGen.in.enq(i).bits.isVset := in.enq.req(i).bits.isVset
+    excpGen.in.enq(i).bits.replayInst := false.B
     XSError(enqFirstUopFireVec(i) && in.enq.req(i).bits.replayInst, "enq should not set replayInst")
-    exceptionGen.in.enq(i).bits.crossPageIPFFix := in.enq.req(i).bits.crossPageIPFFix
-    exceptionGen.in.enq(i).bits.trigger := in.enq.req(i).bits.trigger
-    exceptionGen.in.enq(i).bits.vstartEn := false.B //DontCare
-    exceptionGen.in.enq(i).bits.vstart := 0.U //DontCare
-    exceptionGen.in.enq(i).bits.vuopIdx := 0.U
-    exceptionGen.in.enq(i).bits.isVecLoad := false.B
-    exceptionGen.in.enq(i).bits.isVlm := false.B
-    exceptionGen.in.enq(i).bits.isStrided := false.B
-    exceptionGen.in.enq(i).bits.isIndexed := false.B
-    exceptionGen.in.enq(i).bits.isWhole := false.B
-    exceptionGen.in.enq(i).bits.nf := 0.U
-    exceptionGen.in.enq(i).bits.vsew := 0.U
-    exceptionGen.in.enq(i).bits.veew := 0.U
-    exceptionGen.in.enq(i).bits.vlmul := 0.U
+    excpGen.in.enq(i).bits.crossPageIPFFix := in.enq.req(i).bits.crossPageIPFFix
+    excpGen.in.enq(i).bits.trigger := in.enq.req(i).bits.trigger
+    excpGen.in.enq(i).bits.vstartEn := false.B //DontCare
+    excpGen.in.enq(i).bits.vstart := 0.U //DontCare
+    excpGen.in.enq(i).bits.vuopIdx := 0.U
+    excpGen.in.enq(i).bits.isVecLoad := false.B
+    excpGen.in.enq(i).bits.isVlm := false.B
+    excpGen.in.enq(i).bits.isStrided := false.B
+    excpGen.in.enq(i).bits.isIndexed := false.B
+    excpGen.in.enq(i).bits.isWhole := false.B
+    excpGen.in.enq(i).bits.nf := 0.U
+    excpGen.in.enq(i).bits.vsew := 0.U
+    excpGen.in.enq(i).bits.veew := 0.U
+    excpGen.in.enq(i).bits.vlmul := 0.U
   }
 
-  require(exceptionWBs.length == exceptionGen.in.wb.length,
-    f"exceptionWBs.length: ${exceptionWBs.length}, " +
-      f"exceptionGen.in.wb.length: ${exceptionGen.in.wb.length}")
-  for (((wb, exc_wb), i) <- exceptionWBs.zip(exceptionGen.in.wb).zipWithIndex) {
+  require(excpWBs.length == excpGen.in.wb.length,
+    f"excpWBs.length: ${excpWBs.length}, " +
+      f"excpGen.in.wb.length: ${excpGen.in.wb.length}")
+  for (((wb, exc_wb), i) <- excpWBs.zip(excpGen.in.wb).zipWithIndex) {
     exc_wb.valid       := wb.valid
     exc_wb.bits.robIdx := wb.bits.robIdx
     // only enq inst use ftqPtr to read gpa
     exc_wb.bits.ftqPtr          := 0.U.asTypeOf(exc_wb.bits.ftqPtr)
     exc_wb.bits.ftqOffset       := 0.U.asTypeOf(exc_wb.bits.ftqOffset)
     exc_wb.bits.isRVC           := false.B
-    exc_wb.bits.exceptionVec    := wb.bits.exceptionVec
+    exc_wb.bits.excpVec         := wb.bits.exceptionVec
     exc_wb.bits.satpFlushFirstFetchFault := false.B
-    exc_wb.bits.hasException    := wb.bits.exceptionVec.orR // Todo: use in.writebackNeedFlush(i) instead
+    exc_wb.bits.hasExcp         := wb.bits.exceptionVec.orR // Todo: use in.writebackNeedFlush(i) instead
     exc_wb.bits.isEnqExcp       := false.B
     exc_wb.bits.isFetchMalAddr  := false.B
     exc_wb.bits.flushPipe       := wb.bits.flushPipe.getOrElse(false.B)
@@ -1391,8 +1345,6 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
 
   out.robFull := !allowEnqueue
 
-  out.toVecExcpMod.logicPhyRegMap := rab.out.toVecExcpMod.logicPhyRegMap
-  out.toVecExcpMod.excpInfo := vecExcpInfo
 
   /**
    * Assertion
@@ -1592,12 +1544,12 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     debug_lsTopdownInfo(in.lsTopdownInfo(i).s2.robIdx).s2SignalEnable(in.lsTopdownInfo(i))
   }
 
-  val exceptionDebug = debugMeta(Mux(exceptionIsFormer,
+  val excpDebug = debugMeta(Mux(excpIsFormer,
     debug_microOp(deqPtr.value)(0), debug_microOp(deqPtr.value)(1)))
   // TODO: pc is unused.
-  out.exception.bits.pc := RegEnable(exceptionDebug.pc, exceptionHappen)
+  out.exception.bits.pc := RegEnable(excpDebug.pc, excpHappen)
   // instr is only used for difftest? need check
-  out.exception.bits.instr := RegEnable(exceptionDebug.instr, exceptionHappen)
+  out.exception.bits.instr := RegEnable(excpDebug.instr, excpHappen)
 
   /**
    * Trace extension
@@ -1756,7 +1708,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   val commitStoreVec = VecInit(commitStoreValid)
   val perfEvents = Seq(
     ("rob_interrupt_num      ", out.flushOut.valid && intrEnable),
-    ("rob_exception_num      ", out.flushOut.valid && deqHasException),
+    ("rob_exception_num      ", out.flushOut.valid && deqHasExcp),
     ("rob_flush_pipe_num     ", out.flushOut.valid && isFlushPipe),
     ("rob_replay_inst_num    ", out.flushOut.valid && isFlushPipe && deqHasReplayInst),
     ("rob_commitUop          ", ifCommit(commitCnt)),
@@ -1766,7 +1718,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     ("rob_commitInstrBranch  ", ifCommitReg(PopCount(RegEnable(commitBranchVec, isCommit)))),
     ("rob_commitInstrStore   ", ifCommitReg(PopCount(RegEnable(commitStoreVec, isCommit)))),
     ("rob_walkInstr          ", Mux(out.commits.isWalk, PopCount(out.commits.walkValid), 0.U)),
-    ("rob_walkCycle          ", (state === s_walk)),
+    ("rob_walkCycle          ", (walkState)),
     ("rob_1_4_valid          ", numValidEntries <= (RobSize / 4).U),
     ("rob_2_4_valid          ", numValidEntries > (RobSize / 4).U && numValidEntries <= (RobSize / 2).U),
     ("rob_3_4_valid          ", numValidEntries > (RobSize / 2).U && numValidEntries <= (RobSize * 3 / 4).U),
@@ -1801,13 +1753,13 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     }).reduce(_ || _)
   }
 
-  XSDebug(deqHasException && exceptionDataRead.bits.trigger === TriggerAction.SingleStep, "Debug Mode: Deq has singlestep exception\n")
-  XSDebug(deqHasException && TriggerAction.isDmode(exceptionDataRead.bits.trigger), "Debug Mode: Deq has trigger entry debug Mode\n")
+  XSDebug(deqHasExcp && excpState.bits.trigger === TriggerAction.SingleStep, "Debug Mode: Deq has singlestep exception\n")
+  XSDebug(deqHasExcp && TriggerAction.isDmode(excpState.bits.trigger), "Debug Mode: Deq has trigger entry debug Mode\n")
 
   XSDebug(out.flushOut.valid,
     p"generate redirect: pc 0x${Hexadecimal(out.exception.bits.pc)} intr $intrEnable " +
-      p"excp $deqHasException flushPipe $isFlushPipe " +
-      p"Trap_target 0x${Hexadecimal(in.csr.trapTarget.pc)} exceptionVec ${Binary(exceptionDataRead.bits.exceptionVec.asUInt)}\n")
+      p"excp $deqHasExcp flushPipe $isFlushPipe " +
+      p"Trap_target 0x${Hexadecimal(in.csr.trapTarget.pc)} exceptionVec ${Binary(excpState.bits.excpVec.asUInt)}\n")
 
   // Retirement diagnostics.
   for (i <- 0 until CommitWidth) {
@@ -1819,7 +1771,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
       out.commits.info(i).basicDebug.map(_.pdest).getOrElse(0.U),
       debug_exuData(deqPtrVec(i).value)(0)
     )
-    XSInfo(state === s_walk && out.commits.walkValid(i), "walked pc %x wen %d ldst %d data %x\n",
+    XSInfo(walkState && out.commits.walkValid(i), "walked pc %x wen %d ldst %d data %x\n",
       debugMeta(debug_microOp(walkPtrVec(i).value).head).pc,
       out.commits.info(i).rfWen,
       out.commits.info(i).basicDebug.map(_.ldest).getOrElse(0.U),
@@ -1836,9 +1788,9 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   // The dequeue row caches readiness, so read the counts from the ROB entry.
   val deqPtrRobEntry: RobEntryBundle = robEntries(deqPtr.value)
   when(noCommitCycleCnt === 14999.U) {
-    printf(p"[CROB-STUCK] deq=${Hexadecimal(deqPtr.value)} valid=${deqPtrEntry.commit_v} " +
-      p"realDest=${deqPtrEntry.realDestSize} " +
-      p"ctype=${Binary(deqPtrEntry.entryPairType)} slotNeedFlush=${Binary(deqPtrEntry.slotNeedFlushMask)} " +
+    printf(p"[CROB-STUCK] deq=${Hexadecimal(deqPtr.value)} valid=${commitHeadEntry.commit_v} " +
+      p"realDest=${commitHeadEntry.realDestSize} " +
+      p"ctype=${Binary(commitHeadEntry.entryPairType)} slotNeedFlush=${Binary(commitHeadEntry.slotNeedFlush)} " +
       p"formerCnt=${formerInstrCntCommit(0)} latterCnt=${latterInstrCntCommit(0)} " +
       p"formerNumWb=${deqPtrRobEntry.formerNumWb} latterNumWb=${deqPtrRobEntry.latterNumWb} " +
       p"headPC=${Hexadecimal(debugMeta(debug_microOp(deqPtr.value).head).pc)} " +
@@ -1850,14 +1802,14 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
    */
   XSPerfAccumulate("flush_num", out.flushOut.valid)
   XSPerfAccumulate("interrupt_num", out.flushOut.valid && intrEnable)
-  XSPerfAccumulate("exception_num", out.flushOut.valid && deqHasException)
+  XSPerfAccumulate("exception_num", out.flushOut.valid && deqHasExcp)
   XSPerfAccumulate("flush_pipe_num", out.flushOut.valid && isFlushPipe)
   XSPerfAccumulate("replay_inst_num", out.flushOut.valid && isFlushPipe && deqHasReplayInst)
 
-  XSPerfAccumulate("s_idle_to_idle", state === s_idle && stateNext === s_idle)
-  XSPerfAccumulate("s_idle_to_walk", state === s_idle && stateNext === s_walk)
-  XSPerfAccumulate("s_walk_to_idle", state === s_walk && stateNext === s_idle)
-  XSPerfAccumulate("s_walk_to_walk", state === s_walk && stateNext === s_walk)
+  XSPerfAccumulate("s_idle_to_idle", normalState && stateNext === s_idle)
+  XSPerfAccumulate("s_idle_to_walk", normalState && stateNext === s_walk)
+  XSPerfAccumulate("s_walk_to_idle", walkState && stateNext === s_idle)
+  XSPerfAccumulate("s_walk_to_walk", walkState && stateNext === s_walk)
 
   XSPerfAccumulate("branch_jump", brhJump)
   XSPerfAccumulate("br_mis_pred", misPred)
@@ -1879,16 +1831,16 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   XSPerfAccumulate("commitInstrStore", ifCommit(PopCount(commitStoreValid)))
   XSPerfAccumulate("writeback", PopCount((0 until RobSize).map(i => robEntries(i).valid && robEntries(i).isWritebacked)))
   XSPerfAccumulate("walkInstr", Mux(out.commits.isWalk, PopCount(out.commits.walkValid), 0.U))
-  XSPerfAccumulate("walkCycleTotal", state === s_walk)
-  XSPerfAccumulate("waitRabWalkEnd", state === s_walk && walkFinished && !rab.in.status.walkEnd)
+  XSPerfAccumulate("walkCycleTotal", walkState)
+  XSPerfAccumulate("waitRabWalkEnd", walkState && walkFinished && !rab.in.status.walkEnd)
   private val walkCycle = RegInit(0.U(8.W))
   private val waitRabWalkCycle = RegInit(0.U(8.W))
-  walkCycle := Mux(in.redirect.valid, 0.U, Mux(state === s_walk, walkCycle + 1.U, 0.U))
-  waitRabWalkCycle := Mux(state === s_walk && walkFinished, 0.U, Mux(state === s_walk, walkCycle + 1.U, 0.U))
+  walkCycle := Mux(in.redirect.valid, 0.U, Mux(walkState, walkCycle + 1.U, 0.U))
+  waitRabWalkCycle := Mux(walkState && walkFinished, 0.U, Mux(walkState, walkCycle + 1.U, 0.U))
 
-  XSPerfHistogram("walkRobCycleHist", walkCycle, state === s_walk && walkFinished, 0, 32)
-  XSPerfHistogram("walkRabExtraCycleHist", waitRabWalkCycle, state === s_walk && walkFinished && rab.in.status.walkEnd, 0, 32)
-  XSPerfHistogram("walkTotalCycleHist", walkCycle, state === s_walk && stateNext === s_idle, 0, 32)
+  XSPerfHistogram("walkRobCycleHist", walkCycle, walkState && walkFinished, 0, 32)
+  XSPerfHistogram("walkRabExtraCycleHist", waitRabWalkCycle, walkState && walkFinished && rab.in.status.walkEnd, 0, 32)
+  XSPerfHistogram("walkTotalCycleHist", walkCycle, walkState && stateNext === s_idle, 0, 32)
 
   private val deqNotWritebacked = robEntries(deqPtr.value).valid && !robEntries(deqPtr.value).isWritebacked
   private val deqUopNotWritebacked = robEntries(deqPtr.value).valid && !robEntries(deqPtr.value).isUopWritebacked
@@ -2281,7 +2233,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   val tip_computing :: tip_stalled :: tip_walk :: tip_drained :: Nil = Enum(4)
   val tip_state = WireInit(0.U(4.W))
   when(!isEmpty) {  // One or more inst in ROB
-    when(state === s_walk || in.redirect.valid) {
+    when(walkState || in.redirect.valid) {
       tip_state := tip_walk
     }.elsewhen(out.commits.isCommit && PopCount(out.commits.commitValid) =/= 0.U) {
       tip_state := tip_computing
@@ -2314,17 +2266,17 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     deqPtr
   )
   out.diffRatCommitRobIdx.foreach { commitRobIdx =>
-    commitRobIdx.valid := hasCommit || deqVlsExceptionNeedCommit
-    commitRobIdx.bits := Mux(deqVlsExceptionNeedCommit, deqPtr.asFormer, newestCommit)
+    commitRobIdx.valid := hasCommit || deqVlsExcpNeedCommit
+    commitRobIdx.bits := Mux(deqVlsExcpNeedCommit, deqPtr.asFormer, newestCommit)
   }
   out.diffRatCommitRobIdxVec.foreach { commitRobIdxVec =>
-    assert(!(deqVlsExceptionNeedCommit && hasCommit), "VLS and normal commits overlap")
+    assert(!(deqVlsExcpNeedCommit && hasCommit), "VLS and normal commits overlap")
     for (i <- 0 until CommitWidth) {
       commitRobIdxVec(i).valid := out.commits.isCommit && out.commits.commitValid(i) &&
-        !deqVlsExceptionNeedCommit
+        !deqVlsExcpNeedCommit
       commitRobIdxVec(i).bits := retiredSlotPtrs(i)
     }
-    when(deqVlsExceptionNeedCommit) {
+    when(deqVlsExcpNeedCommit) {
       commitRobIdxVec.head.valid := true.B
       commitRobIdxVec.head.bits := deqPtr.asFormer
     }
@@ -2337,9 +2289,9 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     val pendingPtr = Reg(new RobPtr)
     val release = pending && out.commits.isCommit && out.commits.commitValid.head &&
       deqPtr.isSameEntry(pendingPtr)
-    when(exceptionHappen && !exceptionIsFormer) {
+    when(excpHappen && !excpIsFormer) {
       assert(!pending, "A latter exception observation is already pending")
-      assert(!exceptionUop.isVectorMemory, "Vector memory instructions must not be compressed")
+      assert(!excpUopInfo.isVectorMemory, "Vector memory instructions must not be compressed")
       pending := true.B
       pendingPtr := deqPtr
     }.elsewhen(release) {
@@ -2527,8 +2479,8 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     dontTouch(deqBankRaddrNext)
     dontTouch(deqBankRdata)
     dontTouch(deqBankRdataUpdate)
-    val exceptionWBsVec = MixedVecInit(exceptionWBs)
-    dontTouch(exceptionWBsVec)
+    val excpWBsVec = MixedVecInit(excpWBs)
+    dontTouch(excpWBsVec)
     dontTouch(commit_wDeqGroup)
     dontTouch(commit_vDeqGroup)
     dontTouch(commitSizeSumSeq)
@@ -2551,7 +2503,6 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     dontTouch(deqPtrVecForWalk)
     dontTouch(snapPtrReadBank)
     dontTouch(snapPtrVecForWalk)
-    dontTouch(shouldWalkVec)
     dontTouch(walkFinished)
     dontTouch(changeBankAddrToDeqPtr)
   }
@@ -2662,9 +2613,6 @@ object Rob {
 
     // Vector exception recovery.
     val toVecExcpMod = Output(new RobToVecExcpModIO)
-
-    // Vset flush status.
-    val isVsetFlushPipe = Output(Bool())
 
     // Decode vector configuration.
     val toDecode = new RobToDecodeIO
