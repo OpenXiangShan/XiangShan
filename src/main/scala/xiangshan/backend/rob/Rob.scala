@@ -644,7 +644,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   val isFlushPipe = commitHeadEntry.allWritebacked && (deqHasFlushPipe || deqHasReplayInst)
   out.flushOut.bits.interrupt := !isFlushPipe
   out.flushOut.bits.satpFlush := isFlushPipe && excpState.bits.satpFlush
-  out.flushOut.bits.traceInfo.foreach(_ := excpUopInfo.traceInfo.get)
+  out.flushOut.bits.tracertlInfo.foreach(_ := excpUopInfo.tracertlInfo.get)
 
   /**
    * Exception report to csr
@@ -666,7 +666,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   out.exception.bits.isHls := RegEnable(excpUopInfo.isHls, excpHappen)
   out.exception.bits.vls := RegEnable(excpUopInfo.isVectorMemory, excpHappen)
   out.exception.bits.trigger := RegEnable(excpState.bits.trigger, excpHappen)
-  out.exception.bits.traceInfo.foreach(_ := RegEnable(excpUopInfo.traceInfo.get, excpHappen))
+  out.exception.bits.tracertlInfo.foreach(_ := RegEnable(excpUopInfo.tracertlInfo.get, excpHappen))
 
   // data will be one cycle after valid
   out.readGPAMemAddr.valid := excpHappen
@@ -1395,7 +1395,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
         slotUopBuf(enqIndex)(subIndex).commitType := enqUop.commitType
         slotUopBuf(enqIndex)(subIndex).fuType := enqUop.fuType
         slotUopBuf(enqIndex)(subIndex).fuOpType := enqUop.fuOpType
-        slotUopBuf(enqIndex)(subIndex).traceInfo.foreach(_ := enqUop.traceInfo.get)
+        slotUopBuf(enqIndex)(subIndex).tracertlInfo.foreach(_ := enqUop.tracertlInfo.get)
         debug_microOp(enqIndex)(subIndex) := enqUop
         debug_microOp(enqIndex)(subIndex).debug.foreach { debug =>
           debug.perfDebugInfo.dispatchTime := timer
@@ -1696,7 +1696,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
       val uop = commitDebugUop(2 * i)
       traceCollector.enable(i)  := out.commits.isCommit && out.commits.commitValid(0) && out.commits.commitValid(i)
       traceCollector.pc(i)      := SignExt(debugMeta(uop).pc, XLEN)
-      traceCollector.inst(i)    := uop.traceInfo.get.inst
+      traceCollector.inst(i)    := uop.tracertlInfo.get.inst
       traceCollector.instNum(i) := instrSizeCommit(i)
     }
   }
