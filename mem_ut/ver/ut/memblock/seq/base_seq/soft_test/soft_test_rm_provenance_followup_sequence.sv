@@ -66,6 +66,43 @@ class soft_test_rm_provenance_followup_sequence extends memblock_dispatch_base_s
     extern function void publish_l2_test_error(input bit [47:0] line_addr,
         input bit denied, input bit corrupt, input longint unsigned sample,
         input bit [9:0] source, input longint unsigned token);
+    // 抽象职责：软件专项显式发布人工CSR，使用与monitor相同的公共入口，不给生产查询加fallback。
+    function void publish_test_csr(mmu_csr_runtime_state csr);
+        memblock_sync_pkg::dispatch_raw_csr_t raw;
+        int unsigned seq;
+        raw=memblock_sync_pkg::make_empty_raw_csr();raw.valid=1;
+        raw.satp_mode=csr.satp_mode;
+        raw.satp_asid=csr.satp_asid;
+        raw.satp_ppn=csr.satp_ppn;
+        raw.vsatp_mode=csr.vsatp_mode;
+        raw.vsatp_asid=csr.vsatp_asid;
+        raw.vsatp_ppn=csr.vsatp_ppn;
+        raw.hgatp_mode=csr.hgatp_mode;
+        raw.hgatp_vmid=csr.hgatp_vmid;
+        raw.hgatp_ppn=csr.hgatp_ppn;
+        raw.priv_virt=csr.priv_virt;
+        raw.priv_spvp=csr.priv_spvp;
+        raw.pmm_mseccfg=csr.pmm_mseccfg;
+        raw.pmm_menvcfg=csr.pmm_menvcfg;
+        raw.pmm_henvcfg=csr.pmm_henvcfg;
+        raw.pmm_hstatus=csr.pmm_hstatus;
+        raw.pmm_senvcfg=csr.pmm_senvcfg;
+        raw.priv_imode=csr.priv_imode;
+        raw.priv_dmode=csr.priv_dmode;
+        raw.priv_mxr=csr.priv_mxr;
+        raw.priv_sum=csr.priv_sum;
+        raw.priv_vmxr=csr.priv_vmxr;
+        raw.priv_vsum=csr.priv_vsum;
+        raw.m_pbmt_en=csr.m_pbmt_en;
+        raw.h_pbmt_en=csr.h_pbmt_en;
+        raw.hd_misalign_ld_enable=csr.hd_misalign_ld_enable;
+        raw.hd_misalign_st_enable=csr.hd_misalign_st_enable;
+        raw.priv_debug=csr.priv_debug;
+        memblock_sync_pkg::publish_runtime_csr_snapshot(raw,1);
+        void'(memblock_sync_pkg::get_latest_runtime_csr_snapshot(raw,seq));
+        data.apply_raw_csr_runtime(raw,seq);
+    endfunction
+
     extern virtual task check_uid_tlb_payload_over_live_entry();
     extern virtual task check_l1_hit_issue_snapshot_lifecycle();
     extern virtual task check_l1_hit_overlap_resolution();
@@ -221,6 +258,7 @@ task soft_test_rm_provenance_followup_sequence::check_hs_mapping_fence_protocol(
     payload.valid = 1'b1;
     payload.ignore_addr = 1'b1;
     payload.ignore_id = 1'b1;
+    payload.flushPipe = 1'b1;
     payload.target_stage = MEMBLOCK_SFENCE_TARGET_HS_S1;
     wrong_owner = owner;
     wrong_owner.action_generation++;
@@ -348,6 +386,7 @@ task soft_test_rm_provenance_followup_sequence::check_uid_tlb_payload_over_live_
     memblock_tlb_entry uid_entry;
     memblock_tlb_entry overwritten_live_entry;
     memblock_rm_readonly_api::tlb_request_context_view_t context_view;
+    memblock_rm_readonly_api::tlb_request_context_view_t page_context;
     memblock_rm_readonly_api::tlb_entry_view_t entry_view;
     memblock_rm_readonly_api::tlb_entry_view_t live_view;
 
@@ -388,14 +427,14 @@ task soft_test_rm_provenance_followup_sequence::check_uid_tlb_payload_over_live_
                     record.lookup_key, live_view) &&
                 live_view.fault_effective_s1_pf,
                 "directed setup did not overwrite live canonical entry with PF");
-    expect_true(memblock_rm_readonly_api::get().resolve_tlb_entry_for_rm(
-                    TEST_UID, TEST_VPN, context_view, entry_view),
+    publish_test_csr(csr);
+    expect_true(memblock_rm_readonly_api::get().read_shared_mmu_context_for_rm(0,context_view) &&
+                memblock_rm_readonly_api::get().resolve_shared_tlb_entry_for_rm(
+                    TEST_VPN, context_view, entry_view,page_context),
                 "UID completed TLB payload resolver failed");
-    expect_true(entry_view.entry_generation == uid_entry.entry_generation &&
-                !entry_view.fault_effective_s1_pf &&
-                context_view.request_translation_valid &&
-                context_view.request_s1_resolved_ppn == 44'h12345,
-                "resolver used overwritten live entry instead of UID payload snapshot");
+    expect_true(entry_view.entry_generation == overwritten_live_entry.entry_generation &&
+                entry_view.fault_effective_s1_pf,
+                "public resolver incorrectly used the unrelated UID payload");
 
     data.uid_tlb_record_by_uid.delete(TEST_UID);
     data.delete_live_tlb_entry_by_anchor_key(
@@ -416,6 +455,7 @@ task soft_test_rm_provenance_followup_sequence::check_l1_hit_issue_snapshot_life
     memblock_tlb_entry completed_entry;
     memblock_tlb_entry overwritten_live_entry;
     memblock_rm_readonly_api::tlb_request_context_view_t context_view;
+    memblock_rm_readonly_api::tlb_request_context_view_t page_context;
     memblock_rm_readonly_api::tlb_entry_view_t entry_view;
     longint unsigned completed_generation;
 
@@ -443,8 +483,10 @@ task soft_test_rm_provenance_followup_sequence::check_l1_hit_issue_snapshot_life
 
     overwritten_live_entry = data.build_tlb_entry_for_key_with_csr(key, csr);
     data.publish_live_tlb_entry(key, overwritten_live_entry, csr);
-    expect_true(memblock_rm_readonly_api::get().resolve_tlb_entry_for_rm(
-                    TEST_UID, TEST_VPN, context_view, entry_view) &&
+    publish_test_csr(csr);
+    expect_true(memblock_rm_readonly_api::get().read_shared_mmu_context_for_rm(0,context_view) &&
+                memblock_rm_readonly_api::get().resolve_shared_tlb_entry_for_rm(
+                    TEST_VPN, context_view, entry_view,page_context) &&
                 entry_view.entry_generation == overwritten_live_entry.entry_generation &&
                 entry_view.entry_generation != completed_generation,
                 "RM did not use the current live entry while issue provenance was present");
@@ -457,12 +499,12 @@ task soft_test_rm_provenance_followup_sequence::check_l1_hit_issue_snapshot_life
         catcher = new("rm_issue_snapshot_no_fallback_catcher",
                       "*tlb_entry_exact_or_range query miss*");
         uvm_report_cb::add(null, catcher);
-        expect_true(!memblock_rm_readonly_api::get().resolve_tlb_entry_for_rm(
-                        TEST_UID, TEST_VPN, context_view, entry_view),
+        expect_true(!memblock_rm_readonly_api::get().resolve_shared_tlb_entry_for_rm(
+                        TEST_VPN, context_view, entry_view,page_context),
                     "RM unexpectedly resolved deleted live entry from issue snapshot");
         uvm_report_cb::delete(null, catcher);
-        expect_true(catcher.caught_count == 1,
-                    "deleted live entry did not produce one readonly query miss");
+        expect_true(catcher.caught_count == 0,
+                    "public readonly miss unexpectedly reported an error");
     end
 
     // Deleting the canonical live entry also retires the same-key completed
@@ -505,6 +547,7 @@ task soft_test_rm_provenance_followup_sequence::check_l1_hit_overlap_resolution(
     memblock_tlb_entry super_normal_entry;
     memblock_tlb_entry current_live_entry;
     memblock_rm_readonly_api::tlb_request_context_view_t context_view;
+    memblock_rm_readonly_api::tlb_request_context_view_t page_context;
     memblock_rm_readonly_api::tlb_entry_view_t entry_view;
     memblock_rm_readonly_expected_error_catcher catcher;
 
@@ -564,14 +607,16 @@ task soft_test_rm_provenance_followup_sequence::check_l1_hit_overlap_resolution(
     current_live_entry.fault_stage_selected =
         memblock_tlb_entry::MEMBLOCK_TLB_FAULT_STAGE_NONE;
     data.publish_live_tlb_entry(exact_key, current_live_entry, csr);
-    expect_true(memblock_rm_readonly_api::get().resolve_tlb_entry_for_rm(
-                    TEST_UID, TEST_VPN, context_view, entry_view),
+    publish_test_csr(csr);
+    expect_true(memblock_rm_readonly_api::get().read_shared_mmu_context_for_rm(0,context_view) &&
+                memblock_rm_readonly_api::get().resolve_shared_tlb_entry_for_rm(
+                    TEST_VPN, context_view, entry_view,page_context),
                 "RM current-live resolver failed with issue provenance present");
     expect_true(entry_view.entry_generation == current_live_entry.entry_generation &&
                 entry_view.entry_generation != exact_pf_entry.entry_generation &&
                 !entry_view.fault_effective_s1_pf &&
-                !context_view.range_hit &&
-                context_view.request_translation_valid,
+                !page_context.range_hit &&
+                page_context.request_translation_valid,
                 "RM used frozen exact PF instead of the current live entry");
 
     data.delete_live_tlb_entry_by_anchor_key(
@@ -579,12 +624,12 @@ task soft_test_rm_provenance_followup_sequence::check_l1_hit_overlap_resolution(
     catcher = new("rm_overlap_snapshot_no_fallback_catcher",
                   "*tlb_entry_exact_or_range query miss*");
     uvm_report_cb::add(null, catcher);
-    expect_true(!memblock_rm_readonly_api::get().resolve_tlb_entry_for_rm(
-                    TEST_UID, TEST_VPN, context_view, entry_view),
+    expect_true(!memblock_rm_readonly_api::get().resolve_shared_tlb_entry_for_rm(
+                    TEST_VPN, context_view, entry_view,page_context),
                 "RM overlap resolver fell back to issue snapshot after live deletion");
     uvm_report_cb::delete(null, catcher);
-    expect_true(catcher.caught_count == 1,
-                "RM overlap live deletion did not produce one readonly query miss");
+    expect_true(catcher.caught_count == 0,
+                "public overlap readonly miss unexpectedly reported an error");
 
     data.delete_completed_tlb_entry_by_anchor_key(
         exact_key, "RM overlap directed cleanup");

@@ -66,6 +66,7 @@ package seq_pkg;
     import plus_pkg::*;
 
     `include "memblock_dispatch_types.sv"
+    `include "memblock_commit_observer.sv"
     `include "rob_order_util.sv"
     `include "seq_csr_common.sv"
     `include "mmu_csr_runtime_state.sv"

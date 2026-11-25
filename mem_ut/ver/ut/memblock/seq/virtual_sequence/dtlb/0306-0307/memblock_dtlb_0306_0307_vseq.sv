@@ -94,6 +94,8 @@ class memblock_dtlb_0306_0307_vseq extends memblock_dtlb_0301_0305_vseq;
         u=unit_name(g);q=$sformatf("%s.io_requestor_%0d_req",u,p);rsp=$sformatf("%s.io_requestor_%0d_resp",u,p);
         drive({q,"_bits_vaddr"},va);drive({q,"_bits_cmd"},g==1?1:0);
         if(!(g==2&&p==1))begin
+            // 相邻页分别查询4字节片段；PF1没有size/fullva输入，不接管不存在的端口。
+            drive({q,"_bits_size"},2);
             drive({q,"_bits_fullva"},original_va);drive({q,"_bits_checkfullva"},1);
             drive({q,"_bits_hyperinst"},0);drive({q,"_bits_debug_robIdx_flag"},0);
             drive({q,"_bits_debug_robIdx_value"},8'h40);

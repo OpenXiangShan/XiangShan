@@ -117,6 +117,8 @@ class status_transaction extends uvm_object;
     memblock_control_kind_e   control_kind;
     memblock_control_state_e  control_state;
     memblock_control_owner_t  control_owner;
+    // 中文注释：CHECK_STORE实际边界快照；source捕获后持有，提交事件交付后清空。
+    memblock_store_checkpoint store_checkpoint;
     int unsigned              control_action_generation;
     bit                       control_action_enqueued;
     int unsigned              control_reset_epoch;
@@ -296,6 +298,7 @@ class status_transaction extends uvm_object;
         terminal_done     = 1'b0;
         active_lq_mapped  = 1'b0;
         active_sq_mapped  = 1'b0;
+        store_checkpoint = null;
         control_kind = MEMBLOCK_CONTROL_KIND_NONE;
         control_state = MEMBLOCK_CONTROL_STATE_NONE;
         control_owner.valid = 1'b0;

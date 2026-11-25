@@ -16,6 +16,7 @@ class soft_test_memblock_backend_cycle_sequence extends soft_test_memblock_dispa
         int unsigned saved_replay;
         longint unsigned sample_seq;
         ensure_dispatch_runtime_helpers();
+        bind_soft_commit_observer();
         scheduler = memblock_backend_cycle_scheduler::get();
         commit_handler = lsq_commit_handler::get();
         commit_handler.bind_lsq_ctrl(lsq_ctrl);

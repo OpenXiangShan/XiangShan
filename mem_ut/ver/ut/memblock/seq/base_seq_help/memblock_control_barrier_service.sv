@@ -527,6 +527,7 @@ function void memblock_control_barrier_service::service_check_store_control(
     common_data_transaction::memblock_control_lifecycle_ticket_t audit_ticket;
     common_data_transaction::memblock_control_lifecycle_ticket_t release_ticket;
     memblock_l2_flush_release_request_t release_request;
+    memblock_store_checkpoint checkpoint;
 
     if (!status.control_owner.valid ||
         status.control_owner.kind != MEMBLOCK_CONTROL_KIND_CHECK_STORE ||
@@ -585,6 +586,15 @@ function void memblock_control_barrier_service::service_check_store_control(
                         audit_ticket)) begin
                     return;
                 end
+                // 中文注释：done-low只证明原控制协议完成；实际producer完整sample和
+                // batch自然提交后才固定边界。这里只等实际事实，不等RM比较或游标。
+                if (data.store_checkpoint_source == null) begin
+                    `uvm_fatal(get_type_name(), "CHECK_STORE requires an actual checkpoint source")
+                    return;
+                end
+                if (!data.store_checkpoint_source.try_capture(status.control_owner,
+                        memblock_sync_pkg::peek_current_dut_global_sample(), checkpoint)) return;
+                status.store_checkpoint = checkpoint;
                 status.control_state = MEMBLOCK_CONTROL_STATE_CONTROL_COMMIT_READY;
                 status.last_event_cycle = memblock_sync_pkg::get_dispatch_service_cycle();
                 data.record_control_lifecycle_event(audit_ticket);

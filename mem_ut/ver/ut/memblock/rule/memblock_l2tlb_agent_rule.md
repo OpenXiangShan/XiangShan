@@ -179,10 +179,12 @@ L2TLB response 查表必须与公共 TLB 表方案保持一致：
 - `s2xlate` 直接来自 DTLB -> L2TLB req，不在建表路径中从 opcode 重新推导。
 - `asid/vmid` 是否进入 key 由 req 的 `s2xlate` 决定，无效字段必须归零。
 - TLB 主存储使用 `tlb_entry_by_key[key]`，不再按 `uid` 建 `tlb_table_by_uid[]`。
-- `uid` 只用于 `uid_tlb_record_by_uid[]` 追踪发射时上下文和后续 PTE 回填，不建立 `key -> uid` 强绑定。
+- `uid_tlb_record_by_uid[]`追踪实际发射/运输上下文、PTE回填与实际分段请求关联，不建立`key -> uid`强绑定；这些运输记录不能作为RM期望翻译的页表源。
+- RM在批准ROB提交的同步回调中读取唯一公共CSR，以完整VPN和该公共上下文只读查询canonical精确/范围映射。查询不带UID，miss不建表、不随机重抽，也不以实际PA反推期望；回调结束仅长期保存派生PA、权限、异常等结果。
+- 去掉RM每UID期望CSR/PTE快照不影响真实fire的独立token运输副本。CSR/fence控制不得等待RM比较、游标或ready/ack；PBMT派生故障确定性推导，不永久写回canonical原始表。
 - uid 发射后预登记 record；L2TLB req 建表或命中 `tlb_entry_by_key` 后，按 key 回填所有 `pte_valid=0` 的匹配 uid record。
 - CSR runtime 变化不能通过 `csr_update_seq` 粗暴清表或拒绝命中；失效必须由 `sfence/hfence` entry 级逻辑完成。
-- 查不到表项时，按当前最终方案由 `get_or_create_tlb_entry_by_req()` 自动创建新映射；禁止回退到初始 CSR 值。
+- responder请求路径查不到表项时，由`get_or_create_tlb_entry_by_req()`创建公共映射；禁止回退到初始CSR值。此规则不适用于RM只读查询，RM miss必须报告参考缺失。
 
 ## 文档同步规则
 

@@ -44,6 +44,7 @@ endfunction:new
 
 task soft_test_memblock_dispatch_fault_smoke_sequence::body();
     commit_handler = lsq_commit_handler::get();
+    bind_soft_commit_observer();
     commit_handler.bind_lsq_ctrl(lsq_ctrl);
     run_store_fault_helper_semantics_scenario();
     run_sta_tombstone_replay_coalescing_scenario();

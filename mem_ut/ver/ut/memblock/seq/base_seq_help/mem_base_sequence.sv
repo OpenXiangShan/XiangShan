@@ -282,6 +282,11 @@ class mem_access_base_sequence extends uvm_sequence;
     static longint unsigned uncache_next_token = 1;
     static longint unsigned uncache_reset_epoch = 0;
     static longint unsigned uncache_history_sample_watermark = 0;
+    // 中文注释：CHECK_STORE仅在两producer完成同一CSR sample后取实际边界。
+    // 各producer在本拍事实处理末尾发布；reset清零，绝不表示RM消费完成。
+    static longint unsigned dcache_history_sample_watermark = 0;
+    static longint unsigned dcache_history_reset_epoch = 0;
+    static longint unsigned uncache_history_reset_epoch = 0;
     static uncache_write_fact_t uncache_write_fact_by_token[longint unsigned];
     static longint unsigned uncache_next_write_token = 1;
     static longint unsigned last_uncache_write_token = 0;
@@ -582,6 +587,9 @@ function void mem_access_base_sequence::clear_shared_memory_state();
     uncache_write_batch.delete();
     shared_mem_sample_valid          = 1'b0;
     shared_mem_sample_time           = 0;
+    dcache_history_sample_watermark = 0;
+    dcache_history_reset_epoch = 0;
+    uncache_history_reset_epoch = 0;
     shared_mem_lifecycle_initialized = 1'b0;
     clear_main_mem_ranges();
     clear_dcache_observer_state();
@@ -2306,6 +2314,8 @@ function void dcache_mem__access_base_sequence::clear_cbo_context();
 endfunction:clear_cbo_context
 
 function void dcache_mem__access_base_sequence::clear_runtime_state(bit clear_cache_map = 1'b1);
+    dcache_history_sample_watermark = 0;
+    dcache_history_reset_epoch = 0;
     abort_l2_response_pending();
     a_accept_armed           = 1'b0;
     c_accept_armed           = 1'b0;
@@ -4805,6 +4815,10 @@ task dcache_mem__access_base_sequence::body();
         // 中文注释：flush request 是 level sideband。先结算上一拍已 fire 的 A/C/D/E/B，
         // 再推进本地 flush 状态，保证 request 到来前已经接受的 owner 自然 drain，之后才关闭新 A.ready。
         service_l2_flush(sampled_l2_flush_en);
+        // 中文注释：本sample全部已采样握手及flush状态已归并，发布实际生产水位。
+        // 同拍新写仍在batch中；checkpoint另查batch空，不能由水位提前提交它。
+        dcache_history_reset_epoch = memblock_sync_pkg::get_l2tlb_current_reset_epoch();
+        dcache_history_sample_watermark = edge_sample;
 
         // 中文注释：每个非 reset sample 都保留 O(1) 的上一拍 lifecycle 基线；prepare
         // 中才用它比较新 A/C/E/flush、实际 channel fire 或状态推进。这样 prepare
@@ -5249,6 +5263,8 @@ function sbuffer_mem_access_base_sequence::new(string name = "sbuffer_mem_access
 endfunction:new
 
 function void sbuffer_mem_access_base_sequence::clear_runtime_state();
+    uncache_history_sample_watermark = 0;
+    uncache_history_reset_epoch = 0;
     abort_uncache_d_error_pending("SBuffer responder reset");
     memblock_sync_pkg::reset_sbuffer_uncache_lifecycle();
     a_accept_armed = 1'b0;
@@ -6335,8 +6351,10 @@ task sbuffer_mem_access_base_sequence::body();
             service_uncache_source_full_watchdog();
         end
 
-        if (!reset_active)
+        if (!reset_active) begin
+            uncache_history_reset_epoch = memblock_sync_pkg::get_l2tlb_current_reset_epoch();
             uncache_history_sample_watermark = edge_sample;
+        end
 
         // 中文注释：stop 前若 A.valid 已经可见但本拍没有 fire，冻结完整 payload；
         // stop 后仅允许该 owner 继续 handshake。valid 撤销时清除快照，避免把
@@ -6453,5 +6471,78 @@ task sbuffer_mem_access_base_sequence::body();
         service_cycle++;
     end
 endtask:body
+
+// 中文注释：共享内存事实层的类型化包装；只读producer状态，同步固定检查边界。
+// 单个控制owner只捕获一次，事件交付后释放生产侧引用，不等待RM返回。
+class memblock_shared_store_checkpoint_source extends memblock_store_checkpoint_source;
+    protected memblock_store_checkpoint cached_checkpoint;
+
+    virtual function bit try_capture(input memblock_control_owner_t owner,
+        input longint unsigned boundary_sample, output memblock_store_checkpoint checkpoint);
+        mem_access_base_sequence::dcache_aggregate_snapshot_t aggregate;
+        longint unsigned reset_epoch;
+        common_data_transaction data;
+        status_transaction status;
+        checkpoint = null;
+        if (cached_checkpoint != null) begin
+            if (!memblock_control_owner_equal(cached_checkpoint.owner, owner)) begin
+                uvm_report_fatal("STORE_CHECKPOINT", "previous owner checkpoint was not delivered");
+                return 0;
+            end
+            checkpoint = cached_checkpoint;
+            return 1;
+        end
+        reset_epoch = memblock_sync_pkg::get_l2tlb_current_reset_epoch();
+        if (!owner.valid || boundary_sample == 0 || reset_epoch == 0) return 0;
+        if (mem_access_base_sequence::dcache_history_reset_epoch != reset_epoch ||
+            mem_access_base_sequence::uncache_history_reset_epoch != reset_epoch ||
+            mem_access_base_sequence::dcache_history_sample_watermark != boundary_sample ||
+            mem_access_base_sequence::uncache_history_sample_watermark != boundary_sample) return 0;
+        if (!mem_access_base_sequence::peek_dcache_aggregate_snapshot(aggregate) ||
+            !aggregate.published || !aggregate.owner_valid || !aggregate.observer_ready ||
+            aggregate.resident_line_count != 0 || aggregate.pending_writeback_count != 0 ||
+            mem_access_base_sequence::dcache_incomplete_fragment_line_count != 0 ||
+            aggregate.c_assembly_pending ||
+            mem_access_base_sequence::dcache_write_batch.size() != 0 ||
+            mem_access_base_sequence::uncache_write_batch.size() != 0) return 0;
+        cached_checkpoint = new();
+        cached_checkpoint.owner = owner;
+        cached_checkpoint.uid = owner.uid;
+        data = common_data_transaction::get();
+        status = data.get_status(owner.uid);
+        cached_checkpoint.rob_key = status.get_rob_key();
+        cached_checkpoint.reset_epoch = reset_epoch;
+        cached_checkpoint.dynamic_epoch = owner.dynamic_epoch;
+        cached_checkpoint.boundary_sample = boundary_sample;
+        cached_checkpoint.drain_epoch = aggregate.drain_epoch;
+        // 中文注释：packed值逐行复制；corrupt-only行也保留，不引用live数组。
+        foreach (mem_access_base_sequence::write_overlay_mem[key])
+            cached_checkpoint.data_by_line[key] = mem_access_base_sequence::write_overlay_mem[key];
+        foreach (mem_access_base_sequence::write_overlay_byte_valid[key])
+            cached_checkpoint.valid_by_line[key] = mem_access_base_sequence::write_overlay_byte_valid[key];
+        foreach (mem_access_base_sequence::write_overlay_corrupt_byte_mask[key])
+            cached_checkpoint.corrupt_by_line[key] = mem_access_base_sequence::write_overlay_corrupt_byte_mask[key];
+        cached_checkpoint.complete = 1;
+        checkpoint = cached_checkpoint;
+        return 1;
+    endfunction
+
+    virtual function void release_delivered(input memblock_control_owner_t owner);
+        if (cached_checkpoint == null ||
+            !memblock_control_owner_equal(cached_checkpoint.owner, owner)) begin
+            uvm_report_fatal("STORE_CHECKPOINT", "checkpoint delivery lost its control owner");
+            return;
+        end
+        cached_checkpoint = null;
+    endfunction
+
+    virtual function bit has_pending();
+        return cached_checkpoint != null;
+    endfunction
+
+    virtual function void reset_runtime();
+        cached_checkpoint = null;
+    endfunction
+endclass
 
 `endif

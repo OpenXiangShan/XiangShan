@@ -82,6 +82,9 @@ class memblock_env  extends tcnt_env_base;
     uvm_tlm_analysis_fifo #(memblock_common_xaction) rm2scb_act_fifo;
 
     memblock_rm  rm;
+    // 中文注释：单向提交观察者与实际内存边界源；框架不查询RM进度。
+    memblock_rm_commit_observer commit_observer;
+    memblock_shared_store_checkpoint_source store_checkpoint_source;
     //aa_test_reg_model	reg_model;
     tcnt_scb_base #(memblock_common_xaction) scb;
 
@@ -209,6 +212,13 @@ endfunction
 
 function void memblock_env::connect_phase(uvm_phase phase);
     super.connect_phase(phase);
+    // 中文注释：连接期建立类型化事实通道，早于任何真实dispatch admission。
+    commit_observer = new();
+    commit_observer.owner = this.rm;
+    this.rm.observer_commit_binding = commit_observer;
+    store_checkpoint_source = new();
+    common_data_transaction::get().bind_commit_observer(commit_observer);
+    common_data_transaction::get().bind_store_checkpoint_source(store_checkpoint_source);
     //rm.reg_model = this.reg_model;
     this.u_cmo_path_agent.mon_item_port.connect(this.cmo_path_agent_mon2rm_fifo.analysis_export);
 

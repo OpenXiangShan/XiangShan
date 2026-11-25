@@ -11,6 +11,12 @@
 `AI_DOC/plan/test_framework/plan/do/csr_sfence_check_store_rob_control_coding_plan_20260813.md`
 完成实现；归档后以该 plan、implementation review 与当前源码为准。本文保留原始草案用来解释设计决策，若与下列“实现对齐”冲突，必须以后者为准。
 
+## 2026-11-24现状注记
+
+控制流程继续只依赖原ROB/LSQ及实际协议排空。较老访存在批准ROB提交时已同步生成RM派生参考，因此CSR/fence不等待RM比较、游标或ack。较老UID已提交但实际证据尚未比较完成，不阻止年轻控制动作；原SFENCE/HFENCE C0/C4及真实token收尾合同保留。
+
+下文2026-08-14对齐说明和草案保留为历史记录；当前调用链以[公共上下文与RM控制解耦流程](../../mem_ut_flow_doc/rm_shared_context_decoupled_flow_20261124.md)及源码为准。
+
 ## 实现对齐（2026-08-14）
 
 - 控制 worker 使用第二种启动方式：仅 `basicTest` 的 `memblock_dispatch_real_smoke_vseq`（AUTO）与 `memblock_dispatch_manual_control_vseq`（MANUAL_CONTROL）通过 `p_sequencer` 显式启动；任何 legacy testcase 或无关 VSEQ 请求 active mode 均 fail-fast。

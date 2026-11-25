@@ -766,9 +766,10 @@ class lsq_commit_handler extends uvm_object;
                       UVM_LOW)
             return 1'b0;
         end
-        data.freeze_access_reference_for_rm(uid);
         status.rob_commit       = 1'b1;
         status.last_event_cycle = $time;
+        data.publish_commit_event(uid, MEMBLOCK_COMMIT_NORMAL);
+        void'(data.cancel_waiting_uid_tlb_record_for_uid(uid, "ROB commit observed"));
         if (!status.active_lq_mapped && !status.active_sq_mapped) begin
             status.lsq_deq = 1'b1;
         end
@@ -912,6 +913,7 @@ class lsq_commit_handler extends uvm_object;
         status.rob_commit = 1'b1;
         status.lsq_deq = 1'b1;
         status.last_event_cycle = memblock_sync_pkg::get_dispatch_service_cycle();
+        data.publish_commit_event(uid, MEMBLOCK_COMMIT_CONTROL);
         data.try_retire_control_committed_uid(uid);
         if (!status.terminal_done || status.active) begin
             `uvm_fatal("CONTROL_COMMIT",
@@ -953,9 +955,10 @@ class lsq_commit_handler extends uvm_object;
         end
         fault_is_store_exception = fault_uid_is_store_exception(uid);
         status = data.get_status(uid);
-        data.freeze_access_reference_for_rm(uid);
         status.rob_commit = 1'b1;
         status.last_event_cycle = $time;
+        data.publish_commit_event(uid, MEMBLOCK_COMMIT_FAULT);
+        void'(data.cancel_waiting_uid_tlb_record_for_uid(uid, "ROB commit observed"));
         // fault commit 固化 RM 对比时机，但不是 DUT STD IQ 的 redirect flush
         // 边界；保留尚未 fire 的 STD，直到 fault redirect 真正生效。
         data.quiesce_fault_uid_pending_work(uid, 1'b0);
@@ -1144,9 +1147,10 @@ class lsq_commit_handler extends uvm_object;
             memblock_uid_t uid;
             uid = frame.commit_uids[idx];
             status = data.get_status(uid);
-            data.freeze_access_reference_for_rm(uid);
             status.rob_commit = 1;
             status.last_event_cycle = $time;
+            data.publish_commit_event(uid, MEMBLOCK_COMMIT_NORMAL);
+            void'(data.cancel_waiting_uid_tlb_record_for_uid(uid, "ROB commit observed"));
             if (!status.active_lq_mapped && !status.active_sq_mapped) status.lsq_deq = 1;
             data.try_retire_committed_uid(uid);
             if (data.is_atomic_uid(uid) && status.terminal_done && !status.active)
@@ -1163,6 +1167,7 @@ class lsq_commit_handler extends uvm_object;
             status.rob_commit = 1;
             status.lsq_deq = 1;
             status.last_event_cycle = $time;
+            data.publish_commit_event(frame.uid, MEMBLOCK_COMMIT_CONTROL);
             data.try_retire_control_committed_uid(frame.uid);
             committed_rob_watermark = frame.rob_key;
             committed_rob_watermark_valid = 1;
@@ -1171,12 +1176,13 @@ class lsq_commit_handler extends uvm_object;
         end
         if (frame.has_fault) begin
             status = data.get_status(frame.uid);
-            // 中文注释：先冻结参考输入，再进行fault记账和cancel；实际地址单独归属。
-            data.freeze_access_reference_for_rm(frame.uid);
+            // 中文注释：实际地址单独归属；提交观察在回收或cancel前立即派生参考。
             data.backend_fault_address_by_uid[frame.uid] = frame;
             if (frame.address_required) data.backend_address_wait_q.push_back(frame.uid);
             status.rob_commit = 1;
             status.last_event_cycle = $time;
+            data.publish_commit_event(frame.uid, MEMBLOCK_COMMIT_FAULT);
+            void'(data.cancel_waiting_uid_tlb_record_for_uid(frame.uid, "fault ROB commit observed"));
             data.quiesce_fault_uid_pending_work(frame.uid, 0);
             fault_head_waiting = 1;
             fault_head_uid = frame.uid;

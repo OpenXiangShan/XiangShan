@@ -419,9 +419,6 @@ class memblock_rm_readonly_api extends uvm_object;
         longint unsigned     latest_drained_cancel_sample_seq;
     } framework_context_view_t;
 
-    typedef enum int {RM_ACCESS_FOUND, RM_ACCESS_PENDING, RM_ACCESS_CANCELLED,
-        RM_ACCESS_MISSING} access_snapshot_result_e;
-
     static memblock_rm_readonly_api m_inst;
     static memblock_rm_observer_cache m_observer;
     static memblock_rm_dut_writeback_observer m_dut_writeback_observer;
@@ -440,15 +437,15 @@ class memblock_rm_readonly_api extends uvm_object;
     extern function bit read_dut_cmo_writeback_for_rm(input memblock_uid_t uid,
         input memblock_rob_key_t key, input int unsigned dynamic_epoch,
         output dut_writeback_view_t view, output bit duplicate);
-    extern function access_snapshot_result_e validate_access_snapshot_identity_for_rm(
-        input memblock_rm_access_snapshot_t snapshot,input memblock_uid_t uid,
-        input int unsigned dynamic_epoch,input memblock_rob_key_t rob_key);
-    extern function void copy_access_snapshot_context(input memblock_rm_access_snapshot_t snapshot,
-        input bit [51:0] request_vpn, output tlb_request_context_view_t view);
-    extern function access_snapshot_result_e read_access_translation_snapshot_for_rm(
-        input memblock_uid_t uid, input int unsigned dynamic_epoch, input memblock_rob_key_t rob_key,
-        input bit [51:0] request_vpn, output tlb_request_context_view_t context_view,
-        output tlb_entry_view_t entry_view, output tlb_response_provenance_view_t provenance_view);
+
+    // 抽象职责：公共控制/页表查询不接受UID；执行身份另走纯标量接口。
+    extern function bit read_shared_mmu_context_for_rm(input bit hyperinst,
+        output tlb_request_context_view_t context_view);
+    extern function bit resolve_shared_tlb_entry_for_rm(input bit [51:0] request_vpn,
+        input tlb_request_context_view_t context_view, output tlb_entry_view_t entry_view,
+        output tlb_request_context_view_t page_context);
+    extern function bit read_access_identity_for_rm(input memblock_uid_t uid,
+        output tlb_request_context_view_t identity);
 
     extern function bit read_backend_exception_address_for_rm(input memblock_uid_t uid,
         input int unsigned dynamic_epoch, input memblock_rob_key_t rob_key,
@@ -520,6 +517,8 @@ class memblock_rm_readonly_api extends uvm_object;
         output framework_context_view_t view
     );
     extern function bit framework_ready_for_rm();
+    extern function bit is_commit_observer_bound_for_rm(input memblock_commit_observer expected);
+    extern function bit is_split_observation_complete_for_rm(input longint unsigned bound_load_sample);
     extern function bit try_read_uid_by_rob_for_rm(input memblock_rob_key_t key, output memblock_uid_t uid);
     extern function bit try_read_uid_by_sq_for_rm(input memblock_sq_key_t key, output memblock_uid_t uid);
     extern function bit read_uid_by_rob_for_rm(
@@ -538,31 +537,10 @@ class memblock_rm_readonly_api extends uvm_object;
         input  memblock_tlb_lookup_key_t key,
         output tlb_entry_view_t view
     );
-    extern function bit read_tlb_request_context_for_rm(
-        input  memblock_uid_t uid,
-        input  bit [51:0] request_vpn,
-        output tlb_request_context_view_t view
-    );
-    extern function bit resolve_tlb_entry_key_for_rm(
-        input  memblock_uid_t uid,
-        input  bit [51:0] request_vpn,
-        output tlb_request_context_view_t view
-    );
-    extern function bit resolve_tlb_entry_for_rm(
-        input  memblock_uid_t uid,
-        input  bit [51:0] request_vpn,
-        output tlb_request_context_view_t context_view,
-        output tlb_entry_view_t entry_view
-    );
-    extern function bit try_read_completed_later_split_response_for_rm(
-        input  memblock_uid_t uid,
-        input  int unsigned dynamic_epoch,
-        input  memblock_rob_key_t rob_key,
-        input  bit [51:0] request_vpn,
-        input  bit [1:0] request_s2xlate,
-        output tlb_response_provenance_view_t provenance_view,
-        output tlb_entry_view_t entry_view
-    );
+    extern function bit try_read_completed_later_split_provenance_for_rm(
+        input memblock_uid_t uid,input int unsigned dynamic_epoch,input memblock_rob_key_t rob_key,
+        input bit [51:0] request_vpn,input bit [1:0] request_s2xlate,
+        output tlb_response_provenance_view_t provenance_view);
     extern function bit try_read_later_split_load_response_for_rm(
         input  memblock_uid_t uid,
         input  int unsigned dynamic_epoch,
@@ -571,10 +549,6 @@ class memblock_rm_readonly_api extends uvm_object;
         output later_split_load_response_view_t response_view
     );
     // 中文注释：只读首段执行与独立D-error历史；pending区分尚未消费和已消费但无证明。
-    extern function bit read_pmm_arch_reference_for_rm(
-        input memblock_uid_t uid,input int unsigned dynamic_epoch,input memblock_rob_key_t rob_key,
-        input bit [51:0] masked_request_vpn,
-        output tlb_request_context_view_t context_view,output tlb_entry_view_t entry_view);
     extern function bit try_read_first_split_access_context_for_rm(
         input memblock_uid_t uid,
         input int unsigned dynamic_epoch,
@@ -735,7 +709,6 @@ function bit memblock_rm_readonly_api::read_dut_cmo_writeback_for_rm(input membl
     else return 0;
     return m_dut_writeback_observer.read_cmo_sta0_by_rob(key,flush_epoch,uid,dynamic_epoch,view,duplicate);
 endfunction:read_dut_cmo_writeback_for_rm
-
 
 // 抽象职责：核心CMO成功消费后登记被动写回终态审计，不修改框架owner/epoch。
 function bit memblock_rm_readonly_api::mark_dut_cmo_completion_consumed_for_rm(input memblock_uid_t uid,
@@ -911,6 +884,22 @@ function bit memblock_rm_readonly_api::try_get_common_data(output common_data_tr
     data = common_data_transaction::m_inst;
     return data != null;
 endfunction:try_get_common_data
+
+// 抽象职责：只判断实际分段观察者是否已处理匹配WB之前的事实，不提供翻译期望。
+function bit memblock_rm_readonly_api::is_split_observation_complete_for_rm(
+    input longint unsigned bound_load_sample);
+    common_data_transaction data;
+    return bound_load_sample>0 && try_get_common_data(data) &&
+        data.split_observed_reset_epoch==memblock_sync_pkg::get_l2tlb_current_reset_epoch() &&
+        data.split_observed_sample_seq>=bound_load_sample;
+endfunction:is_split_observation_complete_for_rm
+
+// 抽象职责：只读核对公共提交通道是否仍绑定当前RM，不参与框架控制放行。
+function bit memblock_rm_readonly_api::is_commit_observer_bound_for_rm(
+    input memblock_commit_observer expected);
+    common_data_transaction data;
+    return expected!=null && try_get_common_data(data) && data.commit_observer==expected;
+endfunction:is_commit_observer_bound_for_rm
 
 function bit memblock_rm_readonly_api::framework_ready_for_rm();
     return common_data_transaction::m_inst != null;
@@ -1364,396 +1353,177 @@ function bit memblock_rm_readonly_api::read_tlb_entry_for_rm(
     return 1'b1;
 endfunction:read_tlb_entry_for_rm
 
-// 抽象职责：为所有冻结参考入口核对同一次执行，阻止reset/重发后的旧值
-// 进入Bare预检查或页面比较；失败只返回状态，不修改公共历史或回查live映射。
-function memblock_rm_readonly_api::access_snapshot_result_e
-    memblock_rm_readonly_api::validate_access_snapshot_identity_for_rm(
-    input memblock_rm_access_snapshot_t snapshot,input memblock_uid_t uid,
-    input int unsigned dynamic_epoch,input memblock_rob_key_t rob_key);
+// 抽象职责：复制monitor发布的唯一公共控制，不查询UID历史或创建映射。
+function bit memblock_rm_readonly_api::read_shared_mmu_context_for_rm(
+    input bit hyperinst, output tlb_request_context_view_t context_view);
     common_data_transaction data;
-    status_transaction status_v;
-    main_control_transaction main_tr;
-    memblock_issue_target_e target;
-    if (snapshot==null || !snapshot.valid || !snapshot.frozen || snapshot.address_csr==null ||
-        snapshot.uid!=uid || snapshot.dynamic_epoch!=dynamic_epoch || snapshot.rob_key!=rob_key)
-        return RM_ACCESS_MISSING;
-    if (snapshot.reset_epoch!=memblock_sync_pkg::get_l2tlb_current_reset_epoch())
-        return RM_ACCESS_CANCELLED;
-    if (!try_get_common_data(data) || !data.is_valid_uid(uid) ||
-        data.status_by_uid[uid]==null || data.main_table_by_uid[uid]==null) return RM_ACCESS_MISSING;
-    status_v=data.status_by_uid[uid];main_tr=data.main_table_by_uid[uid];
-    if (status_v.dynamic_epoch!=dynamic_epoch || status_v.get_rob_key()!=rob_key)
-        return RM_ACCESS_CANCELLED;
-    target=main_tr.fuType==MEMBLOCK_FUTYPE_STU ? MEMBLOCK_ISSUE_TARGET_STA : MEMBLOCK_ISSUE_TARGET_LOAD;
-    if (snapshot.issue_epoch!=status_v.get_target_issue_epoch(target) ||
-        snapshot.replay_seq!=status_v.replay_seq) return RM_ACCESS_MISSING;
-    return RM_ACCESS_FOUND;
-endfunction:validate_access_snapshot_identity_for_rm
-
-// 抽象职责：从完整冻结快照复制控制和地址输入，允许Bare/预异常没有页表来源。
-function void memblock_rm_readonly_api::copy_access_snapshot_context(
-    input memblock_rm_access_snapshot_t snapshot, input bit [51:0] request_vpn,
-    output tlb_request_context_view_t view);
     mmu_csr_runtime_state csr;
-    view='0;
-    if (snapshot==null) return;
-    if (validate_access_snapshot_identity_for_rm(snapshot,snapshot.uid,
-        snapshot.dynamic_epoch,snapshot.rob_key)!=RM_ACCESS_FOUND) return;
-    csr=snapshot.address_csr;
-    view.valid=1;view.uid=snapshot.uid;view.request_vpn=request_vpn;
-    view.s2xlate=snapshot.s2xlate[0];
-    view.is_hypervisor_inst=snapshot.is_hypervisor_inst;
-    view.request_key=csr.make_lookup_key(request_vpn,view.s2xlate);view.entry_key=view.request_key;
-    view.address_inputs_valid=1;view.request_valid=1;view.checkfullva=snapshot.checkfullva;
-    view.raw_address=snapshot.raw_address;view.request_fullva=snapshot.request_fullva;
-    view.request_vaddr=snapshot.request_vaddr;view.cmd=snapshot.cmd;view.size=snapshot.size;
-    view.issue_sample=snapshot.issue_sample;view.reset_epoch=snapshot.reset_epoch;
-    view.issue_epoch=snapshot.issue_epoch;view.replay_seq=snapshot.replay_seq;
-    view.satp_mode        = csr.satp_mode;
-    view.satp_asid        = csr.satp_asid;
-    view.satp_ppn         = csr.satp_ppn;
-    view.vsatp_mode       = csr.vsatp_mode;
-    view.vsatp_asid       = csr.vsatp_asid;
-    view.vsatp_ppn        = csr.vsatp_ppn;
-    view.hgatp_mode       = csr.hgatp_mode;
-    view.hgatp_vmid       = csr.hgatp_vmid;
-    view.hgatp_ppn        = csr.hgatp_ppn;
-    view.priv_virt        = csr.priv_virt;
-    view.priv_spvp        = csr.priv_spvp;
-    view.pmm_mseccfg = csr.pmm_mseccfg;
-    view.pmm_menvcfg = csr.pmm_menvcfg;
-    view.pmm_henvcfg = csr.pmm_henvcfg;
-    view.pmm_hstatus = csr.pmm_hstatus;
-    view.pmm_senvcfg = csr.pmm_senvcfg;
-    view.priv_imode       = csr.priv_imode;
-    view.priv_dmode       = csr.priv_dmode;
-    view.priv_mxr         = csr.priv_mxr;
-    view.priv_sum         = csr.priv_sum;
-    view.priv_vmxr        = csr.priv_vmxr;
-    view.priv_vsum        = csr.priv_vsum;
-    view.m_pbmt_en        = csr.m_pbmt_en;
-    view.h_pbmt_en        = csr.h_pbmt_en;
-    view.hd_misalign_ld_enable = csr.hd_misalign_ld_enable;
-    view.hd_misalign_st_enable = csr.hd_misalign_st_enable;
-    view.priv_debug       = csr.priv_debug;
-    view.csr_update_seq   = csr.update_seq;
-endfunction:copy_access_snapshot_context
+    memblock_sync_pkg::dispatch_raw_csr_t raw;
+    int unsigned raw_seq;
+    context_view='0;
+    if (memblock_sync_pkg::l2tlb_runtime_reset_active || !try_get_common_data(data) ||
+        !memblock_sync_pkg::get_latest_runtime_csr_snapshot(raw,raw_seq) || !raw.valid)
+        return 0;
+    data.apply_raw_csr_runtime(raw,raw_seq);
+    if (data.mmu_csr_state==null) return 0;
+    csr=mmu_csr_runtime_state::type_id::create("rm_shared_context_local");
+    csr.copy_from(data.mmu_csr_state);
+    context_view.valid=1;
+    context_view.is_hypervisor_inst=hyperinst;
+    context_view.s2xlate=csr.expected_s2xlate(hyperinst);
+    context_view.satp_mode        = csr.satp_mode;
+    context_view.satp_asid        = csr.satp_asid;
+    context_view.satp_ppn         = csr.satp_ppn;
+    context_view.vsatp_mode       = csr.vsatp_mode;
+    context_view.vsatp_asid       = csr.vsatp_asid;
+    context_view.vsatp_ppn        = csr.vsatp_ppn;
+    context_view.hgatp_mode       = csr.hgatp_mode;
+    context_view.hgatp_vmid       = csr.hgatp_vmid;
+    context_view.hgatp_ppn        = csr.hgatp_ppn;
+    context_view.priv_virt        = csr.priv_virt;
+    context_view.priv_spvp        = csr.priv_spvp;
+    context_view.pmm_mseccfg = csr.pmm_mseccfg;
+    context_view.pmm_menvcfg = csr.pmm_menvcfg;
+    context_view.pmm_henvcfg = csr.pmm_henvcfg;
+    context_view.pmm_hstatus = csr.pmm_hstatus;
+    context_view.pmm_senvcfg = csr.pmm_senvcfg;
+    context_view.priv_imode       = csr.priv_imode;
+    context_view.priv_dmode       = csr.priv_dmode;
+    context_view.priv_mxr         = csr.priv_mxr;
+    context_view.priv_sum         = csr.priv_sum;
+    context_view.priv_vmxr        = csr.priv_vmxr;
+    context_view.priv_vsum        = csr.priv_vsum;
+    context_view.m_pbmt_en        = csr.m_pbmt_en;
+    context_view.h_pbmt_en        = csr.h_pbmt_en;
+    context_view.hd_misalign_ld_enable = csr.hd_misalign_ld_enable;
+    context_view.hd_misalign_st_enable = csr.hd_misalign_st_enable;
+    context_view.priv_debug       = csr.priv_debug;
+    context_view.csr_update_seq   = csr.update_seq;
+    return 1;
+endfunction:read_shared_mmu_context_for_rm
 
-// 抽象职责：只读取某动态实例的两页值；生产结束缺页不向current表补取未来映射。
-function memblock_rm_readonly_api::access_snapshot_result_e
-    memblock_rm_readonly_api::read_access_translation_snapshot_for_rm(
-    input memblock_uid_t uid, input int unsigned dynamic_epoch, input memblock_rob_key_t rob_key,
-    input bit [51:0] request_vpn, output tlb_request_context_view_t context_view,
-    output tlb_entry_view_t entry_view, output tlb_response_provenance_view_t provenance_view);
+// 抽象职责：以一次公共控制和完整VPN只读查询canonical映射；miss不建表。
+function bit memblock_rm_readonly_api::resolve_shared_tlb_entry_for_rm(
+    input bit [51:0] request_vpn, input tlb_request_context_view_t context_view,
+    output tlb_entry_view_t entry_view, output tlb_request_context_view_t page_context);
     common_data_transaction data;
-    memblock_rm_access_snapshot_t snapshot;
-    status_transaction status_v;
-    bit derived;
-    access_snapshot_result_e identity_result;
-    context_view='0;entry_view='0;provenance_view='0;
-    if (!try_get_common_data(data) || !data.get_rm_access_snapshot(uid,snapshot)) begin
-        if (data!=null && data.is_valid_uid(uid) && data.status_by_uid[uid]!=null) begin
-            status_v=data.status_by_uid[uid];
-            if (status_v.flushed || status_v.issue_killed) return RM_ACCESS_CANCELLED;
-            if (!status_v.rob_commit) return RM_ACCESS_PENDING;
-        end
-        return RM_ACCESS_MISSING;
-    end
-    identity_result=validate_access_snapshot_identity_for_rm(snapshot,uid,dynamic_epoch,rob_key);
-    if (identity_result!=RM_ACCESS_FOUND) return identity_result;
-    if (!(snapshot.page_count inside {[1:2]})) return RM_ACCESS_MISSING;
-    copy_access_snapshot_context(snapshot,request_vpn,context_view);
-    for (int page_i=0;page_i<2;page_i++) begin
-        if (page_i<int'(snapshot.page_count) && snapshot.page_valid[page_i] &&
-            snapshot.vpn[page_i]==request_vpn && snapshot.pages[page_i]!=null) begin
-            // 中文注释：FOUND必须有真实来源证据；token从0开始合法，sample/generation不得缺失。
-            if ((page_i==0 && !(snapshot.source[page_i] inside {1,2})) ||
-                (page_i==1 && !(snapshot.source[page_i] inside {3,4})) ||
-                snapshot.response_sample[page_i]==0 || snapshot.generation[page_i]==0 ||
-                snapshot.generation[page_i]!=snapshot.pages[page_i].entry_generation ||
-                snapshot.entry_key[page_i]!=snapshot.pages[page_i].lookup_key ||
-                snapshot.request_key[page_i].vpn!=request_vpn ||
-                snapshot.request_key[page_i].s2xlate!=snapshot.s2xlate[page_i] ||
-                snapshot.pages[page_i].s2xlate!=snapshot.s2xlate[page_i]) return RM_ACCESS_MISSING;
-            copy_tlb_entry(snapshot.pages[page_i],entry_view);
-            context_view.s2xlate=snapshot.s2xlate[page_i];
-            context_view.request_key=snapshot.request_key[page_i];
-            context_view.entry_key=snapshot.entry_key[page_i];
-            context_view.range_hit=context_view.request_key!=context_view.entry_key;
-            data.derive_tlb_request_fields(snapshot.pages[page_i],request_vpn,
-                context_view.s2xlate,snapshot.address_csr,derived,
-                context_view.request_s1_resolved_ppn,context_view.request_s2_resolved_ppn,context_view.request_gvpn);
-            context_view.request_translation_valid=derived;
-            provenance_view.valid=snapshot.source[page_i]!=0;
-            provenance_view.request_key=snapshot.request_key[page_i];
-            provenance_view.entry_key=snapshot.entry_key[page_i];
-            provenance_view.range_hit=context_view.range_hit;
-            provenance_view.entry_generation=snapshot.generation[page_i];
-            provenance_view.response_token=snapshot.response_token[page_i];
-            provenance_view.response_sample_seq=snapshot.response_sample[page_i];
-            return RM_ACCESS_FOUND;
-        end
-    end
-    return RM_ACCESS_MISSING;
-endfunction:read_access_translation_snapshot_for_rm
-
-function bit memblock_rm_readonly_api::read_tlb_request_context_for_rm(
-    input  memblock_uid_t uid,
-    input  bit [51:0] request_vpn,
-    output tlb_request_context_view_t view
-);
-    common_data_transaction data;
-    memblock_uid_tlb_record record;
-    mmu_csr_runtime_state csr;
-    memblock_rm_access_snapshot_t snapshot;
-
-    view = '{default:'0};
-    if (!try_get_common_data(data)) begin
-        return report_query_miss("tlb_request_context", "common data owner is not initialized");
-    end
-    if (data.get_rm_access_snapshot(uid,snapshot)) begin
-        if (validate_access_snapshot_identity_for_rm(snapshot,uid,snapshot.dynamic_epoch,
-            snapshot.rob_key)!=RM_ACCESS_FOUND) return 0;
-        copy_access_snapshot_context(snapshot,request_vpn,view);
-        return view.valid;
-    end
-    if (!data.uid_tlb_record_by_uid.exists(uid) ||
-        data.uid_tlb_record_by_uid[uid] == null ||
-        !data.uid_tlb_record_by_uid[uid].record_valid) begin
-        return report_query_miss("tlb_request_context", $sformatf("uid=%0d request context is unavailable", uid));
-    end
-    record = data.uid_tlb_record_by_uid[uid];
-    csr = record.csr_snapshot;
-    if (csr == null) begin
-        return report_query_miss("tlb_request_context", $sformatf("uid=%0d CSR snapshot is unavailable", uid));
-    end
-
-    view.valid            = 1'b1;
-    view.uid              = uid;
-    view.request_vpn      = request_vpn;
-    view.s2xlate          = record.s2xlate;
-    view.is_hypervisor_inst = record.is_hypervisor_inst;
-    view.request_key      = csr.make_lookup_key(request_vpn, record.s2xlate);
-    view.entry_key        = view.request_key;
-    view.satp_mode        = csr.satp_mode;
-    view.satp_asid        = csr.satp_asid;
-    view.satp_ppn         = csr.satp_ppn;
-    view.vsatp_mode       = csr.vsatp_mode;
-    view.vsatp_asid       = csr.vsatp_asid;
-    view.vsatp_ppn        = csr.vsatp_ppn;
-    view.hgatp_mode       = csr.hgatp_mode;
-    view.hgatp_vmid       = csr.hgatp_vmid;
-    view.hgatp_ppn        = csr.hgatp_ppn;
-    view.priv_virt        = csr.priv_virt;
-    view.priv_spvp        = csr.priv_spvp;
-    view.pmm_mseccfg = csr.pmm_mseccfg;
-    view.pmm_menvcfg = csr.pmm_menvcfg;
-    view.pmm_henvcfg = csr.pmm_henvcfg;
-    view.pmm_hstatus = csr.pmm_hstatus;
-    view.pmm_senvcfg = csr.pmm_senvcfg;
-    view.priv_imode       = csr.priv_imode;
-    view.priv_dmode       = csr.priv_dmode;
-    view.priv_mxr         = csr.priv_mxr;
-    view.priv_sum         = csr.priv_sum;
-    view.priv_vmxr        = csr.priv_vmxr;
-    view.priv_vsum        = csr.priv_vsum;
-    view.m_pbmt_en        = csr.m_pbmt_en;
-    view.h_pbmt_en        = csr.h_pbmt_en;
-    view.hd_misalign_ld_enable = csr.hd_misalign_ld_enable;
-    view.hd_misalign_st_enable = csr.hd_misalign_st_enable;
-    view.priv_debug       = csr.priv_debug;
-    view.csr_update_seq   = csr.update_seq;
-    return 1'b1;
-endfunction:read_tlb_request_context_for_rm
-
-function bit memblock_rm_readonly_api::resolve_tlb_entry_key_for_rm(
-    input  memblock_uid_t uid,
-    input  bit [51:0] request_vpn,
-    output tlb_request_context_view_t view
-);
-    common_data_transaction data;
-    memblock_uid_tlb_record record;
     mmu_csr_runtime_state csr;
     memblock_tlb_entry entry;
-
-    if (!read_tlb_request_context_for_rm(uid, request_vpn, view)) return 1'b0;
-    if (!try_get_common_data(data) ||
-        !data.uid_tlb_record_by_uid.exists(uid) ||
-        data.uid_tlb_record_by_uid[uid] == null) begin
-        return report_query_miss("tlb_request_context",
-                                 $sformatf("uid=%0d context disappeared during query", uid));
+    memblock_tlb_lookup_result_e lookup_result;
+    entry_view='0;page_context=context_view;
+    page_context.request_vpn=request_vpn;
+    page_context.request_translation_valid=0;
+    page_context.request_s1_resolved_ppn=0;page_context.request_s2_resolved_ppn=0;
+    page_context.request_gvpn=0;page_context.range_hit=0;
+    if (!context_view.valid || !try_get_common_data(data)) begin
+        page_context.valid=0;return 0;
     end
-    record = data.uid_tlb_record_by_uid[uid];
-    csr = record.csr_snapshot;
-
-    if (data.tlb_entry_by_key.exists(view.request_key) &&
-        data.tlb_entry_by_key[view.request_key] != null) begin
-        entry = data.tlb_entry_by_key[view.request_key];
-    end else if (data.find_tlb_range_hit_by_req(view.request_key, csr,
-                                                view.entry_key, entry)) begin
-        view.range_hit = 1'b1;
-    end else begin
-        return report_query_miss("tlb_entry_exact_or_range",
-                                 $sformatf("uid=%0d vpn=0x%0h asid=0x%0h vmid=0x%0h s2xlate=%0d",
-                                           uid, request_vpn, view.request_key.asid,
-                                           view.request_key.vmid, view.request_key.s2xlate));
+    csr=mmu_csr_runtime_state::type_id::create("rm_shared_lookup_local");
+    csr.satp_mode=context_view.satp_mode;
+    csr.satp_asid=context_view.satp_asid;
+    csr.satp_ppn=context_view.satp_ppn;
+    csr.vsatp_mode=context_view.vsatp_mode;
+    csr.vsatp_asid=context_view.vsatp_asid;
+    csr.vsatp_ppn=context_view.vsatp_ppn;
+    csr.hgatp_mode=context_view.hgatp_mode;
+    csr.hgatp_vmid=context_view.hgatp_vmid;
+    csr.hgatp_ppn=context_view.hgatp_ppn;
+    csr.priv_virt=context_view.priv_virt;
+    csr.priv_spvp=context_view.priv_spvp;
+    csr.pmm_mseccfg=context_view.pmm_mseccfg;
+    csr.pmm_menvcfg=context_view.pmm_menvcfg;
+    csr.pmm_henvcfg=context_view.pmm_henvcfg;
+    csr.pmm_hstatus=context_view.pmm_hstatus;
+    csr.pmm_senvcfg=context_view.pmm_senvcfg;
+    csr.priv_imode=context_view.priv_imode;
+    csr.priv_dmode=context_view.priv_dmode;
+    csr.priv_mxr=context_view.priv_mxr;
+    csr.priv_sum=context_view.priv_sum;
+    csr.priv_vmxr=context_view.priv_vmxr;
+    csr.priv_vsum=context_view.priv_vsum;
+    csr.m_pbmt_en=context_view.m_pbmt_en;
+    csr.h_pbmt_en=context_view.h_pbmt_en;
+    csr.hd_misalign_ld_enable=context_view.hd_misalign_ld_enable;
+    csr.hd_misalign_st_enable=context_view.hd_misalign_st_enable;
+    csr.priv_debug=context_view.priv_debug;
+    csr.update_seq=context_view.csr_update_seq;
+    if (!data.find_existing_l2tlb_entry_by_req_with_snapshot(request_vpn,
+        context_view.s2xlate,csr,page_context.request_key,page_context.entry_key,
+        lookup_result,entry) || entry==null) begin
+        page_context.valid=0;return 0;
     end
-    data.derive_tlb_request_fields(entry, request_vpn, record.s2xlate, csr,
-                                   view.request_translation_valid,
-                                   view.request_s1_resolved_ppn,
-                                   view.request_s2_resolved_ppn,
-                                   view.request_gvpn);
-    return 1'b1;
-endfunction:resolve_tlb_entry_key_for_rm
+    copy_tlb_entry(entry,entry_view);
+    page_context.range_hit=lookup_result==MEMBLOCK_TLB_LOOKUP_RANGE_HIT;
+    data.derive_tlb_request_fields(entry,request_vpn,context_view.s2xlate,csr,
+        page_context.request_translation_valid,page_context.request_s1_resolved_ppn,
+        page_context.request_s2_resolved_ppn,page_context.request_gvpn);
+    return 1;
+endfunction:resolve_shared_tlb_entry_for_rm
 
-// 抽象职责：最终标量只消费已冻结两页；未进入真实提交的构造保留原查询入口。
-function bit memblock_rm_readonly_api::resolve_tlb_entry_for_rm(
-    input  memblock_uid_t uid,
-    input  bit [51:0] request_vpn,
-    output tlb_request_context_view_t context_view,
-    output tlb_entry_view_t entry_view
-);
+// 抽象职责：只复制当前执行的标量身份和地址几何，不复制CSR/PTE或历史页。
+function bit memblock_rm_readonly_api::read_access_identity_for_rm(
+    input memblock_uid_t uid, output tlb_request_context_view_t identity);
     common_data_transaction data;
+    main_control_transaction main_tr;
+    status_transaction status_v;
     memblock_uid_tlb_record record;
+    memblock_issue_target_e target;
+    identity='0;
+    if (!try_get_common_data(data) || !data.is_valid_uid(uid) ||
+        data.main_table_by_uid[uid]==null || data.status_by_uid[uid]==null) return 0;
+    main_tr=data.main_table_by_uid[uid];status_v=data.status_by_uid[uid];
+    identity.valid=1;identity.uid=uid;
+    identity.is_hypervisor_inst=memblock_op_behavior_util::is_guest_memory(
+        main_tr.fuType,main_tr.fuOpType);
+    identity.raw_address=identity.is_hypervisor_inst ? main_tr.src_0 :
+        main_tr.src_0+{{52{main_tr.imm[11]}},main_tr.imm[11:0]};
+    identity.request_fullva=identity.raw_address;
+    identity.request_vaddr={14'b0,identity.raw_address[49:0]};
+    identity.request_vpn=identity.request_vaddr[63:12];
+    identity.address_inputs_valid=1;identity.request_valid=1;identity.checkfullva=1;
+    identity.cmd=main_tr.fuType==MEMBLOCK_FUTYPE_STU ? 3'd1 : 3'd0;
+    identity.size={1'b0,main_tr.fuOpType[1:0]};
+    identity.reset_epoch=memblock_sync_pkg::get_l2tlb_current_reset_epoch();
+    target=main_tr.fuType==MEMBLOCK_FUTYPE_STU ? MEMBLOCK_ISSUE_TARGET_STA : MEMBLOCK_ISSUE_TARGET_LOAD;
+    identity.issue_epoch=status_v.get_target_issue_epoch(target);
+    identity.replay_seq=status_v.replay_seq;
+    if (data.uid_tlb_record_by_uid.exists(uid) && data.uid_tlb_record_by_uid[uid]!=null) begin
+        record=data.uid_tlb_record_by_uid[uid];
+        if (record.record_valid) identity.issue_sample=record.uid_wait_start_sample_seq;
+    end
+    return 1;
+endfunction:read_access_identity_for_rm
 
-    memblock_rm_access_snapshot_t snapshot;
-    tlb_response_provenance_view_t provenance;
-    access_snapshot_result_e result_v;
-    if (try_get_common_data(data) && data.get_rm_access_snapshot(uid,snapshot)) begin
-        result_v=read_access_translation_snapshot_for_rm(uid,snapshot.dynamic_epoch,snapshot.rob_key,
-            request_vpn,context_view,entry_view,provenance);
-        return result_v==RM_ACCESS_FOUND;
-    end
-    // 中文注释：真实执行已提交的标量必须具有冻结参考；人工未issue的soft构造保留旧入口。
-    if (data!=null && data.is_valid_uid(uid) && data.status_by_uid[uid]!=null &&
-        data.status_by_uid[uid].rob_commit && data.uid_tlb_record_by_uid.exists(uid) &&
-        data.uid_tlb_record_by_uid[uid]!=null && data.uid_tlb_record_by_uid[uid].uid_wait_start_sample_seq!=0 &&
-        data.main_table_by_uid[uid]!=null && data.main_table_by_uid[uid].op_class inside {
-            MEMBLOCK_OP_CLASS_INT_LOAD,MEMBLOCK_OP_CLASS_FP_LOAD,MEMBLOCK_OP_CLASS_STORE}) begin
-        context_view='0;entry_view='0;
-        return report_query_miss("rm_access_snapshot","committed scalar access has no frozen reference");
-    end
-    context_view = '{default:'0};
-    entry_view = '{default:'0};
-    if (!read_tlb_request_context_for_rm(uid, request_vpn, context_view)) begin
-        return 1'b0;
-    end
-    if (!try_get_common_data(data) ||
-        !data.uid_tlb_record_by_uid.exists(uid) ||
-        data.uid_tlb_record_by_uid[uid] == null) begin
-        return report_query_miss("uid_tlb_entry",
-                                 $sformatf("uid=%0d record disappeared during query", uid));
-    end
-    record = data.uid_tlb_record_by_uid[uid];
-    if (request_vpn == record.vpn) begin
-        if (record.record_valid && record.pte_valid &&
-            record.uid_tlb_wait_state ==
-                memblock_uid_tlb_record::MEMBLOCK_UID_TLB_COMPLETED &&
-            record.payload != null) begin
-            if (record.payload.s2xlate != record.s2xlate) begin
-                return report_query_miss(
-                    "uid_tlb_entry",
-                    $sformatf("uid=%0d completed payload s2xlate=%0d does not match record=%0d",
-                              uid, record.payload.s2xlate, record.s2xlate));
-            end
-            copy_tlb_entry(record.payload, entry_view);
-            context_view.entry_key = record.payload.lookup_key;
-        end
-        else if (record.record_valid && !record.pte_valid &&
-                 record.uid_tlb_wait_state ==
-                    memblock_uid_tlb_record::MEMBLOCK_UID_TLB_WAITING) begin
-            if (!resolve_tlb_entry_key_for_rm(uid, request_vpn, context_view) ||
-                !read_tlb_entry_for_rm(context_view.entry_key, entry_view)) begin
-                return 1'b0;
-            end
-        end
-        else begin
-            return report_query_miss(
-                "uid_tlb_entry",
-                $sformatf("uid=%0d request VPN=0x%0h has no completed/current payload record_valid=%0d pte_valid=%0d wait_state=%0d request_fire=%0d issue_hit=%0d",
-                          uid, request_vpn, record.record_valid,
-                          record.pte_valid, record.uid_tlb_wait_state,
-                          record.uid_tlb_first_request_fire_sample_seq,
-                          record.issue_hit_snapshot_valid));
-        end
-        if (record.pte_valid) begin
-            context_view.range_hit = context_view.entry_key != context_view.request_key;
-            context_view.request_translation_valid = record.request_derived_valid;
-            context_view.request_s1_resolved_ppn = record.request_s1_resolved_ppn;
-            context_view.request_s2_resolved_ppn = record.request_s2_resolved_ppn;
-            context_view.request_gvpn = record.request_gvpn;
-        end
-        return 1'b1;
-    end
-
-    // A scalar access can cross a page.  The current UID record stores only
-    // its first request payload, so a different VPN keeps the existing
-    // exact/range canonical fallback.
-    if (!resolve_tlb_entry_key_for_rm(uid, request_vpn, context_view)) begin
-        return 1'b0;
-    end
-    return read_tlb_entry_for_rm(context_view.entry_key, entry_view);
-endfunction:resolve_tlb_entry_for_rm
-
-function bit memblock_rm_readonly_api::try_read_completed_later_split_response_for_rm(
-    input  memblock_uid_t uid,
-    input  int unsigned dynamic_epoch,
-    input  memblock_rob_key_t rob_key,
-    input  bit [51:0] request_vpn,
-    input  bit [1:0] request_s2xlate,
-    output tlb_response_provenance_view_t provenance_view,
-    output tlb_entry_view_t entry_view
-);
+// 抽象职责：只导出后页真实完成的运输身份，不能作为expected页表来源。
+function bit memblock_rm_readonly_api::try_read_completed_later_split_provenance_for_rm(
+    input memblock_uid_t uid,input int unsigned dynamic_epoch,input memblock_rob_key_t rob_key,
+    input bit [51:0] request_vpn,input bit [1:0] request_s2xlate,
+    output tlb_response_provenance_view_t provenance_view);
     common_data_transaction data;
     memblock_later_split_tlb_record record;
-
-    memblock_rm_access_snapshot_t snapshot;
-    tlb_request_context_view_t context_v;
-    access_snapshot_result_e snapshot_result;
-    if (try_get_common_data(data) && data.get_rm_access_snapshot(uid,snapshot)) begin
-        snapshot_result=read_access_translation_snapshot_for_rm(uid,dynamic_epoch,rob_key,
-            request_vpn,context_v,entry_view,provenance_view);
-        return snapshot_result==RM_ACCESS_FOUND && context_v.s2xlate==request_s2xlate &&
-            snapshot.page_count==2 && snapshot.vpn[1]==request_vpn;
-    end
-    provenance_view = '{default:'0};
-    entry_view = '{default:'0};
-    if (!try_get_common_data(data) ||
-        !data.later_split_tlb_record_by_uid.exists(uid) ||
-        data.later_split_tlb_record_by_uid[uid] == null) begin
-        return 1'b0;
-    end
-    record = data.later_split_tlb_record_by_uid[uid];
-    if (record.uid != uid || record.dynamic_epoch != dynamic_epoch ||
-        record.rob_key != rob_key ||
-        record.split_vpn != request_vpn ||
-        record.state != memblock_later_split_tlb_record::MEMBLOCK_LATER_SPLIT_COMPLETED ||
-        record.split_fire_sample_seq == 0 ||
-        record.lu1_request_sample_seq == 0 ||
-        (!record.issue_hit && record.lu1_ptw_sample_seq == 0) ||
-        (!record.issue_hit && record.l2_request_sample_seq == 0) ||
-        record.response_sample_seq == 0 ||
-        record.payload == null ||
-        record.request_lookup_key.vpn != request_vpn ||
-        record.s2xlate != request_s2xlate ||
-        record.request_lookup_key.s2xlate != request_s2xlate ||
-        record.payload.lookup_key != record.entry_anchor_key ||
-        record.entry_generation == 0 ||
-        record.entry_generation != record.payload.entry_generation ||
-        (!record.issue_hit && record.response_sample_seq <= record.l2_request_sample_seq)) begin
-        return 1'b0;
-    end
-    copy_tlb_entry(record.payload, entry_view);
-    provenance_view.valid = 1'b1;
-    provenance_view.request_key = record.request_lookup_key;
-    provenance_view.entry_key = record.entry_anchor_key;
-    provenance_view.range_hit =
-        record.request_lookup_key != record.entry_anchor_key;
-    provenance_view.response_token = record.response_token;
-    provenance_view.response_sample_seq = record.response_sample_seq;
-    provenance_view.entry_generation = record.entry_generation;
-    return 1'b1;
-endfunction:try_read_completed_later_split_response_for_rm
+    provenance_view='0;
+    if (!try_get_common_data(data) || !data.later_split_tlb_record_by_uid.exists(uid) ||
+        data.later_split_tlb_record_by_uid[uid]==null) return 0;
+    record=data.later_split_tlb_record_by_uid[uid];
+    if (record.uid!=uid || record.dynamic_epoch!=dynamic_epoch || record.rob_key!=rob_key ||
+        record.split_vpn!=request_vpn || record.s2xlate!=request_s2xlate ||
+        record.state!=memblock_later_split_tlb_record::MEMBLOCK_LATER_SPLIT_COMPLETED ||
+        record.split_fire_sample_seq==0 || record.lu1_request_sample_seq==0 ||
+        (!record.issue_hit && (record.lu1_ptw_sample_seq==0 || record.l2_request_sample_seq==0)) ||
+        record.response_sample_seq==0 || record.entry_generation==0 || record.payload==null ||
+        record.payload.lookup_key!=record.entry_anchor_key ||
+        record.payload.entry_generation!=record.entry_generation ||
+        record.request_lookup_key.vpn!=request_vpn ||
+        record.request_lookup_key.s2xlate!=request_s2xlate ||
+        (!record.issue_hit && record.response_sample_seq<=record.l2_request_sample_seq)) return 0;
+    provenance_view.valid=1;provenance_view.request_key=record.request_lookup_key;
+    provenance_view.entry_key=record.entry_anchor_key;
+    provenance_view.range_hit=record.request_lookup_key!=record.entry_anchor_key;
+    provenance_view.response_token=record.response_token;
+    provenance_view.response_sample_seq=record.response_sample_seq;
+    provenance_view.entry_generation=record.entry_generation;
+    return 1;
+endfunction:try_read_completed_later_split_provenance_for_rm
 
 function bit memblock_rm_readonly_api::try_read_later_split_load_response_for_rm(
     input  memblock_uid_t uid,
@@ -1797,37 +1567,6 @@ function bit memblock_rm_readonly_api::try_read_later_split_load_response_for_rm
     response_view.sample_seq = record.mabuf_response_sample_seq;
     return 1'b1;
 endfunction:try_read_later_split_load_response_for_rm
-
-// 抽象职责：导出issue时预先存在且已冻结的独立masked映射；绝不读取当前TLB表。
-function bit memblock_rm_readonly_api::read_pmm_arch_reference_for_rm(
-    input memblock_uid_t uid,input int unsigned dynamic_epoch,input memblock_rob_key_t rob_key,
-    input bit [51:0] masked_request_vpn,
-    output tlb_request_context_view_t context_view,output tlb_entry_view_t entry_view);
-    common_data_transaction data;
-    memblock_rm_access_snapshot_t snapshot;
-    bit derived;
-    context_view='0;entry_view='0;
-    if(!try_get_common_data(data) || !data.get_rm_access_snapshot(uid,snapshot)) return 0;
-    if(validate_access_snapshot_identity_for_rm(snapshot,uid,dynamic_epoch,rob_key)!=RM_ACCESS_FOUND)
-        return 0;
-    for(int slot=0;slot<2;slot++) begin
-        if(snapshot.pmm_arch_vpn[slot]!=masked_request_vpn ||
-           !snapshot.pmm_arch_reference_valid[slot] || snapshot.pmm_arch_reference[slot]==null ||
-           snapshot.pmm_arch_reference[slot].entry_generation==0) continue;
-        copy_access_snapshot_context(snapshot,masked_request_vpn,context_view);
-        context_view.s2xlate=2;
-        context_view.request_key=snapshot.address_csr.make_lookup_key(masked_request_vpn,2);
-        context_view.entry_key=snapshot.pmm_arch_reference[slot].lookup_key;
-        context_view.range_hit=context_view.request_key!=context_view.entry_key;
-        copy_tlb_entry(snapshot.pmm_arch_reference[slot],entry_view);
-        data.derive_tlb_request_fields(snapshot.pmm_arch_reference[slot],masked_request_vpn,2,
-            snapshot.address_csr,derived,context_view.request_s1_resolved_ppn,
-            context_view.request_s2_resolved_ppn,context_view.request_gvpn);
-        context_view.request_translation_valid=derived;
-        return 1;
-    end
-    return 0;
-endfunction:read_pmm_arch_reference_for_rm
 
 function bit memblock_rm_readonly_api::try_read_first_split_access_context_for_rm(
     input memblock_uid_t uid,

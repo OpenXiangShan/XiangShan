@@ -18,13 +18,55 @@
 `include "soft_test_rm_cmo_request.sv"
 
 
+// 中文注释：提交观察接口只把事实传入RM，不向框架返回许可。
+typedef class memblock_rm;
+class memblock_rm_commit_observer extends memblock_commit_observer;
+    memblock_rm owner;
+    extern virtual function void on_commit(input memblock_commit_event_t event_item);
+endclass
+
+// 中文注释：每次已提交执行仅保存派生结果和冻结操作数；绝不保留CSR/PTE。
+class rm_commit_reference;
+    memblock_commit_event_t event_item;
+    memblock_rm_readonly_api::main_transaction_view_t main_view;
+    memblock_rm_readonly_api::status_view_t status_view;
+    rm_ls_program_item_t full_item;
+    rm_ls_program_item_t prefix_item;
+    bit full_valid, prefix_valid;
+    rm_ls_error_e full_error, prefix_error;
+    string full_error_text, prefix_error_text;
+    function new();
+        full_valid=0; prefix_valid=0;
+        full_error=RM_LS_ERR_NONE; prefix_error=RM_LS_ERR_NONE;
+        full_error_text=""; prefix_error_text="";
+    endfunction
+endclass
+
 class memblock_rm  extends tcnt_rm_base #(.seq_item_t(memblock_common_xaction));
 
     //virtual tc_if vif;
     memblock_env_cfg cfg;
+    // 中文注释：env创建的真实提交接收者身份；人工sink替换后不自动消费人工程序。
+    memblock_commit_observer observer_commit_binding;
     // 中文注释：RM 自有的 expected 状态 owner。框架只通过只读 value view
     // 提供事实；RM 不持有、修改或推进任一框架 owner。
     rm_ls_model_t ls_model;
+    rm_commit_reference commit_reference_by_uid[memblock_uid_t];
+    memblock_store_checkpoint observer_check_store_checkpoint;
+    longint unsigned observer_program_reset_epoch;
+    int unsigned observer_check_store_dynamic_epoch;
+    extern function bit observer_ensure_program_initialized();
+    extern function void observer_on_commit(input memblock_commit_event_t event_item);
+    extern function bit observer_capture_reference_candidate(
+        memblock_rm_readonly_api::main_transaction_view_t main_view,
+        memblock_rm_readonly_api::status_view_t status_view,
+        memblock_rm_readonly_api::tlb_request_context_view_t shared_context,
+        bit prefix_only,
+        output rm_ls_program_item_t item);
+    extern function bit observer_select_commit_reference(
+        rm_commit_reference reference, output rm_ls_program_item_t item,
+        output bit deferred);
+
     // 中文注释：仅保存已消费数据的异常实例；地址到齐后删除，不重新执行commit。
     rm_ls_program_item_t observer_pending_address[$];
     rm_cmo_request_observer_t cmo_requests;
@@ -95,7 +137,8 @@ class memblock_rm  extends tcnt_rm_base #(.seq_item_t(memblock_common_xaction));
         rm_ls_program_item_t item, longint unsigned access_sample);
 
     extern function void observer_service_exception_addresses(bit final_check=0);
-    extern function void observer_check_pmm_arch_reference(rm_ls_program_item_t item);
+    extern function void observer_check_pmm_arch_reference(rm_ls_program_item_t item,
+        memblock_rm_readonly_api::tlb_request_context_view_t shared_context);
     extern function void observer_compute_guest_fault_address(
         rm_ls_program_item_t item,
         memblock_rm_readonly_api::tlb_request_context_view_t context_view,
@@ -116,7 +159,7 @@ class memblock_rm  extends tcnt_rm_base #(.seq_item_t(memblock_common_xaction));
         bit stage_one,
         bit hlvx = 0
     );
-    // 中文注释：按当前 UID 冻结的 CSR 判断 raw PBMT 是否需要附加 PF/GPF。
+    // 中文注释：按本次局部公共 CSR 判断 raw PBMT 是否需要附加 PF/GPF。
     // 返回的 force bit 只属于当前 RM item，不回写 readonly entry 或公共 TLB 表。
     extern function bit observer_eval_pbmt_fault_overlay(
         memblock_rm_readonly_api::tlb_entry_view_t entry,
@@ -127,7 +170,7 @@ class memblock_rm  extends tcnt_rm_base #(.seq_item_t(memblock_common_xaction));
         output bit force_s2_gpf
     );
     // 中文注释：按 V2 TLB response mux 选择当前访问真正可见的 PBMT。该 helper
-    // 只消费已经命中的 readonly entry 与 UID 冻结上下文，不访问 live runtime CSR。
+    // 只消费已经命中的 readonly entry 与本次局部公共上下文，不访问 live runtime CSR。
     extern function bit observer_get_effective_pbmt(
         memblock_rm_readonly_api::tlb_entry_view_t entry,
         memblock_rm_readonly_api::tlb_request_context_view_t tlb_context,
@@ -200,12 +243,197 @@ class memblock_rm  extends tcnt_rm_base #(.seq_item_t(memblock_common_xaction));
         input bit compare_result
     );
     extern function bit observer_process_current_commit();
+    extern function bit observer_read_checkpoint_byte(input longint unsigned pa,
+        output memblock_rm_observer_cache::store_final_entry_view_t view);
     extern function bit observer_check_final_store(
         input memblock_uid_t check_store_uid,
         input rm_ls_rob_key_t check_store_rob,
         output bit complete
     );
 endclass
+
+// 抽象职责：首次提交捕获与后台消费共用初始化；后台启动未ready是正常等待。
+function bit memblock_rm::observer_ensure_program_initialized();
+    memblock_rm_readonly_api ro;
+    memblock_rm_readonly_api::framework_context_view_t framework_view;
+    ro=memblock_rm_readonly_api::get();
+    if (!ro.framework_ready_for_rm() ||
+        !ro.read_framework_context_for_rm(framework_view) || !framework_view.valid ||
+        !framework_view.main_table_ready || framework_view.main_trans_num==0) return 0;
+    if (ls_model.configured && observer_program_reset_epoch!=memblock_sync_pkg::get_l2tlb_current_reset_epoch() &&
+        ls_model.current_uid==0 && commit_reference_by_uid.num()==0 && !observer_check_store_pending) begin
+        ls_model.reset();observer_main_count=0;observer_check_store_checkpoint=null;
+    end
+    if (ls_model.configured) begin
+        if (observer_main_count!=framework_view.main_trans_num ||
+            observer_program_reset_epoch!=memblock_sync_pkg::get_l2tlb_current_reset_epoch()) begin
+            `uvm_error("RM_PROGRAM_IDENTITY","已配置RM的主表或reset身份变化")
+            return 0;
+        end
+        return 1;
+    end
+    if (!ls_model.configure(framework_view.main_trans_num)) return 0;
+    observer_main_count=framework_view.main_trans_num;
+    observer_program_reset_epoch=memblock_sync_pkg::get_l2tlb_current_reset_epoch();
+    return 1;
+endfunction
+
+// 抽象职责：在真实提交返回前固定翻译参考；不等待actual，不推进比较游标。
+function void memblock_rm::observer_on_commit(input memblock_commit_event_t event_item);
+    memblock_rm_readonly_api ro;
+    memblock_rm_readonly_api::tlb_request_context_view_t context_v;
+    rm_commit_reference reference;
+    rm_ls_error_e saved_error;
+    string saved_text;
+    int unsigned saved_error_count;
+    bit hyperinst;
+    ro=memblock_rm_readonly_api::get();
+    if (!observer_ensure_program_initialized()) begin
+        `uvm_error("RM_COMMIT_EVENT","真实提交时RM主表/运行身份尚未建立")
+        return;
+    end
+    if (commit_reference_by_uid.exists(event_item.uid)) begin
+        reference=commit_reference_by_uid[event_item.uid];
+        if (reference.event_item.rob_key!=event_item.rob_key ||
+            reference.event_item.dynamic_epoch!=event_item.dynamic_epoch ||
+            reference.event_item.reset_epoch!=event_item.reset_epoch)
+            `uvm_error("RM_COMMIT_EVENT","同UID已捕获提交身份冲突")
+        return;
+    end
+    reference=new();reference.event_item=event_item;
+    if (!ro.read_main_transaction_for_rm(event_item.uid,reference.main_view) ||
+        !ro.read_status_for_rm(event_item.uid,reference.status_view) ||
+        !reference.main_view.valid || !reference.status_view.valid ||
+        !reference.status_view.rob_commit || reference.status_view.dynamic_epoch!=event_item.dynamic_epoch ||
+        event_item.reset_epoch!=memblock_sync_pkg::get_l2tlb_current_reset_epoch() ||
+        reference.status_view.load_issue_epoch!=event_item.load_issue_epoch ||
+        reference.status_view.replay_seq!=event_item.replay_seq ||
+        reference.status_view.rob_idx_flag!=event_item.rob_key.flag ||
+        reference.status_view.rob_idx_value!=event_item.rob_key.value) begin
+        reference.full_error=RM_LS_ERR_MAIN_NOT_READY;
+        reference.full_error_text="提交事件与当前主表/执行身份不一致";
+        commit_reference_by_uid[event_item.uid]=reference;return;
+    end
+    if (reference.main_view.check_store &&
+        (event_item.checkpoint==null || !event_item.checkpoint.complete ||
+         event_item.checkpoint.uid!=event_item.uid || event_item.checkpoint.rob_key!=event_item.rob_key ||
+         event_item.checkpoint.dynamic_epoch!=event_item.dynamic_epoch ||
+         event_item.checkpoint.reset_epoch!=event_item.reset_epoch ||
+         event_item.checkpoint.owner.uid!=event_item.uid ||
+         event_item.checkpoint.owner.dynamic_epoch!=event_item.dynamic_epoch)) begin
+        reference.full_error=RM_LS_ERR_MAIN_NOT_READY;
+        reference.full_error_text="CHECK_STORE提交事件快照身份不一致";
+        commit_reference_by_uid[event_item.uid]=reference;return;
+    end
+    saved_error=ls_model.last_error;saved_text=ls_model.last_error_text;
+    saved_error_count=ls_model.error_count;
+    hyperinst=memblock_op_behavior_util::is_guest_memory(reference.main_view.fu_type,
+                                                        reference.main_view.fu_op_type);
+    context_v='0;
+    // 控制标记没有翻译责任，CSR/fence可能已经改变其公共环境。
+    if (event_item.kind!=MEMBLOCK_COMMIT_CONTROL &&
+        !ro.read_shared_mmu_context_for_rm(hyperinst,context_v)) begin
+        reference.full_error=RM_LS_ERR_TLB_CONTEXT_NOT_READY;
+        reference.full_error_text="提交时公共CSR缺失";
+    end else begin
+        reference.full_valid=observer_capture_reference_candidate(
+            reference.main_view,reference.status_view,context_v,0,reference.full_item);
+        if (!reference.full_valid) begin
+            reference.full_error=ls_model.last_error;
+            reference.full_error_text=ls_model.last_error_text;
+        end
+        // 首页结果单独计算；局部CSR/PTE在本次函数结束即丢弃。
+        if (reference.full_item!=null && reference.full_item.split_prefix_bytes!=0) begin
+            reference.prefix_valid=observer_capture_reference_candidate(
+                reference.main_view,reference.status_view,context_v,1,reference.prefix_item);
+            if (!reference.prefix_valid) begin
+                reference.prefix_error=ls_model.last_error;
+                reference.prefix_error_text=ls_model.last_error_text;
+            end
+        end
+    end
+    ls_model.last_error=saved_error;ls_model.last_error_text=saved_text;
+    ls_model.error_count=saved_error_count;
+    commit_reference_by_uid[event_item.uid]=reference;
+endfunction
+
+// 抽象职责：仅在已算出的候选中依据独立实际证据选择；不读取公共翻译环境。
+function bit memblock_rm::observer_select_commit_reference(
+    rm_commit_reference reference, output rm_ls_program_item_t item, output bit deferred);
+    memblock_rm_readonly_api ro;
+    memblock_rm_readonly_api::later_split_load_response_view_t split_view;
+    memblock_rm_readonly_api::tlb_response_provenance_view_t provenance;
+    memblock_rm_readonly_api::dut_writeback_view_t split_load_view;
+    memblock_rob_key_t split_rob_key;
+    bit prefix_terminated;
+    deferred=0;item=null;
+    if (reference==null) return 0;
+    ro=memblock_rm_readonly_api::get();
+    if (!reference.prefix_valid && reference.full_item!=null &&
+        reference.full_item.split_prefix_bytes!=0 && reference.prefix_error!=RM_LS_ERR_NONE) begin
+        ls_model.set_error(reference.prefix_error,reference.prefix_error_text);return 0;
+    end
+    if (reference.prefix_valid) begin
+        item=new();item.copy_from(reference.prefix_item);
+        prefix_terminated=observer_try_apply_first_split_data_error(
+            item,item.split_prefix_bytes,deferred);
+        if (deferred) return 0;
+        if (prefix_terminated) return 1;
+    end
+    if (!reference.full_valid) begin
+        ls_model.set_error(reference.full_error,reference.full_error_text);return 0;
+    end
+    item=new();item.copy_from(reference.full_item);
+    if (item.kind==RM_LS_KIND_ATOMIC) begin
+        bit [3:0] required_mask;
+        required_mask=memblock_op_behavior_util::atomic_required_std_mask(reference.main_view.fu_op_type);
+        item.atomic_first_issue_sample=observer_atomic_first_issue_sample.exists(item.uid)?observer_atomic_first_issue_sample[item.uid]:0;
+        item.atomic_expected_pdest_valid=observer_atomic_sta_pdest_valid.exists(item.uid)?observer_atomic_sta_pdest_valid[item.uid]:'0;
+        if (observer_atomic_sta_pdest_flat.exists(item.uid)) begin
+            item.atomic_expected_pdest[0]=observer_atomic_sta_pdest_flat[item.uid][7:0];
+            item.atomic_expected_pdest[1]=observer_atomic_sta_pdest_flat[item.uid][15:8];
+        end
+        if (!observer_atomic_std_checked_mask.exists(item.uid) ||
+            (observer_atomic_std_checked_mask[item.uid]&required_mask)!=required_mask ||
+            !item.atomic_expected_pdest_valid[0] || (item.size_bytes==16&&!item.atomic_expected_pdest_valid[1])) begin
+            deferred=1;return 0;
+        end
+    end
+    if (item.kind==RM_LS_KIND_LOAD && item.split_translation_fault) begin
+        // 中文注释：先等独立WB和split生产水位；尚未归并不能解释成“没有NC/MMIO事实”。
+        split_rob_key='{flag:item.rob.flag,value:MEMBLOCK_ROB_VALUE_W'(item.rob.value)};
+        if (!ro.read_dut_load_instance_for_rm(item.uid,split_rob_key,item.dynamic_epoch,split_load_view) ||
+            !split_load_view.valid || !split_load_view.rob_valid || !split_load_view.rob_flag_valid ||
+            split_load_view.rob_flag!==split_rob_key.flag || split_load_view.rob_value!==split_rob_key.value ||
+            split_load_view.sample_seq==0 || split_load_view.replay_inst || split_load_view.flush_pipe ||
+            !ro.is_split_observation_complete_for_rm(split_load_view.sample_seq)) begin
+            deferred=1;return 0;
+        end
+        split_view='0;provenance='0;
+        if (ro.try_read_later_split_load_response_for_rm(item.uid,item.dynamic_epoch,
+            '{flag:item.rob.flag,value:MEMBLOCK_ROB_VALUE_W'(item.rob.value)},item.split_high_vpn,split_view) &&
+            split_view.valid && (split_view.nc||split_view.mmio)) begin
+            bit proven;
+            proven=!split_view.l2_request_observed;
+            if (!proven && ro.try_read_completed_later_split_provenance_for_rm(
+                item.uid,item.dynamic_epoch,
+                '{flag:item.rob.flag,value:MEMBLOCK_ROB_VALUE_W'(item.rob.value)},
+                item.split_high_vpn,item.split_s2xlate,provenance)) begin
+                proven=provenance.valid && provenance.entry_generation==item.split_generation &&
+                    provenance.response_token==split_view.response_token &&
+                    provenance.response_sample_seq>split_view.l2_request_sample_seq;
+            end
+            if (!proven) begin deferred=1;return 0;end
+            item.expected_exception='0;item.expected_exception[4]=1;
+        end
+    end
+    return 1;
+endfunction
+
+function void memblock_rm_commit_observer::on_commit(input memblock_commit_event_t event_item);
+    if (owner==null) `uvm_fatal("RM_COMMIT_EVENT","提交观察者缺少RM owner")
+    owner.observer_on_commit(event_item);
+endfunction
 
 function memblock_rm::new(string name , uvm_component parent);
     super.new(name, parent);
@@ -225,6 +453,9 @@ function void memblock_rm::build_phase(uvm_phase phase);
         `uvm_fatal("RM_PATH_FIFO", "RM缺少唯一cmo_path被动采样FIFO")
 
     this.observer_main_count = 0;
+    observer_check_store_checkpoint=null;observer_program_reset_epoch=0;
+    observer_check_store_dynamic_epoch=0;
+    commit_reference_by_uid.delete();
     this.observer_check_store_pending = 1'b0;
     this.observer_check_store_uid = '0;
     this.observer_check_store_rob = '{default:'0};
@@ -274,7 +505,7 @@ function void memblock_rm::build_phase(uvm_phase phase);
     end
 
     `uvm_info("RM_LS_CAPABILITY",
-              "scalar Load/Store core enabled; Load actual comes from DUT WB history, Store expected comes from Main_table plus translation, and each Main_table check_store marker triggers a Store-table comparison through read_store_final_for_rm",
+              "scalar Load/Store core enabled; Load actual comes from DUT WB history, Store expected comes from Main_table plus translation, and each Main_table check_store marker compares its immutable actual checkpoint",
               UVM_LOW);
 
     this.backendToTopBypass_agent_mon_item_port = new($sformatf("backendToTopBypass_agent_mon_item_port"), this);
@@ -421,13 +652,15 @@ function void memblock_rm::check_phase(uvm_phase phase);
     if(ls_model.configured && ls_model.current_uid!=observer_main_count)
         `uvm_error("RM_PROGRAM_NOT_DRAINED",
             $sformatf("RM仍有未比较指令 current=%0d count=%0d",ls_model.current_uid,observer_main_count))
-    if(observer_check_store_pending)
+    if(observer_check_store_pending || observer_check_store_checkpoint!=null)
         `uvm_error("RM_STORE_NOT_DRAINED","最终Store-table比较尚未完成")
+    if(commit_reference_by_uid.num()!=0)
+        `uvm_error("RM_REFERENCE_NOT_DRAINED",$sformatf("仍有%0d份已提交派生参考未消费",commit_reference_by_uid.num()))
 endfunction
 
-// 抽象职责：按issue时独立冻结的masked映射核对架构地址、权限和内存类型。
-// 不改原实现几何及数据期望，不查询当前映射；参考不足保留MISSING责任。
-function void memblock_rm::observer_check_pmm_arch_reference(rm_ls_program_item_t item);
+// 抽象职责：在提交捕获中以局部公共控制核对masked架构参考；结果固定后再比较actual。
+function void memblock_rm::observer_check_pmm_arch_reference(rm_ls_program_item_t item,
+    memblock_rm_readonly_api::tlb_request_context_view_t shared_context);
     memblock_rm_readonly_api ro;
     memblock_rm_readonly_api::tlb_request_context_view_t context_v;
     memblock_rm_readonly_api::tlb_entry_view_t reference;
@@ -470,9 +703,8 @@ function void memblock_rm::observer_check_pmm_arch_reference(rm_ls_program_item_
     for(int unsigned i=0;i<checked_bytes;i++) begin
         masked_va=item.effective_fullva+64'(i);masked_vpn=masked_va[63:12];
         if(!reference_loaded || loaded_vpn!=masked_vpn) begin
-            if(!ro.read_pmm_arch_reference_for_rm(item.uid,item.dynamic_epoch,
-                '{flag:item.rob.flag,value:MEMBLOCK_ROB_VALUE_W'(item.rob.value)},
-                masked_vpn,context_v,reference)) begin
+            if(!ro.resolve_shared_tlb_entry_for_rm(masked_vpn,shared_context,
+                                                    reference,context_v)) begin
                 // 首参考缺失时保留原payload真正覆盖两地址时已有的证明；
                 // 已消费前页后缺后页则本次完整证明必然不足。
                 if(reference_loaded) item.pmm_reference_result=RM_PMM_REFERENCE_MISSING;
@@ -874,7 +1106,6 @@ function bit memblock_rm::observer_try_apply_first_split_data_error(
     output bit deferred
 );
     memblock_rm_readonly_api ro;
-    memblock_rm_readonly_api::pma_pmp_af_view_for_rm_t byte_view;
     memblock_rm_readonly_api::dut_writeback_view_t load_view;
     bit expected_af, expected_he, proven;
     longint unsigned control_sample;
@@ -886,21 +1117,13 @@ function bit memblock_rm::observer_try_apply_first_split_data_error(
     if (prefix_bytes == 0 || prefix_bytes >= item.size_bytes ||
         !seq_csr_common::get_pma_pmp_model_en()) return 1'b0;
     ro = memblock_rm_readonly_api::get();
-    for (int unsigned idx = 0; idx < prefix_bytes; idx++) begin
-        if (!item.pa_valid_mask[idx] ||
-            item.pa_by_byte[idx][47:6] != item.pa_by_byte[0][47:6] ||
-            !ro.read_pma_pmp_af_for_rm(item.uid, item.dynamic_epoch, 1'b1,
-                                      item.pa_by_byte[idx][47:0], 1, item.hlvx ? PMA_PMP_CMD_READ_EXEC : PMA_PMP_CMD_READ, byte_view) ||
-            !byte_view.valid || !byte_view.translation_eligible || !byte_view.af_decided ||
-            !byte_view.normal_cacheable || byte_view.ld_access_fault ||
-            (item.hlvx && byte_view.instr_access_fault)) return 1'b0;
-    end
+    if (!item.all_normal_cacheable || item.pa_valid_mask=='0) return 0;
     rob_key = '{flag: item.rob.flag, value: item.rob.value};
     if (!ro.read_dut_load_instance_for_rm(item.uid,rob_key,item.dynamic_epoch,load_view) ||
         !load_view.valid || !load_view.rob_valid || !load_view.rob_flag_valid ||
         load_view.rob_flag !== rob_key.flag || load_view.rob_value !== rob_key.value ||
         load_view.source_kind != 2'd1 || load_view.sample_seq == 0 ||
-        load_view.replay_inst || load_view.flush_pipe) return 1'b0;
+        load_view.replay_inst || load_view.flush_pipe) begin deferred=1;return 0;end
     if (!ro.try_read_first_split_access_context_for_rm(
             item.uid, item.dynamic_epoch, rob_key, item.computed_vaddr,
             load_view.sample_seq, context_view, deferred)) return 1'b0;
@@ -937,13 +1160,27 @@ function bit memblock_rm::observer_build_commit_item_with_observation(
     output rm_ls_program_item_t item,
     output bit deferred
 );
+    deferred=0; item=null;
+    if (!commit_reference_by_uid.exists(main_view.uid)) begin
+        ls_model.set_error(RM_LS_ERR_TLB_CONTEXT_NOT_READY,
+            $sformatf("uid=%0d 已提交但缺同步参考事件",main_view.uid));
+        return 0;
+    end
+    return observer_select_commit_reference(commit_reference_by_uid[main_view.uid],item,deferred);
+endfunction
+
+function bit memblock_rm::observer_capture_reference_candidate(
+    memblock_rm_readonly_api::main_transaction_view_t main_view,
+    memblock_rm_readonly_api::status_view_t status_view,
+    memblock_rm_readonly_api::tlb_request_context_view_t shared_context,
+    bit prefix_only,
+    output rm_ls_program_item_t item
+);
     memblock_rm_readonly_api ro;
     memblock_rm_readonly_api::tlb_request_context_view_t tlb_context;
+    memblock_rm_readonly_api::tlb_request_context_view_t identity;
+    memblock_rm_readonly_api::tlb_request_context_view_t page_context;
     memblock_rm_readonly_api::tlb_entry_view_t entry;
-    memblock_rm_readonly_api::tlb_entry_view_t response_entry;
-    memblock_rm_readonly_api::tlb_response_provenance_view_t response_provenance;
-    memblock_rm_readonly_api::later_split_load_response_view_t
-        later_split_load_response;
     memblock_rm_readonly_api::pma_pmp_af_view_for_rm_t pma_pmp_view;
     pma_pmp_cmd_e pma_pmp_cmd;
     bit translation_access_fault;
@@ -956,17 +1193,9 @@ function bit memblock_rm::observer_build_commit_item_with_observation(
     bit entry_target_translation_fault;
     bit first_byte_translation_fault;
     bit later_split_translation_fault;
-    bit later_split_response_proven;
-    bit later_split_response_is_nc;
-    bit later_split_l2_completion_proven;
     bit later_split_fault_stage_one;
     bit later_split_fault_stage_two;
     bit later_split_fault_s1_af_or_s2_gaf;
-    bit later_split_uncache_override;
-    bit response_stage_one_fault;
-    bit response_stage_two_fault;
-    bit response_target_translation_fault;
-    bit [1:0] response_effective_pbmt;
     bit dut_stops_after_first_page;
     bit first_byte_is_pma_mmio;
     bit first_byte_pma_known;
@@ -994,13 +1223,15 @@ function bit memblock_rm::observer_build_commit_item_with_observation(
     bit [63:0] fault_request_va;
     memblock_rm_readonly_api::tlb_entry_view_t fault_entry;
     bit [51:0] first_vpn;
+    bit [51:0] cached_vpn;
+    bit cached_page;
     bit [43:0] final_ppn;
     bit [3:0] expected_s1_mode;
     int unsigned bad_byte_index;
     bit [15:0] required_pa_mask;
     rm_ls_error_e translation_path_error;
 
-    deferred = 1'b0;
+
     item = new(main_view.uid);
     pma_pmp_view = '{default:'0};
     item.valid = 1'b1;
@@ -1118,21 +1349,6 @@ function bit memblock_rm::observer_build_commit_item_with_observation(
             item.atomic_expected_pdest[1] =
                 observer_atomic_sta_pdest_flat[item.uid][15:8];
         end
-        if (!observer_atomic_std_checked_mask.exists(item.uid) ||
-            (observer_atomic_std_checked_mask[item.uid] & required_std_mask) !=
-                required_std_mask ||
-            !item.atomic_expected_pdest_valid[0] ||
-            (item.size_bytes == 16 && !item.atomic_expected_pdest_valid[1])) begin
-            ls_model.set_error(
-                RM_LS_ERR_ATOMIC_OPERAND_NOT_READY,
-                $sformatf("uid %0d atomic passive issue evidence incomplete std=0x%0h required=0x%0h pdest_valid=0x%0h",
-                          item.uid,
-                          observer_atomic_std_checked_mask.exists(item.uid) ?
-                              observer_atomic_std_checked_mask[item.uid] : '0,
-                          required_std_mask,
-                          item.atomic_expected_pdest_valid));
-            return 1'b0;
-        end
         if (main_view.imm != 0 || item.main_vaddr != main_view.src_0) begin
             ls_model.set_error(RM_LS_ERR_MAIN_VADDR_MISMATCH,
                                $sformatf("uid %0d atomic address contract requires imm=0 and vaddr=src0",
@@ -1148,13 +1364,22 @@ function bit memblock_rm::observer_build_commit_item_with_observation(
     end
 
     ro = memblock_rm_readonly_api::get();
-    if (!ro.read_tlb_request_context_for_rm(item.uid,
-        (item.kind inside {RM_LS_KIND_LOAD,RM_LS_KIND_STORE}) ? {14'b0,item.computed_vaddr[49:12]} : item.computed_vaddr[63:12], tlb_context) ||
-        !tlb_context.valid) begin
-        ls_model.set_error(RM_LS_ERR_TLB_CONTEXT_NOT_READY,
-                           $sformatf("uid %0d first VPN frozen request context unavailable",
-                                     item.uid));
-        return 1'b0;
+    tlb_context=shared_context;
+    if (!tlb_context.valid) begin
+        ls_model.set_error(RM_LS_ERR_TLB_CONTEXT_NOT_READY,"提交时公共CSR未建立");return 0;
+    end
+    identity='0;
+    if (ro.read_access_identity_for_rm(item.uid,identity)) begin
+        tlb_context.address_inputs_valid=identity.address_inputs_valid;
+        tlb_context.request_valid=identity.request_valid;
+        tlb_context.checkfullva=identity.checkfullva;
+        tlb_context.raw_address=identity.raw_address;
+        tlb_context.request_fullva=identity.request_fullva;
+        tlb_context.request_vaddr=identity.request_vaddr;
+        tlb_context.cmd=identity.cmd;tlb_context.size=identity.size;
+        tlb_context.issue_sample=identity.issue_sample;
+        tlb_context.reset_epoch=identity.reset_epoch;
+        tlb_context.issue_epoch=identity.issue_epoch;tlb_context.replay_seq=identity.replay_seq;
     end
     if (!rm_ls_decode_translation_path(tlb_context.s2xlate,
                                        tlb_context.is_hypervisor_inst,
@@ -1236,18 +1461,19 @@ function bit memblock_rm::observer_build_commit_item_with_observation(
     end
     item.translation_key = tlb_context.request_key;
     if (!bare_identity) begin
-        if (!ro.resolve_tlb_entry_for_rm(item.uid, item.request_vaddr[63:12],
-                                         tlb_context, entry)) begin
+        if (!ro.resolve_shared_tlb_entry_for_rm(item.request_vaddr[63:12],
+                                         shared_context, entry, page_context)) begin
             ls_model.set_error(RM_LS_ERR_TLB_ENTRY_NOT_READY,
                                $sformatf("uid %0d first VPN completed UID translation unavailable",
                                          item.uid));
             return 1'b0;
         end
-        item.translation_key = tlb_context.entry_key;
+        tlb_context.request_key=page_context.request_key;
+        tlb_context.entry_key=page_context.entry_key;
+        item.translation_key = page_context.entry_key;
     end
     if(item.pmm_address_semantic_mismatch && entry.valid && entry.s2_stage_active) begin
-        // 同一冻结payload覆盖两个VPN时权限及PBMT同源；仅独立重算PPN/offset。
-        // 覆盖不足时保留MISSING，不能用提交时current表补出一个预期别名。
+        // 中文注释：范围覆盖可直接证明；不足时下方仍在本次捕获内只读查masked页。
         item.pmm_reference_result=rm_ls_check_pmm_stage2_reference(
             item.request_vaddr[63:12],item.effective_fullva[63:12],entry.lookup_key.vpn,
             entry.s2_level,entry.s2_pte_n,entry.s2_entry_ppn_raw,item.effective_fullva[11:0],
@@ -1274,7 +1500,7 @@ function bit memblock_rm::observer_build_commit_item_with_observation(
     all_bytes_pma_pbmt = 1'b1;
     all_bytes_pma_mmio = 1'b0;
     all_bytes_normal_cacheable = 1'b0;
-    // 中文注释：以下三类异常只来自冻结 TLB context/entry；main_view 的
+    // 中文注释：以下三类异常只来自本次局部公共 TLB context/entry；main_view 的
     // tlb_af/tlb_pf/tlb_gpf/pma_af/denied/corrupt 均禁止作为 RM 真源。
     translation_access_fault = 1'b0;
     pma_pmp_access_fault = 1'b0;
@@ -1282,13 +1508,11 @@ function bit memblock_rm::observer_build_commit_item_with_observation(
     stage_two_fault = 1'b0;
     first_byte_translation_fault = 1'b0;
     later_split_translation_fault = 1'b0;
-    later_split_response_proven = 1'b0;
-    later_split_response_is_nc = 1'b0;
     later_split_fault_stage_one = 1'b0;
     later_split_fault_stage_two = 1'b0;
     later_split_fault_s1_af_or_s2_gaf = 1'b0;
-    later_split_uncache_override = 1'b0;
     first_vpn = item.request_vaddr[63:12];
+    cached_vpn=first_vpn;cached_page=!bare_identity;
     if (bare_identity) begin
         if (!item.set_bare_identity_geometry(bad_byte_index)) begin
             ls_model.set_error(RM_LS_ERR_BARE_PA_OUT_OF_RANGE,
@@ -1308,19 +1532,29 @@ function bit memblock_rm::observer_build_commit_item_with_observation(
             byte_va = item.request_vaddr + byte_index;
             if(item.address_inputs_valid) byte_va={14'b0,byte_va[49:0]};
             if (byte_va[63:12] != first_vpn && item.kind == RM_LS_KIND_LOAD &&
-                misaligned && tlb_context.hd_misalign_ld_enable && all_bytes_pma_pbmt &&
+                misaligned && item.split_prefix_bytes==0 && tlb_context.hd_misalign_ld_enable && all_bytes_pma_pbmt &&
                 !translation_access_fault && !stage_one_fault && !stage_two_fault &&
                 !pma_pmp_access_fault && !first_byte_is_pma_mmio) begin
-                if (observer_try_apply_first_split_data_error(item, byte_index, deferred)) break;
-                if (deferred) return 1'b0;
+                item.split_prefix_bytes=byte_index;
+                item.split_high_vpn=byte_va[63:12];
+                item.split_s2xlate=tlb_context.s2xlate;
+                if (prefix_only) break;
             end
-            if (!ro.resolve_tlb_entry_for_rm(item.uid, byte_va[63:12],
-                                             tlb_context, entry)) begin
-                ls_model.set_error(RM_LS_ERR_TLB_ENTRY_NOT_READY,
-                                   $sformatf("uid %0d byte %0d UID/cross-page translation unavailable",
-                                             item.uid, byte_index));
-                return 1'b0;
+            if (prefix_only && item.split_prefix_bytes!=0 && byte_va[63:12]!=first_vpn) break;
+            if (!cached_page || cached_vpn!=byte_va[63:12]) begin
+                if (!ro.resolve_shared_tlb_entry_for_rm(byte_va[63:12],shared_context,entry,page_context)) begin
+                    ls_model.set_error(RM_LS_ERR_TLB_ENTRY_NOT_READY,
+                        $sformatf("uid=%0d 提交时byte=%0d公共翻译参考缺失",item.uid,byte_index));
+                    return 0;
+                end
+                cached_vpn=byte_va[63:12];cached_page=1;
             end
+            tlb_context.request_key=page_context.request_key;
+            tlb_context.entry_key=page_context.entry_key;
+            tlb_context.request_translation_valid=page_context.request_translation_valid;
+            tlb_context.request_s1_resolved_ppn=page_context.request_s1_resolved_ppn;
+            tlb_context.request_s2_resolved_ppn=page_context.request_s2_resolved_ppn;
+            tlb_context.request_gvpn=page_context.request_gvpn;
             if (!entry.valid || entry.lookup_key != tlb_context.entry_key ||
                 entry.s2xlate != tlb_context.s2xlate ||
                 entry.s1_stage_active != s1_active ||
@@ -1406,65 +1640,10 @@ function bit memblock_rm::observer_build_commit_item_with_observation(
                 later_split_fault_s1_af_or_s2_gaf =
                     entry.fault_effective_s1_af ||
                     entry.fault_effective_s2_gaf;
-                response_provenance = '{default:'0};
-                response_entry = '{default:'0};
-                response_effective_pbmt = 2'd0;
-                response_stage_one_fault = 1'b0;
-                response_stage_two_fault = 1'b0;
-                response_target_translation_fault = 1'b0;
-                later_split_load_response = '{default:'0};
-                later_split_l2_completion_proven = 1'b0;
-                if (ro.try_read_later_split_load_response_for_rm(
-                        item.uid, item.dynamic_epoch,
-                        '{flag: main_view.rob_idx_flag,
-                          value: main_view.rob_idx_value},
-                        byte_va[63:12], later_split_load_response) &&
-                    later_split_load_response.valid) begin
-                    later_split_response_proven = 1'b1;
-                    later_split_response_is_nc =
-                        later_split_load_response.nc ||
-                        later_split_load_response.mmio;
-                end
-                if (ro.try_read_completed_later_split_response_for_rm(
-                        item.uid, item.dynamic_epoch,
-                        '{flag: main_view.rob_idx_flag,
-                          value: main_view.rob_idx_value},
-                        byte_va[63:12], tlb_context.s2xlate,
-                        response_provenance, response_entry) &&
-                    response_provenance.valid && response_entry.valid &&
-                    response_provenance.entry_generation ==
-                        entry.entry_generation &&
-                    observer_get_effective_pbmt(
-                        response_entry, tlb_context, s1_active, s2_active,
-                        response_effective_pbmt)) begin
-                    response_stage_one_fault =
-                        response_entry.fault_effective_s1_pf ||
-                        ((!response_entry.fault_effective_s1_pf &&
-                          !response_entry.fault_effective_s1_af) &&
-                         observer_stage_permission_fault(
-                             response_entry, tlb_context,
-                             store_access, 1'b1, item.hlvx));
-                    response_stage_two_fault =
-                        response_entry.fault_effective_s2_gpf ||
-                        ((!response_entry.fault_effective_s2_gpf &&
-                          !response_entry.fault_effective_s2_gaf) &&
-                         observer_stage_permission_fault(
-                             response_entry, tlb_context,
-                             store_access, 1'b0, item.hlvx));
-                    response_target_translation_fault =
-                        response_entry.fault_effective_s1_af ||
-                        response_entry.fault_effective_s2_gaf ||
-                        response_stage_one_fault ||
-                        response_stage_two_fault;
-                    later_split_l2_completion_proven =
-                        response_target_translation_fault &&
-                        response_provenance.request_key.vpn == byte_va[63:12] &&
-                        response_provenance.request_key.s2xlate == tlb_context.s2xlate;
-                    // L2 completion is retained as translation provenance.
-                    // The architectural mabuf priority is decided only by the
-                    // actual splitLoadResp NC/MMIO bits above, which also cover
-                    // a resident TLB hit with no new L2 request.
-                end
+                item.split_translation_fault=1;
+                item.split_high_vpn=byte_va[63:12];
+                item.split_s2xlate=tlb_context.s2xlate;
+                item.split_generation=entry.entry_generation;
             end
             stage_one_fault |= entry_stage_one_fault;
             stage_two_fault |= entry_stage_two_fault;
@@ -1630,39 +1809,24 @@ function bit memblock_rm::observer_build_commit_item_with_observation(
         // 允许访问且 PMA C=0，需要独立 cache observer 提供 fact 后再补 cache-path AF。
         // 此处不把 C=0/MMIO 分类或未知 fact 猜测成异常，保留模型诊断字段即可。
     end
+    if (prefix_only && item.split_prefix_bytes!=0 &&
+        seq_csr_common::get_pma_pmp_model_en()) begin
+        all_bytes_normal_cacheable=1;
+        for (int unsigned prefix_index=0;prefix_index<item.split_prefix_bytes;prefix_index++) begin
+            byte_pma_pmp_view='0;
+            if (!item.pa_valid_mask[prefix_index] ||
+                !ro.read_pma_pmp_af_for_rm(item.uid,item.dynamic_epoch,1,
+                    item.pa_by_byte[prefix_index][47:0],1,pma_pmp_cmd,byte_pma_pmp_view) ||
+                !byte_pma_pmp_view.valid || !byte_pma_pmp_view.translation_eligible ||
+                !byte_pma_pmp_view.af_decided || !byte_pma_pmp_view.normal_cacheable ||
+                byte_pma_pmp_view.ld_access_fault || (item.hlvx && byte_pma_pmp_view.instr_access_fault))
+                all_bytes_normal_cacheable=0;
+        end
+    end
     // 中文注释：TLB translation AF/PF/GPF 会使 PMA/PMP response 不可信，并
     // 抑制 address-misaligned；S2 PMA/PMP AF 则是翻译成功后的独立异常。
     // LoadUnit 允许它与 PBMT-NC misaligned 共存，StoreUnit 用 AF 抑制
     // storeAddrMisaligned。两类 AF 不能共用一个互斥门控。
-    later_split_uncache_override =
-        item.kind == RM_LS_KIND_LOAD &&
-        misaligned &&
-        !first_byte_translation_fault &&
-        later_split_translation_fault &&
-        later_split_response_proven &&
-        later_split_response_is_nc &&
-        (!later_split_load_response.l2_request_observed ||
-         (later_split_l2_completion_proven &&
-          response_provenance.response_token ==
-              later_split_load_response.response_token &&
-          response_provenance.response_sample_seq >
-              later_split_load_response.l2_request_sample_seq));
-    if (later_split_uncache_override) begin
-        item.expected_exception = '0;
-        item.expected_exception[4] = 1'b1;
-        `uvm_info("RM_LS_LATER_SPLIT_UNCACHE",
-                  $sformatf("uid=%0d va=0x%0h later_s1=%0d later_s2=%0d later_af=%0d token=%0d response_sample=%0d generation=%0d pbmt=%0d expected_exception=0x%0h",
-                            item.uid, item.computed_vaddr,
-                            later_split_fault_stage_one,
-                            later_split_fault_stage_two,
-                            later_split_fault_s1_af_or_s2_gaf,
-                            response_provenance.response_token,
-                            later_split_load_response.sample_seq,
-                            response_provenance.entry_generation,
-                            response_effective_pbmt,
-                            item.expected_exception),
-                  UVM_LOW)
-    end else begin
         if (translation_access_fault)
             item.expected_exception[exception_store_access ? 7 : 5] = 1'b1;
         if (stage_one_fault) item.expected_exception[exception_store_access ? 15 : 13] = 1'b1;
@@ -1681,7 +1845,6 @@ function bit memblock_rm::observer_build_commit_item_with_observation(
                 item.expected_exception[exception_store_access ? 6 : 4] = 1'b1;
             end
         end
-    end
     if (item.kind == RM_LS_KIND_ATOMIC) begin
         bit [23:0] atomic_exception;
         atomic_exception = '0;
@@ -1705,7 +1868,7 @@ function bit memblock_rm::observer_build_commit_item_with_observation(
         end
         item.expected_exception = atomic_exception;
     end
-    if (item.expected_exception == '0 &&
+    if (!prefix_only && item.expected_exception == '0 &&
         item.pa_valid_mask != required_pa_mask) begin
         ls_model.set_error(RM_LS_ERR_TRANSLATION_NOT_READY,
                            $sformatf("uid %0d normal access has incomplete PA geometry mask=0x%0h",
@@ -1721,14 +1884,18 @@ function bit memblock_rm::observer_build_commit_item_with_observation(
     // PMA normal-cacheable只描述底层物理区域；PBMT-NC/IO会覆盖该属性并把
     // 实际访问路由到Uncache。这里冻结最终有效路径，避免合法NC Load同时
     // 被标成Uncache和normal-cacheable。
-    item.all_normal_cacheable = all_bytes_pma_pbmt &&
-                                all_bytes_normal_cacheable;
+    item.all_normal_cacheable = all_bytes_pma_pbmt && all_bytes_normal_cacheable;
     // effective PBMT非零的合法Load由Uncache处理；PBMT=PMA时则依据逐byte
     // PMA分类在PMA-MMIO与normal cacheable之间选择。
     item.uncache_path = all_bytes_pma_mmio || !all_bytes_pma_pbmt;
     item.uncache_nc_path = first_effective_pbmt_valid && first_effective_pbmt==2'd1;
     item.translation_pbmt=first_effective_pbmt;
-    observer_check_pmm_arch_reference(item);
+    // 中文注释：低段终止候选只证明已消费前缀；伪标志仅在局部PMM算法中界定范围。
+    if (prefix_only && item.split_prefix_bytes!=0) begin
+        item.expected_dcache_denied=1;item.expected_exception[5]=1;
+        observer_check_pmm_arch_reference(item,shared_context);
+        item.expected_dcache_denied=0;item.expected_exception[5]=0;
+    end else observer_check_pmm_arch_reference(item,shared_context);
     if (!observer_trace_translation_emitted.exists(item.uid)) begin
         `uvm_info("RM_LS_TRACE_TRANSLATION",
                   $sformatf("node=TRANSLATION uid=%0d rob=%0d/%0d kind=%s path=%s va=0x%0h first_pa=0x%0h last_pa=0x%0h pa_mask=0x%0h s2xlate=%0d mPBMTE=%0d hPBMTE=%0d hdMisalign=%0d allPbmtPma=%0d allPmaMmio=%0d allNormalCacheable=%0d pbmt_force_s1_pf=%0d pbmt_force_s2_gpf=%0d expected_exception=0x%0h",
@@ -1769,7 +1936,7 @@ function bit memblock_rm::observer_build_commit_item_with_observation(
         end
     end
     return 1'b1;
-endfunction:observer_build_commit_item_with_observation
+endfunction:observer_capture_reference_candidate
 
 function bit memblock_rm::observer_apply_load_d_error_expectation(
     rm_ls_program_item_t item,
@@ -2427,39 +2594,18 @@ function bit memblock_rm::observer_process_current_commit();
 
     ro = memblock_rm_readonly_api::get();
     observer_service_exception_addresses();
+    if (!ro.is_commit_observer_bound_for_rm(observer_commit_binding)) return 0;
     if (!ro.framework_ready_for_rm()) return 1'b0;
     if (!ro.read_framework_context_for_rm(framework_view) || !framework_view.valid ||
         !framework_view.main_table_ready || framework_view.main_trans_num == 0) return 1'b0;
-    if (!ls_model.configured) begin
-        if (!ls_model.configure(framework_view.main_trans_num)) return 1'b0;
-        observer_main_count = framework_view.main_trans_num;
-        observer_check_store_pending = 1'b0;
-        observer_check_store_uid = '0;
-        observer_check_store_rob = '{default:'0};
-        observer_check_store_wait_logged = 1'b0;
-        observer_mismatch_reported = 1'b0;
-        observer_first_split_wait_count = 0;
-        observer_atomic_wb_wait_count = 0;
-        observer_trace_main_emitted.delete();
-        observer_trace_translation_emitted.delete();
-        observer_trace_dut_load_emitted.delete();
-        `uvm_info("RM_LS_TRACE_INIT",
-                  $sformatf("node=INIT main_trans_num=%0d current_uid=%0d",
-                            observer_main_count, ls_model.current_uid),
-                  UVM_LOW)
-    end else if (observer_main_count != framework_view.main_trans_num) begin
-        if (!observer_mismatch_reported) begin
-            `uvm_error("RM_LS_COMMIT", "main transaction count changed after RM initialization")
-            observer_mismatch_reported = 1'b1;
-        end
-        return 1'b0;
-    end
+    if (!observer_ensure_program_initialized()) return 0;
     if (observer_check_store_pending) begin
         check_result = observer_check_final_store(observer_check_store_uid,
                                                   observer_check_store_rob,
                                                   check_complete);
         if (check_complete) begin
             observer_check_store_pending = 1'b0;
+            observer_check_store_checkpoint=null;
         end
         return check_complete && check_result;
     end
@@ -2470,6 +2616,16 @@ function bit memblock_rm::observer_process_current_commit();
         !status_view.valid) return 1'b0;
     if (!ro.read_main_transaction_for_rm(ls_model.current_uid, main_view) || !main_view.valid)
         return 1'b0;
+    if (status_view.rob_commit) begin
+        if (!commit_reference_by_uid.exists(ls_model.current_uid)) begin
+            if (!observer_mismatch_reported) begin
+                `uvm_error("RM_COMMIT_EVENT",$sformatf("uid=%0d 已提交但缺同步捕获事件",ls_model.current_uid))
+                observer_mismatch_reported=1;
+            end
+            return 0;
+        end
+        main_view=commit_reference_by_uid[ls_model.current_uid].main_view;
+    end
     if (!status_view.rob_commit &&
         !(main_view.fu_type==MEMBLOCK_FUTYPE_STU &&
           rm_ls_decode_cmo_final_op(main_view.fu_op_type)!=RM_CMO_OP_NONE &&
@@ -2589,6 +2745,7 @@ function bit memblock_rm::observer_process_current_commit();
             return 1'b0;
         end
         `uvm_error("RM_LS_LDA_MISSING", ls_model.last_error_text)
+        commit_reference_by_uid.delete(item.uid);
         // consume_current_commit_error 已推进 current_uid；不要置位全局阻塞标志。
         observer_mismatch_reported = 1'b0;
         return 1'b0;
@@ -2676,6 +2833,8 @@ function bit memblock_rm::observer_process_current_commit();
                    UVM_LOW)
     if (compare_result && main_view.check_store) begin
         observer_check_store_pending = 1'b1;
+        observer_check_store_checkpoint=commit_reference_by_uid[uid_before].event_item.checkpoint;
+        observer_check_store_dynamic_epoch=commit_reference_by_uid[uid_before].event_item.dynamic_epoch;
         observer_check_store_uid = uid_before;
         observer_check_store_rob = commit_rob;
         observer_check_store_wait_logged = 1'b0;
@@ -2684,9 +2843,24 @@ function bit memblock_rm::observer_process_current_commit();
                             uid_before, commit_rob.flag, commit_rob.value),
                   UVM_LOW)
     end
+    if (ls_model.current_uid!=uid_before) commit_reference_by_uid.delete(uid_before);
     observer_mismatch_reported = 1'b0;
     return compare_result;
 endfunction:observer_process_current_commit
+
+// 抽象职责：最终效果只读本标记快照；缺byte不补live或backing。
+function bit memblock_rm::observer_read_checkpoint_byte(input longint unsigned pa,
+    output memblock_rm_observer_cache::store_final_entry_view_t view);
+    byte unsigned value;
+    bit valid_byte,corrupt;
+    view='0;
+    if (observer_check_store_checkpoint==null ||
+        !observer_check_store_checkpoint.read_byte(pa,value,valid_byte,corrupt)) return 0;
+    view.valid=1;view.pa=pa;view.value=value;
+    view.byte_valid=valid_byte;view.corrupt=corrupt;
+    view.observed_cycle=observer_check_store_checkpoint.boundary_sample;
+    return 1;
+endfunction
 
 function bit memblock_rm::observer_check_final_store(
     input memblock_uid_t check_store_uid,
@@ -2713,18 +2887,20 @@ function bit memblock_rm::observer_check_final_store(
     complete = 1'b0;
     if (!ls_model.configured) return 1'b0;
     ro = memblock_rm_readonly_api::get();
-    if (!ro.get_dcache_overlay_readiness_for_rm(ready_view) ||
-        !ready_view.valid || !ready_view.ready) begin
-        if (!observer_check_store_wait_logged) begin
-            `uvm_info("RM_LS_TRACE_CHECK_STORE",
-                      $sformatf("node=CHECK_STORE_WAIT uid=%0d rob=%0d/%0d readiness_valid=%0d readiness_ready=%0d",
-                                check_store_uid, check_store_rob.flag,
-                                check_store_rob.value, ready_view.valid, ready_view.ready),
-                      UVM_LOW)
-            observer_check_store_wait_logged = 1'b1;
-        end
-        return 1'b0;
+    ready_view='0;
+    if (observer_check_store_checkpoint==null || !observer_check_store_checkpoint.complete ||
+        observer_check_store_checkpoint.uid!=check_store_uid ||
+        observer_check_store_checkpoint.rob_key.flag!=check_store_rob.flag ||
+        observer_check_store_checkpoint.rob_key.value!=check_store_rob.value ||
+        observer_check_store_checkpoint.owner.uid!=check_store_uid ||
+        observer_check_store_checkpoint.owner.dynamic_epoch!=observer_check_store_dynamic_epoch ||
+        observer_check_store_checkpoint.dynamic_epoch!=observer_check_store_dynamic_epoch ||
+        observer_check_store_checkpoint.reset_epoch!=observer_program_reset_epoch) begin
+        complete=1;
+        `uvm_error("RM_STORE_CHECKPOINT","CHECK_STORE缺少本标记的完整实际快照")
+        return 0;
     end
+    ready_view.valid=1;ready_view.ready=1;
     complete = 1'b1;
     pass = 1'b1;
     checked_store_count = 0;
@@ -2751,7 +2927,7 @@ function bit memblock_rm::observer_check_final_store(
         for (int unsigned byte_index = 0;
              byte_index < store_entry.size_bytes; byte_index++) begin
             store_view = '{default:'0};
-            if (ro.read_store_final_for_rm(store_entry.pa_by_byte[byte_index], store_view) &&
+            if (observer_read_checkpoint_byte(store_entry.pa_by_byte[byte_index], store_view) &&
                 store_view.valid &&
                 store_view.pa == store_entry.pa_by_byte[byte_index]) begin
                 actual_data[(byte_index * 8) +: 8] = store_view.value;
@@ -2830,7 +3006,7 @@ function bit memblock_rm::observer_check_final_store(
                 byte_pass = 1'b0;
             end
             store_view = '{default:'0};
-            if (ro.read_store_final_for_rm(obligation.pa_by_byte[byte_index],
+            if (observer_read_checkpoint_byte(obligation.pa_by_byte[byte_index],
                                            store_view) && store_view.valid) begin
                 if (!store_view.byte_valid || store_view.corrupt ||
                     !expected_valid || store_view.value !== expected_byte) begin

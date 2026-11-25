@@ -1,6 +1,6 @@
 # V2 Fault / Exception Flow
 
-更新日期：2026-11-17。本文描述后端周期帧与RM参考冻结衔接后的真实scheduler调用链；专项验收仍以implementation review的证据与待办为准。
+更新日期：2026-11-24。本文描述后端周期帧与RM同步派生参考衔接后的真实scheduler调用链；公共查询与控制解耦详见[最新流程](rm_shared_context_decoupled_flow_20261124.md)。专项验收仍以implementation review的实际证据为准。
 
 ## 1. 术语与抽象功能说明
 
@@ -347,11 +347,13 @@ tail采样匹配且两侧finished后删除release、清输入保护水位和在�
 ```systemverilog
 if (frame.has_fault) begin
             status = data.get_status(frame.uid);
-            // 第三项RM方案在此rob_commit写入前接入值型参考快照；本项只保留实际身份。
+            // 中文注释：实际地址单独归属；提交观察在回收或cancel前立即派生参考。
             data.backend_fault_address_by_uid[frame.uid] = frame;
             if (frame.address_required) data.backend_address_wait_q.push_back(frame.uid);
             status.rob_commit = 1;
             status.last_event_cycle = $time;
+            data.publish_commit_event(frame.uid, MEMBLOCK_COMMIT_FAULT);
+            void'(data.cancel_waiting_uid_tlb_record_for_uid(frame.uid, "fault ROB commit observed"));
             data.quiesce_fault_uid_pending_work(frame.uid, 0);
             fault_head_waiting = 1;
             fault_head_uid = frame.uid;
@@ -370,7 +372,7 @@ if (frame.has_fault) begin
 fault分支先保存完整frame到按UID地址记录，required时写等待队列，再置status.rob_commit并保持真实fault异常。
 quiesce_fault_uid_pending_work只关闭本故障不再合法的待办；保存fault token完整身份并标记此redirect已覆盖，清prepared。
 try_retire_committed_uid继续依赖真实资源条件；最后更新类别保持值、applied和backend_redirect_sampled_applied。
-本项在rob_commit之前留有第三项RM值型快照接入位置；当前未宣称已经实现该后续快照。
+rob_commit后同步publish_commit_event，由RM立即读取公共环境形成纯派生参考；回调不等待实际证据、不返回放行条件。之后关闭UID WAITING候选，真实token仍独立完成。
 ```
 
 
@@ -444,7 +446,7 @@ reset_runtime取消运输、未完成地址、prepared intent及来源槽；原r
 
 每拍只处理一个在途帧、有限提交宽度、当前事件组及最多64拍采样历史；地址等待队列只保存尚未完成的故障，不扫描run级历史。正常结束继续使用原terminal前缀和runtime drain，新帧、运输队列、reservation及required地址均纳入排空。
 
-后续RM方案将在实际apply且恢复前冻结参考输入，消费本项地址事实；本项不推导VA/GPA expected、不写trap CSR、不新增第二套恢复或TLB失效owner。
+当前RM在实际apply批准提交后、原恢复前同步计算参考，随后独立消费本项地址事实；scheduler不推导VA/GPA expected、不写trap CSR，不新增第二套恢复或TLB失效owner。
 
 ## 当前实现验证边界（2026-11-17）
 
@@ -453,20 +455,23 @@ reset_runtime取消运输、未完成地址、prepared intent及来源槽；原r
 运输自测无LSQ入队且scommit/pending为0，只证明共同E/S、紧邻尾拍、同值与准备取消；合法older业务前缀由生产helper验证，不能据此宣称真实访存违例端到端完成。波形检查由主代理继续，reset主尾/flushSb准备窗口等未另实测部分保留证据边界。详见[实现评审](../plan/test_framework/review_doc/undo/memblock_v2_backend_cycle_frame_implementation_review_20261117.md)。
 
 
-## 2026-11-17：恢复前参考冻结与RM独立地址责任
+## 2026-11-24：恢复前同步参考推导与RM独立地址责任
 
-抽象功能描述：`apply_sampled_backend_cycle()`在真实输入已经确认后，先保存fault访问的参考值，再开放原rob_commit门槛和恢复；RM另行消费地址，不成为资源恢复的新owner。
+抽象功能描述：`apply_sampled_backend_cycle()`在真实输入确认且批准提交后，同步通知RM计算当前访问参考，再按原规则恢复；RM另行消费地址，不成为资源恢复的owner。
 
-源码位置：`mem_ut/ver/ut/memblock/seq/base_seq_help/lsq_commit_handler.sv`。功能摘要：normal/fault批内先freeze后rob_commit；fault随后沿原quiesce、fault head与redirect放行流程。
+源码位置：`mem_ut/ver/ut/memblock/seq/base_seq_help/lsq_commit_handler.sv`。功能摘要：normal/fault批内先置rob_commit再同步发布事实；fault随后沿原quiesce、fault head与redirect放行流程。
 
 ```systemverilog
-data.freeze_access_reference_for_rm(frame.uid);
 data.backend_fault_address_by_uid[frame.uid] = frame;
+if (frame.address_required) data.backend_address_wait_q.push_back(frame.uid);
 status.rob_commit = 1;
+status.last_event_cycle = $time;
+data.publish_commit_event(frame.uid, MEMBLOCK_COMMIT_FAULT);
+void'(data.cancel_waiting_uid_tlb_record_for_uid(frame.uid, "fault ROB commit observed"));
 data.quiesce_fault_uid_pending_work(frame.uid, 0);
 ```
 
-中文伪代码：本段负责让恢复不销毁RM输入。帧获得实际sample确认后，普通批准UID逐个冻结参考再提交；fault把原UID/ROB/dynamic/issue/replay对应的完整CSR、首页及真实后页payload深复制，随后登记独立地址frame并置rob_commit，最后按原quiesce取消等待。freeze不计算expected、不延迟原资源回收；legacy mark入口为软件自测保留相同冻结时机。
+中文伪代码：本段保证原恢复之前参考已经确定。普通批准UID和fault均在置rob_commit之后、退休或quiesce之前同步发布事实；RM当场局部读取公共CSR/PTE，保存PA、异常地址与权限等派生结果，局部输入随后丢弃。fault先登记独立地址frame，通知后关闭UID WAITING候选，再执行原quiesce。通知是void零时间函数，没有RM ready/ack；legacy mark入口同样遵守通知时机。
 
 抽象功能描述：`observer_service_exception_addresses()`对数据已经按原程序游标消费的异常item核对地址责任，不再执行Store commit。
 
@@ -479,7 +484,7 @@ if(guest_fault) mismatch |= actual.gpaddr !== item.expected_gpaddr;
 
 中文伪代码：本段负责异常地址检查。数据compare/commit推进current_uid后，异常Load/Store item进入地址责任队列；服务只消费已经到齐的队首，未到齐则保留等待。readonly按UID/ROB/dynamic复制原frame事实；若required、有效且未capture/非missing的frame明确为reset/covered取消，并匹配冻结reset/issue/replay，RM仅删除地址责任；其他样本核对reset/issue/replay及S+2；独立预异常使用fault_report_va，普通VA按模式扩展，GPF从原S1 sector或onlyS2输入推导GPA与VS标记。VA/GPA使用四态不等，零地址和重复值不影响valid。到齐比较后删除该责任；终场仍缺必需样本则报错。frame读取不重新采样，GPA函数不从actual决定leaf/nonleaf或故障段。
 
-端到端行为总结：真实fault WB→原fault head/frame→S实际采样→freeze参考→原rob_commit/quiesce/恢复；S+2样本仍由原公共采集器保存；RM数据比较与原内存游标只推进一次，地址责任另行到齐并比较，缺失或失败不会因框架terminal收口而自动变成通过。详见[RM实现评审](../plan/rm_review_doc/undo/memblock_v2_virtualization_rm_implementation_review_20261117.md)。
+端到端行为总结：真实fault WB→原fault head/frame→S实际采样→rob_commit→同步派生参考→原quiesce/恢复；S+2样本仍由原公共采集器保存；RM数据比较与原内存游标只推进一次，地址责任另行到齐并比较，缺失或失败不会因框架terminal收口而自动变成通过。详见[RM实现评审](../plan/rm_review_doc/undo/memblock_v2_virtualization_rm_implementation_review_20261117.md)。
 
 
 ### 合法取消的独立地址责任

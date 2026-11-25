@@ -1557,7 +1557,7 @@ function memblock_l2tlb_pending_req memblock_l2tlb_base_sequence::capture_fired_
     created = 1'b0;
     if (scenario_active) begin
         if (!data.find_existing_l2tlb_entry_by_req_with_snapshot(
-                pending.vpn, pending.s2xlate, pending.csr_snapshot,
+                {14'b0,pending.vpn}, pending.s2xlate, pending.csr_snapshot,
                 pending.request_lookup_key, pending.entry_anchor_key,
                 pending.lookup_result, live_entry) || live_entry == null) begin
             `uvm_fatal(get_type_name(),

@@ -75,11 +75,6 @@ task memblock_main_dispatch_auto_build_main_table_base_sequence::body();
                              topology_mode))
     end
     build_main_table();
-    if (!seq_csr_common::get_lsqcommit_seq_en() || !seq_csr_common::get_redirect_seq_en()) begin
-        `uvm_fatal("BACKEND_FRAME", "real dispatch requires LSQ commit and redirect transport workers")
-    end
-    memblock_backend_cycle_scheduler::get().check_topology();
-    memblock_sync_pkg::backend_cycle_mode = 1;
     `uvm_info(get_type_name(),
               $sformatf("real dispatch smoke main table ready: main_trans_num=%0d",
                         data.main_trans_num),
@@ -103,6 +98,14 @@ task memblock_main_dispatch_auto_build_main_table_base_sequence::service_real_di
     int unsigned l2tlb_owner_claim_wait_cycles;
 
     ensure_service_vif();
+    // 中文注释：缺观察连接是启动配置错误，不建立运行期RM ready门禁。
+    if (data.commit_observer == null || data.store_checkpoint_source == null)
+        `uvm_fatal("COMMIT_OBSERVER_BIND", "real dispatch requires commit observer and actual checkpoint source before admission")
+    if (!seq_csr_common::get_lsqcommit_seq_en() || !seq_csr_common::get_redirect_seq_en()) begin
+        `uvm_fatal("BACKEND_FRAME", "real dispatch requires LSQ commit and redirect transport workers")
+    end
+    memblock_backend_cycle_scheduler::get().check_topology();
+    memblock_sync_pkg::backend_cycle_mode = 1;
     flushsb_seq = memblock_flushsb_base_sequence::type_id::create("flushsb_seq");
     l2tlb_owner_claim_wait_cycles = 0;
     fork

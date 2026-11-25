@@ -28,6 +28,43 @@ class memblock_virtualization_rm_selftest_vseq extends virtual_base_sequence;
         `uvm_info("VIRTUALIZATION_RM_SELFTEST",{"scenario=",scenario," PASS"},UVM_LOW)
     endfunction
 
+    // 抽象职责：软件专项显式发布人工CSR，使用与monitor相同的公共入口，不给生产查询加fallback。
+    function void publish_test_csr(mmu_csr_runtime_state csr);
+        memblock_sync_pkg::dispatch_raw_csr_t raw;
+        int unsigned seq;
+        raw=memblock_sync_pkg::make_empty_raw_csr();raw.valid=1;
+        raw.satp_mode=csr.satp_mode;
+        raw.satp_asid=csr.satp_asid;
+        raw.satp_ppn=csr.satp_ppn;
+        raw.vsatp_mode=csr.vsatp_mode;
+        raw.vsatp_asid=csr.vsatp_asid;
+        raw.vsatp_ppn=csr.vsatp_ppn;
+        raw.hgatp_mode=csr.hgatp_mode;
+        raw.hgatp_vmid=csr.hgatp_vmid;
+        raw.hgatp_ppn=csr.hgatp_ppn;
+        raw.priv_virt=csr.priv_virt;
+        raw.priv_spvp=csr.priv_spvp;
+        raw.pmm_mseccfg=csr.pmm_mseccfg;
+        raw.pmm_menvcfg=csr.pmm_menvcfg;
+        raw.pmm_henvcfg=csr.pmm_henvcfg;
+        raw.pmm_hstatus=csr.pmm_hstatus;
+        raw.pmm_senvcfg=csr.pmm_senvcfg;
+        raw.priv_imode=csr.priv_imode;
+        raw.priv_dmode=csr.priv_dmode;
+        raw.priv_mxr=csr.priv_mxr;
+        raw.priv_sum=csr.priv_sum;
+        raw.priv_vmxr=csr.priv_vmxr;
+        raw.priv_vsum=csr.priv_vsum;
+        raw.m_pbmt_en=csr.m_pbmt_en;
+        raw.h_pbmt_en=csr.h_pbmt_en;
+        raw.hd_misalign_ld_enable=csr.hd_misalign_ld_enable;
+        raw.hd_misalign_st_enable=csr.hd_misalign_st_enable;
+        raw.priv_debug=csr.priv_debug;
+        memblock_sync_pkg::publish_runtime_csr_snapshot(raw,1);
+        void'(memblock_sync_pkg::get_latest_runtime_csr_snapshot(raw,seq));
+        data.apply_raw_csr_runtime(raw,seq);
+    endfunction
+
     // 抽象职责：用可区分的控制值检查五来源、优先级及禁止掩码分支。
     function void check_pmm_selection();
         expect_true(rm_ls_select_pmm(0,0,0,0,3,3,1,1,2,3,0,0,0)==2,"M PMM must precede MXR");passed("pmm_mseccfg_priority");
@@ -116,7 +153,7 @@ class memblock_virtualization_rm_selftest_vseq extends virtual_base_sequence;
         memblock_uid_tlb_record record_v;
         memblock_rm_readonly_api::main_transaction_view_t main_v;
         memblock_rm_readonly_api::status_view_t status_v;
-        bit deferred;
+        memblock_rm_readonly_api::tlb_request_context_view_t context_v;
         csr=new("rm_selftest_csr");csr.satp_mode=satp;csr.vsatp_mode=vsatp;csr.hgatp_mode=hgatp;
         csr.priv_virt=guest;csr.priv_dmode=mode;csr.priv_imode=1;csr.priv_spvp=1;
         csr.pmm_mseccfg=pmm;csr.pmm_henvcfg=pmm;csr.pmm_senvcfg=pmm;
@@ -131,12 +168,13 @@ class memblock_virtualization_rm_selftest_vseq extends virtual_base_sequence;
         record_v.init_context(0,raw[63:12],(guest || memblock_op_behavior_util::is_guest_memory(data.main_table_by_uid[0].fuType,op)) ?
             (vsatp!=0 ? (hgatp!=0 ? 3 : 1) : 2) : 0,
             memblock_op_behavior_util::is_guest_memory(data.main_table_by_uid[0].fuType,op),csr,10);
-        data.uid_tlb_record_by_uid[0]=record_v;data.rm_access_snapshot_by_uid.delete(0);
-        data.freeze_access_reference_for_rm(0);
+        data.uid_tlb_record_by_uid[0]=record_v;
+        publish_test_csr(csr);
         main_v='0;status_v='0;
         expect_true(ro.read_main_transaction_for_rm(0,main_v) && ro.read_status_for_rm(0,status_v),"main/status views unavailable");
         main_v.atomic_std_valid_mask=1;main_v.atomic_std_data_flat[63:0]=64'haabbccdd;
-        expect_true(test_env.rm.observer_build_commit_item_with_observation(main_v,status_v,item,deferred) && !deferred,
+        expect_true(ro.read_shared_mmu_context_for_rm(memblock_op_behavior_util::is_guest_memory(main_v.fu_type,main_v.fu_op_type),context_v) &&
+            test_env.rm.observer_capture_reference_candidate(main_v,status_v,context_v,0,item),
             $sformatf("production build failed op=%h error=%s",op,test_env.rm.ls_model.last_error_text));
     endfunction
     function void check_production_opcodes();
@@ -240,56 +278,36 @@ class memblock_virtualization_rm_selftest_vseq extends virtual_base_sequence;
         expect_true(model.read_expected_memory_byte(64'h80001000,value_v) && value_v==8'h44 && model.consumed_commit_count==3,"fault HSV changed shared data");passed("hsv_fault_no_effect");
     endfunction
 
-    // 抽象职责：以真实记录对象调用终态冻结；随后修改原控制和载荷验证值深拷贝。
-    function void check_snapshot_history();
-        memblock_uid_tlb_record record_v;
-        memblock_rm_access_snapshot_t snapshot;
-        memblock_tlb_entry entry_v;
+    // 抽象职责：公共查询不读取UID历史页，失效后不回落已完成运输载荷。
+    function void check_shared_query();
         mmu_csr_runtime_state csr;
-        memblock_rm_readonly_api::tlb_request_context_view_t context_v;
+        memblock_tlb_entry entry_v;
+        memblock_tlb_lookup_key_t key;
+        memblock_rm_readonly_api::tlb_request_context_view_t context_v,page_context;
         memblock_rm_readonly_api::tlb_entry_view_t entry_view;
-        memblock_rm_readonly_api::tlb_response_provenance_view_t provenance;
-        memblock_later_split_tlb_record later;
-        csr=new("snapshot_test_csr");csr.priv_dmode=1;csr.satp_mode=8;csr.pmm_menvcfg=3;
-        record_v=new("snapshot_test_record");record_v.init_context(0,52'h80001,0,0,csr,10);
-        entry_v=new("snapshot_test_entry");entry_v.lookup_key=csr.make_lookup_key(52'h80001,0);
-        entry_v.entry_generation=11;entry_v.s1_entry_ppn_raw=41'h1234;
-        entry_v.s1_stage_active=1;entry_v.s1_translation_mode_at_build=8;entry_v.s1_pte_v=1;entry_v.s1_pte_r=1;
+        int unsigned count_before;
+        csr=new("shared_query_test");csr.priv_dmode=1;csr.satp_mode=8;
+        key=csr.make_lookup_key(52'h80001,0);
+        entry_v=new("shared_query_page");entry_v.lookup_key=key;entry_v.s2xlate=0;
+        entry_v.s1_stage_active=1;entry_v.s1_translation_mode_at_build=8;
+        entry_v.s1_tag=52'h80001;entry_v.s1_entry_ppn_raw=41'h1234;
+        entry_v.s1_pte_v=1;entry_v.s1_pte_r=1;entry_v.s1_pte_a=1;
         entry_v.s1_addr_low=1;entry_v.s1_valididx[1]=1;entry_v.s1_pteidx[1]=1;
-        record_v.copy_entry_fields(entry_v);record_v.mark_completed();record_v.response_token=31;record_v.response_sample_seq=12;
-        data.uid_tlb_record_by_uid[0]=record_v;
-        data.main_table_by_uid[0].fuType=MEMBLOCK_FUTYPE_LDU;data.main_table_by_uid[0].fuOpType=MEMBLOCK_LSUOP_LD;
-        data.main_table_by_uid[0].op_class=MEMBLOCK_OP_CLASS_INT_LOAD;
-        data.main_table_by_uid[0].src_0=64'h80001ffc;data.main_table_by_uid[0].imm=0;data.main_table_by_uid[0].vaddr=64'h80001ffc;
-        later=new("snapshot_test_later");later.dynamic_epoch=data.status_by_uid[0].dynamic_epoch;
-        later.rob_key=data.status_by_uid[0].get_rob_key();later.split_vpn=52'h80002;later.s2xlate=0;
-        later.request_lookup_key=csr.make_lookup_key(52'h80002,0);later.entry_anchor_key=later.request_lookup_key;
-        later.payload.copy_from(entry_v);later.payload.lookup_key=later.entry_anchor_key;
-        later.entry_generation=22;later.payload.entry_generation=22;later.issue_hit=1;later.response_sample_seq=13;
-        later.state=memblock_later_split_tlb_record::MEMBLOCK_LATER_SPLIT_COMPLETED;
-        data.later_split_tlb_record_by_uid[0]=later;data.rm_access_snapshot_by_uid.delete(0);
-        data.freeze_access_reference_for_rm(0);
-        expect_true(data.get_rm_access_snapshot(0,snapshot) && snapshot.page_count==2 && snapshot.page_valid[0] && snapshot.page_valid[1],"two-page snapshot absent");
-        record_v.csr_snapshot.pmm_menvcfg=0;record_v.payload.s1_entry_ppn_raw=41'h7777;later.payload.s1_entry_ppn_raw=41'h8888;
-        record_v.mark_canceled();data.tlb_entry_by_key.delete();
-        expect_true(snapshot.address_csr.pmm_menvcfg==3 && snapshot.pages[0].s1_entry_ppn_raw==41'h1234 && snapshot.pages[1].s1_entry_ppn_raw==41'h1234,"cancel/current invalidation changed frozen reference");passed("snapshot_deep_copy_two_pages");
-        expect_true(ro.read_access_translation_snapshot_for_rm(0,snapshot.dynamic_epoch,snapshot.rob_key,52'h80002,context_v,entry_view,provenance)==memblock_rm_readonly_api::RM_ACCESS_FOUND && provenance.entry_generation==22,"old later hit lost after current invalidation");passed("snapshot_later_hit_after_fence");
-        expect_true(ro.read_access_translation_snapshot_for_rm(0,snapshot.dynamic_epoch+1,snapshot.rob_key,52'h80002,context_v,entry_view,provenance)==memblock_rm_readonly_api::RM_ACCESS_MISSING,"stale dynamic snapshot accepted");
-        data.status_by_uid[0].replay_seq++;
-        expect_true(ro.read_access_translation_snapshot_for_rm(0,snapshot.dynamic_epoch,snapshot.rob_key,52'h80002,context_v,entry_view,provenance)!=memblock_rm_readonly_api::RM_ACCESS_FOUND,"stale replay snapshot accepted");
-        data.status_by_uid[0].replay_seq--;passed("snapshot_instance_reject");
-        snapshot.reset_epoch++;
-        expect_true(!ro.read_tlb_request_context_for_rm(0,52'h80001,context_v),"Bare/precheck accepted old reset");
-        snapshot.reset_epoch--;snapshot.issue_epoch++;
-        expect_true(!ro.read_tlb_request_context_for_rm(0,52'h80001,context_v),"Bare/precheck accepted old issue");
-        snapshot.issue_epoch--;snapshot.rob_key.value++;
-        expect_true(!ro.read_tlb_request_context_for_rm(0,52'h80001,context_v),"Bare/precheck accepted old ROB");
-        snapshot.rob_key.value--;passed("snapshot_control_identity_reject");
-        snapshot.source[1]=0;
-        expect_true(ro.read_access_translation_snapshot_for_rm(0,snapshot.dynamic_epoch,snapshot.rob_key,52'h80002,context_v,entry_view,provenance)!=memblock_rm_readonly_api::RM_ACCESS_FOUND,"missing later provenance accepted");
-        snapshot.source[1]=3;snapshot.generation[1]++;
-        expect_true(ro.read_access_translation_snapshot_for_rm(0,snapshot.dynamic_epoch,snapshot.rob_key,52'h80002,context_v,entry_view,provenance)!=memblock_rm_readonly_api::RM_ACCESS_FOUND,"generation mismatch accepted");
-        snapshot.generation[1]--;passed("snapshot_provenance_reject");
+        entry_v.entry_generation=data.allocate_tlb_entry_generation();
+        entry_v.payload_phase=memblock_tlb_entry::MEMBLOCK_TLB_PAYLOAD_FINALIZED;
+        data.publish_live_tlb_entry(key,entry_v,csr);publish_test_csr(csr);
+        expect_true(ro.read_shared_mmu_context_for_rm(0,context_v) &&
+            ro.resolve_shared_tlb_entry_for_rm(52'h80001,context_v,entry_view,page_context) &&
+            entry_view.entry_generation==entry_v.entry_generation,"public page unavailable");
+        passed("shared_query_current_page");
+        count_before=data.tlb_entry_by_key.num();
+        expect_true(!ro.resolve_shared_tlb_entry_for_rm(52'h90007,context_v,entry_view,page_context) &&
+            data.tlb_entry_by_key.num()==count_before,"readonly missing query created a page");
+        passed("shared_query_miss_no_create");
+        data.delete_live_tlb_entry_by_anchor_key(key,"shared readonly fence probe");
+        expect_true(!ro.resolve_shared_tlb_entry_for_rm(52'h80001,context_v,entry_view,page_context),
+            "public query used UID/completed history after invalidation");
+        passed("shared_query_fence_no_history_fallback");
     endfunction
 
     // 抽象职责：区分范围内可证明的相同/不同PA与参考不足，不把key变化直接当DUT错。
@@ -344,16 +362,15 @@ class memblock_virtualization_rm_selftest_vseq extends virtual_base_sequence;
         data.status_by_uid[0].active=saved_active;
     endfunction
 
-    // 抽象职责：验证issue拍只复制预存masked映射，终态冻结后不读取重映射的新generation。
-    function void check_masked_reference_history();
+    // 抽象职责：用公共masked映射计算独立语义，保留权限、PBMT和PMP负例。
+    function void check_masked_public_reference();
         mmu_csr_runtime_state csr;
         memblock_uid_tlb_record record_v;
         memblock_tlb_entry canonical;
         memblock_tlb_lookup_key_t key;
-        memblock_rm_access_snapshot_t snapshot;
         rm_ls_program_item_t semantic_item;
         memblock_pma_pmp_model pmp;
-        memblock_rm_readonly_api::tlb_request_context_view_t context_v;
+        memblock_rm_readonly_api::tlb_request_context_view_t context_v,page_context;
         memblock_rm_readonly_api::tlb_entry_view_t entry_view;
         csr=new("masked_history_csr");csr.priv_dmode=1;csr.priv_virt=1;
         csr.vsatp_mode=0;csr.hgatp_mode=9;csr.hgatp_vmid=3;csr.pmm_senvcfg=3;
@@ -370,81 +387,68 @@ class memblock_virtualization_rm_selftest_vseq extends virtual_base_sequence;
         data.main_table_by_uid[0].op_class=MEMBLOCK_OP_CLASS_INT_LOAD;
         data.main_table_by_uid[0].src_0=64'h0001000000200000;data.main_table_by_uid[0].vaddr=64'h0001000000200000;
         record_v=new("masked_history_record");record_v.init_context(0,52'h1000000200,2,0,csr,10);
-        data.capture_pmm_arch_reference_on_issue(record_v);
-        expect_true(record_v.pmm_arch_reference_valid[0] && record_v.pmm_arch_vpn[0]==52'h200 &&
-            record_v.pmm_arch_reference[0].s2_entry_ppn_raw==38'h80001,"issue did not capture independent preexisting masked entry");passed("masked_reference_issue_capture");
-        data.uid_tlb_record_by_uid[0]=record_v;data.rm_access_snapshot_by_uid.delete(0);
-        canonical.s2_entry_ppn_raw=38'h90002;
-        data.delete_live_tlb_entry_by_anchor_key(key,"masked reference software invalidation");
-        data.freeze_access_reference_for_rm(0);
-        expect_true(data.get_rm_access_snapshot(0,snapshot) && snapshot.pmm_arch_reference_valid[0] &&
-            ro.read_pmm_arch_reference_for_rm(0,snapshot.dynamic_epoch,snapshot.rob_key,snapshot.pmm_arch_vpn[0],context_v,entry_view) &&
-            context_v.request_vpn==52'h200 && entry_view.s2_entry_ppn_raw==38'h80001 && entry_view.entry_generation==canonical.entry_generation &&
-            context_v.request_s2_resolved_ppn==44'h80001,"frozen masked reference followed changed/deleted canonical mapping");passed("masked_reference_deep_copy_after_fence");
-        semantic_item=new(0);semantic_item.valid=1;semantic_item.dynamic_epoch=snapshot.dynamic_epoch;
-        semantic_item.rob.flag=snapshot.rob_key.flag;semantic_item.rob.value=snapshot.rob_key.value;
+        data.uid_tlb_record_by_uid[0]=record_v;publish_test_csr(csr);
+        expect_true(ro.read_shared_mmu_context_for_rm(0,context_v) &&
+            ro.resolve_shared_tlb_entry_for_rm(52'h200,context_v,entry_view,page_context),
+            "independent masked public mapping missing");passed("masked_reference_public_lookup");
+        semantic_item=new(0);semantic_item.valid=1;semantic_item.dynamic_epoch=data.status_by_uid[0].dynamic_epoch;
+        semantic_item.rob.flag=data.status_by_uid[0].robIdx_flag;semantic_item.rob.value=data.status_by_uid[0].robIdx_value;
         semantic_item.kind=RM_LS_KIND_LOAD;semantic_item.size_bytes=1;
         semantic_item.pmm_address_semantic_mismatch=1;semantic_item.pmm_reference_result=RM_PMM_REFERENCE_MISSING;
         semantic_item.effective_fullva=64'h200000;semantic_item.pa_valid_mask=1;
         semantic_item.pa_by_byte[0]=64'h80001000;semantic_item.all_normal_cacheable=1;
-        test_env.rm.observer_check_pmm_arch_reference(semantic_item);
+        test_env.rm.observer_check_pmm_arch_reference(semantic_item,context_v);
         expect_true(semantic_item.pmm_reference_result==RM_PMM_REFERENCE_MATCH,"independent alias same HPA did not prove semantic match");passed("masked_reference_semantic_match");
         semantic_item.pa_by_byte[0]=64'h80002000;
-        test_env.rm.observer_check_pmm_arch_reference(semantic_item);
+        test_env.rm.observer_check_pmm_arch_reference(semantic_item,context_v);
         expect_true(semantic_item.pmm_reference_result==RM_PMM_REFERENCE_MISMATCH,"independent different HPA did not fail semantics");passed("masked_reference_semantic_mismatch");
         semantic_item.pa_by_byte[0]=64'h80001000;
-        snapshot.address_csr.m_pbmt_en=1;snapshot.pmm_arch_reference[0].s2_entry_pbmt=1;
-        test_env.rm.observer_check_pmm_arch_reference(semantic_item);
+        context_v.m_pbmt_en=1;canonical.s2_entry_pbmt=1;
+        test_env.rm.observer_check_pmm_arch_reference(semantic_item,context_v);
         expect_true(semantic_item.pmm_reference_result==RM_PMM_REFERENCE_MISMATCH,"independent PBMT path mismatch ignored");passed("masked_reference_pbmt_mismatch");
-        snapshot.address_csr.m_pbmt_en=0;snapshot.pmm_arch_reference[0].s2_entry_pbmt=0;
+        context_v.m_pbmt_en=0;canonical.s2_entry_pbmt=0;
         pmp=memblock_pma_pmp_model::get();pmp.reset_and_init_v2_profile();
         pmp.apply_csr_write(12'h3b0,64'h00003fffffffffff,1);pmp.apply_csr_write(12'h3a0,64'h0c,2);
         expect_true(pmp.capture_uid_context(0,7,1,0,0,0,0,0,10),"masked reference PMP deny context");
-        test_env.rm.observer_check_pmm_arch_reference(semantic_item);
+        test_env.rm.observer_check_pmm_arch_reference(semantic_item,context_v);
         expect_true(semantic_item.pmm_reference_result==RM_PMM_REFERENCE_MISMATCH,"independent PMP access mismatch ignored");passed("masked_reference_pmp_mismatch");
         semantic_item.size_bytes=8;semantic_item.pa_valid_mask=8'hff;
         for(int i=0;i<8;i++)semantic_item.pa_by_byte[i]=64'h80001000+64'(i);
         semantic_item.expected_exception[5]=1;
-        test_env.rm.observer_check_pmm_arch_reference(semantic_item);
+        test_env.rm.observer_check_pmm_arch_reference(semantic_item,context_v);
         expect_true(semantic_item.pmm_reference_result==RM_PMM_REFERENCE_MATCH,"aligned same Load PMP AF lost");passed("masked_aligned_load_same_pmp_af");
         semantic_item.kind=RM_LS_KIND_STORE;semantic_item.expected_exception=0;semantic_item.expected_exception[7]=1;
-        test_env.rm.observer_check_pmm_arch_reference(semantic_item);
+        test_env.rm.observer_check_pmm_arch_reference(semantic_item,context_v);
         expect_true(semantic_item.pmm_reference_result==RM_PMM_REFERENCE_MATCH,"aligned same Store PMP AF lost");passed("masked_aligned_store_same_pmp_af");
         semantic_item.expected_exception=0;
-        test_env.rm.observer_check_pmm_arch_reference(semantic_item);
+        test_env.rm.observer_check_pmm_arch_reference(semantic_item,context_v);
         expect_true(semantic_item.pmm_reference_result==RM_PMM_REFERENCE_MISMATCH,"aligned Store PMP AF difference ignored");passed("masked_aligned_store_pmp_difference");
         semantic_item.kind=RM_LS_KIND_LOAD;semantic_item.size_bytes=1;semantic_item.pa_valid_mask=1;
         pmp.reset_and_init_v2_profile();pmp.apply_csr_write(12'h3b0,64'h00003fffffffffff,1);pmp.apply_csr_write(12'h3a0,64'h0f,2);
         expect_true(pmp.capture_uid_context(0,7,1,0,0,0,0,0,10),"masked reference PMP context restore");
-        snapshot.pmm_arch_reference[0].s2_pte_r=0;
-        test_env.rm.observer_check_pmm_arch_reference(semantic_item);
+        canonical.s2_pte_r=0;
+        test_env.rm.observer_check_pmm_arch_reference(semantic_item,context_v);
         expect_true(semantic_item.pmm_reference_result==RM_PMM_REFERENCE_MISMATCH,"independent G-stage permission mismatch ignored");passed("masked_reference_permission_mismatch");
-        snapshot.pmm_arch_reference[0].fault_effective_s2_gpf=1;semantic_item.expected_exception[21]=1;
-        test_env.rm.observer_check_pmm_arch_reference(semantic_item);
+        canonical.fault_effective_s2_gpf=1;semantic_item.expected_exception[21]=1;
+        test_env.rm.observer_check_pmm_arch_reference(semantic_item,context_v);
         expect_true(semantic_item.pmm_reference_result==RM_PMM_REFERENCE_MATCH,"same GPF incorrectly required normal PA");passed("masked_reference_same_fault_match");
-        snapshot.pmm_arch_reference_valid[0]=0;semantic_item.pmm_reference_result=RM_PMM_REFERENCE_MISSING;
-        test_env.rm.observer_check_pmm_arch_reference(semantic_item);
-        expect_true(semantic_item.pmm_reference_result==RM_PMM_REFERENCE_MISSING,"missing independent input passed");passed("masked_reference_semantic_missing");
-        snapshot.pmm_arch_reference_valid[0]=1;
-        snapshot.reset_epoch++;
-        expect_true(!ro.read_pmm_arch_reference_for_rm(0,snapshot.dynamic_epoch,snapshot.rob_key,snapshot.pmm_arch_vpn[0],context_v,entry_view),"old reset masked reference accepted");
-        snapshot.reset_epoch--;data.status_by_uid[0].replay_seq++;
-        expect_true(!ro.read_pmm_arch_reference_for_rm(0,snapshot.dynamic_epoch,snapshot.rob_key,snapshot.pmm_arch_vpn[0],context_v,entry_view),"old replay masked reference accepted");
-        data.status_by_uid[0].replay_seq--;passed("masked_reference_instance_reject");
-        record_v=new("masked_history_missing");record_v.init_context(0,52'h1000000200,2,0,csr,10);
-        data.capture_pmm_arch_reference_on_issue(record_v);
-        expect_true(!record_v.pmm_arch_reference_valid[0],"absent masked mapping was created by history capture");passed("masked_reference_absent_no_create");
+        data.delete_live_tlb_entry_by_anchor_key(key,"masked public missing");
+        semantic_item.pmm_reference_result=RM_PMM_REFERENCE_MISSING;
+        test_env.rm.observer_check_pmm_arch_reference(semantic_item,context_v);
+        expect_true(semantic_item.pmm_reference_result==RM_PMM_REFERENCE_MISSING,
+            "missing independent public input passed");passed("masked_reference_semantic_missing");
+        expect_true(!ro.resolve_shared_tlb_entry_for_rm(52'h200,context_v,entry_view,page_context),
+            "missing masked mapping was created");passed("masked_reference_absent_no_create");
     endfunction
 
-    // 抽象职责：issue时冻结两份独立4K架构输入，验证跨页换参考及首fault的消费边界。
+    // 抽象职责：用两份公共4K架构输入验证跨页换参考及首fault的消费边界。
     function void check_masked_crosspage_reference();
         mmu_csr_runtime_state csr;
         memblock_tlb_entry canonical[2];
         memblock_tlb_lookup_key_t key[2];
         memblock_uid_tlb_record record_v;
-        memblock_rm_access_snapshot_t snapshot;
         rm_ls_program_item_t item;
-        memblock_rm_readonly_api::tlb_request_context_view_t context_v;
+        memblock_rm_readonly_api::tlb_request_context_view_t context_v,page_context;
         memblock_rm_readonly_api::tlb_entry_view_t entry_view;
         csr=new("masked_cross_csr");csr.priv_dmode=1;csr.priv_virt=1;
         csr.hgatp_mode=9;csr.hgatp_vmid=3;csr.pmm_senvcfg=3;
@@ -467,66 +471,60 @@ class memblock_virtualization_rm_selftest_vseq extends virtual_base_sequence;
             data.publish_live_tlb_entry(key[page],canonical[page],csr);
         end
         record_v=new("masked_cross_record");record_v.init_context(0,52'h1000000200,2,0,csr,10);
-        data.capture_pmm_arch_reference_on_issue(record_v);
-        expect_true(record_v.pmm_arch_reference_valid[0] && record_v.pmm_arch_reference_valid[1] &&
-            record_v.pmm_arch_vpn[0]==52'h200 && record_v.pmm_arch_vpn[1]==52'h201,"crosspage issue did not capture two independent references");
-        data.uid_tlb_record_by_uid[0]=record_v;data.rm_access_snapshot_by_uid.delete(0);
-        data.freeze_access_reference_for_rm(0);
-        expect_true(data.get_rm_access_snapshot(0,snapshot),"crosspage freeze missing");
-        for(int page=0;page<2;page++) begin
-            canonical[page].s2_entry_ppn_raw=38'hdead;
-            data.delete_live_tlb_entry_by_anchor_key(key[page],"crosspage independent snapshot probe");
-            expect_true(ro.read_pmm_arch_reference_for_rm(0,snapshot.dynamic_epoch,snapshot.rob_key,
-                52'h200+52'(page),context_v,entry_view) && entry_view.s2_entry_ppn_raw==(page==0?38'h80001:38'h90002),
-                "crosspage frozen reference followed live mapping");
-        end
-        passed("masked_crosspage_two_frozen_inputs");
-        item=new(0);item.valid=1;item.dynamic_epoch=snapshot.dynamic_epoch;
-        item.rob.flag=snapshot.rob_key.flag;item.rob.value=snapshot.rob_key.value;
+        data.uid_tlb_record_by_uid[0]=record_v;publish_test_csr(csr);
+        expect_true(ro.read_shared_mmu_context_for_rm(0,context_v),"crosspage public CSR missing");
+        for(int page=0;page<2;page++)
+            expect_true(ro.resolve_shared_tlb_entry_for_rm(52'h200+52'(page),context_v,entry_view,page_context),
+                "crosspage public reference missing");
+        passed("masked_crosspage_two_public_inputs");
+        item=new(0);item.valid=1;item.dynamic_epoch=data.status_by_uid[0].dynamic_epoch;
+        item.rob.flag=data.status_by_uid[0].robIdx_flag;item.rob.value=data.status_by_uid[0].robIdx_value;
         item.kind=RM_LS_KIND_LOAD;item.size_bytes=8;item.effective_fullva=64'h200ffc;
         item.pmm_address_semantic_mismatch=1;item.pmm_reference_result=RM_PMM_REFERENCE_MISSING;
         item.pa_valid_mask=8'hff;item.all_normal_cacheable=1;
         for(int i=0;i<8;i++)item.pa_by_byte[i]=i<4?64'h80001ffc+64'(i):64'h90002000+64'(i-4);
-        test_env.rm.observer_check_pmm_arch_reference(item);
+        test_env.rm.observer_check_pmm_arch_reference(item,context_v);
         expect_true(item.pmm_reference_result==RM_PMM_REFERENCE_MATCH,"two independent 4K references failed crosspage MATCH");passed("masked_crosspage_match");
-        snapshot.address_csr.m_pbmt_en=1;snapshot.pmm_arch_reference[1].s2_entry_pbmt=1;
-        test_env.rm.observer_check_pmm_arch_reference(item);
+        context_v.m_pbmt_en=1;canonical[1].s2_entry_pbmt=1;
+        test_env.rm.observer_check_pmm_arch_reference(item,context_v);
         expect_true(item.pmm_reference_result==RM_PMM_REFERENCE_MISMATCH,"later-page PBMT was ignored");passed("masked_crosspage_tail_pbmt");
-        snapshot.address_csr.m_pbmt_en=0;snapshot.pmm_arch_reference[1].s2_entry_pbmt=0;
-        snapshot.pmm_arch_reference[1].s2_pte_r=0;
-        test_env.rm.observer_check_pmm_arch_reference(item);
+        context_v.m_pbmt_en=0;canonical[1].s2_entry_pbmt=0;
+        canonical[1].s2_pte_r=0;
+        test_env.rm.observer_check_pmm_arch_reference(item,context_v);
         expect_true(item.pmm_reference_result==RM_PMM_REFERENCE_MISMATCH,"later-page permission was ignored");passed("masked_crosspage_tail_permission");
-        snapshot.pmm_arch_reference[1].fault_effective_s2_gpf=1;item.expected_exception[21]=1;
-        test_env.rm.observer_check_pmm_arch_reference(item);
+        canonical[1].fault_effective_s2_gpf=1;item.expected_exception[21]=1;
+        test_env.rm.observer_check_pmm_arch_reference(item,context_v);
         expect_true(item.pmm_reference_result==RM_PMM_REFERENCE_MATCH,"same later-page GPF did not match");passed("masked_crosspage_tail_fault");
-        snapshot.address_csr.m_pbmt_en=1;snapshot.pmm_arch_reference[1].s2_entry_pbmt=1;
+        context_v.m_pbmt_en=1;canonical[1].s2_entry_pbmt=1;
         item.expected_exception=0;item.expected_exception[4]=1;
-        test_env.rm.observer_check_pmm_arch_reference(item);
+        test_env.rm.observer_check_pmm_arch_reference(item,context_v);
         expect_true(item.pmm_reference_result==RM_PMM_REFERENCE_MATCH,"later NC did not override simultaneous GPF");passed("masked_crosspage_nc_fault_priority_match");
         item.expected_exception=0;item.expected_exception[21]=1;
-        test_env.rm.observer_check_pmm_arch_reference(item);
+        test_env.rm.observer_check_pmm_arch_reference(item,context_v);
         expect_true(item.pmm_reference_result==RM_PMM_REFERENCE_MISMATCH,"later NC priority difference ignored");passed("masked_crosspage_nc_fault_priority_difference");
-        snapshot.address_csr.m_pbmt_en=0;snapshot.pmm_arch_reference[1].s2_entry_pbmt=0;
-        snapshot.pmm_arch_reference[1].fault_effective_s2_gpf=0;snapshot.pmm_arch_reference[1].s2_pte_r=1;
-        snapshot.pmm_arch_reference_valid[1]=0;item.expected_exception=0;
-        test_env.rm.observer_check_pmm_arch_reference(item);
+        context_v.m_pbmt_en=0;canonical[1].s2_entry_pbmt=0;
+        canonical[1].fault_effective_s2_gpf=0;canonical[1].s2_pte_r=1;
+        data.delete_live_tlb_entry_by_anchor_key(key[1],"missing tail reference");item.expected_exception=0;
+        test_env.rm.observer_check_pmm_arch_reference(item,context_v);
         expect_true(item.pmm_reference_result==RM_PMM_REFERENCE_MISSING,"required later-page input missing was accepted");passed("masked_crosspage_tail_missing");
-        snapshot.pmm_arch_reference[0].fault_effective_s2_gpf=1;item.expected_exception[21]=1;
-        test_env.rm.observer_check_pmm_arch_reference(item);
+        canonical[0].fault_effective_s2_gpf=1;item.expected_exception[21]=1;
+        test_env.rm.observer_check_pmm_arch_reference(item,context_v);
         expect_true(item.pmm_reference_result==RM_PMM_REFERENCE_MATCH,"first fault incorrectly required unconsumed later page");passed("masked_crosspage_first_fault_no_tail");
-        snapshot.pmm_arch_reference[0].fault_effective_s2_gpf=0;item.expected_exception=0;item.expected_exception[5]=1;
+        canonical[0].fault_effective_s2_gpf=0;item.expected_exception=0;item.expected_exception[5]=1;
         item.expected_dcache_denied=1;item.pa_valid_mask=4'hf;
-        test_env.rm.observer_check_pmm_arch_reference(item);
+        test_env.rm.observer_check_pmm_arch_reference(item,context_v);
         expect_true(item.pmm_reference_result==RM_PMM_REFERENCE_MATCH,"first data error prefix incorrectly required later page");passed("masked_crosspage_first_data_error_no_tail");
     endfunction
 
     // 抽象职责：先屏蔽原始tag再做架构末地址加法，保留跨48bit边界产生的新地址位。
-    function void check_masked_boundary_carry_capture();
+    function void check_masked_boundary_carry_query();
         mmu_csr_runtime_state csr;
         memblock_uid_tlb_record record_v;
         memblock_tlb_entry canonical;
         memblock_tlb_lookup_key_t key[2];
         bit [51:0] vpn[2];
+        memblock_rm_readonly_api::tlb_request_context_view_t context_v,page_context;
+        memblock_rm_readonly_api::tlb_entry_view_t entry_view;
         csr=new("masked_carry_csr");csr.priv_dmode=1;csr.priv_virt=1;
         csr.hgatp_mode=9;csr.hgatp_vmid=3;csr.pmm_senvcfg=3;
         data.main_table_by_uid[0].fuType=MEMBLOCK_FUTYPE_LDU;
@@ -546,10 +544,12 @@ class memblock_virtualization_rm_selftest_vseq extends virtual_base_sequence;
             data.publish_live_tlb_entry(key[page],canonical,csr);
         end
         record_v=new("masked_carry_record");record_v.init_context(0,52'h1fffffffff,2,0,csr,10);
-        data.capture_pmm_arch_reference_on_issue(record_v);
-        expect_true(record_v.pmm_arch_reference_valid[0] && record_v.pmm_arch_reference_valid[1] &&
-            record_v.pmm_arch_vpn[0]==vpn[0] && record_v.pmm_arch_vpn[1]==vpn[1],
-            "masked endpoint lost carry above original masked width");passed("masked_crosspage_bit48_carry_capture");
+        publish_test_csr(csr);
+        expect_true(ro.read_shared_mmu_context_for_rm(0,context_v),"carry public CSR missing");
+        for(int page=0;page<2;page++)
+            expect_true(ro.resolve_shared_tlb_entry_for_rm(vpn[page],context_v,entry_view,page_context) &&
+                page_context.request_vpn==vpn[page],"public masked endpoint lost bit48 carry");
+        passed("masked_crosspage_bit48_carry_query");
         for(int page=0;page<2;page++)data.delete_live_tlb_entry_by_anchor_key(key[page],"masked carry cleanup");
     endfunction
 
@@ -672,6 +672,419 @@ class memblock_virtualization_rm_selftest_vseq extends virtual_base_sequence;
         data.backend_fault_address_by_uid.delete(0);
     endfunction
 
+    // 抽象职责：真实同步提交捕获不依赖比较游标，公共环境变化后仍消费原派生结果。
+    function void check_commit_reference_decoupling();
+        main_control_transaction saved_main[];
+        status_transaction saved_status[];
+        int unsigned saved_count;
+        bit saved_ready;
+        int unsigned saved_rm_count;
+        longint unsigned saved_rm_reset;
+        memblock_pma_pmp_model pmp;
+        rm_ls_model_t saved_model;
+        memblock_commit_event_t event_item;
+        rm_ls_program_item_t item;
+        mmu_csr_runtime_state csr;
+        bit deferred;
+        saved_main=data.main_table_by_uid;saved_status=data.status_by_uid;
+        saved_count=data.main_trans_num;saved_ready=data.main_table_ready;
+        saved_rm_count=test_env.rm.observer_main_count;
+        saved_rm_reset=test_env.rm.observer_program_reset_epoch;
+        pmp=memblock_pma_pmp_model::get();
+        saved_model=test_env.rm.ls_model;test_env.rm.ls_model=new();
+        test_env.rm.commit_reference_by_uid.delete();
+        data.main_trans_num=2;data.main_table_ready=1;
+        data.main_table_by_uid=new[2];data.status_by_uid=new[2];
+        csr=new("decoupled_bare_csr");csr.priv_dmode=3;
+        publish_test_csr(csr);
+        for(int uid=0;uid<2;uid++) begin
+            data.main_table_by_uid[uid]=new("decoupled_main");
+            data.main_table_by_uid[uid].uid=uid;
+            data.main_table_by_uid[uid].fuType=MEMBLOCK_FUTYPE_LDU;
+            data.main_table_by_uid[uid].fuOpType=MEMBLOCK_LSUOP_LD;
+            data.main_table_by_uid[uid].op_class=MEMBLOCK_OP_CLASS_INT_LOAD;
+            data.main_table_by_uid[uid].src_0=64'h80001000+64'(uid*8);
+            data.main_table_by_uid[uid].vaddr=data.main_table_by_uid[uid].src_0;
+            data.main_table_by_uid[uid].robIdx_value=MEMBLOCK_ROB_VALUE_W'(uid+1);
+            data.status_by_uid[uid]=new("decoupled_status");
+            data.status_by_uid[uid].reset(uid);
+            data.status_by_uid[uid].robIdx_value=MEMBLOCK_ROB_VALUE_W'(uid+1);
+            data.status_by_uid[uid].dynamic_epoch=7;
+            data.status_by_uid[uid].rob_commit=1;
+            event_item.uid=uid;event_item.rob_key=data.status_by_uid[uid].get_rob_key();
+            event_item.dynamic_epoch=7;
+            event_item.reset_epoch=memblock_sync_pkg::get_l2tlb_current_reset_epoch();
+            event_item.load_issue_epoch=data.status_by_uid[uid].load_issue_epoch;
+            event_item.sta_issue_epoch=0;event_item.std_issue_epoch=0;event_item.replay_seq=0;
+            event_item.commit_sample=100+uid;event_item.kind=MEMBLOCK_COMMIT_NORMAL;event_item.checkpoint=null;
+            // 比较仍在最老UID且没有WB，年轻提交必须立即捕获。
+            expect_true(pmp.capture_uid_context(uid,7,3,0,0,0,0,0,100+uid),"decoupled UID PMP context missing");
+            test_env.rm.observer_on_commit(event_item);
+        end
+        expect_true(test_env.rm.ls_model.current_uid==0 &&
+            test_env.rm.commit_reference_by_uid.exists(0) &&
+            test_env.rm.commit_reference_by_uid.exists(1),"actual wait blocked younger reference capture");
+        passed("commit_capture_while_older_actual_pending");
+        csr.priv_dmode=1;csr.satp_mode=8;csr.satp_asid=19;
+        publish_test_csr(csr);
+        expect_true(test_env.rm.observer_build_commit_item_with_observation(
+            test_env.rm.commit_reference_by_uid[1].main_view,
+            test_env.rm.commit_reference_by_uid[1].status_view,item,deferred) && !deferred &&
+            item.pa_by_byte[0]==64'h80001008 && item.expected_exception==0,
+            "deferred comparison reread changed public CSR/PTE");
+        passed("commit_reference_survives_context_change");
+        test_env.rm.commit_reference_by_uid.delete();test_env.rm.ls_model=saved_model;
+        test_env.rm.observer_main_count=saved_rm_count;
+        test_env.rm.observer_program_reset_epoch=saved_rm_reset;
+        data.main_table_by_uid=saved_main;data.status_by_uid=saved_status;
+        data.main_trans_num=saved_count;data.main_table_ready=saved_ready;
+    endfunction
+
+    // 抽象职责：真实source只在两个生产者处理同拍后捕获，两个标记分别持有不可变实际值。
+    function void check_store_checkpoint_boundaries();
+        memblock_shared_store_checkpoint_source source;
+        memblock_store_checkpoint first,second;
+        memblock_control_owner_t owner;
+        mem_access_base_sequence::dcache_aggregate_snapshot_t saved_aggregate;
+        longint unsigned saved_dc_sample,saved_uc_sample,saved_dc_reset,saved_uc_reset,reset_v;
+        mem_access_base_sequence::mem_line_addr_t line_key;
+        byte unsigned value_v;
+        bit valid_v,corrupt_v;
+        rm_ls_model_t model;
+        rm_ls_program_item_t store_item;
+        rm_ls_store_cache_entry_t store_entry;
+        bit [127:0] expected;
+        source=new();line_key=38'h3fffffff00;
+        expect_true(!mem_access_base_sequence::write_overlay_mem.exists(line_key),"checkpoint test line collision");
+        saved_aggregate=mem_access_base_sequence::dcache_aggregate_snapshot;
+        saved_dc_sample=mem_access_base_sequence::dcache_history_sample_watermark;
+        saved_uc_sample=mem_access_base_sequence::uncache_history_sample_watermark;
+        saved_dc_reset=mem_access_base_sequence::dcache_history_reset_epoch;
+        saved_uc_reset=mem_access_base_sequence::uncache_history_reset_epoch;
+        reset_v=memblock_sync_pkg::get_l2tlb_current_reset_epoch();
+        expect_true(reset_v!=0,"checkpoint test requires initialized runtime reset identity");
+        owner='{default:'0};owner.valid=1;owner.uid=0;owner.dynamic_epoch=data.status_by_uid[0].dynamic_epoch;
+        mem_access_base_sequence::dcache_aggregate_snapshot='0;
+        mem_access_base_sequence::dcache_aggregate_snapshot.published=1;
+        mem_access_base_sequence::dcache_aggregate_snapshot.owner_valid=1;
+        mem_access_base_sequence::dcache_aggregate_snapshot.observer_ready=1;
+        mem_access_base_sequence::dcache_history_reset_epoch=reset_v;
+        mem_access_base_sequence::uncache_history_reset_epoch=reset_v;
+        mem_access_base_sequence::dcache_history_sample_watermark=100;
+        mem_access_base_sequence::uncache_history_sample_watermark=99;
+        expect_true(!source.try_capture(owner,100,first),"incomplete dual-producer boundary accepted");
+        passed("checkpoint_waits_both_producers");
+        mem_access_base_sequence::write_overlay_mem[line_key]='0;
+        mem_access_base_sequence::write_overlay_mem[line_key][7:0]=8'h11;
+        mem_access_base_sequence::write_overlay_byte_valid[line_key]=1;
+        mem_access_base_sequence::uncache_history_sample_watermark=100;
+        expect_true(source.try_capture(owner,100,first) && source.has_pending(),"complete actual boundary missing");
+        source.release_delivered(owner);
+        mem_access_base_sequence::write_overlay_mem[line_key][7:0]=8'h22;
+        mem_access_base_sequence::write_overlay_corrupt_byte_mask[line_key]=1;
+        mem_access_base_sequence::dcache_aggregate_snapshot.observed_corrupt_line_count=1;
+        mem_access_base_sequence::dcache_history_sample_watermark=101;
+        mem_access_base_sequence::uncache_history_sample_watermark=101;
+        expect_true(source.try_capture(owner,101,second),"stable corrupt incorrectly blocked source");
+        expect_true(first.read_byte({line_key,10'b0},value_v,valid_v,corrupt_v) &&
+            valid_v && !corrupt_v && value_v==8'h11,"first marker changed with younger overlay");
+        expect_true(second.read_byte({line_key,10'b0},value_v,valid_v,corrupt_v) &&
+            valid_v && corrupt_v && value_v==8'h22,"second marker lost corrupt actual");
+        passed("checkpoint_two_markers_immutable_corrupt");
+        source.release_delivered(owner);expect_true(!source.has_pending(),"source retained delivered checkpoint");
+        model=new();expect_true(model.configure(1),"checkpoint store model configure");
+        store_item=new(0);store_item.valid=1;store_item.kind=RM_LS_KIND_STORE;
+        store_item.op=MEMBLOCK_LSUOP_SB;store_item.size_bytes=1;
+        store_item.translation_valid=1;store_item.pa_valid_mask=1;store_item.store_byte_mask=1;
+        store_item.store_data=8'h11;store_item.pa_by_byte[0]={line_key,10'b0};
+        expect_true(model.add_item(store_item) && model.commit(store_item.rob) &&
+            model.read_expected_store_entry(0,store_entry),"required store effect setup");
+        expect_true(!model.compare_overlay_store_entry(store_entry,0,0,0,expected) &&
+            model.last_error==RM_LS_ERR_OVERLAY_BYTE_MISSING,"missing byte fell back to backing");
+        expect_true(!model.compare_overlay_store_entry(store_entry,1,1,128'h11,expected) &&
+            model.last_error==RM_LS_ERR_OVERLAY_BYTE_CORRUPT,"stable corrupt passed comparison");
+        passed("checkpoint_required_missing_corrupt_rejected");
+        mem_access_base_sequence::write_overlay_mem.delete(line_key);
+        mem_access_base_sequence::write_overlay_byte_valid.delete(line_key);
+        mem_access_base_sequence::write_overlay_corrupt_byte_mask.delete(line_key);
+        mem_access_base_sequence::dcache_aggregate_snapshot=saved_aggregate;
+        mem_access_base_sequence::dcache_history_sample_watermark=saved_dc_sample;
+        mem_access_base_sequence::uncache_history_sample_watermark=saved_uc_sample;
+        mem_access_base_sequence::dcache_history_reset_epoch=saved_dc_reset;
+        mem_access_base_sequence::uncache_history_reset_epoch=saved_uc_reset;
+    endfunction
+
+    // 抽象职责：补充软件集成fixture，以真实公共页及被动事实入口验证同步捕获/延后选择。
+    function memblock_commit_event_t extra_commit_event(input int uid);
+        memblock_commit_event_t event_item;
+        event_item.uid=uid;event_item.rob_key=data.status_by_uid[uid].get_rob_key();
+        event_item.dynamic_epoch=data.status_by_uid[uid].dynamic_epoch;
+        event_item.reset_epoch=memblock_sync_pkg::get_l2tlb_current_reset_epoch();
+        event_item.load_issue_epoch=data.status_by_uid[uid].load_issue_epoch;
+        event_item.sta_issue_epoch=data.status_by_uid[uid].sta_issue_epoch;
+        event_item.std_issue_epoch=data.status_by_uid[uid].std_issue_epoch;
+        event_item.replay_seq=data.status_by_uid[uid].replay_seq;
+        event_item.commit_sample=50;event_item.kind=MEMBLOCK_COMMIT_FAULT;event_item.checkpoint=null;
+        return event_item;
+    endfunction
+
+    // 抽象职责：构造独立、确定且已发布的普通S1页输入；不从DUT异常倒推页表。
+    function memblock_tlb_entry extra_publish_page(input mmu_csr_runtime_state csr,
+        input bit [51:0] vpn,input bit fault);
+        memblock_tlb_entry page;
+        memblock_tlb_lookup_key_t key;
+        key=csr.make_lookup_key(vpn,0);
+        if(data.has_tlb_entry(key)) data.delete_live_tlb_entry_by_anchor_key(key,"extra selftest replace");
+        page=new("extra_public_page");page.lookup_key=key;page.s2xlate=0;
+        page.s1_stage_active=1;page.s1_translation_mode_at_build=8;
+        page.s1_tag=vpn[37:3];page.s1_addr_low=vpn[2:0];
+        page.s1_valididx[vpn[2:0]]=1;page.s1_pteidx[vpn[2:0]]=1;
+        page.s1_entry_ppn_raw=41'h10000;page.s1_ppn_low[vpn[2:0]]=1;
+        page.s1_pte_v=1;page.s1_pte_r=1;page.s1_pte_w=1;page.s1_pte_x=1;
+        page.s1_pte_a=1;page.s1_pte_d=1;
+        page.fault_effective_s1_pf=fault;
+        page.entry_generation=data.allocate_tlb_entry_generation();
+        page.payload_phase=memblock_tlb_entry::MEMBLOCK_TLB_PAYLOAD_FINALIZED;
+        data.publish_live_tlb_entry(key,page,csr);return page;
+    endfunction
+
+    // 抽象职责：构造已采集WB值历史，异常是待比较actual，不参与expected计算。
+    function void extra_publish_wb(input memblock_rm_dut_writeback_observer observer,
+        input int uid,input bit [23:0] exception_v);
+        memblock_rm_dut_writeback_record_t wb;
+        wb='0;wb.valid=1;wb.source_kind=1;wb.rob_valid=1;wb.rob_flag_valid=1;
+        wb.rob_flag=data.status_by_uid[uid].robIdx_flag;wb.rob_value=data.status_by_uid[uid].robIdx_value;
+        wb.owner_valid=1;wb.owner_uid=uid;wb.owner_dynamic_epoch=data.status_by_uid[uid].dynamic_epoch;
+        wb.owner_issue_epoch=data.status_by_uid[uid].load_issue_epoch;
+        wb.replay_inst_valid=1;wb.flush_pipe_valid=1;wb.exception_valid=1;
+        wb.exception_vec=exception_v;wb.data_valid=exception_v==0;wb.sample_seq=40;wb.sample_cycle=40;
+        observer.load_history_by_rob[{wb.rob_flag,wb.rob_value}].push_back(wb);
+    endfunction
+
+    // 抽象职责：首页错误来源来自独立L2冻结选择/beat历史，再经真实S2/S3观察入口归档。
+    function void extra_publish_first_split_error(input memblock_rob_key_t key,
+        input bit denied_v);
+        mem_access_base_sequence::l2_d_error_line_record_t choice;
+        rm_dcache_error_observer::transport_t transport;
+        cmo_path_agent_pkg::cmo_path_agent_xaction batch_v;
+        cmo_path_agent_dec::cmo_path_probe_t probe;
+        longint unsigned token;
+        bit need;
+        bit [47:0] line_pa;
+        line_pa=48'h80001fc0;
+        mem_access_base_sequence::reset_l2_line_history();
+        expect_true(mem_access_base_sequence::lookup_l2_line_choice(line_pa,12,10'h2a,2,
+            MEMBLOCK_REQ_CPU_LOAD,1,denied_v ? mem_access_base_sequence::L2_D_ERROR_DENIED :
+            mem_access_base_sequence::L2_D_ERROR_NONE,need,choice) && !need,"extra independent L2 choice");
+        token=mem_access_base_sequence::begin_l2_response_history(line_pa,12,10'h2a,0,2,6,
+            MEMBLOCK_REQ_CPU_LOAD,1,denied_v,denied_v,0);
+        expect_true(token!=0,"extra independent L2 token");
+        mem_access_base_sequence::publish_l2_response_beat_history(token,0,15);
+        mem_access_base_sequence::publish_l2_response_beat_history(token,1,15);
+        mem_access_base_sequence::complete_l2_response_history(token);
+        transport='0;transport.valid=1;transport.token=token;transport.line_addr=line_pa;
+        transport.generation=mem_access_base_sequence::l2_response_history_by_token[token].source_generation;
+        batch_v=rm_dcache_error_observer_soft_test::batch(1);test_env.rm.dcache_errors.observe_batch(batch_v);
+        test_env.rm.dcache_errors.forward_pending[0].valid=1;
+        test_env.rm.dcache_errors.forward_pending[0].owner='{valid:1,uid:0,epoch:77,rob:{key.flag,key.value},lq:8'h00};
+        test_env.rm.dcache_errors.forward_pending[0].direct=
+            test_env.rm.dcache_errors.resolve_delivered(transport,64'h80001ffc,19,0);
+        batch_v=rm_dcache_error_observer_soft_test::batch(20);probe='0;
+        probe.valid=1;probe.kind=cmo_path_agent_dec::CMO_PATH_LOAD_S2;probe.rob={key.flag,key.value};probe.lq=0;
+        probe.qual=16'h003d;probe.raw=denied_v ? 2'b11 : 0;batch_v.events.push_back(probe);
+        test_env.rm.dcache_errors.observe_batch(batch_v);
+        batch_v=rm_dcache_error_observer_soft_test::batch(30);probe='0;
+        probe.valid=1;probe.kind=cmo_path_agent_dec::CMO_PATH_LOAD_S3;probe.rob={key.flag,key.value};probe.lq=0;
+        probe.qual=16'h03c7;probe.addr=64'h80001ffc;probe.mask=16'hf000;
+        batch_v.events.push_back(probe);test_env.rm.dcache_errors.observe_batch(batch_v);
+        batch_v=rm_dcache_error_observer_soft_test::batch(40);test_env.rm.dcache_errors.observe_batch(batch_v);
+    endfunction
+
+    // 抽象职责：真实on_commit计算候选后，延后注入实际证据并调用生产选择/原顺序消费。
+    function void check_extra_commit_integration();
+        main_control_transaction saved_main[];
+        status_transaction saved_status[];
+        int unsigned saved_count,saved_rm_count;
+        bit saved_ready,saved_mismatch;
+        longint unsigned saved_rm_reset,saved_split_sample,saved_split_reset,reset_v;
+        rm_ls_model_t saved_model;
+        rm_dcache_error_observer saved_errors;
+        memblock_rm_dut_writeback_observer saved_wb,observer;
+        memblock_pma_pmp_model saved_pmp,pmp;
+        mmu_csr_runtime_state csr,changed;
+        memblock_tlb_entry first_page,tail_page;
+        memblock_tlb_lookup_key_t first_key,tail_key;
+        memblock_rob_key_t key;
+        memblock_rob_map_key_t map_key;
+        memblock_uid_t saved_owner;
+        bit owner_present,deferred,selected;
+        rm_ls_program_item_t item;
+        rm_commit_reference reference;
+        memblock_later_split_tlb_record later;
+        memblock_backend_cycle_frame_t address_frame;
+        memblock_commit_event_t event_item;
+        bit [51:0] vpn;
+        saved_main=data.main_table_by_uid;saved_status=data.status_by_uid;
+        saved_count=data.main_trans_num;saved_ready=data.main_table_ready;
+        saved_model=test_env.rm.ls_model;saved_errors=test_env.rm.dcache_errors;
+        saved_rm_count=test_env.rm.observer_main_count;saved_rm_reset=test_env.rm.observer_program_reset_epoch;
+        saved_mismatch=test_env.rm.observer_mismatch_reported;
+        saved_split_sample=data.split_observed_sample_seq;saved_split_reset=data.split_observed_reset_epoch;
+        saved_wb=memblock_rm_readonly_api::m_dut_writeback_observer;
+        saved_pmp=data.pma_pmp_model;pmp=new("extra_pmp");pmp.reset_and_init_v2_profile();
+        pmp.apply_csr_write(12'h3b0,64'h00003fffffffffff,1);pmp.apply_csr_write(12'h3a0,64'h0f,2);
+        data.pma_pmp_model=pmp;reset_v=memblock_sync_pkg::get_l2tlb_current_reset_epoch();
+        vpn=52'h7ab1;key='{flag:0,value:111};map_key={key.flag,key.value};
+        owner_present=data.uid_by_active_rob.exists(map_key);if(owner_present)saved_owner=data.uid_by_active_rob[map_key];
+        data.main_trans_num=2;data.main_table_ready=1;
+        data.main_table_by_uid=new[2];data.status_by_uid=new[2];
+        csr=new("extra_csr");csr.priv_dmode=1;csr.satp_mode=8;csr.satp_asid=16'h7a;
+        csr.hd_misalign_ld_enable=1;first_key=csr.make_lookup_key(vpn,0);tail_key=csr.make_lookup_key(vpn+1,0);
+        for(int uid=0;uid<2;uid++) begin
+            data.main_table_by_uid[uid]=new("extra_main");data.main_table_by_uid[uid].uid=uid;
+            data.main_table_by_uid[uid].fuType=MEMBLOCK_FUTYPE_LDU;
+            data.main_table_by_uid[uid].fuOpType=MEMBLOCK_LSUOP_LD;
+            data.main_table_by_uid[uid].op_class=MEMBLOCK_OP_CLASS_INT_LOAD;
+            data.main_table_by_uid[uid].src_0={vpn,12'hffc};data.main_table_by_uid[uid].vaddr={vpn,12'hffc};
+            data.main_table_by_uid[uid].robIdx_value=MEMBLOCK_ROB_VALUE_W'(111+uid);
+            data.status_by_uid[uid]=new("extra_status");data.status_by_uid[uid].reset(uid);
+            data.status_by_uid[uid].robIdx_value=MEMBLOCK_ROB_VALUE_W'(111+uid);
+            data.status_by_uid[uid].dynamic_epoch=77;data.status_by_uid[uid].rob_commit=1;
+            expect_true(pmp.capture_uid_context(uid,77,1,0,0,0,0,0,10),"extra PMP context");
+        end
+        data.uid_by_active_rob[map_key]=0;
+        for(int scenario=0;scenario<3;scenario++) begin
+            test_env.rm.ls_model=new();test_env.rm.commit_reference_by_uid.delete();
+            test_env.rm.dcache_errors=new();observer=new("extra_wb");
+            memblock_rm_readonly_api::m_dut_writeback_observer=observer;
+            data.status_by_uid[0].first_split_access='{default:'0};
+            data.later_split_tlb_record_by_uid.delete(0);
+            first_page=extra_publish_page(csr,vpn,0);
+            if(data.has_tlb_entry(tail_key))data.delete_live_tlb_entry_by_anchor_key(tail_key,"extra absent tail");
+            if(scenario==2)tail_page=extra_publish_page(csr,vpn+1,1);
+            publish_test_csr(csr);event_item=extra_commit_event(0);test_env.rm.observer_on_commit(event_item);
+            reference=test_env.rm.commit_reference_by_uid[0];
+            if(scenario<2) begin
+                expect_true(reference.prefix_valid && !reference.full_valid &&
+                    reference.full_error==RM_LS_ERR_TLB_ENTRY_NOT_READY,"actual commit did not retain prefix/missing full");
+                if(scenario==0)passed("commit_split_missing_tail_captured");
+            end else expect_true(reference.full_valid && reference.full_item.split_translation_fault,
+                "tail fault was not captured at real commit");
+            selected=test_env.rm.observer_select_commit_reference(reference,item,deferred);
+            expect_true(!selected && deferred,"missing passive WB did not defer selector");
+            if(scenario==0)passed("commit_split_late_wb_deferred");
+            extra_publish_wb(observer,0,scenario==0 ? 24'h20 : 24'h2000);
+            data.split_observed_reset_epoch=reset_v;data.split_observed_sample_seq=39;
+            selected=test_env.rm.observer_select_commit_reference(reference,item,deferred);
+            expect_true(!selected && deferred,"lagging split producer did not defer selector");
+            if(scenario==0)passed("commit_split_late_watermark_deferred");
+            data.split_observed_sample_seq=40;
+            if(scenario==0) begin
+                data.status_by_uid[0].active=1;
+                data.observe_first_split_request_sample(1,key,{vpn,12'hffc},10,reset_v);
+                data.observe_first_split_data_sample(1,key,{vpn,12'hffc},1,20,reset_v);
+                data.observe_first_split_response_sample(1,key,{vpn,12'hffc},0,0,0,30,reset_v);
+                extra_publish_first_split_error(key,1);
+                selected=test_env.rm.observer_select_commit_reference(reference,item,deferred);
+                expect_true(selected && !deferred && item.expected_dcache_denied && item.expected_exception[5] &&
+                    item.pa_valid_mask==16'h000f && !data.has_tlb_entry(tail_key),"first D error did not select captured prefix");
+                passed("commit_split_missing_tail_prefix_success");
+            end else if(scenario==1) begin
+                selected=test_env.rm.observer_select_commit_reference(reference,item,deferred);
+                expect_true(!selected && !deferred && test_env.rm.ls_model.last_error==RM_LS_ERR_TLB_ENTRY_NOT_READY,
+                    "required missing tail was not a settled error");passed("commit_split_required_tail_missing_rejected");
+            end else begin
+                later=new("extra_later");later.uid=0;later.dynamic_epoch=77;later.rob_key=key;
+                later.split_vaddr={vpn+52'd1,12'b0};later.split_vpn=vpn+1;later.s2xlate=0;
+                later.split_fire_sample_seq=31;later.lu1_request_sample_seq=31;later.lu1_ptw_sample_seq=32;
+                later.l2_request_sample_seq=33;later.response_token=99001;
+                later.mabuf_response_sample_seq=39;later.mabuf_response_vaddr=later.split_vaddr;
+                later.mabuf_response_nc=1;later.state=memblock_later_split_tlb_record::MEMBLOCK_LATER_SPLIT_WAIT_RESPONSE;
+                later.request_lookup_key=tail_key;later.entry_anchor_key=tail_key;
+                data.later_split_tlb_record_by_uid[0]=later;
+                selected=test_env.rm.observer_select_commit_reference(reference,item,deferred);
+                expect_true(!selected && deferred,"late NC provenance did not defer");passed("commit_split_nc_provenance_deferred");
+                later.payload.copy_from(tail_page);later.entry_generation=tail_page.entry_generation;
+                later.response_sample_seq=38;later.state=memblock_later_split_tlb_record::MEMBLOCK_LATER_SPLIT_COMPLETED;
+                selected=test_env.rm.observer_select_commit_reference(reference,item,deferred);
+                expect_true(selected && !deferred && item.expected_exception==24'h10,
+                    "settled NC did not override captured page fault");passed("commit_split_nc_provenance_settled");
+            end
+        end
+        // 原子冻结STD从主表计算；被动STD/pdest先缺后齐，未改变expected。
+        test_env.rm.ls_model=new();test_env.rm.commit_reference_by_uid.delete();
+        data.main_table_by_uid[0].fuType=MEMBLOCK_FUTYPE_MOU;
+        data.main_table_by_uid[0].fuOpType=MEMBLOCK_LSUOP_AMOADD_D;
+        data.main_table_by_uid[0].op_class=MEMBLOCK_OP_CLASS_AMO;
+        data.main_table_by_uid[0].src_0=64'h80001000;data.main_table_by_uid[0].vaddr=64'h80001000;
+        data.main_table_by_uid[0].std_data_override_valid[0]=1;data.main_table_by_uid[0].std_data_override[0]=64'h1234;
+        changed=new("extra_atomic_csr");changed.priv_dmode=3;publish_test_csr(changed);
+        test_env.rm.observer_atomic_std_checked_mask.delete(0);test_env.rm.observer_atomic_sta_pdest_valid.delete(0);
+        event_item=extra_commit_event(0);test_env.rm.observer_on_commit(event_item);
+        reference=test_env.rm.commit_reference_by_uid[0];
+        expect_true(reference.full_valid && reference.full_item.atomic_operand[63:0]==64'h1234,"atomic frozen STD not captured");
+        selected=test_env.rm.observer_select_commit_reference(reference,item,deferred);
+        expect_true(!selected && deferred,"atomic missing passive STD/pdest did not defer");passed("commit_atomic_passive_evidence_deferred");
+        test_env.rm.observer_atomic_std_checked_mask[0]=1;test_env.rm.observer_atomic_sta_pdest_valid[0]=1;
+        test_env.rm.observer_atomic_sta_pdest_flat[0]=16'h002a;
+        selected=test_env.rm.observer_select_commit_reference(reference,item,deferred);
+        expect_true(selected && !deferred && item.atomic_expected_pdest[0]==8'h2a && item.atomic_operand[63:0]==64'h1234,
+            "atomic late passive evidence did not settle frozen reference");passed("commit_atomic_passive_evidence_settled");
+        test_env.rm.observer_atomic_std_checked_mask.delete(0);test_env.rm.observer_atomic_sta_pdest_valid.delete(0);
+        test_env.rm.observer_atomic_sta_pdest_flat.delete(0);
+        // 两条跨页PF经原后台消费：先缺WB等待，公共环境改变后再补实际并顺序完成。
+        test_env.rm.ls_model=new();test_env.rm.commit_reference_by_uid.delete();test_env.rm.observer_mismatch_reported=0;
+        observer=new("extra_ordered_wb");memblock_rm_readonly_api::m_dut_writeback_observer=observer;
+        data.status_by_uid[0].active=0;data.status_by_uid[0].first_split_access='{default:'0};
+        data.later_split_tlb_record_by_uid.delete(0);
+        for(int uid=0;uid<2;uid++) begin
+            data.main_table_by_uid[uid].fuType=MEMBLOCK_FUTYPE_LDU;
+            data.main_table_by_uid[uid].fuOpType=MEMBLOCK_LSUOP_LD;
+            data.main_table_by_uid[uid].op_class=MEMBLOCK_OP_CLASS_INT_LOAD;
+            data.main_table_by_uid[uid].src_0={vpn,12'hffc};data.main_table_by_uid[uid].vaddr={vpn,12'hffc};
+            data.status_by_uid[uid].exception_vec=24'h2000;
+            publish_test_csr(csr);event_item=extra_commit_event(uid);test_env.rm.observer_on_commit(event_item);
+        end
+        expect_true(!test_env.rm.observer_process_current_commit() && test_env.rm.ls_model.current_uid==0 &&
+            test_env.rm.commit_reference_by_uid.exists(1),"late older actual blocked younger capture or advanced cursor");
+        passed("commit_ordered_actual_wait_preserves_younger");
+        changed=new("extra_changed_context");changed.priv_dmode=1;changed.satp_mode=8;changed.satp_asid=16'h7b;
+        publish_test_csr(changed);
+        data.delete_live_tlb_entry_by_anchor_key(first_key,"extra environment changed");
+        data.delete_live_tlb_entry_by_anchor_key(tail_key,"extra environment changed");
+        data.split_observed_sample_seq=40;data.split_observed_reset_epoch=reset_v;
+        for(int uid=0;uid<2;uid++) begin
+            extra_publish_wb(observer,uid,24'h2000);
+            reference=test_env.rm.commit_reference_by_uid[uid];
+            address_frame=new();address_frame.uid=uid;address_frame.rob_key=data.status_by_uid[uid].get_rob_key();
+            address_frame.dynamic_epoch=77;address_frame.issue_epoch=data.status_by_uid[uid].load_issue_epoch;
+            address_frame.replay_seq=data.status_by_uid[uid].replay_seq;address_frame.transport.reset_epoch=reset_v;
+            address_frame.input_sample=50;address_frame.target_sample=52;address_frame.address.sample_seq=52;
+            address_frame.address_required=1;address_frame.address_captured=1;
+            address_frame.address_status=memblock_backend_cycle_frame_t::CAPTURED;
+            expect_true(reference.full_item.expected_vaddr=={vpn+52'd1,12'b0},
+                "captured split tail PF address differs from independent next-page boundary");
+            address_frame.address.vaddr={vpn+52'd1,12'b0};
+            data.backend_fault_address_by_uid[uid]=address_frame;
+            expect_true(test_env.rm.observer_process_current_commit() && test_env.rm.ls_model.current_uid==uid+1,
+                "late actual did not resume original ordered consumer after context deletion");
+            data.backend_fault_address_by_uid.delete(uid);
+        end
+        expect_true(test_env.rm.commit_reference_by_uid.num()==0 && test_env.rm.observer_pending_address.size()==0,
+            "ordered delayed consumption leaked reference/address");passed("commit_ordered_actual_resume_without_public_pages");
+        if(data.has_tlb_entry(first_key))data.delete_live_tlb_entry_by_anchor_key(first_key,"extra cleanup");
+        if(data.has_tlb_entry(tail_key))data.delete_live_tlb_entry_by_anchor_key(tail_key,"extra cleanup");
+        data.later_split_tlb_record_by_uid.delete(0);data.uid_tlb_record_by_uid.delete(0);data.uid_tlb_record_by_uid.delete(1);
+        if(owner_present)data.uid_by_active_rob[map_key]=saved_owner;else data.uid_by_active_rob.delete(map_key);
+        data.main_table_by_uid=saved_main;data.status_by_uid=saved_status;data.main_trans_num=saved_count;data.main_table_ready=saved_ready;
+        data.split_observed_sample_seq=saved_split_sample;data.split_observed_reset_epoch=saved_split_reset;
+        data.pma_pmp_model=saved_pmp;memblock_rm_readonly_api::m_dut_writeback_observer=saved_wb;
+        test_env.rm.ls_model=saved_model;test_env.rm.dcache_errors=saved_errors;
+        test_env.rm.observer_main_count=saved_rm_count;test_env.rm.observer_program_reset_epoch=saved_rm_reset;
+        test_env.rm.observer_mismatch_reported=saved_mismatch;test_env.rm.observer_first_split_wait_count=0;
+        mem_access_base_sequence::reset_l2_line_history();
+    endfunction
+
     virtual task body();
         main_control_transaction saved_main[];
         status_transaction saved_status[];
@@ -690,8 +1103,8 @@ class memblock_virtualization_rm_selftest_vseq extends virtual_base_sequence;
         data.pma_pmp_model=pmp;
         expect_true(pmp.capture_uid_context(0,7,1,0,0,0,0,0,10),"PMP context setup failed");
         check_pmm_selection();check_address_math();check_permissions();check_production_opcodes();
-        check_hlvx_pmp();check_guest_gpa();check_memory_effects();check_snapshot_history();check_pmm_reference();check_tagged_first_split();check_masked_reference_history();check_masked_crosspage_reference();check_masked_boundary_carry_capture();check_split_shared_token();check_wb_identity();check_address_obligation();
-        data.uid_tlb_record_by_uid.delete(0);data.later_split_tlb_record_by_uid.delete(0);data.rm_access_snapshot_by_uid.delete(0);
+        check_hlvx_pmp();check_guest_gpa();check_memory_effects();check_shared_query();check_pmm_reference();check_tagged_first_split();check_masked_public_reference();check_masked_crosspage_reference();check_masked_boundary_carry_query();check_split_shared_token();check_wb_identity();check_address_obligation();check_store_checkpoint_boundaries();check_commit_reference_decoupling();check_extra_commit_integration();
+        data.uid_tlb_record_by_uid.delete(0);data.later_split_tlb_record_by_uid.delete(0);
         data.main_table_by_uid=saved_main;data.status_by_uid=saved_status;data.main_trans_num=saved_count;
         test_env.rm.ls_model=saved_model;
         `uvm_info("VIRTUALIZATION_RM_SELFTEST",$sformatf("TEST CASE PASSED checks=%0d",checks),UVM_LOW)

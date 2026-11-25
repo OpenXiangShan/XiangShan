@@ -196,7 +196,7 @@ class memblock_dtlb_0101_source_vseq extends virtual_base_sequence;
         drive("top_tb.io_l2_tlb_req_req_bits_vaddr", write_cmd ? 'h80005000 : 'h80004000);
         drive("top_tb.io_l2_tlb_req_req_bits_cmd", write_cmd);
         drive("top_tb.io_l2_tlb_req_req_bits_kill", 0);
-        drive("top_tb.io_l2_tlb_req_req_bits_isPrefetch", 1);
+        drive("top_tb.io_l2_tlb_req_req_bits_fromHwPrefetch", 1);
         drive("top_tb.io_l2_tlb_req_req_bits_no_translate", 0);
         drive("top_tb.io_l2_tlb_req_req_valid", 1);
         check_response("inner_dtlb_prefetch_tlb_prefetch", 1, write_cmd, -1,

@@ -508,6 +508,7 @@ V2 独立 worktree 默认由 `eda01_entry.sh` 自动导出：
 - request 方向是 DTLB -> L2TLB_agent，response 方向是 L2TLB_agent -> DTLB
 - 不得把 `L2TLB_agent` 写成或接成 L2TLB 与 L2Cache/PTW/memory 的下游交互模型
 - L2TLB lookup 优先使用 DTLB request 中的 `vpn/s2xlate` 和 runtime CSR snapshot 中的 `asid/vmid/csr_update_seq`
+- RM期望翻译在ROB提交同步回调中以公共CSR和完整VPN只读查询，不以UID运输记录为页表源；miss不得建表，CSR/fence控制不得等待RM比较
 - 不应假设 DTLB -> L2TLB request 携带 `paddr`；出现 paddr 查表说法时必须重新确认语义
 - 多 outstanding responder 必须按每次 `valid && ready` request fire 建立独立 token；CSR monitor 必须独立发布 runtime latest snapshot，首份 snapshot 有效前不得开放 ready
 - CSR runtime latest 的逐拍 baseline 只能由 monitor 维护；semantic raw clear 后必须有明确的重新发布条件，不得依赖过期 local dedup 标志

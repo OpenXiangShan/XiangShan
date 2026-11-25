@@ -147,7 +147,7 @@ class memblock_dtlb_0102_pipeline_vseq extends memblock_dtlb_0101_source_vseq;
                     drive("top_tb.io_l2_tlb_req_req_bits_cmd",cmd);
                     drive("top_tb.io_l2_tlb_req_req_bits_kill",0);
                     drive("top_tb.io_l2_tlb_req_req_bits_no_translate",0);
-                    drive("top_tb.io_l2_tlb_req_req_bits_isPrefetch",1);
+                    drive("top_tb.io_l2_tlb_req_req_bits_fromHwPrefetch",1);
                     drive("top_tb.io_l2_tlb_req_req_valid",1);
                 end
                 "store_dual": begin

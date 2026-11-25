@@ -66,7 +66,6 @@ class common_data_transaction extends uvm_object;
     int unsigned backend_prepared_fault_epoch;
     bit backend_redirect_sampled_applied;
 
-
     typedef enum int unsigned {
         MEMBLOCK_CONTROL_AUDIT_CREATION,
         MEMBLOCK_CONTROL_AUDIT_OWNER_BIND,
@@ -206,9 +205,6 @@ class common_data_transaction extends uvm_object;
     // 中文注释：live entry 的单调身份；普通 reset/flush 只清 table，不回退该计数器。
     longint unsigned         next_tlb_entry_generation;
     memblock_uid_tlb_record  uid_tlb_record_by_uid[memblock_uid_t];
-    // 中文注释：按UID保存最终实例的固定两页参考历史。提交/fault恢复前写入，
-    // fence不删除；reset_all_tables结束本run时清空，RM查询不修改公共翻译状态。
-    memblock_rm_access_snapshot_t rm_access_snapshot_by_uid[memblock_uid_t];
     // Later-page scalar Load/Store split provenance is owned by the architectural
     // UID instance, not by a reusable translation key.  A completed record is
     // retained through RM commit and invalidated on redirect/reset.
@@ -230,6 +226,9 @@ class common_data_transaction extends uvm_object;
     // WAITING UID 的 request-fire 候选索引。key 只包含 DTLB request 可见的
     // vpn/s2xlate；每个 bucket 受 DTLB filter 物理容量限制。
     memblock_uid_t uid_waiting_by_vpn_s2xlate[memblock_uid_tlb_wait_shape_key_t][$];
+    // 中文注释：连接在env connect阶段建立；普通数据reset只清其运行数据。
+    memblock_commit_observer commit_observer;
+    memblock_store_checkpoint_source store_checkpoint_source;
     mmu_csr_runtime_state    mmu_csr_state;
     // CSR 专项场景的唯一已提交 level。初始 sequence 写入并发布，动态 child
     // sequence 只从这里复制/更新；普通 topology 保持该句柄无效。
@@ -678,7 +677,7 @@ class common_data_transaction extends uvm_object;
         sfence_invalidate_pending_q.delete();
         l2tlb_ppn_history_q.delete();
         uid_tlb_record_by_uid.delete();
-        rm_access_snapshot_by_uid.delete();
+        if (store_checkpoint_source!=null) store_checkpoint_source.reset_runtime();
         later_split_tlb_record_by_uid.delete();
         later_split_owners_by_token.delete();
         active_load_later_split_valid=0;
@@ -876,7 +875,6 @@ class common_data_transaction extends uvm_object;
                memblock_sync_pkg::raw_pma_pmp_csr_write_size() == 0;
     endfunction:csr_pmp_pma_writes_observed
 
-
     function bit precheck_pma_pmp_csr_end_state(
         output longint unsigned produced_count,
         output longint unsigned applied_count,
@@ -923,7 +921,6 @@ class common_data_transaction extends uvm_object;
         pma_pmp_csr_applied_count = 0;
         pma_pmp_csr_replay_service_revision++;
     endfunction:reset_pma_pmp_csr_replay_for_runtime_epoch
-
 
     function bit service_csr_pmp_pma_write_observations();
         memblock_pma_pmp_replay_ticket ticket;
@@ -9206,7 +9203,7 @@ class common_data_transaction extends uvm_object;
     endfunction:find_tlb_range_hit_by_req
 
     function bit find_existing_l2tlb_entry_by_req_with_snapshot(
-        input bit [37:0] vpn,
+        input bit [51:0] vpn,
         input bit [1:0] s2xlate,
         input mmu_csr_runtime_state csr_snapshot,
         output memblock_tlb_lookup_key_t request_key,
@@ -9220,7 +9217,7 @@ class common_data_transaction extends uvm_object;
         if (csr_snapshot == null) begin
             return 1'b0;
         end
-        request_key = csr_snapshot.make_lookup_key({26'b0, vpn}, s2xlate);
+        request_key = csr_snapshot.make_lookup_key({12'b0, vpn}, s2xlate);
         if (has_tlb_entry(request_key)) begin
             entry = tlb_entry_by_key[request_key];
             if (entry == null || entry.range_index_keys.size() == 0) begin
@@ -10671,43 +10668,6 @@ class common_data_transaction extends uvm_object;
         return 1'b1;
     endfunction:register_uid_tlb_record_on_issue
 
-    // 抽象职责：在真实issue计划阶段保存预先存在的独立masked映射；
-    // 不创建映射、不发送请求，提交后只能读取这里的深复制值。
-    function void capture_pmm_arch_reference_on_issue(input memblock_uid_tlb_record record);
-        memblock_tlb_lookup_key_t request_key,anchor_key;
-        memblock_tlb_lookup_result_e lookup_result;
-        memblock_tlb_entry entry;
-        main_control_transaction main_tr;
-        bit [49:0] request_start,request_end;
-        bit [37:0] masked_vpn;
-        int unsigned size_bytes;
-        if(record==null || record.csr_snapshot==null || record.s2xlate!=2 ||
-           record.csr_snapshot.hgatp_mode!=9 || record.vpn[37:36]==0 ||
-           !is_valid_uid(record.uid) || main_table_by_uid[record.uid]==null) return;
-        main_tr=main_table_by_uid[record.uid];
-        // 中文注释：合法标量分类复用公共behavior，宽度沿既有size低两位编码。
-        if(!((main_tr.fuType==MEMBLOCK_FUTYPE_LDU &&
-              memblock_op_behavior_util::is_load_fuoptype(main_tr.fuOpType)) ||
-             (main_tr.fuType==MEMBLOCK_FUTYPE_STU &&
-              memblock_op_behavior_util::is_store_fuoptype(main_tr.fuOpType)))) return;
-        size_bytes=1<<main_tr.fuOpType[1:0];
-        // PMM16先生成低48位有效首地址，再按50位加末字节；保留bit48进位。
-        // 对原请求末地址再清高两位会把合法的masked跨界末页错误折回VPN0。
-        request_start={2'b0,record.vpn[35:0],main_tr.vaddr[11:0]};
-        request_end=request_start+50'(size_bytes-1);
-        // 中文注释：实际标量最多跨两页，架构参考同样固定两槽；只查已定义输入。
-        for(int slot=0;slot<2;slot++) begin
-            if(slot==1 && request_end[49:12]==request_start[49:12]) break;
-            masked_vpn=slot==0?request_start[49:12]:request_end[49:12];
-            record.pmm_arch_vpn[slot]={14'b0,masked_vpn};
-            if(!find_existing_l2tlb_entry_by_req_with_snapshot(masked_vpn,record.s2xlate,
-                record.csr_snapshot,request_key,anchor_key,lookup_result,entry)) continue;
-            if(entry==null || entry.entry_generation==0) continue;
-            record.pmm_arch_reference[slot].copy_from(entry);
-            record.pmm_arch_reference_valid[slot]=1;
-        end
-    endfunction:capture_pmm_arch_reference_on_issue
-
     function bit plan_uid_tlb_record_context(
         input memblock_uid_t uid,
         input bit [51:0] vpn,
@@ -10867,7 +10827,6 @@ class common_data_transaction extends uvm_object;
             `uvm_fatal("COMMON_DATA", "invalid planned issue-hit snapshot state")
             return 1'b0;
         end
-        capture_pmm_arch_reference_on_issue(planned_record);
         record_needs_commit = 1'b1;
         return 1'b1;
     endfunction:plan_uid_tlb_record_context
@@ -10950,7 +10909,6 @@ class common_data_transaction extends uvm_object;
         if (ticket.events.size() == 0) return 1'b1;
         return pma_pmp_model.prepare_csr_replay_batch(effective_events, ticket.model_ticket);
     endfunction:prepare_pma_pmp_csr_replay
-
 
     function bit commit_pma_pmp_csr_replay(input memblock_pma_pmp_replay_ticket ticket);
         longint unsigned event_count64;
@@ -12021,105 +11979,57 @@ class common_data_transaction extends uvm_object;
         return match_count;
     endfunction:complete_waiting_uid_records_by_response
 
-    // 抽象职责：在真实提交或fault恢复前冻结当前标量实例的参考输入，
-    // 让RM晚于cancel/fence消费；本函数不重新查current映射，也不计算expected。
-    function void freeze_access_reference_for_rm(input memblock_uid_t uid);
-        status_transaction status;
+    // 抽象职责：建立只接收提交事实的观察者及实际快照source，不形成控制反馈。
+    function void bind_commit_observer(input memblock_commit_observer observer);
+        if (observer==null) `uvm_fatal("COMMIT_OBSERVER","cannot bind null observer")
+        commit_observer=observer;
+    endfunction:bind_commit_observer
+
+    function void bind_store_checkpoint_source(input memblock_store_checkpoint_source source);
+        if (source==null) `uvm_fatal("STORE_CHECKPOINT","cannot bind null source")
+        store_checkpoint_source=source;
+    endfunction:bind_store_checkpoint_source
+
+    // 抽象职责：在已批准提交、身份尚未回收时同步发布事实，随后移交快照所有权。
+    function void publish_commit_event(input memblock_uid_t uid,input memblock_commit_kind_e kind);
+        status_transaction status_v;
         main_control_transaction main_tr;
-        memblock_uid_tlb_record first;
-        memblock_later_split_tlb_record later;
-        memblock_rm_access_snapshot_t snapshot;
-        bit scalar_read, scalar_write;
-        check_uid(uid,"freeze_access_reference_for_rm");
-        main_tr=get_main_transaction(uid);
-        scalar_read=main_tr.fuType==MEMBLOCK_FUTYPE_LDU &&
-            memblock_op_behavior_util::is_load_fuoptype(main_tr.fuOpType);
-        scalar_write=main_tr.fuType==MEMBLOCK_FUTYPE_STU &&
-            memblock_op_behavior_util::is_store_fuoptype(main_tr.fuOpType);
-        if (!scalar_read && !scalar_write) return;
-        status=get_status(uid);
-        if (get_rm_access_snapshot(uid,snapshot)) begin
-            if (snapshot.rob_key==status.get_rob_key() &&
-                snapshot.dynamic_epoch==status.dynamic_epoch &&
-                snapshot.issue_epoch==(scalar_read?status.load_issue_epoch:status.sta_issue_epoch) &&
-                snapshot.replay_seq==status.replay_seq &&
-                snapshot.reset_epoch==memblock_sync_pkg::get_l2tlb_current_reset_epoch()) return;
-            // 旧未提交实例可被重发替换；已经消费的实例不会再次rob_commit。
-            rm_access_snapshot_by_uid.delete(uid);
-        end
-        // 人工soft场景可以没有真实issue记录；不伪造latest CSR作该访问的控制。
-        if (!uid_tlb_record_by_uid.exists(uid) ||
-            uid_tlb_record_by_uid[uid]==null || !uid_tlb_record_by_uid[uid].record_valid) return;
-        first=uid_tlb_record_by_uid[uid];
-        if (first.csr_snapshot==null) begin
-            `uvm_error("RM_ACCESS_REFERENCE",$sformatf("uid=%0d has no issue CSR",uid))
+        memblock_commit_event_t event_item;
+        check_uid(uid,"publish_commit_event");
+        status_v=get_status(uid);main_tr=get_main_transaction(uid);
+        if (commit_observer==null) begin
+            `uvm_fatal("COMMIT_OBSERVER","real commit has no bound observer")
             return;
         end
-        snapshot=memblock_rm_access_snapshot_t::type_id::create($sformatf("rm_access_uid_%0d",uid));
-        snapshot.uid=uid; snapshot.rob_key=status.get_rob_key();
-        snapshot.dynamic_epoch=status.dynamic_epoch;
-        snapshot.issue_epoch=scalar_read?status.load_issue_epoch:status.sta_issue_epoch;
-        snapshot.replay_seq=status.replay_seq;
-        snapshot.reset_epoch=memblock_sync_pkg::get_l2tlb_current_reset_epoch();
-        snapshot.issue_sample=first.uid_wait_start_sample_seq;
-        snapshot.address_csr.copy_from(first.csr_snapshot);
-        snapshot.csr_update_seq=first.csr_snapshot.update_seq;
-        foreach(snapshot.pmm_arch_reference[i]) begin
-            snapshot.pmm_arch_reference_valid[i]=first.pmm_arch_reference_valid[i];
-            snapshot.pmm_arch_vpn[i]=first.pmm_arch_vpn[i];
-            if(first.pmm_arch_reference_valid[i])
-                snapshot.pmm_arch_reference[i].copy_from(first.pmm_arch_reference[i]);
+        if (!status_v.rob_commit) begin
+            `uvm_fatal("COMMIT_OBSERVER","notification precedes approved rob_commit")
+            return;
         end
-        snapshot.raw_address=main_tr.src_0+{{52{main_tr.imm[11]}},main_tr.imm[11:0]};
-        snapshot.request_fullva=snapshot.raw_address;
-        snapshot.request_vaddr={14'b0,snapshot.raw_address[49:0]};
-        snapshot.is_hypervisor_inst=first.is_hypervisor_inst;
-        snapshot.checkfullva=1; snapshot.cmd=scalar_write?3'd1:3'd0;
-        snapshot.size={1'b0,main_tr.fuOpType[1:0]};
-        snapshot.page_count=1; snapshot.vpn[0]=first.vpn;
-        snapshot.s2xlate[0]=first.s2xlate; snapshot.request_key[0]=first.lookup_key;
-        if (first.pte_valid && first.payload!=null) begin
-            snapshot.pages[0].copy_from(first.payload); snapshot.page_valid[0]=1;
-            snapshot.source[0]=2; snapshot.response_token[0]=first.response_token;
-            snapshot.response_sample[0]=first.response_sample_seq;
-        end else if (first.issue_hit_snapshot_valid && first.issue_hit_payload!=null) begin
-            snapshot.pages[0].copy_from(first.issue_hit_payload); snapshot.page_valid[0]=1;
-            snapshot.source[0]=1; snapshot.response_token[0]=first.issue_hit_response_token;
-            snapshot.response_sample[0]=first.issue_hit_response_sample_seq;
+        event_item.uid=uid;event_item.rob_key=status_v.get_rob_key();
+        event_item.dynamic_epoch=status_v.dynamic_epoch;
+        event_item.reset_epoch=memblock_sync_pkg::get_l2tlb_current_reset_epoch();
+        event_item.load_issue_epoch=status_v.load_issue_epoch;
+        event_item.sta_issue_epoch=status_v.sta_issue_epoch;
+        event_item.std_issue_epoch=status_v.std_issue_epoch;
+        event_item.replay_seq=status_v.replay_seq;
+        event_item.commit_sample=memblock_sync_pkg::peek_current_dut_global_sample();
+        event_item.kind=kind;event_item.checkpoint=status_v.store_checkpoint;
+        if (main_tr.op_class==MEMBLOCK_OP_CLASS_CHECK_STORE && (kind!=MEMBLOCK_COMMIT_CONTROL ||
+            event_item.checkpoint==null || !event_item.checkpoint.complete)) begin
+            `uvm_fatal("STORE_CHECKPOINT","CHECK_STORE commit requires complete actual checkpoint")
+            return;
         end
-        if (snapshot.page_valid[0]) begin
-            snapshot.entry_key[0]=snapshot.pages[0].lookup_key;
-            snapshot.generation[0]=snapshot.pages[0].entry_generation;
-        end
-        if (later_split_tlb_record_by_uid.exists(uid) && later_split_tlb_record_by_uid[uid]!=null) begin
-            later=later_split_tlb_record_by_uid[uid];
-            if (later.dynamic_epoch==status.dynamic_epoch && later.rob_key==status.get_rob_key() &&
-                later.state!=memblock_later_split_tlb_record::MEMBLOCK_LATER_SPLIT_CANCELED) begin
-                snapshot.page_count=2; snapshot.vpn[1]=later.split_vpn;
-                snapshot.s2xlate[1]=later.s2xlate; snapshot.request_key[1]=later.request_lookup_key;
-                if (later.state==memblock_later_split_tlb_record::MEMBLOCK_LATER_SPLIT_COMPLETED &&
-                    later.payload!=null) begin
-                    snapshot.pages[1].copy_from(later.payload); snapshot.page_valid[1]=1;
-                    snapshot.entry_key[1]=later.entry_anchor_key;
-                    snapshot.generation[1]=later.entry_generation;
-                    snapshot.response_token[1]=later.response_token;
-                    snapshot.response_sample[1]=later.response_sample_seq;
-                    snapshot.source[1]=later.issue_hit?3:4;
-                end
+        commit_observer.on_commit(event_item);
+        if (event_item.checkpoint!=null) begin
+            if (store_checkpoint_source==null) begin
+                `uvm_fatal("STORE_CHECKPOINT","delivered checkpoint has no source")
+                return;
             end
+            store_checkpoint_source.release_delivered(status_v.control_owner);
+            status_v.store_checkpoint=null;
+            event_item.checkpoint=null;
         end
-        snapshot.valid=1; snapshot.frozen=1;
-        rm_access_snapshot_by_uid[uid]=snapshot;
-    endfunction:freeze_access_reference_for_rm
-
-    // 抽象职责：按UID定位已冻结的参考值，调用者只读；不命中不触碰live/completed表。
-    function bit get_rm_access_snapshot(input memblock_uid_t uid,
-                                       output memblock_rm_access_snapshot_t snapshot);
-        snapshot=null;
-        if (!rm_access_snapshot_by_uid.exists(uid)) return 0;
-        snapshot=rm_access_snapshot_by_uid[uid];
-        return snapshot!=null && snapshot.valid && snapshot.frozen;
-    endfunction:get_rm_access_snapshot
+    endfunction:publish_commit_event
 
     function memblock_uid_tlb_record get_uid_tlb_record(input memblock_uid_t uid);
         check_uid(uid, "get_uid_tlb_record");
@@ -12779,6 +12689,9 @@ class common_data_transaction extends uvm_object;
                        $sformatf("PMA/PMP CSR write FIFO is not drained at end_test_check: size=%0d",
                                  pma_pmp_pending_count))
         end
+        // 中文注释：仅作结束审计，不参与运行期控制或RM放行。
+        if (store_checkpoint_source!=null && store_checkpoint_source.has_pending())
+            `uvm_error("STORE_CHECKPOINT", "program ended with an undelivered source checkpoint")
         if (main_trans_num == 0) begin
             memblock_sync_pkg::dispatch_monitor_capture_en = 1'b0;
             return;
@@ -12790,6 +12703,8 @@ class common_data_transaction extends uvm_object;
             if (status_by_uid[uid] == null) begin
                 `uvm_fatal("COMMON_DATA", $sformatf("status_by_uid[%0d] is null at end_test_check", uid))
             end
+            if (status_by_uid[uid].store_checkpoint!=null)
+                `uvm_error("STORE_CHECKPOINT", $sformatf("uid=%0d retained an undelivered checkpoint",uid))
             if (!status_by_uid[uid].terminal_done) begin
                 `uvm_error("COMMON_DATA", $sformatf("uid=%0d is not terminal_done at end_test_check", uid))
             end
@@ -12877,7 +12792,6 @@ class common_data_transaction extends uvm_object;
         memblock_sync_pkg::dispatch_monitor_capture_en = 1'b0;
     endfunction:end_test_check
 
-
     function bit assert_control_lifecycle_audit_complete(
         input memblock_uid_t uid,
         input bit expect_released,
@@ -12944,8 +12858,6 @@ class common_data_transaction extends uvm_object;
         return 1'b1;
     endfunction:assert_control_lifecycle_audit_complete
 
-
-
     function bit check_cancel_pending_aggregate_checked(input string caller);
         int unsigned expected_lq;
         int unsigned expected_sq;
@@ -12970,8 +12882,6 @@ class common_data_transaction extends uvm_object;
         return 1'b1;
     endfunction:check_cancel_pending_aggregate_checked
 
-
-
     function void clear_control_barrier_prefix_external_provenance();
         control_barrier_prefix_external_provenance_valid = 1'b0;
         control_barrier_prefix_external_provenance_uid = 0;
@@ -12979,8 +12889,6 @@ class common_data_transaction extends uvm_object;
         control_barrier_prefix_external_origin_old_end_uid = 0;
         control_barrier_prefix_external_origin_new_end_uid = 0;
     endfunction:clear_control_barrier_prefix_external_provenance
-
-
 
     function void commit_cancel_waiting_uid_tlb_record_for_redirect_range(
         input memblock_uid_t uid
@@ -13005,8 +12913,6 @@ class common_data_transaction extends uvm_object;
             uid_waiting_by_vpn_s2xlate.delete(shape_key);
         end
     endfunction:commit_cancel_waiting_uid_tlb_record_for_redirect_range
-
-
 
     function void commit_capture_redirect_deleted_owner_for_redirect_range(
         input memblock_uid_t uid,
@@ -13039,8 +12945,6 @@ class common_data_transaction extends uvm_object;
         end
     endfunction:commit_capture_redirect_deleted_owner_for_redirect_range
 
-
-
     function void commit_control_barrier_prefix_external_provenance(
         input memblock_uid_t uid,
         input memblock_redirect_payload_t redirect,
@@ -13053,7 +12957,6 @@ class common_data_transaction extends uvm_object;
         control_barrier_prefix_external_origin_new_end_uid = new_end_uid;
         control_barrier_prefix_external_provenance_valid = 1'b1;
     endfunction:commit_control_barrier_prefix_external_provenance
-
 
     function void commit_control_terminal_retire(
         input memblock_uid_t uid,
@@ -13104,7 +13007,6 @@ class common_data_transaction extends uvm_object;
                   UVM_LOW)
     endfunction:commit_control_terminal_retire
 
-
     function void commit_csr_control_action(
         input memblock_csr_control_action_t action,
         input memblock_control_lifecycle_ticket_t audit_ticket
@@ -13119,8 +13021,6 @@ class common_data_transaction extends uvm_object;
         ->csr_control_action_available_ev;
     endfunction:commit_csr_control_action
 
-
-
     function void commit_l2_flush_release_request(
         input memblock_l2_flush_release_request_t request,
         input memblock_control_lifecycle_ticket_t audit_ticket
@@ -13134,8 +13034,6 @@ class common_data_transaction extends uvm_object;
         record_control_lifecycle_event(audit_ticket);
         ->csr_control_action_available_ev;
     endfunction:commit_l2_flush_release_request
-
-
 
     function void commit_note_lsq_cancel_for_redirect_range(
         input memblock_uid_t uid,
@@ -13158,7 +13056,6 @@ class common_data_transaction extends uvm_object;
         status.lsq_cancel_accounted_epoch = cancel_record_q[record_idx].redirect_epoch;
         status.lsq_reservation_state = MEMBLOCK_LSQ_RESERVATION_CANCEL_ACCOUNTED;
     endfunction:commit_note_lsq_cancel_for_redirect_range
-
 
     function void commit_preserve_fault_uid_during_redirect(
         input memblock_uid_t uid,
@@ -13212,8 +13109,6 @@ class common_data_transaction extends uvm_object;
         end
     endfunction:commit_preserve_fault_uid_during_redirect
 
-
-
     function void commit_quiesce_fault_uid_for_redirect_range(
         input memblock_uid_t uid
     );
@@ -13227,8 +13122,6 @@ class common_data_transaction extends uvm_object;
         status.replay_target_sta = 1'b0;
         status.replay_target_std = 1'b0;
     endfunction:commit_quiesce_fault_uid_for_redirect_range
-
-
 
     function void commit_release_uid_lq_mapping_for_redirect_range(
         input memblock_uid_t uid
@@ -13249,8 +13142,6 @@ class common_data_transaction extends uvm_object;
             status.clear_lsq_reservation_visibility();
         end
     endfunction:commit_release_uid_lq_mapping_for_redirect_range
-
-
 
     function void commit_release_uid_sq_mapping_for_redirect_range(
         input memblock_uid_t uid
@@ -13278,8 +13169,6 @@ class common_data_transaction extends uvm_object;
         end
     endfunction:commit_release_uid_sq_mapping_for_redirect_range
 
-
-
     function void commit_remove_uid_from_issue_queues_for_redirect_range(
         input memblock_uid_t uid
     );
@@ -13302,8 +13191,6 @@ class common_data_transaction extends uvm_object;
         status_by_uid[uid].queued_sta = 1'b0;
         status_by_uid[uid].queued_std = 1'b0;
     endfunction:commit_remove_uid_from_issue_queues_for_redirect_range
-
-
 
     function void commit_reset_uid_after_older_redirect_for_redirect_range(
         input memblock_uid_t uid
@@ -13396,8 +13283,6 @@ class common_data_transaction extends uvm_object;
         status.last_event_cycle = memblock_sync_pkg::get_dispatch_service_cycle();
     endfunction:commit_reset_uid_after_older_redirect_for_redirect_range
 
-
-
     function void commit_retire_active_uid_for_redirect_range(
         input memblock_uid_t uid
     );
@@ -13430,8 +13315,6 @@ class common_data_transaction extends uvm_object;
         status.active = 1'b0;
     endfunction:commit_retire_active_uid_for_redirect_range
 
-
-
     function void commit_start_redirect_deleted_owner_window(input int record_idx);
         redirect_deleted_owner_window_active = 1'b1;
         redirect_deleted_owner_epoch = cancel_record_q[record_idx].redirect_epoch;
@@ -13440,8 +13323,6 @@ class common_data_transaction extends uvm_object;
             cancel_record_q[record_idx].redirect_sample_seq +
             MEMBLOCK_REDIRECT_DELETED_OWNER_HOLD_SAMPLES;
     endfunction:commit_start_redirect_deleted_owner_window
-
-
 
     function void commit_uid_for_redirect_reissue(input memblock_uid_t uid);
         status_transaction status;
@@ -13473,8 +13354,6 @@ class common_data_transaction extends uvm_object;
         commit_retire_active_uid_for_redirect_range(uid);
         commit_reset_uid_after_older_redirect_for_redirect_range(uid);
     endfunction:commit_uid_for_redirect_reissue
-
-
 
     function bit control_lifecycle_action_matrix_complete(
         input status_transaction status
@@ -13528,8 +13407,6 @@ class common_data_transaction extends uvm_object;
         endcase
     endfunction:control_lifecycle_action_matrix_complete
 
-
-
     function string control_lifecycle_event_name(
         input memblock_control_audit_event_e event_kind
     );
@@ -13554,8 +13431,6 @@ class common_data_transaction extends uvm_object;
         endcase
     endfunction:control_lifecycle_event_name
 
-
-
     function bit establish_control_barrier_prefix_external_provenance(
         input memblock_uid_t uid,
         input memblock_redirect_payload_t redirect,
@@ -13570,8 +13445,6 @@ class common_data_transaction extends uvm_object;
             uid, redirect, old_end_uid, new_end_uid);
         return 1'b1;
     endfunction:establish_control_barrier_prefix_external_provenance
-
-
 
     function int unsigned get_control_lifecycle_event_count(
         input status_transaction status,
@@ -13598,8 +13471,6 @@ class common_data_transaction extends uvm_object;
         endcase
     endfunction:get_control_lifecycle_event_count
 
-
-
     function bit peek_control_sfence_effective_observation(
         input memblock_control_owner_t owner,
         input longint unsigned lifecycle_event_seq,
@@ -13616,8 +13487,6 @@ class common_data_transaction extends uvm_object;
         observation = control_sfence_effective_observation;
         return 1'b1;
     endfunction:peek_control_sfence_effective_observation
-
-
 
     function bit plan_terminal_done_uid_for_redirect_range(
         output memblock_uid_t planned_terminal_done_uid
@@ -13640,8 +13509,6 @@ class common_data_transaction extends uvm_object;
         planned_terminal_done_uid = uid;
         return 1'b1;
     endfunction:plan_terminal_done_uid_for_redirect_range
-
-
 
     function bit precheck_cancel_pending_aggregate_after_redirect_plan(
         input int record_idx,
@@ -13691,8 +13558,6 @@ class common_data_transaction extends uvm_object;
         return 1'b1;
     endfunction:precheck_cancel_pending_aggregate_after_redirect_plan
 
-
-
     function bit precheck_control_barrier_prefix_external_provenance(
         input memblock_uid_t uid,
         input memblock_redirect_payload_t redirect,
@@ -13730,8 +13595,6 @@ class common_data_transaction extends uvm_object;
         end
         return 1'b1;
     endfunction:precheck_control_barrier_prefix_external_provenance
-
-
 
     function bit precheck_control_lifecycle_event(
         input memblock_uid_t uid,
@@ -13849,7 +13712,6 @@ class common_data_transaction extends uvm_object;
             1 : status.control_action_generation;
         return 1'b1;
     endfunction:precheck_control_lifecycle_event
-
 
     function bit precheck_control_terminal_retire(
         input memblock_uid_t uid,
@@ -13972,8 +13834,6 @@ class common_data_transaction extends uvm_object;
         return 1'b1;
     endfunction:precheck_control_terminal_retire
 
-
-
     function bit precheck_l2_assert_completion_release_enqueue(
         input memblock_uid_t uid,
         output memblock_control_lifecycle_ticket_t assert_ticket,
@@ -14015,8 +13875,6 @@ class common_data_transaction extends uvm_object;
         release_ticket.generation = status.control_action_generation;
         return 1'b1;
     endfunction:precheck_l2_assert_completion_release_enqueue
-
-
 
     function bit precheck_redirect_post_state_invariant(
         input memblock_redirect_payload_t redirect,
@@ -14089,8 +13947,6 @@ class common_data_transaction extends uvm_object;
         return 1'b1;
     endfunction:precheck_redirect_post_state_invariant
 
-
-
     function bit precheck_start_redirect_deleted_owner_window(input int record_idx);
         if (redirect_deleted_owner_window_active ||
             (redirect_deleted_lq_owner_by_key.num() == 0 &&
@@ -14111,8 +13967,6 @@ class common_data_transaction extends uvm_object;
         end
         return 1'b1;
     endfunction:precheck_start_redirect_deleted_owner_window
-
-
 
     function bit precheck_start_redirect_deleted_owner_window_plan(
         input int record_idx,
@@ -14143,8 +13997,6 @@ class common_data_transaction extends uvm_object;
         end
         return 1'b1;
     endfunction:precheck_start_redirect_deleted_owner_window_plan
-
-
 
     function bit fired_atomic_redirect_is_self_fault(
         input status_transaction status,
@@ -14394,8 +14246,6 @@ class common_data_transaction extends uvm_object;
         return 1'b1;
     endfunction:precheck_uid_redirect_mutation
 
-
-
     function void record_control_lifecycle_event(
         input memblock_control_lifecycle_ticket_t ticket
     );
@@ -14446,8 +14296,6 @@ class common_data_transaction extends uvm_object;
                             status.control_audit_barrier_release_count), UVM_LOW)
     endfunction:record_control_lifecycle_event
 
-
-
     function bit remove_uid_from_issue_queues_for_redirect_range_checked(
         input memblock_uid_t uid
     );
@@ -14459,8 +14307,6 @@ class common_data_transaction extends uvm_object;
         remove_uid_from_issue_queues(uid);
         return 1'b1;
     endfunction:remove_uid_from_issue_queues_for_redirect_range_checked
-
-
 
 endclass:common_data_transaction
 

@@ -56,7 +56,7 @@ class memblock_dtlb_0701_0705_vseq extends memblock_dtlb_0401_0402_vseq;
             drive($sformatf("%s.io_requestor_%0d_req_bits_fullva",u,p),64'(va)^64'h8000000000000000);
             drive($sformatf("%s.io_requestor_%0d_req_bits_checkfullva",u,p),1);
         end
-        if(g==0)drive($sformatf("%s.io_requestor_%0d_req_bits_isPrefetch",u,p),variant==3);
+        if(g==0)drive($sformatf("%s.io_requestor_%0d_req_bits_fromHwPrefetch",u,p),variant==3);
         if(variant==5)redirect07(g,1,9'h010);
         @(posedge clock_vif.clk);@(negedge clock_vif.clk);
         drive($sformatf("%s.io_requestor_%0d_req_valid",u,p),0);
@@ -237,7 +237,7 @@ class memblock_dtlb_0701_0705_vseq extends memblock_dtlb_0401_0402_vseq;
         for(int i=0;i<8;i++)drive($sformatf("%s.io_ptw_resp_bits_s1_pteidx_%0d",u,i),i==0);
         drive({u,".io_ptw_resp_valid"},1);@(posedge clock_vif.clk);@(negedge clock_vif.clk);drive({u,".io_ptw_resp_valid"},0);token_valid=0;cycles(8);
         for(int p=0;p<2;p++)begin
-            target_request(2,p,50'h80000000,0,0,0);drive($sformatf("%s.io_requestor_%0d_req_bits_isPrefetch",u,p),1);
+            target_request(2,p,50'h80000000,0,0,0);drive($sformatf("%s.io_requestor_%0d_req_bits_fromHwPrefetch",u,p),1);
             @(posedge clock_vif.clk);@(negedge clock_vif.clk);drive($sformatf("%s.io_requestor_%0d_req_valid",u,p),0);
             @(posedge clock_vif.clk);expect07("PF_GPF_HIT",$sformatf("%s._entries_io_r_resp_%0d_bits_hit",u,p),1,1);
             if(actual_exception($sformatf("%s.io_requestor_%0d_resp",u,p))!==6'h04)`uvm_error("DTLB07_PF_GPF","missing genuine prefetch GPF")

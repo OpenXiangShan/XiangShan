@@ -451,7 +451,10 @@ flowchart TD
     B --> U["uncache_errors.observe_batch：SQ/slot/source关联"]
     B --> R["cmo_requests.observe_batch：CMO真实请求"]
     B --> N["uncache_errors.check_until：内部D消费及通知比较"]
-    C["observer_process_current_commit：实际提交或fault终态"] --> I["observer_build_commit_item_with_observation"]
+    E0["publish_commit_event：已批准真实提交"] --> E1["observer_on_commit：公共输入同步计算候选"]
+    E1 --> E2["commit_reference_by_uid：仅存纯派生结果"]
+    C["observer_process_current_commit：顺序比较"] --> I["observer_build_commit_item_with_observation：选择既有候选"]
+    E2 --> I
     I --> J["observer_capture_commit_actual"]
     J -->|Load| L["observer_apply_load_d_error_expectation"]
     J -->|Atomic| T["observer_apply_atomic_d_error_expectation"]
@@ -492,8 +495,9 @@ flowchart TD
 2. observer_service_path_facts只取已经越过当前生产边界的批次：
    依次调用DCache、Uncache和CMO请求observer，建立独立来源及请求因果链；
    记录path_observed_sample，再推进Uncache通知检查。
-3. observer_process_current_commit在DUT实际提交或合法fault终态后构造item：
-   翻译、权限和PMA/PMP异常先计算；CMO使用最终op，epoch只读自框架。
+3. 已批准ROB提交同步调用observer_on_commit，从公共CSR/PTE计算翻译、权限和PMA/PMP候选。
+   observer_process_current_commit在后台按原门槛选择已捕获结果，不再查询变化后的公共页表；
+   CMO仍等待合法fault terminal，使用最终op，epoch只读自框架。
 4. observer_capture_commit_actual依指令分流：
    Load从真实LDA边界查询错误消费，原子从最终响应与state6查询raw和CSR；
    软件Prefetch只核对LDA身份及同步错误抑制；CMO从唯一当前owner的STA0采集终态。

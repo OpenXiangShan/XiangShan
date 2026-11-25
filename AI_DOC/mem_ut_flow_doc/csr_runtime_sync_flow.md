@@ -1,6 +1,6 @@
 # CSR Runtime Sync Flow
 
-本文档说明 mem_ut 测试框架中 MMU CSR runtime mirror 与专项 CSR 配置的真实同步链路。普通 CSR runtime 是 latest snapshot，不是 FIFO 事件：monitor 每拍采样 CSR interface，只有 payload 变化或软件 reset 要求 re-arm 时更新 `memblock_sync_pkg::latest_raw_csr`；service loop 或 L2TLB responder 通过 `drain_csr_events()` 把最新 snapshot 同步到 `common_data_transaction.mmu_csr_state`。V2 的 `hd_misalign_ld_enable`、`hd_misalign_st_enable` 和 `priv_debug` 也沿该链保存，但它们当前是 snapshot-only 字段，不进入 TLB key、主表、异常生成或 pass/fault/terminal。
+本文档说明 mem_ut 测试框架中 MMU CSR runtime mirror 与专项 CSR 配置的真实同步链路。普通 CSR runtime 是 latest snapshot，不是 FIFO 事件：monitor 每拍采样 CSR interface，只有 payload 变化或软件 reset 要求 re-arm 时更新 `memblock_sync_pkg::latest_raw_csr`；service loop 或 L2TLB responder 通过 `drain_csr_events()` 把最新 snapshot 同步到 `common_data_transaction.mmu_csr_state`。V2 的 `hd_misalign_ld_enable`、`hd_misalign_st_enable` 和 `priv_debug` 也沿该链保存，它们不进入TLB key，也不单独推进翻译版本。RM在ROB提交时复制公共CSR，其中非对齐使能参与参考异常计算；monitor本身不生成异常或终态。
 
 专项 `memblock_csr_random_config_vseq` 另外启用一条完整 observation 链：monitor 每个有效 sample 发布 92 个 DUT CSR 输入组成的 587-bit full snapshot，并把 distributed CSR write 写入 PMP/PMA raw FIFO。启动期 sequence 只有在 full snapshot 与 PMP/PMA model 都匹配后才提交初始配置；运行期动态 child 先登记 candidate，control service 再按 owner、drive sample、full snapshot 和 PMP/PMA model 四项条件提升为 committed state。该链不替换普通 runtime mirror。完整四路 changed 的 legacy 动态 item 同样触发 driver 净化 level hold；两种配置路径都在 monitor 观察四个相邻 clean sample 后才完成传播确认。
 
@@ -12,7 +12,7 @@
 |---|---|---|---|
 | `latest snapshot` | 只保留最近一份 CSR 状态，不按拍排成 FIFO | `memblock_sync_pkg::latest_raw_csr` | CSR payload 变化时覆盖旧快照并递增 `latest_raw_csr_seq` |
 | `raw struct` | monitor 采到的原始字段容器，只负责跨 monitor 和 adapter 传递 | `dispatch_raw_csr_t` | monitor 填 raw，adapter 再交给 runtime mirror |
-| `snapshot-only` | 当前只保存和复制、不参与行为判断的字段 | `hd_misalign_ld/st_enable`、`priv_debug` | 字段改变会更新 snapshot，但不改变 TLB key 或 terminal |
+| `snapshot-only` | 在CSR版本管理链只复制、不单独推进翻译版本的字段；不表示所有消费者都忽略它们 | `hd_misalign_ld/st_enable`、`priv_debug` | 非对齐使能不改变TLB key，但RM提交参考会读取 |
 | `semantic field` | 会改变翻译/权限上下文的字段 | satp/vsatp/hgatp、既有 privilege/PBMT 字段 | 这些字段改变才递增 `update_seq` |
 | `re-arm epoch` | 清空 latest 后使 monitor 本地去重基线失效的代号 | `raw_csr_rearm_epoch` | reset 前后 CSR 相同时仍重新发布首份 snapshot |
 | `capture` | 是否允许 monitor 把采样值发布到共享 raw 状态的开关，不控制 interface 采样本身 | `dispatch_monitor_capture_en` | capture=0 时仍每拍采样和按条件诊断，但 `push_raw_csr()` 不更新 latest |
@@ -26,7 +26,7 @@
 | `CSR level hold` | driver 在专项或完整四 changed 动态 item 后保持已净化完整 CSR 电平的私有副本 | `csr_level_hold_tr` | 动态四`changed=1111`后下一拍保持同值并清为`0000` |
 | `write plan` | 把 normal/exception region 编码成有序 PMP/PMA CSR RMW 写拍 | `memblock_csr_pmp_pma_write_plan::beats` | OFF lower、TOR top，逐拍写完后由 model 回放确认 |
 | `SPVP` | 特殊访存有效U/S身份选择，不等同当前执行身份 | `priv_spvp` | HLV按SPVP选择PMP身份，普通Load仍用dmode |
-| `PMM` | 指针掩码模式的五组配置；本链只运输和冻结 | `pmm_mseccfg/menvcfg/henvcfg/hstatus/senvcfg` | PMM-only目标也需要四拍稳定 |
+| `PMM` | 指针掩码模式的五组配置；本链运输，RM提交时读取公共值计算参考 | `pmm_mseccfg/menvcfg/henvcfg/hstatus/senvcfg` | PMM-only目标也需要四拍稳定 |
 | `maintenance step` | 同一CSR owner串行执行的目标写或实际fence | `maintenance_steps` | 旧VVMA→目标写→新VVMA→GVMA |
 | `C0/C4` | fence同拍monitor观察／原有失效生效边界 | `control_sfence_*_observation` | 以同event号完成再复用观察槽 |
 | `dvirt` | CSR输出的有效数据访问虚拟化状态 | `priv_virt` | dvirt=1时普通SFENCE解释为VS维护 |
@@ -68,7 +68,8 @@ flowchart TD
     O --> P[common_data_transaction::apply_raw_csr_runtime]
     P --> Q[mmu_csr_runtime_state::update_from_raw_csr]
     Q --> R[更新 mmu_csr_state；语义字段变化才更新 update_seq]
-    R --> S[TLB key/build/uid record 使用最新 CSR]
+    R --> S[TLB key/build及运输uid record 使用最新 CSR]
+    R --> X[ROB提交回调读取公共CSR并计算RM派生参考]
 
     T[memblock_l2tlb_base_sequence::send_l2tlb_cycle] --> U[drain_csr_runtime_events]
     U --> N
@@ -517,7 +518,7 @@ end
 
 功能解释：
 
-runtime mirror 保存当前 MMU CSR 状态，并用 `update_seq` 记录会影响当前翻译/权限上下文的语义变化次数。三个 snapshot-only 字段也保存在同一对象中，但不参与 `changed`，因此单独变化不会改变 `update_seq`。后续 TLB key、uid TLB record 和 responder 建表虽然持有该对象或其副本，当前只读取既有翻译字段。
+runtime mirror 保存当前 MMU CSR 状态，并用 `update_seq` 记录会影响当前翻译/权限上下文的语义变化次数。三个 snapshot-only 字段也保存在同一对象中，但不参与 `changed`，因此单独变化不会改变 `update_seq`。TLB key及responder建表维持原翻译字段规则；运输UID记录可持有上下文副本。RM提交回调直接复制当前公共值，非对齐使能用于参考异常判断，不依赖update_seq是否递增。
 
 输入/输出：
 
@@ -1075,3 +1076,22 @@ make_lookup_key：
 ### 2026-11-17 本轮验证记录
 
 虚拟化框架扩展已通过virt4完整编译、六组权重helper专项、15项隔离CSR负例、默认基础与真实dispatch smoke、动态CSR和legacy控制链，均UVM_ERROR/FATAL为0。真实HINVAL.VVMA/GVMA已在virt3完成驱动、raw匹配和C4专项。详见 `AI_DOC/plan/test_framework/review_doc/undo/memblock_virtualization_framework_implementation_review_20261117.md` 末章和 `AI_DOC/seq/virtualization_framework_*_testcases_20261117.csv`。Guest指令数据/权限/PMM端到端检查与完整basicTest回归在第三项收口。
+
+## 2026-11-24：RM提交读取与控制独立
+
+抽象功能描述：`memblock_rm_readonly_api::read_shared_mmu_context_for_rm()`在ROB提交观察回调内复制monitor发布的公共CSR，供本次参考计算使用；不建立每UID CSR历史，不提供控制许可。
+
+关键源码（`seq/base_seq_help/memblock_rm_readonly_api.sv`）：
+
+```systemverilog
+if (memblock_sync_pkg::l2tlb_runtime_reset_active || !try_get_common_data(data) ||
+    !memblock_sync_pkg::get_latest_runtime_csr_snapshot(raw,raw_seq) || !raw.valid)
+    return 0;
+data.apply_raw_csr_runtime(raw,raw_seq);
+```
+
+中文伪代码：先拒绝reset中、公共数据缺失或首份有效CSR尚未发布的查询；再按raw序号幂等同步公共mirror，复制公共值给当前回调。缺失返回失败，不能从UID旧快照补值。调用完成后只有PA、权限和异常等派生结果进入长期待比较表。
+
+ROB顺序提交保证较老访存先收到提交通知。参考计算是同步零时间函数，因此原控制屏障完成旧访存排空、准备CSR/fence动作时，较老提交项的参考已经计算；实际证据迟到仅延后RM比较。控制service不读取RM状态、比较游标或待比较数量。原动态CSR四拍稳定、owner确认和fence C0/C4时序均保留。
+
+端到端行为总结：monitor发布公共latest → 提交回调读取公共值并计算派生参考 → 回调返回 → 原控制流程允许CSR/fence改变环境 → 后台按旧派生结果比较。详细的函数顺序、PBMT和CHECK_STORE实际快照见[公共上下文与RM控制解耦流程](rm_shared_context_decoupled_flow_20261124.md)。

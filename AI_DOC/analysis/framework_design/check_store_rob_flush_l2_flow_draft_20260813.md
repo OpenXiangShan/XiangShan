@@ -12,6 +12,12 @@
 本文原始内容描述 `check_store` 的抽象处理流程和测试框架复用边界。2026-08-14 已与 CSR/SFence ROB 屏障一起落地；归档后以
 `AI_DOC/plan/test_framework/plan/do/csr_sfence_check_store_rob_control_coding_plan_20260813.md`、implementation review 和当前源码为准。本文保留原始草案作为设计决策记录，若与下列“实现对齐”冲突，必须以后者为准。
 
+## 2026-11-24现状注记
+
+原flushSb、SB empty、L2 ASSERT/done-high、RELEASE/done-low闭环保留。新实现于WAIT_L2_FLUSH_IDLE在新鲜done-low后，还需实际DCache和Uncache生产水位同属当前完整sample且结构排空，才固定不可变Store实际快照并进入CONTROL_COMMIT_READY。快照未齐只等待实际生产事实；提交与放行不等RM最终比较。后台比较仅读本标记快照，缺失字节不从live overlay或backing补齐。
+
+下文2026-08-14对齐说明和草案保留为历史记录；当前调用链以[公共上下文与RM控制解耦流程](../../mem_ut_flow_doc/rm_shared_context_decoupled_flow_20261124.md)及源码为准。
+
 ## 实现对齐（2026-08-14）
 
 - AUTO 主表实际长度为 `N+1`，UID `N` 固定为 `MEMBLOCK_OP_CLASS_CHECK_STORE`；它占连续 ROB，但不进入 LSQ、issue 或普通 store 行为。

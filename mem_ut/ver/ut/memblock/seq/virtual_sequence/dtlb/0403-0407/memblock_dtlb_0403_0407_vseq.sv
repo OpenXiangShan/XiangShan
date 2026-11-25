@@ -123,14 +123,14 @@ class memblock_dtlb_0403_0407_vseq extends memblock_dtlb_0401_0402_vseq;
                 if(g!=1&&!(g==2&&p==1))begin
                     configure_context(g,1);insert_mapping(g,va,pa);
                     drive({u,".io_csr_priv_dmode"},3);drive({u,".io_csr_priv_spvp"},0);cycles(6);
-                    target_request(g,p,va,0,1,1);drive({q,"_bits_isPrefetch"},1);
+                    target_request(g,p,va,0,1,1);drive({q,"_bits_fromHwPrefetch"},1);
                     @(posedge clock_vif.clk);@(negedge clock_vif.clk);drive({q,"_valid"},0);
                     @(posedge clock_vif.clk);compare_result("04.07_prefetch_Hyper_HLVX",g,p,va,0,0,0,0);
                     if(read_hdl($sformatf("%s.io_pmpMode_%0d",u,p),2)!==uvm_hdl_data_t'(3)||
                        read_hdl($sformatf("%s.io_pmp_%0d_bits_cmd",u,p),3)!==uvm_hdl_data_t'(7)||
                        read_hdl($sformatf("%s.io_pmp_%0d_bits_addr",u,p),48)!==uvm_hdl_data_t'(pa))
                         `uvm_error("DTLB0407_PMP","prefetch Hyper/HLVX handoff differs")
-                    @(negedge clock_vif.clk);drive({q,"_bits_isPrefetch"},0);windows_new++;
+                    @(negedge clock_vif.clk);drive({q,"_bits_fromHwPrefetch"},0);windows_new++;
                 end
                 configure_context(g);drive({u,".io_csr_satp_mode"},0);cycles(6);
                 target_request(g,p,va,g==1?1:0,0,0);@(posedge clock_vif.clk);@(negedge clock_vif.clk);drive({q,"_valid"},0);

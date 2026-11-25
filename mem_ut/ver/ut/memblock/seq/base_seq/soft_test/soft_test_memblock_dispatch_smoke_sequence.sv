@@ -8,10 +8,23 @@
 `ifndef SOFT_TEST_MEMBLOCK_DISPATCH_SMOKE_SEQUENCE__SV
 `define SOFT_TEST_MEMBLOCK_DISPATCH_SMOKE_SEQUENCE__SV
 
+// 抽象职责：只为人工提交的框架自测接收提交事实，真实DUT入口仍绑定RM观察者。
+class memblock_soft_commit_observer extends memblock_commit_observer;
+    int unsigned received;
+    virtual function void on_commit(input memblock_commit_event_t event_item);
+        received++;
+    endfunction
+endclass
+
 class soft_test_memblock_dispatch_smoke_sequence extends memblock_dispatch_base_sequence;
 
     int unsigned       dispatch_smoke_trans_num;
     lsq_commit_handler commit_handler;
+    memblock_soft_commit_observer soft_commit_observer;
+    function void bind_soft_commit_observer();
+        soft_commit_observer=new();
+        data.bind_commit_observer(soft_commit_observer);
+    endfunction
 
     `uvm_object_utils(soft_test_memblock_dispatch_smoke_sequence)
 
@@ -55,6 +68,7 @@ task soft_test_memblock_dispatch_smoke_sequence::body();
     commit_handler = lsq_commit_handler::get();
     commit_handler.bind_lsq_ctrl(lsq_ctrl);
     commit_handler.reset_lsqcommit_runtime_state();
+    bind_soft_commit_observer();
     build_directed_main_table();
     admit_lsq_and_route_issue();
     fire_all_issue_items(fired_items);

@@ -95,10 +95,6 @@ class soft_test_memblock_pending_mmio_directed_sequence extends
         input longint unsigned target_sample_seq,
         input string scenario_name
     );
-    extern virtual task wait_for_uncache_guard_sample_watermark(
-        input longint unsigned target_sample_seq,
-        input string scenario_name
-    );
     extern virtual task run_inactive_head_pointer_scenario();
     extern virtual task run_directed_tag_scenario();
     extern virtual task run_monitor_raw_scenario();
@@ -190,6 +186,7 @@ endfunction:new
 
 task soft_test_memblock_pending_mmio_directed_sequence::body();
     ensure_directed_helpers();
+    bind_soft_commit_observer();
     run_inactive_head_pointer_scenario();
     run_directed_tag_scenario();
     run_monitor_raw_scenario();
@@ -737,27 +734,6 @@ task soft_test_memblock_pending_mmio_directed_sequence::wait_for_dut_sample_wate
         @(memblock_sync_pkg::dut_sample_seq);
     end
 endtask:wait_for_dut_sample_watermark
-
-// 抽象职责：仅为 Uncache redirect guard 的 software-only 长等待逐 sample 模拟
-// LSQ timing collector；每个 monitor sample 发布完成后只 drain raw sideband，
-// cancel reconcile 仍由场景完成 shadow restore 后显式推进。
-task soft_test_memblock_pending_mmio_directed_sequence::
-    wait_for_uncache_guard_sample_watermark(
-        input longint unsigned target_sample_seq,
-        input string scenario_name
-    );
-    if (target_sample_seq == 0) begin
-        `uvm_fatal(get_type_name(),
-                   $sformatf("%s requested zero DUT sample watermark", scenario_name))
-    end
-    monitor_adapter.drain_lsq_timing_sidebands();
-    while (memblock_sync_pkg::peek_current_dut_global_sample() < target_sample_seq) begin
-        @(memblock_sync_pkg::dut_sample_seq);
-        uvm_wait_for_nba_region();
-        #0;
-        monitor_adapter.drain_lsq_timing_sidebands();
-    end
-endtask:wait_for_uncache_guard_sample_watermark
 
 task soft_test_memblock_pending_mmio_directed_sequence::build_load_store_table();
     clear_manual_main_table();
@@ -1550,12 +1526,12 @@ task soft_test_memblock_pending_mmio_directed_sequence::
     void'(commit_handler.sync_modeled_head_after_fault_terminal());
     if (commit_handler.fault_head_redirect_intent_pending ||
         commit_handler.fault_head_waiting ||
-        commit_handler.latched_is_store_exception ||
+        !commit_handler.latched_is_store_exception ||
         commit_handler.commit_cursor_uid != 1 ||
         data.active_redirect.valid || data.has_pending_redirect_drive() ||
         data.exception_event_q.size() != 0) begin
         `uvm_fatal(get_type_name(),
-                   "applied exception redirect did not retire duplicate fault intent")
+                   "applied redirect did not retire fault intent or preserve Store exception category")
     end
 
     record_idx = data.find_cancel_record_index_by_id(
@@ -1727,7 +1703,8 @@ endtask:run_store_post_sqdeq_wb_attach_scenario
 
 // 抽象职责：验证 redirect 删除旧 SQ owner 后，SBuffer Uncache 尾响应及其
 // StoreQueue completion 吸收保护期会延长同一个 owner window。场景只调用生产
-// 发布/查询和正式 cancel 应用入口，不直接改 mask、record 或 admission gate。
+// 发布/查询和正式 cancel 应用入口；保护期用局部逻辑 sample 验证，不等待真实
+// monitor 时钟，也不直接改 mask、record、snapshot 或 admission gate。
 task soft_test_memblock_pending_mmio_directed_sequence::
     run_uncache_redirect_window_guard_scenario();
     memblock_uid_t victim_uids[$];
@@ -1743,6 +1720,8 @@ task soft_test_memblock_pending_mmio_directed_sequence::
     longint unsigned anchor_sample;
     longint unsigned a_sample;
     longint unsigned d_sample;
+    // 中文注释：仅作为本软件场景的生命周期函数输入，不推进 DUT 全局采样计数。
+    longint unsigned logical_sample;
     int unsigned post_drain_hold_samples;
     int record_idx;
 
@@ -1814,11 +1793,8 @@ task soft_test_memblock_pending_mmio_directed_sequence::
     end
 
     // 跨越基础 hold sample 后 outstanding 仍无超时；窗口和 admission 必须继续冻结。
-    wait_for_uncache_guard_sample_watermark(
-        data.redirect_deleted_owner_expire_sample + 8,
-        "uncache-window-outstanding");
-    data.service_redirect_deleted_owner_window(
-        memblock_sync_pkg::peek_current_dut_global_sample(), 1'b0);
+    logical_sample = data.redirect_deleted_owner_expire_sample + 8;
+    data.service_redirect_deleted_owner_window(logical_sample, 1'b0);
     if (data.cancel_record_q[record_idx].software_count_finalized ||
         !data.redirect_deleted_owner_window_pending() ||
         !enq.lsq_allocating_admission_blocked()) begin
@@ -1826,7 +1802,7 @@ task soft_test_memblock_pending_mmio_directed_sequence::
                    "Uncache outstanding did not retain redirect window/admission freeze")
     end
 
-    d_sample = memblock_sync_pkg::peek_current_dut_global_sample();
+    d_sample = logical_sample;
     memblock_sync_pkg::publish_sbuffer_uncache_d_complete(4'h3, d_sample);
     memblock_sync_pkg::get_sbuffer_uncache_lifecycle(
         outstanding_mask, last_a_sample, last_d_sample, last_drain_sample);
@@ -1843,11 +1819,8 @@ task soft_test_memblock_pending_mmio_directed_sequence::
                    "Uncache D drain sample prematurely released redirect window")
     end
 
-    wait_for_uncache_guard_sample_watermark(
-        d_sample + post_drain_hold_samples,
-        "uncache-window-post-drain-hold");
-    data.service_redirect_deleted_owner_window(
-        memblock_sync_pkg::peek_current_dut_global_sample(), 1'b0);
+    logical_sample = d_sample + post_drain_hold_samples;
+    data.service_redirect_deleted_owner_window(logical_sample, 1'b0);
     if (data.cancel_record_q[record_idx].software_count_finalized ||
         !data.redirect_deleted_owner_window_pending() ||
         !enq.lsq_allocating_admission_blocked()) begin
@@ -1855,19 +1828,15 @@ task soft_test_memblock_pending_mmio_directed_sequence::
                    "Uncache post-drain hold boundary prematurely released redirect window")
     end
 
-    wait_for_uncache_guard_sample_watermark(
-        d_sample + post_drain_hold_samples + 1,
-        "uncache-window-post-drain-release");
-    data.service_redirect_deleted_owner_window(
-        memblock_sync_pkg::peek_current_dut_global_sample(), 1'b0);
+    logical_sample = d_sample + post_drain_hold_samples + 1;
+    data.service_redirect_deleted_owner_window(logical_sample, 1'b0);
     if (!data.cancel_record_q[record_idx].software_count_finalized ||
         !data.redirect_deleted_owner_window_pending()) begin
         `uvm_fatal(get_type_name(),
                    "post-drain sample did not finalize cancel count while retaining unapplied window")
     end
     enq.apply_pending_lsq_cancels();
-    data.service_redirect_deleted_owner_window(
-        memblock_sync_pkg::peek_current_dut_global_sample(), 1'b0);
+    data.service_redirect_deleted_owner_window(logical_sample, 1'b0);
     if (data.redirect_deleted_owner_window_pending()) begin
         `uvm_fatal(get_type_name(),
                    "applied cancel did not release Uncache-protected owner window")
