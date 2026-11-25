@@ -24,7 +24,9 @@ import utility._
 import utils._
 import xiangshan._
 import xiangshan.backend.Bundles._
-import xiangshan.backend.ctrlblock.{DebugLSIO, DebugLsInfoBundle, LsTopdownInfo, MemCtrl, RedirectGenerator}
+import xiangshan.backend.ctrlblock.{
+  DebugLSIO, DebugLsInfoBundle, LsTopdownInfo, MemCtrl, RedirectGenerator, WritebackWithRedirectDelayQueue
+}
 import xiangshan.backend.datapath.DataConfig.{FpData, IntData, V0Data, VAddrData, VecData, VlData}
 import xiangshan.backend.decode.FusionDecoder
 import xiangshan.backend.dispatch._
@@ -153,28 +155,35 @@ class CtrlBlockImp(
   // Redirect will be RegNext at ExuBlocks and IssueBlocks
   val s2_s4_redirect = RegNextWithEnable(s1_s3_redirect)
 
+  private val writeBackRedirects = Seq(s1_s3_redirect, s2_s4_redirect)
+  private val redirectWriteBackDelay = coreParams.RedirectWriteBackDelay
+  require(redirectWriteBackDelay >= 0, "Redirect writeback delay must be nonnegative")
+
   private val delayedNotFlushedWriteBack = io.fromWB.wbData.map(x => {
     val valid = x.valid
-    val killedByOlder = x.bits.robIdx.needFlush(Seq(s1_s3_redirect, s2_s4_redirect))
+    val killedByOlder = x.bits.robIdx.needFlush(writeBackRedirects)
     val delayed = Wire(Valid(new WriteBackRobBundle(x.bits.params, backendParams)))
     delayed.valid := GatedValidRegNext(valid && !killedByOlder)
     delayed.bits := RegEnable(x.bits, x.valid)
     delayed.bits.perfDebugInfo.foreach(_.writebackTime := GTimer())
-    delayed
+
+    if (redirectWriteBackDelay > 0 && delayed.bits.redirect.nonEmpty) {
+      // To prevent younger instructions from committing before the redirect takes effect,
+      // the redirecting instruction's writeback must reach the ROB in the same cycle as its redirect or later.
+      // TODO: Integrate with the ROB's slotNeedFlush mechanism to remove this delay logic.
+      val delayQueue = Module(new WritebackWithRedirectDelayQueue(x.bits.params, backendParams, redirectWriteBackDelay))
+      delayQueue.io.in := delayed
+      delayQueue.io.redirects := VecInit(writeBackRedirects)
+      delayQueue.io.out
+    } else {
+      delayed
+    }
   }).toSeq
-  private val delayedWriteBack = Wire(chiselTypeOf(io.fromWB.wbData))
-  delayedWriteBack.zipWithIndex.map{ case (x,i) =>
-    x.valid := GatedValidRegNext(io.fromWB.wbData(i).valid)
-    x.bits := delayedNotFlushedWriteBack(i).bits
-  }
-  val delayedNotFlushedWriteBackNeedFlush = Wire(Vec(params.getWrite2RobSize(_.needExceptionGen), Bool()))
-  delayedNotFlushedWriteBackNeedFlush := delayedNotFlushedWriteBack.filter(_.bits.params.needExceptionGen).map{ x =>
-    x.bits.exceptionVec.orR || x.bits.flushPipe.getOrElse(false.B) || x.bits.replay.getOrElse(false.B)
-  }
 
   val needPerfCounterExuName = Seq("ALU", "BJU", "LDU", "FEX", "STA", "STD")
+  private val delayedWriteBackValid = io.fromWB.wbData.map(wb => GatedValidRegNext(wb.valid))
   needPerfCounterExuName.map { name =>
-    val exuWBValid = params.allExuParams.zip(delayedWriteBack).filter(_._1.name.contains(name)).map(_._2).map(_.valid)
+    val exuWBValid = params.allExuParams.zip(delayedWriteBackValid).filter(_._1.name.contains(name)).map(_._2)
     val exuNum = exuWBValid.size
     for (i <- 0 to exuNum) {
       XSPerfAccumulate(s"${name}_SameWBNum_$i", PopCount(exuWBValid) === i.U)
@@ -835,8 +844,6 @@ class CtrlBlockImp(
   rob.in.hartId := io.fromTop.hartId
   rob.in.redirect := s1_s3_redirect
   rob.in.writeback := delayedNotFlushedWriteBack
-  rob.in.exuWriteback := delayedWriteBack
-  rob.in.writebackNeedFlush := delayedNotFlushedWriteBackNeedFlush
   rob.out.readGPAMemData := gpaMem.io.exceptionReadData
   rob.in.fromVecExcpMod.busy := io.fromVecExcpMod.busy
 
