@@ -160,3 +160,16 @@ size最小方案独立review通过后完成实施，原seed6112424完整重新�
 实际恢复启动和后续停止点以campaign_state.tsv及新controller记录为准，不能把修复完成当成整个campaign完成。
 
 005收尾补充：相邻000、074及199均已严格PASS，199完成10000主表项；恢复控制器独立review PASS，原seed及命令冻结不变。修复源码与文档将单独本地提交，随后实际启动after005计划。
+
+
+## 2026-11-25 正式回归021既有RTL阻塞与后续恢复
+
+040及000–012各100 seed严格通过，累计1400/20800；005含原FAIL2专项及正式恢复98，未重复记账。
+021的首3个原seed在STA0 trigger来源检查失败，剩余97未启动；原首seed1975115625保持原MAIN10000重新编译debug，同1946.050ns复现。
+两轮独立定责及主agent复核确认与W38既有MAB parent trigger遗漏同根；详见W38原章节本次复现补记，未新建重复Buglist。
+
+021不修改RTL或checker，也不调整跨16B激励，100个原名额及全部失败/未启动证据保留。
+根据用户已有问题继续的要求，新after021恢复计划只运行022起193组19300个原seed，首组fresh compile，后续复用同mode产物；
+monitor/record/error-limit1、jobs20、timeout1e8、实际请求数均保持。旧after005执行计划不重跑。
+计数恒为1400已PASS+100已知阻塞+19300待执行=20800；后续全通过也不能将整个campaign写成COMPLETE。
+新计划路径：`/nfs/home/lixiangrui/.tmp/basic_campaign_20261124/after021_resume_plan/manifest.json`；实际启动、首错与进度以新controller/ledger为准。
