@@ -509,3 +509,13 @@ observer_check_final_store 原来：等live readiness，读当前live overlay逐
 本次仅完成实现与19项专项验收；正式208组×100名额=20800次尚未完成，原seed只计040组1次，剩余20799次仍须按原manifest恢复。不得把本状态标成整个正式campaign的COMPLETE；8个既定RTL关联排除项保持。
 
 最新证据：`virt_soft_final_4`、`original_seed_final_4`、`special_final_4`，统一位于`~/.tmp/public_translation_plan_20261124`；`final_runner_v4_plan/complete.json`与19项outcomes逐一核验。历史失败与执行补充原文保留，不作为当前阻塞状态。
+
+## 归档后正式回归补充（IMPLEMENTATION_DELTA，2026-11-25）
+
+13. [IMPLEMENTATION_DELTA] 正式005固定3条取消场景在313.3ns复现快照depth15/bound14。独立review及
+主agent NPI复核确认定向注入端仍写旧redirect队列，而backend模式只消费公共帧；真实redirect全程为0。
+仅将`drive_directed_redirect_when_ready()`改为公共`submit_redirect_intent()`及自身accepted/canceled通知
+消费；保留原主表、victim检查、非零取消检查、容量14、RM及RTL。方案和独立责任分类报告：
+`~/.tmp/public_translation_plan_20261124/failure005_classification_proposal_review.md`。
+这不是归档前原方案已有实现；属于本轮正式回归已授权测试框架适配修复，原两个seed fresh compile复测
+与独立实现review均已PASS，独立动态review亦PASS；相邻专项完成后恢复005剩余98名额。既有600个PASS和旧失败证据保持，正式总数20800不变。

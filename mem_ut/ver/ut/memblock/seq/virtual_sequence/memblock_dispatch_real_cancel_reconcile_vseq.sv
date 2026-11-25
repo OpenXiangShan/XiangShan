@@ -10,7 +10,7 @@
 
 class memblock_dispatch_real_cancel_reconcile_vseq extends memblock_dispatch_real_smoke_vseq;
 
-    // 中文注释：redirect_injected 只记录本 directed 场景是否完成真实接口注入；
+    // 中文注释：redirect_injected 只记录本 directed 请求是否获得公共运输批准；
     // background_responders_done 只在三个 responder 都从无 inflight 边界自然返回后置位。
     // 两者不参与公共 pass/fail、cancel 计数或 global-stop 判定。
     bit redirect_injected;
@@ -171,6 +171,8 @@ task memblock_dispatch_real_cancel_reconcile_vseq::drive_directed_redirect_when_
         status_transaction victim_load_status;
         status_transaction victim_store_status;
         memblock_redirect_payload_t redirect;
+        int unsigned intent_id;
+        int unsigned accepted_wait_cycles;
 
         @(negedge service_vif.clk);
         if (service_vif.rst_n !== 1'b1 ||
@@ -245,18 +247,35 @@ task memblock_dispatch_real_cancel_reconcile_vseq::drive_directed_redirect_when_
             `uvm_fatal(get_type_name(), "directed redirect does not cover both younger victims")
         end
 
-        // request_redirect_flush() 建立 framework record/freeze；redirect responder 随后
-        // 从 drive queue 取同一 payload 并真实驱动 DUT。这里不伪造 monitor sideband。
-        data.request_redirect_flush(redirect);
-        data.push_redirect_drive(redirect);
-        redirect_injected = 1'b1;
-        `uvm_info(get_type_name(),
-                  $sformatf("injected flushAfter redirect at ROB=%0d/%0d after %0d service cycles",
-                            redirect.rob_key.flag,
-                            redirect.rob_key.value,
-                            wait_cycles),
-                  UVM_LOW)
-        return;
+        // 中文注释：定向线程只提交意图；公共仲裁和后端周期帧共同批准后才建立
+        // cancel record/freeze 并运输真实输入。不得写入后端模式不消费的旧drive queue。
+        // 消费本请求的批准通知后退出，真实输入与非零取消仍由monitor及最终对账证明。
+        if (!data.submit_redirect_intent(0, redirect, intent_id)) begin
+            `uvm_fatal(get_type_name(), "failed to submit directed redirect intent")
+        end
+        accepted_wait_cycles = 0;
+        forever begin
+            if (data.consume_redirect_intent_accepted(intent_id)) begin
+                redirect_injected = 1'b1;
+                `uvm_info(get_type_name(),
+                          $sformatf("approved directed flushAfter intent=%0d at ROB=%0d/%0d after %0d wait cycles",
+                                    intent_id, redirect.rob_key.flag,
+                                    redirect.rob_key.value, accepted_wait_cycles),
+                          UVM_LOW)
+                return;
+            end
+            if (data.consume_redirect_intent_canceled(intent_id)) begin
+                `uvm_fatal(get_type_name(), "directed redirect intent was canceled")
+            end
+            if (data.is_global_stop_requested()) begin
+                `uvm_fatal(get_type_name(), "global stop arrived before directed redirect approval")
+            end
+            if (accepted_wait_cycles >= 256) begin
+                `uvm_fatal(get_type_name(), "timeout waiting for directed redirect approval")
+            end
+            @(negedge service_vif.clk);
+            accepted_wait_cycles++;
+        end
     end
 endtask:drive_directed_redirect_when_ready
 

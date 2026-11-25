@@ -146,3 +146,17 @@ size最小方案独立review通过后完成实施，原seed6112424完整重新�
 本次仅完成实现与19项专项验收；正式208组×100名额=20800次尚未完成，原seed只计040组1次，剩余20799次仍须按原manifest恢复。不得把本状态标成整个正式campaign的COMPLETE；8个既定RTL关联排除项保持。
 
 当前不是等待授权或分析阻塞：用户授权范围内的修复、独立review和专项验收均已完成；原040组FAIL1/ABORTED9/未启动90仅保留为历史，原seed最新PASS计1名额，9个ABORTED与90个未启动仍按原seed恢复。正式campaign实际启动、完成和停止状态由原控制器独立记录；此处不代写RUNNING或COMPLETE。
+
+## 2026-11-25 正式回归005暂停与修复
+
+040、000、001、002、003、004已各完成100 seed，共600/20800；040每seed均10000主表项，固定场景保持原规模。
+005原seed1758590809及1546005922在313.300ns报取消快照depth15/bound14，原批联停收敛、其余98未启动。
+原参数debug同点复现，独立review及主agent NPI确认定向线程仍写旧redirect队列，实际redirect始终为0；属于测试框架适配遗漏。
+仅将定向注入端改为现有公共intent并消费自身批准通知，保留3条主表、全部victim保护、非零LQ/SQ检查和容量14。
+原两个seed在shared_ctx_decoupled_005_fixed fresh compile全部PASS，controller rc0、UVM0、unknown0，有效参数与原批字节一致。
+结果：`/nfs/home/lixiangrui/.tmp/public_translation_plan_20261124/failure005_original_retest1`。
+专项不重复计数，恢复放行后已通过应为602、剩余20198；新计划为after005_resume_plan，旧执行目录与失败证据不覆盖。
+实施review：`AI_DOC/plan/test_framework/review_doc/undo/memblock_directed_cancel_intent_implementation_review_20261125.md`。
+实际恢复启动和后续停止点以campaign_state.tsv及新controller记录为准，不能把修复完成当成整个campaign完成。
+
+005收尾补充：相邻000、074及199均已严格PASS，199完成10000主表项；恢复控制器独立review PASS，原seed及命令冻结不变。修复源码与文档将单独本地提交，随后实际启动after005计划。

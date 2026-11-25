@@ -25,6 +25,9 @@
 | `automatic phase objection` | sequence自身可选的自动raise/drop机制，不是顶层phase保活唯一来源 | cancel vseq `set_automatic_phase_objection(1'b1)` | 可覆盖局部sequence生命周期，但外层testcase objection仍在整个`start()`期间保持 |
 | `software-only directed` | 只在virtual sequencer上运行公共owner API检查、不启动业务agent sequence的专项入口 | `memblock_pending_mmio_directed_vseq` | 覆盖normal raw、LOAD `R/R+1`旧行为、`R+2`严格历史证明和精确expected-fatal |
 
+| `redirect intent / accepted ack` | 定向请求及公共控制器批准通知，批准不等于DUT已采样 | `submit_redirect_intent()`、`consume_redirect_intent_accepted()` | UID0提交一次请求，批准后消费自己的通知 |
+| `backend frame` | LSQ控制和redirect在共同未来边沿运输的不可变单元 | `memblock_backend_cycle_scheduler` | scheduler批准后才建立取消记录和真实输入 |
+
 ### 1.2 核心对象
 
 - `basicTest`：固定testcase入口，创建env、读取`+VSEQ_MAIN`、查找目标wrapper，并在`main_phase()`显式创建和启动vseq。
@@ -75,7 +78,7 @@ flowchart TD
     CR0 --> CR1[start_background_responders join_none]
     CR0 --> CR2[start_core_dispatch_flow plus directed redirect barrier]
     CR2 --> CR3[wait DUT-visible uid1/uid2 reservations]
-    CR3 --> CR4[request_redirect_flush + push_redirect_drive]
+    CR3 --> CR4[submit_redirect_intent + consume accepted ack]
     CR4 --> CR5[per-epoch cancel reconcile]
     CR5 --> CR6[all core sequences join]
     CR6 --> CR7[check nonzero LQ/SQ match coverage]
@@ -116,7 +119,8 @@ flowchart TD
 4. cancel reconcile专项：
    testcase objection覆盖完整顶层start；子vseq现有automatic objection只属于sequence内部生命周期；
    directed main sequence建立anchor load、victim load和victim store；
-   barrier等待两个victim的LSQ reservation都被真实DUT sample，再注入flushAfter redirect；
+   barrier等待两个victim的LSQ reservation都被真实DUT sample，提交一次公共flushAfter意图；
+   公共handler与scheduler批准共同运输后，barrier消费自己的批准通知；真实输入仍由monitor锚定；
    公共flow完成逐epochsoftware-vs-DUT cancel对账和uid reissue；
    core join后检查LQ/SQ非零匹配计数；
    wait_for_background_responders确认三个responder自然退出后，vseq才返回。
@@ -415,9 +419,19 @@ join
 - `lsq_reservation_sample_valid=1`。
 - 尚未issue/writeback/deq/terminal。
 
-满足后，以uid0 ROB key构造flushAfter redirect，调用`request_redirect_flush()`与
-`push_redirect_drive()`。它不伪造monitor anchor或DUT cancel snapshot；后两者必须来自真实interface
-采样。
+抽象功能描述：`drive_directed_redirect_when_ready()`在两笔victim满足上述条件时向公共控制器
+提交UID0的flushAfter意图，并消费自身批准通知；实际共同运输及取消计数由公共闭环处理。
+
+满足后，以uid0 ROB key构造原flushAfter payload，仅调用一次`submit_redirect_intent(0, redirect, intent_id)`。
+中文文字伪代码：提交失败立即报错；否则循环先消费自己的accepted通知，成功则置`redirect_injected`
+并返回；若消费到canceled通知、遇到global stop或等待256拍仍未批准，则报错。其余情况等待下一个
+service时钟下降沿再检查。accepted通知只表示scheduler批准了该请求，不表示真实输入已经采样。
+`submit_redirect_intent()`负责补齐当前动态身份并进入原仲裁；`consume_redirect_intent_accepted()`删除
+该意图的批准通知，使最终排空不会遗留通知；取消通知消费函数同样删除自身通知后由场景报告失败。
+
+公共handler仲裁后保存在backend reserved事件中，scheduler等双worker准备好才建立cancel record并运输
+共同帧。真实monitor anchor和DUT cancel snapshot仍来自interface采样；最终非零LQ/SQ检查和终检
+证明实际完成。定向线程不再写旧drive queue，不额外创建worker或RM门禁。
 
 ### 7.3 coverage与自然退出
 

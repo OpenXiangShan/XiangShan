@@ -36,6 +36,8 @@ IQ feedback/replay 的专项边界见
 | `observed cancel` | DUT 在目标 sample 输出的 cancel 数量 | `observed_cancel_lq_count/sq_count` | 只核对，不再次调用 `cancel_lq/cancel_sq` |
 | `later-split owner` | 跨页 Load 后续拆分请求的 UID/动态代次/翻译 token 记录 | `later_split_tlb_record_by_uid` | redirect 后旧 response 仍持有原对象句柄，必须显式标记取消 |
 | `deleted owner window` | redirect删除前保存的LSQ位置及旧实例身份的临时窗口 | `redirect_deleted_*_owner_by_key` | 晚到deq扣减本记录暂定取消量 |
+| `redirect intent / accepted ack` | 待公共仲裁的请求及其批准通知；通知不等于真实输入 | `submit_redirect_intent()`、accepted map | UID0定向请求只提交一次，并消费自己的通知 |
+| `backend frame` | LSQ控制和redirect的共同运输单元 | `memblock_backend_cycle_scheduler` | 双worker就绪后才建立记录并批准 |
 | `deferred FIFO` | 等待完整LQ/SQ联合应用的ctrl事实队列 | `deferred_raw_ctrl_q` | 旧store等待STD时保留，不要求它阻塞无关取消记录 |
 
 本 flow 的 recovery 来源仍是 DUT output `memoryViolation`。redirect agent monitor 采样的是测试框架
@@ -598,9 +600,11 @@ raw/status 后才关闭 monitor capture，防止测试在未对账时静默结�
 ### 8.3 `memblock_dispatch_real_cancel_reconcile_vseq`
 
 该directed vseq建立三笔真实transaction：uid0为redirect anchor，uid1 load和uid2 store为年轻victim。
-它等待uid1/uid2 reservation都达到`DUT_VISIBLE`且尚未issue/writeback/deq，然后调用
-`request_redirect_flush()`和`push_redirect_drive()`注入真实redirect。场景要求至少完成一次非零LQ和
-一次非零SQ reconcile匹配。
+它等待uid1/uid2 reservation都达到`DUT_VISIBLE`且尚未issue/writeback/deq，然后向公共
+`submit_redirect_intent()`提交UID0的flushAfter请求，并等待、消费自己的批准通知。
+后端scheduler双边批准时才调用`request_redirect_flush()`建立记录并运输真实输入；定向端不再向旧
+`pending_redirect_drive_q`投递。批准通知不充当真实anchor；场景原有非零LQ和非零SQ reconcile及
+最终排空检查继续证明真实驱动完成。取消通知或256拍未批准仍立即报错。
 
 父、子vseq均通过`uvm_do_on`在virtual sequencer对应agent sequencer上启动；DCache、SBuffer和redirect
 responder在global stop且各自无inflight后发送安全idle并自然返回。cancel vseq等待
