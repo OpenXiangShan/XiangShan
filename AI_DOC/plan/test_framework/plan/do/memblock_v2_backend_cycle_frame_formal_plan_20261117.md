@@ -924,3 +924,12 @@ fault frame确认S: 冻结身份，插入target=S+2等待槽
 波形依据：Store PF 的 `U_MEMBLOCK.io_ooo_to_mem_isStoreException` 与 `U_MEMBLOCK.io_redirect_valid` 同在1030.850ns驱动边沿E变为1，redirect在1035.600ns下个驱动边沿清零。DUT输入采样S为1035.600ns边沿前；地址输出在1040.350ns边沿后成为0x8e711a80，因此1045.100ns边沿前S+2连续raw可见。类别保持为1。注意top_tb同名reg在force连接下不是DUT实际值，波形必须看U_MEMBLOCK真实端口；本轮已按真实端口核对。
 
 证据边界：没有宣称穷举全部交错。真实违例产生且带非零older Store提交、reset发生于主尾中间、flushSb逐个等待窗口及标量misalign端到端均需后续回归继续扩展；当前用生产helper与真实运输分层验证共同合同。全basicTest回归按用户要求在三项完成后统一执行。
+
+
+## 回归修正：同批覆盖反馈保留 IQ 成功事实（2026-11-25）
+
+022首错确认：同批redirect丢弃STA IQ成功后，PREPARING/READY阶段尚无active owner，后到真实WB仍被接纳却误报顺序错误。共同发布合同不变；不把pending意图提前解释为生效冲刷。
+
+`dispatch_monitor_batch_handler::process_monitor_event_batch()`抽象职责仍是同拍事件仲裁。本次在同批覆盖分支中，仅对STA来源/目标、纯IQ有效且hit、无failed/replay/fault/realWB、真实STA写回模式开启的事件，调用原`mark_issue_feedback_success`保存当前issue/replay的接受事实，随后仍执行原drop。该helper只设置事实位及诊断时刻，失败保持原丢弃；不调用可产生兼容完成的handler。active分支仍过滤覆盖事件，replay/flush/reset按原逻辑清位。未新增恢复owner、pending状态、队列、扫描、参数或driver控制。
+
+独立方案评审、源码片段、中文控制流与验证见 `AI_DOC/plan/test_framework/review_doc/undo/memblock_pending_redirect_iq_fact_implementation_review_20261125.md`；W48测试框架Buglist记录原seed878948380的同点证据及复测状态。

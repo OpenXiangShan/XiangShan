@@ -2018,3 +2018,32 @@ memoryViolation redirect 同批覆盖 writeback：
   apply_redirect_flush在active map删除前以REDIRECT reason关闭被覆盖uid token，再清旧
   动态状态并回滚admission边界，后续重新admission/issue注册新token。
 ```
+
+
+## 31. 同批覆盖的 STA IQ 成功事实（2026-11-25）
+
+抽象功能描述：`dispatch_monitor_batch_handler::process_monitor_event_batch()`在既有同拍redirect-first分支保存真实STA接受事实，防止尚待运输的redirect使后到WB丢失合法顺序证据；其完成、重发和恢复所有权仍由原路径持有。
+
+源码位置：`mem_ut/ver/ut/memblock/seq/base_seq_help/dispatch_monitor_batch_handler.sv`，同批覆盖分支。
+
+```systemverilog
+                    // 中文注释：待发布redirect不能抹掉已发生的当前STA IQ成功事实。
+                    // 仅保存供后到真实WB检查顺序的标记；仍执行下面的drop，
+                    // 不进入兼容完成/replay入口，不提前建立redirect owner。
+                    if (normalized_events[idx].source == MEMBLOCK_WB_EVENT_SOURCE_STA_FEEDBACK &&
+                        normalized_events[idx].target == MEMBLOCK_ISSUE_TARGET_STA &&
+                        normalized_events[idx].iq_feedback_valid &&
+                        normalized_events[idx].iq_feedback_hit &&
+                        !normalized_events[idx].iq_feedback_failed &&
+                        !event_is_replay(normalized_events[idx]) &&
+                        !event_has_fault(normalized_events[idx]) &&
+                        !normalized_events[idx].real_wb_valid &&
+                        writeback_handler.target_real_wb_pass_enabled(MEMBLOCK_ISSUE_TARGET_STA)) begin
+                        void'(data.mark_issue_feedback_success(
+                            normalized_events[idx].uid, MEMBLOCK_ISSUE_TARGET_STA,
+                            normalized_events[idx].issue_epoch,
+                            normalized_events[idx].replay_seq, normalized_events[idx].cycle));
+                    end
+```
+
+中文伪代码：先按原ROB范围认定事件被同批redirect覆盖；只接受来源/目标为STA、IQ有效成功且没有失败、replay、异常或realWB的纯事实，并要求真实STA写回模式。调用原记录函数时传递事件自己的issue/replay，拒绝旧实例，不将当前状态代换为旧事件身份。调用之后仍进入原drop，不能产生pass或replay。既有helper只设置成功位和诊断时刻；后续正常WB读取该位执行原STA_ORDER，随后仍以真实完成决定STA pass。active阶段覆盖IQ/WB均沿原过滤，flush/replay/reset清位。兼容模式不经过此新增逻辑，不会提前闭环。完整实现与验证见对应20261125专项review。

@@ -349,6 +349,23 @@ class dispatch_monitor_batch_handler extends uvm_object;
                     continue;
                 end
                 if (event_covered_by_redirect(normalized_events[idx], selected_redirect)) begin
+                    // 中文注释：待发布redirect不能抹掉已发生的当前STA IQ成功事实。
+                    // 仅保存供后到真实WB检查顺序的标记；仍执行下面的drop，
+                    // 不进入兼容完成/replay入口，不提前建立redirect owner。
+                    if (normalized_events[idx].source == MEMBLOCK_WB_EVENT_SOURCE_STA_FEEDBACK &&
+                        normalized_events[idx].target == MEMBLOCK_ISSUE_TARGET_STA &&
+                        normalized_events[idx].iq_feedback_valid &&
+                        normalized_events[idx].iq_feedback_hit &&
+                        !normalized_events[idx].iq_feedback_failed &&
+                        !event_is_replay(normalized_events[idx]) &&
+                        !event_has_fault(normalized_events[idx]) &&
+                        !normalized_events[idx].real_wb_valid &&
+                        writeback_handler.target_real_wb_pass_enabled(MEMBLOCK_ISSUE_TARGET_STA)) begin
+                        void'(data.mark_issue_feedback_success(
+                            normalized_events[idx].uid, MEMBLOCK_ISSUE_TARGET_STA,
+                            normalized_events[idx].issue_epoch,
+                            normalized_events[idx].replay_seq, normalized_events[idx].cycle));
+                    end
                     `uvm_info("DISP_MON_BATCH",
                               $sformatf("drop same-batch event covered by oldest redirect uid=%0d source=%0d rob=%0d/%0d",
                                         normalized_events[idx].uid,
