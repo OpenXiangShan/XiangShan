@@ -680,9 +680,6 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   out.exception.bits.vls := RegEnable(excpUopInfo.isVectorMemory, excpHappen)
   out.exception.bits.trigger := RegEnable(excpState.bits.trigger, excpHappen)
 
-  // Difftest drives this observation gate in the section below.
-  val diffTrapPending = WireDefault(false.B)
-
   // data will be one cycle after valid
   out.readGPAMemAddr.valid := excpHappen
   out.readGPAMemAddr.bits.ftqPtr := excpState.bits.ftqPtr
@@ -796,32 +793,16 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   /**
    * Retirement eligibility
    */
-  val deqFlushBlockCounter = Reg(UInt(3.W))
-  val deqFlushBlock = deqFlushBlockCounter(0)
   val deqHasCommitted = out.commits.isCommit && out.commits.commitValid(0)
-  // TODO *** WARNING ***
-  // Blocking commit. Don't change this before we fully understand the logic.
-  val deqHitRedirectReg = RegNext(in.redirect.valid && in.redirect.bits.robIdx.isSameEntry(deqPtr)) ||
-    RegNext(RegNext(in.redirect.valid && in.redirect.bits.robIdx.isSameEntry(deqPtr)))
-  val criticalErrorState = in.csr.criticalErrorState
-  when(deqNeedFlush && deqHitRedirectReg){
-    deqFlushBlockCounter := "b111".U
-  }.otherwise{
-    deqFlushBlockCounter := deqFlushBlockCounter >> 1.U
-  }
-
   when(deqHasCommitted){
     deqHasFlushed := false.B
   }.elsewhen(deqNeedFlush && out.flushOut.valid && !out.flushOut.bits.flushItself()){
     deqHasFlushed := true.B
   }
 
-  val traceBlock = out.trace.blockCommit
-  val blockCommit = lastCycleFlush || hasWFI || in.redirect.valid ||
-    (deqNeedFlush && !deqHasFlushed) || deqFlushBlock || criticalErrorState || traceBlock
-
-  out.commits.isWalk := walkState
-  out.commits.isCommit := normalState && !blockCommit
+  // Difftest drives this observation gate in the section below.
+  // FIXME: diffTrapPending is simulation signal but affect after-silicon behavior
+  val diffTrapPending = WireDefault(false.B)
 
   val walk_v = VecInit(walkingPtrVec.map(ptr => robEntries(ptr.value).valid))
   val commit_vDeqGroup = VecInit(deqEntriesBankOrder.map(_.commit_v))
@@ -830,8 +811,17 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   val allowOnlyOneCommit = VecInit(deqEntriesBankOrder.map(x =>
     x.commit_v && (x.slotNeedFlush(0) || x.slotNeedFlush(1) && CompressType.isNotNORMAL(x.entryPairType))
   )).asUInt.orR || intrBitSetReg || diffTrapPending
+
   // for instructions that may block others, we don't allow them to commit
-  out.commits.commitValid := PriorityMux(commitValidThisLine, (0 until CommitWidth).map(i => (commitValidThisLine.asUInt >> i).asUInt.asTypeOf(out.commits.commitValid)))
+  val blockCommit = lastCycleFlush || hasWFI || in.redirect.valid ||
+    (deqNeedFlush && !deqHasFlushed) ||
+    in.csr.criticalErrorState || out.trace.blockCommit
+
+  out.commits.isWalk := walkState
+  out.commits.isCommit := normalState && !blockCommit
+  out.commits.commitValid := PriorityMux(commitValidThisLine, (0 until CommitWidth).map(i =>
+    (commitValidThisLine.asUInt >> i).asUInt.asTypeOf(out.commits.commitValid))
+  )
 
   for (i <- 0 until CommitWidth) {
     // defaults: state === s_idle and instructions commit
