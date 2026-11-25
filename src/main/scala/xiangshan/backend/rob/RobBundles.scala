@@ -58,20 +58,20 @@ class RobEntryBundle(implicit p: Parameters) extends XSBundle {
   def isWritebacked: Bool = !formerNumWb.orR && !latterNumWb.orR
 
   def connectEnq(robEnq: EnqRobUop): Unit = {
+    this.valid := true.B
     this.entryPairType := robEnq.entryPairType
-
+    this.formerNumWb := robEnq.formerNumWb
+    this.latterNumWb := robEnq.latterNumWb
     this.complexSlotHasDest := robEnq.complexSlotHasDest
-
+    this.vls := robEnq.isVectorMemory
+    this.interruptSafe := robEnq.interruptSafe
     this.ftqIdx := robEnq.ftqPtr
     this.ftqOffset := robEnq.ftqOffset
     this.slotHeadRvcMask := robEnq.slotHeadRvcMask
     this.predTaken := robEnq.predTaken
     this.needVTB := robEnq.isVset
-    this.vls := robEnq.isVectorMemory
-    this.interruptSafe := robEnq.interruptSafe
-    this.slotNeedFlush := robEnq.slotNeedFlush
-    // trace
     this.traceBlockInPipe := robEnq.traceBlockInPipe
+    this.slotNeedFlush := robEnq.slotNeedFlush
   }
 }
 
@@ -92,8 +92,8 @@ class RobSlotInfo(implicit p: Parameters) extends XSBundle {
 }
 
 class RobCommitEntryBundle(implicit p: Parameters) extends XSBundle {
-  val commit_v = Bool()
-  val commit_w = Bool()
+  val valid = Bool()
+  val allWritebacked = Bool()
   val entryPairType = CompressType()
   val realDestSize = UInt(log2Up(MaxUopSize + 1).W)
   val interruptSafe = Bool()
@@ -121,10 +121,10 @@ class RobCommitEntryBundle(implicit p: Parameters) extends XSBundle {
 
   def connectCommitEntry(
     robEntry: RobEntryBundle,
-    commitW: Bool
+    allWritebacked: Bool
   ): Unit = {
-    this.commit_v := robEntry.valid
-    this.commit_w := commitW
+    this.valid := robEntry.valid
+    this.allWritebacked := allWritebacked
     this.entryPairType := robEntry.entryPairType
     this.realDestSize := robEntry.realDestSize
     this.interruptSafe := robEntry.interruptSafe
