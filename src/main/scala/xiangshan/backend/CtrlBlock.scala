@@ -753,7 +753,6 @@ class CtrlBlockImp(
   enqRob.canAccept := rob.in.enq.canAccept
   enqRob.canAcceptForDispatch := rob.in.enq.canAcceptForDispatch
   enqRob.isEmpty := rob.in.enq.isEmpty
-  enqRob.needAlloc := RegNext(dispatch.io.enqRob.needAlloc)
   enqRob.req.zip(dispatch.io.enqRob.req).map { case (sink, source) =>
     sink.valid := RegNext(source.valid && !rob.in.redirect.valid) && !s1_s3_redirect.valid
     sink.bits := RegEnable(source.bits, source.valid)
@@ -761,7 +760,6 @@ class CtrlBlockImp(
   dispatch.io.enqRob.canAccept := enqRob.canAcceptForDispatch && !enqRob.req.map(x => x.valid && x.bits.blockBackward && enqRob.canAccept).reduce(_ || _)
   dispatch.io.enqRob.canAcceptForDispatch := enqRob.canAcceptForDispatch
   dispatch.io.enqRob.isEmpty := enqRob.isEmpty && !enqRob.req.map(_.valid).reduce(_ || _)
-  rob.in.enq.needAlloc := enqRob.needAlloc
   rob.in.enq.req := enqRob.req
 
   // Cover every holding stage from the IBuffer handoff through ROB enqueue.
@@ -847,14 +845,11 @@ class CtrlBlockImp(
   // rob to int block
   rob.in.csr.intrBitSet := io.robio.csr.intrBitSet
   rob.in.csr.trapTarget := io.robio.csr.trapTarget
-  rob.in.csr.wfiEvent := io.robio.csr.wfiEvent
-  rob.in.csr.criticalErrorState := io.robio.csr.criticalErrorState
   io.robio.csr.fflags := rob.out.csr.fflags
   io.robio.csr.vxsat := rob.out.csr.vxsat
   io.robio.csr.vstart := rob.out.csr.vstart
   io.robio.csr.dirtyFs := rob.out.csr.dirtyFs
   io.robio.csr.dirtyVs := rob.out.csr.dirtyVs
-  io.robio.csr.perfinfo := rob.out.csr.perfinfo
   // When wfi is disabled, it will not block ROB commit.
   rob.in.csr.wfiEvent := io.robio.csr.wfiEvent
   rob.in.wfiEnable := decode.in.fromCSR.custom.wfiEnable

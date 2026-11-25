@@ -81,7 +81,6 @@ class RobEntryBundle(implicit p: Parameters) extends XSBundle {
   val latterNumWb = UInt(LatterNumWbWidth.W)
   val realDestSize = UInt(log2Up(MaxUopSize + 1).W)
   val complexSlotHasDest = UInt(1.W)
-  val entryHasStore = Bool()
 
   val vls = Bool()
   val interruptSafe = Bool()
@@ -129,14 +128,12 @@ class RobEntryBundle(implicit p: Parameters) extends XSBundle {
   val topdownCancelTimeFixVec = OptionWrapper(backendParams.debugEn, Vec(IQCancelSource.num, UInt(XLEN.W)))
 
   def isWritebacked: Bool = !formerNumWb.orR && !latterNumWb.orR
-  def isUopWritebacked: Bool = isWritebacked
 
   def connectEnq(robEnq: EnqRobUop): Unit = {
     this.entryPairType := robEnq.entryPairType
     this.noCompressReason := robEnq.noCompressReason
 
     this.complexSlotHasDest := robEnq.complexSlotHasDest
-    this.entryHasStore := robEnq.entryHasStore
 
     this.commitType := robEnq.commitType
     this.ftqIdx := robEnq.ftqPtr
@@ -181,7 +178,6 @@ class RobEntryBundle(implicit p: Parameters) extends XSBundle {
 }
 
 class RobCommitEntryBundle(implicit p: Parameters) extends XSBundle {
-  val walk_v = Bool()
   val commit_v = Bool()
   val commit_w = Bool()
   val entryPairType = CompressType()
@@ -194,7 +190,6 @@ class RobCommitEntryBundle(implicit p: Parameters) extends XSBundle {
   val isVls = Bool()
   val vls = Bool()
   val commitType = CommitType()
-  val entryHasStore = Bool()
   val ftqIdx = new FtqPtr
   val ftqOffset = UInt(FetchBlockInstOffsetWidth.W)
 
@@ -216,7 +211,6 @@ class RobCommitEntryBundle(implicit p: Parameters) extends XSBundle {
     robEntry: RobEntryBundle,
     commitW: Bool
   ): Unit = {
-    this.walk_v := robEntry.valid
     this.commit_v := robEntry.valid
     this.commit_w := commitW
     this.entryPairType := robEntry.entryPairType
@@ -232,7 +226,6 @@ class RobCommitEntryBundle(implicit p: Parameters) extends XSBundle {
     this.ftqIdx := robEntry.ftqIdx
     this.ftqOffset := robEntry.ftqOffset
     this.commitType := robEntry.commitType
-    this.entryHasStore := robEntry.entryHasStore
     this.slotNeedFlush := robEntry.slotNeedFlush
     this.traceBlockInPipe := robEntry.traceBlockInPipe
     this.formerTraceIretire := robEntry.formerTraceBlockInPipe.iretire
@@ -280,15 +273,6 @@ class RobExceptionInfo(exceptList: Seq[Int]=ExceptionNO.all)(implicit p: Paramet
 
   def has_excp = excpVec.orR || flushPipe || replayInst
   def not_commit = excpVec.orR || replayInst
-  // only exceptions are allowed to writeback when enqueue
-  def can_writeback = excpVec.orR
-}
-
-class RobFlushInfo(implicit p: Parameters) extends XSBundle {
-  val ftqIdx = new FtqPtr
-  val robIdx = new RobPtr
-  val ftqOffset = UInt(FetchBlockInstOffsetWidth.W)
-  val replayInst = Bool()
 }
 
 class RobFlushPcInfo(implicit p: Parameters) extends XSBundle {
