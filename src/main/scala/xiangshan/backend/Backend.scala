@@ -276,7 +276,6 @@ class BackendInlinedImp(override val wrapper: BackendInlined)(implicit p: Parame
   ctrlBlock.io.robio.csr.criticalErrorState := intRegion.io.csrio.get.criticalErrorState
   ctrlBlock.io.icountResponse := intRegion.io.csrio.get.icountResponse
   intRegion.io.csrio.get.icountEvent <> ctrlBlock.io.icountEvent
-  ctrlBlock.io.robio.lsq <> io.mem.robLsqIO
   ctrlBlock.io.robio.lsTopdownInfo <> io.mem.lsTopdownInfo
   ctrlBlock.io.robio.debug_ls <> io.mem.debugLS
   ctrlBlock.io.debugEnqLsq.canAccept := io.mem.lsqEnqIO.canAccept
@@ -605,7 +604,6 @@ class BackendInlinedImp(override val wrapper: BackendInlined)(implicit p: Parame
   io.mem.tlbCsr := csrio.tlb
   io.mem.csrCtrl := csrio.customCtrl
   io.mem.sfence := fenceio.sfence
-  io.mem.isStoreException := ctrlBlock.io.robio.exception.bits.isStore
   io.mem.isVlsException := ctrlBlock.io.robio.exception.bits.vls
 
   val issueSta = io.mem.intIssue.flatten.filter(_.bits.params.hasStoreAddrFu)
@@ -806,7 +804,6 @@ class BackendMemIO(implicit p: Parameters, params: BackendParams) extends XSBund
   val tlbCsr = Output(new TlbCsrBundle)
   val csrCtrl = Output(new CustomCSRCtrlIO)
   val sfence = Output(new SfenceBundle)
-  val isStoreException = Output(Bool())
   val isVlsException = Output(Bool())
 
   val wfi = new WfiReqBundle

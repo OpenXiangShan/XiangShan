@@ -326,7 +326,6 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
   val interruptSafe = compressUnit.io.out.interruptSafe
   val slotHeadRvcMask = compressUnit.io.out.slotHeadRvcMask
   val complexSlotHasDest = compressUnit.io.out.complexSlotHasDest
-  val entryHasStore = compressUnit.io.out.entryHasStore
   val noCompressReason = compressUnit.io.out.noCompressReason
 
   // speculatively assign the instruction with an robIdx
@@ -472,7 +471,6 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
     uops(i).isRVC := io.in(i).bits.isRVC
     uops(i).slotHeadRvcMask := slotHeadRvcMask(i)
     uops(i).complexSlotHasDest := complexSlotHasDest(i)
-    uops(i).entryHasStore := entryHasStore(i)
     uops(i).noCompressReason := noCompressReason(i)
     // alloc a new phy reg
     needVlDest(i) := io.in(i).valid && needDestReg(Reg_Vl, io.in(i).bits)
@@ -852,7 +850,6 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
     */
   for (i <- 0 until RabCommitWidth) {
     val commitValid = io.rabCommits.isCommit && io.rabCommits.commitValid(i)
-    val walkValid = io.rabCommits.isWalk && io.rabCommits.walkValid(i)
 
     // I. RAT Update
     // When redirect happens (mis-prediction), don't update the rename table
