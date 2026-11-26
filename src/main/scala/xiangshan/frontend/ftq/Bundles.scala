@@ -124,6 +124,10 @@ class PerfMeta(implicit p: Parameters) extends FtqBundle {
   val mispredict:           Bool       = Bool()
   val mispredictBranchInfo: BranchInfo = new BranchInfo()
   val nonCfiInfo:           NonCfiInfo = new NonCfiInfo()
+
+  // An IFU redirect can move the end of the block, e.g. an uncached fetch ends after one instruction.
+  // The original S3 prediction then cannot be used to check the resolved branch position.
+  val ifuRedirected: Bool = Bool()
 }
 
 class FtqToPrefetchBundle(implicit p: Parameters) extends FtqBundle {

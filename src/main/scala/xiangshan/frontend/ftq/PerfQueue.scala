@@ -40,11 +40,14 @@ class PerfQueue(implicit p: Parameters) extends FtqModule with HalfAlignHelper {
     }))
     val resolve         = Input(Vec(backendParams.BrhCnt, Valid(new Resolve)))
     val backendRedirect = Flipped(Valid(new Redirect))
+    val ifuRedirect     = Flipped(Valid(new FtqPtr))
     val commit          = Flipped(Valid(new FtqPtr))
     val commitMetaValid = Input(Bool())
     val trainReadPtr    = Input(new FtqPtr)
     val trainMeta       = Output(new BpuPerfMeta)
     val redirectMeta    = Output(new BpuPerfMeta)
+
+    val checkRedirectBlame = Output(Bool())
   })
 
   // Next-state calculation within one cycle: registers -> prediction -> redirect -> resolve merge -> writeback.
@@ -66,10 +69,18 @@ class PerfQueue(implicit p: Parameters) extends FtqModule with HalfAlignHelper {
     entriesAfterPrediction(idx).bpuPerf := io.prediction.bits.meta
     entriesAfterPrediction(idx).isCfi.foreach(_ := false.B)
     entriesAfterPrediction(idx).mispredict             := false.B
+    entriesAfterPrediction(idx).ifuRedirected          := false.B
     entriesAfterPrediction(idx).nonCfiInfo.hasRedirect := false.B
     entriesAfterPrediction(idx).nonCfiInfo.cfiPosition := 0.U
     entryPtrAfterPrediction(idx)                       := io.prediction.bits.ftqPtr
     resolveAllowedMaskAfterPrediction(idx)             := Fill(FetchBlockInstNum, true.B)
+  }
+
+  when(io.ifuRedirect.valid) {
+    val idx = io.ifuRedirect.bits.value
+    when(entryValidAfterPrediction(idx) && entryPtrAfterPrediction(idx) === io.ifuRedirect.bits) {
+      entriesAfterPrediction(idx).ifuRedirected := true.B
+    }
   }
 
   // 3. Apply redirect recovery to the state after prediction.
@@ -183,8 +194,10 @@ class PerfQueue(implicit p: Parameters) extends FtqModule with HalfAlignHelper {
   resolveAllowedMask := resolveAllowedMaskAfterRedirect
 
   // Reads and commit statistics use registered state, not this cycle's pending updates.
-  io.trainMeta    := entries(io.trainReadPtr.value).bpuPerf
-  io.redirectMeta := entries(io.backendRedirect.bits.ftqIdx.value).bpuPerf
+  private val redirectEntry = entries(io.backendRedirect.bits.ftqIdx.value)
+  io.trainMeta          := entries(io.trainReadPtr.value).bpuPerf
+  io.redirectMeta       := redirectEntry.bpuPerf
+  io.checkRedirectBlame := io.backendRedirect.valid && !redirectEntry.ifuRedirected
   protected val commitPerfMeta = entries(io.commit.bits.value)
 
   // Commit-time statistics, should be correct-path only.
@@ -260,7 +273,7 @@ class PerfQueue(implicit p: Parameters) extends FtqModule with HalfAlignHelper {
     "commit_branch_mispredicts_reason",
     perf_commitHasBpuMispredict,
     BlameBpuSource.BlameType.getValidSeq(BlameBpuSource(
-      perf_commitHasMispredict,
+      perf_commitHasMispredict && !commitPerfMeta.ifuRedirected,
       commitPerfMeta.bpuPerf,
       commitPerfMeta.mispredictBranchInfo
     ))
@@ -273,7 +286,7 @@ class PerfQueue(implicit p: Parameters) extends FtqModule with HalfAlignHelper {
     "commit_conditional_branch_mispredicts_reason",
     perf_commitHasMispredictConditional,
     BlameBpuSource.BlameType.getValidSeq(BlameBpuSource(
-      perf_commitHasMispredictConditional,
+      perf_commitHasMispredictConditional && !commitPerfMeta.ifuRedirected,
       commitPerfMeta.bpuPerf,
       commitPerfMeta.mispredictBranchInfo
     ))

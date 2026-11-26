@@ -149,6 +149,9 @@ class Ftq(implicit p: Parameters) extends FtqModule
     backendRedirect.valid
   )
 
+  perfQueue.io.ifuRedirect.valid := ifuRedirect.valid && !backendRedirect.valid
+  perfQueue.io.ifuRedirect.bits  := ifuRedirect.bits.ftqIdx
+
   // redirectFtqIdxInAdvance is always one cycle ahead of redirect
   private val redirectFtqIdxInAdvance = Mux(
     backendRedirectFtqIdxInAdvance.valid,
@@ -546,7 +549,7 @@ class Ftq(implicit p: Parameters) extends FtqModule
   perf_backendRedirectBranchInfo.mispredict  := backendRedirect.bits.isMisPred
   perf_backendRedirectBranchInfo.debug_realCfiPc.foreach(_ := DontCare)
   private val perf_backendRedirectBlame = BlameBpuSource(
-    backendRedirect.valid,
+    perfQueue.io.checkRedirectBlame,
     redirectPerfMeta,
     perf_backendRedirectBranchInfo
   )
