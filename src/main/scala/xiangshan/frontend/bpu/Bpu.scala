@@ -847,6 +847,116 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
     BpuPredictionSource.Stage3.getValidSeq(s3_perfMeta.bpSource.s3Source)
   )
 
+  private val perf_finalPrediction = s3_perfMeta.bpPred
+  private val perf_finalBlockValid = s3_fire && !s3_flush
+  private val perf_finalTaken      = perf_finalBlockValid && perf_finalPrediction.taken
+  XSPerfAccumulate("finalTakenPred_total", perf_finalTaken)
+
+  private val perf_directionSources = {
+    // Carry only the S1 direction candidates to S3; match aBTB and MBTB by CFI position.
+    val s1AbtbBranches = abtb.io.result.entries.zipWithIndex.map { case (entry, i) =>
+      val usesUtage = entry.bits.attribute.isConditional && s1_utageHitMask(i) &&
+        !(s1_abtbFirstTakenBrOH(i) && debug_s1UseUras)
+      S1DirectionCandidate(entry.bits, entry.valid, s1_abtbTakenMask(i), entry.bits.taken, false.B, usesUtage)
+    }
+    val s1UbtbBranch = S1DirectionCandidate(
+      s1_ubtbPrediction,
+      !s1_abtbValid && s1_ubtbPrediction.taken,
+      s1_ubtbPrediction.taken,
+      false.B,
+      true.B,
+      false.B
+    )
+    val s2S1Branches      = RegEnable(VecInit(s1AbtbBranches :+ s1UbtbBranch), s1_fire)
+    val s3S1Branches      = RegEnable(s2S1Branches, s2_fire)
+    val s3S2TakenMask     = RegEnable(s2_takenMask, s2_fire)
+    val s3S2FastTageValid = RegEnable(VecInit(tage.io.prediction.fastTakenVec.map(_.valid)), s2_fire)
+
+    val s3PathDedupedHitMask = s3_mbtbResult.zipWithIndex.map { case (entry, i) =>
+      // Only count the predicted path through the first taken branch (inclusive).
+      val inPredictedPrefix = !s3_taken || entry.bits.cfiPosition <= s3_firstTakenBranch.bits.cfiPosition
+
+      // Duplicate MBTB entries can disagree because each has its own base direction counter.
+      // Count each CFI position once: prefer taken, then the higher lane index (as in CompareMatrix).
+      val taken = s3_takenMask(i)
+      val higherPriorityDuplicates = s3_mbtbResult.zipWithIndex.filter(_._2 != i).map { case (other, j) =>
+        val samePosition                    = other.bits.cfiPosition === entry.bits.cfiPosition
+        val otherTaken                      = s3_takenMask(j)
+        val otherHasTakenPriority           = otherTaken && !taken
+        val sameDirectionAndHigherLaneIndex = (otherTaken === taken) && (j > i).B
+        other.valid && samePosition && (otherHasTakenPriority || sameDirectionAndHigherLaneIndex)
+      }
+      val hasHigherPriorityDuplicate = VecInit(higherPriorityDuplicates).asUInt.orR
+      entry.valid && inPredictedPrefix && !hasHigherPriorityDuplicate
+    }
+
+    val s2FirstTakenUsesFastTage = s3_s2Prediction.attribute.isConditional &&
+      Mux1H(s3_s2FirstTakenBranchOH, s3S2FastTageValid)
+
+    s3_mbtbResult.zipWithIndex.map { case (entry, i) =>
+      val taken          = s3_takenMask(i)
+      val position       = entry.bits.cfiPosition
+      val s1PositionHits = s3S1Branches.map(b => b.valid && b.cfiPosition === position)
+      val s1TakenHits    = s1PositionHits.zip(s3S1Branches).map { case (hit, b) => hit && b.taken }
+      val s1MatchesOH = PriorityEncoderOH(Mux(
+        VecInit(s1TakenHits).asUInt.orR,
+        VecInit(s1TakenHits.reverse).asUInt,
+        VecInit(s1PositionHits.reverse).asUInt
+      )).asBools
+      val s1Branch = Mux1H(s1MatchesOH, s3S1Branches.reverse)
+      val matchesS1Direction = s3_s1Prediction.onStagePath(position, taken) && s1Branch.valid &&
+        s1Branch.attribute === entry.bits.attribute && s1Branch.taken === taken
+      val matchesS2Direction = s3_s2Prediction.onStagePath(position, taken) && Mux(
+        taken,
+        s3_s2Prediction.attribute === entry.bits.attribute,
+        !s3S2TakenMask(i)
+      )
+      val s2UsesFastTage = Mux(taken, s2FirstTakenUsesFastTage, s3_isCondVec(i) && s3S2FastTageValid(i))
+      val s3UsesSc       = s3_isCondVec(i) && s3_scUsed(i)
+      val s3TageValid    = s3_isCondVec(i) && s3_tagePrediction.takenVec(i).valid
+
+      // Target changes alone do not break direction retention.
+      val countBranchDirection = s3PathDedupedHitMask(i) && s3_isCondVec(i)
+      val directionFromS1      = countBranchDirection && matchesS1Direction && (!s3_s2Override || matchesS2Direction)
+      val directionFromS2      = countBranchDirection && !directionFromS1 && matchesS2Direction
+      val directionFromS3      = countBranchDirection && !directionFromS1 && !directionFromS2
+      val directionFromS1Utage = directionFromS1 && s1Branch.usesUtage
+      val directionFromS3Sc    = directionFromS3 && s3UsesSc
+      // Use the same S1 match as attribution, even when multiple aBTB lanes have this position.
+      val utageSameAsAbtbBase = s1Branch.taken === s1Branch.baseTaken
+      val scSameAsTage        = s3_scTakenMask(i) === s3_tagePrediction.takenVec(i).bits
+      val direction = Seq(
+        "total"       -> countBranchDirection,
+        "s1"          -> directionFromS1,
+        "s1_Ubtb"     -> (directionFromS1 && s1Branch.usesUbtb),
+        "s1_Abtb"     -> (directionFromS1 && !s1Branch.usesUbtb && !s1Branch.usesUtage),
+        "s1_Utage"    -> directionFromS1Utage,
+        "s2"          -> directionFromS2,
+        "s2_FastTage" -> (directionFromS2 && s2UsesFastTage),
+        "s2_Mbtb"     -> (directionFromS2 && !s2UsesFastTage),
+        "s3"          -> directionFromS3,
+        "s3_Sc"       -> directionFromS3Sc,
+        "s3_Tage"     -> (directionFromS3 && !s3UsesSc && s3TageValid),
+        "s3_Mbtb"     -> (directionFromS3 && !s3UsesSc && !s3TageValid)
+      )
+      val directionDetails = Seq(
+        "s1_Utage_sameAsAbtbBase"   -> (directionFromS1Utage && utageSameAsAbtbBase),
+        "s1_Utage_diffFromAbtbBase" -> (directionFromS1Utage && !utageSameAsAbtbBase),
+        "s3_Sc_sameAsTage"          -> (directionFromS3Sc && s3TageValid && scSameAsTage),
+        "s3_Sc_diffFromTage"        -> (directionFromS3Sc && s3TageValid && !scSameAsTage),
+        "s3_Sc_noTage"              -> (directionFromS3Sc && !s3TageValid)
+      )
+      direction ++ directionDetails
+    }
+  }
+
+  perf_directionSources.transpose.foreach { samples =>
+    XSPerfAccumulate(
+      s"mbtbHitBranch_direction_${samples.head._1}",
+      Mux(perf_finalBlockValid, PopCount(samples.map(_._2)), 0.U)
+    )
+  }
+
   XSPerfAccumulate("s1Invalid", !s1_valid)
 
   // taken mismatch
@@ -957,6 +1067,39 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
       s3_prediction.attribute === perf_s3PreviousPrediction.attribute &&
       s3_targetDiff,
     perf_fullTakenSourceVec
+  )
+
+  private val perf_targetSources = {
+    // An applied override changes the target owner only if it changes the taken branch or full target.
+    val targetFromS3 = s3_override && !perf_s3PreviousPrediction.sameTakenTarget(s3_prediction)
+    val targetFromS2 = !targetFromS3 && s3_s2Override && !s3_s1Prediction.sameTakenTarget(s3_s2Prediction)
+    val targetFromS1 = !targetFromS3 && !targetFromS2
+
+    val s1Source   = s3_perfMeta.bpSource
+    val s1UsesUras = s1Source.s1UbtbUras || s1Source.s1AbtbUras
+
+    Seq(
+      "s1"        -> targetFromS1,
+      "s1_Ubtb"   -> (targetFromS1 && s1Source.s1Ubtb),
+      "s1_Abtb"   -> (targetFromS1 && !s1UsesUras && !s1Source.s1Ubtb),
+      "s1_Uras"   -> (targetFromS1 && s1UsesUras),
+      "s2"        -> targetFromS2,
+      "s2_Mbtb"   -> targetFromS2,
+      "s3"        -> targetFromS3,
+      "s3_Ras"    -> (targetFromS3 && s3_useRas),
+      "s3_ITTage" -> (targetFromS3 && !s3_useRas && s3_useIttage),
+      "s3_Mbtb"   -> (targetFromS3 && !s3_useRas && !s3_useIttage)
+    )
+  }
+
+  XSPerfSeqAccumulate("finalTakenPred_target", perf_finalTaken, perf_targetSources)
+
+  // Use the type of the taken prediction applied to the FTQ, not the type at the target's source stage.
+  private val perf_countConditionalTarget = perf_finalTaken && perf_finalPrediction.attribute.isConditional
+  XSPerfSeqAccumulate(
+    "finalTakenPred_target_conditional",
+    perf_countConditionalTarget,
+    ("total" -> true.B) +: perf_targetSources
   )
 
   /* *** perf train *** */
