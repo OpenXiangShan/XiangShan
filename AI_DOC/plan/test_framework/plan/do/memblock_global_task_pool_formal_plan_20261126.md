@@ -18,7 +18,7 @@
 | PASS certificate / receipt | 从真实PASS日志认证的证书及逐项删除凭据 | 日志缺失且无receipt不能计信用 |
 | protection set | 历史失败、联停、专项、波形及活动现场的保护集合 | 新mode不得清理历史FAIL seed的过程日志 |
 
-当前状态：2026-11-27 全局池功能coding、文档和必要验证已完成，独立最终验收无代码blocker。软件50项、真实20/50、身份集成2/2、原002/003各125及release4受审375文件清理均通过。campaign累计3050/20800，后续回归独立持续；036的W47已知RTL失败及未完成邻接状态保持未授信。release5第二次清理apply尚在运行，不能提前称完成。本文后续执行记录保留各历史时点，当前结论以本段及末尾最终验收为准。
+当前状态：2026-11-27 全局池功能coding、文档和必要验证已完成，独立最终验收无代码blocker。软件50项、真实20/50、身份集成2/2、原002/003各125及release4受审375文件清理均通过。campaign累计3137/20800，release6原004新fast replay RTL缺陷已确认，后续回归STOPPED_RTL_CONFIRMED；036的W47已知RTL失败及未完成邻接状态保持未授信。release5第二次受审清理375/375已完成，清理后独立信用来源审核及主端接受均通过。本文后续执行记录保留各历史时点，当前结论以本段及末尾最终验收为准。
 
 ## 2. 目标、不变量与最小范围
 
@@ -355,3 +355,11 @@ pool validator在final仍存在时读完整原文；若正式receipt已删除，
 
 
 [IMPLEMENTATION_DELTA] 2026-11-27 功能最终验收：独立报告E/pool_final_plan_acceptance_review_20261126.md确认生产代码无blocker，功能归档无需等20800seed全部结束，也无需扩大范围将临时campaign脚本repo化。主端已刷新usage/execution及implementation review中呈当前式的旧待办。release4真实清理375/375已验证；release5第二次清理仍以实际receipt/verify及新增兼容来源审核为后继门禁，不由功能验收替代。全局池功能可以按执行规则归档和分离本地提交；campaign3050/20800、原001125与blocked101及旧runtime基线验证风险保留。
+
+[IMPLEMENTATION_DELTA] 2026-11-27 功能提交0951c661d3已获独立提交范围复核：恰好17项目标，无SV/RM/cancel混入。release5 apply真实rc0，receipt377帧、375DELETED及COMPLETE，固定verify为COMPLETE375/375；空间约202GiB。新清理兼容信用审核SHA4a0e0e4ca2c9aee7a81a51686193b1fb5d43f62dd660f6cae1711392be5ba3eb通过，原002记录及原003非cleanup字段不变，累计仍3050。主端已接受并prepare/启动release6 first4/max2；004 fresh compile通过，正在发射原seed，005须004完整认证后才运行。此为后续回归进度，不改变功能归档或全campaign未完成边界。
+
+
+后续回归收尾（2026-11-27）：release6原004父controller及外层真实wait均rc1；87 PASS、1 FAIL、37 ABORTED、0 PENDING，unknown/record_infra/simv_changed均0，首错提交早于TERM且owner已收敛。consumer完整认证87并持久ledger后，campaign累计3137/20800，未完成17663（其中既有blocked101）；原039累计100/100、041为63/100，042首seed1657842922异常地址不一致。005未启动，失败及联停现场全部保留，当前PAUSED_ANALYSIS。E/pool_release6_final_acceptance_20261127.json为主端收尾核验；独立debug使用原cfg/seed/业务plus/10000请求/UVM_LOW，仅增加波形和独立mode，尚未确认责任，不修改RTL或checker。
+
+
+新RTL确认收尾（2026-11-27）：两路独立原FSDB review（global_pool_code_review不可变快照与独立codex exec B，脚本/导出不同）及主端第三路NPI一致确认cacheable fast replay异常VA丢失，区别于W47 NC入口。已登记AI_DOC/buglist/rtl/v2/rtl_buglist_2026-W48_20261123.md；最终状态STOPPED_RTL_CONFIRMED，累计3137/20800不变，005及后续未启动。原FAIL/ABORTED/专项/FSDB全部保留，RTL与checker未修改；E/pool042_final_classification_acceptance_20261127.json绑定三路证据。此前PAUSED_ANALYSIS为历史分析阶段。

@@ -1,6 +1,6 @@
 # 多配置全局任务池实现 Review
 
-日期：2026-11-26；验收状态更新于2026-11-27。全局池功能coding及必要验证已完成，独立最终验收未发现代码blocker。仓库软件50项通过；真实20为25/25、真实50为55/55、带身份集成2/2通过；原002、003各125/125通过，release4受审清理375/375已完成。campaign累计3050/20800，仍保留已知RTL阻塞及所有未完成原seed；功能验收不表示campaign COMPLETE。release5第二次清理apply正在进行，只有真实receipt和verify完成后才可更新其状态。最终归档和本地commit另行记录，独立清理许可始终逐批适用。
+日期：2026-11-26；验收状态更新于2026-11-27。全局池功能coding及必要验证已完成，独立最终验收未发现代码blocker。仓库软件50项通过；真实20为25/25、真实50为55/55、带身份集成2/2通过；原002、003各125/125通过，release4受审清理375/375已完成。campaign累计3137/20800，release6新fast replay RTL问题经两路独立波形review确认，后续状态为STOPPED_RTL_CONFIRMED；所有未完成原seed保留，功能验收不表示campaign COMPLETE。release5第二次清理已真实收尾，receipt及固定verify均确认375/375；清理后独立信用审核通过，累计信用保持3050。最终归档和本地commit另行记录，独立清理许可始终逐批适用。
 
 关联plan：`AI_DOC/plan/test_framework/plan/do/memblock_global_task_pool_formal_plan_20261126.md`。
 
@@ -2109,10 +2109,18 @@ release1原001批已稳定退出，1FAIL49ABORTED75PENDING、0PASS，peak_live50
 
 原002、003分别125/125 PASS；主端真实wait rc0、unknown/记录/产物变更均0，consumer完整认证后持久归账，累计3050/20800。原001125全部保持未授信，原blocked101不变；不能混淆FAIL、ABORTED与PENDING，也不能把剩余回归写为COMPLETE。两窗口ACK/RC证明跨cfg真实重叠，peak50。
 
-release4的125证书/375受审具体文件已清理，receipt包含HEADER、375条DELETED及COMPLETE；固定helper.verify为COMPLETE375/375。release5独立审核已通过，apply尚在运行，本节不声称第二次清理已完成。后继使用缺日志来源须有新增清理兼容信用审核，禁止改原cleanup=null审核。
+release4的125证书/375受审具体文件已清理，receipt包含HEADER、375条DELETED及COMPLETE；固定helper.verify为COMPLETE375/375。release5独立清单审核后apply真实rc0，377帧receipt与固定helper.verify均确认COMPLETE375/375。新增清理兼容信用审核及主端接受已完成，原cleanup=null审核仍原样保留，继承250已有PASS且累计保持3050。
 
 临时恢复器职责保持原plan范围：冻结有限窗口、等待真实子controller退出、先完整认证新PASS再持久账本、按原seed集合平铺继承。最终SHA独立长链12项及执行器47项软件检查通过，具体报告为 `E/pool_chain_final_independent_review_20261126.md`；只允许first4/max2，004 fresh compile，005须004完整成功且source/simv/fingerprint未变。实现和证据保持在C/E，不为归档新增仓库调度层或泛化自动恢复。
 
 本轮接受的验证限制：旧runtime_parameter_priority在HEAD同现失败，未计PASS、未改生产优先级；90种ts缺合法历史真实PASS的首次日志继续保护；全规模dry-run不等同全20800真实通过。已知W47 RTL问题仍保留失败与FSDB，不修改RTL/checker。后续运行必须持续监控、首错分类及逐批审核清理。
 
 功能归档记录（2026-11-27）：依据E/pool_final_docs_closeout_review_20261127.md修正第13.9历史状态后，主端确认无归档blocker，关联plan已移至plan/do。review按规则保留review_doc/undo；本地功能提交仅纳入17项全局池实现与配套文档，不代表全campaign完成，不包含遗留SV/RM/cancel修改。
+
+后续回归记录（2026-11-27）：E/pool_local_commit_independent_verify_20261127.md确认功能提交0951c661d3恰好17项且摘要未变。E/pool_release5_cleanup_main_acceptance_20261127.json和pool_release5_credit_after_cleanup_main_acceptance_20261127.json记录第二次清理与信用连续性；004/005有限窗口已按独立长链review启动，004编译通过且发射中，不能预记其PASS或声称campaign完成。
+
+
+后续回归收尾（2026-11-27）：release6原004父controller及外层真实wait均rc1；87 PASS、1 FAIL、37 ABORTED、0 PENDING，unknown/record_infra/simv_changed均0，首错提交早于TERM且owner已收敛。consumer完整认证87并持久ledger后，campaign累计3137/20800，未完成17663（其中既有blocked101）；原039累计100/100、041为63/100，042首seed1657842922异常地址不一致。005未启动，失败及联停现场全部保留，当前PAUSED_ANALYSIS。E/pool_release6_final_acceptance_20261127.json为主端收尾核验；独立debug使用原cfg/seed/业务plus/10000请求/UVM_LOW，仅增加波形和独立mode，尚未确认责任，不修改RTL或checker。
+
+
+新RTL确认收尾（2026-11-27）：两路独立原FSDB review（global_pool_code_review不可变快照与独立codex exec B，脚本/导出不同）及主端第三路NPI一致确认cacheable fast replay异常VA丢失，区别于W47 NC入口。已登记AI_DOC/buglist/rtl/v2/rtl_buglist_2026-W48_20261123.md；最终状态STOPPED_RTL_CONFIRMED，累计3137/20800不变，005及后续未启动。原FAIL/ABORTED/专项/FSDB全部保留，RTL与checker未修改；E/pool042_final_classification_acceptance_20261127.json绑定三路证据。此前PAUSED_ANALYSIS为历史分析阶段。
