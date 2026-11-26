@@ -612,11 +612,6 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   }
   val primary_accept = ParallelORR(Cat(primary_accept_vec))
 
-  // merge miss req to current miss queue entry
-  // Check if ANY request port can merge
-  val secondary_ready_any = ParallelORR(Cat(io.secondary_ready))
-  val secondary_reject_any = ParallelORR(Cat(io.secondary_reject))
-
   // For backward compatibility with io.req (single-port path)
   // Note: io.req.path is deprecated, use queryME instead
   val secondary_fire_vec = (0 until reqNum).map{ i =>
@@ -1260,6 +1255,7 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   val targetMshr = Wire(Vec(reqNum, UInt(log2Up(cfg.nMissEntries).W)))
   val targetAcceptsLoad = Wire(Vec(reqNum, Bool()))
   val query_valid = VecInit(io.queryMQ.map(_.req.valid))
+  val notCancel = (0 until reqNum).map(i => !io.queryMQ(i).req.bits.cancel && !io.wbq_block_miss_req(i))
   val spec_candidate_fire = Wire(Vec(LoadPipelineWidth, Bool()))
   val spec_candidate_id = Wire(Vec(LoadPipelineWidth, UInt(log2Up(cfg.nMissEntries).W)))
   // One-cycle candidate.fire to S2 grant handoff; payloads are overwritten every cycle.
@@ -1299,25 +1295,20 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   val ps_stage = Wire(Vec(num_stages + 1, Vec(cfg.nMissEntries, UInt(log2Up(cfg.nMissEntries + 1).W))))
 
   // Stage 0: initial values
-  for (e <- 0 until cfg.nMissEntries) {
-    ps_stage(0)(e) := initial_free(e)
-  }
-
+  for (e <- 0 until cfg.nMissEntries) { ps_stage(0)(e) := initial_free(e) }
   // Subsequent stages: parallel prefix sum
   for (stage <- 0 until num_stages) {
     val stride = 1 << stage
     for (e <- 0 until cfg.nMissEntries) {
-      if (e < stride) {
-        ps_stage(stage + 1)(e) := ps_stage(stage)(e)
-      } else {
-        ps_stage(stage + 1)(e) := ps_stage(stage)(e) + ps_stage(stage)(e - stride)
-      }
+      ps_stage(stage + 1)(e) := ps_stage(stage)(e) + { if (e < stride) 0.U else ps_stage(stage)(e - stride) }
     }
   }
 
   // Count free entries strictly before each entry.
   val prefix = ps_stage(num_stages)
   val free_count_before = VecInit(0.U +: prefix.dropRight(1))
+  // Total count of free entries
+  val free_entry_count = ps_stage(num_stages)(cfg.nMissEntries - 1)
 
   // Build the free entry list using one-hot encoding
   val nAllocationRanks = math.min(reqNum, cfg.nMissEntries)
@@ -1327,13 +1318,9 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
       free_entry_onehot(i)(e) := initial_free(e) && free_count_before(e) === i.U
     }
   }
-
   // Convert one-hot to entry index
   val free_entry_list = VecInit(free_entry_onehot.map(onehot =>
     ParallelMux(onehot.zipWithIndex.map { case (selected, e) => selected -> e.U(log2Up(cfg.nMissEntries).W) })))
-
-  // Total count of free entries
-  val free_entry_count = ps_stage(num_stages)(cfg.nMissEntries - 1)
 
   // Same-cycle merge and existing-owner lookups run in parallel; software prefetches use load rules.
   // Demand requests lead hardware prefetches; requests in the same class follow port order.
@@ -1429,15 +1416,14 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     assert(!(allocValid(i) && mergeValid(i)), "allocation and existing-owner merge must be exclusive")
   }
 
-  val leaderAccepted = VecInit((0 until reqNum).map { i =>
-    (allocValid(i) || mergeValid(i)) && !io.queryMQ(i).req.bits.cancel && !io.wbq_block_miss_req(i)
-  })
+  val leaderAccepted = VecInit((0 until reqNum).map { i => (allocValid(i) || mergeValid(i)) && notCancel(i) })
+
   for (i <- 0 until reqNum) {
     val leader = leaderIdx(i)
     val followerAccepted = io.queryMQ(i).req.bits.isFromPrefetch ||
       (io.queryMQ(i).req.bits.isFromLoad && targetAcceptsLoad(leader))
     io.queryMQ(i).ready := query_valid(i) && leaderAccepted(leader) &&
-      (isLeader(i) || followerAccepted) && !io.queryMQ(i).req.bits.cancel && !io.wbq_block_miss_req(i)
+      (isLeader(i) || followerAccepted) && notCancel(i)
   }
 
   // For each queryMQ request that was granted, connect to MissEntry or PipeReg
@@ -1518,14 +1504,8 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     acquire_owned_by_fabric(i) := (if (i > 0 && i <= LoadPipelineWidth) reserved_commit(i - 1) else false.B)
     when (query_fire(i)) {
       parallel_pipe_regs(i).req := io.queryMQ(i).req.bits
-      parallel_pipe_regs(i).alloc := allocValid(i) &&
-                                      !io.queryMQ(i).req.bits.cancel &&
-                                      !io.wbq_block_miss_req(i)
-
-      parallel_pipe_regs(i).merge := mergeValid(i) &&
-                                      !io.queryMQ(i).req.bits.cancel &&
-                                      !io.wbq_block_miss_req(i)
-
+      parallel_pipe_regs(i).alloc := allocValid(i) && notCancel(i)
+      parallel_pipe_regs(i).merge := mergeValid(i) && notCancel(i)
       parallel_pipe_regs(i).mshr_id := targetMshr(i)
     }.otherwise {
       // These regs form a one-cycle s0->s1 handoff. If no request fired this cycle,
