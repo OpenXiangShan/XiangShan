@@ -177,7 +177,7 @@ cd mem_ut/ver/ut/memblock/sim
 
 | 参数 | 默认值 | 说明 |
 |---|---:|---|
-| `--tc <name>` | 脚本无默认值 | testcase 名称，脚本命令行必填；主 agent 按回归执行规则在提示词未指定时传入 `basicTest`。 |
+| `--tc <name>` | 脚本无默认值 | 单配置模式必填；清单模式从每项任务读取，不能再传此选项。主 agent 未获指定时使用 `basicTest`。 |
 | `--cfg <name>` | `default` | `seq/plus_cfg/<name>.cfg` 的名称，不带 `.cfg`。 |
 | `--plus-file <dir>` | `seq/plus_cfg` | plus cfg 源目录；支持绝对或相对目录，相对路径按 controller 当前工作目录解析。 |
 | `--ts <name>` | `virtual_base_sequence` | virtual sequence 名称。 |
@@ -193,7 +193,10 @@ seed 范围为 `1..2147483646`。脚本会先将十进制 seed 规范化再去�
 
 | 参数 | 默认值 | 说明 |
 |---|---:|---|
-| `--jobs <n>` | `20` | 最大并发 seed 数，范围 `1..1000`。 |
+| `--jobs <n>` | `20` | 整个 controller 的最大并发 seed 数，范围 `1..1000`；清单中的所有配置共用此上限。 |
+| `--task-manifest <JSON>` | 无 | 冻结多配置任务清单；格式、互斥和结果归属见第14章。 |
+| `--source-manifest <JSON>` | 无 | 仅task模式可选；首seed前持mode锁冻结来源和运行身份，见15.1。 |
+| `--min-free-gib <n>` | `0`，关闭 | 可用空间低于门槛时永久停止本轮补发，活动作业自然收尾；范围 `0..1000000`。 |
 | `--compile` | 关闭 | 先执行一次 managed compile，再执行 seed 仿真。 |
 | `--no-compile` | 开启 | 不编译，直接复用当前 mode 的 `simv`。 |
 | `--wave` / `--no-wave` | 关闭 | 开启或关闭 FSDB 波形。 |
@@ -298,7 +301,9 @@ UVM_ERROR @ ...
 UVM_FATAL @ ...
 ```
 
-当任一 seed 的累计数量达到 `--error-limit` 后，流程为：
+watcher 增量监测逐条报告；稳定最终日志还会比较逐条报告数与 `UVM_ERROR/UVM_FATAL` 摘要总数，取较大值。因此即使只在退出时出现非零摘要，也不能漏掉联停。最终错误必须在 owner 释放前同步提交。
+
+当任一 seed 的错误数量达到 `--error-limit` 后，流程为：
 
 ```text
 根因 seed -> RESULT_STATE=FAIL
@@ -650,3 +655,82 @@ bash -n mem_ut/ver/ut/memblock/scripts/run_eda_regression.sh
 mem_ut/ver/ut/memblock/scripts/run_eda_regression.sh --help
 git diff --check -- AI_DOC/project_management/mem_ut_parallel_eda_regression_usage_rule.md AGENTS.md
 ```
+
+
+## 14. 多配置共享全局任务池
+
+### 14.1 输入与调度
+
+`--task-manifest` 接收一个 JSON 文件，与 `--tc/--ts/--cfg/--plus-file/--plusarg/--seed/--seeds/--count` 全部互斥；其它编译、监控、并发和超时选项为整池公共设置。示例清单：
+
+```json
+{
+  "schema_version": 1,
+  "tasks": [
+    {"task_id": "load", "tc": "basicTest", "ts": "memblock_dispatch_real_smoke_vseq",
+     "cfg": "tc_dispatch_real_smoke", "plus_file": "frozen_cfg",
+     "seeds": [1001, 1002], "plusargs": ["+MEMBLOCK_MAIN_TRANS_NUM=10000"]},
+    {"task_id": "mixed", "tc": "basicTest", "ts": "memblock_dispatch_real_smoke_vseq",
+     "cfg": "tc_dispatch_real_mixed_wb_smoke", "plus_file": "frozen_cfg",
+     "seeds": [1003], "plusargs": []}
+  ]
+}
+```
+
+```bash
+../scripts/run_eda_regression.sh --task-manifest "$HOME/.tmp/pool/tasks.json" \
+  --mode shared_pool --jobs 20 --compile --monitor --record \
+  --min-free-gib 50 --output-dir "$HOME/.tmp/pool/results"
+```
+
+根对象只能包含 `schema_version` 和 `tasks`；版本必须为整数1。每项必须且只能包含示例中的七个字段，无省略默认值。`tasks` 为非空数组；任务数及总 seed 数最多100000；`task_id` 唯一且各任务 seed 全局唯一。seed 必须是 `1..2147483646` 的 JSON 整数，拒绝字符串、布尔及浮点数。名称仅允许字母、数字、`_ . -`，拒绝 `.`、`..` 与控制字符；重复 JSON key、未知字段和非法 plusargs 在远端操作前拒绝。
+
+清单内 `plus_file` 的相对路径以 **JSON 所在目录** 为基准；这与旧单配置 `--plus-file` 以启动目录为基准不同。随后沿既有 cfg 解析检查和 Makefile 合并路径冻结每个任务配置。每任务 `plusargs` 覆盖其 cfg 同名参数，不能使用第4章保留 key。不同任务即使 cfg 同名，也有各自冻结目录和摘要。
+
+全局按任务数组、各任务 seeds 数组的顺序填空槽。前一配置仍有慢 seed 活动时，空位立即填入后续配置；不会等待该配置整组结束。`--jobs 50` 表示全池最多50个活动责任项，不能解释为每配置50个。首次编译使用首项任务，整池要求相同编译能力；任务不能各自设置 wave、coverage、fcov、超时或 monitor。固定场景的实际请求数仍由 cfg/主表决定，不能因统一添加 MAIN=10000 就把固定场景记为10000笔。
+
+### 14.2 结果归属与权威边界
+
+清单模式新增 `task_manifest.json`（规范化清单）、`tasks.tsv` 和 `job_tasks.tsv`。`tasks/<task_id>/` 保留 seeds、user/effective 参数、config 与冻结 cfg。根 `config.txt` 和兼容参数文件只反映首项任务，不能用来解释其它任务；每任务 config 包含公共运行选项。
+
+根 `results.tsv` 保留原七列并追加 `task_id/tc/ts/cfg`，monitor 事件同样追加归属。初始化、首错及最终时生成完整总表；正常过程仅刷新短 `progress.log` 与逐 seed 事实，不能把尚未更新的总表当实时终态。
+
+全局收尾后仅投影一次 `tasks/<task_id>/results.tsv`（原七列）和 `summary.log`，子摘要含 `result/parent_result/parent_rc/global_stop` 及分类计数。子目录没有独立 controller；不得伪造子 `controller.rc=0`，也不能仅凭子 `result=PASS` 认定整批成功。消费者应先确认全局 controller 稳定退出、根摘要及 owner/unknown 状态，再逐 seed 核验 ACK、RC、finalized 与完整最终日志。投影失败按记录基础设施错误处理，父结果具有最终权威。
+
+首错在全池生效，`monitor_failure.committed` 固定第一次接受的 `first_error_job/task_id`；后到错误仍保留事件但不覆盖首错提交时间。此身份表示 controller 首次接受的错误，不能声称为物理时间绝对最早错误。全局 commit 必须早于全局 TERM；尚未发射的其它配置保留 PENDING。
+
+### 14.3 空间门槛与收尾
+
+`--min-free-gib` 默认0，因此原单配置行为不受影响。启用后，首次填槽前、外层轮询及每次补发前检查缓存，每5秒最多查询一次 SIM 和结果目录文件系统，取两者较小可用空间。低于门槛记录 `DISK_LOW`；查询失败记录 `SPACE_QUERY_FAILED`。两者均永久关闭本轮补发并写 `dispatch_closed`，活动作业继续完成；无活动后非零退出，原 PENDING seed 保留。空间恢复不能自动重新开放；应形成新恢复清单。真实 UVM 错误仍优先执行全局联停。
+
+## 15. 严格 PASS 过程文件清理
+
+`eda_pass_cleanup.py` 提供 `prepare/apply/verify`，不负责仿真调度、信用归账或删除目录。首版仅接受 **整池严格PASS且已退出** 的有限批次，持有与 controller 相同 mode 的排他锁；任何首错、dispatch_closed、活动/未知 owner、PENDING 或非PASS分类均拒绝。
+
+`release` 精确绑定新 mode、SIM/结果目录、源码清单及其 SHA、simv SHA、保护 seed/路径。`prepare --release <release.json> --manifest <manifest.json>` 在完整最终日志仍在时认证真实结束证据、任务/seed/cfg/effective 和 ACK/RC，冻结证书及确切候选。仅可列入 raw 仿真日志、对应 status final 日志、launcher 日志三类普通独立文件；raw/final 大小和SHA必须一致。FAIL、ABORTED、专项、FSDB及其它受保护现场不纳入。
+
+每一批实际清单必须经独立 subagent 审核；审核JSON须包含 `result=CLEANUP_REVIEW_PASS`、reviewer 和绑定清单/helper/release的SHA。`apply --manifest <manifest.json> --review <review.json> --receipt <receipt.jsonl>` 只处理已审条目：锁内重查源码/产物/证据，逐项核身份，同目录隔离后复查再删除并同步逐项receipt。身份变化保留现场，不覆盖新原路径。不得自行生成审核PASS，也不得把旧清理helper扩前缀直接用于新mode。
+
+必要结束检查必须是实际日志证据：显式 `END_CHECK` 全部为PASS；当前 basicTest 的 `memblock_dispatch_real_smoke_vseq` 使用 `end_test_check()` 返回后的 `real dispatch smoke virtual sequence completed`、TEST_PASS、finish及UVM0联合认证，成功标记原文进入证书。其它没有明确结束证据的sequence保留日志。
+
+`verify --manifest <manifest.json> --review <review.json> --receipt <receipt.jsonl>` 核验长期证书、原hash、独立审核及逐项删除凭据；后续合法coding/重编译不使历史证书失效，但受审helper版本和保留事实仍须一致。部分receipt只证明已记录条目，不能冒充完整清理；未记载日志缺失按证据缺失处理。完成清理不自动增加campaign信用。
+
+
+### 15.1 运行前身份门禁（2026-11-26）
+
+当前清理helper要求每批在首个seed启动前已有 `run_identity.json`，原config记录 `sim_dir/run_identity_sha256`。身份精确绑定sim/output/mode、source清单SHA、simv SHA与冻结时间；清理release必须匹配该原运行身份，不能用当前自洽的新源码/新simv替换旧结果的来源。缺少原身份的既有20/50专项保留日志，禁止事后补造后清理。
+
+`freeze_eda_run_identity.py --source-manifest <JSON> --sim-dir <SIM> --output-dir <OUTPUT> --mode <MODE>` 要求调用者已持mode锁，且任何seed的ACK/RC/finalized均尚不存在。源码清单是非空 `[{"path":"/canonical/absolute/file","sha256":"..."}]`，拒绝重复键/路径、symlink及摘要矛盾；外层负责清单完整性，须包括Python helper、runner、生产SV、Makefile等真实输入。helper复制原JSON字节为 `run_source_manifest.json`，不覆盖发布只读身份及副本，并核对可执行simv与原编译fingerprint。NFS节点的设备号可不同，因此跨节点仅比较inode/size/秒级mtime/ctime及内容SHA，不比较st_dev；同一节点读前后仍检查文件未变化。
+
+`--source-manifest` 已集成正式runner，仅允许task模式可选此参数，在现有编译/指纹检查后、首个seed前持锁冻结身份并重写config的sim_dir/source_manifest/run_identity_sha256；冻结或config发布失败则不发seed。旧无身份单配置专项继续运行，清理资格不因此自动具备。
+
+此冻结证明运行前所见输入与当时登记的执行产物绑定，**不能证明这些源码就是此前编译输入**；外层仍需在fresh compile前冻结来源并单独绑定编译证据。不得将运行前身份称为自动补出的编译来源证明。
+
+清理另外拒绝任意残留 `.trigger`；原SIM锁必须由config和run身份联合绑定。每一项删除前再次检查owner/owners/quarantine及全局错误；中途出现新责任即停止剩余项，部分receipt无COMPLETE。身份进程时间不晚于ACK进程时间，身份文件mtime不晚于同NFS的ACK文件mtime；避免把节点时钟与NFS时间混用。
+
+
+### 15.2 首错记录失败重试及当前验收边界
+
+首错持久化失败与“已完成处理”是不同状态：任何事件/结果/commit发布失败时，runner取消对应 `TRIGGER_HANDLED`，令后续finalization重试同一错误提交。重试仍失败则保持owner责任和记录INFRA，不能因为曾读到trigger就释放槽发下一job。`commit_publish` 与owner/finalized发布失败注入共同验证此路径。
+
+当前软件专项为输入9、池12、清理20、身份9，共50个独立场景。真实20为25/25 PASS、peak_live20；真实50为55/55 PASS、peak_live50；带运行身份集成为fresh compile后2/2 PASS，source清单2718项含权威RTL。上述专项日志继续保留。2026-11-27功能验收已核实恢复消费者结束标记及job_tasks归属的独立review、两个正式125seed窗口和一次375文件受审清理闭环；这不代表全部campaign完成，也不为后续批次预签清理许可。每次prepare仍不表示实际删除，必须以该批真实receipt和verify为准。

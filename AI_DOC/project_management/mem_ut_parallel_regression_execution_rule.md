@@ -229,3 +229,27 @@ git diff --check -- AI_DOC/project_management AGENTS.md
 rg -n "mem_ut_parallel_regression_execution_rule|basicTest|PAUSED_ANALYSIS|Buglist 例外" \
   AGENTS.md AI_DOC/project_management
 ```
+
+
+## 13. 多配置全局池与有限批次恢复
+
+多配置使用 usage 第14章的 `--task-manifest`，每项明确 `basicTest` 或用户指定 testcase；不能再传单配置选择参数。`--jobs` 为整个池的共同上限，默认20；提高到50前必须重新采集 eda01 的CPU、可用内存、许可证和共享盘空间，并完成先20后50的混合专项，以ACK至RC区间验证真实重叠及并发上限。不能仅以本地SSH数代替远端存活数。
+
+正式恢复必须保留原cfg、参数、seed及固定场景实际规模，冻结包含新增Python helper的完整源码清单并建立 fresh compile 证据。全局主循环空位直接补后配置，首错提交、所有配置联停及现有协议身份核验保持一致。正常过程只查看短progress及逐seed状态；总表和任务投影以全局最终收尾为准。
+
+消费者必须先检查父controller稳定退出、根summary、owner/unknown、记录与simv未变化，再核对 `job_tasks.tsv` 和规范清单中的seed归属。每个新增PASS信用必须具备RC0、EXIT_CONFIRMED、UVM0和完整真实结束证据。全局rc1时其它合法PASS可保留信用，但campaign仍按根因标为PAUSED；不能因某任务子摘要PASS伪造该任务独立controller.rc0。ABORTED和PENDING原seed须原样进入下一恢复集合，失败seed不得自动换seed绕过。
+
+历史已确认RTL阻塞保留其已知失败身份及保护证据，不要求为了恢复其它任务强制把它变为PASS，也不能计入PASS信用。历史PASS、新增PASS、已知阻塞、原待执行集合必须互斥，去重后覆盖原目标总集；额外专项seed默认不增加原campaign信用。
+
+日志容量不足时采用有限跨配置批次，每批独立全局池收尾；只有usage第15章的新mode严格PASS合同可用于已授权过程文件清理。清理helper和每批确切清单均需独立review，先证书再删除并保留receipt。失败/联停/专项/FSDB保持保护；清理不及时时 `--min-free-gib` 只停止补发、活动自然收尾，最终PAUSED_INFRA，不得自行删现场。缺日志只允许通过受审证书及精确receipt认证，不能用summary代替真实结束证据。
+
+每批归账只在全局稳定收尾后进行一次。发生首错时停止后续批次，按原责任分类、Buglist及专项闭环处理；主agent持续监控义务和最终 `COMPLETE/PAUSED_*/STOPPED_*` 状态要求不变。
+
+
+### 13.1 清理资格必须来自原运行前身份
+
+需要使用受审PASS清理的新池批次，须在首个seed启动前持mode锁冻结source清单与当前simv/fingerprint，并由原config绑定run_identity SHA及真实sim_dir；无原身份的历史专项继续保留日志。恢复消费者须区分“运行前冻结”与“fresh compile来源证明”：前者不替代后者。原release/source/simv即使同时更新为自洽的新值，也不能搭配旧结果获得清理资格。每项删除前重查错误trigger及owner/quarantine，出现新责任停止后续清理并保留部分receipt；不得绕过原sim锁。
+
+source-manifest runner已实际集成；真实20已25/25 PASS、peak_live20，真实50为55/55 PASS、peak_live50；另有fresh compile的带身份2/2 PASS。专项全部保留日志。2026-11-27功能验收已完成恢复消费者独立复核、两个正式125seed窗口及一次375文件受审清理；后续每批仍须独立认证与精确清理审核，不能以功能验收称整个campaign COMPLETE。
+
+首错提交失败必须取消处理完成标记并在finalization重试；记录仍失败则不能释放owner并继续补发。恢复消费者对非smoke sequence也须使用实际结束证据并核对job_tasks归属，不能套用smoke的专有标记。双节点时钟差异须按同类时间比较，避免以NFS文件时间与进程时间直接比较造成错误拒绝；此修正不放宽ACK/RC身份及退出事实。

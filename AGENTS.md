@@ -198,10 +198,10 @@ testcase preset 的 Makefile `cfg=` 入口、编译期宏参数或 connect-time 
 
 后续使用、修改或 review `mem_ut/ver/ut/memblock/scripts/run_eda_regression.sh`，包括远端编译一次、
 功能覆盖率 `--fcov` 和本地编译配置摘要校验、
-多 seed 并发仿真、runtime plusargs、UVM 错误联停、结果文件判读或脚本参数调整时，必须先阅读
+多 seed 或多配置全局任务池、runtime plusargs、磁盘补发门槛、运行前身份冻结、首错提交失败重试及严格 PASS 过程文件清理、UVM 错误联停、结果文件判读或脚本参数调整时，必须先阅读
 `AI_DOC/project_management/mem_ut_parallel_eda_regression_usage_rule.md`。
 
-后续启动或恢复多 seed 并发回归、监控回归结果、根据失败 seed 收集波形、调用 subagent 分析根因、
+后续启动或恢复多 seed/多配置全局池回归、核对父批次及各任务结果、认证清理后的历史 PASS、监控回归结果、根据失败 seed 收集波形、调用 subagent 分析根因、
 登记 Buglist、修复缺陷、执行原 seed 专项复测或恢复被联停任务时，必须先阅读
 `AI_DOC/project_management/mem_ut_parallel_regression_execution_rule.md` 和
 `AI_DOC/project_management/mem_ut_parallel_eda_regression_usage_rule.md`。提示词未指定 testcase 时，

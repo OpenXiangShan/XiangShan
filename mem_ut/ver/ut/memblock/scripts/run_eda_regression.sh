@@ -360,6 +360,9 @@ Test selection:
                               letters, digits, _ . / , : @ % + - only.
 
 Execution:
+  --task-manifest <JSON>     Frozen multi-configuration task list; exclusive with selection options.
+  --source-manifest <JSON>    Prelaunch source snapshot for auditable PASS cleanup (task mode only).
+  --min-free-gib <n>          Stop new dispatch below free space (default: 0, disabled).
   --jobs <n>                  Maximum parallel simulations (default: 20).
   --compile / --no-compile    Compile once before simulation (default: no).
   --wave / --no-wave          Enable FSDB waveform (default: no).
@@ -519,6 +522,7 @@ validate_plusarg() {
     USER_PLUSARGS+=("$token")
 }
 
+TASK_MANIFEST=""; SOURCE_MANIFEST=""; RUN_IDENTITY_HASH=""; SELECTION_EXPLICIT=0; MIN_FREE_GIB=0
 TC=""; CFG="default"; TS="virtual_base_sequence"; MODE="base_fun"
 COUNT="1"; JOBS="20"; ERROR_LIMIT="1"; TIMEOUT_NS="100000000"
 POLL_INTERVAL="1"; LAUNCH_TIMEOUT="30"; PROBE_INTERVAL="5"; SSH_RETRIES="3"
@@ -533,11 +537,15 @@ declare -a RAW_SEEDS=()
 
 while [[ $# -gt 0 ]]; do
     option="$1"
+    case "$option" in --tc|--ts|--cfg|--plus-file|--plusarg|--seed|--seeds|--count) SELECTION_EXPLICIT=1 ;; esac
     case "$option" in
-        --tc|--cfg|--plus-file|--ts|--mode|--count|--seed|--seeds|--jobs|--plusarg|--verbosity|--error-limit|--timeout-ns|--remote-host|--output-dir|--poll-interval|--launch-timeout|--probe-interval|--ssh-retries)
+        --task-manifest|--source-manifest|--min-free-gib|--tc|--cfg|--plus-file|--ts|--mode|--count|--seed|--seeds|--jobs|--plusarg|--verbosity|--error-limit|--timeout-ns|--remote-host|--output-dir|--poll-interval|--launch-timeout|--probe-interval|--ssh-retries)
             require_option_value "$option" "$#" "${2-}" || { usage >&2; exit 2; }
             value="$2"
             case "$option" in
+                --task-manifest) TASK_MANIFEST="$value" ;;
+                --source-manifest) SOURCE_MANIFEST="$value" ;;
+                --min-free-gib) MIN_FREE_GIB="$value" ;;
                 --tc) TC="$value" ;;
                 --cfg) CFG="$value" ;;
                 --plus-file) PLUS_FILE_INPUT="$value" ;;
@@ -586,7 +594,16 @@ done
 
 [[ "$DEBUG_ON" -eq 0 || "$WAVE_EXPLICIT" -eq 1 ]] || WAVE_ON=1
 [[ "$DEBUG_ON" -eq 0 || "$VERBOSITY_EXPLICIT" -eq 1 ]] || VERBOSITY="UVM_DEBUG"
-[[ -n "$TC" ]] || { log_error "--tc is required"; exit 2; }
+if [[ -n "$TASK_MANIFEST" ]]; then
+    [[ "$SELECTION_EXPLICIT" -eq 0 ]] || { log_error "--task-manifest conflicts with testcase/seed/plusarg selection options"; exit 2; }
+    TC=basicTest
+fi
+[[ -n "$TC" ]] || { log_error "--tc or --task-manifest is required"; exit 2; }
+if [[ -n "$SOURCE_MANIFEST" ]]; then
+    [[ -n "$TASK_MANIFEST" ]] || { log_error "--source-manifest requires --task-manifest"; exit 2; }
+    SOURCE_MANIFEST="$(realpath -e -- "$SOURCE_MANIFEST")" || exit 2
+    [[ -f "$SOURCE_MANIFEST" ]] || { log_error "source manifest is not a file"; exit 2; }
+fi
 for value in "$TC" "$CFG" "$TS" "$MODE"; do
     valid_name "$value" || { log_error "invalid name '$value'"; exit 2; }
 done
@@ -604,8 +621,11 @@ LAUNCH_TIMEOUT="$(normalize_bounded_decimal launch-timeout "$LAUNCH_TIMEOUT" 1 3
 PROBE_INTERVAL="$(normalize_bounded_decimal probe-interval "$PROBE_INTERVAL" 1 3600)" || exit 2
 SSH_RETRIES="$(normalize_bounded_decimal ssh-retries "$SSH_RETRIES" 1 100)" || exit 2
 
-PLUS_FILE="$(normalize_plus_file_dir "$PLUS_FILE_INPUT")" || exit 2
-CFG_FILE="$(resolve_cfg_file "$PLUS_FILE" "$CFG")" || exit 2
+MIN_FREE_GIB="$(normalize_bounded_decimal min-free-gib "$MIN_FREE_GIB" 0 1000000)" || exit 2
+if [[ -z "$TASK_MANIFEST" ]]; then
+    PLUS_FILE="$(normalize_plus_file_dir "$PLUS_FILE_INPUT")" || exit 2
+    CFG_FILE="$(resolve_cfg_file "$PLUS_FILE" "$CFG")" || exit 2
+fi
 
 declare -a SEEDS=()
 declare -A SEED_SEEN=()
@@ -613,7 +633,9 @@ if [[ "$EXPLICIT_SEED_MODE" -eq 1 && "${#RAW_SEEDS[@]}" -eq 0 ]]; then
     log_error "explicit seed mode requires at least one seed"
     exit 2
 fi
-if [[ "${#RAW_SEEDS[@]}" -gt 0 ]]; then
+if [[ -n "$TASK_MANIFEST" ]]; then
+    : # Seeds are loaded only after complete manifest validation.
+elif [[ "${#RAW_SEEDS[@]}" -gt 0 ]]; then
     [[ "$COUNT_EXPLICIT" -eq 0 ]] || log_warn "--count ignored because explicit seeds were provided"
     for raw_seed in "${RAW_SEEDS[@]}"; do
         seed="$(normalize_bounded_decimal seed "$raw_seed" 1 2147483646)" || exit 2
@@ -666,20 +688,62 @@ OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd)" || exit 2
 STATUS_DIR="$OUTPUT_DIR/status"; PID_DIR="$OUTPUT_DIR/pids"
 LAUNCHER_DIR="$OUTPUT_DIR/launcher"; MONITOR_DIR="$OUTPUT_DIR/monitor"
 mkdir -p "$STATUS_DIR" "$PID_DIR" "$LAUNCHER_DIR" "$MONITOR_DIR" || exit 2
-FROZEN_PLUS_FILE="$OUTPUT_DIR/frozen_plus_cfg"
-mkdir -p "$FROZEN_PLUS_FILE" || exit 2
-cp -- "$CFG_FILE" "$FROZEN_PLUS_FILE/$CFG.cfg" || exit 2
-chmod 0444 "$FROZEN_PLUS_FILE/$CFG.cfg" || exit 2
-validate_cfg_plusargs "$FROZEN_PLUS_FILE/$CFG.cfg" || exit 2
-CFG_HASH="$(sha256sum "$FROZEN_PLUS_FILE/$CFG.cfg" | awk '{print $1}')"
-if ! EFFECTIVE_PLUSARGS="$(make -s -C "$SIM_DIR" eda_print_effective_plusargs \
-    cfg="$CFG" plus_file="$FROZEN_PLUS_FILE" plus_arg="$USER_PLUSARGS_STRING" | paste -sd' ' -)"; then
-    log_error "failed to resolve effective plusargs through Makefile"
-    exit 2
-fi
-printf '%s\n' "${SEEDS[@]}" >"$OUTPUT_DIR/seeds.txt"
-printf '%s\n' "${USER_PLUSARGS[@]}" >"$OUTPUT_DIR/user_plusargs.txt"
-printf '%s\n' "$EFFECTIVE_PLUSARGS" >"$OUTPUT_DIR/effective_plusargs.txt"
+declare -a TASK_ORDER=()
+declare -A TASK_TC=() TASK_TS=() TASK_CFG=() TASK_PLUS=() TASK_HASH=() TASK_USER=() SEED_TASK=()
+freeze_task_configs() {
+    local task tc ts cfg source_dir source_cfg frozen effective user_string arg seed
+    local -a args=()
+    if [[ -n "$TASK_MANIFEST" ]]; then
+        python3 "$SCRIPT_DIR/prepare_eda_task_manifest.py" --input "$TASK_MANIFEST" --output-dir "$OUTPUT_DIR" || return 2
+    else
+        mkdir -p "$OUTPUT_DIR/tasks/default" || return 2
+        printf '%s\n' "${SEEDS[@]}" >"$OUTPUT_DIR/tasks/default/seeds.txt" || return 2
+        printf '%s\n' "${USER_PLUSARGS[@]}" >"$OUTPUT_DIR/tasks/default/user_plusargs.txt" || return 2
+        printf 'default\t%s\t%s\t%s\t%s\n' "$TC" "$TS" "$CFG" "$PLUS_FILE" >"$OUTPUT_DIR/tasks.tsv" || return 2
+    fi
+    SEEDS=()
+    printf 'seed\ttask_id\ttc\tts\tcfg\n' >"$OUTPUT_DIR/job_tasks.tsv" || return 2
+    while IFS=$'\t' read -r task tc ts cfg source_dir; do
+        TASK_ORDER+=("$task"); TASK_TC[$task]="$tc"; TASK_TS[$task]="$ts"; TASK_CFG[$task]="$cfg"
+        source_dir="$(normalize_plus_file_dir "$source_dir")" || return 2
+        source_cfg="$(resolve_cfg_file "$source_dir" "$cfg")" || return 2
+        frozen="$OUTPUT_DIR/tasks/$task/frozen_plus_cfg"
+        [[ -n "$TASK_MANIFEST" ]] || frozen="$OUTPUT_DIR/frozen_plus_cfg"
+        mkdir -p "$frozen" || return 2
+        cp -- "$source_cfg" "$frozen/$cfg.cfg" && chmod 0444 "$frozen/$cfg.cfg" || return 2
+        validate_cfg_plusargs "$frozen/$cfg.cfg" || return 2
+        args=(); user_string=""; PLUSARG_SEEN=(); USER_PLUSARGS=()
+        while IFS= read -r arg; do
+            [[ -n "$arg" ]] || continue
+            validate_plusarg "$arg" || return 2
+            args+=("$arg"); user_string+="${user_string:+ }$arg"
+        done <"$OUTPUT_DIR/tasks/$task/user_plusargs.txt"
+        effective="$(make -s -C "$SIM_DIR" eda_print_effective_plusargs cfg="$cfg" plus_file="$frozen" plus_arg="$user_string" | paste -sd' ' -)" || return 2
+        TASK_PLUS[$task]="$frozen"; TASK_HASH[$task]="$(sha256sum "$frozen/$cfg.cfg" | awk '{print $1}')"
+        TASK_USER[$task]="$user_string"
+        printf '%s\n' "$effective" >"$OUTPUT_DIR/tasks/$task/effective_plusargs.txt" || return 2
+        {
+            printf 'task_id=%s\ntc=%s\nts=%s\ncfg=%s\nmode=%s\njobs=%s\n' "$task" "$tc" "$ts" "$cfg" "$MODE" "$JOBS"
+            printf 'source_plus_file=%s\nsource_cfg=%s\nfrozen_cfg=%s\ncfg_sha256=%s\n' "$source_dir" "$source_cfg" "$frozen/$cfg.cfg" "${TASK_HASH[$task]}"
+            printf 'user_plusargs=%s\neffective_plusargs=%s\n' "$user_string" "$effective"
+            printf 'wave=%s\ncoverage=%s\nfcov=%s\ntimeout_ns=%s\nverbosity=%s\nmonitor=%s\nrecord=%s\nerror_limit=%s\n' "$WAVE_ON" "$COVERAGE_ON" "$FCOV_ON" "$TIMEOUT_NS" "$VERBOSITY" "$MONITOR_ON" "$RECORD_ON" "$ERROR_LIMIT"
+        } | atomic_write "$OUTPUT_DIR/tasks/$task/config.txt" || return 2
+        while IFS= read -r seed; do
+            SEEDS+=("$seed"); SEED_TASK[$seed]="$task"
+            printf '%s\t%s\t%s\t%s\t%s\n' "$seed" "$task" "$tc" "$ts" "$cfg" >>"$OUTPUT_DIR/job_tasks.tsv" || return 2
+        done <"$OUTPUT_DIR/tasks/$task/seeds.txt"
+        if [[ "${#TASK_ORDER[@]}" -eq 1 ]]; then
+            TC="$tc"; TS="$ts"; CFG="$cfg"; PLUS_FILE="$source_dir"; CFG_FILE="$source_cfg"
+            FROZEN_PLUS_FILE="$frozen"; CFG_HASH="${TASK_HASH[$task]}"; EFFECTIVE_PLUSARGS="$effective"
+            USER_PLUSARGS_STRING="$user_string"
+        fi
+    done <"$OUTPUT_DIR/tasks.tsv"
+    USER_PLUSARGS=(); [[ -z "$USER_PLUSARGS_STRING" ]] || read -r -a USER_PLUSARGS <<<"$USER_PLUSARGS_STRING"
+    printf '%s\n' "${SEEDS[@]}" >"$OUTPUT_DIR/seeds.txt" || return 2
+    printf '%s\n' "${USER_PLUSARGS[@]}" >"$OUTPUT_DIR/user_plusargs.txt" || return 2
+    printf '%s\n' "$EFFECTIVE_PLUSARGS" >"$OUTPUT_DIR/effective_plusargs.txt" || return 2
+}
+freeze_task_configs || exit 2
 
 WAVE_VALUE="off"; CCOV_VALUE="off"; FCOV_VALUE="off"
 [[ "$WAVE_ON" -eq 0 ]] || WAVE_VALUE="on"
@@ -697,6 +761,10 @@ SHARED_PATH_VALIDATION="DEFERRED"
 
 write_config() {
     {
+        if [[ -n "$TASK_MANIFEST" ]]; then
+            printf 'sim_dir=%s\nsource_manifest=%s\nrun_identity_sha256=%s\n' "$SIM_DIR" "$SOURCE_MANIFEST" "$RUN_IDENTITY_HASH"
+        fi
+        printf 'task_manifest=%s\nmin_free_gib=%s\n' "$TASK_MANIFEST" "$MIN_FREE_GIB"
         printf 'run_id=%s\n' "$RUN_ID"
         printf 'tc=%s\n' "$TC"
         printf 'cfg=%s\n' "$CFG"
@@ -839,7 +907,10 @@ trap controller_exit_trap EXIT
 trap 'controller_signal_trap INT' INT
 trap 'controller_signal_trap TERM' TERM
 
-declare -a JOB_ORDER=()
+declare -a JOB_ORDER=() ACTIVE_JOB_ORDER=() SEED_JOB_ORDER=()
+declare -A JOB_TASK=() STATE_COUNT=([PENDING]=0 [PASS]=0 [FAIL]=0 [INFRA]=0 [INCOMPLETE]=0 [ABORTED]=0)
+NEXT_PENDING_INDEX=0; FIRST_ERROR_JOB=""; DISPATCH_CLOSED=0; LAST_DISK_CHECK=-5
+ACTIVE_INDEX_READY=0
 declare -A JOB_KNOWN=() JOB_SEED=() JOB_OPERATION=() TOKEN=() PGID=()
 declare -A REMOTE_PHASE=() SIGNAL_DISPOSITION=() OWNER_ACTIVE=() OWNER_CREATED=()
 declare -A JOB_HOST=() JOB_RUN_ID=()
@@ -859,11 +930,30 @@ register_job() {
     if [[ -z "${JOB_KNOWN[$job]+x}" ]]; then JOB_ORDER+=("$job"); JOB_KNOWN[$job]=1; fi
 }
 
+service_candidates() {
+    SERVICE_JOBS=()
+    if [[ -n "$TASK_MANIFEST" && "$ACTIVE_INDEX_READY" -eq 1 ]]; then
+        SERVICE_JOBS=("${ACTIVE_JOB_ORDER[@]}")
+    else
+        SERVICE_JOBS=("${JOB_ORDER[@]}")
+    fi
+}
+refresh_active_jobs() {
+    local job
+    local -a kept=()
+    for job in "${ACTIVE_JOB_ORDER[@]}"; do
+        [[ "${OWNER_ACTIVE[$job]:-0}" -eq 0 ]] || kept+=("$job")
+    done
+    ACTIVE_JOB_ORDER=("${kept[@]}")
+}
+
 write_owner_manifest() {
     local tmp="$OWNER_FILE.tmp.$$.$RANDOM" job
+    local -a candidates=()
+    service_candidates; candidates=("${SERVICE_JOBS[@]}")
     {
         printf 'job_id\ttoken\tpgid\tremote_phase\trun_id\thost\tcreated_epoch\tupdated_at\n'
-        for job in "${JOB_ORDER[@]}"; do
+        for job in "${candidates[@]}"; do
             [[ "${OWNER_ACTIVE[$job]:-0}" -eq 1 ]] || continue
             printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
                 "$job" "${TOKEN[$job]}" "${PGID[$job]:-UNKNOWN}" "${REMOTE_PHASE[$job]}" \
@@ -875,9 +965,11 @@ write_owner_manifest() {
 
 write_quarantine() {
     local tmp="$QUARANTINE_FILE.tmp.$$.$RANDOM" job wrote=0
+    local -a candidates=()
+    service_candidates; candidates=("${SERVICE_JOBS[@]}")
     {
         printf 'mode\trun_id\thost\tjob_id\ttoken\tpgid\tresult_state\tremote_phase\treason\tupdated_at\n'
-        for job in "${JOB_ORDER[@]}"; do
+        for job in "${candidates[@]}"; do
             [[ "${REMOTE_PHASE[$job]:-}" == "REMOTE_UNKNOWN" ]] || continue
             printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
                 "$MODE" "${JOB_RUN_ID[$job]:-$RUN_ID}" "${JOB_HOST[$job]:-$FINAL_REMOTE_HOST}" "$job" "${TOKEN[$job]:-unknown}" \
@@ -1069,8 +1161,10 @@ fi
     printf 'started_at=%s\n' "$(date '+%F %T %Z')"
 } | atomic_write "$LOCK_INFO" || exit 4
 
+ACTIVE_INDEX_READY=1
+STATE_COUNT[PENDING]="${#SEEDS[@]}"
 for seed in "${SEEDS[@]}"; do
-    job="seed:$seed"; register_job "$job"; JOB_SEED[$job]="$seed"
+    job="seed:$seed"; SEED_JOB_ORDER+=("$job"); JOB_TASK[$job]="${SEED_TASK[$seed]}"; register_job "$job"; JOB_SEED[$job]="$seed"
     RESULT_STATE[$job]="PENDING"; REMOTE_PHASE[$job]="PENDING"; SIGNAL_DISPOSITION[$job]="NEVER"
     printf 'state=PENDING\nreason=\n' | atomic_write "$STATUS_DIR/$seed.state" || INITIAL_STATE_FAILURE=1
 done
@@ -1078,6 +1172,11 @@ done
 set_seed_state() {
     local job="$1" state="$2" reason="${3:-}" seed
     seed="${JOB_SEED[$job]}"
+    local previous="${RESULT_STATE[$job]}"
+    if [[ "$state" != "$previous" ]]; then
+        STATE_COUNT[$previous]=$(( ${STATE_COUNT[$previous]} - 1 ))
+        STATE_COUNT[$state]=$(( ${STATE_COUNT[$state]} + 1 ))
+    fi
     RESULT_STATE[$job]="$state"
     [[ -z "$reason" ]] || FAILURE_REASON[$job]="$reason"
     {
@@ -1096,11 +1195,18 @@ count_uvm_reports() {
 write_monitor_events() {
     local job seed
     {
-        printf 'seed\tcount\ttriggered_at\tline\n'
+        printf 'seed\tcount\ttriggered_at\tline'
+        [[ -z "$TASK_MANIFEST" ]] || printf '\ttask_id\ttc\tts\tcfg'
+        printf '\n'
         for job in "${JOB_ORDER[@]}"; do
             [[ -n "${TRIGGER_COUNT[$job]:-}" ]] || continue
             seed="${JOB_SEED[$job]}"
-            printf '%s\t%s\t%s\t%s\n' "$seed" "${TRIGGER_COUNT[$job]}" "${TRIGGER_TIME[$job]}" "${TRIGGER_LINE[$job]}"
+            printf '%s\t%s\t%s\t%s' "$seed" "${TRIGGER_COUNT[$job]}" "${TRIGGER_TIME[$job]}" "${TRIGGER_LINE[$job]}"
+            if [[ -n "$TASK_MANIFEST" ]]; then
+                local task="${JOB_TASK[$job]}"
+                printf '\t%s\t%s\t%s\t%s' "$task" "${TASK_TC[$task]}" "${TASK_TS[$task]}" "${TASK_CFG[$task]}"
+            fi
+            printf '\n'
         done
     } | atomic_write "$OUTPUT_DIR/monitor_events.tsv"
 }
@@ -1109,6 +1215,21 @@ write_progress_records() {
     local final="${1:-0}" planned="${#SEEDS[@]}" running=0 pass=0 fail=0 infra=0 incomplete=0 aborted=0 pending=0 unknown=0
     local job state completed settled remaining progress
     local -a success=() failed=() not_run=()
+    if [[ -n "$TASK_MANIFEST" && "$final" -eq 0 ]]; then
+        pass="${STATE_COUNT[PASS]}"; fail="${STATE_COUNT[FAIL]}"; infra="${STATE_COUNT[INFRA]}"
+        incomplete="${STATE_COUNT[INCOMPLETE]}"; aborted="${STATE_COUNT[ABORTED]}"; pending="${STATE_COUNT[PENDING]}"
+        for job in "${ACTIVE_JOB_ORDER[@]}"; do
+            [[ "${OWNER_ACTIVE[$job]:-0}" -eq 1 ]] || continue
+            [[ "${REMOTE_PHASE[$job]:-}" != REMOTE_UNKNOWN ]] || unknown=$((unknown+1))
+            [[ "$job" != seed:* ]] || running=$((running+1))
+        done
+        progress="planned=$planned completed=$((pass+fail)) running=$running pass=$pass fail=$fail infra=$infra incomplete=$incomplete aborted=$aborted pending=$pending remote_unknown_jobs=$unknown"
+        if [[ "$progress" != "$LAST_PROGRESS" ]]; then
+            log_info "$progress"; LAST_PROGRESS="$progress"
+            [[ "$RECORD_ON" -eq 0 ]] || printf '%s\n' "$progress" | atomic_write "$OUTPUT_DIR/progress.log" || return 1
+        fi
+        return 0
+    fi
     for job in "${JOB_ORDER[@]}"; do
         [[ "${REMOTE_PHASE[$job]:-}" == REMOTE_UNKNOWN ]] && unknown=$((unknown + 1))
         [[ "$job" == seed:* ]] || continue
@@ -1128,6 +1249,11 @@ write_progress_records() {
         esac
         case "${REMOTE_PHASE[$job]:-}" in LAUNCHING|OWNED|RC_SEEN) running=$((running + 1));; esac
     done
+    if [[ -n "$TASK_MANIFEST" && "$final" -eq 1 ]]; then
+        [[ "$pass" -eq "${STATE_COUNT[PASS]}" && "$fail" -eq "${STATE_COUNT[FAIL]}" && "$infra" -eq "${STATE_COUNT[INFRA]}" && "$incomplete" -eq "${STATE_COUNT[INCOMPLETE]}" && "$aborted" -eq "${STATE_COUNT[ABORTED]}" && "$pending" -eq "${STATE_COUNT[PENDING]}" ]] || {
+            log_error "pool state count does not match authoritative results"; return 1;
+        }
+    fi
     completed=$((pass + fail)); settled=$((pass + fail + infra + incomplete + aborted)); remaining=$((planned - completed))
     progress="planned=$planned completed=$completed remaining=$remaining running=$running pass=$pass fail=$fail infra=$infra incomplete=$incomplete aborted=$aborted remote_unknown_jobs=$unknown not_run=${#not_run[@]}"
     if [[ "$progress" != "$LAST_PROGRESS" || "$final" -eq 1 ]]; then log_info "$progress"; LAST_PROGRESS="$progress"; fi
@@ -1141,12 +1267,19 @@ write_progress_records() {
     printf '%s\n' "${failed[@]}" | atomic_write "$OUTPUT_DIR/failed_seeds.txt" || return 1
     [[ "$final" -eq 0 ]] || printf '%s\n' "${not_run[@]}" | atomic_write "$OUTPUT_DIR/not_run_seeds.txt" || return 1
     {
-        printf 'seed\tresult_state\tremote_phase\trc\tuvm_count\tlog\treason\n'
+        printf 'seed\tresult_state\tremote_phase\trc\tuvm_count\tlog\treason'
+        if [[ -n "$TASK_MANIFEST" ]]; then printf '\ttask_id\ttc\tts\tcfg'; fi
+        printf '\n'
         for job in "${JOB_ORDER[@]}"; do
             [[ "$job" == seed:* ]] || continue
-            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "${JOB_SEED[$job]}" "${RESULT_STATE[$job]}" \
+            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s' "${JOB_SEED[$job]}" "${RESULT_STATE[$job]}" \
                 "${REMOTE_PHASE[$job]}" "${RC[$job]:-}" "${UVM_COUNT[$job]:-}" \
                 "${FINAL_LOG[$job]:-${LOG_PATH[$job]:-}}" "${FAILURE_REASON[$job]:-}"
+            if [[ -n "$TASK_MANIFEST" ]]; then
+                local task="${JOB_TASK[$job]}"
+                printf '\t%s\t%s\t%s\t%s' "$task" "${TASK_TC[$task]}" "${TASK_TS[$task]}" "${TASK_CFG[$task]}"
+            fi
+            printf '\n'
         done
     } | atomic_write "$OUTPUT_DIR/results.tsv"
 }
@@ -1194,7 +1327,9 @@ stop_watcher() {
 handle_monitor_triggers() {
     [[ "$MONITOR_ON" -eq 1 ]] || return 0
     local job seed trigger trigger_seed trigger_token count line triggered_at found=0 commit_failed=0
-    for job in "${JOB_ORDER[@]}"; do
+    local -a candidates=()
+    service_candidates; candidates=("${SERVICE_JOBS[@]}")
+    for job in "${candidates[@]}"; do
         [[ "$job" == seed:* ]] || continue
         seed="${JOB_SEED[$job]}"; trigger="$MONITOR_DIR/$seed.trigger"
         [[ -f "$trigger" && -z "${TRIGGER_HANDLED[$job]+x}" ]] || continue
@@ -1203,6 +1338,7 @@ handle_monitor_triggers() {
         if [[ "$trigger_seed" != "$seed" || "$trigger_token" != "${TOKEN[$job]}" || ! "$count" =~ ^[1-9][0-9]*$ ]]; then
             RECORD_INFRA_FAILURE=1; STOP_REASON="invalid monitor trigger for seed $seed"; STOP_REQUESTED=1; continue
         fi
+        [[ -n "$FIRST_ERROR_JOB" ]] || FIRST_ERROR_JOB="$job"
         TRIGGER_HANDLED[$job]=1; TRIGGER_COUNT[$job]="$count"; TRIGGER_LINE[$job]="$line"; TRIGGER_TIME[$job]="$triggered_at"
         UVM_COUNT[$job]="$count"
         if ! set_seed_state "$job" FAIL "UVM error/fatal threshold $ERROR_LIMIT reached"; then
@@ -1213,14 +1349,19 @@ handle_monitor_triggers() {
     done
     [[ "$found" -eq 1 ]] || return 0
     write_monitor_events || commit_failed=1
-    if [[ "$RECORD_ON" -eq 1 ]]; then write_progress_records 0 || commit_failed=1; fi
-    if [[ "$commit_failed" -eq 0 ]]; then
+    if [[ "$RECORD_ON" -eq 1 ]]; then write_progress_records 2 || commit_failed=1; fi
+    if [[ "$commit_failed" -eq 0 && "$MONITOR_COMMIT" != COMMITTED ]]; then
         {
             printf 'run_id=%s\ncommitted_at=%s\ncommitted_epoch_ns=%s\n' \
                 "$RUN_ID" "$(date '+%F %T %Z')" "$(date +%s%N)"
+            printf 'first_error_job=%s\ntask_id=%s\n' "$FIRST_ERROR_JOB" "${JOB_TASK[$FIRST_ERROR_JOB]}"
         } | atomic_write "$OUTPUT_DIR/monitor_failure.committed" || commit_failed=1
     fi
     if [[ "$commit_failed" -ne 0 ]]; then
+        # 已发现错误与已完成持久提交不同；失败项必须在finalization重试时重新提交。
+        for job in "${candidates[@]}"; do
+            [[ -z "${TRIGGER_COUNT[$job]:-}" ]] || unset 'TRIGGER_HANDLED[$job]'
+        done
         RECORD_INFRA_FAILURE=1; MONITOR_COMMIT="FAILED"; STOP_REASON="monitor failure record commit failed"
         printf 'run_id=%s\nfailed_at=%s\n' "$RUN_ID" "$(date '+%F %T %Z')" \
             | atomic_write "$OUTPUT_DIR/monitor_failure.uncommitted" || true
@@ -1302,7 +1443,7 @@ recover_matching_rc_with_retry() {
         handle_monitor_triggers || true
         before_phase="${REMOTE_PHASE[$job]}"
         if consume_matching_rc_file "$job" "$file"; then
-            recompute_peak_live_from_intervals
+            [[ -n "$TASK_MANIFEST" ]] || recompute_peak_live_from_intervals
             if [[ "$before_phase" == OWNED ]]; then write_owner_manifest || RECORD_INFRA_FAILURE=1; fi
             log_info "$job recovered matching RC context=$context attempt=$attempt source=shared"
             return 0
@@ -1319,7 +1460,7 @@ recover_matching_rc_with_retry() {
         if [[ "$ssh_ok" -eq 1 ]]; then
             if validate_matching_rc_file "$job" "$tmp"; then
                 if mv -fT "$tmp" "$file" && consume_matching_rc_file "$job" "$file"; then
-                    recompute_peak_live_from_intervals
+                    [[ -n "$TASK_MANIFEST" ]] || recompute_peak_live_from_intervals
                     if [[ "$before_phase" == OWNED ]]; then write_owner_manifest || RECORD_INFRA_FAILURE=1; fi
                     log_info "$job recovered matching RC context=$context attempt=$attempt source=ssh"
                     return 0
@@ -1337,7 +1478,9 @@ recover_matching_rc_with_retry() {
 
 observe_rc() {
     local job file before_phase old_end interval_changed=0 phase_changed=0
-    for job in "${JOB_ORDER[@]}"; do
+    local -a candidates=()
+    service_candidates; candidates=("${SERVICE_JOBS[@]}")
+    for job in "${candidates[@]}"; do
         case "${REMOTE_PHASE[$job]:-}" in OWNED|RC_SEEN|EXIT_CONFIRMED) ;; *) continue ;; esac
         file="${RC_FILE[$job]:-}"; [[ -n "$file" ]] || continue
         before_phase="${REMOTE_PHASE[$job]}"; old_end="${END_EPOCH_NS[$job]:-}"
@@ -1346,12 +1489,17 @@ observe_rc() {
             [[ "$before_phase" != OWNED ]] || phase_changed=1
         fi
     done
-    [[ "$interval_changed" -eq 0 ]] || recompute_peak_live_from_intervals
+    [[ "$interval_changed" -eq 0 || -n "$TASK_MANIFEST" ]] || recompute_peak_live_from_intervals
     [[ "$phase_changed" -eq 0 ]] || write_owner_manifest || RECORD_INFRA_FAILURE=1
 }
 
 create_managed_job() {
     local job="$1" operation="$2" seed="$3" log_path="$4" token safe ack rc_file launcher entry remote_cmd worker_cmd env_cmd
+    local task="${JOB_TASK[$job]:-${TASK_ORDER[0]}}" task_tc task_ts task_cfg task_hash task_plus
+    local -a task_args=()
+    task_tc="${TASK_TC[$task]}"; task_ts="${TASK_TS[$task]}"; task_cfg="${TASK_CFG[$task]}"
+    task_hash="${TASK_HASH[$task]}"; task_plus="${TASK_PLUS[$task]}"
+    [[ -z "${TASK_USER[$task]}" ]] || read -r -a task_args <<<"${TASK_USER[$task]}"
     register_job "$job"
     safe="${job//:/_}"; token="${RUN_ID}_${safe}_${RANDOM}${RANDOM}"
     ack="$STATUS_DIR/$safe.ack"; rc_file="$STATUS_DIR/$safe.rc"; launcher="$LAUNCHER_DIR/$safe.log"
@@ -1359,6 +1507,7 @@ create_managed_job() {
     OWNER_ACTIVE[$job]=1; OWNER_CREATED[$job]="$(date +%s)"; JOB_OPERATION[$job]="$operation"; JOB_SEED[$job]="$seed"
     JOB_HOST[$job]="$FINAL_REMOTE_HOST"; JOB_RUN_ID[$job]="$RUN_ID"
     ACK_FILE[$job]="$ack"; RC_FILE[$job]="$rc_file"; LOG_PATH[$job]="$log_path"
+    ACTIVE_JOB_ORDER+=("$job")
     rm -f "$ack" "$rc_file" "$launcher"
     if ! write_owner_manifest; then
         log_error "cannot persist LAUNCHING owner for $job"
@@ -1372,13 +1521,13 @@ create_managed_job() {
     local -a worker_args=(
         "$SCRIPT_PATH" --remote-worker --ack "$ack" --rc "$rc_file" --token "$token"
         --job-id "$job" --operation "$operation" --entry "$SCRIPT_DIR/eda01_entry.sh"
-        --seed "$seed" --tc "$TC" --ts "$TS" --cfg "$CFG" --cfg-hash "$CFG_HASH" --mode "$MODE"
+        --seed "$seed" --tc "$task_tc" --ts "$task_ts" --cfg "$task_cfg" --cfg-hash "$task_hash" --mode "$MODE"
         --verbosity "$VERBOSITY" --wave "$WAVE_VALUE" --coverage "$CCOV_VALUE" --fcov "$FCOV_VALUE"
-        --note "$NOTE" --timeout-ns "$TIMEOUT_NS" --plus-file "$FROZEN_PLUS_FILE"
+        --note "$NOTE" --timeout-ns "$TIMEOUT_NS" --plus-file "$task_plus"
         --bootstrap "$REMOTE_BOOTSTRAP"
     )
     if [[ "$operation" == "batch_run" ]]; then
-        for arg in "${USER_PLUSARGS[@]}"; do worker_args+=(--plusarg "$arg"); done
+        for arg in "${task_args[@]}"; do worker_args+=(--plusarg "$arg"); done
     fi
     worker_cmd="$(quote_cmd "${worker_args[@]}")"; env_cmd="$(quote_cmd "EDA_REGRESSION_RUN_TOKEN=$token")"
     if [[ -n "${EDA_REGRESSION_REMOTE_ENTRY:-}" ]]; then
@@ -1432,6 +1581,10 @@ classify_seed_job() {
     actual="$(count_uvm_reports "$log")"; UVM_COUNT[$job]="$actual"
     error_summary="$(awk '/^[[:space:]]*UVM_ERROR[[:space:]]*:/ {v=$NF} END {print v+0}' "$log")"
     fatal_summary="$(awk '/^[[:space:]]*UVM_FATAL[[:space:]]*:/ {v=$NF} END {print v+0}' "$log")"
+    # 完整日志可能仅保留报告摘要，最终首错仍必须参与全局联停。
+    if (( error_summary + fatal_summary > actual )); then
+        actual=$((error_summary + fatal_summary)); UVM_COUNT[$job]="$actual"
+    fi
     complete_pass=0
     if grep -qE 'TEST CASE PASSED|TEST_PASS' "$log" && grep -qE '\$finish at simulation time|UVM Report Summary' "$log"; then complete_pass=1; fi
     if [[ "${RESULT_STATE[$job]}" == "FAIL" && -n "${TRIGGER_COUNT[$job]:-}" ]]; then return 0; fi
@@ -1478,6 +1631,7 @@ finalize_exited_job() {
     elif [[ "$job" == seed:* ]]; then
         classify_seed_job "$job" || persist_failed=1
         maybe_publish_final_trigger "$job" || persist_failed=1
+        handle_monitor_triggers || persist_failed=1
     elif [[ "$job" == compile ]]; then
         if [[ -z "${RC[$job]:-}" ]]; then
             RESULT_STATE[$job]="INFRA"
@@ -1530,7 +1684,9 @@ settle_terminal_rpc_status() {
 
 probe_active_jobs() {
     local -a jobs=() job
-    for job in "${JOB_ORDER[@]}"; do
+    local -a candidates=()
+    service_candidates; candidates=("${SERVICE_JOBS[@]}")
+    for job in "${candidates[@]}"; do
         [[ "${OWNER_ACTIVE[$job]:-0}" -eq 1 && "${PGID[$job]:-}" =~ ^[1-9][0-9]*$ ]] || continue
         case "${REMOTE_PHASE[$job]}" in OWNED|RC_SEEN) jobs+=("$job");; esac
     done
@@ -1578,8 +1734,49 @@ active_jobs() {
         case "${REMOTE_PHASE[$job]}" in LAUNCHING|OWNED|RC_SEEN) printf '%s\n' "$job";; esac
     done
 }
-active_seed_count() { active_jobs | awk '$0 ~ /^seed:/ {n++} END {print n+0}'; }
-pending_seed_exists() { local job; for job in "${JOB_ORDER[@]}"; do [[ "$job" == seed:* && "${RESULT_STATE[$job]}" == PENDING && "${REMOTE_PHASE[$job]}" == PENDING ]] && return 0; done; return 1; }
+active_seed_count() {
+    if [[ -n "$TASK_MANIFEST" ]]; then
+        local job n=0
+        for job in "${ACTIVE_JOB_ORDER[@]}"; do [[ "$job" != seed:* || "${OWNER_ACTIVE[$job]:-0}" -eq 0 ]] || n=$((n+1)); done
+        printf '%s\n' "$n"
+    else
+        active_jobs | awk '$0 ~ /^seed:/ {n++} END {print n+0}'
+    fi
+}
+pending_seed_exists() { (( NEXT_PENDING_INDEX < ${#SEED_JOB_ORDER[@]} )); }
+next_pending_job() {
+    next_job=""
+    while (( NEXT_PENDING_INDEX < ${#SEED_JOB_ORDER[@]} )); do
+        next_job="${SEED_JOB_ORDER[$NEXT_PENDING_INDEX]}"
+        NEXT_PENDING_INDEX=$((NEXT_PENDING_INDEX+1))
+        [[ "${RESULT_STATE[$next_job]}" != PENDING || "${REMOTE_PHASE[$next_job]}" != PENDING ]] || return 0
+    done
+    next_job=""
+    return 1
+}
+check_pool_disk_budget() {
+    [[ "$MIN_FREE_GIB" -gt 0 && "$DISPATCH_CLOSED" -eq 0 ]] || return 0
+    (( SECONDS - LAST_DISK_CHECK >= 5 )) || return 0
+    LAST_DISK_CHECK=$SECONDS
+    local free_bytes
+    free_bytes="$(python3 - "$SIM_DIR" "$OUTPUT_DIR" <<'PYDISK'
+import os, sys
+try:
+    print(min(os.statvfs(p).f_bavail * os.statvfs(p).f_frsize for p in sys.argv[1:]))
+except OSError:
+    sys.exit(1)
+PYDISK
+)" || free_bytes=""
+    if [[ ! "$free_bytes" =~ ^[0-9]+$ ]]; then
+        DISPATCH_CLOSED=1; STOP_REASON="SPACE_QUERY_FAILED"
+    elif (( free_bytes < MIN_FREE_GIB * 1073741824 )); then
+        DISPATCH_CLOSED=1; STOP_REASON="DISK_LOW"
+    fi
+    if [[ "$DISPATCH_CLOSED" -eq 1 ]]; then
+        printf 'reason=%s\navailable_bytes=%s\nminimum_gib=%s\n' "$STOP_REASON" "$free_bytes" "$MIN_FREE_GIB" | atomic_write "$OUTPUT_DIR/dispatch_closed" || RECORD_INFRA_FAILURE=1
+        log_warn "$STOP_REASON: stop filling slots; active jobs will drain"
+    fi
+}
 
 SIMV_PATH="$SIM_DIR/$MODE/exec/simv"
 FINGERPRINT_PATH="$SIM_DIR/$MODE/exec/.eda_compile_fingerprint"
@@ -1732,6 +1929,7 @@ cleanup_controller() {
     write_quarantine || RECORD_INFRA_FAILURE=1
     write_owner_manifest || RECORD_INFRA_FAILURE=1
     if [[ -n "${SIMV_BASELINE:-}" && "$(simv_identity)" != "$SIMV_BASELINE" ]]; then SIMV_CHANGED=1; fi
+    [[ -z "$TASK_MANIFEST" ]] || recompute_peak_live_from_intervals
     write_progress_records 1 || RECORD_INFRA_FAILURE=1
     if compute_batch_result; then FINAL_RESULT="PASS"; else FINAL_RESULT="FAIL"; fi
     if ! write_summary "$FINAL_RESULT"; then
@@ -1744,6 +1942,11 @@ cleanup_controller() {
                 printf 'run_id=%s\nmode=%s\nresult_dir=%s\nupdated_at=%s\n' \
                     "$RUN_ID" "$MODE" "$OUTPUT_DIR" "$(date '+%F %T %Z')"
             } | atomic_write "$OUTPUT_DIR/summary.failure" || true
+        }
+    fi
+    if [[ -n "$TASK_MANIFEST" && "$RECORD_ON" -eq 1 ]]; then
+        python3 "$SCRIPT_DIR/project_eda_task_results.py" "$OUTPUT_DIR" || {
+            RECORD_INFRA_FAILURE=1; FINAL_RESULT=FAIL; write_summary FAIL || true;
         }
     fi
     rm -f "$LOCK_INFO"
@@ -1809,31 +2012,45 @@ else
     verify_fingerprint || { log_error "simv fingerprint does not satisfy requested wave/coverage/fcov or local compile configuration; use --compile"; STOP_REASON="fingerprint mismatch"; cleanup_controller; trap - EXIT INT TERM; exit 5; }
 fi
 SIMV_BASELINE="$(simv_identity)"
+if [[ -n "$SOURCE_MANIFEST" ]]; then
+    if identity_record="$(python3 "$SCRIPT_DIR/freeze_eda_run_identity.py" \
+        --source-manifest "$SOURCE_MANIFEST" --sim-dir "$SIM_DIR" \
+        --output-dir "$OUTPUT_DIR" --mode "$MODE")" && \
+        [[ "$identity_record" =~ ^run_identity_sha256=([0-9a-f]{64})$ ]]; then
+        RUN_IDENTITY_HASH="${BASH_REMATCH[1]}"
+        write_config || { RECORD_INFRA_FAILURE=1; STOP_REASON="run identity config publication failed"; cleanup_controller; trap - EXIT INT TERM; exit 5; }
+    else
+        RECORD_INFRA_FAILURE=1; STOP_REASON="prelaunch run identity freeze failed"
+        cleanup_controller; trap - EXIT INT TERM; exit 5
+    fi
+fi
 
 PHASE="SIMULATION"
-write_progress_records 0 || RECORD_INFRA_FAILURE=1
+refresh_active_jobs
+write_progress_records 2 || RECORD_INFRA_FAILURE=1
 while :; do
     handle_monitor_triggers || true
     observe_rc
+    refresh_active_jobs
+    check_pool_disk_budget
     now=$SECONDS
     if (( now - LAST_PROBE_AT >= PROBE_INTERVAL )); then probe_active_jobs || true; LAST_PROBE_AT=$now; fi
     handle_monitor_triggers || true
     [[ "$RECORD_INFRA_FAILURE" -eq 0 ]] || { STOP_REQUESTED=1; [[ -n "$STOP_REASON" ]] || STOP_REASON="record infrastructure failure"; }
     [[ "$STOP_REQUESTED" -eq 0 ]] || break
 
-    while (( $(active_seed_count) < JOBS )) && pending_seed_exists; do
+    while [[ "$DISPATCH_CLOSED" -eq 0 ]] && (( $(active_seed_count) < JOBS )) && pending_seed_exists; do
         handle_monitor_triggers || true
-        [[ "$STOP_REQUESTED" -eq 0 ]] || break
+        check_pool_disk_budget
+        [[ "$STOP_REQUESTED" -eq 0 && "$DISPATCH_CLOSED" -eq 0 ]] || break
         if [[ "$(simv_identity)" != "$SIMV_BASELINE" ]]; then
             SIMV_CHANGED=1; STOP_REASON="simv changed during batch"; STOP_REQUESTED=1; break
         fi
-        next_job=""
-        for job in "${JOB_ORDER[@]}"; do
-            if [[ "$job" == seed:* && "${RESULT_STATE[$job]}" == PENDING && "${REMOTE_PHASE[$job]}" == PENDING ]]; then next_job="$job"; break; fi
-        done
+        next_pending_job || break
         [[ -n "$next_job" ]] || break
         seed="${JOB_SEED[$next_job]}"
-        log="$SIM_DIR/$MODE/log/tc=${TC}_ts=${TS}_cfg=${CFG}_seed=${seed}_rtl_${NOTE}.log"
+        task="${JOB_TASK[$next_job]}"
+        log="$SIM_DIR/$MODE/log/tc=${TASK_TC[$task]}_ts=${TASK_TS[$task]}_cfg=${TASK_CFG[$task]}_seed=${seed}_rtl_${NOTE}.log"
         if [[ -e "$log" ]]; then set_seed_state "$next_job" INFRA "unique simulation log already exists"; REMOTE_PHASE[$next_job]="EXIT_CONFIRMED"; continue; fi
         if create_managed_job "$next_job" batch_run "$seed" "$log"; then
             [[ "$MONITOR_ON" -eq 0 ]] || start_watcher "$next_job"
@@ -1846,7 +2063,8 @@ while :; do
     done
     write_progress_records 0 || { RECORD_INFRA_FAILURE=1; STOP_REASON="progress record write failed"; STOP_REQUESTED=1; }
     handle_monitor_triggers || true
-    if ! pending_seed_exists && [[ "$(active_seed_count)" -eq 0 ]]; then break; fi
+    refresh_active_jobs
+    if { ! pending_seed_exists || [[ "$DISPATCH_CLOSED" -eq 1 ]]; } && [[ "$(active_seed_count)" -eq 0 ]]; then break; fi
     sleep "$POLL_INTERVAL"
 done
 
