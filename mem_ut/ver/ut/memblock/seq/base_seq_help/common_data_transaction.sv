@@ -2426,6 +2426,7 @@ class common_data_transaction extends uvm_object;
     // 这样 responder 可以在 prepare 期间继续接收 DUT 内部尾请求，不能在此函数中等待或清队列。
     function void request_global_stop_if_done();
         longint unsigned current_service_cycle;
+        memblock_sync_pkg::memblock_control_level_observation_t sb_empty_observation;
 
         if (global_stop_requested) begin
             return;
@@ -2489,6 +2490,20 @@ class common_data_transaction extends uvm_object;
         // 1us settle 窗口变成永久等待。
         if (!memblock_sync_pkg::dispatch_real_smoke_active) begin
             global_stop_requested = 1'b1;
+            return;
+        end
+
+        // 软件资源退休后，DUT StoreBuffer 仍可能等待 DCache 接收并产生尾请求。
+        // 只使用 ctrl monitor 当前 sample 的真实 empty 事实；稀疏 raw ctrl 更新的
+        // last_sb_is_empty 不能证明排空。未排空/重置/观察过期时撤销窗口并继续自然 drain。
+        if (memblock_sync_pkg::reset_backend_done !== 1'b1 ||
+            memblock_sync_pkg::l2tlb_reset_active() ||
+            !memblock_sync_pkg::get_latest_control_sb_is_empty_observation(sb_empty_observation) ||
+            !sb_empty_observation.level ||
+            sb_empty_observation.observation_seq == 0 ||
+            sb_empty_observation.sample_seq == 0 ||
+            sb_empty_observation.sample_seq != memblock_sync_pkg::peek_current_dut_global_sample()) begin
+            reset_global_stop_prepare();
             return;
         end
 
