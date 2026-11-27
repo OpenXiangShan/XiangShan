@@ -1267,7 +1267,7 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   val match_from_pipe = WireInit(VecInit(Seq.fill(reqNum)(false.B)))
   val mainpipeMatchPipeIdx = WireInit(0.U(log2Up(reqNum).W))
   val can_merge_from_pipe = WireInit(VecInit(Seq.fill(reqNum)(false.B)))
-  val can_merge_from_pipe_mshr = Wire(Vec(reqNum, UInt(log2Up(cfg.nMissEntries).W)))
+  val can_merge_from_pipe_mshrId = WireInit(VecInit(Seq.fill(reqNum)(0.U(log2Up(cfg.nMissEntries).W))))
   val can_merge_store_from_pipe = WireInit(VecInit(Seq.fill(reqNum)(false.B)))
   val can_allocate_vec = Wire(Vec(reqNum, Bool()))
 
@@ -1362,19 +1362,31 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   val free_entry_list = VecInit(free_entry_onehot.map(onehot =>
     ParallelMux(onehot.zipWithIndex.map { case (selected, e) => selected -> e.U(log2Up(cfg.nMissEntries).W) })))
 
+  /** Policy for S0 same-cycle merge
+    * 1. Port 0 is MainPipe; all other ports are demand-only LoadPipes.
+    * 2. Demands follow the lowest-index earlier demand with a matching block and alias.
+    *    Loads may follow a MainPipe load/store, but never a MainPipe hardware PF or AMO.
+    * 3. A MainPipe hardware PF may follow a matching LoadPipe, but never leads loads.
+    *    If it allocates independently, its ordinary allocation rank comes after all demand allocation candidates.
+    * 4. Only leaders allocate or merge into pipe_regs/MissEntries. Load followers share the leader's MSHR ID
+    *    and fire only if that leader is accepted and its target can accept another load.
+    */
   val mainpipeIsPrefetch = io.queryMQ(0).req.bits.isFromPrefetch
   // PF never leads or reserves an ordinary allocation rank ahead of a demand.
   val demand_valid = VecInit(query_valid.zipWithIndex.map { case (valid, i) =>
     if (i == 0) valid && !mainpipeIsPrefetch else valid
   })
 
+  val blockMatch = (0 until reqNum).map { i =>
+    (0 until reqNum).map { j => super.blockMatch(io.queryMQ(i).req.bits, io.queryMQ(j).req.bits) }
+  }
   // Loads follow only earlier demand ports; a MainPipe PF can follow any load.
   val sameCycleMerge = (0 until reqNum).map { i =>
     (0 until reqNum).map { j =>
       val follower = io.queryMQ(i).req.bits
       val leader = io.queryMQ(j).req.bits
       val follows = if (i == 0) (j > 0).B && mainpipeIsPrefetch else (j < i).B
-      follows && blockMatch(follower, leader) && aliasMatch(follower, leader) &&
+      follows && blockMatch(i)(j) && aliasMatch(follower, leader) &&
       (if (j == 0) leader.isFromLoad || leader.isFromStore else true.B)
     }
   }
@@ -1385,25 +1397,20 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   // than allocating another owner (e.g. an alias conflict or an AMO).
   val req_reject_vec = VecInit((0 until reqNum).map { i =>
     (0 until i).map { j =>
-      demand_valid(j) && blockMatch(io.queryMQ(i).req.bits, io.queryMQ(j).req.bits) && !sameCycleMerge(i)(j)
+      demand_valid(j) && blockMatch(i)(j) && !sameCycleMerge(i)(j)
     }.foldLeft(false.B)(_ || _)
   })
   // A MainPipe PF must not allocate separately from a same-block load.
-  val mainpipePrefetchBlockedByLoad = (1 until reqNum).map { i =>
-    query_valid(i) && blockMatch(io.queryMQ(0).req.bits, io.queryMQ(i).req.bits)
-  }.foldLeft(false.B)(_ || _)
+  val mpPrefetchBlockedByLoad = (1 until reqNum).map(i => query_valid(i) && blockMatch(0)(i)).reduce(_ || _)
 
   for(i <- 0 until reqNum) {
-    can_merge_from_pipe_mshr(i) := 0.U
-
     for (j <- (0 until reqNum).reverse) {
       val signals_j = computeMatchSignals(active_pipe_regs(j).req, io.queryMQ(i).req.bits)
 
       // merge from pipe_reg
-      when (active_pipe_regs(j).merge_req(signals_j) &&
-            !(io.queryMQ(i).req.bits.isFromStore && acquire_owned_by_fabric(j))) {
+      when (active_pipe_regs(j).merge_req(signals_j) && !(io.queryMQ(i).req.bits.isFromStore && acquire_owned_by_fabric(j))) {
         can_merge_from_pipe(i) := true.B
-        can_merge_from_pipe_mshr(i) := active_pipe_regs(j).mshr_id
+        can_merge_from_pipe_mshrId(i) := active_pipe_regs(j).mshr_id
       }
 
       // A store merging into an allocating pipe reg must be included before
@@ -1451,7 +1458,7 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     // can_allocate_vec already excludes every existing same-block owner, so
     // allocation ranking need not wait for the secondary-ready merge path.
     val retainAllocation = if (i == 0) {
-      !mainpipeIsPrefetch || (prefetch_quota_available && !mainpipePrefetchBlockedByLoad)
+      !mainpipeIsPrefetch || (prefetch_quota_available && !mpPrefetchBlockedByLoad)
     } else true.B
     allocValid(i) := query_valid(i) && isLeader(i) && can_allocate_vec(i) && hasFreeRank && retainAllocation
 
@@ -1461,13 +1468,13 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     targetAcceptsLoad(i) := Mux(can_merge_vec(i),
       can_merge_from_pipe(i) || entryAcceptsLoad, !io.queryMQ(i).req.bits.isFromAMO)
     targetMshr(i) := ParallelMux(Seq(
-      mergeValid(i) -> Mux(can_merge_from_pipe(i), can_merge_from_pipe_mshr(i), entryMergeId),
+      mergeValid(i) -> Mux(can_merge_from_pipe(i), can_merge_from_pipe_mshrId(i), entryMergeId),
       allocValid(i) -> Mux(reserved_for_req(i), reserved_target(i), free_entry_list(alloc_order(i)))
     ))
     if (i == 0) {
       // Load followers must not select a target through the PF allocation path.
       mainpipeDemandTarget := Mux(can_merge_vec(i),
-        Mux(can_merge_from_pipe(i), can_merge_from_pipe_mshr(i), entryMergeId), free_entry_list(0))
+        Mux(can_merge_from_pipe(i), can_merge_from_pipe_mshrId(i), entryMergeId), free_entry_list(0))
     }
     assert(!(allocValid(i) && mergeValid(i)), "allocation and existing-owner merge must be exclusive")
   }
@@ -1644,7 +1651,7 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
       // eligibility. This is verification logic, not the follower ready path.
       when (io.queryMQ(i).req.bits.isFromLoad && mergeValid(leader)) {
         val entryEligible = VecInit(secondary_ready_vec(i))(targetMshr(leader))
-        val pipeEligible = can_merge_from_pipe(i) && can_merge_from_pipe_mshr(i) === targetMshr(leader)
+        val pipeEligible = can_merge_from_pipe(i) && can_merge_from_pipe_mshrId(i) === targetMshr(leader)
         assert(entryEligible || pipeEligible, "load follower must satisfy its selected owner's merge window")
       }
     }
