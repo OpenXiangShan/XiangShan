@@ -81,7 +81,8 @@ def test_icache_target_probe_contract_fails_only_for_relevant_missing_signals():
 def test_mainpipe_exception_probes_preserve_request_identity_and_tl_boundary():
     recorder = _Recorder()
     main = "Frontend_top.Frontend.inner_icache.mainPipe."
-    output = "Frontend_top.Frontend.inner_icache.__Vtogcov__io_toIfu_req_bits_info_"
+    output = "Frontend_top.Frontend._inner_icache_io_toIfu_req_bits_info_"
+    legacy_output = "Frontend_top.Frontend.inner_icache.__Vtogcov__io_toIfu_req_bits_info_"
     recorder.env.dut.set(main + "s1_exception_value", 7)
     assert mainpipe._read(recorder, "exception") is None
     recorder.env.dut.set(main + "s1_exception_0_value", 0)
@@ -89,6 +90,8 @@ def test_mainpipe_exception_probes_preserve_request_identity_and_tl_boundary():
     recorder.env.dut.set(main + "s1_exception_1_value", 3)
     recorder.env.dut.set(output + "0_icacheMeta_exception_value", 2)
     recorder.env.dut.set(output + "1_icacheMeta_exception_value", 3)
+    recorder.env.dut.set(legacy_output + "0_icacheMeta_exception_value", 1)
+    recorder.env.dut.set(legacy_output + "1_icacheMeta_exception_value", 1)
 
     assert mainpipe._read(recorder, "exception") == 0
     assert mainpipe._read(recorder, "req1_exception") == 3
@@ -96,6 +99,16 @@ def test_mainpipe_exception_probes_preserve_request_identity_and_tl_boundary():
                  for names in MAIN_EXCEPTIONS) == (0, 3)
     assert tuple(recorder._read_first_dut_signal(recorder.env.dut, names)
                  for names in TO_IFU_EXCEPTIONS) == (2, 3)
+
+
+def test_mainpipe_flush_uses_current_ftq_redirect_output():
+    recorder = _Recorder()
+    recorder.env.dut.set("Frontend_top.Frontend.inner_ftq.redirect_1_valid", 1)
+    recorder.env.dut.set(
+        "Frontend_top.Frontend.inner_icache.__Vtogcov__io_fromFtq_redirectFlush",
+        0,
+    )
+    assert mainpipe._read(recorder, "io_flush") == 1
 
 
 @pytest.mark.parametrize("bin_id", [613, 616, 635, 638])

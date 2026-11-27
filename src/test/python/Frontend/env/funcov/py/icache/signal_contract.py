@@ -9,7 +9,13 @@ MAIN_EXCEPTIONS = tuple((MAIN + f"s1_exception_{req}_value",) for req in range(2
 # Final to-IFU exceptions include TileLink errors. The generated ICache aliases
 # remain readable when the simulator optimizes away MainPipe's output ports.
 TO_IFU_EXCEPTIONS = tuple(
-    (ICACHE + f"__Vtogcov__io_toIfu_req_bits_info_{req}_icacheMeta_exception_value",)
+    (
+        "Frontend_top.Frontend._inner_icache_io_toIfu_req_bits_info_"
+        f"{req}_icacheMeta_exception_value",
+        MAIN + f"io_toIfu_req_bits_info_{req}_icacheMeta_exception_value",
+        ICACHE + f"io_toIfu_req_bits_info_{req}_icacheMeta_exception_value",
+        ICACHE + f"__Vtogcov__io_toIfu_req_bits_info_{req}_icacheMeta_exception_value",
+    )
     for req in range(2)
 )
 

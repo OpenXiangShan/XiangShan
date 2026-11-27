@@ -145,6 +145,7 @@ _SIGNALS = {
         _ICACHE + "__Vtogcov__io_toFtq_fromMainPipe_realTwoFetchValid",
     ),
     "io_flush": (
+        "Frontend_top.Frontend.inner_ftq.redirect_1_valid",
         _ICACHE + "__Vtogcov__io_fromFtq_redirectFlush",
     ),
     "s0_flush": (_MAIN + "s0_flush", _MAIN + "__Vtogcov__s0_flush"),

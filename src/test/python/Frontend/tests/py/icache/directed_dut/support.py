@@ -186,10 +186,10 @@ _MAINPIPE_SIGNALS = {
         "Frontend_top.Frontend.inner_icache.mainPipe.io_missResp_valid"
     ),
     "miss_resp_corrupt": _aliases(
-        "Frontend_top.Frontend.inner_icache.mainPipe.__Vtogcov__io_missResp_bits_corrupt"
+        "inner_icache.mainPipe.io_missResp_bits_corrupt"
     ),
     "miss_resp_denied": _aliases(
-        "Frontend_top.Frontend.inner_icache.mainPipe.__Vtogcov__io_missResp_bits_denied"
+        "inner_icache.mainPipe.io_missResp_bits_denied"
     ),
     "s1_valid": _aliases("Frontend_top.Frontend.inner_icache.mainPipe.s1_valid"),
     "s1_req1_valid": _aliases(
@@ -222,6 +222,7 @@ _MAINPIPE_SIGNALS = {
     "s1_fire": _aliases("Frontend_top.Frontend.inner_icache.mainPipe.s1_fire"),
     "s1_flush": _aliases("Frontend_top.Frontend.inner_icache.mainPipe.s1_flush"),
     "to_ifu_valid": (
+        "inner_icache.mainPipe.io_toIfu_req_valid",
         "Frontend_top.Frontend._inner_icache_io_toIfu_req_valid",
         "Frontend_top.Frontend.inner_icache.__Vtogcov__io_toIfu_req_valid",
         "TOP.Frontend_top.Frontend._inner_icache_io_toIfu_req_valid",
