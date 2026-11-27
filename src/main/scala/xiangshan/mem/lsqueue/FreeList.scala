@@ -21,10 +21,12 @@ import chisel3.util._
 import utility._
 import xiangshan._
 
-class BitMapFreeList(size: Int, allocWidth: Int)(implicit p: Parameters) extends XSModule {
+class BitMapFreeList(size: Int, allocWidth: Int)(implicit p: Parameters)
+  extends XSModule with HasCircularQueuePtrHelper {
   require(allocWidth > 0 && size >= allocWidth)
-  private val indexWidth = log2Up(size)
+  private val indexWidth = log2Ceil(size)
   private val countWidth = log2Ceil(allocWidth + 1)
+  private val windowSize = 2 * allocWidth
 
   val io = IO(new Bundle {
     val freeBitmap = Input(UInt(size.W))
@@ -33,13 +35,31 @@ class BitMapFreeList(size: Int, allocWidth: Int)(implicit p: Parameters) extends
     val canAllocate = Output(Vec(allocWidth, Bool()))
   })
 
-  val candidates = RegInit(VecInit(Seq.tabulate(allocWidth)(index => index.U(indexWidth.W))))
-  val candidateValid = RegInit(((BigInt(1) << allocWidth) - 1).U(allocWidth.W))
-  val candidateMask = (0 until allocWidth).map { rank =>
-    Mux(candidateValid(rank), UIntToOH(candidates(rank), size), 0.U(size.W))
-  }.reduce(_ | _)
-  val refillBitmap = io.freeBitmap & ~candidateMask
+  // Keep up to 2W free indices in a FIFO, using the head/tail scheme of the original LRQ freelist.
+  // The window starts full. Every cached index remains reserved until it is actually allocated.
+  val allocateWindow = RegInit(VecInit(Seq.tabulate(windowSize)(index => index.U(indexWidth.W))))
+  class WindowPtr extends CircularQueuePtr[WindowPtr](windowSize)
+  val headPtr = RegInit(0.U.asTypeOf(new WindowPtr))
+  val tailPtr = RegInit({
+    val ptr = WireInit(0.U.asTypeOf(new WindowPtr))
+    ptr.flag := true.B
+    ptr
+  })
+  val windowCount = RegInit(windowSize.U(log2Ceil(windowSize + 1).W))
+  val reservedMask = RegInit(((BigInt(1) << windowSize) - 1).U(size.W))
+  val readPtrs = (0 until windowSize).map(rank => headPtr + rank.U)
+  val readWindow = VecInit((0 until windowSize).map(rank => allocateWindow(readPtrs(rank).value)))
+  val candidates = VecInit((0 until allocWidth).map(rank => readWindow(rank)))
+  val candidateValid = VecInit((0 until allocWidth).map(rank => windowCount > rank.U)).asUInt
+  for (rank <- 0 until allocWidth) {
+    io.allocateSlot(rank) := candidates(rank)
+    io.canAllocate(rank) := candidateValid(rank)
+  }
 
+  // Mask every cached entry, including those behind the visible W-wide window. The registered mask
+  // removes the index-decoding dependency from the start of the W-saturated prefix selection.
+  // A newly released entry participates immediately; there is no extra bitmap pipeline stage.
+  val refillBitmap = io.freeBitmap & ~reservedMask
   val prefixCounts = Seq.fill(log2Ceil(size) + 1)(Wire(Vec(size, UInt(countWidth.W))))
   for (entry <- 0 until size) {
     prefixCounts.head(entry) := refillBitmap(entry)
@@ -55,36 +75,49 @@ class BitMapFreeList(size: Int, allocWidth: Int)(implicit p: Parameters) extends
       }
     }
   }
-  val refillSlots = VecInit((0 until allocWidth).map { rank =>
+  val refillSlotOH = VecInit((0 until allocWidth).map { rank =>
     val selected = VecInit((0 until size).map { entry =>
       val precedingCount = if (entry == 0) 0.U else prefixCounts.last(entry - 1)
       refillBitmap(entry) && precedingCount === rank.U
     })
-    OHToUInt(selected)
+    selected.asUInt
   })
 
-  val keptValid = candidateValid >> io.allocateCount
-  val refillValid = UIntToMask(prefixCounts.last.last, allocWidth)
-  // Decode the contiguous valid mask so refill indices are constants at elaboration time.
-  val keepCountIs = (0 to allocWidth).map { kept =>
-    keptValid === ((BigInt(1) << kept) - 1).U(allocWidth.W)
-  }
-  val nextValid = Wire(Vec(allocWidth, Bool()))
+  // Refill only space available at the START of this cycle, independently of the late allocateCount.
+  // W=3 example: [0,1,2,3,4,5] consumes 3 with no refill, leaving [3,4,5]. Next cycle
+  // it can consume those 3 and append [6,7,8] together, sustaining 3 allocations per cycle.
+  // With an empty window, an entry seen free this cycle is written at the edge and visible next cycle.
+  val refillReq = VecInit((0 until allocWidth).map { rank =>
+    prefixCounts.last.last > rank.U && windowCount < (windowSize - rank).U
+  })
+  val refillCount = PopCount(refillReq)
   for (rank <- 0 until allocWidth) {
-    val choices = (0 to allocWidth).map { kept =>
-      val slot = if (rank < kept) candidates(io.allocateCount + rank.U) else refillSlots(rank - kept)
-      val valid = if (rank < kept) true.B else refillValid(rank - kept)
-      (keepCountIs(kept), slot, valid)
+    val writePtr = tailPtr + rank.U
+    when (refillReq(rank)) {
+      allocateWindow(writePtr.value) := OHToUInt(refillSlotOH(rank))
     }
-    candidates(rank) := Mux1H(choices.map { case (select, slot, _) => select -> slot })
-    nextValid(rank) := Mux1H(choices.map { case (select, _, valid) => select -> valid })
-    io.allocateSlot(rank) := candidates(rank)
-    io.canAllocate(rank) := candidateValid(rank)
   }
-  candidateValid := nextValid.asUInt
+  headPtr := headPtr + io.allocateCount
+  tailPtr := tailPtr + refillCount
+  windowCount := windowCount + refillCount - io.allocateCount
 
+  val allocatedMask = (0 until allocWidth).map { rank =>
+    Mux(io.allocateCount > rank.U, UIntToOH(candidates(rank), size), 0.U(size.W))
+  }.reduce(_ | _)
+  val refillMask = (0 until allocWidth).map { rank =>
+    Mux(refillReq(rank), refillSlotOH(rank), 0.U(size.W))
+  }.reduce(_ | _)
+  reservedMask := (reservedMask & ~allocatedMask) | refillMask
+
+  // Check all cached entries, since duplicates hidden behind the output window are equally invalid.
+  val cachedMask = (0 until windowSize).map { rank =>
+    Mux(windowCount > rank.U, UIntToOH(readWindow(rank), size), 0.U(size.W))
+  }.reduce(_ | _)
   XSError(((candidateValid >> 1) & ~candidateValid).orR, "Freelist candidate valid mask must be contiguous from bit 0")
   XSError(io.allocateCount > PopCount(candidateValid), "Freelist allocation exceeds prepared candidates")
-  XSError((candidateMask & ~io.freeBitmap).orR, "Freelist candidate refers to an allocated entry")
-  XSError(PopCount(candidateMask) =/= PopCount(candidateValid), "Freelist candidates are duplicated or out of range")
+  XSError(windowCount > windowSize.U, "Freelist window count exceeds capacity")
+  XSError(distanceBetween(tailPtr, headPtr) =/= windowCount, "Freelist window pointers disagree with count")
+  XSError((reservedMask & ~io.freeBitmap).orR, "Freelist cached entry refers to an allocated entry")
+  XSError(cachedMask =/= reservedMask, "Freelist reservation bitmap disagrees with cached entries")
+  XSError(PopCount(cachedMask) =/= windowCount, "Freelist cached entries are duplicated or out of range")
 }

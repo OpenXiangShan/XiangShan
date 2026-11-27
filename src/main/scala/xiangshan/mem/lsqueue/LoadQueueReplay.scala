@@ -237,7 +237,7 @@ class LrqCreditManager(implicit p: Parameters) extends XSModule {
   val acceptedCount = PopCount(io.accepted)
   val snapshotExtraCount = RegNext(io.heldCount +& acceptedCount - io.canceledHeldCount, 0.U)
   val recovered = io.update.snapshot.bits +& snapshotExtraCount
-  val base = Mux(io.update.snapshot.valid, recovered, busy -& io.update.returned)
+  val base = Mux(io.update.snapshot.valid, recovered, busy) -& io.update.returned
   val nextBusy = base +& acceptedCount
   busy := nextBusy
   io.busy := busy
@@ -1060,7 +1060,7 @@ class LoadQueueReplay(implicit p: Parameters) extends XSModule
       specialModeReg := true.B
     }.otherwise { specialCounter := specialCounter + 1.U }
   }
-  io.specialMode := specialModeReg && io.robHeadIsLoad && !robHeadMoved
+  io.specialMode := RegNext(specialModeReg && io.robHeadIsLoad && !robHeadMoved, false.B)
 
   val oldestLoadOwners = VecInit((0 until LoadQueueReplaySize).map { entry =>
     allocated(entry) && !releaseMaskVec(entry) && oldestLoadMatch(entry)
@@ -1073,8 +1073,8 @@ class LoadQueueReplay(implicit p: Parameters) extends XSModule
 
   creditMessage.returned := RegNext(PopCount(completedLoads))
   creditMessage.snapshot.valid := RegNext(lastRedirect.valid)
-  creditMessage.snapshot.bits := RegEnable(PopCount(allocated.asUInt & ~releaseMaskVec.asUInt), lastRedirect.valid)
-  // Snapshot includes the return carried by this message.
+  creditMessage.snapshot.bits := RegEnable(PopCount(allocated.asUInt & ~needCancel.asUInt), lastRedirect.valid)
+  // Snapshot excludes cancellations; the manager subtracts this message's normal returns.
   io.creditUpdate := creditMessage
 
   // Topdown

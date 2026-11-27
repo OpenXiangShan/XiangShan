@@ -40,6 +40,7 @@ object Bundles {
 
   class LrqCreditUpdate(implicit p: Parameters) extends XSBundle {
     val returned = UInt(log2Ceil(LoadPipelineWidth + 1).W)
+    // Live owners after redirect cancellation, before this message's normal returns.
     val snapshot = Valid(UInt(log2Ceil(LoadQueueReplaySize + 1).W))
     val borrowAllowed = Bool()
   }
