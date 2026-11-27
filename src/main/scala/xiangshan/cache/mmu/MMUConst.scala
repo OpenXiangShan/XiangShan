@@ -136,7 +136,7 @@ trait MPTCacheParam extends HasTlbConst {
   def switch0(switch: Bool, data: UInt, len: Int) = (Fill(len, switch) & data)
 }
 trait HasTlbConst extends HasXSParameter {
-  val PtwWidth = l2tlbParams.ptwWidth
+  val PtwWidth = l2tlbParams.ptwWidth + p(xiangshan.ext.CoreExtPluginsKey).count(_.enableL2TlbPort)
   // MPT source IDs: 
   //   [0, llptwsize) for LLPTW,
   //   llptwsize for PTW, llptwsize + 1 for HPTW,
