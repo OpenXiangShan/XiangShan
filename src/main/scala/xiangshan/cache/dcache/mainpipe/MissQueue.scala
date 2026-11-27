@@ -163,7 +163,6 @@ class MatchSignals(implicit p: Parameters) extends Bundle {
   val alias_match = Bool()
   val set_match   = Bool()
   val merge_load  = Bool()
-  val merge_store = Bool()
 }
 
 trait HasMissReqFunction extends HasDCacheParameters
@@ -196,8 +195,6 @@ trait HasMissReqFunction extends HasDCacheParameters
     signals.alias_match := aliasMatch(req, new_req)
     signals.set_match   := setMatch(req, new_req)
     signals.merge_load  := (req.isFromLoad || req.isFromStore || req.isFromPrefetch) && new_req.isFromLoad
-    // A store must not upgrade an allocating load owner.
-    signals.merge_store := req.isFromPrefetch && new_req.isFromStore
     signals
   }
 }
@@ -247,15 +244,16 @@ class MissReqPipeRegBundle(edge: TLEdgeOut)(implicit p: Parameters) extends DCac
   def reject_req(signals: MatchSignals): Bool = {
     Mux(
         alloc,
-        signals.block_match && (!signals.alias_match || !(signals.merge_load || signals.merge_store)),
+        signals.block_match && (!signals.alias_match || !signals.merge_load),
         false.B
       )
   }
 
   def merge_req(signals: MatchSignals): Bool = {
+    // Only loads may merge into an allocating pipe_reg; stores retry.
     Mux(
         alloc,
-        signals.block_match && signals.alias_match && (signals.merge_load || signals.merge_store),
+        signals.block_match && signals.alias_match && signals.merge_load,
         false.B
       )
   }
@@ -275,12 +273,6 @@ class MissReqPipeRegBundle(edge: TLEdgeOut)(implicit p: Parameters) extends DCac
   def isKeyword(): Bool= {
     alloc && req.isFromLoad && req.vaddr(5).asBool
   }
-  // send out acquire as soon as possible
-  // if a new store miss req is about to merge into this pipe reg, don't send acquire now
-  def can_send_acquire(signals: MatchSignals, valid: Bool, new_req: MissReq): Bool = {
-    alloc && !(valid && merge_req(signals) && new_req.isFromStore)
-  }
-
   def get_acquire(l2_pf_store_only: Bool): TLBundleA = {
     val acquire = Wire(new TLBundleA(edge.bundle))
     val grow_param = req.req_coh.onAccess(req.cmd)._2
@@ -639,7 +631,6 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     io.match_signals_vec(i).alias_match := signals_vec(i).alias_match && req_valid
     io.match_signals_vec(i).set_match := signals_vec(i).set_match && req_valid
     io.match_signals_vec(i).merge_load := signals_vec(i).merge_load && req_valid
-    io.match_signals_vec(i).merge_store := signals_vec(i).merge_store && req_valid
   }
 
   // for perf use
@@ -1255,7 +1246,6 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   val mainpipeMatchPipeIdx = WireInit(0.U(log2Up(reqNum).W))
   val can_merge_from_pipe = WireInit(VecInit(Seq.fill(reqNum)(false.B)))
   val can_merge_from_pipe_mshrId = WireInit(VecInit(Seq.fill(reqNum)(0.U(log2Up(cfg.nMissEntries).W))))
-  val can_merge_store_from_pipe = WireInit(VecInit(Seq.fill(reqNum)(false.B)))
   val can_allocate_vec = Wire(Vec(reqNum, Bool()))
 
   // Only same-cycle leaders execute an allocation or an existing-owner merge.
@@ -1395,15 +1385,9 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
       val signals_j = computeMatchSignals(active_pipe_regs(j).req, io.queryMQ(i).req.bits)
 
       // merge from pipe_reg
-      when (active_pipe_regs(j).merge_req(signals_j) && !(io.queryMQ(i).req.bits.isFromStore && acquire_owned_by_fabric(j))) {
+      when (active_pipe_regs(j).merge_req(signals_j)) {
         can_merge_from_pipe(i) := true.B
         can_merge_from_pipe_mshrId(i) := active_pipe_regs(j).mshr_id
-      }
-
-      // A store merging into an allocating pipe reg must be included before
-      // sending Acquire, otherwise the entry cmd and Grant param can diverge.
-      when(active_pipe_regs(j).alloc && active_pipe_regs(j).merge_req(signals_j) && io.queryMQ(i).req.bits.isFromStore && query_valid(i)) {
-        can_merge_store_from_pipe(j) := true.B
       }
 
       // do not alloc when (addr_match & alias_match)
@@ -1818,8 +1802,7 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   io.refill_train.bits := Mux1H(entries.zipWithIndex.map{ case(e,i) => (io.mainpipe_info.s2_miss_id === i.U) -> e.io.refill_train.bits })
 
   for(i <- 0 until reqNum) {
-    acquire_from_pipereg_vec(i).valid := active_pipe_regs(i).alloc && !acquire_owned_by_fabric(i) &&
-      !can_merge_store_from_pipe(i) && !io.wfi.wfiReq
+    acquire_from_pipereg_vec(i).valid := active_pipe_regs(i).alloc && !acquire_owned_by_fabric(i) && !io.wfi.wfiReq
     acquire_from_pipereg_vec(i).bits := active_pipe_regs(i).get_acquire(io.l2_pf_store_only)
 
     XSPerfAccumulate(s"acquire_fire_from_pipereg_$i", acquire_from_pipereg_vec(i).fire)
