@@ -149,6 +149,7 @@ _TWO_FETCH_SIGNALS = {
         "Frontend_top.Frontend.inner_icache.wayLookup.exceptionPtr_value",
     ),
     "way_empty": (
+        "inner_icache.wayLookup.io_perf_empty",
         "Frontend_top.Frontend.inner_icache.wayLookup.io_perf_empty",
         "Frontend_top.Frontend.inner_icache.wayLookup.__Vtogcov__io_perf_empty",
     ),

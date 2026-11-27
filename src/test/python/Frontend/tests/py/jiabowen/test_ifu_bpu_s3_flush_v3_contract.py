@@ -89,9 +89,10 @@ def test_matching_bpu_s3_flush_suppresses_icache_response_before_ifu() -> None:
     )
 
     assert (
-        "s1_flush := io.flush || "
+        "private val s1_bpuFlush = "
         "io.flushFromBpu.shouldFlushByStage3(s1_ftqIdx, s1_valid)"
     ) in mainpipe
+    assert "s1_flush := io.flush || s1_bpuFlush" in mainpipe
     assert (
         "io.toIfu.req.valid := s1_valid && s1_fetchFinish && !s1_flush"
     ) in mainpipe
