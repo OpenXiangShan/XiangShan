@@ -948,7 +948,7 @@ def test_canonical_registry_matches_the_single_sampler_contract():
     assert len(TWO_FETCH_SAMPLER_BIN_KEYS) == 41
     assert len(ICACHE_MAINPIPE_SAMPLER_BIN_KEYS) == 54
     assert len(ICACHE_PREFETCHPIPE_SAMPLER_BIN_KEYS) == 37
-    assert len(ICACHE_MISSUNIT_SAMPLER_BIN_KEYS) == 34
+    assert len(ICACHE_MISSUNIT_SAMPLER_BIN_KEYS) == 40
     assert len(ICACHE_WAYLOOKUP_SAMPLER_BIN_KEYS) == 41
     assert len(ICACHE_HITMISS_SAMPLER_BIN_KEYS) == 10
 

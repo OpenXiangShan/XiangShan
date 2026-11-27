@@ -39,8 +39,12 @@ def test_current_rtl_nc_attribute_suppresses_dual_not_waylookup_enqueue():
     assert "!s0_dataSramReadConflict && !s0_hasMmio && !s0_hasItlbException" in main
     assert "s0_req(1).valid := s0_realTwoFetchValid" in main
     assert "s1_isMmio := s1_pmpMmio || Pbmt.isUncache(s1_itlbPbmt)" in prefetch
-    assert "port.bits.entry.isMmio      := s1_isMmio" in prefetch
-    assert "(if (i == 0) true.B else s1_twoPrefetchCase.valid)" in prefetch
+    prefetch = " ".join(prefetch.split())
+    enqueue_valid = prefetch.split("toWayLookup.valid :=", 1)[1].split("toWayLookup.bits.", 1)[0]
+    assert "s1_req.head.source.inStream" in enqueue_valid
+    assert "s1_isMmio" not in enqueue_valid
+    assert "block.bits.entry.isMmio := s1_isMmio" in prefetch
+    assert "block.valid := (if (i == 0) true.B else s1_req(i).source.inStream && s1_twoPrefetchCase.valid)" in prefetch
 
 
 def test_sfence_scope_bits_mean_source_register_is_zero():

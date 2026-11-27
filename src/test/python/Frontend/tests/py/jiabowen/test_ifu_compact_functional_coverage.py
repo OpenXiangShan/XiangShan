@@ -3280,10 +3280,10 @@ def test_frontend_trigger_timing_contract_is_hardwired_false():
     route = {
         "backend/fu/NewCSR/Debug.scala": "io.out.frontendTrigger.tUpdate.bits.tdata.GenTdataDistribute(tdata1Selected, tdata2Selected)",
         "backend/fu/NewCSR/NewCSR.scala": "io.status.frontendTrigger := debugMod.io.out.frontendTrigger",
-        "backend/fu/wrapper/CSR.scala": "custom.frontend_trigger := csrMod.io.status.frontendTrigger",
+        "backend/fu/wrapper/CSR.scala": "custom.frontendTrigger := csrMod.io.status.frontendTrigger",
         "backend/Backend.scala": "io.frontendCsrCtrl := csrio.customCtrl",
         "XSCore.scala": "frontend.io.csrCtrl <> backend.io.frontendCsrCtrl",
-        "frontend/Frontend.scala": "ifu.io.frontendTrigger := csrCtrl.frontend_trigger",
+        "frontend/Frontend.scala": "ifu.io.frontendTrigger := csrCtrl.frontendTrigger",
     }
     for file, connection in route.items():
         assert connection in (scala / file).read_text(), file
