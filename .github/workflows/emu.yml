@@ -348,9 +348,8 @@ jobs:
           if [ -f ${PERF_HOME}/emu-tracertl ]; then
             echo "EMU already built, skip build"
           else
-            python3 ${GITHUB_WORKSPACE}/scripts/xiangshan.py --build \
-              --tracertl --emulator gsim \
-              --with-dramsim3 --dramsim3 /nfs/home/share/ci-workloads/DRAMsim3
+            make -C ${GITHUB_WORKSPACE} emu-tracertl -j$(nproc) \
+              SIM=gsim WITH_DRAMSIM3=1 DRAMSIM3_HOME=/nfs/home/share/ci-workloads/DRAMsim3
             cp -L ${GITHUB_WORKSPACE}/build/emu ${PERF_HOME}/emu-tracertl
           fi
       - name: TraceRTL Test - Corner cases

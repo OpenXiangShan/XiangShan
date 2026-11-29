@@ -260,11 +260,8 @@ class XiangShan(object):
         make_args = " ".join(map(lambda arg: f"{arg[1]}={arg[0]}", self.args.get_makefile_args()))
         threads = self.args.make_threads
         if self.args.tracertl:
-            # TraceRTL elaborates XiangShan with --trace-rtl and builds its own emu harness,
-            # see TraceRTL/xiangshan.mk for the variables it takes
-            tracertl_vars = ["CONFIG", "NUM_CORES", "WITH_DRAMSIM3", "WITH_CONSTANTIN", "WITH_CHISELDB", "EMU_THREADS", "EMU_OPTIMIZE"]
-            make_args = " ".join(map(lambda arg: f"{arg[1]}={arg[0]}", filter(lambda arg: arg[1] in tracertl_vars, self.args.get_makefile_args())))
-            return_code = self.__exec_cmd(f'make -C $NOOP_HOME/TraceRTL MODE=xiangshan SIM={self.args.emulator} emu -j{threads} {make_args}')
+            # TraceRTL: the same exec build options, plus --trace-rtl (see TraceRTL/xiangshan.mk)
+            return_code = self.__exec_cmd(f'make -C $NOOP_HOME emu-tracertl -j{threads} SIM={self.args.emulator} SIM_ARGS="{sim_args}" {make_args}')
         elif self.args.emulator == "verilator":
             return_code = self.__exec_cmd(f'make -C $NOOP_HOME emu -j{threads} SIM_ARGS="{sim_args}" {make_args}')
         elif self.args.emulator == "gsim":
