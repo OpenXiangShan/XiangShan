@@ -357,23 +357,23 @@ class AtomicsUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSMo
     ))
   }
 
-  when (state === s_cache_req) {
-    when (io.dcache.req.fire) {
-      state := s_cache_resp
-    }
-  }
-
   val dcache_resp_data  = Reg(UInt())
   val dcache_resp_id    = Reg(UInt())
   val dcache_resp_tl_error = Reg(new TLError())
 
-  // TraceRTL has no memory data: skip the dcache access
-  if (env.TraceRTLMode) {
-    when (state === s_cache_req) {
-      dcache_resp_data := 0.U
-      dcache_resp_id := true.B
-      dcache_resp_tl_error := 0.U.asTypeOf(dcache_resp_tl_error)
-      state := s_cache_resp_latch
+  when (state === s_cache_req) {
+    when (io.dcache.req.fire) {
+      state := s_cache_resp
+    }
+    if (env.TraceRTLMode) {
+      // TraceRTL has no memory data: skip the dcache access and respond as
+      // soon as the store data is valid.
+      when (data_valid) {
+        dcache_resp_data := 0.U
+        dcache_resp_id := true.B
+        dcache_resp_tl_error := 0.U.asTypeOf(dcache_resp_tl_error)
+        state := s_cache_resp_latch
+      }
     }
   }
 
