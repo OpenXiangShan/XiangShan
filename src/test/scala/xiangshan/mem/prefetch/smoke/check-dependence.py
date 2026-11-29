@@ -20,7 +20,7 @@ CASES = {
     "FP_PRODUCER": (0, 0, ()),
     "INDEPENDENT_REUSE": None,
 }
-LLDP_SPATIAL = {"lldp-spatial", "lldp-spatial-address"}
+LLDP_SPATIAL = {"lldp-spatial", "lldp-spatial-address", "lldp-cold-chain"}
 TP_COLD = {"tp-replay-cold", "tp-full"}
 LLDP_REQUEST = 5
 TP_REQUEST = 6
@@ -36,6 +36,12 @@ def symbol_addresses(elf):
             address, _, name = fields
             symbols[name] = int(address, 16)
     return symbols
+
+
+def temporal_pc_hash(pc):
+    halfword = pc >> 1
+    folded = (halfword ^ (halfword >> 22) ^ (halfword >> 44)) & ((1 << 22) - 1)
+    return folded ^ (folded >> 11) ^ ((folded & 0x1ff) << 13) ^ (folded >> 5)
 
 
 def check_trace(db, elf):
@@ -89,10 +95,11 @@ def check_spatial(db, elf, version):
     producer = symbols["lldp_producer_load"]
     consumer = symbols["lldp_consumer_load"]
     leaf = symbols["lldp_leaf_load"]
-    address_fixture = elf.stem == "lldp-spatial-address"
+    address_fixture = elf.stem != "lldp-spatial"
+    cold_chain = elf.stem == "lldp-cold-chain"
     targets = {
         consumer: {symbols["consumer"] + 64 * i for i in range(128 if address_fixture else 1)},
-        leaf: {symbols["leaf"]},
+        leaf: {symbols["leaf"] + 64 * i for i in range(128 if cold_chain else 1)},
     }
     trained = set(db.execute("SELECT DISTINCT PRODUCER, CONSUMER FROM L1DataPrefetchDependence0"))
     missing = {(producer, consumer), (consumer, leaf)} - trained
@@ -126,10 +133,95 @@ def check_spatial(db, elf, version):
     if missing:
         path = "address prediction" if required else "value replay"
         raise ValueError(f"missing {path} handshake for {', '.join(missing)}")
+    if cold_chain and has_address:
+        check_address_feedback(db)
+
+
+def check_address_feedback(db):
+    requests = db.execute("""
+        SELECT STAMP, REQUEST_PADDR, REQUEST_ALIAS, REQUEST_LLDPTRIGGER_BITS_SOURCE,
+               REQUEST_LLDPTRIGGER_BITS_PC, REQUEST_LLDPTRIGGER_BITS_CONTEXT,
+               REQUEST_LLDPTRIGGER_BITS_OFFSET, REQUEST_LLDPTRIGGER_BITS_ADDRESSREF_BITS_INDEX,
+               REQUEST_LLDPTRIGGER_BITS_ADDRESSREF_BITS_GENERATION
+        FROM L1DataPrefetchRequest0
+        WHERE REQUEST_PF_SOURCE_VALUE = ? AND REQUEST_LLDPTRIGGER_BITS_ADDRESSREF_VALID = 1
+        ORDER BY ID
+    """, (LLDP_REQUEST,))
+    accepted = {}
+    for stamp, pa, alias, source, pc, context, offset, index, generation in requests:
+        owner = index, generation
+        if owner in accepted:
+            raise ValueError(f"address owner {owner} was accepted more than once")
+        accepted[owner] = stamp, pa, alias, source, pc, context, offset
+
+    outcomes = defaultdict(list)
+    for stamp, index, generation, outcome in db.execute("""
+        SELECT STAMP, REFERENCE_INDEX, REFERENCE_GENERATION, OUTCOME
+        FROM L1DataPrefetchAddressFeedback0 ORDER BY ID
+    """):
+        outcomes[index, generation].append((stamp, outcome))
+
+    results = db.execute("""
+        SELECT STAMP, PADDR, VADDR, TRIGGER_SOURCE, TRIGGER_PC, TRIGGER_CONTEXT, TRIGGER_OFFSET,
+               TRIGGER_ADDRESSREF_BITS_INDEX, TRIGGER_ADDRESSREF_BITS_GENERATION, MSHR, ALLOCATED, MERGED, CACHEHIT
+        FROM L1DataPrefetchLldpResult0
+        WHERE FROMLLDP = 1 AND TRIGGER_ADDRESSREF_VALID = 1
+        ORDER BY ID
+    """)
+    seen = set()
+    completed, useful, disposition = Counter(), Counter(), Counter()
+    for stamp, pa, va, source, pc, context, offset, index, generation, mshr, allocated, merged, hit in results:
+        owner = index, generation
+        request = accepted.get(owner)
+        match = pa & ~63, (va >> 12) & 3, source, pc, context, offset
+        if not request or request[0] > stamp or request[1:] != match or owner in seen:
+            raise ValueError(f"address result cannot be attributed to L1 request for owner {owner}, PA {pa:#x}")
+        seen.add(owner)
+        records = outcomes.get(owner, [])
+        if len(records) > 1 or (records and records[0][0] < stamp):
+            raise ValueError(f"invalid terminal feedback for address owner {owner}: {records}")
+        if not records:
+            disposition[source, "pending"] += 1
+            continue
+        feedback, outcome = records[0]
+        disposition[source, outcome] += 1
+        if not allocated:
+            # The predictor returns Merged for an existing MSHR, Late for cache hits or rejects.
+            if outcome != (1 if merged else 2):
+                raise ValueError(f"incorrect duplicate/reject disposition for owner {owner}, PA {pa:#x}, hit {hit}")
+            continue
+        if outcome not in (0, 1, 3, 4):
+            raise ValueError(f"unexpected miss disposition {outcome} for owner {owner}, PA {pa:#x}")
+
+        crossing = db.execute("""
+            SELECT a.STAMP, r.STAMP, r.READABLE, r.VADDR
+            FROM L1DataPrefetchAcquire0 a
+            JOIN L1DataPrefetchRefill0 r ON r.MSHR = a.MSHR AND r.PADDR = a.PADDR
+            WHERE a.MSHR = ? AND a.PADDR = ? AND a.STAMP >= ? AND r.STAMP >= a.STAMP
+            ORDER BY a.STAMP, r.STAMP LIMIT 1
+        """, (mshr, match[0], stamp)).fetchone()
+        if crossing is None:
+            raise ValueError(f"address owner {owner} allocated MSHR {mshr} without acquire/refill for PA {pa:#x}")
+        sent, refill, readable, refill_va = crossing
+        if ((refill_va >> 12) & 3) != match[1] or (outcome in (0, 3) and (not readable or refill > feedback)):
+            raise ValueError(f"address owner {owner} has inconsistent refill/feedback for PA {pa:#x}: "
+                             f"allocation={stamp}, sent={sent}, refill={refill}, feedback={feedback}, outcome={outcome}")
+        completed[source] += 1
+        useful[source] += outcome == 0
+
+    if seen != accepted.keys():
+        raise ValueError(f"{len(accepted.keys() - seen)} accepted address requests have no DCache result")
+    missing = [name for source, name in enumerate(LLDP_SOURCES) if not completed[source]]
+    if missing:
+        raise ValueError(f"no owner with matching allocation, acquire, refill and feedback for {', '.join(missing)}")
+    for source, name in enumerate(LLDP_SOURCES):
+        print(f"{name}: {completed[source]} complete address-owner crossings, {useful[source]} useful, "
+              f"{disposition[source, 'pending']} pending at end")
 
 
 def check_tp(db, elf):
     symbols = symbol_addresses(elf)
+    owner_pc = temporal_pc_hash(symbols["tp_load"])
     stride = 0x400040 if elf.stem == "tp-full" else 64
     targets = {symbols["dataset"] + stride * i for i in range(16)}
     requests = db.execute("""
@@ -140,7 +232,7 @@ def check_tp(db, elf):
     """, (TP_REQUEST,))
     accepted = defaultdict(deque)
     for stamp, pa, alias, *owner in requests:
-        if pa not in targets or alias != ((pa >> 12) & 3) or owner[0] != symbols["tp_load"]:
+        if pa not in targets or alias != ((pa >> 12) & 3) or owner[0] != owner_pc:
             raise ValueError(f"unexpected TP request: PC {owner[0]:#x}, PA {pa:#x}, alias {alias}")
         accepted[(pa, alias, *owner)].append(stamp)
     if not accepted:
