@@ -340,8 +340,8 @@ class StoreUnitS1(param: ExeUnitParams)(
   val pbmt = Mux(tlbHit, tlbResp.bits.pbmt.head, Pbmt.pma)
   def tracePAddr =
     (SignExt(uop.tracertlInfo.get.memoryAddrPA, PAddrBits).asUInt + Mux(isUnalignTail, beatBytes.U, 0.U))(PAddrBits - 1, 0)
-  val paddr = TraceRTLChoose(tlbResp.bits.paddr(0), tracePAddr)
-  val gpaddr = TraceRTLChoose(tlbResp.bits.gpaddr(0), tracePAddr)
+  val paddr = Mux(isHwPrefetch, tlbResp.bits.paddr(0), TraceRTLChoose(tlbResp.bits.paddr(0), tracePAddr))
+  val gpaddr = Mux(isHwPrefetch, tlbResp.bits.gpaddr(0), TraceRTLChoose(tlbResp.bits.gpaddr(0), tracePAddr))
   val fullva = tlbResp.bits.fullva
   val tlbException = tlbResp.bits.excp.head
   // The reason for considering the ld case is because of CboNoZero
