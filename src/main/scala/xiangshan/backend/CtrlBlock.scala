@@ -819,9 +819,8 @@ class CtrlBlockImp(
     VecInit(dispatch.io.fromRename.map(_.valid)).asUInt.orR ||
     VecInit(enqRob.req.map(_.valid)).asUInt.orR
   val redirectPending = s1_s3_redirect.valid || s2_s4_pendingRedirectValid
-  val backendEmpty = RegNext(!preRobBusy && rob.in.enq.isEmpty && !redirectPending, false.B)
-  // Withdraw empty after one busy sample; assert it after two empty samples.
-  io.frontend.backendEmpty := RegNext(backendEmpty, false.B)
+  // RegNext for better timing. So ibuffer empty should have one more cycle 'false'.
+  io.frontend.backendEmpty := RegNext(!preRobBusy && rob.in.enq.isEmpty && !redirectPending)
 
   dispatch.io.stallReason <> rename.io.stallReason.out
   dispatch.io.wakeUpAll.wakeUpInt := io.toDispatch.wakeUpInt
