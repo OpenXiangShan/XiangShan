@@ -611,7 +611,8 @@ class LoadUnitS1(param: ExeUnitParams)(
   val paddrEffective = tlbHit || noQuery // hit or noQuery
   val pbmt = Mux(tlbHit, tlbResp.bits.pbmt.head, Pbmt.pma)
   val noQueryPAddr = Mux(io.uncacheBypassResp.valid, io.uncacheBypassResp.bits.paddr, in.paddr.get)
-  def tracePAddr = SignExt(uop.tracertlInfo.get.memoryAddrPA, PAddrBits)
+  def tracePAddr =
+    (SignExt(uop.tracertlInfo.get.memoryAddrPA, PAddrBits).asUInt + Mux(isUnalignTail, beatBytes.U, 0.U))(PAddrBits - 1, 0)
   val paddr = Mux(noQuery, noQueryPAddr, TraceRTLChoose(tlbResp.bits.paddr(0), tracePAddr))
   val paddrDCache = Mux(noQuery, noQueryPAddr, TraceRTLChoose(tlbResp.bits.paddr(1), tracePAddr))
   val gpaddr = TraceRTLChoose(tlbResp.bits.gpaddr(0), tracePAddr)
