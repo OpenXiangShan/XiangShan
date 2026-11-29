@@ -18,6 +18,9 @@ class KunminghuV2PrefetchConfigTest extends AnyFlatSpec {
       assert(!normal.l1DataPrefetchStreamOnly && stream.l1DataPrefetchStreamOnly)
       assert(normal.l1Lldp == migrated && stream.l1Lldp == migrated)
       assert(normal.l1Temporal.nonEmpty == migrated && stream.l1Temporal == normal.l1Temporal)
+      normal.l1Temporal.foreach { tp =>
+        assert((tp.samplerSets, tp.samplerWays, tp.recorderSets, tp.confWays) == ((32, 8, 16, 4)))
+      }
       assert(stream.prefetcher.nonEmpty && stream.prefetcher == normal.prefetcher)
       val normalL2 = normal.L2CacheParamsOpt.get
       assert(normalL2.prefetch.exists(_.isInstanceOf[BOPParameters]))

@@ -69,13 +69,11 @@ class LldpRenameTest extends AnyFlatSpec with ChiselScalatestTester {
       expectDependency(dut, 3, 0x102, 0x108, 1)
       expectDependency(dut, 4, 0x104, 0x10a, 1)
       dut.io.load(5).bits.producer.valid.expect(false.B)
-      val firstIdentity = dut.io.load(0).bits.identity.peek().litValue
       advance(dut)
 
       stage(dut, 0, 0x202, 40, accepted = false)
       stage(dut, 1, 0x204, 45, left = 40)
       expectDependency(dut, 1, 0x102, 0x204, 1)
-      dut.io.load(1).bits.producerIdentity.expect(firstIdentity.U)
       advance(dut)
 
       stage(dut, 0, 0x206, 40, unit = FuType.alu.U, operation = ALUOpType.add)
@@ -83,10 +81,9 @@ class LldpRenameTest extends AnyFlatSpec with ChiselScalatestTester {
       dut.io.load(1).bits.producer.valid.expect(false.B)
       advance(dut)
 
-      stage(dut, 0, 0x102, 40)
+      stage(dut, 0, 0x20a, 40)
       stage(dut, 1, 0x20c, 47, left = 40)
-      expectDependency(dut, 1, 0x102, 0x20c, 1)
-      assert(dut.io.load(1).bits.producerIdentity.peek().litValue != firstIdentity)
+      expectDependency(dut, 1, 0x20a, 0x20c, 1)
       advance(dut)
 
       stage(dut, 0, 0x402, 48)

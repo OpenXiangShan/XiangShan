@@ -504,7 +504,6 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   resp.bits.mshr_id := io.miss_resp.id
   resp.bits.handled := s2_miss_req_fire && !io.miss_req.bits.cancel && !io.wbq_block_miss_req && io.miss_resp.handled
   resp.bits.debug_robIdx := s2_req.debug_robIdx
-  resp.bits.lldpWay.foreach(_ := Mux(s2_hit, s2_tag_match_way, 0.U))
 
   val observed = s2_valid && !s2_nack_hit && !s2_tag_error && !io.lsu.s2_kill
   val usableHit = s2_hit && !resp.bits.replay
@@ -626,7 +625,6 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
     val trigger = RegEnable(s2_trigger.get.bits, s2_fire)
     hit.valid := RegNext(observed && s2_is_prefetch && s2_trigger.get.valid && s2_hit, false.B) && !s3_error
     hit.bits.trigger := trigger
-    hit.bits.paddr := s3_paddr
     hit.bits.source := Mux(RegEnable(s2_source === L1_HW_PREFETCH_LLDP, s2_fire),
       LldpValueSource.Chain, LldpValueSource.Spatial)
     hit.bits.data.valid := RegNext(s2_hitRead && usableHit, false.B)

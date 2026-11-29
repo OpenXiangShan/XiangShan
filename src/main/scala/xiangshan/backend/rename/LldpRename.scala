@@ -6,7 +6,6 @@ import org.chipsalliance.cde.config.Parameters
 import xiangshan._
 import xiangshan.backend.Bundles.DynInst
 import xiangshan.backend.fu.FuType
-import xiangshan.backend.rob.RobPtr
 import xiangshan.mem.prefetch.{LldpLoadInfo, LldpReplayOp, LldpReplayStep}
 
 private[rename] class LldpRename(implicit p: Parameters) extends XSModule {
@@ -20,8 +19,6 @@ private[rename] class LldpRename(implicit p: Parameters) extends XSModule {
   private class Definition extends Bundle {
     val valid = Bool()
     val pc = UInt(VAddrBits.W)
-    val robIdx = new RobPtr()
-    val identity = UInt(32.W)
     val length = UInt(2.W)
     val steps = Vec(2, new LldpReplayStep)
   }
@@ -58,11 +55,6 @@ private[rename] class LldpRename(implicit p: Parameters) extends XSModule {
   private val int = new DefinitionTable(IntPhyRegs, writeInt)
   private val fp = new DefinitionTable(FpPhyRegs, writeFp)
 
-  // The restored RAT makes wrong-path destinations unreachable. Every fresh
-  // physical destination overwrites its definition, including an invalid one.
-  private val sequence = RegInit(0.U(32.W))
-  sequence := sequence + PopCount(io.input.map(_.valid))
-
   private val supported = Seq(
     ALUOpType.add -> LldpReplayOp.Add,
     ALUOpType.addw -> LldpReplayOp.Add,
@@ -84,7 +76,6 @@ private[rename] class LldpRename(implicit p: Parameters) extends XSModule {
     val info = io.load(i)
     val scalarLoad = FuType.isLoad(uop.fuType) && !LSUOpType.isPrefetch(uop.fuOpType) &&
       !LSUOpType.isHlv(uop.fuOpType)
-    val identity = sequence + PopCount(io.input.take(i).map(_.valid))
     val scalar = !uop.vecWen && !uop.vlsInstr && !uop.hasException
     val arithmetic = !FuType.isMem(uop.fuType) && !FuType.isJump(uop.fuType)
 
@@ -124,17 +115,16 @@ private[rename] class LldpRename(implicit p: Parameters) extends XSModule {
     }
     when(scalarLoad) {
       definition.pc := uop.pc
-      definition.robIdx := uop.robIdx
-      definition.identity := identity
       definition.length := Mux(uop.fpWen, 0.U, 1.U)
       definition.steps := 0.U.asTypeOf(definition.steps)
     }
+    // The restored RAT hides wrong-path destinations. Reallocation replaces
+    // their definitions, and move elimination keeps the existing definition.
     writeInt(i) := in.valid && uop.rfWen && uop.pdest.orR && !uop.isMove
     writeFp(i) := in.valid && uop.fpWen
 
     info.valid := scalarLoad && scalar
     info.bits.pc := uop.pc
-    info.bits.identity := identity
     info.bits.dataType.size := LSUOpType.size(uop.fuOpType)(1, 0)
     info.bits.dataType.sext := !uop.fuOpType(2)
     info.bits.dataType.floating := uop.fpWen
@@ -145,7 +135,5 @@ private[rename] class LldpRename(implicit p: Parameters) extends XSModule {
     info.bits.producer.bits.descriptor.length := base.length
     info.bits.producer.bits.descriptor.steps := base.steps
     info.bits.producer.bits.descriptor.displacement := uop.imm(11, 0).asSInt
-    info.bits.producerRobIdx := base.robIdx
-    info.bits.producerIdentity := base.identity
   }
 }

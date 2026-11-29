@@ -633,9 +633,6 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
         when(!selected.valid) {
           trigger.bits := 0.U.asTypeOf(trigger.bits)
         }
-        when(!selected.bits.addressRef.valid) {
-          trigger.bits.addressRef.bits := 0.U.asTypeOf(trigger.bits.addressRef.bits)
-        }
       }
       trace.request.temporalOwner.foreach { owner =>
         when(l1_pf_req.bits.pf_source.value =/= L1_HW_PREFETCH_TEMPORAL) {
@@ -1349,10 +1346,8 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
       dep.enable := l1D_pf_enable
       dep.context := context
       dep.contextChanged := contextChanged
-      dep.redirect := redirect
       dep.refill := dcache.io.lldpRefill.get
       dep.prefetch := dcache.io.lldpPrefetch.get
-      dep.invalidate := dcache.io.lldpInvalidate.get
       val prefetchHits = dcache.io.lldpPrefetchHit.get
       dep.prefetchHit.valid := prefetchHits.map(_.valid).reduce(_ || _)
       dep.prefetchHit.bits := PriorityMux(prefetchHits.map(x => x.valid -> x.bits))
@@ -1363,15 +1358,8 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
       val issued = RegInit(VecInit.fill(VirtualLoadQueueSize)(false.B))
       val owner = Reg(Vec(VirtualLoadQueueSize, new RobPtr()))
       val info = Reg(Vec(VirtualLoadQueueSize, new LldpLoadInfo))
-      val pairObserved = RegInit(VecInit.fill(VirtualLoadQueueSize)(false.B))
-      // The producer can retire before its consumer issues. A rename identity
-      // distinguishes it from another load that later occupies the ROB slot.
-      val addressValid = RegInit(VecInit.fill(RobSize)(false.B))
-      val addresses = Reg(Vec(RobSize, UInt(PAddrBits.W)))
-      val addressOwner = Reg(Vec(RobSize, UInt(32.W)))
       when(contextChanged) {
         valid.foreach(_ := false.B)
-        addressValid.foreach(_ := false.B)
       }
       for ((allocation, i) <- enq.req.zipWithIndex) {
         val uop = allocation.bits
@@ -1379,7 +1367,6 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
         when(allocation.valid && enq.needAlloc(i)(0) && !uop.robIdx.needFlush(redirect)) {
           valid(slot) := uop.lldpLoad.get.valid && !contextChanged
           issued(slot) := false.B
-          pairObserved(slot) := false.B
           owner(slot) := uop.robIdx
           info(slot) := uop.lldpLoad.get.bits
         }
@@ -1408,27 +1395,6 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
         temporal.foreach { module =>
           module.io.load(i).bits.pc := Mux(present, loadInfo.pc, load.bits.pc)
         }
-        val accepted = load.valid && present && !contextChanged
-        val addrSlot = load.bits.robIdx.value
-        when(accepted) {
-          addresses(addrSlot) := load.bits.paddr
-          addressOwner(addrSlot) := loadInfo.identity
-          addressValid(addrSlot) := true.B
-        }
-        val producerSlot = loadInfo.producerRobIdx.value
-        val pair = dep.addressTrain(i)
-        pair.valid := accepted && loadInfo.producer.valid && addressValid(producerSlot) &&
-          addressOwner(producerSlot) === loadInfo.producerIdentity && !pairObserved(loadSlot)
-        pair.bits.producer := loadInfo.producer.bits.producer
-        pair.bits.consumer := loadInfo.producer.bits.consumer
-        pair.bits.producerAddress := addresses(producerSlot)
-        pair.bits.consumerAddress := load.bits.paddr
-        pair.bits.consumerVaddr := load.bits.vaddr
-        pair.bits.robIdx := load.bits.robIdx
-        when(pair.valid) {
-          pairObserved(loadSlot) := true.B
-        }
-
         l1PrefetcherOpt.foreach { pf =>
           val spatial = spatialTraining(i)
           val spatialUop = spatial.bits.uop
@@ -1444,8 +1410,6 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
           hint.bits.dataType := spatialInfo.dataType
           hint.bits.source := LldpValueSource.Spatial.asUInt
           hint.bits.depth := false.B
-          hint.bits.addressRef.valid := false.B
-          hint.bits.addressRef.bits := DontCare
           val stride = pf.stride_train(i).bits.lldpTrigger.get
           stride := hint
         }

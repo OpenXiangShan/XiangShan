@@ -4,9 +4,8 @@ import chisel3._
 import chisel3.util._
 import org.chipsalliance.cde.config.Parameters
 import utility.{ChiselDB, XSPerfAccumulate}
-import xiangshan.{DebugOptionsKey, Redirect, XSCoreParamsKey}
+import xiangshan.{DebugOptionsKey, XSCoreParamsKey}
 import xiangshan.backend.fu.PMPRespBundle
-import xiangshan.cache.MissTrackInvalidate
 import xiangshan.cache.mmu.{Pbmt, TlbCmd, TlbRequestIO}
 import xiangshan.mem.L1PrefetchReq
 import xiangshan.mem.prefetch.temporal.{L1TemporalLoad, L1TemporalPrefetcher, TemporalRole}
@@ -26,9 +25,6 @@ private[xiangshan] class L1LldpPrefetcher(implicit p: Parameters) extends Prefet
     val refill = Flipped(Valid(new LldpRefill))
     val prefetch = Flipped(Valid(new LldpPrefetchResult))
     val prefetchHit = Flipped(Valid(new LldpPrefetchHit))
-    val invalidate = Flipped(Valid(new MissTrackInvalidate))
-    val addressTrain = Flipped(Vec(LD_TRAIN_WIDTH, Valid(new LldpAddressTrain)))
-    val redirect = Flipped(Valid(new Redirect))
     val role = Decoupled(new TemporalRole(VAddrBits, ContextBits))
     val tlb = new TlbRequestIO(nRespDups = 2)
     val pmp = Flipped(new PMPRespBundle)
@@ -37,18 +33,6 @@ private[xiangshan] class L1LldpPrefetcher(implicit p: Parameters) extends Prefet
 
   private val active = io.enable && !io.contextChanged
   private val table = Module(new LldpTable(VAddrBits, ContextBits, blockOffBits))
-  private val aliasBits = cacheParams.aliasBitsOpt.getOrElse(1)
-  private val address = Module(new LldpAddressPredictor(VAddrBits, PAddrBits, ContextBits, aliasBits))
-  private val owners = Module(new LldpAddressOwners)
-  owners.io.context := io.context
-  owners.io.prefetch := io.prefetch
-  owners.io.refill := io.refill
-  owners.io.invalidate := io.invalidate
-  for ((load, demand) <- owners.io.demand.zip(io.demand)) {
-    load.valid := demand.valid && active
-    load.bits := demand.bits.load
-  }
-  address.io.feedback <> owners.io.feedback
   private val trainArb = Module(new Arbiter(new LldpDependence(VAddrBits), LD_TRAIN_WIDTH))
   for ((input, sample) <- trainArb.io.in.zip(io.train)) {
     input.valid := sample.valid && active
@@ -86,88 +70,25 @@ private[xiangshan] class L1LldpPrefetcher(implicit p: Parameters) extends Prefet
   table.io.lookup.bits.depth := !demandLookup && trigger.depth
 
   private val lookupMshr = Mux(demandLookup, lookup.load.mshr.get, prefetch.mshr)
-  private val lookupBlock = get_block_addr(Mux(demandLookup, lookup.load.paddr,
-    Mux(prefetchHitLookup, hit.paddr, prefetch.paddr)))
+  private val lookupBlock = Mux(demandLookup, lookup.load.paddr, prefetch.paddr) >> blockOffBits
   private val missForHint = Mux(demandLookup, lookup.load.missAccepted.get, prefetchMissLookup && prefetch.allocated)
-  private val addressRule = table.io.addressRule
-  address.io.lookup.valid := addressRule.valid
-  address.io.lookup.bits.producer := table.io.lookup.bits.pc
-  address.io.lookup.bits.consumer := addressRule.bits.consumer
-  address.io.lookup.bits.context := io.context
-  address.io.lookup.bits.producerAddress := lookupBlock | table.io.lookup.bits.offset
-  address.io.lookup.bits.ruleGeneration := addressRule.bits.generation
-  address.io.observe := PopCount(demands.asUInt) +& prefetchLookup +& hitLookup
-
-  private val addressArb = Module(new Arbiter(new LldpAddressTrain, LD_TRAIN_WIDTH))
-  for ((port, sample) <- addressArb.io.in.zip(io.addressTrain)) {
-    port.valid := active && sample.valid
-    port.bits := sample.bits
-  }
-  private val addressQueue = Module(new Queue(new Bundle {
-    val train = new LldpAddressTrain
-    val retries = UInt(7.W)
-  }, 64, pipe = true, hasFlush = true))
-  addressQueue.io.flush.get := !active || io.redirect.valid
-  private val sample = addressQueue.io.deq.bits
-  table.io.addressTrainKey.producer := sample.train.producer
-  table.io.addressTrainKey.consumer := sample.train.consumer
-  table.io.addressTrainKey.context := io.context
-  private val generation = table.io.addressTrainGeneration
-  private val retrySample = addressQueue.io.deq.valid && !generation.valid && sample.retries < 68.U
-  addressQueue.io.enq.valid := !addressQueue.io.flush.get && (retrySample || addressArb.io.out.valid)
-  addressQueue.io.enq.bits.train := Mux(retrySample, sample.train, addressArb.io.out.bits)
-  addressQueue.io.enq.bits.retries := Mux(retrySample, sample.retries + 1.U, 0.U)
-  addressArb.io.out.ready := addressQueue.io.enq.ready && !retrySample && !addressQueue.io.flush.get
-  addressQueue.io.deq.ready := !generation.valid || address.io.train.ready
-  address.io.train.valid := addressQueue.io.deq.valid && generation.valid && !addressQueue.io.flush.get
-  address.io.train.bits.key.producer := sample.train.producer
-  address.io.train.bits.key.consumer := sample.train.consumer
-  address.io.train.bits.key.context := io.context
-  address.io.train.bits.key.producerAddress := sample.train.producerAddress
-  address.io.train.bits.key.ruleGeneration := generation.bits
-  address.io.train.bits.target.paddr := sample.train.consumerAddress
-  address.io.train.bits.target.alias := get_alias(sample.train.consumerVaddr)
 
   private class Candidate extends Bundle {
     val vaddr = UInt(64.W)
-    val paddr = UInt(PAddrBits.W)
     val context = UInt(ContextBits.W)
     val consumer = UInt(VAddrBits.W)
     val dataType = new LldpDataType
     val source = LldpValueSource()
-    val addressRef = Valid(new LldpAddressRef)
   }
   private val candidates = Module(new Queue(new Candidate, 16))
-  private val physical = Module(new Queue(new Candidate, 8))
-  private val addressSource = RegEnable(table.io.lookup.bits.source, address.io.lookup.fire)
-  private val addressConsumer = RegEnable(addressRule.bits, address.io.lookup.fire)
-  private val addressContext = RegEnable(io.context, address.io.lookup.fire)
-  private val physicalTarget = address.io.candidate.bits.target
-  physical.io.enq.valid := address.io.candidate.valid && active && addressContext === io.context
-  physical.io.enq.bits.paddr := physicalTarget.paddr
-  physical.io.enq.bits.vaddr := (if (cacheParams.aliasBitsOpt.isDefined) {
-    Cat(physicalTarget.alias, physicalTarget.paddr(pgIdxBits - 1, 0))
-  } else {
-    physicalTarget.paddr
-  })
-  physical.io.enq.bits.context := addressContext
-  physical.io.enq.bits.consumer := addressConsumer.consumer
-  physical.io.enq.bits.dataType := addressConsumer.dataType
-  physical.io.enq.bits.source := addressSource
-  physical.io.enq.bits.addressRef.valid := true.B
-  physical.io.enq.bits.addressRef.bits := address.io.candidate.bits.reference
-  address.io.admit := physical.io.enq.fire
 
   candidates.io.enq.valid := table.io.candidate.valid
   table.io.candidate.ready := candidates.io.enq.ready
   candidates.io.enq.bits.vaddr := table.io.candidate.bits.vaddr
-  candidates.io.enq.bits.paddr := DontCare
   candidates.io.enq.bits.context := table.io.candidate.bits.context
   candidates.io.enq.bits.consumer := table.io.candidate.bits.consumer
   candidates.io.enq.bits.dataType := table.io.candidate.bits.dataType
   candidates.io.enq.bits.source := table.io.candidate.bits.source
-  candidates.io.enq.bits.addressRef.valid := false.B
-  candidates.io.enq.bits.addressRef.bits := DontCare
 
   // One triggering demand per MSHR. The block check prevents a recycled MSHR
   // from consuming a hint that belongs to a different refill.
@@ -178,9 +99,9 @@ private[xiangshan] class L1LldpPrefetcher(implicit p: Parameters) extends Prefet
   private val fillValid = io.refill.valid
   private val nextHint = RegEnable(table.io.hint.bits, table.io.hint.valid && missForHint)
   private val nextMshr = RegEnable(lookupMshr, table.io.hint.valid && missForHint)
-  private val nextBlock = RegEnable(lookupBlock >> blockOffBits, table.io.hint.valid && missForHint)
+  private val nextBlock = RegEnable(lookupBlock, table.io.hint.valid && missForHint)
   private val nextContext = RegEnable(io.context, table.io.hint.valid && missForHint)
-  private val hintEligible = RegNext(table.io.hint.valid && missForHint, false.B) && !physical.io.enq.fire &&
+  private val hintEligible = RegNext(table.io.hint.valid && missForHint, false.B) &&
     nextContext === io.context && !valid(nextMshr)
   private val bypassHint = hintEligible && nextMshr === refill.mshr && nextBlock === (refill.paddr >> blockOffBits)
   private val refillMatches = bypassHint || (valid(refill.mshr) &&
@@ -196,7 +117,7 @@ private[xiangshan] class L1LldpPrefetcher(implicit p: Parameters) extends Prefet
     Mux(demandLookup, lookup.load.data.get.valid, prefetchHitLookup && hit.data.valid)
   private val hitReturns = Module(new Queue(chiselTypeOf(table.io.returned.bits), 4, hasFlush = true))
   hitReturns.io.flush.get := !active
-  hitReturns.io.enq.valid := active && RegNext(hitWithBytes, false.B) && !physical.io.enq.fire
+  hitReturns.io.enq.valid := active && RegNext(hitWithBytes, false.B)
   hitReturns.io.enq.bits.hint := RegEnable(table.io.hint.bits, hitWithBytes)
   hitReturns.io.enq.bits.bytes := RegEnable(Mux(demandLookup, lookup.load.data.get.bits, hit.data.bits), hitWithBytes)
 
@@ -218,10 +139,7 @@ private[xiangshan] class L1LldpPrefetcher(implicit p: Parameters) extends Prefet
     valid.foreach(_ := false.B)
   }
 
-  private val arbitrate = Module(new RRArbiter(new Candidate, 2))
-  arbitrate.io.in(0) <> candidates.io.deq
-  arbitrate.io.in(1) <> physical.io.deq
-  private val candidate = arbitrate.io.out
+  private val candidate = candidates.io.deq
   private val pending = Reg(chiselTypeOf(candidate.bits))
   private val paddr = Reg(UInt(PAddrBits.W))
   private val retries = RegInit(0.U(6.W))
@@ -231,13 +149,8 @@ private[xiangshan] class L1LldpPrefetcher(implicit p: Parameters) extends Prefet
   private val cancel = killed || !active || pending.context =/= io.context
   private val inMemory = PmemRanges.map(_.cover(paddr)).reduce(_ || _)
   private val staleCandidate = !active || candidate.bits.context =/= io.context
-  private val failed = WireDefault(false.B)
 
   candidate.ready := state === idle
-  owners.io.dropped(0).valid := candidate.fire && staleCandidate && candidate.bits.addressRef.valid
-  owners.io.dropped(0).bits := candidate.bits.addressRef.bits
-  owners.io.dropped(1).valid := failed && pending.addressRef.valid
-  owners.io.dropped(1).bits := pending.addressRef.bits
   when(candidate.fire && !staleCandidate) {
     pending := candidate.bits
     retries := 0.U
@@ -252,17 +165,14 @@ private[xiangshan] class L1LldpPrefetcher(implicit p: Parameters) extends Prefet
   io.tlb.req.bits := 0.U.asTypeOf(io.tlb.req.bits)
   io.tlb.req.bits.fullva := pending.vaddr
   io.tlb.req.bits.vaddr := pending.vaddr(VAddrBits - 1, 0)
-  io.tlb.req.bits.checkfullva := !pending.addressRef.valid
+  io.tlb.req.bits.checkfullva := true.B
   io.tlb.req.bits.cmd := TlbCmd.read
   io.tlb.req.bits.size := pending.dataType.size
   io.tlb.req.bits.fromHwPrefetch := true.B
-  io.tlb.req.bits.no_translate := io.tlb.req.valid && pending.addressRef.valid
-  io.tlb.req.bits.pmp_addr := pending.paddr
   io.tlb.req_kill := false.B
   io.tlb.resp.ready := true.B
   when(state === translate) {
     when(cancel) {
-      failed := true.B
       state := idle
     }.elsewhen(io.tlb.req.fire) {
       state := waitTlb
@@ -273,27 +183,22 @@ private[xiangshan] class L1LldpPrefetcher(implicit p: Parameters) extends Prefet
     val excp = response.excp.head
     val badPage = excp.pf.ld || excp.af.ld || excp.gpf.ld || Pbmt.isUncache(response.pbmt.head)
     when(cancel) {
-      failed := true.B
       state := idle
     }.elsewhen(response.miss) {
-      failed := retries.andR
       state := Mux(retries.andR, idle, retry)
       retries := retries + 1.U
     }.elsewhen(badPage) {
-      failed := true.B
       state := idle
     }.otherwise {
-      paddr := Mux(pending.addressRef.valid, pending.paddr, response.paddr.head)
+      paddr := response.paddr.head
       state := waitPmp
     }
   }
   when(state === retry) {
-    failed := cancel
     state := Mux(cancel, idle, translate)
   }
   when(state === waitPmp) {
-    failed := io.pmp.ld || io.pmp.mmio || !inMemory || cancel
-    state := Mux(failed, idle, send)
+    state := Mux(io.pmp.ld || io.pmp.mmio || !inMemory || cancel, idle, send)
   }
   io.request.valid := state === send && !cancel
   io.request.bits.paddr := get_block_addr(paddr)
@@ -310,9 +215,7 @@ private[xiangshan] class L1LldpPrefetcher(implicit p: Parameters) extends Prefet
   nextTrigger.bits.dataType := pending.dataType
   nextTrigger.bits.source := pending.source.asUInt
   nextTrigger.bits.depth := pending.source === LldpValueSource.Chain
-  nextTrigger.bits.addressRef := pending.addressRef
   when(state === send && (io.request.fire || cancel)) {
-    failed := cancel
     state := idle
   }
 
@@ -347,15 +250,6 @@ private[xiangshan] class L1LldpPrefetcher(implicit p: Parameters) extends Prefet
     }
     ChiselDB.createTable(s"L1DataPrefetchDependence$hartId", chiselTypeOf(trainTrace), basicDB = true)
       .log(trainTrace, dependence.fire, "LLDPTrain", clock, reset)
-    val feedback = owners.io.feedback
-    val feedbackTrace = Wire(new Bundle {
-      val reference = new LldpAddressRef
-      val outcome = UInt(LldpAddressOutcome.getWidth.W)
-    })
-    feedbackTrace.reference := feedback.bits.reference
-    feedbackTrace.outcome := feedback.bits.outcome.asUInt
-    ChiselDB.createTable(s"L1DataPrefetchAddressFeedback$hartId", chiselTypeOf(feedbackTrace), basicDB = true)
-      .log(feedbackTrace, feedback.fire, "LLDPAddressFeedback", clock, reset)
   }
 
   XSPerfAccumulate("lldp_dependence", table.io.train.fire)
@@ -368,17 +262,12 @@ private[xiangshan] class L1LldpPrefetcher(implicit p: Parameters) extends Prefet
   XSPerfAccumulate("lldp_tlb_retry", state === waitTlb && io.tlb.resp.fire && io.tlb.resp.bits.miss)
   XSPerfAccumulate("lldp_l1_fire", io.request.fire)
   XSPerfAccumulate("lldp_lookup_contention", demandLookup && prefetchLookup)
-  XSPerfAccumulate("lldp_address_train", address.io.train.fire)
-  XSPerfAccumulate("lldp_address_train_drop", PopCount(io.addressTrain.map(_.valid)) - addressArb.io.out.fire)
-  XSPerfAccumulate("lldp_address_promoted", address.io.promoted)
-  XSPerfAccumulate("lldp_address_blocked", address.io.blocked)
   for ((source, name) <- Seq(
     LldpValueSource.Demand -> "demand",
     LldpValueSource.Spatial -> "spatial",
     LldpValueSource.Chain -> "chain"
   )) {
-    XSPerfAccumulate(s"lldp_l1_fire_$name", io.request.fire && pending.source === source && !pending.addressRef.valid)
-    XSPerfAccumulate(s"lldp_l1_address_fire_$name", io.request.fire && pending.source === source && pending.addressRef.valid)
+    XSPerfAccumulate(s"lldp_l1_fire_$name", io.request.fire && pending.source === source)
     XSPerfAccumulate(s"lldp_l1_alloc_$name", io.prefetch.valid && prefetch.allocated && prefetch.trigger.source === source.asUInt)
     XSPerfAccumulate(s"lldp_l1_merge_$name", io.prefetch.valid && prefetch.merged && prefetch.trigger.source === source.asUInt)
   }

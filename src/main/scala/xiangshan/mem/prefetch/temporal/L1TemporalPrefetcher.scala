@@ -12,10 +12,10 @@ import xiangshan.mem.{L1PrefetchReq, LqPtr}
 import xiangshan.mem.prefetch.{PrefetchBundle, PrefetchModule, PrefetcherParams}
 
 case class L1TemporalParams(
-  samplerSets: Int = 128,
-  samplerWays: Int = 16,
-  recorderSets: Int = 128,
-  confWays: Int = 8
+  samplerSets: Int = 32,
+  samplerWays: Int = 8,
+  recorderSets: Int = 16,
+  confWays: Int = 4
 ) extends PrefetcherParams {
   def name: String = "L1Temporal"
 }
@@ -31,7 +31,6 @@ class L1TemporalLoad(implicit p: Parameters) extends PrefetchBundle {
   val data = Option.when(hasL1Lldp)(Valid(UInt(XLEN.W)))
   val mshr = Option.when(hasL1Lldp)(UInt(log2Up(cfg.nMissEntries).W))
   val missAccepted = Option.when(hasL1Lldp)(Bool())
-  val way = Option.when(hasL1Lldp)(UInt(nWays.W))
 }
 
 object L1TemporalPrefetcher {

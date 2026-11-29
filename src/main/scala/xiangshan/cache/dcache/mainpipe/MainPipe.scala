@@ -975,8 +975,6 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
     refill.valid := io.tag_write.fire
     refill.bits.mshr := s3_req.miss_id
     refill.bits.paddr := s3_req.addr
-    refill.bits.vaddr := s3_req.vaddr
-    refill.bits.way := s3_way_en
     // Use the bytes actually installed, including a store merged into the miss.
     refill.bits.data := io.data_write.bits.data.asUInt
     refill.bits.readable := readableRefill

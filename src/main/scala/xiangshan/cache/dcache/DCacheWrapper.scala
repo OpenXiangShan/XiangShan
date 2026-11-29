@@ -471,7 +471,6 @@ class DCacheWordResp(implicit p: Parameters) extends BaseDCacheWordResp
   // s2
   val handled = Bool()
   val real_miss = Bool()
-  val lldpWay = Option.when(hasL1Lldp)(UInt(nWays.W))
   // s3: 1 cycle after data resp
   val error_delayed = Bool() // all kinds of errors, include tag error
   val tl_error_delayed = new TLError()
@@ -859,7 +858,6 @@ class DCacheIO(implicit p: Parameters) extends DCacheBundle {
   val lldpRefill = Option.when(hasL1Lldp)(Valid(new LldpRefill))
   val lldpPrefetch = Option.when(hasL1Lldp)(Valid(new LldpPrefetchResult))
   val lldpPrefetchHit = Option.when(hasL1Lldp)(Vec(LoadPipelineWidth, Valid(new LldpPrefetchHit)))
-  val lldpInvalidate = Option.when(hasL1Lldp)(Valid(new MissTrackInvalidate))
   val temporalContext = Option.when(hasL1Temporal)(Input(UInt(L1TemporalPrefetcher.ContextBits.W)))
   val temporalFeedback = Option.when(hasL1Temporal)(Decoupled(new TemporalFeedback(L1TemporalPrefetcher.ContextBits)))
 }
@@ -1543,7 +1541,7 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
   missReadyGen.io.queryMQ <> missQueue.io.queryMQ
   io.cmoOpReq <> missQueue.io.cmo_req
 
-  val invalidate = Option.when(hasL1LoadPrefetch)(Wire(Valid(new MissTrackInvalidate)))
+  val invalidate = Option.when(hasL1Temporal)(Wire(Valid(new MissTrackInvalidate)))
   invalidate.foreach { event =>
     val tagWrite = mainPipe.io.tag_write
     val metaWrite = mainPipe.io.meta_write
@@ -1552,7 +1550,6 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
     event.bits.way := Mux(tagWrite.fire, tagWrite.bits.way_en, metaWrite.bits.way_en)
   }
   io.lldpRefill.foreach(_ := mainPipe.io.lldpRefill.get)
-  io.lldpInvalidate.foreach(_ := invalidate.get)
   io.lldpPrefetch.foreach { result =>
     val lanes = ldu.map(_.io.lldpPrefetch.get)
     assert(PopCount(lanes.map(_.valid)) <= 1.U)

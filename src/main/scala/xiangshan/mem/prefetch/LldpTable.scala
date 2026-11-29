@@ -54,17 +54,6 @@ private[prefetch] class LldpTable(pcBits: Int, contextBits: Int, offsetBits: Int
       val depth = Bool()
     }))
     val hint = Valid(new LldpValueHint(rowBits, generationBits, offsetBits))
-    val addressRule = Valid(new Bundle {
-      val consumer = UInt(pcBits.W)
-      val dataType = new LldpDataType
-      val generation = UInt(generationBits.W)
-    })
-    val addressTrainKey = Input(new Bundle {
-      val producer = UInt(pcBits.W)
-      val consumer = UInt(pcBits.W)
-      val context = UInt(contextBits.W)
-    })
-    val addressTrainGeneration = Valid(UInt(generationBits.W))
     val returned = Flipped(Decoupled(new Bundle {
       val hint = new LldpValueHint(rowBits, generationBits, offsetBits)
       val bytes = UInt(64.W)
@@ -155,16 +144,6 @@ private[prefetch] class LldpTable(pcBits: Int, contextBits: Int, offsetBits: Int
   io.hint.bits.dataType := lookup.dataType
   io.hint.bits.offset := lookup.offset
   io.hint.bits.source := lookup.source
-  io.addressRule.valid := io.lookup.valid && lookupHits.orR && lookupEntry.producerConf >= 2.U &&
-    lookupEntry.consumerConf >= 3.U && dataFits && depthFits
-  io.addressRule.bits.consumer := lookupEntry.dependence.consumer
-  io.addressRule.bits.dataType := lookupEntry.dependence.consumerType
-  io.addressRule.bits.generation := lookupEntry.generation
-  private val addressTrainHits = matches(io.addressTrainKey.producer, io.addressTrainKey.context)
-  private val addressTrainEntry = entries(OHToUInt(addressTrainHits))
-  io.addressTrainGeneration.valid := addressTrainHits.orR &&
-    addressTrainEntry.dependence.consumer === io.addressTrainKey.consumer
-  io.addressTrainGeneration.bits := addressTrainEntry.generation
 
   private val lookupTouch = io.lookup.valid && lookupHits.orR && depthFits
   when(train.io.deq.fire || lookupTouch) {

@@ -1395,7 +1395,6 @@ class HybridUnit(implicit p: Parameters) extends XSModule
     sample.kind := uop.fpWen.asUInt
     sample.mshr.foreach(_ := cache.bits.mshr_id)
     sample.missAccepted.foreach(_ := cache.bits.handled)
-    sample.way.foreach(_ := cache.bits.lldpWay.get)
     sample.data.foreach { data =>
       data.valid := !cache.bits.miss && !cache.bits.replay
       data.bits := DontCare

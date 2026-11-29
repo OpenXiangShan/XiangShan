@@ -38,9 +38,6 @@ class LldpRequestTest extends AnyFlatSpec with ChiselScalatestTester {
     dut.io.contextChanged.poke(false.B)
     dut.io.train.foreach(_.valid.poke(false.B))
     dut.io.demand.foreach(_.valid.poke(false.B))
-    dut.io.addressTrain.foreach(_.valid.poke(false.B))
-    dut.io.invalidate.valid.poke(false.B)
-    dut.io.redirect.valid.poke(false.B)
     dut.io.prefetch.valid.poke(false.B)
     dut.io.prefetchHit.valid.poke(false.B)
     dut.io.refill.valid.poke(false.B)
@@ -78,7 +75,6 @@ class LldpRequestTest extends AnyFlatSpec with ChiselScalatestTester {
     trigger.context.poke(1.U)
     trigger.offset.poke(producerOffset.U)
     trigger.depth.poke(depth.B)
-    trigger.addressRef.valid.poke(false.B)
     integerLoad(trigger.dataType)
   }
 
@@ -126,7 +122,6 @@ class LldpRequestTest extends AnyFlatSpec with ChiselScalatestTester {
       case LldpValueSource.Chain =>
         val hit = dut.io.prefetchHit
         triggerMetadata(hit.bits.trigger, depth)
-        hit.bits.paddr.poke(block.U)
         hit.bits.source.poke(LldpValueSource.Chain)
         hit.bits.data.valid.poke(true.B)
         hit.bits.data.bits.poke((consumerVa + 16).U)
@@ -159,21 +154,6 @@ class LldpRequestTest extends AnyFlatSpec with ChiselScalatestTester {
     dut.clock.step()
     tlb.resp.valid.poke(false.B)
     dut.clock.step()
-  }
-
-  private def trainAddress(dut: L1LldpPrefetcher, block: Long): Unit = {
-    val sample = dut.io.addressTrain.head
-    sample.bits.producer.poke(producerPc.U)
-    sample.bits.consumer.poke(consumerPc.U)
-    sample.bits.producerAddress.poke((block + producerOffset).U)
-    sample.bits.consumerAddress.poke(consumerPa.U)
-    sample.bits.consumerVaddr.poke(consumerVa.U)
-    for (_ <- 0 until 2) {
-      sample.valid.poke(true.B)
-      dut.clock.step()
-      sample.valid.poke(false.B)
-      dut.clock.step(6)
-    }
   }
 
   private def expectNoRequest(dut: L1LldpPrefetcher): Unit = {
@@ -231,37 +211,4 @@ class LldpRequestTest extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
 
-  it should "issue the learned byte address for all three triggers and suppress duplicate value replay" in {
-    test(new L1LldpPrefetcher).withAnnotations(Seq(VerilatorBackendAnnotation)) { dut =>
-      initialize(dut)
-      train(dut)
-      val sources = Seq(LldpValueSource.Demand, LldpValueSource.Spatial, LldpValueSource.Chain)
-      for ((source, index) <- sources.zipWithIndex) {
-        val block = producerBlock + 64L * index
-        trainAddress(dut, block)
-        trigger(dut, source, block = block)
-        awaitTranslation(dut)
-        val tlb = dut.io.tlb
-        tlb.req.bits.no_translate.expect(true.B)
-        tlb.req.bits.pmp_addr.expect(consumerPa.U)
-        dut.clock.step()
-        tlb.resp.bits.pbmt.head.poke(Pbmt.pma)
-        tlb.resp.valid.poke(true.B)
-        dut.clock.step()
-        tlb.resp.valid.poke(false.B)
-        dut.clock.step()
-        val request = dut.io.request
-        request.valid.expect(true.B)
-        request.bits.paddr.expect((consumerPa & ~63L).U)
-        val metadata = request.bits.lldpTrigger.get.bits
-        metadata.addressRef.valid.expect(true.B)
-        metadata.source.expect(source.litValue.U)
-        metadata.offset.expect((consumerPa & 63L).U)
-        request.ready.poke(true.B)
-        dut.clock.step()
-        request.ready.poke(false.B)
-        expectNoRequest(dut)
-      }
-    }
-  }
 }
