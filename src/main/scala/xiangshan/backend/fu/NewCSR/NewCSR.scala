@@ -428,7 +428,7 @@ class NewCSR(implicit val p: Parameters) extends Module
   val intrVec = RegEnable(intrMod.io.out.interruptVec.bits, 0.U, intrMod.io.out.interruptVec.valid)
   val debug = RegEnable(intrMod.io.out.debug, false.B, intrMod.io.out.interruptVec.valid)
   val nmi = trapIsInterrupt && intrMod.io.out.nmi
-  val virtualInterruptIsHvictlInject = intrMod.io.out.virtualInterruptIsHvictlInject
+  val virtualInterruptIsHvictlInject = RegEnable(intrMod.io.out.virtualInterruptIsHvictlInject, false.B, intrMod.io.out.interruptVec.valid)
   val irToHS = RegEnable(intrMod.io.out.irToHS, false.B, intrMod.io.out.interruptVec.valid)
   val irToVS = RegEnable(intrMod.io.out.irToVS, false.B, intrMod.io.out.interruptVec.valid)
 
@@ -440,6 +440,7 @@ class NewCSR(implicit val p: Parameters) extends Module
   trapHandleMod.io.in.trapInfo.bits.isInterrupt := trapIsInterrupt
   trapHandleMod.io.in.trapInfo.bits.irToHS := irToHS
   trapHandleMod.io.in.trapInfo.bits.irToVS := irToVS
+  trapHandleMod.io.in.trapInfo.bits.virtualIRIsHvictlInject := virtualInterruptIsHvictlInject
   trapHandleMod.io.in.privState := privState
   trapHandleMod.io.in.mstatus  := mstatus.regOut
   trapHandleMod.io.in.sstatus   := mstatus.sstatus
@@ -1191,7 +1192,8 @@ class NewCSR(implicit val p: Parameters) extends Module
   io.status.wfiEvent := debugIntr || nmip.asUInt.orR ||
                         (mtopi.regOut.IID.asUInt =/= 0.U) ||
                         (stopi.regOut.IID.asUInt =/= 0.U) ||
-                        (vstopi.regOut.IID.asUInt =/= 0.U)
+                        (vstopi.regOut.IID.asUInt =/= 0.U) ||
+                        (vstopi.regOut.IPRIO.asUInt =/= 0.U)
   io.status.debugMode := debugMode
   io.status.singleStepFlag := !debugMode && dcsr.regOut.STEP
   io.status.satp.valid  := satp.w.wen
