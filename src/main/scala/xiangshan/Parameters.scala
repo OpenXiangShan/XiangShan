@@ -210,6 +210,7 @@ case class XSCoreParameters
   intSchdVlWbPort: Int = 0,
   vfSchdVlWbPort: Int = 1,
   prefetcher: Option[PrefetcherParams] = Some(SMSParams()),
+  l1DataPrefetchStreamOnly: Boolean = false,
   IfuRedirectNum: Int = 1,
   LoadPipelineWidth: Int = 3,
   StorePipelineWidth: Int = 2,

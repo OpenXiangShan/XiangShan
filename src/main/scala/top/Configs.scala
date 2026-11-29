@@ -478,8 +478,25 @@ class WithCHI extends Config((_, _, _) => {
   case EnableCHI => true
 })
 
+private[top] case class WithStreamOnlyDataPrefetch(enabled: Boolean) extends Config((_, _, up) => {
+  case XSTileKey if enabled => up(XSTileKey).map { core =>
+    val l2 = core.L2CacheParamsOpt.map { params =>
+      params.copy(prefetch = params.prefetch.collect { case receiver: PrefetchReceiverParams => receiver })
+    }
+    core.copy(
+      l1DataPrefetchStreamOnly = true,
+      L2CacheParamsOpt = l2,
+      EnableStorePrefetchAtIssue = false,
+      EnableStorePrefetchAtCommit = false,
+      EnableStorePrefetchSMS = false,
+      EnableStorePrefetchSPB = false
+    )
+  }
+})
+
 class KunminghuV2Config(n: Int = 1) extends Config(
-  L2CacheConfig("1MB", inclusive = true, banks = 4, tp = false)
+  WithStreamOnlyDataPrefetch(enabled = true)
+    ++ L2CacheConfig("1MB", inclusive = true, banks = 4, tp = false)
     ++ new DefaultConfig(n)
     ++ new WithCHI
 )

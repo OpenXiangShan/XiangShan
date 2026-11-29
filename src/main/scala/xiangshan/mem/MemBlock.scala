@@ -446,7 +446,7 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   val l1_pf_req = Wire(Decoupled(new L1PrefetchReq()))
   dcache.io.sms_agt_evict_req.ready := false.B
   val l1D_pf_enable = GatedRegNextN(io.ooo_to_mem.csrCtrl.pf_ctrl.l1D_pf_enable, 2, Some(false.B))
-  val prefetcherOpt: Option[BasePrefecher] = coreParams.prefetcher.map {
+  val prefetcherOpt: Option[BasePrefecher] = coreParams.prefetcher.filterNot(_ => coreParams.l1DataPrefetchStreamOnly).map {
     case _: SMSParams =>
       val sms = Module(new SMSPrefetcher())
       val enableSMS = Constantin.createRecord(s"enableSMS$hartId", initValue = true)
@@ -635,40 +635,39 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   dcache.io.wfi.wfiReq := io.wfi.wfiReq
   lsq.io.wfi.wfiReq := io.wfi.wfiReq
 
-  // load/store prefetch to l2 cache
-  prefetcherOpt.foreach(sms_pf => {
-    l1PrefetcherOpt.foreach(l1_pf => {
-      val sms_pf_to_l2 = DelayNWithValid(sms_pf.io.l2_req, 2)
-      val l1_pf_to_l2 = DelayNWithValid(l1_pf.io.l2_req, 2)
+  // Forward Stream requests to the existing destinations even when SMS is absent.
+  l1PrefetcherOpt.foreach { l1_pf =>
+    val l1_pf_to_l2 = DelayNWithValid(l1_pf.io.l2_req, 2)
+    val sms_pf_to_l2 = prefetcherOpt.map(pf => DelayNWithValid(pf.io.l2_req, 2))
+      .getOrElse(0.U.asTypeOf(chiselTypeOf(l1_pf_to_l2)))
+    val l2Port = outer.l2_pf_sender_opt.get.out.head._1
+    l2Port.addr_valid := sms_pf_to_l2.valid || l1_pf_to_l2.valid
+    l2Port.addr := Mux(l1_pf_to_l2.valid, l1_pf_to_l2.bits.addr, sms_pf_to_l2.bits.addr)
+    l2Port.pf_source := Mux(l1_pf_to_l2.valid, l1_pf_to_l2.bits.source, sms_pf_to_l2.bits.source)
+    l2Port.l2_pf_en := RegNextN(io.ooo_to_mem.csrCtrl.pf_ctrl.l2_pf_enable, 2, Some(true.B))
 
-      outer.l2_pf_sender_opt.get.out.head._1.addr_valid := sms_pf_to_l2.valid || l1_pf_to_l2.valid
-      outer.l2_pf_sender_opt.get.out.head._1.addr := Mux(l1_pf_to_l2.valid, l1_pf_to_l2.bits.addr, sms_pf_to_l2.bits.addr)
-      outer.l2_pf_sender_opt.get.out.head._1.pf_source := Mux(l1_pf_to_l2.valid, l1_pf_to_l2.bits.source, sms_pf_to_l2.bits.source)
-      outer.l2_pf_sender_opt.get.out.head._1.l2_pf_en := RegNextN(io.ooo_to_mem.csrCtrl.pf_ctrl.l2_pf_enable, 2, Some(true.B))
+    val l2_trace = Wire(new LoadPfDbBundle)
+    l2_trace.paddr := l2Port.addr
+    val table = ChiselDB.createTable(s"L2PrefetchTrace$hartId", new LoadPfDbBundle, basicDB = false)
+    table.log(l2_trace, l1_pf_to_l2.valid, "StreamPrefetchTrace", clock, reset)
+    table.log(l2_trace, !l1_pf_to_l2.valid && sms_pf_to_l2.valid, "L2PrefetchTrace", clock, reset)
 
-      val l2_trace = Wire(new LoadPfDbBundle)
-      l2_trace.paddr := outer.l2_pf_sender_opt.get.out.head._1.addr
-      val table = ChiselDB.createTable(s"L2PrefetchTrace$hartId", new LoadPfDbBundle, basicDB = false)
-      table.log(l2_trace, l1_pf_to_l2.valid, "StreamPrefetchTrace", clock, reset)
-      table.log(l2_trace, !l1_pf_to_l2.valid && sms_pf_to_l2.valid, "L2PrefetchTrace", clock, reset)
+    val l1_pf_to_l3 = ValidIODelay(l1_pf.io.l3_req, 4)
+    outer.l3_pf_sender_opt.foreach(_.out.head._1.addr_valid := l1_pf_to_l3.valid)
+    outer.l3_pf_sender_opt.foreach(_.out.head._1.addr := l1_pf_to_l3.bits)
+    outer.l3_pf_sender_opt.foreach(_.out.head._1.l2_pf_en := RegNextN(io.ooo_to_mem.csrCtrl.pf_ctrl.l2_pf_enable, 4, Some(true.B)))
 
-      val l1_pf_to_l3 = ValidIODelay(l1_pf.io.l3_req, 4)
-      outer.l3_pf_sender_opt.foreach(_.out.head._1.addr_valid := l1_pf_to_l3.valid)
-      outer.l3_pf_sender_opt.foreach(_.out.head._1.addr := l1_pf_to_l3.bits)
-      outer.l3_pf_sender_opt.foreach(_.out.head._1.l2_pf_en := RegNextN(io.ooo_to_mem.csrCtrl.pf_ctrl.l2_pf_enable, 4, Some(true.B)))
+    val l3_trace = Wire(new LoadPfDbBundle)
+    l3_trace.paddr := outer.l3_pf_sender_opt.map(_.out.head._1.addr).getOrElse(0.U)
+    val l3_table = ChiselDB.createTable(s"L3PrefetchTrace$hartId", new LoadPfDbBundle, basicDB = false)
+    l3_table.log(l3_trace, l1_pf_to_l3.valid, "StreamPrefetchTrace", clock, reset)
 
-      val l3_trace = Wire(new LoadPfDbBundle)
-      l3_trace.paddr := outer.l3_pf_sender_opt.map(_.out.head._1.addr).getOrElse(0.U)
-      val l3_table = ChiselDB.createTable(s"L3PrefetchTrace$hartId", new LoadPfDbBundle, basicDB = false)
-      l3_table.log(l3_trace, l1_pf_to_l3.valid, "StreamPrefetchTrace", clock, reset)
-
-      XSPerfAccumulate("prefetch_fire_l2", outer.l2_pf_sender_opt.get.out.head._1.addr_valid)
-      XSPerfAccumulate("prefetch_fire_l3", outer.l3_pf_sender_opt.map(_.out.head._1.addr_valid).getOrElse(false.B))
-      XSPerfAccumulate("l1pf_fire_l2", l1_pf_to_l2.valid)
-      XSPerfAccumulate("sms_fire_l2", !l1_pf_to_l2.valid && sms_pf_to_l2.valid)
-      XSPerfAccumulate("sms_block_by_l1pf", l1_pf_to_l2.valid && sms_pf_to_l2.valid)
-    })
-  })
+    XSPerfAccumulate("prefetch_fire_l2", l2Port.addr_valid)
+    XSPerfAccumulate("prefetch_fire_l3", outer.l3_pf_sender_opt.map(_.out.head._1.addr_valid).getOrElse(false.B))
+    XSPerfAccumulate("l1pf_fire_l2", l1_pf_to_l2.valid)
+    XSPerfAccumulate("sms_fire_l2", !l1_pf_to_l2.valid && sms_pf_to_l2.valid)
+    XSPerfAccumulate("sms_block_by_l1pf", l1_pf_to_l2.valid && sms_pf_to_l2.valid)
+  }
 
   // ptw
   val sfence = RegNext(RegNext(io.ooo_to_mem.sfence))
