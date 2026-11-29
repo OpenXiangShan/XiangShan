@@ -202,6 +202,7 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
     uop.regCacheIdx   := DontCare
     uop.traceBlockInPipe := DontCare
     uop.isDropAmocasSta := DontCare
+    uop.lldpLoad.foreach(port => port := 0.U.asTypeOf(port))
   })
   private val inst         = Wire(Vec(RenameWidth, new XSInstBitFields))
   private val isCsr        = Wire(Vec(RenameWidth, Bool()))
@@ -536,6 +537,16 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
     *                           freelist_out(N))
     */
   // a simple functional model for now
+  if (hasL1Lldp) {
+    val dependence = Module(new LldpRename)
+    for ((out, i) <- io.out.zipWithIndex) {
+      dependence.io.input(i).valid := out.fire && !io.redirect.valid
+      dependence.io.input(i).bits.uop := out.bits
+      dependence.io.input(i).bits.uop.lldpLoad.get := 0.U.asTypeOf(out.bits.lldpLoad.get)
+      out.bits.lldpLoad.get := dependence.io.load(i)
+    }
+  }
+
   io.out(0).bits.pdest := Mux(isMove(0), uops(0).psrc.head, uops(0).pdest)
 
   // psrc(n) + pdest(1)

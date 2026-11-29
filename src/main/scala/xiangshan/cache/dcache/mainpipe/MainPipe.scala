@@ -25,9 +25,10 @@ import freechips.rocketchip.tilelink.TLPermissions._
 import freechips.rocketchip.tilelink.{ClientMetadata, ClientStates, TLPermissions}
 import utils._
 import utility._
-import xiangshan.{L1CacheErrorInfo, XSCoreParamsKey}
+import xiangshan.{DebugOptionsKey, L1CacheErrorInfo, XSCoreParamsKey}
 import xiangshan.mem.prefetch._
 import xiangshan.mem.HasL1PrefetchSourceParameter
+import xiangshan.mem.prefetch.LldpRefill
 
 class MainPipeReq(implicit p: Parameters) extends DCacheBundle {
   val miss = Bool() // only amo miss will refill in main pipe
@@ -162,6 +163,10 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
     val meta_read = DecoupledIO(new MetaReadReq)
     val meta_resp = Input(Vec(nWays, new Meta))
     val meta_write = DecoupledIO(new CohMetaWriteReq)
+    val lldpRefill = Option.when(hasL1Lldp)(Valid(new LldpRefill))
+    val temporalRefill = Option.when(hasL1Temporal)(Valid(UInt(log2Up(cfg.nMissEntries).W)))
+    val temporalInstall = Option.when(hasL1Temporal)(Valid(new MissTrackResident))
+    val temporalStoreHit = Option.when(hasL1Temporal)(Valid(new MissTrackResident))
     val extra_meta_resp = Input(Vec(nWays, new DCacheExtraMeta))
     val error_flag_write = DecoupledIO(new ErrorMetaWriteReq)
     val prefetch_flag_write = DecoupledIO(new SourceMetaWriteReq)
@@ -947,6 +952,51 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   io.tag_write.bits.tag := get_tag(s3_req.addr)
   io.tag_write.bits.ecc := DontCare // generate ecc code in tagArray
   io.tag_write.bits.vaddr := s3_req.vaddr
+
+  val readableRefill = io.tag_write.fire && new_coh.isValid() && !s3_error_wb && !s3_l2_error_wb.asUInt.orR
+  if (hasL1LoadPrefetch && p(DebugOptionsKey).EnableChiselDB) {
+    val trace = Wire(new Bundle {
+      val mshr = UInt(log2Up(cfg.nMissEntries).W)
+      val paddr = UInt(PAddrBits.W)
+      val vaddr = UInt(VAddrBits.W)
+      val way = UInt(nWays.W)
+      val readable = Bool()
+    })
+    trace.mshr := s3_req.miss_id
+    trace.paddr := s3_req.addr
+    trace.vaddr := s3_req.vaddr
+    trace.way := s3_way_en
+    trace.readable := readableRefill
+    val hartId = p(XSCoreParamsKey).HartId
+    ChiselDB.createTable(s"L1DataPrefetchRefill$hartId", chiselTypeOf(trace), basicDB = true)
+      .log(trace, io.tag_write.fire, "DCacheRefill", clock, reset)
+  }
+  io.lldpRefill.foreach { refill =>
+    refill.valid := io.tag_write.fire
+    refill.bits.mshr := s3_req.miss_id
+    refill.bits.paddr := s3_req.addr
+    refill.bits.vaddr := s3_req.vaddr
+    refill.bits.way := s3_way_en
+    // Use the bytes actually installed, including a store merged into the miss.
+    refill.bits.data := io.data_write.bits.data.asUInt
+    refill.bits.readable := readableRefill
+  }
+  io.temporalRefill.foreach { refill =>
+    refill.valid := io.tag_write.fire
+    refill.bits := s3_req.miss_id
+  }
+  io.temporalInstall.foreach { install =>
+    install.valid := readableRefill
+    install.bits.paddr := s3_req.addr
+    install.bits.vaddr := s3_req.vaddr
+    install.bits.way := s3_way_en
+  }
+  io.temporalStoreHit.foreach { hit =>
+    hit.valid := s3_fire && (s3_store_hit || s3_can_do_amo_write && s3_amo_hit) && !s3_error_wb
+    hit.bits.paddr := s3_req.addr
+    hit.bits.vaddr := s3_req.vaddr
+    hit.bits.way := s3_way_en
+  }
 
   io.tag_write_intend := s3_req.miss && s3_valid
   XSPerfAccumulate("fake_tag_write_intend", io.tag_write_intend && !io.tag_write.valid)

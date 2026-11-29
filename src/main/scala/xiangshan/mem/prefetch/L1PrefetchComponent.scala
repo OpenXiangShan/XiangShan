@@ -262,6 +262,7 @@ class MLPReqFilterBundle(implicit p: Parameters) extends XSBundle with HasL1Pref
   val is_vaddr = Bool()
   val source = new L1PrefetchSource()
   val debug_va_region = UInt(REGION_TAG_BITS.W)
+  val lldpTriggers = Option.when(hasL1Lldp)(Vec(BIT_VEC_WITDH, Valid(new LldpTrigger)))
 
   def reset(index: Int) = {
     tag := region_hash_tag(index.U)
@@ -273,6 +274,7 @@ class MLPReqFilterBundle(implicit p: Parameters) extends XSBundle with HasL1Pref
     is_vaddr := false.B
     source.value := L1_HW_PREFETCH_NULL
     debug_va_region := 0.U
+    lldpTriggers.foreach(triggers => triggers := 0.U.asTypeOf(triggers))
   }
 
   def tag_match(valid1: Bool, valid2: Bool, new_tag: UInt): Bool = {
@@ -342,6 +344,12 @@ class MLPReqFilterBundle(implicit p: Parameters) extends XSBundle with HasL1Pref
     res.source := x.source
     res.alias := x.region(PAGE_OFFSET - REGION_TAG_OFFSET + 1, PAGE_OFFSET - REGION_TAG_OFFSET)
     res.debug_va_region := x.region
+    res.lldpTriggers.foreach { triggers =>
+      for ((trigger, i) <- triggers.zipWithIndex) {
+        trigger := x.lldpTrigger.get
+        trigger.valid := x.lldpTrigger.get.valid && x.bit_vec(i)
+      }
+    }
 
     res
   }
@@ -473,6 +481,16 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
       update_bit_vec = s1_l1_prefetch_req.bit_vec,
       update_sink = s1_l1_prefetch_req.sink
     )
+    val entry = l1_array(s1_l1_index)
+    entry.lldpTriggers.foreach { triggers =>
+      for ((trigger, i) <- triggers.zipWithIndex) {
+        when(s1_l1_prefetch_req.bit_vec(i) && !entry.bit_vec(i)) {
+          val incoming = s1_l1_prefetch_req.lldpTriggers.get(i)
+          trigger := incoming
+          trigger.valid := incoming.valid && entry.debug_va_region === s1_l1_prefetch_req.debug_va_region
+        }
+      }
+    }
   }
 
   XSPerfAccumulate("s1_l1_enq_valid", s1_l1_valid)
@@ -713,6 +731,11 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
     l1_pf_req_arb.io.in(i).bits.req.confidence := io.confidence
     l1_pf_req_arb.io.in(i).bits.req.is_store := false.B
     l1_pf_req_arb.io.in(i).bits.req.pf_source := l1_array(i).source
+    l1_pf_req_arb.io.in(i).bits.req.temporalOwner.foreach(_ := DontCare)
+    l1_pf_req_arb.io.in(i).bits.req.lldpTrigger.foreach { trigger =>
+      val selected = get_candidate_oh(l1_pf_req_arb.io.in(i).bits.req.paddr)
+      trigger := Mux1H(selected, l1_array(i).lldpTriggers.get)
+    }
     l1_pf_req_arb.io.in(i).bits.debug_vaddr := l1_array(i).get_pf_debug_vaddr()
   }
 
@@ -848,8 +871,6 @@ class L1Prefetcher(implicit p: Parameters) extends BasePrefecher with HasStreamP
   val stride_train = IO(Flipped(Vec(backendParams.LduCnt + backendParams.HyuCnt, ValidIO(new LsPrefetchTrainBundle()))))
   val l2PfqBusy = IO(Input(Bool()))
 
-  val stride_train_filter = Module(new TrainFilter(STRIDE_FILTER_SIZE, "stride"))
-  val stride_meta_array = Module(new StrideMetaArray)
   val stream_train_filter = Module(new TrainFilter(STREAM_FILTER_SIZE, "stream"))
   val stream_bit_vec_array = Module(new StreamBitVectorArray)
   val pf_queue_filter = Module(new MutiLevelPrefetchFilter)
@@ -867,41 +888,40 @@ class L1Prefetcher(implicit p: Parameters) extends BasePrefecher with HasStreamP
   stream_train_filter.io.enable := enable
   stream_train_filter.io.flush := flush
 
-  stride_train_filter.io.ld_in.zipWithIndex.foreach {
-    case (ld_in, i) => {
-      ld_in.valid := stride_train(i).valid && enable
-      ld_in.bits := stride_train(i).bits
-    }
-  }
-  stride_train_filter.io.enable := enable
-  stride_train_filter.io.flush := flush
-
   stream_bit_vec_array.io.enable := enable
   stream_bit_vec_array.io.flush := flush
   stream_bit_vec_array.io.dynamic_depth := pf_ctrl.dynamic_depth
   stream_bit_vec_array.io.train_req <> stream_train_filter.io.train_req
 
-  stride_meta_array.io.enable := enable
-  stride_meta_array.io.flush := flush
-  stride_meta_array.io.dynamic_depth := 0.U
-  stride_meta_array.io.train_req <> stride_train_filter.io.train_req
-  stride_meta_array.io.stream_lookup_req <> stream_bit_vec_array.io.stream_lookup_req
-  stride_meta_array.io.stream_lookup_resp <> stream_bit_vec_array.io.stream_lookup_resp
+  pf_queue_filter.io.l1_prefetch_req := stream_bit_vec_array.io.l1_prefetch_req
+  pf_queue_filter.io.l2_l3_prefetch_req := stream_bit_vec_array.io.l2_l3_prefetch_req
+  if (coreParams.l1DataPrefetchStreamOnly) {
+    stream_bit_vec_array.io.stream_lookup_req.valid := false.B
+    stream_bit_vec_array.io.stream_lookup_req.bits := DontCare
+  } else {
+    val stride_train_filter = Module(new TrainFilter(STRIDE_FILTER_SIZE, "stride"))
+    val stride_meta_array = Module(new StrideMetaArray)
+    for ((input, training) <- stride_train_filter.io.ld_in.zip(stride_train)) {
+      input.valid := training.valid && enable
+      input.bits := training.bits
+    }
+    stride_train_filter.io.enable := enable
+    stride_train_filter.io.flush := flush
+    stride_meta_array.io.enable := enable
+    stride_meta_array.io.flush := flush
+    stride_meta_array.io.dynamic_depth := 0.U
+    stride_meta_array.io.train_req <> stride_train_filter.io.train_req
+    stride_meta_array.io.stream_lookup_req <> stream_bit_vec_array.io.stream_lookup_req
+    stride_meta_array.io.stream_lookup_resp <> stream_bit_vec_array.io.stream_lookup_resp
 
-  // stream has higher priority than stride
-  pf_queue_filter.io.l1_prefetch_req.valid := stream_bit_vec_array.io.l1_prefetch_req.valid || stride_meta_array.io.l1_prefetch_req.valid
-  pf_queue_filter.io.l1_prefetch_req.bits := Mux(
-    stream_bit_vec_array.io.l1_prefetch_req.valid,
-    stream_bit_vec_array.io.l1_prefetch_req.bits,
-    stride_meta_array.io.l1_prefetch_req.bits
-  )
-
-  pf_queue_filter.io.l2_l3_prefetch_req.valid := stream_bit_vec_array.io.l2_l3_prefetch_req.valid || stride_meta_array.io.l2_l3_prefetch_req.valid
-  pf_queue_filter.io.l2_l3_prefetch_req.bits := Mux(
-    stream_bit_vec_array.io.l2_l3_prefetch_req.valid,
-    stream_bit_vec_array.io.l2_l3_prefetch_req.bits,
-    stride_meta_array.io.l2_l3_prefetch_req.bits
-  )
+    // Stream has higher priority at both destinations.
+    when(!stream_bit_vec_array.io.l1_prefetch_req.valid) {
+      pf_queue_filter.io.l1_prefetch_req := stride_meta_array.io.l1_prefetch_req
+    }
+    when(!stream_bit_vec_array.io.l2_l3_prefetch_req.valid) {
+      pf_queue_filter.io.l2_l3_prefetch_req := stride_meta_array.io.l2_l3_prefetch_req
+    }
+  }
 
   io.l1_req.valid := pf_queue_filter.io.l1_req.valid && enable && pf_ctrl.enable
   io.l1_req.bits := pf_queue_filter.io.l1_req.bits

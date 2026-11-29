@@ -47,7 +47,8 @@ import xiangshan.backend.Bundles._
 import xiangshan.mem._
 import xiangshan.mem.mdp._
 import xiangshan.mem.Bundles._
-import xiangshan.mem.prefetch.{BasePrefecher, L1Prefetcher, SMSParams, SMSPrefetcher}
+import xiangshan.mem.prefetch._
+import xiangshan.mem.prefetch.temporal.L1TemporalPrefetcher
 import xiangshan.cache._
 import xiangshan.cache.mmu._
 import coupledL2.{PrefetchCtrlFromCore, PrefetchRecv}
@@ -444,9 +445,12 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   val storeMisalignBuffer = Module(new StoreMisalignBuffer)
 
   val l1_pf_req = Wire(Decoupled(new L1PrefetchReq()))
+  val legacyL1Req = Wire(Decoupled(new L1PrefetchReq))
+  val lldp = Option.when(hasL1Lldp)(Module(new L1LldpPrefetcher))
+  val temporal = coreParams.l1Temporal.map(params => Module(new L1TemporalPrefetcher(params)))
   dcache.io.sms_agt_evict_req.ready := false.B
   val l1D_pf_enable = GatedRegNextN(io.ooo_to_mem.csrCtrl.pf_ctrl.l1D_pf_enable, 2, Some(false.B))
-  val prefetcherOpt: Option[BasePrefecher] = coreParams.prefetcher.map {
+  val prefetcherOpt: Option[BasePrefecher] = coreParams.prefetcher.filterNot(_ => coreParams.l1DataPrefetchStreamOnly).map {
     case _: SMSParams =>
       val sms = Module(new SMSPrefetcher())
       val enableSMS = Constantin.createRecord(s"enableSMS$hartId", initValue = true)
@@ -464,7 +468,7 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   }
   prefetcherOpt.foreach{ pf => pf.io.l1_req.ready := false.B }
   val hartId = p(XSCoreParamsKey).HartId
-  val l1PrefetcherOpt: Option[BasePrefecher] = coreParams.prefetcher.map {
+  val l1PrefetcherOpt: Option[L1Prefetcher] = coreParams.prefetcher.map {
     case _ =>
       val l1Prefetcher = Module(new L1Prefetcher())
       val enableL1StreamPrefetcher = Constantin.createRecord(s"enableL1StreamPrefetcher$hartId", initValue = true)
@@ -504,10 +508,27 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   }
   // load prefetch to l1 Dcache
   l1PrefetcherOpt match {
-    case Some(pf) => l1_pf_req <> Pipeline(in = pf.io.l1_req, depth = 1, pipe = false, name = Some("pf_queue_to_ldu_reg"))
+    case Some(pf) => legacyL1Req <> Pipeline(in = pf.io.l1_req, depth = 1, pipe = false, name = Some("pf_queue_to_ldu_reg"))
     case None =>
-      l1_pf_req.valid := false.B
-      l1_pf_req.bits := DontCare
+      legacyL1Req.valid := false.B
+      legacyL1Req.bits := DontCare
+  }
+  val l1Sources = Seq(legacyL1Req) ++ lldp.map(_.io.request) ++ temporal.map(_.io.request)
+  if (hasL1LoadPrefetch) {
+    val arb = Module(new RRArbiter(new L1PrefetchReq, l1Sources.size))
+    val stalled = RegInit(false.B)
+    val selected = RegEnable(arb.io.chosen, arb.io.out.valid && !stalled)
+    for (((input, source), i) <- arb.io.in.zip(l1Sources).zipWithIndex) {
+      val eligible = !stalled || selected === i.U
+      input.valid := source.valid && eligible
+      input.bits := source.bits
+      source.ready := input.ready && eligible
+    }
+    // Retain a stalled producer until it fires or cancels its request.
+    stalled := arb.io.out.valid && !arb.io.out.ready
+    l1_pf_req <> arb.io.out
+  } else {
+    l1_pf_req <> legacyL1Req
   }
   val pf_train_on_hit = RegNextN(io.ooo_to_mem.csrCtrl.pf_ctrl.l1D_pf_train_on_hit, 2, Some(true.B))
 
@@ -563,38 +584,70 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   io.mem_to_ooo.otherFastWakeup.take(HyuCnt).zip(hybridUnits.map(_.io.ldu_io.fast_uop)).foreach{case(a,b)=> a:=b}
   val stOut = io.mem_to_ooo.writebackSta ++ io.mem_to_ooo.writebackHyuSta
 
-  // prefetch to l1 req
-  // Stream's confidence is always 1
-  // (LduCnt + HyuCnt) l1_pf_reqs ?
-  loadUnits.foreach(load_unit => {
-    load_unit.io.prefetch_req.valid <> l1_pf_req.valid
-    load_unit.io.prefetch_req.bits <> l1_pf_req.bits
-  })
-
-  hybridUnits.foreach(hybrid_unit => {
-    hybrid_unit.io.ldu_io.prefetch_req.valid <> l1_pf_req.valid
-    hybrid_unit.io.ldu_io.prefetch_req.bits <> l1_pf_req.bits
-  })
-
-  // NOTE: loadUnits(0) has higher bank conflict and miss queue arb priority than loadUnits(1) and loadUnits(2)
-  // when loadUnits(1)/loadUnits(2) stage 0 is busy, hw prefetch will never use that pipeline
-  val LowConfPorts = if (LduCnt == 2) Seq(1) else if (LduCnt == 3) Seq(1, 2) else Seq(0)
-  LowConfPorts.map{case i => loadUnits(i).io.prefetch_req.bits.confidence := 0.U}
-  hybridUnits.foreach(hybrid_unit => { hybrid_unit.io.ldu_io.prefetch_req.bits.confidence := 0.U })
-
-  val canAcceptHighConfPrefetch = loadUnits.map(_.io.canAcceptHighConfPrefetch) ++
-                                  hybridUnits.map(_.io.canAcceptLowConfPrefetch)
-  val canAcceptLowConfPrefetch = loadUnits.map(_.io.canAcceptLowConfPrefetch) ++
-                                 hybridUnits.map(_.io.canAcceptLowConfPrefetch)
-  l1_pf_req.ready := (0 until LduCnt + HyuCnt).map{
-    case i => {
-      if (LowConfPorts.contains(i)) {
-        loadUnits(i).io.canAcceptLowConfPrefetch
-      } else {
-        Mux(l1_pf_req.bits.confidence === 1.U, canAcceptHighConfPrefetch(i), canAcceptLowConfPrefetch(i))
-      }
+  // Load pipe zero has the highest DCache arbitration priority. The existing
+  // confidence policy reserves the low-confidence ports for idle slots.
+  val lowConfPorts = if (LduCnt == 2) Seq(1) else if (LduCnt == 3) Seq(1, 2) else Seq(0)
+  val loadPrefetchPorts = loadUnits.map(_.io.prefetch_req) ++ hybridUnits.map(_.io.ldu_io.prefetch_req)
+  val highReady = loadUnits.map(_.io.canAcceptHighConfPrefetch) ++ hybridUnits.map(_.io.canAcceptLowConfPrefetch)
+  val lowReady = loadUnits.map(_.io.canAcceptLowConfPrefetch) ++ hybridUnits.map(_.io.canAcceptLowConfPrefetch)
+  val readyLanes = loadPrefetchPorts.indices.map { i =>
+    Mux(l1_pf_req.bits.confidence.orR && !lowConfPorts.contains(i).B, highReady(i), lowReady(i))
+  }
+  val blockL1Prefetch = WireDefault(false.B)
+  val selectedLane = Option.when(hasL1LoadPrefetch)(RegInit(1.U(loadPrefetchPorts.size.W)))
+  selectedLane.foreach { lane =>
+    val ready = VecInit(readyLanes).asUInt
+    // A load pipe's availability can depend on its prefetch valid and confidence.
+    when(ready.orR) {
+      lane := PriorityEncoderOH(ready)
     }
-  }.reduce(_ || _)
+  }
+  for ((port, i) <- loadPrefetchPorts.zipWithIndex) {
+    port.valid := l1_pf_req.valid
+    port.bits := l1_pf_req.bits
+    if (lowConfPorts.contains(i) || i >= LduCnt) {
+      port.bits.confidence := 0.U
+    }
+    selectedLane.foreach(lane => port.valid := l1_pf_req.valid && !blockL1Prefetch && lane(i))
+  }
+  if (hasL1LoadPrefetch) {
+    val accepted = loadUnits.map(_.io.tookL1Prefetch.get) ++ hybridUnits.map(_.io.tookL1Prefetch.get)
+    l1_pf_req.ready := accepted.reduce(_ || _)
+    assert(PopCount(accepted) <= 1.U)
+    for ((tag, name) <- Seq(L1_HW_PREFETCH_STREAM -> "stream", L1_HW_PREFETCH_STRIDE -> "stride",
+      L1_HW_PREFETCH_LLDP -> "lldp", L1_HW_PREFETCH_TEMPORAL -> "tp")) {
+      XSPerfAccumulate(s"v2_l1_prefetch_fire_$name", l1_pf_req.fire && l1_pf_req.bits.pf_source.value === tag)
+    }
+    for ((fire, i) <- accepted.zipWithIndex) {
+      XSPerfAccumulate(s"v2_l1_prefetch_lane_$i", fire)
+    }
+    if (p(DebugOptionsKey).EnableChiselDB) {
+      val trace = Wire(new Bundle {
+        val request = new L1PrefetchReq
+        val lane = UInt(log2Up(accepted.size).W)
+      })
+      trace.request := l1_pf_req.bits
+      trace.lane := OHToUInt(VecInit(accepted).asUInt)
+      trace.request.lldpTrigger.foreach { trigger =>
+        val selected = l1_pf_req.bits.lldpTrigger.get
+        when(!selected.valid) {
+          trigger.bits := 0.U.asTypeOf(trigger.bits)
+        }
+        when(!selected.bits.addressRef.valid) {
+          trigger.bits.addressRef.bits := 0.U.asTypeOf(trigger.bits.addressRef.bits)
+        }
+      }
+      trace.request.temporalOwner.foreach { owner =>
+        when(l1_pf_req.bits.pf_source.value =/= L1_HW_PREFETCH_TEMPORAL) {
+          owner := 0.U.asTypeOf(owner)
+        }
+      }
+      val table = ChiselDB.createTable(s"L1DataPrefetchRequest$hartId", chiselTypeOf(trace), basicDB = true)
+      table.log(trace, l1_pf_req.fire, "L1Request", clock, reset)
+    }
+  } else {
+    l1_pf_req.ready := readyLanes.reduce(_ || _)
+  }
 
   // l1 pf fuzzer interface
   val DebugEnableL1PFFuzzer = false
@@ -635,40 +688,39 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   dcache.io.wfi.wfiReq := io.wfi.wfiReq
   lsq.io.wfi.wfiReq := io.wfi.wfiReq
 
-  // load/store prefetch to l2 cache
-  prefetcherOpt.foreach(sms_pf => {
-    l1PrefetcherOpt.foreach(l1_pf => {
-      val sms_pf_to_l2 = DelayNWithValid(sms_pf.io.l2_req, 2)
-      val l1_pf_to_l2 = DelayNWithValid(l1_pf.io.l2_req, 2)
+  // Forward Stream requests to the existing destinations even when SMS is absent.
+  l1PrefetcherOpt.foreach { l1_pf =>
+    val l1_pf_to_l2 = DelayNWithValid(l1_pf.io.l2_req, 2)
+    val sms_pf_to_l2 = prefetcherOpt.map(pf => DelayNWithValid(pf.io.l2_req, 2))
+      .getOrElse(0.U.asTypeOf(chiselTypeOf(l1_pf_to_l2)))
+    val l2Port = outer.l2_pf_sender_opt.get.out.head._1
+    l2Port.addr_valid := sms_pf_to_l2.valid || l1_pf_to_l2.valid
+    l2Port.addr := Mux(l1_pf_to_l2.valid, l1_pf_to_l2.bits.addr, sms_pf_to_l2.bits.addr)
+    l2Port.pf_source := Mux(l1_pf_to_l2.valid, l1_pf_to_l2.bits.source, sms_pf_to_l2.bits.source)
+    l2Port.l2_pf_en := RegNextN(io.ooo_to_mem.csrCtrl.pf_ctrl.l2_pf_enable, 2, Some(true.B))
 
-      outer.l2_pf_sender_opt.get.out.head._1.addr_valid := sms_pf_to_l2.valid || l1_pf_to_l2.valid
-      outer.l2_pf_sender_opt.get.out.head._1.addr := Mux(l1_pf_to_l2.valid, l1_pf_to_l2.bits.addr, sms_pf_to_l2.bits.addr)
-      outer.l2_pf_sender_opt.get.out.head._1.pf_source := Mux(l1_pf_to_l2.valid, l1_pf_to_l2.bits.source, sms_pf_to_l2.bits.source)
-      outer.l2_pf_sender_opt.get.out.head._1.l2_pf_en := RegNextN(io.ooo_to_mem.csrCtrl.pf_ctrl.l2_pf_enable, 2, Some(true.B))
+    val l2_trace = Wire(new LoadPfDbBundle)
+    l2_trace.paddr := l2Port.addr
+    val table = ChiselDB.createTable(s"L2PrefetchTrace$hartId", new LoadPfDbBundle, basicDB = false)
+    table.log(l2_trace, l1_pf_to_l2.valid, "StreamPrefetchTrace", clock, reset)
+    table.log(l2_trace, !l1_pf_to_l2.valid && sms_pf_to_l2.valid, "L2PrefetchTrace", clock, reset)
 
-      val l2_trace = Wire(new LoadPfDbBundle)
-      l2_trace.paddr := outer.l2_pf_sender_opt.get.out.head._1.addr
-      val table = ChiselDB.createTable(s"L2PrefetchTrace$hartId", new LoadPfDbBundle, basicDB = false)
-      table.log(l2_trace, l1_pf_to_l2.valid, "StreamPrefetchTrace", clock, reset)
-      table.log(l2_trace, !l1_pf_to_l2.valid && sms_pf_to_l2.valid, "L2PrefetchTrace", clock, reset)
+    val l1_pf_to_l3 = ValidIODelay(l1_pf.io.l3_req, 4)
+    outer.l3_pf_sender_opt.foreach(_.out.head._1.addr_valid := l1_pf_to_l3.valid)
+    outer.l3_pf_sender_opt.foreach(_.out.head._1.addr := l1_pf_to_l3.bits)
+    outer.l3_pf_sender_opt.foreach(_.out.head._1.l2_pf_en := RegNextN(io.ooo_to_mem.csrCtrl.pf_ctrl.l2_pf_enable, 4, Some(true.B)))
 
-      val l1_pf_to_l3 = ValidIODelay(l1_pf.io.l3_req, 4)
-      outer.l3_pf_sender_opt.foreach(_.out.head._1.addr_valid := l1_pf_to_l3.valid)
-      outer.l3_pf_sender_opt.foreach(_.out.head._1.addr := l1_pf_to_l3.bits)
-      outer.l3_pf_sender_opt.foreach(_.out.head._1.l2_pf_en := RegNextN(io.ooo_to_mem.csrCtrl.pf_ctrl.l2_pf_enable, 4, Some(true.B)))
+    val l3_trace = Wire(new LoadPfDbBundle)
+    l3_trace.paddr := outer.l3_pf_sender_opt.map(_.out.head._1.addr).getOrElse(0.U)
+    val l3_table = ChiselDB.createTable(s"L3PrefetchTrace$hartId", new LoadPfDbBundle, basicDB = false)
+    l3_table.log(l3_trace, l1_pf_to_l3.valid, "StreamPrefetchTrace", clock, reset)
 
-      val l3_trace = Wire(new LoadPfDbBundle)
-      l3_trace.paddr := outer.l3_pf_sender_opt.map(_.out.head._1.addr).getOrElse(0.U)
-      val l3_table = ChiselDB.createTable(s"L3PrefetchTrace$hartId", new LoadPfDbBundle, basicDB = false)
-      l3_table.log(l3_trace, l1_pf_to_l3.valid, "StreamPrefetchTrace", clock, reset)
-
-      XSPerfAccumulate("prefetch_fire_l2", outer.l2_pf_sender_opt.get.out.head._1.addr_valid)
-      XSPerfAccumulate("prefetch_fire_l3", outer.l3_pf_sender_opt.map(_.out.head._1.addr_valid).getOrElse(false.B))
-      XSPerfAccumulate("l1pf_fire_l2", l1_pf_to_l2.valid)
-      XSPerfAccumulate("sms_fire_l2", !l1_pf_to_l2.valid && sms_pf_to_l2.valid)
-      XSPerfAccumulate("sms_block_by_l1pf", l1_pf_to_l2.valid && sms_pf_to_l2.valid)
-    })
-  })
+    XSPerfAccumulate("prefetch_fire_l2", l2Port.addr_valid)
+    XSPerfAccumulate("prefetch_fire_l3", outer.l3_pf_sender_opt.map(_.out.head._1.addr_valid).getOrElse(false.B))
+    XSPerfAccumulate("l1pf_fire_l2", l1_pf_to_l2.valid)
+    XSPerfAccumulate("sms_fire_l2", !l1_pf_to_l2.valid && sms_pf_to_l2.valid)
+    XSPerfAccumulate("sms_block_by_l1pf", l1_pf_to_l2.valid && sms_pf_to_l2.valid)
+  }
 
   // ptw
   val sfence = RegNext(RegNext(io.ooo_to_mem.sfence))
@@ -693,14 +745,16 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   // dtlb
   val dtlb_ld_tlb_ld = Module(new TLBNonBlock(LduCnt + HyuCnt + 1, 2, ldtlbParams))
   val dtlb_st_tlb_st = Module(new TLBNonBlock(StaCnt, 1, sttlbParams))
-  val dtlb_prefetch_tlb_prefetch = Module(new TLBNonBlock(2, 2, pftlbParams))
+  val loadPrefetchTlbClients = lldp.map(_.io.tlb).toSeq ++ temporal.map(_.io.tlb)
+  val prefetchTlbPorts = 2 + loadPrefetchTlbClients.size
+  val dtlb_prefetch_tlb_prefetch = Module(new TLBNonBlock(prefetchTlbPorts, 2, pftlbParams))
   val dtlb_ld = Seq(dtlb_ld_tlb_ld.io)
   val dtlb_st = Seq(dtlb_st_tlb_st.io)
   val dtlb_prefetch = Seq(dtlb_prefetch_tlb_prefetch.io)
   /* tlb vec && constant variable */
   val dtlb = dtlb_ld ++ dtlb_st ++ dtlb_prefetch
   val (dtlb_ld_idx, dtlb_st_idx, dtlb_pf_idx) = (0, 1, 2)
-  val TlbSubSizeVec = Seq(LduCnt + HyuCnt + 1, StaCnt, 2) // (load + hyu + stream pf, store, sms+l2bop)
+  val TlbSubSizeVec = Seq(LduCnt + HyuCnt + 1, StaCnt, prefetchTlbPorts)
   val DTlbSize = TlbSubSizeVec.sum
   val TlbStartVec = TlbSubSizeVec.scanLeft(0)(_ + _).dropRight(1)
   val TlbEndVec = TlbSubSizeVec.scanLeft(0)(_ + _).drop(1)
@@ -741,7 +795,7 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
       replace_st.io.apply_sep(dtlb_st.map(_.replace), ptwio.resp.bits.data.s1.entry.tag)
     }
     if (pftlbParams.outReplace) {
-      val replace_pf = Module(new TlbReplace(2, pftlbParams))
+      val replace_pf = Module(new TlbReplace(prefetchTlbPorts, pftlbParams))
       replace_pf.io.apply_sep(dtlb_prefetch.map(_.replace), ptwio.resp.bits.data.s1.entry.tag)
     }
   }
@@ -1252,6 +1306,152 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   dtlb_reqs(L2toL1DLBPortIndex) <> io.l2_tlb_req
   dtlb_reqs(L2toL1DLBPortIndex).resp.ready := true.B
   io.l2_pmp_resp := pmp_check(L2toL1DLBPortIndex).resp
+  for ((client, i) <- loadPrefetchTlbClients.zipWithIndex) {
+    dtlb_reqs(PrefetcherDTLBPortIndex + 2 + i) <> client
+  }
+  lldp.foreach(_.io.pmp := pmp_check(PrefetcherDTLBPortIndex + 2).resp)
+  temporal.foreach(_.io.pmp := pmp_check(PrefetcherDTLBPortIndex + 2 + lldp.size).resp)
+
+  if (hasL1LoadPrefetch) {
+    val epoch = RegInit(0.U(16.W))
+    val fence = sfence.valid || tlbcsr.satp.changed || tlbcsr.vsatp.changed ||
+      tlbcsr.hgatp.changed || tlbcsr.priv.virt_changed
+    when(fence) {
+      epoch := epoch + 1.U
+    }
+    val virtual = tlbcsr.priv.virt
+    val context = Cat(epoch, virtual, tlbcsr.priv.dmode,
+      Mux(virtual, tlbcsr.hgatp.vmid, 0.U),
+      Mux(virtual, tlbcsr.vsatp.asid, tlbcsr.satp.asid)).pad(L1TemporalPrefetcher.ContextBits)
+    val contextChanged = fence || context =/= RegNext(context, 0.U)
+    val enq = io.ooo_to_mem.enqLsq
+    val observed = loadUnits.map(_.io.loadPrefetchObservation.get) ++ hybridUnits.map(_.io.loadPrefetchObservation.get)
+
+    temporal.foreach { module =>
+      val tp = module.io
+      tp.enable := l1D_pf_enable
+      tp.context := context
+      tp.contextChanged := contextChanged
+      tp.redirect := redirect
+      tp.load := VecInit(observed)
+      tp.role.valid := false.B
+      tp.role.bits := DontCare
+      tp.feedback <> dcache.io.temporalFeedback.get
+      dcache.io.temporalContext.get := context
+      for ((allocate, i) <- tp.allocate.zipWithIndex) {
+        val req = enq.req(i)
+        allocate.valid := req.valid && enq.needAlloc(i)(0) && !req.bits.robIdx.needFlush(redirect)
+        allocate.bits := req.bits.lqIdx
+      }
+    }
+    lldp.foreach { module =>
+      val dep = module.io
+      dep.enable := l1D_pf_enable
+      dep.context := context
+      dep.contextChanged := contextChanged
+      dep.redirect := redirect
+      dep.refill := dcache.io.lldpRefill.get
+      dep.prefetch := dcache.io.lldpPrefetch.get
+      dep.invalidate := dcache.io.lldpInvalidate.get
+      val prefetchHits = dcache.io.lldpPrefetchHit.get
+      dep.prefetchHit.valid := prefetchHits.map(_.valid).reduce(_ || _)
+      dep.prefetchHit.bits := PriorityMux(prefetchHits.map(x => x.valid -> x.bits))
+      dep.role.ready := true.B
+      temporal.foreach(_.io.role <> dep.role)
+
+      val valid = RegInit(VecInit.fill(VirtualLoadQueueSize)(false.B))
+      val issued = RegInit(VecInit.fill(VirtualLoadQueueSize)(false.B))
+      val owner = Reg(Vec(VirtualLoadQueueSize, new RobPtr()))
+      val info = Reg(Vec(VirtualLoadQueueSize, new LldpLoadInfo))
+      val pairObserved = RegInit(VecInit.fill(VirtualLoadQueueSize)(false.B))
+      // The producer can retire before its consumer issues. A rename identity
+      // distinguishes it from another load that later occupies the ROB slot.
+      val addressValid = RegInit(VecInit.fill(RobSize)(false.B))
+      val addresses = Reg(Vec(RobSize, UInt(PAddrBits.W)))
+      val addressOwner = Reg(Vec(RobSize, UInt(32.W)))
+      when(contextChanged) {
+        valid.foreach(_ := false.B)
+        addressValid.foreach(_ := false.B)
+      }
+      for ((allocation, i) <- enq.req.zipWithIndex) {
+        val uop = allocation.bits
+        val slot = uop.lqIdx.value
+        when(allocation.valid && enq.needAlloc(i)(0) && !uop.robIdx.needFlush(redirect)) {
+          valid(slot) := uop.lldpLoad.get.valid && !contextChanged
+          issued(slot) := false.B
+          pairObserved(slot) := false.B
+          owner(slot) := uop.robIdx
+          info(slot) := uop.lldpLoad.get.bits
+        }
+      }
+
+      val issues = io.ooo_to_mem.issueLda ++ io.ooo_to_mem.issueHya
+      val spatialTraining = loadUnits.map(_.io.prefetch_train_l1) ++ hybridUnits.map(_.io.prefetch_train_l1)
+      for ((issue, i) <- issues.zipWithIndex) {
+        val uop = issue.bits.uop
+        val slot = uop.lqIdx.value
+        val first = issue.fire && FuType.isLoad(uop.fuType) && valid(slot) &&
+          owner(slot).asUInt === uop.robIdx.asUInt && !issued(slot) && !uop.robIdx.needFlush(redirect)
+        when(first) {
+          issued(slot) := true.B
+        }
+        dep.train(i).valid := first && info(slot).producer.valid
+        dep.train(i).bits := info(slot).producer.bits
+
+        val load = observed(i)
+        val loadSlot = load.bits.lqIdx.value
+        val loadInfo = info(loadSlot)
+        val present = valid(loadSlot) && owner(loadSlot).asUInt === load.bits.robIdx.asUInt
+        dep.demand(i).valid := load.valid && present
+        dep.demand(i).bits.load := load.bits
+        dep.demand(i).bits.info := loadInfo
+        temporal.foreach { module =>
+          module.io.load(i).bits.pc := Mux(present, loadInfo.pc, load.bits.pc)
+        }
+        val accepted = load.valid && present && !contextChanged
+        val addrSlot = load.bits.robIdx.value
+        when(accepted) {
+          addresses(addrSlot) := load.bits.paddr
+          addressOwner(addrSlot) := loadInfo.identity
+          addressValid(addrSlot) := true.B
+        }
+        val producerSlot = loadInfo.producerRobIdx.value
+        val pair = dep.addressTrain(i)
+        pair.valid := accepted && loadInfo.producer.valid && addressValid(producerSlot) &&
+          addressOwner(producerSlot) === loadInfo.producerIdentity && !pairObserved(loadSlot)
+        pair.bits.producer := loadInfo.producer.bits.producer
+        pair.bits.consumer := loadInfo.producer.bits.consumer
+        pair.bits.producerAddress := addresses(producerSlot)
+        pair.bits.consumerAddress := load.bits.paddr
+        pair.bits.consumerVaddr := load.bits.vaddr
+        pair.bits.robIdx := load.bits.robIdx
+        when(pair.valid) {
+          pairObserved(loadSlot) := true.B
+        }
+
+        l1PrefetcherOpt.foreach { pf =>
+          val spatial = spatialTraining(i)
+          val spatialUop = spatial.bits.uop
+          val spatialSlot = spatialUop.lqIdx.value
+          val spatialInfo = info(spatialSlot)
+          val hint = pf.io.ld_in(i).bits.lldpTrigger.get
+          hint.valid := spatial.valid && valid(spatialSlot) && spatial.bits.hasROBEntry && !spatial.bits.isPrefetch &&
+            !spatial.bits.tlbMiss && !spatialUop.robIdx.needFlush(redirect) && !contextChanged &&
+            owner(spatialSlot).asUInt === spatialUop.robIdx.asUInt
+          hint.bits.pc := spatialInfo.pc
+          hint.bits.context := context
+          hint.bits.offset := spatial.bits.paddr(hint.bits.offset.getWidth - 1, 0)
+          hint.bits.dataType := spatialInfo.dataType
+          hint.bits.source := LldpValueSource.Spatial.asUInt
+          hint.bits.depth := false.B
+          hint.bits.addressRef.valid := false.B
+          hint.bits.addressRef.bits := DontCare
+          val stride = pf.stride_train(i).bits.lldpTrigger.get
+          stride := hint
+        }
+      }
+    }
+  }
 
   // StoreUnit
   for (i <- 0 until StdCnt) {
@@ -1867,7 +2067,11 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     atomicsUnit.io.dtlb <> amoTlb
 
     // hw prefetch should be disabled while executing atomic insts
-    loadUnits.map(i => i.io.prefetch_req.valid := false.B)
+    if (hasL1LoadPrefetch) {
+      blockL1Prefetch := true.B
+    } else {
+      loadUnits.foreach(_.io.prefetch_req.valid := false.B)
+    }
 
     // Cancel the old S1 hardware prefetch before the shared TLB address is consumed.
     when (atomicsS1Kill) {

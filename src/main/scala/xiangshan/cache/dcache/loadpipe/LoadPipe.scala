@@ -25,6 +25,7 @@ import xiangshan.{XSCoreParamsKey, L1CacheErrorInfo}
 import xiangshan.cache.wpu._
 import xiangshan.mem.HasL1PrefetchSourceParameter
 import xiangshan.mem.prefetch._
+import xiangshan.mem.prefetch.temporal.TemporalL1Result
 import xiangshan.mem.LqPtr
 
 class LoadPfDbBundle(implicit p: Parameters) extends DCacheBundle {
@@ -64,6 +65,11 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
     // send miss request to miss queue
     val miss_req    = DecoupledIO(new MissReq)
     val miss_resp   = Input(new MissResp)
+    val lldpPrefetch = Option.when(hasL1Lldp)(Valid(new LldpPrefetchResult))
+    val lldpPrefetchHit = Option.when(hasL1Lldp)(Valid(new LldpPrefetchHit))
+    val temporalResult = Option.when(hasL1Temporal)(Valid(new TemporalL1Result))
+    val temporalRead = Option.when(hasL1Temporal)(Valid(new MissTrackLoadResult))
+    val temporalMerged = Option.when(hasL1Temporal)(Valid(UInt(log2Up(cfg.nMissEntries).W)))
 
     // send miss request to wbq
     val wbq_conflict_check = Valid(UInt())
@@ -140,8 +146,18 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   val s0_fire = s0_valid && s1_ready
   val s0_vaddr = s0_req.vaddr
   val s0_replayCarry = s0_req.replayCarry
-  val s0_load128Req = io.load128Req
-  val s0_bank_oh_64 = UIntToOH(addr_to_dcache_bank(s0_vaddr))
+  val s0_trigger = io.lsu.lldpTrigger
+  val s0_hitRead = s0_trigger.map { trigger =>
+    val last = trigger.bits.offset +& ((1.U(4.W) << trigger.bits.dataType.size) - 1.U)
+    trigger.valid && !trigger.bits.depth && !trigger.bits.dataType.floating && last < blockBytes.U
+  }.getOrElse(false.B)
+  val s0_readOffset = s0_trigger.map(trigger => Mux(s0_hitRead, trigger.bits.offset, 0.U)).getOrElse(0.U)
+  val s0_readTwoBanks = s0_trigger.map { trigger =>
+    val last = trigger.bits.offset(2, 0) +& ((1.U(4.W) << trigger.bits.dataType.size) - 1.U)
+    s0_hitRead && last >= DCacheSRAMRowBytes.U
+  }.getOrElse(false.B)
+  val s0_load128Req = io.load128Req || s0_readTwoBanks
+  val s0_bank_oh_64 = UIntToOH(addr_to_dcache_bank(s0_vaddr | s0_readOffset))
   val s0_bank_oh_128 = (s0_bank_oh_64 << 1.U).asUInt | s0_bank_oh_64.asUInt
   val s0_bank_oh = Mux(s0_load128Req, s0_bank_oh_128, s0_bank_oh_64)
   assert(RegNext(!(s0_valid && (s0_req.cmd =/= MemoryOpConstants.M_XRD && s0_req.cmd =/= MemoryOpConstants.M_PFR && s0_req.cmd =/= MemoryOpConstants.M_PFW))), "LoadPipe only accepts load req / softprefetch read or write!")
@@ -182,12 +198,18 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   val s1_paddr_dup_lsu = io.lsu.s1_paddr_dup_lsu
   val s1_paddr_dup_dcache = io.lsu.s1_paddr_dup_dcache
   val s1_load128Req = RegEnable(s0_load128Req, s0_fire)
+  val s1_align128 = RegEnable(io.load128Req, s0_fire)
+  val s1_trigger = s0_trigger.map(RegEnable(_, s0_fire))
+  val s1_owner = io.lsu.temporalOwner.map(RegEnable(_, s0_fire))
+  val s1_source = RegEnable(io.lsu.pf_source, s0_fire)
+  val s1_hitRead = RegEnable(s0_hitRead, s0_fire)
+  val s1_readOffset = RegEnable(s0_readOffset, s0_fire)
   val s1_is_prefetch = s1_req.instrtype === DCACHE_PREFETCH_SOURCE.U
   // LSU may update the address from io.lsu.s1_paddr, which affects the bank read enable only.
   val s1_vaddr_update = Cat(s1_req.vaddr(VAddrBits - 1, blockOffBits), io.lsu.s1_paddr_dup_lsu(blockOffBits - 1, 0))
   val s1_vaddr_update_dup = Cat(s1_req.vaddr_dup(VAddrBits - 1, blockOffBits), io.lsu.s1_paddr_dup_dcache(blockOffBits - 1, 0))
-  val s1_vaddr = Mux(s1_load128Req, Cat(s1_vaddr_update(VAddrBits - 1, 4), 0.U(4.W)), s1_vaddr_update)
-  val s1_vaddr_dup = Mux(s1_load128Req, Cat(s1_vaddr_update_dup(VAddrBits - 1, 4), 0.U(4.W)), s1_vaddr_update_dup)
+  val s1_vaddr = Mux(s1_align128, Cat(s1_vaddr_update(VAddrBits - 1, 4), 0.U(4.W)), s1_vaddr_update)
+  val s1_vaddr_dup = Mux(s1_align128, Cat(s1_vaddr_update_dup(VAddrBits - 1, 4), 0.U(4.W)), s1_vaddr_update_dup)
   val s1_bank_oh = RegEnable(s0_bank_oh, s0_fire)
   val s1_nack = RegNext(io.nack)
   val s1_fire = s1_valid && s2_ready
@@ -307,9 +329,10 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   val s1_will_send_miss_req = s1_valid && !s1_nack && !s1_hit
 
   // data read
-  io.banked_data_read.valid := s1_fire && !s1_nack && !s1_is_prefetch && !io.lsu.s1_kill_data_read
-  io.banked_data_read.bits.addr := s1_vaddr
-  io.banked_data_read.bits.addr_dup := s1_vaddr_dup
+  io.banked_data_read.valid := s1_fire && !s1_nack && !io.lsu.s1_kill_data_read &&
+    (!s1_is_prefetch || (s1_hitRead && s1_hit))
+  io.banked_data_read.bits.addr := s1_vaddr | s1_readOffset
+  io.banked_data_read.bits.addr_dup := s1_vaddr_dup | s1_readOffset
   io.banked_data_read.bits.kill := io.lsu.s1_kill_data_read
   io.banked_data_read.bits.way_en := s1_pred_tag_match_way_dup_dc
   io.banked_data_read.bits.bankMask := s1_bank_oh
@@ -345,6 +368,10 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   s2_ready := true.B
 
   val s2_fire = s2_valid
+  val s2_trigger = s1_trigger.map(RegEnable(_, s1_fire))
+  val s2_owner = s1_owner.map(RegEnable(_, s1_fire))
+  val s2_source = RegEnable(s1_source, s1_fire)
+  val s2_hitRead = RegEnable(io.banked_data_read.fire, s1_fire)
 
   when (s1_fire) {
     s2_valid := !io.lsu.s1_kill
@@ -477,6 +504,43 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   resp.bits.mshr_id := io.miss_resp.id
   resp.bits.handled := s2_miss_req_fire && !io.miss_req.bits.cancel && !io.wbq_block_miss_req && io.miss_resp.handled
   resp.bits.debug_robIdx := s2_req.debug_robIdx
+  resp.bits.lldpWay.foreach(_ := Mux(s2_hit, s2_tag_match_way, 0.U))
+
+  val observed = s2_valid && !s2_nack_hit && !s2_tag_error && !io.lsu.s2_kill
+  val usableHit = s2_hit && !resp.bits.replay
+  val allocated = resp.bits.handled && !io.miss_resp.merged
+  io.lldpPrefetch.foreach { result =>
+    result.valid := s2_valid && s2_is_prefetch && s2_trigger.get.valid
+    result.bits.trigger := s2_trigger.get.bits
+    result.bits.mshr := io.miss_resp.id
+    result.bits.allocated := allocated
+    result.bits.merged := resp.bits.handled && io.miss_resp.merged
+    result.bits.fromLldp := s2_source === L1_HW_PREFETCH_LLDP
+    result.bits.cacheHit := observed && s2_hit
+    result.bits.paddr := s2_paddr
+    result.bits.vaddr := s2_vaddr
+  }
+  io.temporalResult.foreach { result =>
+    result.valid := s2_valid && s2_is_prefetch && s2_source === L1_HW_PREFETCH_TEMPORAL
+    result.bits.paddr := s2_paddr
+    result.bits.vaddr := s2_vaddr
+    result.bits.mshr := io.miss_resp.id
+    result.bits.cacheHit := observed && s2_hit
+    result.bits.allocated := allocated
+    result.bits.merged := resp.bits.handled && io.miss_resp.merged
+    result.bits.owner := s2_owner.get
+  }
+  io.temporalRead.foreach { read =>
+    read.valid := observed && s2_instrtype === LOAD_SOURCE.U
+    read.bits.hit := usableHit
+    read.bits.paddr := s2_paddr
+    read.bits.vaddr := s2_vaddr
+    read.bits.way := s2_tag_match_way
+  }
+  io.temporalMerged.foreach { merge =>
+    merge.valid := observed && s2_instrtype === LOAD_SOURCE.U && s2_miss_merged
+    merge.bits := io.miss_resp.id
+  }
   // debug info
   io.lsu.s2_first_hit := s2_req.isFirstIssue && s2_hit
   io.lsu.debug_s2_real_way_num := OneHot.OHToUIntStartOne(s2_real_way_en)
@@ -557,6 +621,17 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   resp.bits.tl_error_delayed.tl_denied := s3_tl_error.tl_denied & s3_valid
   resp.bits.tl_error_delayed.tl_corrupt := s3_tl_error.tl_corrupt & s3_valid
   resp.bits.data_delayed := s3_banked_data_resp_word
+
+  io.lldpPrefetchHit.foreach { hit =>
+    val trigger = RegEnable(s2_trigger.get.bits, s2_fire)
+    hit.valid := RegNext(observed && s2_is_prefetch && s2_trigger.get.valid && s2_hit, false.B) && !s3_error
+    hit.bits.trigger := trigger
+    hit.bits.paddr := s3_paddr
+    hit.bits.source := Mux(RegEnable(s2_source === L1_HW_PREFETCH_LLDP, s2_fire),
+      LldpValueSource.Chain, LldpValueSource.Spatial)
+    hit.bits.data.valid := RegNext(s2_hitRead && usableHit, false.B)
+    hit.bits.data.bits := (s3_banked_data_resp_word >> Cat(trigger.offset(2, 0), 0.U(3.W)))(63, 0)
+  }
   resp.bits.replacementUpdated := io.replace_access.valid
 
   // report tag / data / l2 error (with paddr) to bus error unit

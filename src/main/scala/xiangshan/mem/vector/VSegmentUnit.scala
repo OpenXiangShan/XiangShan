@@ -701,6 +701,8 @@ class VSegmentUnit (implicit p: Parameters) extends VLSUModule
   io.rdcache.req.bits.mask          := mask
   io.rdcache.req.bits.data          := flowData
   io.rdcache.pf_source              := LOAD_SOURCE.U
+  io.rdcache.lldpTrigger.foreach(trigger => trigger := 0.U.asTypeOf(trigger))
+  io.rdcache.temporalOwner.foreach(owner => owner := 0.U.asTypeOf(owner))
   io.rdcache.req.bits.id            := DontCare
   io.rdcache.resp.ready             := true.B
   io.rdcache.s1_paddr_dup_lsu       := dcacheReqPaddr

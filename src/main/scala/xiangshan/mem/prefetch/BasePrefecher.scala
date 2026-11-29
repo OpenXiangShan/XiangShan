@@ -23,6 +23,7 @@ import utility.MemReqSource
 import xiangshan._
 import xiangshan.backend._
 import xiangshan.backend.fu.PMPRespBundle
+import xiangshan.cache.HasDCacheParameters
 import xiangshan.mem.L1PrefetchReq
 import xiangshan.mem.Bundles.LsPrefetchTrainBundle
 import xiangshan.cache.mmu.TlbRequestIO
@@ -79,9 +80,17 @@ class PrefetchReqBundle()(implicit p: Parameters) extends XSBundle {
   val pc          = UInt(VAddrBits.W)
   val miss        = Bool()
   val pfHitStream = Bool()
+  val lldpTrigger = Option.when(hasL1Lldp)(Valid(new LldpTrigger))
 }
 
 trait PrefetcherParams
+
+private[xiangshan] abstract class PrefetchModule(implicit p: Parameters)
+    extends XSModule with HasDCacheParameters {
+  protected def LD_TRAIN_WIDTH: Int = backendParams.LdExuCnt
+}
+
+abstract class PrefetchBundle(implicit p: Parameters) extends XSBundle with HasDCacheParameters
 
 abstract class BasePrefecher()(implicit p: Parameters) extends XSModule {
   val io = IO(new PrefetcherIO())

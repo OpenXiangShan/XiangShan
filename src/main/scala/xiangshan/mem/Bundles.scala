@@ -134,6 +134,7 @@ object Bundles {
   }
 
   class LsPrefetchTrainBundle(implicit p: Parameters) extends LsPipelineBundle {
+    val lldpTrigger = Option.when(hasL1Lldp)(Valid(new xiangshan.mem.prefetch.LldpTrigger))
     val meta_prefetch = UInt(L1PfSourceBits.W)
     val meta_access = Bool()
 
@@ -145,6 +146,7 @@ object Bundles {
       connectSamePort(this, inputReg)
       this.meta_prefetch := DontCare
       this.meta_access := DontCare
+      this.lldpTrigger.foreach(trigger => trigger := 0.U.asTypeOf(trigger))
     }
 
     def toPrefetchReqBundle(): PrefetchReqBundle = {
@@ -154,6 +156,7 @@ object Bundles {
       res.pc := this.uop.pc
       res.miss := this.miss
       res.pfHitStream := isFromStream(this.meta_prefetch)
+      res.lldpTrigger.foreach(_ := lldpTrigger.get)
       res
     }
   }

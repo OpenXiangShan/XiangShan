@@ -25,6 +25,8 @@ import xiangshan.ExceptionNO._
 import xiangshan._
 import xiangshan.backend.fu.PMPRespBundle
 import xiangshan.cache._
+import xiangshan.mem.prefetch.LldpTrigger
+import xiangshan.mem.prefetch.temporal.{L1TemporalPrefetcher, TemporalOwner}
 import xiangshan.cache.mmu.{TlbCmd, TlbReq, TlbRequestIO, TlbResp}
 
 trait HasL1PrefetchSourceParameter {
@@ -35,6 +37,8 @@ trait HasL1PrefetchSourceParameter {
   def L1_HW_PREFETCH_STRIDE = 2.U
   def L1_HW_PREFETCH_STREAM = 3.U
   def L1_HW_PREFETCH_STORE  = 4.U
+  def L1_HW_PREFETCH_LLDP   = 5.U
+  def L1_HW_PREFETCH_TEMPORAL = 6.U
   
   // ------------------------------------------------------------------------------------------------------------------------
   // timeline: L1_HW_PREFETCH_NULL  --(pf by stream)--> L1_HW_PREFETCH_STREAM --(pf hit by load)--> L1_HW_PREFETCH_CLEAR
@@ -56,6 +60,8 @@ class L1PrefetchReq(implicit p: Parameters) extends XSBundle with HasDCacheParam
   val confidence = UInt(1.W)
   val is_store = Bool()
   val pf_source = new L1PrefetchSource
+  val lldpTrigger = Option.when(hasL1Lldp)(Valid(new LldpTrigger))
+  val temporalOwner = Option.when(hasL1Temporal)(new TemporalOwner(L1TemporalPrefetcher.ContextBits))
 
   // only index bit is used, do not use tag
   def getVaddr(): UInt = {
@@ -98,5 +104,8 @@ class L1PrefetchFuzzer(implicit p: Parameters) extends DCacheModule{
   io.req.bits.alias := io.req.bits.paddr(13,12)
   io.req.bits.confidence := LFSR64(seed=Some(789L))(4,0) === 0.U
   io.req.bits.is_store := LFSR64(seed=Some(890L))(4,0) === 0.U
+  io.req.bits.pf_source.value := L1_HW_PREFETCH_STREAM
+  io.req.bits.lldpTrigger.foreach(trigger => trigger := 0.U.asTypeOf(trigger))
+  io.req.bits.temporalOwner.foreach(_ := DontCare)
   io.req.valid := LFSR64(seed=Some(901L))(3,0) === 0.U
 }

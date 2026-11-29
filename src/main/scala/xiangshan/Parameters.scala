@@ -210,6 +210,9 @@ case class XSCoreParameters
   intSchdVlWbPort: Int = 0,
   vfSchdVlWbPort: Int = 1,
   prefetcher: Option[PrefetcherParams] = Some(SMSParams()),
+  l1DataPrefetchStreamOnly: Boolean = false,
+  l1Lldp: Boolean = false,
+  l1Temporal: Option[xiangshan.mem.prefetch.temporal.L1TemporalParams] = None,
   IfuRedirectNum: Int = 1,
   LoadPipelineWidth: Int = 3,
   StorePipelineWidth: Int = 2,
@@ -853,6 +856,10 @@ trait HasXSParameter {
   def refillBothTlb = coreParams.refillBothTlb
   def iwpuParam = coreParams.iwpuParameters
   def dwpuParam = coreParams.dwpuParameters
+  def hasL1Lldp: Boolean = coreParams.l1Lldp
+  def hasL1Temporal: Boolean = coreParams.l1Temporal.nonEmpty
+  def hasL1LoadPrefetch: Boolean = hasL1Lldp || hasL1Temporal
+
   def itlbParams = coreParams.itlbParameters
   def ldtlbParams = coreParams.ldtlbParameters
   def sttlbParams = coreParams.sttlbParameters

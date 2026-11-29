@@ -23,6 +23,7 @@ import utils._
 import utility._
 import xiangshan._
 import xiangshan.ExceptionNO._
+import xiangshan.mem.prefetch.temporal.L1TemporalLoad
 import xiangshan.backend.Bundles.{DynInst, MemExuInput, MemExuOutput, connectSamePort}
 import xiangshan.backend.fu.PMPRespBundle
 import xiangshan.backend.fu.FuConfig._
@@ -155,6 +156,8 @@ class LoadUnit(implicit p: Parameters) extends XSModule
     val fromCsrTrigger = Input(new CsrTriggerBundle)
 
     // prefetch
+    val loadPrefetchObservation = Option.when(hasL1LoadPrefetch)(Valid(new L1TemporalLoad))
+    val tookL1Prefetch = Option.when(hasL1LoadPrefetch)(Output(Bool()))
     val prefetch_train            = ValidIO(new LsPrefetchTrainBundle()) // provide prefetch info to sms
     val prefetch_train_l1         = ValidIO(new LsPrefetchTrainBundle()) // provide prefetch info to stream & stride
     // speculative for gated control
@@ -376,8 +379,9 @@ class LoadUnit(implicit p: Parameters) extends XSModule
   s0_kill := s0_ptr_chasing_canceled
 
   // prefetch related ctrl signal
-  io.canAcceptLowConfPrefetch  := s0_src_ready_vec(low_pf_idx) && io.dcache.req.ready
-  io.canAcceptHighConfPrefetch := s0_src_ready_vec(high_pf_idx) && io.dcache.req.ready
+  val s0_prefetch_can_go = if (hasL1LoadPrefetch) s0_can_go else true.B
+  io.canAcceptLowConfPrefetch  := s0_src_ready_vec(low_pf_idx) && io.dcache.req.ready && s0_prefetch_can_go
+  io.canAcceptHighConfPrefetch := s0_src_ready_vec(high_pf_idx) && io.dcache.req.ready && s0_prefetch_can_go
 
   // query DTLB
   io.tlb.req.valid                   := s0_tlb_valid
@@ -403,7 +407,8 @@ class LoadUnit(implicit p: Parameters) extends XSModule
   io.tlb.req.bits.debug.isFirstIssue := s0_sel_src.isFirstIssue
 
   // query DCache
-  io.dcache.req.valid             := s0_valid && !s0_sel_src.prf_i && !s0_sel_src.isnc
+  io.dcache.req.valid             := s0_valid && !s0_sel_src.prf_i && !s0_sel_src.isnc &&
+    (!s0_hw_prf_select || s0_prefetch_can_go)
   io.dcache.req.bits.cmd          := Mux(s0_sel_src.prf_rd,
                                       MemoryOpConstants.M_PFR,
                                       Mux(s0_sel_src.prf_wr, MemoryOpConstants.M_PFW, MemoryOpConstants.M_XRD)
@@ -419,6 +424,13 @@ class LoadUnit(implicit p: Parameters) extends XSModule
   io.dcache.req.bits.id           := DontCare // TODO: update cache meta
   io.dcache.req.bits.lqIdx        := s0_sel_src.uop.lqIdx
   io.dcache.pf_source             := Mux(s0_hw_prf_select, io.prefetch_req.bits.pf_source.value, L1_HW_PREFETCH_NULL)
+
+  io.dcache.lldpTrigger.foreach { trigger =>
+    trigger := io.prefetch_req.bits.lldpTrigger.get
+    trigger.valid := s0_hw_prf_select && io.prefetch_req.bits.lldpTrigger.get.valid
+  }
+  io.dcache.temporalOwner.foreach(_ := io.prefetch_req.bits.temporalOwner.get)
+  io.tookL1Prefetch.foreach(_ := s0_hw_prf_select && io.dcache.req.fire)
   io.dcache.is128Req              := s0_is128bit
 
   // load flow priority mux
@@ -1947,6 +1959,34 @@ class LoadUnit(implicit p: Parameters) extends XSModule
 
   // perf cnt
   XSPerfAccumulate("s0_in_valid",                  io.ldin.valid)
+  io.loadPrefetchObservation.foreach { observation =>
+    val cache = io.dcache.resp
+    val uop = s2_in.uop
+    val valid = s2_fire && true.B && cache.valid && s2_in.hasROBEntry && !s2_isvec &&
+      !s2_prf && !LSUOpType.isHlv(uop.fuOpType) && !s2_in.tlbMiss && !(s2_real_exception || s2_actually_uncache)
+    val sample = Wire(new L1TemporalLoad)
+    sample.robIdx := uop.robIdx
+    sample.lqIdx := uop.lqIdx
+    sample.pc := uop.pc
+    sample.vaddr := s2_in.vaddr
+    sample.paddr := s2_in.paddr
+    sample.miss := cache.bits.miss
+    sample.kind := uop.fpWen.asUInt
+    sample.mshr.foreach(_ := cache.bits.mshr_id)
+    sample.missAccepted.foreach(_ := cache.bits.handled)
+    sample.way.foreach(_ := cache.bits.lldpWay.get)
+    sample.data.foreach { data =>
+      data.valid := !cache.bits.miss && !cache.bits.replay
+      data.bits := DontCare
+    }
+    observation.valid := RegNext(valid, false.B) && !s3_kill
+    observation.bits := RegEnable(sample, valid)
+    observation.bits.data.foreach { data =>
+      data.valid := RegEnable(sample.data.get.valid, valid) && !cache.bits.error_delayed
+      data.bits := s3_picked_data_frm_pipe(0)
+    }
+  }
+
   XSPerfAccumulate("s0_in_block",                  io.ldin.valid && !io.ldin.fire)
   XSPerfAccumulate("s0_vecin_valid",               io.vecldin.valid)
   XSPerfAccumulate("s0_vecin_block",               io.vecldin.valid && !io.vecldin.fire)

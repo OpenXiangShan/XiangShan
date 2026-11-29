@@ -34,6 +34,7 @@ import xiangshan.backend.rob.{RobDebugRollingIO, RobPtr}
 import xiangshan.cache.wpu._
 import xiangshan.mem.{AddPipelineReg, DataBufferEntry, HasL1PrefetchSourceParameter, LqPtr}
 import xiangshan.mem.prefetch._
+import xiangshan.mem.prefetch.temporal.{L1TemporalPrefetcher, TemporalFeedback, TemporalL1Feedback, TemporalOwner}
 
 // DCache specific parameters
 case class DCacheParameters
@@ -470,6 +471,7 @@ class DCacheWordResp(implicit p: Parameters) extends BaseDCacheWordResp
   // s2
   val handled = Bool()
   val real_miss = Bool()
+  val lldpWay = Option.when(hasL1Lldp)(UInt(nWays.W))
   // s3: 1 cycle after data resp
   val error_delayed = Bool() // all kinds of errors, include tag error
   val tl_error_delayed = new TLError()
@@ -643,6 +645,8 @@ class DCacheLoadIO(implicit p: Parameters) extends DCacheWordIO
   val is128Req = Bool()
   // cycle 0: prefetch source bits
   val pf_source = Output(UInt(L1PfSourceBits.W))
+  val lldpTrigger = Option.when(hasL1Lldp)(Output(Valid(new LldpTrigger)))
+  val temporalOwner = Option.when(hasL1Temporal)(Output(new TemporalOwner(L1TemporalPrefetcher.ContextBits)))
   // cycle0: load microop
  // val s0_uop = Output(new MicroOp)
   // cycle 0: virtual address: req.addr
@@ -852,6 +856,12 @@ class DCacheIO(implicit p: Parameters) extends DCacheBundle {
   val cmoOpResp = DecoupledIO(new CMOResp)
   val l1Miss = Output(Bool())
   val wfi = Flipped(new WfiReqBundle)
+  val lldpRefill = Option.when(hasL1Lldp)(Valid(new LldpRefill))
+  val lldpPrefetch = Option.when(hasL1Lldp)(Valid(new LldpPrefetchResult))
+  val lldpPrefetchHit = Option.when(hasL1Lldp)(Vec(LoadPipelineWidth, Valid(new LldpPrefetchHit)))
+  val lldpInvalidate = Option.when(hasL1Lldp)(Valid(new MissTrackInvalidate))
+  val temporalContext = Option.when(hasL1Temporal)(Input(UInt(L1TemporalPrefetcher.ContextBits.W)))
+  val temporalFeedback = Option.when(hasL1Temporal)(Decoupled(new TemporalFeedback(L1TemporalPrefetcher.ContextBits)))
 }
 
 private object ArbiterCtrl {
@@ -1532,6 +1542,87 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
   missReqArb.io.out <> missQueue.io.req
   missReadyGen.io.queryMQ <> missQueue.io.queryMQ
   io.cmoOpReq <> missQueue.io.cmo_req
+
+  val invalidate = Option.when(hasL1LoadPrefetch)(Wire(Valid(new MissTrackInvalidate)))
+  invalidate.foreach { event =>
+    val tagWrite = mainPipe.io.tag_write
+    val metaWrite = mainPipe.io.meta_write
+    event.valid := tagWrite.fire || (metaWrite.fire && !metaWrite.bits.meta.coh.isValid())
+    event.bits.idx := Mux(tagWrite.fire, tagWrite.bits.idx, metaWrite.bits.idx)
+    event.bits.way := Mux(tagWrite.fire, tagWrite.bits.way_en, metaWrite.bits.way_en)
+  }
+  io.lldpRefill.foreach(_ := mainPipe.io.lldpRefill.get)
+  io.lldpInvalidate.foreach(_ := invalidate.get)
+  io.lldpPrefetch.foreach { result =>
+    val lanes = ldu.map(_.io.lldpPrefetch.get)
+    assert(PopCount(lanes.map(_.valid)) <= 1.U)
+    result.valid := lanes.map(_.valid).reduce(_ || _)
+    result.bits := Mux1H(lanes.map(lane => lane.valid -> lane.bits))
+    io.lldpPrefetchHit.get := VecInit(ldu.map(_.io.lldpPrefetchHit.get))
+    if (p(DebugOptionsKey).EnableChiselDB) {
+      ChiselDB.createTable(s"L1DataPrefetchLldpResult$hartId", chiselTypeOf(result.bits), basicDB = true)
+        .log(result, "DCacheResult", clock, reset)
+    }
+  }
+  io.temporalFeedback.foreach { feedback =>
+    val tracker = Module(new TemporalL1Feedback)
+    val lanes = ldu.map(_.io.temporalResult.get)
+    assert(PopCount(lanes.map(_.valid)) <= 1.U)
+    tracker.io.result.valid := lanes.map(_.valid).reduce(_ || _)
+    tracker.io.result.bits := Mux1H(lanes.map(lane => lane.valid -> lane.bits))
+    tracker.io.context := io.temporalContext.get
+    tracker.io.clear := mainPipe.io.error.valid || ldu.map(_.io.error.valid).reduce(_ || _)
+    tracker.io.refill := mainPipe.io.temporalRefill.get
+    tracker.io.install := mainPipe.io.temporalInstall.get
+    tracker.io.storeHit := mainPipe.io.temporalStoreHit.get
+    tracker.io.invalidate := invalidate.get
+    tracker.io.alloc.head.valid := missQueue.io.req.fire && !missQueue.io.req.bits.cancel &&
+      !missQueue.io.wbq_block_miss_req && missQueue.io.resp.handled && !missQueue.io.resp.merged
+    tracker.io.alloc.head.bits := missQueue.io.resp.id
+    val acquire = missQueue.io.mem_acquire
+    tracker.io.sent.head.valid := acquire.fire && acquire.bits.opcode === TLMessages.AcquireBlock
+    tracker.io.sent.head.bits.mshr := acquire.bits.source
+    tracker.io.sent.head.bits.paddr := acquire.bits.address
+    tracker.io.loads := VecInit(ldu.map(_.io.temporalRead.get))
+    tracker.io.loadMiss := VecInit(ldu.map(_.io.temporalMerged.get))
+    feedback <> tracker.io.feedback
+    if (p(DebugOptionsKey).EnableChiselDB) {
+      val result = tracker.io.result
+      ChiselDB.createTable(s"L1DataPrefetchTemporalResult$hartId", chiselTypeOf(result.bits), basicDB = true)
+        .log(result, "DCacheResult", clock, reset)
+      val trace = Wire(new Bundle {
+        val owner = chiselTypeOf(feedback.bits.owner)
+        val sent = Bool()
+        val useful = Bool()
+        val timely = Bool()
+        val legacyUseful = Bool()
+        val legacyTimely = Bool()
+        val adjustRecord = Bool()
+        val creditPriority = UInt(2.W)
+      })
+      trace.owner := feedback.bits.owner
+      trace.sent := feedback.bits.sent
+      trace.useful := feedback.bits.useful
+      trace.timely := feedback.bits.timely
+      trace.legacyUseful := feedback.bits.legacyUseful
+      trace.legacyTimely := feedback.bits.legacyTimely
+      trace.adjustRecord := feedback.bits.adjustRecord
+      trace.creditPriority := feedback.bits.priority
+      ChiselDB.createTable(s"L1DataPrefetchTemporalFeedback$hartId", chiselTypeOf(trace), basicDB = true)
+        .log(trace, feedback.fire, "TemporalFeedback", clock, reset)
+    }
+  }
+  if (hasL1LoadPrefetch && p(DebugOptionsKey).EnableChiselDB) {
+    val acquire = missQueue.io.mem_acquire
+    val trace = Wire(new Bundle {
+      val paddr = UInt(PAddrBits.W)
+      val mshr = UInt(acquire.bits.source.getWidth.W)
+    })
+    trace.paddr := acquire.bits.address
+    trace.mshr := acquire.bits.source
+    ChiselDB.createTable(s"L1DataPrefetchAcquire$hartId", chiselTypeOf(trace), basicDB = true)
+      .log(trace, acquire.fire && acquire.bits.opcode === TLMessages.AcquireBlock, "TileLinkA", clock, reset)
+  }
   io.cmoOpResp <> missQueue.io.cmo_resp
 
   XSPerfAccumulate("miss_queue_fire", PopCount(VecInit(missReqArb.io.in.map(_.fire))) >= 1.U)
