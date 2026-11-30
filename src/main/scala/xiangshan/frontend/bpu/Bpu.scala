@@ -952,7 +952,7 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
     val s2FirstTakenUsesTage = s3_s2Prediction.attribute.isConditional &&
       Mux1H(s3_s2FirstTakenBranchOH, s3S2Tage)
 
-    val branchSources = s3_mbtbResult.zipWithIndex.map { case (entry, i) =>
+    val (branchSources, directionSources) = s3_mbtbResult.zipWithIndex.map { case (entry, i) =>
       val taken          = s3_takenMask(i)
       val firstTaken     = s3_firstTakenBranchOH(i)
       val position       = entry.bits.cfiPosition
@@ -964,14 +964,15 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
         VecInit(s1PositionHits.reverse).asUInt
       )).asBools
       val s1Branch = Mux1H(s1MatchesOH, s3S1Branches.reverse)
-      val matchesS1 = onStagePath(s3_s1Prediction, position, taken) && s1Branch.valid &&
-        s1Branch.bits.attribute === entry.bits.attribute && s1Branch.bits.taken === taken &&
-        (!taken || s1Branch.bits.target === finalTarget)
-      val retainedS2 = onStagePath(s3_s2Prediction, position, taken) && Mux(
+      val matchesS1Direction = onStagePath(s3_s1Prediction, position, taken) && s1Branch.valid &&
+        s1Branch.bits.attribute === entry.bits.attribute && s1Branch.bits.taken === taken
+      val matchesS2Direction = onStagePath(s3_s2Prediction, position, taken) && Mux(
         taken,
-        s3_s2Prediction.attribute === entry.bits.attribute && s2TargetRetained,
+        s3_s2Prediction.attribute === entry.bits.attribute,
         !s3S2Taken(i)
       )
+      val matchesS1  = matchesS1Direction && (!taken || s1Branch.bits.target === finalTarget)
+      val retainedS2 = matchesS2Direction && (!taken || s2TargetRetained)
       // An applied S2 override can cut off or change this branch before S3 restores it.
       // Do not revoke S1 credit merely because another branch in the same block changed.
       val retainedS1 = matchesS1 && (!s3_s2Override || retainedS2)
@@ -979,22 +980,48 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
       val s1Source   = Mux1H(s1MatchesOH, s3S1Sources.reverse)
       val s2UsesTage = Mux(taken, s2FirstTakenUsesTage, s3_isCondVec(i) && s3S2Tage(i))
       val s2Source   = Mux(s2UsesTage, BpuPredictionSource.Stage2.Tage, BpuPredictionSource.Stage2.Mbtb)
+      val s3UsesSc   = s3_isCondVec(i) && s3_scUsed(i)
+      val s3HasTage  = s3_isCondVec(i) && s3_tagePrediction.takenVec(i).valid
       val s3Source = MuxCase(
         BpuPredictionSource.Stage3.Mbtb,
         Seq(
           (firstTaken && s3_useRas)                                -> BpuPredictionSource.Stage3.Ras,
           (firstTaken && s3_useIttage)                             -> BpuPredictionSource.Stage3.ITTage,
-          (s3_isCondVec(i) && s3_scUsed(i))                        -> BpuPredictionSource.Stage3.Sc,
-          (s3_isCondVec(i) && s3_tagePrediction.takenVec(i).valid) -> BpuPredictionSource.Stage3.Tage
+          s3UsesSc                                                -> BpuPredictionSource.Stage3.Sc,
+          s3HasTage                                               -> BpuPredictionSource.Stage3.Tage
         )
       )
       val hit = hitBranches(i)
-      (
+      val retained = (
         (hit && retainedS1, s1Source),
         (hit && !retainedS1 && retainedS2, s2Source),
         (hit && !retainedS1 && !retainedS2, s3Source)
       )
-    }
+
+      // Target changes alone do not break direction retention.
+      val directionHit = hit && s3_isCondVec(i)
+      val directionS1   = directionHit && matchesS1Direction && (!s3_s2Override || matchesS2Direction)
+      val directionS2   = directionHit && !directionS1 && matchesS2Direction
+      val directionS3   = directionHit && !directionS1 && !directionS2
+      val s1UsesUbtb = s1Source === BpuPredictionSource.Stage1.Ubtb ||
+        s1Source === BpuPredictionSource.Stage1.UbtbUras
+      val s1UsesUtage = s1Source === BpuPredictionSource.Stage1.AbtbUtage
+      val direction = Seq(
+        "total"       -> directionHit,
+        "s1"          -> directionS1,
+        "s1_Ubtb"     -> (directionS1 && s1UsesUbtb),
+        "s1_Abtb"     -> (directionS1 && !s1UsesUbtb && !s1UsesUtage),
+        "s1_Utage"    -> (directionS1 && s1UsesUtage),
+        "s2"          -> directionS2,
+        "s2_FastTage" -> (directionS2 && s2UsesTage),
+        "s2_Mbtb"     -> (directionS2 && !s2UsesTage),
+        "s3"          -> directionS3,
+        "s3_Sc"       -> (directionS3 && s3UsesSc),
+        "s3_Tage"     -> (directionS3 && !s3UsesSc && s3HasTage),
+        "s3_Mbtb"     -> (directionS3 && !s3UsesSc && !s3HasTage)
+      )
+      (retained, direction)
+    }.unzip
 
     def countSources(stage: String, sources: EnumUInt, branches: Seq[(Bool, UInt)]): Unit = {
       val prefix = s"mbtbHitBranch_retained_$stage"
@@ -1036,6 +1063,9 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
     countSources("s1", BpuPredictionSource.Stage1, branchSources.map(_._1))
     countSources("s2", BpuPredictionSource.Stage2, branchSources.map(_._2))
     countSources("s3", BpuPredictionSource.Stage3, branchSources.map(_._3))
+    directionSources.transpose.foreach { samples =>
+      XSPerfAccumulate(s"mbtbHitBranch_direction_${samples.head._1}", Mux(s3Valid, PopCount(samples.map(_._2)), 0.U))
+    }
 
     // Compare original subpredictor outputs even when the BPU selected another source.
     def fromS1[T <: Data](result: T): T = RegEnable(RegEnable(result, s1_fire), s2_fire)
@@ -1246,6 +1276,36 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
       s3_targetDiff,
     perf_fullTakenSourceVec
   )
+
+  locally {
+    // A stage can change the target owner only by applying a different taken branch or full target.
+    def sameTakenTarget(a: Prediction, b: Prediction): Bool =
+      a.taken && b.taken && a.cfiPosition === b.cfiPosition && a.target === b.target
+
+    val fromS3 = s3_override && !sameTakenTarget(perf_s3PreviousPrediction, s3_prediction)
+    val fromS2 = !fromS3 && s3_s2Override && !sameTakenTarget(s3_s1Prediction, s3_s2Prediction)
+    val fromS1 = !fromS3 && !fromS2
+
+    val s1Source   = s3_perfMeta.bpSource
+    val s1UsesUras = s1Source.s1UbtbUras || s1Source.s1AbtbUras
+
+    XSPerfSeqAccumulate(
+      "finalTakenPred_target",
+      perf_finalTaken,
+      Seq(
+        "s1"        -> fromS1,
+        "s1_Ubtb"   -> (fromS1 && s1Source.s1Ubtb),
+        "s1_Abtb"   -> (fromS1 && !s1UsesUras && !s1Source.s1Ubtb),
+        "s1_Uras"   -> (fromS1 && s1UsesUras),
+        "s2"        -> fromS2,
+        "s2_Mbtb"   -> fromS2,
+        "s3"        -> fromS3,
+        "s3_Ras"    -> (fromS3 && s3_useRas),
+        "s3_ITTage" -> (fromS3 && !s3_useRas && s3_useIttage),
+        "s3_Mbtb"   -> (fromS3 && !s3_useRas && !s3_useIttage)
+      )
+    )
+  }
 
   /* *** perf train *** */
   private val t0_mispredictBranch = train.mispredictBranch
