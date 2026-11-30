@@ -27,6 +27,7 @@ from tests.py.zhaoxinran.support.mmio import (
     prepare_mmio_cnop_stream,
     prepare_mmio_cross_beat_stream,
     prepare_mmio_jalr_stream,
+    prepare_mmio_mixed_stream,
     prepare_mmio_page_tail_stream,
     prepare_mmio_redirect_stream,
 )
@@ -165,6 +166,39 @@ def test_mmio_flow_stream_preserves_single_beat_requests_and_seed(monkeypatch) -
             } == {(False, False), (False, True), (True, False), (True, True)}
             signatures.add(env.random_scenario_records[0]["parameters_sha256"])
     assert len(signatures) == 32
+
+
+@pytest.mark.parametrize("first", ("rvc", "rvi"))
+def test_mmio_mixed_stream_preserves_pairs_boundaries_and_data(first) -> None:
+    signatures = set()
+    for seed in range(16):
+        memory = MemoryModel()
+        env = SimpleNamespace(memory=memory, load_program=memory.load_bin)
+        expected, rounds, payload = prepare_mmio_mixed_stream(env, random.Random(seed), first=first)
+        repeat_memory = MemoryModel()
+        repeat = SimpleNamespace(memory=repeat_memory, load_program=repeat_memory.load_bin)
+        assert (expected, rounds, payload) == prepare_mmio_mixed_stream(repeat, random.Random(seed), first=first)
+        assert 32 <= len(rounds) <= 48 and len(expected) >= 4 * len(rounds) + 2
+        assert expected[0][2] is (first == "rvc") and expected[1][2] is (first != "rvc")
+        assert expected[0][0] % 64 == 0
+        assert expected[0][0] % 4096 + len(payload) <= 4096
+        assert memory.read_block(expected[0][0], len(payload)) == payload
+        assert {(tuple(p["pair"]), p["offset"]) for p in rounds[:16]} == {
+            ((left, right), offset) for left in (False, True) for right in (False, True) for offset in (0, 2, 4, 6)
+        }
+        trace = GoldenTrace.from_memory(memory, expected[0][0], len(expected)).entries
+        for entry, (pc, instruction, is_rvc) in zip(trace, expected):
+            assert (entry.pc, entry.size, entry.instr) == (
+                pc, 2 if is_rvc else 4, uncache._CNOP if is_rvc else instruction,
+            )
+            assert entry.kind == "normal" and memory.is_mmio(pc)
+            assert pc % 4096 + entry.size <= 4096
+        for parameters in rounds:
+            index = parameters["first_index"]
+            assert (expected[index][2], expected[index + 1][2]) == parameters["pair"]
+            assert expected[index][0] % 8 == parameters["offset"]
+        signatures.add((expected[0][0], payload))
+    assert len(signatures) == 16
 
 
 @pytest.mark.parametrize("modes", (("cross_8b", "page_half"), ("refill_req", "before_d", "with_d", "send_resp")))

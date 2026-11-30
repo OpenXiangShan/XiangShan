@@ -4,10 +4,9 @@ import hashlib
 import os
 
 import pytest
-from env.funcov.py.ifu import mmio_nc_owner_funcov as owner_funcov
 from env.model.golden_trace import GoldenTrace
 from env.runtime.frontend_init import FrontendInitConfig
-from env.support import record_scenario, scenario_rng
+from env.support import record_scenario, require_sig, scenario_rng
 from tests.py.support.dut_support import _wait_for_req_delta, _wait_for_resp_delta, run_until
 from tests.py.support import uncache_scenarios as uncache
 from tests.py.support.translation_faults import _capture_cfvec_deliveries
@@ -15,6 +14,7 @@ from tests.py.support.translation_faults import _capture_cfvec_deliveries
 from tests.py.zhaoxinran.support.mmio import (
     _run_mmio_redirect_cancels_wait_last_commit_before_request,
     capture_mmio_snapshots,
+    capture_accepted_mmio_instructions,
     configure_random_mmio_latency,
     load_mmio_payload as _load_mmio_payload,
     mmio_cross_beat_rvi_stream as _random_cross_beat_rvi_stream,
@@ -22,6 +22,7 @@ from tests.py.zhaoxinran.support.mmio import (
     load_random_mmio_stream,
     prepare_mmio_cnop_stream,
     prepare_mmio_page_tail_stream,
+    prepare_mmio_mixed_stream,
     mmio_rvc_beat_tail_entry,
 )
 
@@ -42,11 +43,27 @@ def _payload_sha256(payload: bytes) -> str:
     return hashlib.sha256(bytes(payload)).hexdigest()
 
 
-def _rvi_rvc_payload(*, first: str) -> bytes:
-    rvi = int(uncache._ADDI_X0_X0_0).to_bytes(4, "little")
-    rvc = int(uncache._CNOP).to_bytes(2, "little")
-    padding = rvc * 128
-    return (rvi + rvc + padding) if first == "rvi" else (rvc + rvi + padding)
+def _mixed_stream_requests(expected):
+    requests = []
+    for pc, _, is_rvc in expected:
+        requests.append((pc, pc & ~7, False))
+        if not is_rvc and pc % 8 == 6:
+            requests.append((pc, (pc & ~7) + 8, True))
+    return requests
+
+
+def _assert_mixed_stream_complete(env, expected, accepted, requests):
+    agent = env.uncache_agent
+    assert run_until(env, lambda: agent.resp_count == len(requests), max_cycles=512), agent.get_stats()
+    assert run_until(env, lambda: len(accepted) >= len(expected), max_cycles=2000), {
+        "accepted": accepted[-16:], "expected": expected[-16:], "errors": env.get_errors(),
+    }
+    assert accepted == expected
+    assert agent.req_count == agent.resp_count == len(requests)
+    assert agent.request_addrs == agent.response_addrs == [address for _, address, _ in requests]
+    assert not agent.pending
+    assert not env.monitor.get_errors()
+    assert not env.get_errors()
 
 
 @pytest.mark.parametrize("frontend_init_config", [FrontendInitConfig(defer=True)], indirect=True)
@@ -158,9 +175,9 @@ def test_mmio_rvc_at_8b_tail_advances_by_2b_without_second_beat(env):
 def test_mmio_adjacent_rvc_rvi_stream_preserves_pc_progress(env, first: str):
     scenario_key = f"zhaoxinran/mmio/adjacent-rvc-rvi/{first}"
     base_seed, seed, rng = scenario_rng(scenario_key)
-    payload = _rvi_rvc_payload(first=first)
-    first_pc = load_random_mmio_stream(env, scenario_rng(f"{scenario_key}/pc")[2], payload)
-    latency = configure_random_mmio_latency(env, rng)
+    expected, rounds, payload = prepare_mmio_mixed_stream(env, rng, first=first)
+    requests = _mixed_stream_requests(expected)
+    latencies = [rng.randint(1, 8) if index % 2 == 0 else rng.randint(9, 24) for index in range(len(requests))]
     record_scenario(
         env,
         scenario_key,
@@ -168,28 +185,33 @@ def test_mmio_adjacent_rvc_rvi_stream_preserves_pc_progress(env, first: str):
         seed=seed,
         parameters={
             "first": first,
-            "pc": first_pc,
-            "latency": latency,
+            "pc": expected[0][0],
+            "rounds": rounds,
+            "expected": expected,
+            "request_latencies": latencies,
             "payload_sha256": _payload_sha256(payload),
             "expected_path": "adjacent_rvc_rvi_pc_progress",
         },
     )
-    uncache._initialize_mmio_fetch(env, reset_vector=first_pc)
-
-    second_pc = first_pc + (2 if first == "rvc" else 4)
-    assert uncache._wait_for_request_addr(env, first_pc)
-    assert uncache._wait_for_observed_pc(env, first_pc, max_cycles=8000)
-    assert uncache._wait_for_observed_pc(env, second_pc, max_cycles=8000)
-    observed = {
-        int(item.pc): item
-        for item in env.monitor.observations
-        if int(item.pc) in {first_pc, second_pc}
-    }
-    assert int(observed[first_pc].instr) == uncache._ADDI_X0_X0_0
-    assert int(observed[second_pc].instr) == uncache._ADDI_X0_X0_0
-    assert bool(observed[first_pc].is_rvc) is (first == "rvc")
-    assert bool(observed[second_pc].is_rvc) is (first != "rvc")
-    assert not env.monitor.get_errors()
+    agent = env.uncache_agent
+    accepted = capture_accepted_mmio_instructions(env)
+    agent.set_a_ready(0)
+    uncache._initialize_mmio_fetch(env, reset_vector=expected[0][0])
+    agent.set_a_ready(None)
+    for index, (pc, address, resend) in enumerate(requests):
+        agent.configure(latency=latencies[index])
+        assert run_until(env, lambda: agent.req_count == index + 1, max_cycles=2000), {
+            "index": index, "pc": pc, "address": address, "resend": resend, "stats": agent.get_stats(),
+        }
+        assert agent.request_addrs[-1] == address, {"index": index, "requests": agent.request_addrs[-16:]}
+    agent.set_a_ready(0)
+    _assert_mixed_stream_complete(env, expected, accepted, requests)
+    assert accepted[0][2] is (first == "rvc") and accepted[1][2] is (first != "rvc")
+    assert len(accepted) >= 4 * len(rounds) + 2 >= 130
+    env.logger.info(
+        "MMIO adjacent mixed stream: rounds=%d instructions=%d requests=%d responses=%d",
+        len(rounds), len(accepted), agent.req_count, agent.resp_count,
+    )
 
 
 @pytest.mark.parametrize(
@@ -458,86 +480,95 @@ def test_mmio_jal_instruction_is_delivered_as_control_flow(env):
 @pytest.mark.funcov_bins("BIN-1094")
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_mmio_tl_a_backpressure_holds_request_until_accepted(env):
-    """Hold and release both the first MMIO request and a subsequent request."""
+    """Hold every primary and resend A request in a continuous mixed stream."""
     scenario_key = "zhaoxinran/mmio/tl-a-backpressure"
     base_seed, seed, rng = scenario_rng(scenario_key)
-    stall_cycles = rng.randint(4, 20)
-    pc = prepare_mmio_cnop_stream(env, scenario_rng(f"{scenario_key}/pc")[2])
-    latency = configure_random_mmio_latency(env, rng)
-    subsequent_stall_cycles = rng.randint(4, 20)
+    first = rng.choice(("rvc", "rvi"))
+    expected, rounds, payload = prepare_mmio_mixed_stream(env, rng, first=first)
+    requests = _mixed_stream_requests(expected)
+    timings = [
+        {
+            "latency": rng.randint(1, 8) if index % 2 == 0 else rng.randint(9, 24),
+            "hold_cycles": rng.randint(4, 8) if index % 4 < 2 else rng.randint(12, 24),
+        }
+        for index in range(len(requests))
+    ]
     record_scenario(
         env,
         scenario_key,
         base_seed=base_seed,
         seed=seed,
         parameters={
-            "pc": pc,
-            "latency": latency,
-            "stall_cycles": stall_cycles,
-            "subsequent_stall_cycles": subsequent_stall_cycles,
+            "pc": expected[0][0],
+            "first": first,
+            "rounds": rounds,
+            "expected": expected,
+            "request_timings": timings,
+            "payload_sha256": _payload_sha256(payload),
             "expected_path": "first_and_subsequent_tl_a_backpressure_then_accept",
         },
     )
-    snapshots: list[dict[str, int | None]] = []
+    snapshots = []
 
     def capture(cycle: int, active_env) -> None:
-        sample = owner_funcov._snapshot(active_env.functional_coverage, active_env.dut)
-        sample.update(
-            cycle=int(cycle),
-            tl_a_valid=int(active_env.uncache_if.a_valid.value),
-            tl_a_ready=int(active_env.uncache_if.a_ready.value),
-            tl_a_addr=int(active_env.uncache_if.a_bits_address.value),
-            tl_d_valid=int(active_env.uncache_if.d_valid.value),
-        )
-        snapshots.append(sample)
+        interface = active_env.uncache_if
+        snapshots.append({
+            "cycle": int(cycle),
+            "valid": int(interface.a_valid.value),
+            "ready": int(interface.a_ready.value),
+            "payload": (
+                int(interface.a_bits_address.value),
+                int(interface.a_bits_user_mem_back_type_mm.value),
+                int(interface.a_bits_user_mem_page_type_nc.value),
+            ),
+            "d_valid": int(interface.d_valid.value),
+            "ifu_stall": 1 - require_sig(active_env.dut, "Frontend_top.Frontend.inner_ibuffer.allowEnq"),
+        })
 
-    env.register_cycle_observer(capture)
-    env.uncache_agent.set_a_ready(0)
-    uncache._initialize_mmio_fetch(env, reset_vector=pc)
+    # Inputs and settled internals belong to one phase before agent drive.
+    env.register_pre_drive_cycle_observer(capture)
+    accepted = capture_accepted_mmio_instructions(env)
+    agent = env.uncache_agent
+    agent.set_a_ready(0)
+    uncache._initialize_mmio_fetch(env, reset_vector=expected[0][0])
 
-    for phase, hold_cycles in enumerate((stall_cycles, subsequent_stall_cycles)):
-        env.uncache_agent.set_a_ready(0)
-        env.step(1)
+    for index, ((pc, address, resend), timing) in enumerate(zip(requests, timings)):
+        context = {"index": index, "pc": pc, "address": address, "resend": resend, **timing}
+        agent.configure(latency=timing["latency"])
         sample_cursor = len(snapshots)
         assert run_until(
             env, lambda: int(env.uncache_if.a_valid.value) == 1, max_cycles=8000
-        )
-        stalled_addr = int(env.uncache_if.a_bits_address.value)
-        req_before = int(env.uncache_agent.get_stats().get("req_count", 0))
-        if phase == 0:
-            assert stalled_addr == pc
-            assert req_before == 0
-        assert int(env.uncache_if.a_ready.value) == 0
-        env.step(hold_cycles)
-        assert int(env.uncache_agent.get_stats().get("req_count", 0)) == req_before
-        assert int(env.uncache_if.a_valid.value) == 1
-        assert int(env.uncache_if.a_bits_address.value) == stalled_addr
+        ), context
+        assert agent.req_count == index, context
+        assert int(env.uncache_if.a_bits_address.value) == address, context
+        hold_cursor = len(snapshots)
+        env.step(timing["hold_cycles"])
+        held = snapshots[hold_cursor:]
+        assert held and all(sample["valid"] == 1 and sample["ready"] == 0 for sample in held), context
+        assert all(sample["payload"] == held[0]["payload"] for sample in held), context
+        assert held[0]["payload"][0] == address and agent.req_count == index, context
 
-        env.uncache_agent.set_a_ready(None)
-        assert _wait_for_req_delta(env, env.uncache_agent) > req_before
-        assert _wait_for_resp_delta(env, env.uncache_agent)
+        release_cursor = len(snapshots)
+        agent.set_a_ready(None)
+        assert run_until(env, lambda: agent.req_count == index + 1, max_cycles=512), context
+        agent.set_a_ready(0)
+        fires = [sample for sample in snapshots[release_cursor:] if sample["valid"] == sample["ready"] == 1]
+        assert len(fires) == 1 and fires[0]["payload"] == held[0]["payload"], context
+        if not resend:
+            assert fires[0]["ifu_stall"] == 0, context
+        assert run_until(env, lambda: agent.resp_count == index + 1, max_cycles=512), context
+        env.step(1)  # Include this response in the pre-drive observation window.
         phase_samples = snapshots[sample_cursor:]
-        assert any(
-            sample["tl_a_valid"] == 1 and sample["tl_a_ready"] == 0
-            for sample in phase_samples
-        ), {"phase": phase, "samples": phase_samples[-32:]}
-        fires = [
-            sample for sample in phase_samples
-            if sample["tl_a_valid"] == 1 and sample["tl_a_ready"] == 1
-            and sample["tl_a_addr"] == stalled_addr
-        ]
-        assert fires, {"phase": phase, "samples": phase_samples[-32:]}
-        assert any(sample["ifu_stall"] == 0 for sample in fires), {"phase": phase, "fires": fires}
-        first_d_cycle = min(sample["cycle"] for sample in phase_samples if sample["tl_d_valid"] == 1)
-        assert fires[0]["cycle"] < first_d_cycle, {"phase": phase, "samples": phase_samples[-32:]}
-        if phase == 0:
-            assert uncache._wait_for_observed_pc(env, pc, max_cycles=8000)
-
-    req_before_resume = int(env.uncache_agent.get_stats().get("req_count", 0))
-    assert _wait_for_req_delta(env, env.uncache_agent) > req_before_resume
-    assert _wait_for_req_delta(env, env.uncache_agent) >= req_before_resume + 2
-    assert not env.monitor.get_errors()
-    assert not env.get_errors()
+        d_cycles = [sample["cycle"] for sample in phase_samples if sample["d_valid"] == 1]
+        assert d_cycles and fires[0]["cycle"] < min(d_cycles), {**context, "samples": phase_samples[-32:]}
+        if index == 0:
+            assert run_until(env, lambda: len(accepted) >= 1, max_cycles=2000), context
+    _assert_mixed_stream_complete(env, expected, accepted, requests)
+    assert len(accepted) >= 4 * len(rounds) + 2 >= 130
+    env.logger.info(
+        "MMIO A backpressure stream: rounds=%d instructions=%d requests=%d responses=%d",
+        len(rounds), len(accepted), agent.req_count, agent.resp_count,
+    )
 
 
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")

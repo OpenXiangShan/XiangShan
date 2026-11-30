@@ -246,6 +246,40 @@ def capture_accepted_mmio_instructions(env):
     return accepted
 
 
+def prepare_mmio_mixed_stream(env, rng: random.Random, *, first: str):
+    """Exercise every adjacent length pair at each halfword offset without reset."""
+    payload = bytearray()
+    instructions = []
+
+    def emit(is_rvc):
+        instruction = uncache._CNOP if is_rvc else (rng.randrange(1 << 12) << 20) | 0x13
+        instructions.append((len(payload), uncache._ADDI_X0_X0_0 if is_rvc else instruction, is_rvc))
+        payload.extend(instruction.to_bytes(2 if is_rvc else 4, "little"))
+
+    emit(first == "rvc")
+    emit(first != "rvc")
+    round_count = rng.randint(32, 48)
+    shapes = []
+    while len(shapes) < round_count:
+        group = [(left, right, offset) for left in (False, True) for right in (False, True) for offset in (0, 2, 4, 6)]
+        rng.shuffle(group)
+        shapes.extend(group)
+    rounds = []
+    for left, right, offset in shapes[:round_count]:
+        while len(payload) % 8 != offset:
+            emit(True)
+        first_index = len(instructions)
+        emit(left)
+        emit(right)
+        for _ in range(rng.randint(2, 4)):
+            emit(bool(rng.getrandbits(1)))
+        rounds.append({"first_index": first_index, "pair": (left, right), "offset": offset})
+    payload.extend(uncache._CNOP.to_bytes(2, "little") * 128)
+    pc = load_random_mmio_stream(env, rng, bytes(payload))
+    expected = [(pc + offset, instruction, is_rvc) for offset, instruction, is_rvc in instructions]
+    return expected, rounds, bytes(payload)
+
+
 def prepare_mmio_redirect_stream(env, rng: random.Random, *, modes: tuple[str, ...]):
     """Cross redirect windows with recovery alignment and split-instruction shapes."""
     round_count = rng.randint(32, 48)
