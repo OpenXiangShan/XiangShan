@@ -211,6 +211,46 @@ class rm_cmo_request_soft_test_t;
         expect_true(!observer.validate(item,1,detail),
                     "front-fault CMO rejects every cacheable owner request");
     endfunction
+    // 抽象职责：区分无写效果完成标记和真实写入，保证前置异常不误记且非法写仍可检出。
+    function void check_fault_completion_token();
+        rm_cmo_request_soft_observer_t observer;
+        rm_ls_program_item_t item;
+        cmo_path_probe_t e;
+        bit [8:0] ops[4];
+        string detail;
+        ops='{MEMBLOCK_LSUOP_CBO_ZERO,MEMBLOCK_LSUOP_CBO_CLEAN,
+              MEMBLOCK_LSUOP_CBO_FLUSH,MEMBLOCK_LSUOP_CBO_INVAL};
+        foreach(ops[i]) begin
+            observer=make_observer(ops[i]); item=make_item(ops[i]);
+            item.cmo_pre_access_exception=24'h8000;
+            e=event_record(CMO_PATH_SQ_SBUFFER); e.qual=0;
+            // 无写完成标记的payload不参与地址/数据检查，也不能留下有效SB前拍关联。
+            e.addr='x; e.data='x; e.mask='x;
+            drive_event(observer,1,e);
+            expect_true(observer.error_count==0 && observer.requests.num()==0,
+                        "fault completion token is not a cacheable request");
+            expect_true(!observer.sb_input[0].valid && observer.watermark==1,
+                        "completion token advances watermark without SB input owner");
+            expect_true(observer.validate_no_requests(item,1,detail) &&
+                        observer.validate(item,1,detail),
+                        "front-fault CMO allows no-write completion token");
+        end
+        observer=make_observer(); item=make_item();
+        e=event_record(CMO_PATH_SQ_SBUFFER); e.qual=1; e.mask=64'hffff;
+        drive_event(observer,1,e);
+        expect_true(!observer.validate(item,1,detail) && observer.requests.num()==0,
+                    "normal zero missing vecValid fails final request proof");
+        e=event_record(CMO_PATH_SB_ACCESS); drive_event(observer,2,e);
+        expect_true(observer.error_count==1,
+                    "SB access cannot consume prior no-write completion token");
+        observer=make_observer(); e=event_record(CMO_PATH_SQ_SBUFFER);
+        e.qual[1]=1'bx; drive_event(observer,1,e);
+        expect_true(observer.error_count==1 && observer.requests.num()==0,
+                    "unknown vecValid is an error and not a completion token");
+        observer=make_observer(); e.qual[1]=1'bz; drive_event(observer,1,e);
+        expect_true(observer.error_count==1 && observer.requests.num()==0,
+                    "high-impedance vecValid is an error and not a completion token");
+    endfunction
     // 抽象职责：在真实observer终态审计入口验证commit后重复，不依赖RM重新访问已推进UID。
     function void check_late_completion_audit();
         common_data_transaction data;
@@ -262,19 +302,136 @@ class rm_cmo_request_soft_test_t;
         expect_true(observer.cmo_late_error_count==0 && !observer.cmo_terminal_by_rob.exists(9'd3),
                     "new frozen owner for reused ROB takes precedence over old CMO summary");
         observer=new(); late_v=completion; late_v.sample_seq=11; late_v.owner_valid=0; late_v.exception_vec=0;
-        observer.sta0_history_by_rob[9'd3].push_back(late_v);
-        late_v.sample_seq=12; observer.sta0_history_by_rob[9'd3].push_back(late_v);
+        observer.cmo_sta_history_by_rob[9'd3].push_back(late_v);
+        late_v.sample_seq=12; observer.cmo_sta_history_by_rob[9'd3].push_back(late_v);
         expect_true(observer.mark_cmo_completion_consumed(completion) && observer.cmo_late_error_count==1,
                     "late records captured before RM cursor terminal registration are audited once");
         observer.clear_history(); expect_true(observer.cmo_terminal_by_rob.num()==0,"reset clears consumed CMO audit summaries");
         memblock_sync_pkg::dispatch_flush_epoch=saved_flush;
     endfunction
+    // 抽象职责：直接检查真实CMO查询及终态审计的两lane/重复/尾拍边界；不替换被测选择算法。
+    function void check_preaccess_sta_lane_history();
+        common_data_transaction data;
+        main_control_transaction main_tr;
+        status_transaction status_v;
+        rm_cmo_wb_soft_observer_t observer;
+        memblock_rm_dut_writeback_record_t first_v,extra_v,result_v;
+        memblock_rob_key_t key;
+        int unsigned saved_flush;
+        bit duplicate,found;
+        data=common_data_transaction::get(); saved_flush=memblock_sync_pkg::dispatch_flush_epoch;
+        data.main_trans_num=1; data.main_table_by_uid=new[1]; data.status_by_uid=new[1];
+        main_tr=main_control_transaction::type_id::create("cmo_sta_lane_main");
+        status_v=status_transaction::type_id::create("cmo_sta_lane_status"); status_v.reset(0);
+        data.main_table_by_uid[0]=main_tr; data.status_by_uid[0]=status_v; data.uid_by_active_rob.delete();
+        main_tr.op_class=MEMBLOCK_OP_CLASS_CBO; main_tr.fuType=MEMBLOCK_FUTYPE_STU;
+        main_tr.fuOpType=MEMBLOCK_LSUOP_CBO_INVAL;
+        status_v.dynamic_epoch=4; status_v.robIdx_flag=0; status_v.robIdx_value=3;
+        status_v.sqIdx_flag=1; status_v.sqIdx_value=2; status_v.sta_issue_epoch=9; status_v.replay_seq=2;
+        status_v.sta_instance_flush_epoch_valid=1; status_v.sta_instance_flush_epoch=6;
+        status_v.terminal_done=1; status_v.sta_writeback=1; status_v.active=0;
+        status_v.fault=1; status_v.sta_fault=1; status_v.exception_vec=24'h8000;
+        key='{flag:0,value:3};
+        first_v='0; first_v.valid=1; first_v.source_kind=2; first_v.lane=1;
+        first_v.rob_valid=1; first_v.rob_flag_valid=1; first_v.rob_value=3;
+        first_v.owner_valid=1; first_v.owner_uid=0; first_v.owner_dynamic_epoch=4;
+        first_v.exception_valid=1; first_v.exception_vec=24'h8000;
+        first_v.sample_seq=10; first_v.sample_flush_epoch=6;
+        memblock_sync_pkg::dispatch_flush_epoch=6;
+        observer=new(); observer.publish_sample_watermark(memblock_sync_pkg::peek_current_dut_global_sample());
+        observer.cmo_sta_history_by_rob[9'd3].push_back(first_v);
+        found=observer.read_cmo_sta_by_rob(key,6,0,4,result_v,duplicate);
+        expect_true(found && !duplicate && result_v===first_v,"actual STA1 fault retains raw lane/metadata");
+        expect_true(!observer.sta0_history_by_rob.exists(9'd3),"CMO lane history does not enter ordinary MMIO STA0 history");
+        expect_true(!observer.read_cmo_sta_by_rob(key,6,1,4,result_v,duplicate),"wrong UID cannot claim CMO final");
+        expect_true(!observer.read_cmo_sta_by_rob(key,6,0,5,result_v,duplicate),"wrong dynamic epoch cannot claim final");
+        expect_true(!observer.read_cmo_sta_by_rob('{flag:1,value:3},6,0,4,result_v,duplicate),"full ROB flag participates");
+        expect_true(!observer.read_cmo_sta_by_rob(key,7,0,4,result_v,duplicate),"original global-flush selection remains unchanged");
+        extra_v=first_v; extra_v.lane=0; extra_v.sample_seq=11;
+        observer.cmo_sta_history_by_rob[9'd3].push_back(extra_v);
+        expect_true(!observer.read_cmo_sta_by_rob(key,6,0,4,result_v,duplicate) && duplicate,
+                    "cross-lane second fault cannot be hidden");
+        observer.cmo_sta_history_by_rob[9'd3].delete();
+        extra_v.exception_vec=0; extra_v.sample_seq=9;
+        observer.cmo_sta_history_by_rob[9'd3].push_back(extra_v);
+        observer.cmo_sta_history_by_rob[9'd3].push_back(first_v);
+        expect_true(!observer.read_cmo_sta_by_rob(key,6,0,4,result_v,duplicate) && duplicate,
+                    "normal before fault cannot be reclassified as tail");
+        observer.cmo_sta_history_by_rob[9'd3].delete();
+        observer.cmo_sta_history_by_rob[9'd3].push_back(first_v);
+        extra_v.sample_seq=11; extra_v.owner_valid=0; extra_v.sample_flush_epoch=7;
+        memblock_sync_pkg::dispatch_flush_epoch=7;
+        observer.cmo_sta_history_by_rob[9'd3].push_back(extra_v);
+        expect_true(observer.read_cmo_sta_by_rob(key,6,0,4,result_v,duplicate) && !duplicate && result_v===first_v,
+                    "one proven ownerless STA0 normal tail is not a second final");
+        expect_true(observer.mark_cmo_completion_consumed(result_v) && observer.cmo_late_error_count==0,
+                    "STA1 fault terminal registration audits prior legal STA0 tail");
+        extra_v.sample_seq=12; extra_v.lane=1; observer.audit_cmo_sta0(extra_v);
+        expect_true(observer.cmo_late_error_count==1,"normal STA1 cannot use STA0 tail exemption");
+        observer=new(); observer.publish_sample_watermark(memblock_sync_pkg::peek_current_dut_global_sample());
+        observer.cmo_sta_history_by_rob[9'd3].push_back(first_v);
+        extra_v.lane=0; extra_v.sample_seq=11; observer.cmo_sta_history_by_rob[9'd3].push_back(extra_v);
+        extra_v.sample_seq=12; observer.cmo_sta_history_by_rob[9'd3].push_back(extra_v);
+        expect_true(!observer.read_cmo_sta_by_rob(key,6,0,4,result_v,duplicate) && duplicate,
+                    "second normal tail captured before RM consumption is rejected");
+        observer=new(); observer.publish_sample_watermark(memblock_sync_pkg::peek_current_dut_global_sample());
+        observer.cmo_sta_history_by_rob[9'd3].push_back(first_v);
+        extra_v=first_v; extra_v.sample_seq=11; extra_v.sample_flush_epoch=7;
+        observer.cmo_sta_history_by_rob[9'd3].push_back(extra_v);
+        expect_true(!observer.read_cmo_sta_by_rob(key,6,0,4,result_v,duplicate) && duplicate,
+                    "second fault cannot hide behind later global flush label");
+        observer.clear_history();
+        expect_true(observer.cmo_sta_history_by_rob.num()==0 && observer.cmo_terminal_by_rob.num()==0,
+                    "reset clears all CMO lane histories and terminal identities");
+        observer.publish_sample_watermark(memblock_sync_pkg::peek_current_dut_global_sample());
+        extra_v=first_v; extra_v.owner_uid=1; extra_v.owner_dynamic_epoch=8;
+        observer.cmo_sta_history_by_rob[9'd3].push_back(extra_v);
+        expect_true(!observer.read_cmo_sta_by_rob(key,6,0,4,result_v,duplicate),"ROB new owner cannot satisfy old CMO");
+        memblock_sync_pkg::dispatch_flush_epoch=saved_flush;
+    endfunction
+
+    // 抽象职责：检查adapter从STA1 fault建立原身份而normal尾拍仍限定STA0，不注入任何真实驱动。
+    function void check_sta1_fault_tail_adapter();
+        common_data_transaction data;
+        dispatch_monitor_event_adapter adapter;
+        status_transaction status_v;
+        memblock_wb_event_t wb_event;
+        memblock_sync_pkg::dispatch_raw_int_wb_t raw;
+        int unsigned saved_flush;
+        data=common_data_transaction::get(); saved_flush=memblock_sync_pkg::dispatch_flush_epoch;
+        status_v=data.status_by_uid[0]; status_v.active=1; status_v.sta_dispatched=1;
+        status_v.terminal_done=0; data.uid_by_active_rob[9'd3]=0;
+        memblock_sync_pkg::dispatch_flush_epoch=6;
+        adapter=dispatch_monitor_event_adapter::type_id::create("cmo_sta1_adapter"); adapter.data=data;
+        raw='{default:'0}; raw.valid=1; raw.source_kind=memblock_sync_pkg::MEMBLOCK_INT_WB_SOURCE_STA;
+        raw.port_id=1; raw.exception_vec=24'h8000; raw.sample_flush_epoch=6;
+        raw.rob_valid=1; raw.rob_flag=0; raw.rob_value=3;
+        wb_event='{default:'0}; wb_event.valid=1; wb_event.has_uid=1; wb_event.uid=0;
+        wb_event.has_rob=1; wb_event.rob_key='{flag:0,value:3};
+        wb_event.has_sq=1; wb_event.sq_key='{flag:1,value:2};
+        wb_event.has_issue_epoch=1; wb_event.issue_epoch=9;
+        wb_event.has_replay_seq=1; wb_event.replay_seq=2;
+        wb_event.has_dynamic_epoch=1; wb_event.dynamic_epoch=4;
+        adapter.capture_cbo_fault_late_sta_context(raw,wb_event);
+        expect_true(adapter.cbo_fault_late_sta_context_by_rob.exists(9'd3),"STA1 fault freezes original complete tail provenance");
+        status_v.active=0; status_v.terminal_done=1; data.uid_by_active_rob.delete();
+        raw.exception_vec=0;
+        expect_true(!adapter.try_consume_cbo_fault_late_normal_sta(raw,wb_event.rob_key),"normal STA1 is never an SQ tail");
+        raw.port_id=0;
+        expect_true(adapter.try_consume_cbo_fault_late_normal_sta(raw,wb_event.rob_key),"proven normal STA0 follows consumed STA1 fault");
+        expect_true(!adapter.try_consume_cbo_fault_late_normal_sta(raw,wb_event.rob_key),"second normal cannot reuse consumed adapter tail provenance");
+        memblock_sync_pkg::dispatch_flush_epoch=saved_flush;
+    endfunction
+
     function void run();
         check_zero_replay_and_shared_slot();
         check_mask_and_reset();
         check_nonzero_tl_proof();
         check_no_cacheable_request();
+        check_fault_completion_token();
         check_late_completion_audit();
+        check_preaccess_sta_lane_history();
+        check_sta1_fault_tail_adapter();
         `uvm_info("RM_CMO_REQUEST_SOFT",$sformatf("CMO request checks passed: %0d",checks),UVM_LOW)
     endfunction
 endclass

@@ -19,6 +19,26 @@ class rm_dcache_error_observer;
         int unsigned fired_beats;
         int unsigned source_id;
     } transport_t;
+    // 中文注释：外D接受时冻结的单beat；跨TLBuffer保存旧token，source复用不能重绑。
+    // 全部opcode均入队保序；只有Grant/GrantData具有独立A响应origin。
+    typedef struct packed {
+        transport_t source;
+        origin_t origin;
+        bit [8:0] opcode;
+        int unsigned source_id;
+        bit keyword;
+        bit [1:0] actual_raw;
+        int unsigned beat;
+        longint unsigned outer_sample;
+    } buffered_d_t;
+    // 中文注释：仅由内D.fire推进的来源；外A复用不清除旧内代次。
+    // mask/sample限定真正进入MissEntry的beat，reset或采样缺口统一清除。
+    typedef struct packed {
+        transport_t source;
+        bit [1:0] beat_mask;
+        longint unsigned beat0_sample;
+        longint unsigned beat1_sample;
+    } delivered_t;
     typedef struct packed {
         bit valid;
         memblock_uid_t uid;
@@ -31,6 +51,10 @@ class rm_dcache_error_observer;
         bit proven;
         bit [1:0] raw;
         owner_t owner;
+        // 当前物理执行的微操作号，由S2/S3探针op冻结；V2实际7位，9位容器高位补零。
+        // 各级匹配时与完整owner共同校验。
+        // fast运输沿原值搬运，普通重发重新建立，reset/release随容器清除。
+        bit [8:0] uop;
         // Load每项贡献先映射再合并；总denied不能抹掉另一来源的corrupt-only hardwareError。
         bit expected_load_af;
         bit expected_load_he;
@@ -53,13 +77,20 @@ class rm_dcache_error_observer;
     typedef struct packed {
         bit valid;
         owner_t owner;
+        // S1逐拍冻结的uop，S2仅能消费前一拍同owner/uop的独立forward来源。
+        bit [8:0] uop;
         origin_t direct;
+        // 独立总线raw与目标架构贡献分开；异行direct也须检查流水raw运输。
+        origin_t direct_bus;
         origin_t mshr;
         longint unsigned sample;
     } forward_t;
     typedef bit [63:0] owner_key_t;
     // TL source当前占用代次只在真实A接受更新；旧slot/流水引用保存独立origin版本。
     transport_t transport_by_source[int unsigned];
+    // 固定深度2、非直通/非满管线；只由外D.fire入队及内D.fire出队。
+    buffered_d_t buffered_d[$];
+    delivered_t delivered_by_source[int unsigned];
     origin_t origin_by_version[longint unsigned];
     // 版本只被真实slot、延迟写或S0旁路引用；S1之后复制纯值来源，无需保留无限历史。
     int unsigned version_refcount[longint unsigned];
@@ -84,7 +115,13 @@ class rm_dcache_error_observer;
     origin_t hit_delay1[CMO_PATH_LOAD_PORTS];
     origin_t hit_delay2[CMO_PATH_LOAD_PORTS];
     forward_t forward_pending[CMO_PATH_LOAD_PORTS];
+    // S2真实fire产生、S3消费的单项来源；空级、出队、取消或替换结束旧有效期。
     consumption_t load_s2_pending[CMO_PATH_LOAD_PORTS];
+    // fast回接的两个物理位置：S3真实接受写S1，S1 fire搬至S2，S2 fire消费。
+    // 每项冻结owner/uop/raw及逐来源AF/HE；合法stall保持，kill/空级/错配清除。
+    // 仅本次fast执行可继承；reset全部清除，release仅清精确UID/epoch。
+    consumption_t fast_s1[CMO_PATH_LOAD_PORTS];
+    consumption_t fast_s2[CMO_PATH_LOAD_PORTS];
     owner_t atomic_owner;
     consumption_t atomic_response_pending;
     // 完成fact按owner索引；每个owner只保留最后成功attempt，重放不会形成终态fact。
@@ -122,6 +159,14 @@ class rm_dcache_error_observer;
         atomic_fact_by_owner.delete(owner_key(uid,epoch));
         first_split_fact_by_owner.delete(owner_key(uid,epoch));
         split_accumulator_by_owner.delete(owner_key(uid,epoch));
+        foreach(fast_s1[p]) begin
+            if(fast_s1[p].owner.uid==uid && fast_s1[p].owner.epoch==epoch) fast_s1[p]='0;
+            if(fast_s2[p].owner.uid==uid && fast_s2[p].owner.epoch==epoch) fast_s2[p]='0;
+            if(load_s2_pending[p].owner.uid==uid && load_s2_pending[p].owner.epoch==epoch)
+                load_s2_pending[p]='0;
+            if(forward_pending[p].owner.uid==uid && forward_pending[p].owner.epoch==epoch)
+                forward_pending[p]='0;
+        end
     endfunction
 
     function automatic bit [31:0] slot_key(input bit [15:0] idx,input int unsigned way);
@@ -134,6 +179,8 @@ class rm_dcache_error_observer;
     // reset结束物理slot/源/流水与当前owner查询索引；独立L2不可变历史保留旧generation诊断。
     function void clear_active();
         transport_by_source.delete();
+        buffered_d.delete();
+        delivered_by_source.delete();
         committed_version.delete();
         origin_by_version.delete();
         version_refcount.delete();
@@ -165,11 +212,13 @@ class rm_dcache_error_observer;
             hit_delay2[p]='0;
             forward_pending[p]='0;
             load_s2_pending[p]='0;
+            fast_s1[p]='0;
+            fast_s2[p]='0;
         end
     endfunction
 
     // 只读动态身份在接受拍冻结；不会创建epoch，也不会由PA或最近一条指令猜owner。
-    function automatic owner_t observe_owner(input cmo_path_probe_t event_item);
+    virtual function owner_t observe_owner(input cmo_path_probe_t event_item);
         memblock_rm_readonly_api ro;
         memblock_rm_readonly_api::status_view_t status;
         memblock_uid_t uid;
@@ -180,11 +229,40 @@ class rm_dcache_error_observer;
             !ro.try_read_uid_by_rob_for_rm(memblock_rob_key_t'(event_item.rob),uid) ||
             !ro.read_status_for_rm(uid,status)) return result;
         if({status.rob_idx_flag,status.rob_idx_value}!=event_item.rob) return result;
+        // Load完整身份必须校验当前LQ归属；原子探针不携带LQ，不应用此Load资格。
+        if((event_item.kind==CMO_PATH_LOAD_FORWARD_SOURCE || event_item.kind==CMO_PATH_LOAD_S2 ||
+            event_item.kind==CMO_PATH_LOAD_S3) &&
+            (!status.valid || {status.lq_idx_flag,status.lq_idx_value}!=event_item.lq)) return result;
         result.valid=1;
         result.uid=uid;
         result.epoch=status.dynamic_epoch;
         result.rob=event_item.rob;
         result.lq=event_item.lq;
+        return result;
+    endfunction
+
+    // 抽象职责：校验冻结身份仍属于当前执行；只读查询只作校验，绝不重绑旧贡献。
+    function automatic bit same_load_owner(input owner_t frozen,input owner_t current_owner);
+        return frozen.valid && current_owner.valid && frozen.uid==current_owner.uid &&
+            frozen.epoch==current_owner.epoch && frozen.rob==current_owner.rob &&
+            frozen.lq==current_owner.lq;
+    endfunction
+
+    // 抽象职责：证明某物理运输项与本拍探针是同一次微操作的连续来源。
+    function automatic bit matches_load(input consumption_t item,input cmo_path_probe_t probe,
+        input owner_t current_owner);
+        return item.valid && same_load_owner(item.owner,current_owner) && item.uop==probe.op &&
+            item.owner.rob==probe.rob && item.owner.lq==probe.lq;
+    endfunction
+
+    // 抽象职责：将一个独立来源映射为AF/HE后合入payload；缺证据只能降低证明资格。
+    function automatic consumption_t merge_load_origin(input consumption_t item,input origin_t contribution);
+        consumption_t result;
+        result=item;
+        result.proven&=contribution.valid && contribution.proven;
+        result.raw|=contribution.raw;
+        result.expected_load_af|=contribution.raw[1];
+        result.expected_load_he|=contribution.raw[0]&&!contribution.raw[1];
         return result;
     endfunction
 
@@ -264,6 +342,144 @@ class rm_dcache_error_observer;
         return result;
     endfunction
 
+    // 抽象职责：外D握手时冻结独立响应事实；不以实际raw生成期望，也不查未来source。
+    function automatic buffered_d_t freeze_outer_d(input cmo_path_probe_t event_item,
+        input longint unsigned sample);
+        buffered_d_t result;
+        mem_access_base_sequence::l2_response_history_t record;
+        bit available;
+        bit [1:0] required;
+        longint unsigned beat_sample;
+        result='0;
+        result.opcode=event_item.op;
+        result.source_id=event_item.id;
+        result.keyword=event_item.qual[0];
+        result.actual_raw=event_item.raw;
+        result.outer_sample=sample;
+        result.origin=unknown_origin(sample);
+        if(event_item.op==9'd6 || event_item.op==9'd8) return result;
+        if(event_item.op!=9'd4 && event_item.op!=9'd5) begin
+            fail("RM_D_BUFFER_ORIGIN",$sformatf("不支持外D opcode=%0d sample=%0d",event_item.op,sample));
+            return result;
+        end
+        result.source=source_identity(event_item.id);
+        result.beat=result.source.fired_beats;
+        required=result.beat==0 ? 2'b01 : 2'b10;
+        if(!result.source.valid || result.beat>(event_item.op==9'd5 ? 1 : 0) ||
+            !mem_access_base_sequence::query_l2_response_history(result.source.token,
+                mem_access_base_sequence::mem_addr_t'(result.source.line_addr),sample,required,record,available) ||
+            !record.valid || !available || record.source_generation!=result.source.generation ||
+            32'(record.source)!=event_item.id || record.echo_is_keyword!=result.keyword ||
+            record.kind!=(event_item.op==9'd5 ? 2 : 1)) begin
+            fail("RM_D_BUFFER_ORIGIN",$sformatf("外D独立身份/beat缺失 source=%0d token=%0d beat=%0d sample=%0d",
+                event_item.id,result.source.token,result.beat,sample));
+            return result;
+        end
+        beat_sample=result.beat==0 ? record.beat0.sample : record.beat1.sample;
+        if(beat_sample!=sample) begin
+            fail("RM_D_BUFFER_ORIGIN","外D握手sample与独立响应记录不同");
+            return result;
+        end
+        result.origin=clean_origin(sample);
+        result.origin.token=result.source.token;
+        result.origin.line_addr=result.source.line_addr;
+        result.origin.raw=result.beat==0 ? {record.beat0.denied,record.beat0.corrupt} :
+                                        {record.beat1.denied,record.beat1.corrupt};
+        check_raw("TLBuffer.outerD",result.origin,event_item.raw);
+        // raw不同仍保留独立答案，同时取消证明，不能让后续目标排除掩盖总线错误。
+        if(result.origin.raw!=event_item.raw) result.origin.proven=0;
+        return result;
+    endfunction
+
+    // 抽象职责：证明内D就是旧队首；ready为0时同样核验，禁止空队列同拍直通。
+    function bit validate_inner_offer(input cmo_path_probe_t offer,input longint unsigned sample);
+        buffered_d_t head;
+        if(offer.valid!=(buffered_d.size()!=0)) begin
+            fail("RM_D_BUFFER_ORDER",$sformatf("内D valid=%0d 旧队列=%0d sample=%0d",
+                offer.valid,buffered_d.size(),sample));
+            return 0;
+        end
+        if(!offer.valid) return 0;
+        head=buffered_d[0];
+        if(offer.id!=head.source_id || offer.op!=head.opcode || offer.qual[0]!=head.keyword ||
+            offer.raw!=head.actual_raw) begin
+            fail("RM_D_BUFFER_ORDER",$sformatf("内D与冻结队首身份/raw不符 source=%0d/%0d opcode=%0d/%0d sample=%0d",
+                offer.id,head.source_id,offer.op,head.opcode,sample));
+            return 0;
+        end
+        if(head.opcode==9'd4 || head.opcode==9'd5)
+            check_raw("TLBuffer.innerD",head.origin,offer.raw);
+        return 1;
+    endfunction
+
+    // 抽象职责：从已证明内offer获取Load贡献；异行只能排除架构贡献，不能省略总线raw核验。
+    function automatic origin_t resolve_buffer_offer(input buffered_d_t head,
+        input cmo_path_probe_t offer,input bit [63:0] paddr,input longint unsigned sample);
+        origin_t result;
+        bit high_half;
+        result=unknown_origin(sample);
+        if(!offer.valid || head.opcode!=9'd5 || offer.op!=head.opcode ||
+            offer.id!=head.source_id || offer.qual[0]!=head.keyword ||
+            offer.raw!=head.actual_raw || !head.origin.valid || !head.origin.proven) return result;
+        high_half=head.keyword^(head.beat==1);
+        if(paddr[5]!=high_half) return result;
+        result=head.origin;
+        result.sample=sample;
+        if(head.source.line_addr[47:6]!=paddr[47:6]) result.raw=0;
+        return result;
+    endfunction
+
+    // 抽象职责：仅合并内侧已消费的独立beat，外侧未来beat不能提前成为MSHR/refill答案。
+    // 旧resolve_delivered保留单元接口合同；生产读端统一调用本函数。
+    function automatic origin_t resolve_internal_delivered(input int unsigned source_id,
+        input bit [63:0] paddr,input longint unsigned cutoff,input bit require_full);
+        delivered_t delivered;
+        mem_access_base_sequence::l2_response_history_t record;
+        origin_t result;
+        bit available;
+        bit [1:0] mask,needed;
+        bit [63:0] coverage;
+        result=unknown_origin(cutoff);
+        if(!delivered_by_source.exists(source_id) || cutoff==0) return result;
+        delivered=delivered_by_source[source_id];
+        if(!delivered.source.valid ||
+            !mem_access_base_sequence::query_l2_response_history(delivered.source.token,
+                mem_access_base_sequence::mem_addr_t'(paddr),cutoff,2'b01,record,available) ||
+            !record.valid || record.source_generation!=delivered.source.generation ||
+            32'(record.source)!=source_id || record.line_addr[47:6]!=paddr[47:6]) return result;
+        mask=record.beat_valid&delivered.beat_mask;
+        if(delivered.beat0_sample>cutoff) mask[0]=0;
+        if(delivered.beat1_sample>cutoff) mask[1]=0;
+        coverage=0;
+        if(mask[0]) coverage|=record.beat0.byte_mask;
+        if(mask[1]) coverage|=record.beat1.byte_mask;
+        needed=record.kind==2 ? 2'b11 : 2'b01;
+        if(require_full ? (mask&needed)!=needed : !coverage[paddr[5:0]]) return result;
+        result=clean_origin(cutoff);
+        result.token=delivered.source.token;
+        result.line_addr=delivered.source.line_addr;
+        if(mask[0]) result.raw|={record.beat0.denied,record.beat0.corrupt};
+        if(mask[1]) result.raw|={record.beat1.denied,record.beat1.corrupt};
+        return result;
+    endfunction
+
+    // 抽象职责：内D真实握手后记录内部已消费代次；非Grant只完成保序，不制造Load来源。
+    function void record_inner_delivery(input buffered_d_t head,input longint unsigned sample);
+        delivered_t delivered;
+        if(head.opcode!=9'd4 && head.opcode!=9'd5) return;
+        if(!head.origin.valid || !head.origin.proven) return;
+        delivered='0;
+        if(delivered_by_source.exists(head.source_id) &&
+            delivered_by_source[head.source_id].source.token==head.source.token &&
+            delivered_by_source[head.source_id].source.generation==head.source.generation)
+            delivered=delivered_by_source[head.source_id];
+        delivered.source=head.source;
+        delivered.beat_mask[head.beat]=1;
+        if(head.beat==0) delivered.beat0_sample=sample;
+        else delivered.beat1_sample=sample;
+        delivered_by_source[head.source_id]=delivered;
+    endfunction
+
     // 抽象职责：逐beat核对真实L1预取响应；不创建UID，不等待软件预取WB或补造请求。
     function bit validate_prefetch_grant(input transport_t source,
         input cmo_path_probe_t event_item,input longint unsigned sample);
@@ -319,7 +535,7 @@ class rm_dcache_error_observer;
     endfunction
 
     // 非UVM component使用package报告入口，避免宏隐式引用不存在的this.uvm_report_*。
-    function void fail(input string report_id,input string detail);
+    virtual function void fail(input string report_id,input string detail);
         uvm_pkg::uvm_report_error(report_id,detail,UVM_NONE);
     endfunction
 
@@ -396,6 +612,9 @@ class rm_dcache_error_observer;
     function void observe_batch(input cmo_path_agent_xaction tr);
         cmo_path_probe_t event_item;
         cmo_path_probe_t offer;
+        buffered_d_t outer_item,popped_item;
+        bit inner_matches;
+        int unsigned old_buffer_size;
         origin_t current_write;
         longint unsigned current_write_version;
         bit current_write_valid;
@@ -406,8 +625,11 @@ class rm_dcache_error_observer;
         transport_t source;
         forward_t next_forward[CMO_PATH_LOAD_PORTS];
         consumption_t next_load_s2[CMO_PATH_LOAD_PORTS];
-        bit has_next_load_s2[CMO_PATH_LOAD_PORTS];
-        consumption_t combined;
+        consumption_t next_fast_s1[CMO_PATH_LOAD_PORTS],next_fast_s2[CMO_PATH_LOAD_PORTS];
+        cmo_path_probe_t s1_event[CMO_PATH_LOAD_PORTS],s2_event[CMO_PATH_LOAD_PORTS];
+        owner_t s1_owner[CMO_PATH_LOAD_PORTS],s2_owner[CMO_PATH_LOAD_PORTS],s3_owner[CMO_PATH_LOAD_PORTS];
+        consumption_t combined,base;
+        bit forward_matches,completed;
         owner_t owner;
         origin_t selected;
         consumption_t accumulated;
@@ -430,6 +652,20 @@ class rm_dcache_error_observer;
             if(tr.reset_active) begin watermark=tr.sample_seq; return; end
         end
         if(tr.sample_seq<=watermark) return;
+        // 缺整批证据不能证明跨缺口运输；这与完整空批次表示物理空级不同。
+        // 不按固定拍数淘汰合法stall，只在采样链本身中断时撤销旧来源。
+        if(watermark!=0 && tr.sample_seq!=watermark+1) begin
+            fail("RM_D_BUFFER_SAMPLE_GAP",$sformatf("来源采样缺口 previous=%0d current=%0d",watermark,tr.sample_seq));
+            clear_active();
+            foreach(fast_s1[p]) begin
+                fast_s1[p]='0;
+                fast_s2[p]='0;
+                load_s2_pending[p]='0;
+                forward_pending[p]='0;
+                hit_delay1[p]=unknown_origin(tr.sample_seq);
+                hit_delay2[p]=unknown_origin(tr.sample_seq);
+            end
+        end
         offer='0;
         current_write='0;
         current_write_valid=0;
@@ -449,30 +685,36 @@ class rm_dcache_error_observer;
             next_hit[p]=clean_origin(tr.sample_seq);
             next_forward[p]='0;
             next_load_s2[p]='0;
-            has_next_load_s2[p]=0;
+            next_fast_s1[p]='0;
+            next_fast_s2[p]='0;
+            s1_event[p]='0;s2_event[p]='0;
+            s1_owner[p]='0;s2_owner[p]='0;s3_owner[p]='0;
         end
-        // TL A只创建当前source真实占用身份；当拍重用前的S3/refill引用已在早先流水冻结。
+        // 每拍仅扫描固定探针集合，冻结本拍只读身份；后续各级一律读取旧运输项。
         foreach(tr.events[e]) begin
             event_item=tr.events[e];
-            if(event_item.kind==CMO_PATH_DCACHE_TL_A) begin
-                source='0;
-                source.source_id=event_item.id;
-                source.accept_sample=tr.sample_seq;
-                source.line_addr={event_item.addr[63:6],6'b0};
-                if(mem_access_base_sequence::find_l2_response_at_accept(tr.sample_seq,
-                        10'(event_item.id),1'b0,token) &&
-                    mem_access_base_sequence::query_l2_response_history(token,
-                        mem_access_base_sequence::mem_addr_t'(event_item.addr),tr.sample_seq,2'b01,response,available) && response.valid) begin
-                    source.valid=1;
-                    source.token=token;
-                    source.line_addr={event_item.addr[63:6],6'b0};
-                    source.accept_sample=tr.sample_seq;
-                    source.generation=response.source_generation;
-                end
-                transport_by_source[event_item.id]=source;
+            if(event_item.valid && int'(event_item.port_id)<CMO_PATH_LOAD_PORTS) begin
+                case(event_item.kind)
+                    CMO_PATH_LOAD_FORWARD_SOURCE: begin
+                        s1_event[int'(event_item.port_id)]=event_item;
+                        s1_owner[int'(event_item.port_id)]=observe_owner(event_item);
+                    end
+                    CMO_PATH_LOAD_S2: begin
+                        s2_event[int'(event_item.port_id)]=event_item;
+                        s2_owner[int'(event_item.port_id)]=observe_owner(event_item);
+                    end
+                    CMO_PATH_LOAD_S3: begin
+                        s3_owner[int'(event_item.port_id)]=observe_owner(event_item);
+                    end
+                    default: begin end
+                endcase
             end
-            if(event_item.kind==CMO_PATH_DCACHE_TL_D_OFFER) offer=event_item;
         end
+        // 内D只与本拍开始时旧队首比较；所有旧读端完成之前不得pop或接纳新外A。
+        foreach(tr.events[e]) if(tr.events[e].kind==CMO_PATH_DCACHE_TL_D_OFFER)
+            offer=tr.events[e];
+        old_buffer_size=buffered_d.size();
+        inner_matches=validate_inner_offer(offer,tr.sample_seq);
         // 先建立当前写版本，供同拍S0旁路引用；expected由已冻结S3来源提供。
         foreach(tr.events[e]) begin
             event_item=tr.events[e];
@@ -559,9 +801,7 @@ class rm_dcache_error_observer;
             event_item=tr.events[e];
             if(event_item.kind==CMO_PATH_MAIN_PIPE_REFILL && event_item.qual[0]) begin
                 refill=unknown_origin(tr.sample_seq);
-                if(transport_by_source.exists(event_item.id))
-                    refill=resolve_delivered(source_identity(event_item.id),event_item.addr,
-                        tr.sample_seq,1'b1);
+                refill=resolve_internal_delivered(event_item.id,event_item.addr,tr.sample_seq,1'b1);
                 check_raw("MainPipe.refill",refill,event_item.raw);
                 next_main_s3_refill=refill;
             end
@@ -571,78 +811,117 @@ class rm_dcache_error_observer;
             event_item=tr.events[e];
             if(event_item.kind==CMO_PATH_LOAD_FORWARD_SOURCE && int'(event_item.port_id)<CMO_PATH_LOAD_PORTS) begin
                 next_forward[int'(event_item.port_id)].valid=1;
-                next_forward[int'(event_item.port_id)].owner=observe_owner(event_item);
+                next_forward[int'(event_item.port_id)].owner=s1_owner[int'(event_item.port_id)];
+                next_forward[int'(event_item.port_id)].uop=event_item.op;
                 next_forward[int'(event_item.port_id)].sample=tr.sample_seq;
                 next_forward[int'(event_item.port_id)].direct=unknown_origin(tr.sample_seq);
                 next_forward[int'(event_item.port_id)].mshr=unknown_origin(tr.sample_seq);
-                if(transport_by_source.exists(event_item.id)) begin
-                    source=source_identity(event_item.id);
-                    next_forward[int'(event_item.port_id)].mshr=resolve_delivered(source,event_item.addr,
-                        tr.sample_seq-1,1'b0);
-                    if(event_item.qual[0] && event_item.qual[1] && event_item.aux==event_item.id &&
-                        offer.valid && offer.id==event_item.aux)
-                        next_forward[int'(event_item.port_id)].direct=resolve_offer(source,offer,
+                next_forward[int'(event_item.port_id)].mshr=resolve_internal_delivered(event_item.id,
+                    event_item.addr,tr.sample_seq-1,1'b0);
+                if(event_item.qual[0] && event_item.qual[1] && event_item.aux==event_item.id &&
+                    inner_matches && offer.valid && offer.id==event_item.aux)
+                    begin
+                        next_forward[int'(event_item.port_id)].direct=resolve_buffer_offer(buffered_d[0],offer,
                             event_item.addr,tr.sample_seq);
-                end
+                        next_forward[int'(event_item.port_id)].direct_bus=buffered_d[0].origin;
+                    end
             end
         end
-        // S2独立贡献合并后随真实fire推进，不因数据选择或SC失败关闭其它有效错误输入。
-        foreach(tr.events[e]) begin
-            event_item=tr.events[e];
-            if(event_item.kind==CMO_PATH_LOAD_S2 && int'(event_item.port_id)<CMO_PATH_LOAD_PORTS && event_item.qual[5]) begin
+        // 抽象职责：S2消费旧fast项并合并本拍有效forward贡献；S1再把旧项推进到空出的S2。
+        // 优先级为S2清旧、S1入队、下方S3入队；stall仅保留同身份同uop的fast项。
+        foreach(next_fast_s2[p]) begin
+            event_item=s2_event[p];
+            owner=s2_owner[p];
+            if(event_item.valid && event_item.qual[7] &&
+                matches_load(fast_s2[p],event_item,owner) && !event_item.qual[5] && !event_item.qual[6])
+                next_fast_s2[p]=fast_s2[p];
+            if(event_item.valid && event_item.qual[5] && !event_item.qual[6]) begin
                 combined='0;
                 combined.valid=1;
-                combined.proven=1;
-                combined.owner=forward_pending[int'(event_item.port_id)].owner;
+                combined.proven=owner.valid;
+                combined.owner=owner;
+                combined.uop=event_item.op;
+                if(event_item.qual[7]) begin
+                    if(matches_load(fast_s2[p],event_item,owner)) combined=fast_s2[p];
+                    else combined.proven=0;
+                end
                 combined.sample=tr.sample_seq;
                 combined.data_sample=tr.sample_seq;
                 combined.is_prefetch=!event_item.qual[3];
-                if(!combined.owner.valid || combined.owner.rob!=event_item.rob ||
-                    combined.owner.lq!=event_item.lq) begin
-                    combined.owner=observe_owner(event_item);
-                    combined.proven=!(event_item.qual[0]||event_item.qual[1]);
-                end
-                if(event_item.qual[2]&&event_item.qual[3]&&event_item.qual[4]&&!event_item.qual[6]) begin
+                combined.paddr=event_item.addr;
+                combined.byte_mask=event_item.mask[15:0];
+                // forward是前一拍S1每拍冻结的来源，不能借fast停顿项的资格证明新增贡献。
+                forward_matches=forward_pending[p].valid &&
+                    forward_pending[p].sample+1==tr.sample_seq &&
+                    same_load_owner(forward_pending[p].owner,owner) &&
+                    forward_pending[p].uop==event_item.op;
+                if(event_item.qual[2]&&event_item.qual[3]&&event_item.qual[4]) begin
                     if(event_item.qual[0]) begin
-                        selected=forward_pending[int'(event_item.port_id)].direct;
-                        combined.proven&=selected.proven;
-                        combined.raw|=selected.raw;
-                        combined.expected_load_af|=selected.raw[1];
-                        combined.expected_load_he|=selected.raw[0]&&!selected.raw[1];
-                        check_raw("Load.S2.direct",selected,event_item.raw);
+                        selected=forward_matches ? forward_pending[p].direct : unknown_origin(tr.sample_seq);
+                        combined=merge_load_origin(combined,selected);
+                        // 架构贡献可能因异行被排除，实际流水raw始终与独立总线答案比较。
+                        check_raw("Load.S2.direct",forward_matches && forward_pending[p].direct_bus.valid ?
+                            forward_pending[p].direct_bus : selected,event_item.raw);
                     end
                     if(event_item.qual[1]) begin
-                        selected=forward_pending[int'(event_item.port_id)].mshr;
-                        combined.proven&=selected.proven;
-                        combined.raw|=selected.raw;
-                        combined.expected_load_af|=selected.raw[1];
-                        combined.expected_load_he|=selected.raw[0]&&!selected.raw[1];
+                        selected=forward_matches ? forward_pending[p].mshr : unknown_origin(tr.sample_seq);
+                        combined=merge_load_origin(combined,selected);
                         check_raw("Load.S2.mshr",selected,event_item.raw_extra);
                     end
                 end
-                next_load_s2[int'(event_item.port_id)]=combined;
-                has_next_load_s2[int'(event_item.port_id)]=1;
+                next_load_s2[p]=combined;
+            end
+        end
+        foreach(next_fast_s1[p]) begin
+            event_item=s1_event[p];
+            owner=s1_owner[p];
+            if(event_item.valid && !event_item.qual[4]) begin
+                if(event_item.qual[3]) begin
+                    // 出队默认清S1；普通S1推进必须覆盖为无fast项。
+                    next_fast_s2[p]='0;
+                    if(event_item.qual[5]) begin
+                        combined='0;
+                        combined.valid=1;
+                        combined.owner=owner;
+                        combined.uop=event_item.op;
+                        if(matches_load(fast_s1[p],event_item,owner)) combined=fast_s1[p];
+                        combined.sample=tr.sample_seq;
+                        next_fast_s2[p]=combined;
+                    end
+                end else if(event_item.qual[5] && matches_load(fast_s1[p],event_item,owner))
+                    next_fast_s1[p]=fast_s1[p];
             end
         end
         // 最终S3有效输出建立可查询事实；owner保留在S2接受时的epoch，不从最终exception倒推。
         foreach(tr.events[e]) begin
             event_item=tr.events[e];
             case(event_item.kind)
-                CMO_PATH_LOAD_S3: if(int'(event_item.port_id)<CMO_PATH_LOAD_PORTS &&
-                    ((event_item.qual[3]&&event_item.qual[4]) ||
-                     (event_item.qual[6]&&event_item.qual[7]&&event_item.qual[8]&&event_item.qual[9]))) begin
-                    combined=load_s2_pending[int'(event_item.port_id)];
-                    if(!combined.owner.valid || combined.owner.rob!=event_item.rob ||
-                        combined.owner.lq!=event_item.lq) begin
-                        combined='0;
-                        combined.owner=observe_owner(event_item);
+                CMO_PATH_LOAD_S3: if(int'(event_item.port_id)<CMO_PATH_LOAD_PORTS) begin
+                    owner=s3_owner[int'(event_item.port_id)];
+                    base='0;
+                    base.valid=1;
+                    base.owner=owner;
+                    base.uop=event_item.op;
+                    if(matches_load(load_s2_pending[int'(event_item.port_id)],event_item,owner))
+                        base=load_s2_pending[int'(event_item.port_id)];
+                    // 实际S3停顿时保留旧来源；出队/取消/空级清旧，新S2入队始终优先。
+                    completed=(event_item.qual[3]&&event_item.qual[4]) ||
+                        (event_item.qual[6]&&event_item.qual[7]&&event_item.qual[8]&&event_item.qual[9]);
+                    if(!event_item.qual[12] && !event_item.qual[13] && !completed && !event_item.qual[11] &&
+                        matches_load(load_s2_pending[int'(event_item.port_id)],event_item,owner) &&
+                        !next_load_s2[int'(event_item.port_id)].valid)
+                        next_load_s2[int'(event_item.port_id)]=base;
+                    // fast仅运输s3_in的base；延迟hit属于最终输出，不能污染fast payload或其proven。
+                    // 真实S0接受优先于旧级取消，新项是否取消由随后真实S1 kill决定。
+                    if(event_item.qual[11]) begin
+                        base.sample=tr.sample_seq;
+                        next_fast_s1[int'(event_item.port_id)]=base;
                     end
+                    if(event_item.qual[13] || !completed) continue;
+                    combined=base;
                     if(event_item.qual[0]&&event_item.qual[1]&&event_item.qual[2]) begin
                         selected=event_item.qual[5] ? hit_delay2[int'(event_item.port_id)] : clean_origin(tr.sample_seq);
-                        combined.proven&=selected.proven;
-                        combined.raw|=selected.raw;
-                        combined.expected_load_af|=selected.raw[1];
-                        combined.expected_load_he|=selected.raw[0]&&!selected.raw[1];
+                        combined=merge_load_origin(combined,selected);
                         check_raw("Load.S3.hit",selected,event_item.raw);
                     end
                     combined.valid=1;
@@ -758,17 +1037,48 @@ class rm_dcache_error_observer;
             hit_delay2[p]=hit_delay1[p];
             hit_delay1[p]=next_hit[p];
             forward_pending[p]=next_forward[p];
-            if(has_next_load_s2[p]) load_s2_pending[p]=next_load_s2[p];
+            load_s2_pending[p]=next_load_s2[p];
+            fast_s1[p]=next_fast_s1[p];
+            fast_s2[p]=next_fast_s2[p];
         end
-        // 最后推进真实D.fire beat计数；同拍direct offer使用计数推进前的物理beat。
+        // 所有读端已取旧内态，随后真实内fire推进；空push不能成为本拍offer。
+        if(offer.valid && offer.qual[1] && buffered_d.size()!=0) begin
+            popped_item=buffered_d.pop_front();
+            if(inner_matches) record_inner_delivery(popped_item,tr.sample_seq);
+        end
+        // 外D按旧外source冻结后入队；旧满时真实enq_ready为0，即使同拍pop也不允许fire。
         foreach(tr.events[e]) begin
             event_item=tr.events[e];
-            if(event_item.kind==CMO_PATH_DCACHE_TL_D && transport_by_source.exists(event_item.id)) begin
-                source=source_identity(event_item.id);
-                if(event_item.op==9'd5 && !validate_prefetch_grant(source,event_item,tr.sample_seq))
-                    fail("RM_PREFETCH_TOKEN",$sformatf("GrantData独立token/beat/raw不匹配 source=%0d token=%0d beat=%0d sample=%0d",
-                        event_item.id,source.token,source.fired_beats,tr.sample_seq));
-                if(event_item.op==9'd5) source.fired_beats++;
+            if(event_item.valid && event_item.kind==CMO_PATH_DCACHE_TL_D) begin
+                outer_item=freeze_outer_d(event_item,tr.sample_seq);
+                if(old_buffer_size>=2)
+                    fail("RM_D_BUFFER_ORDER","非pipe D缓冲旧满时出现外D.fire");
+                else buffered_d.push_back(outer_item);
+                if(event_item.op==9'd4 || event_item.op==9'd5) begin
+                    source=outer_item.source;
+                    source.fired_beats++;
+                    transport_by_source[event_item.id]=source;
+                end
+            end
+        end
+        // 新外A最后登记，允许旧内D与同号新A重叠；不改已冻结FIFO和内部消费表。
+        foreach(tr.events[e]) begin
+            event_item=tr.events[e];
+            if(event_item.kind==CMO_PATH_DCACHE_TL_A) begin
+                source='0;
+                source.source_id=event_item.id;
+                source.accept_sample=tr.sample_seq;
+                source.line_addr={event_item.addr[63:6],6'b0};
+                if(mem_access_base_sequence::find_l2_response_at_accept(tr.sample_seq,
+                        10'(event_item.id),1'b0,token) &&
+                    mem_access_base_sequence::query_l2_response_history(token,
+                        mem_access_base_sequence::mem_addr_t'(event_item.addr),tr.sample_seq,2'b01,response,available) && response.valid) begin
+                    source.valid=1;
+                    source.token=token;
+                    source.line_addr={event_item.addr[63:6],6'b0};
+                    source.accept_sample=tr.sample_seq;
+                    source.generation=response.source_generation;
+                end
                 transport_by_source[event_item.id]=source;
             end
         end
@@ -883,6 +1193,34 @@ class rm_dcache_error_observer;
         return 1;
     endfunction
 
+endclass
+
+// 仅soft test使用的身份夹具：由场景显式登记只读归属，不依赖真实DUT主表。
+// 不更改生产实例查询；可独立构造UID/epoch/指针复用，验证旧来源绝不重绑。
+class rm_dcache_error_observer_soft_fixture extends rm_dcache_error_observer;
+    owner_t owner_by_rob[bit [8:0]];
+    // 负向soft场景只捕获指定来源错误；其他报错仍走生产UVM错误路径。
+    bit capture_failures;
+    int unsigned captured_failures;
+    string captured_id;
+    virtual function void fail(input string report_id,input string detail);
+        if(capture_failures) begin
+            captured_failures++;
+            captured_id=report_id;
+        end else super.fail(report_id,detail);
+    endfunction
+    function new();
+        super.new();
+        initialized=1;
+    endfunction
+    virtual function owner_t observe_owner(input cmo_path_probe_t event_item);
+        owner_t result;
+        result='0;
+        if(!event_item.owner_valid || !owner_by_rob.exists(event_item.rob)) return result;
+        result=owner_by_rob[event_item.rob];
+        if(result.lq!=event_item.lq) return '0;
+        return result;
+    endfunction
 endclass
 
 // 仅software-only测试调用；测试前重置独立L2历史，禁止在真实DUT运行期调用。
@@ -1013,8 +1351,492 @@ class rm_dcache_error_observer_soft_test;
         return 1;
     endfunction
 
+    // 抽象职责：构造明确的动态身份和独立消费贡献，供边界测试驱动真实observer入口。
+    static function rm_dcache_error_observer::owner_t load_owner(input int unsigned n);
+        rm_dcache_error_observer::owner_t result;
+        result='0;result.valid=1;result.uid=300+n;result.epoch=7;
+        result.rob=9'h30+9'(n);result.lq=8'h20+8'(n);
+        return result;
+    endfunction
+    static function rm_dcache_error_observer::consumption_t load_contribution(
+        input rm_dcache_error_observer::owner_t owner,input bit [1:0] raw,input bit [8:0] uop=3);
+        rm_dcache_error_observer::consumption_t result;
+        result='0;result.valid=1;result.proven=1;result.owner=owner;result.uop=uop;
+        result.raw=raw;result.expected_load_af=raw[1];result.expected_load_he=raw[0]&&!raw[1];
+        result.paddr=64'h80000000;result.byte_mask=16'hff;
+        return result;
+    endfunction
+    static function cmo_path_probe_t load_probe(input int unsigned stage,
+        input rm_dcache_error_observer::owner_t owner,input bit [15:0] qual,input bit [8:0] uop=3);
+        cmo_path_probe_t result;
+        result='0;result.valid=1;result.owner_valid=1;result.rob=owner.rob;result.lq=owner.lq;
+        result.op=uop;result.qual=qual;result.addr=64'h80000000;result.mask=64'hff;
+        case(stage)
+            1: result.kind=CMO_PATH_LOAD_FORWARD_SOURCE;
+            2: result.kind=CMO_PATH_LOAD_S2;
+            default: result.kind=CMO_PATH_LOAD_S3;
+        endcase
+        return result;
+    endfunction
+    // 抽象职责：建立一份已独立证明的前拍forward快照，单独测试继承与新增贡献的资格相交。
+    static function void seed_forward(input rm_dcache_error_observer observer,
+        input rm_dcache_error_observer::owner_t owner,input longint unsigned sample,
+        input bit [1:0] direct_raw,input bit [1:0] mshr_raw,input bit [8:0] uop=3);
+        observer.forward_pending[0]='0;
+        observer.forward_pending[0].valid=1;observer.forward_pending[0].owner=owner;
+        observer.forward_pending[0].sample=sample;observer.forward_pending[0].uop=uop;
+        observer.forward_pending[0].direct=observer.clean_origin(sample);
+        observer.forward_pending[0].direct.raw=direct_raw;
+        observer.forward_pending[0].mshr=observer.clean_origin(sample);
+        observer.forward_pending[0].mshr.raw=mshr_raw;
+    endfunction
+
+    // 抽象职责：用相邻A/B快重试检查两位置容量、同拍旧S3/新S2及AF/HE逐来源合并。
+    static function bit test_fast_continuous(output string detail);
+        rm_dcache_error_observer_soft_fixture o;
+        rm_dcache_error_observer::owner_t a,b;
+        rm_dcache_error_observer::consumption_t fact;
+        cmo_path_agent_xaction tr;
+        cmo_path_probe_t e;
+        o=new();a=load_owner(0);b=load_owner(1);
+        o.owner_by_rob[a.rob]=a;o.owner_by_rob[b.rob]=b;
+        o.watermark=99;o.load_s2_pending[0]=load_contribution(a,2'b11);
+        seed_forward(o,b,99,2'b01,0);
+        tr=batch(100);tr.events.push_back(load_probe(3,a,16'h0807));
+        e=load_probe(2,b,16'h003d);e.raw=1;tr.events.push_back(e);o.observe_batch(tr);
+        if(!o.fast_s1[0].proven || o.fast_s1[0].owner!=a || o.load_s2_pending[0].owner!=b) begin
+            detail="A接受与B首轮S2同拍身份混淆";return 0;
+        end
+        tr=batch(101);tr.events.push_back(load_probe(3,b,16'h0807));
+        tr.events.push_back(load_probe(1,a,16'h0028));o.observe_batch(tr);
+        if(o.fast_s1[0].owner!=b || o.fast_s2[0].owner!=a || !o.fast_s2[0].proven) begin
+            detail="连续A/B fast容量或S1出队/新接受优先级错误";return 0;
+        end
+        // A原有denied+corrupt映射AF，本次独立corrupt-only再贡献HE。
+        seed_forward(o,a,101,2'b01,0);
+        tr=batch(102);e=load_probe(2,a,16'h00bd);e.raw=1;tr.events.push_back(e);
+        tr.events.push_back(load_probe(1,b,16'h0028));o.observe_batch(tr);
+        if(o.fast_s1[0].valid || o.fast_s2[0].owner!=b || o.load_s2_pending[0].owner!=a) begin
+            detail="A重试S2消费和B搬运冲突";return 0;
+        end
+        tr=batch(103);tr.events.push_back(load_probe(3,a,16'h001f));
+        tr.events.push_back(load_probe(2,b,16'h00bc));o.observe_batch(tr);
+        if(o.fast_s2[0].valid || !o.load_fact_by_owner.exists(o.owner_key(a.uid,a.epoch))) begin
+            detail="A完成或S2消费后清除失败";return 0;
+        end
+        fact=o.load_fact_by_owner[o.owner_key(a.uid,a.epoch)];
+        if(!fact.proven || !fact.expected_load_af || !fact.expected_load_he || fact.raw!=3) begin
+            detail="fast继承AF与新增HE未分别OR";return 0;
+        end
+        tr=batch(104);tr.events.push_back(load_probe(3,b,16'h001f));o.observe_batch(tr);
+        fact=o.load_fact_by_owner[o.owner_key(b.uid,b.epoch)];
+        if(!fact.proven || fact.expected_load_af || !fact.expected_load_he || fact.raw!=1 ||
+            o.load_s2_pending[0].valid) begin detail="B终态或旧S3来源消费清除失败";return 0;end
+        // 同身份后续普通完成没有新的S2，不能复用已消费来源。
+        tr=batch(105);tr.events.push_back(load_probe(3,b,16'h001f));o.observe_batch(tr);
+        if(o.load_fact_by_owner[o.owner_key(b.uid,b.epoch)].proven) begin
+            detail="后续普通执行复用了旧S3来源";return 0;
+        end
+        detail="连续A/B及逐来源AF/HE通过";return 1;
+    endfunction
+
+    // 抽象职责：检查final与base独立、缺hit不污染fast、真实S3停顿与缺批次不混淆。
+    static function bit test_fast_base_lifetime(output string detail);
+        rm_dcache_error_observer_soft_fixture o;
+        rm_dcache_error_observer::owner_t a;
+        rm_dcache_error_observer::consumption_t fact;
+        cmo_path_agent_xaction tr;
+        cmo_path_probe_t e;
+        a=load_owner(0);
+        for(int unsigned mode=0;mode<3;mode++) begin
+            o=new();o.owner_by_rob[a.rob]=a;o.watermark=199;
+            o.load_s2_pending[0]=load_contribution(a,0);
+            o.hit_delay2[0]=mode==1 ? o.unknown_origin(200) : o.clean_origin(200);
+            if(mode==0) o.hit_delay2[0].raw=1;
+            tr=batch(200);e=load_probe(3,a,16'h083f);e.raw=mode==0 ? 1 : 0;
+            if(mode==2) o.load_s2_pending[0]='0;
+            tr.events.push_back(e);o.observe_batch(tr);
+            fact=o.load_fact_by_owner[o.owner_key(a.uid,a.epoch)];
+            if(o.fast_s1[0].raw!=0 || o.fast_s1[0].expected_load_he ||
+                o.fast_s1[0].proven!=(mode!=2) || fact.proven!=(mode==0) ||
+                (mode==0 && !fact.expected_load_he)) begin
+                detail=$sformatf("base/final、同时完成/接受或缺来源错误 mode=%0d",mode);return 0;
+            end
+        end
+        // 完整连续批次中的真实S3停顿可保留，不依赖固定sample期限。
+        o=new();o.owner_by_rob[a.rob]=a;o.watermark=209;
+        o.load_s2_pending[0]=load_contribution(a,2'b11);
+        for(int unsigned i=0;i<4;i++) begin
+            tr=batch(210+i);tr.events.push_back(load_probe(3,a,16'h0007));o.observe_batch(tr);
+            if(!o.load_s2_pending[0].proven) begin detail="真实S3停顿丢失来源";return 0;end
+        end
+        tr=batch(214);tr.events.push_back(load_probe(3,a,16'h0807));o.observe_batch(tr);
+        if(!o.fast_s1[0].proven) begin detail="S3停顿后fast接受未继承base";return 0;end
+        // 无事件的完整批次表示空S1，必须清旧项。
+        o.observe_batch(batch(215));
+        if(o.fast_s1[0].valid) begin detail="完整空级未清fast S1";return 0;end
+        o.fast_s1[0]=load_contribution(a,2'b11);
+        // 缺整批：即使当前身份相同，也不能证明跨缺口的物理链。
+        o.capture_failures=1;
+        tr=batch(217);tr.events.push_back(load_probe(1,a,16'h0028));o.observe_batch(tr);
+        o.capture_failures=0;
+        if(o.captured_failures!=1 || o.captured_id!="RM_D_BUFFER_SAMPLE_GAP") begin
+            detail="缺整批未明确报告来源采样错误";return 0;
+        end
+        if(!o.fast_s2[0].valid || o.fast_s2[0].proven || o.fast_s2[0].raw!=0) begin
+            detail="缺整批后同身份重新获得来源证明";return 0;
+        end
+        // S3真实出队但没有发布终态也必须清来源。
+        o.load_s2_pending[0]=load_contribution(a,1);
+        tr=batch(218);tr.events.push_back(load_probe(3,a,16'h1007));o.observe_batch(tr);
+        if(o.load_s2_pending[0].valid) begin detail="S3可出队未清旧来源";return 0;end
+        o.load_s2_pending[0]=load_contribution(a,1);
+        tr=batch(219);tr.events.push_back(load_probe(3,a,16'h201f));o.observe_batch(tr);
+        if(o.fast_s1[0].valid || o.load_s2_pending[0].valid) begin
+            detail="无新接受时S3 kill仍保留旧来源";return 0;
+        end
+        o.load_s2_pending[0]=load_contribution(a,1);
+        tr=batch(220);tr.events.push_back(load_probe(3,a,16'h2807));o.observe_batch(tr);
+        if(!o.fast_s1[0].valid || !o.fast_s1[0].proven || o.load_s2_pending[0].valid) begin
+            detail="旧S3取消误伤真实S0新接受";return 0;
+        end
+        tr=batch(221);tr.events.push_back(load_probe(1,a,16'h0030));o.observe_batch(tr);
+        if(o.fast_s1[0].valid || o.fast_s2[0].valid) begin detail="新接受的实际S1 kill未清运输";return 0;end
+        detail="base/final与S3生命周期通过";return 1;
+    endfunction
+
+    // 抽象职责：在真实S1/S2多拍停顿后检查推进、kill及新增direct/MSHR来源必须各自有证据。
+    static function bit test_fast_stall_kill(output string detail);
+        rm_dcache_error_observer_soft_fixture o;
+        rm_dcache_error_observer::owner_t a,b;
+        rm_dcache_error_observer::consumption_t fact;
+        cmo_path_agent_xaction tr;
+        cmo_path_probe_t e;
+        a=load_owner(0);b=load_owner(1);
+        o=new();o.owner_by_rob[a.rob]=a;o.owner_by_rob[b.rob]=b;o.watermark=299;
+        o.fast_s1[0]=load_contribution(a,2'b11);
+        for(int unsigned i=0;i<3;i++) begin
+            tr=batch(300+i);tr.events.push_back(load_probe(1,a,16'h0020));o.observe_batch(tr);
+            if(!o.fast_s1[0].proven || o.fast_s2[0].valid) begin detail="S1 stall运输错误";return 0;end
+        end
+        tr=batch(303);tr.events.push_back(load_probe(1,a,16'h0028));o.observe_batch(tr);
+        if(o.fast_s1[0].valid || !o.fast_s2[0].proven) begin detail="S1 fire未清旧项或未搬运";return 0;end
+        for(int unsigned mode=0;mode<9;mode++) begin
+            o=new();o.owner_by_rob[a.rob]=a;o.owner_by_rob[b.rob]=b;o.watermark=309;
+            o.fast_s2[0]=load_contribution(a,2'b11);
+            // 邻近S1是B，逐拍forward快照必须按B更新，不能冒充停顿在S2的A。
+            for(int unsigned i=0;i<3;i++) begin
+                tr=batch(310+i);tr.events.push_back(load_probe(2,a,16'h009c));
+                tr.events.push_back(load_probe(1,b,16'h0000));o.observe_batch(tr);
+                if(!o.fast_s2[0].proven || o.fast_s2[0].owner!=a) begin detail="S2 stall丢失运输";return 0;end
+            end
+            if(mode>=1) seed_forward(o,a,312,1,1);
+            case(mode)
+                2: o.forward_pending[0].owner=b;
+                3: o.forward_pending[0].uop=4;
+                4: o.forward_pending[0].sample=311;
+                5: o.forward_pending[0].valid=0;
+                6: o.forward_pending[0].direct=o.unknown_origin(312);
+                7: o.forward_pending[0].mshr=o.unknown_origin(312);
+                8: o.forward_pending[0].owner.epoch++;
+                default: begin end
+            endcase
+            tr=batch(313);e=load_probe(2,a,16'h00bf);e.raw=1;e.raw_extra=1;
+            tr.events.push_back(e);o.observe_batch(tr);fact=o.load_s2_pending[0];
+            if(o.fast_s2[0].valid || fact.proven!=(mode==1) ||
+                !fact.expected_load_af || (mode==1 && !fact.expected_load_he)) begin
+                detail=$sformatf("S2停顿后新增来源资格错误 mode=%0d",mode);return 0;
+            end
+        end
+        // S1旧项kill不能删除同拍S3新接受；S2 kill不能删除S1同拍新入队。
+        o=new();o.owner_by_rob[a.rob]=a;o.owner_by_rob[b.rob]=b;o.watermark=319;
+        o.fast_s1[0]=load_contribution(b,1);o.load_s2_pending[0]=load_contribution(a,2'b11);
+        tr=batch(320);tr.events.push_back(load_probe(1,b,16'h0030));
+        tr.events.push_back(load_probe(3,a,16'h0807));o.observe_batch(tr);
+        if(o.fast_s1[0].owner!=a || !o.fast_s1[0].proven || o.fast_s2[0].valid) begin
+            detail="S1 younger kill误伤同拍新接受older";return 0;
+        end
+        o.fast_s2[0]=load_contribution(b,1);
+        tr=batch(321);tr.events.push_back(load_probe(2,b,16'h00fc));
+        tr.events.push_back(load_probe(1,a,16'h0028));o.observe_batch(tr);
+        if(o.fast_s1[0].valid || o.fast_s2[0].owner!=a || !o.fast_s2[0].proven ||
+            o.load_s2_pending[0].valid) begin detail="S2 kill与S1新入队优先级错误";return 0;end
+        // 另一lane取消不应清除older运输；同lane空S1不影响S2合法stall。
+        tr=batch(322);tr.events.push_back(load_probe(2,a,16'h009c));
+        e=load_probe(1,b,16'h0030);e.port_id=1;tr.events.push_back(e);o.observe_batch(tr);
+        if(!o.fast_s2[0].proven) begin detail="其它lane取消误伤older";return 0;end
+        tr=batch(323);tr.events.push_back(load_probe(2,a,16'h00fc));o.observe_batch(tr);
+        if(o.fast_s2[0].valid || o.load_s2_pending[0].valid) begin detail="S2 kill产生消费事实";return 0;end
+        detail="S1/S2停顿、新增来源、kill及入队优先级通过";return 1;
+    endfunction
+
+    // 抽象职责：按身份每一维构造复用/错配，验证普通重发隔离及reset/精确owner释放。
+    static function bit test_fast_owner_isolation(output string detail);
+        rm_dcache_error_observer_soft_fixture o;
+        rm_dcache_error_observer::owner_t a,b,current_owner;
+        rm_dcache_error_observer::consumption_t fact;
+        cmo_path_agent_xaction tr;
+        cmo_path_probe_t e;
+        a=load_owner(0);b=load_owner(1);
+        for(int unsigned stage=1;stage<=3;stage++) begin
+            for(int unsigned mode=0;mode<11;mode++) begin
+                o=new();o.watermark=399;current_owner=a;
+                case(mode)
+                    1: current_owner.uid++;
+                    2: current_owner.epoch++;
+                    3: current_owner.rob[8]=!current_owner.rob[8];
+                    4: current_owner.rob[7:0]++;
+                    5: current_owner.lq[7]=!current_owner.lq[7];
+                    6: current_owner.lq[6:0]++;
+                    8: current_owner.valid=0;
+                    default: begin end
+                endcase
+                o.owner_by_rob[current_owner.rob]=current_owner;
+                fact=load_contribution(a,2'b11);
+                if(mode==9) fact='0;
+                if(stage==1) o.fast_s1[0]=fact;
+                if(stage==2) o.fast_s2[0]=fact;
+                if(stage==3) o.load_s2_pending[0]=fact;
+                e=load_probe(stage,current_owner,stage==1 ? 16'h0028 : stage==2 ? 16'h00bc : 16'h081f);
+                if(mode==7) e.op=4;
+                // 普通同身份重发：S1/S2不能继承fast；S3则模拟旧S2已被消费后的重发。
+                if(mode==10) begin
+                    if(stage==1) e.qual[5]=0;
+                    if(stage==2) e.qual[7]=0;
+                    if(stage==3) o.load_s2_pending[0]='0;
+                end
+                tr=batch(400);tr.events.push_back(e);o.observe_batch(tr);
+                if(stage==1) fact=o.fast_s2[0];
+                if(stage==2) fact=o.load_s2_pending[0];
+                if(stage==3) fact=o.fast_s1[0];
+                if(mode==0) begin
+                    if(!fact.proven || fact.raw!=3 || fact.owner!=a) begin
+                        detail=$sformatf("同身份正向资格失败 stage=%0d",stage);return 0;
+                    end
+                end else if(mode==10 && stage<3) begin
+                    if((stage==1 && fact.valid) || (stage==2 && (!fact.proven || fact.raw!=0))) begin
+                        detail="普通同身份重发继承了fast历史";return 0;
+                    end
+                end else if(fact.proven || fact.raw!=0) begin
+                    detail=$sformatf("错配来源被继承 stage=%0d mode=%0d",stage,mode);return 0;
+                end
+                if(stage==1 && o.fast_s1[0].valid) begin detail="S1出队旧项残留";return 0;end
+            end
+        end
+        // 有fast候选但未被真正接受，以及空S3，均不得创建运输。
+        o=new();o.owner_by_rob[a.rob]=a;o.watermark=409;o.load_s2_pending[0]=load_contribution(a,3);
+        tr=batch(410);tr.events.push_back(load_probe(3,a,16'h0007));o.observe_batch(tr);
+        if(o.fast_s1[0].valid) begin detail="未接受的fast候选建立运输";return 0;end
+        o.observe_batch(batch(411));
+        if(o.load_s2_pending[0].valid) begin detail="空S3仍保留旧S2来源";return 0;end
+        o.fast_s1[0]=load_contribution(a,3);o.fast_s2[0]=load_contribution(b,1);
+        o.fast_s1[1]=load_contribution(a,3);o.fast_s1[1].owner.epoch++;
+        o.fast_s2[1]=load_contribution(a,3);
+        seed_forward(o,a,411,1,1);
+        o.load_s2_pending[0]=load_contribution(a,3);
+        o.release_completed_owner(a.uid,a.epoch);
+        if(o.fast_s1[0].valid || o.fast_s2[1].valid || o.forward_pending[0].valid ||
+            o.load_s2_pending[0].valid || !o.fast_s2[0].valid || !o.fast_s1[1].valid) begin
+            detail="精确UID/epoch release误伤其它owner或遗留旧项";return 0;
+        end
+        tr=batch(412);tr.reset_active=1;o.observe_batch(tr);
+        foreach(o.fast_s1[p]) if(o.fast_s1[p].valid || o.fast_s2[p].valid || o.load_s2_pending[p].valid) begin
+            detail="reset未清双位置及S2暂存";return 0;
+        end
+        o.fast_s1[0]=load_contribution(a,3);o.fast_s2[0]=load_contribution(b,1);
+        tr=batch(413);tr.reset_generation=1;o.observe_batch(tr);
+        if(o.fast_s1[0].valid || o.fast_s2[0].valid) begin detail="reset generation变化未清运输";return 0;end
+        o.fast_s2[0]=load_contribution(a,3);
+        tr=batch(414);tr.reset_generation=1;o.observe_batch(tr);
+        if(o.fast_s2[0].valid) begin detail="完整空S2未清运输";return 0;end
+        detail="owner各维隔离、普通重发、空级、reset/release通过";return 1;
+    endfunction
+
+    // 抽象职责：生成只含TL消息的探针，供真实observe_batch运输边界测试使用。
+    static function cmo_path_probe_t d_probe(input bit inner,input int unsigned id,
+        input bit [8:0] opcode,input bit keyword,input bit ready,input bit [1:0] raw);
+        cmo_path_probe_t result;
+        result='0;result.valid=1;result.id=id;result.op=opcode;result.raw=raw;
+        result.kind=inner ? CMO_PATH_DCACHE_TL_D_OFFER : CMO_PATH_DCACHE_TL_D;
+        result.qual[0]=keyword;result.qual[1]=ready;
+        return result;
+    endfunction
+
+    // 抽象职责：从独立响应底座构造外A接受事实，不直接写observer内部source表。
+    static function longint unsigned begin_buffer_token(input rm_dcache_error_observer o,
+        input longint unsigned sample,input int unsigned id,input bit [63:0] line,
+        input bit grant_data,input bit keyword,input bit [1:0] raw);
+        mem_access_base_sequence::l2_d_error_line_record_t choice;
+        cmo_path_probe_t e;
+        cmo_path_agent_xaction tr;
+        bit candidate;
+        longint unsigned token;
+        void'(mem_access_base_sequence::lookup_l2_line_choice(
+            mem_access_base_sequence::mem_addr_t'(line),sample,10'(id),grant_data ? 2 : 1,
+            5'd1,1,raw==0 ? mem_access_base_sequence::L2_D_ERROR_NONE :
+            raw[1] ? mem_access_base_sequence::L2_D_ERROR_DENIED : mem_access_base_sequence::L2_D_ERROR_CORRUPT,
+            candidate,choice));
+        token=mem_access_base_sequence::begin_l2_response_history(
+            mem_access_base_sequence::mem_addr_t'(line),sample,10'(id),0,grant_data ? 2 : 1,
+            4'd6,5'd1,1,raw[1],raw[0],keyword);
+        tr=batch(sample);e='0;e.valid=1;e.kind=CMO_PATH_DCACHE_TL_A;e.id=id;e.addr=line;
+        tr.events.push_back(e);o.observe_batch(tr);
+        return token;
+    endfunction
+
+    // 抽象职责：通过完整采样批次验证TLBuffer顺序、内部截止及source复用，不依赖固定延迟。
+    static function bit test_tlbuffer_transport(output string detail);
+        rm_dcache_error_observer_soft_fixture o;
+        rm_dcache_error_observer::origin_t origin;
+        rm_dcache_error_observer::owner_t owner;
+        rm_dcache_error_observer::delivered_t delivered;
+        cmo_path_agent_xaction tr;
+        cmo_path_probe_t e,offer;
+        longint unsigned token,new_token;
+        bit [63:0] line,foreign;
+        line=64'h80006000;foreign=64'h80007000;
+        mem_access_base_sequence::reset_l2_line_history();
+        o=new();owner=load_owner(9);o.owner_by_rob[owner.rob]=owner;
+        token=begin_buffer_token(o,1000,1,line,1,1,1);
+        mem_access_base_sequence::publish_l2_response_beat_history(token,0,1001);
+        tr=batch(1001);tr.events.push_back(d_probe(0,1,5,1,1,1));o.observe_batch(tr);
+        if(o.buffered_d.size()!=1 || o.delivered_by_source.exists(1)) begin
+            detail="外D入队错误地直通内部消费";return 0;
+        end
+        // 关键词首beat在高半行；stall也能冻结direct，MSHR仍不能消费该beat。
+        tr=batch(1002);offer=d_probe(1,1,5,1,0,1);tr.events.push_back(offer);
+        e=load_probe(1,owner,16'h0003);e.id=1;e.aux=1;e.addr=line+32;tr.events.push_back(e);
+        o.observe_batch(tr);
+        if(!o.forward_pending[0].direct.proven || o.forward_pending[0].direct.raw!=1 ||
+            o.forward_pending[0].mshr.proven || o.delivered_by_source.exists(1)) begin
+            detail="内stall direct或尚未内部消费边界错误";return 0;
+        end
+        origin=o.resolve_buffer_offer(o.buffered_d[0],offer,line,1002);
+        if(origin.proven) begin detail="keyword倒序首beat覆盖错误半行";return 0;end
+        // 外侧第二beat与内侧第一beat同拍；S1仍只读前拍内部已消费集合。
+        mem_access_base_sequence::publish_l2_response_beat_history(token,1,1003);
+        tr=batch(1003);offer.qual[1]=1;tr.events.push_back(offer);
+        tr.events.push_back(d_probe(0,1,5,1,1,1));
+        e.addr=line+32;tr.events.push_back(e);o.observe_batch(tr);
+        if(o.buffered_d.size()!=1 || o.forward_pending[0].mshr.proven ||
+            o.delivered_by_source[1].beat_mask!=1) begin
+            detail="同拍pop/push或读旧内部集合错误";return 0;
+        end
+        origin=o.resolve_internal_delivered(1,line,1003,0);
+        if(origin.proven) begin detail="外未来beat提前覆盖内部未消费低半行";return 0;end
+        origin=o.resolve_internal_delivered(1,line+32,1003,0);
+        if(!origin.proven || origin.raw!=1) begin detail="内部已消费高半行遗漏";return 0;end
+        mem_access_base_sequence::complete_l2_response_history(token);
+        // 同source新A必须在旧内D之后登记；旧FIFO保存token，不能重查新代次。
+        mem_access_base_sequence::register_clean_l2_access(mem_access_base_sequence::mem_addr_t'(foreign),1004,10'd1,2);
+        new_token=mem_access_base_sequence::begin_l2_response_history(
+            mem_access_base_sequence::mem_addr_t'(foreign),1004,10'd1,0,2,4'd6,5'd1,0,0,0,0);
+        tr=batch(1004);offer=d_probe(1,1,5,1,0,1);tr.events.push_back(offer);
+        e='0;e.valid=1;e.kind=CMO_PATH_DCACHE_TL_A;e.id=1;e.addr=foreign;tr.events.push_back(e);
+        o.observe_batch(tr);
+        if(o.transport_by_source[1].token!=new_token || o.buffered_d[0].source.token!=token ||
+            o.delivered_by_source[1].source.token!=token) begin detail="source复用重绑旧队首或内部代次";return 0;end
+        // 异行corrupt总线必须已证明，架构贡献独立排除；同target低半行仍贡献corrupt。
+        origin=o.resolve_buffer_offer(o.buffered_d[0],offer,foreign,1004);
+        if(!origin.proven || origin.raw!=0 || o.buffered_d[0].origin.raw!=1) begin
+            detail="异行贡献排除吞掉独立总线来源";return 0;
+        end
+        origin=o.resolve_buffer_offer(o.buffered_d[0],offer,line,1004);
+        if(!origin.proven || origin.raw!=1) begin detail="keyword第二beat低半行贡献错误";return 0;end
+        // ready=0旧head不能出队；错误raw负向必须明确报错且不能被clean排除掩盖。
+        o.capture_failures=1;tr=batch(1005);offer.raw=0;tr.events.push_back(offer);o.observe_batch(tr);
+        if(o.captured_failures!=1 || o.captured_id!="RM_D_BUFFER_ORDER" || o.buffered_d.size()!=1) begin
+            detail="错误内raw未报错或破坏stall保序";return 0;
+        end
+        o.capture_failures=0;
+        tr=batch(1006);offer.raw=1;offer.qual[1]=1;tr.events.push_back(offer);o.observe_batch(tr);
+        origin=o.resolve_internal_delivered(1,line,1006,1);
+        if(!origin.proven || origin.token!=token || o.transport_by_source[1].token!=new_token) begin
+            detail="旧token末beat内消费污染新外source或完整refill遗漏";return 0;
+        end
+        // ReleaseAck/CBOAck全程入队，只提供顺序；同号ReleaseAck不能生成A来源。
+        tr=batch(1007);tr.events.push_back(d_probe(0,1,6,0,1,0));o.observe_batch(tr);
+        tr=batch(1008);tr.events.push_back(d_probe(0,2,8,0,1,0));
+        tr.events.push_back(d_probe(1,1,6,0,0,0));o.observe_batch(tr);
+        if(o.buffered_d.size()!=2 || o.buffered_d[0].origin.valid) begin detail="非Grant未保序或生成Load来源";return 0;end
+        tr=batch(1009);tr.events.push_back(d_probe(1,1,6,0,1,0));o.observe_batch(tr);
+        tr=batch(1010);tr.events.push_back(d_probe(1,2,8,0,1,0));o.observe_batch(tr);
+        if(o.buffered_d.size()!=0 || o.delivered_by_source[1].source.token!=token) begin
+            detail="ReleaseAck同号污染Grant内部已消费代次";return 0;
+        end
+        // Grant无数据但仍携带独立错误；全行覆盖供full-overwrite refill。
+        token=begin_buffer_token(o,1011,3,64'h80008000,0,0,2);
+        mem_access_base_sequence::publish_l2_response_beat_history(token,0,1012);
+        tr=batch(1012);tr.events.push_back(d_probe(0,3,4,0,1,2));o.observe_batch(tr);
+        tr=batch(1013);tr.events.push_back(d_probe(1,3,4,0,1,2));o.observe_batch(tr);
+        origin=o.resolve_internal_delivered(3,64'h80008038,1013,1);
+        if(!origin.proven || origin.raw!=2) begin detail="Grant4独立错误或全行覆盖丢失";return 0;end
+        // 旧满即使pop也不能外fire；明确检查此非pipe协议负向。
+        tr=batch(1014);tr.events.push_back(d_probe(0,4,6,0,1,0));
+        e='0;e.valid=1;e.kind=CMO_PATH_MAIN_PIPE_REFILL;e.qual=1;e.id=3;
+        e.addr=64'h80008000;e.raw=2;tr.events.push_back(e);
+        e='0;e.valid=1;e.kind=CMO_PATH_MAIN_PIPE_S2;e.qual=1;tr.events.push_back(e);
+        o.main_s2_flag=o.clean_origin(1013);o.observe_batch(tr);
+        if(!o.main_s3_refill.proven || o.main_s3_refill.raw!=2) begin
+            detail="Grant4未进入MainPipe full-overwrite refill来源";return 0;
+        end
+        tr=batch(1015);tr.events.push_back(d_probe(1,4,6,0,0,0));
+        tr.events.push_back(d_probe(0,5,8,0,1,0));o.observe_batch(tr);
+        o.capture_failures=1;tr=batch(1016);tr.events.push_back(d_probe(1,4,6,0,1,0));
+        tr.events.push_back(d_probe(0,6,6,0,1,0));o.observe_batch(tr);
+        if(o.captured_failures!=2 || o.captured_id!="RM_D_BUFFER_ORDER" || o.buffered_d.size()!=1) begin
+            detail="旧满同拍pop错误允许pipe接受";return 0;
+        end
+        // sample缺口报告并清运输；reset无需错误，清所有代次与队列。
+        tr=batch(1018);o.observe_batch(tr);
+        if(o.captured_failures!=3 || o.captured_id!="RM_D_BUFFER_SAMPLE_GAP" ||
+            o.buffered_d.size()!=0 || o.delivered_by_source.num()!=0 || o.transport_by_source.num()!=0) begin
+            detail="采样缺口未报错或旧运输残留";return 0;
+        end
+        o.capture_failures=0;
+        tr=batch(1019);tr.events.push_back(d_probe(0,4,6,0,1,0));o.observe_batch(tr);
+        tr=batch(1020);tr.reset_active=1;o.observe_batch(tr);
+        if(o.buffered_d.size()!=0 || o.delivered_by_source.num()!=0) begin detail="reset残留D运输";return 0;end
+        // 空队列不能接纳同拍内valid；明确检查无flow，而非仅观察正常入队延后一拍。
+        o=new();o.capture_failures=1;
+        tr=batch(1100);tr.events.push_back(d_probe(0,4,6,0,1,0));
+        tr.events.push_back(d_probe(1,4,6,0,1,0));o.observe_batch(tr);
+        if(o.captured_failures!=1 || o.captured_id!="RM_D_BUFFER_ORDER" || o.buffered_d.size()!=1) begin
+            detail="空队列同拍伪直通未报错";return 0;
+        end
+        // 外D旧末beat与同source新A同拍时，push仍必须冻结旧token。
+        mem_access_base_sequence::reset_l2_line_history();o=new();
+        token=begin_buffer_token(o,1200,1,line,1,0,0);
+        mem_access_base_sequence::publish_l2_response_beat_history(token,0,1201);
+        tr=batch(1201);tr.events.push_back(d_probe(0,1,5,0,1,0));o.observe_batch(tr);
+        mem_access_base_sequence::publish_l2_response_beat_history(token,1,1202);
+        mem_access_base_sequence::complete_l2_response_history(token);
+        mem_access_base_sequence::register_clean_l2_access(mem_access_base_sequence::mem_addr_t'(foreign),1202,10'd1,2);
+        new_token=mem_access_base_sequence::begin_l2_response_history(
+            mem_access_base_sequence::mem_addr_t'(foreign),1202,10'd1,0,2,4'd6,5'd1,0,0,0,0);
+        tr=batch(1202);tr.events.push_back(d_probe(1,1,5,0,1,0));
+        tr.events.push_back(d_probe(0,1,5,0,1,0));
+        e='0;e.valid=1;e.kind=CMO_PATH_DCACHE_TL_A;e.id=1;e.addr=foreign;tr.events.push_back(e);
+        o.observe_batch(tr);
+        if(o.buffered_d[0].source.token!=token || o.buffered_d[0].beat!=1 ||
+            o.transport_by_source[1].token!=new_token) begin detail="同拍外D/新A source复用污染旧beat";return 0;end
+        offer=d_probe(1,1,5,0,0,0);
+        origin=o.resolve_buffer_offer(o.buffered_d[0],offer,foreign+32,1202);
+        if(!origin.proven || origin.raw!=0) begin detail="已证明异行clean不能排除目标贡献";return 0;end
+        // 内侧valid丢失与身份不符均明确报错，不自动重新对齐。
+        o.capture_failures=1;o.observe_batch(batch(1203));
+        if(o.captured_failures!=1 || o.captured_id!="RM_D_BUFFER_ORDER" || o.buffered_d.size()!=1) begin
+            detail="旧非空但内valid丢失未报错";return 0;
+        end
+        tr=batch(1204);offer.id=2;tr.events.push_back(offer);o.observe_batch(tr);
+        if(o.captured_failures!=2 || o.buffered_d.size()!=1) begin detail="内source错配未报错或偷换队首";return 0;end
+        detail="空入队非直通/keyword倒序/stall/同拍pop-push/内部截止/source复用/异行排除/raw负向/非Grant/Grant4/非pipe满/reset缺口通过";
+        return 1;
+    endfunction
+
     static function bit run(output string detail);
         rm_dcache_error_observer observer;
+        rm_dcache_error_observer_soft_fixture fixture;
         rm_dcache_error_observer::transport_t source,bad_source;
         rm_dcache_error_observer::origin_t origin,corrupt_origin,clean;
         rm_dcache_error_observer::owner_t old_owner,new_owner;
@@ -1030,7 +1852,8 @@ class rm_dcache_error_observer_soft_test;
         memblock_sync_pkg::memblock_cache_error_control_t csr_control;
         detail="";
         line=48'h0000_8000_0000;
-        observer=new();
+        fixture=new();
+        observer=fixture;
         mem_access_base_sequence::reset_l2_line_history();
         if(!mem_access_base_sequence::lookup_l2_line_choice(line,10,10'd1,2,5'd1,1,
             mem_access_base_sequence::L2_D_ERROR_DENIED,needs_candidate,choice)) begin
@@ -1127,6 +1950,7 @@ class rm_dcache_error_observer_soft_test;
         observer.observe_batch(tr);
         origin=observer.select_read_origin(0,1,31);
         if(!origin.proven||origin.raw!=2'b11) begin detail="S0 current写未优先于s1写旁路"; return 0; end
+        observer.observe_batch(batch(31));
         observer.committed_version[observer.slot_key(8,0)]=3;
         tr=batch(32);
         event_item.idx=8;
@@ -1158,6 +1982,12 @@ class rm_dcache_error_observer_soft_test;
         end
         // 原子最终错误必须OR refill与slot两项，miss/replay不能提前建立终态。
         observer.transport_by_source[1]=source;
+        // 此旧单元场景显式构造已内部消费状态；真实缓冲边界由下方新场景逐事件证明。
+        observer.delivered_by_source[1]='0;
+        observer.delivered_by_source[1].source=source;
+        observer.delivered_by_source[1].beat_mask=2'b11;
+        observer.delivered_by_source[1].beat0_sample=15;
+        observer.delivered_by_source[1].beat1_sample=20;
         observer.atomic_owner='0;
         observer.atomic_owner.valid=1;
         observer.atomic_owner.uid=13;
@@ -1239,8 +2069,11 @@ class rm_dcache_error_observer_soft_test;
         new_owner.uid=12;
         new_owner.rob=9'h22;
         new_owner.lq=8'h13;
+        fixture.owner_by_rob[old_owner.rob]=old_owner;
+        fixture.owner_by_rob[new_owner.rob]=new_owner;
         observer.forward_pending[0].valid=1;
         observer.forward_pending[0].owner=old_owner;
+        observer.forward_pending[0].sample=39;
         observer.forward_pending[0].direct=observer.clean_origin(39);
         observer.forward_pending[0].direct.raw=2'b11;
         observer.forward_pending[0].mshr=observer.clean_origin(39);
@@ -1249,6 +2082,7 @@ class rm_dcache_error_observer_soft_test;
         event_item='0;
         event_item.valid=1;
         event_item.kind=CMO_PATH_LOAD_S2;
+        event_item.owner_valid=1;
         event_item.rob=old_owner.rob;
         event_item.lq=old_owner.lq;
         event_item.qual=16'h003f;
@@ -1258,15 +2092,18 @@ class rm_dcache_error_observer_soft_test;
         observer.observe_batch(tr);
         observer.forward_pending[0].valid=1;
         observer.forward_pending[0].owner=new_owner;
+        observer.forward_pending[0].sample=40;
         tr=batch(41);
         event_item='0;
         event_item.valid=1;
         event_item.kind=CMO_PATH_LOAD_S3;
+        event_item.owner_valid=1;
         event_item.rob=old_owner.rob;
         event_item.lq=old_owner.lq;
         event_item.qual=16'h001f;
         tr.events.push_back(event_item);
         event_item.kind=CMO_PATH_LOAD_S2;
+        event_item.owner_valid=1;
         event_item.rob=new_owner.rob;
         event_item.lq=new_owner.lq;
         event_item.qual=16'h003c;
@@ -1288,6 +2125,7 @@ class rm_dcache_error_observer_soft_test;
         event_item='0;
         event_item.valid=1;
         event_item.kind=CMO_PATH_LOAD_S3;
+        event_item.owner_valid=1;
         event_item.rob=old_owner.rob;
         event_item.lq=old_owner.lq;
         event_item.addr=64'(line)+16'hff8;
@@ -1298,6 +2136,7 @@ class rm_dcache_error_observer_soft_test;
         if(!observer.query_first_split_error(11,3,old_owner.rob,old_owner.lq,
             64'(line)+16'hffc,4,41,42,44,expected_af,expected_he,control_sample,proven,query_detail)) begin
             // 调用上界44尚未到达水位，属于合法等待；先推进空批次。
+            observer.observe_batch(batch(43));
             tr=batch(44); observer.observe_batch(tr);
         end
         if(!observer.query_first_split_error(11,3,old_owner.rob,old_owner.lq,
@@ -1313,6 +2152,7 @@ class rm_dcache_error_observer_soft_test;
         old_owner.uid=15;
         old_owner.rob=9'h25;
         old_owner.lq=8'h15;
+        fixture.owner_by_rob[old_owner.rob]=old_owner;
         observer.load_s2_pending[0]='0;
         observer.load_s2_pending[0].valid=1;
         observer.load_s2_pending[0].proven=1;
@@ -1322,6 +2162,7 @@ class rm_dcache_error_observer_soft_test;
         event_item='0;
         event_item.valid=1;
         event_item.kind=CMO_PATH_LOAD_S3;
+        event_item.owner_valid=1;
         event_item.rob=old_owner.rob;
         event_item.lq=old_owner.lq;
         event_item.addr=64'(line)+16'hff8;
@@ -1332,6 +2173,11 @@ class rm_dcache_error_observer_soft_test;
         if(!observer.query(15,3,old_owner.rob,old_owner.lq,45,0,raw,control_sample,proven,query_detail)||proven) begin
             detail="正常split首段提前产生最终完成事实";return 0;
         end
+        // 第二段是新的真实S2消费，不能复用已被首段S3消费的valid。
+        observer.load_s2_pending[0]='0;
+        observer.load_s2_pending[0].valid=1;
+        observer.load_s2_pending[0].proven=1;
+        observer.load_s2_pending[0].owner=old_owner;
         observer.load_s2_pending[0].data_sample=45;
         tr=batch(46);
         event_item.addr=64'(line)+16'h1000;
@@ -1347,9 +2193,14 @@ class rm_dcache_error_observer_soft_test;
         if(!observer.query(99,3,0,0,46,0,raw,control_sample,proven,query_detail)||proven) begin
             detail="水位覆盖后的缺证据未明确失败"; return 0;
         end
+        if(!test_fast_continuous(query_detail)) begin detail=query_detail;return 0;end
+        if(!test_fast_base_lifetime(query_detail)) begin detail=query_detail;return 0;end
+        if(!test_fast_stall_kill(query_detail)) begin detail=query_detail;return 0;end
+        if(!test_fast_owner_isolation(query_detail)) begin detail=query_detail;return 0;end
         if(!test_atomic_registered_transport(query_detail)) begin detail=query_detail;return 0;end
         if(!test_prefetch_error_suppression(query_detail)) begin detail=query_detail;return 0;end
-        detail="direct offer/source-generation、已fire边界、逐way旁路、Main首S1保持、原子真实寄存拍/CSR/双贡献及重放、Load独立贡献及首段/正常split通过";
+        if(!test_tlbuffer_transport(query_detail)) begin detail=query_detail;return 0;end
+        detail="direct offer/source-generation、已fire边界、逐way旁路、Main首S1保持、原子真实寄存拍/CSR/双贡献及重放、Load独立贡献及首段/正常split、fast连续运输/停顿/取消/base隔离/缺证据/owner/reset/release通过";
         return 1;
     endfunction
 endclass

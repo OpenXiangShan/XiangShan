@@ -93,6 +93,7 @@ class memblock_env  extends tcnt_env_base;
     extern         function      new(string name , uvm_component parent);
     extern virtual function void build_phase(uvm_phase phase);
     extern virtual function void connect_phase(uvm_phase phase);
+    extern virtual task run_phase(uvm_phase phase);
 endclass
 
 function memblock_env::new(string name , uvm_component parent);
@@ -365,5 +366,16 @@ function void memblock_env::connect_phase(uvm_phase phase);
     end
 
 endfunction
+
+// 常驻承接真实复位，避免复位后才启动的专项 adapter 漏同步公共模型。
+task memblock_env::run_phase(uvm_phase phase);
+    super.run_phase(phase);
+    forever begin
+        // 直接等待公共状态变化；复位发布者及按代次幂等服务沿用原实现。
+        wait (memblock_sync_pkg::l2tlb_runtime_reset_active);
+        common_data_transaction::get().reset_pma_pmp_csr_replay_for_runtime_epoch();
+        wait (!memblock_sync_pkg::l2tlb_runtime_reset_active);
+    end
+endtask
 
 `endif

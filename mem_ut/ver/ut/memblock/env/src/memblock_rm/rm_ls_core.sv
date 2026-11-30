@@ -596,7 +596,10 @@ class rm_cmo_completion_actual_t;
     bit [MEMBLOCK_SQ_VALUE_W-1:0] sq_value;
     int unsigned dynamic_epoch;
     bit [8:0] fu_op_type;
-    bit source_sta0;
+    bit source_sta0; // 兼容字段，必须等于真实STA来源且lane为0。
+    bit source_sta;
+    bit [2:0] source_lane;
+    bit flush_pipe_valid;
     bit is_final;
     logic flush_pipe;
     logic [23:0] exception_vec;
@@ -606,7 +609,7 @@ class rm_cmo_completion_actual_t;
 
     function new();
         valid = 0; uid = 0; rob = '{default:'0}; sq_flag = 0; sq_value = '0;
-        dynamic_epoch = 0; fu_op_type = '0; source_sta0 = 0; is_final = 0;
+        dynamic_epoch = 0; fu_op_type = '0; source_sta0 = 0; source_sta=0; source_lane=0; flush_pipe_valid=0; is_final = 0;
         flush_pipe = 0; exception_vec = '0; sample_seq = 0;
         normal_pass = 0; fault_terminal = 0;
     endfunction
@@ -616,7 +619,8 @@ class rm_cmo_completion_actual_t;
         valid = source.valid; uid = source.uid; rob = source.rob;
         sq_flag = source.sq_flag; sq_value = source.sq_value;
         dynamic_epoch = source.dynamic_epoch; fu_op_type = source.fu_op_type;
-        source_sta0 = source.source_sta0; is_final = source.is_final;
+        source_sta0 = source.source_sta0; source_sta=source.source_sta; source_lane=source.source_lane;
+        flush_pipe_valid=source.flush_pipe_valid; is_final = source.is_final;
         flush_pipe = source.flush_pipe; exception_vec = source.exception_vec;
         sample_seq = source.sample_seq; normal_pass = source.normal_pass;
         fault_terminal = source.fault_terminal;
@@ -912,6 +916,9 @@ class rm_ls_model_t;
                 pending_cmo_actual.flush_pipe === actual.flush_pipe &&
                 pending_cmo_actual.fu_op_type == actual.fu_op_type &&
                 pending_cmo_actual.source_sta0 == actual.source_sta0 &&
+                pending_cmo_actual.source_sta == actual.source_sta &&
+                pending_cmo_actual.source_lane == actual.source_lane &&
+                pending_cmo_actual.flush_pipe_valid == actual.flush_pipe_valid &&
                 pending_cmo_actual.is_final == actual.is_final &&
                 pending_cmo_actual.normal_pass == actual.normal_pass &&
                 pending_cmo_actual.fault_terminal == actual.fault_terminal)
@@ -1794,7 +1801,7 @@ class rm_ls_model_t;
         rec.expected_exception = item.expected_exception; rec.actual_exception = commit_exception;
         if (pending_cmo_actual == null) begin
             set_error(RM_LS_ERR_CMO_ACTUAL_NOT_READY,
-                      $sformatf("uid %0d CMO final STA0 completion unavailable", item.uid));
+                      $sformatf("uid %0d CMO final STA completion unavailable", item.uid));
             return 1'b0;
         end
         actual = pending_cmo_actual;
@@ -1815,10 +1822,14 @@ class rm_ls_model_t;
              item.expected_exception != item.cmo_pre_access_exception)) begin
             rec.error_code = RM_LS_ERR_CMO_CLASSIFICATION;
             rec.detail = $sformatf("uid %0d invalid CMO final operation/data/permission/path", item.uid);
-        end else if (!actual.source_sta0 || !actual.is_final || actual.sample_seq == 0 ||
-                     actual.fu_op_type != item.op) begin
+        end else if (!actual.source_sta || !(actual.source_lane inside {0,1}) ||
+                     actual.source_sta0!=(actual.source_sta && actual.source_lane==0) ||
+                     (actual.source_lane!=0 && !(item.cmo_pre_access_exception!='0 &&
+                       actual.fault_terminal && actual.exception_vec!==24'b0 &&
+                       !$isunknown(actual.exception_vec))) ||
+                     !actual.is_final || actual.sample_seq == 0 || actual.fu_op_type != item.op) begin
             rec.error_code = RM_LS_ERR_CMO_COMPLETION_MISMATCH;
-            rec.detail = $sformatf("uid %0d lacks final owner-bound STA0 CMO result", item.uid);
+            rec.detail = $sformatf("uid %0d lacks final owner-bound STA CMO result", item.uid);
         end else if (!item.cmo_requests_validated ||
                      item.cmo_request_watermark < actual.sample_seq ||
                      (item.cmo_pre_access_exception != '0 && item.cmo_request_count != 0) ||
@@ -1837,7 +1848,7 @@ class rm_ls_model_t;
             fault_expected = item.expected_exception != '0;
             if (actual.normal_pass == actual.fault_terminal ||
                 actual.fault_terminal != fault_expected ||
-                (!fault_expected && actual.flush_pipe !== item.cmo_expect_flush_pipe)) begin
+                (!fault_expected && (!actual.flush_pipe_valid || actual.flush_pipe !== item.cmo_expect_flush_pipe))) begin
                 rec.error_code = RM_LS_ERR_CMO_COMPLETION_MISMATCH;
                 rec.detail = $sformatf("uid %0d CMO normal/fault or flushPipe mismatch", item.uid);
             end else if (item.cmo_pre_access_exception != '0) begin

@@ -45,7 +45,8 @@ class rm_cmo_core_soft_test_t;
         actual.valid = 1; actual.uid = item.uid; actual.rob = item.rob;
         actual.sq_flag = item.sq_flag; actual.sq_value = item.sq_value;
         actual.dynamic_epoch = item.dynamic_epoch; actual.fu_op_type = item.op;
-        actual.source_sta0 = 1; actual.is_final = 1;
+        actual.source_sta0 = 1; actual.source_sta=1; actual.source_lane=0;
+        actual.flush_pipe_valid=1; actual.is_final = 1;
         actual.flush_pipe = item.cmo_expect_flush_pipe;
         actual.exception_vec = item.expected_exception;
         actual.sample_seq = 20;
@@ -248,6 +249,57 @@ class rm_cmo_core_soft_test_t;
                     "real second completion must fail without effects");
     endfunction
 
+    // 抽象职责：直接检查独立前置fault的两lane资格、缺端口语义和真实完成来源，不构造DUT激励。
+    function void check_preaccess_fault_lanes();
+        bit [8:0] ops[4];
+        rm_ls_model_t model;
+        rm_ls_program_item_t item;
+        rm_cmo_completion_actual_t actual;
+        ops[0]=MEMBLOCK_LSUOP_CBO_ZERO; ops[1]=MEMBLOCK_LSUOP_CBO_CLEAN;
+        ops[2]=MEMBLOCK_LSUOP_CBO_FLUSH; ops[3]=MEMBLOCK_LSUOP_CBO_INVAL;
+        foreach(ops[i]) begin
+            for(int unsigned lane=0;lane<2;lane++) begin
+                model=new(); expect_true(model.configure(1),"configure preaccess fault lane");
+                item=make_item(0,ops[i],RM_CMO_PATH_NONE);
+                item.expected_exception=24'h8000; item.cmo_pre_access_exception=item.expected_exception;
+                item.cmo_request_count=0; item.cmo_request_token=0;
+                item.translation_valid=0; item.pa_valid_mask=0;
+                expect_true(model.add_item(item),"add independently predicted preaccess fault");
+                actual=make_actual(item); actual.source_lane=3'(lane); actual.source_sta0=lane==0;
+                actual.flush_pipe_valid=lane==0; actual.flush_pipe=1'bx;
+                expect_true(model.push_cmo_actual(actual),"capture actual fault with original lane");
+                expect_true(model.commit(item.rob,item.expected_exception),"STA0/STA1 preaccess fault commits once");
+                expect_true(model.expected_store_entry_count()==0 && !item.cmo_effect_applied &&
+                    model.last_consumed_cmo_actual.source_lane==lane &&
+                    model.last_consumed_cmo_actual.flush_pipe_valid==(lane==0),
+                    "fault has no write and preserves absent STA1 flushPipe metadata");
+            end
+        end
+        // 每个负例保持独立model，避免前一失败掩盖后续判据。
+        for(int unsigned scenario=0;scenario<5;scenario++) begin
+            model=new(); expect_true(model.configure(1),"configure CMO lane negative");
+            item=make_item(0,MEMBLOCK_LSUOP_CBO_CLEAN,RM_CMO_PATH_DCACHE_CMO);
+            if(scenario==1) item.expected_exception=24'h80; // response fault仍必须STA0。
+            if(scenario==4) begin
+                item.cmo_path=RM_CMO_PATH_NONE; item.expected_exception=24'h8000;
+                item.cmo_pre_access_exception=item.expected_exception;
+                item.cmo_request_count=0; item.cmo_request_token=0;
+            end
+            expect_true(model.add_item(item),"add lane negative");
+            actual=make_actual(item);
+            case(scenario)
+                0,1: begin actual.source_lane=1; actual.source_sta0=0; actual.flush_pipe_valid=0; end
+                2: actual.flush_pipe_valid=0;
+                3: actual.source_sta=0;
+                4: begin actual.source_lane=1; actual.source_sta0=1; end // 伪装STA0必须拒绝。
+            endcase
+            expect_true(model.push_cmo_actual(actual),"capture immutable wrong source metadata");
+            expect_true(!model.commit(item.rob,item.expected_exception) &&
+                model.last_error==RM_LS_ERR_CMO_COMPLETION_MISMATCH &&
+                model.expected_store_entry_count()==0,"wrong lane/source or missing normal flushPipe cannot pass");
+        end
+    endfunction
+
     function void run();
         check_line_effect_and_shadow();
         check_uncache_partial(8'h03, 16);
@@ -259,6 +311,7 @@ class rm_cmo_core_soft_test_t;
         check_mmio_effect(1'b0);
         check_mmio_effect(1'b1);
         check_negative_evidence();
+        check_preaccess_fault_lanes();
         `uvm_info("RM_CMO_CORE_SOFT", $sformatf("CMO core checks passed: %0d", checks), UVM_LOW)
     endfunction
 endclass

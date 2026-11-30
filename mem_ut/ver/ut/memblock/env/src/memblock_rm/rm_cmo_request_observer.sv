@@ -193,6 +193,11 @@ class rm_cmo_request_observer_t;
             if((e.kind==CMO_PATH_DCACHE_TL_A)!=(phase==1)) continue;
             case(e.kind)
                 CMO_PATH_SQ_SBUFFER: begin
+                    // raw fire可只是异常/全mask完成标记；vecValid=0不产生SB写入或accessIdx。
+                    if(e.qual[1]===1'b0) continue;
+                    if(e.qual[1]!==1'b1) begin
+                        fail("SQ->SB vecValid为未知态，不能分类真实写入"); continue;
+                    end
                     accepted='0; accepted.valid=1; accepted.request=e;
                     accepted.sample_seq=tr.sample_seq;
                     // 所有真实SQ->SB接受都解析owner：即使DUT错误地漏发wline，

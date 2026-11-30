@@ -250,7 +250,7 @@ assign cmo_path_if.probes[21] = '{
     actual_by_way: 32'({U_MEMBLOCK.inner_dcache.dcache.errorArray.io_resp_0_3_tl_denied,U_MEMBLOCK.inner_dcache.dcache.errorArray.io_resp_0_3_tl_corrupt,U_MEMBLOCK.inner_dcache.dcache.errorArray.io_resp_0_2_tl_denied,U_MEMBLOCK.inner_dcache.dcache.errorArray.io_resp_0_2_tl_corrupt,U_MEMBLOCK.inner_dcache.dcache.errorArray.io_resp_0_1_tl_denied,U_MEMBLOCK.inner_dcache.dcache.errorArray.io_resp_0_1_tl_corrupt,U_MEMBLOCK.inner_dcache.dcache.errorArray.io_resp_0_0_tl_denied,U_MEMBLOCK.inner_dcache.dcache.errorArray.io_resp_0_0_tl_corrupt}),
     default: '0
 };
-// Load S1来源身份，下一拍对应S2 direct/MSHR输入；id=mshrid，aux=当拍TL D source，raw=TL D错误。qual[0]=tlD valid，[1]=forward请求valid，[2]=D末beat。
+// Load S1来源身份，下一拍对应S2 direct/MSHR输入；id=mshrid，aux=当拍TL D source，raw=TL D错误。op=uopIdx；qual[0]=tlD valid，[1]=forward请求valid，[2]=D末beat，[3]=s1_fire，[4]=s1_kill，[5]=isFastReplay。
 assign cmo_path_if.probes[22] = '{
     valid: 1'(U_MEMBLOCK.inner_LoadUnit_0.s1_valid),
     kind: cmo_path_agent_dec::CMO_PATH_LOAD_FORWARD_SOURCE,
@@ -258,14 +258,15 @@ assign cmo_path_if.probes[22] = '{
     owner_valid: 1'(1'b1),
     rob: 9'({U_MEMBLOCK.inner_LoadUnit_0.s1_in_r_uop_robIdx_flag,U_MEMBLOCK.inner_LoadUnit_0.s1_in_r_uop_robIdx_value}),
     lq: 8'({U_MEMBLOCK.inner_LoadUnit_0.s1_in_r_uop_lqIdx_flag,U_MEMBLOCK.inner_LoadUnit_0.s1_in_r_uop_lqIdx_value}),
+    op: 9'(U_MEMBLOCK.inner_LoadUnit_0.s1_in_r_uop_uopIdx),
     addr: 64'(U_MEMBLOCK.inner_LoadUnit_0.io_forward_mshr_paddr),
     id: 32'(U_MEMBLOCK.inner_LoadUnit_0.s1_in_r_mshrid),
     aux: 32'(U_MEMBLOCK.inner_LoadUnit_0.io_tl_d_channel_mshrid),
     raw: 2'({U_MEMBLOCK.inner_LoadUnit_0.io_tl_d_channel_denied,U_MEMBLOCK.inner_LoadUnit_0.io_tl_d_channel_corrupt}),
-    qual: 16'({13'b0,U_MEMBLOCK.inner_LoadUnit_0.io_tl_d_channel_last,U_MEMBLOCK.inner_LoadUnit_0.io_forward_mshr_valid,U_MEMBLOCK.inner_LoadUnit_0.io_tl_d_channel_valid}),
+    qual: 16'({10'b0,U_MEMBLOCK.inner_LoadUnit_0.s1_in_r_isFastReplay,U_MEMBLOCK.inner_LoadUnit_0.s1_kill,U_MEMBLOCK.inner_LoadUnit_0.s1_fire,U_MEMBLOCK.inner_LoadUnit_0.io_tl_d_channel_last,U_MEMBLOCK.inner_LoadUnit_0.io_forward_mshr_valid,U_MEMBLOCK.inner_LoadUnit_0.io_tl_d_channel_valid}),
     default: '0
 };
-// Load S2真实消费；raw=direct，raw_extra=MSHR。qual[0]=direct有效，[1]=MSHR有效，[2]=vecActive，[3]=非Prefetch，[4]=非nc_with_data，[5]=s2_fire，[6]=kill。id为DCache当前响应mshr_id，S1来源id由前拍FORWARD_SOURCE冻结。
+// Load S2真实消费；raw=direct，raw_extra=MSHR。qual[0]=direct有效，[1]=MSHR有效，[2]=vecActive，[3]=非Prefetch，[4]=非nc_with_data，[5]=s2_fire，[6]=kill，[7]=isFastReplay；op=uopIdx。id为DCache当前响应mshr_id，S1来源id由前拍FORWARD_SOURCE冻结。
 assign cmo_path_if.probes[23] = '{
     valid: 1'(U_MEMBLOCK.inner_LoadUnit_0.s2_valid),
     kind: cmo_path_agent_dec::CMO_PATH_LOAD_S2,
@@ -273,15 +274,16 @@ assign cmo_path_if.probes[23] = '{
     owner_valid: 1'(1'b1),
     rob: 9'({U_MEMBLOCK.inner_LoadUnit_0.s2_in_r_uop_robIdx_flag,U_MEMBLOCK.inner_LoadUnit_0.s2_in_r_uop_robIdx_value}),
     lq: 8'({U_MEMBLOCK.inner_LoadUnit_0.s2_in_r_uop_lqIdx_flag,U_MEMBLOCK.inner_LoadUnit_0.s2_in_r_uop_lqIdx_value}),
+    op: 9'(U_MEMBLOCK.inner_LoadUnit_0.s2_in_r_uop_uopIdx),
     addr: 64'(U_MEMBLOCK.inner_LoadUnit_0.s2_in_r_paddr),
     mask: 64'(U_MEMBLOCK.inner_LoadUnit_0.s2_in_r_mask),
     id: 32'(U_MEMBLOCK.inner_LoadUnit_0.io_dcache_resp_bits_mshr_id),
     raw: 2'({U_MEMBLOCK.inner_LoadUnit_0.s2_d_denied,U_MEMBLOCK.inner_LoadUnit_0.s2_d_corrupt}),
     raw_extra: 2'({U_MEMBLOCK.inner_LoadUnit_0.io_forward_mshr_denied,U_MEMBLOCK.inner_LoadUnit_0.io_forward_mshr_corrupt}),
-    qual: 16'({9'b0,U_MEMBLOCK.inner_LoadUnit_0.s2_kill,U_MEMBLOCK.inner_LoadUnit_0.s2_fire,!U_MEMBLOCK.inner_LoadUnit_0.s2_nc_with_data,!U_MEMBLOCK.inner_LoadUnit_0.s2_in_r_isPrefetch,U_MEMBLOCK.inner_LoadUnit_0.s2_vecActive,(U_MEMBLOCK.inner_LoadUnit_0.io_forward_mshr_forward_result_valid && U_MEMBLOCK.inner_LoadUnit_0.io_forward_mshr_forward_mshr),U_MEMBLOCK.inner_LoadUnit_0.s2_fwd_frm_d_chan}),
+    qual: 16'({7'b0,U_MEMBLOCK.inner_LoadUnit_0.io_forward_mshr_forward_result_valid,U_MEMBLOCK.inner_LoadUnit_0.s2_in_r_isFastReplay,U_MEMBLOCK.inner_LoadUnit_0.s2_kill,U_MEMBLOCK.inner_LoadUnit_0.s2_fire,!U_MEMBLOCK.inner_LoadUnit_0.s2_nc_with_data,!U_MEMBLOCK.inner_LoadUnit_0.s2_in_r_isPrefetch,U_MEMBLOCK.inner_LoadUnit_0.s2_vecActive,(U_MEMBLOCK.inner_LoadUnit_0.io_forward_mshr_forward_result_valid && U_MEMBLOCK.inner_LoadUnit_0.io_forward_mshr_forward_mshr),U_MEMBLOCK.inner_LoadUnit_0.s2_fwd_frm_d_chan}),
     default: '0
 };
-// Load S3延迟hit输入独立于数据选路；qual[0]=active，[1]=非Prefetch，[2]=非ncData，[3]=最终有效输出，[4]=ready，[5]=dcacheS3有效，[6]=真实mabuf返回，[7]=frmMabuf，[8]=无replay，[9]=cache路径，[10]=finalSplit。
+// Load S3延迟hit输入独立于数据选路；qual[0]=active，[1]=非Prefetch，[2]=非ncData，[3]=最终有效输出，[4]=ready，[5]=dcacheS3有效，[6]=真实mabuf返回，[7]=frmMabuf，[8]=无replay，[9]=cache路径，[10]=finalSplit，[11]=同身份fast真实接受，[12]=S3可出队/替换，[13]=当前S3 redirect取消；op=uopIdx。
 assign cmo_path_if.probes[24] = '{
     valid: 1'(U_MEMBLOCK.inner_LoadUnit_0.s3_valid_last_REG),
     kind: cmo_path_agent_dec::CMO_PATH_LOAD_S3,
@@ -289,11 +291,38 @@ assign cmo_path_if.probes[24] = '{
     owner_valid: 1'(1'b1),
     rob: 9'({U_MEMBLOCK.inner_LoadUnit_0.s3_in_uop_robIdx_flag,U_MEMBLOCK.inner_LoadUnit_0.s3_in_uop_robIdx_value}),
     lq: 8'({U_MEMBLOCK.inner_LoadUnit_0.s3_in_uop_lqIdx_flag,U_MEMBLOCK.inner_LoadUnit_0.s3_in_uop_lqIdx_value}),
+    op: 9'(U_MEMBLOCK.inner_LoadUnit_0.s3_in_uop_uopIdx),
     addr: 64'(U_MEMBLOCK.inner_LoadUnit_0.s3_in_paddr),
     mask: 64'(U_MEMBLOCK.inner_LoadUnit_0.s3_in_mask),
     id: 32'(U_MEMBLOCK.inner_LoadUnit_0.s3_in_rep_info_mshr_id),
     raw: 2'({U_MEMBLOCK.inner_LoadUnit_0.io_dcache_resp_bits_tl_error_delayed_tl_denied,U_MEMBLOCK.inner_LoadUnit_0.io_dcache_resp_bits_tl_error_delayed_tl_corrupt}),
-    qual: 16'({5'b0,U_MEMBLOCK.inner_LoadUnit_0.s3_in_isFinalSplit,(!U_MEMBLOCK.inner_LoadUnit_0.s3_in_nc && !U_MEMBLOCK.inner_LoadUnit_0.s3_in_mmio),!(|U_MEMBLOCK.inner_LoadUnit_0.s3_mab_sel_rep_cause),U_MEMBLOCK.inner_LoadUnit_0.s3_in_isFrmMisAlignBuf,(U_MEMBLOCK.inner_LoadUnit_0.io_misalign_ldout_valid && !U_MEMBLOCK.inner_LoadUnit_0.s3_misalign_wakeup_req_valid_REG_2),U_MEMBLOCK.inner_dcache.dcache.ldu_0.s3_valid,U_MEMBLOCK.inner_LoadUnit_0.io_ldout_ready,U_MEMBLOCK.inner_LoadUnit_0.s3_out_valid,!U_MEMBLOCK.inner_LoadUnit_0.s3_nc_with_data,!U_MEMBLOCK.inner_LoadUnit_0.s3_in_isPrefetch,U_MEMBLOCK.inner_LoadUnit_0.s3_vecActive}),
+    qual: 16'({
+        2'b0,
+        (U_MEMBLOCK.inner_LoadUnit_0.io_redirect_valid && (
+            (U_MEMBLOCK.inner_LoadUnit_0.io_redirect_bits_level &&
+             ({U_MEMBLOCK.inner_LoadUnit_0.s3_in_uop_robIdx_flag,U_MEMBLOCK.inner_LoadUnit_0.s3_in_uop_robIdx_value} ==
+              {U_MEMBLOCK.inner_LoadUnit_0.io_redirect_bits_robIdx_flag,U_MEMBLOCK.inner_LoadUnit_0.io_redirect_bits_robIdx_value})) ||
+            (U_MEMBLOCK.inner_LoadUnit_0.s3_in_uop_robIdx_flag ^ U_MEMBLOCK.inner_LoadUnit_0.io_redirect_bits_robIdx_flag ^
+             (U_MEMBLOCK.inner_LoadUnit_0.s3_in_uop_robIdx_value > U_MEMBLOCK.inner_LoadUnit_0.io_redirect_bits_robIdx_value)))),
+        U_MEMBLOCK.inner_LoadUnit_0.s3_ready,
+        (U_MEMBLOCK.inner_LoadUnit_0.s0_fire && U_MEMBLOCK.inner_LoadUnit_0.s0_src_select_vec_2 &&
+         ({U_MEMBLOCK.inner_LoadUnit_0.io_fast_rep_in_bits_uop_robIdx_flag,U_MEMBLOCK.inner_LoadUnit_0.io_fast_rep_in_bits_uop_robIdx_value} ==
+          {U_MEMBLOCK.inner_LoadUnit_0.s3_in_uop_robIdx_flag,U_MEMBLOCK.inner_LoadUnit_0.s3_in_uop_robIdx_value}) &&
+         ({U_MEMBLOCK.inner_LoadUnit_0.io_fast_rep_in_bits_uop_lqIdx_flag,U_MEMBLOCK.inner_LoadUnit_0.io_fast_rep_in_bits_uop_lqIdx_value} ==
+          {U_MEMBLOCK.inner_LoadUnit_0.s3_in_uop_lqIdx_flag,U_MEMBLOCK.inner_LoadUnit_0.s3_in_uop_lqIdx_value}) &&
+         (U_MEMBLOCK.inner_LoadUnit_0.io_fast_rep_in_bits_uop_uopIdx == U_MEMBLOCK.inner_LoadUnit_0.s3_in_uop_uopIdx)),
+        U_MEMBLOCK.inner_LoadUnit_0.s3_in_isFinalSplit,
+        (!U_MEMBLOCK.inner_LoadUnit_0.s3_in_nc && !U_MEMBLOCK.inner_LoadUnit_0.s3_in_mmio),
+        !(|U_MEMBLOCK.inner_LoadUnit_0.s3_mab_sel_rep_cause),
+        U_MEMBLOCK.inner_LoadUnit_0.s3_in_isFrmMisAlignBuf,
+        (U_MEMBLOCK.inner_LoadUnit_0.io_misalign_ldout_valid && !U_MEMBLOCK.inner_LoadUnit_0.s3_misalign_wakeup_req_valid_REG_2),
+        U_MEMBLOCK.inner_dcache.dcache.ldu_0.s3_valid,
+        U_MEMBLOCK.inner_LoadUnit_0.io_ldout_ready,
+        U_MEMBLOCK.inner_LoadUnit_0.s3_out_valid,
+        !U_MEMBLOCK.inner_LoadUnit_0.s3_nc_with_data,
+        !U_MEMBLOCK.inner_LoadUnit_0.s3_in_isPrefetch,
+        U_MEMBLOCK.inner_LoadUnit_0.s3_vecActive
+    }),
     aux: 32'(U_MEMBLOCK.inner_LoadUnit_0.s3_in_vaddr),
     default: '0
 };
@@ -309,7 +338,7 @@ assign cmo_path_if.probes[25] = '{
     actual_by_way: 32'({U_MEMBLOCK.inner_dcache.dcache.errorArray.io_resp_1_3_tl_denied,U_MEMBLOCK.inner_dcache.dcache.errorArray.io_resp_1_3_tl_corrupt,U_MEMBLOCK.inner_dcache.dcache.errorArray.io_resp_1_2_tl_denied,U_MEMBLOCK.inner_dcache.dcache.errorArray.io_resp_1_2_tl_corrupt,U_MEMBLOCK.inner_dcache.dcache.errorArray.io_resp_1_1_tl_denied,U_MEMBLOCK.inner_dcache.dcache.errorArray.io_resp_1_1_tl_corrupt,U_MEMBLOCK.inner_dcache.dcache.errorArray.io_resp_1_0_tl_denied,U_MEMBLOCK.inner_dcache.dcache.errorArray.io_resp_1_0_tl_corrupt}),
     default: '0
 };
-// Load S1来源身份，下一拍对应S2 direct/MSHR输入；id=mshrid，aux=当拍TL D source，raw=TL D错误。qual[0]=tlD valid，[1]=forward请求valid，[2]=D末beat。
+// Load S1来源身份，下一拍对应S2 direct/MSHR输入；id=mshrid，aux=当拍TL D source，raw=TL D错误。op=uopIdx；qual[0]=tlD valid，[1]=forward请求valid，[2]=D末beat，[3]=s1_fire，[4]=s1_kill，[5]=isFastReplay。
 assign cmo_path_if.probes[26] = '{
     valid: 1'(U_MEMBLOCK.inner_LoadUnit_1.s1_valid),
     kind: cmo_path_agent_dec::CMO_PATH_LOAD_FORWARD_SOURCE,
@@ -317,14 +346,15 @@ assign cmo_path_if.probes[26] = '{
     owner_valid: 1'(1'b1),
     rob: 9'({U_MEMBLOCK.inner_LoadUnit_1.s1_in_r_uop_robIdx_flag,U_MEMBLOCK.inner_LoadUnit_1.s1_in_r_uop_robIdx_value}),
     lq: 8'({U_MEMBLOCK.inner_LoadUnit_1.s1_in_r_uop_lqIdx_flag,U_MEMBLOCK.inner_LoadUnit_1.s1_in_r_uop_lqIdx_value}),
+    op: 9'(U_MEMBLOCK.inner_LoadUnit_1.s1_in_r_uop_uopIdx),
     addr: 64'(U_MEMBLOCK.inner_LoadUnit_1.io_forward_mshr_paddr),
     id: 32'(U_MEMBLOCK.inner_LoadUnit_1.s1_in_r_mshrid),
     aux: 32'(U_MEMBLOCK.inner_LoadUnit_1.io_tl_d_channel_mshrid),
     raw: 2'({U_MEMBLOCK.inner_LoadUnit_1.io_tl_d_channel_denied,U_MEMBLOCK.inner_LoadUnit_1.io_tl_d_channel_corrupt}),
-    qual: 16'({13'b0,U_MEMBLOCK.inner_LoadUnit_1.io_tl_d_channel_last,U_MEMBLOCK.inner_LoadUnit_1.io_forward_mshr_valid,U_MEMBLOCK.inner_LoadUnit_1.io_tl_d_channel_valid}),
+    qual: 16'({10'b0,U_MEMBLOCK.inner_LoadUnit_1.s1_in_r_isFastReplay,U_MEMBLOCK.inner_LoadUnit_1.s1_kill,U_MEMBLOCK.inner_LoadUnit_1.s1_fire,U_MEMBLOCK.inner_LoadUnit_1.io_tl_d_channel_last,U_MEMBLOCK.inner_LoadUnit_1.io_forward_mshr_valid,U_MEMBLOCK.inner_LoadUnit_1.io_tl_d_channel_valid}),
     default: '0
 };
-// Load S2真实消费；raw=direct，raw_extra=MSHR。qual[0]=direct有效，[1]=MSHR有效，[2]=vecActive，[3]=非Prefetch，[4]=非nc_with_data，[5]=s2_fire，[6]=kill。id为DCache当前响应mshr_id，S1来源id由前拍FORWARD_SOURCE冻结。
+// Load S2真实消费；raw=direct，raw_extra=MSHR。qual[0]=direct有效，[1]=MSHR有效，[2]=vecActive，[3]=非Prefetch，[4]=非nc_with_data，[5]=s2_fire，[6]=kill，[7]=isFastReplay；op=uopIdx。id为DCache当前响应mshr_id，S1来源id由前拍FORWARD_SOURCE冻结。
 assign cmo_path_if.probes[27] = '{
     valid: 1'(U_MEMBLOCK.inner_LoadUnit_1.s2_valid),
     kind: cmo_path_agent_dec::CMO_PATH_LOAD_S2,
@@ -332,15 +362,16 @@ assign cmo_path_if.probes[27] = '{
     owner_valid: 1'(1'b1),
     rob: 9'({U_MEMBLOCK.inner_LoadUnit_1.s2_in_r_uop_robIdx_flag,U_MEMBLOCK.inner_LoadUnit_1.s2_in_r_uop_robIdx_value}),
     lq: 8'({U_MEMBLOCK.inner_LoadUnit_1.s2_in_r_uop_lqIdx_flag,U_MEMBLOCK.inner_LoadUnit_1.s2_in_r_uop_lqIdx_value}),
+    op: 9'(U_MEMBLOCK.inner_LoadUnit_1.s2_in_r_uop_uopIdx),
     addr: 64'(U_MEMBLOCK.inner_LoadUnit_1.s2_in_r_paddr),
     mask: 64'(U_MEMBLOCK.inner_LoadUnit_1.s2_in_r_mask),
     id: 32'(U_MEMBLOCK.inner_LoadUnit_1.io_dcache_resp_bits_mshr_id),
     raw: 2'({U_MEMBLOCK.inner_LoadUnit_1.s2_d_denied,U_MEMBLOCK.inner_LoadUnit_1.s2_d_corrupt}),
     raw_extra: 2'({U_MEMBLOCK.inner_LoadUnit_1.io_forward_mshr_denied,U_MEMBLOCK.inner_LoadUnit_1.io_forward_mshr_corrupt}),
-    qual: 16'({9'b0,U_MEMBLOCK.inner_LoadUnit_1.s2_kill,U_MEMBLOCK.inner_LoadUnit_1.s2_fire,!U_MEMBLOCK.inner_LoadUnit_1.s2_nc_with_data,!U_MEMBLOCK.inner_LoadUnit_1.s2_in_r_isPrefetch,U_MEMBLOCK.inner_LoadUnit_1.s2_vecActive,(U_MEMBLOCK.inner_LoadUnit_1.io_forward_mshr_forward_result_valid && U_MEMBLOCK.inner_LoadUnit_1.io_forward_mshr_forward_mshr),U_MEMBLOCK.inner_LoadUnit_1.s2_fwd_frm_d_chan}),
+    qual: 16'({7'b0,U_MEMBLOCK.inner_LoadUnit_1.io_forward_mshr_forward_result_valid,U_MEMBLOCK.inner_LoadUnit_1.s2_in_r_isFastReplay,U_MEMBLOCK.inner_LoadUnit_1.s2_kill,U_MEMBLOCK.inner_LoadUnit_1.s2_fire,!U_MEMBLOCK.inner_LoadUnit_1.s2_nc_with_data,!U_MEMBLOCK.inner_LoadUnit_1.s2_in_r_isPrefetch,U_MEMBLOCK.inner_LoadUnit_1.s2_vecActive,(U_MEMBLOCK.inner_LoadUnit_1.io_forward_mshr_forward_result_valid && U_MEMBLOCK.inner_LoadUnit_1.io_forward_mshr_forward_mshr),U_MEMBLOCK.inner_LoadUnit_1.s2_fwd_frm_d_chan}),
     default: '0
 };
-// Load S3延迟hit输入独立于数据选路；qual[0]=active，[1]=非Prefetch，[2]=非ncData，[3]=最终有效输出，[4]=ready，[5]=dcacheS3有效，[6]=真实mabuf返回，[7]=frmMabuf，[8]=无replay，[9]=cache路径，[10]=finalSplit。
+// Load S3延迟hit输入独立于数据选路；qual[0]=active，[1]=非Prefetch，[2]=非ncData，[3]=最终有效输出，[4]=ready，[5]=dcacheS3有效，[6]=真实mabuf返回，[7]=frmMabuf，[8]=无replay，[9]=cache路径，[10]=finalSplit，[11]=同身份fast真实接受，[12]=S3可出队/替换，[13]=当前S3 redirect取消；op=uopIdx。
 assign cmo_path_if.probes[28] = '{
     valid: 1'(U_MEMBLOCK.inner_LoadUnit_1.s3_valid_last_REG),
     kind: cmo_path_agent_dec::CMO_PATH_LOAD_S3,
@@ -348,11 +379,38 @@ assign cmo_path_if.probes[28] = '{
     owner_valid: 1'(1'b1),
     rob: 9'({U_MEMBLOCK.inner_LoadUnit_1.s3_in_uop_robIdx_flag,U_MEMBLOCK.inner_LoadUnit_1.s3_in_uop_robIdx_value}),
     lq: 8'({U_MEMBLOCK.inner_LoadUnit_1.s3_in_uop_lqIdx_flag,U_MEMBLOCK.inner_LoadUnit_1.s3_in_uop_lqIdx_value}),
+    op: 9'(U_MEMBLOCK.inner_LoadUnit_1.s3_in_uop_uopIdx),
     addr: 64'(U_MEMBLOCK.inner_LoadUnit_1.s3_in_paddr),
     mask: 64'(U_MEMBLOCK.inner_LoadUnit_1.s3_in_mask),
     id: 32'(U_MEMBLOCK.inner_LoadUnit_1.s3_in_rep_info_mshr_id),
     raw: 2'({U_MEMBLOCK.inner_LoadUnit_1.io_dcache_resp_bits_tl_error_delayed_tl_denied,U_MEMBLOCK.inner_LoadUnit_1.io_dcache_resp_bits_tl_error_delayed_tl_corrupt}),
-    qual: 16'({5'b0,U_MEMBLOCK.inner_LoadUnit_1.s3_in_isFinalSplit,(!U_MEMBLOCK.inner_LoadUnit_1.s3_in_nc && !U_MEMBLOCK.inner_LoadUnit_1.s3_in_mmio),!(|U_MEMBLOCK.inner_LoadUnit_1.s3_mab_sel_rep_cause),U_MEMBLOCK.inner_LoadUnit_1.s3_in_isFrmMisAlignBuf,(U_MEMBLOCK.inner_LoadUnit_1.io_misalign_ldout_valid && !U_MEMBLOCK.inner_LoadUnit_1.s3_misalign_wakeup_req_valid_REG_2),U_MEMBLOCK.inner_dcache.dcache.ldu_1.s3_valid,U_MEMBLOCK.inner_LoadUnit_1.io_ldout_ready,U_MEMBLOCK.inner_LoadUnit_1.s3_out_valid,!U_MEMBLOCK.inner_LoadUnit_1.s3_nc_with_data,!U_MEMBLOCK.inner_LoadUnit_1.s3_in_isPrefetch,U_MEMBLOCK.inner_LoadUnit_1.s3_vecActive}),
+    qual: 16'({
+        2'b0,
+        (U_MEMBLOCK.inner_LoadUnit_1.io_redirect_valid && (
+            (U_MEMBLOCK.inner_LoadUnit_1.io_redirect_bits_level &&
+             ({U_MEMBLOCK.inner_LoadUnit_1.s3_in_uop_robIdx_flag,U_MEMBLOCK.inner_LoadUnit_1.s3_in_uop_robIdx_value} ==
+              {U_MEMBLOCK.inner_LoadUnit_1.io_redirect_bits_robIdx_flag,U_MEMBLOCK.inner_LoadUnit_1.io_redirect_bits_robIdx_value})) ||
+            (U_MEMBLOCK.inner_LoadUnit_1.s3_in_uop_robIdx_flag ^ U_MEMBLOCK.inner_LoadUnit_1.io_redirect_bits_robIdx_flag ^
+             (U_MEMBLOCK.inner_LoadUnit_1.s3_in_uop_robIdx_value > U_MEMBLOCK.inner_LoadUnit_1.io_redirect_bits_robIdx_value)))),
+        U_MEMBLOCK.inner_LoadUnit_1.s3_ready,
+        (U_MEMBLOCK.inner_LoadUnit_1.s0_fire && U_MEMBLOCK.inner_LoadUnit_1.s0_src_select_vec_2 &&
+         ({U_MEMBLOCK.inner_LoadUnit_1.io_fast_rep_in_bits_uop_robIdx_flag,U_MEMBLOCK.inner_LoadUnit_1.io_fast_rep_in_bits_uop_robIdx_value} ==
+          {U_MEMBLOCK.inner_LoadUnit_1.s3_in_uop_robIdx_flag,U_MEMBLOCK.inner_LoadUnit_1.s3_in_uop_robIdx_value}) &&
+         ({U_MEMBLOCK.inner_LoadUnit_1.io_fast_rep_in_bits_uop_lqIdx_flag,U_MEMBLOCK.inner_LoadUnit_1.io_fast_rep_in_bits_uop_lqIdx_value} ==
+          {U_MEMBLOCK.inner_LoadUnit_1.s3_in_uop_lqIdx_flag,U_MEMBLOCK.inner_LoadUnit_1.s3_in_uop_lqIdx_value}) &&
+         (U_MEMBLOCK.inner_LoadUnit_1.io_fast_rep_in_bits_uop_uopIdx == U_MEMBLOCK.inner_LoadUnit_1.s3_in_uop_uopIdx)),
+        U_MEMBLOCK.inner_LoadUnit_1.s3_in_isFinalSplit,
+        (!U_MEMBLOCK.inner_LoadUnit_1.s3_in_nc && !U_MEMBLOCK.inner_LoadUnit_1.s3_in_mmio),
+        !(|U_MEMBLOCK.inner_LoadUnit_1.s3_mab_sel_rep_cause),
+        U_MEMBLOCK.inner_LoadUnit_1.s3_in_isFrmMisAlignBuf,
+        (U_MEMBLOCK.inner_LoadUnit_1.io_misalign_ldout_valid && !U_MEMBLOCK.inner_LoadUnit_1.s3_misalign_wakeup_req_valid_REG_2),
+        U_MEMBLOCK.inner_dcache.dcache.ldu_1.s3_valid,
+        U_MEMBLOCK.inner_LoadUnit_1.io_ldout_ready,
+        U_MEMBLOCK.inner_LoadUnit_1.s3_out_valid,
+        !U_MEMBLOCK.inner_LoadUnit_1.s3_nc_with_data,
+        !U_MEMBLOCK.inner_LoadUnit_1.s3_in_isPrefetch,
+        U_MEMBLOCK.inner_LoadUnit_1.s3_vecActive
+    }),
     aux: 32'(U_MEMBLOCK.inner_LoadUnit_1.s3_in_vaddr),
     default: '0
 };
@@ -368,7 +426,7 @@ assign cmo_path_if.probes[29] = '{
     actual_by_way: 32'({U_MEMBLOCK.inner_dcache.dcache.errorArray.io_resp_2_3_tl_denied,U_MEMBLOCK.inner_dcache.dcache.errorArray.io_resp_2_3_tl_corrupt,U_MEMBLOCK.inner_dcache.dcache.errorArray.io_resp_2_2_tl_denied,U_MEMBLOCK.inner_dcache.dcache.errorArray.io_resp_2_2_tl_corrupt,U_MEMBLOCK.inner_dcache.dcache.errorArray.io_resp_2_1_tl_denied,U_MEMBLOCK.inner_dcache.dcache.errorArray.io_resp_2_1_tl_corrupt,U_MEMBLOCK.inner_dcache.dcache.errorArray.io_resp_2_0_tl_denied,U_MEMBLOCK.inner_dcache.dcache.errorArray.io_resp_2_0_tl_corrupt}),
     default: '0
 };
-// Load S1来源身份，下一拍对应S2 direct/MSHR输入；id=mshrid，aux=当拍TL D source，raw=TL D错误。qual[0]=tlD valid，[1]=forward请求valid，[2]=D末beat。
+// Load S1来源身份，下一拍对应S2 direct/MSHR输入；id=mshrid，aux=当拍TL D source，raw=TL D错误。op=uopIdx；qual[0]=tlD valid，[1]=forward请求valid，[2]=D末beat，[3]=s1_fire，[4]=s1_kill，[5]=isFastReplay。
 assign cmo_path_if.probes[30] = '{
     valid: 1'(U_MEMBLOCK.inner_LoadUnit_2.s1_valid),
     kind: cmo_path_agent_dec::CMO_PATH_LOAD_FORWARD_SOURCE,
@@ -376,14 +434,15 @@ assign cmo_path_if.probes[30] = '{
     owner_valid: 1'(1'b1),
     rob: 9'({U_MEMBLOCK.inner_LoadUnit_2.s1_in_r_uop_robIdx_flag,U_MEMBLOCK.inner_LoadUnit_2.s1_in_r_uop_robIdx_value}),
     lq: 8'({U_MEMBLOCK.inner_LoadUnit_2.s1_in_r_uop_lqIdx_flag,U_MEMBLOCK.inner_LoadUnit_2.s1_in_r_uop_lqIdx_value}),
+    op: 9'(U_MEMBLOCK.inner_LoadUnit_2.s1_in_r_uop_uopIdx),
     addr: 64'(U_MEMBLOCK.inner_LoadUnit_2.io_forward_mshr_paddr),
     id: 32'(U_MEMBLOCK.inner_LoadUnit_2.s1_in_r_mshrid),
     aux: 32'(U_MEMBLOCK.inner_LoadUnit_2.io_tl_d_channel_mshrid),
     raw: 2'({U_MEMBLOCK.inner_LoadUnit_2.io_tl_d_channel_denied,U_MEMBLOCK.inner_LoadUnit_2.io_tl_d_channel_corrupt}),
-    qual: 16'({13'b0,U_MEMBLOCK.inner_LoadUnit_2.io_tl_d_channel_last,U_MEMBLOCK.inner_LoadUnit_2.io_forward_mshr_valid,U_MEMBLOCK.inner_LoadUnit_2.io_tl_d_channel_valid}),
+    qual: 16'({10'b0,U_MEMBLOCK.inner_LoadUnit_2.s1_in_r_isFastReplay,U_MEMBLOCK.inner_LoadUnit_2.s1_kill,U_MEMBLOCK.inner_LoadUnit_2.s1_fire,U_MEMBLOCK.inner_LoadUnit_2.io_tl_d_channel_last,U_MEMBLOCK.inner_LoadUnit_2.io_forward_mshr_valid,U_MEMBLOCK.inner_LoadUnit_2.io_tl_d_channel_valid}),
     default: '0
 };
-// Load S2真实消费；raw=direct，raw_extra=MSHR。qual[0]=direct有效，[1]=MSHR有效，[2]=vecActive，[3]=非Prefetch，[4]=非nc_with_data，[5]=s2_fire，[6]=kill。id为DCache当前响应mshr_id，S1来源id由前拍FORWARD_SOURCE冻结。
+// Load S2真实消费；raw=direct，raw_extra=MSHR。qual[0]=direct有效，[1]=MSHR有效，[2]=vecActive，[3]=非Prefetch，[4]=非nc_with_data，[5]=s2_fire，[6]=kill，[7]=isFastReplay；op=uopIdx。id为DCache当前响应mshr_id，S1来源id由前拍FORWARD_SOURCE冻结。
 assign cmo_path_if.probes[31] = '{
     valid: 1'(U_MEMBLOCK.inner_LoadUnit_2.s2_valid),
     kind: cmo_path_agent_dec::CMO_PATH_LOAD_S2,
@@ -391,15 +450,16 @@ assign cmo_path_if.probes[31] = '{
     owner_valid: 1'(1'b1),
     rob: 9'({U_MEMBLOCK.inner_LoadUnit_2.s2_in_r_uop_robIdx_flag,U_MEMBLOCK.inner_LoadUnit_2.s2_in_r_uop_robIdx_value}),
     lq: 8'({U_MEMBLOCK.inner_LoadUnit_2.s2_in_r_uop_lqIdx_flag,U_MEMBLOCK.inner_LoadUnit_2.s2_in_r_uop_lqIdx_value}),
+    op: 9'(U_MEMBLOCK.inner_LoadUnit_2.s2_in_r_uop_uopIdx),
     addr: 64'(U_MEMBLOCK.inner_LoadUnit_2.s2_in_r_paddr),
     mask: 64'(U_MEMBLOCK.inner_LoadUnit_2.s2_in_r_mask),
     id: 32'(U_MEMBLOCK.inner_LoadUnit_2.io_dcache_resp_bits_mshr_id),
     raw: 2'({U_MEMBLOCK.inner_LoadUnit_2.s2_d_denied,U_MEMBLOCK.inner_LoadUnit_2.s2_d_corrupt}),
     raw_extra: 2'({U_MEMBLOCK.inner_LoadUnit_2.io_forward_mshr_denied,U_MEMBLOCK.inner_LoadUnit_2.io_forward_mshr_corrupt}),
-    qual: 16'({9'b0,U_MEMBLOCK.inner_LoadUnit_2.s2_kill,U_MEMBLOCK.inner_LoadUnit_2.s2_fire,!U_MEMBLOCK.inner_LoadUnit_2.s2_nc_with_data,!U_MEMBLOCK.inner_LoadUnit_2.s2_in_r_isPrefetch,U_MEMBLOCK.inner_LoadUnit_2.s2_vecActive,(U_MEMBLOCK.inner_LoadUnit_2.io_forward_mshr_forward_result_valid && U_MEMBLOCK.inner_LoadUnit_2.io_forward_mshr_forward_mshr),U_MEMBLOCK.inner_LoadUnit_2.s2_fwd_frm_d_chan}),
+    qual: 16'({7'b0,U_MEMBLOCK.inner_LoadUnit_2.io_forward_mshr_forward_result_valid,U_MEMBLOCK.inner_LoadUnit_2.s2_in_r_isFastReplay,U_MEMBLOCK.inner_LoadUnit_2.s2_kill,U_MEMBLOCK.inner_LoadUnit_2.s2_fire,!U_MEMBLOCK.inner_LoadUnit_2.s2_nc_with_data,!U_MEMBLOCK.inner_LoadUnit_2.s2_in_r_isPrefetch,U_MEMBLOCK.inner_LoadUnit_2.s2_vecActive,(U_MEMBLOCK.inner_LoadUnit_2.io_forward_mshr_forward_result_valid && U_MEMBLOCK.inner_LoadUnit_2.io_forward_mshr_forward_mshr),U_MEMBLOCK.inner_LoadUnit_2.s2_fwd_frm_d_chan}),
     default: '0
 };
-// Load S3延迟hit输入独立于数据选路；qual[0]=active，[1]=非Prefetch，[2]=非ncData，[3]=最终有效输出，[4]=ready，[5]=dcacheS3有效，[6]=真实mabuf返回，[7]=frmMabuf，[8]=无replay，[9]=cache路径，[10]=finalSplit。
+// Load S3延迟hit输入独立于数据选路；qual[0]=active，[1]=非Prefetch，[2]=非ncData，[3]=最终有效输出，[4]=ready，[5]=dcacheS3有效，[6]=真实mabuf返回，[7]=frmMabuf，[8]=无replay，[9]=cache路径，[10]=finalSplit，[11]=同身份fast真实接受，[12]=S3可出队/替换，[13]=当前S3 redirect取消；op=uopIdx。
 assign cmo_path_if.probes[32] = '{
     valid: 1'(U_MEMBLOCK.inner_LoadUnit_2.s3_valid_last_REG),
     kind: cmo_path_agent_dec::CMO_PATH_LOAD_S3,
@@ -407,11 +467,38 @@ assign cmo_path_if.probes[32] = '{
     owner_valid: 1'(1'b1),
     rob: 9'({U_MEMBLOCK.inner_LoadUnit_2.s3_in_uop_robIdx_flag,U_MEMBLOCK.inner_LoadUnit_2.s3_in_uop_robIdx_value}),
     lq: 8'({U_MEMBLOCK.inner_LoadUnit_2.s3_in_uop_lqIdx_flag,U_MEMBLOCK.inner_LoadUnit_2.s3_in_uop_lqIdx_value}),
+    op: 9'(U_MEMBLOCK.inner_LoadUnit_2.s3_in_uop_uopIdx),
     addr: 64'(U_MEMBLOCK.inner_LoadUnit_2.s3_in_paddr),
     mask: 64'(U_MEMBLOCK.inner_LoadUnit_2.s3_in_mask),
     id: 32'(U_MEMBLOCK.inner_LoadUnit_2.s3_in_rep_info_mshr_id),
     raw: 2'({U_MEMBLOCK.inner_LoadUnit_2.io_dcache_resp_bits_tl_error_delayed_tl_denied,U_MEMBLOCK.inner_LoadUnit_2.io_dcache_resp_bits_tl_error_delayed_tl_corrupt}),
-    qual: 16'({5'b0,U_MEMBLOCK.inner_LoadUnit_2.s3_in_isFinalSplit,(!U_MEMBLOCK.inner_LoadUnit_2.s3_in_nc && !U_MEMBLOCK.inner_LoadUnit_2.s3_in_mmio),!(|U_MEMBLOCK.inner_LoadUnit_2.s3_mab_sel_rep_cause),U_MEMBLOCK.inner_LoadUnit_2.s3_in_isFrmMisAlignBuf,(U_MEMBLOCK.inner_LoadUnit_2.io_misalign_ldout_valid && !U_MEMBLOCK.inner_LoadUnit_2.s3_misalign_wakeup_req_valid_REG_2),U_MEMBLOCK.inner_dcache.dcache.ldu_2.s3_valid,U_MEMBLOCK.inner_LoadUnit_2.io_ldout_ready,U_MEMBLOCK.inner_LoadUnit_2.s3_out_valid,!U_MEMBLOCK.inner_LoadUnit_2.s3_nc_with_data,!U_MEMBLOCK.inner_LoadUnit_2.s3_in_isPrefetch,U_MEMBLOCK.inner_LoadUnit_2.s3_vecActive}),
+    qual: 16'({
+        2'b0,
+        (U_MEMBLOCK.inner_LoadUnit_2.io_redirect_valid && (
+            (U_MEMBLOCK.inner_LoadUnit_2.io_redirect_bits_level &&
+             ({U_MEMBLOCK.inner_LoadUnit_2.s3_in_uop_robIdx_flag,U_MEMBLOCK.inner_LoadUnit_2.s3_in_uop_robIdx_value} ==
+              {U_MEMBLOCK.inner_LoadUnit_2.io_redirect_bits_robIdx_flag,U_MEMBLOCK.inner_LoadUnit_2.io_redirect_bits_robIdx_value})) ||
+            (U_MEMBLOCK.inner_LoadUnit_2.s3_in_uop_robIdx_flag ^ U_MEMBLOCK.inner_LoadUnit_2.io_redirect_bits_robIdx_flag ^
+             (U_MEMBLOCK.inner_LoadUnit_2.s3_in_uop_robIdx_value > U_MEMBLOCK.inner_LoadUnit_2.io_redirect_bits_robIdx_value)))),
+        U_MEMBLOCK.inner_LoadUnit_2.s3_ready,
+        (U_MEMBLOCK.inner_LoadUnit_2.s0_fire && U_MEMBLOCK.inner_LoadUnit_2.s0_src_select_vec_2 &&
+         ({U_MEMBLOCK.inner_LoadUnit_2.io_fast_rep_in_bits_uop_robIdx_flag,U_MEMBLOCK.inner_LoadUnit_2.io_fast_rep_in_bits_uop_robIdx_value} ==
+          {U_MEMBLOCK.inner_LoadUnit_2.s3_in_uop_robIdx_flag,U_MEMBLOCK.inner_LoadUnit_2.s3_in_uop_robIdx_value}) &&
+         ({U_MEMBLOCK.inner_LoadUnit_2.io_fast_rep_in_bits_uop_lqIdx_flag,U_MEMBLOCK.inner_LoadUnit_2.io_fast_rep_in_bits_uop_lqIdx_value} ==
+          {U_MEMBLOCK.inner_LoadUnit_2.s3_in_uop_lqIdx_flag,U_MEMBLOCK.inner_LoadUnit_2.s3_in_uop_lqIdx_value}) &&
+         (U_MEMBLOCK.inner_LoadUnit_2.io_fast_rep_in_bits_uop_uopIdx == U_MEMBLOCK.inner_LoadUnit_2.s3_in_uop_uopIdx)),
+        U_MEMBLOCK.inner_LoadUnit_2.s3_in_isFinalSplit,
+        (!U_MEMBLOCK.inner_LoadUnit_2.s3_in_nc && !U_MEMBLOCK.inner_LoadUnit_2.s3_in_mmio),
+        !(|U_MEMBLOCK.inner_LoadUnit_2.s3_mab_sel_rep_cause),
+        U_MEMBLOCK.inner_LoadUnit_2.s3_in_isFrmMisAlignBuf,
+        (U_MEMBLOCK.inner_LoadUnit_2.io_misalign_ldout_valid && !U_MEMBLOCK.inner_LoadUnit_2.s3_misalign_wakeup_req_valid_REG_2),
+        U_MEMBLOCK.inner_dcache.dcache.ldu_2.s3_valid,
+        U_MEMBLOCK.inner_LoadUnit_2.io_ldout_ready,
+        U_MEMBLOCK.inner_LoadUnit_2.s3_out_valid,
+        !U_MEMBLOCK.inner_LoadUnit_2.s3_nc_with_data,
+        !U_MEMBLOCK.inner_LoadUnit_2.s3_in_isPrefetch,
+        U_MEMBLOCK.inner_LoadUnit_2.s3_vecActive
+    }),
     aux: 32'(U_MEMBLOCK.inner_LoadUnit_2.s3_in_vaddr),
     default: '0
 };
@@ -570,16 +657,16 @@ assign cmo_path_if.probes[44] = '{
     state: 32'({27'b0,U_MEMBLOCK.auto_inner_buffers_out_d_bits_param,U_MEMBLOCK.auto_inner_buffers_out_d_bits_size}),
     default: '0
 };
-// D direct广播只要求真实GrantData valid；qual[0]=echo.isKeyword，[1]=D.ready。beat由当前token已fire计数决定，不能等待未来fire冒充当拍消费。
+// TLBuffer内D真实valid offer；qual[0]=keyword，[1]=内ready。全部opcode保序，ready=0时仍可证明direct广播。
 assign cmo_path_if.probes[45] = '{
-    valid: 1'(U_MEMBLOCK.auto_inner_dcache_client_out_d_valid),
+    valid: 1'(U_MEMBLOCK.inner_dcache.auto_client_out_d_valid),
     kind: cmo_path_agent_dec::CMO_PATH_DCACHE_TL_D_OFFER,
     port_id: 8'(0),
-    id: 32'(U_MEMBLOCK.auto_inner_dcache_client_out_d_bits_source),
-    op: 9'(U_MEMBLOCK.auto_inner_dcache_client_out_d_bits_opcode),
-    data: 512'(U_MEMBLOCK.auto_inner_dcache_client_out_d_bits_data),
-    raw: 2'({U_MEMBLOCK.auto_inner_dcache_client_out_d_bits_denied,U_MEMBLOCK.auto_inner_dcache_client_out_d_bits_corrupt}),
-    qual: 16'({14'b0,U_MEMBLOCK.auto_inner_dcache_client_out_d_ready,U_MEMBLOCK.auto_inner_dcache_client_out_d_bits_echo_isKeyword}),
+    id: 32'(U_MEMBLOCK.inner_dcache.auto_client_out_d_bits_source),
+    op: 9'(U_MEMBLOCK.inner_dcache.auto_client_out_d_bits_opcode),
+    data: 512'(U_MEMBLOCK.inner_dcache.auto_client_out_d_bits_data),
+    raw: 2'({U_MEMBLOCK.inner_dcache.auto_client_out_d_bits_denied,U_MEMBLOCK.inner_dcache.auto_client_out_d_bits_corrupt}),
+    qual: 16'({14'b0,U_MEMBLOCK.inner_dcache.auto_client_out_d_ready,U_MEMBLOCK.inner_dcache.auto_client_out_d_bits_echo_isKeyword}),
     default: '0
 };
 // 原子state6实际门控；qual[0]仅核对延迟连接。独立CSR答案取顶层历史state6_sample-2。

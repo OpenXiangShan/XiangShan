@@ -52,6 +52,14 @@ class memblock_rm  extends tcnt_rm_base #(.seq_item_t(memblock_common_xaction));
     // 提供事实；RM 不持有、修改或推进任一框架 owner。
     rm_ls_model_t ls_model;
     rm_commit_reference commit_reference_by_uid[memblock_uid_t];
+    // 中文注释：仅当前提交比较暂存已选MMIO原始记录和冻结C/reset；
+    // capture在独立异常比较通过后写入，成功登记只读此值，消费/初始化reset后删除，不重选status WB。
+    typedef struct packed {
+        memblock_rm_readonly_api::dut_writeback_view_t completion;
+        longint unsigned commit_sample;
+        longint unsigned reset_epoch;
+    } mmio_selected_completion_t;
+    mmio_selected_completion_t observer_mmio_selected_by_uid[memblock_uid_t];
     memblock_store_checkpoint observer_check_store_checkpoint;
     longint unsigned observer_program_reset_epoch;
     int unsigned observer_check_store_dynamic_epoch;
@@ -75,6 +83,7 @@ class memblock_rm  extends tcnt_rm_base #(.seq_item_t(memblock_common_xaction));
     uvm_tlm_analysis_fifo#(cmo_path_agent_xaction) cmo_path_fifo;
     longint unsigned path_observed_sample;
     bit observer_pending_evidence;
+    memblock_rm_readonly_api::dut_writeback_view_t observer_cmo_selected_writeback;
     int unsigned observer_evidence_wait_count;
 
     int unsigned observer_main_count;
@@ -257,6 +266,8 @@ function bit memblock_rm::observer_ensure_program_initialized();
     memblock_rm_readonly_api ro;
     memblock_rm_readonly_api::framework_context_view_t framework_view;
     ro=memblock_rm_readonly_api::get();
+    if (observer_program_reset_epoch!=memblock_sync_pkg::get_l2tlb_current_reset_epoch())
+        observer_mmio_selected_by_uid.delete();
     if (!ro.framework_ready_for_rm() ||
         !ro.read_framework_context_for_rm(framework_view) || !framework_view.valid ||
         !framework_view.main_table_ready || framework_view.main_trans_num==0) return 0;
@@ -447,6 +458,7 @@ function void memblock_rm::build_phase(uvm_phase phase);
     uncache_errors = new("uncache_errors");
     path_observed_sample = 0;
     observer_pending_evidence = 0;
+    observer_cmo_selected_writeback = '0;
     observer_evidence_wait_count = 0;
     if (!uvm_config_db#(uvm_tlm_analysis_fifo#(cmo_path_agent_xaction))::get(
             this,"","cmo_path_fifo",cmo_path_fifo))
@@ -456,6 +468,7 @@ function void memblock_rm::build_phase(uvm_phase phase);
     observer_check_store_checkpoint=null;observer_program_reset_epoch=0;
     observer_check_store_dynamic_epoch=0;
     commit_reference_by_uid.delete();
+    observer_mmio_selected_by_uid.delete();
     this.observer_check_store_pending = 1'b0;
     this.observer_check_store_uid = '0;
     this.observer_check_store_rob = '{default:'0};
@@ -603,16 +616,15 @@ function bit memblock_rm::observer_capture_cmo_actual(
         '{flag:main_view.rob_idx_flag,value:main_view.rob_idx_value},
         item.dynamic_epoch,wb,duplicate)) begin
         if(duplicate) begin
-            ls_model.set_error(RM_LS_ERR_CMO_DUPLICATE_COMPLETION,"CMO真实STA0重复"); return 0;
+            ls_model.set_error(RM_LS_ERR_CMO_DUPLICATE_COMPLETION,"CMO真实STA最终完成重复"); return 0;
         end
         ls_model.set_error(RM_LS_ERR_CMO_ACTUAL_NOT_READY,
-            $sformatf("uid=%0d 缺少当前owner/epoch唯一最终STA0",item.uid));
+            $sformatf("uid=%0d 缺少当前owner/epoch唯一最终STA",item.uid));
         observer_pending_evidence=1; return 0;
     end
     // STA接口没有replayInst字段；最终性由实际STA0与owner/终态证明。
-    if(!ro.read_status_for_rm(item.uid,status_v) || !wb.exception_valid ||
-       !wb.flush_pipe_valid) begin
-        ls_model.set_error(RM_LS_ERR_CMO_ACTUAL_NOT_READY,"CMO STA0最终属性不完整"); return 0;
+    if(!ro.read_status_for_rm(item.uid,status_v) || !wb.exception_valid) begin
+        ls_model.set_error(RM_LS_ERR_CMO_ACTUAL_NOT_READY,"CMO STA最终属性不完整"); return 0;
     end
     if(item.cmo_path==RM_CMO_PATH_UNCACHE_ZERO && item.cmo_pre_access_exception==0) begin
         if(!cmo_requests.validate_no_requests(item,wb.sample_seq,detail)) begin
@@ -634,7 +646,9 @@ function bit memblock_rm::observer_capture_cmo_actual(
     actual=new(); actual.valid=1; actual.uid=item.uid; actual.rob=item.rob;
     actual.sq_flag=item.sq_flag; actual.sq_value=item.sq_value;
     actual.dynamic_epoch=item.dynamic_epoch; actual.fu_op_type=item.op;
-    actual.source_sta0=wb.source_kind==2 && wb.lane==0;
+    observer_cmo_selected_writeback=wb;
+    actual.source_sta=wb.source_kind==2; actual.source_lane=wb.lane;
+    actual.source_sta0=actual.source_sta && wb.lane==0; actual.flush_pipe_valid=wb.flush_pipe_valid;
     actual.is_final=1; actual.flush_pipe=wb.flush_pipe;
     actual.exception_vec=wb.exception_vec; actual.sample_seq=wb.sample_seq;
     actual.normal_pass=status_v.sta_pass && !status_v.sta_fault;
@@ -2098,17 +2112,30 @@ function bit memblock_rm::observer_capture_commit_actual(
     if (item.kind == RM_LS_KIND_STORE && item.uncache_path &&
         !item.uncache_nc_path && item.expected_exception==0) begin
         memblock_rm_readonly_api::dut_writeback_view_t store_view;
-        bit duplicate;
+        rm_commit_reference reference;
+        bit pending;
         string detail;
-        if (!ro.read_dut_cmo_writeback_for_rm(item.uid,
-            '{flag:main_view.rob_idx_flag,value:main_view.rob_idx_value},
-            item.dynamic_epoch,store_view,duplicate)) begin
-            if(duplicate) begin
-                ls_model.set_error(RM_LS_ERR_EXCEPTION_MISMATCH,"MMIO Store最终STA0重复"); return 0;
-            end
-            ls_model.set_error(RM_LS_ERR_D_ERROR_NOT_READY,
-                $sformatf("uid=%0d MMIO Store缺少当前owner/epoch唯一最终STA0",item.uid));
-            observer_pending_evidence=1; return 0;
+        observer_mmio_selected_by_uid.delete(item.uid);
+        if(!commit_reference_by_uid.exists(item.uid)) begin
+            ls_model.set_error(RM_LS_ERR_EXCEPTION_MISMATCH,"MMIO Store缺少冻结提交事件"); return 0;
+        end
+        reference=commit_reference_by_uid[item.uid];
+        // C只来自同步提交事实，等待证据不能移动C；当前status不参与选择或重标raw记录。
+        if(reference==null || reference.event_item.uid!=item.uid || main_view.uid!=item.uid ||
+           reference.event_item.dynamic_epoch!=item.dynamic_epoch ||
+           reference.event_item.rob_key!=memblock_rob_key_t'{flag:main_view.rob_idx_flag,value:main_view.rob_idx_value} ||
+           reference.event_item.rob_key!=memblock_rob_key_t'{flag:item.rob.flag,value:MEMBLOCK_ROB_VALUE_W'(item.rob.value)} ||
+           reference.event_item.reset_epoch!=item.reset_epoch ||
+           reference.event_item.reset_epoch!=observer_program_reset_epoch ||
+           reference.event_item.reset_epoch!=memblock_sync_pkg::get_l2tlb_current_reset_epoch()) begin
+            ls_model.set_error(RM_LS_ERR_EXCEPTION_MISMATCH,"MMIO Store冻结提交身份不一致"); return 0;
+        end
+        if (!ro.read_dut_mmio_store_writeback_for_rm(item.uid,reference.event_item.rob_key,
+            item.dynamic_epoch,reference.event_item.commit_sample,reference.event_item.reset_epoch,
+            uncache_errors.path_watermark,store_view,pending,detail)) begin
+            observer_pending_evidence=pending;
+            ls_model.set_error(pending ? RM_LS_ERR_D_ERROR_NOT_READY : RM_LS_ERR_EXCEPTION_MISMATCH,detail);
+            return 0;
         end
         if(!uncache_errors.apply_store_expectation(item,store_view.sample_seq,detail)) begin
             observer_pending_evidence=uncache_errors.observation_pending();
@@ -2117,6 +2144,8 @@ function bit memblock_rm::observer_capture_commit_actual(
         if(store_view.exception_vec !== item.expected_exception) begin
             ls_model.set_error(RM_LS_ERR_EXCEPTION_MISMATCH,"MMIO Store STA0异常与独立响应不匹配"); return 0;
         end
+        observer_mmio_selected_by_uid[item.uid]='{completion:store_view,
+            commit_sample:reference.event_item.commit_sample,reset_epoch:reference.event_item.reset_epoch};
     end
     if (item.kind == RM_LS_KIND_LOAD) begin
         load_rob_key.flag = main_view.rob_idx_flag;
@@ -2798,10 +2827,16 @@ function bit memblock_rm::observer_process_current_commit();
         return 1'b0;
     end
     if(compare_result && item.kind==RM_LS_KIND_CMO &&
-       !ro.mark_dut_cmo_completion_consumed_for_rm(item.uid,
-            '{flag:item.rob.flag,value:MEMBLOCK_ROB_VALUE_W'(item.rob.value)},item.dynamic_epoch))
+       !ro.mark_dut_cmo_completion_consumed_for_rm(observer_cmo_selected_writeback))
         `uvm_error("RM_CMO_DUPLICATE_COMPLETION","CMO提交后终态审计注册失败")
+    // 只在核心比较成功后登记先前选中的原记录；响应异常可能已改expected_exception，不能据此漏登记。
+    if(compare_result && observer_mmio_selected_by_uid.exists(item.uid)) begin
+        if(!ro.mark_dut_mmio_completion_consumed_for_rm(observer_mmio_selected_by_uid[item.uid].completion,
+            observer_mmio_selected_by_uid[item.uid].commit_sample,observer_mmio_selected_by_uid[item.uid].reset_epoch))
+            `uvm_error("RM_MMIO_DUPLICATE_COMPLETION","MMIO提交后终态审计注册失败")
+    end
     if(ls_model.current_uid!=uid_before) begin
+        observer_mmio_selected_by_uid.delete(item.uid);
         if((item.kind inside {RM_LS_KIND_LOAD,RM_LS_KIND_STORE}) &&
            (item.expected_exception!=0 || status_view.exception_vec!=0))
             observer_pending_address.push_back(item);
