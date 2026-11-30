@@ -22,6 +22,7 @@ import chisel3.util._
 import chisel3.util.experimental.decode._
 import freechips.rocketchip.diplomacy.{LazyModule, LazyModuleImp}
 import utility._
+import utils.OptionWrapper
 import xiangshan.ExceptionNO._
 import xiangshan.TopDownCounters._
 import xiangshan._
@@ -133,6 +134,10 @@ class Dispatch(implicit p: Parameters) extends XSModule with HasPerfEvents {
     // from LsqEnqCtrl
     val fromLsqEnqCtrl = new Bundle {
       val lsqHeadPtr = Input(new LSIdx)
+      // SMT reservation heads are bank-local address views. Normal mode drives
+      // both entries with the original global head so the selection below is
+      // behaviorally identical to the pre-SMT path.
+      val lsqHeadPtrByThread = OptionWrapper(EnableSMT2, Input(Vec(SMT2ThreadCount, new LqPtr)))
       val lqStall = Option.when(backendParams.debugEn)(Input(Bool()))
       val sqStall = Option.when(backendParams.debugEn)(Input(Bool()))
     }
@@ -718,7 +723,14 @@ class Dispatch(implicit p: Parameters) extends XSModule with HasPerfEvents {
   for (index <- allowDispatch.indices) {
     val lqIdxEnd = fromRename(index).bits.lsqIdxEnd.lqIdx
     val sqIdxEnd = fromRename(index).bits.lsqIdxEnd.sqIdx
-    val lqDeqIdx = io.fromLsqEnqCtrl.lsqHeadPtr.lqIdx
+    // Compare each lane's precomputed endpoint with the head of its own LoadQueue
+    // bank. This prevents a wrapped/full T1 reservation ring from invalidating a
+    // valid T0 pointer comparison, and vice versa.
+    val lqDeqIdx = if (EnableSMT2) {
+      io.fromLsqEnqCtrl.lsqHeadPtrByThread.get(if (index >= RenameWidth / 2) 1 else 0)
+    } else {
+      io.fromLsqEnqCtrl.lsqHeadPtr.lqIdx
+    }
     val sqDeqIdx = io.fromLsqEnqCtrl.lsqHeadPtr.sqIdx
     val allowDispatchPrevious = if (index == 0) true.B else allowDispatch(index - 1)
     when((isStoreVec(index) || isVStoreVec(index)) && !isSegment(index) && !isfofFixVlUop(index)) {

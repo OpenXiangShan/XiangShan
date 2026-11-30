@@ -292,6 +292,13 @@ class ToLsqEnqCtrl(hasStore: Boolean, hasLoad: Boolean) (implicit p: Parameters)
 
   val sqDeq              = OptionWrapper(hasStore, ValidIO(UInt(log2Ceil(EnsbufferWidth + 1).W)))
   val lqDeq              = OptionWrapper(hasLoad, ValidIO(UInt(log2Up(CommitWidth + 1).W)))
+  // Runtime LoadQueue mode forwarded from the memory-side controller back to
+  // backend reservation logic. It is deliberately separate from EnableSMT2:
+  // the parameter says the hardware exists, while lqSmtMode says SMT is active.
+  val lqSmtMode          = OptionWrapper(hasLoad && EnableSMT2, Bool())
+  // Indicates the safe empty-cycle transition between the global 120-entry and
+  // the two 60-entry pointer domains. Backend must not admit work that cycle.
+  val lqSmtModeChange    = OptionWrapper(hasLoad && EnableSMT2, Bool())
   val lqDeqByThread      = OptionWrapper(hasLoad && EnableSMT2,
     Vec(SMT2ThreadCount, ValidIO(UInt(log2Up(CommitWidth + 1).W))))
   val lqRedirectPtr      = OptionWrapper(hasLoad, ValidIO(new LqPtr))
