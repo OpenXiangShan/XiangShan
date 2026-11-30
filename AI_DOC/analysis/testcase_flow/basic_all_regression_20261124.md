@@ -173,3 +173,9 @@ size最小方案独立review通过后完成实施，原seed6112424完整重新�
 monitor/record/error-limit1、jobs20、timeout1e8、实际请求数均保持。旧after005执行计划不重跑。
 计数恒为1400已PASS+100已知阻塞+19300待执行=20800；后续全通过也不能将整个campaign写成COMPLETE。
 新计划路径：`/nfs/home/lixiangrui/.tmp/basic_campaign_20261124/after021_resume_plan/manifest.json`；实际启动、首错与进度以新controller/ledger为准。
+
+## 主分支历史状态补充（2026-11-30）
+
+主测试分支在2026-11-24保留的旧记录为：当时状态标记`PAUSED_AUTH`，认为源码未修改，等待测试框架 coding 授权；原批次 FAIL1、ABORTED9、未启动90，专项复测尚未执行。该记录对应早期 E1 保护方案，随后用户明确授权并在 worktree 实施了公共翻译参考与控制解耦方案，因此此处只保留为历史快照。后续实现、review、原 seed复测、专项验证与正式回归状态，以上游合并后的 buglist 和当前 campaign 证据目录为准。
+
+历史路径：worktree 实施前，主分支曾引用已改名/替代的`AI_DOC/plan/test_framework/plan/undo/memblock_completed_translation_reference_protection_plan_20261124.md`；该方案由`AI_DOC/plan/rm_plan/do/memblock_rm_shared_context_decoupled_formal_plan_20261124.md`取代。
