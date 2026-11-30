@@ -68,3 +68,11 @@ src/test/python/Frontend/scripts/run_random_regression_suite.sh nightly
 | 单 beat MMIO 响应异常 | `mmio/test_mmio_fetch_boundary.py::test_mmio_single_beat_d_response_fault_is_reported` | `test_uncache_response_fault_reports_dut_exception`；保留 corrupt-only、denied-only、corrupt+denied 三种参数 |
 | 页尾首拍异常、补半与 half 状态 | `mmio/test_mmio_fetch_boundary.py::test_mmio_page_tail_first_beat_fault_preserves_resend_contract` | `test_uncache_page_tail_fault_does_not_create_half_state`；保留 corrupt、denied、corrupt+denied 三种参数，corrupt 场景检查不产生 half 状态 |
 | 页尾 RVC 交付与后续 PC 推进 | `uncache/test_instr_uncache_port_boundaries.py::test_uncache_page_tail_rvc_does_not_fetch_next_page_before_delivery` | `test_mmio_page_tail_rvc_delivers_before_next_page_fetch`；保留交付前不取下一页、多周期等待无 half 状态，以及下一页 RVC 交付检查 |
+| MMIO 响应预留槽、IBuffer 背压及提交门控 | `mmio/test_mmio_fetch_flow_control.py::test_mmio_wait_last_commit_holds_request_while_ibuffer_is_nonempty` | `test_mmio_backend_can_accept_rise_coincides_with_cfvec_valid`、`test_mmio_response_uses_reserved_ibuffer_slot_under_backend_pressure`、`test_uncache_mmio_commit_order_waits_last_commit` |
+| backend 非空阻塞及清空后的请求释放 | `mmio/test_mmio_fetch_flow_control.py::test_mmio_wait_last_commit_keeps_request_when_backend_nonempty_and_ibuffer_empty` | `test_mmio_empty_release_enters_send_req_before_tl_a`；保留 WAIT_LAST_COMMIT、emptyAfter、SEND_REQ 和 TL-A 的顺序检查 |
+
+上述两个流控入口每次执行 32～48 轮阻塞与释放，并完成至少 33 笔请求和响应。
+每轮使用随机响应延迟和保持周期，每四轮覆盖短/长响应与短/长背压的四种组合；指令流混合 RVC 与
+不跨 8B 的 RVI，并随机化 RVI 载荷和起始地址。seed、逐轮参数及完整预期指令流
+由 `record_scenario()` 记录。检查按每轮事务划分观察窗口，最后逐条核对实际接收的
+PC、指令、长度和请求/响应地址顺序；背压下持续 valid 的指令不重复计为接收。

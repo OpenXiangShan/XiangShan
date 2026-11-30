@@ -8,7 +8,7 @@ from env.core.transactions import ProgramImage
 from env.funcov.py.ifu import mmio_nc_owner_funcov as owner_funcov
 from env.sequences import LoadProgramSequence
 from env.runtime.frontend_init import FrontendInitConfig, initialize_frontend
-from tests.py.support.dut_support import _wait_for_req_delta, _wait_for_resp_delta, poll_until, run_until
+from tests.py.support.dut_support import _wait_for_req_delta, poll_until
 from tests.py.support import uncache_scenarios as uncache
 from tests.py.support.instructions import encode_jal_x0
 from env.support import PmpPmaConfig, random_pc, record_scenario, scenario_rng
@@ -16,47 +16,6 @@ from env.support import PmpPmaConfig, random_pc, record_scenario, scenario_rng
 from tests.py.zhaoxinran.support.mmio import capture_mmio_snapshots, prepare_mmio_cnop_stream
 
 _RUN_DUT = os.getenv("TB_ENABLE_DUT_TESTS") == "1"
-
-
-@pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
-def test_mmio_response_uses_reserved_ibuffer_slot_under_backend_pressure(env):
-    scenario_key = "zhaoxinran/mmio/handoff/reserved-ibuffer-slot"
-    base_seed, seed, rng = scenario_rng(scenario_key)
-    latency = rng.randint(8, 24)
-    pc = prepare_mmio_cnop_stream(env, rng)
-    env.uncache_agent.configure(latency=latency)
-    record_scenario(
-        env,
-        scenario_key,
-        base_seed=base_seed,
-        seed=seed,
-        parameters={
-            "pc": pc,
-            "latency": latency,
-            "expected_path": "reserved_ibuffer_slot_under_pressure",
-        },
-    )
-    env.backend_model.set_can_accept(0)
-    snapshots = capture_mmio_snapshots(env)
-    uncache._initialize_mmio_fetch(env, reset_vector=pc)
-
-    assert _wait_for_req_delta(env, env.uncache_agent)
-    assert _wait_for_resp_delta(env, env.uncache_agent)
-    assert run_until(
-        env,
-        lambda: any(
-            sample["resp_valid"] == 1
-            and sample["to_valid"] == 1
-            and sample["to_ready"] == 1
-            and sample["s2_req_uncache"] == 1
-            and sample["s2_pmp_mmio"] == 1
-            for sample in snapshots
-        ),
-        max_cycles=64,
-    ), {"snapshots": snapshots[-32:]}
-    env.backend_model.set_can_accept(1)
-    assert uncache._wait_for_observed_pc(env, pc, max_cycles=8000)
-    assert not env.monitor.get_errors()
 
 
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")

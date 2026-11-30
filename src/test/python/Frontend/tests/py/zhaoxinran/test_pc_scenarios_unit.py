@@ -41,6 +41,7 @@ from tests.py.zhaoxinran.support.uncache import (
     sv39_layout_entry,
 )
 from tests.py.zhaoxinran.support.vtype import vtype_entry
+from tests.py.zhaoxinran.mmio.test_mmio_fetch_flow_control import _prepare_random_flow_stream
 from tests.py.zhaoxinran.translation.test_address_translation_fault import _FAULT_CASES
 from tests.py.zhaoxinran.translation.test_address_translation_normal import (
     _NORMAL_CASES,
@@ -122,6 +123,47 @@ def test_mmio_non_crossing_rvi_stream_links_random_pages() -> None:
     assert len(page_counts) > 1 and len(target_counts) > 1
     assert target_offsets == jump_offsets == {0, 2, 4}
     assert uneven_split
+
+
+def test_mmio_flow_stream_preserves_single_beat_requests_and_seed(monkeypatch) -> None:
+    signatures = set()
+    for scenario_key in (
+        "zhaoxinran/mmio/flow/ibuffer-pressure-stream",
+        "zhaoxinran/mmio/flow/backend-empty-stream",
+    ):
+        for seed in range(16):
+            monkeypatch.setenv("TB_SEED", str(seed))
+
+            def generate():
+                memory = MemoryModel()
+                env = SimpleNamespace(memory=memory, load_program=memory.load_bin)
+                expected, rounds = _prepare_random_flow_stream(env, scenario_key)
+                return env, expected, rounds
+
+            env, expected, rounds = generate()
+            repeat, repeat_expected, repeat_rounds = generate()
+            assert (expected, rounds) == (repeat_expected, repeat_rounds)
+            assert env.random_scenario_records == repeat.random_scenario_records
+            assert 32 <= len(rounds) <= 48 and len(expected) == len(rounds) + 1
+            assert {is_rvc for _, _, is_rvc in expected} == {False, True}
+            trace = GoldenTrace.from_memory(env.memory, expected[0][0], len(expected)).entries
+            for entry, (pc, instruction, is_rvc) in zip(trace, expected):
+                size = 2 if is_rvc else 4
+                assert entry.pc == pc and entry.size == size
+                assert entry.instr == (uncache._CNOP if is_rvc else instruction)
+                assert pc % 8 + size <= 8
+                assert env.memory.is_mmio(pc)
+            for index, parameters in enumerate(rounds):
+                latency_min, latency_max = (1, 8) if index % 2 == 0 else (9, 24)
+                hold_min, hold_max = (1, 16) if index % 4 < 2 else (48, 80)
+                assert latency_min <= parameters["latency"] <= latency_max
+                assert hold_min <= parameters["hold_cycles"] <= hold_max
+            assert {
+                (parameters["latency"] <= 8, parameters["hold_cycles"] <= 16)
+                for parameters in rounds
+            } == {(False, False), (False, True), (True, False), (True, True)}
+            signatures.add(env.random_scenario_records[0]["parameters_sha256"])
+    assert len(signatures) == 32
 
 
 def test_mmio_cross_beat_entry_points_to_generated_rvi() -> None:

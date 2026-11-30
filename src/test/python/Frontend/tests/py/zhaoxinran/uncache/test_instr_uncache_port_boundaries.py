@@ -2383,41 +2383,6 @@ def test_uncache_page_tail_rvc_does_not_fetch_next_page_before_delivery(env):
 
 
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
-def test_uncache_mmio_commit_order_waits_last_commit(env):
-    scenario_key = "zhaoxinran/uncache/mmio-commit-order"
-    base_seed, seed, rng = scenario_rng(scenario_key)
-    latency = rng.randint(1, 16)
-    blocked_cycles = rng.randint(48, 80)
-    pc = prepare_mmio_cnop_stream(env, scenario_rng(f"{scenario_key}/pc")[2])
-    env.uncache_agent.configure(latency=latency, mmio_latency=latency)
-    record_scenario(
-        env,
-        scenario_key,
-        base_seed=base_seed,
-        seed=seed,
-        parameters={
-            "latency": latency,
-            "blocked_cycles": blocked_cycles,
-            "expected_path": "wait_last_commit_before_next_request",
-        },
-    )
-    env.backend_model.set_can_accept(0)
-    _initialize_mmio_fetch(env, reset_vector=pc)
-
-    assert _wait_for_req_delta(env, env.uncache_agent)
-    assert _wait_for_resp_delta(env, env.uncache_agent)
-    req_before_commit = int(env.uncache_agent.get_stats().get("req_count", 0))
-    env.step(blocked_cycles)
-    req_without_commit = int(env.uncache_agent.get_stats().get("req_count", 0))
-    env.backend_model.set_can_accept(1)
-    req_after_commit = _wait_for_req_delta(env, env.uncache_agent)
-
-    assert req_without_commit == req_before_commit
-    assert req_after_commit > req_without_commit
-    assert not env.monitor.get_errors()
-
-
-@pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_uncache_wfi_during_mmio_commit_gate_blocks_next_request(env):
     scenario_key = "zhaoxinran/uncache/wfi-during-mmio-commit-gate"
     base_seed, seed, rng = scenario_rng(scenario_key)
