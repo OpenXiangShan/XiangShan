@@ -292,3 +292,26 @@ exact/range hit若与意图矛盾则报告框架输入冲突，不改写已发�
 最终VCS r6编译通过；静态profile与实际RTL精确一致，三项边界负向突变被拒绝。计划验收16次全部PASS：新软件3seed、真实窄窗口3seed、历史B08四个原seed每个1000笔、cacheable/NC/IO各120笔、旧reuse、PMA FIFO及默认启动。窄窗口每seed六类各10次真实A.fire，共180笔完整8B访问。默认启动仅为骨架检查，不冒充真实访存。详见`AI_DOC/plan/test_framework/review_doc/undo/memblock_l2tlb_routed_ppn_implementation_review_20261102.md`第5章逐seed参数、结果及SHA256。
 
 额外混合NC场景seed21102101在原real_smoke cfg触发迟到WB owner关联错误；原参数波形复现同错。其合法PA已经进入responder，无历史B08地址洞证据；责任尚未分类，不能称既有/无关bug，更不能把纯LD对照通过称原场景已修复。该额外探索保留PAUSED_ANALYSIS，未据此修改RTL/adapter或未经分类登记Buglist。独立评审确认没有已证实要求回改本地址方案的blocker；本plan按上述16项具体验收限定完成，不宣称所有混合异常压力回归通过。
+
+
+### 2026-11-28 回归修正：单 c0 岛软件夹具
+
+`soft_test_l2tlb_routed_ppn_sequence::check_bounded_fallback()` 的抽象职责是在独立软件 PMA 版本中验证显式大页拒绝、普通大页一次降为4KiB，以及 allStage 降级只改最终 S2 形状、保持 S1 映射和 tag。它不向 DUT 发射请求，查询上下文中的 debug 与 UVM 打印等级无关。
+
+2026-11-28 原seed1100403615复现表明，原夹具使用 debug=0，除预设0x31100000的4KiB c0岛外，0x38020000的debug保护页也是合法外部c0页。因此生产选择函数正确返回PPN0x38020时，原精确0x31100断言误报。修复限定在此软件夹具，公共PMA模型、路由和生产选择策略保持原行为。
+
+```text
+先reset_fixture并写入该专项PMA配置；
+configure_current固定当前版本后，本地policy用相同generation、debug=1重新configure；
+用expect_cacheability确认debug页恢复表内c1，保留APLIC岛内c0及相邻c1的前置检查；
+对S1-only和allStage两个场景，builder.configure_routed_ppn采用同一generation、debug=1；
+调用显式大页选择，将返回值保存在selected_ok，再检查选择失败且未降级；
+重新设置原candidate，调用普通选择，保存返回值后检查成功、发生降级、精确PPN0x31100及完整4KiB c0映射；
+检查原S1/allStage形状、S1映射/tag不变，最后reset_fixture。
+```
+
+中文文字伪代码：本函数先通过既有清表和PMA写接口构造隔离输入，固定版本后只在当前函数启用debug查询，使debug保护区不再成为额外c0候选。属性查询helper独立取出返回值后执行断言。每次生产选择调用完成后再检查其输出，保留精确PPN、一次降级和stage保持的所有原断言；没有通过降低check要求来接受任意结果。后续其它专项调用configure_current仍回到原debug=0上下文，局部builder随函数场景重建，不建立运行期状态或新参数。
+
+独立责任及方案review：/nfs/home/lixiangrui/.tmp/public_translation_plan_20261124/speed_009_failure_classification_review.md 和 .json。Buglist对应2026-W48同名章节。原失败seed与两对照seed须fresh compile专项完整通过，再恢复未通过原seed；专项不新增正式回归信用。
+
+2026-11-28 验证补记：上述局部夹具修改经独立实现 review 后，fresh compile 原失败 seed1100403615 与对照 seed1464885252、1253003722 共3次完整通过，controller rc0、unknown0。主端协议、源码与完成合同验收见 /nfs/home/lixiangrui/.tmp/public_translation_plan_20261124/speed_009_fixturefix_runtime_acceptance.json。专项不增加正式信用；恢复598原seed的结果独立归账。

@@ -25,9 +25,11 @@ cd mem_ut/ver/ut/memblock/sim
 
 - [mem_ut远端编译仿真方案与流程.md](AI_DOC/mem_ut远端编译仿真方案与流程.md)
 
-当前 `mem_ut` 远端并发仿真脚本使用说明为：
+当前 `mem_ut` 远端并发仿真脚本使用说明（含 controller 私有 SSH 复用和稳定最终日志单次传输；使用、修改或复查前须优先阅读）为：
 
 - [mem_ut_parallel_eda_regression_usage_rule.md](AI_DOC/project_management/mem_ut_parallel_eda_regression_usage_rule.md)
+
+该说明第16章同时规定 controller 私有 SSH 复用、责任发布时间戳和 ACK/RC 单次解析；使用、修改或 review 这些性能路径前必须优先阅读，切换脚本须等待活动批次及远端责任收敛。第16.1节规定低打印等级下VCS日志与当前任务launcher双通道首错观察；使用、修改或review该路径须先阅读，分别计数并保留原身份核验、先记录后联停与稳定最终日志验收。
 
 当前 `mem_ut` 并发回归仿真执行规则为：
 
@@ -280,7 +282,10 @@ Flow 首章必须前置解释流程图、功能描述和文字伪代码中的专
 本 `AGENTS.md` 中添加或更新对应入口，包含规则文档链接、触发条件和优先阅读要求。
 
 后续在仿真测试中登记或更新 `AI_DOC/buglist` 下的 RM、测试框架或 RTL 缺陷记录时，必须先阅读
-`AI_DOC/project_management/buglist_bug_record_rule.md`。记录前先按类别、版本和 ISO 周扫描已有周文件；
+`AI_DOC/project_management/buglist_bug_record_rule.md`。新增或重写 Bug 现象时，必须按该规则第 4.1 节采用
+“问题概括 → 编号请求流程 → 正确期望与影响”的形式，完整说明请求在待测模块及相关验证链路中的
+处理过程、出错环节、错误传播与结果，区分有效接收、预期异常和未验证影响。
+记录前先按类别、版本和 ISO 周扫描已有周文件；
 V2 默认写入 `buglist/rtl/v2` 或 `buglist/rm/v2`，V3 写入对应 `v3` 目录；同周同类只允许一个文件，
 重复现象必须更新原章节。RTL 章节的“RTL 修复方法”必须先给出源码修改具体逻辑，再给出自然语言修改说明；
 正式登记前必须先完成责任分类 review；责任不明、波形未复现或证据不足时先写入 `AI_DOC/analysis`。

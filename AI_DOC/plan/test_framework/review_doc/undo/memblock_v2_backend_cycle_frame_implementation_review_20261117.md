@@ -464,3 +464,12 @@ check_sample等待真实monitor历史并核对sample/reset及逐字段投影，�
 ## 全量回归最终处置（2026-11-17）
 
 三项实现与专项结果保持上述证据范围。全量basicTest在seed6112014发现NC回流异常地址被无效TLB响应覆盖，原参数波形复现及两轮独立review确认RTL责任，按规则停止为`STOPPED_RTL_CONFIRMED`：93组合中14通过、1失败、78未执行。未修改RTL、未关闭地址检查，完整回归不能记为完成。详见 `AI_DOC/analysis/testcase_flow/basic_full_regression_20261117.md` 与 `AI_DOC/buglist/rtl/v2/rtl_buglist_2026-W47_20261116.md`；前文的“运行中”表述仅代表此前历史时点。
+
+
+## 2026-11-30 同ROB恢复范围修订的实际专项验收
+
+本补充只更新2026-11-30同ROB RAR/NACK范围及未发布帧资格修订的验证结果，前文2026-11-17全量停止状态是原历史时点，保留原RTL缺陷记录，不据本专项宣布全量回归完成。
+
+2026-11-30最终同源专项结果：`/nfs/home/lixiangrui/.tmp/public_translation_plan_20261124/speed_018_cmo_lane_fix_original5_20261130`的summary为5PASS，其余FAIL/INFRA/INCOMPLETE/ABORTED/PENDING及remote_unknown_jobs均0；`/nfs/home/lixiangrui/.tmp/public_translation_plan_20261124/speed_018_cmo_lane_fix_validation_inputs/original5_controller.rc`真实为0。五个seed均EXIT_CONFIRMED、rc0、UVM_ERROR/FATAL0、完整TEST_PASS及$finish，各保持10000请求和原timeout100000000ns。原RAR seed318778389/935327340分别结束于1183418.500/1198657.600ns；Store seed291440404/1860705949/1566273407分别结束于1737618.200/1740252.800/1660480.300ns。原tc/ts/cfg和同source/simv合同由父端v3 runtime_gate完整核验，文档侧另核原summary/results/log，报告`/nfs/home/lixiangrui/.tmp/public_translation_plan_20261124/speed_018_original5_docs_final_evidence.json`。专项信用0，不代表剩余正式campaign已完成；原失败、controller143的联停现场、诊断FSDB及未覆盖交错均保留。
+
+backend soft seed61130003在同源soft6中实际完成18个scope场景，scenario0～17各一次、总标记及原backend完成标记齐全；18行CSV更新PASS并给出绝对证据。只验证本修订要求的边界，不把soft排队/帧不变扩称完整真实晚到重发已穷举。

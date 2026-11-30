@@ -1085,17 +1085,22 @@ typedef struct {
 源码位置：`mem_ut/ver/ut/memblock/seq/virtual_sequence/soft_test/memblock_virtualization_rm_selftest_vseq.sv`，函数：`extra_publish_first_split_error（observe_batch）`。功能简析：本段消费确定的软件输入或被动实际历史，验证同步计算与延后消费的边界。它属于软件专项，不驱动 DUT。
 
 ```systemverilog
-        batch_v=rm_dcache_error_observer_soft_test::batch(1);test_env.rm.dcache_errors.observe_batch(batch_v);
+        batch_v=rm_dcache_error_observer_soft_test::batch(19);test_env.rm.dcache_errors.observe_batch(batch_v);
+        // 前拍来源仅供下一拍S2消费：重建夹具时清除旧运输，并显式固定采样与uop身份。
+        test_env.rm.dcache_errors.forward_pending[0]='0;
         test_env.rm.dcache_errors.forward_pending[0].valid=1;
+        test_env.rm.dcache_errors.forward_pending[0].sample=19;
+        test_env.rm.dcache_errors.forward_pending[0].uop=0;
         test_env.rm.dcache_errors.forward_pending[0].owner='{valid:1,uid:0,epoch:77,rob:{key.flag,key.value},lq:8'h00};
         test_env.rm.dcache_errors.forward_pending[0].direct=
             test_env.rm.dcache_errors.resolve_delivered(transport,64'h80001ffc,19,0);
         batch_v=rm_dcache_error_observer_soft_test::batch(20);probe='0;
-        probe.valid=1;probe.kind=cmo_path_agent_dec::CMO_PATH_LOAD_S2;probe.rob={key.flag,key.value};probe.lq=0;
+        probe.valid=1;probe.owner_valid=1;probe.op=0;probe.kind=cmo_path_agent_dec::CMO_PATH_LOAD_S2;probe.rob={key.flag,key.value};probe.lq=0;
         probe.qual=16'h003d;probe.raw=denied_v ? 2'b11 : 0;batch_v.events.push_back(probe);
         test_env.rm.dcache_errors.observe_batch(batch_v);
-        batch_v=rm_dcache_error_observer_soft_test::batch(30);probe='0;
-        probe.valid=1;probe.kind=cmo_path_agent_dec::CMO_PATH_LOAD_S3;probe.rob={key.flag,key.value};probe.lq=0;
+        // S2到S3必须连续采样；归档后再推进到WB水位40不会丢失首页事实。
+        batch_v=rm_dcache_error_observer_soft_test::batch(21);probe='0;
+        probe.valid=1;probe.owner_valid=1;probe.op=0;probe.kind=cmo_path_agent_dec::CMO_PATH_LOAD_S3;probe.rob={key.flag,key.value};probe.lq=0;
         probe.qual=16'h03c7;probe.addr=64'h80001ffc;probe.mask=16'hf000;
         batch_v.events.push_back(probe);test_env.rm.dcache_errors.observe_batch(batch_v);
         batch_v=rm_dcache_error_observer_soft_test::batch(40);test_env.rm.dcache_errors.observe_batch(batch_v);
@@ -1104,7 +1109,7 @@ typedef struct {
 中文伪代码：
 
 1. 本段承担首页S2/S3实际观察归并。
-2. 先以sample1空批次初始化观察者；安装UID0、动态代次77的forward归属，并从sample19截止前的已交付L2历史得到direct事实。随后依次送入sample20的S2事件、sample30的S3地址和掩码，再送入sample40空批次完成水位。类型及S2/S3枚举使用显式package限定，适配tc_pkg的可见性。
+2. 先以sample19空批次初始化观察者；整项清零forward后，安装UID0、动态代次77、sample19、uop0的来源，并从sample19截止前的已交付L2历史得到direct事实。随后依次送入owner_valid有效且op0的sample20 S2、sample21 S3地址和掩码；只读响应时刻同为21。再送sample40空批次推进水位；该缺口仅清临时运输，保留21已归档的首页事实。类型及S2/S3枚举使用显式package限定，适配tc_pkg的可见性。
 3. 子函数职责：batch 构造同采样实际事件集合；resolve_delivered 验证token/line/generation和已交付时刻；observe_batch 走原S2/S3归并与水位推进，不覆写first_split_fact_by_owner或expected。
 
 ### 8.16 补充集成环境与PMP边界
@@ -1433,17 +1438,22 @@ typedef struct {
         mem_access_base_sequence::complete_l2_response_history(token);
         transport='0;transport.valid=1;transport.token=token;transport.line_addr=line_pa;
         transport.generation=mem_access_base_sequence::l2_response_history_by_token[token].source_generation;
-        batch_v=rm_dcache_error_observer_soft_test::batch(1);test_env.rm.dcache_errors.observe_batch(batch_v);
+        batch_v=rm_dcache_error_observer_soft_test::batch(19);test_env.rm.dcache_errors.observe_batch(batch_v);
+        // 前拍来源仅供下一拍S2消费：重建夹具时清除旧运输，并显式固定采样与uop身份。
+        test_env.rm.dcache_errors.forward_pending[0]='0;
         test_env.rm.dcache_errors.forward_pending[0].valid=1;
+        test_env.rm.dcache_errors.forward_pending[0].sample=19;
+        test_env.rm.dcache_errors.forward_pending[0].uop=0;
         test_env.rm.dcache_errors.forward_pending[0].owner='{valid:1,uid:0,epoch:77,rob:{key.flag,key.value},lq:8'h00};
         test_env.rm.dcache_errors.forward_pending[0].direct=
             test_env.rm.dcache_errors.resolve_delivered(transport,64'h80001ffc,19,0);
         batch_v=rm_dcache_error_observer_soft_test::batch(20);probe='0;
-        probe.valid=1;probe.kind=cmo_path_agent_dec::CMO_PATH_LOAD_S2;probe.rob={key.flag,key.value};probe.lq=0;
+        probe.valid=1;probe.owner_valid=1;probe.op=0;probe.kind=cmo_path_agent_dec::CMO_PATH_LOAD_S2;probe.rob={key.flag,key.value};probe.lq=0;
         probe.qual=16'h003d;probe.raw=denied_v ? 2'b11 : 0;batch_v.events.push_back(probe);
         test_env.rm.dcache_errors.observe_batch(batch_v);
-        batch_v=rm_dcache_error_observer_soft_test::batch(30);probe='0;
-        probe.valid=1;probe.kind=cmo_path_agent_dec::CMO_PATH_LOAD_S3;probe.rob={key.flag,key.value};probe.lq=0;
+        // S2到S3必须连续采样；归档后再推进到WB水位40不会丢失首页事实。
+        batch_v=rm_dcache_error_observer_soft_test::batch(21);probe='0;
+        probe.valid=1;probe.owner_valid=1;probe.op=0;probe.kind=cmo_path_agent_dec::CMO_PATH_LOAD_S3;probe.rob={key.flag,key.value};probe.lq=0;
         probe.qual=16'h03c7;probe.addr=64'h80001ffc;probe.mask=16'hf000;
         batch_v.events.push_back(probe);test_env.rm.dcache_errors.observe_batch(batch_v);
         batch_v=rm_dcache_error_observer_soft_test::batch(40);test_env.rm.dcache_errors.observe_batch(batch_v);
@@ -1546,7 +1556,7 @@ typedef struct {
                 data.status_by_uid[0].active=1;
                 data.observe_first_split_request_sample(1,key,{vpn,12'hffc},10,reset_v);
                 data.observe_first_split_data_sample(1,key,{vpn,12'hffc},1,20,reset_v);
-                data.observe_first_split_response_sample(1,key,{vpn,12'hffc},0,0,0,30,reset_v);
+                data.observe_first_split_response_sample(1,key,{vpn,12'hffc},0,0,0,21,reset_v);
                 extra_publish_first_split_error(key,1);
                 selected=test_env.rm.observer_select_commit_reference(reference,item,deferred);
                 expect_true(selected && !deferred && item.expected_dcache_denied && item.expected_exception[5] &&
@@ -1578,7 +1588,7 @@ typedef struct {
 中文伪代码：
 
 1. 本段承担真实提交形成候选与延后选择。
-2. 依次执行三组输入，每组重建RM与WB观察者、清首页上下文及后页记录，发布确定首页。前两组保持尾页缺失，第三组发布尾页PF；发布公共CSR后同步on_commit。前两组必须得到prefix有效、full缺TLB_ENTRY_NOT_READY，第三组必须捕获后页翻译故障。先缺WB选择必须defer；补sample40的WB但split水位39仍defer。水位到40后，第一组补首页请求10、数据20、响应30和独立L2错误，要求选prefix、AF及4字节PA且尾页仍不存在；第二组无首页终止，必须settled为原缺页错误；第三组NC已被观察但运输WAIT_RESPONSE时defer，补匹配payload/generation、response38和COMPLETED后，要求NC非对齐异常覆盖已捕获PF。
+2. 依次执行三组输入，每组重建RM与WB观察者、清首页上下文及后页记录，发布确定首页。前两组保持尾页缺失，第三组发布尾页PF；发布公共CSR后同步on_commit。前两组必须得到prefix有效、full缺TLB_ENTRY_NOT_READY，第三组必须捕获后页翻译故障。先缺WB选择必须defer；补sample40的WB但split水位39仍defer。水位到40后，第一组补首页请求10、数据20、响应21和独立L2错误，要求选prefix、AF及4字节PA且尾页仍不存在；第二组无首页终止，必须settled为原缺页错误；第三组NC已被观察但运输WAIT_RESPONSE时defer，补匹配payload/generation、response38和COMPLETED后，要求NC非对齐异常覆盖已捕获PF。
 3. 子函数职责：observer_on_commit 同次完成公共查表与纯候选保存；observer_select_commit_reference 只据独立实际事实选已捕获候选。observe_first_split_* 经原接口记录访问时刻，extra_publish_first_split_error构造独立数据错误。expect_true 保留每个边界，passed仅登记独立子场景，均不放宽生产比较。
 
 ### 8.18 原子STD及目的寄存器迟到

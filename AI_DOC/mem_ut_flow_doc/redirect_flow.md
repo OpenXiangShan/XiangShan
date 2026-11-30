@@ -34,11 +34,20 @@ IQ feedback/replay 的专项边界见
 | `cancel record` | 一个 redirect epoch 的 software cancel、资源回退和 DUT observed 对账生命周期 | `memblock_lsq_cancel_record_t`、`cancel_record_q` | `software_applied` 与 `observed_valid` 都成立后才删除 |
 | `active mapping` | 当前动态实例拥有的 ROB/LQ/SQ key 到 uid 映射 | `uid_by_active_rob`、`uid_by_lq`、`uid_by_sq` | redirect scan 在清 map 前登记 software cancel |
 | `observed cancel` | DUT 在目标 sample 输出的 cancel 数量 | `observed_cancel_lq_count/sq_count` | 只核对，不再次调用 `cancel_lq/cancel_sq` |
+| `target captured` | 精确目标已经保存，软件取消数仍可等待晚到出队 | `target_snapshot_valid` | 已保存目标后继续逐拍检查 held，`observed_valid` 仍须等最终比较通过 |
 | `later-split owner` | 跨页 Load 后续拆分请求的 UID/动态代次/翻译 token 记录 | `later_split_tlb_record_by_uid` | redirect 后旧 response 仍持有原对象句柄，必须显式标记取消 |
 | `deleted owner window` | redirect删除前保存的LSQ位置及旧实例身份的临时窗口 | `redirect_deleted_*_owner_by_key` | 晚到deq扣减本记录暂定取消量 |
 | `redirect intent / accepted ack` | 待公共仲裁的请求及其批准通知；通知不等于真实输入 | `submit_redirect_intent()`、accepted map | UID0定向请求只提交一次，并消费自己的通知 |
 | `backend frame` | LSQ控制和redirect的共同运输单元 | `memblock_backend_cycle_scheduler` | 双worker就绪后才建立记录并批准 |
 | `deferred FIFO` | 等待完整LQ/SQ联合应用的ctrl事实队列 | `deferred_raw_ctrl_q` | 旧store等待STD时保留，不要求它阻塞无关取消记录 |
+| `RAR / NACK` | Load-after-Load 恢复与 Uncache 拒绝后重试；完整来源保存在 `rollback_subtype` | `MEMBLOCK_ROLLBACK_SUBTYPE_UNCACHE_NACK` | 同一 Load 先请求 RAR，后因槽不足请求 NACK |
+| `flushAfter / flushSelf` | 仅冲刷年轻项与包含自身的冲刷；按公共 helper 的有效范围判断 | `rob_order_util::rob_need_flush()` | After 不能覆盖同 ROB 的 Self；VLS 的有效范围也由该 helper 处理 |
+| `dynamic epoch` | UID 当前这一次执行的身份；不同于 redirect 恢复批次 | `status.dynamic_epoch`、event 中冻结的同名字段 | 重发后旧代 NACK 不能作用于新代 |
+| `reserved / published` | 已选但可撤销的恢复事件，与 release 的 `committed` 最终发布状态 | `backend_reserved_redirect`、`backend_release_by_id` | 未发布帧可取消重建；最终发布后不得原位改范围 |
+| `internal intent / waiter / retire` | 无外部等待者的 memory violation 请求，及其生命周期回收 | `retire_redirect_intent()` | 旧内部请求直接回收，不留下无人消费的 canceled 通知 |
+| `worker / ready / finished` | 两个 agent 的运输执行者、就绪和结束回执 | release 的双侧位域 | canceled 后双方 finished 才释放旧帧 |
+| `boost` | 已获准 NACK 的一次性 Uncache 重发优先级 | `apply_uncache_retry_boost()` | 等待和取消的候选不能提前提权 |
+| `UID / ROB key / VLS / legacy` | 主表编号、完整硬件重排序标识、向量访存及旧互斥运输模式 | event 的 UID/ROB、`is_vls_exception`、`backend_cycle_mode` | 相同 ROB value 但 flag 不同不是同 key；legacy 不与 backend 争抢端口 |
 
 本 flow 的 recovery 来源仍是 DUT output `memoryViolation`。redirect agent monitor 采样的是测试框架
 已经驱动到 DUT input 的 `io_redirect_*`，它只产生独立 timing anchor，不能再次进入
@@ -68,7 +77,8 @@ flowchart TD
     E --> F[convert_raw_memory_violation]
     F --> G[dispatch_monitor_batch_handler::process_monitor_event_batch]
     G --> H[select_oldest_redirect]
-    H --> I[push_feedback_event -> exception_event_q]
+    H --> H1[redirect_event_is_older: ROB年龄 / 同ROB有效范围 / 同self NACK来源]
+    H1 --> I[push_feedback_event -> exception_event_q]
     G --> J[apply_raw_ctrl_deq after semantic batch]
     J --> AA2[deferred_ctrl_blocks_deleted_owner_window after full-raw apply]
     AA2 --> AA3[service_redirect_deleted_owner_window at expiry]
@@ -76,9 +86,10 @@ flowchart TD
     SF --> K[exception_redirect_replay_task]
     K --> L[process_pending_events]
     L --> M[service_ptw_wait_replay and advance_active_redirect]
-    M --> N{active redirect exists before advance?}
+    M --> N{active redirect remains after advance?}
     N -->|yes| V{drive done and cancel_redirect_scan_ready?}
-    N -->|no| O[select oldest queued redirect]
+    N -->|no| N1[memory_violation_event_is_current and control reset filter]
+    N1 --> O[select oldest queued redirect]
     V -->|no| L0[second drain_lsq_timing_sidebands]
     V -->|yes| W[apply_redirect_flush]
     W --> X[apply_redirect_flush_range]
@@ -94,10 +105,23 @@ flowchart TD
     AF --> O
     O --> O1{oldest redirect found?}
     O1 -->|no| L0
-    O1 -->|yes| P[request_redirect_flush]
+    O1 -->|yes| O2{backend_cycle_mode?}
+    O2 -->|yes| O3[backend_reserved_redirect]
+    O3 -->|same main service later stage| O4[build_cycle_frame -> service_frame_publish]
+    O4 --> O5{committed / current eligibility?}
+    O5 -->|already committed| O6[keep frame immutable; late event waits]
+    O5 -->|invalid unpublished| O7[cancel; wait both finished; rebuild]
+    O7 -. next service after completion .-> O4
+    O6 --> L0
+    O5 -->|eligible and both ready| P[request_redirect_flush]
+    O2 -->|legacy| P
     P --> P1[create per-epoch cancel_record]
-    P1 --> Q[push_redirect_drive -> pending_redirect_drive_q]
+    P1 --> Q0{backend_cycle_mode?}
+    Q0 -->|yes| Q1[approve common frame -> two workers drive]
+    Q0 -->|legacy| Q[push_redirect_drive -> pending_redirect_drive_q]
     Q --> L0
+    Q1 --> L0
+    Q1 --> U1
     Q -. background responder .-> R[memblock_redirect_dispatch_base_sequence::body]
     R --> S[try_pop_redirect_drive]
     S --> T[drive_redirect_payload]
@@ -123,20 +147,25 @@ flowchart TD
 2. memoryViolation语义仲裁：
    collect_ctrl_redirect_events_batch从raw_ctrl_q取出完整ctrl raw并暂存在deferred_ctrl；
    convert_raw_memory_violation把有效memoryViolation转换为redirect wb_event；
-   process_monitor_event_batch先选同批最老redirect，被覆盖的normal pass/fault/replay直接drop；
+   process_monitor_event_batch先归一化并拒绝冻结旧实例，再选同批最老redirect；同ROB优先包含自身，同强范围且同动态memory violation保留完整NACK；被覆盖的normal pass/fault/replay直接drop；
    selected redirect经push_feedback_event进入exception_event_q；
    semantic batch结束后才按FIFO应用deferred_ctrl中的LQ/SQ deq；
    随后只读查询当前窗口关联出队并service窗口、finalize pending store fault，再进入exception处理；
    exception处理之后第二次drain timing并执行一次reconcile。
 
 3. 建立active redirect与record：
-   process_pending_events从exception_event_q再次选择最老redirect；
-   request_redirect_flush冻结issue/route、递增dispatch_flush_epoch，并创建该epoch唯一cancel record；
-   push_redirect_drive把payload交给redirect responder；未被当前redirect覆盖的recovery event回队等待。
+   process_pending_events等待已有active和deleted-owner window收口，检查reserved及队列的reset和当前动态身份；
+   失效内部memory violation直接retire，显式control保留原canceled通知；未到eligible_seq的请求回队；
+   再以相同ROB/有效范围/来源规则选择完整事件；After不能丢弃同ROB的Self；
+   backend模式先保存backend_reserved_redirect，不在此时创建active owner；
+   scheduler构建frame，最终检查实例、reset、reserved有效且intent_id一致，双worker ready后才批准；
+   未发布帧资格失效则取消并等待双worker finished后重建，已committed帧保持不变；
+   最终批准时request_redirect_flush冻结issue/route并创建唯一cancel record，由共同帧驱动；
+   仅互斥legacy路径直接push_redirect_drive；未被当前redirect覆盖的recovery event仍回队等待。
 
 4. 真实drive与sample锚定：
-   redirect responder从pending_redirect_drive_q取payload并驱动io_redirect_*；
-   mark_redirect_drive_done记录drive完成，但不代表LSQ侧时序已经到达；
+   backend路径的两个worker根据共同frame发布LSQ与redirect投影；legacy才从pending_redirect_drive_q取payload；
+   drive完成不代表LSQ侧时序已经到达；backend还须等真实样本应用后开放恢复扫描；
    redirect monitor发布真实sample anchor；adapter把anchor绑定到最老未锚定record，计算LSQ cutoff和DUT cancel比较拍。
 
 5. flush scan与software cancel：
@@ -144,13 +173,14 @@ flowchart TD
    apply_redirect_flush_range只扫描active uid窗口；
    每个命中uid由commit_uid_for_redirect_reissue先保存旧LSQ owner，再由commit_note_lsq_cancel_for_redirect_range累加本record的software count；
    scan结束后若保存了deleted owner则开启临时窗口，否则立即finalize software count；回滚admission高水位并清全局freeze；
-   下一service在完整raw出队尝试后，只读按FIFO连续位置判断与本窗口的关联；窗口到期且没有相关延迟deq才冻结；
+   下一service在完整raw出队尝试后，只读按FIFO连续位置判断与本窗口的关联；严格跨过窗口到期且没有相关延迟deq、真实Uncache及其最后D后的保护依赖才固定软件数；
    LSQ enqueue sequence按record顺序只执行一次cancel_lq/cancel_sq并置software_applied。
 
 6. DUT对账与收敛：
    service_monitor_once完成semantic/recovery处理后，只调用一次service_lsq_timing_reconcile；
-   该入口调用service_cancel_reconcile并选择record定义的精确target snapshot；
-   snapshot count必须等于同一record的software count，否则fatal；
+   该入口调用service_cancel_reconcile，先保存record定义的精确target snapshot并置target_snapshot_valid；
+   立即推进held基准，后续周期快照持续检查并消费，不因Uncache等待而积压；
+   软件数固定后，保存的target count必须等于同一record的software count，否则fatal；
    observed count只置observed_valid，不二次回退资源；
    software_applied和observed_valid都成立、且deleted-owner window及fault resource均不再引用该record后，才从FIFO头删除；
    global stop必须继续等待record、anchor、snapshot和raw timing sideband全部收敛。
@@ -237,56 +267,144 @@ handler执行SQ pointer capability检查和LQ/SQ联合preflight，V2 count-only�
 
 ## 4. `process_pending_events()` 与 record 创建
 
-源码位置：
+源码位置：`mem_ut/ver/ut/memblock/seq/base_seq_help/exception_redirect_replay_handler.sv`。
 
-- `exception_redirect_replay_handler.sv`
-- `common_data_transaction.sv`
-
-抽象功能描述：`process_pending_events()`在没有active redirect时从recovery queue选最老redirect；
-`request_redirect_flush()`创建本次恢复唯一的active状态和cancel record，并把payload排队给driver。
+抽象功能描述：该入口在当前单飞恢复收口后，从恢复队列及已有预约中选择下一条合法恢复事件。backend 模式下它只提供待发布候选；active owner 和 cancel record 由周期帧最终批准阶段建立。
 
 真实逻辑摘要：
 
 ```systemverilog
+service_ptw_wait_replay();
 advance_active_redirect();
 if (data.active_redirect.valid) return;
-while (data.pop_feedback_event(wb_event)) events.push_back(wb_event);
+if (data.redirect_deleted_owner_window_pending()) return;
+// 检查原reserved，逐项检查队列；过期内部请求直接retire。
 if (select_oldest_redirect(events, redirect_event)) begin
     redirect = redirect_from_event(redirect_event);
+    // 保留原Store fault准备资格及redirect序列使能门槛。
+    if (memblock_sync_pkg::backend_cycle_mode) begin
+        data.backend_redirect_reserved = 1;
+        data.backend_reserved_redirect = redirect_event;
+        requeue_events_not_flushed_by_redirect(events, redirect);
+        return;
+    end
+    // 仅互斥legacy路径直接建立owner和驱动队列。
+    void'(data.apply_uncache_retry_boost(redirect_event));
     data.request_redirect_flush(redirect);
     data.push_redirect_drive(redirect);
 end
-
-// request_redirect_flush
-memblock_sync_pkg::dispatch_flush_epoch++;
-record.valid = 1'b1;
-record.redirect_epoch = memblock_sync_pkg::dispatch_flush_epoch;
-record.cancel_record_id = ++next_cancel_record_id;
-record.redirect = redirect;
-cancel_record_q.push_back(record);
-active_cancel_record_id = record.cancel_record_id;
-active_cancel_record_id_valid = 1'b1;
 ```
 
 文字伪代码：
 
 ```text
-先推进已有active redirect；未完成时直接返回，保持redirect单飞；
-没有active redirect时取空exception_event_q并选最老redirect；
-redirect sequence未使能时fatal；
-request_redirect_flush拒绝和另一个active redirect/record重叠；
-递增dispatch_flush_epoch，创建带唯一record id和payload的有界FIFO项；
-设置flush_in_progress、dispatch_flush_in_progress和issue_freeze_ack；
-push_redirect_drive只把payload放入pending_redirect_drive_q；
-本轮其它未覆盖event重新放回exception_event_q，等当前redirect结束。
+先服务PTW等待和已有active恢复；active或旧owner窗口仍存在则返回，队列继续保留。
+检查backend预约及依次取出的队列请求：
+  reset不符或当前冻结memory violation身份失效，丢弃；失效预约还清reserved位。
+  内部memory violation直接retire_redirect_intent，清其通知或队列残留；
+  显式control调用原取消通知，保留外部waiter消费合同。
+  尚未到control_eligible_seq的事件保存到future_events，随后放回队列。
+对当前可执行事件选择完整最老redirect，保留原Store fault及redirect使能门槛。
+backend模式只保存获选事件到backend_reserved_redirect，并按真实覆盖关系回填剩余事件；
+  不创建active owner、不发accepted、不提前提权。
+legacy模式才在最终接受时提权、建立active和record、放入pending_redirect_drive_q。
+若无redirect，按原路径处理replay和fault；所有恢复仍保持单飞。
 ```
+
+### 4.1 `memory_violation_event_is_current()` 与归一化
+
+源码位置：`mem_ut/ver/ut/memblock/seq/base_seq_help/common_data_transaction.sv:6671`。
+
+抽象功能描述：该只读 helper 在归一化、恢复入口和最终发布检查中判断冻结事件是否仍属于当前执行。它不分配资源、不更新 owner，也不替代调用者的 reset 检查。
+
+真实逻辑摘要：
+
+```systemverilog
+if (wb_event.source != MEMBLOCK_WB_EVENT_SOURCE_MEMORY_VIOLATION ||
+    !wb_event.has_dynamic_epoch) return 1'b1;
+// 缺UID/ROB、非法UID或空status先返回false。
+return status.active && !status.terminal_done && !status.flushed &&
+       !status.redirect_pending &&
+       status.get_rob_key() == wb_event.rob_key &&
+       wb_event.redirect.rob_key == wb_event.rob_key &&
+       status.dynamic_epoch == wb_event.dynamic_epoch &&
+       lookup_active_uid_by_rob(wb_event.rob_key, rob_uid) && rob_uid == wb_event.uid;
+```
+
+文字伪代码：先为非 memory violation 或未冻结动态代次的旧兼容事件返回 true，保留 soft、control、fault 和 CBO 合同。对冻结 memory violation，先要求 UID、完整 ROB 和状态存在，再要求当前有效实例和完整 ROB 的 active map 都归属同一 UID、同一代次。`normalize_feedback_event()` 在原身份补齐末尾调用该判断，失败时产生空事件；恢复入口和最终发布前再次检查，防止等待期间实例已更换。查询只使用单个 UID 状态和 ROB map，常态为 O(1)。
+
+### 4.2 两处 `redirect_event_is_older()`
+
+源码位置：`dispatch_monitor_batch_handler.sv:91`、`exception_redirect_replay_handler.sv:80`，均在 `seq/base_seq_help` 下。
+
+抽象功能描述：两个比较器分别服务同批事件和恢复队列，采用相同规则选出可以完整完成最老动态实例恢复的事件。
+
+真实逻辑摘要：
+
+```systemverilog
+cand_self = rob_order_util::rob_need_flush(cand_redirect.rob_key, cand_redirect);
+best_self = rob_order_util::rob_need_flush(best_redirect.rob_key, best_redirect);
+if (cand_self != best_self) return cand_self;
+// 双方self、同UID/dynamic且均为MEMORY_VIOLATION时，NACK来源优先。
+if (cand_nack != best_nack) return cand_nack;
+// 同ROB其余情况保持port优先；不同完整ROB使用原环形年龄规则。
+```
+
+文字伪代码：先拒绝非 redirect 比较输入，再取完整 payload。完整 ROB 不同则按原环形年龄选老项；相同才用 `rob_need_flush()` 计算是否覆盖自身，包含自身者优先。双方都包含自身且为同 UID、同动态代次的 memory violation 时，`UNCACHE_NACK` 优先，其余按原 `port_id` 打平。公共范围 helper 解释 VLS 的有效范围，不能直接把原始 level 当成范围；`select_oldest_redirect()` 保存获胜的完整事件，保留原 subtype 和 intent id，使后续既有 boost 能识别真实 NACK。
+
+### 4.3 `requeue_events_not_flushed_by_redirect()`
+
+源码位置：`mem_ut/ver/ut/memblock/seq/base_seq_help/exception_redirect_replay_handler.sv:213`。
+
+抽象功能描述：在本次恢复范围已选定后，该函数保留尚未被处理的完整事件，供后续单飞恢复继续消费，避免同 key 去重丢失更强恢复要求。
+
+真实逻辑摘要：
+
+```systemverilog
+if (wb_item.has_rob &&
+    wb_item.rob_key.flag == redirect.rob_key.flag &&
+    wb_item.rob_key.value == redirect.rob_key.value &&
+    (rob_order_util::rob_need_flush(redirect.rob_key, redirect) ||
+     !rob_order_util::rob_need_flush(wb_item.rob_key, wb_item.redirect))) continue;
+// 其余真正被范围覆盖的事件仍丢弃，否则push_front完整wb_item。
+```
+
+文字伪代码：从输入尾部向前遍历，使 `push_front` 保持原相对顺序。对同完整 ROB，只在选中的范围覆盖自身，或待回填者也不覆盖自身时去重；因此 After 后面的 Self 保留。其它 redirect 和普通 feedback 继续按 `rob_need_flush()` 判断是否真正被覆盖，未覆盖者回到 `exception_event_q`。迟到 NACK 可在原 RAR 发布后保留，不会修改原帧。
+
+### 4.4 最终资格与共同帧发布
+
+源码位置：`seq/base_seq_help/lsq_commit_handler.sv:1111`、`seq/base_seq_help/memblock_backend_cycle_scheduler.sv:285`。
+
+抽象功能描述：`check_backend_cycle_commit_eligibility()` 为未发布帧确认当前恢复资格；`service_frame_publish()` 决定取消还是批准双侧共同输出。发布后沿原合同等待真实采样和恢复，不重新仲裁已批准内容。
+
+真实逻辑摘要：
+
+```systemverilog
+// eligibility：除原身份和reset检查外，冻结memory violation必须仍持有同一个预约。
+if (memblock_sync_pkg::backend_cycle_mode && frame.has_redirect &&
+    frame.redirect_event.source == MEMBLOCK_WB_EVENT_SOURCE_MEMORY_VIOLATION &&
+    frame.redirect_event.has_dynamic_epoch &&
+    (!data.backend_redirect_reserved ||
+     data.backend_reserved_redirect.redirect_intent_id !=
+         frame.redirect_event.redirect_intent_id)) return 0;
+// publisher：先处理旧取消，再保持已发布帧不变。
+if (release_state.committed) return;
+// 重选或资格无效，置canceled；原流程等双worker finished后释放旧帧。
+```
+
+文字伪代码：先核 frame 的运输 reset；存在 redirect 时再核当前冻结实例和 control reset。已冻结 memory violation 帧还要求唯一 reserved 位有效且 intent id 一致，防止 reserved 被清除后旧帧副本继续获准。原 fault/control 和 normal 提交列表资格保持不变。
+
+publisher 对已 canceled 帧等待两侧 `finished` 后回收；对已 committed 帧直接返回。未发布时若 reserved 换成新 id，或资格检查失败，则仅取消运输并等双 worker 结束后重建，不创建 active owner。资格成立且双 ready、公共采样边界一致时，才对完整 NACK 事件施加原一次性 boost、调用 `request_redirect_flush()` 建立唯一 active/cancel record，并批准共同帧；实际样本应用后才允许原恢复扫描。`request_redirect_flush()` 递增恢复 epoch、设置原 freeze，并创建有界 FIFO record；它在取消候选阶段不执行。
+
+### 4.5 本次新增场景的验证边界
+
+2026-11-30 的 18 项 `check_redirect_scope()` soft 场景已登记在 `AI_DOC/seq/redirect_scope_soft_framework_testcases_20261130.csv`，均**待执行**。发布后迟到 NACK 场景只验证留队和已批准帧不变，完整真实驱动、旧 owner 窗口收口和重发仍待原 seed `318778389`、`935327340` 的 10000 请求专项；不能将静态审查或受控 ABORTED 诊断计作 PASS。
 
 ## 5. redirect drive、anchor 与时序边界
 
 ### 5.1 `memblock_redirect_dispatch_base_sequence::body()`
 
-抽象功能描述：该 responder消费pending redirect payload并真实驱动DUT；没有payload时保持安全idle，
-real-smoke结束且没有queue/inflight/active redirect时自然退出。
+抽象功能描述：该 responder 在 backend 模式消费共同帧中的 redirect 投影，在互斥 legacy 模式才消费 pending redirect payload；它负责真实驱动 DUT 并在无在途工作时自然结束。以下原 pending 队列片段仅描述 legacy 分支，backend 的资格与批准见第 4.4 节。
 
 真实逻辑摘要：
 
@@ -520,52 +638,50 @@ observed_cancel_lq/sq_count不参与资源回退，避免DUT snapshot导致二�
 
 抽象功能描述：`drain_lsq_timing_sidebands()`只搬运两条raw timing sideband；
 `service_lsq_timing_reconcile()`是每个dispatch service tick的唯一对账入口，调用
-`service_cancel_reconcile()`在record指定的精确target sample比较software count与DUT count。
+`service_cancel_reconcile()`在record指定的精确target sample保存DUT计数，软件数固定后再与之比较。
 
-顺序约束是：先创建record，再取得redirect anchor；sample cutoff到达后才能scan并finalize software
-count；只有software count finalized后才允许比较target snapshot。`software_applied`和`observed_valid`
+顺序约束是：先创建record，再取得redirect anchor；sample cutoff到达后才能scan，相关旧owner依赖结束后才能finalize software
+count；精确target到达即保存并继续检查held，只有software count finalized后才允许最终比较target snapshot。`software_applied`和`observed_valid`
 在finalize之后可以先后独立完成，源码不要求二者同拍；cleanup要求二者成立且deleted-owner window与fault resource都不再引用该record。无论observed
 先到还是software apply先到，observed路径都不能调用资源回退API。
 
-真实逻辑摘要：
+### 7.1 精确目标保存与延迟比较
+
+2026-11-26 更新：`service_cancel_reconcile()` 将精确目标保存与软件数比较分开。抽象功能描述：该函数由主service唯一对账入口调用，持续接收实际采样，待相关软件取消数固定后完成比较；不驱动DUT、不拥有资源回退。
+
+源码位置：`seq/base_seq_help/common_data_transaction.sv`，`service_cancel_reconcile()` 的目标捕获分支。
 
 ```systemverilog
-// drain_lsq_timing_sidebands: collector only; may run before and after semantic batch
-while (memblock_sync_pkg::pop_raw_cancel_snapshot(cancel_snapshot)) begin
-    data.add_cancel_snapshot(cancel_snapshot);
-end
-while (memblock_sync_pkg::pop_raw_redirect_anchor(redirect_anchor)) begin
-    data.add_redirect_anchor(redirect_anchor);
-end
-
-// service_lsq_timing_reconcile: exactly once per dispatch service tick
-data.service_cancel_reconcile();
-
-if (snapshot.sample_seq ==
-    cancel_record_q[record_idx].compare_snapshot_sample_seq) begin
-    if (snapshot.lq_cancel_count !=
-            cancel_record_q[record_idx].software_cancel_lq_count ||
-        snapshot.sq_cancel_count !=
-            cancel_record_q[record_idx].software_cancel_sq_count) fatal;
-    cancel_record_q[record_idx].observed_cancel_lq_count = snapshot.lq_cancel_count;
-    cancel_record_q[record_idx].observed_cancel_sq_count = snapshot.sq_cancel_count;
-    cancel_record_q[record_idx].observed_valid = 1'b1;
-end
+cancel_record_q[record_idx].observed_cancel_lq_count = snapshot.lq_cancel_count;
+cancel_record_q[record_idx].observed_cancel_sq_count = snapshot.sq_cancel_count;
+cancel_record_q[record_idx].target_snapshot_valid = 1'b1;
+cancel_held_baseline_valid = 1'b1;
+cancel_held_lq_count = snapshot.lq_cancel_count;
+cancel_held_sq_count = snapshot.sq_cancel_count;
+void'(cancel_snapshot_history_q.pop_front());
 ```
+中文伪代码：本分支承担保存精确事实的职责；只有队首sample恰好等于该record的目标sample才进入。先保存真实LQ/SQ数，标记目标已有证据，再把真实目标作为后续held基准，最后移除已经保存的队首。不读取软件finalized状态，不解析故障SQ候选，不提前宣布比较成功。前置查找只查询最多5条已锚定但尚缺目标的record，目标之前的sample仍检查旧held水平，越过目标则立即报漏采错误。
 
-文字伪代码：
+源码位置：同函数最终比较阶段。
 
-```text
-service_monitor_once在semantic batch前drain一次，并在exception/redirect scan后再drain一次；
-两次drain都只把raw sideband搬到公共history，第一次覆盖tick入口前事实，第二次补收处理期间到达的事实；
-第二次drain后仅调用一次service_lsq_timing_reconcile，再统一绑定anchor并消费已到target snapshot；
-target之前的snapshot只检查held baseline并从history删除；
-target snapshot已到但software count未finalize时暂停，不能提前比较或丢弃；
-target sample丢失、越过deadline或count不一致均fatal；
-匹配时保存observed count、置observed_valid并更新仅用于directed coverage的match计数；
-该函数不调用release/cancel、不写pass/fail/terminal；
-cleanup_completed_cancel_records只从FIFO头删除同时software_applied且observed_valid的record，且必须不再被deleted-owner window或fault resource引用。
+```systemverilog
+if (!cancel_record_q[record_idx].target_snapshot_valid ||
+    !cancel_record_q[record_idx].software_count_finalized) begin
+    break;
+end
+snapshot = memblock_sync_pkg::make_empty_raw_cancel_snapshot();
+snapshot.valid = 1'b1;
+snapshot.complete = 1'b1;
+snapshot.sample_seq = cancel_record_q[record_idx].compare_snapshot_sample_seq;
+snapshot.lq_cancel_count = cancel_record_q[record_idx].observed_cancel_lq_count;
+snapshot.sq_cancel_count = cancel_record_q[record_idx].observed_cancel_sq_count;
+resolve_fault_sq_candidate_from_snapshot(record_idx, snapshot);
 ```
+中文伪代码：本阶段按record先后顺序处理尚未比较成功的记录，缺少目标或软件数未固定时暂停本阶段，但不阻塞前面的实际采样消费。已有目标且软件数固定时，空快照helper初始化局部适配对象，再填入已保存的实际目标信息。该对象只供原故障SQ helper使用，不重新发布采样；helper区分故障SQ取消或正常出队，并更新原pending计数及故障处置。随后原计数相等检查必须通过才置observed_valid并增加一次统计；不回写held基准，防止旧记录迟比较覆盖较晚目标的基准。
+
+主service仍在semantic batch前后各搬运一次时序事实，仅在最后调用一次正式对账。anchor和shadow deadline保持；目标deadline检查每条已锚定但缺目标的记录，不依赖软件finalized。`has_pending_cancel_reconcile()`仍依据observed_valid，只有保存证据不能释放屏障。cleanup仍要求软件应用、实际比较和shadow恢复完成，且fault/owner引用结束。
+
+例子：目标sample100已保存实际2/1，Uncache等待100拍时，101..200每拍必须仍为2/1，历史队列被持续消费；等待结束软件数确定2/1才比较通过。如果另一个记录已在sample106保存0/0，旧记录的迟比较不得把全局held基准改回2/1。
 
 ## 8. Reissue、global stop 与真实 cancel vseq
 
@@ -613,14 +729,16 @@ responder在global stop且各自无inflight后发送安全idle并自然返回。
 ## 9. 端到端行为总结
 
 ```text
-memoryViolation redirect：
+memoryViolation redirect（backend主路径）：
   ctrl raw memoryViolation
   -> convert_raw_memory_violation
   -> semantic batch redirect-first
   -> exception_event_q
-  -> request_redirect_flush + per-epoch cancel record
-  -> pending_redirect_drive_q
-  -> real io_redirect drive
+  -> 当前实例/reset过滤 -> 年龄/同ROB范围/NACK来源仲裁
+  -> backend_reserved_redirect
+  -> frame最终资格与reserved intent一致检查 -> 双worker ready
+  -> 最终批准时request_redirect_flush + per-epoch cancel record
+  -> 共同frame的LSQ/redirect真实drive（legacy才经pending_redirect_drive_q）
   -> monitor redirect anchor
   -> cancel_redirect_scan_ready
   -> active-window flush scan
@@ -659,9 +777,9 @@ memoryViolation redirect：
 端到端文字伪代码：
 
 ```text
-memoryViolation先参与同拍redirect-first仲裁，防止旧动态实例的pass/fault/replay抢先落表。选中的redirect
-建立唯一active record并真实驱动DUT；monitor anchor把框架record与DUT采样拍绑定。只有LSQ cutoff到达后
-才扫描active mapping，且每个mapping在释放前必须具备有效reservation sample事实。
+memoryViolation在归一化中拒绝冻结旧实例，再参与同拍redirect-first仲裁，防止旧动态实例的pass/fault/replay抢先落表。两层仲裁对同完整ROB优先包含自身，再为同一次self恢复保留完整NACK来源。恢复入口过滤等待期间失效的动态代次和reset，After未覆盖的Self完整留队。
+
+backend获选项先预约，最终资格要求当前reserved仍有效且intent id一致。旧未发布帧失效或重选后取消并等双worker结束，已committed帧保持不变；只有最终批准才建立active record并共同驱动。monitor anchor把record与真实DUT采样拍绑定，backend实际样本应用及LSQ cutoff均到达后才扫描active mapping，每个mapping释放前仍须有有效reservation sample事实。
 
 软件scan结果既是资源回退量，也是DUT cancel期望值。LSQ sequence只按software count回退一次；
 DUT observed count只在精确target sample对账，不会再次改变pointer/free count。record必须等软件应用和

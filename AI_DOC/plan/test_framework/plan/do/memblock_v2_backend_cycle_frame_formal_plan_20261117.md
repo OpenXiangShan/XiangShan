@@ -1,7 +1,7 @@
 # MemBlock V2 后端周期帧同步驱动与异常地址采样正式方案
 
 - 正式稿创建日期：2026-11-17；初稿日期：2026-11-16。
-- 更新日期：2026-11-17。
+- 更新日期：2026-11-30；本次补充同 ROB 恢复范围与未发布帧资格，补充项已编码，soft18场景及同源原RAR2/Store3专项已真实通过。
 - 适用分支：`mem_ut_uvm_v2`，使用 V2 profile。
 - 状态：本项 coding、文档同步、必要专项验证及独立 review 已完成；2026-11-17归档。未穷举的交错见末章验证边界，全 basicTest 回归在三项完成后统一执行。
 - 本轮授权：用户明确要求顺序执行三方案 coding、分项本地提交及专项和 basicTest 回归；本项不修改 RTL。
@@ -53,6 +53,11 @@
 | HLV、HLVX、HSV | 特殊 Guest 读取、按执行权限读取、特殊 Guest 写入 | 对应公共标量路由具备后复用异常帧 |
 | AMO、segment、VLS | 原子操作、向量 segment 和向量访存 | 独立异常地址来源不能直接套普通 LSQ 来源假设 |
 | RM、checker、scoreboard、coverage | 独立参考结果、正确性判断与覆盖率组件 | 本方案只记录实际样本，不推导 expected GPA |
+| RAR、NACK、`rollback_subtype` | Load-after-Load 恢复、Uncache 拒绝后的重试及原始恢复来源；保存在完整 `memblock_wb_event_t` 中 | 同一 Load 先发 RAR，后发 `UNCACHE_NACK`，后者还要求自身重试 |
+| `flushAfter`、`flushSelf`、有效范围 | 仅冲刷年轻项、包含自身及年轻项；用 `rob_order_util::rob_need_flush()` 判断实际集合，包含 VLS 修正 | 同 ROB 的 After 不覆盖 Self，不能按 key 相同直接去重 |
+| `reserved`、`published` | 已获选但尚可撤销的 `backend_reserved_redirect`，与 release 的 `committed` 已最终发布状态 | 未发布 RAR 可被完整 NACK 替换；发布后保留原帧，迟到请求排队 |
+| 内部 intent、waiter、retire | memory violation 的框架请求无外部等待者；`retire_redirect_intent()` 回收其队列或通知状态 | 旧代事件直接 retire，不能留下无人消费的 canceled 通知 |
+| worker、`finished`、legacy | 两侧实际运输执行者、item 完成回执及与 backend 互斥的旧运输路径 | 已取消帧等待两侧 finished 后释放，legacy 不与共同帧争抢端口 |
 
 ### 1.2 关键组件抽象职责
 
@@ -362,7 +367,7 @@ control 候选冻结原完成资格及 UID/key，保留后续独立提交分支�
 **源码级伪代码：**
 
 ```text
-按原 reset、动态代次、年龄规则过滤并选择 redirect。
+按原 reset、动态代次过滤事件；不同完整 ROB 按年龄选择，同完整 ROB 采用末章补充的有效范围及 NACK 来源优先规则。
 Store fault 仍需真实 WB 和合法 fault head 资格。
 将原 store_redirect_waits_fault_commit 门槛拆解：
   准备资格未满足时继续等待；
@@ -755,6 +760,8 @@ rollback R使用prev_slot未消费且不被flush覆盖的older列表；无合法
 ```text
 check_backend_cycle_commit_eligibility:
   核对reset、UID/ROB/dynamic、原normal/control/fault资格和当前获选intent
+  已冻结memory violation还须通过当前实例检查，control reset须匹配
+  backend模式该类未发布帧必须仍有有效reserved，且其intent_id与帧副本一致
   对正常older列表逐项调用原rob_need_flush，任何被覆盖项返回false
   Store fault保留STA/STD真实WB与缺侧dispatch例外
   成功只返回true；失败取消整帧准备，不发scommit
@@ -933,3 +940,105 @@ fault frame确认S: 冻结身份，插入target=S+2等待槽
 `dispatch_monitor_batch_handler::process_monitor_event_batch()`抽象职责仍是同拍事件仲裁。本次在同批覆盖分支中，仅对STA来源/目标、纯IQ有效且hit、无failed/replay/fault/realWB、真实STA写回模式开启的事件，调用原`mark_issue_feedback_success`保存当前issue/replay的接受事实，随后仍执行原drop。该helper只设置事实位及诊断时刻，失败保持原丢弃；不调用可产生兼容完成的handler。active分支仍过滤覆盖事件，replay/flush/reset按原逻辑清位。未新增恢复owner、pending状态、队列、扫描、参数或driver控制。
 
 独立方案评审、源码片段、中文控制流与验证见 `AI_DOC/plan/test_framework/review_doc/undo/memblock_pending_redirect_iq_fact_implementation_review_20261125.md`；W48测试框架Buglist记录原seed878948380的同点证据及复测状态。
+
+
+## 回归修正：同 ROB 的恢复范围与未发布帧资格（2026-11-30）
+
+本次补充修复测试框架把同 ROB 的 RAR `flushAfter` 与 Uncache NACK 误当成等价恢复的问题。五份 SV 修改已完成，同源soft18及原RAR2专项已验证通过；本节不改变原周期帧、双 worker 或 cancel record 的所有权，不新增参数、公共状态或主表扫描。
+
+### 1. 同 ROB 仲裁与完整事件保存
+
+**抽象功能描述：** `dispatch_monitor_batch_handler::redirect_event_is_older()` 和 `exception_redirect_replay_handler::redirect_event_is_older()` 分别在同批和跨批恢复仲裁时决定保留哪个完整事件。它们共同保证先处理最老请求，并保留完成该动态实例恢复所必需的范围和来源。
+
+**输入与结果：** 输入两个有效 redirect event；返回候选是否优先，`select_oldest_redirect()` 据此保存整个 event，包含 `rollback_subtype`、UID、`dynamic_epoch` 和 `redirect_intent_id`，不把旧 RAR 的 payload 单独改成 Self。
+
+**源码级伪代码：**
+
+```text
+若任一事件不是redirect，返回false。
+取双方完整redirect payload。
+若完整ROB的flag/value相同：
+  用rob_need_flush(各自ROB, 各自payload)计算是否包含自身；该helper包含VLS有效范围语义。
+  若只有一方包含自身，返回候选是否为包含自身的一方。
+  若双方都包含自身，且均为MEMORY_VIOLATION、冻结UID和dynamic_epoch相同：
+    若仅一方rollback_subtype为UNCACHE_NACK，返回候选是否为NACK。
+  返回候选port_id是否更小。
+否则使用原rob_is_after判断谁更老。
+```
+
+**中文详细伪代码：** 两层仲裁采用相同判断。不同完整 ROB 继续让老指令先恢复，年轻 NACK 不能抢占。只有同 ROB 时才比较实际冲刷集合；范围相同且同一次动态执行时，保留真实 NACK 事件，让既有一次性 Uncache 重试提权识别其来源。VLS 是否包含自身交给公共范围函数，不能直接以原始 level 数值替代。
+
+### 2. 跨批回填不得以 After 吞掉 Self
+
+**抽象功能描述：** `requeue_events_not_flushed_by_redirect()` 在获选一个恢复请求后，把本次范围未处理的其它事件保存在原恢复队列，供当前单飞和旧 owner 窗口收口后继续处理。
+
+**源码级伪代码：**
+
+```text
+从events尾部向前处理，以push_front保持剩余事件原顺序。
+若是redirect：
+  若同完整ROB，且获选范围包含自身或待回填范围不包含自身，去重该事件。
+  否则若其ROB被获选redirect覆盖，丢弃。
+  否则将完整事件push_front到exception_event_q。
+其它feedback若被获选范围覆盖则丢弃，否则同样回填。
+```
+
+**中文详细伪代码：** Self 已覆盖同 ROB 的 After，可以去重；After 只处理年轻项，同 ROB 的 Self 必须保留。已经发布的 RAR 不回改，迟到 NACK 保持完整身份排队；后续仍受当前实例和 reset 检查，不能使旧执行代次重新恢复。
+
+### 3. 当前实例过滤与内部请求回收
+
+**抽象功能描述：** `common_data_transaction::memory_violation_event_is_current()` 为归一化、恢复入口和最终发布资格提供统一的只读身份判断。它只识别事件是否仍属于当前动态执行，不拥有恢复状态或资源回收。
+
+**源码级伪代码：**
+
+```text
+若source不是MEMORY_VIOLATION或未冻结dynamic_epoch，返回true，保留原兼容合同。
+若缺UID/ROB、UID非法或status为空，返回false。
+仅当status为active、未terminal_done、未flushed、未redirect_pending，
+  status完整ROB == event完整ROB == redirect完整ROB，dynamic_epoch一致，
+  且lookup_active_uid_by_rob查到的当前owner仍为该UID，返回true；否则false。
+normalize_feedback_event在原补齐身份流程末尾调用该判断，失败时返回空事件。
+process_pending_events先推进active及旧owner窗口；未收口则等待。
+随后检查reserved和队列：control_reset_epoch不符或当前实例检查失败则丢弃。
+  失效的内部MEMORY_VIOLATION调用retire_redirect_intent，清除其生命周期残留；
+  显式control继续mark_redirect_intent_canceled，供原外部等待者消费通知。
+  失效reserved同时清backend_redirect_reserved。
+尚未到control_eligible_seq的队列事件留回原队列，只有当前可执行事件进入仲裁。
+```
+
+**中文详细伪代码：** 当前实例判断只查 UID 状态和完整 ROB 的 active map，常态为 O(1)，不建立新镜像；reset 由调用层单独检查。归一化过滤最早拒绝旧动态事件，恢复入口再次过滤等待期间已经失效的事件。内部 memory violation 没有消费取消通知的外部等待者，所以直接回收其 intent；显式 control 原有取消通知保持原合同。`retire_redirect_intent()` 仅清该 id 的通知项及有界恢复队列项，不创建 active owner。
+
+### 4. 未发布帧取消与已发布帧不可修改
+
+**抽象功能描述：** `check_backend_cycle_commit_eligibility(frame)` 在最后发布边界检查冻结帧仍有合法来源；`service_frame_publish()` 使用检查结果决定取消未发布运输，或一次性批准共同边沿。它们保留已有双 worker 收口与发布后不可撤销合同。
+
+**源码级伪代码：**
+
+```text
+check_backend_cycle_commit_eligibility：
+  先核运输reset；有redirect时核当前实例及其control reset。
+  backend模式下，若是已冻结dynamic_epoch的MEMORY_VIOLATION：
+    reserved必须有效，且reserved.intent_id == frame.redirect_event.intent_id，否则false。
+  再按原逻辑核fault/control队首、normal列表完整身份及被redirect覆盖情况。
+service_frame_publish：
+  旧帧已canceled时，等两侧finished都完成再释放旧帧。
+  旧帧已committed时立即返回，禁止改payload、范围和目标边沿。
+  若当前reserved重选为其它id或最终资格失败，置canceled并返回，不激活owner。
+  否则等双ready、核共同sample；最终批准时才对完整获选NACK施加原一次性boost，
+    建立active redirect/cancel record并批准帧，后续按原sample与恢复流程完成。
+```
+
+**中文详细伪代码：** 帧保存的是 reserved 事件副本。即使帧副本本身仍通过身份检查，只要唯一 reserved 已失效或重选，它就失去发布资格。scheduler 复用原取消协议，等待两个 worker 的 item 都结束后重建；不会在取消等待期间提前提权、激活冲刷或发送 accepted。已 committed 的帧已经确定共同边沿，后来的 NACK 只能等待其恢复收口。
+
+### 5. 验证状态与边界
+
+`AI_DOC/seq/redirect_scope_soft_framework_testcases_20261130.csv` 的18项已按2026-11-30 soft6 backend seed61130003实际完成标记更新PASS，scenario0～17各一次。其中发布后迟到 NACK 场景只检查事件留队和已批准帧不可修改，不宣称覆盖真实 drive、sample、旧 owner 窗口清理后的完整重发。
+
+原 `fcov_r3_rar_nc` seed318778389、935327340各10000请求已同source/simv完整通过；同轮Store3邻接专项也完整通过。W49对应RAR状态为原seed专项验证通过、待剩余正式campaign。实际结果来自下段原始日志而非静态审查。
+
+
+### 2026-11-30 同源最终专项验收
+
+2026-11-30最终同源专项结果：`/nfs/home/lixiangrui/.tmp/public_translation_plan_20261124/speed_018_cmo_lane_fix_original5_20261130`的summary为5PASS，其余FAIL/INFRA/INCOMPLETE/ABORTED/PENDING及remote_unknown_jobs均0；`/nfs/home/lixiangrui/.tmp/public_translation_plan_20261124/speed_018_cmo_lane_fix_validation_inputs/original5_controller.rc`真实为0。五个seed均EXIT_CONFIRMED、rc0、UVM_ERROR/FATAL0、完整TEST_PASS及$finish，各保持10000请求和原timeout100000000ns。原RAR seed318778389/935327340分别结束于1183418.500/1198657.600ns；Store seed291440404/1860705949/1566273407分别结束于1737618.200/1740252.800/1660480.300ns。原tc/ts/cfg和同source/simv合同由父端v3 runtime_gate完整核验，文档侧另核原summary/results/log，报告`/nfs/home/lixiangrui/.tmp/public_translation_plan_20261124/speed_018_original5_docs_final_evidence.json`。专项信用0，不代表剩余正式campaign已完成；原失败、controller143的联停现场、诊断FSDB及未覆盖交错均保留。
+
+soft6目录`/nfs/home/lixiangrui/.tmp/public_translation_plan_20261124/speed_018_cmo_lane_fix_soft6_20261130`真实fresh compile及6PASS，backend18边界完成、原IQ/retry/commit/exception完成标记保留。尚未穷举的运输/reset/真实晚到交错仍保留原边界，两个RAR seed通过不证明所有交错覆盖。

@@ -734,3 +734,29 @@ git diff --check -- AI_DOC/project_management/mem_ut_parallel_eda_regression_usa
 首错持久化失败与“已完成处理”是不同状态：任何事件/结果/commit发布失败时，runner取消对应 `TRIGGER_HANDLED`，令后续finalization重试同一错误提交。重试仍失败则保持owner责任和记录INFRA，不能因为曾读到trigger就释放槽发下一job。`commit_publish` 与owner/finalized发布失败注入共同验证此路径。
 
 当前软件专项为输入9、池12、清理20、身份9，共50个独立场景。真实20为25/25 PASS、peak_live20；真实50为55/55 PASS、peak_live50；带运行身份集成为fresh compile后2/2 PASS，source清单2718项含权威RTL。上述专项日志继续保留。2026-11-27功能验收已核实恢复消费者结束标记及job_tasks归属的独立review、两个正式125seed窗口和一次375文件受审清理闭环；这不代表全部campaign完成，也不为后续批次预签清理许可。每次prepare仍不表示实际删除，必须以该批真实receipt和verify为准。
+
+
+## 16. controller 私有 SSH 连接复用
+
+远端命令共用当前 controller 在 `$HOME/.tmp/es.XXXXXXXX` 下创建的 SSH socket，目录权限为0700，使用 `ControlMaster=auto` 和 `ControlPersist=60`，减少逐 seed 启动、日志读取与收尾的连接开销。目录创建失败时回退独立连接。没有增加命令行参数，也没有改变并发上限、调度顺序、巡检周期和结果格式。
+
+连接复用只改变命令传输。worker 仍按原 token、ACK、RC 和远端身份检查认定归属及退出，不能用 SSH 连接是否存活判断仿真结果；所有持锁 SSH 子进程先关闭继承的 mode 锁描述符。
+
+controller 完成原有任务收尾后，只对自己目录下的 socket 执行有界 `ssh -O exit`。关闭失败时保留 socket 等待60秒持久连接超时，仅删除已经为空的私有目录，不修改用户 SSH 配置或关闭用户既有连接。正式回归过程中不得替换活动 controller 或远端 worker 使用的脚本；切换版本须等旧批次和远端责任收敛，重新冻结来源，按编译输入变化要求编译。
+
+配置的 `--jobs` 表示全池上限。短仿真可能受逐任务启动和最终日志核验限制，不能仅凭上限声称达到对应真实并发；吞吐与重叠区间应以本批 ACK/RC 和最终结果证据评估。
+
+任务责任清单每次发布统一采样一次 `updated_at`，该次发布的各行使用相同时间；创建时间、ACK/RC、token、责任状态及原子替换顺序保持原有语义。此优化减少逐行执行外部 `date` 的开销，时间戳只用于记录，不参与放宽退出或结果判定。
+
+ACK/RC 帧的已知字段在每次校验中只读取一次，保持首个同名字段及原身份、数字、终帧校验；消费 RC 时复用本次局部解析结果。解析结果随函数返回销毁，不跨任务缓存，不改变调度、巡检、首错或责任释放条件；实现兼容 eda01 的 Bash 4.2。
+
+稳定最终日志的远端 `stat -> cat -> stat` 在同一次 SSH 命令内完成。标准输出只承载原日志字节，标准错误末尾返回带本次 nonce 的精确元数据帧；仍比较前后文件身份、实际字节数，并原子发布最终日志。登录诊断可出现在元数据帧之前，缺帧、重复帧、文件变化或传输失败仍按原重试及失败规则处理。此次仅减少日志获取的传输次数，不改变首错、退出身份、验收或归账条件。
+
+
+### 16.1 低打印等级下的首错观察
+
+`start_watcher()`对当前任务的VCS仿真日志和独占launcher标准输出同时跟随。VCS的`-l`文件可能在UVM_NONE下保留缓冲，标准输出已出现的真实错误应立即进入原首错记录与联停流程。两个来源分别累计真实UVM_ERROR/UVM_FATAL报告，任一路达到`--error-limit`即生成带seed/token的原格式trigger；同一报告在两个文件中的副本不相加。
+
+launcher必须由本任务远端重定向先创建，worker再发布ACK，主端确认任务身份后才启动watcher。来源由GNU tail输出的完整路径标题区分，不能跟随历史或其他seed文件。watcher仍只提交候选事件，由控制器核验身份、持久化FAIL/events/progress及committed后联停；最终通过认证继续使用稳定完整VCS日志与真实退出协议。`--no-monitor`仍只按正常退出收尾，不提前联停。
+
+2026-11-30已完成双通道真实tail/FIFO及原handler的11项独立测试、VCS文件保持65536字节时stdout报错的完整控制器专项和no-monitor对照。既有全局池与身份竞态专项的本轮结果单独记录，不用这些工具专项替代真实DUT原seed验证。

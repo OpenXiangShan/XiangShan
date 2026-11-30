@@ -1198,3 +1198,11 @@ plan按实现完成归入do，implementation review保留undo。用户要求的9
 ## 全量回归最终处置（2026-11-17）
 
 三项实现与专项结果保持上述证据范围。全量basicTest在seed6112014发现NC回流异常地址被无效TLB响应覆盖，原参数波形复现及两轮独立review确认RTL责任，按规则停止为`STOPPED_RTL_CONFIRMED`：93组合中14通过、1失败、78未执行。未修改RTL、未关闭地址检查，完整回归不能记为完成。详见 `AI_DOC/analysis/testcase_flow/basic_full_regression_20261117.md` 与 `AI_DOC/buglist/rtl/v2/rtl_buglist_2026-W47_20261116.md`；前文的“运行中”表述仅代表此前历史时点。
+
+### [IMPLEMENTATION_DELTA] 2026-11-28 PMM 固定四请求场景收尾性能优化
+
+`memblock_pmm10_initial_sequence::customize_target()`在访存开放前为四种真实PMM专项选定完整CSR输入；本轮仅显式设置`io_ooo_to_mem_csrCtrl_sbuffer_timeout=22'd64`，随后仍由父initial统一驱动并验证四个连续完整CSR样本。公共默认、PMM地址/模式/页表、冻结STD、四条主表、异常期望、RM比较及真实`sbIsEmpty`与1us静默退出检查均保留。此项是测试专用性能配置，不是RTL缺陷修复；当前场景要求同HPA架构数据一致，允许Load来自cache或合法转发，不承诺专门命中某条转发通道。
+
+原因是只有一条Store且没有尾部CHECK_STORE的固定主表可能等待公共默认1,048,576周期自然驱逐。此前正常TERM记录保持原143和ABORTED事实，不能视作RTL死锁或通过。独立方案评审：`/nfs/home/lixiangrui/.tmp/public_translation_plan_20261124/speed_pmm_timeout_optimization_plan_review.md`。
+
+新独立mode重新编译，原四种PMM输入分别以seed80190063、516277868、498106186、106764337专项通过，controller rc0、4PASS、未知进程0、UVM_ERROR/FATAL0，并均通过真实排空和静默窗口。结果目录：`/nfs/home/lixiangrui/.tmp/public_translation_plan_20261124/pmm_timeout64_change_20261128/results`。专项不重复授予campaign信用，整轮回归仍须独立完成。

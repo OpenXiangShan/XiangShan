@@ -1,5 +1,7 @@
 # V2 CMO 核心语义、真实请求证明与测试层实现复审
 
+> **2026-11-30 修订入口**：CMO 前置异常的最终实际来源修订为 STA0 或 STA1；正常完成及响应阶段故障仍要求 STA0。原文“所有 final STA0”以及统一要求 flushPipe 有效的表述仅作为历史基线保留，发生冲突时以本文末“2026-11-30：CMO前置异常两条STA来源修订”及实际应用/验收回执为准。新修订不继承旧版 PASS；2026-11-30已核源码应用回执，同源soft6真实6项通过（请求79、核心993、Uncache350、backend18场景）；原五项DUT专项已真实5/5 PASS，各10000请求，controller0、unknown0；专项信用0，仍待剩余正式campaign。
+
 - 日期：2026-11-11；版本：V2 / `mem_ut_uvm_v2`。
 - 状态：源码静态复审完成；实际 VCS 编译、软件自测和真实 DUT 测试结果由主 agent 补充，本文不据临时桩语法检查宣称功能通过。
 - 范围：本次协作中 CMO 纯值核心、请求观察器及测试层适配；统一 Uncache 错误观察器和 DCache 错误来源观察器分别另有专项复审。
@@ -1708,3 +1710,76 @@ Plan已有同owner第二次完成识别与无副作用要求；原实现只覆�
 ## 最终验证收口（2026-11-11）
 
 真实统一VCS编译、软件检查及必要DUT验证已完成；具体命令、结果与未覆盖项见同目录`memblock_cmo_d_error_rm_integration_review_20261111.md`第5章。isolated三指令DISABLED场景denied/corrupt均确认实际CBOAck首次错误并完成CMO及两条Load比较，0 error/0 fatal；不覆盖Store或flushSb排空。原四指令恢复场景继续BLOCKED，详见`AI_DOC/analysis/testcase_flow/memblock_cmo_cboack_fault_sq_reentry_flush_stall_20261111.md`。该阻塞不通过RM跳过检查规避，也不登记为整例通过。
+
+
+## 2026-11-30：CMO前置异常两条STA来源修订
+
+### 术语与抽象功能说明
+
+| 术语 | 本次修订含义 | 对应对象与例子 |
+|---|---|---|
+| pre-access fault | 独立参考翻译/权限在实际缓存或总线请求前判定的异常 | `item.cmo_pre_access_exception`；UID29的PF0x8000 |
+| final STA | 用于唯一架构比较的真实Store地址写回 | STA1前置PF是final；其后SQ normal不再推进程序 |
+| owner / dynamic epoch | 写回采样当拍冻结的UID及该UID本次动态执行代次 | 完整ROB0/29对应UID29、代次13 |
+| exact selected mark | 比较成功后登记之前实际选中的同一份值副本 | `observer_cmo_selected_writeback`，不再次读status换选另一条 |
+| tail / provenance | 故障后的正常尾拍 / 证明它属于原故障的完整身份链 | 原UID、dynamic、ROB、SQ、issue、replay及终态一致的一次STA0 normal |
+| watermark | 所有写回lane都完成采样的边界 | 两条STA均采完后才认定唯一完成 |
+| 局部历史 | 按完整物理ROB保存的CMO写回集合 | `cmo_sta_history_by_rob`，普通MMIO另用原STA0集合 |
+
+### 发现依据与范围
+
+原seed291440404、10000主表、`fcov_r6_store_attr_cbo_fault`中，UID29/动态13、ROB0/29、SQ0/26的CBO.INVAL（op0xe，VA0x8053a440）在6815.700～6820.700ns从issueSta1进入，6835.700～6840.700ns由writebackSta1报告PF0x8000；框架6843.200ns已识别port1故障，异常redirect在6855.700～6860.700ns产生。STA0在对应观察窗是其他ROB。RM却只查STA0，7123.700ns误报缺最终写回。
+
+责任分类与方案的独立报告：`/nfs/home/lixiangrui/.tmp/public_translation_plan_20261124/speed_018_cmo_sta_lane_classification_review.json`及同名md；原始独立导出为`speed_018_cmo_sta_lane_independent_wave.jsonl`。本例不需要年轻redirect解释；全局flush相等候选不是该首错根因，本轮保留原首次final的标签选择条件。其他两个同文字seed尚未逐项波形分类。
+
+### 修改前后功能合同
+
+| 项目 | 原逻辑 | 本次修订 |
+|---|---|---|
+| 真实来源 | CMO专属查询只查STA0 | 两条STA均保留，actual明确真实STA来源及lane；normal和响应fault仍STA0，只有独立前置fault且实际fault才允许STA1 |
+| flushPipe | actual统一要求有效 | STA1不存在此端口，保留`flush_pipe_valid=0`；正常完成必须有效并比较值，fault不伪造字段 |
+| actual兼容 | `source_sta0`作为唯一资格 | 保留它准确表示真实STA且lane0，新增`source_sta/source_lane`并检查一致性；禁止将STA1填成STA0 |
+| 查询唯一性 | 单lane历史唯一 | 两lane共同查重；正常先于fault、第二fault、第二normal均失败，不能按期望异常删掉错误候选 |
+| 故障尾拍 | fault来源只捕获port0 | fault来源可捕获port0/1；合法normal尾拍仍仅port0且具有原完整终态来源 |
+| 登记终态 | 核心比较后再次查询写回 | 直接登记先前实际选中的不可变值副本 |
+| 普通MMIO | 独立STA0与提交封闭合同 | 原逻辑保留，不继承CMO尾拍例外 |
+
+### 函数抽象职责与实现衔接
+
+`sample_and_enqueue()`在真实写回有效时保留来源和采样owner，并为CMO建立两lane局部历史；它不驱动DUT、不产生提交。`read_cmo_sta_by_rob()`供当前CMO读取原始最终写回；等待所有lane水位后只遍历指定ROB局部集合，先按冻结UID/dynamic匹配，再按原flush条件选择第一条候选。已选final之后的同owner额外记录不能靠不同全局标签逃掉重复检查。查询不以预期PF筛掉实际错误。
+
+`cmo_fault_tail_matches()`只读判断后续normal是否具有原fault完整终态来源，供查询与增量审计共用；它不修改框架状态。只有先有fault、后有STA0 normal、旧owner已回收、原UID/dynamic/ROB/SQ/issue/replay/op与fault终态均相符时，才准许一次非架构尾拍。第二fault/normal不得复用证明。
+
+`observer_capture_cmo_actual()`把真实选中写回、现有终态及请求证据交给核心；`rm_ls_commit_cmo()`以独立前置异常决定STA1资格，再执行原异常、无请求和无写效果检查；二者不改变真实发射、提交、CSR或恢复控制。
+
+`mark_cmo_completion_consumed()`在比较成功后冻结同一份原始final，补查已采到的后续记录并交终态摘要持续审计。adapter的`capture_cbo_fault_late_sta_context()`允许实际fault来自port0/1；`try_consume_cbo_fault_late_normal_sta()`继续限定正常尾拍port0、旧终态完整身份及新owner优先，且仅能消费一次。这里不新增ready或驱动流程。
+
+### 局部历史生命周期与执行身份边界
+
+只为CMO保存专属历史，不扫描整个程序主表或全场写回历史。相同UID新dynamic可释放已取消旧实例；不同UID复用同一个物理ROB时，不得删除RM尚未消费的旧owner证据。成功消费后释放该owner已登记历史及已审计无归属尾拍，终态摘要继续检查后续额外完成；reset清空历史与摘要。普通MMIO历史保持独立。
+
+本次不新增“复制当前status.issue到raw就是原attempt”的伪证明。STA实际输出没有原issue字段，沿用完整ROB、采样owner/dynamic及现有flush选择；尾拍继续使用既有STA issue/replay终态来源。隐藏旧attempt在所有可见身份完全相同的情况下仍是接口可观测边界，不宣称本次消除。
+
+### 实施、检查和状态
+
+候选为`/nfs/home/lixiangrui/.tmp/public_translation_plan_20261124/speed_018_cmo_sta_lane_candidate.patch`及同名JSON，7份SV的before/after SHA随manifest记录；补丁静态可应用检查通过不表示已编译。源码已按`/nfs/home/lixiangrui/.tmp/public_translation_plan_20261124/speed_018_cmo_sta_lane_apply_receipt.json`于2026-11-30 07:41:43+08:00真实应用；本次逐份核对7个实际SV与回执及冻结source manifest的SHA完全一致。运行结果单独按完整协议验收。本节只同步文档，不执行SV修改、EDA或Git提交。
+
+新增soft清单：`AI_DOC/seq/memblock_cmo_sta_lane_soft_framework_testcases_20261130.csv`，32个独立子场景现均按真实soft结果更新PASS，并新增evidence列记录绝对日志、结果表及本次证据核验报告。本轮请求/来源专项实际79=既有60+15项局部查询/终态审计+4项adapter；核心专项实际993=旧920+48项四操作两lane合法场景+25项负例，完成标记各恰好一次。
+
+原I3的`soft_test_tc_rm_cmo_request`已经真实通过60项，其中包括旧`check_late_completion_audit()`的13项；39是更早历史版本的计数，不能据旧CSV将本次13项说成未执行，也不能把60项旧source通过替代本次79项。旧核心920与请求39的历史PASS保留来源日期；新增两lane检查已在当前源码soft专项实际执行通过，不用旧计数替代新结果。
+
+验收顺序：独立代码review、源码应用回执、同源fresh compile的请求79/核心993及既有相关soft，随后原三个Store seed保持原cfg/10000项/timeout专项；原两个RAR seed也须实际完整收尾。专项不增加正式campaign信用，历史失败/中止现场保留。
+
+
+#### 2026-11-30 soft6 实际验收补充
+
+真实结果目录：`/nfs/home/lixiangrui/.tmp/public_translation_plan_20261124/speed_018_cmo_lane_fix_soft6_20261130`。本轮summary为6PASS、0FAIL/ABORTED/INFRA/INCOMPLETE/PENDING、remote_unknown_jobs0；`speed_018_cmo_lane_fix_validation_inputs/soft_controller.rc`为0。请求seed61130004实际完成79，核心seed61130005实际完成993，Uncache seed61130006实际完成350；backend seed61130003的0～17号场景各出现一次，原backend完成标记保留。各seed真实结果rc0/UVM_ERROR0/UVM_FATAL0且包含完整finish。
+
+本次文档侧独立核验报告为`/nfs/home/lixiangrui/.tmp/public_translation_plan_20261124/speed_018_cmo_lane_soft6_documentation_evidence.json`，核对原始summary/results/log、应用回执以及7份实际源码与冻结清单一致。soft与DUT专项已分开取证：原三Store加两RAR的五项DUT专项实际完整5PASS，W49三章更新为原seed专项验证通过、待剩余正式campaign；正式信用不增加。
+
+
+#### 2026-11-30 原五项真实DUT专项验收
+
+2026-11-30最终同源专项结果：`/nfs/home/lixiangrui/.tmp/public_translation_plan_20261124/speed_018_cmo_lane_fix_original5_20261130`的summary为5PASS，其余FAIL/INFRA/INCOMPLETE/ABORTED/PENDING及remote_unknown_jobs均0；`/nfs/home/lixiangrui/.tmp/public_translation_plan_20261124/speed_018_cmo_lane_fix_validation_inputs/original5_controller.rc`真实为0。五个seed均EXIT_CONFIRMED、rc0、UVM_ERROR/FATAL0、完整TEST_PASS及$finish，各保持10000请求和原timeout100000000ns。原RAR seed318778389/935327340分别结束于1183418.500/1198657.600ns；Store seed291440404/1860705949/1566273407分别结束于1737618.200/1740252.800/1660480.300ns。原tc/ts/cfg和同source/simv合同由父端v3 runtime_gate完整核验，文档侧另核原summary/results/log，报告`/nfs/home/lixiangrui/.tmp/public_translation_plan_20261124/speed_018_original5_docs_final_evidence.json`。专项信用0，不代表剩余正式campaign已完成；原失败、controller143的联停现场、诊断FSDB及未覆盖交错均保留。
+
+本结果联合soft79/core993覆盖本次前置fault两lane来源及请求token修复，不更改历史20261111未测集成场景的原结论，也不将当前原Store3通过推广成所有CMO denied/corrupt/reset交错已覆盖。

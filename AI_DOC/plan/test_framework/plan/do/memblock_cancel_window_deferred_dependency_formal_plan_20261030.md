@@ -119,3 +119,6 @@ end
 执行结果（更新2026-10-31）：coding、文档、12真实DUT及1空virtual、四软件组合与18只读负例均完成；Boole最终独立FINAL_IMPLEMENTATION_REVIEW_PASS，已单Bug提交`50e80d275`。提交后矩阵250及fault3压力100已同源码重验350/350，最终覆盖率已精确合并且独立review PASS，不沿用旧版本PASS。
 最终证据为母sim下`mother_post_cancel_fault3_final99_20261030_results/final_350_independent_review.json`及`mother_final_cancel_nonrtl_pass_coverage_20261030/independent_coverage_review.json`，实际数据库为后者目录`merged.vdb`、聚合测试`accepted350`。310条真实DUT与40条既有软件别名单列，专项不重复计数。
 本plan所涉Bug及非strict-NC回归子任务已完成；母任务独立strict-NC10名额仍STOPPED_RTL_CONFIRMED，未修改RTL、不计PASS。结果更新发生于collector及独立review完成后；原七份冻结文档与提交核对并另存于coverage目录`frozen_documents_50e80d275/`，旧门禁只保留历史时点证明，不重写哈希。
+
+
+> 2026-11-26 关联更新：本方案的按owner判断deferred依赖继续有效。精确取消目标保存与最终软件数比较现已拆分，见 `AI_DOC/plan/test_framework/plan/undo/memblock_cancel_target_capture_formal_plan_20261126.md`；旧文中的周期快照等待描述按新方案理解。该拆分不改变本方案的deferred出队及owner保护规则。
