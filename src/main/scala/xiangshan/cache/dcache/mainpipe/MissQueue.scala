@@ -1232,7 +1232,7 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     entries.map(_.io.secondary_reject(i))
   }
 
-  val block_match_seqs = (0 until reqNum).map { i =>
+  val match_with_entries = (0 until reqNum).map { i =>
     entries.map(_.io.match_signals_vec(i).block_match)
   }
 
@@ -1242,10 +1242,10 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   }
 
   val can_merge_vec = Wire(Vec(reqNum, Bool()))
-  val match_from_pipe = WireInit(VecInit(Seq.fill(reqNum)(false.B)))
+  val match_with_pipe = WireInit(VecInit(Seq.fill(reqNum)(false.B)))
   val mainpipeMatchPipeIdx = WireInit(0.U(log2Up(reqNum).W))
-  val can_merge_from_pipe = WireInit(VecInit(Seq.fill(reqNum)(false.B)))
-  val can_merge_from_pipe_mshrId = WireInit(VecInit(Seq.fill(reqNum)(0.U(log2Up(cfg.nMissEntries).W))))
+  val can_merge_into_pipe = WireInit(VecInit(Seq.fill(reqNum)(false.B)))
+  val can_merge_into_pipe_mshrId = WireInit(VecInit(Seq.fill(reqNum)(0.U(log2Up(cfg.nMissEntries).W))))
   val can_allocate_vec = Wire(Vec(reqNum, Bool()))
 
   // Only same-cycle leaders execute an allocation or an existing-owner merge.
@@ -1326,6 +1326,7 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   }
   // Total count of free entries
   val free_entry_count = ps_stage(num_stages)(cfg.nMissEntries - 1)
+  val noFreeEntry = free_entry_count === 0.U
 
   // Build the free entry list using one-hot encoding
   val nAllocationRanks = math.min(reqNum, cfg.nMissEntries)
@@ -1384,15 +1385,14 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     for (j <- (0 until reqNum).reverse) {
       val signals_j = computeMatchSignals(active_pipe_regs(j).req, io.queryMQ(i).req.bits)
 
-      // merge from pipe_reg
+      // merge into pipe_reg
       when (active_pipe_regs(j).merge_req(signals_j)) {
-        can_merge_from_pipe(i) := true.B
-        can_merge_from_pipe_mshrId(i) := active_pipe_regs(j).mshr_id
+        can_merge_into_pipe(i) := true.B
+        can_merge_into_pipe_mshrId(i) := active_pipe_regs(j).mshr_id
       }
 
-      // do not alloc when (addr_match & alias_match)
       when(active_pipe_regs(j).alloc && signals_j.block_match) {
-        match_from_pipe(i) := true.B
+        match_with_pipe(i) := true.B
         // Only request 0 consumes this index for prefetch late-source stats.
         if (i == 0) { mainpipeMatchPipeIdx := j.U }
       }
@@ -1400,10 +1400,11 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   }
 
   for(i <- 0 until reqNum) {
-    can_allocate_vec(i) := (free_entry_count =/= 0.U || reserved_for_req(i)) && !req_reject_vec(i) &&
-                            !ParallelORR(Cat(block_match_seqs(i) ++ Seq(match_from_pipe(i))))
-    val can_merge_from_entry = ParallelORR(Cat(secondary_ready_vec(i)))
-    can_merge_vec(i) := can_merge_from_entry || can_merge_from_pipe(i)
+    // Allocation candidates exclude conflicts; capacity is checked separately.
+    can_allocate_vec(i) := !req_reject_vec(i) &&
+                            !ParallelORR(Cat(match_with_entries(i) ++ Seq(match_with_pipe(i))))
+    val can_merge_into_entry = ParallelORR(Cat(secondary_ready_vec(i)))
+    can_merge_vec(i) := can_merge_into_entry || can_merge_into_pipe(i)
   }
 
   // Late cancel/WBQ signals deliberately remain outside allocation ordering.
@@ -1437,15 +1438,15 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     // If it can merge into an allocating pipe_reg, a matching load can too.
     // For an existing MissEntry, check its load merge window separately.
     targetAcceptsLoad(i) := Mux(can_merge_vec(i),
-      can_merge_from_pipe(i) || entryAcceptsLoad, !io.queryMQ(i).req.bits.isFromAMO)
+      can_merge_into_pipe(i) || entryAcceptsLoad, !io.queryMQ(i).req.bits.isFromAMO)
     targetMshr(i) := ParallelMux(Seq(
-      mergeValid(i) -> Mux(can_merge_from_pipe(i), can_merge_from_pipe_mshrId(i), entryMergeId),
+      mergeValid(i) -> Mux(can_merge_into_pipe(i), can_merge_into_pipe_mshrId(i), entryMergeId),
       allocValid(i) -> Mux(reserved_for_req(i), reserved_target(i), free_entry_list(alloc_order(i)))
     ))
     if (i == 0) {
       // Load followers must not select a target through the PF allocation path.
       mainpipeDemandTarget := Mux(can_merge_vec(i),
-        Mux(can_merge_from_pipe(i), can_merge_from_pipe_mshrId(i), entryMergeId), free_entry_list(0))
+        Mux(can_merge_into_pipe(i), can_merge_into_pipe_mshrId(i), entryMergeId), free_entry_list(0))
     }
     assert(!(allocValid(i) && mergeValid(i)), "allocation and existing-owner merge must be exclusive")
   }
@@ -1453,7 +1454,7 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   // Load followers can select port 0 only for demand. Keep its acceptance
   // independent of PF leadership, PF ranks and quota, including structurally.
   val leaderAccepted = VecInit((0 until reqNum).map { i =>
-    val accepted = if (i == 0) demand_valid(i) && (can_allocate_vec(i) || can_merge_vec(i))
+    val accepted = if (i == 0) demand_valid(i) && ((can_allocate_vec(i) && !noFreeEntry) || can_merge_vec(i))
                    else allocValid(i) || mergeValid(i)
     accepted && notCancel(i)
   })
@@ -1462,7 +1463,7 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     if (i == 0) {
       // PF ready means consumed, even when no action is retained. Quota and current LoadPipe requests affect the action, never this ready.
       io.queryMQ(i).ready := query_valid(i) && notCancel(i) &&
-        (mainpipeIsPrefetch || can_allocate_vec(i) || can_merge_vec(i))
+        (mainpipeIsPrefetch || (can_allocate_vec(i) && !noFreeEntry) || can_merge_vec(i))
     } else {
       val leader = leaderIdx(i)(log2Up(i + 1) - 1, 0)
       io.queryMQ(i).ready := query_valid(i) && VecInit(leaderAccepted.take(i + 1))(leader) &&
@@ -1486,7 +1487,7 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     // A matching reservation already guarantees a valid query and an available
     // target. Check the remaining acceptance conditions directly, without a
     // round trip through generic free-rank allocation and ready.
-    val existing_block_match = ParallelORR(Cat(block_match_seqs(i) ++ Seq(match_from_pipe(i))))
+    val existing_block_match = ParallelORR(Cat(match_with_entries(i) ++ Seq(match_with_pipe(i))))
     val reserved_commit = reserved_for_req(i) && !req_reject_vec(i) &&
       !existing_block_match && !can_merge_vec(i) && isLeader(i) && notCancel(i) && !io.wfi.wfiReq
     io.spec_fabric.resolve(w).bits.commit := reserved_commit
@@ -1622,7 +1623,7 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
       // eligibility. This is verification logic, not the follower ready path.
       when (io.queryMQ(i).req.bits.isFromLoad && mergeValid(leader)) {
         val entryEligible = VecInit(secondary_ready_vec(i))(targetMshr(leader))
-        val pipeEligible = can_merge_from_pipe(i) && can_merge_from_pipe_mshrId(i) === targetMshr(leader)
+        val pipeEligible = can_merge_into_pipe(i) && can_merge_into_pipe_mshrId(i) === targetMshr(leader)
         assert(entryEligible || pipeEligible, "load follower must satisfy its selected owner's merge window")
       }
     }
@@ -1630,7 +1631,7 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
 
   val source_except_load_cnt = RegInit(0.U(10.W))
   for(i <- 0 until reqNum) {
-    when(VecInit(req_mshr_handled_vec).asUInt.orR || can_merge_from_pipe(i)) {
+    when(VecInit(req_mshr_handled_vec).asUInt.orR || can_merge_into_pipe(i)) {
       when(io.queryMQ(i).req.bits.isFromLoad) {
         source_except_load_cnt := 0.U
       }.otherwise {
@@ -1875,7 +1876,7 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   io.full := !initial_free.asUInt.orR
 
   // prefetch related. The prefetch_req only in mainPipe, Now!
-  val late_in_reg = match_from_pipe(0)
+  val late_in_reg = match_with_pipe(0)
   io.prefetch_stat.pf_late_in_mshr := io.queryMQ(0).req.valid && io.queryMQ(0).req.bits.isFromPrefetch && 
                                         (late_in_reg || Cat(entries.map(_.io.matched)).orR)
   io.prefetch_stat.pf_late_in_mshr_source := ParallelMux(
