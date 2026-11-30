@@ -352,42 +352,6 @@ def test_uncache_wfi_blocks_new_acquire_and_refill_not_safe(env):
     assert not env.get_errors()
 
 
-@pytest.mark.funcov_bins("BIN-1103")
-@pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
-def test_uncache_pending_response_flushed_by_redirect(env):
-    scenario_key = "zhaoxinran/uncache/pending-response-flushed-by-redirect"
-    base_seed, seed, rng = scenario_rng(scenario_key)
-    latency = rng.randint(24, 48)
-    pc = prepare_mmio_cnop_stream(env, scenario_rng(f"{scenario_key}/pc")[2])
-    target_pc = pc + rng.randrange(0x40, 0x100, 8)
-    env.uncache_agent.configure(latency=latency, mmio_latency=latency)
-    record_scenario(
-        env,
-        scenario_key,
-        base_seed=base_seed,
-        seed=seed,
-        parameters={
-            "latency": latency,
-            "redirect_target": target_pc,
-            "expected_path": "pending_response_flushed",
-        },
-    )
-    _initialize_mmio_fetch(env, reset_vector=pc)
-
-    assert _wait_for_req_delta(env, env.uncache_agent)
-    _assert_ifu_uncache_state(env, _IFU_UNCACHE_WAIT_RESP)
-    _assert_instr_uncache_entry_state_in(env, {_INSTR_UNCACHE_REFILL_REQ, _INSTR_UNCACHE_REFILL_RESP})
-    req_before_redirect = int(env.uncache_agent.get_stats().get("req_count", 0))
-    _force_redirect_to(env, target_pc)
-    assert _wait_for_observed_pc(env, target_pc)
-    assert _wait_for_resp_delta(env, env.uncache_agent, max_cycles=4000)
-
-    assert int(env.uncache_agent.get_stats().get("resp_count", 0)) > 0
-    assert int(env.uncache_agent.get_stats().get("req_count", 0)) >= req_before_redirect
-    assert not any(int(obs.pc) == pc for obs in env.monitor.observations)
-    assert not env.monitor.get_errors()
-
-
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 @pytest.mark.parametrize(
     "fault_kwargs,blocked_exception",

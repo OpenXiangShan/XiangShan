@@ -1,5 +1,6 @@
 """MMIO redirect scenarios shared by directed tests."""
 
+import hashlib
 import random
 
 from env.core.transactions import BackendRedirectClass, ProgramImage
@@ -243,6 +244,109 @@ def capture_accepted_mmio_instructions(env):
     env.register_pre_drive_cycle_observer(before_drive)
     env.register_cycle_observer(after_drive)
     return accepted
+
+
+def prepare_mmio_redirect_stream(env, rng: random.Random, *, modes: tuple[str, ...]):
+    """Cross redirect windows with recovery alignment and split-instruction shapes."""
+    round_count = rng.randint(32, 48)
+    scenarios = []
+    while len(scenarios) < round_count:
+        group = [(mode, offset, split) for mode in modes for offset in (0, 2, 4, 6) for split in (False, True)]
+        rng.shuffle(group)
+        scenarios.extend(group)
+    rounds = []
+    page_size = uncache._SV39_PAGE_SIZE
+    for (mode, alignment, split), page in zip(scenarios, rng.sample(range(128), round_count)):
+        base = uncache._MMIO_BASE + page * 2 * page_size
+        payload = bytearray(uncache._CNOP.to_bytes(2, "little") * page_size)
+        if mode == "page_half":
+            source_offset = page_size - 2
+        elif mode == "cross_8b":
+            source_offset = rng.randrange(0, 0x80, 8) + 6
+        else:
+            source_offset = rng.randrange(0, 0x80, 2)
+        source_pc = base + source_offset
+        if mode in {"cross_8b", "page_half"}:
+            instruction = (rng.randrange(1 << 12) << 20) | 0x13
+            payload[source_offset:source_offset + 4] = instruction.to_bytes(4, "little")
+        recovery_offset = rng.randrange(0x200, 0x300, 8) + alignment
+        recovery = []
+        split_seen = False
+        rvi_seen = False
+        for index in range(rng.randint(6, 10)):
+            if index == 0:
+                is_rvc = True
+            elif split and not split_seen:
+                is_rvc = recovery_offset % 8 != 6
+            else:
+                is_rvc = rvi_seen and bool(rng.getrandbits(1))
+                if not split and recovery_offset % 8 == 6:
+                    is_rvc = True
+            instruction = uncache._CNOP if is_rvc else (rng.randrange(1 << 12) << 20) | 0x13
+            size = 2 if is_rvc else 4
+            payload[recovery_offset:recovery_offset + size] = instruction.to_bytes(size, "little")
+            recovery.append((base + recovery_offset, uncache._ADDI_X0_X0_0 if is_rvc else instruction, is_rvc))
+            split_seen |= not is_rvc and recovery_offset % 8 == 6
+            rvi_seen |= not is_rvc
+            recovery_offset += size
+        load_mmio_payload(env, bytes(payload), base=base)
+        parameters = {
+            "mode": mode,
+            "source_pc": source_pc,
+            "first_beat": source_pc & ~7,
+            "latency": rng.randint(1, 16) if mode in {"cross_8b", "page_half"} else rng.randint(24, 48),
+            "recovery_latency": rng.randint(1, 16),
+            "recovery_cross_8b": split,
+            "recovery": recovery,
+            "payload_sha256": hashlib.sha256(payload).hexdigest(),
+        }
+        if mode in {"cross_8b", "page_half"}:
+            parameters.update(pending_addr=(source_pc & ~7) + 8, hold_cycles=rng.randint(0, 20))
+        elif mode in {"before_d", "with_d"}:
+            parameters["redirect_lead_cycles"] = 2 if mode == "with_d" else rng.randint(3, parameters["latency"] - 2)
+        rounds.append(parameters)
+    return rounds
+
+
+def complete_mmio_redirect_recovery(env, parameters, accepted, expected):
+    """Drain each recovery instruction, stopping before another A request fires."""
+    agent = env.uncache_agent
+    request_before = agent.req_count
+    expected.extend(parameters["recovery"])
+    recovery_requests = []
+    for pc, _, is_rvc in parameters["recovery"]:
+        recovery_requests.append(pc & ~7)
+        if not is_rvc and pc % 8 == 6:
+            recovery_requests.append((pc & ~7) + 8)
+    agent.configure(latency=parameters["recovery_latency"])
+    agent.set_a_ready(None)
+    target_beat = parameters["recovery"][0][0] & ~7
+    assert run_until(
+        env, lambda: target_beat in agent.request_addrs[request_before:], max_cycles=2000,
+    ), parameters
+    prefix = agent.request_addrs[request_before:]
+    if parameters["mode"] in {"cross_8b", "page_half"}:
+        # Redirect invalidates IFU delivery. An entry already holding the old
+        # A payload can still drain it once ready is released.
+        assert prefix in ([target_beat], [parameters["pending_addr"], target_beat]), parameters
+    else:
+        assert prefix == [target_beat], parameters
+    first_recovery_request = agent.req_count
+    for offset in range(1, len(recovery_requests)):
+        assert run_until(env, lambda: agent.req_count == first_recovery_request + offset, max_cycles=2000), parameters
+    agent.set_a_ready(0)
+    assert run_until(env, lambda: agent.resp_count == agent.req_count, max_cycles=512), parameters
+    assert run_until(env, lambda: len(accepted) >= len(expected), max_cycles=2000), {
+        "parameters": parameters,
+        "stats": agent.get_stats(),
+        "accepted": accepted[-16:],
+        "observed": [(item.cycle, item.pc, item.instr, bool(item.is_rvc)) for item in env.monitor.observations[-16:]],
+        "errors": env.get_errors(),
+    }
+    assert accepted == expected, {"parameters": parameters, "accepted": accepted[-16:]}
+    assert agent.req_count == first_recovery_request + len(recovery_requests) - 1, parameters
+    assert agent.response_addrs == agent.request_addrs, parameters
+    assert agent.request_addrs[first_recovery_request - 1:] == recovery_requests, parameters
 
 
 def _run_mmio_redirect_cancels_wait_last_commit_before_request(

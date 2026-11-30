@@ -72,6 +72,8 @@ src/test/python/Frontend/scripts/run_random_regression_suite.sh nightly
 | backend 非空阻塞及清空后的请求释放 | `mmio/test_mmio_fetch_flow_control.py::test_mmio_wait_last_commit_keeps_request_when_backend_nonempty_and_ibuffer_empty` | `test_mmio_empty_release_enters_send_req_before_tl_a`；保留 WAIT_LAST_COMMIT、emptyAfter、SEND_REQ 和 TL-A 的顺序检查 |
 | PBMT.NC 与 MMIO PMA 的两种提交门控 | `uncache/test_instr_uncache_port_boundaries.py::test_uncache_pbmt_nc_mmio_pma_second_fetch_waits_commit` | `test_pmp_mmio_with_pbmt_nc_waits_for_mmio_commit_order`；轮换 backendEmpty 阻塞和 canAccept 阻塞，保留翻译属性、无新请求、无提交及恢复检查 |
 | WFI 阻塞、未握手请求撤回与提交门控 | `uncache/test_instr_uncache_port_boundaries.py::test_uncache_wfi_blocks_new_acquire_and_refill_not_safe` | `test_uncache_wfi_during_a_ready_backpressure_retracts_unaccepted_request`、`test_uncache_wfi_during_mmio_commit_gate_blocks_next_request`；保留初始 WFI、pending response 的 wfiSafe、A 请求撤回和两级门控检查 |
+| flush 取消未握手的跨 8B 补取与跨页补半 | `mmio/test_mmio_fetch_flush.py::test_mmio_flush_cancels_unaccepted_8b_resend` | `test_mmio_flush_cancels_unaccepted_page_half_recheck`；两种边界均逐轮检查未握手、旧指令不交付、resending/half 清除及恢复 |
+| redirect 丢弃已接受请求的正常响应 | `mmio/test_mmio_fetch_response_handoff.py::test_mmio_backend_redirect_wins_over_uncache_response` | `test_uncache_pending_response_flushed_by_redirect`；覆盖请求刚接受、响应前随机时刻、D 与 flush 同拍和 SEND_RESP 四个窗口，检查 redirect 抑制响应交付及旧路径不交付 |
 
 MMIO 的 IBuffer 背压和 backend 非空两个流控入口每次执行 32～48 轮阻塞与释放，并完成至少 33 笔请求和响应。
 每轮使用随机响应延迟和保持周期，每四轮覆盖短/长响应与短/长背压的四种组合；指令流混合 RVC 与
@@ -84,3 +86,14 @@ PBMT.NC 每两轮必测两种门控，WFI 每三轮必测未完成响应、A 通
 各组内部顺序、响应延迟和保持周期由 seed 随机化。两个入口均逐条比较实际接收的
 指令及请求/响应地址顺序。这是当前合并阶段的激励规模，后续随机回归仍需扩大
 跨 seed 的事务量和场景组合。
+
+补取取消和正常响应丢弃入口各执行 32～48 轮。补取取消覆盖跨 8B 和跨页补半两种边界，
+正常响应丢弃覆盖请求刚接受、响应前随机时刻、D 与 flush 同拍及 SEND_RESP 四个窗口。
+每次执行必测各窗口或边界与恢复入口 0/2/4/6 字节偏移、恢复流包含或不包含跨 8B RVI 的全部组合，
+组合顺序、源地址、响应延迟及指令载荷随机。补取请求 valid 后的背压保持为 0～20 周期。
+每轮使用独立的两页地址区间，完成 6～10 条混合 RVC/RVI 恢复指令，逐条比较实际接收的指令，
+逐笔比较请求/响应地址顺序，跨 8B RVI 的补取也纳入期望请求。每个入口至少完成 224 笔请求和响应。
+每轮恢复后收齐已接受事务的响应，再复位进入下一轮，以保留原用例的初始化条件；
+旧路径被 IFU 丢弃的响应单独归属，不能算作恢复指令的请求。逐轮参数、恢复指令及程序载荷哈希随 seed 一并记录。
+flush 与 D 同拍、补取状态与 flush 重叠的检查统一在 pre-drive 相位读取实时 flush 别名，
+避免将 agent 新驱动的 D 与尚未重新求值的内部信号组合为同拍证据。

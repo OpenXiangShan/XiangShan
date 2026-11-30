@@ -28,6 +28,7 @@ from tests.py.zhaoxinran.support.mmio import (
     prepare_mmio_cross_beat_stream,
     prepare_mmio_jalr_stream,
     prepare_mmio_page_tail_stream,
+    prepare_mmio_redirect_stream,
 )
 from tests.py.zhaoxinran.support.translation import (
     _sfence_stage_scenario,
@@ -164,6 +165,55 @@ def test_mmio_flow_stream_preserves_single_beat_requests_and_seed(monkeypatch) -
             } == {(False, False), (False, True), (True, False), (True, True)}
             signatures.add(env.random_scenario_records[0]["parameters_sha256"])
     assert len(signatures) == 32
+
+
+@pytest.mark.parametrize("modes", (("cross_8b", "page_half"), ("refill_req", "before_d", "with_d", "send_resp")))
+def test_mmio_redirect_stream_preserves_source_boundaries_and_recovery(modes) -> None:
+    signatures = set()
+    for seed in range(16):
+        memory = MemoryModel()
+        env = SimpleNamespace(memory=memory, load_program=memory.load_bin)
+        rounds = prepare_mmio_redirect_stream(env, random.Random(seed), modes=modes)
+        repeat_memory = MemoryModel()
+        repeat_env = SimpleNamespace(memory=repeat_memory, load_program=repeat_memory.load_bin)
+        assert rounds == prepare_mmio_redirect_stream(repeat_env, random.Random(seed), modes=modes)
+        assert 32 <= len(rounds) <= 48
+        combinations = {
+            (parameters["mode"], parameters["recovery"][0][0] % 8, parameters["recovery_cross_8b"])
+            for parameters in rounds[:len(modes) * 8]
+        }
+        assert combinations == {
+            (mode, offset, split) for mode in modes for offset in (0, 2, 4, 6) for split in (False, True)
+        }
+        regions = set()
+        for parameters in rounds:
+            source_pc = parameters["source_pc"]
+            region = (source_pc - uncache._MMIO_BASE) // (2 * uncache._SV39_PAGE_SIZE)
+            assert region not in regions
+            regions.add(region)
+            assert parameters["first_beat"] == source_pc & ~7
+            if parameters["mode"] in {"cross_8b", "page_half"}:
+                source = GoldenTrace.from_memory(memory, source_pc, 1).entries[0]
+                assert source.size == 4 and source.instr & 0xFFFFF == 0x13
+                assert source_pc % 8 == 6 and parameters["pending_addr"] == source_pc + 2
+                assert (source_pc % 4096 == 4094) == (parameters["mode"] == "page_half")
+                assert 0 <= parameters["hold_cycles"] <= 20
+            elif parameters["mode"] in {"before_d", "with_d"}:
+                lead = parameters["redirect_lead_cycles"]
+                assert lead == 2 if parameters["mode"] == "with_d" else 3 <= lead <= parameters["latency"] - 2
+            recovery = parameters["recovery"]
+            assert 6 <= len(recovery) <= 10
+            assert {is_rvc for _, _, is_rvc in recovery} == {False, True}
+            assert parameters["recovery_cross_8b"] == any(not is_rvc and pc % 8 == 6 for pc, _, is_rvc in recovery)
+            trace = GoldenTrace.from_memory(memory, recovery[0][0], len(recovery)).entries
+            for instruction, (pc, instr, is_rvc) in zip(trace, recovery):
+                assert (instruction.pc, instruction.size) == (pc, 2 if is_rvc else 4)
+                assert instruction.instr == (uncache._CNOP if is_rvc else instr)
+                assert pc % 4096 + instruction.size <= 4096
+                assert source_pc != pc and memory.is_mmio(pc)
+                assert (pc - uncache._MMIO_BASE) // 8192 == region
+            signatures.add((source_pc, tuple(recovery)))
+    assert len(signatures) > 48
 
 
 def test_mmio_cross_beat_entry_points_to_generated_rvi() -> None:

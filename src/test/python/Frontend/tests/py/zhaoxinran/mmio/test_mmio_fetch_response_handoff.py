@@ -8,93 +8,114 @@ from env.core.transactions import ProgramImage
 from env.funcov.py.ifu import mmio_nc_owner_funcov as owner_funcov
 from env.sequences import LoadProgramSequence
 from env.runtime.frontend_init import FrontendInitConfig, initialize_frontend
-from tests.py.support.dut_support import _wait_for_req_delta, poll_until
+from tests.py.support.dut_support import run_until
 from tests.py.support import uncache_scenarios as uncache
 from tests.py.support.instructions import encode_jal_x0
-from env.support import PmpPmaConfig, random_pc, record_scenario, scenario_rng
+from env.support import PmpPmaConfig, random_pc, record_scenario, require_sig, scenario_rng
 
-from tests.py.zhaoxinran.support.mmio import capture_mmio_snapshots, prepare_mmio_cnop_stream
+from tests.py.zhaoxinran.support.mmio import (
+    capture_accepted_mmio_instructions,
+    capture_mmio_snapshots,
+    complete_mmio_redirect_recovery,
+    prepare_mmio_redirect_stream,
+)
 
 _RUN_DUT = os.getenv("TB_ENABLE_DUT_TESTS") == "1"
 
 
+@pytest.mark.funcov_bins("BIN-1103")
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_mmio_backend_redirect_wins_over_uncache_response(env):
-    scenario_key = "zhaoxinran/mmio/handoff/backend-redirect-wins"
+    """Vary redirect timing around D and verify mixed-instruction recovery."""
+    scenario_key = "zhaoxinran/mmio/handoff/pending-response-redirect-stream"
     base_seed, seed, rng = scenario_rng(scenario_key)
-    latency = rng.randint(24, 48)
-    target_offset = rng.randrange(0x40, 0x100, 8)
-    pc = prepare_mmio_cnop_stream(env, rng)
-    target_pc = pc + target_offset
-    env.uncache_agent.configure(latency=latency)
+    rounds = prepare_mmio_redirect_stream(env, rng, modes=("refill_req", "before_d", "with_d", "send_resp"))
     record_scenario(
         env,
         scenario_key,
         base_seed=base_seed,
         seed=seed,
-        parameters={
-            "pc": pc,
-            "latency": latency,
-            "redirect_target": target_pc,
-            "expected_path": "backend_redirect_wins_response",
-        },
+        parameters={"rounds": rounds, "expected_path": "pending_responses_discarded_on_redirect"},
     )
+    agent = env.uncache_agent
     snapshots = capture_mmio_snapshots(env)
-    uncache._initialize_mmio_fetch(env, reset_vector=pc)
+    response_samples = []
 
-    assert _wait_for_req_delta(env, env.uncache_agent)
-    assert env.uncache_agent.pending
-    # Queue the redirect while InstrUncache is waiting for D, before D becomes
-    # visible.  The backend drives a queued redirect on the next edge; waiting
-    # for tl_d_valid first lets the response retire before the redirect can
-    # overlap it.
-    poll_until(
-        env,
-        lambda: bool(snapshots) and snapshots[-1]["entry_state"] == 3 and snapshots[-1]["tl_d_valid"] == 0,
-        max_cycles=256,
-    )
-    assert snapshots and snapshots[-1]["entry_state"] == 3, {
-        "snapshots": snapshots[-32:]
-    }
-    uncache._force_redirect_to(env, target_pc)
-    for _ in range(256):
-        if any(
-            sample["backend_redirect"] == 1
-            and sample["instr_resp_valid"] == 0
-            and sample["to_valid"] == 0
-            for sample in snapshots
-        ):
-            break
-        env.step(1)
+    def capture_response_flush(cycle, active_env):
+        # Sample settled inputs and internal state before the agent replaces D.
+        # The live flush alias maps to uncacheUnit.io_flush in this package.
+        if int(active_env.uncache_if.d_valid.value):
+            response_samples.append({
+                "cycle": int(cycle),
+                "entry_state": require_sig(active_env.dut, "Frontend_top.Frontend.inner_instrUncache.entries_0.state"),
+                "ifu_flush": require_sig(active_env.dut, "inner_ifu.s2_flush"),
+            })
 
-    overlap = [
-        sample
-        for sample in snapshots
-        if sample["backend_redirect"] == 1
-        and sample["instr_resp_valid"] == 0
-        and sample["to_valid"] == 0
-    ]
-    assert overlap, {
-        "states": [
-            (
-                sample["cycle"],
-                sample["backend_redirect"],
-                sample["tl_d_valid"],
-                sample["instr_resp_valid"],
-                sample["resp_valid"],
-                sample["uncache_redirect"],
-                sample["to_valid"],
-            )
-            for sample in snapshots[-32:]
-        ]
-    }
-    redirect_cycle = min(int(sample["cycle"]) for sample in overlap)
-    assert uncache._wait_for_observed_pc(env, target_pc, max_cycles=8000)
-    assert not any(
-        int(item.cycle) >= redirect_cycle and int(item.pc) == pc
-        for item in env.monitor.observations
-    )
+    env.register_pre_drive_cycle_observer(capture_response_flush)
+    accepted = capture_accepted_mmio_instructions(env)
+    expected = []
+
+    for index, parameters in enumerate(rounds):
+        context = {"round": index, **parameters}
+        source_pc = parameters["source_pc"]
+        assert agent.req_count == agent.resp_count and not agent.pending, context
+        agent.set_a_ready(0)
+        agent.configure(latency=parameters["latency"])
+        uncache._initialize_mmio_fetch(env, reset_vector=source_pc)
+        request_before = agent.req_count
+        observation_cursor = len(env.monitor.observations)
+        agent.set_a_ready(None)
+        assert run_until(env, lambda: agent.req_count == request_before + 1, max_cycles=8000), context
+        assert agent.request_addrs[-1] == parameters["first_beat"], context
+        assert snapshots[-1]["uncache_state"] == uncache._IFU_UNCACHE_WAIT_RESP, context
+        assert snapshots[-1]["entry_state"] in {1, 2}, {**context, "sample": snapshots[-1]}
+        assert agent.pending and agent.pending[0].addr == parameters["first_beat"], context
+        response_cycle = int(agent.pending[0].ready_cycle)
+        if parameters["mode"] == "send_resp":
+            assert run_until(
+                env,
+                lambda: snapshots[-1]["entry_state"] == 3 and snapshots[-1]["tl_d_valid"] == 0,
+                max_cycles=256,
+            ), context
+            # State 3 is SEND_RESP: D may already have left the agent queue.
+            # Preserve the original redirect window without stepping past it.
+        elif parameters["mode"] in {"before_d", "with_d"}:
+            redirect_cycle = response_cycle - parameters["redirect_lead_cycles"]
+            assert int(env.current_cycle) < redirect_cycle, context
+            env.step(redirect_cycle - int(env.current_cycle))
+            assert snapshots[-1]["entry_state"] == uncache._INSTR_UNCACHE_REFILL_RESP, context
+            assert agent.pending and agent.resp_count == request_before, context
+        else:
+            assert agent.resp_count == request_before, context
+        agent.set_a_ready(0)
+        redirect_cursor = len(snapshots)
+        response_cursor = len(response_samples)
+        uncache._force_redirect_to(env, parameters["recovery"][0][0])
+        env.step(8)
+        overlap = [sample for sample in snapshots[redirect_cursor:] if sample["backend_redirect"] == 1]
+        assert overlap, {**context, "snapshots": snapshots[-32:]}
+        assert all(sample["instr_resp_valid"] == sample["to_valid"] == 0 for sample in overlap), context
+        if parameters["mode"] == "with_d":
+            assert any(
+                sample["entry_state"] == uncache._INSTR_UNCACHE_REFILL_RESP
+                and sample["ifu_flush"] == 1
+                for sample in response_samples[response_cursor:]
+            ), str({**context, "samples": response_samples[response_cursor:]})
+        assert agent.req_count == request_before + 1, context
+        complete_mmio_redirect_recovery(env, parameters, accepted, expected)
+        assert agent.response_addrs[request_before] == parameters["first_beat"], context
+        assert not any(int(item.pc) == source_pc for item in env.monitor.observations[observation_cursor:]), context
+        assert not env.monitor.get_errors(), context
+        assert not env.get_errors(), context
+
+    assert agent.req_count == agent.resp_count >= 7 * len(rounds) >= 224
+    assert len(accepted) == len(expected) >= 6 * len(rounds)
     assert not env.monitor.get_errors()
+    assert not env.get_errors()
+    env.logger.info(
+        "MMIO pending response stream: rounds=%d checked_instructions=%d requests=%d responses=%d",
+        len(rounds), len(accepted), agent.req_count, agent.resp_count,
+    )
 
 
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
