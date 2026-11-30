@@ -1255,6 +1255,7 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   val targetMshrId = Wire(Vec(reqNum, UInt(log2Up(cfg.nMissEntries).W)))
   val targetAcceptsLoad = Wire(Vec(reqNum, Bool()))
   val query_valid = VecInit(io.queryMQ.map(_.req.valid))
+  val query_fire = Wire(Vec(reqNum, Bool()))
   val notCancel = (0 until reqNum).map(i => !io.queryMQ(i).req.bits.cancel && !io.wbq_block_miss_req(i))
   for (i <- 0 until reqNum) {
     assertAddressMetadata(io.queryMQ(i).req.bits, query_valid(i))
@@ -1461,11 +1462,6 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
       io.queryMQ(i).ready := query_valid(i) && VecInit(leaderAccepted.take(i + 1))(leader) &&
         (isLeader(i) || VecInit(targetAcceptsLoad.take(i + 1))(leader)) && notCancel(i)
     }
-  }
-
-  // For each queryMQ request that was granted, connect to MissEntry or PipeReg
-  val query_fire = Wire(Vec(reqNum, Bool()))
-  for (i <- 0 until reqNum) {
     query_fire(i) := query_valid(i) && io.queryMQ(i).ready
   }
 
@@ -1545,9 +1541,6 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     }
   }
 
-  /*  MissQueue enq logic is now splitted into 2 cycles
-   *
-   */
   // Update parallel pipeline registers
   for (i <- 0 until reqNum) {
     when (query_fire(i)) {
@@ -1591,6 +1584,7 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
       "multiple MissQueue owners hold the same physical block")
   }
 
+  // Use mainpipeDemandTargetId instead of targetMshrId(0) for better timing.
   val mainpipeDemandTargetId = Mux(can_merge_vec(0),
     Mux(can_merge_into_pipe(0), can_merge_into_pipe_mshrId(0), entryMergeId(0)), free_entry_list(0))
 
