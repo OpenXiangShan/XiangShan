@@ -270,9 +270,13 @@ class VirtualStoreQueue[PhysicalQueuePtrType <: MultiFlagCircularQueuePtr[Physic
     retireVec(i) := RegNext(retireCarryVec(i), false.B)
   }
 
+  // Capture each lane's reqNum with its retire mask before the dequeue window moves.
+  val retireReqNumVec = VecInit(deqReqNumVec.zip(retireCarryVec).map { case (reqNum, retire) =>
+    RegEnable(reqNum, retire)
+  })
   val retireValid = retireVec.reduce(_ || _)
   val retiredReqNumVec = VecInit((0 until CommitWidth).map(i =>
-    Mux(retireVec(i), deqReqNumVec(i), 0.U(reqNumSumWidth.W))
+    Mux(retireVec(i), retireReqNumVec(i), 0.U(reqNumSumWidth.W))
   ))
   val retireReqNumReg = RegEnable(sumBalanced(retiredReqNumVec), retireValid)
   val retireValidReg = RegNext(retireValid)
