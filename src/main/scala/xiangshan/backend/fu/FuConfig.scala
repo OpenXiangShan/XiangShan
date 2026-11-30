@@ -369,6 +369,7 @@ object FuConfig {
     ),
     piped = false,
     latency = UncertainLatency(),
+    exceptionOut = Seq(illegalInstr), // FENCE.TIME raises EX_II when BPU_FLUSH_EN=0 (RTL-SPEC 13 §4.3)
     flushPipe = true,
     immType = Set(Imm_I())
   )

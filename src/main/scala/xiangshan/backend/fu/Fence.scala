@@ -76,7 +76,8 @@ class Fence(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg) {
     val asChange   = fenceTimeFlags(1) // inst[21]
     val privChange = fenceTimeFlags(0) // inst[20]
     // BPU phase-1 flush request: AS/SD/VM any set; Priv does not trigger flush
-    io.fenceio.get.bpuFlush.get := state === s_bpu_flush && (asChange || sdChange || vmChange)
+    // BPU_FLUSH_EN=0: no request is sent, EX_II is reported below instead
+    io.fenceio.get.bpuFlush.get := state === s_bpu_flush && io.bpuFlushEn.get && (asChange || sdChange || vmChange)
   }
   sfence.valid := state === s_tlb && (func === FenceOpType.sfence || func === FenceOpType.hfence_v || func === FenceOpType.hfence_g || (if (HasMptCheck) (func === FenceOpType.mfence) else false.B))
   sfence.bits.rs1  := uop.data.imm(4, 0) === 0.U
@@ -115,6 +116,12 @@ class Fence(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg) {
   io.out.bits.ctrl.robIdx := uop.ctrl.robIdx
   io.out.bits.ctrl.pdest := uop.ctrl.pdest
   io.out.bits.ctrl.flushPipe.get := uop.ctrl.flushPipe.get
+  // FenceCfg.exceptionOut is non-empty, so the field must always be driven.
+  // FENCE.TIME with BPU_FLUSH_EN=0 reports EX_II in its single s_bpu_flush cycle (RTL-SPEC 13 §4.3).
+  io.out.bits.ctrl.exceptionVec.zeroInit()
+  if (HasBpuFlush) {
+    io.out.bits.ctrl.exceptionVec(ExceptionNO.illegalInstr) := state === s_bpu_flush && !io.bpuFlushEn.get
+  }
   io.out.bits.perfDebugInfo.foreach(_ := io.in.bits.perfDebugInfo.get)
   io.out.bits.debug_seqNum.foreach(_ := io.in.bits.debug_seqNum.get)
 
