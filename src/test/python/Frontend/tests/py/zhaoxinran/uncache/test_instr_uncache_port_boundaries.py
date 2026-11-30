@@ -30,6 +30,7 @@ from tests.py.support.dut_support import (
     _wait_for_req_delta,
     _wait_for_req_count,
     wait_until,
+    run_until,
 )
 from tests.py.support.translation_scenarios import _randomize_translation_timing
 from tests.py.support.uncache_scenarios import (
@@ -41,6 +42,7 @@ from tests.py.support.uncache_scenarios import (
     _IFU_S1_VALID_SIGNALS,
     _IFU_UNCACHE_NEED_RESEND_SIGNALS,
     _IFU_UNCACHE_TO_UNCACHE_VALID_SIGNALS,
+    _IFU_UNCACHE_WAIT_LAST_COMMIT,
     _IFU_UNCACHE_WAIT_RESP,
     _INSTR_UNCACHE_REFILL_RESP,
     _JAL_X0_PLUS_4,
@@ -73,6 +75,8 @@ from tests.py.support.uncache_scenarios import (
 )
 
 from tests.py.zhaoxinran.support.mmio import (
+    capture_accepted_mmio_instructions,
+    capture_mmio_snapshots,
     prepare_mmio_cnop_stream,
     prepare_mmio_cross_beat_stream,
     prepare_mmio_page_tail_stream,
@@ -225,104 +229,127 @@ def _queue_stream_cfi_redirect(env, *, source_pc: int, target_pc: int) -> None:
     )
 
 
-@pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
-def test_uncache_wfi_blocks_new_acquire_and_refill_not_safe(env):
-    scenario_key = "zhaoxinran/uncache/wfi-blocks-new-acquire"
-    base_seed, seed, rng = scenario_rng(scenario_key)
-    latency = rng.randint(24, 48)
-    wfi_cycles = rng.randint(48, 80)
-    env.uncache_agent.configure(latency=latency, mmio_latency=latency)
-    record_scenario(
-        env,
-        scenario_key,
-        base_seed=base_seed,
-        seed=seed,
-        parameters={
-            "latency": latency,
-            "wfi_cycles": wfi_cycles,
-            "expected_path": "wfi_blocks_acquire_then_releases",
-        },
-    )
-    pc = prepare_mmio_cnop_stream(env, scenario_rng(f"{scenario_key}/pc")[2])
-    env.backend_model.set_wfi_req(1)
-    _initialize_mmio_fetch(env, reset_vector=pc)
-
-    req_before = int(env.uncache_agent.get_stats().get("req_count", 0))
-    env.step(wfi_cycles)
-    req_during_wfi = int(env.uncache_agent.get_stats().get("req_count", 0))
-
-    env.backend_model.set_wfi_req(0)
-    req_after = _wait_for_req_delta(env, env.uncache_agent)
-    assert _wait_for_req_delta(env, env.uncache_agent)
-    env.backend_model.set_wfi_req(1)
-    saw_not_safe = False
-    for _ in range(64):
-        env.step(1)
-        if require_sig(env.dut, "io_backend_wfi_wfiSafe") == 0:
-            saw_not_safe = True
-            break
-    env.backend_model.set_wfi_req(0)
-
-    assert req_during_wfi == req_before
-    assert req_after > req_during_wfi
-    assert int(env.uncache_agent.get_stats().get("req_count", 0)) >= req_during_wfi + 2
-    assert saw_not_safe
-    assert not env.monitor.get_errors()
-
-
 @pytest.mark.funcov_bins("BIN-1102")
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
-def test_uncache_wfi_during_a_ready_backpressure_retracts_unaccepted_request(env):
-    scenario_key = "zhaoxinran/uncache/wfi-during-a-ready-backpressure"
+def test_uncache_wfi_blocks_new_acquire_and_refill_not_safe(env):
+    """Repeat WFI at pending responses, unaccepted A requests and commit gates."""
+    scenario_key = "zhaoxinran/uncache/wfi-request-stream"
     base_seed, seed, rng = scenario_rng(scenario_key)
-    latency = rng.randint(1, 16)
-    wfi_cycles = rng.randint(8, 24)
-    env.uncache_agent.configure(latency=latency, mmio_latency=latency)
+    modes = []
+    while len(modes) < 48:
+        group = ["pending_response", "a_backpressure", "commit_gate"]
+        rng.shuffle(group)
+        modes.extend(group)
+    rounds = [
+        {
+            "mode": mode,
+            "latency": rng.randint(24, 48) if mode == "pending_response" else rng.randint(1, 16),
+            "wfi_cycles": rng.randint(8, 24) if mode == "a_backpressure" else rng.randint(48, 80),
+            "post_wfi_cycles": rng.randint(8, 24),
+        }
+        for mode in modes[:rng.randint(32, 48)]
+    ]
+    initial_wfi_cycles = rng.randint(48, 80)
+    pc = prepare_mmio_cnop_stream(env, rng)
+    expected = [(pc + 2 * index, _ADDI_X0_X0_0, True) for index in range(len(rounds) + 1)]
     record_scenario(
         env,
         scenario_key,
         base_seed=base_seed,
         seed=seed,
         parameters={
-            "latency": latency,
-            "wfi_cycles": wfi_cycles,
-            "expected_path": "wfi_retracts_unaccepted_request",
+            "pc": pc,
+            "rounds": rounds,
+            "initial_wfi_cycles": initial_wfi_cycles,
+            "expected": expected,
+            "expected_path": "wfi_repeated_block_release_stream",
         },
     )
-    pc = prepare_mmio_cnop_stream(env, scenario_rng(f"{scenario_key}/pc")[2])
-    _initialize_mmio_fetch(env, reset_vector=pc)
-
-    assert _wait_for_req_delta(env, env.uncache_agent) > 0
-    assert _wait_for_resp_delta(env, env.uncache_agent) > 0
-
-    env.uncache_agent.set_a_ready(0)
-    for _ in range(256):
-        env.step(1)
-        if int(env.uncache_if.a_valid.value) == 1:
-            break
-
-    req_before = int(env.uncache_agent.get_stats().get("req_count", 0))
-    assert int(env.uncache_if.a_ready.value) == 0
-    assert int(env.uncache_if.a_valid.value) == 1
-    stalled_addr = int(env.uncache_if.a_bits_address.value)
-
+    agent = env.uncache_agent
+    agent.configure(latency=rounds[0]["latency"])
+    accepted = capture_accepted_mmio_instructions(env)
+    snapshots = capture_mmio_snapshots(env)
     env.backend_model.set_wfi_req(1)
-    env.step(wfi_cycles)
-    req_during_wfi = int(env.uncache_agent.get_stats().get("req_count", 0))
-
-    assert req_during_wfi == req_before
-    assert int(env.uncache_if.a_bits_address.value) == stalled_addr
-    assert int(env.uncache_if.a_valid.value) == 0
-    assert require_sig(env.dut, "io_backend_wfi_wfiSafe") == 1
-
+    env.backend_model.set_can_accept(0)
+    _initialize_mmio_fetch(env, reset_vector=pc)
+    assert agent.req_count == agent.resp_count == 0
+    env.step(initial_wfi_cycles)
+    assert agent.req_count == agent.resp_count == 0
     env.backend_model.set_wfi_req(0)
-    env.uncache_agent.set_a_ready(None)
-    req_after = _wait_for_req_delta(env, env.uncache_agent)
-    assert _wait_for_req_delta(env, env.uncache_agent)
+    assert run_until(env, lambda: agent.req_count == 1, max_cycles=2000)
 
-    assert req_after > req_before
-    assert int(env.uncache_agent.get_stats().get("req_count", 0)) >= req_before + 2
+    for index, parameters in enumerate(rounds):
+        context = {"round": index, **parameters}
+        request_count = index + 1
+        assert agent.req_count == request_count, context
+        mode = parameters["mode"]
+        if mode == "pending_response":
+            assert agent.pending and agent.resp_count == request_count - 1, context
+            env.backend_model.set_wfi_req(1)
+            assert run_until(
+                env,
+                lambda: require_sig(env.dut, "io_backend_wfi_wfiReq") == 1
+                and require_sig(env.dut, "io_backend_wfi_wfiSafe") == 0,
+                max_cycles=8,
+            ), context
+            assert agent.resp_count == request_count - 1, context
+            env.step(parameters["wfi_cycles"])
+            assert agent.req_count == request_count, context
+            env.backend_model.set_wfi_req(0)
+        elif mode == "a_backpressure":
+            agent.set_a_ready(0)
+            env.backend_model.set_can_accept(1)
+            assert run_until(env, lambda: agent.resp_count == request_count, max_cycles=512), context
+            assert run_until(env, lambda: int(env.uncache_if.a_valid.value) == 1, max_cycles=2000), context
+            assert int(env.uncache_if.a_ready.value) == 0
+            stalled_addr = int(env.uncache_if.a_bits_address.value)
+            assert agent.req_count == request_count, context
+            env.backend_model.set_wfi_req(1)
+            env.step(parameters["wfi_cycles"])
+            assert agent.req_count == request_count, context
+            assert int(env.uncache_if.a_bits_address.value) == stalled_addr, context
+            assert int(env.uncache_if.a_valid.value) == 0, context
+            assert require_sig(env.dut, "io_backend_wfi_wfiSafe") == 1, context
+            env.backend_model.set_wfi_req(0)
+            # Check that the same unaccepted request returns after wakeup.
+            assert run_until(env, lambda: int(env.uncache_if.a_valid.value) == 1, max_cycles=512), context
+            assert int(env.uncache_if.a_bits_address.value) == stalled_addr, context
+        else:
+            assert run_until(env, lambda: agent.resp_count == request_count, max_cycles=512), context
+            assert run_until(
+                env,
+                lambda: snapshots[-1]["uncache_state"] == _IFU_UNCACHE_WAIT_LAST_COMMIT,
+                max_cycles=512,
+            ), context
+            env.backend_model.set_wfi_req(1)
+            env.step(parameters["wfi_cycles"])
+            assert agent.req_count == request_count, context
+            env.backend_model.set_wfi_req(0)
+            env.step(parameters["post_wfi_cycles"])
+            assert agent.req_count == request_count, context
+            assert int(env.backend_to_ftq_if.commit_valid.value) == 0, context
+
+        assert run_until(env, lambda: agent.resp_count == request_count, max_cycles=512), context
+        if index + 1 < len(rounds):
+            agent.configure(latency=rounds[index + 1]["latency"])
+        env.backend_model.set_can_accept(1)
+        agent.set_a_ready(None)
+        assert run_until(env, lambda: agent.req_count == request_count + 1, max_cycles=2000), context
+        env.backend_model.set_can_accept(0)
+
+    assert run_until(env, lambda: agent.resp_count == len(expected), max_cycles=512)
+    env.backend_model.set_can_accept(1)
+    assert run_until(env, lambda: len(accepted) >= len(expected), max_cycles=2000)
+    assert accepted == expected
+    assert agent.req_count == agent.resp_count == len(expected) >= 33
+    assert agent.request_addrs == [item[0] & ~7 for item in expected]
+    assert agent.response_addrs == agent.request_addrs
+    env.logger.info(
+        "WFI stream: rounds=%d requests=%d responses=%d",
+        len(rounds), agent.req_count, agent.resp_count,
+    )
     assert not env.monitor.get_errors()
+    assert not env.get_errors()
 
 
 @pytest.mark.funcov_bins("BIN-1103")
@@ -711,12 +738,28 @@ def test_uncache_pbmt_nc_after_ibuffer_backpressure_can_output_multiple_cfvec_la
 @pytest.mark.funcov_bins("BIN-418")
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_uncache_pbmt_nc_mmio_pma_second_fetch_waits_commit(env):
-    scenario_key = "zhaoxinran/uncache/pbmt-nc-mmio-pma-order"
+    """PBMT.NC with MMIO PMA obeys both backend-empty and acceptance gates."""
+    scenario_key = "zhaoxinran/uncache/pbmt-nc-mmio-order-stream"
     base_seed, seed, rng = scenario_rng(scenario_key)
-    latency = rng.randint(1, 16)
-    blocked_cycles = rng.randint(96, 160)
-    _expected_block, mapping = prepare_sv39_cfi_stream(env, rng)
-    env.uncache_agent.configure(latency=latency, mmio_latency=latency)
+    modes = []
+    while len(modes) < 48:
+        group = ["backend_empty", "can_accept"]
+        rng.shuffle(group)
+        modes.extend(group)
+    rounds = [
+        {
+            "mode": mode,
+            "latency": rng.randint(1, 16),
+            "blocked_cycles": rng.randint(48, 80) if mode == "backend_empty" else rng.randint(96, 160),
+        }
+        for mode in modes[:rng.randint(32, 48)]
+    ]
+    expected_block, mapping = prepare_sv39_cfi_stream(env, rng)
+    expected = list(expected_block)
+    while len(expected) < len(rounds) + 1:
+        previous_pc, _, previous_rvc = expected[-1]
+        expected.append((previous_pc + (2 if previous_rvc else 4), _ADDI_X0_X0_0, True))
+    expected = expected[:len(rounds) + 1]
     record_scenario(
         env,
         scenario_key,
@@ -725,40 +768,81 @@ def test_uncache_pbmt_nc_mmio_pma_second_fetch_waits_commit(env):
         parameters={
             "va": mapping.vaddr,
             "pa": mapping.paddr,
-            "latency": latency,
-            "blocked_cycles": blocked_cycles,
-            "expected_path": "mmio_pma_second_fetch_waits_commit",
+            "rounds": rounds,
+            "expected": expected,
+            "expected_path": "pbmt_nc_mmio_repeated_commit_gate",
         },
     )
-    env.backend_model.set_can_accept(0)
+    agent = env.uncache_agent
+    agent.configure(latency=rounds[0]["latency"])
+    backend_empty = rounds[0]["mode"] != "backend_empty"
+    env.backend_model.backend_empty_for_dut = lambda: int(backend_empty)
+    env.backend_model.set_can_accept(int(rounds[0]["mode"] == "backend_empty"))
+    accepted = capture_accepted_mmio_instructions(env)
+    snapshots = capture_mmio_snapshots(env)
     _initialize_sv39_fetch(env, reset_vector=mapping.vaddr)
     _configure_exec_pmp_4k(env, base_addr=mapping.paddr)
     _configure_exec_mmio_pma_4k(env, base_addr=mapping.paddr)
     _force_redirect_to(env, mapping.vaddr)
-
-    assert _wait_for_resp_delta(env, env.ptw_agent, max_cycles=6000), env.ptw_agent.get_stats()
+    assert _wait_for_resp_delta(env, env.ptw_agent, max_cycles=6000)
     ptw_resp = env.ptw_agent.get_last_drive_expectation()
-    assert ptw_resp is not None
-    assert int(ptw_resp["resp"].get("s1_entry_pbmt", 0)) == _PBMT_NC, ptw_resp
-    assert _wait_for_request_addr(env, mapping.paddr, max_cycles=6000), env.uncache_agent.get_stats()
-    assert _wait_for_resp_count(env, 1, max_cycles=6000), env.uncache_agent.get_stats()
-    req_before_commit = int(env.uncache_agent.get_stats().get("req_count", 0))
-    commit_count_before = int(env.backend_model.commit_count)
-    env.step(blocked_cycles)
-    req_without_commit = int(env.uncache_agent.get_stats().get("req_count", 0))
+    assert ptw_resp is not None and int(ptw_resp["resp"]["s1_entry_pbmt"]) == _PBMT_NC
+    assert run_until(env, lambda: agent.req_count == 1, max_cycles=6000)
+    assert agent.request_addrs == [mapping.paddr]
 
-    assert int(env.backend_to_ftq_if.commit_valid.value) == 0
-    assert int(env.backend_model.commit_count) == commit_count_before
-    assert req_without_commit == req_before_commit
+    for index, parameters in enumerate(rounds):
+        context = {"round": index, **parameters}
+        request_count = index + 1
+        assert agent.req_count == request_count, context
+        assert run_until(env, lambda: agent.resp_count == request_count, max_cycles=512), context
+        assert run_until(
+            env,
+            lambda: snapshots[-1]["uncache_state"] == _IFU_UNCACHE_WAIT_LAST_COMMIT
+            and snapshots[-1]["s2_valid"] == 1
+            and snapshots[-1]["s2_pmp_mmio"] == 1
+            and snapshots[-1]["s2_pbmt"] == _PBMT_NC
+            and snapshots[-1]["is_first"] == 0,
+            max_cycles=2000,
+        ), {**context, "snapshots": snapshots[-16:]}
+        commit_before = int(env.backend_model.commit_count)
+        cursor = len(snapshots)
+        env.step(parameters["blocked_cycles"])
+        assert agent.req_count == request_count, context
+        assert all(
+            sample["uncache_state"] == _IFU_UNCACHE_WAIT_LAST_COMMIT
+            for sample in snapshots[cursor:]
+        ), context
+        if parameters["mode"] == "can_accept":
+            assert int(env.backend_to_ibuf_if.decode_can_accept.value) == 0, context
+            assert int(env.backend_to_ftq_if.commit_valid.value) == 0, context
+            assert int(env.backend_model.commit_count) == commit_before, context
+        else:
+            assert require_sig(env.dut, "io_backend_backendEmpty") == 0, context
+            assert int(env.backend_to_ibuf_if.decode_can_accept.value) == 1, context
 
+        backend_empty = True
+        env.backend_model.set_can_accept(1)
+        if index + 1 < len(rounds):
+            agent.configure(latency=rounds[index + 1]["latency"])
+        assert run_until(env, lambda: agent.req_count == request_count + 1, max_cycles=2000), context
+        next_mode = rounds[index + 1]["mode"] if index + 1 < len(rounds) else "can_accept"
+        backend_empty = next_mode != "backend_empty"
+        env.backend_model.set_can_accept(int(next_mode == "backend_empty"))
+
+    backend_empty = True
+    assert run_until(env, lambda: agent.resp_count == len(expected), max_cycles=512)
     env.backend_model.set_can_accept(1)
-    req_after_commit = _wait_for_req_delta(env, env.uncache_agent, max_cycles=6000)
-
-    assert req_after_commit > req_without_commit, {
-        "uncache": env.uncache_agent.get_stats(),
-        "mapping": mapping,
-    }
+    assert run_until(env, lambda: len(accepted) >= len(expected), max_cycles=2000)
+    assert accepted == expected
+    assert agent.req_count == agent.resp_count == len(expected) >= 33
+    assert agent.request_addrs == [(mapping.paddr + pc - mapping.vaddr) & ~7 for pc, _, _ in expected]
+    assert agent.response_addrs == agent.request_addrs
+    env.logger.info(
+        "PBMT.NC MMIO stream: rounds=%d requests=%d responses=%d",
+        len(rounds), agent.req_count, agent.resp_count,
+    )
     assert not env.monitor.get_errors()
+    assert not env.get_errors()
 
 
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
@@ -2379,47 +2463,4 @@ def test_uncache_page_tail_rvc_does_not_fetch_next_page_before_delivery(env):
     next_observed = next(obs for obs in env.monitor.observations if int(obs.pc) == next_page)
     assert int(next_observed.instr) == _ADDI_X0_X0_0
     assert bool(next_observed.is_rvc)
-    assert not env.monitor.get_errors()
-
-
-@pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
-def test_uncache_wfi_during_mmio_commit_gate_blocks_next_request(env):
-    scenario_key = "zhaoxinran/uncache/wfi-during-mmio-commit-gate"
-    base_seed, seed, rng = scenario_rng(scenario_key)
-    latency = rng.randint(1, 16)
-    wfi_cycles = rng.randint(48, 80)
-    post_wfi_cycles = rng.randint(8, 24)
-    pc = prepare_mmio_cnop_stream(env, scenario_rng(f"{scenario_key}/pc")[2])
-    env.uncache_agent.configure(latency=latency, mmio_latency=latency)
-    record_scenario(
-        env,
-        scenario_key,
-        base_seed=base_seed,
-        seed=seed,
-        parameters={
-            "latency": latency,
-            "wfi_cycles": wfi_cycles,
-            "post_wfi_cycles": post_wfi_cycles,
-            "expected_path": "wfi_and_commit_gate_block_next_request",
-        },
-    )
-    _initialize_mmio_fetch(env, reset_vector=pc)
-
-    assert _wait_for_req_delta(env, env.uncache_agent)
-    assert _wait_for_resp_delta(env, env.uncache_agent)
-    env.backend_model.set_can_accept(0)
-    env.backend_model.set_wfi_req(1)
-    req_before = int(env.uncache_agent.get_stats().get("req_count", 0))
-    env.step(wfi_cycles)
-    req_during_gate_and_wfi = int(env.uncache_agent.get_stats().get("req_count", 0))
-
-    env.backend_model.set_wfi_req(0)
-    env.step(post_wfi_cycles)
-    req_still_commit_gated = int(env.uncache_agent.get_stats().get("req_count", 0))
-    env.backend_model.set_can_accept(1)
-    req_after_commit = _wait_for_req_delta(env, env.uncache_agent)
-
-    assert req_during_gate_and_wfi == req_before
-    assert req_still_commit_gated == req_before
-    assert req_after_commit > req_before
     assert not env.monitor.get_errors()

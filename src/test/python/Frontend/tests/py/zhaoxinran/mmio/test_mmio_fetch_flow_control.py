@@ -9,6 +9,7 @@ from env.support import record_scenario, require_sig, scenario_rng
 from tests.py.support.dut_support import _wait_for_req_delta, _wait_for_resp_delta, run_until
 from tests.py.support import uncache_scenarios as uncache
 from tests.py.zhaoxinran.support.mmio import (
+    capture_accepted_mmio_instructions,
     capture_mmio_snapshots,
     configure_random_mmio_latency,
     load_random_mmio_stream,
@@ -106,29 +107,6 @@ def _prepare_random_flow_stream(env, scenario_key: str):
     return expected, rounds
 
 
-def _capture_accepted_flow_instructions(env):
-    accepted = []
-    can_accept = False
-
-    def before_drive(cycle, active_env):
-        nonlocal can_accept
-        can_accept = bool(active_env.backend_to_ibuf_if.decode_can_accept.value)
-
-    def after_drive(cycle, active_env):
-        # The monitor records valid slots while stalled as well. Use the input
-        # sampled before this edge, before the agent drives the next acceptance.
-        if can_accept:
-            accepted.extend(
-                (item.pc, item.instr, bool(item.is_rvc))
-                for item in active_env.monitor.observations[-8:]
-                if item.cycle == cycle
-            )
-
-    env.register_pre_drive_cycle_observer(before_drive)
-    env.register_cycle_observer(after_drive)
-    return accepted
-
-
 def _assert_flow_stream_delivery(env, expected, accepted):
     assert run_until(env, lambda: len(accepted) >= len(expected), max_cycles=2000)
     assert accepted == expected
@@ -154,7 +132,7 @@ def test_mmio_wait_last_commit_holds_request_while_ibuffer_is_nonempty(env):
     env.uncache_agent.configure(latency=rounds[0]["latency"])
     snapshots = _register_flow_snapshot_observer(env)
     response_samples = capture_mmio_snapshots(env)
-    accepted = _capture_accepted_flow_instructions(env)
+    accepted = capture_accepted_mmio_instructions(env)
     uncache._initialize_mmio_fetch(env, reset_vector=expected[0][0])
     assert run_until(env, lambda: env.uncache_agent.req_count == 1, max_cycles=2000)
 
@@ -226,7 +204,7 @@ def test_mmio_wait_last_commit_keeps_request_when_backend_nonempty_and_ibuffer_e
     env.backend_model.set_can_accept(1)
     env.uncache_agent.configure(latency=rounds[0]["latency"])
     snapshots = _register_flow_snapshot_observer(env)
-    accepted = _capture_accepted_flow_instructions(env)
+    accepted = capture_accepted_mmio_instructions(env)
     uncache._initialize_mmio_fetch(env, reset_vector=expected[0][0])
     assert run_until(env, lambda: env.uncache_agent.req_count == 1, max_cycles=2000)
 

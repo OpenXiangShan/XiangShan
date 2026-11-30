@@ -222,6 +222,29 @@ def capture_mmio_snapshots(env) -> list[dict[str, int | None]]:
     return snapshots
 
 
+def capture_accepted_mmio_instructions(env):
+    accepted = []
+    can_accept = False
+
+    def before_drive(cycle, active_env):
+        nonlocal can_accept
+        can_accept = bool(active_env.backend_to_ibuf_if.decode_can_accept.value)
+
+    def after_drive(cycle, active_env):
+        # The monitor records valid slots while stalled as well. Use the input
+        # sampled before this edge, before the agent drives the next acceptance.
+        if can_accept:
+            accepted.extend(
+                (item.pc, item.instr, bool(item.is_rvc))
+                for item in active_env.monitor.observations[-8:]
+                if item.cycle == cycle
+            )
+
+    env.register_pre_drive_cycle_observer(before_drive)
+    env.register_cycle_observer(after_drive)
+    return accepted
+
+
 def _run_mmio_redirect_cancels_wait_last_commit_before_request(
     env,
     *,
