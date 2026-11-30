@@ -239,13 +239,13 @@ class FrontendInlinedImp(outer: FrontendInlined) extends FrontendInlinedImpBase(
 
   // ICache-Backend
   icache.io.csrPfEnable := RegNext(csrCtrl.pf_ctrl.l1I_pf_enable)
-  // shared register for iCache flush and BPU phase-1 flush trigger
+  // iCache flush: FENCE.I only, unchanged from baseline
   val fencei_reg = RegNext(io.fencei)
-  icache.io.fencei      := fencei_reg
-  // FENCE.TIME BPU phase-1 flush trigger; ICache is flushed by FENCE.I only
+  icache.io.fencei := fencei_reg
+  // BPU phase-1 flush trigger: FENCE.TIME only; FENCE.I no longer flushes the BPU
   if (HasBpuFlush) {
     val bpuFlush_reg = RegNext(io.bpuFlush.get)
-    bpu.io.flush.get := fencei_reg || bpuFlush_reg
+    bpu.io.flush.get := bpuFlush_reg
   }
 
   // IFU-Ibuffer
