@@ -200,9 +200,8 @@ def facts(output, release):
         require(ack['protocol'] == 'EDA_REGRESSION_JOB_V1' and ack['job_id'] == 'seed:'+seed and
                 ack.get('end') == 'ACK_END' and ack.get('pid') == ack['pgid'] == ack.get('sid') and rc.get('end') == 'RC_END' and rc.get('rc') == '0' and
                 int(ack['pgid']) > 1 and int(rc['ended_epoch_ns']) >= int(ack['started_epoch_ns']), '协议未正常完成')
-        run = load(output/'run_identity.json')
-        require(run['frozen_epoch_ns'] <= int(ack['started_epoch_ns']) and
-                (output/'run_identity.json').stat().st_mtime_ns <= (output/'status'/('seed_'+seed+'.ack')).stat().st_mtime_ns,
+        # context保留frozen严格正整数检查；运行前发布只在同NFS域排序。
+        require((output/'run_identity.json').stat().st_mtime_ns <= (output/'status'/('seed_'+seed+'.ack')).stat().st_mtime_ns,
                 '运行身份晚于首次执行，不支持事后补造')
         text = final.read_text(errors='replace')
         reports = re.findall(r'^\s*UVM_(?:ERROR|FATAL)\s*:\s*(\d+)\s*$', text, re.M)

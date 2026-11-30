@@ -133,6 +133,87 @@ class CleanupTest(unittest.TestCase):
         os.utime(self.run_identity,ns=(ack.stat().st_atime_ns,ack.stat().st_mtime_ns+1))
         with self.assertRaises(ValueError):self.prepare()
 
+    def rebind_run(self, **values):
+        """修改人工身份并重绑原config，保留同NFS域的mtime边界。"""
+        stamp=self.run_identity.stat().st_mtime_ns
+        run=m.load(self.run_identity);run.update(values)
+        self.run_identity.write_text(json.dumps(run))
+        cfg=self.out/'config.txt';data=m.keys(cfg);data['run_identity_sha256']=m.digest(self.run_identity)
+        cfg.write_text(''.join(k+'='+v+'\n' for k,v in data.items()))
+        os.utime(self.run_identity,ns=(stamp,stamp))
+
+    def test_local_frozen_before_remote_ack(self):
+        start=int(m.keys(self.out/'status/seed_1.ack')['started_epoch_ns'])
+        self.rebind_run(frozen_epoch_ns=start-600_000_000_000)
+        self.prepare();self.assertEqual(len(m.load(self.manifest)['certificates']),1)
+
+    def test_local_frozen_after_remote_ack(self):
+        start=int(m.keys(self.out/'status/seed_1.ack')['started_epoch_ns'])
+        self.rebind_run(frozen_epoch_ns=start+600_000_000_000)
+        self.prepare();self.assertEqual(len(m.load(self.manifest)['certificates']),1)
+
+    def test_frozen_invalid_values(self):
+        for value in (None,False,True,'1',1.0,[],{},0,-1):
+            with self.subTest(frozen=value):
+                self.rebind_run(frozen_epoch_ns=value)
+                with self.assertRaisesRegex(ValueError,'原运行冻结身份无效'):self.prepare()
+
+    def test_nfs_identity_before_ack_1ns(self):
+        stamp=(self.out/'status/seed_1.ack').stat().st_mtime_ns-1
+        os.utime(self.run_identity,ns=(stamp,stamp))
+        self.prepare();self.assertEqual(len(m.load(self.manifest)['certificates']),1)
+
+    def test_nfs_identity_equal_ack(self):
+        stamp=(self.out/'status/seed_1.ack').stat().st_mtime_ns
+        os.utime(self.run_identity,ns=(stamp,stamp))
+        self.prepare();self.assertEqual(len(m.load(self.manifest)['certificates']),1)
+
+    def test_remote_rc_equal_ack(self):
+        ack=m.keys(self.out/'status/seed_1.ack');rc=self.out/'status/seed_1.rc'
+        rc.write_text(rc.read_text().replace('ended_epoch_ns='+m.keys(rc)['ended_epoch_ns'],
+                                           'ended_epoch_ns='+ack['started_epoch_ns']))
+        self.prepare();self.assertEqual(len(m.load(self.manifest)['certificates']),1)
+
+    def test_remote_rc_before_ack_1ns(self):
+        start=int(m.keys(self.out/'status/seed_1.ack')['started_epoch_ns']);rc=self.out/'status/seed_1.rc'
+        rc.write_text(rc.read_text().replace('ended_epoch_ns='+m.keys(rc)['ended_epoch_ns'],
+                                           'ended_epoch_ns='+str(start-1)))
+        with self.assertRaisesRegex(ValueError,'协议未正常完成'):self.prepare()
+
+    def test_protocol_truncation_matrix(self):
+        for suffix,terminal,field in (('.ack','ACK_END','started_epoch_ns'),('.rc','RC_END','ended_epoch_ns')):
+            path=self.out/('status/seed_1'+suffix);original=path.read_text()
+            variants=dict(missing_end=original.replace('end='+terminal+'\n',''),partial_end=original[:-5],
+                          missing_time=''.join(l+'\n' for l in original.splitlines() if not l.startswith(field+'=')))
+            for kind,text in variants.items():
+                with self.subTest(frame=suffix,kind=kind):
+                    path.write_text(text)
+                    with self.assertRaises((ValueError,KeyError)):self.prepare()
+                    path.write_text(original)
+
+    def test_protocol_identity_mismatch_matrix(self):
+        for suffix,field,value in (('.rc','protocol','wrong'),('.rc','job_id','seed:2'),
+                                   ('.rc','token','wrong'),('.rc','pgid','124'),
+                                   ('.ack','pid','124'),('.ack','sid','124')):
+            with self.subTest(frame=suffix,field=field):
+                path=self.out/('status/seed_1'+suffix);original=path.read_text()
+                path.write_text(original.replace(field+'='+m.keys(path)[field]+'\n',field+'='+value+'\n'))
+                with self.assertRaisesRegex(ValueError,'ACK/RC身份不匹配|协议未正常完成'):self.prepare()
+                path.write_text(original)
+
+    def test_run_identity_binding_mismatch_matrix(self):
+        original=m.load(self.run_identity)
+        for field,value in (('mode','wrong'),('sim_dir',str(self.root/'wrong_sim')),
+                             ('output_dir',str(self.root/'wrong_out')),
+                             ('source_manifest_sha256','0'*64),('simv_sha256','0'*64)):
+            with self.subTest(field=field):
+                self.rebind_run(**dict(original,**{field:value}))
+                with self.assertRaisesRegex(ValueError,'release与原运行构建身份不匹配'):self.prepare()
+
+    def test_config_identity_sha_mismatch(self):
+        cfg=self.out/'config.txt';cfg.write_text(cfg.read_text().replace(m.digest(self.run_identity),'0'*64))
+        with self.assertRaisesRegex(ValueError,'缺少原运行冻结身份或摘要不符'):self.prepare()
+
     def test_real_vseq_completion_retained(self):
         ts='memblock_dispatch_real_smoke_vseq'
         pool=m.load(self.out/'task_manifest.json');pool['tasks'][0]['ts']=ts

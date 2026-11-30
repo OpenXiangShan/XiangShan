@@ -54,6 +54,26 @@ read_key() {
     awk -F= -v key="$key" '$1 == key {sub(/^[^=]*=/, ""); print; exit}' "$file" 2>/dev/null
 }
 
+# Read the first occurrence of each ACK/RC field in one immutable frame.
+# awk retains read_key's field matching; Bash receives values after NUL removal,
+# as with the original command substitutions. Only known protocol keys are held.
+read_job_fields() {
+    local job_frame_file="$1" job_frame_key job_frame_value
+    # job_fields is local to the validating caller (Bash dynamic scope).
+    job_fields=()
+    while IFS= read -r job_frame_key && IFS= read -r job_frame_value; do
+        job_fields[$job_frame_key]="$job_frame_value"
+    done < <(awk -F= '
+        $1 ~ /^(protocol|job_id|token|pid|pgid|sid|started_epoch_ns|ended_epoch_ns|rc|end)$/ && !seen[$1]++ {
+            key = $1
+            sub(/^[^=]*=/, "")
+            gsub(sprintf("%c", 0), "")
+            print key
+            print
+        }
+    ' "$job_frame_file" 2>/dev/null)
+}
+
 valid_name() { [[ "$1" =~ ^[A-Za-z0-9_.-]+$ ]]; }
 valid_job_id() { [[ "$1" =~ ^(compile|seed:[1-9][0-9]*)$ ]]; }
 valid_token() { [[ "$1" =~ ^[A-Za-z0-9_.:-]+$ ]]; }
@@ -803,7 +823,32 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
     exit 0
 fi
 
-SSH_OPTS=(-o BatchMode=yes -o ControlMaster=no -o ConnectTimeout=10)
+# Each controller owns its transport socket; worker identity remains token/ACK/RC based.
+SSH_CONTROL_DIR=""
+SSH_OPTS=(-o BatchMode=yes -o ControlMaster=no -o ControlPath=none -o ConnectTimeout=10)
+cleanup_ssh_transport() {
+    [[ -n "$SSH_CONTROL_DIR" && -d "$SSH_CONTROL_DIR" ]] || return 0
+    local socket
+    for socket in "$SSH_CONTROL_DIR"/*; do
+        [[ -S "$socket" ]] || continue
+        # All sockets are private to this controller. Never stop a user's master.
+        (close_inherited_lock_fd; exec timeout --signal=TERM --kill-after=1 3 \
+            ssh -o BatchMode=yes -o ControlMaster=no -o "ControlPath=$socket" \
+                -O exit "${FINAL_REMOTE_HOST:-$REMOTE_HOST}") >/dev/null 2>&1 || true
+    done
+    # Keep an unclosed socket for its bounded ControlPersist expiry; do not unlink it.
+    if rmdir "$SSH_CONTROL_DIR" 2>/dev/null; then SSH_CONTROL_DIR=""; fi
+}
+if mkdir -p "$HOME/.tmp" && SSH_CONTROL_DIR="$(mktemp -d "$HOME/.tmp/es.XXXXXXXX")"; then
+    chmod 700 "$SSH_CONTROL_DIR"
+    SSH_OPTS=(-o BatchMode=yes -o ControlMaster=auto -o ControlPersist=60 \
+        -o "ControlPath=$SSH_CONTROL_DIR/%C" -o ConnectTimeout=10)
+else
+    SSH_CONTROL_DIR=""
+    log_warn "private SSH control directory unavailable; using independent connections"
+fi
+# Cover setup/lock failures before the full controller EXIT handler is installed.
+trap cleanup_ssh_transport EXIT
 RC_RECOVERY_READ_TIMEOUT=5
 FINAL_REMOTE_HOST=""
 resolve_remote_host() {
@@ -888,6 +933,7 @@ controller_exit_trap() {
         [[ -n "${LOCK_INFO:-}" ]] && rm -f "$LOCK_INFO"
         if [[ "${LOCK_HELD:-0}" -eq 1 ]]; then flock -u "$LOCK_FD" 2>/dev/null || true; LOCK_HELD=0; fi
     fi
+    cleanup_ssh_transport
     return "$rc"
 }
 controller_signal_trap() {
@@ -899,6 +945,7 @@ controller_signal_trap() {
     fi
     STOP_REASON="user signal $sig"
     if declare -F cleanup_controller >/dev/null 2>&1; then cleanup_controller; fi
+    cleanup_ssh_transport
     trap - EXIT INT TERM
     if [[ "${LOCK_HELD:-0}" -eq 1 ]]; then flock -u "$LOCK_FD" 2>/dev/null || true; LOCK_HELD=0; fi
     exit "$rc"
@@ -948,7 +995,8 @@ refresh_active_jobs() {
 }
 
 write_owner_manifest() {
-    local tmp="$OWNER_FILE.tmp.$$.$RANDOM" job
+    local tmp="$OWNER_FILE.tmp.$$.$RANDOM" job published_at
+    published_at="$(date '+%F_%T_%Z')" || :
     local -a candidates=()
     service_candidates; candidates=("${SERVICE_JOBS[@]}")
     {
@@ -957,14 +1005,15 @@ write_owner_manifest() {
             [[ "${OWNER_ACTIVE[$job]:-0}" -eq 1 ]] || continue
             printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
                 "$job" "${TOKEN[$job]}" "${PGID[$job]:-UNKNOWN}" "${REMOTE_PHASE[$job]}" \
-                "${JOB_RUN_ID[$job]:-$RUN_ID}" "${JOB_HOST[$job]:-$FINAL_REMOTE_HOST}" "${OWNER_CREATED[$job]}" "$(date '+%F_%T_%Z')"
+                "${JOB_RUN_ID[$job]:-$RUN_ID}" "${JOB_HOST[$job]:-$FINAL_REMOTE_HOST}" "${OWNER_CREATED[$job]}" "$published_at"
         done
     } >"$tmp" || { rm -f "$tmp"; return 1; }
     mv -fT "$tmp" "$OWNER_FILE" || { rm -f "$tmp"; return 1; }
 }
 
 write_quarantine() {
-    local tmp="$QUARANTINE_FILE.tmp.$$.$RANDOM" job wrote=0
+    local tmp="$QUARANTINE_FILE.tmp.$$.$RANDOM" job wrote=0 published_at
+    published_at="$(date '+%F %T %Z')" || :
     local -a candidates=()
     service_candidates; candidates=("${SERVICE_JOBS[@]}")
     {
@@ -974,7 +1023,7 @@ write_quarantine() {
             printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
                 "$MODE" "${JOB_RUN_ID[$job]:-$RUN_ID}" "${JOB_HOST[$job]:-$FINAL_REMOTE_HOST}" "$job" "${TOKEN[$job]:-unknown}" \
                 "${PGID[$job]:-UNKNOWN}" "${RESULT_STATE[$job]:-PENDING}" \
-                "${REMOTE_PHASE[$job]}" "${UNKNOWN_REASON[$job]:-unknown}" "$(date '+%F %T %Z')"
+                "${REMOTE_PHASE[$job]}" "${UNKNOWN_REASON[$job]:-unknown}" "$published_at"
             wrote=1
         done
     } >"$tmp" || { rm -f "$tmp"; return 1; }
@@ -1285,19 +1334,27 @@ write_progress_records() {
 }
 
 start_watcher() {
-    local job="$1" seed log trigger controller_pid
-    seed="${JOB_SEED[$job]}"; log="${LOG_PATH[$job]}"; trigger="$MONITOR_DIR/$seed.trigger"
+    local job="$1" seed log launcher trigger controller_pid
+    seed="${JOB_SEED[$job]}"; log="${LOG_PATH[$job]}"; launcher="$LAUNCHER_DIR/${job//:/_}.log"; trigger="$MONITOR_DIR/$seed.trigger"
     controller_pid="$BASHPID"
     rm -f "$trigger"
     (
         close_inherited_lock_fd
-        local count=0 line tmp tail_pid fifo="$MONITOR_DIR/$seed.fifo.$$.$RANDOM"
+        local count=0 log_count=0 launcher_count=0 source="" line tmp tail_pid fifo="$MONITOR_DIR/$seed.fifo.$$.$RANDOM"
         mkfifo "$fifo" || exit 1
-        tail --pid="$controller_pid" -n +1 --retry -F "$log" >"$fifo" 2>/dev/null & tail_pid=$!
+        tail --pid="$controller_pid" -v -n +1 --retry -F "$log" "$launcher" >"$fifo" 2>/dev/null & tail_pid=$!
         trap 'kill "$tail_pid" 2>/dev/null || true; wait "$tail_pid" 2>/dev/null || true; rm -f "$fifo"' EXIT INT TERM
         while IFS= read -r line; do
+            if [[ "$line" == "==> $log <==" ]]; then source=log; continue; fi
+            if [[ "$line" == "==> $launcher <==" ]]; then source=launcher; continue; fi
             if [[ "$line" =~ ^[[:space:]]*UVM_(ERROR|FATAL)[[:space:]]+@ ]]; then
-                count=$((count + 1))
+                # The two files contain copies of the same reports. Each source
+                # reaches the threshold independently; never sum the copies.
+                case "$source" in
+                    log) log_count=$((log_count + 1)); count=$log_count ;;
+                    launcher) launcher_count=$((launcher_count + 1)); count=$launcher_count ;;
+                    *) continue ;;
+                esac
                 if (( count >= ERROR_LIMIT )); then
                     tmp="$trigger.tmp.$$.$RANDOM"
                     {
@@ -1394,9 +1451,11 @@ recompute_peak_live_from_intervals() {
 validate_ack_file() {
     local job="$1" file protocol job_id token pid pgid sid started_epoch_ns end
     file="${ACK_FILE[$job]}"
-    protocol="$(read_key "$file" protocol)"; job_id="$(read_key "$file" job_id)"; token="$(read_key "$file" token)"
-    pid="$(read_key "$file" pid)"; pgid="$(read_key "$file" pgid)"; sid="$(read_key "$file" sid)"
-    started_epoch_ns="$(read_key "$file" started_epoch_ns)"; end="$(read_key "$file" end)"
+    local -A job_fields=()
+    read_job_fields "$file"
+    protocol="${job_fields[protocol]-}"; job_id="${job_fields[job_id]-}"; token="${job_fields[token]-}"
+    pid="${job_fields[pid]-}"; pgid="${job_fields[pgid]-}"; sid="${job_fields[sid]-}"
+    started_epoch_ns="${job_fields[started_epoch_ns]-}"; end="${job_fields[end]-}"
     [[ "$protocol" == "$JOB_PROTOCOL" && "$job_id" == "$job" && "$token" == "${TOKEN[$job]}" \
         && "$pid" =~ ^[1-9][0-9]*$ && "$pid" == "$pgid" && "$pid" == "$sid" \
         && "$started_epoch_ns" =~ ^[0-9]+$ && "$end" == "ACK_END" ]] || return 1
@@ -1417,18 +1476,26 @@ recover_file_over_ssh() {
 validate_matching_rc_file() {
     local job="$1" file="$2" protocol job_id token pgid rc ended_epoch_ns end
     [[ -f "$file" && -r "$file" ]] || return 1
-    protocol="$(read_key "$file" protocol)"; job_id="$(read_key "$file" job_id)"; token="$(read_key "$file" token)"
-    pgid="$(read_key "$file" pgid)"; rc="$(read_key "$file" rc)"
-    ended_epoch_ns="$(read_key "$file" ended_epoch_ns)"; end="$(read_key "$file" end)"
+    local -A job_fields=()
+    read_job_fields "$file"
+    protocol="${job_fields[protocol]-}"; job_id="${job_fields[job_id]-}"; token="${job_fields[token]-}"
+    pgid="${job_fields[pgid]-}"; rc="${job_fields[rc]-}"
+    ended_epoch_ns="${job_fields[ended_epoch_ns]-}"; end="${job_fields[end]-}"
     [[ "$protocol" == "$JOB_PROTOCOL" && "$job_id" == "$job" && "$token" == "${TOKEN[$job]}" \
         && "$pgid" == "${PGID[$job]}" && "$rc" =~ ^[0-9]+$ \
-        && "$ended_epoch_ns" =~ ^[0-9]+$ && "$end" == "RC_END" ]]
+        && "$ended_epoch_ns" =~ ^[0-9]+$ && "$end" == "RC_END" ]] || return 1
+    if [[ "${3-}" == return_fields ]]; then
+        # The consuming caller owns this local output; nothing persists.
+        matched_rc_fields=([rc]="$rc" [ended_epoch_ns]="$ended_epoch_ns")
+    fi
+    return 0
 }
 
 consume_matching_rc_file() {
     local job="$1" file="$2" rc ended_epoch_ns
-    validate_matching_rc_file "$job" "$file" || return 1
-    rc="$(read_key "$file" rc)"; ended_epoch_ns="$(read_key "$file" ended_epoch_ns)"
+    local -A matched_rc_fields=()
+    validate_matching_rc_file "$job" "$file" return_fields || return 1
+    rc="${matched_rc_fields[rc]}"; ended_epoch_ns="${matched_rc_fields[ended_epoch_ns]}"
     RC[$job]="$rc"; END_EPOCH_NS[$job]="$ended_epoch_ns"
     if [[ "${REMOTE_PHASE[$job]}" == "OWNED" ]]; then
         REMOTE_PHASE[$job]="RC_SEEN"
@@ -1534,6 +1601,16 @@ create_managed_job() {
         env_cmd+=" $(quote_cmd "EDA_REGRESSION_REMOTE_ENTRY=$EDA_REGRESSION_REMOTE_ENTRY")"
     fi
     remote_cmd="exec nohup env $env_cmd setsid $worker_cmd > $(printf '%q' "$launcher") 2>&1 < /dev/null &"
+    if [[ "$operation" == "batch_run" ]]; then
+        # Keep the same remote identity check synchronous, before the original
+        # detached launch. Failure retains the existing ACK/discovery/UNKNOWN path.
+        local launch_guard='
+            identity=$(stat -Lc "%d:%i:%s:%Y:%Z" "$1") || exit 1
+            [[ "$identity" == "$2" ]] || exit 1
+            exec bash -c "$3"
+        '
+        remote_cmd="$(quote_cmd bash -c "$launch_guard" bash "$SIMV_PATH" "$SIMV_BASELINE" "$remote_cmd")"
+    fi
     (close_inherited_lock_fd; exec ssh "${SSH_OPTS[@]}" "$FINAL_REMOTE_HOST" "$remote_cmd") >/dev/null 2>&1 \
         || log_warn "launch SSH was not confirmed for $job; waiting for ACK/token discovery"
 
@@ -1557,16 +1634,45 @@ create_managed_job() {
 fetch_stable_remote_log() {
     local job="$1" path snapshot
     path="${LOG_PATH[$job]}"; snapshot="$STATUS_DIR/${job//:/_}.final.log"
-    local attempt before after tmp cmd bytes expected
+    local attempt before after tmp meta frame_file cmd bytes expected nonce
+    local -a frame=()
+    # stdout is only log bytes. Metadata uses a separate, exact stderr frame.
+    local remote_script='
+        before=$(stat -Lc "%d:%i:%s:%Y" "$1") || exit 1
+        cat -- "$1" || exit 1
+        after=$(stat -Lc "%d:%i:%s:%Y" "$1") || exit 1
+        printf "EDA_LOG_SNAPSHOT_V1 %s\nBEFORE %s\nAFTER %s\nEND %s\n" "$2" "$before" "$after" "$2" >&2
+    '
     for ((attempt = 1; attempt <= SSH_RETRIES; attempt++)); do
-        cmd="$(quote_cmd stat -Lc '%d:%i:%s:%Y' "$path")"
-        before="$(ssh_once "$cmd" 2>/dev/null)" || { sleep 1; continue; }
-        tmp="$snapshot.tmp.$$.$RANDOM"; cmd="$(quote_cmd cat "$path")"
-        ssh_once "$cmd" >"$tmp" 2>/dev/null || { rm -f "$tmp"; sleep 1; continue; }
-        after="$(ssh_once "$(quote_cmd stat -Lc '%d:%i:%s:%Y' "$path")" 2>/dev/null)" || { rm -f "$tmp"; sleep 1; continue; }
+        nonce="$$_${RANDOM}_${attempt}"
+        tmp="$snapshot.tmp.$$.$RANDOM"; meta="$tmp.meta"; frame_file="$tmp.frame"
+        cmd="$(quote_cmd bash -c "$remote_script" bash "$path" "$nonce")"
+        if ! ssh_once "$cmd" >"$tmp" 2>"$meta"; then
+            rm -f "$tmp" "$meta" "$frame_file"; sleep 1; continue
+        fi
+        # A login shell may emit diagnostics before our frame. The final frame
+        # must still be unique and byte-exact; log content cannot enter stderr.
+        if [[ "$(grep -aFxc "EDA_LOG_SNAPSHOT_V1 $nonce" "$meta")" != 1 ]] \
+            || ! tail -n 4 "$meta" >"$frame_file"; then
+            rm -f "$tmp" "$meta" "$frame_file"; sleep 1; continue
+        fi
+        frame=()
+        mapfile -t frame <"$frame_file"
+        if [[ "${#frame[@]}" -ne 4 || "${frame[0]}" != "EDA_LOG_SNAPSHOT_V1 $nonce" \
+            || "${frame[1]}" != BEFORE\ * || "${frame[2]}" != AFTER\ * \
+            || "${frame[3]}" != "END $nonce" ]]; then
+            rm -f "$tmp" "$meta" "$frame_file"; sleep 1; continue
+        fi
+        before="${frame[1]#BEFORE }"; after="${frame[2]#AFTER }"
+        if [[ ! "$before" =~ ^[0-9]+:[0-9]+:[0-9]+:-?[0-9]+$ || "$before" != "$after" ]] \
+            || ! cmp -s "$frame_file" <(printf 'EDA_LOG_SNAPSHOT_V1 %s\nBEFORE %s\nAFTER %s\nEND %s\n' \
+                "$nonce" "$before" "$after" "$nonce"); then
+            rm -f "$tmp" "$meta" "$frame_file"; sleep 1; continue
+        fi
         bytes="$(wc -c <"$tmp" | tr -d ' ')"; expected="${before#*:*:}"; expected="${expected%%:*}"
-        if [[ "$before" == "$after" && "$bytes" == "$expected" ]]; then
-            mv -fT "$tmp" "$snapshot" || return 1
+        rm -f "$meta" "$frame_file"
+        if [[ "$bytes" == "$expected" ]]; then
+            if ! mv -fT "$tmp" "$snapshot"; then rm -f "$tmp"; return 1; fi
             FINAL_LOG[$job]="$snapshot"
             return 0
         fi
@@ -1949,6 +2055,7 @@ cleanup_controller() {
             RECORD_INFRA_FAILURE=1; FINAL_RESULT=FAIL; write_summary FAIL || true;
         }
     fi
+    cleanup_ssh_transport
     rm -f "$LOCK_INFO"
     if [[ "$LOCK_HELD" -eq 1 ]]; then flock -u "$LOCK_FD" 2>/dev/null || true; LOCK_HELD=0; fi
     CLEANUP_DONE=1; CLEANUP_RUNNING=0
@@ -2043,9 +2150,6 @@ while :; do
         handle_monitor_triggers || true
         check_pool_disk_budget
         [[ "$STOP_REQUESTED" -eq 0 && "$DISPATCH_CLOSED" -eq 0 ]] || break
-        if [[ "$(simv_identity)" != "$SIMV_BASELINE" ]]; then
-            SIMV_CHANGED=1; STOP_REASON="simv changed during batch"; STOP_REQUESTED=1; break
-        fi
         next_pending_job || break
         [[ -n "$next_job" ]] || break
         seed="${JOB_SEED[$next_job]}"
