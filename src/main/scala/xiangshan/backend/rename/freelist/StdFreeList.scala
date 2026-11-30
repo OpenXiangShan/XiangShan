@@ -57,9 +57,6 @@ class StdFreeList(
     }
   }
   for (i <- 0 until commitWidth) {
-    // Why RegNext (from RAT and Rename): for better timing
-    // Why we can RegNext: these free registers won't be used in the next cycle,
-    // since new allocations require at least RenameWidth free registers.
     XSDebug(io.freeReq(i), p"req#$i free physical reg: ${io.freePhyReg(i)}\n")
   }
 
@@ -69,9 +66,10 @@ class StdFreeList(
   //
   // allocate new physical registers for instructions at rename stage
   //
-  val freeRegCnt = Wire(UInt()) // number of free registers in free list
-  val hasFreeRegs = GatedValidRegNext(freeRegCnt >= RenameWidth.U) // use RegNext for better timing
-  io.canAllocate := hasFreeRegs || !io.allocateReq.asUInt.orR
+  val freeRegCnt = Wire(UInt()) // number of free registers after this edge
+  val freeRegCntReg = RegNext(freeRegCnt, freeListSize.U)
+  val numRequested = PopCount(io.allocateReq)
+  io.canAllocate := freeRegCntReg >= numRequested
   XSDebug(p"freeRegCnt: $freeRegCnt\n")
 
   val freeListVec = Wire(Vec(freeListSize, Vec(RenameWidth, UInt(PhyRegIdxWidth.W))))
@@ -99,17 +97,18 @@ class StdFreeList(
   archHeadPtr := archHeadPtrNext
 
   val isWalkAlloc = io.walk && io.doAllocate
-  val isNormalAlloc = hasFreeRegs && io.doAllocate
+  val isNormalAlloc = io.canAllocate && io.doAllocate
   val isAllocate = isWalkAlloc || isNormalAlloc
-  val numAllocate = Mux(io.walk, PopCount(io.walkReq), PopCount(io.allocateReq))
+  val numAllocate = Mux(io.walk, PopCount(io.walkReq), numRequested)
   val headPtrAllocate = Mux(lastCycleRedirect, redirectedHeadPtr, headPtr + numAllocate)
   val headPtrOHAllocate = Mux(lastCycleRedirect, redirectedHeadPtrOH, headPtrOHVec(numAllocate))
-  freeRegCnt := Mux(isWalkAlloc && !lastCycleRedirect, distanceBetween(tailPtrNext, headPtr) - PopCount(io.walkReq),
-                Mux(isNormalAlloc,                     distanceBetween(tailPtrNext, headPtr) - PopCount(io.allocateReq),
-                                                       distanceBetween(tailPtrNext, headPtr)))
 
   // priority: (1) exception and flushPipe; (2) walking; (3) mis-prediction; (4) normal dequeue
   val realDoAllocate = !io.redirect && isAllocate
+  val available = distanceBetween(tailPtrNext, headPtr)
+  freeRegCnt := Mux(realDoAllocate,
+    Mux(lastCycleRedirect, distanceBetween(tailPtrNext, redirectedHeadPtr), available - numAllocate),
+    available)
   headPtr := Mux(realDoAllocate, headPtrAllocate, headPtr)
   headPtrOH := Mux(realDoAllocate, headPtrOHAllocate, headPtrOH)
 
@@ -130,9 +129,8 @@ class StdFreeList(
 
   XSPerfAccumulate("utilization", PopCount(io.allocateReq))
   XSPerfAccumulate("allocation_blocked_cycle", !io.canAllocate)
-  XSPerfAccumulate("can_alloc_wrong", !io.canAllocate && freeRegCnt >= RenameWidth.U)
+  XSPerfAccumulate("can_alloc_wrong", !io.canAllocate && freeRegCnt >= numRequested)
 
-  val freeRegCntReg = RegNext(freeRegCnt)
   val perfEvents = Seq(
     ("std_freelist_1_4_valid", freeRegCntReg <  (freeListSize / 4).U                                            ),
     ("std_freelist_2_4_valid", freeRegCntReg >= (freeListSize / 4).U && freeRegCntReg < (freeListSize / 2).U    ),
