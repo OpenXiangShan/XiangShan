@@ -1582,6 +1582,13 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
     }
     // When enqPtr.flag = 1, enqPtr.value = 0, deqPtr.flag=0, deqPtr.value = 0, the API '<'  fails to function correctly.
     XSError(enqPtr < deqPtr && !full, s"Something wrong in UnalignQueue!\n")
+    // rdataPtr needs no restore on a redirect: it only passes stores that DeqModule writes toward the Sbuffer, which are
+    // committed, and a redirect only cancels stores that are not committed yet, so the cancelled entries are always at or
+    // after rdataPtr.
+    XSError(io.redirect.valid && redirectCount > distanceBetween(enqPtr, rdataPtr),
+      s"Redirect cancels an UnalignQueue entry that DeqModule has read!\n")
+    XSError(distanceBetween(enqPtr, rdataPtr) > distanceBetween(enqPtr, deqPtr),
+      s"deqPtr passes rdataPtr in UnalignQueue!\n")
     // connection
     io.toDeqModule.bits.paddr := rdataEntry.paddr
     io.toDeqModule.bits.sqIdx := rdataEntry.sqIdx
