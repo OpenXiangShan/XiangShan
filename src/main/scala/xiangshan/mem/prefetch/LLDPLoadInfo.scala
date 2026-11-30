@@ -7,52 +7,50 @@ import xiangshan.XSBundle
 import xiangshan.backend.rob.RobPtr
 import xiangshan.cache.DCacheBundle
 import xiangshan.mem.LqPtr
-import xiangshan.mem.prefetch.temporal.L1TemporalPrefetcher
 
-case class L1LldpParams() extends PrefetcherParams {
+case class L1LLDPParams() extends PrefetcherParams {
   override def name: String = "L1LLDP"
 }
 
-private[xiangshan] class LldpLoadInfo(implicit p: Parameters) extends XSBundle {
-  val producer = Valid(new LldpDependence(VAddrBits))
+private[xiangshan] class LLDPLoadInfo(implicit p: Parameters) extends XSBundle {
+  val producer = Valid(new LLDPDependence(VAddrBits))
   val producerRobIdx = new RobPtr
   val producerLqIdx = new LqPtr
-  val dataType = new LldpDataType
+  val dataType = new LLDPDataType
   val pc = UInt(VAddrBits.W)
 }
 
-private[xiangshan] class LldpRefill(implicit p: Parameters) extends DCacheBundle {
+private[xiangshan] class LLDPRefill(implicit p: Parameters) extends DCacheBundle {
   val mshr = UInt(chisel3.util.log2Up(cfg.nMissEntries).W)
   val paddr = UInt(PAddrBits.W)
   val vaddr = UInt(VAddrBits.W)
   val way = UInt(nWays.W)
   val data = UInt(blockBits.W)
-  val chainHit = Valid(new LldpTrigger)
+  val chainHit = Valid(new LLDPTrigger)
   val readable = Bool()
 }
 
-private[xiangshan] class LldpTrigger(implicit p: Parameters) extends DCacheBundle {
+private[xiangshan] class LLDPTrigger(implicit p: Parameters) extends DCacheBundle {
   val pc = UInt(VAddrBits.W)
-  val context = UInt(L1TemporalPrefetcher.ContextBits.W)
   val offset = UInt(blockOffBits.W)
-  val dataType = new LldpDataType
-  val source = UInt(LldpValueSource.getWidth.W)
+  val dataType = new LLDPDataType
+  val source = UInt(LLDPValueSource.getWidth.W)
   val depth = Bool()
-  val addressRef = Valid(new LldpAddressRef)
+  val addressRef = Valid(new LLDPAddressRef)
 }
 
-private[xiangshan] class LldpPrefetchResult(implicit p: Parameters) extends DCacheBundle {
-  val trigger = new LldpTrigger
+private[xiangshan] class LLDPPrefetchResult(implicit p: Parameters) extends DCacheBundle {
+  val trigger = new LLDPTrigger
   val mshr = UInt(chisel3.util.log2Up(cfg.nMissEntries).W)
   val allocated = Bool()
   val merged = Bool()
-  val fromLldp = Bool()
+  val fromLLDP = Bool()
   val dataHit = Bool()
   val paddr = UInt(PAddrBits.W)
   val vaddr = UInt(VAddrBits.W)
 }
 
-private[xiangshan] class LldpAddressTrain(implicit p: Parameters) extends DCacheBundle {
+private[xiangshan] class LLDPAddressTrain(implicit p: Parameters) extends DCacheBundle {
   val producer = UInt(VAddrBits.W)
   val consumer = UInt(VAddrBits.W)
   val producerAddress = UInt(PAddrBits.W)

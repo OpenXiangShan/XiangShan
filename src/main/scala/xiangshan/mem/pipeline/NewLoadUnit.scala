@@ -37,7 +37,7 @@ import xiangshan.mem.Bundles._
 import xiangshan.mem.LoadReplayCauses._
 import xiangshan.mem.LoadStage._
 import xiangshan.mem.prefetch._
-import xiangshan.mem.prefetch.temporal.{L1TemporalLoad, L1TemporalParams}
+import xiangshan.mem.prefetch.temporal.{L1TPLoad, L1TPParams}
 import xiangshan.cache._
 import xiangshan.cache.mmu._
 
@@ -855,8 +855,8 @@ class LoadUnitS2(param: ExeUnitParams)(
     // Prefetch train
     // TODO: this bundle is tooooooo big, define a smaller one
     val prefetchTrain = ValidIO(new TrainReqBundle)
-    val temporalLoad = Option.when(hasL1Lldp || prefetcherSeq.exists(_.isInstanceOf[L1TemporalParams]))(
-      ValidIO(new L1TemporalLoad)
+    val temporalLoad = Option.when(hasL1LLDP || prefetcherSeq.exists(_.isInstanceOf[L1TPParams]))(
+      ValidIO(new L1TPLoad)
     )
 
     // CSR control signals
@@ -1236,7 +1236,7 @@ class LoadUnitS2(param: ExeUnitParams)(
   io.prefetchTrain.bits.metaSource := io.dcacheResp.bits.meta_prefetch
   io.prefetchTrain.bits.isHwPrefetch := accessType.isHwPrefetch()
   io.prefetchTrain.bits.refillLatency := io.dcacheResp.bits.refill_latency
-  io.prefetchTrain.bits.lldpTrigger.foreach(trigger => trigger := 0.U.asTypeOf(trigger))
+  io.prefetchTrain.bits.triggerForLLDP.foreach(trigger => trigger := 0.U.asTypeOf(trigger))
 
   io.temporalLoad.foreach { load =>
     load.valid := pipeIn.valid && !kill && in.hasROBEntry && accessType.isScalar() && !isPrefetch &&
@@ -2068,8 +2068,8 @@ class LoadUnitIO(val param: ExeUnitParams)(implicit p: Parameters) extends XSBun
   val prefetchTrainHintS1 = Output(Bool())
   val prefetchTrainHintS2 = Output(Bool())
   val prefetchTrain = ValidIO(new TrainReqBundle)
-  val temporalLoad = Option.when(hasL1Lldp || prefetcherSeq.exists(_.isInstanceOf[L1TemporalParams]))(
-    ValidIO(new L1TemporalLoad)
+  val temporalLoad = Option.when(hasL1LLDP || prefetcherSeq.exists(_.isInstanceOf[L1TPParams]))(
+    ValidIO(new L1TPLoad)
   )
   // Software instruction prefetch
   val swInstrPrefetch = ValidIO(new SoftIPrefetchBundle)

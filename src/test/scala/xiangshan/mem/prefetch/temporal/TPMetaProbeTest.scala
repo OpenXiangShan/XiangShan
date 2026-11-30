@@ -4,9 +4,10 @@ import chisel3._
 import chiseltest._
 import org.scalatest.flatspec.AnyFlatSpec
 
-class TemporalMetaProbeTest extends AnyFlatSpec with ChiselScalatestTester {
+class TPMetaProbeTest extends AnyFlatSpec with ChiselScalatestTester {
   it should "install the 64th low-Meta attempt and distinguish halfword PCs" in {
-    test(new TemporalEngine(24, 2, 39, 4, 32, 8, 16, 4, 8, 2, 8, 2)) { dut =>
+    test(new TPEngine(24, 2, 39, 32, 8, 16, 4, 8, 2, 8, 2)) { dut =>
+      dut.io.flush.poke(false.B)
       val load = dut.io.load
       val role = dut.io.role
       load.valid.poke(false.B)
@@ -18,7 +19,6 @@ class TemporalMetaProbeTest extends AnyFlatSpec with ChiselScalatestTester {
       for (mask <- Seq(1, 2)) {
         role.ready.expect(true.B)
         role.bits.pc.poke(0x1002.U)
-        role.bits.context.poke(3.U)
         role.bits.roles.poke(mask.U)
         role.valid.poke(true.B)
         dut.clock.step()
@@ -32,7 +32,6 @@ class TemporalMetaProbeTest extends AnyFlatSpec with ChiselScalatestTester {
       def observe(sample: Int, line: Int, pc: Int): Unit = {
         load.ready.expect(true.B)
         load.bits.pc.poke(pc.U)
-        load.bits.context.poke(3.U)
         load.bits.kind.poke(2.U)
         load.bits.target.line.poke(line.U)
         load.bits.target.alias.poke(0.U)

@@ -825,17 +825,17 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
     }
   }
 
-  if (hasL1Lldp) {
-    val lldp = Module(new LldpRename)
+  if (hasL1LLDP) {
+    val lldp = Module(new LLDPRename)
     lldp.io.redirect := io.redirect
     for (i <- io.out.indices) {
       val out = io.out(i)
       lldp.io.input(i).valid := out.fire
       lldp.io.input(i).bits.uop := out.bits
-      lldp.io.input(i).bits.uop.lldpLoad.get := 0.U.asTypeOf(out.bits.lldpLoad.get)
-      lldp.io.input(i).bits.pc := io.in(i).bits.lldpPc.get
-      out.bits.lldpLoad.get := lldp.io.load(i)
-      uops(i).lldpLoad.get := 0.U.asTypeOf(out.bits.lldpLoad.get)
+      lldp.io.input(i).bits.uop.loadForLLDP.get := 0.U.asTypeOf(out.bits.loadForLLDP.get)
+      lldp.io.input(i).bits.pc := io.in(i).bits.loadPCForLLDP.get
+      out.bits.loadForLLDP.get := lldp.io.load(i)
+      uops(i).loadForLLDP.get := 0.U.asTypeOf(out.bits.loadForLLDP.get)
     }
   }
 

@@ -8,16 +8,16 @@ import xiangshan.backend.Bundles.RenameOutUop
 import xiangshan.backend.fu.FuType
 import xiangshan.backend.rob.RobPtr
 import xiangshan.mem.LqPtr
-import xiangshan.mem.prefetch.{LldpLoadInfo, LldpReplayOp, LldpReplayStep}
+import xiangshan.mem.prefetch.{LLDPLoadInfo, LLDPReplayOp, LLDPReplayStep}
 
-private[rename] class LldpRename(implicit p: Parameters) extends XSModule {
+private[rename] class LLDPRename(implicit p: Parameters) extends XSModule {
   val io = IO(new Bundle {
     val redirect = Flipped(Valid(new Redirect))
     val input = Flipped(Vec(RenameWidth, Valid(new Bundle {
       val uop = new RenameOutUop
       val pc = UInt(VAddrBits.W)
     })))
-    val load = Vec(RenameWidth, Valid(new LldpLoadInfo))
+    val load = Vec(RenameWidth, Valid(new LLDPLoadInfo))
   })
 
   private class Definition extends Bundle {
@@ -27,7 +27,7 @@ private[rename] class LldpRename(implicit p: Parameters) extends XSModule {
     val lqIdx = new LqPtr
     val writer = new RobPtr
     val length = UInt(2.W)
-    val steps = Vec(2, new LldpReplayStep)
+    val steps = Vec(2, new LLDPReplayStep)
   }
 
   private val int = RegInit(VecInit.fill(IntPhyRegs)(0.U.asTypeOf(new Definition)))
@@ -43,17 +43,17 @@ private[rename] class LldpRename(implicit p: Parameters) extends XSModule {
   }
 
   private val supported = Seq(
-    ALUOpType.add -> LldpReplayOp.Add,
-    ALUOpType.addw -> LldpReplayOp.Add,
-    ALUOpType.sll -> LldpReplayOp.Shl,
-    ALUOpType.sllw -> LldpReplayOp.Shl,
-    ALUOpType.srl -> LldpReplayOp.Shr,
-    ALUOpType.srlw -> LldpReplayOp.Shr,
-    ALUOpType.sra -> LldpReplayOp.Sar,
-    ALUOpType.sraw -> LldpReplayOp.Sar,
-    ALUOpType.and -> LldpReplayOp.And,
-    ALUOpType.or -> LldpReplayOp.Or,
-    ALUOpType.xor -> LldpReplayOp.Xor
+    ALUOpType.add -> LLDPReplayOp.Add,
+    ALUOpType.addw -> LLDPReplayOp.Add,
+    ALUOpType.sll -> LLDPReplayOp.Shl,
+    ALUOpType.sllw -> LLDPReplayOp.Shl,
+    ALUOpType.srl -> LLDPReplayOp.Shr,
+    ALUOpType.srlw -> LLDPReplayOp.Shr,
+    ALUOpType.sra -> LLDPReplayOp.Sar,
+    ALUOpType.sraw -> LLDPReplayOp.Sar,
+    ALUOpType.and -> LLDPReplayOp.And,
+    ALUOpType.or -> LLDPReplayOp.Or,
+    ALUOpType.xor -> LLDPReplayOp.Xor
   )
   private val wordOps = Seq(ALUOpType.addw, ALUOpType.sllw, ALUOpType.srlw, ALUOpType.sraw)
 
@@ -95,7 +95,7 @@ private[rename] class LldpRename(implicit p: Parameters) extends XSModule {
     definition.length := Mux(extendable, source.length + 1.U, 0.U)
     for (step <- 0 until 2) {
       when(extendable && source.length === (step + 1).U) {
-        definition.steps(step).op := MuxCase(LldpReplayOp.Add, exactOps)
+        definition.steps(step).op := MuxCase(LLDPReplayOp.Add, exactOps)
         definition.steps(step).immediate := uop.imm(11, 0).asSInt
         definition.steps(step).word := wordOps.map(op => uop.fuOpType === op.encode).reduce(_ || _)
       }

@@ -1131,6 +1131,7 @@ class SMSPrefetcher()(implicit p: Parameters) extends BasePrefecher with HasSMSM
   val io_dcache_evict = IO(Flipped(DecoupledIO(new AGTEvictReq)))
 
   val train_filter = Module(new TrainFilter(smsParams.train_filter_size, "SMS", true, true))
+  train_filter.io.triggerFlush.foreach(_ := false.B) // SMS never issues an LLDP trigger.
 
   train_filter.io.enable := true.B
   train_filter.io.flush := false.B
@@ -1245,7 +1246,7 @@ class SMSPrefetcher()(implicit p: Parameters) extends BasePrefecher with HasSMSM
   io.l1_req.bits.confidence := 1.U
   io.l1_req.bits.pf_source.value := L1_HW_PREFETCH_NULL
   io.l1_req.bits.temporalOwner.foreach(_ := DontCare)
-  io.l1_req.bits.lldpTrigger.foreach(trigger => trigger := 0.U.asTypeOf(trigger))
+  io.l1_req.bits.triggerForLLDP.foreach(trigger => trigger := 0.U.asTypeOf(trigger))
   io.l1_req.valid := false.B
 
   for((train, i) <- io.ld_in.zipWithIndex){

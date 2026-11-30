@@ -46,7 +46,7 @@ import xiangshan.backend.vector.VecIssueQueue
 import xiangshan.cache._
 import xiangshan.cache.mmu._
 import xiangshan.frontend.instruncache.HasInstrUncacheConst
-import xiangshan.mem.prefetch.{LldpLoadInfo, LldpValueSource, PrefetcherWrapper, TLBPlace}
+import xiangshan.mem.prefetch.{LLDPLoadInfo, LLDPValueSource, PrefetcherWrapper, TLBPlace}
 
 trait HasMemBlockParameters extends HasXSParameter {
   val intSchdParams = backendParams.intSchdParams.get
@@ -802,23 +802,16 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   prefetcher.io.trainSource.s1_loadFireHint := newLoadUnits.map(_.io.prefetchTrainHintS1)
   prefetcher.io.trainSource.s2_loadFireHint := newLoadUnits.map(_.io.prefetchTrainHintS2)
   prefetcher.io.trainSource.s3_load := newLoadUnits.map(_.io.prefetchTrain)
-  prefetcher.io.context.foreach { context =>
-    val contextEpoch = RegInit(0.U(16.W))
-    val contextChanged = sfence.valid || tlbcsr.satp.changed || tlbcsr.vsatp.changed ||
-      tlbcsr.hgatp.changed || tlbcsr.priv.virtChanged
-    when(contextChanged) {
-      contextEpoch := contextEpoch + 1.U
-    }
-    context := Cat(contextEpoch, tlbcsr.priv.virt, tlbcsr.priv.dmode,
-      Mux(tlbcsr.priv.virt, tlbcsr.hgatp.vmid, 0.U),
-      Mux(tlbcsr.priv.virt, tlbcsr.vsatp.asid, tlbcsr.satp.asid))
-    prefetcher.io.contextChanged.get := contextChanged
+  prefetcher.io.translationFlush.foreach { flush =>
+    val mode = tlbcsr.priv.dmode
+    flush := sfence.valid || tlbcsr.satp.changed || tlbcsr.vsatp.changed ||
+      tlbcsr.hgatp.changed || tlbcsr.priv.virtChanged || mode =/= RegNext(mode)
+    dcache.io.prefetchFlush.get := flush
   }
   prefetcher.io.temporal.foreach { temporal =>
     temporal.redirect := redirect
     temporal.load := newLoadUnits.map(_.io.temporalLoad.get)
     temporal.feedback <> dcache.io.temporalFeedback.get
-    dcache.io.temporalContext.get := prefetcher.io.context.get
     for (i <- temporal.allocate.indices) {
       val enq = io.ooo_to_mem.enqLsq
       temporal.allocate(i).valid := enq.req(i).valid && enq.needAlloc(i)(0) &&
@@ -830,24 +823,22 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     val valid = RegInit(VecInit.fill(VirtualLoadQueueSize)(false.B))
     val issued = RegInit(VecInit.fill(VirtualLoadQueueSize)(false.B))
     val owner = Reg(Vec(VirtualLoadQueueSize, new RobPtr))
-    val info = Reg(Vec(VirtualLoadQueueSize, new LldpLoadInfo))
+    val info = Reg(Vec(VirtualLoadQueueSize, new LLDPLoadInfo))
     val addressValid = RegInit(VecInit.fill(VirtualLoadQueueSize)(false.B))
     val addresses = Reg(Vec(VirtualLoadQueueSize, UInt(PAddrBits.W)))
     val pairObserved = RegInit(VecInit.fill(VirtualLoadQueueSize)(false.B))
     lldp.redirect := redirect
-    when(prefetcher.io.contextChanged.get) {
-      addressValid.foreach(_ := false.B)
-    }
+    val flush = prefetcher.io.translationFlush.get
     val enq = io.ooo_to_mem.enqLsq
     for (i <- enq.req.indices) {
       val allocation = enq.req(i)
       val uop = allocation.bits.uop
       val slot = allocation.bits.reqStartPtr.lqIdx.value
       when(allocation.valid && enq.needAlloc(i)(0) && !uop.robIdx.needFlush(redirect)) {
-        valid(slot) := uop.lldpLoad.get.valid
+        valid(slot) := uop.loadForLLDP.get.valid
         issued(slot) := false.B
         owner(slot) := uop.robIdx
-        info(slot) := uop.lldpLoad.get.bits
+        info(slot) := uop.loadForLLDP.get.bits
         addressValid(slot) := false.B
         pairObserved(slot) := false.B
       }
@@ -855,7 +846,7 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     for (i <- issueLda.indices) {
       val issue = issueLda(i)
       val slot = issue.bits.lqIdx.get.value
-      val first = issue.fire && valid(slot) && owner(slot).isSameSlot(issue.bits.robIdx) &&
+      val first = issue.fire && !flush && valid(slot) && owner(slot).isSameSlot(issue.bits.robIdx) &&
         !issued(slot) && !issue.bits.robIdx.needFlush(redirect)
       when(first) {
         issued(slot) := true.B
@@ -866,10 +857,10 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
       val load = newLoadUnits(i).io.temporalLoad.get
       val loadSlot = load.bits.lqIdx.value
       val present = valid(loadSlot) && owner(loadSlot).isSameSlot(load.bits.robIdx)
-      lldp.demand(i).valid := load.valid && present
+      val acceptedLoad = load.valid && present && !flush
+      lldp.demand(i).valid := acceptedLoad
       lldp.demand(i).bits.load := load.bits
       lldp.demand(i).bits.info := info(loadSlot)
-      val acceptedLoad = load.valid && present && !prefetcher.io.contextChanged.get
       when(acceptedLoad && !addressValid(loadSlot)) {
         addresses(loadSlot) := load.bits.paddr
         addressValid(loadSlot) := true.B
@@ -889,15 +880,14 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
       when(pair.valid) {
         pairObserved(loadSlot) := true.B
       }
-      val spatialTrigger = prefetcher.io.trainSource.s3_load(i).bits.lldpTrigger.get
+      val spatialTrigger = prefetcher.io.trainSource.s3_load(i).bits.triggerForLLDP.get
       spatialTrigger.valid := load.valid && present &&
         newLoadUnits(i).io.prefetchTrain.bits.robIdx.isSameSlot(load.bits.robIdx) &&
-        !prefetcher.io.contextChanged.get
+        !prefetcher.io.translationFlush.get
       spatialTrigger.bits.pc := info(loadSlot).pc
-      spatialTrigger.bits.context := prefetcher.io.context.get
       spatialTrigger.bits.offset := load.bits.paddr(spatialTrigger.bits.offset.getWidth - 1, 0)
       spatialTrigger.bits.dataType := info(loadSlot).dataType
-      spatialTrigger.bits.source := LldpValueSource.Spatial.asUInt
+      spatialTrigger.bits.source := LLDPValueSource.Spatial.asUInt
       spatialTrigger.bits.depth := false.B
       spatialTrigger.bits.addressRef.valid := false.B
       spatialTrigger.bits.addressRef.bits := DontCare
@@ -905,9 +895,15 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
         temporal.load(i).bits.kind := Mux(present, info(loadSlot).dataType.floating.asUInt, 2.U)
       }
     }
-    lldp.refill := dcache.io.lldpRefill.get
-    lldp.prefetch := dcache.io.lldpPrefetch.get
-    lldp.invalidate := dcache.io.lldpInvalidate.get
+    when(flush) {
+      valid.foreach(_ := false.B)
+      issued.foreach(_ := false.B)
+      addressValid.foreach(_ := false.B)
+      pairObserved.foreach(_ := false.B)
+    }
+    lldp.refill := dcache.io.refillForLLDP.get
+    lldp.prefetch := dcache.io.prefetchForLLDP.get
+    lldp.invalidate := dcache.io.invalidateForLLDP.get
   }
   prefetcher.io.trainSource.s3_ptrChasing := newLoadUnits.map(_ => false.B) // TODO: remove ptr chasing logic in prefetcher
   prefetcher.io.trainSource.s1_storeFireHint := storeUnits.map(_.io.prefetchTrainHintS1)

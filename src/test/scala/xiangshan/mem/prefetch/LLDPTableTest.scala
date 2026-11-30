@@ -4,8 +4,8 @@ import chisel3._
 import chiseltest._
 import org.scalatest.flatspec.AnyFlatSpec
 
-class LldpTableTest extends AnyFlatSpec with ChiselScalatestTester {
-  private def init(dut: LldpTable): Unit = {
+class LLDPTableTest extends AnyFlatSpec with ChiselScalatestTester {
+  private def init(dut: LLDPTable): Unit = {
     dut.io.train.valid.poke(false.B)
     dut.io.lookup.valid.poke(false.B)
     dut.io.returned.valid.poke(false.B)
@@ -13,15 +13,14 @@ class LldpTableTest extends AnyFlatSpec with ChiselScalatestTester {
     dut.io.candidate.ready.poke(false.B)
   }
 
-  private def train(dut: LldpTable, producer: Int, consumer: Int, length: Int = 2): Unit = {
+  private def train(dut: LLDPTable, producer: Int, consumer: Int, length: Int = 2): Unit = {
     val sample = dut.io.train
-    sample.bits.context.poke(1.U)
     sample.bits.dependence.producer.poke(producer.U)
     sample.bits.dependence.consumer.poke(consumer.U)
     sample.bits.dependence.descriptor.length.poke(length.U)
     sample.bits.dependence.descriptor.displacement.poke((-16).S)
     for (step <- sample.bits.dependence.descriptor.steps) {
-      step.op.poke(LldpReplayOp.Add)
+      step.op.poke(LLDPReplayOp.Add)
       step.immediate.poke((-16).S)
       step.word.poke(false.B)
     }
@@ -35,10 +34,9 @@ class LldpTableTest extends AnyFlatSpec with ChiselScalatestTester {
     dut.clock.step()
   }
 
-  private def lookup(dut: LldpTable, producer: Int, source: LldpValueSource.Type, depth: Boolean): Unit = {
+  private def lookup(dut: LLDPTable, producer: Int, source: LLDPValueSource.Type, depth: Boolean): Unit = {
     dut.io.lookup.valid.poke(true.B)
     dut.io.lookup.bits.pc.poke(producer.U)
-    dut.io.lookup.bits.context.poke(1.U)
     dut.io.lookup.bits.offset.poke(16.U)
     dut.io.lookup.bits.dataType.size.poke(3.U)
     dut.io.lookup.bits.dataType.sext.poke(false.B)
@@ -47,7 +45,7 @@ class LldpTableTest extends AnyFlatSpec with ChiselScalatestTester {
     dut.io.lookup.bits.depth.poke(depth.B)
   }
 
-  private def saveHint(dut: LldpTable, source: LldpValueSource.Type): Unit = {
+  private def saveHint(dut: LLDPTable, source: LLDPValueSource.Type): Unit = {
     val hint = dut.io.returned.bits.hint
     dut.io.hint.valid.expect(true.B)
     hint.row.poke(dut.io.hint.bits.row.peek())
@@ -61,7 +59,7 @@ class LldpTableTest extends AnyFlatSpec with ChiselScalatestTester {
     dut.io.lookup.valid.poke(false.B)
   }
 
-  private def returnBytes(dut: LldpTable): Unit = {
+  private def returnBytes(dut: LLDPTable): Unit = {
     dut.io.returned.bits.bytes.poke(0x1080.U)
     dut.io.returned.valid.poke(true.B)
     dut.io.returned.ready.expect(true.B)
@@ -71,7 +69,8 @@ class LldpTableTest extends AnyFlatSpec with ChiselScalatestTester {
   }
 
   it should "send separate roles and replay each eligible source only after three matching samples" in {
-    test(new LldpTable(20, 4, rows = 2)) { dut =>
+    test(new LLDPTable(20, rows = 2)) { dut =>
+      dut.io.flush.poke(false.B)
       init(dut)
       train(dut, 16, 32)
       dut.io.role.valid.expect(true.B)
@@ -81,15 +80,15 @@ class LldpTableTest extends AnyFlatSpec with ChiselScalatestTester {
       dut.io.role.bits.pc.expect(32.U)
       dut.io.role.bits.roles.expect(2.U)
       dut.clock.step()
-      lookup(dut, 16, LldpValueSource.Demand, depth = false)
-      saveHint(dut, LldpValueSource.Demand)
+      lookup(dut, 16, LLDPValueSource.Demand, depth = false)
+      saveHint(dut, LLDPValueSource.Demand)
       returnBytes(dut)
       dut.io.candidate.valid.expect(false.B)
       for (_ <- 0 until 2) {
         train(dut, 16, 32)
         dut.clock.step(2)
       }
-      for (source <- Seq(LldpValueSource.Demand, LldpValueSource.Spatial, LldpValueSource.Chain)) {
+      for (source <- Seq(LLDPValueSource.Demand, LLDPValueSource.Spatial, LLDPValueSource.Chain)) {
         lookup(dut, 16, source, depth = false)
         saveHint(dut, source)
         returnBytes(dut)
@@ -100,20 +99,21 @@ class LldpTableTest extends AnyFlatSpec with ChiselScalatestTester {
         dut.clock.step()
         dut.io.candidate.ready.poke(false.B)
       }
-      lookup(dut, 16, LldpValueSource.Chain, depth = true)
+      lookup(dut, 16, LLDPValueSource.Chain, depth = true)
       dut.io.hint.valid.expect(false.B)
     }
   }
 
   it should "reject stale returned hints and keep dependency-only role updates" in {
-    test(new LldpTable(20, 4, rows = 2)) { dut =>
+    test(new LLDPTable(20, rows = 2)) { dut =>
+      dut.io.flush.poke(false.B)
       init(dut)
       for (_ <- 0 until 3) {
         train(dut, 16, 32)
         dut.clock.step(2)
       }
-      lookup(dut, 16, LldpValueSource.Demand, depth = false)
-      saveHint(dut, LldpValueSource.Demand)
+      lookup(dut, 16, LLDPValueSource.Demand, depth = false)
+      saveHint(dut, LLDPValueSource.Demand)
       train(dut, 48, 48, length = 0)
       dut.io.role.bits.roles.expect(3.U)
       dut.clock.step(2)

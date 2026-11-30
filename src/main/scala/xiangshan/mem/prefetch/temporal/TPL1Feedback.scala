@@ -6,27 +6,25 @@ import org.chipsalliance.cde.config.Parameters
 import utility.XSPerfAccumulate
 import xiangshan.cache._
 
-private[xiangshan] class TemporalL1Result(implicit p: Parameters) extends DCacheBundle {
+private[xiangshan] class TPL1Result(implicit p: Parameters) extends DCacheBundle {
   val paddr = UInt(PAddrBits.W)
   val vaddr = UInt(VAddrBits.W)
   val mshr = UInt(log2Up(cfg.nMissEntries).W)
   val cacheHit = Bool()
   val allocated = Bool()
   val merged = Bool()
-  val owner = new TemporalOwner(L1TemporalPrefetcher.ContextBits)
+  val owner = new TPOwner
 }
 
 /** Match feedback to the exact L1 MSHR and resident set/way selected by the cache. */
-private[xiangshan] class TemporalL1Feedback(implicit p: Parameters) extends DCacheModule {
-  private val contextBits = L1TemporalPrefetcher.ContextBits
+private[xiangshan] class TPL1Feedback(implicit p: Parameters) extends DCacheModule {
   private val mshrBits = log2Up(cfg.nMissEntries)
   private val lineBits = PAddrBits - blockOffBits
   private val residentSlots = nSets * nWays
 
   val io = IO(new Bundle {
-    val context = Input(UInt(contextBits.W))
     val clear = Input(Bool())
-    val result = Flipped(Valid(new TemporalL1Result))
+    val result = Flipped(Valid(new TPL1Result))
     val alloc = Flipped(Vec(MissReqPortCount, Valid(UInt(mshrBits.W))))
     val sent = Flipped(Vec(cfg.numMemChannels, Valid(new Bundle {
       val mshr = UInt(mshrBits.W)
@@ -38,11 +36,11 @@ private[xiangshan] class TemporalL1Feedback(implicit p: Parameters) extends DCac
     val storeHit = Flipped(Valid(new MissTrackResident))
     val loads = Flipped(Vec(LoadPipelineWidth, Valid(new MissTrackLoadResult)))
     val loadMiss = Flipped(Vec(LoadPipelineWidth, Valid(UInt(mshrBits.W))))
-    val feedback = Decoupled(new TemporalFeedback(contextBits))
+    val feedback = Decoupled(new TPFeedback)
   })
 
   private class Owner extends Bundle {
-    val id = new TemporalOwner(contextBits)
+    val id = new TPOwner
     val line = UInt(lineBits.W)
     val set = UInt(idxBits.W)
     val sent = Bool()
@@ -55,15 +53,15 @@ private[xiangshan] class TemporalL1Feedback(implicit p: Parameters) extends DCac
   private val inflightValid = RegInit(VecInit.fill(cfg.nMissEntries)(false.B))
   private val resident = Reg(Vec(residentSlots, new Owner))
   private val residentValid = RegInit(VecInit.fill(residentSlots)(false.B))
-  private val events = scala.collection.mutable.ArrayBuffer.empty[ValidIO[TemporalFeedback]]
+  private val events = scala.collection.mutable.ArrayBuffer.empty[ValidIO[TPFeedback]]
 
   private def slot(set: UInt, way: UInt): UInt = {
     val idx = (set * nWays.U) + OHToUInt(way)
     idx(log2Ceil(residentSlots) - 1, 0)
   }
 
-  private def emit(valid: Bool, owner: TemporalOwner): TemporalFeedback = {
-    val event = Wire(Valid(new TemporalFeedback(contextBits)))
+  private def emit(valid: Bool, owner: TPOwner): TPFeedback = {
+    val event = Wire(Valid(new TPFeedback))
     event.valid := valid && !io.clear
     event.bits := 0.U.asTypeOf(event.bits)
     event.bits.owner := owner
@@ -108,13 +106,13 @@ private[xiangshan] class TemporalL1Feedback(implicit p: Parameters) extends DCac
   private val readHits = io.loads.zip(hitSlots).map { case (load, index) =>
     val owner = resident(index)
     load.valid && load.bits.hit && load.bits.way.orR && residentValid(index) &&
-      owner.line === (load.bits.paddr >> blockOffBits) && owner.id.context === io.context && !owner.read
+      owner.line === (load.bits.paddr >> blockOffBits) && !owner.read
   }
   private val lateHits = io.loads.zip(io.loadMiss).map { case (load, miss) =>
     val owner = inFlight(miss.bits)
     load.valid && miss.valid && inflightValid(miss.bits) &&
       owner.line === (load.bits.paddr >> blockOffBits) &&
-      owner.set === addr_to_dcache_set(load.bits.vaddr) && owner.id.context === io.context && !owner.late
+      owner.set === addr_to_dcache_set(load.bits.vaddr) && !owner.late
   }
   private val sameCycleLate = io.loads.zip(io.loadMiss).map { case (load, miss) =>
     load.valid && miss.valid && miss.bits === result.mshr &&
@@ -173,7 +171,7 @@ private[xiangshan] class TemporalL1Feedback(implicit p: Parameters) extends DCac
   }.reduce(_ || _)
   private val store = io.storeHit.valid && io.storeHit.bits.way.orR && residentValid(storeSlot) &&
     storeOwner.line === (io.storeHit.bits.paddr >> blockOffBits) &&
-    storeOwner.id.context === io.context && !storeOwner.settled && !readWithStore
+    !storeOwner.settled && !readWithStore
   when(store) {
     storeOwner.settled := true.B
   }
@@ -219,9 +217,9 @@ private[xiangshan] class TemporalL1Feedback(implicit p: Parameters) extends DCac
     residentValid.foreach(_ := false.B)
   }
 
-  private val arb = Module(new RRArbiter(new TemporalFeedback(contextBits), events.size))
+  private val arb = Module(new RRArbiter(new TPFeedback, events.size))
   for (((event, output), index) <- events.toSeq.zip(arb.io.in).zipWithIndex) {
-    val queue = Module(new Queue(new TemporalFeedback(contextBits), 8, hasFlush = true))
+    val queue = Module(new Queue(new TPFeedback, 8, hasFlush = true))
     queue.io.flush.get := io.clear
     queue.io.enq.valid := event.valid
     queue.io.enq.bits := event.bits
@@ -229,4 +227,5 @@ private[xiangshan] class TemporalL1Feedback(implicit p: Parameters) extends DCac
     XSPerfAccumulate(s"tp_feedback_queue_full_$index", event.valid && !queue.io.enq.ready)
   }
   io.feedback <> arb.io.out
+  io.feedback.valid := arb.io.out.valid && !io.clear
 }

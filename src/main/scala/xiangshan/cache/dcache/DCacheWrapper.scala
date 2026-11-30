@@ -32,7 +32,7 @@ import xiangshan.backend.rob.RobPtr
 import xiangshan.backend.rob.Rob.RobDebugRollingIO
 import xiangshan.cache.wpu._
 import xiangshan.mem.prefetch._
-import xiangshan.mem.prefetch.temporal.{L1TemporalPrefetcher, TemporalFeedback, TemporalL1Feedback}
+import xiangshan.mem.prefetch.temporal.{TPFeedback, TPL1Feedback}
 import xiangshan.mem.Bundles.SbufferForwardReq
 import xiangshan.mem.{AddPipelineReg, HasL1PrefetchSourceParameter, HasMemBlockParameters, LqPtr, MemorySize}
 import freechips.rocketchip.tilelink.TLMessages.GrantData
@@ -881,11 +881,11 @@ class DCacheIO(implicit p: Parameters) extends DCacheBundle {
   val l1Miss = Output(Bool())
   val wfi = Flipped(new WfiReqBundle)
   val prefetch_req = Flipped(DecoupledIO(new L1PrefetchReq))
-  val lldpRefill = Option.when(hasL1Lldp)(Valid(new LldpRefill))
-  val lldpPrefetch = Option.when(hasL1Lldp)(Valid(new LldpPrefetchResult))
-  val lldpInvalidate = Option.when(hasL1Lldp)(Valid(new MissTrackInvalidate))
-  val temporalContext = Option.when(hasL1Temporal)(Input(UInt(L1TemporalPrefetcher.ContextBits.W)))
-  val temporalFeedback = Option.when(hasL1Temporal)(Decoupled(new TemporalFeedback(L1TemporalPrefetcher.ContextBits)))
+  val refillForLLDP = Option.when(hasL1LLDP)(Valid(new LLDPRefill))
+  val prefetchForLLDP = Option.when(hasL1LLDP)(Valid(new LLDPPrefetchResult))
+  val invalidateForLLDP = Option.when(hasL1LLDP)(Valid(new MissTrackInvalidate))
+  val prefetchFlush = Option.when(hasL1TP || hasL1LLDP)(Input(Bool()))
+  val temporalFeedback = Option.when(hasL1TP)(Decoupled(new TPFeedback))
 }
 
 private object ArbiterCtrl {
@@ -1157,9 +1157,10 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
   io.wfi <> missQueue.io.wfi
   io.refillTrain := missQueue.io.refill_train
   mainPipe.io.prefetch_req <> io.prefetch_req
-  io.lldpRefill.foreach(_ := mainPipe.io.lldpRefill.get)
-  io.lldpPrefetch.foreach(_ := mainPipe.io.lldpPrefetch.get)
-  io.lldpInvalidate.foreach { invalidate =>
+  mainPipe.io.prefetchFlush.foreach(_ := io.prefetchFlush.get)
+  io.refillForLLDP.foreach(_ := mainPipe.io.refillForLLDP.get)
+  io.prefetchForLLDP.foreach(_ := mainPipe.io.prefetchForLLDP.get)
+  io.invalidateForLLDP.foreach { invalidate =>
     val tag = mainPipe.io.tag_write
     val meta = mainPipe.io.meta_write
     invalidate.valid := tag.fire || (meta.fire && !meta.bits.meta.coh.isValid())
@@ -1645,11 +1646,10 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
   for (w <- 0 until LoadPipelineWidth) { ldu(w).io.miss_resp := missQueue.io.resp(w + 1) }
 
   io.temporalFeedback.foreach { feedback =>
-    val tracker = Module(new TemporalL1Feedback)
+    val tracker = Module(new TPL1Feedback)
     val tagWrite = mainPipe.io.tag_write
     val metaWrite = mainPipe.io.meta_write
-    tracker.io.context := io.temporalContext.get
-    tracker.io.clear := mainPipe.io.error.valid || ldu.map(_.io.error.valid).reduce(_ || _)
+    tracker.io.clear := io.prefetchFlush.get || mainPipe.io.error.valid || ldu.map(_.io.error.valid).reduce(_ || _)
     tracker.io.result := mainPipe.io.temporalResult.get
     tracker.io.refill := mainPipe.io.temporalRefill.get
     tracker.io.install := mainPipe.io.misstrack_install

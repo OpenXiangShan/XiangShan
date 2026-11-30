@@ -26,7 +26,7 @@ import org.chipsalliance.cde.config.Parameters
 import utility._
 import xiangshan.mem.HasL1PrefetchSourceParameter
 import xiangshan.mem.prefetch._
-import xiangshan.mem.prefetch.temporal.{L1TemporalPrefetcher, TemporalL1Result, TemporalOwner}
+import xiangshan.mem.prefetch.temporal.{TPL1Result, TPOwner}
 import xiangshan.{L1CacheErrorInfo, XSCoreParamsKey}
 import xiangshan.mem.{L1PrefetchReq, skidBuffer}
 
@@ -72,8 +72,8 @@ class MainPipeReq(implicit p: Parameters) extends DCacheBundle {
 
   // prefetch
   val pf_source = UInt(L1PfSourceBits.W)
-  val temporalOwner = Option.when(hasL1Temporal)(new TemporalOwner(L1TemporalPrefetcher.ContextBits))
-  val lldpTrigger = Option.when(hasL1Lldp)(Valid(new LldpTrigger))
+  val temporalOwner = Option.when(hasL1TP)(new TPOwner)
+  val triggerForLLDP = Option.when(hasL1LLDP)(Valid(new LLDPTrigger))
   val access = Bool()
 
   val id = UInt(reqIdWidth.W)
@@ -122,7 +122,7 @@ class MainPipeReq(implicit p: Parameters) extends DCacheBundle {
     req.miss_fail_cause_evict_btot := false.B
     req.pf_source := prefetch.pf_source.value
     req.temporalOwner.foreach(_ := prefetch.temporalOwner.get)
-    req.lldpTrigger.foreach(_ := prefetch.lldpTrigger.get)
+    req.triggerForLLDP.foreach(_ := prefetch.triggerForLLDP.get)
     req.access := false.B
     req.id := 0.U
     req
@@ -172,11 +172,12 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
     val wb_ready_dup = Vec(nDupWbReady, Input(Bool()))
     // hardware prefetch
     val prefetch_req = Flipped(Decoupled(new L1PrefetchReq()))
-    val lldpRefill = Option.when(hasL1Lldp)(Valid(new LldpRefill))
-    val lldpPrefetch = Option.when(hasL1Lldp)(Valid(new LldpPrefetchResult))
-    val temporalResult = Option.when(hasL1Temporal)(Valid(new TemporalL1Result))
-    val temporalRefill = Option.when(hasL1Temporal)(Valid(UInt(log2Up(cfg.nMissEntries).W)))
-    val temporalStoreHit = Option.when(hasL1Temporal)(Valid(new MissTrackResident))
+    val prefetchFlush = Option.when(hasL1TP || hasL1LLDP)(Input(Bool()))
+    val refillForLLDP = Option.when(hasL1LLDP)(Valid(new LLDPRefill))
+    val prefetchForLLDP = Option.when(hasL1LLDP)(Valid(new LLDPPrefetchResult))
+    val temporalResult = Option.when(hasL1TP)(Valid(new TPL1Result))
+    val temporalRefill = Option.when(hasL1TP)(Valid(UInt(log2Up(cfg.nMissEntries).W)))
+    val temporalStoreHit = Option.when(hasL1TP)(Valid(new MissTrackResident))
     // pass to Prefetch Monitor for statistic
     val prefetch_stat = Output(new PipePrefetchStatBundle)
 
@@ -315,7 +316,7 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   val s0_idx = get_dcache_idx(s0_req.vaddr)
   val s0_need_tag = io.tag_read.valid
 
-  private def canReplayLldpHit(req: MainPipeReq): Bool = req.lldpTrigger.map { trigger =>
+  private def canReplayLLDPHit(req: MainPipeReq): Bool = req.triggerForLLDP.map { trigger =>
     req.isPrefetch && req.pf_source === L1_HW_PREFETCH_LLDP && trigger.valid &&
       !trigger.bits.depth && !trigger.bits.dataType.floating
   }.getOrElse(false.B)
@@ -367,12 +368,16 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   // s1: read data
   val s1_valid = RegInit(false.B)
   val s1_req = RegEnable(s0_req, s0_fire)
+  private val s1_feedbackValid = io.prefetchFlush.map { flush =>
+    val valid = RegEnable(true.B && !flush, false.B, s0_fire || flush)
+    valid && !flush
+  }.getOrElse(true.B)
 
   val meta_resp = Wire(Vec(nWays, (new Meta).asUInt))
   val s1_repl_way_en = WireInit(0.U(nWays.W))
   val s1_repl_coh = ParallelMux(s1_repl_way_en.asBools, (0 until nWays).map(w => meta_resp(w))).asTypeOf(new ClientMetadata)
-  val s1_lldp_hit_read = WireDefault(false.B)
-  val s1_need_data = s1_lldp_hit_read || (if (dcacheParameters.alwaysReleaseData) {
+  val s1_readLLDPHit = WireDefault(false.B)
+  val s1_need_data = s1_readLLDPHit || (if (dcacheParameters.alwaysReleaseData) {
     RegEnable(banked_need_data, s0_fire)
   } else {
     Mux(!s1_req.miss, RegEnable(banked_need_data, s0_fire), s1_repl_coh.state === ClientStates.Dirty)
@@ -480,7 +485,7 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
 
   val (s1_has_permission, s1_shrink_perm, s1_new_hit_coh) = s1_hit_coh.onAccess(s1_req.cmd)
   val s1_hit = s1_tag_match && s1_has_permission
-  s1_lldp_hit_read := s1_isPrefetch && s1_hit && canReplayLldpHit(s1_req)
+  s1_readLLDPHit := s1_isPrefetch && s1_hit && canReplayLLDPHit(s1_req)
   val s1_isStore = !s1_req.replace && !s1_req.probe && !s1_req.miss && s1_req.isStore
   val s1_isAMO = !s1_req.replace && !s1_req.probe && !s1_req.miss && s1_req.isAMO && s1_req.cmd =/= M_XSC
   val s1_pregen_can_go_to_mq = (s1_isStore || s1_isAMO || s1_isPrefetch) && !s1_hit
@@ -489,6 +494,10 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   // s2: select data, return resp if this is a store miss
   val s2_valid = RegInit(false.B)
   val s2_req = RegEnable(s1_req, s1_fire)
+  private val s2_feedbackValid = io.prefetchFlush.map { flush =>
+    val valid = RegEnable(s1_feedbackValid && !flush, false.B, s1_fire || flush)
+    valid && !flush
+  }.getOrElse(true.B)
   val s2_vaddr_alias = RegEnable(get_alias(s1_req.vaddr), s1_fire)
   val s2_vaddr_set = RegEnable(addr_to_dcache_set(s1_req.vaddr), s1_fire)
   val s2_tag_errors = RegEnable(s1_tag_errors, s1_fire)
@@ -603,6 +612,10 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   // s3: write data, meta and tag
   val s3_valid = RegInit(false.B)
   val s3_req = RegEnable(s2_req, s2_valid_to_s3)
+  private val s3_feedbackValid = io.prefetchFlush.map { flush =>
+    val valid = RegEnable(s2_feedbackValid && !flush, false.B, s2_valid_to_s3 || flush)
+    valid && !flush
+  }.getOrElse(true.B)
   val s3_miss_param = RegEnable(io.refill_info.bits.miss_param, s2_valid_to_s3)
   val s3_miss_dirty = RegEnable(io.refill_info.bits.miss_dirty, s2_fire_to_s3)
   val s3_tag = RegEnable(s2_tag, s2_valid_to_s3)
@@ -919,7 +932,7 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
 
   io.data_read_intend := s1_valid && s1_need_data
   io.data_readline.valid := s1_valid && s1_need_data
-  io.data_readline.bits.rmask := Mux(s1_lldp_hit_read, banked_full_rmask, s1_banked_rmask)
+  io.data_readline.bits.rmask := Mux(s1_readLLDPHit, banked_full_rmask, s1_banked_rmask)
   io.data_readline.bits.way_en := s1_way_en
   io.data_readline.bits.way := s1_way
   io.data_readline.bits.addr := s1_req.vaddr
@@ -950,7 +963,7 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   miss_req.occupy_way := s2_tag_ecc_match_way
   val prefetchMerged = io.miss_req.fire && !io.miss_resp.allocated
   io.temporalResult.foreach { result =>
-    result.valid := s2_fire && s2_isPrefetch && s2_req.pf_source === L1_HW_PREFETCH_TEMPORAL
+    result.valid := s2_feedbackValid && s2_fire && s2_isPrefetch && s2_req.pf_source === L1_HW_PREFETCH_TEMPORAL
     result.bits.paddr := s2_req.addr
     result.bits.vaddr := s2_req.vaddr
     result.bits.mshr := io.miss_resp.id
@@ -959,11 +972,11 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
     result.bits.merged := prefetchMerged
     result.bits.owner := s2_req.temporalOwner.get
   }
-  io.lldpPrefetch.foreach { result =>
-    result.valid := s2_fire && s2_isPrefetch && s2_req.lldpTrigger.get.valid
-    result.bits.trigger := s2_req.lldpTrigger.get.bits
-    result.bits.fromLldp := s2_req.pf_source === L1_HW_PREFETCH_LLDP
-    result.bits.dataHit := s2_hit && canReplayLldpHit(s2_req)
+  io.prefetchForLLDP.foreach { result =>
+    result.valid := s2_feedbackValid && s2_fire && s2_isPrefetch && s2_req.triggerForLLDP.get.valid
+    result.bits.trigger := s2_req.triggerForLLDP.get.bits
+    result.bits.fromLLDP := s2_req.pf_source === L1_HW_PREFETCH_LLDP
+    result.bits.dataHit := s2_hit && canReplayLLDPHit(s2_req)
     result.bits.mshr := io.miss_resp.id
     result.bits.allocated := io.miss_resp.allocated
     result.bits.merged := prefetchMerged
@@ -1110,11 +1123,11 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
     hit.bits.paddr := s3_req.addr
     hit.bits.way := s3_way_en
   }
-  io.lldpRefill.foreach { refill =>
-    val chainHit = s3_fire && s3_isPrefetch && s3_hit && canReplayLldpHit(s3_req) && !s3_error_wb
+  io.refillForLLDP.foreach { refill =>
+    val chainHit = s3_feedbackValid && s3_fire && s3_isPrefetch && s3_hit && canReplayLLDPHit(s3_req) && !s3_error_wb
     refill.valid := io.tag_write.fire || chainHit
     refill.bits.chainHit.valid := chainHit
-    refill.bits.chainHit.bits := s3_req.lldpTrigger.get.bits
+    refill.bits.chainHit.bits := s3_req.triggerForLLDP.get.bits
     refill.bits.mshr := s3_req.miss_id
     refill.bits.paddr := s3_req.addr
     refill.bits.vaddr := s3_req.vaddr

@@ -9,7 +9,7 @@ import utility.{PerfCounterOptions, PerfCounterOptionsKey, XSPerfLevel}
 import xiangshan.{XSCoreParamsKey, XSTileKey}
 import xiangshan.cache.mmu.Pbmt
 
-class LldpRequestTest extends AnyFlatSpec with ChiselScalatestTester {
+class LLDPRequestTest extends AnyFlatSpec with ChiselScalatestTester {
   private val base = new L1LldpConfig()
   private val core = base(XSTileKey).head
   private implicit val config: Parameters = base.alterPartial {
@@ -26,16 +26,15 @@ class LldpRequestTest extends AnyFlatSpec with ChiselScalatestTester {
   private val consumerVa = 0x80001068L
   private val consumerPa = 0x90001068L
 
-  private def integerLoad(dataType: LldpDataType): Unit = {
+  private def integerLoad(dataType: LLDPDataType): Unit = {
     dataType.size.poke(3.U)
     dataType.sext.poke(false.B)
     dataType.floating.poke(false.B)
   }
 
-  private def initialize(dut: L1LldpPrefetcher): Unit = {
+  private def initialize(dut: L1LLDPPrefetcher): Unit = {
     dut.io.enable.poke(true.B)
-    dut.io.context.poke(1.U)
-    dut.io.contextChanged.poke(false.B)
+    dut.io.translationFlush.poke(false.B)
     dut.io.train.foreach(_.valid.poke(false.B))
     dut.io.demand.foreach(_.valid.poke(false.B))
     dut.io.addressTrain.foreach(_.valid.poke(false.B))
@@ -58,7 +57,7 @@ class LldpRequestTest extends AnyFlatSpec with ChiselScalatestTester {
     dut.io.request.ready.poke(false.B)
   }
 
-  private def train(dut: L1LldpPrefetcher): Unit = {
+  private def train(dut: L1LLDPPrefetcher): Unit = {
     val sample = dut.io.train.head
     sample.bits.producer.poke(producerPc.U)
     sample.bits.consumer.poke(consumerPc.U)
@@ -73,16 +72,15 @@ class LldpRequestTest extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
 
-  private def triggerMetadata(trigger: LldpTrigger, depth: Boolean): Unit = {
+  private def triggerMetadata(trigger: LLDPTrigger, depth: Boolean): Unit = {
     trigger.pc.poke(producerPc.U)
-    trigger.context.poke(1.U)
     trigger.offset.poke(producerOffset.U)
     trigger.depth.poke(depth.B)
     trigger.addressRef.valid.poke(false.B)
     integerLoad(trigger.dataType)
   }
 
-  private def returnLine(dut: L1LldpPrefetcher, block: Long, chainHit: Boolean, depth: Boolean): Unit = {
+  private def returnLine(dut: L1LLDPPrefetcher, block: Long, chainHit: Boolean, depth: Boolean): Unit = {
     val refill = dut.io.refill
     refill.bits.paddr.poke(block.U)
     refill.bits.mshr.poke(1.U)
@@ -97,12 +95,12 @@ class LldpRequestTest extends AnyFlatSpec with ChiselScalatestTester {
   }
 
   private def trigger(
-    dut: L1LldpPrefetcher,
-    source: LldpValueSource.Type,
+    dut: L1LLDPPrefetcher,
+    source: LLDPValueSource.Type,
     depth: Boolean = false,
     block: Long = producerBlock
   ): Unit = {
-    if (source == LldpValueSource.Demand) {
+    if (source == LLDPValueSource.Demand) {
       val demand = dut.io.demand.head
       demand.bits.load.paddr.poke((block + producerOffset).U)
       demand.bits.load.mshr.get.poke(1.U)
@@ -113,22 +111,22 @@ class LldpRequestTest extends AnyFlatSpec with ChiselScalatestTester {
       dut.clock.step()
       demand.valid.poke(false.B)
     }
-    if (source == LldpValueSource.Spatial) {
+    if (source == LLDPValueSource.Spatial) {
       val prefetch = dut.io.prefetch
       triggerMetadata(prefetch.bits.trigger, depth = false)
       prefetch.bits.paddr.poke(block.U)
       prefetch.bits.mshr.poke(1.U)
       prefetch.bits.allocated.poke(true.B)
-      prefetch.bits.fromLldp.poke(false.B)
+      prefetch.bits.fromLLDP.poke(false.B)
       prefetch.bits.dataHit.poke(false.B)
       prefetch.valid.poke(true.B)
       dut.clock.step()
       prefetch.valid.poke(false.B)
     }
-    returnLine(dut, block, chainHit = source == LldpValueSource.Chain, depth = depth)
+    returnLine(dut, block, chainHit = source == LLDPValueSource.Chain, depth = depth)
   }
 
-  private def awaitTranslation(dut: L1LldpPrefetcher): Unit = {
+  private def awaitTranslation(dut: L1LLDPPrefetcher): Unit = {
     val tlb = dut.io.tlb
     var cycles = 0
     while (!tlb.req.valid.peek().litToBoolean && cycles < 20) {
@@ -138,7 +136,7 @@ class LldpRequestTest extends AnyFlatSpec with ChiselScalatestTester {
     tlb.req.valid.expect(true.B)
   }
 
-  private def translate(dut: L1LldpPrefetcher, pbmt: UInt = Pbmt.pma, permissionDenied: Boolean = false): Unit = {
+  private def translate(dut: L1LLDPPrefetcher, pbmt: UInt = Pbmt.pma, permissionDenied: Boolean = false): Unit = {
     awaitTranslation(dut)
     val tlb = dut.io.tlb
     tlb.req.bits.no_translate.expect(false.B)
@@ -153,7 +151,7 @@ class LldpRequestTest extends AnyFlatSpec with ChiselScalatestTester {
     dut.clock.step()
   }
 
-  private def trainAddress(dut: L1LldpPrefetcher, block: Long): Unit = {
+  private def trainAddress(dut: L1LLDPPrefetcher, block: Long): Unit = {
     val sample = dut.io.addressTrain.head
     sample.bits.producer.poke(producerPc.U)
     sample.bits.consumer.poke(consumerPc.U)
@@ -168,7 +166,7 @@ class LldpRequestTest extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
 
-  private def expectNoRequest(dut: L1LldpPrefetcher): Unit = {
+  private def expectNoRequest(dut: L1LLDPPrefetcher): Unit = {
     for (_ <- 0 until 16) {
       dut.io.tlb.req.valid.expect(false.B)
       dut.io.request.valid.expect(false.B)
@@ -177,10 +175,10 @@ class LldpRequestTest extends AnyFlatSpec with ChiselScalatestTester {
   }
 
   it should "issue the translated line and preserve demand, spatial and chain sources through backpressure" in {
-    test(new L1LldpPrefetcher) { dut =>
+    test(new L1LLDPPrefetcher) { dut =>
       initialize(dut)
       train(dut)
-      for (source <- Seq(LldpValueSource.Demand, LldpValueSource.Spatial, LldpValueSource.Chain)) {
+      for (source <- Seq(LLDPValueSource.Demand, LLDPValueSource.Spatial, LLDPValueSource.Chain)) {
         trigger(dut, source)
         translate(dut)
         val request = dut.io.request
@@ -188,46 +186,46 @@ class LldpRequestTest extends AnyFlatSpec with ChiselScalatestTester {
         request.valid.expect(true.B)
         request.bits.vaddr.expect((consumerVa & ~63L).U)
         request.bits.paddr.expect((consumerPa & ~63L).U)
-        request.bits.lldpTrigger.get.valid.expect(true.B)
-        request.bits.lldpTrigger.get.bits.source.expect(source.litValue.U)
-        request.bits.lldpTrigger.get.bits.depth.expect((source == LldpValueSource.Chain).B)
-        request.bits.lldpTrigger.get.bits.offset.expect((consumerPa & 63L).U)
-        request.bits.lldpTrigger.get.bits.pc.expect(consumerPc.U)
+        request.bits.triggerForLLDP.get.valid.expect(true.B)
+        request.bits.triggerForLLDP.get.bits.source.expect(source.litValue.U)
+        request.bits.triggerForLLDP.get.bits.depth.expect((source == LLDPValueSource.Chain).B)
+        request.bits.triggerForLLDP.get.bits.offset.expect((consumerPa & 63L).U)
+        request.bits.triggerForLLDP.get.bits.pc.expect(consumerPc.U)
         request.ready.poke(true.B)
         dut.clock.step()
         request.ready.poke(false.B)
       }
-      trigger(dut, LldpValueSource.Chain, depth = true)
+      trigger(dut, LLDPValueSource.Chain, depth = true)
       expectNoRequest(dut)
     }
   }
 
   it should "suppress page faults, noncacheable translations, PMP rejects and disabled lookups" in {
-    test(new L1LldpPrefetcher) { dut =>
+    test(new L1LLDPPrefetcher) { dut =>
       initialize(dut)
       train(dut)
-      trigger(dut, LldpValueSource.Chain)
+      trigger(dut, LLDPValueSource.Chain)
       translate(dut, permissionDenied = true)
       expectNoRequest(dut)
-      trigger(dut, LldpValueSource.Chain)
+      trigger(dut, LLDPValueSource.Chain)
       translate(dut, pbmt = Pbmt.io)
       expectNoRequest(dut)
       dut.io.pmp.ld.poke(true.B)
-      trigger(dut, LldpValueSource.Chain)
+      trigger(dut, LLDPValueSource.Chain)
       translate(dut)
       expectNoRequest(dut)
       dut.io.pmp.ld.poke(false.B)
       dut.io.enable.poke(false.B)
-      trigger(dut, LldpValueSource.Chain)
+      trigger(dut, LLDPValueSource.Chain)
       expectNoRequest(dut)
     }
   }
 
   it should "issue the learned byte address for all three triggers and suppress duplicate value replay" in {
-    test(new L1LldpPrefetcher) { dut =>
+    test(new L1LLDPPrefetcher) { dut =>
       initialize(dut)
       train(dut)
-      val sources = Seq(LldpValueSource.Demand, LldpValueSource.Spatial, LldpValueSource.Chain)
+      val sources = Seq(LLDPValueSource.Demand, LLDPValueSource.Spatial, LLDPValueSource.Chain)
       for ((source, index) <- sources.zipWithIndex) {
         val block = producerBlock + 64L * index
         trainAddress(dut, block)
@@ -245,7 +243,7 @@ class LldpRequestTest extends AnyFlatSpec with ChiselScalatestTester {
         val request = dut.io.request
         request.valid.expect(true.B)
         request.bits.paddr.expect((consumerPa & ~63L).U)
-        val metadata = request.bits.lldpTrigger.get.bits
+        val metadata = request.bits.triggerForLLDP.get.bits
         metadata.addressRef.valid.expect(true.B)
         metadata.source.expect(source.litValue.U)
         metadata.offset.expect((consumerPa & 63L).U)
@@ -254,6 +252,31 @@ class LldpRequestTest extends AnyFlatSpec with ChiselScalatestTester {
         request.ready.poke(false.B)
         expectNoRequest(dut)
       }
+    }
+  }
+
+  it should "discard a translated value when its TLB return coincides with a fence" in {
+    test(new L1LLDPPrefetcher) { dut =>
+      initialize(dut)
+      train(dut)
+      trigger(dut, LLDPValueSource.Demand)
+      awaitTranslation(dut)
+      dut.clock.step()
+      dut.io.translationFlush.poke(true.B)
+      dut.io.tlb.resp.valid.poke(true.B)
+      dut.io.tlb.resp.bits.paddr.head.poke(consumerPa.U)
+      dut.io.tlb.resp.bits.pbmt.head.poke(Pbmt.pma)
+      dut.clock.step()
+      dut.io.tlb.resp.valid.poke(false.B)
+      dut.io.translationFlush.poke(false.B)
+      expectNoRequest(dut)
+
+      // Reuse the same MSHR, dependency and PC in the new address space.
+      trigger(dut, LLDPValueSource.Demand)
+      translate(dut)
+      dut.io.request.valid.expect(true.B)
+      dut.io.request.bits.paddr.expect((consumerPa & ~63L).U)
+      dut.io.request.bits.triggerForLLDP.get.bits.pc.expect(consumerPc.U)
     }
   }
 }

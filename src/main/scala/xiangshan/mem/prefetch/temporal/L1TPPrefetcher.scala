@@ -1,5 +1,6 @@
 package xiangshan.mem.prefetch.temporal
 
+import xiangshan.mem.prefetch.temporal.TPPolicy._
 import chisel3._
 import chisel3.util._
 import org.chipsalliance.cde.config.Parameters
@@ -11,7 +12,7 @@ import xiangshan.cache.mmu.{TlbCmd, TlbRequestIO}
 import xiangshan.mem.{L1PrefetchReq, LqPtr}
 import xiangshan.mem.prefetch.{PrefetchBundle, PrefetchModule, PrefetcherParams}
 
-case class L1TemporalParams(
+case class L1TPParams(
   samplerSets: Int = 128,
   samplerWays: Int = 16,
   recorderSets: Int = 128,
@@ -20,46 +21,40 @@ case class L1TemporalParams(
   override def name: String = "L1Temporal"
 }
 
-class L1TemporalLoad(implicit p: Parameters) extends PrefetchBundle {
+class L1TPLoad(implicit p: Parameters) extends PrefetchBundle {
   val robIdx = new RobPtr
   val lqIdx = new LqPtr
   val pc = UInt(VAddrBits.W)
   val vaddr = UInt(VAddrBits.W)
   val paddr = UInt(PAddrBits.W)
   val miss = Bool()
-  val kind = UInt(2.W)
-  val mshr = Option.when(hasL1Lldp)(UInt(log2Up(cfg.nMissEntries).W))
-  val missAccepted = Option.when(hasL1Lldp)(Bool())
-  val way = Option.when(hasL1Lldp)(UInt(nWays.W))
+  val kind = UInt(kindBits.W)
+  val mshr = Option.when(hasL1LLDP)(UInt(log2Up(cfg.nMissEntries).W))
+  val missAccepted = Option.when(hasL1LLDP)(Bool())
+  val way = Option.when(hasL1LLDP)(UInt(nWays.W))
 }
 
-object L1TemporalPrefetcher {
-  val ContextBits = 50
-}
-
-class L1TemporalPrefetcher(params: L1TemporalParams)(implicit p: Parameters) extends PrefetchModule {
-  import L1TemporalPrefetcher.ContextBits
+class L1TPPrefetcher(params: L1TPParams)(implicit p: Parameters) extends PrefetchModule {
 
   private val lineBits = PAddrBits - blockOffBits
   private val aliasBits = cacheParams.aliasBitsOpt.getOrElse(1)
-  private val candidateType = new TemporalCandidate(lineBits, aliasBits, ContextBits)
+  private val candidateType = new TPCandidate(lineBits, aliasBits)
 
   val io = IO(new Bundle {
     val enable = Input(Bool())
-    val context = Input(UInt(ContextBits.W))
-    val contextChanged = Input(Bool())
+    val translationFlush = Input(Bool())
     val redirect = Flipped(Valid(new Redirect))
     val allocate = Flipped(Vec(LSQEnqWidth, Valid(new LqPtr)))
-    val load = Flipped(Vec(LD_TRAIN_WIDTH, Valid(new L1TemporalLoad)))
-    val role = Flipped(Decoupled(new TemporalRole(VAddrBits, ContextBits)))
-    val feedback = Flipped(Decoupled(new TemporalFeedback(ContextBits)))
+    val load = Flipped(Vec(LD_TRAIN_WIDTH, Valid(new L1TPLoad)))
+    val role = Flipped(Decoupled(new TPRole(VAddrBits)))
+    val feedback = Flipped(Decoupled(new TPFeedback))
     val tlb = new TlbRequestIO(nRespDups = 2)
     val pmp = Flipped(new PMPRespBundle)
     val request = Decoupled(new L1PrefetchReq)
   })
 
-  private val engine = Module(new TemporalEngine(
-    lineBits, aliasBits, VAddrBits, ContextBits,
+  private val engine = Module(new TPEngine(
+    lineBits, aliasBits, VAddrBits,
     params.samplerSets, params.samplerWays, params.recorderSets, params.confWays
   ))
   engine.io.role <> io.role
@@ -68,9 +63,10 @@ class L1TemporalPrefetcher(params: L1TemporalParams)(implicit p: Parameters) ext
 
   // Clearing on LQ allocation also covers a redirect that reuses the same wrapped pointer.
   private val seen = RegInit(VecInit.fill(VirtualLoadQueueSize)(false.B))
-  private val samples = Seq.fill(LD_TRAIN_WIDTH)(Module(new Queue(new L1TemporalLoad, 16, hasFlush = true)))
-  private val sampleArb = Module(new Arbiter(new L1TemporalLoad, LD_TRAIN_WIDTH))
-  private val flushSamples = io.redirect.valid || io.contextChanged || !io.enable
+  private val samples = Seq.fill(LD_TRAIN_WIDTH)(Module(new Queue(new L1TPLoad, loadQueueDepth, hasFlush = true)))
+  private[temporal] val loadFIFOFull = VecInit(samples.map(queue => !queue.io.enq.ready))
+  private val sampleArb = Module(new RRArbiter(new L1TPLoad, LD_TRAIN_WIDTH))
+  private val flushSamples = io.redirect.valid || io.translationFlush || !io.enable
 
   for (alloc <- io.allocate) {
     when(alloc.valid) {
@@ -89,22 +85,23 @@ class L1TemporalPrefetcher(params: L1TemporalParams)(implicit p: Parameters) ext
     when(queue.io.enq.fire) {
       seen(load.bits.lqIdx.value) := true.B
     }
-    XSPerfAccumulate(s"tp_load_queue_full_$lane", queue.io.enq.valid && !queue.io.enq.ready)
+    XSPerfAccumulate(s"tp_load_queue_full_$lane", queue.io.enq.valid && loadFIFOFull(lane))
   }
 
   engine.io.load.valid := sampleArb.io.out.valid && !flushSamples
   engine.io.load.bits.pc := sampleArb.io.out.bits.pc
-  engine.io.load.bits.context := io.context
   engine.io.load.bits.kind := sampleArb.io.out.bits.kind
   engine.io.load.bits.target.line := sampleArb.io.out.bits.paddr >> blockOffBits
   engine.io.load.bits.target.alias := get_alias(sampleArb.io.out.bits.vaddr)
   sampleArb.io.out.ready := engine.io.load.ready && !flushSamples
 
-  private val candidates = Module(new Queue(candidateType, 16))
+  engine.io.flush := io.translationFlush || !io.enable
+  private val candidates = Module(new Queue(candidateType, candidateQueueDepth, hasFlush = true))
+  candidates.io.flush.get := engine.io.flush
   candidates.io.enq <> engine.io.candidate
   private val candidate = candidates.io.deq
   private val pending = Reg(candidateType)
-  private val idle :: waitTlb :: waitPmp :: send :: Nil = Enum(4)
+  private val idle :: waitTLB :: waitPmp :: send :: Nil = Enum(4)
   private val state = RegInit(idle)
   private val killed = RegInit(false.B)
   private val paddr = Cat(pending.target.line, 0.U(blockOffBits.W))
@@ -115,9 +112,9 @@ class L1TemporalPrefetcher(params: L1TemporalParams)(implicit p: Parameters) ext
   }
   private val candidatePaddr = Cat(candidate.bits.target.line, 0.U(blockOffBits.W))
   private val inMemory = PmemRanges.map(_.cover(candidatePaddr)).reduce(_ || _)
-  private val active = io.enable && !io.contextChanged
-  private val discard = !active || !inMemory || candidate.bits.owner.context =/= io.context
-  private val cancel = killed || !active || pending.owner.context =/= io.context
+  private val active = io.enable && !io.translationFlush
+  private val discard = !active || !inMemory
+  private val cancel = killed || !active
 
   io.tlb.req.valid := state === idle && candidate.valid && !discard
   io.tlb.req.bits := 0.U.asTypeOf(io.tlb.req.bits)
@@ -136,7 +133,7 @@ class L1TemporalPrefetcher(params: L1TemporalParams)(implicit p: Parameters) ext
   io.request.bits.is_store := false.B
   io.request.bits.pf_source.value := L1_HW_PREFETCH_TEMPORAL
   io.request.bits.temporalOwner.get := pending.owner
-  io.request.bits.lldpTrigger.foreach(trigger => trigger := 0.U.asTypeOf(trigger))
+  io.request.bits.triggerForLLDP.foreach(trigger => trigger := 0.U.asTypeOf(trigger))
 
   when(state =/= idle && !active) {
     killed := true.B
@@ -144,9 +141,9 @@ class L1TemporalPrefetcher(params: L1TemporalParams)(implicit p: Parameters) ext
   when(io.tlb.req.fire) {
     pending := candidate.bits
     killed := false.B
-    state := waitTlb
+    state := waitTLB
   }
-  when(state === waitTlb && io.tlb.resp.fire) {
+  when(state === waitTLB && io.tlb.resp.fire) {
     val excp = io.tlb.resp.bits.excp.head
     val denied = io.tlb.resp.bits.miss || excp.pf.ld || excp.af.ld || excp.gpf.ld
     state := Mux(denied || cancel, idle, waitPmp)

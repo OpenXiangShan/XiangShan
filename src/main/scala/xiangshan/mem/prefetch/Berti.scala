@@ -623,6 +623,7 @@ class DeltaTable()(implicit p: Parameters) extends BertiModule {
 
   /*** io */
   val io = IO(new Bundle{
+    val triggerFlush = Option.when(hasL1LLDP)(Input(Bool()))
     val learn = Input(new LearnDeltasLiteIO())
     val train = Flipped(ValidIO(new TrainReqBundle()))
     val prefetch_l1 = ValidIO(new SourcePrefetchReq())
@@ -691,7 +692,7 @@ class DeltaTable()(implicit p: Parameters) extends BertiModule {
   val p1_l2PfVA = WireInit(0.U(VAddrBits.W))
   p1_pfReq.triggerPC := p1_train.pc
   p1_pfReq.triggerVA := p1_train.vaddr
-  p1_pfReq.lldpTrigger.foreach(_ := p1_train.lldpTrigger.get)
+  p1_pfReq.triggerForLLDP.foreach(_ := p1_train.triggerForLLDP.get)
   p1_pfReq.prefetchVA := getPrefetchVAddr(p1_train.vaddr, p1_info.delta)
   p1_pfReq.prefetchTarget := PrefetchTarget.L3.id.U
   p1_stat_prefetch_isEntryHit := p1_valid
@@ -708,6 +709,12 @@ class DeltaTable()(implicit p: Parameters) extends BertiModule {
   val p2_valid = GatedValidRegNext(p1_pfValid, false.B)
   val p2_l2PfVA = RegEnable(p1_l2PfVA, p1_pfValid)
   val p2_pfReq = RegEnable(p1_pfReq, p1_pfValid)
+  io.triggerFlush.foreach { flush =>
+    when(flush) {
+      p1_train.triggerForLLDP.get.valid := false.B
+      p2_pfReq.triggerForLLDP.get.valid := false.B
+    }
+  }
 
   io.prefetch_l1.valid := p2_valid && p2_pfReq.prefetchTarget === PrefetchTarget.L1.id.U
   io.prefetch_l1.bits := p2_pfReq
@@ -778,7 +785,7 @@ extends DCacheModule {
     val pvalid = Bool()
     val target = UInt(PrefetchTarget.PfTgtBits.W)
     val tlbPending = Bool()
-    val lldpTrigger = Option.when(hasL1Lldp)(Valid(new LldpTrigger))
+    val triggerForLLDP = Option.when(hasL1LLDP)(Valid(new LLDPTrigger))
 
     def getPrefetchVA: UInt = Cat(vline, 0.U(DCacheLineOffset.W))
     def getPrefetchPA: UInt = Cat(pline, 0.U(DCacheLineOffset.W))
@@ -789,7 +796,7 @@ extends DCacheModule {
       this.pvalid := false.B
       this.target := src.prefetchTarget
       this.tlbPending := false.B
-      lldpTrigger.foreach(_ := src.lldpTrigger.get)
+      triggerForLLDP.foreach(_ := src.triggerForLLDP.get)
     }
     def updateEntryMerge(target: UInt): Unit = {
       when(target < this.target) {
@@ -808,6 +815,7 @@ extends DCacheModule {
 
   /*** io */
   val io = IO(new Bundle {
+    val triggerFlush = Option.when(hasL1LLDP)(Input(Bool()))
     val l1_srcReq = Flipped(ValidIO(new SourcePrefetchReq()))
     val l2_srcReq = Flipped(ValidIO(new SourcePrefetchReq()))
     val tlbReq = new TlbRequestIO(nRespDups = 2)
@@ -853,6 +861,7 @@ extends DCacheModule {
     val e0_selLocal = Wire(UInt(IndexWidth(partSize).W))
     val e1_fire = RegNext(e0_fire, false.B)
     val e1_src = RegEnable(src, srcValid)
+    io.triggerFlush.foreach { flush => when(flush) { e1_src.triggerForLLDP.get.valid := false.B } }
     val e1_selLocal = RegEnable(e0_selLocal, e0_fire)
 
     val e0_matchPrev = e1_fire && e0_srcValid && getLine(e1_src.prefetchVA) === getLine(e0_src.prefetchVA)
@@ -993,7 +1002,13 @@ extends DCacheModule {
   io.l1_req.bits.is_store := false.B
   io.l1_req.bits.pf_source.value := L1_HW_PREFETCH_BERTI
   io.l1_req.bits.temporalOwner.foreach(_ := DontCare)
-  io.l1_req.bits.lldpTrigger.foreach(_ := entries(l1PfIdxGlobal).lldpTrigger.get)
+  io.l1_req.bits.triggerForLLDP.foreach(_ := entries(l1PfIdxGlobal).triggerForLLDP.get)
+  io.triggerFlush.foreach { flush =>
+    when(flush) {
+      entries.foreach(_.triggerForLLDP.get.valid := false.B)
+      io.l1_req.bits.triggerForLLDP.get.valid := false.B
+    }
+  }
   when(l1PfIdxArb.io.out.fire) {
     valids(l1PfIdxGlobal) := false.B
   }
@@ -1028,6 +1043,7 @@ extends DCacheModule {
 }
 
 class BertiPrefetcher()(implicit p: Parameters) extends BasePrefecher with HasBertiHelper {
+  val triggerFlush = Option.when(hasL1LLDP)(IO(Input(Bool())))
   override lazy val io = IO(new BertiPrefetcherIO)
 
   val trainFilter = Module(new TrainFilter(TRAIN_FILTER_SIZE, name, true, true))
@@ -1035,6 +1051,11 @@ class BertiPrefetcher()(implicit p: Parameters) extends BasePrefecher with HasBe
   val deltaTable = Module(new DeltaTable())
   val prefetchBuffer = Module(new DeltaPrefetchBuffer(name, PREFETCH_FILTER_SIZE, PREFETCH_FILTER_SIZE))
 
+  triggerFlush.foreach { flush =>
+    trainFilter.io.triggerFlush.get := flush
+    deltaTable.io.triggerFlush.get := flush
+    prefetchBuffer.io.triggerFlush.get := flush
+  }
   // 1. train filter
   val trainValid = trainFilter.io.trainReq.valid
   val trainFire = trainFilter.io.trainReq.fire

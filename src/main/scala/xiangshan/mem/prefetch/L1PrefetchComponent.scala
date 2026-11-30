@@ -106,6 +106,7 @@ class TrainFilter(size: Int, name: String, hasLoadTrain: Boolean=true, hasStoreT
   val io = IO(new Bundle() {
     // control
     val enable = Input(Bool()) // FIXME lyq: some doubts about the functionality of enable
+    val triggerFlush = Option.when(hasL1LLDP)(Input(Bool()))
     val flush = Input(Bool())
     // train input: from ldu, stu
 
@@ -172,6 +173,14 @@ class TrainFilter(size: Int, name: String, hasLoadTrain: Boolean=true, hasStoreT
       entries(allocPtr.value) := req
     }
   }
+  io.triggerFlush.foreach { flush =>
+    when(flush) {
+      for (inputs <- Seq(ldReorderBufferedOpt, stReorderBufferedOpt); group <- inputs; lane <- group) {
+        lane.bits.triggerForLLDP.get.valid := false.B
+      }
+      entries.foreach(_.triggerForLLDP.get.valid := false.B)
+    }
+  }
   val allocNum = PopCount(canAlloc)
 
   enqPtrExt.foreach{case x => when(canAlloc.asUInt.orR) {x := x + allocNum} }
@@ -224,7 +233,7 @@ class MLPReqFilterBundle(implicit p: Parameters) extends XSBundle with HasL1Pref
   val source = new L1PrefetchSource()
   val debug_va_region = UInt(REGION_TAG_BITS.W)
   val confidence = UInt(1.W)
-  val lldpTriggers = Option.when(hasL1Lldp)(Vec(BIT_VEC_WITDH, Valid(new LldpTrigger)))
+  val triggersForLLDP = Option.when(hasL1LLDP)(Vec(BIT_VEC_WITDH, Valid(new LLDPTrigger)))
 
   def reset(index: Int) = {
     tag := region_hash_tag(index.U)
@@ -235,7 +244,7 @@ class MLPReqFilterBundle(implicit p: Parameters) extends XSBundle with HasL1Pref
     source.value := L1_HW_PREFETCH_NULL
     debug_va_region := 0.U
     confidence := 0.U
-    lldpTriggers.foreach(triggers => triggers := 0.U.asTypeOf(triggers))
+    triggersForLLDP.foreach(triggers => triggers := 0.U.asTypeOf(triggers))
   }
 
   def tag_match(valid1: Bool, valid2: Bool, new_tag: UInt): Bool = {
@@ -290,10 +299,10 @@ class MLPReqFilterBundle(implicit p: Parameters) extends XSBundle with HasL1Pref
     res.source := x.source
     res.debug_va_region := x.region
     res.confidence := x.confidence
-    res.lldpTriggers.foreach { triggers =>
+    res.triggersForLLDP.foreach { triggers =>
       for ((trigger, i) <- triggers.zipWithIndex) {
-        trigger := x.lldpTrigger.get
-        trigger.valid := x.lldpTrigger.get.valid && x.bit_vec(i)
+        trigger := x.triggerForLLDP.get
+        trigger.valid := x.triggerForLLDP.get.valid && x.bit_vec(i)
       }
     }
 
@@ -318,6 +327,7 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
   val io = IO(new XSBundle {
     val enable = Input(Bool())
     val flush = Input(Bool())
+    val triggerFlush = Option.when(hasL1LLDP)(Input(Bool()))
     val l1_prefetch_req = Flipped(ValidIO(new StreamPrefetchReqBundle))
     val l2_prefetch_req = Flipped(ValidIO(new StreamPrefetchReqBundle))
     val l3_prefetch_req = Flipped(ValidIO(new StreamPrefetchReqBundle))
@@ -353,11 +363,11 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
       entry := req
     }.elsewhen(update) {
       entry.update(update_bit_vec = req.bit_vec)
-      entry.lldpTriggers.foreach { triggers =>
+      entry.triggersForLLDP.foreach { triggers =>
         for ((trigger, i) <- triggers.zipWithIndex) {
           when(req.bit_vec(i) && !entry.bit_vec(i)) {
-            trigger := req.lldpTriggers.get(i)
-            trigger.valid := req.lldpTriggers.get(i).valid && entry.debug_va_region === req.debug_va_region
+            trigger := req.triggersForLLDP.get(i)
+            trigger.valid := req.triggersForLLDP.get(i).valid && entry.debug_va_region === req.debug_va_region
           }
         }
       }
@@ -818,9 +828,9 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
     l1_pf_req_arb.io.in(i).bits.req.is_store := false.B
     l1_pf_req_arb.io.in(i).bits.req.pf_source := l1_array(i).source
     l1_pf_req_arb.io.in(i).bits.req.temporalOwner.foreach(_ := DontCare)
-    l1_pf_req_arb.io.in(i).bits.req.lldpTrigger.foreach { trigger =>
+    l1_pf_req_arb.io.in(i).bits.req.triggerForLLDP.foreach { trigger =>
       val selected = get_candidate_oh(l1_pf_req_arb.io.in(i).bits.req.paddr)
-      trigger := Mux1H(selected, l1_array(i).lldpTriggers.get)
+      trigger := Mux1H(selected, l1_array(i).triggersForLLDP.get)
     }
     l1_pf_req_arb.io.in(i).bits.debug_vaddr := l1_array(i).get_pf_vaddr(forward_sent_vec)
   }
@@ -850,6 +860,14 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
   val in_pmem = PmemRanges.map(_.cover(s1_pf_bits.req.paddr)).reduce(_ || _)
   io.l1_req.valid := s1_pf_valid && in_pmem && io.enable
   io.l1_req.bits := s1_pf_bits.req
+  io.triggerFlush.foreach { flush =>
+    when(flush) {
+      s1_l1_prefetch_req.triggersForLLDP.get.foreach(_.valid := false.B)
+      l1_array.foreach(_.triggersForLLDP.get.foreach(_.valid := false.B))
+      s1_pf_bits.req.triggerForLLDP.get.valid := false.B
+      io.l1_req.bits.triggerForLLDP.get.valid := false.B
+    }
+  }
   assert(
     !io.l1_req.valid || io.l1_req.bits.paddr(PAGE_OFFSET - 1, 0) === io.l1_req.bits.vaddr(PAGE_OFFSET - 1, 0),
     "L1 prefetch request paddr/vaddr page offset mismatch"
@@ -1014,6 +1032,7 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
 }
 
 class L1Prefetcher(implicit p: Parameters) extends BasePrefecher with HasStreamPrefetchHelper with HasStridePrefetchHelper {
+  val triggerFlush = Option.when(hasL1LLDP)(IO(Input(Bool())))
   val pf_ctrl = IO(Input(Vec(L1PrefetcherNum, new PrefetchControlBundle)))
   val stride_train = IO(Flipped(Vec(backendParams.LduCnt + backendParams.HyuCnt, ValidIO(new TrainReqBundle()))))
   val l2PfqBusy = IO(Input(Bool()))
@@ -1029,6 +1048,13 @@ class L1Prefetcher(implicit p: Parameters) extends BasePrefecher with HasStreamP
   val pf_queue_filter = Module(new MutiLevelPrefetchFilter)
 
   // for now, if the stream is disabled, train and prefetch process will continue, without sending out and reqs
+  triggerFlush.foreach { flush =>
+    stride_train_filter.io.triggerFlush.get := flush
+    stream_train_filter.io.triggerFlush.get := flush
+    stride_meta_array.io.triggerFlush.get := flush
+    stream_bit_vec_array.io.triggerFlush.get := flush
+    pf_queue_filter.io.triggerFlush.get := flush
+  }
   // Stream 0, Stride 1
   val stream_pf_ctrl = pf_ctrl(0)
   val stride_pf_ctrl = pf_ctrl(1)

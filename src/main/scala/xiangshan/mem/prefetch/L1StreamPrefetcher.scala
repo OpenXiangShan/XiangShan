@@ -130,7 +130,7 @@ class StreamPrefetchReqBundle(implicit p: Parameters) extends XSBundle with HasS
   // debug usage
   val trigger_pc = UInt(VAddrBits.W)
   val trigger_va = UInt(VAddrBits.W)
-  val lldpTrigger = Option.when(hasL1Lldp)(Valid(new LldpTrigger))
+  val triggerForLLDP = Option.when(hasL1LLDP)(Valid(new LLDPTrigger))
 
   // align prefetch vaddr and width to region
   def getStreamPrefetchReqBundle(valid: Bool, vaddr: UInt, width: UInt, decr_mode: Bool, source: UInt, confidence: UInt, t_pc: UInt, t_va: UInt): StreamPrefetchReqBundle = {
@@ -141,7 +141,7 @@ class StreamPrefetchReqBundle(implicit p: Parameters) extends XSBundle with HasS
 
     res.trigger_pc := t_pc
     res.trigger_va := t_va
-    res.lldpTrigger.foreach(trigger => trigger := 0.U.asTypeOf(trigger))
+    res.triggerForLLDP.foreach(trigger => trigger := 0.U.asTypeOf(trigger))
 
     val region_bits = get_region_bits(vaddr)
     val region_bit_vec = UIntToOH(region_bits)
@@ -186,6 +186,7 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
     val flush = Input(Bool())
     val dynamic_depth = Input(UInt(DEPTH_BITS.W))
     val confidence = Input(UInt(1.W))
+    val triggerFlush = Option.when(hasL1LLDP)(Input(Bool()))
     val train_req = Flipped(DecoupledIO(new TrainReqBundle))
     val l1_prefetch_req = ValidIO(new StreamPrefetchReqBundle)
     val l2_prefetch_req = ValidIO(new StreamPrefetchReqBundle)
@@ -304,7 +305,7 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
   val s1_valid = GatedValidRegNext(s0_valid)
   val s1_index = RegEnable(s0_index, s0_valid)
   val s1_pc    = RegEnable(s0_pc, s0_valid)
-  private val s1LldpTrigger = io.train_req.bits.lldpTrigger.map(RegEnable(_, s0_valid))
+  private val s1_triggerForLLDP = io.train_req.bits.triggerForLLDP.map(RegEnable(_, s0_valid))
   val s1_vaddr = RegEnable(s0_vaddr, s0_valid)
   val s1_miss  = RegEnable(s0_miss, s0_valid)
   val s1_pfHit = RegEnable(s0_pfHit, s0_valid)
@@ -375,7 +376,13 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
   val s2_valid = GatedValidRegNext(s1_valid)
   val s2_index = RegEnable(s1_index, s1_valid)
   val s2_pc    = RegEnable(s1_pc, s1_valid)
-  private val s2LldpTrigger = s1LldpTrigger.map(RegEnable(_, s1_valid))
+  private val s2_triggerForLLDP = s1_triggerForLLDP.map(RegEnable(_, s1_valid))
+  io.triggerFlush.foreach { flush =>
+    when(flush) {
+      s1_triggerForLLDP.get.valid := false.B
+      s2_triggerForLLDP.get.valid := false.B
+    }
+  }
   val s2_vaddr = RegEnable(s1_vaddr, s1_valid)
   val s2_region_bits = RegEnable(s1_region_bits, s1_valid)
   val s2_region_tag = RegEnable(s1_region_tag, s1_valid)
@@ -403,7 +410,7 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
     t_pc = s2_pc,
     t_va = s2_vaddr
     )
-  s2_pf_l1_req_bits.lldpTrigger.foreach(_ := s2LldpTrigger.get)
+  s2_pf_l1_req_bits.triggerForLLDP.foreach(_ := s2_triggerForLLDP.get)
   val s2_pf_l2_req_bits = (new StreamPrefetchReqBundle).getStreamPrefetchReqBundle(
     valid = s2_valid && io.fdbkDegree > 0.U,
     vaddr = s2_l2_vaddr,
@@ -433,6 +440,7 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
   // s3: send the l1 prefetch req out
   val s3_pf_l1_valid = GatedValidRegNext(s2_pf_req_valid)
   val s3_pf_l1_bits = RegEnable(s2_pf_l1_req_bits, s2_pf_req_valid)
+  io.triggerFlush.foreach { flush => when(flush) { s3_pf_l1_bits.triggerForLLDP.get.valid := false.B } }
   val s3_pf_l2_valid = GatedValidRegNext(s2_pf_req_valid)
   val s3_pf_l2_bits = RegEnable(s2_pf_l2_req_bits, s2_pf_req_valid)
   val s3_pf_l3_bits = RegEnable(s2_pf_l3_req_bits, s2_pf_req_valid)

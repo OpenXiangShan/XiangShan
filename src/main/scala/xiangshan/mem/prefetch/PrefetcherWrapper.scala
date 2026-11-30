@@ -12,7 +12,7 @@ import xiangshan.backend.fu.{FuType, PMPRespBundle}
 import xiangshan.cache.mmu._
 import xiangshan.cache.{HasDCacheParameters, LoadPfDbBundle, MissTrackInvalidate}
 import xiangshan.mem._
-import xiangshan.mem.prefetch.temporal.{L1TemporalLoad, L1TemporalParams, L1TemporalPrefetcher, TemporalFeedback}
+import xiangshan.mem.prefetch.temporal.{L1TPLoad, L1TPParams, L1TPPrefetcher, TPFeedback}
 import xiangshan.mem.trace._
 
 object TLBPlace extends Enumeration{
@@ -80,9 +80,9 @@ class TrainSourceIO(implicit p: Parameters) extends PrefetchBundle {
 }
 
 class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
-  private val temporalParams = prefetcherSeq.collectFirst { case params: L1TemporalParams => params }
-  private val temporalIndex = prefetcherSeq.indexWhere(_.isInstanceOf[L1TemporalParams])
-  private val lldpIndex = prefetcherSeq.indexWhere(_.isInstanceOf[L1LldpParams])
+  private val temporalParams = prefetcherSeq.collectFirst { case params: L1TPParams => params }
+  private val temporalIndex = prefetcherSeq.indexWhere(_.isInstanceOf[L1TPParams])
+  private val indexForLLDP = prefetcherSeq.indexWhere(_.isInstanceOf[L1LLDPParams])
   println(s"PrefetcherWrapper:")
   prefetcherSeq.zipWithIndex.foreach { case (pf, idx) =>
     println(f"  Prefetcher #$idx%-2d => ${pf.name}")
@@ -101,22 +101,21 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
       Flipped(new Bundle {
         val redirect = Valid(new Redirect)
         val allocate = Vec(LSQEnqWidth, Valid(new LqPtr))
-        val load = Vec(LD_TRAIN_WIDTH, Valid(new L1TemporalLoad))
-        val feedback = Decoupled(new TemporalFeedback(L1TemporalPrefetcher.ContextBits))
+        val load = Vec(LD_TRAIN_WIDTH, Valid(new L1TPLoad))
+        val feedback = Decoupled(new TPFeedback)
       })
     }
-    val context = Option.when(temporalParams.nonEmpty || hasL1Lldp)(Input(UInt(L1TemporalPrefetcher.ContextBits.W)))
-    val contextChanged = context.map(_ => Input(Bool()))
-    val lldp = Option.when(hasL1Lldp)(Flipped(new Bundle {
-      val train = Vec(LD_TRAIN_WIDTH, Valid(new LldpDependence(VAddrBits)))
+    val translationFlush = Option.when(temporalParams.nonEmpty || hasL1LLDP)(Input(Bool()))
+    val lldp = Option.when(hasL1LLDP)(Flipped(new Bundle {
+      val train = Vec(LD_TRAIN_WIDTH, Valid(new LLDPDependence(VAddrBits)))
       val demand = Vec(LD_TRAIN_WIDTH, Valid(new Bundle {
-        val load = new L1TemporalLoad
-        val info = new LldpLoadInfo
+        val load = new L1TPLoad
+        val info = new LLDPLoadInfo
       }))
-      val refill = Valid(new LldpRefill)
-      val prefetch = Valid(new LldpPrefetchResult)
+      val refill = Valid(new LLDPRefill)
+      val prefetch = Valid(new LLDPPrefetchResult)
       val invalidate = Valid(new MissTrackInvalidate)
-      val addressTrain = Vec(LD_TRAIN_WIDTH, Valid(new LldpAddressTrain))
+      val addressTrain = Vec(LD_TRAIN_WIDTH, Valid(new LLDPAddressTrain))
       val redirect = Valid(new Redirect)
     }))
     // tlb
@@ -244,6 +243,7 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
 
   val streamStrideOpt: Option[L1Prefetcher] = if(HasStreamStride) Some(Module(new L1Prefetcher())) else None
   streamStrideOpt.foreach(pf => {
+    pf.triggerFlush.foreach(_ := io.translationFlush.get)
     val enableL1StreamPrefetcher = Constantin.createRecord(s"pf_enableL1StreamPrefetcher$hartId", initValue = true)
     val enableL1StridePrefetcher = Constantin.createRecord(s"pf_enableL1StridePrefetcher$hartId", initValue = true)
     // constantinCtrl && master switch csrCtrl && single switch csrCtrl
@@ -293,6 +293,7 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
 
   val bertiOpt: Option[BertiPrefetcher] = if(HasBerti) Some(Module(new BertiPrefetcher())) else None
   bertiOpt.foreach(pf => {
+    pf.triggerFlush.foreach(_ := io.translationFlush.get)
     val enableBerti = Constantin.createRecord(s"pf_enableBerti$hartId", initValue = true)
     // constantinCtrl && master switch csrCtrl && single switch csrCtrl
     pf.io.enable := enableBerti && l1D_pf_enable &&
@@ -339,12 +340,20 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
    * load prefetch to l1 Dcache
    * stride
    */
-  val existingL1 = Pipeline(in = l1_pf_arb.io.out, depth = L1_PF_REG_CNT, name = Some("pf_to_ldu_reg"))
+  val existingL1 = (0 until L1_PF_REG_CNT).foldLeft(l1_pf_arb.io.out) { (in, i) =>
+    val stage = Pipeline(in, depth = 1, name = Some(s"pf_to_ldu_reg_$i"))
+    val out = Wire(Decoupled(chiselTypeOf(stage.bits)))
+    out <> stage
+    out.bits.triggerForLLDP.foreach { trigger =>
+      val flush = io.translationFlush.get
+      trigger.valid := RegEnable(in.bits.triggerForLLDP.get.valid && !flush, false.B, in.fire || flush) && !flush
+    }
+    out
+  }
   val lldp = io.lldp.map { source =>
-    val module = Module(new L1LldpPrefetcher)
+    val module = Module(new L1LLDPPrefetcher)
     module.io.enable := l1D_pf_enable && Constantin.createRecord(s"pf_enableL1Lldp$hartId", initValue = true)
-    module.io.context := io.context.get
-    module.io.contextChanged := io.contextChanged.get
+    module.io.translationFlush := io.translationFlush.get
     module.io.train := source.train
     module.io.demand := source.demand
     module.io.refill := source.refill
@@ -353,16 +362,15 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
     module.io.addressTrain := source.addressTrain
     module.io.redirect := source.redirect
     module.io.role.ready := true.B
-    io.tlb_req(lldpIndex) <> module.io.tlb
-    module.io.pmp := io.pmp_resp(lldpIndex)
+    io.tlb_req(indexForLLDP) <> module.io.tlb
+    module.io.pmp := io.pmp_resp(indexForLLDP)
     module
   }
   val temporal = temporalParams.map { params =>
-    val module = Module(new L1TemporalPrefetcher(params))
+    val module = Module(new L1TPPrefetcher(params))
     val source = io.temporal.get
     module.io.enable := l1D_pf_enable && Constantin.createRecord(s"pf_enableL1Temporal$hartId", initValue = true)
-    module.io.context := io.context.get
-    module.io.contextChanged := io.contextChanged.get
+    module.io.translationFlush := io.translationFlush.get
     module.io.redirect := source.redirect
     module.io.allocate := source.allocate
     module.io.load := source.load
@@ -370,7 +378,7 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
     module.io.role.valid := false.B
     module.io.role.bits := 0.U.asTypeOf(module.io.role.bits)
     lldp.foreach(pf => module.io.role <> pf.io.role)
-    if (!hasL1Lldp) {
+    if (!hasL1LLDP) {
       io.tlb_req(temporalIndex) <> module.io.tlb
       module.io.pmp := io.pmp_resp(temporalIndex)
     }
@@ -378,7 +386,7 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
   }
   for (dependence <- lldp; timing <- temporal) {
     val clients = Seq(dependence.io.tlb, timing.io.tlb)
-    val port = io.tlb_req(lldpIndex)
+    val port = io.tlb_req(indexForLLDP)
     val arb = Module(new RRArbiter(chiselTypeOf(port.req.bits), clients.size))
     val owner = RegInit(0.U(1.W))
     val inFlight = RegInit(false.B)
@@ -407,7 +415,7 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
     when(port.resp.fire) {
       inFlight := false.B
     }
-    timing.io.pmp := io.pmp_resp(lldpIndex)
+    timing.io.pmp := io.pmp_resp(indexForLLDP)
   }
   val l1Sources = Seq(existingL1) ++ lldp.map(_.io.request) ++ temporal.map(_.io.request)
   if (l1Sources.size == 1) {

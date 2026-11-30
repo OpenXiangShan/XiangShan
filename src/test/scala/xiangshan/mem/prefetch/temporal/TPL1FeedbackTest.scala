@@ -7,7 +7,7 @@ import top.L1LldpTemporalConfig
 import utility.{PerfCounterOptions, PerfCounterOptionsKey, XSPerfLevel}
 import xiangshan.{XSCoreParamsKey, XSTileKey}
 
-class TemporalL1FeedbackTest extends AnyFlatSpec with ChiselScalatestTester {
+class TPL1FeedbackTest extends AnyFlatSpec with ChiselScalatestTester {
   private val base = new L1LldpTemporalConfig()
   private val core = base(XSTileKey).head
   private implicit val config = base.alterPartial {
@@ -19,10 +19,9 @@ class TemporalL1FeedbackTest extends AnyFlatSpec with ChiselScalatestTester {
 
   private val address = 0x80000040L
 
-  private def idle(dut: TemporalL1Feedback): Unit = {
+  private def idle(dut: TPL1Feedback): Unit = {
     dut.io.result.valid.poke(false.B)
     dut.io.clear.poke(false.B)
-    dut.io.context.poke(1.U)
     dut.io.alloc.foreach(_.valid.poke(false.B))
     dut.io.sent.foreach(_.valid.poke(false.B))
     dut.io.refill.valid.poke(false.B)
@@ -34,7 +33,7 @@ class TemporalL1FeedbackTest extends AnyFlatSpec with ChiselScalatestTester {
     dut.io.feedback.ready.poke(false.B)
   }
 
-  private def reportResult(dut: TemporalL1Feedback, generation: Int,
+  private def reportResult(dut: TPL1Feedback, generation: Int,
     allocated: Boolean, merged: Boolean = false, cacheHit: Boolean = false): Unit = {
     val result = dut.io.result
     result.bits.paddr.poke(address.U)
@@ -44,7 +43,6 @@ class TemporalL1FeedbackTest extends AnyFlatSpec with ChiselScalatestTester {
     result.bits.merged.poke(merged.B)
     result.bits.mshr.poke(1.U)
     result.bits.owner.pc.poke(12.U)
-    result.bits.owner.context.poke(1.U)
     result.bits.owner.record.slot.poke(42.U)
     result.bits.owner.record.generation.poke(generation.U)
     result.bits.owner.wrapEpoch.poke(0.U)
@@ -53,10 +51,10 @@ class TemporalL1FeedbackTest extends AnyFlatSpec with ChiselScalatestTester {
     result.valid.poke(false.B)
   }
 
-  private def allocate(dut: TemporalL1Feedback, generation: Int): Unit =
+  private def allocate(dut: TPL1Feedback, generation: Int): Unit =
     reportResult(dut, generation, allocated = true)
 
-  private def sent(dut: TemporalL1Feedback): Unit = {
+  private def sent(dut: TPL1Feedback): Unit = {
     val send = dut.io.sent.head
     send.bits.paddr.poke(address.U)
     send.bits.mshr.poke(1.U)
@@ -65,7 +63,7 @@ class TemporalL1FeedbackTest extends AnyFlatSpec with ChiselScalatestTester {
     send.valid.poke(false.B)
   }
 
-  private def install(dut: TemporalL1Feedback): Unit = {
+  private def install(dut: TPL1Feedback): Unit = {
     dut.io.refill.bits.poke(1.U)
     dut.io.refill.valid.poke(true.B)
     dut.io.install.bits.vaddr.poke(address.U)
@@ -77,7 +75,7 @@ class TemporalL1FeedbackTest extends AnyFlatSpec with ChiselScalatestTester {
     dut.io.refill.valid.poke(false.B)
   }
 
-  private def read(dut: TemporalL1Feedback, hit: Boolean): Unit = {
+  private def read(dut: TPL1Feedback, hit: Boolean): Unit = {
     val load = dut.io.loads.head
     load.bits.vaddr.poke(address.U)
     load.bits.paddr.poke(address.U)
@@ -91,7 +89,7 @@ class TemporalL1FeedbackTest extends AnyFlatSpec with ChiselScalatestTester {
     dut.io.loadMiss.head.valid.poke(false.B)
   }
 
-  private def consume(dut: TemporalL1Feedback, generation: Int)(verify: TemporalFeedback => Unit): Unit = {
+  private def consume(dut: TPL1Feedback, generation: Int)(verify: TPFeedback => Unit): Unit = {
     val feedback = dut.io.feedback
     feedback.valid.expect(true.B)
     feedback.bits.owner.record.generation.expect(generation.U)
@@ -102,7 +100,7 @@ class TemporalL1FeedbackTest extends AnyFlatSpec with ChiselScalatestTester {
   }
 
   it should "credit the accepted miss, distinguish delayed read, and ignore duplicate callbacks" in {
-    test(new TemporalL1Feedback) { dut =>
+    test(new TPL1Feedback) { dut =>
       idle(dut)
       allocate(dut, 17)
       sent(dut)
@@ -129,7 +127,7 @@ class TemporalL1FeedbackTest extends AnyFlatSpec with ChiselScalatestTester {
   }
 
   it should "credit a store and subsequent timely read separately and retire unused residents" in {
-    test(new TemporalL1Feedback) { dut =>
+    test(new TPL1Feedback) { dut =>
       idle(dut)
       allocate(dut, 21)
       sent(dut)
@@ -171,7 +169,7 @@ class TemporalL1FeedbackTest extends AnyFlatSpec with ChiselScalatestTester {
   }
 
   it should "keep the allocating owner when a younger candidate finds the line in the MSHR or cache" in {
-    test(new TemporalL1Feedback) { dut =>
+    test(new TPL1Feedback) { dut =>
       idle(dut)
       allocate(dut, 31)
       reportResult(dut, 32, allocated = false, merged = true)
