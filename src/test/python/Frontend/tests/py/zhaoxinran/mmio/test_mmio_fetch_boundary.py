@@ -23,7 +23,6 @@ from tests.py.zhaoxinran.support.mmio import (
     prepare_mmio_cnop_stream,
     prepare_mmio_page_tail_stream,
     prepare_mmio_mixed_stream,
-    mmio_rvc_beat_tail_entry,
 )
 
 _RUN_DUT = os.getenv("TB_ENABLE_DUT_TESTS") == "1"
@@ -62,6 +61,19 @@ def _assert_mixed_stream_complete(env, expected, accepted, requests):
     assert agent.req_count == agent.resp_count == len(requests)
     assert agent.request_addrs == agent.response_addrs == [address for _, address, _ in requests]
     assert not agent.pending
+    deliveries = {}
+    for item in env.monitor.observations:
+        deliveries.setdefault(int(item.pc), int(item.cycle))
+    rvc_pcs = {pc for pc, _, is_rvc in expected if is_rvc}
+    tail_count = 0
+    for index, (pc, _, resend) in enumerate(requests[:-1]):
+        if not resend and pc % 8 == 6 and pc in rvc_pcs:
+            # No next-beat request may precede delivery of this tail RVC.
+            assert agent.request_records[index + 1]["cycle"] > deliveries[pc], {
+                "pc": pc, "delivery_cycle": deliveries[pc], "next_request": agent.request_records[index + 1],
+            }
+            tail_count += 1
+    assert tail_count >= 4
     assert not env.monitor.get_errors()
     assert not env.get_errors()
 
@@ -128,46 +140,6 @@ def test_mmio_rvi_non_tail_8b_offsets_deliver_instruction(env):
             for record in requests
         ), {**context, "missing_request_beat": hex(beat), "delivery_cycle": observed.cycle}
     assert not (errors := env.monitor.get_errors()), {"base_seed": base_seed, "errors": errors}
-
-
-@pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
-def test_mmio_rvc_at_8b_tail_advances_by_2b_without_second_beat(env):
-    scenario_key = "zhaoxinran/mmio/rvc-8b-tail"
-    base_seed, seed, rng = scenario_rng(scenario_key)
-    placement, payload = mmio_rvc_beat_tail_entry(rng)
-    pc = placement.pc
-    _load_mmio_payload(env, payload)
-    latency = configure_random_mmio_latency(env, rng)
-    record_scenario(
-        env,
-        scenario_key,
-        base_seed=base_seed,
-        seed=seed,
-        parameters={
-            "beat_index": (pc - uncache._MMIO_BASE) // uncache._UNCACHE_BEAT_BYTES,
-            "pc": pc,
-            "latency": latency,
-            "payload_sha256": _payload_sha256(payload),
-            "expected_path": "tail_rvc_no_resend",
-        },
-    )
-    uncache._initialize_mmio_fetch(env, reset_vector=pc)
-
-    first_beat = pc & ~(uncache._UNCACHE_BEAT_BYTES - 1)
-    assert uncache._wait_for_request_addr(env, first_beat)
-    assert uncache._wait_for_observed_pc(env, pc, max_cycles=8000)
-    stats_at_delivery = env.uncache_agent.get_stats()
-    assert stats_at_delivery.get("request_addrs", []).count(first_beat) == 1
-    assert first_beat + 8 not in stats_at_delivery.get("request_addrs", [])
-    assert uncache._wait_for_observed_pc(env, pc + 2, max_cycles=8000)
-    observed = {
-        int(item.pc): item
-        for item in env.monitor.observations
-        if int(item.pc) in {pc, pc + 2}
-    }
-    assert bool(observed[pc].is_rvc)
-    assert bool(observed[pc + 2].is_rvc)
-    assert not env.monitor.get_errors()
 
 
 @pytest.mark.parametrize("first", ["rvc", "rvi"])

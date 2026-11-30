@@ -22,7 +22,6 @@ from tests.py.zhaoxinran.support.branch import jal_forward_program
 from tests.py.zhaoxinran.support.exception import exception_entry
 from tests.py.zhaoxinran.support.mmio import (
     mmio_non_crossing_rvi_stream,
-    mmio_rvc_beat_tail_entry,
     mmio_rvi_entry,
     prepare_mmio_cnop_stream,
     prepare_mmio_cross_beat_stream,
@@ -171,6 +170,7 @@ def test_mmio_flow_stream_preserves_single_beat_requests_and_seed(monkeypatch) -
 @pytest.mark.parametrize("first", ("rvc", "rvi"))
 def test_mmio_mixed_stream_preserves_pairs_boundaries_and_data(first) -> None:
     signatures = set()
+    entry_offsets = set()
     for seed in range(16):
         memory = MemoryModel()
         env = SimpleNamespace(memory=memory, load_program=memory.load_bin)
@@ -180,9 +180,12 @@ def test_mmio_mixed_stream_preserves_pairs_boundaries_and_data(first) -> None:
         assert (expected, rounds, payload) == prepare_mmio_mixed_stream(repeat, random.Random(seed), first=first)
         assert 32 <= len(rounds) <= 48 and len(expected) >= 4 * len(rounds) + 2
         assert expected[0][2] is (first == "rvc") and expected[1][2] is (first != "rvc")
-        assert expected[0][0] % 64 == 0
-        assert expected[0][0] % 4096 + len(payload) <= 4096
-        assert memory.read_block(expected[0][0], len(payload)) == payload
+        entry_offsets.add(expected[0][0] % 8)
+        if first == "rvc":
+            assert expected[0][0] % 8 == 6
+        base = expected[0][0] & ~63
+        assert base % 4096 + len(payload) <= 4096
+        assert memory.read_block(base, len(payload)) == payload
         assert {(tuple(p["pair"]), p["offset"]) for p in rounds[:16]} == {
             ((left, right), offset) for left in (False, True) for right in (False, True) for offset in (0, 2, 4, 6)
         }
@@ -199,6 +202,7 @@ def test_mmio_mixed_stream_preserves_pairs_boundaries_and_data(first) -> None:
             assert expected[index][0] % 8 == parameters["offset"]
         signatures.add((expected[0][0], payload))
     assert len(signatures) == 16
+    assert entry_offsets == ({6} if first == "rvc" else {0, 2, 4, 6})
 
 
 @pytest.mark.parametrize("modes", (("cross_8b", "page_half"), ("refill_req", "before_d", "with_d", "send_resp")))
@@ -259,18 +263,6 @@ def test_mmio_cross_beat_entry_points_to_generated_rvi() -> None:
         assert placement.pa == placement.pc
         assert offset // 8 < 15 and offset % 8 == 6
         assert int.from_bytes(payload[offset:offset + 4], "little") == uncache._ADDI_X0_X0_0
-    assert len(placements) > 1
-
-
-def test_mmio_rvc_beat_tail_keeps_next_instruction_in_second_beat() -> None:
-    placements = set()
-    for seed in range(30):
-        placement, payload = mmio_rvc_beat_tail_entry(random.Random(seed))
-        offset = placement.pc - uncache._MMIO_BASE
-        placements.add(offset)
-        assert placement.pa == placement.pc
-        assert offset // 8 < 15 and offset % 8 == 6
-        assert payload[offset:offset + 4] == uncache._CNOP.to_bytes(2, "little") * 2
     assert len(placements) > 1
 
 

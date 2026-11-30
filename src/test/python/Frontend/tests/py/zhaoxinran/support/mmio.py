@@ -164,22 +164,6 @@ def mmio_non_crossing_rvi_stream(
     return images, trace
 
 
-def mmio_rvc_beat_tail_entry(rng: random.Random) -> tuple[RandomPc, bytes]:
-    beat_bytes = uncache._UNCACHE_BEAT_BYTES
-    image_size = 16 * beat_bytes
-    placement = random_pc(
-        rng,
-        mappings=(PcMapping(uncache._MMIO_BASE, uncache._MMIO_BASE, image_size),),
-        entry_offsets=tuple(beat * beat_bytes + beat_bytes - 2 for beat in range(15)),
-        boundaries=(PcBoundary(beat_bytes, width=2, relation="within"),),
-        instruction_bytes=2,
-        same_address=True,
-        memory="mmio",
-    )
-    payload = int(uncache._CNOP).to_bytes(2, "little") * (image_size // 2)
-    return placement, payload
-
-
 def mmio_cross_beat_rvi_stream(env, rng: random.Random) -> tuple[int, int, int, bytes]:
     placement, payload = mmio_rvi_entry(rng, cross_beat=True)
     load_mmio_payload(env, payload)
@@ -248,7 +232,9 @@ def capture_accepted_mmio_instructions(env):
 
 def prepare_mmio_mixed_stream(env, rng: random.Random, *, first: str):
     """Exercise every adjacent length pair at each halfword offset without reset."""
-    payload = bytearray()
+    # Always retain startup at an 8B-tail RVC; vary the RVI startup alignment.
+    entry_offset = 6 if first == "rvc" else rng.choice((0, 2, 4, 6))
+    payload = bytearray(uncache._CNOP.to_bytes(2, "little") * (entry_offset // 2))
     instructions = []
 
     def emit(is_rvc):

@@ -74,6 +74,7 @@ src/test/python/Frontend/scripts/run_random_regression_suite.sh nightly
 | WFI 阻塞、未握手请求撤回与提交门控 | `uncache/test_instr_uncache_port_boundaries.py::test_uncache_wfi_blocks_new_acquire_and_refill_not_safe` | `test_uncache_wfi_during_a_ready_backpressure_retracts_unaccepted_request`、`test_uncache_wfi_during_mmio_commit_gate_blocks_next_request`；保留初始 WFI、pending response 的 wfiSafe、A 请求撤回和两级门控检查 |
 | flush 取消未握手的跨 8B 补取与跨页补半 | `mmio/test_mmio_fetch_flush.py::test_mmio_flush_cancels_unaccepted_8b_resend` | `test_mmio_flush_cancels_unaccepted_page_half_recheck`；两种边界均逐轮检查未握手、旧指令不交付、resending/half 清除及恢复 |
 | redirect 丢弃已接受请求的正常响应 | `mmio/test_mmio_fetch_response_handoff.py::test_mmio_backend_redirect_wins_over_uncache_response` | `test_uncache_pending_response_flushed_by_redirect`；覆盖请求刚接受、响应前随机时刻、D 与 flush 同拍和 SEND_RESP 四个窗口，检查 redirect 抑制响应交付及旧路径不交付 |
+| 8B 尾部 RVC 无补取及后续 PC 推进 | `mmio/test_mmio_fetch_boundary.py::test_mmio_adjacent_rvc_rvi_stream_preserves_pc_progress` | `test_mmio_rvc_at_8b_tail_advances_by_2b_without_second_beat`；RVC 首发实例从 8B 尾部启动，流中逐个检查尾部 RVC 交付早于下一 beat 请求 |
 
 MMIO 的 IBuffer 背压和 backend 非空两个流控入口每次执行 32～48 轮阻塞与释放，并完成至少 33 笔请求和响应。
 每轮使用随机响应延迟和保持周期，每四轮覆盖短/长响应与短/长背压的四种组合；指令流混合 RVC 与
@@ -105,3 +106,6 @@ flush 与 D 同拍、补取状态与 flush 重叠的检查统一在 pre-drive �
 相邻指令用例逐笔变化响应延迟，背压用例还对每笔首拍和补取请求施加随机保持时间，
 检查 valid、地址及属性在背压期间保持稳定，放行后只握手一次且响应晚于请求。
 最终逐条比较实际接受的 PC、指令和长度，并逐笔核对完整的请求/响应地址序列。
+RVC 首发实例固定保留 8B 尾部启动条件，RVI 首发偏移由 seed 从 0/2/4/6 字节中选择。
+两种流程都逐个检查尾部 RVC 在下一 beat 请求前交付，PC 按 2 字节推进且不产生补取；
+该检查由完整指令/请求序列及交付和请求的周期顺序共同保证。
