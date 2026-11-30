@@ -251,11 +251,19 @@ def test_mmio_cross_8b_first_beat_fault_reports_without_resend(env, fault: dict[
     assert not env.get_errors()
 
 
-@pytest.mark.parametrize("fault", [None, "corrupt", "corrupt_and_denied"])
+@pytest.mark.parametrize(
+    "fault",
+    [
+        None,
+        pytest.param("corrupt", marks=pytest.mark.funcov_bins("BIN-1110", "BIN-1112")),
+        pytest.param("corrupt_and_denied", marks=pytest.mark.funcov_bins("BIN-1110", "BIN-1113")),
+        pytest.param("denied", marks=pytest.mark.funcov_bins("BIN-1110")),
+    ],
+)
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_mmio_cross_8b_second_beat_response_modes(env, fault: str | None):
     scenario_key = "zhaoxinran/mmio/cross-8b-second-beat-response"
-    ordinal = {None: 0, "corrupt": 1, "corrupt_and_denied": 2}[fault]
+    ordinal = {None: 0, "corrupt": 1, "corrupt_and_denied": 2, "denied": 3}[fault]
     base_seed, seed, rng = scenario_rng(scenario_key, ordinal=ordinal)
     pc, first_beat, second_beat, payload = _random_cross_beat_rvi_stream(env, rng)
     latency = configure_random_mmio_latency(env, rng)
@@ -263,8 +271,8 @@ def test_mmio_cross_8b_second_beat_response_modes(env, fault: str | None):
     if fault is not None:
         env.uncache_agent.inject_response_fault_at(
             second_beat,
-            corrupt=1,
-            denied=int(fault == "corrupt_and_denied"),
+            corrupt=int(fault != "denied"),
+            denied=int(fault in {"corrupt_and_denied", "denied"}),
         )
     record_scenario(
         env,
@@ -303,13 +311,16 @@ def test_mmio_cross_8b_second_beat_response_modes(env, fault: str | None):
             pc=pc,
             expected_bit=(
                 _INSTRUCTION_ACCESS_FAULT_BIT
-                if fault == "corrupt_and_denied"
+                if fault in {"corrupt_and_denied", "denied"}
                 else _HARDWARE_ERROR_BIT
             ),
         )
     stats = env.uncache_agent.get_stats()
     assert stats.get("request_addrs", []).count(first_beat) == 1
     assert stats.get("request_addrs", []).count(second_beat) == 1
+    assert stats["request_addrs"].index(first_beat) < stats["request_addrs"].index(second_beat)
+    assert int(stats.get("corrupt_resp_count", 0)) == int(fault in {"corrupt", "corrupt_and_denied"})
+    assert int(stats.get("denied_resp_count", 0)) == int(fault in {"denied", "corrupt_and_denied"})
     assert not env.monitor.get_errors()
     assert not env.get_errors()
 
@@ -599,47 +610,15 @@ def test_mmio_redirect_cancels_wait_last_commit_before_request(env):
     )
 
 
-@pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
-def test_mmio_page_tail_rvc_delivers_before_next_page_fetch(env):
-    scenario_key = "zhaoxinran/mmio/page-tail/rvc-before-next-page"
-    base_seed, seed, rng = scenario_rng(scenario_key)
-    pc = prepare_mmio_page_tail_stream(env, scenario_rng(f"{scenario_key}/pc")[2], is_rvc=True)
-    latency = configure_random_mmio_latency(env, rng)
-    record_scenario(
-        env,
-        scenario_key,
-        base_seed=base_seed,
-        seed=seed,
-        parameters={
-            "pc": pc,
-            "latency": latency,
-            "expected_path": "rvc_delivers_before_next_page_fetch",
-        },
-    )
-    uncache._initialize_mmio_fetch(env, reset_vector=pc)
-
-    first_beat = pc & ~(uncache._UNCACHE_BEAT_BYTES - 1)
-    next_page = pc + 2
-    assert uncache._wait_for_request_addr(env, first_beat, max_cycles=8000)
-    assert uncache._wait_for_observed_pc(env, pc, max_cycles=8000)
-    stats_at_delivery = env.uncache_agent.get_stats()
-    assert next_page not in stats_at_delivery.get("request_addrs", [])
-    assert uncache._wait_for_observed_pc(env, pc + 2, max_cycles=8000)
-    observed = {
-        int(item.pc): item
-        for item in env.monitor.observations
-        if int(item.pc) in {pc, pc + 2}
-    }
-    assert bool(observed[pc].is_rvc)
-    assert bool(observed[pc + 2].is_rvc)
-    assert not env.monitor.get_errors()
-
-
 @pytest.mark.parametrize(
     "fault,expect_page_recheck",
     [
-        pytest.param({"corrupt": 1}, False, id="corrupt"),
+        pytest.param({"corrupt": 1}, False, id="corrupt", marks=pytest.mark.funcov_bins("BIN-1118")),
         pytest.param({"denied": 1}, True, id="denied"),
+        pytest.param(
+            {"corrupt": 1, "denied": 1}, False, id="corrupt-and-denied",
+            marks=pytest.mark.funcov_bins("BIN-1118"),
+        ),
     ],
 )
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
@@ -647,12 +626,14 @@ def test_mmio_page_tail_first_beat_fault_preserves_resend_contract(
     env, fault: dict[str, int], expect_page_recheck: bool
 ):
     scenario_key = "zhaoxinran/mmio/page-tail/first-beat-fault"
-    ordinal = int(bool(fault.get("denied")))
+    ordinal = 2 if fault.get("corrupt") and fault.get("denied") else int(bool(fault.get("denied")))
     base_seed, seed, rng = scenario_rng(scenario_key, ordinal=ordinal)
     pc = prepare_mmio_page_tail_stream(env, scenario_rng(f"{scenario_key}/pc", ordinal=ordinal)[2])
     latency = configure_random_mmio_latency(env, rng)
     first_beat = pc & ~(uncache._UNCACHE_BEAT_BYTES - 1)
     next_page = pc + 2
+    prev_half_samples = uncache._register_prev_half_rvi_observer(env)
+    cfvec_records = _capture_cfvec_deliveries(env)
     env.uncache_agent.inject_response_fault_at(first_beat, **fault)
     record_scenario(
         env,
@@ -683,6 +664,27 @@ def test_mmio_page_tail_first_beat_fault_preserves_resend_contract(
         assert env.monitor.exception_mark_count == 0
     else:
         assert uncache._wait_for_monitor_exception(env)
-        assert next_page not in stats.get("request_addrs", [])
+        assert next_page not in env.uncache_agent.get_stats().get("request_addrs", [])
+        env.step(32)
+        stats = env.uncache_agent.get_stats()
+        fault_response_samples = [
+            sample for sample in prev_half_samples
+            if sample["last_response_addr"] == first_beat
+        ]
+        assert stats.get("request_addrs", []).count(first_beat) == 1
         assert env.monitor.exception_mark_count > 0
+        assert fault_response_samples
+        assert not any(int(sample["need_resend"]) for sample in fault_response_samples)
+        assert not any(
+            int(sample["s0"]) or int(sample["s1"]) or int(sample["s2"])
+            for sample in fault_response_samples
+        )
+        _assert_target_exception(
+            cfvec_records,
+            pc=pc,
+            expected_bit=(
+                _INSTRUCTION_ACCESS_FAULT_BIT if fault.get("denied") else _HARDWARE_ERROR_BIT
+            ),
+        )
     assert not env.monitor.get_errors()
+    assert not env.get_errors()

@@ -59,10 +59,12 @@ src/test/python/Frontend/scripts/run_random_regression_suite.sh nightly
 
 | 场景 | 保留入口 | 合并的原入口 |
 | --- | --- | --- |
-| 跨 8B 正常 RVI | `mmio/test_mmio_fetch_boundary.py::test_mmio_cross_8b_second_beat_response_modes[None]` | `test_mmio_cross_8b_clean_rvi_requests_next_beat_and_delivers` |
+| 跨 8B 正常 RVI 及第二拍异常 | `mmio/test_mmio_fetch_boundary.py::test_mmio_cross_8b_second_beat_response_modes` | `test_mmio_cross_8b_clean_rvi_requests_next_beat_and_delivers`、`test_uncache_resend_second_beat_fault_reports_exception`；保留 clean、corrupt、denied、corrupt+denied 四种参数 |
 | 跨 8B 首拍 fault | `mmio/test_mmio_fetch_boundary.py::test_mmio_cross_8b_first_beat_fault_reports_without_resend` | `test_uncache_resend_first_beat_corrupt_suppresses_resend`、`test_uncache_resend_first_beat_combined_fault_suppresses_resend` |
 | 页尾 RVI 拼接、半指令保持及 redirect 恢复 | `uncache/test_instr_uncache_port_boundaries.py::test_uncache_page_tail_rvi_need_resend_rechecks_next_page` | `test_mmio_page_tail_rvi_rechecks_next_page_before_delivery`、`test_mmio_page_tail_rvi_preserves_half_pc_data_and_state` |
 | 非 MMIO 的 PBMT.NC 取指 | `uncache/test_instr_uncache_port_boundaries.py::test_uncache_pbmt_nc_non_mmio_uses_uncache_path` | `test_pbmt_nc_non_mmio_enters_uncache_send_path` |
 | 后端取指异常重定向及恢复 | `test_redirect_flush_recovery_scenarios.py::test_rfr_s01_fault_redirect_recovery_three_fetches` | `test_backend_fault_redirect_recovery` |
 | 首笔及后续 MMIO 请求背压、握手与交付 | `mmio/test_mmio_fetch_boundary.py::test_mmio_tl_a_backpressure_holds_request_until_accepted` | `test_uncache_a_ready_backpressure_holds_request`、`test_mmio_send_req_a_fire_enters_wait_resp_without_duplicate_request`、`test_mmio_send_req_with_ibuffer_ready_drives_tl_a` |
 | 单 beat MMIO 响应异常 | `mmio/test_mmio_fetch_boundary.py::test_mmio_single_beat_d_response_fault_is_reported` | `test_uncache_response_fault_reports_dut_exception`；保留 corrupt-only、denied-only、corrupt+denied 三种参数 |
+| 页尾首拍异常、补半与 half 状态 | `mmio/test_mmio_fetch_boundary.py::test_mmio_page_tail_first_beat_fault_preserves_resend_contract` | `test_uncache_page_tail_fault_does_not_create_half_state`；保留 corrupt、denied、corrupt+denied 三种参数，corrupt 场景检查不产生 half 状态 |
+| 页尾 RVC 交付与后续 PC 推进 | `uncache/test_instr_uncache_port_boundaries.py::test_uncache_page_tail_rvc_does_not_fetch_next_page_before_delivery` | `test_mmio_page_tail_rvc_delivers_before_next_page_fetch`；保留交付前不取下一页、多周期等待无 half 状态，以及下一页 RVC 交付检查 |

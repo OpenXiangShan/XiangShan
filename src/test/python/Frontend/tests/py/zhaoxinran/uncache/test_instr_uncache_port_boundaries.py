@@ -65,7 +65,6 @@ from tests.py.support.uncache_scenarios import (
     _register_prev_half_rvi_observer,
     _remap_sv39_page_pbmt,
     _require_first_dut_signal,
-    _wait_for_monitor_exception,
     _wait_for_observed_pc,
     _wait_for_observed_pc_sequence,
     _wait_for_request_addr,
@@ -2185,65 +2184,6 @@ def test_uncache_resend_first_beat_denied_allows_resend(env):
     assert not env.monitor.get_errors()
 
 
-@pytest.mark.parametrize(
-    "fault,exception",
-    [
-        pytest.param(
-            "corrupt",
-            "hwe",
-            marks=pytest.mark.funcov_bins("BIN-1110", "BIN-1112"),
-        ),
-        pytest.param(
-            "denied",
-            "af",
-            marks=pytest.mark.funcov_bins("BIN-1110"),
-        ),
-        pytest.param(
-            "combined",
-            "hwe",
-            marks=pytest.mark.funcov_bins("BIN-1110", "BIN-1113"),
-        ),
-    ],
-)
-@pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
-def test_uncache_resend_second_beat_fault_reports_exception(env, fault, exception):
-    scenario_key = f"zhaoxinran/uncache/resend/second-beat-{fault}"
-    base_seed, seed, rng = scenario_rng(scenario_key)
-    latency = rng.randint(1, 16)
-    pc, first_beat = prepare_mmio_cross_beat_stream(env, scenario_rng(f"{scenario_key}/pc")[2])
-    env.uncache_agent.configure(latency=latency, mmio_latency=latency)
-    env.uncache_agent.inject_response_fault_at(
-        first_beat + _UNCACHE_BEAT_BYTES,
-        corrupt=1 if fault in {"corrupt", "combined"} else 0,
-        denied=1 if fault in {"denied", "combined"} else 0,
-    )
-    record_scenario(
-        env,
-        scenario_key,
-        base_seed=base_seed,
-        seed=seed,
-        parameters={
-            "pc": pc,
-            "latency": latency,
-            "fault": fault,
-            "expected_exception": exception,
-            "expected_path": "second_beat_fault_reports_exception",
-        },
-    )
-    _initialize_mmio_fetch(env, reset_vector=pc)
-
-    assert _wait_for_request_addr(env, first_beat)
-    assert _wait_for_request_addr(env, first_beat + _UNCACHE_BEAT_BYTES)
-    assert _wait_for_resp_count(env, 2)
-    assert _wait_for_monitor_exception(env)
-    stats = env.uncache_agent.get_stats()
-
-    assert first_beat in stats.get("request_addrs", [])
-    assert (first_beat + _UNCACHE_BEAT_BYTES) in stats.get("request_addrs", [])
-    assert env.monitor.exception_mark_count > 0
-    assert not env.monitor.get_errors()
-
-
 @pytest.mark.funcov_bins(
     "BIN-417", "BIN-1101", "BIN-1115", "BIN-1116", "BIN-1119", "BIN-1120", "BIN-1121"
 )
@@ -2273,59 +2213,6 @@ def test_uncache_page_tail_rvi_need_resend_rechecks_next_page(env):
         second_latency=second_latency,
         redirect_target=redirect_target,
     )
-
-
-@pytest.mark.parametrize("denied", [0, 1], ids=["corrupt-only", "denied-and-corrupt"])
-@pytest.mark.funcov_bins("BIN-1118")
-@pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
-def test_uncache_page_tail_fault_does_not_create_half_state(env, denied):
-    scenario_key = f"zhaoxinran/uncache/page-tail/fault-no-half/{denied}"
-    base_seed, seed, rng = scenario_rng(scenario_key)
-    latency = rng.randint(1, 16)
-    pc = prepare_mmio_page_tail_stream(env, scenario_rng(f"{scenario_key}/pc")[2])
-    env.uncache_agent.configure(latency=latency, mmio_latency=latency)
-    first_beat = pc & ~(_UNCACHE_BEAT_BYTES - 1)
-    prev_half_samples = _register_prev_half_rvi_observer(env)
-    env.uncache_agent.inject_response_fault_at(
-        first_beat,
-        corrupt=1,
-        denied=denied,
-    )
-    record_scenario(
-        env,
-        scenario_key,
-        base_seed=base_seed,
-        seed=seed,
-        parameters={
-            "pc": pc,
-            "latency": latency,
-            "denied": denied,
-            "expected_path": "fault_does_not_create_half_state",
-        },
-    )
-    _initialize_mmio_fetch(env, reset_vector=pc)
-
-    assert _wait_for_request_addr(env, first_beat, max_cycles=5000)
-    assert _wait_for_resp_delta(env, env.uncache_agent, max_cycles=5000)
-    assert _wait_for_monitor_exception(env, max_cycles=5000)
-    env.step(32)
-    stats = env.uncache_agent.get_stats()
-    fault_response_samples = [
-        sample
-        for sample in prev_half_samples
-        if sample["last_response_addr"] == first_beat
-    ]
-
-    assert stats.get("request_addrs", []).count(first_beat) == 1
-    assert int(stats.get("corrupt_resp_count", 0)) == 1
-    assert int(stats.get("denied_resp_count", 0)) == denied
-    assert fault_response_samples
-    assert not any(int(sample["need_resend"]) for sample in fault_response_samples)
-    assert not any(
-        int(sample["s0"]) or int(sample["s1"]) or int(sample["s2"])
-        for sample in fault_response_samples
-    )
-    assert not env.monitor.get_errors()
 
 
 @pytest.mark.funcov_bins("BIN-1122")
@@ -2488,6 +2375,10 @@ def test_uncache_page_tail_rvc_does_not_fetch_next_page_before_delivery(env):
         "reason": "RVC page-tail response unexpectedly asserted needResend",
         "samples": rvc_window,
     }
+    assert _wait_for_observed_pc(env, next_page, max_cycles=8000)
+    next_observed = next(obs for obs in env.monitor.observations if int(obs.pc) == next_page)
+    assert int(next_observed.instr) == _ADDI_X0_X0_0
+    assert bool(next_observed.is_rvc)
     assert not env.monitor.get_errors()
 
 
