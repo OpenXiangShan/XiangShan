@@ -41,14 +41,19 @@ class StdFreeList(
   //
   // free committed instructions' `old_pdest` reg
   //
-  val freePtr = VecInit(Seq.tabulate(commitWidth)(i => tailPtr + PopCount(io.freeReq.take(i))))
+  // First pack this cycle's freed tags by rank. Decode each possible
+  // tail offset in parallel, including wraparound for non-power-of-two lists.
+  val freeCount = PopCount(io.freeReq)
+  val freeRank = (0 until commitWidth).map(i => PopCount(io.freeReq.take(i)))
+  val packedFree = (0 until commitWidth).map { rank =>
+    Mux1H((rank until commitWidth).map(i => (io.freeReq(i) && freeRank(i) === rank.U) -> io.freePhyReg(i)))
+  }
   for (i <- 0 until freeListSize) {
-    val freeReqOH = VecInit(io.freeReq.zipWithIndex.map { case (w, idx) =>
-      w && freePtr(idx).value === i.U
-    })
-    val freePhyReg = Mux1H(freeReqOH, io.freePhyReg)
-    when(freeReqOH.asUInt.orR) {
-      freeList(i) := freePhyReg
+    val writeSel = (0 until commitWidth).map { rank =>
+      tailPtr.value === Math.floorMod(i - rank, freeListSize).U && freeCount > rank.U
+    }
+    when(writeSel.reduce(_ || _)) {
+      freeList(i) := Mux1H(writeSel, packedFree)
     }
   }
   for (i <- 0 until commitWidth) {
@@ -58,7 +63,7 @@ class StdFreeList(
     XSDebug(io.freeReq(i), p"req#$i free physical reg: ${io.freePhyReg(i)}\n")
   }
 
-  tailPtrNext := tailPtr + PopCount(io.freeReq)
+  tailPtrNext := tailPtr + freeCount
   tailPtr := tailPtrNext
 
   //
