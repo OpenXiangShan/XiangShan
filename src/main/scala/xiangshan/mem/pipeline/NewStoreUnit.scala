@@ -626,10 +626,9 @@ class StoreUnitS2(param: ExeUnitParams)(
   val afInaccessible = uop.exceptionVec(storeAccessFault) || pmpInaccessible
   val afVectorUncache = isVector && isUncache
   val afCboUncache = isCbo && isUncache
-  val afUnalignMMIO = isMMIO && !align
 
-  val af = afInaccessible || afVectorUncache || afCboUncache || afUnalignMMIO
-  val am = !align && isScalar && isNC && !pmpInaccessible
+  val af = afInaccessible || afVectorUncache || afCboUncache
+  val am = !align && isScalar && (isNC || isMMIO) && !pmpInaccessible
   val hasException = in.hasException.get || af || am
 
   // DCache
