@@ -809,7 +809,9 @@ class PtwCache()(implicit p: Parameters) extends XSModule with HasPtwConst with 
   }
   io.resp.bits.stage1.pteidx := UIntToOH(idx).asBools
   io.resp.bits.stage1.not_super := Mux(resp_res.l0.hit, true.B, false.B)
-  io.resp.bits.stage1.not_merge := false.B
+  // As in contiguous_pte_to_merge_ptwResp, do not merge the other lanes for VS-stage or two-stage requests:
+  // l0HitValid marks every lane valid for them, since onlypf is only set without two-stage translation
+  io.resp.bits.stage1.not_merge := stageResp.bits.req_info.hasS2xlate()
   io.resp.valid := stageResp.valid
   XSError(stageResp.valid && resp_res.l0.hit && resp_res.sp.hit, "normal page and super page both hit")
 
