@@ -60,7 +60,9 @@ class PTWRepeater(Width: Int = 1, FenceDelay: Int)(implicit p: Parameters) exten
   val resp = RegEnable(ptw.resp.bits, ptw.resp.fire)
   val haveOne = BoolStopWatch(req_in.fire, tlb.resp.fire || flush)
   val sent = BoolStopWatch(ptw.req(0).fire, req_in.fire || flush)
-  val recv = BoolStopWatch(ptw.resp.fire && haveOne, req_in.fire || flush)
+  val respTagMatch = req.vpn(vpnLen - 1, sectortlbwidth) === ptw.resp.bits.s1.entry.tag
+  val recv = BoolStopWatch(ptw.resp.fire && haveOne && respTagMatch,
+    tlb.resp.fire || flush || !haveOne)
 
   req_in.ready := !haveOne
   ptw.req(0).valid := haveOne && !sent
@@ -68,7 +70,7 @@ class PTWRepeater(Width: Int = 1, FenceDelay: Int)(implicit p: Parameters) exten
 
   tlb.resp.bits := resp
   tlb.resp.valid := haveOne && recv
-  ptw.resp.ready := !recv
+  ptw.resp.ready := !recv || !haveOne
 
   XSPerfAccumulate("req_count", ptw.req(0).fire)
   XSPerfAccumulate("tlb_req_cycle", BoolStopWatch(req_in.fire, tlb.resp.fire || flush))
@@ -79,7 +81,7 @@ class PTWRepeater(Width: Int = 1, FenceDelay: Int)(implicit p: Parameters) exten
   XSDebug(io.ptw.req(0).valid || io.ptw.resp.valid, p"ptw: ${ptw}\n")
   assert(!RegNext(recv && io.ptw.resp.valid, init = false.B), "re-receive ptw.resp")
   XSError(io.ptw.req(0).valid && io.ptw.resp.valid && !flush, "ptw repeater recv resp when sending")
-  XSError(io.ptw.resp.valid && (req.vpn =/= io.ptw.resp.bits.s1.entry.tag), "ptw repeater recv resp with wrong tag")
+  XSError(io.tlb.resp.valid && (req.vpn(vpnLen - 1, sectortlbwidth) =/= io.tlb.resp.bits.s1.entry.tag), "ptw repeater sends resp with wrong tag")
   XSError(io.ptw.resp.valid && !io.ptw.resp.ready, "ptw repeater's ptw resp back, but not ready")
 }
 
@@ -112,8 +114,11 @@ class PTWRepeaterNB(Width: Int = 1, passReady: Boolean = false, FenceDelay: Int)
 
   // ptw -> repeater -> tlb
   val resp = RegEnable(ptw.resp.bits, ptw.resp.fire)
-  val recv = BoolStopWatch(ptw.resp.fire, tlb.resp.fire || flush)
-  ptw.resp.ready := !recv || { if (passReady) tlb.resp.ready else false.B }
+  val inflight = BoolStopWatch(ptw.req(0).fire, tlb.resp.fire || flush)
+  val respTagMatch = req.vpn(vpnLen - 1, sectortlbwidth) === ptw.resp.bits.s1.entry.tag
+  val recv = BoolStopWatch(ptw.resp.fire && inflight && respTagMatch,
+    tlb.resp.fire || flush || !inflight)
+  ptw.resp.ready := !recv || !inflight || { if (passReady) tlb.resp.ready else false.B }
   tlb.resp.valid := recv
   tlb.resp.bits := resp
 
