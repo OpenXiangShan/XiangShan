@@ -89,6 +89,23 @@ class exception_redirect_replay_handler extends uvm_object;
         best_redirect = redirect_from_event(best);
         if (cand_redirect.rob_key.flag == best_redirect.rob_key.flag &&
             cand_redirect.rob_key.value == best_redirect.rob_key.value) begin
+            bit cand_self, best_self;
+            bit cand_nack, best_nack;
+            // 中文注释：同 ROB 的 After/Self 不是重复恢复，先完成更大的冲刷范围。
+            cand_self = rob_order_util::rob_need_flush(cand_redirect.rob_key, cand_redirect);
+            best_self = rob_order_util::rob_need_flush(best_redirect.rob_key, best_redirect);
+            if (cand_self != best_self) return cand_self;
+            // 同强范围保留真实 NACK 来源，最终 accept 才能复用已有一次性提权。
+            if (cand_self &&
+                candidate.source == MEMBLOCK_WB_EVENT_SOURCE_MEMORY_VIOLATION &&
+                best.source == MEMBLOCK_WB_EVENT_SOURCE_MEMORY_VIOLATION &&
+                candidate.has_uid && best.has_uid && candidate.uid == best.uid &&
+                candidate.has_dynamic_epoch && best.has_dynamic_epoch &&
+                candidate.dynamic_epoch == best.dynamic_epoch) begin
+                cand_nack = candidate.rollback_subtype == MEMBLOCK_ROLLBACK_SUBTYPE_UNCACHE_NACK;
+                best_nack = best.rollback_subtype == MEMBLOCK_ROLLBACK_SUBTYPE_UNCACHE_NACK;
+                if (cand_nack != best_nack) return cand_nack;
+            end
             return candidate.port_id < best.port_id;
         end
         return rob_order_util::rob_is_after(best_redirect.rob_key, cand_redirect.rob_key);
@@ -202,7 +219,10 @@ class exception_redirect_replay_handler extends uvm_object;
             if (event_is_redirect(wb_item)) begin
                 if (wb_item.has_rob &&
                     wb_item.rob_key.flag == redirect.rob_key.flag &&
-                    wb_item.rob_key.value == redirect.rob_key.value) begin
+                    wb_item.rob_key.value == redirect.rob_key.value &&
+                    (rob_order_util::rob_need_flush(redirect.rob_key, redirect) ||
+                     !rob_order_util::rob_need_flush(wb_item.rob_key, wb_item.redirect))) begin
+                    // 中文注释：After 不覆盖同 ROB 的 Self，后者必须完整保留待下一次单飞。
                     continue;
                 end
                 if (wb_item.has_rob &&
@@ -280,7 +300,20 @@ class exception_redirect_replay_handler extends uvm_object;
         end
 
         if (memblock_sync_pkg::backend_cycle_mode && data.backend_redirect_reserved) begin
-            events.push_back(data.backend_reserved_redirect);
+            wb_event = data.backend_reserved_redirect;
+            if ((wb_event.has_control_seq && wb_event.control_reset_epoch !=
+                    memblock_sync_pkg::get_l2tlb_current_reset_epoch()) ||
+                !data.memory_violation_event_is_current(wb_event)) begin
+                if (wb_event.has_control_seq && wb_event.redirect_intent_id != 0) begin
+                    // 内部 memory violation 没有 intent waiter，直接回收，避免 canceled 表阻塞 drain。
+                    if (wb_event.source == MEMBLOCK_WB_EVENT_SOURCE_MEMORY_VIOLATION)
+                        data.retire_redirect_intent(wb_event.redirect_intent_id);
+                    else data.mark_redirect_intent_canceled(wb_event.redirect_intent_id);
+                end
+                data.backend_redirect_reserved = 1'b0;
+            end else begin
+                events.push_back(wb_event);
+            end
         end
         while (data.pop_feedback_event(wb_event)) begin
             if (event_is_redirect(wb_event)) begin
@@ -296,14 +329,16 @@ class exception_redirect_replay_handler extends uvm_object;
                     `uvm_fatal("REDIRECT_INTENT",
                                "redirect event reached recovery without control metadata")
                 end
-                if (wb_event.control_reset_epoch != current_reset_epoch) begin
+                if (wb_event.control_reset_epoch != current_reset_epoch ||
+                    !data.memory_violation_event_is_current(wb_event)) begin
                     `uvm_info("REDIRECT_INTENT",
-                              $sformatf("drop stale redirect intent id=%0d reset=%0d current=%0d",
+                              $sformatf("drop stale redirect identity id=%0d reset=%0d current=%0d",
                                         wb_event.redirect_intent_id,
                                         wb_event.control_reset_epoch,
                                         current_reset_epoch), UVM_LOW)
-                    data.mark_redirect_intent_canceled(
-                        wb_event.redirect_intent_id);
+                    if (wb_event.source == MEMBLOCK_WB_EVENT_SOURCE_MEMORY_VIOLATION)
+                        data.retire_redirect_intent(wb_event.redirect_intent_id);
+                    else data.mark_redirect_intent_canceled(wb_event.redirect_intent_id);
                     continue;
                 end
                 if (wb_event.control_eligible_seq > current_service_cycle) begin
@@ -344,6 +379,9 @@ class exception_redirect_replay_handler extends uvm_object;
                 return;
             end
             if (!data.active_redirect.valid) begin
+                // 中文注释：legacy在最终接受时提权，与backend发布入口互斥；
+                // 必须先于flush建立，保持旧动态身份供原重发继承逻辑校验。
+                void'(data.apply_uncache_retry_boost(redirect_event));
                 data.request_redirect_flush(redirect);
                 data.push_redirect_drive(redirect);
                 if (redirect_event.source == MEMBLOCK_WB_EVENT_SOURCE_REDIRECT) begin

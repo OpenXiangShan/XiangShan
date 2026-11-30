@@ -62,9 +62,11 @@ class memblock_rm_dut_writeback_observer extends uvm_object;
     bit running;
     bit previous_reset_backend_done;
     writeback_record_q_t writeback_history_q;
-    // STA0按ROB key索引，CMO查询不逐次扫描所有Load/Store写回历史。
+    // 各类写回按完整ROB key索引，避免每次扫描全场历史。
     writeback_record_q_t load_history_by_rob[bit [MEMBLOCK_ROB_VALUE_W:0]];
     writeback_record_q_t sta0_history_by_rob[bit [MEMBLOCK_ROB_VALUE_W:0]];
+    // 中文注释：CMO前置fault可来自STA0/1；独立ROB局部历史不改变普通MMIO的STA0合同。
+    writeback_record_q_t cmo_sta_history_by_rob[bit [MEMBLOCK_ROB_VALUE_W:0]];
     // 已被RM唯一消费的CMO终态摘要，仅按物理ROB key索引；复用时由live owner优先替换。
     typedef struct packed {
         bit valid;
@@ -78,6 +80,22 @@ class memblock_rm_dut_writeback_observer extends uvm_object;
     } cmo_terminal_audit_t;
     cmo_terminal_audit_t cmo_terminal_by_rob[bit [MEMBLOCK_ROB_VALUE_W:0]];
     int unsigned cmo_late_error_count;
+    // 中文注释：全部WB lane处理完才由run发布已封闭采样号，空拍同样推进；
+    // clear_history清零，reset身份隔离旧运行，MMIO查询不得借全局当前sample作水位。
+    longint unsigned sample_watermark;
+    longint unsigned sample_reset_epoch;
+    // 中文注释：普通MMIO成功比较后按完整物理ROB保存原选中记录、冻结C和reset。
+    // 最多2^(ROB宽度+1)=512项；新owner成功消费时替换该key，reset全部删除。
+    // ownerless_audit_open为1时无归属尾拍报错；明确新owner后关闭，但已冻结同owner重复仍报错。
+    typedef struct packed {
+        writeback_record_t completion;
+        longint unsigned commit_sample;
+        longint unsigned reset_epoch;
+        bit ownerless_audit_open;
+    } mmio_terminal_audit_t;
+    mmio_terminal_audit_t mmio_terminal_by_rob[bit [MEMBLOCK_ROB_VALUE_W:0]];
+    // 中文注释：普通MMIO额外完成的独立错误计数，仅report递增、reset清零，不继承CMO豁免。
+    int unsigned mmio_late_error_count;
     longint unsigned writeback_count;
     longint unsigned unknown_valid_count;
 
@@ -108,8 +126,12 @@ class memblock_rm_dut_writeback_observer extends uvm_object;
     function void clear_history();
         writeback_history_q.delete();
         sta0_history_by_rob.delete();
+        cmo_sta_history_by_rob.delete();
         load_history_by_rob.delete();
         cmo_terminal_by_rob.delete(); cmo_late_error_count=0;
+        mmio_terminal_by_rob.delete(); mmio_late_error_count=0;
+        sample_watermark=0;
+        sample_reset_epoch=memblock_sync_pkg::get_l2tlb_current_reset_epoch();
         writeback_count = 0;
         unknown_valid_count = 0;
     endfunction:clear_history
@@ -335,7 +357,9 @@ class memblock_rm_dut_writeback_observer extends uvm_object;
         int unsigned instance_flush;
         data=common_data_transaction::m_inst;
         if(!completion.valid || !completion.owner_valid || completion.source_kind!=RM_WB_SOURCE_STA ||
-           completion.lane!=0 || !completion.exception_valid || !completion.rob_flag_valid || data==null ||
+           !(completion.lane inside {0,1}) ||
+           (completion.lane!=0 && (completion.exception_vec===24'b0 || $isunknown(completion.exception_vec))) ||
+           !completion.exception_valid || !completion.rob_flag_valid || data==null ||
            !data.is_valid_uid(completion.owner_uid)) return 0;
         status_v=data.get_status(completion.owner_uid); main_tr=data.get_main_transaction(completion.owner_uid);
         if(status_v==null || main_tr==null || main_tr.op_class!=MEMBLOCK_OP_CLASS_CBO ||
@@ -355,12 +379,53 @@ class memblock_rm_dut_writeback_observer extends uvm_object;
         terminal_v.fu_op_type=main_tr.fuOpType;
         cmo_terminal_by_rob[key]=terminal_v;
         // 注册只发生一次：补查该ROB在RM排到此UID之前已采到的尾拍，避免程序cursor较慢漏审。
-        if(sta0_history_by_rob.exists(key)) begin
-            foreach(sta0_history_by_rob[key][i])
-                if(sta0_history_by_rob[key][i].sample_seq>completion.sample_seq)
-                    audit_cmo_sta0(sta0_history_by_rob[key][i]);
+        if(cmo_sta_history_by_rob.exists(key)) begin
+            foreach(cmo_sta_history_by_rob[key][i])
+                if(cmo_sta_history_by_rob[key][i].sample_seq>completion.sample_seq)
+                    audit_cmo_sta0(cmo_sta_history_by_rob[key][i]);
+            // 只释放本次已消费owner及经审计的无归属尾拍，保留同ROB其他待比较owner。
+            for(int index=int'(cmo_sta_history_by_rob[key].size())-1;index>=0;index--)
+                if(!cmo_sta_history_by_rob[key][index].owner_valid ||
+                   (cmo_sta_history_by_rob[key][index].owner_uid==completion.owner_uid &&
+                    cmo_sta_history_by_rob[key][index].owner_dynamic_epoch==completion.owner_dynamic_epoch))
+                    cmo_sta_history_by_rob[key].delete(index);
+            if(cmo_sta_history_by_rob[key].size()==0) cmo_sta_history_by_rob.delete(key);
         end
         return 1;
+    endfunction
+
+    // 抽象职责：只读判定fault后的STA0正常尾拍是否具有原终态完整来源；查询与增量审计共用。
+    function bit cmo_fault_tail_matches(input writeback_record_t completion,
+        input writeback_record_t record, input memblock_sq_key_t sq,
+        input int unsigned sta_issue_epoch, input int unsigned replay_seq,
+        input int unsigned expected_instance_flush, input bit [8:0] fu_op_type);
+        common_data_transaction data;
+        status_transaction status_v;
+        main_control_transaction main_tr;
+        memblock_uid_t live_uid;
+        memblock_rob_key_t rob_key;
+        int unsigned instance_flush;
+        data=common_data_transaction::m_inst;
+        rob_key='{flag:completion.rob_flag,value:completion.rob_value};
+        if(completion.exception_vec===24'b0 || $isunknown(completion.exception_vec) ||
+           record.source_kind!=RM_WB_SOURCE_STA || record.lane!=0 ||
+           !record.exception_valid || record.exception_vec!==24'b0 ||
+           record.sample_seq<=completion.sample_seq ||
+           (record.owner_valid && (record.owner_uid!=completion.owner_uid ||
+            record.owner_dynamic_epoch!=completion.owner_dynamic_epoch)) || data==null ||
+           data.lookup_active_uid_by_rob(rob_key,live_uid) ||
+           !data.is_valid_uid(completion.owner_uid)) return 0;
+        status_v=data.get_status(completion.owner_uid); main_tr=data.get_main_transaction(completion.owner_uid);
+        return status_v!=null && main_tr!=null && !status_v.active && status_v.terminal_done &&
+            status_v.fault && status_v.sta_fault && status_v.sta_writeback &&
+            status_v.dynamic_epoch==completion.owner_dynamic_epoch && status_v.get_rob_key()==rob_key &&
+            status_v.sqIdx_flag==sq.flag && status_v.sqIdx_value==sq.value &&
+            status_v.sta_issue_epoch==sta_issue_epoch && status_v.replay_seq==replay_seq &&
+            status_v.get_target_instance_flush_epoch(MEMBLOCK_ISSUE_TARGET_STA,instance_flush) &&
+            instance_flush==expected_instance_flush && main_tr.op_class==MEMBLOCK_OP_CLASS_CBO &&
+            main_tr.fuOpType==fu_op_type && status_v.exception_vec!=0 &&
+            record.sample_flush_epoch>=completion.sample_flush_epoch &&
+            record.sample_flush_epoch==memblock_sync_pkg::dispatch_flush_epoch;
     endfunction
 
     // 抽象职责：对已消费CMO后的真实STA0逐事件检查。fault后的唯一normal尾拍不算第二次架构完成，
@@ -369,12 +434,10 @@ class memblock_rm_dut_writeback_observer extends uvm_object;
         common_data_transaction data;
         cmo_terminal_audit_t terminal_v;
         status_transaction status_v;
-        main_control_transaction main_tr;
         memblock_uid_t live_uid;
         memblock_rob_key_t rob_key;
         bit [MEMBLOCK_ROB_VALUE_W:0] key;
-        int unsigned instance_flush;
-        if(!record.valid || record.source_kind!=RM_WB_SOURCE_STA || record.lane!=0 ||
+        if(!record.valid || record.source_kind!=RM_WB_SOURCE_STA || !(record.lane inside {0,1}) ||
            !record.rob_flag_valid) return;
         key={record.rob_flag,record.rob_value};
         if(!cmo_terminal_by_rob.exists(key)) return;
@@ -394,25 +457,10 @@ class memblock_rm_dut_writeback_observer extends uvm_object;
                 cmo_terminal_by_rob.delete(key); return;
             end
         end
-        if(terminal_v.completion.exception_vec!=0 && record.exception_valid &&
-           record.exception_vec===24'b0 && !terminal_v.late_normal_seen && data!=null &&
-           !data.lookup_active_uid_by_rob(rob_key,live_uid) &&
-           data.is_valid_uid(terminal_v.completion.owner_uid)) begin
-            status_v=data.get_status(terminal_v.completion.owner_uid);
-            main_tr=data.get_main_transaction(terminal_v.completion.owner_uid);
-            if(status_v!=null && main_tr!=null && !status_v.active && status_v.terminal_done &&
-               status_v.fault && status_v.sta_fault && status_v.sta_writeback &&
-               status_v.dynamic_epoch==terminal_v.completion.owner_dynamic_epoch &&
-               status_v.get_rob_key()==rob_key && status_v.sqIdx_flag==terminal_v.sq.flag &&
-               status_v.sqIdx_value==terminal_v.sq.value &&
-               status_v.sta_issue_epoch==terminal_v.sta_issue_epoch && status_v.replay_seq==terminal_v.replay_seq &&
-               status_v.get_target_instance_flush_epoch(MEMBLOCK_ISSUE_TARGET_STA,instance_flush) &&
-               instance_flush==terminal_v.instance_flush_epoch && main_tr.op_class==MEMBLOCK_OP_CLASS_CBO &&
-               main_tr.fuOpType==terminal_v.fu_op_type && status_v.exception_vec!=0 &&
-               record.sample_flush_epoch>=terminal_v.completion.sample_flush_epoch &&
-               record.sample_flush_epoch==memblock_sync_pkg::dispatch_flush_epoch) begin
-                terminal_v.late_normal_seen=1; cmo_terminal_by_rob[key]=terminal_v; return;
-            end
+        if(!terminal_v.late_normal_seen && cmo_fault_tail_matches(terminal_v.completion,record,
+            terminal_v.sq,terminal_v.sta_issue_epoch,terminal_v.replay_seq,
+            terminal_v.instance_flush_epoch,terminal_v.fu_op_type)) begin
+            terminal_v.late_normal_seen=1; cmo_terminal_by_rob[key]=terminal_v; return;
         end
         report_cmo_audit_error($sformatf(
             "已消费CMO收到非法重复STA0 uid=%0d epoch=%0d rob=%0d/%0d terminal=%0d duplicate=%0d exception=0x%0h",
@@ -420,14 +468,154 @@ class memblock_rm_dut_writeback_observer extends uvm_object;
             record.rob_flag,record.rob_value,terminal_v.completion.sample_seq,record.sample_seq,record.exception_vec));
     endfunction
 
+    // 抽象职责：比较适配层验证唯一原始STA0的必要元信息，不按payload删候选。
+    // exception_vec保留四态，交RM与独立期望作!==比较；debugMMIO已知0也合法。
+    function bit mmio_sta0_metadata_matches(input writeback_record_t record,
+        input memblock_uid_t uid, input memblock_rob_key_t rob_key,
+        input int unsigned dynamic_epoch, input longint unsigned commit_sample);
+        return record.valid && record.source_kind==RM_WB_SOURCE_STA && record.lane==0 &&
+            record.rob_valid && record.rob_flag_valid && !record.rob_value_only_without_flag &&
+            record.rob_flag===rob_key.flag && record.rob_value===rob_key.value &&
+            record.owner_valid && record.owner_uid==uid && record.owner_dynamic_epoch==dynamic_epoch &&
+            record.sample_seq!=0 && record.sample_seq<=commit_sample &&
+            record.exception_valid && record.trigger_valid && record.flush_pipe_valid && record.debug_valid &&
+            record.flush_pipe===1'b0 && record.debug_is_ncio===1'b0 &&
+            !$isunknown(record.debug_is_mmio);
+    endfunction
+
+    // 抽象职责：只对同ROB局部历史统计全部冻结同owner STA0，不依赖CMO flush代际。
+    // 水位未覆盖冻结C只pending；封闭后零条/重复/晚交/坏元信息均严格失败。
+    function bit read_mmio_sta0_by_rob(input memblock_rob_key_t rob_key,
+        input memblock_uid_t uid, input int unsigned dynamic_epoch,
+        input longint unsigned commit_sample, input longint unsigned reset_epoch,
+        output writeback_record_t record, output bit pending, output string detail);
+        bit [MEMBLOCK_ROB_VALUE_W:0] key;
+        int unsigned match_count;
+        record='0; pending=0; detail=""; match_count=0; key={rob_key.flag,rob_key.value};
+        if(commit_sample==0 || reset_epoch!=memblock_sync_pkg::get_l2tlb_current_reset_epoch()) begin
+            detail="MMIO Store冻结提交/reset身份无效"; return 0;
+        end
+        if(reset_epoch!=sample_reset_epoch || sample_watermark<commit_sample) begin
+            pending=1; detail="等待MMIO Store完整WB采样水位"; return 0;
+        end
+        if(sta0_history_by_rob.exists(key)) begin
+            foreach(sta0_history_by_rob[key][i]) begin
+                if(sta0_history_by_rob[key][i].owner_valid &&
+                   sta0_history_by_rob[key][i].owner_uid==uid &&
+                   sta0_history_by_rob[key][i].owner_dynamic_epoch==dynamic_epoch) begin
+                    record=sta0_history_by_rob[key][i]; match_count++;
+                end
+            end
+        end
+        // 不按C、响应消费号、flush或异常筛掉早期/额外记录；C后第二条同样重复。
+        if(match_count!=1) begin
+            detail=match_count==0 ? "MMIO Store封闭提交边界缺少同owner STA0" : "MMIO Store最终STA0重复";
+            return 0;
+        end
+        if(!mmio_sta0_metadata_matches(record,uid,rob_key,dynamic_epoch,commit_sample)) begin
+            detail="MMIO Store STA0元信息无效或晚于冻结提交"; return 0;
+        end
+        return 1;
+    endfunction
+
+    // 抽象职责：全部lane采样结束后发布封闭边界，供生产run及软件组合测试共用。
+    function void publish_sample_watermark(input longint unsigned sample);
+        sample_reset_epoch=memblock_sync_pkg::get_l2tlb_current_reset_epoch();
+        sample_watermark=sample;
+    endfunction
+
+    virtual function void report_mmio_audit_error(input string detail);
+        mmio_late_error_count++;
+        `uvm_error("RM_MMIO_LATE_COMPLETION",detail)
+    endfunction
+
+    // 抽象职责：逐STA0审计普通MMIO额外完成。历史回放只读冻结owner；
+    // 实时可读当拍active map交接无owner审计段，永不回填raw owner或issue。
+    // 裸ROB无法识别新owner活跃时全部可见信息恰相同的伪装旧输出，不能声称证明原attempt。
+    function void audit_mmio_sta0(input writeback_record_t record, input bit historical=0);
+        bit [MEMBLOCK_ROB_VALUE_W:0] key;
+        mmio_terminal_audit_t terminal_v;
+        common_data_transaction data;
+        memblock_uid_t live_uid;
+        status_transaction live_status;
+        if(!record.valid || record.source_kind!=RM_WB_SOURCE_STA || record.lane!=0 ||
+           !record.rob_valid || !record.rob_flag_valid || $isunknown({record.rob_flag,record.rob_value})) return;
+        key={record.rob_flag,record.rob_value};
+        if(!mmio_terminal_by_rob.exists(key)) return;
+        terminal_v=mmio_terminal_by_rob[key];
+        if(terminal_v.reset_epoch!=memblock_sync_pkg::get_l2tlb_current_reset_epoch()) return;
+        // 已冻结同owner的额外记录最先判错：不能被当前新owner或历史交接豁免。
+        if(record.owner_valid && record.owner_uid==terminal_v.completion.owner_uid &&
+           record.owner_dynamic_epoch==terminal_v.completion.owner_dynamic_epoch) begin
+            report_mmio_audit_error($sformatf("已消费MMIO重复STA0 uid=%0d epoch=%0d rob=%0d/%0d selected=%0d extra=%0d C=%0d",
+                record.owner_uid,record.owner_dynamic_epoch,record.rob_flag,record.rob_value,
+                terminal_v.completion.sample_seq,record.sample_seq,terminal_v.commit_sample));
+            return;
+        end
+        // 更早ownerless无可靠生命周期上界，不追溯补贴UID；明确列为接口可观测边界。
+        if(record.sample_seq<=terminal_v.completion.sample_seq) return;
+        if(record.owner_valid) terminal_v.ownerless_audit_open=0;
+        else if(!historical) begin
+            data=common_data_transaction::m_inst;
+            if(data!=null && data.lookup_active_uid_by_rob(
+                '{flag:record.rob_flag,value:record.rob_value},live_uid)) begin
+                live_status=data.get_status(live_uid);
+                if(live_status!=null && (live_uid!=terminal_v.completion.owner_uid ||
+                   live_status.dynamic_epoch!=terminal_v.completion.owner_dynamic_epoch))
+                    terminal_v.ownerless_audit_open=0;
+            end
+        end
+        mmio_terminal_by_rob[key]=terminal_v;
+        if(!record.owner_valid && terminal_v.ownerless_audit_open)
+            report_mmio_audit_error($sformatf("已消费MMIO后无owner STA0来源未证明 rob=%0d/%0d sample=%0d C=%0d",
+                record.rob_flag,record.rob_value,record.sample_seq,terminal_v.commit_sample));
+    endfunction
+
+    // 抽象职责：成功比较后登记原选择记录与冻结提交身份，并按sample顺序补查同ROB历史。
+    // 原记录仅跳过一次；新owner交接不能掩盖历史中已冻结同owner的任何额外完成。
+    function bit mark_mmio_completion_consumed(input writeback_record_t completion,
+        input longint unsigned commit_sample, input longint unsigned reset_epoch);
+        bit [MEMBLOCK_ROB_VALUE_W:0] key;
+        mmio_terminal_audit_t terminal_v;
+        writeback_record_q_t history;
+        bit completion_seen;
+        if(reset_epoch!=memblock_sync_pkg::get_l2tlb_current_reset_epoch() ||
+           reset_epoch!=sample_reset_epoch || sample_watermark<commit_sample ||
+           !mmio_sta0_metadata_matches(completion,completion.owner_uid,
+               '{flag:completion.rob_flag,value:completion.rob_value},completion.owner_dynamic_epoch,commit_sample)) return 0;
+        key={completion.rob_flag,completion.rob_value};
+        if(mmio_terminal_by_rob.exists(key) &&
+           mmio_terminal_by_rob[key].completion.owner_uid==completion.owner_uid &&
+           mmio_terminal_by_rob[key].completion.owner_dynamic_epoch==completion.owner_dynamic_epoch) return 0;
+        // 登记必须以同ROB历史中全字段四态相等的原记录为证据；缺失不得创建或替换摘要。
+        if(!sta0_history_by_rob.exists(key)) return 0;
+        history=sta0_history_by_rob[key];
+        completion_seen=0;
+        foreach(history[i]) begin
+            if(history[i]===completion) begin completion_seen=1; break; end
+        end
+        if(!completion_seen) return 0;
+        terminal_v='0; terminal_v.completion=completion; terminal_v.commit_sample=commit_sample;
+        terminal_v.reset_epoch=reset_epoch; terminal_v.ownerless_audit_open=1;
+        mmio_terminal_by_rob[key]=terminal_v;
+        completion_seen=0;
+        history.sort() with (item.sample_seq);
+        foreach(history[i]) begin
+            if(!completion_seen && history[i]===completion) completion_seen=1;
+            else audit_mmio_sta0(history[i],1);
+        end
+        return 1;
+    endfunction
+
     function void sample_and_enqueue(input bit [1:0] source_kind,
                                      input int unsigned lane);
         writeback_record_t record;
         common_data_transaction owner_data;
+        main_control_transaction owner_main;
         memblock_rob_map_key_t owner_key;
         memblock_uid_t owner_uid;
         if (sample_lane(source_kind, lane, record)) begin
-            // 采样当拍冻结动态owner，ROB环绕或同flush epoch复用不能冒充旧STA0。
+            // 仅冻结采样当拍可见owner；裸ROB本身不能证明隐藏原attempt，查询不事后重标。
             owner_data=common_data_transaction::m_inst;
             owner_key={record.rob_flag,record.rob_value};
             if(record.rob_valid && record.rob_flag_valid && owner_data!=null &&
@@ -441,12 +629,28 @@ class memblock_rm_dut_writeback_observer extends uvm_object;
                 end
             end
             audit_cmo_sta0(record);
+            audit_mmio_sta0(record);
             writeback_history_q.push_back(record);
             if (record.source_kind == RM_WB_SOURCE_LDA && record.rob_valid && record.rob_flag_valid)
                 load_history_by_rob[{record.rob_flag,record.rob_value}].push_back(record);
-            if (record.source_kind == RM_WB_SOURCE_STA && record.lane == 0 &&
-                record.rob_valid && record.rob_flag_valid)
-                sta0_history_by_rob[{record.rob_flag, record.rob_value}].push_back(record);
+            if (record.source_kind == RM_WB_SOURCE_STA && record.rob_valid && record.rob_flag_valid) begin
+                if(record.lane==0) sta0_history_by_rob[{record.rob_flag, record.rob_value}].push_back(record);
+                // 新owner不能删掉RM尚未消费的旧owner证据；查询仍只遍历一个物理ROB的局部历史。
+                // 已消费记录由终态摘要承担后续审计，登记后从局部队列释放。
+                if(record.owner_valid) owner_main=owner_data.get_main_transaction(record.owner_uid);
+                if(record.owner_valid && owner_main!=null && owner_main.op_class==MEMBLOCK_OP_CLASS_CBO) begin
+                    bit [MEMBLOCK_ROB_VALUE_W:0] cmo_key;
+                    cmo_key={record.rob_flag,record.rob_value};
+                    if(cmo_sta_history_by_rob.exists(cmo_key))
+                        for(int index=int'(cmo_sta_history_by_rob[cmo_key].size())-1;index>=0;index--)
+                            if(cmo_sta_history_by_rob[cmo_key][index].owner_valid &&
+                               cmo_sta_history_by_rob[cmo_key][index].owner_uid==record.owner_uid &&
+                               cmo_sta_history_by_rob[cmo_key][index].owner_dynamic_epoch!=record.owner_dynamic_epoch)
+                                cmo_sta_history_by_rob[cmo_key].delete(index);
+                    cmo_sta_history_by_rob[cmo_key].push_back(record);
+                end else if(!record.owner_valid && cmo_sta_history_by_rob.exists({record.rob_flag,record.rob_value}))
+                    cmo_sta_history_by_rob[{record.rob_flag,record.rob_value}].push_back(record);
+            end
             writeback_count++;
         end
     endfunction:sample_and_enqueue
@@ -480,33 +684,55 @@ class memblock_rm_dut_writeback_observer extends uvm_object;
             sample_and_enqueue(RM_WB_SOURCE_STA, 1);
             sample_and_enqueue(RM_WB_SOURCE_STD, 0);
             sample_and_enqueue(RM_WB_SOURCE_STD, 1);
+            publish_sample_watermark(edge_sample);
         end
     endtask:run
 
     // RM comparison performs the only selection: latest non-replay/non-flush
     // LDA record with the requested ROB key. Payload X values are retained so
     // the RM reports a value mismatch rather than a missing writeback.
-    // 抽象职责：返回同ROB及动态flush代际唯一的最终STA0；保留正常nonzero的flushPipe=1。
-    function bit read_cmo_sta0_by_rob(input memblock_rob_key_t rob_key,
-                                    input int unsigned flush_epoch,
-                                    input memblock_uid_t uid,
-                                    input int unsigned dynamic_epoch,
-                                    output writeback_record_t record,
-                                    output bit duplicate);
+    // 抽象职责：选择CMO原始最终STA；两lane共同查重，只有独立前置fault才可用STA1。
+    // 保留原flush相等选择；其后唯一有完整终态来源的STA0 normal是尾拍，不是第二次提交。
+    function bit read_cmo_sta_by_rob(input memblock_rob_key_t rob_key,
+        input int unsigned flush_epoch,input memblock_uid_t uid,input int unsigned dynamic_epoch,
+        output writeback_record_t record,output bit duplicate);
         bit [MEMBLOCK_ROB_VALUE_W:0] key;
-        int unsigned match_count;
-        record='0; duplicate=0; match_count=0; key={rob_key.flag,rob_key.value};
-        if(!sta0_history_by_rob.exists(key)) return 0;
-        foreach(sta0_history_by_rob[key][i]) begin
-            if(sta0_history_by_rob[key][i].owner_valid &&
-               sta0_history_by_rob[key][i].owner_uid==uid &&
-               sta0_history_by_rob[key][i].owner_dynamic_epoch==dynamic_epoch &&
-               sta0_history_by_rob[key][i].sample_flush_epoch==flush_epoch) begin
-                record=sta0_history_by_rob[key][i]; match_count++;
+        int unsigned match_count,tail_count;
+        writeback_record_t candidate;
+        common_data_transaction data;
+        status_transaction status_v;
+        main_control_transaction main_tr;
+        record='0; duplicate=0; match_count=0; tail_count=0; key={rob_key.flag,rob_key.value};
+        if(sample_reset_epoch!=memblock_sync_pkg::get_l2tlb_current_reset_epoch() ||
+           sample_watermark<memblock_sync_pkg::peek_current_dut_global_sample()) return 0;
+        if(!cmo_sta_history_by_rob.exists(key)) return 0;
+        data=common_data_transaction::m_inst;
+        if(data==null || !data.is_valid_uid(uid)) return 0;
+        status_v=data.get_status(uid); main_tr=data.get_main_transaction(uid);
+        if(status_v==null || main_tr==null) return 0;
+        foreach(cmo_sta_history_by_rob[key][i]) begin
+            candidate=cmo_sta_history_by_rob[key][i];
+            if(candidate.owner_valid && (candidate.owner_uid!=uid ||
+               candidate.owner_dynamic_epoch!=dynamic_epoch)) continue;
+            // 一旦选到fault，后续记录只可作为有完整来源的唯一normal尾拍；不按期望异常删候选。
+            if(match_count==1 && cmo_fault_tail_matches(record,candidate,
+                '{flag:status_v.sqIdx_flag,value:status_v.sqIdx_value},status_v.sta_issue_epoch,
+                status_v.replay_seq,flush_epoch,main_tr.fuOpType)) begin
+                tail_count++; if(tail_count>1) duplicate=1; continue;
             end
+            if(!candidate.owner_valid) continue; // 无归属且不合法的尾拍在终态登记时由原审计报错。
+            if(match_count==0) begin
+                if(candidate.sample_flush_epoch!=flush_epoch) continue;
+                record=candidate;
+            end
+            // 已选到最终记录后，其他同owner写回不能凭不同全局标签逃过重复检查。
+            match_count++;
         end
-        duplicate=match_count>1;
-        return match_count==1;
+        duplicate |= match_count>1;
+        if(duplicate || match_count!=1) return 0;
+        // 错lane仍作为actual交核心报错，不从候选集合删掉以掩盖重复。
+        // 独立preaccess资格由调用者及核心校验，查询不按期望异常修改actual。
+        return 1;
     endfunction
 
     // 抽象职责：按ROB局部历史返回当前执行实例的最终Load写回，隔离旧代和重发。

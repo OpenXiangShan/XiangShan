@@ -240,13 +240,16 @@ class soft_test_l2tlb_routed_ppn_sequence extends memblock_dispatch_base_sequenc
         memblock_tlb_lookup_key_t key;
         bit [43:0] candidate, s1_before;
         bit [34:0] tag_before;
-        bit fell_back, cacheable;
+        bit fell_back, cacheable, selected_ok;
         reset_fixture();
         data.pma_pmp_model.apply_csr_write(12'h7c0,0,2);
         data.pma_pmp_model.apply_csr_write(12'h7c8,64'h0c44_01ff,3);
         data.pma_pmp_model.apply_csr_write(12'h7c9,64'h1fff_ffff_ffff,4);
         data.pma_pmp_model.apply_csr_write(12'h7c0,64'h7f3f,5);
         configure_current();
+        // 该独立夹具只保留表内APLIC c0岛；debug=1消除额外保护页的默认c0。
+        check(policy.configure(data.pma_pmp_model,generation,1), "fallback fixture uses debug-enabled PMA view");
+        expect_cacheability('h38020000, 1, "fallback debug page restores table c1");
         expect_cacheability('h31100000, 0, "fallback island first byte is c0");
         expect_cacheability('h31100fff, 0, "fallback island last byte is c0");
         expect_cacheability('h310fffff, 1, "fallback island predecessor is c1");
@@ -260,7 +263,7 @@ class soft_test_l2tlb_routed_ppn_sequence extends memblock_dispatch_base_sequenc
             csr.priv_virt = all_stage[0];
             key = csr.make_lookup_key(64'h100,all_stage ? 2'd3 : 2'd0);
             builder = tlb_map_builder::type_id::create("fallback_builder");
-            builder.configure_routed_ppn(data.pma_pmp_model,generation,0,'{default:'0});
+            builder.configure_routed_ppn(data.pma_pmp_model,generation,1,'{default:'0});
             entry = builder.prepare_tlb_payload_context(key,csr);
             entry.s1_entry_pbmt = 0;
             if (all_stage) begin
@@ -270,11 +273,11 @@ class soft_test_l2tlb_routed_ppn_sequence extends memblock_dispatch_base_sequenc
             s1_before = entry.s1_entry_ppn_raw;
             tag_before = entry.s1_tag;
             candidate = 44'h31000;
-            check(!builder.select_final_routed_ppn(entry,!all_stage,38'h100,1,candidate,fell_back) &&
-                  !fell_back,"explicit impossible shape must fail without downgrade");
+            selected_ok = builder.select_final_routed_ppn(entry,!all_stage,38'h100,1,candidate,fell_back);
+            check(!selected_ok && !fell_back,"explicit impossible shape must fail without downgrade");
             candidate = 44'h31000;
-            check(builder.select_final_routed_ppn(entry,!all_stage,38'h100,0,candidate,fell_back) &&
-                  fell_back && candidate == 44'h31100 &&
+            selected_ok = builder.select_final_routed_ppn(entry,!all_stage,38'h100,0,candidate,fell_back);
+            check(selected_ok && fell_back && candidate == 44'h31100 &&
                   policy.check_mapping(candidate,12,0,0),"ordinary fallback remains on original c0 island");
             if (all_stage) check(entry.s2_level == 0 && entry.s1_entry_ppn_raw == s1_before &&
                 entry.s1_tag == tag_before,"allStage fallback must preserve S1 mapping/tag");

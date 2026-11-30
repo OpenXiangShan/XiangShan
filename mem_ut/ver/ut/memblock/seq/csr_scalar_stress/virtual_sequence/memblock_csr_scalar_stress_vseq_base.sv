@@ -49,7 +49,13 @@ task memblock_csr_scalar_stress_vseq_base::start_core_dispatch_flow();
         end
         begin
             `uvm_do_on(initial_csr_seq, p_sequencer.csr_ctrl_sqr)
-            `uvm_do_on(csr_control_seq, p_sequencer.csr_ctrl_sqr)
+            // 中文注释：启动前注入映射维护所需的真实 fence sequencer，供动态 CSR 子序列使用。
+            `uvm_create_on(csr_control_seq, p_sequencer.csr_ctrl_sqr)
+            csr_control_seq.mapping_fence_sqr = p_sequencer.fence_sqr;
+            if (!csr_control_seq.do_not_randomize && !csr_control_seq.randomize()) begin
+                `uvm_warning("RNDFLD", "Randomization failed in uvm_do_with action")
+            end
+            csr_control_seq.start(p_sequencer.csr_ctrl_sqr, this, -1, 0);
         end
         begin
             wait_for_initial_config(data);

@@ -100,6 +100,23 @@ class dispatch_monitor_batch_handler extends uvm_object;
         best_redirect = redirect_from_event(best);
         if (cand_redirect.rob_key.flag == best_redirect.rob_key.flag &&
             cand_redirect.rob_key.value == best_redirect.rob_key.value) begin
+            bit cand_self, best_self;
+            bit cand_nack, best_nack;
+            // 中文注释：同 ROB 的 After/Self 不是重复恢复，先完成更大的冲刷范围。
+            cand_self = rob_order_util::rob_need_flush(cand_redirect.rob_key, cand_redirect);
+            best_self = rob_order_util::rob_need_flush(best_redirect.rob_key, best_redirect);
+            if (cand_self != best_self) return cand_self;
+            // 同强范围保留真实 NACK 来源，最终 accept 才能复用已有一次性提权。
+            if (cand_self &&
+                candidate.source == MEMBLOCK_WB_EVENT_SOURCE_MEMORY_VIOLATION &&
+                best.source == MEMBLOCK_WB_EVENT_SOURCE_MEMORY_VIOLATION &&
+                candidate.has_uid && best.has_uid && candidate.uid == best.uid &&
+                candidate.has_dynamic_epoch && best.has_dynamic_epoch &&
+                candidate.dynamic_epoch == best.dynamic_epoch) begin
+                cand_nack = candidate.rollback_subtype == MEMBLOCK_ROLLBACK_SUBTYPE_UNCACHE_NACK;
+                best_nack = best.rollback_subtype == MEMBLOCK_ROLLBACK_SUBTYPE_UNCACHE_NACK;
+                if (cand_nack != best_nack) return cand_nack;
+            end
             return candidate.port_id < best.port_id;
         end
         return rob_order_util::rob_is_after(best_redirect.rob_key, cand_redirect.rob_key);
@@ -286,16 +303,12 @@ class dispatch_monitor_batch_handler extends uvm_object;
 
         if (select_oldest_redirect(normalized_events, selected_redirect_event)) begin
             bit defer_store_fault_redirect;
-            bit retry_boost_applied;
 
             selected_redirect = redirect_from_event(selected_redirect_event);
-            retry_boost_applied = 1'b0;
             if (selected_redirect_event.source ==
                     MEMBLOCK_WB_EVENT_SOURCE_MEMORY_VIOLATION) begin
                 status_transaction selected_status;
                 selected_status = data.get_status(selected_redirect_event.uid);
-                retry_boost_applied =
-                    data.apply_uncache_retry_boost(selected_redirect_event);
                 `uvm_info("ROLLBACK_SELECTED",
                           $sformatf("uid=%0d dynamic_epoch=%0d subtype=%0d input=%0d diag=%0d/%0d rob=%0d/%0d level=%0d frontier_uid=%0d terminal_uid=%0d max_enqueued=%0d/%0d",
                                     selected_redirect_event.uid,

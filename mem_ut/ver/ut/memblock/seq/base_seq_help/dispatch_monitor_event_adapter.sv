@@ -1233,7 +1233,7 @@ class dispatch_monitor_event_adapter extends uvm_object;
         memblock_cbo_fault_late_sta_context_t ctx;
 
         if (raw.source_kind != memblock_sync_pkg::MEMBLOCK_INT_WB_SOURCE_STA ||
-            raw.port_id != 0 || raw.exception_vec == 24'b0 ||
+            !(raw.port_id inside {0,1}) || raw.exception_vec == 24'b0 ||
             !wb_event.has_uid || !wb_event.has_rob || !wb_event.has_sq ||
             !wb_event.has_issue_epoch || !wb_event.has_replay_seq ||
             !wb_event.has_dynamic_epoch) begin

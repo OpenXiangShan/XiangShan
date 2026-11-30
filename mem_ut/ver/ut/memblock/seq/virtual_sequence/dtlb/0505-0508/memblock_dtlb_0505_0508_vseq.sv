@@ -9,14 +9,14 @@ class memblock_dtlb_0505_0508_vseq extends memblock_dtlb_0501_0504_vseq;
     // 下列计数仅表示本任务实际检查结果；每个仿真构造时清零，不作为DUT或owner状态。
     int unsigned windows_done,physical_samples,route_seen[8],mixed_gpa_events;
     int unsigned multi_seen[3],mixed_sent_seen[3],overlap_seen[3],new_return_seen[3];
-    int unsigned stall_seen[3][4],stall_misaligned[3],ooo_seen,ooo_latency_seen[5];
+    int unsigned stall_seen[3][4],ooo_seen,ooo_latency_seen[5];
     function new(string name="memblock_dtlb_0505_0508_vseq");
         super.new(name);observer_stop=0;observer_done=0;windows_done=0;physical_samples=0;
         mixed_gpa_events=0;ooo_seen=0;
         for(int i=0;i<8;i++)route_seen[i]=0;
         for(int i=0;i<5;i++)ooo_latency_seen[i]=0;
         for(int g=0;g<3;g++)begin
-            multi_seen[g]=0;mixed_sent_seen[g]=0;overlap_seen[g]=0;new_return_seen[g]=0;stall_misaligned[g]=0;
+            multi_seen[g]=0;mixed_sent_seen[g]=0;overlap_seen[g]=0;new_return_seen[g]=0;
             for(int b=0;b<4;b++)stall_seen[g][b]=0;
         end
     endfunction
@@ -100,10 +100,9 @@ class memblock_dtlb_0505_0508_vseq extends memblock_dtlb_0501_0504_vseq;
                 if(issue&&!ready)stalls[g]++;
                 else begin
                     if(issue&&ready&&stalls[g]>0)begin
-                        int b;uvm_hdl_data_t recorded;b=stalls[g]==1?0:stalls[g]<=4?1:stalls[g]<=16?2:3;stall_seen[g][b]++;
-                        recorded=read_local($sformatf("%s.u_dtlb_%s_filter_fcov.completed_stall_length",repeater(),g==0?"ld":g==1?"st":"pf"),32);
-                        if(recorded!=uvm_hdl_data_t'(stalls[g]))stall_misaligned[g]++;
-                        `uvm_info("DTLB0508_STALL",$sformatf("g=%0d real_length=%0d model_sample=%0d issue_slot=%0d",g,stalls[g],recorded,issueidx),UVM_LOW)
+                        int b;b=stalls[g]==1?0:stalls[g]<=4?1:stalls[g]<=16?2:3;stall_seen[g][b]++;
+                        // 长度只由真实DUT握手累计，功能检查不依赖可选覆盖率模型。
+                        `uvm_info("DTLB0508_STALL",$sformatf("g=%0d real_length=%0d issue_slot=%0d",g,stalls[g],issueidx),UVM_LOW)
                     end
                     stalls[g]=0;
                 end
@@ -252,11 +251,11 @@ class memblock_dtlb_0505_0508_vseq extends memblock_dtlb_0501_0504_vseq;
         if(!live_owner_done||memblock_sync_pkg::l2tlb_lifecycle_owner_claimed)`uvm_fatal("DTLB0508_OWNER","formal owner did not naturally release")
         if(live_owner.accepted_count!=live_owner.completed_count+live_owner.flush_canceled_count+live_owner.reset_canceled_count)`uvm_error("DTLB0508_ACCOUNT","accepted/completed/canceled accounting mismatch")
         observer_stop=1;wait(observer_done);adapter_stop=1;wait fork;
-        for(int g=0;g<3;g++)`uvm_info("DTLB0508_GROUP",$sformatf("g=%0d multi=%0d mixed_sent=%0d overlap=%0d new_return=%0d stalls=%0d/%0d/%0d/%0d stale_stall=%0d",g,multi_seen[g],mixed_sent_seen[g],overlap_seen[g],new_return_seen[g],stall_seen[g][0],stall_seen[g][1],stall_seen[g][2],stall_seen[g][3],stall_misaligned[g]),UVM_LOW)
-        `uvm_info("DTLB0508_OWNER_FINAL",$sformatf("accepted=%0d completed=%0d flush_canceled=%0d reset_canceled=%0d",live_owner.accepted_count,live_owner.completed_count,live_owner.flush_canceled_count,live_owner.reset_canceled_count),UVM_LOW)
+        for(int g=0;g<3;g++)`uvm_info("DTLB0508_GROUP",$sformatf("g=%0d multi=%0d mixed_sent=%0d overlap=%0d new_return=%0d stalls=%0d/%0d/%0d/%0d",g,multi_seen[g],mixed_sent_seen[g],overlap_seen[g],new_return_seen[g],stall_seen[g][0],stall_seen[g][1],stall_seen[g][2],stall_seen[g][3]),UVM_LOW)
+        `uvm_info("DTLB0508_OWNER_FINAL",$sformatf("accepted=%0d completed=%0d flush_canceled=%0d reset_canceled=%0d",live_owner.accepted_count,live_owner.completed_count,live_owner.flush_canceled_count,live_owner.reset_canceled_count),UVM_NONE)
         if(windows_done!=expected||initialization_checks!=8)`uvm_error("DTLB0508_INCOMPLETE","window/init count mismatch")
         cleanup();
-        `uvm_info("DTLB0508_COMPLETE",$sformatf("scenario=%s windows=%0d initialization=%0d physical_samples=%0d mixed_gpa=%0d ooo=%0d latency_bins=%0d/%0d/%0d/%0d/%0d",scenario(),windows_done,initialization_checks,physical_samples,mixed_gpa_events,ooo_seen,ooo_latency_seen[0],ooo_latency_seen[1],ooo_latency_seen[2],ooo_latency_seen[3],ooo_latency_seen[4]),UVM_LOW)
+        `uvm_info("DTLB0508_COMPLETE",$sformatf("scenario=%s windows=%0d initialization=%0d physical_samples=%0d mixed_gpa=%0d ooo=%0d latency_bins=%0d/%0d/%0d/%0d/%0d",scenario(),windows_done,initialization_checks,physical_samples,mixed_gpa_events,ooo_seen,ooo_latency_seen[0],ooo_latency_seen[1],ooo_latency_seen[2],ooo_latency_seen[3],ooo_latency_seen[4]),UVM_NONE)
     endtask
 endclass
 `define DTLB0508_CLASS(CLASS,SCENARIO) \

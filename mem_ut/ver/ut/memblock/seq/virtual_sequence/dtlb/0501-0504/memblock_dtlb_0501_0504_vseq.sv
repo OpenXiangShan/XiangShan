@@ -51,11 +51,50 @@ class memblock_dtlb_0501_0504_vseq extends memblock_dtlb_0401_0402_vseq;
         drive({q,"_bits_vpn"},vpn);drive({q,"_bits_s2xlate"},stage);drive({q,"_bits_getGpa"},gpa);drive({q,"_valid"},1);
     endtask
     // 抽象职责：采样当前真实enq和index，下一拍核对slot实际有效与内容；不读取模型聚合期望。
-    task filter_tick(input string ident,input int g,input bit [3:0] expected_enq,input bit same_idx=0);
+    task filter_tick(input string ident,input int g,input bit [3:0] expected_enq,input bit same_idx=0,input bit check_release=0);
         string u;logic [3:0] actual;int indices[4];bit [37:0] vpns[4];bit [1:0] stages[4];
+        // 仅满表返回窗口使用：消费边沿前冻结完整期望，首个下降沿检查；不跨尾部空拍。
+        logic [15:0] release_before,release_mask,release_expected;
+        logic [37:0] response_base,slot_vpn;
+        logic [1:0] response_level,response_stage,slot_stage;
+        logic response_n,response_global;
+        logic [15:0] response_asid,current_asid;
+        logic [7:0] sector_valid;
+        int ignored_bits;
         u=filter_path(g);actual=0;
+        release_before=0;release_mask=0;release_expected=0;
         // 输入改变后让组合逻辑稳定；在下一个真实采样边沿前读取。
         #1ps;
+        if(check_release)begin
+            release_before=valid_slots(g);
+            response_base={35'(read_hdl({u,".io_ptw_resp_bits_s1_entry_tag"},35)),3'b0};
+            response_level=2'(read_hdl({u,".io_ptw_resp_bits_s1_entry_level"},2));
+            response_stage=2'(read_hdl({u,".io_ptw_resp_bits_s2xlate"},2));
+            response_n=1'(read_hdl({u,".io_ptw_resp_bits_s1_entry_n"}));
+            response_global=1'(read_hdl({u,".io_ptw_resp_bits_s1_entry_perm_g"}));
+            response_asid=16'(read_hdl({u,".io_ptw_resp_bits_s1_entry_asid"},16));
+            current_asid=16'(read_hdl({u,".io_csr_satp_asid"},16));
+            for(int i=0;i<8;i++)sector_valid[i]=1'(read_hdl($sformatf("%s.io_ptw_resp_bits_s1_valididx_%0d",u,i)));
+            // ready恒1已被生成RTL优化掉；valid=1即本窗口真实消费，禁止读取不存在的ready。
+            if(expected_enq!==0 || read_hdl({u,".io_ptw_resp_valid"})!==uvm_hdl_data_t'(1) ||
+               read_hdl({u,".reset"})!==uvm_hdl_data_t'(0) || read_hdl({u,".io_flush"})!==uvm_hdl_data_t'(0) ||
+               response_stage!==2'b0 || $isunknown({release_before,response_base,response_level,response_n,
+                                                  response_global,response_asid,current_asid,sector_valid}))
+                `uvm_fatal("DTLB0504_RELEASE_INPUT","release check requires a known stage0 response without reset/flush/allocation")
+            ignored_bits=response_level!=0 ? 9*int'(response_level) : (response_n ? 4 : 3);
+            // 独立按公开响应的页范围、sector和ASID/global判定，不借用RTL内部match向量。
+            for(int i=0;i<slots(g);i++)if(release_before[i])begin
+                slot_vpn=38'(read_hdl($sformatf("%s.vpn_%0d",u,i),38));
+                slot_stage=2'(read_hdl($sformatf("%s.s2xlate_%0d",u,i),2));
+                if($isunknown({slot_vpn,slot_stage}))
+                    `uvm_fatal("DTLB0504_RELEASE_INPUT","valid slot contains unknown VPN/stage")
+                release_mask[i]=slot_stage==0 && (response_global || response_asid==current_asid) &&
+                    (slot_vpn >> ignored_bits)==(response_base >> ignored_bits) &&
+                    (response_level!=0 || response_n || sector_valid[slot_vpn[2:0]]);
+            end
+            if(release_mask==0)`uvm_fatal("DTLB0504_RELEASE_INPUT","real return must cover at least one valid slot")
+            release_expected=release_before & ~release_mask;
+        end
         for(int p=0;p<filter_ports(g);p++)begin
             actual[p]=1'(read_hdl($sformatf("%s.enqvalid_%0d",u,p)));
             indices[p]=int'(read_hdl($sformatf("%s.enqidx_%0d",u,p),g==0?4:3));
@@ -79,6 +118,11 @@ class memblock_dtlb_0501_0504_vseq extends memblock_dtlb_0401_0402_vseq;
         if(actual!==expected_enq)`uvm_error("DTLB0504_ENQ",$sformatf("%s g=%0d expected=%0h actual=%0h",ident,g,expected_enq,actual))
         if(same_idx && indices[0]!=indices[1])`uvm_error("DTLB0504_MERGE","same-key ports did not reuse index")
         @(posedge clock_vif.clk);@(negedge clock_vif.clk);
+        if(check_release)begin
+            if(valid_slots(g)!==release_expected)
+                `uvm_error("DTLB0504_RELEASE",$sformatf("g=%0d before=%0h mask=%0h expected=%0h actual=%0h level=%0d n=%0b",g,release_before,release_mask,release_expected,valid_slots(g),response_level,response_n))
+            `uvm_info("DTLB0504_RELEASE_CHECK",$sformatf("g=%0d before=%0h mask=%0h expected=%0h actual=%0h level=%0d n=%0b",g,release_before,release_mask,release_expected,valid_slots(g),response_level,response_n),UVM_LOW)
+        end
         for(int p=0;p<filter_ports(g);p++)if(actual[p])begin
             if(read_hdl($sformatf("%s.v_%0d",u,indices[p]))!==uvm_hdl_data_t'(1)||
                read_hdl($sformatf("%s.vpn_%0d",u,indices[p]),38)!==uvm_hdl_data_t'(vpns[p])||
@@ -107,7 +151,7 @@ class memblock_dtlb_0501_0504_vseq extends memblock_dtlb_0401_0402_vseq;
         `uvm_info("DTLB0504_REAL_RETURN",$sformatf("g=%0d slot=%0d vpn=%0h owner_accepted=%0d owner_completed=%0d",g,slot,returned_vpn,live_owner.accepted_count,live_owner.completed_count),UVM_LOW)
     endtask
     task allocation_matrix();
-        string u;int part,idx;bit [15:0] before_valid;
+        string u;int part,idx;
         for(int g=0;g<3;g++)begin
             u=filter_path(g);filter_reset();
             set_filter_request(g,0,38'h10000);set_filter_request(g,1,38'h20000);filter_tick("parallel_distinct",g,3);
@@ -117,9 +161,8 @@ class memblock_dtlb_0501_0504_vseq extends memblock_dtlb_0401_0402_vseq;
             end
             if(allocated_seen[g]!==16'((32'h1<<slots(g))-1))`uvm_error("DTLB0504_ALLSLOTS","did not really allocate every physical slot")
             set_filter_request(g,0,38'h50000);filter_tick("full_group_reject",g,0);
-            before_valid=valid_slots(g);await_filter_return(g,idx);part=idx/4;
-            set_filter_request(g,part,38'h60000);filter_tick("full_release_same_cycle",g,0);
-            if($countones(valid_slots(g))!=$countones(before_valid)-1)`uvm_error("DTLB0504_RELEASE","matched accepted response did not clear exactly one slot")
+            await_filter_return(g,idx);part=idx/4;
+            set_filter_request(g,part,38'h60000);filter_tick("full_release_same_cycle",g,0,0,1);
             set_filter_request(g,part,38'h60000);filter_tick("next_cycle_allocate",g,4'(1<<part));group_windows++;
         end
     endtask
@@ -322,12 +365,12 @@ class memblock_dtlb_0501_0504_vseq extends memblock_dtlb_0401_0402_vseq;
             end
             if(live_owner.accepted_count!=live_owner.completed_count+live_owner.flush_canceled_count+live_owner.reset_canceled_count)`uvm_error("DTLB0504_ACCOUNT","formal accepted/completed/canceled mismatch")
             adapter_stop=1;wait fork;
-            `uvm_info("DTLB0504_OWNER_FINAL",$sformatf("accepted=%0d completed=%0d flush_canceled=%0d reset_canceled=%0d",live_owner.accepted_count,live_owner.completed_count,live_owner.flush_canceled_count,live_owner.reset_canceled_count),UVM_LOW)
+            `uvm_info("DTLB0504_OWNER_FINAL",$sformatf("accepted=%0d completed=%0d flush_canceled=%0d reset_canceled=%0d",live_owner.accepted_count,live_owner.completed_count,live_owner.flush_canceled_count,live_owner.reset_canceled_count),UVM_NONE)
         end
         if(token_valid||extra_token_valid||samples_new!=expected||initialization_checks!=8)
             `uvm_error("DTLB0504_INCOMPLETE","target/init/lifecycle completion mismatch")
         cleanup();
-        `uvm_info("DTLB0504_COMPLETE",$sformatf("scenario=%s requests=%0d returns=%0d windows=%0d initialization=%0d filter_return_checks=%0d",scenario(),samples_new,refills,group_windows,initialization_checks,filter_returns_observed),UVM_LOW)
+        `uvm_info("DTLB0504_COMPLETE",$sformatf("scenario=%s requests=%0d returns=%0d windows=%0d initialization=%0d filter_return_checks=%0d",scenario(),samples_new,refills,group_windows,initialization_checks,filter_returns_observed),UVM_NONE)
     endtask
 endclass
 `define DTLB0504_CLASS(CLASS,SCENARIO) \

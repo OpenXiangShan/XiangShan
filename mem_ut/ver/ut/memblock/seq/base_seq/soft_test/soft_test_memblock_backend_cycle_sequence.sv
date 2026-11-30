@@ -126,6 +126,344 @@ class soft_test_memblock_backend_cycle_sequence extends soft_test_memblock_dispa
         seq_csr_common::sta_real_wb_pass_en=saved_real_wb;
         `uvm_info("BACKEND_IQ_FACT", "covered IQ fact 15 boundaries and strict missing-IQ negative PASS", UVM_LOW)
     endtask
+    // 抽象职责：以人工软件运输fixture验证真实最终publish入口的提权时机与一次性；
+    // 不启动agent worker，不驱动DUT，也不直接调用提权helper代替生产发布链。
+    task check_uncache_retry_publish();
+        memblock_backend_cycle_scheduler scheduler;
+        exception_redirect_replay_handler recovery;
+        memblock_backend_cycle_frame_t frame;
+        memblock_sync_pkg::backend_cycle_release_t release_state;
+        memblock_wb_event_t nack;
+        status_transaction status;
+        longint unsigned sample_seq;
+        bit saved_backend_mode;
+
+        scheduler = memblock_backend_cycle_scheduler::get();
+        recovery = new("uncache_retry_publish_recovery");
+        saved_backend_mode = memblock_sync_pkg::backend_cycle_mode;
+        // scenario0取消、scenario1真实NACK发布、scenario2普通VP发布。
+        for (int scenario = 0; scenario < 3; scenario++) begin
+            scheduler.reset_runtime();
+            lsq_ctrl.reset();
+            commit_handler.reset_lsqcommit_runtime_state();
+            build_directed_main_table();
+            admit_lsq_and_route_issue();
+            memblock_sync_pkg::backend_cycle_mode = 1'b1;
+            status = data.get_status(0);
+            nack = data.make_empty_wb_event();
+            nack.valid = 1'b1;
+            nack.has_uid = 1'b1;
+            nack.uid = 0;
+            nack.has_rob = 1'b1;
+            nack.rob_key = status.get_rob_key();
+            nack.has_dynamic_epoch = 1'b1;
+            nack.dynamic_epoch = status.dynamic_epoch;
+            nack.source = MEMBLOCK_WB_EVENT_SOURCE_MEMORY_VIOLATION;
+            nack.rollback_subtype = scenario == 2 ?
+                MEMBLOCK_ROLLBACK_SUBTYPE_LOAD_VP_MATCH : MEMBLOCK_ROLLBACK_SUBTYPE_UNCACHE_NACK;
+            nack.redirect_valid = 1'b1;
+            nack.redirect.valid = 1'b1;
+            nack.redirect.flush_itself = 1'b1;
+            nack.redirect.level = 1'b1;
+            nack.redirect.rob_key = nack.rob_key;
+            data.push_feedback_event(nack);
+            memblock_sync_pkg::tick_dispatch_service_cycle();
+            recovery.process_pending_events();
+            if (!data.backend_redirect_reserved || data.active_redirect.valid ||
+                status.uncache_retry_boost || status.uncache_retry_count != 0)
+                `uvm_fatal("BACKEND_RETRY_ACCEPT", "reservation armed retry boost before final publish")
+            // 正式建帧与prepare；两路ready由该soft fixture通过公开ack接口模拟。
+            scheduler.service_frame_publish();
+            frame = data.backend_frame;
+            if (frame == null || !frame.has_redirect || status.uncache_retry_boost)
+                `uvm_fatal("BACKEND_RETRY_ACCEPT", "prepared redirect frame changed retry state")
+            scheduler.service_frame_publish();
+            if (status.uncache_retry_boost || status.uncache_retry_count != 0 || data.active_redirect.valid)
+                `uvm_fatal("BACKEND_RETRY_ACCEPT", "zero-ready frame armed retry boost")
+            memblock_sync_pkg::acknowledge_backend_ready(frame.transport.frame_id, 0);
+            scheduler.service_frame_publish();
+            if (status.uncache_retry_boost || status.uncache_retry_count != 0 || data.active_redirect.valid)
+                `uvm_fatal("BACKEND_RETRY_ACCEPT", "one-ready frame armed retry boost")
+            if (scenario == 0) begin
+                // 中文注释：只构造取消运输状态，模拟候选被更老事件替换；
+                // 取消和finished清理都必须没有任何发射优先级副作用。
+                memblock_sync_pkg::backend_release_by_id[frame.transport.frame_id].canceled = 1'b1;
+                memblock_sync_pkg::acknowledge_backend_ready(frame.transport.frame_id, 1);
+                scheduler.service_frame_publish();
+                if (status.uncache_retry_boost || status.uncache_retry_count != 0 || data.active_redirect.valid)
+                    `uvm_fatal("BACKEND_RETRY_ACCEPT", "canceled ready frame armed retry boost")
+                memblock_sync_pkg::backend_release_by_id[frame.transport.frame_id].finished = 2'b11;
+                scheduler.service_frame_publish();
+                if (data.backend_frame != null || status.uncache_retry_boost || status.uncache_retry_count != 0)
+                    `uvm_fatal("BACKEND_RETRY_ACCEPT", "canceled transport cleanup armed retry boost")
+            end else begin
+                memblock_sync_pkg::acknowledge_backend_ready(frame.transport.frame_id, 1);
+                // 中文注释：两worker/monitor的当前共同采样仅是软件fixture，
+                // 使用真实global sample值，不伪造过去的物理驱动或DUT完成事实。
+                sample_seq = memblock_sync_pkg::peek_current_dut_global_sample();
+                memblock_sync_pkg::backend_lsq_worker_online = 1'b1;
+                memblock_sync_pkg::backend_redirect_worker_online = 1'b1;
+                memblock_sync_pkg::backend_lsq_watermark = sample_seq;
+                memblock_sync_pkg::backend_redirect_watermark = sample_seq;
+                memblock_sync_pkg::backend_lsq_sample_time = $time;
+                memblock_sync_pkg::backend_redirect_sample_time = $time;
+                scheduler.service_frame_publish();
+                release_state = memblock_sync_pkg::get_backend_release(frame.transport.frame_id);
+                if (!release_state.committed || !frame.approved || !data.active_redirect.valid ||
+                    data.active_redirect.rob_key != status.get_rob_key() ||
+                    status.uncache_retry_boost != (scenario == 1) ||
+                    status.uncache_retry_count != (scenario == 1 ? 1 : 0))
+                    `uvm_fatal("BACKEND_RETRY_ACCEPT", "final publish missed NACK boost or armed ordinary VP")
+                if (scenario == 1 && (!status.uncache_retry_identity_valid ||
+                    status.uncache_retry_rob_key != status.get_rob_key() ||
+                    status.uncache_retry_dynamic_epoch != status.dynamic_epoch))
+                    `uvm_fatal("BACKEND_RETRY_ACCEPT", "published retry boost lost full owner identity")
+                repeat (3) scheduler.service_frame_publish();
+                if (status.uncache_retry_count != (scenario == 1 ? 1 : 0))
+                    `uvm_fatal("BACKEND_RETRY_ACCEPT", "committed frame re-armed retry boost")
+            end
+        end
+        scheduler.reset_runtime();
+        lsq_ctrl.reset();
+        commit_handler.reset_lsqcommit_runtime_state();
+        data.reset_all_tables(1);
+        if (data.active_redirect.valid || data.flush_in_progress || data.issue_freeze_ack ||
+            data.active_cancel_record_id_valid || data.cancel_record_q.size() != 0 ||
+            data.backend_frame != null || data.backend_redirect_reserved ||
+            data.backend_lsq_transport_q.size() != 0 || data.backend_redirect_transport_q.size() != 0 ||
+            memblock_sync_pkg::backend_release_by_id.num() != 0 ||
+            memblock_sync_pkg::backend_lsq_worker_online || memblock_sync_pkg::backend_redirect_worker_online ||
+            memblock_sync_pkg::backend_lsq_watermark != 0 || memblock_sync_pkg::backend_redirect_watermark != 0 ||
+            memblock_sync_pkg::backend_lsq_sample_time != 0 || memblock_sync_pkg::backend_redirect_sample_time != 0)
+            `uvm_fatal("BACKEND_RETRY_ACCEPT", "publish fixture reset left owner or worker state active")
+        memblock_sync_pkg::backend_cycle_mode = saved_backend_mode;
+        `uvm_info("BACKEND_RETRY_ACCEPT", "prepared/ready/cancel/final/committed/VP retry checks PASS", UVM_LOW)
+    endtask
+    // 抽象职责：仅为本 software fixture 构造带冻结动态身份的恢复事件，
+    // 真实 DUT 仍由 monitor adapter 采集；不向公共框架增加测试专用 API。
+    function memblock_wb_event_t make_scope_event(
+        input memblock_uid_t uid,
+        input bit flush_self,
+        input memblock_rollback_subtype_e subtype);
+        memblock_wb_event_t event_item;
+        status_transaction status;
+        status = data.get_status(uid);
+        event_item = data.make_empty_wb_event();
+        event_item.valid = 1;
+        event_item.source = MEMBLOCK_WB_EVENT_SOURCE_MEMORY_VIOLATION;
+        event_item.has_uid = 1; event_item.uid = uid;
+        event_item.has_rob = 1; event_item.rob_key = status.get_rob_key();
+        event_item.has_dynamic_epoch = 1; event_item.dynamic_epoch = status.dynamic_epoch;
+        event_item.redirect_valid = 1; event_item.redirect.valid = 1;
+        event_item.redirect.rob_key = event_item.rob_key;
+        event_item.redirect.flush_itself = flush_self;
+        event_item.redirect.level = flush_self;
+        event_item.rollback_subtype = subtype;
+        return event_item;
+    endfunction
+
+    // 抽象职责：用当前小型活动表和生产 batch/recovery/运输入口，检查恢复范围、
+    // NACK 来源、旧身份拒绝及帧取消边界；人工运输 ack 仅供 soft 自测，不冒充 DUT 驱动。
+    task check_redirect_scope();
+        dispatch_monitor_batch_handler batch;
+        exception_redirect_replay_handler recovery;
+        memblock_backend_cycle_scheduler scheduler;
+        memblock_wb_event_t rar, nack, vp, selected, normalized, events[$];
+        memblock_backend_cycle_frame_t frame;
+        memblock_sync_pkg::backend_cycle_projection_t published_head;
+        memblock_sync_pkg::backend_cycle_release_t release_state;
+        status_transaction status;
+        bit saved_backend_mode;
+        int unsigned old_intent;
+        longint unsigned sample_seq;
+
+        batch = new("scope_batch");
+        recovery = new("scope_recovery");
+        scheduler = memblock_backend_cycle_scheduler::get();
+        saved_backend_mode = memblock_sync_pkg::backend_cycle_mode;
+        for (int scenario = 0; scenario < 18; scenario++) begin
+            scheduler.reset_runtime();
+            lsq_ctrl.reset();
+            commit_handler.reset_lsqcommit_runtime_state();
+            build_directed_main_table();
+            admit_lsq_and_route_issue();
+            memblock_sync_pkg::backend_cycle_mode = 1;
+            status = data.get_status(0);
+            rar = make_scope_event(0, 0, MEMBLOCK_ROLLBACK_SUBTYPE_LOAD_LDLD_FETCH);
+            nack = make_scope_event(0, 1, MEMBLOCK_ROLLBACK_SUBTYPE_UNCACHE_NACK);
+            vp = make_scope_event(0, 1, MEMBLOCK_ROLLBACK_SUBTYPE_LOAD_VP_MATCH);
+            events.delete();
+            case (scenario)
+                0, 1, 4, 5, 7, 13, 14, 15: begin
+                    // 同 batch 两顺序、同强范围来源、不同 ROB oldest、VLS 与重复。
+                    if (scenario == 4 || scenario == 5) rar = vp;
+                    if (scenario == 7) nack = make_scope_event(1, 1, MEMBLOCK_ROLLBACK_SUBTYPE_UNCACHE_NACK);
+                    if (scenario == 13) begin
+                        rar.redirect.flush_itself = 1;
+                        rar.redirect.level = 1;
+                        rar.redirect.is_vls_exception = 1;
+                    end
+                    if (scenario == 14) nack = rar;
+                    if (scenario == 15) rar = nack;
+                    if (scenario == 1 || scenario == 5) begin
+                        events.push_back(nack); events.push_back(rar);
+                    end else begin
+                        events.push_back(rar); events.push_back(nack);
+                    end
+                    batch.process_monitor_event_batch(events);
+                    if (data.exception_event_q.size() != 1)
+                        `uvm_fatal("REDIRECT_SCOPE", $sformatf("same-batch scope count scenario=%0d", scenario))
+                    memblock_sync_pkg::tick_dispatch_service_cycle();
+                    recovery.process_pending_events();
+                    selected = data.backend_reserved_redirect;
+                    if (!data.backend_redirect_reserved || selected.uid != 0 ||
+                        (scenario != 7 && scenario != 14 &&
+                         selected.rollback_subtype != MEMBLOCK_ROLLBACK_SUBTYPE_UNCACHE_NACK) ||
+                        ((scenario == 7 || scenario == 14) &&
+                         selected.rollback_subtype != MEMBLOCK_ROLLBACK_SUBTYPE_LOAD_LDLD_FETCH))
+                        `uvm_fatal("REDIRECT_SCOPE", $sformatf("same-batch winner scenario=%0d", scenario))
+                end
+                2, 3: begin
+                    // 未发布 reservation 可重选，必须依新 intent_id 取消旧运输单元。
+                    data.push_feedback_event(scenario == 2 ? rar : nack);
+                    memblock_sync_pkg::tick_dispatch_service_cycle();
+                    recovery.process_pending_events();
+                    old_intent = data.backend_reserved_redirect.redirect_intent_id;
+                    scheduler.service_frame_publish();
+                    frame = data.backend_frame;
+                    if (frame == null || frame.approved)
+                        `uvm_fatal("REDIRECT_SCOPE", "scope fixture did not prepare an uncommitted frame")
+                    data.push_feedback_event(scenario == 2 ? nack : rar);
+                    memblock_sync_pkg::tick_dispatch_service_cycle();
+                    recovery.process_pending_events();
+                    if (data.backend_reserved_redirect.rollback_subtype != MEMBLOCK_ROLLBACK_SUBTYPE_UNCACHE_NACK)
+                        `uvm_fatal("REDIRECT_SCOPE", "reservation lost NACK provenance")
+                    scheduler.service_frame_publish();
+                    release_state = memblock_sync_pkg::get_backend_release(frame.transport.frame_id);
+                    if (scenario == 2) begin
+                        if (data.backend_reserved_redirect.redirect_intent_id == old_intent ||
+                            !release_state.canceled || frame.approved || status.uncache_retry_boost)
+                            `uvm_fatal("REDIRECT_SCOPE", "stronger reservation failed to cancel old frame")
+                        memblock_sync_pkg::backend_release_by_id[frame.transport.frame_id].finished = 2'b11;
+                        scheduler.service_frame_publish();
+                        if (data.backend_frame != null)
+                            `uvm_fatal("REDIRECT_SCOPE", "canceled frame was not drained before rebuild")
+                        scheduler.service_frame_publish();
+                        if (data.backend_frame == null ||
+                            data.backend_frame.redirect_event.rollback_subtype != MEMBLOCK_ROLLBACK_SUBTYPE_UNCACHE_NACK)
+                            `uvm_fatal("REDIRECT_SCOPE", "rebuilt frame lost selected NACK")
+                    end else if (release_state.canceled ||
+                                 data.backend_reserved_redirect.redirect_intent_id != old_intent) begin
+                        `uvm_fatal("REDIRECT_SCOPE", "weaker request changed reserved strong frame")
+                    end
+                end
+                6: begin
+                    // 先沿生产 publish 批准 RAR；迟到 NACK 只能留队，不能修改已批准帧。
+                    data.push_feedback_event(rar);
+                    memblock_sync_pkg::tick_dispatch_service_cycle();
+                    recovery.process_pending_events();
+                    scheduler.service_frame_publish();
+                    frame = data.backend_frame;
+                    memblock_sync_pkg::acknowledge_backend_ready(frame.transport.frame_id, 0);
+                    memblock_sync_pkg::acknowledge_backend_ready(frame.transport.frame_id, 1);
+                    sample_seq = memblock_sync_pkg::peek_current_dut_global_sample();
+                    memblock_sync_pkg::backend_lsq_worker_online = 1;
+                    memblock_sync_pkg::backend_redirect_worker_online = 1;
+                    memblock_sync_pkg::backend_lsq_watermark = sample_seq;
+                    memblock_sync_pkg::backend_redirect_watermark = sample_seq;
+                    memblock_sync_pkg::backend_lsq_sample_time = $time;
+                    memblock_sync_pkg::backend_redirect_sample_time = $time;
+                    scheduler.service_frame_publish();
+                    if (!frame.approved || !data.active_redirect.valid)
+                        `uvm_fatal("REDIRECT_SCOPE", "RAR fixture failed final publication")
+                    published_head = frame.transport.head;
+                    events.push_back(nack);
+                    batch.process_monitor_event_batch(events);
+                    memblock_sync_pkg::tick_dispatch_service_cycle();
+                    recovery.process_pending_events();
+                    scheduler.service_frame_publish();
+                    if (data.exception_event_q.size() != 1 ||
+                        data.exception_event_q[0].rollback_subtype != MEMBLOCK_ROLLBACK_SUBTYPE_UNCACHE_NACK ||
+                        data.backend_redirect_reserved || frame.transport.head !== published_head ||
+                        frame.redirect_event.redirect.flush_itself || status.uncache_retry_boost)
+                        `uvm_fatal("REDIRECT_SCOPE", "late NACK changed committed RAR or was lost")
+                    // 此处只验证 active 单飞的保存边界；真实驱动/扫描/deleted-owner收口由原seed专项验证。
+                end
+                8, 9, 10, 11: begin
+                    // 旧 queue/reservation 的动态代次与 reset 域都必须拒绝，旧frame沿原协议取消。
+                    data.push_feedback_event(nack);
+                    memblock_sync_pkg::tick_dispatch_service_cycle();
+                    if (scenario == 10 || scenario == 11) begin
+                        recovery.process_pending_events();
+                        old_intent = data.backend_reserved_redirect.redirect_intent_id;
+                        scheduler.service_frame_publish();
+                        frame = data.backend_frame;
+                    end else old_intent = data.exception_event_q[0].redirect_intent_id;
+                    if (scenario == 8 || scenario == 10) status.dynamic_epoch++;
+                    else if (scenario == 9) data.exception_event_q[0].control_reset_epoch++;
+                    else data.backend_reserved_redirect.control_reset_epoch++;
+                    recovery.process_pending_events();
+                    if (data.backend_redirect_reserved || data.exception_event_q.size() != 0 ||
+                        data.canceled_redirect_intent_by_id.exists(old_intent) ||
+                        data.accepted_redirect_intent_by_id.exists(old_intent) ||
+                        data.active_redirect.valid || status.uncache_retry_boost)
+                        `uvm_fatal("REDIRECT_SCOPE", $sformatf("stale candidate survived scenario=%0d", scenario))
+                    if (scenario == 10 || scenario == 11) begin
+                        if (commit_handler.check_backend_cycle_commit_eligibility(frame))
+                            `uvm_fatal("REDIRECT_SCOPE", "stale frame passed final eligibility")
+                        scheduler.service_frame_publish();
+                        release_state = memblock_sync_pkg::get_backend_release(frame.transport.frame_id);
+                        if (!release_state.canceled || frame.approved || status.uncache_retry_boost)
+                            `uvm_fatal("REDIRECT_SCOPE", "stale frame was published instead of canceled")
+                    end
+                end
+                12: begin
+                    status.dynamic_epoch++;
+                    if (data.normalize_feedback_event(nack, normalized))
+                        `uvm_fatal("REDIRECT_SCOPE", "normalize admitted stale frozen memory violation")
+                    // 非 memory violation、缺 dynamic 的旧 soft 路径必须仍沿原合同。
+                    nack.has_dynamic_epoch = 0;
+                    if (!data.memory_violation_event_is_current(nack))
+                        `uvm_fatal("REDIRECT_SCOPE", "legacy soft identity contract changed")
+                    nack.has_dynamic_epoch = 1;
+                    nack.source = MEMBLOCK_WB_EVENT_SOURCE_REDIRECT;
+                    if (!data.memory_violation_event_is_current(nack))
+                        `uvm_fatal("REDIRECT_SCOPE", "control/fault source was filtered by memory-only guard")
+                end
+                16: begin
+                    // 同value不同flag不是同ROB；直接调用两处生产比较器检验原环形oldest。
+                    vp.rob_key.flag = ~rar.rob_key.flag;
+                    vp.redirect.rob_key = vp.rob_key;
+                    if (batch.redirect_event_is_older(vp, rar) !=
+                            rob_order_util::rob_is_after(rar.rob_key, vp.rob_key) ||
+                        recovery.redirect_event_is_older(vp, rar) !=
+                            rob_order_util::rob_is_after(rar.rob_key, vp.rob_key))
+                        `uvm_fatal("REDIRECT_SCOPE", "full ROB flag was ignored by scope comparison")
+                end
+                17: begin
+                    // 直接回填验证范围关系，不能仅依更强winner碰巧避免旧去重分支。
+                    events.push_back(nack);
+                    recovery.requeue_events_not_flushed_by_redirect(events, rar.redirect);
+                    if (data.exception_event_q.size() != 1 ||
+                        data.exception_event_q[0].rollback_subtype != MEMBLOCK_ROLLBACK_SUBTYPE_UNCACHE_NACK)
+                        `uvm_fatal("REDIRECT_SCOPE", "After requeue swallowed same-ROB Self")
+                    data.exception_event_q.delete();
+                    events.delete(); events.push_back(rar);
+                    recovery.requeue_events_not_flushed_by_redirect(events, nack.redirect);
+                    if (data.exception_event_q.size() != 0)
+                        `uvm_fatal("REDIRECT_SCOPE", "Self did not cover same-ROB After")
+                end
+            endcase
+            `uvm_info("REDIRECT_SCOPE", $sformatf("redirect scope boundary scenario=%0d PASS", scenario), UVM_LOW)
+        end
+        scheduler.reset_runtime();
+        lsq_ctrl.reset();
+        commit_handler.reset_lsqcommit_runtime_state();
+        data.reset_all_tables(1);
+        memblock_sync_pkg::backend_cycle_mode = saved_backend_mode;
+        `uvm_info("REDIRECT_SCOPE", "redirect scope 18 boundaries PASS", UVM_LOW)
+    endtask
+
     virtual task body();
         memblock_backend_cycle_scheduler scheduler;
         memblock_backend_cycle_frame_t normal_frame, rollback_frame, fault_frame;
@@ -142,6 +480,8 @@ class soft_test_memblock_backend_cycle_sequence extends soft_test_memblock_dispa
         commit_handler.reset_lsqcommit_runtime_state();
         lsq_ctrl.reset();
         check_covered_iq_fact();
+        check_uncache_retry_publish();
+        check_redirect_scope();
         build_directed_main_table();
         admit_lsq_and_route_issue();
         fire_all_issue_items(fired_items);

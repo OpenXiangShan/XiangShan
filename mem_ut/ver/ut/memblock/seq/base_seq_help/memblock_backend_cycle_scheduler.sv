@@ -320,6 +320,9 @@ class memblock_backend_cycle_scheduler extends uvm_object;
                 `uvm_fatal("BACKEND_FRAME", "both workers and monitors must share the current physical sample")
             end
             if (frame.has_redirect) begin
+                // 中文注释：只给最终获准发布的Uncache NACK建立一次重发优先级；
+                // 等待、取消和reservation重选均不置位，真实issue后沿原生命周期消费。
+                void'(data.apply_uncache_retry_boost(frame.redirect_event));
                 data.request_redirect_flush(frame.redirect_event.redirect);
                 data.backend_redirect_sampled_applied = 0;
                 data.backend_redirect_reserved = 0;

@@ -79,6 +79,31 @@ class memblock_pending_mmio_int_wb_expected_fatal_catcher extends uvm_report_cat
     endfunction:catch
 endclass:memblock_pending_mmio_int_wb_expected_fatal_catcher
 
+// 中文注释：仅用于取消目标算法负例；单次调用期间精确匹配报告ID和完整原因，
+// 不降级其他fatal，移除catcher后必须恰好捕获一次并重建隔离fixture。
+class memblock_cancel_target_expected_fatal_catcher extends uvm_report_catcher;
+    int unsigned caught_count;
+    string expected_id;
+    string expected_message;
+
+    function new(string report_id, string message_text);
+        super.new("cancel_target_expected_fatal");
+        caught_count = 0;
+        expected_id = report_id;
+        expected_message = message_text;
+    endfunction:new
+
+    virtual function action_e catch();
+        if (get_severity() == UVM_FATAL &&
+            get_id() == expected_id &&
+            get_message() == expected_message) begin
+            caught_count++;
+            return CAUGHT;
+        end
+        return THROW;
+    endfunction:catch
+endclass:memblock_cancel_target_expected_fatal_catcher
+
 class soft_test_memblock_pending_mmio_directed_sequence extends
     soft_test_memblock_dispatch_smoke_sequence;
 
@@ -105,6 +130,7 @@ class soft_test_memblock_pending_mmio_directed_sequence extends
     extern virtual task run_uncache_redirect_window_guard_scenario();
     extern virtual task run_incompatible_store_mmio_fatal_scenario();
     extern virtual task run_uncache_retry_boost_scenario();
+    extern virtual task run_queued_uncache_retry_acceptance_scenario();
     extern virtual task run_rollback_xmr_path_scenario();
     extern virtual task run_rollback_subtype_decode_scenario();
     extern virtual task run_rollback_cross_sample_cache_scenario();
@@ -127,6 +153,24 @@ class soft_test_memblock_pending_mmio_directed_sequence extends
     extern virtual task run_commit_batch_redirect_survivor_scenario();
     extern virtual task run_commit_batch_redirect_mixed_cancel_scenario();
     extern virtual task run_global_stop_raw_drain_scenario();
+    extern virtual task run_cancel_target_delayed_compare_scenario();
+    extern virtual task run_cancel_target_multi_record_scenario();
+    extern virtual task run_cancel_target_missing_scenario();
+    extern virtual task run_cancel_target_held_change_scenario();
+    extern virtual task run_cancel_target_mismatch_scenario();
+    extern virtual task run_cancel_target_fault_sq_cancel_scenario();
+    extern virtual task run_cancel_target_fault_sq_deq_scenario();
+    extern virtual task run_cancel_cleanup_pinned_records_scenario();
+    extern virtual task reset_cancel_target_fixture();
+    extern virtual function void add_cancel_target_record(
+        input int unsigned record_id, input longint unsigned target_sample,
+        input int unsigned lq_count, input int unsigned sq_count);
+    extern virtual function void add_cancel_target_sample(
+        input longint unsigned sample_seq,
+        input int unsigned lq_count, input int unsigned sq_count);
+    extern virtual function void expect_cancel_target_fatal(
+        input string report_id, input string message_text);
+
     extern virtual task build_load_store_table();
     extern virtual task build_load_table(input int unsigned load_count);
     extern virtual task build_store_table();
@@ -221,6 +265,14 @@ task soft_test_memblock_pending_mmio_directed_sequence::body();
     run_fault_head_suppress_scenario();
     run_commit_batch_redirect_survivor_scenario();
     run_commit_batch_redirect_mixed_cancel_scenario();
+    run_cancel_target_delayed_compare_scenario();
+    run_cancel_target_multi_record_scenario();
+    run_cancel_target_missing_scenario();
+    run_cancel_target_held_change_scenario();
+    run_cancel_target_mismatch_scenario();
+    run_cancel_target_fault_sq_cancel_scenario();
+    run_cancel_target_fault_sq_deq_scenario();
+    run_cancel_cleanup_pinned_records_scenario();
     run_global_stop_raw_drain_scenario();
     `uvm_info(get_type_name(), "pending-MMIO directed owner-contract checks completed", UVM_LOW)
 endtask:body
@@ -1902,6 +1954,62 @@ soft_test_memblock_pending_mmio_directed_sequence::make_uncache_nack_event(
     return wb_event;
 endfunction:make_uncache_nack_event
 
+// 抽象职责：隔离验证更老NACK在年轻active恢复期间排队后，最终legacy接受仍能提权。
+// 人工active只模拟前一恢复的仲裁占用；清除该fixture表示此前恢复已完成，
+// 不替代真实redirect的scan/cancel时序验证，也不直接调用提权helper。
+task soft_test_memblock_pending_mmio_directed_sequence::run_queued_uncache_retry_acceptance_scenario();
+    memblock_wb_event_t events[$];
+    memblock_wb_event_t older_nack;
+    memblock_redirect_payload_t younger_redirect;
+    status_transaction older_status;
+    bit saved_backend_mode;
+
+    saved_backend_mode = memblock_sync_pkg::backend_cycle_mode;
+    reset_directed_owner_state();
+    build_load_table(2);
+    admit_lsq_and_route_issue();
+    memblock_sync_pkg::backend_cycle_mode = 1'b0;
+    older_status = data.get_status(0);
+    younger_redirect = '{default:'0};
+    younger_redirect.valid = 1'b1;
+    younger_redirect.flush_itself = 1'b1;
+    younger_redirect.level = 1'b1;
+    younger_redirect.rob_key = data.get_status(1).get_rob_key();
+    data.active_redirect = younger_redirect;
+    older_nack = make_uncache_nack_event(0);
+    events.push_back(older_nack);
+    monitor_batch_handler.process_monitor_event_batch(events);
+    if (data.exception_event_q.size() != 1 || older_status.uncache_retry_boost ||
+        older_status.uncache_retry_count != 0 ||
+        data.active_redirect.rob_key != younger_redirect.rob_key) begin
+        `uvm_fatal(get_type_name(), "older NACK was lost or armed during younger active redirect")
+    end
+    exception_handler.process_pending_events();
+    if (older_status.uncache_retry_boost || data.exception_event_q.size() != 1) begin
+        `uvm_fatal(get_type_name(), "active younger redirect did not retain older unarmed NACK")
+    end
+    data.active_redirect = '{default:'0};
+    memblock_sync_pkg::tick_dispatch_service_cycle();
+    exception_handler.process_pending_events();
+    if (!data.active_redirect.valid ||
+        data.active_redirect.rob_key != older_status.get_rob_key() ||
+        !older_status.uncache_retry_boost || older_status.uncache_retry_count != 1 ||
+        !older_status.uncache_retry_identity_valid ||
+        older_status.uncache_retry_rob_key != older_status.get_rob_key() ||
+        older_status.uncache_retry_dynamic_epoch != older_status.dynamic_epoch ||
+        data.get_status(1).uncache_retry_boost) begin
+        `uvm_fatal(get_type_name(), "queued older NACK final acceptance missed its retry identity")
+    end
+    exception_handler.process_pending_events();
+    if (older_status.uncache_retry_count != 1) begin
+        `uvm_fatal(get_type_name(), "active accepted NACK re-armed on repeated service")
+    end
+    reset_directed_owner_state();
+    build_load_table(2);
+    memblock_sync_pkg::backend_cycle_mode = saved_backend_mode;
+    `uvm_info(get_type_name(), "queued older NACK final legacy acceptance checks completed", UVM_LOW)
+endtask:run_queued_uncache_retry_acceptance_scenario
+
 task soft_test_memblock_pending_mmio_directed_sequence::run_uncache_retry_boost_scenario();
     memblock_wb_event_t wb_evt;
     memblock_wb_event_t events[$];
@@ -1915,11 +2023,18 @@ task soft_test_memblock_pending_mmio_directed_sequence::run_uncache_retry_boost_
     memblock_rob_key_t old_rob_key;
     int unsigned old_dynamic_epoch;
     status_transaction status;
+    bit saved_backend_mode;
 
-    // 最终 selected 正向路径：只允许 subtype=UNCACHE_NACK 且 flush_itself=1 置位。
+    // 中文注释：显式选择legacy最终接受拓扑，结束时恢复调用者模式；
+    // 不依赖import/reset默认关闭backend mode的实现细节。
+    saved_backend_mode = memblock_sync_pkg::backend_cycle_mode;
+    run_queued_uncache_retry_acceptance_scenario();
+
+    // 最终接受正向路径：只允许 subtype=UNCACHE_NACK 且 flush_itself=1 置位。
     reset_directed_owner_state();
     build_load_table(2);
     admit_lsq_and_route_issue();
+    memblock_sync_pkg::backend_cycle_mode = 1'b0;
 
     // uid1虽然是UNCACHE_NACK，但同batch更老的uid0才是最终winner，因此不能提前置位。
     wb_evt = make_uncache_nack_event(0, MEMBLOCK_ROLLBACK_SUBTYPE_LOAD_VP_MATCH);
@@ -1938,12 +2053,43 @@ task soft_test_memblock_pending_mmio_directed_sequence::run_uncache_retry_boost_
     events.push_back(wb_evt);
     monitor_batch_handler.process_monitor_event_batch(events);
     status = data.get_status(0);
+    if (status.uncache_retry_boost || status.uncache_retry_count != 0) begin
+        `uvm_fatal(get_type_name(), "batch candidate armed retry boost before final acceptance")
+    end
+    // 中文注释：软件fixture仅推进意图到期的service拍，调用真实legacy最终接受入口；
+    // 不调用boost helper替代最终接受，不声称本测试已驱动实际DUT redirect。
+    memblock_sync_pkg::tick_dispatch_service_cycle();
+    exception_handler.process_pending_events();
+    if (!data.active_redirect.valid ||
+        data.active_redirect.rob_key != status.get_rob_key()) begin
+        `uvm_fatal(get_type_name(), "legacy final acceptance did not establish redirect owner")
+    end
+    exception_handler.process_pending_events();
     if (!status.uncache_retry_boost || status.uncache_retry_count != 1 ||
         !status.uncache_retry_identity_valid ||
         status.uncache_retry_dynamic_epoch != status.dynamic_epoch) begin
-        `uvm_fatal(get_type_name(), "selected UNCACHE_NACK did not set retry boost identity")
+        `uvm_fatal(get_type_name(), "accepted UNCACHE_NACK did not arm exactly one retry identity")
     end
-    data.clear_feedback_events();
+    // 中文注释：最终接受已经建立active/freeze/cancel owner；清feedback不能清理它。
+    // 后续helper生命周期检查使用独立主表fixture，通过正式table reset整体收尾，
+    // 不直接清生产恢复状态，也不伪称已完成真实DUT redirect/cancel握手。
+    reset_directed_owner_state();
+    build_load_table(2);
+    admit_lsq_and_route_issue();
+    memblock_sync_pkg::backend_cycle_mode = 1'b0;
+    if (data.active_redirect.valid || data.flush_in_progress ||
+        data.issue_freeze_ack || data.active_cancel_record_id_valid ||
+        data.cancel_record_q.size() != 0 ||
+        memblock_sync_pkg::dispatch_flush_in_progress) begin
+        `uvm_fatal(get_type_name(), "accepted retry fixture reset left recovery ownership active")
+    end
+    // 下面仅测试原helper反例与状态继承合同，独立建立其既有输入状态；
+    // 前面的最终接受链已单独验证，不能用此调用代替该链验证。
+    status = data.get_status(0);
+    wb_evt = make_uncache_nack_event(0);
+    if (!data.apply_uncache_retry_boost(wb_evt)) begin
+        `uvm_fatal(get_type_name(), "failed to establish isolated retry helper lifecycle fixture")
+    end
 
     wb_evt = make_uncache_nack_event(1, MEMBLOCK_ROLLBACK_SUBTYPE_LOAD_VP_MATCH);
     if (data.apply_uncache_retry_boost(wb_evt) || data.get_status(1).uncache_retry_boost) begin
@@ -2100,6 +2246,7 @@ task soft_test_memblock_pending_mmio_directed_sequence::run_uncache_retry_boost_
     end
     data.clear_uncache_retry_boost(0, "directed cleanup");
     data.clear_uncache_retry_boost(1, "directed cleanup");
+    memblock_sync_pkg::backend_cycle_mode = saved_backend_mode;
     `uvm_info(get_type_name(), "uncache retry boost directed checks completed", UVM_LOW)
 endtask:run_uncache_retry_boost_scenario
 
@@ -2688,5 +2835,398 @@ task soft_test_memblock_pending_mmio_directed_sequence::run_global_stop_raw_drai
         `uvm_fatal(get_type_name(), "global stop was not requested after runtime drain completed")
     end
 endtask:run_global_stop_raw_drain_scenario
+
+
+// 抽象职责：重建仅用于取消算法的软件fixture，维持既有两条Store主表规模。
+// 下列人工sample/record只送入data正式算法，不发布monitor事实或推进DUT sample。
+// 每个子场景及预期fatal之后都通过本入口清掉人工状态，原35个场景保持原序列。
+task soft_test_memblock_pending_mmio_directed_sequence::reset_cancel_target_fixture();
+    reset_directed_owner_state();
+    build_store_table();
+endtask:reset_cancel_target_fixture
+
+// 抽象职责：按软件场景构造已锚定、已恢复shadow但软件数尚未固定的隔离record；容量负例可临时构造第六条，精确检查后立即重置。
+// pending总数与record同步建立；该helper不进入公共data，也不伪称真实redirect。
+function void soft_test_memblock_pending_mmio_directed_sequence::add_cancel_target_record(
+    input int unsigned record_id, input longint unsigned target_sample,
+    input int unsigned lq_count, input int unsigned sq_count);
+    memblock_cancel_reconcile_t record;
+
+    record = '{default:'0};
+    record.valid = 1'b1;
+    record.redirect_epoch = record_id;
+    record.cancel_record_id = record_id;
+    record.redirect_anchor_valid = 1'b1;
+    record.redirect_sample_seq = target_sample - MEMBLOCK_CANCEL_SNAPSHOT_OBSERVE_LATENCY;
+    record.dut_cancel_update_sample_seq = target_sample - 1;
+    record.compare_snapshot_sample_seq = target_sample;
+    record.deadline_sample_seq = target_sample + 1;
+    record.active_scan_done = 1'b1;
+    record.shadow_restore_consumed = 1'b1;
+    record.shadow_restore_sample_seq = target_sample;
+    record.software_cancel_lq_count = lq_count;
+    record.software_cancel_sq_count = sq_count;
+    data.cancel_record_q.push_back(record);
+    data.pending_lq_cancel_count += lq_count;
+    data.pending_sq_cancel_count += sq_count;
+    data.check_cancel_record_capacity();
+    data.check_cancel_pending_aggregate();
+endfunction:add_cancel_target_record
+
+// 抽象职责：把局部逻辑采样送入生产add入口；调用者显式执行同一生产reconcile。
+function void soft_test_memblock_pending_mmio_directed_sequence::add_cancel_target_sample(
+    input longint unsigned sample_seq,
+    input int unsigned lq_count, input int unsigned sq_count);
+    memblock_sync_pkg::dispatch_raw_cancel_snapshot_t snapshot;
+
+    snapshot = memblock_sync_pkg::make_empty_raw_cancel_snapshot();
+    snapshot.valid = 1'b1;
+    snapshot.complete = 1'b1;
+    snapshot.sample_seq = sample_seq;
+    snapshot.lq_cancel_count = lq_count;
+    snapshot.sq_cancel_count = sq_count;
+    data.add_cancel_snapshot(snapshot);
+endfunction:add_cancel_target_sample
+
+// 抽象职责：仅包围一次生产对账调用捕获完整预期原因；错误ID/原因不同仍抛出。
+function void soft_test_memblock_pending_mmio_directed_sequence::expect_cancel_target_fatal(
+    input string report_id, input string message_text);
+    memblock_cancel_target_expected_fatal_catcher catcher;
+
+    catcher = new(report_id, message_text);
+    uvm_report_cb::add(null, catcher);
+    data.service_cancel_reconcile();
+    uvm_report_cb::delete(null, catcher);
+    if (catcher.caught_count != 1) begin
+        `uvm_fatal(get_type_name(),
+                   $sformatf("cancel target expected exactly one fatal, caught=%0d reason=%s",
+                             catcher.caught_count, message_text))
+    end
+endfunction:expect_cancel_target_fatal
+
+// 抽象职责：目标后继续100个逻辑sample走正式add/service，验证等待与周期消费解耦。
+task soft_test_memblock_pending_mmio_directed_sequence::run_cancel_target_delayed_compare_scenario();
+    reset_cancel_target_fixture();
+    add_cancel_target_record(1, 10, 2, 1);
+    for (longint unsigned sample_seq = 10; sample_seq <= 110; sample_seq++) begin
+        add_cancel_target_sample(sample_seq, 2, 1);
+        data.service_cancel_reconcile();
+        if (data.cancel_snapshot_history_q.size() != 0 ||
+            !data.cancel_record_q[0].target_snapshot_valid ||
+            data.cancel_record_q[0].observed_valid ||
+            !data.has_pending_cancel_reconcile() ||
+            data.cancel_reconcile_match_count != 0) begin
+            `uvm_fatal(get_type_name(), "delayed cancel target accumulated or compared too early")
+        end
+    end
+    data.cancel_record_q[0].software_count_finalized = 1'b1;
+    data.service_cancel_reconcile();
+    data.service_cancel_reconcile();
+    if (!data.cancel_record_q[0].observed_valid ||
+        data.cancel_reconcile_match_count != 1 ||
+        data.cancel_reconcile_lq_nonzero_match_count != 1 ||
+        data.cancel_reconcile_sq_nonzero_match_count != 1) begin
+        `uvm_fatal(get_type_name(), "delayed cancel target did not compare exactly once")
+    end
+    `uvm_info("CANCEL_TARGET_SOFT", "cancel_target_delayed_100_samples PASS", UVM_LOW)
+    reset_cancel_target_fixture();
+endtask:run_cancel_target_delayed_compare_scenario
+
+// 抽象职责：隔离构造两个有序record，验证新target可先捕获、旧record迟比较不回退baseline。
+task soft_test_memblock_pending_mmio_directed_sequence::run_cancel_target_multi_record_scenario();
+    reset_cancel_target_fixture();
+    add_cancel_target_record(1, 10, 2, 1);
+    add_cancel_target_record(2, 12, 0, 0);
+    add_cancel_target_sample(10, 2, 1);
+    data.service_cancel_reconcile();
+    add_cancel_target_sample(11, 2, 1);
+    data.service_cancel_reconcile();
+    data.cancel_record_q[1].software_count_finalized = 1'b1;
+    add_cancel_target_sample(12, 0, 0);
+    data.service_cancel_reconcile();
+    if (!data.cancel_record_q[0].target_snapshot_valid ||
+        !data.cancel_record_q[1].target_snapshot_valid ||
+        data.cancel_record_q[0].observed_valid || data.cancel_record_q[1].observed_valid ||
+        data.cancel_held_lq_count != 0 || data.cancel_held_sq_count != 0) begin
+        `uvm_fatal(get_type_name(), "multi-record capture or FIFO compare order changed")
+    end
+    data.cancel_record_q[0].software_count_finalized = 1'b1;
+    data.service_cancel_reconcile();
+    add_cancel_target_sample(13, 0, 0);
+    data.service_cancel_reconcile();
+    if (!data.cancel_record_q[0].observed_valid || !data.cancel_record_q[1].observed_valid ||
+        data.cancel_snapshot_history_q.size() != 0 || data.cancel_reconcile_match_count != 2 ||
+        data.cancel_reconcile_lq_nonzero_match_count != 1 ||
+        data.cancel_reconcile_sq_nonzero_match_count != 1 ||
+        data.cancel_held_lq_count != 0 || data.cancel_held_sq_count != 0) begin
+        `uvm_fatal(get_type_name(), "late compare overwrote newer held baseline or repeated statistics")
+    end
+    `uvm_info("CANCEL_TARGET_SOFT", "cancel_target_multi_record PASS", UVM_LOW)
+    reset_cancel_target_fixture();
+endtask:run_cancel_target_multi_record_scenario
+
+// 抽象职责：跳过exact target必须由生产missing检查拒绝，不能等待软件finalize后放行。
+task soft_test_memblock_pending_mmio_directed_sequence::run_cancel_target_missing_scenario();
+    reset_cancel_target_fixture();
+    add_cancel_target_record(1, 10, 0, 0);
+    add_cancel_target_sample(11, 0, 0);
+    expect_cancel_target_fatal("LSQ_CANCEL_RECONCILE", "missing exact cancel target snapshot record=1 target=10 next=11");
+    reset_cancel_target_fixture();
+    `uvm_info("CANCEL_TARGET_SOFT", "cancel_target_missing_exact PASS", UVM_LOW)
+endtask:run_cancel_target_missing_scenario
+
+// 抽象职责：保存目标不允许吞掉后续非target的held跳变；只捕获本次完整预期原因。
+task soft_test_memblock_pending_mmio_directed_sequence::run_cancel_target_held_change_scenario();
+    reset_cancel_target_fixture();
+    add_cancel_target_record(1, 10, 1, 1);
+    add_cancel_target_sample(10, 1, 1);
+    data.service_cancel_reconcile();
+    add_cancel_target_sample(11, 1, 0);
+    expect_cancel_target_fatal("LSQ_CANCEL",
+        "cancel held level changed outside target sample=11 baseline=1/1 observed=1/0");
+    reset_cancel_target_fixture();
+    `uvm_info("CANCEL_TARGET_SOFT", "cancel_target_held_change_rejected PASS", UVM_LOW)
+endtask:run_cancel_target_held_change_scenario
+
+// 抽象职责：捕获仅保存实际数；finalized后软件预期不同仍须报原cancel mismatch。
+task soft_test_memblock_pending_mmio_directed_sequence::run_cancel_target_mismatch_scenario();
+    reset_cancel_target_fixture();
+    add_cancel_target_record(1, 10, 0, 0);
+    add_cancel_target_sample(10, 1, 0);
+    data.service_cancel_reconcile();
+    data.cancel_record_q[0].software_count_finalized = 1'b1;
+    expect_cancel_target_fatal("LSQ_CANCEL_RECONCILE", "cancel mismatch record=1 epoch=1 software=0/0 dut=1/0");
+    reset_cancel_target_fixture();
+    `uvm_info("CANCEL_TARGET_SOFT", "cancel_target_final_mismatch PASS", UVM_LOW)
+endtask:run_cancel_target_mismatch_scenario
+
+// 抽象职责：复用正式SQ分配和apply入口验证fault候选+1归属，单纯capture不释放资源。
+task soft_test_memblock_pending_mmio_directed_sequence::run_cancel_target_fault_sq_cancel_scenario();
+    memblock_lsqenq_dispatch_base_sequence enq;
+    int unsigned allocated_free;
+
+    reset_cancel_target_fixture();
+    admit_lsq_and_route_issue();
+    add_cancel_target_record(1, 10, 0, 0);
+    // 取消从SQ尾回退，选UID1尾项；另一子场景的正常deq使用UID0队首。
+    data.arm_fault_redirect_resource_candidate(1, 1, 1);
+    enq = memblock_lsqenq_dispatch_base_sequence::type_id::create("cancel_target_fault_cancel_enq");
+    allocated_free = lsq_ctrl.sq_free_count;
+    add_cancel_target_sample(10, 0, 1);
+    data.service_cancel_reconcile();
+    enq.apply_pending_lsq_cancels();
+    data.cancel_record_q[0].software_count_finalized = 1'b1;
+    enq.apply_pending_lsq_cancels();
+    if (data.cancel_record_q[0].software_applied ||
+        data.cancel_record_q[0].observed_valid ||
+        !data.get_status(1).active_sq_mapped ||
+        lsq_ctrl.sq_free_count != allocated_free ||
+        !data.fault_sq_candidate_snapshot_pending(1) ||
+        !data.has_pending_cancel_reconcile() ||
+        data.fault_redirect_resource_terminal_ready(1)) begin
+        `uvm_fatal(get_type_name(), "fault SQ capture released apply/candidate gate before attribution")
+    end
+    data.service_cancel_reconcile();
+    if (!data.cancel_record_q[0].observed_valid ||
+        data.cancel_record_q[0].software_cancel_sq_count != 1 ||
+        data.pending_sq_cancel_count != 1 || data.get_status(1).active_sq_mapped ||
+        data.fault_redirect_resource.disposition !=
+            MEMBLOCK_FAULT_LSQ_DISPOSITION_CANCEL_APPLIED_WAIT_RECORD_APPLY ||
+        data.fault_redirect_resource_terminal_ready(1) ||
+        lsq_ctrl.sq_free_count != allocated_free) begin
+        `uvm_fatal(get_type_name(), "saved fault SQ target did not attribute exactly one cancel")
+    end
+    enq.apply_pending_lsq_cancels();
+    data.service_cancel_reconcile();
+    if (!data.cancel_record_q[0].software_applied ||
+        data.pending_sq_cancel_count != 0 ||
+        lsq_ctrl.sq_free_count != allocated_free + 1 ||
+        !data.fault_redirect_resource_terminal_ready(1) ||
+        data.cancel_reconcile_match_count != 1) begin
+        `uvm_fatal(get_type_name(), "fault SQ attributed cancel did not apply exactly once")
+    end
+    data.complete_fault_redirect_resource(1);
+    data.service_cancel_reconcile();
+    if (data.cancel_record_q.size() != 0) begin
+        `uvm_fatal(get_type_name(), "fault SQ cancel record survived resource completion")
+    end
+    `uvm_info("CANCEL_TARGET_SOFT", "cancel_target_fault_sq_cancel PASS", UVM_LOW)
+    reset_cancel_target_fixture();
+endtask:run_cancel_target_fault_sq_cancel_scenario
+
+// 抽象职责：fault SQ已走正式deq时，保存的普通数不添加候选，资源不重复取消。
+task soft_test_memblock_pending_mmio_directed_sequence::run_cancel_target_fault_sq_deq_scenario();
+    memblock_lsqenq_dispatch_base_sequence enq;
+    int unsigned allocated_free;
+
+    reset_cancel_target_fixture();
+    admit_lsq_and_route_issue();
+    add_cancel_target_record(1, 10, 0, 0);
+    data.arm_fault_redirect_resource_candidate(0, 1, 1);
+    allocated_free = lsq_ctrl.sq_free_count;
+    commit_handler.apply_dut_sq_deq_count_only(1);
+    if (data.get_status(0).active_sq_mapped ||
+        data.fault_redirect_resource.disposition != MEMBLOCK_FAULT_LSQ_DISPOSITION_SQ_DEQED ||
+        lsq_ctrl.sq_free_count != allocated_free + 1) begin
+        `uvm_fatal(get_type_name(), "fault SQ deq fixture did not use the normal release path")
+    end
+    add_cancel_target_sample(10, 0, 0);
+    data.service_cancel_reconcile();
+    data.cancel_record_q[0].software_count_finalized = 1'b1;
+    data.service_cancel_reconcile();
+    enq = memblock_lsqenq_dispatch_base_sequence::type_id::create("cancel_target_fault_deq_enq");
+    enq.apply_pending_lsq_cancels();
+    if (!data.cancel_record_q[0].observed_valid || !data.cancel_record_q[0].software_applied ||
+        data.cancel_record_q[0].software_cancel_sq_count != 0 ||
+        data.pending_sq_cancel_count != 0 || lsq_ctrl.sq_free_count != allocated_free + 1 ||
+        data.fault_redirect_resource.disposition != MEMBLOCK_FAULT_LSQ_DISPOSITION_SQ_DEQED ||
+        data.cancel_reconcile_match_count != 1) begin
+        `uvm_fatal(get_type_name(), "fault SQ deq target caused duplicate cancel or wrong disposition")
+    end
+    data.complete_fault_redirect_resource(0);
+    data.service_cancel_reconcile();
+    if (data.cancel_record_q.size() != 0) begin
+        `uvm_fatal(get_type_name(), "fault SQ deq record survived resource completion")
+    end
+    `uvm_info("CANCEL_TARGET_SOFT", "cancel_target_fault_sq_deq PASS", UVM_LOW)
+    reset_cancel_target_fixture();
+endtask:run_cancel_target_fault_sq_deq_scenario
+
+
+// 抽象职责：在既有取消target软件suite中直接调用正式cleanup，验证必要引用保护、
+// 独立完成记录回收及容量拒绝。人工fixture不驱动DUT；每个场景重置原两条Store主表。
+task soft_test_memblock_pending_mmio_directed_sequence::run_cancel_cleanup_pinned_records_scenario();
+    memblock_cancel_target_expected_fatal_catcher catcher;
+
+    // 故障队首保留期间反复完成超过容量两倍的年轻记录；队列应一直只剩旧记录。
+    reset_cancel_target_fixture();
+    add_cancel_target_record(1, 10, 0, 0);
+    data.cancel_record_q[0].software_count_finalized = 1'b1;
+    data.cancel_record_q[0].software_applied = 1'b1;
+    data.cancel_record_q[0].observed_valid = 1'b1;
+    data.cancel_record_q[0].target_snapshot_valid = 1'b1;
+    data.fault_redirect_resource.valid = 1'b1;
+    data.fault_redirect_resource.cancel_record_id = 1;
+    data.fault_redirect_resource.uid = 0;
+    data.fault_redirect_resource.disposition = MEMBLOCK_FAULT_LSQ_DISPOSITION_WAIT_SQ_DEQ;
+    for (int unsigned record_id = 2;
+         record_id <= 2 * MEMBLOCK_CANCEL_RECORD_MAX_DEPTH + 2; record_id++) begin
+        add_cancel_target_record(record_id, 10 + record_id, 0, 0);
+        data.cancel_record_q[1].software_count_finalized = 1'b1;
+        data.cancel_record_q[1].software_applied = 1'b1;
+        data.cancel_record_q[1].observed_valid = 1'b1;
+        data.cancel_record_q[1].target_snapshot_valid = 1'b1;
+        data.cleanup_completed_cancel_records();
+        if (data.cancel_record_q.size() != 1 ||
+            data.cancel_record_q[0].cancel_record_id != 1 ||
+            data.cancel_record_q[0].redirect_epoch != 1 ||
+            !data.fault_redirect_resource.valid ||
+            data.fault_redirect_resource.cancel_record_id != 1 ||
+            data.fault_redirect_resource.disposition != MEMBLOCK_FAULT_LSQ_DISPOSITION_WAIT_SQ_DEQ ||
+            data.pending_lq_cancel_count != 0 || data.pending_sq_cancel_count != 0) begin
+            `uvm_fatal(get_type_name(), "cancel cleanup lost pinned fault head or retained completed younger record")
+        end
+    end
+    `uvm_info("CANCEL_CLEANUP_SOFT", "cancel_cleanup_pinned_head_many_younger PASS", UVM_LOW)
+
+    // 五条中隔项缺少apply/compare/shadow；只删除完整的中间两条，剩余身份保持有序。
+    reset_cancel_target_fixture();
+    for (int unsigned idx = 0; idx < 5; idx++) begin
+        add_cancel_target_record(10 + idx, 20 + idx, 0, idx == 0 ? 1 : 0);
+        data.cancel_record_q[idx].software_count_finalized = 1'b1;
+        data.cancel_record_q[idx].software_applied = idx != 0;
+        data.cancel_record_q[idx].observed_valid = idx != 2;
+        data.cancel_record_q[idx].target_snapshot_valid = 1'b1;
+        data.cancel_record_q[idx].shadow_restore_consumed = idx != 4;
+    end
+    data.cleanup_completed_cancel_records();
+    if (data.cancel_record_q.size() != 3 ||
+        data.cancel_record_q[0].cancel_record_id != 10 ||
+        data.cancel_record_q[1].cancel_record_id != 12 ||
+        data.cancel_record_q[2].cancel_record_id != 14 ||
+        data.cancel_record_q[0].software_applied ||
+        data.cancel_record_q[1].observed_valid ||
+        data.cancel_record_q[2].shadow_restore_consumed ||
+        data.pending_lq_cancel_count != 0 || data.pending_sq_cancel_count != 1) begin
+        `uvm_fatal(get_type_name(), "cancel cleanup removed incomplete record or changed survivor order/aggregate")
+    end
+    foreach (data.cancel_record_q[idx]) begin
+        if (data.cancel_record_q[idx].redirect_epoch != data.cancel_record_q[idx].cancel_record_id) begin
+            `uvm_fatal(get_type_name(), "cancel cleanup changed surviving record epoch")
+        end
+        data.cancel_record_q[idx].software_applied = 1'b1;
+        data.cancel_record_q[idx].observed_valid = 1'b1;
+        data.cancel_record_q[idx].shadow_restore_consumed = 1'b1;
+    end
+    data.pending_sq_cancel_count = 0;
+    data.cleanup_completed_cancel_records();
+    if (data.cancel_record_q.size() != 0) begin
+        `uvm_fatal(get_type_name(), "cancel cleanup retained newly completed unpinned records")
+    end
+    `uvm_info("CANCEL_CLEANUP_SOFT", "cancel_cleanup_completion_bits_order_aggregate PASS", UVM_LOW)
+
+    // 两种引用保护彼此独立；清除其中一种后，只能删除它对应的完整记录。
+    reset_cancel_target_fixture();
+    for (int unsigned idx = 0; idx < 3; idx++) begin
+        add_cancel_target_record(20 + idx, 30 + idx, 0, 0);
+        data.cancel_record_q[idx].software_count_finalized = 1'b1;
+        data.cancel_record_q[idx].software_applied = 1'b1;
+        data.cancel_record_q[idx].observed_valid = 1'b1;
+        data.cancel_record_q[idx].target_snapshot_valid = 1'b1;
+    end
+    data.fault_redirect_resource.valid = 1'b1;
+    data.fault_redirect_resource.cancel_record_id = 20;
+    data.redirect_deleted_owner_window_active = 1'b1;
+    data.redirect_deleted_owner_record_id = 21;
+    data.cleanup_completed_cancel_records();
+    if (data.cancel_record_q.size() != 2 ||
+        data.cancel_record_q[0].cancel_record_id != 20 ||
+        data.cancel_record_q[1].cancel_record_id != 21) begin
+        `uvm_fatal(get_type_name(), "cancel cleanup did not preserve both independent pins")
+    end
+    data.fault_redirect_resource = '{default:'0};
+    data.cleanup_completed_cancel_records();
+    if (data.cancel_record_q.size() != 1 ||
+        data.cancel_record_q[0].cancel_record_id != 21 ||
+        !data.redirect_deleted_owner_window_active) begin
+        `uvm_fatal(get_type_name(), "cancel cleanup fault unpin released active owner window")
+    end
+    data.redirect_deleted_owner_window_active = 1'b0;
+    data.redirect_deleted_owner_record_id = 0;
+    data.cleanup_completed_cancel_records();
+    if (data.cancel_record_q.size() != 0) begin
+        `uvm_fatal(get_type_name(), "cancel cleanup retained record after both pins were released")
+    end
+    `uvm_info("CANCEL_CLEANUP_SOFT", "cancel_cleanup_independent_pins_and_release PASS", UVM_LOW)
+
+    // 五条真实未完成状态全部保留；第六条仅为负向容量检查，精确捕获后立即重置。
+    reset_cancel_target_fixture();
+    for (int unsigned idx = 0; idx < MEMBLOCK_CANCEL_RECORD_MAX_DEPTH; idx++) begin
+        add_cancel_target_record(30 + idx, 40 + idx, 0, 1);
+    end
+    data.cleanup_completed_cancel_records();
+    if (data.cancel_record_q.size() != MEMBLOCK_CANCEL_RECORD_MAX_DEPTH ||
+        data.pending_sq_cancel_count != MEMBLOCK_CANCEL_RECORD_MAX_DEPTH) begin
+        `uvm_fatal(get_type_name(), "cancel cleanup reclaimed unfinished full queue")
+    end
+    foreach (data.cancel_record_q[idx]) begin
+        if (data.cancel_record_q[idx].cancel_record_id != 30 + idx ||
+            data.cancel_record_q[idx].software_applied) begin
+            `uvm_fatal(get_type_name(), "cancel cleanup changed unfinished queue identities")
+        end
+    end
+    catcher = new("LSQ_CANCEL", $sformatf("cancel record depth=%0d exceeds compile bound=%0d",
+                  MEMBLOCK_CANCEL_RECORD_MAX_DEPTH + 1, MEMBLOCK_CANCEL_RECORD_MAX_DEPTH));
+    uvm_report_cb::add(null, catcher);
+    add_cancel_target_record(30 + MEMBLOCK_CANCEL_RECORD_MAX_DEPTH,
+                             40 + MEMBLOCK_CANCEL_RECORD_MAX_DEPTH, 0, 1);
+    uvm_report_cb::delete(null, catcher);
+    if (catcher.caught_count != 1 ||
+        data.cancel_record_q.size() != MEMBLOCK_CANCEL_RECORD_MAX_DEPTH + 1) begin
+        `uvm_fatal(get_type_name(), "cancel record original capacity guard did not reject overflow exactly once")
+    end
+    reset_cancel_target_fixture();
+    `uvm_info("CANCEL_CLEANUP_SOFT", "cancel_cleanup_unfinished_full_capacity_guard PASS", UVM_LOW)
+endtask:run_cancel_cleanup_pinned_records_scenario
 
 `endif

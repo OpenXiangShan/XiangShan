@@ -1349,7 +1349,7 @@ class common_data_transaction extends uvm_object;
 
         foreach (cancel_record_q[record_idx]) begin
             `uvm_info("MMIO_RESOLVE_DIAG",
-                      $sformatf("cancel record idx=%0d id=%0d valid=%0d epoch=%0d redirect(valid/flush_itself/level/vls/rob)=%0d/%0d/%0d/%0d/%0d/%0d service_cycle=%0d drive_done=%0d/%0d anchor=%0d sample=%0d lsq_sample=%0d cancel_sample=%0d compare_sample=%0d scan/final/applied/observed=%0d/%0d/%0d/%0d sw_lq/sq=%0d/%0d dut_lq/sq=%0d/%0d raw_rob_covered_flag0/flag1=%0d/%0d",
+                      $sformatf("cancel record idx=%0d id=%0d valid=%0d epoch=%0d redirect(valid/flush_itself/level/vls/rob)=%0d/%0d/%0d/%0d/%0d/%0d service_cycle=%0d drive_done=%0d/%0d anchor=%0d sample=%0d lsq_sample=%0d cancel_sample=%0d compare_sample=%0d scan/final/applied/observed/captured=%0d/%0d/%0d/%0d/%0d sw_lq/sq=%0d/%0d dut_lq/sq=%0d/%0d raw_rob_covered_flag0/flag1=%0d/%0d",
                                 record_idx,
                                 cancel_record_q[record_idx].cancel_record_id,
                                 cancel_record_q[record_idx].valid,
@@ -1372,6 +1372,7 @@ class common_data_transaction extends uvm_object;
                                 cancel_record_q[record_idx].software_count_finalized,
                                 cancel_record_q[record_idx].software_applied,
                                 cancel_record_q[record_idx].observed_valid,
+                                cancel_record_q[record_idx].target_snapshot_valid,
                                 cancel_record_q[record_idx].software_cancel_lq_count,
                                 cancel_record_q[record_idx].software_cancel_sq_count,
                                 cancel_record_q[record_idx].observed_cancel_lq_count,
@@ -4880,16 +4881,17 @@ class common_data_transaction extends uvm_object;
         return -1;
     endfunction:find_oldest_unanchored_cancel_record_index
 
-    function int find_oldest_observation_pending_record_index();
+    // 抽象职责：查询下一条缺少精确目标证据的已锚定记录，只读有界record队列。
+    function int find_oldest_snapshot_pending_record_index();
         foreach (cancel_record_q[idx]) begin
             if (cancel_record_q[idx].valid &&
                 cancel_record_q[idx].redirect_anchor_valid &&
-                !cancel_record_q[idx].observed_valid) begin
+                !cancel_record_q[idx].target_snapshot_valid) begin
                 return idx;
             end
         end
         return -1;
-    endfunction:find_oldest_observation_pending_record_index
+    endfunction:find_oldest_snapshot_pending_record_index
 
     function bit bind_cancel_record_for_shadow_restore(
         input longint unsigned cancel_update_sample_seq,
@@ -5478,28 +5480,34 @@ class common_data_transaction extends uvm_object;
         end
     endfunction:check_cancel_baseline_snapshot
 
+    // 抽象职责：回收已经完成且无生命周期引用的记录；故障SQ等待真实deq时，
+    // 只保留其引用记录，不让该记录阻止后续独立完成记录回收。扫描上限为编译深度5。
     function void cleanup_completed_cancel_records();
-        while (cancel_record_q.size() != 0 &&
-               cancel_record_q[0].valid &&
-               cancel_record_q[0].software_applied &&
-               cancel_record_q[0].observed_valid &&
-               cancel_record_q[0].shadow_restore_consumed) begin
+        // 中文注释：逆序删除使存活记录顺序和唯一ID不变；各owner始终按ID重新查位置。
+        for (int idx = int'(cancel_record_q.size()) - 1; idx >= 0; idx--) begin
+            if (!cancel_record_q[idx].valid ||
+                !cancel_record_q[idx].software_applied ||
+                !cancel_record_q[idx].observed_valid ||
+                !cancel_record_q[idx].shadow_restore_consumed) begin
+                continue;
+            end
             if (fault_redirect_resource.valid &&
-                fault_redirect_resource.cancel_record_id == cancel_record_q[0].cancel_record_id) begin
-                break;
+                fault_redirect_resource.cancel_record_id == cancel_record_q[idx].cancel_record_id) begin
+                continue;
             end
-            // 中文注释：窗口 service 仍需用关联 record 判断 cancel apply 完成。
-            // 在临时 owner 清理前禁止 reconcile 提前 pop，避免跨 sequence 查空。
+            // 中文注释：窗口service仍需关联record判断apply完成；窗口释放前保留引用。
             if (redirect_deleted_owner_window_active &&
-                cancel_record_q[0].cancel_record_id ==
+                cancel_record_q[idx].cancel_record_id ==
                     redirect_deleted_owner_record_id) begin
-                break;
+                continue;
             end
-            void'(cancel_record_q.pop_front());
+            cancel_record_q.delete(idx);
         end
         check_cancel_pending_aggregate();
     endfunction:cleanup_completed_cancel_records
 
+    // 抽象职责：主service持续接收真实取消采样，软件数固定后完成最终对账；
+    // 目标保存与比较独立推进，不改变软件回退、旧owner或shadow的生命周期。
     function void service_cancel_reconcile();
         bind_redirect_anchors_to_cancel_records();
         foreach (cancel_record_q[idx]) begin
@@ -5532,7 +5540,7 @@ class common_data_transaction extends uvm_object;
             int record_idx;
 
             snapshot = cancel_snapshot_history_q[0];
-            record_idx = find_oldest_observation_pending_record_index();
+            record_idx = find_oldest_snapshot_pending_record_index();
             if (record_idx < 0) begin
                 // 中文注释：只要仍有 record，队首 snapshot 就可能属于尚未到达的
                 // redirect anchor；仅在存在未锚定 record 时保留。已 observed 的 pinned
@@ -5558,9 +5566,37 @@ class common_data_transaction extends uvm_object;
                                      cancel_record_q[record_idx].compare_snapshot_sample_seq,
                                      snapshot.sample_seq))
             end
-            if (!cancel_record_q[record_idx].software_count_finalized) begin
+            // 中文注释：先保存唯一精确目标，让后续 held 采样持续受检；
+            // 合法的 Uncache 长等待只延后软件比较，不保留每拍历史。
+            cancel_record_q[record_idx].observed_cancel_lq_count = snapshot.lq_cancel_count;
+            cancel_record_q[record_idx].observed_cancel_sq_count = snapshot.sq_cancel_count;
+            cancel_record_q[record_idx].target_snapshot_valid = 1'b1;
+            cancel_held_baseline_valid = 1'b1;
+            cancel_held_lq_count = snapshot.lq_cancel_count;
+            cancel_held_sq_count = snapshot.sq_cancel_count;
+            void'(cancel_snapshot_history_q.pop_front());
+        end
+
+        // 中文注释：最多扫描编译上限5条record，按原记录顺序比较一次。
+        // 局部snapshot仅适配既有fault SQ helper，不重新发布monitor采样。
+        foreach (cancel_record_q[record_idx]) begin
+            memblock_sync_pkg::dispatch_raw_cancel_snapshot_t snapshot;
+
+            if (!cancel_record_q[record_idx].valid ||
+                !cancel_record_q[record_idx].redirect_anchor_valid ||
+                cancel_record_q[record_idx].observed_valid) begin
+                continue;
+            end
+            if (!cancel_record_q[record_idx].target_snapshot_valid ||
+                !cancel_record_q[record_idx].software_count_finalized) begin
                 break;
             end
+            snapshot = memblock_sync_pkg::make_empty_raw_cancel_snapshot();
+            snapshot.valid = 1'b1;
+            snapshot.complete = 1'b1;
+            snapshot.sample_seq = cancel_record_q[record_idx].compare_snapshot_sample_seq;
+            snapshot.lq_cancel_count = cancel_record_q[record_idx].observed_cancel_lq_count;
+            snapshot.sq_cancel_count = cancel_record_q[record_idx].observed_cancel_sq_count;
             resolve_fault_sq_candidate_from_snapshot(record_idx, snapshot);
             if (snapshot.lq_cancel_count !=
                     cancel_record_q[record_idx].software_cancel_lq_count ||
@@ -5575,8 +5611,6 @@ class common_data_transaction extends uvm_object;
                                      snapshot.lq_cancel_count,
                                      snapshot.sq_cancel_count))
             end
-            cancel_record_q[record_idx].observed_cancel_lq_count = snapshot.lq_cancel_count;
-            cancel_record_q[record_idx].observed_cancel_sq_count = snapshot.sq_cancel_count;
             cancel_record_q[record_idx].observed_valid = 1'b1;
             cancel_reconcile_match_count++;
             if (snapshot.lq_cancel_count != 0) begin
@@ -5585,22 +5619,17 @@ class common_data_transaction extends uvm_object;
             if (snapshot.sq_cancel_count != 0) begin
                 cancel_reconcile_sq_nonzero_match_count++;
             end
-            cancel_held_baseline_valid = 1'b1;
-            cancel_held_lq_count = snapshot.lq_cancel_count;
-            cancel_held_sq_count = snapshot.sq_cancel_count;
-            void'(cancel_snapshot_history_q.pop_front());
+            // 不回写 held baseline：较晚目标可能已先捕获，迟比较不能令其回退。
         end
 
-        begin
-            int record_idx;
-
-            record_idx = find_oldest_observation_pending_record_index();
-            if (record_idx >= 0 &&
-                cancel_record_q[record_idx].software_count_finalized &&
+        foreach (cancel_record_q[record_idx]) begin
+            if (cancel_record_q[record_idx].valid &&
+                cancel_record_q[record_idx].redirect_anchor_valid &&
+                !cancel_record_q[record_idx].target_snapshot_valid &&
                 latest_drained_cancel_sample_seq >
                     cancel_record_q[record_idx].deadline_sample_seq) begin
                 `uvm_fatal("LSQ_CANCEL_RECONCILE",
-                           $sformatf("cancel compare deadline expired record=%0d deadline=%0d watermark=%0d",
+                           $sformatf("cancel target deadline expired record=%0d deadline=%0d watermark=%0d",
                                      cancel_record_q[record_idx].cancel_record_id,
                                      cancel_record_q[record_idx].deadline_sample_seq,
                                      latest_drained_cancel_sample_seq))
@@ -6069,6 +6098,27 @@ class common_data_transaction extends uvm_object;
             `uvm_fatal("COMMON_DATA", "request_redirect_flush called while another redirect is active")
         end
         if (cancel_record_q.size() >= MEMBLOCK_CANCEL_RECORD_MAX_DEPTH) begin
+            // 中文注释：仅在原满队列报错前保存有限记录状态，不推进或清理任何状态。
+            foreach (cancel_record_q[idx]) begin
+                `uvm_info("LSQ_CANCEL_DIAG",
+                          $sformatf("idx=%0d id=%0d valid=%0d epoch=%0d scan/final/applied/observed/target/shadow=%0d/%0d/%0d/%0d/%0d/%0d fault_pin=%0d window_pin=%0d active_pin=%0d fault_uid=%0d fault_disposition=%0d",
+                                    idx, cancel_record_q[idx].cancel_record_id,
+                                    cancel_record_q[idx].valid, cancel_record_q[idx].redirect_epoch,
+                                    cancel_record_q[idx].active_scan_done,
+                                    cancel_record_q[idx].software_count_finalized,
+                                    cancel_record_q[idx].software_applied,
+                                    cancel_record_q[idx].observed_valid,
+                                    cancel_record_q[idx].target_snapshot_valid,
+                                    cancel_record_q[idx].shadow_restore_consumed,
+                                    fault_redirect_resource.valid &&
+                                        fault_redirect_resource.cancel_record_id == cancel_record_q[idx].cancel_record_id,
+                                    redirect_deleted_owner_window_active &&
+                                        redirect_deleted_owner_record_id == cancel_record_q[idx].cancel_record_id,
+                                    active_cancel_record_id_valid &&
+                                        active_cancel_record_id == cancel_record_q[idx].cancel_record_id,
+                                    fault_redirect_resource.uid, fault_redirect_resource.disposition),
+                          UVM_NONE)
+            end
             `uvm_fatal("LSQ_CANCEL", "cancel record FIFO is full before redirect allocation")
         end
         redirect_phase    = MEMBLOCK_REDIRECT_PHASE_DETECTED;
@@ -6641,6 +6691,26 @@ class common_data_transaction extends uvm_object;
                target == MEMBLOCK_ISSUE_TARGET_STD;
     endfunction:feedback_event_target_is_valid
 
+    // 抽象职责：只读核对已冻结 memory violation 是否仍属于当前活动动态实例。
+    // 旧 soft event 未冻结 dynamic 时保持原合同；fault/control/CBO 不受此过滤影响。
+    function bit memory_violation_event_is_current(input memblock_wb_event_t wb_event);
+        status_transaction status;
+        memblock_uid_t rob_uid;
+
+        if (wb_event.source != MEMBLOCK_WB_EVENT_SOURCE_MEMORY_VIOLATION ||
+            !wb_event.has_dynamic_epoch) return 1'b1;
+        if (!wb_event.has_uid || !wb_event.has_rob || !is_valid_uid(wb_event.uid) ||
+            status_by_uid[wb_event.uid] == null) return 1'b0;
+        status = status_by_uid[wb_event.uid];
+        return status.active && !status.terminal_done && !status.flushed &&
+               !status.redirect_pending &&
+               status.get_rob_key() == wb_event.rob_key &&
+               wb_event.redirect.rob_key == wb_event.rob_key &&
+               status.dynamic_epoch == wb_event.dynamic_epoch &&
+               lookup_active_uid_by_rob(wb_event.rob_key, rob_uid) &&
+               rob_uid == wb_event.uid;
+    endfunction:memory_violation_event_is_current
+
     function bit normalize_feedback_event(input memblock_wb_event_t wb_event,
                                           output memblock_wb_event_t normalized_event);
         memblock_uid_t     uid;
@@ -6705,6 +6775,10 @@ class common_data_transaction extends uvm_object;
         if (!normalized_event.has_replay_seq) begin
             normalized_event.replay_seq = status.replay_seq;
             normalized_event.has_replay_seq = 1'b1;
+        end
+        if (!memory_violation_event_is_current(normalized_event)) begin
+            normalized_event = make_empty_wb_event();
+            return 1'b0;
         end
         return 1'b1;
     endfunction:normalize_feedback_event

@@ -966,7 +966,7 @@ typedef struct {
 // 中文注释：每个 framework redirect epoch 唯一的 cancel 对账记录。
 // request_redirect_flush() 创建，redirect monitor anchor 按 FIFO 绑定；active scan 写
 // software count，LSQ enqueue sequence 只应用该 count，main service 只比较 DUT snapshot。
-// software_applied 与 observed_valid 是独立进度，两者均完成后才允许从 FIFO 头删除。
+// software_applied、observed_valid 与 shadow_restore_consumed 均完成，且无故障资源或删除owner窗口引用时，可独立回收；存活记录保序。
 typedef struct {
     bit                         valid;
     int unsigned                redirect_epoch;
@@ -988,9 +988,15 @@ typedef struct {
     bit                         active_scan_done;
     bit                         software_count_finalized;
     bit                         software_applied;
+    // 中文注释：精确目标采样已由 service_cancel_reconcile 保存；创建时为0，
+    // 仅在实际 sample 等于 compare_snapshot_sample_seq 时置1，随record回收清除。
+    // 允许软件数继续等待晚到出队；不能据此释放仍依赖 observed_valid 的屏障。
+    bit                         target_snapshot_valid;
+    // 中文注释：保存的目标已与最终软件数比较通过；不同于仅收到目标采样。
     bit                         observed_valid;
     bit                         shadow_restore_consumed;
     longint unsigned            shadow_restore_sample_seq;
+    // 中文注释：目标采样到达时写入实际取消数，此后保持；最终比较只读。
     int unsigned                observed_cancel_lq_count;
     int unsigned                observed_cancel_sq_count;
 } memblock_cancel_reconcile_t;

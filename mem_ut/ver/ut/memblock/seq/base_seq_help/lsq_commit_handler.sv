@@ -1110,6 +1110,19 @@ class lsq_commit_handler extends uvm_object;
     // 抽象职责：最终发布前只读检查冻结的UID/ROB/代次及原真实完成资格。
     function bit check_backend_cycle_commit_eligibility(input memblock_backend_cycle_frame_t frame);
         if (frame.transport.reset_epoch != memblock_sync_pkg::get_l2tlb_current_reset_epoch()) return 0;
+        // 中文注释：reservation 被陈旧身份清除后，旧未发布 frame 也必须沿原协议取消。
+        if (frame.has_redirect &&
+            (!data.memory_violation_event_is_current(frame.redirect_event) ||
+             (frame.redirect_event.has_control_seq &&
+              frame.redirect_event.control_reset_epoch !=
+                  memblock_sync_pkg::get_l2tlb_current_reset_epoch()))) return 0;
+        // reservation 是尚未发布 memory-violation frame 的唯一恢复资格，清除或重选即取消旧副本。
+        if (memblock_sync_pkg::backend_cycle_mode && frame.has_redirect &&
+            frame.redirect_event.source == MEMBLOCK_WB_EVENT_SOURCE_MEMORY_VIOLATION &&
+            frame.redirect_event.has_dynamic_epoch &&
+            (!data.backend_redirect_reserved ||
+             data.backend_reserved_redirect.redirect_intent_id !=
+                 frame.redirect_event.redirect_intent_id)) return 0;
         if (frame.has_fault || frame.has_control) begin
             if (frame.uid != commit_cursor_uid || fault_head_waiting ||
                 data.get_status(frame.uid).get_rob_key() != frame.rob_key ||

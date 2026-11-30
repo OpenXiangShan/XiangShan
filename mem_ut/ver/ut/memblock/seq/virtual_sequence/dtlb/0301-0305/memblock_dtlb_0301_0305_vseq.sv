@@ -135,10 +135,13 @@ class memblock_dtlb_0301_0305_vseq extends memblock_dtlb_0201_0204_vseq;
     // 抽象职责：对一个或多个真实端口查表，比较hit及响应地址；中拍CSR只驱动storage声明input。
     task probe(input string ident,input int g,input int p,input bit [49:0] va,
                input bit [47:0] expected_pa,input int hit_count=1,input bit prefault=0,
-               input int simultaneous_ports=1,input bit mid_asid=0);
+               input int simultaneous_ports=1,input bit mid_asid=0,input bit expected_multi_hit=0);
         string u,rsp;logic [47:0] hits;logic [5:0] exception;logic [5:0] exp_excp;
         bit expected_miss;
-        u=unit_name(g);expected_miss=hit_count==0&&!prefault;
+        // 多条raw匹配时不能使用不唯一的翻译；仅重叠场景显式期待miss，仍独立核对raw数量。
+        if(expected_multi_hit&&(hit_count<2||prefault))
+            `uvm_fatal("DTLB0305_EXPECTATION","multi-hit requires at least two raw matches and no prefault")
+        u=unit_name(g);expected_miss=expected_multi_hit||(hit_count==0&&!prefault);
         for(int j=0;j<simultaneous_ports;j++)request_fields(g,p+j,va,prefault);
         @(posedge clock_vif.clk);
         @(negedge clock_vif.clk);
@@ -156,7 +159,7 @@ class memblock_dtlb_0301_0305_vseq extends memblock_dtlb_0201_0204_vseq;
                 `uvm_error("DTLB0305_RESPONSE",ident)
             exception=actual_exception(rsp);exp_excp=prefault?(active_stage[g]==2?(g==1?6'h08:6'h04):(g==1?6'h02:6'h01)):0;
             if(exception!==exp_excp)`uvm_error("DTLB0305_EXCEPTION",$sformatf("%s exp=%0h got=%0h",ident,exp_excp,exception))
-            if(hit_count>0&&!prefault&&read_hdl({rsp,"_bits_paddr_0"},48)!==uvm_hdl_data_t'(expected_pa))
+            if(hit_count>0&&!prefault&&!expected_miss&&read_hdl({rsp,"_bits_paddr_0"},48)!==uvm_hdl_data_t'(expected_pa))
                 `uvm_error("DTLB0305_PA",$sformatf("%s g=%0d p=%0d va=%0h expected=%0h actual=%0h",ident,g,p+j,va,expected_pa,read_hdl({rsp,"_bits_paddr_0"},48)))
             ways_seen[g]|=hits;probes++;
             `uvm_info("DTLB0305_SAMPLE",$sformatf("%s g=%0d p=%0d va=%0h hit=%0h pa=%0h checks=%0d",ident,g,p+j,va,hits,read_hdl({rsp,"_bits_paddr_0"},48),probes),UVM_LOW)
@@ -270,9 +273,10 @@ class memblock_dtlb_0301_0305_vseq extends memblock_dtlb_0201_0204_vseq;
             probe("large_ignore_pte",g,0,base+4096,pa+4096);
             configure_context(g);insert_mapping(g,base,pa,0,8'h01,8'h01);
             insert_mapping(g,base+4096,pa,0,8'h03,8'h02);
-            probe("expanded_two",g,0,base,pa,2);
+            probe("expanded_two",g,0,base,pa,2,0,1,0,1);
             insert_mapping(g,base+8192,pa,0,8'h07,8'h04);
-            probe("expanded_three",g,0,base,pa,3);matrices++;
+            // 前一次多命中查询已清除冲突项；本次真实回填后只能有一条，且应恢复正常翻译。
+            probe("clear_then_refill_single",g,0,base,pa,1);matrices++;
         end
     endtask
     virtual task body();

@@ -84,8 +84,8 @@ class memblock_dtlb_0804_live_vseq extends memblock_dtlb_0501_0504_vseq;
         adapter_stop=1;wait fork;
         for(int g=0;g<3;g++)`uvm_info("DTLB0804_GROUP",$sformatf("g=%0d flush_enq=%0d flush_issue=%0d flush_return=%0d reset_checks=%0d",g,flush_enq[g],flush_issue[g],flush_return[g],reset_checks[g]),UVM_LOW)
         if(group_windows!=30||initialization_checks!=8)`uvm_error("DTLB0804_INCOMPLETE","window count mismatch")
-        `uvm_info("DTLB0804_OWNER_FINAL",$sformatf("accepted=%0d completed=%0d flush_canceled=%0d reset_canceled=%0d",live_owner.accepted_count,live_owner.completed_count,live_owner.flush_canceled_count,live_owner.reset_canceled_count),UVM_LOW)
-        cleanup();`uvm_info("DTLB0806_COMPLETE",$sformatf("scenario=filter windows=%0d initialization=%0d",group_windows,initialization_checks),UVM_LOW)
+        `uvm_info("DTLB0804_OWNER_FINAL",$sformatf("accepted=%0d completed=%0d flush_canceled=%0d reset_canceled=%0d",live_owner.accepted_count,live_owner.completed_count,live_owner.flush_canceled_count,live_owner.reset_canceled_count),UVM_NONE)
+        cleanup();`uvm_info("DTLB0806_COMPLETE",$sformatf("scenario=filter windows=%0d initialization=%0d",group_windows,initialization_checks),UVM_NONE)
     endtask
 endclass
 `endif

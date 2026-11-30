@@ -25,6 +25,19 @@ class basicTest extends tcnt_test_base ;
                  vseq_name == "memblock_dispatch_real_cbo_fault_cold_vseq" ||
                  vseq_name == "memblock_dispatch_real_cbo_fault_cold_isolated_vseq" ||
                  vseq_name == "memblock_dispatch_real_mmu_sv39_pbmt0_non_nc_vseq" ||
+                  vseq_name == "memblock_dtlb_hwpf_training_vseq" ||
+                  vseq_name == "memblock_dtlb_sms_training_vseq" ||
+                  // 正式DTLB专项显式持有唯一responder及静态CSR/Fence。
+                  vseq_name == "memblock_dtlb_0501_0504_vseq" ||
+                  vseq_name == "memblock_dtlb_05_allocation_vseq" ||
+                  vseq_name == "memblock_dtlb_05_merge_vseq" ||
+                  vseq_name == "memblock_dtlb_05_integration_vseq" ||
+                  vseq_name == "memblock_dtlb_0505_0508_vseq" ||
+                  vseq_name == "memblock_dtlb_0505_stall_vseq" ||
+                  vseq_name == "memblock_dtlb_0506_multi_vseq" ||
+                  vseq_name == "memblock_dtlb_0508_reorder_vseq" ||
+                  vseq_name == "memblock_dtlb_0508_route_vseq" ||
+                  vseq_name == "memblock_dtlb_0804_live_vseq" ||
                  vseq_name == "memblock_dispatch_manual_control_vseq" ||
                  vseq_name == "memblock_csr_random_config_vseq" ||
                  vseq_name == "memblock_pmm10_real_vseq" ||
@@ -70,6 +83,19 @@ class basicTest extends tcnt_test_base ;
                  vseq_name == "memblock_dispatch_real_cbo_fault_cold_vseq" ||
                  vseq_name == "memblock_dispatch_real_cbo_fault_cold_isolated_vseq" ||
                   vseq_name == "memblock_dispatch_real_mmu_sv39_pbmt0_non_nc_vseq" ||
+                  vseq_name == "memblock_dtlb_hwpf_training_vseq" ||
+                  vseq_name == "memblock_dtlb_sms_training_vseq" ||
+                  // 正式DTLB专项显式持有唯一responder及静态CSR/Fence。
+                  vseq_name == "memblock_dtlb_0501_0504_vseq" ||
+                  vseq_name == "memblock_dtlb_05_allocation_vseq" ||
+                  vseq_name == "memblock_dtlb_05_merge_vseq" ||
+                  vseq_name == "memblock_dtlb_05_integration_vseq" ||
+                  vseq_name == "memblock_dtlb_0505_0508_vseq" ||
+                  vseq_name == "memblock_dtlb_0505_stall_vseq" ||
+                  vseq_name == "memblock_dtlb_0506_multi_vseq" ||
+                  vseq_name == "memblock_dtlb_0508_reorder_vseq" ||
+                  vseq_name == "memblock_dtlb_0508_route_vseq" ||
+                  vseq_name == "memblock_dtlb_0804_live_vseq" ||
                   vseq_name == "memblock_l2tlb_pbmt_response_fault_vseq") &&
                  !memblock_sync_pkg::uses_control_barrier_topology();
       endfunction:vseq_owns_static_mmu_csr
@@ -278,10 +304,69 @@ class basicTest extends tcnt_test_base ;
 
       endtask:configure_phase
 
+      // 中文注释：全局静默回归只保留场景完成合同和最终归属账；
+      // 本函数在 elaboration 结束调用一次，不改变激励、检查或错误处理。
+      virtual function void configure_quiet_acceptance_reporting();
+          string acceptance_ids[$] = '{
+            "UVM/REPORT/SERVER",
+            "DTLB0101_COMPLETE",
+            "DTLB0102_CHECK",
+            "DTLB0102_COMPLETE",
+            "DTLB0204_COMPLETE",
+            "DTLB0305_COMPLETE",
+            "DTLB030607_COMPLETE",
+            "DTLB0402_COMPLETE",
+            "DTLB0407_COMPLETE",
+            "DTLB0504_COMPLETE",
+            "DTLB0508_COMPLETE",
+            "DTLB0508_OWNER_FINAL",
+            "DTLB06_COMPLETE",
+            "DTLB07_COMPLETE",
+            "DTLB0804_OWNER_FINAL",
+            "DTLB0806_COMPLETE",
+            "DTLB_MXR_COMPLETE",
+            "PMM_REAL_TEST",
+            "ROUTED_PPN_SOFT",
+            "STU0102_COMPLETE",
+            "VIRTUALIZATION_RM_SELFTEST",
+            "VIRTUALIZATION_SELFTEST",
+            "memblock_csr_scalar_load_10k_vseq",
+            "memblock_csr_scalar_mixed_10k_vseq",
+            "memblock_csr_scalar_store_10k_vseq",
+            "memblock_csr_scalar_store_sta_std_10k_vseq",
+            "memblock_dispatch_real_smoke_vseq",
+            "memblock_dtlb_hwpf_training_vseq",
+            "memblock_dtlb_sms_training_vseq",
+            "memblock_l2tlb_pbmt_response_fault_vseq",
+            "memblock_l2tlb_routed_ppn_vseq",
+            "memblock_pmm00_preaf_real_vseq",
+            "memblock_pmm10_real_vseq",
+            "memblock_pmm11_real_vseq",
+            "memblock_pmm_s2_alias_real_vseq",
+            "soft_test_l2_line_history_sequence",
+            "soft_test_memblock_pending_mmio_directed_sequence",
+            "soft_test_memblock_rob_admission_window_sequence",
+            "soft_test_memblock_uncache_retry_boost_sequence",
+            "soft_test_rm_provenance_followup_sequence",
+            "soft_test_rm_uncache_d_error_ledger_sequence",
+            "virtual_base_sequence"
+          };
+
+          if (uvm_top.get_report_verbosity_level() != UVM_NONE) begin
+              return;
+          end
+          foreach (acceptance_ids[i]) begin
+              uvm_top.set_report_id_verbosity_hier(acceptance_ids[i], UVM_LOW);
+          end
+      endfunction:configure_quiet_acceptance_reporting
+
       virtual function void end_of_elaboration_phase(uvm_phase phase);
         super.end_of_elaboration_phase(phase);
         initialize_l2tlb_testcase_lifecycle();
-        uvm_top.print_topology();
+        if (uvm_top.get_report_verbosity_level() != UVM_NONE) begin
+            uvm_top.print_topology();
+        end
+        configure_quiet_acceptance_reporting();
       endfunction:end_of_elaboration_phase
 
       virtual function void report_phase(uvm_phase phase);

@@ -27,6 +27,8 @@ class memblock_pmm10_initial_sequence extends memblock_csr_initial_config_sequen
         target.io_ooo_to_mem_tlbCsr_pmm_henvcfg=selected_pmm();
         target.io_ooo_to_mem_tlbCsr_pmm_hstatus=selected_pmm();
         target.io_ooo_to_mem_tlbCsr_pmm_senvcfg=selected_pmm();
+        // 四请求专项使用短自然驱逐等待；保留真实排空与静默检查，避免百万周期收尾。
+        target.io_ooo_to_mem_csrCtrl_sbuffer_timeout=22'd64;
         target.io_ooo_to_mem_csrCtrl_hd_misalign_ld_enable=1;
         target.io_ooo_to_mem_csrCtrl_hd_misalign_st_enable=1;
     endfunction

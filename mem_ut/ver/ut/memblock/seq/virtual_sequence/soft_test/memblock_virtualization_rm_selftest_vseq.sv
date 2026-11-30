@@ -884,17 +884,22 @@ class memblock_virtualization_rm_selftest_vseq extends virtual_base_sequence;
         mem_access_base_sequence::complete_l2_response_history(token);
         transport='0;transport.valid=1;transport.token=token;transport.line_addr=line_pa;
         transport.generation=mem_access_base_sequence::l2_response_history_by_token[token].source_generation;
-        batch_v=rm_dcache_error_observer_soft_test::batch(1);test_env.rm.dcache_errors.observe_batch(batch_v);
+        batch_v=rm_dcache_error_observer_soft_test::batch(19);test_env.rm.dcache_errors.observe_batch(batch_v);
+        // 前拍来源仅供下一拍S2消费：重建夹具时清除旧运输，并显式固定采样与uop身份。
+        test_env.rm.dcache_errors.forward_pending[0]='0;
         test_env.rm.dcache_errors.forward_pending[0].valid=1;
+        test_env.rm.dcache_errors.forward_pending[0].sample=19;
+        test_env.rm.dcache_errors.forward_pending[0].uop=0;
         test_env.rm.dcache_errors.forward_pending[0].owner='{valid:1,uid:0,epoch:77,rob:{key.flag,key.value},lq:8'h00};
         test_env.rm.dcache_errors.forward_pending[0].direct=
             test_env.rm.dcache_errors.resolve_delivered(transport,64'h80001ffc,19,0);
         batch_v=rm_dcache_error_observer_soft_test::batch(20);probe='0;
-        probe.valid=1;probe.kind=cmo_path_agent_dec::CMO_PATH_LOAD_S2;probe.rob={key.flag,key.value};probe.lq=0;
+        probe.valid=1;probe.owner_valid=1;probe.op=0;probe.kind=cmo_path_agent_dec::CMO_PATH_LOAD_S2;probe.rob={key.flag,key.value};probe.lq=0;
         probe.qual=16'h003d;probe.raw=denied_v ? 2'b11 : 0;batch_v.events.push_back(probe);
         test_env.rm.dcache_errors.observe_batch(batch_v);
-        batch_v=rm_dcache_error_observer_soft_test::batch(30);probe='0;
-        probe.valid=1;probe.kind=cmo_path_agent_dec::CMO_PATH_LOAD_S3;probe.rob={key.flag,key.value};probe.lq=0;
+        // S2到S3必须连续采样；归档后再推进到WB水位40不会丢失首页事实。
+        batch_v=rm_dcache_error_observer_soft_test::batch(21);probe='0;
+        probe.valid=1;probe.owner_valid=1;probe.op=0;probe.kind=cmo_path_agent_dec::CMO_PATH_LOAD_S3;probe.rob={key.flag,key.value};probe.lq=0;
         probe.qual=16'h03c7;probe.addr=64'h80001ffc;probe.mask=16'hf000;
         batch_v.events.push_back(probe);test_env.rm.dcache_errors.observe_batch(batch_v);
         batch_v=rm_dcache_error_observer_soft_test::batch(40);test_env.rm.dcache_errors.observe_batch(batch_v);
@@ -983,7 +988,7 @@ class memblock_virtualization_rm_selftest_vseq extends virtual_base_sequence;
                 data.status_by_uid[0].active=1;
                 data.observe_first_split_request_sample(1,key,{vpn,12'hffc},10,reset_v);
                 data.observe_first_split_data_sample(1,key,{vpn,12'hffc},1,20,reset_v);
-                data.observe_first_split_response_sample(1,key,{vpn,12'hffc},0,0,0,30,reset_v);
+                data.observe_first_split_response_sample(1,key,{vpn,12'hffc},0,0,0,21,reset_v);
                 extra_publish_first_split_error(key,1);
                 selected=test_env.rm.observer_select_commit_reference(reference,item,deferred);
                 expect_true(selected && !deferred && item.expected_dcache_denied && item.expected_exception[5] &&

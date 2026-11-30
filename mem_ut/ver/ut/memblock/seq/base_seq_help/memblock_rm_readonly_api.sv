@@ -432,11 +432,18 @@ class memblock_rm_readonly_api extends uvm_object;
         virtual io_mem_to_ooo_int_wb_agent_agent_interface.mon_mp vif
     );
     extern task run_dut_writeback_observer_for_rm();
-    extern function bit mark_dut_cmo_completion_consumed_for_rm(input memblock_uid_t uid,
-        input memblock_rob_key_t key,input int unsigned dynamic_epoch);
+    extern function bit mark_dut_cmo_completion_consumed_for_rm(input dut_writeback_view_t completion);
     extern function bit read_dut_cmo_writeback_for_rm(input memblock_uid_t uid,
         input memblock_rob_key_t key, input int unsigned dynamic_epoch,
         output dut_writeback_view_t view, output bit duplicate);
+
+    extern function bit read_dut_mmio_store_writeback_for_rm(input memblock_uid_t uid,
+        input memblock_rob_key_t key, input int unsigned dynamic_epoch,
+        input longint unsigned commit_sample, input longint unsigned reset_epoch,
+        input longint unsigned path_watermark, output dut_writeback_view_t view,
+        output bit pending, output string detail);
+    extern function bit mark_dut_mmio_completion_consumed_for_rm(input dut_writeback_view_t completion,
+        input longint unsigned commit_sample, input longint unsigned reset_epoch);
 
     // 抽象职责：公共控制/页表查询不接受UID；执行身份另走纯标量接口。
     extern function bit read_shared_mmu_context_for_rm(input bit hyperinst,
@@ -707,15 +714,37 @@ function bit memblock_rm_readonly_api::read_dut_cmo_writeback_for_rm(input membl
     // fault恢复可能尚未置STA专属标记；只允许同一status动态epoch已有的active代际。
     else if (status_view.active_instance_flush_epoch_valid) flush_epoch = status_view.active_instance_flush_epoch;
     else return 0;
-    return m_dut_writeback_observer.read_cmo_sta0_by_rob(key,flush_epoch,uid,dynamic_epoch,view,duplicate);
+    return m_dut_writeback_observer.read_cmo_sta_by_rob(key,flush_epoch,uid,dynamic_epoch,view,duplicate);
 endfunction:read_dut_cmo_writeback_for_rm
 
+// 抽象职责：按冻结提交身份提供普通MMIO唯一原始STA0；路径/独立响应未封闭到C只等待。
+// 不读取当前status推导actual，不以响应下界或全局flush标签筛选记录，原链错误由原模型保留。
+function bit memblock_rm_readonly_api::read_dut_mmio_store_writeback_for_rm(input memblock_uid_t uid,
+    input memblock_rob_key_t key, input int unsigned dynamic_epoch,
+    input longint unsigned commit_sample, input longint unsigned reset_epoch,
+    input longint unsigned path_watermark, output dut_writeback_view_t view,
+    output bit pending, output string detail);
+    view='0; pending=0; detail=""; void'(get());
+    if(commit_sample==0 || reset_epoch!=memblock_sync_pkg::get_l2tlb_current_reset_epoch()) begin
+        detail="MMIO Store冻结提交/reset身份无效"; return 0;
+    end
+    if(path_watermark<commit_sample || mem_access_base_sequence::uncache_history_sample_watermark<commit_sample) begin
+        pending=1; detail="等待MMIO Store提交边界路径/独立响应水位"; return 0;
+    end
+    return m_dut_writeback_observer.read_mmio_sta0_by_rob(key,uid,dynamic_epoch,
+        commit_sample,reset_epoch,view,pending,detail);
+endfunction
+
+// 抽象职责：成功比较后仅透传原选择记录及C/reset，不在登记时按当前status重新选择。
+function bit memblock_rm_readonly_api::mark_dut_mmio_completion_consumed_for_rm(input dut_writeback_view_t completion,
+    input longint unsigned commit_sample, input longint unsigned reset_epoch);
+    void'(get());
+    return m_dut_writeback_observer.mark_mmio_completion_consumed(completion,commit_sample,reset_epoch);
+endfunction
+
 // 抽象职责：核心CMO成功消费后登记被动写回终态审计，不修改框架owner/epoch。
-function bit memblock_rm_readonly_api::mark_dut_cmo_completion_consumed_for_rm(input memblock_uid_t uid,
-    input memblock_rob_key_t key,input int unsigned dynamic_epoch);
-    dut_writeback_view_t completion;
-    bit duplicate;
-    if(!read_dut_cmo_writeback_for_rm(uid,key,dynamic_epoch,completion,duplicate)) return 0;
+function bit memblock_rm_readonly_api::mark_dut_cmo_completion_consumed_for_rm(input dut_writeback_view_t completion);
+    void'(get());
     return m_dut_writeback_observer.mark_cmo_completion_consumed(completion);
 endfunction
 

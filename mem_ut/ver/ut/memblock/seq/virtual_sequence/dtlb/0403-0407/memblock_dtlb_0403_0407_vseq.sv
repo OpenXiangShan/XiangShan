@@ -45,7 +45,8 @@ class memblock_dtlb_0403_0407_vseq extends memblock_dtlb_0401_0402_vseq;
         drive({u,".io_ptw_resp_bits_s1_entry_v"},v1);drive({u,".io_ptw_resp_bits_s1_af"},af1);
         drive({u,".io_ptw_resp_bits_s2_gaf"},af2);drive({u,".io_ptw_resp_bits_s1_entry_pbmt"},pb1);
         drive({u,".io_ptw_resp_bits_s2_entry_pbmt"},pb2);
-        pb=stage==2?pb2:stage==3&&pb2!=0?pb2:pb1;
+        // 两阶段先由G-stage形成属性，再由非零VS-stage PBMT覆盖；零值沿用G-stage。
+        pb=stage==2?pb2:stage==3?(pb1!=0?pb1:pb2):pb1;
         target_request(g,p,va,cmd,0,0);drive({u,".io_ptw_resp_valid"},1);
         @(posedge clock_vif.clk);@(negedge clock_vif.clk);
         drive($sformatf("%s.io_requestor_%0d_req_valid",u,p),0);drive({u,".io_ptw_resp_valid"},0);token_valid=0;refills++;
