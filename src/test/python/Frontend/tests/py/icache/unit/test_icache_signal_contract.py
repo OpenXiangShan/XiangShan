@@ -18,7 +18,7 @@ from tests.py.icache.unit.test_icache_functional_coverage import _Recorder, _hit
 @pytest.mark.parametrize("module,key,path", [
     (mainpipe, "pmp_instr", "Frontend_top.Frontend.inner_icache.__Vtogcov__io_pmp_0_resp_instr"),
     (hitmiss, "pmp_instr", "Frontend_top.Frontend.inner_icache.__Vtogcov__io_pmp_0_resp_instr"),
-    (mainpipe, "pmp_mmio", "Frontend_top.Frontend.inner_icache.__Vtogcov__io_toIfu_req_bits_info_0_icacheMeta_pmpMmio"),
+    (mainpipe, "pmp_mmio", "inner_icache.mainPipe.io_pmp_resp_mmio"),
     (mainpipe, "toifu_maybe_rvc_map", "Frontend_top.Frontend._inner_icache_io_toIfu_req_bits_maybeRvcMap"),
     (waylookup, "fencei", "Frontend_top.Frontend.inner_icache_io_fencei_REG"),
     (hitmiss, "fencei", "Frontend_top.Frontend.inner_icache_io_fencei_REG"),

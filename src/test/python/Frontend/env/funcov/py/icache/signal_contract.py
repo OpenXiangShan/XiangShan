@@ -29,8 +29,11 @@ ICACHE_FENCEI = (
 )
 MAIN_PMP_INSTR = (MAIN + "io_pmp_resp_instr", ICACHE + "__Vtogcov__io_pmp_0_resp_instr")
 MAIN_PMP_MMIO = (
+    "inner_icache.mainPipe.io_pmp_resp_mmio",
     MAIN + "io_pmp_resp_mmio",
-    # ICacheMainPipe.scala: req.icacheMeta.pmpMmio := s1_pmpMmio.
+    "Frontend_top.Frontend._inner_icache_io_toIfu_req_bits_info_0_icacheMeta_pmpMmio",
+    MAIN + "io_toIfu_req_bits_info_0_icacheMeta_pmpMmio",
+    ICACHE + "io_toIfu_req_bits_info_0_icacheMeta_pmpMmio",
     ICACHE + "__Vtogcov__io_toIfu_req_bits_info_0_icacheMeta_pmpMmio",
 )
 TO_IFU_VALID = (MAIN + "io_toIfu_req_valid", ICACHE + "__Vtogcov__io_toIfu_req_valid")
