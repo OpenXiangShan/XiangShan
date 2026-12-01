@@ -1,0 +1,4 @@
+编号,一级特性,二级场景,三级细节,condition,预期结果,依据
+SQ-01,数据回填,,,,,
+SQ-01.01,,数据有效标志更新,,,,
+SQ-01.01.001,,,合法数据写入后置位datavalid,目标条目已分配且datavalid=0；storeDataIn(i).valid=1并携带当前有效sqIdx；后一拍RegNext(storeDataIn(i).fire)=1且allocated(lastStWbIndex)=1；期间条目未被取消或复用且无其他写入冲突,数据请求阶段写入数据模块并锁存目标索引；后一拍数据有效级将对应datavalid寄存器置1；在该次寄存器更新后检查结果,src/main/scala/xiangshan/mem/lsqueue/StoreQueue.scala:598-634；AI_DOC/analysis/rtl/v2/storequeue_functional_feature_testpoints_20261014.md：SQ-WB-11

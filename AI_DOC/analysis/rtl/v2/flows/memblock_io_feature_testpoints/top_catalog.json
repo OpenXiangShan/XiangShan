@@ -1,0 +1,3371 @@
+[
+  {
+    "id": "TOP_LD_ACCEPT_0",
+    "module": "MemBlock",
+    "name": "标量地址发射口0接收请求",
+    "condition": "io_ooo_to_mem_issueLda_0_valid && io_ooo_to_mem_issueLda_0_ready",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "该入口承载普通load、hypervisor load及软件预取；裸握手只证明入口接收，不单独证明普通load类别。具体类型由独立操作编码仓区分。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:655"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_issueLda_0_ready",
+      "io_ooo_to_mem_issueLda_0_valid"
+    ]
+  },
+  {
+    "id": "TOP_LD_STALL_0",
+    "module": "MemBlock",
+    "name": "标量读发射口0受背压",
+    "condition": "io_ooo_to_mem_issueLda_0_valid && !io_ooo_to_mem_issueLda_0_ready",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:655"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_issueLda_0_ready",
+      "io_ooo_to_mem_issueLda_0_valid"
+    ]
+  },
+  {
+    "id": "TOP_LD_OP_0_0",
+    "module": "MemBlock",
+    "name": "读口0接收字节有符号读取",
+    "condition": "io_ooo_to_mem_issueLda_0_valid && io_ooo_to_mem_issueLda_0_ready && io_ooo_to_mem_issueLda_0_bits_uop_fuOpType == 9'd0",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "读操作编码依据src/main/scala/xiangshan/package.scala:538-544；仅指请求接收，不推断写回。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:655"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_issueLda_0_bits_uop_fuOpType",
+      "io_ooo_to_mem_issueLda_0_ready",
+      "io_ooo_to_mem_issueLda_0_valid"
+    ]
+  },
+  {
+    "id": "TOP_LD_OP_0_1",
+    "module": "MemBlock",
+    "name": "读口0接收半字有符号读取",
+    "condition": "io_ooo_to_mem_issueLda_0_valid && io_ooo_to_mem_issueLda_0_ready && io_ooo_to_mem_issueLda_0_bits_uop_fuOpType == 9'd1",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "读操作编码依据src/main/scala/xiangshan/package.scala:538-544；仅指请求接收，不推断写回。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:655"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_issueLda_0_bits_uop_fuOpType",
+      "io_ooo_to_mem_issueLda_0_ready",
+      "io_ooo_to_mem_issueLda_0_valid"
+    ]
+  },
+  {
+    "id": "TOP_LD_OP_0_2",
+    "module": "MemBlock",
+    "name": "读口0接收字有符号读取",
+    "condition": "io_ooo_to_mem_issueLda_0_valid && io_ooo_to_mem_issueLda_0_ready && io_ooo_to_mem_issueLda_0_bits_uop_fuOpType == 9'd2",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "读操作编码依据src/main/scala/xiangshan/package.scala:538-544；仅指请求接收，不推断写回。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:655"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_issueLda_0_bits_uop_fuOpType",
+      "io_ooo_to_mem_issueLda_0_ready",
+      "io_ooo_to_mem_issueLda_0_valid"
+    ]
+  },
+  {
+    "id": "TOP_LD_OP_0_3",
+    "module": "MemBlock",
+    "name": "读口0接收双字读取",
+    "condition": "io_ooo_to_mem_issueLda_0_valid && io_ooo_to_mem_issueLda_0_ready && io_ooo_to_mem_issueLda_0_bits_uop_fuOpType == 9'd3",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "读操作编码依据src/main/scala/xiangshan/package.scala:538-544；仅指请求接收，不推断写回。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:655"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_issueLda_0_bits_uop_fuOpType",
+      "io_ooo_to_mem_issueLda_0_ready",
+      "io_ooo_to_mem_issueLda_0_valid"
+    ]
+  },
+  {
+    "id": "TOP_LD_OP_0_4",
+    "module": "MemBlock",
+    "name": "读口0接收字节无符号读取",
+    "condition": "io_ooo_to_mem_issueLda_0_valid && io_ooo_to_mem_issueLda_0_ready && io_ooo_to_mem_issueLda_0_bits_uop_fuOpType == 9'd4",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "读操作编码依据src/main/scala/xiangshan/package.scala:538-544；仅指请求接收，不推断写回。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:655"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_issueLda_0_bits_uop_fuOpType",
+      "io_ooo_to_mem_issueLda_0_ready",
+      "io_ooo_to_mem_issueLda_0_valid"
+    ]
+  },
+  {
+    "id": "TOP_LD_OP_0_5",
+    "module": "MemBlock",
+    "name": "读口0接收半字无符号读取",
+    "condition": "io_ooo_to_mem_issueLda_0_valid && io_ooo_to_mem_issueLda_0_ready && io_ooo_to_mem_issueLda_0_bits_uop_fuOpType == 9'd5",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "读操作编码依据src/main/scala/xiangshan/package.scala:538-544；仅指请求接收，不推断写回。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:655"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_issueLda_0_bits_uop_fuOpType",
+      "io_ooo_to_mem_issueLda_0_ready",
+      "io_ooo_to_mem_issueLda_0_valid"
+    ]
+  },
+  {
+    "id": "TOP_LD_OP_0_6",
+    "module": "MemBlock",
+    "name": "读口0接收字无符号读取",
+    "condition": "io_ooo_to_mem_issueLda_0_valid && io_ooo_to_mem_issueLda_0_ready && io_ooo_to_mem_issueLda_0_bits_uop_fuOpType == 9'd6",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "读操作编码依据src/main/scala/xiangshan/package.scala:538-544；仅指请求接收，不推断写回。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:655"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_issueLda_0_bits_uop_fuOpType",
+      "io_ooo_to_mem_issueLda_0_ready",
+      "io_ooo_to_mem_issueLda_0_valid"
+    ]
+  },
+  {
+    "id": "TOP_SWPF_0_8",
+    "module": "MemBlock",
+    "name": "标量入口0接收软件取指预取",
+    "condition": "io_ooo_to_mem_issueLda_0_valid && io_ooo_to_mem_issueLda_0_ready && io_ooo_to_mem_issueLda_0_bits_uop_fuOpType == 9'd8",
+    "category": "prefetch",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "软件预取编码依据src/main/scala/xiangshan/package.scala:561-563。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:655"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_issueLda_0_bits_uop_fuOpType",
+      "io_ooo_to_mem_issueLda_0_ready",
+      "io_ooo_to_mem_issueLda_0_valid"
+    ]
+  },
+  {
+    "id": "TOP_SWPF_0_9",
+    "module": "MemBlock",
+    "name": "标量入口0接收软件读预取",
+    "condition": "io_ooo_to_mem_issueLda_0_valid && io_ooo_to_mem_issueLda_0_ready && io_ooo_to_mem_issueLda_0_bits_uop_fuOpType == 9'd9",
+    "category": "prefetch",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "软件预取编码依据src/main/scala/xiangshan/package.scala:561-563。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:655"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_issueLda_0_bits_uop_fuOpType",
+      "io_ooo_to_mem_issueLda_0_ready",
+      "io_ooo_to_mem_issueLda_0_valid"
+    ]
+  },
+  {
+    "id": "TOP_SWPF_0_10",
+    "module": "MemBlock",
+    "name": "标量入口0接收软件写预取",
+    "condition": "io_ooo_to_mem_issueLda_0_valid && io_ooo_to_mem_issueLda_0_ready && io_ooo_to_mem_issueLda_0_bits_uop_fuOpType == 9'd10",
+    "category": "prefetch",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "软件预取编码依据src/main/scala/xiangshan/package.scala:561-563。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:655"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_issueLda_0_bits_uop_fuOpType",
+      "io_ooo_to_mem_issueLda_0_ready",
+      "io_ooo_to_mem_issueLda_0_valid"
+    ]
+  },
+  {
+    "id": "TOP_LD_WB_0",
+    "module": "MemBlock",
+    "name": "读写回口0发布有效结果",
+    "condition": "io_mem_to_ooo_writebackLda_0_valid",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:833"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_writebackLda_0_valid"
+    ]
+  },
+  {
+    "id": "TOP_LD_EX_0_3",
+    "module": "MemBlock",
+    "name": "读写回口0报告断点",
+    "condition": "io_mem_to_ooo_writebackLda_0_valid && io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_3",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:833"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_3",
+      "io_mem_to_ooo_writebackLda_0_valid"
+    ]
+  },
+  {
+    "id": "TOP_LD_EX_0_4",
+    "module": "MemBlock",
+    "name": "读写回口0报告读地址非对齐",
+    "condition": "io_mem_to_ooo_writebackLda_0_valid && io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_4",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:833"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_4",
+      "io_mem_to_ooo_writebackLda_0_valid"
+    ]
+  },
+  {
+    "id": "TOP_LD_EX_0_5",
+    "module": "MemBlock",
+    "name": "读写回口0报告读访问故障",
+    "condition": "io_mem_to_ooo_writebackLda_0_valid && io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_5",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:833"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_5",
+      "io_mem_to_ooo_writebackLda_0_valid"
+    ]
+  },
+  {
+    "id": "TOP_LD_EX_0_13",
+    "module": "MemBlock",
+    "name": "读写回口0报告读页故障",
+    "condition": "io_mem_to_ooo_writebackLda_0_valid && io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_13",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:833"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_13",
+      "io_mem_to_ooo_writebackLda_0_valid"
+    ]
+  },
+  {
+    "id": "TOP_LD_EX_0_21",
+    "module": "MemBlock",
+    "name": "读写回口0报告读客户机页故障",
+    "condition": "io_mem_to_ooo_writebackLda_0_valid && io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_21",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:833"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_21",
+      "io_mem_to_ooo_writebackLda_0_valid"
+    ]
+  },
+  {
+    "id": "TOP_LD_TRIGGER_0_0",
+    "module": "MemBlock",
+    "name": "读写回口0报告断点动作",
+    "condition": "io_mem_to_ooo_writebackLda_0_valid && io_mem_to_ooo_writebackLda_0_bits_uop_trigger == 4'd0",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "动作编码以TriggerAction定义为准；None=15，0为断点动作。结果事件不能反推触发器配置正确。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:833"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_writebackLda_0_bits_uop_trigger",
+      "io_mem_to_ooo_writebackLda_0_valid"
+    ]
+  },
+  {
+    "id": "TOP_LD_TRIGGER_0_1",
+    "module": "MemBlock",
+    "name": "读写回口0报告调试动作",
+    "condition": "io_mem_to_ooo_writebackLda_0_valid && io_mem_to_ooo_writebackLda_0_bits_uop_trigger == 4'd1",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "动作编码以TriggerAction定义为准；None=15，0为断点动作。结果事件不能反推触发器配置正确。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:833"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_writebackLda_0_bits_uop_trigger",
+      "io_mem_to_ooo_writebackLda_0_valid"
+    ]
+  },
+  {
+    "id": "TOP_LD_ACCEPT_1",
+    "module": "MemBlock",
+    "name": "标量地址发射口1接收请求",
+    "condition": "io_ooo_to_mem_issueLda_1_valid && io_ooo_to_mem_issueLda_1_ready",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "该入口承载普通load、hypervisor load及软件预取；裸握手只证明入口接收，不单独证明普通load类别。具体类型由独立操作编码仓区分。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:631"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_issueLda_1_ready",
+      "io_ooo_to_mem_issueLda_1_valid"
+    ]
+  },
+  {
+    "id": "TOP_LD_STALL_1",
+    "module": "MemBlock",
+    "name": "标量读发射口1受背压",
+    "condition": "io_ooo_to_mem_issueLda_1_valid && !io_ooo_to_mem_issueLda_1_ready",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:631"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_issueLda_1_ready",
+      "io_ooo_to_mem_issueLda_1_valid"
+    ]
+  },
+  {
+    "id": "TOP_LD_OP_1_0",
+    "module": "MemBlock",
+    "name": "读口1接收字节有符号读取",
+    "condition": "io_ooo_to_mem_issueLda_1_valid && io_ooo_to_mem_issueLda_1_ready && io_ooo_to_mem_issueLda_1_bits_uop_fuOpType == 9'd0",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "读操作编码依据src/main/scala/xiangshan/package.scala:538-544；仅指请求接收，不推断写回。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:631"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_issueLda_1_bits_uop_fuOpType",
+      "io_ooo_to_mem_issueLda_1_ready",
+      "io_ooo_to_mem_issueLda_1_valid"
+    ]
+  },
+  {
+    "id": "TOP_LD_OP_1_1",
+    "module": "MemBlock",
+    "name": "读口1接收半字有符号读取",
+    "condition": "io_ooo_to_mem_issueLda_1_valid && io_ooo_to_mem_issueLda_1_ready && io_ooo_to_mem_issueLda_1_bits_uop_fuOpType == 9'd1",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "读操作编码依据src/main/scala/xiangshan/package.scala:538-544；仅指请求接收，不推断写回。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:631"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_issueLda_1_bits_uop_fuOpType",
+      "io_ooo_to_mem_issueLda_1_ready",
+      "io_ooo_to_mem_issueLda_1_valid"
+    ]
+  },
+  {
+    "id": "TOP_LD_OP_1_2",
+    "module": "MemBlock",
+    "name": "读口1接收字有符号读取",
+    "condition": "io_ooo_to_mem_issueLda_1_valid && io_ooo_to_mem_issueLda_1_ready && io_ooo_to_mem_issueLda_1_bits_uop_fuOpType == 9'd2",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "读操作编码依据src/main/scala/xiangshan/package.scala:538-544；仅指请求接收，不推断写回。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:631"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_issueLda_1_bits_uop_fuOpType",
+      "io_ooo_to_mem_issueLda_1_ready",
+      "io_ooo_to_mem_issueLda_1_valid"
+    ]
+  },
+  {
+    "id": "TOP_LD_OP_1_3",
+    "module": "MemBlock",
+    "name": "读口1接收双字读取",
+    "condition": "io_ooo_to_mem_issueLda_1_valid && io_ooo_to_mem_issueLda_1_ready && io_ooo_to_mem_issueLda_1_bits_uop_fuOpType == 9'd3",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "读操作编码依据src/main/scala/xiangshan/package.scala:538-544；仅指请求接收，不推断写回。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:631"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_issueLda_1_bits_uop_fuOpType",
+      "io_ooo_to_mem_issueLda_1_ready",
+      "io_ooo_to_mem_issueLda_1_valid"
+    ]
+  },
+  {
+    "id": "TOP_LD_OP_1_4",
+    "module": "MemBlock",
+    "name": "读口1接收字节无符号读取",
+    "condition": "io_ooo_to_mem_issueLda_1_valid && io_ooo_to_mem_issueLda_1_ready && io_ooo_to_mem_issueLda_1_bits_uop_fuOpType == 9'd4",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "读操作编码依据src/main/scala/xiangshan/package.scala:538-544；仅指请求接收，不推断写回。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:631"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_issueLda_1_bits_uop_fuOpType",
+      "io_ooo_to_mem_issueLda_1_ready",
+      "io_ooo_to_mem_issueLda_1_valid"
+    ]
+  },
+  {
+    "id": "TOP_LD_OP_1_5",
+    "module": "MemBlock",
+    "name": "读口1接收半字无符号读取",
+    "condition": "io_ooo_to_mem_issueLda_1_valid && io_ooo_to_mem_issueLda_1_ready && io_ooo_to_mem_issueLda_1_bits_uop_fuOpType == 9'd5",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "读操作编码依据src/main/scala/xiangshan/package.scala:538-544；仅指请求接收，不推断写回。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:631"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_issueLda_1_bits_uop_fuOpType",
+      "io_ooo_to_mem_issueLda_1_ready",
+      "io_ooo_to_mem_issueLda_1_valid"
+    ]
+  },
+  {
+    "id": "TOP_LD_OP_1_6",
+    "module": "MemBlock",
+    "name": "读口1接收字无符号读取",
+    "condition": "io_ooo_to_mem_issueLda_1_valid && io_ooo_to_mem_issueLda_1_ready && io_ooo_to_mem_issueLda_1_bits_uop_fuOpType == 9'd6",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "读操作编码依据src/main/scala/xiangshan/package.scala:538-544；仅指请求接收，不推断写回。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:631"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_issueLda_1_bits_uop_fuOpType",
+      "io_ooo_to_mem_issueLda_1_ready",
+      "io_ooo_to_mem_issueLda_1_valid"
+    ]
+  },
+  {
+    "id": "TOP_SWPF_1_8",
+    "module": "MemBlock",
+    "name": "标量入口1接收软件取指预取",
+    "condition": "io_ooo_to_mem_issueLda_1_valid && io_ooo_to_mem_issueLda_1_ready && io_ooo_to_mem_issueLda_1_bits_uop_fuOpType == 9'd8",
+    "category": "prefetch",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "软件预取编码依据src/main/scala/xiangshan/package.scala:561-563。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:631"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_issueLda_1_bits_uop_fuOpType",
+      "io_ooo_to_mem_issueLda_1_ready",
+      "io_ooo_to_mem_issueLda_1_valid"
+    ]
+  },
+  {
+    "id": "TOP_SWPF_1_9",
+    "module": "MemBlock",
+    "name": "标量入口1接收软件读预取",
+    "condition": "io_ooo_to_mem_issueLda_1_valid && io_ooo_to_mem_issueLda_1_ready && io_ooo_to_mem_issueLda_1_bits_uop_fuOpType == 9'd9",
+    "category": "prefetch",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "软件预取编码依据src/main/scala/xiangshan/package.scala:561-563。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:631"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_issueLda_1_bits_uop_fuOpType",
+      "io_ooo_to_mem_issueLda_1_ready",
+      "io_ooo_to_mem_issueLda_1_valid"
+    ]
+  },
+  {
+    "id": "TOP_SWPF_1_10",
+    "module": "MemBlock",
+    "name": "标量入口1接收软件写预取",
+    "condition": "io_ooo_to_mem_issueLda_1_valid && io_ooo_to_mem_issueLda_1_ready && io_ooo_to_mem_issueLda_1_bits_uop_fuOpType == 9'd10",
+    "category": "prefetch",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "软件预取编码依据src/main/scala/xiangshan/package.scala:561-563。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:631"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_issueLda_1_bits_uop_fuOpType",
+      "io_ooo_to_mem_issueLda_1_ready",
+      "io_ooo_to_mem_issueLda_1_valid"
+    ]
+  },
+  {
+    "id": "TOP_LD_WB_1",
+    "module": "MemBlock",
+    "name": "读写回口1发布有效结果",
+    "condition": "io_mem_to_ooo_writebackLda_1_valid",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:857"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_writebackLda_1_valid"
+    ]
+  },
+  {
+    "id": "TOP_LD_EX_1_3",
+    "module": "MemBlock",
+    "name": "读写回口1报告断点",
+    "condition": "io_mem_to_ooo_writebackLda_1_valid && io_mem_to_ooo_writebackLda_1_bits_uop_exceptionVec_3",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:857"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_writebackLda_1_bits_uop_exceptionVec_3",
+      "io_mem_to_ooo_writebackLda_1_valid"
+    ]
+  },
+  {
+    "id": "TOP_LD_EX_1_4",
+    "module": "MemBlock",
+    "name": "读写回口1报告读地址非对齐",
+    "condition": "io_mem_to_ooo_writebackLda_1_valid && io_mem_to_ooo_writebackLda_1_bits_uop_exceptionVec_4",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:857"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_writebackLda_1_bits_uop_exceptionVec_4",
+      "io_mem_to_ooo_writebackLda_1_valid"
+    ]
+  },
+  {
+    "id": "TOP_LD_EX_1_5",
+    "module": "MemBlock",
+    "name": "读写回口1报告读访问故障",
+    "condition": "io_mem_to_ooo_writebackLda_1_valid && io_mem_to_ooo_writebackLda_1_bits_uop_exceptionVec_5",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:857"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_writebackLda_1_bits_uop_exceptionVec_5",
+      "io_mem_to_ooo_writebackLda_1_valid"
+    ]
+  },
+  {
+    "id": "TOP_LD_EX_1_13",
+    "module": "MemBlock",
+    "name": "读写回口1报告读页故障",
+    "condition": "io_mem_to_ooo_writebackLda_1_valid && io_mem_to_ooo_writebackLda_1_bits_uop_exceptionVec_13",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:857"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_writebackLda_1_bits_uop_exceptionVec_13",
+      "io_mem_to_ooo_writebackLda_1_valid"
+    ]
+  },
+  {
+    "id": "TOP_LD_EX_1_21",
+    "module": "MemBlock",
+    "name": "读写回口1报告读客户机页故障",
+    "condition": "io_mem_to_ooo_writebackLda_1_valid && io_mem_to_ooo_writebackLda_1_bits_uop_exceptionVec_21",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:857"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_writebackLda_1_bits_uop_exceptionVec_21",
+      "io_mem_to_ooo_writebackLda_1_valid"
+    ]
+  },
+  {
+    "id": "TOP_LD_TRIGGER_1_0",
+    "module": "MemBlock",
+    "name": "读写回口1报告断点动作",
+    "condition": "io_mem_to_ooo_writebackLda_1_valid && io_mem_to_ooo_writebackLda_1_bits_uop_trigger == 4'd0",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "动作编码以TriggerAction定义为准；None=15，0为断点动作。结果事件不能反推触发器配置正确。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:857"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_writebackLda_1_bits_uop_trigger",
+      "io_mem_to_ooo_writebackLda_1_valid"
+    ]
+  },
+  {
+    "id": "TOP_LD_TRIGGER_1_1",
+    "module": "MemBlock",
+    "name": "读写回口1报告调试动作",
+    "condition": "io_mem_to_ooo_writebackLda_1_valid && io_mem_to_ooo_writebackLda_1_bits_uop_trigger == 4'd1",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "动作编码以TriggerAction定义为准；None=15，0为断点动作。结果事件不能反推触发器配置正确。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:857"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_writebackLda_1_bits_uop_trigger",
+      "io_mem_to_ooo_writebackLda_1_valid"
+    ]
+  },
+  {
+    "id": "TOP_LD_ACCEPT_2",
+    "module": "MemBlock",
+    "name": "标量地址发射口2接收请求",
+    "condition": "io_ooo_to_mem_issueLda_2_valid && io_ooo_to_mem_issueLda_2_ready",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "该入口承载普通load、hypervisor load及软件预取；裸握手只证明入口接收，不单独证明普通load类别。具体类型由独立操作编码仓区分。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:607"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_issueLda_2_ready",
+      "io_ooo_to_mem_issueLda_2_valid"
+    ]
+  },
+  {
+    "id": "TOP_LD_STALL_2",
+    "module": "MemBlock",
+    "name": "标量读发射口2受背压",
+    "condition": "io_ooo_to_mem_issueLda_2_valid && !io_ooo_to_mem_issueLda_2_ready",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:607"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_issueLda_2_ready",
+      "io_ooo_to_mem_issueLda_2_valid"
+    ]
+  },
+  {
+    "id": "TOP_LD_OP_2_0",
+    "module": "MemBlock",
+    "name": "读口2接收字节有符号读取",
+    "condition": "io_ooo_to_mem_issueLda_2_valid && io_ooo_to_mem_issueLda_2_ready && io_ooo_to_mem_issueLda_2_bits_uop_fuOpType == 9'd0",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "读操作编码依据src/main/scala/xiangshan/package.scala:538-544；仅指请求接收，不推断写回。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:607"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_issueLda_2_bits_uop_fuOpType",
+      "io_ooo_to_mem_issueLda_2_ready",
+      "io_ooo_to_mem_issueLda_2_valid"
+    ]
+  },
+  {
+    "id": "TOP_LD_OP_2_1",
+    "module": "MemBlock",
+    "name": "读口2接收半字有符号读取",
+    "condition": "io_ooo_to_mem_issueLda_2_valid && io_ooo_to_mem_issueLda_2_ready && io_ooo_to_mem_issueLda_2_bits_uop_fuOpType == 9'd1",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "读操作编码依据src/main/scala/xiangshan/package.scala:538-544；仅指请求接收，不推断写回。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:607"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_issueLda_2_bits_uop_fuOpType",
+      "io_ooo_to_mem_issueLda_2_ready",
+      "io_ooo_to_mem_issueLda_2_valid"
+    ]
+  },
+  {
+    "id": "TOP_LD_OP_2_2",
+    "module": "MemBlock",
+    "name": "读口2接收字有符号读取",
+    "condition": "io_ooo_to_mem_issueLda_2_valid && io_ooo_to_mem_issueLda_2_ready && io_ooo_to_mem_issueLda_2_bits_uop_fuOpType == 9'd2",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "读操作编码依据src/main/scala/xiangshan/package.scala:538-544；仅指请求接收，不推断写回。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:607"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_issueLda_2_bits_uop_fuOpType",
+      "io_ooo_to_mem_issueLda_2_ready",
+      "io_ooo_to_mem_issueLda_2_valid"
+    ]
+  },
+  {
+    "id": "TOP_LD_OP_2_3",
+    "module": "MemBlock",
+    "name": "读口2接收双字读取",
+    "condition": "io_ooo_to_mem_issueLda_2_valid && io_ooo_to_mem_issueLda_2_ready && io_ooo_to_mem_issueLda_2_bits_uop_fuOpType == 9'd3",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "读操作编码依据src/main/scala/xiangshan/package.scala:538-544；仅指请求接收，不推断写回。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:607"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_issueLda_2_bits_uop_fuOpType",
+      "io_ooo_to_mem_issueLda_2_ready",
+      "io_ooo_to_mem_issueLda_2_valid"
+    ]
+  },
+  {
+    "id": "TOP_LD_OP_2_4",
+    "module": "MemBlock",
+    "name": "读口2接收字节无符号读取",
+    "condition": "io_ooo_to_mem_issueLda_2_valid && io_ooo_to_mem_issueLda_2_ready && io_ooo_to_mem_issueLda_2_bits_uop_fuOpType == 9'd4",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "读操作编码依据src/main/scala/xiangshan/package.scala:538-544；仅指请求接收，不推断写回。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:607"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_issueLda_2_bits_uop_fuOpType",
+      "io_ooo_to_mem_issueLda_2_ready",
+      "io_ooo_to_mem_issueLda_2_valid"
+    ]
+  },
+  {
+    "id": "TOP_LD_OP_2_5",
+    "module": "MemBlock",
+    "name": "读口2接收半字无符号读取",
+    "condition": "io_ooo_to_mem_issueLda_2_valid && io_ooo_to_mem_issueLda_2_ready && io_ooo_to_mem_issueLda_2_bits_uop_fuOpType == 9'd5",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "读操作编码依据src/main/scala/xiangshan/package.scala:538-544；仅指请求接收，不推断写回。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:607"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_issueLda_2_bits_uop_fuOpType",
+      "io_ooo_to_mem_issueLda_2_ready",
+      "io_ooo_to_mem_issueLda_2_valid"
+    ]
+  },
+  {
+    "id": "TOP_LD_OP_2_6",
+    "module": "MemBlock",
+    "name": "读口2接收字无符号读取",
+    "condition": "io_ooo_to_mem_issueLda_2_valid && io_ooo_to_mem_issueLda_2_ready && io_ooo_to_mem_issueLda_2_bits_uop_fuOpType == 9'd6",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "读操作编码依据src/main/scala/xiangshan/package.scala:538-544；仅指请求接收，不推断写回。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:607"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_issueLda_2_bits_uop_fuOpType",
+      "io_ooo_to_mem_issueLda_2_ready",
+      "io_ooo_to_mem_issueLda_2_valid"
+    ]
+  },
+  {
+    "id": "TOP_SWPF_2_8",
+    "module": "MemBlock",
+    "name": "标量入口2接收软件取指预取",
+    "condition": "io_ooo_to_mem_issueLda_2_valid && io_ooo_to_mem_issueLda_2_ready && io_ooo_to_mem_issueLda_2_bits_uop_fuOpType == 9'd8",
+    "category": "prefetch",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "软件预取编码依据src/main/scala/xiangshan/package.scala:561-563。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:607"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_issueLda_2_bits_uop_fuOpType",
+      "io_ooo_to_mem_issueLda_2_ready",
+      "io_ooo_to_mem_issueLda_2_valid"
+    ]
+  },
+  {
+    "id": "TOP_SWPF_2_9",
+    "module": "MemBlock",
+    "name": "标量入口2接收软件读预取",
+    "condition": "io_ooo_to_mem_issueLda_2_valid && io_ooo_to_mem_issueLda_2_ready && io_ooo_to_mem_issueLda_2_bits_uop_fuOpType == 9'd9",
+    "category": "prefetch",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "软件预取编码依据src/main/scala/xiangshan/package.scala:561-563。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:607"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_issueLda_2_bits_uop_fuOpType",
+      "io_ooo_to_mem_issueLda_2_ready",
+      "io_ooo_to_mem_issueLda_2_valid"
+    ]
+  },
+  {
+    "id": "TOP_SWPF_2_10",
+    "module": "MemBlock",
+    "name": "标量入口2接收软件写预取",
+    "condition": "io_ooo_to_mem_issueLda_2_valid && io_ooo_to_mem_issueLda_2_ready && io_ooo_to_mem_issueLda_2_bits_uop_fuOpType == 9'd10",
+    "category": "prefetch",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "软件预取编码依据src/main/scala/xiangshan/package.scala:561-563。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:607"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_issueLda_2_bits_uop_fuOpType",
+      "io_ooo_to_mem_issueLda_2_ready",
+      "io_ooo_to_mem_issueLda_2_valid"
+    ]
+  },
+  {
+    "id": "TOP_LD_WB_2",
+    "module": "MemBlock",
+    "name": "读写回口2发布有效结果",
+    "condition": "io_mem_to_ooo_writebackLda_2_valid",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:876"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_writebackLda_2_valid"
+    ]
+  },
+  {
+    "id": "TOP_LD_EX_2_3",
+    "module": "MemBlock",
+    "name": "读写回口2报告断点",
+    "condition": "io_mem_to_ooo_writebackLda_2_valid && io_mem_to_ooo_writebackLda_2_bits_uop_exceptionVec_3",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:876"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_writebackLda_2_bits_uop_exceptionVec_3",
+      "io_mem_to_ooo_writebackLda_2_valid"
+    ]
+  },
+  {
+    "id": "TOP_LD_EX_2_4",
+    "module": "MemBlock",
+    "name": "读写回口2报告读地址非对齐",
+    "condition": "io_mem_to_ooo_writebackLda_2_valid && io_mem_to_ooo_writebackLda_2_bits_uop_exceptionVec_4",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:876"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_writebackLda_2_bits_uop_exceptionVec_4",
+      "io_mem_to_ooo_writebackLda_2_valid"
+    ]
+  },
+  {
+    "id": "TOP_LD_EX_2_5",
+    "module": "MemBlock",
+    "name": "读写回口2报告读访问故障",
+    "condition": "io_mem_to_ooo_writebackLda_2_valid && io_mem_to_ooo_writebackLda_2_bits_uop_exceptionVec_5",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:876"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_writebackLda_2_bits_uop_exceptionVec_5",
+      "io_mem_to_ooo_writebackLda_2_valid"
+    ]
+  },
+  {
+    "id": "TOP_LD_EX_2_13",
+    "module": "MemBlock",
+    "name": "读写回口2报告读页故障",
+    "condition": "io_mem_to_ooo_writebackLda_2_valid && io_mem_to_ooo_writebackLda_2_bits_uop_exceptionVec_13",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:876"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_writebackLda_2_bits_uop_exceptionVec_13",
+      "io_mem_to_ooo_writebackLda_2_valid"
+    ]
+  },
+  {
+    "id": "TOP_LD_EX_2_21",
+    "module": "MemBlock",
+    "name": "读写回口2报告读客户机页故障",
+    "condition": "io_mem_to_ooo_writebackLda_2_valid && io_mem_to_ooo_writebackLda_2_bits_uop_exceptionVec_21",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:876"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_writebackLda_2_bits_uop_exceptionVec_21",
+      "io_mem_to_ooo_writebackLda_2_valid"
+    ]
+  },
+  {
+    "id": "TOP_LD_TRIGGER_2_0",
+    "module": "MemBlock",
+    "name": "读写回口2报告断点动作",
+    "condition": "io_mem_to_ooo_writebackLda_2_valid && io_mem_to_ooo_writebackLda_2_bits_uop_trigger == 4'd0",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "动作编码以TriggerAction定义为准；None=15，0为断点动作。结果事件不能反推触发器配置正确。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:876"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_writebackLda_2_bits_uop_trigger",
+      "io_mem_to_ooo_writebackLda_2_valid"
+    ]
+  },
+  {
+    "id": "TOP_LD_TRIGGER_2_1",
+    "module": "MemBlock",
+    "name": "读写回口2报告调试动作",
+    "condition": "io_mem_to_ooo_writebackLda_2_valid && io_mem_to_ooo_writebackLda_2_bits_uop_trigger == 4'd1",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "动作编码以TriggerAction定义为准；None=15，0为断点动作。结果事件不能反推触发器配置正确。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:876"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_writebackLda_2_bits_uop_trigger",
+      "io_mem_to_ooo_writebackLda_2_valid"
+    ]
+  },
+  {
+    "id": "TOP_STA_ACCEPT_0",
+    "module": "MemBlock",
+    "name": "写地址发射口0接收请求",
+    "condition": "io_ooo_to_mem_issueSta_0_valid && io_ooo_to_mem_issueSta_0_ready",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "写地址入口也可能路由原子、比较交换或缓存维护操作。裸握手只证明地址微操作被接收，不证明已写内存。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:691"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_issueSta_0_ready",
+      "io_ooo_to_mem_issueSta_0_valid"
+    ]
+  },
+  {
+    "id": "TOP_STA_STALL_0",
+    "module": "MemBlock",
+    "name": "写地址发射口0受背压",
+    "condition": "io_ooo_to_mem_issueSta_0_valid && !io_ooo_to_mem_issueSta_0_ready",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:691"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_issueSta_0_ready",
+      "io_ooo_to_mem_issueSta_0_valid"
+    ]
+  },
+  {
+    "id": "TOP_STA_WB_0",
+    "module": "MemBlock",
+    "name": "写地址写回口0发布有效结果",
+    "condition": "io_mem_to_ooo_writebackSta_0_valid",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:895"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_writebackSta_0_valid"
+    ]
+  },
+  {
+    "id": "TOP_STD_ACCEPT_0",
+    "module": "MemBlock",
+    "name": "写数据发射口0接收请求",
+    "condition": "io_ooo_to_mem_issueStd_0_valid && io_ooo_to_mem_issueStd_0_ready",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:711"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_issueStd_0_ready",
+      "io_ooo_to_mem_issueStd_0_valid"
+    ]
+  },
+  {
+    "id": "TOP_STD_STALL_0",
+    "module": "MemBlock",
+    "name": "写数据发射口0受背压",
+    "condition": "io_ooo_to_mem_issueStd_0_valid && !io_ooo_to_mem_issueStd_0_ready",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:711"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_issueStd_0_ready",
+      "io_ooo_to_mem_issueStd_0_valid"
+    ]
+  },
+  {
+    "id": "TOP_STD_WB_0",
+    "module": "MemBlock",
+    "name": "写数据写回口0发布有效结果",
+    "condition": "io_mem_to_ooo_writebackStd_0_valid",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "该输出valid由数据通路fire且非AMO类型产生，报告数据微操作已接收；不代表store已写入内存。依据MemBlock.scala:554–558。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:938"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_writebackStd_0_valid"
+    ]
+  },
+  {
+    "id": "TOP_VEC_ACCEPT_0",
+    "module": "MemBlock",
+    "name": "向量发射口0接收请求",
+    "condition": "io_ooo_to_mem_issueVldu_0_valid && io_ooo_to_mem_issueVldu_0_ready",
+    "category": "vector",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:756"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_issueVldu_0_ready",
+      "io_ooo_to_mem_issueVldu_0_valid"
+    ]
+  },
+  {
+    "id": "TOP_VEC_STALL_0",
+    "module": "MemBlock",
+    "name": "向量发射口0受背压",
+    "condition": "io_ooo_to_mem_issueVldu_0_valid && !io_ooo_to_mem_issueVldu_0_ready",
+    "category": "vector",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:756"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_issueVldu_0_ready",
+      "io_ooo_to_mem_issueVldu_0_valid"
+    ]
+  },
+  {
+    "id": "TOP_VEC_WB_0",
+    "module": "MemBlock",
+    "name": "向量写回口0发布有效结果",
+    "condition": "io_mem_to_ooo_writebackVldu_0_valid",
+    "category": "vector",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:942"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_writebackVldu_0_valid"
+    ]
+  },
+  {
+    "id": "TOP_STA_ACCEPT_1",
+    "module": "MemBlock",
+    "name": "写地址发射口1接收请求",
+    "condition": "io_ooo_to_mem_issueSta_1_valid && io_ooo_to_mem_issueSta_1_ready",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "写地址入口也可能路由原子、比较交换或缓存维护操作。裸握手只证明地址微操作被接收，不证明已写内存。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:679"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_issueSta_1_ready",
+      "io_ooo_to_mem_issueSta_1_valid"
+    ]
+  },
+  {
+    "id": "TOP_STA_STALL_1",
+    "module": "MemBlock",
+    "name": "写地址发射口1受背压",
+    "condition": "io_ooo_to_mem_issueSta_1_valid && !io_ooo_to_mem_issueSta_1_ready",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:679"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_issueSta_1_ready",
+      "io_ooo_to_mem_issueSta_1_valid"
+    ]
+  },
+  {
+    "id": "TOP_STA_WB_1",
+    "module": "MemBlock",
+    "name": "写地址写回口1发布有效结果",
+    "condition": "io_mem_to_ooo_writebackSta_1_valid",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:926"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_writebackSta_1_valid"
+    ]
+  },
+  {
+    "id": "TOP_STD_ACCEPT_1",
+    "module": "MemBlock",
+    "name": "写数据发射口1接收请求",
+    "condition": "io_ooo_to_mem_issueStd_1_valid && io_ooo_to_mem_issueStd_1_ready",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:703"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_issueStd_1_ready",
+      "io_ooo_to_mem_issueStd_1_valid"
+    ]
+  },
+  {
+    "id": "TOP_STD_STALL_1",
+    "module": "MemBlock",
+    "name": "写数据发射口1受背压",
+    "condition": "io_ooo_to_mem_issueStd_1_valid && !io_ooo_to_mem_issueStd_1_ready",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:703"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_issueStd_1_ready",
+      "io_ooo_to_mem_issueStd_1_valid"
+    ]
+  },
+  {
+    "id": "TOP_STD_WB_1",
+    "module": "MemBlock",
+    "name": "写数据写回口1发布有效结果",
+    "condition": "io_mem_to_ooo_writebackStd_1_valid",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "该输出valid由数据通路fire且非AMO类型产生，报告数据微操作已接收；不代表store已写入内存。依据MemBlock.scala:554–558。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:940"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_writebackStd_1_valid"
+    ]
+  },
+  {
+    "id": "TOP_VEC_ACCEPT_1",
+    "module": "MemBlock",
+    "name": "向量发射口1接收请求",
+    "condition": "io_ooo_to_mem_issueVldu_1_valid && io_ooo_to_mem_issueVldu_1_ready",
+    "category": "vector",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:719"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_issueVldu_1_ready",
+      "io_ooo_to_mem_issueVldu_1_valid"
+    ]
+  },
+  {
+    "id": "TOP_VEC_STALL_1",
+    "module": "MemBlock",
+    "name": "向量发射口1受背压",
+    "condition": "io_ooo_to_mem_issueVldu_1_valid && !io_ooo_to_mem_issueVldu_1_ready",
+    "category": "vector",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:719"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_issueVldu_1_ready",
+      "io_ooo_to_mem_issueVldu_1_valid"
+    ]
+  },
+  {
+    "id": "TOP_VEC_WB_1",
+    "module": "MemBlock",
+    "name": "向量写回口1发布有效结果",
+    "condition": "io_mem_to_ooo_writebackVldu_1_valid",
+    "category": "vector",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:979"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_writebackVldu_1_valid"
+    ]
+  },
+  {
+    "id": "TOP_ALLOC_0_0",
+    "module": "MemBlock",
+    "name": "分配槽0出现读队列分配请求",
+    "condition": "io_ooo_to_mem_enqLsq_req_0_valid && io_ooo_to_mem_enqLsq_needAlloc_0[0]",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "这是边界分配请求事件；顶层没有enqLsq ready，不把它称作在所有redirect场景下均成功分配。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:372"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_enqLsq_needAlloc_0",
+      "io_ooo_to_mem_enqLsq_req_0_valid"
+    ]
+  },
+  {
+    "id": "TOP_ALLOC_0_1",
+    "module": "MemBlock",
+    "name": "分配槽0出现写队列分配请求",
+    "condition": "io_ooo_to_mem_enqLsq_req_0_valid && io_ooo_to_mem_enqLsq_needAlloc_0[1]",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "这是边界分配请求事件；顶层没有enqLsq ready，不把它称作在所有redirect场景下均成功分配。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:372"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_enqLsq_needAlloc_0",
+      "io_ooo_to_mem_enqLsq_req_0_valid"
+    ]
+  },
+  {
+    "id": "TOP_ALLOC_1_0",
+    "module": "MemBlock",
+    "name": "分配槽1出现读队列分配请求",
+    "condition": "io_ooo_to_mem_enqLsq_req_1_valid && io_ooo_to_mem_enqLsq_needAlloc_1[0]",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "这是边界分配请求事件；顶层没有enqLsq ready，不把它称作在所有redirect场景下均成功分配。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:373"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_enqLsq_needAlloc_1",
+      "io_ooo_to_mem_enqLsq_req_1_valid"
+    ]
+  },
+  {
+    "id": "TOP_ALLOC_1_1",
+    "module": "MemBlock",
+    "name": "分配槽1出现写队列分配请求",
+    "condition": "io_ooo_to_mem_enqLsq_req_1_valid && io_ooo_to_mem_enqLsq_needAlloc_1[1]",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "这是边界分配请求事件；顶层没有enqLsq ready，不把它称作在所有redirect场景下均成功分配。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:373"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_enqLsq_needAlloc_1",
+      "io_ooo_to_mem_enqLsq_req_1_valid"
+    ]
+  },
+  {
+    "id": "TOP_ALLOC_2_0",
+    "module": "MemBlock",
+    "name": "分配槽2出现读队列分配请求",
+    "condition": "io_ooo_to_mem_enqLsq_req_2_valid && io_ooo_to_mem_enqLsq_needAlloc_2[0]",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "这是边界分配请求事件；顶层没有enqLsq ready，不把它称作在所有redirect场景下均成功分配。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:374"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_enqLsq_needAlloc_2",
+      "io_ooo_to_mem_enqLsq_req_2_valid"
+    ]
+  },
+  {
+    "id": "TOP_ALLOC_2_1",
+    "module": "MemBlock",
+    "name": "分配槽2出现写队列分配请求",
+    "condition": "io_ooo_to_mem_enqLsq_req_2_valid && io_ooo_to_mem_enqLsq_needAlloc_2[1]",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "这是边界分配请求事件；顶层没有enqLsq ready，不把它称作在所有redirect场景下均成功分配。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:374"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_enqLsq_needAlloc_2",
+      "io_ooo_to_mem_enqLsq_req_2_valid"
+    ]
+  },
+  {
+    "id": "TOP_ALLOC_3_0",
+    "module": "MemBlock",
+    "name": "分配槽3出现读队列分配请求",
+    "condition": "io_ooo_to_mem_enqLsq_req_3_valid && io_ooo_to_mem_enqLsq_needAlloc_3[0]",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "这是边界分配请求事件；顶层没有enqLsq ready，不把它称作在所有redirect场景下均成功分配。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:375"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_enqLsq_needAlloc_3",
+      "io_ooo_to_mem_enqLsq_req_3_valid"
+    ]
+  },
+  {
+    "id": "TOP_ALLOC_3_1",
+    "module": "MemBlock",
+    "name": "分配槽3出现写队列分配请求",
+    "condition": "io_ooo_to_mem_enqLsq_req_3_valid && io_ooo_to_mem_enqLsq_needAlloc_3[1]",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "这是边界分配请求事件；顶层没有enqLsq ready，不把它称作在所有redirect场景下均成功分配。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:375"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_enqLsq_needAlloc_3",
+      "io_ooo_to_mem_enqLsq_req_3_valid"
+    ]
+  },
+  {
+    "id": "TOP_ALLOC_4_0",
+    "module": "MemBlock",
+    "name": "分配槽4出现读队列分配请求",
+    "condition": "io_ooo_to_mem_enqLsq_req_4_valid && io_ooo_to_mem_enqLsq_needAlloc_4[0]",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "这是边界分配请求事件；顶层没有enqLsq ready，不把它称作在所有redirect场景下均成功分配。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:376"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_enqLsq_needAlloc_4",
+      "io_ooo_to_mem_enqLsq_req_4_valid"
+    ]
+  },
+  {
+    "id": "TOP_ALLOC_4_1",
+    "module": "MemBlock",
+    "name": "分配槽4出现写队列分配请求",
+    "condition": "io_ooo_to_mem_enqLsq_req_4_valid && io_ooo_to_mem_enqLsq_needAlloc_4[1]",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "这是边界分配请求事件；顶层没有enqLsq ready，不把它称作在所有redirect场景下均成功分配。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:376"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_enqLsq_needAlloc_4",
+      "io_ooo_to_mem_enqLsq_req_4_valid"
+    ]
+  },
+  {
+    "id": "TOP_ALLOC_5_0",
+    "module": "MemBlock",
+    "name": "分配槽5出现读队列分配请求",
+    "condition": "io_ooo_to_mem_enqLsq_req_5_valid && io_ooo_to_mem_enqLsq_needAlloc_5[0]",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "这是边界分配请求事件；顶层没有enqLsq ready，不把它称作在所有redirect场景下均成功分配。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:377"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_enqLsq_needAlloc_5",
+      "io_ooo_to_mem_enqLsq_req_5_valid"
+    ]
+  },
+  {
+    "id": "TOP_ALLOC_5_1",
+    "module": "MemBlock",
+    "name": "分配槽5出现写队列分配请求",
+    "condition": "io_ooo_to_mem_enqLsq_req_5_valid && io_ooo_to_mem_enqLsq_needAlloc_5[1]",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "这是边界分配请求事件；顶层没有enqLsq ready，不把它称作在所有redirect场景下均成功分配。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:377"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_enqLsq_needAlloc_5",
+      "io_ooo_to_mem_enqLsq_req_5_valid"
+    ]
+  },
+  {
+    "id": "TOP_REDIRECT",
+    "module": "MemBlock",
+    "name": "顶层接收重定向输入",
+    "condition": "io_redirect_valid",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:257"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_redirect_valid"
+    ]
+  },
+  {
+    "id": "TOP_REDIRECT_LEVEL_0",
+    "module": "MemBlock",
+    "name": "收到flushAfter级别重定向",
+    "condition": "io_redirect_valid && io_redirect_bits_level == 1'b0",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "level=0只清除目标之后的指令；Scala package.scala:179–185。顶层redirect先寄存后传给子模块，不能与内部当前结果直接判为同一取消事件。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:257"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_redirect_bits_level",
+      "io_redirect_valid"
+    ]
+  },
+  {
+    "id": "TOP_REDIRECT_LEVEL_1",
+    "module": "MemBlock",
+    "name": "收到包含目标自身的flush级别重定向",
+    "condition": "io_redirect_valid && io_redirect_bits_level == 1'b1",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "level=1清除目标自身及之后指令；Scala package.scala:179–185。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:257"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_redirect_bits_level",
+      "io_redirect_valid"
+    ]
+  },
+  {
+    "id": "TOP_VIOLATION",
+    "module": "MemBlock",
+    "name": "发布访存回滚请求",
+    "condition": "io_mem_to_ooo_memoryViolation_valid",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "合并LsqWrapper与LoadUnit等回滚来源；valid证明回滚请求发布，不能独立归因于某一特定历史读写冲突。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:813"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_memoryViolation_valid"
+    ]
+  },
+  {
+    "id": "TOP_FLUSH_SB",
+    "module": "MemBlock",
+    "name": "后端请求排空写缓冲",
+    "condition": "io_ooo_to_mem_flushSb",
+    "category": "common",
+    "expected": "写缓冲和非缓存通路最终排空及sbIsEmpty时序由独立检查负责。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:606"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_flushSb"
+    ]
+  },
+  {
+    "id": "TOP_SB_EMPTY",
+    "module": "MemBlock",
+    "name": "顶层发布store通路排空报告",
+    "condition": "io_mem_to_ooo_sbIsEmpty",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "该输出是RegNext(sbuffer.flush.empty && uncache.flush.empty)，包含Sbuffer所检查的SQ空条件；是寄存报告，不与当前内部empty直接拼成同拍事实。依据MemBlock.scala:1785–1786。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:821"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_sbIsEmpty"
+    ]
+  },
+  {
+    "id": "TOP_CANCEL_lq",
+    "module": "MemBlock",
+    "name": "顶层报告LQ取消计数非零",
+    "condition": "io_mem_to_ooo_lqCancelCnt != 0",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "计数报告事件；不能与当前redirect直接认作同次取消。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:807"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_lqCancelCnt"
+    ]
+  },
+  {
+    "id": "TOP_DEQ_lq",
+    "module": "MemBlock",
+    "name": "顶层报告LQ释放条目",
+    "condition": "io_mem_to_ooo_lqDeq != 0",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:810"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_lqDeq"
+    ]
+  },
+  {
+    "id": "TOP_CANCEL_sq",
+    "module": "MemBlock",
+    "name": "顶层报告SQ取消计数非零",
+    "condition": "io_mem_to_ooo_sqCancelCnt != 0",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "计数报告事件；不能与当前redirect直接认作同次取消。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:808"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_sqCancelCnt"
+    ]
+  },
+  {
+    "id": "TOP_DEQ_sq",
+    "module": "MemBlock",
+    "name": "顶层报告SQ释放条目",
+    "condition": "io_mem_to_ooo_sqDeq != 0",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:809"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_sqDeq"
+    ]
+  },
+  {
+    "id": "TOP_STORE_COMMIT",
+    "module": "MemBlock",
+    "name": "后端提交一个或多个store",
+    "condition": "io_ooo_to_mem_lsqio_scommit != 0",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:306"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_lsqio_scommit"
+    ]
+  },
+  {
+    "id": "TOP_MMIO_LOAD_0",
+    "module": "MemBlock",
+    "name": "读通路0发布MMIO等待通知",
+    "condition": "io_mem_to_ooo_lsqio_loadMmio_0",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:825"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_lsqio_loadMmio_0"
+    ]
+  },
+  {
+    "id": "TOP_MMIO_LOAD_1",
+    "module": "MemBlock",
+    "name": "读通路1发布MMIO等待通知",
+    "condition": "io_mem_to_ooo_lsqio_loadMmio_1",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:826"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_lsqio_loadMmio_1"
+    ]
+  },
+  {
+    "id": "TOP_MMIO_LOAD_2",
+    "module": "MemBlock",
+    "name": "读通路2发布MMIO等待通知",
+    "condition": "io_mem_to_ooo_lsqio_loadMmio_2",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:827"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_lsqio_loadMmio_2"
+    ]
+  },
+  {
+    "id": "TOP_MMIO_STORE",
+    "module": "MemBlock",
+    "name": "写通路发布MMIO等待通知",
+    "condition": "io_mem_to_ooo_lsqio_storeMmio",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:831"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_lsqio_storeMmio"
+    ]
+  },
+  {
+    "id": "TOP_SFENCE_00",
+    "module": "MemBlock",
+    "name": "地址空间失效输入：指定地址、指定ASID/VMID",
+    "condition": "io_ooo_to_mem_sfence_valid && io_ooo_to_mem_sfence_bits_rs1 == 1'b0 && io_ooo_to_mem_sfence_bits_rs2 == 1'b0",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "rs1/rs2是“源寄存器为x0”的布尔标志，不是寄存器编号或源值：1表示x0，0表示非x0。rs1=1选择所有地址，rs1=0使用addr；rs2=1选择全部ID，rs2=0使用id。ID是ASID或VMID，随SFENCE/HFENCE类型解释。依据Fence.scala:67–77。顶层输入比内部sfence早两拍，本条件不声称内部本拍失效。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:265",
+      "src/main/scala/xiangshan/backend/fu/Fence.scala:67"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_sfence_bits_rs1",
+      "io_ooo_to_mem_sfence_bits_rs2",
+      "io_ooo_to_mem_sfence_valid"
+    ]
+  },
+  {
+    "id": "TOP_SFENCE_01",
+    "module": "MemBlock",
+    "name": "地址空间失效输入：指定地址、所有ASID/VMID",
+    "condition": "io_ooo_to_mem_sfence_valid && io_ooo_to_mem_sfence_bits_rs1 == 1'b0 && io_ooo_to_mem_sfence_bits_rs2 == 1'b1",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "rs1/rs2是“源寄存器为x0”的布尔标志，不是寄存器编号或源值：1表示x0，0表示非x0。rs1=1选择所有地址，rs1=0使用addr；rs2=1选择全部ID，rs2=0使用id。ID是ASID或VMID，随SFENCE/HFENCE类型解释。依据Fence.scala:67–77。顶层输入比内部sfence早两拍，本条件不声称内部本拍失效。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:265",
+      "src/main/scala/xiangshan/backend/fu/Fence.scala:67"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_sfence_bits_rs1",
+      "io_ooo_to_mem_sfence_bits_rs2",
+      "io_ooo_to_mem_sfence_valid"
+    ]
+  },
+  {
+    "id": "TOP_SFENCE_10",
+    "module": "MemBlock",
+    "name": "地址空间失效输入：所有地址、指定ASID/VMID",
+    "condition": "io_ooo_to_mem_sfence_valid && io_ooo_to_mem_sfence_bits_rs1 == 1'b1 && io_ooo_to_mem_sfence_bits_rs2 == 1'b0",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "rs1/rs2是“源寄存器为x0”的布尔标志，不是寄存器编号或源值：1表示x0，0表示非x0。rs1=1选择所有地址，rs1=0使用addr；rs2=1选择全部ID，rs2=0使用id。ID是ASID或VMID，随SFENCE/HFENCE类型解释。依据Fence.scala:67–77。顶层输入比内部sfence早两拍，本条件不声称内部本拍失效。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:265",
+      "src/main/scala/xiangshan/backend/fu/Fence.scala:67"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_sfence_bits_rs1",
+      "io_ooo_to_mem_sfence_bits_rs2",
+      "io_ooo_to_mem_sfence_valid"
+    ]
+  },
+  {
+    "id": "TOP_SFENCE_11",
+    "module": "MemBlock",
+    "name": "地址空间失效输入：所有地址、所有ASID/VMID",
+    "condition": "io_ooo_to_mem_sfence_valid && io_ooo_to_mem_sfence_bits_rs1 == 1'b1 && io_ooo_to_mem_sfence_bits_rs2 == 1'b1",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "rs1/rs2是“源寄存器为x0”的布尔标志，不是寄存器编号或源值：1表示x0，0表示非x0。rs1=1选择所有地址，rs1=0使用addr；rs2=1选择全部ID，rs2=0使用id。ID是ASID或VMID，随SFENCE/HFENCE类型解释。依据Fence.scala:67–77。顶层输入比内部sfence早两拍，本条件不声称内部本拍失效。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:265",
+      "src/main/scala/xiangshan/backend/fu/Fence.scala:67"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_sfence_bits_rs1",
+      "io_ooo_to_mem_sfence_bits_rs2",
+      "io_ooo_to_mem_sfence_valid"
+    ]
+  },
+  {
+    "id": "TOP_SFENCE_STAGE_00",
+    "module": "MemBlock",
+    "name": "SFENCE.VMA类型失效输入",
+    "condition": "io_ooo_to_mem_sfence_valid && io_ooo_to_mem_sfence_bits_hv == 1'b0 && io_ooo_to_mem_sfence_bits_hg == 1'b0",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "hv/hg由Fence操作类型互斥生成：SFENCE=00、HFENCE.VVMA=10、HFENCE.GVMA=01。SFENCE在虚拟化环境也可作用于VS地址空间，因此00不笼统命名为仅宿主一阶段；11不是合法指令类别。这里只采输入类型，不推断失效已完成。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:265",
+      "src/main/scala/xiangshan/backend/fu/Fence.scala:70"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_sfence_bits_hg",
+      "io_ooo_to_mem_sfence_bits_hv",
+      "io_ooo_to_mem_sfence_valid"
+    ]
+  },
+  {
+    "id": "TOP_SFENCE_STAGE_10",
+    "module": "MemBlock",
+    "name": "HFENCE.VVMA类型失效输入",
+    "condition": "io_ooo_to_mem_sfence_valid && io_ooo_to_mem_sfence_bits_hv == 1'b1 && io_ooo_to_mem_sfence_bits_hg == 1'b0",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "hv/hg由Fence操作类型互斥生成：SFENCE=00、HFENCE.VVMA=10、HFENCE.GVMA=01。SFENCE在虚拟化环境也可作用于VS地址空间，因此00不笼统命名为仅宿主一阶段；11不是合法指令类别。这里只采输入类型，不推断失效已完成。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:265",
+      "src/main/scala/xiangshan/backend/fu/Fence.scala:70"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_sfence_bits_hg",
+      "io_ooo_to_mem_sfence_bits_hv",
+      "io_ooo_to_mem_sfence_valid"
+    ]
+  },
+  {
+    "id": "TOP_SFENCE_STAGE_01",
+    "module": "MemBlock",
+    "name": "HFENCE.GVMA类型失效输入",
+    "condition": "io_ooo_to_mem_sfence_valid && io_ooo_to_mem_sfence_bits_hv == 1'b0 && io_ooo_to_mem_sfence_bits_hg == 1'b1",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "hv/hg由Fence操作类型互斥生成：SFENCE=00、HFENCE.VVMA=10、HFENCE.GVMA=01。SFENCE在虚拟化环境也可作用于VS地址空间，因此00不笼统命名为仅宿主一阶段；11不是合法指令类别。这里只采输入类型，不推断失效已完成。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:265",
+      "src/main/scala/xiangshan/backend/fu/Fence.scala:70"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_sfence_bits_hg",
+      "io_ooo_to_mem_sfence_bits_hv",
+      "io_ooo_to_mem_sfence_valid"
+    ]
+  },
+  {
+    "id": "TOP_WFI_wfiReq",
+    "module": "MemBlock",
+    "name": "出现休眠请求",
+    "condition": "io_wfi_wfiReq",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:1352"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_wfi_wfiReq"
+    ]
+  },
+  {
+    "id": "TOP_WFI_wfiSafe",
+    "module": "MemBlock",
+    "name": "顶层报告休眠安全",
+    "condition": "io_wfi_wfiSafe",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:1353"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_wfi_wfiSafe"
+    ]
+  },
+  {
+    "id": "TOP_ERROR_dcache",
+    "module": "MemBlock",
+    "name": "顶层发布dcache总线错误",
+    "condition": "io_dcacheError_ecc_error_valid",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:1124"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_dcacheError_ecc_error_valid"
+    ]
+  },
+  {
+    "id": "TOP_ERROR_uncache",
+    "module": "MemBlock",
+    "name": "顶层发布uncache总线错误",
+    "condition": "io_uncacheError_ecc_error_valid",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:1126"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_uncacheError_ecc_error_valid"
+    ]
+  },
+  {
+    "id": "TOP_IFETCHPF_0",
+    "module": "MemBlock",
+    "name": "读通路0发出取指预取提示",
+    "condition": "io_ifetchPrefetch_0_valid",
+    "category": "prefetch",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:1118"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ifetchPrefetch_0_valid"
+    ]
+  },
+  {
+    "id": "TOP_IFETCHPF_1",
+    "module": "MemBlock",
+    "name": "读通路1发出取指预取提示",
+    "condition": "io_ifetchPrefetch_1_valid",
+    "category": "prefetch",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:1120"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ifetchPrefetch_1_valid"
+    ]
+  },
+  {
+    "id": "TOP_IFETCHPF_2",
+    "module": "MemBlock",
+    "name": "读通路2发出取指预取提示",
+    "condition": "io_ifetchPrefetch_2_valid",
+    "category": "prefetch",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:1122"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ifetchPrefetch_2_valid"
+    ]
+  },
+  {
+    "id": "TOP_L2PF",
+    "module": "MemBlock",
+    "name": "发布L2预取地址",
+    "condition": "auto_inner_l2_pf_sender_out_addr_valid",
+    "category": "prefetch",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:202"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "auto_inner_l2_pf_sender_out_addr_valid"
+    ]
+  },
+  {
+    "id": "TOP_L3PF",
+    "module": "MemBlock",
+    "name": "发布L3预取地址",
+    "condition": "auto_inner_l3_pf_sender_out_addr_valid",
+    "category": "prefetch",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:199"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "auto_inner_l3_pf_sender_out_addr_valid"
+    ]
+  },
+  {
+    "id": "TOP_L2_HINT",
+    "module": "MemBlock",
+    "name": "接收L2提示",
+    "condition": "io_l2_hint_valid",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:1128"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_l2_hint_valid"
+    ]
+  },
+  {
+    "id": "TOP_L2_FLUSH_DONE",
+    "module": "MemBlock",
+    "name": "接收L2排空完成指示",
+    "condition": "io_l2_flush_done",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:1146"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_l2_flush_done"
+    ]
+  },
+  {
+    "id": "TOP_TL_A",
+    "module": "MemBlock",
+    "name": "DCache对外请求通道握手",
+    "condition": "auto_inner_dcache_client_out_a_valid && auto_inner_dcache_client_out_a_ready",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:203"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "auto_inner_dcache_client_out_a_ready",
+      "auto_inner_dcache_client_out_a_valid"
+    ]
+  },
+  {
+    "id": "TOP_TL_A_STALL",
+    "module": "MemBlock",
+    "name": "DCache对外请求通道背压",
+    "condition": "auto_inner_dcache_client_out_a_valid && !auto_inner_dcache_client_out_a_ready",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:203"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "auto_inner_dcache_client_out_a_ready",
+      "auto_inner_dcache_client_out_a_valid"
+    ]
+  },
+  {
+    "id": "TOP_TL_B",
+    "module": "MemBlock",
+    "name": "DCache对外探测通道握手",
+    "condition": "auto_inner_dcache_client_out_b_valid && auto_inner_dcache_client_out_b_ready",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:218"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "auto_inner_dcache_client_out_b_ready",
+      "auto_inner_dcache_client_out_b_valid"
+    ]
+  },
+  {
+    "id": "TOP_TL_B_STALL",
+    "module": "MemBlock",
+    "name": "DCache对外探测通道背压",
+    "condition": "auto_inner_dcache_client_out_b_valid && !auto_inner_dcache_client_out_b_ready",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:218"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "auto_inner_dcache_client_out_b_ready",
+      "auto_inner_dcache_client_out_b_valid"
+    ]
+  },
+  {
+    "id": "TOP_TL_C",
+    "module": "MemBlock",
+    "name": "DCache对外释放或探测应答通道握手",
+    "condition": "auto_inner_dcache_client_out_c_valid && auto_inner_dcache_client_out_c_ready",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:228"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "auto_inner_dcache_client_out_c_ready",
+      "auto_inner_dcache_client_out_c_valid"
+    ]
+  },
+  {
+    "id": "TOP_TL_C_STALL",
+    "module": "MemBlock",
+    "name": "DCache对外释放或探测应答通道背压",
+    "condition": "auto_inner_dcache_client_out_c_valid && !auto_inner_dcache_client_out_c_ready",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:228"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "auto_inner_dcache_client_out_c_ready",
+      "auto_inner_dcache_client_out_c_valid"
+    ]
+  },
+  {
+    "id": "TOP_TL_D",
+    "module": "MemBlock",
+    "name": "DCache对外返回通道握手",
+    "condition": "auto_inner_dcache_client_out_d_valid && auto_inner_dcache_client_out_d_ready",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:242"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "auto_inner_dcache_client_out_d_ready",
+      "auto_inner_dcache_client_out_d_valid"
+    ]
+  },
+  {
+    "id": "TOP_TL_D_STALL",
+    "module": "MemBlock",
+    "name": "DCache对外返回通道背压",
+    "condition": "auto_inner_dcache_client_out_d_valid && !auto_inner_dcache_client_out_d_ready",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:242"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "auto_inner_dcache_client_out_d_ready",
+      "auto_inner_dcache_client_out_d_valid"
+    ]
+  },
+  {
+    "id": "TOP_TL_E",
+    "module": "MemBlock",
+    "name": "DCache对外Grant确认通道握手",
+    "condition": "auto_inner_dcache_client_out_e_valid && auto_inner_dcache_client_out_e_ready",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:253"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "auto_inner_dcache_client_out_e_ready",
+      "auto_inner_dcache_client_out_e_valid"
+    ]
+  },
+  {
+    "id": "TOP_TL_E_STALL",
+    "module": "MemBlock",
+    "name": "DCache对外Grant确认通道背压",
+    "condition": "auto_inner_dcache_client_out_e_valid && !auto_inner_dcache_client_out_e_ready",
+    "category": "common",
+    "expected": "对应接口的结果、数据与事务归属由独立检查核对。",
+    "notes": "当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:304",
+      "build/rtl/MemBlock.sv:253"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "auto_inner_dcache_client_out_e_ready",
+      "auto_inner_dcache_client_out_e_valid"
+    ]
+  },
+  {
+    "id": "TOP_ROB_pendingMMIOld",
+    "module": "MemBlock",
+    "name": "ROB输入MMIO load执行许可",
+    "condition": "!reset && (io_ooo_to_mem_lsqio_pendingMMIOld)",
+    "category": "common",
+    "expected": "对应许可所指向的ROB事务、执行次序和非缓存请求归属由独立检查核对。",
+    "notes": "只采当前许可输入电平；许可与pendingPtr共同指示待执行事务，内部存在寄存，不能与当前Uncache请求拼成同事务。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:100–105,1424–1429",
+      "src/main/scala/xiangshan/mem/lsqueue/LoadQueueUncache.scala:122–126",
+      "src/main/scala/xiangshan/mem/lsqueue/StoreQueue.scala:851",
+      "build/rtl/MemBlock.sv:307–310,22612–22615"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_lsqio_pendingMMIOld",
+      "reset"
+    ],
+    "reachability": "顶层输入真实直连LsqWrapper.io.rob同名端口，当前生成接线没有常量屏蔽；只要求外部ROB送入合法许可。"
+  },
+  {
+    "id": "TOP_ROB_pendingst",
+    "module": "MemBlock",
+    "name": "ROB输入store执行许可",
+    "condition": "!reset && (io_ooo_to_mem_lsqio_pendingst)",
+    "category": "common",
+    "expected": "对应许可所指向的ROB事务、执行次序和非缓存请求归属由独立检查核对。",
+    "notes": "只采当前许可输入电平；许可与pendingPtr共同指示待执行事务，内部存在寄存，不能与当前Uncache请求拼成同事务。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:100–105,1424–1429",
+      "src/main/scala/xiangshan/mem/lsqueue/LoadQueueUncache.scala:122–126",
+      "src/main/scala/xiangshan/mem/lsqueue/StoreQueue.scala:851",
+      "build/rtl/MemBlock.sv:307–310,22612–22615"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_lsqio_pendingst",
+      "reset"
+    ],
+    "reachability": "顶层输入真实直连LsqWrapper.io.rob同名端口，当前生成接线没有常量屏蔽；只要求外部ROB送入合法许可。"
+  },
+  {
+    "id": "TOP_TRIGGER_CFG_ACTION_0",
+    "module": "MemBlock",
+    "name": "写入访存触发器配置：断点动作",
+    "condition": "!reset && (io_ooo_to_mem_csrCtrl_mem_trigger_tUpdate_valid && io_ooo_to_mem_csrCtrl_mem_trigger_tUpdate_bits_tdata_action == 4'd0)",
+    "category": "common",
+    "expected": "配置写入和后续实际触发行为须由独立检查核对。",
+    "notes": "Valid-only配置入口；只证明本拍输入动作字段，顶层CSR延迟与内部配置寄存使其不能和当前访存结果建立因果。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:830–838",
+      "src/main/scala/xiangshan/Bundle.scala:755–762",
+      "build/rtl/MemBlock.sv:356–370,10561–10570,7211–7215"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_csrCtrl_mem_trigger_tUpdate_bits_tdata_action",
+      "io_ooo_to_mem_csrCtrl_mem_trigger_tUpdate_valid",
+      "reset"
+    ],
+    "reachability": "输入经csrCtrl_delay分发至触发器配置寄存，action=0/1为TriggerAction合法动作，未常量裁剪。"
+  },
+  {
+    "id": "TOP_TRIGGER_CFG_ACTION_1",
+    "module": "MemBlock",
+    "name": "写入访存触发器配置：调试动作",
+    "condition": "!reset && (io_ooo_to_mem_csrCtrl_mem_trigger_tUpdate_valid && io_ooo_to_mem_csrCtrl_mem_trigger_tUpdate_bits_tdata_action == 4'd1)",
+    "category": "common",
+    "expected": "配置写入和后续实际触发行为须由独立检查核对。",
+    "notes": "Valid-only配置入口；只证明本拍输入动作字段，顶层CSR延迟与内部配置寄存使其不能和当前访存结果建立因果。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:830–838",
+      "src/main/scala/xiangshan/Bundle.scala:755–762",
+      "build/rtl/MemBlock.sv:356–370,10561–10570,7211–7215"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_csrCtrl_mem_trigger_tUpdate_bits_tdata_action",
+      "io_ooo_to_mem_csrCtrl_mem_trigger_tUpdate_valid",
+      "reset"
+    ],
+    "reachability": "输入经csrCtrl_delay分发至触发器配置寄存，action=0/1为TriggerAction合法动作，未常量裁剪。"
+  },
+  {
+    "id": "TOP_TRIGGER_DEBUG_MODE_0",
+    "module": "MemBlock",
+    "name": "访存触发器debugMode输入为0",
+    "condition": "!reset && (io_ooo_to_mem_csrCtrl_mem_trigger_debugMode == 1'b0)",
+    "category": "common",
+    "expected": "调试环境下的触发器抑制及结果行为由独立检查核对。",
+    "notes": "配置电平，不表示进入或退出调试模式事件；不与当前请求硬拼成采用该配置的同事务。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:838",
+      "src/main/scala/xiangshan/mem/pipeline/AtomicsUnit.scala:191,207–224",
+      "build/rtl/MemBlock.sv:369,10587–10588"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_csrCtrl_mem_trigger_debugMode",
+      "reset"
+    ],
+    "reachability": "顶层输入进入CSR延迟后分发至各触发逻辑，生成接线不是常量；0/1均为合法环境配置。"
+  },
+  {
+    "id": "TOP_TRIGGER_DEBUG_MODE_1",
+    "module": "MemBlock",
+    "name": "访存触发器debugMode输入为1",
+    "condition": "!reset && (io_ooo_to_mem_csrCtrl_mem_trigger_debugMode == 1'b1)",
+    "category": "common",
+    "expected": "调试环境下的触发器抑制及结果行为由独立检查核对。",
+    "notes": "配置电平，不表示进入或退出调试模式事件；不与当前请求硬拼成采用该配置的同事务。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:838",
+      "src/main/scala/xiangshan/mem/pipeline/AtomicsUnit.scala:191,207–224",
+      "build/rtl/MemBlock.sv:369,10587–10588"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_csrCtrl_mem_trigger_debugMode",
+      "reset"
+    ],
+    "reachability": "顶层输入进入CSR延迟后分发至各触发逻辑，生成接线不是常量；0/1均为合法环境配置。"
+  },
+  {
+    "id": "TOP_ST_TRIGGER_0_0",
+    "module": "MemBlock",
+    "name": "写地址写回口0携带断点动作编码0",
+    "condition": "!reset && (io_mem_to_ooo_writebackSta_0_valid && io_mem_to_ooo_writebackSta_0_bits_uop_trigger == 4'd0)",
+    "category": "common",
+    "expected": "对应有效写回的动作、异常与事务归属由独立检查核对。",
+    "notes": "此口复用StoreUnit_0、StoreMisalignBuffer和其他store写回；原子结果实际走读写回口0。仅统计有效载荷动作编码。尤其StoreQueue的MMIO写回会将trigger填0，编码0本身不能证明发生真实断点异常，需结合异常报告单独检查。Valid-only，没有ready。",
+    "source": [
+      "src/main/scala/xiangshan/mem/pipeline/StoreUnit.scala:354–355,402",
+      "src/main/scala/xiangshan/Bundle.scala:755–762",
+      "build/rtl/MemBlock.sv:895–920",
+      "build/rtl/MemBlock.sv:30762–30842",
+      "src/main/scala/xiangshan/mem/lsqueue/StoreQueue.scala:851–855,1072–1075",
+      "src/main/scala/xiangshan/mem/MemBlock.scala:523–529"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_writebackSta_0_bits_uop_trigger",
+      "io_mem_to_ooo_writebackSta_0_valid",
+      "reset"
+    ],
+    "reachability": "MemBlock.sv:30836–30841按真实写回源选择trigger；StoreUnit_0合法触发配置可生成0/1，未被其他来源永久屏蔽。动作0还可能来自StoreQueue.scala:855的零值填充，所以条件仅作字段分类。"
+  },
+  {
+    "id": "TOP_ST_TRIGGER_0_1",
+    "module": "MemBlock",
+    "name": "写地址写回口0携带调试动作编码1",
+    "condition": "!reset && (io_mem_to_ooo_writebackSta_0_valid && io_mem_to_ooo_writebackSta_0_bits_uop_trigger == 4'd1)",
+    "category": "common",
+    "expected": "对应有效写回的动作、异常与事务归属由独立检查核对。",
+    "notes": "此口复用StoreUnit_0、StoreMisalignBuffer和其他store写回；原子结果实际走读写回口0。仅统计有效载荷动作编码。尤其StoreQueue的MMIO写回会将trigger填0，编码0本身不能证明发生真实断点异常，需结合异常报告单独检查。Valid-only，没有ready。",
+    "source": [
+      "src/main/scala/xiangshan/mem/pipeline/StoreUnit.scala:354–355,402",
+      "src/main/scala/xiangshan/Bundle.scala:755–762",
+      "build/rtl/MemBlock.sv:895–920",
+      "build/rtl/MemBlock.sv:30762–30842",
+      "src/main/scala/xiangshan/mem/lsqueue/StoreQueue.scala:851–855,1072–1075",
+      "src/main/scala/xiangshan/mem/MemBlock.scala:523–529"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_writebackSta_0_bits_uop_trigger",
+      "io_mem_to_ooo_writebackSta_0_valid",
+      "reset"
+    ],
+    "reachability": "MemBlock.sv:30836–30841按真实写回源选择trigger；StoreUnit_0合法触发配置可生成0/1，未被其他来源永久屏蔽。动作0还可能来自StoreQueue.scala:855的零值填充，所以条件仅作字段分类。"
+  },
+  {
+    "id": "TOP_ST_TRIGGER_1_0",
+    "module": "MemBlock",
+    "name": "写地址写回口1携带断点动作编码0",
+    "condition": "!reset && (io_mem_to_ooo_writebackSta_1_valid && io_mem_to_ooo_writebackSta_1_bits_uop_trigger == 4'd0)",
+    "category": "common",
+    "expected": "对应有效写回的动作、异常与事务归属由独立检查核对。",
+    "notes": "本口由StoreUnit_1.stout直连，不包含原子结果或口0的其他store写回复用。只统计有效载荷动作编码；与当前配置写入没有同拍因果关系。Valid-only，没有ready。",
+    "source": [
+      "src/main/scala/xiangshan/mem/pipeline/StoreUnit.scala:354–355,402",
+      "src/main/scala/xiangshan/Bundle.scala:755–762",
+      "build/rtl/MemBlock.sv:926–933",
+      "build/rtl/MemBlock.sv:16227–16241"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_writebackSta_1_bits_uop_trigger",
+      "io_mem_to_ooo_writebackSta_1_valid",
+      "reset"
+    ],
+    "reachability": "MemBlock.sv:16227、16240–16241直接将StoreUnit_1.stout有效位及trigger接至写地址写回口1；合法触发配置可产生0/1。"
+  },
+  {
+    "id": "TOP_ST_TRIGGER_1_1",
+    "module": "MemBlock",
+    "name": "写地址写回口1携带调试动作编码1",
+    "condition": "!reset && (io_mem_to_ooo_writebackSta_1_valid && io_mem_to_ooo_writebackSta_1_bits_uop_trigger == 4'd1)",
+    "category": "common",
+    "expected": "对应有效写回的动作、异常与事务归属由独立检查核对。",
+    "notes": "本口由StoreUnit_1.stout直连，不包含原子结果或口0的其他store写回复用。只统计有效载荷动作编码；与当前配置写入没有同拍因果关系。Valid-only，没有ready。",
+    "source": [
+      "src/main/scala/xiangshan/mem/pipeline/StoreUnit.scala:354–355,402",
+      "src/main/scala/xiangshan/Bundle.scala:755–762",
+      "build/rtl/MemBlock.sv:926–933",
+      "build/rtl/MemBlock.sv:16227–16241"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_writebackSta_1_bits_uop_trigger",
+      "io_mem_to_ooo_writebackSta_1_valid",
+      "reset"
+    ],
+    "reachability": "MemBlock.sv:16227、16240–16241直接将StoreUnit_1.stout有效位及trigger接至写地址写回口1；合法触发配置可产生0/1。"
+  },
+  {
+    "id": "TOP_LD_WAKEUP_0",
+    "module": "MemBlock",
+    "name": "读唤醒口0发布目标寄存器",
+    "condition": "!reset && (io_mem_to_ooo_wakeup_0_valid)",
+    "category": "common",
+    "expected": "唤醒目标、后续重试及最终写回由独立检查核对。",
+    "notes": "Valid-only提前唤醒报告，不等于load最终成功或数据写回。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:185,875",
+      "src/main/scala/xiangshan/mem/pipeline/LoadUnit.scala:879–886",
+      "build/rtl/MemBlock.sv:1042–1056,11801–11808"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_wakeup_0_valid",
+      "reset"
+    ],
+    "reachability": "MemBlock.sv将wakeup_0直接接对应LoadUnit_0.io_wakeup；普通标量发射或重放可使其有效。当前三个LoadUnit旧uncache入口valid均接0，不以该旧MMIO来源论证可达。"
+  },
+  {
+    "id": "TOP_LD_WAKEUP_1",
+    "module": "MemBlock",
+    "name": "读唤醒口1发布目标寄存器",
+    "condition": "!reset && (io_mem_to_ooo_wakeup_1_valid)",
+    "category": "common",
+    "expected": "唤醒目标、后续重试及最终写回由独立检查核对。",
+    "notes": "Valid-only提前唤醒报告，不等于load最终成功或数据写回。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:185,875",
+      "src/main/scala/xiangshan/mem/pipeline/LoadUnit.scala:879–886",
+      "build/rtl/MemBlock.sv:1042–1056,11801–11808"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_wakeup_1_valid",
+      "reset"
+    ],
+    "reachability": "MemBlock.sv将wakeup_1直接接对应LoadUnit_1.io_wakeup；普通标量发射或重放可使其有效。当前三个LoadUnit旧uncache入口valid均接0，不以该旧MMIO来源论证可达。"
+  },
+  {
+    "id": "TOP_LD_WAKEUP_2",
+    "module": "MemBlock",
+    "name": "读唤醒口2发布目标寄存器",
+    "condition": "!reset && (io_mem_to_ooo_wakeup_2_valid)",
+    "category": "common",
+    "expected": "唤醒目标、后续重试及最终写回由独立检查核对。",
+    "notes": "Valid-only提前唤醒报告，不等于load最终成功或数据写回。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:185,875",
+      "src/main/scala/xiangshan/mem/pipeline/LoadUnit.scala:879–886",
+      "build/rtl/MemBlock.sv:1042–1056,11801–11808"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_wakeup_2_valid",
+      "reset"
+    ],
+    "reachability": "MemBlock.sv将wakeup_2直接接对应LoadUnit_2.io_wakeup；普通标量发射或重放可使其有效。当前三个LoadUnit旧uncache入口valid均接0，不以该旧MMIO来源论证可达。"
+  },
+  {
+    "id": "TOP_ST_FEEDBACK_0_0",
+    "module": "MemBlock",
+    "name": "store发射反馈口0报告hit=0",
+    "condition": "!reset && (io_mem_to_ooo_staIqFeedback_0_feedbackSlow_valid && io_mem_to_ooo_staIqFeedback_0_feedbackSlow_bits_hit == 1'b0)",
+    "category": "common",
+    "expected": "反馈事务、hit/重试决策及后续执行正确性由独立检查核对。",
+    "notes": "hit=0表示本轮反馈要求重试。顶层在普通store与原子反馈间选择，条件不区分来源。Valid-only，没有ready。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:1265,1861–1865",
+      "src/main/scala/xiangshan/mem/pipeline/AtomicsUnit.scala:445–446",
+      "build/rtl/MemBlock.sv:31245–31268",
+      "build/rtl/StoreUnit.sv:976,1417"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_staIqFeedback_0_feedbackSlow_bits_hit",
+      "io_mem_to_ooo_staIqFeedback_0_feedbackSlow_valid",
+      "reset"
+    ],
+    "reachability": "普通store分支hit由TLB miss及跨界重试生成，hit0/1均可达；原子反馈选择时hit固定1但不屏蔽普通store分支。"
+  },
+  {
+    "id": "TOP_ST_FEEDBACK_0_1",
+    "module": "MemBlock",
+    "name": "store发射反馈口0报告hit=1",
+    "condition": "!reset && (io_mem_to_ooo_staIqFeedback_0_feedbackSlow_valid && io_mem_to_ooo_staIqFeedback_0_feedbackSlow_bits_hit == 1'b1)",
+    "category": "common",
+    "expected": "反馈事务、hit/重试决策及后续执行正确性由独立检查核对。",
+    "notes": "hit=1表示此反馈不要求本轮重试，不代表整条store、提交或写内存完整成功。顶层在普通store与原子反馈间选择，条件不区分来源。Valid-only，没有ready。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:1265,1861–1865",
+      "src/main/scala/xiangshan/mem/pipeline/AtomicsUnit.scala:445–446",
+      "build/rtl/MemBlock.sv:31245–31268",
+      "build/rtl/StoreUnit.sv:976,1417"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_staIqFeedback_0_feedbackSlow_bits_hit",
+      "io_mem_to_ooo_staIqFeedback_0_feedbackSlow_valid",
+      "reset"
+    ],
+    "reachability": "普通store分支hit由TLB miss及跨界重试生成，hit0/1均可达；原子反馈选择时hit固定1但不屏蔽普通store分支。"
+  },
+  {
+    "id": "TOP_ST_FEEDBACK_1_0",
+    "module": "MemBlock",
+    "name": "store发射反馈口1报告hit=0",
+    "condition": "!reset && (io_mem_to_ooo_staIqFeedback_1_feedbackSlow_valid && io_mem_to_ooo_staIqFeedback_1_feedbackSlow_bits_hit == 1'b0)",
+    "category": "common",
+    "expected": "反馈事务、hit/重试决策及后续执行正确性由独立检查核对。",
+    "notes": "hit=0表示本轮反馈要求重试。顶层在普通store与原子反馈间选择，条件不区分来源。Valid-only，没有ready。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:1265,1861–1865",
+      "src/main/scala/xiangshan/mem/pipeline/AtomicsUnit.scala:445–446",
+      "build/rtl/MemBlock.sv:31245–31268",
+      "build/rtl/StoreUnit.sv:976,1417"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_staIqFeedback_1_feedbackSlow_bits_hit",
+      "io_mem_to_ooo_staIqFeedback_1_feedbackSlow_valid",
+      "reset"
+    ],
+    "reachability": "普通store分支hit由TLB miss及跨界重试生成，hit0/1均可达；原子反馈选择时hit固定1但不屏蔽普通store分支。"
+  },
+  {
+    "id": "TOP_ST_FEEDBACK_1_1",
+    "module": "MemBlock",
+    "name": "store发射反馈口1报告hit=1",
+    "condition": "!reset && (io_mem_to_ooo_staIqFeedback_1_feedbackSlow_valid && io_mem_to_ooo_staIqFeedback_1_feedbackSlow_bits_hit == 1'b1)",
+    "category": "common",
+    "expected": "反馈事务、hit/重试决策及后续执行正确性由独立检查核对。",
+    "notes": "hit=1表示此反馈不要求本轮重试，不代表整条store、提交或写内存完整成功。顶层在普通store与原子反馈间选择，条件不区分来源。Valid-only，没有ready。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:1265,1861–1865",
+      "src/main/scala/xiangshan/mem/pipeline/AtomicsUnit.scala:445–446",
+      "build/rtl/MemBlock.sv:31245–31268",
+      "build/rtl/StoreUnit.sv:976,1417"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_staIqFeedback_1_feedbackSlow_bits_hit",
+      "io_mem_to_ooo_staIqFeedback_1_feedbackSlow_valid",
+      "reset"
+    ],
+    "reachability": "普通store分支hit由TLB miss及跨界重试生成，hit0/1均可达；原子反馈选择时hit固定1但不屏蔽普通store分支。"
+  }
+]

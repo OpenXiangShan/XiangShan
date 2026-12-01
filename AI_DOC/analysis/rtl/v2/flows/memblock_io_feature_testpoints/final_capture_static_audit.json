@@ -1,0 +1,12 @@
+{
+  "records": 2449,
+  "active": 2392,
+  "excluded": 57,
+  "captures": 4412,
+  "scopes": 39,
+  "types": 25,
+  "port_references_checked": 24447,
+  "errors": [],
+  "port_validation": "全部真实RTL模块端口，不限制io_/auto_前缀",
+  "final_json_sha256": "c8d3197fec41b546c842bbf87d3867dad5f4bb6a60c6cb2b1e1c20bfcfe668bb"
+}

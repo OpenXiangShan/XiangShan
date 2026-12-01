@@ -1,0 +1,3281 @@
+[
+  {
+    "id": "AMO-01",
+    "changes": {
+      "name": "原子地址微操作被接收",
+      "condition": "!reset && (io_in_valid && io_in_ready)",
+      "notes": "按 `io_in_bits_uop_fuOpType[5:0]` 分仓：LR={2,3}，SC={6,7}，交换={10,11}，加={14,15}，异或={18,19}，与={22,23}，或={26,27}，有符号 min={30,31}、max={34,35}，无符号 min={38,39}、max={42,43}，CAS={44,46,47}。这里只对合法编码建仓。 AMOCAS.Q可接收第二份地址微操作，不能每次fire都称一条新原子指令开始。",
+      "ports": [
+        "io_in_ready",
+        "io_in_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "AMO-02",
+    "changes": {
+      "condition": "!reset && (io_in_valid && !io_in_ready)",
+      "ports": [
+        "io_in_ready",
+        "io_in_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "AMO-03_01_0_0_0",
+    "changes": {
+      "name": "原子store数据端口0输入出现",
+      "condition": "!reset && (io_storeDataIn_0_valid)",
+      "expected": "独立检查同一原子指令的数据归属和微操作完整性。",
+      "notes": "该Valid-only端口无ready；按本端口fuOpType[8:6]区分数据微操作序号，不由valid证明已与某地址匹配。",
+      "ports": [
+        "io_storeDataIn_0_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "AMO-03_01_1_0_0",
+    "changes": {
+      "name": "原子store数据端口1输入出现",
+      "condition": "!reset && (io_storeDataIn_1_valid)",
+      "expected": "独立检查同一原子指令的数据归属和微操作完整性。",
+      "notes": "该Valid-only端口无ready；按本端口fuOpType[8:6]区分数据微操作序号，不由valid证明已与某地址匹配。",
+      "ports": [
+        "io_storeDataIn_1_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "AMO-04",
+    "changes": {
+      "name": "原子单元请求排空旧store通路",
+      "condition": "!reset && (io_flush_sbuffer_valid && !io_flush_sbuffer_empty)",
+      "notes": "empty为MemBlock内Sbuffer.empty与Uncache.empty的合取；valid已经包含!empty，只说明本拍请求排空。",
+      "ports": [
+        "io_flush_sbuffer_empty",
+        "io_flush_sbuffer_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "AMO-05",
+    "changes": {
+      "condition": "!reset && (io_flush_sbuffer_valid && io_flush_sbuffer_empty)",
+      "notes": "AtomicsUnit.sv:877–879将flush_sbuffer.valid定义为!empty与当前请求阶段的合取，valid && empty永远为0。改以独立empty输入状态观察“旧store通路已空”，不冒充已记录的一次排空完成。",
+      "status": "excluded",
+      "exclusion_reason": "AtomicsUnit.sv:877–879将flush_sbuffer.valid定义为!empty与当前请求阶段的合取，valid && empty永远为0。改以独立empty输入状态观察“旧store通路已空”，不冒充已记录的一次排空完成。",
+      "ports": [
+        "io_flush_sbuffer_empty",
+        "io_flush_sbuffer_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "AMO-06_01_0_0_0",
+    "changes": {
+      "condition": "!reset && (io_dtlb_req_valid)",
+      "ports": [
+        "io_dtlb_req_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "AMO-06_02_0_0_0",
+    "changes": {
+      "condition": "!reset && (io_dtlb_resp_valid && io_dtlb_resp_bits_miss)",
+      "ports": [
+        "io_dtlb_resp_bits_miss",
+        "io_dtlb_resp_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "AMO-07",
+    "changes": {
+      "condition": "!reset && (io_dtlb_resp_valid && (io_dtlb_resp_bits_excp_0_gpf_ld || io_dtlb_resp_bits_excp_0_gpf_st || io_dtlb_resp_bits_excp_0_pf_ld || io_dtlb_resp_bits_excp_0_pf_st || io_dtlb_resp_bits_excp_0_af_ld || io_dtlb_resp_bits_excp_0_af_st))",
+      "ports": [
+        "io_dtlb_resp_bits_excp_0_af_ld",
+        "io_dtlb_resp_bits_excp_0_af_st",
+        "io_dtlb_resp_bits_excp_0_gpf_ld",
+        "io_dtlb_resp_bits_excp_0_gpf_st",
+        "io_dtlb_resp_bits_excp_0_pf_ld",
+        "io_dtlb_resp_bits_excp_0_pf_st",
+        "io_dtlb_resp_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "AMO-08",
+    "changes": {
+      "condition": "!reset && (io_dcache_req_valid && io_dcache_req_ready)",
+      "ports": [
+        "io_dcache_req_ready",
+        "io_dcache_req_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "AMO-09",
+    "changes": {
+      "condition": "!reset && (io_dcache_req_valid && !io_dcache_req_ready)",
+      "ports": [
+        "io_dcache_req_ready",
+        "io_dcache_req_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "AMO-10",
+    "changes": {
+      "condition": "!reset && (io_dcache_resp_valid && io_dcache_resp_bits_miss && io_dcache_resp_bits_replay)",
+      "notes": "RTL仅在miss且replay时重新发Cache请求；非miss响应不能仅按replay位称为重试。",
+      "ports": [
+        "io_dcache_resp_bits_miss",
+        "io_dcache_resp_bits_replay",
+        "io_dcache_resp_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "AMO-11",
+    "changes": {
+      "name": "原子Cache返回可锁存结果响应",
+      "condition": "!reset && (io_dcache_resp_valid && !io_dcache_resp_bits_miss)",
+      "notes": "AtomicsUnit在miss=0时锁存结果；miss=1且replay=0表示等待MissQueue处理，不能命名为普通结果响应。SC成功需独立检查结果数据。",
+      "ports": [
+        "io_dcache_resp_bits_miss",
+        "io_dcache_resp_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "AMO-12",
+    "changes": {
+      "condition": "!reset && (io_dcache_resp_valid && (io_dcache_resp_bits_tl_error_tl_denied || io_dcache_resp_bits_tl_error_tl_corrupt))",
+      "ports": [
+        "io_dcache_resp_bits_tl_error_tl_corrupt",
+        "io_dcache_resp_bits_tl_error_tl_denied",
+        "io_dcache_resp_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "AMO-13_01_0_0_0",
+    "changes": {
+      "condition": "!reset && (io_out_valid)",
+      "ports": [
+        "io_out_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "AMO-13_02_0_0_0",
+    "changes": {
+      "condition": "!reset && (io_exceptionInfo_valid)",
+      "ports": [
+        "io_exceptionInfo_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "STU-01",
+    "changes": {
+      "name": "标量store、HSV或CBO地址入口被接收",
+      "condition": "!reset && (io_stin_valid && io_stin_ready)",
+      "notes": "该入口同时承载普通store、虚拟机显式写和Cache块操作；具体操作已按STU_OP条目分别展开。",
+      "ports": [
+        "io_stin_ready",
+        "io_stin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "STU-02",
+    "changes": {
+      "condition": "!reset && (io_vecstin_valid && io_vecstin_ready)",
+      "ports": [
+        "io_vecstin_ready",
+        "io_vecstin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "STU-03",
+    "changes": {
+      "condition": "!reset && (io_misalign_stin_valid && io_misalign_stin_ready)",
+      "instances": [
+        "MemBlock.inner_StoreUnit_0"
+      ],
+      "ports": [
+        "io_misalign_stin_ready",
+        "io_misalign_stin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "STU-04_01_0_0_0",
+    "changes": {
+      "name": "标量store地址入口背压",
+      "condition": "!reset && (io_stin_valid && !io_stin_ready)",
+      "ports": [
+        "io_stin_ready",
+        "io_stin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "STU-04_02_0_0_0",
+    "changes": {
+      "name": "标量与向量store地址请求同拍竞争",
+      "condition": "!reset && (io_stin_valid && io_vecstin_valid)",
+      "ports": [
+        "io_stin_valid",
+        "io_vecstin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "STU-04_03_0_0_0",
+    "changes": {
+      "name": "向量与拆分store地址请求同拍竞争",
+      "condition": "!reset && (io_vecstin_valid && io_misalign_stin_valid)",
+      "instances": [
+        "MemBlock.inner_StoreUnit_0"
+      ],
+      "ports": [
+        "io_misalign_stin_valid",
+        "io_vecstin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "STU-05",
+    "changes": {
+      "condition": "!reset && (io_tlb_req_valid)",
+      "ports": [
+        "io_tlb_req_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "STU-06_01_0_0_0",
+    "changes": {
+      "condition": "!reset && (io_tlb_resp_valid && io_tlb_resp_bits_miss)",
+      "ports": [
+        "io_tlb_resp_bits_miss",
+        "io_tlb_resp_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "STU-06_02_0_0_0",
+    "changes": {
+      "condition": "!reset && (io_tlb_resp_valid && (io_tlb_resp_bits_excp_0_gpf_st || io_tlb_resp_bits_excp_0_pf_st || io_tlb_resp_bits_excp_0_af_st))",
+      "ports": [
+        "io_tlb_resp_bits_excp_0_af_st",
+        "io_tlb_resp_bits_excp_0_gpf_st",
+        "io_tlb_resp_bits_excp_0_pf_st",
+        "io_tlb_resp_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "STU-07_01_0_0_0",
+    "changes": {
+      "condition": "!reset && (io_lsq_valid)",
+      "ports": [
+        "io_lsq_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "STU-07_02_0_0_0",
+    "changes": {
+      "condition": "!reset && (io_st_mask_out_valid)",
+      "ports": [
+        "io_st_mask_out_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "STU-08_01_0_0_0",
+    "changes": {
+      "name": "store地址反馈要求重新执行",
+      "condition": "!reset && (io_feedback_slow_valid && io_feedback_slow_bits_hit == 0)",
+      "expected": "检查重试的身份和原因；不据此检查Cache写入完成。",
+      "notes": "hit=0来自翻译miss或跨界重放；只表示执行反馈需重试。",
+      "ports": [
+        "io_feedback_slow_bits_hit",
+        "io_feedback_slow_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "STU-08_01_0_0_1",
+    "changes": {
+      "name": "store地址反馈不要求本轮重试",
+      "condition": "!reset && (io_feedback_slow_valid && io_feedback_slow_bits_hit == 1)",
+      "expected": "检查该地址执行反馈和后续异常/提交关系。",
+      "notes": "hit=1表示翻译反馈命中且未要求跨界重放，仍可携带异常，不能称为无异常完成或已写入Cache。",
+      "ports": [
+        "io_feedback_slow_bits_hit",
+        "io_feedback_slow_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "STU-09",
+    "changes": {
+      "condition": "!reset && (io_stout_valid)",
+      "ports": [
+        "io_stout_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "STU-10",
+    "changes": {
+      "condition": "!reset && (io_vecstout_valid)",
+      "ports": [
+        "io_vecstout_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "STU-11",
+    "changes": {
+      "condition": "!reset && (io_misalign_enq_req_valid && io_misalign_enq_req_ready)",
+      "ports": [
+        "io_misalign_enq_req_ready",
+        "io_misalign_enq_req_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "STU-12_01_0_0_0",
+    "changes": {
+      "name": "拆分store子响应要求重试",
+      "condition": "!reset && (io_misalign_stout_valid && io_misalign_stout_bits_need_rep)",
+      "ports": [
+        "io_misalign_stout_bits_need_rep",
+        "io_misalign_stout_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "STU-12_02_0_0_0",
+    "changes": {
+      "name": "拆分store子响应报告MMIO",
+      "condition": "!reset && (io_misalign_stout_valid && io_misalign_stout_bits_mmio)",
+      "ports": [
+        "io_misalign_stout_bits_mmio",
+        "io_misalign_stout_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "STU-12_03_0_0_0",
+    "changes": {
+      "name": "拆分store子响应报告非缓存属性",
+      "condition": "!reset && (io_misalign_stout_valid && io_misalign_stout_bits_nc)",
+      "ports": [
+        "io_misalign_stout_bits_nc",
+        "io_misalign_stout_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "STU-13",
+    "changes": {
+      "condition": "!reset && (io_stld_nuke_query_valid)",
+      "ports": [
+        "io_stld_nuke_query_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU-01",
+    "changes": {
+      "condition": "!reset && (io_ldin_valid && io_ldin_ready)",
+      "ports": [
+        "io_ldin_ready",
+        "io_ldin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU-02",
+    "changes": {
+      "condition": "!reset && (io_ldin_valid && io_ldin_ready && (io_ldin_bits_uop_fuOpType == 8 || io_ldin_bits_uop_fuOpType == 9 || io_ldin_bits_uop_fuOpType == 10))",
+      "ports": [
+        "io_ldin_bits_uop_fuOpType",
+        "io_ldin_ready",
+        "io_ldin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU-03_01_0_0_0",
+    "changes": {
+      "name": "向量load元素入口被接收",
+      "condition": "!reset && (io_vecldin_valid && io_vecldin_ready)",
+      "notes": "LoadUnit_2的vecldin.valid在MemBlock接为0，只有实例0和1是正向采集点。",
+      "instances": [
+        "MemBlock.inner_LoadUnit_0",
+        "MemBlock.inner_LoadUnit_1"
+      ],
+      "ports": [
+        "io_vecldin_ready",
+        "io_vecldin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU-03_02_0_0_0",
+    "changes": {
+      "name": "拆分load子请求被接收",
+      "condition": "!reset && (io_misalign_ldin_valid && io_misalign_ldin_ready)",
+      "notes": "MemBlock只将LoadMisalignBuffer子请求接入LoadUnit_1；实例0和2的该valid接0。",
+      "instances": [
+        "MemBlock.inner_LoadUnit_1"
+      ],
+      "ports": [
+        "io_misalign_ldin_ready",
+        "io_misalign_ldin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU-04",
+    "changes": {
+      "condition": "!reset && (io_replay_valid && io_replay_ready)",
+      "ports": [
+        "io_replay_ready",
+        "io_replay_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU-05_01_0_0_0",
+    "changes": {
+      "name": "标量load入口背压",
+      "condition": "!reset && (io_ldin_valid && !io_ldin_ready)",
+      "ports": [
+        "io_ldin_ready",
+        "io_ldin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU-05_02_0_0_0",
+    "changes": {
+      "name": "标量load与队列重放请求同拍出现",
+      "condition": "!reset && (io_ldin_valid && io_replay_valid)",
+      "ports": [
+        "io_ldin_valid",
+        "io_replay_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU-05_03_0_0_0",
+    "changes": {
+      "name": "标量与向量load请求同拍出现",
+      "condition": "!reset && (io_ldin_valid && io_vecldin_valid)",
+      "instances": [
+        "MemBlock.inner_LoadUnit_0",
+        "MemBlock.inner_LoadUnit_1"
+      ],
+      "ports": [
+        "io_ldin_valid",
+        "io_vecldin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU-06",
+    "changes": {
+      "condition": "!reset && (io_tlb_req_valid)",
+      "ports": [
+        "io_tlb_req_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU-07_01_0_0_0",
+    "changes": {
+      "condition": "!reset && (io_tlb_resp_valid && io_tlb_resp_bits_miss)",
+      "ports": [
+        "io_tlb_resp_bits_miss",
+        "io_tlb_resp_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU-07_02_0_0_0",
+    "changes": {
+      "condition": "!reset && (io_tlb_resp_valid && (io_tlb_resp_bits_excp_0_gpf_ld || io_tlb_resp_bits_excp_0_pf_ld || io_tlb_resp_bits_excp_0_af_ld))",
+      "ports": [
+        "io_tlb_resp_bits_excp_0_af_ld",
+        "io_tlb_resp_bits_excp_0_gpf_ld",
+        "io_tlb_resp_bits_excp_0_pf_ld",
+        "io_tlb_resp_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU-08",
+    "changes": {
+      "condition": "!reset && (io_dcache_req_valid && io_dcache_req_ready)",
+      "ports": [
+        "io_dcache_req_ready",
+        "io_dcache_req_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU-09",
+    "changes": {
+      "condition": "!reset && (io_dcache_req_valid && !io_dcache_req_ready)",
+      "ports": [
+        "io_dcache_req_ready",
+        "io_dcache_req_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU-10_01_0_0_0",
+    "changes": {
+      "name": "向SQ发起store转发查询",
+      "condition": "!reset && (io_lsq_forward_valid)",
+      "ports": [
+        "io_lsq_forward_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU-10_02_0_0_0",
+    "changes": {
+      "name": "向Sbuffer发起store转发查询",
+      "condition": "!reset && (io_sbuffer_valid)",
+      "ports": [
+        "io_sbuffer_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU-10_03_0_0_0",
+    "changes": {
+      "name": "向UncacheBuffer发起store转发查询",
+      "condition": "!reset && (io_ubuffer_valid)",
+      "ports": [
+        "io_ubuffer_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU-11_01_0_0_0",
+    "changes": {
+      "name": "向LSQ报告重放：地址依赖尚未明确",
+      "condition": "!reset && (io_lsq_ldin_valid && io_lsq_ldin_bits_rep_info_cause_0)",
+      "ports": [
+        "io_lsq_ldin_bits_rep_info_cause_0",
+        "io_lsq_ldin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU-11_01_0_1_0",
+    "changes": {
+      "name": "向LSQ报告重放：翻译缺失",
+      "condition": "!reset && (io_lsq_ldin_valid && io_lsq_ldin_bits_rep_info_cause_1)",
+      "ports": [
+        "io_lsq_ldin_bits_rep_info_cause_1",
+        "io_lsq_ldin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU-11_01_0_2_0",
+    "changes": {
+      "name": "向LSQ报告重放：store转发数据未就绪",
+      "condition": "!reset && (io_lsq_ldin_valid && io_lsq_ldin_bits_rep_info_cause_2)",
+      "ports": [
+        "io_lsq_ldin_bits_rep_info_cause_2",
+        "io_lsq_ldin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU-11_01_0_3_0",
+    "changes": {
+      "name": "向LSQ报告重放：Cache需重试",
+      "condition": "!reset && (io_lsq_ldin_valid && io_lsq_ldin_bits_rep_info_cause_3)",
+      "ports": [
+        "io_lsq_ldin_bits_rep_info_cause_3",
+        "io_lsq_ldin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU-11_01_0_4_0",
+    "changes": {
+      "name": "向LSQ报告重放：Cache缺失",
+      "condition": "!reset && (io_lsq_ldin_valid && io_lsq_ldin_bits_rep_info_cause_4)",
+      "ports": [
+        "io_lsq_ldin_bits_rep_info_cause_4",
+        "io_lsq_ldin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU-11_01_0_5_0",
+    "changes": {
+      "name": "向LSQ报告重放：路预测失败",
+      "condition": "!reset && (io_lsq_ldin_valid && io_lsq_ldin_bits_rep_info_cause_5)",
+      "notes": "当前生成LoadUnit.sv:1891–1908的重放优先编码没有cause5分支，结果位5恒0；Scala路预测失败字段在当前生成配置被折叠，不能仅凭端口仍存在就建立正向目标。",
+      "status": "excluded",
+      "exclusion_reason": "当前生成LoadUnit.sv:1891–1908的重放优先编码没有cause5分支，结果位5恒0；Scala路预测失败字段在当前生成配置被折叠，不能仅凭端口仍存在就建立正向目标。",
+      "ports": [
+        "io_lsq_ldin_bits_rep_info_cause_5",
+        "io_lsq_ldin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU-11_01_0_6_0",
+    "changes": {
+      "name": "向LSQ报告重放：bank冲突",
+      "condition": "!reset && (io_lsq_ldin_valid && io_lsq_ldin_bits_rep_info_cause_6)",
+      "ports": [
+        "io_lsq_ldin_bits_rep_info_cause_6",
+        "io_lsq_ldin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU-11_01_0_7_0",
+    "changes": {
+      "name": "向LSQ报告重放：读读检查队列不能接收",
+      "condition": "!reset && (io_lsq_ldin_valid && io_lsq_ldin_bits_rep_info_cause_7)",
+      "ports": [
+        "io_lsq_ldin_bits_rep_info_cause_7",
+        "io_lsq_ldin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU-11_01_0_8_0",
+    "changes": {
+      "name": "向LSQ报告重放：读写检查队列不能接收",
+      "condition": "!reset && (io_lsq_ldin_valid && io_lsq_ldin_bits_rep_info_cause_8)",
+      "ports": [
+        "io_lsq_ldin_bits_rep_info_cause_8",
+        "io_lsq_ldin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU-11_01_0_9_0",
+    "changes": {
+      "name": "向LSQ报告重放：store/load冲突",
+      "condition": "!reset && (io_lsq_ldin_valid && io_lsq_ldin_bits_rep_info_cause_9)",
+      "ports": [
+        "io_lsq_ldin_bits_rep_info_cause_9",
+        "io_lsq_ldin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU-11_01_0_10_0",
+    "changes": {
+      "name": "向LSQ报告重放：跨界缓冲不能接收",
+      "condition": "!reset && (io_lsq_ldin_valid && io_lsq_ldin_bits_rep_info_cause_10)",
+      "ports": [
+        "io_lsq_ldin_bits_rep_info_cause_10",
+        "io_lsq_ldin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU-12_01_0_0_0",
+    "changes": {
+      "condition": "!reset && (io_lsq_ldin_valid && io_lsq_ldin_bits_mmio)",
+      "ports": [
+        "io_lsq_ldin_bits_mmio",
+        "io_lsq_ldin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU-12_02_0_0_0",
+    "changes": {
+      "condition": "!reset && (io_lsq_ldin_valid && io_lsq_ldin_bits_nc)",
+      "ports": [
+        "io_lsq_ldin_bits_nc",
+        "io_lsq_ldin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU-12_03_0_0_0",
+    "changes": {
+      "condition": "!reset && (io_lsq_ldin_valid && io_lsq_ldin_bits_rep_info_full_fwd)",
+      "ports": [
+        "io_lsq_ldin_bits_rep_info_full_fwd",
+        "io_lsq_ldin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU-13_01_0_0_0",
+    "changes": {
+      "condition": "!reset && (io_lsq_uncache_valid && io_lsq_uncache_ready)",
+      "notes": "当前MemBlock内三个LoadUnit的io_lsq_uncache_valid均接1'h0；MMIO旧入口不构成本配置正向目标。非缓存返回使用独立nc_ldin入口，不混为此目标。",
+      "status": "excluded",
+      "exclusion_reason": "当前MemBlock内三个LoadUnit的io_lsq_uncache_valid均接1'h0；MMIO旧入口不构成本配置正向目标。非缓存返回使用独立nc_ldin入口，不混为此目标。",
+      "ports": [
+        "io_lsq_uncache_ready",
+        "io_lsq_uncache_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU-13_02_0_0_0",
+    "changes": {
+      "name": "非缓存load返回数据入口被接收",
+      "condition": "!reset && (io_lsq_nc_ldin_valid && io_lsq_nc_ldin_ready)",
+      "notes": "仅nc_ldin入口握手；不声称是MMIO旧uncache入口或已完成新的Cache读。",
+      "ports": [
+        "io_lsq_nc_ldin_ready",
+        "io_lsq_nc_ldin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU-14_01_0_0_0",
+    "changes": {
+      "name": "标量load执行结果被接收",
+      "condition": "!reset && (io_ldout_valid && io_ldout_ready)",
+      "ports": [
+        "io_ldout_ready",
+        "io_ldout_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU-14_02_0_0_0",
+    "changes": {
+      "name": "标量load执行结果受背压",
+      "condition": "!reset && (io_ldout_valid && !io_ldout_ready)",
+      "notes": "实例1和2的ldout.ready在MemBlock接常量1，仅实例0可观察ready背压。",
+      "instances": [
+        "MemBlock.inner_LoadUnit_0"
+      ],
+      "ports": [
+        "io_ldout_ready",
+        "io_ldout_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU-15_01_0_0_0",
+    "changes": {
+      "condition": "!reset && (io_vecldout_valid)",
+      "ports": [
+        "io_vecldout_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU-15_02_0_0_0",
+    "changes": {
+      "condition": "!reset && (io_misalign_enq_req_valid && io_misalign_enq_req_ready)",
+      "notes": "移交跨界缓冲的请求握手；与本拍vecldout不是同一事件，不使用vecldout异常位解释它。",
+      "ports": [
+        "io_misalign_enq_req_ready",
+        "io_misalign_enq_req_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU-16_01_0_0_0",
+    "changes": {
+      "condition": "!reset && (io_prefetch_train_valid)",
+      "ports": [
+        "io_prefetch_train_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU-16_02_0_0_0",
+    "changes": {
+      "condition": "!reset && (io_prefetch_train_l1_valid)",
+      "ports": [
+        "io_prefetch_train_l1_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU-16_03_0_0_0",
+    "changes": {
+      "condition": "!reset && (io_prefetch_req_valid)",
+      "ports": [
+        "io_prefetch_req_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU-16_04_0_0_0",
+    "changes": {
+      "condition": "!reset && (io_ifetchPrefetch_valid)",
+      "ports": [
+        "io_ifetchPrefetch_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU-17_01_0_0_0",
+    "changes": {
+      "name": "store-load冲突检查查询被接收",
+      "condition": "!reset && (io_lsq_stld_nuke_query_req_valid && io_lsq_stld_nuke_query_req_ready)",
+      "ports": [
+        "io_lsq_stld_nuke_query_req_ready",
+        "io_lsq_stld_nuke_query_req_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU-17_02_0_0_0",
+    "changes": {
+      "name": "load-load冲突检查查询被接收",
+      "condition": "!reset && (io_lsq_ldld_nuke_query_req_valid && io_lsq_ldld_nuke_query_req_ready)",
+      "ports": [
+        "io_lsq_ldld_nuke_query_req_ready",
+        "io_lsq_ldld_nuke_query_req_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU-17_03_0_0_0",
+    "changes": {
+      "name": "load-load检查返回重新取指令标志",
+      "condition": "!reset && (io_lsq_ldld_nuke_query_resp_valid && io_lsq_ldld_nuke_query_resp_bits_rep_frm_fetch)",
+      "ports": [
+        "io_lsq_ldld_nuke_query_resp_bits_rep_frm_fetch",
+        "io_lsq_ldld_nuke_query_resp_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU-18_01_0_0_0",
+    "changes": {
+      "condition": "!reset && (io_fast_rep_in_valid)",
+      "ports": [
+        "io_fast_rep_in_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU-18_02_0_0_0",
+    "changes": {
+      "condition": "!reset && (io_fast_rep_out_valid)",
+      "ports": [
+        "io_fast_rep_out_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU-19_01_0_0_0",
+    "changes": {
+      "condition": "!reset && (io_ldCancel_ld2Cancel)",
+      "ports": [
+        "io_ldCancel_ld2Cancel",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU-19_02_0_0_0",
+    "changes": {
+      "condition": "!reset && (io_rollback_valid)",
+      "ports": [
+        "io_rollback_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU-20",
+    "changes": {
+      "name": "MSHR转发查询返回匹配结果",
+      "condition": "!reset && (io_forward_mshr_forward_result_valid)",
+      "notes": "forward_result_valid只确认此前请求有效、MSHR在途且块地址匹配；数据所在beat是否到齐由forward_mshr另行报告，不能单独称数据可用。",
+      "ports": [
+        "io_forward_mshr_forward_result_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LMA-01_01_0_0_0",
+    "changes": {
+      "condition": "!reset && (io_enq_0_req_valid && io_enq_0_req_ready)",
+      "ports": [
+        "io_enq_0_req_ready",
+        "io_enq_0_req_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LMA-01_01_1_0_0",
+    "changes": {
+      "condition": "!reset && (io_enq_1_req_valid && io_enq_1_req_ready)",
+      "ports": [
+        "io_enq_1_req_ready",
+        "io_enq_1_req_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LMA-01_01_2_0_0",
+    "changes": {
+      "condition": "!reset && (io_enq_2_req_valid && io_enq_2_req_ready)",
+      "ports": [
+        "io_enq_2_req_ready",
+        "io_enq_2_req_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LMA-02_01_0_0_0",
+    "changes": {
+      "condition": "!reset && (io_enq_0_req_valid && !io_enq_0_req_ready)",
+      "ports": [
+        "io_enq_0_req_ready",
+        "io_enq_0_req_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LMA-02_01_1_0_0",
+    "changes": {
+      "condition": "!reset && (io_enq_1_req_valid && !io_enq_1_req_ready)",
+      "ports": [
+        "io_enq_1_req_ready",
+        "io_enq_1_req_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LMA-02_01_2_0_0",
+    "changes": {
+      "condition": "!reset && (io_enq_2_req_valid && !io_enq_2_req_ready)",
+      "ports": [
+        "io_enq_2_req_ready",
+        "io_enq_2_req_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LMA-02_02_0_0_0",
+    "changes": {
+      "condition": "!reset && ((io_enq_0_req_valid && io_enq_1_req_valid) || (io_enq_0_req_valid && io_enq_2_req_valid) || (io_enq_1_req_valid && io_enq_2_req_valid))",
+      "ports": [
+        "io_enq_0_req_valid",
+        "io_enq_1_req_valid",
+        "io_enq_2_req_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LMA-03_01_0_0_0",
+    "changes": {
+      "condition": "!reset && (io_splitLoadReq_valid && io_splitLoadReq_ready && io_splitLoadReq_bits_isFinalSplit == 0)",
+      "ports": [
+        "io_splitLoadReq_bits_isFinalSplit",
+        "io_splitLoadReq_ready",
+        "io_splitLoadReq_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LMA-03_01_0_0_1",
+    "changes": {
+      "condition": "!reset && (io_splitLoadReq_valid && io_splitLoadReq_ready && io_splitLoadReq_bits_isFinalSplit == 1)",
+      "ports": [
+        "io_splitLoadReq_bits_isFinalSplit",
+        "io_splitLoadReq_ready",
+        "io_splitLoadReq_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LMA-04",
+    "changes": {
+      "condition": "!reset && (io_splitLoadReq_valid && io_splitLoadReq_ready)",
+      "ports": [
+        "io_splitLoadReq_ready",
+        "io_splitLoadReq_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LMA-05",
+    "changes": {
+      "condition": "!reset && (io_splitLoadReq_valid && !io_splitLoadReq_ready)",
+      "ports": [
+        "io_splitLoadReq_ready",
+        "io_splitLoadReq_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LMA-06",
+    "changes": {
+      "condition": "!reset && (io_splitLoadResp_valid && (io_splitLoadResp_bits_rep_info_cause_0 || io_splitLoadResp_bits_rep_info_cause_1 || io_splitLoadResp_bits_rep_info_cause_2 || io_splitLoadResp_bits_rep_info_cause_3 || io_splitLoadResp_bits_rep_info_cause_4 || io_splitLoadResp_bits_rep_info_cause_5 || io_splitLoadResp_bits_rep_info_cause_6 || io_splitLoadResp_bits_rep_info_cause_7 || io_splitLoadResp_bits_rep_info_cause_8 || io_splitLoadResp_bits_rep_info_cause_9 || io_splitLoadResp_bits_rep_info_cause_10))",
+      "ports": [
+        "io_splitLoadResp_bits_rep_info_cause_0",
+        "io_splitLoadResp_bits_rep_info_cause_1",
+        "io_splitLoadResp_bits_rep_info_cause_10",
+        "io_splitLoadResp_bits_rep_info_cause_2",
+        "io_splitLoadResp_bits_rep_info_cause_3",
+        "io_splitLoadResp_bits_rep_info_cause_4",
+        "io_splitLoadResp_bits_rep_info_cause_5",
+        "io_splitLoadResp_bits_rep_info_cause_6",
+        "io_splitLoadResp_bits_rep_info_cause_7",
+        "io_splitLoadResp_bits_rep_info_cause_8",
+        "io_splitLoadResp_bits_rep_info_cause_9",
+        "io_splitLoadResp_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LMA-07_01_0_0_0",
+    "changes": {
+      "condition": "!reset && (io_splitLoadResp_valid && io_splitLoadResp_bits_mmio)",
+      "ports": [
+        "io_splitLoadResp_bits_mmio",
+        "io_splitLoadResp_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LMA-07_02_0_0_0",
+    "changes": {
+      "condition": "!reset && (io_splitLoadResp_valid && io_splitLoadResp_bits_nc)",
+      "ports": [
+        "io_splitLoadResp_bits_nc",
+        "io_splitLoadResp_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LMA-08",
+    "changes": {
+      "condition": "!reset && (io_splitLoadResp_valid && (io_splitLoadResp_bits_uop_exceptionVec_3 || io_splitLoadResp_bits_uop_exceptionVec_4 || io_splitLoadResp_bits_uop_exceptionVec_5 || io_splitLoadResp_bits_uop_exceptionVec_13 || io_splitLoadResp_bits_uop_exceptionVec_19 || io_splitLoadResp_bits_uop_exceptionVec_21))",
+      "ports": [
+        "io_splitLoadResp_bits_uop_exceptionVec_13",
+        "io_splitLoadResp_bits_uop_exceptionVec_19",
+        "io_splitLoadResp_bits_uop_exceptionVec_21",
+        "io_splitLoadResp_bits_uop_exceptionVec_3",
+        "io_splitLoadResp_bits_uop_exceptionVec_4",
+        "io_splitLoadResp_bits_uop_exceptionVec_5",
+        "io_splitLoadResp_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LMA-09_01_0_0_0",
+    "changes": {
+      "condition": "!reset && (io_writeBack_valid && io_writeBack_ready)",
+      "ports": [
+        "io_writeBack_ready",
+        "io_writeBack_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LMA-09_02_0_0_0",
+    "changes": {
+      "condition": "!reset && (io_writeBack_valid && !io_writeBack_ready)",
+      "ports": [
+        "io_writeBack_ready",
+        "io_writeBack_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LMA-10",
+    "changes": {
+      "condition": "!reset && (io_vecWriteBack_valid)",
+      "ports": [
+        "io_vecWriteBack_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LMA-11",
+    "changes": {
+      "condition": "!reset && (io_redirect_valid && io_splitLoadReq_valid)",
+      "ports": [
+        "io_redirect_valid",
+        "io_splitLoadReq_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "SMA-01_01_0_0_0",
+    "changes": {
+      "condition": "!reset && (io_enq_0_req_valid && io_enq_0_req_ready)",
+      "ports": [
+        "io_enq_0_req_ready",
+        "io_enq_0_req_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "SMA-01_01_1_0_0",
+    "changes": {
+      "condition": "!reset && (io_enq_1_req_valid && io_enq_1_req_ready)",
+      "ports": [
+        "io_enq_1_req_ready",
+        "io_enq_1_req_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "SMA-02_01_0_0_0",
+    "changes": {
+      "condition": "!reset && (io_enq_0_req_valid && !io_enq_0_req_ready)",
+      "ports": [
+        "io_enq_0_req_ready",
+        "io_enq_0_req_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "SMA-02_01_1_0_0",
+    "changes": {
+      "condition": "!reset && (io_enq_1_req_valid && !io_enq_1_req_ready)",
+      "ports": [
+        "io_enq_1_req_ready",
+        "io_enq_1_req_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "SMA-02_02_0_0_0",
+    "changes": {
+      "condition": "!reset && (io_enq_0_req_valid && io_enq_1_req_valid)",
+      "ports": [
+        "io_enq_0_req_valid",
+        "io_enq_1_req_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "SMA-03_01_0_0_0",
+    "changes": {
+      "condition": "!reset && (io_enq_0_revoke)",
+      "ports": [
+        "io_enq_0_revoke",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "SMA-03_01_1_0_0",
+    "changes": {
+      "condition": "!reset && (io_enq_1_revoke)",
+      "ports": [
+        "io_enq_1_revoke",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "SMA-03_02_0_0_0",
+    "changes": {
+      "condition": "!reset && (!io_toVecSplit_empty)",
+      "expected": "检查非空条目的生命周期，身份由相应IO交易记录核对。",
+      "notes": "empty由!req_valid直接导出；仅表示当前缓冲持有请求，不能由此推导撤销、跨页或等待ROB头。",
+      "ports": [
+        "io_toVecSplit_empty",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "SMA-04_01_0_0_0",
+    "changes": {
+      "condition": "!reset && (io_splitStoreReq_valid && io_splitStoreReq_ready && io_splitStoreReq_bits_isFinalSplit == 0)",
+      "ports": [
+        "io_splitStoreReq_bits_isFinalSplit",
+        "io_splitStoreReq_ready",
+        "io_splitStoreReq_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "SMA-04_01_0_0_1",
+    "changes": {
+      "condition": "!reset && (io_splitStoreReq_valid && io_splitStoreReq_ready && io_splitStoreReq_bits_isFinalSplit == 1)",
+      "ports": [
+        "io_splitStoreReq_bits_isFinalSplit",
+        "io_splitStoreReq_ready",
+        "io_splitStoreReq_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "SMA-05",
+    "changes": {
+      "condition": "!reset && (io_splitStoreReq_valid && !io_splitStoreReq_ready)",
+      "ports": [
+        "io_splitStoreReq_ready",
+        "io_splitStoreReq_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "SMA-06",
+    "changes": {
+      "condition": "!reset && (io_splitStoreResp_valid && io_splitStoreResp_bits_need_rep)",
+      "ports": [
+        "io_splitStoreResp_bits_need_rep",
+        "io_splitStoreResp_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "SMA-07_01_0_0_0",
+    "changes": {
+      "condition": "!reset && (io_splitStoreResp_valid && io_splitStoreResp_bits_mmio)",
+      "ports": [
+        "io_splitStoreResp_bits_mmio",
+        "io_splitStoreResp_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "SMA-07_02_0_0_0",
+    "changes": {
+      "condition": "!reset && (io_splitStoreResp_valid && io_splitStoreResp_bits_nc)",
+      "ports": [
+        "io_splitStoreResp_bits_nc",
+        "io_splitStoreResp_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "SMA-08",
+    "changes": {
+      "condition": "!reset && (io_splitStoreResp_valid && (io_splitStoreResp_bits_uop_exceptionVec_3 || io_splitStoreResp_bits_uop_exceptionVec_6 || io_splitStoreResp_bits_uop_exceptionVec_7 || io_splitStoreResp_bits_uop_exceptionVec_15 || io_splitStoreResp_bits_uop_exceptionVec_19 || io_splitStoreResp_bits_uop_exceptionVec_23))",
+      "ports": [
+        "io_splitStoreResp_bits_uop_exceptionVec_15",
+        "io_splitStoreResp_bits_uop_exceptionVec_19",
+        "io_splitStoreResp_bits_uop_exceptionVec_23",
+        "io_splitStoreResp_bits_uop_exceptionVec_3",
+        "io_splitStoreResp_bits_uop_exceptionVec_6",
+        "io_splitStoreResp_bits_uop_exceptionVec_7",
+        "io_splitStoreResp_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "SMA-09",
+    "changes": {
+      "condition": "!reset && (io_sqControl_toStoreQueue_crossPageWithHit)",
+      "ports": [
+        "io_sqControl_toStoreQueue_crossPageWithHit",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "SMA-10",
+    "changes": {
+      "condition": "!reset && (io_sqControl_toStoreQueue_crossPageCanDeq)",
+      "ports": [
+        "io_sqControl_toStoreQueue_crossPageCanDeq",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "SMA-11",
+    "changes": {
+      "condition": "!reset && (io_sqControl_toStoreQueue_withSamePtr)",
+      "ports": [
+        "io_sqControl_toStoreQueue_withSamePtr",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "SMA-12",
+    "changes": {
+      "condition": "!reset && (io_sqControl_toStoreMisalignBuffer_doDeq)",
+      "ports": [
+        "io_sqControl_toStoreMisalignBuffer_doDeq",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "SMA-13_01_0_0_0",
+    "changes": {
+      "condition": "!reset && (io_writeBack_valid && io_writeBack_ready)",
+      "ports": [
+        "io_writeBack_ready",
+        "io_writeBack_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "SMA-13_02_0_0_0",
+    "changes": {
+      "condition": "!reset && (io_writeBack_valid && !io_writeBack_ready)",
+      "ports": [
+        "io_writeBack_ready",
+        "io_writeBack_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "SMA-14_01_0_0_0",
+    "changes": {
+      "condition": "!reset && (io_vecWriteBack_0_valid)",
+      "ports": [
+        "io_vecWriteBack_0_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "SMA-14_01_1_0_0",
+    "changes": {
+      "condition": "!reset && (io_vecWriteBack_1_valid)",
+      "ports": [
+        "io_vecWriteBack_1_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "SMA-15",
+    "changes": {
+      "condition": "!reset && (io_redirect_valid && !io_toVecSplit_empty)",
+      "ports": [
+        "io_redirect_valid",
+        "io_toVecSplit_empty",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU_OP_000",
+    "changes": {
+      "condition": "!reset && (io_ldin_valid && io_ldin_ready && io_ldin_bits_uop_fuOpType == 9'd0)",
+      "ports": [
+        "io_ldin_bits_uop_fuOpType",
+        "io_ldin_ready",
+        "io_ldin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU_OP_001",
+    "changes": {
+      "condition": "!reset && (io_ldin_valid && io_ldin_ready && io_ldin_bits_uop_fuOpType == 9'd1)",
+      "ports": [
+        "io_ldin_bits_uop_fuOpType",
+        "io_ldin_ready",
+        "io_ldin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU_OP_002",
+    "changes": {
+      "condition": "!reset && (io_ldin_valid && io_ldin_ready && io_ldin_bits_uop_fuOpType == 9'd2)",
+      "ports": [
+        "io_ldin_bits_uop_fuOpType",
+        "io_ldin_ready",
+        "io_ldin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU_OP_003",
+    "changes": {
+      "condition": "!reset && (io_ldin_valid && io_ldin_ready && io_ldin_bits_uop_fuOpType == 9'd3)",
+      "ports": [
+        "io_ldin_bits_uop_fuOpType",
+        "io_ldin_ready",
+        "io_ldin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU_OP_004",
+    "changes": {
+      "condition": "!reset && (io_ldin_valid && io_ldin_ready && io_ldin_bits_uop_fuOpType == 9'd4)",
+      "ports": [
+        "io_ldin_bits_uop_fuOpType",
+        "io_ldin_ready",
+        "io_ldin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU_OP_005",
+    "changes": {
+      "condition": "!reset && (io_ldin_valid && io_ldin_ready && io_ldin_bits_uop_fuOpType == 9'd5)",
+      "ports": [
+        "io_ldin_bits_uop_fuOpType",
+        "io_ldin_ready",
+        "io_ldin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU_OP_006",
+    "changes": {
+      "condition": "!reset && (io_ldin_valid && io_ldin_ready && io_ldin_bits_uop_fuOpType == 9'd6)",
+      "ports": [
+        "io_ldin_bits_uop_fuOpType",
+        "io_ldin_ready",
+        "io_ldin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU_OP_008",
+    "changes": {
+      "condition": "!reset && (io_ldin_valid && io_ldin_ready && io_ldin_bits_uop_fuOpType == 9'd8)",
+      "ports": [
+        "io_ldin_bits_uop_fuOpType",
+        "io_ldin_ready",
+        "io_ldin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU_OP_009",
+    "changes": {
+      "condition": "!reset && (io_ldin_valid && io_ldin_ready && io_ldin_bits_uop_fuOpType == 9'd9)",
+      "ports": [
+        "io_ldin_bits_uop_fuOpType",
+        "io_ldin_ready",
+        "io_ldin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU_OP_010",
+    "changes": {
+      "condition": "!reset && (io_ldin_valid && io_ldin_ready && io_ldin_bits_uop_fuOpType == 9'd10)",
+      "ports": [
+        "io_ldin_bits_uop_fuOpType",
+        "io_ldin_ready",
+        "io_ldin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU_OP_016",
+    "changes": {
+      "condition": "!reset && (io_ldin_valid && io_ldin_ready && io_ldin_bits_uop_fuOpType == 9'd16)",
+      "ports": [
+        "io_ldin_bits_uop_fuOpType",
+        "io_ldin_ready",
+        "io_ldin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU_OP_017",
+    "changes": {
+      "condition": "!reset && (io_ldin_valid && io_ldin_ready && io_ldin_bits_uop_fuOpType == 9'd17)",
+      "ports": [
+        "io_ldin_bits_uop_fuOpType",
+        "io_ldin_ready",
+        "io_ldin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU_OP_018",
+    "changes": {
+      "condition": "!reset && (io_ldin_valid && io_ldin_ready && io_ldin_bits_uop_fuOpType == 9'd18)",
+      "ports": [
+        "io_ldin_bits_uop_fuOpType",
+        "io_ldin_ready",
+        "io_ldin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU_OP_019",
+    "changes": {
+      "condition": "!reset && (io_ldin_valid && io_ldin_ready && io_ldin_bits_uop_fuOpType == 9'd19)",
+      "ports": [
+        "io_ldin_bits_uop_fuOpType",
+        "io_ldin_ready",
+        "io_ldin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU_OP_020",
+    "changes": {
+      "condition": "!reset && (io_ldin_valid && io_ldin_ready && io_ldin_bits_uop_fuOpType == 9'd20)",
+      "ports": [
+        "io_ldin_bits_uop_fuOpType",
+        "io_ldin_ready",
+        "io_ldin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU_OP_021",
+    "changes": {
+      "condition": "!reset && (io_ldin_valid && io_ldin_ready && io_ldin_bits_uop_fuOpType == 9'd21)",
+      "ports": [
+        "io_ldin_bits_uop_fuOpType",
+        "io_ldin_ready",
+        "io_ldin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU_OP_022",
+    "changes": {
+      "condition": "!reset && (io_ldin_valid && io_ldin_ready && io_ldin_bits_uop_fuOpType == 9'd22)",
+      "ports": [
+        "io_ldin_bits_uop_fuOpType",
+        "io_ldin_ready",
+        "io_ldin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU_OP_029",
+    "changes": {
+      "condition": "!reset && (io_ldin_valid && io_ldin_ready && io_ldin_bits_uop_fuOpType == 9'd29)",
+      "ports": [
+        "io_ldin_bits_uop_fuOpType",
+        "io_ldin_ready",
+        "io_ldin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LDU_OP_030",
+    "changes": {
+      "condition": "!reset && (io_ldin_valid && io_ldin_ready && io_ldin_bits_uop_fuOpType == 9'd30)",
+      "ports": [
+        "io_ldin_bits_uop_fuOpType",
+        "io_ldin_ready",
+        "io_ldin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "STU_OP_000",
+    "changes": {
+      "condition": "!reset && (io_stin_valid && io_stin_ready && io_stin_bits_uop_fuOpType == 9'd0)",
+      "ports": [
+        "io_stin_bits_uop_fuOpType",
+        "io_stin_ready",
+        "io_stin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "STU_OP_001",
+    "changes": {
+      "condition": "!reset && (io_stin_valid && io_stin_ready && io_stin_bits_uop_fuOpType == 9'd1)",
+      "ports": [
+        "io_stin_bits_uop_fuOpType",
+        "io_stin_ready",
+        "io_stin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "STU_OP_002",
+    "changes": {
+      "condition": "!reset && (io_stin_valid && io_stin_ready && io_stin_bits_uop_fuOpType == 9'd2)",
+      "ports": [
+        "io_stin_bits_uop_fuOpType",
+        "io_stin_ready",
+        "io_stin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "STU_OP_003",
+    "changes": {
+      "condition": "!reset && (io_stin_valid && io_stin_ready && io_stin_bits_uop_fuOpType == 9'd3)",
+      "ports": [
+        "io_stin_bits_uop_fuOpType",
+        "io_stin_ready",
+        "io_stin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "STU_OP_007",
+    "changes": {
+      "condition": "!reset && (io_stin_valid && io_stin_ready && io_stin_bits_uop_fuOpType == 9'd7)",
+      "ports": [
+        "io_stin_bits_uop_fuOpType",
+        "io_stin_ready",
+        "io_stin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "STU_OP_012",
+    "changes": {
+      "condition": "!reset && (io_stin_valid && io_stin_ready && io_stin_bits_uop_fuOpType == 9'd12)",
+      "ports": [
+        "io_stin_bits_uop_fuOpType",
+        "io_stin_ready",
+        "io_stin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "STU_OP_013",
+    "changes": {
+      "condition": "!reset && (io_stin_valid && io_stin_ready && io_stin_bits_uop_fuOpType == 9'd13)",
+      "ports": [
+        "io_stin_bits_uop_fuOpType",
+        "io_stin_ready",
+        "io_stin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "STU_OP_014",
+    "changes": {
+      "condition": "!reset && (io_stin_valid && io_stin_ready && io_stin_bits_uop_fuOpType == 9'd14)",
+      "ports": [
+        "io_stin_bits_uop_fuOpType",
+        "io_stin_ready",
+        "io_stin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "STU_OP_016",
+    "changes": {
+      "condition": "!reset && (io_stin_valid && io_stin_ready && io_stin_bits_uop_fuOpType == 9'd16)",
+      "ports": [
+        "io_stin_bits_uop_fuOpType",
+        "io_stin_ready",
+        "io_stin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "STU_OP_017",
+    "changes": {
+      "condition": "!reset && (io_stin_valid && io_stin_ready && io_stin_bits_uop_fuOpType == 9'd17)",
+      "ports": [
+        "io_stin_bits_uop_fuOpType",
+        "io_stin_ready",
+        "io_stin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "STU_OP_018",
+    "changes": {
+      "condition": "!reset && (io_stin_valid && io_stin_ready && io_stin_bits_uop_fuOpType == 9'd18)",
+      "ports": [
+        "io_stin_bits_uop_fuOpType",
+        "io_stin_ready",
+        "io_stin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "STU_OP_019",
+    "changes": {
+      "condition": "!reset && (io_stin_valid && io_stin_ready && io_stin_bits_uop_fuOpType == 9'd19)",
+      "ports": [
+        "io_stin_bits_uop_fuOpType",
+        "io_stin_ready",
+        "io_stin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "AMO_OP_002",
+    "changes": {
+      "condition": "!reset && (io_in_valid && io_in_ready && io_in_bits_uop_fuOpType[5:0] == 6'd2)",
+      "ports": [
+        "io_in_bits_uop_fuOpType",
+        "io_in_ready",
+        "io_in_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "AMO_OP_003",
+    "changes": {
+      "condition": "!reset && (io_in_valid && io_in_ready && io_in_bits_uop_fuOpType[5:0] == 6'd3)",
+      "ports": [
+        "io_in_bits_uop_fuOpType",
+        "io_in_ready",
+        "io_in_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "AMO_OP_006",
+    "changes": {
+      "condition": "!reset && (io_in_valid && io_in_ready && io_in_bits_uop_fuOpType[5:0] == 6'd6)",
+      "ports": [
+        "io_in_bits_uop_fuOpType",
+        "io_in_ready",
+        "io_in_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "AMO_OP_007",
+    "changes": {
+      "condition": "!reset && (io_in_valid && io_in_ready && io_in_bits_uop_fuOpType[5:0] == 6'd7)",
+      "ports": [
+        "io_in_bits_uop_fuOpType",
+        "io_in_ready",
+        "io_in_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "AMO_OP_010",
+    "changes": {
+      "condition": "!reset && (io_in_valid && io_in_ready && io_in_bits_uop_fuOpType[5:0] == 6'd10)",
+      "ports": [
+        "io_in_bits_uop_fuOpType",
+        "io_in_ready",
+        "io_in_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "AMO_OP_011",
+    "changes": {
+      "condition": "!reset && (io_in_valid && io_in_ready && io_in_bits_uop_fuOpType[5:0] == 6'd11)",
+      "ports": [
+        "io_in_bits_uop_fuOpType",
+        "io_in_ready",
+        "io_in_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "AMO_OP_014",
+    "changes": {
+      "condition": "!reset && (io_in_valid && io_in_ready && io_in_bits_uop_fuOpType[5:0] == 6'd14)",
+      "ports": [
+        "io_in_bits_uop_fuOpType",
+        "io_in_ready",
+        "io_in_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "AMO_OP_015",
+    "changes": {
+      "condition": "!reset && (io_in_valid && io_in_ready && io_in_bits_uop_fuOpType[5:0] == 6'd15)",
+      "ports": [
+        "io_in_bits_uop_fuOpType",
+        "io_in_ready",
+        "io_in_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "AMO_OP_018",
+    "changes": {
+      "condition": "!reset && (io_in_valid && io_in_ready && io_in_bits_uop_fuOpType[5:0] == 6'd18)",
+      "ports": [
+        "io_in_bits_uop_fuOpType",
+        "io_in_ready",
+        "io_in_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "AMO_OP_019",
+    "changes": {
+      "condition": "!reset && (io_in_valid && io_in_ready && io_in_bits_uop_fuOpType[5:0] == 6'd19)",
+      "ports": [
+        "io_in_bits_uop_fuOpType",
+        "io_in_ready",
+        "io_in_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "AMO_OP_022",
+    "changes": {
+      "condition": "!reset && (io_in_valid && io_in_ready && io_in_bits_uop_fuOpType[5:0] == 6'd22)",
+      "ports": [
+        "io_in_bits_uop_fuOpType",
+        "io_in_ready",
+        "io_in_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "AMO_OP_023",
+    "changes": {
+      "condition": "!reset && (io_in_valid && io_in_ready && io_in_bits_uop_fuOpType[5:0] == 6'd23)",
+      "ports": [
+        "io_in_bits_uop_fuOpType",
+        "io_in_ready",
+        "io_in_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "AMO_OP_026",
+    "changes": {
+      "condition": "!reset && (io_in_valid && io_in_ready && io_in_bits_uop_fuOpType[5:0] == 6'd26)",
+      "ports": [
+        "io_in_bits_uop_fuOpType",
+        "io_in_ready",
+        "io_in_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "AMO_OP_027",
+    "changes": {
+      "condition": "!reset && (io_in_valid && io_in_ready && io_in_bits_uop_fuOpType[5:0] == 6'd27)",
+      "ports": [
+        "io_in_bits_uop_fuOpType",
+        "io_in_ready",
+        "io_in_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "AMO_OP_030",
+    "changes": {
+      "condition": "!reset && (io_in_valid && io_in_ready && io_in_bits_uop_fuOpType[5:0] == 6'd30)",
+      "ports": [
+        "io_in_bits_uop_fuOpType",
+        "io_in_ready",
+        "io_in_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "AMO_OP_031",
+    "changes": {
+      "condition": "!reset && (io_in_valid && io_in_ready && io_in_bits_uop_fuOpType[5:0] == 6'd31)",
+      "ports": [
+        "io_in_bits_uop_fuOpType",
+        "io_in_ready",
+        "io_in_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "AMO_OP_034",
+    "changes": {
+      "condition": "!reset && (io_in_valid && io_in_ready && io_in_bits_uop_fuOpType[5:0] == 6'd34)",
+      "ports": [
+        "io_in_bits_uop_fuOpType",
+        "io_in_ready",
+        "io_in_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "AMO_OP_035",
+    "changes": {
+      "condition": "!reset && (io_in_valid && io_in_ready && io_in_bits_uop_fuOpType[5:0] == 6'd35)",
+      "ports": [
+        "io_in_bits_uop_fuOpType",
+        "io_in_ready",
+        "io_in_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "AMO_OP_038",
+    "changes": {
+      "condition": "!reset && (io_in_valid && io_in_ready && io_in_bits_uop_fuOpType[5:0] == 6'd38)",
+      "ports": [
+        "io_in_bits_uop_fuOpType",
+        "io_in_ready",
+        "io_in_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "AMO_OP_039",
+    "changes": {
+      "condition": "!reset && (io_in_valid && io_in_ready && io_in_bits_uop_fuOpType[5:0] == 6'd39)",
+      "ports": [
+        "io_in_bits_uop_fuOpType",
+        "io_in_ready",
+        "io_in_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "AMO_OP_042",
+    "changes": {
+      "condition": "!reset && (io_in_valid && io_in_ready && io_in_bits_uop_fuOpType[5:0] == 6'd42)",
+      "ports": [
+        "io_in_bits_uop_fuOpType",
+        "io_in_ready",
+        "io_in_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "AMO_OP_043",
+    "changes": {
+      "condition": "!reset && (io_in_valid && io_in_ready && io_in_bits_uop_fuOpType[5:0] == 6'd43)",
+      "ports": [
+        "io_in_bits_uop_fuOpType",
+        "io_in_ready",
+        "io_in_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "AMO_OP_044",
+    "changes": {
+      "condition": "!reset && (io_in_valid && io_in_ready && io_in_bits_uop_fuOpType[5:0] == 6'd44)",
+      "ports": [
+        "io_in_bits_uop_fuOpType",
+        "io_in_ready",
+        "io_in_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "AMO_OP_046",
+    "changes": {
+      "condition": "!reset && (io_in_valid && io_in_ready && io_in_bits_uop_fuOpType[5:0] == 6'd46)",
+      "ports": [
+        "io_in_bits_uop_fuOpType",
+        "io_in_ready",
+        "io_in_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "AMO_OP_047",
+    "changes": {
+      "condition": "!reset && (io_in_valid && io_in_ready && io_in_bits_uop_fuOpType[5:0] == 6'd47)",
+      "ports": [
+        "io_in_bits_uop_fuOpType",
+        "io_in_ready",
+        "io_in_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LOADUNIT_EXC_3",
+    "changes": {
+      "name": "有效结果报告断点",
+      "condition": "!reset && (io_ldout_valid && io_ldout_ready && io_ldout_bits_uop_exceptionVec_3)",
+      "ports": [
+        "io_ldout_bits_uop_exceptionVec_3",
+        "io_ldout_ready",
+        "io_ldout_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LOADUNIT_EXC_4",
+    "changes": {
+      "name": "有效结果报告load地址未对齐",
+      "condition": "!reset && (io_ldout_valid && io_ldout_ready && io_ldout_bits_uop_exceptionVec_4)",
+      "ports": [
+        "io_ldout_bits_uop_exceptionVec_4",
+        "io_ldout_ready",
+        "io_ldout_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LOADUNIT_EXC_5",
+    "changes": {
+      "name": "有效结果报告load访问故障",
+      "condition": "!reset && (io_ldout_valid && io_ldout_ready && io_ldout_bits_uop_exceptionVec_5)",
+      "ports": [
+        "io_ldout_bits_uop_exceptionVec_5",
+        "io_ldout_ready",
+        "io_ldout_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LOADUNIT_EXC_13",
+    "changes": {
+      "name": "有效结果报告load页故障",
+      "condition": "!reset && (io_ldout_valid && io_ldout_ready && io_ldout_bits_uop_exceptionVec_13)",
+      "ports": [
+        "io_ldout_bits_uop_exceptionVec_13",
+        "io_ldout_ready",
+        "io_ldout_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LOADUNIT_EXC_19",
+    "changes": {
+      "name": "有效结果报告硬件错误",
+      "condition": "!reset && (io_ldout_valid && io_ldout_ready && io_ldout_bits_uop_exceptionVec_19)",
+      "ports": [
+        "io_ldout_bits_uop_exceptionVec_19",
+        "io_ldout_ready",
+        "io_ldout_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LOADUNIT_EXC_21",
+    "changes": {
+      "name": "有效结果报告load客户机页故障",
+      "condition": "!reset && (io_ldout_valid && io_ldout_ready && io_ldout_bits_uop_exceptionVec_21)",
+      "ports": [
+        "io_ldout_bits_uop_exceptionVec_21",
+        "io_ldout_ready",
+        "io_ldout_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "STOREUNIT_EXC_3",
+    "changes": {
+      "name": "有效结果报告断点",
+      "condition": "!reset && (io_stout_valid && io_stout_bits_uop_exceptionVec_3)",
+      "ports": [
+        "io_stout_bits_uop_exceptionVec_3",
+        "io_stout_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "STOREUNIT_EXC_6",
+    "changes": {
+      "name": "有效结果报告store地址未对齐",
+      "condition": "!reset && (io_stout_valid && io_stout_bits_uop_exceptionVec_6)",
+      "ports": [
+        "io_stout_bits_uop_exceptionVec_6",
+        "io_stout_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "STOREUNIT_EXC_7",
+    "changes": {
+      "name": "有效结果报告store访问故障",
+      "condition": "!reset && (io_stout_valid && io_stout_bits_uop_exceptionVec_7)",
+      "ports": [
+        "io_stout_bits_uop_exceptionVec_7",
+        "io_stout_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "STOREUNIT_EXC_15",
+    "changes": {
+      "name": "有效结果报告store页故障",
+      "condition": "!reset && (io_stout_valid && io_stout_bits_uop_exceptionVec_15)",
+      "ports": [
+        "io_stout_bits_uop_exceptionVec_15",
+        "io_stout_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "STOREUNIT_EXC_19",
+    "changes": {
+      "name": "有效结果报告硬件错误",
+      "condition": "!reset && (io_stout_valid && io_stout_bits_uop_exceptionVec_19)",
+      "ports": [
+        "io_stout_bits_uop_exceptionVec_19",
+        "io_stout_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "STOREUNIT_EXC_23",
+    "changes": {
+      "name": "有效结果报告store客户机页故障",
+      "condition": "!reset && (io_stout_valid && io_stout_bits_uop_exceptionVec_23)",
+      "ports": [
+        "io_stout_bits_uop_exceptionVec_23",
+        "io_stout_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "ATOMICSUNIT_EXC_3",
+    "changes": {
+      "name": "有效结果报告断点",
+      "condition": "!reset && (io_out_valid && io_out_bits_uop_exceptionVec_3)",
+      "ports": [
+        "io_out_bits_uop_exceptionVec_3",
+        "io_out_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "ATOMICSUNIT_EXC_4",
+    "changes": {
+      "name": "有效结果报告load地址未对齐",
+      "condition": "!reset && (io_out_valid && io_out_bits_uop_exceptionVec_4)",
+      "ports": [
+        "io_out_bits_uop_exceptionVec_4",
+        "io_out_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "ATOMICSUNIT_EXC_5",
+    "changes": {
+      "name": "有效结果报告load访问故障",
+      "condition": "!reset && (io_out_valid && io_out_bits_uop_exceptionVec_5)",
+      "ports": [
+        "io_out_bits_uop_exceptionVec_5",
+        "io_out_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "ATOMICSUNIT_EXC_6",
+    "changes": {
+      "name": "有效结果报告store地址未对齐",
+      "condition": "!reset && (io_out_valid && io_out_bits_uop_exceptionVec_6)",
+      "ports": [
+        "io_out_bits_uop_exceptionVec_6",
+        "io_out_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "ATOMICSUNIT_EXC_7",
+    "changes": {
+      "name": "有效结果报告store访问故障",
+      "condition": "!reset && (io_out_valid && io_out_bits_uop_exceptionVec_7)",
+      "ports": [
+        "io_out_bits_uop_exceptionVec_7",
+        "io_out_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "ATOMICSUNIT_EXC_13",
+    "changes": {
+      "name": "有效结果报告load页故障",
+      "condition": "!reset && (io_out_valid && io_out_bits_uop_exceptionVec_13)",
+      "ports": [
+        "io_out_bits_uop_exceptionVec_13",
+        "io_out_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "ATOMICSUNIT_EXC_15",
+    "changes": {
+      "name": "有效结果报告store页故障",
+      "condition": "!reset && (io_out_valid && io_out_bits_uop_exceptionVec_15)",
+      "ports": [
+        "io_out_bits_uop_exceptionVec_15",
+        "io_out_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "ATOMICSUNIT_EXC_19",
+    "changes": {
+      "name": "有效结果报告硬件错误",
+      "condition": "!reset && (io_out_valid && io_out_bits_uop_exceptionVec_19)",
+      "ports": [
+        "io_out_bits_uop_exceptionVec_19",
+        "io_out_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "ATOMICSUNIT_EXC_21",
+    "changes": {
+      "name": "有效结果报告load客户机页故障",
+      "condition": "!reset && (io_out_valid && io_out_bits_uop_exceptionVec_21)",
+      "ports": [
+        "io_out_bits_uop_exceptionVec_21",
+        "io_out_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "ATOMICSUNIT_EXC_23",
+    "changes": {
+      "name": "有效结果报告store客户机页故障",
+      "condition": "!reset && (io_out_valid && io_out_bits_uop_exceptionVec_23)",
+      "ports": [
+        "io_out_bits_uop_exceptionVec_23",
+        "io_out_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LOADMISALIGNBUFFER_EXC_3",
+    "changes": {
+      "name": "有效结果报告断点",
+      "condition": "!reset && (io_splitLoadResp_valid && io_splitLoadResp_bits_uop_exceptionVec_3)",
+      "ports": [
+        "io_splitLoadResp_bits_uop_exceptionVec_3",
+        "io_splitLoadResp_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LOADMISALIGNBUFFER_EXC_4",
+    "changes": {
+      "name": "有效结果报告load地址未对齐",
+      "condition": "!reset && (io_splitLoadResp_valid && io_splitLoadResp_bits_uop_exceptionVec_4)",
+      "ports": [
+        "io_splitLoadResp_bits_uop_exceptionVec_4",
+        "io_splitLoadResp_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LOADMISALIGNBUFFER_EXC_5",
+    "changes": {
+      "name": "有效结果报告load访问故障",
+      "condition": "!reset && (io_splitLoadResp_valid && io_splitLoadResp_bits_uop_exceptionVec_5)",
+      "ports": [
+        "io_splitLoadResp_bits_uop_exceptionVec_5",
+        "io_splitLoadResp_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LOADMISALIGNBUFFER_EXC_13",
+    "changes": {
+      "name": "有效结果报告load页故障",
+      "condition": "!reset && (io_splitLoadResp_valid && io_splitLoadResp_bits_uop_exceptionVec_13)",
+      "ports": [
+        "io_splitLoadResp_bits_uop_exceptionVec_13",
+        "io_splitLoadResp_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LOADMISALIGNBUFFER_EXC_19",
+    "changes": {
+      "name": "有效结果报告硬件错误",
+      "condition": "!reset && (io_splitLoadResp_valid && io_splitLoadResp_bits_uop_exceptionVec_19)",
+      "ports": [
+        "io_splitLoadResp_bits_uop_exceptionVec_19",
+        "io_splitLoadResp_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "LOADMISALIGNBUFFER_EXC_21",
+    "changes": {
+      "name": "有效结果报告load客户机页故障",
+      "condition": "!reset && (io_splitLoadResp_valid && io_splitLoadResp_bits_uop_exceptionVec_21)",
+      "ports": [
+        "io_splitLoadResp_bits_uop_exceptionVec_21",
+        "io_splitLoadResp_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "STOREMISALIGNBUFFER_EXC_3",
+    "changes": {
+      "name": "有效结果报告断点",
+      "condition": "!reset && (io_splitStoreResp_valid && io_splitStoreResp_bits_uop_exceptionVec_3)",
+      "ports": [
+        "io_splitStoreResp_bits_uop_exceptionVec_3",
+        "io_splitStoreResp_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "STOREMISALIGNBUFFER_EXC_6",
+    "changes": {
+      "name": "有效结果报告store地址未对齐",
+      "condition": "!reset && (io_splitStoreResp_valid && io_splitStoreResp_bits_uop_exceptionVec_6)",
+      "ports": [
+        "io_splitStoreResp_bits_uop_exceptionVec_6",
+        "io_splitStoreResp_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "STOREMISALIGNBUFFER_EXC_7",
+    "changes": {
+      "name": "有效结果报告store访问故障",
+      "condition": "!reset && (io_splitStoreResp_valid && io_splitStoreResp_bits_uop_exceptionVec_7)",
+      "ports": [
+        "io_splitStoreResp_bits_uop_exceptionVec_7",
+        "io_splitStoreResp_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "STOREMISALIGNBUFFER_EXC_15",
+    "changes": {
+      "name": "有效结果报告store页故障",
+      "condition": "!reset && (io_splitStoreResp_valid && io_splitStoreResp_bits_uop_exceptionVec_15)",
+      "ports": [
+        "io_splitStoreResp_bits_uop_exceptionVec_15",
+        "io_splitStoreResp_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "STOREMISALIGNBUFFER_EXC_19",
+    "changes": {
+      "name": "有效结果报告硬件错误",
+      "condition": "!reset && (io_splitStoreResp_valid && io_splitStoreResp_bits_uop_exceptionVec_19)",
+      "ports": [
+        "io_splitStoreResp_bits_uop_exceptionVec_19",
+        "io_splitStoreResp_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "STOREMISALIGNBUFFER_EXC_23",
+    "changes": {
+      "name": "有效结果报告store客户机页故障",
+      "condition": "!reset && (io_splitStoreResp_valid && io_splitStoreResp_bits_uop_exceptionVec_23)",
+      "ports": [
+        "io_splitStoreResp_bits_uop_exceptionVec_23",
+        "io_splitStoreResp_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "ATOMICSUNIT_CACHECMD_4",
+    "changes": {
+      "name": "原子Cache接收交换请求",
+      "condition": "!reset && (io_dcache_req_valid && io_dcache_req_ready && io_dcache_req_bits_cmd == 4)",
+      "ports": [
+        "io_dcache_req_bits_cmd",
+        "io_dcache_req_ready",
+        "io_dcache_req_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "ATOMICSUNIT_CACHECMD_6",
+    "changes": {
+      "name": "原子Cache接收LR请求",
+      "condition": "!reset && (io_dcache_req_valid && io_dcache_req_ready && io_dcache_req_bits_cmd == 6)",
+      "ports": [
+        "io_dcache_req_bits_cmd",
+        "io_dcache_req_ready",
+        "io_dcache_req_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "ATOMICSUNIT_CACHECMD_7",
+    "changes": {
+      "name": "原子Cache接收SC请求",
+      "condition": "!reset && (io_dcache_req_valid && io_dcache_req_ready && io_dcache_req_bits_cmd == 7)",
+      "ports": [
+        "io_dcache_req_bits_cmd",
+        "io_dcache_req_ready",
+        "io_dcache_req_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "ATOMICSUNIT_CACHECMD_8",
+    "changes": {
+      "name": "原子Cache接收加请求",
+      "condition": "!reset && (io_dcache_req_valid && io_dcache_req_ready && io_dcache_req_bits_cmd == 8)",
+      "ports": [
+        "io_dcache_req_bits_cmd",
+        "io_dcache_req_ready",
+        "io_dcache_req_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "ATOMICSUNIT_CACHECMD_9",
+    "changes": {
+      "name": "原子Cache接收异或请求",
+      "condition": "!reset && (io_dcache_req_valid && io_dcache_req_ready && io_dcache_req_bits_cmd == 9)",
+      "ports": [
+        "io_dcache_req_bits_cmd",
+        "io_dcache_req_ready",
+        "io_dcache_req_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "ATOMICSUNIT_CACHECMD_10",
+    "changes": {
+      "name": "原子Cache接收或请求",
+      "condition": "!reset && (io_dcache_req_valid && io_dcache_req_ready && io_dcache_req_bits_cmd == 10)",
+      "ports": [
+        "io_dcache_req_bits_cmd",
+        "io_dcache_req_ready",
+        "io_dcache_req_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "ATOMICSUNIT_CACHECMD_11",
+    "changes": {
+      "name": "原子Cache接收与请求",
+      "condition": "!reset && (io_dcache_req_valid && io_dcache_req_ready && io_dcache_req_bits_cmd == 11)",
+      "ports": [
+        "io_dcache_req_bits_cmd",
+        "io_dcache_req_ready",
+        "io_dcache_req_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "ATOMICSUNIT_CACHECMD_12",
+    "changes": {
+      "name": "原子Cache接收有符号最小值请求",
+      "condition": "!reset && (io_dcache_req_valid && io_dcache_req_ready && io_dcache_req_bits_cmd == 12)",
+      "ports": [
+        "io_dcache_req_bits_cmd",
+        "io_dcache_req_ready",
+        "io_dcache_req_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "ATOMICSUNIT_CACHECMD_13",
+    "changes": {
+      "name": "原子Cache接收有符号最大值请求",
+      "condition": "!reset && (io_dcache_req_valid && io_dcache_req_ready && io_dcache_req_bits_cmd == 13)",
+      "ports": [
+        "io_dcache_req_bits_cmd",
+        "io_dcache_req_ready",
+        "io_dcache_req_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "ATOMICSUNIT_CACHECMD_14",
+    "changes": {
+      "name": "原子Cache接收无符号最小值请求",
+      "condition": "!reset && (io_dcache_req_valid && io_dcache_req_ready && io_dcache_req_bits_cmd == 14)",
+      "ports": [
+        "io_dcache_req_bits_cmd",
+        "io_dcache_req_ready",
+        "io_dcache_req_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "ATOMICSUNIT_CACHECMD_15",
+    "changes": {
+      "name": "原子Cache接收无符号最大值请求",
+      "condition": "!reset && (io_dcache_req_valid && io_dcache_req_ready && io_dcache_req_bits_cmd == 15)",
+      "ports": [
+        "io_dcache_req_bits_cmd",
+        "io_dcache_req_ready",
+        "io_dcache_req_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "ATOMICSUNIT_CACHECMD_24",
+    "changes": {
+      "name": "原子Cache接收CAS.Q比较交换请求",
+      "condition": "!reset && (io_dcache_req_valid && io_dcache_req_ready && io_dcache_req_bits_cmd == 24)",
+      "ports": [
+        "io_dcache_req_bits_cmd",
+        "io_dcache_req_ready",
+        "io_dcache_req_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "ATOMICSUNIT_CACHECMD_26",
+    "changes": {
+      "name": "原子Cache接收CAS.W比较交换请求",
+      "condition": "!reset && (io_dcache_req_valid && io_dcache_req_ready && io_dcache_req_bits_cmd == 26)",
+      "ports": [
+        "io_dcache_req_bits_cmd",
+        "io_dcache_req_ready",
+        "io_dcache_req_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "ATOMICSUNIT_CACHECMD_27",
+    "changes": {
+      "name": "原子Cache接收CAS.D比较交换请求",
+      "condition": "!reset && (io_dcache_req_valid && io_dcache_req_ready && io_dcache_req_bits_cmd == 27)",
+      "ports": [
+        "io_dcache_req_bits_cmd",
+        "io_dcache_req_ready",
+        "io_dcache_req_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "CLASS_LoadUnit_io_lsq_ldin_isvec_0",
+    "changes": {
+      "name": "向LSQ发布load报告：标量访问",
+      "condition": "!reset && (io_lsq_ldin_valid && io_lsq_ldin_bits_isvec == 0)",
+      "ports": [
+        "io_lsq_ldin_bits_isvec",
+        "io_lsq_ldin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "CLASS_LoadUnit_io_lsq_ldin_isvec_1",
+    "changes": {
+      "name": "向LSQ发布load报告：向量访问",
+      "condition": "!reset && (io_lsq_ldin_valid && io_lsq_ldin_bits_isvec == 1)",
+      "ports": [
+        "io_lsq_ldin_bits_isvec",
+        "io_lsq_ldin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "CLASS_LoadUnit_io_lsq_ldin_is128bit_0",
+    "changes": {
+      "name": "向LSQ发布load报告：非128位访问",
+      "condition": "!reset && (io_lsq_ldin_valid && io_lsq_ldin_bits_is128bit == 0)",
+      "ports": [
+        "io_lsq_ldin_bits_is128bit",
+        "io_lsq_ldin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "CLASS_LoadUnit_io_lsq_ldin_is128bit_1",
+    "changes": {
+      "name": "向LSQ发布load报告：128位访问",
+      "condition": "!reset && (io_lsq_ldin_valid && io_lsq_ldin_bits_is128bit == 1)",
+      "ports": [
+        "io_lsq_ldin_bits_is128bit",
+        "io_lsq_ldin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "CLASS_LoadUnit_io_lsq_ldin_mmio_0",
+    "changes": {
+      "name": "向LSQ发布load报告：未标为MMIO",
+      "condition": "!reset && (io_lsq_ldin_valid && io_lsq_ldin_bits_mmio == 0)",
+      "ports": [
+        "io_lsq_ldin_bits_mmio",
+        "io_lsq_ldin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "CLASS_LoadUnit_io_lsq_ldin_mmio_1",
+    "changes": {
+      "name": "向LSQ发布load报告：标为MMIO",
+      "condition": "!reset && (io_lsq_ldin_valid && io_lsq_ldin_bits_mmio == 1)",
+      "ports": [
+        "io_lsq_ldin_bits_mmio",
+        "io_lsq_ldin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "CLASS_LoadUnit_io_lsq_ldin_nc_0",
+    "changes": {
+      "name": "向LSQ发布load报告：未标为非缓存",
+      "condition": "!reset && (io_lsq_ldin_valid && io_lsq_ldin_bits_nc == 0)",
+      "ports": [
+        "io_lsq_ldin_bits_nc",
+        "io_lsq_ldin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "CLASS_LoadUnit_io_lsq_ldin_nc_1",
+    "changes": {
+      "name": "向LSQ发布load报告：标为非缓存",
+      "condition": "!reset && (io_lsq_ldin_valid && io_lsq_ldin_bits_nc == 1)",
+      "ports": [
+        "io_lsq_ldin_bits_nc",
+        "io_lsq_ldin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "CLASS_LoadUnit_io_lsq_ldin_full_fwd_0",
+    "changes": {
+      "name": "向LSQ发布load报告：未完整转发",
+      "condition": "!reset && (io_lsq_ldin_valid && io_lsq_ldin_bits_rep_info_full_fwd == 0)",
+      "ports": [
+        "io_lsq_ldin_bits_rep_info_full_fwd",
+        "io_lsq_ldin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "CLASS_LoadUnit_io_lsq_ldin_full_fwd_1",
+    "changes": {
+      "name": "向LSQ发布load报告：数据完整转发",
+      "condition": "!reset && (io_lsq_ldin_valid && io_lsq_ldin_bits_rep_info_full_fwd == 1)",
+      "ports": [
+        "io_lsq_ldin_bits_rep_info_full_fwd",
+        "io_lsq_ldin_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "CLASS_LoadUnit_io_replay_isvec_0",
+    "changes": {
+      "name": "接收队列重放：标量访问",
+      "condition": "!reset && (io_replay_valid && io_replay_ready && io_replay_bits_isvec == 0)",
+      "ports": [
+        "io_replay_bits_isvec",
+        "io_replay_ready",
+        "io_replay_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "CLASS_LoadUnit_io_replay_isvec_1",
+    "changes": {
+      "name": "接收队列重放：向量访问",
+      "condition": "!reset && (io_replay_valid && io_replay_ready && io_replay_bits_isvec == 1)",
+      "ports": [
+        "io_replay_bits_isvec",
+        "io_replay_ready",
+        "io_replay_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "CLASS_LoadUnit_io_replay_is128bit_0",
+    "changes": {
+      "name": "接收队列重放：非128位访问",
+      "condition": "!reset && (io_replay_valid && io_replay_ready && io_replay_bits_is128bit == 0)",
+      "ports": [
+        "io_replay_bits_is128bit",
+        "io_replay_ready",
+        "io_replay_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "CLASS_LoadUnit_io_replay_is128bit_1",
+    "changes": {
+      "name": "接收队列重放：128位访问",
+      "condition": "!reset && (io_replay_valid && io_replay_ready && io_replay_bits_is128bit == 1)",
+      "ports": [
+        "io_replay_bits_is128bit",
+        "io_replay_ready",
+        "io_replay_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "CLASS_LoadMisalignBuffer_io_enq_0_req_isvec_0",
+    "changes": {
+      "name": "接收跨界入口0请求：标量访问",
+      "condition": "!reset && (io_enq_0_req_valid && io_enq_0_req_ready && io_enq_0_req_bits_isvec == 0)",
+      "ports": [
+        "io_enq_0_req_bits_isvec",
+        "io_enq_0_req_ready",
+        "io_enq_0_req_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "CLASS_LoadMisalignBuffer_io_enq_0_req_isvec_1",
+    "changes": {
+      "name": "接收跨界入口0请求：向量访问",
+      "condition": "!reset && (io_enq_0_req_valid && io_enq_0_req_ready && io_enq_0_req_bits_isvec == 1)",
+      "ports": [
+        "io_enq_0_req_bits_isvec",
+        "io_enq_0_req_ready",
+        "io_enq_0_req_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "CLASS_LoadMisalignBuffer_io_enq_1_req_isvec_0",
+    "changes": {
+      "name": "接收跨界入口1请求：标量访问",
+      "condition": "!reset && (io_enq_1_req_valid && io_enq_1_req_ready && io_enq_1_req_bits_isvec == 0)",
+      "ports": [
+        "io_enq_1_req_bits_isvec",
+        "io_enq_1_req_ready",
+        "io_enq_1_req_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "CLASS_LoadMisalignBuffer_io_enq_1_req_isvec_1",
+    "changes": {
+      "name": "接收跨界入口1请求：向量访问",
+      "condition": "!reset && (io_enq_1_req_valid && io_enq_1_req_ready && io_enq_1_req_bits_isvec == 1)",
+      "ports": [
+        "io_enq_1_req_bits_isvec",
+        "io_enq_1_req_ready",
+        "io_enq_1_req_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "CLASS_LoadMisalignBuffer_io_enq_2_req_isvec_0",
+    "changes": {
+      "name": "接收跨界入口2请求：标量访问",
+      "condition": "!reset && (io_enq_2_req_valid && io_enq_2_req_ready && io_enq_2_req_bits_isvec == 0)",
+      "ports": [
+        "io_enq_2_req_bits_isvec",
+        "io_enq_2_req_ready",
+        "io_enq_2_req_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "CLASS_LoadMisalignBuffer_io_enq_2_req_isvec_1",
+    "changes": {
+      "name": "接收跨界入口2请求：向量访问",
+      "condition": "!reset && (io_enq_2_req_valid && io_enq_2_req_ready && io_enq_2_req_bits_isvec == 1)",
+      "ports": [
+        "io_enq_2_req_bits_isvec",
+        "io_enq_2_req_ready",
+        "io_enq_2_req_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "CLASS_LoadMisalignBuffer_io_splitLoadReq_isvec_0",
+    "changes": {
+      "name": "接收拆分load子请求：标量访问",
+      "condition": "!reset && (io_splitLoadReq_valid && io_splitLoadReq_ready && io_splitLoadReq_bits_isvec == 0)",
+      "ports": [
+        "io_splitLoadReq_bits_isvec",
+        "io_splitLoadReq_ready",
+        "io_splitLoadReq_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "CLASS_LoadMisalignBuffer_io_splitLoadReq_isvec_1",
+    "changes": {
+      "name": "接收拆分load子请求：向量访问",
+      "condition": "!reset && (io_splitLoadReq_valid && io_splitLoadReq_ready && io_splitLoadReq_bits_isvec == 1)",
+      "ports": [
+        "io_splitLoadReq_bits_isvec",
+        "io_splitLoadReq_ready",
+        "io_splitLoadReq_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "CLASS_LoadMisalignBuffer_io_splitLoadReq_is128bit_0",
+    "changes": {
+      "name": "接收拆分load子请求：非128位访问",
+      "condition": "!reset && (io_splitLoadReq_valid && io_splitLoadReq_ready && io_splitLoadReq_bits_is128bit == 0)",
+      "ports": [
+        "io_splitLoadReq_bits_is128bit",
+        "io_splitLoadReq_ready",
+        "io_splitLoadReq_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "CLASS_LoadMisalignBuffer_io_splitLoadReq_is128bit_1",
+    "changes": {
+      "name": "接收拆分load子请求：128位访问",
+      "condition": "!reset && (io_splitLoadReq_valid && io_splitLoadReq_ready && io_splitLoadReq_bits_is128bit == 1)",
+      "notes": "LoadMisalignBuffer拆分载荷由零值初始化，is128bit未被设置；生成RTL中对应两个寄存器只复位0并保持/清0，正常复位后该输出恒0，不是合法正向目标。",
+      "status": "excluded",
+      "exclusion_reason": "LoadMisalignBuffer拆分载荷由零值初始化，is128bit未被设置；生成RTL中对应两个寄存器只复位0并保持/清0，正常复位后该输出恒0，不是合法正向目标。",
+      "ports": [
+        "io_splitLoadReq_bits_is128bit",
+        "io_splitLoadReq_ready",
+        "io_splitLoadReq_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "CLASS_LoadMisalignBuffer_io_splitLoadReq_isFinalSplit_0",
+    "changes": {
+      "name": "接收拆分load子请求：非最终子请求",
+      "condition": "!reset && (io_splitLoadReq_valid && io_splitLoadReq_ready && io_splitLoadReq_bits_isFinalSplit == 0)",
+      "ports": [
+        "io_splitLoadReq_bits_isFinalSplit",
+        "io_splitLoadReq_ready",
+        "io_splitLoadReq_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "CLASS_LoadMisalignBuffer_io_splitLoadReq_isFinalSplit_1",
+    "changes": {
+      "name": "接收拆分load子请求：最终子请求",
+      "condition": "!reset && (io_splitLoadReq_valid && io_splitLoadReq_ready && io_splitLoadReq_bits_isFinalSplit == 1)",
+      "ports": [
+        "io_splitLoadReq_bits_isFinalSplit",
+        "io_splitLoadReq_ready",
+        "io_splitLoadReq_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "CLASS_LoadMisalignBuffer_io_splitLoadReq_mmio_0",
+    "changes": {
+      "name": "接收拆分load子请求：未标为MMIO",
+      "condition": "!reset && (io_splitLoadReq_valid && io_splitLoadReq_ready && io_splitLoadReq_bits_mmio == 0)",
+      "ports": [
+        "io_splitLoadReq_bits_mmio",
+        "io_splitLoadReq_ready",
+        "io_splitLoadReq_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "CLASS_LoadMisalignBuffer_io_splitLoadReq_mmio_1",
+    "changes": {
+      "name": "接收拆分load子请求：标为MMIO",
+      "condition": "!reset && (io_splitLoadReq_valid && io_splitLoadReq_ready && io_splitLoadReq_bits_mmio == 1)",
+      "notes": "LoadMisalignBuffer拆分载荷由零值初始化，mmio未被设置；生成RTL中对应两个寄存器只复位0并保持/清0，正常复位后该输出恒0，不是合法正向目标。",
+      "status": "excluded",
+      "exclusion_reason": "LoadMisalignBuffer拆分载荷由零值初始化，mmio未被设置；生成RTL中对应两个寄存器只复位0并保持/清0，正常复位后该输出恒0，不是合法正向目标。",
+      "ports": [
+        "io_splitLoadReq_bits_mmio",
+        "io_splitLoadReq_ready",
+        "io_splitLoadReq_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "CLASS_LoadMisalignBuffer_io_splitLoadReq_nc_0",
+    "changes": {
+      "name": "接收拆分load子请求：未标为非缓存",
+      "condition": "!reset && (io_splitLoadReq_valid && io_splitLoadReq_ready && io_splitLoadReq_bits_nc == 0)",
+      "ports": [
+        "io_splitLoadReq_bits_nc",
+        "io_splitLoadReq_ready",
+        "io_splitLoadReq_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "CLASS_LoadMisalignBuffer_io_splitLoadReq_nc_1",
+    "changes": {
+      "name": "接收拆分load子请求：标为非缓存",
+      "condition": "!reset && (io_splitLoadReq_valid && io_splitLoadReq_ready && io_splitLoadReq_bits_nc == 1)",
+      "notes": "LoadMisalignBuffer拆分载荷由零值初始化，nc未被设置；生成RTL中对应两个寄存器只复位0并保持/清0，正常复位后该输出恒0，不是合法正向目标。",
+      "status": "excluded",
+      "exclusion_reason": "LoadMisalignBuffer拆分载荷由零值初始化，nc未被设置；生成RTL中对应两个寄存器只复位0并保持/清0，正常复位后该输出恒0，不是合法正向目标。",
+      "ports": [
+        "io_splitLoadReq_bits_nc",
+        "io_splitLoadReq_ready",
+        "io_splitLoadReq_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "CLASS_StoreMisalignBuffer_io_enq_0_req_isvec_0",
+    "changes": {
+      "name": "接收跨界入口0请求：标量访问",
+      "condition": "!reset && (io_enq_0_req_valid && io_enq_0_req_ready && io_enq_0_req_bits_isvec == 0)",
+      "ports": [
+        "io_enq_0_req_bits_isvec",
+        "io_enq_0_req_ready",
+        "io_enq_0_req_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "CLASS_StoreMisalignBuffer_io_enq_0_req_isvec_1",
+    "changes": {
+      "name": "接收跨界入口0请求：向量访问",
+      "condition": "!reset && (io_enq_0_req_valid && io_enq_0_req_ready && io_enq_0_req_bits_isvec == 1)",
+      "ports": [
+        "io_enq_0_req_bits_isvec",
+        "io_enq_0_req_ready",
+        "io_enq_0_req_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "CLASS_StoreMisalignBuffer_io_enq_1_req_isvec_0",
+    "changes": {
+      "name": "接收跨界入口1请求：标量访问",
+      "condition": "!reset && (io_enq_1_req_valid && io_enq_1_req_ready && io_enq_1_req_bits_isvec == 0)",
+      "ports": [
+        "io_enq_1_req_bits_isvec",
+        "io_enq_1_req_ready",
+        "io_enq_1_req_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "CLASS_StoreMisalignBuffer_io_enq_1_req_isvec_1",
+    "changes": {
+      "name": "接收跨界入口1请求：向量访问",
+      "condition": "!reset && (io_enq_1_req_valid && io_enq_1_req_ready && io_enq_1_req_bits_isvec == 1)",
+      "ports": [
+        "io_enq_1_req_bits_isvec",
+        "io_enq_1_req_ready",
+        "io_enq_1_req_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "CLASS_StoreMisalignBuffer_io_splitStoreReq_isvec_0",
+    "changes": {
+      "name": "接收拆分store子请求：标量访问",
+      "condition": "!reset && (io_splitStoreReq_valid && io_splitStoreReq_ready && io_splitStoreReq_bits_isvec == 0)",
+      "ports": [
+        "io_splitStoreReq_bits_isvec",
+        "io_splitStoreReq_ready",
+        "io_splitStoreReq_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "CLASS_StoreMisalignBuffer_io_splitStoreReq_isvec_1",
+    "changes": {
+      "name": "接收拆分store子请求：向量访问",
+      "condition": "!reset && (io_splitStoreReq_valid && io_splitStoreReq_ready && io_splitStoreReq_bits_isvec == 1)",
+      "ports": [
+        "io_splitStoreReq_bits_isvec",
+        "io_splitStoreReq_ready",
+        "io_splitStoreReq_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "CLASS_StoreMisalignBuffer_io_splitStoreReq_is128bit_0",
+    "changes": {
+      "name": "接收拆分store子请求：非128位访问",
+      "condition": "!reset && (io_splitStoreReq_valid && io_splitStoreReq_ready && io_splitStoreReq_bits_is128bit == 0)",
+      "ports": [
+        "io_splitStoreReq_bits_is128bit",
+        "io_splitStoreReq_ready",
+        "io_splitStoreReq_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "CLASS_StoreMisalignBuffer_io_splitStoreReq_is128bit_1",
+    "changes": {
+      "name": "接收拆分store子请求：128位访问",
+      "condition": "!reset && (io_splitStoreReq_valid && io_splitStoreReq_ready && io_splitStoreReq_bits_is128bit == 1)",
+      "notes": "StoreMisalignBuffer拆分载荷由零值初始化，is128bit未设置；生成RTL两个is128bit寄存器只复位0并保持/清0，正常复位后恒0。",
+      "status": "excluded",
+      "exclusion_reason": "StoreMisalignBuffer拆分载荷由零值初始化，is128bit未设置；生成RTL两个is128bit寄存器只复位0并保持/清0，正常复位后恒0。",
+      "ports": [
+        "io_splitStoreReq_bits_is128bit",
+        "io_splitStoreReq_ready",
+        "io_splitStoreReq_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "CLASS_StoreMisalignBuffer_io_splitStoreReq_isFinalSplit_0",
+    "changes": {
+      "name": "接收拆分store子请求：非最终子请求",
+      "condition": "!reset && (io_splitStoreReq_valid && io_splitStoreReq_ready && io_splitStoreReq_bits_isFinalSplit == 0)",
+      "ports": [
+        "io_splitStoreReq_bits_isFinalSplit",
+        "io_splitStoreReq_ready",
+        "io_splitStoreReq_valid",
+        "reset"
+      ]
+    }
+  },
+  {
+    "id": "CLASS_StoreMisalignBuffer_io_splitStoreReq_isFinalSplit_1",
+    "changes": {
+      "name": "接收拆分store子请求：最终子请求",
+      "condition": "!reset && (io_splitStoreReq_valid && io_splitStoreReq_ready && io_splitStoreReq_bits_isFinalSplit == 1)",
+      "ports": [
+        "io_splitStoreReq_bits_isFinalSplit",
+        "io_splitStoreReq_ready",
+        "io_splitStoreReq_valid",
+        "reset"
+      ]
+    }
+  }
+]

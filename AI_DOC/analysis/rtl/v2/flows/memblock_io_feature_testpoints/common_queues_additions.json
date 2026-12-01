@@ -1,0 +1,150 @@
+[
+  {
+    "id": "SQ_VEC_FB_0_COMMIT0",
+    "module": "StoreQueue",
+    "name": "向量反馈口0未报告微操作提交",
+    "condition": "io_vecFeedback_0_valid && io_vecFeedback_0_bits_feedback_1 == 1'b0",
+    "expected": "对应请求、响应或报告的数据、身份、地址、异常及协议正确性由独立检查确认。",
+    "notes": "feedback[1]=COMMIT，表示merge buffer提交一个微操作；与FLUSH bit0分别分类，不新增全交叉。LoadQueue实际无bit1端口，不向LoadQueue补造。",
+    "source": [
+      "src/main/scala/xiangshan/mem/vector/VecBundle.scala:171–180",
+      "src/main/scala/xiangshan/mem/lsqueue/StoreQueue.scala:1473–1484",
+      "build/rtl/StoreQueue.sv:293–310"
+    ],
+    "instances": [
+      "MemBlock.inner_lsq.storeQueue"
+    ],
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_vecFeedback_0_valid",
+      "io_vecFeedback_0_bits_feedback_1"
+    ]
+  },
+  {
+    "id": "SQ_VEC_FB_0_COMMIT1",
+    "module": "StoreQueue",
+    "name": "向量反馈口0报告微操作提交",
+    "condition": "io_vecFeedback_0_valid && io_vecFeedback_0_bits_feedback_1 == 1'b1",
+    "expected": "对应请求、响应或报告的数据、身份、地址、异常及协议正确性由独立检查确认。",
+    "notes": "feedback[1]=COMMIT，表示merge buffer提交一个微操作；与FLUSH bit0分别分类，不新增全交叉。LoadQueue实际无bit1端口，不向LoadQueue补造。",
+    "source": [
+      "src/main/scala/xiangshan/mem/vector/VecBundle.scala:171–180",
+      "src/main/scala/xiangshan/mem/lsqueue/StoreQueue.scala:1473–1484",
+      "build/rtl/StoreQueue.sv:293–310"
+    ],
+    "instances": [
+      "MemBlock.inner_lsq.storeQueue"
+    ],
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_vecFeedback_0_valid",
+      "io_vecFeedback_0_bits_feedback_1"
+    ]
+  },
+  {
+    "id": "SQ_VEC_FB_1_COMMIT0",
+    "module": "StoreQueue",
+    "name": "向量反馈口1未报告微操作提交",
+    "condition": "io_vecFeedback_1_valid && io_vecFeedback_1_bits_feedback_1 == 1'b0",
+    "expected": "对应请求、响应或报告的数据、身份、地址、异常及协议正确性由独立检查确认。",
+    "notes": "feedback[1]=COMMIT，表示merge buffer提交一个微操作；与FLUSH bit0分别分类，不新增全交叉。LoadQueue实际无bit1端口，不向LoadQueue补造。",
+    "source": [
+      "src/main/scala/xiangshan/mem/vector/VecBundle.scala:171–180",
+      "src/main/scala/xiangshan/mem/lsqueue/StoreQueue.scala:1473–1484",
+      "build/rtl/StoreQueue.sv:293–310"
+    ],
+    "instances": [
+      "MemBlock.inner_lsq.storeQueue"
+    ],
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_vecFeedback_1_valid",
+      "io_vecFeedback_1_bits_feedback_1"
+    ]
+  },
+  {
+    "id": "SQ_VEC_FB_1_COMMIT1",
+    "module": "StoreQueue",
+    "name": "向量反馈口1报告微操作提交",
+    "condition": "io_vecFeedback_1_valid && io_vecFeedback_1_bits_feedback_1 == 1'b1",
+    "expected": "对应请求、响应或报告的数据、身份、地址、异常及协议正确性由独立检查确认。",
+    "notes": "feedback[1]=COMMIT，表示merge buffer提交一个微操作；与FLUSH bit0分别分类，不新增全交叉。LoadQueue实际无bit1端口，不向LoadQueue补造。",
+    "source": [
+      "src/main/scala/xiangshan/mem/vector/VecBundle.scala:171–180",
+      "src/main/scala/xiangshan/mem/lsqueue/StoreQueue.scala:1473–1484",
+      "build/rtl/StoreQueue.sv:293–310"
+    ],
+    "instances": [
+      "MemBlock.inner_lsq.storeQueue"
+    ],
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_vecFeedback_1_valid",
+      "io_vecFeedback_1_bits_feedback_1"
+    ]
+  },
+  {
+    "id": "SB_TWO_VALID_SAME_LINE",
+    "module": "Sbuffer",
+    "name": "两路有效写片段同拍被接收且地址属于同一缓存行",
+    "condition": "io_in_0_valid && io_in_0_ready && io_in_0_bits_vecValid && io_in_1_valid && io_in_1_ready && io_in_1_bits_vecValid && io_in_0_bits_addr[47:6] == io_in_1_bits_addr[47:6]",
+    "expected": "数据和掩码顺序正确。",
+    "notes": "当前64字节缓存行；只观察两个有效写片段的输入地址关系，不宣称内部已完成行合并。Sbuffer.scala:320–322、471–481。",
+    "source": [
+      "src/main/scala/xiangshan/mem/sbuffer/Sbuffer.scala:190",
+      "build/rtl/Sbuffer.sv:61"
+    ],
+    "instances": [
+      "MemBlock.inner_sbuffer"
+    ],
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_in_0_valid",
+      "io_in_0_ready",
+      "io_in_0_bits_vecValid",
+      "io_in_1_valid",
+      "io_in_1_ready",
+      "io_in_1_bits_vecValid",
+      "io_in_0_bits_addr",
+      "io_in_1_bits_addr"
+    ]
+  },
+  {
+    "id": "SB_TWO_VALID_DIFFERENT_LINE",
+    "module": "Sbuffer",
+    "name": "两路有效写片段同拍被接收且地址属于不同缓存行",
+    "condition": "io_in_0_valid && io_in_0_ready && io_in_0_bits_vecValid && io_in_1_valid && io_in_1_ready && io_in_1_bits_vecValid && io_in_0_bits_addr[47:6] != io_in_1_bits_addr[47:6]",
+    "expected": "数据和掩码顺序正确。",
+    "notes": "当前64字节缓存行；只观察两个有效写片段的输入地址关系，不宣称内部已完成行合并。Sbuffer.scala:320–322、471–481。",
+    "source": [
+      "src/main/scala/xiangshan/mem/sbuffer/Sbuffer.scala:190",
+      "build/rtl/Sbuffer.sv:61"
+    ],
+    "instances": [
+      "MemBlock.inner_sbuffer"
+    ],
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_in_0_valid",
+      "io_in_0_ready",
+      "io_in_0_bits_vecValid",
+      "io_in_1_valid",
+      "io_in_1_ready",
+      "io_in_1_bits_vecValid",
+      "io_in_0_bits_addr",
+      "io_in_1_bits_addr"
+    ]
+  }
+]

@@ -1,0 +1,54 @@
+{
+  "date": "2026-11-30",
+  "overall_status": "PASS",
+  "groups": {
+    "lsq": {
+      "status": "PASS",
+      "checked_count": 70,
+      "csv_sha256": "251d66daa3c43551712ed71d4f85c7dccdcfa348d362c75bf1ca317107141347",
+      "issues": [],
+      "known_open_findings": [],
+      "reviewer": "module_scalar",
+      "port_references_checked": 195,
+      "parent_rows": 5,
+      "scope": "本次LSQ CSV主要条件、采样与checkpoint；没有重做旧JSON功能审计或动态验证"
+    },
+    "scalar": {
+      "status": "PASS",
+      "checked_count": 827,
+      "issues": [],
+      "closed_findings": [
+        "AMOMAX/MIN及MAXU/MINU逐项明确最大/最小方向、signedness和W/D宽度。",
+        "AMOSWAP/ADD/XOR/OR/AND及MIN/MAX命令明确运算效果；普通AMO不再要求LR/SC reservation。",
+        "LR与SC分开检查reservation、返回状态及读写副作用。",
+        "AMOCAS.W/D与AMOCAS.Q分开；CAS.Q按同一指令的两个结果目的核对128位旧值的高低半及条件写入。",
+        "Cache命令接口检查未要求不存在的ROB/request ID。",
+        "先前关于提示/前递/跨模块直连/排空状态/valid-only边界的finding在本轮复核中保持关闭。"
+      ],
+      "part_sha256": "19c4818c0782a1380744adec6d1fd8af9191534eda6989d560ebaea9d249d1f8f",
+      "descriptions_sha256": "ba2bbc16be0a1003341304501ddb76b0c3a94d60f00a1e1c9f10fb7da58f5b76",
+      "reviewer": "module_infrastructure + module_vector",
+      "review_scope": "逐项复核原子语义重点与此前关闭项；V2 Scala源码语义对照生成Verilog接口；静态结构审计827项通过。"
+    },
+    "translation": {
+      "status": "PASS",
+      "checked_count": 838,
+      "issues": [],
+      "known_open_findings": [],
+      "part_sha256": "cea1b23e09206dd1aac4f1a63cfe917fa3f3e930ad84f6f8e7d2a537ebbb9662",
+      "reviewer": "module_vector"
+    },
+    "special": {
+      "status": "PASS",
+      "checked_count": 644,
+      "issues": [],
+      "known_open_findings": [],
+      "part_sha256": "ccbd78ae04668dbc9f2a81ffab9d53c7668acf5eac14d1989c68a254082997df",
+      "descriptions_sha256": "014c659c5e41235f868faf6e92f33af5df66d7844d5a9c25a37e8646d1d3405d",
+      "reviewer": "module_scalar"
+    }
+  },
+  "source_json_sha256": "ae9a43fabc52a0ea3829721442c21da36fd8836f6a0b2c7f81b795dd4481f3b2",
+  "csv_sha256": "a337ee55b780793581accb0c29eb0fe02e577bf942d533d083c1f149b3c2b384",
+  "static_audit_sha256": "4d3f894432ffae553e281cef48232b4da88c815adfb69bbe2299fd50cbb38810"
+}

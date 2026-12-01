@@ -1,0 +1,40 @@
+{
+  "catalog_files": {
+    "scalar_catalog.json": 905,
+    "special_catalog.json": 529,
+    "translation_catalog.json": 847
+  },
+  "module_count": 24,
+  "expected_module_count": 24,
+  "missing_modules": [],
+  "row_count": 2281,
+  "active_count": 2226,
+  "excluded_count": 55,
+  "by_module": {
+    "MemExeUnit": 8,
+    "AtomicsUnit": 87,
+    "StoreUnit": 43,
+    "LoadUnit": 98,
+    "Sbuffer": 34,
+    "LoadMisalignBuffer": 56,
+    "StoreMisalignBuffer": 47,
+    "LsqWrapper": 177,
+    "DCacheWrapper": 65,
+    "Uncache": 28,
+    "LoadQueue": 174,
+    "StoreQueue": 88,
+    "VLSplitImp": 79,
+    "VSSplitImp": 73,
+    "VLMergeBufferImp": 114,
+    "VSMergeBufferImp": 32,
+    "VSegmentUnit": 86,
+    "VfofBuffer": 37,
+    "SMSPrefetcher": 49,
+    "L1Prefetcher": 59,
+    "TLBNonBlock": 237,
+    "PTWNewFilter": 97,
+    "PMP": 280,
+    "PMPChecker_12": 233
+  },
+  "errors": []
+}

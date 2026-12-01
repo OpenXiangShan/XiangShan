@@ -1,0 +1,110 @@
+[
+  {
+    "id": "L1PF-LOCAL-OFF-L0",
+    "changes": {
+      "capture_conditions": [
+        {
+          "scope": "I10",
+          "instance": "MemBlock.inner_l1PrefetcherOpt",
+          "expression": "!MemBlock.reset && !MemBlock.inner_l1PrefetcherOpt.reset && (!MemBlock.inner_l1PrefetcherOpt.reset && (MemBlock.inner_l1PrefetcherOpt.io_enable && !MemBlock.inner_l1PrefetcherOpt.pf_ctrl_enable && MemBlock.inner_l1PrefetcherOpt.io_ld_in_0_valid))"
+        }
+      ]
+    }
+  },
+  {
+    "id": "L1PF-LOCAL-OFF-L1",
+    "changes": {
+      "capture_conditions": [
+        {
+          "scope": "I10",
+          "instance": "MemBlock.inner_l1PrefetcherOpt",
+          "expression": "!MemBlock.reset && !MemBlock.inner_l1PrefetcherOpt.reset && (!MemBlock.inner_l1PrefetcherOpt.reset && (MemBlock.inner_l1PrefetcherOpt.io_enable && !MemBlock.inner_l1PrefetcherOpt.pf_ctrl_enable && MemBlock.inner_l1PrefetcherOpt.io_ld_in_1_valid))"
+        }
+      ]
+    }
+  },
+  {
+    "id": "L1PF-LOCAL-OFF-L2",
+    "changes": {
+      "capture_conditions": [
+        {
+          "scope": "I10",
+          "instance": "MemBlock.inner_l1PrefetcherOpt",
+          "expression": "!MemBlock.reset && !MemBlock.inner_l1PrefetcherOpt.reset && (!MemBlock.inner_l1PrefetcherOpt.reset && (MemBlock.inner_l1PrefetcherOpt.io_enable && !MemBlock.inner_l1PrefetcherOpt.pf_ctrl_enable && MemBlock.inner_l1PrefetcherOpt.io_ld_in_2_valid))"
+        }
+      ]
+    }
+  },
+  {
+    "id": "L1PF-STRIDE-L0-EN0",
+    "changes": {
+      "capture_conditions": [
+        {
+          "scope": "I10",
+          "instance": "MemBlock.inner_l1PrefetcherOpt",
+          "expression": "!MemBlock.reset && !MemBlock.inner_l1PrefetcherOpt.reset && (!MemBlock.inner_l1PrefetcherOpt.reset && (MemBlock.inner_l1PrefetcherOpt.stride_train_0_valid && MemBlock.inner_l1PrefetcherOpt.io_enable == 0))"
+        }
+      ]
+    }
+  },
+  {
+    "id": "L1PF-STRIDE-L0-EN1",
+    "changes": {
+      "capture_conditions": [
+        {
+          "scope": "I10",
+          "instance": "MemBlock.inner_l1PrefetcherOpt",
+          "expression": "!MemBlock.reset && !MemBlock.inner_l1PrefetcherOpt.reset && (!MemBlock.inner_l1PrefetcherOpt.reset && (MemBlock.inner_l1PrefetcherOpt.stride_train_0_valid && MemBlock.inner_l1PrefetcherOpt.io_enable == 1))"
+        }
+      ]
+    }
+  },
+  {
+    "id": "L1PF-STRIDE-L1-EN0",
+    "changes": {
+      "capture_conditions": [
+        {
+          "scope": "I10",
+          "instance": "MemBlock.inner_l1PrefetcherOpt",
+          "expression": "!MemBlock.reset && !MemBlock.inner_l1PrefetcherOpt.reset && (!MemBlock.inner_l1PrefetcherOpt.reset && (MemBlock.inner_l1PrefetcherOpt.stride_train_1_valid && MemBlock.inner_l1PrefetcherOpt.io_enable == 0))"
+        }
+      ]
+    }
+  },
+  {
+    "id": "L1PF-STRIDE-L1-EN1",
+    "changes": {
+      "capture_conditions": [
+        {
+          "scope": "I10",
+          "instance": "MemBlock.inner_l1PrefetcherOpt",
+          "expression": "!MemBlock.reset && !MemBlock.inner_l1PrefetcherOpt.reset && (!MemBlock.inner_l1PrefetcherOpt.reset && (MemBlock.inner_l1PrefetcherOpt.stride_train_1_valid && MemBlock.inner_l1PrefetcherOpt.io_enable == 1))"
+        }
+      ]
+    }
+  },
+  {
+    "id": "L1PF-STRIDE-L2-EN0",
+    "changes": {
+      "capture_conditions": [
+        {
+          "scope": "I10",
+          "instance": "MemBlock.inner_l1PrefetcherOpt",
+          "expression": "!MemBlock.reset && !MemBlock.inner_l1PrefetcherOpt.reset && (!MemBlock.inner_l1PrefetcherOpt.reset && (MemBlock.inner_l1PrefetcherOpt.stride_train_2_valid && MemBlock.inner_l1PrefetcherOpt.io_enable == 0))"
+        }
+      ]
+    }
+  },
+  {
+    "id": "L1PF-STRIDE-L2-EN1",
+    "changes": {
+      "capture_conditions": [
+        {
+          "scope": "I10",
+          "instance": "MemBlock.inner_l1PrefetcherOpt",
+          "expression": "!MemBlock.reset && !MemBlock.inner_l1PrefetcherOpt.reset && (!MemBlock.inner_l1PrefetcherOpt.reset && (MemBlock.inner_l1PrefetcherOpt.stride_train_2_valid && MemBlock.inner_l1PrefetcherOpt.io_enable == 1))"
+        }
+      ]
+    }
+  }
+]

@@ -1,0 +1,50 @@
+{
+  "review_date": "2026-11-30",
+  "status": "REVIEW_LIFECYCLE_COMPLETE",
+  "records": 2449,
+  "old_observations": 2392,
+  "excluded": 57,
+  "source_capture_expressions": 4412,
+  "scopes": 39,
+  "types": 25,
+  "source_port_references_checked": 24447,
+  "functional_testpoints": 2379,
+  "new_observations": 25,
+  "new_capture_expressions": 25,
+  "new_port_references_checked": 124,
+  "mapped_observations": 2417,
+  "functional_path_lengths": {
+    "4": 2379
+  },
+  "errors": [],
+  "final_json_sha256": "ae9a43fabc52a0ea3829721442c21da36fd8836f6a0b2c7f81b795dd4481f3b2",
+  "functional_tree_review_complete": true,
+  "source_observation_review_complete": true,
+  "semantic_review_complete": true,
+  "known_open_findings": [],
+  "fixed_findings": [
+    {
+      "finding": "LSQ两条取消数量仍留异常一级重复功能",
+      "resolution": "归并FUNC_LSQ_CANCEL_LQ/SQ，各三边界逐观察计分",
+      "status": "CLOSED"
+    }
+  ],
+  "dynamic_simulation": false,
+  "formal_reachability_proof": false,
+  "old_snapshot_preserved": true,
+  "frozen_catalogs_preserved": true,
+  "functional_statistics": {
+    "catalog_observation_count": 2392,
+    "new_observation_count": 25,
+    "source_capture_item_count": 4412,
+    "new_capture_item_count": 25,
+    "functional_testpoint_count": 2379,
+    "merged_function_count": 23,
+    "source_reduction_by_merging": 38,
+    "lifecycle_function_count": 70,
+    "lifecycle_source_observation_count": 80,
+    "excluded_count": 57,
+    "maximum_function_depth": 4
+  },
+  "new_observation_review_labels_synchronized": true
+}

@@ -1,0 +1,1166 @@
+[
+  {
+    "id": "X_STORE_SB_BLOCK",
+    "module": "MemBlock",
+    "name": "LSQ请求与共享Sbuffer入口同拍受背压",
+    "condition": "(Q.io_sbuffer_0_valid) && (!Q.io_sbuffer_0_ready) && (B.io_in_0_valid) && (!B.io_in_0_ready)",
+    "references": {
+      "Q": {
+        "path": "MemBlock.inner_lsq",
+        "module": "LsqWrapper"
+      },
+      "B": {
+        "path": "MemBlock.inner_sbuffer",
+        "module": "Sbuffer"
+      }
+    },
+    "category": "common",
+    "suggested_path": [
+      "标量写执行与提交",
+      "提交后写缓冲交接",
+      "模块间同拍交互",
+      "LSQ请求与共享Sbuffer入口同拍受背压"
+    ],
+    "expected": "检查SQ未丢失请求，后续接受和数据正确性另行验证。",
+    "notes": "生成接线：Q.sbuffer_0.ready与B.in_0.ready同网；B.in_0.valid为Q.sbuffer_0.valid或segment.sbuffer.valid。Q.valid&&!ready已证明SQ当前请求在该共享入口受阻；不能根据B当前payload宣称它属于Q。此条表达共享入口背压传播，不是写入完成。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:1534",
+      "build/rtl/MemBlock.sv:22273",
+      "build/rtl/MemBlock.sv:22989"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "io_evidence": [
+      {
+        "reference": "Q.io_sbuffer_0_valid",
+        "path": "MemBlock.inner_lsq.io_sbuffer_0_valid",
+        "direction": "output",
+        "width": "1",
+        "parent_connection": "_inner_lsq_io_sbuffer_0_valid"
+      },
+      {
+        "reference": "Q.io_sbuffer_0_ready",
+        "path": "MemBlock.inner_lsq.io_sbuffer_0_ready",
+        "direction": "input",
+        "width": "1",
+        "parent_connection": "_inner_sbuffer_io_in_0_ready"
+      },
+      {
+        "reference": "B.io_in_0_valid",
+        "path": "MemBlock.inner_sbuffer.io_in_0_valid",
+        "direction": "input",
+        "width": "1",
+        "parent_connection": "_inner_lsq_io_sbuffer_0_valid | _inner_vSegmentUnit_io_sbuffer_valid"
+      },
+      {
+        "reference": "B.io_in_0_ready",
+        "path": "MemBlock.inner_sbuffer.io_in_0_ready",
+        "direction": "output",
+        "width": "1",
+        "parent_connection": "_inner_sbuffer_io_in_0_ready"
+      }
+    ]
+  },
+  {
+    "id": "X_SB_DCACHE_ACCEPT",
+    "module": "MemBlock",
+    "name": "Sbuffer与DCache存储接口同拍握手",
+    "condition": "(B.io_dcache_req_valid && B.io_dcache_req_ready) && (C.io_lsu_store_req_valid && C.io_lsu_store_req_ready)",
+    "references": {
+      "B": {
+        "path": "MemBlock.inner_sbuffer",
+        "module": "Sbuffer"
+      },
+      "C": {
+        "path": "MemBlock.inner_dcache",
+        "module": "DCacheWrapper"
+      }
+    },
+    "category": "common",
+    "suggested_path": [
+      "缓存访问与一致性交互",
+      "提交写进入缓存",
+      "模块间同拍交互",
+      "Sbuffer与DCache存储接口同拍握手"
+    ],
+    "expected": "检查地址、数据、mask、ID在边界一致。",
+    "notes": "MemBlock.scala:1777直连双方存储接口，valid与ready均同一接线，可直接证明一次边界交接。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:1777",
+      "build/rtl/MemBlock.sv:22986"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "io_evidence": [
+      {
+        "reference": "B.io_dcache_req_valid",
+        "path": "MemBlock.inner_sbuffer.io_dcache_req_valid",
+        "direction": "output",
+        "width": "1",
+        "parent_connection": "_inner_sbuffer_io_dcache_req_valid"
+      },
+      {
+        "reference": "B.io_dcache_req_ready",
+        "path": "MemBlock.inner_sbuffer.io_dcache_req_ready",
+        "direction": "input",
+        "width": "1",
+        "parent_connection": "_inner_dcache_io_lsu_store_req_ready"
+      },
+      {
+        "reference": "C.io_lsu_store_req_valid",
+        "path": "MemBlock.inner_dcache.io_lsu_store_req_valid",
+        "direction": "input",
+        "width": "1",
+        "parent_connection": "_inner_sbuffer_io_dcache_req_valid"
+      },
+      {
+        "reference": "C.io_lsu_store_req_ready",
+        "path": "MemBlock.inner_dcache.io_lsu_store_req_ready",
+        "direction": "output",
+        "width": "1",
+        "parent_connection": "_inner_dcache_io_lsu_store_req_ready"
+      }
+    ]
+  },
+  {
+    "id": "X_CMO_ACCEPT",
+    "module": "MemBlock",
+    "name": "LSQ与DCache缓存维护接口同拍握手",
+    "condition": "(Q.io_cmoOpReq_valid && Q.io_cmoOpReq_ready) && (C.io_cmoOpReq_valid && C.io_cmoOpReq_ready)",
+    "references": {
+      "Q": {
+        "path": "MemBlock.inner_lsq",
+        "module": "LsqWrapper"
+      },
+      "C": {
+        "path": "MemBlock.inner_dcache",
+        "module": "DCacheWrapper"
+      }
+    },
+    "category": "common",
+    "suggested_path": [
+      "缓存访问与一致性交互",
+      "缓存块维护",
+      "模块间同拍交互",
+      "LSQ与DCache缓存维护接口同拍握手"
+    ],
+    "expected": "维护命令、地址与返回状态由独立检查确认。",
+    "notes": "MemBlock.scala:1222维护请求直连，不读CMO内部状态。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:1222",
+      "build/rtl/MemBlock.sv:20208",
+      "build/rtl/MemBlock.sv:8439"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "io_evidence": [
+      {
+        "reference": "Q.io_cmoOpReq_valid",
+        "path": "MemBlock.inner_lsq.io_cmoOpReq_valid",
+        "direction": "output",
+        "width": "1",
+        "parent_connection": "_inner_lsq_io_cmoOpReq_valid"
+      },
+      {
+        "reference": "Q.io_cmoOpReq_ready",
+        "path": "MemBlock.inner_lsq.io_cmoOpReq_ready",
+        "direction": "input",
+        "width": "1",
+        "parent_connection": "_inner_dcache_io_cmoOpReq_ready"
+      },
+      {
+        "reference": "C.io_cmoOpReq_valid",
+        "path": "MemBlock.inner_dcache.io_cmoOpReq_valid",
+        "direction": "input",
+        "width": "1",
+        "parent_connection": "_inner_lsq_io_cmoOpReq_valid"
+      },
+      {
+        "reference": "C.io_cmoOpReq_ready",
+        "path": "MemBlock.inner_dcache.io_cmoOpReq_ready",
+        "direction": "output",
+        "width": "1",
+        "parent_connection": "_inner_dcache_io_cmoOpReq_ready"
+      }
+    ]
+  },
+  {
+    "id": "X_CMO_ERROR",
+    "module": "MemBlock",
+    "name": "缓存维护错误响应在LSQ和DCache接口交接",
+    "condition": "(Q.io_cmoOpResp_valid && Q.io_cmoOpResp_ready) && (C.io_cmoOpResp_valid && C.io_cmoOpResp_ready) && (C.io_cmoOpResp_bits_denied || C.io_cmoOpResp_bits_corrupt)",
+    "references": {
+      "Q": {
+        "path": "MemBlock.inner_lsq",
+        "module": "LsqWrapper"
+      },
+      "C": {
+        "path": "MemBlock.inner_dcache",
+        "module": "DCacheWrapper"
+      }
+    },
+    "category": "common",
+    "suggested_path": [
+      "缓存访问与一致性交互",
+      "缓存块维护",
+      "模块间同拍交互",
+      "缓存维护错误响应在LSQ和DCache接口交接"
+    ],
+    "expected": "检查LSQ异常处理及身份，错误被正确处理不作为命中门控。",
+    "notes": "同拍响应接口直连；错误位属于当前响应。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:1223",
+      "build/rtl/MemBlock.sv:20208"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "io_evidence": [
+      {
+        "reference": "Q.io_cmoOpResp_valid",
+        "path": "MemBlock.inner_lsq.io_cmoOpResp_valid",
+        "direction": "input",
+        "width": "1",
+        "parent_connection": "_inner_dcache_io_cmoOpResp_valid"
+      },
+      {
+        "reference": "Q.io_cmoOpResp_ready",
+        "path": "MemBlock.inner_lsq.io_cmoOpResp_ready",
+        "direction": "output",
+        "width": "1",
+        "parent_connection": "_inner_lsq_io_cmoOpResp_ready"
+      },
+      {
+        "reference": "C.io_cmoOpResp_valid",
+        "path": "MemBlock.inner_dcache.io_cmoOpResp_valid",
+        "direction": "output",
+        "width": "1",
+        "parent_connection": "_inner_dcache_io_cmoOpResp_valid"
+      },
+      {
+        "reference": "C.io_cmoOpResp_ready",
+        "path": "MemBlock.inner_dcache.io_cmoOpResp_ready",
+        "direction": "input",
+        "width": "1",
+        "parent_connection": "_inner_lsq_io_cmoOpResp_ready"
+      },
+      {
+        "reference": "C.io_cmoOpResp_bits_denied",
+        "path": "MemBlock.inner_dcache.io_cmoOpResp_bits_denied",
+        "direction": "output",
+        "width": "1",
+        "parent_connection": "_inner_dcache_io_cmoOpResp_bits_denied"
+      },
+      {
+        "reference": "C.io_cmoOpResp_bits_corrupt",
+        "path": "MemBlock.inner_dcache.io_cmoOpResp_bits_corrupt",
+        "direction": "output",
+        "width": "1",
+        "parent_connection": "_inner_dcache_io_cmoOpResp_bits_corrupt"
+      }
+    ]
+  },
+  {
+    "id": "X_VLSplitImp_MERGE",
+    "module": "MemBlock",
+    "name": "向量读拆分与合并申请同拍交接",
+    "condition": "(S.io_toMergeBuffer_req_valid && S.io_toMergeBuffer_req_ready) && (M.io_fromSplit_0_req_valid && M.io_fromSplit_0_req_ready)",
+    "references": {
+      "S": {
+        "path": "MemBlock.inner_vlSplit_0",
+        "module": "VLSplitImp"
+      },
+      "M": {
+        "path": "MemBlock.inner_vlMergeBuffer",
+        "module": "VLMergeBufferImp"
+      }
+    },
+    "category": "vector",
+    "suggested_path": [
+      "向量访存",
+      "向量读拆分和合并",
+      "模块间同拍交互",
+      "向量读拆分与合并申请同拍交接"
+    ],
+    "expected": "检查flowNum、mask与合并项响应归属。",
+    "notes": "从真实直接接线采集，0通道；同类型其他通道由模块清单独立覆盖。 本条件只证明直接相连的请求接口同时交接；合并器仍会按redirect取消判定筛除请求，不声称一定新分配条目。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:1636",
+      "build/rtl/MemBlock.sv:16498",
+      "src/main/scala/xiangshan/mem/vector/VMergeBuffer.scala:141–145"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "io_evidence": [
+      {
+        "reference": "S.io_toMergeBuffer_req_valid",
+        "path": "MemBlock.inner_vlSplit_0.io_toMergeBuffer_req_valid",
+        "direction": "output",
+        "width": "1",
+        "parent_connection": "_inner_vlSplit_0_io_toMergeBuffer_req_valid"
+      },
+      {
+        "reference": "S.io_toMergeBuffer_req_ready",
+        "path": "MemBlock.inner_vlSplit_0.io_toMergeBuffer_req_ready",
+        "direction": "input",
+        "width": "1",
+        "parent_connection": "_inner_vlMergeBuffer_io_fromSplit_0_req_ready"
+      },
+      {
+        "reference": "M.io_fromSplit_0_req_valid",
+        "path": "MemBlock.inner_vlMergeBuffer.io_fromSplit_0_req_valid",
+        "direction": "input",
+        "width": "1",
+        "parent_connection": "_inner_vlSplit_0_io_toMergeBuffer_req_valid"
+      },
+      {
+        "reference": "M.io_fromSplit_0_req_ready",
+        "path": "MemBlock.inner_vlMergeBuffer.io_fromSplit_0_req_ready",
+        "direction": "output",
+        "width": "1",
+        "parent_connection": "_inner_vlMergeBuffer_io_fromSplit_0_req_ready"
+      }
+    ]
+  },
+  {
+    "id": "X_VSSplitImp_MERGE",
+    "module": "MemBlock",
+    "name": "向量写拆分与合并申请同拍交接",
+    "condition": "(S.io_toMergeBuffer_req_valid && S.io_toMergeBuffer_req_ready) && (M.io_fromSplit_0_req_valid && M.io_fromSplit_0_req_ready)",
+    "references": {
+      "S": {
+        "path": "MemBlock.inner_vsSplit_0",
+        "module": "VSSplitImp"
+      },
+      "M": {
+        "path": "MemBlock.inner_vsMergeBuffer_0",
+        "module": "VSMergeBufferImp"
+      }
+    },
+    "category": "vector",
+    "suggested_path": [
+      "向量访存",
+      "向量写拆分和合并",
+      "模块间同拍交互",
+      "向量写拆分与合并申请同拍交接"
+    ],
+    "expected": "检查flowNum、mask与合并项响应归属。",
+    "notes": "从真实直接接线采集，0通道；同类型其他通道由模块清单独立覆盖。 本条件只证明直接相连的请求接口同时交接；合并器仍会按redirect取消判定筛除请求，不声称一定新分配条目。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:1615",
+      "build/rtl/MemBlock.sv:16920",
+      "src/main/scala/xiangshan/mem/vector/VMergeBuffer.scala:141–145"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "io_evidence": [
+      {
+        "reference": "S.io_toMergeBuffer_req_valid",
+        "path": "MemBlock.inner_vsSplit_0.io_toMergeBuffer_req_valid",
+        "direction": "output",
+        "width": "1",
+        "parent_connection": "_inner_vsSplit_0_io_toMergeBuffer_req_valid"
+      },
+      {
+        "reference": "S.io_toMergeBuffer_req_ready",
+        "path": "MemBlock.inner_vsSplit_0.io_toMergeBuffer_req_ready",
+        "direction": "input",
+        "width": "1",
+        "parent_connection": "_inner_vsMergeBuffer_0_io_fromSplit_0_req_ready"
+      },
+      {
+        "reference": "M.io_fromSplit_0_req_valid",
+        "path": "MemBlock.inner_vsMergeBuffer_0.io_fromSplit_0_req_valid",
+        "direction": "input",
+        "width": "1",
+        "parent_connection": "_inner_vsSplit_0_io_toMergeBuffer_req_valid"
+      },
+      {
+        "reference": "M.io_fromSplit_0_req_ready",
+        "path": "MemBlock.inner_vsMergeBuffer_0.io_fromSplit_0_req_ready",
+        "direction": "output",
+        "width": "1",
+        "parent_connection": "_inner_vsMergeBuffer_0_io_fromSplit_0_req_ready"
+      }
+    ]
+  },
+  {
+    "id": "X_ATOMIC_DRAIN",
+    "module": "MemBlock",
+    "name": "原子单元请求排空且写缓冲与非缓存均报告空",
+    "condition": "(A.io_flush_sbuffer_valid) && (A.io_flush_sbuffer_empty) && (B.io_flush_empty) && (U.io_flush_empty)",
+    "references": {
+      "A": {
+        "path": "MemBlock.inner_atomicsUnit",
+        "module": "AtomicsUnit"
+      },
+      "B": {
+        "path": "MemBlock.inner_sbuffer",
+        "module": "Sbuffer"
+      },
+      "U": {
+        "path": "MemBlock.inner_uncache",
+        "module": "Uncache"
+      }
+    },
+    "category": "common",
+    "suggested_path": [
+      "原子操作",
+      "原子执行前排序边界",
+      "模块间同拍交互",
+      "原子单元请求排空且写缓冲与非缓存均报告空"
+    ],
+    "expected": "检查允许后续原子执行的排序关系。",
+    "notes": "生成AtomicsUnit.sv:877-879的flush_sbuffer.valid包含!flush_sbuffer.empty，故valid && empty恒不成立。当前空状态由AMO_STORE_PATH_EMPTY采集，实际排空窗口的两路空状态由X_DRAIN_BOTH_EMPTY采集；不冒充一次历史原子排空完成。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:1785",
+      "src/main/scala/xiangshan/mem/MemBlock.scala:1840",
+      "build/rtl/MemBlock.sv:6802"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "excluded",
+    "exclusion_reason": "生成AtomicsUnit.sv:877-879的flush_sbuffer.valid包含!flush_sbuffer.empty，故valid && empty恒不成立。当前空状态由AMO_STORE_PATH_EMPTY采集，实际排空窗口的两路空状态由X_DRAIN_BOTH_EMPTY采集；不冒充一次历史原子排空完成。",
+    "io_evidence": [
+      {
+        "reference": "A.io_flush_sbuffer_valid",
+        "path": "MemBlock.inner_atomicsUnit.io_flush_sbuffer_valid",
+        "direction": "output",
+        "width": "1",
+        "parent_connection": "_inner_atomicsUnit_io_flush_sbuffer_valid"
+      },
+      {
+        "reference": "A.io_flush_sbuffer_empty",
+        "path": "MemBlock.inner_atomicsUnit.io_flush_sbuffer_empty",
+        "direction": "input",
+        "width": "1",
+        "parent_connection": "inner__14"
+      },
+      {
+        "reference": "B.io_flush_empty",
+        "path": "MemBlock.inner_sbuffer.io_flush_empty",
+        "direction": "output",
+        "width": "1",
+        "parent_connection": "_inner_sbuffer_io_flush_empty"
+      },
+      {
+        "reference": "U.io_flush_empty",
+        "path": "MemBlock.inner_uncache.io_flush_empty",
+        "direction": "output",
+        "width": "1",
+        "parent_connection": "_inner_uncache_io_flush_empty"
+      }
+    ]
+  },
+  {
+    "id": "X_DRAIN_BOTH_PENDING",
+    "module": "MemBlock",
+    "name": "写缓冲和非缓存通路同拍排空且至少一方未空",
+    "condition": "(B.io_flush_valid && U.io_flush_valid) && (!B.io_flush_empty || !U.io_flush_empty)",
+    "references": {
+      "B": {
+        "path": "MemBlock.inner_sbuffer",
+        "module": "Sbuffer"
+      },
+      "U": {
+        "path": "MemBlock.inner_uncache",
+        "module": "Uncache"
+      }
+    },
+    "category": "common",
+    "suggested_path": [
+      "排空与休眠",
+      "写通路排空",
+      "模块间同拍交互",
+      "写缓冲和非缓存通路同拍排空且至少一方未空"
+    ],
+    "expected": "检查所有请求最终结束、排空后空报告。",
+    "notes": "两个flush来自相同寄存后合并请求，本条件不推断请求来源。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:1791",
+      "build/rtl/MemBlock.sv:6802"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "io_evidence": [
+      {
+        "reference": "B.io_flush_valid",
+        "path": "MemBlock.inner_sbuffer.io_flush_valid",
+        "direction": "input",
+        "width": "1",
+        "parent_connection": "inner_sbuffer_io_flush_valid_REG"
+      },
+      {
+        "reference": "U.io_flush_valid",
+        "path": "MemBlock.inner_uncache.io_flush_valid",
+        "direction": "input",
+        "width": "1",
+        "parent_connection": "inner_sbuffer_io_flush_valid_REG"
+      },
+      {
+        "reference": "B.io_flush_empty",
+        "path": "MemBlock.inner_sbuffer.io_flush_empty",
+        "direction": "output",
+        "width": "1",
+        "parent_connection": "_inner_sbuffer_io_flush_empty"
+      },
+      {
+        "reference": "U.io_flush_empty",
+        "path": "MemBlock.inner_uncache.io_flush_empty",
+        "direction": "output",
+        "width": "1",
+        "parent_connection": "_inner_uncache_io_flush_empty"
+      }
+    ]
+  },
+  {
+    "id": "X_DRAIN_BOTH_EMPTY",
+    "module": "MemBlock",
+    "name": "排空窗口内写缓冲和非缓存均空",
+    "condition": "(B.io_flush_valid && U.io_flush_valid) && (B.io_flush_empty && U.io_flush_empty)",
+    "references": {
+      "B": {
+        "path": "MemBlock.inner_sbuffer",
+        "module": "Sbuffer"
+      },
+      "U": {
+        "path": "MemBlock.inner_uncache",
+        "module": "Uncache"
+      }
+    },
+    "category": "common",
+    "suggested_path": [
+      "排空与休眠",
+      "写通路排空",
+      "模块间同拍交互",
+      "排空窗口内写缓冲和非缓存均空"
+    ],
+    "expected": "独立检查顶层空报告的寄存延迟。",
+    "notes": "这是当前排空窗口状态，不用顶层有延迟的sbIsEmpty混配。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:1791",
+      "build/rtl/MemBlock.sv:6802"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "io_evidence": [
+      {
+        "reference": "B.io_flush_valid",
+        "path": "MemBlock.inner_sbuffer.io_flush_valid",
+        "direction": "input",
+        "width": "1",
+        "parent_connection": "inner_sbuffer_io_flush_valid_REG"
+      },
+      {
+        "reference": "U.io_flush_valid",
+        "path": "MemBlock.inner_uncache.io_flush_valid",
+        "direction": "input",
+        "width": "1",
+        "parent_connection": "inner_sbuffer_io_flush_valid_REG"
+      },
+      {
+        "reference": "B.io_flush_empty",
+        "path": "MemBlock.inner_sbuffer.io_flush_empty",
+        "direction": "output",
+        "width": "1",
+        "parent_connection": "_inner_sbuffer_io_flush_empty"
+      },
+      {
+        "reference": "U.io_flush_empty",
+        "path": "MemBlock.inner_uncache.io_flush_empty",
+        "direction": "output",
+        "width": "1",
+        "parent_connection": "_inner_uncache_io_flush_empty"
+      }
+    ]
+  },
+  {
+    "id": "X_LD_REPLAY_INPUT_0",
+    "module": "MemBlock",
+    "name": "LoadUnit0接收LSQ重放通道0",
+    "condition": "(Q.io_replay_0_valid && Q.io_replay_0_ready) && (L.io_replay_valid && L.io_replay_ready)",
+    "references": {
+      "L": {
+        "path": "MemBlock.inner_LoadUnit_0",
+        "module": "LoadUnit"
+      },
+      "Q": {
+        "path": "MemBlock.inner_lsq",
+        "module": "LsqWrapper"
+      }
+    },
+    "category": "common",
+    "suggested_path": [
+      "数据转发与重放",
+      "队列重放交接",
+      "模块间同拍交互",
+      "LoadUnit0接收LSQ重放通道0"
+    ],
+    "expected": "匹配重放payload和队列身份。",
+    "notes": "MemBlock连接逐lane重放；事件为当前握手，不据此推断某个历史重放原因已解除。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:1003",
+      "build/rtl/MemBlock.sv:10677"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "io_evidence": [
+      {
+        "reference": "Q.io_replay_0_valid",
+        "path": "MemBlock.inner_lsq.io_replay_0_valid",
+        "direction": "output",
+        "width": "1",
+        "parent_connection": "_inner_lsq_io_replay_0_valid"
+      },
+      {
+        "reference": "Q.io_replay_0_ready",
+        "path": "MemBlock.inner_lsq.io_replay_0_ready",
+        "direction": "input",
+        "width": "1",
+        "parent_connection": "_inner_LoadUnit_0_io_replay_ready"
+      },
+      {
+        "reference": "L.io_replay_valid",
+        "path": "MemBlock.inner_LoadUnit_0.io_replay_valid",
+        "direction": "input",
+        "width": "1",
+        "parent_connection": "_inner_lsq_io_replay_0_valid"
+      },
+      {
+        "reference": "L.io_replay_ready",
+        "path": "MemBlock.inner_LoadUnit_0.io_replay_ready",
+        "direction": "output",
+        "width": "1",
+        "parent_connection": "_inner_LoadUnit_0_io_replay_ready"
+      }
+    ]
+  },
+  {
+    "id": "X_LD_FORWARD_REPORT_0",
+    "module": "MemBlock",
+    "name": "LoadUnit0向LSQ报告完整前递",
+    "condition": "(L.io_lsq_ldin_valid && L.io_lsq_ldin_bits_rep_info_full_fwd) && (Q.io_ldu_ldin_0_valid && Q.io_ldu_ldin_0_bits_rep_info_full_fwd)",
+    "references": {
+      "L": {
+        "path": "MemBlock.inner_LoadUnit_0",
+        "module": "LoadUnit"
+      },
+      "Q": {
+        "path": "MemBlock.inner_lsq",
+        "module": "LsqWrapper"
+      }
+    },
+    "category": "common",
+    "suggested_path": [
+      "数据转发与重放",
+      "前递完成有效报告",
+      "模块间同拍交互",
+      "LoadUnit0向LSQ报告完整前递"
+    ],
+    "expected": "数据来源与byte覆盖正确性需要独立时序检查。",
+    "notes": "同拍后级有效报告直连；不以query当前mask替代，且不区分SQ/Sbuffer/Uncache是哪方供数。 full_fwd是本次请求所需字节均被转发掩码覆盖且SQ数据不无效的接口报告；不证明数据数值正确。",
+    "source": [
+      "src/main/scala/xiangshan/mem/pipeline/LoadUnit.scala:1401",
+      "build/rtl/MemBlock.sv:10677"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "io_evidence": [
+      {
+        "reference": "L.io_lsq_ldin_valid",
+        "path": "MemBlock.inner_LoadUnit_0.io_lsq_ldin_valid",
+        "direction": "output",
+        "width": "1",
+        "parent_connection": "_inner_LoadUnit_0_io_lsq_ldin_valid"
+      },
+      {
+        "reference": "L.io_lsq_ldin_bits_rep_info_full_fwd",
+        "path": "MemBlock.inner_LoadUnit_0.io_lsq_ldin_bits_rep_info_full_fwd",
+        "direction": "output",
+        "width": "1",
+        "parent_connection": "_inner_LoadUnit_0_io_lsq_ldin_bits_rep_info_full_fwd"
+      },
+      {
+        "reference": "Q.io_ldu_ldin_0_valid",
+        "path": "MemBlock.inner_lsq.io_ldu_ldin_0_valid",
+        "direction": "input",
+        "width": "1",
+        "parent_connection": "_inner_LoadUnit_0_io_lsq_ldin_valid"
+      },
+      {
+        "reference": "Q.io_ldu_ldin_0_bits_rep_info_full_fwd",
+        "path": "MemBlock.inner_lsq.io_ldu_ldin_0_bits_rep_info_full_fwd",
+        "direction": "input",
+        "width": "1",
+        "parent_connection": "_inner_LoadUnit_0_io_lsq_ldin_bits_rep_info_full_fwd"
+      }
+    ]
+  },
+  {
+    "id": "X_LD_REPLAY_INPUT_1",
+    "module": "MemBlock",
+    "name": "LoadUnit1接收LSQ重放通道1",
+    "condition": "(Q.io_replay_1_valid && Q.io_replay_1_ready) && (L.io_replay_valid && L.io_replay_ready)",
+    "references": {
+      "L": {
+        "path": "MemBlock.inner_LoadUnit_1",
+        "module": "LoadUnit"
+      },
+      "Q": {
+        "path": "MemBlock.inner_lsq",
+        "module": "LsqWrapper"
+      }
+    },
+    "category": "common",
+    "suggested_path": [
+      "数据转发与重放",
+      "队列重放交接",
+      "模块间同拍交互",
+      "LoadUnit1接收LSQ重放通道1"
+    ],
+    "expected": "匹配重放payload和队列身份。",
+    "notes": "MemBlock连接逐lane重放；事件为当前握手，不据此推断某个历史重放原因已解除。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:1003",
+      "build/rtl/MemBlock.sv:12220"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "io_evidence": [
+      {
+        "reference": "Q.io_replay_1_valid",
+        "path": "MemBlock.inner_lsq.io_replay_1_valid",
+        "direction": "output",
+        "width": "1",
+        "parent_connection": "_inner_lsq_io_replay_1_valid"
+      },
+      {
+        "reference": "Q.io_replay_1_ready",
+        "path": "MemBlock.inner_lsq.io_replay_1_ready",
+        "direction": "input",
+        "width": "1",
+        "parent_connection": "_inner_LoadUnit_1_io_replay_ready"
+      },
+      {
+        "reference": "L.io_replay_valid",
+        "path": "MemBlock.inner_LoadUnit_1.io_replay_valid",
+        "direction": "input",
+        "width": "1",
+        "parent_connection": "_inner_lsq_io_replay_1_valid"
+      },
+      {
+        "reference": "L.io_replay_ready",
+        "path": "MemBlock.inner_LoadUnit_1.io_replay_ready",
+        "direction": "output",
+        "width": "1",
+        "parent_connection": "_inner_LoadUnit_1_io_replay_ready"
+      }
+    ]
+  },
+  {
+    "id": "X_LD_FORWARD_REPORT_1",
+    "module": "MemBlock",
+    "name": "LoadUnit1向LSQ报告完整前递",
+    "condition": "(L.io_lsq_ldin_valid && L.io_lsq_ldin_bits_rep_info_full_fwd) && (Q.io_ldu_ldin_1_valid && Q.io_ldu_ldin_1_bits_rep_info_full_fwd)",
+    "references": {
+      "L": {
+        "path": "MemBlock.inner_LoadUnit_1",
+        "module": "LoadUnit"
+      },
+      "Q": {
+        "path": "MemBlock.inner_lsq",
+        "module": "LsqWrapper"
+      }
+    },
+    "category": "common",
+    "suggested_path": [
+      "数据转发与重放",
+      "前递完成有效报告",
+      "模块间同拍交互",
+      "LoadUnit1向LSQ报告完整前递"
+    ],
+    "expected": "数据来源与byte覆盖正确性需要独立时序检查。",
+    "notes": "同拍后级有效报告直连；不以query当前mask替代，且不区分SQ/Sbuffer/Uncache是哪方供数。 full_fwd是本次请求所需字节均被转发掩码覆盖且SQ数据不无效的接口报告；不证明数据数值正确。",
+    "source": [
+      "src/main/scala/xiangshan/mem/pipeline/LoadUnit.scala:1401",
+      "build/rtl/MemBlock.sv:12220"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "io_evidence": [
+      {
+        "reference": "L.io_lsq_ldin_valid",
+        "path": "MemBlock.inner_LoadUnit_1.io_lsq_ldin_valid",
+        "direction": "output",
+        "width": "1",
+        "parent_connection": "_inner_LoadUnit_1_io_lsq_ldin_valid"
+      },
+      {
+        "reference": "L.io_lsq_ldin_bits_rep_info_full_fwd",
+        "path": "MemBlock.inner_LoadUnit_1.io_lsq_ldin_bits_rep_info_full_fwd",
+        "direction": "output",
+        "width": "1",
+        "parent_connection": "_inner_LoadUnit_1_io_lsq_ldin_bits_rep_info_full_fwd"
+      },
+      {
+        "reference": "Q.io_ldu_ldin_1_valid",
+        "path": "MemBlock.inner_lsq.io_ldu_ldin_1_valid",
+        "direction": "input",
+        "width": "1",
+        "parent_connection": "_inner_LoadUnit_1_io_lsq_ldin_valid"
+      },
+      {
+        "reference": "Q.io_ldu_ldin_1_bits_rep_info_full_fwd",
+        "path": "MemBlock.inner_lsq.io_ldu_ldin_1_bits_rep_info_full_fwd",
+        "direction": "input",
+        "width": "1",
+        "parent_connection": "_inner_LoadUnit_1_io_lsq_ldin_bits_rep_info_full_fwd"
+      }
+    ]
+  },
+  {
+    "id": "X_LD_REPLAY_INPUT_2",
+    "module": "MemBlock",
+    "name": "LoadUnit2接收LSQ重放通道2",
+    "condition": "(Q.io_replay_2_valid && Q.io_replay_2_ready) && (L.io_replay_valid && L.io_replay_ready)",
+    "references": {
+      "L": {
+        "path": "MemBlock.inner_LoadUnit_2",
+        "module": "LoadUnit"
+      },
+      "Q": {
+        "path": "MemBlock.inner_lsq",
+        "module": "LsqWrapper"
+      }
+    },
+    "category": "common",
+    "suggested_path": [
+      "数据转发与重放",
+      "队列重放交接",
+      "模块间同拍交互",
+      "LoadUnit2接收LSQ重放通道2"
+    ],
+    "expected": "匹配重放payload和队列身份。",
+    "notes": "MemBlock连接逐lane重放；事件为当前握手，不据此推断某个历史重放原因已解除。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:1003",
+      "build/rtl/MemBlock.sv:13840"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "io_evidence": [
+      {
+        "reference": "Q.io_replay_2_valid",
+        "path": "MemBlock.inner_lsq.io_replay_2_valid",
+        "direction": "output",
+        "width": "1",
+        "parent_connection": "_inner_lsq_io_replay_2_valid"
+      },
+      {
+        "reference": "Q.io_replay_2_ready",
+        "path": "MemBlock.inner_lsq.io_replay_2_ready",
+        "direction": "input",
+        "width": "1",
+        "parent_connection": "_inner_LoadUnit_2_io_replay_ready"
+      },
+      {
+        "reference": "L.io_replay_valid",
+        "path": "MemBlock.inner_LoadUnit_2.io_replay_valid",
+        "direction": "input",
+        "width": "1",
+        "parent_connection": "_inner_lsq_io_replay_2_valid"
+      },
+      {
+        "reference": "L.io_replay_ready",
+        "path": "MemBlock.inner_LoadUnit_2.io_replay_ready",
+        "direction": "output",
+        "width": "1",
+        "parent_connection": "_inner_LoadUnit_2_io_replay_ready"
+      }
+    ]
+  },
+  {
+    "id": "X_LD_FORWARD_REPORT_2",
+    "module": "MemBlock",
+    "name": "LoadUnit2向LSQ报告完整前递",
+    "condition": "(L.io_lsq_ldin_valid && L.io_lsq_ldin_bits_rep_info_full_fwd) && (Q.io_ldu_ldin_2_valid && Q.io_ldu_ldin_2_bits_rep_info_full_fwd)",
+    "references": {
+      "L": {
+        "path": "MemBlock.inner_LoadUnit_2",
+        "module": "LoadUnit"
+      },
+      "Q": {
+        "path": "MemBlock.inner_lsq",
+        "module": "LsqWrapper"
+      }
+    },
+    "category": "common",
+    "suggested_path": [
+      "数据转发与重放",
+      "前递完成有效报告",
+      "模块间同拍交互",
+      "LoadUnit2向LSQ报告完整前递"
+    ],
+    "expected": "数据来源与byte覆盖正确性需要独立时序检查。",
+    "notes": "同拍后级有效报告直连；不以query当前mask替代，且不区分SQ/Sbuffer/Uncache是哪方供数。 full_fwd是本次请求所需字节均被转发掩码覆盖且SQ数据不无效的接口报告；不证明数据数值正确。",
+    "source": [
+      "src/main/scala/xiangshan/mem/pipeline/LoadUnit.scala:1401",
+      "build/rtl/MemBlock.sv:13840"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "io_evidence": [
+      {
+        "reference": "L.io_lsq_ldin_valid",
+        "path": "MemBlock.inner_LoadUnit_2.io_lsq_ldin_valid",
+        "direction": "output",
+        "width": "1",
+        "parent_connection": "_inner_LoadUnit_2_io_lsq_ldin_valid"
+      },
+      {
+        "reference": "L.io_lsq_ldin_bits_rep_info_full_fwd",
+        "path": "MemBlock.inner_LoadUnit_2.io_lsq_ldin_bits_rep_info_full_fwd",
+        "direction": "output",
+        "width": "1",
+        "parent_connection": "_inner_LoadUnit_2_io_lsq_ldin_bits_rep_info_full_fwd"
+      },
+      {
+        "reference": "Q.io_ldu_ldin_2_valid",
+        "path": "MemBlock.inner_lsq.io_ldu_ldin_2_valid",
+        "direction": "input",
+        "width": "1",
+        "parent_connection": "_inner_LoadUnit_2_io_lsq_ldin_valid"
+      },
+      {
+        "reference": "Q.io_ldu_ldin_2_bits_rep_info_full_fwd",
+        "path": "MemBlock.inner_lsq.io_ldu_ldin_2_bits_rep_info_full_fwd",
+        "direction": "input",
+        "width": "1",
+        "parent_connection": "_inner_LoadUnit_2_io_lsq_ldin_bits_rep_info_full_fwd"
+      }
+    ]
+  },
+  {
+    "id": "X_L1PF_LOAD_REQUEST",
+    "module": "MemBlock",
+    "name": "L1预取器输出请求与LoadUnit预取输入同拍出现",
+    "condition": "(P.io_l1_req_valid) && (L.io_prefetch_req_valid)",
+    "references": {
+      "P": {
+        "path": "MemBlock.inner_l1PrefetcherOpt",
+        "module": "L1Prefetcher"
+      },
+      "L": {
+        "path": "MemBlock.inner_LoadUnit_0",
+        "module": "LoadUnit"
+      }
+    },
+    "category": "prefetch",
+    "suggested_path": [
+      "预取",
+      "预取请求分发",
+      "模块间同拍交互",
+      "L1预取器输出请求与LoadUnit预取输入同拍出现"
+    ],
+    "expected": "请求前后身份与延迟须独立检查。",
+    "notes": "两点之间有流水寄存，本条件仅是同时活动场景，绝不声称同一预取请求已穿过。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:507",
+      "src/main/scala/xiangshan/mem/MemBlock.scala:570",
+      "build/rtl/MemBlock.sv:19830"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "excluded",
+    "exclusion_reason": "流水两端同时valid不能证明同一预取请求交接；改用各端口独立事件，不纳入功能交接分母。",
+    "io_evidence": [
+      {
+        "reference": "P.io_l1_req_valid",
+        "path": "MemBlock.inner_l1PrefetcherOpt.io_l1_req_valid",
+        "direction": "output",
+        "width": "1",
+        "parent_connection": "_inner_l1PrefetcherOpt_io_l1_req_valid"
+      },
+      {
+        "reference": "L.io_prefetch_req_valid",
+        "path": "MemBlock.inner_LoadUnit_0.io_prefetch_req_valid",
+        "direction": "input",
+        "width": "1",
+        "parent_connection": "inner__17"
+      }
+    ]
+  },
+  {
+    "id": "X_VLSplitImp_MERGE_L1",
+    "module": "MemBlock",
+    "name": "向量读拆分与合并申请同拍交接（拆分口1）",
+    "condition": "(S.io_toMergeBuffer_req_valid && S.io_toMergeBuffer_req_ready) && (M.io_fromSplit_1_req_valid && M.io_fromSplit_1_req_ready)",
+    "references": {
+      "S": {
+        "path": "MemBlock.inner_vlSplit_1",
+        "module": "VLSplitImp"
+      },
+      "M": {
+        "path": "MemBlock.inner_vlMergeBuffer",
+        "module": "VLMergeBufferImp"
+      }
+    },
+    "category": "vector",
+    "suggested_path": [
+      "向量访存",
+      "向量读拆分和合并",
+      "模块间同拍交互",
+      "向量读拆分与合并申请同拍交接（拆分口1）"
+    ],
+    "expected": "检查flowNum、mask与合并项响应归属。",
+    "notes": "真实拆分口1合并申请及对应合并端口直连；load对应merge.fromSplit_1，store对应另一个merge实例的fromSplit_0。 本条件只证明直接相连的请求接口同时交接；合并器仍会按redirect取消判定筛除请求，不声称一定新分配条目。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:1636",
+      "build/rtl/MemBlock.sv:16709",
+      "src/main/scala/xiangshan/mem/vector/VMergeBuffer.scala:141–145"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "io_evidence": [
+      {
+        "reference": "S.io_toMergeBuffer_req_valid",
+        "path": "MemBlock.inner_vlSplit_1.io_toMergeBuffer_req_valid",
+        "direction": "output",
+        "width": "1",
+        "parent_connection": "_inner_vlSplit_1_io_toMergeBuffer_req_valid"
+      },
+      {
+        "reference": "S.io_toMergeBuffer_req_ready",
+        "path": "MemBlock.inner_vlSplit_1.io_toMergeBuffer_req_ready",
+        "direction": "input",
+        "width": "1",
+        "parent_connection": "_inner_vlMergeBuffer_io_fromSplit_1_req_ready"
+      },
+      {
+        "reference": "M.io_fromSplit_1_req_valid",
+        "path": "MemBlock.inner_vlMergeBuffer.io_fromSplit_1_req_valid",
+        "direction": "input",
+        "width": "1",
+        "parent_connection": "_inner_vlSplit_1_io_toMergeBuffer_req_valid"
+      },
+      {
+        "reference": "M.io_fromSplit_1_req_ready",
+        "path": "MemBlock.inner_vlMergeBuffer.io_fromSplit_1_req_ready",
+        "direction": "output",
+        "width": "1",
+        "parent_connection": "_inner_vlMergeBuffer_io_fromSplit_1_req_ready"
+      }
+    ]
+  },
+  {
+    "id": "X_VSSplitImp_MERGE_L1",
+    "module": "MemBlock",
+    "name": "向量写拆分与合并申请同拍交接（拆分口1）",
+    "condition": "(S.io_toMergeBuffer_req_valid && S.io_toMergeBuffer_req_ready) && (M.io_fromSplit_0_req_valid && M.io_fromSplit_0_req_ready)",
+    "references": {
+      "S": {
+        "path": "MemBlock.inner_vsSplit_1",
+        "module": "VSSplitImp"
+      },
+      "M": {
+        "path": "MemBlock.inner_vsMergeBuffer_1",
+        "module": "VSMergeBufferImp"
+      }
+    },
+    "category": "vector",
+    "suggested_path": [
+      "向量访存",
+      "向量写拆分和合并",
+      "模块间同拍交互",
+      "向量写拆分与合并申请同拍交接（拆分口1）"
+    ],
+    "expected": "检查flowNum、mask与合并项响应归属。",
+    "notes": "真实拆分口1合并申请及对应合并端口直连；load对应merge.fromSplit_1，store对应另一个merge实例的fromSplit_0。 本条件只证明直接相连的请求接口同时交接；合并器仍会按redirect取消判定筛除请求，不声称一定新分配条目。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:1615",
+      "build/rtl/MemBlock.sv:17136",
+      "src/main/scala/xiangshan/mem/vector/VMergeBuffer.scala:141–145"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "io_evidence": [
+      {
+        "reference": "S.io_toMergeBuffer_req_valid",
+        "path": "MemBlock.inner_vsSplit_1.io_toMergeBuffer_req_valid",
+        "direction": "output",
+        "width": "1",
+        "parent_connection": "_inner_vsSplit_1_io_toMergeBuffer_req_valid"
+      },
+      {
+        "reference": "S.io_toMergeBuffer_req_ready",
+        "path": "MemBlock.inner_vsSplit_1.io_toMergeBuffer_req_ready",
+        "direction": "input",
+        "width": "1",
+        "parent_connection": "_inner_vsMergeBuffer_1_io_fromSplit_0_req_ready"
+      },
+      {
+        "reference": "M.io_fromSplit_0_req_valid",
+        "path": "MemBlock.inner_vsMergeBuffer_1.io_fromSplit_0_req_valid",
+        "direction": "input",
+        "width": "1",
+        "parent_connection": "_inner_vsSplit_1_io_toMergeBuffer_req_valid"
+      },
+      {
+        "reference": "M.io_fromSplit_0_req_ready",
+        "path": "MemBlock.inner_vsMergeBuffer_1.io_fromSplit_0_req_ready",
+        "direction": "output",
+        "width": "1",
+        "parent_connection": "_inner_vsMergeBuffer_1_io_fromSplit_0_req_ready"
+      }
+    ]
+  }
+]

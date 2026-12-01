@@ -1,0 +1,646 @@
+[
+  {
+    "id": "STD-05_01_0_0_0",
+    "changes": {
+      "name": "接收SQ索引回绕标志flag=0的数据请求",
+      "notes": "当前已接收输入的SQ索引flag取值为0，不是本拍发生指针回绕事件；value与flag均应原样传递。"
+    }
+  },
+  {
+    "id": "STD-05_01_0_0_1",
+    "changes": {
+      "name": "接收SQ索引回绕标志flag=1的数据请求",
+      "notes": "当前已接收输入的SQ索引flag取值为1，不是本拍发生指针回绕事件；value与flag均应原样传递。"
+    }
+  },
+  {
+    "id": "TOP_LD_WB_0",
+    "changes": {
+      "notes": "顶层读写回口0在LoadUnit_0和AtomicsUnit结果之间选择，valid只证明共享出口发布有效结果，不单独证明普通标量load完成。 无ready，不能补造握手；MemBlock.scala:523–552。"
+    }
+  },
+  {
+    "id": "TOP_LD_WB_1",
+    "changes": {
+      "notes": "顶层读写回口1在LoadUnit_1和LoadMisalignBuffer结果之间选择，valid只证明共享出口发布有效结果，不单独证明来自普通LoadUnit。 无ready，不能补造握手；MemBlock.scala:523–552。"
+    }
+  },
+  {
+    "id": "TOP_LD_WB_2",
+    "changes": {
+      "notes": "顶层读写回口2由LoadUnit_2结果连接；valid只证明有效结果，操作类别、数据和异常由独立检查确认。 无ready，不能补造握手；MemBlock.scala:523–552。"
+    }
+  },
+  {
+    "id": "L1PF-LOCAL-OFF-L0",
+    "changes": {
+      "capture_conditions": [
+        {
+          "scope": "I10",
+          "instance": "MemBlock.inner_l1PrefetcherOpt",
+          "expression": "!MemBlock.reset && !MemBlock.inner_l1PrefetcherOpt.reset && (!MemBlock.inner_l1PrefetcherOpt.reset && (MemBlock.inner_l1PrefetcherOpt.io_enable && !MemBlock.inner_l1PrefetcherOpt.pf_ctrl_enable && MemBlock.inner_l1PrefetcherOpt.io_ld_in_0_valid))"
+        }
+      ]
+    }
+  },
+  {
+    "id": "L1PF-LOCAL-OFF-L1",
+    "changes": {
+      "capture_conditions": [
+        {
+          "scope": "I10",
+          "instance": "MemBlock.inner_l1PrefetcherOpt",
+          "expression": "!MemBlock.reset && !MemBlock.inner_l1PrefetcherOpt.reset && (!MemBlock.inner_l1PrefetcherOpt.reset && (MemBlock.inner_l1PrefetcherOpt.io_enable && !MemBlock.inner_l1PrefetcherOpt.pf_ctrl_enable && MemBlock.inner_l1PrefetcherOpt.io_ld_in_1_valid))"
+        }
+      ]
+    }
+  },
+  {
+    "id": "L1PF-LOCAL-OFF-L2",
+    "changes": {
+      "capture_conditions": [
+        {
+          "scope": "I10",
+          "instance": "MemBlock.inner_l1PrefetcherOpt",
+          "expression": "!MemBlock.reset && !MemBlock.inner_l1PrefetcherOpt.reset && (!MemBlock.inner_l1PrefetcherOpt.reset && (MemBlock.inner_l1PrefetcherOpt.io_enable && !MemBlock.inner_l1PrefetcherOpt.pf_ctrl_enable && MemBlock.inner_l1PrefetcherOpt.io_ld_in_2_valid))"
+        }
+      ]
+    }
+  },
+  {
+    "id": "L1PF-STRIDE-L0-EN0",
+    "changes": {
+      "capture_conditions": [
+        {
+          "scope": "I10",
+          "instance": "MemBlock.inner_l1PrefetcherOpt",
+          "expression": "!MemBlock.reset && !MemBlock.inner_l1PrefetcherOpt.reset && (!MemBlock.inner_l1PrefetcherOpt.reset && (MemBlock.inner_l1PrefetcherOpt.stride_train_0_valid && MemBlock.inner_l1PrefetcherOpt.io_enable == 0))"
+        }
+      ]
+    }
+  },
+  {
+    "id": "L1PF-STRIDE-L0-EN1",
+    "changes": {
+      "capture_conditions": [
+        {
+          "scope": "I10",
+          "instance": "MemBlock.inner_l1PrefetcherOpt",
+          "expression": "!MemBlock.reset && !MemBlock.inner_l1PrefetcherOpt.reset && (!MemBlock.inner_l1PrefetcherOpt.reset && (MemBlock.inner_l1PrefetcherOpt.stride_train_0_valid && MemBlock.inner_l1PrefetcherOpt.io_enable == 1))"
+        }
+      ]
+    }
+  },
+  {
+    "id": "L1PF-STRIDE-L1-EN0",
+    "changes": {
+      "capture_conditions": [
+        {
+          "scope": "I10",
+          "instance": "MemBlock.inner_l1PrefetcherOpt",
+          "expression": "!MemBlock.reset && !MemBlock.inner_l1PrefetcherOpt.reset && (!MemBlock.inner_l1PrefetcherOpt.reset && (MemBlock.inner_l1PrefetcherOpt.stride_train_1_valid && MemBlock.inner_l1PrefetcherOpt.io_enable == 0))"
+        }
+      ]
+    }
+  },
+  {
+    "id": "L1PF-STRIDE-L1-EN1",
+    "changes": {
+      "capture_conditions": [
+        {
+          "scope": "I10",
+          "instance": "MemBlock.inner_l1PrefetcherOpt",
+          "expression": "!MemBlock.reset && !MemBlock.inner_l1PrefetcherOpt.reset && (!MemBlock.inner_l1PrefetcherOpt.reset && (MemBlock.inner_l1PrefetcherOpt.stride_train_1_valid && MemBlock.inner_l1PrefetcherOpt.io_enable == 1))"
+        }
+      ]
+    }
+  },
+  {
+    "id": "L1PF-STRIDE-L2-EN0",
+    "changes": {
+      "capture_conditions": [
+        {
+          "scope": "I10",
+          "instance": "MemBlock.inner_l1PrefetcherOpt",
+          "expression": "!MemBlock.reset && !MemBlock.inner_l1PrefetcherOpt.reset && (!MemBlock.inner_l1PrefetcherOpt.reset && (MemBlock.inner_l1PrefetcherOpt.stride_train_2_valid && MemBlock.inner_l1PrefetcherOpt.io_enable == 0))"
+        }
+      ]
+    }
+  },
+  {
+    "id": "L1PF-STRIDE-L2-EN1",
+    "changes": {
+      "capture_conditions": [
+        {
+          "scope": "I10",
+          "instance": "MemBlock.inner_l1PrefetcherOpt",
+          "expression": "!MemBlock.reset && !MemBlock.inner_l1PrefetcherOpt.reset && (!MemBlock.inner_l1PrefetcherOpt.reset && (MemBlock.inner_l1PrefetcherOpt.stride_train_2_valid && MemBlock.inner_l1PrefetcherOpt.io_enable == 1))"
+        }
+      ]
+    }
+  },
+  {
+    "id": "TLB-L0-AF_LD",
+    "changes": {
+      "name": "通道 0 有效响应报告 读访问故障"
+    }
+  },
+  {
+    "id": "TLB-L0-AF_ST",
+    "changes": {
+      "name": "通道 0 有效响应报告 写访问故障"
+    }
+  },
+  {
+    "id": "TLB-L0-GPF_LD",
+    "changes": {
+      "name": "通道 0 有效响应报告 读客户机页故障"
+    }
+  },
+  {
+    "id": "TLB-L0-GPF_ST",
+    "changes": {
+      "name": "通道 0 有效响应报告 写客户机页故障"
+    }
+  },
+  {
+    "id": "TLB-L0-PF_LD",
+    "changes": {
+      "name": "通道 0 有效响应报告 读页故障"
+    }
+  },
+  {
+    "id": "TLB-L0-PF_ST",
+    "changes": {
+      "name": "通道 0 有效响应报告 写页故障"
+    }
+  },
+  {
+    "id": "TLB-L1-AF_LD",
+    "changes": {
+      "name": "通道 1 有效响应报告 读访问故障"
+    }
+  },
+  {
+    "id": "TLB-L1-GPF_LD",
+    "changes": {
+      "name": "通道 1 有效响应报告 读客户机页故障"
+    }
+  },
+  {
+    "id": "TLB-L1-PF_LD",
+    "changes": {
+      "name": "通道 1 有效响应报告 读页故障"
+    }
+  },
+  {
+    "id": "TLB-L2-AF_LD",
+    "changes": {
+      "name": "通道 2 有效响应报告 读访问故障"
+    }
+  },
+  {
+    "id": "TLB-L2-GPF_LD",
+    "changes": {
+      "name": "通道 2 有效响应报告 读客户机页故障"
+    }
+  },
+  {
+    "id": "TLB-L2-PF_LD",
+    "changes": {
+      "name": "通道 2 有效响应报告 读页故障"
+    }
+  },
+  {
+    "id": "VSM-EXIN-L0-B15",
+    "changes": {
+      "name": "元素反馈带异常：写页故障（通道 0）"
+    }
+  },
+  {
+    "id": "VSM-EXIN-L0-B19",
+    "changes": {
+      "name": "元素反馈带异常：硬件错误（通道 0）"
+    }
+  },
+  {
+    "id": "VSM-EXIN-L0-B23",
+    "changes": {
+      "name": "元素反馈带异常：写客户机页故障（通道 0）"
+    }
+  },
+  {
+    "id": "VSM-EXIN-L0-B3",
+    "changes": {
+      "name": "元素反馈带异常：断点（通道 0）"
+    }
+  },
+  {
+    "id": "VSM-EXIN-L0-B6",
+    "changes": {
+      "name": "元素反馈带异常：写地址未对齐（通道 0）"
+    }
+  },
+  {
+    "id": "VSM-EXIN-L0-B7",
+    "changes": {
+      "name": "元素反馈带异常：写访问故障（通道 0）"
+    }
+  },
+  {
+    "id": "VSM-EXOUT-L0-B19",
+    "changes": {
+      "name": "写回异常：硬件错误（通道 0）"
+    }
+  },
+  {
+    "id": "VSM-EXOUT-L0-B23",
+    "changes": {
+      "name": "写回异常：写客户机页故障（通道 0）"
+    }
+  },
+  {
+    "id": "VSM-EXOUT-L0-B3",
+    "changes": {
+      "name": "写回异常：断点（通道 0）"
+    }
+  },
+  {
+    "id": "VSM-EXOUT-L0-B6",
+    "changes": {
+      "name": "写回异常：写地址未对齐（通道 0）"
+    }
+  },
+  {
+    "id": "VSM-EXOUT-L0-B7",
+    "changes": {
+      "name": "写回异常：写访问故障（通道 0）"
+    }
+  },
+  {
+    "id": "VLM-EXIN-L0-B13",
+    "changes": {
+      "name": "元素反馈带异常：读页故障（通道 0）"
+    }
+  },
+  {
+    "id": "VLM-EXIN-L0-B19",
+    "changes": {
+      "name": "元素反馈带异常：硬件错误（通道 0）"
+    }
+  },
+  {
+    "id": "VLM-EXIN-L0-B21",
+    "changes": {
+      "name": "元素反馈带异常：读客户机页故障（通道 0）"
+    }
+  },
+  {
+    "id": "VLM-EXIN-L0-B3",
+    "changes": {
+      "name": "元素反馈带异常：断点（通道 0）"
+    }
+  },
+  {
+    "id": "VLM-EXIN-L0-B4",
+    "changes": {
+      "name": "元素反馈带异常：读地址未对齐（通道 0）"
+    }
+  },
+  {
+    "id": "VLM-EXIN-L0-B5",
+    "changes": {
+      "name": "元素反馈带异常：读访问故障（通道 0）"
+    }
+  },
+  {
+    "id": "VLM-EXIN-L1-B13",
+    "changes": {
+      "name": "元素反馈带异常：读页故障（通道 1）"
+    }
+  },
+  {
+    "id": "VLM-EXIN-L1-B19",
+    "changes": {
+      "name": "元素反馈带异常：硬件错误（通道 1）"
+    }
+  },
+  {
+    "id": "VLM-EXIN-L1-B21",
+    "changes": {
+      "name": "元素反馈带异常：读客户机页故障（通道 1）"
+    }
+  },
+  {
+    "id": "VLM-EXIN-L1-B3",
+    "changes": {
+      "name": "元素反馈带异常：断点（通道 1）"
+    }
+  },
+  {
+    "id": "VLM-EXIN-L1-B4",
+    "changes": {
+      "name": "元素反馈带异常：读地址未对齐（通道 1）"
+    }
+  },
+  {
+    "id": "VLM-EXIN-L1-B5",
+    "changes": {
+      "name": "元素反馈带异常：读访问故障（通道 1）"
+    }
+  },
+  {
+    "id": "VLM-EXIN-L2-B13",
+    "changes": {
+      "name": "元素反馈带异常：读页故障（通道 2）"
+    }
+  },
+  {
+    "id": "VLM-EXIN-L2-B19",
+    "changes": {
+      "name": "元素反馈带异常：硬件错误（通道 2）"
+    }
+  },
+  {
+    "id": "VLM-EXIN-L2-B21",
+    "changes": {
+      "name": "元素反馈带异常：读客户机页故障（通道 2）"
+    }
+  },
+  {
+    "id": "VLM-EXIN-L2-B3",
+    "changes": {
+      "name": "元素反馈带异常：断点（通道 2）"
+    }
+  },
+  {
+    "id": "VLM-EXIN-L2-B4",
+    "changes": {
+      "name": "元素反馈带异常：读地址未对齐（通道 2）"
+    }
+  },
+  {
+    "id": "VLM-EXIN-L2-B5",
+    "changes": {
+      "name": "元素反馈带异常：读访问故障（通道 2）"
+    }
+  },
+  {
+    "id": "VLM-EXOUT-L0-B19",
+    "changes": {
+      "name": "写回异常：硬件错误（通道 0）"
+    }
+  },
+  {
+    "id": "VLM-EXOUT-L0-B21",
+    "changes": {
+      "name": "写回异常：读客户机页故障（通道 0）"
+    }
+  },
+  {
+    "id": "VLM-EXOUT-L0-B3",
+    "changes": {
+      "name": "写回异常：断点（通道 0）"
+    }
+  },
+  {
+    "id": "VLM-EXOUT-L0-B4",
+    "changes": {
+      "name": "写回异常：读地址未对齐（通道 0）"
+    }
+  },
+  {
+    "id": "VLM-EXOUT-L0-B5",
+    "changes": {
+      "name": "写回异常：读访问故障（通道 0）"
+    }
+  },
+  {
+    "id": "VLM-EXOUT-L1-B19",
+    "changes": {
+      "name": "写回异常：硬件错误（通道 1）"
+    }
+  },
+  {
+    "id": "VLM-EXOUT-L1-B21",
+    "changes": {
+      "name": "写回异常：读客户机页故障（通道 1）"
+    }
+  },
+  {
+    "id": "VLM-EXOUT-L1-B3",
+    "changes": {
+      "name": "写回异常：断点（通道 1）"
+    }
+  },
+  {
+    "id": "VLM-EXOUT-L1-B4",
+    "changes": {
+      "name": "写回异常：读地址未对齐（通道 1）"
+    }
+  },
+  {
+    "id": "VLM-EXOUT-L1-B5",
+    "changes": {
+      "name": "写回异常：读访问故障（通道 1）"
+    }
+  },
+  {
+    "id": "VSEG-TLB-af_ld",
+    "changes": {
+      "name": "非 miss 翻译响应带 读访问故障"
+    }
+  },
+  {
+    "id": "VSEG-TLB-af_st",
+    "changes": {
+      "name": "非 miss 翻译响应带 写访问故障"
+    }
+  },
+  {
+    "id": "VSEG-TLB-gpf_ld",
+    "changes": {
+      "name": "非 miss 翻译响应带 读客户机页故障"
+    }
+  },
+  {
+    "id": "VSEG-TLB-gpf_st",
+    "changes": {
+      "name": "非 miss 翻译响应带 写客户机页故障"
+    }
+  },
+  {
+    "id": "VSEG-TLB-pf_st",
+    "changes": {
+      "name": "非 miss 翻译响应带 写页故障"
+    }
+  },
+  {
+    "id": "VSEG-EXOUT-13",
+    "changes": {
+      "name": "分段写回带异常：读页故障"
+    }
+  },
+  {
+    "id": "VSEG-EXOUT-15",
+    "changes": {
+      "name": "分段写回带异常：写页故障"
+    }
+  },
+  {
+    "id": "VSEG-EXOUT-21",
+    "changes": {
+      "name": "分段写回带异常：读客户机页故障"
+    }
+  },
+  {
+    "id": "VSEG-EXOUT-23",
+    "changes": {
+      "name": "分段写回带异常：写客户机页故障"
+    }
+  },
+  {
+    "id": "VSEG-EXOUT-3",
+    "changes": {
+      "name": "分段写回带异常：断点"
+    }
+  },
+  {
+    "id": "VSEG-EXOUT-5",
+    "changes": {
+      "name": "分段写回带异常：读访问故障"
+    }
+  },
+  {
+    "id": "VSEG-EXOUT-7",
+    "changes": {
+      "name": "分段写回带异常：写访问故障"
+    }
+  },
+  {
+    "id": "VFOF-FB-L0-E13",
+    "changes": {
+      "name": "长度反馈带异常：读页故障（通道 0）"
+    }
+  },
+  {
+    "id": "VFOF-FB-L0-E19",
+    "changes": {
+      "name": "长度反馈带异常：硬件错误（通道 0）"
+    }
+  },
+  {
+    "id": "VFOF-FB-L0-E21",
+    "changes": {
+      "name": "长度反馈带异常：读客户机页故障（通道 0）"
+    }
+  },
+  {
+    "id": "VFOF-FB-L0-E3",
+    "changes": {
+      "name": "长度反馈带异常：断点（通道 0）"
+    }
+  },
+  {
+    "id": "VFOF-FB-L0-E4",
+    "changes": {
+      "name": "长度反馈带异常：读地址未对齐（通道 0）"
+    }
+  },
+  {
+    "id": "VFOF-FB-L0-E5",
+    "changes": {
+      "name": "长度反馈带异常：读访问故障（通道 0）"
+    }
+  },
+  {
+    "id": "VFOF-FB-L1-E13",
+    "changes": {
+      "name": "长度反馈带异常：读页故障（通道 1）"
+    }
+  },
+  {
+    "id": "VFOF-FB-L1-E19",
+    "changes": {
+      "name": "长度反馈带异常：硬件错误（通道 1）"
+    }
+  },
+  {
+    "id": "VFOF-FB-L1-E21",
+    "changes": {
+      "name": "长度反馈带异常：读客户机页故障（通道 1）"
+    }
+  },
+  {
+    "id": "VFOF-FB-L1-E3",
+    "changes": {
+      "name": "长度反馈带异常：断点（通道 1）"
+    }
+  },
+  {
+    "id": "VFOF-FB-L1-E4",
+    "changes": {
+      "name": "长度反馈带异常：读地址未对齐（通道 1）"
+    }
+  },
+  {
+    "id": "VFOF-FB-L1-E5",
+    "changes": {
+      "name": "长度反馈带异常：读访问故障（通道 1）"
+    }
+  },
+  {
+    "id": "L1PF-TLB-af_ld",
+    "changes": {
+      "name": "收到翻译故障：读访问故障"
+    }
+  },
+  {
+    "id": "L1PF-TLB-gpf_ld",
+    "changes": {
+      "name": "收到翻译故障：读客户机页故障"
+    }
+  },
+  {
+    "id": "L1PF-TLB-pf_ld",
+    "changes": {
+      "name": "收到翻译故障：读页故障"
+    }
+  },
+  {
+    "id": "SMS-TLB-af_ld",
+    "changes": {
+      "name": "收到翻译故障：读访问故障"
+    }
+  },
+  {
+    "id": "SMS-TLB-gpf_ld",
+    "changes": {
+      "name": "收到翻译故障：读客户机页故障"
+    }
+  },
+  {
+    "id": "SMS-TLB-pf_ld",
+    "changes": {
+      "name": "收到翻译故障：读页故障"
+    }
+  },
+  {
+    "id": "TLB-L3-AF_LD",
+    "changes": {
+      "name": "通道 3 有效响应报告 读访问故障"
+    }
+  },
+  {
+    "id": "TLB-L3-GPF_LD",
+    "changes": {
+      "name": "通道 3 有效响应报告 读客户机页故障"
+    }
+  },
+  {
+    "id": "TLB-L3-PF_LD",
+    "changes": {
+      "name": "通道 3 有效响应报告 读页故障"
+    }
+  }
+]

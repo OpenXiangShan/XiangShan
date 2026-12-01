@@ -41,6 +41,12 @@
 | [V2 StoreQueue 测试点与功能覆盖模型](storequeue_testpoints_and_functional_coverage.md) | 测试点、功能覆盖、coverpoint、cross、protocol-negative、异常、forwarding、NC、MMIO、CBO、MAB、cross-page、vector、redirect、已知缺陷 | StoreQueue 的接口组合和内部状态/FSM 触发路径 | 定义测试场景与 coverage sample/bins；不实现 UVM/covergroup，也不把未支持路径或已知 RTL 缺陷计入正向功能覆盖。 |
 | [V2 MemBlock 子模块交互黑盒测试点与功能覆盖模型](memblock_submodule_interaction_testpoints.md) | MemBlock、子模块清单、黑盒交互、request/response、posted、Valid sideband、valid/ready、LSQ、DCache、Uncache、共享 xbar、TLB/PTW、PMP、Sbuffer、MAB、向量、Atomics、预取、WB 端口、BEU error、redirect、WFI、MBIST、功能覆盖 | 当前 V2 生成 RTL 的模块间请求、响应、仲裁、背压、取消和错误交互 | 只描述模块边界行为和可观测测试点；不展开 RAM/CAM/状态机等内部实现；当前配置与参数化变体分开统计，静态实例与动态 coverage 分离。 |
 
+## 一级模块 IO 特性专题
+
+| 文档 | 关键词 | 覆盖模块 | 入口信号 | 关联文档 |
+|---|---|---|---|---|
+| [MemBlock 一级模块 IO 特性与分层测试点](flows/memblock_io_feature_testpoints/README.md) | 一级模块、生成 Verilog 准则、IO condition、确认范围24模块、向量与预取独立、双视角、LSQ生命周期四职责、同功能多边界观察归并、最多五级测试点 | 用户确认的24份模块文档；TLB变体合并，额外展开LoadQueue/StoreQueue；2026-11-30正式树2379叶，2417观察 | MemBlock 顶层及一级实例端口；以专题 RTL inventory/bindings 固定来源；当前审计见lifecycle_static_audit | MemBlock 子模块交互黑盒分析、LSQ、向量、翻译及缓存相关 flow |
+
 ## 维护规则
 
 向量访存 flow 还覆盖 `vecWen`、`v0Wen`、`vlWen`、`ldest`、`pdest` 的 Decode 派生和

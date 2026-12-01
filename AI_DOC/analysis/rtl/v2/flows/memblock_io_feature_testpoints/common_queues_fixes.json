@@ -1,0 +1,2299 @@
+[
+  {
+    "id": "SB-01_01_0_0_0",
+    "changes": {
+      "name": "接收一个store片段或抑制写入片段",
+      "notes": "vecValid=0表示此片段不实际写字节；也可由标量异常导致，不能统称无效向量。StoreQueue.scala:1261、1321–1333；Sbuffer.scala:471–481。"
+    }
+  },
+  {
+    "id": "SB-01_01_1_0_0",
+    "changes": {
+      "name": "接收一个store片段或抑制写入片段",
+      "notes": "vecValid=0表示此片段不实际写字节；也可由标量异常导致，不能统称无效向量。StoreQueue.scala:1261、1321–1333；Sbuffer.scala:471–481。"
+    }
+  },
+  {
+    "id": "LSQ-01_01_0_0_0",
+    "changes": {
+      "name": "分配入口0提出load队列项申请",
+      "notes": "needAlloc[0]选择LQ、needAlloc[1]选择SQ；只记录有效分配申请，redirect可能取消申请，不能直接称为完成分配。当前RTL没有enq.canAccept端口。"
+    }
+  },
+  {
+    "id": "LSQ-01_01_1_0_0",
+    "changes": {
+      "name": "分配入口1提出load队列项申请",
+      "notes": "needAlloc[0]选择LQ、needAlloc[1]选择SQ；只记录有效分配申请，redirect可能取消申请，不能直接称为完成分配。当前RTL没有enq.canAccept端口。"
+    }
+  },
+  {
+    "id": "LSQ-01_01_2_0_0",
+    "changes": {
+      "name": "分配入口2提出load队列项申请",
+      "notes": "needAlloc[0]选择LQ、needAlloc[1]选择SQ；只记录有效分配申请，redirect可能取消申请，不能直接称为完成分配。当前RTL没有enq.canAccept端口。"
+    }
+  },
+  {
+    "id": "LSQ-01_01_3_0_0",
+    "changes": {
+      "name": "分配入口3提出load队列项申请",
+      "notes": "needAlloc[0]选择LQ、needAlloc[1]选择SQ；只记录有效分配申请，redirect可能取消申请，不能直接称为完成分配。当前RTL没有enq.canAccept端口。"
+    }
+  },
+  {
+    "id": "LSQ-01_01_4_0_0",
+    "changes": {
+      "name": "分配入口4提出load队列项申请",
+      "notes": "needAlloc[0]选择LQ、needAlloc[1]选择SQ；只记录有效分配申请，redirect可能取消申请，不能直接称为完成分配。当前RTL没有enq.canAccept端口。"
+    }
+  },
+  {
+    "id": "LSQ-01_01_5_0_0",
+    "changes": {
+      "name": "分配入口5提出load队列项申请",
+      "notes": "needAlloc[0]选择LQ、needAlloc[1]选择SQ；只记录有效分配申请，redirect可能取消申请，不能直接称为完成分配。当前RTL没有enq.canAccept端口。"
+    }
+  },
+  {
+    "id": "LSQ-01_02_0_0_0",
+    "changes": {
+      "name": "分配入口0提出store队列项申请",
+      "notes": "needAlloc[0]选择LQ、needAlloc[1]选择SQ；只记录有效分配申请，redirect可能取消申请，不能直接称为完成分配。当前RTL没有enq.canAccept端口。"
+    }
+  },
+  {
+    "id": "LSQ-01_02_1_0_0",
+    "changes": {
+      "name": "分配入口1提出store队列项申请",
+      "notes": "needAlloc[0]选择LQ、needAlloc[1]选择SQ；只记录有效分配申请，redirect可能取消申请，不能直接称为完成分配。当前RTL没有enq.canAccept端口。"
+    }
+  },
+  {
+    "id": "LSQ-01_02_2_0_0",
+    "changes": {
+      "name": "分配入口2提出store队列项申请",
+      "notes": "needAlloc[0]选择LQ、needAlloc[1]选择SQ；只记录有效分配申请，redirect可能取消申请，不能直接称为完成分配。当前RTL没有enq.canAccept端口。"
+    }
+  },
+  {
+    "id": "LSQ-01_02_3_0_0",
+    "changes": {
+      "name": "分配入口3提出store队列项申请",
+      "notes": "needAlloc[0]选择LQ、needAlloc[1]选择SQ；只记录有效分配申请，redirect可能取消申请，不能直接称为完成分配。当前RTL没有enq.canAccept端口。"
+    }
+  },
+  {
+    "id": "LSQ-01_02_4_0_0",
+    "changes": {
+      "name": "分配入口4提出store队列项申请",
+      "notes": "needAlloc[0]选择LQ、needAlloc[1]选择SQ；只记录有效分配申请，redirect可能取消申请，不能直接称为完成分配。当前RTL没有enq.canAccept端口。"
+    }
+  },
+  {
+    "id": "LSQ-01_02_5_0_0",
+    "changes": {
+      "name": "分配入口5提出store队列项申请",
+      "notes": "needAlloc[0]选择LQ、needAlloc[1]选择SQ；只记录有效分配申请，redirect可能取消申请，不能直接称为完成分配。当前RTL没有enq.canAccept端口。"
+    }
+  },
+  {
+    "id": "LSQ-02",
+    "changes": {
+      "name": "同拍至少两路提出队列分配申请",
+      "notes": "每路valid与自身needAlloc非零同时成立；不声称redirect下仍完成实际分配。"
+    }
+  },
+  {
+    "id": "LSQ-04_01_0_0_0",
+    "changes": {
+      "name": "load报告口0携带重放原因：较老store地址尚未就绪",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LSQ-04_01_0_1_0",
+    "changes": {
+      "name": "load报告口0携带重放原因：地址翻译未命中",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LSQ-04_01_0_2_0",
+    "changes": {
+      "name": "load报告口0携带重放原因：store转发数据尚未就绪",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LSQ-04_01_0_3_0",
+    "changes": {
+      "name": "load报告口0携带重放原因：Cache请求需要重试",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LSQ-04_01_0_4_0",
+    "changes": {
+      "name": "load报告口0携带重放原因：Cache数据缺失",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LSQ-04_01_0_5_0",
+    "changes": {
+      "name": "load报告口0携带重放原因：Cache路预测失败",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LSQ-04_01_0_6_0",
+    "changes": {
+      "name": "load报告口0携带重放原因：Cache存储体冲突",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LSQ-04_01_0_7_0",
+    "changes": {
+      "name": "load报告口0携带重放原因：读读顺序队列拒绝",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LSQ-04_01_0_8_0",
+    "changes": {
+      "name": "load报告口0携带重放原因：读写顺序队列拒绝",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LSQ-04_01_0_9_0",
+    "changes": {
+      "name": "load报告口0携带重放原因：store与load次序冲突",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LSQ-04_01_0_10_0",
+    "changes": {
+      "name": "load报告口0携带重放原因：未对齐缓冲暂时不能接收",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LSQ-04_01_1_0_0",
+    "changes": {
+      "name": "load报告口1携带重放原因：较老store地址尚未就绪",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LSQ-04_01_1_1_0",
+    "changes": {
+      "name": "load报告口1携带重放原因：地址翻译未命中",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LSQ-04_01_1_2_0",
+    "changes": {
+      "name": "load报告口1携带重放原因：store转发数据尚未就绪",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LSQ-04_01_1_3_0",
+    "changes": {
+      "name": "load报告口1携带重放原因：Cache请求需要重试",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LSQ-04_01_1_4_0",
+    "changes": {
+      "name": "load报告口1携带重放原因：Cache数据缺失",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LSQ-04_01_1_5_0",
+    "changes": {
+      "name": "load报告口1携带重放原因：Cache路预测失败",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LSQ-04_01_1_6_0",
+    "changes": {
+      "name": "load报告口1携带重放原因：Cache存储体冲突",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LSQ-04_01_1_7_0",
+    "changes": {
+      "name": "load报告口1携带重放原因：读读顺序队列拒绝",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LSQ-04_01_1_8_0",
+    "changes": {
+      "name": "load报告口1携带重放原因：读写顺序队列拒绝",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LSQ-04_01_1_9_0",
+    "changes": {
+      "name": "load报告口1携带重放原因：store与load次序冲突",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LSQ-04_01_1_10_0",
+    "changes": {
+      "name": "load报告口1携带重放原因：未对齐缓冲暂时不能接收",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LSQ-04_01_2_0_0",
+    "changes": {
+      "name": "load报告口2携带重放原因：较老store地址尚未就绪",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LSQ-04_01_2_1_0",
+    "changes": {
+      "name": "load报告口2携带重放原因：地址翻译未命中",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LSQ-04_01_2_2_0",
+    "changes": {
+      "name": "load报告口2携带重放原因：store转发数据尚未就绪",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LSQ-04_01_2_3_0",
+    "changes": {
+      "name": "load报告口2携带重放原因：Cache请求需要重试",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LSQ-04_01_2_4_0",
+    "changes": {
+      "name": "load报告口2携带重放原因：Cache数据缺失",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LSQ-04_01_2_5_0",
+    "changes": {
+      "name": "load报告口2携带重放原因：Cache路预测失败",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LSQ-04_01_2_6_0",
+    "changes": {
+      "name": "load报告口2携带重放原因：Cache存储体冲突",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LSQ-04_01_2_7_0",
+    "changes": {
+      "name": "load报告口2携带重放原因：读读顺序队列拒绝",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LSQ-04_01_2_8_0",
+    "changes": {
+      "name": "load报告口2携带重放原因：读写顺序队列拒绝",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LSQ-04_01_2_9_0",
+    "changes": {
+      "name": "load报告口2携带重放原因：store与load次序冲突",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LSQ-04_01_2_10_0",
+    "changes": {
+      "name": "load报告口2携带重放原因：未对齐缓冲暂时不能接收",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LSQ-05_01_0_0_0",
+    "changes": {
+      "name": "接收store地址回填口0报告"
+    }
+  },
+  {
+    "id": "LSQ-05_01_1_0_0",
+    "changes": {
+      "name": "接收store地址回填口1报告"
+    }
+  },
+  {
+    "id": "LSQ-05_02_0_0_0",
+    "changes": {
+      "name": "接收store字节掩码回填口0报告"
+    }
+  },
+  {
+    "id": "LSQ-05_02_1_0_0",
+    "changes": {
+      "name": "接收store字节掩码回填口1报告"
+    }
+  },
+  {
+    "id": "LSQ-05_03_0_0_0",
+    "changes": {
+      "name": "接收store数据回填口0报告"
+    }
+  },
+  {
+    "id": "LSQ-05_03_1_0_0",
+    "changes": {
+      "name": "接收store数据回填口1报告"
+    }
+  },
+  {
+    "id": "LSQ-08_01_0_0_0",
+    "changes": {
+      "name": "store与load顺序查询被接收"
+    }
+  },
+  {
+    "id": "LSQ-08_01_1_0_0",
+    "changes": {
+      "name": "store与load顺序查询被接收"
+    }
+  },
+  {
+    "id": "LSQ-08_01_2_0_0",
+    "changes": {
+      "name": "store与load顺序查询被接收"
+    }
+  },
+  {
+    "id": "LSQ-08_02_0_0_0",
+    "changes": {
+      "name": "load与load顺序查询被接收"
+    }
+  },
+  {
+    "id": "LSQ-08_02_1_0_0",
+    "changes": {
+      "name": "load与load顺序查询被接收"
+    }
+  },
+  {
+    "id": "LSQ-08_02_2_0_0",
+    "changes": {
+      "name": "load与load顺序查询被接收"
+    }
+  },
+  {
+    "id": "LSQ-09_01_0_0_0",
+    "changes": {
+      "name": "发布store与load顺序回滚"
+    }
+  },
+  {
+    "id": "LSQ-09_01_1_0_0",
+    "changes": {
+      "name": "发布store与load顺序回滚"
+    }
+  },
+  {
+    "id": "LSQ-09_02_0_0_0",
+    "changes": {
+      "name": "读读查询响应要求重新取指令"
+    }
+  },
+  {
+    "id": "LSQ-09_02_1_0_0",
+    "changes": {
+      "name": "读读查询响应要求重新取指令"
+    }
+  },
+  {
+    "id": "LSQ-09_02_2_0_0",
+    "changes": {
+      "name": "读读查询响应要求重新取指令"
+    }
+  },
+  {
+    "id": "LSQ-10_01_0_0_0",
+    "changes": {
+      "name": "store片段被Sbuffer接收",
+      "notes": "包含标量或向量片段；vecValid=0时不实际写字节，wline为整行写标志。"
+    }
+  },
+  {
+    "id": "LSQ-10_01_1_0_0",
+    "changes": {
+      "name": "store片段被Sbuffer接收",
+      "notes": "包含标量或向量片段；vecValid=0时不实际写字节，wline为整行写标志。"
+    }
+  },
+  {
+    "id": "LSQ-13_01_0_0_0",
+    "changes": {
+      "name": "Uncache请求受背压"
+    }
+  },
+  {
+    "id": "LSQ-13_02_0_0_0",
+    "changes": {
+      "name": "收到Uncache请求ID映射"
+    }
+  },
+  {
+    "id": "LSQ-15_01_0_0_0",
+    "changes": {
+      "name": "非缓存load数据片段交给LoadUnit"
+    }
+  },
+  {
+    "id": "LSQ-15_01_1_0_0",
+    "changes": {
+      "name": "非缓存load数据片段交给LoadUnit"
+    }
+  },
+  {
+    "id": "LSQ-15_01_2_0_0",
+    "changes": {
+      "name": "非缓存load数据片段交给LoadUnit"
+    }
+  },
+  {
+    "id": "LSQ-15_02_0_0_0",
+    "changes": {
+      "name": "load重放请求被LoadUnit接收"
+    }
+  },
+  {
+    "id": "LSQ-15_02_1_0_0",
+    "changes": {
+      "name": "load重放请求被LoadUnit接收"
+    }
+  },
+  {
+    "id": "LSQ-15_02_2_0_0",
+    "changes": {
+      "name": "load重放请求被LoadUnit接收"
+    }
+  },
+  {
+    "id": "LSQ-16_01_0_0_0",
+    "changes": {
+      "name": "MMIO store结果被接收"
+    }
+  },
+  {
+    "id": "LSQ-16_02_0_0_0",
+    "changes": {
+      "name": "CBO.ZERO结果被接收"
+    }
+  },
+  {
+    "id": "LSQ-16_03_0_0_0",
+    "changes": {
+      "name": "MMIO load结果被接收"
+    }
+  },
+  {
+    "id": "LSQ-17_01_0_0_0",
+    "changes": {
+      "name": "发出的缓存维护请求被接收"
+    }
+  },
+  {
+    "id": "LSQ-17_02_0_0_0",
+    "changes": {
+      "name": "收到缓存维护响应"
+    }
+  },
+  {
+    "id": "LSQ-18_01_0_0_0",
+    "changes": {
+      "name": "请求store排空时尚未报告空"
+    }
+  },
+  {
+    "id": "LSQ-18_02_0_0_0",
+    "changes": {
+      "name": "请求store排空时已报告空"
+    }
+  },
+  {
+    "id": "LSQ-19_01_0_0_0",
+    "changes": {
+      "name": "排除：SQ admission报告满时仍出现分配申请",
+      "notes": "sqFull代表不足以接收下一批的admission门槛，不等于全部物理项占满；遇到redirect取消还需另查合法性，不据此单拍断言非法。",
+      "exclusion_reason": "不属于正向功能目标；sqFull为下一批分配admission门槛，若要判定协议非法还须核对redirect取消等完整协议条件。"
+    }
+  },
+  {
+    "id": "LSQ-19_01_1_0_0",
+    "changes": {
+      "name": "排除：SQ admission报告满时仍出现分配申请",
+      "notes": "sqFull代表不足以接收下一批的admission门槛，不等于全部物理项占满；遇到redirect取消还需另查合法性，不据此单拍断言非法。",
+      "exclusion_reason": "不属于正向功能目标；sqFull为下一批分配admission门槛，若要判定协议非法还须核对redirect取消等完整协议条件。"
+    }
+  },
+  {
+    "id": "LSQ-19_01_2_0_0",
+    "changes": {
+      "name": "排除：SQ admission报告满时仍出现分配申请",
+      "notes": "sqFull代表不足以接收下一批的admission门槛，不等于全部物理项占满；遇到redirect取消还需另查合法性，不据此单拍断言非法。",
+      "exclusion_reason": "不属于正向功能目标；sqFull为下一批分配admission门槛，若要判定协议非法还须核对redirect取消等完整协议条件。"
+    }
+  },
+  {
+    "id": "LSQ-19_01_3_0_0",
+    "changes": {
+      "name": "排除：SQ admission报告满时仍出现分配申请",
+      "notes": "sqFull代表不足以接收下一批的admission门槛，不等于全部物理项占满；遇到redirect取消还需另查合法性，不据此单拍断言非法。",
+      "exclusion_reason": "不属于正向功能目标；sqFull为下一批分配admission门槛，若要判定协议非法还须核对redirect取消等完整协议条件。"
+    }
+  },
+  {
+    "id": "LSQ-19_01_4_0_0",
+    "changes": {
+      "name": "排除：SQ admission报告满时仍出现分配申请",
+      "notes": "sqFull代表不足以接收下一批的admission门槛，不等于全部物理项占满；遇到redirect取消还需另查合法性，不据此单拍断言非法。",
+      "exclusion_reason": "不属于正向功能目标；sqFull为下一批分配admission门槛，若要判定协议非法还须核对redirect取消等完整协议条件。"
+    }
+  },
+  {
+    "id": "LSQ-19_01_5_0_0",
+    "changes": {
+      "name": "排除：SQ admission报告满时仍出现分配申请",
+      "notes": "sqFull代表不足以接收下一批的admission门槛，不等于全部物理项占满；遇到redirect取消还需另查合法性，不据此单拍断言非法。",
+      "exclusion_reason": "不属于正向功能目标；sqFull为下一批分配admission门槛，若要判定协议非法还须核对redirect取消等完整协议条件。"
+    }
+  },
+  {
+    "id": "DCACHEWRAPPER_06_L0",
+    "changes": {
+      "name": "Cache报告缺失或权限升级路径需要重试",
+      "notes": "s2_mq_nack还可由取消、写回冲突或B转T权限升级占位失败产生，不能只称miss队列拒绝。LoadPipe.scala:530。"
+    }
+  },
+  {
+    "id": "UNCACHE_16",
+    "changes": {
+      "name": "排空请求期间接口报告已空",
+      "notes": "只是当前请求与empty同时成立，不要求捕获从非空到空的边沿。"
+    }
+  },
+  {
+    "id": "UNCACHE_18",
+    "changes": {
+      "name": "非缓存store总线错误上报",
+      "notes": "store对应的D通道返回出现denied或corrupt时上报，不把普通load错误称为此异步store错误。Uncache.scala:477–479。"
+    }
+  },
+  {
+    "id": "LQ_VEC_FB_0_F0",
+    "changes": {
+      "name": "向量反馈口0未要求清理相关队列项",
+      "notes": "feedback[0]=FLUSH，表示清理/异常反馈；不能称为Cache命中或把它等同提交标志。VecBundle.scala:171–180、229。"
+    }
+  },
+  {
+    "id": "LQ_VEC_FB_0_F1",
+    "changes": {
+      "name": "向量反馈口0要求清理相关队列项",
+      "notes": "feedback[0]=FLUSH，表示清理/异常反馈；不能称为Cache命中或把它等同提交标志。VecBundle.scala:171–180、229。"
+    }
+  },
+  {
+    "id": "LQ_VEC_FB_1_F0",
+    "changes": {
+      "name": "向量反馈口1未要求清理相关队列项",
+      "notes": "feedback[0]=FLUSH，表示清理/异常反馈；不能称为Cache命中或把它等同提交标志。VecBundle.scala:171–180、229。"
+    }
+  },
+  {
+    "id": "LQ_VEC_FB_1_F1",
+    "changes": {
+      "name": "向量反馈口1要求清理相关队列项",
+      "notes": "feedback[0]=FLUSH，表示清理/异常反馈；不能称为Cache命中或把它等同提交标志。VecBundle.scala:171–180、229。"
+    }
+  },
+  {
+    "id": "LQ_DEQ_1",
+    "changes": {
+      "name": "收到1项出队数量报告",
+      "notes": "本拍观察的是寄存后的出队计数报告；不与当前队首属性拼接为同一批出队。LoadQueue计数最多8，StoreQueue最多2。"
+    }
+  },
+  {
+    "id": "LQ_DEQ_2",
+    "changes": {
+      "name": "收到2项出队数量报告",
+      "notes": "本拍观察的是寄存后的出队计数报告；不与当前队首属性拼接为同一批出队。LoadQueue计数最多8，StoreQueue最多2。"
+    }
+  },
+  {
+    "id": "LQ_DEQ_3",
+    "changes": {
+      "name": "收到3项出队数量报告",
+      "notes": "本拍观察的是寄存后的出队计数报告；不与当前队首属性拼接为同一批出队。LoadQueue计数最多8，StoreQueue最多2。"
+    }
+  },
+  {
+    "id": "LQ_DEQ_4",
+    "changes": {
+      "name": "收到4项出队数量报告",
+      "notes": "本拍观察的是寄存后的出队计数报告；不与当前队首属性拼接为同一批出队。LoadQueue计数最多8，StoreQueue最多2。"
+    }
+  },
+  {
+    "id": "LQ_DEQ_5",
+    "changes": {
+      "name": "收到5项出队数量报告",
+      "notes": "本拍观察的是寄存后的出队计数报告；不与当前队首属性拼接为同一批出队。LoadQueue计数最多8，StoreQueue最多2。"
+    }
+  },
+  {
+    "id": "LQ_DEQ_6",
+    "changes": {
+      "name": "收到6项出队数量报告",
+      "notes": "本拍观察的是寄存后的出队计数报告；不与当前队首属性拼接为同一批出队。LoadQueue计数最多8，StoreQueue最多2。"
+    }
+  },
+  {
+    "id": "LQ_DEQ_7",
+    "changes": {
+      "name": "收到7项出队数量报告",
+      "notes": "本拍观察的是寄存后的出队计数报告；不与当前队首属性拼接为同一批出队。LoadQueue计数最多8，StoreQueue最多2。"
+    }
+  },
+  {
+    "id": "LQ_DEQ_8",
+    "changes": {
+      "name": "收到8项出队数量报告",
+      "notes": "本拍观察的是寄存后的出队计数报告；不与当前队首属性拼接为同一批出队。LoadQueue计数最多8，StoreQueue最多2。"
+    }
+  },
+  {
+    "id": "SQ_VEC_FB_0_F0",
+    "changes": {
+      "name": "向量反馈口0未要求清理相关队列项",
+      "notes": "feedback[0]=FLUSH，表示清理/异常反馈；不能称为Cache命中或把它等同提交标志。VecBundle.scala:171–180、229。"
+    }
+  },
+  {
+    "id": "SQ_VEC_FB_0_F1",
+    "changes": {
+      "name": "向量反馈口0要求清理相关队列项",
+      "notes": "feedback[0]=FLUSH，表示清理/异常反馈；不能称为Cache命中或把它等同提交标志。VecBundle.scala:171–180、229。"
+    }
+  },
+  {
+    "id": "SQ_VEC_FB_1_F0",
+    "changes": {
+      "name": "向量反馈口1未要求清理相关队列项",
+      "notes": "feedback[0]=FLUSH，表示清理/异常反馈；不能称为Cache命中或把它等同提交标志。VecBundle.scala:171–180、229。"
+    }
+  },
+  {
+    "id": "SQ_VEC_FB_1_F1",
+    "changes": {
+      "name": "向量反馈口1要求清理相关队列项",
+      "notes": "feedback[0]=FLUSH，表示清理/异常反馈；不能称为Cache命中或把它等同提交标志。VecBundle.scala:171–180、229。"
+    }
+  },
+  {
+    "id": "SQ_DEQ_1",
+    "changes": {
+      "name": "收到1项出队数量报告",
+      "notes": "本拍观察的是寄存后的出队计数报告；不与当前队首属性拼接为同一批出队。LoadQueue计数最多8，StoreQueue最多2。"
+    }
+  },
+  {
+    "id": "SQ_DEQ_2",
+    "changes": {
+      "name": "收到2项出队数量报告",
+      "notes": "本拍观察的是寄存后的出队计数报告；不与当前队首属性拼接为同一批出队。LoadQueue计数最多8，StoreQueue最多2。"
+    }
+  },
+  {
+    "id": "LQ_CAUSE_0_0",
+    "changes": {
+      "name": "load报告口0携带重放原因：较老store地址尚未就绪",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LQ_CAUSE_0_1",
+    "changes": {
+      "name": "load报告口0携带重放原因：地址翻译未命中",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LQ_CAUSE_0_2",
+    "changes": {
+      "name": "load报告口0携带重放原因：store转发数据尚未就绪",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LQ_CAUSE_0_3",
+    "changes": {
+      "name": "load报告口0携带重放原因：Cache请求需要重试",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LQ_CAUSE_0_4",
+    "changes": {
+      "name": "load报告口0携带重放原因：Cache数据缺失",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LQ_CAUSE_0_5",
+    "changes": {
+      "name": "load报告口0携带重放原因：Cache路预测失败",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LQ_CAUSE_0_6",
+    "changes": {
+      "name": "load报告口0携带重放原因：Cache存储体冲突",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LQ_CAUSE_0_7",
+    "changes": {
+      "name": "load报告口0携带重放原因：读读顺序队列拒绝",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LQ_CAUSE_0_8",
+    "changes": {
+      "name": "load报告口0携带重放原因：读写顺序队列拒绝",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LQ_CAUSE_0_9",
+    "changes": {
+      "name": "load报告口0携带重放原因：store与load次序冲突",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LQ_CAUSE_0_10",
+    "changes": {
+      "name": "load报告口0携带重放原因：未对齐缓冲暂时不能接收",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LQ_ATTR_0_mmio",
+    "changes": {
+      "name": "load 执行报告 0 标记PBMT MMIO"
+    }
+  },
+  {
+    "id": "LQ_ATTR_0_nc",
+    "changes": {
+      "name": "load 执行报告 0 标记NC"
+    }
+  },
+  {
+    "id": "LQ_ATTR_0_rep_info_full_fwd",
+    "changes": {
+      "name": "load 执行报告 0 报告完整store转发"
+    }
+  },
+  {
+    "id": "LQ_CAUSE_1_0",
+    "changes": {
+      "name": "load报告口1携带重放原因：较老store地址尚未就绪",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LQ_CAUSE_1_1",
+    "changes": {
+      "name": "load报告口1携带重放原因：地址翻译未命中",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LQ_CAUSE_1_2",
+    "changes": {
+      "name": "load报告口1携带重放原因：store转发数据尚未就绪",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LQ_CAUSE_1_3",
+    "changes": {
+      "name": "load报告口1携带重放原因：Cache请求需要重试",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LQ_CAUSE_1_4",
+    "changes": {
+      "name": "load报告口1携带重放原因：Cache数据缺失",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LQ_CAUSE_1_5",
+    "changes": {
+      "name": "load报告口1携带重放原因：Cache路预测失败",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LQ_CAUSE_1_6",
+    "changes": {
+      "name": "load报告口1携带重放原因：Cache存储体冲突",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LQ_CAUSE_1_7",
+    "changes": {
+      "name": "load报告口1携带重放原因：读读顺序队列拒绝",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LQ_CAUSE_1_8",
+    "changes": {
+      "name": "load报告口1携带重放原因：读写顺序队列拒绝",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LQ_CAUSE_1_9",
+    "changes": {
+      "name": "load报告口1携带重放原因：store与load次序冲突",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LQ_CAUSE_1_10",
+    "changes": {
+      "name": "load报告口1携带重放原因：未对齐缓冲暂时不能接收",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LQ_ATTR_1_mmio",
+    "changes": {
+      "name": "load 执行报告 1 标记PBMT MMIO"
+    }
+  },
+  {
+    "id": "LQ_ATTR_1_nc",
+    "changes": {
+      "name": "load 执行报告 1 标记NC"
+    }
+  },
+  {
+    "id": "LQ_ATTR_1_rep_info_full_fwd",
+    "changes": {
+      "name": "load 执行报告 1 报告完整store转发"
+    }
+  },
+  {
+    "id": "LQ_CAUSE_2_0",
+    "changes": {
+      "name": "load报告口2携带重放原因：较老store地址尚未就绪",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LQ_CAUSE_2_1",
+    "changes": {
+      "name": "load报告口2携带重放原因：地址翻译未命中",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LQ_CAUSE_2_2",
+    "changes": {
+      "name": "load报告口2携带重放原因：store转发数据尚未就绪",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LQ_CAUSE_2_3",
+    "changes": {
+      "name": "load报告口2携带重放原因：Cache请求需要重试",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LQ_CAUSE_2_4",
+    "changes": {
+      "name": "load报告口2携带重放原因：Cache数据缺失",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LQ_CAUSE_2_5",
+    "changes": {
+      "name": "load报告口2携带重放原因：Cache路预测失败",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LQ_CAUSE_2_6",
+    "changes": {
+      "name": "load报告口2携带重放原因：Cache存储体冲突",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LQ_CAUSE_2_7",
+    "changes": {
+      "name": "load报告口2携带重放原因：读读顺序队列拒绝",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LQ_CAUSE_2_8",
+    "changes": {
+      "name": "load报告口2携带重放原因：读写顺序队列拒绝",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LQ_CAUSE_2_9",
+    "changes": {
+      "name": "load报告口2携带重放原因：store与load次序冲突",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LQ_CAUSE_2_10",
+    "changes": {
+      "name": "load报告口2携带重放原因：未对齐缓冲暂时不能接收",
+      "notes": "有效执行报告中的所选重放原因；不是本拍已完成重放。原因编码见LoadQueueReplay.scala:37–77，实际赋值见LoadUnit.scala:1439–1448、1625–1641。"
+    }
+  },
+  {
+    "id": "LQ_ATTR_2_mmio",
+    "changes": {
+      "name": "load 执行报告 2 标记PBMT MMIO"
+    }
+  },
+  {
+    "id": "LQ_ATTR_2_nc",
+    "changes": {
+      "name": "load 执行报告 2 标记NC"
+    }
+  },
+  {
+    "id": "LQ_ATTR_2_rep_info_full_fwd",
+    "changes": {
+      "name": "load 执行报告 2 报告完整store转发"
+    }
+  },
+  {
+    "id": "LQ_STORE_io_sta_storeAddrIn_0",
+    "changes": {
+      "name": "接收store 地址发布 0",
+      "notes": "本拍store地址或数据发布有效；没有与特定load的ROB年龄比较，不能仅凭valid声称它相对某load更老，也不表示已提交。"
+    }
+  },
+  {
+    "id": "LQ_STORE_io_std_storeDataIn_0",
+    "changes": {
+      "name": "接收store 数据发布 0",
+      "notes": "本拍store地址或数据发布有效；没有与特定load的ROB年龄比较，不能仅凭valid声称它相对某load更老，也不表示已提交。"
+    }
+  },
+  {
+    "id": "LQ_STORE_io_sta_storeAddrIn_1",
+    "changes": {
+      "name": "接收store 地址发布 1",
+      "notes": "本拍store地址或数据发布有效；没有与特定load的ROB年龄比较，不能仅凭valid声称它相对某load更老，也不表示已提交。"
+    }
+  },
+  {
+    "id": "LQ_STORE_io_std_storeDataIn_1",
+    "changes": {
+      "name": "接收store 数据发布 1",
+      "notes": "本拍store地址或数据发布有效；没有与特定load的ROB年龄比较，不能仅凭valid声称它相对某load更老，也不表示已提交。"
+    }
+  },
+  {
+    "id": "SQ_sbuffer_vecValid_0",
+    "changes": {
+      "name": "送往Sbuffer的片段允许实际写字节"
+    }
+  },
+  {
+    "id": "SQ_sbuffer_wline_0",
+    "changes": {
+      "name": "送往Sbuffer的片段携带整行写标志",
+      "notes": "单独wline分类不保证实际写字节；需同时vecValid=1才是有效整行写。"
+    }
+  },
+  {
+    "id": "SQ_sbuffer_vecValid_1",
+    "changes": {
+      "name": "送往Sbuffer的片段允许实际写字节"
+    }
+  },
+  {
+    "id": "SQ_sbuffer_wline_1",
+    "changes": {
+      "name": "送往Sbuffer的片段携带整行写标志",
+      "notes": "单独wline分类不保证实际写字节；需同时vecValid=1才是有效整行写。"
+    }
+  },
+  {
+    "id": "SQ_COMMIT_1",
+    "changes": {
+      "name": "ROB通知提交 1 个标量store",
+      "notes": "当前配置CommitWidth=8；这是ROB提交输入，不是Cache写完成报告，向量提交另走反馈。"
+    }
+  },
+  {
+    "id": "SQ_COMMIT_2",
+    "changes": {
+      "name": "ROB通知提交 2 个标量store",
+      "notes": "当前配置CommitWidth=8；这是ROB提交输入，不是Cache写完成报告，向量提交另走反馈。"
+    }
+  },
+  {
+    "id": "SQ_COMMIT_3",
+    "changes": {
+      "name": "ROB通知提交 3 个标量store",
+      "notes": "当前配置CommitWidth=8；这是ROB提交输入，不是Cache写完成报告，向量提交另走反馈。"
+    }
+  },
+  {
+    "id": "SQ_COMMIT_4",
+    "changes": {
+      "name": "ROB通知提交 4 个标量store",
+      "notes": "当前配置CommitWidth=8；这是ROB提交输入，不是Cache写完成报告，向量提交另走反馈。"
+    }
+  },
+  {
+    "id": "SQ_COMMIT_5",
+    "changes": {
+      "name": "ROB通知提交 5 个标量store",
+      "notes": "当前配置CommitWidth=8；这是ROB提交输入，不是Cache写完成报告，向量提交另走反馈。"
+    }
+  },
+  {
+    "id": "SQ_COMMIT_6",
+    "changes": {
+      "name": "ROB通知提交 6 个标量store",
+      "notes": "当前配置CommitWidth=8；这是ROB提交输入，不是Cache写完成报告，向量提交另走反馈。"
+    }
+  },
+  {
+    "id": "SQ_COMMIT_7",
+    "changes": {
+      "name": "ROB通知提交 7 个标量store",
+      "notes": "当前配置CommitWidth=8；这是ROB提交输入，不是Cache写完成报告，向量提交另走反馈。"
+    }
+  },
+  {
+    "id": "SQ_COMMIT_8",
+    "changes": {
+      "name": "ROB通知提交 8 个标量store",
+      "notes": "当前配置CommitWidth=8；这是ROB提交输入，不是Cache写完成报告，向量提交另走反馈。"
+    }
+  },
+  {
+    "id": "SQ_FULL",
+    "changes": {
+      "name": "store队列报告不能接收下一批分配",
+      "notes": "sqFull=!allowEnqueue；allowEnqueue以validCount<=StoreQueueSize-LSQStEnqWidth为界，不代表物理表项全占满。StoreQueue.scala:293、1562。"
+    }
+  },
+  {
+    "id": "SQ_DEQ_VEC",
+    "changes": {
+      "name": "排除：用当前队首向量标志标记已报告出队批次",
+      "notes": "StoreQueue.scala:340–353将计数寄存，1184直接取当前deqPtr的isVec。保留原ID追踪排除，不能将同拍共现改称为同批向量出队。",
+      "status": "excluded",
+      "exclusion_reason": "io_sqDeq是寄存后的出队数量，io_sqDeqIsVec反映当前已推进队首；当前两端口不能证明同批出队事务属于向量。"
+    }
+  },
+  {
+    "id": "SQ_MA_ALLOW",
+    "changes": {
+      "name": "跨页store匹配且未对齐缓冲允许取走",
+      "notes": "crossPageCanDeq表示未对齐缓冲已就绪，实际SQ出队还受DataBuffer握手限制；实际报告见SQ_MA_DEQ。"
+    }
+  },
+  {
+    "id": "DCACHEWRAPPER_CACHECMD_4",
+    "changes": {
+      "name": "原子接口接收原子交换命令（4）"
+    }
+  },
+  {
+    "id": "DCACHEWRAPPER_CACHECMD_6",
+    "changes": {
+      "name": "原子接口接收保留读LR命令（6）"
+    }
+  },
+  {
+    "id": "DCACHEWRAPPER_CACHECMD_7",
+    "changes": {
+      "name": "原子接口接收条件写SC命令（7）"
+    }
+  },
+  {
+    "id": "DCACHEWRAPPER_CACHECMD_8",
+    "changes": {
+      "name": "原子接口接收原子加命令（8）"
+    }
+  },
+  {
+    "id": "DCACHEWRAPPER_CACHECMD_9",
+    "changes": {
+      "name": "原子接口接收原子异或命令（9）"
+    }
+  },
+  {
+    "id": "DCACHEWRAPPER_CACHECMD_10",
+    "changes": {
+      "name": "原子接口接收原子或命令（10）"
+    }
+  },
+  {
+    "id": "DCACHEWRAPPER_CACHECMD_11",
+    "changes": {
+      "name": "原子接口接收原子与命令（11）"
+    }
+  },
+  {
+    "id": "DCACHEWRAPPER_CACHECMD_12",
+    "changes": {
+      "name": "原子接口接收有符号原子取最小命令（12）"
+    }
+  },
+  {
+    "id": "DCACHEWRAPPER_CACHECMD_13",
+    "changes": {
+      "name": "原子接口接收有符号原子取最大命令（13）"
+    }
+  },
+  {
+    "id": "DCACHEWRAPPER_CACHECMD_14",
+    "changes": {
+      "name": "原子接口接收无符号原子取最小命令（14）"
+    }
+  },
+  {
+    "id": "DCACHEWRAPPER_CACHECMD_15",
+    "changes": {
+      "name": "原子接口接收无符号原子取最大命令（15）"
+    }
+  },
+  {
+    "id": "DCACHEWRAPPER_CACHECMD_24",
+    "changes": {
+      "name": "原子接口接收128位原子比较交换命令（24）"
+    }
+  },
+  {
+    "id": "DCACHEWRAPPER_CACHECMD_26",
+    "changes": {
+      "name": "原子接口接收32位原子比较交换命令（26）"
+    }
+  },
+  {
+    "id": "DCACHEWRAPPER_CACHECMD_27",
+    "changes": {
+      "name": "原子接口接收64位原子比较交换命令（27）"
+    }
+  },
+  {
+    "id": "STOREQUEUE_CMO_0",
+    "changes": {
+      "name": "缓存维护请求被接收：清洁，仅回写脏数据"
+    }
+  },
+  {
+    "id": "STOREQUEUE_CMO_1",
+    "changes": {
+      "name": "缓存维护请求被接收：刷新，回写并失效"
+    }
+  },
+  {
+    "id": "STOREQUEUE_CMO_2",
+    "changes": {
+      "name": "缓存维护请求被接收：失效，撤销缓存副本"
+    }
+  },
+  {
+    "id": "LSQWRAPPER_CMO_0",
+    "changes": {
+      "name": "缓存维护请求被接收：清洁，仅回写脏数据"
+    }
+  },
+  {
+    "id": "LSQWRAPPER_CMO_1",
+    "changes": {
+      "name": "缓存维护请求被接收：刷新，回写并失效"
+    }
+  },
+  {
+    "id": "LSQWRAPPER_CMO_2",
+    "changes": {
+      "name": "缓存维护请求被接收：失效，撤销缓存副本"
+    }
+  },
+  {
+    "id": "DCACHEWRAPPER_CMO_0",
+    "changes": {
+      "name": "缓存维护请求被接收：清洁，仅回写脏数据"
+    }
+  },
+  {
+    "id": "DCACHEWRAPPER_CMO_1",
+    "changes": {
+      "name": "缓存维护请求被接收：刷新，回写并失效"
+    }
+  },
+  {
+    "id": "DCACHEWRAPPER_CMO_2",
+    "changes": {
+      "name": "缓存维护请求被接收：失效，撤销缓存副本"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_ldu_ldin_0_isvec_0",
+    "changes": {
+      "name": "load执行报告口0：标量",
+      "notes": "只区分本地有效事件来自标量还是向量；不将公共队列的属性分类代替向量专题。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_ldu_ldin_0_isvec_1",
+    "changes": {
+      "name": "load执行报告口0：向量",
+      "notes": "只区分本地有效事件来自标量还是向量；不将公共队列的属性分类代替向量专题。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_ldu_ldin_0_is128bit_0",
+    "changes": {
+      "name": "load执行报告口0：未携带128位访问标志",
+      "notes": "is128bit是128位访问通路标志，也可来自标量未对齐访问，不等同整条指令的数据宽度。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_ldu_ldin_0_is128bit_1",
+    "changes": {
+      "name": "load执行报告口0：携带128位访问标志",
+      "notes": "is128bit是128位访问通路标志，也可来自标量未对齐访问，不等同整条指令的数据宽度。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_ldu_ldin_0_mmio_0",
+    "changes": {
+      "name": "load执行报告口0：未标记PBMT MMIO",
+      "notes": "这里的mmio是执行报告中的属性标志；mmio=0不保证最终PMA判定为可缓存，仍可存在PMA MMIO或NC。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_ldu_ldin_0_mmio_1",
+    "changes": {
+      "name": "load执行报告口0：标记PBMT MMIO",
+      "notes": "这里的mmio是执行报告中的属性标志；mmio=0不保证最终PMA判定为可缓存，仍可存在PMA MMIO或NC。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_ldu_ldin_0_nc_0",
+    "changes": {
+      "name": "load执行报告口0：未标记NC",
+      "notes": "nc=0只表示未标记NC，仍可能是MMIO或缓存访问；不把它称为已经可缓存。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_ldu_ldin_0_nc_1",
+    "changes": {
+      "name": "load执行报告口0：标记NC",
+      "notes": "nc=0只表示未标记NC，仍可能是MMIO或缓存访问；不把它称为已经可缓存。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_ldu_ldin_0_full_fwd_0",
+    "changes": {
+      "name": "load执行报告口0：未报告完整store转发",
+      "notes": "只记录有效执行报告中的完整store转发标志，不凭此认定数据值正确或load已完成。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_ldu_ldin_0_full_fwd_1",
+    "changes": {
+      "name": "load执行报告口0：报告完整store转发",
+      "notes": "只记录有效执行报告中的完整store转发标志，不凭此认定数据值正确或load已完成。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_ldu_ldin_1_isvec_0",
+    "changes": {
+      "name": "load执行报告口1：标量",
+      "notes": "只区分本地有效事件来自标量还是向量；不将公共队列的属性分类代替向量专题。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_ldu_ldin_1_isvec_1",
+    "changes": {
+      "name": "load执行报告口1：向量",
+      "notes": "只区分本地有效事件来自标量还是向量；不将公共队列的属性分类代替向量专题。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_ldu_ldin_1_is128bit_0",
+    "changes": {
+      "name": "load执行报告口1：未携带128位访问标志",
+      "notes": "is128bit是128位访问通路标志，也可来自标量未对齐访问，不等同整条指令的数据宽度。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_ldu_ldin_1_is128bit_1",
+    "changes": {
+      "name": "load执行报告口1：携带128位访问标志",
+      "notes": "is128bit是128位访问通路标志，也可来自标量未对齐访问，不等同整条指令的数据宽度。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_ldu_ldin_1_mmio_0",
+    "changes": {
+      "name": "load执行报告口1：未标记PBMT MMIO",
+      "notes": "这里的mmio是执行报告中的属性标志；mmio=0不保证最终PMA判定为可缓存，仍可存在PMA MMIO或NC。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_ldu_ldin_1_mmio_1",
+    "changes": {
+      "name": "load执行报告口1：标记PBMT MMIO",
+      "notes": "这里的mmio是执行报告中的属性标志；mmio=0不保证最终PMA判定为可缓存，仍可存在PMA MMIO或NC。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_ldu_ldin_1_nc_0",
+    "changes": {
+      "name": "load执行报告口1：未标记NC",
+      "notes": "nc=0只表示未标记NC，仍可能是MMIO或缓存访问；不把它称为已经可缓存。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_ldu_ldin_1_nc_1",
+    "changes": {
+      "name": "load执行报告口1：标记NC",
+      "notes": "nc=0只表示未标记NC，仍可能是MMIO或缓存访问；不把它称为已经可缓存。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_ldu_ldin_1_full_fwd_0",
+    "changes": {
+      "name": "load执行报告口1：未报告完整store转发",
+      "notes": "只记录有效执行报告中的完整store转发标志，不凭此认定数据值正确或load已完成。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_ldu_ldin_1_full_fwd_1",
+    "changes": {
+      "name": "load执行报告口1：报告完整store转发",
+      "notes": "只记录有效执行报告中的完整store转发标志，不凭此认定数据值正确或load已完成。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_ldu_ldin_2_isvec_0",
+    "changes": {
+      "name": "load执行报告口2：标量",
+      "notes": "只区分本地有效事件来自标量还是向量；不将公共队列的属性分类代替向量专题。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_ldu_ldin_2_isvec_1",
+    "changes": {
+      "name": "load执行报告口2：向量",
+      "notes": "只区分本地有效事件来自标量还是向量；不将公共队列的属性分类代替向量专题。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_ldu_ldin_2_is128bit_0",
+    "changes": {
+      "name": "load执行报告口2：未携带128位访问标志",
+      "notes": "is128bit是128位访问通路标志，也可来自标量未对齐访问，不等同整条指令的数据宽度。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_ldu_ldin_2_is128bit_1",
+    "changes": {
+      "name": "load执行报告口2：携带128位访问标志",
+      "notes": "is128bit是128位访问通路标志，也可来自标量未对齐访问，不等同整条指令的数据宽度。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_ldu_ldin_2_mmio_0",
+    "changes": {
+      "name": "load执行报告口2：未标记PBMT MMIO",
+      "notes": "这里的mmio是执行报告中的属性标志；mmio=0不保证最终PMA判定为可缓存，仍可存在PMA MMIO或NC。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_ldu_ldin_2_mmio_1",
+    "changes": {
+      "name": "load执行报告口2：标记PBMT MMIO",
+      "notes": "这里的mmio是执行报告中的属性标志；mmio=0不保证最终PMA判定为可缓存，仍可存在PMA MMIO或NC。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_ldu_ldin_2_nc_0",
+    "changes": {
+      "name": "load执行报告口2：未标记NC",
+      "notes": "nc=0只表示未标记NC，仍可能是MMIO或缓存访问；不把它称为已经可缓存。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_ldu_ldin_2_nc_1",
+    "changes": {
+      "name": "load执行报告口2：标记NC",
+      "notes": "nc=0只表示未标记NC，仍可能是MMIO或缓存访问；不把它称为已经可缓存。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_ldu_ldin_2_full_fwd_0",
+    "changes": {
+      "name": "load执行报告口2：未报告完整store转发",
+      "notes": "只记录有效执行报告中的完整store转发标志，不凭此认定数据值正确或load已完成。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_ldu_ldin_2_full_fwd_1",
+    "changes": {
+      "name": "load执行报告口2：报告完整store转发",
+      "notes": "只记录有效执行报告中的完整store转发标志，不凭此认定数据值正确或load已完成。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_ncOut_0_isvec_0",
+    "changes": {
+      "name": "非缓存load返回口0：标量",
+      "notes": "只区分本地有效事件来自标量还是向量；不将公共队列的属性分类代替向量专题。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_ncOut_0_isvec_1",
+    "changes": {
+      "name": "非缓存load返回口0：向量",
+      "notes": "LoadUnit.scala:1229向量uncache置访问故障、1350标量PBMT-NC未对齐置异常，LoadQueueUncache.scala:362–365排除异常后才建项。is128bit由向量128位或未对齐通路置位（LoadUnit.scala:606、731–734）。",
+      "status": "excluded",
+      "exclusion_reason": "当前合法MemBlock流程不支持向量非缓存load；标量NC未对齐访问报告异常，不会建立ncOut返回。当前ncOut可到达的isvec/is128bit均为0；保留实际端口但不计正向分母。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_ncOut_0_is128bit_0",
+    "changes": {
+      "name": "非缓存load返回口0：未携带128位访问标志",
+      "notes": "is128bit是128位访问通路标志，也可来自标量未对齐访问，不等同整条指令的数据宽度。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_ncOut_0_is128bit_1",
+    "changes": {
+      "name": "非缓存load返回口0：携带128位访问标志",
+      "notes": "LoadUnit.scala:1229向量uncache置访问故障、1350标量PBMT-NC未对齐置异常，LoadQueueUncache.scala:362–365排除异常后才建项。is128bit由向量128位或未对齐通路置位（LoadUnit.scala:606、731–734）。",
+      "status": "excluded",
+      "exclusion_reason": "当前合法MemBlock流程不支持向量非缓存load；标量NC未对齐访问报告异常，不会建立ncOut返回。当前ncOut可到达的isvec/is128bit均为0；保留实际端口但不计正向分母。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_ncOut_1_isvec_0",
+    "changes": {
+      "name": "非缓存load返回口1：标量",
+      "notes": "只区分本地有效事件来自标量还是向量；不将公共队列的属性分类代替向量专题。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_ncOut_1_isvec_1",
+    "changes": {
+      "name": "非缓存load返回口1：向量",
+      "notes": "LoadUnit.scala:1229向量uncache置访问故障、1350标量PBMT-NC未对齐置异常，LoadQueueUncache.scala:362–365排除异常后才建项。is128bit由向量128位或未对齐通路置位（LoadUnit.scala:606、731–734）。",
+      "status": "excluded",
+      "exclusion_reason": "当前合法MemBlock流程不支持向量非缓存load；标量NC未对齐访问报告异常，不会建立ncOut返回。当前ncOut可到达的isvec/is128bit均为0；保留实际端口但不计正向分母。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_ncOut_1_is128bit_0",
+    "changes": {
+      "name": "非缓存load返回口1：未携带128位访问标志",
+      "notes": "is128bit是128位访问通路标志，也可来自标量未对齐访问，不等同整条指令的数据宽度。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_ncOut_1_is128bit_1",
+    "changes": {
+      "name": "非缓存load返回口1：携带128位访问标志",
+      "notes": "LoadUnit.scala:1229向量uncache置访问故障、1350标量PBMT-NC未对齐置异常，LoadQueueUncache.scala:362–365排除异常后才建项。is128bit由向量128位或未对齐通路置位（LoadUnit.scala:606、731–734）。",
+      "status": "excluded",
+      "exclusion_reason": "当前合法MemBlock流程不支持向量非缓存load；标量NC未对齐访问报告异常，不会建立ncOut返回。当前ncOut可到达的isvec/is128bit均为0；保留实际端口但不计正向分母。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_ncOut_2_isvec_0",
+    "changes": {
+      "name": "非缓存load返回口2：标量",
+      "notes": "只区分本地有效事件来自标量还是向量；不将公共队列的属性分类代替向量专题。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_ncOut_2_isvec_1",
+    "changes": {
+      "name": "非缓存load返回口2：向量",
+      "notes": "LoadUnit.scala:1229向量uncache置访问故障、1350标量PBMT-NC未对齐置异常，LoadQueueUncache.scala:362–365排除异常后才建项。is128bit由向量128位或未对齐通路置位（LoadUnit.scala:606、731–734）。",
+      "status": "excluded",
+      "exclusion_reason": "当前合法MemBlock流程不支持向量非缓存load；标量NC未对齐访问报告异常，不会建立ncOut返回。当前ncOut可到达的isvec/is128bit均为0；保留实际端口但不计正向分母。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_ncOut_2_is128bit_0",
+    "changes": {
+      "name": "非缓存load返回口2：未携带128位访问标志",
+      "notes": "is128bit是128位访问通路标志，也可来自标量未对齐访问，不等同整条指令的数据宽度。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_ncOut_2_is128bit_1",
+    "changes": {
+      "name": "非缓存load返回口2：携带128位访问标志",
+      "notes": "LoadUnit.scala:1229向量uncache置访问故障、1350标量PBMT-NC未对齐置异常，LoadQueueUncache.scala:362–365排除异常后才建项。is128bit由向量128位或未对齐通路置位（LoadUnit.scala:606、731–734）。",
+      "status": "excluded",
+      "exclusion_reason": "当前合法MemBlock流程不支持向量非缓存load；标量NC未对齐访问报告异常，不会建立ncOut返回。当前ncOut可到达的isvec/is128bit均为0；保留实际端口但不计正向分母。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_replay_0_isvec_0",
+    "changes": {
+      "name": "load重放口0：标量",
+      "notes": "只区分本地有效事件来自标量还是向量；不将公共队列的属性分类代替向量专题。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_replay_0_isvec_1",
+    "changes": {
+      "name": "load重放口0：向量",
+      "notes": "只区分本地有效事件来自标量还是向量；不将公共队列的属性分类代替向量专题。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_replay_0_is128bit_0",
+    "changes": {
+      "name": "load重放口0：未携带128位访问标志",
+      "notes": "is128bit是128位访问通路标志，也可来自标量未对齐访问，不等同整条指令的数据宽度。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_replay_0_is128bit_1",
+    "changes": {
+      "name": "load重放口0：携带128位访问标志",
+      "notes": "is128bit是128位访问通路标志，也可来自标量未对齐访问，不等同整条指令的数据宽度。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_replay_1_isvec_0",
+    "changes": {
+      "name": "load重放口1：标量",
+      "notes": "只区分本地有效事件来自标量还是向量；不将公共队列的属性分类代替向量专题。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_replay_1_isvec_1",
+    "changes": {
+      "name": "load重放口1：向量",
+      "notes": "只区分本地有效事件来自标量还是向量；不将公共队列的属性分类代替向量专题。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_replay_1_is128bit_0",
+    "changes": {
+      "name": "load重放口1：未携带128位访问标志",
+      "notes": "is128bit是128位访问通路标志，也可来自标量未对齐访问，不等同整条指令的数据宽度。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_replay_1_is128bit_1",
+    "changes": {
+      "name": "load重放口1：携带128位访问标志",
+      "notes": "is128bit是128位访问通路标志，也可来自标量未对齐访问，不等同整条指令的数据宽度。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_replay_2_isvec_0",
+    "changes": {
+      "name": "load重放口2：标量",
+      "notes": "只区分本地有效事件来自标量还是向量；不将公共队列的属性分类代替向量专题。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_replay_2_isvec_1",
+    "changes": {
+      "name": "load重放口2：向量",
+      "notes": "只区分本地有效事件来自标量还是向量；不将公共队列的属性分类代替向量专题。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_replay_2_is128bit_0",
+    "changes": {
+      "name": "load重放口2：未携带128位访问标志",
+      "notes": "is128bit是128位访问通路标志，也可来自标量未对齐访问，不等同整条指令的数据宽度。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_replay_2_is128bit_1",
+    "changes": {
+      "name": "load重放口2：携带128位访问标志",
+      "notes": "is128bit是128位访问通路标志，也可来自标量未对齐访问，不等同整条指令的数据宽度。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_sbuffer_0_vecValid_0",
+    "changes": {
+      "name": "Sbuffer片段出口0：抑制实际字节写入",
+      "notes": "vecValid表示该片段是否实际写字节，不是向量类型标志；标量异常也可能令它为0。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_sbuffer_0_vecValid_1",
+    "changes": {
+      "name": "Sbuffer片段出口0：允许实际字节写入",
+      "notes": "vecValid表示该片段是否实际写字节，不是向量类型标志；标量异常也可能令它为0。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_sbuffer_0_wline_0",
+    "changes": {
+      "name": "Sbuffer片段出口0：未携带整行写标志",
+      "notes": "wline表示整行写请求属性；若未同时要求vecValid=1，只统计标志，不宣称实际已写整行。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_sbuffer_0_wline_1",
+    "changes": {
+      "name": "Sbuffer片段出口0：携带整行写标志",
+      "notes": "wline表示整行写请求属性；若未同时要求vecValid=1，只统计标志，不宣称实际已写整行。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_sbuffer_1_vecValid_0",
+    "changes": {
+      "name": "Sbuffer片段出口1：抑制实际字节写入",
+      "notes": "vecValid表示该片段是否实际写字节，不是向量类型标志；标量异常也可能令它为0。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_sbuffer_1_vecValid_1",
+    "changes": {
+      "name": "Sbuffer片段出口1：允许实际字节写入",
+      "notes": "vecValid表示该片段是否实际写字节，不是向量类型标志；标量异常也可能令它为0。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_sbuffer_1_wline_0",
+    "changes": {
+      "name": "Sbuffer片段出口1：未携带整行写标志",
+      "notes": "wline表示整行写请求属性；若未同时要求vecValid=1，只统计标志，不宣称实际已写整行。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_sbuffer_1_wline_1",
+    "changes": {
+      "name": "Sbuffer片段出口1：携带整行写标志",
+      "notes": "wline表示整行写请求属性；若未同时要求vecValid=1，只统计标志，不宣称实际已写整行。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_uncache_req_nc_0",
+    "changes": {
+      "name": "Uncache请求：未标记NC",
+      "notes": "nc=0只表示未标记NC，仍可能是MMIO或缓存访问；不把它称为已经可缓存。"
+    }
+  },
+  {
+    "id": "CLASS_LsqWrapper_io_uncache_req_nc_1",
+    "changes": {
+      "name": "Uncache请求：标记NC",
+      "notes": "nc=0只表示未标记NC，仍可能是MMIO或缓存访问；不把它称为已经可缓存。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_ldu_ldin_0_isvec_0",
+    "changes": {
+      "name": "load执行报告口0：标量",
+      "notes": "只区分本地有效事件来自标量还是向量；不将公共队列的属性分类代替向量专题。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_ldu_ldin_0_isvec_1",
+    "changes": {
+      "name": "load执行报告口0：向量",
+      "notes": "只区分本地有效事件来自标量还是向量；不将公共队列的属性分类代替向量专题。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_ldu_ldin_0_is128bit_0",
+    "changes": {
+      "name": "load执行报告口0：未携带128位访问标志",
+      "notes": "is128bit是128位访问通路标志，也可来自标量未对齐访问，不等同整条指令的数据宽度。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_ldu_ldin_0_is128bit_1",
+    "changes": {
+      "name": "load执行报告口0：携带128位访问标志",
+      "notes": "is128bit是128位访问通路标志，也可来自标量未对齐访问，不等同整条指令的数据宽度。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_ldu_ldin_0_mmio_0",
+    "changes": {
+      "name": "load执行报告口0：未标记PBMT MMIO",
+      "notes": "这里的mmio是执行报告中的属性标志；mmio=0不保证最终PMA判定为可缓存，仍可存在PMA MMIO或NC。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_ldu_ldin_0_mmio_1",
+    "changes": {
+      "name": "load执行报告口0：标记PBMT MMIO",
+      "notes": "这里的mmio是执行报告中的属性标志；mmio=0不保证最终PMA判定为可缓存，仍可存在PMA MMIO或NC。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_ldu_ldin_0_nc_0",
+    "changes": {
+      "name": "load执行报告口0：未标记NC",
+      "notes": "nc=0只表示未标记NC，仍可能是MMIO或缓存访问；不把它称为已经可缓存。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_ldu_ldin_0_nc_1",
+    "changes": {
+      "name": "load执行报告口0：标记NC",
+      "notes": "nc=0只表示未标记NC，仍可能是MMIO或缓存访问；不把它称为已经可缓存。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_ldu_ldin_0_full_fwd_0",
+    "changes": {
+      "name": "load执行报告口0：未报告完整store转发",
+      "notes": "只记录有效执行报告中的完整store转发标志，不凭此认定数据值正确或load已完成。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_ldu_ldin_0_full_fwd_1",
+    "changes": {
+      "name": "load执行报告口0：报告完整store转发",
+      "notes": "只记录有效执行报告中的完整store转发标志，不凭此认定数据值正确或load已完成。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_ldu_ldin_1_isvec_0",
+    "changes": {
+      "name": "load执行报告口1：标量",
+      "notes": "只区分本地有效事件来自标量还是向量；不将公共队列的属性分类代替向量专题。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_ldu_ldin_1_isvec_1",
+    "changes": {
+      "name": "load执行报告口1：向量",
+      "notes": "只区分本地有效事件来自标量还是向量；不将公共队列的属性分类代替向量专题。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_ldu_ldin_1_is128bit_0",
+    "changes": {
+      "name": "load执行报告口1：未携带128位访问标志",
+      "notes": "is128bit是128位访问通路标志，也可来自标量未对齐访问，不等同整条指令的数据宽度。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_ldu_ldin_1_is128bit_1",
+    "changes": {
+      "name": "load执行报告口1：携带128位访问标志",
+      "notes": "is128bit是128位访问通路标志，也可来自标量未对齐访问，不等同整条指令的数据宽度。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_ldu_ldin_1_mmio_0",
+    "changes": {
+      "name": "load执行报告口1：未标记PBMT MMIO",
+      "notes": "这里的mmio是执行报告中的属性标志；mmio=0不保证最终PMA判定为可缓存，仍可存在PMA MMIO或NC。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_ldu_ldin_1_mmio_1",
+    "changes": {
+      "name": "load执行报告口1：标记PBMT MMIO",
+      "notes": "这里的mmio是执行报告中的属性标志；mmio=0不保证最终PMA判定为可缓存，仍可存在PMA MMIO或NC。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_ldu_ldin_1_nc_0",
+    "changes": {
+      "name": "load执行报告口1：未标记NC",
+      "notes": "nc=0只表示未标记NC，仍可能是MMIO或缓存访问；不把它称为已经可缓存。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_ldu_ldin_1_nc_1",
+    "changes": {
+      "name": "load执行报告口1：标记NC",
+      "notes": "nc=0只表示未标记NC，仍可能是MMIO或缓存访问；不把它称为已经可缓存。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_ldu_ldin_1_full_fwd_0",
+    "changes": {
+      "name": "load执行报告口1：未报告完整store转发",
+      "notes": "只记录有效执行报告中的完整store转发标志，不凭此认定数据值正确或load已完成。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_ldu_ldin_1_full_fwd_1",
+    "changes": {
+      "name": "load执行报告口1：报告完整store转发",
+      "notes": "只记录有效执行报告中的完整store转发标志，不凭此认定数据值正确或load已完成。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_ldu_ldin_2_isvec_0",
+    "changes": {
+      "name": "load执行报告口2：标量",
+      "notes": "只区分本地有效事件来自标量还是向量；不将公共队列的属性分类代替向量专题。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_ldu_ldin_2_isvec_1",
+    "changes": {
+      "name": "load执行报告口2：向量",
+      "notes": "只区分本地有效事件来自标量还是向量；不将公共队列的属性分类代替向量专题。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_ldu_ldin_2_is128bit_0",
+    "changes": {
+      "name": "load执行报告口2：未携带128位访问标志",
+      "notes": "is128bit是128位访问通路标志，也可来自标量未对齐访问，不等同整条指令的数据宽度。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_ldu_ldin_2_is128bit_1",
+    "changes": {
+      "name": "load执行报告口2：携带128位访问标志",
+      "notes": "is128bit是128位访问通路标志，也可来自标量未对齐访问，不等同整条指令的数据宽度。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_ldu_ldin_2_mmio_0",
+    "changes": {
+      "name": "load执行报告口2：未标记PBMT MMIO",
+      "notes": "这里的mmio是执行报告中的属性标志；mmio=0不保证最终PMA判定为可缓存，仍可存在PMA MMIO或NC。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_ldu_ldin_2_mmio_1",
+    "changes": {
+      "name": "load执行报告口2：标记PBMT MMIO",
+      "notes": "这里的mmio是执行报告中的属性标志；mmio=0不保证最终PMA判定为可缓存，仍可存在PMA MMIO或NC。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_ldu_ldin_2_nc_0",
+    "changes": {
+      "name": "load执行报告口2：未标记NC",
+      "notes": "nc=0只表示未标记NC，仍可能是MMIO或缓存访问；不把它称为已经可缓存。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_ldu_ldin_2_nc_1",
+    "changes": {
+      "name": "load执行报告口2：标记NC",
+      "notes": "nc=0只表示未标记NC，仍可能是MMIO或缓存访问；不把它称为已经可缓存。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_ldu_ldin_2_full_fwd_0",
+    "changes": {
+      "name": "load执行报告口2：未报告完整store转发",
+      "notes": "只记录有效执行报告中的完整store转发标志，不凭此认定数据值正确或load已完成。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_ldu_ldin_2_full_fwd_1",
+    "changes": {
+      "name": "load执行报告口2：报告完整store转发",
+      "notes": "只记录有效执行报告中的完整store转发标志，不凭此认定数据值正确或load已完成。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_ncOut_0_isvec_0",
+    "changes": {
+      "name": "非缓存load返回口0：标量",
+      "notes": "只区分本地有效事件来自标量还是向量；不将公共队列的属性分类代替向量专题。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_ncOut_0_isvec_1",
+    "changes": {
+      "name": "非缓存load返回口0：向量",
+      "notes": "LoadUnit.scala:1229向量uncache置访问故障、1350标量PBMT-NC未对齐置异常，LoadQueueUncache.scala:362–365排除异常后才建项。is128bit由向量128位或未对齐通路置位（LoadUnit.scala:606、731–734）。",
+      "status": "excluded",
+      "exclusion_reason": "当前合法MemBlock流程不支持向量非缓存load；标量NC未对齐访问报告异常，不会建立ncOut返回。当前ncOut可到达的isvec/is128bit均为0；保留实际端口但不计正向分母。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_ncOut_0_is128bit_0",
+    "changes": {
+      "name": "非缓存load返回口0：未携带128位访问标志",
+      "notes": "is128bit是128位访问通路标志，也可来自标量未对齐访问，不等同整条指令的数据宽度。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_ncOut_0_is128bit_1",
+    "changes": {
+      "name": "非缓存load返回口0：携带128位访问标志",
+      "notes": "LoadUnit.scala:1229向量uncache置访问故障、1350标量PBMT-NC未对齐置异常，LoadQueueUncache.scala:362–365排除异常后才建项。is128bit由向量128位或未对齐通路置位（LoadUnit.scala:606、731–734）。",
+      "status": "excluded",
+      "exclusion_reason": "当前合法MemBlock流程不支持向量非缓存load；标量NC未对齐访问报告异常，不会建立ncOut返回。当前ncOut可到达的isvec/is128bit均为0；保留实际端口但不计正向分母。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_ncOut_1_isvec_0",
+    "changes": {
+      "name": "非缓存load返回口1：标量",
+      "notes": "只区分本地有效事件来自标量还是向量；不将公共队列的属性分类代替向量专题。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_ncOut_1_isvec_1",
+    "changes": {
+      "name": "非缓存load返回口1：向量",
+      "notes": "LoadUnit.scala:1229向量uncache置访问故障、1350标量PBMT-NC未对齐置异常，LoadQueueUncache.scala:362–365排除异常后才建项。is128bit由向量128位或未对齐通路置位（LoadUnit.scala:606、731–734）。",
+      "status": "excluded",
+      "exclusion_reason": "当前合法MemBlock流程不支持向量非缓存load；标量NC未对齐访问报告异常，不会建立ncOut返回。当前ncOut可到达的isvec/is128bit均为0；保留实际端口但不计正向分母。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_ncOut_1_is128bit_0",
+    "changes": {
+      "name": "非缓存load返回口1：未携带128位访问标志",
+      "notes": "is128bit是128位访问通路标志，也可来自标量未对齐访问，不等同整条指令的数据宽度。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_ncOut_1_is128bit_1",
+    "changes": {
+      "name": "非缓存load返回口1：携带128位访问标志",
+      "notes": "LoadUnit.scala:1229向量uncache置访问故障、1350标量PBMT-NC未对齐置异常，LoadQueueUncache.scala:362–365排除异常后才建项。is128bit由向量128位或未对齐通路置位（LoadUnit.scala:606、731–734）。",
+      "status": "excluded",
+      "exclusion_reason": "当前合法MemBlock流程不支持向量非缓存load；标量NC未对齐访问报告异常，不会建立ncOut返回。当前ncOut可到达的isvec/is128bit均为0；保留实际端口但不计正向分母。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_ncOut_2_isvec_0",
+    "changes": {
+      "name": "非缓存load返回口2：标量",
+      "notes": "只区分本地有效事件来自标量还是向量；不将公共队列的属性分类代替向量专题。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_ncOut_2_isvec_1",
+    "changes": {
+      "name": "非缓存load返回口2：向量",
+      "notes": "LoadUnit.scala:1229向量uncache置访问故障、1350标量PBMT-NC未对齐置异常，LoadQueueUncache.scala:362–365排除异常后才建项。is128bit由向量128位或未对齐通路置位（LoadUnit.scala:606、731–734）。",
+      "status": "excluded",
+      "exclusion_reason": "当前合法MemBlock流程不支持向量非缓存load；标量NC未对齐访问报告异常，不会建立ncOut返回。当前ncOut可到达的isvec/is128bit均为0；保留实际端口但不计正向分母。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_ncOut_2_is128bit_0",
+    "changes": {
+      "name": "非缓存load返回口2：未携带128位访问标志",
+      "notes": "is128bit是128位访问通路标志，也可来自标量未对齐访问，不等同整条指令的数据宽度。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_ncOut_2_is128bit_1",
+    "changes": {
+      "name": "非缓存load返回口2：携带128位访问标志",
+      "notes": "LoadUnit.scala:1229向量uncache置访问故障、1350标量PBMT-NC未对齐置异常，LoadQueueUncache.scala:362–365排除异常后才建项。is128bit由向量128位或未对齐通路置位（LoadUnit.scala:606、731–734）。",
+      "status": "excluded",
+      "exclusion_reason": "当前合法MemBlock流程不支持向量非缓存load；标量NC未对齐访问报告异常，不会建立ncOut返回。当前ncOut可到达的isvec/is128bit均为0；保留实际端口但不计正向分母。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_replay_0_isvec_0",
+    "changes": {
+      "name": "load重放口0：标量",
+      "notes": "只区分本地有效事件来自标量还是向量；不将公共队列的属性分类代替向量专题。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_replay_0_isvec_1",
+    "changes": {
+      "name": "load重放口0：向量",
+      "notes": "只区分本地有效事件来自标量还是向量；不将公共队列的属性分类代替向量专题。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_replay_0_is128bit_0",
+    "changes": {
+      "name": "load重放口0：未携带128位访问标志",
+      "notes": "is128bit是128位访问通路标志，也可来自标量未对齐访问，不等同整条指令的数据宽度。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_replay_0_is128bit_1",
+    "changes": {
+      "name": "load重放口0：携带128位访问标志",
+      "notes": "is128bit是128位访问通路标志，也可来自标量未对齐访问，不等同整条指令的数据宽度。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_replay_1_isvec_0",
+    "changes": {
+      "name": "load重放口1：标量",
+      "notes": "只区分本地有效事件来自标量还是向量；不将公共队列的属性分类代替向量专题。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_replay_1_isvec_1",
+    "changes": {
+      "name": "load重放口1：向量",
+      "notes": "只区分本地有效事件来自标量还是向量；不将公共队列的属性分类代替向量专题。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_replay_1_is128bit_0",
+    "changes": {
+      "name": "load重放口1：未携带128位访问标志",
+      "notes": "is128bit是128位访问通路标志，也可来自标量未对齐访问，不等同整条指令的数据宽度。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_replay_1_is128bit_1",
+    "changes": {
+      "name": "load重放口1：携带128位访问标志",
+      "notes": "is128bit是128位访问通路标志，也可来自标量未对齐访问，不等同整条指令的数据宽度。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_replay_2_isvec_0",
+    "changes": {
+      "name": "load重放口2：标量",
+      "notes": "只区分本地有效事件来自标量还是向量；不将公共队列的属性分类代替向量专题。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_replay_2_isvec_1",
+    "changes": {
+      "name": "load重放口2：向量",
+      "notes": "只区分本地有效事件来自标量还是向量；不将公共队列的属性分类代替向量专题。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_replay_2_is128bit_0",
+    "changes": {
+      "name": "load重放口2：未携带128位访问标志",
+      "notes": "is128bit是128位访问通路标志，也可来自标量未对齐访问，不等同整条指令的数据宽度。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_replay_2_is128bit_1",
+    "changes": {
+      "name": "load重放口2：携带128位访问标志",
+      "notes": "is128bit是128位访问通路标志，也可来自标量未对齐访问，不等同整条指令的数据宽度。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_uncache_req_nc_0",
+    "changes": {
+      "name": "Uncache请求：未标记NC",
+      "notes": "nc=0只表示未标记NC，仍可能是MMIO或缓存访问；不把它称为已经可缓存。"
+    }
+  },
+  {
+    "id": "CLASS_LoadQueue_io_uncache_req_nc_1",
+    "changes": {
+      "name": "Uncache请求：标记NC",
+      "notes": "nc=0只表示未标记NC，仍可能是MMIO或缓存访问；不把它称为已经可缓存。"
+    }
+  },
+  {
+    "id": "CLASS_StoreQueue_io_sbuffer_0_vecValid_0",
+    "changes": {
+      "name": "Sbuffer片段出口0：抑制实际字节写入",
+      "notes": "vecValid表示该片段是否实际写字节，不是向量类型标志；标量异常也可能令它为0。"
+    }
+  },
+  {
+    "id": "CLASS_StoreQueue_io_sbuffer_0_vecValid_1",
+    "changes": {
+      "name": "Sbuffer片段出口0：允许实际字节写入",
+      "notes": "vecValid表示该片段是否实际写字节，不是向量类型标志；标量异常也可能令它为0。"
+    }
+  },
+  {
+    "id": "CLASS_StoreQueue_io_sbuffer_0_wline_0",
+    "changes": {
+      "name": "Sbuffer片段出口0：未携带整行写标志",
+      "notes": "wline表示整行写请求属性；若未同时要求vecValid=1，只统计标志，不宣称实际已写整行。"
+    }
+  },
+  {
+    "id": "CLASS_StoreQueue_io_sbuffer_0_wline_1",
+    "changes": {
+      "name": "Sbuffer片段出口0：携带整行写标志",
+      "notes": "wline表示整行写请求属性；若未同时要求vecValid=1，只统计标志，不宣称实际已写整行。"
+    }
+  },
+  {
+    "id": "CLASS_StoreQueue_io_sbuffer_1_vecValid_0",
+    "changes": {
+      "name": "Sbuffer片段出口1：抑制实际字节写入",
+      "notes": "vecValid表示该片段是否实际写字节，不是向量类型标志；标量异常也可能令它为0。"
+    }
+  },
+  {
+    "id": "CLASS_StoreQueue_io_sbuffer_1_vecValid_1",
+    "changes": {
+      "name": "Sbuffer片段出口1：允许实际字节写入",
+      "notes": "vecValid表示该片段是否实际写字节，不是向量类型标志；标量异常也可能令它为0。"
+    }
+  },
+  {
+    "id": "CLASS_StoreQueue_io_sbuffer_1_wline_0",
+    "changes": {
+      "name": "Sbuffer片段出口1：未携带整行写标志",
+      "notes": "wline表示整行写请求属性；若未同时要求vecValid=1，只统计标志，不宣称实际已写整行。"
+    }
+  },
+  {
+    "id": "CLASS_StoreQueue_io_sbuffer_1_wline_1",
+    "changes": {
+      "name": "Sbuffer片段出口1：携带整行写标志",
+      "notes": "wline表示整行写请求属性；若未同时要求vecValid=1，只统计标志，不宣称实际已写整行。"
+    }
+  },
+  {
+    "id": "CLASS_StoreQueue_io_uncache_req_nc_0",
+    "changes": {
+      "name": "Uncache请求：未标记NC",
+      "notes": "nc=0只表示未标记NC，仍可能是MMIO或缓存访问；不把它称为已经可缓存。"
+    }
+  },
+  {
+    "id": "CLASS_StoreQueue_io_uncache_req_nc_1",
+    "changes": {
+      "name": "Uncache请求：标记NC",
+      "notes": "nc=0只表示未标记NC，仍可能是MMIO或缓存访问；不把它称为已经可缓存。"
+    }
+  },
+  {
+    "id": "CLASS_Sbuffer_io_in_0_vecValid_0",
+    "changes": {
+      "name": "store片段入口0：抑制实际字节写入",
+      "notes": "vecValid表示该片段是否实际写字节，不是向量类型标志；标量异常也可能令它为0。"
+    }
+  },
+  {
+    "id": "CLASS_Sbuffer_io_in_0_vecValid_1",
+    "changes": {
+      "name": "store片段入口0：允许实际字节写入",
+      "notes": "vecValid表示该片段是否实际写字节，不是向量类型标志；标量异常也可能令它为0。"
+    }
+  },
+  {
+    "id": "CLASS_Sbuffer_io_in_0_wline_0",
+    "changes": {
+      "name": "store片段入口0：未携带整行写标志",
+      "notes": "wline表示整行写请求属性；若未同时要求vecValid=1，只统计标志，不宣称实际已写整行。"
+    }
+  },
+  {
+    "id": "CLASS_Sbuffer_io_in_0_wline_1",
+    "changes": {
+      "name": "store片段入口0：携带整行写标志",
+      "notes": "wline表示整行写请求属性；若未同时要求vecValid=1，只统计标志，不宣称实际已写整行。"
+    }
+  },
+  {
+    "id": "CLASS_Sbuffer_io_in_1_vecValid_0",
+    "changes": {
+      "name": "store片段入口1：抑制实际字节写入",
+      "notes": "vecValid表示该片段是否实际写字节，不是向量类型标志；标量异常也可能令它为0。"
+    }
+  },
+  {
+    "id": "CLASS_Sbuffer_io_in_1_vecValid_1",
+    "changes": {
+      "name": "store片段入口1：允许实际字节写入",
+      "notes": "vecValid表示该片段是否实际写字节，不是向量类型标志；标量异常也可能令它为0。"
+    }
+  },
+  {
+    "id": "CLASS_Sbuffer_io_in_1_wline_0",
+    "changes": {
+      "name": "store片段入口1：未携带整行写标志",
+      "notes": "wline表示整行写请求属性；若未同时要求vecValid=1，只统计标志，不宣称实际已写整行。"
+    }
+  },
+  {
+    "id": "CLASS_Sbuffer_io_in_1_wline_1",
+    "changes": {
+      "name": "store片段入口1：携带整行写标志",
+      "notes": "wline表示整行写请求属性；若未同时要求vecValid=1，只统计标志，不宣称实际已写整行。"
+    }
+  },
+  {
+    "id": "DCACHEWRAPPER_03_L0",
+    "changes": {
+      "name": "读取响应未报告缓存行缺失",
+      "notes": "resp.valid有效且miss=0，只表示当前响应没有报告缓存行缺失；仍可能同时有bank冲突或其他重试要求，不能单凭该条件判定load成功完成。"
+    }
+  },
+  {
+    "id": "SQ_MA_SAME_UOP",
+    "changes": {
+      "name": "跨页向量store报告与SQ当前读指针同微操作",
+      "notes": "withSamePtr已在StoreMisalignBuffer内部包含sameUop、ROB匹配、跨页及就绪状态语义；只采集当前IO报告，不下钻其内部状态。见StoreMisalignBuffer.scala:231。"
+    }
+  }
+]

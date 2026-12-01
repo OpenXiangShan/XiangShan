@@ -1,0 +1,31 @@
+{
+  "date": "2026-11-30",
+  "status": "PASS",
+  "functional_testpoints": 2379,
+  "level1_features": 14,
+  "level2_features": 90,
+  "heading_rows": 104,
+  "data_rows": 2483,
+  "primary_instance_capture_items": 4399,
+  "by_feature": {
+    "LSQ入队、出队与容量管理": 70,
+    "读访问与数据供给": 113,
+    "写地址数据处理与提交": 95,
+    "地址翻译与访问保护": 838,
+    "依赖检查、转发与重放": 195,
+    "跨界与未对齐访问": 91,
+    "原子访存": 102,
+    "向量访存": 489,
+    "预取": 155,
+    "缓存一致性交互": 17,
+    "缓存维护": 26,
+    "非缓存与设备访问": 111,
+    "异常、重定向与调试": 59,
+    "写通路排空与休眠": 18
+  },
+  "excluded_source_records": 57,
+  "source_json_sha256": "ae9a43fabc52a0ea3829721442c21da36fd8836f6a0b2c7f81b795dd4481f3b2",
+  "csv_sha256": "a337ee55b780793581accb0c29eb0fe02e577bf942d533d083c1f149b3c2b384",
+  "errors": [],
+  "manual_review_items": []
+}

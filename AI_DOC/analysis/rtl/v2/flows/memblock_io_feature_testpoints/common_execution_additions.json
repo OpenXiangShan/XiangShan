@@ -1,0 +1,1347 @@
+[
+  {
+    "id": "AMO_RSP_WAIT_MISS",
+    "module": "AtomicsUnit",
+    "name": "原子Cache缺失已进入等待处理",
+    "condition": "!reset && (io_dcache_resp_valid && io_dcache_resp_bits_miss && !io_dcache_resp_bits_replay)",
+    "notes": "只描述本拍miss且无replay的响应，不证明后续已经返回。",
+    "source": [
+      "src/main/scala/xiangshan/mem/pipeline/AtomicsUnit.scala:348–367",
+      "build/rtl/AtomicsUnit.sv:426–434"
+    ],
+    "instances": [
+      "MemBlock.inner_atomicsUnit"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_dcache_resp_bits_miss",
+      "io_dcache_resp_bits_replay",
+      "io_dcache_resp_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "AMO_STORE_PATH_EMPTY",
+    "module": "AtomicsUnit",
+    "name": "旧store通路报告已空",
+    "condition": "!reset && (io_flush_sbuffer_empty)",
+    "notes": "这是当前状态输入，不带之前曾请求排空或发生空闲转移的历史含义。",
+    "source": [
+      "build/rtl/MemBlock.sv:6802",
+      "src/main/scala/xiangshan/mem/pipeline/AtomicsUnit.scala:117"
+    ],
+    "instances": [
+      "MemBlock.inner_atomicsUnit"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_flush_sbuffer_empty",
+      "reset"
+    ]
+  },
+  {
+    "id": "IOFAULT_LoadUnit_ld_pf",
+    "module": "LoadUnit",
+    "name": "翻译有效响应报告ld页故障",
+    "condition": "!reset && (io_tlb_resp_valid && io_tlb_resp_bits_excp_0_pf_ld)",
+    "notes": "仅统计当前有效翻译响应字段；最终指令异常归属与优先级由独立检查确认。",
+    "source": [
+      "src/main/scala/xiangshan/cache/mmu/TLB.scala:512–546",
+      "build/rtl/LoadUnit.sv:58"
+    ],
+    "instances": [
+      "MemBlock.inner_LoadUnit_0",
+      "MemBlock.inner_LoadUnit_1",
+      "MemBlock.inner_LoadUnit_2"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_tlb_resp_bits_excp_0_pf_ld",
+      "io_tlb_resp_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "IOFAULT_LoadUnit_ld_gpf",
+    "module": "LoadUnit",
+    "name": "翻译有效响应报告ld客户机页故障",
+    "condition": "!reset && (io_tlb_resp_valid && io_tlb_resp_bits_excp_0_gpf_ld)",
+    "notes": "仅统计当前有效翻译响应字段；最终指令异常归属与优先级由独立检查确认。",
+    "source": [
+      "src/main/scala/xiangshan/cache/mmu/TLB.scala:512–546",
+      "build/rtl/LoadUnit.sv:58"
+    ],
+    "instances": [
+      "MemBlock.inner_LoadUnit_0",
+      "MemBlock.inner_LoadUnit_1",
+      "MemBlock.inner_LoadUnit_2"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_tlb_resp_bits_excp_0_gpf_ld",
+      "io_tlb_resp_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "IOFAULT_LoadUnit_ld_af",
+    "module": "LoadUnit",
+    "name": "翻译有效响应报告ld访问故障",
+    "condition": "!reset && (io_tlb_resp_valid && io_tlb_resp_bits_excp_0_af_ld)",
+    "notes": "仅统计当前有效翻译响应字段；最终指令异常归属与优先级由独立检查确认。",
+    "source": [
+      "src/main/scala/xiangshan/cache/mmu/TLB.scala:512–546",
+      "build/rtl/LoadUnit.sv:58"
+    ],
+    "instances": [
+      "MemBlock.inner_LoadUnit_0",
+      "MemBlock.inner_LoadUnit_1",
+      "MemBlock.inner_LoadUnit_2"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_tlb_resp_bits_excp_0_af_ld",
+      "io_tlb_resp_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "IOFAULT_StoreUnit_st_pf",
+    "module": "StoreUnit",
+    "name": "翻译有效响应报告st页故障",
+    "condition": "!reset && (io_tlb_resp_valid && io_tlb_resp_bits_excp_0_pf_st)",
+    "notes": "仅统计当前有效翻译响应字段；最终指令异常归属与优先级由独立检查确认。",
+    "source": [
+      "src/main/scala/xiangshan/cache/mmu/TLB.scala:512–546",
+      "build/rtl/StoreUnit.sv:58"
+    ],
+    "instances": [
+      "MemBlock.inner_StoreUnit_0",
+      "MemBlock.inner_StoreUnit_1"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_tlb_resp_bits_excp_0_pf_st",
+      "io_tlb_resp_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "IOFAULT_StoreUnit_st_gpf",
+    "module": "StoreUnit",
+    "name": "翻译有效响应报告st客户机页故障",
+    "condition": "!reset && (io_tlb_resp_valid && io_tlb_resp_bits_excp_0_gpf_st)",
+    "notes": "仅统计当前有效翻译响应字段；最终指令异常归属与优先级由独立检查确认。",
+    "source": [
+      "src/main/scala/xiangshan/cache/mmu/TLB.scala:512–546",
+      "build/rtl/StoreUnit.sv:58"
+    ],
+    "instances": [
+      "MemBlock.inner_StoreUnit_0",
+      "MemBlock.inner_StoreUnit_1"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_tlb_resp_bits_excp_0_gpf_st",
+      "io_tlb_resp_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "IOFAULT_StoreUnit_st_af",
+    "module": "StoreUnit",
+    "name": "翻译有效响应报告st访问故障",
+    "condition": "!reset && (io_tlb_resp_valid && io_tlb_resp_bits_excp_0_af_st)",
+    "notes": "仅统计当前有效翻译响应字段；最终指令异常归属与优先级由独立检查确认。",
+    "source": [
+      "src/main/scala/xiangshan/cache/mmu/TLB.scala:512–546",
+      "build/rtl/StoreUnit.sv:58"
+    ],
+    "instances": [
+      "MemBlock.inner_StoreUnit_0",
+      "MemBlock.inner_StoreUnit_1"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_tlb_resp_bits_excp_0_af_st",
+      "io_tlb_resp_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "IOFAULT_AtomicsUnit_ld_pf",
+    "module": "AtomicsUnit",
+    "name": "翻译有效响应报告ld页故障",
+    "condition": "!reset && (io_dtlb_resp_valid && io_dtlb_resp_bits_excp_0_pf_ld)",
+    "notes": "仅统计当前有效翻译响应字段；最终指令异常归属与优先级由独立检查确认。",
+    "source": [
+      "src/main/scala/xiangshan/cache/mmu/TLB.scala:512–546",
+      "build/rtl/AtomicsUnit.sv:58"
+    ],
+    "instances": [
+      "MemBlock.inner_atomicsUnit"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_dtlb_resp_bits_excp_0_pf_ld",
+      "io_dtlb_resp_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "IOFAULT_AtomicsUnit_ld_gpf",
+    "module": "AtomicsUnit",
+    "name": "翻译有效响应报告ld客户机页故障",
+    "condition": "!reset && (io_dtlb_resp_valid && io_dtlb_resp_bits_excp_0_gpf_ld)",
+    "notes": "仅统计当前有效翻译响应字段；最终指令异常归属与优先级由独立检查确认。",
+    "source": [
+      "src/main/scala/xiangshan/cache/mmu/TLB.scala:512–546",
+      "build/rtl/AtomicsUnit.sv:58"
+    ],
+    "instances": [
+      "MemBlock.inner_atomicsUnit"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_dtlb_resp_bits_excp_0_gpf_ld",
+      "io_dtlb_resp_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "IOFAULT_AtomicsUnit_ld_af",
+    "module": "AtomicsUnit",
+    "name": "翻译有效响应报告ld访问故障",
+    "condition": "!reset && (io_dtlb_resp_valid && io_dtlb_resp_bits_excp_0_af_ld)",
+    "notes": "仅统计当前有效翻译响应字段；最终指令异常归属与优先级由独立检查确认。",
+    "source": [
+      "src/main/scala/xiangshan/cache/mmu/TLB.scala:512–546",
+      "build/rtl/AtomicsUnit.sv:58"
+    ],
+    "instances": [
+      "MemBlock.inner_atomicsUnit"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_dtlb_resp_bits_excp_0_af_ld",
+      "io_dtlb_resp_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "IOFAULT_AtomicsUnit_st_pf",
+    "module": "AtomicsUnit",
+    "name": "翻译有效响应报告st页故障",
+    "condition": "!reset && (io_dtlb_resp_valid && io_dtlb_resp_bits_excp_0_pf_st)",
+    "notes": "仅统计当前有效翻译响应字段；最终指令异常归属与优先级由独立检查确认。",
+    "source": [
+      "src/main/scala/xiangshan/cache/mmu/TLB.scala:512–546",
+      "build/rtl/AtomicsUnit.sv:58"
+    ],
+    "instances": [
+      "MemBlock.inner_atomicsUnit"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_dtlb_resp_bits_excp_0_pf_st",
+      "io_dtlb_resp_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "IOFAULT_AtomicsUnit_st_gpf",
+    "module": "AtomicsUnit",
+    "name": "翻译有效响应报告st客户机页故障",
+    "condition": "!reset && (io_dtlb_resp_valid && io_dtlb_resp_bits_excp_0_gpf_st)",
+    "notes": "仅统计当前有效翻译响应字段；最终指令异常归属与优先级由独立检查确认。",
+    "source": [
+      "src/main/scala/xiangshan/cache/mmu/TLB.scala:512–546",
+      "build/rtl/AtomicsUnit.sv:58"
+    ],
+    "instances": [
+      "MemBlock.inner_atomicsUnit"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_dtlb_resp_bits_excp_0_gpf_st",
+      "io_dtlb_resp_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "IOFAULT_AtomicsUnit_st_af",
+    "module": "AtomicsUnit",
+    "name": "翻译有效响应报告st访问故障",
+    "condition": "!reset && (io_dtlb_resp_valid && io_dtlb_resp_bits_excp_0_af_st)",
+    "notes": "仅统计当前有效翻译响应字段；最终指令异常归属与优先级由独立检查确认。",
+    "source": [
+      "src/main/scala/xiangshan/cache/mmu/TLB.scala:512–546",
+      "build/rtl/AtomicsUnit.sv:58"
+    ],
+    "instances": [
+      "MemBlock.inner_atomicsUnit"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_dtlb_resp_bits_excp_0_af_st",
+      "io_dtlb_resp_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "LMA_REPLAY_CAUSE_0",
+    "module": "LoadMisalignBuffer",
+    "name": "子load报告重试：地址依赖尚未明确",
+    "condition": "!reset && (io_splitLoadResp_valid && io_splitLoadResp_bits_rep_info_cause_0)",
+    "notes": "每个接口原因位单独统计，不用内部状态反推根因。",
+    "source": [
+      "src/main/scala/xiangshan/mem/lsqueue/LoadQueueReplay.scala:37–77",
+      "src/main/scala/xiangshan/mem/lsqueue/LoadMisalignBuffer.scala:522–533"
+    ],
+    "instances": [
+      "MemBlock.inner_loadMisalignBuffer"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_splitLoadResp_bits_rep_info_cause_0",
+      "io_splitLoadResp_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "LMA_REPLAY_CAUSE_1",
+    "module": "LoadMisalignBuffer",
+    "name": "子load报告重试：翻译缺失",
+    "condition": "!reset && (io_splitLoadResp_valid && io_splitLoadResp_bits_rep_info_cause_1)",
+    "notes": "每个接口原因位单独统计，不用内部状态反推根因。",
+    "source": [
+      "src/main/scala/xiangshan/mem/lsqueue/LoadQueueReplay.scala:37–77",
+      "src/main/scala/xiangshan/mem/lsqueue/LoadMisalignBuffer.scala:522–533"
+    ],
+    "instances": [
+      "MemBlock.inner_loadMisalignBuffer"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_splitLoadResp_bits_rep_info_cause_1",
+      "io_splitLoadResp_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "LMA_REPLAY_CAUSE_2",
+    "module": "LoadMisalignBuffer",
+    "name": "子load报告重试：store转发数据未就绪",
+    "condition": "!reset && (io_splitLoadResp_valid && io_splitLoadResp_bits_rep_info_cause_2)",
+    "notes": "每个接口原因位单独统计，不用内部状态反推根因。",
+    "source": [
+      "src/main/scala/xiangshan/mem/lsqueue/LoadQueueReplay.scala:37–77",
+      "src/main/scala/xiangshan/mem/lsqueue/LoadMisalignBuffer.scala:522–533"
+    ],
+    "instances": [
+      "MemBlock.inner_loadMisalignBuffer"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_splitLoadResp_bits_rep_info_cause_2",
+      "io_splitLoadResp_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "LMA_REPLAY_CAUSE_3",
+    "module": "LoadMisalignBuffer",
+    "name": "子load报告重试：Cache需重试",
+    "condition": "!reset && (io_splitLoadResp_valid && io_splitLoadResp_bits_rep_info_cause_3)",
+    "notes": "每个接口原因位单独统计，不用内部状态反推根因。",
+    "source": [
+      "src/main/scala/xiangshan/mem/lsqueue/LoadQueueReplay.scala:37–77",
+      "src/main/scala/xiangshan/mem/lsqueue/LoadMisalignBuffer.scala:522–533"
+    ],
+    "instances": [
+      "MemBlock.inner_loadMisalignBuffer"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_splitLoadResp_bits_rep_info_cause_3",
+      "io_splitLoadResp_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "LMA_REPLAY_CAUSE_4",
+    "module": "LoadMisalignBuffer",
+    "name": "子load报告重试：Cache缺失",
+    "condition": "!reset && (io_splitLoadResp_valid && io_splitLoadResp_bits_rep_info_cause_4)",
+    "notes": "每个接口原因位单独统计，不用内部状态反推根因。",
+    "source": [
+      "src/main/scala/xiangshan/mem/lsqueue/LoadQueueReplay.scala:37–77",
+      "src/main/scala/xiangshan/mem/lsqueue/LoadMisalignBuffer.scala:522–533"
+    ],
+    "instances": [
+      "MemBlock.inner_loadMisalignBuffer"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_splitLoadResp_bits_rep_info_cause_4",
+      "io_splitLoadResp_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "LMA_REPLAY_CAUSE_5",
+    "module": "LoadMisalignBuffer",
+    "name": "子load报告重试：路预测失败",
+    "condition": "!reset && (io_splitLoadResp_valid && io_splitLoadResp_bits_rep_info_cause_5)",
+    "notes": "LoadUnit.sv:1891–1908的s3_mab_sel_rep_cause对应位恒0：拆分响应不携带路预测失败位5，也不携带本级移交缓冲失败位10；MemBlock将此响应直连LoadMisalignBuffer，故正向不可达。",
+    "source": [
+      "src/main/scala/xiangshan/mem/lsqueue/LoadQueueReplay.scala:37–77",
+      "src/main/scala/xiangshan/mem/lsqueue/LoadMisalignBuffer.scala:522–533"
+    ],
+    "instances": [
+      "MemBlock.inner_loadMisalignBuffer"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "excluded",
+    "exclusion_reason": "LoadUnit.sv:1891–1908的s3_mab_sel_rep_cause对应位恒0：拆分响应不携带路预测失败位5，也不携带本级移交缓冲失败位10；MemBlock将此响应直连LoadMisalignBuffer，故正向不可达。",
+    "ports": [
+      "io_splitLoadResp_bits_rep_info_cause_5",
+      "io_splitLoadResp_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "LMA_REPLAY_CAUSE_6",
+    "module": "LoadMisalignBuffer",
+    "name": "子load报告重试：bank冲突",
+    "condition": "!reset && (io_splitLoadResp_valid && io_splitLoadResp_bits_rep_info_cause_6)",
+    "notes": "每个接口原因位单独统计，不用内部状态反推根因。",
+    "source": [
+      "src/main/scala/xiangshan/mem/lsqueue/LoadQueueReplay.scala:37–77",
+      "src/main/scala/xiangshan/mem/lsqueue/LoadMisalignBuffer.scala:522–533"
+    ],
+    "instances": [
+      "MemBlock.inner_loadMisalignBuffer"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_splitLoadResp_bits_rep_info_cause_6",
+      "io_splitLoadResp_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "LMA_REPLAY_CAUSE_7",
+    "module": "LoadMisalignBuffer",
+    "name": "子load报告重试：读读检查队列不能接收",
+    "condition": "!reset && (io_splitLoadResp_valid && io_splitLoadResp_bits_rep_info_cause_7)",
+    "notes": "每个接口原因位单独统计，不用内部状态反推根因。",
+    "source": [
+      "src/main/scala/xiangshan/mem/lsqueue/LoadQueueReplay.scala:37–77",
+      "src/main/scala/xiangshan/mem/lsqueue/LoadMisalignBuffer.scala:522–533"
+    ],
+    "instances": [
+      "MemBlock.inner_loadMisalignBuffer"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_splitLoadResp_bits_rep_info_cause_7",
+      "io_splitLoadResp_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "LMA_REPLAY_CAUSE_8",
+    "module": "LoadMisalignBuffer",
+    "name": "子load报告重试：读写检查队列不能接收",
+    "condition": "!reset && (io_splitLoadResp_valid && io_splitLoadResp_bits_rep_info_cause_8)",
+    "notes": "每个接口原因位单独统计，不用内部状态反推根因。",
+    "source": [
+      "src/main/scala/xiangshan/mem/lsqueue/LoadQueueReplay.scala:37–77",
+      "src/main/scala/xiangshan/mem/lsqueue/LoadMisalignBuffer.scala:522–533"
+    ],
+    "instances": [
+      "MemBlock.inner_loadMisalignBuffer"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_splitLoadResp_bits_rep_info_cause_8",
+      "io_splitLoadResp_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "LMA_REPLAY_CAUSE_9",
+    "module": "LoadMisalignBuffer",
+    "name": "子load报告重试：store/load冲突",
+    "condition": "!reset && (io_splitLoadResp_valid && io_splitLoadResp_bits_rep_info_cause_9)",
+    "notes": "每个接口原因位单独统计，不用内部状态反推根因。",
+    "source": [
+      "src/main/scala/xiangshan/mem/lsqueue/LoadQueueReplay.scala:37–77",
+      "src/main/scala/xiangshan/mem/lsqueue/LoadMisalignBuffer.scala:522–533"
+    ],
+    "instances": [
+      "MemBlock.inner_loadMisalignBuffer"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_splitLoadResp_bits_rep_info_cause_9",
+      "io_splitLoadResp_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "LMA_REPLAY_CAUSE_10",
+    "module": "LoadMisalignBuffer",
+    "name": "子load报告重试：跨界缓冲不能接收",
+    "condition": "!reset && (io_splitLoadResp_valid && io_splitLoadResp_bits_rep_info_cause_10)",
+    "notes": "LoadUnit.sv:1891–1908的s3_mab_sel_rep_cause对应位恒0：拆分响应不携带路预测失败位5，也不携带本级移交缓冲失败位10；MemBlock将此响应直连LoadMisalignBuffer，故正向不可达。",
+    "source": [
+      "src/main/scala/xiangshan/mem/lsqueue/LoadQueueReplay.scala:37–77",
+      "src/main/scala/xiangshan/mem/lsqueue/LoadMisalignBuffer.scala:522–533"
+    ],
+    "instances": [
+      "MemBlock.inner_loadMisalignBuffer"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "excluded",
+    "exclusion_reason": "LoadUnit.sv:1891–1908的s3_mab_sel_rep_cause对应位恒0：拆分响应不携带路预测失败位5，也不携带本级移交缓冲失败位10；MemBlock将此响应直连LoadMisalignBuffer，故正向不可达。",
+    "ports": [
+      "io_splitLoadResp_bits_rep_info_cause_10",
+      "io_splitLoadResp_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "LMA_WAKEUP_0",
+    "module": "LoadMisalignBuffer",
+    "name": "拆分load子请求：普通拆分",
+    "condition": "!reset && (io_splitLoadReq_valid && io_splitLoadReq_ready && io_splitLoadReq_bits_misalignNeedWakeUp == 1'b0)",
+    "notes": "misalignNeedWakeUp来自公开子请求IO；非最终标志本身不能区分第一次和唤醒重试。",
+    "source": [
+      "src/main/scala/xiangshan/mem/lsqueue/LoadMisalignBuffer.scala:510–514"
+    ],
+    "instances": [
+      "MemBlock.inner_loadMisalignBuffer"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_splitLoadReq_bits_misalignNeedWakeUp",
+      "io_splitLoadReq_ready",
+      "io_splitLoadReq_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "SMA_REPLAY_0",
+    "module": "StoreMisalignBuffer",
+    "name": "子store响应：不要求重试",
+    "condition": "!reset && (io_splitStoreResp_valid && io_splitStoreResp_bits_need_rep == 1'b0)",
+    "notes": "仅响应类别；异常、MMIO、非缓存属性独立统计。",
+    "source": [
+      "src/main/scala/xiangshan/mem/lsqueue/StoreMisalignBuffer.scala:542–569"
+    ],
+    "instances": [
+      "MemBlock.inner_storeMisalignBuffer"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_splitStoreResp_bits_need_rep",
+      "io_splitStoreResp_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "VECEXC_LoadUnit_io_vecldout_0",
+    "module": "LoadUnit",
+    "name": "io_vecldout反馈：不报告异常",
+    "condition": "!reset && (io_vecldout_valid && io_vecldout_bits_hasException == 1'b0)",
+    "notes": "该反馈为Valid-only，按各自valid统计，不编造ready。",
+    "source": [
+      "build/rtl/LoadUnit.sv:58"
+    ],
+    "instances": [
+      "MemBlock.inner_LoadUnit_0",
+      "MemBlock.inner_LoadUnit_1"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_vecldout_bits_hasException",
+      "io_vecldout_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "VECEXC_StoreUnit_io_vecstout_0",
+    "module": "StoreUnit",
+    "name": "io_vecstout反馈：不报告异常",
+    "condition": "!reset && (io_vecstout_valid && io_vecstout_bits_hasException == 1'b0)",
+    "notes": "该反馈为Valid-only，按各自valid统计，不编造ready。",
+    "source": [
+      "build/rtl/StoreUnit.sv:58"
+    ],
+    "instances": [
+      "MemBlock.inner_StoreUnit_0",
+      "MemBlock.inner_StoreUnit_1"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_vecstout_bits_hasException",
+      "io_vecstout_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "VECEXC_LoadMisalignBuffer_io_vecWriteBack_0",
+    "module": "LoadMisalignBuffer",
+    "name": "io_vecWriteBack反馈：不报告异常",
+    "condition": "!reset && (io_vecWriteBack_valid && io_vecWriteBack_bits_hasException == 1'b0)",
+    "notes": "该反馈为Valid-only，按各自valid统计，不编造ready。",
+    "source": [
+      "build/rtl/LoadMisalignBuffer.sv:58"
+    ],
+    "instances": [
+      "MemBlock.inner_loadMisalignBuffer"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_vecWriteBack_bits_hasException",
+      "io_vecWriteBack_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "VECEXC_StoreMisalignBuffer_io_vecWriteBack_0_0",
+    "module": "StoreMisalignBuffer",
+    "name": "io_vecWriteBack_0反馈：不报告异常",
+    "condition": "!reset && (io_vecWriteBack_0_valid && io_vecWriteBack_0_bits_hasException == 1'b0)",
+    "notes": "该反馈为Valid-only，按各自valid统计，不编造ready。",
+    "source": [
+      "build/rtl/StoreMisalignBuffer.sv:58"
+    ],
+    "instances": [
+      "MemBlock.inner_storeMisalignBuffer"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_vecWriteBack_0_bits_hasException",
+      "io_vecWriteBack_0_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "VECEXC_StoreMisalignBuffer_io_vecWriteBack_1_0",
+    "module": "StoreMisalignBuffer",
+    "name": "io_vecWriteBack_1反馈：不报告异常",
+    "condition": "!reset && (io_vecWriteBack_1_valid && io_vecWriteBack_1_bits_hasException == 1'b0)",
+    "notes": "该反馈为Valid-only，按各自valid统计，不编造ready。",
+    "source": [
+      "build/rtl/StoreMisalignBuffer.sv:58"
+    ],
+    "instances": [
+      "MemBlock.inner_storeMisalignBuffer"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_vecWriteBack_1_bits_hasException",
+      "io_vecWriteBack_1_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "LMA_WAKEUP_1",
+    "module": "LoadMisalignBuffer",
+    "name": "拆分load子请求：唤醒重试",
+    "condition": "!reset && (io_splitLoadReq_valid && io_splitLoadReq_ready && io_splitLoadReq_bits_misalignNeedWakeUp == 1'b1)",
+    "notes": "misalignNeedWakeUp来自公开子请求IO；非最终标志本身不能区分第一次和唤醒重试。",
+    "source": [
+      "src/main/scala/xiangshan/mem/lsqueue/LoadMisalignBuffer.scala:510–514"
+    ],
+    "instances": [
+      "MemBlock.inner_loadMisalignBuffer"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_splitLoadReq_bits_misalignNeedWakeUp",
+      "io_splitLoadReq_ready",
+      "io_splitLoadReq_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "SMA_REPLAY_1",
+    "module": "StoreMisalignBuffer",
+    "name": "子store响应：要求重试",
+    "condition": "!reset && (io_splitStoreResp_valid && io_splitStoreResp_bits_need_rep == 1'b1)",
+    "notes": "仅响应类别；异常、MMIO、非缓存属性独立统计。",
+    "source": [
+      "src/main/scala/xiangshan/mem/lsqueue/StoreMisalignBuffer.scala:542–569"
+    ],
+    "instances": [
+      "MemBlock.inner_storeMisalignBuffer"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_splitStoreResp_bits_need_rep",
+      "io_splitStoreResp_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "VECEXC_LoadUnit_io_vecldout_1",
+    "module": "LoadUnit",
+    "name": "io_vecldout反馈：报告异常",
+    "condition": "!reset && (io_vecldout_valid && io_vecldout_bits_hasException == 1'b1)",
+    "notes": "该反馈为Valid-only，按各自valid统计，不编造ready。",
+    "source": [
+      "build/rtl/LoadUnit.sv:58"
+    ],
+    "instances": [
+      "MemBlock.inner_LoadUnit_0",
+      "MemBlock.inner_LoadUnit_1"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_vecldout_bits_hasException",
+      "io_vecldout_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "VECEXC_StoreUnit_io_vecstout_1",
+    "module": "StoreUnit",
+    "name": "io_vecstout反馈：报告异常",
+    "condition": "!reset && (io_vecstout_valid && io_vecstout_bits_hasException == 1'b1)",
+    "notes": "该反馈为Valid-only，按各自valid统计，不编造ready。",
+    "source": [
+      "build/rtl/StoreUnit.sv:58"
+    ],
+    "instances": [
+      "MemBlock.inner_StoreUnit_0",
+      "MemBlock.inner_StoreUnit_1"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_vecstout_bits_hasException",
+      "io_vecstout_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "VECEXC_LoadMisalignBuffer_io_vecWriteBack_1",
+    "module": "LoadMisalignBuffer",
+    "name": "io_vecWriteBack反馈：报告异常",
+    "condition": "!reset && (io_vecWriteBack_valid && io_vecWriteBack_bits_hasException == 1'b1)",
+    "notes": "该反馈为Valid-only，按各自valid统计，不编造ready。",
+    "source": [
+      "build/rtl/LoadMisalignBuffer.sv:58"
+    ],
+    "instances": [
+      "MemBlock.inner_loadMisalignBuffer"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_vecWriteBack_bits_hasException",
+      "io_vecWriteBack_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "VECEXC_StoreMisalignBuffer_io_vecWriteBack_0_1",
+    "module": "StoreMisalignBuffer",
+    "name": "io_vecWriteBack_0反馈：报告异常",
+    "condition": "!reset && (io_vecWriteBack_0_valid && io_vecWriteBack_0_bits_hasException == 1'b1)",
+    "notes": "该反馈为Valid-only，按各自valid统计，不编造ready。",
+    "source": [
+      "build/rtl/StoreMisalignBuffer.sv:58"
+    ],
+    "instances": [
+      "MemBlock.inner_storeMisalignBuffer"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_vecWriteBack_0_bits_hasException",
+      "io_vecWriteBack_0_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "VECEXC_StoreMisalignBuffer_io_vecWriteBack_1_1",
+    "module": "StoreMisalignBuffer",
+    "name": "io_vecWriteBack_1反馈：报告异常",
+    "condition": "!reset && (io_vecWriteBack_1_valid && io_vecWriteBack_1_bits_hasException == 1'b1)",
+    "notes": "该反馈为Valid-only，按各自valid统计，不编造ready。",
+    "source": [
+      "build/rtl/StoreMisalignBuffer.sv:58"
+    ],
+    "instances": [
+      "MemBlock.inner_storeMisalignBuffer"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_vecWriteBack_1_bits_hasException",
+      "io_vecWriteBack_1_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "AMO_DATA_UOP_0_0",
+    "module": "AtomicsUnit",
+    "name": "原子数据端口0出现序号0微操作",
+    "condition": "!reset && (io_storeDataIn_0_valid && io_storeDataIn_0_bits_uop_fuOpType[8:6] == 3'd0)",
+    "notes": "普通LR/SC/AMO使用序号0；CAS.W/D使用0、1；CAS.Q使用0、1、2、3。具体指令与数据归属单独检查。",
+    "source": [
+      "src/main/scala/xiangshan/mem/pipeline/AtomicsUnit.scala:84–99",
+      "src/main/scala/xiangshan/mem/pipeline/AtomicsUnit.scala:119–166"
+    ],
+    "instances": [
+      "MemBlock.inner_atomicsUnit"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_storeDataIn_0_bits_uop_fuOpType",
+      "io_storeDataIn_0_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "AMO_DATA_UOP_0_1",
+    "module": "AtomicsUnit",
+    "name": "原子数据端口0出现序号1微操作",
+    "condition": "!reset && (io_storeDataIn_0_valid && io_storeDataIn_0_bits_uop_fuOpType[8:6] == 3'd1)",
+    "notes": "普通LR/SC/AMO使用序号0；CAS.W/D使用0、1；CAS.Q使用0、1、2、3。具体指令与数据归属单独检查。",
+    "source": [
+      "src/main/scala/xiangshan/mem/pipeline/AtomicsUnit.scala:84–99",
+      "src/main/scala/xiangshan/mem/pipeline/AtomicsUnit.scala:119–166"
+    ],
+    "instances": [
+      "MemBlock.inner_atomicsUnit"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_storeDataIn_0_bits_uop_fuOpType",
+      "io_storeDataIn_0_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "AMO_DATA_UOP_0_2",
+    "module": "AtomicsUnit",
+    "name": "原子数据端口0出现序号2微操作",
+    "condition": "!reset && (io_storeDataIn_0_valid && io_storeDataIn_0_bits_uop_fuOpType[8:6] == 3'd2)",
+    "notes": "普通LR/SC/AMO使用序号0；CAS.W/D使用0、1；CAS.Q使用0、1、2、3。具体指令与数据归属单独检查。",
+    "source": [
+      "src/main/scala/xiangshan/mem/pipeline/AtomicsUnit.scala:84–99",
+      "src/main/scala/xiangshan/mem/pipeline/AtomicsUnit.scala:119–166"
+    ],
+    "instances": [
+      "MemBlock.inner_atomicsUnit"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_storeDataIn_0_bits_uop_fuOpType",
+      "io_storeDataIn_0_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "AMO_DATA_UOP_0_3",
+    "module": "AtomicsUnit",
+    "name": "原子数据端口0出现序号3微操作",
+    "condition": "!reset && (io_storeDataIn_0_valid && io_storeDataIn_0_bits_uop_fuOpType[8:6] == 3'd3)",
+    "notes": "普通LR/SC/AMO使用序号0；CAS.W/D使用0、1；CAS.Q使用0、1、2、3。具体指令与数据归属单独检查。",
+    "source": [
+      "src/main/scala/xiangshan/mem/pipeline/AtomicsUnit.scala:84–99",
+      "src/main/scala/xiangshan/mem/pipeline/AtomicsUnit.scala:119–166"
+    ],
+    "instances": [
+      "MemBlock.inner_atomicsUnit"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_storeDataIn_0_bits_uop_fuOpType",
+      "io_storeDataIn_0_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "AMO_DATA_UOP_1_0",
+    "module": "AtomicsUnit",
+    "name": "原子数据端口1出现序号0微操作",
+    "condition": "!reset && (io_storeDataIn_1_valid && io_storeDataIn_1_bits_uop_fuOpType[8:6] == 3'd0)",
+    "notes": "普通LR/SC/AMO使用序号0；CAS.W/D使用0、1；CAS.Q使用0、1、2、3。具体指令与数据归属单独检查。",
+    "source": [
+      "src/main/scala/xiangshan/mem/pipeline/AtomicsUnit.scala:84–99",
+      "src/main/scala/xiangshan/mem/pipeline/AtomicsUnit.scala:119–166"
+    ],
+    "instances": [
+      "MemBlock.inner_atomicsUnit"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_storeDataIn_1_bits_uop_fuOpType",
+      "io_storeDataIn_1_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "AMO_DATA_UOP_1_1",
+    "module": "AtomicsUnit",
+    "name": "原子数据端口1出现序号1微操作",
+    "condition": "!reset && (io_storeDataIn_1_valid && io_storeDataIn_1_bits_uop_fuOpType[8:6] == 3'd1)",
+    "notes": "普通LR/SC/AMO使用序号0；CAS.W/D使用0、1；CAS.Q使用0、1、2、3。具体指令与数据归属单独检查。",
+    "source": [
+      "src/main/scala/xiangshan/mem/pipeline/AtomicsUnit.scala:84–99",
+      "src/main/scala/xiangshan/mem/pipeline/AtomicsUnit.scala:119–166"
+    ],
+    "instances": [
+      "MemBlock.inner_atomicsUnit"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_storeDataIn_1_bits_uop_fuOpType",
+      "io_storeDataIn_1_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "AMO_DATA_UOP_1_2",
+    "module": "AtomicsUnit",
+    "name": "原子数据端口1出现序号2微操作",
+    "condition": "!reset && (io_storeDataIn_1_valid && io_storeDataIn_1_bits_uop_fuOpType[8:6] == 3'd2)",
+    "notes": "普通LR/SC/AMO使用序号0；CAS.W/D使用0、1；CAS.Q使用0、1、2、3。具体指令与数据归属单独检查。",
+    "source": [
+      "src/main/scala/xiangshan/mem/pipeline/AtomicsUnit.scala:84–99",
+      "src/main/scala/xiangshan/mem/pipeline/AtomicsUnit.scala:119–166"
+    ],
+    "instances": [
+      "MemBlock.inner_atomicsUnit"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_storeDataIn_1_bits_uop_fuOpType",
+      "io_storeDataIn_1_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "AMO_DATA_UOP_1_3",
+    "module": "AtomicsUnit",
+    "name": "原子数据端口1出现序号3微操作",
+    "condition": "!reset && (io_storeDataIn_1_valid && io_storeDataIn_1_bits_uop_fuOpType[8:6] == 3'd3)",
+    "notes": "普通LR/SC/AMO使用序号0；CAS.W/D使用0、1；CAS.Q使用0、1、2、3。具体指令与数据归属单独检查。",
+    "source": [
+      "src/main/scala/xiangshan/mem/pipeline/AtomicsUnit.scala:84–99",
+      "src/main/scala/xiangshan/mem/pipeline/AtomicsUnit.scala:119–166"
+    ],
+    "instances": [
+      "MemBlock.inner_atomicsUnit"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_storeDataIn_1_bits_uop_fuOpType",
+      "io_storeDataIn_1_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "AMOCASQ_ADDR_UOP_0",
+    "module": "AtomicsUnit",
+    "name": "AMOCAS.Q地址微操作序号0被接收",
+    "condition": "!reset && (io_in_valid && io_in_ready && io_in_bits_uop_fuOpType[5:0] == 6'd44 && io_in_bits_uop_fuOpType[8:6] == 3'd0)",
+    "notes": "AMOCAS.Q需两份地址微操作分别携带两个写回目的；本条件不声称两份均已到达。",
+    "source": [
+      "src/main/scala/xiangshan/mem/pipeline/AtomicsUnit.scala:84–99",
+      "src/main/scala/xiangshan/mem/pipeline/AtomicsUnit.scala:147–156"
+    ],
+    "instances": [
+      "MemBlock.inner_atomicsUnit"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_in_bits_uop_fuOpType",
+      "io_in_ready",
+      "io_in_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "AMOCASQ_ADDR_UOP_2",
+    "module": "AtomicsUnit",
+    "name": "AMOCAS.Q地址微操作序号2被接收",
+    "condition": "!reset && (io_in_valid && io_in_ready && io_in_bits_uop_fuOpType[5:0] == 6'd44 && io_in_bits_uop_fuOpType[8:6] == 3'd2)",
+    "notes": "AMOCAS.Q需两份地址微操作分别携带两个写回目的；本条件不声称两份均已到达。",
+    "source": [
+      "src/main/scala/xiangshan/mem/pipeline/AtomicsUnit.scala:84–99",
+      "src/main/scala/xiangshan/mem/pipeline/AtomicsUnit.scala:147–156"
+    ],
+    "instances": [
+      "MemBlock.inner_atomicsUnit"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_in_bits_uop_fuOpType",
+      "io_in_ready",
+      "io_in_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "ERR_AtomicsUnit_tl_denied",
+    "module": "AtomicsUnit",
+    "name": "原子Cache响应报告总线拒绝",
+    "condition": "!reset && (io_dcache_resp_valid && io_dcache_resp_bits_tl_error_tl_denied)",
+    "notes": "只记录本拍输入错误位；是否转换为架构异常还需错误使能和请求类型检查。",
+    "source": [
+      "build/rtl/AtomicsUnit.sv:58"
+    ],
+    "instances": [
+      "MemBlock.inner_atomicsUnit"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_dcache_resp_bits_tl_error_tl_denied",
+      "io_dcache_resp_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "ERR_AtomicsUnit_tl_corrupt",
+    "module": "AtomicsUnit",
+    "name": "原子Cache响应报告数据损坏",
+    "condition": "!reset && (io_dcache_resp_valid && io_dcache_resp_bits_tl_error_tl_corrupt)",
+    "notes": "只记录本拍输入错误位；是否转换为架构异常还需错误使能和请求类型检查。",
+    "source": [
+      "build/rtl/AtomicsUnit.sv:58"
+    ],
+    "instances": [
+      "MemBlock.inner_atomicsUnit"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_dcache_resp_bits_tl_error_tl_corrupt",
+      "io_dcache_resp_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "ERR_LoadUnit_denied",
+    "module": "LoadUnit",
+    "name": "MSHR匹配查询结果报告总线拒绝",
+    "condition": "!reset && (io_forward_mshr_forward_result_valid && io_forward_mshr_denied)",
+    "notes": "只记录本拍输入错误位；是否转换为架构异常还需错误使能和请求类型检查。",
+    "source": [
+      "build/rtl/LoadUnit.sv:58"
+    ],
+    "instances": [
+      "MemBlock.inner_LoadUnit_0",
+      "MemBlock.inner_LoadUnit_1",
+      "MemBlock.inner_LoadUnit_2"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_forward_mshr_denied",
+      "io_forward_mshr_forward_result_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "ERR_LoadUnit_corrupt",
+    "module": "LoadUnit",
+    "name": "MSHR匹配查询结果报告数据损坏",
+    "condition": "!reset && (io_forward_mshr_forward_result_valid && io_forward_mshr_corrupt)",
+    "notes": "只记录本拍输入错误位；是否转换为架构异常还需错误使能和请求类型检查。",
+    "source": [
+      "build/rtl/LoadUnit.sv:58"
+    ],
+    "instances": [
+      "MemBlock.inner_LoadUnit_0",
+      "MemBlock.inner_LoadUnit_1",
+      "MemBlock.inner_LoadUnit_2"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_forward_mshr_corrupt",
+      "io_forward_mshr_forward_result_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "SMA_CROSSPAGE_DEQ",
+    "module": "StoreMisalignBuffer",
+    "name": "匹配跨页store在本拍出队",
+    "condition": "!reset && (io_sqControl_toStoreQueue_crossPageWithHit && io_sqControl_toStoreMisalignBuffer_doDeq)",
+    "notes": "两个当前IO报告相与，明确限定实际匹配跨页条目。",
+    "source": [
+      "src/main/scala/xiangshan/mem/lsqueue/StoreMisalignBuffer.scala:227–231",
+      "src/main/scala/xiangshan/mem/lsqueue/StoreMisalignBuffer.scala:312"
+    ],
+    "instances": [
+      "MemBlock.inner_storeMisalignBuffer"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_sqControl_toStoreMisalignBuffer_doDeq",
+      "io_sqControl_toStoreQueue_crossPageWithHit",
+      "reset"
+    ]
+  },
+  {
+    "id": "LDU_CACHE_CMD_0",
+    "module": "LoadUnit",
+    "name": "DCache接收普通读请求",
+    "condition": "!reset && (io_dcache_req_valid && io_dcache_req_ready && io_dcache_req_bits_cmd == 5'd0)",
+    "notes": "分类只表示当前Cache命令，不证明命中或已经完成。",
+    "source": [
+      "src/main/scala/xiangshan/mem/pipeline/LoadUnit.scala:408–412"
+    ],
+    "instances": [
+      "MemBlock.inner_LoadUnit_0",
+      "MemBlock.inner_LoadUnit_1",
+      "MemBlock.inner_LoadUnit_2"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_dcache_req_bits_cmd",
+      "io_dcache_req_ready",
+      "io_dcache_req_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "LDU_CACHE_CMD_2",
+    "module": "LoadUnit",
+    "name": "DCache接收读预取请求",
+    "condition": "!reset && (io_dcache_req_valid && io_dcache_req_ready && io_dcache_req_bits_cmd == 5'd2)",
+    "notes": "分类只表示当前Cache命令，不证明命中或已经完成。",
+    "source": [
+      "src/main/scala/xiangshan/mem/pipeline/LoadUnit.scala:408–412"
+    ],
+    "instances": [
+      "MemBlock.inner_LoadUnit_0",
+      "MemBlock.inner_LoadUnit_1",
+      "MemBlock.inner_LoadUnit_2"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_dcache_req_bits_cmd",
+      "io_dcache_req_ready",
+      "io_dcache_req_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "LDU_CACHE_CMD_3",
+    "module": "LoadUnit",
+    "name": "DCache接收写预取请求",
+    "condition": "!reset && (io_dcache_req_valid && io_dcache_req_ready && io_dcache_req_bits_cmd == 5'd3)",
+    "notes": "分类只表示当前Cache命令，不证明命中或已经完成。",
+    "source": [
+      "src/main/scala/xiangshan/mem/pipeline/LoadUnit.scala:408–412"
+    ],
+    "instances": [
+      "MemBlock.inner_LoadUnit_0",
+      "MemBlock.inner_LoadUnit_1",
+      "MemBlock.inner_LoadUnit_2"
+    ],
+    "expected": "数据、身份、异常及后续协议行为由独立正确性检查确认。",
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_dcache_req_bits_cmd",
+      "io_dcache_req_ready",
+      "io_dcache_req_valid",
+      "reset"
+    ]
+  },
+  {
+    "id": "LDU_MSHR_DATA_READY",
+    "module": "LoadUnit",
+    "name": "匹配MSHR已备好所需beat数据",
+    "condition": "!reset && io_forward_mshr_forward_result_valid && io_forward_mshr_forward_mshr",
+    "expected": "转发数据与对应 miss 请求一致。",
+    "notes": "匹配结果有效且所需beat已到；只确认本次转发输入可供使用，不声称LoadUnit必然选择该来源。",
+    "source": [
+      "src/main/scala/xiangshan/cache/dcache/DCacheWrapper.scala:757–779",
+      "build/rtl/LoadUnit.sv:630"
+    ],
+    "instances": [
+      "MemBlock.inner_LoadUnit_0",
+      "MemBlock.inner_LoadUnit_1",
+      "MemBlock.inner_LoadUnit_2"
+    ],
+    "category": "common",
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_forward_mshr_forward_mshr",
+      "io_forward_mshr_forward_result_valid",
+      "reset"
+    ]
+  }
+]

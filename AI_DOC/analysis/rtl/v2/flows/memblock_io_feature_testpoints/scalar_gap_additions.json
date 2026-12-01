@@ -1,0 +1,52 @@
+[
+  {
+    "id": "AMO_TRIGGER_OUT_0",
+    "module": "AtomicsUnit",
+    "name": "原子单元有效写回报告断点动作",
+    "condition": "!reset && (io_out_valid && io_out_bits_uop_trigger == 4'd0)",
+    "category": "common",
+    "expected": "原子写回事务、触发动作、异常及不应执行的内存副作用由独立检查核对。",
+    "notes": "输出为Valid-only，无ready。仅表示当前有效写回携带动作；不由当拍CSR配置推断触发原因，也不表示AMOCAS双写回已经全部完成。 采集还要求顶层MemBlock.reset为0；本地!reset为AtomicsUnit自身复位，二者均退出后才统计。",
+    "source": [
+      "src/main/scala/xiangshan/mem/pipeline/AtomicsUnit.scala:182–234,264–275,479–486",
+      "src/main/scala/xiangshan/Bundle.scala:755–762",
+      "build/rtl/AtomicsUnit.sv:78–89,507,846"
+    ],
+    "instances": [
+      "MemBlock.inner_atomicsUnit"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_out_bits_uop_trigger",
+      "io_out_valid",
+      "reset"
+    ],
+    "reachability": "真实CSR触发配置输入分发至AtomicsUnit；合法地址触发、非debug环境和动作0/1可生成triggerAction，响应后保存至trigger并进入有效写回；父层未把out.trigger绑常量。"
+  },
+  {
+    "id": "AMO_TRIGGER_OUT_1",
+    "module": "AtomicsUnit",
+    "name": "原子单元有效写回报告调试动作",
+    "condition": "!reset && (io_out_valid && io_out_bits_uop_trigger == 4'd1)",
+    "category": "common",
+    "expected": "原子写回事务、触发动作、异常及不应执行的内存副作用由独立检查核对。",
+    "notes": "输出为Valid-only，无ready。仅表示当前有效写回携带动作；不由当拍CSR配置推断触发原因，也不表示AMOCAS双写回已经全部完成。 采集还要求顶层MemBlock.reset为0；本地!reset为AtomicsUnit自身复位，二者均退出后才统计。",
+    "source": [
+      "src/main/scala/xiangshan/mem/pipeline/AtomicsUnit.scala:182–234,264–275,479–486",
+      "src/main/scala/xiangshan/Bundle.scala:755–762",
+      "build/rtl/AtomicsUnit.sv:78–89,507,846"
+    ],
+    "instances": [
+      "MemBlock.inner_atomicsUnit"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_out_bits_uop_trigger",
+      "io_out_valid",
+      "reset"
+    ],
+    "reachability": "真实CSR触发配置输入分发至AtomicsUnit；合法地址触发、非debug环境和动作0/1可生成triggerAction，响应后保存至trigger并进入有效写回；父层未把out.trigger绑常量。"
+  }
+]

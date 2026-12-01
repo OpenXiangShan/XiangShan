@@ -1,0 +1,434 @@
+[
+  {
+    "id": "TOP_ROB_pendingMMIOld",
+    "module": "MemBlock",
+    "name": "ROB输入MMIO load执行许可",
+    "condition": "!reset && (io_ooo_to_mem_lsqio_pendingMMIOld)",
+    "category": "common",
+    "expected": "对应许可所指向的ROB事务、执行次序和非缓存请求归属由独立检查核对。",
+    "notes": "只采当前许可输入电平；许可与pendingPtr共同指示待执行事务，内部存在寄存，不能与当前Uncache请求拼成同事务。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:100–105,1424–1429",
+      "src/main/scala/xiangshan/mem/lsqueue/LoadQueueUncache.scala:122–126",
+      "src/main/scala/xiangshan/mem/lsqueue/StoreQueue.scala:851",
+      "build/rtl/MemBlock.sv:307–310,22612–22615"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_lsqio_pendingMMIOld",
+      "reset"
+    ],
+    "reachability": "顶层输入真实直连LsqWrapper.io.rob同名端口，当前生成接线没有常量屏蔽；只要求外部ROB送入合法许可。"
+  },
+  {
+    "id": "TOP_ROB_pendingst",
+    "module": "MemBlock",
+    "name": "ROB输入store执行许可",
+    "condition": "!reset && (io_ooo_to_mem_lsqio_pendingst)",
+    "category": "common",
+    "expected": "对应许可所指向的ROB事务、执行次序和非缓存请求归属由独立检查核对。",
+    "notes": "只采当前许可输入电平；许可与pendingPtr共同指示待执行事务，内部存在寄存，不能与当前Uncache请求拼成同事务。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:100–105,1424–1429",
+      "src/main/scala/xiangshan/mem/lsqueue/LoadQueueUncache.scala:122–126",
+      "src/main/scala/xiangshan/mem/lsqueue/StoreQueue.scala:851",
+      "build/rtl/MemBlock.sv:307–310,22612–22615"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_lsqio_pendingst",
+      "reset"
+    ],
+    "reachability": "顶层输入真实直连LsqWrapper.io.rob同名端口，当前生成接线没有常量屏蔽；只要求外部ROB送入合法许可。"
+  },
+  {
+    "id": "TOP_TRIGGER_CFG_ACTION_0",
+    "module": "MemBlock",
+    "name": "写入访存触发器配置：断点动作",
+    "condition": "!reset && (io_ooo_to_mem_csrCtrl_mem_trigger_tUpdate_valid && io_ooo_to_mem_csrCtrl_mem_trigger_tUpdate_bits_tdata_action == 4'd0)",
+    "category": "common",
+    "expected": "配置写入和后续实际触发行为须由独立检查核对。",
+    "notes": "Valid-only配置入口；只证明本拍输入动作字段，顶层CSR延迟与内部配置寄存使其不能和当前访存结果建立因果。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:830–838",
+      "src/main/scala/xiangshan/Bundle.scala:755–762",
+      "build/rtl/MemBlock.sv:356–370,10561–10570,7211–7215"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_csrCtrl_mem_trigger_tUpdate_bits_tdata_action",
+      "io_ooo_to_mem_csrCtrl_mem_trigger_tUpdate_valid",
+      "reset"
+    ],
+    "reachability": "输入经csrCtrl_delay分发至触发器配置寄存，action=0/1为TriggerAction合法动作，未常量裁剪。"
+  },
+  {
+    "id": "TOP_TRIGGER_CFG_ACTION_1",
+    "module": "MemBlock",
+    "name": "写入访存触发器配置：调试动作",
+    "condition": "!reset && (io_ooo_to_mem_csrCtrl_mem_trigger_tUpdate_valid && io_ooo_to_mem_csrCtrl_mem_trigger_tUpdate_bits_tdata_action == 4'd1)",
+    "category": "common",
+    "expected": "配置写入和后续实际触发行为须由独立检查核对。",
+    "notes": "Valid-only配置入口；只证明本拍输入动作字段，顶层CSR延迟与内部配置寄存使其不能和当前访存结果建立因果。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:830–838",
+      "src/main/scala/xiangshan/Bundle.scala:755–762",
+      "build/rtl/MemBlock.sv:356–370,10561–10570,7211–7215"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_csrCtrl_mem_trigger_tUpdate_bits_tdata_action",
+      "io_ooo_to_mem_csrCtrl_mem_trigger_tUpdate_valid",
+      "reset"
+    ],
+    "reachability": "输入经csrCtrl_delay分发至触发器配置寄存，action=0/1为TriggerAction合法动作，未常量裁剪。"
+  },
+  {
+    "id": "TOP_TRIGGER_DEBUG_MODE_0",
+    "module": "MemBlock",
+    "name": "访存触发器debugMode输入为0",
+    "condition": "!reset && (io_ooo_to_mem_csrCtrl_mem_trigger_debugMode == 1'b0)",
+    "category": "common",
+    "expected": "调试环境下的触发器抑制及结果行为由独立检查核对。",
+    "notes": "配置电平，不表示进入或退出调试模式事件；不与当前请求硬拼成采用该配置的同事务。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:838",
+      "src/main/scala/xiangshan/mem/pipeline/AtomicsUnit.scala:191,207–224",
+      "build/rtl/MemBlock.sv:369,10587–10588"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_csrCtrl_mem_trigger_debugMode",
+      "reset"
+    ],
+    "reachability": "顶层输入进入CSR延迟后分发至各触发逻辑，生成接线不是常量；0/1均为合法环境配置。"
+  },
+  {
+    "id": "TOP_TRIGGER_DEBUG_MODE_1",
+    "module": "MemBlock",
+    "name": "访存触发器debugMode输入为1",
+    "condition": "!reset && (io_ooo_to_mem_csrCtrl_mem_trigger_debugMode == 1'b1)",
+    "category": "common",
+    "expected": "调试环境下的触发器抑制及结果行为由独立检查核对。",
+    "notes": "配置电平，不表示进入或退出调试模式事件；不与当前请求硬拼成采用该配置的同事务。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:838",
+      "src/main/scala/xiangshan/mem/pipeline/AtomicsUnit.scala:191,207–224",
+      "build/rtl/MemBlock.sv:369,10587–10588"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_ooo_to_mem_csrCtrl_mem_trigger_debugMode",
+      "reset"
+    ],
+    "reachability": "顶层输入进入CSR延迟后分发至各触发逻辑，生成接线不是常量；0/1均为合法环境配置。"
+  },
+  {
+    "id": "TOP_ST_TRIGGER_0_0",
+    "module": "MemBlock",
+    "name": "写地址写回口0携带断点动作编码0",
+    "condition": "!reset && (io_mem_to_ooo_writebackSta_0_valid && io_mem_to_ooo_writebackSta_0_bits_uop_trigger == 4'd0)",
+    "category": "common",
+    "expected": "对应有效写回的动作、异常与事务归属由独立检查核对。",
+    "notes": "此口复用StoreUnit_0、StoreMisalignBuffer和其他store写回；原子结果实际走读写回口0。仅统计有效载荷动作编码。尤其StoreQueue的MMIO写回会将trigger填0，编码0本身不能证明发生真实断点异常，需结合异常报告单独检查。Valid-only，没有ready。",
+    "source": [
+      "src/main/scala/xiangshan/mem/pipeline/StoreUnit.scala:354–355,402",
+      "src/main/scala/xiangshan/Bundle.scala:755–762",
+      "build/rtl/MemBlock.sv:895–920",
+      "build/rtl/MemBlock.sv:30762–30842",
+      "src/main/scala/xiangshan/mem/lsqueue/StoreQueue.scala:851–855,1072–1075",
+      "src/main/scala/xiangshan/mem/MemBlock.scala:523–529"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_writebackSta_0_bits_uop_trigger",
+      "io_mem_to_ooo_writebackSta_0_valid",
+      "reset"
+    ],
+    "reachability": "MemBlock.sv:30836–30841按真实写回源选择trigger；StoreUnit_0合法触发配置可生成0/1，未被其他来源永久屏蔽。动作0还可能来自StoreQueue.scala:855的零值填充，所以条件仅作字段分类。"
+  },
+  {
+    "id": "TOP_ST_TRIGGER_0_1",
+    "module": "MemBlock",
+    "name": "写地址写回口0携带调试动作编码1",
+    "condition": "!reset && (io_mem_to_ooo_writebackSta_0_valid && io_mem_to_ooo_writebackSta_0_bits_uop_trigger == 4'd1)",
+    "category": "common",
+    "expected": "对应有效写回的动作、异常与事务归属由独立检查核对。",
+    "notes": "此口复用StoreUnit_0、StoreMisalignBuffer和其他store写回；原子结果实际走读写回口0。仅统计有效载荷动作编码。尤其StoreQueue的MMIO写回会将trigger填0，编码0本身不能证明发生真实断点异常，需结合异常报告单独检查。Valid-only，没有ready。",
+    "source": [
+      "src/main/scala/xiangshan/mem/pipeline/StoreUnit.scala:354–355,402",
+      "src/main/scala/xiangshan/Bundle.scala:755–762",
+      "build/rtl/MemBlock.sv:895–920",
+      "build/rtl/MemBlock.sv:30762–30842",
+      "src/main/scala/xiangshan/mem/lsqueue/StoreQueue.scala:851–855,1072–1075",
+      "src/main/scala/xiangshan/mem/MemBlock.scala:523–529"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_writebackSta_0_bits_uop_trigger",
+      "io_mem_to_ooo_writebackSta_0_valid",
+      "reset"
+    ],
+    "reachability": "MemBlock.sv:30836–30841按真实写回源选择trigger；StoreUnit_0合法触发配置可生成0/1，未被其他来源永久屏蔽。动作0还可能来自StoreQueue.scala:855的零值填充，所以条件仅作字段分类。"
+  },
+  {
+    "id": "TOP_ST_TRIGGER_1_0",
+    "module": "MemBlock",
+    "name": "写地址写回口1携带断点动作编码0",
+    "condition": "!reset && (io_mem_to_ooo_writebackSta_1_valid && io_mem_to_ooo_writebackSta_1_bits_uop_trigger == 4'd0)",
+    "category": "common",
+    "expected": "对应有效写回的动作、异常与事务归属由独立检查核对。",
+    "notes": "本口由StoreUnit_1.stout直连，不包含原子结果或口0的其他store写回复用。只统计有效载荷动作编码；与当前配置写入没有同拍因果关系。Valid-only，没有ready。",
+    "source": [
+      "src/main/scala/xiangshan/mem/pipeline/StoreUnit.scala:354–355,402",
+      "src/main/scala/xiangshan/Bundle.scala:755–762",
+      "build/rtl/MemBlock.sv:926–933",
+      "build/rtl/MemBlock.sv:16227–16241"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_writebackSta_1_bits_uop_trigger",
+      "io_mem_to_ooo_writebackSta_1_valid",
+      "reset"
+    ],
+    "reachability": "MemBlock.sv:16227、16240–16241直接将StoreUnit_1.stout有效位及trigger接至写地址写回口1；合法触发配置可产生0/1。"
+  },
+  {
+    "id": "TOP_ST_TRIGGER_1_1",
+    "module": "MemBlock",
+    "name": "写地址写回口1携带调试动作编码1",
+    "condition": "!reset && (io_mem_to_ooo_writebackSta_1_valid && io_mem_to_ooo_writebackSta_1_bits_uop_trigger == 4'd1)",
+    "category": "common",
+    "expected": "对应有效写回的动作、异常与事务归属由独立检查核对。",
+    "notes": "本口由StoreUnit_1.stout直连，不包含原子结果或口0的其他store写回复用。只统计有效载荷动作编码；与当前配置写入没有同拍因果关系。Valid-only，没有ready。",
+    "source": [
+      "src/main/scala/xiangshan/mem/pipeline/StoreUnit.scala:354–355,402",
+      "src/main/scala/xiangshan/Bundle.scala:755–762",
+      "build/rtl/MemBlock.sv:926–933",
+      "build/rtl/MemBlock.sv:16227–16241"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_writebackSta_1_bits_uop_trigger",
+      "io_mem_to_ooo_writebackSta_1_valid",
+      "reset"
+    ],
+    "reachability": "MemBlock.sv:16227、16240–16241直接将StoreUnit_1.stout有效位及trigger接至写地址写回口1；合法触发配置可产生0/1。"
+  },
+  {
+    "id": "TOP_LD_WAKEUP_0",
+    "module": "MemBlock",
+    "name": "读唤醒口0发布目标寄存器",
+    "condition": "!reset && (io_mem_to_ooo_wakeup_0_valid)",
+    "category": "common",
+    "expected": "唤醒目标、后续重试及最终写回由独立检查核对。",
+    "notes": "Valid-only提前唤醒报告，不等于load最终成功或数据写回。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:185,875",
+      "src/main/scala/xiangshan/mem/pipeline/LoadUnit.scala:879–886",
+      "build/rtl/MemBlock.sv:1042–1056,11801–11808"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_wakeup_0_valid",
+      "reset"
+    ],
+    "reachability": "MemBlock.sv将wakeup_0直接接对应LoadUnit_0.io_wakeup；普通标量发射或重放可使其有效。当前三个LoadUnit旧uncache入口valid均接0，不以该旧MMIO来源论证可达。"
+  },
+  {
+    "id": "TOP_LD_WAKEUP_1",
+    "module": "MemBlock",
+    "name": "读唤醒口1发布目标寄存器",
+    "condition": "!reset && (io_mem_to_ooo_wakeup_1_valid)",
+    "category": "common",
+    "expected": "唤醒目标、后续重试及最终写回由独立检查核对。",
+    "notes": "Valid-only提前唤醒报告，不等于load最终成功或数据写回。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:185,875",
+      "src/main/scala/xiangshan/mem/pipeline/LoadUnit.scala:879–886",
+      "build/rtl/MemBlock.sv:1042–1056,11801–11808"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_wakeup_1_valid",
+      "reset"
+    ],
+    "reachability": "MemBlock.sv将wakeup_1直接接对应LoadUnit_1.io_wakeup；普通标量发射或重放可使其有效。当前三个LoadUnit旧uncache入口valid均接0，不以该旧MMIO来源论证可达。"
+  },
+  {
+    "id": "TOP_LD_WAKEUP_2",
+    "module": "MemBlock",
+    "name": "读唤醒口2发布目标寄存器",
+    "condition": "!reset && (io_mem_to_ooo_wakeup_2_valid)",
+    "category": "common",
+    "expected": "唤醒目标、后续重试及最终写回由独立检查核对。",
+    "notes": "Valid-only提前唤醒报告，不等于load最终成功或数据写回。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:185,875",
+      "src/main/scala/xiangshan/mem/pipeline/LoadUnit.scala:879–886",
+      "build/rtl/MemBlock.sv:1042–1056,11801–11808"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_wakeup_2_valid",
+      "reset"
+    ],
+    "reachability": "MemBlock.sv将wakeup_2直接接对应LoadUnit_2.io_wakeup；普通标量发射或重放可使其有效。当前三个LoadUnit旧uncache入口valid均接0，不以该旧MMIO来源论证可达。"
+  },
+  {
+    "id": "TOP_ST_FEEDBACK_0_0",
+    "module": "MemBlock",
+    "name": "store发射反馈口0报告hit=0",
+    "condition": "!reset && (io_mem_to_ooo_staIqFeedback_0_feedbackSlow_valid && io_mem_to_ooo_staIqFeedback_0_feedbackSlow_bits_hit == 1'b0)",
+    "category": "common",
+    "expected": "反馈事务、hit/重试决策及后续执行正确性由独立检查核对。",
+    "notes": "hit=0表示本轮反馈要求重试。顶层在普通store与原子反馈间选择，条件不区分来源。Valid-only，没有ready。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:1265,1861–1865",
+      "src/main/scala/xiangshan/mem/pipeline/AtomicsUnit.scala:445–446",
+      "build/rtl/MemBlock.sv:31245–31268",
+      "build/rtl/StoreUnit.sv:976,1417"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_staIqFeedback_0_feedbackSlow_bits_hit",
+      "io_mem_to_ooo_staIqFeedback_0_feedbackSlow_valid",
+      "reset"
+    ],
+    "reachability": "普通store分支hit由TLB miss及跨界重试生成，hit0/1均可达；原子反馈选择时hit固定1但不屏蔽普通store分支。"
+  },
+  {
+    "id": "TOP_ST_FEEDBACK_0_1",
+    "module": "MemBlock",
+    "name": "store发射反馈口0报告hit=1",
+    "condition": "!reset && (io_mem_to_ooo_staIqFeedback_0_feedbackSlow_valid && io_mem_to_ooo_staIqFeedback_0_feedbackSlow_bits_hit == 1'b1)",
+    "category": "common",
+    "expected": "反馈事务、hit/重试决策及后续执行正确性由独立检查核对。",
+    "notes": "hit=1表示此反馈不要求本轮重试，不代表整条store、提交或写内存完整成功。顶层在普通store与原子反馈间选择，条件不区分来源。Valid-only，没有ready。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:1265,1861–1865",
+      "src/main/scala/xiangshan/mem/pipeline/AtomicsUnit.scala:445–446",
+      "build/rtl/MemBlock.sv:31245–31268",
+      "build/rtl/StoreUnit.sv:976,1417"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_staIqFeedback_0_feedbackSlow_bits_hit",
+      "io_mem_to_ooo_staIqFeedback_0_feedbackSlow_valid",
+      "reset"
+    ],
+    "reachability": "普通store分支hit由TLB miss及跨界重试生成，hit0/1均可达；原子反馈选择时hit固定1但不屏蔽普通store分支。"
+  },
+  {
+    "id": "TOP_ST_FEEDBACK_1_0",
+    "module": "MemBlock",
+    "name": "store发射反馈口1报告hit=0",
+    "condition": "!reset && (io_mem_to_ooo_staIqFeedback_1_feedbackSlow_valid && io_mem_to_ooo_staIqFeedback_1_feedbackSlow_bits_hit == 1'b0)",
+    "category": "common",
+    "expected": "反馈事务、hit/重试决策及后续执行正确性由独立检查核对。",
+    "notes": "hit=0表示本轮反馈要求重试。顶层在普通store与原子反馈间选择，条件不区分来源。Valid-only，没有ready。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:1265,1861–1865",
+      "src/main/scala/xiangshan/mem/pipeline/AtomicsUnit.scala:445–446",
+      "build/rtl/MemBlock.sv:31245–31268",
+      "build/rtl/StoreUnit.sv:976,1417"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_staIqFeedback_1_feedbackSlow_bits_hit",
+      "io_mem_to_ooo_staIqFeedback_1_feedbackSlow_valid",
+      "reset"
+    ],
+    "reachability": "普通store分支hit由TLB miss及跨界重试生成，hit0/1均可达；原子反馈选择时hit固定1但不屏蔽普通store分支。"
+  },
+  {
+    "id": "TOP_ST_FEEDBACK_1_1",
+    "module": "MemBlock",
+    "name": "store发射反馈口1报告hit=1",
+    "condition": "!reset && (io_mem_to_ooo_staIqFeedback_1_feedbackSlow_valid && io_mem_to_ooo_staIqFeedback_1_feedbackSlow_bits_hit == 1'b1)",
+    "category": "common",
+    "expected": "反馈事务、hit/重试决策及后续执行正确性由独立检查核对。",
+    "notes": "hit=1表示此反馈不要求本轮重试，不代表整条store、提交或写内存完整成功。顶层在普通store与原子反馈间选择，条件不区分来源。Valid-only，没有ready。",
+    "source": [
+      "src/main/scala/xiangshan/mem/MemBlock.scala:1265,1861–1865",
+      "src/main/scala/xiangshan/mem/pipeline/AtomicsUnit.scala:445–446",
+      "build/rtl/MemBlock.sv:31245–31268",
+      "build/rtl/StoreUnit.sv:976,1417"
+    ],
+    "instances": [
+      "MemBlock"
+    ],
+    "status": "active",
+    "exclusion_reason": "",
+    "ports": [
+      "io_mem_to_ooo_staIqFeedback_1_feedbackSlow_bits_hit",
+      "io_mem_to_ooo_staIqFeedback_1_feedbackSlow_valid",
+      "reset"
+    ],
+    "reachability": "普通store分支hit由TLB miss及跨界重试生成，hit0/1均可达；原子反馈选择时hit固定1但不屏蔽普通store分支。"
+  }
+]

@@ -1,0 +1,34 @@
+{
+  "review_scope": "special_catalog全部active及全树专题归属",
+  "special_active": 522,
+  "special_excluded": 7,
+  "all_active": 2392,
+  "all_excluded": 57,
+  "capture_count": 4412,
+  "port_reference_count": 24447,
+  "checks": {
+    "load_tlb_lane3_prefetch": true,
+    "ptw_sms_lane6_prefetch": true,
+    "ptw_external_lane7_shared": true,
+    "ptw_shared_pairs_refill": true,
+    "size4_vector": true,
+    "sma_empty_shared": true,
+    "vecValid_not_type": true,
+    "fof_identity": true,
+    "four_merge_requests": true,
+    "special_active_exact": true,
+    "all_active_exact": true,
+    "all_excluded_exact": true
+  },
+  "rtl_sha256": {
+    "VSSplitImp": "5005ee2d547e5d25b564aa7c409d9b17bd4262e92796137d13031e1841a08fc5",
+    "VLSplitImp": "e442aa761e258cc13885544c9f814a4305736f7d551d5650786dce0e7fa17cd0",
+    "VfofBuffer": "789650285b845a74983d6725b6f69c3fb53183f191b83d8aaf2ed3086d727520",
+    "L1Prefetcher": "5aae71695917534ae5290119aab9053ee399c4a8a515b21906a7c6ed0913834f",
+    "VLMergeBufferImp": "113ad494cae9da7f27713066a52e62b523c146322e882432f7d52b0a2c775a7e",
+    "VSegmentUnit": "5799b0a60adde8f2696e0c4734c7364ac5c047ea3245cc1d7d02dcaef0808f90",
+    "VSMergeBufferImp": "017c6eba971e978ad501deb34e30019f8f80e5fa06aba7c9787843b25a08e5f0",
+    "SMSPrefetcher": "0c8753a1e8acfd5df8e0946db4cea9b0a18c5c38248ee2423c594b4da6d3a3d4"
+  },
+  "errors": []
+}

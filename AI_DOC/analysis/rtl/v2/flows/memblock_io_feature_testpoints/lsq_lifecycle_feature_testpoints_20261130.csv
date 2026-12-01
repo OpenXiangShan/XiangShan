@@ -1,0 +1,416 @@
+﻿编号,一级特性,二级特性,三级特性,四级特性,五级特性,condition,checkpoint,备注,观察接口／位置,采样时机与有效条件
+,LSQ入队、出队与容量管理,,,,,,,一级特性功能：管理LQ/SQ条目的入队申请、容量状态、正常退出与释放报告，以及取消回收；不同接口上的同功能观察归入同一测试点。,,
+,,入队申请与分配管理,,,,,,二级特性功能：按队列类型、申请槽位及多槽并发组织入队申请；当前IO申请不等同于redirect筛选后的实际分配。,,
+FUNC_LSQ_ALLOC_PARALLEL,,,并发入队申请,同拍至少两槽提出队列申请,,(io_enq_req_0_valid && (|io_enq_needAlloc_0) && io_enq_req_1_valid && (|io_enq_needAlloc_1)) || (io_enq_req_0_valid && (|io_enq_needAlloc_0) && io_enq_req_2_valid && (|io_enq_needAlloc_2)) || (io_enq_req_0_valid && (|io_enq_needAlloc_0) && io_enq_req_3_valid && (|io_enq_needAlloc_3)) || (io_enq_req_0_valid && (|io_enq_needAlloc_0) && io_enq_req_4_valid && (|io_enq_needAlloc_4)) || (io_enq_req_0_valid && (|io_enq_needAlloc_0) && io_enq_req_5_valid && (|io_enq_needAlloc_5)) || (io_enq_req_1_valid && (|io_enq_needAlloc_1) && io_enq_req_2_valid && (|io_enq_needAlloc_2)) || (io_enq_req_1_valid && (|io_enq_needAlloc_1) && io_enq_req_3_valid && (|io_enq_needAlloc_3)) || (io_enq_req_1_valid && (|io_enq_needAlloc_1) && io_enq_req_4_valid && (|io_enq_needAlloc_4)) || (io_enq_req_1_valid && (|io_enq_needAlloc_1) && io_enq_req_5_valid && (|io_enq_needAlloc_5)) || (io_enq_req_2_valid && (|io_enq_needAlloc_2) && io_enq_req_3_valid && (|io_enq_needAlloc_3)) || (io_enq_req_2_valid && (|io_enq_needAlloc_2) && io_enq_req_4_valid && (|io_enq_needAlloc_4)) || (io_enq_req_2_valid && (|io_enq_needAlloc_2) && io_enq_req_5_valid && (|io_enq_needAlloc_5)) || (io_enq_req_3_valid && (|io_enq_needAlloc_3) && io_enq_req_4_valid && (|io_enq_needAlloc_4)) || (io_enq_req_3_valid && (|io_enq_needAlloc_3) && io_enq_req_5_valid && (|io_enq_needAlloc_5)) || (io_enq_req_4_valid && (|io_enq_needAlloc_4) && io_enq_req_5_valid && (|io_enq_needAlloc_5)),对本拍有效且未被redirect取消的各队列申请，检查其独立分配的条目范围不重叠、请求身份不串槽；同拍LQ与SQ申请分别核算。,"三级特性功能：观察同拍至少两个有效槽位提出队列申请，不要求这些申请均已实际分配。
+四级特性功能：观察多个申请槽并发，不推断都已实际分配。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：每路valid与自身needAlloc非零同时成立；不声称redirect下仍完成实际分配。
+主要来源：LSQ-02；依据：src/main/scala/xiangshan/mem/lsqueue/LSQWrapper.scala:67、build/rtl/LsqWrapper.sv:131
+检查边界：检查需要各槽位的队列类型、起始索引、numLsElem及redirect筛选关系；至少两槽申请的condition本身不能证明这些申请均被分配。当前允许IO无实际分配成功报告，条目实际建立需后续事务证据，无法关联时标为检查缺口。",MemBlock.inner_lsq,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_LSQ_ALLOC_LQ_0,,,队列类型与申请槽位,槽位0提出LQ条目分配申请,,io_enq_req_0_valid && io_enq_needAlloc_0[0],检查槽位0的LQ申请送到对应队列入口后，请求有效及该队列使用的ROB身份、队列索引、numLsElem与LSQ入口一致，不串到其他槽位。,"三级特性功能：对槽位0至5分别观察LQ和SQ条目申请，保留顶层、LSQ及子队列各边界。
+四级特性功能：把一个槽位对一种队列的申请作为一个功能，在三个边界保留观察。申请不保证redirect筛选后实际分配。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：needAlloc[0]选择LQ、needAlloc[1]选择SQ；只记录有效分配申请，redirect可能取消申请，不能直接称为完成分配。当前RTL没有enq.canAccept端口。
+主要来源：LSQ-01_01_0_0_0；依据：src/main/scala/xiangshan/mem/lsqueue/LSQWrapper.scala:67、build/rtl/LsqWrapper.sv:131
+其他边界仅作来源追溯或接口传播检查参考，不增加本行功能覆盖的必需命中条件：
+TOP_ALLOC_0_0｜MemBlock｜参考条件：io_ooo_to_mem_enqLsq_req_0_valid && io_ooo_to_mem_enqLsq_needAlloc_0[0]；说明：这是边界分配请求事件；顶层没有enqLsq ready，不把它称作在所有redirect场景下均成功分配。；依据：src/main/scala/xiangshan/mem/MemBlock.scala:304、build/rtl/MemBlock.sv:372
+LQ_ALLOC_0｜MemBlock.inner_lsq.loadQueue｜参考条件：io_enq_req_0_valid；说明：上级 LsqWrapper 已按 needAlloc 门控；本模块实际无 canAccept/needAlloc/resp 端口，按 valid 记录。；依据：src/main/scala/xiangshan/mem/lsqueue/LoadQueue.scala:154、build/rtl/LoadQueue.sv:95
+检查边界：按当前直连接口比较同一槽位字段；只检查LQ申请传递，不由valid推断实际条目建立。取消筛选及实际分配另按事务关系检查。",MemBlock.inner_lsq,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_LSQ_ALLOC_SQ_0,,,,槽位0提出SQ条目分配申请,,io_enq_req_0_valid && io_enq_needAlloc_0[1],检查槽位0的SQ申请送到对应队列入口后，请求有效及该队列使用的ROB身份、队列索引、numLsElem与LSQ入口一致，不串到其他槽位。,"四级特性功能：把一个槽位对一种队列的申请作为一个功能，在三个边界保留观察。申请不保证redirect筛选后实际分配。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：needAlloc[0]选择LQ、needAlloc[1]选择SQ；只记录有效分配申请，redirect可能取消申请，不能直接称为完成分配。当前RTL没有enq.canAccept端口。
+主要来源：LSQ-01_02_0_0_0；依据：src/main/scala/xiangshan/mem/lsqueue/LSQWrapper.scala:67、build/rtl/LsqWrapper.sv:131
+其他边界仅作来源追溯或接口传播检查参考，不增加本行功能覆盖的必需命中条件：
+TOP_ALLOC_0_1｜MemBlock｜参考条件：io_ooo_to_mem_enqLsq_req_0_valid && io_ooo_to_mem_enqLsq_needAlloc_0[1]；说明：这是边界分配请求事件；顶层没有enqLsq ready，不把它称作在所有redirect场景下均成功分配。；依据：src/main/scala/xiangshan/mem/MemBlock.scala:304、build/rtl/MemBlock.sv:372
+SQ_ALLOC_0｜MemBlock.inner_lsq.storeQueue｜参考条件：io_enq_req_0_valid；说明：上级 LsqWrapper 已按 needAlloc 门控；本模块实际无 canAccept/needAlloc/resp 端口，按 valid 记录。；依据：src/main/scala/xiangshan/mem/lsqueue/StoreQueue.scala:151、build/rtl/StoreQueue.sv:61
+检查边界：按当前直连接口比较同一槽位字段；只检查SQ申请传递，不由valid推断实际条目建立。取消筛选及实际分配另按事务关系检查。",MemBlock.inner_lsq,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_LSQ_ALLOC_LQ_1,,,,槽位1提出LQ条目分配申请,,io_enq_req_1_valid && io_enq_needAlloc_1[0],检查槽位1的LQ申请送到对应队列入口后，请求有效及该队列使用的ROB身份、队列索引、numLsElem与LSQ入口一致，不串到其他槽位。,"四级特性功能：把一个槽位对一种队列的申请作为一个功能，在三个边界保留观察。申请不保证redirect筛选后实际分配。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：needAlloc[0]选择LQ、needAlloc[1]选择SQ；只记录有效分配申请，redirect可能取消申请，不能直接称为完成分配。当前RTL没有enq.canAccept端口。
+主要来源：LSQ-01_01_1_0_0；依据：src/main/scala/xiangshan/mem/lsqueue/LSQWrapper.scala:67、build/rtl/LsqWrapper.sv:132
+其他边界仅作来源追溯或接口传播检查参考，不增加本行功能覆盖的必需命中条件：
+TOP_ALLOC_1_0｜MemBlock｜参考条件：io_ooo_to_mem_enqLsq_req_1_valid && io_ooo_to_mem_enqLsq_needAlloc_1[0]；说明：这是边界分配请求事件；顶层没有enqLsq ready，不把它称作在所有redirect场景下均成功分配。；依据：src/main/scala/xiangshan/mem/MemBlock.scala:304、build/rtl/MemBlock.sv:373
+LQ_ALLOC_1｜MemBlock.inner_lsq.loadQueue｜参考条件：io_enq_req_1_valid；说明：上级 LsqWrapper 已按 needAlloc 门控；本模块实际无 canAccept/needAlloc/resp 端口，按 valid 记录。；依据：src/main/scala/xiangshan/mem/lsqueue/LoadQueue.scala:154、build/rtl/LoadQueue.sv:103
+检查边界：按当前直连接口比较同一槽位字段；只检查LQ申请传递，不由valid推断实际条目建立。取消筛选及实际分配另按事务关系检查。",MemBlock.inner_lsq,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_LSQ_ALLOC_SQ_1,,,,槽位1提出SQ条目分配申请,,io_enq_req_1_valid && io_enq_needAlloc_1[1],检查槽位1的SQ申请送到对应队列入口后，请求有效及该队列使用的ROB身份、队列索引、numLsElem与LSQ入口一致，不串到其他槽位。,"四级特性功能：把一个槽位对一种队列的申请作为一个功能，在三个边界保留观察。申请不保证redirect筛选后实际分配。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：needAlloc[0]选择LQ、needAlloc[1]选择SQ；只记录有效分配申请，redirect可能取消申请，不能直接称为完成分配。当前RTL没有enq.canAccept端口。
+主要来源：LSQ-01_02_1_0_0；依据：src/main/scala/xiangshan/mem/lsqueue/LSQWrapper.scala:67、build/rtl/LsqWrapper.sv:132
+其他边界仅作来源追溯或接口传播检查参考，不增加本行功能覆盖的必需命中条件：
+TOP_ALLOC_1_1｜MemBlock｜参考条件：io_ooo_to_mem_enqLsq_req_1_valid && io_ooo_to_mem_enqLsq_needAlloc_1[1]；说明：这是边界分配请求事件；顶层没有enqLsq ready，不把它称作在所有redirect场景下均成功分配。；依据：src/main/scala/xiangshan/mem/MemBlock.scala:304、build/rtl/MemBlock.sv:373
+SQ_ALLOC_1｜MemBlock.inner_lsq.storeQueue｜参考条件：io_enq_req_1_valid；说明：上级 LsqWrapper 已按 needAlloc 门控；本模块实际无 canAccept/needAlloc/resp 端口，按 valid 记录。；依据：src/main/scala/xiangshan/mem/lsqueue/StoreQueue.scala:151、build/rtl/StoreQueue.sv:97
+检查边界：按当前直连接口比较同一槽位字段；只检查SQ申请传递，不由valid推断实际条目建立。取消筛选及实际分配另按事务关系检查。",MemBlock.inner_lsq,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_LSQ_ALLOC_LQ_2,,,,槽位2提出LQ条目分配申请,,io_enq_req_2_valid && io_enq_needAlloc_2[0],检查槽位2的LQ申请送到对应队列入口后，请求有效及该队列使用的ROB身份、队列索引、numLsElem与LSQ入口一致，不串到其他槽位。,"四级特性功能：把一个槽位对一种队列的申请作为一个功能，在三个边界保留观察。申请不保证redirect筛选后实际分配。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：needAlloc[0]选择LQ、needAlloc[1]选择SQ；只记录有效分配申请，redirect可能取消申请，不能直接称为完成分配。当前RTL没有enq.canAccept端口。
+主要来源：LSQ-01_01_2_0_0；依据：src/main/scala/xiangshan/mem/lsqueue/LSQWrapper.scala:67、build/rtl/LsqWrapper.sv:133
+其他边界仅作来源追溯或接口传播检查参考，不增加本行功能覆盖的必需命中条件：
+TOP_ALLOC_2_0｜MemBlock｜参考条件：io_ooo_to_mem_enqLsq_req_2_valid && io_ooo_to_mem_enqLsq_needAlloc_2[0]；说明：这是边界分配请求事件；顶层没有enqLsq ready，不把它称作在所有redirect场景下均成功分配。；依据：src/main/scala/xiangshan/mem/MemBlock.scala:304、build/rtl/MemBlock.sv:374
+LQ_ALLOC_2｜MemBlock.inner_lsq.loadQueue｜参考条件：io_enq_req_2_valid；说明：上级 LsqWrapper 已按 needAlloc 门控；本模块实际无 canAccept/needAlloc/resp 端口，按 valid 记录。；依据：src/main/scala/xiangshan/mem/lsqueue/LoadQueue.scala:154、build/rtl/LoadQueue.sv:111
+检查边界：按当前直连接口比较同一槽位字段；只检查LQ申请传递，不由valid推断实际条目建立。取消筛选及实际分配另按事务关系检查。",MemBlock.inner_lsq,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_LSQ_ALLOC_SQ_2,,,,槽位2提出SQ条目分配申请,,io_enq_req_2_valid && io_enq_needAlloc_2[1],检查槽位2的SQ申请送到对应队列入口后，请求有效及该队列使用的ROB身份、队列索引、numLsElem与LSQ入口一致，不串到其他槽位。,"四级特性功能：把一个槽位对一种队列的申请作为一个功能，在三个边界保留观察。申请不保证redirect筛选后实际分配。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：needAlloc[0]选择LQ、needAlloc[1]选择SQ；只记录有效分配申请，redirect可能取消申请，不能直接称为完成分配。当前RTL没有enq.canAccept端口。
+主要来源：LSQ-01_02_2_0_0；依据：src/main/scala/xiangshan/mem/lsqueue/LSQWrapper.scala:67、build/rtl/LsqWrapper.sv:133
+其他边界仅作来源追溯或接口传播检查参考，不增加本行功能覆盖的必需命中条件：
+TOP_ALLOC_2_1｜MemBlock｜参考条件：io_ooo_to_mem_enqLsq_req_2_valid && io_ooo_to_mem_enqLsq_needAlloc_2[1]；说明：这是边界分配请求事件；顶层没有enqLsq ready，不把它称作在所有redirect场景下均成功分配。；依据：src/main/scala/xiangshan/mem/MemBlock.scala:304、build/rtl/MemBlock.sv:374
+SQ_ALLOC_2｜MemBlock.inner_lsq.storeQueue｜参考条件：io_enq_req_2_valid；说明：上级 LsqWrapper 已按 needAlloc 门控；本模块实际无 canAccept/needAlloc/resp 端口，按 valid 记录。；依据：src/main/scala/xiangshan/mem/lsqueue/StoreQueue.scala:151、build/rtl/StoreQueue.sv:133
+检查边界：按当前直连接口比较同一槽位字段；只检查SQ申请传递，不由valid推断实际条目建立。取消筛选及实际分配另按事务关系检查。",MemBlock.inner_lsq,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_LSQ_ALLOC_LQ_3,,,,槽位3提出LQ条目分配申请,,io_enq_req_3_valid && io_enq_needAlloc_3[0],检查槽位3的LQ申请送到对应队列入口后，请求有效及该队列使用的ROB身份、队列索引、numLsElem与LSQ入口一致，不串到其他槽位。,"四级特性功能：把一个槽位对一种队列的申请作为一个功能，在三个边界保留观察。申请不保证redirect筛选后实际分配。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：needAlloc[0]选择LQ、needAlloc[1]选择SQ；只记录有效分配申请，redirect可能取消申请，不能直接称为完成分配。当前RTL没有enq.canAccept端口。
+主要来源：LSQ-01_01_3_0_0；依据：src/main/scala/xiangshan/mem/lsqueue/LSQWrapper.scala:67、build/rtl/LsqWrapper.sv:134
+其他边界仅作来源追溯或接口传播检查参考，不增加本行功能覆盖的必需命中条件：
+TOP_ALLOC_3_0｜MemBlock｜参考条件：io_ooo_to_mem_enqLsq_req_3_valid && io_ooo_to_mem_enqLsq_needAlloc_3[0]；说明：这是边界分配请求事件；顶层没有enqLsq ready，不把它称作在所有redirect场景下均成功分配。；依据：src/main/scala/xiangshan/mem/MemBlock.scala:304、build/rtl/MemBlock.sv:375
+LQ_ALLOC_3｜MemBlock.inner_lsq.loadQueue｜参考条件：io_enq_req_3_valid；说明：上级 LsqWrapper 已按 needAlloc 门控；本模块实际无 canAccept/needAlloc/resp 端口，按 valid 记录。；依据：src/main/scala/xiangshan/mem/lsqueue/LoadQueue.scala:154、build/rtl/LoadQueue.sv:119
+检查边界：按当前直连接口比较同一槽位字段；只检查LQ申请传递，不由valid推断实际条目建立。取消筛选及实际分配另按事务关系检查。",MemBlock.inner_lsq,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_LSQ_ALLOC_SQ_3,,,,槽位3提出SQ条目分配申请,,io_enq_req_3_valid && io_enq_needAlloc_3[1],检查槽位3的SQ申请送到对应队列入口后，请求有效及该队列使用的ROB身份、队列索引、numLsElem与LSQ入口一致，不串到其他槽位。,"四级特性功能：把一个槽位对一种队列的申请作为一个功能，在三个边界保留观察。申请不保证redirect筛选后实际分配。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：needAlloc[0]选择LQ、needAlloc[1]选择SQ；只记录有效分配申请，redirect可能取消申请，不能直接称为完成分配。当前RTL没有enq.canAccept端口。
+主要来源：LSQ-01_02_3_0_0；依据：src/main/scala/xiangshan/mem/lsqueue/LSQWrapper.scala:67、build/rtl/LsqWrapper.sv:134
+其他边界仅作来源追溯或接口传播检查参考，不增加本行功能覆盖的必需命中条件：
+TOP_ALLOC_3_1｜MemBlock｜参考条件：io_ooo_to_mem_enqLsq_req_3_valid && io_ooo_to_mem_enqLsq_needAlloc_3[1]；说明：这是边界分配请求事件；顶层没有enqLsq ready，不把它称作在所有redirect场景下均成功分配。；依据：src/main/scala/xiangshan/mem/MemBlock.scala:304、build/rtl/MemBlock.sv:375
+SQ_ALLOC_3｜MemBlock.inner_lsq.storeQueue｜参考条件：io_enq_req_3_valid；说明：上级 LsqWrapper 已按 needAlloc 门控；本模块实际无 canAccept/needAlloc/resp 端口，按 valid 记录。；依据：src/main/scala/xiangshan/mem/lsqueue/StoreQueue.scala:151、build/rtl/StoreQueue.sv:169
+检查边界：按当前直连接口比较同一槽位字段；只检查SQ申请传递，不由valid推断实际条目建立。取消筛选及实际分配另按事务关系检查。",MemBlock.inner_lsq,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_LSQ_ALLOC_LQ_4,,,,槽位4提出LQ条目分配申请,,io_enq_req_4_valid && io_enq_needAlloc_4[0],检查槽位4的LQ申请送到对应队列入口后，请求有效及该队列使用的ROB身份、队列索引、numLsElem与LSQ入口一致，不串到其他槽位。,"四级特性功能：把一个槽位对一种队列的申请作为一个功能，在三个边界保留观察。申请不保证redirect筛选后实际分配。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：needAlloc[0]选择LQ、needAlloc[1]选择SQ；只记录有效分配申请，redirect可能取消申请，不能直接称为完成分配。当前RTL没有enq.canAccept端口。
+主要来源：LSQ-01_01_4_0_0；依据：src/main/scala/xiangshan/mem/lsqueue/LSQWrapper.scala:67、build/rtl/LsqWrapper.sv:135
+其他边界仅作来源追溯或接口传播检查参考，不增加本行功能覆盖的必需命中条件：
+TOP_ALLOC_4_0｜MemBlock｜参考条件：io_ooo_to_mem_enqLsq_req_4_valid && io_ooo_to_mem_enqLsq_needAlloc_4[0]；说明：这是边界分配请求事件；顶层没有enqLsq ready，不把它称作在所有redirect场景下均成功分配。；依据：src/main/scala/xiangshan/mem/MemBlock.scala:304、build/rtl/MemBlock.sv:376
+LQ_ALLOC_4｜MemBlock.inner_lsq.loadQueue｜参考条件：io_enq_req_4_valid；说明：上级 LsqWrapper 已按 needAlloc 门控；本模块实际无 canAccept/needAlloc/resp 端口，按 valid 记录。；依据：src/main/scala/xiangshan/mem/lsqueue/LoadQueue.scala:154、build/rtl/LoadQueue.sv:127
+检查边界：按当前直连接口比较同一槽位字段；只检查LQ申请传递，不由valid推断实际条目建立。取消筛选及实际分配另按事务关系检查。",MemBlock.inner_lsq,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_LSQ_ALLOC_SQ_4,,,,槽位4提出SQ条目分配申请,,io_enq_req_4_valid && io_enq_needAlloc_4[1],检查槽位4的SQ申请送到对应队列入口后，请求有效及该队列使用的ROB身份、队列索引、numLsElem与LSQ入口一致，不串到其他槽位。,"四级特性功能：把一个槽位对一种队列的申请作为一个功能，在三个边界保留观察。申请不保证redirect筛选后实际分配。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：needAlloc[0]选择LQ、needAlloc[1]选择SQ；只记录有效分配申请，redirect可能取消申请，不能直接称为完成分配。当前RTL没有enq.canAccept端口。
+主要来源：LSQ-01_02_4_0_0；依据：src/main/scala/xiangshan/mem/lsqueue/LSQWrapper.scala:67、build/rtl/LsqWrapper.sv:135
+其他边界仅作来源追溯或接口传播检查参考，不增加本行功能覆盖的必需命中条件：
+TOP_ALLOC_4_1｜MemBlock｜参考条件：io_ooo_to_mem_enqLsq_req_4_valid && io_ooo_to_mem_enqLsq_needAlloc_4[1]；说明：这是边界分配请求事件；顶层没有enqLsq ready，不把它称作在所有redirect场景下均成功分配。；依据：src/main/scala/xiangshan/mem/MemBlock.scala:304、build/rtl/MemBlock.sv:376
+SQ_ALLOC_4｜MemBlock.inner_lsq.storeQueue｜参考条件：io_enq_req_4_valid；说明：上级 LsqWrapper 已按 needAlloc 门控；本模块实际无 canAccept/needAlloc/resp 端口，按 valid 记录。；依据：src/main/scala/xiangshan/mem/lsqueue/StoreQueue.scala:151、build/rtl/StoreQueue.sv:205
+检查边界：按当前直连接口比较同一槽位字段；只检查SQ申请传递，不由valid推断实际条目建立。取消筛选及实际分配另按事务关系检查。",MemBlock.inner_lsq,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_LSQ_ALLOC_LQ_5,,,,槽位5提出LQ条目分配申请,,io_enq_req_5_valid && io_enq_needAlloc_5[0],检查槽位5的LQ申请送到对应队列入口后，请求有效及该队列使用的ROB身份、队列索引、numLsElem与LSQ入口一致，不串到其他槽位。,"四级特性功能：把一个槽位对一种队列的申请作为一个功能，在三个边界保留观察。申请不保证redirect筛选后实际分配。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：needAlloc[0]选择LQ、needAlloc[1]选择SQ；只记录有效分配申请，redirect可能取消申请，不能直接称为完成分配。当前RTL没有enq.canAccept端口。
+主要来源：LSQ-01_01_5_0_0；依据：src/main/scala/xiangshan/mem/lsqueue/LSQWrapper.scala:67、build/rtl/LsqWrapper.sv:136
+其他边界仅作来源追溯或接口传播检查参考，不增加本行功能覆盖的必需命中条件：
+TOP_ALLOC_5_0｜MemBlock｜参考条件：io_ooo_to_mem_enqLsq_req_5_valid && io_ooo_to_mem_enqLsq_needAlloc_5[0]；说明：这是边界分配请求事件；顶层没有enqLsq ready，不把它称作在所有redirect场景下均成功分配。；依据：src/main/scala/xiangshan/mem/MemBlock.scala:304、build/rtl/MemBlock.sv:377
+LQ_ALLOC_5｜MemBlock.inner_lsq.loadQueue｜参考条件：io_enq_req_5_valid；说明：上级 LsqWrapper 已按 needAlloc 门控；本模块实际无 canAccept/needAlloc/resp 端口，按 valid 记录。；依据：src/main/scala/xiangshan/mem/lsqueue/LoadQueue.scala:154、build/rtl/LoadQueue.sv:135
+检查边界：按当前直连接口比较同一槽位字段；只检查LQ申请传递，不由valid推断实际条目建立。取消筛选及实际分配另按事务关系检查。",MemBlock.inner_lsq,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_LSQ_ALLOC_SQ_5,,,,槽位5提出SQ条目分配申请,,io_enq_req_5_valid && io_enq_needAlloc_5[1],检查槽位5的SQ申请送到对应队列入口后，请求有效及该队列使用的ROB身份、队列索引、numLsElem与LSQ入口一致，不串到其他槽位。,"四级特性功能：把一个槽位对一种队列的申请作为一个功能，在三个边界保留观察。申请不保证redirect筛选后实际分配。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：needAlloc[0]选择LQ、needAlloc[1]选择SQ；只记录有效分配申请，redirect可能取消申请，不能直接称为完成分配。当前RTL没有enq.canAccept端口。
+主要来源：LSQ-01_02_5_0_0；依据：src/main/scala/xiangshan/mem/lsqueue/LSQWrapper.scala:67、build/rtl/LsqWrapper.sv:136
+其他边界仅作来源追溯或接口传播检查参考，不增加本行功能覆盖的必需命中条件：
+TOP_ALLOC_5_1｜MemBlock｜参考条件：io_ooo_to_mem_enqLsq_req_5_valid && io_ooo_to_mem_enqLsq_needAlloc_5[1]；说明：这是边界分配请求事件；顶层没有enqLsq ready，不把它称作在所有redirect场景下均成功分配。；依据：src/main/scala/xiangshan/mem/MemBlock.scala:304、build/rtl/MemBlock.sv:377
+SQ_ALLOC_5｜MemBlock.inner_lsq.storeQueue｜参考条件：io_enq_req_5_valid；说明：上级 LsqWrapper 已按 needAlloc 门控；本模块实际无 canAccept/needAlloc/resp 端口，按 valid 记录。；依据：src/main/scala/xiangshan/mem/lsqueue/StoreQueue.scala:151、build/rtl/StoreQueue.sv:241
+检查边界：按当前直连接口比较同一槽位字段；只检查SQ申请传递，不由valid推断实际条目建立。取消筛选及实际分配另按事务关系检查。",MemBlock.inner_lsq,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+,,容量与资源状态管理,,,,,,二级特性功能：观察队列空状态、下一批分配的容量门槛，以及资源压力下的写出调节提示。,,
+FUNC_LSQ_SQ_LIMIT,,,容量门槛与写出调节,SQ报告不能接收下一批分配,,io_sqFull,依据独立的SQ分配/释放/取消记录计算与接口时刻对齐的剩余容量，检查sqFull确实表示不足以接收下一批分配，避免容量足够却误报受限。,"三级特性功能：观察SQ不能接收下一批分配的门槛报告，以及提示Sbuffer加快写出的控制输出。
+四级特性功能：sqFull表示超过下一批预留门槛，不等于物理条目全部占满。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：sqFull=!allowEnqueue；allowEnqueue以validCount<=StoreQueueSize-LSQStEnqWidth为界，不代表物理表项全占满。StoreQueue.scala:293、1562。
+主要来源：SQ_FULL；依据：src/main/scala/xiangshan/mem/lsqueue/StoreQueue.scala:151、build/rtl/StoreQueue.sv:836
+检查边界：容量判断须采用当前配置的下一批预留门槛及报告时序，不按物理全满解释。单拍sqFull无法自证容量；若IO历史不能独立重建占用，保留容量判断检查缺口，不能以复制DUT计数作为期望。",MemBlock.inner_lsq.storeQueue,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.storeQueue.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_LSQ_FORCE_WRITE,,,,资源压力下提示Sbuffer加快写出,,io_force_write,检查SQ发出的force_write有效值经LSQ传到Sbuffer，写出调节提示未在传递途中丢失或反相。,"四级特性功能：观察资源压力驱动的写出提示，不声称本拍已释放SQ项或写入Cache。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：只是对Sbuffer的控制提示，不证明本拍已写Cache。
+主要来源：SQ_FORCE；依据：src/main/scala/xiangshan/mem/lsqueue/StoreQueue.scala:151、build/rtl/StoreQueue.sv:840
+检查边界：此项检查提示传递，不要求同拍发生Cache写入或SQ释放。压力门槛、滞回及实际写出前进性需另有独立占用依据和下游响应前提，当前condition不证明这些结果。",MemBlock.inner_lsq.storeQueue,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.storeQueue.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_LSQ_BOTH_EMPTY,,,队列空状态报告,LQ与SQ同拍都报告已空,,io_lqEmpty && io_sqEmpty,按各自空状态报告时刻，分别核对LQ和SQ均无占用条目；任一队列仍有未释放且未取消的占用项时，不应报告双队列空。,"三级特性功能：分别观察LQ空、SQ空及二者同拍为空的报告；寄存空状态不表示当前申请后仍空。
+四级特性功能：同时要求两个空状态输入；不能以分别命中代替同拍。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：三个可直接观察的状态目标。
+主要来源：LSQ-21_03_0_0_0；依据：src/main/scala/xiangshan/mem/lsqueue/LSQWrapper.scala:67、build/rtl/LsqWrapper.sv:1363
+检查边界：两个空报告均为寄存值，参考记录需分别对齐；允许报告对应状态之后出现新申请。双队列空不等于Sbuffer、Cache或全部写通路已经排空。",MemBlock.inner_lsq,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_LSQ_EMPTY_LQ,,,,LQ当前报告已空,,io_lqEmpty,按LQ空状态报告对应的时刻，核对该队列已无占用条目，避免仍有未释放且未取消的条目却提前报告空。,"四级特性功能：观察同一队列空状态在本队列和LSQ边界的报告。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要来源：LQ_EMPTY；依据：src/main/scala/xiangshan/mem/lsqueue/LoadQueue.scala:154、build/rtl/LoadQueue.sv:919
+其他边界仅作来源追溯或接口传播检查参考，不增加本行功能覆盖的必需命中条件：
+LSQ-21_01_0_0_0｜MemBlock.inner_lsq｜参考条件：io_lqEmpty；说明：三个可直接观察的状态目标。；依据：src/main/scala/xiangshan/mem/lsqueue/LSQWrapper.scala:67、build/rtl/LsqWrapper.sv:1403
+检查边界：需要独立条目生命周期记录及空报告时序对齐；当前空报告不能直接与本拍新申请相减，也不代表其他队列或下游缓存为空。",MemBlock.inner_lsq.loadQueue,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.loadQueue.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_LSQ_EMPTY_SQ,,,,SQ当前报告已空,,io_sqEmpty,按SQ空状态报告对应的时刻，核对该队列已无占用条目，避免仍有未释放且未取消的条目却提前报告空。,"四级特性功能：观察同一队列空状态在本队列和LSQ边界的报告。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要来源：SQ_EMPTY；依据：src/main/scala/xiangshan/mem/lsqueue/StoreQueue.scala:151、build/rtl/StoreQueue.sv:712
+其他边界仅作来源追溯或接口传播检查参考，不增加本行功能覆盖的必需命中条件：
+LSQ-21_02_0_0_0｜MemBlock.inner_lsq｜参考条件：io_sqEmpty；说明：三个可直接观察的状态目标。；依据：src/main/scala/xiangshan/mem/lsqueue/LSQWrapper.scala:67、build/rtl/LsqWrapper.sv:1363
+检查边界：需要独立条目生命周期记录及空报告时序对齐；当前空报告不能直接与本拍新申请相减，也不代表其他队列或下游缓存为空。",MemBlock.inner_lsq.storeQueue,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.storeQueue.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+,,正常退出与条目释放管理,,,,,,二级特性功能：区分ROB提交资格通知、SQ向Sbuffer交接、寄存释放数量及相关并发场景。,,
+FUNC_LSQ_COMMIT_1,,,ROB提交资格通知,ROB通知提交1个标量store,,io_rob_scommit == 1,跟踪本次ROB通知归属的1个标量store，检查其后续正常写出符合提交资格；未获提交资格的标量store不得借用本次通知提前写出。,"三级特性功能：按提交数量1至8及非零汇总观察store提交输入；提交资格不等于交接或条目释放。
+四级特性功能：逐数量观察提交输入；非零汇总命中不代替本数量场景。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：当前配置CommitWidth=8；这是ROB提交输入，不是Cache写完成报告，向量提交另走反馈。
+主要来源：SQ_COMMIT_1；依据：src/main/scala/xiangshan/mem/lsqueue/StoreQueue.scala:151、build/rtl/StoreQueue.sv:681
+检查边界：scommit是输入通知，不是DUT完成结果；需按提交顺序和指令身份关联后续退出，不能要求当拍出现同数量的Sbuffer握手或sqDeq，也不把此标量资格要求套到向量专属提交路径。",MemBlock.inner_lsq.storeQueue,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.storeQueue.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_LSQ_COMMIT_2,,,,ROB通知提交2个标量store,,io_rob_scommit == 2,跟踪本次ROB通知归属的2个标量store，检查其后续正常写出符合提交资格；未获提交资格的标量store不得借用本次通知提前写出。,"四级特性功能：逐数量观察提交输入；非零汇总命中不代替本数量场景。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：当前配置CommitWidth=8；这是ROB提交输入，不是Cache写完成报告，向量提交另走反馈。
+主要来源：SQ_COMMIT_2；依据：src/main/scala/xiangshan/mem/lsqueue/StoreQueue.scala:151、build/rtl/StoreQueue.sv:681
+检查边界：scommit是输入通知，不是DUT完成结果；需按提交顺序和指令身份关联后续退出，不能要求当拍出现同数量的Sbuffer握手或sqDeq，也不把此标量资格要求套到向量专属提交路径。",MemBlock.inner_lsq.storeQueue,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.storeQueue.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_LSQ_COMMIT_3,,,,ROB通知提交3个标量store,,io_rob_scommit == 3,跟踪本次ROB通知归属的3个标量store，检查其后续正常写出符合提交资格；未获提交资格的标量store不得借用本次通知提前写出。,"四级特性功能：逐数量观察提交输入；非零汇总命中不代替本数量场景。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：当前配置CommitWidth=8；这是ROB提交输入，不是Cache写完成报告，向量提交另走反馈。
+主要来源：SQ_COMMIT_3；依据：src/main/scala/xiangshan/mem/lsqueue/StoreQueue.scala:151、build/rtl/StoreQueue.sv:681
+检查边界：scommit是输入通知，不是DUT完成结果；需按提交顺序和指令身份关联后续退出，不能要求当拍出现同数量的Sbuffer握手或sqDeq，也不把此标量资格要求套到向量专属提交路径。",MemBlock.inner_lsq.storeQueue,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.storeQueue.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_LSQ_COMMIT_4,,,,ROB通知提交4个标量store,,io_rob_scommit == 4,跟踪本次ROB通知归属的4个标量store，检查其后续正常写出符合提交资格；未获提交资格的标量store不得借用本次通知提前写出。,"四级特性功能：逐数量观察提交输入；非零汇总命中不代替本数量场景。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：当前配置CommitWidth=8；这是ROB提交输入，不是Cache写完成报告，向量提交另走反馈。
+主要来源：SQ_COMMIT_4；依据：src/main/scala/xiangshan/mem/lsqueue/StoreQueue.scala:151、build/rtl/StoreQueue.sv:681
+检查边界：scommit是输入通知，不是DUT完成结果；需按提交顺序和指令身份关联后续退出，不能要求当拍出现同数量的Sbuffer握手或sqDeq，也不把此标量资格要求套到向量专属提交路径。",MemBlock.inner_lsq.storeQueue,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.storeQueue.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_LSQ_COMMIT_5,,,,ROB通知提交5个标量store,,io_rob_scommit == 5,跟踪本次ROB通知归属的5个标量store，检查其后续正常写出符合提交资格；未获提交资格的标量store不得借用本次通知提前写出。,"四级特性功能：逐数量观察提交输入；非零汇总命中不代替本数量场景。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：当前配置CommitWidth=8；这是ROB提交输入，不是Cache写完成报告，向量提交另走反馈。
+主要来源：SQ_COMMIT_5；依据：src/main/scala/xiangshan/mem/lsqueue/StoreQueue.scala:151、build/rtl/StoreQueue.sv:681
+检查边界：scommit是输入通知，不是DUT完成结果；需按提交顺序和指令身份关联后续退出，不能要求当拍出现同数量的Sbuffer握手或sqDeq，也不把此标量资格要求套到向量专属提交路径。",MemBlock.inner_lsq.storeQueue,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.storeQueue.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_LSQ_COMMIT_6,,,,ROB通知提交6个标量store,,io_rob_scommit == 6,跟踪本次ROB通知归属的6个标量store，检查其后续正常写出符合提交资格；未获提交资格的标量store不得借用本次通知提前写出。,"四级特性功能：逐数量观察提交输入；非零汇总命中不代替本数量场景。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：当前配置CommitWidth=8；这是ROB提交输入，不是Cache写完成报告，向量提交另走反馈。
+主要来源：SQ_COMMIT_6；依据：src/main/scala/xiangshan/mem/lsqueue/StoreQueue.scala:151、build/rtl/StoreQueue.sv:681
+检查边界：scommit是输入通知，不是DUT完成结果；需按提交顺序和指令身份关联后续退出，不能要求当拍出现同数量的Sbuffer握手或sqDeq，也不把此标量资格要求套到向量专属提交路径。",MemBlock.inner_lsq.storeQueue,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.storeQueue.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_LSQ_COMMIT_7,,,,ROB通知提交7个标量store,,io_rob_scommit == 7,跟踪本次ROB通知归属的7个标量store，检查其后续正常写出符合提交资格；未获提交资格的标量store不得借用本次通知提前写出。,"四级特性功能：逐数量观察提交输入；非零汇总命中不代替本数量场景。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：当前配置CommitWidth=8；这是ROB提交输入，不是Cache写完成报告，向量提交另走反馈。
+主要来源：SQ_COMMIT_7；依据：src/main/scala/xiangshan/mem/lsqueue/StoreQueue.scala:151、build/rtl/StoreQueue.sv:681
+检查边界：scommit是输入通知，不是DUT完成结果；需按提交顺序和指令身份关联后续退出，不能要求当拍出现同数量的Sbuffer握手或sqDeq，也不把此标量资格要求套到向量专属提交路径。",MemBlock.inner_lsq.storeQueue,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.storeQueue.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_LSQ_COMMIT_8,,,,ROB通知提交8个标量store,,io_rob_scommit == 8,跟踪本次ROB通知归属的8个标量store，检查其后续正常写出符合提交资格；未获提交资格的标量store不得借用本次通知提前写出。,"四级特性功能：逐数量观察提交输入；非零汇总命中不代替本数量场景。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：当前配置CommitWidth=8；这是ROB提交输入，不是Cache写完成报告，向量提交另走反馈。
+主要来源：SQ_COMMIT_8；依据：src/main/scala/xiangshan/mem/lsqueue/StoreQueue.scala:151、build/rtl/StoreQueue.sv:681
+检查边界：scommit是输入通知，不是DUT完成结果；需按提交顺序和指令身份关联后续退出，不能要求当拍出现同数量的Sbuffer握手或sqDeq，也不把此标量资格要求套到向量专属提交路径。",MemBlock.inner_lsq.storeQueue,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.storeQueue.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_LSQ_COMMIT_NONZERO,,,,ROB通知提交一个或多个store,,io_ooo_to_mem_lsqio_scommit != 0,跟踪本次ROB通知归属的通知数量所对应的标量store，检查其后续正常写出符合提交资格；未获提交资格的标量store不得借用本次通知提前写出。,"四级特性功能：提交资格通知的非零汇总，不等于退出交接或条目释放；数量细分另列且均为独立采集要求。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。
+主要来源：TOP_STORE_COMMIT；依据：src/main/scala/xiangshan/mem/MemBlock.scala:304、build/rtl/MemBlock.sv:306
+检查边界：scommit是输入通知，不是DUT完成结果；需按提交顺序和指令身份关联后续退出，不能要求当拍出现同数量的Sbuffer握手或sqDeq，也不把此标量资格要求套到向量专属提交路径。",MemBlock,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_NEW_LSQ_RELEASE_BOTH,,,两队列释放报告并发,LQ与SQ同拍发布非零释放报告,,io_lqDeq != 0 && io_sqDeq != 0,分别按LQ、SQ各自的释放报告时序核对本次释放数量及所属条目；两队列同时报告时不得混用对方的释放记录或重复归还资源。,"三级特性功能：观察LQ和SQ非零释放数量报告同拍出现，不要求二者属于同一事务。
+四级特性功能：只表示当前接口事件并发；不证明申请与释放/redirect属于同一事务，不证明即时容量抵消、复用被释放项或该申请已取消。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：只表示当前接口事件并发；不证明申请与释放/redirect属于同一事务，不证明即时容量抵消、复用被释放项或该申请已取消。
+主要来源：NEW_LSQ_RELEASE_BOTH；依据：build/rtl/LsqWrapper.sv:58–1368、src/main/scala/xiangshan/mem/lsqueue/LSQWrapper.scala:173–199
+检查边界：两项报告可对应不同历史事务，需要两套独立生命周期记录；不要求释放发生于同一事务或同一内部完成周期。",MemBlock.inner_lsq,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_LSQ_RELEASE_LQ_NONZERO,,,条目释放数量报告,LQ发布非零释放数量报告,,io_mem_to_ooo_lqDeq != 0,将LQ本次非零释放报告与该报告时序对应的独立释放记录比较，检查报告数量无多报、少报，且所释放条目未被重复归还。,"三级特性功能：分别观察LQ释放1至8项、SQ释放1至2项及各自非零汇总；按寄存报告语义采集。
+四级特性功能：观察寄存后释放数量非零；不与当前队首或退出payload配为同批释放。枚举数量另列保留，不能以本汇总替代。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。
+主要来源：TOP_DEQ_lq；依据：src/main/scala/xiangshan/mem/MemBlock.scala:304、build/rtl/MemBlock.sv:810
+检查边界：需LQ独立条目记录、正常退出资格与寄存报告时序；不能把报告数量与本拍新申请或Sbuffer握手数直接比较。无法独立确定释放批次时保留检查缺口。",MemBlock,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_LSQ_RELEASE_LQ_1,,,,LQ报告释放1项,,io_lqDeq == 1,核对LQ本次报告的1项释放与独立记录中对应批次可正常退出的1个条目一致，无多报、少报或重复释放。,"四级特性功能：精确数量报告叶子；各数量分别计分，不压成非零集合。LQ不是ROB load提交计数，SQ不是同拍Sbuffer握手数。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：本拍观察的是寄存后的出队计数报告；不与当前队首属性拼接为同一批出队。LoadQueue计数最多8，StoreQueue最多2。
+主要来源：LQ_DEQ_1；依据：src/main/scala/xiangshan/mem/lsqueue/LoadQueue.scala:154、build/rtl/LoadQueue.sv:911
+检查边界：需LQ独立条目记录、正常退出资格与寄存报告时序；不能把报告数量与本拍新申请或Sbuffer握手数直接比较。无法独立确定释放批次时保留检查缺口。",MemBlock.inner_lsq.loadQueue,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.loadQueue.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_LSQ_RELEASE_LQ_2,,,,LQ报告释放2项,,io_lqDeq == 2,核对LQ本次报告的2项释放与独立记录中对应批次可正常退出的2个条目一致，无多报、少报或重复释放。,"四级特性功能：精确数量报告叶子；各数量分别计分，不压成非零集合。LQ不是ROB load提交计数，SQ不是同拍Sbuffer握手数。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：本拍观察的是寄存后的出队计数报告；不与当前队首属性拼接为同一批出队。LoadQueue计数最多8，StoreQueue最多2。
+主要来源：LQ_DEQ_2；依据：src/main/scala/xiangshan/mem/lsqueue/LoadQueue.scala:154、build/rtl/LoadQueue.sv:911
+检查边界：需LQ独立条目记录、正常退出资格与寄存报告时序；不能把报告数量与本拍新申请或Sbuffer握手数直接比较。无法独立确定释放批次时保留检查缺口。",MemBlock.inner_lsq.loadQueue,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.loadQueue.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_LSQ_RELEASE_LQ_3,,,,LQ报告释放3项,,io_lqDeq == 3,核对LQ本次报告的3项释放与独立记录中对应批次可正常退出的3个条目一致，无多报、少报或重复释放。,"四级特性功能：精确数量报告叶子；各数量分别计分，不压成非零集合。LQ不是ROB load提交计数，SQ不是同拍Sbuffer握手数。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：本拍观察的是寄存后的出队计数报告；不与当前队首属性拼接为同一批出队。LoadQueue计数最多8，StoreQueue最多2。
+主要来源：LQ_DEQ_3；依据：src/main/scala/xiangshan/mem/lsqueue/LoadQueue.scala:154、build/rtl/LoadQueue.sv:911
+检查边界：需LQ独立条目记录、正常退出资格与寄存报告时序；不能把报告数量与本拍新申请或Sbuffer握手数直接比较。无法独立确定释放批次时保留检查缺口。",MemBlock.inner_lsq.loadQueue,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.loadQueue.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_LSQ_RELEASE_LQ_4,,,,LQ报告释放4项,,io_lqDeq == 4,核对LQ本次报告的4项释放与独立记录中对应批次可正常退出的4个条目一致，无多报、少报或重复释放。,"四级特性功能：精确数量报告叶子；各数量分别计分，不压成非零集合。LQ不是ROB load提交计数，SQ不是同拍Sbuffer握手数。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：本拍观察的是寄存后的出队计数报告；不与当前队首属性拼接为同一批出队。LoadQueue计数最多8，StoreQueue最多2。
+主要来源：LQ_DEQ_4；依据：src/main/scala/xiangshan/mem/lsqueue/LoadQueue.scala:154、build/rtl/LoadQueue.sv:911
+检查边界：需LQ独立条目记录、正常退出资格与寄存报告时序；不能把报告数量与本拍新申请或Sbuffer握手数直接比较。无法独立确定释放批次时保留检查缺口。",MemBlock.inner_lsq.loadQueue,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.loadQueue.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_LSQ_RELEASE_LQ_5,,,,LQ报告释放5项,,io_lqDeq == 5,核对LQ本次报告的5项释放与独立记录中对应批次可正常退出的5个条目一致，无多报、少报或重复释放。,"四级特性功能：精确数量报告叶子；各数量分别计分，不压成非零集合。LQ不是ROB load提交计数，SQ不是同拍Sbuffer握手数。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：本拍观察的是寄存后的出队计数报告；不与当前队首属性拼接为同一批出队。LoadQueue计数最多8，StoreQueue最多2。
+主要来源：LQ_DEQ_5；依据：src/main/scala/xiangshan/mem/lsqueue/LoadQueue.scala:154、build/rtl/LoadQueue.sv:911
+检查边界：需LQ独立条目记录、正常退出资格与寄存报告时序；不能把报告数量与本拍新申请或Sbuffer握手数直接比较。无法独立确定释放批次时保留检查缺口。",MemBlock.inner_lsq.loadQueue,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.loadQueue.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_LSQ_RELEASE_LQ_6,,,,LQ报告释放6项,,io_lqDeq == 6,核对LQ本次报告的6项释放与独立记录中对应批次可正常退出的6个条目一致，无多报、少报或重复释放。,"四级特性功能：精确数量报告叶子；各数量分别计分，不压成非零集合。LQ不是ROB load提交计数，SQ不是同拍Sbuffer握手数。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：本拍观察的是寄存后的出队计数报告；不与当前队首属性拼接为同一批出队。LoadQueue计数最多8，StoreQueue最多2。
+主要来源：LQ_DEQ_6；依据：src/main/scala/xiangshan/mem/lsqueue/LoadQueue.scala:154、build/rtl/LoadQueue.sv:911
+检查边界：需LQ独立条目记录、正常退出资格与寄存报告时序；不能把报告数量与本拍新申请或Sbuffer握手数直接比较。无法独立确定释放批次时保留检查缺口。",MemBlock.inner_lsq.loadQueue,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.loadQueue.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_LSQ_RELEASE_LQ_7,,,,LQ报告释放7项,,io_lqDeq == 7,核对LQ本次报告的7项释放与独立记录中对应批次可正常退出的7个条目一致，无多报、少报或重复释放。,"四级特性功能：精确数量报告叶子；各数量分别计分，不压成非零集合。LQ不是ROB load提交计数，SQ不是同拍Sbuffer握手数。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：本拍观察的是寄存后的出队计数报告；不与当前队首属性拼接为同一批出队。LoadQueue计数最多8，StoreQueue最多2。
+主要来源：LQ_DEQ_7；依据：src/main/scala/xiangshan/mem/lsqueue/LoadQueue.scala:154、build/rtl/LoadQueue.sv:911
+检查边界：需LQ独立条目记录、正常退出资格与寄存报告时序；不能把报告数量与本拍新申请或Sbuffer握手数直接比较。无法独立确定释放批次时保留检查缺口。",MemBlock.inner_lsq.loadQueue,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.loadQueue.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_LSQ_RELEASE_LQ_8,,,,LQ报告释放8项,,io_lqDeq == 8,核对LQ本次报告的8项释放与独立记录中对应批次可正常退出的8个条目一致，无多报、少报或重复释放。,"四级特性功能：精确数量报告叶子；各数量分别计分，不压成非零集合。LQ不是ROB load提交计数，SQ不是同拍Sbuffer握手数。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：本拍观察的是寄存后的出队计数报告；不与当前队首属性拼接为同一批出队。LoadQueue计数最多8，StoreQueue最多2。
+主要来源：LQ_DEQ_8；依据：src/main/scala/xiangshan/mem/lsqueue/LoadQueue.scala:154、build/rtl/LoadQueue.sv:911
+检查边界：需LQ独立条目记录、正常退出资格与寄存报告时序；不能把报告数量与本拍新申请或Sbuffer握手数直接比较。无法独立确定释放批次时保留检查缺口。",MemBlock.inner_lsq.loadQueue,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.loadQueue.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_LSQ_RELEASE_SQ_NONZERO,,,,SQ发布非零释放数量报告,,io_mem_to_ooo_sqDeq != 0,将SQ本次非零释放报告与该报告时序对应的独立释放记录比较，检查报告数量无多报、少报，且所释放条目未被重复归还。,"四级特性功能：观察寄存后释放数量非零；不与当前队首或退出payload配为同批释放。枚举数量另列保留，不能以本汇总替代。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：当前IO组合，按MemBlock时钟上升沿观察更新前值，reset期间不采集。
+主要来源：TOP_DEQ_sq；依据：src/main/scala/xiangshan/mem/MemBlock.scala:304、build/rtl/MemBlock.sv:809
+检查边界：需SQ独立条目记录、正常退出资格与寄存报告时序；不能把报告数量与本拍新申请或Sbuffer握手数直接比较。无法独立确定释放批次时保留检查缺口。",MemBlock,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_LSQ_RELEASE_SQ_1,,,,SQ报告释放1项,,io_sqDeq == 1,核对SQ本次报告的1项释放与独立记录中对应批次可正常退出的1个条目一致，无多报、少报或重复释放。,"四级特性功能：精确数量报告叶子；各数量分别计分，不压成非零集合。LQ不是ROB load提交计数，SQ不是同拍Sbuffer握手数。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：本拍观察的是寄存后的出队计数报告；不与当前队首属性拼接为同一批出队。LoadQueue计数最多8，StoreQueue最多2。
+主要来源：SQ_DEQ_1；依据：src/main/scala/xiangshan/mem/lsqueue/StoreQueue.scala:151、build/rtl/StoreQueue.sv:838
+检查边界：需SQ独立条目记录、正常退出资格与寄存报告时序；不能把报告数量与本拍新申请或Sbuffer握手数直接比较。无法独立确定释放批次时保留检查缺口。",MemBlock.inner_lsq.storeQueue,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.storeQueue.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_LSQ_RELEASE_SQ_2,,,,SQ报告释放2项,,io_sqDeq == 2,核对SQ本次报告的2项释放与独立记录中对应批次可正常退出的2个条目一致，无多报、少报或重复释放。,"四级特性功能：精确数量报告叶子；各数量分别计分，不压成非零集合。LQ不是ROB load提交计数，SQ不是同拍Sbuffer握手数。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：本拍观察的是寄存后的出队计数报告；不与当前队首属性拼接为同一批出队。LoadQueue计数最多8，StoreQueue最多2。
+主要来源：SQ_DEQ_2；依据：src/main/scala/xiangshan/mem/lsqueue/StoreQueue.scala:151、build/rtl/StoreQueue.sv:838
+检查边界：需SQ独立条目记录、正常退出资格与寄存报告时序；不能把报告数量与本拍新申请或Sbuffer握手数直接比较。无法独立确定释放批次时保留检查缺口。",MemBlock.inner_lsq.storeQueue,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.storeQueue.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_NEW_LSQ_ALLOC_RELEASE_LQ_0,,,申请与释放报告并发,槽位0的LQ申请与LQ释放报告并发,,(io_enq_req_0_valid && io_enq_needAlloc_0[0]) && io_lqDeq != 0,分别跟踪槽位0的LQ新申请和当前报告对应的旧条目释放，检查释放记录不会删除或错配到新申请；后续正常分配的申请与旧条目释放均不丢失、不重复计入。,"三级特性功能：对每种队列、每个槽位观察申请与本队列非零释放报告同拍出现，不推断即时复用释放项。
+四级特性功能：只表示当前接口事件并发；不证明申请与释放/redirect属于同一事务，不证明即时容量抵消、复用被释放项或该申请已取消。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：只表示当前接口事件并发；不证明申请与释放/redirect属于同一事务，不证明即时容量抵消、复用被释放项或该申请已取消。
+主要来源：NEW_LSQ_ALLOC_RELEASE_LQ_0；依据：build/rtl/LsqWrapper.sv:58–1368、src/main/scala/xiangshan/mem/lsqueue/LSQWrapper.scala:173–199
+检查边界：申请与报告只要求同拍出现；释放报告对应较早事件，资源账本必须按其真实报告时序和事务代次分别处理，不能把两个值直接当作本拍容量抵消。实际分配缺少直接报告时需后续证据。",MemBlock.inner_lsq,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_NEW_LSQ_ALLOC_RELEASE_SQ_0,,,,槽位0的SQ申请与SQ释放报告并发,,(io_enq_req_0_valid && io_enq_needAlloc_0[1]) && io_sqDeq != 0,分别跟踪槽位0的SQ新申请和当前报告对应的旧条目释放，检查释放记录不会删除或错配到新申请；后续正常分配的申请与旧条目释放均不丢失、不重复计入。,"四级特性功能：只表示当前接口事件并发；不证明申请与释放/redirect属于同一事务，不证明即时容量抵消、复用被释放项或该申请已取消。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：只表示当前接口事件并发；不证明申请与释放/redirect属于同一事务，不证明即时容量抵消、复用被释放项或该申请已取消。
+主要来源：NEW_LSQ_ALLOC_RELEASE_SQ_0；依据：build/rtl/LsqWrapper.sv:58–1368、src/main/scala/xiangshan/mem/lsqueue/LSQWrapper.scala:173–199
+检查边界：申请与报告只要求同拍出现；释放报告对应较早事件，资源账本必须按其真实报告时序和事务代次分别处理，不能把两个值直接当作本拍容量抵消。实际分配缺少直接报告时需后续证据。",MemBlock.inner_lsq,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_NEW_LSQ_ALLOC_RELEASE_LQ_1,,,,槽位1的LQ申请与LQ释放报告并发,,(io_enq_req_1_valid && io_enq_needAlloc_1[0]) && io_lqDeq != 0,分别跟踪槽位1的LQ新申请和当前报告对应的旧条目释放，检查释放记录不会删除或错配到新申请；后续正常分配的申请与旧条目释放均不丢失、不重复计入。,"四级特性功能：只表示当前接口事件并发；不证明申请与释放/redirect属于同一事务，不证明即时容量抵消、复用被释放项或该申请已取消。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：只表示当前接口事件并发；不证明申请与释放/redirect属于同一事务，不证明即时容量抵消、复用被释放项或该申请已取消。
+主要来源：NEW_LSQ_ALLOC_RELEASE_LQ_1；依据：build/rtl/LsqWrapper.sv:58–1368、src/main/scala/xiangshan/mem/lsqueue/LSQWrapper.scala:173–199
+检查边界：申请与报告只要求同拍出现；释放报告对应较早事件，资源账本必须按其真实报告时序和事务代次分别处理，不能把两个值直接当作本拍容量抵消。实际分配缺少直接报告时需后续证据。",MemBlock.inner_lsq,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_NEW_LSQ_ALLOC_RELEASE_SQ_1,,,,槽位1的SQ申请与SQ释放报告并发,,(io_enq_req_1_valid && io_enq_needAlloc_1[1]) && io_sqDeq != 0,分别跟踪槽位1的SQ新申请和当前报告对应的旧条目释放，检查释放记录不会删除或错配到新申请；后续正常分配的申请与旧条目释放均不丢失、不重复计入。,"四级特性功能：只表示当前接口事件并发；不证明申请与释放/redirect属于同一事务，不证明即时容量抵消、复用被释放项或该申请已取消。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：只表示当前接口事件并发；不证明申请与释放/redirect属于同一事务，不证明即时容量抵消、复用被释放项或该申请已取消。
+主要来源：NEW_LSQ_ALLOC_RELEASE_SQ_1；依据：build/rtl/LsqWrapper.sv:58–1368、src/main/scala/xiangshan/mem/lsqueue/LSQWrapper.scala:173–199
+检查边界：申请与报告只要求同拍出现；释放报告对应较早事件，资源账本必须按其真实报告时序和事务代次分别处理，不能把两个值直接当作本拍容量抵消。实际分配缺少直接报告时需后续证据。",MemBlock.inner_lsq,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_NEW_LSQ_ALLOC_RELEASE_LQ_2,,,,槽位2的LQ申请与LQ释放报告并发,,(io_enq_req_2_valid && io_enq_needAlloc_2[0]) && io_lqDeq != 0,分别跟踪槽位2的LQ新申请和当前报告对应的旧条目释放，检查释放记录不会删除或错配到新申请；后续正常分配的申请与旧条目释放均不丢失、不重复计入。,"四级特性功能：只表示当前接口事件并发；不证明申请与释放/redirect属于同一事务，不证明即时容量抵消、复用被释放项或该申请已取消。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：只表示当前接口事件并发；不证明申请与释放/redirect属于同一事务，不证明即时容量抵消、复用被释放项或该申请已取消。
+主要来源：NEW_LSQ_ALLOC_RELEASE_LQ_2；依据：build/rtl/LsqWrapper.sv:58–1368、src/main/scala/xiangshan/mem/lsqueue/LSQWrapper.scala:173–199
+检查边界：申请与报告只要求同拍出现；释放报告对应较早事件，资源账本必须按其真实报告时序和事务代次分别处理，不能把两个值直接当作本拍容量抵消。实际分配缺少直接报告时需后续证据。",MemBlock.inner_lsq,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_NEW_LSQ_ALLOC_RELEASE_SQ_2,,,,槽位2的SQ申请与SQ释放报告并发,,(io_enq_req_2_valid && io_enq_needAlloc_2[1]) && io_sqDeq != 0,分别跟踪槽位2的SQ新申请和当前报告对应的旧条目释放，检查释放记录不会删除或错配到新申请；后续正常分配的申请与旧条目释放均不丢失、不重复计入。,"四级特性功能：只表示当前接口事件并发；不证明申请与释放/redirect属于同一事务，不证明即时容量抵消、复用被释放项或该申请已取消。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：只表示当前接口事件并发；不证明申请与释放/redirect属于同一事务，不证明即时容量抵消、复用被释放项或该申请已取消。
+主要来源：NEW_LSQ_ALLOC_RELEASE_SQ_2；依据：build/rtl/LsqWrapper.sv:58–1368、src/main/scala/xiangshan/mem/lsqueue/LSQWrapper.scala:173–199
+检查边界：申请与报告只要求同拍出现；释放报告对应较早事件，资源账本必须按其真实报告时序和事务代次分别处理，不能把两个值直接当作本拍容量抵消。实际分配缺少直接报告时需后续证据。",MemBlock.inner_lsq,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_NEW_LSQ_ALLOC_RELEASE_LQ_3,,,,槽位3的LQ申请与LQ释放报告并发,,(io_enq_req_3_valid && io_enq_needAlloc_3[0]) && io_lqDeq != 0,分别跟踪槽位3的LQ新申请和当前报告对应的旧条目释放，检查释放记录不会删除或错配到新申请；后续正常分配的申请与旧条目释放均不丢失、不重复计入。,"四级特性功能：只表示当前接口事件并发；不证明申请与释放/redirect属于同一事务，不证明即时容量抵消、复用被释放项或该申请已取消。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：只表示当前接口事件并发；不证明申请与释放/redirect属于同一事务，不证明即时容量抵消、复用被释放项或该申请已取消。
+主要来源：NEW_LSQ_ALLOC_RELEASE_LQ_3；依据：build/rtl/LsqWrapper.sv:58–1368、src/main/scala/xiangshan/mem/lsqueue/LSQWrapper.scala:173–199
+检查边界：申请与报告只要求同拍出现；释放报告对应较早事件，资源账本必须按其真实报告时序和事务代次分别处理，不能把两个值直接当作本拍容量抵消。实际分配缺少直接报告时需后续证据。",MemBlock.inner_lsq,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_NEW_LSQ_ALLOC_RELEASE_SQ_3,,,,槽位3的SQ申请与SQ释放报告并发,,(io_enq_req_3_valid && io_enq_needAlloc_3[1]) && io_sqDeq != 0,分别跟踪槽位3的SQ新申请和当前报告对应的旧条目释放，检查释放记录不会删除或错配到新申请；后续正常分配的申请与旧条目释放均不丢失、不重复计入。,"四级特性功能：只表示当前接口事件并发；不证明申请与释放/redirect属于同一事务，不证明即时容量抵消、复用被释放项或该申请已取消。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：只表示当前接口事件并发；不证明申请与释放/redirect属于同一事务，不证明即时容量抵消、复用被释放项或该申请已取消。
+主要来源：NEW_LSQ_ALLOC_RELEASE_SQ_3；依据：build/rtl/LsqWrapper.sv:58–1368、src/main/scala/xiangshan/mem/lsqueue/LSQWrapper.scala:173–199
+检查边界：申请与报告只要求同拍出现；释放报告对应较早事件，资源账本必须按其真实报告时序和事务代次分别处理，不能把两个值直接当作本拍容量抵消。实际分配缺少直接报告时需后续证据。",MemBlock.inner_lsq,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_NEW_LSQ_ALLOC_RELEASE_LQ_4,,,,槽位4的LQ申请与LQ释放报告并发,,(io_enq_req_4_valid && io_enq_needAlloc_4[0]) && io_lqDeq != 0,分别跟踪槽位4的LQ新申请和当前报告对应的旧条目释放，检查释放记录不会删除或错配到新申请；后续正常分配的申请与旧条目释放均不丢失、不重复计入。,"四级特性功能：只表示当前接口事件并发；不证明申请与释放/redirect属于同一事务，不证明即时容量抵消、复用被释放项或该申请已取消。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：只表示当前接口事件并发；不证明申请与释放/redirect属于同一事务，不证明即时容量抵消、复用被释放项或该申请已取消。
+主要来源：NEW_LSQ_ALLOC_RELEASE_LQ_4；依据：build/rtl/LsqWrapper.sv:58–1368、src/main/scala/xiangshan/mem/lsqueue/LSQWrapper.scala:173–199
+检查边界：申请与报告只要求同拍出现；释放报告对应较早事件，资源账本必须按其真实报告时序和事务代次分别处理，不能把两个值直接当作本拍容量抵消。实际分配缺少直接报告时需后续证据。",MemBlock.inner_lsq,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_NEW_LSQ_ALLOC_RELEASE_SQ_4,,,,槽位4的SQ申请与SQ释放报告并发,,(io_enq_req_4_valid && io_enq_needAlloc_4[1]) && io_sqDeq != 0,分别跟踪槽位4的SQ新申请和当前报告对应的旧条目释放，检查释放记录不会删除或错配到新申请；后续正常分配的申请与旧条目释放均不丢失、不重复计入。,"四级特性功能：只表示当前接口事件并发；不证明申请与释放/redirect属于同一事务，不证明即时容量抵消、复用被释放项或该申请已取消。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：只表示当前接口事件并发；不证明申请与释放/redirect属于同一事务，不证明即时容量抵消、复用被释放项或该申请已取消。
+主要来源：NEW_LSQ_ALLOC_RELEASE_SQ_4；依据：build/rtl/LsqWrapper.sv:58–1368、src/main/scala/xiangshan/mem/lsqueue/LSQWrapper.scala:173–199
+检查边界：申请与报告只要求同拍出现；释放报告对应较早事件，资源账本必须按其真实报告时序和事务代次分别处理，不能把两个值直接当作本拍容量抵消。实际分配缺少直接报告时需后续证据。",MemBlock.inner_lsq,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_NEW_LSQ_ALLOC_RELEASE_LQ_5,,,,槽位5的LQ申请与LQ释放报告并发,,(io_enq_req_5_valid && io_enq_needAlloc_5[0]) && io_lqDeq != 0,分别跟踪槽位5的LQ新申请和当前报告对应的旧条目释放，检查释放记录不会删除或错配到新申请；后续正常分配的申请与旧条目释放均不丢失、不重复计入。,"四级特性功能：只表示当前接口事件并发；不证明申请与释放/redirect属于同一事务，不证明即时容量抵消、复用被释放项或该申请已取消。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：只表示当前接口事件并发；不证明申请与释放/redirect属于同一事务，不证明即时容量抵消、复用被释放项或该申请已取消。
+主要来源：NEW_LSQ_ALLOC_RELEASE_LQ_5；依据：build/rtl/LsqWrapper.sv:58–1368、src/main/scala/xiangshan/mem/lsqueue/LSQWrapper.scala:173–199
+检查边界：申请与报告只要求同拍出现；释放报告对应较早事件，资源账本必须按其真实报告时序和事务代次分别处理，不能把两个值直接当作本拍容量抵消。实际分配缺少直接报告时需后续证据。",MemBlock.inner_lsq,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_NEW_LSQ_ALLOC_RELEASE_SQ_5,,,,槽位5的SQ申请与SQ释放报告并发,,(io_enq_req_5_valid && io_enq_needAlloc_5[1]) && io_sqDeq != 0,分别跟踪槽位5的SQ新申请和当前报告对应的旧条目释放，检查释放记录不会删除或错配到新申请；后续正常分配的申请与旧条目释放均不丢失、不重复计入。,"四级特性功能：只表示当前接口事件并发；不证明申请与释放/redirect属于同一事务，不证明即时容量抵消、复用被释放项或该申请已取消。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：只表示当前接口事件并发；不证明申请与释放/redirect属于同一事务，不证明即时容量抵消、复用被释放项或该申请已取消。
+主要来源：NEW_LSQ_ALLOC_RELEASE_SQ_5；依据：build/rtl/LsqWrapper.sv:58–1368、src/main/scala/xiangshan/mem/lsqueue/LSQWrapper.scala:173–199
+检查边界：申请与报告只要求同拍出现；释放报告对应较早事件，资源账本必须按其真实报告时序和事务代次分别处理，不能把两个值直接当作本拍容量抵消。实际分配缺少直接报告时需后续证据。",MemBlock.inner_lsq,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_LSQ_EXIT_0_BLOCK,,,退出片段交接与受阻,退出片段口0受到Sbuffer背压,,io_sbuffer_0_valid && !io_sbuffer_0_ready,跟踪退出口0本次未被接收的写片段，检查它未因背压被丢弃或当作已交接；在接口规则允许且继续写出的情况下，后续只能被接收一次。,"三级特性功能：分别观察SQ向Sbuffer两个退出片段口被接收或受到背压；片段交接不等于条目释放。
+四级特性功能：观察SQ正常写片段的交接或受阻；不等于对应条目已经释放，可能包含标量或向量共享片段。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要来源：SQ_sbuffer_BLOCK_0；依据：src/main/scala/xiangshan/mem/lsqueue/StoreQueue.scala:151、build/rtl/StoreQueue.sv:465
+其他边界仅作来源追溯或接口传播检查参考，不增加本行功能覆盖的必需命中条件：
+LSQ-11_01_0_0_0｜MemBlock.inner_lsq｜参考条件：io_sbuffer_0_valid && !io_sbuffer_0_ready；说明：索引已按实际端口逐项展开。；依据：src/main/scala/xiangshan/mem/lsqueue/LSQWrapper.scala:67、build/rtl/LsqWrapper.sv:1082
+X_STORE_SB_BLOCK｜Q=MemBlock.inner_lsq；B=MemBlock.inner_sbuffer｜参考条件：(Q.io_sbuffer_0_valid) && (!Q.io_sbuffer_0_ready) && (B.io_in_0_valid) && (!B.io_in_0_ready)；说明：生成接线：Q.sbuffer_0.ready与B.in_0.ready同网；B.in_0.valid为Q.sbuffer_0.valid或segment.sbuffer.valid。Q.valid&&!ready已证明SQ当前请求在该共享入口受阻；不能根据B当前payload宣称它属于Q。此条表达共享入口背压传播，不是写入完成。；依据：src/main/scala/xiangshan/mem/MemBlock.scala:1534、build/rtl/MemBlock.sv:22273、build/rtl/MemBlock.sv:22989
+检查边界：按片段身份跟踪，不强制断言所有payload逐拍稳定；其他退出口、MMIO/NC等独立路径仍可能释放别的SQ项，不能据此要求sqDeq恒为0。若检查最终被接收，需明确背压解除等前提。",MemBlock.inner_lsq.storeQueue,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.storeQueue.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_LSQ_EXIT_0_ACCEPT,,,,退出片段口0被Sbuffer接收,,io_sbuffer_0_valid && io_sbuffer_0_ready,将退出口0本次被接收的片段与待退出写事务比较，核对地址、有效字节mask及对应数据，并检查所属写片段无遗漏、无重复交接。,"四级特性功能：观察SQ正常写片段的交接或受阻；不等于对应条目已经释放，可能包含标量或向量共享片段。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要来源：SQ_sbuffer_SEND_0；依据：src/main/scala/xiangshan/mem/lsqueue/StoreQueue.scala:151、build/rtl/StoreQueue.sv:465
+其他边界仅作来源追溯或接口传播检查参考，不增加本行功能覆盖的必需命中条件：
+LSQ-10_01_0_0_0｜MemBlock.inner_lsq｜参考条件：io_sbuffer_0_valid && io_sbuffer_0_ready；说明：包含标量或向量片段；vecValid=0时不实际写字节，wline为整行写标志。；依据：src/main/scala/xiangshan/mem/lsqueue/LSQWrapper.scala:67、build/rtl/LsqWrapper.sv:1082
+检查边界：按正常写路径的顺序和片段关系匹配；vecValid、wline等属性按各自语义解释，不把共享片段强行视为纯标量，不把一次交接等同于释放一个SQ条目。",MemBlock.inner_lsq.storeQueue,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.storeQueue.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_LSQ_EXIT_1_BLOCK,,,,退出片段口1受到Sbuffer背压,,io_sbuffer_1_valid && !io_sbuffer_1_ready,跟踪退出口1本次未被接收的写片段，检查它未因背压被丢弃或当作已交接；在接口规则允许且继续写出的情况下，后续只能被接收一次。,"四级特性功能：观察SQ正常写片段的交接或受阻；不等于对应条目已经释放，可能包含标量或向量共享片段。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要来源：SQ_sbuffer_BLOCK_1；依据：src/main/scala/xiangshan/mem/lsqueue/StoreQueue.scala:151、build/rtl/StoreQueue.sv:473
+其他边界仅作来源追溯或接口传播检查参考，不增加本行功能覆盖的必需命中条件：
+LSQ-11_01_1_0_0｜MemBlock.inner_lsq｜参考条件：io_sbuffer_1_valid && !io_sbuffer_1_ready；说明：索引已按实际端口逐项展开。；依据：src/main/scala/xiangshan/mem/lsqueue/LSQWrapper.scala:67、build/rtl/LsqWrapper.sv:1090
+检查边界：按片段身份跟踪，不强制断言所有payload逐拍稳定；其他退出口、MMIO/NC等独立路径仍可能释放别的SQ项，不能据此要求sqDeq恒为0。若检查最终被接收，需明确背压解除等前提。",MemBlock.inner_lsq.storeQueue,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.storeQueue.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_LSQ_EXIT_1_ACCEPT,,,,退出片段口1被Sbuffer接收,,io_sbuffer_1_valid && io_sbuffer_1_ready,将退出口1本次被接收的片段与待退出写事务比较，核对地址、有效字节mask及对应数据，并检查所属写片段无遗漏、无重复交接。,"四级特性功能：观察SQ正常写片段的交接或受阻；不等于对应条目已经释放，可能包含标量或向量共享片段。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要来源：SQ_sbuffer_SEND_1；依据：src/main/scala/xiangshan/mem/lsqueue/StoreQueue.scala:151、build/rtl/StoreQueue.sv:473
+其他边界仅作来源追溯或接口传播检查参考，不增加本行功能覆盖的必需命中条件：
+LSQ-10_01_1_0_0｜MemBlock.inner_lsq｜参考条件：io_sbuffer_1_valid && io_sbuffer_1_ready；说明：包含标量或向量片段；vecValid=0时不实际写字节，wline为整行写标志。；依据：src/main/scala/xiangshan/mem/lsqueue/LSQWrapper.scala:67、build/rtl/LsqWrapper.sv:1090
+检查边界：按正常写路径的顺序和片段关系匹配；vecValid、wline等属性按各自语义解释，不把共享片段强行视为纯标量，不把一次交接等同于释放一个SQ条目。",MemBlock.inner_lsq.storeQueue,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.storeQueue.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+,,取消与条目回收管理,,,,,,二级特性功能：观察取消数量报告，以及入队申请与对应redirect控制输入的并发；不从共现推断同一事务已取消。,,
+FUNC_NEW_LSQ_ALLOC_REDIRECT_LQ_0,,,申请与取消控制输入并发,槽位0的LQ申请与对应取消方向redirect并发,,(io_enq_req_0_valid && io_enq_needAlloc_0[0]) && io_brqRedirect_valid,依据槽位0申请的完整ROB身份及brqRedirect的ROB边界、level，判定该LQ申请是否应取消；应取消者不得作为正常事务继续产生架构效果，不应取消者不得被误删。,"三级特性功能：对每种队列、每个槽位观察申请与对应LSQ边界redirect输入同拍出现，不推断该申请已取消。
+四级特性功能：只表示当前接口事件并发；不证明申请与释放/redirect属于同一事务，不证明即时容量抵消、复用被释放项或该申请已取消。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：只表示当前接口事件并发；不证明申请与释放/redirect属于同一事务，不证明即时容量抵消、复用被释放项或该申请已取消。
+主要来源：NEW_LSQ_ALLOC_REDIRECT_LQ_0；依据：build/rtl/LsqWrapper.sv:58–1368、src/main/scala/xiangshan/mem/lsqueue/LSQWrapper.scala:173–199
+检查边界：当前condition仅表示申请与redirect共现；需额外读取ROB flag/value、redirect level并按年龄关系判定。先分清有效/合法申请，再检查后续保留或取消；不能仅凭redirect.valid认定全部申请被取消。",MemBlock.inner_lsq,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_NEW_LSQ_ALLOC_REDIRECT_SQ_0,,,,槽位0的SQ申请与对应取消方向redirect并发,,(io_enq_req_0_valid && io_enq_needAlloc_0[1]) && io_flushAfterRedirect_valid,依据槽位0申请的完整ROB身份及flushAfterRedirect的ROB边界、level，判定该SQ申请是否应取消；应取消者不得作为正常事务继续产生架构效果，不应取消者不得被误删。,"四级特性功能：只表示当前接口事件并发；不证明申请与释放/redirect属于同一事务，不证明即时容量抵消、复用被释放项或该申请已取消。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：只表示当前接口事件并发；不证明申请与释放/redirect属于同一事务，不证明即时容量抵消、复用被释放项或该申请已取消。
+主要来源：NEW_LSQ_ALLOC_REDIRECT_SQ_0；依据：build/rtl/LsqWrapper.sv:58–1368、src/main/scala/xiangshan/mem/lsqueue/LSQWrapper.scala:173–199
+检查边界：当前condition仅表示申请与redirect共现；需额外读取ROB flag/value、redirect level并按年龄关系判定。先分清有效/合法申请，再检查后续保留或取消；不能仅凭redirect.valid认定全部申请被取消。",MemBlock.inner_lsq,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_NEW_LSQ_ALLOC_REDIRECT_LQ_1,,,,槽位1的LQ申请与对应取消方向redirect并发,,(io_enq_req_1_valid && io_enq_needAlloc_1[0]) && io_brqRedirect_valid,依据槽位1申请的完整ROB身份及brqRedirect的ROB边界、level，判定该LQ申请是否应取消；应取消者不得作为正常事务继续产生架构效果，不应取消者不得被误删。,"四级特性功能：只表示当前接口事件并发；不证明申请与释放/redirect属于同一事务，不证明即时容量抵消、复用被释放项或该申请已取消。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：只表示当前接口事件并发；不证明申请与释放/redirect属于同一事务，不证明即时容量抵消、复用被释放项或该申请已取消。
+主要来源：NEW_LSQ_ALLOC_REDIRECT_LQ_1；依据：build/rtl/LsqWrapper.sv:58–1368、src/main/scala/xiangshan/mem/lsqueue/LSQWrapper.scala:173–199
+检查边界：当前condition仅表示申请与redirect共现；需额外读取ROB flag/value、redirect level并按年龄关系判定。先分清有效/合法申请，再检查后续保留或取消；不能仅凭redirect.valid认定全部申请被取消。",MemBlock.inner_lsq,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_NEW_LSQ_ALLOC_REDIRECT_SQ_1,,,,槽位1的SQ申请与对应取消方向redirect并发,,(io_enq_req_1_valid && io_enq_needAlloc_1[1]) && io_flushAfterRedirect_valid,依据槽位1申请的完整ROB身份及flushAfterRedirect的ROB边界、level，判定该SQ申请是否应取消；应取消者不得作为正常事务继续产生架构效果，不应取消者不得被误删。,"四级特性功能：只表示当前接口事件并发；不证明申请与释放/redirect属于同一事务，不证明即时容量抵消、复用被释放项或该申请已取消。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：只表示当前接口事件并发；不证明申请与释放/redirect属于同一事务，不证明即时容量抵消、复用被释放项或该申请已取消。
+主要来源：NEW_LSQ_ALLOC_REDIRECT_SQ_1；依据：build/rtl/LsqWrapper.sv:58–1368、src/main/scala/xiangshan/mem/lsqueue/LSQWrapper.scala:173–199
+检查边界：当前condition仅表示申请与redirect共现；需额外读取ROB flag/value、redirect level并按年龄关系判定。先分清有效/合法申请，再检查后续保留或取消；不能仅凭redirect.valid认定全部申请被取消。",MemBlock.inner_lsq,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_NEW_LSQ_ALLOC_REDIRECT_LQ_2,,,,槽位2的LQ申请与对应取消方向redirect并发,,(io_enq_req_2_valid && io_enq_needAlloc_2[0]) && io_brqRedirect_valid,依据槽位2申请的完整ROB身份及brqRedirect的ROB边界、level，判定该LQ申请是否应取消；应取消者不得作为正常事务继续产生架构效果，不应取消者不得被误删。,"四级特性功能：只表示当前接口事件并发；不证明申请与释放/redirect属于同一事务，不证明即时容量抵消、复用被释放项或该申请已取消。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：只表示当前接口事件并发；不证明申请与释放/redirect属于同一事务，不证明即时容量抵消、复用被释放项或该申请已取消。
+主要来源：NEW_LSQ_ALLOC_REDIRECT_LQ_2；依据：build/rtl/LsqWrapper.sv:58–1368、src/main/scala/xiangshan/mem/lsqueue/LSQWrapper.scala:173–199
+检查边界：当前condition仅表示申请与redirect共现；需额外读取ROB flag/value、redirect level并按年龄关系判定。先分清有效/合法申请，再检查后续保留或取消；不能仅凭redirect.valid认定全部申请被取消。",MemBlock.inner_lsq,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_NEW_LSQ_ALLOC_REDIRECT_SQ_2,,,,槽位2的SQ申请与对应取消方向redirect并发,,(io_enq_req_2_valid && io_enq_needAlloc_2[1]) && io_flushAfterRedirect_valid,依据槽位2申请的完整ROB身份及flushAfterRedirect的ROB边界、level，判定该SQ申请是否应取消；应取消者不得作为正常事务继续产生架构效果，不应取消者不得被误删。,"四级特性功能：只表示当前接口事件并发；不证明申请与释放/redirect属于同一事务，不证明即时容量抵消、复用被释放项或该申请已取消。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：只表示当前接口事件并发；不证明申请与释放/redirect属于同一事务，不证明即时容量抵消、复用被释放项或该申请已取消。
+主要来源：NEW_LSQ_ALLOC_REDIRECT_SQ_2；依据：build/rtl/LsqWrapper.sv:58–1368、src/main/scala/xiangshan/mem/lsqueue/LSQWrapper.scala:173–199
+检查边界：当前condition仅表示申请与redirect共现；需额外读取ROB flag/value、redirect level并按年龄关系判定。先分清有效/合法申请，再检查后续保留或取消；不能仅凭redirect.valid认定全部申请被取消。",MemBlock.inner_lsq,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_NEW_LSQ_ALLOC_REDIRECT_LQ_3,,,,槽位3的LQ申请与对应取消方向redirect并发,,(io_enq_req_3_valid && io_enq_needAlloc_3[0]) && io_brqRedirect_valid,依据槽位3申请的完整ROB身份及brqRedirect的ROB边界、level，判定该LQ申请是否应取消；应取消者不得作为正常事务继续产生架构效果，不应取消者不得被误删。,"四级特性功能：只表示当前接口事件并发；不证明申请与释放/redirect属于同一事务，不证明即时容量抵消、复用被释放项或该申请已取消。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：只表示当前接口事件并发；不证明申请与释放/redirect属于同一事务，不证明即时容量抵消、复用被释放项或该申请已取消。
+主要来源：NEW_LSQ_ALLOC_REDIRECT_LQ_3；依据：build/rtl/LsqWrapper.sv:58–1368、src/main/scala/xiangshan/mem/lsqueue/LSQWrapper.scala:173–199
+检查边界：当前condition仅表示申请与redirect共现；需额外读取ROB flag/value、redirect level并按年龄关系判定。先分清有效/合法申请，再检查后续保留或取消；不能仅凭redirect.valid认定全部申请被取消。",MemBlock.inner_lsq,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_NEW_LSQ_ALLOC_REDIRECT_SQ_3,,,,槽位3的SQ申请与对应取消方向redirect并发,,(io_enq_req_3_valid && io_enq_needAlloc_3[1]) && io_flushAfterRedirect_valid,依据槽位3申请的完整ROB身份及flushAfterRedirect的ROB边界、level，判定该SQ申请是否应取消；应取消者不得作为正常事务继续产生架构效果，不应取消者不得被误删。,"四级特性功能：只表示当前接口事件并发；不证明申请与释放/redirect属于同一事务，不证明即时容量抵消、复用被释放项或该申请已取消。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：只表示当前接口事件并发；不证明申请与释放/redirect属于同一事务，不证明即时容量抵消、复用被释放项或该申请已取消。
+主要来源：NEW_LSQ_ALLOC_REDIRECT_SQ_3；依据：build/rtl/LsqWrapper.sv:58–1368、src/main/scala/xiangshan/mem/lsqueue/LSQWrapper.scala:173–199
+检查边界：当前condition仅表示申请与redirect共现；需额外读取ROB flag/value、redirect level并按年龄关系判定。先分清有效/合法申请，再检查后续保留或取消；不能仅凭redirect.valid认定全部申请被取消。",MemBlock.inner_lsq,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_NEW_LSQ_ALLOC_REDIRECT_LQ_4,,,,槽位4的LQ申请与对应取消方向redirect并发,,(io_enq_req_4_valid && io_enq_needAlloc_4[0]) && io_brqRedirect_valid,依据槽位4申请的完整ROB身份及brqRedirect的ROB边界、level，判定该LQ申请是否应取消；应取消者不得作为正常事务继续产生架构效果，不应取消者不得被误删。,"四级特性功能：只表示当前接口事件并发；不证明申请与释放/redirect属于同一事务，不证明即时容量抵消、复用被释放项或该申请已取消。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：只表示当前接口事件并发；不证明申请与释放/redirect属于同一事务，不证明即时容量抵消、复用被释放项或该申请已取消。
+主要来源：NEW_LSQ_ALLOC_REDIRECT_LQ_4；依据：build/rtl/LsqWrapper.sv:58–1368、src/main/scala/xiangshan/mem/lsqueue/LSQWrapper.scala:173–199
+检查边界：当前condition仅表示申请与redirect共现；需额外读取ROB flag/value、redirect level并按年龄关系判定。先分清有效/合法申请，再检查后续保留或取消；不能仅凭redirect.valid认定全部申请被取消。",MemBlock.inner_lsq,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_NEW_LSQ_ALLOC_REDIRECT_SQ_4,,,,槽位4的SQ申请与对应取消方向redirect并发,,(io_enq_req_4_valid && io_enq_needAlloc_4[1]) && io_flushAfterRedirect_valid,依据槽位4申请的完整ROB身份及flushAfterRedirect的ROB边界、level，判定该SQ申请是否应取消；应取消者不得作为正常事务继续产生架构效果，不应取消者不得被误删。,"四级特性功能：只表示当前接口事件并发；不证明申请与释放/redirect属于同一事务，不证明即时容量抵消、复用被释放项或该申请已取消。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：只表示当前接口事件并发；不证明申请与释放/redirect属于同一事务，不证明即时容量抵消、复用被释放项或该申请已取消。
+主要来源：NEW_LSQ_ALLOC_REDIRECT_SQ_4；依据：build/rtl/LsqWrapper.sv:58–1368、src/main/scala/xiangshan/mem/lsqueue/LSQWrapper.scala:173–199
+检查边界：当前condition仅表示申请与redirect共现；需额外读取ROB flag/value、redirect level并按年龄关系判定。先分清有效/合法申请，再检查后续保留或取消；不能仅凭redirect.valid认定全部申请被取消。",MemBlock.inner_lsq,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_NEW_LSQ_ALLOC_REDIRECT_LQ_5,,,,槽位5的LQ申请与对应取消方向redirect并发,,(io_enq_req_5_valid && io_enq_needAlloc_5[0]) && io_brqRedirect_valid,依据槽位5申请的完整ROB身份及brqRedirect的ROB边界、level，判定该LQ申请是否应取消；应取消者不得作为正常事务继续产生架构效果，不应取消者不得被误删。,"四级特性功能：只表示当前接口事件并发；不证明申请与释放/redirect属于同一事务，不证明即时容量抵消、复用被释放项或该申请已取消。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：只表示当前接口事件并发；不证明申请与释放/redirect属于同一事务，不证明即时容量抵消、复用被释放项或该申请已取消。
+主要来源：NEW_LSQ_ALLOC_REDIRECT_LQ_5；依据：build/rtl/LsqWrapper.sv:58–1368、src/main/scala/xiangshan/mem/lsqueue/LSQWrapper.scala:173–199
+检查边界：当前condition仅表示申请与redirect共现；需额外读取ROB flag/value、redirect level并按年龄关系判定。先分清有效/合法申请，再检查后续保留或取消；不能仅凭redirect.valid认定全部申请被取消。",MemBlock.inner_lsq,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_NEW_LSQ_ALLOC_REDIRECT_SQ_5,,,,槽位5的SQ申请与对应取消方向redirect并发,,(io_enq_req_5_valid && io_enq_needAlloc_5[1]) && io_flushAfterRedirect_valid,依据槽位5申请的完整ROB身份及flushAfterRedirect的ROB边界、level，判定该SQ申请是否应取消；应取消者不得作为正常事务继续产生架构效果，不应取消者不得被误删。,"四级特性功能：只表示当前接口事件并发；不证明申请与释放/redirect属于同一事务，不证明即时容量抵消、复用被释放项或该申请已取消。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：只表示当前接口事件并发；不证明申请与释放/redirect属于同一事务，不证明即时容量抵消、复用被释放项或该申请已取消。
+主要来源：NEW_LSQ_ALLOC_REDIRECT_SQ_5；依据：build/rtl/LsqWrapper.sv:58–1368、src/main/scala/xiangshan/mem/lsqueue/LSQWrapper.scala:173–199
+检查边界：当前condition仅表示申请与redirect共现；需额外读取ROB flag/value、redirect level并按年龄关系判定。先分清有效/合法申请，再检查后续保留或取消；不能仅凭redirect.valid认定全部申请被取消。",MemBlock.inner_lsq,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_LSQ_CANCEL_LQ,,,非零取消数量报告,LQ报告取消回收数量非零,,io_lqCancelCnt != 0,按对应redirect的年龄范围和队列条目/在途申请记录，核对LQ取消数量报告与实际应回收条目数一致；不应取消的条目继续保留。,"三级特性功能：分别观察LQ和SQ取消数量非零；报告无独立valid且可能保持，不按采样次数统计新取消事务。
+四级特性功能：当前可观察取消数量报告；无report_valid且可能保持，不称本拍发生新的取消，不追溯当前redirect。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：取消数量输出有自身语义，不与本拍 redirect 强拼成同事务。
+主要来源：LQ_CANCEL；依据：src/main/scala/xiangshan/mem/lsqueue/LoadQueue.scala:154、build/rtl/LoadQueue.sv:912
+其他边界仅作来源追溯或接口传播检查参考，不增加本行功能覆盖的必需命中条件：
+TOP_CANCEL_lq｜MemBlock｜参考条件：io_mem_to_ooo_lqCancelCnt != 0；说明：计数报告事件；不能与当前redirect直接认作同次取消。；依据：src/main/scala/xiangshan/mem/MemBlock.scala:304、build/rtl/MemBlock.sv:807
+LSQ-20_04_0_0_0｜MemBlock.inner_lsq｜参考条件：io_lqCancelCnt != 0；说明：四个独立事件/报告。若要求同一次 redirect 的取消数量，需用 ROB 和约定延迟记录关联，不能直接同拍相与。；依据：src/main/scala/xiangshan/mem/lsqueue/LSQWrapper.scala:67、build/rtl/LsqWrapper.sv:1366
+检查边界：报告可能保持且无独立report_valid；需由redirect关联建立报告更新窗口，保持期间不能逐拍重复回收。已有条目和在途申请的取消份额由独立记录核算，不与当前裸redirect强行配对。",MemBlock.inner_lsq.loadQueue,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.loadQueue.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
+FUNC_LSQ_CANCEL_SQ,,,,SQ报告取消回收数量非零,,io_sqCancelCnt != 0,按对应redirect的年龄范围和队列条目/在途申请记录，核对SQ取消数量报告与实际应回收条目数一致；不应取消的条目继续保留。,"四级特性功能：当前可观察取消数量报告；无report_valid且可能保持，不称本拍发生新的取消，不追溯当前redirect。
+检查状态：checkpoint为原文预期/独立检查要求，本表未实现或执行检查器。
+主要条件说明：取消数量输出有自身语义，不与本拍 redirect 强拼成同事务。
+主要来源：SQ_CANCEL；依据：src/main/scala/xiangshan/mem/lsqueue/StoreQueue.scala:151、build/rtl/StoreQueue.sv:837
+其他边界仅作来源追溯或接口传播检查参考，不增加本行功能覆盖的必需命中条件：
+TOP_CANCEL_sq｜MemBlock｜参考条件：io_mem_to_ooo_sqCancelCnt != 0；说明：计数报告事件；不能与当前redirect直接认作同次取消。；依据：src/main/scala/xiangshan/mem/MemBlock.scala:304、build/rtl/MemBlock.sv:808
+LSQ-20_03_0_0_0｜MemBlock.inner_lsq｜参考条件：io_sqCancelCnt != 0；说明：四个独立事件/报告。若要求同一次 redirect 的取消数量，需用 ROB 和约定延迟记录关联，不能直接同拍相与。；依据：src/main/scala/xiangshan/mem/lsqueue/LSQWrapper.scala:67、build/rtl/LsqWrapper.sv:1365
+检查边界：报告可能保持且无独立report_valid；需由redirect关联建立报告更新窗口，保持期间不能逐拍重复回收。已有条目和在途申请的取消份额由独立记录核算，不与当前裸redirect强行配对。",MemBlock.inner_lsq.storeQueue,MemBlock.clock上升沿，读取寄存更新前IO；MemBlock.reset、MemBlock.inner_lsq.storeQueue.reset均为0；condition涉及的信号无X/Z。采样有效条件与condition共同构成完整命中条件。
