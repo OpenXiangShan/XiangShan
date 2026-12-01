@@ -218,22 +218,108 @@ jobs:
 
       - name: Build EMU with DRAMsim3
         run: |
-          if [ ! -e "$SPEC_DIR/emu-${{ inputs.emulator }}" ]; then
-            python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --build \
-              --config "${{ inputs.xs_config }}" \
-              --dramsim3 /nfs/home/share/ci-workloads/DRAMsim3 --with-dramsim3 \
-              --threads $([ "${{ inputs.emulator }}" = "gsim" ] && echo 1 || echo 8) \
-              --pgo $GITHUB_WORKSPACE/ready-to-run/coremark-2-iteration.bin \
-              --llvm-profdata llvm-profdata --trace-fst \
-              --emulator ${{ inputs.emulator }} \
-              ${{ inputs.enable_db && '--enable-db' || '' }} \
-              ${{ inputs.enable_rolling && '--enable-rolling' || '' }} \
-              $CST_COMPILE_OPT
-            mkdir -p $SPEC_DIR
-            cp $GITHUB_WORKSPACE/build/emu "$SPEC_DIR/emu-${{ inputs.emulator }}"
+          set -euo pipefail
+          if [ "${{ inputs.xs_config }}" = "DefaultConfig" ]; then
+            NUM_CORES=2
+            LLC=ZhuJiang
+            STRICT_DEFAULT_CONFIG=true
+          else
+            NUM_CORES=1
+            LLC=OpenLLC
+            STRICT_DEFAULT_CONFIG=false
           fi
-          if [ ! -e "$SPEC_DIR/riscv64-nemu-interpreter-so" ]; then
-            cp $GITHUB_WORKSPACE/ready-to-run/riscv64-nemu-interpreter-so $SPEC_DIR/riscv64-nemu-interpreter-so
+          if [ "${{ inputs.emulator }}" = "gsim" ]; then
+            if [ "$STRICT_DEFAULT_CONFIG" = "true" ]; then
+              python3 "$GITHUB_WORKSPACE/scripts/test_verify_perf_trigger_gsim.py"
+            fi
+            # Use the same native build, per-hart BOLT trainer and validators as the GSIM skill.
+            GSIM_BUILD_EMU_SCRIPT="${GSIM_BUILD_EMU_SCRIPT:-/nfs/home/zhengzhongqiang/.codex/skills/xiangshan/xiangshan-run/xiangshan-build-emu/scripts/generate_build_emu_shell.py}"
+            if [ ! -r "$GSIM_BUILD_EMU_SCRIPT" ]; then
+              echo "Required native GSIM build skill is unavailable: $GSIM_BUILD_EMU_SCRIPT" >&2
+              exit 1
+            fi
+            mkdir -p "$SPEC_DIR"
+            if [ "$STRICT_DEFAULT_CONFIG" = "true" ]; then
+              if ! command -v perf >/dev/null 2>&1; then
+                echo "Linux perf is required for the requested per-hart PERF+BOLT training" >&2
+                exit 1
+              fi
+              PERF_PROBE_DIR=$(mktemp -d "$SPEC_DIR/perf-probe.XXXXXX")
+              if ! perf record -j any,u -o "$PERF_PROBE_DIR/perf.data" -- true \
+                  >"$PERF_PROBE_DIR/stdout.log" 2>"$PERF_PROBE_DIR/stderr.log" || \
+                  [ ! -s "$PERF_PROBE_DIR/perf.data" ]; then
+                cat "$PERF_PROBE_DIR/stderr.log" >&2
+                echo "Linux perf sampling is unavailable; refusing instrumentation fallback" >&2
+                exit 1
+              fi
+              echo "Linux perf probe evidence: $PERF_PROBE_DIR"
+            fi
+            BUILD_ARGS=(
+              --xiangshan-dir "$GITHUB_WORKSPACE"
+              --spec-dir "$SPEC_DIR"
+              --config "${{ inputs.xs_config }}"
+              --build-entrypoint native
+              --emulator gsim
+              --llc "$LLC"
+              --make-var "NUM_CORES=$NUM_CORES"
+              --make-var PGO_MAX_CYCLE=400000
+              --threads 1
+              --make-threads 200
+              --dramsim3 /nfs/home/share/ci-workloads/DRAMsim3
+              --with-dramsim3
+              --defer-dramsim3-runtime-validation
+              --pgo "$GITHUB_WORKSPACE/ready-to-run/coremark-2-iteration.bin"
+              --pgo-method bolt
+              --pgo-training-jobs "$NUM_CORES"
+              --gsim-reset-chunk 4096
+              --gsim-printf-chunk 64
+              --no-trace-fst
+              --run
+            )
+            if [ -n "$CST_COMPILE_OPT" ]; then
+              BUILD_ARGS+=(--with-constantin --pgo-training-cst "${{ inputs.cst_file }}")
+            else
+              BUILD_ARGS+=(--without-constantin)
+            fi
+            if [ "${{ inputs.enable_db || inputs.enable_rolling }}" = "true" ]; then
+              BUILD_ARGS+=(--with-chiseldb)
+            else
+              BUILD_ARGS+=(--without-chiseldb)
+            fi
+            PGO_BOLT_REQUIRE_PERF_FILE="$SPEC_DIR/bolt/training.json" \
+              python3 "$GSIM_BUILD_EMU_SCRIPT" "${BUILD_ARGS[@]}"
+            if [ "$STRICT_DEFAULT_CONFIG" = "true" ]; then
+              python3 "$GITHUB_WORKSPACE/scripts/verify_perf_trigger_gsim.py" \
+                --spec-dir "$SPEC_DIR" --xiangshan-dir "$GITHUB_WORKSPACE" \
+                --config "${{ inputs.xs_config }}" --num-cores "$NUM_CORES" --llc "$LLC" \
+                --reset-chunk 4096 --printf-chunk 64 --training-jobs "$NUM_CORES" \
+                --max-cycles 400000 \
+                --pgo-workload "$GITHUB_WORKSPACE/ready-to-run/coremark-2-iteration.bin"
+            fi
+          else
+            if [ ! -e "$SPEC_DIR/emu-${{ inputs.emulator }}" ]; then
+              python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --build \
+                --config "${{ inputs.xs_config }}" \
+                --num-cores "$NUM_CORES" --llc "$LLC" \
+                --dramsim3 /nfs/home/share/ci-workloads/DRAMsim3 --with-dramsim3 \
+                --threads 8 \
+                --pgo $GITHUB_WORKSPACE/ready-to-run/coremark-2-iteration.bin \
+                --llvm-profdata llvm-profdata --trace-fst \
+                --emulator ${{ inputs.emulator }} \
+                ${{ inputs.enable_db && '--enable-db' || '' }} \
+                ${{ inputs.enable_rolling && '--enable-rolling' || '' }} \
+                $CST_COMPILE_OPT
+              mkdir -p "$SPEC_DIR"
+              cp $GITHUB_WORKSPACE/build/emu "$SPEC_DIR/emu-${{ inputs.emulator }}"
+            fi
+            if [ ! -e "$SPEC_DIR/riscv64-nemu-interpreter-so" ]; then
+              if [ "$NUM_CORES" -gt 1 ]; then
+                NEMU_SO=riscv64-nemu-interpreter-dual-so
+              else
+                NEMU_SO=riscv64-nemu-interpreter-so
+              fi
+              cp "$GITHUB_WORKSPACE/ready-to-run/$NEMU_SO" "$SPEC_DIR/riscv64-nemu-interpreter-so"
+            fi
           fi
 
       - name: Run SPEC CPU checkpoints
