@@ -42,8 +42,7 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
     val meta:        TageMeta        = Output(new TageMeta)
 
     val constantinConfig: ConstantinConfig = Input(new ConstantinConfig)
-
-    val debug_trainValid: Bool = Input(Bool())
+    val debug_trainValid: Bool             = Input(Bool())
   }
   val io: TageIO = IO(new TageIO)
 
@@ -97,7 +96,7 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
   private val s0_foldedHist = getFoldedHist(io.fromPhr.foldedPathHist, io.constantinConfig)
   private val s0_setIdx = (tables zip s0_foldedHist).zip(io.constantinConfig.tableConfigs).map {
     case ((table, hist), config) =>
-      table.maskSetIndex(table.getSetIndex(s0_startPc, hist.forIdx), config.numSetsLog2)
+      table.maskSetIndex(table.getSetIndex(s0_startPc, hist.forSetIdx), config.numSetsLog2)
   }
 
   private val s0_bankIdx = VecInit((tables zip s0_foldedHist).map { case (table, hist) =>
@@ -108,7 +107,7 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
   tables.zipWithIndex.foreach { case (table, tableIdx) =>
     table.io.readReq(0).valid         := s0_fire
     table.io.readReq(0).bits.setIdx   := s0_setIdx(tableIdx)
-    table.io.readReq(0).bits.bankMask := s0_bankMask
+    table.io.readReq(0).bits.bankMask := s0_bankMask(tableIdx)
     when(s0_fire) {
       assert(s0_setIdx(tableIdx) < table.getActiveNumSets(io.constantinConfig.tableConfigs(tableIdx).numSetsLog2))
     }
@@ -124,15 +123,32 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
   private val s1_startPc    = RegEnable(s0_startPc, s0_fire)
   private val s1_foldedHist = s0_foldedHist.map(RegEnable(_, s0_fire))
 
-  // Vec[NumBtbResultEntries][NumTables]
-  private val s1_tag = VecInit(io.fromMainBtb.s1_positions.map { position =>
+  private val s1_readRespValid = RegNext(s0_fire)
+  private val s1_readResp      = tables.map(table => DataHoldBypass(table.io.readResp(0), s1_readRespValid))
+
+  private val s1_tags = VecInit(io.fromMainBtb.s1_positions.map { position =>
     VecInit((tables zip s1_foldedHist).zip(io.constantinConfig.tableConfigs).map { case ((table, hist), config) =>
       table.getTag(s1_startPc, hist.forTag, position, config.numSetsLog2)
     })
   })
 
-  private val s1_readRespValid = RegNext(s0_fire)
-  private val s1_readResp      = tables.map(table => DataHoldBypass(table.io.readResp(0), s1_readRespValid))
+  // private val s1_hits = VecInit(s1_tags.map { branchTags =>
+  //   VecInit(s1_readResp.zip(branchTags).map { case (tableReadResp, tag) =>
+  //     tableReadResp.entries.map(entry => entry.valid && entry.tag === tag).asUInt
+  //   })
+  // })
+
+  private val s1_hits = VecInit(s1_tags.map { branchTags =>
+    VecInit(s1_readResp.zipWithIndex.map { case (tableReadResp, tableIdx) =>
+      val tag           = branchTags(tableIdx)
+      val activeWayMask = tables(tableIdx).getActiveWayMask(io.constantinConfig.tableConfigs(tableIdx).numWays)
+      val activeTagMask = tables(tableIdx).getActiveTagMask(io.constantinConfig.tagWidth)
+      val hitWayMask = VecInit(tableReadResp.entries.zipWithIndex.map { case (entry, wayIdx) =>
+        activeWayMask(wayIdx) && entry.valid && (entry.tag & activeTagMask) === (tag & activeTagMask)
+      })
+      hitWayMask
+    })
+  })
 
   /* --------------------------------------------------------------------------------------------------------------
      predict pipeline stage 2
@@ -142,11 +158,9 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
      - select the alternate and complete the prediction for each branch
      -------------------------------------------------------------------------------------------------------------- */
 
-  private val s2_fire     = io.stageCtrl.s2_fire
-  private val s2_startPc  = RegEnable(s1_startPc, s1_fire)
-  private val s2_tag      = RegEnable(s1_tag, s1_fire)
+  private val s2_fire     = io.stageCtrl.s2_fire && io.enable
   private val s2_readResp = s1_readResp.map(RegEnable(_, s1_fire))
-
+  private val s2_hits     = RegEnable(s1_hits, s1_fire)
   private val s2_branches = io.fromMainBtb.result
 
   s2_branches.indices.foreach { branchIdx =>
@@ -163,16 +177,11 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
 
   s2_branches.zipWithIndex.foreach { case (branch, i) =>
     val allTableTagMatchResults = s2_readResp.zipWithIndex.map { case (tableReadResp, tableIdx) =>
-      val tag           = s2_tag(i)(tableIdx)
-      val activeWayMask = tables(tableIdx).getActiveWayMask(io.constantinConfig.tableConfigs(tableIdx).numWays)
-      val activeTagMask = tables(tableIdx).getActiveTagMask(io.constantinConfig.tagWidth)
-      val hitWayMask = tableReadResp.entries.zipWithIndex.map { case (entry, wayIdx) =>
-        activeWayMask(wayIdx) && entry.valid && (entry.tag & activeTagMask) === (tag & activeTagMask)
-      }
+      val hitWayMask   = s2_hits(i)(tableIdx)
       val hitWayMaskOH = PriorityEncoderOH(hitWayMask)
 
-      val result = Wire(new PredictTagMatchResult).suggestName(s"s2_branch_${i}_table_${tableIdx}_result")
-      result.hit          := hitWayMask.reduce(_ || _)
+      val result = Wire(new PredictTagMatchResult)
+      result.hit          := hitWayMask.asUInt.orR
       result.hitWayMaskOH := hitWayMaskOH.asUInt.pad(MaxNumWays)
       result.takenCtr     := Mux1H(hitWayMaskOH, tableReadResp.entries.map(_.takenCtr))
       result.usefulCtr := normalizeUsefulCtr(
@@ -234,6 +243,7 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
       allTableTagMatchResults.map(e => (s2_fire && PopCount(e.hitWayMask) > 1.U).asUInt).reduce(_ +& _)
     )
   }
+
   /* --------------------------------------------------------------------------------------------------------------
      train pipeline stage 0
      - send train request to base table
@@ -243,7 +253,8 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
   private val t0_startPc  = io.train.startPc
   private val t0_branches = io.train.branches
 
-  private val t0_foldedHist = getFoldedHist(io.fromPhr.foldedPathHistForTrain)
+  private val t0_foldedHist = getFoldedHist(io.fromPhr.foldedPathHistForTrain, io.constantinConfig)
+
   private val t0_bankIdx = VecInit((tables zip t0_foldedHist).map { case (table, hist) =>
     table.getBankIndex(t0_startPc, hist.forBankIdx)
   })
@@ -294,17 +305,16 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
   private val debug_readBankNoConflict = io.debug_trainValid && t0_needRead && s0_fire &&
     !t0_bankIdx.zip(s0_bankIdx).map { case (trainBank, predictBank) => trainBank === predictBank }.reduce(_ || _)
 
-  private val t0_foldedHist = getFoldedHist(io.fromPhr.foldedPathHistForTrain, io.constantinConfig)
   private val t0_setIdx = (tables zip t0_foldedHist).zip(io.constantinConfig.tableConfigs).map {
     case ((table, hist), config) =>
-      table.maskSetIndex(table.getSetIndex(t0_startPc, hist.forIdx), config.numSetsLog2)
+      table.maskSetIndex(table.getSetIndex(t0_startPc, hist.forSetIdx), config.numSetsLog2)
   }
   t0_setIdx.foreach(dontTouch(_))
 
   tables.zipWithIndex.foreach { case (table, tableIdx) =>
     table.io.readReq(1).valid         := t0_fire && t0_needRead
     table.io.readReq(1).bits.setIdx   := t0_setIdx(tableIdx)
-    table.io.readReq(1).bits.bankMask := t0_bankMask
+    table.io.readReq(1).bits.bankMask := t0_bankMask(tableIdx)
     when(t0_fire && t0_needRead) {
       assert(t0_setIdx(tableIdx) < table.getActiveNumSets(io.constantinConfig.tableConfigs(tableIdx).numSetsLog2))
     }
@@ -590,6 +600,7 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
     val notValidMask = tableReadResp.entries.zipWithIndex.map { case (entry, wayIdx) =>
       activeWayMask(wayIdx) && !entry.valid
     }.asUInt
+
     val notUsefulMask = tableReadResp.usefulCtrs.zipWithIndex.map { case (counter, wayIdx) =>
       activeWayMask(wayIdx) && usefulCtrIsSaturateNegative(counter, io.constantinConfig.usefulCtrWidth)
     }.asUInt
@@ -711,10 +722,9 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
       }
     }
 
-    when(table.io.writeReq.valid) {
+    when(table.io.writeReq.map(_.valid).reduce(_ || _)) {
       assert(t3_setIdx(tableIdx) < table.getActiveNumSets(io.constantinConfig.tableConfigs(tableIdx).numSetsLog2))
     }
-
     table.io.usefulResetStart := t3_usefulResetStart
     table.io.usefulResetNumSetsLog2 := io.constantinConfig.tableConfigs(tableIdx).numSetsLog2
   }

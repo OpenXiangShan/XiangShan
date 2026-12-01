@@ -26,8 +26,8 @@ import utility.XSPerfAccumulate
 import utility.XSPerfHistogram
 import utility.XSPerfSeqAccumulate
 import utils.DuplicateInit
-import xiangshan.TopDownCounters
 import xiangshan.XSCoreParamsKey
+import xiangshan.TopDownCounters
 import xiangshan.frontend.BpuToFtqIO
 import xiangshan.frontend.FtqToBpuIO
 import xiangshan.frontend.GuardedPcInit

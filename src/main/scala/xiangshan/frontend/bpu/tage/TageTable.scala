@@ -33,9 +33,9 @@ class TageTable(
 
     val writeReq: Vec[Valid[WayWriteReq]] = Flipped(Vec(NumWays, Valid(new WayWriteReq)))
 
-    val usefulResetStart:       Bool = Input(Bool())
+    val usefulResetStart:    Bool = Input(Bool())
     val usefulResetNumSetsLog2: UInt = Input(UInt(ActiveNumSetsLog2Width.W))
-    val usefulResetInFlight:    Bool = Output(Bool())
+    val usefulResetInFlight: Bool = Output(Bool())
 
     val sramResetDone: Bool = Output(Bool())
   }

@@ -100,6 +100,7 @@ trait HasTageParameters extends HasBpuParameters {
 
   // per table parameters
   def NumSets(implicit info:     TageTableInfo): Int = MaxNumSets
+
   def SetIdxWidth(implicit info: TageTableInfo): Int = log2Ceil(NumSets)
   def NumWays(implicit info:     TageTableInfo): Int = MaxNumWays
   def WayIdxWidth(implicit info: TageTableInfo): Int = log2Ceil(NumWays)
