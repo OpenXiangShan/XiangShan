@@ -2340,7 +2340,9 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
       difftest.valid := ordinaryValid
       difftest.skip := ordinaryValid && skip
       difftest.isRVC := ordinaryValid && uop.isRVC
-      difftest.rfwen := ordinaryValid && uop.rfWen && basicDebug.ldest =/= 0.U
+      val architecturalRfWen = uop.rfWen &&
+        (if (HasShadowStack) basicDebug.ldest < 32.U else true.B)
+      difftest.rfwen := ordinaryValid && architecturalRfWen && basicDebug.ldest =/= 0.U
       difftest.fpwen := ordinaryValid && basicDebug.fpWen
       difftest.vecwen := ordinaryValid && basicDebug.vecWen
       difftest.v0wen := ordinaryValid && (basicDebug.v0Wen || isVLoad && basicDebug.vd === 0.U)
