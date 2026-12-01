@@ -2223,6 +2223,10 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
         when(!hasEarlierSameHalf && !slotWritten) {
           dt_basicDebug(ptr)(slot).connectBasicDebug(uop)
           dt_pcTransType.foreach(_(ptr)(slot) := in.debugInstrAddrTransType)
+          // A slot with no EXU writeback must not inherit a previous skip reason.
+          dt_exuDebug(ptr)(slot).isMMIO := false.B
+          dt_exuDebug(ptr)(slot).isNCIO := false.B
+          dt_exuDebug(ptr)(slot).isPerfCnt := false.B
         }
       }
     }
