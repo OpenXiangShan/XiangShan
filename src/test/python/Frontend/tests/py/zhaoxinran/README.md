@@ -57,6 +57,15 @@ src/test/python/Frontend/scripts/run_random_regression_suite.sh nightly
 共用同一激励流程和检查项的用例集中到以下入口；语义参数逐项执行，地址和
 延迟继续由已有 seed 派生。首拍 denied-only 的 resend 行为单独保留。
 
+地址合法性与高位边界共 19 个测试点、32 个参数场景：合法边界入口为
+`translation/test_address_translation_normal.py::test_address_boundary_legal_fetch`；
+非规范地址、越界和跨界 RVI 入口在 `translation/test_address_translation_fault.py`。
+这些场景共用 `TranslationScenarioBuilder`、cfVec/GPA 采样和异常 FTQ 身份检查，
+跨界 RVI 复用现有跨页指令生成器。仅高 GPA 反压与恢复保留在
+`translation/test_address_translation_boundaries.py`。地址通过低地址 JALR 的
+source-bound redirect 进入；51 位目标由公共 backend 接口驱动。
+各场景在波形旁保存 `.address-boundary.json`，用于核对预检、翻译响应、异常归属及交付。
+
 | 场景 | 保留入口 | 合并的原入口 |
 | --- | --- | --- |
 | 跨 8B 正常 RVI 及第二拍异常 | `mmio/test_mmio_fetch_boundary.py::test_mmio_cross_8b_second_beat_response_modes` | `test_mmio_cross_8b_clean_rvi_requests_next_beat_and_delivers`、`test_uncache_resend_second_beat_fault_reports_exception`；保留 clean、corrupt、denied、corrupt+denied 四种参数 |

@@ -154,6 +154,8 @@ class TranslationScenario:
     expected_result: Literal["hit", "miss_refill", "page_fault", "access_fault", "guest_fault", "normal"] = "normal"
     # Appended to preserve existing positional callers. Empty means uniform.
     s1_page_pbmt: Tuple[int, ...] = ()
+    # Negative address stimulus: the fault comes from ITLB precheck, not PTW.
+    address_precheck_fault: Optional[Literal["page_fault", "guest_fault", "access_fault"]] = None
 
     def program_image(self) -> ProgramImage:
         return ProgramImage(payload=bytes(self.payload), base_addr=int(self.pa))
@@ -499,11 +501,32 @@ class TranslationScenarioBuilder:
         s2xlate = int(scenario.s2xlate)
         stage1_mode = self._mode_name(scenario.mode, "stage-1", allow_bare=True)
         stage2_mode = self._mode_name(scenario.stage2_mode or "sv39", "stage-2", allow_bare=False)
+        precheck = scenario.address_precheck_fault
+        if precheck is not None:
+            if int(scenario.page_count) != 1:
+                raise ValueError("address_precheck_fault supports one faulting page per scenario")
+            if precheck not in {"page_fault", "guest_fault", "access_fault"}:
+                raise ValueError("unsupported address_precheck_fault")
+            if scenario.expected_path != "fault" or scenario.expected_result != precheck:
+                raise ValueError("address_precheck_fault requires matching fault expectations")
+            if any((scenario.s1_pf, scenario.s1_af, scenario.s2_gpf, scenario.s2_gaf, scenario.ptw_response_overrides)):
+                raise ValueError("address_precheck_fault cannot inject PTW response faults")
+            if precheck == "page_fault":
+                invalid = (stage1_mode != "bare" and s2xlate != _S2XLATE_ONLY_STAGE2
+                           and not self._is_canonical(scenario.va, self._canonical_bits(stage1_mode)))
+            elif precheck == "guest_fault":
+                invalid = (s2xlate == _S2XLATE_ONLY_STAGE2
+                           and int(scenario.va) >= (1 << self._stage2_gpa_bits(stage2_mode)))
+            else:
+                # The supported Frontend DUT uses PAddrBits=48.
+                invalid = stage1_mode == "bare" and s2xlate == _S2XLATE_NONE and int(scenario.va) >= (1 << 48)
+            if not invalid:
+                raise ValueError("address_precheck_fault requires an address violating the selected check")
         if stage1_mode == "bare" and s2xlate not in {_S2XLATE_NONE, _S2XLATE_ONLY_STAGE2}:
             raise ValueError("bare translation scenarios require s2xlate=0 or s2xlate=2")
-        if stage1_mode == "bare" and s2xlate == _S2XLATE_NONE and int(scenario.va) != int(scenario.pa):
+        if stage1_mode == "bare" and s2xlate == _S2XLATE_NONE and precheck != "access_fault" and int(scenario.va) != int(scenario.pa):
             raise ValueError("bare translation scenarios require VA and PA to match")
-        if stage1_mode != "bare" and s2xlate != _S2XLATE_ONLY_STAGE2 and not self._is_canonical(scenario.va, self._canonical_bits(stage1_mode)):
+        if stage1_mode != "bare" and s2xlate != _S2XLATE_ONLY_STAGE2 and precheck != "page_fault" and not self._is_canonical(scenario.va, self._canonical_bits(stage1_mode)):
             raise ValueError(f"{stage1_mode} non-canonical VA is unsupported: 0x{int(scenario.va):x}")
         if int(scenario.page_count) < 1:
             raise ValueError("translation page_count must be positive")
@@ -609,7 +632,7 @@ class TranslationScenarioBuilder:
                 raise ValueError("all-stage stage-1 PTE VMID must match hgatp_vmid")
         if s2xlate in {_S2XLATE_ONLY_STAGE2, _S2XLATE_ALL_STAGE}:
             stage2_input = int(scenario.gpa) if s2xlate == _S2XLATE_ALL_STAGE else int(scenario.va)
-            if not 0 <= stage2_input < (1 << self._stage2_gpa_bits(stage2_mode)):
+            if precheck != "guest_fault" and not 0 <= stage2_input < (1 << self._stage2_gpa_bits(stage2_mode)):
                 raise ValueError(f"{stage2_mode}x4 GPA is unsupported: 0x{stage2_input:x}")
         self._validate_pte(scenario.s1_pte, "stage-1", stage1_mode)
         self._validate_pte(scenario.s2_pte, "stage-2", stage2_mode)
@@ -700,6 +723,12 @@ class TranslationScenarioBuilder:
             )
 
     def _expected_page_outcome(self, scenario: TranslationScenario, va: int) -> dict:
+        if scenario.address_precheck_fault is not None:
+            fault = scenario.address_precheck_fault
+            return {"va": int(va), "pa": int(scenario.pa), "ok": False, "expected_path": "fault",
+                    "outcome": {"page_fault": "instruction_page_fault", "guest_fault": "instruction_guest_page_fault",
+                                "access_fault": "instruction_access_fault"}[fault],
+                    "fault": fault, "reason": "address_precheck"}
         expected_pa, expected_ok, expected_metadata = self.env.page_table.translate(
             int(va),
             s2xlate=int(scenario.s2xlate),

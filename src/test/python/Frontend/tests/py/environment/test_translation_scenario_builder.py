@@ -1054,3 +1054,45 @@ def test_builder_rejects_invalid_pmp_encoding_before_mutating_env() -> None:
     assert env.page_table.pte_map == {}
     assert env.memory.mem == {}
     assert env.csr_write_log == []
+
+
+@pytest.mark.parametrize("mode,s2xlate,target,fault", [
+    ("sv39", 0, 1 << 38, "page_fault"),
+    ("sv48", 1, (-(1 << 47) - 2) & ((1 << 64) - 1), "page_fault"),
+    ("bare", 2, (1 << 41) + 0x20, "guest_fault"),
+    ("bare", 0, (1 << 48) + 0x20, "access_fault"),
+])
+def test_builder_explicit_address_precheck_fault_keeps_ptw_faults_clear(mode, s2xlate, target, fault) -> None:
+    env = _env()
+    scenario = TranslationScenario(
+        "address-precheck", target, 0x80400000 + (target & 0xFFF), b"\x01\x00",
+        mode=mode, s2xlate=s2xlate, priv_virt=int(s2xlate != 0),
+        expected_path="fault", expected_result=fault, address_precheck_fault=fault,
+    )
+    if mode != "bare" or s2xlate == 2:
+        with pytest.raises(ValueError):
+            TranslationScenarioBuilder(env).build(replace(scenario, address_precheck_fault=None))
+        assert not env.memory.mem and not env.csr_write_log
+    state = TranslationScenarioBuilder(env).build(scenario)
+    assert not state.expected_outcome["ok"]
+    assert state.expected_outcome["fault"] == fault
+    assert state.expected_outcome["reason"] == "address_precheck"
+    assert not any((scenario.s1_pf, scenario.s1_af, scenario.s2_gpf, scenario.s2_gaf))
+    if mode != "bare" or s2xlate == 2:
+        response = env.page_table.build_ptw_resp(target >> 12, s2xlate=s2xlate)
+        assert not any(response[key] for key in ("s1_pf", "s1_af", "s2_gpf", "s2_gaf"))
+
+
+@pytest.mark.parametrize("patch", [
+    {"va": 0x80200000}, {"address_precheck_fault": "guest_fault", "expected_result": "guest_fault"},
+    {"s1_pf": 1}, {"expected_result": "normal"}, {"expected_path": "cacheable"},
+])
+def test_builder_address_precheck_contract_fails_before_mutating_env(patch) -> None:
+    env = _env()
+    scenario = TranslationScenario(
+        "invalid-precheck-contract", 1 << 38, 0x80400000, b"\x01\x00",
+        expected_path="fault", expected_result="page_fault", address_precheck_fault="page_fault",
+    )
+    with pytest.raises(ValueError, match="address_precheck_fault"):
+        TranslationScenarioBuilder(env).build(replace(scenario, **patch))
+    assert not env.page_table.pte_map and not env.memory.mem and not env.csr_write_log

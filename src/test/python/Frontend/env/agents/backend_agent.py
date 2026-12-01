@@ -57,6 +57,16 @@ class BackendAgent:
         guard = (pc >> (cls._PC_BITS - 1)) & 1
         return pc | (guard << cls._PC_BITS)
 
+    @classmethod
+    def validate_guarded_target(cls, target_pc: int, guarded_target: int) -> int:
+        """Validate an explicit 51-bit port value against its architectural PC."""
+        target = int(guarded_target)
+        if not 0 <= target < (1 << (cls._PC_BITS + 1)) or target & 1:
+            raise ValueError("guarded_target must be a halfword-aligned 51-bit address")
+        if target & ((1 << cls._PC_BITS) - 1) != int(target_pc):
+            raise ValueError("guarded_target low 50 bits must match target_pc")
+        return target
+
     def clear_one_shot_signals(self) -> None:
         assert self._drive_if is not None
         if self._redirect_valid_driven:
@@ -163,11 +173,14 @@ class BackendAgent:
         }
         if not isinstance(redirect_class, BackendRedirectClass):
             raise ValueError("redirect payload requires a valid BackendRedirectClass")
+        target = self._encode_guarded_pc(int(payload.get("target_pc", 0)))
+        if payload.get("guarded_target") is not None:
+            target = self.validate_guarded_target(int(payload["target_pc"]), payload["guarded_target"])
         debug_is_ctrl, debug_is_mem_vio = debug_encoding[redirect_class]
         self._write(self._drive_if.redirect_bits_pc, int(payload.get("pc", 0)))
         self._write(
             self._drive_if.redirect_bits_target,
-            self._encode_guarded_pc(int(payload.get("target_pc", 0))),
+            target,
         )
         self._write(self._drive_if.redirect_bits_taken, int(payload.get("taken", 1)))
         self._write(self._drive_if.redirect_bits_ftq_idx_flag, int(payload.get("ftq_flag", 0)))

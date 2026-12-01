@@ -91,6 +91,10 @@ BackendModel 只持久保存一条指令队列。instruction commit 和 FTQ-entr
   event，`_plan_redirect_payload()` 执行对外驱动和 flush/recovery。
 - `set_golden_trace()` 切换到 `auto_bin`，并将 resolve delay 切到 golden-trace
   固定区间（当前 `[3,5]`）。
+- `inject_redirect_from_cfvec(..., guarded_target=...)` 可显式指定 51 位
+  GuardedPc，用于高 GPA 和地址越界激励；值须半字对齐，低 50 位须等于
+  `target_pc`。省略时保持按 PC bit49 符号扩展的编码。源指令和 FTQ 身份检查
+  仍然生效，地址预检异常由 DUT 产生，不通过 backend 异常位注入。
 
 ### 当前代码阅读顺序
 

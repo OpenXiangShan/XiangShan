@@ -347,18 +347,26 @@ def test_ready_resolve_rejects_stale_queue_index() -> None:
         model._ready_resolves_for_cycle()
 
 
-@pytest.mark.parametrize(("is_rvc", "expected_pc"), ((False, 0x80001008), (True, 0x8000100A)))
-def test_observed_cfvec_pc_uses_ftq_context_and_validates_foldpc(is_rvc, expected_pc) -> None:
+@pytest.mark.parametrize(
+    ("start_pc", "offset", "is_rvc", "expected_pc"),
+    (
+        (0x80001000, 5, False, 0x80001008),
+        (0x80001000, 5, True, 0x8000100A),
+        (0, 0, False, (1 << 50) - 2),  # RVI half before a wrapped FTQ start.
+        ((1 << 50) - 2, 1, True, 0),
+    ),
+)
+def test_observed_cfvec_pc_uses_ftq_context_and_validates_foldpc(start_pc, offset, is_rvc, expected_pc) -> None:
     model = BackendModel()
     interface = _ObserveIf()
     model.cfvec_if = interface
     interface.cfvec_valid[0].value = 1
     interface.cfvec_ftq_ptr_flag[0].value = 1
     interface.cfvec_ftq_ptr_value[0].value = 3
-    interface.cfvec_ftq_offset[0].value = 5
+    interface.cfvec_ftq_offset[0].value = offset
     interface.cfvec_is_rvc[0].value = int(is_rvc)
     interface.cfvec_foldpc[0].value = fold_pc(expected_pc)
-    model._ftq_start_pc_by_value[3] = 0x80001000
+    model._ftq_start_pc_by_value[3] = start_pc
     _capture_cfvec(model, interface)
 
     assert model.observed_cfvec_pc(0) == expected_pc
@@ -2035,3 +2043,62 @@ def test_indirect_jump_mismatch_attributes_redirect_to_previous_cfi() -> None:
     assert target_pc == 0x8000033A
     assert redirect_context is not None
     assert int(redirect_context["pc"]) == 0x80000332
+
+
+@pytest.mark.parametrize("target", [1 << 49, (1 << 50) - 2, (1 << 50) + 0x20, (1 << 51) - 0x2000])
+def test_source_bound_redirect_preserves_explicit_guarded_target(target) -> None:
+    model = BackendModel()
+    source = _queue_instr(0x1004, 0, 4)
+    source.is_cfi = True
+    model._cfvec_queue = deque([source])
+    model.inject_redirect_from_cfvec(
+        source_pc=source.pc, source_ftq_flag=0, source_ftq_value=4,
+        source_ftq_offset=source.ftq_offset, target_pc=target & ((1 << 50) - 1),
+        guarded_target=target, reason="address-boundary", delay_cycles=0,
+    )
+    payload = model._plan_redirect_payload(model.pending_events[0].payload)
+    agent = BackendAgent()
+    agent._drive_if = _redirect_drive_if()
+    agent.drive_redirect(payload)
+    assert agent._drive_if.redirect_bits_target.value == target
+    assert agent._drive_if.redirect_bits_ftq_idx_value.value == 4
+    assert agent._drive_if.redirect_bits_pc.value == source.pc
+
+
+@pytest.mark.parametrize("target_pc,guarded_target", [(0, -2), (0, 1 << 51), (1, 1), (0, 2)])
+def test_explicit_guarded_target_rejected_before_model_or_port_mutation(target_pc, guarded_target) -> None:
+    model = BackendModel()
+    source = _queue_instr(0x1004, 0, 4)
+    source.is_cfi = True
+    model._cfvec_queue = deque([source])
+    with pytest.raises(ValueError, match="guarded_target"):
+        model.inject_redirect_from_cfvec(
+            source_pc=source.pc, source_ftq_flag=0, source_ftq_value=4,
+            source_ftq_offset=source.ftq_offset, target_pc=target_pc,
+            guarded_target=guarded_target, reason="invalid-address-boundary",
+        )
+    assert not model.pending_events
+    assert list(model._cfvec_queue) == [source]
+    agent = BackendAgent()
+    agent._drive_if = _redirect_drive_if()
+    with pytest.raises(ValueError, match="guarded_target"):
+        agent.drive_redirect({"target_pc": target_pc, "guarded_target": guarded_target,
+                              "redirect_class": BackendRedirectClass.CONTROL_FLOW})
+    assert all(signal.value == 0 for signal in vars(agent._drive_if).values())
+
+
+def test_redirect_identity_distinguishes_same_pc_with_different_guard_bits() -> None:
+    payload = {"pc": 0x1004, "ftq_flag": 0, "ftq_value": 4, "ftq_offset": 1, "is_rvc": 0}
+    legacy = BackendModel._redirect_signature_from_payload(0x20, payload)
+    explicit = BackendModel._redirect_signature_from_payload(0x20, {**payload, "guarded_target": 0x20})
+    overflow = BackendModel._redirect_signature_from_payload(0x20, {**payload, "guarded_target": (1 << 50) + 0x20})
+    assert legacy == explicit
+    assert overflow != legacy
+
+
+@pytest.mark.parametrize("target", [0x20, (1 << 50) - 0x2000])
+def test_driven_redirect_identity_matches_pending_identity_for_legacy_encoding(target) -> None:
+    model = BackendModel()
+    context = {"pc": 0x1004, "ftq_flag": 0, "ftq_value": 4, "ftq_offset": 1, "is_rvc": 0}
+    model._mark_active_wrong_path_redirect_driven(target, redirect_context=context)
+    assert model._last_driven_redirect_signature == model._redirect_signature_from_payload(target, context)

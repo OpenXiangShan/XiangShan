@@ -491,12 +491,7 @@ class BackendModel:
             self._last_driven_redirect_cycle = None
         else:
             self._last_driven_redirect_signature = (
-                int(target_pc),
-                int(redirect_context.get("pc", -1)),
-                int(redirect_context.get("ftq_flag", -1)),
-                int(redirect_context.get("ftq_value", -1)),
-                int(redirect_context.get("ftq_offset", -1)),
-                int(redirect_context.get("is_rvc", -1)),
+                self._redirect_signature_from_context(target_pc, redirect_context)
             )
             self._last_driven_redirect_cycle = int(self.current_cycle)
         self._set_active_wrong_path_episode(
@@ -511,7 +506,7 @@ class BackendModel:
     @staticmethod
     def _redirect_signature_from_payload(target_pc: int, payload: dict) -> tuple[int, int, int, int, int, int]:
         return (
-            int(target_pc),
+            int(payload.get("guarded_target", BackendAgent._encode_guarded_pc(target_pc))),
             int(payload.get("pc", -1)),
             int(payload.get("ftq_flag", -1)),
             int(payload.get("ftq_value", -1)),
@@ -3713,7 +3708,7 @@ class BackendModel:
                 f"offset={int(ftq_offset)} foldpc=0x{int(observed_foldpc):x}"
             )
         derived = [
-            pc_from_ftq_start(start_pc, int(ftq_offset), bool(is_rvc))
+            pc_from_ftq_start(start_pc, int(ftq_offset), bool(is_rvc)) & ((1 << BackendAgent._PC_BITS) - 1)
             for start_pc in start_candidates
         ]
         for pc in derived:
@@ -4723,6 +4718,8 @@ class BackendModel:
             "satp_flush": satp_flush,
             "redirect_class": redirect_class,
         }
+        if payload.get("guarded_target") is not None:
+            drive_payload["guarded_target"] = payload["guarded_target"]
         if self.monitor is not None:
             self.monitor.notify_redirect(target_pc, reason=reason)
         if "mispredict" in reason and self.branch_checker is not None:
@@ -4854,12 +4851,15 @@ class BackendModel:
         delay_cycles: Optional[int] = None,
         ftq_idx_ahead_flag: Optional[int] = None,
         ftq_idx_ahead_value: Optional[int] = None,
+        guarded_target: Optional[int] = None,
     ) -> None:
         self._assert_explicit_injection_allowed("redirect")
         if not isinstance(redirect_class, BackendRedirectClass):
             raise TypeError("redirect_class must be a BackendRedirectClass")
         if int(level) not in (0, 1):
             raise ValueError("redirect level must be 0 (flushAfter) or 1 (flush)")
+        if guarded_target is not None:
+            guarded_target = BackendAgent.validate_guarded_target(target_pc, guarded_target)
 
         candidates = []
         for entry in self._cfvec_queue:
@@ -4935,6 +4935,8 @@ class BackendModel:
             "satp_flush": int(satp_flush),
             "redirect_class": redirect_class,
         }
+        if guarded_target is not None:
+            payload_extra["guarded_target"] = guarded_target
         if context is not None:
             payload_extra.update(
                 branch_type=int(context["branch_type"]),

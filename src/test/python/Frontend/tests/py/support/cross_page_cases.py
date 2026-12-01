@@ -232,3 +232,12 @@ def run_cross_page_fault_after_wrong_path_second_page_refill(env) -> None:
             and int(error["cycle"]) < corrections[0][1]
         )
     ], env.get_errors()[:16]
+
+
+def run_address_boundary_cross_rvi(env, witness, context: str, target: int) -> None:
+    from tests.py.support.address_boundaries import _prepare, _finish_fault, _PC_MASK
+
+    _prepare(env, witness, context, target, cross=True)
+    _finish_fault(env, witness, context, target, target + 2, cross=True)
+    assert any((pc & _PC_MASK) == (target & _PC_MASK) and data == 0x13
+               for pc, data in witness.halves), witness.halves

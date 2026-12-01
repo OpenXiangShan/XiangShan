@@ -93,10 +93,22 @@ def _capture_gpaddr_writes(env) -> list[dict]:
     env.register_cycle_observer(capture)
     return records
 
-def _capture_cfvec_deliveries(env) -> list[dict]:
+def _capture_cfvec_deliveries(env, *, accepted_only: bool = False) -> list[dict]:
     records: list[dict] = []
+    accepting = False
+
+    def capture_acceptance(cycle: int, active_env) -> None:
+        nonlocal accepting
+        port = active_env.backend_to_ibuf_if
+        accepting = (not int(active_env.dut.reset.value) and bool(port.decode_can_accept.value)
+                     and not bool(port.resuming_vtype.value))
+
+    if accepted_only:
+        env.register_pre_drive_cycle_observer(capture_acceptance)
 
     def capture(cycle: int, active_env) -> None:
+        if accepted_only and not accepting:
+            return
         observe = active_env.backend_cfvec_if
         for slot in iter_valid_cfvec_slots(observe):
             exception_bits = read_cfvec_exception_bits(observe, slot)
@@ -106,6 +118,9 @@ def _capture_cfvec_deliveries(env) -> list[dict]:
                     "pc": active_env.observed_cfvec_pc(slot),
                     "ftq_flag": int(observe.cfvec_ftq_ptr_flag[slot].value),
                     "ftq_value": int(observe.cfvec_ftq_ptr_value[slot].value),
+                    "ftq_offset": int(observe.cfvec_ftq_offset[slot].value),
+                    "instr": int(observe.cfvec_instr[slot].value),
+                    "is_rvc": bool(observe.cfvec_is_rvc[slot].value),
                     "cross_page": bool(observe.cfvec_cross_page_ipf_fix[slot].value),
                     "exception_bits": exception_bits,
                 }

@@ -9,7 +9,12 @@ from env.sequences import (
     TranslationScenario,
     TranslationScenarioBuilder,
 )
-from tests.py.support.cross_page_cases import run_cross_page_fault_after_wrong_path_second_page_refill
+from tests.py.support.address_boundaries import (
+    _CROSS, _INVALID, _finish_fault, _prepare, boundary_witness,
+)
+from tests.py.support.cross_page_cases import (
+    run_address_boundary_cross_rvi, run_cross_page_fault_after_wrong_path_second_page_refill,
+)
 from tests.py.support.dut_support import poll_until
 from tests.py.support.translation_faults import (
     _CROSS_PAGE_FAULT_CASES,
@@ -283,3 +288,16 @@ def test_cacheable_cross_page_second_page_translation_fault(
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_cross_page_fault_after_wrong_path_second_page_refill(env, frontend_init_config) -> None:
     run_cross_page_fault_after_wrong_path_second_page_refill(env)
+
+
+@pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
+@pytest.mark.parametrize("context,target", _INVALID)
+def test_address_boundary_precheck_fault(env, boundary_witness, context, target):
+    witness, _ = _prepare(env, boundary_witness, context, target)
+    _finish_fault(env, witness, context, target, target, cross=False)
+
+
+@pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
+@pytest.mark.parametrize("context,target", _CROSS)
+def test_address_boundary_cross_rvi_precheck(env, boundary_witness, context, target):
+    run_address_boundary_cross_rvi(env, boundary_witness, context, target)

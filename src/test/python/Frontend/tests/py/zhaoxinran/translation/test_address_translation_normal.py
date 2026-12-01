@@ -5,6 +5,7 @@ from dataclasses import replace
 
 import pytest
 
+from env.runtime.frontend_init import FrontendInitConfig
 from env.sequences import (
     TranslationPmpPmaEntry,
     TranslationPte,
@@ -14,6 +15,10 @@ from env.sequences import (
     TranslationSectorLane,
 )
 from env.support import PcMapping, PmpPmaConfig, random_pc, record_scenario, scenario_rng
+from tests.py.support.address_boundaries import (
+    _LEGAL, _PC_MASK, _check_translation, _prepare, boundary_witness,
+)
+from tests.py.support.dut_support import wait_until
 from tests.py.support.cross_page_cases import run_mapped_cross_page_rvi
 from tests.py.support.translation_scenarios import executable_napot_entry
 from tests.py.zhaoxinran.support.translation import randomize_ptw_timing, relocate_translation_entry
@@ -663,3 +668,18 @@ def test_all_stage_vs_mmio_overrides_g_uncache(env) -> None:
 def test_all_stage_pbmt_priority_and_pma_contract(env, stage1_pbmt, stage2_pbmt, pma_cacheable) -> None:
     _assert_all_stage_pbmt_route(env, stage1_pbmt=stage1_pbmt, stage2_pbmt=stage2_pbmt,
                                pma_cacheable=pma_cacheable)
+
+
+@pytest.mark.parametrize("frontend_init_config", [FrontendInitConfig(defer=True)], indirect=True)
+@pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
+@pytest.mark.parametrize("context,target", _LEGAL)
+def test_address_boundary_legal_fetch(env, boundary_witness, context, target):
+    witness, pa = _prepare(env, boundary_witness, context, target)
+    wait_until(env, lambda: bool(witness.target_deliveries(target)), max_cycles=3000,
+               label="legal boundary instruction", diagnostics=witness.diagnostics)
+    responses = _check_translation(witness, target, 0)
+    assert any(r["pa"] == pa for r in responses), responses
+    assert all(not r["exception_bits"] for r in witness.target_deliveries(target))
+    assert any(int(obs.pc) == (target & _PC_MASK) and int(obs.instr) == 0x6F and obs.is_rvc
+               for obs in env.monitor.observations)
+    assert not env.get_errors()
