@@ -17,7 +17,9 @@ package xiangshan.frontend.bpu.tage
 
 import chisel3._
 import chisel3.util._
+import utility.Constantin
 import utils.AddrField
+import xiangshan.XSCoreParamsKey
 import xiangshan.frontend.PrunedAddr
 import xiangshan.frontend.bpu.SaturateCounter
 import xiangshan.frontend.bpu.SaturateCounterInit
@@ -25,13 +27,38 @@ import xiangshan.frontend.bpu.TageTableInfo
 import xiangshan.frontend.bpu.history.phr.PhrAllFoldedHistories
 
 trait TopHelper extends HasTageParameters {
+  // Generate the Constantin records that select the active TAGE shape at runtime.
+  def generateConstantinConfig(): ConstantinConfig = {
+    val hartId = p(XSCoreParamsKey).HartId
+    val config = Wire(new ConstantinConfig)
+    TableInfos.zip(config.tableConfigs).zipWithIndex.foreach { case ((info, tableConfig), tableIdx) =>
+      tableConfig.numSetsLog2 := Constantin.createRecord(
+        s"tageTableNumSetsLog2_${hartId}_$tableIdx",
+        initValue = info.NumSetsLog2
+      )(tableConfig.numSetsLog2.getWidth - 1, 0)
+      tableConfig.numWays := Constantin.createRecord(
+        s"tageTableNumWays_${hartId}_$tableIdx",
+        initValue = info.NumWays
+      )(tableConfig.numWays.getWidth - 1, 0)
+    }
+    config.tagWidth := Constantin.createRecord(
+      s"tageTagWidth_$hartId",
+      initValue = tageParameters.TagWidth
+    )(config.tagWidth.getWidth - 1, 0)
+    config.usefulCtrWidth := Constantin.createRecord(
+      s"tageUsefulCtrWidth_$hartId",
+      initValue = tageParameters.UsefulCtrWidth
+    )(config.usefulCtrWidth.getWidth - 1, 0)
+    config
+  }
+
   def getFoldedHist(
       allFoldedPathHist: PhrAllFoldedHistories,
       config:            ConstantinConfig
   ): Seq[TageFoldedHist] = {
     require(config.tableConfigs.length == NumTables)
     TableInfos.zip(config.tableConfigs).map { case (tableInfo, tableConfig) =>
-      val physicalTableInfo = new TageTableInfo(
+      implicit val physicalTableInfo: TageTableInfo = new TageTableInfo(
         MaxNumSetsLog2,
         MaxNumWays,
         tableInfo.HistoryLength
@@ -45,10 +72,12 @@ trait TopHelper extends HasTageParameters {
         val tageFoldedHist = candidateInfo.getTageFoldedHistoryInfo(tagWidth).map { histInfo =>
           allFoldedPathHist.getHistWithInfo(histInfo).foldedHist
         }
+        val indexHist  = tageFoldedHist.head.pad(SetIdxWidth + BankIdxWidth)
         val foldedHist = Wire(new TageFoldedHist()(p, physicalTableInfo))
-        foldedHist.forIdx    := tageFoldedHist.head
-        foldedHist.forTag(0) := tageFoldedHist(1)
-        foldedHist.forTag(1) := Cat(tageFoldedHist(2), 0.U(1.W))
+        foldedHist.forBankIdx := indexHist(BankIdxWidth - 1, 0)
+        foldedHist.forSetIdx  := indexHist(SetIdxWidth + BankIdxWidth - 1, BankIdxWidth)
+        foldedHist.forTag(0)  := tageFoldedHist(1)
+        foldedHist.forTag(1)  := Cat(tageFoldedHist(2), 0.U(1.W))
         (tableConfig.numSetsLog2 === log2Ceil(numSets).U && config.tagWidth === tagWidth.U) -> foldedHist
       }
       MuxCase(candidates.head._2, candidates)
