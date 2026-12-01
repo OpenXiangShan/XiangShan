@@ -26,6 +26,9 @@ _SEND_REQ = 2
 
 def _flow_snapshot(env) -> dict[str, int]:
     prefix = "Frontend_top.Frontend."
+    pipeline_empty_signal = "inner_ifu.io_pipelineEmpty"
+    if os.getenv("TB_FRONTEND_SIM", "verilator").strip().lower() == "vcs":
+        pipeline_empty_signal = f"{prefix}inner_ifu.io_pipelineEmpty"
     ibuffer = f"{prefix}inner_ibuffer."
     enq_ptr = (
         require_sig(env.dut, f"{ibuffer}enqPtrDup_0_flag"),
@@ -38,8 +41,7 @@ def _flow_snapshot(env) -> dict[str, int]:
     return {
         "uncache_state": require_sig(env.dut, f"{prefix}inner_ifu.uncacheUnit.uncacheState"
         ),
-        "empty_after": require_sig(env.dut, f"{prefix}inner_ifu.uncacheUnit.io_emptyAfter"
-        ),
+        "pipeline_empty": require_sig(env.dut, pipeline_empty_signal),
         "ifu_stall": 1
         - require_sig(env.dut, f"{ibuffer}allowEnq"),
         "ibuffer_empty": int(
@@ -236,13 +238,13 @@ def test_mmio_wait_last_commit_keeps_request_when_backend_nonempty_and_ibuffer_e
         assert run_until(
             env,
             lambda: snapshots[-1]["uncache_state"] == _WAIT_LAST_COMMIT
-            and snapshots[-1]["empty_after"] == 1,
+            and snapshots[-1]["pipeline_empty"] == 1,
             max_cycles=512,
         ), {**context, "snapshots": snapshots[-32:]}
         assert run_until(
             env,
             lambda: snapshots[-1]["uncache_state"] == _SEND_REQ
-            and snapshots[-1]["empty_after"] == 1
+            and snapshots[-1]["pipeline_empty"] == 1
             and snapshots[-1]["ifu_stall"] == 0
             and snapshots[-1]["tl_a_valid"] == 0,
             max_cycles=512,

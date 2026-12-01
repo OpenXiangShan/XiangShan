@@ -43,12 +43,14 @@ def test_mmio_backend_redirect_wins_over_uncache_response(env):
 
     def capture_response_flush(cycle, active_env):
         # Sample settled inputs and internal state before the agent replaces D.
-        # The live flush alias maps to uncacheUnit.io_flush in this package.
+        # IFU s2_flush directly drives uncacheUnit.io_flush.
         if int(active_env.uncache_if.d_valid.value):
             response_samples.append({
                 "cycle": int(cycle),
                 "entry_state": require_sig(active_env.dut, "Frontend_top.Frontend.inner_instrUncache.entries_0.state"),
-                "ifu_flush": require_sig(active_env.dut, "inner_ifu.s2_flush"),
+                "ifu_flush": require_sig(
+                    active_env.dut, "Frontend_top.Frontend.inner_ifu.uncacheUnit.io_flush"
+                ),
             })
 
     env.register_pre_drive_cycle_observer(capture_response_flush)

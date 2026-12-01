@@ -50,7 +50,7 @@ def _flush_snapshot(env) -> dict[str, int]:
         "tl_d_valid": require_sig(
             env.dut, "Frontend_top.auto_inner_instrUncache_client_out_d_valid"
         ),
-        "ifu_flush": require_sig(env.dut, "inner_ifu.s2_flush"),
+        "ifu_flush": require_sig(env.dut, f"{ifu}uncacheUnit.io_flush"),
     }
 
 
