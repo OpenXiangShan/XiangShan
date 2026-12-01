@@ -538,9 +538,11 @@ object HypervisorDecode extends DecodeConstants {
 
 // FENCE.TIME BPU subset (RTL-SPEC 13 §2.2): decode entry exists only when HasBpuFlush is set;
 // otherwise the encoding falls through to the illegal-instruction path.
+// FENCE.HPD (RTL-SPEC 15 §3): same semantics as FENCE.TIME, funct3=100; mapped to FenceOpType.fencetime.
 object FenceTimeDecode extends DecodeConstants {
   override val decodeArray: Array[(BitPat, XSDecodeBase)] = Array(
     FENCE_TIME -> XSDecode(SrcType.pc , SrcType.imm, SrcType.X, FuType.fence, FenceOpType.fencetime, SelImm.IMM_I, noSpec = T, blockBack = T, flushPipe = T),
+    FENCE_HPD  -> XSDecode(SrcType.pc , SrcType.imm, SrcType.X, FuType.fence, FenceOpType.fencetime, SelImm.IMM_I, noSpec = T, blockBack = T, flushPipe = T),
   )
 }
 
