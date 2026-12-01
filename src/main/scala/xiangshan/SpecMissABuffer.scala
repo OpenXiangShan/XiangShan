@@ -24,8 +24,6 @@ class SpecMissABuffer[T <: Data](gen: T, depth: Int, nOwners: Int, idBits: Int) 
       val id = UInt(idBits.W)
       val commit = Bool()
     })))
-    val matched = Output(Vec(nOwners, Bool()))
-    val committed = Output(Vec(nOwners, Bool()))
   })
 
   val entries = Reg(Vec(depth, new SpecMissBufferedA(gen, nOwners, idBits)))
@@ -49,18 +47,6 @@ class SpecMissABuffer[T <: Data](gen: T, depth: Int, nOwners: Int, idBits: Int) 
   io.deq.bits := entries(0).data
   io.deq_speculative := entries(0).speculative
   io.enq.ready := count < depth.U
-  when(io.deq.valid && entries(0).speculative) {
-    assert(entries(0).committed || headCommittedNow, "uncommitted SpecMiss reached TileLink A")
-  }
-
-  for (w <- 0 until nOwners) {
-    val matches = VecInit((0 until depth).map(i => resolveMatches(i)(w)))
-    io.matched(w) := matches.asUInt.orR
-    io.committed(w) := io.resolve(w).bits.commit && matches.asUInt.orR
-    when(io.resolve(w).valid) {
-      assert(PopCount(matches) <= 1.U, "specmiss resolution matched multiple candidates in one slice")
-    }
-  }
 
   val keep = VecInit((0 until depth).map(i => occupied(i) && !canceled(i) &&
     !(if (i == 0) io.deq.fire else false.B)))

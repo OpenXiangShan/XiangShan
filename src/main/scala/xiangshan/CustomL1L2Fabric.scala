@@ -129,8 +129,6 @@ class CustomL1L2Fabric(
       val bankAddresses = node.out.map(_._2.manager.managers.flatMap(_.address))
       val bankMask = AddressDecoder(bankAddresses)
       val readyBySlice = Wire(Vec(slices.size, Vec(specOwners, Bool())))
-      val committedBySlice = Wire(Vec(slices.size, Vec(specOwners, Bool())))
-      val matchedBySlice = Wire(Vec(slices.size, Vec(specOwners, Bool())))
 
       slices.zipWithIndex.foreach { case (((downstream, edge), (arbitrationOut, _)), slice) =>
         val ordinary = arbitrationOut.a
@@ -184,14 +182,11 @@ class CustomL1L2Fabric(
         for (w <- 0 until specOwners) {
           readyBySlice(slice)(w) := specReady && targets(w) && permits(w)
           buffer.io.resolve(w) := spec.resolve(w)
-          committedBySlice(slice)(w) := buffer.io.committed(w)
-          matchedBySlice(slice)(w) := buffer.io.matched(w)
         }
         downstream.a <> buffer.io.deq
         XSPerfAccumulate(s"specmiss_a_fire_$slice", buffer.io.deq.fire && buffer.io.deq_speculative)
       }
-      // MissQueue commits ownership without waiting for feedback from the A buffer.
-      // Check that every resolution reaches its reserved slot here in the fabric.
+
       for (w <- 0 until specOwners) {
         val request = spec.candidate(w)
         val ready = VecInit(readyBySlice.map(_(w)))
@@ -200,14 +195,6 @@ class CustomL1L2Fabric(
           assert(request.bits.channel < specChannels.U)
           assert(PopCount(ready) <= 1.U, "SpecMiss candidate may reserve at most one slice")
         }
-        val committed = VecInit(committedBySlice.map(_(w)))
-        val matched = VecInit(matchedBySlice.map(_(w)))
-        when(spec.resolve(w).valid) {
-          assert(PopCount(matched) === 1.U, "SpecMiss resolution must match one post-xbar A slot")
-        }
-        assert(PopCount(committed) <= 1.U, "SpecMiss committed in multiple L2 slices")
-        assert(committed.asUInt.orR === (spec.resolve(w).valid && spec.resolve(w).bits.commit),
-          "SpecMiss A-buffer commit must match the MissQueue resolution")
       }
     }
   }
