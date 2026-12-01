@@ -20,7 +20,6 @@ import chisel3.util._
 import org.chipsalliance.cde.config.Parameters
 import scala.math.min
 import utility.ChiselDB
-import utility.ParallelSingedExpandingAdd
 import utility.XSError
 import utility.XSPerfAccumulate
 import utility.XSPerfSeqAccumulate
@@ -91,12 +90,10 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
 
   private val scThreshold = RegInit(VecInit.tabulate(NumWays)(_ => ThresholdCounter.Init))
 
-  require(!EnablePathBwWayFold || CfiPositionWidth > log2Ceil(NumWays))
-  private val NumWayVariants     = if (EnablePathBwWayFold) 2 else 1
-  private val NumWayCombinations = NumWays * NumWayVariants
-
-  // Each candidate is indexed by (Path/BW way, omitted bit). Restore that bit for the other tables.
-  private def baseWayForCombination(idx: Int): Int = (idx / NumWayVariants) ^ (idx % NumWayVariants)
+  require(
+    CfiPositionWidth >= WayWidth && CfiPositionWidth <= 2 * WayWidth,
+    s"SC low and high $WayWidth-bit way slices must cover all $CfiPositionWidth CFI position bits"
+  )
 
   io.sramResetDone := (
     pathTable.map(_.io.sramResetDone) ++
@@ -179,7 +176,6 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
    *  predict pipeline stage 1
    *  calculate each ctr's percsum
    */
-  private val s1_startPc = RegEnable(s0_startPc, s0_fire)
   private val s1_pathResp = Mux(
     PathEnable.B,
     VecInit(pathTable.map(_.io.predictReadResp)),
@@ -210,8 +206,6 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
     VecInit.fill(BiasTableNumWays)(0.U.asTypeOf(new ScEntry()))
   )
 
-  private val s1_mergeResp = VecInit(s1_pathResp ++ s1_globalResp ++ s1_bwResp ++ Seq(s1_imliResp))
-
   private val s1_pathPercsum =
     VecInit.tabulate(NumWays)(w => s1_pathResp.map(entry => getPercsum(entry(w).ctr.value)).reduce(_ +& _))
 
@@ -228,8 +222,6 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
    *  predict pipeline stage 2
    *  match entries and calculate final percSum
    */
-  private val s2_startPc = RegEnable(s1_startPc, s1_fire)
-
   private val s2_biasPercsum = VecInit(s1_biasPercsum.map(RegEnable(_, s1_fire)))
 
   private val s2_bwPercsum     = VecInit(s1_bwPercsum.map(RegEnable(_, s1_fire)))
@@ -237,14 +229,16 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   private val s2_pathPercsum   = VecInit(s1_pathPercsum.map(RegEnable(_, s1_fire)))
   private val s2_globalPercsum = VecInit(s1_globalPercsum.map(RegEnable(_, s1_fire)))
 
-  private val s2_sumPercsum = if (EnablePathBwWayFold) {
+  // Each CFI is a candidate: low bits index Path/BW, high bits index the other tables.
+  private val candidateBaseWays = Seq.tabulate(1 << CfiPositionWidth)(_ >> HighWayShift)
+
+  private val s2_sumPercsum = {
     val pathBw     = VecInit.tabulate(NumWays)(w => s2_pathPercsum(w) +& s2_bwPercsum(w))
     val globalImli = VecInit.tabulate(NumWays)(w => s2_globalPercsum(w) +& s2_imliPercsum(w))
     // Static wiring lets all candidates be computed in parallel with the CFI and TAGE lookup.
-    VecInit.tabulate(NumWayCombinations)(idx => pathBw(idx / NumWayVariants) +& globalImli(baseWayForCombination(idx)))
-  } else {
-    val percsums = Seq(s2_pathPercsum, s2_globalPercsum, s2_bwPercsum, s2_imliPercsum)
-    VecInit.tabulate(NumWays)(w => ParallelSingedExpandingAdd(percsums.map(_(w))))
+    VecInit(candidateBaseWays.zipWithIndex.map { case (baseWay, cfi) =>
+      pathBw(cfi % NumWays) +& globalImli(baseWay)
+    })
   }
 
   private val s2_mbtbResult        = io.mbtbResult
@@ -256,24 +250,14 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
     mbtbResult.valid && mbtbResult.bits.attribute.isConditional
   })
 
-  private val s2_cfiPosition  = s2_mbtbResult.map(_.bits.cfiPosition)
-  private val s2_wayIdx       = s2_cfiPosition.map(getWayIdx)
-  private val s2_pathBwWayIdx = if (EnablePathBwWayFold) s2_cfiPosition.map(getPathBwWayIdx) else s2_wayIdx
-  private val s2_wayCombinationOH = if (EnablePathBwWayFold) {
-    s2_cfiPosition.zip(s2_pathBwWayIdx).map { case (cfi, way) =>
-      UIntToOH(Cat(way, getPathBwWayFlip(cfi)), NumWayCombinations)
-    }
-  } else {
-    Seq.empty
-  }
+  private val s2_cfiPosition      = s2_mbtbResult.map(_.bits.cfiPosition)
+  private val s2_wayIdx           = s2_cfiPosition.map(getWayIdx)
+  private val s2_pathBwWayIdx     = s2_cfiPosition.map(getPathBwWayIdx)
+  private val s2_wayCombinationOH = s2_cfiPosition.map(cfi => UIntToOH(cfi, candidateBaseWays.size))
   private val s2_biasIdxLowBits = VecInit(s2_providerTakenMask.zip(s2_providerValid).zip(s2_providerCtr).map {
     case ((taken, valid), ctr) => Cat(valid && ctr.isWeak, valid && taken)
   })
-  private val s2_biasWayIdx = s2_wayIdx.zipWithIndex.map {
-    case (wayIdx, i) =>
-      val biasIdx = Cat(wayIdx, s2_biasIdxLowBits(i))
-      biasIdx
-  }
+  private val s2_biasWayIdx = s2_wayIdx.zip(s2_biasIdxLowBits).map { case (way, bias) => Cat(way, bias) }
 
   private val s2_pathPred   = s2_pathBwWayIdx.map(wayIdx => s2_pathPercsum(wayIdx) >= 0.S) // for performance counter
   private val s2_globalPred = s2_wayIdx.map(wayIdx => s2_globalPercsum(wayIdx) >= 0.S)     // for performance counter
@@ -281,33 +265,28 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   private val s2_imliPred   = s2_wayIdx.map(wayIdx => s2_imliPercsum(wayIdx) >= 0.S)       // for performance counter
   private val s2_biasPred   = s2_biasWayIdx.map(biasIdx => s2_biasPercsum(biasIdx) >= 0.S) // for performance counter
 
-  private val s2_totalPercsumAll = VecInit.tabulate(NumWayCombinations) { idx =>
-    val biasStart = baseWayForCombination(idx) << BiasUseTageBitWidth
+  private val s2_totalPercsumAll = VecInit(candidateBaseWays.zip(s2_sumPercsum).map { case (baseWay, sum) =>
+    val biasStart = baseWay << BiasUseTageBitWidth
     VecInit.tabulate(BiasTableNumWays / NumWays) { lowBits =>
-      s2_biasPercsum(biasStart + lowBits) +& s2_sumPercsum(idx)
+      s2_biasPercsum(biasStart + lowBits) +& sum
     }
-  }
-
-  private val Seq(s2_sumAboveThresholdShift1All, s2_sumAboveThresholdShift2All, s2_sumAboveThresholdShift3All) =
-    Seq(4, 5, 6).map(shiftRight =>
-      VecInit(s2_totalPercsumAll.zipWithIndex.map { case (vec, idx) =>
-        VecInit(vec.map(percsum =>
-          aboveThreshold(percsum, scThreshold(baseWayForCombination(idx)).value >> shiftRight)
-        ))
-      })
-    )
+  })
 
   private def selectPercsumResult[T <: Data](candidates: Vec[Vec[T]]): Vec[T] =
     VecInit.tabulate(NumBtbResultEntries) { i =>
-      val wayChoices =
-        if (EnablePathBwWayFold) Mux1H(s2_wayCombinationOH(i), candidates) else candidates(s2_wayIdx(i))
+      val wayChoices = Mux1H(s2_wayCombinationOH(i), candidates)
       wayChoices(s2_biasIdxLowBits(i))
     }
 
-  private val s2_totalPercsum           = selectPercsumResult(s2_totalPercsumAll)
-  private val s2_sumAboveThresholdShift1 = selectPercsumResult(s2_sumAboveThresholdShift1All)
-  private val s2_sumAboveThresholdShift2 = selectPercsumResult(s2_sumAboveThresholdShift2All)
-  private val s2_sumAboveThresholdShift3 = selectPercsumResult(s2_sumAboveThresholdShift3All)
+  private val s2_totalPercsum = selectPercsumResult(s2_totalPercsumAll)
+  private val Seq(s2_aboveHighConfThreshold, s2_aboveMidConfThreshold, s2_aboveLowConfThreshold) =
+    Seq(4, 5, 6).map { shift =>
+      val aboveAll = VecInit(candidateBaseWays.zip(s2_totalPercsumAll).map { case (baseWay, scores) =>
+        val threshold = scThreshold(baseWay).value >> shift
+        VecInit(scores.map(score => aboveThreshold(score, threshold)))
+      })
+      selectPercsumResult(aboveAll)
+    }
 
   require(
     NumBtbResultEntries == s2_mbtbResult.length,
@@ -315,14 +294,11 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   )
 
   private val s2_scPred        = VecInit(s2_totalPercsum.map(_ >= 0.S))
-  private val s2_thresholds    = VecInit(scThreshold.map(_.value >> 3))
   private val s2_useScPred     = WireInit(VecInit.fill(NumBtbResultEntries)(false.B))
   private val s2_sumAboveThres = WireInit(VecInit.fill(NumBtbResultEntries)(false.B))
 
   for (i <- 0 until NumBtbResultEntries) {
     val predValid    = s2_hitMask(i) && s2_providerValid(i)
-    val sum          = s2_totalPercsum(i)
-    val thres        = s2_thresholds(s2_wayIdx(i))
     val tageConfHigh = s2_providerCtr(i).isSaturatePositive || s2_providerCtr(i).isSaturateNegative
     val tageConfMid  = s2_providerCtr(i).isMid
     val tageConfLow  = s2_providerCtr(i).isWeak
@@ -330,9 +306,9 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
     val conf = MuxCase(
       false.B,
       Seq(
-        (predValid && tageConfHigh) -> s2_sumAboveThresholdShift1(i),
-        (predValid && tageConfMid)  -> s2_sumAboveThresholdShift2(i),
-        (predValid && tageConfLow)  -> s2_sumAboveThresholdShift3(i)
+        (predValid && tageConfHigh) -> s2_aboveHighConfThreshold(i),
+        (predValid && tageConfMid)  -> s2_aboveMidConfThreshold(i),
+        (predValid && tageConfLow)  -> s2_aboveLowConfThreshold(i)
       )
     )
     s2_useScPred(i)     := conf && io.enable
@@ -491,12 +467,10 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   )
   private val t1_oldBiasLowBits = RegEnable(t0_meta.scBiasLowerBits, t0_fire)
 
-  private val t1_branchesWayIdxVec   = VecInit(t1_branches.map(b => getWayIdx(b.bits.cfiPosition)))
-  private val t1_branchesPathBwWayIdxVec =
-    if (EnablePathBwWayFold) VecInit(t1_branches.map(b => getPathBwWayIdx(b.bits.cfiPosition)))
-    else t1_branchesWayIdxVec
-  private val t1_branchesScIdxHitVec = RegEnable(t0_branchesScIdxHitVec, t0_fire)
-  private val t1_branchesScIdxVec    = RegEnable(t0_branchesScIdxVec, t0_fire)
+  private val t1_branchesWayIdxVec       = VecInit(t1_branches.map(b => getWayIdx(b.bits.cfiPosition)))
+  private val t1_branchesPathBwWayIdxVec = VecInit(t1_branches.map(b => getPathBwWayIdx(b.bits.cfiPosition)))
+  private val t1_branchesScIdxHitVec     = RegEnable(t0_branchesScIdxHitVec, t0_fire)
+  private val t1_branchesScIdxVec        = RegEnable(t0_branchesScIdxVec, t0_fire)
 
   private val t1_writeTakenVec    = RegEnable(t0_writeTakenVec, t0_fire)
   private val t1_writeValidVecReg = RegEnable(t0_writeValidVec, t0_fire)
