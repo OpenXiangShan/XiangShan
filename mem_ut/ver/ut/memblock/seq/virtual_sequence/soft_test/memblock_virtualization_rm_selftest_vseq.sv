@@ -897,12 +897,15 @@ class memblock_virtualization_rm_selftest_vseq extends virtual_base_sequence;
         probe.valid=1;probe.owner_valid=1;probe.op=0;probe.kind=cmo_path_agent_dec::CMO_PATH_LOAD_S2;probe.rob={key.flag,key.value};probe.lq=0;
         probe.qual=16'h003d;probe.raw=denied_v ? 2'b11 : 0;batch_v.events.push_back(probe);
         test_env.rm.dcache_errors.observe_batch(batch_v);
-        // S2到S3必须连续采样；归档后再推进到WB水位40不会丢失首页事实。
+        // S2到S3以及后续空拍均连续采样，保留首页事实并推进到WB水位40。
         batch_v=rm_dcache_error_observer_soft_test::batch(21);probe='0;
         probe.valid=1;probe.owner_valid=1;probe.op=0;probe.kind=cmo_path_agent_dec::CMO_PATH_LOAD_S3;probe.rob={key.flag,key.value};probe.lq=0;
         probe.qual=16'h03c7;probe.addr=64'h80001ffc;probe.mask=16'hf000;
         batch_v.events.push_back(probe);test_env.rm.dcache_errors.observe_batch(batch_v);
-        batch_v=rm_dcache_error_observer_soft_test::batch(40);test_env.rm.dcache_errors.observe_batch(batch_v);
+        for (int unsigned sample=22; sample<=40; sample++) begin
+            batch_v=rm_dcache_error_observer_soft_test::batch(sample);
+            test_env.rm.dcache_errors.observe_batch(batch_v);
+        end
     endfunction
 
     // 抽象职责：真实on_commit计算候选后，延后注入实际证据并调用生产选择/原顺序消费。

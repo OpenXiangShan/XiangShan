@@ -1123,10 +1123,16 @@ class dispatch_monitor_event_adapter extends uvm_object;
             end else if (raw.flush_pipe) begin
                 `uvm_fatal("INT_WB_STA0_FLUSH_PIPE", "STA0 flushPipe is only legal for CBO/CMO producer")
             end
+            // 中文注释：PBMT IO 可以由主存背衬，SQ Uncache 最终写回的两个
+            // debug 位均可为0。仅当前实例的真实 monitor MMIO 请求事实可补充
+            // 来源；人工 DIRECTED 标记不放宽，标记生命周期由公共状态维护。
+            // 此处检查合法请求来源；唯一写回、总线与最终效果仍由独立 RM 检查。
             if (seq_csr_common::get_trigger_check_en() &&
                 raw.trigger == 4'h0 && !raw.exception_vec[3] &&
                 main_tr.op_class != MEMBLOCK_OP_CLASS_CBO &&
-                !raw.debug_is_mmio && !raw.debug_is_ncio) begin
+                !raw.debug_is_mmio && !raw.debug_is_ncio &&
+                !(data.uid_is_mmio_store(wb_event.uid) &&
+                  status.mmio_tag_source == MEMBLOCK_MMIO_TAG_MONITOR)) begin
                 `uvm_fatal("INT_WB_STA0_TRIGGER_PROVENANCE", "STA0 trigger=0 without breakpoint needs uncache/CBO provenance")
             end
         end

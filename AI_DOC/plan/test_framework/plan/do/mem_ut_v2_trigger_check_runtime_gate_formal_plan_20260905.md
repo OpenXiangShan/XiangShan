@@ -301,3 +301,8 @@ mem_ut/ver/ut/memblock/sim/trigger_gate_output_off_20260905/log/
 - 影响范围：默认值和输出 adapter 的 `INT_WB_CAP`、`INT_WB_METADATA`、
   `INT_WB_TRIGGER`、`INT_WB_TRIGGER_UNSUPPORTED`、
   `INT_WB_STA0_TRIGGER_PROVENANCE` 行为不变；输入 LSQ contract 恢复且保持无条件严格。
+
+
+## 2026-12-01 来源判据补充
+
+运行期开关和全部无条件检查保持本plan合同。check_attached_int_wb_metadata在已附着UID的STA0原trigger0、无breakpoint、非CBO、debug0/0分支内，新增当前实例uid_is_mmio_store(uid)且mmio_tag_source为MONITOR的合法请求来源。PBMT IO主存背衬访问可合法出现debug0/0；DIRECTED或无标记不放宽，MAB已知错误仍须检出。此事实证明请求阶段来源，不是精确最终mux选择，独立RM的唯一STA0、总线和效果检查保持。实现及原seed验证记录见本仓W49 RM Buglist最后一章。
