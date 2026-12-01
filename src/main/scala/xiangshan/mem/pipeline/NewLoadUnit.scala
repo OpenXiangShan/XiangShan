@@ -950,7 +950,7 @@ class LoadUnitS2(param: ExeUnitParams)(
   val hwe = uop.exceptionVec(hardwareError) || hweForwardCorrupt || hweBypassCorrupt
 
   val exceptionVec = uop.exceptionVec.selectByFu(LduCfg)
-  val exception = TriggerAction.isDmode(uop.trigger) || exceptionVec.orR
+  val exception = exceptionVec.orR
   exceptionVec(loadAddrMisaligned) := TraceRTLDontCareValue(am)
   exceptionVec(loadAccessFault) := TraceRTLDontCareValue(af)
   exceptionVec(hardwareError) := TraceRTLDontCareValue(hwe)
@@ -1432,9 +1432,8 @@ class LoadUnitS3(param: ExeUnitParams)(
     * Noted that exception can affect control signals for wakeup and writeback
     */
   val dcacheError = EnableAccurateLoadError.B && io.csrCtrl.cacheErrorEnable && troubleMaker && io.dcacheError
-  val s3ExceptionVec = uop.exceptionVec.selectByFu(LduCfg)
-  if (env.TraceRTLMode) s3ExceptionVec := 0.U.asTypeOf(s3ExceptionVec)
-  val s3Exception = s3ExceptionVec.orR || TriggerAction.isDmode(uop.trigger)
+  val s3ExceptionVec = TraceRTLDontCareValue(uop.exceptionVec.selectByFu(LduCfg))
+  val s3Exception = s3ExceptionVec.orR
   val exceptionVec = ExceptSparseVec.mux2(
     s4HeadValid && s4HeadHasException,
     s4HeadExceptionVec,
