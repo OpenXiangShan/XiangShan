@@ -1615,7 +1615,7 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
       (analysis.strategy(i) & 1.U) =/= 0.U && analysis.compress_group(i) === i.U &&
       !io.wfi.wfiReq
     io.spec_fabric.resolve(w).bits.commit := reserved_commit(w)
-    XSPerfAccumulate(s"spec_fabric_commit_$w", reserve_valid(w) && reserved_commit(w))
+    XSPerfAccumulate(s"spec_fabric_commit_$w", reserved_commit(w))
   }
 
   // Reserve a suffix of the free-entry ranks for speculative candidates. Every
@@ -1673,6 +1673,8 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
    */
   // Update parallel pipeline registers
   for (i <- 0 until reqNum) {
+    // A commit gives the fabric ownership of this port's Acquire on the next cycle.
+    acquire_owned_by_fabric(i) := (if (i > 0 && i <= LoadPipelineWidth) reserved_commit(i - 1) else false.B)
     when (query_fire(i)) {
       parallel_pipe_regs(i).req := io.queryMQ(i).req.bits
       parallel_pipe_regs(i).alloc := ((analysis.strategy(i) & 1.U) =/= 0.U) &&
@@ -1687,19 +1689,12 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
 
       parallel_pipe_regs(i).mshr_id := analysis.target_mshr(i)
       parallel_pipe_regs(i).cancel := io.wbq_block_miss_req(i)
-      // Commit transfers Acquire ownership locally; the fabric checks its reserved slot.
-      acquire_owned_by_fabric(i) := (if (i > 0 && i <= LoadPipelineWidth) {
-        reserve_valid(i - 1) && reserved_commit(i - 1)
-      } else {
-        false.B
-      })
     }.otherwise {
       // These regs form a one-cycle s0->s1 handoff. If no request fired this cycle,
       // the handoff must be empty; otherwise stale alloc/merge intents leak forward.
       parallel_pipe_regs(i).alloc := false.B
       parallel_pipe_regs(i).merge := false.B
       parallel_pipe_regs(i).cancel := false.B
-      acquire_owned_by_fabric(i) := false.B
     }
   }
 
@@ -1872,8 +1867,7 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
 
       e.io.acquire_fired_by_pipe_reg := false.B
       for(j <- 0 until reqNum) {
-        when((acquire_from_pipereg_vec(j).fire ||
-          (acquire_owned_by_fabric(j) && parallel_pipe_regs(j).alloc)) &&
+        when((acquire_from_pipereg_vec(j).fire || acquire_owned_by_fabric(j)) &&
           parallel_pipe_regs(j).mshr_id === i.U) {
           e.io.acquire_fired_by_pipe_reg := true.B
         }
