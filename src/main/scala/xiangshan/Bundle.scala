@@ -543,6 +543,11 @@ class TlbCsrBundle(implicit p: Parameters) extends XSBundle {
     val hstatus = UInt(2.W)
     val senvcfg = UInt(2.W)
   }
+  val SSEVec = new Bundle {
+    val menvcfgSSE = Bool()
+    val henvcfgSSE = Bool()
+    val senvcfgSSE = Bool()
+  }
 
   def isMmuFlush(sfence: SfenceBundle): Bool = {
     sfence.valid || satp.changed || vsatp.changed || hgatp.changed ||
