@@ -3,6 +3,7 @@ import hashlib
 import json
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -267,8 +268,12 @@ def _resign_provenance(values):
     return values
 
 
+def _unit_artifact_root() -> Path:
+    return Path(tempfile.gettempdir()) / "frontend-funcov-unit"
+
+
 def _eligible_artifact_paths(run_id, stem="case"):
-    artifact_root = Path("/tmp/frontend-funcov-unit") / str(run_id)
+    artifact_root = _unit_artifact_root() / str(run_id)
     waveform_path = artifact_root / "waveforms" / f"{stem}.fst"
     line_coverage_path = artifact_root / "coverage" / f"{stem}.dat"
     waveform_path.parent.mkdir(parents=True, exist_ok=True)
@@ -290,7 +295,7 @@ def _eligible_run(
     exit_code=0,
     checker=None,
 ):
-    artifact_root = Path("/tmp/frontend-funcov-unit") / str(run_id)
+    artifact_root = _unit_artifact_root() / str(run_id)
     testcase_path = artifact_root / "inputs" / "test_case.py"
     case_log_path = artifact_root / "logs" / "case.log"
     funcov_path = artifact_root / "funcov" / "case.funcov.json"
