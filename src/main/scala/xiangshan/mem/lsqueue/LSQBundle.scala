@@ -290,7 +290,7 @@ class ROBToVirtualStoreQueueIO(implicit p: Parameters) extends XSBundle {
 class ToLsqEnqCtrl(hasStore: Boolean, hasLoad: Boolean) (implicit p: Parameters) extends XSBundle {
 
   val sqDeq              = OptionWrapper(hasStore, ValidIO(UInt(log2Ceil(EnsbufferWidth + 1).W)))
-  val lqDeq              = OptionWrapper(hasLoad, ValidIO(UInt(log2Up(CommitWidth + 1).W)))
+  val lqDeq              = OptionWrapper(hasLoad, ValidIO(UInt(log2Up(LqCommitWidth + 1).W)))
   val lqRedirectPtr      = OptionWrapper(hasLoad, ValidIO(new LqPtr))
   val sqRedirectPtr      = OptionWrapper(hasStore, ValidIO(new SqPtr))
   val lqRecoverStall     = OptionWrapper(hasLoad, Bool())
