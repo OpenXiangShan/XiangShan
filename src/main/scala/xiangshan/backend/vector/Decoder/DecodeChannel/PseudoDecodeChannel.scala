@@ -206,9 +206,9 @@ object PseudoDecodeChannel {
   val uopTable: SeqMap[InstPattern, Opcode] = SeqMap[InstPattern, Opcode](
     CSRRVL        -> (VSetOpcodes.readvl + NeedVecEnable),
     CSRRVLENB     -> (AluOpcodes.add.copy() - Src1Gp - Src2En - Src2Gp + Src2Imm(DecodeSelImm.CSRRVLENB) + NeedVecEnable),
-    PREFETCH_I    -> (LduOpcodes.prefetch_i + Src1Gp + Src2Imm(DecodeSelImm.S) + CannotRobCompress),
-    PREFETCH_R    -> (LduOpcodes.prefetch_r + Src1Gp + Src2Imm(DecodeSelImm.S) + CannotRobCompress),
-    PREFETCH_W    -> (LduOpcodes.prefetch_w + Src1Gp + Src2Imm(DecodeSelImm.S) + CannotRobCompress),
+    PREFETCH_I    -> (LduOpcodes.prefetch_i + Src1Gp + Src2Imm(DecodeSelImm.S)),
+    PREFETCH_R    -> (LduOpcodes.prefetch_r + Src1Gp + Src2Imm(DecodeSelImm.S)),
+    PREFETCH_W    -> (LduOpcodes.prefetch_w + Src1Gp + Src2Imm(DecodeSelImm.S)),
     J             -> (JmpOpcodes.j),
     JALR_RD_ZERO  -> (JmpOpcodes.jr),
   ) ++
