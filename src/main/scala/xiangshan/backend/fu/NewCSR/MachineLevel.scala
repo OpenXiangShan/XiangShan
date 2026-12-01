@@ -379,12 +379,25 @@ trait MachineLevel { self: NewCSR =>
 
   val minstret = Module(new CSRModule("Minstret", new CounterValueBundle("Machine retired-instruction counter value.")) with HasMachineCounterControlBundle with HasRobCommitBundle with SmcntrpmfBundle with HasSiregCounterBundle {
     toSireg := regOut.asUInt
+    val written = RegInit(false.B)
+    val commitInstNum = robCommit.instNum.bits
+
+    when(robCommit.instNum.valid && commitInstNum.orR) {
+      written := false.B
+    }
+
     when(w.wen) {
       reg := w.wdata
+      written := true.B
     }.elsewhen(fromSireg.valid) {
       reg := fromSireg.bits
+      written := true.B
     }.elsewhen(!this.mcountinhibit.IR && robCommit.instNum.valid && countingEn) {
-      reg := reg.ALL.asUInt + robCommit.instNum.bits
+      when(written) {
+        reg := reg
+      }.otherwise {
+        reg := reg.ALL.asUInt + commitInstNum
+      }
     }.otherwise {
       reg := reg
     }
