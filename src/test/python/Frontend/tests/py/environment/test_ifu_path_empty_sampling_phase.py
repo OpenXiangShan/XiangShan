@@ -79,7 +79,11 @@ def test_current_design_and_generated_rtl_bind_empty_gate_to_both_inputs():
  import re
  from pathlib import Path
  root=Path(__file__).resolve().parents[7]
+ frontend=(root/'src/main/scala/xiangshan/frontend/Frontend.scala').read_text()
  scala=(root/'src/main/scala/xiangshan/frontend/ifu/Ifu.scala').read_text()
+ frontend_rtl=(root/'build-frontend/rtl/Frontend.sv').read_text()
  rtl=(root/'build-frontend/rtl/Ifu.sv').read_text()
- assert re.search(r'uncacheUnit\.io\.emptyAfter\s*:=\s*io\.backendEmpty\s*&&\s*io\.ibufferEmpty',scala)
- assert re.search(r'\.io_emptyAfter\s*\(\s*io_backendEmpty\s*&\s*io_ibufferEmpty\s*\)',rtl)
+ assert re.search(r'ifu\.io\.pipelineEmpty\s*:=\s*ibuffer\.io\.empty\s*&&\s*RegNext\(ibuffer\.io\.empty\)\s*&&\s*io\.backend\.backendEmpty',frontend)
+ assert re.search(r'uncacheUnit\.io\.pipelineEmpty\s*:=\s*io\.pipelineEmpty',scala)
+ assert re.search(r'\.io_pipelineEmpty\s*\(\s*_inner_ibuffer_io_empty\s*&\s*inner_ifu_io_pipelineEmpty_REG\s*&\s*io_backend_backendEmpty\s*\)',frontend_rtl)
+ assert re.search(r'\.io_pipelineEmpty\s*\(\s*io_pipelineEmpty\s*\)',rtl)
