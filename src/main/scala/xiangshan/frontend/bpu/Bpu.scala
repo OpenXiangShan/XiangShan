@@ -1023,21 +1023,6 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
       (retained, direction)
     }.unzip
 
-    def countSources(stage: String, sources: EnumUInt, branches: Seq[(Bool, UInt)]): Unit = {
-      val prefix = s"mbtbHitBranch_retained_$stage"
-      XSPerfAccumulate(prefix, Mux(s3Valid, PopCount(branches.map(_._1)), 0.U))
-      val bySource = branches.map { case (retained, source) =>
-        sources.getValidSeq(source, exclude = Set("Fallthrough")).map { case (name, selected) =>
-          (name, retained && selected)
-        }
-      }.transpose
-      XSPerfSeqAccumulate(
-        prefix,
-        s3Valid,
-        bySource.map(hits => (hits.head._1, true.B, PopCount(hits.map(_._2))))
-      )
-    }
-
     val takenHits = hitBranches.zip(s3_takenMask).map { case (hit, taken) => hit && taken }
     val numHitBranches = PopCount(hitBranches)
     XSPerfAccumulate("mbtbHitBranch_total", Mux(s3Valid, numHitBranches, 0.U))
@@ -1060,9 +1045,6 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
     XSPerfAccumulate("mbtbHitBranch_scFlippedTageToTaken", Mux(s3Valid, PopCount(scFlippedTageToTaken), 0.U))
     XSPerfAccumulate("mbtbHitBranch_scFlippedTageToNotTaken", Mux(s3Valid, PopCount(scFlippedTageToNotTaken), 0.U))
 
-    countSources("s1", BpuPredictionSource.Stage1, branchSources.map(_._1))
-    countSources("s2", BpuPredictionSource.Stage2, branchSources.map(_._2))
-    countSources("s3", BpuPredictionSource.Stage3, branchSources.map(_._3))
     directionSources.transpose.foreach { samples =>
       XSPerfAccumulate(s"mbtbHitBranch_direction_${samples.head._1}", Mux(s3Valid, PopCount(samples.map(_._2)), 0.U))
     }
@@ -1141,8 +1123,32 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
     def countSamples(name: String, samples: Seq[Bool]): Unit =
       XSPerfAccumulate(name, Mux(s3Valid, PopCount(samples), 0.U))
 
+    def filterByType(samples: Seq[Bool], mask: Seq[Bool]): Seq[Bool] =
+      samples.zip(mask).map { case (selected, inType) => selected && inType }
+
+    def countSources(stage: String, sources: EnumUInt, branches: Seq[(Bool, UInt)]): Unit = {
+      val bySource = branches.map { case (retained, source) =>
+        sources.getValidSeq(source, exclude = Set("Fallthrough")).map { case (name, selected) =>
+          (s"_$name", retained && selected)
+        }
+      }.transpose.map(hits => (hits.head._1, hits.map(_._2)))
+      val samplesBySuffix = ("", branches.map(_._1)) +: bySource
+      samplesBySuffix.foreach { case (suffix, samples) =>
+        countSamples(s"mbtbHitBranch_retained_$stage$suffix", samples)
+      }
+      // Split the same exclusive stage/source attribution by the S3 reference type.
+      branchTypes.foreach { case (kind, mask) =>
+        samplesBySuffix.foreach { case (suffix, samples) =>
+          countSamples(s"mbtbHitBranch_retained_${kind}_$stage$suffix", filterByType(samples, mask))
+        }
+      }
+    }
+
+    countSources("s1", BpuPredictionSource.Stage1, branchSources.map(_._1))
+    countSources("s2", BpuPredictionSource.Stage2, branchSources.map(_._2))
+    countSources("s3", BpuPredictionSource.Stage3, branchSources.map(_._3))
     branchTypes.foreach { case (kind, mask) =>
-      countSamples(s"mbtbHitBranch_type_${kind}_total", hitBranches.zip(mask).map { case (hit, inType) => hit && inType })
+      countSamples(s"mbtbHitBranch_type_${kind}_total", filterByType(hitBranches, mask))
     }
     comparisons.transpose.foreach { samples =>
       val predictor = samples.head._1
@@ -1289,22 +1295,23 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
     val s1Source   = s3_perfMeta.bpSource
     val s1UsesUras = s1Source.s1UbtbUras || s1Source.s1AbtbUras
 
-    XSPerfSeqAccumulate(
-      "finalTakenPred_target",
-      perf_finalTaken,
-      Seq(
-        "s1"        -> fromS1,
-        "s1_Ubtb"   -> (fromS1 && s1Source.s1Ubtb),
-        "s1_Abtb"   -> (fromS1 && !s1UsesUras && !s1Source.s1Ubtb),
-        "s1_Uras"   -> (fromS1 && s1UsesUras),
-        "s2"        -> fromS2,
-        "s2_Mbtb"   -> fromS2,
-        "s3"        -> fromS3,
-        "s3_Ras"    -> (fromS3 && s3_useRas),
-        "s3_ITTage" -> (fromS3 && !s3_useRas && s3_useIttage),
-        "s3_Mbtb"   -> (fromS3 && !s3_useRas && !s3_useIttage)
-      )
+    val targetSources = Seq(
+      "s1"        -> fromS1,
+      "s1_Ubtb"   -> (fromS1 && s1Source.s1Ubtb),
+      "s1_Abtb"   -> (fromS1 && !s1UsesUras && !s1Source.s1Ubtb),
+      "s1_Uras"   -> (fromS1 && s1UsesUras),
+      "s2"        -> fromS2,
+      "s2_Mbtb"   -> fromS2,
+      "s3"        -> fromS3,
+      "s3_Ras"    -> (fromS3 && s3_useRas),
+      "s3_ITTage" -> (fromS3 && !s3_useRas && s3_useIttage),
+      "s3_Mbtb"   -> (fromS3 && !s3_useRas && !s3_useIttage)
     )
+    XSPerfSeqAccumulate("finalTakenPred_target", perf_finalTaken, targetSources)
+
+    // Use the type of the taken prediction applied to the FTQ, not the type at the target's source stage.
+    val conditionalTaken = perf_finalTaken && perf_finalPrediction.attribute.isConditional
+    XSPerfSeqAccumulate("finalTakenPred_target_conditional", conditionalTaken, ("total" -> true.B) +: targetSources)
   }
 
   /* *** perf train *** */
