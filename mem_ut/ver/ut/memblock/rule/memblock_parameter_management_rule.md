@@ -145,6 +145,15 @@ mem_ut/ver/ut/memblock/cfg/memblock_compile_params.svh
 - `compile`、`rtl`、`batch_run` 通过 `ensure_user_compile_cfg_local` 在文件缺少时复制模板，禁止覆盖已有个人设置。绕过 Makefile 时必须先创建本地头。
 - 不建立 env cfg、`user_ctrl` 或 runtime plus 镜像；模块配置变化后必须重编。回归脚本使用 `--fcov`，并校验已有编译指纹中的总开关和本地配置摘要。
 
+局部模块 RM/check 编译开关：
+
+- 新增、调整或评审局部模块模型及其编译开关时，必须优先阅读 [RM 分析与构建规则](../../../../../AI_DOC/project_management/mem_ut_rm_analysis_build_rule.md)。
+- 每个局部模块使用一个 `MEMBLOCK_RM_<MODULE>_EN` 存在性宏，默认未定义；定义为 `0` 仍表示开启。
+- 宏在统一宏头登记，个人选择走 `cfg/user_compile_cfg.local.svh`，同步公共模板注释示例与参数管理说明；不覆盖已有个人设置。
+- 同一宏统一隔离 `sub_env/<module>_env` 下模型、monitor/interface、专属类型、白盒断言、bind，以及公共 env/package 中相应声明、创建和连接，不能只关闭报错或 runtime create。
+- 不建立 runtime plus、`user_ctrl` 或 env cfg 存在性镜像，不依赖功能覆盖率宏或 `fcov=on`；宏变化后必须重编。
+- 本条规定后续模块的登记要求，不表示已经添加任何具体模块宏或改动现有编译结构。
+
 当前 L2TLB 特例：
 
 - `MEMBLOCK_L2TLB_CONNECT_TAKEOVER_EN` 默认值为 1，表示 mem_ut 默认由 `L2TLB_agent` 接管 DTLB/L2TLB response 通路。

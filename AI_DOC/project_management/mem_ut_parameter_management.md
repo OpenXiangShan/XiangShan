@@ -247,6 +247,22 @@ mem_ut/ver/ut/memblock/cfg/memblock_compile_params.svh
 
 本地开启示例：在个人编译头加入 `` `define MEMBLOCK_FCOV_DTLB_EN ``，然后运行 `make eda_run tc=tc_sanity mode=fcov_local fcov=on`。回归脚本对应 `--compile --fcov`；`--coverage` 仍只控制代码覆盖率。本地宏变化必须重编，不能只改配置后直接运行旧 `simv`。详细目录和操作见 `mem_ut/ver/ut/memblock/env/fcov/README.md`。
 
+### 2.4.2 局部模块 RM/check 开关
+
+新增、调整或评审局部模块 RM/check 宏时，必须优先阅读 [RM 分析与构建规则](mem_ut_rm_analysis_build_rule.md)。
+
+每个新建局部模块使用一个 `MEMBLOCK_RM_<MODULE>_EN` 存在性宏，默认未定义。它控制
+`mem_ut/ver/ut/memblock/sub_env/<module>_env` 下的整套专属模型、monitor、interface、白盒检查、断言、bind，
+以及对应的 package 依赖、主 env 声明、构建、配置引用和连接；关闭时不能残留 DUT 内部层次引用或组件依赖。
+
+宏统一登记于 `cfg/memblock_compile_params.svh`，个人启用仍通过 ignored 的
+`cfg/user_compile_cfg.local.svh`；公共模板 `cfg/user_compile_cfg.local.default.svh` 仅添加注释示例，
+默认不定义。定义为 `0` 仍表示开启，关闭须取消定义；修改后必须重编。
+
+整套组件存在性不增加 env cfg、`user_ctrl` 或 runtime plus 镜像，不依赖 `MEMBLOCK_UT_FCOV` 或
+`fcov=on`。实际运行期行为配置按原分类管理，但不能绕过模块宏创建组件。
+这里仅登记后续建模的宏管理约定，不表示已经实现具体模块或宏。
+
 ### 2.5 L2TLB 参数当前分层
 
 V2 L2TLB responder 的结构参数与 runtime 行为参数必须分开管理：

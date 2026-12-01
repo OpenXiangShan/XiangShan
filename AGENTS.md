@@ -92,6 +92,18 @@ cd mem_ut/ver/ut/memblock/sim
 
 - [mem_ut_fcov_file_management_rule.md](AI_DOC/project_management/mem_ut_fcov_file_management_rule.md)
 
+当前 `mem_ut` 功能覆盖率建模分析准则为：
+
+- [mem_ut_functional_coverage_modeling_analysis_rule.md](AI_DOC/project_management/mem_ut_functional_coverage_modeling_analysis_rule.md)
+
+当前 `mem_ut` 特性拆分规则为：
+
+- [mem_ut_feature_decomposition_rule.md](AI_DOC/project_management/mem_ut_feature_decomposition_rule.md)
+
+当前分层 Scala 观测工程建立提示词与约束为：
+
+- [scala_cov_build_prompt.md](AI_DOC/project_management/scala_cov_build_prompt.md)
+
 当前 `AI_DOC` 文件分类管理规则文档为：
 
 - [ai_doc_file_management_rule.md](AI_DOC/project_management/ai_doc_file_management_rule.md)
@@ -103,6 +115,14 @@ cd mem_ut/ver/ut/memblock/sim
 当前 `mem_ut` 测试用例 CSV 清单管理规则为：
 
 - [mem_ut_testcase_csv_management_rule.md](AI_DOC/project_management/mem_ut_testcase_csv_management_rule.md)
+
+特性测试点拆解方式的非正式草案（未生效）为：
+
+- [feature_testpoint_decomposition_rule_draft_20261126.md](AI_DOC/project_management/feature_testpoint_decomposition_rule_draft_20261126.md)
+
+该入口仅登记待完善草案，不作为当前执行规则。仅当用户明确要求完善或试用该草案时，
+才优先阅读并在指定范围内参考；普通特性分析或测试点拆解任务不自动触发阅读或执行。
+试用或完善完成不代表正式生效，须待用户明确要求启用后再同步更新本文入口及草案状态。
 
 当前 `AI_DOC` buglist 缺陷记录与分析规则为：
 
@@ -124,6 +144,10 @@ cd mem_ut/ver/ut/memblock/sim
 当前 `mem_ut` 测试环境逻辑构建规则为：
 
 - [mem_ut_test_framework_logic_build_rule.md](AI_DOC/project_management/mem_ut_test_framework_logic_build_rule.md)
+
+当前 `mem_ut` RM 分析与构建规则为：
+
+- [mem_ut_rm_analysis_build_rule.md](AI_DOC/project_management/mem_ut_rm_analysis_build_rule.md)
 
 当前 `mem_ut` 测试框架 plan 生成、评审与正式整理规则为：
 
@@ -194,6 +218,22 @@ testcase preset 的 Makefile `cfg=` 入口、编译期宏参数或 connect-time 
 `AI_DOC/project_management/mem_ut_fcov_file_management_rule.md`。每个模块使用独立目录；首次添加时必须
 新建该模块目录并添加对应的编译期宏进行隔离，默认关闭，模型与 bind 使用一致的门控条件。
 
+后续拆解、归纳、合并或复查 `mem_ut` 功能特性树与分层测试点时，必须优先阅读
+`AI_DOC/project_management/mem_ut_feature_decomposition_rule.md`。
+特性层次按功能职责分解，不得仅因模块或观察接口不同，将同一功能拆成多个同级特性；同功能多边界
+作为观察信息关联，底层细分必须说明其与父功能的逻辑关系，功能场景与来源观察数量分开统计。
+该规则与功能覆盖率建模规则分别维护，不启用未生效的历史拆解草案。
+
+后续分析、设计、新增、修改或复查 `mem_ut` 功能覆盖率的 condition、仓、交叉、采样条件及
+时序辅助状态时，必须优先阅读
+`AI_DOC/project_management/mem_ut_functional_coverage_modeling_analysis_rule.md`。
+以测试点完整 condition 建仓，预期行为另行检查；多周期条件优先使用经双向等价核验的内部状态与当前事件，
+在覆盖语义、采样时机、事务归属和分类粒度一致的前提下优先采用简单逻辑。
+
+后续建立、扩展或复查独立 Scala cov 观测工程、分层观测封装或外部 RTL 生成入口时，
+必须优先阅读 `AI_DOC/project_management/scala_cov_build_prompt.md`，按模块层次组织观测，
+区分原功能等价与观测接线正确性，并遵循当前任务的代码修改授权范围。
+
 后续新增、移动、整理、归档或 review `AI_DOC` 下的设计文档、plan、review、flow、
 网页文档、分析文档或项目管理规则时，必须先阅读
 `AI_DOC/project_management/ai_doc_file_management_rule.md`。
@@ -248,6 +288,14 @@ sequence 主循环、monitor service loop、handler、adapter、scheduler 或公
 `AI_DOC/project_management/mem_ut_test_framework_logic_build_rule.md`。
 其中实现逻辑涉及函数的 plan/flow/review 描述必须先写抽象功能职责，再展开内部控制流；高频路径仍需遵守该规则中的
 prefix/cursor/map/queue 扫描边界要求。
+
+后续分析、设计、新增、扩展、重构或评审 `mem_ut` RM、scoreboard、checker、正确性断言，
+或针对新特性、历史 bug、上游 issue/修复加强 RM/check 时，必须优先阅读
+`AI_DOC/project_management/mem_ut_rm_analysis_build_rule.md`。
+优先判断能否在顶层抽象架构模型中建立检查；无法覆盖或重要的局部逻辑可构建局部模块抽象模型或白盒模型。
+新增局部模块统一放在 `mem_ut/ver/ut/memblock/sub_env/<module>_env`，每模块登记一个默认未定义的
+`MEMBLOCK_RM_<MODULE>_EN` 编译宏，统一隔离该模块全部模型、monitor、interface、断言、bind、构建和连接。
+抽象模型按事务关系比较，不逐拍复刻 RTL；用例触发缺口和 check 缺口必须分别说明。
 
 后续生成、修改、重构或评审 `AI_DOC/plan/test_framework/plan` 下的 mem_ut 测试框架 plan，
 包括只生成 plan、不 coding 的任务，必须先阅读

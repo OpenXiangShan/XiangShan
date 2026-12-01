@@ -6,6 +6,10 @@
 
 本规则管理模块目录、文件归属及编译期宏隔离。参数归属同时遵循 [memblock 参数管理规则](../../mem_ut/ver/ut/memblock/rule/memblock_parameter_management_rule.md) 和 [参数分类管理说明](mem_ut_parameter_management.md)；本地配置入口遵循 [cfg 添加规则](../../mem_ut/ver/ut/memblock/rule/memblock_cfg_add_rule.md)。涉及源码修改时仍须满足 [代码修改授权规则](code_modification_authorization_rule.md)。
 
+分析或调整测试点 condition、仓、交叉、采样条件及必要时序状态时，还必须优先阅读
+[功能覆盖率建模分析准则](mem_ut_functional_coverage_modeling_analysis_rule.md)，按完整 condition 建仓，
+明确时序条件转换的双向等价依据，并在语义一致的前提下优先选择简单逻辑。
+
 本文仓库内完整路径以 XiangShan 仓库根目录为基准；下文的 `env/`、`cfg/`、`tb/` 和 `sim/` 以 `mem_ut/ver/ut/memblock` 为基准。
 
 ## 2. 每个模块使用独立目录
