@@ -568,6 +568,7 @@ def test_icache_agent_fault_injection_obeys_tilelink_contract(
     agent.inject_response_fault_at(_BASE + 8, **fault)
 
     interface.a_valid.value = 1
+    interface.a_ready.value = 1
     interface.a_bits_source.value = 2
     interface.a_bits_address.value = _BASE
     agent.on_clock_edge(10, monitor.capture_icache_request(10))
@@ -595,6 +596,7 @@ def test_icache_agent_fault_injection_can_select_one_refill_beat(beat) -> None:
     agent.inject_response_fault_at(_BASE, corrupt=1, beat=beat)
 
     interface.a_valid.value = 1
+    interface.a_ready.value = 1
     interface.a_bits_source.value = 2
     interface.a_bits_address.value = _BASE
     agent.on_clock_edge(10, monitor.capture_icache_request(10))

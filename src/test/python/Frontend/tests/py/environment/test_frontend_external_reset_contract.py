@@ -49,6 +49,12 @@ def test_reset_discards_external_responses_and_pauses_ptw_checkers(monkeypatch):
     assert checked == []
 
     dut.reset.value = 0
+    env.uncache_if.a_ready.value = 1
+    env.uncache_if.a_valid.value = 1
+    env.uncache_if.a_bits_address.value = 0x80000000
+    env.ptw_if.req_0_ready.value = 1
+    env.ptw_if.req_0_valid.value = 1
+    env.ptw_if.req_0_bits_vpn.value = 0x80000
     env._on_clock_edge(102)
     assert checked == [("ppn", 102), ("input", 102)]
     assert env.uncache_agent.req_count == env.ptw_agent.req_count == 1
