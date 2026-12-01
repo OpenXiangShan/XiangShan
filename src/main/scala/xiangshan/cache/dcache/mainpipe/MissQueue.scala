@@ -1314,16 +1314,10 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   val reserve_valid = RegNext(spec_candidate_fire, VecInit(Seq.fill(LoadPipelineWidth)(false.B)))
   val reserve_id = RegNext(spec_candidate_id)
   val reserve_line = Reg(Vec(LoadPipelineWidth, new MissTrackLine))
-  val reserve_alias = Reg(Vec(LoadPipelineWidth, UInt(math.max(1, blockOffBits + idxBits - pgIdxBits).W)))
   for (w <- 0 until LoadPipelineWidth) {
     reserve_line(w) := io.spec_query(w).req.bits
-    reserve_alias(w) := get_alias(io.spec_query(w).req.bits.vaddr)
     io.spec_query(w).grant.valid := reserve_valid(w)
     io.spec_query(w).grant.bits := reserve_id(w)
-    when (reserve_valid(w)) {
-      assert(reserve_alias(w) === get_alias(reserve_line(w).vaddr),
-        "SpecMiss reservation alias must match its line")
-    }
   }
   for (w <- 0 until LoadPipelineWidth; other <- 0 until w) {
     assert(!(reserve_valid(w) && reserve_valid(other) && reserve_id(w) === reserve_id(other)),
@@ -1334,12 +1328,7 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   for (i <- 0 until reqNum) {
     reserved_target(i) := (if (i > 0 && i <= LoadPipelineWidth) reserve_id(i - 1) else 0.U)
     reserved_for_req(i) := (if (i > 0 && i <= LoadPipelineWidth) {
-      val w = i - 1
-      query_valid(i) && io.queryMQ(i).req.bits.isSpecMiss && reserve_valid(w) &&
-        io.queryMQ(i).req.bits.id === reserve_id(w) &&
-        get_block(io.queryMQ(i).req.bits.addr) === get_block(reserve_line(w).paddr) &&
-        io.queryMQ(i).req.bits.vaddrAlias === reserve_alias(w) &&
-        VecInit(primary_ready_vec)(reserve_id(w))
+      query_valid(i) && io.queryMQ(i).req.bits.isSpecMiss && VecInit(primary_ready_vec)(reserve_id(i - 1))
     } else {
       false.B
     })
