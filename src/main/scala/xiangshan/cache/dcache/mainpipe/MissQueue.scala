@@ -633,12 +633,9 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     io.match_signals_vec(i).merge_load := signals_vec(i).merge_load && req_valid
   }
 
-  // for perf use
-  val secondary_fired = RegInit(false.B)
-
   io.prefetch_occupied := req_valid && prefetch
-  io.perf_pending_prefetch := req_valid && prefetch && !secondary_fired
-  io.perf_pending_normal   := req_valid && (!prefetch || secondary_fired)
+  io.perf_pending_prefetch := req_valid && prefetch
+  io.perf_pending_normal   := req_valid && !prefetch
 
   io.rob_head_query.resp   := io.rob_head_query.hit(req.vaddr) && req_valid
 
@@ -693,7 +690,6 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     corrupt := false.B
     prefetch := input_req_is_prefetch
     access := false.B
-    secondary_fired := false.B
 
     refill_start_time := GTimer()
   }
@@ -747,7 +743,6 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     when (!input_req_is_prefetch) {
       access := true.B // when merge non-prefetch req, set access bit
     }
-    secondary_fired := true.B
   }
 
   when (io.mem_acquire.fire) {
@@ -946,7 +941,7 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   // trigger prefetch
   io.mem_acquire.bits.user.lift(PrefetchKey).foreach(_ := Mux(io.l2_pf_store_only, req.isFromStore, true.B))
   // req source
-  when(prefetch && !secondary_fired) {
+  when(prefetch) {
     io.mem_acquire.bits.user.lift(ReqSourceKey).foreach(_ := MemReqSource.L1DataPrefetch.id.U)
   }.otherwise {
     when(req.isFromStore) {
@@ -1545,8 +1540,8 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   for (i <- 0 until reqNum) {
     when (query_fire(i)) {
       parallel_pipe_regs(i).req := io.queryMQ(i).req.bits
-      parallel_pipe_regs(i).alloc := allocValid(i) && notCancel(i)
-      parallel_pipe_regs(i).merge := mergeValid(i) && notCancel(i)
+      parallel_pipe_regs(i).alloc := allocValid(i)
+      parallel_pipe_regs(i).merge := mergeValid(i)
       parallel_pipe_regs(i).mshr_id := targetMshrId(i)
       acquire_owned_by_fabric(i) := (if (i > 0 && i <= LoadPipelineWidth) {
         io.spec_fabric.committed(i - 1)
