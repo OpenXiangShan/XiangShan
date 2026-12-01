@@ -432,6 +432,24 @@ case class ZhuJiangConfig(size: String, ways: Int = 16) extends Config((site, he
     ))
 })
 
+// Keep load PCs available to L2 Hermes in every experiment, including the baseline.
+class PrefetchComparisonConfig(n: Int = 2) extends Config(
+  L2CacheConfig("2MB", inclusive = true, banks = 4, tp = false, enablePC = true)
+    ++ new DefaultConfig(n)
+)
+
+// Reduce only LLC capacity; SF coverage and transaction resources stay at full capacity.
+class PrefetchComparison16MiBConfig(n: Int = 2) extends Config(
+  ZhuJiangConfig("16MB", ways = 16) ++ new PrefetchComparisonConfig(n)
+)
+
+// Halve shared cache capacity, SF coverage and SN credits while retaining HN execution resources.
+class ZhuJiangHalfCapacityConfig(n: Int = 2) extends Config(
+  new Config((_, _, up) => {
+    case SoCParamsKey => up(SoCParamsKey).copy(ZhuJiangHalfCapacity = true)
+  }) ++ new PrefetchComparisonConfig(n)
+)
+
 class WithL3DebugConfig extends Config(
   OpenLLCConfig("256KB") ++ L2CacheConfig("64KB")
 )

@@ -14,8 +14,13 @@ object ZhuJiangNoCTopology {
   }
 
   def apply(numCores: Int, base: ZJParameters, cfgAxiDataBits: Int): ZJParameters = {
+    apply(numCores, base, cfgAxiDataBits, halfCapacity = false)
+  }
+
+  def apply(numCores: Int, base: ZJParameters, cfgAxiDataBits: Int, halfCapacity: Boolean): ZJParameters = {
     require(numCores == 1 || numCores == 2, "ZhuJiang system config currently supports one or two cores")
-    base.copy(
+    require(!halfCapacity || numCores == 2, "Half capacity requires the two-core topology")
+    val full = base.copy(
       nodeNidBits = 8,
       Y = base.Y.max(4),
       nodeAidBits = 3,
@@ -23,6 +28,27 @@ object ZhuJiangNoCTopology {
       nodeParams = if (numCores == 1) singleCoreNodeParams else dualCoreNodeParams,
       tfbParams = None
     )
+    if (!halfCapacity) {
+      full
+    } else {
+      val fullHn = full.djParams
+      require(full.cacheSizeInB % 2 == 0 && fullHn.llcSizeInB % 2 == 0 && fullHn.sfSizeInB % 2 == 0)
+      val nodes = full.nodeParams.map { node =>
+        if (node.nodeType == NodeType.S) {
+          node.copy(axiDevParams = node.axiDevParams.map { device =>
+            require(device.outstanding % 2 == 0 && device.outstanding / 2 >= device.hermesOutstanding)
+            device.copy(outstanding = device.outstanding / 2)
+          })
+        } else {
+          node
+        }
+      }
+      full.copy(
+        cacheSizeInB = full.cacheSizeInB / 2,
+        nodeParams = nodes,
+        djParamsOpt = Some(fullHn.copy(llcSizeInB = fullHn.llcSizeInB / 2, sfSizeInB = fullHn.sfSizeInB / 2))
+      )
+    }
   }
 
   private def singleCoreNodeParams: Seq[NodeParam] = Seq(

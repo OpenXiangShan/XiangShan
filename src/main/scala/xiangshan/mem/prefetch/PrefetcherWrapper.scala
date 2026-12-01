@@ -129,7 +129,7 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
 
   val hermesL1 = Module(new HermesL1)
   val hermesL1Enable = Constantin.createRecord(
-    s"hermesL1Enable$hartId", initValue = 1
+    s"hermesL1Enable$hartId", initValue = 0
   )
   hermesL1.io.enable := l1D_pf_enable && hermesL1Enable.orR
   hermesL1.io.train := io.trainSource.s3_load
@@ -171,7 +171,7 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
   // request tier, and a full L2 prefetch queue bumps the busy tier to the
   // >90% band. A blocked request is acknowledged and dropped fast instead
   // of being held head-of-line.
-  val l1pfThrottleEn = Constantin.createRecord(s"l1pf_confThrottle$hartId", initValue = 1)
+  val l1pfThrottleEn = Constantin.createRecord(s"l1pf_confThrottle$hartId", initValue = 0)
   val l1pfMinTierPacked = Constantin.createRecord(s"l1pf_confMinTier$hartId", initValue = 2256)
   val l1BusyTier = Mux(io.pfCtrlFromTile.l2PfqBusy, 3.U, io.l2_fdbk_pf_ctrl.nocTier)
   def l1PfAdmit(pfConf: UInt): Bool =

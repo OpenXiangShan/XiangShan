@@ -43,22 +43,25 @@ import xiangshan.XSModule
  * @param nameSuffix Suffix of name, used for clearer logging
 */
 class WriteBuffer[T <: WriteReqBundle](
-    gen:        T,
-    numEntries: Int = 1,
-    numPorts:   Int = 1,
-    numWays:    Int = 1,
-    hasCnt:     Boolean = false,
-    hasWayMask: Boolean = false,
-    hasFlush:   Boolean = false,
-    nameSuffix: String = ""
+    gen:           T,
+    numEntries:    Int = 1,
+    numPorts:      Int = 1,
+    numWays:       Int = 1,
+    hasCnt:        Boolean = false,
+    hasWayMask:    Boolean = false,
+    hasFlush:      Boolean = false,
+    nameSuffix:    String = "",
+    hasReadBypass: Boolean = false
 )(implicit p: Parameters) extends XSModule {
   require(numEntries >= 0)
   require(numPorts >= 1)
   require(numPorts <= numEntries)
   class WriteBufferIO extends Bundle {
-    val write: Vec[ValidIO[T]]     = Vec(numPorts, Flipped(Valid(gen)))
-    val read:  Vec[DecoupledIO[T]] = Vec(numPorts, DecoupledIO(gen))
-    val full:  Vec[Bool]           = Output(Vec(numPorts, Bool()))
+    val write:      Vec[ValidIO[T]]         = Vec(numPorts, Flipped(Valid(gen)))
+    val read:       Vec[DecoupledIO[T]]     = Vec(numPorts, DecoupledIO(gen))
+    val lookupSet:  Option[UInt]            = Option.when(hasReadBypass)(Input(UInt(gen.setIdx.getWidth.W)))
+    val lookupResp: Option[Vec[ValidIO[T]]] = Option.when(hasReadBypass)(Output(Vec(numPorts, Valid(gen))))
+    val full:       Vec[Bool]               = Output(Vec(numPorts, Bool()))
     // A full miss overwrites a pending dirty entry.
     val overwrite: Vec[Bool]         = Output(Vec(numPorts, Bool()))
     val takenMask: Option[Vec[Bool]] = Option.when(hasCnt)(Vec(numPorts, Input(Bool())))
@@ -142,7 +145,7 @@ class WriteBuffer[T <: WriteReqBundle](
       writePortValid(i) && writePortValid(j) && writePortBits(i).setIdx === writePortBits(j).setIdx &&
         writePortBits(i).tag.getOrElse(0.U) === writePortBits(j).tag.getOrElse(0.U)
     XSError(
-      writeSameEntry,
+      writeSameEntry && (!hasReadBypass).B,
       f"WriteBuffer cannot write same data simultaneously, WriteBuffer_$nameSuffix port$i and $j violated"
     )
   }
@@ -160,9 +163,13 @@ class WriteBuffer[T <: WriteReqBundle](
     // maintain hitMask for each write port
     val hitMask = VecInit.fill(numPorts)(VecInit.fill(numEntries)(false.B))
     for (p <- 0 until numPorts; e <- 0 until numEntries) {
-      hitMask(p)(e) := writeValid && shadowValid(p)(e) &&
-        writePortBits(portIdx).setIdx === entries(p)(e).setIdx &&
+      val sameIdentity = if (hasReadBypass) {
+        (p == portIdx).B
+      } else {
         writePortBits(portIdx).tag.getOrElse(0.U) === entries(p)(e).tag.getOrElse(0.U)
+      }
+      hitMask(p)(e) := writeValid && shadowValid(p)(e) &&
+        writePortBits(portIdx).setIdx === entries(p)(e).setIdx && sameIdentity
     }
     // each write port can only hit at most one entry
     XSError(
@@ -213,7 +220,9 @@ class WriteBuffer[T <: WriteReqBundle](
         }.elsewhen(hitWritten) {
           val entryCompareBits  = entries(rowIdx)(hitIdx).compareBits
           val mergedCompareBits = mergedEntry.compareBits
-          val entryChange = if (entryCompareBits.isDefined) {
+          val entryChange = if (hasReadBypass) {
+            entries(rowIdx)(hitIdx).asUInt =/= mergedEntry.asUInt
+          } else if (entryCompareBits.isDefined) {
             entryCompareBits.get =/= mergedCompareBits.get
           } else { entries(rowIdx)(hitIdx).asUInt =/= mergedEntry.asUInt }
           when(entryChange) {
@@ -282,6 +291,18 @@ class WriteBuffer[T <: WriteReqBundle](
       0,
       numEntries
     )
+  }
+
+  if (hasReadBypass) {
+    // Each row belongs to one physical way; newer writes supersede its set.
+    for (port <- 0 until numPorts) {
+      val hits = VecInit((0 until numEntries).map { entry =>
+        nextShadowValid(port)(entry) && nextEntries(port)(entry).setIdx === io.lookupSet.get
+      })
+      io.lookupResp.get(port).valid := hits.asUInt.orR
+      io.lookupResp.get(port).bits  := Mux1H(hits, nextEntries(port))
+      XSError(PopCount(hits) > 1.U, "WriteBuffer bypass has duplicate physical set/way entries")
+    }
   }
 
   dirty       := nextDirty

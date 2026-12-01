@@ -127,7 +127,9 @@ class L2TopInlined()(implicit p: Parameters) extends LazyModule
           sliceCoherentClientMap = sliceCoherentClientMap
         )
         if (isZhuJiang) {
-          val island = ZhuJiangNoCTopology(NumCores, soc.ZhuJiangParams, L3OuterBusWidth).island
+          val island = ZhuJiangNoCTopology(
+            NumCores, soc.ZhuJiangParams, L3OuterBusWidth, soc.ZhuJiangHalfCapacity
+          ).island
           l2Params.copy(
             hnNodeIds = island.filter(_.nodeType == NodeType.HF).map(_.nodeId),
             snNodeIds = island.filter(_.nodeType == NodeType.S).map(_.nodeId)

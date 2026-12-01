@@ -84,6 +84,7 @@ case class SoCParameters
   LLC: LLCType.Value = LLCType.OpenLLC,
   OpenLLCParamsOpt: Option[OpenLLCParam] = None,
   ZhuJiangParams: ZJParameters = ZJParameters(),
+  ZhuJiangHalfCapacity: Boolean = false,
   XSTopPrefix: Option[String] = None,
   NodeIDWidthList: Map[String, Int] = Map(
     "B" -> 7,

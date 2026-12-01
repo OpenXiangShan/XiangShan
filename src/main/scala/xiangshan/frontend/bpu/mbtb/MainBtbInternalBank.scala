@@ -22,6 +22,7 @@ import utility.XSPerfAccumulate
 import utility.sram.SRAMTemplate
 import xiangshan.frontend.bpu.SaturateCounter
 import xiangshan.frontend.bpu.WriteBuffer
+import xiangshan.frontend.bpu.WriteReqBundle
 
 class MainBtbInternalBank(
     alignIdx: Int,
@@ -122,7 +123,8 @@ class MainBtbInternalBank(
     new MainBtbEntrySramWriteReq,
     numEntries = WriteBufferSize,
     numPorts = NumWay,
-    nameSuffix = s"mbtbEntryAlign${alignIdx}_Bank${bankIdx}"
+    nameSuffix = s"mbtbEntryAlign${alignIdx}_Bank${bankIdx}",
+    hasReadBypass = true
   ))
 
   private val counterWriteBuffer = Module(new Queue(
@@ -130,6 +132,19 @@ class MainBtbInternalBank(
     WriteBufferSize,
     pipe = true,
     flow = true
+  ))
+
+  class CounterBypassReq extends WriteReqBundle {
+    val setIdx: UInt = UInt(SetIdxLen.W)
+    val value:  UInt = UInt(TakenCounter.width.W)
+  }
+
+  private val counterBypass = Module(new WriteBuffer(
+    new CounterBypassReq,
+    numEntries = WriteBufferSize,
+    numPorts = NumWay,
+    nameSuffix = s"mbtbCounterBypassAlign${alignIdx}_Bank${bankIdx}",
+    hasReadBypass = true
   ))
 
   io.sramResetDone := entrySrams.map(_.io.resetDone).reduce(_ && _) && counterSram.io.resetDone
@@ -141,8 +156,18 @@ class MainBtbInternalBank(
     sram.io.r.req.bits.setIdx := read.req.bits.setIdx
   }
   // each entry sram template has 1 way, so here we only read data.head
-  read.resp.entries  := VecInit(entrySrams.map(_.io.r.resp.data.head))
-  read.resp.counters := counterSram.io.r.resp.data
+  entryWriteBuffer.io.lookupSet.get := read.req.bits.setIdx
+  counterBypass.io.lookupSet.get    := read.req.bits.setIdx
+  for (way <- 0 until NumWay) {
+    val entryForward   = entryWriteBuffer.io.lookupResp.get(way)
+    val counterForward = counterBypass.io.lookupResp.get(way)
+    val entryHit       = RegEnable(entryForward.valid, false.B, read.req.valid)
+    val entry          = RegEnable(entryForward.bits.entry, read.req.valid)
+    val counterHit     = RegEnable(counterForward.valid, false.B, read.req.valid)
+    val counter        = RegEnable(counterForward.bits.value, read.req.valid)
+    read.resp.entries(way)        := Mux(entryHit, entry, entrySrams(way).io.r.resp.data.head)
+    read.resp.counters(way).value := Mux(counterHit, counter, counterSram.io.r.resp.data(way).value)
+  }
 
   /* *** writeBuffer -> sram *** */
   // entry
@@ -193,6 +218,15 @@ class MainBtbInternalBank(
   counterWriteBuffer.io.enq.bits.setIdx   := writeCounter.req.bits.setIdx
   counterWriteBuffer.io.enq.bits.wayMask  := writeCounter.req.bits.wayMask
   counterWriteBuffer.io.enq.bits.counters := writeCounter.req.bits.counters
+
+  // Preserve the latest trained direction even when the SRAM write queue is busy.
+  for (way <- 0 until NumWay) {
+    val valid = writeCounter.req.valid && writeCounter.req.bits.wayMask(way)
+    counterBypass.io.write(way).valid       := RegNext(valid, false.B)
+    counterBypass.io.write(way).bits.setIdx := RegEnable(writeCounter.req.bits.setIdx, valid)
+    counterBypass.io.write(way).bits.value  := RegEnable(writeCounter.req.bits.counters(way).value, valid)
+    counterBypass.io.read(way).ready        := true.B
+  }
 
   private val perfEntryOverwrite = entryWriteBuffer.io.overwrite.reduce(_ || _)
 

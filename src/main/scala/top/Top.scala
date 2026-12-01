@@ -240,7 +240,9 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
     }
   }
 
-  private val zhujiangNocConfig = Option.when(isZhuJiang)(ZhuJiangNoCTopology(NumCores, soc.ZhuJiangParams, L3OuterBusWidth))
+  private val zhujiangNocConfig = Option.when(isZhuJiang)(ZhuJiangNoCTopology(
+    NumCores, soc.ZhuJiangParams, L3OuterBusWidth, soc.ZhuJiangHalfCapacity
+  ))
   private val zhujiangCfgNodes = zhujiangNocConfig
     .map(_.island.filter(_.nodeType == xijiang.NodeType.HI))
     .getOrElse(Seq.empty)
@@ -347,7 +349,9 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
     }
     memory.viewAs[AXI4Bundle] <> misc.memory.elements.head._2
     val zhujiangParams = p.alterPartial {
-      case ZJParametersKey => ZhuJiangNoCTopology(NumCores, soc.ZhuJiangParams, L3OuterBusWidth)
+      case ZJParametersKey => ZhuJiangNoCTopology(
+        NumCores, soc.ZhuJiangParams, L3OuterBusWidth, soc.ZhuJiangHalfCapacity
+      )
       case ZJPerfBackendKey => XiangShanUtilityPerfBackend
       case HardwareAssertionKey => HwaParams(enable = false)
       case ZJLogUtilsOptionsKey => ZJLogUtilsOptions(
