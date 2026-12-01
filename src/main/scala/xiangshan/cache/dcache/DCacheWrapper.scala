@@ -1494,8 +1494,6 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
     // the old occupant; installation of the new line is handled independently.
     misstrack.io.invalidate.valid := tagWrite.fire ||
       (metaWrite.fire && !metaWrite.bits.meta.coh.isValid())
-    // Both payloads are the same s3_idx/s3_way_en even when a port is not valid.
-    // Avoid putting the late write handshake on the invalidate payload mux.
     misstrack.io.invalidate.bits.idx := metaWrite.bits.idx
     misstrack.io.invalidate.bits.way := metaWrite.bits.way_en
     // Error reports can arrive after the s2 training observation. Conservatively

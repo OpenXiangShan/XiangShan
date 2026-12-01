@@ -141,8 +141,7 @@ class MissTrack(implicit p: Parameters) extends DCacheModule {
   val invalidated = Wire(Vec(cfg.missTrackEntries, Bool()))
   for (i <- 0 until cfg.missTrackEntries) {
     val e = entries(i)
-    invalidated(i) := e.valid && io.invalidate.valid &&
-      io.invalidate.bits.idx === e.idx && io.invalidate.bits.way(e.way_index)
+    invalidated(i) := e.valid && overlaps(e.idx, UIntToOH(e.way_index, nWays), io.invalidate)
     when (invalidated(i)) { maintained(i).valid := false.B }
     // Canonical events matching this entry are already mutually exclusive.
     val updates = canonicalEvents.indices.map(j => canonicalEvents(j).valid && eventMatches(j)(i))
