@@ -1380,15 +1380,9 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     }
   }
 
-  // Extract "count before" (shift right by 1)
-  val free_count_before = WireInit(VecInit(Seq.fill(cfg.nMissEntries)(0.U(log2Up(cfg.nMissEntries + 1).W))))
-  for (e <- 0 until cfg.nMissEntries) {
-    if (e == 0) {
-      free_count_before(0) := 0.U
-    } else {
-      free_count_before(e) := ps_stage(num_stages)(e - 1)
-    }
-  }
+  // Count free entries strictly before each entry.
+  val prefix = ps_stage(num_stages)
+  val free_count_before = VecInit(0.U +: prefix.dropRight(1))
 
   // Build the free entry list using one-hot encoding
   val free_entry_onehot = WireInit(VecInit(Seq.fill(cfg.nMissEntries)(VecInit(Seq.fill(cfg.nMissEntries)(false.B)))))
