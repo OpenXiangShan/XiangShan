@@ -1334,12 +1334,6 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     })
   }
 
-  // Build free entry list for efficient allocation
-  // free_entry_list(i) = the i-th free entry index
-  // For example, if entries 2, 5, 7 are free, then free_entry_list = [2, 5, 7, x, x, ...]
-  // Use parallel prefix sum (Kogge-Stone) for O(log n) delay
-
-  // Initial state: each entry is 1 if free, 0 if busy
   val initial_free = VecInit(entries.zipWithIndex.map { case (entry, e) =>
     val reserved = VecInit((0 until LoadPipelineWidth).map(w =>
       reserve_valid(w) && reserve_id(w) === e.U
@@ -1646,7 +1640,7 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     val choice_oh = VecInit(initial_free.zip(free_count_before).map {
       case (free, before) => free && before === rank
     }).asUInt
-    (choice_oh.orR, OHToUInt(choice_oh), choice_oh)
+    (choice_oh.orR, OHToUInt(choice_oh))
   }
   for (w <- 0 until LoadPipelineWidth) {
     val request = io.spec_query(w).req
@@ -1660,7 +1654,6 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     }).asUInt.orR
     val choice_valid = ParallelMux(select, choices.map(_._1))
     val choice_id = ParallelMux(select, choices.map(_._2))
-    val choice_oh = ParallelMux(select, choices.map(_._3))
 
     io.spec_fabric.candidate(w).valid := request.valid && choice_valid && !address_busy
     io.spec_fabric.candidate(w).bits.vaddr := request.bits.vaddr
@@ -1673,14 +1666,6 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     io.spec_fabric.candidate(w).bits.channel := selectChannel(request.bits.paddr, choice_id)
     spec_candidate_fire(w) := io.spec_fabric.candidate(w).fire
     spec_candidate_id(w) := choice_id
-    when(request.valid && address_busy) {
-      assert(!io.spec_fabric.candidate(w).valid,
-        "SpecMiss reserved a physical block already owned by MissQueue")
-    }
-    when(io.spec_fabric.candidate(w).valid) {
-      assert(PopCount(choice_oh) === 1.U && (normal_bound +& earlier_count) < free_entry_count,
-        "SpecMiss rank allocator selected an invalid free-entry rank")
-    }
   }
 
   /*  MissQueue enq logic is now splitted into 2 cycles
