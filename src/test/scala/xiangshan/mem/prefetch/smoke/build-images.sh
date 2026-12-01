@@ -28,6 +28,7 @@ done
 assemble FP_PRODUCER lldp-dependency rv64imafd_zicsr -DFP_PRODUCER
 assemble lldp-spatial lldp-spatial rv64im_zicsr_zicbom
 assemble lldp-spatial-address lldp-spatial-address rv64im_zicsr_zicbom
+assemble lldp-cold-chain lldp-cold-chain rv64im_zicsr_zicbom
 assemble tp-replay tp-replay rv64im_zicsr
 assemble tp-replay-cold tp-replay rv64im_zicsr_zicbom -DTP_COLD_TARGETS
 assemble tp-full tp-replay rv64im_zicsr_zicbom -DTP_COLD_TARGETS -DTP_FULL_POOL

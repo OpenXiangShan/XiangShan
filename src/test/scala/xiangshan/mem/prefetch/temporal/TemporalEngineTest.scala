@@ -40,12 +40,6 @@ class TemporalEngineTest extends AnyFlatSpec with ChiselScalatestTester {
       }
 
       def observe(i: Int, offset: Int): Unit = {
-        var waited = 0
-        while (!load.ready.peek().litToBoolean && waited < 96) {
-          step()
-          waited += 1
-        }
-        load.ready.expect(true.B)
         sample = i
         load.bits.pc.poke(0x1002.U)
         load.bits.context.poke(3.U)
@@ -53,6 +47,12 @@ class TemporalEngineTest extends AnyFlatSpec with ChiselScalatestTester {
         load.bits.target.line.poke((512 + offset).U)
         load.bits.target.alias.poke((offset % 4).U)
         load.valid.poke(true.B)
+        var waited = 0
+        while (!load.ready.peek().litToBoolean && waited < 96) {
+          step()
+          waited += 1
+        }
+        load.ready.expect(true.B)
         step()
         load.valid.poke(false.B)
       }

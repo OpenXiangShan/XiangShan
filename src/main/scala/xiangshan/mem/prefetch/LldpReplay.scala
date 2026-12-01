@@ -9,20 +9,21 @@ private[xiangshan] object LldpReplayOp extends ChiselEnum {
 
 private[xiangshan] class LldpReplayStep extends Bundle {
   val op = LldpReplayOp()
-  val immediate = SInt(12.W)
+  val immediate = SInt(LldpPolicy.ImmediateBits.W)
   val word = Bool()
 }
 
 private[xiangshan] class LldpReplayDescriptor extends Bundle {
   // 0: dependency only. 1..3: loaded value plus zero to two operations.
-  val length = UInt(2.W)
+  val length = UInt(LldpPolicy.DescriptorLengthBits.W)
   val steps = Vec(2, new LldpReplayStep)
-  val displacement = SInt(12.W)
+  val displacement = SInt(LldpPolicy.ImmediateBits.W)
 }
 
 /** Performs LLDP value replay after the producer bytes have been selected from the returned data. */
 private[prefetch] class LldpReplay(sourceBits: Int) extends Module {
   val io = IO(new Bundle {
+    val clear = Input(Bool())
     val input = Flipped(Decoupled(new Bundle {
       val bytes = UInt(64.W)
       val size = UInt(2.W)
@@ -37,13 +38,6 @@ private[prefetch] class LldpReplay(sourceBits: Int) extends Module {
     })
   })
 
-  private val idle :: execute :: send :: Nil = Enum(3)
-  private val state = RegInit(idle)
-  private val value = Reg(UInt(64.W))
-  private val descriptor = Reg(new LldpReplayDescriptor)
-  private val source = Reg(UInt(sourceBits.W))
-  private val stepIndex = Reg(Bool())
-
   private def extend(word: UInt, bits: Int, signed: Bool): UInt =
     Cat(Fill(64 - bits, signed && word(bits - 1)), word(bits - 1, 0))
 
@@ -53,21 +47,7 @@ private[prefetch] class LldpReplay(sourceBits: Int) extends Module {
     }
   )
 
-  io.input.ready := state === idle
-  io.output.valid := state === send
-  io.output.bits.vaddr := value + descriptor.displacement.pad(64).asUInt
-  io.output.bits.source := source
-
-  when(io.input.fire && io.input.bits.descriptor.length =/= 0.U && !io.input.bits.floating) {
-    value := loaded
-    descriptor := io.input.bits.descriptor
-    source := io.input.bits.source
-    stepIndex := false.B
-    state := Mux(io.input.bits.descriptor.length === 1.U, send, execute)
-  }
-
-  when(state === execute) {
-    val step = descriptor.steps(stepIndex)
+  private def execute(value: UInt, step: LldpReplayStep): UInt = {
     val operand = Mux(step.word, value(31, 0).pad(64), value)
     val signedOperand = Mux(step.word, value(31, 0).asSInt.pad(64), value.asSInt)
     val immediate = step.immediate.pad(64).asUInt
@@ -83,14 +63,39 @@ private[prefetch] class LldpReplay(sourceBits: Int) extends Module {
         LldpReplayOp.Xor.asUInt -> (operand ^ immediate)
       )
     )
-    value := Mux(step.word, extend(result, 32, true.B), result)
-    when(stepIndex || descriptor.length === 2.U) {
-      state := send
-    }
-    stepIndex := true.B
+    Mux(step.word, extend(result, 32, true.B), result)
   }
 
-  when(io.output.fire) {
-    state := idle
-  }
+  // Each optional arithmetic operation has its own elastic stage. Keep its
+  // descriptor and owner with the value through bubbles and output stalls.
+  private val s1_nextValid = Wire(Bool())
+  private val s2_nextValid = Wire(Bool())
+  private val s3_nextValid = Wire(Bool())
+  private val s1_valid = RegNext(s1_nextValid, false.B)
+  private val s2_valid = RegNext(s2_nextValid, false.B)
+  private val s3_valid = RegNext(s3_nextValid, false.B)
+  private val s3_ready = !s3_valid || io.output.ready
+  private val s2_ready = !s2_valid || s3_ready
+  private val s1_ready = !s1_valid || s2_ready
+  io.input.ready := s1_ready && !io.clear
+  private val accept = io.input.fire && io.input.bits.descriptor.length.orR && !io.input.bits.floating
+  s1_nextValid := !io.clear && (accept || (s1_valid && !s2_ready))
+  s2_nextValid := !io.clear && ((s1_valid && s2_ready) || (s2_valid && !s3_ready))
+  s3_nextValid := !io.clear && ((s2_valid && s3_ready) || (s3_valid && !io.output.ready))
+
+  private val s1_value = RegEnable(loaded, accept)
+  private val s1_descriptor = RegEnable(io.input.bits.descriptor, accept)
+  private val s1_source = RegEnable(io.input.bits.source, accept)
+  private val s1_fire = s1_valid && s2_ready
+  private val s2_value = RegEnable(Mux(s1_descriptor.length >= 2.U,
+    execute(s1_value, s1_descriptor.steps(0)), s1_value), s1_fire)
+  private val s2_descriptor = RegEnable(s1_descriptor, s1_fire)
+  private val s2_source = RegEnable(s1_source, s1_fire)
+  private val s2_fire = s2_valid && s3_ready
+  private val s3_value = RegEnable(Mux(s2_descriptor.length >= 3.U,
+    execute(s2_value, s2_descriptor.steps(1)), s2_value), s2_fire)
+  private val s3_displacement = RegEnable(s2_descriptor.displacement, s2_fire)
+  io.output.valid := s3_valid && !io.clear
+  io.output.bits.vaddr := s3_value + s3_displacement.pad(64).asUInt
+  io.output.bits.source := RegEnable(s2_source, s2_fire)
 }

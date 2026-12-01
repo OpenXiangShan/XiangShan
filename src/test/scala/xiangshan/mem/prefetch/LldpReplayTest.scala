@@ -35,7 +35,8 @@ class LldpReplayTest extends AnyFlatSpec with ChiselScalatestTester {
     input.valid.poke(true.B)
     dut.clock.step()
     input.valid.poke(false.B)
-    dut.clock.step(steps.length + 1)
+    // Both optional operations have a registered bypass.
+    dut.clock.step(2)
   }
 
   private def check(dut: LldpReplay, address: BigInt): Unit = {
@@ -112,6 +113,36 @@ class LldpReplayTest extends AnyFlatSpec with ChiselScalatestTester {
       retire(dut)
       send(dut, bytes = 0x1080, steps = Seq(Step(LldpReplayOp.Add, -16)), displacement = -16)
       check(dut, 0x1060)
+    }
+  }
+
+  it should "retain each owner while independent values overlap under output backpressure" in {
+    test(new LldpReplay(sourceBits = 3)) { dut =>
+      val input = dut.io.input
+      dut.io.output.ready.poke(false.B)
+      input.bits.descriptor.displacement.poke(4.S)
+      input.bits.descriptor.length.poke(1.U)
+      input.bits.floating.poke(false.B)
+      input.bits.size.poke(3.U)
+      input.bits.sext.poke(false.B)
+      input.valid.poke(true.B)
+      for (i <- 1 to 3) {
+        input.ready.expect(true.B)
+        input.bits.source.poke(i.U)
+        input.bits.bytes.poke((i * 64).U)
+        dut.clock.step()
+      }
+      input.valid.poke(false.B)
+      input.ready.expect(false.B)
+      dut.clock.step(4)
+      dut.io.output.ready.poke(true.B)
+      for (i <- 1 to 3) {
+        dut.io.output.valid.expect(true.B)
+        dut.io.output.bits.source.expect(i.U)
+        dut.io.output.bits.vaddr.expect((i * 64 + 4).U)
+        dut.clock.step()
+      }
+      dut.io.output.valid.expect(false.B)
     }
   }
 

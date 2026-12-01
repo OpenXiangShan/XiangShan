@@ -2,9 +2,10 @@ package xiangshan.mem.prefetch.temporal
 
 import chisel3._
 import chisel3.util._
+import xiangshan.mem.prefetch.{PrefetchSRAM, PrefetchTableRead}
 import utility.ReplacementPolicy
 
-/** Synchronous one-port set-associative training table with lowest-empty-way allocation and tree PLRU. */
+/** Synchronous set-associative training table with lowest-empty-way allocation and tree PLRU. */
 private[prefetch] class TemporalTrainingTable[T <: Data, K <: Data](
   sets: Int,
   ways: Int,
@@ -13,12 +14,17 @@ private[prefetch] class TemporalTrainingTable[T <: Data, K <: Data](
   matches: (T, K) => Bool
 ) extends Module {
   val io = IO(new Bundle {
-    val read = Flipped(Valid(new Bundle {
+    val read = Flipped(Decoupled(new Bundle {
       val set = UInt(log2Ceil(sets).W)
       val key = keyType
     }))
     val hit = Output(Bool())
     val selectedEntry = Output(entry.cloneType)
+    val fetch = Input(Bool())
+    val mayWrite = Input(Bool())
+    val advance = Output(Bool())
+    val resultValid = Output(Bool())
+    val retire = Input(Bool())
     val touch = Input(Bool())
     val write = Flipped(Valid(entry.cloneType))
   })
@@ -26,165 +32,180 @@ private[prefetch] class TemporalTrainingTable[T <: Data, K <: Data](
   private def keyType: K = key.cloneType
   private val valid = RegInit(VecInit(Seq.fill(sets)(0.U(ways.W))))
   private val replace = ReplacementPolicy.fromString("setplru", ways, sets)
-  private val addr = RegEnable(io.read.bits.set, io.read.valid)
-  private val readKey = RegEnable(io.read.bits.key, io.read.valid)
-  private val mem = SyncReadMem(sets, Vec(ways, entry.cloneType))
-  private val update = Wire(Vec(ways, entry.cloneType))
-  // Separate ports keep the prior read result visible to GSIM during row writeback.
-  private val row = mem.read(io.read.bits.set, io.read.valid)
+  private val mem = Module(new PrefetchSRAM(entry.cloneType, sets, ways))
+  private val readPipe = Module(new PrefetchTableRead(log2Ceil(sets), Vec(ways, entry.cloneType)))
+  readPipe.io.request.valid := io.read.valid
+  readPipe.io.request.bits := io.read.bits.set
+  io.read.ready := readPipe.io.request.ready
+  readPipe.io.fetch := io.fetch
+  readPipe.io.mayWrite := io.mayWrite
+  readPipe.io.write := io.write.valid
+  readPipe.io.result.ready := io.retire
+  io.advance := readPipe.io.advance
+  io.resultValid := readPipe.io.result.valid
+  private val s0_key = RegEnable(io.read.bits.key, io.read.fire)
+  private val readKey = RegEnable(s0_key, io.advance)
+  private val addr = readPipe.io.resultSet
+  private val row = readPipe.io.result.bits
+  mem.io.r(readPipe.io.port.valid, readPipe.io.port.bits)
+  readPipe.io.port.ready := mem.io.r.req.ready
+  readPipe.io.raw := mem.io.r.resp.data
   private val hits = VecInit(row.zipWithIndex.map { case (value, way) => valid(addr)(way) && matches(value, readKey) })
   private val mask = ~valid(addr)
   private val victim = Mux(mask.orR, PriorityEncoder(mask), replace.way(addr))
   private val way = Mux(io.hit, OHToUInt(hits), victim)
   io.hit := hits.asUInt.orR
   io.selectedEntry := row(way)
-  for (i <- 0 until ways) {
-    update(i) := Mux(way === i.U, io.write.bits, row(i))
-  }
-
-  private val readLastCycle = RegNext(io.read.valid, false.B)
-  when(io.touch || io.write.valid) {
-    assert(readLastCycle)
-  }
-  assert(!(io.read.valid && io.write.valid))
+  mem.io.w(io.write.valid, io.write.bits, addr, UIntToOH(way, ways))
+  when(io.write.valid) { assert(mem.io.w.req.fire) }
+  when(io.retire) { assert(io.resultValid) }
+  when(io.touch || io.write.valid) { assert(io.retire) }
   when(io.touch) {
     replace.access(addr, way)
   }
   when(io.write.valid) {
-    mem.write(addr, update)
     valid(addr) := valid(addr) | UIntToOH(way, ways)
   }
 }
 
-private[prefetch] class TemporalTrainingLoad(lineBits: Int, aliasBits: Int, contextBits: Int) extends Bundle {
+private[prefetch] class TemporalTrainingLoad(lineBits: Int, aliasBits: Int) extends Bundle {
   val pc = UInt(TemporalAddress.PcBits.W)
-  val context = UInt(contextBits.W)
   val target = new TemporalLine(lineBits, aliasBits)
-  val roles = UInt(2.W)
-  val kind = UInt(2.W)
+  val roles = UInt(TemporalPolicy.RoleBits.W)
+  val kind = UInt(TemporalPolicy.KindBits.W)
   val bypassSampler = Bool()
 }
 
 /** Filter and Sampler of the production gem5 TP. Metadata lookup and Conf are handled separately. */
-private[prefetch] class TemporalTraining(lineBits: Int, aliasBits: Int, contextBits: Int,
+private[prefetch] class TemporalTraining(lineBits: Int, aliasBits: Int,
   samplerSets: Int, samplerWays: Int) extends Module {
   import TemporalAddress._
+  import TemporalPolicy._
 
-  private val filterSets = 32
-  private val filterIndexBits = log2Ceil(filterSets)
+  private val filterIndexBits = log2Ceil(FilterSets)
   private val baseIndexBits = log2Ceil(samplerSets)
 
   val io = IO(new Bundle {
-    val load = Flipped(Decoupled(new TemporalTrainingLoad(lineBits, aliasBits, contextBits)))
-    val pair = Decoupled(new TemporalPair(lineBits, aliasBits, contextBits))
+    val load = Flipped(Decoupled(new TemporalTrainingLoad(lineBits, aliasBits)))
+    val pair = Decoupled(new TemporalPair(lineBits, aliasBits))
+    val filterMiss = Valid(UInt(PcBits.W))
+    val samplerDiscard = Valid(UInt(PcBits.W))
     val bypass = Output(Bool())
     val unchanged = Output(Bool())
   })
 
   private class FilterKey extends Bundle {
     val pcTag = UInt((PcBits - filterIndexBits).W)
-    val context = UInt(contextBits.W)
   }
   private class FilterEntry extends Bundle {
     val key = new FilterKey
     val last = new TemporalLine(lineBits, aliasBits)
-    val count = UInt(6.W)
-    val epoch = UInt(4.W)
-    val roles = UInt(2.W)
+    val count = UInt(CountBits.W)
+    val epoch = UInt(EpochBits.W)
+    val roles = UInt(TemporalPolicy.RoleBits.W)
   }
   private class SamplerKey extends Bundle {
     val baseTag = UInt((lineBits - baseIndexBits).W)
-    val context = UInt(contextBits.W)
   }
   private class SamplerEntry extends Bundle {
     val key = new SamplerKey
     val pc = UInt(PcBits.W)
     val target = new TemporalLine(lineBits, aliasBits)
-    val stability = UInt(3.W)
-    val roles = UInt(2.W)
+    val stability = UInt(StabilityBits.W)
+    val roles = UInt(TemporalPolicy.RoleBits.W)
   }
 
   private val filter = Module(new TemporalTrainingTable(
-    filterSets, 8, new FilterEntry, new FilterKey, (entry: FilterEntry, key: FilterKey) =>
-      entry.key.pcTag === key.pcTag && entry.key.context === key.context
+    FilterSets, FilterWays, new FilterEntry, new FilterKey, (entry: FilterEntry, key: FilterKey) =>
+      entry.key.pcTag === key.pcTag
   ))
   private val sampler = Module(new TemporalTrainingTable(
     samplerSets, samplerWays, new SamplerEntry, new SamplerKey, (entry: SamplerEntry, key: SamplerKey) =>
-      entry.key.baseTag === key.baseTag && entry.key.context === key.context
+      entry.key.baseTag === key.baseTag
   ))
 
-  private val idle :: filterLookup :: samplerLookup :: send :: Nil = Enum(4)
-  private val state = RegInit(idle)
-  private val accepted = RegInit(0.U(19.W))
-  private val load = RegEnable(io.load.bits, io.load.fire)
-  private val pair = Reg(chiselTypeOf(io.pair.bits))
-  private val priorCount = Reg(UInt(6.W))
-  private val epoch = accepted(18, 15)
-  private val filterOld = filter.io.selectedEntry
-  private val samplerOld = sampler.io.selectedEntry
-  private val count = Mux(filterOld.epoch === epoch, filterOld.count, filterOld.count >> 1)
-  private val roles = Mux(filter.io.hit, filterOld.roles | load.roles, load.roles)
+  private val s1_valid = filter.io.resultValid
+  private val s0_load = RegEnable(io.load.bits, io.load.fire)
+  private val s1_load = RegEnable(s0_load, filter.io.advance)
+  private val accepted = RegInit(0.U(SampleCountBits.W))
+  private val nextAccepted = accepted + 1.U
+  private val s0_epoch = RegEnable(nextAccepted(SampleCountBits - 1, EpochIntervalBits), io.load.fire)
+  private val s1_epoch = RegEnable(s0_epoch, filter.io.advance)
+  when(io.load.fire) { accepted := nextAccepted }
 
-  io.load.ready := state === idle
-  io.pair.valid := state === send
-  io.pair.bits := pair
-  io.bypass := state === filterLookup && filter.io.hit && load.bypassSampler
+  private val s2_valid = sampler.io.resultValid
+  private val s3_nextValid = Wire(Bool())
+  private val s3_valid = RegNext(s3_nextValid, false.B)
+  private val s3_ready = !s3_valid || io.pair.ready
+  private val s2_emit = Wire(Bool())
+  private val s2_retire = s2_valid && (!s2_emit || s3_ready)
 
-  filter.io.read.valid := io.load.fire
+  private val s1_old = filter.io.selectedEntry
+  private val s1_count = Mux(s1_old.epoch === s1_epoch, s1_old.count, s1_old.count >> 1)
+  private val s1_roles = Mux(filter.io.hit, s1_old.roles | s1_load.roles, s1_load.roles)
+  private val s1_sample = filter.io.hit && !s1_load.bypassSampler
+  private val s1_retire = s1_valid && (!filter.io.hit || sampler.io.read.ready)
+  private val s1_forward = s1_retire && filter.io.hit
+  filter.io.read.valid := io.load.valid
+  filter.io.fetch := true.B
+  filter.io.mayWrite := true.B
+  io.load.ready := filter.io.read.ready
   filter.io.read.bits.set := placementPC(io.load.bits.pc)(filterIndexBits - 1, 0)
   filter.io.read.bits.key.pcTag := io.load.bits.pc(PcBits - 1, filterIndexBits)
-  filter.io.read.bits.key.context := io.load.bits.context
-  filter.io.touch := state === filterLookup
-  filter.io.write.valid := state === filterLookup
-  filter.io.write.bits.key.pcTag := load.pc(PcBits - 1, filterIndexBits)
-  filter.io.write.bits.key.context := load.context
-  filter.io.write.bits.last := load.target
-  filter.io.write.bits.count := Mux(filter.io.hit, count + !count.andR, 0.U)
-  filter.io.write.bits.epoch := epoch
-  filter.io.write.bits.roles := roles
+  filter.io.retire := s1_retire
+  filter.io.touch := s1_retire
+  filter.io.write.valid := s1_retire
+  filter.io.write.bits.key.pcTag := s1_load.pc(PcBits - 1, filterIndexBits)
+  filter.io.write.bits.last := s1_load.target
+  filter.io.write.bits.count := Mux(filter.io.hit, s1_count + !s1_count.andR, 0.U)
+  filter.io.write.bits.epoch := s1_epoch
+  filter.io.write.bits.roles := s1_roles
 
-  sampler.io.read.valid := state === filterLookup && filter.io.hit && !load.bypassSampler
-  sampler.io.read.bits.set := filterOld.last.line(baseIndexBits - 1, 0)
-  sampler.io.read.bits.key.baseTag := filterOld.last.line(lineBits - 1, baseIndexBits)
-  sampler.io.read.bits.key.context := load.context
-  sampler.io.touch := state === samplerLookup
-  private val sameTarget = samplerOld.target.line === load.target.line
-  private val matchingPair = sampler.io.hit && sameTarget && samplerOld.pc === load.pc
-  private val record = (sampler.io.hit && (matchingPair || samplerOld.stability.orR)) || priorCount >= 31.U
-  private val stable = samplerOld.stability.andR && matchingPair && samplerOld.roles === pair.roles &&
-    samplerOld.target.alias === load.target.alias
-  io.unchanged := state === samplerLookup && stable
-  sampler.io.write.valid := state === samplerLookup && (!sampler.io.hit || record) && !stable
-  sampler.io.write.bits.key.baseTag := pair.base.line(lineBits - 1, baseIndexBits)
-  sampler.io.write.bits.key.context := load.context
-  sampler.io.write.bits.pc := load.pc
-  sampler.io.write.bits.target := load.target
-  sampler.io.write.bits.roles := pair.roles
-  sampler.io.write.bits.stability := Mux(
-    sampler.io.hit,
-    Mux(matchingPair, samplerOld.stability + !samplerOld.stability.andR,
-      samplerOld.stability - (!sameTarget && samplerOld.stability.orR)),
-    0.U
-  )
+  private val s1_pair = Wire(chiselTypeOf(io.pair.bits))
+  s1_pair.pc := s1_load.pc
+  s1_pair.roles := s1_roles
+  s1_pair.kind := s1_load.kind
+  s1_pair.base := s1_old.last
+  s1_pair.target := s1_load.target
+  sampler.io.read.valid := s1_valid && filter.io.hit
+  sampler.io.fetch := s1_sample
+  sampler.io.mayWrite := s1_sample
+  sampler.io.read.bits.set := s1_old.last.line(baseIndexBits - 1, 0)
+  sampler.io.read.bits.key.baseTag := s1_old.last.line(lineBits - 1, baseIndexBits)
+  io.bypass := s1_forward && !s1_sample
 
-  when(io.load.fire) {
-    accepted := accepted + 1.U
-    state := filterLookup
-  }
-  when(state === filterLookup) {
-    pair.pc := load.pc
-    pair.context := load.context
-    pair.roles := roles
-    pair.kind := load.kind
-    pair.base := filterOld.last
-    pair.target := load.target
-    priorCount := count
-    state := Mux(filter.io.hit, Mux(load.bypassSampler, send, samplerLookup), idle)
-  }
-  when(state === samplerLookup) {
-    state := Mux(record, send, idle)
-  }
-  when(io.pair.fire) {
-    state := idle
-  }
+  // Bypass and normal samples traverse the same retire stage to preserve order.
+  private val samplePair = RegEnable(s1_pair, s1_forward)
+  private val sampleCount = RegEnable(s1_count, s1_forward)
+  private val sampleRead = RegEnable(s1_sample, s1_forward)
+  private val s2_pair = RegEnable(samplePair, sampler.io.advance)
+  private val s2_count = RegEnable(sampleCount, sampler.io.advance)
+  private val s2_sample = RegEnable(sampleRead, sampler.io.advance)
+  private val s2_old = sampler.io.selectedEntry
+  private val sameTarget = s2_old.target.line === s2_pair.target.line
+  private val matchingPair = sampler.io.hit && sameTarget && s2_old.pc === s2_pair.pc
+  private val record = (sampler.io.hit && (matchingPair || s2_old.stability.orR)) || s2_count >= RecordThreshold.U
+  private val stable = s2_old.stability.andR && matchingPair && s2_old.roles === s2_pair.roles &&
+    s2_old.target.alias === s2_pair.target.alias
+  s2_emit := !s2_sample || record
+  io.filterMiss.valid := s1_retire && !filter.io.hit
+  io.filterMiss.bits := s1_load.pc
+  io.samplerDiscard.valid := s2_retire && !s2_emit
+  io.samplerDiscard.bits := s2_pair.pc
+  io.unchanged := s2_retire && s2_sample && stable
+  sampler.io.retire := s2_retire
+  sampler.io.touch := s2_retire && s2_sample
+  sampler.io.write.valid := sampler.io.touch && (!sampler.io.hit || record) && !stable
+  sampler.io.write.bits.key.baseTag := s2_pair.base.line(lineBits - 1, baseIndexBits)
+  sampler.io.write.bits.pc := s2_pair.pc
+  sampler.io.write.bits.target := s2_pair.target
+  sampler.io.write.bits.roles := s2_pair.roles
+  sampler.io.write.bits.stability := Mux(sampler.io.hit,
+    Mux(matchingPair, s2_old.stability + !s2_old.stability.andR,
+      s2_old.stability - (!sameTarget && s2_old.stability.orR)), 0.U)
+
+  private val s2_forward = s2_retire && s2_emit
+  s3_nextValid := s2_forward || (s3_valid && !io.pair.ready)
+  io.pair.valid := s3_valid
+  io.pair.bits := RegEnable(s2_pair, s2_forward)
 }

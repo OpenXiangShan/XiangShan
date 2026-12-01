@@ -8,19 +8,19 @@ private[prefetch] class LldpAddressKey(pcBits: Int, paddrBits: Int, contextBits:
   val consumer = UInt(pcBits.W)
   val context = UInt(contextBits.W)
   val producerAddress = UInt(paddrBits.W)
-  val ruleGeneration = UInt(32.W)
+  val ruleGeneration = UInt(LldpAddressPolicy.GenerationBits.W)
 }
 
-private[xiangshan] class LldpAddressRef(indexBits: Int = 8) extends Bundle {
+private[xiangshan] class LldpAddressRef(indexBits: Int = LldpAddressPolicy.DefaultIndexBits) extends Bundle {
   val index = UInt(indexBits.W)
-  val generation = UInt(32.W)
+  val generation = UInt(LldpAddressPolicy.GenerationBits.W)
 }
 
 private[xiangshan] object LldpAddressOutcome extends ChiselEnum {
   val Useful, Merged, Late, Unused, Dropped = Value
 }
 
-private[xiangshan] class LldpAddressFeedback(indexBits: Int = 8) extends Bundle {
+private[xiangshan] class LldpAddressFeedback(indexBits: Int = LldpAddressPolicy.DefaultIndexBits) extends Bundle {
   val reference = new LldpAddressRef(indexBits)
   val outcome = LldpAddressOutcome()
 }
@@ -42,7 +42,7 @@ private[prefetch] class LldpAddressPredictor(
   paddrBits: Int,
   contextBits: Int,
   aliasBits: Int,
-  sets: Int = 256
+  sets: Int = LldpAddressPolicy.DefaultSets
 ) extends Module {
   require(sets >= 2 && isPow2(sets) && sets <= 4096)
 
@@ -73,28 +73,30 @@ private[prefetch] class LldpAddressPredictor(
   }
   private class MetaEntry extends Bundle {
     val sample = sampleType
-    val generation = UInt(32.W)
+    val generation = UInt(LldpAddressPolicy.GenerationBits.W)
     val train = UInt(3.W)
     val quality = UInt(3.W)
-    val tokens = UInt(4.W)
+    val tokens = UInt(LldpAddressPolicy.TokenBits.W)
     val busy = Bool()
-    val deadline = UInt(4.W)
+    val deadline = UInt(LldpAddressPolicy.BatchBits.W)
   }
 
   private val sampleValid = RegInit(VecInit.fill(sets)(0.U(2.W)))
   private val metaValid = RegInit(VecInit.fill(sets)(false.B))
-  private val sampler = SyncReadMem(sets, Vec(2, new SamplerEntry))
-  private val meta = SyncReadMem(sets, new MetaEntry)
-  private val generation = RegInit(0.U(32.W))
-  private val epoch = RegInit(0.U(16.W))
+  private val sampler = Module(new PrefetchSRAM(new SamplerEntry, sets, way = 2))
+  private val meta = Module(new PrefetchSRAM(new MetaEntry, sets))
+  private val generation = RegInit(0.U(LldpAddressPolicy.GenerationBits.W))
+  import LldpAddressPolicy._
+
+  private val epoch = RegInit(0.U(EpochBits.W))
   private val nextEpoch = epoch + io.observe
-  private val nextBatch = nextEpoch(15, 12)
+  private val nextBatch = nextEpoch(EpochBits - 1, ScanIntervalBits)
   private val scanPending = RegInit(false.B)
   private val scanIndex = RegInit(0.U(indexBits.W))
-  private val scanBatch = Reg(UInt(4.W))
-  private val ageDeadline = epoch(15, 12) + epoch(11, 0).orR + 8.U
+  private val scanBatch = Reg(UInt(BatchBits.W))
+  private val ageDeadline = epoch(EpochBits - 1, ScanIntervalBits) + epoch(ScanIntervalBits - 1, 0).orR + AgeBatches.U
   epoch := nextEpoch
-  when(nextBatch =/= epoch(15, 12)) {
+  when(nextBatch =/= epoch(EpochBits - 1, ScanIntervalBits)) {
     scanPending := true.B
     scanIndex := 0.U
     scanBatch := nextBatch
@@ -114,39 +116,69 @@ private[prefetch] class LldpAddressPredictor(
   }
   private def sub(value: UInt, amount: UInt): UInt = Mux(value > amount, value - amount, 0.U)
 
-  private val Seq(idle, sampleResult, promote, promoteResult, lookupResult, feedbackResult, ageResult) = Enum(7)
-  private val state = RegInit(idle)
-  private val train = RegEnable(io.train.bits, io.train.fire)
-  private val lookup = RegEnable(io.lookup.bits, io.lookup.fire)
-  private val feedback = RegEnable(io.feedback.bits, io.feedback.fire)
-  private val sampleSet = RegEnable(index(io.train.bits.key.producerAddress), io.train.fire)
-  private val metaSet = Reg(UInt(indexBits.W))
-  private val promoteSample = Reg(sampleType)
-  private val scanTurn = RegInit(false.B)
-  private val scan = state === idle && scanPending && (scanTurn || !io.lookup.valid)
-  io.feedback.ready := state === idle && !scan
-  private val preferTraining = RegInit(false.B)
-  io.lookup.ready := state === idle && !scan && !io.feedback.valid && !(preferTraining && io.train.valid)
-  io.train.ready := state === idle && !scan && !io.feedback.valid && (!io.lookup.valid || preferTraining)
-  when(io.train.fire || io.lookup.fire) {
-    preferTraining := io.lookup.fire
+  private object MetaOp extends ChiselEnum {
+    val Lookup, Feedback, Promote, Age = Value
   }
+  private val promotions = Module(new Queue(sampleType, PromotionQueueDepth))
+  private val samplePipe = Module(new PrefetchTableRead(indexBits, Vec(2, new SamplerEntry)))
+  private val s1_valid = samplePipe.io.result.valid
+  private val s0_train = RegEnable(io.train.bits, io.train.fire)
+  private val train = RegEnable(s0_train, samplePipe.io.advance)
+  private val sampleSet = samplePipe.io.resultSet
+  private val s1_retire = Wire(Bool())
+  samplePipe.io.request.valid := io.train.valid
+  samplePipe.io.request.bits := index(io.train.bits.key.producerAddress)
+  io.train.ready := samplePipe.io.request.ready
+  samplePipe.io.fetch := true.B
+  samplePipe.io.mayWrite := true.B
+  samplePipe.io.write := s1_retire
+  samplePipe.io.result.ready := s1_retire
+  sampler.io.r(samplePipe.io.port.valid, samplePipe.io.port.bits)
+  samplePipe.io.port.ready := sampler.io.r.req.ready
+  samplePipe.io.raw := sampler.io.r.resp.data
 
-  private val readingMeta = scan || io.feedback.fire || io.lookup.fire || state === promote
-  private val readSet = MuxCase(scanIndex, Seq(
-    io.feedback.fire -> io.feedback.bits.reference.index,
-    io.lookup.fire -> metaIndex(io.lookup.bits),
-    (state === promote) -> metaIndex(promoteSample.key)
-  ))
-  when(readingMeta) {
-    metaSet := readSet
+  // Sampler updates and Meta operations can run concurrently. All four
+  // Meta clients take turns on the read port, including the aging scan.
+  private val arb = Module(new RRArbiter(new Bundle {
+    val op = MetaOp()
+    val set = UInt(indexBits.W)
+  }, 4))
+  private def client(i: Int, valid: Bool, op: MetaOp.Type, set: UInt): Bool = {
+    arb.io.in(i).valid := valid
+    arb.io.in(i).bits.op := op
+    arb.io.in(i).bits.set := set
+    arb.io.in(i).ready
   }
-  when(state === idle && scanPending) {
-    scanTurn := !scanTurn
+  io.lookup.ready := client(0, io.lookup.valid, MetaOp.Lookup, metaIndex(io.lookup.bits))
+  io.feedback.ready := client(1, io.feedback.valid, MetaOp.Feedback, io.feedback.bits.reference.index)
+  promotions.io.deq.ready := client(2, promotions.io.deq.valid, MetaOp.Promote, metaIndex(promotions.io.deq.bits.key))
+  private val scanReady = client(3, scanPending, MetaOp.Age, scanIndex)
+  private val metaPipe = Module(new PrefetchTableRead(indexBits, new MetaEntry))
+  metaPipe.io.request.valid := arb.io.out.valid
+  metaPipe.io.request.bits := arb.io.out.bits.set
+  arb.io.out.ready := metaPipe.io.request.ready
+  metaPipe.io.fetch := true.B
+  metaPipe.io.mayWrite := true.B
+  metaPipe.io.result.ready := true.B
+  private val s2_valid = metaPipe.io.result.valid
+  private val metaSet = metaPipe.io.resultSet
+  private val s1_op = RegEnable(arb.io.out.bits.op, arb.io.out.fire)
+  private val s2_op = RegEnable(s1_op, metaPipe.io.advance)
+  private val s1_lookup = RegEnable(io.lookup.bits, io.lookup.fire)
+  private val lookup = RegEnable(s1_lookup, metaPipe.io.advance)
+  private val s1_feedback = RegEnable(io.feedback.bits, io.feedback.fire)
+  private val feedback = RegEnable(s1_feedback, metaPipe.io.advance)
+  private val s1_promote = RegEnable(promotions.io.deq.bits, promotions.io.deq.fire)
+  private val promoteSample = RegEnable(s1_promote, metaPipe.io.advance)
+  private val s1_batch = RegEnable(scanBatch, scanReady && scanPending)
+  private val s2_batch = RegEnable(s1_batch, metaPipe.io.advance)
+  when(scanReady && scanPending && nextBatch === epoch(EpochBits - 1, ScanIntervalBits)) {
+    scanPending := !scanIndex.andR
+    scanIndex := scanIndex + 1.U
   }
 
   private val updatedSamples = Wire(Vec(2, new SamplerEntry))
-  private val sampleRow = sampler.read(index(io.train.bits.key.producerAddress), io.train.fire)
+  private val sampleRow = samplePipe.io.result.bits
   private val sampleWays = sampleValid(sampleSet)
   private val hits = VecInit(sampleRow.zipWithIndex.map { case (entry, way) =>
     sampleWays(way) && sameKey(entry.sample.key, train.key)
@@ -160,7 +192,7 @@ private[prefetch] class LldpAddressPredictor(
   private val mismatch = oldSample.stable - oldSample.stable.orR
   private val confirmed = increase(oldSample.stable)
   private val promoteNow = hits.orR && !rebind && sameTarget &&
-    (confirmed === 2.U || (confirmed > 2.U && oldSample.sincePromotion.andR))
+    (confirmed === PromotionThreshold.U || (confirmed > PromotionThreshold.U && oldSample.sincePromotion.andR))
 
   private val updatedSample = Wire(new SamplerEntry)
   updatedSample.sample := train
@@ -190,125 +222,109 @@ private[prefetch] class LldpAddressPredictor(
 
   private val metaWrite = WireDefault(false.B)
   private val nextMeta = Wire(new MetaEntry)
-  private val oldMeta = meta.read(readSet, readingMeta)
-  when(metaWrite) {
-    meta.write(metaSet, nextMeta)
-  }
-  assert(!(readingMeta && metaWrite))
+  meta.io.r(metaPipe.io.port.valid, metaPipe.io.port.bits)
+  metaPipe.io.port.ready := meta.io.r.req.ready
+  metaPipe.io.raw := meta.io.r.resp.data.head
+  metaPipe.io.write := metaWrite
+  private val oldMeta = metaPipe.io.result.bits
+  meta.io.w(metaWrite, nextMeta, metaSet, 1.U(1.W))
+  when(metaWrite) { assert(meta.io.w.req.fire) }
   nextMeta := oldMeta
   private val lookupHit = metaValid(metaSet) && sameKey(oldMeta.sample.key, lookup) &&
     oldMeta.sample.key.ruleGeneration === lookup.ruleGeneration
-  private val eligible = oldMeta.train >= 3.U && oldMeta.quality >= 2.U && oldMeta.tokens.orR && !oldMeta.busy
-  io.candidate.valid := state === lookupResult && lookupHit && eligible
+  private val eligible = oldMeta.train >= TrainThreshold.U && oldMeta.quality >= QualityThreshold.U && oldMeta.tokens.orR && !oldMeta.busy
+  io.candidate.valid := s2_valid && s2_op === MetaOp.Lookup && lookupHit && eligible
   io.candidate.bits.target := oldMeta.sample.target
   io.candidate.bits.reference.index := metaSet
   io.candidate.bits.reference.generation := generation + 1.U
-  io.blocked := state === lookupResult && lookupHit && !eligible
-  io.promoted := state === promoteResult
+  io.blocked := s2_valid && s2_op === MetaOp.Lookup && lookupHit && !eligible
+  io.promoted := s2_valid && s2_op === MetaOp.Promote
   private val ownerMatches = metaValid(metaSet) && oldMeta.busy && oldMeta.generation === feedback.reference.generation
-  io.staleFeedback := state === feedbackResult && !ownerMatches
+  io.staleFeedback := s2_valid && s2_op === MetaOp.Feedback && !ownerMatches
 
-  switch(state) {
-    is(idle) {
-      when(scan) {
-        state := ageResult
-      }.elsewhen(io.feedback.fire) {
-        state := feedbackResult
-      }.elsewhen(io.lookup.fire) {
-        state := lookupResult
-      }.elsewhen(io.train.fire) {
-        state := sampleResult
-      }
-    }
-    is(sampleResult) {
-      sampler.write(sampleSet, updatedSamples)
-      sampleValid(sampleSet) := sampleWays | UIntToOH(way, 2)
-      when(promoteNow) {
-        promoteSample := train
-      }
-      state := Mux(promoteNow, promote, idle)
-    }
-    is(promote) {
-      state := promoteResult
-    }
-    is(promoteResult) {
-      metaWrite := true.B
-      when(metaValid(metaSet) && sameKey(oldMeta.sample.key, promoteSample.key) &&
-        oldMeta.sample.key.ruleGeneration === promoteSample.key.ruleGeneration) {
-        when(oldMeta.sample.target.paddr === promoteSample.target.paddr) {
-          nextMeta.sample.target.alias := promoteSample.target.alias
-          nextMeta.train := increase(oldMeta.train)
-          nextMeta.deadline := ageDeadline
-        }.otherwise {
-          nextMeta.train := sub(oldMeta.train, 2.U)
-          nextMeta.tokens := 0.U
-        }
-      }.otherwise {
-        generation := generation + 1.U
-        nextMeta.sample := promoteSample
-        nextMeta.generation := generation + 1.U
-        nextMeta.train := 3.U
-        nextMeta.quality := 4.U
-        nextMeta.tokens := 2.U
-        nextMeta.busy := false.B
-        nextMeta.deadline := ageDeadline
-        metaValid(metaSet) := true.B
-      }
-      state := idle
-    }
-    is(lookupResult) {
-      when(io.candidate.valid && io.admit) {
-        generation := generation + 1.U
+  s1_retire := s1_valid && (!promoteNow || promotions.io.enq.ready)
+  promotions.io.enq.valid := s1_valid && promoteNow
+  promotions.io.enq.bits := train
+  sampler.io.w(s1_retire, updatedSamples, sampleSet, Fill(2, true.B))
+  when(s1_retire) {
+    assert(sampler.io.w.req.fire)
+    sampleValid(sampleSet) := sampleWays | UIntToOH(way, 2)
+  }
+  when(s2_valid) {
+    switch(s2_op) {
+      is(MetaOp.Promote) {
         metaWrite := true.B
-        nextMeta.generation := generation + 1.U
-        nextMeta.tokens := oldMeta.tokens - 1.U
-        nextMeta.busy := true.B
-      }
-      state := idle
-    }
-    is(feedbackResult) {
-      when(ownerMatches) {
-        metaWrite := true.B
-        nextMeta.busy := false.B
-        switch(feedback.outcome) {
-          is(LldpAddressOutcome.Useful) {
-            nextMeta.quality := add(oldMeta.quality, 2.U)
-            nextMeta.tokens := add(oldMeta.tokens, 4.U)
-          }
-          is(LldpAddressOutcome.Merged) {
-            nextMeta.quality := increase(oldMeta.quality)
-            nextMeta.tokens := increase(oldMeta.tokens)
-          }
-          is(LldpAddressOutcome.Late) {
-            nextMeta.tokens := sub(oldMeta.tokens, 1.U)
-          }
-          is(LldpAddressOutcome.Unused) {
-            nextMeta.quality := sub(oldMeta.quality, 2.U)
+        when(metaValid(metaSet) && sameKey(oldMeta.sample.key, promoteSample.key) &&
+          oldMeta.sample.key.ruleGeneration === promoteSample.key.ruleGeneration) {
+          when(oldMeta.sample.target.paddr === promoteSample.target.paddr) {
+            nextMeta.sample.target.alias := promoteSample.target.alias
+            nextMeta.train := increase(oldMeta.train)
+            nextMeta.deadline := ageDeadline
+          }.otherwise {
+            nextMeta.train := sub(oldMeta.train, TrainPenalty.U)
             nextMeta.tokens := 0.U
-            when(oldMeta.quality <= 2.U) {
-              metaValid(metaSet) := false.B
+          }
+        }.otherwise {
+          generation := generation + 1.U
+          nextMeta.sample := promoteSample
+          nextMeta.generation := generation + 1.U
+          nextMeta.train := TrainThreshold.U
+          nextMeta.quality := InitialQuality.U
+          nextMeta.tokens := InitialTokens.U
+          nextMeta.busy := false.B
+          nextMeta.deadline := ageDeadline
+          metaValid(metaSet) := true.B
+        }
+      }
+      is(MetaOp.Lookup) {
+        when(io.candidate.valid && io.admit) {
+          generation := generation + 1.U
+          metaWrite := true.B
+          nextMeta.generation := generation + 1.U
+          nextMeta.tokens := oldMeta.tokens - 1.U
+          nextMeta.busy := true.B
+        }
+      }
+      is(MetaOp.Feedback) {
+        when(ownerMatches) {
+          metaWrite := true.B
+          nextMeta.busy := false.B
+          switch(feedback.outcome) {
+            is(LldpAddressOutcome.Useful) {
+              nextMeta.quality := add(oldMeta.quality, QualityStep.U)
+              nextMeta.tokens := add(oldMeta.tokens, UsefulTokens.U)
+            }
+            is(LldpAddressOutcome.Merged) {
+              nextMeta.quality := increase(oldMeta.quality)
+              nextMeta.tokens := increase(oldMeta.tokens)
+            }
+            is(LldpAddressOutcome.Late) {
+              nextMeta.tokens := sub(oldMeta.tokens, 1.U)
+            }
+            is(LldpAddressOutcome.Unused) {
+              nextMeta.quality := sub(oldMeta.quality, QualityStep.U)
+              nextMeta.tokens := 0.U
+              when(oldMeta.quality <= QualityStep.U) {
+                metaValid(metaSet) := false.B
+              }
+            }
+            is(LldpAddressOutcome.Dropped) {
+              nextMeta.tokens := increase(oldMeta.tokens)
             }
           }
-          is(LldpAddressOutcome.Dropped) {
-            nextMeta.tokens := increase(oldMeta.tokens)
+        }
+      }
+      is(MetaOp.Age) {
+        when(metaValid(metaSet) && oldMeta.deadline === s2_batch) {
+          metaWrite := true.B
+          nextMeta.train := sub(oldMeta.train, 1.U)
+          nextMeta.deadline := s2_batch + 8.U
+          nextMeta.busy := false.B
+          when(oldMeta.train <= 1.U) {
+            metaValid(metaSet) := false.B
           }
         }
       }
-      state := idle
-    }
-    is(ageResult) {
-      when(metaValid(metaSet) && oldMeta.deadline === scanBatch) {
-        metaWrite := true.B
-        nextMeta.train := sub(oldMeta.train, 1.U)
-        nextMeta.deadline := scanBatch + 8.U
-        nextMeta.busy := false.B
-        when(oldMeta.train <= 1.U) {
-          metaValid(metaSet) := false.B
-        }
-      }
-      scanPending := !scanIndex.andR
-      scanIndex := scanIndex + 1.U
-      state := idle
     }
   }
 }

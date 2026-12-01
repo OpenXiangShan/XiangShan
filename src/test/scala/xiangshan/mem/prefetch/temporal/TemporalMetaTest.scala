@@ -20,7 +20,6 @@ class TemporalMetaTest extends AnyFlatSpec with ChiselScalatestTester with Match
     request.bits.op.poke(op)
     request.bits.allowReplay.poke(true.B)
     request.bits.record.pc.poke(pc.U)
-    request.bits.record.context.poke(0.U)
     request.bits.record.roles.poke(1.U)
     request.bits.record.kind.poke(0.U)
     request.bits.record.trigger.poke(trigger.U)
@@ -53,7 +52,7 @@ class TemporalMetaTest extends AnyFlatSpec with ChiselScalatestTester with Match
     (dut.io.response.bits.reference.slot.peek().litValue.toInt, dut.io.response.bits.reference.generation.peek().litValue.toInt)
 
   it should "replay both formats and preserve only the generation of a same-content refresh" in {
-    test(new TemporalMeta(20, 2, 2, sets = 6, ways = 2, compactSlots = 2, fullSlots = 2)) { dut =>
+    test(new TemporalMeta(20, 2, sets = 6, ways = 2, compactSlots = 2, fullSlots = 2)) { dut =>
       dut.io.response.ready.poke(false.B)
       dut.io.generationWrap.ready.poke(true.B)
       val base = 64000
@@ -88,7 +87,7 @@ class TemporalMetaTest extends AnyFlatSpec with ChiselScalatestTester with Match
   }
 
   it should "retain a compact victim if every full slot is occupied" in {
-    test(new TemporalMeta(20, 2, 2, sets = 6, ways = 4, compactSlots = 2, fullSlots = 2)) { dut =>
+    test(new TemporalMeta(20, 2, sets = 6, ways = 4, compactSlots = 2, fullSlots = 2)) { dut =>
       dut.io.response.ready.poke(false.B)
       dut.io.generationWrap.ready.poke(true.B)
       val base = 64000
@@ -112,7 +111,7 @@ class TemporalMetaTest extends AnyFlatSpec with ChiselScalatestTester with Match
   }
 
   it should "replace the same-set RRIP victim and reject feedback for its old generation" in {
-    test(new TemporalMeta(20, 2, 2, sets = 6, ways = 2, compactSlots = 2, fullSlots = 2)) { dut =>
+    test(new TemporalMeta(20, 2, sets = 6, ways = 2, compactSlots = 2, fullSlots = 2)) { dut =>
       dut.io.response.ready.poke(false.B)
       dut.io.generationWrap.ready.poke(true.B)
       val pc = 1

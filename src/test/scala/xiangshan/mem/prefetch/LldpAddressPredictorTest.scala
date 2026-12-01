@@ -31,7 +31,7 @@ class LldpAddressPredictorTest extends AnyFlatSpec with ChiselScalatestTester {
     port.ready.expect(true.B)
     dut.clock.step()
     port.valid.poke(false.B)
-    dut.clock.step(4)
+    dut.clock.step(6)
   }
 
   private def lookup(dut: LldpAddressPredictor, address: Int, generation: Int = 1): Unit = {
@@ -40,6 +40,7 @@ class LldpAddressPredictorTest extends AnyFlatSpec with ChiselScalatestTester {
     dut.io.lookup.ready.expect(true.B)
     dut.clock.step()
     dut.io.lookup.valid.poke(false.B)
+    dut.clock.step()
   }
 
   private def feedback(
@@ -56,8 +57,9 @@ class LldpAddressPredictorTest extends AnyFlatSpec with ChiselScalatestTester {
     port.valid.poke(true.B)
     port.ready.expect(true.B)
     dut.clock.step()
-    dut.io.staleFeedback.expect(stale.B)
     port.valid.poke(false.B)
+    dut.clock.step()
+    dut.io.staleFeedback.expect(stale.B)
     dut.clock.step()
   }
 

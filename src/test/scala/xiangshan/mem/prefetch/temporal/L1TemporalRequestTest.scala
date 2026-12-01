@@ -9,6 +9,11 @@ import top.L1TemporalConfig
 import utility.{PerfCounterOptions, PerfCounterOptionsKey, XSPerfLevel}
 import xiangshan.{XSCoreParamsKey, XSTileKey}
 
+private class ObservableTemporalPrefetcher(implicit p: Parameters) extends L1TemporalPrefetcher(L1TemporalParams()) {
+  val fifoFull = IO(Output(chiselTypeOf(loadFIFOFull)))
+  fifoFull := loadFIFOFull
+}
+
 class L1TemporalRequestTest extends AnyFlatSpec with ChiselScalatestTester {
   private val base = new L1TemporalConfig()
   private implicit val config: Parameters = base.alterPartial {
@@ -85,7 +90,7 @@ class L1TemporalRequestTest extends AnyFlatSpec with ChiselScalatestTester {
     lanes.head.valid.poke(false.B)
   }
 
-  private def checkTarget(dut: L1TemporalPrefetcher, index: Int): Unit = {
+  private def checkTarget(dut: L1TemporalPrefetcher, index: Int, ownerContext: Int = context): Unit = {
     val tlb = dut.io.tlb
     var cycles = 0
     while (!tlb.req.valid.peek().litToBoolean && cycles < 80) {
@@ -111,10 +116,10 @@ class L1TemporalRequestTest extends AnyFlatSpec with ChiselScalatestTester {
       dut.clock.step(3)
       request.valid.expect(true.B)
       request.bits.paddr.expect(address.U)
-      // The V2 L1D takes the alias directly from VA bits 13:12.
+      // V2 carries the selected virtual-page index directly in the alias field.
       request.bits.alias.expect((index % 4).U)
       request.bits.temporalOwner.get.pc.expect(10304.U)
-      request.bits.temporalOwner.get.context.expect(context.U)
+      request.bits.temporalOwner.get.context.expect(ownerContext.U)
       request.ready.poke(true.B)
       dut.clock.step()
       request.ready.poke(false.B)
@@ -122,7 +127,8 @@ class L1TemporalRequestTest extends AnyFlatSpec with ChiselScalatestTester {
   }
 
   it should "deduplicate LQ events, discard redirected samples and replay with aliases and PMP checks" in {
-    test(new L1TemporalPrefetcher(L1TemporalParams())).withAnnotations(Seq(VerilatorBackendAnnotation)) { dut =>
+    test(new L1TemporalPrefetcher(L1TemporalParams()))
+      .withAnnotations(Seq(VerilatorBackendAnnotation)) { dut =>
       initialize(dut)
       for (mask <- Seq(1, 2)) {
         dut.io.role.bits.pc.poke(pc.U)
@@ -148,10 +154,50 @@ class L1TemporalRequestTest extends AnyFlatSpec with ChiselScalatestTester {
       dut.io.role.valid.poke(false.B)
       stepWithoutTranslation(dut, 28)
 
+      // Training entries are per-hart, so the new address space can reuse the
+      // learned PC sequence after the in-flight sample queues have been flushed.
+      val nextContext = 7
+      dut.io.context.poke(nextContext.U)
+      dut.io.contextChanged.poke(true.B)
+      dut.clock.step()
+      dut.io.contextChanged.poke(false.B)
+      stepWithoutTranslation(dut, 28)
+
       // Reusing the same LQ allocation can train immediately after the flush.
       observe(dut, 32)
+      val tlb = dut.io.tlb
+      var cycles = 0
+      while (!tlb.req.valid.peek().litToBoolean && cycles < 80) {
+        dut.clock.step()
+        cycles += 1
+      }
+      tlb.req.valid.expect(true.B)
+      tlb.req.bits.no_translate.expect(true.B)
+      dut.clock.step()
+      tlb.req.bits.pmp_addr.expect((baseAddress + 64).U)
+
+      // A response from the previous context must be discarded after the switch.
+      dut.io.context.poke((nextContext + 1).U)
+      dut.io.contextChanged.poke(true.B)
+      dut.clock.step()
+      dut.io.contextChanged.poke(false.B)
+      tlb.resp.valid.poke(true.B)
+      dut.clock.step()
+      tlb.resp.valid.poke(false.B)
+      stepWithoutTranslation(dut, 28)
+
+      // The learned sequence remains usable in the new context, and ownership
+      // follows that context through translation and prefetch acceptance.
+      val finalContext = nextContext + 1
+      // The cancelled replay had already handed candidates to the L1 queue,
+      // so the PC must reach the next low-confidence probe.
+      for (_ <- 0 until 63) {
+        observe(dut, 32)
+        stepWithoutTranslation(dut, 28)
+      }
+      observe(dut, 32)
       for (index <- 1 to 12) {
-        checkTarget(dut, index)
+        checkTarget(dut, index, finalContext)
       }
       stepWithoutTranslation(dut, 24)
       dut.io.enable.poke(false.B)
@@ -161,34 +207,41 @@ class L1TemporalRequestTest extends AnyFlatSpec with ChiselScalatestTester {
   }
 
   it should "accept a repeated notification after the full training FIFO drains" in {
-    test(new L1TemporalPrefetcher(L1TemporalParams())).withAnnotations(Seq(VerilatorBackendAnnotation)) { dut =>
+    test(new ObservableTemporalPrefetcher)
+      .withAnnotations(Seq(VerilatorBackendAnnotation)) { dut =>
       initialize(dut)
       for (sample <- 0 until 32) {
         observe(dut, sample)
         stepWithoutTranslation(dut, 28)
       }
 
-      // Role updates have priority over training and keep the sample FIFO from draining.
-      val otherPc = 0x4002
-      val role = dut.io.role
-      role.bits.pc.poke(otherPc.U)
-      role.bits.context.poke(context.U)
-      role.bits.roles.poke(1.U)
-      role.valid.poke(true.B)
-      val lane = dut.io.load.head
-      for (index <- 0 until 16) {
-        allocateLoad(dut, index)
-        driveLoad(lane, index, otherPc, baseAddress + 0x4000 + index * 64)
-        dut.clock.step()
-        lane.valid.poke(false.B)
-      }
-      val triggerIndex = 16
+      // Fill actual lane FIFOs with simultaneous distinct loads. The arbiter
+      // can drain one lane per cycle. Select a demonstrably full lane for the retry.
+      val triggerIndex = 63
       allocateLoad(dut, triggerIndex)
+      for (index <- dut.io.load.indices) { allocateLoad(dut, index) }
+      var cycle = 0
+      def slot(cycle: Int, lane: Int): Int = (cycle * dut.io.load.size + lane) % triggerIndex
+      def fullLane: Int = dut.fifoFull.indexWhere(_.peek().litToBoolean)
+      while (fullLane < 0 && cycle < 96) {
+        for (i <- dut.io.load.indices) {
+          val allocation = dut.io.allocate(i)
+          allocation.valid.poke(true.B)
+          allocation.bits.flag.poke(false.B)
+          allocation.bits.value.poke(slot(cycle + 1, i).U)
+          val sequence = cycle * dut.io.load.size + i
+          driveLoad(dut.io.load(i), slot(cycle, i), 0x4002 + 4 * sequence, baseAddress + 0x4000 + 64 * sequence)
+        }
+        dut.clock.step()
+        cycle += 1
+      }
+      assert(fullLane >= 0, "multi-lane burst did not fill a training FIFO")
+      val lane = dut.io.load(fullLane)
+      dut.io.allocate.foreach(_.valid.poke(false.B))
+      dut.io.load.foreach(_.valid.poke(false.B))
       driveLoad(lane, triggerIndex, pc, baseAddress)
       dut.clock.step()
       lane.valid.poke(false.B)
-
-      role.valid.poke(false.B)
       stepWithoutTranslation(dut, 512)
 
       // Use the same LQ allocation. A dropped sample must leave it eligible for training.

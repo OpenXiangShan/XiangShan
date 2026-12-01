@@ -6,6 +6,8 @@ import org.scalatest.flatspec.AnyFlatSpec
 
 class LldpTableTest extends AnyFlatSpec with ChiselScalatestTester {
   private def init(dut: LldpTable): Unit = {
+    dut.io.context.poke(1.U)
+    dut.io.clear.poke(false.B)
     dut.io.train.valid.poke(false.B)
     dut.io.lookup.valid.poke(false.B)
     dut.io.returned.valid.poke(false.B)
@@ -15,7 +17,6 @@ class LldpTableTest extends AnyFlatSpec with ChiselScalatestTester {
 
   private def train(dut: LldpTable, producer: Int, consumer: Int, length: Int = 2): Unit = {
     val sample = dut.io.train
-    sample.bits.context.poke(1.U)
     sample.bits.dependence.producer.poke(producer.U)
     sample.bits.dependence.consumer.poke(consumer.U)
     sample.bits.dependence.descriptor.length.poke(length.U)
@@ -38,7 +39,6 @@ class LldpTableTest extends AnyFlatSpec with ChiselScalatestTester {
   private def lookup(dut: LldpTable, producer: Int, source: LldpValueSource.Type, depth: Boolean): Unit = {
     dut.io.lookup.valid.poke(true.B)
     dut.io.lookup.bits.pc.poke(producer.U)
-    dut.io.lookup.bits.context.poke(1.U)
     dut.io.lookup.bits.offset.poke(16.U)
     dut.io.lookup.bits.dataType.size.poke(3.U)
     dut.io.lookup.bits.dataType.sext.poke(false.B)
@@ -52,6 +52,7 @@ class LldpTableTest extends AnyFlatSpec with ChiselScalatestTester {
     dut.io.hint.valid.expect(true.B)
     hint.row.poke(dut.io.hint.bits.row.peek())
     hint.generation.poke(dut.io.hint.bits.generation.peek())
+    hint.context.poke(dut.io.hint.bits.context.peek())
     hint.offset.poke(dut.io.hint.bits.offset.peek())
     hint.dataType.size.poke(dut.io.hint.bits.dataType.size.peek())
     hint.dataType.sext.poke(false.B)
@@ -124,6 +125,31 @@ class LldpTableTest extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
 
+  it should "reuse a trained rule across address spaces and discard its old return" in {
+    test(new LldpTable(20, 4, rows = 2)) { dut =>
+      init(dut)
+      for (_ <- 0 until 3) {
+        train(dut, 16, 32)
+        dut.clock.step(2)
+      }
+      lookup(dut, 16, LldpValueSource.Demand, depth = false)
+      saveHint(dut, LldpValueSource.Demand)
+      dut.io.context.poke(2.U)
+      dut.io.clear.poke(true.B)
+      dut.clock.step()
+      dut.io.clear.poke(false.B)
+      returnBytes(dut)
+      dut.io.candidate.valid.expect(false.B)
+
+      lookup(dut, 16, LldpValueSource.Demand, depth = false)
+      saveHint(dut, LldpValueSource.Demand)
+      returnBytes(dut)
+      dut.io.candidate.valid.expect(true.B)
+      dut.io.candidate.bits.context.expect(2.U)
+      dut.io.candidate.bits.vaddr.expect(0x1060.U)
+    }
+  }
+
   it should "drain sixteen blocked samples and replace a producer in the full table" in {
     test(new LldpTable(20, 4)) { dut =>
       init(dut)
@@ -141,10 +167,16 @@ class LldpTableTest extends AnyFlatSpec with ChiselScalatestTester {
       for (row <- 1 to 17) {
         train(dut, producer(row), consumer(row))
       }
+      // Role output is independently queued, so four blocked notifications
+      // do not stop the table from consuming more training entries.
+      dut.io.train.ready.expect(true.B)
+      for (row <- 18 to 20) {
+        train(dut, producer(row), consumer(row))
+      }
       dut.io.train.ready.expect(false.B)
       role.bits.pc.expect(producer(1).U)
       role.ready.poke(true.B)
-      for (row <- 1 to 17) {
+      for (row <- 1 to 20) {
         role.valid.expect(true.B)
         role.bits.pc.expect(producer(row).U)
         role.bits.roles.expect(1.U)
@@ -157,7 +189,7 @@ class LldpTableTest extends AnyFlatSpec with ChiselScalatestTester {
       role.valid.expect(false.B)
       dut.io.train.ready.expect(true.B)
 
-      for (row <- 18 until 64) {
+      for (row <- 21 until 64) {
         train(dut, producer(row), consumer(row))
         dut.clock.step(2)
       }
