@@ -23,7 +23,7 @@ import org.chipsalliance.cde.config.Parameters
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import top.MinimalConfig
-import xiangshan.{XSCoreParamsKey, XSTileKey}
+import xiangshan.{TlbCsrBundle, XSCoreParamsKey, XSTileKey}
 import xiangshan.ExceptionNO._
 import xiangshan.backend.fu.{FuConfig, FuType}
 import xiangshan.cache.mmu.HasPtwConst
@@ -68,7 +68,7 @@ class CoreExtTlbTieOffHarness(implicit p: Parameters) extends Module {
   extIO.robCommit := 0.U.asTypeOf(extIO.robCommit)
   extIO.redirect  := 0.U.asTypeOf(extIO.redirect)
   extIO.sfence    := false.B
-  extIO.pagingEn  := false.B
+  extIO.tlbCsr.get := 0.U.asTypeOf(new TlbCsrBundle)
   extIO.sbIsEmpty := true.B
   extIO.tieOffPluginOutputs()
 

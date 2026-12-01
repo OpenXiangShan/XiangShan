@@ -19,7 +19,7 @@ package xiangshan.ext
 import chisel3._
 import chisel3.util.{BitPat, DecoupledIO, ValidIO}
 import org.chipsalliance.cde.config.{Config, Field, Parameters}
-import xiangshan.{FuOpType, Redirect, XSBundle, XSCoreBase, XSCoreImp, XSTile, XSTileKey}
+import xiangshan.{FuOpType, Redirect, TlbCsrBundle, XSBundle, XSCoreBase, XSCoreImp, XSTile, XSTileKey}
 import xiangshan.backend.fu.FuType
 import xiangshan.backend.rob.RobPtr
 import xiangshan.cache.mmu.TlbPtwIO
@@ -79,7 +79,7 @@ class CoreExtIO(
   val robCommit = Input(new ExtRobCommitIO)
   val redirect  = Input(ValidIO(new Redirect))
   val sfence    = Input(Bool())
-  val pagingEn  = Input(Bool())
+  val tlbCsr    = Option.when(hasTlbPort)(Input(new TlbCsrBundle))
   val sbIsEmpty = Input(Bool())
   val flushSb   = Output(Bool())
   val tlbPort   = Option.when(hasTlbPort)(new TlbPtwIO)
@@ -195,9 +195,6 @@ object ExtCoreHelper {
         core.backend.io.mem.tlbCsr.satp.changed ||
         core.backend.io.mem.tlbCsr.vsatp.changed ||
         core.backend.io.mem.tlbCsr.hgatp.changed
-      val extPagingEn = Wire(Bool())
-      extPagingEn := core.backend.io.mem.tlbCsr.satp.mode =/= 0.U ||
-        core.backend.io.mem.tlbCsr.vsatp.mode =/= 0.U
 
       require(
         extPlugins.count(_.enableExtExec) <= 1,
@@ -231,7 +228,7 @@ object ExtCoreHelper {
         extIO.robCommit  := core.backend.io.extRobCommit.get
         extIO.redirect   := core.backend.io.mem.redirect
         extIO.sfence     := extSfence
-        extIO.pagingEn   := extPagingEn
+        extIO.tlbCsr.foreach(_ := core.backend.io.mem.tlbCsr)
         extIO.sbIsEmpty  := core.memBlock.io.mem_to_ooo.sbIsEmpty
         extFlushSbs(idx) := extIO.flushSb
         if (hasTlbPort) {
