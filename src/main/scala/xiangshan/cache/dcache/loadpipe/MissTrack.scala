@@ -153,8 +153,7 @@ class MissTrack(implicit p: Parameters) extends DCacheModule {
 
   val insert = Module(new RRArbiter(new MissTrackEntry, events.length))
   for (i <- events.indices) {
-    insert.io.in(i).valid := !io.clear && canonicalEvents(i).valid &&
-      !ParallelORR(eventMatches(i))
+    insert.io.in(i).valid := !io.clear && canonicalEvents(i).valid && !ParallelORR(eventMatches(i))
     insert.io.in(i).bits := canonicalEvents(i).bits
   }
   insert.io.out.ready := true.B
@@ -163,9 +162,7 @@ class MissTrack(implicit p: Parameters) extends DCacheModule {
   val nextVictim = RegInit(0.U(log2Ceil(cfg.missTrackEntries).W))
   val invalids = maintained.map(e => !e.valid)
   val hasInvalid = ParallelORR(invalids)
-  val invalidVictimOH = VecInit(invalids.indices.map { i =>
-    invalids(i) && (if (i == 0) true.B else !ParallelORR(invalids.take(i)))
-  }).asUInt
+  val invalidVictimOH = PriorityEncoderOH(VecInit(invalids).asUInt)
   val victimOH = Mux(hasInvalid, invalidVictimOH, UIntToOH(nextVictim, cfg.missTrackEntries))
   when (io.clear) {
     nextVictim := 0.U
