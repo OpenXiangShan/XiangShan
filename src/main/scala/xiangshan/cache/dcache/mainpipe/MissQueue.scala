@@ -1616,22 +1616,19 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     }
   }
 
-  val source_except_load_cnt = RegInit(0.U(10.W))
-  val req_mshr_handled_vec = entries.map(_.io.req_handled_by_this_entry)
-  for(i <- 0 until reqNum) {
-    when(VecInit(req_mshr_handled_vec).asUInt.orR || can_merge_into_pipe(i)) {
-      when(io.queryMQ(i).req.bits.isFromLoad) {
-        source_except_load_cnt := 0.U
-      }.otherwise {
-        when(io.queryMQ(i).req.bits.isFromStore) {
-          source_except_load_cnt := source_except_load_cnt + 1.U
-        }
-      }
-    }
+  // Currently unused; retained for compatibility with legacy code.
+  // Detect a memory-set pattern
+  val memSetThreshold = 8
+  val source_except_load_cnt = RegInit(0.U(log2Up(memSetThreshold + 1).W))
+  val memSetPattenDetected = GatedValidRegNext((source_except_load_cnt >= memSetThreshold.U) && io.lqEmpty)
+  val acceptedLoad = VecInit((0 until reqNum).map(i =>
+    query_fire(i) && io.queryMQ(i).req.bits.isFromLoad)).asUInt.orR
+  val acceptedStore = query_fire(0) && io.queryMQ(0).req.bits.isFromStore
+  when (acceptedLoad) {
+    source_except_load_cnt := 0.U
+  }.elsewhen (acceptedStore && source_except_load_cnt < memSetThreshold.U) {
+    source_except_load_cnt := source_except_load_cnt + 1.U
   }
-  val Threshold = 8
-  val memSetPattenDetected = GatedValidRegNext((source_except_load_cnt >= Threshold.U) && io.lqEmpty)
-
   io.memSetPattenDetected := memSetPattenDetected
 
   val forwardInfo_vec = VecInit(entries.map(_.io.forwardInfo))
