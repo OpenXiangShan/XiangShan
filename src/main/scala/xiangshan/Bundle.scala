@@ -537,6 +537,11 @@ class TlbCsrBundle(implicit p: Parameters) extends XSBundle {
     val senvcfg = UInt(2.W)
   }
 
+  def isMmuFlush(sfence: SfenceBundle): Bool = {
+    sfence.valid || satp.changed || vsatp.changed || hgatp.changed ||
+      priv.virtChanged || (if (HasMptCheck) mmpt.changed else false.B)
+  }
+
   override def toPrintable: Printable = {
     p"Satp mode:0x${Hexadecimal(satp.mode)} asid:0x${Hexadecimal(satp.asid)} ppn:0x${Hexadecimal(satp.ppn)} " +
       p"Priv mxr:${priv.mxr} sum:${priv.sum} imode:${priv.imode} dmode:${priv.dmode}"

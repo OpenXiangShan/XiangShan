@@ -91,8 +91,7 @@ class MptOutputSwitchBox(implicit p: Parameters) extends XSModule with MPTCacheP
   val mptOutReqPA   = Reg(UInt(ppnLen.W))
   val mptEn = io.csr.mmpt.mode =/= 0.U
 
-  val flush = io.sfence.valid || io.csr.satp.changed || io.csr.vsatp.changed || io.csr.hgatp.changed ||
-    io.csr.priv.virtChanged || io.csr.mmpt.changed
+  val flush = io.csr.isMmuFlush(io.sfence)
 
   when(io.mptOut.valid) {
     mptOutDataReg := mptOutDataWire
@@ -447,8 +446,7 @@ class MPTCache(implicit p: Parameters) extends XSModule with MPTCacheParam {
     }
   }
   val flushAll      = mfenceActive || io.csr.mmpt.changed
-  val flushPipeOnly = io.sfence.valid || io.csr.satp.changed || io.csr.vsatp.changed || io.csr.hgatp.changed ||
-    io.csr.priv.virtChanged || io.csr.mmpt.changed
+  val flushPipeOnly = io.csr.isMmuFlush(io.sfence)
 
   val pipeFlowEn = Wire(Bool())
   val refilling     = Wire(Bool())
@@ -960,8 +958,7 @@ class MptMissQueueIO(implicit p: Parameters) extends MMUIOBaseBundle with MPTCac
 class MptMissQueue(implicit p: Parameters) extends XSModule with MPTCacheParam {
   val io = IO(new MptMissQueueIO)
 
-  val flush = io.csr.satp.changed || io.csr.vsatp.changed ||
-io.csr.hgatp.changed || io.csr.priv.virtChanged || io.sfence.valid || io.csr.mmpt.changed
+  val flush = io.csr.isMmuFlush(io.sfence)
   val reqFIFO = Module(new Queue(new MissCacheBundle(), entries = 4, pipe = true, hasFlush = true)).io
   // FIFO queue,record offset
   val fifoNotEmpty = reqFIFO.deq.valid
@@ -1092,8 +1089,7 @@ class MPTTableWalker(implicit p: Parameters) extends XSModule with MPTCacheParam
   // Keep the same flush conditions as the regular PTW.  An MPT walk is also
   // an in-flight translation transaction, so a change of any translation
   // context must invalidate its local FSM state.
-  val flush = io.sfence.valid || io.csr.satp.changed || io.csr.vsatp.changed ||
-    io.csr.hgatp.changed || io.csr.priv.virtChanged || io.csr.mmpt.changed
+  val flush = io.csr.isMmuFlush(io.sfence)
 
   // PTW convention: true means that no response is currently expected.  The
   // L2TLB source ownership (io.mem.mask) remains asserted until the old
