@@ -48,24 +48,29 @@ class SpecMissABuffer[T <: Data](gen: T, depth: Int, nOwners: Int, idBits: Int) 
   io.deq_speculative := entries(0).speculative
   io.enq.ready := count < depth.U
 
-  val keep = VecInit((0 until depth).map(i => occupied(i) && !canceled(i) &&
-    !(if (i == 0) io.deq.fire else false.B)))
+  val keep = VecInit((0 until depth).map { i =>
+    occupied(i) && !canceled(i) && !((i == 0).B && io.deq.fire)
+  })
   val surviving = PopCount(keep)
+  // A kept entry's rank is the number of kept entries before it.
+  val survivorRanks = VecInit((0 until depth).map(i => PopCount(keep.take(i))))
+  val updatedEntries = Wire(Vec(depth, chiselTypeOf(entries(0))))
+  updatedEntries := entries
+  for (i <- 0 until depth) {
+    when(resolved(i)) {
+      updatedEntries(i).committed := true.B
+    }
+  }
+
   val nextEntries = Wire(Vec(depth, chiselTypeOf(entries(0))))
   nextEntries := entries
   for (i <- 0 until depth) {
-    val rank = if (i == 0) 0.U else PopCount(keep.take(i))
-    val updated = Wire(chiselTypeOf(entries(i)))
-    updated := entries(i)
-    when(resolved(i)) {
-      updated.committed := true.B
+    val keptHere = VecInit((0 until depth).map(j => keep(j) && survivorRanks(j) === i.U))
+    when(io.enq.fire && surviving === i.U) {
+      nextEntries(i) := io.enq.bits
+    }.elsewhen(keptHere.asUInt.orR) {
+      nextEntries(i) := Mux1H(keptHere, updatedEntries)
     }
-    when(keep(i)) {
-      nextEntries(rank) := updated
-    }
-  }
-  when(io.enq.fire) {
-    nextEntries(surviving(log2Ceil(depth) - 1, 0)) := io.enq.bits
   }
   entries := nextEntries
   count := surviving + io.enq.fire.asUInt
