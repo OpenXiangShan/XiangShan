@@ -190,7 +190,6 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   val s1_bank_oh = RegEnable(s0_bank_oh, s0_fire)
   val s1_nack = RegNext(io.nack)
   val s1_fire = s1_valid && s2_ready
-  io.mtrack.s1_valid := s1_fire && !s1_nack && !io.lsu.s1_kill
   val s1_spec_candidate = io.specmiss && !io.mshr_full &&
     s1_fire && !s1_nack && !io.lsu.s1_kill
   io.spec_query.req.valid := s1_spec_candidate

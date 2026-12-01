@@ -40,7 +40,6 @@ class MissTrackInvalidate(implicit p: Parameters) extends DCacheBundle {
 class MissTrackLoadIO(implicit p: Parameters) extends DCacheBundle {
   val s0_valid = Bool()
   val s0_vaddr = UInt(VAddrBits.W)
-  val s1_valid = Bool()
   // Accurate resident-hit training, independent of WPU prediction.
   val s2 = Valid(new MissTrackResident)
 }
@@ -69,8 +68,6 @@ class MissTrack(implicit p: Parameters) extends DCacheModule {
     // Tag replacement OR meta invalidation, at the actual write handshake.
     val invalidate = Flipped(Valid(new MissTrackInvalidate))
     val clear = Input(Bool())
-    // Registered S0 prediction, gated by S1 validity/clear, permits preparation.
-    // Accurate S2 checks still own confirmation.
     val spec = Output(Vec(LoadPipelineWidth, Bool()))
   })
 
@@ -87,8 +84,7 @@ class MissTrack(implicit p: Parameters) extends DCacheModule {
   val previousClear = RegNext(io.clear, false.B)
   val events = Wire(Vec(1 + LoadPipelineWidth, Valid(new MissTrackEntry)))
   events := 0.U.asTypeOf(events)
-  // Count existing S1 decisions without a separate monitor or truth interface.
-  val queryValid = Wire(Vec(LoadPipelineWidth, Bool()))
+  // Count existing S1 decisions without a separate monitor or truth interface
   val filterHit = Wire(Vec(LoadPipelineWidth, Bool()))
 
   def makeEntry(va: UInt, way: UInt): MissTrackEntry = {
@@ -121,14 +117,11 @@ class MissTrack(implicit p: Parameters) extends DCacheModule {
     // Only a unique match predicts residency; ambiguous keys bypass the filter.
     val s0Resident = s0MatchBits.orR && !PopCountAtLeast(s0MatchBits, 2) && !io.clear
     // Compare the pre-maintenance S0 table, then capture only the decision.
-    // No VA, wide comparison, or match reduction remains in the S1 path.
-    // Stale records or changed mappings can still lose an early reservation;
-    // ambiguous keys bypass this filter and MissQueue owns duplicate checks.
+    // Stale records or changed mappings can still lose an early reservation.
     val s1Resident = RegNext(s0Resident, false.B)
     val s1Sampled = RegNext(q.s0_valid, false.B)
-    queryValid(w) := q.s1_valid && s1Sampled && !io.clear
-    io.spec(w) := queryValid(w) && !s1Resident
-    filterHit(w) := queryValid(w) && s1Resident
+    io.spec(w) := !s1Resident && s1Sampled && !io.clear
+    filterHit(w) := s1Resident && s1Sampled && !io.clear
   }
 
   // Select one event per cache slot for both maintenance and insertion. The events
@@ -193,7 +186,6 @@ class MissTrack(implicit p: Parameters) extends DCacheModule {
   entries := nextEntries
 
   XSPerfAccumulate("mtrack_queries", PopCount(io.loads.map(_.s0_valid)))
-  XSPerfAccumulate("mtrack_s1_queries", PopCount(queryValid))
   XSPerfAccumulate("mtrack_hits", PopCount(filterHit))
   XSPerfAccumulate("mtrack_eligible", PopCount(io.spec))
   XSPerfAccumulate("mtrack_update_hit_seen", PopCount(io.loads.map(_.s2.valid)))
