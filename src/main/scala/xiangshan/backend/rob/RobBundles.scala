@@ -192,7 +192,9 @@ class RobEntryBundle(implicit p: Parameters) extends XSBundle {
     this.predTaken := robEnq.predTaken
     this.needVTB := robEnq.isVset
     this.vls := robEnq.isVectorMemory
-    this.rfWen := robEnq.rfWen
+    // Zicfiss uses internal integer registers for the split SSPUSH/SSPOPCHK
+    // sequence; those writes must not be exposed as architectural ROB writes.
+    this.rfWen := robEnq.rfWen && (if (HasShadowStack) robEnq.ldest < 32.U else true.B)
     this.interruptSafe := robEnq.interruptSafe
     this.slotNeedFlushMask := robEnq.slotNeedFlushMask
     // trace

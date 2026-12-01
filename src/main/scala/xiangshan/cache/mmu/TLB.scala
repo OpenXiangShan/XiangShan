@@ -41,11 +41,12 @@ import xiangshan.backend.fu.util.HasCSRConst
   * @param q: TLB parameters, like entry number, each TLB has its own parameters
   * @param p: XiangShan parameters, like XLEN
   */
-class TLB(Width: Int, nRespDups: Int = 1, q: TLBParameters)(implicit p: Parameters) extends TlbModule
+class TLB(Width: Int, nRespDups: Int = 1, q: TLBParameters,
+  hasCboAccess: Boolean = false)(implicit p: Parameters) extends TlbModule
   with HasCSRConst
   with HasPerfEvents
 {
-  val io = IO(new TlbIO(Width, nRespDups, q))
+  val io = IO(new TlbIO(Width, nRespDups, q, hasCboAccess))
 
   val req = io.requestor.map(_.req)
   val resp = io.requestor.map(_.resp)
@@ -68,13 +69,13 @@ class TLB(Width: Int, nRespDups: Int = 1, q: TLBParameters)(implicit p: Paramete
   val redirect = io.redirect
   val req_in = req
   val preCheck = (0 until Width).map { i =>
-    val prepare = Module(new TlbRequestPrepare(q))
+    val prepare = Module(new TlbRequestPrepare(q, hasCboAccess))
     prepare.io.req.bits := req_in(i).bits
     prepare.io.req.valid := req_in(i).valid
     prepare.io.csr := csr
     prepare.io.resp
   }
-  val req_out = Reg(Vec(Width, new TlbReq))
+  val req_out = Reg(Vec(Width, new TlbReq(hasCboAccess)))
   for (i <- 0 until Width) {
     when (req(i).fire) {
       req_out(i) := req(i).bits
@@ -143,6 +144,16 @@ class TLB(Width: Int, nRespDups: Int = 1, q: TLBParameters)(implicit p: Paramete
     info.s2Mxr := csr.priv.mxr
     info.ifetch := ifetch
     info.s2xlate := getS2xlate(isVirt, csr.vsatp.mode, csr.hgatp.mode)
+    if (HasShadowStack) {
+      info.shadowStackUser.get := req_out(i).shadowStackUser.get
+      info.isCbo.get := req_out(i).isCbo.getOrElse(false.B)
+      val vsSse = csr.SSEVec.menvcfgSSE && csr.SSEVec.henvcfgSSE
+      info.sseEn.get := MuxLookup(info.s2xlate, false.B)(Seq(
+        noS2xlate -> csr.SSEVec.menvcfgSSE,
+        onlyStage1 -> vsSse,
+        allStage -> vsSse
+      ))
+    }
     vmEnable(i) := !isVirt && (
       if (EnableTlbDebug) (Sv39Enable || Sv48Enable)
       else (Sv39Enable || Sv48Enable) && (info.mode < ModeM))
@@ -198,7 +209,8 @@ class TLB(Width: Int, nRespDups: Int = 1, q: TLBParameters)(implicit p: Paramete
     val addr = Mux(noTranslateReg, req(i).bits.pmp_addr, pmp_addr(i))
     io.pmpMode(i) := pmpMode(i)
     val pmpCmd = Mux(req_out(i).hlvx, TlbCmd.read_exec, req_out(i).cmd)
-    pmp_check(addr, req_out(i).size, pmpCmd, noTranslateReg, i)
+    pmp_check(addr, req_out(i).size, pmpCmd, noTranslateReg, i,
+      accessInfo(i).shadowStackUser.getOrElse(false.B))
     for (d <- 0 until nRespDups) {
       val mptTemp = Option.when(HasMptCheck)(mptPerm.get(i)(d))
       access_check(perm(i)(d), i, d, g_perm(i)(d), pbmt(i)(d), g_pbmt(i)(d), preCheck(i).preFault, mptPerm = mptTemp)
@@ -325,11 +337,13 @@ class TLB(Width: Int, nRespDups: Int = 1, q: TLBParameters)(implicit p: Paramete
     result
   }
 
-  def pmp_check(addr: UInt, size: UInt, cmd: UInt, noTranslate: Bool, idx: Int): Unit = {
+  def pmp_check(addr: UInt, size: UInt, cmd: UInt, noTranslate: Bool, idx: Int,
+    isShadowStackAccess: Bool = false.B): Unit = {
     pmp(idx).valid := resp(idx).valid || noTranslate
     pmp(idx).bits.addr := addr
     pmp(idx).bits.size := size
     pmp(idx).bits.cmd := cmd
+    pmp(idx).bits.isShadowStackAccess.foreach(_ := isShadowStackAccess)
   }
 
   def access_check(perm: TlbPermBundle, idx: Int, nDups: Int,
@@ -346,21 +360,22 @@ class TLB(Width: Int, nRespDups: Int = 1, q: TLBParameters)(implicit p: Paramete
     resp(idx).bits.isForVSnonLeafPTE := check.io.out.isForVSnonLeafPTE
     resp(idx).bits.pbmt(nDups) := check.io.out.pbmt
     val cmd = accessInfo(idx).cmd
+    val isShadowStack = accessInfo(idx).shadowStackUser.getOrElse(false.B)
     val isLd = TlbCmd.isRead(cmd) && !TlbCmd.isAmo(cmd)
     val isSt = TlbCmd.isWrite(cmd) || TlbCmd.isAmo(cmd)
     val isInst = TlbCmd.isExec(cmd)
     when (RegNext(preFault.pf || preFault.gpf || preFault.af)) {
       resp(idx).bits.isForVSnonLeafPTE := false.B
-      resp(idx).bits.excp(nDups).pf.ld := RegNext(preFault.pf) && isLd
-      resp(idx).bits.excp(nDups).pf.st := RegNext(preFault.pf) && isSt
+      resp(idx).bits.excp(nDups).pf.ld := RegNext(preFault.pf) && isLd && !isShadowStack
+      resp(idx).bits.excp(nDups).pf.st := RegNext(preFault.pf) && (isSt || isShadowStack)
       resp(idx).bits.excp(nDups).pf.instr := RegNext(preFault.pf) && isInst
 
-      resp(idx).bits.excp(nDups).gpf.ld := RegNext(preFault.gpf) && isLd
-      resp(idx).bits.excp(nDups).gpf.st := RegNext(preFault.gpf) && isSt
+      resp(idx).bits.excp(nDups).gpf.ld := RegNext(preFault.gpf) && isLd && !isShadowStack
+      resp(idx).bits.excp(nDups).gpf.st := RegNext(preFault.gpf) && (isSt || isShadowStack)
       resp(idx).bits.excp(nDups).gpf.instr := RegNext(preFault.gpf) && isInst
 
-      resp(idx).bits.excp(nDups).af.ld := RegNext(preFault.af) && TlbCmd.isRead(cmd)
-      resp(idx).bits.excp(nDups).af.st := RegNext(preFault.af) && TlbCmd.isWrite(cmd)
+      resp(idx).bits.excp(nDups).af.ld := RegNext(preFault.af) && TlbCmd.isRead(cmd) && !isShadowStack
+      resp(idx).bits.excp(nDups).af.st := RegNext(preFault.af) && (TlbCmd.isWrite(cmd) || isShadowStack)
       resp(idx).bits.excp(nDups).af.instr := RegNext(preFault.af) && isInst
 
       resp(idx).bits.excp(nDups).vaNeedExt := false.B
@@ -555,69 +570,99 @@ class TlbAccessCheck(implicit p: Parameters) extends TlbModule with HasCSRConst 
   val af = (!onlyS2 && perm.af) || ((onlyS2 || allS2xlate) && g_perm.af)
 
   // Stage 1 perm check
-  val pf = perm.pf
+  val isShadowStack = accessInfo.shadowStackUser.getOrElse(false.B)
   val isLd = TlbCmd.isRead(cmd) && !TlbCmd.isAmo(cmd)
   val isSt = TlbCmd.isWrite(cmd) || TlbCmd.isAmo(cmd)
   val isInst = TlbCmd.isExec(cmd)
-  val ldUpdate = !perm.a && isLd // update A/D through exception
-  val stUpdate = (!perm.a || !perm.d) && isSt // update A/D through exception
-  val instrUpdate = !perm.a && isInst // update A/D through exception
-  val modeCheck = !(accessInfo.mode === ModeU && !perm.u || accessInfo.mode === ModeS && perm.u && (!accessInfo.sum || accessInfo.ifetch))
-  val ldPermFail = !(modeCheck && Mux(hlvx, perm.x, perm.r || accessInfo.s1Mxr && perm.x))
-  val stPermFail = !(modeCheck && perm.w)
-  val instrPermFail = !(modeCheck && perm.x)
-  val ldPf = (ldPermFail || pf) && isLd
-  val stPf = (stPermFail || pf) && isSt
-  val instrPf = (instrPermFail || pf) && isInst
   val isFakePte = !perm.v.get && !perm.pf && !perm.af && !onlyS2
   val isNonLeaf = !(perm.r || perm.w || perm.x) && perm.v.get && !perm.pf && !perm.af
   val s1_valid = accessInfo.translateEnable && !onlyS2
+  val modeCheck = !(accessInfo.mode === ModeU && !perm.u || accessInfo.mode === ModeS && perm.u && (!accessInfo.sum || accessInfo.ifetch))
+
+  val (isSspPage, reservedSspEncodingPf, sspPermPf, isSspAf, instFetchSspAf) = if (HasShadowStack) {
+    val isSspEncoding = perm.w && !perm.r && !perm.x
+    val isSspReadOnlyEncoding = !perm.w && perm.r && !perm.x
+    // Check U/SUM before the shadow-stack page type, then check R/W/X and A/D.
+    val canCheckSspPageType = s1_valid && perm.v.get && !perm.pf && !perm.af && !isFakePte && !isNonLeaf && modeCheck
+    val isSspPage = canCheckSspPageType && accessInfo.sseEn.get && isSspEncoding
+    val isSspReadOnlyPage = canCheckSspPageType && isSspReadOnlyEncoding
+    val reservedSspEncodingPf = canCheckSspPageType && !accessInfo.sseEn.get && isSspEncoding
+    val sspWrongPageAf = isShadowStack && canCheckSspPageType &&
+      !isSspPage && !isSspReadOnlyPage && !reservedSspEncodingPf
+    val sspBareAf = isShadowStack && !s1_valid
+    val writeSspAf = isSspPage && isSt && !isShadowStack
+    // CBOs fault on SS pages even when their permission-check command is read.
+    val cboSspAf = isSspPage && accessInfo.isCbo.get
+    val sspPermPf = isShadowStack && isSspReadOnlyPage
+    val instFetchSspAf = isInst && isSspPage
+    (isSspPage, reservedSspEncodingPf, sspPermPf, sspWrongPageAf || sspBareAf || writeSspAf || cboSspAf, instFetchSspAf)
+  } else {
+    (false.B, false.B, false.B, false.B, false.B)
+  }
+
+  val pf = perm.pf || reservedSspEncodingPf || sspPermPf
+  val ldUpdate = !perm.a && isLd && !isShadowStack // update A/D through exception
+  val stUpdate = ((!perm.a || !perm.d) && isSt) || (!perm.a && isLd && isShadowStack)
+  val instrUpdate = !perm.a && isInst // update A/D through exception
+  val ldPermFail = !(modeCheck && (Mux(hlvx, perm.x, perm.r || accessInfo.s1Mxr && perm.x) || isSspPage))
+  val stPermFail = !(modeCheck && perm.w)
+  val instrPermFail = !(modeCheck && perm.x)
+  val ldPf = (ldPermFail || pf) && isLd && !isShadowStack
+  val stPf = (stPermFail || pf) && (isSt || isShadowStack)
+  val instrPf = (instrPermFail || pf) && isInst
 
   // Stage 2 perm check
   val gpf = g_perm.pf
-  val g_ldUpdate = !g_perm.a && isLd
-  val g_stUpdate = (!g_perm.a || !g_perm.d) && isSt
+  val g_ldUpdate = !g_perm.a && isLd && !isShadowStack
+  val g_stUpdate = ((!g_perm.a || !g_perm.d) && isSt) || (!g_perm.a && isLd && isShadowStack)
   val g_instrUpdate = !g_perm.a && isInst
   val g_ldPermFail = !Mux(hlvx, g_perm.x, (g_perm.r || accessInfo.s2Mxr && g_perm.x))
   val g_stPermFail = !g_perm.w
   val g_instrPermFail = !g_perm.x
-  val ldGpf = (g_ldPermFail || gpf) && isLd
-  val stGpf = (g_stPermFail || gpf) && isSt
+  val g_sspPermPf = isShadowStack && !(g_perm.w && g_perm.r)
+  val ldGpf = (g_ldPermFail || gpf) && isLd && !isShadowStack
+  val stGpf = (g_stPermFail || gpf || g_sspPermPf) && (isSt || isShadowStack)
   val instrGpf = (g_instrPermFail || gpf) && isInst
   val s2_valid = accessInfo.translateEnable && (onlyS2 || allS2xlate)
 
   val fault_valid = s1_valid || s2_valid
+  val mptValid = accessInfo.mptCheckOnly
+  val mptPerm = io.in.mptPerm
+  val mptInstf = Option.when(HasMptCheck)(!mptPerm.get.x && isInst)
+  val mptWf = Option.when(HasMptCheck)(!(mptPerm.get.r && mptPerm.get.w) && (isSt || isShadowStack))
+  val mptRf = Option.when(HasMptCheck)(!mptPerm.get.r && isLd)
+  val mptAf = Option.when(HasMptCheck)(mptPerm.get.af.get)
+  val isMptAf = if (HasMptCheck) (mptInstf.get || mptWf.get || mptRf.get || mptAf.get) && mptValid.get else false.B
+  val isAf = af || isMptAf || isSspAf || instFetchSspAf
 
   // when pf and gpf can't happens simultaneously
-  val hasPf = (ldPf || ldUpdate || stPf || stUpdate || instrPf || instrUpdate) && s1_valid && !af && !isFakePte && !isNonLeaf
+  val hasPf = (ldPf || ldUpdate || stPf || stUpdate || instrPf || instrUpdate) && s1_valid && !isAf && !isFakePte && !isNonLeaf
   // isForVSnonLeafPTE is used only when gpf happens and it caused by a G-stage translation which supports VS-stage translation
   // it will be sent to CSR in order to modify the m/htinst.
   // Ref: The RISC-V Instruction Set Manual: Volume II: Privileged Architecture - 19.6.3. Transformed Instruction or Pseudoinstruction for mtinst or htinst
   val isForVSnonLeafPTE = isNonLeaf || isFakePte
   io.out.isForVSnonLeafPTE := isForVSnonLeafPTE
-  io.out.excp.pf.ld := (ldPf || ldUpdate) && s1_valid && !af && !isFakePte && !isNonLeaf
-  io.out.excp.pf.st := (stPf || stUpdate) && s1_valid && !af && !isFakePte && !isNonLeaf
-  io.out.excp.pf.instr := (instrPf || instrUpdate) && s1_valid && !af && !isFakePte && !isNonLeaf
+  io.out.excp.pf.ld := (ldPf || ldUpdate) && s1_valid && !isAf && !isFakePte && !isNonLeaf
+  io.out.excp.pf.st := (stPf || stUpdate) && s1_valid && !isAf && !isFakePte && !isNonLeaf
+  io.out.excp.pf.instr := (instrPf || instrUpdate) && s1_valid && !isAf && !isFakePte && !isNonLeaf
   // NOTE: pf need && with !af, page fault has higher priority than access fault
   // but ptw may also have access fault, then af happens, the translation is wrong.
   // In this case, pf has lower priority than af
 
-  io.out.excp.gpf.ld := (ldGpf || g_ldUpdate) && s2_valid && !af && !hasPf
-  io.out.excp.gpf.st := (stGpf || g_stUpdate) && s2_valid && !af && !hasPf
-  io.out.excp.gpf.instr := (instrGpf || g_instrUpdate) && s2_valid && !af && !hasPf
+  io.out.excp.gpf.ld := (ldGpf || g_ldUpdate) && s2_valid && !isAf && !hasPf
+  io.out.excp.gpf.st := (stGpf || g_stUpdate) && s2_valid && !isAf && !hasPf
+  io.out.excp.gpf.instr := (instrGpf || g_instrUpdate) && s2_valid && !isAf && !hasPf
 
-  val mptValid = accessInfo.mptCheckOnly
-  val mptPerm = io.in.mptPerm
-  val mptInstf = Option.when(HasMptCheck)(!mptPerm.get.x && isInst)
-  val mptWf = Option.when(HasMptCheck)(!(mptPerm.get.r && mptPerm.get.w) && isSt)
-  val mptRf = Option.when(HasMptCheck)(!mptPerm.get.r && isLd)
-  val mptAf = Option.when(HasMptCheck)(mptPerm.get.af.get)
-  io.out.excp.af.ld := (af && TlbCmd.isRead(cmd) && fault_valid) ||
-    (if (HasMptCheck) ((mptRf.get || (mptAf.get && TlbCmd.isRead(cmd))) && mptValid.get) else false.B)
-  io.out.excp.af.st := (af && TlbCmd.isWrite(cmd) && fault_valid) ||
-    (if (HasMptCheck) ((mptWf.get || (mptAf.get && TlbCmd.isWrite(cmd))) && mptValid.get) else false.B)
+  io.out.excp.af.ld := (af && TlbCmd.isRead(cmd) && !isShadowStack && fault_valid) ||
+    (if (HasMptCheck) ((mptRf.get || (mptAf.get && TlbCmd.isRead(cmd))) && !isShadowStack && mptValid.get) else false.B)
+  // MPT is checked in bare mode as well.
+  val mptStoreAf = if (HasMptCheck) {
+    val permFail = Mux(isShadowStack, mptRf.get || mptWf.get || (mptAf.get && TlbCmd.isRead(cmd)), mptWf.get)
+    (permFail || (mptAf.get && TlbCmd.isWrite(cmd))) && mptValid.get
+  } else false.B
+  io.out.excp.af.st := (af && (TlbCmd.isWrite(cmd) || isShadowStack) && fault_valid) || mptStoreAf || isSspAf
   io.out.excp.af.instr := (af && TlbCmd.isExec(cmd) && fault_valid) ||
-    (if (HasMptCheck) ((mptInstf.get || (mptAf.get && TlbCmd.isExec(cmd))) && mptValid.get) else false.B)
+    (if (HasMptCheck) ((mptInstf.get || (mptAf.get && TlbCmd.isExec(cmd))) && mptValid.get) else false.B) || instFetchSspAf
 
   io.out.excp.vaNeedExt := true.B
   io.out.excp.isHyper := accessInfo.isHyper
@@ -631,9 +676,9 @@ class TlbAccessCheck(implicit p: Parameters) extends TlbModule with HasCSRConst 
 }
 
 // Prepare request addresses and check pre-faults in S0
-class TlbRequestPrepare(q: TLBParameters)(implicit p: Parameters) extends TlbModule with HasCSRConst {
+class TlbRequestPrepare(q: TLBParameters, hasCboAccess: Boolean)(implicit p: Parameters) extends TlbModule with HasCSRConst {
   val io = IO(new Bundle {
-    val req = Input(ValidIO(new TlbReq))
+    val req = Input(ValidIO(new TlbReq(hasCboAccess)))
     val csr = Input(new TlbCsrBundle)
     val resp = Output(new TlbPreCheckResp)
   })
