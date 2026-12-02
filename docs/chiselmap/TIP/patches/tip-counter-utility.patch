@@ -1,0 +1,140 @@
+diff --git a/src/main/scala/utility/TipCounter.scala b/src/main/scala/utility/TipCounter.scala
+new file mode 100644
+index 0000000..a090fe1
+--- /dev/null
++++ b/src/main/scala/utility/TipCounter.scala
+@@ -0,0 +1,134 @@
++/* XiangShan, licensed under Mulan PSL v2. See the repository LICENSE. */
++package utility
++
++import chisel3._
++import chisel3.util._
++
++/** Event inputs and deferred-credit visibility for the simulation counter. */
++class TipCounterIO(width: Int, pcWidth: Int, hartWidth: Int) extends Bundle {
++  val hart = Input(UInt(hartWidth.W))
++  val empty = Input(Bool())
++  val head = Input(Valid(UInt(pcWidth.W)))
++  val commit = Input(Vec(width, Valid(UInt(pcWidth.W))))
++  val commitFlush = Input(Vec(width, Bool()))
++  val exceptionOwner = Input(Valid(UInt(pcWidth.W)))
++  // A clear pulse must coincide with the host's map reset at ROI boundaries.
++  val clear = Input(Bool())
++  val pendingDrainCycles = Output(UInt(64.W))
++}
++
++/** Experimental, simulation-only dense implementation of the TIP attribution
++  * rules. This is an event consumer, not a PMU/CSR/perf implementation.
++  *
++  * Input contract:
++  * - commit lanes describe architectural instructions, in oldest-first order;
++  * - head is the oldest architectural in-flight instruction (also on refill);
++  * - commitFlush marks an instruction whose flush caused ROB depletion;
++  * - exceptionOwner marks a precise exception, not an arbitrary redirect;
++  * - empty means logically empty ROB, excluding stale entries during recovery.
++  * A V3 compressed-slot adapter cannot satisfy the first two contracts exactly.
++  */
++class TipCounter(width: Int, pcWidth: Int, hartWidth: Int, tableName: String) extends Module {
++  // Bound the LCM scale and the generated commit-sharing lookup table.
++  private val MaxCommitWidth = 16
++  require(width > 0 && width <= MaxCommitWidth)
++  private def gcd(a: BigInt, b: BigInt): BigInt = if (b == 0) a else gcd(b, a % b)
++  val cycleScale: BigInt = (1 to width).foldLeft(BigInt(1))((a, b) => a / gcd(a, b) * b)
++  val io = IO(new TipCounterIO(width, pcWidth, hartWidth))
++  class TipKey extends Bundle {
++    val hart = UInt(hartWidth.W)
++    val pc = UInt(pcWidth.W)
++    // Category names below define the stable export encoding.
++    val category = UInt(2.W)
++  }
++  class TipValue extends Bundle {
++    val cycleUnits = UInt(64.W)
++  }
++
++  // Category encoding is part of the exported table schema.
++  private val Computing = 0
++  private val Stalled = 1
++  private val Flushed = 2
++  private val Drained = 3
++  private val extraAttributionLanes = 2 // Stall/flush and deferred drain each need one lane.
++  private val attributionLanes = width + extraAttributionLanes
++  private val stallFlushLane = width
++  private val drainLane = width + 1
++  private val MaxCounterValue = (BigInt(1) << 64) - 1
++
++  /** Ownership registers retain the instruction responsible for empty cycles. */
++  val ownerPc = RegInit(0.U(pcWidth.W))
++  val ownerValid = RegInit(false.B)
++  val ownerFlushed = RegInit(false.B)
++  val pending = RegInit(0.U(64.W))
++  val count = PopCount(io.commit.map(_.valid))
++  val computing = count =/= 0.U
++  val youngest = PriorityEncoder(Reverse(VecInit(io.commit.map(_.valid)).asUInt))
++  val youngestIndex = (width - 1).U - youngest
++  // A precise exception may coincide with older commits; preserve its owner
++  // for following empty cycles, while computing credit still goes to commits.
++  when(io.clear) {
++    ownerPc := 0.U
++    ownerValid := false.B
++    ownerFlushed := false.B
++  }.elsewhen(io.exceptionOwner.valid) {
++    ownerPc := io.exceptionOwner.bits
++    ownerValid := true.B
++    ownerFlushed := true.B
++  }.elsewhen(computing) {
++    ownerPc := io.commit(youngestIndex).bits
++    ownerValid := true.B
++    ownerFlushed := io.commitFlush(youngestIndex)
++  }
++
++  // An exception that empties the ROB can supply its owner in this same cycle.
++  val flushValid = io.exceptionOwner.valid || (ownerValid && ownerFlushed)
++  val flushPc = Mux(io.exceptionOwner.valid, io.exceptionOwner.bits, ownerPc)
++  val drained = !computing && io.empty && !flushValid
++  val refilled = !io.empty && io.head.valid
++  when(io.clear) {
++    pending := 0.U
++  }.elsewhen(drained) {
++    assert(pending =/= MaxCounterValue.U, "TIP pending-drain counter overflow")
++    pending := pending + 1.U
++  }.elsewhen(refilled) {
++    pending := 0.U
++  }
++  io.pendingDrainCycles := pending
++
++  // Each lane has one assignment group; collection is gated at ROI boundaries.
++  val keys = Wire(Vec(attributionLanes, Valid(new TipKey)))
++  val values = Wire(Vec(attributionLanes, new TipValue))
++  keys.foreach(key => key.bits.hart := io.hart)
++  // LCM avoids rounding: every cycle's computing credits sum to cycleScale.
++  val share = MuxLookup(count, 0.U(64.W))((1 to width).map(n => n.U -> (cycleScale / n).U(64.W)))
++  for (i <- 0 until width) {
++    keys(i).valid := computing && io.commit(i).valid && !io.clear
++    keys(i).bits.pc := io.commit(i).bits
++    keys(i).bits.category := Computing.U
++    values(i).cycleUnits := share
++  }
++  // A cycle without commits belongs to the oldest instruction or flush owner.
++  val stalled = !io.empty && io.head.valid
++  val flushed = io.empty && flushValid
++  keys(stallFlushLane).valid := !computing && (stalled || flushed) && !io.clear
++  keys(stallFlushLane).bits.pc := Mux(io.empty, flushPc, io.head.bits)
++  keys(stallFlushLane).bits.category := Mux(io.empty, Flushed.U, Stalled.U)
++  values(stallFlushLane).cycleUnits := cycleScale.U
++  // Deferred drain cycles are assigned once to the first instruction after refill.
++  keys(drainLane).valid := refilled && pending =/= 0.U && !io.clear
++  keys(drainLane).bits.pc := io.head.bits
++  keys(drainLane).bits.category := Drained.U
++  // Guard the conversion from pending cycles to fixed-point units.
++  when(keys(drainLane).valid) {
++    assert(pending <= (MaxCounterValue / cycleScale).U)
++  }
++  values(drainLane).cycleUnits := pending * cycleScale.U
++  when(!io.empty) { assert(io.head.valid || computing, "TIP requires a valid oldest PC") }
++  ChiselMap.createTableBase(
++    tableName,
++    Vec(attributionLanes, new TipKey),
++    Vec(attributionLanes, new TipValue),
++    sortBy = "cycleUnits"
++  ).log(keys, values, "TIP dense attribution", clock, reset)
++}

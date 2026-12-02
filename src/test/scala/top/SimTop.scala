@@ -27,7 +27,7 @@ import difftest.fpga.DifftestMemCtrl
 import freechips.rocketchip.amba.axi4._
 import freechips.rocketchip.diplomacy._
 import freechips.rocketchip.util.HeterogeneousBag
-import utility.{ChiselDB, Constantin, FileRegisters, GTimer, XSLog}
+import utility.{ChiselDB, ChiselMap, Constantin, FileRegisters, GTimer, XSLog}
 import xiangshan.DebugOptionsKey
 import system._
 import device._
@@ -192,9 +192,11 @@ object XiangShanSim extends App {
   // tools: init to close dpi-c when in fpga
   val envInFPGA = config(DebugOptionsKey).FPGAPlatform
   val enableChiselDB = config(DebugOptionsKey).EnableChiselDB
+  val enableChiselMap = config(DebugOptionsKey).EnableChiselMap
   val enableConstantin = config(DebugOptionsKey).EnableConstantin
   Constantin.init(enableConstantin && !envInFPGA)
   ChiselDB.init(enableChiselDB && !envInFPGA)
+  ChiselMap.init(enableChiselMap && !envInFPGA)
 
   Generator.execute(
     firrtlOpts,
@@ -203,6 +205,7 @@ object XiangShanSim extends App {
   )
 
   // tools: write cpp files
+  ChiselMap.addToFileRegisters
   ChiselDB.addToFileRegisters
   Constantin.addToFileRegisters
   FileRegisters.write(fileDir = "./build")
