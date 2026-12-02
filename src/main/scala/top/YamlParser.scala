@@ -66,6 +66,7 @@ case class YamlConfig(
   EnableSramCtl: Option[Boolean],
   EnableCHINS: Option[Boolean],
   CHIAddrWidth: Option[Int],
+  CHIQoS: Option[Int],
   CVMParams: Option[CVMParameters],
   EnableBitmapCheck: Option[Boolean],
   EnableBitmapCheckDefault: Option[Boolean],
@@ -243,6 +244,11 @@ object YamlParser {
     yamlConfig.EnableCHINS.foreach { enable =>
       newConfig = newConfig.alter((site, here, up) => {
         case coupledL2.tl2chi.NonSecureKey => enable
+      })
+    }
+    yamlConfig.CHIQoS.foreach { qos =>
+      newConfig = newConfig.alter((site, here, up) => {
+        case coupledL2.tl2chi.CHIQoSKey => qos
       })
     }
     yamlConfig.CHIAddrWidth.foreach { width =>

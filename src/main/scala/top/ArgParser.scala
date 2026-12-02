@@ -38,6 +38,7 @@ object ArgParser {
       |--version                  print version info
       |--config <ConfigClassName>
       |--num-cores <Int>
+      |--chi-qos <0-15>           CHI request QoS (default: 14)
       |--hartidbits <Int>
       |--with-dramsim3
       |--fpga-platform
@@ -82,6 +83,11 @@ object ArgParser {
           nextOption(config, tail)
         case "--config" :: confString :: tail =>
           nextOption(getConfigByName(confString), tail)
+        case "--chi-qos" :: value :: tail =>
+          val qos = value.toInt
+          nextOption(config.alter((site, here, up) => {
+            case coupledL2.tl2chi.CHIQoSKey => qos
+          }), tail)
         case "--issue" :: issueString :: tail =>
           nextOption(config.alter((site, here, up) => {
             case coupledL2.tl2chi.CHIIssue => issueString
