@@ -5,6 +5,11 @@ import pytest
 from env.agents.icache_ecc_injection_agent import ICacheECCInjectionAgent, ICacheInjectionUnavailable
 
 
+@pytest.fixture(autouse=True)
+def mem_direct_backend(monkeypatch):
+    monkeypatch.setenv("TB_FRONTEND_SIM", "verilator")
+
+
 class Word:
     def __init__(self, width, value=0):
         self.width, self.value = width, value
@@ -76,6 +81,21 @@ def test_missing_and_wrong_width_arrays_fail_without_mutating():
     assert pair.value == before
     with pytest.raises(ValueError, match="bank"):
         agent.inject_data_ecc(base, bank=8)
+
+
+def test_vcs_memory_words_use_checked_individual_row_handles(monkeypatch):
+    monkeypatch.setenv("TB_FRONTEND_SIM", "vcs")
+    agent, signals, pair, base, _ = make_agent()
+    for path, words in list(signals.items()):
+        if isinstance(words, list):
+            signals.update({f"{path}[{row}]": word for row, word in enumerate(words)})
+            del signals[path]
+    before = pair.value
+    mutation = agent.inject_meta_ecc(base)
+    assert pair.value == before ^ 1
+    agent.verify_persisted(mutation)
+    agent.restore_all()
+    assert pair.value == before
 
 
 def test_overwritten_injection_is_rejected():

@@ -1,6 +1,7 @@
 """Fault injection into real ICache SRAM words in the V3 parity configuration.
 
-The MEM_DIRECT array API is used, never coverage flags or pipeline outputs.
+The MEM_DIRECT array API or individual VPI memory words are used, never
+coverage flags or pipeline outputs.
 Dimensions and packing are checked before writing. Unsupported builds fail
 closed; they must supply a matching SRAM adapter instead of guessing offsets.
 """
@@ -8,6 +9,7 @@ closed; they must supply a matching SRAM adapter instead of guessing offsets.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import os
 
 
 class ICacheInjectionUnavailable(RuntimeError):
@@ -52,7 +54,11 @@ class ICacheECCInjectionAgent:
             if not callable(getter):
                 raise ICacheInjectionUnavailable("DUT has no internal SRAM access API")
             try:
-                pins = getter(path, is_array=True)
+                if os.getenv("TB_FRONTEND_SIM", "").strip().lower() == "vcs":
+                    # VPI exposes memory words, not the MEM_DIRECT array API.
+                    pins = [getter(f"{path}[{row}]") for row in range(rows)]
+                else:
+                    pins = getter(path, is_array=True)
                 if not isinstance(pins, (list, tuple)) or len(pins) != rows:
                     raise ValueError(f"expected {rows} SRAM rows")
                 if any(int(pin.W()) != width for pin in pins):
