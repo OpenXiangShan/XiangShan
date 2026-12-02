@@ -180,6 +180,11 @@ case class FuConfig (
   def needUncertainWakeup: Boolean = {
     FuConfig.needUncertainWakeupFuConfigs.contains(this)
   }
+  /** Whether this FU can retry an uncertain wakeup that was not accepted. */
+  def supportWakeupFail: Boolean = {
+    FuConfig.supportWakeupFailFuConfigs.contains(this)
+  }
+
   def needCriticalErrors: Boolean = Seq(FuType.csr).contains(fuType)
 
   def isAlu: Boolean = fuType == FuType.alu
@@ -850,6 +855,8 @@ object FuConfig {
   def needUncertainWakeupFuConfigs = Seq(
     CsrCfg, DivCfg, FdivCfg, VfdivCfg/*, VidivCfg*/
   )
+
+  def supportWakeupFailFuConfigs: Seq[FuConfig] = Seq.empty
 
   trait VectorV2Config { self: FuConfig =>
     def writeGpRf = this.writeIntRf
