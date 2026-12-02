@@ -64,6 +64,8 @@ class ExeUnitImp(implicit p: Parameters, val exuParams: ExeUnitParams) extends X
   val funcUnits = fuCfgs.map(cfg => {
     assert(cfg.fuGen != null, cfg.name + "Cfg'fuGen is null !!!")
     val module = cfg.fuGen(p, cfg)
+    require(!module.supportWakeupFail || cfg.needUncertainWakeup,
+      s"${cfg.name}: supportWakeupFail requires an uncertain wakeup port")
     module
   })
 
@@ -366,8 +368,11 @@ class ExeUnitImp(implicit p: Parameters, val exuParams: ExeUnitParams) extends X
   }
   io.uncertainWakeupOut.foreach { out =>
     val uncertainFus = funcUnits.filter(x => needUncertainWakeupFuConfigs.contains(x.cfg))
+    val (mustWin, canRetry) = uncertainFus.partition(fu => !fu.supportWakeupFail)
+    require(mustWin.size <= 1,
+      s"${exuParams.name}: multiple FUs cannot retry an uncertain wakeup: ${mustWin.map(_.cfg.name).mkString(", ")}")
     val arb = Module(new Arbiter(chiselTypeOf(out.bits), uncertainFus.length))
-    uncertainFus.zip(arb.io.in).foreach { case (fu, in) =>
+    (mustWin ++ canRetry).zip(arb.io.in).foreach { case (fu, in) =>
       val ctrl = fu.io.out.bits.ctrl
       in.valid        := fu.io.outValidAhead3Cycle.get
       in.bits         := 0.U.asTypeOf(in.bits)
