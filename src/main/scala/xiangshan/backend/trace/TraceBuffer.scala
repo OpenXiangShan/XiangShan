@@ -3,15 +3,13 @@ package xiangshan.backend.trace
 import chisel3._
 import chisel3.util._
 import org.chipsalliance.cde.config.Parameters
-import utility.{CircularQueuePtr, HasCircularQueuePtrHelper}
+import utility.{CircularQueuePtr, HasCircularQueuePtrHelper, ParallelOperation}
 import xiangshan.HasXSParameter
 
-class TraceBuffer(implicit val p: Parameters) extends Module
-  with HasXSParameter
-  with HasCircularQueuePtrHelper {
+class TraceBuffer(implicit val p: Parameters) extends Module with HasXSParameter with HasCircularQueuePtrHelper {
 
   val io = IO(new Bundle {
-    val in = new Bundle{
+    val in = new Bundle {
       val fromEncoder = Input(new FromEncoder)
       val fromRob     = Flipped(new TraceBundle(hasIaddr = false, TraceCommitWidth, IretireWidthCompressed))
     }
@@ -21,81 +19,85 @@ class TraceBuffer(implicit val p: Parameters) extends Module
     }
   })
 
-  // buffer: compress info from robCommit
-  val traceEntries = Reg(Vec(TraceCommitWidth, ValidIO(new TraceBlock(false, IretireWidthCompressed))))
-  val blockCommit = RegInit(false.B) // to rob
+  val blockCommit = RegInit(false.B)
+  val lanes = io.in.fromRob.blocks
+  val valid = VecInit(lanes.map(_.valid)).asUInt
+  val event = VecInit(lanes.map(b => b.valid && Itype.isNotNone(b.bits.tracePipe.itype))).asUInt
+  val blockEnds = event | Reverse(PriorityEncoderOH(Reverse(valid)))
 
-  /**
-   * compress, update blocks
-   */
-  val inValidVec = VecInit(io.in.fromRob.blocks.map(_.valid))
-  val inTypeIsNotNoneVec = VecInit(io.in.fromRob.blocks.map(block => Itype.isNotNone(block.bits.tracePipe.itype)))
-  val lastValid = Reverse(PriorityEncoderOH(Reverse(inValidVec.asUInt)))
-  val needPcVec = VecInit(inValidVec.indices.map(i =>
-    inValidVec(i) && (inTypeIsNotNoneVec(i) || lastValid(i)) && !blockCommit
-  ))
-
-  val blocksUpdate = WireInit(io.in.fromRob.blocks)
-  for (i <- 1 until TraceCommitWidth) {
-    val prev = blocksUpdate(i - 1)
-    val curr = blocksUpdate(i)
-    when(prev.valid && !needPcVec(i - 1)) {
-      // An unsplit ROB entry leaves its second lane invalid. Carry a pending
-      // block across the gap without adding a length or taking its address.
-      curr.valid := true.B
-      curr.bits.tracePipe.iretire := prev.bits.tracePipe.iretire +
-        Mux(inValidVec(i), io.in.fromRob.blocks(i).bits.tracePipe.iretire, 0.U)
-      curr.bits.ftqOffset.get := prev.bits.ftqOffset.get
-      curr.bits.ftqIdx.get := prev.bits.ftqIdx.get
+  // Take the PC from the first valid member, the type/size from the ending
+  // lane, and the halfword count from all members of the block.
+  def merge(members: Seq[(Bool, TraceBlock)]): (Bool, TraceBlock) = {
+    val (included, parts) = members.unzip
+    val mask = VecInit(included).asUInt
+    val first = PriorityEncoderOH(mask)
+    val block = WireInit(parts.last)
+    block.ftqIdx.get := Mux1H(first, parts.map(_.ftqIdx.get))
+    block.ftqOffset.get := Mux1H(first, parts.map(_.ftqOffset.get))
+    val lengths = members.map { case (include, part) =>
+      Mux(include, part.tracePipe.iretire, 0.U)
     }
+    block.tracePipe.iretire := ParallelOperation(lengths, (a: UInt, b: UInt) => a + b)
+    (mask.orR, block)
   }
 
-  /**
-   * enq to traceEntries
-   */
-  val countVec = VecInit(needPcVec.indices.map(i => PopCount(needPcVec.asUInt(i, 0))))
-  val numNeedPc = countVec.last
+  // Share the trailing block of each four-lane group across all younger
+  // lanes. A group contributes only up to the next trace event.
+  val laneGroups = lanes.indices.grouped(4).toSeq
+  val localBlocks = laneGroups.flatMap { group =>
+    group.map { i =>
+      merge((group.head to i).map { j =>
+        val include = if (j == i) valid(j) else valid(j) && !event(i - 1, j).orR
+        (include, lanes(j).bits)
+      })
+    }
+  }
+  val blocks = laneGroups.zipWithIndex.flatMap { case (group, g) =>
+    group.map { i =>
+      val older = laneGroups.take(g).map { previous =>
+        val last = previous.last
+        val (present, block) = localBlocks(last)
+        (present && !event(i - 1, last).orR, block)
+      }
+      merge(older :+ localBlocks(i))._2
+    }
+  }
 
   val enqPtr = RegInit(0.U.asTypeOf(new TracePtr(TraceCommitWidth)))
   val deqPtr = RegInit(0.U.asTypeOf(new TracePtr(TraceCommitWidth)))
   val deqPtrPre = RegNext(deqPtr, 0.U.asTypeOf(deqPtr))
-  val enqPtrNext = WireInit(enqPtr)
-  val deqPtrNext = WireInit(deqPtr)
+  val enqPtrNext = Mux(blockCommit, enqPtr, enqPtr + PopCount(blockEnds))
+  val deqLimit = deqPtr + TraceGroupNum.U
+  val deqPtrNext = Mux(deqLimit > enqPtrNext, enqPtrNext, deqLimit)
   enqPtr := enqPtrNext
   deqPtr := deqPtrNext
-  val canNotTraceAll = distanceBetween(enqPtrNext, deqPtrNext) > 0.U
-  blockCommit := io.in.fromEncoder.enable && (canNotTraceAll || io.in.fromEncoder.stall)
+  val pending = distanceBetween(enqPtrNext, deqPtrNext) =/= 0.U
+  blockCommit := io.in.fromEncoder.enable && (pending || io.in.fromEncoder.stall)
 
-  enqPtrNext := enqPtr + numNeedPc
-  deqPtrNext := Mux(deqPtr + TraceGroupNum.U > enqPtrNext, enqPtrNext, deqPtr + TraceGroupNum.U)
-
-  val traceIdxVec = VecInit(countVec.map(count => (enqPtr + count - 1.U).value))
-  for(i <- needPcVec.indices){
-    when(needPcVec(i)){
-      traceEntries(traceIdxVec(i)) := blocksUpdate(i)
+  // Each ending lane has a distinct destination. Select it with a one-hot mux
+  // so that writing an entry does not pass through a priority chain.
+  val destinations = lanes.indices.map { i =>
+    if (i == 0) enqPtr.value else (enqPtr + PopCount(blockEnds(i - 1, 0))).value
+  }
+  val traceEntries = Reg(chiselTypeOf(lanes))
+  for (entry <- traceEntries.indices) {
+    val select = lanes.indices.map(i => blockEnds(i) && destinations(i) === entry.U)
+    when(!blockCommit && VecInit(select).asUInt.orR) {
+      traceEntries(entry).valid := Mux1H(select, lanes.map(_.valid))
+      traceEntries(entry).bits := Mux1H(select, blocks)
     }
   }
 
-  /**
-   * deq from traceEntries
-   */
   val blockOut = WireInit(0.U.asTypeOf(io.out.groups))
-  for(i <- 0 until TraceGroupNum) {
-    when(deqPtrPre + i.U < enqPtr) {
-      blockOut.blocks(i) := traceEntries((deqPtrPre + i.U).value)
-    } .otherwise {
-      blockOut.blocks(i).valid := false.B
+  for (i <- blockOut.blocks.indices) {
+    val ptr = deqPtrPre + i.U
+    when(ptr < enqPtr) {
+      blockOut.blocks(i) := traceEntries(ptr.value)
     }
   }
 
   io.out.blockCommit := blockCommit
   io.out.groups := blockOut
-
-  if(backendParams.debugEn){
-    dontTouch(countVec)
-    dontTouch(numNeedPc)
-    dontTouch(traceIdxVec)
-  }
 }
 
 class TracePtr(entries: Int) extends CircularQueuePtr[TracePtr](entries)
