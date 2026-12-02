@@ -301,7 +301,8 @@ module frontend_mmio_fetch_funcov (
         bins observed = {1'b1};
       }
     MMIO_redirect_in_send_req_cp:
-      coverpoint (uncache_state == UNCACHE_SEND_REQ && tl_a_valid && !tl_a_ready && backend_redirect) iff (!reset) {
+      coverpoint (mmio_candidate && entry_state == ENTRY_REFILL_REQ &&
+                  tl_a_valid && !tl_a_ready && backend_redirect) iff (!reset) {
         bins observed = {1'b1};
       }
     MMIO_rvi_cross_8b_cp:
@@ -393,7 +394,8 @@ module frontend_mmio_fetch_funcov (
         bins observed = {1'b1};
       }
     MMIO_first_instruction_direct_send_cp:
-      coverpoint (uncache_input_valid && is_first_instr && uncache_state == UNCACHE_SEND_REQ) iff (!reset) {
+      coverpoint (mmio_candidate && is_first_instr && prev_uncache_state == UNCACHE_WAIT_LAST_COMMIT &&
+                  uncache_state == UNCACHE_SEND_REQ) iff (!reset) {
         bins observed = {1'b1};
       }
     MMIO_nonfirst_waits_for_both_empty_cp:

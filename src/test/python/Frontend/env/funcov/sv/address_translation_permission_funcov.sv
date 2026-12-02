@@ -70,8 +70,6 @@ module frontend_atp_funcov #(
   input logic [31:0]   pma_cfg_x,
   input logic [1471:0] pma_addr,
   input logic [1535:0] pma_mask,
-  input logic          pmp_checker_0_x,
-  input logic          pmp_checker_1_x,
   input logic boundary_flush,
   input logic boundary_context_changed,
   input logic boundary_request_fire,
@@ -218,8 +216,10 @@ module frontend_atp_funcov #(
           default: return 1'b0;
         endcase
         if (size == 0 || size > 32) return 1'b0;
-        // At the last halfword, C.NOP is an independently known legal RVC witness.
-        if (start_pc == limit - 2) return size == 1 && first_halfword == 16'h0001;
+        // C.NOP and C.J are independently known legal RVC boundary witnesses.
+        if (start_pc == limit - 2) return size == 1 &&
+          (first_halfword == 16'h0001 ||
+           (first_halfword[15:13] == 3'b101 && first_halfword[1:0] == 2'b01));
         if (entry.kind inside {NV39, VS39})
           return last_pc[63:39] == {25{last_pc[38]}};
         if (entry.kind inside {NV48, VS48})
@@ -665,6 +665,7 @@ module frontend_atp_funcov #(
   logic [47:0] pmp_sel_0_upper;
   logic [47:0] pmp_sel_0_mask;
   logic pmp_sel_1_x;
+  logic pmp_sel_1_l;
   logic pma_sel_0_c;
   logic pma_sel_0_x;
   logic [47:0] pma_sel_0_lower;
@@ -689,6 +690,7 @@ module frontend_atp_funcov #(
     pmp_sel_0_upper = '0;
     pmp_sel_0_mask = '0;
     pmp_sel_1_x = 1'b0;
+    pmp_sel_1_l = 1'b0;
     pma_sel_0_c = 1'b0;
     pma_sel_0_x = 1'b0;
     pma_sel_0_lower = '0;
@@ -720,6 +722,7 @@ module frontend_atp_funcov #(
       if (!pmp_sel_1_valid && pmp_match_1[idx]) begin
         pmp_sel_1_valid = 1'b1;
         pmp_sel_1_x = pmp_cfg_x[idx];
+        pmp_sel_1_l = pmp_cfg_l[idx];
       end
       if (!pma_sel_0_valid && pma_match_0[idx]) begin
         pma_sel_0_valid = 1'b1;
@@ -991,7 +994,7 @@ module frontend_atp_funcov #(
   wire atp_napot_lower_boundary = fetch_sample && pmp_sel_0_a == 2'b11 &&
     pmp_sel_0_x && pmp_addr_0 == pmp_sel_0_lower;
   wire atp_napot_upper_boundary = fetch_sample && pmp_sel_0_a == 2'b11 &&
-    pmp_sel_0_x && pmp_addr_0 == pmp_sel_0_upper;
+    pmp_sel_0_x && pmp_addr_0 == {pmp_sel_0_upper[47:1], 1'b0};
   wire atp_napot_inside_range = fetch_sample && pmp_sel_0_a == 2'b11 &&
     pmp_sel_0_x && pmp_addr_0 > pmp_sel_0_lower &&
     pmp_addr_0 < pmp_sel_0_upper;
@@ -1000,8 +1003,13 @@ module frontend_atp_funcov #(
   // Permission-source observations are sampled from the request-side
   // PMP/PMA decisions only.  They intentionally do not depend on the
   // eventual frontend exception/cfVec result.
-  wire atp_pmp0_allow = pmp_checker_0_x;
-  wire atp_pmp1_allow = pmp_checker_1_x;
+  // The final PMPChecker fault also includes PMA; classify each source separately.
+  wire atp_pmp0_allow = pmp_sel_0_valid
+    ? (pmp_sel_0_x || (io_tlbCsr_priv_imode == 2'd3 && !pmp_sel_0_l))
+    : io_tlbCsr_priv_imode == 2'd3;
+  wire atp_pmp1_allow = pmp_sel_1_valid
+    ? (pmp_sel_1_x || (io_tlbCsr_priv_imode == 2'd3 && !pmp_sel_1_l))
+    : io_tlbCsr_priv_imode == 2'd3;
   wire atp_pma0_allow = pma_sel_0_valid && pma_sel_0_x;
   wire atp_pma1_allow = pma_sel_1_valid && pma_sel_1_x;
   wire atp_cacheable_request = fetch_sample && itlb_resp_pbmt == PBMT_PMA &&

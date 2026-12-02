@@ -55,6 +55,8 @@ module frontend_nc_fetch_funcov (
   localparam logic [1:0] WAIT_LAST_COMMIT = 2'h1;
   localparam logic [1:0] SEND_REQ         = 2'h2;
   localparam logic [1:0] WAIT_RESP        = 2'h3;
+  localparam logic [1:0] ENTRY_INVALID    = 2'h0;
+  localparam logic [1:0] ENTRY_REFILL_RESP = 2'h2;
   localparam logic [1:0] PBMT_NC          = 2'h1;
   localparam logic [2:0] PATH_CACHEABLE   = 3'h1;
   localparam logic [2:0] PATH_NC          = 3'h2;
@@ -83,9 +85,10 @@ module frontend_nc_fetch_funcov (
   wire uncache_input_fire = uncache_input_valid && uncache_input_ready;
   wire nc_accept = nc_candidate && s2_use_uncache && uncache_input_fire;
   wire tl_a_fire = tl_a_valid && tl_a_ready;
-  wire entry_wait_resp = entry_state == WAIT_RESP;
-  wire page_tail_request = &entry_req_addr[11:1];
-  wire beat_tail_request = &entry_req_addr[2:1];
+  wire entry_wait_resp = entry_state == ENTRY_REFILL_RESP;
+  // reqReg_addr_addr omits byte bit zero.
+  wire page_tail_request = &entry_req_addr[10:0];
+  wire beat_tail_request = &entry_req_addr[1:0];
   wire [15:0] tl_d_first_half = tl_d_data[entry_req_addr[1:0] * 16 +: 16];
   wire response_is_rvc = tl_d_first_half[1:0] != 2'b11;
   wire response_is_rvi = tl_d_first_half[1:0] == 2'b11;
@@ -258,7 +261,7 @@ module frontend_nc_fetch_funcov (
       }
     NC_send_req_ready_cp:
       coverpoint (nc_active && uncache_state == SEND_REQ &&
-                  !ifu_stall && tl_a_valid) iff (!reset) {
+                  !ifu_stall && entry_state == ENTRY_INVALID) iff (!reset) {
         bins observed = {1'b1};
       }
     NC_send_req_ibuffer_stall_cp:
