@@ -17,8 +17,6 @@ package xiangshan.frontend.bpu.sc
 
 import chisel3._
 import chisel3.util._
-import scala.math.min
-import utility.ParallelXOR
 import utils.AddrField
 import xiangshan.frontend.PrunedAddr
 import xiangshan.frontend.bpu.FoldedHistoryInfo
@@ -47,13 +45,10 @@ trait Helpers extends HasScParameters with PhrHelper {
   def getBankMask(pc: PrunedAddr): UInt =
     UIntToOH(addrFields.extract("bankIdx", pc))
 
-  def getWayIdx(cfiPosition: UInt): UInt = {
-    val nChunks = (cfiPosition.getWidth + log2Ceil(NumWays) - 1) / log2Ceil(NumWays)
-    val hashChunks = (0 until nChunks) map { i =>
-      cfiPosition(min((i + 1) * log2Ceil(NumWays), cfiPosition.getWidth) - 1, i * log2Ceil(NumWays))
-    }
-    ParallelXOR(hashChunks)
-  }
+  protected def HighWayShift: Int = CfiPositionWidth - WayWidth
+
+  def getWayIdx(cfiPosition:       UInt): UInt = cfiPosition(CfiPositionWidth - 1, HighWayShift)
+  def getPathBwWayIdx(cfiPosition: UInt): UInt = cfiPosition(WayWidth - 1, 0)
 
   def getBiasIdxLowBits(ctr: SaturateCounter, valid: Bool): UInt =
     Cat(valid && ctr.isWeak, valid && ctr.isPositive)
@@ -62,6 +57,16 @@ trait Helpers extends HasScParameters with PhrHelper {
 
   def aboveThreshold(scSum: SInt, threshold: UInt): Bool =
     ((scSum > threshold.zext) && pos(scSum)) || ((scSum < -threshold.zext) && neg(scSum))
+
+  protected def selectPercsumResult[T <: Data](
+      candidates:       Vec[Vec[T]],
+      wayCombinationOH: Seq[UInt],
+      biasIdxLowBits:   Vec[UInt]
+  ): Vec[T] =
+    VecInit.tabulate(NumBtbResultEntries) { i =>
+      val wayChoices = Mux1H(wayCombinationOH(i), candidates)
+      wayChoices(biasIdxLowBits(i))
+    }
 
   // Accumulate update information for multiple branches using update methods
   def updateEntry(

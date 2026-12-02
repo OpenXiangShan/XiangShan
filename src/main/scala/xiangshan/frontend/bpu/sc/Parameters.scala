@@ -66,6 +66,8 @@ trait HasScParameters extends HasBpuParameters {
   def BankWidth:         Int = log2Ceil(NumBanks)
   def ThresholdWidth:    Int = scParameters.ThresholdWidth
 
+  def WayWidth: Int = log2Ceil(NumWays)
+
   def PathTableInfos: Seq[ScTableInfo] = scParameters.PathTableInfos
   def NumPathTables:  Int              = PathTableInfos.length
 
