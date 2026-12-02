@@ -1748,6 +1748,8 @@ def test_redirect_stale_guards_follow_flush_slot_reuse(ftq_flag, ftq_value, offs
     state = model._sync_backend_state()
     older = state.decrement_ftq_ptr(ftq_flag, ftq_value)
     state.commit_ptr_flag, state.commit_ptr_value = older
+    state.ftq_entries = deque([FtqEntry(ftq_flag=ftq_flag, ftq_value=ftq_value)])
+    state.current_ftq_entry = FtqEntry(ftq_flag=ftq_flag, ftq_value=ftq_value)
     model._ftq_scoreboard.apply_redirect_flush(
         ftq_flag=ftq_flag, ftq_value=ftq_value, ftq_offset=offset,
         flush_itself=True, keep_cycle=10, current_cycle=10, is_rvc=is_rvc,
@@ -1755,6 +1757,8 @@ def test_redirect_stale_guards_follow_flush_slot_reuse(ftq_flag, ftq_value, offs
     )
     model._apply_backend_state()
     assert model._reuse_commit_ptr_once is reuses
+    assert not model.ftq_entries
+    assert model._current_ftq_entry is None
     for guard in (model._ftq_ptr_is_stale_relative_to_commit, model._redirect_drive_ftq_is_stale_relative_to_commit):
         assert guard(ftq_flag, ftq_value) is (not reuses)
         assert guard(*older) is True
