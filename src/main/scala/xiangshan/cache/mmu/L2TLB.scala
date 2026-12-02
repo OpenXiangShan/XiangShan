@@ -920,13 +920,6 @@ class L2TLBImp(outer: L2TLB)(implicit p: Parameters) extends PtwModule(outer) wi
     for (i <- 0 until tlbcontiguous) {
       val pte_in = pte(64 * i + 63, 64 * i).asTypeOf(new PteBundle())
       val ptw_resp = Wire(new PtwMergeEntry(tagLen = sectorvpnLen, hasPerm = true, hasLevel = true, hasNapot = true))
-      ptw_resp.ppn := pte_in.getPPN()(ptePPNLen - 1, sectortlbwidth)
-      ptw_resp.ppn_low := pte_in.getPPN()(sectortlbwidth - 1, 0)
-      ptw_resp.level.map(_ := 0.U)
-      ptw_resp.pbmt := pte_in.pbmt
-      ptw_resp.n.map(_ := pte_in.n === true.B && pte_in.getPPN()(3, 0) === 8.U)
-      ptw_resp.perm.map(_ := pte_in.getPerm())
-      ptw_resp.tag := vpn(vpnLen - 1, sectortlbwidth)
       // LLPTW will not handle onlyS2 situations
       // noS2xlate. pf: allStagePf; af: af(pmp_af) || pte_in.isAf(ppn_af); gpf: never
       // onlyStage1. pf: allStagePf; af: af(pmp_af) || pte_in.isAf(ppn_af); gpf: never
@@ -934,6 +927,13 @@ class L2TLBImp(outer: L2TLB)(implicit p: Parameters) extends PtwModule(outer) wi
       // priority: af (pmp check) > pf (pte check) > af (pte check)
       val isPf = pte_in.isPf(0.U, pbmte) || !pte_in.isLeaf()
       val isAf = pte_in.isAf() && (s2xlate === noS2xlate || s2xlate === onlyStage1) && !isPf
+      ptw_resp.ppn := pte_in.getPPN()(ptePPNLen - 1, sectortlbwidth)
+      ptw_resp.ppn_low := pte_in.getPPN()(sectortlbwidth - 1, 0)
+      ptw_resp.level.map(_ := 0.U)
+      ptw_resp.pbmt := pte_in.pbmt
+      ptw_resp.n.map(_ := !isPf && pte_in.n === true.B && pte_in.getPPN()(3, 0) === 8.U)
+      ptw_resp.perm.map(_ := pte_in.getPerm())
+      ptw_resp.tag := vpn(vpnLen - 1, sectortlbwidth)
       ptw_resp.pf := (if (af_first) !af else true.B) && isPf
       ptw_resp.af := (if (af_first) true.B else !isPf) && (af || isAf)
       ptw_resp.cf := cfs(ptw_resp.ppn_low)
