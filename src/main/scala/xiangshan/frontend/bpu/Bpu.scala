@@ -238,8 +238,15 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   ittage.io.s1_foldedPhr   := phr.io.s1_foldedPhr
   ittage.io.trainFoldedPhr := phr.io.trainFoldedPhr
 
-  sc.io.mbtbResult          := mbtb.io.result
-  sc.io.providerTakenCtrs   := tage.io.toSc.providerTakenCtrVec
+  sc.io.mbtbResult        := mbtb.io.result
+  sc.io.providerTakenCtrs := tage.io.toSc.providerTakenCtrVec
+  sc.io.debug_trainValid.foreach(_ := io.fromFtq.train.valid)
+  sc.io.debug_fallbackTaken.foreach { fallbackTaken =>
+    // Match S3's conditional direction when SC is not used.
+    fallbackTaken := VecInit(tage.io.prediction.takenVec.zip(mbtb.io.result).map { case (tageTaken, entry) =>
+      Mux(tageTaken.valid, tageTaken.bits, entry.bits.taken)
+    })
+  }
   sc.io.foldedPathHist      := phr.io.s0_foldedPhr
   sc.io.imli                := commonHR.io.s0_imli
   sc.io.trainFoldedPathHist := phr.io.trainFoldedPhr
@@ -954,7 +961,11 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
     io.fromFtq.train.valid,
     Seq(
       ("total", io.fromFtq.train.ready),
-      ("stall", !io.fromFtq.train.ready)
+      ("stall", !io.fromFtq.train.ready),
+      ("stall_tage", !tage.io.trainReady),
+      ("stall_sc", !sc.io.trainReady),
+      ("stall_tage_only", !tage.io.trainReady && sc.io.trainReady),
+      ("stall_sc_only", tage.io.trainReady && !sc.io.trainReady)
     )
   )
   XSPerfSeqAccumulate(
