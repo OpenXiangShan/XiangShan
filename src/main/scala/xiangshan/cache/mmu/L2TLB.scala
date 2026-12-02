@@ -151,10 +151,9 @@ class L2TLBImp(outer: L2TLB)(implicit p: Parameters) extends PtwModule(outer) wi
   val arb2 = Module(new Arbiter(new L2TlbWithHptwIdBundle, ((if (l2tlbParams.enablePrefetch) 4 else 3) + (if (HasHExtension) 1 else 0))))
 
   val mpt_arb = Option.when (HasMptCheck) (Module(new Arbiter(new MptReqBundle, 4+PtwWidth)))
-  val mptOnlyPort = 5
-  // req directly from l1tlb. in this situation, adress translation is disabled and the reqVPN is the actuall PA waiting to be mpt checked.
-  val lastMptPort2 = 4
   val lastMptPort = 3 // 3 -> 3+ptw width-1, last mpt check before send to l1ltb
+  // req directly from l1tlb. in this situation, adress translation is disabled and the reqVPN is the actuall PA waiting to be mpt checked.
+  val mptOnlyPort = lastMptPort + PtwWidth
   val llptwMptPort = 2
   val hptwMptPort = 1
   val ptwMptPort = 0
@@ -245,7 +244,7 @@ class L2TLBImp(outer: L2TLB)(implicit p: Parameters) extends PtwModule(outer) wi
   XSError(!(tlbCounter >= 0.U && tlbCounter <= MissQueueSize.U), s"l2tlb full!")
 
   if (HasMptCheck) { // assign arb1 out to mptc for mptOnly mode check
-    mpt_arb.get.io.in(mptOnlyPort).bits.id := arb1.io.chosen // b101 + bx //tlb id to mptc id
+    mpt_arb.get.io.in(mptOnlyPort).bits.id := mptClientIdBase.U +& arb1.io.chosen
     mpt_arb.get.io.in(mptOnlyPort).bits.mptOnly := true.B // used for l2tlb return control logic
     mpt_arb.get.io.in(mptOnlyPort).bits.reqPA := arb1.io.out.bits.vpn // for mpt only vpn is ppn
     mpt_arb.get.io.in(mptOnlyPort).valid := arb1.io.out.fire && arb1MptOnly // valid when mptOnly and
@@ -804,12 +803,11 @@ class L2TLBImp(outer: L2TLB)(implicit p: Parameters) extends PtwModule(outer) wi
           mergeArb(i).out.bits.s2.genPPNS2(mergeArb(i).out.bits.s2.entry.tag)
       ) // hpa tag or gpa? for better timing, use tag
       mpt_arb.get.io.in(lastMptPort+i).bits.mptOnly := false.B
-      mpt_arb.get.io.in(lastMptPort+i).bits.id := (8+i).U
+      mpt_arb.get.io.in(lastMptPort+i).bits.id := (mptClientIdBase + i).U
       MptSwitchBox.get(i).io.mptIn.ready := mpt_arb.get.io.in(lastMptPort+i).ready
 
       MptSwitchBox.get(i).io.mptOut.bits := mptc.get.io.resp.bits
-      MptSwitchBox.get(i).io.mptOut.valid := (mptc.get.io.resp.valid &&
-        (mptc.get.io.resp.bits.id === (8+i).U || (mptc.get.io.resp.bits.mptOnly && (mptc.get.io.resp.bits.id === i.U))))
+      MptSwitchBox.get(i).io.mptOut.valid := mptc.get.io.resp.valid && mptc.get.io.resp.bits.id === (mptClientIdBase + i).U
       // switch box also receives mpt only request
     }
   }
@@ -1191,8 +1189,10 @@ class FakePTW()(implicit p: Parameters) extends XSModule with HasPtwConst {
     io.csr.tlb.vsatp.changed ||
     io.csr.tlb.hgatp.changed ||
     io.csr.tlb.priv.virtChanged
-  flush(0) := DelayN(flushCond, itlbParams.fenceDelay)
-  flush(1) := DelayN(flushCond, ldtlbParams.fenceDelay)
+  for (i <- 0 until PtwWidth) {
+    val fenceDelay = if (i == 0) itlbParams.fenceDelay else ldtlbParams.fenceDelay
+    flush(i) := DelayN(flushCond, fenceDelay)
+  }
 
   for (i <- 0 until PtwWidth) {
     val helper = Module(new PteHelper())
