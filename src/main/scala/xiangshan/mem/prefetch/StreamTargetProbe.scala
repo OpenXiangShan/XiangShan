@@ -93,7 +93,9 @@ class StreamTargetProbe(pcBits: Int, regionHashBits: Int)(implicit p: Parameters
   private val retiring = Mux(hit, OHToUInt(visited), PriorityEncoder(expired.asUInt))
   private val free     = ~live.asUInt
   private val vacant   = PriorityEncoder(free)
-  private val duplicate =
+  // A target already visited on the admission edge cannot supply evidence of future reachability.
+  private val visitingTarget = io.visit.valid && io.visit.bits === io.candidate.bits
+  private val duplicate = visitingTarget ||
     probes.zip(live).map { case (p, valid) => valid && p.target === io.candidate.bits }.reduce(_ || _)
   private val sample  = io.candidate.valid && random(3, 0) === 0.U
   private val atLimit = pcHit && entries(way).inflight >= 2.U
@@ -103,6 +105,8 @@ class StreamTargetProbe(pcBits: Int, regionHashBits: Int)(implicit p: Parameters
   // so even a simultaneous batch drains before the 11-bit age can wrap.
   private val writeOwner = Mux(retire, probes(retiring).owner, owner)
   private val entry      = pcs(writeOwner(4, 2))(writeOwner(1, 0))
+  private def liveFor(slot: UInt): Vec[Bool] = VecInit(probes.indices.map(i => live(i) && probes(i).owner === slot))
+  private val victimProbes = liveFor(owner)
   when(io.flush) {
     live.foreach(_ := false.B)
     pcs.foreach(_.foreach(_.inflight := 0.U))
@@ -119,7 +123,7 @@ class StreamTargetProbe(pcBits: Int, regionHashBits: Int)(implicit p: Parameters
     when(!pcHit) {
       // Cancel every old owner reference before the same set/way is reused.
       for (i <- probes.indices) {
-        when(live(i) && probes(i).owner === owner)(live(i) := false.B)
+        when(victimProbes(i))(live(i) := false.B)
       }
       entry.valid := true.B
       entry.tag   := tag
@@ -159,7 +163,11 @@ class StreamTargetProbe(pcBits: Int, regionHashBits: Int)(implicit p: Parameters
     )
     XSPerfAccumulate("stream_probe_hit", credited, XSPerfLevel.NORMAL)
     XSPerfAccumulate("stream_probe_timeout", debited, XSPerfLevel.NORMAL)
-    XSPerfAccumulate("stream_probe_cancel_replace", Mux(admitted && !pcHit, entry.inflight, 0.U), XSPerfLevel.NORMAL)
+    XSPerfAccumulate(
+      "stream_probe_cancel_replace",
+      Mux(admitted && !pcHit, PopCount(victimProbes), 0.U),
+      XSPerfLevel.NORMAL
+    )
     XSPerfAccumulate("stream_probe_cancel_flush", Mux(io.flush, PopCount(live), 0.U), XSPerfLevel.NORMAL)
     XSPerfAccumulate("stream_probe_close", debited && entry.score === 8.U, XSPerfLevel.NORMAL)
     XSPerfAccumulate(
@@ -170,5 +178,13 @@ class StreamTargetProbe(pcBits: Int, regionHashBits: Int)(implicit p: Parameters
     XSPerfAccumulate("stream_probe_gated_insert", admitted && !io.allowDeep, XSPerfLevel.NORMAL)
     XSPerfAccumulate("stream_probe_gated_hit_miss", gatedHit && io.visitMiss, XSPerfLevel.NORMAL)
     XSPerfAccumulate("stream_probe_gated_hit_pfhit", gatedHit && !io.visitMiss, XSPerfLevel.NORMAL)
+  }
+
+  for (s <- 0 until sets; w <- 0 until ways) {
+    val actual = PopCount(liveFor((s * ways + w).U))
+    assert(
+      pcs(s)(w).inflight === actual && (pcs(s)(w).valid || actual === 0.U),
+      s"PC[$s][$w] inflight mismatch with live probes"
+    )
   }
 }

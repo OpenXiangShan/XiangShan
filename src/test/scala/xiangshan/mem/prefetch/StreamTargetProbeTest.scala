@@ -73,6 +73,11 @@ class StreamTargetProbeTest extends AnyFlatSpec with ChiselSim {
       check(pc, false)
       visit(3)
       check(pc, false)
+      // The visit is already at the sampled target. A second visit cannot
+      // credit this sample even though there was no older probe to retire.
+      issue(pc, 6, visitOnSample = Some(6))
+      visit(6)
+      check(pc, false)
       issue(pc, 4)
       io.flush.poke(true.B)
       io.visit.valid.poke(true.B)

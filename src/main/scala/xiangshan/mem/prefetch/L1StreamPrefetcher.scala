@@ -435,7 +435,7 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
     t_va = s2_vaddr
     )
   val s2_pf_l2_req_bits = (new StreamPrefetchReqBundle).getStreamPrefetchReqBundle(
-    valid = s2_valid && io.fdbkDegree > 0.U,
+    valid = s2_deep_valid && io.fdbkDegree > 0.U,
     vaddr = s2_l2_vaddr,
     width = L2_WIDTH_CACHE_BLOCKS(io.fdbkDegree),
     decr_mode = s2_decr_mode,
@@ -445,7 +445,7 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
     t_va = s2_vaddr
     )
   val s2_pf_l3_req_bits = (new StreamPrefetchReqBundle).getStreamPrefetchReqBundle(
-    valid = s2_valid && io.fdbkDegree > 0.U,
+    valid = s2_deep_valid && io.fdbkDegree > 0.U,
     vaddr = s2_l3_vaddr,
     width = L3_WIDTH_CACHE_BLOCKS(io.fdbkDegree),
     decr_mode = s2_decr_mode,
