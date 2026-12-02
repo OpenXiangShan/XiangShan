@@ -856,7 +856,9 @@ object FuConfig {
     CsrCfg, DivCfg, FdivCfg, VfdivCfg/*, VidivCfg*/
   )
 
-  def supportWakeupFailFuConfigs: Seq[FuConfig] = Seq.empty
+  def supportWakeupFailFuConfigs: Seq[FuConfig] = Seq(
+    FdivCfg, VfdivCfg
+  )
 
   trait VectorV2Config { self: FuConfig =>
     def writeGpRf = this.writeIntRf
