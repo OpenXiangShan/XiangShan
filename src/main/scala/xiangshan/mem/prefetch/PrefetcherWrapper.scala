@@ -337,6 +337,15 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
   io.l1_pf_to_l3.pf_source := l3_pf_req.bits.source
   io.l1_pf_to_l3.pf_en := RegNextN(io.pfCtrlFromCSR.l2_pf_enable, L3_PF_REG_CNT, Some(true.B))
 
+  // Count at the wrapper boundary after source arbitration and output pipeline delay.
+  val streamL1 = isFromStream(io.l1_pf_to_l1.bits.pf_source.value)
+  XSPerfAccumulate("stream_l1_out_fire", io.l1_pf_to_l1.fire && streamL1, XSPerfLevel.NORMAL)
+  XSPerfAccumulate("stream_l1_out_stall_cycles", io.l1_pf_to_l1.valid && !io.l1_pf_to_l1.ready && streamL1, XSPerfLevel.NORMAL)
+  XSPerfAccumulate("stream_l2_out_enabled", io.l1_pf_to_l2.addr_valid && io.l1_pf_to_l2.pf_en &&
+    io.l1_pf_to_l2.pf_source === MemReqSource.Prefetch2L2Stream.id.U, XSPerfLevel.NORMAL)
+  XSPerfAccumulate("stream_l3_out_enabled", io.l1_pf_to_l3.addr_valid && io.l1_pf_to_l3.pf_en &&
+    io.l1_pf_to_l3.pf_source === MemReqSource.Prefetch2L3Stream.id.U, XSPerfLevel.NORMAL)
+
   val l2_trace = Wire(new LoadPfDbBundle)
   l2_trace.paddr := l2_pf_req.bits.addr
   val l2_trace_table = ChiselDB.createTable(s"L2PrefetchTrace$hartId", new LoadPfDbBundle, basicDB = false)

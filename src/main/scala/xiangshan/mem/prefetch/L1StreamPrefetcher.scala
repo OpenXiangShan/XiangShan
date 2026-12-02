@@ -317,23 +317,38 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
   targetProbe.io.flush := streamFlush
   targetProbe.io.visit.valid := s0_valid
   targetProbe.io.visit.bits := region_hash_tag(s0_region_tag)
+  targetProbe.io.visitMiss := s0_miss
   targetProbe.io.inheritPc := s1_pc
 
   // 0: strict, 1: relay from inherited entries, 2: relay only for an allowed current PC.
   val inheritMode = Constantin.createRecord(s"streamInheritMode${p(XSCoreParamsKey).HartId}", initValue = 0)(1, 0)
   val allowRelay = inheritMode === 1.U || (inheritMode === 2.U && targetProbe.io.allowInherit)
+  def relayEligible(entry: StreamBitVectorBundle): Bool = entry.inherited && entry.cnt >= 6.U
   def canPropagate(entry: StreamBitVectorBundle): Bool = {
     if (ENABLE_STRICT_ACTIVE_DETECTION) {
-      entry.active && (entry.cnt >= ACTIVE_THRESHOLD.U || (entry.inherited && entry.cnt >= 6.U && allowRelay))
+      entry.active && (entry.cnt >= ACTIVE_THRESHOLD.U || (relayEligible(entry) && allowRelay))
     } else entry.active
   }
-  val s1_plus_one_hit = RegEnable(s0_plus_one_hit, s0_valid) && canPropagate(array(s1_plus_one_index))
-  val s1_minus_one_hit = RegEnable(s0_minus_one_hit, s0_valid) && canPropagate(array(s1_minus_one_index))
+  val s1_plus_one_present = RegEnable(s0_plus_one_hit, s0_valid)
+  val s1_minus_one_present = RegEnable(s0_minus_one_hit, s0_valid)
+  val s1_plus_one_hit = s1_plus_one_present && canPropagate(array(s1_plus_one_index))
+  val s1_minus_one_hit = s1_minus_one_present && canPropagate(array(s1_minus_one_index))
   val s1_region_tag = RegEnable(s0_region_tag, s0_valid)
   val s1_region_bits = RegEnable(s0_region_bits, s0_valid)
   val s1_alloc = s1_valid && !s1_hit
   val s1_update = s1_valid && s1_hit
   targetProbe.io.regionAlloc := s1_alloc
+  // Attribute new region activations only when neither neighbor qualifies under the strict rule.
+  if (ENABLE_STRICT_ACTIVE_DETECTION) {
+    val neighbors = Seq(s1_plus_one_present -> array(s1_plus_one_index), s1_minus_one_present -> array(s1_minus_one_index))
+    val dense = neighbors.map { case (present, e) => present && e.active && e.cnt >= ACTIVE_THRESHOLD.U }.reduce(_ || _)
+    val relay = neighbors.map { case (present, e) => present && e.active && relayEligible(e) }.reduce(_ || _)
+    val relayOnlyAlloc = s1_alloc && !streamFlush && !dense && relay
+    XSPerfAccumulate("stream_relay_alloc", relayOnlyAlloc && allowRelay, XSPerfLevel.NORMAL)
+    XSPerfAccumulate("stream_relay_alloc_veto", relayOnlyAlloc && inheritMode === 2.U && !targetProbe.io.allowInherit, XSPerfLevel.NORMAL)
+  }
+  XSPerfAccumulate("stream_train_gated_miss", s1_valid && s1_miss && !targetProbe.io.allowInherit, XSPerfLevel.NORMAL)
+  XSPerfAccumulate("stream_train_gated_pfhit", s1_valid && !s1_miss && s1_pfHit && !targetProbe.io.allowInherit, XSPerfLevel.NORMAL)
   val s1_pf_l1_incr_vaddr = Cat(region_to_block_addr(s1_region_tag, s1_region_bits) + l1_depth, 0.U(BLOCK_OFFSET.W))
   val s1_pf_l1_decr_vaddr = Cat(region_to_block_addr(s1_region_tag, s1_region_bits) - l1_depth, 0.U(BLOCK_OFFSET.W))
   val s1_pf_l2_incr_vaddr = Cat(region_to_block_addr(s1_region_tag, s1_region_bits) + l2_depth, 0.U(BLOCK_OFFSET.W))
@@ -407,6 +422,8 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
   targetProbe.io.candidate.valid := s2_pf_req_valid
   targetProbe.io.candidate.bits := region_hash_tag(get_region_tag(s2_l2_vaddr))
   val s2_deep_valid = s2_pf_req_valid && targetProbe.io.allowDeep
+  XSPerfAccumulate("stream_deep_candidate", s2_pf_req_valid, XSPerfLevel.NORMAL)
+  XSPerfAccumulate("stream_deep_blocked", s2_pf_req_valid && !targetProbe.io.allowDeep, XSPerfLevel.NORMAL)
   val s2_pf_l1_req_bits = (new StreamPrefetchReqBundle).getStreamPrefetchReqBundle(
     valid = s2_valid,
     vaddr = s2_l1_vaddr,

@@ -2,15 +2,21 @@ package xiangshan.mem.prefetch
 
 import chisel3._
 import chisel3.util._
+import org.chipsalliance.cde.config.Parameters
+import utility.PerfCounterOptionsKey
 import utility.ReplacementPolicy
 import utility.XORFold
+import utility.XSPerfAccumulate
+import utility.XSPerfLevel
+import utility.XSPerfSeqAccumulate
 
 /** Samples native L2 targets even while the issuing PC's deep prefetches are disabled. */
-class StreamTargetProbe(pcBits: Int, regionHashBits: Int) extends Module {
+class StreamTargetProbe(pcBits: Int, regionHashBits: Int)(implicit p: Parameters) extends Module {
   val io = IO(new Bundle {
     val flush        = Input(Bool())
     val regionAlloc  = Input(Bool())
     val visit        = Flipped(Valid(UInt(regionHashBits.W)))
+    val visitMiss    = Input(Bool())
     val inheritPc    = Input(UInt(pcBits.W))
     val allowInherit = Output(Bool())
     val issuePc      = Input(UInt(pcBits.W))
@@ -89,8 +95,9 @@ class StreamTargetProbe(pcBits: Int, regionHashBits: Int) extends Module {
   private val vacant   = PriorityEncoder(free)
   private val duplicate =
     probes.zip(live).map { case (p, valid) => valid && p.target === io.candidate.bits }.reduce(_ || _)
-  private val insert = !retire && io.candidate.valid && random(3, 0) === 0.U && free.orR && !duplicate &&
-    (!pcHit || entries(way).inflight < 2.U)
+  private val sample  = io.candidate.valid && random(3, 0) === 0.U
+  private val atLimit = pcHit && entries(way).inflight >= 2.U
+  private val insert  = sample && !retire && !atLimit && !duplicate && free.orR
 
   // A pending expiry excludes all inserts. Each grant then removes a live probe,
   // so even a simultaneous batch drains before the 11-bit age can wrap.
@@ -124,5 +131,44 @@ class StreamTargetProbe(pcBits: Int, regionHashBits: Int) extends Module {
     probes(vacant).target := io.candidate.bits
     probes(vacant).owner  := owner
     probes(vacant).birth  := nextEpoch
+  }
+
+  // These observers only elaborate in performance builds. Remember the decision at
+  // admission: a different probe may change the owner's score before this one hits.
+  private val perf = p(PerfCounterOptionsKey)
+  if (perf.enablePerfPrint && perf.perfLevel <= XSPerfLevel.NORMAL) {
+    val sampledWhileGated = Reg(Vec(numProbes, Bool()))
+    val admitted          = !io.flush && insert
+    val credited          = !io.flush && hit
+    val debited           = !io.flush && retire && !hit
+    when(admitted)(sampledWhileGated(vacant) := !io.allowDeep)
+    val gatedHit = credited && sampledWhileGated(retiring)
+    XSPerfAccumulate("stream_probe_sample", !io.flush && sample, XSPerfLevel.NORMAL)
+    XSPerfSeqAccumulate(
+      "stream_probe_sample",
+      !io.flush && sample,
+      Seq(
+        ("busy", retire),
+        ("limit", atLimit),
+        ("duplicate", duplicate),
+        ("full", !free.orR),
+        ("insert", true.B)
+      ),
+      XSPerfLevel.NORMAL,
+      withPriority = true
+    )
+    XSPerfAccumulate("stream_probe_hit", credited, XSPerfLevel.NORMAL)
+    XSPerfAccumulate("stream_probe_timeout", debited, XSPerfLevel.NORMAL)
+    XSPerfAccumulate("stream_probe_cancel_replace", Mux(admitted && !pcHit, entry.inflight, 0.U), XSPerfLevel.NORMAL)
+    XSPerfAccumulate("stream_probe_cancel_flush", Mux(io.flush, PopCount(live), 0.U), XSPerfLevel.NORMAL)
+    XSPerfAccumulate("stream_probe_close", debited && entry.score === 8.U, XSPerfLevel.NORMAL)
+    XSPerfAccumulate(
+      "stream_probe_reopen",
+      credited && (entry.score === 6.U || entry.score === 7.U),
+      XSPerfLevel.NORMAL
+    )
+    XSPerfAccumulate("stream_probe_gated_insert", admitted && !io.allowDeep, XSPerfLevel.NORMAL)
+    XSPerfAccumulate("stream_probe_gated_hit_miss", gatedHit && io.visitMiss, XSPerfLevel.NORMAL)
+    XSPerfAccumulate("stream_probe_gated_hit_pfhit", gatedHit && !io.visitMiss, XSPerfLevel.NORMAL)
   }
 }

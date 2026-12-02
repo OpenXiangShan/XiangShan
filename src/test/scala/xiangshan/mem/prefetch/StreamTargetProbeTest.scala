@@ -2,12 +2,19 @@ package xiangshan.mem.prefetch
 
 import chisel3._
 import chisel3.simulator.scalatest.ChiselSim
+import org.chipsalliance.cde.config.Parameters
 import org.scalatest.flatspec.AnyFlatSpec
+import utility.PerfCounterOptions
+import utility.PerfCounterOptionsKey
+import utility.XSPerfLevel
 
 class StreamTargetProbeTest extends AnyFlatSpec with ChiselSim {
   behavior of "StreamTargetProbe"
 
   it should "drain expired targets one per cycle, cancel stale owners and keep sampling disabled PCs" in {
+    implicit val p: Parameters = Parameters.empty.alterPartial {
+      case PerfCounterOptionsKey => PerfCounterOptions(false, false, XSPerfLevel.NORMAL, 0)
+    }
     simulate(new StreamTargetProbe(48, 15)) { dut =>
       val io     = dut.io
       val pc     = 0x408ba
@@ -47,6 +54,7 @@ class StreamTargetProbeTest extends AnyFlatSpec with ChiselSim {
         io.allowInherit.expect(expected.B)
       }
 
+      io.visitMiss.poke(true.B)
       io.flush.poke(false.B)
       io.visit.valid.poke(false.B)
       io.visit.bits.poke(0.U)
