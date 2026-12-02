@@ -30,6 +30,18 @@ module frontend_atp_funcov #(
   input logic [1:0]    ptw_req_s2xlate,
   input logic          ptw_resp_valid,
   input logic [1:0]    ptw_resp_s2xlate,
+  input logic [34:0]   ptw_resp_s1_tag,
+  input logic [15:0]   ptw_resp_s1_asid,
+  input logic [13:0]   ptw_resp_s1_vmid,
+  input logic          ptw_resp_s1_global,
+  input logic [2:0]    ptw_resp_s1_addr_low,
+  input logic [37:0]   ptw_resp_s2_tag,
+  input logic [13:0]   ptw_resp_s2_vmid,
+  input logic [1:0]    ptw_resp_s2_level,
+  input logic          ptw_resp_s2_n,
+  input logic [40:0]   ptw_resp_s1_ppn,
+  input logic [7:0][2:0] ptw_resp_s1_ppn_low,
+  input logic [37:0]   ptw_resp_s2_ppn,
   input logic [1:0]    ptw_resp_s1_pbmt,
   input logic [1:0]    ptw_resp_s2_pbmt,
   input logic          ptw_resp_s1_v,
@@ -57,6 +69,10 @@ module frontend_atp_funcov #(
   input logic          sfence_hv,
   input logic          sfence_hg,
   input logic          redirect_valid,
+  input logic [BOUNDARY_PC_BITS-1:0] redirect_target,
+  input logic [1:0]    fetch_attr_pbmt,
+  input logic          fetch_attr_mmio,
+  input logic [2:0]    fetch_attr_exception,
   input logic          backend_can_accept,
   input logic [47:0]   pmp_addr_0,
   input logic [47:0]   pmp_addr_1,
@@ -172,8 +188,10 @@ module frontend_atp_funcov #(
 
       always_comb begin
         request_kind = NONE;
-        if (nonvirtual_sv39 && legal39_boundary) request_kind = NV39;
-        if (nonvirtual_sv48 && legal48_boundary) request_kind = NV48;
+        if (nonvirtual_sv39 && (legal39_boundary ||
+            boundary_request_fullva >= SV39_EDGE - 64 && boundary_request_fullva < SV39_EDGE)) request_kind = NV39;
+        if (nonvirtual_sv48 && (legal48_boundary ||
+            boundary_request_fullva >= SV48_EDGE - 64 && boundary_request_fullva < SV48_EDGE)) request_kind = NV48;
         if (virtual_sv39 && legal39_boundary) request_kind = VS39;
         if (virtual_sv48 && legal48_boundary) request_kind = VS48;
         if (only_stage2 && boundary_hgatp_mode == 4'd8 && request_pc >= GPA39_EDGE / 2 &&
@@ -324,7 +342,9 @@ module frontend_atp_funcov #(
                     boundary_half_data[1:0] == 2'b11 && boundary_half_data[4:2] != 3'b111) begin
                   if (rvi_limit(requests[boundary_ifu_block_ftq[b]].kind) != 0 &&
                       boundary_half_pc == BOUNDARY_PC_BITS'(rvi_limit(requests[boundary_ifu_block_ftq[b]].kind) - 2) &&
-                      boundary_ifu_block_pc[b] == boundary_half_pc) begin
+                      boundary_half_pc >= boundary_ifu_block_pc[b] &&
+                      {1'b0, boundary_half_pc} < {1'b0, boundary_ifu_block_pc[b]} +
+                        (({1'b0, boundary_ifu_block_size[b]} + 1) << 1)) begin
                     next_saved_half_valid = 1'b1;
                     next_saved_half_kind = requests[boundary_ifu_block_ftq[b]].kind;
                     next_saved_half_next_pc = rvi_limit(requests[boundary_ifu_block_ftq[b]].kind);
@@ -417,12 +437,104 @@ module frontend_atp_funcov #(
   localparam logic [1:0] ATTR_BAD    = 2'b11;
 
 
-  logic        atp_timing_ptw_inflight;
-  logic        atp_timing_seen_csr_changed;
-  logic        atp_timing_seen_sfence;
-  logic        atp_timing_seen_flush_pipe;
-  logic [1:0]  atp_timing_inflight_s2xlate;
-  logic [37:0] atp_timing_last_ptw_req_vpn;
+  wire atp_timing_csr_changed =
+    io_tlbCsr_satp_changed ||
+    io_tlbCsr_vsatp_changed ||
+    io_tlbCsr_hgatp_changed ||
+    io_tlbCsr_priv_virt_changed;
+
+  // PTW can return an older context after a retry or a request to another VPN.
+  // Keep history per issued identity; matching a response never uses the live CSR.
+  typedef struct packed {
+    logic valid;
+    logic [37:0] vpn;
+    logic [1:0] s2xlate;
+    logic [15:0] asid;
+    logic [13:0] vmid;
+    logic csr_changed;
+    logic sfence;
+    logic flush_pipe;
+  } ptw_record;
+  ptw_record ptw_requests [16];
+  logic [15:0] ptw_response_matches;
+  logic ptw_response_owned;
+  logic [37:0] ptw_response_vpn;
+  logic atp_timing_seen_csr_changed;
+  logic atp_timing_seen_sfence;
+  logic atp_timing_seen_flush_pipe;
+  integer ptw_request_slot;
+  wire [15:0] ptw_request_asid = ptw_req_s2xlate == NO_STAGE
+    ? io_tlbCsr_satp_asid : io_tlbCsr_vsatp_asid;
+
+  function automatic logic ptw_matches(input ptw_record req);
+    logic [37:0] response_vpn;
+    logic napot;
+    integer level;
+    integer ignored_bits;
+    response_vpn = req.s2xlate == ONLY_STAGE2 ? ptw_resp_s2_tag : {ptw_resp_s1_tag, ptw_resp_s1_addr_low};
+    level = req.s2xlate == ONLY_STAGE2 ? int'(ptw_resp_s2_level) : int'(ptw_resp_s1_entry_level);
+    napot = req.s2xlate == ONLY_STAGE2 ? ptw_resp_s2_n : ptw_resp_s1_entry_n;
+    if (req.s2xlate == ALL_STAGE) begin
+      level = ptw_resp_s1_entry_level < ptw_resp_s2_level
+        ? int'(ptw_resp_s1_entry_level) : int'(ptw_resp_s2_level);
+      napot = (ptw_resp_s1_entry_n && ptw_resp_s2_level != 0) ||
+        (ptw_resp_s2_n && ptw_resp_s1_entry_level != 0) ||
+        (ptw_resp_s1_entry_n && ptw_resp_s2_n);
+    end
+    ignored_bits = level != 0 ? 9 * level : napot ? 4 : req.s2xlate == NO_STAGE ? 3 : 0;
+    return req.valid && req.s2xlate == ptw_resp_s2xlate &&
+      (req.vpn >> ignored_bits) == (response_vpn >> ignored_bits) &&
+      (req.s2xlate != NO_STAGE || level != 0 || napot || ptw_resp_s1_valididx[req.vpn[2:0]]) &&
+      (req.s2xlate == ONLY_STAGE2 || ptw_resp_s1_global || req.asid == ptw_resp_s1_asid) &&
+      (req.s2xlate == NO_STAGE || req.vmid ==
+        (req.s2xlate == ONLY_STAGE2 ? ptw_resp_s2_vmid : ptw_resp_s1_vmid));
+  endfunction
+
+  always_comb begin
+    ptw_response_matches = '0;
+    ptw_response_owned = 1'b0;
+    ptw_response_vpn = '0;
+    atp_timing_seen_csr_changed = 1'b0;
+    atp_timing_seen_sfence = 1'b0;
+    atp_timing_seen_flush_pipe = 1'b0;
+    ptw_request_slot = -1;
+    for (int i = 0; i < 16; i++) begin
+      ptw_response_matches[i] = ptw_resp_valid && ptw_matches(ptw_requests[i]);
+      if (ptw_response_matches[i]) begin
+        if (!ptw_response_owned) ptw_response_vpn = ptw_requests[i].vpn;
+        ptw_response_owned = 1'b1;
+        atp_timing_seen_csr_changed |= ptw_requests[i].csr_changed || atp_timing_csr_changed;
+        atp_timing_seen_sfence |= ptw_requests[i].sfence || sfence_valid;
+        atp_timing_seen_flush_pipe |= ptw_requests[i].flush_pipe || flush_pipe;
+      end
+      if (!ptw_requests[i].valid && ptw_request_slot < 0) ptw_request_slot = i;
+    end
+    // A retry of the same translation preserves its original event history.
+    for (int i = 0; i < 16; i++) begin
+      if (ptw_requests[i].valid && ptw_requests[i].vpn == ptw_req_vpn &&
+          ptw_requests[i].s2xlate == ptw_req_s2xlate && ptw_requests[i].asid == ptw_request_asid &&
+          ptw_requests[i].vmid == io_tlbCsr_hgatp_vmid[13:0]) ptw_request_slot = i;
+    end
+  end
+
+  always_ff @(posedge clock) begin
+    for (int i = 0; i < 16; i++) begin
+      if (reset) ptw_requests[i] <= '0;
+      else begin
+        if (ptw_requests[i].valid) begin
+          if (atp_timing_csr_changed) ptw_requests[i].csr_changed <= 1'b1;
+          if (sfence_valid) ptw_requests[i].sfence <= 1'b1;
+          if (flush_pipe) ptw_requests[i].flush_pipe <= 1'b1;
+        end
+        if (ptw_response_matches[i]) ptw_requests[i].valid <= 1'b0;
+        if (ptw_req_valid && ptw_req_ready && ptw_request_slot == i &&
+            (!ptw_requests[i].valid || ptw_response_matches[i])) begin
+          ptw_requests[i] <= {1'b1, ptw_req_vpn, ptw_req_s2xlate, ptw_request_asid,
+            io_tlbCsr_hgatp_vmid[13:0], atp_timing_csr_changed, sfence_valid, flush_pipe};
+        end
+      end
+    end
+  end
 
   logic        atp_timing_refill_seen;
   logic [1:0]  atp_timing_refill_s2xlate;
@@ -435,15 +547,11 @@ module frontend_atp_funcov #(
   logic [2:0]  atp_timing_sfence_scope;
   logic [2:0]  atp_timing_sfence_stage;
 
-  wire atp_timing_csr_changed =
-    io_tlbCsr_satp_changed ||
-    io_tlbCsr_vsatp_changed ||
-    io_tlbCsr_hgatp_changed ||
-    io_tlbCsr_priv_virt_changed;
+
 
   wire atp_timing_ptw_req_fire = ptw_req_valid && ptw_req_ready;
   wire [37:0] atp_timing_itlb_req_vpn = itlb_req_vaddr[49:12];
-  wire [2:0] atp_timing_ptw_resp_lane = atp_timing_last_ptw_req_vpn[2:0];
+  wire [2:0] atp_timing_ptw_resp_lane = ptw_resp_s1_addr_low;
   wire [7:0] atp_timing_ptw_resp_lane_oh = 8'b1 << atp_timing_ptw_resp_lane;
   wire [7:0] atp_timing_itlb_req_lane_oh = 8'b1 << atp_timing_itlb_req_vpn[2:0];
 
@@ -475,6 +583,33 @@ module frontend_atp_funcov #(
 
   wire atp_timing_resp_lane_valid = ptw_resp_s1_valididx[atp_timing_ptw_resp_lane];
   wire atp_timing_resp_lane_pteidx = ptw_resp_s1_pteidx[atp_timing_ptw_resp_lane];
+  logic sector_seen;
+  logic sector_virtual;
+  logic [34:0] sector_tag;
+  logic [15:0] sector_asid;
+  logic [13:0] sector_vmid;
+  logic [7:0] sector_valididx;
+  logic [7:0] sector_pteidx;
+  wire sector_invalid_access = sector_seen && itlb_req_valid &&
+    atp_timing_itlb_req_vpn[37:3] == sector_tag &&
+    sector_virtual == io_tlbCsr_priv_virt &&
+    sector_asid == (sector_virtual ? io_tlbCsr_vsatp_asid : io_tlbCsr_satp_asid) &&
+    (!sector_virtual || sector_vmid == io_tlbCsr_hgatp_vmid[13:0]) &&
+    !sector_valididx[atp_timing_itlb_req_vpn[2:0]] &&
+    (!sector_virtual || sector_pteidx[atp_timing_itlb_req_vpn[2:0]]) &&
+    !sfence_valid && !atp_timing_csr_changed && !flush_pipe;
+  always_ff @(posedge clock) begin
+    if (reset || sfence_valid || atp_timing_csr_changed || flush_pipe) sector_seen <= 1'b0;
+    else if (atp_timing_s1_4k_sector_resp || atp_timing_vs_4k_sector_resp) begin
+      sector_seen <= 1'b1;
+      sector_virtual <= ptw_resp_s2xlate == ALL_STAGE;
+      sector_tag <= ptw_resp_s1_tag;
+      sector_asid <= ptw_resp_s1_asid;
+      sector_vmid <= ptw_resp_s1_vmid;
+      sector_valididx <= ptw_resp_s1_valididx;
+      sector_pteidx <= ptw_resp_s1_pteidx;
+    end
+  end
   wire atp_timing_s1_superpage_resp =
     ptw_resp_valid &&
     ptw_resp_s1_v &&
@@ -524,6 +659,7 @@ module frontend_atp_funcov #(
       atp_timing_sector_lane_kind = 3'd3;
     else if (atp_timing_vs_4k_sector_resp && atp_timing_resp_lane_pteidx && !atp_timing_resp_lane_valid)
       atp_timing_sector_lane_kind = 3'd4;
+    if (sector_invalid_access) atp_timing_sector_lane_kind = sector_virtual ? 3'd4 : 3'd2;
 
     atp_timing_sfence_scope = 3'd0;
     if (atp_timing_refill_seen && sfence_valid) begin
@@ -553,42 +689,16 @@ module frontend_atp_funcov #(
 
   always_ff @(posedge clock) begin
     if (reset) begin
-      atp_timing_ptw_inflight <= 1'b0;
-      atp_timing_seen_csr_changed <= 1'b0;
-      atp_timing_seen_sfence <= 1'b0;
-      atp_timing_seen_flush_pipe <= 1'b0;
-      atp_timing_inflight_s2xlate <= NO_STAGE;
-      atp_timing_last_ptw_req_vpn <= '0;
       atp_timing_refill_seen <= 1'b0;
       atp_timing_refill_s2xlate <= NO_STAGE;
       atp_timing_refill_vpn <= '0;
       atp_timing_superpage_refill_seen <= 1'b0;
       atp_timing_superpage_lane_seen <= '0;
     end else begin
-      if (atp_timing_ptw_req_fire) begin
-        atp_timing_ptw_inflight <= 1'b1;
-        atp_timing_seen_csr_changed <= 1'b0;
-        atp_timing_seen_sfence <= 1'b0;
-        atp_timing_seen_flush_pipe <= 1'b0;
-        atp_timing_inflight_s2xlate <= ptw_req_s2xlate;
-        atp_timing_last_ptw_req_vpn <= ptw_req_vpn;
-      end
-
-      if (atp_timing_ptw_inflight && atp_timing_csr_changed) begin
-        atp_timing_seen_csr_changed <= 1'b1;
-      end
-      if (atp_timing_ptw_inflight && sfence_valid) begin
-        atp_timing_seen_sfence <= 1'b1;
-      end
-      if (atp_timing_ptw_inflight && flush_pipe) begin
-        atp_timing_seen_flush_pipe <= 1'b1;
-      end
-
-      if (ptw_resp_valid) begin
-        atp_timing_ptw_inflight <= 1'b0;
+      if (ptw_response_owned) begin
         atp_timing_refill_seen <= 1'b1;
         atp_timing_refill_s2xlate <= ptw_resp_s2xlate;
-        atp_timing_refill_vpn <= atp_timing_last_ptw_req_vpn;
+        atp_timing_refill_vpn <= ptw_response_vpn;
       end
 
       if (atp_timing_s1_superpage_resp) begin
@@ -808,6 +918,39 @@ module frontend_atp_funcov #(
   logic [9:0] atp_csr_old_translation_signature;
   logic atp_redirect_pending;
   logic [1:0] atp_redirect_old_attr;
+  logic [BOUNDARY_PC_BITS-1:0] atp_redirect_target;
+  logic [31:0] attr_epoch;
+  logic [31:0] attr_request_epoch [1 << (BOUNDARY_FTQ_BITS + 1)];
+  logic [BOUNDARY_PC_BITS-1:0] attr_request_pc [1 << (BOUNDARY_FTQ_BITS + 1)];
+  logic [(1 << (BOUNDARY_FTQ_BITS + 1))-1:0] attr_request_valid;
+  wire [1:0] observed_attr = fetch_attr_pbmt == PBMT_NC && !fetch_attr_mmio ? ATTR_NC :
+    fetch_attr_pbmt == PBMT_IO || fetch_attr_mmio ? ATTR_MMIO :
+    fetch_attr_pbmt == PBMT_PMA ? ATTR_CACHE : ATTR_BAD;
+  wire [37:0] observed_attr_vpn = boundary_ifu_block_pc[0][49:12];
+  wire attr_sample = boundary_ifu_s1_fire && !boundary_ifu_s1_flush &&
+    boundary_ifu_block_valid[0] && fetch_attr_exception == 0 && observed_attr != ATTR_BAD &&
+    attr_request_valid[boundary_ifu_block_ftq[0]] &&
+    attr_request_pc[boundary_ifu_block_ftq[0]] == boundary_ifu_block_pc[0] &&
+    attr_request_epoch[boundary_ifu_block_ftq[0]] == attr_epoch &&
+    !sfence_valid && !atp_tlb_csr_changed && !redirect_valid;
+  wire sfence_attr_sample = attr_sample && atp_sfence_attr_pending &&
+    observed_attr_vpn == atp_sfence_attr_vpn;
+  wire redirect_attr_sample = attr_sample && atp_redirect_pending &&
+    boundary_ifu_block_pc[0] == atp_redirect_target;
+
+  always_ff @(posedge clock) begin
+    if (reset) begin
+      attr_epoch <= 0;
+      attr_request_valid <= '0;
+    end else begin
+      if (sfence_valid || atp_tlb_csr_changed || redirect_valid) attr_epoch <= attr_epoch + 1'b1;
+      if (boundary_request_fire) begin
+        attr_request_valid[boundary_request_ftq] <= boundary_request_backend_exception == 0;
+        attr_request_pc[boundary_request_ftq] <= boundary_request_fullva[BOUNDARY_PC_BITS-1:0];
+        attr_request_epoch[boundary_request_ftq] <= attr_epoch;
+      end
+    end
+  end
   logic [2:0] atp_sfence_attr_transition;
   logic [2:0] atp_pmp_lock_mode;
   logic [1:0] atp_tor_boundary;
@@ -850,6 +993,7 @@ module frontend_atp_funcov #(
       atp_csr_old_translation_signature <= '0;
       atp_redirect_pending <= 1'b0;
       atp_redirect_old_attr <= ATTR_BAD;
+      atp_redirect_target <= '0;
     end else begin
       if (ptw_req_fire) begin
         atp_ptw_inflight <= 1'b1;
@@ -859,10 +1003,10 @@ module frontend_atp_funcov #(
         atp_inflight_vsatp_asid <= io_tlbCsr_vsatp_asid;
         atp_inflight_hgatp_vmid <= io_tlbCsr_hgatp_vmid;
       end
-      if (ptw_resp_valid) begin
+      if (ptw_response_owned) begin
         atp_ptw_inflight <= 1'b0;
         atp_refill_seen <= 1'b1;
-        atp_refill_vpn <= atp_inflight_vpn;
+        atp_refill_vpn <= ptw_response_vpn;
         atp_refill_s2xlate <= ptw_resp_s2xlate;
         atp_refill_s1_pbmt <= ptw_resp_s1_pbmt;
         atp_refill_s2_pbmt <= ptw_resp_s2_pbmt;
@@ -871,21 +1015,21 @@ module frontend_atp_funcov #(
         atp_refill_hgatp_vmid <= io_tlbCsr_hgatp_vmid;
         atp_refill_priv_virt <= io_tlbCsr_priv_virt;
         atp_last_translation_valid <= 1'b1;
-        atp_last_translation_vpn <= atp_inflight_vpn;
+        atp_last_translation_vpn <= ptw_response_vpn;
         atp_last_translation_signature <= ptw_translation_signature;
         if (atp_sfence_translation_pending &&
-            atp_inflight_vpn == atp_sfence_translation_vpn)
+            ptw_response_vpn == atp_sfence_translation_vpn)
           atp_sfence_translation_pending <= 1'b0;
         if (atp_csr_translation_pending &&
-            atp_inflight_vpn == atp_csr_translation_vpn)
+            ptw_response_vpn == atp_csr_translation_vpn)
           atp_csr_translation_pending <= 1'b0;
       end
-      if (current_attr_valid) begin
+      if (attr_sample) begin
         atp_last_attr_valid <= 1'b1;
-        atp_last_attr_vpn <= itlb_req_vpn;
-        atp_last_attr <= current_attr;
-        atp_redirect_pending <= 1'b0;
-        if (atp_sfence_attr_pending && itlb_req_vpn == atp_sfence_attr_vpn) begin
+        atp_last_attr_vpn <= observed_attr_vpn;
+        atp_last_attr <= observed_attr;
+        if (redirect_attr_sample) atp_redirect_pending <= 1'b0;
+        if (sfence_attr_sample) begin
           atp_sfence_attr_pending <= 1'b0;
         end
       end
@@ -909,6 +1053,12 @@ module frontend_atp_funcov #(
       if (redirect_valid && atp_last_attr_valid) begin
         atp_redirect_pending <= 1'b1;
         atp_redirect_old_attr <= atp_last_attr;
+        atp_redirect_target <= redirect_target;
+      end
+      if (atp_tlb_csr_changed) begin
+        atp_last_attr_valid <= 1'b0;
+        atp_sfence_attr_pending <= 1'b0;
+        atp_redirect_pending <= 1'b0;
       end
     end
   end
@@ -941,31 +1091,25 @@ module frontend_atp_funcov #(
     sfence_valid && (atp_sfence_addr_mismatch || atp_sfence_id_mismatch ||
                      atp_sfence_domain_mismatch);
 
-  wire atp_sfence_attr_cacheable_to_mmio = current_attr_valid &&
-    atp_sfence_attr_pending && itlb_req_vpn == atp_sfence_attr_vpn &&
-    atp_sfence_old_attr == ATTR_CACHE && current_attr == ATTR_MMIO;
-  wire atp_sfence_attr_cacheable_to_nc = current_attr_valid &&
-    atp_sfence_attr_pending && itlb_req_vpn == atp_sfence_attr_vpn &&
-    atp_sfence_old_attr == ATTR_CACHE && current_attr == ATTR_NC;
-  wire atp_sfence_attr_mmio_to_cacheable = current_attr_valid &&
-    atp_sfence_attr_pending && itlb_req_vpn == atp_sfence_attr_vpn &&
-    atp_sfence_old_attr == ATTR_MMIO && current_attr == ATTR_CACHE;
-  wire atp_sfence_attr_mmio_to_nc = current_attr_valid &&
-    atp_sfence_attr_pending && itlb_req_vpn == atp_sfence_attr_vpn &&
-    atp_sfence_old_attr == ATTR_MMIO && current_attr == ATTR_NC;
-  wire atp_sfence_attr_nc_to_cacheable = current_attr_valid &&
-    atp_sfence_attr_pending && itlb_req_vpn == atp_sfence_attr_vpn &&
-    atp_sfence_old_attr == ATTR_NC && current_attr == ATTR_CACHE;
-  wire atp_sfence_attr_nc_to_mmio = current_attr_valid &&
-    atp_sfence_attr_pending && itlb_req_vpn == atp_sfence_attr_vpn &&
-    atp_sfence_old_attr == ATTR_NC && current_attr == ATTR_MMIO;
-  wire atp_sfence_translation_changed = ptw_resp_valid &&
+  wire atp_sfence_attr_cacheable_to_mmio = sfence_attr_sample &&
+    atp_sfence_old_attr == ATTR_CACHE && observed_attr == ATTR_MMIO;
+  wire atp_sfence_attr_cacheable_to_nc = sfence_attr_sample &&
+    atp_sfence_old_attr == ATTR_CACHE && observed_attr == ATTR_NC;
+  wire atp_sfence_attr_mmio_to_cacheable = sfence_attr_sample &&
+    atp_sfence_old_attr == ATTR_MMIO && observed_attr == ATTR_CACHE;
+  wire atp_sfence_attr_mmio_to_nc = sfence_attr_sample &&
+    atp_sfence_old_attr == ATTR_MMIO && observed_attr == ATTR_NC;
+  wire atp_sfence_attr_nc_to_cacheable = sfence_attr_sample &&
+    atp_sfence_old_attr == ATTR_NC && observed_attr == ATTR_CACHE;
+  wire atp_sfence_attr_nc_to_mmio = sfence_attr_sample &&
+    atp_sfence_old_attr == ATTR_NC && observed_attr == ATTR_MMIO;
+  wire atp_sfence_translation_changed = ptw_response_owned &&
     atp_sfence_translation_pending &&
-    atp_inflight_vpn == atp_sfence_translation_vpn &&
+    ptw_response_vpn == atp_sfence_translation_vpn &&
     ptw_translation_signature != atp_sfence_old_translation_signature;
-  wire atp_tlb_csr_translation_changed = ptw_resp_valid &&
+  wire atp_tlb_csr_translation_changed = ptw_response_owned &&
     atp_csr_translation_pending &&
-    atp_inflight_vpn == atp_csr_translation_vpn &&
+    ptw_response_vpn == atp_csr_translation_vpn &&
     ptw_translation_signature != atp_csr_old_translation_signature;
 
   wire atp_pmp_pma_execute_allow = fetch_sample && pmp_sel_0_valid &&
@@ -1081,22 +1225,18 @@ module frontend_atp_funcov #(
     atp_refill_fetch && atp_refill_s2xlate == ALL_STAGE &&
     (atp_refill_s1_pbmt == PBMT_NC || atp_refill_s1_pbmt == PBMT_IO);
 
-  wire atp_redirect_cacheable_to_mmio = current_attr_valid &&
-    atp_redirect_pending && atp_redirect_old_attr == ATTR_CACHE &&
-    current_attr == ATTR_MMIO;
-  wire atp_redirect_cacheable_to_nc = current_attr_valid &&
-    atp_redirect_pending && atp_redirect_old_attr == ATTR_CACHE &&
-    current_attr == ATTR_NC && backend_can_accept;
-  wire atp_redirect_mmio_to_cacheable = current_attr_valid &&
-    atp_redirect_pending && atp_redirect_old_attr == ATTR_MMIO &&
-    current_attr == ATTR_CACHE;
-  wire atp_mmio_to_nc = current_attr_valid && atp_last_attr_valid &&
-    atp_last_attr == ATTR_MMIO && current_attr == ATTR_NC && backend_can_accept;
-  wire atp_redirect_nc_to_cacheable = current_attr_valid &&
-    atp_redirect_pending && atp_redirect_old_attr == ATTR_NC &&
-    current_attr == ATTR_CACHE && backend_can_accept;
-  wire atp_nc_to_mmio = current_attr_valid && atp_last_attr_valid &&
-    atp_last_attr == ATTR_NC && current_attr == ATTR_MMIO && backend_can_accept;
+  wire atp_redirect_cacheable_to_mmio = redirect_attr_sample && atp_redirect_old_attr == ATTR_CACHE &&
+    observed_attr == ATTR_MMIO;
+  wire atp_redirect_cacheable_to_nc = redirect_attr_sample && atp_redirect_old_attr == ATTR_CACHE &&
+    observed_attr == ATTR_NC && backend_can_accept;
+  wire atp_redirect_mmio_to_cacheable = redirect_attr_sample && atp_redirect_old_attr == ATTR_MMIO &&
+    observed_attr == ATTR_CACHE;
+  wire atp_mmio_to_nc = attr_sample && atp_last_attr_valid &&
+    atp_last_attr == ATTR_MMIO && observed_attr == ATTR_NC && backend_can_accept;
+  wire atp_redirect_nc_to_cacheable = redirect_attr_sample && atp_redirect_old_attr == ATTR_NC &&
+    observed_attr == ATTR_CACHE && backend_can_accept;
+  wire atp_nc_to_mmio = attr_sample && atp_last_attr_valid &&
+    atp_last_attr == ATTR_NC && observed_attr == ATTR_MMIO && backend_can_accept;
   wire atp_pbmt_nc_at_pma_edge = current_attr_valid &&
     itlb_resp_pbmt == PBMT_NC && pma_sel_0_valid &&
     pmp_addr_0 >= pma_sel_0_upper - 48'd4 && pmp_addr_0 < pma_sel_0_upper;
@@ -1107,10 +1247,41 @@ module frontend_atp_funcov #(
   wire atp_pbmt_nc_cross_pma_regions = current_attr_valid &&
     itlb_resp_pbmt == PBMT_NC && pma_sel_0_valid && pma_sel_1_valid &&
     pma_sel_0_idx != pma_sel_1_idx && pma_sel_0_c != pma_sel_1_c;
-  wire atp_reserved_pbmt_encoding = ptw_resp_valid && backend_can_accept &&
-    pma_sel_0_valid && pma_sel_0_x && ptw_resp_s1_v &&
-    ptw_resp_s1_perm_a && ptw_resp_s1_perm_x && !ptw_resp_s1_pf &&
-    !ptw_resp_s1_af && !ptw_resp_s2_gpf && !ptw_resp_s2_gaf &&
+  logic response_pma_allow;
+  logic [47:0] response_paddr;
+  always_comb begin
+    logic [43:0] ppn, page_mask;
+    logic [47:0] lower_addr, upper_addr;
+    logic selected;
+    integer level;
+    level = ptw_resp_s2xlate inside {ONLY_STAGE2, ALL_STAGE}
+      ? int'(ptw_resp_s2_level) : int'(ptw_resp_s1_entry_level);
+    page_mask = (44'b1 << (9 * level)) - 1'b1;
+    ppn = ptw_resp_s2xlate inside {ONLY_STAGE2, ALL_STAGE}
+      ? {6'b0, ptw_resp_s2_ppn} : {ptw_resp_s1_ppn, ptw_resp_s1_ppn_low[ptw_resp_s1_addr_low]};
+    ppn = (ppn & ~page_mask) | (page_mask &
+      (ptw_resp_s2xlate inside {ONLY_STAGE2, ALL_STAGE} ? {6'b0, ptw_resp_s2_tag} : {6'b0, ptw_response_vpn}));
+    response_paddr = {ppn[35:0], 12'b0};
+    response_pma_allow = 1'b0;
+    selected = 1'b0;
+    for (int i = 0; i < 32; i++) begin
+      lower_addr = i == 0 ? 48'b0 : {pma_addr[(i-1)*46+10 +: 36], 12'b0};
+      upper_addr = {pma_addr[i*46+10 +: 36], 12'b0};
+      if (!selected &&
+          ((pma_cfg_a[i*2 +: 2] == 2'b01 && response_paddr >= lower_addr && response_paddr < upper_addr) ||
+           (pma_cfg_a[i*2 +: 2] == 2'b11 &&
+            (response_paddr & ~pma_mask[i*48 +: 48]) == (upper_addr & ~pma_mask[i*48 +: 48])))) begin
+        selected = 1'b1;
+        response_pma_allow = pma_cfg_x[i];
+      end
+    end
+  end
+  wire atp_reserved_pbmt_encoding = ptw_response_owned && backend_can_accept &&
+    response_pma_allow && ptw_resp_s1_v &&
+    ptw_resp_s1_perm_a && ptw_resp_s1_perm_x &&
+    !ptw_resp_s1_af && !ptw_resp_s2_gaf &&
+    (!ptw_resp_s1_pf || ptw_resp_s1_pbmt == PBMT_RSVD) &&
+    (!ptw_resp_s2_gpf || ptw_resp_s2_pbmt == PBMT_RSVD) &&
     (ptw_resp_s1_pbmt == PBMT_RSVD || ptw_resp_s2_pbmt == PBMT_RSVD);
   wire atp_translation_observed = itlb_req_valid &&
     (!itlb_resp_miss || ptw_req_fire);

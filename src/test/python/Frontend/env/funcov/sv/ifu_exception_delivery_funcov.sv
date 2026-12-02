@@ -60,6 +60,7 @@ module frontend_ifu_exception_delivery_funcov (
   input logic             ifu_s2_flush,
   input logic             ifu_s2_ftq_flag,
   input logic [5:0]       ifu_s2_ftq_value,
+  input logic [49:0]      ifu_s2_pc,
   input logic [2:0]       ifu_s2_icache_exception,
   input logic [2:0]       ifu_uncache_exception,
   input logic             trigger_pc_match,
@@ -92,8 +93,7 @@ module frontend_ifu_exception_delivery_funcov (
   logic [3:0] uncache_cross_page_fault_kind;
   logic [1:0] uncache_cross_page_no_stage_fault_sample;
   logic       uncache_cross_page_delivery_pending;
-  logic       uncache_cross_page_ftq_flag;
-  logic [5:0] uncache_cross_page_ftq_value;
+  logic [49:0] uncache_cross_page_half_pc;
   logic       cacheable_cross_page_pending;
   logic       cacheable_cross_page_wait_resp;
   logic [37:0] cacheable_cross_page_expected_vpn;
@@ -221,12 +221,14 @@ module frontend_ifu_exception_delivery_funcov (
   wire uncache_cross_page_single_exception_source =
     (ifu_s2_icache_exception != 3'd0) ^ (ifu_uncache_exception != 3'd0);
   wire uncache_cross_page_exception_delivery = cross_page_exception &&
-    uncache_cross_page_delivery_pending;
-  wire uncache_cross_page_exception_condition =
-    uncache_cross_page_exception_delivery &&
+    uncache_cross_page_delivery_pending &&
     {ifu_to_ibuffer_ftq_flag, ifu_to_ibuffer_ftq_value} ==
-      {uncache_cross_page_ftq_flag, uncache_cross_page_ftq_value} &&
-    uncache_cross_page_single_exception_source;
+      {ifu_s2_ftq_flag, ifu_s2_ftq_value} &&
+    ifu_s2_prev_end_half_rvi &&
+    ifu_s2_prev_end_half_rvi_pc == uncache_cross_page_half_pc &&
+    ifu_s2_pc[48:11] == uncache_cross_page_expected_vpn;
+  wire uncache_cross_page_exception_condition =
+    uncache_cross_page_exception_delivery && uncache_cross_page_single_exception_source;
   wire illegal_rvc_cfvec = |(cfvec_valid & cfvec_is_rvc & cfvec_illegal_instruction);
   wire any_cfvec_exception = |(cfvec_valid & cfvec_illegal_instruction);
 
@@ -254,8 +256,7 @@ module frontend_ifu_exception_delivery_funcov (
       uncache_cross_page_fault_kind <= 4'd0;
       uncache_cross_page_no_stage_fault_sample <= 2'b00;
       uncache_cross_page_delivery_pending <= 1'b0;
-      uncache_cross_page_ftq_flag <= 1'b0;
-      uncache_cross_page_ftq_value <= '0;
+      uncache_cross_page_half_pc <= '0;
       cacheable_cross_page_pending <= 1'b0;
       cacheable_cross_page_wait_resp <= 1'b0;
       cacheable_cross_page_expected_vpn <= '0;
@@ -299,8 +300,8 @@ module frontend_ifu_exception_delivery_funcov (
         uncache_cross_page_expected_vpn <= uncache_cross_page_context_expected_vpn;
         uncache_cross_page_delivery_pending <= 1'b0;
         uncache_cross_page_fault_kind <= 4'd0;
-        uncache_cross_page_ftq_flag <= ifu_s2_ftq_flag;
-        uncache_cross_page_ftq_value <= ifu_s2_ftq_value;
+        uncache_cross_page_half_pc <= uncache_ifu_resp_valid && uncache_ifu_resp_need_resend
+          ? uncache_pc : ifu_s2_prev_end_half_rvi_pc;
       end
 
       if (ptw_filter_resp_valid && ptw_filter_response_fault &&

@@ -26,6 +26,7 @@ module frontend_nc_fetch_funcov (
   input logic         entry_resending,
   input logic [46:0]  entry_req_addr,
   input logic         uncache_resp_valid,
+  input logic         instr_uncache_resp_valid,
   input logic [31:0]  uncache_resp_data,
   input logic [2:0]   uncache_resp_exception,
   input logic         uncache_resp_need_resend,
@@ -77,6 +78,9 @@ module frontend_nc_fetch_funcov (
   logic        nc_to_mmio_pending;
   logic        previous_path_valid;
   logic [2:0]  previous_path;
+  logic        half_save_pending;
+  logic [49:0] saved_half_pc;
+  logic [15:0] saved_half_data;
 
   wire nc_candidate = s2_valid && s2_req_is_uncache &&
     !s2_pmp_mmio_0 && s2_pbmt_0 == PBMT_NC;
@@ -128,6 +132,19 @@ module frontend_nc_fetch_funcov (
       {1'b1, previous_path, current_path} : 7'h0;
   wire nc_to_mmio_event = previous_path_valid &&
     previous_path == PATH_NC && mmio_accept;
+  wire half_save_event = nc_active && uncache_resp_valid &&
+    uncache_redirect && uncache_resp_need_resend && !ifu_flush;
+  wire half_save_observed = half_save_pending && s2_valid && prev_end_half_rvi &&
+    prev_half_pc == saved_half_pc && prev_half_data == saved_half_data && !ifu_flush;
+
+  always_ff @(posedge clock) begin
+    if (reset || ifu_flush || backend_redirect) half_save_pending <= 1'b0;
+    else if (half_save_event) begin
+      half_save_pending <= 1'b1;
+      saved_half_pc <= uncache_pc;
+      saved_half_data <= uncache_resp_data[15:0];
+    end else if (half_save_observed || nc_delivery) half_save_pending <= 1'b0;
+  end
 
   always_ff @(posedge clock) begin
     if (reset) begin
@@ -255,8 +272,9 @@ module frontend_nc_fetch_funcov (
         bins observed = {1'b1};
       }
     NC_single_outstanding_backpressure_cp:
+      // The producer suppresses valid while busy; sample that blocking state.
       coverpoint (nc_active && uncache_state != IDLE &&
-                  uncache_input_valid && !uncache_input_ready) iff (!reset) {
+                  uncache_busy && !uncache_input_ready) iff (!reset) {
         bins observed = {1'b1};
       }
     NC_send_req_ready_cp:
@@ -318,7 +336,7 @@ module frontend_nc_fetch_funcov (
         bins observed = {1'b1};
       }
     NC_flush_with_response_cp:
-      coverpoint (nc_active && ifu_flush && uncache_resp_valid) iff (!reset) {
+      coverpoint (nc_active && ifu_flush && instr_uncache_resp_valid) iff (!reset) {
         bins observed = {1'b1};
       }
     NC_pending_blocks_wfi_safe_cp:
@@ -409,9 +427,7 @@ module frontend_nc_fetch_funcov (
         bins observed = {1'b1};
       }
     NC_page_tail_half_state_cp:
-      coverpoint (uncache_redirect && uncache_resp_need_resend &&
-                  uncache_pc == prev_half_pc &&
-                  prev_half_data == uncache_resp_data[15:0]) iff (!reset) {
+      coverpoint half_save_observed iff (!reset) {
         bins observed = {1'b1};
       }
     NC_page_tail_rvc_no_resend_cp:
@@ -439,7 +455,9 @@ module frontend_nc_fetch_funcov (
         bins observed = {1'b1};
       }
     NC_first_page_exception_cp:
-      coverpoint (nc_active && page_tail_request &&
+      // Permission faults precede uncache acceptance, so no entry address or
+      // nc_active history exists. A saved half distinguishes the second page.
+      coverpoint (nc_candidate && !s2_use_uncache && !prev_end_half_rvi &&
                   s2_exception_0 != 3'h0) iff (!reset) {
         bins observed = {1'b1};
       }

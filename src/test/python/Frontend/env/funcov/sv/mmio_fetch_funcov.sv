@@ -84,6 +84,9 @@ module frontend_mmio_fetch_funcov (
   logic        wait_a_flush_seen;
   logic        resend_flush_seen;
   logic        half_flush_seen;
+  logic        half_save_pending;
+  logic [49:0] saved_half_pc;
+  logic [15:0] saved_half_data;
 
   wire mmio_candidate = s2_valid && s2_pmp_mmio_0;
   wire nc_candidate = s2_valid && !s2_pmp_mmio_0 && s2_pbmt_0 == PBMT_NC;
@@ -111,6 +114,21 @@ module frontend_mmio_fetch_funcov (
   wire page_tail_clean_rvc_response = page_tail_request && uncache_resp_valid &&
     !uncache_resp_need_resend && uncache_resp_exception == 3'h0 &&
     uncache_resp_data[1:0] != 2'b11;
+  wire half_save_event = uncache_resp_valid && uncache_redirect &&
+    uncache_resp_need_resend && !ifu_flush;
+  wire half_save_owner = half_save_pending && s2_valid && prev_end_half_rvi && !ifu_flush;
+  wire half_save_observed = half_save_owner && prev_half_pc == saved_half_pc &&
+    prev_half_data == saved_half_data;
+
+  always_ff @(posedge clock) begin
+    if (reset || ifu_flush || backend_redirect) half_save_pending <= 1'b0;
+    else if (half_save_event) begin
+      half_save_pending <= 1'b1;
+      saved_half_pc <= uncache_pc;
+      saved_half_data <= uncache_resp_data[15:0];
+    end else if (half_save_observed || (to_ibuffer_valid && to_ibuffer_ready))
+      half_save_pending <= 1'b0;
+  end
 
   always_ff @(posedge clock) begin
     if (reset) begin
@@ -146,8 +164,15 @@ module frontend_mmio_fetch_funcov (
       prev_backend_can_accept <= backend_can_accept;
       prev_uncache_state <= uncache_state;
       prev_tl_a_fire <= tl_a_fire;
-      wait_a_flush_seen <= entry_state == ENTRY_REFILL_REQ && tl_a_valid && !tl_a_ready && ifu_flush;
-      resend_flush_seen <= entry_resending && ifu_flush;
+      // InstrUncacheEntry has no flush input: the canceled IFU transaction drains
+      // through the bus before this single entry can accept a new owner.
+      if (entry_state == ENTRY_INVALID) begin
+        wait_a_flush_seen <= 1'b0;
+        resend_flush_seen <= 1'b0;
+      end
+      if (entry_state == ENTRY_REFILL_REQ && tl_a_valid && !tl_a_ready && ifu_flush)
+        wait_a_flush_seen <= 1'b1;
+      if (entry_resending && ifu_flush) resend_flush_seen <= 1'b1;
       half_flush_seen <= prev_end_half_rvi && ifu_flush;
 
       result_reserved_fire_seen <= uncache_resp_valid &&
@@ -415,7 +440,8 @@ module frontend_mmio_fetch_funcov (
         bins observed = {1'b1};
       }
     MMIO_resend_flush_clears_state_cp:
-      coverpoint (resend_flush_seen && !entry_resending && !tl_a_valid) iff (!reset) {
+      coverpoint (resend_flush_seen && entry_state == ENTRY_INVALID &&
+                  !entry_resending && !tl_a_valid) iff (!reset) {
         bins observed = {1'b1};
       }
     MMIO_half_flush_clears_state_cp:
@@ -472,13 +498,12 @@ module frontend_mmio_fetch_funcov (
         bins observed = {1'b1};
       }
     MMIO_uncache_redirect_half_pc_cp:
-      coverpoint (uncache_redirect && uncache_resp_need_resend &&
-                  uncache_pc == prev_half_pc) iff (!reset) {
+      coverpoint (half_save_owner && prev_half_pc == saved_half_pc) iff (!reset) {
         bins observed = {1'b1};
       }
     MMIO_uncache_redirect_half_data_cp:
-      coverpoint (uncache_redirect && uncache_resp_need_resend &&
-                  prev_half_data == uncache_resp_data[15:0]) iff (!reset) {
+      coverpoint (half_save_owner && prev_half_pc == saved_half_pc &&
+                  prev_half_data == saved_half_data) iff (!reset) {
         bins observed = {1'b1};
       }
     MMIO_half_refetch_without_commit_wait_cp:
@@ -515,8 +540,7 @@ module frontend_mmio_fetch_funcov (
         bins observed = {1'b1};
       }
     MMIO_uncache_redirect_half_state_cp:
-      coverpoint (uncache_redirect && uncache_resp_need_resend &&
-                  uncache_pc == prev_half_pc && prev_half_data == uncache_resp_data[15:0]) iff (!reset) {
+      coverpoint half_save_observed iff (!reset) {
         bins observed = {1'b1};
       }
     MMIO_second_page_half_exception_cp:

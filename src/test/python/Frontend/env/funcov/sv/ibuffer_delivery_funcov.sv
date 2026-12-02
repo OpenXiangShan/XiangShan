@@ -10,6 +10,7 @@ module frontend_ibuffer_funcov (
   input logic             in_backend_exception,
   input logic             in_exception_cross_page,
   input logic             ibuffer_empty,
+  input logic             use_bypass,
   input logic             flush,
   input logic             backend_can_accept,
   input logic [7:0]       cfvec_valid,
@@ -24,6 +25,7 @@ module frontend_ibuffer_funcov (
 
   logic        empty_last;
   logic        in_fire_last;
+  logic        bypass_last;
   logic [2:0]  backpressure_cycles;
   logic [6:0]  enqueued_since_flush;
   logic [49:0] ftq_start_pc [0:63];
@@ -53,7 +55,7 @@ module frontend_ibuffer_funcov (
     cfvec_0_pc[2:1]
   };
   wire [2:0] bypass_pc_offset = {
-    empty_last && in_fire && backend_can_accept && cfvec_valid[0] && cfvec_0_pc_valid,
+    bypass_last && !flush && backend_can_accept && cfvec_valid[0] && cfvec_0_pc_valid,
     cfvec_0_pc[2:1]
   };
 
@@ -61,12 +63,15 @@ module frontend_ibuffer_funcov (
     if (reset) begin
       empty_last <= 1'b1;
       in_fire_last <= 1'b0;
+      bypass_last <= 1'b0;
       backpressure_cycles <= '0;
       enqueued_since_flush <= '0;
       ftq_start_pc_valid <= '0;
     end else begin
       empty_last <= ibuffer_empty;
       in_fire_last <= in_fire;
+      // Bypass writes outputEntries at this edge; cfVec is visible next cycle.
+      bypass_last <= in_fire && use_bypass && !flush;
       if (from_ftq_wen) begin
         ftq_start_pc[from_ftq_idx] <= {from_ftq_start_pc_addr[48:0], 1'b0};
         ftq_start_pc_valid[from_ftq_idx] <= 1'b1;

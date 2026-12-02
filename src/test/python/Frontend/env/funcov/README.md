@@ -43,6 +43,36 @@ context invalidation. Fault classification and GPA correctness remain checker
 requirements. Coverage model status is maintained in the canonical testpoint
 table and registry.
 
+SV temporal sampling follows the generated DUT's transaction boundaries:
+
+- PTW history is retained per VPN, translation stage, ASID and VMID, and matched
+  against response tags and page size. A retry preserves CSR/SFENCE history;
+  another request cannot inherit it. Sector invalid-lane sampling also observes
+  later accesses to invalid lanes of a previously returned sector.
+- Attribute transitions use IFU S1 metadata and the request's full FTQ pointer,
+  PC and invalidation epoch. Live PMA writes cannot rewrite a completed fetch's
+  saved attribute. Only a new request in the SFENCE epoch, or to the redirect
+  target in its epoch, consumes the corresponding pending event.
+- A page-tail uncache redirect records its half PC/data; the half-state points
+  sample the matching saved half when it reaches IFU S2. Cross-page exception
+  delivery correlates that half with the adjacent page and its output FTQ owner.
+- `NC_flush_with_response_cp` observes InstrUncache's entry response at the
+  canceled IFU transaction; flush can suppress IfuUncacheUnit's later response.
+  `NC_single_outstanding_backpressure_cp` observes busy plus input not ready:
+  this producer suppresses a second valid while the first request is pending.
+  First-page NC permission faults are observed before uncache acceptance;
+  they do not require an outstanding entry or an entry's stale request address.
+- InstrUncacheEntry has no IFU flush input. The MMIO flush points retain the
+  canceled single entry through bus completion and sample its eventual idle
+  state. They do not require the entry to become idle on the next cycle.
+- RFR keeps raw uncache responses for tracking old outstanding requests, and
+  associates their saved address/resend fields with registered `uncacheFinish`
+  for normal writeback redirects. Recovery ends when the target is observed and
+  old requests drain, or when another backend redirect supersedes it.
+- IBuffer bypass PC offsets sample the registered cfVec following a real
+  `useBypass` input handshake; they do not require another input handshake in
+  the output cycle. Flush cancels that pending bypass observation.
+
 `py/icache/icache_data_ecc_ibuffer_funcov.py` observes the four Data-bank
 injection leaves as request-owned input scenarios. Their four point mappings
 own 47 bank-set distribution bins (BIN-1140–1186). Real refill and parity-only

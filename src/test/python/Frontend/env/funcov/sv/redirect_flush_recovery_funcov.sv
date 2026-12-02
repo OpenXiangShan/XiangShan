@@ -31,6 +31,7 @@ module frontend_redirect_flush_recovery_funcov (
   input logic                 ibuffer_ready,
   input logic                 icache_response_valid,
   input logic                 uncache_response_valid,
+  input logic                 uncache_finish,
   input logic                 uncache_response_need_resend,
   input logic [46:0]          uncache_entry_req_addr,
   input logic                 icache_a_valid,
@@ -107,6 +108,14 @@ module frontend_redirect_flush_recovery_funcov (
   logic [49:0] ftq_start_pc [0:63];
   logic [63:0] ftq_start_pc_valid;
   logic [7:0][49:0] cfvec_pc;
+  logic recovery_target_seen;
+  logic recovery_old_icache_seen;
+  logic recovery_old_uncache_seen;
+  logic completed_uncache_valid;
+  logic completed_uncache_need_resend;
+  logic [46:0] completed_uncache_addr;
+  wire old_uncache_response = old_uncache_outstanding && uncache_response_valid;
+  wire old_icache_response = old_icache_sources[icache_d_source] && icache_response_valid;
 
   wire ahead_idx_match = ahead_idx_prev_valid &&
     {ahead_idx_prev_flag, ahead_idx_prev_value} ==
@@ -176,7 +185,17 @@ module frontend_redirect_flush_recovery_funcov (
       old_icache_response_sample <= 1'b0;
       old_uncache_response_sample <= 1'b0;
       ftq_start_pc_valid <= '0;
+      recovery_target_seen <= 1'b0;
+      recovery_old_icache_seen <= 1'b0;
+      recovery_old_uncache_seen <= 1'b0;
+      completed_uncache_valid <= 1'b0;
     end else begin
+      if (backend_redirect_valid) completed_uncache_valid <= 1'b0;
+      else if (uncache_response_valid) begin
+        completed_uncache_valid <= 1'b1;
+        completed_uncache_need_resend <= uncache_response_need_resend;
+        completed_uncache_addr <= uncache_entry_req_addr;
+      end else if (uncache_finish) completed_uncache_valid <= 1'b0;
       ahead_idx_prev_valid <= ftq_idx_ahead_valid;
       ahead_idx_prev_flag <= ftq_idx_ahead_flag;
       ahead_idx_prev_value <= ftq_idx_ahead_value;
@@ -222,11 +241,20 @@ module frontend_redirect_flush_recovery_funcov (
         recovery_igpf <= backend_redirect_igpf;
         recovery_unclassified <= redirect_other;
         recovery_was_delayed <= !ahead_idx_match;
-        old_icache_sources <= icache_outstanding_sources;
-        old_uncache_outstanding <= uncache_outstanding;
+        recovery_target_seen <= 1'b0;
+        recovery_old_icache_seen <= 1'b0;
+        recovery_old_uncache_seen <= 1'b0;
+        old_icache_sources <= (icache_outstanding_sources |
+          (icache_a_fire ? (16'b1 << icache_a_source) : 16'b0)) &
+          ~(icache_response_valid ? (16'b1 << icache_d_source) : 16'b0);
+        old_uncache_outstanding <= (uncache_outstanding || uncache_a_fire) && !uncache_response_valid;
       end else if (recovery_pending) begin
-        recovery_age <= recovery_age + 1'b1;
-        if (&recovery_age) recovery_pending <= 1'b0;
+        if (!(&recovery_age)) recovery_age <= recovery_age + 1'b1;
+        if (cfvec_target_seen) recovery_target_seen <= 1'b1;
+        if (old_icache_response) recovery_old_icache_seen <= 1'b1;
+        if (old_uncache_response) recovery_old_uncache_seen <= 1'b1;
+        if (recovery_target_seen && old_icache_sources == 0 && !old_uncache_outstanding)
+          recovery_pending <= 1'b0;
       end
 
       if (backend_redirect_valid &&
@@ -398,11 +426,13 @@ module frontend_redirect_flush_recovery_funcov (
         bins observed = {1'b1};
     }
     RFR_late_icache_response_recovery_cp: coverpoint (recovery_pending && recovery_age >= 4'd1 &&
-      icache_response_valid && cfvec_target_seen) iff (!reset) {
+      (old_icache_response || recovery_old_icache_seen) &&
+      (cfvec_target_seen || recovery_target_seen)) iff (!reset) {
       bins target_recovered = {1'b1};
     }
     RFR_late_uncache_response_recovery_cp: coverpoint (recovery_pending && recovery_age >= 4'd1 &&
-      uncache_response_valid && cfvec_target_seen) iff (!reset) {
+      (old_uncache_response || recovery_old_uncache_seen) &&
+      (cfvec_target_seen || recovery_target_seen)) iff (!reset) {
       bins target_recovered = {1'b1};
     }
     RFR_old_prefetch_response_after_redirect_cp: coverpoint old_prefetch_response_sample iff (!reset) {
@@ -424,11 +454,11 @@ module frontend_redirect_flush_recovery_funcov (
       bins target_recovered = {1'b1};
     }
 
-    RFR_uncache_cross_page_redirect_cp: coverpoint (ifu_wb_redirect_valid && uncache_response_valid &&
-      uncache_response_need_resend && uncache_entry_req_addr[11:1] == 11'h7ff &&
+    RFR_uncache_cross_page_redirect_cp: coverpoint (ifu_wb_redirect_valid && uncache_finish && completed_uncache_valid &&
+      completed_uncache_need_resend && completed_uncache_addr[10:0] == 11'h7ff &&
       !backend_redirect_valid) iff (!reset) { bins observed = {1'b1}; }
-    RFR_uncache_sequential_redirect_cp: coverpoint (ifu_wb_redirect_valid && uncache_response_valid &&
-      !uncache_response_need_resend && ibuffer_ready && !backend_redirect_valid) iff (!reset) { bins observed = {1'b1}; }
+    RFR_uncache_sequential_redirect_cp: coverpoint (ifu_wb_redirect_valid && uncache_finish && completed_uncache_valid &&
+      !completed_uncache_need_resend && ibuffer_ready && !backend_redirect_valid) iff (!reset) { bins observed = {1'b1}; }
     RFR_ifu_taken_target_redirect_cp: coverpoint (ifu_wb_redirect_valid && ifu_wb_redirect_taken &&
       ifu_wb_redirect_target != '0 && !backend_redirect_valid) iff (!reset) { bins observed = {1'b1}; }
     RFR_ifu_not_cfi_redirect_cp: coverpoint (ifu_wb_redirect_valid && !ifu_wb_redirect_taken &&
