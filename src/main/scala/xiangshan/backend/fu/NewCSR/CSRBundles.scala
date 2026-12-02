@@ -225,4 +225,13 @@ object CSRBundles {
     val wen  = Bool()
     val mode = UInt(SatpMode.getWidth.W)
   }
+
+  class InterruptState(implicit p: Parameters) extends Bundle {
+    val interruptVec = ValidIO(UInt(12.W))
+    val debug  = Bool()
+    val nmi    = Bool()
+    val irToHS = Bool()
+    val irToVS = Bool()
+    val virtualInterruptIsHvictlInject = Bool()
+  }
 }
