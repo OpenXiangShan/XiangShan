@@ -611,11 +611,14 @@ class LoadUnitS1(param: ExeUnitParams)(
   val paddrEffective = tlbHit || noQuery // hit or noQuery
   val pbmt = Mux(tlbHit, tlbResp.bits.pbmt.head, Pbmt.pma)
   val noQueryPAddr = Mux(io.uncacheBypassResp.valid, io.uncacheBypassResp.bits.paddr, in.paddr.get)
-  def tracePAddr =
-    (SignExt(uop.tracertlInfo.get.memoryAddrPA, PAddrBits).asUInt + Mux(isUnalignTail, beatBytes.U, 0.U))(PAddrBits - 1, 0)
-  val paddr = Mux(noQuery, noQueryPAddr, TraceRTLChoose(tlbResp.bits.paddr(0), tracePAddr))
-  val paddrDCache = Mux(noQuery, noQueryPAddr, TraceRTLChoose(tlbResp.bits.paddr(1), tracePAddr))
-  val gpaddr = TraceRTLChoose(tlbResp.bits.gpaddr(0), tracePAddr)
+  // The tail inherits the head's trace PA but issues its own TLB request.
+  def selectPAddr(translated: UInt): UInt = TraceRTLChoose(
+    translated,
+    Mux(isUnalignTail, translated, SignExt(uop.tracertlInfo.get.memoryAddrPA, PAddrBits))
+  )
+  val paddr = Mux(noQuery, noQueryPAddr, selectPAddr(tlbResp.bits.paddr(0)))
+  val paddrDCache = Mux(noQuery, noQueryPAddr, selectPAddr(tlbResp.bits.paddr(1)))
+  val gpaddr = selectPAddr(tlbResp.bits.gpaddr(0))
   val fullva = tlbResp.bits.fullva
 
   val pf = tlbHit && tlbResp.bits.excp.head.pf.ld
@@ -1432,7 +1435,7 @@ class LoadUnitS3(param: ExeUnitParams)(
     * Noted that exception can affect control signals for wakeup and writeback
     */
   val dcacheError = EnableAccurateLoadError.B && io.csrCtrl.cacheErrorEnable && troubleMaker && io.dcacheError
-  val s3ExceptionVec = TraceRTLDontCareValue(uop.exceptionVec.selectByFu(LduCfg))
+  val s3ExceptionVec = WireInit(TraceRTLDontCareValue(uop.exceptionVec.selectByFu(LduCfg)))
   val s3Exception = s3ExceptionVec.orR
   val exceptionVec = ExceptSparseVec.mux2(
     s4HeadValid && s4HeadHasException,
