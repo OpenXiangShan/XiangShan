@@ -29,7 +29,9 @@ def test_mmio_backend_redirect_wins_over_uncache_response(env):
     """Vary redirect timing around D and verify mixed-instruction recovery."""
     scenario_key = "zhaoxinran/mmio/handoff/pending-response-redirect-stream"
     base_seed, seed, rng = scenario_rng(scenario_key)
-    rounds = prepare_mmio_redirect_stream(env, rng, modes=("refill_req", "before_d", "with_d", "send_resp"))
+    rounds = prepare_mmio_redirect_stream(
+        env, rng, modes=("refill_req", "before_d", "with_d", "send_resp", "with_finish"),
+    )
     record_scenario(
         env,
         scenario_key,
@@ -44,13 +46,19 @@ def test_mmio_backend_redirect_wins_over_uncache_response(env):
     def capture_response_flush(cycle, active_env):
         # Sample settled inputs and internal state before the agent replaces D.
         # IFU s2_flush directly drives uncacheUnit.io_flush.
-        if int(active_env.uncache_if.d_valid.value):
+        finish = require_sig(active_env.dut, "Frontend_top.Frontend.inner_ifu.uncacheUnit.uncacheFinish")
+        if int(active_env.uncache_if.d_valid.value) or finish:
             response_samples.append({
                 "cycle": int(cycle),
                 "entry_state": require_sig(active_env.dut, "Frontend_top.Frontend.inner_instrUncache.entries_0.state"),
                 "ifu_flush": require_sig(
                     active_env.dut, "Frontend_top.Frontend.inner_ifu.uncacheUnit.io_flush"
                 ),
+                "finish": finish,
+                "backend_redirect": require_sig(
+                    active_env.dut, "Frontend_top.Frontend.inner_ftq.backendRedirect_valid"
+                ),
+                "to_valid": require_sig(active_env.dut, "Frontend_top.Frontend._inner_ifu_io_toIBuffer_valid"),
             })
 
     env.register_pre_drive_cycle_observer(capture_response_flush)
@@ -81,12 +89,13 @@ def test_mmio_backend_redirect_wins_over_uncache_response(env):
             ), context
             # State 3 is SEND_RESP: D may already have left the agent queue.
             # Preserve the original redirect window without stepping past it.
-        elif parameters["mode"] in {"before_d", "with_d"}:
+        elif parameters["mode"] in {"before_d", "with_d", "with_finish"}:
             redirect_cycle = response_cycle - parameters["redirect_lead_cycles"]
             assert int(env.current_cycle) < redirect_cycle, context
             env.step(redirect_cycle - int(env.current_cycle))
-            assert snapshots[-1]["entry_state"] == uncache._INSTR_UNCACHE_REFILL_RESP, context
-            assert agent.pending and agent.resp_count == request_before, context
+            if parameters["mode"] != "with_finish":
+                assert snapshots[-1]["entry_state"] == uncache._INSTR_UNCACHE_REFILL_RESP, context
+                assert agent.pending and agent.resp_count == request_before, context
         else:
             assert agent.resp_count == request_before, context
         agent.set_a_ready(0)
@@ -96,11 +105,17 @@ def test_mmio_backend_redirect_wins_over_uncache_response(env):
         env.step(8)
         overlap = [sample for sample in snapshots[redirect_cursor:] if sample["backend_redirect"] == 1]
         assert overlap, {**context, "snapshots": snapshots[-32:]}
-        assert all(sample["instr_resp_valid"] == sample["to_valid"] == 0 for sample in overlap), context
+        if parameters["mode"] != "with_finish":
+            assert all(sample["instr_resp_valid"] == sample["to_valid"] == 0 for sample in overlap), context
         if parameters["mode"] == "with_d":
             assert any(
                 sample["entry_state"] == uncache._INSTR_UNCACHE_REFILL_RESP
                 and sample["ifu_flush"] == 1
+                for sample in response_samples[response_cursor:]
+            ), str({**context, "samples": response_samples[response_cursor:]})
+        elif parameters["mode"] == "with_finish":
+            assert any(
+                sample["finish"] and sample["backend_redirect"] and not sample["to_valid"]
                 for sample in response_samples[response_cursor:]
             ), str({**context, "samples": response_samples[response_cursor:]})
         assert agent.req_count == request_before + 1, context

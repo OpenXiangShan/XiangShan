@@ -1066,11 +1066,17 @@ def test_sv39_same_page_sfence_retranslates_changed_attribute(env, old_attr: str
             "expected_path": "sfence_retranslates_changed_attribute",
         },
     )
-    old_pbmt = _PBMT_NC if old_attr == "nc" else _PBMT_PMA
+    # Keep PMA stable: changing live PMA before SFENCE can already change the
+    # fetch path, so it does not establish a post-SFENCE translation transition.
+    pbmt_by_attr = {"cacheable": _PBMT_PMA, "nc": _PBMT_NC, "mmio": _PBMT_IO}
+    old_pbmt = pbmt_by_attr[old_attr]
     expected_block, mapping = prepare_sv39_cfi_stream(env, scenario_rng(f"{scenario_key}/pc")[2], pbmt=old_pbmt)
+    # Make the second instruction a live redirect source even for the serial
+    # PBMT.IO path; waiting for the later CFI can stop at its commit gate.
+    env.load_program(_JAL_X0_PLUS_4.to_bytes(4, "little"), mapping.paddr + 2)
     _initialize_sv39_fetch(env, reset_vector=mapping.vaddr)
     _configure_exec_pmp_4k(env, base_addr=mapping.paddr)
-    _configure_translation_attribute(env, attr=old_attr, paddr=mapping.paddr)
+    _configure_exec_cacheable_pma_4k(env, base_addr=mapping.paddr)
     _force_redirect_to(env, mapping.vaddr)
 
     if old_attr == "cacheable":
@@ -1081,13 +1087,9 @@ def test_sv39_same_page_sfence_retranslates_changed_attribute(env, old_attr: str
     observation_index_before_switch = len(env.monitor.observations)
     observations_before_switch = sum(int(obs.pc) == int(mapping.vaddr) for obs in env.monitor.observations)
 
-    new_pbmt = _configure_translation_attribute(env, attr=new_attr, paddr=mapping.paddr)
+    new_pbmt = pbmt_by_attr[new_attr]
     _remap_sv39_page_pbmt(env, vaddr=mapping.vaddr, paddr=mapping.paddr, pbmt=new_pbmt)
-    _queue_stream_cfi_redirect(
-        env,
-        source_pc=mapping.vaddr + 0x10,
-        target_pc=mapping.vaddr,
-    )
+    _queue_stream_cfi_redirect(env, source_pc=mapping.vaddr + 2, target_pc=mapping.vaddr)
     _pulse_sfence(env, addr=mapping.vaddr, rs1=0, rs2=1)
 
     if new_attr == "cacheable":

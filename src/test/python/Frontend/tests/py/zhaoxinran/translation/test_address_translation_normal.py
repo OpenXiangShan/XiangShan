@@ -186,8 +186,9 @@ _NORMAL_CASES = (
     pytest.param(
         *_scenario(
             "translation-normal-virtual-bare-cross-page",
-            mode="sv39",
-            s2xlate=1,
+            va=_PA,
+            mode="bare",
+            s2xlate=0,
             priv_virt=1,
         ),
         id="virtual-bare-cross-page",
@@ -465,7 +466,7 @@ _NORMAL_CASES = (
             hgatp_vmid=7,
             priv_virt=1,
             s1_sector_lanes=(
-                TranslationSectorLane(lane=0, ppn=(_GPA >> 12) + 1, valid=0, pte_present=1),
+                TranslationSectorLane(lane=1, ppn=(_GPA >> 12) + 1, valid=0, pte_present=1),
             ),
         ),
         id="all-stage-sector-invalid-lane-rewalk",

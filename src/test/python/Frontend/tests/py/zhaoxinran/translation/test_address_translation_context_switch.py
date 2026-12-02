@@ -7,6 +7,7 @@ import pytest
 
 from env.core.transactions import RedirectTxn
 from env.runtime.frontend_init import FrontendInitConfig, initialize_frontend
+from env.support import require_sig
 from env.sequences import (
     InjectRedirectSequence,
     TranslationPte,
@@ -29,6 +30,62 @@ from tests.py.zhaoxinran.support.translation import (
 )
 
 _RUN_DUT = os.getenv("TB_ENABLE_DUT_TESTS") == "1"
+
+
+@pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
+@pytest.mark.parametrize("ptw_edge", ["request", "response"])
+def test_sfence_coincides_with_external_ptw_transfer(env, ptw_edge) -> None:
+    scenario = replace(
+        _sfence_stage_scenario(env, "translation-sfence-with-ptw-response", s2xlate=0),
+        ptw_response_latency=32,
+        ptw_response_latency_max=32,
+        ptw_flush_pending_on_sfence=False,
+        ptw_req_ready_strategy="periodic" if ptw_edge == "request" else "always",
+        ptw_req_ready_high_cycles=0 if ptw_edge == "request" else 1,
+        ptw_req_ready_low_cycles=1,
+    )
+    initialize_frontend(env, FrontendInitConfig(reset_vector=scenario.va, bare_mode=False))
+    state = TranslationScenarioBuilder(env).build(scenario)
+    env.monitor.clear()
+    env.monitor.set_expected_pc(scenario.va)
+    env.arm_translation_scenario(state)
+    samples = []
+
+    def observe(cycle, active):
+        fence = require_sig(active.dut, "Frontend_top.Frontend.inner_itlb._sfence_delay_io_out_valid")
+        response = require_sig(active.dut, "io_ptw_resp_valid")
+        request = require_sig(active.dut, "io_ptw_req_0_valid") and require_sig(active.dut, "io_ptw_req_0_ready")
+        if fence or response or request:
+            samples.append((int(cycle), fence, request, response))
+
+    env.register_pre_drive_cycle_observer(observe)
+    fence_fields = dict(addr=scenario.va + 0x2000, rs1=0, rs2=1, advance_translation_epoch=False)
+    if ptw_edge == "response":
+        _wait_until(env, lambda: bool(env.ptw_agent.pending), description="scheduled PTW response")
+        response_cycle = int(env.ptw_agent.pending[0].ready_cycle)
+        # Frontend and ITLB each register SFENCE twice. PTWAgent drives its
+        # response after the ready-cycle edge; compare at the consuming edge.
+        _wait_until(env, lambda: int(env.current_cycle) >= response_cycle - 4, description="SFENCE issue edge")
+        env.pulse_sfence(**fence_fields)
+    else:
+        _wait_until(env, lambda: require_sig(env.dut, "io_ptw_req_0_valid") == 1,
+                    description="blocked external PTW request")
+        env.pulse_sfence(**fence_fields)
+        _wait_until(
+            env,
+            lambda: require_sig(env.dut, "Frontend_top.Frontend.inner_itlb.sfence_delay.REG_valid") == 1,
+            description="SFENCE before its final ITLB register",
+        )
+        # Release the held external request at this boundary, before the edge
+        # that consumes both inputs. Keep the agent's following drive consistent.
+        env.ptw_agent.ready_strategy = "always"
+        env.ptw_if.req_0_ready.value = 1
+    _wait_until(env, lambda: _translation_complete(env), description="translation after concurrent SFENCE")
+    assert any(fence and (request if ptw_edge == "request" else response)
+               for _, fence, request, response in samples), samples
+    env.assert_translation_scenario()
+    env.translation_oracle.disarm()
+    assert not env.get_errors()
 
 
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")

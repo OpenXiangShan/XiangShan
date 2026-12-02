@@ -384,8 +384,11 @@ def prepare_mmio_redirect_stream(env, rng: random.Random, *, modes: tuple[str, .
         }
         if mode in {"cross_8b", "page_half"}:
             parameters.update(pending_addr=(source_pc & ~7) + 8, hold_cycles=rng.randint(0, 20))
-        elif mode in {"before_d", "with_d"}:
-            parameters["redirect_lead_cycles"] = 2 if mode == "with_d" else rng.randint(3, parameters["latency"] - 2)
+        elif mode in {"before_d", "with_d", "with_finish"}:
+            parameters["redirect_lead_cycles"] = (
+                0 if mode == "with_finish" else
+                2 if mode == "with_d" else rng.randint(3, parameters["latency"] - 2)
+            )
         rounds.append(parameters)
     return rounds
 

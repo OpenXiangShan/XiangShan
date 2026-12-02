@@ -394,6 +394,7 @@ def test_rfr_s02_memory_violation_redirect_cancels_mmio(env) -> None:
         pytest.param(False, 0, 1, id="flush-itself-rvi-head"),
         pytest.param(False, 31, 1, id="flush-itself-rvi-tail"),
         pytest.param(True, 0, 1, id="flush-itself-rvc-head"),
+        pytest.param(True, 15, 1, id="flush-itself-rvc-interior"),
         pytest.param(True, 31, 1, id="flush-itself-rvc-tail"),
     ),
 )
