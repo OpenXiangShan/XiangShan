@@ -89,6 +89,8 @@ EnableCHINS: false
 
 CHIAddrWidth: 48
 
+CHIQoS: 14
+
 CVMParams:
   MEMENCRange: { base: 0x38030000, mask: 0xFFF }
   KeyIDBits: 0
