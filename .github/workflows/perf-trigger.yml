@@ -37,6 +37,8 @@ on:
         required: false
         type: choice
         options:
+          - spec06-gcc16-2harts-recovered-0.3c
+          - spec06-gcc16-2harts-park-hart1-0.3c
           - spec06-rva23-novec-gcc16-0.3c
           - spec06-rva23-novec-gcc16-1.0c
           - spec06-rva23-novec-xscc-0.3c
