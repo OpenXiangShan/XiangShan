@@ -509,8 +509,8 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   private val s3_phrMeta = RegEnable(s2_phrMeta, s2_fire)
 
   private val s3_commonHRMeta = WireInit(0.U.asTypeOf(new CommonHRMeta))
-  s3_commonHRMeta.ghr       := commonHR.io.s3ResolveMeta.ghr
-  s3_commonHRMeta.bw        := commonHR.io.s3ResolveMeta.bw
+  s3_commonHRMeta.ghr       := commonHR.io.s3RedirectHR.ghr
+  s3_commonHRMeta.bw        := commonHR.io.s3RedirectHR.bw
   s3_commonHRMeta.imli      := commonHR.io.s3ResolveMeta.imli
   s3_commonHRMeta.hitMask   := commonHR.io.s3DedupHitMask
   s3_commonHRMeta.attribute := VecInit(s3_mbtbResult.map(_.bits.attribute))
@@ -634,10 +634,10 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   commonHR.io.s2Update.condHitMask        := s2_isCondVec
   commonHR.io.s2Update.positions          := VecInit(mbtb.io.result.map(_.bits.cfiPosition))
   commonHR.io.s2Update.targets            := VecInit(mbtb.io.result.map(_.bits.target.unGuard))
+  commonHR.io.s2Update.firstTakenBranchOH := s2_firstTakenBranchOH
   commonHR.io.s3Update.isOverride         := s3_override
   commonHR.io.s3Update.startPc            := s3_startPc.get.unGuard
   commonHR.io.s3Update.prediction         := s3_prediction
-  commonHR.io.s3Update.firstTakenBranchOH := s3_firstTakenBranchOH
   commonHR.io.redirect.valid              := redirect.valid
   commonHR.io.redirect.cfiPc              := redirect.bits.cfiPc.unGuard
   commonHR.io.redirect.target             := redirect.bits.target.unGuard
