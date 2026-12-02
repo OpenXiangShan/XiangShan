@@ -219,12 +219,12 @@ private[xiangshan] class TPL1Feedback(implicit p: Parameters) extends DCacheModu
 
   private val arb = Module(new RRArbiter(new TPFeedback, events.size))
   for (((event, output), index) <- events.toSeq.zip(arb.io.in).zipWithIndex) {
-    val queue = Module(new Queue(new TPFeedback, 8, hasFlush = true))
-    queue.io.flush.get := io.clear
-    queue.io.enq.valid := event.valid
-    queue.io.enq.bits := event.bits
-    output <> queue.io.deq
-    XSPerfAccumulate(s"tp_feedback_queue_full_$index", event.valid && !queue.io.enq.ready)
+    val l1FeedbackQueue = Module(new Queue(new TPFeedback, 8, hasFlush = true))
+    l1FeedbackQueue.io.flush.get := io.clear
+    l1FeedbackQueue.io.enq.valid := event.valid
+    l1FeedbackQueue.io.enq.bits := event.bits
+    output <> l1FeedbackQueue.io.deq
+    XSPerfAccumulate(s"tp_feedback_queue_full_$index", event.valid && !l1FeedbackQueue.io.enq.ready)
   }
   io.feedback <> arb.io.out
   io.feedback.valid := arb.io.out.valid && !io.clear

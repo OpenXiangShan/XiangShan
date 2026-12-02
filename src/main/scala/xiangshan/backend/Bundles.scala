@@ -24,7 +24,7 @@ import xiangshan.frontend.ftq.FtqPtr
 import xiangshan.frontend.bpu.BranchAttribute
 import xiangshan.mem.{LqPtr, SqPtr}
 import xiangshan.mem.VecMissalignedDebugBundle
-import xiangshan.mem.prefetch.LLDPLoadInfo
+import xiangshan.mem.prefetch.lldp.LLDPLoadInfo
 import utility._
 import xiangshan.backend.decode.opcode.{Latency, Opcode}
 import xiangshan.backend.decode.opcode.Opcode.Opcode

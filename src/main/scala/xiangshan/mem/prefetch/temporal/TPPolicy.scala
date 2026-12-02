@@ -25,6 +25,8 @@ private[xiangshan] object TPPolicy {
   val bypassEvidence = 12
   val bypassUsefulness = 56
   val bypassTimeliness = 40
+  val lowReplacementUsefulness = 16
+  val lowReplacementTimeliness = 16
   val roleTableSets = 256
   val issueCostDivisor = 4
   val metaCostNumerator = 2
@@ -48,7 +50,10 @@ private[xiangshan] object TPPolicy {
 
   val loadQueueDepth = 16
   val candidateQueueDepth = 16
-  val commandQueueDepth = 8
+  val defaultMetaReqQueueDepth = 16
+  val maxPendingTrainingPerSet = 8
+  val pendingQueryQueueDepth = 4
+  val samplerRequestQueueDepth = 4
   val eventQueueDepth = 4
   val resultQueueDepth = 2
 }

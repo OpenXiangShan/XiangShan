@@ -8,7 +8,7 @@ import xiangshan.backend.Bundles.RenameOutUop
 import xiangshan.backend.fu.FuType
 import xiangshan.backend.rob.RobPtr
 import xiangshan.mem.LqPtr
-import xiangshan.mem.prefetch.{LLDPLoadInfo, LLDPReplayOp, LLDPReplayStep}
+import xiangshan.mem.prefetch.lldp.{LLDPLoadInfo, LLDPReplayOp, LLDPReplayStep}
 
 private[rename] class LLDPRename(implicit p: Parameters) extends XSModule {
   val io = IO(new Bundle {

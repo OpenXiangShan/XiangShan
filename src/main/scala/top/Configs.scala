@@ -47,7 +47,7 @@ import freechips.rocketchip.diplomacy._
 import xiangshan.backend.regfile._
 import xiangshan.cache.DCacheParameters
 import xiangshan.cache.mmu.{L2TLBParameters, TLBParameters}
-import xiangshan.mem.prefetch.L1LLDPParams
+import xiangshan.mem.prefetch.lldp.L1LLDPParams
 import xiangshan.mem.prefetch.temporal.L1TPParams
 import device.EnableJtag
 import xscache.coupledL2._

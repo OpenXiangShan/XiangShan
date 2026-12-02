@@ -658,7 +658,7 @@ trait HasXSParameter {
 
   /** prefetch config */
   def prefetcherSeq = coreParams.prefetcher
-  def hasL1LLDP = prefetcherSeq.exists(_.isInstanceOf[xiangshan.mem.prefetch.L1LLDPParams])
+  def hasL1LLDP = prefetcherSeq.exists(_.isInstanceOf[xiangshan.mem.prefetch.lldp.L1LLDPParams])
   def hasL1TP = prefetcherSeq.exists(_.isInstanceOf[xiangshan.mem.prefetch.temporal.L1TPParams])
   def prefetcherNum = max(prefetcherSeq.size, 1) //TODO lyq: 1 for simpler code generation, but it's also ugly
   def prefetcherTlbPorts = prefetcherSeq.zipWithIndex.filterNot { case (pf, _) =>

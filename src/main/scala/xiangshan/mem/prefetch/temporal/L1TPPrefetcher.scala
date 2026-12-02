@@ -10,6 +10,7 @@ import xiangshan.backend.fu.PMPRespBundle
 import xiangshan.backend.rob.RobPtr
 import xiangshan.cache.mmu.{TlbCmd, TlbRequestIO}
 import xiangshan.mem.{L1PrefetchReq, LqPtr}
+import xiangshan.mem.prefetch.lldp.LLDPDependencePCs
 import xiangshan.mem.prefetch.{PrefetchBundle, PrefetchModule, PrefetcherParams}
 
 case class L1TPParams(
@@ -46,7 +47,7 @@ class L1TPPrefetcher(params: L1TPParams)(implicit p: Parameters) extends Prefetc
     val redirect = Flipped(Valid(new Redirect))
     val allocate = Flipped(Vec(LSQEnqWidth, Valid(new LqPtr)))
     val load = Flipped(Vec(LD_TRAIN_WIDTH, Valid(new L1TPLoad)))
-    val role = Flipped(Decoupled(new TPRole(VAddrBits)))
+    val dependenceFromLLDP = Flipped(Decoupled(new LLDPDependencePCs(VAddrBits)))
     val feedback = Flipped(Decoupled(new TPFeedback))
     val tlb = new TlbRequestIO(nRespDups = 2)
     val pmp = Flipped(new PMPRespBundle)
@@ -57,14 +58,14 @@ class L1TPPrefetcher(params: L1TPParams)(implicit p: Parameters) extends Prefetc
     lineBits, aliasBits, VAddrBits,
     params.samplerSets, params.samplerWays, params.recorderSets, params.confWays
   ))
-  engine.io.role <> io.role
-  engine.io.feedback <> io.feedback
+  engine.io.dependenceFromLLDP <> io.dependenceFromLLDP
+  engine.io.feedbackFromL1 <> io.feedback
   engine.io.generationWrap.ready := true.B
 
   // Clearing on LQ allocation also covers a redirect that reuses the same wrapped pointer.
   private val seen = RegInit(VecInit.fill(VirtualLoadQueueSize)(false.B))
-  private val samples = Seq.fill(LD_TRAIN_WIDTH)(Module(new Queue(new L1TPLoad, loadQueueDepth, hasFlush = true)))
-  private[temporal] val loadFIFOFull = VecInit(samples.map(queue => !queue.io.enq.ready))
+  private val loadLaneQueues = Seq.fill(LD_TRAIN_WIDTH)(Module(new Queue(new L1TPLoad, loadQueueDepth, hasFlush = true)))
+  private[temporal] val loadFIFOFull = VecInit(loadLaneQueues.map(queue => !queue.io.enq.ready))
   private val sampleArb = Module(new RRArbiter(new L1TPLoad, LD_TRAIN_WIDTH))
   private val flushSamples = io.redirect.valid || io.translationFlush || !io.enable
 
@@ -73,9 +74,9 @@ class L1TPPrefetcher(params: L1TPParams)(implicit p: Parameters) extends Prefetc
       seen(alloc.bits.value) := false.B
     }
   }
-  for ((queue, lane) <- samples.zipWithIndex) {
+  for ((queue, lane) <- loadLaneQueues.zipWithIndex) {
     val load = io.load(lane)
-    val alreadyQueued = samples.take(lane).zip(io.load.take(lane)).map { case (older, other) =>
+    val alreadyQueued = loadLaneQueues.take(lane).zip(io.load.take(lane)).map { case (older, other) =>
       older.io.enq.fire && other.bits.lqIdx.asUInt === load.bits.lqIdx.asUInt
     }.foldLeft(false.B)(_ || _)
     queue.io.flush.get := flushSamples
@@ -96,10 +97,10 @@ class L1TPPrefetcher(params: L1TPParams)(implicit p: Parameters) extends Prefetc
   sampleArb.io.out.ready := engine.io.load.ready && !flushSamples
 
   engine.io.flush := io.translationFlush || !io.enable
-  private val candidates = Module(new Queue(candidateType, candidateQueueDepth, hasFlush = true))
-  candidates.io.flush.get := engine.io.flush
-  candidates.io.enq <> engine.io.candidate
-  private val candidate = candidates.io.deq
+  private val candidateQueue = Module(new Queue(candidateType, candidateQueueDepth, hasFlush = true))
+  candidateQueue.io.flush.get := engine.io.flush
+  candidateQueue.io.enq <> engine.io.candidate
+  private val candidate = candidateQueue.io.deq
   private val pending = Reg(candidateType)
   private val idle :: waitTLB :: waitPmp :: send :: Nil = Enum(4)
   private val state = RegInit(idle)
@@ -155,6 +156,9 @@ class L1TPPrefetcher(params: L1TPParams)(implicit p: Parameters) extends Prefetc
     state := idle
   }
 
+  XSPerfAccumulate("tp_query_space_blocked", engine.io.querySpaceBlocked)
+  XSPerfAccumulate("tp_issued_conf_miss", engine.io.issuedMiss)
+  XSPerfAccumulate("tp_dependence", engine.io.dependenceFromLLDP.fire)
   XSPerfAccumulate("tp_observe", engine.io.load.fire)
   XSPerfAccumulate("tp_pair", engine.io.trainPair)
   XSPerfAccumulate("tp_install", engine.io.install)

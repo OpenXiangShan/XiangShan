@@ -24,7 +24,7 @@ import utils._
 import xiangshan.ExceptionNO._
 import xiangshan._
 import xiangshan.cache._
-import xiangshan.mem.prefetch.LLDPTrigger
+import xiangshan.mem.prefetch.lldp.LLDPTrigger
 import xiangshan.mem.prefetch.temporal.TPOwner
 
 trait HasL1PrefetchSourceParameter {

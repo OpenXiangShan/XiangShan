@@ -1,6 +1,7 @@
-package xiangshan.mem.prefetch
+package xiangshan.mem.prefetch.lldp
 
 import chisel3._
+import xiangshan.mem.prefetch.PrefetcherParams
 import chisel3.util.Valid
 import org.chipsalliance.cde.config.Parameters
 import xiangshan.XSBundle
@@ -50,6 +51,7 @@ private[xiangshan] class LLDPPrefetchResult(implicit p: Parameters) extends DCac
   val vaddr = UInt(VAddrBits.W)
 }
 
+/** LLDPT training sample for a physical producer/consumer address pair. */
 private[xiangshan] class LLDPAddressTrain(implicit p: Parameters) extends DCacheBundle {
   val producer = UInt(VAddrBits.W)
   val consumer = UInt(VAddrBits.W)

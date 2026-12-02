@@ -158,8 +158,8 @@ PR 进入 ready 状态后，我们会开始 review；在此之前，您仍可继
 - 使用 AI 生成完整的 Bug 报告等文本内容时，请在 issue 正文中说明。
 - 使用 AI 生成完整代码时，请在 commit message 尾部使用 `Assisted-by: AGENT_NAME:MODEL_VERSION [TOOL1] [TOOL2]` 标签标明：
   - `AGENT_NAME`：AI 工具/框架/agent 名称，如 Claude、Copilot。
-  - `MODEL_VERSION`：AI 模型及版本，如 GPT-4、GPT-3.5。
+  - `MODEL_VERSION`：AI 模型及版本。
   - `[TOOL]`：额外使用的工具（例如 MCP，skills），如未使用则留空。
     - 上面的`[]`符号表示此项可选，不应该实际出现在 commit message 中。
     - 注意，不应该包括 Agent 框架的内置功能或工具如 `exec_command`、`apply_patch` 或 `web_search` 等，也不应该包括构建工具链如 `make`、`mill`、`clang` 或 `verilator` 等。
-  - 例：`Assisted-by: Codex:GPT-6.1-Sol-xhigh github-mcp-server`。
+  - 例：`Assisted-by: AGENT_NAME:MODEL_VERSION github-mcp-server`。

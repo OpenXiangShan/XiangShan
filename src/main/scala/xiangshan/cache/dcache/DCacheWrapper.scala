@@ -32,6 +32,7 @@ import xiangshan.backend.rob.RobPtr
 import xiangshan.backend.rob.Rob.RobDebugRollingIO
 import xiangshan.cache.wpu._
 import xiangshan.mem.prefetch._
+import xiangshan.mem.prefetch.lldp.{LLDPPrefetchResult, LLDPRefill}
 import xiangshan.mem.prefetch.temporal.{TPFeedback, TPL1Feedback}
 import xiangshan.mem.Bundles.SbufferForwardReq
 import xiangshan.mem.{AddPipelineReg, HasL1PrefetchSourceParameter, HasMemBlockParameters, LqPtr, MemorySize}

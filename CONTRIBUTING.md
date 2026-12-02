@@ -158,8 +158,8 @@ In addition, please disclose the use and scope of AI in the following situations
 - If AI is used to generate a complete bug report or similar textual content, please state that in the issue body.
 - If AI is used to generate complete code, please add an `Assisted-by: AGENT_NAME:MODEL_VERSION [TOOL1] [TOOL2]` tag at the end of the commit message:
   - `AGENT_NAME`: the AI tool, framework, or agent name, such as Claude or Copilot.
-  - `MODEL_VERSION`: the model name and version, such as GPT-4 or GPT-3.5.
+  - `MODEL_VERSION`: the model name and version.
   - `[TOOL]`: extra tools used (e.g. MCP, skills), leave empty if not used.
     - The `[]` symbol above indicates this is optional and should not need to be included in the commit message.
     - Note this should not include built-in features/tools like `exec_command`, `apply_patch`、`web_search` etc., also should not include the build toolchain like `make`, `mill`, `clang` or `verilator` etc..
-  - Example: `Assisted-by: Codex:GPT-6.1-Sol-xhigh github-mcp-server`.
+  - Example: `Assisted-by: AGENT_NAME:MODEL_VERSION github-mcp-server`.

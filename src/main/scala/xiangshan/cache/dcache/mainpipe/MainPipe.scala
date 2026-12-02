@@ -26,6 +26,7 @@ import org.chipsalliance.cde.config.Parameters
 import utility._
 import xiangshan.mem.HasL1PrefetchSourceParameter
 import xiangshan.mem.prefetch._
+import xiangshan.mem.prefetch.lldp.{LLDPPrefetchResult, LLDPRefill, LLDPTrigger}
 import xiangshan.mem.prefetch.temporal.{TPL1Result, TPOwner}
 import xiangshan.{L1CacheErrorInfo, XSCoreParamsKey}
 import xiangshan.mem.{L1PrefetchReq, skidBuffer}

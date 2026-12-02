@@ -1,5 +1,7 @@
 package xiangshan.mem.prefetch
 
+import xiangshan.mem.prefetch.lldp.LLDPTrigger
+
 import org.chipsalliance.cde.config.Parameters
 import chisel3._
 import chisel3.util._

@@ -1,6 +1,6 @@
-package xiangshan.mem.prefetch
+package xiangshan.mem.prefetch.lldp
 
-import xiangshan.mem.prefetch.LLDPPolicy._
+import xiangshan.mem.prefetch.lldp.LLDPPolicy._
 import chisel3._
 import chisel3.util._
 

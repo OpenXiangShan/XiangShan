@@ -16,6 +16,8 @@
 
 package xiangshan.mem.prefetch
 
+import xiangshan.mem.prefetch.lldp.LLDPTrigger
+
 import chisel3._
 import chisel3.util._
 import freechips.rocketchip.util.SeqBoolBitwiseOps

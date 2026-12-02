@@ -1,13 +1,15 @@
-package xiangshan.mem.prefetch
+package xiangshan.mem.prefetch.lldp
 
 import chisel3._
 import chisel3.util._
 import org.chipsalliance.cde.config.Parameters
 import utility.XSPerfAccumulate
 import xiangshan.cache.MissTrackInvalidate
+import xiangshan.mem.prefetch.PrefetchModule
 import xiangshan.mem.prefetch.temporal.L1TPLoad
 
 /** Attribute address candidates only through their accepted MSHR and installed L1 way. */
+/** LLDPT feedback tracks predictions through the L1 MSHR and resident line. */
 private[prefetch] class LLDPAddressOwners(implicit p: Parameters) extends PrefetchModule {
   private val slots = nSets * nWays
   val io = IO(new Bundle {
@@ -120,12 +122,12 @@ private[prefetch] class LLDPAddressOwners(implicit p: Parameters) extends Prefet
 
   private val arb = Module(new RRArbiter(new LLDPAddressFeedback, events.size))
   for (((event, output), index) <- events.toSeq.zip(arb.io.in).zipWithIndex) {
-    val queue = Module(new Queue(new LLDPAddressFeedback, 8, hasFlush = true))
-    queue.io.flush.get := io.clear
-    queue.io.enq.valid := event.valid
-    queue.io.enq.bits := event.bits
-    output <> queue.io.deq
-    XSPerfAccumulate(s"lldp_address_feedback_overflow_$index", event.valid && !queue.io.enq.ready)
+    val addressFeedbackQueue = Module(new Queue(new LLDPAddressFeedback, 8, hasFlush = true))
+    addressFeedbackQueue.io.flush.get := io.clear
+    addressFeedbackQueue.io.enq.valid := event.valid
+    addressFeedbackQueue.io.enq.bits := event.bits
+    output <> addressFeedbackQueue.io.deq
+    XSPerfAccumulate(s"lldp_address_feedback_overflow_$index", event.valid && !addressFeedbackQueue.io.enq.ready)
   }
   io.feedback <> arb.io.out
   io.feedback.valid := arb.io.out.valid && !io.clear

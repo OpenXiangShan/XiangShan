@@ -1,4 +1,4 @@
-package xiangshan.mem.prefetch
+package xiangshan.mem.prefetch.lldp
 
 import chisel3.util.log2Ceil
 
@@ -28,6 +28,7 @@ private[xiangshan] object LLDPPolicy {
   val oldestSample = (1 << samplePriorityBits) - 1
   val insertedSample = oldestSample - 1
 
+  val dependenceQueueDepth = 16
   val addressQueueDepth = 64
   val retryBudget = 68
   val retryBits = log2Ceil(retryBudget + 1)

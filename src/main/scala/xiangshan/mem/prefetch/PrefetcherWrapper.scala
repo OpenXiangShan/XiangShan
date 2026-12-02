@@ -12,6 +12,7 @@ import xiangshan.backend.fu.{FuType, PMPRespBundle}
 import xiangshan.cache.mmu._
 import xiangshan.cache.{HasDCacheParameters, LoadPfDbBundle, MissTrackInvalidate}
 import xiangshan.mem._
+import xiangshan.mem.prefetch.lldp.{L1LLDPParams, L1LLDPPrefetcher, LLDPAddressTrain, LLDPDependence, LLDPLoadInfo, LLDPPrefetchResult, LLDPRefill}
 import xiangshan.mem.prefetch.temporal.{L1TPLoad, L1TPParams, L1TPPrefetcher, TPFeedback}
 import xiangshan.mem.trace._
 
@@ -361,7 +362,7 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
     module.io.invalidate := source.invalidate
     module.io.addressTrain := source.addressTrain
     module.io.redirect := source.redirect
-    module.io.role.ready := true.B
+    module.io.dependenceToTP.ready := true.B
     io.tlb_req(indexForLLDP) <> module.io.tlb
     module.io.pmp := io.pmp_resp(indexForLLDP)
     module
@@ -375,9 +376,9 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
     module.io.allocate := source.allocate
     module.io.load := source.load
     module.io.feedback <> source.feedback
-    module.io.role.valid := false.B
-    module.io.role.bits := 0.U.asTypeOf(module.io.role.bits)
-    lldp.foreach(pf => module.io.role <> pf.io.role)
+    module.io.dependenceFromLLDP.valid := false.B
+    module.io.dependenceFromLLDP.bits := 0.U.asTypeOf(module.io.dependenceFromLLDP.bits)
+    lldp.foreach(pf => module.io.dependenceFromLLDP <> pf.io.dependenceToTP)
     if (!hasL1LLDP) {
       io.tlb_req(temporalIndex) <> module.io.tlb
       module.io.pmp := io.pmp_resp(temporalIndex)

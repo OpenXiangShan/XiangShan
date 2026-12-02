@@ -46,7 +46,8 @@ import xiangshan.backend.vector.VecIssueQueue
 import xiangshan.cache._
 import xiangshan.cache.mmu._
 import xiangshan.frontend.instruncache.HasInstrUncacheConst
-import xiangshan.mem.prefetch.{LLDPLoadInfo, LLDPValueSource, PrefetcherWrapper, TLBPlace}
+import xiangshan.mem.prefetch.{PrefetcherWrapper, TLBPlace}
+import xiangshan.mem.prefetch.lldp.{LLDPLoadInfo, LLDPValueSource}
 
 trait HasMemBlockParameters extends HasXSParameter {
   val intSchdParams = backendParams.intSchdParams.get
