@@ -50,6 +50,7 @@ import xiangshan.cache.mmu.{L2TLBParameters, TLBParameters}
 import device.EnableJtag
 import xscache.coupledL2._
 import xscache.coupledL2.prefetch._
+import xscache.coupledL2.prefetch.compoundBop.CompoundBOPParameters
 import xscache.common.DirtyField
 
 case object EnableIommuKey extends Field[Boolean](false)
@@ -319,7 +320,8 @@ case class L2CacheConfig
   nl: Boolean = false,
   cdp: Boolean = true,
   enablePC: Boolean = false, // Enable PC field for L1Param
-  enableFlush: Boolean = false
+  enableFlush: Boolean = false,
+  compoundBop: Boolean = false
 ) extends Config((site, here, up) => {
   case XSTileKey =>
     require(inclusive, "L2 must be inclusive")
@@ -351,7 +353,7 @@ case class L2CacheConfig
         enableDataECC = true,
         dataCheck = Some("oddparity"),
         enablePoison = true,
-        prefetch = Seq(BOPParameters()) ++
+        prefetch = (if (compoundBop) Seq(CompoundBOPParameters()) else Seq(BOPParameters())) ++
           (if (tp) Seq(TPParameters()) else Nil) ++
           (if (nl) Seq(NLParameters()) else Nil) ++
           (if (cdp) Seq(CDPParameters()) else Nil) ++
@@ -575,7 +577,7 @@ class FuzzConfig(dummy: Int = 0) extends Config(
 class DefaultConfig(n: Int = 1) extends Config(
   OpenLLCConfig("32MB", ways = 16, banks = 4)
     ++ ZhuJiangConfig("32MB", ways = 16)
-    ++ L2CacheConfig("2MB", inclusive = true, banks = 4, tp = false)
+    ++ L2CacheConfig("2MB", inclusive = true, banks = 4, tp = false, compoundBop = true)
     ++ WithNKBL1D(64, ways = 4, numMemChannels = 2)
     ++ new BaseConfig(n)
 )
