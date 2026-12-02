@@ -39,6 +39,7 @@ import xiangshan.backend.{BackendParams, Bundles, GPAMemEntry, RatToVecExcpMod, 
 import xiangshan.backend.Bundles._
 import xiangshan.backend.decode.isa.bitfield.XSInstBitFields
 import xiangshan.backend.fu.FuType
+import xiangshan.backend.fu.NewCSR.CSRBundles.InterruptState
 import xiangshan.backend.fu.NewCSR.CSREvents.TargetPCBundle
 import xiangshan.frontend.ftq.FtqPtr
 import xiangshan.mem.{LqPtr, LsqEnqIO, SqPtr}
@@ -538,7 +539,8 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   val latterNotFlushed = !deqPtrLatter.needFlush(in.redirect)
 
   // Interrupt enable/pending signal.
-  val intrBitSetReg = RegNext(in.csr.intrBitSet)
+  val intrState = RegNext(in.csr.interruptState, 0.U.asTypeOf(new InterruptState))
+  val intrBitSetReg = intrState.interruptVec.valid
   val intrEnable = Wire(Bool())
   intrEnable := intrBitSetReg && !hasWaitForward && commitHeadEntry.interruptSafe && !deqHasFlushed
 
@@ -651,6 +653,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
    */
   val excpHappen = normalState && commitHeadValid && (intrEnable || deqCanExcp) && !lastCycleFlush
   val excpIsFormer = deqExcpIsFormer
+  val trapInterrupt = Mux(intrEnable, intrState, 0.U.asTypeOf(new InterruptState))
   out.exception.valid := RegNext(excpHappen)
   // CtrlBlock reconstructs the exception PC from the FTQ.
   out.exception.bits.pc := DontCare
@@ -661,7 +664,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   out.exception.bits.satpFlushFirstFetchFault := RegEnable(excpState.bits.satpFlushFirstFetchFault && deqHasExcp, excpHappen)
   out.exception.bits.isFetchMalAddr := RegEnable(excpState.bits.isFetchMalAddr && deqHasExcp, excpHappen)
   out.exception.bits.crossPageIPFFix := RegEnable(excpState.bits.crossPageIPFFix, excpHappen)
-  out.exception.bits.isInterrupt := RegEnable(intrEnable, excpHappen)
+  out.exception.bits.interruptState := RegEnable(trapInterrupt, excpHappen)
   out.exception.bits.isHls := RegEnable(excpUopInfo.isHls, excpHappen)
   out.exception.bits.vls := RegEnable(excpUopInfo.isVectorMemory, excpHappen)
   out.exception.bits.trigger := RegEnable(excpState.bits.trigger, excpHappen)
@@ -1581,7 +1584,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     // exception only occur in block(0).
     if(i == 0) {
       when(out.exception.valid){ // trace exception
-        traceBlocks(i).bits.tracePipe.itype := Mux(out.exception.bits.isInterrupt,
+        traceBlocks(i).bits.tracePipe.itype := Mux(out.exception.bits.interruptState.interruptVec.valid,
           Itype.Interrupt,
           Itype.Exception
         )
@@ -2679,8 +2682,8 @@ object Rob {
   }
 
   class RobCSRInIO(implicit p: Parameters) extends XSBundle {
-    // Pending interrupt.
-    val intrBitSet = Input(Bool())
+    // Pending interrupt and its metadata.
+    val interruptState = Input(new InterruptState)
 
     // Trap target.
     val trapTarget = Input(new TargetPCBundle)

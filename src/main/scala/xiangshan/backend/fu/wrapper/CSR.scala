@@ -136,7 +136,7 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
   // We use 64bits trap vector in CSR, and 24 bits exceptionVec in exception bundle.
   csrMod.io.fromRob.trap.bits.trapVec := csrIn.exception.bits.exceptionVec.asUInt
   csrMod.io.fromRob.trap.bits.crossPageIPFFix := csrIn.exception.bits.crossPageIPFFix
-  csrMod.io.fromRob.trap.bits.isInterrupt := csrIn.exception.bits.isInterrupt
+  csrMod.io.fromRob.trap.bits.interruptState := csrIn.exception.bits.interruptState
   csrMod.io.fromRob.trap.bits.trigger := csrIn.exception.bits.trigger
   csrMod.io.fromRob.trap.bits.isHls := csrIn.exception.bits.isHls
   csrMod.io.fromRob.trap.bits.isFetchMalAddr := csrIn.exception.bits.isFetchMalAddr
@@ -201,7 +201,7 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
   trapInstMod.io.fromRob.flush.bits.ftqPtr := io.flush.bits.ftqIdx
   trapInstMod.io.fromRob.flush.bits.ftqOffset := io.flush.bits.ftqOffset
   trapInstMod.io.fromRob.isInterrupt.valid := csrIn.exception.valid
-  trapInstMod.io.fromRob.isInterrupt.bits := csrIn.exception.bits.isInterrupt
+  trapInstMod.io.fromRob.isInterrupt.bits := csrIn.exception.bits.interruptState.interruptVec.valid
   trapInstMod.io.faultCsrUop.valid         := csrMod.io.out.valid && (csrMod.io.out.bits.EX_II || csrMod.io.out.bits.EX_VI)
   trapInstMod.io.faultCsrUop.bits.fuOpType := DataHoldBypass(io.in.bits.ctrl.fuOpType, io.in.fire)
   trapInstMod.io.faultCsrUop.bits.imm      := DataHoldBypass(io.in.bits.data.imm, io.in.fire)
@@ -210,7 +210,7 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
   // Clear trap instruction when instruction fault trap(EX_II, EX_VI) occurs.
   trapInstMod.io.readClear := (csrMod.io.fromRob.trap match {
     case t =>
-      t.valid && !t.bits.isInterrupt && (t.bits.trapVec(EX_II) || t.bits.trapVec(EX_VI))
+      t.valid && !t.bits.interruptState.interruptVec.valid && (t.bits.trapVec(EX_II) || t.bits.trapVec(EX_VI))
   })
 
   trapTvalMod.io.targetPc := csrMod.io.trapTargetPc
@@ -392,7 +392,7 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
   csrOut.vpu.vxrm   := csrMod.io.status.vecState.vxrm.asUInt
 
   csrOut.trapTarget := csrMod.io.trapTargetPc.bits
-  csrOut.interrupt := csrMod.io.status.interrupt
+  csrOut.interruptState := csrMod.io.status.interruptState
   csrOut.wfiEvent := csrMod.io.status.wfiEvent
 
   csrOut.tlb := tlb
