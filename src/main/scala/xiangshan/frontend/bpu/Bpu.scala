@@ -893,6 +893,8 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   )
 
   locally {
+    def fromS1[T <: Data](result: T): T = RegEnable(RegEnable(result, s1_fire), s2_fire)
+
     // Keep the S1 candidates and their directions before the first-taken selection. Match them
     // to MBTB by CFI position, since the predictors have different ways and result ordering.
     val s1AbtbBranches = VecInit(abtb.io.result.entries.zipWithIndex.map { case (entry, i) =>
@@ -919,8 +921,11 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
         )
       )
     } :+ s1_predictionSource)
-    val s3S1Branches = RegEnable(RegEnable(s1Branches, s1_fire), s2_fire)
-    val s3S1Sources  = RegEnable(RegEnable(s1Sources, s1_fire), s2_fire)
+    val s3S1Branches = fromS1(s1Branches)
+    val s3S1Sources  = fromS1(s1Sources)
+    val s3AbtbRaw    = fromS1(abtb.io.result.entries)
+    // The uBTB lane has no aBTB base direction and cannot be attributed to micro-TAGE.
+    val s3S1BaseTaken = (s3AbtbRaw.map(_.bits.taken) :+ false.B).reverse
     val s3S2Taken    = RegEnable(s2_takenMask, s2_fire)
     val s3S2Tage     = RegEnable(VecInit(tage.io.prediction.fastTakenVec.map(_.valid)), s2_fire)
 
@@ -1005,22 +1010,34 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
       val directionS3   = directionHit && !directionS1 && !directionS2
       val s1UsesUbtb = s1Source === BpuPredictionSource.Stage1.Ubtb ||
         s1Source === BpuPredictionSource.Stage1.UbtbUras
-      val s1UsesUtage = s1Source === BpuPredictionSource.Stage1.AbtbUtage
+      val s1UsesUtage     = s1Source === BpuPredictionSource.Stage1.AbtbUtage
+      val directionS1Utage = directionS1 && s1UsesUtage
+      val directionS3Sc    = directionS3 && s3UsesSc
+      // Use the same S1 match as attribution, even when multiple aBTB lanes have this position.
+      val utageSameAsAbtbBase = s1Branch.bits.taken === Mux1H(s1MatchesOH, s3S1BaseTaken)
+      val scSameAsTage        = s3_scTakenMask(i) === s3_tagePrediction.takenVec(i).bits
       val direction = Seq(
         "total"       -> directionHit,
         "s1"          -> directionS1,
         "s1_Ubtb"     -> (directionS1 && s1UsesUbtb),
         "s1_Abtb"     -> (directionS1 && !s1UsesUbtb && !s1UsesUtage),
-        "s1_Utage"    -> (directionS1 && s1UsesUtage),
+        "s1_Utage"    -> directionS1Utage,
         "s2"          -> directionS2,
         "s2_FastTage" -> (directionS2 && s2UsesTage),
         "s2_Mbtb"     -> (directionS2 && !s2UsesTage),
         "s3"          -> directionS3,
-        "s3_Sc"       -> (directionS3 && s3UsesSc),
+        "s3_Sc"       -> directionS3Sc,
         "s3_Tage"     -> (directionS3 && !s3UsesSc && s3HasTage),
         "s3_Mbtb"     -> (directionS3 && !s3UsesSc && !s3HasTage)
       )
-      (retained, direction)
+      val directionDetails = Seq(
+        "s1_Utage_sameAsAbtbBase"   -> (directionS1Utage && utageSameAsAbtbBase),
+        "s1_Utage_diffFromAbtbBase" -> (directionS1Utage && !utageSameAsAbtbBase),
+        "s3_Sc_sameAsTage"          -> (directionS3Sc && s3HasTage && scSameAsTage),
+        "s3_Sc_diffFromTage"        -> (directionS3Sc && s3HasTage && !scSameAsTage),
+        "s3_Sc_noTage"              -> (directionS3Sc && !s3HasTage)
+      )
+      (retained, direction ++ directionDetails)
     }.unzip
 
     val takenHits = hitBranches.zip(s3_takenMask).map { case (hit, taken) => hit && taken }
@@ -1050,10 +1067,7 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
     }
 
     // Compare original subpredictor outputs even when the BPU selected another source.
-    def fromS1[T <: Data](result: T): T = RegEnable(RegEnable(result, s1_fire), s2_fire)
-
     val s3UbtbRaw    = fromS1(ubtb.io.prediction)
-    val s3AbtbRaw    = fromS1(abtb.io.result.entries)
     val s3UtageRaw   = fromS1(utage.io.prediction)
     val s3UrasValid  = fromS1(uras.io.enable && uras.io.specOut.isCanUse)
     val s3UrasTarget = fromS1(uras.io.specOut.retTarget)
