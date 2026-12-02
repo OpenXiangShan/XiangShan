@@ -274,6 +274,13 @@ jobs:
               echo "Required native GSIM build skill is unavailable: $GSIM_BUILD_EMU_SCRIPT" >&2
               exit 1
             fi
+            GSIM_BIN="/nfs/home/zhengzhongqiang/WorkL3Prefetch/xs-env_v3_zj/spec-results/gsim-reset-perf-full-dual-20261123/tool/bin/gsim"
+            if [ ! -x "$GSIM_BIN" ]; then
+              echo "Required optimized GSIM is not executable: $GSIM_BIN" >&2
+              exit 1
+            fi
+            echo "Optimized GSIM: $GSIM_BIN"
+            sha256sum "$GSIM_BIN"
             mkdir -p "$SPEC_DIR"
             if [ "$STRICT_DEFAULT_CONFIG" = "true" ]; then
               if ! command -v perf >/dev/null 2>&1; then
@@ -296,6 +303,7 @@ jobs:
               --config "${{ inputs.xs_config }}"
               --build-entrypoint native
               --emulator gsim
+              --gsim-bin "$GSIM_BIN"
               --llc "$LLC"
               --make-var "NUM_CORES=$NUM_CORES"
               --make-var PGO_MAX_CYCLE=400000
