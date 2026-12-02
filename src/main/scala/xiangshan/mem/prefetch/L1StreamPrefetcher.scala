@@ -63,6 +63,7 @@ class StreamBitVectorBundle(implicit p: Parameters) extends XSBundle with HasStr
   val tag = UInt(REGION_TAG_BITS.W)
   val bit_vec = UInt(BIT_VEC_WITDH.W)
   val active = Bool()
+  val inherited = Bool()
   // cnt can be optimized
   val cnt = UInt((log2Up(BIT_VEC_WITDH) + 1).W)
   val decr_mode = Bool()
@@ -74,6 +75,7 @@ class StreamBitVectorBundle(implicit p: Parameters) extends XSBundle with HasStr
     tag := index.U
     bit_vec := 0.U
     active := false.B
+    inherited := false.B
     cnt := 0.U
     decr_mode := INIT_DEC_MODE.B
     trigger_full_va := 0xdeadbeefL.U
@@ -87,6 +89,7 @@ class StreamBitVectorBundle(implicit p: Parameters) extends XSBundle with HasStr
     tag := alloc_tag
     bit_vec := alloc_bit_vec
     active := alloc_active
+    inherited := alloc_active
     cnt := 1.U
     trigger_full_va := alloc_full_vaddr
     if(ENABLE_DECR_MODE) {
@@ -110,6 +113,7 @@ class StreamBitVectorBundle(implicit p: Parameters) extends XSBundle with HasStr
       active := true.B
     }
     when(update_active) {
+      when(!active) { inherited := true.B }
       active := true.B
     }
     
@@ -308,18 +312,28 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
   val s1_plus_one_index = RegEnable(s0_plus_one_index, s0_valid)
   val s1_minus_one_index = RegEnable(s0_minus_one_index, s0_valid)
   val s1_hit = RegEnable(s0_hit, s0_valid)
-  val s1_plus_one_hit = if(ENABLE_STRICT_ACTIVE_DETECTION)
-                            RegEnable(s0_plus_one_hit, s0_valid) && array(s1_plus_one_index).active && (array(s1_plus_one_index).cnt >= ACTIVE_THRESHOLD.U)
-                        else
-                            RegEnable(s0_plus_one_hit, s0_valid) && array(s1_plus_one_index).active
-  val s1_minus_one_hit = if(ENABLE_STRICT_ACTIVE_DETECTION)
-                            RegEnable(s0_minus_one_hit, s0_valid) && array(s1_minus_one_index).active && (array(s1_minus_one_index).cnt >= ACTIVE_THRESHOLD.U)
-                        else
-                            RegEnable(s0_minus_one_hit, s0_valid) && array(s1_minus_one_index).active
+  val targetProbe = Module(new StreamTargetProbe(VAddrBits, HASH_TAG_WIDTH))
+  val streamFlush = GatedValidRegNext(io.flush)
+  targetProbe.io.flush := streamFlush
+  targetProbe.io.visit.valid := s0_valid
+  targetProbe.io.visit.bits := region_hash_tag(s0_region_tag)
+  targetProbe.io.inheritPc := s1_pc
+
+  // 0: strict, 1: relay from inherited entries, 2: relay only for an allowed current PC.
+  val inheritMode = Constantin.createRecord(s"streamInheritMode${p(XSCoreParamsKey).HartId}", initValue = 0)(1, 0)
+  val allowRelay = inheritMode === 1.U || (inheritMode === 2.U && targetProbe.io.allowInherit)
+  def canPropagate(entry: StreamBitVectorBundle): Bool = {
+    if (ENABLE_STRICT_ACTIVE_DETECTION) {
+      entry.active && (entry.cnt >= ACTIVE_THRESHOLD.U || (entry.inherited && entry.cnt >= 6.U && allowRelay))
+    } else entry.active
+  }
+  val s1_plus_one_hit = RegEnable(s0_plus_one_hit, s0_valid) && canPropagate(array(s1_plus_one_index))
+  val s1_minus_one_hit = RegEnable(s0_minus_one_hit, s0_valid) && canPropagate(array(s1_minus_one_index))
   val s1_region_tag = RegEnable(s0_region_tag, s0_valid)
   val s1_region_bits = RegEnable(s0_region_bits, s0_valid)
   val s1_alloc = s1_valid && !s1_hit
   val s1_update = s1_valid && s1_hit
+  targetProbe.io.regionAlloc := s1_alloc
   val s1_pf_l1_incr_vaddr = Cat(region_to_block_addr(s1_region_tag, s1_region_bits) + l1_depth, 0.U(BLOCK_OFFSET.W))
   val s1_pf_l1_decr_vaddr = Cat(region_to_block_addr(s1_region_tag, s1_region_bits) - l1_depth, 0.U(BLOCK_OFFSET.W))
   val s1_pf_l2_incr_vaddr = Cat(region_to_block_addr(s1_region_tag, s1_region_bits) + l2_depth, 0.U(BLOCK_OFFSET.W))
@@ -389,6 +403,10 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
   val s2_l3_vaddr = Mux(s2_decr_mode, s2_pf_l3_decr_vaddr, s2_pf_l3_incr_vaddr)
   val s2_will_send_pf = s2_valid && s2_active && s2_can_send_pf
   val s2_pf_req_valid = s2_will_send_pf && io.enable
+  targetProbe.io.issuePc := s2_pc
+  targetProbe.io.candidate.valid := s2_pf_req_valid
+  targetProbe.io.candidate.bits := region_hash_tag(get_region_tag(s2_l2_vaddr))
+  val s2_deep_valid = s2_pf_req_valid && targetProbe.io.allowDeep
   val s2_pf_l1_req_bits = (new StreamPrefetchReqBundle).getStreamPrefetchReqBundle(
     valid = s2_valid,
     vaddr = s2_l1_vaddr,
@@ -428,9 +446,9 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
   // s3: send the l1 prefetch req out
   val s3_pf_l1_valid = GatedValidRegNext(s2_pf_req_valid)
   val s3_pf_l1_bits = RegEnable(s2_pf_l1_req_bits, s2_pf_req_valid)
-  val s3_pf_l2_valid = GatedValidRegNext(s2_pf_req_valid)
-  val s3_pf_l2_bits = RegEnable(s2_pf_l2_req_bits, s2_pf_req_valid)
-  val s3_pf_l3_bits = RegEnable(s2_pf_l3_req_bits, s2_pf_req_valid)
+  val s3_pf_l2_valid = GatedValidRegNext(s2_deep_valid)
+  val s3_pf_l2_bits = RegEnable(s2_pf_l2_req_bits, s2_deep_valid)
+  val s3_pf_l3_bits = RegEnable(s2_pf_l3_req_bits, s2_deep_valid)
 
   XSPerfAccumulate("s3_pf_sent", s3_pf_l1_valid)
 
@@ -483,7 +501,7 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
 
   // reset meta to avoid muti-hit problem
   for(i <- 0 until BIT_VEC_ARRAY_SIZE) {
-    when(GatedValidRegNext(io.flush)) {
+    when(streamFlush) {
       reset_array(i)
     }
   }
