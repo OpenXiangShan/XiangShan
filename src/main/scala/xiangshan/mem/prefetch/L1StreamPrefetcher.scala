@@ -321,7 +321,7 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
   targetProbe.io.inheritPc := s1_pc
 
   // 0: strict, 1: relay from inherited entries, 2: relay only for an allowed current PC.
-  val inheritMode = Constantin.createRecord(s"streamInheritMode${p(XSCoreParamsKey).HartId}", initValue = 0)(1, 0)
+  val inheritMode = Constantin.createRecord(s"streamInheritMode${p(XSCoreParamsKey).HartId}", initValue = 2)(1, 0)
   val allowRelay = inheritMode === 1.U || (inheritMode === 2.U && targetProbe.io.allowInherit)
   def relayEligible(entry: StreamBitVectorBundle): Bool = entry.inherited && entry.cnt >= 6.U
   def canPropagate(entry: StreamBitVectorBundle): Bool = {
