@@ -23,7 +23,7 @@
 首先，感谢您对 XiangShan 的关注和支持！在提交 issue 或 pull request 之前，建议您先完成以下检查：
 
 - 阅读相关文档和手册，例如 [XiangShan 设计文档](https://docs.xiangshan.cc/projects/design/zh-cn) 及 [RISC-V 指令集手册](https://github.com/riscv/riscv-isa-manual)。
-- 关于香山维护的多个分支，请参考 [README](README.zh-cn.md#分支维护情况) 了解分支维护和开发状态。
+- 关于香山维护的多个分支，请参考 [README](README.zh-cn.md#版本) 了解分支维护和开发状态。
 - 搜索已有 issue，尤其是[标签为 `type: example`](https://github.com/OpenXiangShan/XiangShan/issues?q=sort%3Aupdated-desc%20state%3Aclosed%20label%3A%22type%3A%20example%22) 的 FAQ 与示例问题。
 - 我们接受中文或英文反馈；出于国际协作的考虑，建议使用英文。
 - 我们接受 AI 工具辅助的内容，但存在前提条件，请务必阅读 [AI 使用](#ai-使用) 章节。
