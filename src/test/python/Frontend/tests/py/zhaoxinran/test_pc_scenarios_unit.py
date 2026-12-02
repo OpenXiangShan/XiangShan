@@ -22,11 +22,9 @@ from tests.py.zhaoxinran.support.branch import jal_forward_program
 from tests.py.zhaoxinran.support.exception import exception_entry
 from tests.py.zhaoxinran.support.mmio import (
     mmio_non_crossing_rvi_stream,
-    mmio_rvi_entry,
     prepare_mmio_cnop_stream,
     prepare_mmio_cross_beat_stream,
-    prepare_mmio_jalr_stream,
-    prepare_mmio_mixed_stream,
+    prepare_mmio_lifecycle_stream,
     prepare_mmio_page_tail_stream,
     prepare_mmio_redirect_stream,
 )
@@ -58,20 +56,6 @@ from tests.py.zhaoxinran.translation.test_instruction_fetch_permission_boundary 
     _PERMISSION_CASES,
     _PMP_LOCK_MODE_CASES,
 )
-
-
-def test_mmio_entry_points_to_generated_rvi() -> None:
-    placements = set()
-    for seed in range(30):
-        placement, payload = mmio_rvi_entry(random.Random(seed), cross_beat=False)
-        offset = placement.pc - uncache._MMIO_BASE
-        placements.add(offset)
-        assert placement.pa == placement.pc
-        assert placement.memory.mark_mmio
-        assert offset // 8 < 15 and offset % 8 in (0, 2, 4)
-        assert len(payload) == 128
-        assert int.from_bytes(payload[offset:offset + 4], "little") == uncache._ADDI_X0_X0_0
-    assert len(placements) > 1
 
 
 def test_mmio_non_crossing_rvi_stream_links_random_pages() -> None:
@@ -167,42 +151,89 @@ def test_mmio_flow_stream_preserves_single_beat_requests_and_seed(monkeypatch) -
     assert len(signatures) == 32
 
 
-@pytest.mark.parametrize("first", ("rvc", "rvi"))
-def test_mmio_mixed_stream_preserves_pairs_boundaries_and_data(first) -> None:
+@pytest.mark.parametrize("first", ("rvc", "rvi", "branch", "jal", "jalr"))
+def test_mmio_lifecycle_stream_preserves_stages_boundaries_and_data(first) -> None:
     signatures = set()
-    entry_offsets = set()
     for seed in range(16):
         memory = MemoryModel()
         env = SimpleNamespace(memory=memory, load_program=memory.load_bin)
-        expected, rounds, payload = prepare_mmio_mixed_stream(env, random.Random(seed), first=first)
+        plan = prepare_mmio_lifecycle_stream(env, random.Random(seed), first=first)
         repeat_memory = MemoryModel()
         repeat = SimpleNamespace(memory=repeat_memory, load_program=repeat_memory.load_bin)
-        assert (expected, rounds, payload) == prepare_mmio_mixed_stream(repeat, random.Random(seed), first=first)
-        assert 32 <= len(rounds) <= 48 and len(expected) >= 4 * len(rounds) + 2
-        assert expected[0][2] is (first == "rvc") and expected[1][2] is (first != "rvc")
-        entry_offsets.add(expected[0][0] % 8)
+        assert plan == prepare_mmio_lifecycle_stream(repeat, random.Random(seed), first=first)
+        rounds = plan["rounds"]
+        assert 32 <= len(rounds) <= 48
+        assert plan["boot"][0]["is_rvc"] is (first == "rvc")
         if first == "rvc":
-            assert expected[0][0] % 8 == 6
-        base = expected[0][0] & ~63
-        assert base % 4096 + len(payload) <= 4096
-        assert memory.read_block(base, len(payload)) == payload
+            assert plan["boot"][0]["pc"] % 8 == 6
+        if first in {"rvc", "rvi"}:
+            assert plan["boot"][1]["is_rvc"] is (first == "rvi")
         assert {(tuple(p["pair"]), p["offset"]) for p in rounds[:16]} == {
             ((left, right), offset) for left in (False, True) for right in (False, True) for offset in (0, 2, 4, 6)
         }
-        trace = GoldenTrace.from_memory(memory, expected[0][0], len(expected)).entries
-        for entry, (pc, instruction, is_rvc) in zip(trace, expected):
-            assert (entry.pc, entry.size, entry.instr) == (
-                pc, 2 if is_rvc else 4, uncache._CNOP if is_rvc else instruction,
-            )
-            assert entry.kind == "normal" and memory.is_mmio(pc)
-            assert pc % 4096 + entry.size <= 4096
-        for parameters in rounds:
-            index = parameters["first_index"]
-            assert (expected[index][2], expected[index + 1][2]) == parameters["pair"]
-            assert expected[index][0] % 8 == parameters["offset"]
-        signatures.add((expected[0][0], payload))
+        modes = {(p["shape"], p["fault_beat"], p["fault"]["corrupt"], p["fault"]["denied"], p["action"]) for p in rounds}
+        for shape in ("single_rvc", "single_rvi"):
+            assert all((shape, 0, corrupt, denied, "complete") in modes for corrupt, denied in ((1, 0), (0, 1), (1, 1)))
+        assert all(("cross_8b", 0, 1, denied, "complete") in modes for denied in (0, 1))
+        assert all(("cross_8b", 1, corrupt, denied, "complete") in modes for corrupt, denied in ((0, 0), (1, 0), (0, 1), (1, 1)))
+        assert {p["action"] for p in rounds} == {"complete", "cancel_commit"}
+        assert plan["entry_cancel"]["is_rvc"]
+        instructions = [plan["entry_cancel"], *plan["boot"], *plan["finish"]]
+        if first == "jalr":
+            assert plan["boot_handoff"] is None
+        else:
+            entry = plan["boot_handoff"]
+            jump = GoldenTrace.from_memory(memory, entry["pc"], 1).entries[0]
+            assert jump.kind == "jump" and jump.target_pc == rounds[0]["prefix"][0]["pc"]
+            instructions.append(entry)
+        pages = set()
+        for round_index, parameters in enumerate(rounds):
+            prefix, target = parameters["prefix"], parameters["target"]
+            assert 6 <= len(prefix)
+            assert (prefix[0]["is_rvc"], prefix[1]["is_rvc"]) == parameters["pair"]
+            assert prefix[0]["pc"] % 8 == parameters["offset"]
+            for left, right in zip(prefix, [*prefix[1:], target]):
+                assert right["pc"] == left["pc"] + (2 if left["is_rvc"] else 4)
+            pc = target["pc"]
+            if parameters["action"] == "cancel_commit":
+                assert prefix[-1]["delivery_hold_cycles"] == 0
+            if any(parameters["fault"].values()):
+                assert target["delivery_hold_cycles"] == 0
+            if parameters["shape"] == "cross_8b":
+                assert pc % 8 == 6 and pc % 4096 < 4094 and not target["is_rvc"]
+            else:
+                assert target["is_rvc"] is (parameters["shape"] == "single_rvc")
+                assert pc % 8 + (2 if target["is_rvc"] else 4) <= 8
+            region = prefix[0]["pc"] // 8192
+            assert region not in pages
+            pages.add(region)
+            instructions.extend((*prefix, target))
+            error = any(parameters["fault"].values())
+            if parameters["action"] == "complete" and not error:
+                entry = parameters["handoff"]
+                jump = GoldenTrace.from_memory(memory, entry["pc"], 1).entries[0]
+                target_pc = rounds[round_index + 1]["prefix"][0]["pc"] if round_index + 1 < len(rounds) else plan["finish"][0]["pc"]
+                assert jump.kind == "jump" and jump.target_pc == target_pc
+                assert entry["pc"] == pc + (2 if target["is_rvc"] else 4)
+                assert entry["delivery_hold_cycles"] == 0
+                instructions.append(entry)
+            else:
+                assert parameters["handoff"] is None
+        timing_classes = set()
+        for instruction in instructions:
+            pc, is_rvc = instruction["pc"], instruction["is_rvc"]
+            entry = GoldenTrace.from_memory(memory, pc, 1).entries[0]
+            assert (entry.size, entry.instr) == (2 if is_rvc else 4, uncache._CNOP if is_rvc else instruction["instruction"])
+            assert memory.is_mmio(pc) and memory.is_mmio(pc + entry.size - 1)
+            assert len(instruction["timings"]) == (2 if not is_rvc and pc % 8 == 6 else 1)
+            for timing in instruction["timings"]:
+                assert 1 <= timing["latency"] <= 24
+                hold = timing["hold_cycles"]
+                assert hold == 0 or 4 <= hold <= 8 or 12 <= hold <= 24
+                timing_classes.add((timing["latency"] <= 8, 0 if hold == 0 else 1 if hold <= 8 else 2))
+        assert timing_classes == {(short, hold) for short in (False, True) for hold in (0, 1, 2)}
+        signatures.add(plan["payload_sha256"])
     assert len(signatures) == 16
-    assert entry_offsets == ({6} if first == "rvc" else {0, 2, 4, 6})
 
 
 @pytest.mark.parametrize("modes", (("cross_8b", "page_half"), ("refill_req", "before_d", "with_d", "send_resp")))
@@ -254,23 +285,9 @@ def test_mmio_redirect_stream_preserves_source_boundaries_and_recovery(modes) ->
     assert len(signatures) > 48
 
 
-def test_mmio_cross_beat_entry_points_to_generated_rvi() -> None:
-    placements = set()
-    for seed in range(30):
-        placement, payload = mmio_rvi_entry(random.Random(seed), cross_beat=True)
-        offset = placement.pc - uncache._MMIO_BASE
-        placements.add(offset)
-        assert placement.pa == placement.pc
-        assert offset // 8 < 15 and offset % 8 == 6
-        assert int.from_bytes(payload[offset:offset + 4], "little") == uncache._ADDI_X0_X0_0
-    assert len(placements) > 1
-
-
-@pytest.mark.parametrize("jalr", (False, True))
-def test_mmio_stream_entry_loads_original_payload_at_selected_pc(jalr: bool) -> None:
+def test_mmio_stream_entry_loads_original_payload_at_selected_pc() -> None:
     cnop = uncache._CNOP.to_bytes(2, "little")
-    jalr_instr = 0x00008067
-    expected = jalr_instr.to_bytes(4, "little") + cnop * 128 if jalr else cnop * 256
+    expected = cnop * 256
 
     def load(seed: int) -> int:
         programs = []
@@ -279,7 +296,7 @@ def test_mmio_stream_entry_loads_original_payload_at_selected_pc(jalr: bool) -> 
             load_program=lambda payload, base: programs.append((payload, base)),
         )
         rng = random.Random(seed)
-        pc = prepare_mmio_jalr_stream(env, rng, jalr_instr) if jalr else prepare_mmio_cnop_stream(env, rng)
+        pc = prepare_mmio_cnop_stream(env, rng)
         assert pc % 64 == 0
         assert uncache._MMIO_BASE <= pc <= uncache._MMIO_BASE + 0x1000 - len(expected)
         assert programs == [(expected, pc)]

@@ -82,34 +82,6 @@ def prepare_sv39_mmio_page_tail(env, rng: random.Random) -> tuple[int, int, byte
     return placement.va, placement.pa, payload
 
 
-def prepare_mmio_jalr_stream(env, rng: random.Random, instruction: int) -> int:
-    payload = instruction.to_bytes(4, "little") + uncache._CNOP.to_bytes(2, "little") * 128
-    return load_random_mmio_stream(env, rng, payload)
-
-
-def mmio_rvi_entry(rng: random.Random, *, cross_beat: bool) -> tuple[RandomPc, bytes]:
-    beat_bytes = uncache._UNCACHE_BEAT_BYTES
-    image_size = 16 * beat_bytes
-    entry_offsets = tuple(
-        beat * beat_bytes + offset
-        for beat in range(image_size // beat_bytes - 1)
-        for offset in ((beat_bytes - 2,) if cross_beat else (0, 2, 4))
-    )
-    placement = random_pc(
-        rng,
-        mappings=(PcMapping(uncache._MMIO_BASE, uncache._MMIO_BASE, image_size),),
-        entry_offsets=entry_offsets,
-        boundaries=(PcBoundary(beat_bytes, width=4, relation="cross" if cross_beat else "within"),),
-        instruction_bytes=4,
-        same_address=True,
-        memory="mmio",
-    )
-    payload = bytearray(int(uncache._CNOP).to_bytes(2, "little") * (image_size // 2))
-    offset = placement.pa - uncache._MMIO_BASE
-    payload[offset:offset + 4] = int(uncache._ADDI_X0_X0_0).to_bytes(4, "little")
-    return placement, bytes(payload)
-
-
 def mmio_non_crossing_rvi_stream(
     rng: random.Random,
 ) -> tuple[list[ProgramImage], list[TraceEntry]]:
@@ -162,13 +134,6 @@ def mmio_non_crossing_rvi_stream(
             trace.append(TraceEntry(len(trace), cursor, uncache._CNOP, 2))
         images.append(ProgramImage(payload=bytes(payload), base_addr=base))
     return images, trace
-
-
-def mmio_cross_beat_rvi_stream(env, rng: random.Random) -> tuple[int, int, int, bytes]:
-    placement, payload = mmio_rvi_entry(rng, cross_beat=True)
-    load_mmio_payload(env, payload)
-    first_beat = placement.pc & ~(uncache._UNCACHE_BEAT_BYTES - 1)
-    return placement.pc, first_beat, first_beat + uncache._UNCACHE_BEAT_BYTES, payload
 
 
 def prepare_mmio_cross_beat_stream(env, rng: random.Random) -> tuple[int, int]:
@@ -230,40 +195,137 @@ def capture_accepted_mmio_instructions(env):
     return accepted
 
 
-def prepare_mmio_mixed_stream(env, rng: random.Random, *, first: str):
-    """Exercise every adjacent length pair at each halfword offset without reset."""
-    # Always retain startup at an 8B-tail RVC; vary the RVI startup alignment.
-    entry_offset = 6 if first == "rvc" else rng.choice((0, 2, 4, 6))
-    payload = bytearray(uncache._CNOP.to_bytes(2, "little") * (entry_offset // 2))
-    instructions = []
+def prepare_mmio_lifecycle_stream(env, rng: random.Random, *, first: str):
+    """Generate one reset-free stream with bounded, mandatory response scenarios."""
+    timing_shapes = []
 
-    def emit(is_rvc):
-        instruction = uncache._CNOP if is_rvc else (rng.randrange(1 << 12) << 20) | 0x13
-        instructions.append((len(payload), uncache._ADDI_X0_X0_0 if is_rvc else instruction, is_rvc))
-        payload.extend(instruction.to_bytes(2 if is_rvc else 4, "little"))
+    def timing():
+        if not timing_shapes:
+            timing_shapes.extend((short, hold) for short in (False, True) for hold in (0, 1, 2))
+            rng.shuffle(timing_shapes)
+        short, hold = timing_shapes.pop()
+        return {
+            "latency": rng.randint(1, 8) if short else rng.randint(9, 24),
+            "hold_cycles": 0 if hold == 0 else rng.randint(4, 8) if hold == 1 else rng.randint(12, 24),
+        }
 
-    emit(first == "rvc")
-    emit(first != "rvc")
-    round_count = rng.randint(32, 48)
-    shapes = []
-    while len(shapes) < round_count:
-        group = [(left, right, offset) for left in (False, True) for right in (False, True) for offset in (0, 2, 4, 6)]
-        rng.shuffle(group)
-        shapes.extend(group)
+    payload_digest = hashlib.sha256()
+    images = []
+    pages = rng.sample(range(128), 50)
+
+    def image(page):
+        return uncache._MMIO_BASE + page * 2 * uncache._SV39_PAGE_SIZE, bytearray(
+            uncache._CNOP.to_bytes(2, "little") * uncache._SV39_PAGE_SIZE
+        )
+
+    def emit(payload, pc, base, is_rvc, instruction=None):
+        raw = instruction
+        if raw is None:
+            raw = uncache._CNOP if is_rvc else (rng.randrange(1 << 12) << 20) | 0x13
+        size = 2 if is_rvc else 4
+        offset = pc - base
+        payload[offset:offset + size] = raw.to_bytes(size, "little")
+        return {
+            "pc": pc,
+            "instruction": uncache._ADDI_X0_X0_0 if is_rvc else raw,
+            "is_rvc": is_rvc,
+            "timings": [timing() for _ in range(2 if not is_rvc and pc % 8 == 6 else 1)],
+            "delivery_hold_cycles": rng.choice((0, rng.randint(1, 8), rng.randint(12, 24))),
+        }
+
+    base, payload = image(pages.pop())
+    entry_cancel = emit(payload, base + rng.randrange(0x40, 0x80, 2), base, True)
+    offset = rng.randrange(0x100, 0x180, 8) + (6 if first == "rvc" else rng.choice((0, 2, 4, 6)))
+    boot = []
+    if first in {"rvc", "rvi"}:
+        for is_rvc in (first == "rvc", first != "rvc"):
+            boot.append(emit(payload, base + offset, base, is_rvc))
+            offset += 2 if is_rvc else 4
+    else:
+        instruction = {"branch": 0x00000263, "jal": uncache._JAL_X0_PLUS_4, "jalr": 0x00008067}[first]
+        boot.append(emit(payload, base + offset, base, False, instruction))
+        boot[-1]["delivery_hold_cycles"] = 0
+    images.append((base, payload))
+
+    faults = ((1, 0), (0, 1), (1, 1))
+    modes = [(shape, 0, corrupt, denied, "complete") for shape in ("single_rvc", "single_rvi") for corrupt, denied in faults]
+    modes += [("cross_8b", 0, 1, denied, "complete") for denied in (0, 1)]
+    modes += [("cross_8b", 1, corrupt, denied, "complete") for corrupt, denied in ((0, 0), *faults)]
+    modes += [(shape, 0, 0, 0, "complete") for shape in ("single_rvc", "single_rvi")]
+    modes += [("single_rvc", 0, 0, 0, "cancel_commit")]
+    count = rng.randint(32, 48)
+    choices = []
+    pairs = []
     rounds = []
-    for left, right, offset in shapes[:round_count]:
-        while len(payload) % 8 != offset:
-            emit(True)
-        first_index = len(instructions)
-        emit(left)
-        emit(right)
-        for _ in range(rng.randint(2, 4)):
-            emit(bool(rng.getrandbits(1)))
-        rounds.append({"first_index": first_index, "pair": (left, right), "offset": offset})
-    payload.extend(uncache._CNOP.to_bytes(2, "little") * 128)
-    pc = load_random_mmio_stream(env, rng, bytes(payload))
-    expected = [(pc + offset, instruction, is_rvc) for offset, instruction, is_rvc in instructions]
-    return expected, rounds, bytes(payload)
+    for _ in range(count):
+        if not choices:
+            choices.extend(modes)
+            rng.shuffle(choices)
+        if not pairs:
+            pairs.extend((left, right, offset) for left in (False, True) for right in (False, True) for offset in (0, 2, 4, 6))
+            rng.shuffle(pairs)
+        shape, fault_beat, corrupt, denied, action = choices.pop()
+        left, right, offset = pairs.pop()
+        base, payload = image(pages.pop())
+        pc = base + rng.randrange(0x100, 0x180, 8) + offset
+        prefix = []
+        for is_rvc in (left, right, *(bool(rng.getrandbits(1)) for _ in range(rng.randint(4, 8)))):
+            prefix.append(emit(payload, pc, base, is_rvc))
+            pc += 2 if is_rvc else 4
+        alignment = 6 if shape == "cross_8b" else rng.choice((0, 2, 4, 6) if shape == "single_rvc" else (0, 2, 4))
+        target_pc = pc + (alignment - pc) % 8
+        while pc < target_pc:
+            prefix.append(emit(payload, pc, base, True))
+            pc += 2
+        assert pc == target_pc
+        target = emit(payload, pc, base, shape == "single_rvc")
+        # Source-bound redirects require one live cfVec source. This backend
+        # observes held valid slots too, so do not stall these source packets.
+        if corrupt or denied:
+            target["delivery_hold_cycles"] = 0
+        if action == "cancel_commit":
+            prefix[-1]["delivery_hold_cycles"] = 0
+        rounds.append({
+            "shape": shape, "action": action, "fault_beat": fault_beat,
+            "fault": {"corrupt": corrupt, "denied": denied},
+            "pair": (left, right), "offset": offset,
+            "prefix": prefix, "target": target,
+            "quiet_cycles": rng.randint(32, 48),
+        })
+        images.append((base, payload))
+
+    base, payload = image(pages.pop())
+    pc = base + rng.randrange(0x100, 0x180, 2)
+    finish = []
+    for _ in range(rng.randint(8, 12)):
+        is_rvc = bool(rng.getrandbits(1))
+        finish.append(emit(payload, pc, base, is_rvc))
+        pc += 2 if is_rvc else 4
+    images.append((base, payload))
+    boot_handoff = None
+    if first != "jalr":
+        last = boot[-1]
+        pc = last["pc"] + (2 if last["is_rvc"] else 4)
+        boot_handoff = emit(images[0][1], pc, images[0][0], False,
+                            encode_jal_x0(rounds[0]["prefix"][0]["pc"] - pc))
+        boot_handoff["delivery_hold_cycles"] = 0
+    for index, parameters in enumerate(rounds):
+        target, fault = parameters["target"], parameters["fault"]
+        error = any(fault.values())
+        parameters["handoff"] = None
+        if parameters["action"] == "complete" and not error:
+            pc = target["pc"] + (2 if target["is_rvc"] else 4)
+            next_pc = rounds[index + 1]["prefix"][0]["pc"] if index + 1 < len(rounds) else finish[0]["pc"]
+            parameters["handoff"] = emit(images[index + 1][1], pc, images[index + 1][0], False,
+                                         encode_jal_x0(next_pc - pc))
+            parameters["handoff"]["delivery_hold_cycles"] = 0
+    for base, payload in images:
+        load_mmio_payload(env, bytes(payload), base=base)
+        payload_digest.update(payload)
+    return {
+        "first": first, "entry_cancel": entry_cancel, "boot": boot, "boot_handoff": boot_handoff,
+        "rounds": rounds, "finish": finish, "payload_sha256": payload_digest.hexdigest(),
+    }
 
 
 def prepare_mmio_redirect_stream(env, rng: random.Random, *, modes: tuple[str, ...]):

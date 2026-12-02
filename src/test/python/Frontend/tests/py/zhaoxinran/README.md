@@ -52,10 +52,10 @@ src/test/python/Frontend/scripts/run_random_regression_suite.sh nightly
 的各个语义场景。场景内的地址、载荷和延迟可由 seed 派生，修改前后逐项核对
 触发条件和可观察预期。
 
-## 合并后的场景入口
+## 随机流程与专项检查
 
-共用同一激励流程和检查项的用例集中到以下入口；语义参数逐项执行，地址和
-延迟继续由已有 seed 派生。首拍 denied-only 的 resend 行为单独保留。
+MMIO 请求、响应和恢复阶段由连续随机流组合验证，关键条件每次必测。
+跨页翻译、权限、backend 门控及自然 checker redirect 等独立检查保留专项入口。
 
 地址合法性与高位边界共 19 个测试点、32 个参数场景：合法边界入口为
 `translation/test_address_translation_normal.py::test_address_boundary_legal_fetch`；
@@ -68,14 +68,11 @@ source-bound redirect 进入；51 位目标由公共 backend 接口驱动。
 
 | 场景 | 保留入口 | 合并的原入口 |
 | --- | --- | --- |
-| 跨 8B 正常 RVI 及第二拍异常 | `mmio/test_mmio_fetch_boundary.py::test_mmio_cross_8b_second_beat_response_modes` | `test_mmio_cross_8b_clean_rvi_requests_next_beat_and_delivers`、`test_uncache_resend_second_beat_fault_reports_exception`；保留 clean、corrupt、denied、corrupt+denied 四种参数 |
-| 跨 8B 首拍 fault | `mmio/test_mmio_fetch_boundary.py::test_mmio_cross_8b_first_beat_fault_reports_without_resend` | `test_uncache_resend_first_beat_corrupt_suppresses_resend`、`test_uncache_resend_first_beat_combined_fault_suppresses_resend` |
+| MMIO 连续请求流程 | `mmio/test_mmio_fetch_boundary.py::test_mmio_fetch_stream` | 接管相邻长度、尾部 RVC、A 背压、单拍/跨 8B 响应、异常优先级、控制流分类，以及未握手请求和提交等待的 redirect 取消检查 |
+| 页尾首拍异常、补半与 half 状态 | `mmio/test_mmio_fetch_boundary.py::test_mmio_page_tail_first_beat_fault_preserves_resend_contract` | 独立保留复位后首条跨页 RVI 的 corrupt、denied、corrupt+denied 三种条件；denied-only 检查重新取页并完成拼接，corrupt 检查不产生 half 状态 |
 | 页尾 RVI 拼接、半指令保持及 redirect 恢复 | `uncache/test_instr_uncache_port_boundaries.py::test_uncache_page_tail_rvi_need_resend_rechecks_next_page` | `test_mmio_page_tail_rvi_rechecks_next_page_before_delivery`、`test_mmio_page_tail_rvi_preserves_half_pc_data_and_state` |
 | 非 MMIO 的 PBMT.NC 取指 | `uncache/test_instr_uncache_port_boundaries.py::test_uncache_pbmt_nc_non_mmio_uses_uncache_path` | `test_pbmt_nc_non_mmio_enters_uncache_send_path` |
 | 后端取指异常重定向及恢复 | `test_redirect_flush_recovery_scenarios.py::test_rfr_s01_fault_redirect_recovery_three_fetches` | `test_backend_fault_redirect_recovery` |
-| 首笔及后续 MMIO 请求背压、握手与交付 | `mmio/test_mmio_fetch_boundary.py::test_mmio_tl_a_backpressure_holds_request_until_accepted` | `test_uncache_a_ready_backpressure_holds_request`、`test_mmio_send_req_a_fire_enters_wait_resp_without_duplicate_request`、`test_mmio_send_req_with_ibuffer_ready_drives_tl_a` |
-| 单 beat MMIO 响应异常 | `mmio/test_mmio_fetch_boundary.py::test_mmio_single_beat_d_response_fault_is_reported` | `test_uncache_response_fault_reports_dut_exception`；保留 corrupt-only、denied-only、corrupt+denied 三种参数 |
-| 页尾首拍异常、补半与 half 状态 | `mmio/test_mmio_fetch_boundary.py::test_mmio_page_tail_first_beat_fault_preserves_resend_contract` | `test_uncache_page_tail_fault_does_not_create_half_state`；保留 corrupt、denied、corrupt+denied 三种参数，corrupt 场景检查不产生 half 状态 |
 | 页尾 RVC 交付与后续 PC 推进 | `uncache/test_instr_uncache_port_boundaries.py::test_uncache_page_tail_rvc_does_not_fetch_next_page_before_delivery` | `test_mmio_page_tail_rvc_delivers_before_next_page_fetch`；保留交付前不取下一页、多周期等待无 half 状态，以及下一页 RVC 交付检查 |
 | MMIO 响应预留槽、IBuffer 背压及提交门控 | `mmio/test_mmio_fetch_flow_control.py::test_mmio_wait_last_commit_holds_request_while_ibuffer_is_nonempty` | `test_mmio_backend_can_accept_rise_coincides_with_cfvec_valid`、`test_mmio_response_uses_reserved_ibuffer_slot_under_backend_pressure`、`test_uncache_mmio_commit_order_waits_last_commit` |
 | backend 非空阻塞及清空后的请求释放 | `mmio/test_mmio_fetch_flow_control.py::test_mmio_wait_last_commit_keeps_request_when_backend_nonempty_and_ibuffer_empty` | `test_mmio_empty_release_enters_send_req_before_tl_a`；保留 WAIT_LAST_COMMIT、emptyAfter、SEND_REQ 和 TL-A 的顺序检查 |
@@ -83,7 +80,6 @@ source-bound redirect 进入；51 位目标由公共 backend 接口驱动。
 | WFI 阻塞、未握手请求撤回与提交门控 | `uncache/test_instr_uncache_port_boundaries.py::test_uncache_wfi_blocks_new_acquire_and_refill_not_safe` | `test_uncache_wfi_during_a_ready_backpressure_retracts_unaccepted_request`、`test_uncache_wfi_during_mmio_commit_gate_blocks_next_request`；保留初始 WFI、pending response 的 wfiSafe、A 请求撤回和两级门控检查 |
 | flush 取消未握手的跨 8B 补取与跨页补半 | `mmio/test_mmio_fetch_flush.py::test_mmio_flush_cancels_unaccepted_8b_resend` | `test_mmio_flush_cancels_unaccepted_page_half_recheck`；两种边界均逐轮检查未握手、旧指令不交付、resending/half 清除及恢复 |
 | redirect 丢弃已接受请求的正常响应 | `mmio/test_mmio_fetch_response_handoff.py::test_mmio_backend_redirect_wins_over_uncache_response` | `test_uncache_pending_response_flushed_by_redirect`；覆盖请求刚接受、响应前随机时刻、D 与 flush 同拍和 SEND_RESP 四个窗口，检查 redirect 抑制响应交付及旧路径不交付 |
-| 8B 尾部 RVC 无补取及后续 PC 推进 | `mmio/test_mmio_fetch_boundary.py::test_mmio_adjacent_rvc_rvi_stream_preserves_pc_progress` | `test_mmio_rvc_at_8b_tail_advances_by_2b_without_second_beat`；RVC 首发实例从 8B 尾部启动，流中逐个检查尾部 RVC 交付早于下一 beat 请求 |
 
 MMIO 的 IBuffer 背压和 backend 非空两个流控入口每次执行 32～48 轮阻塞与释放，并完成至少 33 笔请求和响应。
 每轮使用随机响应延迟和保持周期，每四轮覆盖短/长响应与短/长背压的四种组合；指令流混合 RVC 与
@@ -108,13 +104,22 @@ PBMT.NC 每两轮必测两种门控，WFI 每三轮必测未完成响应、A 通
 flush 与 D 同拍、补取状态与 flush 重叠的检查统一在 pre-drive 相位读取实时 flush 别名，
 避免将 agent 新驱动的 D 与尚未重新求值的内部信号组合为同拍证据。
 
-相邻 RVC/RVI 的 PC 推进入口和 TL-A 背压入口各执行一条中途不复位的混合指令流。
-每条流含 32～48 组随机片段，保证四种相邻长度组合与 0/2/4/6 字节起始偏移的全部 16 种组合，
-片段顺序、后续指令长度、RVI 立即数和程序位置由 seed 随机化，每个实例至少核对 130 条指令。
-所有指令保留在同一页内，跨 8B RVI 的第二拍请求计入期望序列；原有跨页专项入口继续独立验证。
-相邻指令用例逐笔变化响应延迟，背压用例还对每笔首拍和补取请求施加随机保持时间，
-检查 valid、地址及属性在背压期间保持稳定，放行后只握手一次且响应晚于请求。
-最终逐条比较实际接受的 PC、指令和长度，并逐笔核对完整的请求/响应地址序列。
-RVC 首发实例固定保留 8B 尾部启动条件，RVI 首发偏移由 seed 从 0/2/4/6 字节中选择。
-两种流程都逐个检查尾部 RVC 在下一 beat 请求前交付，PC 按 2 字节推进且不产生补取；
-该检查由完整指令/请求序列及交付和请求的周期顺序共同保证。
+`test_mmio_fetch_stream` 每个实例仅初始化一次，完成 32～48 轮取指与恢复。
+每轮有连续混合 RVC/RVI 前缀和一个目标事务；单拍、跨 8B 的正常/错误响应，以及
+提交等待中的取消条件均按 seed 打乱，每次执行保证覆盖全部规定模式。
+前缀保证四种相邻长度组合与 0/2/4/6 字节偏移的全部 16 种组合，指令长度、RVI 立即数、
+地址、逐笔响应延迟、零/短/长 A 背压及交付等待均由 seed 决定。
+
+首笔未握手请求的取消安排在首次交付前，保留原有初始化条件；首条实际交付指令保留 RVC、RVI、
+branch、JAL 和 JALR 五种条件，同一个后续流程覆盖所有请求阶段。正常片段用程序中的 JAL
+衔接到下一片段，并以有效 CFI 的 FTQ 来源执行重定向，提交等待取消则使用尚未提交的普通指令来源。
+错误响应逐项检查异常 PC 和 denied/corrupt 优先级；
+异常处理期间保持 backend busy，安静窗口保持 A ready，以检查没有非法补取，之后由异常来源的
+FTQ 身份发起 trap-handler redirect，继续取指。当前 backend 模型会记录背压期间持续 valid 的
+cfVec，source-bound redirect 的异常源、CFI 和提交等待源保持不加交付背压，以满足唯一来源约束；
+普通指令的交付背压继续随机，错误响应及其 A 通道背压和响应延迟也继续随机。
+取消后的旧 A payload 若仍需排空，逐笔单独归属并禁止交付。最终核对完整的正常指令、异常和请求/响应序列，
+逐个检查尾部 RVC 先交付再请求下一 beat，最后还需完成一段恢复指令流。seed、所有阶段参数及载荷哈希统一记录。
+
+跨页首发涉及半指令交接及独立的 FTQ 提交边界，保留专项入口，不在该连续流中插入人工重取。
+跨页正常拼接与恢复继续由 `test_uncache_page_tail_rvi_need_resend_rechecks_next_page` 等专项用例检查。
