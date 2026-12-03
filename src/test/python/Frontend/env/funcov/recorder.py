@@ -778,14 +778,22 @@ class FrontendFuncovSampleHub:
         if name in self._missing_dut_signals:
             return None
 
-        signal = getattr(dut, name, None)
-        if signal is None and self._is_registered_internal_signal(name):
-            getter = getattr(dut, "GetInternalSignal", None)
-            if callable(getter):
+        candidates = [name]
+        for prefix in ("TOP.Frontend_top.Frontend.", "Frontend_top.Frontend."):
+            if name.startswith(prefix):
+                candidates.append(name[len(prefix) :])
+                break
+        getter = getattr(dut, "GetInternalSignal", None)
+        signal = None
+        for candidate in dict.fromkeys(candidates):
+            signal = getattr(dut, candidate, None)
+            if signal is None and callable(getter) and self._is_registered_internal_signal(candidate):
                 try:
-                    signal = getter(name)
+                    signal = getter(candidate)
                 except Exception:
                     signal = None
+            if signal is not None:
+                break
         if signal is None:
             self._missing_dut_signals.add(name)
             return None

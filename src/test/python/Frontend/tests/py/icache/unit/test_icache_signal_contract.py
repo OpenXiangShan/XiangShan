@@ -1,7 +1,10 @@
 """Regression tests for optimized-port aliases, unknowns, and cycle semantics."""
 
+from types import SimpleNamespace
+
 import pytest
 
+from env.funcov.recorder import FrontendFuncovSampleHub
 from env.funcov.py.icache import icache_hitmiss_funcov as hitmiss
 from env.funcov.py.icache import icache_mainpipe_funcov as mainpipe
 from env.funcov.py.icache import icache_prefetchpipe_funcov as prefetch
@@ -40,6 +43,28 @@ def test_icache_pmp_main_port_does_not_read_prefetch_port():
     recorder.env.dut.set("Frontend_top.Frontend.inner_icache.__Vtogcov__io_pmp_1_resp_instr", 1)
     assert mainpipe._read(recorder, "pmp_instr") is None
     assert hitmiss._read(recorder, "pmp_instr") is None
+
+
+def test_icache_internal_lookup_uses_relative_dut_hierarchy():
+    recorder = object.__new__(FrontendFuncovSampleHub)
+    recorder._dut_signal_cache = {}
+    recorder._missing_dut_signals = set()
+    recorder._registered_internal_signals = {"inner_icache.mainPipe.s1_valid"}
+    dut = SimpleNamespace()
+    requested = []
+
+    def get_internal(name):
+        requested.append(name)
+        return SimpleNamespace(value=1) if name == "inner_icache.mainPipe.s1_valid" else None
+
+    dut.GetInternalSignal = get_internal
+    signal = recorder._lookup_dut_signal(
+        dut,
+        "Frontend_top.Frontend.inner_icache.mainPipe.s1_valid",
+    )
+
+    assert signal.value == 1
+    assert requested == ["inner_icache.mainPipe.s1_valid"]
 
 
 @pytest.mark.parametrize("top,registered,expected", [(1, 0, True), (0, 1, False), (0, None, False)])
