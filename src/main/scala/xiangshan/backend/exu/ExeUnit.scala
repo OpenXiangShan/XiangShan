@@ -63,8 +63,9 @@ class ExeUnitImp(implicit p: Parameters, val exuParams: ExeUnitParams) extends X
 
   val funcUnits = fuCfgs.map(cfg => {
     assert(cfg.fuGen != null, cfg.name + "Cfg'fuGen is null !!!")
-    val module = cfg.fuGen(p, cfg)
-    module
+    require(!cfg.supportWakeupFail || cfg.needUncertainWakeup,
+      s"${cfg.name}: supportWakeupFail requires an uncertain wakeup port")
+    cfg.fuGen(p, cfg)
   })
 
   if (EnableClockGate) {
@@ -364,41 +365,27 @@ class ExeUnitImp(implicit p: Parameters, val exuParams: ExeUnitParams) extends X
     fu.io.out.ready := io.out.ready
     fu.io.wakeupSuccess.foreach(_ := false.B)
   }
-  io.uncertainWakeupOut.foreach{ out => {
+  io.uncertainWakeupOut.foreach { out =>
     val uncertainFus = funcUnits.filter(x => needUncertainWakeupFuConfigs.contains(x.cfg))
-    if (uncertainFus.length == 1) {
-      val fu = uncertainFus(0)
-      out.valid := fu.io.outValidAhead3Cycle.get
-      fu.io.wakeupSuccess.get := out.ready
-      out.bits := 0.U.asTypeOf(out.bits)
-      // div
-      fu.io.out.bits.ctrl.rfWen.foreach(x => out.bits.rfWen := x)
-      fu.io.out.bits.ctrl.fpWen.foreach(x => out.bits.fpWen := x)
-      fu.io.out.bits.ctrl.vecWen.foreach(x => out.bits.vecWen := x)
-      fu.io.out.bits.ctrl.v0Wen.foreach(x => out.bits.v0Wen := x)
-      fu.io.out.bits.ctrl.vlWen.foreach(x => out.bits.vlWen := x)
-      out.bits.pdest := fu.io.out.bits.ctrl.pdest
-      // csr
-      if (fu.cfg.isCsr) {
-        out.bits.rfWen := fu.io.outRFWenAhead3Cycle.get
-        out.bits.pdest := fu.io.outPdestAhead3Cycle.get
-      }
+    val (mustWin, canRetry) = uncertainFus.partition(fu => !fu.cfg.supportWakeupFail)
+    require(mustWin.size <= 1,
+      s"${exuParams.name}: multiple FUs cannot retry an uncertain wakeup: ${mustWin.map(_.cfg.name).mkString(", ")}")
+    val arb = Module(new Arbiter(chiselTypeOf(out.bits), uncertainFus.length))
+    (mustWin ++ canRetry).zip(arb.io.in).foreach { case (fu, in) =>
+      val ctrl = fu.io.out.bits.ctrl
+      in.valid        := fu.io.outValidAhead3Cycle.get
+      in.bits         := 0.U.asTypeOf(in.bits)
+      in.bits.rfWen   := fu.io.outRFWenAhead3Cycle.getOrElse(ctrl.rfWen.getOrElse(false.B))
+      in.bits.fpWen   := ctrl.fpWen.getOrElse(false.B)
+      in.bits.vecWen  := ctrl.vecWen.getOrElse(false.B)
+      in.bits.v0Wen   := ctrl.v0Wen.getOrElse(false.B)
+      in.bits.vlWen   := ctrl.vlWen.getOrElse(false.B)
+      in.bits.pdest   := fu.io.outPdestAhead3Cycle.getOrElse(ctrl.pdest)
+      in.bits.pdestV0 := ctrl.pdestV0.getOrElse(0.U)
+      in.bits.pdestVl := ctrl.pdestVl.getOrElse(0.U)
+      fu.io.wakeupSuccess.get := in.ready
     }
-    else {
-      val outOH = VecInit(uncertainFus.map(_.io.outValidAhead3Cycle.get))
-      val outBits = uncertainFus.map(_.io.out.bits)
-      out.valid := outOH.asUInt.orR
-      out.bits := 0.U.asTypeOf(out.bits)
-      outBits(0).ctrl.rfWen.foreach(x =>  out.bits.rfWen  := Mux1H(outOH, outBits.map(_.ctrl.rfWen .get)))
-      outBits(0).ctrl.fpWen.foreach(x =>  out.bits.fpWen  := Mux1H(outOH, outBits.map(_.ctrl.fpWen .get)))
-      outBits(0).ctrl.vecWen.foreach(x => out.bits.vecWen := Mux1H(outOH, outBits.map(_.ctrl.vecWen.get)))
-      outBits(0).ctrl.v0Wen.foreach(x =>  out.bits.v0Wen  := Mux1H(outOH, outBits.map(_.ctrl.v0Wen .get)))
-      outBits(0).ctrl.vlWen.foreach(x =>  out.bits.vlWen  := Mux1H(outOH, outBits.map(_.ctrl.vlWen .get)))
-      out.bits.pdest := Mux1H(outOH, outBits.map(_.ctrl.pdest))
-      out.bits.pdestV0 := Mux1H(outOH, outBits.map(_.ctrl.pdestV0.getOrElse(0.U)))
-      out.bits.pdestVl := Mux1H(outOH, outBits.map(_.ctrl.pdestVl.getOrElse(0.U)))
-    }
-  }
+    out <> arb.io.out
   }
   // select one fu's result
 
