@@ -34,7 +34,7 @@ import xiangshan.mem.Bundles._
 import xiangshan.cache.mmu.Pbmt
 import xiangshan.cache.{AtomicWordIO, HasDCacheParameters, MemoryOpConstants, TLError}
 import xiangshan.cache.mmu.{TlbCmd, TlbRequestIO}
-import xiangshan.tracertl.{TraceRTLChoose, TraceRTLDontCareValue}
+import xiangshan.tracertl.TraceRTLChoose
 import difftest._
 
 class AtomicsUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSModule
@@ -255,9 +255,9 @@ class AtomicsUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSMo
     have_sent_first_tlb_req := true.B
 
     when (io.dtlb.resp.fire && have_sent_first_tlb_req) {
-      paddr   := TraceRTLChoose(io.dtlb.resp.bits.paddr(0), SignExt(uop.tracertlInfo.get.memoryAddrPA, PAddrBits))
-      gpaddr  := TraceRTLChoose(io.dtlb.resp.bits.gpaddr(0), SignExt(uop.tracertlInfo.get.memoryAddrPA, PAddrBits))
-      vaddr   := TraceRTLChoose(io.dtlb.resp.bits.fullva, vaddr)
+      paddr   := io.dtlb.resp.bits.paddr(0)
+      gpaddr  := io.dtlb.resp.bits.gpaddr(0)
+      vaddr   := io.dtlb.resp.bits.fullva
       isForVSnonLeafPTE := io.dtlb.resp.bits.isForVSnonLeafPTE
       // exception handling
       val addrAligned = LookupTree(amoSize, List(
@@ -267,17 +267,16 @@ class AtomicsUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSMo
         LSUOpType.AMOSize.D.U -> (vaddr(2,0) === 0.U),
         LSUOpType.AMOSize.Q.U -> (vaddr(3,0) === 0.U)
       ))
-      // TraceRTL raises no exceptions: select the trace value where it is set.
-      exceptionVec(loadAddrMisaligned)  := TraceRTLDontCareValue(!addrAligned && isLr)
-      exceptionVec(storeAddrMisaligned) := TraceRTLDontCareValue(!addrAligned && !isLr)
-      exceptionVec(storePageFault)      := TraceRTLDontCareValue(io.dtlb.resp.bits.excp(0).pf.st)
-      exceptionVec(loadPageFault)       := TraceRTLDontCareValue(io.dtlb.resp.bits.excp(0).pf.ld)
-      exceptionVec(storeAccessFault)    := TraceRTLDontCareValue(io.dtlb.resp.bits.excp(0).af.st)
-      exceptionVec(loadAccessFault)     := TraceRTLDontCareValue(io.dtlb.resp.bits.excp(0).af.ld)
-      exceptionVec(storeGuestPageFault) := TraceRTLDontCareValue(io.dtlb.resp.bits.excp(0).gpf.st)
-      exceptionVec(loadGuestPageFault)  := TraceRTLDontCareValue(io.dtlb.resp.bits.excp(0).gpf.ld)
+      exceptionVec(loadAddrMisaligned)  := !addrAligned && isLr
+      exceptionVec(storeAddrMisaligned) := !addrAligned && !isLr
+      exceptionVec(storePageFault)      := io.dtlb.resp.bits.excp(0).pf.st
+      exceptionVec(loadPageFault)       := io.dtlb.resp.bits.excp(0).pf.ld
+      exceptionVec(storeAccessFault)    := io.dtlb.resp.bits.excp(0).af.st
+      exceptionVec(loadAccessFault)     := io.dtlb.resp.bits.excp(0).af.ld
+      exceptionVec(storeGuestPageFault) := io.dtlb.resp.bits.excp(0).gpf.st
+      exceptionVec(loadGuestPageFault)  := io.dtlb.resp.bits.excp(0).gpf.ld
 
-      exceptionVec(breakPoint) := TraceRTLDontCareValue(triggerBreakpoint)
+      exceptionVec(breakPoint) := triggerBreakpoint
       trigger                  := triggerAction
 
       when (!io.dtlb.resp.bits.miss) {
@@ -287,7 +286,7 @@ class AtomicsUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSMo
           // if there are exceptions, no need to execute it
           state := s_finish
           out_valid := true.B
-          atom_override_xtval := TraceRTLChoose(true.B, false.B)
+          atom_override_xtval := true.B
         }.otherwise {
           state := s_pm
         }
@@ -305,24 +304,23 @@ class AtomicsUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSMo
       exceptionVec(storeGuestPageFault) || exceptionVec(loadGuestPageFault) ||
       exceptionVec(storeAccessFault) || exceptionVec(loadAccessFault)
     val exception_pa_mmio_nc = pmp.mmio || Pbmt.isIO(pbmtReg) || Pbmt.isNC(pbmtReg)
-    // TraceRTL raises no exceptions: select the trace value where it is set.
-    val exception_pa = TraceRTLDontCareValue(pmp.st || pmp.ld || exception_pa_mmio_nc)
+    val exception_pa = pmp.st || pmp.ld || exception_pa_mmio_nc
     when (exception_va || exception_pa) {
       state := s_finish
       out_valid := true.B
-      atom_override_xtval := TraceRTLChoose(true.B, false.B)
+      atom_override_xtval := true.B
     }.otherwise {
       // if sbuffer has been flushed, go to query dcache, otherwise wait for sbuffer.
       state := Mux(sbuffer_empty, s_cache_req, s_wait_flush_sbuffer_resp);
     }
     // update storeAccessFault bit
-    exceptionVec(loadAccessFault) := TraceRTLDontCareValue(exceptionVec(loadAccessFault) ||
-      (pmp.ld || exception_pa_mmio_nc) && isLr)
-    exceptionVec(storeAccessFault) := TraceRTLDontCareValue(exceptionVec(storeAccessFault) || pmp.st ||
-      (pmp.ld || exception_pa_mmio_nc) && !isLr)
+    exceptionVec(loadAccessFault) := exceptionVec(loadAccessFault) ||
+      (pmp.ld || exception_pa_mmio_nc) && isLr
+    exceptionVec(storeAccessFault) := exceptionVec(storeAccessFault) || pmp.st ||
+      (pmp.ld || exception_pa_mmio_nc) && !isLr
     // if used atomic access mmio region, should report *accessFault first.
-    exceptionVec(loadAddrMisaligned)  := exceptionVec(loadAddrMisaligned) && TraceRTLDontCareValue(!exception_pa_mmio_nc)
-    exceptionVec(storeAddrMisaligned) := exceptionVec(storeAddrMisaligned) && TraceRTLDontCareValue(!exception_pa_mmio_nc)
+    exceptionVec(loadAddrMisaligned)  := exceptionVec(loadAddrMisaligned) && !exception_pa_mmio_nc
+    exceptionVec(storeAddrMisaligned) := exceptionVec(storeAddrMisaligned) && !exception_pa_mmio_nc
   }
 
   when (state === s_wait_flush_sbuffer_resp) {
@@ -359,25 +357,15 @@ class AtomicsUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSMo
     ))
   }
 
-  val dcache_resp_data  = Reg(UInt())
-  val dcache_resp_id    = Reg(UInt())
-  val dcache_resp_tl_error = Reg(new TLError())
-
   when (state === s_cache_req) {
     when (io.dcache.req.fire) {
       state := s_cache_resp
     }
-    if (env.TraceRTLMode) {
-      // TraceRTL has no memory data: skip the dcache access and respond as
-      // soon as the store data is valid.
-      when (data_valid) {
-        dcache_resp_data := 0.U
-        dcache_resp_id := true.B
-        dcache_resp_tl_error := 0.U.asTypeOf(dcache_resp_tl_error)
-        state := s_cache_resp_latch
-      }
-    }
   }
+
+  val dcache_resp_data  = Reg(UInt())
+  val dcache_resp_id    = Reg(UInt())
+  val dcache_resp_tl_error = Reg(new TLError())
 
   when (state === s_cache_resp) {
     // when not miss
@@ -559,14 +547,11 @@ class AtomicsUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSMo
   io.out.toRob.bits.debugInfo.debug_seqNum.foreach(_ := uop.debug_seqNum)
   io.out.toRob.bits.debugInfo.perfDebugInfo.foreach(_ := uop.perfDebugInfo)
 
-  io.dcache.req.valid := TraceRTLChoose(
-    Mux(
-      io.dcache.req.bits.cmd === M_XLR,
-      !io.dcache.block_lr, // block lr to survive in lr storm
-      data_valid // wait until src(1) is ready
-    ) && state === s_cache_req,
-    false.B
-  )
+  io.dcache.req.valid := Mux(
+    io.dcache.req.bits.cmd === M_XLR,
+    !io.dcache.block_lr, // block lr to survive in lr storm
+    data_valid // wait until src(1) is ready
+  ) && state === s_cache_req
   val pipe_req = io.dcache.req.bits
   pipe_req := DontCare
   val amoOpcode = LSUOpType.getAmoOp(uop.fuOpType)
