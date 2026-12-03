@@ -389,7 +389,7 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     val l2_fdbk_pf_ctrl = Input(new L2ToL1PfCtrl)
     val l2PfqBusy = Input(Bool())
     val l2_tlb_req = Flipped(new TlbRequestIO(nRespDups = 2))
-    val extTlb = Vec(p(xiangshan.ext.CoreExtPluginsKey).count(_.enableL2TlbPort), Flipped(new TlbPtwIO))
+    val extTlb = Vec(l2tlbParams.ptwWidth - 2, Flipped(new TlbPtwIO))
     val l2_pmp_resp = new PMPRespBundle
     val l2_flush_done = Input(Bool())
 
