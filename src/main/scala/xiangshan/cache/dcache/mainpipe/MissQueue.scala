@@ -1409,6 +1409,9 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
 
   // Allow MainPipe PF allocation only with available quota and no same-block load this cycle.
   val mpRetainAllocation = !mainpipeIsPrefetch || (prefetch_quota_available && !mpPrefetchMatchSameCycleLoad)
+  // Keep late cancel/WBQ and capacity checks outside the SpecMiss reservation bound.
+  val mpPrefetchAllocCandidate = query_valid(0) && mainpipeIsPrefetch && can_allocate_vec(0) && mpRetainAllocation
+  val normalAllocCandidates = demandAllocCandidates.updated(0, demandAllocCandidates.head || mpPrefetchAllocCandidate)
 
   for (i <- 0 until reqNum) {
     val entryMergeMask = secondary_ready_vec(i)
@@ -1489,9 +1492,9 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     XSPerfAccumulate(s"spec_fabric_commit_$w", io.spec_fabric.committed(w))
   }
 
-  // Reserve a suffix of the free-entry ranks for speculative candidates. Every
-  // valid ordinary query is counted conservatively so its allocation always
-  // has priority, without feeding the ordinary allocation result into this path.
+  // Reserve a suffix after ordinary new-allocation candidates, including a retained
+  // MainPipe PF. Merges, followers and existing reservations consume no free rank;
+  // late cancel/WBQ signals deliberately do not reclaim candidate ranks.
   val occupied_blocks = entries.map(e =>
     e.io.req_addr.valid -> get_block(e.io.req_addr.bits)
   ) ++ active_pipe_regs.map(preg =>
@@ -1507,7 +1510,7 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   val spec_choices = SpecMissReservationLogic.allocate(
     initial_free,
     free_count_before,
-    query_valid,
+    normalAllocCandidates,
     spec_requests,
     occupied_blocks
   )

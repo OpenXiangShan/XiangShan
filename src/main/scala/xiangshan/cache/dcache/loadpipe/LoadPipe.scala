@@ -403,13 +403,15 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   //
   val s2_can_send_miss_req = RegEnable(s1_will_send_miss_req, s1_fire)
   val s2_can_send_miss_req_dup = RegEnable(s1_will_send_miss_req, s1_fire)
-  val s2_specmiss_confirm = s2_valid && s2_spec_reserved && !s2_tag_match &&
-    !s2_tl_error.asUInt.orR && !s2_tag_error && !s2_btot_occupy_fail && !io.lsu.s2_kill
+  val s2_request_cancel = io.lsu.s2_kill || s2_tag_error || s2_btot_occupy_fail
+  // Match the reservation before late cancellation. MissQueue checks cancel
+  // separately when accepting the request and committing the fabric slot.
+  val s2_specmiss_match = s2_valid && s2_spec_reserved && !s2_tag_match && !s2_tl_error.asUInt.orR
+  val s2_specmiss_confirm = s2_specmiss_match && !s2_request_cancel
   when (s2_specmiss_confirm) {
     assert(s2_spec_grow === s2_hit_coh.onAccess(s2_req.cmd)._2,
       "SpecMiss permissions must match the accurately confirmed miss")
   }
-  val s2_request_cancel = io.lsu.s2_kill || s2_tag_error || s2_btot_occupy_fail
   val s2_miss_req_valid     = s2_valid && s2_can_send_miss_req
   val s2_miss_req_valid_dup = s2_valid_dup && s2_can_send_miss_req_dup
   val s2_miss_req_fire = io.miss_req.fire
@@ -467,16 +469,16 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   io.miss_req.bits.vaddrSet := s2_vaddr_set
   io.miss_req.bits.req_coh := s2_hit_coh
   io.miss_req.bits.cancel := s2_request_cancel
-  io.miss_req.bits.isSpecMiss := s2_specmiss_confirm
+  io.miss_req.bits.isSpecMiss := s2_specmiss_match
   io.miss_req.bits.id := s2_spec_id
   io.miss_req.bits.pc := io.lsu.s2_pc
   io.miss_req.bits.lqIdx := s2_req.lqIdx
   io.miss_req.bits.isBtoT := s2_grow_perm_btot
   io.miss_req.bits.occupy_way := s2_tag_match_way
-  when(io.miss_req.valid && io.miss_req.bits.isSpecMiss) {
+  when(io.miss_req.fire && io.miss_req.bits.isSpecMiss) {
     assert(s2_spec_reserved && !s2_tag_match && !s2_tl_error.asUInt.orR &&
       !s2_tag_error && !s2_btot_occupy_fail && !io.lsu.s2_kill,
-      "SpecMiss commit candidate must be an accurately confirmed S2 miss")
+      "Accepted SpecMiss must be an accurately confirmed S2 miss")
   }
   when(io.spec_query.grant.valid) {
     assert(s2_valid && s2_spec_candidate,
