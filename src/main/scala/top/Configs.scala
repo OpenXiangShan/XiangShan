@@ -647,7 +647,7 @@ class SDBPConfig(n: Int = 1) extends Config(
 
 class SDBPDataPrefetchConfig(n: Int = 1) extends Config(
   new Config((site, here, up) => {
-    case XSTileKey => up(XSTileKey).map(_.copy(EnableCachePrefetch = true))
+    case XSTileKey => up(XSTileKey).map(_.copy(EnableCachePrefetch = true, EnableSbufferStorePC = true))
   }) ++ new SDBPConfig(n)
 )
 
