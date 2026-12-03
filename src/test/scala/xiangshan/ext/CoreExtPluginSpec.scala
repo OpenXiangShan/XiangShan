@@ -51,7 +51,7 @@ class DummyCoreExtPlugin extends CoreExtPlugin {
 
 /** Minimal standalone plugin requesting an extra L2TLB/PTW client port. */
 class DummyTlbExtPlugin(override val name: String = "dummy-tlb-ext") extends CoreExtPlugin {
-  override def enableL2TlbPort(implicit p: Parameters): Boolean = true
+  override def enableL2TlbPort: Boolean = true
 }
 
 /** Helper to inspect HasPtwConst values under a given Parameters context. */
