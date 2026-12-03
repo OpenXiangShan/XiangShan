@@ -849,8 +849,24 @@ class CtrlBlockImp(
   lsqEnqCtrl.io.sqRedirectPtr := io.fromMemToLsqEnqCtrl.sqRedirectPtr.get
   lsqEnqCtrl.io.lqRecoverStall := io.fromMemToLsqEnqCtrl.lqRecoverStall.get
   lsqEnqCtrl.io.sqRecoverStall := io.fromMemToLsqEnqCtrl.sqRecoverStall.get
+  if (EnableSMT2) {
+    // Carry the memory-side effective mode and transition pulse across the
+    // backend/memory boundary. Pointer precalculation must select the same
+    // address domain as the LoadQueue allocation logic.
+    lsqEnqCtrl.io.smtMode.get := io.fromMemToLsqEnqCtrl.lqSmtMode.get
+    lsqEnqCtrl.io.smtModeChange.get := io.fromMemToLsqEnqCtrl.lqSmtModeChange.get
+    lsqEnqCtrl.io.lqDeqByThread.get := io.fromMemToLsqEnqCtrl.lqDeqByThread.get
+    lsqEnqCtrl.io.lqRedirectPtrByThread.get := io.fromMemToLsqEnqCtrl.lqRedirectPtrByThread.get
+    lsqEnqCtrl.io.lqRecoverStallByThread.get := io.fromMemToLsqEnqCtrl.lqRecoverStallByThread.get
+    lsqEnqCtrl.io.lqCanAcceptByThread.get := io.fromMemToLsqEnqCtrl.lqCanAcceptByThread.get
+  }
 
   dispatch.io.fromLsqEnqCtrl.lsqHeadPtr := lsqEnqCtrl.io.toDispatch
+  if (EnableSMT2) {
+    // Dispatch compares each lane against its own thread's bank head. In normal
+    // mode LsqEnqCtrl duplicates the global head into both entries.
+    dispatch.io.fromLsqEnqCtrl.lsqHeadPtrByThread.get := lsqEnqCtrl.io.toDispatchLqPtrByThread.get
+  }
   dispatch.io.fromLsqEnqCtrl.lqStall.foreach(_ := lsqEnqCtrl.io.lqStall.get)
   dispatch.io.fromLsqEnqCtrl.sqStall.foreach(_ := lsqEnqCtrl.io.sqStall.get)
   io.toMem.lsqEnqIO <> lsqEnqCtrl.io.enqLsq

@@ -68,6 +68,35 @@ object LqPtr {
   }
 }
 
+// A bank-local circular pointer. Its entry count is 60, so flag toggles when a
+// thread wraps within its own bank rather than when the global 120-entry queue
+// wraps. Keep local pointers separate from global LqPtr arithmetic.
+class LqLocalPtr(implicit p: Parameters) extends CircularQueuePtr[LqLocalPtr](
+  p => p(XSCoreParamsKey).VirtualLoadQueueSize / 2
+) {
+  def addWrapCircles(v: UInt): LqLocalPtr = this + v
+}
+
+object LqLocalPtr {
+  def apply(f: Bool, v: UInt)(implicit p: Parameters): LqLocalPtr = {
+    val ptr = Wire(new LqLocalPtr)
+    ptr.flag := f
+    ptr.value := v
+    ptr
+  }
+}
+
+object LqGlobalPtr {
+  // Convert a bank-local pointer into the global physical address space used by
+  // lqIdx. T1 is offset by 60; T0 keeps its local value unchanged. The bank is
+  // fixed by thread ownership, so this is a pure address translation and does
+  // not perform circular-queue arithmetic.
+  def fromLocal(tid: UInt, ptr: LqLocalPtr)(implicit p: Parameters): LqPtr = {
+    val bankSize = p(XSCoreParamsKey).VirtualLoadQueueSize / 2
+    LqPtr(ptr.flag, ptr.value + Mux(tid === 0.U, 0.U, bankSize.U))
+  }
+}
+
 // TODO: remove this
 trait HasLoadHelper { this: XSModule =>
   def rdataHelper(uop: DynInst, rdata: UInt): UInt = {
@@ -140,9 +169,16 @@ trait HasLoadHelper { this: XSModule =>
 }
 
 class LqEnqIO(implicit p: Parameters) extends MemBlockBundle {
+  // Aggregate LoadQueue capacity. SMT dispatch must use canAcceptByThread below
+  // for lane admission; this aggregate signal is mainly used for global status.
   val canAccept = Output(Bool())
+  // Independent admission for each 60-entry SMT bank. In normal single-thread
+  // mode both entries report the same global 120-entry capacity.
+  val canAcceptByThread = OptionWrapper(EnableSMT2, Vec(SMT2ThreadCount, Output(Bool())))
   val sqCanAccept = Input(Bool())
   val needAlloc = Vec(LSQEnqWidth, Input(Bool()))
+  // Request owner. Dispatch lanes are statically associated with a thread.
+  val tid = Input(Vec(LSQEnqWidth, UInt(1.W)))
   val req = Vec(LSQEnqWidth, Flipped(ValidIO(new DynInst)))
   val resp = Vec(LSQEnqWidth, Output(new LqPtr))
 }
@@ -171,6 +207,13 @@ class LoadQueue(implicit p: Parameters) extends XSModule
 {
   val io = IO(new Bundle() {
     val redirect = Flipped(Valid(new Redirect))
+    // Runtime mode selected outside LoadQueue. EnableSMT2 only controls whether
+    // the two-bank hardware exists; smtMode selects which control state machine
+    // is active in the current cycle.
+    val smtMode = Input(Bool())
+    // One-cycle indication that the mode controller is switching pointer
+    // families. The queue must be empty and redirect-free when this is asserted.
+    val smtModeChange = Input(Bool())
     val enq = new LqEnqIO
     val ldu = new Bundle() {
       val rawNukeQuery = Vec(LoadPipelineWidth, Flipped(new LoadRAWNukeQuery()))
@@ -202,9 +245,20 @@ class LoadQueue(implicit p: Parameters) extends XSModule
     val uncache = new UncacheWordIO
     val exceptionInfo = ValidIO(new MemExceptionInfo())
     val lqFull = Output(Bool())
+    // Global commit-count output used by the normal 120-entry path. In SMT mode
+    // this output is suppressed and LsqEnqCtrl consumes the per-thread counts.
     val lqDeq = ValidIO(UInt(log2Up(CommitWidth + 1).W))
+    // Independent commit progress and writeback pointers for the two SMT banks.
+    val lqDeqByThread = OptionWrapper(EnableSMT2,
+      Vec(SMT2ThreadCount, ValidIO(UInt(log2Up(CommitWidth + 1).W))))
     val lqRedirect = ValidIO(new LqPtr)
+    // Each thread redirects only its own reservation/control pointers. Keeping
+    // these separate prevents one thread's flush from rewinding the other bank.
+    val lqRedirectByThread = OptionWrapper(EnableSMT2, Vec(SMT2ThreadCount, ValidIO(new LqPtr)))
     val lqRecoverStall = Output(Bool())
+    // Recover-stall is also reported per thread so SMT dispatch can continue the
+    // unaffected thread while the redirected thread waits for recovery.
+    val lqRecoverStallByThread = OptionWrapper(EnableSMT2, Vec(SMT2ThreadCount, Output(Bool())))
     val lq_rep_full = Output(Bool())
     val tlbReplayDelayCycleCtrl = Vec(4, Input(UInt(ReSelectLen.W)))
     val l2_hint = Input(Vec(cfg.numMemChannels, Valid(new L2ToL1Hint())))
@@ -213,11 +267,17 @@ class LoadQueue(implicit p: Parameters) extends XSModule
     val wakeupToLRQ = Vec(StaCnt + StdCnt, Flipped(ValidIO(new IssueQueueLRQWakeUpBundle)))
     val wakeupToLRQCancel = Input(Vec(StaCnt + StdCnt, new LRQWakeUpCancelBundle))
     val lqEmpty = Output(Bool())
+    // In SMT mode global empty means both 60-entry banks are empty. This is also
+    // the safe condition used by LsqWrapper before switching runtime modes.
+    val lqEmptyByThread = OptionWrapper(EnableSMT2, Vec(SMT2ThreadCount, Output(Bool())))
 
     // mdp train io
     val mdpTrain        = ValidIO(new Redirect)
 
     val lqDeqPtr = Output(new LqPtr)
+    // Per-bank dequeue pointers map into the same global physical address space
+    // as their thread's allocated entries.
+    val lqDeqPtrByThread = OptionWrapper(EnableSMT2, Vec(SMT2ThreadCount, Output(new LqPtr)))
 
     val rarValidCount = Output(UInt())
 
@@ -253,6 +313,9 @@ class LoadQueue(implicit p: Parameters) extends XSModule
    * VirtualLoadQueue
    */
   virtualLoadQueue.io.redirect      <> io.redirect
+  // Forward the stable runtime mode selected by the external CSR/wrapper.
+  virtualLoadQueue.io.smtMode       := io.smtMode
+  virtualLoadQueue.io.smtModeChange := io.smtModeChange
   virtualLoadQueue.io.enq           <> io.enq
   virtualLoadQueue.io.ldin          <> io.ldu.ldin // from load_s3
   virtualLoadQueue.io.lqFull        <> io.lqFull
@@ -261,6 +324,13 @@ class LoadQueue(implicit p: Parameters) extends XSModule
   virtualLoadQueue.io.lqRecoverStall<> io.lqRecoverStall
   virtualLoadQueue.io.lqEmpty       <> io.lqEmpty
   virtualLoadQueue.io.ldWbPtr       <> io.lqDeqPtr
+  if (EnableSMT2) {
+    virtualLoadQueue.io.lqDeqByThread.get <> io.lqDeqByThread.get
+    virtualLoadQueue.io.lqRedirectByThread.get <> io.lqRedirectByThread.get
+    virtualLoadQueue.io.lqRecoverStallByThread.get <> io.lqRecoverStallByThread.get
+    virtualLoadQueue.io.lqEmptyByThread.get <> io.lqEmptyByThread.get
+    virtualLoadQueue.io.ldWbPtrByThread.get <> io.lqDeqPtrByThread.get
+  }
 
   /**
    * Load uncache buffer

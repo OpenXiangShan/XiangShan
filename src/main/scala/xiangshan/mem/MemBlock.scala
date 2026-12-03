@@ -1069,6 +1069,11 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   lsq.io.rob.pendingPtrNext      := io.ooo_to_mem.lsqio.pendingPtrNext
 
   //  lsq.io.rob            <> io.lsqio.rob
+  // Runtime SMT enable. This is intentionally tied low until the custom CSR is
+  // implemented, even when EnableSMT2 generated the two-bank hardware. Keeping
+  // it low guarantees that single-thread runs use the original 120-entry path.
+  // TODO: drive this from the software SMT-mode CSR once it is available.
+  lsq.io.smt2Enable := false.B
   lsq.io.enq            <> io.ooo_to_mem.enqLsq
   lsq.io.wakeupToLRQ <> io.ooo_to_mem.wakeupToLRQ
   lsq.io.wakeupToLRQCancel := wakeupToLRQCancel
