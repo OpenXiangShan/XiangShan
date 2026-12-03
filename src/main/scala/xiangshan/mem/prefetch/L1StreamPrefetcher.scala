@@ -422,19 +422,39 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
     )
 
   val historyAllow = WireDefault(VecInit(Seq.fill(3)(true.B)))
-  p(StreamHistoryKey).foreach { config =>
-    val history = Module(new StreamHistory(config, VAddrBits))
-    history.io.flush := io.flush || io.historyFlush
-    history.io.train.valid := s0_fire
-    history.io.train.bits.pc := s0_pc
-    history.io.train.bits.vaddr := s0_vaddr
-    history.io.train.bits.eligible := s0_miss || s0_pfHit
-    Seq(s2_pf_l1_req_bits, s2_pf_l2_req_bits, s2_pf_l3_req_bits).zipWithIndex.foreach { case (req, i) =>
-      history.io.candidates(i).valid := s2_pf_req_valid
-      history.io.candidates(i).region := req.region
-      history.io.candidates(i).bitmap := req.bit_vec
-    }
-    historyAllow := history.io.allow
+  p(StreamHistoryKey) match {
+    case Some(StreamSingle64) =>
+      val history = Module(new StreamSingleHistory(VAddrBits))
+      history.io.flush := io.flush || io.historyFlush
+      history.io.train.valid := s0_fire
+      history.io.train.bits.pc := s0_pc
+      history.io.train.bits.region := s0_region_tag(14, 0)
+      history.io.candidate.valid := s2_pf_req_valid
+      history.io.candidate.bits.pc := s2_pc
+      history.io.candidate.bits.region := s2_region_tag(14, 0)
+      history.io.candidate.bits.decreasing := s2_decr_mode
+      for ((req, i) <- Seq(s2_pf_l2_req_bits, s2_pf_l3_req_bits).zipWithIndex) {
+        history.io.candidate.bits.targets(i) := req.region(14, 0)
+        history.io.candidate.bits.bitmaps(i) := req.bit_vec
+        historyAllow(i + 1) := history.io.allow(i)
+      }
+      val l1Blocks = Mux(s2_pf_req_valid, PopCount(s2_pf_l1_req_bits.bit_vec), 0.U)
+      XSPerfAccumulate("history_l1_candidate_blocks", l1Blocks)
+      XSPerfAccumulate("history_l1_allowed_blocks", l1Blocks)
+    case Some(config: StreamHistoryParams) =>
+      val history = Module(new StreamHistory(config, VAddrBits))
+      history.io.flush := io.flush || io.historyFlush
+      history.io.train.valid := s0_fire
+      history.io.train.bits.pc := s0_pc
+      history.io.train.bits.vaddr := s0_vaddr
+      history.io.train.bits.eligible := s0_miss || s0_pfHit
+      Seq(s2_pf_l1_req_bits, s2_pf_l2_req_bits, s2_pf_l3_req_bits).zipWithIndex.foreach { case (req, i) =>
+        history.io.candidates(i).valid := s2_pf_req_valid
+        history.io.candidates(i).region := req.region
+        history.io.candidates(i).bitmap := req.bit_vec
+      }
+      historyAllow := history.io.allow
+    case None =>
   }
 
   XSPerfAccumulate("s2_valid", s2_valid)
@@ -443,7 +463,10 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
   XSPerfAccumulate("s2_will_send_incr_pf", s2_valid && s2_will_send_pf && !s2_decr_mode)
 
   // s3: send the l1 prefetch req out
-  val s3_pf_l1_valid = GatedValidRegNext(s2_pf_req_valid && historyAllow(0))
+  val s3_pf_l1_valid = p(StreamHistoryKey) match {
+    case Some(_: StreamHistoryParams) => GatedValidRegNext(s2_pf_req_valid && historyAllow(0))
+    case _ => GatedValidRegNext(s2_pf_req_valid)
+  }
   val s3_pf_l1_bits = RegEnable(s2_pf_l1_req_bits, s2_pf_req_valid)
   val s3_pf_l2_valid = GatedValidRegNext(s2_pf_req_valid && historyAllow(1))
   val s3_pf_l2_bits = RegEnable(s2_pf_l2_req_bits, s2_pf_req_valid)

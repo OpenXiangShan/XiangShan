@@ -55,7 +55,10 @@ if a.require_smoke:
     for name in ('history_train', 'history_allocate', 'history_complete', 'history_seed', 'history_stream_refill_success'):
         if not sums.get(name): errors.append(f'no exercise of {name}')
     for level, metrics in levels.items():
-        if not metrics['candidate_blocks'] or not metrics['blocked_blocks'] or not metrics['allowed_blocks']:
+        if level == 'L1' and 'history_live_expand' in sums:
+            if not metrics['candidate_blocks'] or metrics['blocked_blocks']:
+                errors.append('single-frontier L1 must pass all native candidates')
+        elif not metrics['candidate_blocks'] or not metrics['blocked_blocks'] or not metrics['allowed_blocks']:
             errors.append(f'{level} missing candidate/blocked/allowed exercise')
         if not metrics['conservation_pass']: errors.append(f'{level} candidate conservation failed')
     report['errors'] = errors

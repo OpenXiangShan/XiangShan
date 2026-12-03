@@ -11,9 +11,15 @@ import xiangshan.XSTileKey
 
 /** Both the isolated policy and native Stream integration are driven by the C++ test. */
 class StreamHistoryTestTop(implicit p: Parameters) extends Module {
-  val c       = p(StreamHistoryKey).get
+  val c       = StreamHistoryParams()
   val history = Module(new StreamHistory(c, 50))
+  val single  = Module(new StreamSingleHistory(50))
   val io = IO(new Bundle {
+    val singleTrain     = Flipped(Valid(new SingleHistorySource(50)))
+    val singleCandidate = Flipped(Valid(new SingleHistoryCandidate(50)))
+    val singleAllow     = Output(Vec(2, Bool()))
+    val singleState     = Output(new SingleHistoryEntry)
+    val singleHit       = Output(Bool())
     val train = Flipped(Valid(new Bundle {
       val pc       = UInt(50.W)
       val vaddr    = UInt(50.W)
@@ -30,6 +36,12 @@ class StreamHistoryTestTop(implicit p: Parameters) extends Module {
     val filtered    = Output(Vec(3, Valid(new StreamPrefetchReqBundle)))
     val original    = Output(Vec(3, Valid(new StreamPrefetchReqBundle)))
   })
+  single.io.train     := io.singleTrain
+  single.io.candidate := io.singleCandidate
+  single.io.flush     := io.flush
+  io.singleAllow      := single.io.allow
+  io.singleState      := single.io.inspect
+  io.singleHit        := single.io.hit
   history.io.train <> io.train
   history.io.flush      := io.flush
   history.io.candidates := io.candidates

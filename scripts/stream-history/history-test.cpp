@@ -20,13 +20,106 @@ static void check(uint64_t got, uint64_t want, const char *field) {
 }
 static void reset() {
   dut.io_train_valid = 0; dut.io_nativeTrain = 0; dut.io_flush = 0;
+  dut.io_singleTrain_valid = 0; dut.io_singleCandidate_valid = 0;
   dut.io_candidates_0_valid = dut.io_candidates_1_valid = dut.io_candidates_2_valid = 0;
   dut.reset = 1; for (int i = 0; i < 4; ++i) edge(); dut.reset = 0; dut.eval();
+}
+// Drive S0 and S2 independently, as they can refer to different PCs in one cycle.
+static void singleHistoryChecks() {
+  reset();
+  const uint64_t pc = 0x408ba;
+  auto source = [&](uint64_t pcId, unsigned region) {
+    dut.io_singleTrain_valid = 1;
+    dut.io_singleTrain_bits_pc = pcId;
+    dut.io_singleTrain_bits_region = region & 32767;
+  };
+  auto candidate = [&](uint64_t pcId, unsigned region) {
+    dut.io_singleCandidate_valid = 1;
+    dut.io_singleCandidate_bits_pc = pcId;
+    dut.io_singleCandidate_bits_region = region & 32767;
+    dut.io_singleCandidate_bits_targets_0 = (region + 40) & 32767;
+    dut.io_singleCandidate_bits_targets_1 = (region + 60) & 32767;
+    dut.io_singleCandidate_bits_bitmaps_0 = dut.io_singleCandidate_bits_bitmaps_1 = 3;
+    dut.io_singleCandidate_bits_decreasing = 0;
+  };
+  auto advance = [&]() {
+    edge();
+    dut.io_singleTrain_valid = dut.io_singleCandidate_valid = 0;
+    dut.eval();
+  };
+  auto visit = [&](unsigned r) { source(pc, r); advance(); };
+  auto state = [&](unsigned span, unsigned pred, unsigned conf, unsigned over) {
+    check(dut.io_singleState_span, span, "inclusive span");
+    check(dut.io_singleState_length, pred, "prediction");
+    check(dut.io_singleState_confidence, conf, "confidence");
+    check(dut.io_singleState_overruns, over, "overruns");
+  };
+
+  candidate(pc, 32765); dut.io_singleCandidate_valid = 0;
+  visit(32765); check(dut.io_singleHit, 0, "ordinary training cannot allocate");
+  candidate(pc, 32765); advance();
+  visit(32767); visit(0); state(4, 0, 0, 0);
+  visit(20); visit(30); state(1, 0, 0, 0); // discard partial first segment and singleton
+  visit(31); visit(32); visit(31); state(3, 0, 0, 0); // allow one-region lag
+  visit(32767); state(1, 3, 1, 0);
+  candidate(pc, 32767);
+  dut.io_singleCandidate_bits_targets_0 = 1; // distance 2 across wrap
+  dut.io_singleCandidate_bits_targets_1 = 2; // exclusive end
+  dut.eval(); check(dut.io_singleAllow_0, 1, "wrapped target inside");
+  check(dut.io_singleAllow_1, 0, "wrapped target outside");
+  advance();
+  visit(32766); visit(32765);
+  candidate(pc, 32765); dut.io_singleCandidate_bits_decreasing = 1;
+  dut.io_singleCandidate_bits_targets_0 = 32765; dut.io_singleCandidate_bits_targets_1 = 0;
+  dut.eval(); check(dut.io_singleAllow_0, 1, "reverse target inside");
+  check(dut.io_singleAllow_1, 0, "reverse target behind start"); advance();
+  visit(32764); state(4, 3, 1, 0); visit(32763); state(5, 5, 0, 1);
+  for (int r = 32762; r >= 32757; --r) visit(r);
+  candidate(pc,32757); dut.eval(); state(11, 11, 0, 1);
+  check(dut.io_singleAllow_0 && dut.io_singleAllow_1, 1, "growing segment passes both levels");
+  advance(); visit(200); state(1, 11, 1, 1);
+  for (int j = 0; j < 4; ++j) {
+    int base = 200 + 100 * j;
+    visit(base + 1); visit(base + 2);
+    if (j & 1) visit(base + 3);
+    visit(base + 100);
+    state(1, j == 3 ? 4 : 11, 1, 1);
+  }
+  for (int r = 601; r <= 607; ++r) visit(r);
+  state(8, 8, 0, 2);
+  visit(900); visit(901); visit(1000); state(1, 8, 1, 2);
+  check(dut.io_singleState_confirmations, 0, "bimodal guard rejects short shrink");
+  dut.io_flush = 1; source(pc, 1001); candidate(pc + 2, 1010); advance();
+  dut.io_flush = 0; dut.eval(); check(dut.io_singleHit, 0, "no admission on flush");
+  candidate(pc, 1010); dut.eval(); check(dut.io_singleHit, 1, "history survives flush");
+  check(dut.io_singleState_open, 0, "flush closed frontier");
+  check(dut.io_singleState_length, 8, "flush retained prediction");
+  check(dut.io_singleAllow_0 && dut.io_singleAllow_1, 1, "closed frontier bypass");
+  advance();
+
+  reset(); candidate(pc, 0); advance();
+  for (int r = 1; r <= 1021; ++r) visit(r);
+  state(1022, 0, 0, 0);
+  visit(1023); state(1023, 1023, 0, 0); // +2 saturates without wrapping
+  visit(1024); check(dut.io_singleState_head, 1024, "head still advances at INF");
+  check(dut.io_singleAllow_0 && dut.io_singleAllow_1, 1, "INF passes both levels");
+
+  // With four full ways the old tree points to way zero. S0 touches that
+  // way in the same cycle as a distinct S2 miss; the new victim is way two.
+  reset();
+  for (int i = 0; i < 4; ++i) { candidate(0x202 + 512*i, i); advance(); }
+  source(0x202,1); candidate(0xa02,30); advance();
+  for (int i = 0; i <= 4; ++i) {
+    candidate(0x202 + 512*i, 0); dut.io_singleCandidate_valid = 0; dut.eval();
+    check(dut.io_singleHit, i != 2, "same-set S0 touch before S2 allocation");
+  }
+  std::cout << "S3 single-64 boundary and PLRU checks PASS\n";
 }
 int main(int argc, char **argv) {
   Verilated::commandArgs(argc, argv);
   if (argc != 2) return 2;
   try {
+    singleHistoryChecks();
     reset(); cycle = 0;
     std::ifstream input(argv[1]);
     if (!input) throw std::runtime_error("cannot open vectors");
@@ -86,7 +179,8 @@ int main(int argc, char **argv) {
     }
     dut.io_nativeTrain = 0; for (int i = 0; i < 10; ++i) tick();
     for (int l = 0; l < 3; ++l) {
-      if (!original[l] || !filtered[l] || !blocked[l]) throw std::runtime_error("unexercised native level " + std::to_string(l+1));
+      if (l == 0) check(filtered[l], original[l], "L1 always passes");
+      if (!original[l] || !filtered[l] || (l > 0 && !blocked[l])) throw std::runtime_error("unexercised native level " + std::to_string(l+1));
       std::cout << "L" << l+1 << " native=" << original[l] << " allowed=" << filtered[l] << " blocked=" << blocked[l] << '\n';
     }
     std::cout << "Stream integration PASS\n";

@@ -12,8 +12,11 @@ import org.chipsalliance.cde.config.Field
 import org.chipsalliance.cde.config.Parameters
 import utility._
 
-/** Compile-time policies; there is no runtime algorithm mux or duplicate table. */
-case class StreamHistoryParams(policy: Int = 2) {
+/** The selected policy is elaborated once per core. */
+sealed trait StreamHistoryPolicy
+case object StreamSingle64 extends StreamHistoryPolicy
+
+case class StreamHistoryParams(policy: Int = 2) extends StreamHistoryPolicy {
   require(policy >= 1 && policy <= 3)
   val entries    = if (policy == 3) 32 else 64
   val ways       = 4
@@ -30,7 +33,7 @@ case class StreamHistoryParams(policy: Int = 2) {
     entries * entryBits(vaBits) + sets * 3 + 2 * (indexBits + 4) + 195 + 500 + 16
 }
 
-case object StreamHistoryKey extends Field[Option[StreamHistoryParams]](Some(StreamHistoryParams()))
+case object StreamHistoryKey extends Field[Option[StreamHistoryPolicy]](Some(StreamSingle64))
 
 class StreamHistoryEntry(c: StreamHistoryParams, vaBits: Int) extends Bundle {
   val valid           = Bool()

@@ -1,4 +1,18 @@
-# Stream PC 历史过滤实验实现
+# S3-Single-64 单前沿深层预取门控
+
+本分支从 `bb9d60c8a` 派生。`DefaultConfig` 选择 `StreamSingle64`，L1 保持原生 S2 到 S3 的有效流水，L2 和 L3 各自按实际目标 Region 整组门控。所有常数在编译期确定。
+
+- 64 个 PC 项，16 组四路。S0 的握手更新已有 PC，包括普通命中。S2 原生候选首次分配时记录其源 Region，首段标记为半段。若两个阶段同拍访问同组，先计入 S0 命中的 PLRU 访问，再选 S2 的替换路。
+- 每个 Region 为 1 KiB。前沿坐标保留 15 位，段长 `1..1022`，`1023` 表示 INF。前沿沿当前方向可跨一至两个 Region，跨度达到三时可回看一个 Region。完整且至少跨两个 Region 的段才结算。同方向变长超过一个 Region 时暂停门控、跟随当前跨度，下一次有效结算恢复置信。跨度饱和后同步令预测为 INF，前沿仍跟随访问移动。
+- 缩短允许相差一个 Region 的连续短样本。尚无超长历史时需两次确认，有一次或两次超长历史时需四次确认。超长次数饱和为二时，短于 64 个 Region 的样本无法触发收缩。Flush 关闭当前段并保留 PC 长度历史和收缩状态。
+- 每项 70 位，组内树 PLRU 合计 48 位。每核表和替换状态合计 4,528 位，即 566 B。以相同口径，原 S2 为 870 B；此前公布的 S2 962 B 还计入上下文和流水等控制预算。
+- `scripts/stream-history/test.sh` 覆盖单槽边界、原版 S2 向量和新策略与原生 Stream 的逐拍并排对照。`history_l{2,3}_{candidate,allowed,blocked}_blocks` 可核对候选块守恒。`history_live_expand`、`history_resume`、`history_inf_entry` 和 `history_same_set_update_alloc` 分别统计撑开、恢复、进入饱和及同组并发事件。
+
+### 145 点闭环验收
+
+使用与 `a253c1163` 相同的单核 DefaultConfig、SPEC06 GCC16 0.3c 切片、镜像、每点 seed 和正式窗口。核对 libquantum 和 gromacs 的深层拦截及同 seed 分数，单列 milc_28462、xalancbmk_6663 与 omnetpp 的 IPC 和 L1 demand miss，同时检查 GemsFDTD 两点以及 milc、leslie3d、wrf。全局比较 warmup 后的 L1 demand miss、ROB 等待 load 周期及加权 SPEC 分数。
+
+## 历史版本记录
 
 基线提交：`a253c1163982ae0b485b3a2ed9b61253d980d837`。三个分支的
 `StreamHistoryParams.policy` 是编译期选择，运行时只实例化一套表。
