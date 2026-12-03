@@ -870,11 +870,11 @@ object FuConfig {
   )
 
   def needUncertainWakeupFuConfigs = Seq(
-    CsrCfg, DivCfg, FdivCfg, VfdivCfg/*, VidivCfg*/
+    CsrCfg, DivCfg, FdivCfg, VfdivCfg, ExtProxyCfg/*, VidivCfg*/
   )
 
   def supportWakeupFailFuConfigs: Seq[FuConfig] = Seq(
-    FdivCfg, VfdivCfg
+    FdivCfg, VfdivCfg, ExtProxyCfg
   )
 
   trait VectorV2Config { self: FuConfig =>
