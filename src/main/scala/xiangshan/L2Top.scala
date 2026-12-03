@@ -109,7 +109,7 @@ class L2TopInlined()(implicit p: Parameters) extends LazyModule
   println(s"enableCHI: ${enableCHI}")
   val l2cache = if (enableL2) {
     val config = new Config((_, _, _) => {
-      case L2ParamKey => coreParams.L2CacheParamsOpt.get.copy(
+      case L2ParamKey => l2CacheParamsWithStorePC.get.copy(
         hartId = p(XSCoreParamsKey).HartId,
         enablePrefetch = coreParams.EnableCachePrefetch,
         FPGAPlatform = debugOpts.FPGAPlatform,

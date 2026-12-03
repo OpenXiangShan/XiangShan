@@ -178,6 +178,7 @@ case class XSCoreParameters
   VecMemLSQEnqIteratorNumberSeq: Seq[Int] = Seq(16, 16, 16, 16, 16, 16),
   StoreBufferSize: Int = 16,
   StoreBufferThreshold: Int = 9,
+  EnableSbufferStorePC: Boolean = false,
   EnsbufferWidth: Int = 2,
   LoadDependencyWidth: Int = 2,
   // ============ VLSU ============
@@ -629,6 +630,17 @@ trait HasXSParameter {
         coreParams.VAddrBitsSv39
     }
   } // VAddrBits is Virtual Memory addr bits
+
+  // Two canonical PCs can sum to a value outside the signed VAddrBits range.
+  def dcacheDemandPcBits: Int = VAddrBits + (if (coreParams.EnableSbufferStorePC) 1 else 0)
+  def l2CacheParamsWithStorePC: Option[L2Param] = coreParams.L2CacheParamsOpt.map { l2 =>
+    if (coreParams.EnableSbufferStorePC) {
+      l2.copy(clientCaches = l2.clientCaches.map { client =>
+        if (client.name == "dcache") client.copy(pcBitOpt = Some(client.pcBitOpt.getOrElse(0) max dcacheDemandPcBits))
+        else client
+      })
+    } else l2
+  }
 
   def VAddrMaxBits = {
     if(EnableSv48) {

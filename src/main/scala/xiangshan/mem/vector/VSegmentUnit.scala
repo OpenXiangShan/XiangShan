@@ -392,6 +392,11 @@ class VSegmentUnit(val param: ExeUnitParams)(implicit p: Parameters) extends VLS
     instMicroOpValid                  := true.B // if is first uop
     instMicroOp.alignedType           := Mux(isIndexed(instType), sew(1, 0), eew)
     instMicroOp.uop                   := io.in.bits.toDynInst()
+    io.in.bits.storePc.foreach { pc =>
+      when(FuType.isVSegStore(io.in.bits.fuType)) {
+        instMicroOp.uop.pc := pc
+      }
+    }
     instMicroOp.mask                  := srcMask
     instMicroOp.vstart                := 0.U
     instMicroOp.uopFlowNum            := uopFlowNum
@@ -764,6 +769,10 @@ class VSegmentUnit(val param: ExeUnitParams)(implicit p: Parameters) extends VLS
   sbufferOut.bits                  := DontCare
   sbufferOut.valid                 := state === s_send_data && segmentActive
   sbufferOut.bits.vecValid         := state === s_send_data && segmentActive
+  sbufferOut.bits.storePc.foreach { pc =>
+    pc.valid := instMicroOp.isVSegStore
+    pc.bits := instMicroOp.uop.pc
+  }
   sbufferOut.bits.mask             := sbufferMask
   sbufferOut.bits.data             := sbufferData
   sbufferOut.bits.vaddr            := sbufferVaddr

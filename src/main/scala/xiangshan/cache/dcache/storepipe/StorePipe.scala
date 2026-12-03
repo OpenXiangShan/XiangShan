@@ -186,10 +186,10 @@ class StorePipe(id: Int)(implicit p: Parameters) extends DCacheModule{
   io.miss_req.bits.req_coh := s2_hit_coh
   // TODO: consider tag error
   io.miss_req.bits.cancel := io.lsu.s2_kill
-  io.miss_req.bits.pc := io.lsu.s2_pc
+  io.miss_req.bits.pc := MissQueuePC.canonical(io.lsu.s2_pc, dcacheDemandPcBits)
   io.miss_req.bits.pcValid := false.B
   io.miss_req.bits.prefetchPC.valid := true.B
-  io.miss_req.bits.prefetchPC.bits := io.lsu.s2_pc
+  io.miss_req.bits.prefetchPC.bits := io.miss_req.bits.pc
 
   /**
     * update replacer, for now, disable this

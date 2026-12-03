@@ -48,6 +48,18 @@ object MissQueuePC {
     val mask = VecInit(valid).asUInt
     (mask.orR, Mux1H(PriorityEncoderOH(mask), pc))
   }
+
+  // A compressed miss group may contain both a load PC for Berti and a store sum for SDBP.
+  def bertiGroupPC(group: Seq[Bool], requests: Seq[MissReq], master: MissReq): ValidIO[UInt] = {
+    val loadPC = Wire(Valid(UInt(master.VAddrBits.W)))
+    val (valid, first) = select(group.zip(requests).map { case (member, req) =>
+      member && req.isFromLoad && req.pcValid
+    }, requests.map(_.pc))
+    loadPC.valid := valid
+    // With no demand load, preserve the old refill payload (the SBuffer formerly supplied zero).
+    loadPC.bits := Mux(valid, first, Mux(master.isFromStore, 0.U, master.pc))
+    loadPC
+  }
 }
 
 class MissReqWoStoreData(implicit p: Parameters) extends DCacheBundle {
@@ -56,9 +68,9 @@ class MissReqWoStoreData(implicit p: Parameters) extends DCacheBundle {
   val cmd = UInt(M_SZ.W)
   val addr = UInt(PAddrBits.W)
   val vaddr = UInt(VAddrBits.W)
-  val pc = UInt(VAddrBits.W)
+  val pc = UInt(dcacheDemandPcBits.W)
   val pcValid = Bool()
-  val prefetchPC = Valid(UInt(VAddrBits.W))
+  val prefetchPC = Valid(UInt(dcacheDemandPcBits.W))
 
   val lqIdx = new LqPtr
   // store
@@ -247,6 +259,7 @@ class MissReqPipeRegBundle(edge: TLEdgeOut)(implicit p: Parameters) extends DCac
  {
   val req           = new MissReq
   val mergedDemand  = Bool()
+  val bertiPC = Option.when(hasBerti && coreParams.EnableSbufferStorePC)(Valid(UInt(VAddrBits.W)))
   // this request is about to merge to an existing mshr
   val merge         = Bool()
   // this request is about to allocate a new mshr
@@ -543,6 +556,7 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   })
 
   val req = Reg(new MissReqWoStoreData)
+  val bertiPC = io.miss_req_pipe_reg.bertiPC.map(pc => Reg(chiselTypeOf(pc)))
   val mergedDemandOnAlloc = RegEnable(io.miss_req_pipe_reg.mergedDemand,
     io.miss_req_pipe_reg.alloc && !io.miss_req_pipe_reg.cancel)
   // The request's prefetch accounting source can be cleared before Acquire.
@@ -672,6 +686,7 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     req_valid := true.B
 
     req := miss_req_pipe_reg_bits.toMissReqWoStoreData()
+    bertiPC.foreach(_ := io.miss_req_pipe_reg.bertiPC.get)
     req.isBtoT := miss_req_pipe_reg_bits.isBtoT
     req.occupy_way := miss_req_pipe_reg_bits.occupy_way
     req.addr := get_block_addr(miss_req_pipe_reg_bits.addr)
@@ -763,6 +778,9 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     // Retain the first valid demand PC even if a store replaces other request metadata.
     req.pcValid := req.pcValid || miss_req_pipe_reg_bits.pcValid
     req.pc := Mux(req.pcValid, req.pc, miss_req_pipe_reg_bits.pc)
+    bertiPC.foreach { saved =>
+      when(!saved.valid) { saved := io.miss_req_pipe_reg.bertiPC.get }
+    }
     secondary_fired := true.B
   }
 
@@ -1081,7 +1099,7 @@ for(i <- 0 until reqNum) {
   )
 
   io.refill_train.valid := req_valid && w_grantlast
-  io.refill_train.bits.pc := req.pc
+  io.refill_train.bits.pc := bertiPC.map(_.bits).getOrElse(req.pc)
   io.refill_train.bits.paddr := req.addr
   io.refill_train.bits.vaddr := req.vaddr
   io.refill_train.bits.miss := true.B
@@ -1580,6 +1598,9 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
       val demands = (0 until reqNum).map(j => query_fire(j) && !io.queryMQ(j).req.bits.cancel &&
         analysis.compress_group(j) === i.U && !io.queryMQ(j).req.bits.isFromPrefetch)
       parallel_pipe_regs(i).mergedDemand := demands.reduce(_ || _)
+      parallel_pipe_regs(i).bertiPC.foreach { pc =>
+        pc := MissQueuePC.bertiGroupPC(demands, io.queryMQ.map(_.req.bits).toSeq, io.queryMQ(i).req.bits)
+      }
       val (validPC, firstPC) = MissQueuePC.select(
         demands.zipWithIndex.map { case (member, j) => member && io.queryMQ(j).req.bits.pcValid },
         io.queryMQ.map(_.req.bits.pc).toSeq)

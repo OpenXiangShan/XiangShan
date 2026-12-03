@@ -324,6 +324,8 @@ case class ExeUnitParams(
 
   def hasVSegFu = fuConfigs.map(x => FuType.FuTypeOrR(x.fuType, Seq(FuType.vsegldu, FuType.vsegstu))).reduce(_ || _)
 
+  def hasVSegStoreFu: Boolean = fuConfigs.exists(_.fuType == FuType.vsegstu)
+
   def hasStoreAddrFu = fuConfigs.map(_.name == "sta").reduce(_ || _)
 
   def hasStdFu = fuConfigs.map(_.name == "std").reduce(_ || _)

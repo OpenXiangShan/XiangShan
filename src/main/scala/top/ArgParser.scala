@@ -43,6 +43,7 @@ object ArgParser {
       |--fpga-platform
       |--reset-gen
       |--enable-difftest
+      |--enable-sbuffer-store-pc     send FirstPC + LastPC on L1D store miss requests
       |--enable-log
       |--with-chiseldb
       |--with-rollingdb
@@ -122,6 +123,10 @@ object ArgParser {
         case "--enable-difftest" :: tail =>
           nextOption(config.alter((site, here, up) => {
             case DebugOptionsKey => up(DebugOptionsKey).copy(EnableDifftest = true)
+          }), tail)
+        case "--enable-sbuffer-store-pc" :: tail =>
+          nextOption(config.alter((site, here, up) => {
+            case XSTileKey => up(XSTileKey).map(_.copy(EnableSbufferStorePC = true))
           }), tail)
         case "--disable-always-basic-diff" :: tail =>
           nextOption(config.alter((site, here, up) => {

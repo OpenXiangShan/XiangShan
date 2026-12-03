@@ -285,6 +285,16 @@ class SDBPMetadataTest extends AnyFlatSpec {
       dut.io.task.bits.sdbpSource.expect(SDBPSource.Demand)
       dut.io.a.bits.user(PCKey).poke(((BigInt(1) << 48) - 1).U)
       dut.io.task.bits.signature.expect(7.U) // ROOT signature of canonical RV64 PC -1.
+      val demandIndices = dut.io.task.bits.indices.map(_.peek().litValue)
+      dut.io.a.bits.user(ReqSourceKey).poke(MemReqSource.CPUStoreData.id.U)
+      for (opcode <- Seq(TLMessages.AcquireBlock, TLMessages.AcquirePerm)) {
+        dut.io.a.bits.opcode.poke(opcode)
+        dut.io.task.bits.sdbpSource.expect(SDBPSource.Demand)
+        dut.io.task.bits.pcValid.expect(true.B)
+        dut.io.task.bits.signature.expect(7.U)
+        dut.io.task.bits.indices.zip(demandIndices).foreach { case (index, expected) => index.expect(expected.U) }
+      }
+      dut.io.a.bits.opcode.poke(TLMessages.AcquireBlock)
       dut.io.a.bits.user(PCKey).poke(0.U)
       dut.io.a.bits.user(ReqSourceKey).poke(MemReqSource.L1DataPrefetch.id.U)
       dut.io.a.bits.user(SDBPSourceKey).poke(SDBPSource.L1Stride)

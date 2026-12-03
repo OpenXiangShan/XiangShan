@@ -105,6 +105,8 @@ object Bundles {
 
   // Frontend --[CtrlBlock]--> DecodeInUop
   class DecodeInUop(implicit p: Parameters) extends XSBundle {
+    // Snapshot the instruction start PC before ROB compression or FTQ slot reuse.
+    val storePc = Option.when(coreParams.EnableSbufferStorePC)(UInt(VAddrBits.W))
     val foldpc = UInt(MemPredPCWidth.W) // for mdp
     val exceptionVec = ExceptSparseVec(ExceptionNO.fromFrontendSet)
     val isFetchMalAddr = Bool()
@@ -123,6 +125,7 @@ object Bundles {
       connectSamePort(this, source)
       this.isRVC := source.isRvc
       this.isFetchMalAddr := source.backendException
+      this.storePc.foreach(_ := source.pc)
       this.debug.foreach(_.pc := source.pc)
       this.debug.foreach(_.debug_seqNum := source.debug_seqNum)
     }
@@ -134,6 +137,7 @@ object Bundles {
 
   // DecodeInUop --[Decode]--> DecodeOutUop
   class DecodeOutUop(implicit p: Parameters) extends XSBundle {
+    val storePc = Option.when(coreParams.EnableSbufferStorePC)(UInt(VAddrBits.W))
     val foldpc = UInt(MemPredPCWidth.W) // for mdp
     val exceptionVec = ExceptSparseVec(ExceptionNO.decodeSet)
     val isFetchMalAddr = Bool()
@@ -229,6 +233,7 @@ object Bundles {
   }
 
   class RenameOutUop(implicit p: Parameters) extends XSBundle {
+    val storePc = Option.when(coreParams.EnableSbufferStorePC)(UInt(VAddrBits.W))
     def numSrc = backendParams.numSrc
     val exceptionVec = ExceptSparseVec(ExceptionNO.decodeSet)
     val isFetchMalAddr = Bool()
@@ -331,6 +336,7 @@ object Bundles {
   }
 
   class DispatchOutBaseUop(implicit p: Parameters) extends XSBundle {
+    val storePc = Option.when(coreParams.EnableSbufferStorePC)(UInt(VAddrBits.W))
     def numSrc = backendParams.numSrc
     // from frontend
     val isRVC = Bool()
@@ -391,6 +397,7 @@ object Bundles {
     val singleStep = Bool()
   }
   class RegionInUop(val params: IssueBlockParams)(implicit p: Parameters) extends XSBundle {
+    val storePc = Option.when(coreParams.EnableSbufferStorePC && params.VsegstuCnt > 0)(UInt(VAddrBits.W))
     def numSrc = params.numSrc
     // from frontend
     val isRVC      = Option.when(params.needIsRVC)(Bool())
@@ -442,6 +449,8 @@ object Bundles {
   }
 
   class EntryOg1Payload(val params: IssueBlockParams)(implicit p: Parameters) extends XSBundle {
+    // Segment stores bypass the SQ and carry the dispatch PC through their vector issue queue.
+    val storePc = Option.when(coreParams.EnableSbufferStorePC && params.VsegstuCnt > 0)(UInt(VAddrBits.W))
     def numSrc = params.numSrc
 
     // from frontend
@@ -472,6 +481,7 @@ object Bundles {
   }
 
   class IssueQueueDeqOg1Payload(val params: ExeUnitParams)(implicit p: Parameters) extends XSBundle {
+    val storePc = Option.when(coreParams.EnableSbufferStorePC && params.hasVSegStoreFu)(UInt(VAddrBits.W))
     def numSrc = params.numSrc
     // from frontend
     val isRVC      = Option.when(params.needIsRVC || params.aluNeedPc)(Bool())
@@ -668,6 +678,7 @@ object Bundles {
         this.perfDebugInfo := x.perfDebugInfo
         this.debug_sim_trig.get := x.debug_sim_trig
       })
+      source.storePc.foreach(pc => this.pc := pc)
     }
   }
 
@@ -951,6 +962,7 @@ object Bundles {
                   val iqParams: IssueBlockParams,
                   val exuParams: ExeUnitParams,
                 )(implicit p: Parameters) extends XSBundle {
+    val storePc = Option.when(coreParams.EnableSbufferStorePC && exuParams.hasVSegStoreFu)(UInt(VAddrBits.W))
     val fuType         = FuType()
     val robIdx         = new RobPtr
     val iqIdx          = UInt(log2Up(iqParams.numEntries).W)
@@ -1071,6 +1083,7 @@ object Bundles {
 
   // DataPath --[ExuInput]--> Exu
   class ExuInput(val params: ExeUnitParams, copyWakeupOut:Boolean = false, copyNum:Int = 0, hasCopySrc: Boolean = false)(implicit p: Parameters) extends XSBundle {
+    val storePc = Option.when(coreParams.EnableSbufferStorePC && params.hasVSegStoreFu)(UInt(VAddrBits.W))
     val fuType        = FuType()
     val fuOpType      = FuOpType()
     val src           = Vec(params.numRegSrc, UInt(params.srcDataBitsMax.W))
@@ -1230,6 +1243,7 @@ object Bundles {
   }
 
   class ExuInputDataBundle(val params: ExeUnitParams)(implicit p: Parameters) extends XSBundle {
+    val storePc = Option.when(coreParams.EnableSbufferStorePC && params.hasVSegStoreFu)(UInt(VAddrBits.W))
     val src = Vec(params.numRegSrc, UInt(params.srcDataBitsMax.W))
     val vl  = Option.when(params.readVlRf)(Vl())
     val imm = UInt(64.W)

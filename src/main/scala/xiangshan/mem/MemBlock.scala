@@ -1145,6 +1145,7 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     (0 until EnsbufferWidth).foreach{i =>
       if(i == 0) {
         when(vSegmentUnit.io.sbuffer.valid) {
+          sbuffer.io.in.req(0).bits.debugStorePc.get := io.mem_to_ooo.storeDebugInfo(0).pc
           sbuffer.io.diffStore.diffInfo(0) := vSegmentUnit.io.vecDifftestInfo.bits
           sbuffer.io.diffStore.cacheableStore(0) := vSegmentUnit.io.diffPmaStore.get
         }.otherwise{
@@ -1226,8 +1227,16 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     vlSplit(i).io.threshold.get.bits  := lsq.io.lqDeqPtr
 
     //Subsequent instrction will be blocked
-    vfofBuffer.io.in(i).valid := issueVldu(i).valid
-    vfofBuffer.io.in(i).bits  := issueVldu(i).bits
+    val fofInput = vfofBuffer.io.in(i)
+    val issue = issueVldu(i)
+    fofInput.valid := issue.valid
+    if (fofInput.bits.storePc.nonEmpty && issue.bits.storePc.isEmpty) {
+      // The FOF buffer uses the first lane's type, including its segment-store PC field.
+      fofInput.bits.waive(_.storePc.get) :#= issue.bits
+      fofInput.bits.storePc.get := 0.U
+    } else {
+      fofInput.bits := issue.bits
+    }
   }
   (0 until LduCnt).foreach { i=>
     vlMergeBuffer.io.fromPipeline(i) <> newLoadUnits(i).io.vecldout
