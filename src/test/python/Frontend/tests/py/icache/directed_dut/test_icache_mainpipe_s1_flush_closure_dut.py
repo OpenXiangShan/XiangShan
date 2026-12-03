@@ -47,41 +47,73 @@ def _aliases(name: str) -> tuple[str, str]:
 
 
 _SIGNALS = {
-    "last_fire": _aliases(_ICACHE + "missUnit.lastFire"),
-    "last_fire_next": _aliases(_ICACHE + "missUnit.lastFireNext"),
+    "last_fire": ("inner_icache.missUnit.lastFire", *_aliases(_ICACHE + "missUnit.lastFire")),
+    "last_fire_next": ("inner_icache.missUnit.lastFireNext", *_aliases(_ICACHE + "missUnit.lastFireNext")),
     "io_flush": (
+        "Frontend_top.Frontend.inner_ftq.redirect_1_valid",
+        "inner_ftq.redirect_1_valid",
+        "inner_icache.io_fromFtq_redirectFlush",
         _ICACHE + "__Vtogcov__io_fromFtq_redirectFlush",
     ),
-    "bpu_valid": (_ICACHE + "__Vtogcov__io_fromFtq_flushFromBpu_s3_valid",),
-    "bpu_flag": (_ICACHE + "__Vtogcov__io_fromFtq_flushFromBpu_s3_bits_flag",),
-    "bpu_value": (_ICACHE + "__Vtogcov__io_fromFtq_flushFromBpu_s3_bits_value",),
-    "s1_valid": _aliases(_MAIN + "s1_valid"),
-    "s1_ready": _aliases(_MAIN + "s1_ready"),
-    "s1_fire": _aliases(_MAIN + "s1_fire"),
-    "s1_flush": (_MAIN + "s1_flush", _IFU + "s1_flush", f"TOP.{_MAIN}s1_flush"),
+    "bpu_valid": (
+        "inner_icache.mainPipe.io_flushFromBpu_s3_valid",
+        _ICACHE + "__Vtogcov__io_fromFtq_flushFromBpu_s3_valid",
+        "inner_icache.io_fromFtq_flushFromBpu_s3_valid",
+    ),
+    "bpu_flag": (
+        "inner_icache.mainPipe.io_flushFromBpu_s3_bits_flag",
+        _ICACHE + "__Vtogcov__io_fromFtq_flushFromBpu_s3_bits_flag",
+        "inner_icache.io_fromFtq_flushFromBpu_s3_bits_flag",
+    ),
+    "bpu_value": (
+        "inner_icache.mainPipe.io_flushFromBpu_s3_bits_value",
+        _ICACHE + "__Vtogcov__io_fromFtq_flushFromBpu_s3_bits_value",
+        "inner_icache.io_fromFtq_flushFromBpu_s3_bits_value",
+    ),
+    "s1_valid": ("inner_icache.mainPipe.s1_valid", *_aliases(_MAIN + "s1_valid")),
+    "s1_ready": ("inner_icache.mainPipe.s1_ready", *_aliases(_MAIN + "s1_ready")),
+    "s1_fire": ("inner_icache.mainPipe.s1_fire", *_aliases(_MAIN + "s1_fire")),
+    "s1_flush": ("inner_icache.mainPipe.s1_flush", _MAIN + "s1_flush", _IFU + "s1_flush", f"TOP.{_MAIN}s1_flush"),
     "s1_fetch_finish": (
+        "inner_icache.mainPipe.io_toIfu_req_valid",
+        "inner_icache.io_toIfu_req_valid",
         "Frontend_top.Frontend._inner_icache_io_toIfu_req_valid",
         _ICACHE + "__Vtogcov__io_toIfu_req_valid",
     ),
-    "s1_ftq0_flag": _aliases(_MAIN + "s1_req_0_ftqIdx_flag"),
-    "s1_ftq0_value": _aliases(_MAIN + "s1_req_0_ftqIdx_value"),
+    "s1_ftq0_flag": ("inner_icache.mainPipe.s1_req_0_ftqIdx_flag", *_aliases(_MAIN + "s1_req_0_ftqIdx_flag")),
+    "s1_ftq0_value": ("inner_icache.mainPipe.s1_req_0_ftqIdx_value", *_aliases(_MAIN + "s1_req_0_ftqIdx_value")),
     "miss_req_valid": (
+        "inner_icache.mainPipe.io_missReq_valid",
         _MAIN + "__Vtogcov__io_missReq_valid",
     ),
     "miss_req_ready": (
+        "inner_icache.mainPipe.io_missReq_ready",
         _MAIN + "__Vtogcov__io_missReq_ready",
     ),
     "miss_resp_valid": (
+        "inner_icache.mainPipe.io_missResp_valid",
         _MAIN + "io_missResp_valid",
         _MAIN + "__Vtogcov__io_missResp_valid",
     ),
-    "miss_resp_corrupt": (_MAIN + "__Vtogcov__io_missResp_bits_corrupt",),
-    "miss_resp_denied": (_MAIN + "__Vtogcov__io_missResp_bits_denied",),
+    "miss_resp_corrupt": (
+        "inner_icache.mainPipe.io_missResp_bits_corrupt",
+        _MAIN + "__Vtogcov__io_missResp_bits_corrupt",
+    ),
+    "miss_resp_denied": (
+        "inner_icache.mainPipe.io_missResp_bits_denied",
+        _MAIN + "__Vtogcov__io_missResp_bits_denied",
+    ),
     "to_ifu_valid": (
+        "inner_icache.mainPipe.io_toIfu_req_valid",
+        "inner_icache.io_toIfu_req_valid",
         "Frontend_top.Frontend._inner_icache_io_toIfu_req_valid",
         _ICACHE + "__Vtogcov__io_toIfu_req_valid",
     ),
-    "to_ifu_ready": (_ICACHE + "__Vtogcov__io_toIfu_req_ready",),
+    "to_ifu_ready": (
+        "inner_icache.mainPipe.io_toIfu_req_ready",
+        "inner_icache.io_toIfu_req_ready",
+        _ICACHE + "__Vtogcov__io_toIfu_req_ready",
+    ),
     "s2_valid": (
         _MAIN + "s2_valid",
         _MAIN + "__Vtogcov__s2_valid",
@@ -90,14 +122,17 @@ _SIGNALS = {
 }
 
 for _index in range(4):
-    _SIGNALS[f"should_fetch_{_index}"] = _aliases(
-        f"{_MAIN}s1_shouldFetch_{_index}"
+    _SIGNALS[f"should_fetch_{_index}"] = (
+        f"inner_icache.mainPipe.s1_shouldFetch_{_index}",
+        *_aliases(f"{_MAIN}s1_shouldFetch_{_index}"),
     )
-    _SIGNALS[f"mshr_valid_{_index}"] = _aliases(
-        f"{_MAIN}s1_mshrValid_{_index // 2}_{_index % 2}"
+    _SIGNALS[f"mshr_valid_{_index}"] = (
+        f"inner_icache.mainPipe.s1_mshrValid_{_index // 2}_{_index % 2}",
+        *_aliases(f"{_MAIN}s1_mshrValid_{_index // 2}_{_index % 2}"),
     )
-    _SIGNALS[f"mshr_valid_reg_{_index}"] = _aliases(
-        f"{_MAIN}s1_mshrValidReg_{_index // 2}_{_index % 2}"
+    _SIGNALS[f"mshr_valid_reg_{_index}"] = (
+        f"inner_icache.mainPipe.s1_mshrValidReg_{_index // 2}_{_index % 2}",
+        *_aliases(f"{_MAIN}s1_mshrValidReg_{_index // 2}_{_index % 2}"),
     )
 
 
