@@ -30,12 +30,15 @@ import xiangshan.backend.fu.{FuConfig, FuncUnit}
 class ExtProxyFu(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg) {
   private val exec = io.extExec.get
 
-  // 3-state FSM: s_idle -> s_wait_ext -> s_resp_hold
-  private val s_idle :: s_wait_ext :: s_resp_hold :: Nil = Enum(3)
-  private val state   = RegInit(s_idle)
-  private val seqId   = RegInit(0.U(2.W))
-  private val uopCtrl = Reg(chiselTypeOf(io.in.bits.ctrl))
-  private val respReg = Reg(new ExtExecResp)
+  // 4-state FSM with 3-cycle ahead wakeup handshake:
+  // s_idle -> s_wait_ext -> s_wakeup (outValidAhead3Cycle) -> s_resp_hold (countdown -> out.valid)
+  private val WakeupAheadCycles = 3
+  private val s_idle :: s_wait_ext :: s_wakeup :: s_resp_hold :: Nil = Enum(4)
+  private val state       = RegInit(s_idle)
+  private val wakeupDelay = RegInit(0.U(log2Ceil(WakeupAheadCycles).W))
+  private val seqId       = RegInit(0.U(2.W))
+  private val uopCtrl     = Reg(chiselTypeOf(io.in.bits.ctrl))
+  private val respReg     = Reg(new ExtExecResp)
 
   private val inFlush   = io.in.bits.ctrl.robIdx.needFlush(io.flush)
   private val holdFlush = uopCtrl.robIdx.needFlush(io.flush)
@@ -52,6 +55,9 @@ class ExtProxyFu(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg) {
 
   exec.abort := (state === s_wait_ext) && holdFlush
 
+  private val wakeupReady = io.wakeupSuccess.getOrElse(true.B)
+  io.outValidAhead3Cycle.foreach(_ := (state === s_wakeup) && !holdFlush)
+
   switch(state) {
     is(s_idle) {
       when(io.in.fire && !inFlush) {
@@ -60,9 +66,9 @@ class ExtProxyFu(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg) {
           // Capture same-cycle combinational response from the extension unit
           respReg := exec.resp.bits
           seqId   := seqId + 1.U
-          state   := s_resp_hold
+          state   := s_wakeup
         }.otherwise {
-          state   := s_wait_ext
+          state := s_wait_ext
         }
       }
     }
@@ -73,18 +79,30 @@ class ExtProxyFu(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg) {
       }.elsewhen(exec.resp.valid && exec.resp.bits.seqId === seqId) {
         respReg := exec.resp.bits
         seqId   := seqId + 1.U
-        state   := s_resp_hold
+        state   := s_wakeup
+      }
+    }
+    is(s_wakeup) {
+      when(holdFlush) {
+        state := s_idle
+      }.elsewhen(wakeupReady) {
+        wakeupDelay := (WakeupAheadCycles - 1).U
+        state       := s_resp_hold
       }
     }
     is(s_resp_hold) {
-      when(holdFlush || io.out.fire) {
+      when(holdFlush) {
+        state := s_idle
+      }.elsewhen(wakeupDelay =/= 0.U) {
+        wakeupDelay := wakeupDelay - 1.U
+      }.elsewhen(io.out.fire) {
         state := s_idle
       }
     }
   }
 
   // Output writeback to standard XiangShan ROB/WB path
-  io.out.valid                  := (state === s_resp_hold) && !holdFlush
+  io.out.valid                  := (state === s_resp_hold) && (wakeupDelay === 0.U) && !holdFlush
   io.out.bits.ctrl.robIdx       := uopCtrl.robIdx
   io.out.bits.ctrl.pdest        := uopCtrl.pdest
   io.out.bits.ctrl.rfWen.foreach(_ := uopCtrl.rfWen.get)

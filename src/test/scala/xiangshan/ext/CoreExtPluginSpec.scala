@@ -100,6 +100,8 @@ class ExtProxyUnitHarness(implicit p: Parameters) extends Module {
     val flushValid    = Input(Bool())
     val flushRobIdx   = Input(UInt(6.W))
     val outValid      = Output(Bool())
+    val outValidAhead3Cycle = Output(Bool())
+    val wakeupSuccess = Input(Bool())
     val outData       = Output(UInt(64.W))
     val outIllegal    = Output(Bool())
     val extReqValid   = Output(Bool())
@@ -131,9 +133,11 @@ class ExtProxyUnitHarness(implicit p: Parameters) extends Module {
   proxy.io.flush.bits.robIdx.value := io.flushRobIdx
 
   proxy.io.out.ready := true.B
-  io.outValid        := proxy.io.out.valid
-  io.outData         := proxy.io.out.bits.res.data
-  io.outIllegal      := proxy.io.out.bits.ctrl.exceptionVec(illegalInstr)
+  proxy.io.wakeupSuccess.foreach(_ := io.wakeupSuccess)
+  io.outValid            := proxy.io.out.valid
+  io.outValidAhead3Cycle := proxy.io.outValidAhead3Cycle.getOrElse(false.B)
+  io.outData             := proxy.io.out.bits.res.data
+  io.outIllegal          := proxy.io.out.bits.ctrl.exceptionVec(illegalInstr)
 
   val ext = proxy.io.extExec.get
   io.extReqValid            := ext.req.valid
@@ -167,6 +171,7 @@ class CoreExtPluginSpec extends AnyFlatSpec with Matchers with ChiselSim {
     simulate(new ExtProxyUnitHarness) { dut =>
       dut.io.rawInst.poke("h0020818b".U) // custom-0, funct3=0, rd=3, rs1=1, rs2=2
       dut.io.extReqReady.poke(true.B)
+      dut.io.wakeupSuccess.poke(true.B)
       dut.io.inValid.poke(false.B)
       dut.io.flushValid.poke(false.B)
       dut.io.extRespValid.poke(false.B)
@@ -176,7 +181,8 @@ class CoreExtPluginSpec extends AnyFlatSpec with Matchers with ChiselSim {
       dut.io.decValid.expect(true.B)
       dut.io.decOp.expect(1.U)
 
-      // 1. Same-cycle combinational response
+      // 1. Same-cycle combinational response -> wakeup handshake -> 3-cycle delayed writeback
+      dut.io.wakeupSuccess.poke(false.B)
       dut.io.inValid.poke(true.B)
       dut.io.inOp.poke(1.U)
       dut.io.inRs1.poke(10.U)
@@ -189,6 +195,21 @@ class CoreExtPluginSpec extends AnyFlatSpec with Matchers with ChiselSim {
 
       dut.io.inValid.poke(false.B)
       dut.io.extRespValid.poke(false.B)
+      dut.io.outValidAhead3Cycle.expect(true.B)
+      dut.io.outValid.expect(false.B)
+      // Held in s_wakeup while wakeupSuccess is low
+      dut.clock.step(1)
+      dut.io.outValidAhead3Cycle.expect(true.B)
+      dut.io.outValid.expect(false.B)
+
+      // Grant wakeupSuccess -> outValid asserts exactly 3 cycles later
+      dut.io.wakeupSuccess.poke(true.B)
+      dut.clock.step(1)
+      dut.io.outValidAhead3Cycle.expect(false.B)
+      dut.io.outValid.expect(false.B)
+      dut.clock.step(1)
+      dut.io.outValid.expect(false.B)
+      dut.clock.step(1)
       dut.io.outValid.expect(true.B)
       dut.io.outData.expect(30.U)
       dut.io.outIllegal.expect(false.B)
