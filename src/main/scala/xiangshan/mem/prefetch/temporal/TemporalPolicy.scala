@@ -4,6 +4,19 @@ import chisel3.util.log2Ceil
 
 /** TP geometry, fixed-point training policy and pipeline queue capacities. */
 private[prefetch] object TemporalPolicy {
+  val producerRole = 1
+  val consumerRole = 2
+  val bothRoles = producerRole | consumerRole
+  val replacementBits = 2
+  val oldestPriority = (1 << replacementBits) - 1
+  val insertionPriority = oldestPriority - 1
+  val lowReplacementUsefulness = 16
+  val lowReplacementTimeliness = 16
+
+  val defaultMetaReqQueueDepth = 16
+  val maxPendingTrainingPerSet = 8
+  val pendingQueryQueueDepth = 4
+  val samplerRequestQueueDepth = 4
   val RoleBits = 2
   val KindBits = 2
 
@@ -45,7 +58,6 @@ private[prefetch] object TemporalPolicy {
 
   val LoadQueueDepth = 16
   val CandidateQueueDepth = 16
-  val CommandQueueDepth = 8
   val EventQueueDepth = 4
   val ResultQueueDepth = 2
 }

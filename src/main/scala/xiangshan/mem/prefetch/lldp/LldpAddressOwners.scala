@@ -1,5 +1,6 @@
-package xiangshan.mem.prefetch
+package xiangshan.mem.prefetch.lldp
 
+import xiangshan.mem.prefetch.PrefetchModule
 import chisel3._
 import chisel3.util._
 import org.chipsalliance.cde.config.Parameters

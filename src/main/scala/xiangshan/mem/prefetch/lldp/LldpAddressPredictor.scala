@@ -1,8 +1,10 @@
-package xiangshan.mem.prefetch
+package xiangshan.mem.prefetch.lldp
 
+import xiangshan.mem.prefetch.{PrefetchSRAM, PrefetchTableRead}
 import chisel3._
 import chisel3.util._
 
+// LLDPT physical-address prediction includes the translation context in its key.
 private[prefetch] class LldpAddressKey(pcBits: Int, paddrBits: Int, contextBits: Int) extends Bundle {
   val producer = UInt(pcBits.W)
   val consumer = UInt(pcBits.W)

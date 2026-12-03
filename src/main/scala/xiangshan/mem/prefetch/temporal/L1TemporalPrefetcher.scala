@@ -1,5 +1,6 @@
 package xiangshan.mem.prefetch.temporal
 
+import xiangshan.mem.prefetch.lldp.LldpDependencePCs
 import chisel3._
 import chisel3.util._
 import org.chipsalliance.cde.config.Parameters
@@ -12,10 +13,10 @@ import xiangshan.mem.{L1PrefetchReq, LqPtr}
 import xiangshan.mem.prefetch.{PrefetchBundle, PrefetchModule, PrefetcherParams}
 
 case class L1TemporalParams(
-  samplerSets: Int = 128,
-  samplerWays: Int = 16,
-  recorderSets: Int = 128,
-  confWays: Int = 8
+  samplerSets: Int = 32,
+  samplerWays: Int = 8,
+  recorderSets: Int = 16,
+  confWays: Int = 4
 ) extends PrefetcherParams {
   def name: String = "L1Temporal"
 }
@@ -53,7 +54,7 @@ class L1TemporalPrefetcher(params: L1TemporalParams)(implicit p: Parameters) ext
     val redirect = Flipped(Valid(new Redirect))
     val allocate = Flipped(Vec(LSQEnqWidth, Valid(new LqPtr)))
     val load = Flipped(Vec(LD_TRAIN_WIDTH, Valid(new L1TemporalLoad)))
-    val role = Flipped(Decoupled(new TemporalRole(VAddrBits, ContextBits)))
+    val dependenceFromLLDP = Flipped(Decoupled(new LldpDependencePCs(VAddrBits)))
     val feedback = Flipped(Decoupled(new TemporalFeedback(ContextBits)))
     val tlb = new TlbRequestIO(nRespDups = 2)
     val pmp = Flipped(new PMPRespBundle)
@@ -64,8 +65,8 @@ class L1TemporalPrefetcher(params: L1TemporalParams)(implicit p: Parameters) ext
     lineBits, aliasBits, VAddrBits, ContextBits,
     params.samplerSets, params.samplerWays, params.recorderSets, params.confWays
   ))
-  engine.io.role <> io.role
-  engine.io.feedback <> io.feedback
+  engine.io.dependenceFromLLDP <> io.dependenceFromLLDP
+  engine.io.feedbackFromL1 <> io.feedback
   engine.io.generationWrap.ready := true.B
   engine.io.flush := io.contextChanged || !io.enable
 
@@ -164,6 +165,9 @@ class L1TemporalPrefetcher(params: L1TemporalParams)(implicit p: Parameters) ext
   }
 
   XSPerfAccumulate("tp_observe", engine.io.load.fire)
+  XSPerfAccumulate("tp_dependence", engine.io.dependenceFromLLDP.fire)
+  XSPerfAccumulate("tp_query_space_blocked", engine.io.querySpaceBlocked)
+  XSPerfAccumulate("tp_issued_miss", engine.io.issuedMiss)
   XSPerfAccumulate("tp_pair", engine.io.trainPair)
   XSPerfAccumulate("tp_install", engine.io.install)
   XSPerfAccumulate("tp_meta_hit", engine.io.metaHit)

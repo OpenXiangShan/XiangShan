@@ -18,6 +18,7 @@
 package xiangshan.mem
 
 
+import xiangshan.mem.prefetch.lldp.LldpTrigger
 import org.chipsalliance.cde.config.Parameters
 import chisel3._
 import chisel3.util._
@@ -134,7 +135,7 @@ object Bundles {
   }
 
   class LsPrefetchTrainBundle(implicit p: Parameters) extends LsPipelineBundle {
-    val lldpTrigger = Option.when(hasL1Lldp)(Valid(new xiangshan.mem.prefetch.LldpTrigger))
+    val lldpTrigger = Option.when(hasL1Lldp)(Valid(new xiangshan.mem.prefetch.lldp.LldpTrigger))
     val meta_prefetch = UInt(L1PfSourceBits.W)
     val meta_access = Bool()
 

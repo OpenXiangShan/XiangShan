@@ -1,4 +1,4 @@
-package xiangshan.mem.prefetch
+package xiangshan.mem.prefetch.lldp
 
 import chisel3._
 import chisel3.util._
@@ -15,6 +15,11 @@ private[xiangshan] class LldpDependence(pcBits: Int) extends Bundle {
   val consumer = UInt(pcBits.W)
   val descriptor = new LldpReplayDescriptor
   val consumerType = new LldpDataType
+}
+
+private[prefetch] class LldpDependencePCs(pcBits: Int) extends Bundle {
+  val producerPC = UInt(pcBits.W)
+  val consumerPC = UInt(pcBits.W)
 }
 
 private[xiangshan] object LldpValueSource extends ChiselEnum {
@@ -45,11 +50,7 @@ private[prefetch] class LldpTable(pcBits: Int, contextBits: Int, offsetBits: Int
     val train = Flipped(Decoupled(new Bundle {
       val dependence = new LldpDependence(pcBits)
     }))
-    val role = Decoupled(new Bundle {
-      val pc = UInt(pcBits.W)
-      val context = UInt(contextBits.W)
-      val roles = UInt(2.W)
-    })
+    val dependenceToTP = Decoupled(new LldpDependencePCs(pcBits))
     val lookup = Flipped(Valid(new Bundle {
       val pc = UInt(pcBits.W)
       val dataType = new LldpDataType
@@ -58,11 +59,13 @@ private[prefetch] class LldpTable(pcBits: Int, contextBits: Int, offsetBits: Int
       val depth = Bool()
     }))
     val hint = Valid(new LldpValueHint(rowBits, generationBits, offsetBits, contextBits))
+    // LLDPT consumes this rule when looking up a physical address.
     val addressRule = Valid(new Bundle {
       val consumer = UInt(pcBits.W)
       val dataType = new LldpDataType
       val generation = UInt(generationBits.W)
     })
+    // LLDPT validates the producer/consumer pair and tags training with its rule generation.
     val addressTrainKey = Input(new Bundle {
       val producer = UInt(pcBits.W)
       val consumer = UInt(pcBits.W)
@@ -84,6 +87,9 @@ private[prefetch] class LldpTable(pcBits: Int, contextBits: Int, offsetBits: Int
   private class Entry extends Bundle {
     val dependence = new LldpDependence(pcBits)
     val generation = UInt(generationBits.W)
+  }
+
+  private class Confidence extends Bundle {
     val producerConf = UInt(ConfidenceBits.W)
     val consumerConf = UInt(ConfidenceBits.W)
     val offsetConf = UInt(ConfidenceBits.W)
@@ -91,35 +97,22 @@ private[prefetch] class LldpTable(pcBits: Int, contextBits: Int, offsetBits: Int
 
   private val rowsValid = RegInit(0.U(rows.W))
   private val entries = Reg(Vec(rows, new Entry))
+  private val confidence = Reg(Vec(rows, new Confidence))
   private val generation = RegInit(0.U(generationBits.W))
   private val replace = ReplacementPolicy.fromString("plru", rows)
-  private val train = Module(new Queue(chiselTypeOf(io.train.bits), TrainQueueDepth, hasFlush = true))
-  train.io.flush.get := io.clear
-  train.io.enq.valid := io.train.valid && !io.clear
-  train.io.enq.bits := io.train.bits
-  io.train.ready := train.io.enq.ready && !io.clear
+  private val dependenceTrainQueue = Module(new Queue(chiselTypeOf(io.train.bits), TrainQueueDepth, hasFlush = true))
+  dependenceTrainQueue.io.flush.get := io.clear
+  dependenceTrainQueue.io.enq.valid := io.train.valid && !io.clear
+  dependenceTrainQueue.io.enq.bits := io.train.bits
+  io.train.ready := dependenceTrainQueue.io.enq.ready && !io.clear
 
-  // Reserve a notification slot when the dependence commits. A slow role
-  // consumer cannot hold the rule-table update until this queue fills.
-  private val notifications = Module(new Queue(new Bundle {
-    val producer = UInt(pcBits.W)
-    val consumer = UInt(pcBits.W)
-  }, RoleQueueDepth, hasFlush = true))
-  notifications.io.flush.get := io.clear
-  notifications.io.enq.valid := train.io.deq.valid && !io.clear
-  notifications.io.enq.bits.producer := train.io.deq.bits.dependence.producer
-  notifications.io.enq.bits.consumer := train.io.deq.bits.dependence.consumer
-  train.io.deq.ready := notifications.io.enq.ready && !io.clear
-  private val roleHead = notifications.io.deq
-  private val consumerPending = RegInit(false.B)
-  private val dual = roleHead.bits.producer === roleHead.bits.consumer
-  io.role.valid := roleHead.valid && !io.clear
-  io.role.bits.context := io.context
-  io.role.bits.pc := Mux(consumerPending, roleHead.bits.consumer, roleHead.bits.producer)
-  io.role.bits.roles := Mux(dual, 3.U, Mux(consumerPending, 2.U, 1.U))
-  roleHead.ready := io.role.ready && (dual || consumerPending) && !io.clear
-  when(io.role.fire) { consumerPending := !dual && !consumerPending }
-  when(io.clear) { consumerPending := false.B }
+  // The rule and both TP roles commit on the same handshake. The training
+  // FIFO retains the pair if the role consumer stalls.
+  private val dependenceTrain = dependenceTrainQueue.io.deq
+  io.dependenceToTP.valid := dependenceTrain.valid && !io.clear
+  io.dependenceToTP.bits.producerPC := dependenceTrain.bits.dependence.producer
+  io.dependenceToTP.bits.consumerPC := dependenceTrain.bits.dependence.consumer
+  dependenceTrain.ready := io.dependenceToTP.ready && !io.clear
 
   private def matches(pc: UInt): UInt = VecInit(entries.zipWithIndex.map { case (entry, index) =>
     rowsValid(index) && entry.dependence.producer === pc
@@ -127,22 +120,23 @@ private[prefetch] class LldpTable(pcBits: Int, contextBits: Int, offsetBits: Int
 
   private def increase(value: UInt): UInt = value + !value.andR
 
-  private val sample = train.io.deq.bits
+  private val sample = dependenceTrain.bits
   private val trainHits = matches(sample.dependence.producer)
   private val trainHit = trainHits.orR
   private val trainRow = Mux(trainHit, OHToUInt(trainHits),
     Mux(rowsValid.andR, replace.way, PriorityEncoder(~rowsValid)))
   private val trainOld = entries(trainRow)
+  private val trainConfidence = confidence(trainRow)
   private val sameConsumer = trainHit && trainOld.dependence.consumer === sample.dependence.consumer
   private val sameOffset = trainOld.dependence.descriptor.displacement === sample.dependence.descriptor.displacement
-  when(train.io.deq.fire) {
+  when(dependenceTrain.fire) {
     val entry = entries(trainRow)
     entry.dependence := sample.dependence
-    entry.producerConf := Mux(!trainHit, InitialProducerConfidence.U,
-      Mux(sameConsumer, trainOld.producerConf, increase(trainOld.producerConf)))
-    entry.consumerConf := Mux(sameConsumer, increase(trainOld.consumerConf), 1.U)
-    entry.offsetConf := Mux(!sameConsumer, 1.U,
-      Mux(sameOffset, increase(trainOld.offsetConf), trainOld.offsetConf - trainOld.offsetConf.orR))
+    trainConfidence.producerConf := Mux(!trainHit, InitialProducerConfidence.U,
+      Mux(sameConsumer, trainConfidence.producerConf, increase(trainConfidence.producerConf)))
+    trainConfidence.consumerConf := Mux(sameConsumer, increase(trainConfidence.consumerConf), 1.U)
+    trainConfidence.offsetConf := Mux(!sameConsumer, 1.U,
+      Mux(sameOffset, increase(trainConfidence.offsetConf), trainConfidence.offsetConf - trainConfidence.offsetConf.orR))
     when(!sameConsumer) {
       generation := generation + 1.U
       entry.generation := generation + 1.U
@@ -156,9 +150,10 @@ private[prefetch] class LldpTable(pcBits: Int, contextBits: Int, offsetBits: Int
   private val lookupHits = matches(lookup.pc)
   private val lookupRow = OHToUInt(lookupHits)
   private val lookupEntry = entries(lookupRow)
+  private val lookupConfidence = confidence(lookupRow)
   private val dataFits = (lookup.offset +& (1.U(8.W) << lookup.dataType.size)) <= (1 << offsetBits).U
   private val depthFits = lookup.source =/= LldpValueSource.Chain || !lookup.depth
-  io.hint.valid := io.lookup.valid && !io.clear && lookupHits.orR && lookupEntry.producerConf >= 2.U &&
+  io.hint.valid := io.lookup.valid && !io.clear && lookupHits.orR && lookupConfidence.producerConf >= 2.U &&
     dataFits && depthFits && !lookup.dataType.floating
   io.hint.bits.row := lookupRow
   io.hint.bits.generation := lookupEntry.generation
@@ -166,8 +161,8 @@ private[prefetch] class LldpTable(pcBits: Int, contextBits: Int, offsetBits: Int
   io.hint.bits.dataType := lookup.dataType
   io.hint.bits.offset := lookup.offset
   io.hint.bits.source := lookup.source
-  io.addressRule.valid := io.lookup.valid && !io.clear && lookupHits.orR && lookupEntry.producerConf >= 2.U &&
-    lookupEntry.consumerConf >= ConsumerThreshold.U && dataFits && depthFits
+  io.addressRule.valid := io.lookup.valid && !io.clear && lookupHits.orR && lookupConfidence.producerConf >= 2.U &&
+    lookupConfidence.consumerConf >= ConsumerThreshold.U && dataFits && depthFits
   io.addressRule.bits.consumer := lookupEntry.dependence.consumer
   io.addressRule.bits.dataType := lookupEntry.dependence.consumerType
   io.addressRule.bits.generation := lookupEntry.generation
@@ -178,8 +173,8 @@ private[prefetch] class LldpTable(pcBits: Int, contextBits: Int, offsetBits: Int
   io.addressTrainGeneration.bits := addressTrainEntry.generation
 
   private val lookupTouch = io.lookup.valid && lookupHits.orR && depthFits
-  when(train.io.deq.fire || lookupTouch) {
-    replace.access(Mux(train.io.deq.fire, trainRow, lookupRow))
+  when(dependenceTrain.fire || lookupTouch) {
+    replace.access(Mux(dependenceTrain.fire, trainRow, lookupRow))
   }
 
   private class ReplayOwner extends Bundle {
@@ -192,10 +187,11 @@ private[prefetch] class LldpTable(pcBits: Int, contextBits: Int, offsetBits: Int
   replay.io.clear := io.clear
   private val hint = io.returned.bits.hint
   private val returnedEntry = entries(hint.row)
-  private val isReplacing = train.io.deq.fire && !sameConsumer && trainRow === hint.row
+  private val returnedConfidence = confidence(hint.row)
+  private val isReplacing = dependenceTrain.fire && !sameConsumer && trainRow === hint.row
   private val current = rowsValid(hint.row) && returnedEntry.generation === hint.generation &&
     hint.context === io.context && !io.clear && !isReplacing
-  private val replayable = current && returnedEntry.consumerConf >= ConsumerThreshold.U && returnedEntry.offsetConf >= 3.U &&
+  private val replayable = current && returnedConfidence.consumerConf >= ConsumerThreshold.U && returnedConfidence.offsetConf >= 3.U &&
     returnedEntry.dependence.descriptor.length =/= 0.U && !hint.dataType.floating
   io.returned.ready := !replayable || replay.io.input.ready
   replay.io.input.valid := io.returned.valid && replayable

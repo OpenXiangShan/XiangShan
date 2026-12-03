@@ -25,7 +25,7 @@ import xiangshan.ExceptionNO._
 import xiangshan._
 import xiangshan.backend.fu.PMPRespBundle
 import xiangshan.cache._
-import xiangshan.mem.prefetch.LldpTrigger
+import xiangshan.mem.prefetch.lldp.LldpTrigger
 import xiangshan.mem.prefetch.temporal.{L1TemporalPrefetcher, TemporalOwner}
 import xiangshan.cache.mmu.{TlbCmd, TlbReq, TlbRequestIO, TlbResp}
 

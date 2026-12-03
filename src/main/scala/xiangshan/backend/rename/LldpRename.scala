@@ -7,7 +7,7 @@ import xiangshan._
 import xiangshan.backend.Bundles.DynInst
 import xiangshan.backend.fu.FuType
 import xiangshan.backend.rob.RobPtr
-import xiangshan.mem.prefetch.{LldpLoadInfo, LldpReplayOp, LldpReplayStep}
+import xiangshan.mem.prefetch.lldp.{LldpLoadInfo, LldpReplayOp, LldpReplayStep}
 
 private[rename] class LldpRename(implicit p: Parameters) extends XSModule {
   val io = IO(new Bundle {

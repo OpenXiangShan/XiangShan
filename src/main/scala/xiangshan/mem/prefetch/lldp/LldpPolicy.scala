@@ -1,4 +1,4 @@
-package xiangshan.mem.prefetch
+package xiangshan.mem.prefetch.lldp
 
 import chisel3.util.log2Ceil
 
@@ -14,7 +14,6 @@ private[prefetch] object LldpPolicy {
   val TranslationRetryBits = 6
 
   val TrainQueueDepth = 16
-  val RoleQueueDepth = 4
   val LaneQueueDepth = 2
   val CandidateQueueDepth = 16
   val ReturnQueueDepth = 4

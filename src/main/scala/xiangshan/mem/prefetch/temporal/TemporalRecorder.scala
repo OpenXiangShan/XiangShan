@@ -1,8 +1,9 @@
 package xiangshan.mem.prefetch.temporal
 
+import xiangshan.mem.prefetch.temporal.TemporalPolicy._
 import chisel3._
 import chisel3.util._
-import xiangshan.mem.prefetch.{PrefetchSRAM, PrefetchTableRead}
+import xiangshan.mem.prefetch.PrefetchSRAM
 
 private[prefetch] object TemporalAddress {
   val PcBits = 22
@@ -33,23 +34,23 @@ private[prefetch] class TemporalLine(lineBits: Int, aliasBits: Int) extends Bund
 
 private[prefetch] class TemporalPair(lineBits: Int, aliasBits: Int) extends Bundle {
   val pc = UInt(TemporalAddress.PcBits.W)
-  val roles = UInt(2.W)
-  val kind = UInt(2.W)
+  val roles = UInt(RoleBits.W)
+  val kind = UInt(KindBits.W)
   val base = new TemporalLine(lineBits, aliasBits)
   val target = new TemporalLine(lineBits, aliasBits)
 }
 
-private[prefetch] class TemporalRecord(lineBits: Int, aliasBits: Int, pcBits: Int)
+private[prefetch] class TemporalRecord(lineBits: Int, aliasBits: Int, inputPCBits: Int)
     extends Bundle {
-  val pc = UInt(pcBits.W)
-  val roles = UInt(2.W)
-  val kind = UInt(2.W)
+  val pc = UInt(inputPCBits.W)
+  val roles = UInt(RoleBits.W)
+  val kind = UInt(KindBits.W)
   val trigger = UInt(lineBits.W)
   val length = UInt(log2Ceil(TemporalAddress.RecordLength + 1).W)
   val targets = Vec(TemporalAddress.RecordLength, new TemporalLine(lineBits, aliasBits))
 }
 
-/** Train partial records in independent sets and hold completed records for Meta. */
+/** A pair reads the Recorder in s0, compares the row in s1 and commits in s2. */
 private[prefetch] class TemporalRecorder(sets: Int, lineBits: Int, aliasBits: Int)
     extends Module {
   import TemporalAddress._
@@ -58,113 +59,132 @@ private[prefetch] class TemporalRecorder(sets: Int, lineBits: Int, aliasBits: In
   private val setBits = log2Ceil(sets)
   require(setBits < PcBits)
   private val tagBits = PcBits - setBits
+  private val ways = 2
 
   val io = IO(new Bundle {
-    val pair = Flipped(Decoupled(new TemporalPair(lineBits, aliasBits)))
-    val probeSet = Input(UInt(setBits.W))
-    val partialTriggers = Output(Vec(2, Valid(UInt(triggerHashBits.W))))
-    val committedPair = Valid(UInt(PcBits.W))
-    val record = Decoupled(new TemporalRecord(lineBits, aliasBits, PcBits))
+    val pairFromTraining = Flipped(Decoupled(new TemporalPair(lineBits, aliasBits)))
+    val probeSetFromEngine = Input(UInt(setBits.W))
+    val partialTriggersToEngine = Output(Vec(ways, Valid(UInt(triggerHashBits.W))))
+    val committedPairToEngine = Valid(UInt(PcBits.W))
+    val recordToEngine = Decoupled(new TemporalRecord(lineBits, aliasBits, PcBits))
   })
 
-  private val rows = Module(new PrefetchSRAM(new TemporalRecord(lineBits, aliasBits, tagBits), sets, way = 2))
-  private val valid = RegInit(VecInit(Seq.fill(sets)(0.U(2.W))))
-  // Compact copies track only possible trigger addresses; the payload and
-  // replacement policy still use the SRAM row. Hash collisions only stall.
-  private val triggerTags = Reg(Vec(sets, Vec(2, UInt(triggerHashBits.W))))
-  for (way <- 0 until 2) {
-    io.partialTriggers(way).valid := valid(io.probeSet)(way)
-    io.partialTriggers(way).bits := triggerTags(io.probeSet)(way)
-  }
+  private val recorderTable = Module(new PrefetchSRAM(new TemporalRecord(lineBits, aliasBits, tagBits),
+    set = sets, way = ways))
+  private val valid = RegInit(VecInit(Seq.fill(sets)(0.U(ways.W))))
   private val victim = RegInit(VecInit(Seq.fill(sets)(false.B)))
 
-  private val readPipe = Module(new PrefetchTableRead(setBits,
-    Vec(2, new TemporalRecord(lineBits, aliasBits, tagBits))))
-  private val s1_valid = readPipe.io.result.valid
-  private val s0_pair = RegEnable(io.pair.bits, io.pair.fire)
-  private val s1_pair = RegEnable(s0_pair, readPipe.io.advance)
+  // The Engine sees compact trigger hashes for its ordering check.
+  private val triggerTags = Reg(Vec(sets, Vec(ways, UInt(triggerHashBits.W))))
+  for (way <- 0 until ways) {
+    io.partialTriggersToEngine(way).valid := valid(io.probeSetFromEngine)(way)
+    io.partialTriggersToEngine(way).bits := triggerTags(io.probeSetFromEngine)(way)
+  }
+
+  private val s1_ready = Wire(Bool())
+  private val s2_ready = Wire(Bool())
+  private val s0_sameSetPending = Wire(Bool())
+
+  // s0 accepts a pair with the SRAM read. An older write takes priority.
+  private val s0_pair = io.pairFromTraining.bits
+  private val s0_set = s0_pair.pc(setBits - 1, 0)
+  private val s0_eligible = s1_ready && !s0_sameSetPending
+  private val s0_valid = io.pairFromTraining.fire
+
+  recorderTable.io.r(io.pairFromTraining.valid && s0_eligible, s0_set)
+  io.pairFromTraining.ready := s0_eligible && recorderTable.io.r.req.ready
+
+  // s1 selects the way and checks each endpoint against the original record.
+  private val s1_nextValid = Wire(Bool())
+  private val s1_valid = RegNext(s1_nextValid, false.B)
+  private val s1_advance = s1_valid && s2_ready
+  private val s1_pair = RegEnable(s0_pair, s0_valid)
+  private val s1_set = RegEnable(s0_set, s0_valid)
+  private val s1_tag = s1_pair.pc(PcBits - 1, setBits)
+  private val s1_return = RegNext(s0_valid, false.B)
+  private val s1_savedRow = RegEnable(recorderTable.io.r.resp.data, s1_return && !s1_advance)
+  private val s1_row = Mux(s1_return, recorderTable.io.r.resp.data, s1_savedRow)
+  private val s1_hits = VecInit((0 until ways).map { way =>
+    valid(s1_set)(way) && s1_row(way).pc === s1_tag
+  })
+  private val s1_hit = s1_hits.asUInt.orR
+  private val s1_way = Mux(s1_hit, s1_hits(1), valid(s1_set)(0) && (!valid(s1_set)(1) || victim(s1_set)))
+  private val s1_previousRecord = s1_row(s1_way)
+  private val s1_addBase = !(0 until RecordLength).map { i =>
+    i.U < s1_previousRecord.length && s1_previousRecord.targets(i).line === s1_pair.base.line
+  }.reduce(_ || _)
+  private val s1_addTarget = !(0 until RecordLength).map { i =>
+    i.U < s1_previousRecord.length && s1_previousRecord.targets(i).line === s1_pair.target.line
+  }.reduce(_ || _)
+  private val s1_evict = !s1_hit && valid(s1_set)(s1_way) && s1_previousRecord.length >= MinimumRecordLength.U
+
+  s1_ready := !s1_valid || s1_advance
+  s1_nextValid := s0_valid || (s1_valid && !s1_advance)
+  when(s1_advance) { assert(PopCount(s1_hits) <= 1.U) }
+
+  // s2 appends the endpoints or starts a new record. Table state and the
+  // corresponding notification commit together after the receiver is ready.
   private val s2_nextValid = Wire(Bool())
   private val s2_valid = RegNext(s2_nextValid, false.B)
-  private val s2_ready = !s2_valid || io.record.ready
-  private val set = s1_pair.pc(setBits - 1, 0)
-  private val tag = s1_pair.pc(PcBits - 1, setBits)
+  private val s2_pair = RegEnable(s1_pair, s1_advance)
+  private val s2_set = RegEnable(s1_set, s1_advance)
+  private val s2_way = RegEnable(s1_way, s1_advance)
+  private val s2_hit = RegEnable(s1_hit, s1_advance)
+  private val s2_previousRecord = RegEnable(s1_previousRecord, s1_advance)
+  private val s2_addBase = RegEnable(s1_addBase, s1_advance)
+  private val s2_addTarget = RegEnable(s1_addTarget, s1_advance)
+  private val s2_evict = RegEnable(s1_evict, s1_advance)
+  private val s2_appendBase = s2_addBase && s2_previousRecord.length < RecordLength.U
+  private val s2_afterBase = s2_previousRecord.length + s2_appendBase
+  private val s2_appendTarget = s2_addTarget && s2_afterBase < RecordLength.U
+  private val s2_length = s2_afterBase + s2_appendTarget
+  private val s2_full = s2_length === RecordLength.U
+  private val s2_carry = s2_appendBase && !s2_appendTarget && s2_addTarget &&
+    s2_previousRecord.length === (RecordLength - 1).U
+  private val s2_appended = WireInit(s2_previousRecord)
+  private val s2_start = WireDefault(0.U.asTypeOf(s2_previousRecord))
+  private val s2_continuation = WireInit(s2_start)
+  private val s2_complete = s2_hit && s2_full
+  private val s2_emit = s2_evict || s2_complete
+  private val s2_retire = s2_valid && (!s2_emit || io.recordToEngine.ready)
 
-  rows.io.r(readPipe.io.port.valid, readPipe.io.port.bits)
-  readPipe.io.port.ready := rows.io.r.req.ready
-  readPipe.io.raw := rows.io.r.resp.data
-  private val read = readPipe.io.result.bits
-  io.record.valid := s2_valid
-
-  private val hits = VecInit((0 until 2).map { way =>
-    valid(set)(way) && read(way).pc === tag
-  })
-  private val hit = hits.asUInt.orR
-  private val way = Mux(hit, hits(1), valid(set)(0) && (!valid(set)(1) || victim(set)))
-  private val previousRecord = Mux(way, read(1), read(0))
-
-  private val addBase = !(0 until RecordLength).map { i =>
-    i.U < previousRecord.length && previousRecord.targets(i).line === s1_pair.base.line
-  }.reduce(_ || _)
-  private val addTarget = !(0 until RecordLength).map { i =>
-    i.U < previousRecord.length && previousRecord.targets(i).line === s1_pair.target.line
-  }.reduce(_ || _)
-  private val appendBase = addBase && previousRecord.length < RecordLength.U
-  private val afterBase = previousRecord.length + appendBase
-  private val appendTarget = addTarget && afterBase < RecordLength.U
-  private val full = afterBase + appendTarget === RecordLength.U
-  private val carry = appendBase && !appendTarget && addTarget && previousRecord.length === (RecordLength - 1).U
-
-  private val appended = WireInit(previousRecord)
-  appended.roles := previousRecord.roles | s1_pair.roles
-  appended.length := afterBase + appendTarget
+  s2_ready := !s2_valid || s2_retire
+  s2_nextValid := s1_advance || (s2_valid && !s2_retire)
+  s0_sameSetPending := (s1_valid && s1_set === s0_set) || (s2_valid && s2_set === s0_set)
+  s2_appended.roles := s2_previousRecord.roles | s2_pair.roles
+  s2_appended.length := s2_length
   for (i <- 0 until RecordLength) {
-    when(appendBase && previousRecord.length === i.U) {
-      appended.targets(i) := s1_pair.base
+    when(s2_appendBase && s2_previousRecord.length === i.U) {
+      s2_appended.targets(i) := s2_pair.base
     }
-    when(appendTarget && afterBase === i.U) {
-      appended.targets(i) := s1_pair.target
+    when(s2_appendTarget && s2_afterBase === i.U) {
+      s2_appended.targets(i) := s2_pair.target
     }
   }
 
-  private val start = WireDefault(0.U.asTypeOf(previousRecord))
-  start.pc := tag
-  start.roles := s1_pair.roles
-  start.kind := s1_pair.kind
-  start.trigger := s1_pair.base.line
-  start.length := 1.U
-  start.targets.head := s1_pair.target
+  s2_start.pc := s2_pair.pc(PcBits - 1, setBits)
+  s2_start.roles := s2_pair.roles
+  s2_start.kind := s2_pair.kind
+  s2_start.trigger := s2_pair.base.line
+  s2_start.length := 1.U
+  s2_start.targets.head := s2_pair.target
+  s2_continuation.roles := s2_appended.roles
+  s2_continuation.kind := s2_previousRecord.kind
 
-  private val continuation = WireInit(start)
-  continuation.roles := appended.roles
-  continuation.kind := previousRecord.kind
-  private val nextRecord = Mux(!hit, start, Mux(full && carry, continuation, appended))
-
-  private val evict = !hit && valid(set)(way) && previousRecord.length >= TemporalPolicy.MinimumRecordLength.U
-  private val complete = hit && full
-  private val s1_emit = evict || complete
-  private val s1_retire = s1_valid && (!s1_emit || s2_ready)
-  io.committedPair.valid := s1_retire && !s1_emit
-  io.committedPair.bits := s1_pair.pc
-  readPipe.io.request.valid := io.pair.valid
-  readPipe.io.request.bits := io.pair.bits.pc(setBits - 1, 0)
-  io.pair.ready := readPipe.io.request.ready
-  readPipe.io.fetch := true.B
-  readPipe.io.mayWrite := true.B
-  readPipe.io.result.ready := s1_retire
-  readPipe.io.write := s1_retire
-  s2_nextValid := (s1_retire && s1_emit) || (s2_valid && !io.record.ready)
-  rows.io.w(s1_retire, nextRecord, set, UIntToOH(way, 2))
-  when(s1_retire) {
-    assert(rows.io.w.req.fire)
-    assert(PopCount(hits) <= 1.U)
-    val selected = UIntToOH(way, 2)
-    valid(set) := Mux(!hit || !full || carry, valid(set) | selected, valid(set) & ~selected)
-    triggerTags(set)(way) := triggerHash(nextRecord.trigger)
-    victim(set) := !way
+  private val s2_nextRecord = Mux(!s2_hit, s2_start, Mux(s2_full && s2_carry, s2_continuation, s2_appended))
+  private val s2_selected = UIntToOH(s2_way, ways)
+  recorderTable.io.w(s2_retire, s2_nextRecord, s2_set, s2_selected)
+  when(s2_retire) {
+    assert(recorderTable.io.w.req.ready)
+    valid(s2_set) := Mux(s2_complete && !s2_carry, valid(s2_set) & ~s2_selected, valid(s2_set) | s2_selected)
+    triggerTags(s2_set)(s2_way) := triggerHash(s2_nextRecord.trigger)
+    victim(s2_set) := !s2_way
   }
-  private val finished = Mux(complete, appended, previousRecord)
-  private val result = Wire(chiselTypeOf(io.record.bits))
-  result := finished
-  result.pc := Cat(finished.pc, set)
-  io.record.bits := RegEnable(result, s1_retire && s1_emit)
+
+  private val s2_finished = Mux(s2_complete, s2_appended, s2_previousRecord)
+  io.recordToEngine.valid := s2_valid && s2_emit
+  io.recordToEngine.bits := s2_finished
+  io.recordToEngine.bits.pc := Cat(s2_finished.pc, s2_set)
+  io.committedPairToEngine.valid := s2_retire && !s2_emit
+  io.committedPairToEngine.bits := s2_pair.pc
 }

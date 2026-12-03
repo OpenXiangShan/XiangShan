@@ -1,5 +1,6 @@
-package xiangshan.mem.prefetch
+package xiangshan.mem.prefetch.lldp
 
+import xiangshan.mem.prefetch.PrefetchModule
 import chisel3._
 import chisel3.util._
 import org.chipsalliance.cde.config.Parameters
@@ -9,7 +10,7 @@ import xiangshan.backend.fu.PMPRespBundle
 import xiangshan.cache.MissTrackInvalidate
 import xiangshan.cache.mmu.{Pbmt, TlbCmd, TlbRequestIO}
 import xiangshan.mem.L1PrefetchReq
-import xiangshan.mem.prefetch.temporal.{L1TemporalLoad, L1TemporalPrefetcher, TemporalRole}
+import xiangshan.mem.prefetch.temporal.{L1TemporalLoad, L1TemporalPrefetcher}
 
 private[xiangshan] class L1LldpPrefetcher(implicit p: Parameters) extends PrefetchModule {
   import L1TemporalPrefetcher.ContextBits
@@ -29,7 +30,7 @@ private[xiangshan] class L1LldpPrefetcher(implicit p: Parameters) extends Prefet
     val invalidate = Flipped(Valid(new MissTrackInvalidate))
     val addressTrain = Flipped(Vec(LD_TRAIN_WIDTH, Valid(new LldpAddressTrain)))
     val redirect = Flipped(Valid(new Redirect))
-    val role = Decoupled(new TemporalRole(VAddrBits, ContextBits))
+    val dependenceToTP = Decoupled(new LldpDependencePCs(VAddrBits))
     val tlb = new TlbRequestIO(nRespDups = 2)
     val pmp = Flipped(new PMPRespBundle)
     val request = Decoupled(new L1PrefetchReq)
@@ -72,7 +73,7 @@ private[xiangshan] class L1LldpPrefetcher(implicit p: Parameters) extends Prefet
   table.io.train.valid := train.valid
   table.io.train.bits.dependence := train.bits
   train.ready := table.io.train.ready
-  io.role <> table.io.role
+  io.dependenceToTP <> table.io.dependenceToTP
 
   private val demands = VecInit(io.demand.map(_.valid))
   private val demandMisses = VecInit(io.demand.map(demand => demand.valid && demand.bits.load.missAccepted.get))
@@ -389,6 +390,7 @@ private[xiangshan] class L1LldpPrefetcher(implicit p: Parameters) extends Prefet
   }
 
   XSPerfAccumulate("lldp_dependence", table.io.train.fire)
+  XSPerfAccumulate("lldp_dependence_commit", io.dependenceToTP.fire)
   XSPerfAccumulate("lldp_hint", table.io.hint.valid)
   XSPerfAccumulate("lldp_refill_return", returned.io.enq.fire)
   XSPerfAccumulate("lldp_hit_return", hitReturns.io.enq.fire)

@@ -1,5 +1,6 @@
 package xiangshan.backend
 
+import xiangshan.mem.prefetch.lldp.LldpLoadInfo
 import org.chipsalliance.cde.config.Parameters
 import chisel3._
 import chisel3.util.BitPat.bitPatToUInt
@@ -249,7 +250,7 @@ object Bundles {
     // load inst will not be executed until ALL former store addr calcuated
     val loadWaitStrict  = Bool()
     val ssid            = UInt(SSIDWidth.W)
-    val lldpLoad = Option.when(hasL1Lldp)(Valid(new xiangshan.mem.prefetch.LldpLoadInfo))
+    val lldpLoad = Option.when(hasL1Lldp)(Valid(new xiangshan.mem.prefetch.lldp.LldpLoadInfo))
     // Todo
     val lqIdx = new LqPtr
     val sqIdx = new SqPtr
