@@ -861,25 +861,17 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
 
   io.load_merge_ready := req_valid && load_merge_window
 
-  // Generate vectorized secondary_ready and secondary_reject for parallel enqueue
-  // Each queryMQ request gets independent judgment
+  // Share each request's match and merge decisions across both query interfaces.
   for (i <- 0 until reqNum) {
-    val _signals = computeMatchSignals(req, io.queryME(i).req.bits)
-    io.secondary_ready(i) := should_merge(_signals, io.queryME(i).req.bits) && req_valid
-    io.secondary_reject(i) := should_reject(_signals, io.queryME(i).req.bits)
-  }
+    val signals = signals_vec(i)
+    val newReq = io.queryME(i).req.bits
+    io.secondary_ready(i) := should_merge(signals, newReq) && req_valid
+    io.secondary_reject(i) := should_reject(signals, newReq)
 
-  // For backward compatibility with io.req (single-port path)
-  // Use queryME(0) to maintain compatibility
-  // Note: io.secondary_ready(0) is already set by the loop above
-
-  // generate primary_ready & secondary_(ready | reject) for each miss request
-  for (i <- 0 until reqNum) {
     io.queryME(i).primary_ready := io.primary_ready
-    val _signals = computeMatchSignals(req, io.queryME(i).req.bits)
-    io.queryME(i).secondary_ready  := should_merge(_signals, io.queryME(i).req.bits) && req_valid
-    io.queryME(i).secondary_reject := should_reject(_signals, io.queryME(i).req.bits)
-    io.queryME(i).block_match := _signals.block_match && req_valid
+    io.queryME(i).secondary_ready := io.secondary_ready(i)
+    io.queryME(i).secondary_reject := io.secondary_reject(i)
+    io.queryME(i).block_match := signals.block_match && req_valid
   }
 
   // should not allocate, merge or reject at the same time
@@ -1211,11 +1203,6 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   // secondary_ready_vec(i)(e) = entry e can merge request i
   val secondary_ready_vec = (0 until reqNum).map { i =>
     entries.map(_.io.secondary_ready(i))
-  }
-
-  // secondary_reject_vec(i)(e) = entry e will reject request i
-  val secondary_reject_vec = (0 until reqNum).map { i =>
-    entries.map(_.io.secondary_reject(i))
   }
 
   val match_with_entries = (0 until reqNum).map { i =>
@@ -1809,22 +1796,20 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   io.prefetch_stat.pf_source := io.queryMQ(0).req.bits.pf_source
   io.prefetch_stat.load_miss := PopCount((0 until reqNum).map(j => query_fire(j) && io.queryMQ(j).req.bits.isFromLoad))
 
-  // compute all miss_req hit prefetch_req or not
-  val prefetch_hit_in_reg_vec = Wire(Vec(reqNum, Bool()))
-  val prefetch_hit_in_mshr_vec = Wire(Vec(reqNum, Bool()))
+  // Demand hits on prefetch owners in pipe_reg or MissEntries.
   val prefetch_pipe_reg = parallel_pipe_regs.head
-  for(i <- 0 until reqNum) {
+  val prefetch_hit_vec = (0 until reqNum).map { i =>
     val prefetch_pipe_match = computeMatchSignals(prefetch_pipe_reg.req, io.queryMQ(i).req.bits)
     val hit_in_reg = io.queryMQ(i).req.valid && prefetch_pipe_reg.alloc && prefetch_pipe_match.block_match &&
                      prefetch_pipe_reg.req.isFromPrefetch && !io.queryMQ(i).req.bits.isFromPrefetch
-    prefetch_hit_in_reg_vec(i) := hit_in_reg
-    prefetch_hit_in_mshr_vec(i) := io.queryMQ(i).req.valid && !io.queryMQ(i).req.bits.isFromPrefetch && Cat(entries.map(_.io.prefetch_info.hit_prefetch(i))).orR
+    val hit_in_mshr = Cat(entries.map(_.io.prefetch_info.hit_prefetch(i))).orR
     io.prefetch_stat.hit_pf_in_mshr_source(i) := ParallelMux(
       Seq(hit_in_reg) ++ entries.map(_.io.prefetch_info.hit_prefetch(i)),
       Seq(prefetch_pipe_reg.req.pf_source) ++ entries.map(_.io.prefetch_info.hit_pf_source)
     )
+    hit_in_reg || hit_in_mshr
   }
-  io.prefetch_stat.hit_pf_in_mshr := prefetch_hit_in_reg_vec.asUInt | prefetch_hit_in_mshr_vec.asUInt
+  io.prefetch_stat.hit_pf_in_mshr := VecInit(prefetch_hit_vec).asUInt
 
   // Port 0 follows loads only for a MainPipe hardware prefetch.
   private def mergeLeaders(valid: Seq[Bool], canMergeInto: Seq[Seq[Bool]]): Seq[UInt] = {
