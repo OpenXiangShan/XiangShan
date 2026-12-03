@@ -55,19 +55,6 @@ private[prefetch] class LLDPTable(inputPCBits: Int, offsetBits: Int = 6, rows: I
       val depth = Bool()
     }))
     val hint = Valid(new LLDPValueHint(rowBits, generationBits, offsetBits))
-    // LLDPT uses the rule to look up a physical-address prediction.
-    val addressRule = Valid(new Bundle {
-      val consumer = UInt(inputPCBits.W)
-      val dataType = new LLDPDataType
-      val generation = UInt(generationBits.W)
-    })
-    // LLDPT address training checks that the producer/consumer rule still
-    // exists and tags its sample with the returned rule generation.
-    val addressTrainKey = Input(new Bundle {
-      val producer = UInt(inputPCBits.W)
-      val consumer = UInt(inputPCBits.W)
-    })
-    val addressTrainGeneration = Valid(UInt(generationBits.W))
     val returned = Flipped(Decoupled(new Bundle {
       val hint = new LLDPValueHint(rowBits, generationBits, offsetBits)
       val bytes = UInt(64.W)
@@ -153,16 +140,6 @@ private[prefetch] class LLDPTable(inputPCBits: Int, offsetBits: Int = 6, rows: I
   io.hint.bits.dataType := lookup.dataType
   io.hint.bits.offset := lookup.offset
   io.hint.bits.source := lookup.source
-  io.addressRule.valid := io.lookup.valid && lookupHits.orR && lookupConfidence.producerConf >= producerThreshold.U &&
-    lookupConfidence.consumerConf >= consumerThreshold.U && dataFits && depthFits
-  io.addressRule.bits.consumer := lookupEntry.dependence.consumer
-  io.addressRule.bits.dataType := lookupEntry.dependence.consumerType
-  io.addressRule.bits.generation := lookupEntry.generation
-  private val addressTrainHits = matches(io.addressTrainKey.producer)
-  private val addressTrainEntry = entries(OHToUInt(addressTrainHits))
-  io.addressTrainGeneration.valid := addressTrainHits.orR &&
-    addressTrainEntry.dependence.consumer === io.addressTrainKey.consumer
-  io.addressTrainGeneration.bits := addressTrainEntry.generation
 
   private val lookupTouch = io.lookup.valid && lookupHits.orR && depthFits
   when(dependenceTrain.fire || lookupTouch) {

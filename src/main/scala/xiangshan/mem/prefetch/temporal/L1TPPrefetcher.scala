@@ -14,10 +14,10 @@ import xiangshan.mem.prefetch.lldp.LLDPDependencePCs
 import xiangshan.mem.prefetch.{PrefetchBundle, PrefetchModule, PrefetcherParams}
 
 case class L1TPParams(
-  samplerSets: Int = 128,
-  samplerWays: Int = 16,
-  recorderSets: Int = 128,
-  confWays: Int = 8
+  samplerSets: Int = 32,
+  samplerWays: Int = 8,
+  recorderSets: Int = 16,
+  confWays: Int = 4
 ) extends PrefetcherParams {
   override def name: String = "L1Temporal"
 }
@@ -32,7 +32,6 @@ class L1TPLoad(implicit p: Parameters) extends PrefetchBundle {
   val kind = UInt(kindBits.W)
   val mshr = Option.when(hasL1LLDP)(UInt(log2Up(cfg.nMissEntries).W))
   val missAccepted = Option.when(hasL1LLDP)(Bool())
-  val way = Option.when(hasL1LLDP)(UInt(nWays.W))
 }
 
 class L1TPPrefetcher(params: L1TPParams)(implicit p: Parameters) extends PrefetchModule {

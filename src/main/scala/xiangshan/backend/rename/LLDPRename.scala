@@ -7,7 +7,6 @@ import xiangshan._
 import xiangshan.backend.Bundles.RenameOutUop
 import xiangshan.backend.fu.FuType
 import xiangshan.backend.rob.RobPtr
-import xiangshan.mem.LqPtr
 import xiangshan.mem.prefetch.lldp.{LLDPLoadInfo, LLDPReplayOp, LLDPReplayStep}
 
 private[rename] class LLDPRename(implicit p: Parameters) extends XSModule {
@@ -23,8 +22,6 @@ private[rename] class LLDPRename(implicit p: Parameters) extends XSModule {
   private class Definition extends Bundle {
     val valid = Bool()
     val pc = UInt(VAddrBits.W)
-    val robIdx = new RobPtr
-    val lqIdx = new LqPtr
     val writer = new RobPtr
     val length = UInt(2.W)
     val steps = Vec(2, new LLDPReplayStep)
@@ -102,8 +99,6 @@ private[rename] class LLDPRename(implicit p: Parameters) extends XSModule {
     }
     when(scalarLoad) {
       definition.pc := in.bits.pc
-      definition.robIdx := uop.robIdx
-      definition.lqIdx := uop.lsqIdxStart.lqIdx
       definition.length := Mux(uop.fpWen, 0.U, 1.U)
       definition.steps := 0.U.asTypeOf(definition.steps)
     }
@@ -128,7 +123,5 @@ private[rename] class LLDPRename(implicit p: Parameters) extends XSModule {
     info.bits.producer.bits.descriptor.length := base.length
     info.bits.producer.bits.descriptor.steps := base.steps
     info.bits.producer.bits.descriptor.displacement := uop.imm(11, 0).asSInt
-    info.bits.producerRobIdx := base.robIdx
-    info.bits.producerLqIdx := base.lqIdx
   }
 }

@@ -982,7 +982,6 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
     result.bits.allocated := io.miss_resp.allocated
     result.bits.merged := prefetchMerged
     result.bits.paddr := s2_req.addr
-    result.bits.vaddr := s2_req.vaddr
   }
 
   io.wbq_conflict_check.valid := s2_valid && s2_can_go_to_mq
@@ -1131,8 +1130,6 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
     refill.bits.chainHit.bits := s3_req.triggerForLLDP.get.bits
     refill.bits.mshr := s3_req.miss_id
     refill.bits.paddr := s3_req.addr
-    refill.bits.vaddr := s3_req.vaddr
-    refill.bits.way := s3_way_en
     refill.bits.data := s3_data_words.asUInt
     refill.bits.readable := io.misstrack_install.valid
   }

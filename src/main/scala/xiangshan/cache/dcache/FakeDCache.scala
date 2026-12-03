@@ -28,7 +28,6 @@ class FakeDCache()(implicit p: Parameters) extends XSModule with HasDCacheParame
   io := DontCare
   io.refillForLLDP.foreach(_.valid := false.B)
   io.prefetchForLLDP.foreach(_.valid := false.B)
-  io.invalidateForLLDP.foreach(_.valid := false.B)
   io.temporalFeedback.foreach(_.valid := false.B)
   // to LoadUnit
   for (i <- 0 until LoadPipelineWidth) {

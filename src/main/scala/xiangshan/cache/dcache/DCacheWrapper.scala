@@ -884,7 +884,6 @@ class DCacheIO(implicit p: Parameters) extends DCacheBundle {
   val prefetch_req = Flipped(DecoupledIO(new L1PrefetchReq))
   val refillForLLDP = Option.when(hasL1LLDP)(Valid(new LLDPRefill))
   val prefetchForLLDP = Option.when(hasL1LLDP)(Valid(new LLDPPrefetchResult))
-  val invalidateForLLDP = Option.when(hasL1LLDP)(Valid(new MissTrackInvalidate))
   val prefetchFlush = Option.when(hasL1TP || hasL1LLDP)(Input(Bool()))
   val temporalFeedback = Option.when(hasL1TP)(Decoupled(new TPFeedback))
 }
@@ -1161,13 +1160,6 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
   mainPipe.io.prefetchFlush.foreach(_ := io.prefetchFlush.get)
   io.refillForLLDP.foreach(_ := mainPipe.io.refillForLLDP.get)
   io.prefetchForLLDP.foreach(_ := mainPipe.io.prefetchForLLDP.get)
-  io.invalidateForLLDP.foreach { invalidate =>
-    val tag = mainPipe.io.tag_write
-    val meta = mainPipe.io.meta_write
-    invalidate.valid := tag.fire || (meta.fire && !meta.bits.meta.coh.isValid())
-    invalidate.bits.idx := meta.bits.idx
-    invalidate.bits.way := meta.bits.way_en
-  }
 
   // l1 dcache controller
   outer.cacheCtrlOpt.foreach {

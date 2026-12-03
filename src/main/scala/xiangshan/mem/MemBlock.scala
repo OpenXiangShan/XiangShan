@@ -825,10 +825,6 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     val issued = RegInit(VecInit.fill(VirtualLoadQueueSize)(false.B))
     val owner = Reg(Vec(VirtualLoadQueueSize, new RobPtr))
     val info = Reg(Vec(VirtualLoadQueueSize, new LLDPLoadInfo))
-    val addressValid = RegInit(VecInit.fill(VirtualLoadQueueSize)(false.B))
-    val addresses = Reg(Vec(VirtualLoadQueueSize, UInt(PAddrBits.W)))
-    val pairObserved = RegInit(VecInit.fill(VirtualLoadQueueSize)(false.B))
-    lldp.redirect := redirect
     val flush = prefetcher.io.translationFlush.get
     val enq = io.ooo_to_mem.enqLsq
     for (i <- enq.req.indices) {
@@ -840,8 +836,6 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
         issued(slot) := false.B
         owner(slot) := uop.robIdx
         info(slot) := uop.loadForLLDP.get.bits
-        addressValid(slot) := false.B
-        pairObserved(slot) := false.B
       }
     }
     for (i <- issueLda.indices) {
@@ -862,25 +856,6 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
       lldp.demand(i).valid := acceptedLoad
       lldp.demand(i).bits.load := load.bits
       lldp.demand(i).bits.info := info(loadSlot)
-      when(acceptedLoad && !addressValid(loadSlot)) {
-        addresses(loadSlot) := load.bits.paddr
-        addressValid(loadSlot) := true.B
-      }
-      val dependence = info(loadSlot)
-      val producerSlot = dependence.producerLqIdx.value
-      val pair = lldp.addressTrain(i)
-      pair.valid := acceptedLoad && dependence.producer.valid && addressValid(producerSlot) &&
-        owner(producerSlot).isSameSlot(dependence.producerRobIdx) && !pairObserved(loadSlot) &&
-        !dependence.producerRobIdx.needFlush(redirect)
-      pair.bits.producer := dependence.producer.bits.producer
-      pair.bits.consumer := dependence.producer.bits.consumer
-      pair.bits.producerAddress := addresses(producerSlot)
-      pair.bits.consumerAddress := load.bits.paddr
-      pair.bits.consumerVaddr := load.bits.vaddr
-      pair.bits.robIdx := load.bits.robIdx
-      when(pair.valid) {
-        pairObserved(loadSlot) := true.B
-      }
       val spatialTrigger = prefetcher.io.trainSource.s3_load(i).bits.triggerForLLDP.get
       spatialTrigger.valid := load.valid && present &&
         newLoadUnits(i).io.prefetchTrain.bits.robIdx.isSameSlot(load.bits.robIdx) &&
@@ -890,8 +865,6 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
       spatialTrigger.bits.dataType := info(loadSlot).dataType
       spatialTrigger.bits.source := LLDPValueSource.Spatial.asUInt
       spatialTrigger.bits.depth := false.B
-      spatialTrigger.bits.addressRef.valid := false.B
-      spatialTrigger.bits.addressRef.bits := DontCare
       prefetcher.io.temporal.foreach { temporal =>
         temporal.load(i).bits.kind := Mux(present, info(loadSlot).dataType.floating.asUInt, 2.U)
       }
@@ -899,12 +872,9 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     when(flush) {
       valid.foreach(_ := false.B)
       issued.foreach(_ := false.B)
-      addressValid.foreach(_ := false.B)
-      pairObserved.foreach(_ := false.B)
     }
     lldp.refill := dcache.io.refillForLLDP.get
     lldp.prefetch := dcache.io.prefetchForLLDP.get
-    lldp.invalidate := dcache.io.invalidateForLLDP.get
   }
   prefetcher.io.trainSource.s3_ptrChasing := newLoadUnits.map(_ => false.B) // TODO: remove ptr chasing logic in prefetcher
   prefetcher.io.trainSource.s1_storeFireHint := storeUnits.map(_.io.prefetchTrainHintS1)

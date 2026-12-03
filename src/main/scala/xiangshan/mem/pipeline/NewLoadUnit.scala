@@ -1252,7 +1252,6 @@ class LoadUnitS2(param: ExeUnitParams)(
     load.bits.kind := 2.U
     load.bits.mshr.foreach(_ := io.dcacheResp.bits.mshr_id)
     load.bits.missAccepted.foreach(_ := io.dcacheResp.bits.handled && io.dcacheResp.bits.miss)
-    load.bits.way.foreach(_ := io.dcacheResp.bits.replayCarry.real_way_en)
   }
 
   io.debugInfo.isBankConflict := pipeIn.valid && !kill && cause(C_BC)

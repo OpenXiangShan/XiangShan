@@ -10,9 +10,9 @@ import xiangshan._
 import xiangshan.backend.Bundles.DynInst
 import xiangshan.backend.fu.{FuType, PMPRespBundle}
 import xiangshan.cache.mmu._
-import xiangshan.cache.{HasDCacheParameters, LoadPfDbBundle, MissTrackInvalidate}
+import xiangshan.cache.{HasDCacheParameters, LoadPfDbBundle}
 import xiangshan.mem._
-import xiangshan.mem.prefetch.lldp.{L1LLDPParams, L1LLDPPrefetcher, LLDPAddressTrain, LLDPDependence, LLDPLoadInfo, LLDPPrefetchResult, LLDPRefill}
+import xiangshan.mem.prefetch.lldp.{L1LLDPParams, L1LLDPPrefetcher, LLDPDependence, LLDPLoadInfo, LLDPPrefetchResult, LLDPRefill}
 import xiangshan.mem.prefetch.temporal.{L1TPLoad, L1TPParams, L1TPPrefetcher, TPFeedback}
 import xiangshan.mem.trace._
 
@@ -115,9 +115,6 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
       }))
       val refill = Valid(new LLDPRefill)
       val prefetch = Valid(new LLDPPrefetchResult)
-      val invalidate = Valid(new MissTrackInvalidate)
-      val addressTrain = Vec(LD_TRAIN_WIDTH, Valid(new LLDPAddressTrain))
-      val redirect = Valid(new Redirect)
     }))
     // tlb
     val tlb_req = Vec(prefetcherNum, new TlbRequestIO(nRespDups = 2))
@@ -359,9 +356,6 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
     module.io.demand := source.demand
     module.io.refill := source.refill
     module.io.prefetch := source.prefetch
-    module.io.invalidate := source.invalidate
-    module.io.addressTrain := source.addressTrain
-    module.io.redirect := source.redirect
     module.io.dependenceToTP.ready := true.B
     io.tlb_req(indexForLLDP) <> module.io.tlb
     module.io.pmp := io.pmp_resp(indexForLLDP)
