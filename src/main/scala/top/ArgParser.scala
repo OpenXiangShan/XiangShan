@@ -38,7 +38,7 @@ object ArgParser {
       |--version                  print version info
       |--config <ConfigClassName>
       |--num-cores <Int>
-      |--chi-qos <0-15>           CHI request QoS (default: 14)
+      |--chi-qos <0-14>           CHI request QoS (default: 14)
       |--hartidbits <Int>
       |--with-dramsim3
       |--fpga-platform
