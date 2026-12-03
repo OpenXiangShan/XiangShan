@@ -110,76 +110,40 @@ class VecReplayInfo(implicit p: Parameters) extends XSBundle with HasVLSUParamet
   val mask = UInt((VLEN/8).W)
 }
 
-class AgeDetector(numEntries: Int, numEnq: Int, regOut: Boolean = true)(implicit p: Parameters) extends XSModule {
+class AgeDetector(numEntries: Int)(implicit p: Parameters) extends XSModule {
   val io = IO(new Bundle {
-    // NOTE: deq and enq may come at the same cycle.
-    val enq = Vec(numEnq, Input(UInt(numEntries.W)))
-    val deq = Input(UInt(numEntries.W))
+    val enq = Input(UInt(numEntries.W))
+    // Includes the incoming pointer for entries allocated in this cycle.
+    val lqIdx = Input(Vec(numEntries, new LqPtr))
     val ready = Input(UInt(numEntries.W))
     val out = Output(UInt(numEntries.W))
   })
 
-  // age(i)(j): entry i enters queue before entry j
-  val age = Seq.fill(numEntries)(Seq.fill(numEntries)(RegInit(false.B)))
-  val nextAge = Seq.fill(numEntries)(Seq.fill(numEntries)(Wire(Bool())))
-
-  // to reduce reg usage, only use upper matrix
-  def get_age(row: Int, col: Int): Bool = if (row <= col) age(row)(col) else !age(col)(row)
-  def get_next_age(row: Int, col: Int): Bool = if (row <= col) nextAge(row)(col) else !nextAge(col)(row)
-  def isFlushed(i: Int): Bool = io.deq(i)
-  def isEnqueued(i: Int, numPorts: Int = -1): Bool = {
-    val takePorts = if (numPorts == -1) io.enq.length else numPorts
-    takePorts match {
-      case 0 => false.B
-      case 1 => io.enq.head(i) && !isFlushed(i)
-      case n => VecInit(io.enq.take(n).map(_(i))).asUInt.orR && !isFlushed(i)
+  // Only store the upper triangle. Invalid entries are excluded by ready, so release
+  // needs no matrix update; allocation refreshes every relation involving the new owner.
+  val age = Seq.tabulate(numEntries)(i => Seq.fill(numEntries - i - 1)(RegInit(false.B)))
+  for (i <- 0 until numEntries; j <- i + 1 until numEntries) {
+    when (io.enq(i) || io.enq(j)) {
+      // Equal pointers have equal request age; break ties by physical entry index.
+      age(i)(j - i - 1) := (io.lqIdx(i) < io.lqIdx(j)) || io.lqIdx(i) === io.lqIdx(j)
     }
   }
-
-  for ((row, i) <- nextAge.zipWithIndex) {
-    val thisValid = get_age(i, i) || isEnqueued(i)
-    for ((elem, j) <- row.zipWithIndex) {
-      when (isFlushed(i)) {
-        // (1) when entry i is flushed or dequeues, set row(i) to false.B
-        elem := false.B
-      }.elsewhen (isFlushed(j)) {
-        // (2) when entry j is flushed or dequeues, set column(j) to validVec
-        elem := thisValid
-      }.elsewhen (isEnqueued(i)) {
-        // (3) when entry i enqueues from port k,
-        // (3.1) if entry j enqueues from previous ports, set to false
-        // (3.2) otherwise, set to true if and only of entry j is invalid
-        // overall: !jEnqFromPreviousPorts && !jIsValid
-        val sel = io.enq.map(_(i))
-        val result = (0 until numEnq).map(k => isEnqueued(j, k))
-        // why ParallelMux: sel must be one-hot since enq is one-hot
-        elem := !get_age(j, j) && !ParallelMux(sel, result)
-      }.otherwise {
-        // default: unchanged
-        elem := get_age(i, j)
-      }
-      age(i)(j) := elem
-    }
+  def isOlder(i: Int, j: Int): Bool = {
+    if (i < j) age(i)(j - i - 1) else if (i == j) true.B else !age(j)(i - j - 1)
   }
-
-  def getOldest(get: (Int, Int) => Bool): UInt = {
-    VecInit((0 until numEntries).map(i => {
-      io.ready(i) & VecInit((0 until numEntries).map(j => if (i != j) !io.ready(j) || get(i, j) else true.B)).asUInt.andR
-    })).asUInt
-  }
-  val best = getOldest(get_age)
-  val nextBest = getOldest(get_next_age)
-
-  io.out := (if (regOut) best else nextBest)
+  io.out := VecInit((0 until numEntries).map(i => {
+    io.ready(i) && VecInit((0 until numEntries).map(j => !io.ready(j) || isOlder(i, j))).asUInt.andR
+  })).asUInt
+  assert(PopCount(io.out) === io.ready.orR.asUInt, "LRQ age selection must select exactly one ready entry")
 }
 
 object AgeDetector {
-  def apply(numEntries: Int, enq: Vec[UInt], deq: UInt, ready: UInt)(implicit p: Parameters): Valid[UInt] = {
-    val age = Module(new AgeDetector(numEntries, enq.length, regOut = true))
+  def apply(enq: UInt, lqIdx: Vec[LqPtr], ready: UInt)(implicit p: Parameters): Valid[UInt] = {
+    val age = Module(new AgeDetector(lqIdx.length))
     age.io.enq := enq
-    age.io.deq := deq
+    age.io.lqIdx := lqIdx
     age.io.ready:= ready
-    val out = Wire(Valid(UInt(deq.getWidth.W)))
+    val out = Wire(Valid(UInt(lqIdx.length.W)))
     out.valid := age.io.out.orR
     out.bits := age.io.out
     out
@@ -627,10 +591,6 @@ class LoadQueueReplay(implicit p: Parameters) extends XSModule
     VecInit((0 until LoadQueueReplaySize / LoadPipelineWidth).map(i => { input(LoadPipelineWidth * i + rem) })).asUInt
   }
 
-  def getRemSeq(input: Seq[Seq[Bool]])(rem: Int) = {
-    (0 until LoadQueueReplaySize / LoadPipelineWidth).map(i => { input(LoadPipelineWidth * i + rem) })
-  }
-
   // stage 0: select entries
   val s0_oldestSel = Wire(Vec(LoadPipelineWidth, Valid(UInt(LoadQueueReplaySize.W))))
   val s1_can_go = Wire(Vec(LoadPipelineWidth, Bool()))
@@ -638,18 +598,17 @@ class LoadQueueReplay(implicit p: Parameters) extends XSModule
 
   // generate mask
   val needCancel = Wire(Vec(LoadQueueReplaySize, Bool()))
-  // Establish age at physical S0 allocation; pending entries remain ineligible for replay.
+  // Compare the incoming pointers before the uop registers update, including
+  // simultaneous allocations whose port order differs from program order.
   val s0_loadEnqFireMask = newAlloc.zip(io.allocIndex).map { case (allocate, index) =>
     Mux(allocate, UIntToOH(index, LoadQueueReplaySize), 0.U)
   }
-  val s0_remLoadEnqFireVec = s0_loadEnqFireMask.map(x => VecInit((0 until LoadPipelineWidth).map(rem => getRemBits(x)(rem))))
-  val s0_remEnqSelVec = Seq.tabulate(LoadPipelineWidth)(w => VecInit(s0_remLoadEnqFireVec.map(x => x(w))))
-
-  // generate free mask
-  val s0_loadFreeSelMask = GatedRegNext(releaseMaskVec.asUInt)
-  XSError((s0_loadEnqFireMask.reduce(_ | _) & s0_loadFreeSelMask).orR,
-    "LRQ entry reused before age cleanup")
-  val s0_remFreeSelVec = VecInit(Seq.tabulate(LoadPipelineWidth)(rem => getRemBits(s0_loadFreeSelMask)(rem)))
+  val s0_loadEnqMask = s0_loadEnqFireMask.reduce(_ | _)
+  val s0_ageLqIdx = Wire(Vec(LoadQueueReplaySize, new LqPtr))
+  for (i <- 0 until LoadQueueReplaySize) {
+    val enqHit = s0_loadEnqFireMask.map(_(i))
+    s0_ageLqIdx(i) := Mux(enqHit.reduce(_ || _), Mux1H(enqHit, io.alloc.map(_.bits.lqIdx)), uop(i).lqIdx)
+  }
 
   // Replay follows the LQ head even when it advances before the ROB head retires.
   val oldestLoadMatch = VecInit(uop.map(_.lqIdx === io.ldWbPtr))
@@ -669,54 +628,19 @@ class LoadQueueReplay(implicit p: Parameters) extends XSModule
     }
   })
 
-  // generate replay mask
-  // replay select priority is given as follow
-  // 1. higher priority load (C_DM / C_FF / C_UNCACHE, including C_DM unblocked by last-cycle L2 hint)
-  // 2. lower priority load
-  val s0_loadHigherPriorityReplaySelMask = VecInit((0 until LoadQueueReplaySize).map(i => {
-    val hasHigherPriority = cause(i)(LoadReplayCauses.C_DM) || cause(i)(LoadReplayCauses.C_FF) || cause(i)(LoadReplayCauses.C_UNCACHE)
-    replayEligible(i) && !blocking(i) && hasHigherPriority
-  })).asUInt // use uint instead vec to reduce verilog lines
-  val s0_remLoadHigherPriorityReplaySelMask = VecInit((0 until LoadPipelineWidth).map(rem => getRemBits(s0_loadHigherPriorityReplaySelMask)(rem)))
-  val s0_loadLowerPriorityReplaySelMask = VecInit((0 until LoadQueueReplaySize).map(i => {
-    val hasLowerPriority = !cause(i)(LoadReplayCauses.C_DM) && !cause(i)(LoadReplayCauses.C_FF) && !cause(i)(LoadReplayCauses.C_UNCACHE)
-    replayEligible(i) && !blocking(i) && hasLowerPriority
-  })).asUInt | s0_tlbHintWakeMask // use uint instead vec to reduce verilog lines
-  val s0_remLoadLowerPriorityReplaySelMask = VecInit((0 until LoadPipelineWidth).map(rem => getRemBits(s0_loadLowerPriorityReplaySelMask)(rem)))
-  val s0_loadNormalReplaySelMask = s0_loadLowerPriorityReplaySelMask | s0_loadHigherPriorityReplaySelMask
-  val s0_remPriorityReplaySelVec = VecInit((0 until LoadPipelineWidth).map(rem => {
-        Mux(ParallelORR(s0_remLoadHigherPriorityReplaySelMask(rem)), s0_remLoadHigherPriorityReplaySelMask(rem), s0_remLoadLowerPriorityReplaySelMask(rem))
-      }))
-  /******************************************************************************************************
-   * WARNING: Make sure that OldestSelectStride must less than or equal stages of load pipeline.        *
-   ******************************************************************************************************
-   */
-  val OldestSelectStride = 4
-  val oldestPtrExt = (0 until OldestSelectStride).map(i => io.ldWbPtr + i.U)
-  val s0_oldestMatchMaskVec = (0 until LoadQueueReplaySize).map(i => (0 until OldestSelectStride).map(j => s0_loadNormalReplaySelMask(i) && uop(i).lqIdx === oldestPtrExt(j)))
-  val s0_remOldestMatchMaskVec = (0 until LoadPipelineWidth).map(rem => getRemSeq(s0_oldestMatchMaskVec.map(_.take(1)))(rem))
-  val s0_remOlderMatchMaskVec = (0 until LoadPipelineWidth).map(rem => getRemSeq(s0_oldestMatchMaskVec.map(_.drop(1)))(rem))
-  val s0_remOldestMatchMask = (0 until LoadPipelineWidth).map(rem => VecInit(s0_remOldestMatchMaskVec(rem).map(_.head)).asUInt)
-  val s0_remOlderMatchMask = (0 until LoadPipelineWidth).map(rem => VecInit(s0_remOlderMatchMaskVec(rem).map(VecInit(_).asUInt.orR)).asUInt)
-  val s0_remOldestMatch = s0_remOldestMatchMask.map(ParallelORR(_))
-  val s0_remOldestSelVec = (0 until LoadPipelineWidth).map(rem =>
-    Mux(s0_remOldestMatch(rem), s0_remOldestMatchMask(rem), s0_remOlderMatchMask(rem))
-  )
+  // All ready causes compete by request age; retain same-cycle TLB hint eligibility.
+  val s0_loadReplaySelMask = VecInit((0 until LoadQueueReplaySize).map(i => {
+    replayEligible(i) && !blocking(i)
+  })).asUInt | s0_tlbHintWakeMask
+  val s0_remReplaySelVec = VecInit((0 until LoadPipelineWidth).map(rem => getRemBits(s0_loadReplaySelMask)(rem)))
 
   // select oldest logic
   s0_oldestSel := VecInit((0 until LoadPipelineWidth).map(rport => {
-    // select enqueue earlest inst
-    val ageOldest = AgeDetector(LoadQueueReplaySize / LoadPipelineWidth, s0_remEnqSelVec(rport), s0_remFreeSelVec(rport), s0_remPriorityReplaySelVec(rport))
-    assert(!(ageOldest.valid && PopCount(ageOldest.bits) > 1.U), "oldest index must be one-hot!")
-    val ageOldestValid = ageOldest.valid
-    val ageOldestIndexOH = ageOldest.bits
-
-    // select program order oldest
-    val issOldestValid = ParallelORR(s0_remOldestSelVec(rport))
-    val issOldestIndexOH =  PriorityEncoderOH(s0_remOldestSelVec(rport))
-
+    val lqIdx = VecInit((0 until LoadQueueReplaySize / LoadPipelineWidth).map(i =>
+      s0_ageLqIdx(i * LoadPipelineWidth + rport)))
+    val ageOldest = AgeDetector(getRemBits(s0_loadEnqMask)(rport), lqIdx, s0_remReplaySelVec(rport))
     val oldest = Wire(Valid(UInt()))
-    val oldestSel = Mux(issOldestValid, issOldestIndexOH, ageOldestIndexOH)
+    val oldestSel = ageOldest.bits
     val oldestBitsVec = Wire(Vec(LoadQueueReplaySize, Bool()))
 
     require((LoadQueueReplaySize % LoadPipelineWidth) == 0)
@@ -725,7 +649,7 @@ class LoadQueueReplay(implicit p: Parameters) extends XSModule
       oldestBitsVec(i * LoadPipelineWidth + rport) := oldestSel(i)
     }
 
-    oldest.valid := ageOldestValid || issOldestValid
+    oldest.valid := ageOldest.valid
     oldest.bits := oldestBitsVec.asUInt
     oldest
   }))
