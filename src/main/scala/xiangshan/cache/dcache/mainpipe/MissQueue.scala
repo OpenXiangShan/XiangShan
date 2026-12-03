@@ -1365,7 +1365,7 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
       (if (j == 0) leader.isFromLoad || leader.isFromStore else true.B)
     }
   }
-  val leaderIdx = VecInit(MissQueueEnqLogic.mergeLeaders(query_valid, sameCycleMerge))
+  val leaderIdx = VecInit(mergeLeaders(query_valid, sameCycleMerge))
   val isLeader = VecInit((0 until reqNum).map(i => leaderIdx(i) === i.U))
 
   // A same-block request that cannot join an earlier port must retry, rather
@@ -1405,7 +1405,7 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   val demandAllocCandidates = (0 until reqNum).map { i =>
     demand_valid(i) && (if (i == 0) true.B else isLeader(i)) && can_allocate_vec(i) && !reserved_for_req(i)
   }
-  val alloc_order = MissQueueEnqLogic.allocationRanks(demandAllocCandidates, mainpipeIsPrefetch)
+  val alloc_order = allocationRanks(demandAllocCandidates, mainpipeIsPrefetch)
 
   // Allow MainPipe PF allocation only with available quota and no same-block load this cycle.
   val mpRetainAllocation = !mainpipeIsPrefetch || (prefetch_quota_available && !mpPrefetchMatchSameCycleLoad)
@@ -1885,6 +1885,26 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     )
   }
   io.prefetch_stat.hit_pf_in_mshr := prefetch_hit_in_reg_vec.asUInt | prefetch_hit_in_mshr_vec.asUInt
+
+  // Port 0 follows loads only for a MainPipe hardware prefetch.
+  private def mergeLeaders(valid: Seq[Bool], canMergeInto: Seq[Seq[Bool]]): Seq[UInt] = {
+    val n = valid.length
+    require(canMergeInto.length == n && canMergeInto.forall(_.length == n))
+    valid.indices.map { i =>
+      val candidates = if (i == 0) valid.indices else 0 until i
+      val matches = VecInit(candidates.map(j => valid(j) && canMergeInto(i)(j))).asUInt
+      Mux(matches.orR, PriorityEncoder(matches), i.U(log2Up(n).W))
+    }
+  }
+
+  private def allocationRanks(needsAllocate: Seq[Bool], mainpipeIsPrefetch: Bool): Seq[UInt] = {
+    needsAllocate.indices.map { i =>
+      val rank = Wire(UInt(log2Up(needsAllocate.length).W))
+      rank := (if (i == 0) Mux(mainpipeIsPrefetch, PopCount(needsAllocate.tail), 0.U)
+               else PopCount(needsAllocate.take(i)))
+      rank
+    }
+  }
 
   // L1MissTrace Chisel DB - support multiple enqueue ports
   val debug_miss_trace_vec = Wire(Vec(reqNum, new L1MissTrace))
