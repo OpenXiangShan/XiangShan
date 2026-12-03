@@ -117,7 +117,7 @@ trait CoreExtPlugin {
   def enableExtExec: Boolean = false
 
   /** Whether to enable an additional L2TLB/PTW client port for this plugin */
-  def enableL2TlbPort(implicit p: Parameters): Boolean = false
+  def enableL2TlbPort: Boolean = false
 
   /** Inject instruction decode truth table rows into DecodeChannels. */
   def decodeTable(implicit p: Parameters): Seq[ExtDecodeRow] = Nil
@@ -137,11 +137,16 @@ trait CoreExtPlugin {
 
 case object CoreExtPluginsKey extends Field[Seq[CoreExtPlugin]](Nil)
 
-/** Composable CDE Config mixin that registers a CoreExtPlugin and enables HasExtExec when required. */
+/** Composable CDE Config mixin that registers a CoreExtPlugin and enables core resources when required. */
 class WithCoreExtPlugin(plugin: CoreExtPlugin) extends Config((_, _, up) => {
   case CoreExtPluginsKey => up(CoreExtPluginsKey) :+ plugin
   case XSTileKey => up(XSTileKey).map { tp =>
-    tp.copy(HasExtExec = tp.HasExtExec || plugin.enableExtExec)
+    tp.copy(
+      HasExtExec = tp.HasExtExec || plugin.enableExtExec,
+      l2tlbParameters = tp.l2tlbParameters.copy(
+        ptwWidth = tp.l2tlbParameters.ptwWidth + (if (plugin.enableL2TlbPort) 1 else 0),
+      ),
+    )
   }
 })
 
