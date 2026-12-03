@@ -255,20 +255,68 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   }
 
   /**
-   * Share one lookahead window between retirement and recovery. Select reads
-   * from the current cursor. If it advances by k on this edge, lane i consumes
-   * candidate i+k on the next cycle.
+   * Dequeue for commit and recovery walk
+   *
+   * Commit and walk share a two-cycle read path.
+   *
+   * 1. Select reads 2 * CommitWidth consecutive entries from the current
+   *    deqPtr or walkPtr, wrapping at RobSize. Register all 2 * CommitWidth
+   *    candidates with their stored counts and metadata and bound their valid
+   *    bits by selectCount. A writeback updates the array on this edge and
+   *    becomes visible when Select reads the entry again. A concurrent
+   *    metadata update defers retirement until a later read supplies the
+   *    updated fields.
+   * 2. Consume selects CommitWidth consecutive entries from those registers.
+   *    If the cursor advanced by k during Select, bit k of the registered
+   *    windowOffsetOH selects candidate i + k for every lane i. A lane is
+   *    ready for retirement when both counts are zero and its metadata is
+   *    current, subject to the usual commit checks. Commit uses
+   *    the same retirement prefix to advance deqPtr and align the window.
+   *    A continuing walk advances by CommitWidth. Offset zero is used for
+   *    the first walk group and when switching back to commit.
+   *
+   * The array read uses the current cursor, keeping its address independent
+   * of the retirement decision. The ordered window lets a ready prefix
+   * retire across former bank-row boundaries.
+   *
+   * A redirect blocks consumption and invalidates the window sampled that
+   * cycle. The following cycle reads from the selected snapshot or deqPtr,
+   * and the first surviving group can be consumed one cycle later.
+   * walkRemaining bounds each group. Walk can consume entries that are
+   * still waiting for writebacks. Select returns to deqPtr on the final
+   * walk group or an empty range, preparing the commit window while the
+   * RAB and VType buffer finish recovery.
    */
   val selectWalk = Wire(Bool())
   val selectBase = Mux(selectWalk, walkPtr, deqPtr)
   val selectPtrs = (0 until 2 * CommitWidth).map(i => selectBase.addEntries((i % RobSize).U))
   val selectCount = Mux(selectWalk, walkRemaining, numValidEntries)
-  val candidates = Reg(Vec(2 * CommitWidth, new RobCommitEntryBundle))
+  val metadataChanging = Wire(Vec(RobSize, Bool()))
+
+  private def slotWritebackCount(entryIdx: UInt, isFormer: Bool): UInt =
+    PopCount(in.writeback.map { wb =>
+      wb.valid && wb.bits.robIdx.value === entryIdx && wb.bits.robIdx.isFormer === isFormer
+    })
+
+  private val candidates = Reg(Vec(2 * CommitWidth, new DeqCandidate))
+  for ((ptr, i) <- selectPtrs.zipWithIndex) {
+    val entry = robEntries(ptr.value)
+    val candidate = candidates(i)
+    candidate.entry := entry
+    candidate.entry.valid := entry.valid && i.U < selectCount
+    candidate.metadataChanged := metadataChanging(ptr.value)
+  }
+
   val windowValid = RegNext(!in.redirect.valid, false.B)
   val windowIsWalk = RegNext(selectWalk)
   val windowOffsetOH = RegInit(1.U((CommitWidth + 1).W))
   val deqEntries = VecInit((0 until CommitWidth).map { i =>
-    Mux1H(windowOffsetOH, candidates.slice(i, i + CommitWidth + 1))
+    val candidate = Mux1H(windowOffsetOH, candidates.slice(i, i + CommitWidth + 1))
+    val info = Wire(new RobCommitEntryBundle)
+    info.connectCommitEntry(candidate.entry, candidate.entry.isWritebacked && !candidate.metadataChanged)
+    candidate.debug.foreach(info.connectCommitDebug)
+    info.debug_otherPdest.foreach(_ := DontCare)
+    info
   })
 
   val commitWindowValid = windowValid && !windowIsWalk
@@ -777,7 +825,6 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   val redirectFlushesLatterOnly = in.redirect.valid &&
     (in.redirect.bits.robIdx.isFormer =/= in.redirect.bits.flushItself())
 
-  val readyAfterWriteback = Wire(Vec(RobSize, Bool()))
   for (i <- 0 until RobSize) {
     val entry = robEntries(i)
     val entryPairType = entry.entryPairType
@@ -799,8 +846,8 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
       assert(entry.valid, s"ROB entry $i must be valid when dropping its latter slot")
     }
 
-    val formerWbCnt = PopCount(in.writeback.map(writeback => writeback.valid && writeback.bits.robIdx.value === i.U && writeback.bits.robIdx.isFormer))
-    val latterWbCnt = PopCount(in.writeback.map(writeback => writeback.valid && writeback.bits.robIdx.value === i.U && !writeback.bits.robIdx.isFormer))
+    val formerWbCnt = slotWritebackCount(i.U, true.B)
+    val latterWbCnt = slotWritebackCount(i.U, false.B)
     val slotNeedFlush = robEntries(i).slotNeedFlush
     val canWbExcpNeedFlushSeq = excpWBs.zip(writebackNeedFlush).map { case (writeback, needFlushWb) =>
       writeback.valid && needFlushWb && writeback.bits.robIdx.value === i.U
@@ -853,21 +900,11 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     ).reduce(_ || _)
     val updateTrace = Itype.isNonTaken(traceType) && taken
     val addingDest = enqUopHitsFor(i.U).zip(enqNeedWriteRFSeq).map { case (hit, writes) => hit && writes }.reduce(_ || _)
-    // Only bypass ordinary writeback counts. A metadata write must be read
-    // from the array before this entry can retire with the forwarded counts.
-    val formerDone = !entry.formerNumWb.orR || formerWbCnt === entry.formerNumWb
-    val latterDone = !entry.latterNumWb.orR || latterWbCnt === entry.latterNumWb
-    readyAfterWriteback(i) := formerDone && latterDone && !needFlushWriteBack && !updateTrace && !addingDest
+    metadataChanging(i) := needFlushWriteBack || updateTrace || addingDest
 
     when(robEntries(i).valid && updateTrace) {
       robEntries(i).traceBlockInPipe.itype := Itype.Taken
     }
-  }
-
-  for ((ptr, i) <- selectPtrs.zipWithIndex) {
-    val entry = robEntries(ptr.value)
-    candidates(i).connectCommitEntry(entry, readyAfterWriteback(ptr.value))
-    candidates(i).valid := entry.valid && i.U < selectCount
   }
 
   /**
@@ -1437,7 +1474,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     }
 
     for ((ptr, i) <- selectPtrs.zipWithIndex) {
-      candidates(i).connectCommitDebug(entries(ptr.value).commit)
+      candidates(i).debug.get := entries(ptr.value).commit
     }
     if (backendParams.debugEn) {
       dontTouch(entries)
@@ -2198,6 +2235,12 @@ object Rob {
   private val PerfEventCount = 19
   private val CriticalErrorCount = 1
 
+  private[rob] class DeqCandidate(implicit p: Parameters) extends XSBundle {
+    val entry = new RobEntryBundle
+    val metadataChanged = Bool()
+    val debug = OptionWrapper(backendParams.basicDebugEn, new RobCommitDebugBundle)
+  }
+
   class In(params: BackendParams)(implicit p: Parameters) extends XSBundle {
     // Core identity.
     val hartId = Input(UInt(hartIdLen.W))
@@ -2208,7 +2251,8 @@ object Rob {
     // ROB writeback reports with redirect filtering.
     val writeback: MixedVec[ValidIO[WriteBackRobBundle]] = Flipped(params.genWrite2RobBundles)
 
-    // Load replay waiting for redirect arbitration.
+    // A memory rollback has arrived or is in redirect arbitration.
+    // Block retirement before the replay can be delivered as a redirect.
     val loadReplayPending = Input(Bool())
 
     // Accepted redirect.
