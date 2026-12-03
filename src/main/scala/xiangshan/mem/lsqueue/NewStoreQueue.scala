@@ -1506,7 +1506,6 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
       val fromSQ = new Bundle {
         val addrReadyPtr = Input(new SqPtr)
         val deqPtr       = Input(new SqPtr)
-        val deq          = Input(Bool())
       }
       val toDeqModule = DecoupledIO(new Bundle {
         val paddr        = UInt(PAddrBits.W)
@@ -1532,7 +1531,9 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
 
     private val empty      = enqPtr.value === deqPtr.value && enqPtr.flag === deqPtr.flag
     private val rdataEmpty = enqPtr.value === rdataPtr.value && enqPtr.flag === rdataPtr.flag
-    private val release    = !empty && headEntry.sqIdx === io.fromSQ.deqPtr && io.fromSQ.deq
+    // Up to EnsbufferWidth stores leave the SQ in one cycle, and the cross-page store need not be the first of them
+    // (e.g. behind an NC store), so release the head once the SQ dequeue pointer has passed its store.
+    private val release    = !empty && headEntry.sqIdx.isBefore(io.fromSQ.deqPtr)
     private val full       = enqPtr.value === deqPtr.value && enqPtr.flag =/= deqPtr.flag
 
     // enq
@@ -1713,7 +1714,6 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
   unalignQueue.io.redirect            := io.fromVirtualStoreQueue.redirectPtr
   unalignQueue.io.fromSQ.addrReadyPtr := addrReadyPtr
   unalignQueue.io.fromSQ.deqPtr       := deqPtrExt.head
-  unalignQueue.io.fromSQ.deq          := sqDeqCnt.orR
   unalignQueue.io.fromStaS1.zip(io.fromStoreUnit.unalignQueueReq).map{case (sink, source) =>
     sink <> source
   }
