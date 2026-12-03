@@ -13,7 +13,7 @@ from env.support import record_scenario, require_sig, scenario_rng
 from tests.py.support.dut_support import _wait_for_resp_delta, run_until
 from tests.py.support import uncache_scenarios as uncache
 from tests.py.support.translation_faults import _capture_cfvec_deliveries
-from tests.py.zhaoxinran.support.mmio import (
+from tests.py.mmio.support import (
     capture_accepted_mmio_instructions,
     configure_random_mmio_latency,
     load_mmio_payload as _load_mmio_payload,

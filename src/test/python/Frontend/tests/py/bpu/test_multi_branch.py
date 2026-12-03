@@ -10,7 +10,7 @@ from env.sequences import CheckPcSequence, LoadProgramSequence, RunUntilCommitSe
 from env.core.transactions import CommitTarget, PcSequenceExpectation, ProgramImage
 from env.runtime.frontend_init import FrontendInitConfig, initialize_frontend
 from env.support import record_scenario, scenario_rng
-from tests.py.zhaoxinran.support.branch import initialize_branch_entry, jal_forward_program
+from tests.py.bpu.support import initialize_branch_entry, jal_forward_program
 
 
 _RUN_DUT = os.getenv("TB_ENABLE_DUT_TESTS") == "1"

@@ -17,7 +17,7 @@ from tests.py.support import translation_faults
 from tests.py.support.dut_support import _wait_for_resp_delta
 from tests.py.support import uncache_scenarios as uncache
 
-from tests.py.zhaoxinran.support.mmio import (
+from tests.py.mmio.support import (
     capture_mmio_snapshots,
     configure_random_mmio_latency,
     prepare_sv39_mmio_page_tail,

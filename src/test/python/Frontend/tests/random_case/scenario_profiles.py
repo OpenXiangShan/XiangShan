@@ -348,7 +348,7 @@ def build_scenario_spec(
                     "test_uncache_page_tail_rvi_need_resend_rechecks_next_page",
                     "test_uncache_sv39_cross_page_rvi_uses_second_page_pma_path",
                 ],
-                "source_path": "tests/py/zhaoxinran/uncache/test_instr_uncache_port_boundaries.py",
+                "source_path": "tests/py/uncache/test_instr_uncache_port_boundaries.py",
                 "source_sha256": "aee2f098ba49639a05cbc3e8498000b3ea80a2228c57ee03cda04fbc7d118309",
                 "supporting_source_path": "tests/py/support/uncache_scenarios.py",
                 "supporting_source_sha256": "782eb5faa4b7c2bca12d73bc2d150ddbbe6143a7e5e8ea9e4bc4d09fa599b620",

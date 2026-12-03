@@ -291,7 +291,8 @@ controls enabled during diagnosis before changing semantic logic.
 ## Test Authoring Rules
 
 - Add DUT-behavior Python regressions under
-  `src/test/python/Frontend/tests/py/<author>/`; add environment-only tests
+  `src/test/python/Frontend/tests/py/<module-or-function>/`; see
+  `src/test/python/Frontend/tests/py/README.md` for the directory map. Add environment-only tests
   that do not exercise DUT behavior under
   `src/test/python/Frontend/tests/py/environment/`; add assembly regressions
   under `src/test/python/Frontend/tests/asm_cases/<author>/`.

@@ -18,7 +18,7 @@ from env.sequences import (
 from env.support import PmpPmaConfig, record_scenario
 from tests.py.support.dut_support import poll_until
 from tests.py.support.translation_scenarios import ptw_responses_complete
-from tests.py.zhaoxinran.support.translation import randomize_permission_entry, randomize_translation_layout
+from tests.py.translation.support import randomize_permission_entry, randomize_translation_layout
 
 
 _RUN_DUT = os.getenv("TB_ENABLE_DUT_TESTS") == "1"

@@ -8,7 +8,7 @@ from env.support import record_scenario, require_sig, scenario_rng
 from tests.py.support.dut_support import run_until
 from tests.py.support import uncache_scenarios as uncache
 
-from tests.py.zhaoxinran.support.mmio import (
+from tests.py.mmio.support import (
     capture_accepted_mmio_instructions,
     complete_mmio_redirect_recovery,
     prepare_mmio_cnop_stream,

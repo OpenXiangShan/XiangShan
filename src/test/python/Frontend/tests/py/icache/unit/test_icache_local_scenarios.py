@@ -43,7 +43,12 @@ import sys
 
 class BlockExternalTestcases:
     def find_spec(self, fullname, path=None, target=None):
-        if fullname.startswith(('tests.py.jiabowen', 'tests.py.zhaoxinran')):
+        if fullname.startswith((
+            'tests.py.jiabowen', 'tests.py.bpu', 'tests.py.ifu',
+            'tests.py.ibuffer', 'tests.py.vtype', 'tests.py.frontend',
+            'tests.py.translation', 'tests.py.mmio', 'tests.py.uncache',
+            'tests.py.bin_trace',
+        )):
             raise ImportError('external testcase dependency: ' + fullname)
         return None
 

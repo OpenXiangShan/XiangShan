@@ -24,9 +24,9 @@ from tests.py.support.main_fetch import (
 from tests.py.support import predchecker
 from tests.py.support import backend_fault_recovery as faults
 from tests.py.support import uncache_scenarios as uncache
-from tests.py.zhaoxinran.support import uncache as uncache_tests
-from tests.py.zhaoxinran.support import mmio
-from tests.py.zhaoxinran.support import translation as context_switch
+from tests.py.uncache import support as uncache_tests
+from tests.py.mmio import support as mmio
+from tests.py.translation import support as context_switch
 
 
 _RUN_DUT = os.getenv("TB_ENABLE_DUT_TESTS") == "1"

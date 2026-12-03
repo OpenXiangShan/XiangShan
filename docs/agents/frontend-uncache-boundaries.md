@@ -96,8 +96,8 @@ flush 重置 uncache FSM、data、exception、needResend、paddr 与 finish。
 
 ## 验证入口与覆盖
 
-定向场景位于 `src/test/python/Frontend/tests/py/zhaoxinran/uncache/` 和
-`src/test/python/Frontend/tests/py/zhaoxinran/mmio/`，共享准备代码位于
+定向场景位于 `src/test/python/Frontend/tests/py/uncache/` 和
+`src/test/python/Frontend/tests/py/mmio/`，共享准备代码位于
 `src/test/python/Frontend/tests/py/support/uncache_scenarios.py`。
 
 汇编可构造真实控制流和指令布局。反压、响应异常、flush/WFI 碰撞等场景还需

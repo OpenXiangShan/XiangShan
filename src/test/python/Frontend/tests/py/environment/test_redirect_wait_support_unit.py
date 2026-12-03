@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tests.py.zhaoxinran.test_redirect_flush_recovery_scenarios import (
+from tests.py.frontend.test_redirect_flush_recovery_scenarios import (
     _wait_for_monitor_taken_prediction,
     _wait_for_pc,
 )

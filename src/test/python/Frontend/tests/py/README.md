@@ -1,4 +1,4 @@
-# Zhaoxinran Frontend 测试目录
+# Frontend Python 测试目录
 
 ## 目录与入口
 
@@ -7,17 +7,27 @@
 | `translation/` | 地址翻译、权限、PTW 时序、上下文切换和随机场景 |
 | `uncache/` | InstrUncache 端口边界和 PBMT.NC 路径 |
 | `mmio/` | MMIO 属性、边界、控制流、流控、flush 和 fault |
-| 根目录 | bin-trace、控制流、异常、跨域恢复、VType 及相关单测 |
-| `support/` | 与本目录场景耦合的准备和观察 helper |
-| `../support/` | 跨目录复用的 DUT、翻译和 uncache helper |
+| `bpu/` | 分支控制流和 RAS 场景 |
+| `ifu/` | 取指异常和 Trigger 场景 |
+| `ibuffer/` | 指令交付、压缩指令展开和背压 |
+| `vtype/` | 向量配置跟踪、提交和恢复 |
+| `frontend/` | WFI、redirect、flush 和跨模块恢复 |
+| `bin_trace/` | bin-trace shell runner 的 pytest 入口 |
+| `icache/` | ICache 定向、随机和单元测试 |
+| `environment/` | 不依赖真实 DUT 的环境、模型及场景生成单测 |
+| `jiabowen/` | 尚保留原目录的 IFU/BPU 集成和覆盖用例 |
+| `<模块或功能>/support.py` | 与对应功能场景耦合的准备和观察 helper |
+| `support/` | 跨目录复用的 DUT、翻译和 uncache helper |
 
-父级 `tests/conftest.py` 为这些目录提供 fixture。
-`test_bin_trace_dut.py::test_bin_trace` 是 shell runner 使用的入口。
+新增 Python 用例按模块或功能归类；环境和模型单测放入 `environment/`。
+父级 `tests/conftest.py` 提供路径初始化，DUT 和环境 fixture 由 `Frontend_api` / `Frontend_env` 导出。
+`bin_trace/test_bin_trace_dut.py::test_bin_trace` 是 shell runner 使用的入口，
+通过 `scripts/run_bin_trace_pipeline.sh` 或 `scripts/run_bin_trace_suite.sh` 执行。
 用例和参数以当前 pytest 收集结果为准。
 
 ## Helper 维护
 
-优先复用 `env/` 和 `../support/` 中的已有能力。
+优先复用 `env/` 和 `support/` 中的已有能力。
 `dut_support.py` 提供通用信号查找和有界等待，`translation_scenarios.py`、
 `translation_faults.py` 和 `uncache_scenarios.py` 提供对应场景的公共准备与检查。
 具体 pytest 测试、场景期望及单文件 helper 保留在所属模块。
@@ -47,6 +57,8 @@ src/test/python/Frontend/scripts/run_random_regression_suite.sh nightly
   runner 的 nightly seed 列表只传给 `TB_SEED`，translation seed 需单独设置。
 - `env/support/random_regression.py` 的 `record_scenario()` 记录派生 seed、
   ordinal、参数哈希和用例提供的参数。fixture 将这些记录纳入运行 metadata。
+- 目录迁移保留原有 `zhaoxinran/...` scenario key；它们用于派生随机 seed，
+  不代表文件路径，保持原值以兼容已有 seed 的重放。
 
 随机化时保留会改变异常类型、fault PC、请求顺序、跨 beat/跨页性质或恢复行为
 的各个语义场景。场景内的地址、载荷和延迟可由 seed 派生，修改前后逐项核对
@@ -72,7 +84,7 @@ source-bound redirect 进入；51 位目标由公共 backend 接口驱动。
 | 页尾首拍异常、补半与 half 状态 | `mmio/test_mmio_fetch_boundary.py::test_mmio_page_tail_first_beat_fault_preserves_resend_contract` | 独立保留复位后首条跨页 RVI 的 corrupt、denied、corrupt+denied 三种条件；denied-only 检查重新取页并完成拼接，corrupt 检查不产生 half 状态 |
 | 页尾 RVI 拼接、半指令保持及 redirect 恢复 | `uncache/test_instr_uncache_port_boundaries.py::test_uncache_page_tail_rvi_need_resend_rechecks_next_page` | `test_mmio_page_tail_rvi_rechecks_next_page_before_delivery`、`test_mmio_page_tail_rvi_preserves_half_pc_data_and_state` |
 | 非 MMIO 的 PBMT.NC 取指 | `uncache/test_instr_uncache_port_boundaries.py::test_uncache_pbmt_nc_non_mmio_uses_uncache_path` | `test_pbmt_nc_non_mmio_enters_uncache_send_path` |
-| 后端取指异常重定向及恢复 | `test_redirect_flush_recovery_scenarios.py::test_rfr_s01_fault_redirect_recovery_three_fetches` | `test_backend_fault_redirect_recovery` |
+| 后端取指异常重定向及恢复 | `frontend/test_redirect_flush_recovery_scenarios.py::test_rfr_s01_fault_redirect_recovery_three_fetches` | `test_backend_fault_redirect_recovery` |
 | 页尾 RVC 交付与后续 PC 推进 | `uncache/test_instr_uncache_port_boundaries.py::test_uncache_page_tail_rvc_does_not_fetch_next_page_before_delivery` | `test_mmio_page_tail_rvc_delivers_before_next_page_fetch`；保留交付前不取下一页、多周期等待无 half 状态，以及下一页 RVC 交付检查 |
 | MMIO 响应预留槽、IBuffer 背压及提交门控 | `mmio/test_mmio_fetch_flow_control.py::test_mmio_wait_last_commit_holds_request_while_ibuffer_is_nonempty` | `test_mmio_backend_can_accept_rise_coincides_with_cfvec_valid`、`test_mmio_response_uses_reserved_ibuffer_slot_under_backend_pressure`、`test_uncache_mmio_commit_order_waits_last_commit` |
 | backend 非空阻塞及清空后的请求释放 | `mmio/test_mmio_fetch_flow_control.py::test_mmio_wait_last_commit_keeps_request_when_backend_nonempty_and_ibuffer_empty` | `test_mmio_empty_release_enters_send_req_before_tl_a`；保留 WAIT_LAST_COMMIT、emptyAfter、SEND_REQ 和 TL-A 的顺序检查 |

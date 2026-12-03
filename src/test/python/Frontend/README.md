@@ -29,6 +29,7 @@
   - 参考模型入口：[rm/README.md](rm/README.md)。
 - `tests/`
   - 当前可见的 Frontend pytest 用例集合。
+  - Python 用例按模块或功能组织，目录与入口见 [tests/py/README.md](tests/py/README.md)。
   - `tests/conftest.py`、`tests/asm_cases/generate_cases.py` 和
     `tests/asm_cases/generated/` 保持共享。
 - `webui/`
@@ -183,8 +184,8 @@ env.icache_agent.configure(
 5. `env/api/__init__.py`
 6. `env/runtime/fixtures.py`
 7. `tests/py/environment/test_layout_import_compat.py`
-8. `tests/py/zhaoxinran/test_bin_trace_dut.py`
-9. `tests/py/zhaoxinran/test_multi_branch.py`
+8. `tests/py/bin_trace/test_bin_trace_dut.py`
+9. `tests/py/bpu/test_multi_branch.py`
 
 ## 常用脚本
 
@@ -327,7 +328,7 @@ src/test/python/Frontend/scripts/run_random_regression_suite.sh nightly
 
 地址翻译随机回归保留两个独立入口：
 
-- `tests/py/zhaoxinran/translation/test_translation_random_regression_dut.py` 保留原始的
+- `tests/py/translation/test_translation_random_regression_dut.py` 保留原始的
   fault-inclusive 随机流。
 - `tests/py/icache/random_dut/test_translation_random_regression_filtered_dut.py` 默认过滤
   已知会产生 translation fault 的场景；设置

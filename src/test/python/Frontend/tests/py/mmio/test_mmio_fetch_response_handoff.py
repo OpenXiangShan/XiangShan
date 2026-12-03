@@ -13,7 +13,7 @@ from tests.py.support import uncache_scenarios as uncache
 from tests.py.support.instructions import encode_jal_x0
 from env.support import PmpPmaConfig, random_pc, record_scenario, require_sig, scenario_rng
 
-from tests.py.zhaoxinran.support.mmio import (
+from tests.py.mmio.support import (
     capture_accepted_mmio_instructions,
     capture_mmio_snapshots,
     complete_mmio_redirect_recovery,

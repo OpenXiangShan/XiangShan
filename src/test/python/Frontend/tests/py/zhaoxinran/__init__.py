@@ -1,1 +1,0 @@
-"""Frontend zhaoxinran tests."""

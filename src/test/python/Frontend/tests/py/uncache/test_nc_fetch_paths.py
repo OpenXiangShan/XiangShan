@@ -33,7 +33,7 @@ from tests.py.support.dut_support import (
 )
 from tests.py.support.translation_scenarios import ptw_responses_complete
 from tests.py.support import uncache_scenarios as uncache
-from tests.py.zhaoxinran.support.uncache import (
+from tests.py.uncache.support import (
     prepare_sv39_cfi_stream,
     prepare_sv39_dual_stream,
     sv39_layout_entry,

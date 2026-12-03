@@ -21,7 +21,7 @@ from tests.py.support.address_boundaries import (
 from tests.py.support.dut_support import wait_until
 from tests.py.support.cross_page_cases import run_mapped_cross_page_rvi
 from tests.py.support.translation_scenarios import executable_napot_entry
-from tests.py.zhaoxinran.support.translation import randomize_ptw_timing, relocate_translation_entry
+from tests.py.translation.support import randomize_ptw_timing, relocate_translation_entry
 
 
 _RUN_DUT = os.getenv("TB_ENABLE_DUT_TESTS") == "1"

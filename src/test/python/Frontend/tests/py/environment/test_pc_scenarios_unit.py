@@ -18,9 +18,9 @@ from tests.py.support.translation_context_switch import (
     satp_switch_scenarios,
 )
 from tests.py.support.translation_scenarios import FAULT_NOP_PAYLOAD, randomize_translation_fault_entry
-from tests.py.zhaoxinran.support.branch import jal_forward_program
-from tests.py.zhaoxinran.support.exception import exception_entry
-from tests.py.zhaoxinran.support.mmio import (
+from tests.py.bpu.support import jal_forward_program
+from tests.py.ifu.support import exception_entry
+from tests.py.mmio.support import (
     mmio_non_crossing_rvi_stream,
     prepare_mmio_cnop_stream,
     prepare_mmio_cross_beat_stream,
@@ -28,31 +28,31 @@ from tests.py.zhaoxinran.support.mmio import (
     prepare_mmio_page_tail_stream,
     prepare_mmio_redirect_stream,
 )
-from tests.py.zhaoxinran.support.translation import (
+from tests.py.translation.support import (
     _sfence_stage_scenario,
     randomize_gstage_entry,
     randomize_permission_entry,
     randomize_translation_layout,
 )
-from tests.py.zhaoxinran.support.uncache import (
+from tests.py.uncache.support import (
     prepare_sv39_cfi_stream,
     prepare_sv39_dual_stream,
     sv39_layout_entry,
 )
-from tests.py.zhaoxinran.support.vtype import vtype_entry
-from tests.py.zhaoxinran.mmio.test_mmio_fetch_flow_control import _prepare_random_flow_stream
-from tests.py.zhaoxinran.translation.test_address_translation_fault import _FAULT_CASES
-from tests.py.zhaoxinran.translation.test_address_translation_normal import (
+from tests.py.vtype.support import vtype_entry
+from tests.py.mmio.test_mmio_fetch_flow_control import _prepare_random_flow_stream
+from tests.py.translation.test_address_translation_fault import _FAULT_CASES
+from tests.py.translation.test_address_translation_normal import (
     _NORMAL_CASES,
     _randomize_normal_ptw_timing,
 )
-from tests.py.zhaoxinran.translation.test_address_translation_pte_permission import _PTE_PERMISSION_CASES
-from tests.py.zhaoxinran.translation.test_address_translation_ptw_timing import (
+from tests.py.translation.test_address_translation_pte_permission import _PTE_PERMISSION_CASES
+from tests.py.translation.test_address_translation_ptw_timing import (
     _TIMING_CASES,
     _randomize_ptw_timing,
 )
-from tests.py.zhaoxinran.translation.test_gstage_faults import _PROVENANCE_CASES
-from tests.py.zhaoxinran.translation.test_instruction_fetch_permission_boundary import (
+from tests.py.translation.test_gstage_faults import _PROVENANCE_CASES
+from tests.py.translation.test_instruction_fetch_permission_boundary import (
     _PERMISSION_CASES,
     _PMP_LOCK_MODE_CASES,
 )

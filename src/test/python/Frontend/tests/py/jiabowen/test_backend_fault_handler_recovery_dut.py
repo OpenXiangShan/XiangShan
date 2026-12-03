@@ -15,7 +15,7 @@ from env.core.transactions import BackendRedirectClass, RedirectTxn
 from env.sequences import InjectRedirectSequence
 from env.support import fold_pc
 from tests.py.support import uncache_scenarios as probes
-from tests.py.zhaoxinran import test_redirect_flush_recovery_scenarios as rfr
+from tests.py.frontend import test_redirect_flush_recovery_scenarios as rfr
 from tests.py.support import backend_fault_recovery as faults
 
 

@@ -1,0 +1,1 @@
+"""Vector configuration tracking tests."""

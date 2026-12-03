@@ -15,7 +15,7 @@ from env.support import record_scenario, scenario_rng
 from tests.py.support.translation_context_switch import _context_entry
 from tests.py.support.translation_faults import assert_exact_oracle_fault
 from tests.py.support.translation_scenarios import executable_napot_entry
-from tests.py.zhaoxinran.support.translation import randomize_ptw_timing, relocate_translation_entry
+from tests.py.translation.support import randomize_ptw_timing, relocate_translation_entry
 
 
 _RUN_DUT = os.getenv("TB_ENABLE_DUT_TESTS") == "1"

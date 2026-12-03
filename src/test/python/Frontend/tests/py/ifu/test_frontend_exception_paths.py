@@ -13,7 +13,7 @@ from tests.py.support.icache_mainpipe import (
     initialize_cacheable_stream,
     register_mainpipe_observer,
 )
-from tests.py.zhaoxinran.support.exception import exception_entry
+from tests.py.ifu.support import exception_entry
 
 
 _CNOP = 0x0001

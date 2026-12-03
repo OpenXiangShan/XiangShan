@@ -74,7 +74,7 @@ from tests.py.support.uncache_scenarios import (
     _wait_for_uncache_a_valid_addr,
 )
 
-from tests.py.zhaoxinran.support.mmio import (
+from tests.py.mmio.support import (
     capture_accepted_mmio_instructions,
     capture_mmio_snapshots,
     prepare_mmio_cnop_stream,
@@ -83,7 +83,7 @@ from tests.py.zhaoxinran.support.mmio import (
     prepare_non_crossing_rvi_offsets,
     prepare_normal_and_mmio_cnop_stream,
 )
-from tests.py.zhaoxinran.support.uncache import (
+from tests.py.uncache.support import (
     _half_rvi_state_is_quiescent,
     _wait_for_first_active_s1_after,
     _run_uncache_pbmt_nc_non_mmio_uses_uncache_path,

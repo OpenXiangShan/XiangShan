@@ -21,7 +21,7 @@ from tests.py.support.backend_fault_recovery import (
 )
 from tests.py.support.translation_faults import assert_exact_oracle_fault
 from tests.py.support.translation_scenarios import _randomize_ptw_response_timing
-from tests.py.zhaoxinran.support.translation import randomize_permission_entry
+from tests.py.translation.support import randomize_permission_entry
 
 
 _RUN_DUT = os.getenv("TB_ENABLE_DUT_TESTS") == "1"

@@ -91,10 +91,10 @@ half-RVI 状态有效性和恢复指令连续性。对反压输出按实际接�
 
 ## 用例维护与证据
 
-用例位于 `src/test/python/Frontend/tests/py/zhaoxinran/mmio/`、
-`src/test/python/Frontend/tests/py/zhaoxinran/uncache/` 和
-`src/test/python/Frontend/tests/py/zhaoxinran/translation/`。
-跨域恢复入口为 `test_redirect_flush_recovery_scenarios.py`。
+用例位于 `src/test/python/Frontend/tests/py/mmio/`、
+`src/test/python/Frontend/tests/py/uncache/` 和
+`src/test/python/Frontend/tests/py/translation/`。
+跨域恢复入口为 `tests/py/frontend/test_redirect_flush_recovery_scenarios.py`。
 
 用例保留 seed、程序/trace、DUT manifest、实际探针、采样相位及同一 run 的
 日志和波形，存入仓库内的独立运行目录。检查实际 Condition、事务归属、

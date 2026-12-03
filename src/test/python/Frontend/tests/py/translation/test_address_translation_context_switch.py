@@ -23,7 +23,7 @@ from tests.py.support.translation_context_switch import (
     run_satp_asid_switch,
 )
 
-from tests.py.zhaoxinran.support.translation import (
+from tests.py.translation.support import (
     _sfence_stage_scenario,
     _run_sfence_retranslation,
     _run_sfence_scope_after_refill,

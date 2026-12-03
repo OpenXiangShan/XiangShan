@@ -73,7 +73,7 @@ python -m pytest -q -p no:rerunfailures \
 TB_ENABLE_DUT_TESTS=1 \
 TB_RUN_ID="coord_jal_$(date +%Y%m%d_%H%M%S)_$$" \
 python -m pytest -q -p no:rerunfailures \
-  src/test/python/Frontend/tests/py/zhaoxinran/test_multi_branch.py::test_jal_forward_jump_observes_target_pc
+  src/test/python/Frontend/tests/py/bpu/test_multi_branch.py::test_jal_forward_jump_observes_target_pc
 ```
 
 通过后将新产物暂存到主仓库的版本目录，使用显式构建路径完成 binary 验收。也可在短门禁通过后受控切换默认链接，再验收主环境。必须先归档旧默认输出；完整回放失败时不得宣布刷新完成，默认路径按失败原因回退到保留版本或标记不可用。

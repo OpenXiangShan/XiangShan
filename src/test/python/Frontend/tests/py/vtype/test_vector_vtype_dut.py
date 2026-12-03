@@ -12,7 +12,7 @@ from env.sequences import LoadProgramSequence
 from env.runtime.frontend_init import FrontendInitConfig, initialize_frontend
 from env.support import fold_pc, record_scenario, scenario_rng
 from tests.py.support.bin_trace import run_bin_trace
-from tests.py.zhaoxinran.support.vtype import vtype_entry
+from tests.py.vtype.support import vtype_entry
 
 
 pytestmark = pytest.mark.parametrize(

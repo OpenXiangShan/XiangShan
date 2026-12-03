@@ -15,7 +15,7 @@ from tests.py.support.gstage_provenance import (
     scenario as gstage_scenario,
     run_gstage_provenance,
 )
-from tests.py.zhaoxinran.support.translation import randomize_gstage_entry
+from tests.py.translation.support import randomize_gstage_entry
 
 
 _RUN_DUT = os.getenv("TB_ENABLE_DUT_TESTS") == "1"

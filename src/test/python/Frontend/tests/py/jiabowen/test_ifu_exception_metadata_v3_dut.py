@@ -12,11 +12,11 @@ from env.funcov.py.ifu.compact_funcov import (
     _read_ifu_internal_with_path,
 )
 from tests.py.support.ifu_exception_scope import assert_no_effective_ifu_exception
-from tests.py.zhaoxinran.translation import test_address_translation_context_switch as context
+from tests.py.translation import test_address_translation_context_switch as context
 from tests.py.support import gstage_provenance as gstage
 from tests.py.support.translation_faults import CACHEABLE_CROSS_PAGE_RVI_PC
-from tests.py.zhaoxinran.translation import test_address_translation_fault as translation_faults
-from tests.py.zhaoxinran.translation import test_instruction_fetch_permission_boundary as faults
+from tests.py.translation import test_address_translation_fault as translation_faults
+from tests.py.translation import test_instruction_fetch_permission_boundary as faults
 
 
 pytestmark = pytest.mark.skipif(

@@ -8,14 +8,14 @@ import pytest
 from env.support import record_scenario, require_sig, scenario_rng
 from tests.py.support.dut_support import _wait_for_req_delta, _wait_for_resp_delta, run_until
 from tests.py.support import uncache_scenarios as uncache
-from tests.py.zhaoxinran.support.mmio import (
+from tests.py.mmio.support import (
     capture_accepted_mmio_instructions,
     capture_mmio_snapshots,
     configure_random_mmio_latency,
     load_random_mmio_stream,
     prepare_mmio_cnop_stream,
 )
-from tests.py.zhaoxinran.support.uncache import prepare_sv39_cfi_stream
+from tests.py.uncache.support import prepare_sv39_cfi_stream
 
 _RUN_DUT = os.getenv("TB_ENABLE_DUT_TESTS") == "1"
 
