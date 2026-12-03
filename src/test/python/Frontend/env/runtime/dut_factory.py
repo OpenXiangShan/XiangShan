@@ -96,6 +96,8 @@ def _install_vcs_vpi_name_adapter(dut) -> None:
             relative_name = relative_name[len("Frontend_top.") :]
         relative_name = relative_name.replace("__Vtogcov__", "")
         pin = get_internal(relative_name, *args, **kwargs)
+        if pin is None and not relative_name.startswith("Frontend."):
+            pin = get_internal(f"Frontend.{relative_name}", *args, **kwargs)
         width = getattr(pin, "W", None)
         if not callable(width) or width() <= 32 or not pin.IsVPIBinded():
             return pin

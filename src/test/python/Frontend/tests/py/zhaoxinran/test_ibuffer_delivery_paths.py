@@ -20,7 +20,7 @@ def test_ibuffer_empty_bypass_preserves_first_rvc_pc(env, halfword_offset):
     inputs = []
 
     def observe(cycle, active):
-        prefix = "Frontend_top.Frontend.inner_ibuffer."
+        prefix = "inner_ibuffer."
         if require_sig(active.dut, prefix + "io_in_valid") and require_sig(active.dut, prefix + "io_in_ready"):
             inputs.append({
                 "cycle": int(cycle),

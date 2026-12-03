@@ -58,7 +58,7 @@ def test_mmio_backend_redirect_wins_over_uncache_response(env):
                 "backend_redirect": require_sig(
                     active_env.dut, "Frontend_top.Frontend.inner_ftq.backendRedirect_valid"
                 ),
-                "to_valid": require_sig(active_env.dut, "Frontend_top.Frontend._inner_ifu_io_toIBuffer_valid"),
+                "to_valid": require_sig(active_env.dut, "inner_ifu.io_toIBuffer_valid"),
             })
 
     env.register_pre_drive_cycle_observer(capture_response_flush)

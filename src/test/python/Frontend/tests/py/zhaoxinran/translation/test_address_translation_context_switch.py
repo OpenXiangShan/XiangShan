@@ -52,7 +52,7 @@ def test_sfence_coincides_with_external_ptw_transfer(env, ptw_edge) -> None:
     samples = []
 
     def observe(cycle, active):
-        fence = require_sig(active.dut, "Frontend_top.Frontend.inner_itlb._sfence_delay_io_out_valid")
+        fence = require_sig(active.dut, "inner_itlb.sfence_delay.io_out_valid")
         response = require_sig(active.dut, "io_ptw_resp_valid")
         request = require_sig(active.dut, "io_ptw_req_0_valid") and require_sig(active.dut, "io_ptw_req_0_ready")
         if fence or response or request:
