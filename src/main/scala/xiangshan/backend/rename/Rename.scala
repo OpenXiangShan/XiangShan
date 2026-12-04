@@ -68,7 +68,7 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
     // valid vec not clear by fusion(used by compress)
     val validVec = Vec(RenameWidth, Input(Bool()))
     val isFusionVec = Vec(RenameWidth, Input(Bool()))
-    val fusionInfo = Vec(DecodeWidth - 1, Flipped(new FusionDecodeInfo))
+    val fusionInfo = Vec(RenameWidth - 1, Flipped(new FusionDecodeInfo))
     // ssit read result
     val ssit = Flipped(Vec(RenameWidth, Output(new SSITEntry)))
     // waittable read result
@@ -290,7 +290,7 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
   // Decode clears the second uop of every fusion pair. CompressUnit sees the
   // pre-clear validVec, so the fused architectural member is still represented.
   val fusionValidVec = isFusionVec
-  val isFusionPair = ((isFusionVec.asUInt << 1).asUInt | isFusionVec.asUInt)(RenameWidth-1, 0).asBools
+  val isFusionPair = if (EnableFusionFullBandwidth) isFusionVec.toSeq else ((isFusionVec.asUInt << 1).asUInt | isFusionVec.asUInt)(RenameWidth-1, 0).asBools
   compressUnit.io.in.zip(io.in).zip(io.validVec.zip(isFusionPair)).foreach{ case((sink, source), (valid, isFusion)) =>
     sink.valid := valid
     sink.bits := source.bits
@@ -302,7 +302,7 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
   compressUnit.io.forceNoCompress := io.singleStep || (!EnableRobCompression).B
   val isEntryTailLane = compressUnit.io.out.isEntryTailLane
   val isEntryHeadLane = compressUnit.io.out.isEntryHeadLane
-  val formerSlotMaskVec = if (EnableRobCompression) {
+  val formerSlotMaskVec = if (EnableRobCompression || EnableFusionFullBandwidth) {
     compressUnit.io.out.formerSlotMask
   } else {
     compressUnit.io.out.formerSlotMask.zipWithIndex.map { case (mask, i) =>
@@ -317,9 +317,14 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
   }
   val latterSlotMaskVec = compressUnit.io.out.latterSlotMask
   val compressMaskVec = formerSlotMaskVec.zip(latterSlotMaskVec).map { case (former, latter) => former | latter }
-  val entryInstrCount = compressMaskVec.map(PopCount(_))
-  val formerInstrCount = formerSlotMaskVec.map(PopCount(_))
-  val latterInstrCount = latterSlotMaskVec.map(PopCount(_))
+  def archInstrCount(mask: UInt): UInt = {
+    val lanes = PopCount(mask)
+    if (EnableFusionFullBandwidth) lanes.pad(log2Ceil(RenameGroupMaxInstr + 1)) + PopCount(mask & isFusionVec.asUInt)
+    else lanes
+  }
+  val entryInstrCount = compressMaskVec.map(archInstrCount)
+  val formerInstrCount = formerSlotMaskVec.map(archInstrCount)
+  val latterInstrCount = latterSlotMaskVec.map(archInstrCount)
   val entryPairType = compressUnit.io.out.entryPairType
   val slotIsFormer = formerSlotMaskVec.zipWithIndex.map { case (mask, lane) => mask(lane) }
   val slotNeedFlushMask = compressUnit.io.out.slotNeedFlushMask
@@ -423,7 +428,7 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
   // Keep them in the ROB, but exclude them from the packed writeback count.
   val noWriteback = VecInit(isMove.zip(isSoftPrefetch).map { case (move, prefetch) => move || prefetch })
   val noWritebackMask = Cat(noWriteback.reverse)
-  val dropMask = noWritebackMask | Cat(fusionValidVec.reverse)
+  val dropMask = if (EnableFusionFullBandwidth) noWritebackMask else noWritebackMask | Cat(fusionValidVec.reverse)
   val numWBIs2Mask = Cat(io.in.map(_.bits.numWB === 2.U).reverse)
   def compactSlotNumWB(mask: UInt): UInt = {
     PopCount(mask & ~dropMask) +& PopCount(mask & numWBIs2Mask)
@@ -445,11 +450,15 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
   val walkPdest = Wire(Vec(RenameWidth, UInt(PhyRegIdxWidth.W)))
 
   // Cross-cycle psrc(0) forwarding for JALR/JAL:
-  // When link uop is at RenameWidth-1, capture its lsrc(0) RAT value.
+  // When a link uop ends the group, capture its resolved psrc(0).
   // In the next cycle, jr uop at position 0 uses this captured value instead of
   // reading the RAT (which was speculatively updated by the link uop).
   val linkPsrc0Reg = RegInit(0.U(PhyRegIdxWidth.W))
   val linkPsrc0Valid = RegInit(false.B)
+
+  val lastInstrIsRVC = io.in.map { lane =>
+    lane.bits.fusedPair.map(pair => Mux(pair, lane.bits.fusedSecondIsRVC.get, lane.bits.isRVC)).getOrElse(lane.bits.isRVC)
+  }
 
   // uop calculation
   for (i <- 0 until RenameWidth) {
@@ -510,7 +519,7 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
     val latterMask = latterSlotMaskVec(i)
     val slotMask = Mux(slotIsFormer(i), formerMask, latterMask)
     val slotLastMask = Reverse(PriorityEncoderOH(Reverse(slotMask)))
-    uops(i).lastIsRVC := (slotLastMask & Cat(io.in.map(_.bits.isRVC).reverse)).orR
+    uops(i).lastIsRVC := (slotLastMask & Cat(lastInstrIsRVC.reverse)).orR
     uops(i).debug.foreach(_.fusionNum := PopCount(slotMask & Cat(io.isFusionVec.reverse)))
 
     val hasWideFormer = formerMask(i) && io.in(i).bits.numWB > 2.U
@@ -566,8 +575,8 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
     uops(i).psrcVl := vlReadPortsData(i).head
     uops(i).psrcIntForMove := intReadPortsData(i).head
 
-    // int psrc2 should be bypassed from next instruction if it is fused
-    if (i < RenameWidth - 1) {
+    // In the hole representation, the second instruction owns this RAT read.
+    if (!EnableFusionFullBandwidth && i < RenameWidth - 1) {
       when (io.fusionInfo(i).rs2FromRs2 || io.fusionInfo(i).rs2FromRs1) {
         uops(i).psrc(1) := Mux(io.fusionInfo(i).rs2FromRs2, intReadPortsData(i + 1)(1), intReadPortsData(i + 1)(0))
       }.elsewhen(io.fusionInfo(i).rs2FromZero) {
@@ -645,7 +654,7 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
   val isRVCVec = inVec.map(_.isRVC)
   val nonRVCMask = ~VecInit(isRVCVec).asUInt
 
-  val instrSizeTable = (1 to RenameWidth).map{ instrNum =>
+  val instrSizeTable = (1 to RenameGroupMaxInstr).map{ instrNum =>
     (0 to instrNum).map( nonRVCNum => (instrNum, nonRVCNum) )
   }.flatten
 
@@ -670,12 +679,16 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
   for (i <- 0 until RenameWidth) {
     // iretire
     def traceIretire(mask: UInt, instrCount: UInt): UInt = {
-      val nonRVCNum = PopCount(mask & nonRVCMask)
+      val firstNonRVC = PopCount(mask & nonRVCMask)
+      val nonRVCNum = if (EnableFusionFullBandwidth) {
+        val secondNonRVC = isFusionVec.asUInt & ~VecInit(io.in.map(_.bits.fusedSecondIsRVC.get)).asUInt
+        firstNonRVC.pad(log2Ceil(RenameGroupMaxInstr + 1)) + PopCount(mask & secondNonRVC)
+      } else firstNonRVC
       chisel3.util.experimental.decode.decoder(
         instrCount ## nonRVCNum,
         TruthTable(
           instrSizeTable.zipWithIndex.map { case (table, encode) =>
-            (BitPat(((table._1 << log2Ceil(RenameWidth + 1)) + table._2).U((2 * log2Ceil(RenameWidth + 1)).W)),
+            (BitPat(((table._1 << log2Ceil(RenameGroupMaxInstr + 1)) + table._2).U((2 * log2Ceil(RenameGroupMaxInstr + 1)).W)),
               BitPat((encode + 1).U(IretireWidthEncoded.W)))
           },
           BitPat.N(IretireWidthEncoded)
@@ -689,7 +702,7 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
     // state remains exact for both a full commit and a latter-half squash.
     val traceSlotMask = Mux(slotIsFormer(i), formerSlotMaskVec(i), latterSlotMaskVec(i))
     val traceLastMask = Reverse(PriorityEncoderOH(Reverse(traceSlotMask)))
-    val traceLastIsRVC = (traceLastMask & Cat(isRVCVec.reverse)).orR
+    val traceLastIsRVC = (traceLastMask & Cat(lastInstrIsRVC.reverse)).orR
     uops(i).traceBlockInPipe.ilastsize := Mux(traceLastIsRVC, Ilastsize.HalfWord, Ilastsize.Word)
     uops(i).traceBlockInPipe.itype := Mux1H(traceLastMask.asBools, traceItypeVec)
   }
@@ -812,8 +825,18 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
   // Capture psrc(0) for cross-cycle JALR/JAL forwarding:
   // Link uop now has Src1Gp (for correct bypass in Rename), cleared to SrcType.no
   // on output, so uops(i).psrc(0) and the bypass chain are both correct.
-  when (io.in.last.valid && (io.in.last.bits.isJ || io.in.last.bits.isJr) && io.in.last.bits.firstUop && !io.in.last.bits.lastUop && canOut) {
-    linkPsrc0Reg   := io.out.last.bits.psrc(0)
+  val (captureLink, linkPsrc0) = if (EnableFusionFullBandwidth) {
+    val tailLink = io.in.zipWithIndex.map { case (lane, i) =>
+      val lastValid = if (i == RenameWidth - 1) true.B else !io.in(i + 1).valid
+      lane.valid && lastValid && (lane.bits.isJ || lane.bits.isJr) && lane.bits.firstUop && !lane.bits.lastUop
+    }
+    (tailLink.reduce(_ || _), Mux1H(tailLink, io.out.map(_.bits.psrc(0))))
+  } else {
+    val lane = io.in.last
+    (lane.valid && (lane.bits.isJ || lane.bits.isJr) && lane.bits.firstUop && !lane.bits.lastUop, io.out.last.bits.psrc(0))
+  }
+  when (captureLink && canOut) {
+    linkPsrc0Reg := linkPsrc0
     linkPsrc0Valid := true.B
   }.elsewhen (io.in.head.valid && (io.in.head.bits.isJ || io.in.head.bits.isJr) && io.in.head.bits.lastUop && !io.in.head.bits.firstUop && canOut) {
     linkPsrc0Valid := false.B
@@ -1087,10 +1110,10 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
   XSPerfAccumulate("stall_cycle_vl",       stallForVlFL)
   XSPerfAccumulate("stall_cycle_lsq_recover", stallForlsq)
 
-  XSPerfHistogram("in_valid_range",  PopCount(io.in.map(_.valid)),  true.B, 0, DecodeWidth + 1, 1)
-  XSPerfHistogram("in_fire_range",   PopCount(io.in.map(_.fire)),   true.B, 0, DecodeWidth + 1, 1)
-  XSPerfHistogram("out_valid_range", PopCount(io.out.map(_.valid)), true.B, 0, DecodeWidth + 1, 1)
-  XSPerfHistogram("out_fire_range",  PopCount(io.out.map(_.fire)),  true.B, 0, DecodeWidth + 1, 1)
+  XSPerfHistogram("in_valid_range",  PopCount(io.in.map(_.valid)),  true.B, 0, RenameWidth + 1, 1)
+  XSPerfHistogram("in_fire_range",   PopCount(io.in.map(_.fire)),   true.B, 0, RenameWidth + 1, 1)
+  XSPerfHistogram("out_valid_range", PopCount(io.out.map(_.valid)), true.B, 0, RenameWidth + 1, 1)
+  XSPerfHistogram("out_fire_range",  PopCount(io.out.map(_.fire)),  true.B, 0, RenameWidth + 1, 1)
 
   XSPerfAccumulate("move_instr_count", PopCount(io.out.map(out => out.fire && out.bits.isMove)))
   val is_fused_lui_load = io.out.map(o => o.fire && o.bits.fuType === FuType.ldu.U && o.bits.srcType(0) === SrcType.imm)

@@ -287,7 +287,11 @@ case class XSCoreParameters
   wfiResume: Boolean = true,
   hartIDDmodeWidth: Int = -1, // only for Customization
   enableResetMtvec: Boolean = false, // only for Customization
+  EnableFusionFullBandwidth: Boolean = false,
+  FusionFullFillEnable: Boolean = true,
 ){
+  require(DecodeWidth == RenameWidth + (if (EnableFusionFullBandwidth) RenameWidth / 2 else 0))
+  def RenameGroupMaxInstr: Int = DecodeWidth
   def ISABase = "rv64i"
   def ISAExtensions = Seq(
     // single letter extensions, in canonical order
@@ -721,6 +725,10 @@ trait HasXSParameter {
   def backendParams: BackendParams = coreParams.backendParams
   def DecodeWidth = coreParams.DecodeWidth
   def RenameWidth = coreParams.RenameWidth
+  def RenameGroupMaxInstr = coreParams.RenameGroupMaxInstr
+  def EnableFusionFullBandwidth = coreParams.EnableFusionFullBandwidth
+  def FusionFullFillEnable = coreParams.FusionFullFillEnable
+  def FusionExtraWidth = DecodeWidth - RenameWidth
   def CommitWidth = coreParams.CommitWidth
   def RobCommitWidth = coreParams.RobCommitWidth
   def RabCommitWidth = coreParams.RabCommitWidth
@@ -921,9 +929,9 @@ trait HasXSParameter {
   def PrivWidth              = coreParams.traceParams.PrivWidth
   def IaddrWidth             = coreParams.traceParams.IaddrWidth
   def ItypeWidth             = coreParams.traceParams.ItypeWidth
-  def IretireWidthEncoded    = ((2 + RenameWidth + 1) * RenameWidth / 2).U.getWidth // 2 + 3 + ... + (RenameWidth + 1)
-  def IretireWidthCommited   = (RenameWidth * 2).U.getWidth
-  def IretireWidthCompressed = (RenameWidth * CommitWidth * 2).U.getWidth
+  def IretireWidthEncoded    = ((RenameGroupMaxInstr + 3) * RenameGroupMaxInstr / 2).U.getWidth
+  def IretireWidthCommited   = (RenameGroupMaxInstr * 2).U.getWidth
+  def IretireWidthCompressed = (RenameGroupMaxInstr * CommitWidth * 2).U.getWidth
   def IlastsizeWidth         = coreParams.traceParams.IlastsizeWidth
 
   def wfiResume              = coreParams.wfiResume

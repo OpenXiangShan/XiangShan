@@ -2,6 +2,8 @@ package xiangshan.backend.vector.Decoder
 
 import chisel3._
 import chisel3.util._
+import chisel3.experimental.hierarchy.core.Instance
+import freechips.rocketchip.rocket.Instructions
 import freechips.rocketchip.diplomacy.{LazyModule, LazyModuleImp}
 import org.chipsalliance.cde.config.Parameters
 import utility._
@@ -44,8 +46,6 @@ class DecodeStageImp(
     val out = new StallReasonIO(RenameWidth)
   })
 
-  require(DecodeWidth == RenameWidth)
-
   // io alias
   private val outReadys = out.uop.map(_.ready)
   private val inValids  = in.mop.map(_.valid)
@@ -57,7 +57,7 @@ class DecodeStageImp(
   val readyCounter = Mux(outReadys.head, RenameWidth.U, 0.U)
 
   val decodeChannels: DecodeChannels = Module(new DecodeChannels(
-    mopWidth = DecodeWidth,
+    mopWidth = RenameWidth,
     uopWidth = RenameWidth,
     numM2M4M8Channel = (8, 8, 8),
   ))
@@ -98,130 +98,159 @@ class DecodeStageImp(
   out.icountEvent <> debug.out.icountEvent
 
 
-  for (i <- decodeChannels.in.mops.indices) {
+  decodeChannels.in.redirect := in.redirect.valid
+  decodeChannels.in.renameCanAccept := out.uop.head.ready
+  for ((mop, i) <- in.mop.zipWithIndex) {
+    debug.in.mops(i).valid := mop.valid
+    debug.in.mops(i).fire := mop.fire
+    debug.in.mops(i).triggerAction := mop.bits.trigger
+  }
+
+  def connectInfo(info: DecodeChannelInput, i: Int): Unit = {
+    info.rawInst := in.mop(i).bits.instr
+    info.vtype   := in.mop(i).bits.vtype
+    info.fromCSR := in.fromCSR
+    info.vstart  := in.vstart
+  }
+
+  def connectCtrl(ctrl: MopCtrlBundle, i: Int): Unit = {
     val inMopBits = in.mop(i).bits
-
-    decodeChannels.in.redirect := in.redirect.valid
-    decodeChannels.in.renameCanAccept := out.uop.head.ready
-    decodeChannels.in.mops(i).valid := in.mop(i).valid && debug.out.allow(i)
-    debug.in.mops(i).valid := in.mop(i).valid
-    debug.in.mops(i).fire := in.mop(i).fire
-    debug.in.mops(i).triggerAction := inMopBits.trigger
-    decodeChannels.in.mops(i).bits.info match {
-      case info =>
-        info.rawInst := inMopBits.instr
-        info.vtype   := inMopBits.vtype
-        info.fromCSR := in.fromCSR
-        info.vstart  := in.vstart
-    }
-    decodeChannels.in.mops(i).bits.ctrl match {
-      case ctrl =>
-        ctrl.foldpc           := inMopBits.foldpc
-        ctrl.exceptionVec     := inMopBits.exceptionVec
-        ctrl.satpFlushFirstFetchFault := inMopBits.satpFlushFirstFetchFault
-        ctrl.isFetchMalAddr   := inMopBits.isFetchMalAddr
-        ctrl.trigger          := debug.out.triggerAction(i)
-        ctrl.debugSerial      := debug.out.serial
-        ctrl.isRVC            := inMopBits.isRVC
-        ctrl.predTaken        := inMopBits.predTaken
-        ctrl.crossPageIPFFix  := inMopBits.crossPageIPFFix
-        ctrl.ftqPtr           := inMopBits.ftqPtr
-        ctrl.ftqOffset        := inMopBits.ftqOffset
-        ctrl.isLastInFtqEntry := inMopBits.isLastInFtqEntry
-        ctrl.vtype            := inMopBits.vtype
-        ctrl.oldVType         := inMopBits.specvtype
-        ctrl.rawInst          := inMopBits.instr
-        ctrl.debug.foreach(_  := inMopBits.debug.get)
-    }
+    ctrl.foldpc           := inMopBits.foldpc
+    ctrl.exceptionVec     := inMopBits.exceptionVec
+    ctrl.satpFlushFirstFetchFault := inMopBits.satpFlushFirstFetchFault
+    ctrl.isFetchMalAddr   := inMopBits.isFetchMalAddr
+    ctrl.trigger          := debug.out.triggerAction(i)
+    ctrl.debugSerial      := debug.out.serial
+    ctrl.isRVC            := inMopBits.isRVC
+    ctrl.predTaken        := inMopBits.predTaken
+    ctrl.crossPageIPFFix  := inMopBits.crossPageIPFFix
+    ctrl.ftqPtr           := inMopBits.ftqPtr
+    ctrl.ftqOffset        := inMopBits.ftqOffset
+    ctrl.isLastInFtqEntry := inMopBits.isLastInFtqEntry
+    ctrl.vtype            := inMopBits.vtype
+    ctrl.oldVType         := inMopBits.specvtype
+    ctrl.rawInst          := inMopBits.instr
+    ctrl.debug.foreach(_  := inMopBits.debug.get)
   }
 
-  in.mop.zipWithIndex.foreach {
-    case (mop, i) =>
-      mop.ready := decodeChannels.in.mops(i).ready && debug.out.allow(i)
+  for ((channel, i) <- decodeChannels.in.mops.zipWithIndex) {
+    channel.valid := in.mop(i).valid && debug.out.allow(i)
+    in.mop(i).ready := channel.ready && debug.out.allow(i)
+    connectInfo(channel.bits.info, i)
+    connectCtrl(channel.bits.ctrl, i)
   }
 
-  out.uop.zipWithIndex.foreach { case (uop, i) =>
-    val coUop = decodeChannels.out.uops(i)
-    val mopInfo = coUop.bits.ctrl
-    val uopInfo = coUop.bits.info
-
-    uop.valid := coUop.valid
-    uop.bits match {
-      case bits =>
-        bits.foldpc := mopInfo.foldpc
-        bits.exceptionVec extendFrom mopInfo.exceptionVec
-        bits.exceptionVec(illegalInstr) := mopInfo.exceptionVec(illegalInstr) || uopInfo.exceptionII
-        bits.exceptionVec(virtualInstr) := uopInfo.exceptionVI
-        bits.exceptionVec(breakPoint)   := TriggerAction.isException(mopInfo.trigger)
-        bits.satpFlushFirstFetchFault := mopInfo.satpFlushFirstFetchFault
-        bits.isFetchMalAddr := mopInfo.isFetchMalAddr
-        bits.trigger := mopInfo.trigger
-        bits.debugSerial := mopInfo.debugSerial
-        bits.isRVC := mopInfo.isRVC
-        bits.predTaken := mopInfo.predTaken
-        bits.crossPageIPFFix := mopInfo.crossPageIPFFix
-        bits.ftqPtr := mopInfo.ftqPtr
-        bits.ftqOffset := mopInfo.ftqOffset
-        bits.isLastInFtqEntry := mopInfo.isLastInFtqEntry
-        bits.instr := mopInfo.rawInst
-        bits.commitType := uopInfo.commitType
-        bits.srcType :=
-          Seq(uopInfo.src1Ren, uopInfo.src2Ren, uopInfo.src3Ren)
-            .zip(Seq(uopInfo.src1Type, uopInfo.src2Type, uopInfo.src3Type))
-            .map{ case (ren, typ) => Mux(ren, typ.toSrcType, SrcType.no) }
-        bits.v0Ren := uopInfo.v0Ren
-        bits.lsrc := Seq(uopInfo.lsrc1, uopInfo.lsrc2, uopInfo.lsrc3)
-        bits.ldest := uopInfo.ldest
-        bits.fuType := uopInfo.fuType
-        bits.fuOpType := uopInfo.opcode
-        bits.rfWen := uopInfo.gpWen
-        bits.fpWen := uopInfo.fpWen
-        bits.vecWen := uopInfo.vpWen
-        bits.v0Wen := uopInfo.vpWen && uopInfo.ldest === 0.U
-        bits.vlWen := uopInfo.vlWen
-        bits.vlRen := uopInfo.vlRen
-        bits.waitForward := uopInfo.noSpec
-        bits.blockBackward := uopInfo.blockBack
-        bits.flushPipe := uopInfo.flushPipe
-        bits.canRobCompress := uopInfo.canRobCompress
-        // Simple instructions may share a high-density CROB segment. Complex
-        // scalar instructions retain their own segment and observation slot.
-        // Software prefetches use the load pipeline without execution writeback or redirect.
-        bits.simple := uopInfo.canRobCompress && in.fromCSR.custom.highDensityRobCompressionEnable &&
-          (!FuType.isLoadStore(uopInfo.fuType) || bits.isSoftPrefetch) && !FuType.isBJU(uopInfo.fuType) &&
-          !FuType.isAMO(uopInfo.fuType) && !FuType.isFence(uopInfo.fuType) &&
-          !FuType.isCsr(uopInfo.fuType) && !FuType.isVset(uopInfo.fuType) &&
-          !uopInfo.vpWen && !uopInfo.dirtyVs
-        bits.selImm := Mux(uopInfo.selImm.valid, DecodeSelImm.toSelImm(uopInfo.selImm.bits), DecodeSelImm.NO)
-        bits.imm := uopInfo.imm
-        bits.src12Rev := uopInfo.src12Rev
-        bits.frm := uopInfo.frm
-        bits.vm := uopInfo.vm
-        bits.vtype := mopInfo.vtype
-        bits.oldVType := mopInfo.oldVType
-        bits.vlsInstr := false.B // Todo: remove
-        bits.fflagsWen := uopInfo.fflagsWen
-        bits.vxsatWen := uopInfo.vxsatWen
-        bits.dirtyVs := uopInfo.dirtyVs
-        bits.isMove := uopInfo.isMove
-        bits.uopIdx := uopInfo.uopIdx
-        bits.uopSplitType := 0.U // Todo: remove
-        bits.isVset := uopInfo.isVset
-        bits.firstUop := uopInfo.isFirstUop
-        bits.lastUop := uopInfo.isLastUop
-        bits.isJ := uopInfo.isJ
-        bits.isJr := uopInfo.isJr
-        bits.numWB := uopInfo.numWb +& 1.U
-        bits.latency := LatDecoder(bits.fuType, bits.fuOpType)
-        bits.debug.foreach{ x =>
-          x.pc := mopInfo.debug.get.pc
-          x.debug_seqNum.seqNum := mopInfo.debug.get.debug_seqNum.seqNum
-          x.debug_seqNum.uopIdx := uopInfo.uopIdx
-        }
+  def assemble(bits: DecodeOutUop, uopInfo: DecodeChannelOutput, mopInfo: MopCtrlBundle): Unit = {
+    bits.fusedPair.foreach(_ := false.B)
+    bits.fusedSecondIsRVC.foreach(_ := false.B)
+    bits.foldpc := mopInfo.foldpc
+    bits.exceptionVec extendFrom mopInfo.exceptionVec
+    bits.exceptionVec(illegalInstr) := mopInfo.exceptionVec(illegalInstr) || uopInfo.exceptionII
+    bits.exceptionVec(virtualInstr) := uopInfo.exceptionVI
+    bits.exceptionVec(breakPoint)   := TriggerAction.isException(mopInfo.trigger)
+    bits.satpFlushFirstFetchFault := mopInfo.satpFlushFirstFetchFault
+    bits.isFetchMalAddr := mopInfo.isFetchMalAddr
+    bits.trigger := mopInfo.trigger
+    bits.debugSerial := mopInfo.debugSerial
+    bits.isRVC := mopInfo.isRVC
+    bits.predTaken := mopInfo.predTaken
+    bits.crossPageIPFFix := mopInfo.crossPageIPFFix
+    bits.ftqPtr := mopInfo.ftqPtr
+    bits.ftqOffset := mopInfo.ftqOffset
+    bits.isLastInFtqEntry := mopInfo.isLastInFtqEntry
+    bits.instr := mopInfo.rawInst
+    bits.commitType := uopInfo.commitType
+    bits.srcType :=
+      Seq(uopInfo.src1Ren, uopInfo.src2Ren, uopInfo.src3Ren)
+        .zip(Seq(uopInfo.src1Type, uopInfo.src2Type, uopInfo.src3Type))
+        .map{ case (ren, typ) => Mux(ren, typ.toSrcType, SrcType.no) }
+    bits.v0Ren := uopInfo.v0Ren
+    bits.lsrc := Seq(uopInfo.lsrc1, uopInfo.lsrc2, uopInfo.lsrc3)
+    bits.ldest := uopInfo.ldest
+    bits.fuType := uopInfo.fuType
+    bits.fuOpType := uopInfo.opcode
+    bits.rfWen := uopInfo.gpWen
+    bits.fpWen := uopInfo.fpWen
+    bits.vecWen := uopInfo.vpWen
+    bits.v0Wen := uopInfo.vpWen && uopInfo.ldest === 0.U
+    bits.vlWen := uopInfo.vlWen
+    bits.vlRen := uopInfo.vlRen
+    bits.waitForward := uopInfo.noSpec
+    bits.blockBackward := uopInfo.blockBack
+    bits.flushPipe := uopInfo.flushPipe
+    bits.canRobCompress := uopInfo.canRobCompress
+    // Simple instructions may share a high-density CROB segment. Complex
+    // scalar instructions retain their own segment and observation slot.
+    // Software prefetches use the load pipeline without execution writeback or redirect.
+    bits.simple := uopInfo.canRobCompress && in.fromCSR.custom.highDensityRobCompressionEnable &&
+      (!FuType.isLoadStore(uopInfo.fuType) || bits.isSoftPrefetch) && !FuType.isBJU(uopInfo.fuType) &&
+      !FuType.isAMO(uopInfo.fuType) && !FuType.isFence(uopInfo.fuType) &&
+      !FuType.isCsr(uopInfo.fuType) && !FuType.isVset(uopInfo.fuType) &&
+      !uopInfo.vpWen && !uopInfo.dirtyVs
+    bits.selImm := Mux(uopInfo.selImm.valid, DecodeSelImm.toSelImm(uopInfo.selImm.bits), DecodeSelImm.NO)
+    bits.imm := uopInfo.imm
+    bits.src12Rev := uopInfo.src12Rev
+    bits.frm := uopInfo.frm
+    bits.vm := uopInfo.vm
+    bits.vtype := mopInfo.vtype
+    bits.oldVType := mopInfo.oldVType
+    bits.vlsInstr := false.B // Todo: remove
+    bits.fflagsWen := uopInfo.fflagsWen
+    bits.vxsatWen := uopInfo.vxsatWen
+    bits.dirtyVs := uopInfo.dirtyVs
+    bits.isMove := uopInfo.isMove
+    bits.uopIdx := uopInfo.uopIdx
+    bits.uopSplitType := 0.U // Todo: remove
+    bits.isVset := uopInfo.isVset
+    bits.firstUop := uopInfo.isFirstUop
+    bits.lastUop := uopInfo.isLastUop
+    bits.isJ := uopInfo.isJ
+    bits.isJr := uopInfo.isJr
+    bits.numWB := uopInfo.numWb +& 1.U
+    bits.latency := LatDecoder(bits.fuType, bits.fuOpType)
+    bits.debug.foreach{ x =>
+      x.pc := mopInfo.debug.get.pc
+      x.debug_seqNum.seqNum := mopInfo.debug.get.debug_seqNum.seqNum
+      x.debug_seqNum.uopIdx := uopInfo.uopIdx
     }
   }
 
-  for (i <- out.uop.indices) {
+  for ((coUop, i) <- decodeChannels.out.uops.zipWithIndex) {
+    out.uop(i).valid := coUop.valid
+    assemble(out.uop(i).bits, coUop.bits.info, coUop.bits.ctrl)
+  }
+
+  if (EnableFusionFullBandwidth) {
+    val fillOK = decodeChannels.out.uopBufferNum.get === 0.U &&
+      decodeChannels.out.channelUopNum.get.map(_ === NumUopOH.N1).reduce(_ && _)
+    out.fillOK.get := fillOK
+    val eligible = (RenameWidth until DecodeWidth).map { i =>
+      val simple = Instance(decodeChannels.simpleDecodeChannelM2)
+      val pseudo = Instance(decodeChannels.pseudoDecodeChannel)
+      val ctrl = Wire(new MopCtrlBundle)
+      connectInfo(simple.in, i)
+      connectCtrl(ctrl, i)
+      pseudo.in.rawInst := ctrl.rawInst
+      pseudo.in.fromCSR := in.fromCSR
+
+      val decoded = pseudo.out.valid || (simple.out.uop.head.valid && simple.out.uopNumOH === NumUopOH.N1)
+      val chosen = Mux(pseudo.out.valid, DecodeChannelOutput.fromPseudoChannelUop(pseudo.out.bits, VLEN),
+        DecodeChannelOutput.fromSimpleChannelUop(simple.out.uop.head.bits))
+      assemble(out.uop(i).bits, chosen, ctrl)
+      val raisesTrap = ctrl.rawInst === Instructions.ECALL || ctrl.rawInst === Instructions.EBREAK
+      in.mop(i).valid && debug.out.allow(i) && !ctrl.exceptionVec.orR && TriggerAction.isNone(ctrl.trigger) &&
+        decoded && !chosen.exceptionII && !chosen.exceptionVI && !raisesTrap
+    }
+    when(out.uop.head.ready) {
+      assert(PopCount(in.mop.drop(RenameWidth).map(_.fire)) === in.fillTake.get)
+    }
+    eligible.scanLeft(fillOK)(_ && _).tail.zipWithIndex.foreach { case (valid, e) =>
+      out.uop(RenameWidth + e).valid := valid
+      in.mop(RenameWidth + e).ready := out.uop.head.ready && e.U < in.fillTake.get
+    }
+  }
+
+  for (i <- 0 until RenameWidth) {
     out.intRat(i)(0).addr := out.uop(i).bits.lsrc(0)
     out.intRat(i)(1).addr := out.uop(i).bits.lsrc(1)
     out.intRat(i).foreach(_.hold := !out.uop(i).ready)
@@ -309,7 +338,8 @@ object DecodeStage {
     // Ready signal depends on valid
     val mop = Vec(DecodeWidth, Flipped(DecoupledIO(new DecodeInUop)))
     // from FusionDecoder
-    val fusion = Vec(DecodeWidth - 1, Input(Bool()))
+    val fusion = Vec(RenameWidth - 1, Input(Bool()))
+    val fillTake = Option.when(EnableFusionFullBandwidth)(Input(UInt(log2Ceil(FusionExtraWidth + 1).W)))
 
     // from CSR
     val fromCSR = Input(new CSRToDecode)
@@ -332,6 +362,7 @@ object DecodeStage {
 
     // to Rename
     val uop = Vec(DecodeWidth, DecoupledIO(new DecodeOutUop))
+    val fillOK = Option.when(EnableFusionFullBandwidth)(Output(Bool()))
     val icountEvent = Valid(new IcountEvent)
 
     // to RAT

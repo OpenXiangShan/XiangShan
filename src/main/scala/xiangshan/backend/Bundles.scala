@@ -143,6 +143,8 @@ object Bundles {
 
   // DecodeInUop --[Decode]--> DecodeOutUop
   class DecodeOutUop(implicit p: Parameters) extends XSBundle {
+    val fusedPair = Option.when(EnableFusionFullBandwidth)(Bool())
+    val fusedSecondIsRVC = Option.when(EnableFusionFullBandwidth)(Bool())
     val debugSerial = Bool()
     val foldpc = UInt(MemPredPCWidth.W) // for mdp
     val exceptionVec = ExceptSparseVec(ExceptionNO.decodeSet)
@@ -329,7 +331,7 @@ object Bundles {
     val pc = UInt(VAddrBits.W)
     val debug_seqNum = InstSeqNum()
     val instr = UInt(32.W)
-    val fusionNum = UInt(log2Ceil(RenameWidth / 2 + 1).W)
+    val fusionNum = UInt(log2Ceil(RenameGroupMaxInstr / 2 + 1).W)
     val perfDebugInfo = new PerfDebugInfo
     val debug_sim_trig = Bool()
   }
@@ -647,7 +649,7 @@ object Bundles {
     val noCompressReason = UInt(2.W)
     val slotNeedFlushMask = UInt(2.W)
     val interruptSafe = Bool()
-    val fusionNum       = UInt(log2Ceil(RenameWidth / 2 + 1).W)
+    val fusionNum       = UInt(log2Ceil(RenameGroupMaxInstr / 2 + 1).W)
     val selImm          = SelImm()
     val imm             = UInt(32.W)
     val frm             = Frm()

@@ -351,17 +351,19 @@ class FrontendInlinedImp(outer: FrontendInlined) extends FrontendInlinedImpBase(
     "numCycles",
     true.B
   )
+  val sentInstrs = if (EnableFusionFullBandwidth) ibuffer.io.out.map(_.fire)
+  else ibuffer.io.out.map(_.valid && io.backend.toIBuf.decodeCanAccept)
   XSPerfAccumulate(
     "validCycles",
-    ibuffer.io.out.map(_.valid && io.backend.toIBuf.decodeCanAccept).reduce(_ || _)
+    sentInstrs.reduce(_ || _)
   )
   XSPerfAccumulate(
     "validInstrs",
-    PopCount(ibuffer.io.out.map(_.valid && io.backend.toIBuf.decodeCanAccept))
+    PopCount(sentInstrs)
   )
   XSPerfHistogram(
     "validInstrsDist",
-    PopCount(ibuffer.io.out.map(_.valid)),
+    if (EnableFusionFullBandwidth) PopCount(sentInstrs) else PopCount(ibuffer.io.out.map(_.valid)),
     io.backend.toIBuf.decodeCanAccept,
     0,
     DecodeWidth + 1

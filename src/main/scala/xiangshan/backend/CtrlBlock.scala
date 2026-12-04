@@ -26,7 +26,7 @@ import xiangshan._
 import xiangshan.backend.Bundles._
 import xiangshan.backend.ctrlblock.{DebugLSIO, DebugLsInfoBundle, LsTopdownInfo, MemCtrl, RedirectGenerator}
 import xiangshan.backend.datapath.DataConfig.{FpData, IntData, V0Data, VAddrData, VecData, VlData}
-import xiangshan.backend.decode.FusionDecoder
+import xiangshan.backend.decode.{FusionCompactor, FusionDecoder}
 import xiangshan.backend.dispatch._
 import xiangshan.backend.fu.NewCSR.{IcountEvent, IcountResponse}
 import xiangshan.backend.fu.vector.Bundles.{VType, Vl}
@@ -57,6 +57,7 @@ class CtrlToFtqIO(implicit p: Parameters) extends XSBundle {
 
 class BackendToIBufBundle(implicit p: Parameters) extends XSBundle {
   val decodeCanAccept = Bool()
+  val decodeFreeSlots = Option.when(EnableFusionFullBandwidth)(UInt(log2Ceil(DecodeWidth + 1).W))
 
   // VTypeBuffer is resuming vtype
   val resumingVType = Bool()
@@ -114,7 +115,8 @@ class CtrlBlockImp(
   val dispatch = Module(new Dispatch)
   val gpaMem = wrapper.gpaMem.module
   val decode = wrapper.decode.module
-  val fusionDecoder = Module(new FusionDecoder)
+  val fusionDecoder = Option.when(!EnableFusionFullBandwidth)(Module(new FusionDecoder))
+  val fusionCompactor = Option.when(EnableFusionFullBandwidth)(Module(new FusionCompactor))
   val rename = Module(new Rename)
   val redirectGen = Module(new RedirectGenerator)
   val lsqEnqCtrl = Module(new LsqEnqCtrl)
@@ -481,126 +483,159 @@ class CtrlBlockImp(
   io.frontend.toIBuf.vsetvlVType := io.toDecode.vsetvlVType
   io.frontend.toIBuf.commitVType := rob.out.toDecode.commitVType
 
-  // add decode Buf for in.ready better timing
-  /**
-   * Decode buffer: when decode.in cannot accept all insts, use this buffer to temporarily store insts that cannot
-   * be sent to DecodeStage.
-   *
-   * Decode buffer is a "DecodeWidth"-element long register Vector of DecodeInUop (in decodeBufBits), with valid signals
-   * (in decodeBufValid). At the same time, fetch insts input from frontend and their valid bits. All valid elements
-   * in these two vector of insts are at the beginning, with all invalid vector elements followed.
-   *
-   * After dealing with redirection, try to use all insts in decode buffer to fulfill decoder.io.in. If decode buffer
-   * has no valid insts, use insts from frontend to supply decoder.
-   */
-
-  /** Insts to be decoded, Registers in vector of DecodeWidth */
+  val decodeFromFrontend = io.frontend.cfVec
+  val decodeConnectFromFrontend = Wire(Vec(DecodeWidth, new DecodeInUop))
+  decodeConnectFromFrontend.zip(decodeFromFrontend).foreach { case (in, cf) => in.connectCtrlFlow(cf.bits) }
   val decodeBufBits = Reg(Vec(DecodeWidth, new DecodeInUop))
-
-  /** Valid receiving signals of instructions to be decoded, Registers in vector of DecodeWidth */
-  val decodeBufValid = RegInit(VecInit(Seq.fill(DecodeWidth)(false.B)))
-
-  /** Reasons for the empty slots following the instructions held in the decode buffer. */
   val decodeBufReason = Reg(chiselTypeOf(io.frontend.stallReason.reason))
 
-  /** Insts input from frontend, in vector of DecodeWidth */
-  val decodeFromFrontend = io.frontend.cfVec
+  if (EnableFusionFullBandwidth) {
+    val buffered = RegInit(0.U(log2Ceil(DecodeWidth + 1).W))
+    val free = DecodeWidth.U - buffered
+    io.frontend.toIBuf.decodeFreeSlots.get := free
+    io.frontend.toIBuf.decodeCanAccept := free =/= 0.U && !decode.in.isResumeVType
 
-  /** Insts in buffer that is not ready but valid in decodeBufValid */
-  val decodeBufNotAccept = VecInit(decodeBufValid.zip(decode.in.mop).map(x => x._1 && !x._2.ready))
-
-  /** Number of insts in decode buffer that is accepted. All accepted insts are before the first unaccepted one. */
-  val decodeBufAcceptNum = PriorityMuxDefault(decodeBufNotAccept.zip(Seq.tabulate(DecodeWidth)(i => i.U)), DecodeWidth.U)
-
-  /** Input valid insts from frontend that is not ready to be accepted, or decoder prefer insts in decode buffer */
-  val decodeFromFrontendNotAccept = VecInit(decodeFromFrontend.zip(decode.in.mop).map(x => decodeBufValid(0) || x._1.valid && !x._2.ready))
-
-  /** Number of input insts that is accepted.
-   * All accepted insts are before the first unaccepted one. */
-  val decodeFromFrontendAcceptNum = PriorityMuxDefault(decodeFromFrontendNotAccept.zip(Seq.tabulate(DecodeWidth)(i => i.U)), DecodeWidth.U)
-
-  if (backendParams.debugEn) {
-    dontTouch(decodeBufNotAccept)
-    dontTouch(decodeBufAcceptNum)
-    dontTouch(decodeFromFrontendNotAccept)
-    dontTouch(decodeFromFrontendAcceptNum)
-  }
-
-  /**
-   * State machine of "decodeBufValid(i)":
-   *   redirect || decodeBufValid(i) is the last accepted instr in decodeBuf:
-   *     false
-   *   decodeBufValid(i) is true, decodeBufNotAccept.drop(i) has some true signals
-   *     (decodeBufAcceptNum > DecodeWidth-1-i) ? false
-   *                                     if not : decodeBufValid(i+decodeBufAcceptNum)
-   *     Pop "decodeBufAcceptNum" insts out of the decodeBufValid, and move others forward
-   *   decodeBufValid(0) is false, decodeFromFrontendNotAccept.drop(i) has some true signals
-   *     (decodeFromFrontendAcceptNum > DecodeWidth-1-i) ? false
-   *                                              if not : decodeFromFrontend(i+decodeFromFrontendAcceptNum).valid
-   *     Get first "decodeFromFrontendAcceptNum" insts from decodeFromFrontend, and move others to decodeBufValid
-   *
-   * State machine of "decodeBufBits(i)":
-   *   decodeBufValid(i) is true, decodeBufNotAccept.drop(i) has some true signals
-   *     decodeBufBits(i+decodeBufAcceptNum)
-   *   decodeBufValid(0) is false, decodeFromFrontendNotAccept.drop(i) has some true signals
-   *     decodeFromFrontend(i+decodeFromFrontendAcceptNum)
-   */
-  for (i <- 0 until DecodeWidth) {
-    // decodeBufValid update
-    when(decode.in.redirect.valid || decodeBufValid(0) && decodeBufValid(i) && decode.in.mop(i).ready && !VecInit(decodeBufNotAccept.drop(i)).asUInt.orR) {
-      decodeBufValid(i) := false.B
-    }.elsewhen(decodeBufValid(i) && VecInit(decodeBufNotAccept.drop(i)).asUInt.orR) {
-      decodeBufValid(i) := Mux(decodeBufAcceptNum > DecodeWidth.U - 1.U - i.U, false.B, decodeBufValid(i.U + decodeBufAcceptNum))
-    }.elsewhen(!decodeBufValid(0) && VecInit(decodeFromFrontendNotAccept.drop(i)).asUInt.orR) {
-      decodeBufValid(i) := Mux(decodeFromFrontendAcceptNum > DecodeWidth.U - 1.U - i.U, false.B, decodeFromFrontend(i.U + decodeFromFrontendAcceptNum).valid)
+    for ((cf, i) <- decodeFromFrontend.zipWithIndex) {
+      cf.ready := cf.valid && i.U < free && !decode.in.isResumeVType
     }
-    // decodeBufBits update
-    when(decodeBufValid(i) && VecInit(decodeBufNotAccept.drop(i)).asUInt.orR) {
-      decodeBufBits(i) := decodeBufBits(i.U + decodeBufAcceptNum)
-    }.elsewhen(!decodeBufValid(0) && VecInit(decodeFromFrontendNotAccept.drop(i)).asUInt.orR) {
-      decodeBufBits(i).connectCtrlFlow(decodeFromFrontend(i.U + decodeFromFrontendAcceptNum).bits)
-    }
-  }
-  for (i <- 0 until DecodeWidth) {
-    when(decodeBufValid(0) && decodeBufNotAccept.asUInt.orR) {
-      decodeBufReason(i) := Mux(
-        decodeBufAcceptNum + i.U < DecodeWidth.U,
-        decodeBufReason(decodeBufAcceptNum + i.U),
-        BackendOtherCoreStall.id.U
-      )
-    }.elsewhen(!decodeBufValid(0) && decodeFromFrontendNotAccept.asUInt.orR) {
-      decodeBufReason(i) := Mux(
-        decodeFromFrontendAcceptNum + i.U < DecodeWidth.U,
-        io.frontend.stallReason.reason(decodeFromFrontendAcceptNum + i.U),
-        BackendOtherCoreStall.id.U
-      )
-    }
-  }
-  /** Insts input from frontend, in vector of DecodeWidth */
-  val decodeConnectFromFrontend = Wire(Vec(DecodeWidth, new DecodeInUop))
-  decodeConnectFromFrontend.zip(decodeFromFrontend).map(x => x._1.connectCtrlFlow(x._2.bits))
+    val take = PopCount(decodeFromFrontend.map(_.fire))
+    val groupSize = buffered + take
+    val accepted = PopCount(decode.in.mop.map(_.fire))
+    val remaining = groupSize - accepted
+    val reasons = decode.stallReason.in.reason
 
-  /**
-   * DecodeStage's input:
-   *   decode.in(i).valid:
-   *     decodeBufValid(0) is true : decodeBufValid(i)            | from decode buffer
-   *                         false : decodeFromFrontend(i).valid  | from frontend
-   *
-   *   decodeFromFrontend(i).ready:
-   *     decodeFromFrontend(0).valid && !decodeBufValid(0) && decodeFromFrontend(i).valid && !decode.in.redirect
-   *     valid instr in input, no instr in decode buffer, decodeFromFrontend(i) is valid, no redirection
-   *
-   *   decode.in(i).bits:
-   *     decodeBufValid(i) is true : decodeBufBits(i)             | from decode buffer
-   *                         false : decodeConnectFromFrontend(i) | from frontend
-   */
-  decode.in.mop.zipWithIndex.foreach { case (decodeIn, i) =>
-    decodeIn.valid := Mux(decodeBufValid(0), decodeBufValid(i), decodeFromFrontend(i).valid)
-    decodeFromFrontend(i).ready := decodeFromFrontend(0).valid && !decodeBufValid(0) && decodeFromFrontend(i).valid && !decode.in.redirect.valid
-    decodeIn.bits := Mux(decodeBufValid(i), decodeBufBits(i), decodeConnectFromFrontend(i))
+    for ((mop, i) <- decode.in.mop.zipWithIndex) {
+      val fromBuffer = i.U < buffered
+      val frontIdx = i.U - buffered
+      mop.valid := !decode.in.redirect.valid && i.U < groupSize
+      mop.bits := Mux(fromBuffer, decodeBufBits(i), decodeConnectFromFrontend(frontIdx))
+      reasons(i) := Mux(fromBuffer, decodeBufReason(i), io.frontend.stallReason.reason(frontIdx))
+
+      val src = accepted +& i.U
+      when(i.U < remaining) {
+        decodeBufBits(i) := decode.in.mop(src).bits
+        decodeBufReason(i) := reasons(src)
+      }
+      if (i > 0) {
+        assert(!mop.ready || decode.in.mop(i - 1).ready)
+      }
+    }
+    buffered := Mux(decode.in.redirect.valid, 0.U, remaining)
+    assert(buffered +& take <= DecodeWidth.U && accepted <= groupSize)
+    XSPerfHistogram("decodeBuf_occupancy", buffered, true.B, 0, DecodeWidth + 1)
+    XSPerfHistogram("decode_group_size", groupSize, !decode.in.redirect.valid, 0, DecodeWidth + 1)
+  } else {
+    /** Valid receiving signals of instructions to be decoded, Registers in vector of DecodeWidth */
+    val decodeBufValid = RegInit(VecInit(Seq.fill(DecodeWidth)(false.B)))
+
+    /** Insts in buffer that is not ready but valid in decodeBufValid */
+    val decodeBufNotAccept = VecInit(decodeBufValid.zip(decode.in.mop).map(x => x._1 && !x._2.ready))
+
+    /** Number of insts in decode buffer that is accepted. All accepted insts are before the first unaccepted one. */
+    val decodeBufAcceptNum = PriorityMuxDefault(decodeBufNotAccept.zip(Seq.tabulate(DecodeWidth)(i => i.U)), DecodeWidth.U)
+
+    /** Input valid insts from frontend that is not ready to be accepted, or decoder prefer insts in decode buffer */
+    val decodeFromFrontendNotAccept = VecInit(decodeFromFrontend.zip(decode.in.mop).map(x => decodeBufValid(0) || x._1.valid && !x._2.ready))
+
+    /** Number of input insts that is accepted.
+     * All accepted insts are before the first unaccepted one. */
+    val decodeFromFrontendAcceptNum = PriorityMuxDefault(decodeFromFrontendNotAccept.zip(Seq.tabulate(DecodeWidth)(i => i.U)), DecodeWidth.U)
+
+    if (backendParams.debugEn) {
+      dontTouch(decodeBufNotAccept)
+      dontTouch(decodeBufAcceptNum)
+      dontTouch(decodeFromFrontendNotAccept)
+      dontTouch(decodeFromFrontendAcceptNum)
+    }
+
+    /**
+     * State machine of "decodeBufValid(i)":
+     *   redirect || decodeBufValid(i) is the last accepted instr in decodeBuf:
+     *     false
+     *   decodeBufValid(i) is true, decodeBufNotAccept.drop(i) has some true signals
+     *     (decodeBufAcceptNum > DecodeWidth-1-i) ? false
+     *                                     if not : decodeBufValid(i+decodeBufAcceptNum)
+     *     Pop "decodeBufAcceptNum" insts out of the decodeBufValid, and move others forward
+     *   decodeBufValid(0) is false, decodeFromFrontendNotAccept.drop(i) has some true signals
+     *     (decodeFromFrontendAcceptNum > DecodeWidth-1-i) ? false
+     *                                              if not : decodeFromFrontend(i+decodeFromFrontendAcceptNum).valid
+     *     Get first "decodeFromFrontendAcceptNum" insts from decodeFromFrontend, and move others to decodeBufValid
+     *
+     * State machine of "decodeBufBits(i)":
+     *   decodeBufValid(i) is true, decodeBufNotAccept.drop(i) has some true signals
+     *     decodeBufBits(i+decodeBufAcceptNum)
+     *   decodeBufValid(0) is false, decodeFromFrontendNotAccept.drop(i) has some true signals
+     *     decodeFromFrontend(i+decodeFromFrontendAcceptNum)
+     */
+    for (i <- 0 until DecodeWidth) {
+      // decodeBufValid update
+      when(decode.in.redirect.valid || decodeBufValid(0) && decodeBufValid(i) && decode.in.mop(i).ready && !VecInit(decodeBufNotAccept.drop(i)).asUInt.orR) {
+        decodeBufValid(i) := false.B
+      }.elsewhen(decodeBufValid(i) && VecInit(decodeBufNotAccept.drop(i)).asUInt.orR) {
+        decodeBufValid(i) := Mux(decodeBufAcceptNum > DecodeWidth.U - 1.U - i.U, false.B, decodeBufValid(i.U + decodeBufAcceptNum))
+      }.elsewhen(!decodeBufValid(0) && VecInit(decodeFromFrontendNotAccept.drop(i)).asUInt.orR) {
+        decodeBufValid(i) := Mux(decodeFromFrontendAcceptNum > DecodeWidth.U - 1.U - i.U, false.B, decodeFromFrontend(i.U + decodeFromFrontendAcceptNum).valid)
+      }
+      // decodeBufBits update
+      when(decodeBufValid(i) && VecInit(decodeBufNotAccept.drop(i)).asUInt.orR) {
+        decodeBufBits(i) := decodeBufBits(i.U + decodeBufAcceptNum)
+      }.elsewhen(!decodeBufValid(0) && VecInit(decodeFromFrontendNotAccept.drop(i)).asUInt.orR) {
+        decodeBufBits(i).connectCtrlFlow(decodeFromFrontend(i.U + decodeFromFrontendAcceptNum).bits)
+      }
+    }
+    for (i <- 0 until DecodeWidth) {
+      when(decodeBufValid(0) && decodeBufNotAccept.asUInt.orR) {
+        decodeBufReason(i) := Mux(
+          decodeBufAcceptNum + i.U < DecodeWidth.U,
+          decodeBufReason(decodeBufAcceptNum + i.U),
+          BackendOtherCoreStall.id.U
+        )
+      }.elsewhen(!decodeBufValid(0) && decodeFromFrontendNotAccept.asUInt.orR) {
+        decodeBufReason(i) := Mux(
+          decodeFromFrontendAcceptNum + i.U < DecodeWidth.U,
+          io.frontend.stallReason.reason(decodeFromFrontendAcceptNum + i.U),
+          BackendOtherCoreStall.id.U
+        )
+      }
+    }
+    /**
+     * DecodeStage's input:
+     *   decode.in(i).valid:
+     *     decodeBufValid(0) is true : decodeBufValid(i)            | from decode buffer
+     *                         false : decodeFromFrontend(i).valid  | from frontend
+     *
+     *   decodeFromFrontend(i).ready:
+     *     decodeFromFrontend(0).valid && !decodeBufValid(0) && decodeFromFrontend(i).valid && !decode.in.redirect
+     *     valid instr in input, no instr in decode buffer, decodeFromFrontend(i) is valid, no redirection
+     *
+     *   decode.in(i).bits:
+     *     decodeBufValid(i) is true : decodeBufBits(i)             | from decode buffer
+     *                         false : decodeConnectFromFrontend(i) | from frontend
+     */
+    decode.in.mop.zipWithIndex.foreach { case (decodeIn, i) =>
+      decodeIn.valid := Mux(decodeBufValid(0), decodeBufValid(i), decodeFromFrontend(i).valid)
+      decodeFromFrontend(i).ready := decodeFromFrontend(0).valid && !decodeBufValid(0) && decodeFromFrontend(i).valid && !decode.in.redirect.valid
+      decodeIn.bits := Mux(decodeBufValid(i), decodeBufBits(i), decodeConnectFromFrontend(i))
+    }
+    /** no valid instr in decode buffer && no valid instr from frontend --> can accept new instr from frontend */
+    io.frontend.toIBuf.decodeCanAccept := !decodeBufValid(0) || !decodeFromFrontend(0).valid
+    decode.stallReason.in.reason := Mux(decodeBufValid(0), decodeBufReason, io.frontend.stallReason.reason)
   }
-  /** no valid instr in decode buffer && no valid instr from frontend --> can accept new instr from frontend */
-  io.frontend.toIBuf.decodeCanAccept := !decodeBufValid(0) || !decodeFromFrontend(0).valid
+
+  private val toRename = fusionCompactor.map(_.io.toRename).getOrElse(decode.out.uop)
+  fusionCompactor.foreach { compactor =>
+    compactor.io.disableFusion := disableFusion
+    compactor.io.fillOK := decode.out.fillOK.get
+    compactor.io.fillerSupply := PopCount(decode.in.mop.drop(RenameWidth).map(_.valid))
+    decode.in.fillTake.get := compactor.io.fillTake
+    for ((uop, i) <- decode.out.uop.zipWithIndex) {
+      val lane = if (i < RenameWidth) compactor.io.base(i) else compactor.io.filler(i - RenameWidth)
+      lane.valid := uop.valid
+      lane.bits := uop.bits
+      if (i < RenameWidth) uop.ready := toRename(i).ready
+      else uop.ready := toRename.head.ready && (i - RenameWidth).U < compactor.io.fillTake
+    }
+  }
 
   Seq(
     rename.io.intReadPorts -> decode.out.intRat,
@@ -611,7 +646,7 @@ class CtrlBlockImp(
       for (i <- readPort.indices) {
         for (j <- readPort(i).indices) {
           readPort(i)(j).hold := decodeOut(i)(j).hold
-          readPort(i)(j).addr := decodeOut(i)(j).addr
+          readPort(i)(j).addr := (if (EnableFusionFullBandwidth) toRename(i).bits.lsrc(j) else decodeOut(i)(j).addr)
           decodeOut(i)(j).data := 0.U // not be used
         }
       }
@@ -629,7 +664,6 @@ class CtrlBlockImp(
   }
 
   decode.in.fusion := 0.U.asTypeOf(decode.in.fusion) // Todo
-  decode.stallReason.in.reason := Mux(decodeBufValid(0), decodeBufReason, io.frontend.stallReason.reason)
 
   // snapshot check
   class CFIRobIdx extends Bundle {
@@ -681,54 +715,63 @@ class CtrlBlockImp(
   rename.io.ratSnpt.snptSelect := snptSelect
   rename.io.ratSnpt.flushVec := flushVec
 
-  val decodeHasException = decode.out.uop.map(x => x.bits.exceptionVec.orR)
-  // fusion decoder
-  fusionDecoder.io.disableFusion := disableFusion
-  for (i <- 0 until DecodeWidth) {
-    fusionDecoder.io.in(i).valid := decode.out.uop(i).valid && !decodeHasException(i)
-    fusionDecoder.io.in(i).bits := decode.out.uop(i).bits.instr
-    if (i > 0) {
-      fusionDecoder.io.inReady(i - 1) := decode.out.uop(i).ready
+  fusionDecoder.foreach { decoder =>
+    val decodeHasException = decode.out.uop.map(x => x.bits.exceptionVec.orR)
+    // fusion decoder
+    decoder.io.disableFusion := disableFusion
+    for (i <- 0 until RenameWidth) {
+      decoder.io.in(i).valid := decode.out.uop(i).valid && !decodeHasException(i)
+      decoder.io.in(i).bits := decode.out.uop(i).bits.instr
+      if (i > 0) {
+        decoder.io.inReady(i - 1) := decode.out.uop(i).ready
+      }
     }
+
   }
 
   private val decodePipeRename = Wire(Vec(RenameWidth, DecoupledIO(new DecodeOutUop)))
   decode.in.toRenameValid := decodePipeRename.map(_.valid)
   for (i <- 0 until RenameWidth) {
-    PipelineConnect(decode.out.uop(i), decodePipeRename(i), rename.io.in(i).ready,
+    PipelineConnect(toRename(i), decodePipeRename(i), rename.io.in(i).ready,
       s1_s3_redirect.valid || s2_s4_pendingRedirectValid, moduleName = Some("decodePipeRenameModule"))
 
     decodePipeRename(i).ready := rename.io.in(i).ready
-    rename.io.in(i).valid := decodePipeRename(i).valid && !fusionDecoder.io.clear(i)
+    val valid = fusionDecoder.map(d => decodePipeRename(i).valid && !d.io.clear(i)).getOrElse(decodePipeRename(i).valid)
+    rename.io.in(i).valid := valid
     rename.io.in(i).bits := decodePipeRename(i).bits
-    dispatch.io.renameIn(i).valid := decodePipeRename(i).valid && !fusionDecoder.io.clear(i) && !decodePipeRename(i).bits.isMove
+    dispatch.io.renameIn(i).valid := valid && !decodePipeRename(i).bits.isMove
     dispatch.io.renameIn(i).bits := decodePipeRename(i).bits
     rename.io.validVec(i) := decodePipeRename(i).valid
-    rename.io.isFusionVec(i) := false.B
+    rename.io.isFusionVec(i) := decodePipeRename(i).bits.fusedPair.map(_ && valid).getOrElse(false.B)
   }
 
-  for (i <- 0 until RenameWidth - 1) {
-    fusionDecoder.io.dec(i) := decodePipeRename(i).bits
-    rename.io.fusionInfo(i) := fusionDecoder.io.info(i)
+  if (EnableFusionFullBandwidth) {
+    rename.io.fusionInfo := 0.U.asTypeOf(rename.io.fusionInfo)
+  }
+  fusionDecoder.foreach { decoder =>
+    for (i <- 0 until RenameWidth - 1) {
+      decoder.io.dec(i) := decodePipeRename(i).bits
+      rename.io.fusionInfo(i) := decoder.io.info(i)
 
-    // update the first RenameWidth - 1 instructions
-    decode.in.fusion(i) := fusionDecoder.io.out(i).valid && rename.io.out(i).fire
-    when (fusionDecoder.io.out(i).valid) {
-      fusionDecoder.io.out(i).bits.update(rename.io.in(i).bits)
-      fusionDecoder.io.out(i).bits.update(dispatch.io.renameIn(i).bits)
-      // if second instruciton of fusion is move and it can also be fusion, it will not act as a move
-      rename.io.in(i + 1).bits.isMove := false.B
-      rename.io.isFusionVec(i) := true.B
+      // update the first RenameWidth - 1 instructions
+      decode.in.fusion(i) := decoder.io.out(i).valid && rename.io.out(i).fire
+      when (decoder.io.out(i).valid) {
+        decoder.io.out(i).bits.update(rename.io.in(i).bits)
+        decoder.io.out(i).bits.update(dispatch.io.renameIn(i).bits)
+        // if second instruciton of fusion is move and it can also be fusion, it will not act as a move
+        rename.io.in(i + 1).bits.isMove := false.B
+        rename.io.isFusionVec(i) := true.B
+      }
     }
   }
 
   // memory dependency predict
   // when decode, send fold pc to mdp
-  private val mdpFlodPcVecVld = Wire(Vec(DecodeWidth, Bool()))
-  private val mdpFlodPcVec = Wire(Vec(DecodeWidth, UInt(MemPredPCWidth.W)))
-  for (i <- 0 until DecodeWidth) {
-    mdpFlodPcVecVld(i) := decode.out.uop(i).fire
-    mdpFlodPcVec(i) := decode.out.uop(i).bits.foldpc
+  private val mdpFlodPcVecVld = Wire(Vec(RenameWidth, Bool()))
+  private val mdpFlodPcVec = Wire(Vec(RenameWidth, UInt(MemPredPCWidth.W)))
+  for (i <- 0 until RenameWidth) {
+    mdpFlodPcVecVld(i) := toRename(i).fire
+    mdpFlodPcVec(i) := toRename(i).bits.foldpc
   }
 
   // currently, we only update mdp info when isReplay
@@ -747,7 +790,7 @@ class CtrlBlockImp(
   rename.io.rabCommits := rob.out.rabCommits
   rename.io.vlCommits := rob.out.vlCommits
   rename.io.singleStep := io.fromCSR.toDecode.singlestep
-  rename.io.waittable := (memCtrl.io.waitTable2Rename zip decode.out.uop).map{ case(waittable2rename, decodeOut) =>
+  rename.io.waittable := (memCtrl.io.waitTable2Rename zip toRename).map{ case(waittable2rename, decodeOut) =>
     RegEnable(waittable2rename, decodeOut.fire)
   }
   rename.io.ssit := memCtrl.io.ssit2Rename
@@ -766,10 +809,23 @@ class CtrlBlockImp(
   rename.io.snptLastEnq.bits := snpt.io.snapshots((snpt.io.enqPtr - 1.U).value).robIdx.head
   rename.io.debugDispatchAllFire.foreach(_ := dispatch.io.toRenameAllFire)
 
-  for (i <- 0 until RenameWidth - 1) {
-    when (fusionDecoder.io.out(i).valid) {
-      // Topdown fusion bubble
-      rename.io.stallReason.in.reason(i + 1) := TopDownCounters.FusionBubble.id.U
+  fusionCompactor.foreach { compactor =>
+    val bubbles = RegInit(0.U(RenameWidth.W))
+    when(decode.in.redirect.valid) {
+      bubbles := 0.U
+    }.elsewhen(toRename.head.ready) {
+      bubbles := compactor.io.fusionBubble.asUInt
+    }
+    for (i <- 0 until RenameWidth) {
+      when(bubbles(i)) { rename.io.stallReason.in.reason(i) := FusionBubble.id.U }
+    }
+  }
+  fusionDecoder.foreach { decoder =>
+    for (i <- 0 until RenameWidth - 1) {
+      when (decoder.io.out(i).valid) {
+        // Topdown fusion bubble
+        rename.io.stallReason.in.reason(i + 1) := TopDownCounters.FusionBubble.id.U
+      }
     }
   }
 
@@ -1072,7 +1128,7 @@ class CtrlBlockIO()(implicit p: Parameters, params: BackendParams) extends XSBun
     val storeDebugInfo = Vec(EnsbufferWidth, new Bundle {
       val robidx = Input(new RobPtr)
       val pc     = Output(UInt(VAddrBits.W))
-      val storeOffset = Option.when(env.EnableDifftest)(Output(UInt(log2Ceil(RenameWidth + 1).W)))
+      val storeOffset = Option.when(env.EnableDifftest)(Output(UInt(log2Ceil(RenameGroupMaxInstr + 1).W)))
       val preCommit = Option.when(env.EnableDifftest)(Output(Bool()))
     })
     val topdownIQInfoVec = Option.when(backendParams.debugEn)(Input(Vec(backendParams.iqEntryNum, Flipped(ValidIO(new TopdownIQExtendedInfo())))))

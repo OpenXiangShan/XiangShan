@@ -508,89 +508,73 @@ class FusionDecodeReplace(implicit p: Parameters) extends XSBundle {
   }
 }
 
-class FusionDecoder(implicit p: Parameters) extends XSModule {
-  val io = IO(new Bundle {
-    val disableFusion = Input(Bool())
-    // T0: detect instruction fusions in these instructions
-    val in = Vec(DecodeWidth, Flipped(ValidIO(UInt(32.W))))
-    val inReady = Vec(DecodeWidth - 1, Input(Bool())) // dropRight(1)
-    // T1: decode result
-    val dec = Vec(DecodeWidth - 1, Input(new DecodeOutUop)) // dropRight(1)
-    // T1: whether an instruction fusion is found
-    val out = Vec(DecodeWidth - 1, ValidIO(new FusionDecodeReplace)) // dropRight(1)
-    val info = Vec(DecodeWidth - 1, new FusionDecodeInfo) // dropRight(1)
-    // T1: fused instruction needs to be cleared
-    val clear = Vec(DecodeWidth, Output(Bool()))
-  })
+object FusionDecoder {
+  def cases(pair: Seq[Valid[UInt]])(implicit p: Parameters): Seq[BaseFusionCase] = Seq(
+    new FusedAdduw(pair),
+    new FusedZexth(pair),
+    new FusedZexth1(pair),
+    new FusedSexth(pair),
+    new FusedSh1add(pair),
+    new FusedSh2add(pair),
+    new FusedSh3add(pair),
+    new FusedSzewl1(pair),
+    new FusedSzewl2(pair),
+    new FusedSzewl3(pair),
+    new FusedByte2(pair),
+    new FusedSh4add(pair),
+    new FusedSr29add(pair),
+    new FusedSr30add(pair),
+    new FusedSr31add(pair),
+    new FusedSr32add(pair),
+    new FusedOddadd(pair),
+    new FusedOddaddw(pair),
+    new FusedOrh48(pair),
+    new FusedMulw7(pair),
+    new FusedAddwbyte(pair),
+    new FusedAddwbit(pair),
+    new FusedAddwzexth(pair),
+    new FusedAddwsexth(pair),
+    new FusedLogiclsb(pair),
+    new FusedLogicZexth(pair),
+    new FusedLui32(pair),
+    new FusedLui32w(pair)
+  )
 
-  io.clear.head := false.B
+  def notHint(pair: Seq[Valid[UInt]]): Bool =
+    VecInit(pair.map(_.bits(11, 7) =/= 0.U)).asUInt.andR
 
-  val instrPairs = io.in.dropRight(1).zip(io.in.drop(1)).map(x => Seq(x._1, x._2))
-  instrPairs.zip(io.dec).zip(io.out).zipWithIndex.foreach{ case (((pair, dec), out), i) =>
-    val fusionList = Seq(
-      new FusedAdduw(pair),
-      new FusedZexth(pair),
-      new FusedZexth1(pair),
-      new FusedSexth(pair),
-      new FusedSh1add(pair),
-      new FusedSh2add(pair),
-      new FusedSh3add(pair),
-      new FusedSzewl1(pair),
-      new FusedSzewl2(pair),
-      new FusedSzewl3(pair),
-      new FusedByte2(pair),
-      new FusedSh4add(pair),
-      new FusedSr29add(pair),
-      new FusedSr30add(pair),
-      new FusedSr31add(pair),
-      new FusedSr32add(pair),
-      new FusedOddadd(pair),
-      new FusedOddaddw(pair),
-      new FusedOrh48(pair),
-      new FusedMulw7(pair),
-      new FusedAddwbyte(pair),
-      new FusedAddwbit(pair),
-      new FusedAddwzexth(pair),
-      new FusedAddwsexth(pair),
-      new FusedLogiclsb(pair),
-      new FusedLogicZexth(pair),
-      new FusedLui32(pair),
-      new FusedLui32w(pair)
-    )
-    val fire = io.in(i).valid && io.inReady(i)
-    val instrPairValid = RegEnable(VecInit(pair.map(_.valid)).asUInt.andR, false.B, io.inReady(i))
-    val fusionVec = RegEnable(VecInit(fusionList.map(_.isValid)), fire)
-    // HINT instructions are not considered for fusion.
-    // NOTE: The RD of some FENCE instructions are not 0, but they are also HINT instructions.
-    //       However, as FENCE instructions can never be fused, we do not need to consider them.
-    val notHint = RegEnable(VecInit(pair.map(_.bits(11, 7) =/= 0.U)).asUInt.andR, fire)
-    val enabled = RegEnable(!io.disableFusion, fire)
-    val thisCleared = io.clear(i)
-    out.valid := instrPairValid && !thisCleared && fusionVec.asUInt.orR && notHint && enabled
-    XSError(instrPairValid && PopCount(fusionVec) > 1.U, "more then one fusion matched\n")
+  // The legacy decoder applies the replacement one cycle after matching. In the
+  // compacting decoder the same pattern bits, operands and decoded fields meet in T0.
+  def connectReplacement(
+    fusionList: Seq[BaseFusionCase], fusionVec: Vec[Bool], dec: DecodeOutUop, enabled: Bool,
+    out: FusionDecodeReplace, info: FusionDecodeInfo, capture: Option[Bool]
+  ): Unit = {
+    def align[T <: Data](value: T): T = capture.map(RegEnable(value, _)).getOrElse(value)
     def connectByInt(field: FusionDecodeReplace => Valid[UInt], replace: Seq[Option[Int]]): Unit = {
-      field(out.bits).valid := false.B
-      field(out.bits).bits := DontCare
+      field(out).valid := false.B
+      field(out).bits := DontCare
       val replaceVec = fusionVec.zip(replace).filter(_._2.isDefined)
       if (replaceVec.nonEmpty) {
         // constant values are grouped together for better timing.
         val replEnable = VecInit(replaceVec.map(_._1)).asUInt.orR
         val replTypes = replaceVec.map(_._2.get).distinct
         val replSel = replTypes.map(t => VecInit(replaceVec.filter(_._2.get == t).map(_._1)).asUInt.orR)
-        field(out.bits).valid := replEnable
-        field(out.bits).bits := Mux1H(replSel, replTypes.map(_.U))
+        field(out).valid := replEnable
+        field(out).bits := Mux1H(replSel, replTypes.map(_.U))
       }
     }
-    def connectByUInt(field: FusionDecodeReplace => Valid[UInt], replace: Seq[Option[UInt]], needReg: Boolean): Unit = {
-      field(out.bits).valid := false.B
-      field(out.bits).bits := DontCare
-      val replaceVec = if (needReg) fusionVec.zip(replace).filter(_._2.isDefined).map(x => (x._1, RegEnable(x._2.get, fire))) else fusionVec.zip(replace).filter(_._2.isDefined).map(x => (x._1, x._2.get))
+    def connectByUInt(field: FusionDecodeReplace => Valid[UInt], replace: Seq[Option[UInt]], fromPair: Boolean): Unit = {
+      field(out).valid := false.B
+      field(out).bits := DontCare
+      val replaceVec = fusionVec.zip(replace).collect { case (hit, Some(value)) =>
+        hit -> (if (fromPair) align(value) else value)
+      }
       if (replaceVec.nonEmpty) {
         val replEnable = VecInit(replaceVec.map(_._1)).asUInt.orR
         val replTypes = replaceVec.map(_._2).distinct
         val replSel = replTypes.map(t => VecInit(replaceVec.filter(_._2 == t).map(_._1)).asUInt.orR)
-        field(out.bits).valid := replEnable
-        field(out.bits).bits := Mux1H(replSel, replTypes)
+        field(out).valid := replEnable
+        field(out).bits := Mux1H(replSel, replTypes)
       }
     }
     def connectByUIntFunc(
@@ -598,8 +582,8 @@ class FusionDecoder(implicit p: Parameters) extends XSModule {
       csField: DecodeOutUop => UInt,
       replace: Seq[Option[UInt => UInt]]
     ): Unit = {
-      field(out.bits).valid := false.B
-      field(out.bits).bits := DontCare
+      field(out).valid := false.B
+      field(out).bits := DontCare
       val replaceVec = fusionVec.zip(replace).filter(_._2.isDefined).map(x => (x._1, x._2.get(csField(dec))))
       if (replaceVec.nonEmpty) {
         val replEnable = VecInit(replaceVec.map(_._1)).asUInt.orR
@@ -610,8 +594,8 @@ class FusionDecoder(implicit p: Parameters) extends XSModule {
         val constReplResult = Mux1H(constReplEnable, constReplTypes.map(_.U))
         // non-constant values have to be processed naively.
         val noLitRepl = replaceVec.filterNot(_._2.isLit)
-        field(out.bits).valid := replEnable
-        field(out.bits).bits := Mux(VecInit(noLitRepl.map(_._1)).asUInt.orR, Mux1H(noLitRepl), constReplResult)
+        field(out).valid := replEnable
+        field(out).bits := Mux(VecInit(noLitRepl.map(_._1)).asUInt.orR, Mux1H(noLitRepl), constReplResult)
       }
     }
     connectByInt((x: FusionDecodeReplace) => x.fuType, fusionList.map(_.fuType))
@@ -622,15 +606,50 @@ class FusionDecoder(implicit p: Parameters) extends XSModule {
 
     val src2WithZero = VecInit(fusionVec.zip(fusionList.map(_.lsrc2NeedZero)).filter(_._2).map(_._1)).asUInt.orR
     val src2WithMux = VecInit(fusionVec.zip(fusionList.map(_.lsrc2NeedMux)).filter(_._2).map(_._1)).asUInt.orR
-    io.info(i).rs2FromZero := enabled && src2WithZero
-    io.info(i).rs2FromRs1 := enabled && src2WithMux && !RegEnable(fusionList.head.destToRs1, fire)
-    io.info(i).rs2FromRs2 := enabled && src2WithMux && RegEnable(fusionList.head.destToRs1, fire)
-    out.bits.lsrc2.valid := enabled && (src2WithMux || src2WithZero)
+    info.rs2FromZero := enabled && src2WithZero
+    info.rs2FromRs1 := enabled && src2WithMux && !align(fusionList.head.destToRs1)
+    info.rs2FromRs2 := enabled && src2WithMux && align(fusionList.head.destToRs1)
+    out.lsrc2.valid := enabled && (src2WithMux || src2WithZero)
     when (src2WithMux) {
-      out.bits.lsrc2.bits := RegEnable(fusionList.head.lsrc2MuxResult, fire)
+      out.lsrc2.bits := align(fusionList.head.lsrc2MuxResult)
     }.otherwise {//elsewhen (src2WithZero) {
-      out.bits.lsrc2.bits := 0.U
+      out.lsrc2.bits := 0.U
     }
+  }
+}
+
+class FusionDecoder(implicit p: Parameters) extends XSModule {
+  val io = IO(new Bundle {
+    val disableFusion = Input(Bool())
+    // T0: detect instruction fusions in these instructions
+    val in = Vec(RenameWidth, Flipped(ValidIO(UInt(32.W))))
+    val inReady = Vec(RenameWidth - 1, Input(Bool())) // dropRight(1)
+    // T1: decode result
+    val dec = Vec(RenameWidth - 1, Input(new DecodeOutUop)) // dropRight(1)
+    // T1: whether an instruction fusion is found
+    val out = Vec(RenameWidth - 1, ValidIO(new FusionDecodeReplace)) // dropRight(1)
+    val info = Vec(RenameWidth - 1, new FusionDecodeInfo) // dropRight(1)
+    // T1: fused instruction needs to be cleared
+    val clear = Vec(RenameWidth, Output(Bool()))
+  })
+
+  io.clear.head := false.B
+
+  val instrPairs = io.in.dropRight(1).zip(io.in.drop(1)).map(x => Seq(x._1, x._2))
+  instrPairs.zip(io.dec).zip(io.out).zipWithIndex.foreach{ case (((pair, dec), out), i) =>
+    val fusionList = FusionDecoder.cases(pair)
+    val fire = io.in(i).valid && io.inReady(i)
+    val instrPairValid = RegEnable(VecInit(pair.map(_.valid)).asUInt.andR, false.B, io.inReady(i))
+    val fusionVec = RegEnable(VecInit(fusionList.map(_.isValid)), fire)
+    // HINT instructions are not considered for fusion.
+    // NOTE: The RD of some FENCE instructions are not 0, but they are also HINT instructions.
+    //       However, as FENCE instructions can never be fused, we do not need to consider them.
+    val notHint = RegEnable(FusionDecoder.notHint(pair), fire)
+    val enabled = RegEnable(!io.disableFusion, fire)
+    val thisCleared = io.clear(i)
+    out.valid := instrPairValid && !thisCleared && fusionVec.asUInt.orR && notHint && enabled
+    XSError(instrPairValid && PopCount(fusionVec) > 1.U, "more then one fusion matched\n")
+    FusionDecoder.connectReplacement(fusionList, fusionVec, dec, enabled, out.bits, io.info(i), Some(fire))
     // TODO: assume every instruction fusion clears the second instruction now
     io.clear(i + 1) := out.valid
     val lastFire = RegNext(fire)

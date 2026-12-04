@@ -103,7 +103,7 @@ class RobEntryBundle(implicit p: Parameters) extends XSBundle {
   val debug_instr      = OptionWrapper(backendParams.debugEn, UInt(32.W))
   val basicDebug       = OptionWrapper(backendParams.basicDebugEn, new BasicDebugInfo)
   val debug_fuType     = OptionWrapper(backendParams.debugEn, FuType())
-  val debug_fusionNum  = OptionWrapper(backendParams.debugEn, UInt(log2Ceil(RenameWidth / 2 + 1).W))
+  val debug_fusionNum  = OptionWrapper(backendParams.debugEn, UInt(log2Ceil(RenameGroupMaxInstr / 2 + 1).W))
   val debug_fuOpType   = OptionWrapper(backendParams.debugEn, FuOpType())
   val perfDebugInfo    = OptionWrapper(backendParams.debugEn, new PerfDebugInfo)
   val debug_lqIdx      = OptionWrapper(backendParams.debugEn, new LqPtr)
@@ -256,7 +256,7 @@ class RobCommitEntryBundle(implicit p: Parameters) extends XSBundle {
   val basicDebug = OptionWrapper(backendParams.basicDebugEn, new BasicDebugInfo)
   val debug_otherPdest = OptionWrapper(backendParams.basicDebugEn, Vec(7, UInt(PhyRegIdxWidth.W)))
   val debug_fuType = OptionWrapper(backendParams.debugEn, FuType())
-  val debug_fusionNum = OptionWrapper(backendParams.debugEn, UInt(log2Ceil(RenameWidth / 2 + 1).W))
+  val debug_fusionNum = OptionWrapper(backendParams.debugEn, UInt(log2Ceil(RenameGroupMaxInstr / 2 + 1).W))
   // debug_end
 
   def connectCommitEntry(
@@ -339,6 +339,6 @@ class RobFlushInfo(implicit p: Parameters) extends XSBundle {
 }
 
 class RobFlushPcInfo(implicit p: Parameters) extends XSBundle {
-  val formerLen = UInt(log2Ceil(RenameWidth * 4 + 1).W)
+  val formerLen = UInt(log2Ceil(RenameGroupMaxInstr * 4 + 1).W)
   val flushIsRVC = Bool()
 }

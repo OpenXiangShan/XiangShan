@@ -71,7 +71,10 @@ class DecodeChannels(
     } )))
   })
 
+  private val exposeFillState = p(XSCoreParamsKey).EnableFusionFullBandwidth
   val out = IO(Output(new Bundle {
+    val uopBufferNum = Option.when(exposeFillState)(UInt(log2Up(uopBufferSize).W))
+    val channelUopNum = Option.when(exposeFillState)(Vec(mopWidth, NumUopOH()))
     val uops = Vec(uopWidth, ValidIO(new Bundle {
       val info = new DecodeChannelOutput
       val ctrl = new MopCtrlBundle
@@ -241,6 +244,9 @@ class DecodeChannels(
       )
     }
   }
+
+  out.uopBufferNum.foreach(_ := uopBufferNum)
+  out.channelUopNum.foreach(_ := uopBufferCtrlDecoder.in.channelUopNum)
 
   uopBufferNumNext := Mux(in.redirect, 0.U, uopBufferCtrlDecoder.out.uopBufferNum)
   uopBufferUpdateVec := uopBufferCtrlDecoder.out.bufferValids.map(_ && in.renameCanAccept)

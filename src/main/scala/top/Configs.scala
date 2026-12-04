@@ -573,7 +573,8 @@ class FuzzConfig(dummy: Int = 0) extends Config(
 ) with DeprecatedConfigWarning
 
 class DefaultConfig(n: Int = 1) extends Config(
-  OpenLLCConfig("32MB", ways = 16, banks = 4)
+  new WithFusionFullBandwidth()
+    ++ OpenLLCConfig("32MB", ways = 16, banks = 4)
     ++ ZhuJiangConfig("32MB", ways = 16)
     ++ L2CacheConfig("2MB", inclusive = true, banks = 4, tp = false)
     ++ WithNKBL1D(64, ways = 4, numMemChannels = 2)
@@ -585,6 +586,24 @@ class NoRobCompressionConfig(n: Int = 1) extends Config(
     case XSTileKey => up(XSTileKey).map(_.copy(EnableRobCompression = false))
   })
 )
+
+class WithFusionFullBandwidth(fill: Boolean = true) extends Config((site, here, up) => {
+  case XSTileKey => up(XSTileKey).map { core =>
+    val width = core.RenameWidth + core.RenameWidth / 2
+    core.copy(
+      EnableFusionFullBandwidth = true,
+      FusionFullFillEnable = fill,
+      DecodeWidth = width,
+      frontendParameters = core.frontendParameters.copy(
+        ibufferParameters = core.frontendParameters.ibufferParameters.copy(NumReadBank = width)
+      )
+    )
+  }
+})
+
+class FusionFullConfig(n: Int = 1) extends Config(new WithFusionFullBandwidth() ++ new DefaultConfig(n))
+class FusionFullNoFillConfig(n: Int = 1) extends Config(new WithFusionFullBandwidth(fill = false) ++ new DefaultConfig(n))
+class FusionFullNoRobCompressionConfig(n: Int = 1) extends Config(new WithFusionFullBandwidth() ++ new NoRobCompressionConfig(n))
 
 class CVMConfig(n: Int = 1) extends Config(
   new CVMCompile

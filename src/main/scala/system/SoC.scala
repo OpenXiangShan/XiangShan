@@ -190,7 +190,7 @@ trait HasSoCParameter {
   val TracePrivWidth              = tiles.head.traceParams.PrivWidth
   val TraceIaddrWidth             = tiles.head.traceParams.IaddrWidth
   val TraceItypeWidth             = tiles.head.traceParams.ItypeWidth
-  val TraceIretireWidthCompressed = (tiles.head.RenameWidth * tiles.head.CommitWidth * 2).U.getWidth
+  val TraceIretireWidthCompressed = (tiles.head.RenameGroupMaxInstr * tiles.head.CommitWidth * 2).U.getWidth
   val TraceIlastsizeWidth         = tiles.head.traceParams.IlastsizeWidth
 
   // L3 configurations

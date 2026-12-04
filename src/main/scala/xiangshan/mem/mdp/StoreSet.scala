@@ -52,8 +52,8 @@ class SSITDataEntry(implicit p: Parameters) extends XSBundle {
 class SSIT(implicit p: Parameters) extends XSModule {
   val io = IO(new Bundle {
     // to decode
-    val ren = Vec(DecodeWidth, Input(Bool()))
-    val raddr = Vec(DecodeWidth, Input(UInt(MemPredPCWidth.W))) // xor hashed decode pc(VaddrBits-1, 1)
+    val ren = Vec(RenameWidth, Input(Bool()))
+    val raddr = Vec(RenameWidth, Input(UInt(MemPredPCWidth.W))) // xor hashed decode pc(VaddrBits-1, 1)
     // to rename
     val rdata = Vec(RenameWidth, Output(new SSITEntry))
     // misc
@@ -63,7 +63,6 @@ class SSIT(implicit p: Parameters) extends XSModule {
 
   // raddrs are sent to ssit in decode
   // rdata will be send to rename
-  require(DecodeWidth == RenameWidth)
 
   // data sram read port allocate
   //
@@ -73,7 +72,7 @@ class SSIT(implicit p: Parameters) extends XSModule {
   val SSIT_DECODE_READ_PORT_BASE = 0
   val SSIT_UPDATE_LOAD_READ_PORT = 0
   val SSIT_UPDATE_STORE_READ_PORT = 1
-  val SSIT_READ_PORT_NUM = DecodeWidth
+  val SSIT_READ_PORT_NUM = RenameWidth
 
   // data sram write port allocate
   // load update and flush uses the same write port
@@ -125,7 +124,7 @@ class SSIT(implicit p: Parameters) extends XSModule {
   val strictReadEnable = Wire(Vec(SSIT_READ_PORT_NUM, Bool()))
   val strictReadData = Wire(Vec(SSIT_READ_PORT_NUM, Bool()))
 
-  for (i <- 0 until DecodeWidth) {
+  for (i <- 0 until RenameWidth) {
     // io.rdata(i).valid := RegNext(valid(io.raddr(i)))
     // io.rdata(i).ssid := RegNext(ssid(io.raddr(i)))
     // io.rdata(i).strict := RegNext(strict(io.raddr(i)) && valid(io.raddr(i)))

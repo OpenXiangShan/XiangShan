@@ -36,9 +36,9 @@ class MemCtrlIO(params: BackendParams)(implicit p: Parameters) extends XSBundle 
   val csrCtrl = Input(new CustomCSRCtrlIO)
   val stIn = Vec(params.StaExuCnt, Flipped(ValidIO(new StoreUnitToLFST))) // use storeSetHit, ssid, sqIdx
   val memPredUpdate = Input(new MemPredUpdateReq)
-  val mdpFoldPcVecVld = Input(Vec(DecodeWidth, Bool()))
-  val mdpFlodPcVec = Input(Vec(DecodeWidth, UInt(MemPredPCWidth.W)))
+  val mdpFoldPcVecVld = Input(Vec(RenameWidth, Bool()))
+  val mdpFlodPcVec = Input(Vec(RenameWidth, UInt(MemPredPCWidth.W)))
   val dispatchLFSTio = Flipped(new DispatchLFSTIO)
-  val waitTable2Rename = Vec(DecodeWidth, Output(Bool()))   // loadWaitBit
+  val waitTable2Rename = Vec(RenameWidth, Output(Bool()))   // loadWaitBit
   val ssit2Rename = Vec(RenameWidth, Output(new SSITEntry)) // ssit read result
 }

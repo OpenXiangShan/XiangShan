@@ -29,6 +29,7 @@ import utility.UIntToMask
 import utility.XSDebug
 import utility.XSError
 import utility.XSPerfAccumulate
+import utility.XSPerfHistogram
 import xiangshan.CtrlFlow
 import xiangshan.StallReasonIO
 import xiangshan.TopDownCounters
@@ -63,8 +64,7 @@ class IBuffer(implicit p: Parameters) extends IBufferModule with HasCircularQueu
    * Therefore, outputEntries and related counters will not be updated when resumingVType is true.
    * Otherwise, the instructions passed to outputEntries will get wrong speculated vtype.
    */
-  private val decodeCanAccept = io.fromBackend.decodeCanAccept
-  private val resumingVType   = io.fromBackend.resumingVType
+  private val resumingVType = io.fromBackend.resumingVType
 
   // Modules
   private val vtypeGen = Module(new VTypeGen)
@@ -102,8 +102,23 @@ class IBuffer(implicit p: Parameters) extends IBufferModule with HasCircularQueu
   private val outputEntries     = RegInit(VecInit.fill(DecodeWidth)(0.U.asTypeOf(Valid(new IBufOutEntry))))
   private val outputEntriesNext = Wire(outputEntries.cloneType)
 
-  private val outputEntriesValidNum =
+  private val outputEntriesValidNum = if (EnableFusionFullBandwidth) PopCount(outputEntries.map(_.valid))
+  else
     PriorityMuxDefault(outputEntries.map(_.valid).zip(Seq.range(1, DecodeWidth).map(_.U)).reverse, 0.U)
+
+  // Entries handed to Decode this cycle can be removed before refilling the output register.
+  private val take = io.fromBackend.decodeFreeSlots.map { slots =>
+    Mux(resumingVType, 0.U, Mux(outputEntriesValidNum < slots, outputEntriesValidNum, slots))
+  }
+  private val kept            = take.map(outputEntriesValidNum - _).getOrElse(outputEntriesValidNum)
+  private val decodeCanAccept = take.map(_ === outputEntriesValidNum).getOrElse(io.fromBackend.decodeCanAccept)
+  private def retained(i: Int) = take.map(n => outputEntries(n + i.U)).getOrElse(outputEntries(i))
+  take.foreach { n =>
+    XSPerfHistogram("ibuf_take", n, true.B, 0, DecodeWidth + 1)
+    for (i <- io.out.indices) {
+      assert(io.out(i).fire === (i.U < n))
+    }
+  }
 
   // Between Bank
   private val deqBankPtrVec     = RegInit(VecInit.tabulate(DecodeWidth)(_.U.asTypeOf(new IBufBankPtr)))
@@ -198,8 +213,9 @@ class IBuffer(implicit p: Parameters) extends IBufferModule with HasCircularQueu
   private val currentException  = Wire(new IBufExceptionEntry).fromFetch(io.in.bits)
   private val enqExceptionIndex = PriorityEncoder(io.in.bits.exceptionMask)
 
-  private val outputEntriesIsNotFull = !outputEntries(DecodeWidth - 1).valid
-  private val numBypass              = Wire(UInt(DecodeWidth.U.getWidth.W))
+  private val outputEntriesIsNotFull =
+    if (EnableFusionFullBandwidth) kept < DecodeWidth.U else !outputEntries(DecodeWidth - 1).valid
+  private val numBypass = Wire(UInt(DecodeWidth.U.getWidth.W))
   // when using bypass, bypassed entries do not enqueue
   // Timing optimization: only count enqEnable up to MaxBypassNum.
   // - Higher-index enqEnable bits arrive later (longer datapath).
@@ -221,7 +237,7 @@ class IBuffer(implicit p: Parameters) extends IBufferModule with HasCircularQueu
   }.elsewhen(decodeCanAccept) {
     numOut := Mux(useBypass, numBypass, Mux(numValid >= DecodeWidth.U, DecodeWidth.U, numValid))
   }.elsewhen(outputEntriesIsNotFull) {
-    numOut := Mux(numValid >= DecodeWidth.U - outputEntriesValidNum, DecodeWidth.U - outputEntriesValidNum, numValid)
+    numOut := Mux(numValid >= DecodeWidth.U - kept, DecodeWidth.U - kept, numValid)
   }.otherwise {
     numOut := 0.U
   }
@@ -293,19 +309,19 @@ class IBuffer(implicit p: Parameters) extends IBufferModule with HasCircularQueu
         // valid iff they lie within the numDeq dequeued this cycle.
         // useBypass is always 0 in this branch (!decodeCanAccept), so no need to gate it.
         outFromDeq.valid := Mux(
-          i.U < outputEntriesValidNum,
-          outReg.valid,
-          (i.U - outputEntriesValidNum) < numDeq
+          i.U < kept,
+          retained(i).valid,
+          (i.U - kept) < numDeq
         )
         outFromDeq.bits := Mux(
-          i.U < outputEntriesValidNum,
-          outReg.bits,
+          i.U < kept,
+          retained(i).bits,
           Mux(
-            deqHasException && (i.U - outputEntriesValidNum) === deqExceptionOffset,
-            VecInit(deqEntries.take(i + 1).map(_.bits))(i.U - outputEntriesValidNum).toIBufOutEntry(
+            deqHasException && (i.U - kept) === deqExceptionOffset,
+            VecInit(deqEntries.take(i + 1).map(_.bits))(i.U - kept).toIBufOutEntry(
               firstException.bits
             ),
-            VecInit(deqEntries.take(i + 1).map(_.bits))(i.U - outputEntriesValidNum).toIBufOutEntry(
+            VecInit(deqEntries.take(i + 1).map(_.bits))(i.U - kept).toIBufOutEntry(
               0.U.asTypeOf(firstException.bits)
             )
           )
@@ -346,7 +362,7 @@ class IBuffer(implicit p: Parameters) extends IBufferModule with HasCircularQueu
       vtypeGen.in.insts(i).valid := outputEntriesFromDeqNext(i).valid
     }.elsewhen(outputEntriesIsNotFull) {
       // Only lanes carrying a genuinely new deq entry (within numDeq) are fed to VTypeGen.
-      vtypeGen.in.insts(i).valid := Mux(i.U < outputEntriesValidNum, false.B, (i.U - outputEntriesValidNum) < numDeq)
+      vtypeGen.in.insts(i).valid := Mux(i.U < kept, false.B, (i.U - kept) < numDeq)
     }.otherwise {
       vtypeGen.in.insts(i).valid := false.B
     }
@@ -360,9 +376,9 @@ class IBuffer(implicit p: Parameters) extends IBufferModule with HasCircularQueu
       outputEntriesNext(i).bits.vtype     := vtypeGen.out.vtype(i)
       outputEntriesNext(i).bits.specvtype := vtypeGen.out.specvtype(i)
     }.elsewhen(outputEntriesIsNotFull && !resumingVType) {
-      when(i.U < outputEntriesValidNum) {
-        outputEntriesNext(i).bits.vtype     := outputEntries(i).bits.vtype
-        outputEntriesNext(i).bits.specvtype := outputEntries(i).bits.specvtype
+      when(i.U < kept) {
+        outputEntriesNext(i).bits.vtype     := retained(i).bits.vtype
+        outputEntriesNext(i).bits.specvtype := retained(i).bits.specvtype
       }.otherwise {
         outputEntriesNext(i).bits.vtype     := vtypeGen.out.vtype(i)
         outputEntriesNext(i).bits.specvtype := vtypeGen.out.specvtype(i)
@@ -425,7 +441,7 @@ class IBuffer(implicit p: Parameters) extends IBufferModule with HasCircularQueu
   }.elsewhen(decodeCanAccept) {
     outputEntriesValidNumNext := Mux(useBypass, numBypass, numDeq)
   }.elsewhen(outputEntriesIsNotFull) {
-    outputEntriesValidNumNext := outputEntriesValidNum + numDeq
+    outputEntriesValidNumNext := kept + numDeq
   }.otherwise {
     outputEntriesValidNumNext := outputEntriesValidNum
   }

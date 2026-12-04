@@ -34,20 +34,19 @@ import utility._
 class WaitTable(implicit p: Parameters) extends XSModule {
   val io = IO(new Bundle {
     // to decode
-    val raddr = Vec(DecodeWidth, Input(UInt(MemPredPCWidth.W))) // decode pc(VaddrBits-1, 1)
-    val rdata = Vec(DecodeWidth, Output(Bool())) // loadWaitBit
+    val raddr = Vec(RenameWidth, Input(UInt(MemPredPCWidth.W))) // decode pc(VaddrBits-1, 1)
+    val rdata = Vec(RenameWidth, Output(Bool())) // loadWaitBit
     val update = Input(new MemPredUpdateReq) // RegNext should be added outside
     val csrCtrl = Input(new CustomCSRCtrlIO)
   })
 
-  require(DecodeWidth == RenameWidth)
 
   val data = RegInit(VecInit(Seq.fill(WaitTableSize)(0.U(2.W))))
   val resetCounter = RegInit(0.U(ResetTimeMax2Pow.W))
   resetCounter := resetCounter + 1.U
 
   // read ports
-  for (i <- 0 until DecodeWidth) {
+  for (i <- 0 until RenameWidth) {
     io.rdata(i) := (data(io.raddr(i))(LWTUse2BitCounter.B.asUInt) || io.csrCtrl.noSpecLoad) && !io.csrCtrl.lvpredDisable
   }
 

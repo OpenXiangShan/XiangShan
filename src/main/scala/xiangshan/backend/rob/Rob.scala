@@ -128,8 +128,8 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   val canEnqueue = VecInit(in.enq.req.map(req => req.valid && req.bits.firstUop && in.enq.canAccept))
   val timer = GTimer()
 
-  private val traceInstrCountWidth = log2Ceil(RenameWidth + 1)
-  private val traceEncodeTable = (1 to RenameWidth).flatMap { instrNum =>
+  private val traceInstrCountWidth = log2Ceil(RenameGroupMaxInstr + 1)
+  private val traceEncodeTable = (1 to RenameGroupMaxInstr).flatMap { instrNum =>
     (0 to instrNum).map(nonRVCNum => (instrNum, nonRVCNum))
   }
   private val traceDecodeTable = traceEncodeTable.map { case (instrNum, nonRVCNum) =>
@@ -158,7 +158,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     )
   }
   private def traceHalfWordsToBytes(halfWords: UInt): UInt = {
-    val formerLenWidth = log2Ceil(RenameWidth * 4 + 1)
+    val formerLenWidth = log2Ceil(RenameGroupMaxInstr * 4 + 1)
     Cat(halfWords, 0.U(1.W))(formerLenWidth - 1, 0)
   }
 
@@ -273,7 +273,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
 
   /*
     decode iretireEncoded => iretires, instrSize
-    (instrNum((log2Ceil(RenameWidth + 1)).W), iretire(IretireWidthInPipe.W), encode(IretireWidthEncode.W))
+    (instrNum((log2Ceil(RenameGroupMaxInstr + 1)).W), iretire(IretireWidthInPipe.W), encode(IretireWidthEncode.W))
     val instrSizeTable = Seq(
       (1, 1, 1), (1, 2, 2),
       (2, 2, 3), (2, 3, 4), (2, 4, 5),
@@ -288,7 +288,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   val formerInstrCntCommit = Wire(Vec(CommitWidth, UInt(traceInstrCountWidth.W)))
   val latterInstrCntCommit = Wire(Vec(CommitWidth, UInt(traceInstrCountWidth.W)))
   val formerHalfWordsCommit = Wire(Vec(CommitWidth, UInt(IretireWidthCommited.W)))
-  val formerLenCommit = Wire(Vec(CommitWidth, UInt(log2Ceil(RenameWidth * 4 + 1).W)))
+  val formerLenCommit = Wire(Vec(CommitWidth, UInt(log2Ceil(RenameGroupMaxInstr * 4 + 1).W)))
 
   for (i <- 0 until CommitWidth) {
     iretireCommit(i) := decodeTraceHalfWords(rawInfo(i).traceBlockInPipe.iretire)
@@ -1862,7 +1862,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
               0.U,
               out.commits.isCommit && out.commits.commitValid(0)))
   XSPerfAccumulate("commitCompressCntAll", PopCount(out.commits.commitValid.zip(commitInstrCntByEntry).map { case (valid, instrCnt) => out.commits.isCommit && valid && instrCnt > 1.U }))
-  (1 to RenameWidth).foreach(i =>
+  (1 to RenameGroupMaxInstr).foreach(i =>
     XSPerfAccumulate(s"commitCompressCnt${i}", PopCount(out.commits.commitValid.zip(commitInstrCntByEntry).map { case (valid, instrCnt) => out.commits.isCommit && valid && instrCnt === i.U }))
   )
   XSPerfAccumulate("compressSize", out.commits.commitValid.zip(commitInstrCntByEntry).map { case (valid, instrCnt) => Mux(out.commits.isCommit && valid && instrCnt > 1.U, instrCnt, 0.U) }.reduce(_ +& _))
@@ -2679,7 +2679,7 @@ object Rob {
     val pc     = Output(UInt(VAddrBits.W))
 
     // Difftest store ordering.
-    val storeOffset = Option.when(env.EnableDifftest)(Output(UInt(log2Ceil(RenameWidth + 1).W)))
+    val storeOffset = Option.when(env.EnableDifftest)(Output(UInt(log2Ceil(RenameGroupMaxInstr + 1).W)))
 
     // Queried entry at ROB head.
     val preCommit = Option.when(env.EnableDifftest)(Output(Bool()))
