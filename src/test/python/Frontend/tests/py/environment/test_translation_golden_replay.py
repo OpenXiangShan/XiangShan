@@ -48,6 +48,43 @@ def _fault(env, *, pc=0, cycle=20):
     return model._cfvec_queue[index]
 
 
+def _record_outer_page_fault(
+    env,
+    *,
+    cycle=20,
+    folded_pc=0,
+    ftq_offset=1,
+    is_rvc=False,
+):
+    env.translation_checker.observe_cfvec(
+        cycle,
+        pc=None,
+        raw_resolved_pc=0,
+        folded_pc=folded_pc,
+        exception_bits={1: 0, 12: 1, 20: 0},
+        ftq_flag=0,
+        ftq_value=7,
+        ftq_offset=ftq_offset,
+        is_rvc=is_rvc,
+        pc_attribution="outside_selected_translation_pages",
+    )
+
+
+def _control_redirect(cycle=22, *, ftq_value=6, target_pc=0x80000080):
+    return {
+        "cycle": cycle,
+        "pc": 0x80000400,
+        "target_pc": target_pc,
+        "ftq_flag": 0,
+        "ftq_value": ftq_value,
+        "branch_type": 3,
+        "backend_iaf": 0,
+        "backend_ipf": 0,
+        "backend_igpf": 0,
+        "satp_flush": 0,
+    }
+
+
 def test_replay_requires_executed_blocks_but_not_skipped_binary_padding():
     env, checker, _ = _replay()
     assert len(checker.active["expected_fetches"]) == 3
@@ -130,6 +167,51 @@ def test_fault_on_a_golden_page_does_not_pass_with_only_completed_pc_replay():
     env, _, _ = _replay()
     _fault(env, pc=0x80000000)
     with pytest.raises(AssertionError, match="unresolved_cfvec_exception"):
+        env.assert_translation_scenario()
+
+
+def test_outer_page_fault_requires_ftq_generation_and_control_flow_redirect_proof():
+    env, checker, _ = _replay()
+    checker.observe_backend_ftq_write(10, ftq_flag=0, ftq_value=7, start_pc=0)
+    _record_outer_page_fault(env)
+    redirect = _control_redirect()
+    checker.observe_backend_redirect(redirect.pop("cycle"), redirect)
+
+    assert env.assert_translation_scenario()["error_count"] == 0
+    record = next(r for r in checker.records if r["kind"] == "speculative_cfvec_exception")
+    assert record["pc"] == 0
+    assert record["ftq_flag"] == 0 and record["ftq_value"] == 7
+
+
+def test_outer_page_fault_accepts_native_one_edge_redirect_residual():
+    env, checker, _ = _replay()
+    checker.observe_backend_ftq_write(8, ftq_flag=0, ftq_value=7, start_pc=0)
+    redirect = _control_redirect(18)
+    checker.observe_backend_redirect(redirect.pop("cycle"), redirect)
+    _record_outer_page_fault(env, cycle=20)
+
+    assert env.assert_translation_scenario()["error_count"] == 0
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    ["missing_write", "late_redirect", "same_pointer", "outside_target", "same_generation_commit"],
+)
+def test_outer_page_fault_proof_fails_closed(mutation):
+    env, checker, _ = _replay()
+    if mutation != "missing_write":
+        checker.observe_backend_ftq_write(10, ftq_flag=0, ftq_value=7, start_pc=0)
+    _record_outer_page_fault(env)
+    redirect = _control_redirect(31 if mutation == "late_redirect" else 22)
+    if mutation == "same_pointer":
+        redirect["ftq_value"] = 7
+    elif mutation == "outside_target":
+        redirect["target_pc"] = 0x90000000
+    elif mutation == "same_generation_commit":
+        checker.observe_backend_commit(21, ftq_flag=0, ftq_value=7)
+    checker.observe_backend_redirect(redirect.pop("cycle"), redirect)
+
+    with pytest.raises(AssertionError, match="unattributed_cfvec_exception"):
         env.assert_translation_scenario()
 
 

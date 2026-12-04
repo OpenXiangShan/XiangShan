@@ -2,13 +2,20 @@ from __future__ import annotations
 
 from typing import Callable, Dict, Optional
 
-from ..support.pc_utils import fold_pc
+from ..support.pc_utils import fold_pc, pc_from_ftq_start
 
 _EXCEPTION_BITS = {
     1: "instruction_access_fault",
     12: "instruction_page_fault",
     20: "instruction_guest_page_fault",
 }
+
+_FTQ_SIZE = 64
+_FTQ_MODULUS = 2 * _FTQ_SIZE
+_MAX_REDIRECT_CAUSAL_DELAY = 10
+# The checker records the model drive cycle. The native redirect is sampled one
+# edge later, so a wrong-path cfVec can remain visible for one further sample.
+_MAX_REDIRECT_RESIDUAL_DELAY = 2
 
 class TranslationScenarioChecker:
     """Check one armed translation scenario against DUT-facing observations."""
@@ -24,6 +31,9 @@ class TranslationScenarioChecker:
         self._uncache_cursor = 0
         self._replay_trace = None
         self._replay_faults: list[dict] = []
+        self._ftq_writes: list[dict] = []
+        self._commits: list[dict] = []
+        self._control_redirects: list[dict] = []
 
     def bind_env(self, env) -> None:
         self.env = env
@@ -208,6 +218,9 @@ class TranslationScenarioChecker:
             target_fetches.extend(fetches)
         self._replay_trace = None
         self._replay_faults.clear()
+        self._ftq_writes.clear()
+        self._commits.clear()
+        self._control_redirects.clear()
         self.active = {
             "scenario_id": str(state.scenario.scenario_id),
             "translation_epoch": int(translation_epoch),
@@ -300,6 +313,54 @@ class TranslationScenarioChecker:
                      ftq_flag=int(entry.ftq_flag), ftq_value=int(entry.ftq_value),
                      ftq_offset=int(entry.ftq_offset), slot=int(entry.slot))
 
+    def observe_backend_ftq_write(
+        self, cycle: int, *, ftq_flag: int, ftq_value: int, start_pc: int,
+    ) -> None:
+        if self.active is None:
+            return
+        pointer = (int(ftq_flag) << 6) | (int(ftq_value) & 0x3F)
+        self._ftq_writes.append({
+            "cycle": int(cycle),
+            "ftq_flag": int(ftq_flag),
+            "ftq_value": int(ftq_value),
+            "pointer": int(pointer),
+            "start_pc": int(start_pc),
+        })
+
+    def observe_backend_commit(self, cycle: int, *, ftq_flag: int, ftq_value: int) -> None:
+        if self.active is None:
+            return
+        self._commits.append({
+            "cycle": int(cycle),
+            "ftq_flag": int(ftq_flag),
+            "ftq_value": int(ftq_value),
+            "pointer": (int(ftq_flag) << 6) | (int(ftq_value) & 0x3F),
+        })
+
+    @staticmethod
+    def _redirect_is_control_flow(redirect: dict) -> bool:
+        redirect_class = getattr(redirect.get("redirect_class", "control_flow"), "value",
+                                 redirect.get("redirect_class", "control_flow"))
+        return bool(
+            str(redirect_class) == "control_flow"
+            and all(key in redirect for key in ("pc", "target_pc", "ftq_flag", "ftq_value"))
+            and int(redirect.get("branch_type", 0)) in (1, 2, 3)
+            and not any(int(redirect.get(key, 0)) for key in
+                        ("backend_iaf", "backend_ipf", "backend_igpf", "satp_flush"))
+        )
+
+    def observe_backend_redirect(self, cycle: int, redirect: dict) -> None:
+        if self.active is None or not self._redirect_is_control_flow(redirect):
+            return
+        item = {"cycle": int(cycle), **{key: int(redirect[key]) for key in
+                                     ("pc", "target_pc", "ftq_flag", "ftq_value")}}
+        self._control_redirects.append(item)
+        self._record(
+            cycle,
+            "control_flow_redirect_evidence",
+            **{key: value for key, value in item.items() if key != "cycle"},
+        )
+
     def observe_backend_squash(self, cycle: int, entries, *, redirect: dict) -> None:
         if self._replay_trace is None:
             return
@@ -354,6 +415,145 @@ class TranslationScenarioChecker:
             if page_base <= value < page_base + 0x1000:
                 return "selected_translation_page"
         return "outside_selected_translation_pages"
+
+    def _selected_page_contains(self, pc: int) -> bool:
+        if self.active is None:
+            return False
+        return any(
+            (int(outcome["va"]) & ~0xFFF) <= int(pc)
+            < (int(outcome["va"]) & ~0xFFF) + 0x1000
+            for outcome in self.active.get("expected_page_outcomes", ())
+        )
+
+    def _record_replay_speculative_exception(
+        self,
+        cycle: int,
+        *,
+        raw_resolved_pc: Optional[int],
+        pc_attribution: str,
+        actual_fault: str,
+        cross_page: bool,
+        folded_pc: Optional[int],
+        ftq_flag: Optional[int],
+        ftq_value: Optional[int],
+        ftq_offset: Optional[int],
+        is_rvc: Optional[bool],
+        resolver_error: Optional[str],
+    ) -> None:
+        self._record(
+            cycle,
+            "speculative_cfvec_exception",
+            pc=None if raw_resolved_pc is None else int(raw_resolved_pc),
+            pc_attribution=str(pc_attribution),
+            folded_pc=None if folded_pc is None else int(folded_pc),
+            fault=str(actual_fault),
+            cross_page=bool(cross_page),
+            ftq_flag=None if ftq_flag is None else int(ftq_flag),
+            ftq_value=None if ftq_value is None else int(ftq_value),
+            ftq_offset=None if ftq_offset is None else int(ftq_offset),
+            is_rvc=None if is_rvc is None else bool(is_rvc),
+            resolver_error=None if resolver_error is None else str(resolver_error),
+        )
+
+    def _replay_ftq_generation(self, record: dict) -> Optional[dict]:
+        if record.get("ftq_flag") is None or record.get("ftq_value") is None:
+            return None
+        matches = [
+            write for write in self._ftq_writes
+            if int(write["ftq_flag"]) == int(record["ftq_flag"])
+            and int(write["ftq_value"]) == int(record["ftq_value"])
+            and int(write["cycle"]) <= int(record["cycle"])
+        ]
+        if not matches:
+            return None
+        write = max(matches, key=lambda item: int(item["cycle"]))
+        later_writes = [
+            candidate for candidate in self._ftq_writes
+            if int(candidate["pointer"]) == int(write["pointer"])
+            and int(candidate["cycle"]) > int(write["cycle"])
+        ]
+        generation_end = min(
+            (int(candidate["cycle"]) for candidate in later_writes),
+            default=None,
+        )
+        return {"write": write, "end_cycle": generation_end}
+
+    @staticmethod
+    def _redirect_causally_covers(record: dict, redirect: dict) -> bool:
+        raw_pointer = int(record["ftq_flag"]) * _FTQ_SIZE + int(record["ftq_value"])
+        redirect_pointer = int(redirect["ftq_flag"]) * _FTQ_SIZE + int(redirect["ftq_value"])
+        younger_distance = (raw_pointer - redirect_pointer) % _FTQ_MODULUS
+        if not 0 < younger_distance < _FTQ_SIZE:
+            return False
+        raw_cycle = int(record["cycle"])
+        redirect_cycle = int(redirect["cycle"])
+        return bool(
+            (redirect_cycle >= raw_cycle
+             and redirect_cycle - raw_cycle <= _MAX_REDIRECT_CAUSAL_DELAY)
+            or (raw_cycle >= redirect_cycle
+                and raw_cycle - redirect_cycle <= _MAX_REDIRECT_RESIDUAL_DELAY)
+        )
+
+    def _validate_replay_speculative_exception(self, record: dict) -> Optional[str]:
+        if bool(record.get("cross_page")):
+            return "cross_page_exception"
+        if str(record.get("fault")) != "instruction_page_fault":
+            return "unsupported_exception_type"
+        if record.get("ftq_offset") is None or record.get("is_rvc") is None:
+            return "missing_ftq_context"
+        generation = self._replay_ftq_generation(record)
+        if generation is None:
+            return "missing_ftq_generation"
+        write = generation["write"]
+        derived_pc = pc_from_ftq_start(
+            int(write["start_pc"]), int(record["ftq_offset"]), bool(record["is_rvc"])
+        )
+        if record.get("pc") is not None and int(record["pc"]) != int(derived_pc):
+            return "ftq_start_pc_mismatch"
+        if record.get("folded_pc") is None or fold_pc(int(derived_pc)) != int(record["folded_pc"]):
+            return "ftq_folded_pc_mismatch"
+        if self._selected_page_contains(int(derived_pc)):
+            return "exception_pc_inside_selected_pages"
+        for commit in self._commits:
+            if (
+                int(commit["pointer"]) == int(write["pointer"])
+                and int(commit["cycle"]) >= int(write["cycle"])
+                and (generation["end_cycle"] is None
+                     or int(commit["cycle"]) < int(generation["end_cycle"]))
+            ):
+                return "same_generation_commit"
+        if not any(
+            self._redirect_causally_covers(record, redirect)
+            and self._selected_page_contains(int(redirect["target_pc"]))
+            for redirect in self._control_redirects
+        ):
+            return "no_control_flow_redirect_proof"
+        return None
+
+    def _validate_replay_speculative_exceptions(self) -> None:
+        failures = []
+        for record in self.records:
+            if record.get("kind") != "speculative_cfvec_exception":
+                continue
+            reason = self._validate_replay_speculative_exception(record)
+            if reason is None:
+                continue
+            failures.append({
+                "cycle": int(record["cycle"]),
+                "reason": reason,
+                "pc": record.get("pc"),
+                "folded_pc": record.get("folded_pc"),
+                "ftq_flag": record.get("ftq_flag"),
+                "ftq_value": record.get("ftq_value"),
+                "ftq_offset": record.get("ftq_offset"),
+            })
+        if failures:
+            self._error(
+                getattr(self.env, "current_cycle", 0),
+                "unattributed_cfvec_exception",
+                count=len(failures),
+                occurrences=failures,
+            )
 
     def _observe_unattributed_cfvec_exception(
         self,
@@ -731,6 +931,7 @@ class TranslationScenarioChecker:
         ftq_flag: Optional[int] = None,
         ftq_value: Optional[int] = None,
         ftq_offset: Optional[int] = None,
+        is_rvc: Optional[bool] = None,
         pc_attribution: Optional[str] = None,
         resolver_error: Optional[str] = None,
     ) -> None:
@@ -796,6 +997,21 @@ class TranslationScenarioChecker:
             "resolved_pc" if pc is not None else "unresolved_ftq_start_pc"
         )
         if pc is None or self._cfvec_pc_attribution(pc) == "outside_selected_translation_pages":
+            if self._replay_trace is not None:
+                self._record_replay_speculative_exception(
+                    cycle,
+                    raw_resolved_pc=raw_resolved_pc if raw_resolved_pc is not None else pc,
+                    pc_attribution=attribution,
+                    actual_fault=actual_fault,
+                    cross_page=cross_page,
+                    folded_pc=folded_pc,
+                    ftq_flag=ftq_flag,
+                    ftq_value=ftq_value,
+                    ftq_offset=ftq_offset,
+                    is_rvc=is_rvc,
+                    resolver_error=resolver_error,
+                )
+                return
             self._observe_unattributed_cfvec_exception(
                 cycle,
                 raw_resolved_pc=raw_resolved_pc if raw_resolved_pc is not None else pc,
@@ -924,6 +1140,7 @@ class TranslationScenarioChecker:
                 ftq_flag=int(sampled_cfvec.ftq_flag),
                 ftq_value=int(sampled_cfvec.ftq_value),
                 ftq_offset=int(sampled_cfvec.ftq_offset),
+                is_rvc=bool(sampled_cfvec.is_rvc),
                 pc_attribution=attribution,
                 resolver_error=resolver_error,
             )
@@ -946,6 +1163,7 @@ class TranslationScenarioChecker:
                     self._error(entry.cycle, "unresolved_cfvec_exception", pc=int(entry.pc),
                                 ftq_flag=int(entry.ftq_flag), ftq_value=int(entry.ftq_value),
                                 ftq_offset=int(entry.ftq_offset), exception_bits=int(entry.exception_bits))
+            self._validate_replay_speculative_exceptions()
         expected_ptw_request_keys = set(self.active["required_ptw_request_keys"])
         if not expected_ptw_request_keys.issubset(self.active["requested_ptw_request_keys"]):
             missing.append("ptw_request")
@@ -1024,6 +1242,9 @@ class TranslationScenarioChecker:
         self._ptw_requests.clear()
         self._replay_trace = None
         self._replay_faults.clear()
+        self._ftq_writes.clear()
+        self._commits.clear()
+        self._control_redirects.clear()
 
 
 __all__ = ["TranslationScenarioChecker"]

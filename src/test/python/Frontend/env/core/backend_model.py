@@ -3680,6 +3680,14 @@ class BackendModel:
                 self._ftq_write_proof_by_value[value_key] = (
                     int(observation.from_ftq_flag), start_pc, int(self.current_cycle)
                 )
+                checker = getattr(self.env, "translation_checker", None)
+                if checker is not None:
+                    checker.observe_backend_ftq_write(
+                        int(self.current_cycle),
+                        ftq_flag=int(observation.from_ftq_flag),
+                        ftq_value=int(value_key),
+                        start_pc=int(start_pc),
+                    )
 
     def _resolve_cfvec_pc(
         self,
@@ -4308,6 +4316,11 @@ class BackendModel:
                     "cfvec_queue_span": int(span_len),
                 },
             )
+            checker = getattr(self.env, "translation_checker", None)
+            if checker is not None:
+                checker.observe_backend_commit(
+                    int(self.current_cycle), ftq_flag=int(ftq_flag), ftq_value=int(ftq_value)
+                )
             return
 
         if mode == "fallback":
@@ -4369,6 +4382,13 @@ class BackendModel:
                     ],
                 },
             )
+            checker = getattr(self.env, "translation_checker", None)
+            if checker is not None:
+                checker.observe_backend_commit(
+                    int(self.current_cycle),
+                    ftq_flag=int(head.ftq_flag),
+                    ftq_value=int(head.ftq_value),
+                )
 
     def commit_entry_driven(self, entry: Optional[FtqEntry]) -> None:
         if entry is None:
@@ -4722,6 +4742,9 @@ class BackendModel:
             drive_payload["guarded_target"] = payload["guarded_target"]
         if self.monitor is not None:
             self.monitor.notify_redirect(target_pc, reason=reason)
+        checker = getattr(self.env, "translation_checker", None)
+        if checker is not None:
+            checker.observe_backend_redirect(int(self.current_cycle), drive_payload)
         if "mispredict" in reason and self.branch_checker is not None:
             self.branch_checker.record_mispredict()
         self._emit_event("redirect", {"target_pc": target_pc, "reason": reason})
