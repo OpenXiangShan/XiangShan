@@ -25,6 +25,20 @@ def _check_one_physical_line_per_record(handle: TextIO) -> None:
         prev_end = reader.line_num
 
 
+def _check_unique_tp_ids(handle: TextIO) -> None:
+    reader = csv.DictReader(handle)
+    assert "TP_ID" in (reader.fieldnames or []), "testpoint CSV is missing TP_ID column"
+    seen: dict[str, int] = {}
+    for row in reader:
+        tp_id = str(row.get("TP_ID") or "").strip()
+        if not tp_id:
+            continue
+        assert tp_id not in seen, (
+            f"duplicate TP_ID {tp_id!r} at rows {seen[tp_id]} and {reader.line_num}"
+        )
+        seen[tp_id] = reader.line_num
+
+
 def _staged_testpoint_contents(testpoint_path: Path) -> StringIO:
     root = Path(__file__).resolve().parents[7]
     result = subprocess.run(
@@ -41,6 +55,35 @@ def test_canonical_testpoint_csv_uses_one_physical_line_per_record() -> None:
         _check_one_physical_line_per_record(handle)
 
 
+def test_canonical_testpoint_csv_has_unique_tp_ids() -> None:
+    with _canonical_testpoint_path().open(encoding="utf-8-sig", newline="") as handle:
+        _check_unique_tp_ids(handle)
+
+
+def test_unique_tp_ids_allows_blank_rows_and_numbers_in_different_prefixes() -> None:
+    _check_unique_tp_ids(StringIO(
+        "name,TP_ID\nheading,\nfirst,ATP-TLB-ADDR-001\n"
+        "heading,\nsecond,RST-TOP-BOOT-001\n"
+    ))
+
+
+def test_unique_tp_ids_rejects_duplicates_including_surrounding_whitespace() -> None:
+    import pytest
+
+    for duplicate in ("ATP-TLB-ADDR-001", " ATP-TLB-ADDR-001 "):
+        with pytest.raises(AssertionError, match="duplicate TP_ID 'ATP-TLB-ADDR-001' at rows 2 and 4"):
+            _check_unique_tp_ids(StringIO(
+                f"name,TP_ID\nfirst,ATP-TLB-ADDR-001\nheading,\nsecond,{duplicate}\n"
+            ))
+
+
+def test_unique_tp_ids_requires_the_id_column() -> None:
+    import pytest
+
+    with pytest.raises(AssertionError, match="missing TP_ID column"):
+        _check_unique_tp_ids(StringIO("name\nfirst\n"))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--staged", action="store_true")
@@ -48,11 +91,13 @@ def main() -> None:
     testpoint_path = _canonical_testpoint_path()
 
     if args.staged:
-        with _staged_testpoint_contents(testpoint_path) as handle:
-            _check_one_physical_line_per_record(handle)
+        handle = _staged_testpoint_contents(testpoint_path)
     else:
-        with testpoint_path.open(encoding="utf-8-sig", newline="") as handle:
-            _check_one_physical_line_per_record(handle)
+        handle = testpoint_path.open(encoding="utf-8-sig", newline="")
+    with handle:
+        _check_one_physical_line_per_record(handle)
+        handle.seek(0)
+        _check_unique_tp_ids(handle)
 
 
 if __name__ == "__main__":

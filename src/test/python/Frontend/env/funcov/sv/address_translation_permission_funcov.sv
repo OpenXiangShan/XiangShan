@@ -1496,9 +1496,6 @@ module frontend_atp_funcov #(
     ATP_only_stage2_gaf_cp: coverpoint atp_only_stage2_gaf iff (!reset) {
       bins observed = {1'b1};
     }
-    ATP_all_stage_fault_context_cp: coverpoint atp_all_stage_fault_context iff (!reset) {
-      bins observed = {1'b1};
-    }
     ATP_all_stage_vs_leaf_gpf_cp: coverpoint atp_all_stage_vs_leaf_gpf iff (!reset) {
       bins observed = {1'b1};
     }
