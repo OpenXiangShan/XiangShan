@@ -484,10 +484,19 @@ jobs:
     if: ${{ needs.changes.outputs.core == 'true' }}
     runs-on: ubuntu-latest
     container: ghcr.io/openxiangshan/xs-env:ubuntu-24.04
+    env:
+      COURSIER_CACHE: /github/home/.cache/coursier/v1
     timeout-minutes: 30
     continue-on-error: false
     steps:
       - uses: actions/checkout@v7
+      - name: Cache Coursier dependencies
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.COURSIER_CACHE }}
+          key: check-format-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.mill-version', 'build.mill', '.scalafmt.conf') }}
+          restore-keys: |
+            check-format-deps-${{ runner.os }}-${{ runner.arch }}-
       - name: Run check-format
         run: |
           export PATH=~/.local/bin:$PATH
