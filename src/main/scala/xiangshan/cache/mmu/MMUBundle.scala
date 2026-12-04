@@ -498,7 +498,7 @@ class MemBlockidxBundle(implicit p: Parameters) extends TlbBundle {
   val idx = UInt(log2Ceil(VirtualLoadQueueMaxStoreQueueSize).W)
 }
 
-class TlbReq(implicit p: Parameters) extends TlbBundle {
+class TlbReq(hasCboAccess: Boolean = false)(implicit p: Parameters) extends TlbBundle {
   /**
     * TODO:
     * 1. remove size, either kill or no_translate
@@ -514,6 +514,8 @@ class TlbReq(implicit p: Parameters) extends TlbBundle {
   val kill = Output(Bool()) // Kill the response for this request
   val memidx = Output(new MemBlockidxBundle)
   val isPrefetch = Output(Bool())
+  val isCbo = Option.when(hasCboAccess)(Output(Bool()))
+  val shadowStackUser = Option.when(HasShadowStack)(Output(Bool()))
   // do not translate, but still do pmp/pma check
   val no_translate = Output(Bool())
   val pmp_addr = Output(UInt(PAddrBits.W)) // load s1 send prefetch paddr
@@ -571,6 +573,9 @@ class TlbAccessCheckInfo(implicit p: Parameters) extends TlbBundle {
   val s2xlate = UInt(2.W)
   val isHyper = Bool()
   val mptCheckOnly = Option.when(HasMptCheck)(Bool())
+  val shadowStackUser = Option.when(HasShadowStack)(Bool())
+  val sseEn = Option.when(HasShadowStack)(Bool())
+  val isCbo = Option.when(HasShadowStack)(Bool())
 }
 
 class TlbAccessRequest(implicit p: Parameters) extends TlbBundle {
@@ -637,8 +642,8 @@ class TlbResp(nDups: Int = 1)(implicit p: Parameters) extends TlbBundle {
   }
 }
 
-class TlbRequestIO(nRespDups: Int = 1)(implicit p: Parameters) extends TlbBundle {
-  val req = DecoupledIO(new TlbReq)
+class TlbRequestIO(nRespDups: Int = 1, hasCboAccess: Boolean = false)(implicit p: Parameters) extends TlbBundle {
+  val req = DecoupledIO(new TlbReq(hasCboAccess))
   val req_kill = Output(Bool())
   val resp = Flipped(DecoupledIO(new TlbResp(nRespDups)))
 }
@@ -707,16 +712,16 @@ class TlbRefilltoMemIO()(implicit p: Parameters) extends TlbBundle {
   val memidx = new MemBlockidxBundle
 }
 
-class TlbIO(Width: Int, nRespDups: Int = 1, q: TLBParameters)(implicit p: Parameters) extends
+class TlbIO(Width: Int, nRespDups: Int = 1, q: TLBParameters, hasCboAccess: Boolean = false)(implicit p: Parameters) extends
   MMUIOBaseBundle {
   val hartId = Input(UInt(hartIdLen.W))
-  val requestor = Vec(Width, Flipped(new TlbRequestIO(nRespDups)))
+  val requestor = Vec(Width, Flipped(new TlbRequestIO(nRespDups, hasCboAccess)))
   val flushPipe = Vec(Width, Input(Bool()))
   val redirect = Flipped(ValidIO(new Redirect)) // flush the signal need_gpa in tlb
   val ptw = new TlbPtwIOwithMemIdx(Width)
   val refill_to_mem = Output(new TlbRefilltoMemIO())
   val replace = if (q.outReplace) Flipped(new TlbReplaceIO(Width, q)) else null
-  val pmp = Vec(Width, ValidIO(new PMPReqBundle(q.lgMaxSize)))
+  val pmp = Vec(Width, ValidIO(new PMPReqBundle(q.lgMaxSize, hasShadowStackAccess = HasShadowStack && !q.fetchi)))
   val pmpMode = Vec(Width, Output(UInt(2.W)))
   val tlbreplay = Vec(Width, Output(Bool()))
   val robPendingPtr = Input(new RobPtr)
@@ -778,6 +783,7 @@ class PteBundle(implicit p: Parameters) extends PtwBundle{
   }
 
   def isPf(level: UInt, pbmte: Bool) = {
+    val isSspEncoding = if (HasShadowStack) !perm.r && perm.w && !perm.x else false.B
     val pf = WireInit(false.B)
     when (reserved =/= 0.U){
       pf := true.B
@@ -785,7 +791,7 @@ class PteBundle(implicit p: Parameters) extends PtwBundle{
       pf := true.B
     }.elsewhen (isNext()) {
       pf := (perm.u || perm.a || perm.d || n =/= 0.U || pbmt =/= 0.U)
-    }.elsewhen (!perm.v || (!perm.r && perm.w)) {
+    }.elsewhen (!perm.v || (!perm.r && perm.w && !isSspEncoding)) {
       pf := true.B
     // 1. only support 64KB napot page now (ppn(3, 0) === 4'b1000)
     // 2. n should always be 0 when superpage (when level =/= 0.U)

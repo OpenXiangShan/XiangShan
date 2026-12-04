@@ -1,0 +1,167 @@
+name: Zicfiss Basics Test
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ kunminghu-v3, SE-kunminghu-v3, zicfiss ]
+  pull_request:
+    branches: [ kunminghu-v3, SE-kunminghu-v3 ]
+
+env:
+  NEMU_HOME: /nfs/home/share/ci-workloads/NEMU
+  AM_HOME: /nfs/home/share/ci-workloads/nexus-am
+  PERF_HOME: /nfs/home/ci-runner/zicfiss-basics/${{ github.run_number }}
+  ZICFISS_TESTCASE_DIR: /nfs/home/liuhaoyuan/Documents/XiangShan-CFI/ci-corpus/testcase
+  ZICFISS_NEMU_SO: /nfs/home/liuhaoyuan/Documents/XiangShan-CFI/toolchains/nemu-rtl-compat/riscv64-nemu-interpreter-cfi-1408-so
+
+jobs:
+  changes:
+    name: Changes Detection
+    permissions:
+      pull-requests: read
+    runs-on: ubuntu-latest
+    outputs:
+      core: ${{ steps.filter.outputs.core }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dorny/paths-filter@v4
+        id: filter
+        with:
+          predicate-quantifier: 'every'
+          filters: .github/filters.yaml
+
+  build:
+    name: Zicfiss - Build
+    needs: changes
+    if: ${{ github.event_name == 'workflow_dispatch' || needs.changes.outputs.core == 'true' }}
+    runs-on: builder
+    outputs:
+      cluster: ${{ steps.save.outputs.cluster }}
+    timeout-minutes: 180
+    continue-on-error: false
+    steps:
+      - name: Cleanup orphan EMU
+        run: |
+          pkill -9 -e -f ${GITHUB_WORKSPACE}/build/emu || true
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          submodules: true
+      - name: Init
+        run: |
+          mkdir -p "${PERF_HOME}"
+          make init-force
+          python3 "${GITHUB_WORKSPACE}/scripts/xiangshan.py" --clean
+      - name: Build Zicfiss EMU
+        run: |
+          python3 "${GITHUB_WORKSPACE}/scripts/xiangshan.py" --build \
+            --emulator verilator \
+            --threads 8 \
+            --llc OpenLLC \
+            --config ZicfissConfig \
+            --pgo "${GITHUB_WORKSPACE}/ready-to-run/coremark-2-iteration.bin" \
+            --llvm-profdata llvm-profdata \
+            --trace-fst
+      - name: Save EMU and cluster
+        id: save
+        run: |
+          cp -L "${GITHUB_WORKSPACE}/build/emu" "${PERF_HOME}/emu"
+          if [[ $(hostname) == *.bosccluster.com ]]; then
+            echo "cluster=node" >> "${GITHUB_OUTPUT}"
+          else
+            echo "cluster=open" >> "${GITHUB_OUTPUT}"
+          fi
+
+  run:
+    name: Zicfiss - ${{ matrix.group }}
+    needs: build
+    runs-on:
+      - ${{ needs.build.outputs.cluster }}
+      - runner
+    timeout-minutes: 180
+    continue-on-error: false
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        group:
+          - sse-enable-and-state
+          - push-pop-basic
+          - popcheck-and-retry
+          - memory-faults
+          - page-protection
+          - atomic-swap
+          - compressed-push-pop
+          - call-flow
+          - exception-priority
+    steps:
+      - name: Cleanup orphan EMU
+        run: |
+          pkill -9 -e -f ${GITHUB_WORKSPACE}/build/emu || true
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - name: Get Zicfiss EMU
+        run: |
+          python3 "${GITHUB_WORKSPACE}/scripts/xiangshan.py" --clean
+          mkdir -p build
+          cp -L "${PERF_HOME}/emu" "${GITHUB_WORKSPACE}/build/emu"
+          chmod +x "${GITHUB_WORKSPACE}/build/emu"
+          test -r "${ZICFISS_TESTCASE_DIR}"
+          test -r "${ZICFISS_NEMU_SO}"
+      - name: Run Zicfiss group
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          log_dir="${PERF_HOME}/${{ matrix.group }}"
+          mkdir -p "${log_dir}"
+          mapfile -t tests < <(
+            find "${ZICFISS_TESTCASE_DIR}" -maxdepth 1 -type f \
+              -name '${{ matrix.group }}_*.bin' | sort
+          )
+
+          if (( ${#tests[@]} == 0 )); then
+            echo "No Zicfiss tests found for ${{ matrix.group }}" >&2
+            exit 1
+          fi
+
+          passed=0
+          failed=0
+          for bin in "${tests[@]}"; do
+            case_name=$(basename "${bin}" .bin)
+            echo "::group::${case_name}"
+            if python3 "${GITHUB_WORKSPACE}/scripts/xiangshan.py" \
+                 --numa --threads 8 \
+                 --timeout 300 \
+                 --max-instr 5000000 \
+                 --diff "${ZICFISS_NEMU_SO}" \
+                 "${bin}" \
+                 >"${log_dir}/${case_name}.stdout.log" \
+                 2>"${log_dir}/${case_name}.stderr.log"; then
+              echo "PASS ${case_name}"
+              passed=$((passed + 1))
+            else
+              echo "FAIL ${case_name}"
+              tail -n 80 "${log_dir}/${case_name}.stderr.log" || true
+              failed=$((failed + 1))
+            fi
+            echo "::endgroup::"
+          done
+
+          {
+            echo "## Zicfiss - ${{ matrix.group }}"
+            echo "| Result | Count |"
+            echo "| --- | ---: |"
+            echo "| PASS | ${passed} |"
+            echo "| FAIL | ${failed} |"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+          (( failed == 0 ))
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: zicfiss-logs-${{ matrix.group }}
+          path: ${{ env.PERF_HOME }}/${{ matrix.group }}/*.log
+          if-no-files-found: warn
