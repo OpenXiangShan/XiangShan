@@ -186,6 +186,7 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
     val dynamic_depth = Input(UInt(DEPTH_BITS.W))
     val confidence = Input(UInt(1.W))
     val train_req = Flipped(DecoupledIO(new TrainReqBundle))
+    val earlyL1 = Output(Bool())
     val l1_prefetch_req = ValidIO(new StreamPrefetchReqBundle)
     val l2_prefetch_req = ValidIO(new StreamPrefetchReqBundle)
     val l3_prefetch_req = ValidIO(new StreamPrefetchReqBundle)
@@ -385,7 +386,13 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
   val s2_can_send_pf = RegEnable(s1_can_send_pf, s1_valid)
   val s2_active = array(s2_index).active
   val s2_decr_mode = array(s2_index).decr_mode
-  val s2_l1_vaddr = Mux(s2_decr_mode, s2_pf_l1_decr_vaddr, s2_pf_l1_incr_vaddr)
+  val s2_early_l1 = WireDefault(false.B)
+  val s2_early_decr = WireDefault(false.B)
+  val s2_l1_decr = Mux(s2_early_l1, s2_early_decr, s2_decr_mode)
+  // A fixed 4 KiB displacement preserves the offset within the page, including all bitmap bits.
+  val s2_early_page = WireDefault(0.U((VAddrBits - 12).W))
+  val s2_l1_vaddr = Mux(s2_early_l1, Cat(s2_early_page, s2_vaddr(11, 0)),
+    Mux(s2_decr_mode, s2_pf_l1_decr_vaddr, s2_pf_l1_incr_vaddr))
   val s2_l2_vaddr = Mux(s2_decr_mode, s2_pf_l2_decr_vaddr, s2_pf_l2_incr_vaddr)
   val s2_l3_vaddr = Mux(s2_decr_mode, s2_pf_l3_decr_vaddr, s2_pf_l3_incr_vaddr)
   val s2_will_send_pf = s2_valid && s2_active && s2_can_send_pf
@@ -394,7 +401,7 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
     valid = s2_valid,
     vaddr = s2_l1_vaddr,
     width = WIDTH_CACHE_BLOCKS.U,
-    decr_mode = s2_decr_mode,
+    decr_mode = s2_l1_decr,
     source = L1_HW_PREFETCH_STREAM,
     confidence = io.confidence,
     t_pc = s2_pc,
@@ -438,6 +445,25 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
         history.io.candidate.bits.bitmaps(i) := req.bit_vec
         historyAllow(i + 1) := history.io.allow(i)
       }
+      val early = Module(new StreamDenseEarly(BIT_VEC_ARRAY_SIZE, BIT_VEC_WITDH))
+      early.io.flush := io.flush || io.historyFlush
+      early.io.pcReset := history.io.allocatedOwner
+      early.io.history.valid := GatedValidRegNext(s0_valid && history.io.earlyOwner.valid)
+      early.io.history.bits := RegEnable(history.io.earlyOwner.bits, s0_valid)
+      early.io.alloc := s1_alloc
+      early.io.freshUpdate := s1_update && s1_can_send_pf
+      early.io.index := s1_index
+      early.io.block := s1_region_bits
+      early.io.oldCount := array(s1_index).cnt
+      early.io.nativeAfter := s1_plus_one_hit || s1_minus_one_hit ||
+        (s1_update && (array(s1_index).active || array(s1_index).cnt >= (ACTIVE_THRESHOLD - 1).U))
+      s2_early_l1 := GatedValidRegNext(early.io.send) && s2_valid && s2_can_send_pf && !s2_active &&
+        io.enable && !io.flush && !io.historyFlush
+      val sourcePage = s1_vaddr(VAddrBits - 1, 12)
+      s2_early_page := RegEnable(Mux(early.io.decreasing, sourcePage - 1.U, sourcePage + 1.U), early.io.send)
+      s2_early_decr := RegEnable(early.io.decreasing, early.io.send)
+      XSPerfAccumulate("early_l1_candidate_groups", s2_early_l1)
+      XSPerfAccumulate("early_l1_candidate_blocks", Mux(s2_early_l1, PopCount(s2_pf_l1_req_bits.bit_vec), 0.U))
       val l1Blocks = Mux(s2_pf_req_valid, PopCount(s2_pf_l1_req_bits.bit_vec), 0.U)
       XSPerfAccumulate("history_l1_candidate_blocks", l1Blocks)
       XSPerfAccumulate("history_l1_allowed_blocks", l1Blocks)
@@ -465,9 +491,10 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
   // s3: send the l1 prefetch req out
   val s3_pf_l1_valid = p(StreamHistoryKey) match {
     case Some(_: StreamHistoryParams) => GatedValidRegNext(s2_pf_req_valid && historyAllow(0))
-    case _ => GatedValidRegNext(s2_pf_req_valid)
+    case _ => GatedValidRegNext(s2_pf_req_valid || s2_early_l1)
   }
-  val s3_pf_l1_bits = RegEnable(s2_pf_l1_req_bits, s2_pf_req_valid)
+  io.earlyL1 := GatedValidRegNext(s2_early_l1)
+  val s3_pf_l1_bits = RegEnable(s2_pf_l1_req_bits, s2_pf_req_valid || s2_early_l1)
   val s3_pf_l2_valid = GatedValidRegNext(s2_pf_req_valid && historyAllow(1))
   val s3_pf_l2_bits = RegEnable(s2_pf_l2_req_bits, s2_pf_req_valid)
   val s3_pf_l3_valid = GatedValidRegNext(s2_pf_req_valid && historyAllow(2))

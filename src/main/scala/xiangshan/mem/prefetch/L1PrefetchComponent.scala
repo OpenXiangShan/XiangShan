@@ -1051,6 +1051,10 @@ class L1Prefetcher(implicit p: Parameters) extends BasePrefecher with HasStreamP
   // stream has higher priority than stride
   val stream_pf_valid1 = stream_bit_vec_array.io.l1_prefetch_req.valid && stream_pf_ctrl.enable && streamEnable
   val stride_pf_valid1 = stride_meta_array.io.l1_prefetch_req.valid && stride_pf_ctrl.enable && strideEnable
+  val earlyL1 = stream_bit_vec_array.io.earlyL1
+  XSPerfAccumulate("early_l1_control_drop", earlyL1 && !stream_pf_valid1)
+  XSPerfAccumulate("early_l1_at_queue", earlyL1 && stream_pf_valid1)
+  XSPerfAccumulate("early_l1_stride_collision", earlyL1 && stream_pf_valid1 && stride_pf_valid1)
   pf_queue_filter.io.l1_prefetch_req.valid := stream_pf_valid1 || stride_pf_valid1
   pf_queue_filter.io.l1_prefetch_req.bits := Mux(
     stream_pf_valid1,

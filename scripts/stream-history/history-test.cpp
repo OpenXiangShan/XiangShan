@@ -22,6 +22,8 @@ static void reset() {
   dut.io_train_valid = 0; dut.io_nativeTrain = 0; dut.io_flush = 0;
   dut.io_singleTrain_valid = 0; dut.io_singleCandidate_valid = 0;
   dut.io_candidates_0_valid = dut.io_candidates_1_valid = dut.io_candidates_2_valid = 0;
+  dut.io_dense_flush = dut.io_dense_pcReset_valid = dut.io_dense_history_valid = 0;
+  dut.io_dense_alloc = dut.io_dense_freshUpdate = dut.io_dense_nativeAfter = 0;
   dut.reset = 1; for (int i = 0; i < 4; ++i) edge(); dut.reset = 0; dut.eval();
 }
 // Drive S0 and S2 independently, as they can refer to different PCs in one cycle.
@@ -115,10 +117,81 @@ static void singleHistoryChecks() {
   }
   std::cout << "S3 single-64 boundary and PLRU checks PASS\n";
 }
+// Drive the native pre-write count, exactly as S1 presents it to the credit policy.
+static void denseCreditChecks() {
+  reset();
+  const unsigned k = dut.io_confirmBlocks;
+  if (k != 3 && k != 4) throw std::runtime_error("unexpected confirmation threshold");
+  const unsigned pc = 9;
+  dut.io_dense_history_valid = 1;
+  dut.io_dense_history_bits = pc;
+  auto alloc = [&](unsigned slot, unsigned first, unsigned victimCount) {
+    dut.io_dense_index = slot;
+    dut.io_dense_block = first;
+    dut.io_dense_oldCount = victimCount;
+    dut.io_dense_alloc = 1;
+    dut.io_dense_freshUpdate = 0;
+    dut.eval(); check(dut.io_dense_send, 0, "no L1 at allocation");
+    edge(); dut.io_dense_alloc = 0;
+  };
+  auto update = [&](unsigned block, unsigned count, bool fresh, bool native, bool send, bool down = false) {
+    dut.io_dense_block = block;
+    dut.io_dense_oldCount = count;
+    dut.io_dense_freshUpdate = fresh;
+    dut.io_dense_nativeAfter = native;
+    dut.eval(); check(dut.io_dense_send, send, "credit gate");
+    if (send) check(dut.io_dense_decreasing, down, "confirmed direction");
+    edge(); dut.io_dense_freshUpdate = dut.io_dense_nativeAfter = 0;
+  };
+  auto confirm = [&](unsigned first, int dir, bool send) {
+    for (unsigned j = 1; j < k; ++j)
+      update(first + dir * int(j), j, true, false, send && j == k - 1, dir < 0);
+  };
+
+  alloc(0, 15, 0);
+  update(15, 1, false, false, false); // duplicate does not advance
+  confirm(15, -1, true);
+  dut.io_dense_history_bits = pc + 1;
+  update(15 - k, k, true, false, false); // same region, different PC
+  dut.io_dense_history_bits = pc;
+  update(14 - k, k + 1, true, false, true, true);
+  update(8, 7, true, true, false); // native takeover still earns the one reward
+  alloc(0, 0, 8);
+  confirm(0, 1, true);
+  alloc(0, 0, k); // sparse eviction, 3 -> 2
+  confirm(0, 1, true);
+  alloc(0, 0, k); // sparse eviction, 2 -> 1
+  confirm(0, 1, false);
+  update(7, 7, true, false, false); // denied region cannot restore its owner
+  alloc(0, 0, 8);
+  confirm(0, 1, false);
+
+  // Replacing a PC resets its score and cancels every pending Region it owned.
+  dut.io_dense_pcReset_valid = 1; dut.io_dense_pcReset_bits = pc; edge();
+  dut.io_dense_pcReset_valid = 0;
+  alloc(0, 0, k); confirm(0, 1, true);
+  alloc(1, 0, 0); confirm(0, 1, true);
+  dut.io_dense_pcReset_valid = 1;
+  alloc(1, 0, k); // cancellation wins over a same-owner penalty
+  dut.io_dense_pcReset_valid = 0;
+  dut.io_dense_index = 0; update(k, k, true, false, false);
+  alloc(0, 0, k + 1); confirm(0, 1, true);
+  dut.io_dense_flush = 1; alloc(0, 0, k);
+  dut.io_dense_flush = 0; confirm(0, 1, false); // cannot claim a pre-flush Region
+  alloc(0, 0, k); confirm(0, 1, true); // flush did not debit
+  alloc(0, 0, 6); confirm(0, 1, true); // 6..7 neutral
+  alloc(0, 15, 8);
+  update(0, k-1, true, false, false); // block offsets are signed, not modulo 16
+  update(14, k, true, false, false);  // missed K, no late confirmation
+  alloc(0, 0, k+1);
+  update(1, k-1, true, true, false); // native inheritance wins on the confirming access
+  std::cout << "Dense K=" << k << " credit, direction, ownership and flush checks PASS" << std::endl;
+}
 int main(int argc, char **argv) {
   Verilated::commandArgs(argc, argv);
   if (argc != 2) return 2;
   try {
+    denseCreditChecks();
     singleHistoryChecks();
     reset(); cycle = 0;
     std::ifstream input(argv[1]);
@@ -150,7 +223,20 @@ int main(int argc, char **argv) {
     std::cout << "Policy " << HISTORY_POLICY << ": " << cycle << " differential cycles PASS\n";
     reset();
     std::array<uint64_t, 3> original{}, filtered{}, blocked{};
+    unsigned forwardEarly = 0, backwardEarly = 0;
     auto observe = [&]() {
+      if (dut.io_filteredEarly) {
+        check(dut.io_filtered_0_valid, 1, "early marker aligned with L1");
+        check(dut.io_original_0_valid, 0, "only inactive native groups can issue early");
+        auto va = dut.io_filtered_0_bits_trigger_va;
+        bool down = dut.io_filtered_0_bits_trigger_pc == 0x80001004ULL;
+        int64_t block = (va >> 6) + (down ? -64 : 64);
+        unsigned bit = block & 15;
+        unsigned mask = down ? ((1u << bit) | ((1u << bit) >> 1)) : ((3u << bit) & 0xffff);
+        check(dut.io_filtered_0_bits_region, block >> 4, "early L1 fixed 4 KiB");
+        check(dut.io_filtered_0_bits_bit_vec, mask, "early L1 direction and width");
+        ++(down ? backwardEarly : forwardEarly);
+      }
 #define OBS(L) if (dut.io_original_##L##_valid) ++original[L]; \
       if (dut.io_filtered_##L##_valid) { \
         check(dut.io_original_##L##_valid, 1, "no extra native candidates"); \
@@ -158,7 +244,8 @@ int main(int argc, char **argv) {
         check(dut.io_filtered_##L##_bits_bit_vec, dut.io_original_##L##_bits_bit_vec, "native bitmap preserved"); \
         ++filtered[L]; \
       } else if (dut.io_original_##L##_valid) ++blocked[L];
-      OBS(0); OBS(1); OBS(2);
+      if (!dut.io_filteredEarly) { OBS(0); }
+      OBS(1); OBS(2);
     };
     auto tick = [&]() { dut.eval(); observe(); edge(); };
     for (int phase = 0; phase < 3; ++phase) {
@@ -183,6 +270,10 @@ int main(int argc, char **argv) {
       if (!original[l] || !filtered[l] || (l > 0 && !blocked[l])) throw std::runtime_error("unexercised native level " + std::to_string(l+1));
       std::cout << "L" << l+1 << " native=" << original[l] << " allowed=" << filtered[l] << " blocked=" << blocked[l] << '\n';
     }
+    if (!forwardEarly || !backwardEarly) throw std::runtime_error("missing early direction");
+    check(filtered[1], 12366, "unchanged S3 L2 history decisions");
+    check(filtered[2], 9166, "unchanged S3 L3 history decisions");
+    std::cout << "Additional early L1 groups: forward=" << forwardEarly << " backward=" << backwardEarly << '\n';
     std::cout << "Stream integration PASS\n";
   } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
   dut.final();
