@@ -3,7 +3,7 @@ name: Zicfiss Basics Test
 on:
   workflow_dispatch:
   push:
-    branches: [ kunminghu-v3, SE-kunminghu-v3 ]
+    branches: [ kunminghu-v3, SE-kunminghu-v3, zicfiss ]
   pull_request:
     branches: [ kunminghu-v3, SE-kunminghu-v3 ]
 
