@@ -136,6 +136,25 @@ def test_mainpipe_flush_uses_current_ftq_redirect_output():
     assert mainpipe._read(recorder, "io_flush") == 1
 
 
+@pytest.mark.parametrize("key", ["bpu_valid", "bpu_flag", "bpu_value"])
+def test_mainpipe_bpu_flush_uses_current_nested_ports(key):
+    recorder = _Recorder()
+    suffix = {"bpu_valid": "valid", "bpu_flag": "bits_flag", "bpu_value": "bits_value"}[key]
+    path = f"inner_icache.mainPipe.io_flushFromBpu_s3_{suffix}"
+    recorder.env.dut.set(path, 1)
+    assert mainpipe._read(recorder, key) == 1
+
+
+def test_waylookup_flush_uses_current_ftq_redirect_output():
+    recorder = _Recorder()
+    recorder.env.dut.set("Frontend_top.Frontend.inner_ftq.redirect_1_valid", 1)
+    recorder.env.dut.set(
+        "Frontend_top.Frontend.inner_icache.__Vtogcov__io_fromFtq_redirectFlush",
+        0,
+    )
+    assert waylookup._read(recorder, "flush") == 1
+
+
 @pytest.mark.parametrize("bin_id", [613, 616, 635, 638])
 def test_mainpipe_target_requires_real_request_exception_probes(bin_id):
     recorder = _Recorder()

@@ -197,10 +197,15 @@ _SIGNALS = {
         _PREFETCH + "__Vtogcov__io_wayLookupWrite_0_bits_exceptionEntry_itlbException_value",
     ),
     "flush": (
+        "Frontend_top.Frontend.inner_ftq.redirect_1_valid",
         _ICACHE + "__Vtogcov__io_fromFtq_redirectFlush",
     ),
     "fencei": ICACHE_FENCEI,
-    "bpu_flush": (_ICACHE + "__Vtogcov__io_fromFtq_flushFromBpu_s3_valid",),
+    "bpu_flush": (
+        "inner_icache.mainPipe.io_flushFromBpu_s3_valid",
+        _ICACHE + "__Vtogcov__io_fromFtq_flushFromBpu_s3_valid",
+        "inner_icache.io_fromFtq_flushFromBpu_s3_valid",
+    ),
 }
 
 
