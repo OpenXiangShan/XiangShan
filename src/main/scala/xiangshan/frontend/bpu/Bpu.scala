@@ -420,6 +420,12 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
 
   private val s3_s2FirstTakenBranchOH = RegEnable(s2_firstTakenBranchOH, s2_fire)
 
+  // Reuse the S2 provider direction when full TAGE defers to the base table.
+  private val s3_useTageProvider = RegEnable(
+    VecInit(tage.io.meta.entries.map(meta => tage.io.enable && meta.hasProvider && !meta.hasAlt)),
+    s2_fire
+  )
+
   private val s3_takenMask = VecInit(s3_mbtbResult.zipWithIndex.map { case (entry, i) =>
     val useTage   = s3_tagePrediction.takenVec(i).valid
     val tageTaken = s3_tagePrediction.takenVec(i).bits
@@ -431,8 +437,9 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
       MuxCase(
         entry.bits.taken, // default: base table
         Seq(
-          useSc   -> scTaken,
-          useTage -> tageTaken
+          useSc                 -> scTaken,
+          useTage               -> tageTaken,
+          s3_useTageProvider(i) -> s3_tagePrediction.fastTakenVec(i).bits
         )
       ))
   })
