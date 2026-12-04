@@ -1934,6 +1934,105 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   }
   XSPerfAccumulate(s"redirect_use_snapshot", in.redirect.valid && in.snpt.useSnpt)
 
+  // ChiselMap stores aggregates only. A compressed ROB slot represents one or
+  // more instructions; these are slot statistics, not exact architectural counts.
+  if (env.EnableChiselMap && !env.FPGAPlatform) {
+    class PCMapKey extends Bundle {
+      val hart = UInt(hartIdLen.W)
+      val pc = UInt(VAddrBits.W)
+    }
+    /** Cumulative slot lifetimes and per-stage denominators for valid timestamps. */
+    class SlotLatency extends Bundle {
+      val samples = UInt(64.W)
+      val dispatch = UInt(64.W)
+      val rsEnq = UInt(64.W)
+      val rsSelect = UInt(64.W)
+      val rsIssue = UInt(64.W)
+      val execution = UInt(64.W)
+      val rsPlusFu = UInt(64.W)
+      val commit = UInt(64.W)
+      val total = UInt(64.W)
+      // A missing timestamp pair contributes neither cycles nor a valid sample.
+      val dispatchSamples = UInt(64.W)
+      val rsEnqSamples = UInt(64.W)
+      val rsSelectSamples = UInt(64.W)
+      val rsIssueSamples = UInt(64.W)
+      val executionSamples = UInt(64.W)
+      val rsPlusFuSamples = UInt(64.W)
+      val commitSamples = UInt(64.W)
+      val totalSamples = UInt(64.W)
+      // Count rejected pairs separately so missing instrumentation stays visible.
+      val invalidTimestampPairs = UInt(64.W)
+    }
+    // The elaboration-time hartId is stable and prevents cross-core table sharing.
+    val tablePrefix = s"hart${p(XSCoreParamsKey).HartId}_"
+    // Each compressed entry exposes two representative commit slots.
+    val representativeSlotsPerEntry = 2
+    val slots = representativeSlotsPerEntry * CommitWidth
+    val keys = Wire(Vec(slots, Valid(new PCMapKey)))
+    val latencies = Wire(Vec(slots, new SlotLatency))
+    // Build commit keys and stage intervals for each representative slot.
+    for (i <- 0 until slots) {
+      keys(i).valid := out.commits.isCommit && commitSlotValid(i)
+      keys(i).bits.hart := in.hartId
+      keys(i).bits.pc := debugMeta(commitDebugUop(i)).pc
+      latencies(i).samples := 1.U
+      val stamp = debugMeta(commitDebugUop(i)).perfDebugInfo
+      // Some compressed representatives have missing stage timestamps. Unsigned
+      // subtraction would turn those into enormous false hotspots. Count only
+      // ordered, nonzero endpoints and export each field's valid sample count.
+      val intervals = Seq(
+        (latencies(i).dispatch, latencies(i).dispatchSamples, stamp.renameTime, stamp.dispatchTime),
+        (latencies(i).rsEnq, latencies(i).rsEnqSamples, stamp.dispatchTime, stamp.enqRsTime),
+        (latencies(i).rsSelect, latencies(i).rsSelectSamples, stamp.enqRsTime, stamp.selectTime),
+        (latencies(i).rsIssue, latencies(i).rsIssueSamples, stamp.selectTime, stamp.issueTime),
+        (latencies(i).execution, latencies(i).executionSamples, stamp.issueTime, stamp.writebackTime),
+        (latencies(i).rsPlusFu, latencies(i).rsPlusFuSamples, stamp.enqRsTime, stamp.writebackTime),
+        (latencies(i).commit, latencies(i).commitSamples, stamp.writebackTime, timer),
+        (latencies(i).total, latencies(i).totalSamples, stamp.renameTime, timer)
+      )
+      val validIntervals = intervals.map { case (cycles, samples, start, end) =>
+        val valid = start =/= 0.U && end =/= 0.U && end >= start
+        cycles := Mux(valid, end - start, 0.U)
+        samples := valid.asUInt
+        valid
+      }
+      latencies(i).invalidTimestampPairs := PopCount(validIntervals.map(!_))
+    }
+    ChiselMap.createTable(tablePrefix + "PC", Vec(slots, new PCMapKey))
+      .log(keys, 1.U, "ROB committed representative slots", clock, reset)
+    ChiselMap.createTableBase(
+      tablePrefix + "PCLatency",
+      Vec(slots, new PCMapKey),
+      Vec(slots, new SlotLatency),
+      sortBy = "total",
+      countBy = "totalSamples"
+    )
+      .log(keys, latencies, "ROB slot latency sums", clock, reset)
+
+    val head = robEntries(deqPtr.value)
+    val headKeys = Wire(Vec(1, Valid(new PCMapKey)))
+    headKeys(0).bits.hart := in.hartId
+    headKeys(0).bits.pc := debugMeta(deqHeadInfo).pc
+    headKeys(0).valid := out.commits.isCommit && out.commits.commitValid(0)
+    ChiselMap.createTable(tablePrefix + "PCRobHead", Vec(1, new PCMapKey))
+      .log(headKeys, 1.U, "first committing ROB entry", clock, reset)
+
+    // Both predicates are identical in this V3 ROB. Keep legacy table names for
+    // compatibility, but they describe the same outstanding-writeback condition.
+    val blockConditions = Seq(
+      "PCRobBlock" -> !head.isWritebacked,
+      "PCRobUopBlock" -> !head.isUopWritebacked
+    )
+    for ((name, pending) <- blockConditions) {
+      val blocked = Wire(Vec(1, Valid(new PCMapKey)))
+      blocked(0).bits := headKeys(0).bits
+      blocked(0).valid := state === s_idle && head.valid && pending
+      ChiselMap.createTable(tablePrefix + name, Vec(1, new PCMapKey))
+        .log(blocked, 1.U, "ROB entry head waiting for writeback", clock, reset)
+    }
+  }
+
   // top-down info
   out.debugTopDown.toCore.robHeadVaddr.valid := debug_lsTopdownInfo(deqPtr.value).s1.vaddr_valid
   out.debugTopDown.toCore.robHeadVaddr.bits := debug_lsTopdownInfo(deqPtr.value).s1.vaddr_bits

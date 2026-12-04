@@ -655,9 +655,11 @@ object TopMain extends App {
   val envInFPGA = config(DebugOptionsKey).FPGAPlatform
   val enableDifftest = config(DebugOptionsKey).EnableDifftest || config(DebugOptionsKey).AlwaysBasicDiff
   val enableChiselDB = config(DebugOptionsKey).EnableChiselDB
+  val enableChiselMap = config(DebugOptionsKey).EnableChiselMap
   val enableConstantin = config(DebugOptionsKey).EnableConstantin
   Constantin.init(enableConstantin && !envInFPGA)
   ChiselDB.init(enableChiselDB && !envInFPGA)
+  ChiselMap.init(enableChiselMap && !envInFPGA)
 
   val topPrefix = config(SoCParamsKey).XSTopPrefix
   if (config(SoCParamsKey).UseXSNoCDiffTop) {
@@ -686,5 +688,6 @@ object TopMain extends App {
     }
   }
 
+  ChiselMap.addToFileRegisters
   FileRegisters.write(fileDir = "./build", filePrefix = "XSTop.")
 }

@@ -46,6 +46,7 @@ JAR = $(BUILD_DIR)/xsgen.jar
 
 SCALA_FILE = $(shell find ./src/main/scala -name '*.scala')
 TEST_FILE = $(shell find ./src/test/scala -name '*.scala')
+CHISELMAP_SCALA_FILE = utility/src/main/scala/utility/ChiselMap.scala
 
 CONFIG ?= DefaultConfig
 NUM_CORES ?= 1
@@ -217,6 +218,23 @@ ifneq ($(SIM_MEM_SIZE),)
 override SIM_ARGS += --sim-mem-size $(SIM_MEM_SIZE)
 endif
 
+# Include ChiselMap instrumentation in ordinary simulations. Unsupported build
+# modes override even a command-line WITH_CHISELMAP=1.
+WITH_CHISELMAP ?= 1
+ifneq ($(filter 1,$(RELEASE) $(FPGA) $(VCS)),)
+override WITH_CHISELMAP = 0
+endif
+ifneq ($(filter simv simv-run,$(GOALS)),)
+override WITH_CHISELMAP = 0
+endif
+export WITH_CHISELMAP
+ifeq ($(WITH_CHISELMAP),1)
+CHISELMAP_ARGS = --with-chiselmap
+else
+CHISELMAP_ARGS = --without-chiselmap
+endif
+override SIM_ARGS += $(CHISELMAP_ARGS)
+
 # run emu with chisel-db
 ifeq ($(WITH_CHISELDB),1)
 override SIM_ARGS += --with-chiseldb
@@ -287,6 +305,9 @@ ifeq ($(DUMP_CSR),1)
 TOPMAIN_ARGS += --dump-csr
 endif
 
+# Append after platform arguments so their existing assignments remain effective.
+override TOPMAIN_ARGS += $(CHISELMAP_ARGS)
+
 TIMELOG = $(BUILD_DIR)/time.log
 TIME_CMD = time -avp -o $(TIMELOG)
 
@@ -318,7 +339,14 @@ comp:
 	mill -i xiangshan.compile
 	mill -i xiangshan.test.compile
 
-$(TOP_V): $(SCALA_FILE)
+# Re-elaborate when the instrumentation mode changes, even if Scala sources did
+# not. Otherwise an old DPI-enabled RTL could be linked with a disabled host.
+CHISELMAP_MODE_FILE = $(BUILD_DIR)/.chiselmap-mode
+$(CHISELMAP_MODE_FILE): FORCE
+	@mkdir -p $(@D)
+	@if test ! -f $@ || test "`cat $@`" != "$(WITH_CHISELMAP)"; then echo "$(WITH_CHISELMAP)" > $@; fi
+
+$(TOP_V): $(SCALA_FILE) $(CHISELMAP_SCALA_FILE) $(CHISELMAP_MODE_FILE)
 	mkdir -p $(@D)
 	$(TIME_CMD) mill -i $(MILL_BUILD_ARGS) xiangshan.runMain $(FPGATOP) \
 		--target-dir $(@D) --config $(CONFIG) --issue $(ISSUE) \
@@ -330,7 +358,7 @@ endif
 
 verilog: $(call docker-deps,$(TOP_V))
 
-$(SIM_TOP_OUT): $(SCALA_FILE) $(TEST_FILE)
+$(SIM_TOP_OUT): $(SCALA_FILE) $(TEST_FILE) $(CHISELMAP_SCALA_FILE) $(CHISELMAP_MODE_FILE)
 	mkdir -p $(@D)
 	@echo -e "\n[mill] Generating $(CHISEL_TARGET) files..." > $(TIMELOG)
 	@date -R | tee -a $(TIMELOG)
