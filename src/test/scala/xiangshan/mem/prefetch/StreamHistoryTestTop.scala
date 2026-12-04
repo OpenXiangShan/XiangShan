@@ -14,7 +14,11 @@ class StreamHistoryTestTop(implicit p: Parameters) extends Module {
   val c       = StreamHistoryParams()
   val history = Module(new StreamHistory(c, 50))
   val single  = Module(new StreamSingleHistory(50))
+  val dense   = Module(new StreamDenseEarly(16, 16))
   val io = IO(new Bundle {
+    val dense         = new StreamDenseEarlyIO(16, 16)
+    val confirmBlocks = Output(UInt(3.W))
+    val filteredEarly = Output(Bool())
     val singleTrain     = Flipped(Valid(new SingleHistorySource(50)))
     val singleCandidate = Flipped(Valid(new SingleHistoryCandidate(50)))
     val singleAllow     = Output(Vec(2, Bool()))
@@ -36,6 +40,8 @@ class StreamHistoryTestTop(implicit p: Parameters) extends Module {
     val filtered    = Output(Vec(3, Valid(new StreamPrefetchReqBundle)))
     val original    = Output(Vec(3, Valid(new StreamPrefetchReqBundle)))
   })
+  dense.io <> io.dense
+  io.confirmBlocks := StreamDenseEarly.ConfirmBlocks.U
   single.io.train     := io.singleTrain
   single.io.candidate := io.singleCandidate
   single.io.flush     := io.flush
@@ -61,10 +67,12 @@ class StreamHistoryTestTop(implicit p: Parameters) extends Module {
     stream.io.train_req.bits.pc       := io.nativePC
     stream.io.train_req.bits.vaddr    := io.nativeVA
     stream.io.train_req.bits.miss     := true.B
-    stream.io.stream_lookup_req.valid := false.B
-    stream.io.stream_lookup_req.bits  := 0.U
+    stream.io.stream_lookup_req.valid := io.nativeTrain
+    stream.io.stream_lookup_req.bits  := io.nativeVA
   }
   assert(native.io.train_req.ready === filtered.io.train_req.ready)
+  assert(native.io.stream_lookup_resp === filtered.io.stream_lookup_resp)
+  io.filteredEarly := filtered.io.earlyL1
   io.nativeReady := filtered.io.train_req.ready
   Seq(native, filtered).zip(Seq(io.original, io.filtered)).foreach { case (stream, output) =>
     output(0) := stream.io.l1_prefetch_req

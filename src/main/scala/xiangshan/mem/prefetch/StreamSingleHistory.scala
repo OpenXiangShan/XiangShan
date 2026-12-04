@@ -49,6 +49,8 @@ class StreamSingleHistory(vaBits: Int)(implicit p: Parameters) extends Module {
     val allow     = Output(Vec(2, Bool()))
     val inspect   = Output(new SingleHistoryEntry) // candidate lookup, for verification
     val hit       = Output(Bool())
+    val earlyOwner = Valid(UInt(6.W))
+    val allocatedOwner = Valid(UInt(6.W))
   })
   private val table = RegInit(VecInit(Seq.fill(64)(0.U.asTypeOf(new SingleHistoryEntry))))
   private val plru  = RegInit(VecInit(Seq.fill(16)(0.U(3.W))))
@@ -150,6 +152,14 @@ class StreamSingleHistory(vaBits: Int)(implicit p: Parameters) extends Module {
       }
     }
   }
+
+  // The current training access can close or extend a segment. Expose its updated
+  // frontier, and invalidate an S0 owner if S2 reassigns that slot on the same edge.
+  io.allocatedOwner.valid := admit
+  io.allocatedOwner.bits := Cat(cSet, cWay)
+  io.earlyOwner.bits := tIndex
+  io.earlyOwner.valid := update && !(admit && Cat(cSet, cWay) === tIndex) &&
+    next.confidence.orR && (next.length === inf || next.length >= (next.span +& 5.U))
 
   when(update) {
     table(tIndex) := next
