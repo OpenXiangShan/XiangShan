@@ -165,13 +165,12 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
       hitTableMaskNoProvider.asBools.zip(allTableTagMatchResults).reverse
     )
 
-    val altConf          = Mux(hasAlt, !alt.takenCtr.isWeak, io.fromMainBtb.baseConf(i))
+    val altConf          = !alt.takenCtr.isWeak
     val providerTableIdx = OHToUInt(providerTableOH)
     val useAltOnNaIdx    = Cat(providerTableIdx, altConf)
-    val useAltOnNa       = useAltOnNaVec(useAltOnNaIdx).isPositive
+    val useAltOnNa       = hasAlt && useAltOnNaVec(useAltOnNaIdx).isPositive
 
-    // If the entry is recognized as a newly allocated entry and USE_ALT_ON_NA is positive,
-    // use the alternate prediction.
+    // A weak provider can yield to a tagged alternate when the selector prefers it.
     val useProvider = hasProvider && !(useAltOnNa && provider.takenCtr.isWeak)
 
     io.prediction.takenVec(i).valid := (useProvider || hasAlt) && io.enable
@@ -378,10 +377,6 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
     val altTableOH = Wire(UInt(NumTables.W))
     val alt        = Wire(new TrainTagMatchResult)
 
-    val useProvider   = Wire(Bool())
-    val useAlt        = Wire(Bool())
-    val altOrBasePred = Wire(Bool())
-
     when(t2_useMeta) {
       hasProvider     := meta.hasProvider
       providerTableOH := Mux(meta.hasProvider, UIntToOH(meta.providerTableIdx, NumTables), 0.U)
@@ -412,16 +407,18 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
       alt        := Mux1H(altTableOH, allTableTagMatchResults)
     }
 
-    // MainBTB meta already stores the prediction-time base counter, including VBTB results.
-    altOrBasePred := Mux(hasAlt, alt.takenCtr.isPositive, t2_baseCtr(i).isPositive)
-    val altConf       = Mux(hasAlt, !alt.takenCtr.isWeak, t2_baseCtr(i).isSaturate)
+    val altConf       = !alt.takenCtr.isWeak
     val useAltOnNaIdx = Cat(OHToUInt(providerTableOH), altConf)
-    val useAltOnNa    = useAltOnNaVec(useAltOnNaIdx).isPositive
-    useProvider := Mux(t2_useMeta, meta.useProvider, hasProvider && !(useAltOnNa && provider.takenCtr.isWeak))
-    useAlt      := !useProvider && hasAlt
+    val useAltOnNa    = hasAlt && useAltOnNaVec(useAltOnNaIdx).isPositive
+    val useProvider   = Mux(t2_useMeta, meta.useProvider, hasProvider && !(useAltOnNa && provider.takenCtr.isWeak))
+    val useAlt        = !useProvider && hasAlt
 
     val providerPred = provider.takenCtr.isPositive
-    val finalPred    = Mux(useProvider, providerPred, altOrBasePred)
+    val altPred      = alt.takenCtr.isPositive
+
+    // MainBTB meta stores the prediction-time base counter, including VBTB results.
+    val altOrBasePred = Mux(hasAlt, altPred, t2_baseCtr(i).isPositive)
+    val finalPred     = Mux(useProvider, providerPred, altOrBasePred)
 
     val providerNewTakenCtr = provider.takenCtr.getUpdate(actualTaken)
     val altNewTakenCtr      = alt.takenCtr.getUpdate(actualTaken)
@@ -442,10 +439,9 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
     val needUpdateAltCtr = !alt.takenCtr.shouldHold(actualTaken) && useAlt
 
     // Train the selector only when it can change the prediction.
-    // When the weak provider and alternate/base disagree, exactly one of them is correct.
-    val trainUseAltOnNa = hasProvider && provider.takenCtr.isWeak && providerPred =/= altOrBasePred
-    val incUseAltOnNa   = trainUseAltOnNa && altOrBasePred === actualTaken
-    val decUseAltOnNa   = trainUseAltOnNa && altOrBasePred =/= actualTaken
+    val trainUseAltOnNa = hasAlt && provider.takenCtr.isWeak && providerPred =/= altPred
+    val incUseAltOnNa   = trainUseAltOnNa && altPred === actualTaken
+    val decUseAltOnNa   = trainUseAltOnNa && altPred =/= actualTaken
 
     val trainInfo = Wire(new TrainInfo).suggestName(s"t2_branch_${i}_trainInfo")
     trainInfo.valid := isCond && mbtbHit // Only consider update if conditional branch
