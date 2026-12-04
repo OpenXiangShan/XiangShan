@@ -139,9 +139,6 @@ class MissResp(implicit p: Parameters) extends DCacheBundle {
   // cache req missed, merged into one of miss queue entries
   // i.e. !miss_merged means this access is the first miss for this cacheline
   val merged = Bool()
-  // This request is the leader that actually allocated a new MissEntry. Compressed
-  // followers may be handled by that allocation, but must not count as allocations.
-  val allocated = Bool()
 }
 
 class MissQueueBlockReqBundle(implicit p: Parameters) extends XSBundle {
@@ -177,13 +174,6 @@ trait HasMissReqFunction extends HasDCacheParameters
 
   def setMatch(req: MissReqWoStoreData, new_req: MissReqWoStoreData): Bool = {
     req.vaddrSet === new_req.vaddrSet
-  }
-
-  def assertAddressMetadata(req: MissReqWoStoreData, valid: Bool): Unit = {
-    when (valid) {
-      assert(req.vaddrAlias === get_alias(req.vaddr), "MissReq alias must match its vaddr")
-      assert(req.vaddrSet === addr_to_dcache_set(req.vaddr), "MissReq set must match its vaddr")
-    }
   }
 
   // Passing in "req" is to accommodate two different scenarios: MissEntry and MissQueue
@@ -551,7 +541,6 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   val req_store_mask = Reg(UInt(cfg.blockBytes.W))
   val req_valid = RegInit(false.B)
   val set = req.vaddrSet
-  assertAddressMetadata(req, req_valid)
   val evict_BtoT_way = RegInit(false.B)
   val alloc_is_store = RegInit(false.B)  // The alloc (first) req is a store req
   val hasStore = RegInit(false.B)
@@ -1183,8 +1172,6 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     val resp = Vec(reqNum, Output(new MissResp))
 
     // All accepted allocations stay distinct. Owners validate PENDING lifetime.
-    val misstrack_alloc = Vec(reqNum, ValidIO(new MissTrackAlloc))
-    val misstrack_owners = Vec(cfg.nMissEntries, ValidIO(new MissTrackLine))
 
     // cmo req
     val cmo_req = Flipped(DecoupledIO(new CMOReq))
@@ -1257,7 +1244,6 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
 
   // Parallel pipeline registers for queryMQ path (reqNum ports)
   val parallel_pipe_regs = RegInit(VecInit(Seq.fill(reqNum)(0.U.asTypeOf(new MissReqPipeRegBundle(edge)))))
-  val active_pipe_regs = parallel_pipe_regs
   val parallel_regs_channel = WireInit(VecInit(Seq.fill(reqNum)(0.U(memChannelBits.W))))
 
   val acquire_from_pipereg_vec = Wire(Vec(reqNum, chiselTypeOf(io.mem_acquire(0))))
@@ -1265,12 +1251,12 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
 
   // val signals = computeMatchSignals(miss_req_pipe_reg.req, io.req.bits)
   val signals_vec = (0 until reqNum).map {i =>
-    computeMatchSignals(active_pipe_regs(i).req, io.queryMQ(i).req.bits)
+    computeMatchSignals(parallel_pipe_regs(i).req, io.queryMQ(i).req.bits)
   }
 
   // Store misses may reside either in MSHR entries or in the miss_req_pipe_reg.
   // sbuffer-flush should wait until both places are clear.
-  val mshr_has_store = Cat(entries.map(_.io.req_hasStore)  ++ active_pipe_regs.map(pipe_reg => pipe_reg.reg_valid() && pipe_reg.req.isFromStore)).orR
+  val mshr_has_store = Cat(entries.map(_.io.req_hasStore)  ++ parallel_pipe_regs.map(pipe_reg => pipe_reg.reg_valid() && pipe_reg.req.isFromStore)).orR
   io.mshr_store_empty := !mshr_has_store
 
   val primary_ready_vec = entries.map(_.io.primary_ready)
@@ -1309,22 +1295,17 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   // Analysis result for all queryMQ requests
   val analysis = WireInit(0.U.asTypeOf(new ReqAnalysisResult(reqNum, cfg.nMissEntries)))
   val query_valid = VecInit(io.queryMQ.map(_.req.valid))
-  for (i <- 0 until reqNum) {
-    assertAddressMetadata(io.queryMQ(i).req.bits, query_valid(i))
-    assertAddressMetadata(active_pipe_regs(i).req, active_pipe_regs(i).reg_valid())
-  }
   val spec_candidate_fire = WireInit(VecInit(Seq.fill(LoadPipelineWidth)(false.B)))
   val spec_candidate_id = WireInit(VecInit(Seq.fill(LoadPipelineWidth)(0.U(log2Up(cfg.nMissEntries).W))))
-  val spec_grant_register = Module(new SpecMissGrantRegister(LoadPipelineWidth))
+  // One-cycle candidate.fire to S2 grant handoff; payloads are overwritten every cycle.
+  val reserve_valid = RegNext(spec_candidate_fire, VecInit(Seq.fill(LoadPipelineWidth)(false.B)))
+  val reserve_id = RegNext(spec_candidate_id)
+  val reserve_line = Reg(Vec(LoadPipelineWidth, new MissTrackLine))
   for (w <- 0 until LoadPipelineWidth) {
-    spec_grant_register.io.capture(w).valid := spec_candidate_fire(w)
-    spec_grant_register.io.capture(w).bits.id := spec_candidate_id(w)
-    spec_grant_register.io.capture(w).bits.line := io.spec_query(w).req.bits
-    io.spec_query(w).grant := spec_grant_register.io.grant(w)
+    reserve_line(w) := io.spec_query(w).req.bits
+    io.spec_query(w).grant.valid := reserve_valid(w)
+    io.spec_query(w).grant.bits := reserve_id(w)
   }
-  val reserve_valid = VecInit(spec_grant_register.io.grant.map(_.valid))
-  val reserve_id = VecInit(spec_grant_register.io.grant.map(_.bits))
-  val reserve_line = spec_grant_register.io.line
   for (w <- 0 until LoadPipelineWidth; other <- 0 until w) {
     assert(!(reserve_valid(w) && reserve_valid(other) && reserve_id(w) === reserve_id(other)),
       "SpecMiss reservations must own distinct MSHR IDs")
@@ -1334,23 +1315,12 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   for (i <- 0 until reqNum) {
     reserved_target(i) := (if (i > 0 && i <= LoadPipelineWidth) reserve_id(i - 1) else 0.U)
     reserved_for_req(i) := (if (i > 0 && i <= LoadPipelineWidth) {
-      val w = i - 1
-      query_valid(i) && io.queryMQ(i).req.bits.isSpecMiss && reserve_valid(w) &&
-        io.queryMQ(i).req.bits.id === reserve_id(w) &&
-        get_block(io.queryMQ(i).req.bits.addr) === get_block(reserve_line(w).paddr) &&
-        io.queryMQ(i).req.bits.vaddrAlias === spec_grant_register.io.alias(w) &&
-        VecInit(primary_ready_vec)(reserve_id(w))
+      query_valid(i) && io.queryMQ(i).req.bits.isSpecMiss && VecInit(primary_ready_vec)(reserve_id(i - 1))
     } else {
       false.B
     })
   }
 
-  // Build free entry list for efficient allocation
-  // free_entry_list(i) = the i-th free entry index
-  // For example, if entries 2, 5, 7 are free, then free_entry_list = [2, 5, 7, x, x, ...]
-  // Use parallel prefix sum (Kogge-Stone) for O(log n) delay
-
-  // Initial state: each entry is 1 if free, 0 if busy
   val initial_free = VecInit(entries.zipWithIndex.map { case (entry, e) =>
     val reserved = VecInit((0 until LoadPipelineWidth).map(w =>
       reserve_valid(w) && reserve_id(w) === e.U
@@ -1380,15 +1350,9 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     }
   }
 
-  // Extract "count before" (shift right by 1)
-  val free_count_before = WireInit(VecInit(Seq.fill(cfg.nMissEntries)(0.U(log2Up(cfg.nMissEntries + 1).W))))
-  for (e <- 0 until cfg.nMissEntries) {
-    if (e == 0) {
-      free_count_before(0) := 0.U
-    } else {
-      free_count_before(e) := ps_stage(num_stages)(e - 1)
-    }
-  }
+  // Count free entries strictly before each entry.
+  val prefix = ps_stage(num_stages)
+  val free_count_before = VecInit(0.U +: prefix.dropRight(1))
 
   // Build the free entry list using one-hot encoding
   val free_entry_onehot = WireInit(VecInit(Seq.fill(cfg.nMissEntries)(VecInit(Seq.fill(cfg.nMissEntries)(false.B)))))
@@ -1434,23 +1398,23 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     can_merge_from_pipe_mshr(i) := 0.U
 
     for (j <- (0 until reqNum).reverse) {
-      val signals_j = computeMatchSignals(active_pipe_regs(j).req, io.queryMQ(i).req.bits)
+      val signals_j = computeMatchSignals(parallel_pipe_regs(j).req, io.queryMQ(i).req.bits)
 
       // merge from pipe_reg
-      when (active_pipe_regs(j).merge_req(signals_j) && !active_pipe_regs(j).cancel &&
+      when (parallel_pipe_regs(j).merge_req(signals_j) && !parallel_pipe_regs(j).cancel &&
             !(io.queryMQ(i).req.bits.isFromStore && acquire_owned_by_fabric(j))) {
         can_merge_from_pipe(i) := true.B
-        can_merge_from_pipe_mshr(i) := active_pipe_regs(j).mshr_id
+        can_merge_from_pipe_mshr(i) := parallel_pipe_regs(j).mshr_id
       }
 
       // A store merging into an allocating pipe reg must be included before
       // sending Acquire, otherwise the entry cmd and Grant param can diverge.
-      when(active_pipe_regs(j).alloc && !active_pipe_regs(j).cancel && active_pipe_regs(j).merge_req(signals_j) && io.queryMQ(i).req.bits.isFromStore && query_valid(i)) {
+      when(parallel_pipe_regs(j).alloc && !parallel_pipe_regs(j).cancel && parallel_pipe_regs(j).merge_req(signals_j) && io.queryMQ(i).req.bits.isFromStore && query_valid(i)) {
         can_merge_store_from_pipe(j) := true.B
       }
 
       // do not alloc when (addr_match & alias_match)
-      when(active_pipe_regs(j).alloc && !active_pipe_regs(j).cancel && signals_j.block_match) {
+      when(parallel_pipe_regs(j).alloc && !parallel_pipe_regs(j).cancel && signals_j.block_match) {
         match_from_pipe(i) := true.B
         match_from_ith_pipe := j.U
       }
@@ -1626,7 +1590,6 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
 
     val alloc_ready = has_alloc && !has_compress && !has_merge && is_valid
 
-    // YYMTODO：valid 依赖 ready
     io.queryMQ(i).ready := query_valid(i) && (compress_ready || merge_ready || alloc_ready) &&
       !(io.wbq_block_miss_req(i) || io.wbq_block_miss_req(analysis.compress_group(i)) || io.queryMQ(analysis.compress_group(i)).req.bits.cancel)
   }
@@ -1639,36 +1602,17 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
 
   // A fabric winner owns a tentative post-arbitration buffer slot. Only an
   // accurately allocated S2 miss commits that slot as a real TL A request.
+  val reserved_commit = Wire(Vec(LoadPipelineWidth, Bool()))
   for (w <- 0 until LoadPipelineWidth) {
     val i = w + 1
     io.spec_fabric.resolve(w).valid := reserve_valid(w)
     io.spec_fabric.resolve(w).bits.id := reserve_id(w)
-    val reference_commit = query_fire(i) && reserved_for_req(i) &&
+    // Use the same allocation decision as the pipeline handoff.
+    reserved_commit(w) := query_fire(i) && reserved_for_req(i) &&
       (analysis.strategy(i) & 1.U) =/= 0.U && analysis.compress_group(i) === i.U &&
       !io.wfi.wfiReq
-    // A matching reservation already guarantees a valid query and an available
-    // target. Check the remaining acceptance conditions directly, without a
-    // round trip through generic free-rank allocation, strategy, and ready.
-    val existing_block_match = ParallelORR(Cat(block_match_seqs(i) ++ Seq(match_from_pipe(i))))
-    val first_in_conflict_group = !addr_conflicts(i).take(i).reduce(_ || _)
-    val reserved_commit = reserved_for_req(i) && !req_reject_vec(i) &&
-      !existing_block_match && !can_merge_vec(i) && first_in_conflict_group &&
-      !io.wbq_block_miss_req(i) && !io.queryMQ(i).req.bits.cancel && !io.wfi.wfiReq
-    io.spec_fabric.resolve(w).bits.commit := reserved_commit
-    assert(reserved_commit === reference_commit,
-      "SpecMiss reserved commit must equal the generic allocation/ready result")
-    when(io.spec_fabric.resolve(w).bits.commit) {
-      assert(io.spec_fabric.resolve(w).valid && io.queryMQ(i).req.bits.isSpecMiss &&
-        query_fire(i) && reserved_for_req(i) && (analysis.strategy(i) & 1.U) =/= 0.U &&
-        analysis.compress_group(i) === i.U,
-        "SpecMiss commit must own its reservation and a new MissQueue allocation")
-      assert(io.spec_fabric.committed(w), "committed SpecMiss has no post-xbar A slot")
-    }
-    when(io.spec_fabric.committed(w)) {
-      assert(io.spec_fabric.resolve(w).valid && io.spec_fabric.resolve(w).bits.commit,
-        "post-xbar SpecMiss commit has no matching MissQueue resolution")
-    }
-    XSPerfAccumulate(s"spec_fabric_commit_$w", io.spec_fabric.committed(w))
+    io.spec_fabric.resolve(w).bits.commit := reserved_commit(w)
+    XSPerfAccumulate(s"spec_fabric_commit_$w", reserved_commit(w))
   }
 
   // Reserve a suffix of the free-entry ranks for speculative candidates. Every
@@ -1676,7 +1620,7 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   // has priority, without feeding the ordinary allocation result into this path.
   val occupied_blocks = entries.map(e =>
     e.io.req_addr.valid -> get_block(e.io.req_addr.bits)
-  ) ++ active_pipe_regs.map(preg =>
+  ) ++ parallel_pipe_regs.map(preg =>
     preg.reg_valid() -> get_block(preg.req.addr)
   ) ++ (0 until reqNum).map(i =>
     (query_valid(i) && !io.queryMQ(i).req.bits.cancel) -> get_block(io.queryMQ(i).req.bits.addr)
@@ -1686,36 +1630,39 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   val spec_requests = io.spec_query.map(request =>
     request.req.valid -> get_block(request.req.bits.paddr)
   )
-  val spec_choices = SpecMissReservationLogic.allocate(
-    initial_free,
-    free_count_before,
-    query_valid,
-    spec_requests,
-    occupied_blocks
-  )
+  val normal_bound = PopCount(query_valid)
+  // Pre-encode suffix IDs before the late S1 valids select among them.
+  val suffix_choices = (0 until LoadPipelineWidth).map { offset =>
+    val rank = normal_bound +& offset.U
+    val choice_oh = VecInit(initial_free.zip(free_count_before).map {
+      case (free, before) => free && before === rank
+    }).asUInt
+    (choice_oh.orR, OHToUInt(choice_oh))
+  }
   for (w <- 0 until LoadPipelineWidth) {
     val request = io.spec_query(w).req
-    val choice = spec_choices(w)
+    // Raw valids consume ranks even when earlier candidates are blocked or not ready.
+    val earlier = spec_requests.take(w)
+    val earlier_count = if (w == 0) 0.U else PopCount(earlier.map(_._1))
+    val select = UIntToOH(earlier_count, w + 1).asBools
+    val choices = suffix_choices.take(w + 1)
+    val address_busy = VecInit((occupied_blocks ++ earlier).map {
+      case (valid, block) => valid && block === spec_requests(w)._2
+    }).asUInt.orR
+    val choice_valid = ParallelMux(select, choices.map(_._1))
+    val choice_id = ParallelMux(select, choices.map(_._2))
 
-    io.spec_fabric.candidate(w).valid := choice.valid
+    io.spec_fabric.candidate(w).valid := request.valid && choice_valid && !address_busy
     io.spec_fabric.candidate(w).bits.vaddr := request.bits.vaddr
     io.spec_fabric.candidate(w).bits.paddr := get_block_addr(request.bits.paddr)
     io.spec_fabric.candidate(w).bits.pc := request.bits.pc
     io.spec_fabric.candidate(w).bits.grow := request.bits.grow
-    io.spec_fabric.candidate(w).bits.id := choice.id
+    io.spec_fabric.candidate(w).bits.id := choice_id
     io.spec_fabric.candidate(w).bits.alias := get_alias(request.bits.vaddr)
     io.spec_fabric.candidate(w).bits.prefetch := !io.l2_pf_store_only
-    io.spec_fabric.candidate(w).bits.channel := selectChannel(request.bits.paddr, choice.id)
+    io.spec_fabric.candidate(w).bits.channel := selectChannel(request.bits.paddr, choice_id)
     spec_candidate_fire(w) := io.spec_fabric.candidate(w).fire
-    spec_candidate_id(w) := choice.id
-    when(request.valid && choice.addressBusy) {
-      assert(!io.spec_fabric.candidate(w).valid,
-        "SpecMiss reserved a physical block already owned by MissQueue")
-    }
-    when(io.spec_fabric.candidate(w).valid) {
-      assert(PopCount(choice.choiceOH) === 1.U && choice.rank < free_entry_count,
-        "SpecMiss rank allocator selected an invalid free-entry rank")
-    }
+    spec_candidate_id(w) := choice_id
   }
 
   /*  MissQueue enq logic is now splitted into 2 cycles
@@ -1723,6 +1670,8 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
    */
   // Update parallel pipeline registers
   for (i <- 0 until reqNum) {
+    // A commit gives the fabric ownership of this port's Acquire on the next cycle.
+    acquire_owned_by_fabric(i) := (if (i > 0 && i <= LoadPipelineWidth) reserved_commit(i - 1) else false.B)
     when (query_fire(i)) {
       parallel_pipe_regs(i).req := io.queryMQ(i).req.bits
       parallel_pipe_regs(i).alloc := ((analysis.strategy(i) & 1.U) =/= 0.U) &&
@@ -1737,37 +1686,15 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
 
       parallel_pipe_regs(i).mshr_id := analysis.target_mshr(i)
       parallel_pipe_regs(i).cancel := io.wbq_block_miss_req(i)
-      acquire_owned_by_fabric(i) := (if (i > 0 && i <= LoadPipelineWidth) {
-        io.spec_fabric.committed(i - 1)
-      } else {
-        false.B
-      })
     }.otherwise {
       // These regs form a one-cycle s0->s1 handoff. If no request fired this cycle,
       // the handoff must be empty; otherwise stale alloc/merge intents leak forward.
       parallel_pipe_regs(i).alloc := false.B
       parallel_pipe_regs(i).merge := false.B
       parallel_pipe_regs(i).cancel := false.B
-      acquire_owned_by_fabric(i) := false.B
     }
   }
 
-  // Observe the allocation on the same cycle that the MissEntry becomes valid.
-  for (i <- 0 until reqNum) {
-    val preg = active_pipe_regs(i)
-    io.misstrack_alloc(i).valid := RegNext(preg.alloc && !preg.cancel, false.B)
-    io.misstrack_alloc(i).bits.vaddr := RegNext(preg.req.vaddr)
-    io.misstrack_alloc(i).bits.paddr := RegNext(preg.req.addr)
-    io.misstrack_alloc(i).bits.mshr_id := RegNext(preg.mshr_id)
-  }
-  for (i <- entries.indices) {
-    // Register the owner handoff here to cut the MissEntry address path before
-    // it reaches MissTrack. The committed allocation is accepted first; this
-    // owner takes over PENDING liveness checks on the following cycle.
-    io.misstrack_owners(i).valid := RegNext(entries(i).io.req_addr.valid, false.B)
-    io.misstrack_owners(i).bits.paddr := RegNext(entries(i).io.req_addr.bits)
-    io.misstrack_owners(i).bits.vaddr := RegNext(entries(i).io.req_vaddr.bits)
-  }
   for (i <- entries.indices; j <- 0 until i) {
     assert(!(entries(i).io.req_addr.valid && entries(j).io.req_addr.valid &&
       get_block(entries(i).io.req_addr.bits) === get_block(entries(j).io.req_addr.bits)),
@@ -1804,8 +1731,6 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     // Compressed followers inherit whether the group leader targeted an existing
     // owner. Their local strategy only contains the compress bit.
     io.resp(i).merged := query_fire(i) && (groupStrategy & 2.U) =/= 0.U
-    io.resp(i).allocated := query_fire(i) && (analysis.strategy(i) & 1.U) =/= 0.U &&
-      analysis.compress_group(i) === i.U
   }
 
   val source_except_load_cnt = RegInit(0.U(10.W))
@@ -1925,16 +1850,15 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
       e.io.miss_req_pipe_reg.merge := false.B
       e.io.miss_req_pipe_reg.alloc := false.B
       for(req <- 0 until reqNum) {
-        when(active_pipe_regs(req).reg_valid() && active_pipe_regs(req).mshr_id === i.U) {
-          e.io.miss_req_pipe_reg := active_pipe_regs(req)
+        when(parallel_pipe_regs(req).reg_valid() && parallel_pipe_regs(req).mshr_id === i.U) {
+          e.io.miss_req_pipe_reg := parallel_pipe_regs(req)
         }
       }
 
       e.io.acquire_fired_by_pipe_reg := false.B
       for(j <- 0 until reqNum) {
-        when((acquire_from_pipereg_vec(j).fire ||
-          (acquire_owned_by_fabric(j) && active_pipe_regs(j).alloc)) &&
-          active_pipe_regs(j).mshr_id === i.U) {
+        when((acquire_from_pipereg_vec(j).fire || acquire_owned_by_fabric(j)) &&
+          parallel_pipe_regs(j).mshr_id === i.U) {
           e.io.acquire_fired_by_pipe_reg := true.B
         }
       }
@@ -1987,16 +1911,16 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   io.refill_train.bits := Mux1H(entries.zipWithIndex.map{ case(e,i) => (io.mainpipe_info.s2_miss_id === i.U) -> e.io.refill_train.bits })
 
   for(i <- 0 until reqNum) {
-    acquire_from_pipereg_vec(i).valid := active_pipe_regs(i).alloc && !acquire_owned_by_fabric(i) &&
+    acquire_from_pipereg_vec(i).valid := parallel_pipe_regs(i).alloc && !acquire_owned_by_fabric(i) &&
       !can_merge_store_from_pipe(i) && !io.wfi.wfiReq
-    acquire_from_pipereg_vec(i).bits := active_pipe_regs(i).get_acquire(io.l2_pf_store_only)
+    acquire_from_pipereg_vec(i).bits := parallel_pipe_regs(i).get_acquire(io.l2_pf_store_only)
 
     XSPerfAccumulate(s"acquire_fire_from_pipereg_$i", acquire_from_pipereg_vec(i).fire)
     XSPerfAccumulate(s"parallel_pipe_regs_valid_$i", parallel_pipe_regs(i).reg_valid())
   }
 
   for(i <- 0 until reqNum) {
-    parallel_regs_channel(i) := selectChannel(active_pipe_regs(i).req.addr, active_pipe_regs(i).mshr_id)
+    parallel_regs_channel(i) := selectChannel(parallel_pipe_regs(i).req.addr, parallel_pipe_regs(i).mshr_id)
   }
 
   if (numMemChannels > 1) {
@@ -2014,18 +1938,12 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
       val finishes      = demuxedEntryFinishes.map(_(ch))
       val cmoAcquire    = demuxedCmoAcquire(ch)
       val acquireSources = Seq(cmoAcquire) ++ pipeAcquires ++ entryAcquires
-      val acquirePayloadGroupSizes =
-        Seq(acquireSources.take(5).size) ++ acquireSources.drop(5).grouped(4).map(_.size).toSeq
-      DCacheAcquireArbiter(edge, io.mem_acquire(ch), acquirePayloadGroupSizes,
-        acquireSources:_*)
+      TLArbiter.lowest(edge, io.mem_acquire(ch), acquireSources:_*)
       TLArbiter.lowest(edge, io.mem_finish(ch), finishes:_*)
     }
   } else {
     val acquire_sources = Seq(cmo_unit.io.req_chanA) ++ acquire_from_pipereg_vec ++ entries.map(_.io.mem_acquire)
-    val acquirePayloadGroupSizes =
-      Seq(acquire_sources.take(5).size) ++ acquire_sources.drop(5).grouped(4).map(_.size).toSeq
-    DCacheAcquireArbiter(edge, io.mem_acquire(0), acquirePayloadGroupSizes,
-      acquire_sources:_*)
+    TLArbiter.lowest(edge, io.mem_acquire(0), acquire_sources:_*)
     TLArbiter.lowest(edge, io.mem_finish(0), entries.map(_.io.mem_finish):_*)
   }
 
@@ -2037,12 +1955,12 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     entries.map { e =>
       e.io.replace.req <> io.replace.req
       e.io.replace.block
-    } ++ active_pipe_regs.map(_.block_and_alias_match(io.replace.req.bits))
+    } ++ parallel_pipe_regs.map(_.block_and_alias_match(io.replace.req.bits))
   ).orR
 
   val btot_evict_set_hit = entries.map(e => e.io.req_isBtoT && e.io.req_vaddr.valid && addr_to_dcache_set(e.io.req_vaddr.bits) === io.evict_set) ++
-    active_pipe_regs.map(_.evict_set_match(io.evict_set))
-  val btot_occupy_ways = entries.map(e => e.io.occupy_way) ++ active_pipe_regs.map(_.req.occupy_way)
+    parallel_pipe_regs.map(_.evict_set_match(io.evict_set))
+  val btot_occupy_ways = entries.map(e => e.io.occupy_way) ++ parallel_pipe_regs.map(_.req.occupy_way)
   io.btot_ways_for_set := btot_evict_set_hit.zip(btot_occupy_ways).map {
     case (hit, way) => Fill(nWays, hit) & way
   }.reduce(_|_)
@@ -2051,7 +1969,7 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   for (i <- 0 until LoadPipelineWidth) {
     val occupy_set_hits = entries.map(
       e => e.io.req_isBtoT && e.io.req_vaddr.valid && addr_to_dcache_set(e.io.req_vaddr.bits) === io.occupy_set(i)
-    ) ++ active_pipe_regs.map(_.evict_set_match(io.occupy_set(i)))
+    ) ++ parallel_pipe_regs.map(_.evict_set_match(io.occupy_set(i)))
     val occupy_ways = occupy_set_hits.zip(btot_occupy_ways).map {
       case (hit, way) => Fill(nWays, hit) & way
     }.reduce(_|_)

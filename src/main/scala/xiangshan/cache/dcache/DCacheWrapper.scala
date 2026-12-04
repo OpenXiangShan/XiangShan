@@ -982,8 +982,8 @@ class SpecMissFabricResolve(implicit p: Parameters) extends DCacheBundle {
 
 class SpecMissFabricIO(implicit p: Parameters) extends DCacheBundle {
   val candidate = Vec(LoadPipelineWidth, DecoupledIO(new SpecMissFabricRequest))
+  // Resolution commits or cancels an already reserved slot and cannot be backpressured.
   val resolve = Vec(LoadPipelineWidth, ValidIO(new SpecMissFabricResolve))
-  val committed = Input(Vec(LoadPipelineWidth, Bool()))
 }
 
 class MissReadyGen(val n: Int)(implicit p: Parameters) extends XSModule {
@@ -1486,7 +1486,7 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
 
   /** MissTrack observes all load ports and qualifies SpecMiss requests. */
   if (cfg.enMissTrack) {
-    val misstrack = Module(new MissTrack(MissReqPortCount))
+    val misstrack = Module(new MissTrack)
     // Keep ECC/readline control off the same-cycle MissTrack age cone. The
     // table is advisory, so observing install/error events one cycle later is
     // safe; the functional load/miss pipeline is unchanged.
@@ -1503,8 +1503,6 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
       ldu(w).io.specmiss := misstrack.io.spec(w)
       ldu(w).io.mshr_full := missQueue.io.full
     }
-    misstrack.io.alloc := missQueue.io.misstrack_alloc
-    misstrack.io.owners := missQueue.io.misstrack_owners
     misstrack.io.install := delayedInstall
     val tagWrite = mainPipe.io.tag_write
     val metaWrite = mainPipe.io.meta_write
@@ -1512,8 +1510,6 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
     // the old occupant; installation of the new line is handled independently.
     misstrack.io.invalidate.valid := tagWrite.fire ||
       (metaWrite.fire && !metaWrite.bits.meta.coh.isValid())
-    // Both payloads are the same s3_idx/s3_way_en even when a port is not valid.
-    // Avoid putting the late write handshake on the invalidate payload mux.
     misstrack.io.invalidate.bits.idx := metaWrite.bits.idx
     misstrack.io.invalidate.bits.way := metaWrite.bits.way_en
     // Error reports can arrive after the s2 training observation. Conservatively
@@ -1521,7 +1517,7 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
     misstrack.io.clear := delayedClear
   } else {
     for (w <- 0 until LoadPipelineWidth) {
-      ldu(w).io.specmiss := 0.U.asTypeOf(new MissTrackSpec)
+      ldu(w).io.specmiss := false.B
       ldu(w).io.mshr_full := missQueue.io.full
     }
   }
@@ -1680,12 +1676,10 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
         fabric.candidate(w).bits := missQueue.io.spec_fabric.candidate(w).bits
         missQueue.io.spec_fabric.candidate(w).ready := fabric.candidate(w).ready
         fabric.resolve(w) := missQueue.io.spec_fabric.resolve(w)
-        missQueue.io.spec_fabric.committed(w) := fabric.committed(w)
       }
     case None =>
       for (w <- 0 until LoadPipelineWidth) {
         missQueue.io.spec_fabric.candidate(w).ready := false.B
-        missQueue.io.spec_fabric.committed(w) := false.B
       }
   }
   io.cmoOpReq <> missQueue.io.cmo_req
