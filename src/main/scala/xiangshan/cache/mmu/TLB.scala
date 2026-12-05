@@ -196,7 +196,8 @@ class TLB(Width: Int, nRespDups: Int = 1, Block: Seq[Boolean], q: TLBParameters)
       pmm := csr.pmm.senvcfg
     }
 
-    when (prevmEnable(i) || (pres2xlateEnable(i) && csr.vsatp.mode =/= 0.U)) {
+    val isVa = prevmEnable(i) || (pres2xlateEnable(i) && csr.vsatp.mode =/= 0.U)
+    when (isVa) {
       when (pmm === PMLEN7) {
         EffectiveVa(i) := SignExt(req_in(i).bits.fullva(56, 0), XLEN)
       } .elsewhen (pmm === PMLEN16) {
