@@ -261,6 +261,7 @@ class TLB(Width: Int, nRespDups: Int = 1, Block: Seq[Boolean], q: TLBParameters)
     val faultVa = Mux(faultOnLastByteOnly, Cat(lastVa(XLEN - 1, offLen), 0.U(offLen.W)), EffectiveVa(i))
     resp(i).bits.fullva := RegEnable(faultVa, req(i).valid)
     resp(i).bits.triggerVa := RegEnable(EffectiveVa(i), req(i).valid)
+    resp(i).bits.pmTag16 := RegEnable(pmm === PMLEN16, req(i).valid)
   }
 
   val refill = ptw.resp.fire && !(ptw.resp.bits.getGpa) && !need_gpa && !maybe_need_gpa_not_allow_refill && !flush_mmu
