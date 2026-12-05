@@ -270,6 +270,7 @@ class StoreQueue(implicit p: Parameters) extends XSModule
   val vecLastFlow = RegInit(VecInit(List.fill(StoreQueueSize)(false.B))) // last uop the last flow of vector store instruction
   val vecMbCommit = RegInit(VecInit(List.fill(StoreQueueSize)(false.B))) // vector store committed from merge buffer to rob
   val hasException = RegInit(VecInit(List.fill(StoreQueueSize)(false.B))) // store has exception, should deq but not write sbuffer
+  def ncDeq(idx: UInt): Bool = nc(idx) && !hasException(idx)
   val waitStoreS2 = RegInit(VecInit(List.fill(StoreQueueSize)(false.B))) // wait for mmio and exception result until store_s2
   // val vec_robCommit = Reg(Vec(StoreQueueSize, Bool())) // vector store committed by rob
   // val vec_secondInv = RegInit(VecInit(List.fill(StoreQueueSize)(false.B))) // Vector unit-stride, second entry is invalid
@@ -324,7 +325,7 @@ class StoreQueue(implicit p: Parameters) extends XSModule
     val dataBufferReadGo = dataBuffer.io.enq.map(enq =>
       enq.fire && enq.bits.sqNeedDeq && (enq.bits.sqPtr === rdataPtrExt(i))
     ).reduce(_ || _)
-    val ncReadGo = allocated(rdataPtrExt(i).value) && completed(rdataPtrExt(i).value) && nc(rdataPtrExt(i).value)
+    val ncReadGo = allocated(rdataPtrExt(i).value) && completed(rdataPtrExt(i).value) && ncDeq(rdataPtrExt(i).value)
     if (i == 0) {
       readyReadGoVec(i) := dataBufferReadGo || ncReadGo ||
         io.mmioStout.fire || io.vecmmioStout.fire
@@ -1172,9 +1173,6 @@ class StoreQueue(implicit p: Parameters) extends XSModule
         }
       }
     }
-    when(isCommit && nc(ptr) && hasException(ptr)) {
-      completed(ptr) := true.B
-    }
   }
 
   commitCount := PopCount(commitVec)
@@ -1212,7 +1210,7 @@ class StoreQueue(implicit p: Parameters) extends XSModule
   for (i <- 0 until EnsbufferWidth) {
     val ptr = rdataPtrExt(i).value
     val mmioStall = if(i == 0) mmio(rdataPtrExt(0).value) else (mmio(rdataPtrExt(i).value) || mmio(rdataPtrExt(i-1).value))
-    val ncStall = if(i == 0) nc(rdataPtrExt(0).value) else (nc(rdataPtrExt(i).value) || nc(rdataPtrExt(i-1).value))
+    val ncStall = if(i == 0) ncDeq(rdataPtrExt(0).value) else (ncDeq(rdataPtrExt(i).value) || ncDeq(rdataPtrExt(i-1).value))
     val previousVecLastFlow = if (i == 0) false.B else
       isVec(rdataPtrExt(i-1).value) && vecLastFlow(rdataPtrExt(i-1).value)
     val exceptionValid = if(i == 0) hasException(rdataPtrExt(0).value) else {
