@@ -28,6 +28,11 @@ class FrontendTriggerTest extends AnyFlatSpec with ChiselScalatestTester with Ma
     test(new FrontendTrigger()(defaultConfig)).withAnnotations(Seq(VerilatorBackendAnnotation)) {
       m: FrontendTrigger =>
         m.io.frontendTrigger.debugMode.poke(false.B)
+        m.io.frontendTrigger.instrAddrTransType.bare.poke(true.B)
+        m.io.frontendTrigger.instrAddrTransType.sv39.poke(false.B)
+        m.io.frontendTrigger.instrAddrTransType.sv39x4.poke(false.B)
+        m.io.frontendTrigger.instrAddrTransType.sv48.poke(false.B)
+        m.io.frontendTrigger.instrAddrTransType.sv48x4.poke(false.B)
         m.io.frontendTrigger.tEnableVec.map(_.poke(false.B))
         m.io.frontendTrigger.tEnableVec(1).poke(true.B)
         m.io.frontendTrigger.triggerCanRaiseBpExp.poke(true.B)
