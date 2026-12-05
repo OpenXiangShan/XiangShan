@@ -30,6 +30,7 @@ import utility.LowerMask
 import utility.ParallelORR
 import utility.ParallelSelectTwo
 import utility.SelectTwoInterRes
+import utility.ValidHold
 import utility.XSDebug
 import utility.XSPerfAccumulate
 import utility.XSPerfSeqAccumulate
@@ -58,9 +59,9 @@ class Ittage(implicit p: Parameters) extends BasePredictor with HasIttageParamet
 
   private val s0_startPc = io.startPc
   private val s0_fire    = io.stageCtrl.s0_fire && io.enable
-  private val s1_fire    = io.stageCtrl.s1_fire && io.enable
+  private val s1_valid   = ValidHold(s0_fire, io.stageCtrl.s1_fire, !io.enable) && io.enable
+  private val s1_fire    = io.stageCtrl.s1_fire && s1_valid
   private val s2_fire    = io.stageCtrl.s2_fire && io.enable
-  private val s3_fire    = io.stageCtrl.s3_fire && io.enable
 
   private val s1_startPc = RegEnable(s0_startPc, s0_fire)
   private val s2_startPc = RegEnable(s1_startPc, s1_fire)
@@ -97,7 +98,7 @@ class Ittage(implicit p: Parameters) extends BasePredictor with HasIttageParamet
   private val s2_providerCnt  = Wire(ConfidenceCounter())
 
   private val s3_ittageTarget = RegEnable(s2_ittageTarget, s2_fire)
-  private val s3_provided     = RegEnable(s2_provided, s2_fire)
+  private val s3_provided     = RegEnable(s2_provided && io.enable, false.B, io.stageCtrl.s2_fire) && io.enable
   private val s3_provider     = RegEnable(s2_provider, s2_fire)
 
   private val s3_ittageMeta = WireDefault(0.U.asTypeOf(new IttageMeta))
@@ -184,7 +185,7 @@ class Ittage(implicit p: Parameters) extends BasePredictor with HasIttageParamet
 
   // TODO: for low power: use mbtb and remove this
   // io.predictionValid := RegEnable(s2_predictionValid, s2_fire)
-  io.prediction.hit    := s3_fire && s3_provided
+  io.prediction.hit    := io.stageCtrl.s3_fire && s3_provided
   io.prediction.target := s3_ittageTarget
 //  when(io.prediction.hit) {
 //    assert(io.prediction.target =/= 0.U.asTypeOf(GuardedPc()))

@@ -23,6 +23,7 @@ import utility.ChiselDB
 import utility.DataHoldBypass
 import utility.ParallelORR
 import utility.ParallelPriorityMux
+import utility.ValidHold
 import utility.XSPerfAccumulate
 import utility.XSPerfHistogram
 import xiangshan.frontend.bpu.BasePredictor
@@ -88,7 +89,8 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
      - compute tags
      -------------------------------------------------------------------------------------------------------------- */
 
-  private val s1_fire       = io.stageCtrl.s1_fire && io.enable
+  private val s1_valid      = ValidHold(s0_fire, io.stageCtrl.s1_fire, !io.enable) && io.enable
+  private val s1_fire       = io.stageCtrl.s1_fire && s1_valid
   private val s1_startPc    = RegEnable(s0_startPc, s0_fire)
   private val s1_foldedHist = RegEnable(s0_foldedHist, s0_fire)
 
@@ -114,7 +116,8 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
      - select the alternate and complete the prediction for each branch
      -------------------------------------------------------------------------------------------------------------- */
 
-  private val s2_fire     = io.stageCtrl.s2_fire && io.enable
+  private val s2_valid    = ValidHold(s1_fire, io.stageCtrl.s2_fire, !io.enable) && io.enable
+  private val s2_fire     = io.stageCtrl.s2_fire && s2_valid
   private val s2_readResp = RegEnable(s1_readResp, s1_fire)
   private val s2_hits     = RegEnable(s1_hits, s1_fire)
   private val s2_branches = io.fromMainBtb.result
@@ -127,7 +130,7 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
         hit -> taken
       }
     }
-    io.prediction.fastTakenVec(branchIdx).valid := ParallelORR(candidates.map(_._1))
+    io.prediction.fastTakenVec(branchIdx).valid := s2_valid && ParallelORR(candidates.map(_._1))
     io.prediction.fastTakenVec(branchIdx).bits  := ParallelPriorityMux(candidates)
   }
 
@@ -147,7 +150,7 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
 
     // find the provider, the table with the longest history among the hit tables
     val hitTableMask = VecInit(allTableTagMatchResults.map(_.hit)).asUInt
-    val hasProvider  = ParallelORR(hitTableMask)
+    val hasProvider  = s2_valid && ParallelORR(hitTableMask)
     val providerTableOH = ParallelPriorityMux(
       allTableTagMatchResults.zipWithIndex.reverse.map { case (result, tableIdx) =>
         result.hit -> UIntToOH(tableIdx.U, NumTables)
@@ -174,10 +177,10 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
     // use the alternate prediction.
     val useProvider = hasProvider && !(useAltOnNa && provider.takenCtr.isWeak)
 
-    io.prediction.takenVec(i).valid := (useProvider || hasAlt) && io.enable
+    io.prediction.takenVec(i).valid := useProvider || hasAlt
     io.prediction.takenVec(i).bits  := Mux(useProvider, provider.takenCtr.isPositive, alt.takenCtr.isPositive)
 
-    io.toSc.providerTakenCtrVec(i).valid := (hasProvider && branch.valid) && io.enable
+    io.toSc.providerTakenCtrVec(i).valid := hasProvider && branch.valid
     io.toSc.providerTakenCtrVec(i).bits  := provider.takenCtr
 
     io.meta.entries(i).useProvider       := useProvider

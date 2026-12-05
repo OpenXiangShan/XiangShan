@@ -21,6 +21,7 @@ import org.chipsalliance.cde.config.Parameters
 import scala.math.min
 import utility.ChiselDB
 import utility.ParallelSingedExpandingAdd
+import utility.ValidHold
 import utility.XSError
 import utility.XSPerfAccumulate
 import utility.XSPerfSeqAccumulate
@@ -56,9 +57,11 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   /*
    * stage control signals
    */
-  private val s0_fire = io.stageCtrl.s0_fire && io.enable
-  private val s1_fire = io.stageCtrl.s1_fire && io.enable
-  private val s2_fire = io.stageCtrl.s2_fire && io.enable
+  private val s0_fire  = io.stageCtrl.s0_fire && io.enable
+  private val s1_valid = ValidHold(s0_fire, io.stageCtrl.s1_fire, !io.enable) && io.enable
+  private val s1_fire  = io.stageCtrl.s1_fire && s1_valid
+  private val s2_valid = ValidHold(s1_fire, io.stageCtrl.s2_fire, !io.enable) && io.enable
+  private val s2_fire  = io.stageCtrl.s2_fire && s2_valid
 
   /*
    *  instantiate tables
@@ -312,7 +315,7 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
         (predValid && tageConfLow)  -> s2_sumAboveThresholdShift3(i)
       )
     )
-    s2_useScPred(i)     := conf && io.enable
+    s2_useScPred(i)     := conf && s2_valid
     s2_sumAboveThres(i) := Mux(predValid, conf, true.B)
     dontTouch(tageConfHigh)
     dontTouch(tageConfMid)
@@ -327,9 +330,10 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
     XSError(s2_fire && use && !valid, "SC useScPred is true but tage provider is invalid!\n")
   }
 
-  io.meta.scPred        := RegEnable(s2_scPred, s2_fire)
-  io.meta.tagePredValid := RegEnable(s2_providerValid, s2_fire)
-  io.meta.useScPred     := RegEnable(s2_useScPred, s2_fire)
+  io.meta.scPred := RegEnable(s2_scPred, s2_fire)
+  // Advance the validity with the BPU even when there is no SC result for this block.
+  io.meta.tagePredValid := RegEnable(VecInit(s2_providerValid.map(_ && s2_valid)), io.stageCtrl.s2_fire)
+  io.meta.useScPred     := RegEnable(s2_useScPred, io.stageCtrl.s2_fire)
   io.meta.sumAboveThres := RegEnable(s2_sumAboveThres, s2_fire)
 
   io.meta.debug_scPathTakenVec.get   := VecInit(s2_pathPred.map(RegEnable(_, s2_fire))) // for performance counter

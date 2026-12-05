@@ -242,7 +242,7 @@ class MicroRas(implicit p: Parameters) extends BasePredictor with HasRasParamete
     }
   }
 
-  io.specOut.isCanUse  := isCanUse
+  io.specOut.isCanUse  := isCanUse && io.enable
   io.specOut.retTarget := topRetAddr
 
   private val s2_canUseRas   = RegEnable(isCanUse, io.stageCtrl.s1_fire)

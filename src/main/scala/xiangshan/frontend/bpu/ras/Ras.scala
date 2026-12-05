@@ -71,7 +71,8 @@ class Ras(implicit p: Parameters) extends BasePredictor with HasRasParameters wi
   stack.spec.pushValid := specPush && !stackNearOverflow
   stack.spec.popValid  := specPop && !stackNearOverflow
   stack.spec.pushAddr  := GuardedPcInit(specAlignPc + (specIn.cfiPosition << 1.U).asUInt + 2.U)
-  stack.spec.fire      := io.specIn.valid && io.enable
+  // Keep stack state and FTQ metadata aligned across enable changes. Bpu gates target selection.
+  stack.spec.fire := io.specIn.valid
 
   private val redirectMeta = Wire(new RasRedirectMeta)
   redirectMeta.ssp        := stack.meta.ssp
@@ -95,15 +96,15 @@ class Ras(implicit p: Parameters) extends BasePredictor with HasRasParameters wi
   private val stackTOSW    = stack.meta.tosw
   private val redirectTOSW = redirect.bits.meta.ras.tosw
 
-  stack.redirect.valid  := redirect.valid && (isBefore(redirectTOSW, stackTOSW) || !stackNearOverflow) && io.enable
+  stack.redirect.valid  := redirect.valid && (isBefore(redirectTOSW, stackTOSW) || !stackNearOverflow)
   stack.redirect.isCall := redirect.bits.attribute.isCall
   stack.redirect.isRet  := redirect.bits.attribute.isReturn
   stack.redirect.meta   := redirect.bits.meta.ras
   // Redirected branch PC points to end of instruction.
   stack.redirect.callAddr := redirect.bits.cfiPc + 2.U
 
-  private val commitValid    = RegNext(io.commit.valid && io.enable, init = false.B)
-  private val commitInfo     = RegEnable(io.commit.bits, io.commit.valid && io.enable)
+  private val commitValid    = RegNext(io.commit.valid, init = false.B)
+  private val commitInfo     = RegEnable(io.commit.bits, io.commit.valid)
   private val commitPushAddr = DontCare
   stack.commit.valid     := commitValid
   stack.commit.pushValid := commitValid && commitInfo.meta.attribute.isCall

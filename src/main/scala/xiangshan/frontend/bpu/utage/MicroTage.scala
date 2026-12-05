@@ -19,6 +19,7 @@ import chisel3.util._
 import org.chipsalliance.cde.config.Parameters
 import utility.ChiselDB
 import utility.ParallelPriorityMux
+import utility.ValidHold
 import utility.XSPerfAccumulate
 import utility.XSPerfSeqAccumulate
 import xiangshan.frontend.bpu.BasePredictor
@@ -51,6 +52,7 @@ class MicroTage(implicit p: Parameters) extends BasePredictor with HasMicroTageP
   // Problem scenario: the same entry accessed by different branches in different cycles.
   private val a0_fire                = io.enable && io.stageCtrl.s0_fire
   private val a1_fire                = a0_fire
+  private val a1_valid               = ValidHold(a0_fire, a1_fire, !io.enable)
   private val bpuS2Fire              = io.enable && io.stageCtrl.s2_fire
   private val redirectValid          = io.redirect
   private val a0_indexPc             = io.startPc.unGuard
@@ -133,14 +135,18 @@ class MicroTage(implicit p: Parameters) extends BasePredictor with HasMicroTageP
   private val a2_readIndex = RegInit(0.U.asTypeOf(a1_readIndex))
   private val a2_predRead  = RegInit(0.U.asTypeOf(a1_predRead))
   private val a2_posHitVec = RegInit(0.U.asTypeOf(a1_posHitVec))
+  private val a2_valid     = RegInit(false.B)
 
   private val a3_readIndex = RegInit(0.U.asTypeOf(a1_readIndex))
   private val a3_predRead  = RegInit(0.U.asTypeOf(a1_predRead))
   private val a3_posHitVec = RegInit(0.U.asTypeOf(a1_posHitVec))
+  private val a3_valid     = RegInit(false.B)
 
   // BPU S2 override reuses the current A2 entries, while BPU S3 override reuses the older A3 snapshot.
+  // Both snapshots need a lookup from the current enabled interval.
   private val overrideSourcePredRead = Mux(io.bpuS3Override, a3_predRead, a2_predRead)
   private val overridePosHitVec      = Mux(io.bpuS3Override, a3_posHitVec, a2_posHitVec)
+  private val overrideValid          = Mux(io.bpuS3Override, a3_valid, a2_valid)
   private val overridePredRead       = Wire(Vec(NumTables, new MicroTageTablePred))
   for (i <- 0 until NumTables) {
     val predTag = computeHashTag(io.overrideStartPc.unGuard, io.overridePathHist, TableInfos, i)
@@ -167,6 +173,12 @@ class MicroTage(implicit p: Parameters) extends BasePredictor with HasMicroTageP
     overrideAbtbHitVec(i)     := tmpTableHitVec.reduce(_ || _)
     overrideAbtbTakenVec(i)   := ParallelPriorityMux(tmpTableHitVec.reverse, tmpTableTakenVec.reverse)
     overrideAbtbTableIDVec(i) := ParallelPriorityMux(tmpTableHitVec.reverse, tabeIDVec.reverse)
+  }
+
+  when(!io.enable || redirectValid) {
+    a2_valid := false.B
+  }.elsewhen(a1_fire) {
+    a2_valid := Mux(io.bpuS3Override || io.bpuS2Override, overrideValid, a1_valid)
   }
 
   when(a1_fire) {
@@ -196,14 +208,12 @@ class MicroTage(implicit p: Parameters) extends BasePredictor with HasMicroTageP
     )
   private val a2_abtbTakenCtrVec = Wire(Vec(NumAheadBtbPredictionEntries, TakenCounter()))
 
-  private val a2_abtbHitVec = RegInit(VecInit.fill(NumAheadBtbPredictionEntries)(false.B))
-  when(redirectValid) {
-    a2_abtbHitVec := 0.U.asTypeOf(Vec(NumAheadBtbPredictionEntries, Bool()))
-  }.elsewhen(io.bpuS3Override || io.bpuS2Override) {
-    a2_abtbHitVec := overrideAbtbHitVec
-  }.elsewhen(a1_fire) {
-    a2_abtbHitVec := a1_abtbHitVec
-  }
+  private val a2_abtbHitVec = RegEnable(
+    Mux(io.bpuS3Override || io.bpuS2Override, overrideAbtbHitVec, a1_abtbHitVec),
+    a1_fire
+  )
+  private val s1_predValid = a2_valid && io.enable
+  private val s1_hitVec    = VecInit(a2_abtbHitVec.map(_ && s1_predValid))
 
   for (i <- 0 until NumAheadBtbPredictionEntries) {
     val tableTakenCtrVec = Wire(Vec(NumTables, TakenCounter()))
@@ -214,7 +224,7 @@ class MicroTage(implicit p: Parameters) extends BasePredictor with HasMicroTageP
   }
 
   private val s1_predMeta = Wire(Valid(new MicroTageMeta))
-  s1_predMeta.valid := a2_abtbHitVec.asUInt.orR
+  s1_predMeta.valid := s1_hitVec.asUInt.orR
   s1_predMeta.bits.abtbResult := 0.U.asTypeOf(Vec(
     NumAheadBtbPredictionEntries,
     new AbtbResult
@@ -222,14 +232,10 @@ class MicroTage(implicit p: Parameters) extends BasePredictor with HasMicroTageP
   s1_predMeta.bits.readIndex              := a2_readIndex
   s1_predMeta.bits.foldedPathHistForTrain := a2_foldedPathHist
   for (i <- 0 until NumAheadBtbPredictionEntries) {
-    // On the cycle following a redirect, MicroTage provides no prediction;
-    // therefore, this cycle is excluded from training.
     s1_predMeta.bits.abtbResult(i).valid :=
-      io.fromAheadBtb.result(i).valid && io.fromAheadBtb.result(i).bits.attribute.isConditional && RegNext(
-        !redirectValid
-      )
+      s1_predValid && io.fromAheadBtb.result(i).valid && io.fromAheadBtb.result(i).bits.attribute.isConditional
     s1_predMeta.bits.abtbResult(i).baseTaken        := io.fromAheadBtb.result(i).bits.taken
-    s1_predMeta.bits.abtbResult(i).hit              := a2_abtbHitVec(i) && io.fromAheadBtb.result(i).valid
+    s1_predMeta.bits.abtbResult(i).hit              := s1_hitVec(i) && io.fromAheadBtb.result(i).valid
     s1_predMeta.bits.abtbResult(i).predTaken        := a2_abtbTakenVec(i)
     s1_predMeta.bits.abtbResult(i).tableId          := a2_abtbUseTableIDVec(i)
     s1_predMeta.bits.abtbResult(i).cfiPosition      := a2_fromAbtbPos(i)
@@ -240,10 +246,13 @@ class MicroTage(implicit p: Parameters) extends BasePredictor with HasMicroTageP
   io.prediction.takenVec := a2_abtbTakenVec
   // May be a false hit; needs to be combined with abtbEntry's valid signal for correctness.
   // Done here for timing/layout reasons.
-  io.prediction.hitVec := a2_abtbHitVec
+  io.prediction.hitVec := s1_hitVec
   io.meta              := s1_predMeta
 
-  when(bpuS2Fire) {
+  when(!io.enable || redirectValid || io.bpuS3Override) {
+    a3_valid := false.B
+  }.elsewhen(bpuS2Fire) {
+    a3_valid     := a2_valid
     a3_predRead  := a2_predRead
     a3_readIndex := a2_readIndex
     a3_posHitVec := a2_posHitVec

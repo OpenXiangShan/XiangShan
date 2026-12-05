@@ -18,6 +18,7 @@ package xiangshan.frontend.bpu.ubtb
 import chisel3._
 import chisel3.util._
 import org.chipsalliance.cde.config.Parameters
+import utility.ValidHold
 import utility.XSPerfAccumulate
 import xiangshan.frontend.Pc
 import xiangshan.frontend.bpu.BasePredictor
@@ -74,7 +75,9 @@ class MicroBtb(implicit p: Parameters) extends BasePredictor with HasMicroBtbPar
    * - generate prediction
    * - update replacer
    */
-  private val s1_fire = io.stageCtrl.s1_fire && io.enable
+  // Clear the pending lookup when enable drops, before the BPU can advance to a different PC.
+  private val s1_valid = ValidHold(s0_fire, io.stageCtrl.s1_fire, !io.enable) && io.enable
+  private val s1_fire  = io.stageCtrl.s1_fire && s1_valid
 
   private val s1_startPc = RegEnable(s0_startPc, s0_fire)
 
@@ -82,7 +85,7 @@ class MicroBtb(implicit p: Parameters) extends BasePredictor with HasMicroBtbPar
   private val s1_hitT1Victim = RegEnable(s0_hitT1Victim, s0_fire)
 
   // if hit t1 victim, the original entry pointed by s1_hitOH is overwritten in this cycle, treat as a miss
-  private val s1_hit = s1_hitOH.orR && !s1_hitT1Victim
+  private val s1_hit = s1_valid && s1_hitOH.orR && !s1_hitT1Victim
   // Count wrong hits due to the hit entry being replaced by fastTrain in the same cycle.
   XSPerfAccumulate("false_hit", s1_hitOH.orR && s1_hitT1Victim)
 
@@ -90,7 +93,7 @@ class MicroBtb(implicit p: Parameters) extends BasePredictor with HasMicroBtbPar
   private val s1_hitEntry = Mux1H(s1_hitOH, entries)
 
   // we do always-taken prediction in ubtb
-  io.prediction.valid            := s1_hit && io.enable
+  io.prediction.valid            := s1_hit
   io.prediction.bits.taken       := s1_hit
   io.prediction.bits.cfiPosition := s1_hitEntry.slot1.position
   io.prediction.bits.target      := getFullTarget(s1_startPc, s1_hitEntry.slot1.target, s1_hitEntry.slot1.targetCarry)

@@ -107,7 +107,6 @@ class MainBtbAlignBank(
   private val vbtbValidMask = VecInit(vbtbEntries.map(_.entry.valid))
 
   victimBtb.io.enable       := io.enable
-  victimBtb.io.stageCtrl    := io.stageCtrl
   victimBtb.io.s3_vbtbTaken := io.s3_vbtbTaken
 
   io.sramResetDone := internalBanks.map(_.io.sramResetDone).reduce(_ && _)
@@ -191,10 +190,14 @@ class MainBtbAlignBank(
 
   // redirect/override flushing is handled by Bpu top-level valid; only the
   // io.enable 0 -> 1 freeze needs local tracking (stale s2 prediction).
-  private val s1_valid = ValidHold(s0_fire, s1_fire, !io.enable)
-  private val s2_valid = ValidHold(s1_fire, s2_fire, !io.enable)
+  private val s1_valid = ValidHold(s0_fire, io.stageCtrl.s1_fire, !io.enable) && io.enable
+  private val s2_valid = ValidHold(s1_fire, io.stageCtrl.s2_fire, !io.enable) && io.enable
   s1_fire := io.stageCtrl.s1_fire && s1_valid
   s2_fire := io.stageCtrl.s2_fire && s2_valid
+
+  victimBtb.io.stageCtrl         := io.stageCtrl
+  victimBtb.io.stageCtrl.s1_fire := s1_fire
+  victimBtb.io.stageCtrl.s2_fire := s2_fire
 
   private val s2_startPc          = RegEnable(s1_startPc, s1_fire)
   private val s2_internalBankMask = RegEnable(s1_internalBankMask, s1_fire)
@@ -219,13 +222,14 @@ class MainBtbAlignBank(
   r.resp.predictions := s2_gatedPredictions
 
   r.resp.metas.take(NumWay).zipWithIndex.foreach { case (meta, i) =>
-    meta.rawHit    := s2_rawHitMask(i) && io.enable
+    meta.rawHit    := s2_rawHitMask(i) && s2_valid
     meta.attribute := s2_predictions(i).bits.attribute
     meta.position  := s2_predictions(i).bits.cfiPosition
     meta.counter   := s2_rawCounters(i)
   }
 
-  r.resp.metas.last := s2_vbtbMeta
+  r.resp.metas.last        := s2_vbtbMeta
+  r.resp.metas.last.rawHit := s2_vbtbMeta.rawHit && s2_valid
 
   // Keep the hit mask aligned directly with the MainBtb predictions.
   private val s2_hitMask = VecInit(s2_predictions.map(_.valid && s2_valid))

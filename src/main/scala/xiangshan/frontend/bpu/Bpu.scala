@@ -329,7 +329,7 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   s1_prediction := Mux(
     s1_abtbValid,
     Mux(s1_abtbResult.taken, s1_abtbResult, fallThrough.io.prediction),
-    Mux(s1_ubtbPrediction.taken, s1_ubtbPrediction, fallThrough.io.prediction)
+    Mux(ubtb.io.prediction.valid && s1_ubtbPrediction.taken, s1_ubtbPrediction, fallThrough.io.prediction)
   )
 
   private val s1_taken = s1_prediction.taken
