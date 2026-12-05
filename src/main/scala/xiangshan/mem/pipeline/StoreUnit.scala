@@ -385,6 +385,7 @@ class StoreUnit(implicit p: Parameters) extends XSModule
   s1_out.fullva    := s1_fullva
   s1_out.vaNeedExt := s1_vaNeedExt
   s1_out.isHyper   := s1_isHyper
+  s1_out.pmTag16   := io.tlb.resp.bits.pmTag16
   s1_out.miss      := false.B
   s1_out.nc        := Pbmt.isNC(s1_pbmt)
   s1_out.mmio      := Pbmt.isIO(s1_pbmt)
