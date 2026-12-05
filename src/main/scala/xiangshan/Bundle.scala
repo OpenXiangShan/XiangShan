@@ -796,6 +796,7 @@ class FrontendTdataDistributeIO(implicit p: Parameters) extends XSBundle {
   val tEnableVec: Vec[Bool] = Output(Vec(TriggerNum, Bool()))
   val debugMode = Output(Bool())
   val triggerCanRaiseBpExp = Output(Bool())
+  val instrAddrTransType = Output(new AddrTransType)
 }
 
 class MemTdataDistributeIO(implicit p: Parameters) extends XSBundle {

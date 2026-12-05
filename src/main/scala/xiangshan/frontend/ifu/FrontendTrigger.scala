@@ -25,7 +25,7 @@ import xiangshan.MatchTriggerIO
 import xiangshan.TriggerAction
 import xiangshan.backend.fu.NewCSR.TriggerUtil
 import xiangshan.backend.fu.util.SdtrigExt
-import xiangshan.frontend.Pc
+import xiangshan.frontend.GuardedPc
 import xiangshan.frontend.PreDecodeInfo
 
 // IFU trigger pre-marks instructions that may be executed.
@@ -36,7 +36,7 @@ class FrontendTrigger(implicit p: Parameters) extends IfuModule with SdtrigExt {
     val triggered:       Vec[UInt]                 = Output(Vec(IBufferEnqueueWidth, TriggerAction()))
 
     val pds: Vec[PreDecodeInfo] = Input(Vec(IBufferEnqueueWidth, new PreDecodeInfo))
-    val pc:  Vec[Pc]            = Input(Vec(IBufferEnqueueWidth, Pc()))
+    val pc:  Vec[GuardedPc]     = Input(Vec(IBufferEnqueueWidth, GuardedPc()))
     val data: Vec[UInt] =
       if (HasCExtension) Input(Vec(IBufferEnqueueWidth + 1, UInt(16.W)))
       else Input(Vec(IBufferEnqueueWidth, UInt(32.W)))
@@ -68,7 +68,7 @@ class FrontendTrigger(implicit p: Parameters) extends IfuModule with SdtrigExt {
   // val triggerHitVec = Wire(Vec(FetchBlockInstNum, Vec(TriggerNum, Bool())))
   private val triggerHitVec = (0 until TriggerNum).map { j =>
     TriggerCmpConsecutive(
-      VecInit(io.pc.map(_.toUInt)),
+      VecInit(io.pc.map(pc => io.frontendTrigger.instrAddrTransType.extend(pc.toUInt, XLEN))),
       tdataVec(j).tdata2,
       tdataVec(j).matchType,
       triggerEnableVec(j)

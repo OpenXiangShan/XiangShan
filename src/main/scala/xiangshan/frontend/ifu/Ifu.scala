@@ -520,10 +520,8 @@ class Ifu(implicit p: Parameters) extends IfuModule
   dontTouch(s2_fixedInstrValid)
 
   /* ** frontend Trigger  ** */
-  frontendTrigger.io.pds := s2_alignedPdInfoVec
-  frontendTrigger.io.pc := VecInit(
-    s2_alignedInstrPcVec.map(_.unGuard)
-  )
+  frontendTrigger.io.pds             := s2_alignedPdInfoVec
+  frontendTrigger.io.pc              := s2_alignedInstrPcVec
   frontendTrigger.io.data            := 0.U.asTypeOf(Vec(IBufferEnqueueWidth + 1, UInt(16.W)))
   frontendTrigger.io.frontendTrigger := io.frontendTrigger
   private val s2_alignTriggered = frontendTrigger.io.triggered

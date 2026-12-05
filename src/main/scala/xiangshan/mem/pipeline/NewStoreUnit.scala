@@ -358,7 +358,7 @@ class StoreUnitS1(param: ExeUnitParams)(
   storeTrigger.io.fromCsrTrigger.tEnableVec := io.csrTrigger.tEnableVec
   storeTrigger.io.fromCsrTrigger.triggerCanRaiseBpExp := io.csrTrigger.triggerCanRaiseBpExp
   storeTrigger.io.fromCsrTrigger.debugMode := io.csrTrigger.debugMode
-  storeTrigger.io.fromLoadStore.vaddr := vaddr
+  storeTrigger.io.fromLoadStore.vaddr := fullva
   storeTrigger.io.fromLoadStore.mask := mask
   storeTrigger.io.fromLoadStore.isVectorUnitStride := isVectorUnitStride
   storeTrigger.io.isCbo.get := isCbo
