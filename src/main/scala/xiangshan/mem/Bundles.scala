@@ -70,6 +70,7 @@ object Bundles {
     val memBackTypeMM = Bool() // 1: main memory, 0: IO
     val hasException = Bool()
     val isHyper = Bool()
+    val pmTag16 = Bool()
     val isForVSnonLeafPTE = Bool()
     val isPrefetch = Bool()
     val isHWPrefetch = Bool()

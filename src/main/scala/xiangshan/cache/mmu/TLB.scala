@@ -71,11 +71,13 @@ class TLB(Width: Int, nRespDups: Int = 1, Block: Seq[Boolean], q: TLBParameters)
   val flush_pipe = io.flushPipe
   val redirect = io.redirect
   val EffectiveVa = Wire(Vec(Width, UInt(XLEN.W)))
+  val MaskedVaddr = Wire(Vec(Width, UInt(VAddrBits.W)))
   val req_in = req
   val req_out = Reg(Vec(Width, new TlbReq))
   for (i <- 0 until Width) {
     when (req(i).fire) {
       req_out(i) := req(i).bits
+      req_out(i).vaddr := MaskedVaddr(i)
       req_out(i).fullva := EffectiveVa(i)
     }
   }
@@ -196,7 +198,9 @@ class TLB(Width: Int, nRespDups: Int = 1, Block: Seq[Boolean], q: TLBParameters)
       pmm := csr.pmm.senvcfg
     }
 
-    when (prevmEnable(i) || (pres2xlateEnable(i) && csr.vsatp.mode =/= 0.U)) {
+    val isVa = prevmEnable(i) || (pres2xlateEnable(i) && csr.vsatp.mode =/= 0.U)
+    MaskedVaddr(i) := maskVaddr(req_in(i).bits.vaddr, pmm, isVa)
+    when (isVa) {
       when (pmm === PMLEN7) {
         EffectiveVa(i) := SignExt(req_in(i).bits.fullva(56, 0), XLEN)
       } .elsewhen (pmm === PMLEN16) {
@@ -257,6 +261,7 @@ class TLB(Width: Int, nRespDups: Int = 1, Block: Seq[Boolean], q: TLBParameters)
     val faultVa = Mux(faultOnLastByteOnly, Cat(lastVa(XLEN - 1, offLen), 0.U(offLen.W)), EffectiveVa(i))
     resp(i).bits.fullva := RegEnable(faultVa, req(i).valid)
     resp(i).bits.triggerVa := RegEnable(EffectiveVa(i), req(i).valid)
+    resp(i).bits.pmTag16 := RegEnable(pmm === PMLEN16, req(i).valid)
   }
 
   val refill = ptw.resp.fire && !(ptw.resp.bits.getGpa) && !need_gpa && !maybe_need_gpa_not_allow_refill && !flush_mmu
@@ -270,7 +275,7 @@ class TLB(Width: Int, nRespDups: Int = 1, Block: Seq[Boolean], q: TLBParameters)
   val pfClear = if (q.fetchi) Cat(flush_pipe).orR else Mux(need_gpa, need_gpa_robidx.needFlush(redirect), redirect.valid && !need_gpa_wire)
   entries.io.pfClear := pfClear
   for (i <- 0 until Width) {
-    val reqVpn = get_pn(req_in(i).bits.vaddr)
+    val reqVpn = get_pn(MaskedVaddr(i))
     entries.io.r_req_apply(io.requestor(i).req.valid, reqVpn, i, req_in_s2xlate(i), req_in(i).bits.fromHwPrefetch)
     entries.io.w_apply(refill, ptw.resp.bits)
     // TODO: RegNext enable:req.valid
@@ -313,9 +318,14 @@ class TLB(Width: Int, nRespDups: Int = 1, Block: Seq[Boolean], q: TLBParameters)
   io.ptw.resp.ready := true.B
 
   /************************  main body above | method/log/perf below ****************************/
+  def maskVaddr(va: UInt, pmm: UInt, isVa: Bool): UInt = {
+    val w = va.getWidth
+    Mux(pmm === PMLEN16, Mux(isVa, SignExt(va(47, 0), w), ZeroExt(va(47, 0), w)), va)
+  }
+
   def TLBRead(i: Int) = {
     val (e_hit, e_ppn, e_perm, e_g_perm, e_s2xlate, e_pbmt, e_g_pbmt) = entries.io.r_resp_apply(i)
-    val (p_hit, p_ppn, p_pbmt, p_perm, p_gvpn, p_g_pbmt, p_g_perm, p_s2xlate, p_s1_level, p_s1_isLeaf, p_s1_isFakePte, p_hit_fast) = ptw_resp_bypass(get_pn(req_in(i).bits.vaddr), req_in_s2xlate(i))
+    val (p_hit, p_ppn, p_pbmt, p_perm, p_gvpn, p_g_pbmt, p_g_perm, p_s2xlate, p_s1_level, p_s1_isLeaf, p_s1_isFakePte, p_hit_fast) = ptw_resp_bypass(get_pn(MaskedVaddr(i)), req_in_s2xlate(i))
     val enable = portTranslateEnable(i)
     val isOnlys2xlate = req_out_s2xlate(i) === onlyStage2
     val need_gpa_req_match = need_gpa_vpn === get_pn(req_out(i).vaddr) && need_gpa_s2xlate === req_out_s2xlate(i)
@@ -782,7 +792,7 @@ class TLB(Width: Int, nRespDups: Int = 1, Block: Seq[Boolean], q: TLBParameters)
         difftest.valid := false.B
       }
       difftest.index := TLBDiffId(p(XSCoreParamsKey).HartId).U
-      difftest.vpn := RegEnable(get_pn(req_in(i).bits.vaddr), req_in(i).valid)
+      difftest.vpn := RegEnable(get_pn(MaskedVaddr(i)), req_in(i).valid)
       difftest.ppn := get_pn(io.requestor(i).resp.bits.paddr(0))
       difftest.satp := Cat(csr.satp.mode, csr.satp.asid, csr.satp.ppn)
       difftest.vsatp := Cat(csr.vsatp.mode, csr.vsatp.asid, csr.vsatp.ppn)
