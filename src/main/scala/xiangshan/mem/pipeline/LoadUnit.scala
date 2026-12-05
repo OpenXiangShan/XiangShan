@@ -1157,7 +1157,13 @@ class LoadUnit(implicit p: Parameters) extends XSModule
   loadTrigger.io.fromCsrTrigger.tEnableVec           := io.fromCsrTrigger.tEnableVec
   loadTrigger.io.fromCsrTrigger.triggerCanRaiseBpExp := io.fromCsrTrigger.triggerCanRaiseBpExp
   loadTrigger.io.fromCsrTrigger.debugMode            := io.fromCsrTrigger.debugMode
-  loadTrigger.io.fromLoadStore.vaddr                 := Mux(s1_in.isFrmMisAlignBuf, s1_in.vaddr, io.tlb.resp.bits.triggerVa)
+  val s1_trigger_va_hi = Mux(s1_in.tlbNoQuery, s1_out.fullva, io.tlb.resp.bits.triggerVa)
+  val s1_mabuf_trigger_va = Mux(
+    io.tlb.resp.bits.pmTag16 && !s1_in.tlbNoQuery,
+    Cat(s1_trigger_va_hi(XLEN - 1, 48), s1_in.vaddr(47, 0)),
+    Cat(s1_trigger_va_hi(XLEN - 1, VAddrBits), s1_in.vaddr)
+  )
+  loadTrigger.io.fromLoadStore.vaddr                 := Mux(s1_in.isFrmMisAlignBuf, s1_mabuf_trigger_va, io.tlb.resp.bits.triggerVa)
   loadTrigger.io.fromLoadStore.isVectorUnitStride    := s1_in.isvec && s1_in.is128bit
   loadTrigger.io.fromLoadStore.mask                  := s1_in.mask
   loadTrigger.io.isPrf.get                           := s1_prf

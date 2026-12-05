@@ -237,9 +237,9 @@ trait SdtrigExt extends HasXSParameter{
    * @return true.B if data meet the trigger match condition
    */
   def TriggerCmp(data: UInt, tdata: UInt, matchType: UInt, enable: Bool): Bool = {
-    val eq = data(VAddrBits - 1, 0) === tdata(VAddrBits - 1, 0)
-    val ge = data(VAddrBits - 1, 0) >= tdata(VAddrBits - 1, 0)
-    val lt = data(VAddrBits - 1, 0) < tdata(VAddrBits - 1, 0)
+    val eq = data(XLEN - 1, 0) === tdata(XLEN - 1, 0)
+    val ge = data(XLEN - 1, 0) >= tdata(XLEN - 1, 0)
+    val lt = data(XLEN - 1, 0) < tdata(XLEN - 1, 0)
     val res = MuxLookup(matchType, false.B)(Seq(
       TrigMatchEnum.EQ -> eq,
       TrigMatchEnum.GE -> ge,
@@ -260,11 +260,11 @@ trait SdtrigExt extends HasXSParameter{
 
     val lowPCVec = Wire(Vec(pcVecWidth, UInt(highPos.W)))
     lowPCVec.zipWithIndex.map{case (h, i) => h := pcVec(i)(highPos - 1, 0)}
-    val highPC = pcVec(0)(VAddrBits - 1, highPos)
-    val highPC1 = pcVec(0)(VAddrBits - 1, highPos) + 1.U
+    val highPC = pcVec(0)(XLEN - 1, highPos)
+    val highPC1 = pcVec(0)(XLEN - 1, highPos) + 1.U
 
     val lowTdata = tdata(highPos - 1, 0)
-    val highTdata = tdata(VAddrBits - 1, highPos)
+    val highTdata = tdata(XLEN - 1, highPos)
 
     val highPCEqual = highPC === highTdata
     val highPC1Equal = highPC1 === highTdata
