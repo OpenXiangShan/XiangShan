@@ -51,7 +51,7 @@ class VirtualLoadQueue(implicit p: Parameters) extends XSModule
     val lqFull      = Output(Bool())
     val lqEmpty     = Output(Bool())
     // to dispatch
-    val lqDeq       = ValidIO(UInt(log2Up(CommitWidth + 1).W))
+    val lqDeq       = ValidIO(UInt(log2Up(LqCommitWidth + 1).W))
     // tolsqEnqCtrl
     val lqRedirect  = ValidIO(new LqPtr)
     val lqRecoverStall = Output(Bool())
@@ -130,13 +130,11 @@ class VirtualLoadQueue(implicit p: Parameters) extends XSModule
   enqPtrExt := enqPtrExtNext
 
   // update dequeue pointer
-  val DeqPtrMoveStride = CommitWidth
-  require(DeqPtrMoveStride == CommitWidth, "DeqPtrMoveStride must be equal to CommitWidth!")
-  val deqLookupVec = VecInit((0 until DeqPtrMoveStride).map(deqPtr + _.U))
+  val deqLookupVec = VecInit((0 until LqCommitWidth).map(deqPtr + _.U))
   val deqLookup = VecInit(deqLookupVec.map(ptr => allocated(ptr.value) && committed(ptr.value) && ptr =/= enqPtrExt(0)))
   val deqInSameRedirectCycle = VecInit(deqLookupVec.map(ptr => needCancel(ptr.value)))
   // make chisel happy
-  val deqCountMask = Wire(UInt(DeqPtrMoveStride.W))
+  val deqCountMask = Wire(UInt(LqCommitWidth.W))
   deqCountMask := deqLookup.asUInt & (~deqInSameRedirectCycle.asUInt).asUInt
   val commitCount = PriorityEncoder(true.B ## ~deqCountMask)
   val lastCommitCount = GatedRegNext(commitCount)
@@ -207,7 +205,7 @@ class VirtualLoadQueue(implicit p: Parameters) extends XSModule
     *
     * When load commited, mark it as !allocated and move deqPtr forward.
     */
-  (0 until DeqPtrMoveStride).map(i => {
+  (0 until LqCommitWidth).map(i => {
     when (commitCount > i.U) {
       allocated((deqPtr+i.U).value) := false.B
     }

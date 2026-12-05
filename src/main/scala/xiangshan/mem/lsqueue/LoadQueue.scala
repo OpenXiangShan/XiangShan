@@ -202,7 +202,7 @@ class LoadQueue(implicit p: Parameters) extends XSModule
     val uncache = new UncacheWordIO
     val exceptionInfo = ValidIO(new MemExceptionInfo())
     val lqFull = Output(Bool())
-    val lqDeq = ValidIO(UInt(log2Up(CommitWidth + 1).W))
+    val lqDeq = ValidIO(UInt(log2Up(LqCommitWidth + 1).W))
     val lqRedirect = ValidIO(new LqPtr)
     val lqRecoverStall = Output(Bool())
     val lq_rep_full = Output(Bool())

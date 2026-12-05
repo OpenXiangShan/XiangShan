@@ -355,7 +355,7 @@ class LsqEnqCtrl(implicit p: Parameters) extends XSModule
     // from dispatch
     val fromDispatch = new LsqEnqIO
     // from `memBlock.io.lqDeq
-    val lqDeq = Flipped(ValidIO(UInt(log2Up(CommitWidth + 1).W)))
+    val lqDeq = Flipped(ValidIO(UInt(log2Up(LqCommitWidth + 1).W)))
     // from `memBlock.io.sqDeq`
     val sqDeq = Flipped(ValidIO(UInt(log2Ceil(EnsbufferWidth + 1).W)))
     // from/tp lsq
