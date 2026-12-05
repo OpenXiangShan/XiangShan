@@ -704,6 +704,8 @@ class AddrTransType(implicit p: Parameters) extends XSBundle {
 
   def shouldBeSext: Bool = sv39 || sv48
   def shouldBeZext: Bool = bare || sv39x4 || sv48x4
+
+  def extend(pc: UInt, len: Int): UInt = Mux(shouldBeSext, SignExt(pc, len), ZeroExt(pc, len))
 }
 
 object AddrTransType {
@@ -782,6 +784,7 @@ class FrontendTdataDistributeIO(implicit p: Parameters) extends XSBundle {
   val tEnableVec: Vec[Bool] = Output(Vec(TriggerNum, Bool()))
   val debugMode = Output(Bool())
   val triggerCanRaiseBpExp = Output(Bool())
+  val instrAddrTransType = Output(new AddrTransType)
 }
 
 class MemTdataDistributeIO(implicit p: Parameters) extends XSBundle {

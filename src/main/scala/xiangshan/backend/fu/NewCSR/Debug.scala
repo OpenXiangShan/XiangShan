@@ -121,6 +121,7 @@ class Debug(implicit val p: Parameters) extends Module with HasXSParameter {
   io.out.frontendTrigger.tEnableVec           := fetchTriggerEnableVec
   io.out.frontendTrigger.triggerCanRaiseBpExp := triggerCanRaiseBpExp
   io.out.frontendTrigger.debugMode            := debugMode
+  io.out.frontendTrigger.instrAddrTransType   := DontCare
 
   io.out.memTrigger.tUpdate.valid            := RegNext(RegNext(memTriggerUpdate))
   io.out.memTrigger.tUpdate.bits.addr        := tselect.asUInt
@@ -201,7 +202,7 @@ class BaseTriggerIO(implicit p: Parameters) extends XSBundle{
   val fromCsrTrigger = Input(new CsrTriggerBundle)
 
   val fromLoadStore = Input(new Bundle {
-    val vaddr = UInt(VAddrBits.W)
+    val vaddr = UInt(XLEN.W)
     val isVectorUnitStride = Bool()
     val mask = UInt((VLEN/8).W)
   })
@@ -265,7 +266,7 @@ abstract class BaseTrigger()(implicit val p: Parameters) extends Module with Has
     breakPointExp -> fireBreakpointExpVec,
   ))
   val triggerFireOH = PriorityEncoderOH(triggerFireVec)
-  val triggerVaddr  = Mux(triggerFireVec.asUInt.orR, PriorityMux(triggerFireOH, VecInit(tdataVec.map(_.tdata2))).asUInt, 0.U(VAddrBits.W))
+  val triggerVaddr  = Mux(triggerFireVec.asUInt.orR, PriorityMux(triggerFireOH, VecInit(tdataVec.map(_.tdata2(VAddrBits - 1, 0)))).asUInt, 0.U(VAddrBits.W))
   val triggerMask   = Mux(triggerFireVec.asUInt.orR, PriorityMux(triggerFireOH, VecInit(tdataVec.map(x => UIntToOH(x.tdata2(lowBitWidth-1, 0))))).asUInt, 0.U((VLEN/8).W))
 
   io.toLoadStore.triggerAction := triggerAction
@@ -306,14 +307,14 @@ class MemTrigger(memType: Boolean = MemType.LOAD)(override implicit val p: Param
   }
 
   def DcacheLineBitsEq(): (Bool, Vec[Bool])= {
-    val cacheLineBase = Cat(vaddr(VAddrBits - 1, DCacheLineOffset), 0.U(DCacheLineOffset.W))
-    val cacheLineLast = Cat(vaddr(VAddrBits - 1, DCacheLineOffset), Fill(DCacheLineOffset, 1.U(1.W)))
+    val cacheLineBase = Cat(vaddr(XLEN - 1, DCacheLineOffset), 0.U(DCacheLineOffset.W))
+    val cacheLineLast = Cat(vaddr(XLEN - 1, DCacheLineOffset), Fill(DCacheLineOffset, 1.U(1.W)))
     (
     io.isCbo.getOrElse(false.B),
     VecInit(tdataVec.zip(tEnableVec).map{ case(tdata, en) =>
-      val tdata2 = tdata.tdata2(VAddrBits - 1, 0)
+      val tdata2 = tdata.tdata2
       val cacheLineMatch = MuxLookup(tdata.matchType, false.B)(Seq(
-        TrigMatchEnum.EQ -> (vaddr(VAddrBits - 1, DCacheLineOffset) === tdata2(VAddrBits - 1, DCacheLineOffset)),
+        TrigMatchEnum.EQ -> (vaddr(XLEN - 1, DCacheLineOffset) === tdata2(XLEN - 1, DCacheLineOffset)),
         TrigMatchEnum.GE -> (cacheLineLast >= tdata2),
         TrigMatchEnum.LT -> (cacheLineBase < tdata2)
       ))
