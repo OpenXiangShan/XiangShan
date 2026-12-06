@@ -78,6 +78,7 @@ class ResolveQueue(implicit p: Parameters) extends FtqModule with HalfAlignHelpe
       this.mispredict := resolve.mispredict
       this.attribute  := resolve.attribute
       this.debug_isRVC.foreach(_ := resolve.debug_isRVC.get)
+      this.debug_scSeqNum.foreach(_ := resolve.debug_scSeqNum.get)
       this.debug_source := source
       this
     }
@@ -144,6 +145,7 @@ class ResolveQueue(implicit p: Parameters) extends FtqModule with HalfAlignHelpe
       branchSlot.bits.cfiPosition := getAlignedPosition(branch.bits.pc, branch.bits.ftqOffset)._1
       branchSlot.bits.attribute   := branch.bits.attribute
       branchSlot.bits.mispredict  := branch.bits.mispredict
+      branchSlot.bits.debug_scSeqNum.foreach(_ := branch.bits.debug_scSeqNum.get)
       if (branchSlot.bits.debug_realCfiPc.isDefined) {
         branchSlot.bits.debug_realCfiPc.get := getRealCfiPcFromOffset(
           branch.bits.pc,

@@ -23,6 +23,8 @@ case class FtqParameters(
     FtqSize:           Int = 64,
     ResolveQueueSize:  Int = 16,
     BpTrainStallLimit: Int = 8,
+    // Experimental: retain accepted backend redirect positions across training batches.
+    FilterRedirectedTraining: Boolean = false,
     // submodules
     pqParameters: FtqPrefetchQueueParameters = FtqPrefetchQueueParameters()
 ) {
@@ -35,6 +37,7 @@ trait HasFtqParameters extends HasFrontendParameters {
 
   def ResolveQueueSize:  Int = ftqParameters.ResolveQueueSize
   def BpTrainStallLimit: Int = ftqParameters.BpTrainStallLimit
+  def FilterRedirectedTraining: Boolean = ftqParameters.FilterRedirectedTraining
 }
 
 case class FtqPrefetchQueueParameters(

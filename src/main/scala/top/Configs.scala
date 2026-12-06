@@ -580,6 +580,143 @@ class DefaultConfig(n: Int = 1) extends Config(
     ++ new BaseConfig(n)
 )
 
+// DefaultConfig with only SC's prediction-state trace enabled.
+class ScStateTraceConfig(n: Int = 1) extends Config(
+  new DefaultConfig(n).alter((site, here, up) => {
+    case XSTileKey => up(XSTileKey).map { p => p.copy(
+      frontendParameters = p.frontendParameters.copy(
+        bpuParameters = p.frontendParameters.bpuParameters.copy(
+          scParameters = p.frontendParameters.bpuParameters.scParameters.copy(EnableScTrace = true)
+        )
+      )
+    )}
+  })
+)
+
+// Isolated SC training-policy experiment; the normal/default configurations keep the native rule.
+class ScUniformTrainingTraceConfig(n: Int = 1) extends Config(
+  new ScStateTraceConfig(n).alter((site, here, up) => {
+    case XSTileKey => up(XSTileKey).map { p => p.copy(
+      frontendParameters = p.frontendParameters.copy(
+        bpuParameters = p.frontendParameters.bpuParameters.copy(
+          scParameters = p.frontendParameters.bpuParameters.scParameters.copy(UniformTrainingThreshold = true)
+        )
+      )
+    )}
+  })
+)
+
+// Isolated experiment: retain a full buffer's other dirty entries when one slot drains.
+class ScUniformDrainReuseTraceConfig(n: Int = 1) extends Config(
+  new ScUniformTrainingTraceConfig(n).alter((site, here, up) => {
+    case XSTileKey => up(XSTileKey).map { p => p.copy(
+      frontendParameters = p.frontendParameters.copy(
+        bpuParameters = p.frontendParameters.bpuParameters.copy(
+          scParameters = p.frontendParameters.bpuParameters.scParameters.copy(
+            ReuseDrainedWriteBufferEntry = true, ForwardDrainedWriteBufferEntry = true
+          )
+        )
+      )
+    )}
+  })
+)
+
+// Isolate SC write-buffer capacity while retaining the same training and drain rules.
+class ScEightEntryTraceConfig(n: Int = 1) extends Config(
+  new ScUniformDrainReuseTraceConfig(n).alter((site, here, up) => {
+    case XSTileKey => up(XSTileKey).map { p => p.copy(
+      frontendParameters = p.frontendParameters.copy(
+        bpuParameters = p.frontendParameters.bpuParameters.copy(
+          scParameters = p.frontendParameters.bpuParameters.scParameters.copy(WriteBufferSize = 8)
+        )
+      )
+    )}
+  })
+)
+
+// Isolate a more conservative SC selection gate while retaining native training and buffering.
+class ScConservativeSelectionTraceConfig(n: Int = 1) extends Config(
+  new ScStateTraceConfig(n).alter((site, here, up) => {
+    case XSTileKey => up(XSTileKey).map { p => p.copy(
+      frontendParameters = p.frontendParameters.copy(
+        bpuParameters = p.frontendParameters.bpuParameters.copy(
+          scParameters = p.frontendParameters.bpuParameters.scParameters.copy(SelectionThresholdScale = 2)
+        )
+      )
+    )}
+  })
+)
+
+// Keep the native SC update rule; skip reads whose branch lanes contribute no update.
+class ScReadFilteredTraceConfig(n: Int = 1) extends Config(
+  new ScStateTraceConfig(n).alter((site, here, up) => {
+    case XSTileKey => up(XSTileKey).map { p => p.copy(
+      frontendParameters = p.frontendParameters.copy(
+        bpuParameters = p.frontendParameters.bpuParameters.copy(
+          scParameters = p.frontendParameters.bpuParameters.scParameters.copy(FilterUnneededTrainingReads = true)
+        )
+      )
+    )}
+  })
+)
+
+// Isolate GEM5's no-conditional IMLI hold policy; retain native SC training and buffering.
+class ScImliHoldTraceConfig(n: Int = 1) extends Config(
+  new ScStateTraceConfig(n).alter((site, here, up) => {
+    case XSTileKey => up(XSTileKey).map { p => p.copy(
+      frontendParameters = p.frontendParameters.copy(
+        bpuParameters = p.frontendParameters.bpuParameters.copy(
+          commonHRParameters = p.frontendParameters.bpuParameters.commonHRParameters.copy(
+            HoldImliWithoutConditional = true
+          )
+        )
+      )
+    )}
+  })
+)
+
+// Isolate accepted-redirect training boundaries; keep native SC policies.
+class ScTrainingBoundaryTraceConfig(n: Int = 1) extends Config(
+  new ScStateTraceConfig(n).alter((site, here, up) => {
+    case XSTileKey => up(XSTileKey).map { p => p.copy(
+      frontendParameters = p.frontendParameters.copy(
+        ftqParameters = p.frontendParameters.ftqParameters.copy(FilterRedirectedTraining = true)
+      )
+    )}
+  })
+)
+
+// Isolate conditional-prefix recovery for both outcomes at backend redirects.
+class ScRedirectHistoryTraceConfig(n: Int = 1) extends Config(
+  new ScStateTraceConfig(n).alter((site, here, up) => {
+    case XSTileKey => up(XSTileKey).map { p => p.copy(
+      frontendParameters = p.frontendParameters.copy(
+        bpuParameters = p.frontendParameters.bpuParameters.copy(
+          commonHRParameters = p.frontendParameters.bpuParameters.commonHRParameters.copy(
+            RecoverRedirectConditionalPrefix = true
+          )
+        )
+      )
+    )}
+  })
+)
+
+
+// One selection-policy change relative to the frozen accepted-boundary/load-PC control.
+class ScMidWeakSelectionTraceConfig(n: Int = 1) extends Config(
+  new ScTrainingBoundaryTraceConfig(n).alter((site, here, up) => {
+    case XSTileKey => up(XSTileKey).map { p => p.copy(
+      frontendParameters = p.frontendParameters.copy(
+        bpuParameters = p.frontendParameters.bpuParameters.copy(
+          scParameters = p.frontendParameters.bpuParameters.scParameters.copy(
+            SelectionThresholdScale = 2, SelectionScaleOnlyMidWeak = true
+          )
+        )
+      )
+    )}
+  })
+)
+
 class NoRobCompressionConfig(n: Int = 1) extends Config(
   new DefaultConfig(n).alter((site, here, up) => {
     case XSTileKey => up(XSTileKey).map(_.copy(EnableRobCompression = false))

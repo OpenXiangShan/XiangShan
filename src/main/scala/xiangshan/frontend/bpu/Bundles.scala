@@ -27,6 +27,7 @@ import xiangshan.frontend.Pc
 import xiangshan.frontend.bpu.abtb.AheadBtbMeta
 import xiangshan.frontend.bpu.history.commonhr.CommonHRMeta
 import xiangshan.frontend.bpu.history.commonhr.CommonHRResolveMeta
+import xiangshan.frontend.bpu.history.commonhr.CommonHRTraceIdentity
 import xiangshan.frontend.bpu.history.phr.PhrMeta
 import xiangshan.frontend.bpu.ittage.IttageMeta
 import xiangshan.frontend.bpu.mbtb.MainBtbMeta
@@ -241,6 +242,8 @@ class BpuRedirect(implicit p: Parameters) extends BpuBundle {
   val taken:     Bool            = Bool()
   val attribute: BranchAttribute = new BranchAttribute
   val meta:      BpuRedirectMeta = new BpuRedirectMeta
+  val debug_scIdentity: Option[CommonHRTraceIdentity] =
+    Option.when(bpuParameters.scParameters.EnableScTrace)(new CommonHRTraceIdentity)
 }
 
 class BranchInfo(implicit p: Parameters) extends BpuBundle with HalfAlignHelper {
@@ -251,6 +254,7 @@ class BranchInfo(implicit p: Parameters) extends BpuBundle with HalfAlignHelper 
   val mispredict:  Bool            = Bool()
 
   val debug_realCfiPc: Option[UInt] = Option.when(!env.FPGAPlatform)(UInt(VAddrBits.W))
+  val debug_scSeqNum: Option[UInt] = Option.when(bpuParameters.scParameters.EnableScTrace)(UInt(64.W))
 
   // backend resolve train s1/s3 predictor
   def fromResolve(resolve: Resolve): Unit = {
@@ -259,6 +263,7 @@ class BranchInfo(implicit p: Parameters) extends BpuBundle with HalfAlignHelper 
     this.cfiPosition := getAlignedPosition(resolve.pc, resolve.ftqOffset)._1
     this.attribute   := resolve.attribute
     this.mispredict  := resolve.mispredict
+    this.debug_scSeqNum.foreach(_ := resolve.debug_scSeqNum.get)
 
     if (!env.FPGAPlatform) {
       this.debug_realCfiPc.get := getRealCfiPcFromOffset(
@@ -278,6 +283,7 @@ class BranchInfo(implicit p: Parameters) extends BpuBundle with HalfAlignHelper 
     this.mispredict  := hasOverride
     // not available
     this.debug_realCfiPc.foreach(_ := DontCare)
+    this.debug_scSeqNum.foreach(_ := 0.U)
   }
 }
 

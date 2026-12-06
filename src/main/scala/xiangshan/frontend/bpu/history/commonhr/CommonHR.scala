@@ -20,6 +20,7 @@ import chisel3.util._
 import freechips.rocketchip.util.SeqToAugmentedSeq
 import org.chipsalliance.cde.config.Parameters
 import utility.HasCircularQueuePtrHelper
+import utility.ChiselDB
 import utility.XSError
 import xiangshan.frontend.Pc
 import xiangshan.frontend.bpu.StageCtrl
@@ -28,6 +29,7 @@ class CommonHR(implicit p: Parameters) extends CommonHRModule with Helpers with 
   class CommonHRIO extends CommonHRBundle {
     val stageCtrl:      StageCtrl           = Input(new StageCtrl)
     val s1_imliTaken:   Bool                = Input(Bool())
+    val s1_imliHasCond: Option[Bool] = if (HoldImliWithoutConditional) Some(Input(Bool())) else None
     val s2Update:       S2Update            = Input(new S2Update)
     val s3Update:       S3Update            = Input(new S3Update)
     val redirect:       CommonHRRedirect    = Input(new CommonHRRedirect)
@@ -35,10 +37,14 @@ class CommonHR(implicit p: Parameters) extends CommonHRModule with Helpers with 
     val s0_commonHR:    CommonHREntry       = Output(new CommonHREntry)
     val s3DedupHitMask: Vec[Bool]           = Output(Vec(NumBtbResultEntries, Bool()))
     val s3ResolveMeta:  CommonHRResolveMeta = Output(new CommonHRResolveMeta)
+    val recoveryTrace: Option[Valid[CommonHRRecoveryTrace]] =
+      Option.when(bpuParameters.scParameters.EnableScTrace)(Output(Valid(new CommonHRRecoveryTrace)))
 
     val s0_startPc: Option[Pc] = Some(Input(Pc())) // for debug
   }
   val io = IO(new CommonHRIO)
+  println(s"CommonHR HoldImliWithoutConditional=$HoldImliWithoutConditional")
+  println(s"CommonHR RecoverRedirectConditionalPrefix=$RecoverRedirectConditionalPrefix")
 
   // stage ctrl
   private val s0_fire = io.stageCtrl.s0_fire
@@ -196,7 +202,7 @@ class CommonHR(implicit p: Parameters) extends CommonHRModule with Helpers with 
   private val r1_taken         = r1_redirect.taken
   private val r1_isCond        = r1_redirect.attribute.isConditional
   private val r1_bwTaken       = isBackwardBranch(r1_redirect.cfiPc, r1_redirect.target)
-  private val r1_takenPosition = getAlignedInstOffset(r1_redirect.cfiPc)
+  private val r1_takenPosition = redirectPosition(r1_redirect)
   private val r1_lessThanPc = r1_oldPositions.zip(r1_oldHits).map {
     case (pos, hit) => hit && (pos < r1_takenPosition)
   } // positions less than redirect branch pc
@@ -205,10 +211,64 @@ class CommonHR(implicit p: Parameters) extends CommonHRModule with Helpers with 
 
   r1_commonHR.valid           := false.B
   r1_commonHR.predStartPc.get := r1_s0StartPc
-  r1_commonHR.ghr             := getNewHR(r1_metaGhr, r1_numLess, r1_numHit, r1_taken, r1_isCond)(GhrHistoryLength)
-  r1_commonHR.bw := getNewHR(r1_metaBW, r1_numLess, r1_numHit, r1_taken, r1_isCond, Option(r1_bwTaken && r1_taken))(
+  r1_commonHR.ghr             := getRedirectHR(r1_metaGhr, r1_numLess, r1_numHit, r1_taken, r1_isCond)(GhrHistoryLength)
+  r1_commonHR.bw := getRedirectHR(r1_metaBW, r1_numLess, r1_numHit, r1_taken, r1_isCond, Option(r1_bwTaken && r1_taken))(
     BWHistoryLength
   )
+
+  io.recoveryTrace.foreach { trace =>
+    val identity = r1_redirect.debug_scIdentity.get
+    val startPc = Wire(Pc())
+    startPc.addr := identity.startPc >> instOffsetBits
+    val offset = (r1_redirect.cfiPc.addr - startPc.addr)(CfiPositionWidth - 1, 0)
+    val canonicalPosition = getAlignedPosition(startPc, offset)._1
+    val canonicalNumLess = PopCount(r1_oldPositions.zip(r1_oldHits).map {
+      case (pos, hit) => hit && (pos < canonicalPosition)
+    })
+    val metadataPosition = historyPosition(r1_redirect.cfiPc, r1_redirect.meta.predictionStartPc.get)
+    val metadataNumLess = PopCount(r1_oldPositions.zip(r1_oldHits).map {
+      case (pos, hit) => hit && (pos < metadataPosition)
+    })
+    val legacyNumLess = PopCount(r1_oldPositions.zip(r1_oldHits).map {
+      case (pos, hit) => hit && (pos < getAlignedInstOffset(r1_redirect.cfiPc))
+    })
+    val prefixShift = metadataNumLess +& r1_isCond.asUInt
+    val legacyShift = Mux(r1_taken, legacyNumLess +& r1_isCond.asUInt, r1_numHit)
+    trace.valid := r1_valid
+    trace.bits.predictionId := identity.predictionId
+    trace.bits.startPc := identity.startPc
+    trace.bits.metadataStartPc := r1_redirect.meta.predictionStartPc.get.toUInt
+    trace.bits.rootPc := identity.rootPc
+    trace.bits.cfiEndPc := r1_redirect.cfiPc.toUInt
+    trace.bits.fromIfu := identity.fromIfu
+    trace.bits.isRvc := identity.isRvc
+    trace.bits.position := r1_takenPosition
+    trace.bits.canonicalPosition := canonicalPosition
+    trace.bits.metadataPosition := metadataPosition
+    trace.bits.taken := r1_taken.asUInt
+    trace.bits.conditional := r1_isCond.asUInt
+    trace.bits.backward := r1_bwTaken.asUInt
+    trace.bits.prefixEnabled := RecoverRedirectConditionalPrefix.B.asUInt
+    trace.bits.hitMask := r1_oldHits.asUInt
+    trace.bits.positions := r1_oldPositions
+    trace.bits.numLess := r1_numLess
+    trace.bits.canonicalNumLess := canonicalNumLess
+    trace.bits.metadataNumLess := metadataNumLess
+    trace.bits.legacyNumLess := legacyNumLess
+    trace.bits.numHit := r1_numHit
+    trace.bits.actualShift := (if (RecoverRedirectConditionalPrefix) r1_numLess +& r1_isCond.asUInt else legacyShift)
+    trace.bits.prefixShift := prefixShift
+    trace.bits.beforeGhr := r1_metaGhr
+    trace.bits.beforeBw := r1_metaBW
+    trace.bits.afterGhr := r1_commonHR.ghr
+    trace.bits.afterBw := r1_commonHR.bw
+    trace.bits.legacyGhr := getNewHR(r1_metaGhr, legacyNumLess, r1_numHit, r1_taken, r1_isCond)(GhrHistoryLength)
+    trace.bits.legacyBw := getNewHR(
+      r1_metaBW, legacyNumLess, r1_numHit, r1_taken, r1_isCond, Option(r1_bwTaken && r1_taken)
+    )(BWHistoryLength)
+    val table = ChiselDB.createTable("CommonHRRecoveryTrace", new CommonHRRecoveryTrace, true)
+    table.log(data = trace.bits, en = trace.valid, clock = clock, reset = reset)
+  }
 
   dontTouch(r1_valid)
   dontTouch(r1_commonHR)
@@ -226,7 +286,7 @@ class CommonHR(implicit p: Parameters) extends CommonHRModule with Helpers with 
   private val debug_taken         = io.redirect.taken
   private val debug_isCond        = io.redirect.attribute.isConditional
   private val debug_bwTaken       = isBackwardBranch(io.redirect.cfiPc, io.redirect.target)
-  private val debug_takenPosition = getAlignedInstOffset(io.redirect.cfiPc)
+  private val debug_takenPosition = redirectPosition(io.redirect)
   private val debug_lessThanPc = debug_oldPositions.zip(debug_oldHits).map {
     case (pos, hit) => hit && (pos < debug_takenPosition)
   } // positions less than redirect branch pc
@@ -235,10 +295,10 @@ class CommonHR(implicit p: Parameters) extends CommonHRModule with Helpers with 
   private val debug_commonHR = WireInit(0.U.asTypeOf(new CommonHREntry))
   debug_commonHR.valid           := false.B
   debug_commonHR.predStartPc.get := io.s0_startPc.get
-  debug_commonHR.ghr := getNewHR(debug_metaGhr, debug_numLess, debug_numHit, debug_taken, debug_isCond)(
+  debug_commonHR.ghr := getRedirectHR(debug_metaGhr, debug_numLess, debug_numHit, debug_taken, debug_isCond)(
     GhrHistoryLength
   )
-  debug_commonHR.bw := getNewHR(
+  debug_commonHR.bw := getRedirectHR(
     debug_metaBW,
     debug_numLess,
     debug_numHit,
@@ -276,28 +336,51 @@ class CommonHR(implicit p: Parameters) extends CommonHRModule with Helpers with 
   private val s2_overrideImliTaken =
     s2_prediction.taken && s2_overrideBwTaken && s2_prediction.attribute.isConditional
 
-  when(r0_valid) {
-    val r0_newImli = Mux(
-      r0_taken && r0_bwTaken && r0_isCond,
-      Mux(io.redirect.meta.imli.andR, io.redirect.meta.imli, io.redirect.meta.imli + 1.U),
-      0.U
+  // A no-conditional block restores its own prediction-time IMLI, including on
+  // override/redirect. The current speculative register can belong to a younger block.
+  private def updatedImli(base: UInt, hasConditional: Bool, backwardTaken: Bool): UInt = {
+    val updated = Mux(backwardTaken, Mux(base.andR, base, base + 1.U), 0.U)
+    if (HoldImliWithoutConditional) Mux(hasConditional, updated, base) else updated
+  }
+
+  private val s2_imliHasCond = if (HoldImliWithoutConditional) {
+    Mux(
+      s2_prediction.taken,
+      VecInit(s2_hitMask.zip(s2_update.positions).map { case (hit, pos) =>
+        hit && (pos < s2_prediction.cfiPosition)
+      }).asUInt.orR || s2_prediction.attribute.isConditional,
+      s2_hitMask.asUInt.orR
     )
+  } else false.B
+  private val s3_imliHasCond = if (HoldImliWithoutConditional) {
+    Mux(
+      s3_taken,
+      Mux1H(s3_update.firstTakenBranchOH, s3_numLessCandidate) =/= 0.U || s3_firstTakenIsCond,
+      s3_numHit =/= 0.U
+    )
+  } else false.B
+  private val r0_imliHasCond = if (HoldImliWithoutConditional) {
+    r0_isCond || VecInit(io.redirect.meta.hitMask.zip(io.redirect.meta.position).zip(
+      io.redirect.meta.attribute
+    ).map { case ((hit, pos), attribute) =>
+      hit && attribute.isConditional && (pos < getAlignedInstOffset(io.redirect.cfiPc))
+    }).asUInt.orR
+  } else false.B
+
+  when(r0_valid) {
+    val r0_newImli = updatedImli(io.redirect.meta.imli, r0_imliHasCond, r0_taken && r0_bwTaken && r0_isCond)
     imli    := r0_newImli
     s0_imli := r0_newImli
   }.elsewhen(s3_override) {
-    val s3_newImli = Mux(s3_taken && s3_bwTaken && s3_firstTakenIsCond, Mux(s3_imli.andR, s3_imli, s3_imli + 1.U), 0.U)
+    val s3_newImli = updatedImli(s3_imli, s3_imliHasCond, s3_taken && s3_bwTaken && s3_firstTakenIsCond)
     imli    := s3_newImli
     s0_imli := s3_newImli
   }.elsewhen(s2_override) {
-    val s2_newImli = Mux(
-      s2_overrideImliTaken,
-      Mux(s2_imli.andR, s2_imli, s2_imli + 1.U),
-      0.U
-    )
+    val s2_newImli = updatedImli(s2_imli, s2_imliHasCond, s2_overrideImliTaken)
     imli    := s2_newImli
     s0_imli := s2_newImli
   }.elsewhen(s1_fire) {
-    val s1_newImli = Mux(io.s1_imliTaken, Mux(s1_imli.andR, s1_imli, s1_imli + 1.U), 0.U)
+    val s1_newImli = updatedImli(s1_imli, io.s1_imliHasCond.getOrElse(false.B), io.s1_imliTaken)
     imli    := s1_newImli
     s0_imli := s1_newImli
   }.otherwise {

@@ -280,6 +280,9 @@ class Resolve(implicit p: Parameters) extends XSBundle {
   val mispredict: Bool = Bool()
   val attribute: BranchAttribute = new BranchAttribute
   val debug_isRVC: Option[Bool] = Option.when(!env.FPGAPlatform)(Bool())
+  val debug_scSeqNum: Option[UInt] = Option.when(
+    p(XSCoreParamsKey).frontendParameters.bpuParameters.scParameters.EnableScTrace
+  )(UInt(64.W))
 }
 
 class ResetPregStateReq(implicit p: Parameters) extends XSBundle {

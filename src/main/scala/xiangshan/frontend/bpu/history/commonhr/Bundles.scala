@@ -56,6 +56,8 @@ class CommonHRResolveMeta(implicit p: Parameters) extends CommonHRBundle {
   val imli: UInt = UInt(ImliHistoryLength.W)
 }
 class CommonHRMeta(implicit p: Parameters) extends CommonHRBundle {
+  val predictionStartPc: Option[Pc] =
+    Option.when(RecoverRedirectConditionalPrefix || bpuParameters.scParameters.EnableScTrace)(Pc())
   val ghr:       UInt                 = UInt(GhrHistoryLength.W)
   val bw:        UInt                 = UInt(BWHistoryLength.W)
   val imli:      UInt                 = UInt(ImliHistoryLength.W)
@@ -71,6 +73,50 @@ class CommonHRRedirect(implicit p: Parameters) extends CommonHRBundle {
   val attribute: BranchAttribute = new BranchAttribute
   val target:    Pc              = Pc()
   val meta:      CommonHRMeta    = new CommonHRMeta
+  val debug_scIdentity: Option[CommonHRTraceIdentity] =
+    Option.when(bpuParameters.scParameters.EnableScTrace)(new CommonHRTraceIdentity)
+}
+
+/** Exact FTQ identity, separate from the end-halfword PC used by BPU recovery. */
+class CommonHRTraceIdentity(implicit p: Parameters) extends CommonHRBundle {
+  val predictionId: UInt = UInt(64.W)
+  val startPc: UInt = UInt(VAddrBits.W)
+  val rootPc: UInt = UInt(VAddrBits.W)
+  val fromIfu: UInt = UInt(1.W)
+  val isRvc: UInt = UInt(1.W)
+}
+
+class CommonHRRecoveryTrace(implicit p: Parameters) extends CommonHRBundle {
+  val predictionId: UInt = UInt(64.W)
+  val startPc: UInt = UInt(VAddrBits.W)
+  val metadataStartPc: UInt = UInt(VAddrBits.W)
+  val rootPc: UInt = UInt(VAddrBits.W)
+  val cfiEndPc: UInt = UInt(VAddrBits.W)
+  val fromIfu: UInt = UInt(1.W)
+  val isRvc: UInt = UInt(1.W)
+  // NumInsts is a sentinel after all saved slots, for a later non-control redirect.
+  val position: UInt = UInt((CfiPositionWidth + 1).W)
+  val canonicalPosition: UInt = UInt(CfiPositionWidth.W)
+  val metadataPosition: UInt = UInt((CfiPositionWidth + 1).W)
+  val taken: UInt = UInt(1.W)
+  val conditional: UInt = UInt(1.W)
+  val backward: UInt = UInt(1.W)
+  val prefixEnabled: UInt = UInt(1.W)
+  val hitMask: UInt = UInt(NumBtbResultEntries.W)
+  val positions: Vec[UInt] = Vec(NumBtbResultEntries, UInt(CfiPositionWidth.W))
+  val numLess: UInt = UInt(log2Ceil(NumBtbResultEntries + 1).W)
+  val canonicalNumLess: UInt = UInt(log2Ceil(NumBtbResultEntries + 1).W)
+  val metadataNumLess: UInt = UInt(log2Ceil(NumBtbResultEntries + 1).W)
+  val legacyNumLess: UInt = UInt(log2Ceil(NumBtbResultEntries + 1).W)
+  val numHit: UInt = UInt(log2Ceil(NumBtbResultEntries + 1).W)
+  val actualShift: UInt = UInt(log2Ceil(NumBtbResultEntries + 2).W)
+  val prefixShift: UInt = UInt(log2Ceil(NumBtbResultEntries + 2).W)
+  val beforeGhr: UInt = UInt(GhrHistoryLength.W)
+  val beforeBw: UInt = UInt(BWHistoryLength.W)
+  val afterGhr: UInt = UInt(GhrHistoryLength.W)
+  val afterBw: UInt = UInt(BWHistoryLength.W)
+  val legacyGhr: UInt = UInt(GhrHistoryLength.W)
+  val legacyBw: UInt = UInt(BWHistoryLength.W)
 }
 
 class HistPtr(entries: Int) extends CircularQueuePtr[HistPtr](entries) {

@@ -60,6 +60,7 @@ class BranchUnit(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg) {
       redirect.bits.robIdx := io.in.bits.ctrl.robIdx
       redirect.bits.ftqIdx := io.in.bits.ctrl.ftqIdx.get
       redirect.bits.ftqOffset := io.in.bits.ctrl.ftqOffset.get
+      redirect.bits.isRVC := io.in.bits.ctrl.isRVC.get
       redirect.bits.fullTarget := addModule.io.target
       redirect.bits.isMisPred := isMisPred
       redirect.bits.taken := dataModule.io.taken
@@ -80,5 +81,6 @@ class BranchUnit(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg) {
   io.toFrontendBJUResolve.get.bits.attribute.branchType := BranchAttribute.BranchType.Conditional
   io.toFrontendBJUResolve.get.bits.attribute.rasAction := 0.U
   io.toFrontendBJUResolve.get.bits.debug_isRVC.foreach(_ := io.in.bits.ctrl.isRVC.get)
+  io.toFrontendBJUResolve.get.bits.debug_scSeqNum.foreach(_ := io.in.bits.debug_seqNum.get.seqNum)
   connect0LatencyCtrlSingal
 }

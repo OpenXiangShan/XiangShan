@@ -1806,6 +1806,25 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   XSPerfAccumulate("commitInstrLoad", ifCommit(PopCount(commitLoadValid)))
   val commitIsBranch = deqPtrVec.map(ptr => FuType.isBrh(debug_microOp(ptr.value)(0).fuType))
   val commitBranchValid = commitSlotValid.zip(commitSlotInfo).map { case (v, uop) => v && FuType.isBrh(uop.fuType) }
+  if (p(XSCoreParamsKey).frontendParameters.bpuParameters.scParameters.EnableScTrace) {
+    class ScCommitTrace extends Bundle {
+      val branchOrdinal = UInt(64.W)
+      val seqNum = UInt(64.W)
+      val pc = UInt(VAddrBits.W)
+    }
+    val committedBranches = RegInit(0.U(64.W))
+    val valid = commitBranchValid.map(_ && isCommit)
+    committedBranches := committedBranches + PopCount(valid)
+    commitDebugUop.zipWithIndex.foreach { case (uop, slot) =>
+      val trace = Wire(new ScCommitTrace)
+      trace.branchOrdinal := committedBranches + (if (slot == 0) 0.U else PopCount(valid.take(slot))) + 1.U
+      trace.seqNum := debugMeta(uop).debug_seqNum.seqNum
+      trace.pc := debugMeta(uop).pc
+      ChiselDB.createTable(s"ScCommitTrace_${slot}", new ScCommitTrace, basicDB = true).log(
+        data = trace, en = valid(slot), clock = clock, reset = reset
+      )
+    }
+  }
   XSPerfAccumulate("commitInstrBranch", ifCommit(PopCount(commitBranchValid)))
   val commitIsStore = deqPtrVec.map(ptr => debug_microOp(ptr.value)(0).commitType === CommitType.STORE)
   val commitStoreValid = commitSlotValid.zip(commitSlotInfo).map { case (v, uop) => v && uop.commitType === CommitType.STORE }

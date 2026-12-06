@@ -222,6 +222,11 @@ ifeq ($(WITH_CHISELDB),1)
 override SIM_ARGS += --with-chiseldb
 endif
 
+# enable every declared ChiselDB table
+ifeq ($(WITH_ALLDB),1)
+override SIM_ARGS += --with-all-db
+endif
+
 # run emu with chisel-db
 ifeq ($(WITH_ROLLINGDB),1)
 override SIM_ARGS += --with-rollingdb

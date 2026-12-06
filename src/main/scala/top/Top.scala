@@ -657,7 +657,7 @@ object TopMain extends App {
   val enableChiselDB = config(DebugOptionsKey).EnableChiselDB
   val enableConstantin = config(DebugOptionsKey).EnableConstantin
   Constantin.init(enableConstantin && !envInFPGA)
-  ChiselDB.init(enableChiselDB && !envInFPGA)
+  ChiselDB.init(enableChiselDB && !envInFPGA, config(DebugOptionsKey).EnableAllDB)
 
   val topPrefix = config(SoCParamsKey).XSTopPrefix
   if (config(SoCParamsKey).UseXSNoCDiffTop) {

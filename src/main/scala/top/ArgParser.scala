@@ -48,6 +48,7 @@ object ArgParser {
       |--full-basicdiff
       |--enable-log
       |--with-chiseldb
+      |--with-all-db
       |--with-rollingdb
       |--disable-perf
       |--disable-alwaysdb
@@ -121,6 +122,10 @@ object ArgParser {
         case "--with-chiseldb" :: tail =>
           nextOption(config.alter((site, here, up) => {
             case DebugOptionsKey => up(DebugOptionsKey).copy(EnableChiselDB = true)
+          }), tail)
+        case "--with-all-db" :: tail =>
+          nextOption(config.alter((site, here, up) => {
+            case DebugOptionsKey => up(DebugOptionsKey).copy(EnableChiselDB = true, EnableAllDB = true)
           }), tail)
         case "--with-rollingdb" :: tail =>
           nextOption(config.alter((site, here, up) => {

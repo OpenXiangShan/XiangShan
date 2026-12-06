@@ -24,7 +24,8 @@ import utility._
 import utils._
 import xiangshan._
 import xiangshan.backend.Bundles._
-import xiangshan.backend.ctrlblock.{DebugLSIO, DebugLsInfoBundle, LsTopdownInfo, MemCtrl, RedirectGenerator}
+import xiangshan.backend.ctrlblock.{DebugLSIO, DebugLsInfoBundle, LoadReplayRedirectPc, LsTopdownInfo, MemCtrl,
+  RedirectGenerator, ScLoadReplayRedirectTrace}
 import xiangshan.backend.datapath.DataConfig.{FpData, IntData, V0Data, VAddrData, VecData, VlData}
 import xiangshan.backend.decode.FusionDecoder
 import xiangshan.backend.dispatch._
@@ -392,9 +393,11 @@ class CtrlBlockImp(
     val nextPcOffset = memViolation.bits.getNextPcOffset()
     loadRedirectPcOffset := Mux(memViolation.bits.flushItself(), thisPcOffset, nextPcOffset)
   }
-  val loadRedirectStartPcRead = pcMem.io.rdata(pcMemRdIndexes("redirect").head).toUInt + loadRedirectPcOffset
-  redirectGen.io.loadReplay.bits.pc := loadRedirectStartPcRead
-  redirectGen.io.loadReplay.bits.target := loadRedirectStartPcRead // not typo, target is the same as pc for loadReplay
+  val (loadRedirectStartPc, loadRedirectTargetPc) = LoadReplayRedirectPc(
+    pcMem.io.rdata(pcMemRdIndexes("redirect").head).toUInt, loadRedirectPcOffset
+  )
+  redirectGen.io.loadReplay.bits.pc := loadRedirectStartPc
+  redirectGen.io.loadReplay.bits.target := loadRedirectTargetPc
 
   redirectGen.io.robFlush := s1_robFlushRedirect
   redirectGen.io.robFlush.bits.isFromLoad := false.B
@@ -421,6 +424,28 @@ class CtrlBlockImp(
 
   io.frontend.toFtq.redirect.valid := s5_flushFromRobValid || s3_redirectGen.valid
   io.frontend.toFtq.redirect.bits := Mux(s5_flushFromRobValid, frontendFlushBits, s3_redirectGen.bits)
+
+  if (p(XSCoreParamsKey).frontendParameters.bpuParameters.scParameters.EnableScTrace) {
+    val replay = s3_redirectGen.bits
+    val previousAheadValid = RegNext(
+      io.frontend.toFtq.ftqIdxAhead.valid && !io.frontend.toFtq.redirect.valid, false.B)
+    val previousAheadPtr = RegNext(io.frontend.toFtq.ftqIdxAhead.bits)
+    val trace = Wire(new ScLoadReplayRedirectTrace)
+    trace.ftqValue := replay.ftqIdx.value
+    trace.ftqFlag := replay.ftqIdx.flag.asUInt
+    trace.ftqOffset := replay.ftqOffset
+    trace.isRvc := replay.isRVC.asUInt
+    trace.flushSelf := replay.flushItself().asUInt
+    trace.frontendDelay := !(previousAheadValid && previousAheadPtr === replay.ftqIdx)
+    trace.pc := replay.pc(VAddrBits - 1, 0)
+    trace.targetPc := replay.target(VAddrBits - 1, 0)
+    trace.rootPc := Mux(replay.flushItself(), replay.target,
+      replay.target - Mux(replay.isRVC, 2.U, 4.U))(VAddrBits - 1, 0)
+    trace.reconstructedPc := (replay.pc + SignExt(replay.getPcOffset(), GuardedVAddrBits))(VAddrBits - 1, 0)
+    val table = ChiselDB.createTable("ScLoadReplayRedirectTrace", new ScLoadReplayRedirectTrace, true)
+    table.log(data = trace, en = s3_redirectGen.valid && !s5_flushFromRobValid && replay.isFromLoad,
+      clock = clock, reset = reset)
+  }
 
   // jmp/brh, sel oldest first
   io.frontend.toFtq.ftqIdxAhead.valid := oldestExuRedirect.valid && !s1_robFlushRedirect.valid && !s4_flushFromRobValidAhead

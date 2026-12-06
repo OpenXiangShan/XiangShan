@@ -22,6 +22,22 @@ import xiangshan.frontend.bpu.HalfAlignHelper
 
 trait Helpers extends HasCommonHRParameters with HalfAlignHelper {
 
+  def redirectPosition(redirect: CommonHRRedirect): UInt = {
+    if (RecoverRedirectConditionalPrefix) {
+      historyPosition(redirect.cfiPc, redirect.meta.predictionStartPc.get)
+    } else getAlignedInstOffset(redirect.cfiPc)
+  }
+
+  // Saved hit positions belong to the prediction's aligned block. A later
+  // exception/replay can redirect beyond that block: count every earlier hit
+  // instead of wrapping its position back into the saved window.
+  def historyPosition(cfiPc: PrunedAddr, startPc: PrunedAddr): UInt = {
+    val alignedStart = getAlignedPc(startPc)
+    val offset = (cfiPc.toUInt - alignedStart.toUInt) >> instOffsetBits
+    Mux(cfiPc.toUInt < alignedStart.toUInt, 0.U,
+      Mux(offset >= FetchBlockInstNum.U, FetchBlockInstNum.U, offset))(CfiPositionWidth, 0)
+  }
+
   def getNewHR(
       oldGhr:  UInt,
       numLess: UInt,
@@ -32,6 +48,22 @@ trait Helpers extends HasCommonHRParameters with HalfAlignHelper {
   )(histLen: Int): UInt = {
     val numShift = Mux(taken, numLess, numHit)
     Mux(isCond && taken, Cat(oldGhr << numShift, histBit.getOrElse(taken)), oldGhr << numShift)(histLen - 1, 0)
+  }
+
+  // A redirect ends the executed prefix at its own CFI for either outcome.
+  // The root may be absent from the predicted hit mask, so append its outcome
+  // explicitly when it is conditional, including an actual not-taken zero.
+  def getRedirectHR(
+      old: UInt,
+      numLess: UInt,
+      numHit: UInt,
+      taken: Bool,
+      isCond: Bool,
+      histBit: Option[Bool] = None
+  )(histLen: Int): UInt = {
+    if (RecoverRedirectConditionalPrefix) {
+      Mux(isCond, Cat(old << numLess, histBit.getOrElse(taken)), old << numLess)(histLen - 1, 0)
+    } else getNewHR(old, numLess, numHit, taken, isCond, histBit)(histLen)
   }
 
   def dedupHitPositions(hitMask: Vec[Bool], posVec: Vec[UInt]): Vec[Bool] = {
