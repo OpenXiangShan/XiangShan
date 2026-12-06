@@ -53,6 +53,8 @@ on:
         required: false
         type: choice
         options:
+          - spec06-gcc16-2harts-dual-0.3c
+          - spec06-gcc16-2harts-park-hart1-0.3c
           - spec06-rva23-novec-gcc16-0.3c
           - spec06-rva23-novec-gcc16-1.0c
           - spec06-rv64gcb-xscc-1.0c
@@ -121,6 +123,7 @@ jobs:
         xs_config: ${{ github.event.inputs.xs_config }}
         num_cores: ${{ fromJSON(github.event.inputs.num_cores) }}
         llc: ${{ github.event.inputs.llc }}
+        benchmark_type: ${{ github.event.inputs.benchmark_type }}
         cst_file: ${{ github.event.inputs.cst_file }}
         disable_diff: ${{ fromJSON(github.event.inputs.disable_diff) }}
         enable_db: ${{ fromJSON(github.event.inputs.enable_db) }}

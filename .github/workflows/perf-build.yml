@@ -27,6 +27,11 @@ on:
         required: false
         type: string
         default: OpenLLC
+      benchmark_type:
+        description: Benchmark profile selected by perf-trigger
+        required: false
+        type: string
+        default: ""
       cst_file:
         description: Constantin file path (empty for default init setting)
         required: false
@@ -72,6 +77,8 @@ on:
 jobs:
   build:
     runs-on: perf
+    env:
+      DUAL_HART_PROFILE_ROOT: /nfs/home/zhengzhongqiang/WorkMemblockTiming/ci-checkpoint-profiles/spec06-gcc16-2harts-0.3c-20261206
     timeout-minutes: 7200
     name: Build EMU for Performance Regression
     outputs:
@@ -125,6 +132,15 @@ jobs:
           if [ "${{ inputs.emulator }}" = "gsim" ] && [ "$NUM_CORES" = 2 ]; then
             SPEC_TAG="${SPEC_TAG}-gsim-bolt"
           fi
+          case "${{ inputs.benchmark_type }}" in
+            spec06-gcc16-2harts-dual-0.3c|spec06-gcc16-2harts-park-hart1-0.3c)
+              if [ "$NUM_CORES" != 2 ] || [ "${{ inputs.emulator }}" != "gsim" ]; then
+                echo "The dual/park checkpoint profiles require a two-core GSIM build" >&2
+                exit 1
+              fi
+              SPEC_TAG="${SPEC_TAG}-${{ inputs.benchmark_type }}"
+              ;;
+          esac
           if [[ -n "${{ inputs.cst_file }}" ]]; then
             if [[ ! -f "${{ inputs.cst_file }}" ]]; then
               echo "Error: cst_file does not exist: ${{ inputs.cst_file }}"
@@ -146,6 +162,22 @@ jobs:
 
       - name: Initialize submodules
         run: make init-force
+
+      - name: Check dual-hart checkpoint intent
+        if: inputs.benchmark_type == 'spec06-gcc16-2harts-dual-0.3c' || inputs.benchmark_type == 'spec06-gcc16-2harts-park-hart1-0.3c'
+        run: |
+          set -euo pipefail
+          case "${{ inputs.benchmark_type }}" in
+            spec06-gcc16-2harts-dual-0.3c) PROFILE=dual ;;
+            spec06-gcc16-2harts-park-hart1-0.3c) PROFILE=park-hart1 ;;
+          esac
+          CORE_CONTRACT_CHECK="${CORE_CONTRACT_CHECK:-/nfs/home/zhengzhongqiang/.codex/skills/xiangshan/xiangshan-run/xiangshan-core-contract-check/scripts/check_core_contract.py}"
+          python3 "$CORE_CONTRACT_CHECK" --stage intent --spec-dir "$SPEC_DIR" \
+            --nemu-so "$GITHUB_WORKSPACE/ready-to-run/riscv64-nemu-interpreter-dual-so" \
+            --nemu-capability multi-core --expected-cores 2 --expected-case-count 143 \
+            --checkpoint-home "$DUAL_HART_PROFILE_ROOT/$PROFILE/checkpoint" \
+            --checkpoint-json "$DUAL_HART_PROFILE_ROOT/$PROFILE/checkpoints_cov0.3.json" \
+            --profile-registry "$DUAL_HART_PROFILE_ROOT/$PROFILE/profile-registry.json"
 
       - name: Clean Up
         run: |

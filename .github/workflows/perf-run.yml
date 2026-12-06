@@ -93,6 +93,8 @@ on:
 jobs:
   run:
     runs-on: perf
+    env:
+      DUAL_HART_PROFILE_ROOT: /nfs/home/zhengzhongqiang/WorkMemblockTiming/ci-checkpoint-profiles/spec06-gcc16-2harts-0.3c-20261206
     timeout-minutes: 7200
     name: Run checkpoints and report
     outputs:
@@ -123,6 +125,12 @@ jobs:
 
           # set CKPT_HOME
           case "${{ inputs.benchmark_type }}" in
+            spec06-gcc16-2harts-dual-0.3c)
+              echo "CKPT_HOME=$DUAL_HART_PROFILE_ROOT/dual/checkpoint" >> "$GITHUB_ENV"
+              ;;
+            spec06-gcc16-2harts-park-hart1-0.3c)
+              echo "CKPT_HOME=$DUAL_HART_PROFILE_ROOT/park-hart1/checkpoint" >> "$GITHUB_ENV"
+              ;;
             spec06-rva23-novec-gcc16*)
               echo "CKPT_HOME=/nfs/home/share/checkpoints_profiles/spec06_gcc16_rva23_novec_260820/checkpoint" >> $GITHUB_ENV
               ;;
@@ -145,6 +153,12 @@ jobs:
 
           # set CKPT_JSON_PATH
           case "${{ inputs.benchmark_type }}" in
+            spec06-gcc16-2harts-dual-0.3c)
+              echo "CKPT_JSON_PATH=$DUAL_HART_PROFILE_ROOT/dual/checkpoints_cov0.3.json" >> "$GITHUB_ENV"
+              ;;
+            spec06-gcc16-2harts-park-hart1-0.3c)
+              echo "CKPT_JSON_PATH=$DUAL_HART_PROFILE_ROOT/park-hart1/checkpoints_cov0.3.json" >> "$GITHUB_ENV"
+              ;;
             spec06-rva23-novec-gcc16-0.3c)
               echo "CKPT_JSON_PATH=/nfs/home/share/checkpoints_profiles/spec06_gcc16_rva23_novec_260820/json/checkpoints_cov0.3.json" >> $GITHUB_ENV
               ;;
@@ -239,6 +253,22 @@ jobs:
                   raise SystemExit(f"Published artifact changed after validation: {filename}")
           print("PASS: validated dual-core GSIM and NEMU artifacts")
           PYCODE
+
+      - name: Check dual-hart checkpoint run contract
+        if: inputs.benchmark_type == 'spec06-gcc16-2harts-dual-0.3c' || inputs.benchmark_type == 'spec06-gcc16-2harts-park-hart1-0.3c'
+        run: |
+          set -euo pipefail
+          if [ "${{ inputs.num_cores }}" != 2 ] || [ "${{ inputs.emulator }}" != "gsim" ]; then
+            echo "The dual/park checkpoint profiles require a two-core GSIM build" >&2
+            exit 1
+          fi
+          CORE_CONTRACT_CHECK="${CORE_CONTRACT_CHECK:-/nfs/home/zhengzhongqiang/.codex/skills/xiangshan/xiangshan-run/xiangshan-core-contract-check/scripts/check_core_contract.py}"
+          python3 "$CORE_CONTRACT_CHECK" --stage pre-run --spec-dir "$SPEC_DIR" \
+            --manifest "$SPEC_DIR/build-validation.json" --emu "$SPEC_DIR/emu-gsim" \
+            --nemu-so "$SPEC_DIR/riscv64-nemu-interpreter-so" \
+            --expected-cores 2 --expected-case-count 143 \
+            --checkpoint-home "$CKPT_HOME" --checkpoint-json "$CKPT_JSON_PATH" \
+            --profile-registry "$CKPT_HOME/../profile-registry.json"
 
       - name: Run SPEC CPU checkpoints
         run: |
