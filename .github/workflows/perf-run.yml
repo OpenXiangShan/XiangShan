@@ -8,6 +8,16 @@ on:
         description: Shared directory returned by perf-build
         required: true
         type: string
+      llc:
+        description: L3 cache implementation returned by perf-build
+        required: false
+        type: string
+        default: OpenLLC
+      num_cores:
+        description: Core count returned by perf-build
+        required: false
+        type: number
+        default: 1
       emulator:
         description: Emulator built by perf-build
         required: false
@@ -194,6 +204,41 @@ jobs:
             echo "Error: NEMU library not found in ${SPEC_DIR}"
             exit 1
           fi
+
+      - name: Validate dual-core GSIM artifacts
+        if: inputs.emulator == 'gsim' && inputs.num_cores == 2
+        run: |
+          set -euo pipefail
+          python3 - "$SPEC_DIR" "${{ inputs.llc }}" <<'PYCODE'
+          import hashlib
+          import json
+          from pathlib import Path
+          import sys
+          spec = Path(sys.argv[1])
+          report = json.loads((spec / "build-validation.json").read_text())
+          if (report.get("status") != "static_validated" or
+                  report.get("emulator") != "gsim" or report.get("num_cores") != 2):
+              raise SystemExit("Missing passing dual-core GSIM build validation")
+          if report.get("llc") != sys.argv[2]:
+              raise SystemExit("Validated L3 implementation does not match the run request")
+          pgo = report.get("pgo_validation", {})
+          if (pgo.get("status") != "passed" or pgo.get("method") != "BOLT" or
+                  pgo.get("emu_sha256") != report.get("emu_sha256") or
+                  pgo.get("active_harts") != [0, 1]):
+              raise SystemExit("Missing passing per-hart BOLT validation")
+          nemu = report.get("nemu", {})
+          if nemu.get("capability") != "multi-core":
+              raise SystemExit("Missing multi-core NEMU validation")
+          for filename, expected in (("emu-gsim", report.get("emu_sha256")),
+                                     ("riscv64-nemu-interpreter-so", nemu.get("sha256"))):
+              digest = hashlib.sha256()
+              with (spec / filename).open("rb") as stream:
+                  for block in iter(lambda: stream.read(1024 * 1024), b""):
+                      digest.update(block)
+              if digest.hexdigest() != expected:
+                  raise SystemExit(f"Published artifact changed after validation: {filename}")
+          print("PASS: validated dual-core GSIM and NEMU artifacts")
+          PYCODE
 
       - name: Run SPEC CPU checkpoints
         run: |

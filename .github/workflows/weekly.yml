@@ -25,6 +25,8 @@ jobs:
     uses: ./.github/workflows/perf-run.yml
     with:
       spec_dir: ${{ needs.build.outputs.SPEC_DIR }}
+      num_cores: ${{ fromJSON(needs.build.outputs.NUM_CORES) }}
+      llc: ${{ needs.build.outputs.LLC }}
       benchmark_type: spec06-rva23-novec-gcc16-1.0c
       servers: all
 
@@ -34,6 +36,8 @@ jobs:
     uses: ./.github/workflows/perf-run.yml
     with:
       spec_dir: ${{ needs.build.outputs.SPEC_DIR }}
+      num_cores: ${{ fromJSON(needs.build.outputs.NUM_CORES) }}
+      llc: ${{ needs.build.outputs.LLC }}
       benchmark_type: spec06-rv64gcb-xscc-1.0c
       artifact_name: score-xscc
       servers: all
@@ -44,6 +48,8 @@ jobs:
     uses: ./.github/workflows/perf-run.yml
     with:
       spec_dir: ${{ needs.build.outputs.SPEC_DIR }}
+      num_cores: ${{ fromJSON(needs.build.outputs.NUM_CORES) }}
+      llc: ${{ needs.build.outputs.LLC }}
       benchmark_type: spec17-rva23-novec-gcc16-1.0c
       artifact_name: score-spec17
       servers: all
