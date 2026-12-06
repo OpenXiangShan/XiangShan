@@ -1,6 +1,6 @@
 name: Performance Regression Trigger
 
-run-name: "${{ github.event.inputs.note }} - ${{ github.event.inputs.test_branch }} - ${{ github.event.inputs.benchmark_type }} - ${{ github.event.inputs.xs_config }}"
+run-name: "${{ github.event.inputs.note }} - ${{ github.event.inputs.test_branch }} - ${{ github.event.inputs.benchmark_type }} - ${{ github.event.inputs.xs_config }} - ${{ github.event.inputs.num_cores }}c - ${{ github.event.inputs.llc }}"
 
 on:
   workflow_dispatch:
@@ -32,6 +32,22 @@ on:
           - BackendV2Config
           - KunminghuV2Config
         default: DefaultConfig
+      num_cores:
+        description: Number of simulated cores
+        required: false
+        type: choice
+        options:
+          - "1"
+          - "2"
+        default: "1"
+      llc:
+        description: L3 cache implementation
+        required: false
+        type: choice
+        options:
+          - OpenLLC
+          - ZhuJiang
+        default: OpenLLC
       benchmark_type:
         description: Benchmark type
         required: false
@@ -103,6 +119,8 @@ jobs:
         test_branch: ${{ github.event.inputs.test_branch }}
         emulator: ${{ github.event.inputs.emulator }}
         xs_config: ${{ github.event.inputs.xs_config }}
+        num_cores: ${{ fromJSON(github.event.inputs.num_cores) }}
+        llc: ${{ github.event.inputs.llc }}
         cst_file: ${{ github.event.inputs.cst_file }}
         disable_diff: ${{ fromJSON(github.event.inputs.disable_diff) }}
         enable_db: ${{ fromJSON(github.event.inputs.enable_db) }}
@@ -113,6 +131,8 @@ jobs:
     uses: ./.github/workflows/perf-run.yml
     with:
         spec_dir: ${{ needs.build.outputs.SPEC_DIR }}
+        num_cores: ${{ fromJSON(needs.build.outputs.NUM_CORES) }}
+        llc: ${{ needs.build.outputs.LLC }}
         emulator: ${{ github.event.inputs.emulator }}
         benchmark_type: ${{ github.event.inputs.benchmark_type }}
         benchmarks: ${{ github.event.inputs.benchmarks }}

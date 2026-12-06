@@ -17,6 +17,16 @@ on:
         required: false
         type: string
         default: DefaultConfig
+      num_cores:
+        description: Number of simulated cores (1 or 2)
+        required: false
+        type: number
+        default: 1
+      llc:
+        description: L3 cache implementation (OpenLLC or ZhuJiang)
+        required: false
+        type: string
+        default: OpenLLC
       cst_file:
         description: Constantin file path (empty for default init setting)
         required: false
@@ -49,6 +59,12 @@ on:
       SPEC_DIR:
         description: Shared directory containing the emulator and reports
         value: ${{ jobs.build.outputs.SPEC_DIR }}
+      LLC:
+        description: L3 cache implementation selected for this build
+        value: ${{ jobs.build.outputs.LLC }}
+      NUM_CORES:
+        description: Core count selected for this build
+        value: ${{ jobs.build.outputs.NUM_CORES }}
       CST_FILE:
         description: Shared Constantin file path, if supplied
         value: ${{ jobs.build.outputs.CST_FILE }}
@@ -64,6 +80,8 @@ jobs:
       DATE: ${{ steps.set_env.outputs.DATE }}
       SPEC_DIR: ${{ steps.set_env.outputs.SPEC_DIR }}
       CST_FILE: ${{ steps.build.outputs.CST_FILE }}
+      NUM_CORES: ${{ steps.set_env.outputs.NUM_CORES }}
+      LLC: ${{ steps.set_env.outputs.LLC }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -82,7 +100,31 @@ jobs:
           echo "SHORT_SHA=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
           echo "DATE=${DATE}" >> "$GITHUB_OUTPUT"
 
-          SPEC_TAG="-${{ inputs.xs_config }}"
+          set -euo pipefail
+          NUM_CORES="${{ inputs.num_cores }}"
+          case "$NUM_CORES" in
+            1|2) ;;
+            *)
+              echo "Unsupported core count: $NUM_CORES (expected 1 or 2)" >&2
+              exit 1
+              ;;
+          esac
+          LLC="${{ inputs.llc }}"
+          case "$LLC" in
+            OpenLLC|ZhuJiang) ;;
+            *)
+              echo "Unsupported LLC: $LLC" >&2
+              exit 1
+              ;;
+          esac
+          echo "NUM_CORES=$NUM_CORES" >> "$GITHUB_ENV"
+          echo "NUM_CORES=$NUM_CORES" >> "$GITHUB_OUTPUT"
+          echo "LLC=$LLC" >> "$GITHUB_ENV"
+          echo "LLC=$LLC" >> "$GITHUB_OUTPUT"
+          SPEC_TAG="-${{ inputs.xs_config }}-${NUM_CORES}c-${LLC}"
+          if [ "${{ inputs.emulator }}" = "gsim" ] && [ "$NUM_CORES" = 2 ]; then
+            SPEC_TAG="${SPEC_TAG}-gsim-bolt"
+          fi
           if [[ -n "${{ inputs.cst_file }}" ]]; then
             if [[ ! -f "${{ inputs.cst_file }}" ]]; then
               echo "Error: cst_file does not exist: ${{ inputs.cst_file }}"
@@ -111,24 +153,88 @@ jobs:
 
       - name: Build EMU & stage files
         id: build
+        env:
+          WITH_ROLLINGDB: ${{ inputs.enable_rolling && '1' || '0' }}
         run: |
-          if [ ! -e "$SPEC_DIR/emu-${{ inputs.emulator }}" ]; then
-            python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --build \
-              --config "${{ inputs.xs_config }}" \
-              --dramsim3 /nfs/home/share/ci-workloads/DRAMsim3 --with-dramsim3 \
-              --threads $([ "${{ inputs.emulator }}" = "gsim" ] && echo 1 || echo 8) \
-              --pgo $GITHUB_WORKSPACE/ready-to-run/coremark-2-iteration.bin \
-              --llvm-profdata llvm-profdata --trace-fst \
-              --emulator ${{ inputs.emulator }} \
-              ${{ inputs.enable_db && '--enable-db' || '' }} \
-              ${{ inputs.enable_rolling && '--enable-rolling' || '' }} \
-              $CST_COMPILE_OPT
-            mkdir -p $SPEC_DIR
-            cp $GITHUB_WORKSPACE/build/emu "$SPEC_DIR/emu-${{ inputs.emulator }}"
-          fi
-
-          if [ ! -e "$SPEC_DIR/riscv64-nemu-interpreter-so" ]; then
-            cp $GITHUB_WORKSPACE/ready-to-run/riscv64-nemu-interpreter-so $SPEC_DIR/riscv64-nemu-interpreter-so
+          set -euo pipefail
+          if [ "${{ inputs.emulator }}" = "gsim" ] && [ "$NUM_CORES" = 2 ]; then
+            GSIM_BUILD_EMU_SCRIPT="${GSIM_BUILD_EMU_SCRIPT:-/nfs/home/zhengzhongqiang/.codex/skills/xiangshan/xiangshan-run/xiangshan-build-emu/scripts/generate_build_emu_shell.py}"
+            test -r "$GSIM_BUILD_EMU_SCRIPT"
+            GSIM_BIN="${GSIM_BIN:-/nfs/home/zhengzhongqiang/WorkL3Prefetch/xs-env_v3_zj/spec-results/gsim-reset-perf-full-dual-20261123/tool/bin/gsim}"
+            if [ ! -x "$GSIM_BIN" ]; then
+              echo "Required optimized GSIM is not executable: $GSIM_BIN" >&2
+              exit 1
+            fi
+            echo "Optimized GSIM: $GSIM_BIN"
+            sha256sum "$GSIM_BIN"
+            mkdir -p "$SPEC_DIR"
+            command -v perf
+            PERF_PROBE_DIR=$(mktemp -d "$SPEC_DIR/perf-probe.XXXXXX")
+            if ! perf record -j any,u -o "$PERF_PROBE_DIR/perf.data" -- true \
+                >"$PERF_PROBE_DIR/stdout.log" 2>"$PERF_PROBE_DIR/stderr.log" || \
+                [ ! -s "$PERF_PROBE_DIR/perf.data" ]; then
+              cat "$PERF_PROBE_DIR/stderr.log" >&2
+              echo "Linux perf sampling is required for per-hart BOLT training" >&2
+              exit 1
+            fi
+            BUILD_ARGS=(
+              --xiangshan-dir "$GITHUB_WORKSPACE"
+              --spec-dir "$SPEC_DIR"
+              --config "${{ inputs.xs_config }}"
+              --build-entrypoint native
+              --emulator gsim
+              --gsim-bin "$GSIM_BIN"
+              --llc "$LLC"
+              --make-var "NUM_CORES=$NUM_CORES"
+              --make-var PGO_MAX_CYCLE=400000
+              --threads 1
+              --make-threads 200
+              --dramsim3 /nfs/home/share/ci-workloads/DRAMsim3
+              --with-dramsim3
+              --defer-dramsim3-runtime-validation
+              --pgo "$GITHUB_WORKSPACE/ready-to-run/coremark-2-iteration.bin"
+              --pgo-method bolt
+              --pgo-training-jobs "$NUM_CORES"
+              --gsim-reset-chunk 4096
+              --gsim-printf-chunk 64
+              --no-trace-fst
+              --run
+            )
+            if [ -n "$CST_COMPILE_OPT" ]; then
+              BUILD_ARGS+=(--with-constantin --pgo-training-cst "${{ inputs.cst_file }}")
+            else
+              BUILD_ARGS+=(--without-constantin)
+            fi
+            if [ "${{ inputs.enable_db || inputs.enable_rolling }}" = "true" ]; then
+              BUILD_ARGS+=(--with-chiseldb)
+            else
+              BUILD_ARGS+=(--without-chiseldb)
+            fi
+            python3 "$GSIM_BUILD_EMU_SCRIPT" "${BUILD_ARGS[@]}"
+          else
+            if [ ! -e "$SPEC_DIR/emu-${{ inputs.emulator }}" ]; then
+              python3 "$GITHUB_WORKSPACE/scripts/xiangshan.py" --build \
+                --config "${{ inputs.xs_config }}" \
+                --num-cores "$NUM_CORES" --llc "$LLC" \
+                --dramsim3 /nfs/home/share/ci-workloads/DRAMsim3 --with-dramsim3 \
+                --threads $([ "${{ inputs.emulator }}" = "gsim" ] && echo 1 || echo 8) \
+                --pgo "$GITHUB_WORKSPACE/ready-to-run/coremark-2-iteration.bin" \
+                --llvm-profdata llvm-profdata --trace-fst \
+                --emulator "${{ inputs.emulator }}" \
+                ${{ inputs.enable_db && '--enable-db' || '' }} \
+                ${{ inputs.enable_rolling && '--enable-rolling' || '' }} \
+                $CST_COMPILE_OPT
+              mkdir -p "$SPEC_DIR"
+              cp "$GITHUB_WORKSPACE/build/emu" "$SPEC_DIR/emu-${{ inputs.emulator }}"
+            fi
+            if [ ! -e "$SPEC_DIR/riscv64-nemu-interpreter-so" ]; then
+              if [ "$NUM_CORES" -gt 1 ]; then
+                NEMU_SO=riscv64-nemu-interpreter-dual-so
+              else
+                NEMU_SO=riscv64-nemu-interpreter-so
+              fi
+              cp "$GITHUB_WORKSPACE/ready-to-run/$NEMU_SO" "$SPEC_DIR/riscv64-nemu-interpreter-so"
+            fi
           fi
 
           if [[ -n "${{ inputs.cst_file }}" ]]; then
