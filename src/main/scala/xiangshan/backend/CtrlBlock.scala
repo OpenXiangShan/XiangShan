@@ -24,7 +24,8 @@ import utility._
 import utils._
 import xiangshan._
 import xiangshan.backend.Bundles._
-import xiangshan.backend.ctrlblock.{DebugLSIO, DebugLsInfoBundle, LsTopdownInfo, MemCtrl, RedirectGenerator}
+import xiangshan.backend.ctrlblock.{DebugLSIO, DebugLsInfoBundle, LoadReplayRedirectPc, LsTopdownInfo, MemCtrl,
+  RedirectGenerator}
 import xiangshan.backend.datapath.DataConfig.{FpData, IntData, V0Data, VAddrData, VecData, VlData}
 import xiangshan.backend.decode.FusionDecoder
 import xiangshan.backend.dispatch._
@@ -392,9 +393,11 @@ class CtrlBlockImp(
     val nextPcOffset = memViolation.bits.getNextPcOffset()
     loadRedirectPcOffset := Mux(memViolation.bits.flushItself(), thisPcOffset, nextPcOffset)
   }
-  val loadRedirectStartPcRead = pcMem.io.rdata(pcMemRdIndexes("redirect").head).toUInt + loadRedirectPcOffset
-  redirectGen.io.loadReplay.bits.pc := loadRedirectStartPcRead
-  redirectGen.io.loadReplay.bits.target := loadRedirectStartPcRead // not typo, target is the same as pc for loadReplay
+  val (loadRedirectStartPc, loadRedirectTargetPc) = LoadReplayRedirectPc(
+    pcMem.io.rdata(pcMemRdIndexes("redirect").head).toUInt, loadRedirectPcOffset
+  )
+  redirectGen.io.loadReplay.bits.pc := loadRedirectStartPc
+  redirectGen.io.loadReplay.bits.target := loadRedirectTargetPc
 
   redirectGen.io.robFlush := s1_robFlushRedirect
   redirectGen.io.robFlush.bits.isFromLoad := false.B

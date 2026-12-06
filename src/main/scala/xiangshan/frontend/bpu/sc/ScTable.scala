@@ -51,6 +51,10 @@ class ScTable(
 
   def numRows: Int = numSets
 
+  // Permit isolated test elaborations without reusing a cached SRAM Definition
+  // from another Chisel circuit. Production macro names retain their suffix.
+  protected def sramSuffix: String = "bpu_sc"
+
   private val sram = Seq.fill(NumBanks)(
     Module(new SRAMTemplate(
       new ScEntry(),
@@ -61,7 +65,7 @@ class ScTable(
       withClockGate = true,
       hasMbist = hasMbist,
       hasSramCtl = hasSramCtl,
-      suffix = Option("bpu_sc")
+      suffix = Option(sramSuffix)
     ))
   )
 
@@ -72,7 +76,10 @@ class ScTable(
       numPorts = 1,
       numWays = numWays,
       hasWayMask = true,
-      nameSuffix = s"sc${tableType}${tableIdx}_${bankIdx}"
+      nameSuffix = s"sc${tableType}${tableIdx}_${bankIdx}",
+      numLookupPorts = 2,
+      reuseDrainedEntry = ReuseDrainedWriteBufferEntry,
+      forwardDrainedEntry = ForwardDrainedWriteBufferEntry
     ))
   )
 
@@ -88,12 +95,33 @@ class ScTable(
   io.sramResetDone := sram.map(_.io.resetDone).reduce(_ && _)
 
   private val predictReadBankMaskNext = RegEnable(io.predictReadReq.bits.bankMask, io.predictReadReq.valid)
-  private val predictReadData         = Mux1H(predictReadBankMaskNext, sram.map(_.io.r.resp.data))
-  // Preserve the prediction response across s1 stalls while training reads share the SRAM banks.
-  io.predictReadResp := DataHoldBypass(predictReadData, RegNext(io.predictReadReq.valid, init = false.B))
-
+  private val predictReadSetIdxNext = RegEnable(io.predictReadReq.bits.setIdx, io.predictReadReq.valid)
+  private val predictReadValidNext = RegNext(io.predictReadReq.valid, init = false.B)
   private val trainReadBankMaskNext = RegEnable(io.trainReadReq.bits.bankMask, io.trainReadReq.valid)
-  io.trainReadResp := Mux1H(trainReadBankMaskNext, sram.map(_.io.r.resp.data))
+  private val trainReadSetIdxNext = RegEnable(io.trainReadReq.bits.setIdx, io.trainReadReq.valid)
+  private val trainReadValidNext = RegNext(io.trainReadReq.valid, init = false.B)
+
+  // SRAM writes can wait behind prediction/training reads. Bypass their latest
+  // values rather than training from stale SRAM and overwriting pending updates.
+  writeBuffer.zipWithIndex.foreach { case (buffer, bank) =>
+    buffer.io.lookup.foreach(_.bits := 0.U.asTypeOf(new ScTableSramWriteReq(numRows, numWays)))
+    buffer.io.lookup(0).valid := predictReadValidNext && predictReadBankMaskNext(bank)
+    buffer.io.lookup(0).bits.setIdx := predictReadSetIdxNext
+    buffer.io.lookup(1).valid := trainReadValidNext && trainReadBankMaskNext(bank)
+    buffer.io.lookup(1).bits.setIdx := trainReadSetIdxNext
+  }
+  private def forwardedData(port: Int): Seq[Vec[ScEntry]] = sram.zip(writeBuffer).map { case (bank, buffer) =>
+    val response = buffer.io.lookupResp(port)
+    VecInit(bank.io.r.resp.data.zipWithIndex.map { case (entry, way) =>
+      Mux(response.valid && response.bits.wayMask.get(way),
+        response.bits.wayData.get(way).asTypeOf(new ScEntry), entry)
+    })
+  }
+  private val predictReadData = Mux1H(predictReadBankMaskNext, forwardedData(0))
+  // Preserve the prediction response across s1 stalls while training reads share the SRAM banks.
+  io.predictReadResp := DataHoldBypass(predictReadData, predictReadValidNext)
+
+  io.trainReadResp := Mux1H(trainReadBankMaskNext, forwardedData(1))
 
   // update path table
   private val updateValid    = io.update.valid && io.update.wayMask.reduce(_ || _)
@@ -118,8 +146,8 @@ class ScTable(
       )
   }
 
-  sram.zip(writeBuffer).zipWithIndex.foreach {
-    case ((bank, buffer), i) =>
+  sram.zip(writeBuffer).foreach {
+    case (bank, buffer) =>
       bank.io.w.req.valid            := buffer.io.read.head.valid && !bank.io.r.req.valid
       bank.io.w.req.bits.setIdx      := buffer.io.read.head.bits.setIdx
       bank.io.w.req.bits.waymask.get := buffer.io.read.head.bits.wayMask.get.asUInt

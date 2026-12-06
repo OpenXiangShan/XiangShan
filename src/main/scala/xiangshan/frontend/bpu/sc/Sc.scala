@@ -286,6 +286,19 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
     s2_sumAboveThresholdShift3All(wayIdx)(lowBits)
   })
 
+  private val s2_selectionAboveAll = if (SelectionThresholdScale == 1) {
+    Seq(s2_sumAboveThresholdShift1All, s2_sumAboveThresholdShift2All, s2_sumAboveThresholdShift3All)
+  } else {
+    Seq(4, 5, 6).map(shiftRight =>
+      VecInit(s2_totalPercsumAll.zipWithIndex.map { case (vec, idx) =>
+        VecInit(vec.map(percsum => aboveThreshold(percsum, selectionThreshold(scThreshold(idx).value, shiftRight))))
+      })
+    )
+  }
+  private val s2_selectionAbove = s2_selectionAboveAll.map { all =>
+    VecInit(s2_wayIdx.zip(s2_biasIdxLowBits).map { case (wayIdx, lowBits) => all(wayIdx)(lowBits) })
+  }
+
   require(
     NumBtbResultEntries == s2_mbtbResult.length,
     s"NumBtbResultEntries $NumBtbResultEntries != s2_mbtbResult.length ${s2_mbtbResult.length}"
@@ -294,6 +307,7 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   private val s2_scPred        = VecInit(s2_totalPercsum.map(_ >= 0.S))
   private val s2_thresholds    = VecInit(scThreshold.map(_.value >> 3))
   private val s2_useScPred     = WireInit(VecInit.fill(NumBtbResultEntries)(false.B))
+  private val s2_trainingUseScPred = WireInit(VecInit.fill(NumBtbResultEntries)(false.B))
   private val s2_sumAboveThres = WireInit(VecInit.fill(NumBtbResultEntries)(false.B))
 
   for (i <- 0 until NumBtbResultEntries) {
@@ -312,8 +326,19 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
         (predValid && tageConfLow)  -> s2_sumAboveThresholdShift3(i)
       )
     )
-    s2_useScPred(i)     := conf && io.enable
-    s2_sumAboveThres(i) := Mux(predValid, conf, true.B)
+    val selectionConf = MuxCase(
+      false.B,
+      Seq(
+        (predValid && tageConfHigh) -> s2_selectionAbove(0)(i),
+        (predValid && tageConfMid)  -> s2_selectionAbove(1)(i),
+        (predValid && tageConfLow)  -> s2_selectionAbove(2)(i)
+      )
+    )
+    s2_useScPred(i)     := selectionConf && io.enable
+    s2_trainingUseScPred(i) := conf && io.enable
+    s2_sumAboveThres(i) := Mux(predValid,
+      aboveTrainingThreshold(sum, scThreshold(s2_wayIdx(i)).value, conf), true.B)
+
     dontTouch(tageConfHigh)
     dontTouch(tageConfMid)
     dontTouch(tageConfLow)
@@ -330,6 +355,7 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   io.meta.scPred        := RegEnable(s2_scPred, s2_fire)
   io.meta.tagePredValid := RegEnable(s2_providerValid, s2_fire)
   io.meta.useScPred     := RegEnable(s2_useScPred, s2_fire)
+  io.meta.trainingUseScPred.foreach(_ := RegEnable(s2_trainingUseScPred, s2_fire))
   io.meta.sumAboveThres := RegEnable(s2_sumAboveThres, s2_fire)
 
   io.meta.debug_scPathTakenVec.get   := VecInit(s2_pathPred.map(RegEnable(_, s2_fire))) // for performance counter
@@ -386,12 +412,24 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   }
   private val t0_writeTakenVec =
     VecInit(t0_branches.map(b => b.valid && b.bits.taken && b.bits.attribute.isConditional))
+  private val t0_scCandidateVec = VecInit(t0_branches.zip(t0_branchesScIdxHitVec).map {
+    case (branch, hit) => branch.valid && branch.bits.attribute.isConditional && hit
+  })
+  private val t0_scEligibleVec = VecInit(t0_scCandidateVec.zip(t0_branchesScIdxVec).map {
+    case (candidate, predIdx) => candidate && t0_meta.tagePredValid(predIdx)
+  })
   private val t0_writeValidVec =
-    VecInit(t0_branches.zip(t0_branchesScIdxHitVec).zip(t0_branchesScIdxVec).zip(t0_writeTakenVec).map {
-      case (((b, hit), predIdx), taken) =>
-        b.valid && b.bits.attribute.isConditional && hit && t0_meta.tagePredValid(predIdx) &&
-        (!(t0_meta.useScPred(predIdx) && t0_meta.scPred(predIdx) === taken) || !(t0_meta.useScPred(predIdx) &&
-          t0_meta.tagePredValid(predIdx) && t0_meta.scPred(predIdx) === t0_tagePred(predIdx)))
+    VecInit(t0_branchesScIdxVec.zip(t0_writeTakenVec).zip(t0_scEligibleVec).map {
+      case ((predIdx, taken), eligible) =>
+        trainingReadNeeded(
+          eligible,
+          t0_meta.trainingUseScPred.getOrElse(t0_meta.useScPred)(predIdx),
+          t0_meta.scPred(predIdx),
+          taken,
+          t0_tagePred(predIdx),
+          t0_meta.tagePredValid(predIdx),
+          t0_meta.sumAboveThres(predIdx)
+        )
     })
   private val t0_needWrite    = t0_writeValidVec.reduce(_ || _)
   private val t0_bankConflict = t0_needWrite && s0_fire && t0_bankMask === s0_bankMask

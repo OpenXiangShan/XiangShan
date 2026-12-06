@@ -72,6 +72,10 @@ class ScMeta(implicit p: Parameters) extends ScBundle with HasScParameters {
   val tagePredValid: Vec[Bool] = Vec(NumBtbResultEntries, Bool())
   val useScPred:     Vec[Bool] = Vec(NumBtbResultEntries, Bool())
   val sumAboveThres: Vec[Bool] = Vec(NumBtbResultEntries, Bool())
+  // Retain the original front-end read filter when only selection is scaled.
+  // Normal configurations keep the original metadata shape.
+  val trainingUseScPred: Option[Vec[Bool]] =
+    Option.when(SelectionThresholdScale != 1)(Vec(NumBtbResultEntries, Bool()))
 
   // for debug
   val debug_scPathTakenVec:   Option[Vec[Bool]] = Some(Vec(NumBtbResultEntries, Bool()))

@@ -56,6 +56,8 @@ class CommonHRResolveMeta(implicit p: Parameters) extends CommonHRBundle {
   val imli: UInt = UInt(ImliHistoryLength.W)
 }
 class CommonHRMeta(implicit p: Parameters) extends CommonHRBundle {
+  val predictionStartPc: Option[Pc] =
+    Option.when(RecoverRedirectConditionalPrefix)(Pc())
   val ghr:       UInt                 = UInt(GhrHistoryLength.W)
   val bw:        UInt                 = UInt(BWHistoryLength.W)
   val imli:      UInt                 = UInt(ImliHistoryLength.W)

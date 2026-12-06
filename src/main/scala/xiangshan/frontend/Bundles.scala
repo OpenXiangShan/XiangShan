@@ -137,7 +137,7 @@ class FrontendRedirect(implicit p: Parameters) extends FrontendBundle {
   val isMisPred: Bool = Bool()
   // The early end position may not always be a branch instruction.
   val ftqOffset: UInt            = UInt(FetchBlockInstOffsetWidth.W) // maybe use later
-  val isRVC:     Bool            = Bool()                            // seems unused for now, keep it.
+  val isRVC:     Bool            = Bool()                            // instruction length for redirect PC reconstruction
   val attribute: BranchAttribute = new BranchAttribute
   val target:    UInt            = UInt(GuardedVAddrBits.W)
 }

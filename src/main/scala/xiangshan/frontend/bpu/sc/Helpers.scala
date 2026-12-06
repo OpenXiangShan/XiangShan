@@ -63,6 +63,53 @@ trait Helpers extends HasScParameters with PhrHelper {
   def aboveThreshold(scSum: SInt, threshold: UInt): Bool =
     ((scSum > threshold.zext) && pos(scSum)) || ((scSum < -threshold.zext) && neg(scSum))
 
+  // Widen before scaling and truncate only after the confidence shift. In
+  // particular (840 * 2) >> 4 is 105, not 2 * (840 >> 4) == 104.
+  def selectionThreshold(rawThreshold: UInt, confidenceShift: Int): UInt = {
+    require(Set(4, 5, 6).contains(confidenceShift), "Invalid SC confidence shift")
+    val scale = if (SelectionScaleOnlyMidWeak && confidenceShift == 4) 1 else SelectionThresholdScale
+    (rawThreshold << log2Ceil(scale)) >> confidenceShift
+  }
+
+  // This bit suppresses training for correct SC predictions. GEM5 trains with
+  // abs(sum) < totalThreshold/2, so equality must suppress a correct update.
+  // Selection keeps its existing confidence-scaled, strictly-greater gate.
+  def aboveTrainingThreshold(scSum: SInt, rawThreshold: UInt, aboveSelectionGate: Bool): Bool =
+    if (UniformTrainingThreshold) {
+      val threshold = rawThreshold >> 4
+      scSum >= threshold.zext || scSum <= -threshold.zext
+    } else {
+      aboveSelectionGate
+    }
+
+  def trainingReadNeeded(
+      eligible: Bool,
+      useSc: Bool,
+      scPred: Bool,
+      actualTaken: Bool,
+      tageTaken: Bool,
+      providerValid: Bool,
+      aboveTrainingGate: Bool
+  ): Bool = {
+    val existingFilter = !(useSc && scPred === actualTaken) ||
+      !(useSc && providerValid && scPred === tageTaken)
+    // A correct, selected weak/mid-confidence SC prediction may still need
+    // reinforcement under the uniform training gate. Preserve that request.
+    val passFilter = if (UniformTrainingThreshold) {
+      existingFilter || scPred =/= actualTaken || !aboveTrainingGate
+    } else {
+      existingFilter
+    }
+    if (FilterUnneededTrainingReads) {
+      // All inputs describe this branch's saved prediction. A transaction is
+      // needed whenever any lane contributes, including canceling/saturated
+      // updates; do not infer need from whether the final counter changes.
+      eligible && (scPred =/= actualTaken || !aboveTrainingGate)
+    } else {
+      eligible && passFilter
+    }
+  }
+
   // Accumulate update information for multiple branches using update methods
   def updateEntry(
       oldEntries:    Vec[ScEntry],

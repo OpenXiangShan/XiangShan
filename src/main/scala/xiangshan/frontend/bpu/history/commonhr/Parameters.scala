@@ -18,11 +18,15 @@ package xiangshan.frontend.bpu.history.commonhr
 import xiangshan.frontend.bpu.HasBpuParameters
 
 case class CommonHRParameters(
-    HistQueueSize: Int = 8
+    HistQueueSize: Int = 8,
+    HoldImliWithoutConditional: Boolean = false,
+    RecoverRedirectConditionalPrefix: Boolean = false
 ) {}
 
 trait HasCommonHRParameters extends HasBpuParameters {
   def commonHRParameters: CommonHRParameters = bpuParameters.commonHRParameters
 
   def HistQueueSize: Int = commonHRParameters.HistQueueSize
+  def HoldImliWithoutConditional: Boolean = commonHRParameters.HoldImliWithoutConditional
+  def RecoverRedirectConditionalPrefix: Boolean = commonHRParameters.RecoverRedirectConditionalPrefix
 }

@@ -513,6 +513,7 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   private val s3_phrMeta = RegEnable(s2_phrMeta, s2_fire)
 
   private val s3_commonHRMeta = WireInit(0.U.asTypeOf(new CommonHRMeta))
+  s3_commonHRMeta.predictionStartPc.foreach(_ := s3_startPc.get.unGuard)
   s3_commonHRMeta.ghr       := commonHR.io.s3ResolveMeta.ghr
   s3_commonHRMeta.bw        := commonHR.io.s3ResolveMeta.bw
   s3_commonHRMeta.imli      := commonHR.io.s3ResolveMeta.imli
@@ -632,6 +633,15 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   commonHR.io.stageCtrl                   := stageCtrl
   commonHR.io.s0_startPc.get              := s0_startPc.get.unGuard
   commonHR.io.s1_imliTaken                := s1_imliTaken
+  commonHR.io.s1_imliHasCond.foreach { hasCond =>
+    // Ahead-BTB may expose not-taken conditionals before the selected jump.
+    // Micro-BTB always predicts its first slot taken, so only that slot is traversed.
+    val abtbHasCond = VecInit(abtb.io.result.entries.map { entry =>
+      entry.valid && entry.bits.attribute.isConditional &&
+        (!s1_prediction.taken || entry.bits.cfiPosition <= s1_prediction.cfiPosition)
+    }).asUInt.orR
+    hasCond := Mux(s1_abtbValid, abtbHasCond, s1_prediction.taken && s1_prediction.attribute.isConditional)
+  }
   commonHR.io.s2Update.isOverride         := s2_override
   commonHR.io.s2Update.startPc            := s2_startPc.get.unGuard
   commonHR.io.s2Update.prediction         := s2_prediction

@@ -60,6 +60,7 @@ class BranchUnit(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg) {
       redirect.bits.robIdx := io.in.bits.ctrl.robIdx
       redirect.bits.ftqIdx := io.in.bits.ctrl.ftqIdx.get
       redirect.bits.ftqOffset := io.in.bits.ctrl.ftqOffset.get
+      redirect.bits.isRVC := io.in.bits.ctrl.isRVC.get
       redirect.bits.fullTarget := addModule.io.target
       redirect.bits.isMisPred := isMisPred
       redirect.bits.taken := dataModule.io.taken

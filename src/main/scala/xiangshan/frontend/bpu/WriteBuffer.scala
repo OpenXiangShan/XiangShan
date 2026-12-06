@@ -44,19 +44,25 @@ import xiangshan.XSModule
  * @param nameSuffix Suffix of name, used for clearer logging
 */
 class WriteBuffer[T <: WriteReqBundle](
-    gen:           T,
-    numEntries:    Int = 1,
-    numPorts:      Int = 1,
-    numWays:       Int = 1,
-    hasCnt:        Boolean = false,
-    hasWayMask:    Boolean = false,
-    hasFlush:      Boolean = false,
-    hasInvalidate: Boolean = false,
-    nameSuffix:    String = ""
+    gen:                 T,
+    numEntries:          Int = 1,
+    numPorts:            Int = 1,
+    numWays:             Int = 1,
+    hasCnt:              Boolean = false,
+    hasWayMask:          Boolean = false,
+    hasFlush:            Boolean = false,
+    hasInvalidate:       Boolean = false,
+    nameSuffix:          String = "",
+    numLookupPorts:      Int = 0,
+    reuseDrainedEntry:   Boolean = false,
+    forwardDrainedEntry: Boolean = false
 )(implicit p: Parameters) extends XSModule {
   require(numEntries >= 0)
   require(numPorts >= 1)
   require(numPorts <= numEntries)
+  require(numLookupPorts >= 0)
+  require(!reuseDrainedEntry || numPorts == 1, "Drain-slot reuse currently supports a single write port")
+  require(!forwardDrainedEntry || numLookupPorts > 0, "Drained-entry forwarding requires a lookup port")
   class WriteBufferIO extends Bundle {
     val write: Vec[ValidIO[T]]     = Vec(numPorts, Flipped(Valid(gen)))
     val read:  Vec[DecoupledIO[T]] = Vec(numPorts, DecoupledIO(gen))
@@ -66,6 +72,10 @@ class WriteBuffer[T <: WriteReqBundle](
     val takenMask:  Option[Vec[Bool]]     = Option.when(hasCnt)(Vec(numPorts, Input(Bool())))
     val flush:      Option[Bool]          = Option.when(hasFlush)(Input(Bool()))
     val invalidate: Option[ValidIO[UInt]] = Option.when(hasInvalidate)(Flipped(Valid(UInt(gen.setIdx.getWidth.W))))
+    // Optional read forwarding from the latest shadow entries, including writes
+    // accepted in this cycle. Consumers merge only the returned wayMask lanes.
+    val lookup:     Vec[ValidIO[T]] = Vec(numLookupPorts, Flipped(Valid(gen)))
+    val lookupResp: Vec[ValidIO[T]] = Vec(numLookupPorts, Valid(gen))
   }
   val io: WriteBufferIO = IO(new WriteBufferIO)
 
@@ -210,10 +220,17 @@ class WriteBuffer[T <: WriteReqBundle](
       val notUsefulVec = dirty(portIdx).map(!_)
       val notUseful    = notUsefulVec.reduce(_ || _)
       val notUsefulIdx = PriorityEncoder(notUsefulVec)
+      // On a full miss, this cycle's drain makes its slot available before
+      // allocation. Reusing it avoids discarding another still-dirty victim.
+      val fullVictim = if (reuseDrainedEntry) {
+        Mux(io.read(portIdx).fire, PriorityEncoder(dirty(portIdx)), replacerWay(portIdx))
+      } else {
+        replacerWay(portIdx)
+      }
       val victim = Mux(
         victimSameSetIdx(portIdx).valid,
         victimSameSetIdx(portIdx).bits,
-        Mux(notUseful, notUsefulIdx, replacerWay(portIdx))
+        Mux(notUseful, notUsefulIdx, fullVictim)
       )
       // if this write port !hit need to write a new entry
       when(!hit) {
@@ -314,4 +331,30 @@ class WriteBuffer[T <: WriteReqBundle](
   dirty       := nextDirty
   entries     := nextEntries
   shadowValid := nextShadowValid
+
+  io.lookup.zip(io.lookupResp).foreach { case (request, response) =>
+    val candidates = nextEntries.flatten.zip(nextShadowValid.flatten)
+    val hit = candidates.map { case (entry, valid) =>
+      request.valid && valid && entry.setIdx === request.bits.setIdx &&
+        entry.tag.getOrElse(0.U) === request.bits.tag.getOrElse(0.U)
+    }
+    XSError(request.valid && PopCount(hit) > 1.U, s"WriteBuffer_$nameSuffix lookup matches multiple entries")
+    val nextHit = hit.reduce(_ || _)
+    val nextData = Mux1H(hit, candidates.map(_._1))
+    if (forwardDrainedEntry) {
+      // A response may belong to the previous cycle's SRAM read. If this cycle
+      // drains and replaces its shadow entry, SRAM still returns the old value.
+      // Forward the drained payload, while giving a newer accepted write priority.
+      val drained = io.read.map { port =>
+        request.valid && port.fire && port.bits.setIdx === request.bits.setIdx &&
+          port.bits.tag.getOrElse(0.U) === request.bits.tag.getOrElse(0.U)
+      }
+      XSError(request.valid && PopCount(drained) > 1.U, s"WriteBuffer_$nameSuffix lookup matches multiple drains")
+      response.valid := nextHit || drained.reduce(_ || _)
+      response.bits := Mux(nextHit, nextData, Mux1H(drained, io.read.map(_.bits)))
+    } else {
+      response.valid := nextHit
+      response.bits := nextData
+    }
+  }
 }

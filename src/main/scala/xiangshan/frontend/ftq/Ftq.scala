@@ -53,7 +53,6 @@ import xiangshan.frontend.bpu.BpuCommitMeta
 import xiangshan.frontend.bpu.BpuPredictionSource
 import xiangshan.frontend.bpu.BpuRedirectMeta
 import xiangshan.frontend.bpu.BpuResolveMeta
-import xiangshan.frontend.bpu.BpuTrain
 import xiangshan.frontend.bpu.BranchAttribute
 import xiangshan.frontend.bpu.BranchInfo
 import xiangshan.frontend.bpu.CompareMatrix
@@ -404,13 +403,18 @@ class Ftq(implicit p: Parameters) extends FtqModule
   resolveQueue.io.backendResolve := io.fromBackend.resolve
   resolveQueue.io.ifuResolve     := ifuResolve
 
-  private val trainCache      = RegInit(0.U.asTypeOf(Valid(new BpuTrain)))
-  private val trainIndexCache = RegInit(0.U.asTypeOf(new FtqPtr))
-
-  resolveQueue.io.bpuTrain.ready := !trainCache.valid || io.toBpu.train.fire
-
-  private val flushTrainCache =
-    backendRedirect.valid && trainCache.valid && trainIndexCache > backendRedirect.bits.ftqIdx
+  private val trainingBuffer = Module(new FtqTrainingBuffer(FilterRedirectedTraining))
+  trainingBuffer.io.redirect.valid := backendRedirect.valid
+  trainingBuffer.io.redirect.bits.ftqIdx := backendRedirect.bits.ftqIdx
+  trainingBuffer.io.redirect.bits.position := getAlignedPosition(
+    GuardedPcInit(backendRedirect.bits.pc), backendRedirect.bits.ftqOffset
+  )._1
+  trainingBuffer.io.redirect.bits.flushSelf := backendRedirect.bits.flushItself()
+  trainingBuffer.io.reuse.valid := bpuEnqueue
+  trainingBuffer.io.reuse.bits := predictionPtr
+  trainingBuffer.io.in.valid := resolveQueue.io.bpuTrain.valid
+  trainingBuffer.io.in.bits.ftqIdx := resolveQueue.io.bpuTrain.bits.ftqIdx
+  resolveQueue.io.bpuTrain.ready := trainingBuffer.io.in.ready
 
   private val trainBranches      = resolveQueue.io.bpuTrain.bits.branches
   private val trainCompareMatrix = CompareMatrix(VecInit(trainBranches.map(_.bits.cfiPosition)))
@@ -419,40 +423,27 @@ class Ftq(implicit p: Parameters) extends FtqModule
     VecInit(trainBranches.map(b => b.valid && b.bits.mispredict))
   )
 
-  when(flushTrainCache) {
-    trainCache.valid := false.B
-  }.elsewhen(resolveQueue.io.bpuTrain.fire) {
-    // Due to timing considerations, resolve queue does not flush resolves in the first cycle of a redirect. As a
-    // result, these resolves may be enqueued and flushed in the next cycle. However, they may also be dequeued in the
-    // next cycle without being flushed in time. Therefore, the redirect is propagated one cycle later here to prevent
-    // this case.
-    val needFlush = backendRedirect.valid && resolveQueue.io.bpuTrain.bits.ftqIdx > backendRedirect.bits.ftqIdx ||
-      RegNext(backendRedirect.valid) && resolveQueue.io.bpuTrain.bits.ftqIdx > RegNext(backendRedirect.bits.ftqIdx)
-
-    trainCache.valid     := !needFlush
-    trainCache.bits.meta := metaQueueResolve(resolveQueue.io.bpuTrain.bits.ftqIdx.value)
-    trainCache.bits.startPcVec.foreach { dup =>
-      dup.zipWithIndex.foreach { case (startPc, i) =>
-        if (i == 0)
-          startPc := resolveQueue.io.bpuTrain.bits.startPc // do not align startPcVec.head
-        else
-          startPc := getAlignedPc(resolveQueue.io.bpuTrain.bits.startPc + (i << FetchBlockAlignWidth).U)
-      }
+  private val trainingInput = trainingBuffer.io.in.bits.train
+  trainingInput.meta := metaQueueResolve(resolveQueue.io.bpuTrain.bits.ftqIdx.value)
+  trainingInput.startPcVec.foreach { dup =>
+    dup.zipWithIndex.foreach { case (startPc, i) =>
+      if (i == 0)
+        startPc := resolveQueue.io.bpuTrain.bits.startPc // do not align startPcVec.head
+      else
+        startPc := getAlignedPc(resolveQueue.io.bpuTrain.bits.startPc + (i << FetchBlockAlignWidth).U)
     }
-    trainCache.bits.branches.zip(trainBranches).zip(trainFirstMispredictMask).foreach {
-      case ((cachedBranch, branch), mask) =>
-        cachedBranch.bits  := branch.bits
-        cachedBranch.valid := branch.valid && mask
-    }
-    trainCache.bits.perfMeta     := perfQueue(resolveQueue.io.bpuTrain.bits.ftqIdx.value).bpuPerf
-    trainCache.bits.debug_source := resolveQueue.io.bpuTrain.bits.debug_source
-    trainIndexCache              := resolveQueue.io.bpuTrain.bits.ftqIdx
-  }.elsewhen(io.toBpu.train.fire) {
-    trainCache.valid := false.B
   }
+  trainingInput.branches.zip(trainBranches).zip(trainFirstMispredictMask).foreach {
+    case ((cachedBranch, branch), mask) =>
+      cachedBranch.bits := branch.bits
+      cachedBranch.valid := branch.valid && mask
+  }
+  trainingInput.perfMeta := perfQueue(resolveQueue.io.bpuTrain.bits.ftqIdx.value).bpuPerf
+  trainingInput.debug_source := resolveQueue.io.bpuTrain.bits.debug_source
 
-  io.toBpu.train.valid := trainCache.valid && !flushTrainCache
-  io.toBpu.train.bits  := trainCache.bits
+  io.toBpu.train.valid := trainingBuffer.io.out.valid
+  io.toBpu.train.bits := trainingBuffer.io.out.bits
+  trainingBuffer.io.out.ready := io.toBpu.train.ready
 
   // default next state receives s3 prediction meta
   perfQueue := s3PerfQueue

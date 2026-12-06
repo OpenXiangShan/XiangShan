@@ -47,7 +47,17 @@ case class ScParameters(
     ThresholdInit:       Int = 1130, // magic number,greater than min and less than max
     NumBanks:            Int = 2,
     WriteBufferSize:     Int = 4,
-    EnableScTrace:       Boolean = false
+    // GEM5-style training gate: abs(sum) < rawThreshold/16, independent of TAGE confidence.
+    UniformTrainingThreshold: Boolean = false,
+    EnableScTrace:       Boolean = false,
+    ReuseDrainedWriteBufferEntry: Boolean = false,
+    ForwardDrainedWriteBufferEntry: Boolean = false,
+    // Scale only the selection raw threshold; training retains its native gate.
+    SelectionThresholdScale: Int = 1,
+    // Apply the selection scale only at medium/weak TAGE confidence.
+    SelectionScaleOnlyMidWeak: Boolean = false,
+    // Isolated experiment: avoid a training read with no eligible update.
+    FilterUnneededTrainingReads: Boolean = false
 ) {}
 
 trait HasScParameters extends HasBpuParameters {
@@ -99,6 +109,20 @@ trait HasScParameters extends HasBpuParameters {
   def WriteBufferSize: Int = scParameters.WriteBufferSize
 
   def EnableScTrace: Boolean = scParameters.EnableScTrace
+  def ReuseDrainedWriteBufferEntry: Boolean = scParameters.ReuseDrainedWriteBufferEntry
+  def ForwardDrainedWriteBufferEntry: Boolean = scParameters.ForwardDrainedWriteBufferEntry
+  def UniformTrainingThreshold: Boolean = scParameters.UniformTrainingThreshold
+  def SelectionThresholdScale: Int = scParameters.SelectionThresholdScale
+  def SelectionScaleOnlyMidWeak: Boolean = scParameters.SelectionScaleOnlyMidWeak
+  def FilterUnneededTrainingReads: Boolean = scParameters.FilterUnneededTrainingReads
+
+  require(Set(1, 2).contains(SelectionThresholdScale), "SC selection threshold scale must be 1 or 2")
+  require(!SelectionScaleOnlyMidWeak || SelectionThresholdScale == 2,
+    "Medium/weak-only selection requires scale 2 and native training")
+  require(SelectionThresholdScale == 1 || !UniformTrainingThreshold,
+    "The isolated conservative-selection experiment retains native training")
+  require(!FilterUnneededTrainingReads || (!UniformTrainingThreshold && SelectionThresholdScale == 1),
+    "The isolated training-read filter retains native training and selection")
 
   require(NumWays > 0 && isPow2(NumWays), s"SC NumWays($NumWays) must be a positive power of two")
 }
