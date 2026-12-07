@@ -504,7 +504,7 @@ private[top] case class WithL1LoadPrefetch(lldp: Boolean, temporal: Boolean)
 })
 
 class KunminghuV2Config(n: Int = 1) extends Config(
-  WithStreamOnlyDataPrefetch(enabled = false)
+  WithStreamOnlyDataPrefetch(enabled = true)
     ++ WithL1LoadPrefetch(lldp = true, temporal = true)
     ++ L2CacheConfig("1MB", inclusive = true, banks = 4, tp = false)
     ++ new DefaultConfig(n)
