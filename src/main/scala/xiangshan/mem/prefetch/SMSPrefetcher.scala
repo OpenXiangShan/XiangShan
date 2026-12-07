@@ -901,6 +901,15 @@ class PatternHistoryTable()(implicit p: Parameters) extends XSModule with HasSMS
   io.pf_gen_req.valid := pf_gen_req_arb.io.out.valid
   io.pf_gen_req.bits := pf_gen_req_arb.io.out.bits
 
+  for (((lane, generated, mask), port) <- Seq(
+    ("cur", s3_cur_region_valid, s3_cur_region_bits),
+    ("incr", s3_incr_region_valid, s3_incr_region_bits),
+    ("decr", s3_decr_region_valid, s3_decr_region_bits)).zip(pf_gen_req_arb.io.in)) {
+    XSPerfAccumulate(s"pht_${lane}_candidate_blocks", Mux(generated, PopCount(mask), 0.U))
+    XSPerfAccumulate(s"pht_${lane}_issued_blocks", Mux(port.fire, PopCount(port.bits.region_bits), 0.U))
+    XSPerfAccumulate(s"pht_${lane}_overwritten_blocks",
+      Mux(generated && port.valid && !port.ready, PopCount(port.bits.region_bits), 0.U))
+  }
   XSPerfAccumulate("sms_pht_update", io.agt_update.valid)
   XSPerfAccumulate("sms_pht_update_hit", s2_valid && s2_evict && s2_pht_hit)
   XSPerfAccumulate("sms_pht_lookup", io.s2_agt_lookup.valid)
@@ -1100,6 +1109,24 @@ class PrefetchFilter()(implicit p: Parameters) extends XSModule with HasSMSModul
   }
   assert(!io.tlb_req.resp.fire || Cat(s2_tlb_fire_vec).orR, "sms_pf_filter: tlb resp fires, but no tlb req from tlb_req_arb 2 cycles ago")
 
+  val incoming = s1_gen_req.region_bits
+  val previous = Mux1H(s1_update_vec, entries.map(_.region_bits))
+  val duplicate = Mux(s1_hit, incoming & previous, 0.U)
+  XSPerfAccumulate("filter_input_blocks", Mux(io.gen_req.valid, PopCount(s0_gen_req.region_bits), 0.U))
+  XSPerfAccumulate("filter_prev_conflict_blocks", Mux(io.gen_req.valid && s0_match_prev, PopCount(s0_gen_req.region_bits), 0.U))
+  XSPerfAccumulate("filter_new_blocks", Mux(s1_valid, PopCount(incoming & ~duplicate), 0.U))
+  XSPerfAccumulate("filter_duplicate_blocks", Mux(s1_valid, PopCount(duplicate), 0.U))
+  XSPerfAccumulate("filter_alloc_va_regions", s1_valid && !s1_hit && !s1_gen_req.paddr_valid)
+  XSPerfAccumulate("filter_alloc_pa_regions", s1_valid && !s1_hit && s1_gen_req.paddr_valid)
+  val pending = entries.map(e => e.region_bits & ~e.filter_bits)
+  val validMask = VecInit(valids).asUInt
+  val victim = s1_replace_vec & validMask
+  XSPerfAccumulate("filter_evicted_pending_blocks",
+    Mux(s1_valid && !s1_hit, PopCount(Mux1H(victim, pending)), 0.U))
+  // Allocation takes precedence if the translation result and the replacement coincide.
+  val faultVictim = s3_tlb_fire_vec & validMask & ~Mux(s1_valid && !s1_hit, s1_replace_vec, 0.U)
+  XSPerfAccumulate("filter_fault_pending_blocks", Mux(s3_drop, PopCount(Mux1H(faultVictim, pending)), 0.U))
+  XSPerfAccumulate("filter_output_blocks", io.l2_pf_addr.fire)
   XSPerfAccumulate("sms_pf_filter_recv_req", io.gen_req.valid)
   XSPerfAccumulate("sms_pf_filter_hit", s1_valid && s1_hit)
   XSPerfAccumulate("sms_pf_filter_tlb_req", io.tlb_req.req.fire)
@@ -1258,6 +1285,13 @@ class SMSPrefetcher()(implicit p: Parameters) extends BasePrefecher with HasSMSM
   val table = ChiselDB.createTable("L1SMSMissTrace_hart"+ p(XSCoreParamsKey).HartId.toString, new L1MissTrace)
   table.log(trace, io.l2_req.fire, "SMSPrefetcher", clock, reset)
 
+  val phtBlocks = PopCount(pht.io.pf_gen_req.bits.region_bits)
+  val higherPriority = agt_gen_valid || stride_gen_valid
+  XSPerfAccumulate("pht_disabled_blocks", Mux(pht.io.pf_gen_req.valid && !io_pht_en, phtBlocks, 0.U))
+  XSPerfAccumulate("pht_priority_drop_blocks", Mux(pht_gen_valid && higherPriority, phtBlocks, 0.U))
+  XSPerfAccumulate("pht_feedback_drop_blocks", Mux(pht_gen_valid && !higherPriority && !io.fdbkDegree.orR, phtBlocks, 0.U))
+  XSPerfAccumulate("pht_filter_input_blocks", Mux(pht_gen_valid && !higherPriority && io.fdbkDegree.orR, phtBlocks, 0.U))
+  XSPerfAccumulate("sms_l2_hint_sent", io.l2_req.fire)
   XSPerfAccumulate("sms_pf_gen_conflict",
     pht_gen_valid && agt_gen_valid
   )

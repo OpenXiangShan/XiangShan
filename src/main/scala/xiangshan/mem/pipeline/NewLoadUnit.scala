@@ -1223,6 +1223,14 @@ class LoadUnitS2(param: ExeUnitParams)(
   // TODO: `isFirstIssue` is Fake First Issue according to prefetcher !!!
   io.prefetchTrain.valid := pipeIn.valid && tlbHit && !exception && !isUncache && !isUncacheReplay &&
     in.isFirstIssue() && !isVector
+  // Partition first-issue demand observations using the training output's own valid stage.
+  val demandTrain = pipeIn.valid && in.isFirstIssue() && !accessType.isHwPrefetch()
+  XSPerfAccumulate("pf_train_first_demand", demandTrain)
+  XSPerfAccumulate("pf_train_no_tlb_hit", demandTrain && !tlbHit)
+  XSPerfAccumulate("pf_train_exception", demandTrain && tlbHit && exception)
+  XSPerfAccumulate("pf_train_uncached", demandTrain && tlbHit && !exception && (isUncache || isUncacheReplay))
+  XSPerfAccumulate("pf_train_vector", demandTrain && tlbHit && !exception && !isUncache && !isUncacheReplay && isVector)
+  XSPerfAccumulate("pf_train_qualified_demand", io.prefetchTrain.valid && !accessType.isHwPrefetch())
   io.prefetchTrain.bits.robIdx := uop.robIdx
   io.prefetchTrain.bits.pc := uop.pc
   io.prefetchTrain.bits.vaddr := in.vaddr

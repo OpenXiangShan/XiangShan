@@ -561,6 +561,30 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
   )
 
   // stream pf debug db here
+  // Attribute incoming bits to the producer. An existing region retains its original source.
+  def countRegion(level: String, input: ValidIO[StreamPrefetchReqBundle], accepted: Bool,
+                  alloc: Bool, update: Bool, req: MLPReqFilterBundle, old: MLPReqFilterBundle,
+                  oldValid: Bool): Unit = {
+    for ((src, matches) <- Seq("stream" -> L1_HW_PREFETCH_STREAM, "stride" -> L1_HW_PREFETCH_STRIDE)) {
+      val incoming = req.source.value === matches
+      val added = Mux(alloc, req.bit_vec, req.bit_vec & ~old.bit_vec)
+      XSPerfAccumulate(s"${level}_${src}_conflict_blocks",
+        Mux(input.valid && !accepted && input.bits.source.value === matches, PopCount(input.bits.bit_vec), 0.U))
+      XSPerfAccumulate(s"${level}_${src}_new_blocks", Mux((alloc || update) && incoming, PopCount(added), 0.U))
+      XSPerfAccumulate(s"${level}_${src}_duplicate_blocks",
+        Mux(update && incoming, PopCount(req.bit_vec & old.bit_vec), 0.U))
+    }
+    val pending = PopCount(old.bit_vec & ~old.sent_vec)
+    XSPerfAccumulate(s"${level}_evicted_va_pending_blocks", Mux(alloc && oldValid && old.is_vaddr, pending, 0.U))
+    XSPerfAccumulate(s"${level}_evicted_pa_pending_blocks", Mux(alloc && oldValid && !old.is_vaddr, pending, 0.U))
+  }
+  countRegion("l1", io.l1_prefetch_req, s0_l1_valid, s1_l1_alloc, s1_l1_update,
+    s1_l1_prefetch_req, l1_array(s1_l1_index), l1_valids(s1_l1_index))
+  countRegion("l2", io.l2_prefetch_req, s0_l2_valid, s1_l2_alloc, s1_l2_update,
+    s1_l2_prefetch_req, l2_array(s1_l2_index), l2_valids(s1_l2_index))
+  countRegion("l3", io.l3_prefetch_req, s0_l3_valid, s1_l3_alloc, s1_l3_update,
+    s1_l3_prefetch_req, l3_array(s1_l3_index), l3_valids(s1_l3_index))
+
   // Hit:
   // now seens only pending = (region_bits & ~filter_bits) are the peeding request
   // if a PfGen comes, new added request can be new_req = PfGen.region_bits & ~(pending)
@@ -843,6 +867,8 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
     }
   }
 
+  XSPerfAccumulate("l1_held_slot_replaced", s1_pf_valid && s1_l1_alloc && s1_l1_index === s1_pf_index)
+  XSPerfAccumulate("l1_local_output_gated", s1_pf_fire && !io.l1_req.fire)
   XSPerfAccumulate("s1_pf_valid", s1_pf_valid)
   XSPerfAccumulate("s1_pf_block_by_pipe_unready", s1_pf_valid && !io.l1_req.ready)
   XSPerfAccumulate("s1_pf_fire", s1_pf_fire)
@@ -1068,6 +1094,19 @@ class L1Prefetcher(implicit p: Parameters) extends BasePrefecher with HasStreamP
     stream_bit_vec_array.io.l3_prefetch_req.valid && stream_pf_ctrl.enable && streamEnable
   pf_queue_filter.io.l3_prefetch_req.bits := stream_bit_vec_array.io.l3_prefetch_req.bits
 
+  // Each region pulse may request several cache blocks.
+  def countCandidates(name: String, req: ValidIO[StreamPrefetchReqBundle], enabled: Bool, lost: Bool): Unit = {
+    val blocks = PopCount(req.bits.bit_vec)
+    XSPerfAccumulate(s"${name}_candidate_blocks", Mux(req.valid, blocks, 0.U))
+    XSPerfAccumulate(s"${name}_disabled_blocks", Mux(req.valid && !enabled, blocks, 0.U))
+    XSPerfAccumulate(s"${name}_priority_drop_blocks", Mux(enabled && lost, blocks, 0.U))
+  }
+  countCandidates("stream_l1", stream_bit_vec_array.io.l1_prefetch_req, stream_pf_valid1, false.B)
+  countCandidates("stream_l2", stream_bit_vec_array.io.l2_prefetch_req, stream_pf_valid2, false.B)
+  countCandidates("stream_l3", stream_bit_vec_array.io.l3_prefetch_req, pf_queue_filter.io.l3_prefetch_req.valid, false.B)
+  countCandidates("stride_l1", stride_meta_array.io.l1_prefetch_req, stride_pf_valid1, stream_pf_valid1)
+  countCandidates("stride_l2", stride_meta_array.io.l2_prefetch_req, stride_pf_valid2, stream_pf_valid2)
+
   io.l1_req.valid := pf_queue_filter.io.l1_req.valid && io.enable
   io.l1_req.bits := pf_queue_filter.io.l1_req.bits
 
@@ -1087,5 +1126,13 @@ class L1Prefetcher(implicit p: Parameters) extends BasePrefecher with HasStreamP
   val l3_in_pmem = PmemRanges.map(_.cover(pf_queue_filter.io.l3_pf_addr.bits.addr)).reduce(_ || _)
   io.l3_req.valid := pf_queue_filter.io.l3_pf_addr.valid && l3_in_pmem && io.enable
   io.l3_req.bits := pf_queue_filter.io.l3_pf_addr.bits
+  for ((name, local, hint) <- Seq(
+    ("stream", isFromStream(io.l1_req.bits.pf_source.value), MemReqSource.Prefetch2L2Stream),
+    ("stride", isFromStride(io.l1_req.bits.pf_source.value), MemReqSource.Prefetch2L2Stride))) {
+    XSPerfAccumulate(s"${name}_l1_sent", io.l1_req.fire && local)
+    XSPerfAccumulate(s"${name}_l1_stall_cycles", io.l1_req.valid && !io.l1_req.ready && local)
+    XSPerfAccumulate(s"${name}_l2_hint_sent", io.l2_req.fire && io.l2_req.bits.source === hint.id.U)
+  }
+  XSPerfAccumulate("stream_l3_hint_sent", io.l3_req.fire)
   pf_queue_filter.io.l3_pf_addr.ready := io.l3_req.ready
 }

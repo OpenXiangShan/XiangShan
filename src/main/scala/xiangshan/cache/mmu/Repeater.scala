@@ -166,7 +166,7 @@ class PTWFilterEntryIO(Width: Int, hasHint: Boolean = false)(implicit p: Paramet
   val fastHint = if (hasHint) Some(ValidIO(new TLBHintResp)) else None
 }
 
-class PTWFilterEntry(Width: Int, Size: Int, hasHint: Boolean = false)(implicit p: Parameters) extends XSModule with HasPtwConst {
+class PTWFilterEntry(Width: Int, Size: Int, hasHint: Boolean = false, countL2Prefetch: Boolean = false)(implicit p: Parameters) extends XSModule with HasPtwConst {
   private val LdExuCnt = backendParams.LdExuCnt
 
   val io = IO(new PTWFilterEntryIO(Width, hasHint))
@@ -329,6 +329,33 @@ class PTWFilterEntry(Width: Int, Size: Int, hasHint: Boolean = false)(implicit p
   val fullReqVec = io.tlb.req.indices.map(i =>
     io.tlb.req(i).valid && !ptwResp_ReqMatchVec(i) && !entryIsMatchVec(i) && !canenq(i)
   )
+  // Port zero of the prefetch PTW filter serves the shared L2 VBOP/CDP TLB port.
+  if (countL2Prefetch) {
+    val req = io.tlb.req.head.valid
+    val currentReturn = ptwResp_ReqMatchVec.head
+    val merged = req && !currentReturn && entryIsMatchVec.head
+    XSPerfAccumulate("l2_port_walk_alloc", enqvalid.head)
+    XSPerfAccumulate("l2_port_walk_merge", merged)
+    XSPerfAccumulate("l2_port_walk_full", fullReqVec.head)
+    XSPerfAccumulate("l2_port_walk_return_on_arrival", req && currentReturn)
+
+    val now = GTimer()(31, 0)
+    val ageAndReturn = (0 until Size).map { i =>
+      val fromL2 = enqvalid.head && enqidx.head === i.U
+      val allocated = enqvalid.indices.map(j => enqvalid(j) && enqidx(j) === i.U).reduce(_ || _)
+      val ownerL2 = RegEnable(fromL2, false.B, allocated)
+      val start = RegEnable(now, fromL2)
+      val returned = ownerL2 && ptwResp_EntryMatchVec(i) && io.ptw.resp.fire
+      (now - start, returned)
+    }
+    // One superpage response may complete several distinct entries.
+    for ((lo, hi) <- Seq((0, 10), (11, 16), (17, 32), (33, 64))) {
+      XSPerfAccumulate(s"l2_port_walk_return_${lo}_${hi}_cycles",
+        PopCount(ageAndReturn.map { case (age, done) => done && age >= lo.U && age <= hi.U }))
+    }
+    XSPerfAccumulate("l2_port_walk_return_over_64_cycles",
+      PopCount(ageAndReturn.map { case (age, done) => done && age > 64.U }))
+  }
   val sentEntryCount = PopCount(v.zip(sent).map { case (valid, issued) => valid && issued })
   when (counter === 0.U) {
     assert(!io.ptw.req(0).fire, "when counter is 0, should not req")
@@ -369,7 +396,7 @@ class PTWNewFilter(Width: Int, Size: Int, FenceDelay: Int)(implicit p: Parameter
   })
 
   val prefetch_filter = VecInit(Seq.fill(1) {
-    val prefetch_entry = Module(new PTWFilterEntry(Width = PfNumInDtlbPF, Size = prefetchfiltersize))
+    val prefetch_entry = Module(new PTWFilterEntry(Width = PfNumInDtlbPF, Size = prefetchfiltersize, countL2Prefetch = true))
     prefetch_entry.io
   })
 

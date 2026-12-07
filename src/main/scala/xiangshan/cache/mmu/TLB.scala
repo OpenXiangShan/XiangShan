@@ -274,6 +274,11 @@ class TLB(Width: Int, nRespDups: Int = 1, q: TLBParameters)(implicit p: Paramete
       !(resp_gpa_refill && need_gpa_req_match) && !isOnlys2xlate &&
       !isPrefetch && !lastCycleRedirect ||
       (if (HasMptCheck) mptOnlyEnable.get && !result.hit else false.B) // for mpt only either hit or miss
+    if (q.name == "pftlb") {
+      val translated = req_out_v(i) && enable && !result.miss
+      XSPerfAccumulate(s"lookup_storage_hit_port$i", translated && !bypass.hit && storage.hit)
+      XSPerfAccumulate(s"lookup_ptw_bypass_port$i", translated && bypass.hit)
+    }
     result.hit.suggestName(s"hit_read_${i}")
     result.miss.suggestName(s"miss_read_${i}")
 
@@ -411,6 +416,12 @@ class TLB(Width: Int, nRespDups: Int = 1, q: TLBParameters)(implicit p: Paramete
       io.tlbreplay(idx) := true.B
     }
 
+    if (q.name == "pftlb") {
+      val replay = io.tlbreplay(idx) && req_out_v(idx) && missVec(idx)
+      XSPerfAccumulate(s"replay_ptw_this_cycle_port$idx", replay && ptw_just_back)
+      XSPerfAccumulate(s"replay_ptw_previous_cycle_port$idx", replay && !ptw_just_back && ptw_already_back)
+      XSPerfAccumulate(s"replay_other_port$idx", replay && !ptw_just_back && !ptw_already_back)
+    }
     io.ptw.req(idx).bits.vpn := get_pn(req_out(idx).vaddr)
     io.ptw.req(idx).bits.s2xlate := req_s2xlate
     io.ptw.req(idx).bits.getGpa := ptw_getGpa

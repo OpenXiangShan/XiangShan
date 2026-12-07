@@ -208,6 +208,8 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
       pf.io.st_in(i).bits.pc := s3_storePcVec(i)
     }
 
+    XSPerfAccumulate("sms_qualified_loads", PopCount(pf.io.ld_in.map(_.valid)))
+    XSPerfAccumulate("sms_qualified_stores", PopCount(pf.io.st_in.map(_.valid)))
     io.tlb_req(IdxSMS) <> pf.io.tlb_req
     pf.io.pmp_resp := io.pmp_resp(IdxSMS)
 
@@ -257,6 +259,8 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
       pf.io.st_in(i).bits := DontCare
     }
 
+    XSPerfAccumulate("stream_qualified_loads", PopCount(pf.io.ld_in.map(_.valid)))
+    XSPerfAccumulate("stride_qualified_loads", PopCount(pf.stride_train.map(_.valid)))
     io.tlb_req(IdxStreamStride) <> pf.io.tlb_req
     pf.io.pmp_resp := io.pmp_resp(IdxStreamStride)
 
