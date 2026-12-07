@@ -249,6 +249,7 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   sc.io.imli                := commonHR.io.s0_imli
   sc.io.trainFoldedPathHist := phr.io.trainFoldedPhr
   sc.io.commonHR            := commonHR.io.s0_commonHR
+  sc.io.constantinConfig    := sc.generateConstantinConfig()
 
   s3_flush := redirect.valid
   s2_flush := s3_flush || s3_override

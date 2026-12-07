@@ -20,9 +20,6 @@ import chisel3.util._
 import org.chipsalliance.cde.config.Parameters
 import xiangshan.XSCoreParamsKey
 import xiangshan.frontend.Pc
-import xiangshan.frontend.bpu.SaturateCounter
-import xiangshan.frontend.bpu.SaturateCounterFactory
-import xiangshan.frontend.bpu.SaturateCounterInit
 import xiangshan.frontend.bpu.SignedSaturateCounter
 import xiangshan.frontend.bpu.SignedSaturateCounterFactory
 import xiangshan.frontend.bpu.WriteReqBundle
@@ -30,19 +27,27 @@ import xiangshan.frontend.bpu.history.commonhr.CommonHREntry
 
 object Counter extends SignedSaturateCounterFactory {
   def width(implicit p: Parameters): Int =
-    p(XSCoreParamsKey).frontendParameters.bpuParameters.scParameters.CtrWidth
-}
-
-object ThresholdCounter extends SaturateCounterFactory {
-  def width(implicit p: Parameters): Int =
-    p(XSCoreParamsKey).frontendParameters.bpuParameters.scParameters.ThresholdWidth
-
-  def Init(implicit p: Parameters): SaturateCounter =
-    SaturateCounterInit(width, p(XSCoreParamsKey).frontendParameters.bpuParameters.scParameters.ThresholdInit)
+    p(XSCoreParamsKey).frontendParameters.bpuParameters.scParameters.MaxCtrWidth
 }
 
 class ScEntry(implicit p: Parameters) extends ScBundle {
   val ctr: SignedSaturateCounter = Counter()
+}
+
+class ScTableConfig(implicit p: Parameters) extends ScBundle {
+  val numSetsLog2: UInt = UInt(ActiveNumSetsLog2Width.W)
+}
+
+class ScConstantinConfig(implicit p: Parameters) extends ScBundle {
+  // Per-table active set count. SRAMs are sized to MaxNumSets.
+  val pathTableConfigs:   Vec[ScTableConfig] = Vec(NumPathTables, new ScTableConfig)
+  val globalTableConfigs: Vec[ScTableConfig] = Vec(NumGlobalTables, new ScTableConfig)
+  val bwTableConfigs:     Vec[ScTableConfig] = Vec(NumBWTables, new ScTableConfig)
+  val imliTableConfig:    ScTableConfig      = new ScTableConfig
+  val biasTableConfig:    ScTableConfig      = new ScTableConfig
+  // Global active knobs. Counters are stored at MaxCtrWidth and saturated at ctrWidth.
+  val ctrWidth:      UInt = UInt(ActiveCtrWidthWidth.W)
+  val thresholdInit: UInt = UInt(ThresholdWidth.W)
 }
 
 class ScTableSramWriteReq(val numSets: Int, val numWays: Int)(implicit p: Parameters) extends WriteReqBundle
@@ -80,13 +85,13 @@ class ScMeta(implicit p: Parameters) extends ScBundle with HasScParameters {
   val debug_scImliTakenVec:   Option[Vec[Bool]] = Some(Vec(NumBtbResultEntries, Bool()))
   val debug_scBiasTakenVec:   Option[Vec[Bool]] = Some(Vec(NumBtbResultEntries, Bool()))
   val debug_predPathIdx: Option[MixedVec[UInt]] =
-    Some(MixedVec(PathTableInfos.map(info => UInt(log2Ceil(info.NumSets).W))))
+    Some(MixedVec(PathTableInfos.map(_ => UInt(MaxSetIdxWidth.W))))
   val debug_predGlobalIdx: Option[MixedVec[UInt]] =
-    Some(MixedVec(GlobalTableInfos.map(info => UInt(log2Ceil(info.NumSets).W))))
+    Some(MixedVec(GlobalTableInfos.map(_ => UInt(MaxSetIdxWidth.W))))
   val debug_predBWIdx: Option[MixedVec[UInt]] =
-    Some(MixedVec(BackwardTableInfos.map(info => UInt(log2Ceil(info.NumSets).W))))
-  val debug_predImliIdx: Option[UInt] = Some(UInt(log2Ceil(ImliTableInfo.NumSets).W))
-  val debug_predBiasIdx: Option[UInt] = Some(UInt(log2Ceil(BiasTableInfo.NumSets).W))
+    Some(MixedVec(BackwardTableInfos.map(_ => UInt(MaxSetIdxWidth.W))))
+  val debug_predImliIdx: Option[UInt] = Some(UInt(MaxSetIdxWidth.W))
+  val debug_predBiasIdx: Option[UInt] = Some(UInt(MaxSetIdxWidth.W))
 }
 
 class ScConditionalBranchTrace(implicit p: Parameters) extends ScBundle with HasScParameters {

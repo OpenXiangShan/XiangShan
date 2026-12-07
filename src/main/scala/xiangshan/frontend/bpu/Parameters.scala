@@ -101,9 +101,12 @@ trait HasBpuParameters extends HasFrontendParameters {
       bpuParameters.ittageParameters.TableInfos.map {
         _.getFoldedHistoryInfoSet(bpuParameters.ittageParameters.TagWidth, bpuParameters.ittageParameters.NumBanks)
       }.reduce(_ ++ _) ++
-      bpuParameters.scParameters.PathTableInfos.map {
-        _.getFoldedHistoryInfoSet()
-      }.reduce(_ ++ _) ++
+      bpuParameters.scParameters.PathTableInfos.flatMap { info =>
+        val sc = bpuParameters.scParameters
+        (sc.MinNumSetsLog2 to sc.MaxNumSetsLog2).flatMap { numSetsLog2 =>
+          new ScTableInfo(1 << numSetsLog2, info.HistoryLength).getFoldedHistoryInfoSet()
+        }
+      }.toSet ++
       bpuParameters.utageParameters.TableInfos.map {
         _.getFoldedHistoryInfoSet()
       }.reduce(_ ++ _)

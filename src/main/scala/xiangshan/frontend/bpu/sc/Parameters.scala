@@ -16,39 +16,68 @@
 package xiangshan.frontend.bpu.sc
 
 import chisel3.util._
-import scala.math.min
 import xiangshan.frontend.bpu.HasBpuParameters
 import xiangshan.frontend.bpu.ScTableInfo
 
 case class ScParameters(
     PathTableInfos: Seq[ScTableInfo] = Seq(
-      new ScTableInfo(128, 8),
-      new ScTableInfo(128, 16)
+      new ScTableInfo(256, 8),
+      new ScTableInfo(256, 16)
     ),
     GlobalTableInfos: Seq[ScTableInfo] = Seq(
-      new ScTableInfo(128, 8),
-      new ScTableInfo(128, 16)
+      new ScTableInfo(256, 8),
+      new ScTableInfo(256, 16)
     ),
     BackwardTableInfos: Seq[ScTableInfo] = Seq(
-      new ScTableInfo(128, 4),
-      new ScTableInfo(128, 8)
+      new ScTableInfo(256, 4),
+      new ScTableInfo(256, 8)
     ),
-    ImliTableInfo:       ScTableInfo = new ScTableInfo(128, 8),
-    BiasTableInfo:       ScTableInfo = new ScTableInfo(128, 0),
-    NumWays:             Int = 8,
-    BiasUseTageBitWidth: Int = 2,    // use tage_taken as index bits
+    ImliTableInfo: ScTableInfo = new ScTableInfo(256, 8),
+    BiasTableInfo: ScTableInfo = new ScTableInfo(256, 0),
+    NumWays:       Int = 8,
+    // Runtime design-space-exploration (DSE) bounds for each table's set count.
+    // Physical SRAMs are sized to MaxNumSets; Constantin selects an active sub-configuration.
+    MinNumSetsLog2:      Int = 4,
+    MaxNumSetsLog2:      Int = 8,
+    BiasUseTageBitWidth: Int = 2, // use tage_taken as index bits
     PathEnable:          Boolean = true,
     GlobalEnable:        Boolean = true,
     BWEnable:            Boolean = true,
     ImliEnable:          Boolean = true,
     BiasEnable:          Boolean = true,
-    CtrWidth:            Int = 6,
-    ThresholdWidth:      Int = 13,
-    ThresholdInit:       Int = 1130, // magic number,greater than min and less than max
-    NumBanks:            Int = 2,
-    WriteBufferSize:     Int = 4,
-    EnableScTrace:       Boolean = false
-) {}
+    // Runtime design-space-exploration (DSE) bounds for the signed SC counter width.
+    // Physical SRAMs are sized to MaxCtrWidth; Constantin selects an active width.
+    CtrWidth:        Int = 6,    // default active counter width
+    MinCtrWidth:     Int = 2,
+    MaxCtrWidth:     Int = 8,
+    ThresholdWidth:  Int = 20,   // must fit: MaxCtrWidth + ceil(log2(NumTables)) + high-confidence weight
+    ThresholdInit:   Int = 1130, // default active threshold init; can be tuned by DSE
+    NumBanks:        Int = 2,
+    WriteBufferSize: Int = 4,
+    EnableScTrace:   Boolean = false
+) {
+  private def numSetsLog2(info: ScTableInfo): Int = log2Ceil(info.NumSets)
+  private val allTableInfos: Seq[ScTableInfo] =
+    PathTableInfos ++ GlobalTableInfos ++ BackwardTableInfos ++ Seq(ImliTableInfo, BiasTableInfo)
+  require(MinNumSetsLog2 > 0, s"MinNumSetsLog2($MinNumSetsLog2) must be > 0")
+  require(
+    MaxNumSetsLog2 >= MinNumSetsLog2,
+    s"MaxNumSetsLog2($MaxNumSetsLog2) must be >= MinNumSetsLog2($MinNumSetsLog2)"
+  )
+  require(
+    allTableInfos.forall(info => numSetsLog2(info) >= MinNumSetsLog2 && numSetsLog2(info) <= MaxNumSetsLog2),
+    s"SC table NumSetsLog2 must be within [$MinNumSetsLog2, $MaxNumSetsLog2]"
+  )
+  require(MinCtrWidth >= 2, s"MinCtrWidth($MinCtrWidth) must be >= 2 for a signed saturating counter")
+  require(
+    MaxCtrWidth >= MinCtrWidth,
+    s"MaxCtrWidth($MaxCtrWidth) must be >= MinCtrWidth($MinCtrWidth)"
+  )
+  require(
+    CtrWidth >= MinCtrWidth && CtrWidth <= MaxCtrWidth,
+    s"default CtrWidth($CtrWidth) must be within [$MinCtrWidth, $MaxCtrWidth]"
+  )
+}
 
 trait HasScParameters extends HasBpuParameters {
   def scParameters: ScParameters = bpuParameters.scParameters
@@ -60,11 +89,23 @@ trait HasScParameters extends HasBpuParameters {
   def BiasEnable:   Boolean = scParameters.BiasEnable
 
   def TageTakenCtrWidth: Int = bpuParameters.tageParameters.TakenCtrWidth
-  def CtrWidth:          Int = scParameters.CtrWidth
-  def NumWays:           Int = scParameters.NumWays
-  def NumBanks:          Int = scParameters.NumBanks
-  def BankWidth:         Int = log2Ceil(NumBanks)
-  def ThresholdWidth:    Int = scParameters.ThresholdWidth
+  // Physical counter width. The active width is selected at runtime by Constantin.
+  def PhysicalCtrWidth:    Int = scParameters.MaxCtrWidth
+  def MinCtrWidth:         Int = scParameters.MinCtrWidth
+  def MaxCtrWidth:         Int = scParameters.MaxCtrWidth
+  def ActiveCtrWidthWidth: Int = log2Ceil(MaxCtrWidth + 1)
+  def NumWays:             Int = scParameters.NumWays
+  def NumBanks:            Int = scParameters.NumBanks
+  def BankWidth:           Int = log2Ceil(NumBanks)
+  def ThresholdWidth:      Int = scParameters.ThresholdWidth
+
+  def MinNumSetsLog2:         Int      = scParameters.MinNumSetsLog2
+  def MaxNumSetsLog2:         Int      = scParameters.MaxNumSetsLog2
+  def MinNumSets:             Int      = 1 << MinNumSetsLog2
+  def MaxNumSets:             Int      = 1 << MaxNumSetsLog2
+  def MaxSetIdxWidth:         Int      = MaxNumSetsLog2
+  def ActiveNumSetsLog2Width: Int      = log2Ceil(MaxNumSetsLog2 + 1)
+  def SupportedNumSetsLog2:   Seq[Int] = MinNumSetsLog2 to MaxNumSetsLog2
 
   def PathTableInfos: Seq[ScTableInfo] = scParameters.PathTableInfos
   def NumPathTables:  Int              = PathTableInfos.length
@@ -83,16 +124,24 @@ trait HasScParameters extends HasBpuParameters {
   def BackwardTableInfos: Seq[ScTableInfo] = scParameters.BackwardTableInfos
   def NumBWTables:        Int              = BackwardTableInfos.length
 
-  // If tage LowConf, the totalSum should be at least NumTables + 5, Threshold should be (NumTables + 5) << 6(threshold >> 3 + lowConf threshold >> 3)
-  // The value of ctr saturation is 63.
-  // If all ctrs are saturated, the corresponding Threshold should be (NumTables * 63) << 4(threshold >> 3 + highConf threshold >> 1)
-  def NumTables:     Int = NumPathTables + NumGlobalTables + NumBiasTable + NumBWTables + NumImliTable
-  def MinThreshold:  Int = (NumTables + 5) << 6
-  def MaxThreshold:  Int = min((NumTables * 63) << 4, (1 << ThresholdWidth) - 1)
-  def ThresholdInit: Int = scParameters.ThresholdInit
+  // A ctr's percsum is Cat(ctr, 1), so a width-W signed ctr saturates at (1 << W) - 1.
+  // The threshold is largest at the highest TAGE confidence, where the percsum is compared against threshold >> 1.
+  def NumTables:                    Int = NumPathTables + NumGlobalTables + NumBiasTable + NumBWTables + NumImliTable
+  def MaxCtrPercsum:                Int = (1 << MaxCtrWidth) - 1
+  def HighConfidenceThresholdShift: Int = 4
+  def LowConfidenceThresholdShift:  Int = 6
+  def MinThreshold:                 Int = (NumTables + 5) << LowConfidenceThresholdShift
+  // Worst case over all supported counter widths, used only for compile-time sizing.
+  def MaxThresholdAtMaxCtrWidth: Int = (NumTables * MaxCtrPercsum) << HighConfidenceThresholdShift
+  def ThresholdInit:             Int = scParameters.ThresholdInit
   require(
-    ThresholdInit >= MinThreshold && ThresholdInit <= MaxThreshold,
-    s"ThresholdInit($ThresholdInit) should be in [$MinThreshold, $MaxThreshold]"
+    MaxThresholdAtMaxCtrWidth <= (1 << ThresholdWidth) - 1,
+    s"ThresholdWidth($ThresholdWidth) is too small to hold the maximum threshold $MaxThresholdAtMaxCtrWidth; " +
+      s"it must account for MaxCtrWidth($MaxCtrWidth), NumTables($NumTables) and the confidence weights"
+  )
+  require(
+    ThresholdInit >= MinThreshold && ThresholdInit <= MaxThresholdAtMaxCtrWidth,
+    s"ThresholdInit($ThresholdInit) should be in [$MinThreshold, $MaxThresholdAtMaxCtrWidth]"
   )
 
   def ShiftBits:       Int = FetchBlockAlignWidth - BankWidth - instOffsetBits

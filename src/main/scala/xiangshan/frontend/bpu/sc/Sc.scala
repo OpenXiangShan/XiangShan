@@ -18,7 +18,6 @@ package xiangshan.frontend.bpu.sc
 import chisel3._
 import chisel3.util._
 import org.chipsalliance.cde.config.Parameters
-import scala.math.min
 import utility.ChiselDB
 import utility.ParallelSingedExpandingAdd
 import utility.XSError
@@ -26,7 +25,6 @@ import utility.XSPerfAccumulate
 import utility.XSPerfSeqAccumulate
 import xiangshan.frontend.bpu.BasePredictor
 import xiangshan.frontend.bpu.BasePredictorIO
-import xiangshan.frontend.bpu.FoldedHistoryInfo
 import xiangshan.frontend.bpu.Prediction
 import xiangshan.frontend.bpu.SaturateCounter
 import xiangshan.frontend.bpu.ScTableInfo
@@ -50,6 +48,7 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
     val scTakenMask:         Vec[Bool]             = Output(Vec(NumBtbResultEntries, Bool()))
     val scUsed:              Vec[Bool]             = Output(Vec(NumBtbResultEntries, Bool()))
     val meta:                ScMeta                = Output(new ScMeta())
+    val constantinConfig:    ScConstantinConfig    = Input(new ScConstantinConfig())
   }
   val io: ScIO = IO(new ScIO)
 
@@ -60,37 +59,44 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   private val s1_fire = io.stageCtrl.s1_fire && io.enable
   private val s2_fire = io.stageCtrl.s2_fire && io.enable
 
+  checkActiveConfig(io.constantinConfig, s0_fire)
+
   /*
    *  instantiate tables
    */
   private val pathTable = PathTableInfos.zipWithIndex.map { case (info, i) =>
-    Module(new ScTable(info.NumSets, NumWays, "pathTable", i) with PathTableHelper {
+    Module(new ScTable(MaxNumSets, NumWays, "pathTable", i) with PathTableHelper {
       override protected def TableInfo: ScTableInfo = info
     })
   }
 
   private val globalTable = GlobalTableInfos.zipWithIndex.map { case (info, i) =>
-    Module(new ScTable(info.NumSets, NumWays, "globalTable", i) with CommonTableHelper {
+    Module(new ScTable(MaxNumSets, NumWays, "globalTable", i) with CommonTableHelper {
       override protected def TableInfo: ScTableInfo = info
     })
   }
 
   private val bwTable = BackwardTableInfos.zipWithIndex.map { case (info, i) =>
-    Module(new ScTable(info.NumSets, NumWays, "bwTable", i) with CommonTableHelper {
+    Module(new ScTable(MaxNumSets, NumWays, "bwTable", i) with CommonTableHelper {
       override protected def TableInfo: ScTableInfo = info
     })
   }
-  private val imliTable = Module(new ScTable(ImliTableInfo.NumSets, NumWays, "imliTable", 0) with CommonTableHelper {
+  private val imliTable = Module(new ScTable(MaxNumSets, NumWays, "imliTable", 0) with CommonTableHelper {
     override protected def TableInfo: ScTableInfo = ImliTableInfo
   })
 
   private val biasTable =
-    Module(new ScTable(BiasTableInfo.NumSets, BiasTableNumWays, "biasTable", 0) with BiasTableHelper {
+    Module(new ScTable(MaxNumSets, BiasTableNumWays, "biasTable", 0) with BiasTableHelper {
       override protected def TableInfo: ScTableInfo = BiasTableInfo
     })
 
-  private val scThreshold = RegInit(VecInit.tabulate(NumWays)(_ => ThresholdCounter.Init))
-
+  // Threshold registers reset to a constant; the DSE init value is loaded once below.
+  private val scThreshold = RegInit(
+    VecInit.tabulate(NumWays)(_ => getThresholdCounter(scParameters.ThresholdInit.U(ThresholdWidth.W)))
+  )
+  private val thresholdInitValue =
+    VecInit.tabulate(NumWays)(_ => getThresholdCounter(io.constantinConfig.thresholdInit))
+  private val thresInitDone = RegInit(false.B)
   io.sramResetDone := (
     pathTable.map(_.io.sramResetDone) ++
       globalTable.map(_.io.sramResetDone) ++
@@ -110,34 +116,34 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
    */
   private val s0_startPc  = io.startPc.unGuard
   private val s0_bankMask = getBankMask(s0_startPc)
-  private val s0_pathIdx = PathTableInfos.zip(pathTable).map { case (info, table) =>
-    table.getPathTableIdx(
-      s0_startPc,
-      new FoldedHistoryInfo(info.HistoryLength, min(info.HistoryLength, log2Ceil(info.NumSets))),
-      io.foldedPathHist
-    )
+  private val s0_pathIdx = pathTable.zip(io.constantinConfig.pathTableConfigs).map { case (table, config) =>
+    table.getPathTableIdx(s0_startPc, io.foldedPathHist, config.numSetsLog2)
   }
 
   private val s1_pathIdx = s0_pathIdx.map(RegEnable(_, s0_fire)) // for debug
   private val s2_pathIdx = s1_pathIdx.map(RegEnable(_, s1_fire)) // for debug
 
-  private val s0_globalIdx = GlobalTableInfos.zip(globalTable).map { case (info, table) =>
-    table.getTableIdx(s0_startPc, s0_commonHR.ghr(info.HistoryLength - 1, 0))
+  private val s0_globalIdx = GlobalTableInfos.zip(globalTable).zip(io.constantinConfig.globalTableConfigs).map {
+    case ((info, table), config) =>
+      table.getTableIdx(s0_startPc, s0_commonHR.ghr(info.HistoryLength - 1, 0), config.numSetsLog2)
   }
 
   private val s1_globalIdx = s0_globalIdx.map(RegEnable(_, s0_fire)) // for debug
   private val s2_globalIdx = s1_globalIdx.map(RegEnable(_, s1_fire)) // for debug
 
-  private val s0_imliIdx = imliTable.getTableIdx(s0_startPc, io.imli)
+  private val s0_imliIdx =
+    imliTable.getTableIdx(s0_startPc, io.imli, io.constantinConfig.imliTableConfig.numSetsLog2)
   private val s1_imliIdx = RegEnable(s0_imliIdx, s0_fire) // for debug
   private val s2_imliIdx = RegEnable(s1_imliIdx, s1_fire) // for debug
 
-  private val s0_biasIdx = biasTable.getBiasTableIdx(s0_startPc)
+  private val s0_biasIdx =
+    biasTable.getBiasTableIdx(s0_startPc, io.constantinConfig.biasTableConfig.numSetsLog2)
   private val s1_biasIdx = RegEnable(s0_biasIdx, s0_fire) // for debug
   private val s2_biasIdx = RegEnable(s1_biasIdx, s1_fire) // for debug
 
-  private val s0_bwIdx = BackwardTableInfos.zip(bwTable).map { case (info, table) =>
-    table.getTableIdx(s0_startPc, s0_commonHR.bw(info.HistoryLength - 1, 0))
+  private val s0_bwIdx = BackwardTableInfos.zip(bwTable).zip(io.constantinConfig.bwTableConfigs).map {
+    case ((info, table), config) =>
+      table.getTableIdx(s0_startPc, s0_commonHR.bw(info.HistoryLength - 1, 0), config.numSetsLog2)
   }
   private val s1_bwIdx = s0_bwIdx.map(RegEnable(_, s0_fire)) // for debug
   private val s2_bwIdx = s1_bwIdx.map(RegEnable(_, s1_fire)) // for debug
@@ -353,22 +359,21 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   private val t0_tagePred = VecInit(t0_tageCtr.map(_.isPositive))
   private val t0_commonHR = io.train.meta.commonHR
   private val t0_bankMask = getBankMask(io.train.startPc)
-  private val t0_pathIdx = PathTableInfos.zip(pathTable).map { case (info, table) =>
-    table.getPathTableIdx(
-      io.train.startPc,
-      new FoldedHistoryInfo(info.HistoryLength, min(info.HistoryLength, log2Ceil(info.NumSets))),
-      io.trainFoldedPathHist
-    )
+  private val t0_pathIdx = pathTable.zip(io.constantinConfig.pathTableConfigs).map { case (table, config) =>
+    table.getPathTableIdx(io.train.startPc, io.trainFoldedPathHist, config.numSetsLog2)
   }
-  private val t0_globalIdx = GlobalTableInfos.zip(globalTable).map { case (info, table) =>
-    table.getTableIdx(io.train.startPc, t0_commonHR.ghr(info.HistoryLength - 1, 0))
+  private val t0_globalIdx = GlobalTableInfos.zip(globalTable).zip(io.constantinConfig.globalTableConfigs).map {
+    case ((info, table), config) =>
+      table.getTableIdx(io.train.startPc, t0_commonHR.ghr(info.HistoryLength - 1, 0), config.numSetsLog2)
   }
-  private val t0_bwIdx = BackwardTableInfos.zip(bwTable).map { case (info, table) =>
-    table.getTableIdx(io.train.startPc, t0_commonHR.bw(info.HistoryLength - 1, 0))
+  private val t0_bwIdx = BackwardTableInfos.zip(bwTable).zip(io.constantinConfig.bwTableConfigs).map {
+    case ((info, table), config) =>
+      table.getTableIdx(io.train.startPc, t0_commonHR.bw(info.HistoryLength - 1, 0), config.numSetsLog2)
   }
-  private val t0_imliIdx     = imliTable.getTableIdx(io.train.startPc, t0_commonHR.imli)
-  private val t0_biasIdx     = biasTable.getBiasTableIdx(io.train.startPc)
-  private val t0_branches    = io.train.branches
+  private val t0_imliIdx =
+    imliTable.getTableIdx(io.train.startPc, t0_commonHR.imli, io.constantinConfig.imliTableConfig.numSetsLog2)
+  private val t0_biasIdx  = biasTable.getBiasTableIdx(io.train.startPc, io.constantinConfig.biasTableConfig.numSetsLog2)
+  private val t0_branches = io.train.branches
   private val t0_mbtbEntries = io.train.meta.mbtb.entries.flatten
   // if the branch cfi not in mbtbResult, do not train
   // During training, find the predicted scPred and lowBits values in the order of the predicted mbtbResult
@@ -489,7 +494,10 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   /************ get new threshold************/
   private val t1_thresholdOverflowVec  = WireInit(VecInit.fill(NumWays)(false.B))
   private val t1_thresholdUnderflowVec = WireInit(VecInit.fill(NumWays)(false.B))
-  private val t1_writeThresVec         = VecInit.tabulate(NumWays)(_ => ThresholdCounter.Init)
+  private val t1_writeThresVec =
+    VecInit.tabulate(NumWays)(_ => getThresholdCounter(io.constantinConfig.thresholdInit))
+  // The threshold upper bound follows the active counter width.
+  private val t1_activeMaxThreshold = getActiveMaxThreshold(io.constantinConfig.ctrWidth)
 
   // For each reslove branch, record its update direction, whether it has been updated, and which way it has been updated to
   private val thresholdWayMask =
@@ -510,10 +518,10 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
     val inc      = PopCount(writeHit.zip(writeDir).map { case (hit, dir) => hit && dir })
     val dec      = PopCount(writeHit.zip(writeDir).map { case (hit, dir) => hit && !dir })
     val updated  = Mux(inc >= dec, oldEntry.getIncrease(inc - dec), oldEntry.getDecrease(dec - inc))
-    t1_thresholdOverflowVec(i)  := updated.value > MaxThreshold.U
+    t1_thresholdOverflowVec(i)  := updated.value > t1_activeMaxThreshold
     t1_thresholdUnderflowVec(i) := updated.value < MinThreshold.U
     newEntry := Mux(
-      updated.value >= MinThreshold.U && updated.value <= MaxThreshold.U,
+      updated.value >= MinThreshold.U && updated.value <= t1_activeMaxThreshold,
       updated,
       scThreshold(i)
     )
@@ -532,7 +540,8 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
         t1_writeTakenVec,
         t1_branchesWayIdxVec,
         t1_branchesScIdxVec,
-        t1_meta
+        t1_meta,
+        io.constantinConfig.ctrWidth
       )
   }
   dontTouch(t1_writePathEntryVec)
@@ -549,7 +558,8 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
         t1_writeTakenVec,
         t1_branchesWayIdxVec,
         t1_branchesScIdxVec,
-        t1_meta
+        t1_meta,
+        io.constantinConfig.ctrWidth
       )
   }
 
@@ -564,7 +574,8 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
         t1_writeTakenVec,
         t1_branchesWayIdxVec,
         t1_branchesScIdxVec,
-        t1_meta
+        t1_meta,
+        io.constantinConfig.ctrWidth
       )
   }
 
@@ -574,7 +585,8 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
     t1_writeTakenVec,
     t1_branchesWayIdxVec,
     t1_branchesScIdxVec,
-    t1_meta
+    t1_meta,
+    io.constantinConfig.ctrWidth
   )
 
   // calculate bias table new entries and wayMask
@@ -599,7 +611,10 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
     val inc      = PopCount(writeHit.zip(writeDir).map { case (hit, dir) => hit && dir })
     val dec      = PopCount(writeHit.zip(writeDir).map { case (hit, dir) => hit && !dir })
 
-    newEntry.ctr := Mux(inc >= dec, oldEntry.ctr.getIncrease(inc - dec), oldEntry.ctr.getDecrease(dec - inc))
+    newEntry.ctr := normalizeCtr(
+      Mux(inc >= dec, oldEntry.ctr.getIncrease(inc - dec), oldEntry.ctr.getDecrease(dec - inc)),
+      io.constantinConfig.ctrWidth
+    )
   }
   dontTouch(t1_startPc)
   dontTouch(t1_branchesScIdxHitVec)
@@ -607,7 +622,10 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   dontTouch(writeBiasDirMask)
   dontTouch(t1_writeBiasEntryVec)
 
-  when(t1_writeValid) {
+  when(!thresInitDone) {
+    scThreshold   := thresholdInitValue
+    thresInitDone := true.B
+  }.elsewhen(t1_writeValid) {
     scThreshold := t1_writeThresVec
   }
 
