@@ -8,6 +8,7 @@ from env.core.transactions import ProgramImage
 from env.funcov.py.ifu.owner_v3_funcov import OWNER_V3_EVENT_TYPE
 from env.funcov.py.ifu.cacheable_pipeline_funcov import _native_signal_names
 from env.sequences import LoadProgramSequence
+from env.support.pc_utils import fold_pc
 
 
 _RUN_DUT = os.getenv("TB_ENABLE_DUT_TESTS") == "1"
@@ -25,6 +26,7 @@ _CROSS_TRAIN_SECOND_START_OFFSET = 0x60
 _CROSS_TRAIN_BRANCH_OFFSET = 0x74
 _CROSS_TRAIN_LONG_BLOCK_OFFSET = 0x100
 _CROSS_TRAIN_LONG_BRANCH_OFFSET = 0x13E
+_CROSS_TRAIN_ADDI_S1 = 0x00148493
 _IFU_PREFIX = "Frontend_top.Frontend.inner_ifu."
 _OBSERVABLE_S2_SLOTS = 35
 _PREDICTOR_WARMUP_OWNER_BINS = (
@@ -117,7 +119,7 @@ def _load_and_reset(
     env.monitor.set_expected_pc(_BASE)
 
 
-def _cross_block_not_taken_training_loop() -> bytes:
+def _cross_block_not_taken_training_loop(*, stitch_rvi: bool = False) -> bytes:
     halfwords: list[int] = [_CNOP] * (_CROSS_TRAIN_LOOP_OFFSET // 2)
     halfwords.extend([_CNOP] * 17)
     assert len(halfwords) * 2 == _CROSS_TRAIN_SECOND_START_OFFSET
@@ -135,11 +137,17 @@ def _cross_block_not_taken_training_loop() -> bytes:
         _c_j(_CROSS_TRAIN_LOOP_OFFSET - _CROSS_TRAIN_LONG_BRANCH_OFFSET)
     )
     halfwords.extend([_CNOP] * 64)
+    if stitch_rvi:
+        index = _CROSS_TRAIN_RVI_OFFSET // 2
+        halfwords[index : index + 2] = [
+            _CROSS_TRAIN_ADDI_S1 & 0xFFFF,
+            _CROSS_TRAIN_ADDI_S1 >> 16,
+        ]
     return b"".join(int(halfword).to_bytes(2, "little") for halfword in halfwords)
 
 
-def _load_cross_block_not_taken_training_and_reset(env) -> int:
-    payload = _cross_block_not_taken_training_loop()
+def _load_cross_block_not_taken_training_and_reset(env, *, stitch_rvi: bool = False) -> int:
+    payload = _cross_block_not_taken_training_loop(stitch_rvi=stitch_rvi)
     LoadProgramSequence(
         image=ProgramImage(payload=payload, base_addr=_BASE),
         step_cycles=0,
@@ -421,6 +429,75 @@ def test_cross_block_not_taken_training_layout_is_contiguous() -> None:
     ) == _c_j(
         _CROSS_TRAIN_LOOP_OFFSET - _CROSS_TRAIN_LONG_BRANCH_OFFSET
     )
+
+    stitched = _cross_block_not_taken_training_loop(stitch_rvi=True)
+    end = _CROSS_TRAIN_RVI_OFFSET + 4
+    assert _CROSS_TRAIN_RVI_OFFSET + 2 == _CROSS_TRAIN_SECOND_START_OFFSET
+    assert len(stitched) == len(payload)
+    assert stitched[:_CROSS_TRAIN_RVI_OFFSET] == payload[:_CROSS_TRAIN_RVI_OFFSET]
+    assert stitched[_CROSS_TRAIN_RVI_OFFSET:end] == _CROSS_TRAIN_ADDI_S1.to_bytes(4, "little")
+    assert stitched[end:] == payload[end:]
+
+
+@pytest.mark.funcov_bins("BIN-849")
+@pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
+def test_fe_ifu_cross_block_rvi_preserves_raw_selector(env) -> None:
+    """A fall-through RVI starts in block 0 and enqueues with block 1's FTQ pointer."""
+    rvi_pc = _load_cross_block_not_taken_training_and_reset(env, stitch_rvi=True)
+    recorder = env.functional_coverage
+    assert recorder is not None
+
+    def read(stem: str) -> int:
+        return _read_required(recorder, _IFU_PREFIX + stem)
+
+    saw_dual_window = False
+    for _ in range(2048):
+        env.step(1)
+        if not _s2_has_cross_training_window(recorder):
+            continue
+        if read("s2_valid_valid") != 1 or read("s2_flush") != 0:
+            continue
+        saw_dual_window = True
+        if read("io_toIBuffer_valid") != 1 or read("io_toIBuffer_ready") != 1:
+            continue
+        assert read("s2_useUncacheFetch") == 0
+        valid = read("io_toIBuffer_bits_valid")
+        enabled = read("io_toIBuffer_bits_enqEnable")
+        # Sixteen C.NOPs precede the RVI, and IFU alignment shifts by 0–3 slots.
+        for lane in range(16, 20):
+            if not ((valid & enabled) >> lane) & 1:
+                continue
+            if read(f"s2_alignedInstrPcVec_{lane}_addr") << 1 != rvi_pc:
+                continue
+            prefix = f"s2_alignedInstrVec_{lane}_"
+            assert read(prefix + "blockSel") == 0
+            assert read(prefix + "isCrossBlockInstr") == 1
+            assert read(prefix + "isRvc") == read(prefix + "endOffset") == 0
+            assert read(prefix + "data") == _CROSS_TRAIN_ADDI_S1
+            predecode = f"s2_alignedPdInfoVec_{lane}_"
+            assert read(predecode + "isRVC") == 0
+            assert read(predecode + "brAttribute_branchType") == 0
+            assert read(predecode + "brAttribute_rasAction") == 0
+            assert read(f"io_toIBuffer_bits_instrs_{lane}") == _CROSS_TRAIN_ADDI_S1
+            assert read(f"io_toIBuffer_bits_isRvc_{lane}") == 0
+            assert read(f"io_toIBuffer_bits_foldpc_{lane}") == fold_pc(rvi_pc)
+            assert read(f"io_toIBuffer_bits_instrEndOffset_{lane}_offset") == 0
+            first_tag, second_tag = (
+                (read(f"s2_fetchBlock_{block}_ftqIdx_flag"), read(f"s2_fetchBlock_{block}_ftqIdx_value"))
+                for block in range(2)
+            )
+            assert first_tag != second_tag
+            output_tag = (
+                read(f"io_toIBuffer_bits_ftqPtr_{lane}_flag"),
+                read(f"io_toIBuffer_bits_ftqPtr_{lane}_value"),
+            )
+            assert output_tag == second_tag
+            env.step(1)
+            assert not env.monitor.get_errors()
+            assert not env.get_errors()
+            return
+    pytest.fail(f"cross-block RVI did not enqueue (saw live dual window={saw_dual_window})")
+
 
 def _run_until_bin(
     env,
