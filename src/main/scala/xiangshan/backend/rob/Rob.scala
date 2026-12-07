@@ -2223,6 +2223,10 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
         when(!hasEarlierSameHalf && !slotWritten) {
           dt_basicDebug(ptr)(slot).connectBasicDebug(uop)
           dt_pcTransType.foreach(_(ptr)(slot) := in.debugInstrAddrTransType)
+          // A slot with no EXU writeback must not inherit a previous skip reason.
+          dt_exuDebug(ptr)(slot).isMMIO := false.B
+          dt_exuDebug(ptr)(slot).isNCIO := false.B
+          dt_exuDebug(ptr)(slot).isPerfCnt := false.B
         }
       }
     }
@@ -2291,14 +2295,15 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
       }
       if (env.EnableDifftest) {
         val difftestLoadEvent = DifftestModule(new DiffLoadEvent, delay = 3)
-        val loadCheck = (FuType.isAMO(uop.fuType) || FuType.isLoad(uop.fuType) || isVLoad) && !skip
+        val isLoad = FuType.isLoad(uop.fuType) && !LSUOpType.isPrefetch(uop.fuOpType)
+        val loadCheck = (FuType.isAMO(uop.fuType) || isLoad || isVLoad) && !skip
         difftestLoadEvent.coreid := in.hartId
         difftestLoadEvent.index := index.U
         difftestLoadEvent.valid := ordinaryValid && loadCheck
         difftestLoadEvent.paddr := exuOut.paddr
         difftestLoadEvent.opType := LSUOpType.formLoadEventOpcode(FuType.isAMO(uop.fuType), uop.fuOpType)
         difftestLoadEvent.isAtomic := FuType.isAMO(uop.fuType)
-        difftestLoadEvent.isLoad := FuType.isLoad(uop.fuType)
+        difftestLoadEvent.isLoad := isLoad
         difftestLoadEvent.isVLoad := isVLoad
       }
     }

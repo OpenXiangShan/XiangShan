@@ -25,7 +25,7 @@ src/main/scala/xiangshan/backend/trace/ @wissygh @Lemover
 
 src/main/scala/xiangshan/cache/ @linjuanZ
 src/main/scala/xiangshan/cache/dcache/ @Maxpicca-Li @linjuanZ
-src/main/scala/xiangshan/cache/mmu/ @good-circle @cebarobot @linjuanZ
+src/main/scala/xiangshan/cache/mmu/ @fuhuakai @good-circle @linjuanZ
 src/main/scala/xiangshan/cache/wpu/ @Maxpicca-Li @linjuanZ
 
 src/main/scala/xiangshan/mem/ @linjuanZ
