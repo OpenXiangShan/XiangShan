@@ -278,6 +278,7 @@ object VecFuConfig {
   val I2vCfg = VecFuConfig.fromFuConfig(FuConfig.I2vCfg)
   val CsrCfg = VecFuConfig.fromFuConfig(FuConfig.CsrCfg)
   val AluCfg = VecFuConfig.fromFuConfig(FuConfig.AluCfg)
+  val SscheckCfg = VecFuConfig.fromFuConfig(FuConfig.SscheckCfg)
   val MulCfg = VecFuConfig.fromFuConfig(FuConfig.MulCfg)
   val DivCfg = VecFuConfig.fromFuConfig(FuConfig.DivCfg)
   val FenceCfg = VecFuConfig.fromFuConfig(FuConfig.FenceCfg)
@@ -319,6 +320,7 @@ object VecFuConfig {
     I2vCfg,
     CsrCfg,
     AluCfg,
+    SscheckCfg,
     MulCfg,
     DivCfg,
     FenceCfg,
