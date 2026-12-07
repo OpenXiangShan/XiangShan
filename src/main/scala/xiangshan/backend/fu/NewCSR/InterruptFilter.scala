@@ -472,22 +472,35 @@ class InterruptFilter extends Module {
     0.U
   )
 
+  val vsIRModeCond = privState.isModeVS && vsstatusSIE || privState < PrivState.ModeVS
+  val vstopiNotZero = io.out.vstopi.IID.asUInt.orR || io.out.vstopi.IPRIO.asUInt.orR
+
   val vsIRVecTmp = Mux(
-    privState.isModeVS && vsstatusSIE || privState < PrivState.ModeVS,
+    vsIRModeCond,
     io.out.vstopi.IID.asUInt,
     0.U
   )
+  val vsIRValidTmp = vsIRModeCond && vstopiNotZero
 
   val mIRVecReg  = RegNext(mIRVecTmp,  0.U.asTypeOf(mIRVecTmp))
   val hsIRVecReg = RegNext(hsIRVecTmp, 0.U.asTypeOf(hsIRVecTmp))
   val vsIRVecReg = RegNext(vsIRVecTmp, 0.U.asTypeOf(vsIRVecTmp))
+  val vsIRValidReg = RegNext(vsIRValidTmp, false.B)
 
   val mIRNotZero  = mIRVecReg.orR
   val hsIRNotZero = hsIRVecReg.orR
-  val vsIRNotZero = vsIRVecReg.orR
+  val vsIRNotZero = vsIRValidReg
 
   val irToHS = !mIRNotZero && hsIRNotZero
   val irToVS = !mIRNotZero && !hsIRNotZero && vsIRNotZero
+
+  // virtual interrupt with hvictl injection
+  val SelectCandidate5 = onlyC5EnableReg ||
+                         C1C5EnableReg && ((!C2C5IsZero && (iprioC1 > iprioC2C5 || (iprioC1 === iprioC2C5) && !hvictlReg.DPR.asBool)) ||
+                                           (C2C5IsZero && !hvictlReg.DPR.asBool)) ||
+                         C3C5EnableReg && (!C2C5IsZero || !hvictlReg.DPR.asBool)
+  val viIsHvictlInjectReg = RegNext(vsIRModeCond && SelectCandidate5 && vstopiNotZero && io.in.mnstatusNMIE, false.B)
+  val vsIsHvictlInject = irToVS && viIsHvictlInjectReg
 
   val mIRVec  = mIRVecReg
   val hsIRVec = Mux(irToHS, hsIRVecReg, 0.U)
@@ -509,7 +522,7 @@ class InterruptFilter extends Module {
     }
   }.reverse)
 
-  val vsMapHostIRVec = OHToUInt(vsMapHostIRVecTmp)
+  val vsMapHostIRVec = Mux(vsIsHvictlInject, vsIRVecReg, OHToUInt(vsMapHostIRVecTmp))
 
   dontTouch(vsMapHostIRVec)
 
@@ -540,19 +553,14 @@ class InterruptFilter extends Module {
   val normalIntrVecReg = mIRVec | hsIRVec | vsMapHostIRVec
   val intrVecReg = Mux(disableAllIntrReg, 0.U, Mux(nmiReg, nmiVecReg, normalIntrVecReg))
 
-  // virtual interrupt with hvictl injection
-  val vsIRModeCond = privState.isModeVS && vsstatusSIE || privState < PrivState.ModeVS
-  val SelectCandidate5 = onlyC5EnableReg ||
-                         C1C5EnableReg && ((!C2C5IsZero && (iprioC1 > iprioC2C5 || (iprioC1 === iprioC2C5) && !hvictlReg.DPR.asBool)) ||
-                                           (C2C5IsZero && !hvictlReg.DPR.asBool)) ||
-                         C3C5EnableReg && (!C2C5IsZero || !hvictlReg.DPR.asBool)
-  val viIsHvictlInjectReg = RegNext(vsIRModeCond && SelectCandidate5 && io.in.mnstatusNMIE, false.B)
+  val normalIntrValid = mIRNotZero || irToHS || irToVS
+  val intrValid = !disableAllIntrReg && Mux(nmiReg, nmiVecReg.orR, normalIntrValid)
 
-  io.out.interruptVec.valid := intrVecReg.orR || debugIntrReg
+  io.out.interruptVec.valid := intrValid || debugIntrReg
   io.out.interruptVec.bits := intrVecReg
   io.out.debug := debugIntrReg
   io.out.nmi := nmiReg
-  io.out.virtualInterruptIsHvictlInject := viIsHvictlInjectReg & !nmiReg
+  io.out.virtualInterruptIsHvictlInject := vsIsHvictlInject && !disableAllIntrReg && !nmiReg && !debugIntrReg
   io.out.irToHS := irToHS & !nmiReg
   io.out.irToVS := irToVS & !nmiReg
 
@@ -612,7 +620,7 @@ class InterruptFilterIO extends Bundle {
   val out = Output(new Bundle {
     val debug = Bool()
     val nmi = Bool()
-    val interruptVec = ValidIO(UInt(8.W))
+    val interruptVec = ValidIO(UInt(12.W))
     val mtopi  = new TopIBundle
     val stopi  = new TopIBundle
     val vstopi = new TopIBundle

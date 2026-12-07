@@ -7,41 +7,53 @@ body:
   - type: markdown
     attributes:
       value: |
-        **NOTE**: The `kunminghu-v3` branch is under active development, and some known issues (including vector and security related issues) are temporarily deprioritized. Please read [Known issues](https://github.com/OpenXiangShan/XiangShan/blob/kunminghu-v3/CONTRIBUTING.md#known-issues).
-
-        **注意**：kunminghu-v3 分支正处于快速迭代阶段，有一些已知问题（包括向量、安全等）暂缓处理，请阅读 [部分已知内容说明](https://github.com/OpenXiangShan/XiangShan/blob/kunminghu-v3/CONTRIBUTING.zh-cn.md#部分已知问题说明)。
+        **NOTE**: The `kunminghu-v3` branch is under active development, and some known issues (including vector and security related issues) are temporarily deprioritized. Please read [Known issues](../blob/kunminghu-v3/CONTRIBUTING.md#known-issues).
+        **注意**：kunminghu-v3 分支正处于快速迭代阶段，有一些已知问题（包括向量、安全等）暂缓处理，请阅读 [部分已知问题说明](../blob/kunminghu-v3/CONTRIBUTING.zh-cn.md#部分已知问题说明)。
 
         This template is only used for reporting a bug (incorrect behaviors) of XiangShan Processor Cores. If this doesn't look right, please back and choose another template.
-
         这个 issue 模板仅用于提报香山不正确的行为。如果您遇到的不是此类问题，请回退并选择其他模板。
   - type: checkboxes
     id: before-start
     attributes:
       label: Before start
       description: |
-        Before you start, please read the [Before contributing](https://github.com/OpenXiangShan/XiangShan/blob/kunminghu-v3/CONTRIBUTING.md#before-contributing) section, and confirm the following items:
-
-        开始之前，请阅读[贡献前须知](https://github.com/OpenXiangShan/XiangShan/blob/kunminghu-v3/CONTRIBUTING.zh-cn.md#贡献前须知)，并确认以下事项：
+        Before you start, please read the [Before contributing](../blob/kunminghu-v3/CONTRIBUTING.md#before-contributing) section, and confirm the following items:<br>
+        开始之前，请阅读[贡献前须知](../blob/kunminghu-v3/CONTRIBUTING.zh-cn.md#贡献前须知)，并确认以下事项：
       options:
-        - label: I have read the [RISC-V ISA Manual](https://github.com/riscv/riscv-isa-manual) and [XiangShan Documents](https://docs.xiangshan.cc/zh-cn/latest), and I believe this is a XiangShan RTL issue. 我已经阅读过 [RISC-V 指令集手册](https://github.com/riscv/riscv-isa-manual) 和 [香山文档](https://docs.xiangshan.cc/zh-cn/latest)，确认这应该是香山 RTL 的问题。
+        - label: >-
+            I have read the [RISC-V ISA Manual](https://github.com/riscv/riscv-isa-manual) and [XiangShan Documents](https://docs.xiangshan.cc/zh-cn/latest), and I believe this is a XiangShan RTL issue.<br>
+            我已经阅读过 [RISC-V 指令集手册](https://github.com/riscv/riscv-isa-manual) 和 [香山文档](https://docs.xiangshan.cc/zh-cn/latest)，确认这应该是香山 RTL 的问题。
           required: true
-        - label: I have searched previous issues and PRs and did not find anything relevant. 我已经搜索过之前的 issue 和 PR，并没有找到相关的。
+        - label: >-
+            I have searched previous issues and PRs and did not find anything relevant.<br>
+            我已经搜索过之前的 issue 和 PR，并没有找到相关的。
           required: true
-        - label: I have reproduced the issue using the latest commit on the default branch. 我已经使用默认分支最新的 commit 复现了问题。
+        - label: >-
+            I have reproduced the issue using the latest commit on the target branch.<br>
+            我已经使用目标分支最新的 commit 复现了问题。
           required: true
-        - label: If this report was generated with AI assistance (otherwise leave unchecked), I have verified the correctness of its content. 如果这是由 AI 生成的（否则请不要勾选），我已经验证了内容的正确性。
+        - label: >-
+            (Optional) I used AI to help prepare this report.<br>
+            （可选）我在编写本报告时使用了 AI 辅助。
+          required: false
+        - label: >-
+            (Required if AI assistance was used) I have read the [AI use requirements](../blob/kunminghu-v3/CONTRIBUTING.md#ai-use), manually reviewed the AI-assisted content, and verified its accuracy.<br>
+            （使用 AI 辅助时必选）我已阅读 [AI 使用要求](../blob/kunminghu-v3/CONTRIBUTING.zh-cn.md#ai-使用)，并人工复核报告中经 AI 辅助形成的内容，确认其准确性。
+          required: false
+        - label: >-
+            (Optional) I plan to submit a PR to address this issue.<br>
+            （可选）我计划提交 PR 解决此问题。
           required: false
   - type: dropdown
     id: branch
     attributes:
       label: Branch
       description: |
-        Please select the branch you are using.
-
+        Please select the branch you are using.<br>
         请选择您使用的分支。
       options:
-        - kunminghu-v2
         - kunminghu-v3
+        - kunminghu-v2
         - nanhu
         - yanqihu
         - Other (please specify in "Additional context" section)
@@ -52,16 +64,13 @@ body:
     attributes:
       label: Describe the bug
       description: |
-        A clear and concise description of what the bug is.
-
+        A clear and concise description of what the bug is.<br>
         请清晰、准确地描述这一缺陷。
 
-        If applicable, add screenshots / logs to help explain the bug.
-
+        If applicable, add screenshots / logs to help explain the bug.<br>
         如果可能，请提供有助于您描述问题的屏幕截图和日志。
 
-        Please upload logs as attachments, do not paste them directly into the text box.
-
+        Please upload logs as attachments, do not paste them directly into the text box.<br>
         请使用附件的形式上传日志，不要直接粘贴到文本框中。
       placeholder:
     validations:
@@ -71,8 +80,7 @@ body:
     attributes:
       label: Expected behavior
       description: |
-        A clear and concise description of what you expected to happen.
-
+        A clear and concise description of what you expected to happen.<br>
         请清晰、准确地描述期望的行为。
       placeholder:
     validations:
@@ -82,29 +90,30 @@ body:
     attributes:
       label: Environment
       description: |
-        Please provide your environment information.
-
+        Please provide your environment information.<br>
         请提供您的环境信息。
 
-        You can use `./scripts/bug-report.sh` to collect the environment information and generate a report file, and then upload the report file as an attachment.
-
+        You can use `./scripts/bug-report.sh` to collect the environment information and generate a report file, and then upload the report file as an attachment.<br>
         您可以使用 `./scripts/bug-report.sh` 来收集环境信息并生成报告文件，然后将报告文件作为附件上传。
 
-        If you cannot upload the report file, please fill in the form as much as possible.
-
+        If you cannot upload the report file, please fill in the form as much as possible.<br>
         如果不便上传报告文件，请尽可能填写此表单。
+
+        You can remove the items that are not applicable to your environment, e.g. the tools not used in your workflow.<br>
+        您可以删除不适用于您环境的条目，如在您的工作流中未使用的工具。
       placeholder:
       value: |
         - Hardware
-          - CPU:
-          - Memory (GB):
-          - Storage (GB):
+          - Memory (GB): <!-- `free -h | tail -n2` -->
+          - Storage (GB): <!-- `df -h . | tail -n1` -->
         - Software
           - Operating system:
-          - gcc version: <!-- run `gcc --version 2>&1 | head -n 1` to get the version -->
-          - clang version: <!-- run `clang --version 2>&1 | head -n 1` to get the version, only needed when you use clang -->
-          - java version: <!-- run `java -version 2>&1 | head -n 1` to get the version -->
-          - mill version: <!-- run `mill -i --version 2>&1 | head -n 1` to get the version -->
+          - gcc version: <!-- `gcc --version 2>&1 | head -n 1` -->
+          - clang version: <!-- `clang --version 2>&1 | head -n 1` -->
+          - java version: <!-- `java -version 2>&1 | head -n 1` -->
+          - mill version: <!-- `mill -i --version 2>&1 | head -n 1` -->
+          - verilator version: <!-- `verilator --version 2>&1 | head -n 1` -->
+          - gsim version: <!-- `gsim --version 2>&1 | head -n 1` -->
         - Repo
           - XiangShan commit id: ``
           - NEMU commit id (if difftest failed with NEMU): ``
@@ -120,8 +129,7 @@ body:
     attributes:
       label: To Reproduce
       description: |
-        Steps to reproduce the bug. Also a corresponding minimal workload (source code and bin) along with a description.
-
+        Steps to reproduce the bug. Also a corresponding minimal workload (source code and bin) along with a description.<br>
         复现这一缺陷的步骤，以及相关的最小测试用例（包含源码、二进制文件和说明）。
       placeholder:
     validations:
@@ -131,16 +139,13 @@ body:
     attributes:
       label: Additional context
       description: |
-        Add any other context about the problem here.
-
+        Add any other context about the problem here.<br>
         可在此处附上其他相关信息。
 
-        For example, your guess about the cause of the bug, or the modules that may be related.
-
+        For example, your guess about the cause of the bug, or the modules that may be related.<br>
         例如，您对 bug 可能原因的猜测，或者可能与 bug 相关的模块。
 
-        If this report is generated by AI, please provide the model / framework information.
-
+        If this report is generated by AI, please provide the model / framework information.<br>
         如果该报告是由 AI 生成的，请提供模型/框架信息。
       placeholder:
     validations:

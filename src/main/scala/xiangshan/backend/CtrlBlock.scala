@@ -28,6 +28,7 @@ import xiangshan.backend.ctrlblock.{DebugLSIO, DebugLsInfoBundle, LsTopdownInfo,
 import xiangshan.backend.datapath.DataConfig.{FpData, IntData, V0Data, VAddrData, VecData, VlData}
 import xiangshan.backend.decode.FusionDecoder
 import xiangshan.backend.dispatch._
+import xiangshan.backend.fu.NewCSR.{IcountEvent, IcountResponse}
 import xiangshan.backend.fu.vector.Bundles.{VType, Vl}
 import xiangshan.backend.fu.wrapper.CSRToDecode
 import xiangshan.backend.rename.{RatReadPort, Rename, RenameTableWrapper, SnapshotGenerator}
@@ -171,8 +172,7 @@ class CtrlBlockImp(
   }
   val delayedNotFlushedWriteBackNeedFlush = Wire(Vec(params.getWrite2RobSize(_.needExceptionGen), Bool()))
   delayedNotFlushedWriteBackNeedFlush := delayedNotFlushedWriteBack.filter(_.bits.params.needExceptionGen).map{ x =>
-    x.bits.exceptionVec.orR || x.bits.flushPipe.getOrElse(false.B) || x.bits.replay.getOrElse(false.B) ||
-      (if (x.bits.trigger.nonEmpty) TriggerAction.isDmode(x.bits.trigger.get) else false.B)
+    x.bits.exceptionVec.orR || x.bits.flushPipe.getOrElse(false.B) || x.bits.replay.getOrElse(false.B)
   }
 
   val wbData = io.fromWB.wbData
@@ -419,12 +419,6 @@ class CtrlBlockImp(
     frontendCommit
   )
 
-  val isEmptyDelay = !(RegNext(VecInit(decode.in.mop.map(_.valid))).asUInt.orR ||
-    RegNext(VecInit(rename.io.in.map(_.valid))).asUInt.orR ||
-    RegNext(VecInit(dispatch.io.enqRob.req.map(_.valid))).asUInt.orR) &&
-    RegNext(rob.in.enq.isEmpty)
-  io.frontend.backendEmpty := RegNext(isEmptyDelay)
-
   io.frontend.toFtq.redirect.valid := s5_flushFromRobValid || s3_redirectGen.valid
   io.frontend.toFtq.redirect.bits := Mux(s5_flushFromRobValid, frontendFlushBits, s3_redirectGen.bits)
 
@@ -467,6 +461,16 @@ class CtrlBlockImp(
 
   // vtype commit
   decode.in.fromCSR := io.fromCSR.toDecode
+  decode.in.icount := io.icountResponse
+  decode.in.commit := rob.out.commits.isCommit && rob.out.commits.commitValid(0)
+  decode.in.exception := rob.out.exception
+  io.icountEvent <> decode.out.icountEvent
+  decode.in.debugMode := io.fromCSR.debugMode
+  // Only the permitted single-step instruction can execute and request a
+  // non-trap flush-itself. A branch or flush-after has completed that step.
+  decode.in.stepReplay := Mux(s1_robFlushRedirect.valid,
+    s1_robFlushRedirect.bits.flushItself() && !s1_robFlushRedirect.bits.interrupt,
+    s3_redirectGen.valid && s3_redirectGen.bits.flushItself())
   decode.in.redirect.valid := s1_s3_redirect.valid || s2_s4_pendingRedirectValid
   decode.in.redirect.bits := Mux(s1_s3_redirect.valid, s1_s3_redirect.bits, s2_s4_redirect.bits)
   decode.in.isResumeVType := rob.out.toDecode.isResumeVType
@@ -677,7 +681,7 @@ class CtrlBlockImp(
   rename.io.ratSnpt.snptSelect := snptSelect
   rename.io.ratSnpt.flushVec := flushVec
 
-  val decodeHasException = decode.out.uop.map(x => x.bits.exceptionVec.orR || (!TriggerAction.isNone(x.bits.trigger)))
+  val decodeHasException = decode.out.uop.map(x => x.bits.exceptionVec.orR)
   // fusion decoder
   fusionDecoder.io.disableFusion := disableFusion
   for (i <- 0 until DecodeWidth) {
@@ -806,6 +810,18 @@ class CtrlBlockImp(
   dispatch.io.enqRob.resp := enqRob.resp
   rob.in.enq.needAlloc := enqRob.needAlloc
   rob.in.enq.req := enqRob.req
+
+  // Cover every holding stage from the IBuffer handoff through ROB enqueue.
+  // Check these wires after decodePipeRename and enqRob have been initialized.
+  val preRobBusy = VecInit(decode.in.mop.map(_.valid)).asUInt.orR ||
+    VecInit(decode.out.uop.map(_.valid)).asUInt.orR ||
+    VecInit(decodePipeRename.map(_.valid)).asUInt.orR ||
+    VecInit(dispatch.io.fromRename.map(_.valid)).asUInt.orR ||
+    VecInit(enqRob.req.map(_.valid)).asUInt.orR
+  val redirectPending = s1_s3_redirect.valid || s2_s4_pendingRedirectValid
+  // RegNext for better timing. So ibuffer empty should have one more cycle 'false'.
+  io.frontend.backendEmpty := RegNext(!preRobBusy && rob.in.enq.isEmpty && !redirectPending)
+
   dispatch.io.stallReason <> rename.io.stallReason.out
   dispatch.io.wakeUpAll.wakeUpInt := io.toDispatch.wakeUpInt
   dispatch.io.wakeUpFp  := io.toDispatch.wakeUpFp
@@ -818,7 +834,11 @@ class CtrlBlockImp(
   dispatch.io.wbPregsV0 := io.toDispatch.wbPregsV0
   dispatch.io.wbPregsVl := io.toDispatch.wbPregsVl
   dispatch.io.vlWriteBackInfo := io.toDispatch.vlWriteBackInfo
-  dispatch.io.singleStep := io.fromCSR.toDecode.singlestep
+
+  val debugDispatched = dispatch.io.fromRename.map { uop =>
+    uop.fire && uop.bits.firstUop && uop.bits.debugSerial
+  }
+  decode.in.debugDispatched := VecInit(debugDispatched).asUInt.orR
 
   // lsqEnqCtrl assign
   lsqEnqCtrl.io.redirect := s1_s3_redirect
@@ -952,6 +972,8 @@ class CtrlBlockImp(
 }
 
 class CtrlBlockIO()(implicit p: Parameters, params: BackendParams) extends XSBundle {
+  val icountResponse = Input(new IcountResponse)
+  val icountEvent = Valid(new IcountEvent)
   val fromTop = new Bundle {
     val hartId = Input(UInt(8.W))
   }
@@ -961,6 +983,7 @@ class CtrlBlockIO()(implicit p: Parameters, params: BackendParams) extends XSBun
   val frontend = Flipped(new FrontendToCtrlIO())
   val fromBJUResolve = Flipped(Vec(backendParams.BrhCnt, Valid(new Resolve)))
   val fromCSR = new Bundle{
+    val debugMode = Input(Bool())
     val toDecode = Input(new CSRToDecode)
     val traceCSR = Input(new TraceCSR)
     val instrAddrTransType = Input(new AddrTransType)

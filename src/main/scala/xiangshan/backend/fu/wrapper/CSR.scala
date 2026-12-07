@@ -133,8 +133,6 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
   // Todo: shrink the width of trap vector.
   // We use 64bits trap vector in CSR, and 24 bits exceptionVec in exception bundle.
   csrMod.io.fromRob.trap.bits.trapVec := csrIn.exception.bits.exceptionVec.asUInt
-  csrMod.io.fromRob.trap.bits.isFetchBkpt := csrIn.exception.bits.isPcBkpt
-  csrMod.io.fromRob.trap.bits.singleStep := csrIn.exception.bits.singleStep
   csrMod.io.fromRob.trap.bits.crossPageIPFFix := csrIn.exception.bits.crossPageIPFFix
   csrMod.io.fromRob.trap.bits.isInterrupt := csrIn.exception.bits.isInterrupt
   csrMod.io.fromRob.trap.bits.trigger := csrIn.exception.bits.trigger
@@ -166,7 +164,8 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
   csrMod.io.fromRob.commit.instNum.valid := true.B  // Todo: valid control signal
   csrMod.io.fromRob.commit.instNum.bits  := csrIn.perf.retiredInstr
 
-  csrMod.io.fromRob.robDeqPtr := csrIn.robDeqPtr
+  csrMod.io.icountEvent := csrIn.icountEvent
+  csrOut.icountResponse := RegNext(csrMod.io.status.icount, 0.U.asTypeOf(new IcountResponse))
 
   csrMod.io.fromRename.diffVl.zip(csrIn.vpu.diffVl).foreach { case (sink, source) =>
     sink := source
@@ -328,7 +327,17 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
   io.in.ready := csrMod.io.in.ready // Todo: Async read imsic may block CSR
   io.outValidAhead3Cycle.get := csrModOutValid
   val isXRetReg = RegEnable(isXRet, false.B, io.in.fire)
-  io.out.valid := Mux(isXRetReg, csrModOutValid, DelayN(csrModOutValid, 3))
+  // CSR reads that are not serialised (CSROoORead) execute speculatively. The CtrlBlock only drops a write-back
+  // flushed by a redirect in the same or the previous cycle, so drop a uop flushed while it is in the delay stages.
+  private val outDelayValid = Wire(Vec(4, Bool()))
+  private val outDelayRobIdx = Wire(Vec(4, new RobPtr))
+  outDelayValid(0) := csrModOutValid && !isXRetReg
+  outDelayRobIdx(0) := robIdxReg
+  for (i <- 1 to 3) {
+    outDelayValid(i) := RegNext(outDelayValid(i - 1) && !outDelayRobIdx(i - 1).needFlush(io.flush), false.B)
+    outDelayRobIdx(i) := RegEnable(outDelayRobIdx(i - 1), outDelayValid(i - 1))
+  }
+  io.out.valid := Mux(isXRetReg, csrModOutValid, outDelayValid(3))
   io.out.bits.ctrl.exceptionVec := ExceptSparseVec.mux2(
     isXRetReg,
     exceptionVec,
@@ -612,6 +621,11 @@ class CSRToDecode(implicit p: Parameters) extends XSBundle {
     val wfiEnable = Bool()
     val commitStuckCheckEnable = Bool()
   }
+
+  // Pipeline action: OtherTrigger for native BP, DebugMode for Debug entry.
+  // Every accepted trap replaces the pending action; None acknowledges a trap
+  // with no matching itrigger/etrigger. Raw tdata1.action=0 stays inside CSR.
+  val trapTrigger = Valid(TriggerAction())
 
   // rename single step
   val singlestep = Bool()
