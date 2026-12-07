@@ -117,22 +117,26 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   private val s0_startPc  = io.startPc.unGuard
   private val s0_bankMask = getBankMask(s0_startPc)
   private val s0_pathIdx = pathTable.zip(io.constantinConfig.pathTableConfigs).map { case (table, config) =>
-    table.getPathTableIdx(s0_startPc, io.foldedPathHist, config.numSetsLog2)
+    table.getPathTableIdx(s0_startPc, io.foldedPathHist, config.numSetsLog2, config.historyLength)
   }
 
   private val s1_pathIdx = s0_pathIdx.map(RegEnable(_, s0_fire)) // for debug
   private val s2_pathIdx = s1_pathIdx.map(RegEnable(_, s1_fire)) // for debug
 
-  private val s0_globalIdx = GlobalTableInfos.zip(globalTable).zip(io.constantinConfig.globalTableConfigs).map {
-    case ((info, table), config) =>
-      table.getTableIdx(s0_startPc, s0_commonHR.ghr(info.HistoryLength - 1, 0), config.numSetsLog2)
+  // Pass the full-width history: the active length is selected inside the table helper by masking.
+  private val s0_globalIdx = globalTable.zip(io.constantinConfig.globalTableConfigs).map { case (table, config) =>
+    table.getTableIdx(s0_startPc, s0_commonHR.ghr, config.numSetsLog2, config.historyLength)
   }
 
   private val s1_globalIdx = s0_globalIdx.map(RegEnable(_, s0_fire)) // for debug
   private val s2_globalIdx = s1_globalIdx.map(RegEnable(_, s1_fire)) // for debug
 
-  private val s0_imliIdx =
-    imliTable.getTableIdx(s0_startPc, io.imli, io.constantinConfig.imliTableConfig.numSetsLog2)
+  private val s0_imliIdx = imliTable.getTableIdx(
+    s0_startPc,
+    io.imli,
+    io.constantinConfig.imliTableConfig.numSetsLog2,
+    io.constantinConfig.imliTableConfig.historyLength
+  )
   private val s1_imliIdx = RegEnable(s0_imliIdx, s0_fire) // for debug
   private val s2_imliIdx = RegEnable(s1_imliIdx, s1_fire) // for debug
 
@@ -141,9 +145,8 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   private val s1_biasIdx = RegEnable(s0_biasIdx, s0_fire) // for debug
   private val s2_biasIdx = RegEnable(s1_biasIdx, s1_fire) // for debug
 
-  private val s0_bwIdx = BackwardTableInfos.zip(bwTable).zip(io.constantinConfig.bwTableConfigs).map {
-    case ((info, table), config) =>
-      table.getTableIdx(s0_startPc, s0_commonHR.bw(info.HistoryLength - 1, 0), config.numSetsLog2)
+  private val s0_bwIdx = bwTable.zip(io.constantinConfig.bwTableConfigs).map { case (table, config) =>
+    table.getTableIdx(s0_startPc, s0_commonHR.bw, config.numSetsLog2, config.historyLength)
   }
   private val s1_bwIdx = s0_bwIdx.map(RegEnable(_, s0_fire)) // for debug
   private val s2_bwIdx = s1_bwIdx.map(RegEnable(_, s1_fire)) // for debug
@@ -360,18 +363,20 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   private val t0_commonHR = io.train.meta.commonHR
   private val t0_bankMask = getBankMask(io.train.startPc)
   private val t0_pathIdx = pathTable.zip(io.constantinConfig.pathTableConfigs).map { case (table, config) =>
-    table.getPathTableIdx(io.train.startPc, io.trainFoldedPathHist, config.numSetsLog2)
+    table.getPathTableIdx(io.train.startPc, io.trainFoldedPathHist, config.numSetsLog2, config.historyLength)
   }
-  private val t0_globalIdx = GlobalTableInfos.zip(globalTable).zip(io.constantinConfig.globalTableConfigs).map {
-    case ((info, table), config) =>
-      table.getTableIdx(io.train.startPc, t0_commonHR.ghr(info.HistoryLength - 1, 0), config.numSetsLog2)
+  private val t0_globalIdx = globalTable.zip(io.constantinConfig.globalTableConfigs).map { case (table, config) =>
+    table.getTableIdx(io.train.startPc, t0_commonHR.ghr, config.numSetsLog2, config.historyLength)
   }
-  private val t0_bwIdx = BackwardTableInfos.zip(bwTable).zip(io.constantinConfig.bwTableConfigs).map {
-    case ((info, table), config) =>
-      table.getTableIdx(io.train.startPc, t0_commonHR.bw(info.HistoryLength - 1, 0), config.numSetsLog2)
+  private val t0_bwIdx = bwTable.zip(io.constantinConfig.bwTableConfigs).map { case (table, config) =>
+    table.getTableIdx(io.train.startPc, t0_commonHR.bw, config.numSetsLog2, config.historyLength)
   }
-  private val t0_imliIdx =
-    imliTable.getTableIdx(io.train.startPc, t0_commonHR.imli, io.constantinConfig.imliTableConfig.numSetsLog2)
+  private val t0_imliIdx = imliTable.getTableIdx(
+    io.train.startPc,
+    t0_commonHR.imli,
+    io.constantinConfig.imliTableConfig.numSetsLog2,
+    io.constantinConfig.imliTableConfig.historyLength
+  )
   private val t0_biasIdx  = biasTable.getBiasTableIdx(io.train.startPc, io.constantinConfig.biasTableConfig.numSetsLog2)
   private val t0_branches = io.train.branches
   private val t0_mbtbEntries = io.train.meta.mbtb.entries.flatten

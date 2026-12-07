@@ -73,6 +73,36 @@ trait Helpers extends HasScParameters with PhrHelper {
       config.biasTableConfig.numSetsLog2.getWidth
     )
 
+    // Active history length per table. Path tables use a discrete candidate list; the
+    // live-history tables accept any length up to their physical history width.
+    config.pathTableConfigs.zip(PathTableInfos).zipWithIndex.foreach { case ((tableConfig, info), tableIdx) =>
+      tableConfig.historyLength := createRecord(
+        s"scPathTableHistLen_${hartId}_$tableIdx",
+        info.HistoryLength,
+        tableConfig.historyLength.getWidth
+      )
+    }
+    config.globalTableConfigs.zip(GlobalTableInfos).zipWithIndex.foreach { case ((tableConfig, info), tableIdx) =>
+      tableConfig.historyLength := createRecord(
+        s"scGlobalTableHistLen_${hartId}_$tableIdx",
+        info.HistoryLength,
+        tableConfig.historyLength.getWidth
+      )
+    }
+    config.bwTableConfigs.zip(BackwardTableInfos).zipWithIndex.foreach { case ((tableConfig, info), tableIdx) =>
+      tableConfig.historyLength := createRecord(
+        s"scBwTableHistLen_${hartId}_$tableIdx",
+        info.HistoryLength,
+        tableConfig.historyLength.getWidth
+      )
+    }
+    config.imliTableConfig.historyLength := createRecord(
+      s"scImliTableHistLen_${hartId}",
+      ImliTableInfo.HistoryLength,
+      config.imliTableConfig.historyLength.getWidth
+    )
+    config.biasTableConfig.historyLength := BiasTableInfo.HistoryLength.U
+
     // Active global knobs.
     config.ctrWidth := createRecord(
       s"scCtrWidth_${hartId}",
@@ -91,6 +121,9 @@ trait Helpers extends HasScParameters with PhrHelper {
 
   def getActiveNumSetsLog2(requestedNumSetsLog2: UInt): UInt =
     clamp(requestedNumSetsLog2, MinNumSetsLog2, MaxNumSetsLog2)
+
+  def isSupportedPathHistoryLength(requestedHistoryLength: UInt): Bool =
+    PathSupportedHistoryLengths.map(length => requestedHistoryLength === length.U).reduce(_ || _)
 
   def getActiveNumSets(requestedNumSetsLog2: UInt): UInt =
     UIntToOH(getActiveNumSetsLog2(requestedNumSetsLog2), MaxSetIdxWidth + 1)
@@ -142,16 +175,30 @@ trait Helpers extends HasScParameters with PhrHelper {
         tableConfig.numSetsLog2 >= MinNumSetsLog2.U && tableConfig.numSetsLog2 <= MaxNumSetsLog2.U,
         s"$name active set count log2 must be between $MinNumSetsLog2 and $MaxNumSetsLog2"
       )
+    // Live-history tables fold the raw history on the fly, so any length up to the physical
+    // history width is valid.
+    def checkHistoryRange(tableConfig: ScTableConfig, maxLength: Int, name: String): Unit =
+      assert(
+        tableConfig.historyLength <= maxLength.U,
+        s"$name active history length must be <= physical history width $maxLength"
+      )
     config.pathTableConfigs.zipWithIndex.foreach { case (tableConfig, tableIdx) =>
       check(tableConfig, s"SC path table $tableIdx")
+      assert(
+        isSupportedPathHistoryLength(tableConfig.historyLength),
+        s"SC path table $tableIdx active history length must be one of $PathSupportedHistoryLengths"
+      )
     }
     config.globalTableConfigs.zipWithIndex.foreach { case (tableConfig, tableIdx) =>
       check(tableConfig, s"SC global table $tableIdx")
+      checkHistoryRange(tableConfig, GhrHistoryLength, s"SC global table $tableIdx")
     }
     config.bwTableConfigs.zipWithIndex.foreach { case (tableConfig, tableIdx) =>
       check(tableConfig, s"SC bw table $tableIdx")
+      checkHistoryRange(tableConfig, BWHistoryLength, s"SC bw table $tableIdx")
     }
     check(config.imliTableConfig, "SC imli table")
+    checkHistoryRange(config.imliTableConfig, ImliHistoryLength, "SC imli table")
     check(config.biasTableConfig, "SC bias table")
     assert(
       config.ctrWidth >= MinCtrWidth.U && config.ctrWidth <= MaxCtrWidth.U,
@@ -287,28 +334,47 @@ trait AbstractTableHelper extends Helpers {
 }
 
 trait PathTableHelper extends AbstractTableHelper {
-  final protected def HistoryLength: Int = TableInfo.HistoryLength
-
+  // Path tables select both the active set count and the active history length at runtime.
+  // Every (history length, set count) combination has a precomputed PHR folded history.
   def getPathTableIdx(
-      pc:                   PrunedAddr,
-      allFh:                PhrAllFoldedHistories,
-      requestedNumSetsLog2: UInt
-  ): UInt = getSetIdx(pc, requestedNumSetsLog2) { numSetsLog2 =>
-    if (HistoryLength > 0) {
-      val info = new FoldedHistoryInfo(HistoryLength, min(HistoryLength, numSetsLog2))
-      allFh.getHistWithInfo(info).foldedHist
-    } else 0.U
+      pc:                     PrunedAddr,
+      allFh:                  PhrAllFoldedHistories,
+      requestedNumSetsLog2:   UInt,
+      requestedHistoryLength: UInt
+  ): UInt = {
+    val pcSetIdx            = addrFields.extract("setIdx", pc)
+    val activeNumSetsLog2   = getActiveNumSetsLog2(requestedNumSetsLog2)
+    val activeHistoryLength = requestedHistoryLength
+    val candidates = PathSupportedHistoryLengths.flatMap { historyLength =>
+      SupportedNumSetsLog2.map { numSetsLog2 =>
+        val foldedLen  = min(historyLength, numSetsLog2)
+        val foldedHist = allFh.getHistWithInfo(new FoldedHistoryInfo(historyLength, foldedLen)).foldedHist
+        ((activeHistoryLength === historyLength.U) && (activeNumSetsLog2 === numSetsLog2.U)) ->
+          maskSetIndex(pcSetIdx ^ foldedHist.pad(SetIdxWidth), activeNumSetsLog2)
+      }
+    }
+    MuxCase(candidates.head._2, candidates)
   }
 }
 
 trait CommonTableHelper extends AbstractTableHelper {
-  final protected def HistoryLength: Int = TableInfo.HistoryLength
-
   // Use pc ^ folded history as the set index (ghr/imli/bw tables).
-  def getTableIdx(pc: PrunedAddr, hist: UInt, requestedNumSetsLog2: UInt): UInt =
+  // The active history length is runtime-variable. Mask the physical history to its low
+  // `requestedHistoryLength` bits; the high bits become zero, so folding over the full
+  // physical width gives exactly the same result as folding only the active bits.
+  def getTableIdx(
+      pc:                     PrunedAddr,
+      hist:                   UInt,
+      requestedNumSetsLog2:   UInt,
+      requestedHistoryLength: UInt
+  ): UInt = {
+    val historyWidth = hist.getWidth
+    val histMask     = ((1.U << requestedHistoryLength) - 1.U)(historyWidth - 1, 0)
+    val maskedHist   = hist & histMask
     getSetIdx(pc, requestedNumSetsLog2) { numSetsLog2 =>
-      if (HistoryLength > 0) computeFoldedHist(hist, numSetsLog2)(HistoryLength) else 0.U
+      computeFoldedHist(maskedHist, numSetsLog2)(historyWidth)
     }
+  }
 }
 
 trait BiasTableHelper extends AbstractTableHelper {

@@ -36,6 +36,9 @@ class ScEntry(implicit p: Parameters) extends ScBundle {
 
 class ScTableConfig(implicit p: Parameters) extends ScBundle {
   val numSetsLog2: UInt = UInt(ActiveNumSetsLog2Width.W)
+  // Active path history length. Only the path tables use this field; the other tables keep
+  // their compile-time history length and drive this with a constant.
+  val historyLength: UInt = UInt(ActiveHistoryLengthWidth.W)
 }
 
 class ScConstantinConfig(implicit p: Parameters) extends ScBundle {

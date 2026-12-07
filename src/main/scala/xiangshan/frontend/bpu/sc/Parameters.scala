@@ -37,8 +37,13 @@ case class ScParameters(
     NumWays:       Int = 8,
     // Runtime design-space-exploration (DSE) bounds for each table's set count.
     // Physical SRAMs are sized to MaxNumSets; Constantin selects an active sub-configuration.
-    MinNumSetsLog2:      Int = 4,
-    MaxNumSetsLog2:      Int = 8,
+    MinNumSetsLog2: Int = 4,
+    MaxNumSetsLog2: Int = 8,
+    // Runtime design-space-exploration (DSE) options for the path tables' history length.
+    // Every path table maintains a folded history for each option; Constantin selects the active one.
+    // The live-history tables (global/bw/imli) need no candidate list: they fold the raw history
+    // on the fly, so any length in [0, physical width] is selectable.
+    PathHistoryLengths:  Seq[Int] = Seq(4, 6, 8, 16, 24),
     BiasUseTageBitWidth: Int = 2, // use tage_taken as index bits
     PathEnable:          Boolean = true,
     GlobalEnable:        Boolean = true,
@@ -68,6 +73,17 @@ case class ScParameters(
     allTableInfos.forall(info => numSetsLog2(info) >= MinNumSetsLog2 && numSetsLog2(info) <= MaxNumSetsLog2),
     s"SC table NumSetsLog2 must be within [$MinNumSetsLog2, $MaxNumSetsLog2]"
   )
+  require(PathHistoryLengths.nonEmpty, "SC PathHistoryLengths must not be empty")
+  require(PathHistoryLengths.forall(_ > 0), s"SC PathHistoryLengths($PathHistoryLengths) must all be > 0")
+  require(
+    PathHistoryLengths.distinct.length == PathHistoryLengths.length,
+    s"SC PathHistoryLengths($PathHistoryLengths) must not contain duplicates"
+  )
+  require(
+    PathTableInfos.forall(info => PathHistoryLengths.contains(info.HistoryLength)),
+    s"SC path table default HistoryLength must be one of PathHistoryLengths($PathHistoryLengths)"
+  )
+
   require(MinCtrWidth >= 2, s"MinCtrWidth($MinCtrWidth) must be >= 2 for a signed saturating counter")
   require(
     MaxCtrWidth >= MinCtrWidth,
@@ -106,6 +122,16 @@ trait HasScParameters extends HasBpuParameters {
   def MaxSetIdxWidth:         Int      = MaxNumSetsLog2
   def ActiveNumSetsLog2Width: Int      = log2Ceil(MaxNumSetsLog2 + 1)
   def SupportedNumSetsLog2:   Seq[Int] = MinNumSetsLog2 to MaxNumSetsLog2
+
+  // Path tables need a discrete candidate list because the PHR pre-computes folded histories.
+  // The live-history tables instead select any length up to their physical history width.
+  def PathSupportedHistoryLengths: Seq[Int] = scParameters.PathHistoryLengths
+  def MinPathHistoryLength:        Int      = PathSupportedHistoryLengths.min
+  def MaxPathHistoryLength:        Int      = PathSupportedHistoryLengths.max
+  // The ScTableConfig field must be wide enough for every family.
+  def MaxSupportedHistoryLength: Int =
+    Seq(MaxPathHistoryLength, GhrHistoryLength, BWHistoryLength, ImliHistoryLength).max
+  def ActiveHistoryLengthWidth: Int = log2Ceil(MaxSupportedHistoryLength + 1)
 
   def PathTableInfos: Seq[ScTableInfo] = scParameters.PathTableInfos
   def NumPathTables:  Int              = PathTableInfos.length
