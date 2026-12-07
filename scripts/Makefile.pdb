@@ -26,7 +26,6 @@ SIM_LDFLAGS        = $(shell cat $(DIFFTEST_HOME)/sim_ld_flags.txt)
 
 PYTHON_DEP_FILE    = scripts/xspdb/requirements.txt
 PDB_PYTHONPATH    := $(PDB_HOME):scripts/xspdb
-PDB_LD_PRELOAD    := $(PDB_HOME)/pyxscore/xspcomm/libxspcomm.so.0.0.1 
 
 PDB_ARGS          ?=
 IMAGE_FILE        ?= ready-to-run/copy_and_run.bin
@@ -60,7 +59,6 @@ $(PDB_HOME)/libUTSimTop.so: $(PDB_HOME)/picker.f
 		-C "-fPIC -lz -I$(PICKER_INCLUDE) -L$(PDB_HOME)/pydifftest -ldifftest -Wl,-rpath='$$ORIGIN../pydifftest' -lpython$(PYTHON_VERSION) $(SIM_LDFLAGS)" 
 
 pdb-run: check-deps
-	LD_PRELOAD="$(PDB_LD_PRELOAD)" \
 	PYTHONPATH="$(PDB_PYTHONPATH)" \
 	python3 scripts/pdb-run.py $(PDB_ARGS) $(RUN_ARGS)
 
@@ -79,9 +77,7 @@ package-pdb:
 	cp -r ${PDB_HOME}/pydifftest $(PACKAGE_TMP_DIR)/XSPdb/xspdb
 	cp -r ${PDB_HOME}/pyxscore $(PACKAGE_TMP_DIR)/XSPdb/xspdb
 	cp scripts/pdb-run.py $(PACKAGE_TMP_DIR)/XSPdb
-	if [ -f "/nfs/share/unitychip/xspdb/Makefile" ]; then \
-		cp /nfs/share/unitychip/xspdb/Makefile $(PACKAGE_TMP_DIR)/XSPdb; \
-	fi
+	cp scripts/Makefile.pdb-package $(PACKAGE_TMP_DIR)/XSPdb/Makefile
 	cd $(PACKAGE_TMP_DIR)/XSPdb/xspdb/pyxscore && ln -srf ../pydifftest/_difftest.so libdifftest.so
 	tar -cjf $(PDB_HOME)/XSPdb.tar.bz2 -C $(PACKAGE_TMP_DIR) XSPdb
 	rm -rf $(PACKAGE_TMP_DIR)
