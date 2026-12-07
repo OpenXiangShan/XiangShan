@@ -48,7 +48,6 @@ object ArgParser {
       |--full-basicdiff
       |--enable-log
       |--with-chiselmap           include ChiselMap simulation instrumentation
-      |--without-chiselmap        omit ChiselMap simulation instrumentation
       |--with-chiseldb
       |--with-rollingdb
       |--disable-perf
@@ -124,10 +123,6 @@ object ArgParser {
           nextOption(config.alter((site, here, up) => {
             case DebugOptionsKey => up(DebugOptionsKey).copy(EnableChiselMap = true)
           }), tail)
-        case "--without-chiselmap" :: tail =>
-          nextOption(config.alter((site, here, up) => {
-            case DebugOptionsKey => up(DebugOptionsKey).copy(EnableChiselMap = false)
-          }), tail)
         case "--with-chiseldb" :: tail =>
           nextOption(config.alter((site, here, up) => {
             case DebugOptionsKey => up(DebugOptionsKey).copy(EnableChiselDB = true)
@@ -142,7 +137,7 @@ object ArgParser {
           }), tail)
         case "--fpga-platform" :: tail =>
           nextOption(config.alter((site, here, up) => {
-            case DebugOptionsKey => up(DebugOptionsKey).copy(FPGAPlatform = true, EnableChiselMap = false)
+            case DebugOptionsKey => up(DebugOptionsKey).copy(FPGAPlatform = true)
           }), tail)
         case "--reset-gen" :: tail =>
           nextOption(config.alter((site, here, up) => {

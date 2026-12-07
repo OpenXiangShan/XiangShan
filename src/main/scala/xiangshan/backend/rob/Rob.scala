@@ -1964,6 +1964,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
       // Count rejected pairs separately so missing instrumentation stays visible.
       val invalidTimestampPairs = UInt(64.W)
     }
+
     // The elaboration-time hartId is stable and prevents cross-core table sharing.
     val tablePrefix = s"hart${p(XSCoreParamsKey).HartId}_"
     // Each compressed entry exposes two representative commit slots.

@@ -46,7 +46,7 @@ JAR = $(BUILD_DIR)/xsgen.jar
 
 SCALA_FILE = $(shell find ./src/main/scala -name '*.scala')
 TEST_FILE = $(shell find ./src/test/scala -name '*.scala')
-CHISELMAP_SCALA_FILE = utility/src/main/scala/utility/ChiselMap.scala
+UTILITY_SCALA_FILES = $(shell find ./utility/src/main/scala -name '*.scala')
 
 CONFIG ?= DefaultConfig
 NUM_CORES ?= 1
@@ -218,22 +218,18 @@ ifneq ($(SIM_MEM_SIZE),)
 override SIM_ARGS += --sim-mem-size $(SIM_MEM_SIZE)
 endif
 
-# Include ChiselMap instrumentation in ordinary simulations. Unsupported build
-# modes override even a command-line WITH_CHISELMAP=1.
-WITH_CHISELMAP ?= 1
+# Enable instrumentation by default for make emu and its Verilator makefile.
+WITH_CHISELMAP ?= $(if $(filter emu emu-mk,$(GOALS)),1,0)
 ifneq ($(filter 1,$(RELEASE) $(FPGA) $(VCS)),)
 override WITH_CHISELMAP = 0
 endif
-ifneq ($(filter simv simv-run,$(GOALS)),)
+ifeq ($(filter emu emu-mk sim-verilog,$(GOALS)),)
 override WITH_CHISELMAP = 0
 endif
 export WITH_CHISELMAP
 ifeq ($(WITH_CHISELMAP),1)
-CHISELMAP_ARGS = --with-chiselmap
-else
-CHISELMAP_ARGS = --without-chiselmap
+override SIM_ARGS += --with-chiselmap
 endif
-override SIM_ARGS += $(CHISELMAP_ARGS)
 
 # run emu with chisel-db
 ifeq ($(WITH_CHISELDB),1)
@@ -305,9 +301,6 @@ ifeq ($(DUMP_CSR),1)
 TOPMAIN_ARGS += --dump-csr
 endif
 
-# Append after platform arguments so their existing assignments remain effective.
-override TOPMAIN_ARGS += $(CHISELMAP_ARGS)
-
 TIMELOG = $(BUILD_DIR)/time.log
 TIME_CMD = time -avp -o $(TIMELOG)
 
@@ -339,14 +332,14 @@ comp:
 	mill -i xiangshan.compile
 	mill -i xiangshan.test.compile
 
-# Re-elaborate when the instrumentation mode changes, even if Scala sources did
-# not. Otherwise an old DPI-enabled RTL could be linked with a disabled host.
-CHISELMAP_MODE_FILE = $(BUILD_DIR)/.chiselmap-mode
+# Match simulation RTL to the host's ChiselMap setting. Only touch the stamp
+# when the setting changes, so ordinary incremental builds can reuse RTL.
+CHISELMAP_MODE_FILE = $(SIM_TOP_OUT).chiselmap-mode
 $(CHISELMAP_MODE_FILE): FORCE
 	@mkdir -p $(@D)
-	@if test ! -f $@ || test "`cat $@`" != "$(WITH_CHISELMAP)"; then echo "$(WITH_CHISELMAP)" > $@; fi
+	@echo "$(WITH_CHISELMAP)" | cmp -s - $@ || echo "$(WITH_CHISELMAP)" > $@
 
-$(TOP_V): $(SCALA_FILE) $(CHISELMAP_SCALA_FILE) $(CHISELMAP_MODE_FILE)
+$(TOP_V): $(SCALA_FILE) $(UTILITY_SCALA_FILES)
 	mkdir -p $(@D)
 	$(TIME_CMD) mill -i $(MILL_BUILD_ARGS) xiangshan.runMain $(FPGATOP) \
 		--target-dir $(@D) --config $(CONFIG) --issue $(ISSUE) \
@@ -358,7 +351,7 @@ endif
 
 verilog: $(call docker-deps,$(TOP_V))
 
-$(SIM_TOP_OUT): $(SCALA_FILE) $(TEST_FILE) $(CHISELMAP_SCALA_FILE) $(CHISELMAP_MODE_FILE)
+$(SIM_TOP_OUT): $(SCALA_FILE) $(TEST_FILE) $(UTILITY_SCALA_FILES) $(CHISELMAP_MODE_FILE)
 	mkdir -p $(@D)
 	@echo -e "\n[mill] Generating $(CHISEL_TARGET) files..." > $(TIMELOG)
 	@date -R | tee -a $(TIMELOG)
@@ -423,14 +416,15 @@ reformat:
 	mill xiangshan.reformat
 
 # verilator simulation
+# Pass the effective value explicitly. Recursive make otherwise inherits the original CLI override.
 emu-mk: sim-verilog
-	$(MAKE) -C ./difftest emu-mk NUM_CORES=$(NUM_CORES) RTL_SUFFIX=$(RTL_SUFFIX) RTL_INCLUDE="$(RTL_INCLUDE)"
+	$(MAKE) -C ./difftest emu-mk NUM_CORES=$(NUM_CORES) RTL_SUFFIX=$(RTL_SUFFIX) RTL_INCLUDE="$(RTL_INCLUDE)" WITH_CHISELMAP=$(WITH_CHISELMAP)
 
 emu: $(call docker-deps,emu-mk)
-	$(MAKE) -C ./difftest emu NUM_CORES=$(NUM_CORES) RTL_SUFFIX=$(RTL_SUFFIX) OBJCACHE=$(OBJCACHE)
+	$(MAKE) -C ./difftest emu NUM_CORES=$(NUM_CORES) RTL_SUFFIX=$(RTL_SUFFIX) OBJCACHE=$(OBJCACHE) WITH_CHISELMAP=$(WITH_CHISELMAP)
 
 gsim: sim-chirrtl
-	$(MAKE) -C ./difftest emu GSIM=1 SIM_TOP=SimTop DESIGN_DIR=$(NOOP_HOME) NUM_CORES=$(NUM_CORES) RTL_SUFFIX=$(RTL_SUFFIX)
+	$(MAKE) -C ./difftest emu GSIM=1 SIM_TOP=SimTop DESIGN_DIR=$(NOOP_HOME) NUM_CORES=$(NUM_CORES) RTL_SUFFIX=$(RTL_SUFFIX) WITH_CHISELMAP=$(WITH_CHISELMAP)
 
 # vcs simulation
 simv: sim-verilog
@@ -441,14 +435,14 @@ simv-run:
 
 # galaxsim simulation
 xsim: sim-verilog
-	$(MAKE) -C ./difftest xsim NUM_CORES=$(NUM_CORES) RTL_SUFFIX=$(RTL_SUFFIX)
+	$(MAKE) -C ./difftest xsim NUM_CORES=$(NUM_CORES) RTL_SUFFIX=$(RTL_SUFFIX) WITH_CHISELMAP=$(WITH_CHISELMAP)
 
 xsim-run:
 	$(MAKE) -C ./difftest xsim-run NUM_CORES=$(NUM_CORES) RTL_SUFFIX=$(RTL_SUFFIX)
 
 # palladium simulation
 pldm-build: sim-verilog
-	$(MAKE) -C ./difftest pldm-build NUM_CORES=$(NUM_CORES) RTL_SUFFIX=$(RTL_SUFFIX)
+	$(MAKE) -C ./difftest pldm-build NUM_CORES=$(NUM_CORES) RTL_SUFFIX=$(RTL_SUFFIX) WITH_CHISELMAP=$(WITH_CHISELMAP)
 
 pldm-run:
 	$(MAKE) -C ./difftest pldm-run NUM_CORES=$(NUM_CORES) RTL_SUFFIX=$(RTL_SUFFIX)
