@@ -942,11 +942,6 @@ class DCacheMQQueryIOBundle(implicit p: Parameters) extends DCacheBundle
   val ready  = Input(Bool())
 }
 
-class DCacheSpecMissQueryIOBundle(implicit p: Parameters) extends DCacheBundle {
-  val req = ValidIO(new DCacheSpecMissReq)
-  val grant = Flipped(ValidIO(UInt(log2Up(cfg.nMissEntries).W)))
-}
-
 class DCacheSpecMissReq(implicit p: Parameters) extends MissTrackLine {
   val pc = UInt(VAddrBits.W)
   val grow = UInt(TLPermissions.aWidth.W)
@@ -959,15 +954,10 @@ class SpecMissFabricRequest(implicit p: Parameters) extends DCacheSpecMissReq {
   val channel = UInt(2.W)
 }
 
-class SpecMissFabricResolve(implicit p: Parameters) extends DCacheBundle {
-  val id = UInt(log2Up(cfg.nMissEntries).W)
-  val commit = Bool()
-}
-
 class SpecMissFabricIO(implicit p: Parameters) extends DCacheBundle {
   val candidate = Vec(LoadPipelineWidth, DecoupledIO(new SpecMissFabricRequest))
-  // Resolution commits or cancels an already reserved slot and cannot be backpressured.
-  val resolve = Vec(LoadPipelineWidth, ValidIO(new SpecMissFabricResolve))
+  // Two cycles after candidate.fire, true commits that reservation and false cancels it.
+  val resolve = Vec(LoadPipelineWidth, ValidIO(Bool()))
 }
 
 class MissReadyGen(val n: Int)(implicit p: Parameters) extends XSModule {
@@ -1650,7 +1640,7 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
 
   missReadyGen.io.queryMQ <> missQueue.io.queryMQ
   for (w <- 0 until LoadPipelineWidth) {
-    ldu(w).io.spec_query <> missQueue.io.spec_query(w)
+    missQueue.io.spec_query(w) := ldu(w).io.spec_query
   }
   outer.specFabricSource match {
     case Some(source) =>
