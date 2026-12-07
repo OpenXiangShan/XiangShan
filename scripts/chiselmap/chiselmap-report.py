@@ -7,11 +7,11 @@ from pathlib import Path
 
 
 LABELS = {
-    "PCRobBlock": ("ROB 阻塞", "头部 entry 等待写回的累计周期", "周期"),
-    "PCRobUopBlock": ("Uop 阻塞", "当前 V3 与 ROB 阻塞使用相同判定", "周期"),
-    "PCLatency": ("指令延迟", "代表槽位的累计驻留时间，允许重叠", "周期"),
-    "PC": ("提交计数", "压缩 ROB 代表槽位的提交次数", "次"),
-    "PCRobHead": ("队头提交", "首个提交 entry 的代表 PC 次数", "次"),
+    "PCRobBlock": ("ROB stalls", "Cycles the ROB head spends waiting for writeback", "cycles"),
+    "PCRobUopBlock": ("Uop stalls", "Uses the same stall condition as ROB stalls in V3", "cycles"),
+    "PCLatency": ("Slot latency", "Cumulative time spent in the pipeline by representative ROB slots", "cycles"),
+    "PC": ("Commits", "Commits by representative slot in the compressed ROB", "count"),
+    "PCRobHead": ("Head commits", "Counts the representative PC in the first committing ROB entry", "count"),
 }
 
 
@@ -43,7 +43,7 @@ def load_tables(prefix):
         hart, separator, kind = name.partition("_")
         if not hart.startswith("hart") or not hart[4:].isdigit() or not separator:
             hart, kind = "all", name
-        label, description, unit = LABELS.get(kind, (kind, "按 key 聚合的计数", ""))
+        label, description, unit = LABELS.get(kind, (kind, "Values aggregated by key", ""))
         tables.append({
             "name": name, "file": file.name, "hart": hart, "kind": kind,
             "label": label, "description": description, "unit": unit,
@@ -70,7 +70,7 @@ def render(prefix, output=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("prefix", type=Path, help="same prefix as --chiselmap-prefix")
+    parser.add_argument("prefix", type=Path, help="CSV filename prefix inside the selected run directory")
     parser.add_argument("--output", type=Path, help="output HTML (default: PREFIX.html)")
     args = parser.parse_args()
     try:
