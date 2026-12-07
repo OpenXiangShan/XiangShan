@@ -1211,11 +1211,8 @@ class HptwResp(implicit p: Parameters) extends PtwBundle {
     }
     tag_match(Level) := entry.tag(gvpnLen - 1, vpnnLen * Level) === gvpn(gvpnLen - 1, vpnnLen * Level)
 
-    val level_match = MuxLookup(entry.level.getOrElse(0.U), false.B)(Seq(
-      3.U -> tag_match(3),
-      2.U -> (tag_match(3) && tag_match(2)),
-      1.U -> (tag_match(3) && tag_match(2) && tag_match(1)),
-      0.U -> (tag_match(3) && tag_match(2) && tag_match(1) && tag_match(0)))
+    val level_match = MuxLookup(entry.level.getOrElse(0.U), false.B)(
+      tag_match.indices.map(i => i.U -> tag_match.drop(i).reduce(_ && _))
     )
 
     vmid_hit && level_match
@@ -1269,11 +1266,8 @@ class PtwSectorResp(implicit p: Parameters) extends PtwBundle {
     }
     tag_match(Level) := entry.tag(sectorvpnLen - 1, vpnnLen * Level - sectortlbwidth) === vpn(vpnLen - 1, vpnnLen * Level)
 
-    val level_match = MuxLookup(entry.level.getOrElse(0.U), false.B)(Seq(
-      3.U -> tag_match(3),
-      2.U -> (tag_match(3) && tag_match(2)),
-      1.U -> (tag_match(3) && tag_match(2) && tag_match(1)),
-      0.U -> (tag_match(3) && tag_match(2) && tag_match(1) && tag_match(0)))
+    val level_match = MuxLookup(entry.level.getOrElse(0.U), false.B)(
+      tag_match.indices.map(i => i.U -> tag_match.drop(i).reduce(_ && _))
     )
 
     val isSuperPage = entry.level.getOrElse(0.U) =/= 0.U || entry.n.getOrElse(0.U) =/= 0.U
@@ -1405,11 +1399,8 @@ class PtwRespS2(implicit p: Parameters) extends PtwBundle {
     }
     tag_match(Level) := vpn(vpnLen - 1, vpnnLen * Level) === s1vpn(vpnLen - 1, vpnnLen * Level)
 
-    val level_match = MuxLookup(level, false.B)(Seq(
-      3.U -> tag_match(3),
-      2.U -> (tag_match(3) && tag_match(2)),
-      1.U -> (tag_match(3) && tag_match(2) && tag_match(1)),
-      0.U -> (tag_match(3) && tag_match(2) && tag_match(1) && tag_match(0)))
+    val level_match = MuxLookup(level, false.B)(
+      tag_match.indices.map(i => i.U -> tag_match.drop(i).reduce(_ && _))
     )
 
     val vpn_hit = level_match
