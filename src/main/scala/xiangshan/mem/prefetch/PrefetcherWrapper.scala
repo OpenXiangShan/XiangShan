@@ -100,6 +100,7 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
     val l1_pf_to_l1 = DecoupledIO(new L1PrefetchReq())
     val l1_pf_to_l2 = Output(new xscache.coupledL2.PrefetchRecv())
     val l1_pf_to_l3 = Output(new xscache.coupledL2.PrefetchRecv())
+    val hermesReq = Decoupled(new xscache.coupledL2.HermesRequest)
     val l2_fdbk_pf_ctrl = Input(new xscache.coupledL2.L2ToL1PfCtrl)
     // TODO: l2_pf degree control internally
   })
@@ -125,6 +126,25 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
   val l2_pf_arb = Module(new Arbiter(new L2PrefetchReq, prefetcherNum))
   val l3_pf_req = Wire(Decoupled(new L3PrefetchReq()))
   val l3_pf_arb = Module(new Arbiter(new L3PrefetchReq, prefetcherNum))
+
+  val hermesL1 = Module(new HermesL1)
+  val hermesL1Enable = Constantin.createRecord(
+    s"hermesL1Enable$hartId", initValue = 0
+  )
+  hermesL1.io.enable := l1D_pf_enable && hermesL1Enable.orR
+  hermesL1.io.train := io.trainSource.s3_load
+  hermesL1.io.l2Feedback := io.l2_fdbk_pf_ctrl.hermesFeedback
+  val streamDdrValid = WireDefault(false.B)
+  val streamDdrAddr = WireDefault(0.U(64.W))
+  val streamDdrHermes = Wire(Decoupled(new xscache.coupledL2.HermesRequest))
+  streamDdrHermes.valid := streamDdrValid
+  streamDdrHermes.bits.addr := streamDdrAddr
+  streamDdrHermes.bits.pc := 0.U
+  streamDdrHermes.bits.source := MemReqSource.Prefetch2L2Stream.id.U
+  val hermesIssueArb = Module(new RRArbiter(new xscache.coupledL2.HermesRequest, 2))
+  hermesIssueArb.io.in(0) <> hermesL1.io.issue
+  hermesIssueArb.io.in(1) <> streamDdrHermes
+  io.hermesReq <> hermesIssueArb.io.out
 
   // init
   io.tlb_req.foreach{ x =>
@@ -263,6 +283,9 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
     l1_pf_arb.io.in(IdxStreamStride) <> pf.io.l1_req
     l2_pf_arb.io.in(IdxStreamStride) <> pf.io.l2_req
     l3_pf_arb.io.in(IdxStreamStride) <> pf.io.l3_req
+    streamDdrValid := pf.ddr_req.valid
+    streamDdrAddr := pf.ddr_req.bits.addr
+    pf.ddr_req.ready := streamDdrHermes.ready
   })
 
   val bertiOpt: Option[BertiPrefetcher] = if(HasBerti) Some(Module(new BertiPrefetcher())) else None
@@ -329,13 +352,17 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
 
   io.l1_pf_to_l2.addr_valid := l2_pf_req.valid
   io.l1_pf_to_l2.addr := l2_pf_req.bits.addr
+  io.l1_pf_to_l2.pc := 0.U
   io.l1_pf_to_l2.pf_source := l2_pf_req.bits.source
   io.l1_pf_to_l2.pf_en := RegNextN(io.pfCtrlFromCSR.l2_pf_enable, L2_PF_REG_CNT, Some(true.B))
+  io.l1_pf_to_l2.hermes := false.B
 
   io.l1_pf_to_l3.addr_valid := l3_pf_req.valid
   io.l1_pf_to_l3.addr := l3_pf_req.bits.addr
+  io.l1_pf_to_l3.pc := 0.U
   io.l1_pf_to_l3.pf_source := l3_pf_req.bits.source
   io.l1_pf_to_l3.pf_en := RegNextN(io.pfCtrlFromCSR.l2_pf_enable, L3_PF_REG_CNT, Some(true.B))
+  io.l1_pf_to_l3.hermes := false.B
 
   val l2_trace = Wire(new LoadPfDbBundle)
   l2_trace.paddr := l2_pf_req.bits.addr

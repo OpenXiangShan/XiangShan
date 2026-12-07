@@ -18,7 +18,7 @@ package xiangshan
 
 import org.chipsalliance.cde.config.{Config, Parameters}
 import chisel3._
-import chisel3.util.{Valid, ValidIO, log2Up}
+import chisel3.util.{Decoupled, Valid, ValidIO, log2Up}
 import freechips.rocketchip.diplomacy._
 import freechips.rocketchip.interrupts._
 import freechips.rocketchip.tile.{BusErrorUnit, BusErrorUnitParams, BusErrors}
@@ -83,11 +83,19 @@ class XSTile()(implicit p: Parameters) extends LazyModule
         println("Connecting L1 prefetcher to L2!")
         recv := memBlock.l2_pf_sender_opt.get
       })
+      l2.hermes_recv_node.foreach(recv => {
+        recv := memBlock.hermes_sender_opt.get
+      })
       l2.l3_pf_recv_node.foreach(recv => {
         println("Connecting L1 prefetcher L3 requests to L2!")
         recv := memBlock.l3_pf_sender_opt.get
       })
     case None =>
+      memBlock.hermes_sender_opt.foreach { sender =>
+        val sink = BundleBridgeSink(Some(() => Decoupled(new xscache.coupledL2.HermesRequest)))
+        sink := sender
+        InModuleBody { sink.bundle.ready := true.B }
+      }
   }
 
   val core_l3_tpmeta_source_port = l2top.inner.l2cache match {

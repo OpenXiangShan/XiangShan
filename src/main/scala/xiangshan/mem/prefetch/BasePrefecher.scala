@@ -75,7 +75,9 @@ class L2PrefetchReq(implicit p: Parameters) extends XSBundle {
   val source = UInt(MemReqSource.reqSourceBits.W)
 }
 
-class L3PrefetchReq(implicit p: Parameters) extends L2PrefetchReq
+class L3PrefetchReq(implicit p: Parameters) extends L2PrefetchReq {
+  val isDdr = Bool()
+}
 
 class TrainReqBundle()(implicit p: Parameters) extends DCacheBundle {
   val robIdx = new RobPtr

@@ -130,6 +130,7 @@ class StreamPrefetchReqBundle(implicit p: Parameters) extends XSBundle with HasS
   // debug usage
   val trigger_pc = UInt(VAddrBits.W)
   val trigger_va = UInt(VAddrBits.W)
+  val isDdr = Bool()
 
   // align prefetch vaddr and width to region
   def getStreamPrefetchReqBundle(valid: Bool, vaddr: UInt, width: UInt, decr_mode: Bool, source: UInt, confidence: UInt, t_pc: UInt, t_va: UInt): StreamPrefetchReqBundle = {
@@ -140,6 +141,7 @@ class StreamPrefetchReqBundle(implicit p: Parameters) extends XSBundle with HasS
 
     res.trigger_pc := t_pc
     res.trigger_va := t_va
+    res.isDdr := false.B
 
     val region_bits = get_region_bits(vaddr)
     val region_bit_vec = UIntToOH(region_bits)
@@ -188,6 +190,7 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
     val l1_prefetch_req = ValidIO(new StreamPrefetchReqBundle)
     val l2_prefetch_req = ValidIO(new StreamPrefetchReqBundle)
     val l3_prefetch_req = ValidIO(new StreamPrefetchReqBundle)
+    val ddr_prefetch_req = ValidIO(new StreamPrefetchReqBundle)
 
     // Stride send lookup req here
     val stream_lookup_req  = Flipped(ValidIO(UInt(VAddrBits.W)))
@@ -283,7 +286,8 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
 
   val l1_depth_const = Constantin.createRecord(s"streamL1Depth${p(XSCoreParamsKey).HartId}", initValue = 64)
   val l2_depth_const = Constantin.createRecord(s"streamL2Depth${p(XSCoreParamsKey).HartId}", initValue = 640)
-  val l3_depth_const = Constantin.createRecord(s"streamL3Depth${p(XSCoreParamsKey).HartId}", initValue = 960) 
+  val l3_depth_const = Constantin.createRecord(s"streamL3Depth${p(XSCoreParamsKey).HartId}", initValue = 960)
+  val ddr_depth_const = Constantin.createRecord(s"streamDdrPrefetchDepth${p(XSCoreParamsKey).HartId}", initValue = 1280)
 
   val l1_depth = Wire(UInt(DEPTH_BITS.W))
   val l2_depth = Wire(UInt(DEPTH_BITS.W))
@@ -419,6 +423,24 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
     t_pc = s2_pc,
     t_va = s2_vaddr
     )
+  val ddr_vaddr_raw = Mux(
+    s2_decr_mode,
+    Cat(region_to_block_addr(s2_region_tag, s2_region_bits) - ddr_depth_const, 0.U(BLOCK_OFFSET.W)),
+    Cat(region_to_block_addr(s2_region_tag, s2_region_bits) + ddr_depth_const, 0.U(BLOCK_OFFSET.W))
+  )
+  // Addition and subtraction may add a carry bit; keep the target at VAddrBits.
+  val ddr_vaddr = ddr_vaddr_raw(VAddrBits - 1, 0)
+  val s2_pf_ddr_req_bits = (new StreamPrefetchReqBundle).getStreamPrefetchReqBundle(
+    valid = s2_valid && io.fdbkDegree > 0.U,
+    vaddr = ddr_vaddr,
+    width = 1.U,
+    decr_mode = s2_decr_mode,
+    source = L1_HW_PREFETCH_STREAM,
+    confidence = io.confidence,
+    t_pc = s2_pc,
+    t_va = s2_vaddr
+  )
+  s2_pf_ddr_req_bits.isDdr := true.B
 
   XSPerfAccumulate("s2_valid", s2_valid)
   XSPerfAccumulate("s2_will_not_send_pf", s2_valid && !s2_will_send_pf)
@@ -431,6 +453,8 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
   val s3_pf_l2_valid = GatedValidRegNext(s2_pf_req_valid)
   val s3_pf_l2_bits = RegEnable(s2_pf_l2_req_bits, s2_pf_req_valid)
   val s3_pf_l3_bits = RegEnable(s2_pf_l3_req_bits, s2_pf_req_valid)
+  val s3_pf_ddr_valid = GatedValidRegNext(s2_pf_req_valid)
+  val s3_pf_ddr_bits = RegEnable(s2_pf_ddr_req_bits, s2_pf_req_valid)
 
   XSPerfAccumulate("s3_pf_sent", s3_pf_l1_valid)
 
@@ -450,6 +474,8 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
   io.l2_prefetch_req.bits := s4_pf_l2_bits
   io.l3_prefetch_req.valid := s5_pf_l3_valid
   io.l3_prefetch_req.bits := s5_pf_l3_bits
+  io.ddr_prefetch_req.valid := s3_pf_ddr_valid
+  io.ddr_prefetch_req.bits := s3_pf_ddr_bits
 
   XSPerfAccumulate("s4_pf_sent", s4_pf_l2_valid)
   XSPerfAccumulate("stream_l3_candidate", s5_pf_l3_valid)

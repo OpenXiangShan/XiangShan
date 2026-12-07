@@ -426,6 +426,12 @@ case class ZhuJiangConfig(size: String, ways: Int = 16) extends Config((site, he
     ))
 })
 
+// Preserve load PCs for L2 Hermes in both baseline and feature runs.
+class PrefetchComparisonConfig(n: Int = 2) extends Config(
+  L2CacheConfig("2MB", inclusive = true, banks = 4, tp = false, enablePC = true)
+    ++ new DefaultConfig(n)
+)
+
 class WithL3DebugConfig extends Config(
   OpenLLCConfig("256KB") ++ L2CacheConfig("64KB")
 )
