@@ -4852,8 +4852,12 @@ def _sample_instr_compact_coverage(recorder, env, cycle: int) -> None:
             "ifu_cacheable_compact", "mixed_end_offset_observed", cycle, evidence
         )
 
-    expected = getattr(recorder, "_two_fetch_expected_cfvec", None)
-    expected_tags = tuple(expected.get("tags") or ()) if isinstance(expected, dict) else ()
+    read_expected_tags = getattr(recorder, "_expected_ibuffer_tags_at_cycle", None)
+    if read_expected_tags is None:
+        expected = getattr(recorder, "_two_fetch_expected_cfvec", None)
+        expected_tags = tuple(expected.get("tags") or ()) if isinstance(expected, dict) else ()
+    else:
+        expected_tags = read_expected_tags(cycle)
     source_tags: list[tuple[int, int]] = []
     for record in records:
         tag = record["ftq_ptr"]

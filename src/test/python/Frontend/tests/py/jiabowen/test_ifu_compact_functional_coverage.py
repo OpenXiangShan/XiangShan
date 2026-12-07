@@ -10,12 +10,15 @@ from env.funcov.py.ifu.owner_v3_funcov import (
 )
 from env.funcov.py.ifu.owner_v3_toffee import OwnerV3ToffeeCoverage
 from env.funcov.py.ifu.sampler import sample_cfvec_coverage
+from env.funcov.py.ftq.two_fetch_toffee import TwoFetchToffeeCoverage
+from env.funcov.py.ifu.cfvec_toffee import IfuCfvecToffeeCoverage
 from env.funcov.py.ifu.compact_funcov import (
     _sample_frontend_trigger,
     _sample_reset_release_state,
 )
 from env.funcov.runtime_context import FrontendFuncovSampleHub, default_pilot_csv_path
 from env.funcov.toffee_bridge import ToffeeCoverageSink
+from env.funcov.toffee_runtime import create_toffee_runtime
 from env.support.pc_utils import fold_pc
 from env.support.rvc_decoder import expand_rvc
 
@@ -1813,6 +1816,86 @@ def test_ifu_compact_two_fetch_source_requires_expected_ftq_order(tmp_path):
 
     assert recorder.key_hit("ifu_instr_compact_source", "two_fetch_select_block")
     assert recorder.key_hit("ifu_cacheable_compact", "two_fetch_source_observed")
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    (
+        "same_cycle",
+        "stale",
+        "reset",
+        "backend_redirect",
+        "bpu_s3_flush",
+        "mainpipe_flush",
+        "ifu_flush",
+        "wrong_wrap_flag",
+        "reversed_owners",
+    ),
+)
+def test_native_compact_two_fetch_requires_current_ftq_handoff(tmp_path, scenario):
+    recorder, _, dut, _ = _make_recorder(tmp_path)
+    owners = ((0, 63), (1, 0))
+    _set_ifu_output(
+        dut,
+        [
+            (lane, 0x80000000 + 4 * lane, 0x00000013, 0, 1, *owner, 0)
+            for lane, owner in enumerate(owners)
+        ],
+    )
+    invalidating_signals = {
+        "reset": "reset",
+        "backend_redirect": "Frontend_top.io_backend_toFtq_redirect_valid",
+        "bpu_s3_flush": "inner_icache.io_fromFtq_flushFromBpu_s3_valid",
+        "mainpipe_flush": "Frontend_top.Frontend.inner_icache.mainPipe.s1_flush",
+        "ifu_flush": _PREFIX + "s1_flush",
+    }
+    for signal in invalidating_signals.values():
+        dut.set(signal, 0)
+    dut.set(_PREFIX + "s2_valid_valid", 1)
+    dut.set(_PREFIX + "s2_fetchBlock_1_valid", 1)
+    dut.set("Frontend_top.Frontend._inner_ifu_io_toIBuffer_valid", 1)
+    for block, (flag, value) in enumerate(owners):
+        dut.set(_PREFIX + f"s2_fetchBlock_{block}_ftqIdx_flag", flag)
+        dut.set(_PREFIX + f"s2_fetchBlock_{block}_ftqIdx_value", value)
+    # The native FTQ evaluator also reads these fields through legacy aliases.
+    for stem in (
+        "io_toIBuffer_ready",
+        "io_toIBuffer_bits_enqEnable",
+        *(f"io_toIBuffer_bits_isRvc_{lane}" for lane in range(2)),
+        *(f"io_toIBuffer_bits_ftqPtr_{lane}_{field}" for lane in range(2) for field in ("flag", "value")),
+    ):
+        setattr(dut, _PREFIX + "__Vtogcov__" + stem, getattr(dut, _PREFIX + stem))
+
+    models = create_toffee_runtime(recorder, recorder.toffee_sink).cycle_models
+    ftq = next(model for model in models if isinstance(model, TwoFetchToffeeCoverage))
+    ifu = next(model for model in models if isinstance(model, IfuCfvecToffeeCoverage))
+    recorder.begin_cycle_snapshot(1)
+    ftq.on_cycle(1)
+    assert ftq.expected_ibuffer_tags(1) == owners
+
+    if scenario == "same_cycle":
+        ifu.on_cycle(1)
+    else:
+        invalidating_signal = invalidating_signals.get(scenario)
+        if invalidating_signal:
+            dut.set(invalidating_signal, 1)
+        if scenario == "wrong_wrap_flag":
+            dut.set(_PREFIX + "io_toIBuffer_bits_ftqPtr_1_flag", 0)
+        if scenario == "reversed_owners":
+            for lane, (flag, value) in enumerate(reversed(owners)):
+                dut.set(_PREFIX + f"io_toIBuffer_bits_ftqPtr_{lane}_flag", flag)
+                dut.set(_PREFIX + f"io_toIBuffer_bits_ftqPtr_{lane}_value", value)
+
+        recorder.begin_cycle_snapshot(2)
+        if scenario != "stale":
+            ftq.on_cycle(2)
+        assert ftq.expected_ibuffer_tags(2) == ()
+        ifu.on_cycle(2)
+
+    counts = ifu.hit_counts()
+    expected = int(scenario == "same_cycle")
+    assert counts["ifu_cacheable_compact", "output_shape", "two_fetch_source_observed"] == expected
+    assert counts["ifu_instr_compact_source", "source_mapping", "two_fetch_select_block"] == expected
 
 
 def test_ifu_dual_slice_alignment_and_predecode_are_coherent(tmp_path):

@@ -41,7 +41,9 @@ def create_toffee_runtime(recorder, sink) -> ToffeeRuntime:
     owner_v3 = create(OwnerV3ToffeeCoverage)
     sink.attach_owner_model(owner_v3)
     uncache_event = create(UncacheEventToffeeCoverage)
-    cfvec = create(IfuCfvecToffeeCoverage)
+    cfvec = IfuCfvecToffeeCoverage(
+        recorder, sink=sink, expected_ibuffer_tags=two_fetch.expected_ibuffer_tags
+    )
     cacheable = create(IfuCacheablePipelineToffeeCoverage)
 
     recorder.native_toffee_runtime_enabled = True

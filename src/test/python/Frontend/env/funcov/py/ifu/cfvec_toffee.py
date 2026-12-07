@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from .cfvec_funcov import (
     CFVEC_SAMPLER_BIN_KEYS,
     evaluate_cfvec_coverage,
@@ -49,7 +51,14 @@ CFVEC_COVERPOINTS = {
 class IfuCfvecToffeeCoverage(NativeDomainToffeeCoverage):
     """Native Toffee CovGroup sampling for IFU cfVec/compact."""
 
-    def __init__(self, runtime, *, sink=None) -> None:
+    def __init__(
+        self,
+        runtime,
+        *,
+        sink=None,
+        expected_ibuffer_tags: Callable[[int], tuple[tuple[int, int], ...]] | None = None,
+    ) -> None:
+        self._expected_ibuffer_tags_at_cycle = expected_ibuffer_tags
         # Boundary witnesses belong to this test run, not to a hardware reset.
         if not hasattr(runtime, "_ifu_owner_address_boundary_witnesses"):
             runtime._ifu_owner_address_boundary_witnesses = {}

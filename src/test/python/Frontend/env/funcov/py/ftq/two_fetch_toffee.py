@@ -22,5 +22,11 @@ class TwoFetchToffeeCoverage(NativeDomainToffeeCoverage):
             sink=sink,
         )
 
+    def expected_ibuffer_tags(self, cycle: int) -> tuple[tuple[int, int], ...]:
+        expected = getattr(self, "_two_fetch_expected_cfvec", None)
+        if expected is None or expected["cycle"] != cycle:
+            return ()
+        return expected["tags"]
+
 
 __all__ = ["TwoFetchToffeeCoverage"]
