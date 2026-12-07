@@ -6,6 +6,8 @@ Expected outcomes are derived without using PredChecker/IBuffer output signals.
 from dataclasses import dataclass
 from enum import IntEnum
 
+from env.support.rvc_decoder import expand_rvc
+
 
 class ExceptionType(IntEnum):
     NONE = 0
@@ -181,8 +183,11 @@ def _pred_fault(instruction: _Instruction) -> tuple[PredFault, int, bool] | None
     if not instruction.complete:
         return PredFault.INVALID_TAKEN, pc + 2, False
 
-    if width == 4 and bits & 0xFFF == 0x06F:
-        # JAL x0 from the generated corpus.
+    compressed_jump = width == 2 and bits & 0xE003 == 0xA001
+    if compressed_jump or (width == 4 and bits & 0xFFF == 0x06F):
+        if compressed_jump:
+            bits = expand_rvc(bits)
+        # C.J and JAL x0 share the JAL immediate after expansion.
         immediate = ((bits >> 31) << 20) | (((bits >> 12) & 0xFF) << 12)
         immediate |= (((bits >> 20) & 1) << 11) | (((bits >> 21) & 0x3FF) << 1)
         if immediate & (1 << 20):
