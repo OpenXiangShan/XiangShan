@@ -612,7 +612,11 @@ class FuzzConfig(dummy: Int = 0) extends Config(
 ) with DeprecatedConfigWarning
 
 class DefaultConfig(n: Int = 1) extends Config(
-  new WithOceanusPrefetch(OceanusPrefetchParameters(bop = true, recv = true, vbop = true, cdp = true))
+  // Experimental CI branch: enable the existing per-slice PF buffer capacity.
+  // XSCache's library default remains disabled.
+  new Config((site, here, up) => {
+    case L2ParamsKey => up(L2ParamsKey).copy(prefetchBufferEntries = 128)
+  }) ++ new WithOceanusPrefetch(OceanusPrefetchParameters(bop = true, recv = true, vbop = true, cdp = true))
     ++ OpenLLCConfig("32MB", ways = 16, banks = 4)
     ++ ZhuJiangConfig("32MB", ways = 16)
     ++ L2CacheConfig("2MB", ways = 8, inclusive = true, banks = 4, tp = false)
