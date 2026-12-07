@@ -147,7 +147,7 @@ class PtwCacheIO()(implicit p: Parameters) extends MMUIOBaseBundle with HasPtwCo
         val pte = UInt(XLEN.W) // Page Table Entry
         val ptes = Vec(tlbcontiguous, UInt(XLEN.W)) // Page Table Entry Vector
         val cfs = Vec(tlbcontiguous, Bool()) // Bitmap Check Failed Vector
-        val SPlevel = UInt(log2Up(Level).W)
+        val SPlevel = UInt(log2Up(Level + 1).W)
       })
     }
     val stage1 = new PtwMergeResp()
@@ -167,7 +167,7 @@ class PtwCacheIO()(implicit p: Parameters) extends MMUIOBaseBundle with HasPtwCo
         val ptes = Vec(tlbcontiguous, UInt(XLEN.W)) // Page Table Entry Vector
         val cfs = Vec(tlbcontiguous, Bool()) // Bitmap Check Failed Vector
         val fromSP = Bool()
-        val SPlevel = UInt(log2Up(Level).W)
+        val SPlevel = UInt(log2Up(Level + 1).W)
       })
     }
   })

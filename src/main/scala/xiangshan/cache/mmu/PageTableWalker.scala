@@ -52,7 +52,7 @@ class PTWIO()(implicit p: Parameters) extends MMUIOBaseBundle with HasPtwConst {
       val jmp_bitmap_check = Bool() // super page in PtwCache ptw hit, but need bitmap check
       val pte = UInt(XLEN.W) // Page Table Entry
       val cfs = Vec(tlbcontiguous, Bool()) // Bitmap Check Failed Vector
-      val SPlevel = UInt(log2Up(Level).W)
+      val SPlevel = UInt(log2Up(Level + 1).W)
     })
   }))
   val resp = DecoupledIO(new Bundle {
@@ -1158,7 +1158,7 @@ class HPTWIO()(implicit p: Parameters) extends MMUIOBaseBundle with HasPtwConst 
       val cfs = Vec(tlbcontiguous, Bool()) // Bitmap Check Failed Vector
       val hitway = UInt(l2tlbParams.l0nWays.W)
       val fromSP = Bool()
-      val SPlevel = UInt(log2Up(Level).W)
+      val SPlevel = UInt(log2Up(Level + 1).W)
     })
   }))
   val resp = DecoupledIO(new Bundle {
