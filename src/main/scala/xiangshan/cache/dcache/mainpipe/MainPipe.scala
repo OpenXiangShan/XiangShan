@@ -28,7 +28,7 @@ import utility._
 import xiangshan.{DebugOptionsKey, L1CacheErrorInfo, XSCoreParamsKey}
 import xiangshan.mem.prefetch._
 import xiangshan.mem.HasL1PrefetchSourceParameter
-import xiangshan.mem.prefetch.LldpRefill
+import xiangshan.mem.prefetch.lldp.LldpRefill
 
 class MainPipeReq(implicit p: Parameters) extends DCacheBundle {
   val miss = Bool() // only amo miss will refill in main pipe

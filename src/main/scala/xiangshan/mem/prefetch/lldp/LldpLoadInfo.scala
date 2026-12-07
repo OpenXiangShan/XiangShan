@@ -1,4 +1,4 @@
-package xiangshan.mem.prefetch
+package xiangshan.mem.prefetch.lldp
 
 import chisel3._
 import chisel3.util.Valid

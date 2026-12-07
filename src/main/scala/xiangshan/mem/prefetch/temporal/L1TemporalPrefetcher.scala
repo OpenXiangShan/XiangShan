@@ -1,5 +1,6 @@
 package xiangshan.mem.prefetch.temporal
 
+import xiangshan.mem.prefetch.lldp.LldpDependencePCs
 import chisel3._
 import chisel3.util._
 import org.chipsalliance.cde.config.Parameters
@@ -39,6 +40,7 @@ object L1TemporalPrefetcher {
 
 class L1TemporalPrefetcher(params: L1TemporalParams)(implicit p: Parameters) extends PrefetchModule {
   import L1TemporalPrefetcher.ContextBits
+  import TemporalPolicy._
 
   private val lineBits = PAddrBits - blockOffBits
   private val aliasBits = cacheParams.aliasBitsOpt.getOrElse(1)
@@ -51,7 +53,7 @@ class L1TemporalPrefetcher(params: L1TemporalParams)(implicit p: Parameters) ext
     val redirect = Flipped(Valid(new Redirect))
     val allocate = Flipped(Vec(LSQEnqWidth, Valid(new LqPtr)))
     val load = Flipped(Vec(LD_TRAIN_WIDTH, Valid(new L1TemporalLoad)))
-    val role = Flipped(Decoupled(new TemporalRole(VAddrBits, ContextBits)))
+    val dependenceFromLLDP = Flipped(Decoupled(new LldpDependencePCs(VAddrBits)))
     val feedback = Flipped(Decoupled(new TemporalFeedback(ContextBits)))
     val tlb = new TlbRequestIO(nRespDups = 2)
     val pmp = Flipped(new PMPRespBundle)
@@ -62,14 +64,16 @@ class L1TemporalPrefetcher(params: L1TemporalParams)(implicit p: Parameters) ext
     lineBits, aliasBits, VAddrBits, ContextBits,
     params.samplerSets, params.samplerWays, params.recorderSets, params.confWays
   ))
-  engine.io.role <> io.role
-  engine.io.feedback <> io.feedback
+  engine.io.dependenceFromLLDP <> io.dependenceFromLLDP
+  engine.io.feedbackFromL1 <> io.feedback
   engine.io.generationWrap.ready := true.B
+  engine.io.flush := io.contextChanged || !io.enable
 
   // Clearing on LQ allocation also covers a redirect that reuses the same wrapped pointer.
   private val seen = RegInit(VecInit.fill(VirtualLoadQueueSize)(false.B))
-  private val samples = Seq.fill(LD_TRAIN_WIDTH)(Module(new Queue(new L1TemporalLoad, 16, hasFlush = true)))
-  private val sampleArb = Module(new Arbiter(new L1TemporalLoad, LD_TRAIN_WIDTH))
+  private val samples = Seq.fill(LD_TRAIN_WIDTH)(Module(new Queue(new L1TemporalLoad, LoadQueueDepth, hasFlush = true)))
+  private[temporal] val loadFIFOFull = VecInit(samples.map(queue => !queue.io.enq.ready))
+  private val sampleArb = Module(new RRArbiter(new L1TemporalLoad, LD_TRAIN_WIDTH))
   private val flushSamples = io.redirect.valid || io.contextChanged || !io.enable
 
   for (alloc <- io.allocate) {
@@ -89,7 +93,7 @@ class L1TemporalPrefetcher(params: L1TemporalParams)(implicit p: Parameters) ext
     when(queue.io.enq.fire) {
       seen(load.bits.lqIdx.value) := true.B
     }
-    XSPerfAccumulate(s"tp_load_queue_full_$lane", queue.io.enq.valid && !queue.io.enq.ready)
+    XSPerfAccumulate(s"tp_load_queue_full_$lane", queue.io.enq.valid && loadFIFOFull(lane))
   }
 
   engine.io.load.valid := sampleArb.io.out.valid && !flushSamples
@@ -100,7 +104,8 @@ class L1TemporalPrefetcher(params: L1TemporalParams)(implicit p: Parameters) ext
   engine.io.load.bits.target.alias := get_alias(sampleArb.io.out.bits.vaddr)
   sampleArb.io.out.ready := engine.io.load.ready && !flushSamples
 
-  private val candidates = Module(new Queue(candidateType, 16))
+  private val candidates = Module(new Queue(candidateType, CandidateQueueDepth, hasFlush = true))
+  candidates.io.flush.get := engine.io.flush
   candidates.io.enq <> engine.io.candidate
   private val candidate = candidates.io.deq
   private val pending = Reg(candidateType)
@@ -159,6 +164,9 @@ class L1TemporalPrefetcher(params: L1TemporalParams)(implicit p: Parameters) ext
   }
 
   XSPerfAccumulate("tp_observe", engine.io.load.fire)
+  XSPerfAccumulate("tp_dependence", engine.io.dependenceFromLLDP.fire)
+  XSPerfAccumulate("tp_query_space_blocked", engine.io.querySpaceBlocked)
+  XSPerfAccumulate("tp_issued_miss", engine.io.issuedMiss)
   XSPerfAccumulate("tp_pair", engine.io.trainPair)
   XSPerfAccumulate("tp_install", engine.io.install)
   XSPerfAccumulate("tp_meta_hit", engine.io.metaHit)

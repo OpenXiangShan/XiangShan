@@ -1,5 +1,6 @@
-package xiangshan.mem.prefetch
+package xiangshan.mem.prefetch.lldp
 
+import xiangshan.mem.prefetch.PrefetchModule
 import chisel3._
 import chisel3.util._
 import org.chipsalliance.cde.config.Parameters
@@ -8,7 +9,7 @@ import xiangshan.{DebugOptionsKey, XSCoreParamsKey}
 import xiangshan.backend.fu.PMPRespBundle
 import xiangshan.cache.mmu.{Pbmt, TlbCmd, TlbRequestIO}
 import xiangshan.mem.L1PrefetchReq
-import xiangshan.mem.prefetch.temporal.{L1TemporalLoad, L1TemporalPrefetcher, TemporalRole}
+import xiangshan.mem.prefetch.temporal.{L1TemporalLoad, L1TemporalPrefetcher}
 
 private[xiangshan] class L1LldpPrefetcher(implicit p: Parameters) extends PrefetchModule {
   import L1TemporalPrefetcher.ContextBits
@@ -25,7 +26,7 @@ private[xiangshan] class L1LldpPrefetcher(implicit p: Parameters) extends Prefet
     val refill = Flipped(Valid(new LldpRefill))
     val prefetch = Flipped(Valid(new LldpPrefetchResult))
     val prefetchHit = Flipped(Valid(new LldpPrefetchHit))
-    val role = Decoupled(new TemporalRole(VAddrBits, ContextBits))
+    val dependenceToTP = Decoupled(new LldpDependencePCs(VAddrBits))
     val tlb = new TlbRequestIO(nRespDups = 2)
     val pmp = Flipped(new PMPRespBundle)
     val request = Decoupled(new L1PrefetchReq)
@@ -33,16 +34,30 @@ private[xiangshan] class L1LldpPrefetcher(implicit p: Parameters) extends Prefet
 
   private val active = io.enable && !io.contextChanged
   private val table = Module(new LldpTable(VAddrBits, ContextBits, blockOffBits))
-  private val trainArb = Module(new Arbiter(new LldpDependence(VAddrBits), LD_TRAIN_WIDTH))
-  for ((input, sample) <- trainArb.io.in.zip(io.train)) {
-    input.valid := sample.valid && active
-    input.bits := sample.bits
+  table.io.context := io.context
+  table.io.clear := !active
+  // Core-side training events cannot be retried. Buffer simultaneous lanes
+  // before arbitrating, and count only an eligible lane's unsuccessful enqueue.
+  private def bufferedLanes[T <: Data](inputs: Vec[ValidIO[T]], clear: Bool, counter: String): DecoupledIO[T] = {
+    val arb = Module(new RRArbiter(chiselTypeOf(inputs.head.bits), inputs.size))
+    val drops = inputs.zip(arb.io.in).map { case (sample, port) =>
+      val lane = Module(new Queue(chiselTypeOf(sample.bits), LldpPolicy.LaneQueueDepth, flow = true, hasFlush = true))
+      lane.io.flush.get := clear
+      lane.io.enq.valid := sample.valid && !clear
+      lane.io.enq.bits := sample.bits
+      port.valid := lane.io.deq.valid && !clear
+      port.bits := lane.io.deq.bits
+      lane.io.deq.ready := port.ready && !clear
+      lane.io.enq.valid && !lane.io.enq.ready
+    }
+    XSPerfAccumulate(counter, PopCount(drops))
+    arb.io.out
   }
-  table.io.train.valid := trainArb.io.out.valid
-  table.io.train.bits.dependence := trainArb.io.out.bits
-  table.io.train.bits.context := io.context
-  trainArb.io.out.ready := table.io.train.ready
-  io.role <> table.io.role
+  private val train = bufferedLanes(io.train, !active, "lldp_dependence_drop")
+  table.io.train.valid := train.valid
+  table.io.train.bits.dependence := train.bits
+  train.ready := table.io.train.ready
+  io.dependenceToTP <> table.io.dependenceToTP
 
   private val demands = VecInit(io.demand.map(_.valid))
   private val demandMisses = VecInit(io.demand.map(demand => demand.valid && demand.bits.load.missAccepted.get))
@@ -61,7 +76,6 @@ private[xiangshan] class L1LldpPrefetcher(implicit p: Parameters) extends Prefet
   private val trigger = Mux(prefetchHitLookup, hit.trigger, prefetch.trigger)
   table.io.lookup.valid := active && (demandLookup || prefetchMissLookup || prefetchHitLookup)
   table.io.lookup.bits.pc := Mux(demandLookup, lookup.info.pc, trigger.pc)
-  table.io.lookup.bits.context := io.context
   table.io.lookup.bits.dataType := Mux(demandLookup, lookup.info.dataType, trigger.dataType)
   table.io.lookup.bits.offset := Mux(demandLookup, lookup.load.paddr(blockOffBits - 1, 0), trigger.offset)
   table.io.lookup.bits.source := Mux(demandLookup, LldpValueSource.Demand,
@@ -80,7 +94,8 @@ private[xiangshan] class L1LldpPrefetcher(implicit p: Parameters) extends Prefet
     val dataType = new LldpDataType
     val source = LldpValueSource()
   }
-  private val candidates = Module(new Queue(new Candidate, 16))
+  private val candidates = Module(new Queue(new Candidate, LldpPolicy.CandidateQueueDepth, hasFlush = true))
+  candidates.io.flush.get := !active
 
   candidates.io.enq.valid := table.io.candidate.valid
   table.io.candidate.ready := candidates.io.enq.ready
@@ -101,21 +116,21 @@ private[xiangshan] class L1LldpPrefetcher(implicit p: Parameters) extends Prefet
   private val nextMshr = RegEnable(lookupMshr, table.io.hint.valid && missForHint)
   private val nextBlock = RegEnable(lookupBlock, table.io.hint.valid && missForHint)
   private val nextContext = RegEnable(io.context, table.io.hint.valid && missForHint)
-  private val hintEligible = RegNext(table.io.hint.valid && missForHint, false.B) &&
+  private val hintEligible = RegNext(table.io.hint.valid && missForHint, false.B) && active &&
     nextContext === io.context && !valid(nextMshr)
   private val bypassHint = hintEligible && nextMshr === refill.mshr && nextBlock === (refill.paddr >> blockOffBits)
   private val refillMatches = bypassHint || (valid(refill.mshr) &&
     blocks(refill.mshr) === (refill.paddr >> blockOffBits) && contexts(refill.mshr) === io.context
   )
   private val hint = Mux(bypassHint, nextHint, hints(refill.mshr))
-  private val returned = Module(new Queue(chiselTypeOf(table.io.returned.bits), 4, hasFlush = true))
+  private val returned = Module(new Queue(chiselTypeOf(table.io.returned.bits), LldpPolicy.ReturnQueueDepth, hasFlush = true))
   returned.io.flush.get := !active
   returned.io.enq.valid := active && fillValid && refill.readable && refillMatches
   returned.io.enq.bits.hint := hint
   returned.io.enq.bits.bytes := (refill.data >> Cat(hint.offset, 0.U(3.W)))(63, 0)
   private val hitWithBytes = table.io.hint.valid &&
     Mux(demandLookup, lookup.load.data.get.valid, prefetchHitLookup && hit.data.valid)
-  private val hitReturns = Module(new Queue(chiselTypeOf(table.io.returned.bits), 4, hasFlush = true))
+  private val hitReturns = Module(new Queue(chiselTypeOf(table.io.returned.bits), LldpPolicy.ReturnQueueDepth, hasFlush = true))
   hitReturns.io.flush.get := !active
   hitReturns.io.enq.valid := active && RegNext(hitWithBytes, false.B)
   hitReturns.io.enq.bits.hint := RegEnable(table.io.hint.bits, hitWithBytes)
@@ -142,7 +157,7 @@ private[xiangshan] class L1LldpPrefetcher(implicit p: Parameters) extends Prefet
   private val candidate = candidates.io.deq
   private val pending = Reg(chiselTypeOf(candidate.bits))
   private val paddr = Reg(UInt(PAddrBits.W))
-  private val retries = RegInit(0.U(6.W))
+  private val retries = RegInit(0.U(LldpPolicy.TranslationRetryBits.W))
   private val killed = RegInit(false.B)
   private val idle :: translate :: waitTlb :: waitPmp :: retry :: send :: Nil = Enum(6)
   private val state = RegInit(idle)
@@ -239,7 +254,7 @@ private[xiangshan] class L1LldpPrefetcher(implicit p: Parameters) extends Prefet
     })
     trainTrace.producer := sample.producer
     trainTrace.consumer := sample.consumer
-    trainTrace.contextId := dependence.bits.context
+    trainTrace.contextId := io.context
     trainTrace.length := sample.descriptor.length
     trainTrace.displacement := sample.descriptor.displacement.asUInt
     trainTrace.consumerType := sample.consumerType
@@ -253,7 +268,7 @@ private[xiangshan] class L1LldpPrefetcher(implicit p: Parameters) extends Prefet
   }
 
   XSPerfAccumulate("lldp_dependence", table.io.train.fire)
-  XSPerfAccumulate("lldp_dependence_drop", PopCount(io.train.map(_.valid)) - table.io.train.fire)
+  XSPerfAccumulate("lldp_dependence_commit", io.dependenceToTP.fire)
   XSPerfAccumulate("lldp_hint", table.io.hint.valid)
   XSPerfAccumulate("lldp_refill_return", returned.io.enq.fire)
   XSPerfAccumulate("lldp_hit_return", hitReturns.io.enq.fire)

@@ -16,6 +16,7 @@
 
 package xiangshan.mem
 
+import xiangshan.mem.prefetch.lldp.{L1LldpPrefetcher, LldpLoadInfo, LldpValueSource}
 import org.chipsalliance.cde.config.Parameters
 import chisel3._
 import chisel3.util._
@@ -1331,8 +1332,10 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
       tp.contextChanged := contextChanged
       tp.redirect := redirect
       tp.load := VecInit(observed)
-      tp.role.valid := false.B
-      tp.role.bits := DontCare
+      if (lldp.isEmpty) {
+        tp.dependenceFromLLDP.valid := false.B
+        tp.dependenceFromLLDP.bits := DontCare
+      }
       tp.feedback <> dcache.io.temporalFeedback.get
       dcache.io.temporalContext.get := context
       for ((allocate, i) <- tp.allocate.zipWithIndex) {
@@ -1351,8 +1354,10 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
       val prefetchHits = dcache.io.lldpPrefetchHit.get
       dep.prefetchHit.valid := prefetchHits.map(_.valid).reduce(_ || _)
       dep.prefetchHit.bits := PriorityMux(prefetchHits.map(x => x.valid -> x.bits))
-      dep.role.ready := true.B
-      temporal.foreach(_.io.role <> dep.role)
+      temporal match {
+        case Some(tp) => tp.io.dependenceFromLLDP <> dep.dependenceToTP
+        case None => dep.dependenceToTP.ready := true.B
+      }
 
       val valid = RegInit(VecInit.fill(VirtualLoadQueueSize)(false.B))
       val issued = RegInit(VecInit.fill(VirtualLoadQueueSize)(false.B))

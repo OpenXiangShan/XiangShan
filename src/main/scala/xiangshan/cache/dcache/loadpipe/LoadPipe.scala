@@ -16,6 +16,7 @@
 
 package xiangshan.cache
 
+import xiangshan.mem.prefetch.lldp.{LldpPrefetchHit, LldpPrefetchResult, LldpValueSource}
 import org.chipsalliance.cde.config.Parameters
 import chisel3._
 import chisel3.util._
