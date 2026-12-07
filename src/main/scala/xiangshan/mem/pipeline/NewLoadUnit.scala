@@ -631,12 +631,12 @@ class LoadUnitS1(param: ExeUnitParams)(
   loadTrigger.io.fromCsrTrigger.tEnableVec := io.csrTrigger.tEnableVec
   loadTrigger.io.fromCsrTrigger.triggerCanRaiseBpExp := io.csrTrigger.triggerCanRaiseBpExp
   loadTrigger.io.fromCsrTrigger.debugMode := io.csrTrigger.debugMode
-  loadTrigger.io.fromLoadStore.vaddr := vaddr
+  loadTrigger.io.fromLoadStore.vaddr := fullva(VAddrBits - 1, 0)
   loadTrigger.io.fromLoadStore.isVectorUnitStride := accessType.isVector() && VlduType.isUnitStride(fuOpType)
   loadTrigger.io.fromLoadStore.mask := mask
-  loadTrigger.io.isPrf.get := accessType.isPrefetch()
+  loadTrigger.io.isPrf := accessType.isPrefetch()
 
-  val triggerAction = loadTrigger.io.toLoadStore.triggerAction
+  val triggerAction = Mux(noQuery, TriggerAction.None, loadTrigger.io.toLoadStore.triggerAction)
   val bp = TriggerAction.isBreakpoint(triggerAction)
   val vecVaddrOffset = Mux(
     bp,
@@ -1434,6 +1434,7 @@ class LoadUnitS3(param: ExeUnitParams)(
     s4HeadExceptionVec,
     s3ExceptionVec
   )
+  val triggerAction = Mux(s4HeadValid && s4HeadHasException, s4Head.uop.trigger, uop.trigger)
   val exception = s4HeadValid && s4HeadHasException || s3Exception
   val exceptionFullva = Mux(s4HeadValid && s4HeadHasException, s4Head.fullva, in.fullva)
   val exceptionGpaddr = Mux(s4HeadValid && s4HeadHasException, s4Head.gpaddr.get, in.gpaddr.get)
@@ -1531,7 +1532,7 @@ class LoadUnitS3(param: ExeUnitParams)(
   ldout.toRob.bits.robIdx := uop.robIdx
   ldout.toRob.bits.exceptionVec extendFrom exceptionVec
   ldout.toRob.bits.lqIdx.get := uop.lqIdx
-  ldout.toRob.bits.trigger.get := uop.trigger
+  ldout.toRob.bits.trigger.get := triggerAction
   ldout.toRob.bits.isRVC.get := uop.isRVC
   ldout.toRob.bits.debugInfo.isMMIO.foreach(_ := in.isMMIOReplay())
   ldout.toRob.bits.debugInfo.isNCIO.foreach(_ := in.isNCReplay() && in.pmp.get.mmio)
@@ -1571,6 +1572,7 @@ class LoadUnitS3(param: ExeUnitParams)(
   // TODO: remove useless fields after old LoadUnit is removed
   lqWrite.uop := uop
   lqWrite.uop.exceptionVec extendFrom exceptionVec
+  lqWrite.uop.trigger := triggerAction
   lqWrite.vaddr := vaddr
   lqWrite.fullva := exceptionFullva
   lqWrite.paddr := paddr

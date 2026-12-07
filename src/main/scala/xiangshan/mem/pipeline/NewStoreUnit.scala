@@ -358,13 +358,14 @@ class StoreUnitS1(param: ExeUnitParams)(
   storeTrigger.io.fromCsrTrigger.tEnableVec := io.csrTrigger.tEnableVec
   storeTrigger.io.fromCsrTrigger.triggerCanRaiseBpExp := io.csrTrigger.triggerCanRaiseBpExp
   storeTrigger.io.fromCsrTrigger.debugMode := io.csrTrigger.debugMode
-  storeTrigger.io.fromLoadStore.vaddr := vaddr
+  storeTrigger.io.fromLoadStore.vaddr := fullva(VAddrBits - 1, 0)
   storeTrigger.io.fromLoadStore.mask := mask
   storeTrigger.io.fromLoadStore.isVectorUnitStride := isVectorUnitStride
   storeTrigger.io.isCbo.get := isCbo
+  storeTrigger.io.isPrf := isHwPrefetch
 
   val triggerAction = storeTrigger.io.toLoadStore.triggerAction
-  val isBreakPoint = TriggerAction.isBreakpoint(triggerAction)
+  val bp = TriggerAction.isBreakpoint(triggerAction)
 
   // Unalign tail inject to s0
   val unalignTailInjectValid = fire && isUnalignHead
@@ -476,9 +477,9 @@ class StoreUnitS1(param: ExeUnitParams)(
   // pointer-masked address from the TLB, reported in tval on a store fault
   stageInfo.fullva := fullva
   stageInfo.needRSReplay.get := needRSReplay
-  stageInfo.hasException.get := hasException || isBreakPoint
+  stageInfo.hasException.get := hasException || bp
   stageInfo.uop.trigger := triggerAction
-  stageInfo.uop.exceptionVec(breakPoint) := isBreakPoint
+  stageInfo.uop.exceptionVec(breakPoint) := bp
   stageInfo.uop.exceptionVec(storePageFault) := pf
   stageInfo.uop.exceptionVec(storeGuestPageFault) := gpf
   stageInfo.uop.exceptionVec(storeAccessFault) := af
