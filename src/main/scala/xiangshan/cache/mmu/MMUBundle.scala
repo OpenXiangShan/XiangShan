@@ -1494,8 +1494,10 @@ class PtwRespS2(implicit p: Parameters) extends PtwBundle {
     )
     val mpt_level = Option.when(HasMptCheck) (level min mpt.get.mptLevel)
     val ptwNapot = Mux(this.s2xlate === onlyStage1, s1.entry.n.getOrElse(0.U), allStage_n)
-    val mergedMptNapot = Mux(this.s2xlate === onlyStage1, mptNapot_onlys1.get, mptNapot.get)
-    val n = if (HasMptCheck) Mux(useMptMetadata, mergedMptNapot, ptwNapot) else ptwNapot
+    val mergedMptNapot = Option.when(HasMptCheck)(
+      Mux(this.s2xlate === onlyStage1, mptNapot_onlys1.get, mptNapot.get)
+    )
+    val n = if (HasMptCheck) Mux(useMptMetadata, mergedMptNapot.get, ptwNapot) else ptwNapot
 
     val tag_match = Wire(Vec(Level + 1, Bool()))
     tag_match(0) := Mux(n === 0.U,
