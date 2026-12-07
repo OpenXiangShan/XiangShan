@@ -353,7 +353,11 @@ case class L2CacheConfig
         enableDataECC = true,
         dataCheck = Some("oddparity"),
         enablePoison = true,
-        prefetch = (if (compoundBop) Seq(CompoundBOPParameters()) else Seq(BOPParameters())) ++
+        prefetch = (if (compoundBop) {
+          Seq(CompoundBOPParameters(studentPrimaryCoverageThresholdPct = 31))
+        } else {
+          Seq(BOPParameters())
+        }) ++
           (if (tp) Seq(TPParameters()) else Nil) ++
           (if (nl) Seq(NLParameters()) else Nil) ++
           (if (cdp) Seq(CDPParameters()) else Nil) ++
