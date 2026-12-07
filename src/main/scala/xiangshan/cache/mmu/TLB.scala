@@ -196,6 +196,7 @@ class TLB(Width: Int, nRespDups: Int = 1, q: TLBParameters)(implicit p: Paramete
   val pbmt = readResult.map(_.pbmt)
   val g_pbmt = readResult.map(_.gPbmt)
   val mptPerm = Option.when(HasMptCheck)(readResult.map(_.mptPerm.get))
+  val mptCheckSkipped = Option.when(HasMptCheck)(readResult.map(_.mptCheckSkipped.get))
   // check pmp use paddr (for timing optization, use pmp_addr here)
   // check permisson
   (0 until Width).foreach{i =>
@@ -206,7 +207,9 @@ class TLB(Width: Int, nRespDups: Int = 1, q: TLBParameters)(implicit p: Paramete
     pmp_check(addr, req_out(i).size, pmpCmd, noTranslateReg, i)
     for (d <- 0 until nRespDups) {
       val mptTemp = Option.when(HasMptCheck)(mptPerm.get(i)(d))
-      access_check(perm(i)(d), i, d, g_perm(i)(d), pbmt(i)(d), g_pbmt(i)(d), preCheck(i).preFault, mptPerm = mptTemp)
+      val skipMptTemp = Option.when(HasMptCheck)(mptCheckSkipped.get(i)(d))
+      access_check(perm(i)(d), i, d, g_perm(i)(d), pbmt(i)(d), g_pbmt(i)(d), preCheck(i).preFault,
+        mptPerm = mptTemp, mptCheckSkipped = skipMptTemp)
     }
     hasGpf(i) := hitVec(i) && (resp(i).bits.excp(0).gpf.ld || resp(i).bits.excp(0).gpf.st || resp(i).bits.excp(0).gpf.instr)
   }
@@ -324,6 +327,8 @@ class TLB(Width: Int, nRespDups: Int = 1, q: TLBParameters)(implicit p: Paramete
       val s2xlate = Mux(bypass.hit, bypass.s2xlate, storage.s2xlate(d))
       if (HasMptCheck) {
         result.mptPerm.get(d) := Mux(bypass.hit, bypass.mptPerm.get, storage.mptperm.get(d))
+        result.mptCheckSkipped.get(d) :=
+          Mux(bypass.hit, bypass.mptCheckSkipped.get, storage.mptCheckSkipped.get(d))
       }
       val paddr = Cat(ppn(d), get_off(req_out(i).vaddr))
       val vpn_idx = Mux1H(Seq(
@@ -366,10 +371,14 @@ class TLB(Width: Int, nRespDups: Int = 1, q: TLBParameters)(implicit p: Paramete
 
   def access_check(perm: TlbPermBundle, idx: Int, nDups: Int,
     g_perm: TlbPermBundle, pbmt: UInt, gPbmt: UInt,
-    preFault: TlbPreFault, mptPerm: Option[MptPermBundle] = None): Unit = {
+    preFault: TlbPreFault, mptPerm: Option[MptPermBundle] = None,
+    mptCheckSkipped: Option[Bool] = None): Unit = {
     val check = Module(new TlbAccessCheck)
     check.io.in.info := accessInfo(idx)
-    if (HasMptCheck) { check.io.in.mptPerm.get := mptPerm.get }
+    if (HasMptCheck) {
+      check.io.in.mptPerm.get := mptPerm.get
+      check.io.in.mptCheckSkipped.get := mptCheckSkipped.get
+    }
     check.io.in.perm := perm
     check.io.in.gPerm := g_perm
     check.io.in.pbmt := pbmt
@@ -491,6 +500,7 @@ class TLB(Width: Int, nRespDups: Int = 1, q: TLBParameters)(implicit p: Paramete
       val mptPerm = Wire(new MptPermBundle)
       mptPerm.resp_apply(ptw.resp.bits.mpt.get)
       result.mptPerm.get := RegEnable(mptPerm, io.ptw.resp.fire)
+      result.mptCheckSkipped.get := RegEnable(ptw.resp.bits.mpt.get.mptCheckSkipped, io.ptw.resp.fire)
     }
     result
   }
@@ -654,7 +664,7 @@ class TlbAccessCheck(implicit p: Parameters) extends TlbModule with HasCSRConst 
   io.out.excp.gpf.instr := (instrGpf || g_instrUpdate) && s2_valid && !af && !hasPf
 
   // MPT permissions and access faults apply to translated accesses and Bare-mode checks.
-  val mptValid = accessInfo.mptCheckEnable
+  val mptValid = Option.when(HasMptCheck)(accessInfo.mptCheckEnable.get && !io.in.mptCheckSkipped.get)
   val mptPerm = io.in.mptPerm
   val mptInstf = Option.when(HasMptCheck)(!mptPerm.get.x && isInst)
   val mptWf = Option.when(HasMptCheck)(!(mptPerm.get.r && mptPerm.get.w) && isSt)

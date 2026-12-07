@@ -89,6 +89,7 @@ class TLBFA(
         resp.bits.mptperm.get(d).w := mptPerm.w
         resp.bits.mptperm.get(d).r := mptPerm.r
         resp.bits.mptperm.get(d).af := resp.bits.hit && mptPerm.af
+        resp.bits.mptCheckSkipped.get(d) := selectHit(entries.map(_.mptCheckSkipped.get))
       }
     }
 
@@ -248,7 +249,8 @@ class TLBFA(
   if (HasMptCheck) {
     for (way <- 0 until nWays) {
       for (port <- 0 until ports) {
-        when (io.r.req(port).valid && hitVecs(port)(way) && entries(way).mptperm.get.af) {
+        when (io.r.req(port).valid && hitVecs(port)(way) && !entries(way).mptCheckSkipped.get &&
+          entries(way).mptperm.get.af) {
           // Keep the entry data for the current response selected by hitVecReg.
           v(way) := false.B
         }

@@ -37,23 +37,17 @@ class MptTlbRespBundle(implicit p: Parameters) extends XSBundle with MPTCachePar
   // L2TB return info to L1
   val mptOnly       = Bool()                  // 1bit control logic for L2TLB
   val accessFault   = Bool()
+  // Set when response matching may use SDID but all other MPT metadata is invalid.
+  val mptCheckSkipped = Bool()
   val mptPerm       = UInt(3.W)
   val mptLevel      = UInt(mptLevelLenUInt.W) // UInt level
   // Ordinary L0 MPTE permission compression; independent of MPTE.N.
   val permIs32KContinuous = Bool()
   val permIs64KContinuous = Bool()
   val sdid = UInt(sdidLen.W)
-  def genFakeResp(): Unit = {
-    this.accessFault   := false.B
-    this.mptPerm       := Fill(3, 1.U(1.W))
-    this.permIs32KContinuous := true.B
-    this.mptLevel      := 3.U
-    this.permIs64KContinuous := true.B
-    this.sdid          := 0.U
-    this.mptOnly       := false.B
-  }
   def applyMptc2TlbResp(childBundle: MptRespBundle): Unit = {
     this.accessFault   := childBundle.accessFault
+    this.mptCheckSkipped := false.B
     this.mptPerm       := childBundle.mptPerm
     this.permIs32KContinuous := childBundle.permIs32KContinuous
     this.mptLevel      := childBundle.mptLevel
@@ -88,96 +82,136 @@ class MptOutputSwitchBox(implicit p: Parameters) extends XSModule with MPTCacheP
 
   val mptOutDataWire = Wire(new MptTlbRespBundle())
   mptOutDataWire.applyMptc2TlbResp(io.mptOut.bits)
-  val mptOutDataReg = Reg(new MptTlbRespBundle())
-  val mptOutMptOnly = RegInit(false.B)
-  val mptOutReqPA   = Reg(UInt(ppnLen.W))
+  // Reset control state only. Data and its PA stay undefined until a complete response is latched.
+  val l1ReturnValid         = RegInit(false.B)
+  val l1ReturnSdid          = RegInit(0.U(sdidLen.W))
+  val l1ReturnMptOnly       = RegInit(false.B)
+  val l1ReturnAcksMergeArb  = RegInit(false.B)
+  val l1ReturnData          = Reg(new MptTlbRespBundle())
+  val l1ReturnReqPA         = Reg(UInt(ppnLen.W))
   val mptEn = io.csr.mmpt.mode =/= 0.U
 
   val flush = io.sfence.valid || io.csr.satp.changed || io.csr.vsatp.changed || io.csr.hgatp.changed ||
     io.csr.priv.virtChanged || io.csr.mmpt.changed
 
-  when(io.mptOut.valid) {
-    mptOutDataReg := mptOutDataWire
-    mptOutMptOnly := io.mptOut.bits.mptOnly
-    mptOutReqPA   := io.mptOut.bits.reqPA
-  }
-  when(io.mergeArb.bits.fault && io.mergeArb.valid) {
-    mptOutMptOnly := false.B
-  }
-
-  io.l1TLB.bits.outData := Mux(io.mptOut.valid, mptOutDataWire, mptOutDataReg)
-  io.l1TLB.bits.outMptOnly := Mux(io.mptOut.valid, io.mptOut.bits.mptOnly, mptOutMptOnly) &&
-    !(io.mergeArb.valid && io.mergeArb.bits.fault)
-  io.l1TLB.bits.reqPA := Mux(io.mptOut.valid, io.mptOut.bits.reqPA, mptOutReqPA)
+  io.l1TLB.bits.outData      := l1ReturnData
+  io.l1TLB.bits.outData.sdid := l1ReturnSdid
+  io.l1TLB.bits.outMptOnly   := l1ReturnMptOnly
+  io.l1TLB.bits.reqPA        := l1ReturnReqPA
 
   object MptSwitchState extends ChiselEnum {
-    val s_idle, s_send_mpt, s_send_l1_tlb = Value
+    val s_accept, s_wait_mpt, s_wait_l1 = Value
   }
   import MptSwitchState._
-  val curState  = RegInit(s_idle)
-  val nextState = WireDefault(s_idle)
+  val curState  = RegInit(s_accept)
+  val nextState = WireDefault(curState)
   when(flush) {
-    curState := s_idle
+    curState := s_accept
   }.otherwise {
     curState := nextState // 2 proc FSM
   }
+
   // fsm start
   io.mergeArb.ready := false.B
   io.mptIn.valid    := false.B
   io.l1TLB.valid    := false.B
-  nextState         := curState
-  when(!flush) {
-    switch(curState) {
-      is(s_idle) {
-        when(io.mptOut.valid && io.mptOut.bits.mptOnly) { //mptonly mode
-          // mpt valid without merge arb first implies that it is mpt only request.try change later
+  switch(curState) {
+    is(s_accept) {
+      when(io.mptOut.valid && io.mptOut.bits.mptOnly && !flush) {
+        // mpt valid without merge arb first implies that it is mpt only request.try change later
+        io.l1TLB.valid := true.B
+        io.l1TLB.bits.outData := mptOutDataWire
+        io.l1TLB.bits.outMptOnly := true.B
+        io.l1TLB.bits.reqPA := io.mptOut.bits.reqPA
+        when(!io.l1TLB.ready) {
+          l1ReturnValid := true.B
+          l1ReturnData := mptOutDataWire
+          l1ReturnSdid := mptOutDataWire.sdid
+          l1ReturnMptOnly := true.B
+          l1ReturnReqPA := io.mptOut.bits.reqPA
+          l1ReturnAcksMergeArb := false.B
+          nextState := s_wait_l1
+        }
+      }.elsewhen(io.mergeArb.valid && !flush) {
+        when(io.mergeArb.bits.fault || !mptEn) {
+          val outData = io.l1TLB.bits.outData
+          outData.sdid := Mux(io.mergeArb.bits.fault && mptEn, io.csr.mmpt.sdid, l1ReturnSdid)
+          outData.mptOnly := false.B
+          // MPT has no valid result on this path, including when MMPT is disabled.
+          outData.mptCheckSkipped := true.B
           io.l1TLB.valid := true.B
-          when(io.l1TLB.ready) {
-            io.mergeArb.ready := true.B
-            nextState         := s_idle
-          }.otherwise {
-            nextState := s_send_l1_tlb
-          }
-        }.elsewhen(io.mergeArb.valid) { // normal mode, two modes are mutually exclusive
-          when(io.mergeArb.bits.fault || !mptEn) {
-            io.l1TLB.valid := true.B
-            when(io.l1TLB.ready) {
-              io.mergeArb.ready := true.B
-              nextState         := s_idle
-            }.otherwise {
-              nextState := s_send_l1_tlb
-            }
-          }.otherwise {
-            io.mptIn.valid := true.B
-            when(io.mptIn.ready) {
-              nextState := s_send_mpt
-            }
+          io.mergeArb.ready := io.l1TLB.ready
+        }.otherwise {
+          io.mptIn.valid := true.B
+          when(io.mptIn.ready) {
+            nextState := s_wait_mpt
           }
         }
       }
+    }
 
-      is(s_send_mpt) { // delay+1+mptclk
-        io.mptIn.valid := false.B
-        when(io.mptOut.valid) {
+    is(s_wait_mpt) { // delay+1+mptclk
+      when(io.mptOut.valid && !flush) {
+        when(io.mptOut.bits.mptOnly) {
+          assert(false.B, "unexpected MPT-only response while waiting for a PTW MPT result")
+        }.otherwise {
           io.l1TLB.valid := true.B
+          io.l1TLB.bits.outData := mptOutDataWire
           when(io.l1TLB.ready) {
             io.mergeArb.ready := true.B
-            nextState         := s_idle
+            nextState := s_accept
           }.otherwise {
-            nextState := s_send_l1_tlb
+            l1ReturnValid := true.B
+            l1ReturnData := mptOutDataWire
+            l1ReturnSdid := mptOutDataWire.sdid
+            l1ReturnMptOnly := false.B
+            l1ReturnAcksMergeArb := true.B
+            nextState := s_wait_l1
           }
         }
       }
+    }
 
-      is(s_send_l1_tlb) {
+    is(s_wait_l1) {
+      when(l1ReturnValid && !flush) {
         io.l1TLB.valid := true.B
         when(io.l1TLB.ready) {
-          io.mergeArb.ready := true.B
-          nextState         := s_idle
+          io.mergeArb.ready := l1ReturnAcksMergeArb
+          l1ReturnValid := false.B
+          l1ReturnSdid := 0.U
+          l1ReturnMptOnly := false.B
+          l1ReturnAcksMergeArb := false.B
+          nextState := s_accept
         }
       }
     }
   }
+  // Discard in-flight work without a handshake on the flush cycle.
+  when(flush) {
+    io.mergeArb.ready := false.B
+    io.mptIn.valid := false.B
+    io.l1TLB.valid := false.B
+    l1ReturnValid := false.B
+    l1ReturnSdid := 0.U
+    l1ReturnMptOnly := false.B
+    l1ReturnAcksMergeArb := false.B
+  }
+  assert(
+    !(!flush && io.mptOut.valid && io.mptOut.bits.mptOnly && curState === s_wait_mpt),
+    "unexpected MPT-only response while waiting for a PTW MPT result"
+  )
+  assert(
+    !(!flush && io.mptOut.valid && curState === s_wait_l1),
+    "unexpected MPT response while returning a completed response to L1 TLB"
+  )
+  assert(
+    curState =/= s_wait_l1 || l1ReturnValid || flush,
+    "missing latched response while waiting for L1 TLB"
+  )
+  assert(
+    !(io.l1TLB.valid && io.l1TLB.bits.outData.mptCheckSkipped && io.l1TLB.bits.outData.mptOnly),
+    "MPT-only response cannot skip MPT metadata"
+  )
   // fsm end
 }
 
@@ -1486,6 +1520,7 @@ class MptChecker(implicit p: Parameters) extends XSModule with HasPtwConst {
 
   val mptReturn = Wire(new MptRespBundle())
   mptReturn.mptPerm := Mux(mptMissQueueInst.resp.valid, mptMissQueueInst.resp.bits.perm, mptCacheInst.respHit.bits.perm)
+  mptReturn.mptCheckSkipped := false.B
   mptReturn.permIs32KContinuous := Mux(
     mptMissQueueInst.resp.valid,
     mptMissQueueInst.resp.bits.permIs32KContinuous,

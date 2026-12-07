@@ -374,7 +374,6 @@ object Instructions {
   def LWU                :BitPat = BitPat("b?????????????????110?????0000011")
   def MAX                :BitPat = BitPat("b0000101??????????110?????0110011")
   def MAXU               :BitPat = BitPat("b0000101??????????111?????0110011")
-  def MFENCE             :BitPat = BitPat("b1011111??????????000000001110011") // HasMptCheck
   def MIN                :BitPat = BitPat("b0000101??????????100?????0110011")
   def MINU               :BitPat = BitPat("b0000101??????????101?????0110011")
   def MNRET              :BitPat = BitPat("b01110000001000000000000001110011")
@@ -1611,16 +1610,6 @@ object Instructions {
     )
   }
 
-  object MPTType extends InstType {
-    def MFENCE_PA          = outer.MFENCE_PA
-    def MINVAL_PA          = outer.MINVAL_PA
-
-    val allWithNames = withNameSeq(
-      MFENCE_PA,
-      MINVAL_PA,
-    )
-  }
-
   object MType extends InstType {
     def DIV                = outer.DIV
     def DIVU               = outer.DIVU
@@ -1792,10 +1781,12 @@ object Instructions {
   }
 
   object SMMTTType extends InstType {
-    def MFENCE             = outer.MFENCE
+    def MFENCE_PA          = outer.MFENCE_PA
+    def MINVAL_PA          = outer.MINVAL_PA
 
     val allWithNames = withNameSeq(
-      MFENCE,
+      MFENCE_PA,
+      MINVAL_PA,
     )
   }
 
