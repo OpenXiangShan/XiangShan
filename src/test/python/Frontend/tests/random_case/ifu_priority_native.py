@@ -15,6 +15,7 @@ _SCOPE = "Frontend_top.Frontend.inner_ifu."
 _SLOTS = 35  # Ifu.scala hardwires the final element of the 36-lane vector.
 _WB = "io_toFtq_wbRedirect_"
 _PRED = "predChecker."
+_CACHE_DATA = ("s1_firstICacheData", "s1_secondICacheData")
 _STATE = (
     "s0_fire", "s0_flush", "s0_prevEndIsHalfRvi", "io_fromICache_req_valid",
     "io_fromICache_req_ready", "s1_valid", "s1_ready", "s1_fire", "s1_flush",
@@ -57,7 +58,7 @@ def probe_names() -> tuple[str, ...]:
           for stage in ("s0", "s1", "s2") for b in range(2) for field in _FETCH_FIELDS),
         *(f"wbAlignFetchBlock_{b}_{field}" for b in range(2)
           for field in ("ftqIdx_flag", "ftqIdx_value", "startVAddr_addr")),
-        *(f"io_fromICache_req_bits_info_{b}_data" for b in range(2)),
+        *_CACHE_DATA,
         *(f"{stage}_icacheMeta_{b}_exception_value" for stage in ("s1", "s2") for b in range(2)),
         *(f"{meta}_0_{field}" for meta in ("s1_icacheMetaIn", "s2_icacheMeta")
           for field in ("pmpMmio", "itlbPbmt")),
@@ -118,7 +119,9 @@ class _Transfer:
     sequence: int
     source_cycle: int
     requests: tuple[Request, ...]
+    selected: bool
     data: tuple[bytes, ...] = ()
+    data_cycle: int | None = None
     saved_half: bool = False
     stage1_cycle: int | None = None
     window: FetchWindow | None = None
@@ -161,20 +164,27 @@ class NativeCollector:
     def _sample_source(self, cycle):
         requests = self._requests("s0")
         self.sequence += 1
-        transfer = _Transfer(self.sequence, cycle, requests)
-        if self.select_source(requests):
+        selected = self.select_source(requests)
+        transfer = _Transfer(self.sequence, cycle, requests, selected)
+        if selected:
             self.source_candidates += 1
-            data = []
-            for block, request in enumerate(requests):
-                assert 1 <= request.size <= 32, request
-                packed = self.read(f"io_fromICache_req_bits_info_{block}_data", wide=True)
-                assert 0 <= packed < 1 << 512, "expected 64-byte ICache vector"
-                line = packed.to_bytes(64, "little")
-                start = request.pc % 64
-                data.append((line + line)[start:start + 2 * request.size])
-            transfer.data = tuple(data)
             transfer.saved_half = bool(self.read("s0_prevEndIsHalfRvi"))
         return transfer
+
+    def _sample_s1_data(self, cycle, transfer):
+        # Ifu.scala registers both data vectors and the complete descriptor
+        # under s0_fire. The caller has checked S1 valid and that descriptor.
+        assert cycle == transfer.source_cycle + 1, "missing first S1 cache data sample"
+        data = []
+        for request, stem in zip(transfer.requests, _CACHE_DATA):
+            assert 1 <= request.size <= 32, request
+            packed = self.read(stem, wide=True)
+            assert 0 <= packed < 1 << 512, f"invalid 64-byte ICache vector from {stem}"
+            line = packed.to_bytes(64, "little")
+            start = request.pc % 64
+            data.append((line + line)[start:start + 2 * request.size])
+        transfer.data = tuple(data)
+        transfer.data_cycle = cycle
 
     def _metadata(self, stage, requests):
         # ICache supplies one shared PMP result. Accepted two-fetch requests
@@ -187,8 +197,9 @@ class NativeCollector:
 
     def _sample_s1(self, cycle, transfer):
         transfer.stage1_cycle = cycle
-        if not transfer.data:
+        if not transfer.selected:
             return
+        assert transfer.data_cycle == transfer.source_cycle + 1, "S1 cache data lacks source binding"
         faults = self._metadata("s1", transfer.requests)
         if not self.select_window(transfer.requests, transfer.data, faults):
             return
@@ -297,6 +308,10 @@ class NativeCollector:
             assert bool(transfer) == bool(valid), f"{stage} validity lost clock-edge binding"
             if transfer is not None and stage != "wb":
                 assert self._requests(stage) == transfer.requests, (stage, "source descriptor mismatch")
+
+        if (self.s1 is not None and self.s1.selected and self.s1.data_cycle is None
+                and not signal["s1_flush"]):
+            self._sample_s1_data(cycle, self.s1)
 
         if self.wb is not None and self.wb.window is not None:
             self._sample_writeback(cycle, self.wb, signal)

@@ -42,8 +42,9 @@ def _edges(two=False, stall=False):
         delivery.update(s2_fire=1, io_toIBuffer_ready=1)
     wb.update(wbValid=1)
     middle["s1_icacheMeta_0_exception_value"] = faults
-    source["io_fromICache_req_bits_info_0_data"] = 0x00010001 if two else 0x00010000
-    source["io_fromICache_req_bits_info_1_data"] = 1 << 32
+    source["s1_firstICacheData"] = 0xFFFFFFFF  # prior register contents at S0 accept
+    middle["s1_firstICacheData"] = 0x00010001 if two else 0x00010000
+    middle["s1_secondICacheData"] = 1 << 32
     delivery.update(
         io_toIBuffer_bits_valid=7 if two else 1,
         io_toIBuffer_bits_enqEnable=7 if two else 1,
@@ -80,17 +81,17 @@ class _Pin:
         return value & 0xffffffff if self.W() == 512 else value
 
     def W(self):
-        return 512 if self.stem.endswith("_data") else 32
+        return 512 if self.stem in ("s1_firstICacheData", "s1_secondICacheData") else 32
 
     def GetBytes(self):
         return self.bus.values[self.stem].to_bytes(64, "little")
 
 
-def _run(frames, *, missing=(), skip_cycle=None):
+def _run(frames, *, missing=(), skip_cycle=None, select_source=lambda _: True):
     bus = SimpleNamespace(values={})
     paths = {aliases(stem)[0]: _Pin(bus, stem) for stem in probe_names() if stem not in missing}
     bus.GetInternalSignal = paths.get
-    collector = NativeCollector(bus, select_source=lambda _: True, select_window=lambda *_: True)
+    collector = NativeCollector(bus, select_source=select_source, select_window=lambda *_: True)
     for cycle, overrides in enumerate(frames):
         if cycle == skip_cycle:
             continue
@@ -107,6 +108,9 @@ def test_probe_contract_checks_exact_delivery_and_writeback(two, stall):
     assert len(collector.completed) == 1
     record = collector.completed[0]
     assert (record.source_cycle, record.stage1_cycle, record.writeback_cycle) == (1, 2, 4)
+    assert record.data_cycle == 2
+    if two:
+        assert record.data == (b"\x01\x00\x01\x00", b"\x01\x00")
     assert record.delivery_cycle == (4 if stall else 3)
     assert record.delivery.exception == (ExceptionType.NONE if two else ExceptionType.HARDWARE)
     assert {lane.ftq for lane in record.delivery.lanes} == ({_OWNER, _NEXT} if two else {_OWNER})
@@ -148,14 +152,48 @@ def test_missing_probe_and_missed_clock_edge_fail():
         _run(_edges(), skip_cycle=2)
 
 
+@pytest.mark.parametrize("stem", ["s1_firstICacheData", "s1_secondICacheData"])
+def test_missing_active_cache_data_fails_closed(stem):
+    with pytest.raises(AssertionError, match=f"missing native IFU probe {stem}"):
+        _run(_edges(two=True), missing=(stem,))
+
+
+def test_single_fetch_uses_only_its_active_cache_data():
+    collector = _run(_edges(), missing=("s1_secondICacheData",))
+    assert collector.completed[0].data == (b"\x00\x00\x01\x00",)
+
+
+def test_s1_cache_data_stays_bound_while_s1_waits_for_s2():
+    reset, source, first_s1, delivery, wb = _edges(two=True)
+    old_pc = _PC + 64
+    old_owner = (0, 62)
+    old_accept = {**source, **_fetch("s0", 0, old_owner, old_pc, 1), "s0_fetchBlock_1_valid": 0}
+    simultaneous_accept = {
+        **source, **_fetch("s1", 0, old_owner, old_pc, 1), "s1_valid": 1, "s1_fire": 1,
+    }
+    old_s2 = {**_fetch("s2", 0, old_owner, old_pc, 1),
+              "s2_valid_valid": 1, "io_toIBuffer_valid": 1}
+    stalled_s1 = {**first_s1, **old_s2, "s1_fire": 0, "s1_ready": 0,
+                  "s2_ready": 0, "wbEnable": 1}
+    issuing_s1 = {**first_s1, **old_s2, "s2_fire": 1, "io_toIBuffer_ready": 1,
+                  "wbValid": 1, "s1_firstICacheData": 0xFFFFFFFF, "s1_secondICacheData": 0}
+    collector = _run(
+        [reset, old_accept, simultaneous_accept, stalled_s1, issuing_s1, delivery, wb],
+        select_source=lambda requests: requests[0].pc == _PC,
+    )
+    record, = collector.completed
+    assert (record.sequence, record.source_cycle, record.data_cycle, record.stage1_cycle) == (2, 2, 3, 4)
+    assert record.data == (b"\x01\x00\x01\x00", b"\x01\x00")
+
+
 def test_inventory_uses_exact_registered_aliases(tmp_path):
     path = tmp_path / "offset.yaml"
     path.write_text(
-        '  - name: "inner_ifu.io_fromICache_req_bits_info_0_data"\n'
+        '  - name: "inner_ifu.s1_firstICacheData"\n'
         '  - name: Frontend_top.Frontend.inner_ifu.wbValid_old\n'
         '  - name: Frontend_top.Frontend.inner_ifu.__Vtogcov__s0_fire\n'
     )
     assert inventory_paths(path) == {
-        "io_fromICache_req_bits_info_0_data": "inner_ifu.io_fromICache_req_bits_info_0_data",
+        "s1_firstICacheData": "inner_ifu.s1_firstICacheData",
         "s0_fire": "Frontend_top.Frontend.inner_ifu.__Vtogcov__s0_fire",
     }
