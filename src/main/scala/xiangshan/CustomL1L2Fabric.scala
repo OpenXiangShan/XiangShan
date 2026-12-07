@@ -11,18 +11,19 @@ import chisel3._
 import chisel3.util._
 import freechips.rocketchip.diplomacy._
 import freechips.rocketchip.tilelink._
-import freechips.rocketchip.util.BundleField
+import freechips.rocketchip.util.{BundleField, SeqBoolBitwiseOps, UIntIsOneOf}
 import org.chipsalliance.cde.config.Parameters
 import utility.{MemReqSource, ReqSourceKey, XSPerfAccumulate}
 import xscache.common.{AliasKey, PrefetchKey}
-import xscache.coupledL2.{IsKeywordKey, MemBackTypeMM, MemPageTypeNC, PCKey, VaddrKey}
+import xscache.coupledL2.{IsKeywordKey, MemBackTypeMM, MemPageTypeNC, PCKey, SpecMissPreview, VaddrKey}
 import xiangshan.cache.SpecMissFabricIO
 
 /**
   * The private L1-to-L2 TileLink fabric.
   *
   * Ordinary A travels through the crossbar. Each idle slice can enqueue a tentative
-  * Acquire in its A queue and release it when MissQueue confirms the reservation.
+  * Acquire in its A queue. A directly connected CoupledL2 can accept it one cycle
+  * before confirmation and discard a canceled transfer in S2.
   *
   * The nexus keeps all protocol duties of TLXbar (global source IDs, B/D return routing,
   * C/E arbitration and multi-beat locking). Each downstream port (one per L2 slice) has
@@ -38,11 +39,12 @@ class CustomL1L2Fabric(
   e: BufferParams = BufferParams.default,
   specChannels: Int = 0,
   specOwners: Int = 0,
-  specIdBits: Int = 0,
-  specBlockBytes: Int = 0
+  specBlockBytes: Int = 0,
+  previewAtL2: Boolean = false
 )(implicit p: Parameters) extends LazyModule {
 
-  require(specChannels == 0 || (specOwners > 0 && specIdBits > 0 && specBlockBytes > 0 && a.depth >= 2))
+  require(specChannels == 0 || (specOwners > 0 && specBlockBytes > 0 && a.depth >= 2))
+  require(!previewAtL2 || specChannels > 0)
   val specSink = Option.when(specChannels > 0)(
     BundleBridgeSink[SpecMissFabricIO](Some(() => new SpecMissFabricIO))
   )
@@ -92,8 +94,11 @@ class CustomL1L2Fabric(
     override def circuitIdentity: Boolean = false
   }
 
-  lazy val module = new LazyModuleImp(this) {
+  lazy val module = new FabricImp
+
+  class FabricImp extends LazyModuleImp(CustomL1L2Fabric.this) {
     require(node.out.nonEmpty, "CustomL1L2Fabric requires at least one downstream connection")
+    val specPreview = Option.when(previewAtL2)(IO(Output(Vec(node.out.size, new SpecMissPreview))))
 
     val arbitrationOutputs = node.out.map { case (downstream, downstreamEdge) =>
       (Wire(TLBundle(downstream.params)), downstreamEdge)
@@ -126,13 +131,14 @@ class CustomL1L2Fabric(
       // A bypassed Acquire uses the same global source as an A from its DCache channel.
       val inputRanges = TLXbar.mapInputIds(node.in.map(_._2.client))
       val sourceBases = dcacheInputs.map(i => inputRanges(i).start.U)
+      val channelVisibility = dcacheInputs.map(i => node.in(i)._2.client.clients.flatMap(_.visibility))
       val bankAddresses = node.out.map(_._2.manager.managers.flatMap(_.address))
       val bankMask = AddressDecoder(bankAddresses)
       val readyBySlice = Wire(Vec(slices.size, Vec(specOwners, Bool())))
 
       slices.zipWithIndex.foreach { case (((downstream, edge), (arbitrationOut, _)), slice) =>
         val ordinary = arbitrationOut.a
-        val buffer = Module(new SpecMissABuffer(chiselTypeOf(ordinary.bits), a.depth, specOwners, specIdBits))
+        val buffer = Module(new SpecMissABuffer(chiselTypeOf(ordinary.bits), a.depth, earlyA = previewAtL2))
         ordinary.ready := buffer.io.enq.ready
         // A bubble between beats of an ordinary Put still belongs to that Put.
         val idle = !ordinary.valid && edge.first(ordinary)
@@ -140,12 +146,12 @@ class CustomL1L2Fabric(
 
         val addresses = bankAddresses(slice)
         val routes = AddressSet.unify(addresses.map(_.widen(~bankMask)).distinct)
-        val channels = dcacheInputs.indices.filter { ch =>
-          node.in(dcacheInputs(ch))._2.client.clients.exists(_.visibility.exists(v => addresses.exists(v.overlaps)))
+        val channels = channelVisibility.indices.filter { ch =>
+          channelVisibility(ch).exists(region => addresses.exists(region.overlaps))
         }
         val targets = spec.candidate.map { req =>
-          val reachable = channels.map(ch => req.bits.channel === ch.U).foldLeft(false.B)(_ || _)
-          reachable && routes.map(_.contains(req.bits.paddr)).reduce(_ || _)
+          val addressHit = routes.map(_.contains(req.bits.paddr)).orR
+          addressHit && req.bits.channel.isOneOf(channels.map(_.U))
         }
         val valids = VecInit(spec.candidate.zip(targets).map { case (req, hit) => req.valid && hit }).asUInt
         val permits = TLArbiter.roundRobin(specOwners, valids, specReady)
@@ -176,12 +182,23 @@ class CustomL1L2Fabric(
         buffer.io.enq.valid := ordinary.valid || (idle && valids.orR)
         buffer.io.enq.bits.data := Mux(ordinary.valid, ordinary.bits, specA)
         buffer.io.enq.bits.speculative := !ordinary.valid
-        buffer.io.enq.bits.committed := ordinary.valid
-        buffer.io.enq.bits.owner := OHToUInt(VecInit(winner))
-        buffer.io.enq.bits.id := request.id
+        // Route the registered decision using the lane that actually enqueued in this bank.
+        val accepted = Mux(buffer.io.enq.fire && !ordinary.valid, valids & permits, 0.U(specOwners.W))
+        val ownerS2 = RegNext(RegNext(accepted, 0.U), 0.U)
+        val decision = Mux1H(spec.resolve.zipWithIndex.map { case (result, w) => ownerS2(w) -> result })
+        assert(decision.valid === ownerS2.orR)
+
+        // A pending A that fired at T+1 is in L2 S2 when its decision arrives at T+2.
+        val sentPending = RegNext(buffer.io.deq.fire && buffer.io.pending, false.B)
+        assert(!sentPending || decision.valid)
+        buffer.io.decision.valid := decision.valid && !sentPending
+        buffer.io.decision.bits := decision.bits
+        specPreview.foreach { banks =>
+          banks(slice).pending := buffer.io.pending
+          banks(slice).commit := sentPending && decision.bits
+        }
         for (w <- 0 until specOwners) {
           readyBySlice(slice)(w) := specReady && targets(w) && permits(w)
-          buffer.io.resolve(w) := spec.resolve(w)
         }
         downstream.a <> buffer.io.deq
         XSPerfAccumulate(s"specmiss_a_fire_$slice", buffer.io.deq.fire && buffer.io.deq_speculative)

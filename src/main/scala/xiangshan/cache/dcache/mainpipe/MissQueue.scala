@@ -114,7 +114,7 @@ class MissQueueRefillInfo(implicit p: Parameters) extends MissReqStoreData {
 }
 
 class MissReq(implicit p: Parameters) extends MissReqWoStoreData {
-  val isSpecMiss = Bool()
+  val specMissEligible = Bool() // LoadPipe S2 confirmed a clean tag miss.
   // store data and store mask will be written to miss queue entry
   // 1 cycle after req.fire() and meta write
   val store_data = UInt((cfg.blockBytes * 8).W)
@@ -1178,7 +1178,7 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     val cmo_resp = DecoupledIO(new CMOResp)
 
     val queryMQ = Vec(reqNum, Flipped(new DCacheMQQueryIOBundle))
-    val spec_query = Vec(LoadPipelineWidth, Flipped(new DCacheSpecMissQueryIOBundle))
+    val spec_query = Flipped(Vec(LoadPipelineWidth, ValidIO(new DCacheSpecMissReq)))
     val spec_fabric = new SpecMissFabricIO
 
     // ========== Multi-channel support ==========
@@ -1298,28 +1298,28 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   val query_valid = VecInit(io.queryMQ.map(_.req.valid))
   val spec_candidate_fire = WireInit(VecInit(Seq.fill(LoadPipelineWidth)(false.B)))
   val spec_candidate_id = WireInit(VecInit(Seq.fill(LoadPipelineWidth)(0.U(log2Up(cfg.nMissEntries).W))))
-  // One-cycle candidate.fire to S2 grant handoff; payloads are overwritten every cycle.
+  // Each S1 reservation belongs to the same load lane in S2.
   val reserve_valid = RegNext(spec_candidate_fire, VecInit(Seq.fill(LoadPipelineWidth)(false.B)))
   val reserve_id = RegNext(spec_candidate_id)
   val reserve_line = Reg(Vec(LoadPipelineWidth, new MissTrackLine))
-  for (w <- 0 until LoadPipelineWidth) {
-    reserve_line(w) := io.spec_query(w).req.bits
-    io.spec_query(w).grant.valid := reserve_valid(w)
-    io.spec_query(w).grant.bits := reserve_id(w)
-  }
   for (w <- 0 until LoadPipelineWidth; other <- 0 until w) {
     assert(!(reserve_valid(w) && reserve_valid(other) && reserve_id(w) === reserve_id(other)),
       "SpecMiss reservations must own distinct MSHR IDs")
   }
-  val reserved_for_req = Wire(Vec(reqNum, Bool()))
-  val reserved_target = Wire(Vec(reqNum, UInt(log2Up(cfg.nMissEntries).W)))
-  for (i <- 0 until reqNum) {
-    reserved_target(i) := (if (i > 0 && i <= LoadPipelineWidth) reserve_id(i - 1) else 0.U)
-    reserved_for_req(i) := (if (i > 0 && i <= LoadPipelineWidth) {
-      query_valid(i) && io.queryMQ(i).req.bits.isSpecMiss && VecInit(primary_ready_vec)(reserve_id(i - 1))
-    } else {
-      false.B
-    })
+  val reserved_for_req = WireInit(VecInit(Seq.fill(reqNum)(false.B)))
+  val reserved_target = WireInit(VecInit(Seq.fill(reqNum)(0.U(log2Up(cfg.nMissEntries).W))))
+  for (w <- 0 until LoadPipelineWidth) {
+    val i = w + 1
+    val confirmed = reserve_valid(w) && query_valid(i) && io.queryMQ(i).req.bits.specMissEligible
+    reserved_for_req(i) := confirmed && VecInit(primary_ready_vec)(reserve_id(w))
+    reserved_target(i) := reserve_id(w)
+    reserve_line(w) := io.spec_query(w).bits
+
+    val s2_candidate = RegNext(io.spec_query(w).valid, false.B)
+    assert(!reserve_valid(w) || s2_candidate, "SpecMiss reservation must belong to an S1 candidate on the same lane")
+    XSPerfAccumulate(s"specmiss_s1_reserve_$w", reserve_valid(w))
+    XSPerfAccumulate(s"specmiss_s2_confirm_$w", confirmed)
+    XSPerfAccumulate(s"specmiss_reservation_reject_$w", s2_candidate && !reserve_valid(w))
   }
 
   val initial_free = VecInit(entries.zipWithIndex.map { case (entry, e) =>
@@ -1601,18 +1601,17 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     query_fire(i) := query_valid(i) && io.queryMQ(i).ready
   }
 
-  // A fabric winner owns a tentative post-arbitration buffer slot. Only an
-  // accurately allocated S2 miss commits that slot as a real TL A request.
+  // Commit only when this load allocates its reserved MissEntry. Its Acquire
+  // may still be queued in the fabric or may have already entered the L2.
   val reserved_commit = Wire(Vec(LoadPipelineWidth, Bool()))
   for (w <- 0 until LoadPipelineWidth) {
     val i = w + 1
-    io.spec_fabric.resolve(w).valid := reserve_valid(w)
-    io.spec_fabric.resolve(w).bits.id := reserve_id(w)
     // Use the same allocation decision as the pipeline handoff.
     reserved_commit(w) := query_fire(i) && reserved_for_req(i) &&
       (analysis.strategy(i) & 1.U) =/= 0.U && analysis.compress_group(i) === i.U &&
       !io.wfi.wfiReq
-    io.spec_fabric.resolve(w).bits.commit := reserved_commit(w)
+    io.spec_fabric.resolve(w).valid := RegNext(reserve_valid(w), false.B)
+    io.spec_fabric.resolve(w).bits := acquire_owned_by_fabric(i)
     XSPerfAccumulate(s"spec_fabric_commit_$w", reserved_commit(w))
   }
 
@@ -1629,7 +1628,7 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     reserve_valid(i) -> get_block(reserve_line(i).paddr)
   )
   val spec_requests = io.spec_query.map(request =>
-    request.req.valid -> get_block(request.req.bits.paddr)
+    request.valid -> get_block(request.bits.paddr)
   )
   val normal_bound = PopCount(query_valid)
   // Pre-encode suffix IDs before the late S1 valids select among them.
@@ -1641,7 +1640,7 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     (choice_oh.orR, OHToUInt(choice_oh))
   }
   for (w <- 0 until LoadPipelineWidth) {
-    val request = io.spec_query(w).req
+    val request = io.spec_query(w)
     // Raw valids consume ranks even when earlier candidates are blocked or not ready.
     val earlier = spec_requests.take(w)
     val earlier_count = if (w == 0) 0.U else PopCount(earlier.map(_._1))
@@ -1963,7 +1962,7 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   val store_block_addr = get_block(io.store_block.req.bits.addr)
   io.store_block.block := io.store_block.req.valid && Cat(
     entries.map(e => e.io.req_addr.valid && get_block(e.io.req_addr.bits) === store_block_addr) ++
-    active_pipe_regs.map(preg => preg.reg_valid() && !preg.cancel && get_block(preg.req.addr) === store_block_addr)
+    parallel_pipe_regs.map(preg => preg.reg_valid() && !preg.cancel && get_block(preg.req.addr) === store_block_addr)
   ).orR
 
   val btot_evict_set_hit = entries.map(e => e.io.req_isBtoT && e.io.req_vaddr.valid && addr_to_dcache_set(e.io.req_vaddr.bits) === io.evict_set) ++
