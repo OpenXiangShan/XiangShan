@@ -11,6 +11,7 @@ import pytest
 from env.core.transactions import ProgramImage
 from env.model.golden_trace import GoldenTrace, TraceEntry
 from env.runtime.artifact_provenance import file_sha256, load_frontend_build_manifest
+from env.runtime.fixtures import run_artifact_path
 from env.runtime.frontend_init import FrontendInitConfig
 from env.runtime.pylib import frontend_build_root_path
 from env.sequences import LoadProgramSequence
@@ -62,7 +63,7 @@ def _program(rd: int, rs1: int, compressed: bool):
                          ids=["jalr_x1_x5", "jalr_x5_x1", "c_jalr_x5"])
 def test_ras_coroutine_swap(env, rd, rs1, compressed):
     payload, trace, lap = _program(rd, rs1, compressed)
-    root = Path(os.environ["TB_ARTIFACT_DIR"])
+    root = run_artifact_path(frontend_build_root_path() / "artifacts")
     root.mkdir(parents=True, exist_ok=True)
     case = "c_jalr_x5" if compressed else f"jalr_x{rd}_x{rs1}"
     binary = root / f"{case}.bin"
