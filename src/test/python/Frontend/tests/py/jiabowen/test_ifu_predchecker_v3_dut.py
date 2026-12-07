@@ -1071,6 +1071,40 @@ def test_fe_ifu_predchecker_illegal_rvc_cacheable(env) -> None:
     assert not env.monitor.get_errors()
 
 
+@pytest.mark.funcov_bins("BIN-432")
+@pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
+def test_fe_ifu_predchecker_fetch_exception_over_illegal_rvc(env) -> None:
+    """A fetch fault wins over illegal-RVC expansion in the same IFU slot."""
+
+    _load_and_reset(env, branch_halfword=13)
+    illegal_pc = _BASE
+    env.memory.write_u32(illegal_pc, 0)
+    env.icache_agent.inject_response_fault_at(_BASE, corrupt=1)
+    _pulse_fencei(env)
+    env.monitor.clear()
+    env.backend_model.set_can_accept(0)
+    try:
+        env.backend_model.inject_redirect(
+            _BASE,
+            "ifu_predchecker_fetch_exception_over_illegal_rvc",
+            delay_cycles=1,
+        )
+        _run_until_bin(
+            env,
+            "ifu_rvc_exception",
+            "fetch_exception_over_illegal_rvc",
+            max_cycles=2048,
+            debug_pc=illegal_pc,
+        )
+    finally:
+        env.backend_model.set_can_accept(1)
+    assert int(env.icache_agent.get_stats()["corrupt_resp_count"]) == 1
+    assert not env.functional_coverage.key_hit(
+        "ifu_rvc_exception", "illegal_rvc"
+    )
+    assert not env.monitor.get_errors()
+
+
 @pytest.mark.funcov_bins("BIN-976")
 @pytest.mark.xfail(
     strict=True,
