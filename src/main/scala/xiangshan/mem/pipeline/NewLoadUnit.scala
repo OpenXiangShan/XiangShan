@@ -401,11 +401,13 @@ class LoadUnitS0(param: ExeUnitParams)(
   io.prefetchReq.ready := Mux(prefetchIsHiConf, prefetchHiConf.ready, prefetchLoConf.ready)
   io.ldin.ready := scalarIssue.ready
 
+  val isWritePrefetch = sink.bits.accessType.isWritePrefetch()
+
   io.tlbReq.valid := tlbReqValid
   io.tlbReq.bits.vaddr := tlbVAddr
   io.tlbReq.bits.fullva := tlbFullva
   io.tlbReq.bits.checkfullva := tlbCheckFullva
-  io.tlbReq.bits.cmd := TlbCmd.read
+  io.tlbReq.bits.cmd := Mux(isWritePrefetch, TlbCmd.write, TlbCmd.read)
   io.tlbReq.bits.hyperinst := tlbHlv
   io.tlbReq.bits.hlvx := tlbHlvx
   io.tlbReq.bits.size := DontCare
@@ -423,7 +425,7 @@ class LoadUnitS0(param: ExeUnitParams)(
   io.tlbReq.bits.debug.isFirstIssue := firstIssue
 
   io.dcacheReq.valid := dcacheReqValid && !noDCacheAccess
-  io.dcacheReq.bits.cmd := Mux(isPrefetch, MemoryOpConstants.M_PFR, MemoryOpConstants.M_XRD)
+  io.dcacheReq.bits.cmd := Mux(isPrefetch, Mux(isWritePrefetch, MemoryOpConstants.M_PFW, MemoryOpConstants.M_PFR), MemoryOpConstants.M_XRD)
   io.dcacheReq.bits.vaddr := dcacheVAddr
   io.dcacheReq.bits.vaddr_dup := dcacheVAddr
   io.dcacheReq.bits.data := DontCare
@@ -631,12 +633,12 @@ class LoadUnitS1(param: ExeUnitParams)(
   loadTrigger.io.fromCsrTrigger.tEnableVec := io.csrTrigger.tEnableVec
   loadTrigger.io.fromCsrTrigger.triggerCanRaiseBpExp := io.csrTrigger.triggerCanRaiseBpExp
   loadTrigger.io.fromCsrTrigger.debugMode := io.csrTrigger.debugMode
-  loadTrigger.io.fromLoadStore.vaddr := vaddr
+  loadTrigger.io.fromLoadStore.vaddr := fullva(VAddrBits - 1, 0)
   loadTrigger.io.fromLoadStore.isVectorUnitStride := accessType.isVector() && VlduType.isUnitStride(fuOpType)
   loadTrigger.io.fromLoadStore.mask := mask
-  loadTrigger.io.isPrf.get := accessType.isPrefetch()
+  loadTrigger.io.isPrf := accessType.isPrefetch()
 
-  val triggerAction = loadTrigger.io.toLoadStore.triggerAction
+  val triggerAction = Mux(noQuery, TriggerAction.None, loadTrigger.io.toLoadStore.triggerAction)
   val bp = TriggerAction.isBreakpoint(triggerAction)
   val vecVaddrOffset = Mux(
     bp,
@@ -1434,6 +1436,7 @@ class LoadUnitS3(param: ExeUnitParams)(
     s4HeadExceptionVec,
     s3ExceptionVec
   )
+  val triggerAction = Mux(s4HeadValid && s4HeadHasException, s4Head.uop.trigger, uop.trigger)
   val exception = s4HeadValid && s4HeadHasException || s3Exception
   val exceptionFullva = Mux(s4HeadValid && s4HeadHasException, s4Head.fullva, in.fullva)
   val exceptionGpaddr = Mux(s4HeadValid && s4HeadHasException, s4Head.gpaddr.get, in.gpaddr.get)
@@ -1531,7 +1534,7 @@ class LoadUnitS3(param: ExeUnitParams)(
   ldout.toRob.bits.robIdx := uop.robIdx
   ldout.toRob.bits.exceptionVec extendFrom exceptionVec
   ldout.toRob.bits.lqIdx.get := uop.lqIdx
-  ldout.toRob.bits.trigger.get := uop.trigger
+  ldout.toRob.bits.trigger.get := triggerAction
   ldout.toRob.bits.isRVC.get := uop.isRVC
   ldout.toRob.bits.debugInfo.isMMIO.foreach(_ := in.isMMIOReplay())
   ldout.toRob.bits.debugInfo.isNCIO.foreach(_ := in.isNCReplay() && in.pmp.get.mmio)
@@ -1571,6 +1574,7 @@ class LoadUnitS3(param: ExeUnitParams)(
   // TODO: remove useless fields after old LoadUnit is removed
   lqWrite.uop := uop
   lqWrite.uop.exceptionVec extendFrom exceptionVec
+  lqWrite.uop.trigger := triggerAction
   lqWrite.vaddr := vaddr
   lqWrite.fullva := exceptionFullva
   lqWrite.paddr := paddr
@@ -1756,7 +1760,7 @@ class LoadUnitS3(param: ExeUnitParams)(
   io.rollback.bits.ftqIdx := uop.ftqPtr
   io.rollback.bits.ftqOffset := uop.ftqOffset
   io.rollback.bits.level := rollbackLevel
-  io.rollback.bits.debug_runahead_checkpoint_id := uop.perfDebugInfo.runahead_checkpoint_id
+  io.rollback.bits.debug_runahead_checkpoint_id.foreach(_ := uop.perfDebugInfo.runahead_checkpoint_id)
 
   io.exceptionInfo.valid := exceptionInfoValid
   io.exceptionInfo.bits := exceptionInfo

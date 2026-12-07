@@ -186,8 +186,9 @@ class DecodeStageImp(
         bits.canRobCompress := uopInfo.canRobCompress
         // Simple instructions may share a high-density CROB segment. Complex
         // scalar instructions retain their own segment and observation slot.
+        // Software prefetches use the load pipeline without execution writeback or redirect.
         bits.simple := uopInfo.canRobCompress && in.fromCSR.custom.highDensityRobCompressionEnable &&
-          !FuType.isLoadStore(uopInfo.fuType) && !FuType.isBJU(uopInfo.fuType) &&
+          (!FuType.isLoadStore(uopInfo.fuType) || bits.isSoftPrefetch) && !FuType.isBJU(uopInfo.fuType) &&
           !FuType.isAMO(uopInfo.fuType) && !FuType.isFence(uopInfo.fuType) &&
           !FuType.isCsr(uopInfo.fuType) && !FuType.isVset(uopInfo.fuType) &&
           !uopInfo.vpWen && !uopInfo.dirtyVs

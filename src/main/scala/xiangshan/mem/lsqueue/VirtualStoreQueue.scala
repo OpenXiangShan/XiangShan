@@ -258,10 +258,10 @@ class VirtualStoreQueue[PhysicalQueuePtrType <: MultiFlagCircularQueuePtr[Physic
   val retireBaseVec = VecInit((0 until CommitWidth).map(i => retireRobIdxVec(i).isBeforeSlot(robHeadPtr) && retireAllocatedVec(i)))
   val retireCount = PopCount(retireVec)
   val deqPtrVecNext = deqPtrVec.map(_ + retireCount)
-  val preCommitRelease = WireInit(VecInit(Seq.fill(EnsbufferWidth)(false.B)))
+  val preCommitRelease = WireInit(VecInit(Seq.fill(CommitWidth)(false.B)))
 
   for (i <- 0 until CommitWidth) {
-    val releaseHit = if (i < EnsbufferWidth) preCommitRelease(i) else false.B
+    val releaseHit = preCommitRelease(i)
     if (i == 0) {
       retireCarryVec(i) := retireBaseVec(i) || releaseHit
     } else {
@@ -270,9 +270,13 @@ class VirtualStoreQueue[PhysicalQueuePtrType <: MultiFlagCircularQueuePtr[Physic
     retireVec(i) := RegNext(retireCarryVec(i), false.B)
   }
 
+  // Capture each lane's reqNum with its retire mask before the dequeue window moves.
+  val retireReqNumVec = VecInit(deqReqNumVec.zip(retireCarryVec).map { case (reqNum, retire) =>
+    RegEnable(reqNum, retire)
+  })
   val retireValid = retireVec.reduce(_ || _)
   val retiredReqNumVec = VecInit((0 until CommitWidth).map(i =>
-    Mux(retireVec(i), deqReqNumVec(i), 0.U(reqNumSumWidth.W))
+    Mux(retireVec(i), retireReqNumVec(i), 0.U(reqNumSumWidth.W))
   ))
   val retireReqNumReg = RegEnable(sumBalanced(retiredReqNumVec), retireValid)
   val retireValidReg = RegNext(retireValid)
@@ -377,13 +381,10 @@ class VirtualStoreQueue[PhysicalQueuePtrType <: MultiFlagCircularQueuePtr[Physic
     redirectLastValidPtrValid || toPhysicalQueueRedirectValid
   io.sqRecoverStall := sqRecoverStall
 
-  // preCommit entries release
-   // to ensure preCommitRelease can cover all preCommit entries,
-   //otherwise may have case that preCommit entry had been released, but later preCommit entry is not released, which cause correctness issue.
-  require(CommitWidth >= EnsbufferWidth)
+  // Release completed precommit entries across the full retire window.
   preCommitRelease.zipWithIndex.foreach{ case(sink, i) =>
     val ptr = deqPtrVec(i)
-    sink := io.fromPhysicalQueue.deqPtr >= getEntryEndSqIdx(ptr) && io.fromPhysicalQueue.deqCount.valid && ctrlEntries(ptr.value).allocated
+    sink := io.fromPhysicalQueue.deqPtr >= getEntryEndSqIdx(ptr) && ctrlEntries(ptr.value).allocated
   }
 
   if(debugEn) {

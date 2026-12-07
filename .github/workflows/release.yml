@@ -118,10 +118,10 @@ jobs:
         run: |
           echo "Checking picker command..."
           picker --check || echo "picker not exist"
-      - name: build XSPdb 
+      - name: build XSPdb
         run: |
           source ${{ env.UNITYCHIP_ENV }}/activate
-          make pdb
+          make pdb CC=clang CXX=clang++
           make package-pdb
           mv ${{ env.PDB_HOME }}/XSPdb.tar.bz2 "${{ env.PDB_HOME }}/${{ env.FILE_NAME }}"
       - name: test run pdb (PR only)

@@ -149,28 +149,12 @@ class CompressUnit(implicit p: Parameters) extends XSModule{
 
   val simpleStart = Wire(Vec(RenameWidth, Bool()))
   val tokenStart = Wire(Vec(RenameWidth, Bool()))
-  val tokenIdOfInstr = Wire(Vec(RenameWidth, UInt(log2Ceil(RenameWidth).W)))
-  val tokenMaskFromStart = Wire(Vec(RenameWidth, UInt(RenameWidth.W)))
   val hasDestFromStart = VecInit(io.in.map(x => x.valid && (x.bits.rfWen || x.bits.fpWen)))
 
   for (i <- 0 until RenameWidth) {
     val prevSimple = if (i == 0) false.B else simpleVec(i - 1)
     simpleStart(i) := simpleVec(i) && !prevSimple
     tokenStart(i) := validVec(i) && (simpleStart(i) || complexVec(i) || noCompressTypeVec(i))
-    tokenIdOfInstr(i) := Mux(validVec(i), PopCount(tokenStart.take(i + 1)) - 1.U, 0.U)
-
-    val simpleCont = Wire(Vec(RenameWidth, Bool()))
-    for (j <- 0 until RenameWidth) {
-      if (j < i) {
-        simpleCont(j) := false.B
-      } else if (j == i) {
-        simpleCont(j) := simpleVec(i)
-      } else {
-        simpleCont(j) := simpleCont(j - 1) && simpleVec(j)
-      }
-    }
-    val simpleRunMask = Cat(simpleCont.reverse)
-    tokenMaskFromStart(i) := Mux(simpleStart(i), simpleRunMask, 1.U(RenameWidth.W) << i)
   }
 
   // Each lane contributes a unary Boolean transform to the open-pair state:
@@ -202,146 +186,72 @@ class CompressUnit(implicit p: Parameters) extends XSModule{
     tokenStart(i) && !noCompressTypeVec(i) && openPairBeforeLane(i)
   })
 
-  val tokenMask = Wire(Vec(RenameWidth, UInt(RenameWidth.W)))
-  val tokenNoCompress = Wire(Vec(RenameWidth, Bool()))
-  val tokenSimple = Wire(Vec(RenameWidth, Bool()))
-  val tokenComplex = Wire(Vec(RenameWidth, Bool()))
-  val tokenComplexHasDest = Wire(Vec(RenameWidth, Bool()))
-  val tokenIsSecond = Wire(Vec(RenameWidth, Bool()))
-  for (t <- 0 until RenameWidth) {
-    val tokenSelAtStart = (0 until RenameWidth).map(i => tokenStart(i) && tokenIdOfInstr(i) === t.U)
-    tokenMask(t) := tokenSelAtStart.zip(tokenMaskFromStart).map { case (sel, mask) =>
-      Mux(sel, mask, 0.U(RenameWidth.W))
-    }.reduce(_ | _)
-    tokenNoCompress(t) := tokenSelAtStart.zip(noCompressTypeVec).map { case (sel, noComp) =>
-      sel && noComp
-    }.reduce(_ || _)
-    tokenSimple(t) := tokenSelAtStart.zip(simpleStart).map { case (sel, s) =>
-      sel && s
-    }.reduce(_ || _)
-    tokenComplex(t) := tokenSelAtStart.zip(complexVec).map { case (sel, c) =>
-      sel && c
-    }.reduce(_ || _)
-    tokenComplexHasDest(t) := tokenSelAtStart.zip(hasDestFromStart).map { case (sel, d) =>
-      sel && d
-    }.reduce(_ || _)
-    tokenIsSecond(t) := tokenSelAtStart.zip(tokenIsSecondAtStart).map { case (sel, second) =>
-      sel && second
-    }.reduce(_ || _)
-  }
-
   val unsafeMaskBits = Cat(io.in.zip(allowInterruptsVec).map { case (in, allow) => in.valid && !allow }.reverse)
   val actualMaskBits = Cat(actualValidVec.reverse)
   val storeMaskBits = Cat(io.in.map(in => in.valid && FuType.isStore(in.bits.fuType)).reverse)
   val flushMaskBits = Cat(io.in.zip(slotNeedsFlushVec).map { case (in, flush) => in.valid && flush }.reverse)
   val rvcMaskBits = Cat(io.in.map(in => in.valid && in.bits.isRVC).reverse)
 
-  val entryMaskByToken = Wire(Vec(RenameWidth, UInt(RenameWidth.W)))
-  val entryFormerMaskByToken = Wire(Vec(RenameWidth, UInt(RenameWidth.W)))
-  val entryLatterMaskByToken = Wire(Vec(RenameWidth, UInt(RenameWidth.W)))
-  val entryActualMaskByToken = Wire(Vec(RenameWidth, UInt(RenameWidth.W)))
-  val entryPairTypeByToken = Wire(Vec(RenameWidth, CompressType()))
-  val entrySlotNeedFlushMaskByToken = Wire(Vec(RenameWidth, UInt(2.W)))
-  val entryInterruptSafeByToken = Wire(Vec(RenameWidth, Bool()))
-  val entrySlotHeadRvcMaskByToken = Wire(Vec(RenameWidth, UInt(2.W)))
-  val entryHasStoreByToken = Wire(Vec(RenameWidth, Bool()))
-  val entryComplexSlotHasDestByToken = Wire(Vec(RenameWidth, UInt(1.W)))
-  val entryNoCompressReasonByToken = Wire(Vec(RenameWidth, NoCompressReason()))
-
-  for (t <- 0 until RenameWidth) {
-    val isSecond = tokenIsSecond(t)
-    val previousMask = if (t == 0) 0.U(RenameWidth.W) else tokenMask(t - 1)
-    val nextMask = if (t == RenameWidth - 1) 0.U(RenameWidth.W) else tokenMask(t + 1)
-    val nextIsSecond = if (t == RenameWidth - 1) false.B else tokenIsSecond(t + 1)
-
-    entryFormerMaskByToken(t) := Mux(isSecond, previousMask, tokenMask(t))
-    entryLatterMaskByToken(t) := Mux(isSecond, tokenMask(t), Mux(nextIsSecond, nextMask, 0.U))
-    entryMaskByToken(t) := entryFormerMaskByToken(t) | entryLatterMaskByToken(t)
-    entryActualMaskByToken(t) := entryMaskByToken(t) & actualMaskBits
-
-    val previousIsComplex = if (t == 0) false.B else tokenComplex(t - 1)
-    val previousIsSimple = if (t == 0) false.B else tokenSimple(t - 1)
-    val previousNoCompress = if (t == 0) false.B else tokenNoCompress(t - 1)
-    val previousComplexHasDest = if (t == 0) false.B else tokenComplexHasDest(t - 1)
-    val nextIsComplex = if (t == RenameWidth - 1) false.B else tokenComplex(t + 1)
-    val nextIsSimple = if (t == RenameWidth - 1) false.B else tokenSimple(t + 1)
-    val nextComplexHasDest = if (t == RenameWidth - 1) false.B else tokenComplexHasDest(t + 1)
-
-    val formerIsComplex = Mux(isSecond, previousIsComplex, tokenComplex(t))
-    val formerIsSimple = Mux(isSecond, previousIsSimple, tokenSimple(t))
-    val latterIsComplex = Mux(isSecond, tokenComplex(t), nextIsSecond && nextIsComplex)
-    val latterIsSimple = Mux(isSecond, tokenSimple(t), nextIsSecond && nextIsSimple)
-    val formerNoCompress = Mux(isSecond, previousNoCompress, tokenNoCompress(t))
-    val formerComplexHasDest = Mux(isSecond, previousComplexHasDest, tokenComplexHasDest(t))
-    val latterComplexHasDest = Mux(isSecond, tokenComplexHasDest(t), nextIsSecond && nextComplexHasDest)
-    val hasLatter = entryLatterMaskByToken(t).orR
-
-    entryPairTypeByToken(t) := Mux(
-      !hasLatter,
-      CompressType.NORMAL,
-      Mux(
-        formerIsComplex && latterIsComplex,
-        CompressType.CC,
-        Mux(
-          formerIsComplex && latterIsSimple,
-          CompressType.CS,
-          Mux(
-            formerIsSimple && latterIsComplex,
-            CompressType.SC,
-            CompressType.CC
-          )
-        )
-      )
-    )
-    entrySlotNeedFlushMaskByToken(t) := Cat(
-      (entryLatterMaskByToken(t) & flushMaskBits).orR,
-      (entryFormerMaskByToken(t) & flushMaskBits).orR
-    )
-    entryInterruptSafeByToken(t) := !(entryMaskByToken(t) & unsafeMaskBits).orR
-    val formerFirstMask = PriorityEncoderOH(entryFormerMaskByToken(t))
-    val latterFirstMask = PriorityEncoderOH(entryLatterMaskByToken(t))
-    entrySlotHeadRvcMaskByToken(t) := Cat(
-      (latterFirstMask & rvcMaskBits).orR,
-      (formerFirstMask & rvcMaskBits).orR
-    )
-    entryHasStoreByToken(t) := (entryMaskByToken(t) & storeMaskBits).orR
-    entryComplexSlotHasDestByToken(t) := Mux(
-      formerIsComplex,
-      formerComplexHasDest,
-      Mux(latterIsComplex, latterComplexHasDest, false.B)
-    ).asUInt
-    entryNoCompressReasonByToken(t) := Mux(
-      hasLatter || PopCount(entryFormerMaskByToken(t)) > 1.U,
-      NoCompressReason.compressed,
-      Mux(formerNoCompress, NoCompressReason.cannotCompress, NoCompressReason.noEnoughInstr)
-    )
+  // Work in physical lane order. A token spans adjacent simple lanes, or one
+  // complex/non-compressible lane. Invalid lanes can separate paired tokens.
+  def sameToken(i: Int, j: Int): Bool = {
+    if (i == j) validVec(i)
+    else simpleVec.slice(i min j, (i max j) + 1).reduce(_ && _)
   }
 
+  // A continuation inherits its token start's pair phase.
+  val secondAtLane = (0 until RenameWidth).map { i =>
+    PriorityMux((0 to i).reverse.map(j => tokenStart(j) -> tokenIsSecondAtStart(j)) :+ (true.B -> false.B))
+  }
+  // A later actual lane belongs to the same entry if no token starts
+  // between the lanes, or if the only such start opens the latter slot.
+  val sameEntry = (0 until RenameWidth).map { i =>
+    (0 until RenameWidth).map { j =>
+      val lo = i min j
+      val hi = i max j
+      val starts = tokenStart.slice(lo + 1, hi + 1)
+      if (starts.isEmpty) true.B
+      else {
+        val anyStart = VecInit(starts).asUInt.orR
+        val anySolo = VecInit(noCompressTypeVec.slice(lo + 1, hi + 1)).asUInt.orR
+        val multiple = PopCount(starts) > 1.U
+        !anyStart || (pairStatePrefix(lo)._2 && !anySolo && !multiple)
+      }
+    }
+  }
+  val same = (0 until RenameWidth).map(i => VecInit((0 until RenameWidth).map(j => sameToken(i, j))).asUInt)
+
   for (i <- 0 until RenameWidth) {
+    val former = VecInit((0 until RenameWidth).map { j =>
+      val inFormer = if (j < i) !same(i)(j) || !secondAtLane(i) else if (j > i) same(i)(j) && !secondAtLane(i)
+                     else !secondAtLane(i)
+      validVec(j) && sameEntry(i)(j) && inFormer
+    }).asUInt
+    val latter = VecInit((0 until RenameWidth).map { j =>
+      val inLatter = if (j > i) !same(i)(j) || secondAtLane(i) else if (j < i) same(i)(j) && secondAtLane(i)
+                     else secondAtLane(i)
+      validVec(j) && sameEntry(i)(j) && inLatter
+    }).asUInt
+    val members = former | latter
+    val actual = VecInit(sameEntry(i)).asUInt & actualMaskBits
+    val hasLatter = latter.orR
+    val formerComplex = (former & complexVec.asUInt).orR
+    val latterComplex = (latter & complexVec.asUInt).orR
     when(actualValidVec(i)) {
-      val tokenId = tokenIdOfInstr(i)
-      val eActualMask = entryActualMaskByToken(tokenId)
-      val hasLaterActualInEntry = if (i == RenameWidth - 1) {
-        false.B
-      } else {
-        eActualMask(RenameWidth - 1, i + 1).orR
-      }
-      val hasEarlierActualInEntry = if (i == 0) {
-        false.B
-      } else {
-        eActualMask(i - 1, 0).orR
-      }
-      io.out.isEntryTailLane(i)      := !hasLaterActualInEntry
-      io.out.isEntryHeadLane(i)     := !hasEarlierActualInEntry
-      io.out.formerSlotMask(i)       := entryFormerMaskByToken(tokenId)
-      io.out.latterSlotMask(i)       := entryLatterMaskByToken(tokenId)
-      io.out.entryPairType(i)        := entryPairTypeByToken(tokenId)
-      io.out.slotNeedFlushMask(i)    := entrySlotNeedFlushMaskByToken(tokenId)
-      io.out.interruptSafe(i)        := entryInterruptSafeByToken(tokenId)
-      io.out.slotHeadRvcMask(i)      := entrySlotHeadRvcMaskByToken(tokenId)
-      io.out.complexSlotHasDest(i)   := entryComplexSlotHasDestByToken(tokenId)
-      io.out.entryHasStore(i)        := entryHasStoreByToken(tokenId)
-      io.out.noCompressReason(i)     := entryNoCompressReasonByToken(tokenId)
+      io.out.isEntryHeadLane(i) := (if (i == 0) true.B else !actual(i - 1, 0).orR)
+      io.out.isEntryTailLane(i) := (if (i == RenameWidth - 1) true.B else !actual(RenameWidth - 1, i + 1).orR)
+      io.out.formerSlotMask(i) := former
+      io.out.latterSlotMask(i) := latter
+      io.out.entryPairType(i) := Mux(!hasLatter, CompressType.NORMAL,
+        Mux(formerComplex === latterComplex, CompressType.CC, Mux(formerComplex, CompressType.CS, CompressType.SC)))
+      io.out.slotNeedFlushMask(i) := Cat((latter & flushMaskBits).orR, (former & flushMaskBits).orR)
+      io.out.interruptSafe(i) := !(members & unsafeMaskBits).orR
+      io.out.slotHeadRvcMask(i) := Cat((PriorityEncoderOH(latter) & rvcMaskBits).orR,
+        (PriorityEncoderOH(former) & rvcMaskBits).orR)
+      io.out.complexSlotHasDest(i) := (Mux(formerComplex, former, latter) & complexVec.asUInt & hasDestFromStart.asUInt).orR
+      io.out.entryHasStore(i) := (members & storeMaskBits).orR
+      io.out.noCompressReason(i) := Mux(hasLatter || PopCount(former) > 1.U, NoCompressReason.compressed,
+        Mux(noCompressTypeVec(i), NoCompressReason.cannotCompress, NoCompressReason.noEnoughInstr))
     }
   }
 }
