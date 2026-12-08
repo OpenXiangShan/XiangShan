@@ -96,12 +96,11 @@ class TrapHandleModule extends Module {
     trapToHS -> io.in.stvec
   ))
   private val adjustinterruptNO = Mux(
-    InterruptNO.getVS.map(_.U === interruptNO).reduce(_ || _) && vsHasIR,
+    InterruptNO.getVS.map(_.U === interruptNO).reduce(_ || _) && vsHasIR && !virtualIRIsHvictlInject,
     interruptNO - 1.U, // map VSSIP, VSTIP, VSEIP to SSIP, STIP, SEIP
     interruptNO,
   )
-  private val interruptNOFinal = Mux(hasIR && virtualIRIsHvictlInject, interruptNO, adjustinterruptNO)
-  private val pcFromXtvec = Cat(xtvec.addr.asUInt + Mux(xtvec.mode === XtvecMode.Vectored && hasIR, interruptNOFinal, 0.U), 0.U(2.W))
+  private val pcFromXtvec = Cat(xtvec.addr.asUInt + Mux(xtvec.mode === XtvecMode.Vectored && hasIR, adjustinterruptNO, 0.U), 0.U(2.W))
 
   io.out.entryPrivState := MuxCase(default = PrivState.ModeM, mapping = Seq(
     traptoVS -> PrivState.ModeVS,

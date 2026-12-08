@@ -567,11 +567,12 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
    * RedirectOut: Interrupt and Exceptions
    */
   val debug_deqUop = debug_microOp(deqPtr.value)
+  val intrState = RegNext(io.csr.interruptState)
 
   val deqPtrEntry = rawInfo(0)
   val deqPtrEntryValid = deqPtrEntry.commit_v
   val deqHasFlushed = RegInit(false.B)
-  val intrBitSetReg = RegNext(io.csr.intrBitSet)
+  val intrBitSetReg = intrState.interruptVec.valid
   val intrEnable = intrBitSetReg && !hasWaitForward && deqPtrEntry.interrupt_safe && !deqHasFlushed
   val deqNeedFlush = deqPtrEntry.needFlush && deqPtrEntry.commit_v && deqPtrEntry.commit_w
   val deqHitExceptionGenState = exceptionDataRead.valid && exceptionDataRead.bits.robIdx === deqPtr
@@ -676,7 +677,13 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   io.exception.bits.satpFlushFirstFetchFault := RegEnable(exceptionDataRead.bits.satpFlushFirstFetchFault && deqHasException, exceptionHappen)
   io.exception.bits.singleStep := RegEnable(exceptionDataRead.bits.singleStep, exceptionHappen)
   io.exception.bits.crossPageIPFFix := RegEnable(exceptionDataRead.bits.crossPageIPFFix, exceptionHappen)
-  io.exception.bits.isInterrupt := RegEnable(intrEnable, exceptionHappen)
+  io.exception.bits.isInterruptState.interruptVec.valid := RegEnable(intrEnable, exceptionHappen)
+  io.exception.bits.isInterruptState.interruptVec.bits  := RegEnable(intrState.interruptVec.bits, exceptionHappen)
+  io.exception.bits.isInterruptState.debug  := RegEnable(intrState.debug, exceptionHappen)
+  io.exception.bits.isInterruptState.nmi    := RegEnable(intrState.nmi, exceptionHappen)
+  io.exception.bits.isInterruptState.irToHS := RegEnable(intrState.irToHS, exceptionHappen)
+  io.exception.bits.isInterruptState.irToVS := RegEnable(intrState.irToVS, exceptionHappen)
+  io.exception.bits.isInterruptState.virtualInterruptIsHvictlInject := RegEnable(intrState.virtualInterruptIsHvictlInject, exceptionHappen)
   io.exception.bits.isHls := RegEnable(deqPtrEntry.isHls, exceptionHappen)
   io.exception.bits.vls := RegEnable(deqPtrEntry.vls, exceptionHappen)
   io.exception.bits.trigger := RegEnable(exceptionDataRead.bits.trigger, exceptionHappen)
@@ -1297,7 +1304,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     // exception only occur in block(0).
     if(i == 0) {
       when(io.exception.valid){ // trace exception
-        traceBlocks(i).bits.tracePipe.itype := Mux(io.exception.bits.isInterrupt,
+        traceBlocks(i).bits.tracePipe.itype := Mux(io.exception.bits.isInterruptState.interruptVec.valid,
           Itype.Interrupt,
           Itype.Exception
         )
