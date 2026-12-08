@@ -186,7 +186,7 @@ class PTW()(implicit p: Parameters) extends XSModule with HasPtwConst with HasPe
   val hptw_addr = Wire(UInt(ptePaddrLen.W))
   val mem_addr = Wire(UInt(PAddrBits.W))
 
-  l3addr := MakeAddr(satp.ppn, getVpnn(vpn, 3))
+  l3addr := (if (EnableSv48) MakeAddr(satp.ppn, getVpnn(vpn, 3)) else 0.U(ptePaddrLen.W))
   if (EnableSv48) {
     when (mode === Sv48) {
       l2addr := MakeAddr(Mux(l3Hit, ppn, pte.getPPN()), getVpnn(vpn, 2))

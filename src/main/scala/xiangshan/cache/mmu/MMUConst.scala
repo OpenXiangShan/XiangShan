@@ -333,21 +333,23 @@ trait HasPtwConst extends HasTlbConst with MemoryOpConstants{
   }
 
   def getVpnn(vpn: UInt, idx: UInt): UInt = {
-    MuxLookup(idx, 0.U)(Seq(
-      0.U -> vpn(vpnnLen - 1, 0),
-      1.U -> vpn(vpnnLen * 2 - 1, vpnnLen),
-      2.U -> vpn(vpnnLen * 3 - 1, vpnnLen * 2),
-      3.U -> vpn(vpnnLen * 4 - 1, vpnnLen * 3))
-    )
+    MuxLookup(idx, 0.U)((0 to Level).map { i =>
+      i.U -> vpn(vpnnLen * (i + 1) - 1, vpnnLen * i)
+    })
   }
 
   def getGVpnn(vpn: UInt, idx: UInt, mode: UInt): UInt = {
-    MuxLookup(idx, 0.U)(Seq(
+    val levelCases = Seq[(UInt, UInt)](
       0.U -> vpn(vpnnLen - 1, 0),
       1.U -> vpn(vpnnLen * 2 - 1, vpnnLen),
-      2.U -> Mux(mode === Sv48, vpn(vpnnLen * 3 - 1, vpnnLen * 2), vpn(vpnnLen * 3 + 1, vpnnLen * 2)),
-      3.U -> vpn(vpnnLen * 4 + 1, vpnnLen * 3))
+      2.U -> Mux(mode === Sv48, vpn(vpnnLen * 3 - 1, vpnnLen * 2), vpn(vpnnLen * 3 + 1, vpnnLen * 2))
     )
+    val level3Cases = if (EnableSv48) {
+      Seq[(UInt, UInt)](3.U -> vpn(vpnnLen * 4 + 1, vpnnLen * 3))
+    } else {
+      Seq.empty[(UInt, UInt)]
+    }
+    MuxLookup(idx, 0.U)(levelCases ++ level3Cases)
   }
 
   def getVpnClip(vpn: UInt, level: Int) = {
