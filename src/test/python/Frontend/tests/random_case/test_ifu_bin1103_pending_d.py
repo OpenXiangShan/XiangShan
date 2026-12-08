@@ -74,7 +74,7 @@ def test_native_pending_d_redirect(env, split_recovery, variant):
     redirect_owners = []
     parameters = proof = None
     source_owner = redirect_owner = pre_redirect = owner_capture = None
-    request_before = response_before = observation_cursor = None
+    request_before = response_before = observation_cursor = tl_a_observed_cycle = None
     status, error = "RUNTIME_ERROR", None
 
     def capture_redirect_owner(cycle, active_env):
@@ -129,7 +129,21 @@ def test_native_pending_d_redirect(env, split_recovery, variant):
         assert run_until(env, lambda: agent.req_count == request_before + 1, max_cycles=8000)
         assert agent.request_addrs[-1] == parameters["first_beat"]
         assert snapshots[-1]["uncache_state"] == uncache._IFU_UNCACHE_WAIT_RESP
-        assert snapshots[-1]["entry_state"] == uncache._INSTR_UNCACHE_REFILL_RESP
+        assert agent.pending and agent.pending[0].addr == parameters["first_beat"]
+
+        # req_count advances on TL-A completion. IFU can be in WAIT_RESP on that
+        # same edge while the InstrUncache entry is still finishing REFILL_REQ.
+        # Wait for the registered REFILL_RESP phase before treating D as pending.
+        assert run_until(
+            env,
+            lambda: snapshots[-1]["entry_state"] == uncache._INSTR_UNCACHE_REFILL_RESP
+            and snapshots[-1]["tl_a_valid"] == 0
+            and snapshots[-1]["tl_d_valid"] == 0,
+            max_cycles=16,
+        ), snapshots[-16:]
+        tl_a_observed_cycle = int(env.current_cycle)
+        assert agent.req_count == request_before + 1
+        assert agent.resp_count == response_before
         assert agent.pending and agent.pending[0].addr == parameters["first_beat"]
 
         response_cycle = int(agent.pending[0].ready_cycle)
@@ -245,6 +259,7 @@ def test_native_pending_d_redirect(env, split_recovery, variant):
             owner_capture=owner_capture,
             request_count_before=request_before,
             response_count_before=response_before,
+            tl_a_observed_cycle=tl_a_observed_cycle,
             accepted=accepted,
             observations=[
                 asdict(item) for item in env.monitor.observations[observation_cursor or 0:]
