@@ -8,6 +8,7 @@ from .signal_contract import (
     MAIN_PMP_INSTR,
     MAIN_PMP_MMIO,
     MAIN_S2_END_OFFSETS,
+    MISS_RESPONSE_ERROR_PATHS,
     TO_IFU_MAP,
     half_aligned_cross_line,
 )
@@ -231,8 +232,8 @@ _SIGNALS = {
     "miss_resp_vset": (_MAIN + "__Vtogcov__io_missResp_bits_vSetIdx",),
     "miss_resp_paddr": (_MAIN + "__Vtogcov__io_missResp_bits_blkPAddr",),
     "s1_pTag": (_MAIN + "s1_pTag", _MAIN + "__Vtogcov__s1_pTag"),
-    "miss_resp_corrupt": (_MAIN + "__Vtogcov__io_missResp_bits_corrupt",),
-    "miss_resp_denied": (_MAIN + "__Vtogcov__io_missResp_bits_denied",),
+    "miss_resp_corrupt": MISS_RESPONSE_ERROR_PATHS["corrupt"],
+    "miss_resp_denied": MISS_RESPONSE_ERROR_PATHS["denied"],
     "mshr_reg": tuple(
         _MAIN + f"s1_mshrValidReg_{req}_{line}"
         for req in range(2)
@@ -1726,6 +1727,7 @@ def sample_icache_mainpipe_coverage(recorder, env, cycle: int) -> None:
         "tl_error_to_exception",
         cycle,
         refill_match
+        and _known((s["miss_resp_corrupt"], s["miss_resp_denied"]))
         and (_on(s["miss_resp_corrupt"]) or _on(s["miss_resp_denied"])),
         evidence,
     )

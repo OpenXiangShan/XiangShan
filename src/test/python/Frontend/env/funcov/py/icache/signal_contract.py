@@ -3,6 +3,22 @@
 ICACHE = "Frontend_top.Frontend.inner_icache."
 MAIN = ICACHE + "mainPipe."
 PREFETCH = ICACHE + "prefetcher."
+MISS = ICACHE + "missUnit."
+
+# ICache wires these MissUnit registers directly to MainPipe's response.
+# The input TileLink D beat can already belong to a different refill.
+MISS_RESPONSE_ERROR_PATHS = {
+    "corrupt": (
+        MISS + "corruptReg",
+        MAIN + "io_missResp_bits_corrupt",
+        "inner_icache.mainPipe.io_missResp_bits_corrupt",
+    ),
+    "denied": (
+        MISS + "deniedReg",
+        MAIN + "io_missResp_bits_denied",
+        "inner_icache.mainPipe.io_missResp_bits_denied",
+    ),
+}
 
 # Request-local ITLB/PMP exceptions, before registered TileLink errors are merged.
 MAIN_EXCEPTIONS = tuple((MAIN + f"s1_exception_{req}_value",) for req in range(2))

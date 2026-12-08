@@ -9,6 +9,7 @@ import pytest
 from env.agents.icache_agent import ICacheAgent
 from env.model import MemoryModel
 from env.funcov.py.ifu.cacheable_pipeline_funcov import _native_signal_names
+from env.funcov.py.icache.signal_contract import MISS_RESPONSE_ERROR_PATHS
 from env.monitors.frontend_monitor import FrontendMonitor
 from env.runtime.pylib import frontend_offset_path
 from env.support.pc_utils import fold_pc
@@ -27,12 +28,12 @@ _SIGNALS = {
     "last_fire": _aliases("Frontend_top.Frontend.inner_icache.missUnit.lastFire"),
     "last_fire_next": _aliases("Frontend_top.Frontend.inner_icache.missUnit.lastFireNext"),
     "miss_resp_valid": _aliases("Frontend_top.Frontend.inner_icache.mainPipe.io_missResp_valid"),
-    "miss_resp_corrupt": _aliases(
-        "inner_icache.mainPipe.io_missResp_bits_corrupt"
-    ),
-    "miss_resp_denied": _aliases(
-        "inner_icache.mainPipe.io_missResp_bits_denied"
-    ),
+    "miss_resp_corrupt": MISS_RESPONSE_ERROR_PATHS["corrupt"],
+    "miss_resp_denied": MISS_RESPONSE_ERROR_PATHS["denied"],
+    "miss_resp_source": _aliases("Frontend_top.Frontend.inner_icache.missUnit.idNext"),
+    "miss_resp_block_addr": _aliases(
+        "Frontend_top.Frontend.inner_icache.missUnit.mshrInfo_blkPAddr"
+    ) + ("missUnit.io_resp_bits_blkPAddr", "mainPipe.io_missResp_bits_blkPAddr"),
     "s1_valid": _aliases("Frontend_top.Frontend.inner_icache.mainPipe.s1_valid"),
     "s1_req1_valid": _aliases("Frontend_top.Frontend.inner_icache.mainPipe.s1_req_1_valid"),
     "s1_req0_addr": _aliases(
@@ -410,9 +411,33 @@ def _target_response_records(env, addr: int) -> list[dict]:
     ]
 
 
-def _find_registered_refill(samples: Sequence[dict]) -> tuple[int, int]:
+def _registered_responses_for_line(
+    samples: Sequence[dict], response_records: Sequence[dict], addr: int,
+) -> list[dict]:
+    block_addr = int(addr) >> 6
+    # The agent records when it drives the final D beat. The next rising-edge
+    # sample sees lastFireNext, idNext and the response for that same refill.
+    completions = {
+        (int(record["cycle"]) + 1, int(record["source"]))
+        for record in response_records
+        if int(record["beat_idx"]) == 1 and int(record["address"]) >> 6 == block_addr
+    }
+    return [
+        sample for sample in samples
+        if sample["miss_resp_valid"] == sample["last_fire_next"] == 1
+        and sample["miss_resp_block_addr"] == block_addr
+        and (sample["cycle"], sample["miss_resp_source"]) in completions
+    ]
+
+
+def _find_registered_refill(
+    samples: Sequence[dict], response_records: Sequence[dict], addr: int,
+) -> tuple[int, int]:
+    completions = {
+        sample["cycle"] for sample in _registered_responses_for_line(samples, response_records, addr)
+    }
     for position, sample in enumerate(samples):
-        if sample["miss_resp_valid"] != 1 or sample["last_fire_next"] != 1:
+        if sample["cycle"] not in completions:
             continue
         for index in range(4):
             if sample[f"mshr_valid_{index}"] == 1:
@@ -661,7 +686,8 @@ def test_icache_refill_response_registers_one_cycle_before_mainpipe_delivery(env
     ), env.icache_agent.get_stats()
     env.step(2)
 
-    position, refill_index = _find_registered_refill(samples)
+    target_records = _target_response_records(env, _BASE)
+    position, refill_index = _find_registered_refill(samples, target_records, _BASE)
     assert position > 0
     response = samples[position]
     previous = samples[position - 1]
@@ -680,7 +706,6 @@ def test_icache_refill_response_registers_one_cycle_before_mainpipe_delivery(env
     assert any(response[f"should_fetch_{index}"] == 1 for index in range(4))
     assert registered["to_ifu_valid"] == 1
 
-    target_records = _target_response_records(env, _BASE)
     assert [int(record["beat_idx"]) for record in target_records[:2]] == [0, 1]
     stalled = [
         sample
@@ -937,9 +962,10 @@ def test_icache_refill_fault_reaches_ifu_exception(env, fault, expected_exceptio
 
     fault_responses = [
         sample
-        for sample in samples
-        if sample["miss_resp_valid"] == 1
-        and sample["miss_resp_corrupt"] == 1
+        for sample in _registered_responses_for_line(
+            samples, _target_response_records(env, _BASE), _BASE
+        )
+        if sample["miss_resp_corrupt"] == 1
         and sample["miss_resp_denied"] == (1 if fault.get("denied") else 0)
     ]
     assert fault_responses
@@ -1151,14 +1177,17 @@ def test_icache_flush_drops_outstanding_fault_response(env, fault) -> None:
     }
     associated_fault_responses = [
         sample
-        for sample in samples
-        if (
-            sample["miss_resp_valid"] == 1
-            and sample["miss_resp_corrupt"] == 1
-            and int(sample["cycle"]) >= redirect_cycle
+        for sample in _registered_responses_for_line(
+            samples, _target_response_records(env, _BASE), _BASE
         )
+        if redirect_cycle <= int(sample["cycle"]) == old_response_end_cycle + 1
     ]
     if associated_fault_responses:
+        assert all(
+            sample["miss_resp_corrupt"] == 1
+            and sample["miss_resp_denied"] == int(bool(fault.get("denied")))
+            for sample in associated_fault_responses
+        )
         assert all(sample["to_ifu_exception"] == 0 for sample in associated_fault_responses)
     else:
         # A BPU/FTQ redirect flushes prefetch MSHRs.  If the target line was
