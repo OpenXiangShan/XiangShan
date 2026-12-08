@@ -1,0 +1,126 @@
+import pytest
+
+from .ifu_bin1103 import check_pending_d_redirect, pointer_distance
+
+
+def witness():
+    values = dict(
+        backend_redirect=0,
+        ifu_flush=0,
+        tl_d_valid=0,
+        uncache_state=0,
+        entry_state=2,
+        instr_resp_valid=0,
+        finish=0,
+        to_valid=0,
+        to_ftq_flag=0,
+        to_ftq_value=0,
+    )
+    samples = [
+        {**values, "cycle": 10, "uncache_state": 3},
+        {**values, "cycle": 11, "uncache_state": 3},
+        {**values, "cycle": 12, "uncache_state": 3, "backend_redirect": 1},
+        {**values, "cycle": 13, "ifu_flush": 1},
+        {**values, "cycle": 20, "tl_d_valid": 1},
+        {**values, "cycle": 21, "instr_resp_valid": 1},
+        {**values, "cycle": 22, "entry_state": 0},
+    ]
+    return samples
+
+
+def check(samples, **overrides):
+    arguments = {
+        "source_pc": 0x3000,
+        "recovery_pc": 0x3100,
+        "source_owner": (0, 2),
+        "redirect_owner": (0, 0),
+        "owner_capture": {
+            "s2_valid": 1,
+            "s2_ftq_flag": 0,
+            "s2_ftq_value": 2,
+            "s2_pc": 0x3000 >> 1,
+            "s2_instr_pc": 0x3000 >> 1,
+        },
+        "pre_redirect": {
+            "cycle": 9,
+            "uncache_state": 3,
+            "entry_state": 2,
+            "tl_d_valid": 0,
+        },
+        "samples": samples,
+        "response_before": 4,
+        "response_after": 5,
+        "source_observed_after_redirect": False,
+    }
+    arguments.update(overrides)
+    return check_pending_d_redirect(**arguments)
+
+
+def test_pending_d_discard_witness_passes():
+    proof = check(witness())
+    assert proof["redirect_cycle"] == 12
+    assert proof["ifu_flush_cycle"] == 13
+    assert proof["old_d_cycle"] == 20
+    assert proof["source_owner_distance"] == 2
+    assert proof["canonical_hint_only"] is True
+    assert proof["bin_1103_condition_met"] is True
+
+
+@pytest.mark.parametrize(("defect", "message"), [
+    ("d-before-redirect", "D already arrived before redirect"),
+    ("no-d", "one naturally returned old D"),
+    ("duplicate-d", "one naturally returned old D"),
+    ("missing-flush", "did not flush IFU"),
+    ("live-consumer", "old InstrUncache response was consumed"),
+    ("ibuffer-delivery", "drove IBuffer valid"),
+    ("finish-delivery", "raised IFU uncacheFinish"),
+    ("wrong-entry", "did not target the pending entry"),
+    ("wrong-owner", "old request owner identity mismatch"),
+    ("old-owner-delivery", "old FTQ owner appeared"),
+    ("younger-redirect", "not older than the old MMIO owner"),
+    ("same-owner", "not older than the old MMIO owner"),
+    ("entry-not-retired", "did not retire"),
+    ("old-owner-observed", "old source PC was observed"),
+    ("wrong-response-count", "complete exactly once"),
+])
+def test_pending_d_discard_fails_closed(defect, message):
+    samples = witness()
+    overrides = {}
+    if defect == "d-before-redirect":
+        overrides["pre_redirect"] = {"cycle": 9, "uncache_state": 3, "entry_state": 2, "tl_d_valid": 1}
+    elif defect == "no-d":
+        samples[4] = {**samples[4], "tl_d_valid": 0}
+    elif defect == "duplicate-d":
+        samples.insert(5, {**samples[4], "cycle": 20.5})
+    elif defect == "missing-flush":
+        samples[3] = {**samples[3], "ifu_flush": 0}
+    elif defect == "live-consumer":
+        samples[3] = {**samples[3], "uncache_state": 3, "instr_resp_valid": 1}
+    elif defect == "ibuffer-delivery":
+        samples[4] = {**samples[4], "to_valid": 1}
+    elif defect == "finish-delivery":
+        samples[4] = {**samples[4], "finish": 1}
+    elif defect == "wrong-entry":
+        samples[4] = {**samples[4], "entry_state": 1}
+    elif defect == "wrong-owner":
+        overrides["source_owner"] = (0, 3)
+    elif defect == "old-owner-delivery":
+        samples[3] = {**samples[3], "to_ftq_flag": 0, "to_ftq_value": 2}
+    elif defect == "younger-redirect":
+        overrides["redirect_owner"] = (0, 4)
+    elif defect == "same-owner":
+        overrides["redirect_owner"] = (0, 2)
+    elif defect == "entry-not-retired":
+        samples.pop()
+    elif defect == "old-owner-observed":
+        overrides["source_observed_after_redirect"] = True
+    else:
+        overrides["response_after"] = 6
+    with pytest.raises(AssertionError, match=message):
+        check(samples, **overrides)
+
+
+def test_pointer_distance_handles_wrap():
+    assert pointer_distance((0, 63), (1, 0)) == 1
+    assert pointer_distance((1, 63), (0, 0)) == 1
+    assert pointer_distance((0, 0), (0, 63)) == 63
