@@ -1570,18 +1570,6 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     assert(RegNext(PopCount(secondary_ready_vec(i)) <= 1.U || !io.queryMQ(i).req.valid))
   }
 
-  def select_valid_one[T <: Bundle](
-    in: Seq[DecoupledIO[T]],
-    out: DecoupledIO[T],
-    name: Option[String] = None): Unit = {
-
-    if (name.nonEmpty) { out.suggestName(s"${name.get}_select") }
-    out.valid := Cat(in.map(_.valid)).orR
-    out.bits := ParallelMux(in.map(_.valid) zip in.map(_.bits))
-    in.map(_.ready := out.ready)
-    assert(!RegNext(out.valid && PopCount(Cat(in.map(_.valid))) > 1.U))
-  }
-
   // Default grant ready for all channels
   for (ch <- 0 until numMemChannels) {
     io.mem_grant(ch).ready := false.B
@@ -1628,8 +1616,6 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
       e.io.main_pipe_evict_BtoT_way := io.mainpipe_info.s2_valid && io.mainpipe_info.s2_evict_BtoT_way && io.mainpipe_info.s2_miss_id === i.U
       e.io.main_pipe_next_evict_way := io.mainpipe_info.s2_next_evict_way
       e.io.main_pipe_refill_resp := io.mainpipe_info.s3_valid && io.mainpipe_info.s3_refill_resp && io.mainpipe_info.s3_miss_id === i.U
-
-      e.io.main_pipe_req.ready := io.main_pipe_req.ready
 
       for (j <- 0 until reqNum) {
         e.io.queryME(j).req.valid := query_valid(j)
@@ -1801,7 +1787,7 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   val isWriteL1MissQMissTable = Constantin.createRecord(s"isWriteL1MissQMissTable${p(XSCoreParamsKey).HartId}")
   val table = ChiselDB.createTable(s"L1MissQMissTrace_hart${p(XSCoreParamsKey).HartId}", new L1MissTrace)
   for (i <- 0 until reqNum) {
-    table.log(debug_miss_trace_vec(i), isWriteL1MissQMissTable.orR && query_fire(i) && !io.queryMQ(i).req.bits.cancel && allocValid(i), s"MissQueue_$i", clock, reset)
+    table.log(debug_miss_trace_vec(i), isWriteL1MissQMissTable.orR && io.resp(i).allocated, s"MissQueue_$i", clock, reset)
   }
 
   // Difftest
@@ -1895,7 +1881,7 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
 
   io.debugTopDown.robHeadMissInDCache := rob_head_miss_in_dcache
 
-  val perfValidCount = RegNext(PopCount(entries.map(entry => (!entry.io.primary_ready))))
+  val perfValidCount = RegNext(num_valids)
   val query_fire_next = RegNext(query_fire)
   val perfEvents = Seq(
     ("dcache_missq_req      ", PopCount(query_fire_next)),
