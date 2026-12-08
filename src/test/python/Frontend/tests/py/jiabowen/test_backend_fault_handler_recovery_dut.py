@@ -20,11 +20,14 @@ from tests.py.support import backend_fault_recovery as faults
 
 
 _SIGNALS = {
-    "way_exception": "inner_icache.wayLookup.exceptionEntry_valid",
-    # ICache.sv connects this input and WayLookup.io_write_0_ready to one wire.
-    "way_ready": "inner_icache.prefetcher.io_wayLookupWrite_0_ready",
-    "way_flush": "inner_ftq.redirect_1_valid",
-    "backend_exception": "inner_ftq.backendException_value",
+    "way_exception": ("inner_icache.wayLookup.exceptionEntry_valid",),
+    # The PrefetchPipe producer's ready input is driven by WayLookup on both revisions.
+    "way_ready": (
+        "inner_icache.prefetcher.io_wayLookupWrite_ready",
+        "inner_icache.prefetcher.io_wayLookupWrite_0_ready",
+    ),
+    "way_flush": ("inner_ftq.redirect_1_valid",),
+    "backend_exception": ("inner_ftq.backendException_value",),
 }
 
 
@@ -33,7 +36,7 @@ def _read_required_signal(env, name: str, selected_paths: dict[str, str]) -> int
         value = probes._try_read_dut_signal(env, selected_paths[name])
         assert value is not None, {"signal_became_unreadable": selected_paths[name]}
         return value
-    paths = (f"Frontend_top.Frontend.{_SIGNALS[name]}",)
+    paths = tuple(f"Frontend_top.Frontend.{signal}" for signal in _SIGNALS[name])
     for path in paths:
         value = probes._try_read_dut_signal(env, path)
         if value is not None:

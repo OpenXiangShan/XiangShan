@@ -14,9 +14,9 @@ from env.funcov.py.ifu.compact_funcov import (
 from tests.py.support.ifu_exception_scope import assert_no_effective_ifu_exception
 from tests.py.translation import test_address_translation_context_switch as context
 from tests.py.support import gstage_provenance as gstage
+from tests.py.support.backend_fault_recovery import _run_backend_fault_redirect_recovery
 from tests.py.support.translation_faults import CACHEABLE_CROSS_PAGE_RVI_PC
 from tests.py.translation import test_address_translation_fault as translation_faults
-from tests.py.translation import test_instruction_fetch_permission_boundary as faults
 
 
 pytestmark = pytest.mark.skipif(
@@ -202,7 +202,7 @@ def test_ifu_exception_metadata_vs_nonleaf_gpf_diagnostic(env):
 @pytest.mark.funcov_bins("BIN-954")
 def test_ifu_exception_metadata_backend_fault_diagnostic(env):
     records = _capture_metadata(env)
-    faults._run_backend_fault_redirect_recovery(
+    _run_backend_fault_redirect_recovery(
         env, fault_kind="ipf", fault_bit=12, redirect_faults={"backend_ipf": 1}
     )
     delivered = [r for r in records if r["io_toIBuffer_ready"] and r["io_toIBuffer_bits_isBackendException"]]
