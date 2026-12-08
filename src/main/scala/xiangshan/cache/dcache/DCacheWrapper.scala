@@ -19,7 +19,7 @@ package xiangshan.cache
 import chisel3._
 import chisel3.experimental.ExtModule
 import chisel3.util._
-import xscache.coupledL2.{IsKeywordKey, IsKeywordField, MemBackTypeMMField, MemPageTypeNCField, PCField, PCValidField, SDBPSourceField, VaddrField}
+import xscache.coupledL2.{IsKeywordKey, IsKeywordField, L1DAllocSourceField, MemBackTypeMMField, MemPageTypeNCField, PCField, PCValidField, SDBPSourceField, VaddrField}
 import freechips.rocketchip.diplomacy._
 import freechips.rocketchip.tilelink._
 import freechips.rocketchip.util.BundleFieldBase
@@ -97,7 +97,7 @@ trait HasDCacheParameters
   with HasL1CacheParameters {
   val cacheParams = dcacheParameters
   val cfg = cacheParams
-  def l2ClientPcBitsOpt: Option[Int] = p(XSCoreParamsKey).L2CacheParamsOpt
+  def l2ClientPcBitsOpt: Option[Int] = l2CacheParamsWithStorePC
     .flatMap(_.clientCaches.find(_.name == "dcache"))
     .flatMap(_.pcBitOpt)
 
@@ -414,6 +414,7 @@ class DCacheWordReq(implicit p: Parameters) extends DCacheBundle
 // memory request in word granularity(store)
 class DCacheLineReq(implicit p: Parameters) extends DCacheBundle
 {
+  val storePc = Option.when(coreParams.EnableSbufferStorePC)(Valid(UInt(dcacheDemandPcBits.W)))
   val cmd    = UInt(M_SZ.W)
   val vaddr  = UInt(VAddrBits.W)
   val addr   = UInt(PAddrBits.W)
@@ -433,9 +434,11 @@ class DCacheWordReqWithVaddr(implicit p: Parameters) extends DCacheWordReq {
 }
 
 class DCacheWordReqWithVaddrAndPfFlag(implicit p: Parameters) extends DCacheWordReqWithVaddr {
+  val storePc = Option.when(coreParams.EnableSbufferStorePC)(Valid(UInt(VAddrBits.W)))
   val prefetch = Bool()
   val vecValid = Bool()
   val sqNeedDeq = Bool()
+  val debugStorePc = Option.when(env.EnableDifftest)(UInt(VAddrBits.W))
 
   def toDCacheWordReqWithVaddr() = {
     val res = Wire(new DCacheWordReqWithVaddr)
@@ -930,6 +933,7 @@ class DCache()(implicit p: Parameters) extends LazyModule with HasDCacheParamete
   val reqFields: Seq[BundleFieldBase] = Seq(
     PrefetchField(),
     ReqSourceField(),
+    L1DAllocSourceField(),
     VaddrField(VAddrBits - blockOffBits),
     MemBackTypeMMField(),
     MemPageTypeNCField()

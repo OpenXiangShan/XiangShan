@@ -654,6 +654,7 @@ class SDBPDataPrefetchConfig(n: Int = 1) extends Config(
 class SDBPLRUDataPrefetchConfig(n: Int = 1) extends Config(
   new Config((site, here, up) => {
     case XSTileKey => up(XSTileKey).map(core => core.copy(
+      EnableSbufferStorePC = true,
       L2CacheParamsOpt = core.L2CacheParamsOpt.map(_.copy(replacement = "lru"))
     ))
   }) ++ new SDBPDataPrefetchConfig(n)

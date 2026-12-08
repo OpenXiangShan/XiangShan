@@ -152,6 +152,10 @@ ifneq ($(YAML_CONFIG),)
 COMMON_EXTRA_ARGS += --yaml-config $(YAML_CONFIG)
 endif
 
+ifeq ($(SBUFFER_STORE_PC),1)
+COMMON_EXTRA_ARGS += --enable-sbuffer-store-pc
+endif
+
 # public args sumup
 RELEASE_ARGS += $(MFC_ARGS) $(COMMON_EXTRA_ARGS)
 override DEBUG_ARGS += $(MFC_ARGS) $(COMMON_EXTRA_ARGS)

@@ -88,6 +88,7 @@ class SQDataEntryBundle(implicit p: Parameters) extends MemBlockBundle {
 
     val robIdx           = new RobPtr
     val uopIdx           = UopIdx()
+    val pc               = Option.when(coreParams.EnableSbufferStorePC)(UInt(VAddrBits.W))
 
   }
   val uop                = new UopInfo
@@ -150,6 +151,8 @@ class UnalignBufferEntry(implicit p: Parameters) extends MemBlockBundle {
 }
 
 class WriteToSbufferReqEntry(implicit p: Parameters) extends MemBlockBundle {
+  val debugStorePc = Option.when(debugEn)(UInt(VAddrBits.W))
+  val storePc      = Option.when(coreParams.EnableSbufferStorePC)(UInt(VAddrBits.W))
   val addr         = UInt(PAddrBits.W)
   val prefetch     = Bool()
   val vecValid     = Bool() //TODO: need to remove.
@@ -671,6 +674,11 @@ abstract class NewStoreQueueBase(implicit p: Parameters) extends LSQModule {
       sink.addr     := source.addr
       sink.vecValid := source.vecValid
       sink.prefetch := source.prefetch
+      sink.debugStorePc.foreach(_ := source.debugStorePc.get)
+      sink.storePc.foreach { pc =>
+        pc.valid := true.B
+        pc.bits := source.storePc.get
+      }
       sink
     }
 
@@ -1203,6 +1211,9 @@ abstract class NewStoreQueueBase(implicit p: Parameters) extends LSQModule {
       port.bits.mask     := writeSbufferMask(i)
       port.bits.addr     := writeSbufferPaddr(i)
       port.bits.vaddr    := writeSbufferVaddr(i)
+      port.bits.storePc.foreach { pc =>
+        pc := (if (i == 1) Mux(headCross16B, headDataEntry.uop.pc.get, dataEntry.uop.pc.get) else dataEntry.uop.pc.get)
+      }
 
       port.bits.wline    := ctrlEntry.isCbo && isCboZero(dataEntry.cboType)
       port.bits.prefetch := dataEntry.prefetch
@@ -1311,6 +1322,8 @@ abstract class NewStoreQueueBase(implicit p: Parameters) extends LSQModule {
             diffStore.diffInfo(i).offset                  := dataEntries(i).debugVecUnalignedOffset.get
           }
 
+          // The selected SQ uop already carries the dispatch PC, including for both halves of a split store.
+          writeSbufferWire(i).bits.debugStorePc.get := diffStore.diffInfo(i).uop.pc
           diffStore.cacheableStore(i).valid               := writeSbufferWire(i).fire
           diffStore.cacheableStore(i).bits.addr           := writeSbufferWire(i).bits.addr
           diffStore.cacheableStore(i).bits.data           := writeSbufferWire(i).bits.data

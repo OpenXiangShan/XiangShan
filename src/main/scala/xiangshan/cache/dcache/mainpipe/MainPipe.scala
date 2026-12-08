@@ -71,7 +71,8 @@ class MainPipeReq(implicit p: Parameters) extends DCacheBundle {
 
   // prefetch
   val pf_source = UInt(L1PfSourceBits.W)
-  val prefetchPC = Valid(UInt(VAddrBits.W))
+  // The store and prefetch inputs use mutually exclusive cycles of the same PC payload.
+  val requestPC = Valid(UInt(dcacheDemandPcBits.W))
   val access = Bool()
 
   val id = UInt(reqIdWidth.W)
@@ -80,6 +81,15 @@ class MainPipeReq(implicit p: Parameters) extends DCacheBundle {
   def isStore: Bool = source === STORE_SOURCE.U
   def isAMO: Bool = source === AMO_SOURCE.U
   def isPrefetch: Bool = source === DCACHE_PREFETCH_SOURCE.U
+
+  def isSbufferStore: Bool = isStore && !probe && !replace && !miss
+
+  def connectMissPC(req: MissReqWoStoreData): Unit = {
+    req.pcValid := coreParams.EnableSbufferStorePC.B && isSbufferStore && requestPC.valid
+    req.pc := Mux(req.pcValid, requestPC.bits, 0.U)
+    req.prefetchPC.valid := isPrefetch && !miss && requestPC.valid
+    req.prefetchPC.bits := requestPC.bits
+  }
 
   def quad_word_idx = word_idx >> 1
 
@@ -96,6 +106,7 @@ class MainPipeReq(implicit p: Parameters) extends DCacheBundle {
     req.vaddr := store.vaddr
     req.store_data := store.data
     req.store_mask := store.mask
+    req.requestPC := store.storePc.getOrElse(0.U.asTypeOf(req.requestPC))
     req.replace := false.B
     req.error := false.B
     req.id := store.id
@@ -118,7 +129,8 @@ class MainPipeReq(implicit p: Parameters) extends DCacheBundle {
     req.error := false.B
     req.miss_fail_cause_evict_btot := false.B
     req.pf_source := prefetch.pf_source.value
-    req.prefetchPC := prefetch.triggerPC
+    req.requestPC.valid := prefetch.triggerPC.valid
+    req.requestPC.bits := MissQueuePC.canonical(prefetch.triggerPC.bits, dcacheDemandPcBits)
     req.access := false.B
     req.id := 0.U
     req
@@ -470,7 +482,7 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
 
   val (s1_has_permission, s1_shrink_perm, s1_new_hit_coh) = s1_hit_coh.onAccess(s1_req.cmd)
   val s1_hit = s1_tag_match && s1_has_permission
-  val s1_isStore = !s1_req.replace && !s1_req.probe && !s1_req.miss && s1_req.isStore
+  val s1_isStore = s1_req.isSbufferStore
   val s1_isAMO = !s1_req.replace && !s1_req.probe && !s1_req.miss && s1_req.isAMO && s1_req.cmd =/= M_XSC
   val s1_pregen_can_go_to_mq = (s1_isStore || s1_isAMO || s1_isPrefetch) && !s1_hit
   val s1_grow_perm = s1_shrink_perm === BtoT && !s1_has_permission
@@ -931,10 +943,7 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   miss_req.req_coh := s2_hit_coh
   miss_req.id := s2_req.id
   miss_req.cancel := s2_grow_perm_fail
-  miss_req.pcValid := false.B
-  miss_req.prefetchPC.valid := s2_req.isPrefetch && !s2_req.miss && s2_req.prefetchPC.valid
-  miss_req.prefetchPC.bits := s2_req.prefetchPC.bits
-  miss_req.pc := 0.U // MainPipe requests (Store Buffer writeback) don't have a single corresponding PC
+  s2_req.connectMissPC(miss_req)
   miss_req.full_overwrite := s2_req.isStore && s2_req.store_mask.andR
   miss_req.isBtoT := s2_grow_perm
   miss_req.occupy_way := s2_tag_ecc_match_way

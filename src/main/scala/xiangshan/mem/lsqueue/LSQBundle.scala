@@ -47,8 +47,7 @@ class StoreQueueEnqIO(implicit p: Parameters) extends MemBlockBundle {
     val loadWaitStrict  = Bool()
     val ssid            = UInt(SSIDWidth.W)
     val storeSetHit     = Bool() // inst has been allocated an store set
-    // debug signal
-    val pc              = Option.when(debugEn)(UInt(VAddrBits.W))
+    val pc              = Option.when(debugEn || coreParams.EnableSbufferStorePC)(UInt(VAddrBits.W))
   }
   class FromDispatchReq(implicit p: Parameters) extends MemBlockBundle {
     val needAlloc       = Bool()

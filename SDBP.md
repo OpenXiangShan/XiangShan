@@ -4,6 +4,7 @@
 
 - 基准：[Actions run 40859791862](https://github.com/OpenXiangShan/GEM5/actions/runs/40859791862)，commit `39a2db6f92f0b09a470f8027260777bcc7c68a30`；代码位于 `~/GEM5-sdbp-sampler-young2-ci`。
 - 相对 DefaultConfig 的修改 L2 1 MiB，4 个 256 KiB、8-way slice（64 B 行、每 slice 512 set）；关闭所有预取。
+- 在生成 `SDBPConfig` 时设置 `SBUFFER_STORE_PC=1`（生成器参数 `--enable-sbuffer-store-pc`）可开启 store PC，默认关闭。SBuffer 按每个 entry 的接收顺序保存首末两条 store 的指令起始 PC。同一条 store 独占 entry 时两端相同。L1D 向 L2 请求数据或写权限时，将两者的有符号扩位和作为 PC，沿 L1 demand 通路使用同一组 SDBP 预测与训练计数器。此选项独立于 Difftest。
 - sampler：每 slice **`samplerSets × samplerWays`**，默认 `samplerSets=128`、`samplerWays=max(1, l2Ways*3/4)`（整数除法向下取整；8-way L2 对应 6-way sampler）；15-bit partial tag、15-bit PC signature；**invalid → 按 way 序首个 dead → 全 set 真 LRU**。sampler set/way 均可显式覆盖默认值，约束及派生量见 `SDBPDetails.md`。
 - 本 run 为 **guard0**：未传 `--sdbp-sampler-protect-youngest-two`，不保护 sampler MRU/次 MRU。该 commit 的保护功能仅作可选参数，默认关闭；开启时仅在 dead 扫描中跳过全 set 最近 `min(2,samplerWays)` 项，LRU 回退不受保护限制。
 - predictor：3 × 4096 项、2-bit 饱和计数器，初值 0，三表之和 ≥ 8 判 dead。signature 为 `xor_fold(PC >> 1, 15)`；表索引先逐位对齐 GEM5 的 `mixed` hash/seed，硬件简化 hash 另行评估。

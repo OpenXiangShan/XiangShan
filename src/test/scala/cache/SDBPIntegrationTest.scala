@@ -22,7 +22,14 @@ class SDBPIntegrationTest extends AnyFlatSpec {
     assert(!core.EnableCachePrefetch)
     assert(core.prefetcher.nonEmpty && l2.prefetch.nonEmpty)
     assert((new SDBPLRUConfig(1))(XSTileKey).head.L2CacheParamsOpt.get.replacement == "lru")
+    assert(!core.EnableSbufferStorePC)
   }
+  it should "enable store PCs on all requested cores without enabling Difftest" in {
+    val (config, _, _) = ArgParser.parse(Array("--config", "SDBPConfig", "--num-cores", "2", "--enable-sbuffer-store-pc"))
+    assert(config(XSTileKey).length == 2 && config(XSTileKey).forall(_.EnableSbufferStorePC))
+    assert(!config(xiangshan.DebugOptionsKey).EnableDifftest)
+  }
+
   it should "retain configured prefetchers while selecting configuration defaults" in {
     val baseline = (new DefaultConfig(1))(XSTileKey).head
     for (name <- Seq("SDBPConfig", "SDBPLRUConfig")) {

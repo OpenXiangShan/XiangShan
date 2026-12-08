@@ -26,7 +26,7 @@ package xiangshan.cache
 import chisel3._
 import chisel3.experimental.dataview._
 import chisel3.util._
-import xscache.coupledL2.{IsKeywordKey, MemBackTypeMM, MemPageTypeNC, PCKey, PCValidKey, SDBPSource, SDBPSourceKey, VaddrKey}
+import xscache.coupledL2.{IsKeywordKey, L1DAllocSourceKey, MemBackTypeMM, MemPageTypeNC, PCKey, PCValidKey, SDBPSource, SDBPSourceKey, VaddrKey}
 import difftest._
 import freechips.rocketchip.tilelink._
 import xscache.common.{AliasKey, DirtyKey, PrefetchKey}
@@ -48,6 +48,18 @@ object MissQueuePC {
     val mask = VecInit(valid).asUInt
     (mask.orR, Mux1H(PriorityEncoderOH(mask), pc))
   }
+
+  // A compressed miss group may contain both a load PC for Berti and a store sum for SDBP.
+  def bertiGroupPC(group: Seq[Bool], requests: Seq[MissReq], master: MissReq): ValidIO[UInt] = {
+    val loadPC = Wire(Valid(UInt(master.VAddrBits.W)))
+    val (valid, first) = select(group.zip(requests).map { case (member, req) =>
+      member && req.isFromLoad && req.pcValid
+    }, requests.map(_.pc))
+    loadPC.valid := valid
+    // With no demand load, preserve the old refill payload (the SBuffer formerly supplied zero).
+    loadPC.bits := Mux(valid, first, Mux(master.isFromStore, 0.U, master.pc))
+    loadPC
+  }
 }
 
 class MissReqWoStoreData(implicit p: Parameters) extends DCacheBundle {
@@ -56,9 +68,9 @@ class MissReqWoStoreData(implicit p: Parameters) extends DCacheBundle {
   val cmd = UInt(M_SZ.W)
   val addr = UInt(PAddrBits.W)
   val vaddr = UInt(VAddrBits.W)
-  val pc = UInt(VAddrBits.W)
+  val pc = UInt(dcacheDemandPcBits.W)
   val pcValid = Bool()
-  val prefetchPC = Valid(UInt(VAddrBits.W))
+  val prefetchPC = Valid(UInt(dcacheDemandPcBits.W))
 
   val lqIdx = new LqPtr
   // store
@@ -101,6 +113,11 @@ class MissReqWoStoreData(implicit p: Parameters) extends DCacheBundle {
   def isFromStore = source === STORE_SOURCE.U
   def isFromAMO = source === AMO_SOURCE.U
   def isFromPrefetch = source >= DCACHE_PREFETCH_SOURCE.U
+  def l1dAllocSource: UInt = MuxLookup(source, MemReqSource.L1DataPrefetch.id.U)(Seq(
+    LOAD_SOURCE.U -> MemReqSource.CPULoadData.id.U,
+    STORE_SOURCE.U -> MemReqSource.CPUStoreData.id.U,
+    AMO_SOURCE.U -> MemReqSource.CPUAtomicData.id.U
+  ))
   def isPrefetchWrite = source === DCACHE_PREFETCH_SOURCE.U && cmd === MemoryOpConstants.M_PFW
   def isPrefetchRead = source === DCACHE_PREFETCH_SOURCE.U && cmd === MemoryOpConstants.M_PFR
   def sdbpPrefetchSource: SDBPSource.Type = MuxLookup(pf_source, SDBPSource.L1None)(Seq(
@@ -247,6 +264,7 @@ class MissReqPipeRegBundle(edge: TLEdgeOut)(implicit p: Parameters) extends DCac
  {
   val req           = new MissReq
   val mergedDemand  = Bool()
+  val bertiPC = Option.when(hasBerti && coreParams.EnableSbufferStorePC)(Valid(UInt(VAddrBits.W)))
   // this request is about to merge to an existing mshr
   val merge         = Bool()
   // this request is about to allocate a new mshr
@@ -319,6 +337,7 @@ class MissReqPipeRegBundle(edge: TLEdgeOut)(implicit p: Parameters) extends DCac
       growPermissions = grow_param
     )._2
     acquire := Mux(req.full_overwrite, acquirePerm, acquireBlock)
+    acquire.user.lift(L1DAllocSourceKey).foreach(_ := req.l1dAllocSource)
     // resolve cache alias by L2
     acquire.user.lift(AliasKey).foreach(_ :=  get_alias(req.vaddr))
     // pass vaddr to l2
@@ -511,6 +530,7 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
 
     val perf_pending_prefetch = Output(Bool())
     val perf_pending_normal   = Output(Bool())
+    val acquire_alloc_source = Output(UInt(MemReqSource.reqSourceBits.W))
 
     val rob_head_query = new DCacheBundle {
       val vaddr = Input(UInt(VAddrBits.W))
@@ -543,12 +563,13 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   })
 
   val req = Reg(new MissReqWoStoreData)
+  val bertiPC = io.miss_req_pipe_reg.bertiPC.map(pc => Reg(chiselTypeOf(pc)))
   val mergedDemandOnAlloc = RegEnable(io.miss_req_pipe_reg.mergedDemand,
     io.miss_req_pipe_reg.alloc && !io.miss_req_pipe_reg.cancel)
   // The request's prefetch accounting source can be cleared before Acquire.
   val allocatedPrefetchSource = RegEnable(io.miss_req_pipe_reg.req.sdbpPrefetchSource,
     io.miss_req_pipe_reg.alloc && !io.miss_req_pipe_reg.cancel)
-  val req_primary_fire = Reg(new MissReqWoStoreData) // for perf use
+  val req_primary_fire = Reg(new MissReqWoStoreData) // preserve the allocating request across merges
   val req_store_mask = Reg(UInt(cfg.blockBytes.W))
   val req_valid = RegInit(false.B)
   val set = addr_to_dcache_set(req.vaddr)
@@ -672,6 +693,7 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     req_valid := true.B
 
     req := miss_req_pipe_reg_bits.toMissReqWoStoreData()
+    bertiPC.foreach(_ := io.miss_req_pipe_reg.bertiPC.get)
     req.isBtoT := miss_req_pipe_reg_bits.isBtoT
     req.occupy_way := miss_req_pipe_reg_bits.occupy_way
     req.addr := get_block_addr(miss_req_pipe_reg_bits.addr)
@@ -763,6 +785,9 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     // Retain the first valid demand PC even if a store replaces other request metadata.
     req.pcValid := req.pcValid || miss_req_pipe_reg_bits.pcValid
     req.pc := Mux(req.pcValid, req.pc, miss_req_pipe_reg_bits.pc)
+    bertiPC.foreach { saved =>
+      when(!saved.valid) { saved := io.miss_req_pipe_reg.bertiPC.get }
+    }
     secondary_fired := true.B
   }
 
@@ -983,6 +1008,8 @@ for(i <- 0 until reqNum) {
     growPermissions = grow_param
   )._2
   io.mem_acquire.bits := Mux(full_overwrite, acquirePerm, acquireBlock)
+  io.acquire_alloc_source := req_primary_fire.l1dAllocSource
+  io.mem_acquire.bits.user.lift(L1DAllocSourceKey).foreach(_ := io.acquire_alloc_source)
   // resolve cache alias by L2
   io.mem_acquire.bits.user.lift(AliasKey).foreach( _ := get_alias(req.vaddr))
   // pass vaddr to l2
@@ -1081,7 +1108,7 @@ for(i <- 0 until reqNum) {
   )
 
   io.refill_train.valid := req_valid && w_grantlast
-  io.refill_train.bits.pc := req.pc
+  io.refill_train.bits.pc := bertiPC.map(_.bits).getOrElse(req.pc)
   io.refill_train.bits.paddr := req.addr
   io.refill_train.bits.vaddr := req.vaddr
   io.refill_train.bits.miss := true.B
@@ -1580,6 +1607,9 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
       val demands = (0 until reqNum).map(j => query_fire(j) && !io.queryMQ(j).req.bits.cancel &&
         analysis.compress_group(j) === i.U && !io.queryMQ(j).req.bits.isFromPrefetch)
       parallel_pipe_regs(i).mergedDemand := demands.reduce(_ || _)
+      parallel_pipe_regs(i).bertiPC.foreach { pc =>
+        pc := MissQueuePC.bertiGroupPC(demands, io.queryMQ.map(_.req.bits).toSeq, io.queryMQ(i).req.bits)
+      }
       val (validPC, firstPC) = MissQueuePC.select(
         demands.zipWithIndex.map { case (member, j) => member && io.queryMQ(j).req.bits.pcValid },
         io.queryMQ.map(_.req.bits.pc).toSeq)
@@ -1837,6 +1867,28 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   TLArbiter.lowest(edge, io.mem_acquire, acquire_sources:_*)
   TLArbiter.lowest(edge, io.mem_finish, entries.map(_.io.mem_finish):_*)
 
+  // Attribute the outgoing Acquire to the request that allocated the entry.
+  // A later store merge can change the request contents without changing its origin.
+  val primary_acquire_source = Mux1H(acquire_from_pipereg_vec.zip(parallel_pipe_regs).map { case (acquire, pipe) =>
+    acquire.fire -> pipe.req.l1dAllocSource
+  } ++ entries.map(e => e.io.mem_acquire.fire -> e.io.acquire_alloc_source))
+  val primary_allocations = parallel_pipe_regs.map(pipe => pipe.alloc && !pipe.cancel)
+  val primary_sources = Seq(
+    "load" -> MemReqSource.CPULoadData,
+    "store" -> MemReqSource.CPUStoreData,
+    "amo" -> MemReqSource.CPUAtomicData,
+    "prefetch" -> MemReqSource.L1DataPrefetch
+  )
+  for ((name, source) <- primary_sources) {
+    val acquire = io.mem_acquire.fire && primary_acquire_source === source.id.U
+    XSPerfAccumulate(s"miss_req_${name}_primary_acquire_block", acquire && io.mem_acquire.bits.opcode === TLMessages.AcquireBlock)
+    XSPerfAccumulate(s"miss_req_${name}_primary_acquire_perm", acquire && io.mem_acquire.bits.opcode === TLMessages.AcquirePerm)
+    val allocated = primary_allocations.zip(parallel_pipe_regs).map { case (alloc, pipe) =>
+      alloc && pipe.req.l1dAllocSource === source.id.U
+    }
+    XSPerfAccumulate(s"miss_req_${name}_allocate", PopCount(allocated))
+  }
+
   // amo's main pipe req out
   arbiter(entries.map(_.io.main_pipe_req), io.main_pipe_req, Some("main_pipe_req"))
 
@@ -1944,11 +1996,7 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
 
   // Perf count - adapted for multiple enqueue ports
   XSPerfAccumulate("miss_req", PopCount(query_fire))
-  XSPerfAccumulate("miss_req_allocate", PopCount(Cat((0 until reqNum).map(i => query_fire(i) && ((analysis.strategy(i) & 1.U) =/= 0.U)))))
-  XSPerfAccumulate("miss_req_load_allocate", PopCount(Cat((0 until reqNum).map(i => query_fire(i) && ((analysis.strategy(i) & 1.U) =/= 0.U) && io.queryMQ(i).req.bits.isFromLoad))))
-  XSPerfAccumulate("miss_req_store_allocate", PopCount(Cat((0 until reqNum).map(i => query_fire(i) && ((analysis.strategy(i) & 1.U) =/= 0.U) && io.queryMQ(i).req.bits.isFromStore))))
-  XSPerfAccumulate("miss_req_amo_allocate", PopCount(Cat((0 until reqNum).map(i => query_fire(i) && ((analysis.strategy(i) & 1.U) =/= 0.U) && io.queryMQ(i).req.bits.isFromAMO))))
-  XSPerfAccumulate("miss_req_prefetch_allocate", PopCount(Cat((0 until reqNum).map(i => query_fire(i) && ((analysis.strategy(i) & 1.U) =/= 0.U) && io.queryMQ(i).req.bits.isFromPrefetch))))
+  XSPerfAccumulate("miss_req_allocate", PopCount(primary_allocations))
   XSPerfAccumulate("miss_req_merge_load", PopCount(Cat((0 until reqNum).map(i => query_fire(i) && ((analysis.strategy(i) & 2.U) =/= 0.U) && io.queryMQ(i).req.bits.isFromLoad))))
   XSPerfAccumulate("miss_req_reject_load", PopCount(Cat((0 until reqNum).map(i => io.queryMQ(i).req.valid && !io.queryMQ(i).req.bits.cancel && ((analysis.strategy(i) & 3.U) === 0.U) && io.queryMQ(i).req.bits.isFromLoad))))
   XSPerfAccumulate("probe_blocked_by_miss", io.probe.block)

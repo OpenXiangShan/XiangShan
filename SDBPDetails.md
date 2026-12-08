@@ -192,7 +192,7 @@ L2 路径为 `XSCache/src/main/scala/coupledL2/`，核内路径为 `src/main/sca
 | --- | --- |
 | 新增 `SDBP/SamplerCache/SCArray` | s1/s2/s3 控制；sampler 容量、地址/way 位宽、waymask、比较器、LRU 和 reset 由 `samplerSets/samplerWays` 推导；SCArray 可选寄存器/SRAM 后端，SRAM 后端增加 UpdateQ/FSM/快照前递。 |
 | `src/main/scala/top/Configs.scala` | 1 MiB/4 slice/8 way、关闭预取、开启 PC；配置 `samplerSets/samplerWays`（默认 128 / `max(1, l2Ways*3/4)`）、guard0；选择 SCArray 后端及 UpdateQ 深度。 |
-| 核内 `cache/dcache/DCacheWrapper.scala`、`mainpipe/MissQueue.scala` | 复用 PCKey，补逐请求 pcValid，核对 Acquire 的 PC 传递；无单条 PC 的 Store Buffer 请求标无效。 |
+| 核内 `cache/dcache/DCacheWrapper.scala`、`mainpipe/MissQueue.scala` | 默认 SBuffer 写回的 PC 无效。开启 `EnableSbufferStorePC` 后，store 的 Acquire 通过现有 demand 的 PCKey/PCValidKey 传递该 entry 的 FirstPC + LastPC，保留有符号加法进位。MSHR 合并仍选第一笔有效 demand PC。 |
 | L2 `L2Param.scala/Common.scala/SinkA.scala` | 定义 `samplerSets/samplerWays`、派生位宽与合法性检查，传给 SDBP 及 bundle；准备当前 signature/index，透传 PC 有效位。 |
 | L2 `RequestArb.scala/Directory.scala` | 复用 Directory 写阻塞与 MCP2 入口间隔，补齐 Get/Hint 的覆盖条件；合入 SRAM SCArray 的端口 grant 及训练队列预留，统一实际 s1 fire。 |
 | L2 `MainPipe.scala/Slice.scala` | s3 判断接受 hit/成功安装；直接写 sampler/L2 dead，直接训练或入 UpdateQ，取消无效预留；不引入异步 sampler 事务。 |

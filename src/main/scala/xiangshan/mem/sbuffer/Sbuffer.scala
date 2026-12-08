@@ -205,12 +205,14 @@ class Sbuffer(implicit p: Parameters)
     val memSetPattenDetected = Input(Bool())
     val force_write = Input(Bool())
     val diffStore = Input(new DiffStoreIO)
+    val debugWritebackPc = Option.when(env.EnableDifftest)(Output(UInt(VAddrBits.W))) // valid with dcache.req
   })
 
   val dataModule = Module(new SbufferData)
   dataModule.io.writeReq <> DontCare
   val prefetcher = Module(new StorePfWrapper())
   val writeReq = dataModule.io.writeReq
+  val debugStorePc = Option.when(env.EnableDifftest)(Reg(Vec(StoreBufferSize, UInt(VAddrBits.W))))
 
   val ptag = Reg(Vec(StoreBufferSize, UInt(PTagWidth.W)))
   val vtag = Reg(Vec(StoreBufferSize, UInt(VTagWidth.W)))
@@ -481,6 +483,15 @@ class Sbuffer(implicit p: Parameters)
     accessIdx(i).valid := RegNext(accessValid)
     accessIdx(i).bits := RegEnable(Mux(canMerge(i), mergeIdx(i), insertIdx), accessValid)
 
+    // Attribute the line to its last accepted store. Lane 1 is younger and wins a same-entry dual write.
+    debugStorePc.foreach { pcs =>
+      for (entry <- 0 until StoreBufferSize) {
+        when(writeReq(i).valid && writeReq(i).bits.wvec(entry)) {
+          pcs(entry) := in.bits.debugStorePc.get
+        }
+      }
+    }
+
     XSDebug(accessValid && canMerge(i), p"merge req $i to line [${mergeIdx(i)}]\n")
     XSDebug(accessValid && !canMerge(i), p"insert req $i to line[$insertIdx]\n")
     when(accessValid){
@@ -697,6 +708,29 @@ class Sbuffer(implicit p: Parameters)
   io.dcache.req.bits.data  := data(sbuffer_out_s1_evictionIdx).asUInt
   io.dcache.req.bits.mask  := mask(sbuffer_out_s1_evictionIdx).asUInt
   io.dcache.req.bits.id := sbuffer_out_s1_evictionIdx
+  io.dcache.req.bits.storePc.foreach { sum =>
+    val inputPc = io.in.req.map(_.bits.storePc.get)
+    val firstPc = Reg(Vec(StoreBufferSize, Valid(UInt(VAddrBits.W))))
+    val lastPc = Reg(Vec(StoreBufferSize, Valid(UInt(VAddrBits.W))))
+    for (entry <- 0 until StoreBufferSize) {
+      val writes = writeReq.map(w => w.valid && w.bits.wvec(entry))
+      when(writes.reduce(_ || _)) {
+        // Multiple lanes can allocate the same entry together, in program order.
+        when(stateVec(entry).isInvalid()) {
+          firstPc(entry) := PriorityMux(writes, inputPc)
+        }
+        lastPc(entry) := PriorityMux(writes.reverse, inputPc.reverse)
+      }
+    }
+    val first = firstPc(sbuffer_out_s1_evictionIdx)
+    val last = lastPc(sbuffer_out_s1_evictionIdx)
+    sum.valid := first.valid && last.valid
+    sum.bits := (first.bits.asSInt +& last.bits.asSInt).asUInt
+  }
+  io.debugWritebackPc.foreach { pc =>
+    pc := debugStorePc.get(sbuffer_out_s1_evictionIdx)
+    dontTouch(pc)
+  }
 
   XSDebug(sbuffer_out_s1_fire,
     p"send buf [$sbuffer_out_s1_evictionIdx] to Dcache, req fire\n"
