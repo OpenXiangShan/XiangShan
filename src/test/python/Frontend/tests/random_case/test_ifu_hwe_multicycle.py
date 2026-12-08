@@ -18,9 +18,10 @@ from .ifu_priority_batch import Outcome, finish_status
 from .ifu_priority_native import NativeCollector
 
 
-def _write_evidence(path, status, error, collector, samples, offers, updates, proof,
+def _write_evidence(path, case, status, error, collector, samples, offers, updates, proof,
                     release_cycle, release_cause, monitor_errors):
     payload = {
+        "case": case.manifest_row(),
         "status": status.value, "error": error, "proof": proof,
         "source_candidates": collector.source_candidates,
         "target_windows": collector.window_candidates,
@@ -48,7 +49,7 @@ def test_native_hwe_multicycle(env, case):
     status, error, proof, release_cycle, release_cause = Outcome.RUNTIME_ERROR, None, None, None, None
     try:
         samples = attach(env, collector)
-        attach_edges(env, collector, offers, updates)
+        attach_edges(env, collector, case, offers, updates)
         LoadProgramSequence(image=ProgramImage(payload=case.image, base_addr=BASE), step_cycles=0).run(env)
         env.icache_agent.configure(hit_latency=1, miss_latency=20, miss_rate=0.0,
                                    seed=case.seed, back_to_back_rate=0.0)
@@ -88,7 +89,7 @@ def test_native_hwe_multicycle(env, case):
     finally:
         env.backend_model.set_can_accept(1)
         root = Path(os.environ["TB_ARTIFACT_DIR"])
-        _write_evidence(root / f"{case.name}.json", status, error, collector, samples, offers, updates,
+        _write_evidence(root / f"{case.name}.json", case, status, error, collector, samples, offers, updates,
                         proof, release_cycle, release_cause, env.monitor.get_errors())
     if status is not Outcome.PASS:
         pytest.fail(status.value)

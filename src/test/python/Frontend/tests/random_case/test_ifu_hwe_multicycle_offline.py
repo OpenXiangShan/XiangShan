@@ -20,9 +20,10 @@ def _witness(case):
     payload = (mask, mask, 5, mask, 3, TARGET, 0, 2, 0)
     entry = QueueEntry(0x00010000, 1, (0, 2), 0)
     old = QueueEntry(0, 0, (0, 0), 0)
-    start = QueueState(47, (0, 47), (0, 8), 0, (0, 0), 0, old)
-    drained = QueueState(39, (0, 47), (0, 16), 0, (0, 47), 5, old)
-    accepted = QueueState(32, (1, 0), (0, 24), 1, (0, 47), 5, entry)
+    tail = case.queue_tail_before
+    start = QueueState(47, tail, (0, 8), 0, tail, 0, old)
+    drained = QueueState(39, tail, (0, 16), 0, tail, 5, old)
+    accepted = QueueState(32, (tail[0], tail[1] + 1), (0, 24), 1, tail, 5, entry)
     request1 = Request((0, 0), BASE, 32, False)
     request2 = Request((0, 1), BASE + 64, 32, False)
     launch = Request((0, 2), TARGET, 32, False)
@@ -61,7 +62,10 @@ def test_reachable_near_full_multicycle_hold(case):
     assert proof["hold_edges"] == [16, 17, 18]
     assert proof["physical_enqueue_edge"] == 19
     assert proof["queue_before_after_accept"] == [39, 32]
-    assert proof["tail_before_after_accept"] == [(0, 47), (1, 0)]
+    assert proof["tail_before_after_accept"] == [case.queue_tail_before, (case.queue_tail_before[0], case.queue_tail_before[1] + 1)]
+    assert proof["decode_release_requested_after_edge"] == 17
+    assert proof["decode_effective_cycle"] == 18
+    assert proof["decode_effect_latency"] == 1
     assert proof["bin_883_condition_met"]
     assert proof["bin_885_condition_met"] == bool(case.min_s1_stalls)
 
@@ -72,9 +76,10 @@ def test_reachable_near_full_multicycle_hold(case):
     ("early-ready", "too few physical hold edges"),
     ("owner", "payload or owner changed"),
     ("truncated", "missing physical Hwe enqueue"),
-    ("no-decode-recovery", "ready recovered without one final dequeue hold edge"),
+    ("no-decode-recovery", "decode effect was not a contiguous final recovery window"),
     ("wrong-successor", "S1 stall was not on the younger successor transaction"),
     ("s1-vanished", "S1 work vanished during hold"),
+    ("wrong-wrap", "target lacked the near-full prefix occupancy"),
 ])
 def test_multicycle_fails_closed(defect, message):
     case = CASES[1]
@@ -101,6 +106,11 @@ def test_multicycle_fails_closed(defect, message):
         offers[18] = replace(offers[18], backend_ready=0, num_out=0)
     elif defect == "wrong-successor":
         offers[16] = replace(offers[16], s1_desc=(BASE, 0, 0, 32, 0))
+    elif defect == "s1-vanished":
+        offers[17] = replace(offers[17], hwe=replace(offers[17].hwe, s1_valid=0))
+    elif defect == "wrong-wrap":
+        offers[16] = replace(offers[16], hwe=replace(
+            offers[16].hwe, state=replace(offers[16].hwe.state, tail=(0, 47))))
     else:
         offers[17] = replace(offers[17], hwe=replace(offers[17].hwe, s1_valid=0))
     with pytest.raises(AssertionError, match=message):

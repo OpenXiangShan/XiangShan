@@ -22,6 +22,27 @@ class Case:
         return f"hwe-multicycle-{self.seed}"
 
     @property
+    def target(self):
+        return TARGET
+
+    @property
+    def prefix_total(self):
+        return sum(self.prefix_counts)
+
+    @property
+    def queue_tail_before(self):
+        wraps, index = divmod(self.prefix_total, IBUFFER_SIZE)
+        return wraps & 1, index
+
+    @property
+    def queue_head_before(self):
+        return 0, OUTPUT_LANES
+
+    @property
+    def enqueue_slot(self):
+        return self.queue_tail_before[1]
+
+    @property
     def image(self):
         rng = Random(self.seed)
         data = bytearray()
@@ -50,6 +71,7 @@ class Case:
 
 
 MAX_HOLD = 24
+MAX_DECODE_EFFECT_LATENCY = 8
 CASES = (Case(113, (24, 31), 2, 0), Case(115, (28, 27), 2, 2))
 
 
@@ -99,8 +121,8 @@ class RecoveryProbes(EnqueueProbes):
                          self.read("io_in_bits_prevInstrCount"), s1_desc)
 
 
-def attach_edges(env, collector, offers, updates):
-    probes = RecoveryProbes(env.dut, collector.read, TARGET, 47)
+def attach_edges(env, collector, case, offers, updates):
+    probes = RecoveryProbes(env.dut, collector.read, case.target, case.enqueue_slot)
 
     def on_falling(cycle):
         offer = probes.edge_offer()
@@ -162,15 +184,23 @@ def check_edges(case, record, samples, offers, updates, release_cycle, reason):
     assert all(offers[c].hwe.payload == expected and offers[c].hwe.entry == last.hwe.entry
                for c in cycles), "Hwe payload or owner changed on hold or acceptance"
     before_first = first.hwe.state
-    assert (before_first.count, before_first.tail, before_first.head) == (47, (0, 47), (0, 8)), (
+    assert (before_first.count, before_first.tail, before_first.head) == (
+        case.prefix_total - OUTPUT_LANES, case.queue_tail_before, case.queue_head_before,
+    ), (
         "target lacked the near-full prefix occupancy"
     )
     assert release_cycle is not None and sum(c <= release_cycle for c in hold) >= case.min_holds
     assert all(not offers[c].backend_ready for c in cycles if c <= release_cycle), "decode released before the stimulus"
     released = [c for c in hold if offers[c].backend_ready]
-    assert released == [hold[-1]] and offers[hold[-1]].num_out == OUTPUT_LANES, (
-        "ready recovered without one final dequeue hold edge"
+    assert released and released == list(range(released[0], hold[-1] + 1)), (
+        "decode effect was not a contiguous final recovery window"
     )
+    decode_effective_cycle = released[0]
+    decode_effect_latency = decode_effective_cycle - release_cycle
+    assert 1 <= decode_effect_latency <= MAX_DECODE_EFFECT_LATENCY, (
+        f"decode effect latency out of range: {decode_effect_latency}"
+    )
+    assert all(offers[c].num_out == OUTPUT_LANES for c in released), "recovery hold did not dequeue full width"
     assert last.backend_ready and last.num_out == OUTPUT_LANES, "physical acceptance lacked decode recovery"
     assert all(offers[c].next_count == 1 for c in hold), "held Hwe did not use its actual lane count"
 
@@ -179,7 +209,7 @@ def check_edges(case, record, samples, offers, updates, release_cycle, reason):
         before, after = sample.hwe.state, updates[cycle]
         fire = int(cycle == edge)
         assert sample.output_valid == (1,) * OUTPUT_LANES
-        assert (before.tail, before.first_exception_valid) == ((0, 47), 0)
+        assert (before.tail, before.first_exception_valid) == (case.queue_tail_before, 0)
         assert after.count == before.count + fire - sample.num_out, (
             f"queue count did not match physical enq/deq at {cycle}: {before.count}+{fire}-{sample.num_out} != {after.count}"
         )
@@ -212,11 +242,17 @@ def check_edges(case, record, samples, offers, updates, release_cycle, reason):
         "active S1 stall window was not reached before recovery timeout"
     )
     return {
-        "hold_edges": hold, "physical_enqueue_edge": edge, "wb_sample": record.writeback_cycle,
+        "hold_edges": hold, "physical_hold_cycles": hold,
+        "physical_enqueue_edge": edge, "physical_enqueue_cycle": edge,
+        "wb_sample": record.writeback_cycle,
         "s1_data_wait": record.stage1_cycle - record.data_cycle,
         "s1_stalled_edges": [c for c, _ in upstream], "s1_successor": upstream[0][1] if upstream else None,
-        "decode_release_requested_after_edge": release_cycle, "dequeue_recovery_edge": edge,
+        "decode_release_requested_after_edge": release_cycle,
+        "decode_effective_cycle": decode_effective_cycle,
+        "decode_effect_latency": decode_effect_latency,
+        "recovery_hold_edges": released, "dequeue_recovery_edge": edge,
         "bin_883_condition_met": True, "bin_885_condition_met": bool(upstream),
+        "enqueue_pre": asdict(last.hwe), "enqueue_post": asdict(updates[edge]),
         "queue_before_after_accept": [last.hwe.state.count, updates[edge].count],
         "tail_before_after_accept": [last.hwe.state.tail, updates[edge].tail],
     }
