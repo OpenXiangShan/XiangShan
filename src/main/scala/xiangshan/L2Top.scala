@@ -31,7 +31,7 @@ import xscache.coupledL2.CoupledL2
 import xscache.coupledL2.prefetch.PrefetchReceiverParams
 import xscache.common.BankBitsKey
 import system.HasSoCParameter
-import top.BusPerfMonitor
+import top.{BusPerfMonitor, ZhuJiangNoCTopology}
 import utility._
 import device.reri.{ErrorSource, RERIAddress, SeverityLevel, TLRERIErrorAdapter, XSRERIErrors}
 import utility.sram.SramBroadcastBundle
@@ -112,14 +112,25 @@ class L2TopInlined()(implicit p: Parameters) extends LazyModule
         None
       }
     val config = new Config((_, _, _) => {
-      case L2ParamKey => l2Params.copy(
-        hartId = p(XSCoreParamsKey).HartId,
-        FPGAPlatform = debugOpts.FPGAPlatform,
-        hasMbist = hasMbist,
-        prefetch = prefetchers,
-        PrivateClintRange = if(UsePrivateClint) Some(TIMERRange) else None,
-        sliceCoherentClientMap = sliceCoherentClientMap
-      )
+      case L2ParamKey => {
+        val params = l2Params.copy(
+          hartId = p(XSCoreParamsKey).HartId,
+          FPGAPlatform = debugOpts.FPGAPlatform,
+          hasMbist = hasMbist,
+          prefetch = prefetchers,
+          PrivateClintRange = if(UsePrivateClint) Some(TIMERRange) else None,
+          sliceCoherentClientMap = sliceCoherentClientMap
+        )
+        if (isZhuJiang) {
+          val island = ZhuJiangNoCTopology(NumCores, soc.ZhuJiangParams, L3OuterBusWidth).island
+          params.copy(
+            hnNodeIds = island.filter(_.nodeType == xijiang.NodeType.HF).map(_.nodeId),
+            snNodeIds = island.filter(_.nodeType == xijiang.NodeType.S).map(_.nodeId)
+          )
+        } else {
+          params
+        }
+      }
       case CHIIssue => p(CHIIssue)
       case CHIAddrWidthKey => p(CHIAddrWidthKey)
       case NonSecureKey => p(NonSecureKey)
