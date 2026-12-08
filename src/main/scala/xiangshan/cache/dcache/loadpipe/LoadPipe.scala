@@ -137,6 +137,11 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   val s0_valid = io.lsu.req.fire
   val s0_req = WireInit(io.lsu.req.bits)
   s0_req.vaddr := Mux(io.load128Req, Cat(io.lsu.req.bits.vaddr(io.lsu.req.bits.vaddr.getWidth - 1, 4), 0.U(4.W)), io.lsu.req.bits.vaddr)
+  // Treat the write-intent software prefetch as a read in the DCache.
+  // TLB/PMP/PMA are still checked with write permission by the LoadUnit.
+  s0_req.cmd := Mux(io.lsu.req.bits.cmd === MemoryOpConstants.M_PFW,
+                    MemoryOpConstants.M_PFR,
+                    io.lsu.req.bits.cmd)
   val s0_fire = s0_valid && s1_ready
   val s0_vaddr = s0_req.vaddr
   val s0_replayCarry = s0_req.replayCarry
