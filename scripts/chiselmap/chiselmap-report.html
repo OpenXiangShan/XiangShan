@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ChiselMap Hotspot Report</title>
+<style>
+:root{font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;color:#243047;background:#f7f8fa;--accent:#245bda;--border:#e5e8ee}
+*{box-sizing:border-box}body{margin:0}main{max-width:1320px;margin:auto;padding:28px 32px}header{display:flex;justify-content:space-between;align-items:center;gap:20px;margin-bottom:22px}h1{font-size:22px;letter-spacing:-.5px;margin:0}h2{font-size:17px;margin:0}.muted{color:#738096;font-size:12px}button,input,select{font:inherit}button,select,input{border:1px solid var(--border);background:white;border-radius:6px;padding:7px 10px;color:inherit}button{cursor:pointer}button:hover{background:#f0f4fc}button:disabled{opacity:.4;cursor:default}button:focus-visible,input:focus,select:focus{outline:2px solid #adc4ff;outline-offset:2px}select{max-width:400px}header label{display:flex;align-items:center;gap:8px}nav{display:flex;gap:5px;border-bottom:1px solid var(--border);margin-bottom:20px;overflow:auto}nav button{border:0;border-radius:0;padding:11px 15px;white-space:nowrap;background:transparent;border-bottom:2px solid transparent;color:#69778d}nav button[aria-selected=true]{color:var(--accent);border-bottom-color:var(--accent);font-weight:600}.heading{display:flex;align-items:center;justify-content:space-between;gap:16px}.heading p{margin:4px 0 0}.filename{font:12px ui-monospace,monospace;color:#8993a4;margin:9px 0 16px;overflow-wrap:anywhere}.stats{display:flex;gap:40px;margin:20px 0 24px}.stat span{display:block;color:#738096;font-size:12px}.stat strong{display:block;font-size:24px;font-weight:600;letter-spacing:-.6px;margin-top:3px}.panel{border:1px solid var(--border);border-radius:9px;background:white;overflow:hidden}.toolbar{padding:14px 16px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;border-bottom:1px solid var(--border)}.search{flex:1;min-width:170px;max-width:340px}.toolbar label{display:flex;align-items:center;gap:6px;font-size:12px;color:#69778d}.toolbar .details{margin-left:auto}input[type=checkbox]{accent-color:var(--accent)}.scroll{overflow:auto;max-height:590px}table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;white-space:nowrap}th,td{padding:11px 16px;border-bottom:1px solid #eff1f5;text-align:right}th{position:sticky;top:0;background:#fafbfc;z-index:1;font-size:12px;color:#69778d;font-weight:500}th button{border:0;padding:0;background:none;border-radius:0;color:inherit}th:first-child,td:first-child{text-align:left;width:55px;color:#8993a4}td.pc,th.pc{text-align:left;font-family:ui-monospace,SFMono-Regular,monospace}tbody tr:hover{background:#f8faff}td.cost{font-weight:600}.share-cell{display:flex;gap:9px;align-items:center;justify-content:flex-end}.track{width:75px;height:5px;background:#eef2fa;border-radius:3px;overflow:hidden}.fill{height:100%;background:#7c9deb;border-radius:3px}.pager{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;gap:10px;color:#738096;font-size:12px}.pager div{display:flex;align-items:center;gap:10px}.empty{padding:60px;text-align:center;color:#8993a4}.note{margin-top:14px;color:#738096;font-size:12px}.guide{margin-top:24px;padding:20px 24px;border:1px solid var(--border);border-radius:9px;background:white}.guide h2{font-size:15px}.guide ol{margin:16px 0 0;padding-left:22px}.guide li{padding-left:6px;margin-bottom:16px}.guide li:last-child{margin-bottom:0}.guide li::marker{color:var(--accent);font-weight:600}.guide strong{font-size:13px;color:#34435b}.guide p{margin:5px 0 0;max-width:1000px;font-size:13px;line-height:1.75;color:#5e6c80}.hidden{display:none!important}@media(max-width:700px){main{padding:18px 14px}header{align-items:flex-start;flex-direction:column}header label{width:100%}header select{width:100%;max-width:none}.stats{gap:24px}.stat strong{font-size:20px}.toolbar .details{margin-left:0}.heading{align-items:flex-start}.track{display:none}.pager{flex-wrap:wrap}}
+</style>
+<main>
+<header><div><h1>ChiselMap <span style="font-weight:400;color:#8a95a6">/ Hotspots</span></h1><div class="muted" id="run"></div></div><label><span class="muted">CSV</span><select id="files" aria-label="Select a CSV file"></select></label></header>
+<nav id="tabs" role="tablist" aria-label="Profile tables"></nav>
+<div class="heading"><div><h2 id="title"></h2><p class="muted" id="description"></p></div><label id="hart-label" class="muted">Core <select id="harts" aria-label="Select a core"></select></label></div>
+<div class="filename" id="filename"></div>
+<div class="stats"><div class="stat"><span>Unique PCs</span><strong id="pc-count"></strong></div><div class="stat"><span id="total-label">Total</span><strong id="total"></strong></div><div class="stat"><span>Top PC share</span><strong id="top-share"></strong></div></div>
+<div class="panel"><div class="toolbar"><input class="search" id="search" type="search" placeholder="Search PCs" aria-label="Search PC addresses"><label id="metric-label">Metric <select id="metric" aria-label="Select a metric"></select></label><label class="details"><input type="checkbox" id="details">Show all CSV columns</label></div><div class="scroll"><table><thead id="head"></thead><tbody id="body"></tbody></table><div class="empty hidden" id="empty">No matching rows</div></div><div class="pager"><span id="range"></span><div><label>Rows per page <select id="size" aria-label="Rows per page"><option>50</option><option>100</option><option>200</option></select></label><button id="prev" aria-label="Previous page">Previous</button><span id="page"></span><button id="next" aria-label="Next page">Next</button></div></div></div>
+<div class="note" id="note"></div>
+<section class="guide" aria-labelledby="guide-title">
+<h2 id="guide-title">Using this report</h2>
+<ol>
+<li><strong>Switch tables and find a PC</strong><p>Choose a table using the tabs or the CSV menu. In a multicore report, the core selector switches between cores. Search filters by PC address. Select a column heading to sort.</p></li>
+<li><strong>How shares are calculated</strong><p>A PC's share is its value for the selected metric divided by the total for that metric across the entire table. Changing the metric recalculates the share. Searching and paging preserve the table total.</p></li>
+<li><strong>How to read slot latency</strong><p>Slot latency sums the cycles that representative slots spend in each stage. Slots can be in flight at the same time, so their intervals can overlap. The sum measures aggregate residency. Elapsed runtime and TIP attribution use different accounting.</p></li>
+<li><strong>Averages and missing samples</strong><p>The average divides a stage's total cycles by its valid sample count. A dash means there were no valid samples. A zero average with valid samples means the measured intervals were zero.</p></li>
+<li><strong>What V3's ROB counters cover</strong><p>V3's compressed reorder buffer (ROB) can combine several instructions in one entry. Commit counts and latency samples describe its representative slots. The head entry's representative PC may differ from the instruction actually blocking it. ROB stalls and Uop stalls use the same condition, so adding them would count those cycles twice.</p></li>
+<li><strong>View the raw fields</strong><p>Select “Show all CSV columns” to see every column in the source table. Use the corresponding CSV file for further processing.</p></li>
+</ol>
+</section>
+</main>
+<script>
+'use strict';
+const report=__CHISELMAP_DATA__;
+const $=id=>document.getElementById(id);
+const integer=x=>BigInt(x).toLocaleString();
+const label=key=>({value:'Total',value_total:'Total residency',value_dispatch:'Dispatch',value_rsEnq:'RS enqueue',value_rsSelect:'RS select',value_rsIssue:'RS issue',value_execution:'Execution',value_rsPlusFu:'RS + FU',value_commit:'Commit wait',value_samples:'Slot samples',value_totalSamples:'Valid samples',value_invalidTimestampPairs:'Invalid timestamp pairs'})[key]||key.replace(/^value_/, '');
+const totalLabel=unit=>({cycles:'Total cycles',count:'Total count'})[unit]||'Total value';
+const sampleKey=metric=>({'value_total':'value_totalSamples'})[metric]||metric+'Samples';
+let current=0,metric='',sort='cost',descending=true,page=0,filtered=[],total=0n;
+const states=new Map();
+function percent(value){return total===0n?0:Number((BigInt(value)*100000n)/total)/1000;}
+function metricKeys(table){return table.columns.filter(key=>key.startsWith('value')&&!key.endsWith('Samples')&&!['value_samples','value_invalidTimestampPairs'].includes(key));}
+function rowValue(row,key,index){
+ if(key==='rank')return BigInt(index+1);
+ if(key==='pc')return BigInt(row.key_pc||0);
+ if(key==='cost'||key==='share')return BigInt(row[metric]);
+ if(key==='average'){const n=BigInt(row[sampleKey(metric)]||0);return n?Number(BigInt(row[metric])*1000000n/n)/1000000:-1;}
+ if(key==='valid')return BigInt(row[sampleKey(metric)]||0);
+ if(key.startsWith('key_')){try{return BigInt(row[key]);}catch{return row[key];}}
+ return key.startsWith('value')?BigInt(row[key]):row[key];
+}
+function activate(index){
+ if(metric)states.set(current,{metric,sort,descending,query:$('search').value,page,details:$('details').checked});
+ current=index;const t=report.tables[index],state=states.get(index);
+ metric=state?.metric||t.metric;sort=state?.sort||'cost';descending=state?.descending??true;page=state?.page||0;
+ $('search').value=state?.query||'';$('details').checked=state?.details||false;
+ $('files').value=String(index);$('harts').value=t.hart;
+ $('title').textContent=t.label;$('description').textContent=t.description;$('filename').textContent=t.file;
+ $('metric').replaceChildren();for(const k of metricKeys(t)){const o=document.createElement('option');o.value=k;o.textContent=label(k);$('metric').append(o);} $('metric').value=metric;
+ $('metric-label').classList.toggle('hidden',metricKeys(t).length<2);
+ $('tabs').replaceChildren();
+ const kinds=[...new Set(report.tables.map(table=>table.kind))];
+ for(const kind of kinds){const target=report.tables.findIndex(table=>table.kind===kind&&table.hart===t.hart);if(target<0)continue;
+  const b=document.createElement('button');b.textContent=report.tables[target].label;b.title=report.tables[target].file;b.role='tab';b.setAttribute('aria-selected',String(kind===t.kind));b.onclick=()=>activate(target);$('tabs').append(b);}
+ update();
+}
+function update(){
+ const t=report.tables[current];total=t.rows.reduce((sum,row)=>sum+BigInt(row[metric]),0n);
+ const q=$('search').value.toLowerCase().trim();filtered=t.rows.map((row,i)=>({row,index:i})).filter(x=>!q||String(x.row.key_pc||'').toLowerCase().includes(q));
+ filtered.sort((a,b)=>{const x=rowValue(a.row,sort,a.index),y=rowValue(b.row,sort,b.index);return x===y?a.index-b.index:(x<y?-1:1)*(descending?-1:1);});
+ $('pc-count').textContent=integer(new Set(t.rows.map(row=>row.key_pc||JSON.stringify(row))).size);
+ $('total-label').textContent=t.kind==='PCLatency'?label(metric)+' (cycles)':totalLabel(t.unit);$('total').textContent=integer(total);
+ const max=t.rows.reduce((best,row)=>BigInt(row[metric])>best?BigInt(row[metric]):best,0n);$('top-share').textContent=percent(max).toFixed(2)+'%';
+ $('note').textContent=t.kind==='PCLatency'?'Averages use valid samples for the selected stage. A dash means no valid samples.':'Select a column heading to sort the table.';
+ draw();
+}
+function draw(){
+ const t=report.tables[current],size=Number($('size').value),pages=Math.max(1,Math.ceil(filtered.length/size));page=Math.min(page,pages-1);
+ let cols=[['rank','#'],['pc','PC'],['cost',totalLabel(t.unit)],['share','Share']];
+ if(t.kind==='PCLatency')cols.push(['average','Average cycles'],['valid','Valid samples']);
+ if($('details').checked)cols.push(...t.columns.map(k=>[k,k]));
+ const head=document.createElement('tr');for(const [key,title] of cols){const th=document.createElement('th');if(key==='pc')th.className='pc';const b=document.createElement('button');b.textContent=title+(sort===key?(descending?' ↓':' ↑'):'');b.title=title;th.setAttribute('aria-sort',sort===key?(descending?'descending':'ascending'):'none');b.onclick=()=>{descending=sort===key?!descending:key!=='pc';sort=key;page=0;update();};th.append(b);head.append(th);} $('head').replaceChildren(head);
+ const body=document.createDocumentFragment();for(const [position,item] of filtered.slice(page*size,(page+1)*size).entries()){
+  const row=item.row,tr=document.createElement('tr');for(const [key] of cols){const td=document.createElement('td');
+   if(key==='rank')td.textContent=String(page*size+position+1);
+   else if(key==='pc'){td.className='pc';td.textContent=row.key_pc||'—';}
+   else if(key==='cost'){td.className='cost';td.textContent=integer(row[metric]);}
+   else if(key==='share'){const div=document.createElement('div');div.className='share-cell';const track=document.createElement('div');track.className='track';const fill=document.createElement('div');fill.className='fill';fill.style.width=percent(row[metric])+'%';track.append(fill);const text=document.createElement('span');text.textContent=percent(row[metric]).toFixed(2)+'%';div.append(track,text);td.append(div);}
+   else if(key==='average'){const v=rowValue(row,key,item.index);td.textContent=v<0?'—':v.toFixed(3);}
+   else if(key==='valid')td.textContent=integer(row[sampleKey(metric)]||0);
+   else td.textContent=row[key];tr.append(td);
+  }body.append(tr);
+ }$('body').replaceChildren(body);$('empty').classList.toggle('hidden',filtered.length>0);
+ $('range').textContent=filtered.length?`${page*size+1}–${Math.min((page+1)*size,filtered.length)} of ${filtered.length.toLocaleString()}`:'0 rows';$('page').textContent=`${page+1} / ${pages}`;$('prev').disabled=page===0;$('next').disabled=page===pages-1;
+}
+$('run').textContent=report.prefix;
+for(const [i,t] of report.tables.entries()){const o=document.createElement('option');o.value=i;o.textContent=t.file;$('files').append(o);}
+for(const hart of [...new Set(report.tables.map(t=>t.hart))]){const o=document.createElement('option');o.value=hart;o.textContent=hart;$('harts').append(o);}
+$('hart-label').classList.toggle('hidden',$('harts').options.length<2);
+$('files').onchange=()=>activate(Number($('files').value));$('harts').onchange=()=>{const index=report.tables.findIndex(t=>t.hart===$('harts').value&&t.kind===report.tables[current].kind);activate(index<0?report.tables.findIndex(t=>t.hart===$('harts').value):index);};
+$('search').oninput=()=>{page=0;update();};$('metric').onchange=()=>{metric=$('metric').value;sort='cost';descending=true;page=0;update();};$('details').onchange=draw;$('size').onchange=()=>{page=0;draw();};$('prev').onclick=()=>{--page;draw();};$('next').onclick=()=>{++page;draw();};
+activate(0);
+</script>
+</html>

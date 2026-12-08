@@ -47,6 +47,7 @@ object ArgParser {
       |--enable-difftest
       |--full-basicdiff
       |--enable-log
+      |--with-chiselmap           include ChiselMap simulation instrumentation
       |--with-chiseldb
       |--with-rollingdb
       |--disable-perf
@@ -117,6 +118,10 @@ object ArgParser {
         case "--with-iommu" :: tail =>
           nextOption(config.alter((site, here, up) => {
             case EnableIommuKey => true
+          }), tail)
+        case "--with-chiselmap" :: tail =>
+          nextOption(config.alter((site, here, up) => {
+            case DebugOptionsKey => up(DebugOptionsKey).copy(EnableChiselMap = true)
           }), tail)
         case "--with-chiseldb" :: tail =>
           nextOption(config.alter((site, here, up) => {
