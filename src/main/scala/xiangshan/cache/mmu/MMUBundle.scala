@@ -605,11 +605,17 @@ class TlbExceptionBundle(implicit p: Parameters) extends TlbBundle {
   val instr = Output(Bool())
 }
 
+object PointerMasking {
+  def clearTag16(vaddr: UInt, pmTag16: Bool): UInt =
+    Mux(pmTag16, ZeroExt(vaddr(47, 0), vaddr.getWidth), vaddr)
+}
+
 class TlbResp(nDups: Int = 1)(implicit p: Parameters) extends TlbBundle {
   val paddr = Vec(nDups, Output(UInt(PAddrBits.W)))
   val gpaddr = Vec(nDups, Output(UInt(XLEN.W)))
   val fullva = Output(UInt(XLEN.W)) // Address reported for exceptions
   val triggerVa = Output(UInt(XLEN.W)) // Pointer-masked address for memory triggers
+  val pmTag16 = Output(Bool())
   val pbmt = Vec(nDups, Output(UInt(ptePbmtLen.W)))
   val miss = Output(Bool())
   val fastMiss = Output(Bool())
