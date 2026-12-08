@@ -19,9 +19,15 @@ import chisel3._
 import chisel3.util._
 import org.chipsalliance.cde.config.Parameters
 import utility.UIntToMask
+import utility.XSPerfAccumulate
+import utility.XSPerfSeqAccumulate
+import utility.XSPerfSeqRolling
 import xiangshan.Redirect
 import xiangshan.Resolve
+import xiangshan.frontend.BlameBpuSource
 import xiangshan.frontend.bpu.BpuPerfMeta
+import xiangshan.frontend.bpu.BpuPredictionSource
+import xiangshan.frontend.bpu.BranchAttribute
 import xiangshan.frontend.bpu.BranchInfo
 import xiangshan.frontend.bpu.HalfAlignHelper
 
@@ -34,7 +40,11 @@ class PerfQueue(implicit p: Parameters) extends FtqModule with HalfAlignHelper {
     }))
     val resolve         = Input(Vec(backendParams.BrhCnt, Valid(new Resolve)))
     val backendRedirect = Flipped(Valid(new Redirect))
-    val entries         = Output(Vec(FtqSize, new PerfMeta))
+    val commit          = Flipped(Valid(new FtqPtr))
+    val commitMetaValid = Input(Bool())
+    val trainReadPtr    = Input(new FtqPtr)
+    val trainMeta       = Output(new BpuPerfMeta)
+    val redirectMeta    = Output(new BpuPerfMeta)
   })
 
   // Next-state calculation within one cycle: registers -> prediction -> redirect -> resolve merge -> writeback.
@@ -172,5 +182,130 @@ class PerfQueue(implicit p: Parameters) extends FtqModule with HalfAlignHelper {
   entryPtr           := entryPtrAfterPrediction
   resolveAllowedMask := resolveAllowedMaskAfterRedirect
 
-  io.entries := entries
+  // Reads and commit statistics use registered state, not this cycle's pending updates.
+  io.trainMeta    := entries(io.trainReadPtr.value).bpuPerf
+  io.redirectMeta := entries(io.backendRedirect.bits.ftqIdx.value).bpuPerf
+  protected val commitPerfMeta = entries(io.commit.bits.value)
+
+  // Commit-time statistics, should be correct-path only.
+  XSPerfSeqAccumulate(
+    "commit_branch",
+    io.commit.valid,
+    Seq(
+      ("num", true.B, PopCount(commitPerfMeta.isCfi)),
+      ("mispredicts", true.B, commitPerfMeta.mispredict)
+    )
+  )
+
+  private def PerfNumCfiWithAttr(
+      perfMeta: PerfMeta,
+      withAttr: BranchAttribute => Bool
+  ): UInt =
+    PopCount(perfMeta.isCfi zip perfMeta.cfiAttr map { case (v, attr) => v && withAttr(attr) })
+
+  XSPerfSeqAccumulate(
+    "commit_branch_type",
+    io.commit.valid,
+    Seq(
+      ("conditional", true.B, PerfNumCfiWithAttr(commitPerfMeta, attr => attr.isConditional)),
+      ("direct", true.B, PerfNumCfiWithAttr(commitPerfMeta, attr => attr.isDirect)),
+      ("indirect", true.B, PerfNumCfiWithAttr(commitPerfMeta, attr => attr.isIndirect)),
+      (
+        "indirect_retcall",
+        true.B,
+        PerfNumCfiWithAttr(commitPerfMeta, attr => attr.isReturnAndCall && attr.isIndirect)
+      ),
+      ("call", true.B, PerfNumCfiWithAttr(commitPerfMeta, attr => attr.isCall)),
+      ("ret", true.B, PerfNumCfiWithAttr(commitPerfMeta, attr => attr.isReturn))
+    )
+  )
+
+  private val perf_commitHasMispredict = io.commit.valid && io.commitMetaValid && commitPerfMeta.mispredict
+  private val perf_commitHasMispredictConditional =
+    perf_commitHasMispredict && commitPerfMeta.mispredictBranchInfo.attribute.isConditional
+  private val perf_commitHasEarlierNonCfiRedirect =
+    perf_commitHasMispredict &&
+      commitPerfMeta.nonCfiInfo.hasRedirect &&
+      commitPerfMeta.nonCfiInfo.cfiPosition < commitPerfMeta.mispredictBranchInfo.cfiPosition
+  private val perf_commitHasBpuMispredict =
+    perf_commitHasMispredict && !perf_commitHasEarlierNonCfiRedirect
+  XSPerfSeqAccumulate(
+    "commit_branch_mispredicts_s1_mispred_s1_source",
+    perf_commitHasMispredict &&
+      !commitPerfMeta.bpuPerf.bpSource.s2Override && !commitPerfMeta.bpuPerf.bpSource.s3Override,
+    BpuPredictionSource.Stage1.getValidSeq(commitPerfMeta.bpuPerf.bpSource.s1Source)
+  )
+  XSPerfSeqAccumulate(
+    "commit_branch_mispredicts_s2_mispred_s2_source",
+    perf_commitHasMispredict &&
+      commitPerfMeta.bpuPerf.bpSource.s2Override && !commitPerfMeta.bpuPerf.bpSource.s3Override,
+    BpuPredictionSource.Stage2.getValidSeq(commitPerfMeta.bpuPerf.bpSource.s2Source)
+  )
+  XSPerfSeqAccumulate(
+    "commit_branch_mispredicts_s1_source",
+    perf_commitHasMispredict,
+    BpuPredictionSource.Stage1.getValidSeq(commitPerfMeta.bpuPerf.bpSource.s1Source)
+  )
+  XSPerfSeqAccumulate(
+    "commit_branch_mispredicts_s2_source",
+    perf_commitHasMispredict,
+    BpuPredictionSource.Stage2.getValidSeq(commitPerfMeta.bpuPerf.bpSource.s2Source)
+  )
+  XSPerfSeqAccumulate(
+    "commit_branch_mispredicts_s3_source",
+    perf_commitHasMispredict,
+    BpuPredictionSource.Stage3.getValidSeq(commitPerfMeta.bpuPerf.bpSource.s3Source)
+  )
+  XSPerfSeqAccumulate(
+    "commit_branch_mispredicts_reason",
+    perf_commitHasBpuMispredict,
+    BlameBpuSource.BlameType.getValidSeq(BlameBpuSource(
+      perf_commitHasMispredict,
+      commitPerfMeta.bpuPerf,
+      commitPerfMeta.mispredictBranchInfo
+    ))
+  )
+  XSPerfAccumulate(
+    "commit_branch_mispredicts_reason_non_cfi_redirect",
+    perf_commitHasEarlierNonCfiRedirect
+  )
+  XSPerfSeqAccumulate(
+    "commit_conditional_branch_mispredicts_reason",
+    perf_commitHasMispredictConditional,
+    BlameBpuSource.BlameType.getValidSeq(BlameBpuSource(
+      perf_commitHasMispredictConditional,
+      commitPerfMeta.bpuPerf,
+      commitPerfMeta.mispredictBranchInfo
+    ))
+  )
+
+  private val mispredictAttr = commitPerfMeta.mispredictBranchInfo.attribute
+  XSPerfSeqAccumulate(
+    "commit_branch_mispredicts_type",
+    perf_commitHasMispredict,
+    Seq(
+      ("conditional", mispredictAttr.isConditional),
+      ("direct", mispredictAttr.isDirect),
+      ("indirect", mispredictAttr.isIndirect),
+      ("indirect_retcall", mispredictAttr.isReturnAndCall && mispredictAttr.isIndirect),
+      ("call", mispredictAttr.isCall),
+      ("ret", mispredictAttr.isReturn)
+    )
+  )
+
+  XSPerfSeqRolling(
+    "rolling_commit_mispredict",
+    perf_commitHasMispredict,
+    Seq(
+      ("conditional", mispredictAttr.isConditional),
+      ("direct", mispredictAttr.isDirect),
+      ("indirect", mispredictAttr.isIndirect),
+      ("indirect_retcall", mispredictAttr.isReturnAndCall && mispredictAttr.isIndirect),
+      ("call", mispredictAttr.isCall),
+      ("ret", mispredictAttr.isReturn)
+    ),
+    10000,
+    clock,
+    reset
+  )
 }
