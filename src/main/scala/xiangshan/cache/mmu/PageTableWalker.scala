@@ -373,8 +373,11 @@ class PTW()(implicit p: Parameters) extends XSModule with HasPtwConst with HasPe
     req_s2xlate := io.req.bits.req_info.s2xlate
     when(io.req.bits.req_info.s2xlate === onlyStage2){
       full_gvpn_reg := io.req.bits.req_info.vpn
-      val onlys2_gpaddr = Cat(io.req.bits.req_info.vpn, 0.U(offLen.W)) // is 50 bits, don't need to check high bits when sv48x4 is enabled
-      val check_gpa_high_fail = Mux(io.req.bits.req_info.s2xlate === onlyStage2 && io.csr.hgatp.mode === Sv39x4, onlys2_gpaddr(onlys2_gpaddr.getWidth - 1, GPAddrBitsSv39x4) =/= 0.U, false.B)
+      val onlys2_gpaddr = Cat(io.req.bits.req_info.vpn, 0.U(offLen.W))
+      val check_gpa_high_fail = if (onlys2_gpaddr.getWidth > GPAddrBitsSv39x4) {
+        io.req.bits.req_info.s2xlate === onlyStage2 && io.csr.hgatp.mode === Sv39x4 &&
+          onlys2_gpaddr(onlys2_gpaddr.getWidth - 1, GPAddrBitsSv39x4) =/= 0.U
+      } else false.B
       need_last_s2xlate := false.B
       when(check_gpa_high_fail){
         mem_addr_update := true.B
