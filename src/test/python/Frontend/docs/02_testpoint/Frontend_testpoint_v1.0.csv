@@ -514,6 +514,10 @@ FTQ管理,,,,,,,,,,,,
 ,,,,locked 项在 S/U 态禁止取指,"CSR: 目标 PA 对应 PMP entry l=1,x=0; tlbCsr: priv_imode=S/U; PMA 允许",取指产生 IAF,,"covergroup frontend_atp_funcov_cg, coverpoint ATP_pmp_lock_mode_cp, bin locked_su_deny, bins hit (ATP-080)",HIT,,,ATP-PMP-PERM-006
 ,,,,未锁定项在 M 态旁路权限,"CSR: 目标 PA 对应 PMP entry l=0,x=0; tlbCsr: priv_imode=M; PMA 允许",取指无 fault，输出对应指令,,"covergroup frontend_atp_funcov_cg, coverpoint ATP_pmp_lock_mode_cp, bin unlocked_m_bypass, bins hit (ATP-081)",HIT,,,ATP-PMP-PERM-007
 ,,,,locked 项重写无效,"CSR: 先写目标 entry l=1,x=0，再尝试重写为 x=1; fetch: 访问目标 PA",取指产生 IAF,,,UNMAPPED,,,ATP-PMP-PERM-008
+,,,debug地址访问,,,,,,,,,
+,,,,非debug态禁止debug地址区间取指,tlbCsr.priv.debug=0，目标物理地址位于配置的debugStart至debugEnd区间，覆盖首个及末个合法半字地址；普通PMP/PMA配置允许执行，分别覆盖S/U态及M态未锁定PMP旁路条件；无翻译或总线错误。边界地址放置合法RVC，指令本身不跨越debug区间边界。,Frontend PMP/PMA最终取指检查产生IAF，不交付目标地址的正常指令；M态普通PMP旁路不能绕过debug区间限制；异常PC属于当前取指事务。,tlbCsr.priv.debug/imode、配置debugStart/debugEnd、Frontend PMP/PMA req.addr/resp权限与异常、toIBuffer及cfVec PC/exceptionVec。,,UNMAPPED,,,ATP-PMP-PERM-009
+,,,,debug态满足执行权限时允许debug地址区间取指,tlbCsr.priv.debug=1，目标物理地址位于配置的debug区间并覆盖首尾合法半字；PMP/PMA及翻译均允许执行，返回合法指令且无总线错误。边界地址放置合法RVC，指令本身不跨越debug区间边界。,debug地址限制不额外产生IAF；对应指令正常交付，PC及编码属于请求事务；debug态许可不替代其他翻译和执行权限检查。,tlbCsr.priv.debug/imode、配置debugStart/debugEnd、Frontend PMP/PMA取指请求和权限响应、toIBuffer及cfVec PC/指令/异常。,,UNMAPPED,,,ATP-PMP-PERM-010
+,,,,debug区间外紧邻地址仍按普通PMP/PMA执行权限处理,目标物理地址分别取debugStart前一个合法半字、debugEnd后第一个合法半字；debug分别为0和1；设置普通PMP/PMA最终执行权限允许与禁止两种配置，无翻译或总线错误。边界地址放置合法RVC，指令本身不跨越debug区间边界。,允许配置下正常交付，禁止配置下产生IAF；debug区间边界不误扩展到相邻地址，debug值不改变区间外按普通权限得到的结果。,配置debugStart/debugEnd、目标物理地址、tlbCsr.priv.debug/imode、PMP/PMA执行权限、toIBuffer及cfVec PC/指令/异常。,,UNMAPPED,,,ATP-PMP-PERM-011
 ,,地址匹配,,,,,,,,,,ATP-PMP-MATCH
 ,,,TOR,,,,,,,,,
 ,,,,命中下边界,"CSR: 前一 entry addr=lower，当前 entry addr=upper 且 a=TOR,x=1; fetch: PA=lowe",命中当前 TOR entry,,"covergroup frontend_atp_funcov_cg, coverpoint ATP_tor_boundary_cp, bin lower, bins hit (ATP-082)",HIT,,,ATP-PMP-MATCH-001
