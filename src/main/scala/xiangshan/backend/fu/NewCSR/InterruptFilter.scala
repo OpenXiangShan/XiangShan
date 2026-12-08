@@ -37,7 +37,6 @@ class InterruptFilter extends Module {
   val miprios = io.in.miprios
   val hsiprios = io.in.hsiprios
   val hviprios = Cat(hviprio2.asUInt, hviprio1.asUInt)
-  val platformValid = io.in.platform.meip || io.in.platform.seip
   val mvienSEIE = io.in.mvienSEIE
   val mvipSEIP = io.in.mvipSEIP
   val midelegSEI = io.in.mideleg.SEI.asBool
@@ -71,7 +70,7 @@ class InterruptFilter extends Module {
     when (mtopigather(defaultPrio)) {
       iprio.enable := true.B
       when (defaultPrio.U === InterruptNO.MEI.U) {
-        iprio.isZero := platformValid
+        iprio.isZero := io.in.platform.meip
         val mtopeiGreaterThan255 = mtopei.IPRIO.asUInt(10, 8).orR
         iprio.greaterThan255 := mtopeiGreaterThan255
         iprio.prioNum := mtopei.IPRIO.asUInt(7, 0)
@@ -93,7 +92,7 @@ class InterruptFilter extends Module {
     when (hstopigather(defaultPrio)) {
       iprio.enable := true.B
       when (defaultPrio.U === InterruptNO.SEI.U) {
-        iprio.isZero := platformValid
+        iprio.isZero := io.in.platform.seip
         val stopeiGreaterThan255 = stopei.IPRIO.asUInt(10, 8).orR
         iprio.greaterThan255 := (injectSEI && !SEIfromEIC) || stopeiGreaterThan255
         iprio.prioNum := stopei.IPRIO.asUInt(7, 0)
