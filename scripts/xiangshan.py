@@ -593,6 +593,14 @@ class XiangShan(object):
         tests = map(lambda x: os.path.join(base_dir, x), workloads)
         return tests
 
+    def __get_ci_cfi(self, name=None):
+        base_dir = "/nfs/home/share/ci-workloads/cfi/testcase"
+        workloads = sorted(path.name for path in pathlib.Path(base_dir).glob("*.bin"))
+        if not workloads:
+            raise FileNotFoundError(f"no CFI test binaries found in {base_dir}")
+        cfi_tests = map(lambda x: os.path.join(base_dir, x), workloads)
+        return cfi_tests
+
     def __am_apps_path(self, bench):
         base_dir = '/nfs/home/share/ci-workloads/nexus-am-workloads/apps'
         filename = f"{bench}-riscv64-xs.bin"
@@ -663,6 +671,7 @@ class XiangShan(object):
             "f16_test": self.__get_ci_F16test,
             "iopmp-test": self.__get_ci_iopmptest,
             "frontend-misc-test": self.__get_ci_frontend_misc_test,
+            "cfi": self.__get_ci_cfi,
         }
         for target in all_tests.get(test, self.__get_ci_workloads)(test):
             print(target)

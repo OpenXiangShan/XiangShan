@@ -14,8 +14,7 @@ env:
   AM_HOME: /nfs/home/share/ci-workloads/nexus-am
   PERF_HOME: /nfs/home/ci-runner/emu-misc/${{ github.run_number }}
   GCPT_RESTORE_BIN: /nfs/home/share/ci-workloads/fix-gcpt/gcpt.bin
-  ZICFISS_TESTCASE_DIR: /nfs/home/liuhaoyuan/Documents/XiangShan-CFI/ci-corpus/testcase
-  ZICFISS_NEMU_SO: /nfs/home/liuhaoyuan/Documents/XiangShan-CFI/toolchains/nemu-rtl-compat/riscv64-nemu-interpreter-cfi-1408-so
+  ZICFISS_NEMU_SO: /nfs/home/share/ci-workloads/cfi/toolchains/riscv64-nemu-interpreter-cfi-1408-so
 
 jobs:
   changes:
@@ -344,82 +343,22 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-
-          test -r "${ZICFISS_TESTCASE_DIR}"
           test -r "${ZICFISS_NEMU_SO}"
-
-          groups=(
-            sse-enable-and-state
-            push-pop-basic
-            popcheck-and-retry
-            memory-faults
-            page-protection
-            atomic-swap
-            compressed-push-pop
-            call-flow
-            exception-priority
-          )
-
-          total_passed=0
-          total_failed=0
-          : > "${PERF_HOME}/results.tsv"
-
-          for group in "${groups[@]}"; do
-            group_dir="${PERF_HOME}/${group}"
-            mkdir -p "${group_dir}"
-            mapfile -t tests < <(
-              find "${ZICFISS_TESTCASE_DIR}" -maxdepth 1 -type f \
-                -name "${group}_*.bin" | sort
-            )
-
-            if (( ${#tests[@]} == 0 )); then
-              echo "No Zicfiss tests found for ${group}" >&2
-              total_failed=$((total_failed + 1))
-              continue
-            fi
-
-            for bin in "${tests[@]}"; do
-              case_name=$(basename "${bin}" .bin)
-              echo "::group::${case_name}"
-              if python3 "${GITHUB_WORKSPACE}/scripts/xiangshan.py" \
-                   --wave-dump "${PERF_HOME}" \
-                   --numa --threads 8 \
-                   --timeout 300 \
-                   --max-instr 5000000 \
-                   --diff "${ZICFISS_NEMU_SO}" \
-                   "${bin}" \
-                   >"${group_dir}/${case_name}.stdout.log" \
-                   2>"${group_dir}/${case_name}.stderr.log"; then
-                echo "PASS ${case_name}"
-                printf '%s\t%s\tPASS\n' "${group}" "${case_name}" >> "${PERF_HOME}/results.tsv"
-                total_passed=$((total_passed + 1))
-              else
-                echo "FAIL ${case_name}"
-                tail -n 80 "${group_dir}/${case_name}.stderr.log" || true
-                printf '%s\t%s\tFAIL\n' "${group}" "${case_name}" >> "${PERF_HOME}/results.tsv"
-                total_failed=$((total_failed + 1))
-              fi
-              echo "::endgroup::"
-            done
-          done
-
-          {
-            echo "## EMU - Zicfiss summary"
-            echo "| Result | Count |"
-            echo "| --- | ---: |"
-            echo "| PASS | ${total_passed} |"
-            echo "| FAIL | ${total_failed} |"
-          } >> "${GITHUB_STEP_SUMMARY}"
-
-          (( total_failed == 0 ))
+          python3 "${GITHUB_WORKSPACE}/scripts/xiangshan.py" \
+            --wave-dump "${PERF_HOME}" \
+            --numa --threads 8 \
+            --timeout 300 \
+            --max-instr 5000000 \
+            --diff "${ZICFISS_NEMU_SO}" \
+            --ci cfi \
+            2>"${PERF_HOME}/zicfiss.stderr.log" | tee "${PERF_HOME}/zicfiss.stdout.log"
       - name: Upload Zicfiss logs
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: zicfiss-logs
           path: |
-            ${{ env.PERF_HOME }}/results.tsv
-            ${{ env.PERF_HOME }}/*/*.log
+            ${{ env.PERF_HOME }}/zicfiss.*.log
           if-no-files-found: warn
 
   # SIMV basics test
