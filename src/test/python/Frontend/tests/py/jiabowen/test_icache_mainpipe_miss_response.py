@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from collections import deque
 from types import SimpleNamespace
 from typing import Callable, Sequence
 
@@ -193,6 +194,127 @@ def _register_mainpipe_observer(env) -> list[dict]:
         samples.append(_sample_mainpipe(active_env, cycle))
 
     env.register_cycle_observer(observe)
+    return samples
+
+
+_REFILL_MISS = "Frontend_top.Frontend.inner_icache.missUnit."
+_REFILL_PHASE_PROBES = {
+    "beat_count": _REFILL_MISS + "readBeatCnt",
+    "captured_source": _REFILL_MISS + "idNext",
+    "last_fire_next": _REFILL_MISS + "lastFireNext",
+    **{f"data_{beat}": _REFILL_MISS + f"respDataReg_{beat}" for beat in range(2)},
+}
+_REFILL_OWNER_FIELDS = ("valid", "issue", "blkPAddr")
+
+
+class _RefillCapture:
+    """Bind two consumed D beats to one issued MSHR and one response edge."""
+
+    def __init__(self):
+        self.pending = None
+        self.generation = 0
+
+    def accept(self, drive, capture):
+        expected_beat = 0 if self.pending is None else 1
+        assert capture["beat"] == drive["beat_idx"] == expected_beat, (drive, capture)
+        assert capture["last_fire_next"] == expected_beat, (drive, capture)
+        assert drive["source"] == capture["source"], (drive, capture)
+        assert capture["valid"] == capture["issue"] == 1, capture
+        assert drive["address"] == capture["blkPAddr"] << 6, (drive, capture)
+        assert drive["data"] == capture["data"], (drive, capture)
+        owner = (capture["source"], capture["blkPAddr"])
+        if expected_beat == 0:
+            self.generation += 1
+            self.pending = (owner, drive["cycle"], capture["cycle"])
+            return None
+        first_owner, first_drive, first_capture = self.pending
+        assert owner == first_owner and first_capture < capture["cycle"], (self.pending, capture)
+        assert first_drive < drive["cycle"], (self.pending, drive)
+        self.pending = None
+        return {
+            "generation": self.generation,
+            "source": owner[0],
+            "block": owner[1],
+            "drive_cycles": (first_drive, drive["cycle"]),
+            "capture_cycles": (first_capture, capture["cycle"]),
+        }
+
+
+def _completed_response(sample, completion, address):
+    if completion is None or sample["miss_resp_valid"] == 0:
+        return False
+    assert sample["miss_resp_valid"] == sample["last_fire_next"] == 1, sample
+    assert sample["cycle"] == completion["capture_cycles"][-1], (sample, completion)
+    assert (sample["miss_resp_source"], sample["miss_resp_block_addr"]) == (
+        completion["source"], completion["block"],
+    ), (sample, completion)
+    return completion["block"] == address >> 6
+
+
+def _observe_refill(env):
+    samples = []
+    drives = deque()
+    capture = _RefillCapture()
+    previous_count = 0
+    record_index = len(env.icache_agent.response_records)
+    completion = None
+
+    def after_edge_before_drive(cycle, active):
+        nonlocal previous_count, record_index, completion
+        completion = None
+        if active.clock_reset.reset.value:
+            previous_count = 0
+            drives.clear()
+            capture.pending = None
+            record_index = len(active.icache_agent.response_records)
+            return
+        # A change of MissUnit's beat counter proves grantDataFire was consumed
+        # by this rising edge. The raw input seen during a callback can already
+        # belong to another phase. The final capture also sets lastFireNext.
+        count = _require_read(active, (_REFILL_PHASE_PROBES["beat_count"],))
+        last = _require_read(active, (_REFILL_PHASE_PROBES["last_fire_next"],))
+        assert count in (0, 1) and last == int(previous_count == 1 and count == 0)
+        if count != previous_count:
+            assert drives, {"cycle": cycle, "reason": "D capture without a recorded drive"}
+            source = _require_read(active, (_REFILL_PHASE_PROBES["captured_source"],))
+            owner_prefix = _REFILL_MISS + f"allMshr_{source}."
+            completion = capture.accept(drives.popleft(), {
+                "cycle": int(cycle), "source": source, "beat": previous_count,
+                "last_fire_next": last,
+                "data": _require_read(active, (_REFILL_PHASE_PROBES[f"data_{previous_count}"],)),
+                **{field: _require_read(active, (owner_prefix + field,)) for field in _REFILL_OWNER_FIELDS},
+            })
+        previous_count = count
+
+    def after_drive(cycle, active):
+        nonlocal record_index
+        records = active.icache_agent.response_records
+        if record_index < len(records):
+            assert record_index + 1 == len(records)
+            record = records[record_index]
+            interface = active.icache_if
+            assert record["cycle"] == cycle
+            assert int(interface.d_valid.value) == int(interface.d_bits_opcode.value) == 1
+            assert tuple(int(getattr(interface, f"d_bits_{field}").value)
+                         for field in ("source", "corrupt", "denied")) == (
+                record["source"], record["corrupt"], record["denied"],
+            )
+            drives.append({**record, "data": int(interface.d_bits_data.value)})
+            record_index += 1
+        sample = _sample_mainpipe(active, cycle)
+        if not active.clock_reset.reset.value:
+            assert not sample["miss_resp_valid"] or completion is not None, sample
+            if completion is not None:
+                active.logger.info("refill phases: completion=%s registered=%s", completion, {
+                    key: sample[key] for key in (
+                        "cycle", "last_fire_next", "miss_resp_valid", "miss_resp_source",
+                        "miss_resp_block_addr", "miss_resp_corrupt", "miss_resp_denied",
+                    )
+                })
+        samples.append({**sample, "refill_completion": completion})
+
+    env.register_pre_drive_cycle_observer(after_edge_before_drive)
+    env.register_cycle_observer(after_drive)
     return samples
 
 
@@ -430,14 +552,9 @@ def _registered_responses_for_line(
     ]
 
 
-def _find_registered_refill(
-    samples: Sequence[dict], response_records: Sequence[dict], addr: int,
-) -> tuple[int, int]:
-    completions = {
-        sample["cycle"] for sample in _registered_responses_for_line(samples, response_records, addr)
-    }
+def _find_registered_refill(samples: Sequence[dict], addr: int) -> tuple[int, int]:
     for position, sample in enumerate(samples):
-        if sample["cycle"] not in completions:
+        if not _completed_response(sample, sample["refill_completion"], addr):
             continue
         for index in range(4):
             if sample[f"mshr_valid_{index}"] == 1:
@@ -674,7 +791,8 @@ def test_icache_agent_a_ready_override_applies_backpressure() -> None:
 
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_icache_refill_response_registers_one_cycle_before_mainpipe_delivery(env) -> None:
-    samples = _initialize_cacheable_stream(env, _BASE, latency=16)
+    samples = _observe_refill(env)
+    _initialize_cacheable_stream(env, _BASE, latency=16, samples=samples)
     assert _run_until(
         env,
         lambda: any(
@@ -687,7 +805,7 @@ def test_icache_refill_response_registers_one_cycle_before_mainpipe_delivery(env
     env.step(2)
 
     target_records = _target_response_records(env, _BASE)
-    position, refill_index = _find_registered_refill(samples, target_records, _BASE)
+    position, refill_index = _find_registered_refill(samples, _BASE)
     assert position > 0
     response = samples[position]
     previous = samples[position - 1]
@@ -938,7 +1056,7 @@ def test_icache_trained_two_fetch_asymmetric_line_refill(
 )
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_icache_refill_fault_reaches_ifu_exception(env, fault, expected_exception) -> None:
-    samples = _register_mainpipe_observer(env)
+    samples = _observe_refill(env)
     env.icache_agent.inject_response_fault_at(_BASE, **fault)
     _initialize_cacheable_stream(env, _BASE, latency=12, samples=samples)
 
@@ -962,10 +1080,9 @@ def test_icache_refill_fault_reaches_ifu_exception(env, fault, expected_exceptio
 
     fault_responses = [
         sample
-        for sample in _registered_responses_for_line(
-            samples, _target_response_records(env, _BASE), _BASE
-        )
-        if sample["miss_resp_corrupt"] == 1
+        for sample in samples
+        if _completed_response(sample, sample["refill_completion"], _BASE)
+        and sample["miss_resp_corrupt"] == 1
         and sample["miss_resp_denied"] == (1 if fault.get("denied") else 0)
     ]
     assert fault_responses
