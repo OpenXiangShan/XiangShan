@@ -38,13 +38,19 @@ class MainBtb(implicit p: Parameters) extends BasePredictor with HasMainBtbParam
 
     // final s3_takenMask (mbtb + tage + sc), used to touch replacer accurately
     val s3_takenMask: Vec[Bool] = Input(Vec(NumBtbResultEntries, Bool()))
+
+    // Runtime DSE configuration selected by Constantin.
+    val constantinConfig: MainBtbConstantinConfig = Input(new MainBtbConstantinConfig())
   }
 
   val io: MainBtbIO = IO(new MainBtbIO)
 
   // print params
   println(f"MainBtb:")
-  println(f"  Size(set, way, align, internal): $NumSets * $NumWay * $NumAlignBanks * $NumInternalBanks = $NumEntries")
+  println(
+    f"  Size(set, way, align, internal): $NumSets * $NumWay * $NumAlignBanks * $NumInternalBanks = " +
+      f"$MaxNumEntries (active: $DefaultNumSetsLog2..$MaxNumSetsLog2 log2 sets)"
+  )
   println(f"  Address fields:")
   addrFields.show(indent = 4)
 
@@ -56,9 +62,12 @@ class MainBtb(implicit p: Parameters) extends BasePredictor with HasMainBtbParam
   io.trainReady := true.B
 
   alignBanks.foreach { b =>
-    b.io.stageCtrl := io.stageCtrl
-    b.io.enable    := io.enable
+    b.io.stageCtrl        := io.stageCtrl
+    b.io.enable           := io.enable
+    b.io.constantinConfig := io.constantinConfig
   }
+
+  checkActiveConfig(io.constantinConfig, io.stageCtrl.s0_fire && io.enable)
 
   /* *** s0 ***
    * calculate per-bank startPc and posHigherBits

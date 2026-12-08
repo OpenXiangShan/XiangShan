@@ -32,6 +32,13 @@ object TakenCounter extends SaturateCounterFactory {
     p(XSCoreParamsKey).frontendParameters.bpuParameters.mbtbParameters.TakenCntWidth
 }
 
+class MainBtbConstantinConfig(implicit p: Parameters) extends MainBtbBundle {
+  // Active set count, selected at runtime by Constantin. SRAMs are sized to MaxNumSets.
+  val numSetsLog2: UInt = UInt(ActiveNumSetsLog2Width.W)
+  // Active tag width, selected at runtime by Constantin. Entries are stored at MaxTagWidth.
+  val tagWidth: UInt = UInt(ActiveTagWidthWidth.W)
+}
+
 class MainBtbEntry(implicit p: Parameters) extends MainBtbBundle {
   // whether the entry is valid
   def valid: Bool = !attribute.isNone

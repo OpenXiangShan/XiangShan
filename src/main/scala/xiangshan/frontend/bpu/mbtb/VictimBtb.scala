@@ -67,11 +67,13 @@ class VictimBtb(implicit p: Parameters) extends MainBtbModule with Helpers {
       val req:     Valid[Req]          = Flipped(Valid(new Req))
     }
 
-    val enable:              Bool      = Input(Bool())
-    val stageCtrl:           StageCtrl = Input(new StageCtrl)
-    val s2_mainBtbHitMask:   Vec[Bool] = Input(Vec(NumWay, Bool()))
-    val s2_mainBtbPositions: Vec[UInt] = Input(Vec(NumWay, UInt(CfiAlignedPositionWidth.W)))
-    val s3_vbtbTaken:        Bool      = Input(Bool())
+    val enable:    Bool      = Input(Bool())
+    val stageCtrl: StageCtrl = Input(new StageCtrl)
+    // Runtime DSE configuration selected by Constantin.
+    val constantinConfig:    MainBtbConstantinConfig = Input(new MainBtbConstantinConfig())
+    val s2_mainBtbHitMask:   Vec[Bool]               = Input(Vec(NumWay, Bool()))
+    val s2_mainBtbPositions: Vec[UInt]               = Input(Vec(NumWay, UInt(CfiAlignedPositionWidth.W)))
+    val s3_vbtbTaken:        Bool                    = Input(Bool())
 
     val read:       Read       = new Read
     val snapshot:   Snapshot   = new Snapshot
@@ -89,7 +91,13 @@ class VictimBtb(implicit p: Parameters) extends MainBtbModule with Helpers {
   private val replacer = Module(new VictimBtbReplacer)
   replacer.io.valids := VecInit(entries.map(_.entry.valid))
 
-  private val s1_readRawHitMask    = getVictimBtbRawHitMask(entries, read.req.startPc)
+  private val s1_readRawHitMask =
+    getVictimBtbRawHitMask(
+      entries,
+      read.req.startPc,
+      io.constantinConfig.numSetsLog2,
+      io.constantinConfig.tagWidth
+    )
   private val s1_readAlignedOffset = getAlignedInstOffset(read.req.startPc)
   private val s1_hitMask = VecInit((s1_readRawHitMask zip entries).map { case (rawHit, e) =>
     rawHit && e.entry.position >= s1_readAlignedOffset && !read.req.crossPage

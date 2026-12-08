@@ -77,6 +77,9 @@ class MainBtbAlignBank(
     val sramResetDone: Bool      = Output(Bool())
     val stageCtrl:     StageCtrl = Input(new StageCtrl)
 
+    // Runtime DSE configuration selected by Constantin.
+    val constantinConfig: MainBtbConstantinConfig = Input(new MainBtbConstantinConfig())
+
     val read:  Read                  = new Read
     val write: Write                 = new Write
     val trace: MainBtbAlignBankTrace = Output(new MainBtbAlignBankTrace)
@@ -94,6 +97,11 @@ class MainBtbAlignBank(
   private val r = io.read
   private val w = io.write
 
+  // Active set count selected by Constantin, used to mask every set index.
+  private val numSetsLog2 = io.constantinConfig.numSetsLog2
+  // Active tag width selected by Constantin, used to mask every tag.
+  private val tagWidth = io.constantinConfig.tagWidth
+
   private val internalBanks = Seq.tabulate(NumInternalBanks) { bankIdx =>
     Module(new MainBtbInternalBank(alignIdx, bankIdx))
   }
@@ -106,9 +114,10 @@ class MainBtbAlignBank(
   private val vbtbEntries   = victimBtb.io.trainEntry.entries
   private val vbtbValidMask = VecInit(vbtbEntries.map(_.entry.valid))
 
-  victimBtb.io.enable       := io.enable
-  victimBtb.io.stageCtrl    := io.stageCtrl
-  victimBtb.io.s3_vbtbTaken := io.s3_vbtbTaken
+  victimBtb.io.enable           := io.enable
+  victimBtb.io.stageCtrl        := io.stageCtrl
+  victimBtb.io.s3_vbtbTaken     := io.s3_vbtbTaken
+  victimBtb.io.constantinConfig := io.constantinConfig
 
   io.sramResetDone := internalBanks.map(_.io.sramResetDone).reduce(_ && _)
 
@@ -119,7 +128,7 @@ class MainBtbAlignBank(
   private val s0_startPc          = r.req.startPc
   private val s0_posHigherBits    = r.req.posHigherBits
   private val s0_crossPage        = r.req.crossPage
-  private val s0_setIdx           = getSetIndex(s0_startPc)
+  private val s0_setIdx           = getSetIndex(s0_startPc, numSetsLog2)
   private val s0_internalBankIdx  = getInternalBankIndex(s0_startPc)
   private val s0_internalBankMask = UIntToOH(s0_internalBankIdx, NumInternalBanks)
   private val s0_alignBankIdx     = getAlignBankIndex(s0_startPc)
@@ -144,7 +153,7 @@ class MainBtbAlignBank(
   private val s1_posHigherBits     = RegEnable(s0_posHigherBits, s0_fire)
   private val s1_crossPage         = RegEnable(s0_crossPage, s0_fire)
   private val s1_internalBankMask  = RegEnable(s0_internalBankMask, s0_fire)
-  private val s1_tag               = getTag(s1_startPc)
+  private val s1_tag               = getTag(s1_startPc, numSetsLog2, tagWidth)
   private val s1_alignedInstOffset = getAlignedInstOffset(s1_startPc)
 
   private val s1_rawEntries = Mux1H(
@@ -207,7 +216,7 @@ class MainBtbAlignBank(
   private val s2_vbtbMeta       = victimBtb.io.read.resp.s2_meta
   private val s2_vbtbSelected   = s2_vbtbMeta.rawHit
 
-  private val s2_setIdx = getSetIndex(s2_startPc)
+  private val s2_setIdx = getSetIndex(s2_startPc, numSetsLog2)
 
   // send resp
   private val s2_gatedPredictions = VecInit((s2_predictions :+ s2_vbtbPrediction).map { prediction =>
@@ -238,7 +247,7 @@ class MainBtbAlignBank(
   private val t0_fire    = io.stageCtrl.t0_fire && io.enable
   private val t0_startPc = io.t0_startPc
 
-  replacer.io.train.t0_setIdx := getReplacerSetIndex(t0_startPc)
+  replacer.io.train.t0_setIdx := getReplacerSetIndex(t0_startPc, numSetsLog2)
   replacer.io.train.t0_fire   := t0_fire
 
   private val t0_victimMask = replacer.io.train.t0_victim
@@ -254,7 +263,7 @@ class MainBtbAlignBank(
   private val t1_vbtbMeta         = w.req.bits.meta.last
   private val t1_posHigherBits    = w.req.bits.posHigherBits
   private val t1_mispredictInfo   = w.req.bits.mispredictInfo
-  private val t1_setIdx           = getSetIndex(t1_startPc)
+  private val t1_setIdx           = getSetIndex(t1_startPc, numSetsLog2)
   private val t1_internalBankIdx  = getInternalBankIndex(t1_startPc)
   private val t1_internalBankMask = UIntToOH(t1_internalBankIdx, NumInternalBanks)
   private val t1_alignBankIdx     = getAlignBankIndex(t1_startPc)
@@ -265,7 +274,7 @@ class MainBtbAlignBank(
   private val t1_hitMask = PriorityEncoderOH(VecInit(t1_meta.map(_.hit(t1_mispredictInfo.bits))).asUInt)
   private val t1_hit     = t1_hitMask.orR
 
-  private val t1_vbtbRawHitMask = getVictimBtbRawHitMask(vbtbEntries, t1_startPc)
+  private val t1_vbtbRawHitMask = getVictimBtbRawHitMask(vbtbEntries, t1_startPc, numSetsLog2, tagWidth)
   private val t1_vbtbHitMask = VecInit((t1_vbtbRawHitMask zip vbtbEntries).map { case (rawHit, e) =>
     rawHit && Cat(t1_posHigherBits, e.entry.position) === t1_mispredictInfo.bits.cfiPosition
   }).asUInt
@@ -304,7 +313,7 @@ class MainBtbAlignBank(
   private val t1_entryWayMask = Mux(t1_hit, t1_hitMask, t1_victimMask)
 
   private val t1_entry = Wire(new MainBtbEntry)
-  t1_entry.tag             := getTag(t1_startPc)
+  t1_entry.tag             := getTag(t1_startPc, numSetsLog2, tagWidth)
   t1_entry.attribute       := t1_mispredictInfo.bits.attribute
   t1_entry.position        := t1_mispredictInfo.bits.cfiPosition
   t1_entry.targetLowerBits := getTargetLowerBits(t1_mispredictInfo.bits.target)
@@ -351,7 +360,7 @@ class MainBtbAlignBank(
   })
   private val t1_actualTakenOH = PriorityEncoderOH(t1_actualTakenMask.asUInt)
 
-  private val t1_replacerSetIdx = getReplacerSetIndex(t1_startPc)
+  private val t1_replacerSetIdx = getReplacerSetIndex(t1_startPc, numSetsLog2)
   // update replacer -- Allocation touch and training touch are co-timed and share the same replacer interface.
   replacer.io.train.t1_touch.valid        := t1_fire && (t1_entryNeedWrite || t1_actualTakenMask.reduce(_ || _))
   replacer.io.train.t1_touch.bits.setIdx  := t1_replacerSetIdx
