@@ -419,8 +419,8 @@ class NewCSR(implicit val p: Parameters) extends Module
   intrMod.io.in.debugMode := debugMode
   intrMod.io.in.debugIntr := debugIntr
   intrMod.io.in.dcsr      := dcsr.regOut
-  intrMod.io.in.platform.meip := platformIRP.MEIP
-  intrMod.io.in.platform.seip := platformIRP.SEIP
+  intrMod.io.in.platform.meip := fromAIA.meipPlatSel && platformIRP.MEIP
+  intrMod.io.in.platform.seip := fromAIA.seipPlatSel && platformIRP.SEIP
   intrMod.io.in.fromAIA.meip := fromAIA.meip
   intrMod.io.in.fromAIA.seip := fromAIA.seip
   intrMod.io.in.fromAIA.noticePending := fromAIA.noticePending
@@ -724,6 +724,8 @@ class NewCSR(implicit val p: Parameters) extends Module
         m.aiaToCSR.stopei  := fromAIA.stopei
         m.aiaToCSR.vstopei := fromAIA.vstopei
         m.aiaToCSR.noticePending := fromAIA.noticePending
+        m.aiaToCSR.meipPlatSel := fromAIA.meipPlatSel
+        m.aiaToCSR.seipPlatSel := fromAIA.seipPlatSel
       case _ =>
     }
     mod match {
@@ -1874,21 +1876,23 @@ class NewCSR(implicit val p: Parameters) extends Module
     val vstipReg = RegNext(sstcIRGen.o.VSTIP, false.B)
     val aiaMeipReg = RegNext(fromAIA.meip, false.B)
     val aiaSeipReg = RegNext(fromAIA.seip, false.B)
+    val meipPlatSelReg = RegNext(fromAIA.meipPlatSel, false.B)
+    val seipPlatSelReg = RegNext(fromAIA.seipPlatSel, false.B)
     val lcofiReqReg = RegNext(lcofiReq, false.B)
 
-    val platformIRPMeipChange = !platformIRP.MEIP && meipReg || platformIRP.MEIP && !meipReg
-    val platformIRPMtipChange = !platformIRP.MTIP && mtipReg || platformIRP.MTIP && !mtipReg
-    val platformIRPMsipChange = !platformIRP.MSIP && msipReg || platformIRP.MSIP && !msipReg
-    val platformIRPSeipChange = !platformIRP.SEIP && seipReg || platformIRP.SEIP && !seipReg
-    val platformIRPStipChange = !sstcIRGen.o.STIP && stipReg || sstcIRGen.o.STIP && !stipReg
-    val platformIRPVseipChange = !platformIRP.VSEIP &&  vseipReg ||
-                                  platformIRP.VSEIP && !vseipReg ||
-                                 !hgeip.rdata.asUInt(hstatus.regOut.VGEIN.asUInt) &&  hgeipVgeinReg ||
-                                  hgeip.rdata.asUInt(hstatus.regOut.VGEIN.asUInt) && !hgeipVgeinReg
-    val platformIRPVstipChange = !sstcIRGen.o.VSTIP && vstipReg || sstcIRGen.o.VSTIP && !vstipReg
-    val fromAIAMeipChange = !fromAIA.meip && aiaMeipReg || fromAIA.meip && !aiaMeipReg
-    val fromAIASeipChange = !fromAIA.seip && aiaSeipReg || fromAIA.seip && !aiaSeipReg
-    val lcofiReqChange = !lcofiReq && lcofiReqReg || lcofiReq && !lcofiReqReg
+    val platformIRPMeipChange = platformIRP.MEIP ^ meipReg
+    val platformIRPMtipChange = platformIRP.MTIP ^ mtipReg
+    val platformIRPMsipChange = platformIRP.MSIP ^ msipReg
+    val platformIRPSeipChange = platformIRP.SEIP ^ seipReg
+    val platformIRPStipChange = sstcIRGen.o.STIP ^ stipReg
+    val platformIRPVseipChange = platformIRP.VSEIP ^  vseipReg ||
+                                  hgeip.rdata.asUInt(hstatus.regOut.VGEIN.asUInt) ^  hgeipVgeinReg
+    val platformIRPVstipChange = sstcIRGen.o.VSTIP ^ vstipReg
+    val fromAIAMeipChange = fromAIA.meip ^ aiaMeipReg
+    val fromAIASeipChange = fromAIA.seip ^ aiaSeipReg
+    val meipPlatSelChange = fromAIA.meipPlatSel ^ meipPlatSelReg
+    val seipPlatSelChange = fromAIA.seipPlatSel ^ seipPlatSelReg
+    val lcofiReqChange = lcofiReq ^ lcofiReqReg
 
     val diffNonRegInterruptPendingEvent = DifftestModule(new DiffNonRegInterruptPendingEvent)
     diffNonRegInterruptPendingEvent.coreid           := hartId
@@ -1896,6 +1900,7 @@ class NewCSR(implicit val p: Parameters) extends Module
                                                         platformIRPSeipChange || platformIRPStipChange ||
                                                         platformIRPVseipChange || platformIRPVstipChange ||
                                                         fromAIAMeipChange || fromAIASeipChange ||
+                                                        meipPlatSelChange || seipPlatSelChange ||
                                                         lcofiReqChange || RegNext(reset.asBool)) & !reset.asBool
     diffNonRegInterruptPendingEvent.platformIRPMeip  := platformIRP.MEIP
     diffNonRegInterruptPendingEvent.platformIRPMtip  := platformIRP.MTIP
@@ -1906,6 +1911,8 @@ class NewCSR(implicit val p: Parameters) extends Module
     diffNonRegInterruptPendingEvent.platformIRPVstip := sstcIRGen.o.VSTIP
     diffNonRegInterruptPendingEvent.fromAIAMeip := fromAIA.meip
     diffNonRegInterruptPendingEvent.fromAIASeip := fromAIA.seip
+    diffNonRegInterruptPendingEvent.meipPlatSel := fromAIA.meipPlatSel
+    diffNonRegInterruptPendingEvent.seipPlatSel := fromAIA.seipPlatSel
     diffNonRegInterruptPendingEvent.localCounterOverflowInterruptReq  := mip.regOut.LCOFIP.asBool
 
     val diffMhpmeventOverflowEvent = DifftestModule(new DiffMhpmeventOverflowEvent)

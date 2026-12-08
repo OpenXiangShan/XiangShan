@@ -315,14 +315,14 @@ trait MachineLevel { self: NewCSR =>
     // When mvien.SEIE = 0, mip.SEIP is alias of mvip.SEIP.
     // Otherwise, mip.SEIP is read only 0
     regOut.SEIP := Mux(!this.mvien.SEIE, this.mvip.SEIP.asUInt, 0.U)
-    rdataFields.SEIP := regOut.SEIP || platformIRP.SEIP || aiaToCSR.seip
+    rdataFields.SEIP := regOut.SEIP || Mux(aiaToCSR.seipPlatSel, platformIRP.SEIP, aiaToCSR.seip)
 
     // bit 10 VSEIP
     regOut.VSEIP := hvip.VSEIP || platformIRP.VSEIP || hgeip.asUInt(hstatusVGEIN.asUInt)
 
     // bit 11 MEIP is read-only in mip, and is set and cleared by a platform-specific interrupt controller.
-    // MEIP can from PLIC and IMSIC
-    regOut.MEIP := platformIRP.MEIP || aiaToCSR.meip
+    // MEIP based on eidelivery selection
+    regOut.MEIP := Mux(aiaToCSR.meipPlatSel, platformIRP.MEIP, aiaToCSR.meip)
 
     // bit 12 SGEIP
     regOut.SGEIP := Cat(hgeip.asUInt & hgeie.asUInt).orR
