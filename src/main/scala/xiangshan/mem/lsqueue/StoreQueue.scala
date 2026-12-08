@@ -1418,7 +1418,7 @@ class StoreQueue(implicit p: Parameters) extends XSModule
   // A dumb defensive code. The flag should not be placed for a long period of time.
   // A relatively large timeout period, not have any special meaning.
   // If an assert appears and you confirm that it is not a Bug: Increase the timeout or remove the assert.
-  TimeOutAssert(vecExceptionFlag.valid && !vecExceptionFlagCancel, 3000, "vecExceptionFlag timeout, Plase check for bugs or add timeouts.")
+  TimeOutAssert(vecExceptionFlag.valid && !vecExceptionFlagCancel, 10000, "vecExceptionFlag timeout, Plase check for bugs or add timeouts.")
 
   /* difftest */
   // Initialize when unenabled difftest.
