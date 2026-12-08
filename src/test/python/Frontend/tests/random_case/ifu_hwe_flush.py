@@ -11,6 +11,13 @@ from .ifu_priority import ExceptionType
 REDIRECT_PC = BASE + 0x100
 REDIRECT_SOURCE = (0, 0)
 SEEDS = (201, 202)
+# The backend queue is empty before this witness.  An immediately ready
+# redirect still crosses the backend drive boundary and is then registered by
+# FTQ before its registered redirect becomes visible to IFU.  The native
+# pre-drive observer sees FTQ's invalidating edge one sample before the paired
+# IFU/IBuffer flush edge, so these are separate, fixed phase boundaries.
+BACKEND_ENQUEUE_TO_FTQ_VISIBLE = 3
+FTQ_VISIBLE_TO_FLUSH = 1
 
 
 @dataclass(frozen=True)
@@ -158,6 +165,22 @@ def _pointer_order(pointer):
     return (pointer[0] << 6) | pointer[1]
 
 
+def _state_signature(state):
+    """Hash live target occupancy and only valid exception metadata."""
+    exception_metadata = (
+        (state.first_exception_index, state.first_exception_type)
+        if state.first_exception_valid else ()
+    )
+    return (
+        state.count,
+        state.tail,
+        state.head,
+        state.entry,
+        state.first_exception_valid,
+        exception_metadata,
+    )
+
+
 def causal_flush(case, edges, injection_cycle):
     """Return the flush edge causally tied to our injected backend redirect."""
     if injection_cycle is None:
@@ -191,13 +214,19 @@ def check_flush(case, edges, discarded, inject_after_cycle):
     assert target_holds[0].payload is not None and target_holds[1].payload == target_holds[0].payload
     for left, right in zip(target_holds, target_holds[1:]):
         if right.cycle <= inject_after_cycle:
-            assert right.payload == left.payload and right.pre == left.pre, "target changed before redirect"
+            assert right.payload == left.payload and _state_signature(right.pre) == _state_signature(left.pre), (
+                "target changed before redirect"
+            )
 
     causal = causal_flush(case, edges, inject_after_cycle)
     assert causal is not None, "no causally bound redirect/flush pair"
     redirect, flush = causal
-    assert redirect.cycle > inject_after_cycle and redirect.cycle <= inject_after_cycle + 2, (
-        "backend redirect did not reach FTQ promptly"
+    redirect_latency = redirect.cycle - inject_after_cycle
+    assert redirect_latency == BACKEND_ENQUEUE_TO_FTQ_VISIBLE, (
+        "backend enqueue did not cross the expected drive/FTQ register phases"
+    )
+    assert flush.cycle - redirect.cycle == FTQ_VISIBLE_TO_FLUSH, (
+        "IFU/IBuffer flush was not the next phase after FTQ redirect visibility"
     )
     assert redirect.redirect_target == case.redirect_pc
     assert redirect.redirect_is_ctrl == 1, "redirect is not a control-flow flush"
@@ -207,6 +236,9 @@ def check_flush(case, edges, discarded, inject_after_cycle):
     assert redirect.redirect_source == REDIRECT_SOURCE, "unexpected redirect source"
     assert _pointer_order(redirect.redirect_source) < _pointer_order((0, 2)), "redirect source is not older"
     assert redirect.target_valid and not redirect.target_ready, "redirect was not coincident with target hold"
+    assert not redirect.s2_flush and not redirect.ibuffer_flush, (
+        "IFU/IBuffer flush was not the next phase after FTQ redirect visibility"
+    )
 
     flush_cycle = flush.cycle
     assert flush.post is not None, "missing post-flush register state"
@@ -227,8 +259,9 @@ def check_flush(case, edges, discarded, inject_after_cycle):
     target_discards = [item for item in discarded if tuple(item[0].owners) == ((0, 2),)]
     assert len(target_discards) == 1, "target transaction was not recorded exactly once as flushed"
     target_discard = target_discards[0]
-    assert target_discard[1] == flush_cycle and target_discard[2] == "s2 flush", (
-        "discard identity was not bound to the flush cycle"
+    assert target_discard[1] == redirect.cycle and target_discard[2] == "s2 flush", (
+        "discard identity was not bound to the FTQ redirect-invalidating edge: "
+        f"{target_discard[1:]} != {(redirect.cycle, 's2 flush')}"
     )
     for edge in edges:
         if edge.cycle <= flush_cycle or edge.post is None:
@@ -244,8 +277,11 @@ def check_flush(case, edges, discarded, inject_after_cycle):
     return {
         "hold_cycles": [edge.cycle for edge in target_holds if edge.cycle <= inject_after_cycle],
         "redirect_cycle": redirect.cycle,
+        "redirect_latency": redirect_latency,
         "ifu_flush_cycle": flush_cycle,
         "ibuffer_flush_cycle": flush_cycle,
+        "target_discard_cycle": target_discard[1],
+        "post_flush_effective_cycle": flush_cycle,
         "post_flush": flush.post,
         "target_owner": (0, 2),
         "target_discard_identity": {

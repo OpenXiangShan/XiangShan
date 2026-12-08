@@ -34,7 +34,8 @@ def _write_evidence(path, case, status, error, **payload):
 def test_native_hwe_hold_flush(env, case):
     collector = NativeCollector(env.dut, select_source=case.select_source, select_window=case.select_window)
     samples, offers, updates, edges = [], {}, {}, []
-    status, error, proof, release_cycle, injection_cycle = "RUNTIME_ERROR", None, None, None, None
+    status, error, proof = "RUNTIME_ERROR", None, None
+    release_cycle, release_cause, injection_cycle = None, None, None
     try:
         samples = attach(env, collector)
         if case.flush:
