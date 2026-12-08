@@ -450,10 +450,56 @@ def sample_prefetch_depth_cycle(
 ) -> PrefetchDepthCycle:
     values: dict[str, int] = {}
     paths: dict[str, str] = {}
-    for key, candidates in PREFETCH_DEPTH_SIGNAL_GROUPS.items():
-        values[key], paths[key] = _read_required(
-            reader, key, candidates, native_only=require_native
+    new_interface = (
+        _ICACHE + "prefetcher.io_wayLookupWrite_valid",
+        _ICACHE + "prefetcher.__Vtogcov__io_wayLookupWrite_valid",
+    )
+    new_second_payload = (
+        _ICACHE + "prefetcher.io_wayLookupWrite_bits_blocks_1_valid",
+        _ICACHE + "prefetcher.__Vtogcov__io_wayLookupWrite_bits_blocks_1_valid",
+    )
+    new_ready = (
+        _ICACHE + "prefetcher.io_wayLookupWrite_ready",
+        _ICACHE + "prefetcher.__Vtogcov__io_wayLookupWrite_ready",
+    )
+    transaction_valid = None
+    try:
+        transaction_valid, transaction_path = _read_required(
+            reader, "write0_valid", new_interface, native_only=require_native
         )
+    except BpuV3SignalUnavailable:
+        # A completely absent scalar signature selects the legacy two-port ABI.
+        # Any partial scalar signature below remains a hard error.
+        partial_scalar_interface = False
+        for name in new_second_payload + new_ready:
+            try:
+                partial_scalar_interface = partial_scalar_interface or reader(name) is not None
+            except Exception:
+                continue
+        if partial_scalar_interface:
+            raise
+    if transaction_valid is None:
+        for key, candidates in PREFETCH_DEPTH_SIGNAL_GROUPS.items():
+            values[key], paths[key] = _read_required(
+                reader, key, candidates, native_only=require_native
+            )
+    else:
+        values["write0_valid"] = transaction_valid
+        paths["write0_valid"] = transaction_path
+        second_payload, second_path = _read_required(
+            reader, "write1_valid", new_second_payload, native_only=require_native
+        )
+        values["write1_valid"] = int(bool(transaction_valid and second_payload))
+        paths["write1_valid"] = f"{transaction_path} && {second_path}"
+        values["shared_write_ready"], paths["shared_write_ready"] = _read_required(
+            reader, "shared_write_ready", new_ready, native_only=require_native
+        )
+        for key, candidates in PREFETCH_DEPTH_SIGNAL_GROUPS.items():
+            if key in {"write0_valid", "write1_valid", "shared_write_ready"}:
+                continue
+            values[key], paths[key] = _read_required(
+                reader, key, candidates, native_only=require_native
+            )
 
     return PrefetchDepthCycle(
         num_valid_entries=int(values["num_valid_entries"]),
