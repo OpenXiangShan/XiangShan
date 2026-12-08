@@ -24,12 +24,41 @@ pytestmark = pytest.mark.skipif(
 _BASE = 0x8020_0000
 
 
-def _read(env, suffix: str, *, block: str = "missUnit") -> int:
-    path = "inner_icache." + block + "." + suffix
-    return read_dut_signal(
-        env, (path, "Frontend_top.Frontend." + path),
-        required=True, wide=True,
-    )
+_ICACHE = "Frontend_top.Frontend.inner_icache."
+_MISS = _ICACHE + "missUnit."
+_META = _ICACHE + "metaArray."
+_BANK = _ICACHE + "dataArray.banks_"
+_REFILL_PROBES = {
+    "last_fire_next": (_MISS + "lastFireNext",),
+    "id_next": (_MISS + "idNext",),
+    # The MissUnit output and MainPipe input are the same RTL net.
+    "resp_valid": (_ICACHE + "mainPipe.io_missResp_valid", _MISS + "io_resp_valid"),
+    "corrupt": (_MISS + "corruptReg",),
+    "denied": (_MISS + "deniedReg",),
+}
+_RESPONSE_PROBES = {
+    "blkPAddr": (_MISS + "mshrInfo_blkPAddr",),
+    "vSetIdx": (_MISS + "mshrInfo_vSetIdx",),
+    # Both array branches and the response use MissUnit's decoded way.
+    "waymask": ("missUnit.io_resp_bits_waymask",),
+    "data": (_ICACHE + "mainPipe.io_missResp_bits_data",),
+    "metaWrite": (_MISS + "io_metaWrite_req_valid",),
+    "metaWrite_vset": (_META + "io_write_req_bits_vSetIdx",),
+    "metaWrite_waymask": (_META + "banks_0.tagArray.io_w_req_bits_waymask",),
+    "dataWrite": ("missUnit.io_dataWrite_req_valid",),
+    "dataWrite_vset": ("inner_icache.dataArray.banks_0.io_write_req_bits_setIdx",),
+    "dataWrite_waymask": ("inner_icache.dataArray.banks_0.io_write_req_bits_waymask",),
+    "array_write": (_BANK + "0.io_write_req_valid",),
+}
+_BANK_DATA = tuple(_BANK + f"{bank}.ways_0.io_w_req_bits_data_0_data" for bank in range(8))
+_MSHR_FIELDS = ("valid", "issue", "blkPAddr", "vSetIdx", "way")
+_REDIRECT_PROBES = tuple(
+    "Frontend_top.Frontend.inner_ftq." + name for name in ("backendRedirect_valid", "ifuRedirect_valid")
+)
+
+
+def _probe_values(env, probes):
+    return {key: read_dut_signal(env, paths, required=True, wide=True) for key, paths in probes.items()}
 
 
 def _observe(env) -> list[dict]:
@@ -45,37 +74,26 @@ def _observe(env) -> list[dict]:
             "fencei": int(active.clock_reset.io_fencei.value),
             # Ftq.scala selects backendRedirect over ifuRedirect; either valid
             # input therefore asserts the MissUnit's combinational flush.
-            "flush": int(any(read_dut_signal(active,
-                "Frontend_top.Frontend.inner_ftq." + name, required=True,
-            ) for name in ("backendRedirect_valid", "ifuRedirect_valid"))),
+            "flush": int(any(read_dut_signal(active, path, required=True) for path in _REDIRECT_PROBES)),
             "d_valid": int(interface.d_valid.value),
             "d_source": int(interface.d_bits_source.value),
             "d_data": int(interface.d_bits_data.value),
             "d_denied": int(interface.d_bits_denied.value),
             "d_corrupt": int(interface.d_bits_corrupt.value),
-            "last_fire_next": _read(active, "lastFireNext"),
-            "id_next": _read(active, "idNext"),
-            "resp_valid": _read(active, "io_resp_valid"),
-            "corrupt": _read(active, "corruptReg"),
-            "denied": _read(active, "deniedReg"),
+            **_probe_values(active, _REFILL_PROBES),
         }
         if sample["resp_valid"]:
-            for field in ("blkPAddr", "vSetIdx", "waymask", "data"):
-                sample[field] = _read(active, "io_resp_bits_" + field)
-            for port in ("metaWrite", "dataWrite"):
-                sample[port] = _read(active, f"io_{port}_req_valid")
-                sample[port + "_vset"] = _read(active, f"io_{port}_req_bits_vSetIdx")
-                sample[port + "_waymask"] = _read(active, f"io_{port}_req_bits_waymask")
-            sample["array_write"] = _read(active, "io_write_req_valid", block="dataArray.banks_0")
+            sample.update(_probe_values(active, _RESPONSE_PROBES))
+            # The data input is wired identically to all four ways in each
+            # bank. The way 0 port stays observable even on a suppressed write.
             sample["write_data"] = sum(
-                _read(active, "io_write_req_bits_entry_data", block=f"dataArray.banks_{bank}") << (64 * bank)
-                for bank in range(8)
+                read_dut_signal(active, path, required=True, wide=True) << (64 * bank)
+                for bank, path in enumerate(_BANK_DATA)
             )
         sample["mshrs"] = {
-            source: {
-                field: _read(active, f"allMshr_{source}." + field)
-                for field in ("valid", "issue", "blkPAddr", "vSetIdx", "way")
-            }
+            source: _probe_values(active, {
+                field: (_MISS + f"allMshr_{source}.{field}",) for field in _MSHR_FIELDS
+            })
             for source in {record["source"] for record in active.icache_agent.request_records}
         }
         samples.append(sample)
