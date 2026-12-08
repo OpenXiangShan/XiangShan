@@ -297,8 +297,9 @@ class FltRegionImp(
   private val fltRFReadArbiter = Module(new FpRFReadArbiter(backendParams))
   fltRFReadArbiter.io.in.zipWithIndex.foreach { case (arbInSeq2, iqIdx) =>
     arbInSeq2.zipWithIndex.foreach { case (arbInSeq, exuIdx) =>
-      val srcIndices: Seq[Int] = FpRegSrcDataSet.flatMap(data => backendParams.allIssueParams(iqIdx).exuParams(exuIdx).getRfReadSrcIdx(data)).toSeq.sorted
-      for (srcIdx <- 0 until backendParams.allIssueParams(iqIdx).exuParams(exuIdx).numRegSrc) {
+      val exu = backendParams.allIssueParams(iqIdx).exuBlockParams(exuIdx)
+      val srcIndices = exu.getRfReadSrcIdx(FpData())
+      for (srcIdx <- 0 until exu.numRegSrc) {
         if (srcIndices.contains(srcIdx)) {
           println(s"fltRFReadArbiter.io.in isn't zero: iqIdx = $iqIdx, exuIdx = $exuIdx, srcIdx = $srcIdx")
           arbInSeq(srcIdx).valid := allFpRFReadArbiterIn(iqIdx)(exuIdx)(srcIdx).valid
