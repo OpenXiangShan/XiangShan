@@ -8,6 +8,16 @@ on:
         description: Shared directory returned by perf-build
         required: true
         type: string
+      llc:
+        description: L3 cache implementation returned by perf-build
+        required: false
+        type: string
+        default: ZhuJiang
+      num_cores:
+        description: Core count returned by perf-build
+        required: false
+        type: number
+        default: 2
       emulator:
         description: Emulator built by perf-build
         required: false
@@ -83,6 +93,8 @@ on:
 jobs:
   run:
     runs-on: perf
+    env:
+      DUAL_HART_PROFILE_ROOT: /nfs/home/zhengzhongqiang/WorkMemblockTiming/ci-checkpoint-profiles/spec06-gcc16-2harts-0.3c-20261206
     timeout-minutes: 7200
     name: Run checkpoints and report
     outputs:
@@ -95,10 +107,10 @@ jobs:
           SPEC_DIR="${{ inputs.spec_dir }}"
           echo "SPEC_DIR=${SPEC_DIR}" >> "$GITHUB_ENV"
           if [[ -z "${{ inputs.servers }}" ]]; then
-            if [[ "${{ inputs.emulator }}" == "verilator" ]]; then
-              echo "SERVER_LIST=open" >> "$GITHUB_ENV"
-            else
+            if [[ "${{ inputs.emulator }}" == "gsim" ]]; then
               echo "SERVER_LIST=node" >> "$GITHUB_ENV"
+            else
+              echo "SERVER_LIST=open" >> "$GITHUB_ENV"
             fi
           else
             echo "SERVER_LIST=${{ inputs.servers }}" >> "$GITHUB_ENV"
@@ -113,6 +125,12 @@ jobs:
 
           # set CKPT_HOME
           case "${{ inputs.benchmark_type }}" in
+            spec06-gcc16-2harts-dual-0.3c)
+              echo "CKPT_HOME=$DUAL_HART_PROFILE_ROOT/dual/checkpoint" >> "$GITHUB_ENV"
+              ;;
+            spec06-gcc16-2harts-park-hart1-0.3c)
+              echo "CKPT_HOME=$DUAL_HART_PROFILE_ROOT/park-hart1/checkpoint" >> "$GITHUB_ENV"
+              ;;
             spec06-rva23-novec-gcc16*)
               echo "CKPT_HOME=/nfs/home/share/checkpoints_profiles/spec06_gcc16_rva23_novec_260820/checkpoint" >> $GITHUB_ENV
               ;;
@@ -135,6 +153,12 @@ jobs:
 
           # set CKPT_JSON_PATH
           case "${{ inputs.benchmark_type }}" in
+            spec06-gcc16-2harts-dual-0.3c)
+              echo "CKPT_JSON_PATH=$DUAL_HART_PROFILE_ROOT/dual/checkpoints_cov0.3.json" >> "$GITHUB_ENV"
+              ;;
+            spec06-gcc16-2harts-park-hart1-0.3c)
+              echo "CKPT_JSON_PATH=$DUAL_HART_PROFILE_ROOT/park-hart1/checkpoints_cov0.3.json" >> "$GITHUB_ENV"
+              ;;
             spec06-rva23-novec-gcc16-0.3c)
               echo "CKPT_JSON_PATH=/nfs/home/share/checkpoints_profiles/spec06_gcc16_rva23_novec_260820/json/checkpoints_cov0.3.json" >> $GITHUB_ENV
               ;;
@@ -195,6 +219,57 @@ jobs:
             exit 1
           fi
 
+      - name: Validate dual-core GSIM artifacts
+        if: inputs.emulator == 'gsim' && inputs.num_cores == 2
+        run: |
+          set -euo pipefail
+          python3 - "$SPEC_DIR" "${{ inputs.llc }}" <<'PYCODE'
+          import hashlib
+          import json
+          from pathlib import Path
+          import sys
+          spec = Path(sys.argv[1])
+          report = json.loads((spec / "build-validation.json").read_text())
+          if (report.get("status") != "static_validated" or
+                  report.get("emulator") != "gsim" or report.get("num_cores") != 2):
+              raise SystemExit("Missing passing dual-core GSIM build validation")
+          if report.get("llc") != sys.argv[2]:
+              raise SystemExit("Validated L3 implementation does not match the run request")
+          pgo = report.get("pgo_validation", {})
+          if (pgo.get("status") != "passed" or pgo.get("method") != "BOLT" or
+                  pgo.get("emu_sha256") != report.get("emu_sha256") or
+                  pgo.get("active_harts") != [0, 1]):
+              raise SystemExit("Missing passing per-hart BOLT validation")
+          nemu = report.get("nemu", {})
+          if nemu.get("capability") != "multi-core":
+              raise SystemExit("Missing multi-core NEMU validation")
+          for filename, expected in (("emu-gsim", report.get("emu_sha256")),
+                                     ("riscv64-nemu-interpreter-so", nemu.get("sha256"))):
+              digest = hashlib.sha256()
+              with (spec / filename).open("rb") as stream:
+                  for block in iter(lambda: stream.read(1024 * 1024), b""):
+                      digest.update(block)
+              if digest.hexdigest() != expected:
+                  raise SystemExit(f"Published artifact changed after validation: {filename}")
+          print("PASS: validated dual-core GSIM and NEMU artifacts")
+          PYCODE
+
+      - name: Check dual-hart checkpoint run contract
+        if: inputs.benchmark_type == 'spec06-gcc16-2harts-dual-0.3c' || inputs.benchmark_type == 'spec06-gcc16-2harts-park-hart1-0.3c'
+        run: |
+          set -euo pipefail
+          if [ "${{ inputs.num_cores }}" != 2 ] || [ "${{ inputs.emulator }}" != "gsim" ]; then
+            echo "The dual/park checkpoint profiles require a two-core GSIM build" >&2
+            exit 1
+          fi
+          CORE_CONTRACT_CHECK="${CORE_CONTRACT_CHECK:-/nfs/home/zhengzhongqiang/.codex/skills/xiangshan/xiangshan-run/xiangshan-core-contract-check/scripts/check_core_contract.py}"
+          python3 "$CORE_CONTRACT_CHECK" --stage pre-run --spec-dir "$SPEC_DIR" \
+            --manifest "$SPEC_DIR/build-validation.json" --emu "$SPEC_DIR/emu-gsim" \
+            --nemu-so "$SPEC_DIR/riscv64-nemu-interpreter-so" \
+            --expected-cores 2 --expected-case-count 143 \
+            --checkpoint-home "$CKPT_HOME" --checkpoint-json "$CKPT_JSON_PATH" \
+            --profile-registry "$CKPT_HOME/../profile-registry.json"
+
       - name: Run SPEC CPU checkpoints
         run: |
           cd $SCRIPTS_HOME/perf_trigger
@@ -217,7 +292,7 @@ jobs:
             --result-path "$SPEC_DIR" \
             --benchmarks "${{ inputs.benchmarks }}" \
             --emu-path "$SPEC_DIR/emu-${{ inputs.emulator }}" \
-            --threads ${{ inputs.emulator == 'verilator' && 8 || 1 }} \
+            --threads $([ "${{ inputs.emulator }}" = "gsim" ] && echo 1 || echo 8) \
             --server-list "$SERVER_LIST" \
             ${{ !inputs.disable_diff && '--nemu-so-path $SPEC_DIR/riscv64-nemu-interpreter-so' || '' }} \
             --log-level ${{ runner.debug && 'DEBUG' || 'INFO' }} \
