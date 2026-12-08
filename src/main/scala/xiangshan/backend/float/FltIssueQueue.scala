@@ -1,6 +1,7 @@
 package xiangshan.backend.float
 
 import chisel3._
+import xiangshan.mem.prefetch.lldp.LLDPWakeup
 import chisel3.experimental.BundleLiterals.AddBundleLiteralConstructor
 import chisel3.util._
 import freechips.rocketchip.diplomacy.{LazyModule, LazyModuleImp}
@@ -568,6 +569,16 @@ class FltIssueQueue(
     val earlyWake = if (srcIdx == 2) entryFmaM4Wake(entryIdx) && !srcCancel else false.B
 
     statusNext.srcState := Mux(wakeUp || scalarD1WakeUp, true.B, Mux(srcCancel, false.B, status.srcState || earlyWake))
+    statusNext.lldp.foreach { chain =>
+      val m2 = fpWbM2WakeUpVec.zip(in.wakeup.fpWbM2Vec.map(_.lldp.get))
+      val delayed = fpWbM2D1WakeUpVec.zip(in.wakeup.fpWbM2D1Vec.map(_.lldp.get))
+      val m4 = if (srcIdx == 2) {
+        entryFmaM4Matches(entryIdx).zip(in.wakeup.fpWbM4Vec).map { case (hit, wakeup) =>
+          (earlyWake && hit) -> wakeup.lldp.get
+        }
+      } else Seq.empty
+      chain := LLDPWakeup.updateSource(status.lldp.get, status.srcState, srcCancel, m2 ++ delayed ++ m4)
+    }
 
     when (!wakeUp && !delayWakeUp) {
       statusNext.bypassDelay := Mux(
@@ -672,6 +683,7 @@ class FltIssueQueue(
     // replayed load wakeup.
     when (loadM4Cancel) {
       statusSink.srcStatus(2).srcState := false.B
+      statusSink.srcStatus(2).lldp.foreach(_.valid := false.B)
       statusSink.fmaSrc3Wait.get := 0.U
     }
 
@@ -935,6 +947,7 @@ object FltIssueQueue {
   }
 
   class FltEarlyWakeUpBundle(val pregParams: PregParams)(implicit p: Parameters) extends XSBundle {
+    val lldp = Option.when(hasL1LLDP)(new LLDPWakeup)
     val wen = Bool()
     val pdest = UInt(pregParams.addrWidth.W)
     // True only for the load-produced M4 wakeup.  FMA/FMUL producers use
@@ -943,6 +956,7 @@ object FltIssueQueue {
   }
 
   class FltWakeUpBundle(val pregParams: PregParams)(implicit p: Parameters) extends XSBundle {
+    val lldp = Option.when(hasL1LLDP)(new LLDPWakeup)
     val wen = Bool()
     val pdest = UInt(pregParams.addrWidth.W)
     val loadDependency = Vec(LoadPipelineWidth, UInt(LoadDependencyWidth.W))

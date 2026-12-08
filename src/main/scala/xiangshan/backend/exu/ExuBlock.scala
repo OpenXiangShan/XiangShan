@@ -59,6 +59,7 @@ class ExuBlock(implicit p: Parameters, params: SchdBlockParams) extends XSModule
     x.valid := exuI2FIn.valid && exuI2FIn.bits.ctrl.fpWen.get
     x.bits.fpWen := exuI2FIn.bits.ctrl.fpWen.get
     x.bits.pdest := exuI2FIn.bits.toRF.pdest
+    x.bits.lldp.foreach(_ := exuI2FIn.bits.lldp.get)
   }
   io.cross.F2IWakeupOut.foreach { x =>
     val exuF2IIn = exus.filter(x => x.exuParams.fuConfigs.contains(FcmpCfg)).head.io.in
@@ -66,6 +67,7 @@ class ExuBlock(implicit p: Parameters, params: SchdBlockParams) extends XSModule
     x.valid := exuF2IIn.valid && exuF2IIn.bits.ctrl.rfWen.get
     x.bits.rfWen := exuF2IIn.bits.ctrl.rfWen.get
     x.bits.pdest := exuF2IIn.bits.toRF.pdest
+    x.bits.lldp.foreach(_ := exuF2IIn.bits.lldp.get)
   }
   io.uncertainWakeupOut.foreach{ x =>
     x.zip(exus.filter(exu => exu.io.uncertainWakeupOut.nonEmpty).map(_.io.uncertainWakeupOut.get)).map{ case (sink, source) =>

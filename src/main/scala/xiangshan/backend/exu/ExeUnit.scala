@@ -167,6 +167,12 @@ class ExeUnitImp(implicit p: Parameters, val exuParams: ExeUnitParams) extends X
   }
   val latencyMax = fuCfgs.map(_.latency.latencyVal.getOrElse(0)).max
   val inPipe = pipelineReg(io.in.bits, io.in.valid, latencyMax, io.flush)
+  val lldpUncertain = io.in.bits.lldp.toSeq.flatMap { chain =>
+    funcUnits.zip(in1ToN.io.out).collect {
+      case (fu, input) if needUncertainWakeupFuConfigs.contains(fu.cfg) =>
+        fu.cfg -> RegEnable(chain, input.fire)
+    }
+  }.toMap
   // Dispatcher.out <---> FunctionUnits
   in1ToN.io.out.zip(funcUnits.map(_.io.in)).foreach {
     case (source: DecoupledIO[NewExuInput], sink: DecoupledIO[FuncUnitInput]) =>
@@ -378,6 +384,7 @@ class ExeUnitImp(implicit p: Parameters, val exuParams: ExeUnitParams) extends X
       fu.io.out.bits.ctrl.v0Wen.foreach(x => out.bits.v0Wen := x)
       fu.io.out.bits.ctrl.vlWen.foreach(x => out.bits.vlWen := x)
       out.bits.pdest := fu.io.out.bits.ctrl.pdest
+      out.bits.lldp.foreach(chain => lldpUncertain.get(fu.cfg).foreach(chain := _))
       // csr
       if (fu.cfg.isCsr) {
         out.bits.rfWen := fu.io.outRFWenAhead3Cycle.get
@@ -397,10 +404,27 @@ class ExeUnitImp(implicit p: Parameters, val exuParams: ExeUnitParams) extends X
       out.bits.pdest := Mux1H(outOH, outBits.map(_.ctrl.pdest))
       out.bits.pdestV0 := Mux1H(outOH, outBits.map(_.ctrl.pdestV0.getOrElse(0.U)))
       out.bits.pdestVl := Mux1H(outOH, outBits.map(_.ctrl.pdestVl.getOrElse(0.U)))
+      out.bits.lldp.foreach { chain =>
+        chain := Mux1H(outOH, uncertainFus.map(fu => lldpUncertain.getOrElse(fu.cfg, 0.U.asTypeOf(chain))))
+      }
     }
   }
   }
   // select one fu's result
+  io.out.bits.lldp.foreach { chain =>
+    val chains = funcUnits.map { fu =>
+      lldpUncertain.getOrElse(fu.cfg, {
+        val latency = fu.cfg.latency.latencyVal.getOrElse(0)
+        val source = inPipe._1(latency)
+        val result = WireInit(source.lldp.get)
+        result.valid := source.lldp.get.valid && inPipe._2(latency) &&
+          source.robIdx.isSameSlot(fu.io.out.bits.ctrl.robIdx)
+        result
+      })
+    }
+    chain := Mux1H(fuOutValidOH, chains)
+    when(F2IIntWen) { chain.valid := false.B }
+  }
 
   io.out.bits.toIntRf.          foreach(x => x.valid := Mux1H(fuOutValidOH, fuIntWenVec) || F2IIntWen)
   io.out.bits.toIntRf.          foreach(x => x.bits  := outIntData.get)

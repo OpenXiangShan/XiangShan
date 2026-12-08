@@ -166,12 +166,7 @@ class FltRegionImp(
   // The integer Region emits this event at the OG1 -> memory-pipeline
   // transfer. Keep it separate from ordinary floating-point M4 producers
   // until the final per-port arbitration so IQ can retain load provenance.
-  for ((wake, source) <- fpWbM4LoadWakeUp.zip(in.fromIntRegion.loadFpWbM4Wakeup)) {
-    wake := 0.U.asTypeOf(wake)
-    wake.wen := source.valid
-    wake.pdest := source.bits
-    wake.isLoad := source.valid
-  }
+  fpWbM4LoadWakeUp := in.fromIntRegion.loadFpWbM4Wakeup
   for (((wake, fltWake), loadWake) <- fpWbM4WakeUp.zip(fpWbM4FltWakeUp).zip(fpWbM4LoadWakeUp)) {
     wake := Mux(fltWake.wen, fltWake, loadWake)
   }
@@ -541,7 +536,7 @@ object FltRegionModule {
       val wakeupFromI2F = new WakeUpBundle(backendParams.fpPregParams)
       val fpWbNext: MixedVec[MixedVec[Exu.ToRf]] = intRegion.genExuToRfBundle(backendParams.fpPregParams)
       val fpWbM3Wakeup = Vec(backendParams.getIntRegionParam.getFpWriteSize, new FltWakeUpBundle(backendParams.fpPregParams))
-      val loadFpWbM4Wakeup = Vec(backendParams.getFpRfWriteSize, ValidIO(UInt(backendParams.fpPregParams.addrWidth.W)))
+      val loadFpWbM4Wakeup = Vec(backendParams.getFpRfWriteSize, new FltEarlyWakeUpBundle(backendParams.fpPregParams))
       val busyTableI2F = Input(UInt(3.W))
       val fromIntIQDeqOg1Payload: MixedVec[MixedVec[IssueQueueDeqOg1Payload]] =
         Input(MixedVec(backendParams.schdParams(IntScheduler()).issueBlockParams.map(_.genIssueDeqOg1PayloadBundle)))

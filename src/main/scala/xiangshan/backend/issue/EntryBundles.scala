@@ -6,6 +6,7 @@ import chisel3.util._
 import utils.MathUtils
 import utility.HasCircularQueuePtrHelper
 import xiangshan._
+import xiangshan.mem.prefetch.lldp.LLDPWakeup
 import xiangshan.backend.Bundles._
 import xiangshan.backend.datapath.DataConfig.{V0Data, VlData}
 import xiangshan.backend.datapath.DataSource
@@ -50,6 +51,7 @@ object EntryBundles extends HasCircularQueuePtrHelper {
   }
 
   class SrcStatus(implicit p: Parameters, params: IssueBlockParams) extends XSBundle {
+    val lldp                  = Option.when(hasL1LLDP)(new LLDPWakeup)
     val psrc                  = UInt(params.rdPregIdxWidth.W)
     val srcType               = SrcType()
     val srcState              = SrcState()
@@ -205,6 +207,7 @@ object EntryBundles extends HasCircularQueuePtrHelper {
     val srcLoadCancelVec      = Vec(params.numRegSrc, Bool())
     val srcLoadTransCancelVec = Vec(params.numRegSrc, Bool())
     val srcLoadDependencyNext = Vec(params.numRegSrc, Vec(LoadPipelineWidth, UInt(LoadDependencyWidth.W)))
+    val lldpWBHits = Option.when(hasL1LLDP)(Vec(params.numRegSrc, Vec(params.genWBWakeUpSinkValidBundle.size, Bool())))
   }
 
   def CommonWireConnect(common: CommonWireBundle, hasIQWakeup: Option[CommonIQWakeupBundle], validReg: Bool, og1Payload: EntryOg1Payload, status: Status, commonIn: CommonInBundle, isEnq: Boolean)(implicit p: Parameters, params: IssueBlockParams) = {
@@ -215,14 +218,16 @@ object EntryBundles extends HasCircularQueuePtrHelper {
                                   else
                                     commonIn.issueResp.finalSuccess)
     common.deqSuccess         := status.issued && finalSuccess && !common.srcLoadCancelVec.asUInt.orR
-    common.srcWakeupByWB      := commonIn.wakeUpFromWB.map{ bundle =>
+    val wbHits = commonIn.wakeUpFromWB.map{ bundle =>
                                     val psrcSrcTypeVec = status.srcStatus.map(_.psrc) zip status.srcStatus.map(_.srcType)
                                     if (params.numRegSrc == 3) {
                                       bundle.bits.wakeUp(psrcSrcTypeVec.take(3), bundle.valid)
                                     }
                                     else
                                       bundle.bits.wakeUp(psrcSrcTypeVec, bundle.valid)
-                                 }.transpose.map(x => VecInit(x.toSeq).asUInt.orR).toSeq
+                                 }.transpose
+    common.srcWakeupByWB := wbHits.map(x => VecInit(x.toSeq).asUInt.orR).toSeq
+    common.lldpWBHits.foreach(_.zip(wbHits).foreach { case (sink, hits) => sink := VecInit(hits.toSeq) })
     common.canIssue           := validReg && status.canIssue
     common.enqReady           := !validReg || commonIn.transSel
     common.clear              := common.flushed || common.deqSuccess || commonIn.transSel
@@ -387,6 +392,10 @@ object EntryBundles extends HasCircularQueuePtrHelper {
       srcStatusNext.psrc                              := srcStatus.psrc
       srcStatusNext.srcType                           := Mux(ignoreOldVd, SrcType.no, srcStatus.srcType)
       srcStatusNext.srcState                          := srcStatus.srcState & !srcLoadCancel | wakeupByWB | wakeupByIQ | ignoreOldVd
+      srcStatusNext.lldp.foreach { chain =>
+        chain := lldpSourceAfterWakeup(srcStatus, srcLoadCancel, commonIn.wakeUpFromIQ, wakeupByIQOH,
+          wakeupByIQ, commonIn.wakeUpFromWB, common.lldpWBHits.get(srcIdx))
+      }
       srcStatusNext.dataSources.value                 := (if (params.inVfSchd && params.readVfRf && params.hasIQWakeUp) {
                                                             // Vf / Mem -> Vf
                                                             MuxCase(srcStatus.dataSources.value, Seq(
@@ -491,6 +500,13 @@ object EntryBundles extends HasCircularQueuePtrHelper {
       entryWireGenRen.status                          := status
     }
     commonOut.entry.bits.status.srcStatus.zip(entryWireGenRen.status.srcStatus).zipWithIndex.foreach{ case ((dataSourceOut, entryWire), srcIdx) =>
+      dataSourceOut.lldp.foreach { chain =>
+        val current = status.srcStatus(srcIdx)
+        val bypass = isComp.B && (!SrcState.isReady(current.srcState) || common.srcLoadCancelVec(srcIdx))
+        val held = WireInit(current.lldp.get)
+        held.valid := current.lldp.get.valid && !common.srcLoadCancelVec(srcIdx)
+        chain := Mux(bypass, entryUpdate.status.srcStatus(srcIdx).lldp.get, held)
+      }
       val wakeupByIQWithoutCancel = hasIQWakeupGet.srcWakeupByIQWithoutCancel(srcIdx).asUInt.orR
       val wakeupByIQIsUncertain = hasIQWakeupGet.srcWakeupByIQIsUncertain(srcIdx).asUInt.orR
       val wakeupByIQWithoutCancelOH = hasIQWakeupGet.srcWakeupByIQWithoutCancel(srcIdx)
@@ -606,16 +622,29 @@ object EntryBundles extends HasCircularQueuePtrHelper {
     val srcWakeUpByIQVec: Vec[Vec[Bool]]                    = Vec(params.numRegSrc, Vec(params.numWakeupFromIQ, Bool()))
     val srcCancelByLoad: Vec[Bool]                          = Vec(params.numRegSrc, Bool())
     val shiftedWakeupLoadDependencyByIQVec: Vec[Vec[UInt]]  = Vec(params.numWakeupFromIQ, Vec(LoadPipelineWidth, UInt(LoadDependencyWidth.W)))
+    val lldp = Option.when(hasL1LLDP)(Vec(params.numRegSrc, new LLDPWakeup))
+  }
+
+  private def lldpSourceAfterWakeup(status: SrcStatus, cancelled: Bool,
+    iq: Seq[ValidIO[IssueQueueIQWakeUpBundle]], iqHits: Seq[Bool], useIQ: Bool,
+    wb: Seq[ValidIO[IssueQueueWBWakeUpBundle]], wbHits: Seq[Bool]): LLDPWakeup = {
+    val iqWakeups = iq.zip(iqHits).map { case (wakeup, hit) =>
+      (useIQ && hit && wakeup.valid) -> wakeup.bits.lldp.get
+    }
+    val wbWakeups = wb.zip(wbHits).map { case (wakeup, hit) => hit -> wakeup.bits.lldp.get }
+    LLDPWakeup.updateSource(status.lldp.get, SrcState.isReady(status.srcState), cancelled, iqWakeups ++ wbWakeups)
   }
 
   def EnqDelayWakeupConnect(enqDelayIn: EnqDelayInBundle, enqDelayOut: EnqDelayOutBundle, status: Status, delay: Int)(implicit p: Parameters, params: IssueBlockParams) = {
-    enqDelayOut.srcWakeUpByWB.zipWithIndex.foreach { case (wakeup, i) =>
-      wakeup := enqDelayIn.wakeUpFromWB.map{ x =>
+    val wbHits = enqDelayOut.srcWakeUpByWB.zipWithIndex.map { case (wakeup, i) =>
+      val hits = enqDelayIn.wakeUpFromWB.map { x =>
         if (i == 3)
           x.bits.wakeUpV0((status.srcStatus(i).psrc, status.srcStatus(i).srcType), x.valid)
         else
           x.bits.wakeUp(Seq((status.srcStatus(i).psrc, status.srcStatus(i).srcType)), x.valid).head
-      }.reduce(_ || _)
+      }.toSeq
+      wakeup := hits.reduce(_ || _)
+      hits
     }
     enqDelayOut.srcVlWakeUpByWB.foreach(
       _ := enqDelayIn.wakeUpFromWB.filter(_.bits.dataConfig.isInstanceOf[VlData]).map {
@@ -659,6 +688,12 @@ object EntryBundles extends HasCircularQueuePtrHelper {
       enqDelayOut.srcWakeUpByIQ := 0.U.asTypeOf(enqDelayOut.srcWakeUpByIQ)
       enqDelayOut.srcCancelByLoad := 0.U.asTypeOf(enqDelayOut.srcCancelByLoad)
     }
+
+    enqDelayOut.lldp.foreach(_.zipWithIndex.foreach { case (chain, i) =>
+      chain := lldpSourceAfterWakeup(status.srcStatus(i), enqDelayOut.srcCancelByLoad(i),
+        enqDelayIn.wakeUpFromIQ.toSeq, enqDelayOut.srcWakeUpByIQVec(i).toSeq,
+        enqDelayOut.srcWakeUpByIQ(i).asBool, enqDelayIn.wakeUpFromWB.toSeq, wbHits(i))
+    })
 
     enqDelayOut.shiftedWakeupLoadDependencyByIQVec.zip(enqDelayIn.wakeUpFromIQ.map(_.bits.loadDependency))
       .zip(params.wakeUpInExuSources.map(_.name)).foreach { case ((dps, ldps), name) =>

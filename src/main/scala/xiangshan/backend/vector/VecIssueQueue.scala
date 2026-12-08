@@ -1,6 +1,7 @@
 package xiangshan.backend.vector
 
 import chisel3._
+import xiangshan.mem.prefetch.lldp.LLDPWakeup
 import chisel3.experimental.BundleLiterals.AddBundleLiteralConstructor
 import chisel3.util._
 import freechips.rocketchip.diplomacy.{LazyModule, LazyModuleImp}
@@ -1056,6 +1057,7 @@ object VecIssueQueue {
     val bypassSource = Vec(exuParam.numRegSrc, new BypassSource)
 
     // 2: issued with M4, 1: issued one cycle after M4, 0: ordinary issue.
+    val lldp = Option.when(hasL1LLDP && exuParam.isFltExeUnit)(new LLDPWakeup)
     val fmaSrc3Wait = Option.when(exuParam.isFltExeUnit)(UInt(2.W))
     val fmaSrc3LoadM4 = Option.when(exuParam.isFltExeUnit)(Bool())
 
@@ -1087,6 +1089,11 @@ object VecIssueQueue {
     val debug        = Option.when(backendParams.debugEn)(new VecRegionModule.DebugBundle)
 
     def fromEntry(entry: Entry): Unit = {
+      lldp.foreach { chain =>
+        val writesRegister = (entry.payload.gpWen.getOrElse(false.B) && entry.payload.pdest.orR) ||
+          entry.payload.fpWen.getOrElse(false.B)
+        chain := LLDPWakeup.extend(entry.status.srcStatus.map(_.lldp.get).toSeq, writesRegister, None)
+      }
       this.fuType := entry.payload.fuType
       this.opcode := entry.payload.opcode
       this.vm.foreach(_ := entry.payload.vm.get)
@@ -1205,6 +1212,7 @@ object VecIssueQueue {
         s.vpRen := SrcType.isVp(enq.srcType(srcIdx))
         s.psrc := enq.psrc(srcIdx)
         s.srcState := enq.srcState(srcIdx)
+        s.lldp.foreach(chain => chain := 0.U.asTypeOf(chain))
         s.bypassDelay := BypassDelay.delay3
         s.bypassSource.idx := 0.U
         s.loadDependency.foreach(_ := enq.srcLoadDependency.get(srcIdx))
@@ -1308,6 +1316,7 @@ object VecIssueQueue {
   }
 
   class SrcStatus(implicit p: Parameters, param: IssueParam) extends XSBundle {
+    val lldp = Option.when(hasL1LLDP && param.inFltRegion)(new LLDPWakeup)
     val gpRen        = Bool()
     val fpRen        = Bool()
     val vpRen        = Bool()

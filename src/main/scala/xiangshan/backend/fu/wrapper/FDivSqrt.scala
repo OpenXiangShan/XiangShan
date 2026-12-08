@@ -102,6 +102,7 @@ class FDivSqrtFlt(cfg: VecFuConfig)(implicit p: Parameters) extends FltNonFixedL
 
   outFuWakeUp.pdest := Mux(inFire, ex0ctrl.pdest, nonFixedLatOutCtrl.pdest)
   outFuWakeUp.loadDependency := 0.U.asTypeOf(outFuWakeUp.loadDependency)
+  outFuWakeUp.lldp.foreach(chain => chain := 0.U.asTypeOf(chain))
 
   fdiv.io.start_valid_i  := in.ex(0).valid && fdiv.io.start_ready_o
   fdiv.io.finish_ready_i := out.ex(0).valid

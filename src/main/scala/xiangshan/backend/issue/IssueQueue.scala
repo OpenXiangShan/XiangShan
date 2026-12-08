@@ -5,6 +5,7 @@ import chisel3._
 import chisel3.util._
 import utility._
 import xiangshan._
+import xiangshan.mem.prefetch.lldp.{LLDPPolicy, LLDPWakeup}
 import xiangshan.backend.Bundles._
 import xiangshan.backend.issue.EntryBundles._
 import xiangshan.backend.datapath.DataSource
@@ -318,6 +319,7 @@ class IssueQueueImp(implicit p: Parameters, params: IssueBlockParams) extends XS
         enq.bits.status.srcStatus(j).psrc                       := s0_enqBits(enqIdx).psrc(j)
         enq.bits.status.srcStatus(j).srcType                    := s0_enqBits(enqIdx).srcType(j)
         enq.bits.status.srcStatus(j).srcState                   := s0_enqBits(enqIdx).srcState(j)
+        enq.bits.status.srcStatus(j).lldp.foreach(x => x         := 0.U.asTypeOf(x))
         enq.bits.status.srcStatus(j).dataSources.value          := MuxCase(DataSource.reg, Seq(
           (SrcType.isXp(s0_enqBits(enqIdx).srcType(j)) && (s0_enqBits(enqIdx).psrc(j) === 0.U)) -> DataSource.zero,
           SrcType.isNotReg(s0_enqBits(enqIdx).srcType(j))                                       -> DataSource.imm,
@@ -347,6 +349,12 @@ class IssueQueueImp(implicit p: Parameters, params: IssueBlockParams) extends XS
       enq.bits.status.issueTimer                                := 0.U
       enq.bits.status.deqPortIdx                                := 0.U
       connectSamePort(enq.bits.payload, s0_enqBits(enqIdx))
+      enq.bits.payload.lldpStep.foreach { step =>
+        val uop = s0_enqBits(enqIdx)
+        val singleImmediate = SrcType.isXp(uop.srcType.head) && SrcType.isImm(uop.srcType(1)) &&
+          uop.selImm.get === SelImm.IMM_I && FuType.isAlu(uop.fuType)
+        step := LLDPWakeup.decodeStep(singleImmediate, uop.fuOpType, uop.imm.get.pad(LLDPPolicy.immediateBits))
+      }
       // for IssueQueueSta imm width is not 32
       enq.bits.payload.og1Payload.imm.foreach(_                 := s0_enqBits(enqIdx).imm.get)
       connectSamePort(enq.bits.payload.og1Payload, s0_enqBits(enqIdx))
@@ -778,6 +786,8 @@ class IssueQueueImp(implicit p: Parameters, params: IssueBlockParams) extends XS
             wakeUpQueue.io.enq.bits.uop.v0Wen.foreach(x => x := Mux(wakeupFromExu.valid, wakeupFromExu.bits.v0Wen, deqBeforeDly(i).bits.v0Wen.get))
             wakeUpQueue.io.enq.bits.uop.vlWen.foreach(x => x := Mux(wakeupFromExu.valid, wakeupFromExu.bits.vlWen, deqBeforeDly(i).bits.vlWen.get))
             wakeUpQueue.io.enq.bits.uop.pdest := Mux(wakeupFromExu.valid, wakeupFromExu.bits.pdest, deqBeforeDly(i).bits.pdest)
+            wakeUpQueue.io.enq.bits.uop.lldp.foreach(_ :=
+              Mux(wakeupFromExu.valid, wakeupFromExu.bits.lldp.get, deqBeforeDly(i).bits.lldp.get))
             wakeUpQueue.io.enq.bits.uop.fuType := Mux(wakeupFromExu.valid, FuType.div.U, deqBeforeDly(i).bits.fuType)
             wakeUpQueue.io.enq.bits.lat := Mux(wakeupFromExu.valid, 0.U, getDeqLat(i, deqBeforeDly(i).bits.fuType))
             wakeUpQueue.io.enq.bits.uop.is0Lat.foreach(_ := Mux(wakeupFromExu.valid, false.B, getDeqLat(i, deqBeforeDly(i).bits.fuType) === 0.U))
@@ -795,6 +805,8 @@ class IssueQueueImp(implicit p: Parameters, params: IssueBlockParams) extends XS
             wakeUpQueue.io.enq.bits.uop.v0Wen.foreach(x => x := Mux(deqBeforeDly(i).valid, deqBeforeDly(i).bits.v0Wen.get, wakeupFromExu.bits.v0Wen))
             wakeUpQueue.io.enq.bits.uop.vlWen.foreach(x => x := Mux(deqBeforeDly(i).valid, deqBeforeDly(i).bits.vlWen.get, wakeupFromExu.bits.vlWen))
             wakeUpQueue.io.enq.bits.uop.pdest := Mux(deqBeforeDly(i).valid, deqBeforeDly(i).bits.pdest, wakeupFromExu.bits.pdest)
+            wakeUpQueue.io.enq.bits.uop.lldp.foreach(_ :=
+              Mux(deqBeforeDly(i).valid, deqBeforeDly(i).bits.lldp.get, wakeupFromExu.bits.lldp.get))
             wakeUpQueue.io.enq.bits.uop.fuType := Mux(deqBeforeDly(i).valid, deqBeforeDly(i).bits.fuType, FuType.fDivSqrt.U)
             wakeUpQueue.io.enq.bits.lat := Mux(deqBeforeDly(i).valid, getDeqLat(i, deqBeforeDly(i).bits.fuType), 0.U)
             // fp don't have 0 lat fu
@@ -825,6 +837,7 @@ class IssueQueueImp(implicit p: Parameters, params: IssueBlockParams) extends XS
           wakeUpQueue.io.enqAppend.valid := wakeupFromI2F.valid
           wakeUpQueue.io.enqAppend.bits.uop.fpWen.foreach(x => x := wakeupFromI2F.bits.fpWen)
           wakeUpQueue.io.enqAppend.bits.uop.pdest := wakeupFromI2F.bits.pdest
+          wakeUpQueue.io.enqAppend.bits.uop.lldp.foreach(_ := wakeupFromI2F.bits.lldp.get)
           wakeUpQueue.io.enqAppend.bits.uop.is0Lat.foreach(_ := false.B)
           wakeUpQueue.io.enqAppend.bits.lat := 0.U
         }
@@ -834,6 +847,7 @@ class IssueQueueImp(implicit p: Parameters, params: IssueBlockParams) extends XS
           wakeUpQueue.io.enqAppend.valid := wakeupFromF2I.valid
           wakeUpQueue.io.enqAppend.bits.uop.rfWen.foreach(x => x := wakeupFromF2I.bits.rfWen)
           wakeUpQueue.io.enqAppend.bits.uop.pdest := wakeupFromF2I.bits.pdest
+          wakeUpQueue.io.enqAppend.bits.uop.lldp.foreach(_ := wakeupFromF2I.bits.lldp.get)
           wakeUpQueue.io.enqAppend.bits.uop.is0Lat.foreach(_ := false.B)
           wakeUpQueue.io.enqAppend.bits.lat := 0.U
         }
@@ -842,6 +856,7 @@ class IssueQueueImp(implicit p: Parameters, params: IssueBlockParams) extends XS
           wakeUpQueue.io.enqAppend.valid := wakeupFromExu.valid
           wakeUpQueue.io.enqAppend.bits.uop.fpWen.foreach(x => x := wakeupFromExu.bits.fpWen)
           wakeUpQueue.io.enqAppend.bits.uop.pdest := wakeupFromExu.bits.pdest
+          wakeUpQueue.io.enqAppend.bits.uop.lldp.foreach(_ := wakeupFromExu.bits.lldp.get)
           wakeUpQueue.io.enqAppend.bits.uop.is0Lat.foreach(_ := false.B)
           wakeUpQueue.io.enqAppend.bits.lat := 0.U
         }
@@ -872,6 +887,21 @@ class IssueQueueImp(implicit p: Parameters, params: IssueBlockParams) extends XS
     deq.bits.pdestVl.foreach(_ := deqEntryVec(i).bits.payload.pdestVl.get)
     deq.bits.robIdx := deqEntryVec(i).bits.status.robIdx
     deq.bits.chanelIdx := deqEntryVec(i).bits.status.chanelIdx
+    deq.bits.lldp.foreach { chain =>
+      val entry = deqEntryVec(i).bits
+      val sources = entry.status.srcStatus.take(deq.bits.exuParams.numRegSrc).map(_.lldp.get).toSeq
+      if (deq.bits.exuParams.hasLoadFu) {
+        chain := sources.head
+      } else if (sources.nonEmpty) {
+        val writesRegister = deq.bits.rfWen.getOrElse(false.B) && deq.bits.pdest.orR ||
+          deq.bits.fpWen.getOrElse(false.B)
+        val eligible = writesRegister && !FuType.isMem(deq.bits.fuType) &&
+          !FuType.isBJU(deq.bits.fuType) && !FuType.isLink(deq.bits.fuType)
+        chain := LLDPWakeup.extend(sources, eligible, entry.payload.lldpStep)
+      } else {
+        chain := 0.U.asTypeOf(chain)
+      }
+    }
 
     val deqDataSources = deqEntryVec.map(_.bits.status.srcStatus.map(_.dataSources))
     deq.bits.dataSources.zip(deqDataSources(i)).foreach { case (sink, source) => sink := source}
@@ -980,6 +1010,7 @@ class IssueQueueImp(implicit p: Parameters, params: IssueBlockParams) extends XS
         wakeup.bits.v0Wen   := (param.writeV0Rf ).B && RegNext(loadWakeUp.bits.v0Wen && loadWakeUp.valid)
         wakeup.bits.vlWen   := (param.writeVlRf ).B && RegNext(loadWakeUp.bits.vlWen && loadWakeUp.valid)
         wakeup.bits.pdest   := RegNext(loadWakeUp.bits.pdest)
+        wakeup.bits.lldp.foreach(_ := RegEnable(loadWakeUp.bits.lldp.get, loadWakeUp.valid))
         wakeup.bits.pdestV0 := 0.U
         wakeup.bits.pdestVl := 0.U
         wakeup.bits.rcDest.foreach(_ := io.replaceRCIdx.get(i))

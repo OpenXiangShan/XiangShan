@@ -279,10 +279,12 @@ class FltIssuePipe(
   out.fpWbM4Wakeup.wen := fmaM4WakeupValid || fmulM4WakeupValid
   out.fpWbM4Wakeup.pdest := Mux(fmaM4WakeupValid, is1.bits.pdest, is0.bits.pdest)
   out.fpWbM4Wakeup.isLoad := false.B
+  out.fpWbM4Wakeup.lldp.foreach(_ := Mux(fmaM4WakeupValid, is1.bits.lldp.get, is0.bits.lldp.get))
   XSPerfAccumulate("fma_m4_wakeup", fmaM4WakeupValid)
   XSPerfAccumulate("fmul_m4_wakeup", fmulM4WakeupValid && !fmaM4WakeupValid)
   XSPerfAccumulate("fmul_m4_wakeup_arb_lost", fmulM4WakeupValid && fmaM4WakeupValid)
 
+  private val ex0LLDP = is1.bits.lldp.map(RegEnable(_, ex0Next.valid))
   private val nonFixedLatWakeUp = Wire(new FltWakeUpBundle(backendParams.fpPregParams))
   if (exu.out.outFuWakeUp.isEmpty) {
     nonFixedLatWakeUp := 0.U.asTypeOf(nonFixedLatWakeUp)
@@ -292,6 +294,11 @@ class FltIssuePipe(
       nonFixedLatWakeUp.wen := wakeups.map(_.wen).reduce(_ || _) && in.busyTableEmpty.get
       nonFixedLatWakeUp.pdest := Mux1H(wakeups.map(wakeup => wakeup.wen -> wakeup.pdest))
       nonFixedLatWakeUp.loadDependency := 0.U.asTypeOf(nonFixedLatWakeUp.loadDependency)
+      nonFixedLatWakeUp.lldp.foreach { chain =>
+        val accept = ex0.valid && !ex0Flush && !fdivEx0Fail && FuType.isFdiv(ex0.bits.ctrl.fuType)
+        val held = RegEnable(ex0LLDP.get, accept)
+        chain := Mux(accept, ex0LLDP.get, held)
+      }
     }
   }
   private val fixedLatWakeupValid = Seq(
@@ -309,6 +316,7 @@ class FltIssuePipe(
     x.wen := ex0F2IWakeupValid
     x.pdest := ex0.bits.ctrl.pdest
     x.loadDependency := 0.U.asTypeOf(x.loadDependency)
+    x.lldp.foreach(_ := ex0LLDP.get)
   }
   out.busyTableF2I.foreach{ x =>
     val busyTableF2I = RegInit(0.U(3.W))
@@ -327,6 +335,14 @@ class FltIssuePipe(
     ex0WakeupValid -> ex0.bits.ctrl.pdest,
   ))
   fpWbM2Wakeup.pdest := Mux(nonFixedLatWakeUp.wen, nonFixedLatWakeUp.pdest, fixedLatWakeupPdest)
+  fpWbM2Wakeup.lldp.foreach { chain =>
+    val fixed = Mux1H(Seq(
+      is0WakeupValid -> is0.bits.lldp.get,
+      is1WakeupValid -> is1.bits.lldp.get,
+      ex0WakeupValid -> ex0LLDP.get,
+    ))
+    chain := Mux(nonFixedLatWakeUp.wen, nonFixedLatWakeUp.lldp.get, fixed)
+  }
   fpWbM2Wakeup.loadDependency := 0.U.asTypeOf(fpWbM2Wakeup.loadDependency)
   fpWbM2WakeupIs1Lat := is0WakeupValid
 

@@ -2,6 +2,7 @@ package xiangshan.backend.datapath
 
 import org.chipsalliance.cde.config.Parameters
 import chisel3._
+import xiangshan.mem.prefetch.lldp.LLDPWakeup
 import chisel3.util._
 import utility.XSError
 import xiangshan._
@@ -108,6 +109,7 @@ class WbDataPathIO()(implicit p: Parameters, params: BackendParams, schdParams: 
   })
 
   val toIntPreg = Output(backendParams.genIntWriteBackBundle)
+  val toIntLLDP = Option.when(hasL1LLDP)(Output(Vec(toIntPreg.size, new LLDPWakeup)))
   val toFpPreg = Output(backendParams.genFpWriteBackBundle)
   val toVfPreg = Output(backendParams.genVfWriteBackBundle)
   val toV0Preg = Output(backendParams.genV0WriteBackBundle)
@@ -368,6 +370,11 @@ class WbDataPath(params: BackendParams, schdParams: SchdBlockParams)(implicit p:
                         else vfExuWBs
 
   io.toIntPreg := toIntPreg
+  io.toIntLLDP.foreach(_.zip(intWbArbiterOut).foreach { case (sink, wb) =>
+    val chain = wb.bits.lldp.get
+    sink := chain
+    sink.valid := wb.valid && chain.valid
+  })
   io.toFpPreg := toFpPreg
   io.toVfPreg := toVfPreg
   io.toV0Preg := toV0Preg
