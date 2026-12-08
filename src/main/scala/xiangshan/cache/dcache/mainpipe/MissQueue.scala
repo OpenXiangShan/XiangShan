@@ -353,11 +353,9 @@ class CMOUnit(edge: TLEdgeOut)(implicit p: Parameters) extends DCacheModule
 }
 
 class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DCacheModule
-  with HasCircularQueuePtrHelper
   with HasMissReqFunction
  {
   val io = IO(new Bundle() {
-    val hartId = Input(UInt(hartIdLen.W))
     // MSHR ID
     val id = Input(UInt(log2Up(cfg.nMissEntries).W))
     // need to reject when the same block in wbq
@@ -368,14 +366,8 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     val primary_claim = Input(Vec(reqNum, Bool()))
     // this entry is free and can be allocated to new reqs
     val primary_ready = Output(Bool())
-    // this entry is busy, but it can merge the new req
-    // Changed to Vec to support parallel enqueue: each queryMQ request gets independent judgment
-    val secondary_ready = Output(Vec(reqNum, Bool()))
     // Query-independent load eligibility, shared by same-cycle followers.
     val load_merge_ready = Output(Bool())
-    // this entry is busy and it can not merge the new req
-    // Changed to Vec to support parallel enqueue: each queryMQ request gets independent judgment
-    val secondary_reject = Output(Vec(reqNum, Bool()))
     // way selected for replacing, used to support plru update
     // bus
     val mem_acquire = DecoupledIO(new TLBundleA(edge.bundle))
@@ -419,8 +411,6 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     val req_isBtoT = Output(Bool())
 
     val req_hasStore = Output(Bool())
-
-    val req_handled_by_this_entry = Output(Bool())
 
     val forwardInfo = Output(new MissEntryForwardIO)
     val l2_pf_store_only = Input(Bool())
@@ -466,7 +456,6 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   val req_primary_fire = Reg(new MissReqWoStoreData) // for perf use
   val req_store_mask = Reg(UInt(cfg.blockBytes.W))
   val req_valid = RegInit(false.B)
-  val set = req.vaddrSet
   assertAddressMetadata(req, req_valid)
   val evict_BtoT_way = RegInit(false.B)
   val alloc_is_store = RegInit(false.B)  // The alloc (first) req is a store req
@@ -519,8 +508,6 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   val should_refill_data_reg =  Reg(Bool())
   val should_refill_data = WireInit(should_refill_data_reg)
 
-  val should_replace = RegInit(false.B)
-
   val full_overwrite = Reg(Bool())
 
   val (_, _, refill_done, refill_count) = edge.count(io.mem_grant)
@@ -547,32 +534,18 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     assert(io.primary_ready, "MissEntry primary claim must target a ready entry")
   }
 
-  val primary_accept_vec = (0 until reqNum).map{ i =>
-    io.queryME(i).req.valid && io.primary_ready && !io.queryME(i).req.bits.cancel
-  }
-  val primary_accept = ParallelORR(Cat(primary_accept_vec))
-
   // For backward compatibility with io.req (single-port path)
   // Note: io.req.path is deprecated, use queryME instead
   val secondary_fire_vec = (0 until reqNum).map{ i =>
-    io.queryME(i).req.valid && io.secondary_ready(i) && !io.queryME(i).req.bits.cancel && !io.wbq_block_miss_req(i)
+    io.queryME(i).req.valid && io.queryME(i).secondary_ready && !io.queryME(i).req.bits.cancel && !io.wbq_block_miss_req(i)
   }
   val secondary_fire = ParallelORR(Cat(secondary_fire_vec))
-
-  val secondary_accept_vec = (0 until reqNum).map{ i =>
-    io.queryME(i).req.valid && io.secondary_ready(i) && !io.queryME(i).req.bits.cancel
-  }
-  val secondary_accept = ParallelORR(Cat(secondary_accept_vec))
-
-  val req_handled_by_this_entry = primary_accept || secondary_accept
 
   io.prefetch_occupied := req_valid && prefetch
   io.perf_pending_prefetch := req_valid && prefetch
   io.perf_pending_normal   := req_valid && !prefetch
 
   io.rob_head_query.resp   := io.rob_head_query.hit(req.vaddr) && req_valid
-
-  io.req_handled_by_this_entry := req_handled_by_this_entry
 
   when (release_entry && req_valid) {
     req_valid := false.B
@@ -583,8 +556,6 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     req_valid := true.B
 
     req := miss_req_pipe_reg_bits.toMissReqWoStoreData()
-    req.isBtoT := miss_req_pipe_reg_bits.isBtoT
-    req.occupy_way := miss_req_pipe_reg_bits.occupy_way
     req.addr := get_block_addr(miss_req_pipe_reg_bits.addr)
     req_primary_fire := miss_req_pipe_reg_bits.toMissReqWoStoreData()
     evict_BtoT_way := false.B
@@ -655,8 +626,6 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
 
     when (miss_req_pipe_reg_bits.isFromStore) {
       req := miss_req_pipe_reg_bits
-      req.isBtoT := miss_req_pipe_reg_bits.isBtoT
-      req.occupy_way := miss_req_pipe_reg_bits.occupy_way
       evict_BtoT_way := false.B
       req.addr := get_block_addr(miss_req_pipe_reg_bits.addr)
       req_store_mask := req_store_mask | miss_req_pipe_reg_bits.store_mask
@@ -802,16 +771,13 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
 
   io.load_merge_ready := req_valid && load_merge_window
 
-  // Share each request's match and merge decisions across both query interfaces.
+  // Report each request's match and merge decisions through queryME.
   for (i <- 0 until reqNum) {
     val signals = signals_vec(i)
     val newReq = io.queryME(i).req.bits
-    io.secondary_ready(i) := should_merge(signals, newReq) && req_valid
-    io.secondary_reject(i) := should_reject(signals, newReq)
-
     io.queryME(i).primary_ready := io.primary_ready
-    io.queryME(i).secondary_ready := io.secondary_ready(i)
-    io.queryME(i).secondary_reject := io.secondary_reject(i)
+    io.queryME(i).secondary_ready := should_merge(signals, newReq) && req_valid
+    io.queryME(i).secondary_reject := should_reject(signals, newReq)
     io.queryME(i).block_match := signals.block_match && req_valid
   }
 
@@ -1144,7 +1110,7 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
 
   // secondary_ready_vec(i)(e) = entry e can merge request i
   val secondary_ready_vec = (0 until reqNum).map { i =>
-    entries.map(_.io.secondary_ready(i))
+    entries.map(_.io.queryME(i).secondary_ready)
   }
 
   val match_with_entries = (0 until reqNum).map { i =>
@@ -1627,7 +1593,6 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
         e.io.primary_claim(j) := query_fire(j) && allocValid(j) && targetMshrId(j) === i.U
       }
 
-      e.io.hartId := io.hartId
       e.io.id := i.U
       e.io.l2_pf_store_only := io.l2_pf_store_only
       e.io.wbq_block_miss_req := io.wbq_block_miss_req
