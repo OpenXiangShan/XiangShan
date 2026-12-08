@@ -102,6 +102,8 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
     val l1_pf_to_l3 = Output(new xscache.coupledL2.PrefetchRecv())
     val hermesReq = Decoupled(new xscache.coupledL2.HermesRequest)
     val l2_fdbk_pf_ctrl = Input(new xscache.coupledL2.L2ToL1PfCtrl)
+    val snPrefetchRetryPending = Output(Bool())
+    val snPrefetchRetryGenerated = Output(Bool())
     // TODO: l2_pf degree control internally
   })
 
@@ -132,10 +134,18 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
     s"hermesL1Enable$hartId", initValue = 0
   )
   hermesL1.io.enable := l1D_pf_enable && hermesL1Enable.orR
+  hermesL1.io.snPrefetchBlocked := io.l2_fdbk_pf_ctrl.snPrefetchBlocked
+  hermesL1.io.snPrefetchRetry := io.l2_fdbk_pf_ctrl.snPrefetchRetry &&
+    !io.l2_fdbk_pf_ctrl.snPrefetchRetryStream
+  hermesL1.io.snPrefetchRetryEpoch := io.l2_fdbk_pf_ctrl.snPrefetchRetryEpoch
   hermesL1.io.train := io.trainSource.s3_load
   hermesL1.io.l2Feedback := io.l2_fdbk_pf_ctrl.hermesFeedback
   val streamDdrValid = WireDefault(false.B)
   val streamDdrAddr = WireDefault(0.U(64.W))
+  val streamRetryPending = WireDefault(false.B)
+  val streamRetryGenerated = WireDefault(false.B)
+  io.snPrefetchRetryPending := RegNext(hermesL1.io.retryPending || streamRetryPending, false.B)
+  io.snPrefetchRetryGenerated := RegNext(hermesL1.io.retryGenerated || streamRetryGenerated, false.B)
   val streamDdrHermes = Wire(Decoupled(new xscache.coupledL2.HermesRequest))
   streamDdrHermes.valid := streamDdrValid
   streamDdrHermes.bits.addr := streamDdrAddr
@@ -246,6 +256,11 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
 
     pf.pf_ctrl <> io.pfCtrlFromDCache
     pf.l2PfqBusy := io.pfCtrlFromTile.l2PfqBusy
+    pf.snPrefetchBlocked := io.l2_fdbk_pf_ctrl.snPrefetchBlocked
+    pf.snPrefetchRetry := io.l2_fdbk_pf_ctrl.snPrefetchRetry && io.l2_fdbk_pf_ctrl.snPrefetchRetryStream
+    pf.snPrefetchRetryEpoch := io.l2_fdbk_pf_ctrl.snPrefetchRetryEpoch
+    streamRetryPending := pf.retryPending
+    streamRetryGenerated := pf.retryGenerated
     pf.streamEnable := l1D_pf_enable && enableL1StreamPrefetcher &&
       GatedRegNextN(io.pfCtrlFromCSR.l1D_pf_stream_enable, 2, Some(false.B))
     pf.strideEnable := l1D_pf_enable && enableL1StridePrefetcher && strideModeEnable &&

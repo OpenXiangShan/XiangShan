@@ -29,6 +29,11 @@ class HermesL1(implicit p: Parameters) extends PrefetchModule {
 
   val io = IO(new Bundle {
     val enable = Input(Bool())
+    val snPrefetchBlocked = Input(Bool())
+    val snPrefetchRetry = Input(Bool())
+    val snPrefetchRetryEpoch = Input(Bool())
+    val retryGenerated = Output(Bool())
+    val retryPending = Output(Bool())
     val train = Input(Vec(LD_TRAIN_WIDTH, ValidIO(new TrainReqBundle())))
     val l2Feedback = Input(ValidIO(new xscache.coupledL2.HermesFeedback))
     val allow = Output(Bool())
@@ -122,13 +127,20 @@ class HermesL1(implicit p: Parameters) extends PrefetchModule {
   // A pending entry represents a request admitted to the Hermes queue. A
   // filtered miss must not consume the table, otherwise warmup can leave the
   // table full and suppress every measured-window request.
-  val issueCandidate = io.enable && trainAny && selectedMiss && selectedAllow &&
+  val retryAttempt = Module(new SnPrefetchAttempt)
+  retryAttempt.io.blocked := io.snPrefetchBlocked
+  retryAttempt.io.grant := io.snPrefetchRetry
+  retryAttempt.io.epoch := io.snPrefetchRetryEpoch
+  val issueCandidate = io.enable && retryAttempt.io.allow && trainAny && selectedMiss && selectedAllow &&
     freePending.asUInt.orR && !pendingLineMatch
   val issueQ = Module(new Queue(new xscache.coupledL2.HermesRequest, entries = 8))
   issueQ.io.enq.valid := issueCandidate
   issueQ.io.enq.bits.addr := selectedLineAddr
   issueQ.io.enq.bits.pc := selectedPc
   issueQ.io.enq.bits.source := MemReqSource.CPULoadData.id.U
+  retryAttempt.io.accepted := issueQ.io.enq.fire
+  io.retryGenerated := io.snPrefetchBlocked && issueQ.io.enq.fire
+  io.retryPending := issueQ.io.count =/= 0.U
   val queuedLineLive = VecInit(pendingValid.zip(pendingAddr).map {
     case (valid, addr) => valid && addr === issueQ.io.deq.bits.addr
   }).asUInt.orR

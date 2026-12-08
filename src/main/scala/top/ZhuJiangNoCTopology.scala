@@ -7,7 +7,7 @@ import zhujiang.device.AxiDeviceParams
 object ZhuJiangNoCTopology {
   private val MemoryOutstanding = 64
   private val HermesEntries = 256
-  private val HermesOutstanding = 8
+  private val HermesOutstanding = MemoryOutstanding
 
   def apply(numCores: Int, base: ZJParameters = ZJParameters()): ZJParameters = {
     apply(numCores, base, base.cfgAxiDataBits)

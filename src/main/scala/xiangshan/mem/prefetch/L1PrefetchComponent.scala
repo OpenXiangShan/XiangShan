@@ -325,6 +325,7 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
     val l2_pf_addr = DecoupledIO(new L2PrefetchReq())
     val l3_pf_addr = DecoupledIO(new L3PrefetchReq())
     val ddr_pf_addr = DecoupledIO(new L3PrefetchReq())
+    val ddrPending = Output(Bool())
     val l2PfqBusy = Input(Bool())
   })
 
@@ -561,6 +562,11 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
 
   private val l3Filter = enqueueLowerFilter("l3", io.l3_prefetch_req, l3_array, l3_valids)
   private val ddrFilter = enqueueLowerFilter("ddr", io.ddr_prefetch_req, ddr_array, ddr_valids)
+  private val ddrQueued = WireDefault(false.B)
+  io.ddrPending := ddrQueued || io.ddr_prefetch_req.valid || RegNext(ddrFilter.s0Valid, false.B) ||
+    ddr_array.zip(ddr_valids).map { case (entry, valid) =>
+      valid && (entry.bit_vec & ~entry.sent_vec).orR
+    }.reduce(_ || _)
   val s0_l3_region = io.l3_prefetch_req.bits.region
   val s0_l3_valid = l3Filter.s0Valid
   val s0_l3_hit = l3Filter.s0Hit
@@ -954,6 +960,7 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
     val queue = withReset(reset.asBool || flushing) {
       Module(new Queue(new L3PrefetchReq, entries = 2))
     }
+    if (isDdr) { ddrQueued := queue.io.count =/= 0.U }
     queue.io.enq <> arb.io.out
     output <> queue.io.deq
     output.valid := queue.io.deq.valid && !flushing
@@ -1042,6 +1049,11 @@ class L1Prefetcher(implicit p: Parameters) extends BasePrefecher with HasStreamP
   val strideFdbkDegree = IO(Input(UInt(DEGREE_WIDTH.W)))
   val streamEnable = IO(Input(Bool()))
   val streamFdbkDegree = IO(Input(UInt(DEGREE_WIDTH.W)))
+  val snPrefetchBlocked = IO(Input(Bool()))
+  val snPrefetchRetry = IO(Input(Bool()))
+  val snPrefetchRetryEpoch = IO(Input(Bool()))
+  val retryGenerated = IO(Output(Bool()))
+  val retryPending = IO(Output(Bool()))
 
   val stride_train_filter = Module(new TrainFilter(STRIDE_FILTER_SIZE, "stride"))
   val stride_meta_array = Module(new StrideMetaArray)
@@ -1077,6 +1089,12 @@ class L1Prefetcher(implicit p: Parameters) extends BasePrefecher with HasStreamP
 
   stream_bit_vec_array.io.enable := streamEnable
   stream_bit_vec_array.io.fdbkDegree := streamFdbkDegree
+  stream_bit_vec_array.io.ddrEnable := io.enable && streamEnable && streamDdrEnable && stream_pf_ctrl.enable
+  stream_bit_vec_array.io.snPrefetchBlocked := snPrefetchBlocked
+  stream_bit_vec_array.io.snPrefetchRetry := snPrefetchRetry
+  stream_bit_vec_array.io.snPrefetchRetryEpoch := snPrefetchRetryEpoch
+  retryGenerated := stream_bit_vec_array.io.retryGenerated
+  retryPending := stream_bit_vec_array.io.retryPending || pf_queue_filter.io.ddrPending
   stream_bit_vec_array.io.flush := stream_pf_ctrl.flush
   stream_bit_vec_array.io.dynamic_depth := stream_pf_ctrl.dynamic_depth
   stream_bit_vec_array.io.confidence := stream_pf_ctrl.confidence

@@ -191,6 +191,12 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
     val l2_prefetch_req = ValidIO(new StreamPrefetchReqBundle)
     val l3_prefetch_req = ValidIO(new StreamPrefetchReqBundle)
     val ddr_prefetch_req = ValidIO(new StreamPrefetchReqBundle)
+    val ddrEnable = Input(Bool())
+    val snPrefetchBlocked = Input(Bool())
+    val snPrefetchRetry = Input(Bool())
+    val snPrefetchRetryEpoch = Input(Bool())
+    val retryGenerated = Output(Bool())
+    val retryPending = Output(Bool())
 
     // Stride send lookup req here
     val stream_lookup_req  = Flipped(ValidIO(UInt(VAddrBits.W)))
@@ -453,8 +459,21 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
   val s3_pf_l2_valid = GatedValidRegNext(s2_pf_req_valid)
   val s3_pf_l2_bits = RegEnable(s2_pf_l2_req_bits, s2_pf_req_valid)
   val s3_pf_l3_bits = RegEnable(s2_pf_l3_req_bits, s2_pf_req_valid)
-  val s3_pf_ddr_valid = GatedValidRegNext(s2_pf_req_valid)
-  val s3_pf_ddr_bits = RegEnable(s2_pf_ddr_req_bits, s2_pf_req_valid)
+  val retryAttempt = Module(new SnPrefetchAttempt)
+  retryAttempt.io.blocked := io.snPrefetchBlocked
+  retryAttempt.io.grant := io.snPrefetchRetry
+  retryAttempt.io.epoch := io.snPrefetchRetryEpoch
+  val s2_pf_ddr_valid = s2_pf_req_valid && io.ddrEnable && retryAttempt.io.allow
+  retryAttempt.io.accepted := s2_pf_ddr_valid
+  io.retryGenerated := io.snPrefetchBlocked && s2_pf_ddr_valid
+  val s2_ddr_bits = WireDefault(s2_pf_ddr_req_bits)
+  when(io.snPrefetchBlocked) {
+    // A retry represents one cache line, not an entire Stream region.
+    s2_ddr_bits.bit_vec := PriorityEncoderOH(s2_pf_ddr_req_bits.bit_vec)
+  }
+  val s3_pf_ddr_valid = GatedValidRegNext(s2_pf_ddr_valid)
+  val s3_pf_ddr_bits = RegEnable(s2_ddr_bits, s2_pf_ddr_valid)
+  io.retryPending := s3_pf_ddr_valid
 
   XSPerfAccumulate("s3_pf_sent", s3_pf_l1_valid)
 
@@ -474,8 +493,9 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
   io.l2_prefetch_req.bits := s4_pf_l2_bits
   io.l3_prefetch_req.valid := s5_pf_l3_valid
   io.l3_prefetch_req.bits := s5_pf_l3_bits
-  io.ddr_prefetch_req.valid := s3_pf_ddr_valid
+  io.ddr_prefetch_req.valid := s3_pf_ddr_valid && io.ddrEnable
   io.ddr_prefetch_req.bits := s3_pf_ddr_bits
+  XSPerfAccumulate("stream_ddr_generation_suppressed", s2_pf_req_valid && io.ddrEnable && !retryAttempt.io.allow)
 
   XSPerfAccumulate("s4_pf_sent", s4_pf_l2_valid)
   XSPerfAccumulate("stream_l3_candidate", s5_pf_l3_valid)

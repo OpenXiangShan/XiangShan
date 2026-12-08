@@ -1325,6 +1325,8 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   io.outer_beu_errors_icache := RegNext(io.inner_beu_errors_icache)
   io.inner_hc_perfEvents <> RegNext(io.outer_hc_perfEvents)
   io.outer_l2PfCtrl := DelayN(io.ooo_to_mem.csrCtrl.pfCtrl.toL2PrefetchCtrl(), 2)
+  io.outer_l2PfCtrl.snPrefetchRetryPending := prefetcher.io.snPrefetchRetryPending
+  io.outer_l2PfCtrl.snPrefetchRetryGenerated := prefetcher.io.snPrefetchRetryGenerated
 
   // reset tree of MemBlock
   if (p(DebugOptionsKey).ResetGen) {
