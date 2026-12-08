@@ -124,13 +124,6 @@ class MissReq(implicit p: Parameters) extends MissReqWoStoreData {
   val store_data = UInt((cfg.blockBytes * 8).W)
   val store_mask = UInt(cfg.blockBytes.W)
 
-  def toMissReqStoreData(): MissReqStoreData = {
-    val out = Wire(new MissReqStoreData)
-    out.store_data := store_data
-    out.store_mask := store_mask
-    out
-  }
-
   def toMissReqWoStoreData(): MissReqWoStoreData = {
     this.viewAsSupertype(new MissReqWoStoreData)
   }
@@ -161,7 +154,6 @@ class MissQueueBlockIO(implicit p: Parameters) extends XSBundle {
 class MatchSignals(implicit p: Parameters) extends Bundle {
   val block_match = Bool()
   val alias_match = Bool()
-  val set_match   = Bool()
   val merge_load  = Bool()
 }
 
@@ -177,10 +169,6 @@ trait HasMissReqFunction extends HasDCacheParameters
     req.vaddrAlias === new_req.vaddrAlias
   }
 
-  def setMatch(req: MissReqWoStoreData, new_req: MissReqWoStoreData): Bool = {
-    req.vaddrSet === new_req.vaddrSet
-  }
-
   def assertAddressMetadata(req: MissReqWoStoreData, valid: Bool): Unit = {
     when (valid) {
       assert(req.vaddrAlias === get_alias(req.vaddr), "MissReq alias must match its vaddr")
@@ -193,7 +181,6 @@ trait HasMissReqFunction extends HasDCacheParameters
     val signals = Wire(new MatchSignals)
     signals.block_match := blockMatch(req, new_req)
     signals.alias_match := aliasMatch(req, new_req)
-    signals.set_match   := setMatch(req, new_req)
     signals.merge_load  := (req.isFromLoad || req.isFromStore || req.isFromPrefetch) && new_req.isFromLoad
     signals
   }
@@ -211,16 +198,6 @@ trait HasMissReqFunction extends HasDCacheParameters
   *  +                                                                     +     +-------+    +                         +
   *  +---------------------------------------------------------------------+                  +-------------------------+
   */
-
-// Parallel pipeline register array for multiple enqueue ports (using reqNum)
-class MissReqPipeRegArray(edge: TLEdgeOut, numPorts: Int)(implicit p: Parameters) extends Bundle {
-  val regs = Vec(numPorts, new MissReqPipeRegBundle(edge))
-  val valid = Vec(numPorts, Bool())
-
-  def has_valid(): Bool = valid.asUInt.orR
-  def valid_count(): UInt = PopCount(valid)
-}
-
 // a pipeline reg between MissReq and MissEntry
 class MissReqPipeRegBundle(edge: TLEdgeOut)(implicit p: Parameters) extends DCacheBundle
  with HasCircularQueuePtrHelper
@@ -237,18 +214,6 @@ class MissReqPipeRegBundle(edge: TLEdgeOut)(implicit p: Parameters) extends DCac
     (merge || alloc)
   }
 
-  def matched(signals: MatchSignals): Bool = {
-    signals.block_match && reg_valid()
-  }
-
-  def reject_req(signals: MatchSignals): Bool = {
-    Mux(
-        alloc,
-        signals.block_match && (!signals.alias_match || !signals.merge_load),
-        false.B
-      )
-  }
-
   def merge_req(signals: MatchSignals): Bool = {
     // Only loads may merge into an allocating pipe_reg; stores retry.
     Mux(
@@ -258,21 +223,6 @@ class MissReqPipeRegBundle(edge: TLEdgeOut)(implicit p: Parameters) extends DCac
       )
   }
 
-  def merge_isKeyword(signals: MatchSignals, new_req: MissReq): Bool = {
-    val load_merge_load  = merge_req(signals) && req.isFromLoad  && new_req.isFromLoad
-    val store_merge_load = merge_req(signals) && req.isFromStore && new_req.isFromLoad
-    val load_merge_load_use_new_req_isKeyword = isAfter(req.lqIdx, new_req.lqIdx)
-    val use_new_req_isKeyword = (load_merge_load && load_merge_load_use_new_req_isKeyword) || store_merge_load
-    Mux (
-      use_new_req_isKeyword,
-        new_req.vaddr(5).asBool,
-        req.vaddr(5).asBool
-      )
-  }
-
-  def isKeyword(): Bool= {
-    alloc && req.isFromLoad && req.vaddr(5).asBool
-  }
   def get_acquire(l2_pf_store_only: Bool): TLBundleA = {
     val acquire = Wire(new TLBundleA(edge.bundle))
     val grow_param = req.req_coh.onAccess(req.cmd)._2
@@ -629,7 +579,6 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   for(i <- 0 until reqNum) {
     io.match_signals_vec(i).block_match := signals_vec(i).block_match && req_valid
     io.match_signals_vec(i).alias_match := signals_vec(i).alias_match && req_valid
-    io.match_signals_vec(i).set_match := signals_vec(i).set_match && req_valid
     io.match_signals_vec(i).merge_load := signals_vec(i).merge_load && req_valid
   }
 
