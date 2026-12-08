@@ -158,10 +158,12 @@ _UPSTREAM_SIGNALS = {
         f"{_MAINPIPE_PREFIX}io_fromWayLookup_bits_wayLookupInfo_1_bits_entry_isMmio",
     ),
     "first_itlb_exception": (
+        f"{_ICACHE_PREFIX}_wayLookup_io_toMainPipe_bits_wayLookupInfo_0_bits_exceptionEntry_itlbException_value",
         f"{_MAINPIPE_PREFIX}io_fromWayLookup_bits_wayLookupInfo_0_bits_exceptionEntry_itlbException_value",
         f"{_MAINPIPE_PREFIX}__Vtogcov__io_fromWayLookup_bits_wayLookupInfo_0_bits_exceptionEntry_itlbException_value",
     ),
     "second_itlb_exception": (
+        f"{_ICACHE_PREFIX}_wayLookup_io_toMainPipe_bits_wayLookupInfo_1_bits_exceptionEntry_itlbException_value",
         f"{_MAINPIPE_PREFIX}io_fromWayLookup_bits_wayLookupInfo_1_bits_exceptionEntry_itlbException_value",
         f"{_MAINPIPE_PREFIX}__Vtogcov__io_fromWayLookup_bits_wayLookupInfo_1_bits_exceptionEntry_itlbException_value",
     ),

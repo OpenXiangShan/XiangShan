@@ -1660,6 +1660,12 @@ def test_cacheable_sampler_signals_match_generated_contract():
         if not any(name in names for name in _native_signal_names(_req_signal_names(index, field)))
     ]
     assert not missing_request_fields, {"missing_request_fields": missing_request_fields}
+    missing_waylookup_exception = [
+        key
+        for key in ("first_itlb_exception", "second_itlb_exception")
+        if not any(name in names for name in _native_signal_names(_UPSTREAM_SIGNALS[key]))
+    ]
+    assert not missing_waylookup_exception, {"missing_waylookup_exception": missing_waylookup_exception}
     # Size is the six-bit offset+1 projection, not a truncated output alias.
     for index in range(2):
         source = f"{_ICACHE_PREFIX}mainPipe.s1_maybeRvcAlignInfo_takenCfiOffset_{index}"
@@ -1703,8 +1709,6 @@ def test_cacheable_sampler_signals_match_generated_contract():
         _UPSTREAM_SIGNALS["second_waylookup_valid"][0],
         _UPSTREAM_SIGNALS["first_mmio"][0],
         _UPSTREAM_SIGNALS["second_mmio"][0],
-        _UPSTREAM_SIGNALS["first_itlb_exception"][1],
-        _UPSTREAM_SIGNALS["second_itlb_exception"][1],
         _UPSTREAM_SIGNALS["first_ftq_flag"][1],
         _UPSTREAM_SIGNALS["first_ftq_value"][1],
         _UPSTREAM_SIGNALS["real_two_fetch"][0],
