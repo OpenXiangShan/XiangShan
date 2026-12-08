@@ -154,8 +154,7 @@ class MatchSignals(implicit p: Parameters) extends Bundle {
   val merge_load  = Bool()
 }
 
-trait HasMissReqFunction extends HasDCacheParameters
- with HasL1CacheParameters {
+trait HasMissReqFunction extends HasDCacheParameters {
   // implicit val p: Parameters
 
   def blockMatch(req: MissReqWoStoreData, new_req: MissReqWoStoreData): Bool = {
@@ -190,7 +189,6 @@ trait HasMissReqFunction extends HasDCacheParameters
   */
 // a pipeline reg between MissReq and MissEntry
 class MissReqPipeRegBundle(edge: TLEdgeOut)(implicit p: Parameters) extends DCacheBundle
- with HasCircularQueuePtrHelper
  with HasMissReqFunction
  {
   val req           = new MissReq
@@ -206,11 +204,7 @@ class MissReqPipeRegBundle(edge: TLEdgeOut)(implicit p: Parameters) extends DCac
 
   def merge_req(signals: MatchSignals): Bool = {
     // Only loads may merge into an allocating pipe_reg; stores retry.
-    Mux(
-        alloc,
-        signals.block_match && signals.alias_match && signals.merge_load,
-        false.B
-      )
+    alloc && signals.block_match && signals.alias_match && signals.merge_load
   }
 
   def get_acquire(l2_pf_store_only: Bool): TLBundleA = {
@@ -388,10 +382,6 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
 
     val queryME = Vec(reqNum, Flipped(new DCacheMEQueryIOBundle))
 
-    // output the signals to avoid redundant computation
-    // val match_signals = Output(new MatchSignals)
-    val match_signals_vec = Vec(reqNum, Output(new MatchSignals))
-
     // send refill info to load queue, useless now
     val refill_to_ldq = ValidIO(new Refill)
 
@@ -568,12 +558,6 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   val secondary_accept = ParallelORR(Cat(secondary_accept_vec))
 
   val req_handled_by_this_entry = primary_accept || secondary_accept
-
-  for(i <- 0 until reqNum) {
-    io.match_signals_vec(i).block_match := signals_vec(i).block_match && req_valid
-    io.match_signals_vec(i).alias_match := signals_vec(i).alias_match && req_valid
-    io.match_signals_vec(i).merge_load := signals_vec(i).merge_load && req_valid
-  }
 
   io.prefetch_occupied := req_valid && prefetch
   io.perf_pending_prefetch := req_valid && prefetch
@@ -1159,7 +1143,7 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   }
 
   val match_with_entries = (0 until reqNum).map { i =>
-    entries.map(_.io.match_signals_vec(i).block_match)
+    entries.map(_.io.queryME(i).block_match)
   }
 
   val probe_block_vec = entries.map { case e =>
