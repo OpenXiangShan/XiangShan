@@ -14,8 +14,8 @@ from env.sequences import LoadProgramSequence
 from tests.py.icache.directed_dut.support import SetIcachePrefetch
 
 from .ifu_hwe_pressure import (
-    BASE, CNOP, IMAGE, NOP, TARGET, PressureSample, attach,
-    check_pressure, select_source, select_window,
+    BASE, CNOP, IBUFFER_PROBES, IMAGE, NOP, TARGET, PressureSample, attach,
+    check_pressure, ibuffer_aliases, select_source, select_window,
 )
 from .ifu_priority import ExceptionType, FetchBlock, FetchWindow, predict
 from .ifu_priority_batch import Outcome, finish_status
@@ -87,6 +87,37 @@ def test_missing_pressure_probe_fails_closed():
     collector = SimpleNamespace(s2=None, read=lambda _stem: 0)
     with pytest.raises(AssertionError, match="missing IBuffer pressure probe allowEnq"):
         attach(env, collector)
+
+
+@pytest.mark.parametrize(("overrides", "error"), [
+    ({}, None),
+    ({"allowEnq": (2, 1)}, "invalid IBuffer pressure probe allowEnq"),
+    ({"allowEnq": (0, 2)}, "invalid IBuffer pressure probe allowEnq"),
+    ({"numValid": (0, 0)}, "invalid IBuffer pressure probe numValid"),
+])
+def test_pressure_probe_accepts_xspcomm_scalar_width(overrides, error):
+    class Pin:
+        def __init__(self, width, value):
+            self.width = width
+            self.value = value
+
+        def W(self):
+            return self.width
+
+    pins = {
+        ibuffer_aliases(stem)[0]: Pin(*overrides.get(stem, (0 if width == 1 else width, int(stem == "allowEnq"))))
+        for stem, width in IBUFFER_PROBES.items()
+    }
+    env = SimpleNamespace(dut=SimpleNamespace(GetInternalSignal=pins.get),
+                          register_pre_drive_cycle_observer=lambda observe: observe(1, env))
+    collector = SimpleNamespace(s2=None, read=lambda stem: int(stem == "io_toIBuffer_ready"),
+                                on_cycle=lambda _cycle, _env: None)
+    if error:
+        with pytest.raises(AssertionError, match=error):
+            attach(env, collector)
+    else:
+        sample, = attach(env, collector)
+        assert (sample.ready, sample.backend_ready, sample.queue, sample.output) == (1, 0, 0, 0)
 
 
 def test_unstalled_and_missing_writeback_fail():

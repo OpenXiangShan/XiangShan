@@ -80,8 +80,12 @@ def attach(env, collector):
         value = read_first_signal(env.dut, aliases, cache=handles)
         assert value is not None, f"missing IBuffer pressure probe {stem}"
         width = IBUFFER_PROBES[stem]
-        assert int(handles[aliases].W()) == width and 0 <= value < 1 << width, (
-            f"invalid IBuffer pressure probe {stem}"
+        # xspcomm represents one-bit CFG signals as scalar XData with W() == 0.
+        runtime_width = int(handles[aliases].W())
+        if runtime_width == 0:
+            runtime_width = 1
+        assert runtime_width == width and 0 <= value < 1 << width, (
+            f"invalid IBuffer pressure probe {stem}: width={runtime_width}, value={value}"
         )
         return value
 
