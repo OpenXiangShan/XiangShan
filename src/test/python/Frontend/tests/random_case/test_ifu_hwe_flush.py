@@ -12,7 +12,7 @@ from env.runtime.frontend_init import FrontendInitConfig
 from env.sequences import LoadProgramSequence
 from tests.py.icache.directed_dut.support import SetIcachePrefetch
 
-from .ifu_hwe_flush import CASES, attach_edges, check_control, check_flush
+from .ifu_hwe_flush import CASES, attach_edges, causal_flush, check_control, check_flush
 from .ifu_hwe_multicycle import attach_edges as attach_recovery_edges, release_reason
 from .ifu_hwe_pressure import BASE, TARGET, attach
 from .ifu_priority_batch import Outcome, finish_status
@@ -59,13 +59,14 @@ def test_native_hwe_hold_flush(env, case):
                 if len(holds) == 2 and injection_cycle is None:
                     injection_cycle = env.current_cycle
                     env.backend_model.inject_redirect(case.redirect_pc, "ifu_hwe_hold_flush", delay_cycles=0)
-                flushed = [edge for edge in edges if edge.ibuffer_flush]
-                if flushed and env.current_cycle >= flushed[0].cycle + 2:
+                causal = causal_flush(case, edges, injection_cycle)
+                if causal is not None and env.current_cycle >= causal[1].cycle + 2:
                     break
             else:
                 cause = release_reason(case.cache, offers, updates)
                 if cause is not None and release_cycle is None:
                     release_cycle = env.current_cycle
+                    release_cause = cause
                     assert cause == "observed_edges"
                     env.backend_model.set_can_accept(1)
                 eligible = [cycle for cycle, offer in offers.items() if cycle in updates and offer.hwe.ready]
@@ -83,7 +84,7 @@ def test_native_hwe_hold_flush(env, case):
         else:
             assert finish_status(collector) is Outcome.PASS
             record, = collector.completed
-            proof = check_control(case, record, samples, offers, updates, release_cycle, "observed_edges")
+            proof = check_control(case, record, samples, offers, updates, release_cycle, release_cause)
         status = "PASS"
     except (AssertionError, ValueError) as exc:
         status, error = "CHECKER_ERROR", str(exc)
@@ -103,7 +104,8 @@ def test_native_hwe_hold_flush(env, case):
             "flush_edges": [asdict(edge) for edge in edges],
             "pre_edge_offers": {cycle: asdict(offer) for cycle, offer in offers.items()},
             "post_edge_state": {cycle: asdict(state) for cycle, state in updates.items()},
-            "release_cycle": release_cycle, "injection_cycle": injection_cycle,
+            "release_cycle": release_cycle, "release_cause": release_cause,
+            "injection_cycle": injection_cycle,
             "monitor_errors": env.monitor.get_errors(), "proof": proof,
         }
         _write_evidence(root / f"{case.name}.json", case, status, error, **properties)

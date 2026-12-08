@@ -39,11 +39,11 @@ def test_flush_contract_accepts_held_target_and_clears_state():
 
 @pytest.mark.parametrize(("defect", "message"), [
     ("no-hold", "did not remain held"),
-    ("wrong-owner", "redirect source is not older"),
+    ("wrong-owner", "no causally bound redirect/flush pair"),
     ("wrong-target-owner", "target payload owner or lane mismatch"),
-    ("wrong-redirect-class", "redirect is not a control-flow flush"),
-    ("truncated", "did not flush IFU and IBuffer"),
-    ("early-write", "redirect was not coincident with target hold"),
+    ("wrong-redirect-class", "no causally bound redirect/flush pair"),
+    ("truncated", "no causally bound redirect/flush pair"),
+    ("early-write", "no causally bound redirect/flush pair"),
     ("stale-exception", "flush left stale firstException"),
     ("duplicate-discard", "recorded exactly once"),
     ("restored-target", "flushed target owner appeared in a physical slot"),
@@ -85,3 +85,14 @@ def test_candidate_seed_and_control_are_fixed_and_distinct():
     assert flush.image != control.image
     assert flush.queue_tail_before == control.queue_tail_before == (1, 7)
     assert flush.enqueue_slot == control.enqueue_slot == 7
+
+
+def test_reset_flush_cannot_end_or_validate_the_candidate():
+    case, edges, discarded = witness()
+    pre = edges[0].pre
+    reset_flush = Edge(2, 0, 1, 1, 1, 0, 0, 1, 0, None, None, None,
+                       pre, (0,) * 8, replace(pre, count=0, tail=(0, 0), head=(0, 0),
+                                               first_exception_valid=0, entry=EMPTY), (0,) * 8)
+    proof = check_flush(case, [reset_flush, *edges], discarded, inject_after_cycle=11)
+    assert proof["redirect_cycle"] == 12
+    assert proof["ifu_flush_cycle"] == proof["ibuffer_flush_cycle"] == 13

@@ -9,6 +9,7 @@ from .ifu_priority import ExceptionType
 
 
 REDIRECT_PC = BASE + 0x100
+REDIRECT_SOURCE = (0, 0)
 SEEDS = (201, 202)
 
 
@@ -157,6 +158,24 @@ def _pointer_order(pointer):
     return (pointer[0] << 6) | pointer[1]
 
 
+def causal_flush(case, edges, injection_cycle):
+    """Return the flush edge causally tied to our injected backend redirect."""
+    if injection_cycle is None:
+        return None
+    redirects = [edge for edge in edges if edge.redirect_valid and edge.cycle > injection_cycle]
+    if len(redirects) != 1:
+        return None
+    redirect = redirects[0]
+    if (redirect.redirect_source != REDIRECT_SOURCE or redirect.redirect_target != case.redirect_pc
+            or redirect.redirect_is_ctrl != 1 or not redirect.target_valid or redirect.target_ready):
+        return None
+    flush = next((edge for edge in edges if edge.cycle == redirect.cycle + 1), None)
+    if (flush is None or flush.s2_flush != 1 or flush.ibuffer_flush != 1
+            or flush.ifu_backend_redirect != 1 or flush.wb_redirect != 0):
+        return None
+    return redirect, flush
+
+
 def check_flush(case, edges, discarded, inject_after_cycle):
     assert case.flush
     target_holds = [edge for edge in edges if edge.target_valid and not edge.target_ready
@@ -174,9 +193,9 @@ def check_flush(case, edges, discarded, inject_after_cycle):
         if right.cycle <= inject_after_cycle:
             assert right.payload == left.payload and right.pre == left.pre, "target changed before redirect"
 
-    redirects = [edge for edge in edges if edge.redirect_valid]
-    assert len(redirects) == 1, "expected exactly one backend redirect packet"
-    redirect = redirects[0]
+    causal = causal_flush(case, edges, inject_after_cycle)
+    assert causal is not None, "no causally bound redirect/flush pair"
+    redirect, flush = causal
     assert redirect.cycle > inject_after_cycle and redirect.cycle <= inject_after_cycle + 2, (
         "backend redirect did not reach FTQ promptly"
     )
@@ -185,21 +204,11 @@ def check_flush(case, edges, discarded, inject_after_cycle):
     assert redirect.ifu_backend_redirect == 0 and redirect.wb_redirect == 0, (
         "backend redirect timing reached IFU unexpectedly early"
     )
-    assert redirect.redirect_source is not None
+    assert redirect.redirect_source == REDIRECT_SOURCE, "unexpected redirect source"
     assert _pointer_order(redirect.redirect_source) < _pointer_order((0, 2)), "redirect source is not older"
     assert redirect.target_valid and not redirect.target_ready, "redirect was not coincident with target hold"
 
-    ifu_flush = [edge for edge in edges if edge.s2_flush]
-    ibuf_flush = [edge for edge in edges if edge.ibuffer_flush]
-    assert ifu_flush and ibuf_flush, "redirect did not flush IFU and IBuffer"
-    assert ifu_flush[0].cycle == ibuf_flush[0].cycle == redirect.cycle + 1, (
-        "unexpected flush timing"
-    )
-    flush_cycle = ifu_flush[0].cycle
-    flush = next(edge for edge in edges if edge.cycle == flush_cycle)
-    assert flush.ifu_backend_redirect == 1 and flush.wb_redirect == 0, (
-        "flush cycle was not driven by the backend redirect input"
-    )
+    flush_cycle = flush.cycle
     assert flush.post is not None, "missing post-flush register state"
 
     writes = [edge for edge in edges if edge.target_valid and edge.target_ready
@@ -236,7 +245,7 @@ def check_flush(case, edges, discarded, inject_after_cycle):
         "hold_cycles": [edge.cycle for edge in target_holds if edge.cycle <= inject_after_cycle],
         "redirect_cycle": redirect.cycle,
         "ifu_flush_cycle": flush_cycle,
-        "ibuffer_flush_cycle": ibuf_flush[0].cycle,
+        "ibuffer_flush_cycle": flush_cycle,
         "post_flush": flush.post,
         "target_owner": (0, 2),
         "target_discard_identity": {
