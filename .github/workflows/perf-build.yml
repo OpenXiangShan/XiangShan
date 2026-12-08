@@ -26,7 +26,7 @@ on:
         description: L3 cache implementation (OpenLLC or ZhuJiang)
         required: false
         type: string
-        default: OpenLLC
+        default: ZhuJiang
       benchmark_type:
         description: Benchmark profile selected by perf-trigger
         required: false

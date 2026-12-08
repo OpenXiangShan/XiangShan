@@ -47,7 +47,7 @@ on:
         options:
           - OpenLLC
           - ZhuJiang
-        default: OpenLLC
+        default: ZhuJiang
       benchmark_type:
         description: Benchmark type
         required: false
