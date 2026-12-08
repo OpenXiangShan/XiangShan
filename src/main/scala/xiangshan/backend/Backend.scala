@@ -332,6 +332,7 @@ class BackendInlinedImp(override val wrapper: BackendInlined)(implicit p: Parame
     sink.bits.is0Lat := is1Lat
     sink.bits.fpWen := source.wen
     sink.bits.pdest := source.pdest
+    sink.bits.lldp.foreach(_ := source.lldp.get)
   }
   intRegion.io.wakeupFromF2I.foreach( x => {
       x.valid := fpRegion.out.toIntRegion.wakeupF2I.wen
@@ -339,6 +340,7 @@ class BackendInlinedImp(override val wrapper: BackendInlined)(implicit p: Parame
       x.bits.is0Lat := false.B
       x.bits.rfWen := fpRegion.out.toIntRegion.wakeupF2I.wen
       x.bits.pdest := fpRegion.out.toIntRegion.wakeupF2I.pdest
+      x.bits.lldp.foreach(_ := fpRegion.out.toIntRegion.wakeupF2I.lldp.get)
     }
   )
   // fpRegion need load and i2f's wakeup
@@ -392,6 +394,7 @@ class BackendInlinedImp(override val wrapper: BackendInlined)(implicit p: Parame
     case (sink, idx) =>
       sink.wen := memFpWbM3Wakeup(idx).valid && memFpWbM3Wakeup(idx).bits.fpWen
       sink.pdest := memFpWbM3Wakeup(idx).bits.pdest
+      sink.lldp.foreach(_ := memFpWbM3Wakeup(idx).bits.lldp.get)
       sink.loadDependency.zipWithIndex.foreach{ case (sink, loadIdx) =>
         if (idx == loadIdx) sink := 1.U
         else sink := 0.U
@@ -401,11 +404,8 @@ class BackendInlinedImp(override val wrapper: BackendInlined)(implicit p: Parame
   fpRegion.in.fromIntRegion.fpWbM3Wakeup.head.wen := intRegion.io.cross.I2FWakeupOut.get.valid && intRegion.io.cross.I2FWakeupOut.get.bits.fpWen
   fpRegion.in.fromIntRegion.fpWbM3Wakeup.head.pdest := intRegion.io.cross.I2FWakeupOut.get.bits.pdest
   fpRegion.in.fromIntRegion.fpWbM3Wakeup.head.loadDependency := 0.U.asTypeOf(fpRegion.in.fromIntRegion.fpWbM3Wakeup.head.loadDependency)
-  fpRegion.in.fromIntRegion.loadFpWbM4Wakeup.zip(intRegion.io.loadFpWbM4Wakeup.get).foreach {
-    case (sink, source) =>
-      sink.valid := source.valid
-      sink.bits := source.bits
-  }
+  fpRegion.in.fromIntRegion.fpWbM3Wakeup.head.lldp.foreach(_ := intRegion.io.cross.I2FWakeupOut.get.bits.lldp.get)
+  fpRegion.in.fromIntRegion.loadFpWbM4Wakeup := intRegion.io.loadFpWbM4Wakeup.get
   fpRegion.fromIntIQ <> intRegion.io.intIQOut.get
   fpRegion.in.fromIntRegion.fromIntIQDeqOg1Payload <> intRegion.io.intIQDeqOg1PayloadOut.get
   fpRegion.in.fromVecRegion := vecRegion.out.toFltRegion

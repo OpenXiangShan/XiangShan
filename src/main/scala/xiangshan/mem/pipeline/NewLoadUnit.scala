@@ -380,6 +380,11 @@ class LoadUnitS0(param: ExeUnitParams)(
   val wakeupSource = ParallelPriorityMux(needWakeupValids, needWakeupSources.map(_.bits))
   val wakeup = Wire(new MemWakeUpBundle)
   connectSamePort(wakeup, wakeupSource.uop)
+  wakeup.lldp.foreach { chain =>
+    val selectedChain = xiangshan.mem.prefetch.lldp.LLDPWakeup.fromLoad(wakeupSource.uop)
+    chain := selectedChain
+    chain.valid := wakeupValid && selectedChain.valid
+  }
 
   /**
     * Pipeline connect

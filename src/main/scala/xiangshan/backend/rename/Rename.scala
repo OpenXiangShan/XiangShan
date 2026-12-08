@@ -33,6 +33,7 @@ import xiangshan.backend.rename.freelist._
 import xiangshan.backend.rob.RobPtr
 import xiangshan.backend.rob.Rob.RobEnqIO
 import xiangshan.mem.mdp._
+import xiangshan.mem.prefetch.lldp.LLDPLoadInfo
 import xiangshan.backend.fu.FuType._
 import xiangshan.mem.{EewLog2, GenRealFlowNum, GenUSWholeEmul, LsqPtrPreCalculateIO}
 import xiangshan.backend.trace._
@@ -826,16 +827,16 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
   }
 
   if (hasL1LLDP) {
-    val lldp = Module(new LLDPRename)
-    lldp.io.redirect := io.redirect
     for (i <- io.out.indices) {
-      val out = io.out(i)
-      lldp.io.input(i).valid := out.fire
-      lldp.io.input(i).bits.uop := out.bits
-      lldp.io.input(i).bits.uop.loadForLLDP.get := 0.U.asTypeOf(out.bits.loadForLLDP.get)
-      lldp.io.input(i).bits.pc := io.in(i).bits.loadPCForLLDP.get
-      out.bits.loadForLLDP.get := lldp.io.load(i)
-      uops(i).loadForLLDP.get := 0.U.asTypeOf(out.bits.loadForLLDP.get)
+      val uop = io.out(i).bits
+      val load = uop.loadForLLDP.get
+      uops(i).loadForLLDP.get := 0.U.asTypeOf(load)
+      load.valid := LLDPLoadInfo.isScalarLoad(uop.fuType, uop.fuOpType) &&
+        !uop.vecWen && !uop.vlsInstr && !uop.hasException
+      load.bits.pc := io.in(i).bits.loadPCForLLDP.get
+      load.bits.dataType.size := LSUOpType.size(uop.fuOpType)(1, 0)
+      load.bits.dataType.sext := !LSUOpType.getSignSize(uop.fuOpType)(3)
+      load.bits.dataType.floating := uop.fpWen
     }
   }
 

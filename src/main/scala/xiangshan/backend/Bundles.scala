@@ -8,7 +8,7 @@ import utils.{NamedUInt, OptionWrapper}
 import xiangshan._
 import xiangshan.backend.datapath.DataConfig._
 import xiangshan.backend.datapath.{DataSource, WakeUpConfig}
-import xiangshan.backend.datapath.WbConfig.PregWB
+import xiangshan.backend.datapath.WbConfig.{IntWB, PregWB}
 import xiangshan.backend.decode.ImmUnion
 import xiangshan.backend.exu.ExeUnitParams
 import xiangshan.backend.fu.FuType
@@ -24,7 +24,7 @@ import xiangshan.frontend.ftq.FtqPtr
 import xiangshan.frontend.bpu.BranchAttribute
 import xiangshan.mem.{LqPtr, SqPtr}
 import xiangshan.mem.VecMissalignedDebugBundle
-import xiangshan.mem.prefetch.lldp.LLDPLoadInfo
+import xiangshan.mem.prefetch.lldp.{LLDPLoadInfo, LLDPReplayStep, LLDPWakeup}
 import utility._
 import xiangshan.backend.decode.opcode.{Latency, Opcode}
 import xiangshan.backend.decode.opcode.Opcode.Opcode
@@ -577,6 +577,7 @@ object Bundles {
   }
 
   class IssueQueuePayload(val params: IssueBlockParams)(implicit p: Parameters) extends XSBundle {
+    val lldpStep = Option.when(hasL1LLDP && params.exuBlockParams.exists(_.hasAluFu))(Valid(new LLDPReplayStep))
     def numSrc = params.numSrc
     val og1Payload = new EntryOg1Payload(params)
     // from frontend
@@ -768,6 +769,7 @@ object Bundles {
   }
 
   class MemWakeUpBundle(implicit p: Parameters) extends XSBundle {
+    val lldp = Option.when(hasL1LLDP)(new LLDPWakeup)
     val rfWen = Bool()
     val fpWen = Bool()
     val vecWen = Bool()
@@ -781,6 +783,7 @@ object Bundles {
     * @param exuIndices exu indices of wakeup bundle
     */
   sealed abstract class IssueQueueWakeUpBaseBundle(pregIdxWidth: Int, val exuIndices: Seq[Int])(implicit p: Parameters) extends XSBundle {
+    val lldp = Option.when(hasL1LLDP)(new LLDPWakeup)
     val rfWen = Bool()
     val fpWen = Bool()
     val vecWen = Bool()
@@ -912,6 +915,7 @@ object Bundles {
                                   val iqParams: IssueBlockParams,
                                   val exuParams: ExeUnitParams,
                                 )(implicit p: Parameters) extends XSBundle {
+    val lldp = Option.when(hasL1LLDP)(new LLDPWakeup)
     val rcIdx          = Option.when(exuParams.needReadRegCache)(Vec(exuParams.numRegSrc, UInt(RegCacheIdxWidth.W))) // used to select regcache data
     val fuType         = FuType()
     val robIdx         = new RobPtr
@@ -947,6 +951,7 @@ object Bundles {
                   val iqParams: IssueBlockParams,
                   val exuParams: ExeUnitParams,
                 )(implicit p: Parameters) extends XSBundle {
+    val lldp = Option.when(hasL1LLDP)(new LLDPWakeup)
     val fuType         = FuType()
     val robIdx         = new RobPtr
     val iqIdx          = UInt(log2Up(iqParams.numEntries).W)
@@ -1002,6 +1007,7 @@ object Bundles {
 
     def fromIssueBundle(source: Og0InUop): Unit = {
       // common fields from s0.bits
+      this.lldp.foreach(_ := source.lldp.get)
       this.fuType       := source.fuType
       this.robIdx       := source.robIdx
       this.iqIdx        := source.iqIdx
@@ -1159,6 +1165,7 @@ object Bundles {
 
   // DataPath --[ExuInput]--> Exu
   class ExuInput(val params: ExeUnitParams, copyWakeupOut:Boolean = false, copyNum:Int = 0, hasCopySrc: Boolean = false)(implicit p: Parameters) extends XSBundle {
+    val lldp = Option.when(hasL1LLDP)(new LLDPWakeup)
     val fuType        = FuType()
     val fuOpType      = Opcode()
     val src           = Vec(params.numRegSrc, UInt(params.srcDataBitsMax.W))
@@ -1349,6 +1356,7 @@ object Bundles {
   }
 
   class NewExuInput(val params: ExeUnitParams, copyWakeupOut: Boolean = false, copyNum: Int = 0, hasCopySrc: Boolean = false)(implicit p: Parameters) extends XSBundle {
+    val lldp = Option.when(hasL1LLDP)(new LLDPWakeup)
     val ctrl           = new ExuInputCtrlBundle(params)
     val data           = new ExuInputDataBundle(params)
     val robIdx         = new RobPtr
@@ -1441,6 +1449,7 @@ object Bundles {
   )(implicit
     val p: Parameters
   ) extends Bundle with BundleSource with HasXSParameter {
+    val lldp = Option.when(hasL1LLDP && params.hasAluFu)(new LLDPWakeup)
     val toRob          = ValidIO(new ExuOutputToRob(params))
     val pdest          = UInt(params.wbPregIdxWidth.W)
     val pdestV0        = Option.when(params.writeV0Rf)(UInt(V0PhyRegIdxWidth.W))
@@ -1630,6 +1639,7 @@ object Bundles {
   }
 
   class WriteBackRFBundle(val params: PregWB, backendParams: BackendParams)(implicit val p: Parameters) extends Bundle with BundleSource with HasXSParameter {
+    val lldp = Option.when(hasL1LLDP && params.isInstanceOf[IntWB])(new LLDPWakeup)
     val rfWen  = Bool()
     val fpWen  = Bool()
     val vecWen = Bool()
@@ -1641,6 +1651,7 @@ object Bundles {
     this.wakeupSource = s"WB(${params.toString()})"
 
     def fromExuOutput(source: NewExuOutput, wbType: String) = {
+      this.lldp.foreach(chain => chain := source.lldp.getOrElse(0.U.asTypeOf(chain)))
       this.rfWen  := source.toIntRf.map(_.valid).getOrElse(false.B)
       this.fpWen  := source.toFpRf.map(_.valid).getOrElse(false.B)
       this.vecWen := source.toVecRf.map(_.valid).getOrElse(false.B)

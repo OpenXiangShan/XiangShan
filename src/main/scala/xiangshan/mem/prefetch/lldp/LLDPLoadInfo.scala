@@ -4,21 +4,23 @@ import chisel3._
 import xiangshan.mem.prefetch.PrefetcherParams
 import chisel3.util.Valid
 import org.chipsalliance.cde.config.Parameters
-import xiangshan.XSBundle
+import xiangshan.{LSUOpType, XSBundle}
+import xiangshan.backend.fu.FuType
 import xiangshan.backend.rob.RobPtr
 import xiangshan.cache.DCacheBundle
-import xiangshan.mem.LqPtr
 
 case class L1LLDPParams() extends PrefetcherParams {
   override def name: String = "L1LLDP"
 }
 
 private[xiangshan] class LLDPLoadInfo(implicit p: Parameters) extends XSBundle {
-  val producer = Valid(new LLDPDependence(VAddrBits))
-  val producerRobIdx = new RobPtr
-  val producerLqIdx = new LqPtr
   val dataType = new LLDPDataType
   val pc = UInt(VAddrBits.W)
+}
+
+private[xiangshan] object LLDPLoadInfo {
+  def isScalarLoad(fuType: UInt, op: UInt): Bool = FuType.isLoad(fuType) &&
+    !LSUOpType.isPrefetch(op) && !LSUOpType.isHlv(op) && LSUOpType.size(op) <= 3.U
 }
 
 private[xiangshan] class LLDPRefill(implicit p: Parameters) extends DCacheBundle {

@@ -17,6 +17,8 @@ package xiangshan.backend
 
 import org.chipsalliance.cde.config.Parameters
 import chisel3._
+import xiangshan.backend.float.FltIssueQueue.FltEarlyWakeUpBundle
+import xiangshan.mem.prefetch.lldp.LLDPWakeup
 import chisel3.util._
 import xiangshan._
 import xiangshan.backend.Bundles._
@@ -210,6 +212,7 @@ class Region(val params: SchdBlockParams)(implicit p: Parameters) extends XSModu
     sink.bits.pdest := source.pdest
     sink.bits.pdestV0 := source.pdest
     sink.bits.pdestVl := source.pdest
+    sink.bits.lldp.foreach(x => x := 0.U.asTypeOf(x))
   }
 
   if (params.isIntSchd) {
@@ -218,6 +221,8 @@ class Region(val params: SchdBlockParams)(implicit p: Parameters) extends XSModu
     println(s"[Region] vec write int port = ${idxes}")
     val wakeupFromWB = MixedVecInit(idxes.map(x => io.fromIntWb(x)))
     val wakeupFromWBDelayed = RegNext(wakeupFromWB)
+    val lldpWB = wbDataPath.io.toIntLLDP.map(chains => idxes.map(chains(_)))
+    val lldpWBDelayed = lldpWB.map(_.map(RegNext(_)))
     issueQueues.map { case iq =>
       val vecExuIndices = params.backendParam.allExuParams.filter(x => x.isVfExeUnit || x.isMemExeUnit && x.needVecWen).map(_.exuIdx)
       println(s"[Region_int] vecExuIndices = ${vecExuIndices}")
@@ -226,6 +231,10 @@ class Region(val params: SchdBlockParams)(implicit p: Parameters) extends XSModu
       vecWBIndices.zip(wakeupFromWB).zip(wakeupFromWBDelayed).map { case ((i, source1), source2) =>
         connectWakeupWB(iq.io.wakeupFromWB(i), source1)
         connectWakeupWB(iq.io.wakeupFromWBDelayed(i), source2)
+      }
+      for ((index, port) <- vecWBIndices.zipWithIndex) {
+        iq.io.wakeupFromWB(index).bits.lldp.foreach(_ := lldpWB.get(port))
+        iq.io.wakeupFromWBDelayed(index).bits.lldp.foreach(_ := lldpWBDelayed.get(port))
       }
       iq.io.wakeupFromF2I.foreach(_ := io.wakeupFromF2I.get)
       iq.io.busyTableF2I.foreach(_ := io.cross.busyTableF2I.get)
@@ -531,8 +540,8 @@ class Region(val params: SchdBlockParams)(implicit p: Parameters) extends XSModu
     // cycles before its normal s3 writeback. Capture the event at the OG1 to
     // memory-pipeline transfer below, rather than inferring it from the
     // integer IQ deq interface (which is an earlier OG0/deqDelay stage).
-    val loadM4Candidates: Array[Seq[(Bool, UInt)]] =
-      Array.fill[Seq[(Bool, UInt)]](backendParams.getFpRfWriteSize)(Seq.empty)
+    val loadM4Candidates =
+      Array.fill[Seq[FltEarlyWakeUpBundle]](backendParams.getFpRfWriteSize)(Seq.empty)
     val firstMemExu = bypassNetwork.io.toExus.int.indexWhere(x => x.map(xx => xx.bits.params.isMemExeUnit).reduce(_ || _))
     println(s"[Regin_int] firstMemExu = $firstMemExu")
     for (i <- toMem.indices) {
@@ -545,8 +554,12 @@ class Region(val params: SchdBlockParams)(implicit p: Parameters) extends XSModu
         if (exuParams.hasLoadFu && exuParams.writeFpRf) {
           val fpPort = exuParams.getFpWBPort.get.port
           val fpWen = toMemExuInput.bits.ctrl.fpWen.getOrElse(false.B)
-          loadM4Candidates(fpPort) = loadM4Candidates(fpPort) :+
-            ((toMemExuInput.fire && toMemValidAfterCancel && fpWen, toMemExuInput.bits.toRF.pdest))
+          val wakeup = Wire(new FltEarlyWakeUpBundle(backendParams.fpPregParams))
+          wakeup.wen := toMemExuInput.fire && toMemValidAfterCancel && fpWen
+          wakeup.pdest := toMemExuInput.bits.toRF.pdest
+          wakeup.isLoad := wakeup.wen
+          wakeup.lldp.foreach(_ := LLDPWakeup.fromLoadIssue(toMemExuInput.bits))
+          loadM4Candidates(fpPort) = loadM4Candidates(fpPort) :+ wakeup
         }
         toMem(i)(j).valid := RegNext(toMemValidAfterCancel)
         toMem(i)(j).bits := RegNext(toMemExuInput.bits)
@@ -578,13 +591,11 @@ class Region(val params: SchdBlockParams)(implicit p: Parameters) extends XSModu
     }
     io.loadFpWbM4Wakeup.get.zip(loadM4Candidates).foreach { case (wakeup, candidates) =>
       if (candidates.nonEmpty) {
-        wakeup.valid := candidates.map(_._1).foldLeft(false.B)(_ || _)
-        wakeup.bits := Mux1H(candidates.map { case (valid, pdest) => valid -> pdest })
-        assert(PopCount(candidates.map(_._1)) <= 1.U,
+        wakeup := Mux1H(candidates.map(x => x.wen -> x))
+        assert(PopCount(candidates.map(_.wen)) <= 1.U,
           "multiple load M4 wakeups targeting one FP write port")
       } else {
-        wakeup.valid := false.B
-        wakeup.bits := 0.U
+        wakeup := 0.U.asTypeOf(wakeup)
       }
     }
     io.exuOut.flatten.zip((exuBlock.io.out ++ io.memIntWriteback.get).flatten).map { case (sink, source) =>
@@ -998,7 +1009,7 @@ class RegionIO(val params: SchdBlockParams)(implicit p: Parameters) extends XSBu
   // Accepted OG1 load transfers which write an FP physical register. The
   // vector is indexed by the global FP register-file write port.
   val loadFpWbM4Wakeup = Option.when(params.isIntSchd)(
-    Output(Vec(backendParams.getFpRfWriteSize, ValidIO(UInt(backendParams.fpPregParams.addrWidth.W))))
+    Output(Vec(backendParams.getFpRfWriteSize, new FltEarlyWakeUpBundle(backendParams.fpPregParams)))
   )
   //to Mem, wake up LoadQueueReplay
   val wakeupToLRQ = Option.when(params.isIntSchd)(intSchdParam.genMemWakeupLRQBundle)

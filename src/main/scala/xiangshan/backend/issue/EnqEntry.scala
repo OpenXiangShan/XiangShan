@@ -126,6 +126,7 @@ class EnqEntry(isComp: Boolean)(implicit p: Parameters, params: IssueBlockParams
       srcStatus.srcState                    := enqDelaySrcState(srcIdx)
       srcStatus.dataSources                 := enqDelayDataSources(srcIdx)
       srcStatus.srcLoadDependency           := enqDelaySrcLoadDependency(srcIdx)
+      srcStatus.lldp.foreach(_              := enqDelayOut1.lldp.get(srcIdx))
       srcStatus.useRegCache.foreach(_       := enqDelayUseRegCache.get(srcIdx))
       srcStatus.regCacheIdx.foreach(_       := enqDelayRegCacheIdx.get(srcIdx))
     }
