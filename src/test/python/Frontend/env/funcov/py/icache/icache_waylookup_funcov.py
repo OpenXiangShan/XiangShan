@@ -134,24 +134,11 @@ _SIGNALS = {
     "info1_exception": (
         _MAIN + "__Vtogcov__io_fromWayLookup_bits_wayLookupInfo_1_bits_exceptionEntry_itlbException_value",
     ),
-    "write0_valid": (
-        _PREFETCH + "io_wayLookupWrite_0_valid",
-        _PREFETCH + "__Vtogcov__io_wayLookupWrite_0_valid",
-    ),
-    "write1_valid": (
-        _PREFETCH + "io_wayLookupWrite_1_valid",
-        _PREFETCH + "__Vtogcov__io_wayLookupWrite_1_valid",
-    ),
-    "write0_ready": (
-        _PREFETCH + "io_wayLookupWrite_0_ready",
-        _PREFETCH + "__Vtogcov__io_wayLookupWrite_0_ready",
-    ),
-    "write1_ready": (
-        # RTL drives both Vec ports from one expression; generated RTL keeps
-        # only port 0 as the shared ready signal.
-        _PREFETCH + "io_wayLookupWrite_0_ready",
-        _PREFETCH + "__Vtogcov__io_wayLookupWrite_0_ready",
-    ),
+    "write0_valid": (_PREFETCH + "io_wayLookupWrite_0_valid",),
+    "write1_valid": (_PREFETCH + "io_wayLookupWrite_1_valid",),
+    # In the Vec interface both ready ports share the same RTL expression.
+    "write0_ready": (_PREFETCH + "io_wayLookupWrite_0_ready",),
+    "write1_ready": (_PREFETCH + "io_wayLookupWrite_0_ready",),
     "prefetch_s1_valid": (
         _PREFETCH + "s1_valid",
         _PREFETCH + "__Vtogcov__s1_valid",
@@ -207,6 +194,13 @@ _SIGNALS = {
         "inner_icache.io_fromFtq_flushFromBpu_s3_valid",
     ),
 }
+
+
+_SCALAR_WRITE_SIGNALS = (
+    _PREFETCH + "io_wayLookupWrite_valid",
+    _PREFETCH + "io_wayLookupWrite_bits_blocks_1_valid",
+    _PREFETCH + "io_wayLookupWrite_ready",
+)
 
 
 def _read(recorder, key: str) -> Optional[int]:
@@ -290,6 +284,16 @@ def reset_icache_waylookup_coverage_state(recorder) -> None:
 
 def _snapshot(recorder) -> dict[str, Any]:
     scalar = {key: _read(recorder, key) for key in _SIGNALS}
+    valid, second_valid, ready = _read_names(recorder, _SCALAR_WRITE_SIGNALS)
+    if any(value is not None for value in (valid, second_valid, ready)):
+        # The scalar Decoupled request transfers one or two blocks together.
+        # A partial scalar interface cannot supply evidence from legacy operands.
+        if all(value in (0, 1) for value in (valid, second_valid, ready)):
+            scalar.update(write0_valid=valid, write1_valid=valid & second_valid,
+                          write0_ready=ready, write1_ready=ready)
+        else:
+            scalar.update(write0_valid=None, write1_valid=None,
+                          write0_ready=None, write1_ready=None)
     scalar["update_updated"] = _read_names(recorder, _SIGNALS["update_updated"])
     scalar["update_same_tag"] = _read_names(recorder, _SIGNALS["update_same_tag"])
     scalar["update_same_way"] = _read_names(recorder, _SIGNALS["update_same_way"])
