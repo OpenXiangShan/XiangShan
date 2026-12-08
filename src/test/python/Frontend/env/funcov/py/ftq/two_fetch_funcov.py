@@ -107,6 +107,8 @@ _TWO_FETCH_SIGNALS = {
         "inner_icache.io_fromFtq_toPrefetch_ready",
     ),
     "prefetch_case": (
+        "Frontend_top.Frontend._inner_ftq_io_toICache_toPrefetch_bits_twoPrefetchCase_value",
+        "inner_icache.io_fromFtq_toPrefetch_bits_twoPrefetchCase_value",
         "inner_ftq.io_toICache_toPrefetch_bits_twoPrefetchCase_value",
     ),
     "way_req1_valid": (
@@ -149,9 +151,10 @@ _TWO_FETCH_SIGNALS = {
         "Frontend_top.Frontend.inner_icache.wayLookup.exceptionPtr_value",
     ),
     "way_empty": (
+        f"{_MAINPIPE_PREFIX}io_perf_waylookup_empty",
+        "wayLookup.io_perf_empty",
         "inner_icache.wayLookup.io_perf_empty",
         "Frontend_top.Frontend.inner_icache.wayLookup.io_perf_empty",
-        "Frontend_top.Frontend.inner_icache.wayLookup.__Vtogcov__io_perf_empty",
     ),
     "way_write_ptr_flag": (
         "Frontend_top.Frontend.inner_icache.wayLookup.writePtr_flag",
