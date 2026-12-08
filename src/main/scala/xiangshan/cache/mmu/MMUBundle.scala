@@ -879,7 +879,7 @@ class PtwEntry(tagLen: Int, hasPerm: Boolean = false, hasLevel: Boolean = false,
   val vmid = if (HasHExtension) Some(UInt(vmidLen.W)) else None
   val n = if (hasNapot) Some(UInt(pteNLen.W)) else None
   val pbmt = UInt(ptePbmtLen.W)
-  val ppn = UInt(gvpnLen.W)
+  val ppn = UInt(ptwPPNLen.W)
   val perm = if (hasPerm) Some(new PtePermBundle) else None
   val level = if (hasLevel) Some(UInt(log2Up(Level + 1).W)) else None
   val prefetch = Bool()
@@ -1004,7 +1004,7 @@ class PtwEntries(num: Int, tagLen: Int, level: Int, hasPerm: Boolean, ReservedBi
   val asid = UInt(asidLen.W)
   val vmid = Some(UInt(vmidLen.W))
   val pbmts = Vec(num, UInt(ptePbmtLen.W))
-  val ppns = Vec(num, UInt(gvpnLen.W))
+  val ppns = Vec(num, UInt(ptwPPNLen.W))
   // valid or not, vs = 0 will not hit
   val vs   = Vec(num, Bool())
   // Kept as a width-compatible SRAM payload field. The page-fault-only refill

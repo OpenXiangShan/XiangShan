@@ -235,6 +235,10 @@ trait HasTlbConst extends HasXSParameter {
 }
 
 trait HasPtwConst extends HasTlbConst with MemoryOpConstants{
+  // PTW caches may hold either a guest PPN or a host physical PPN.
+  val ptwPPNLen = ppnLen max gvpnLen
+  require(ptwPPNLen <= ptePPNLen)
+
   val PtwWidth = 2
   val sourceWidth = { if (l2tlbParams.enablePrefetch) PtwWidth + 1 else PtwWidth}
   val prefetchID = PtwWidth
