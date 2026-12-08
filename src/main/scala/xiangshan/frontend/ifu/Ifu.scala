@@ -669,13 +669,10 @@ class Ifu(implicit p: Parameters) extends IfuModule
   uncacheFlushWb.bits.isMisPred := false.B
   uncacheFlushWb.bits.ftqOffset := uncacheMisEndOffset.bits
   uncacheFlushWb.bits.isRVC     := uncacheIsRvc
-  uncacheFlushWb.bits.attribute := BranchAttribute.None
+  uncacheFlushWb.bits.attribute := Mux(uncacheNeedResend, BranchAttribute.None, BranchAttribute.decode(s2_uncacheData))
   uncacheFlushWb.bits.target    := uncacheTarget.toUInt
 
   when(s2_useUncacheFetch) {
-    val inst        = s2_uncacheData
-    val brAttribute = BranchAttribute.decode(inst)
-
     val uncacheRvcException = ExceptionType.fromRvcExpander(uncacheRvcExpander.io.ill)
     io.toIBuffer.bits.instrs(s2_alignShiftNum) := Mux(
       uncacheRvcExpander.io.ill,
@@ -701,9 +698,6 @@ class Ifu(implicit p: Parameters) extends IfuModule
     // so the valid signal enqueued into the IBuffer must be aligned.
     io.toIBuffer.bits.valid     := Cat(0.U(FetchBlockInstNum.W), UIntToOH(s2_alignShiftNum))
     io.toIBuffer.bits.enqEnable := Cat(0.U(FetchBlockInstNum.W), UIntToOH(s2_alignShiftNum))
-
-    uncacheFlushWb.bits.isRVC     := uncacheIsRvc
-    uncacheFlushWb.bits.attribute := brAttribute
   }
 
   // Core change: Route cross-page uncache data to S1 for unified management.
