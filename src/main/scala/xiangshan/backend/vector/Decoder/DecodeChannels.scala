@@ -187,12 +187,25 @@ class DecodeChannels(
    * connection of [[vectorDecodeChannels]]
    */
 
+  val disableVecDecodeGate = sys.env.getOrElse("XS_DISABLE_VEC_DECODE_GATE", "0") == "1"
+  val vecCandidateKeyPats: Seq[BitPat] = vectorInsts
+    .filterNot(_.isInstanceOf[VecConfigInstPattern])
+    .map(vp => vp.bitPat(31, 27) ## vp.bitPat(14, 12) ## vp.bitPat(6, 0))
+    .distinct
+
   val vecDecodeChannelsIn: Seq[DecodeChannelInput] = vectorDecodeChannels.map(_.in)
   vecDecodeChannelsIn.zipWithIndex.foreach { case (modIn, i) =>
-    modIn.rawInst := in.mops(i).bits.info.rawInst
-    modIn.vtype   := in.mops(i).bits.info.vtype
-    modIn.fromCSR := in.mops(i).bits.info.fromCSR
-    modIn.vstart  := in.mops(i).bits.info.vstart
+    if (disableVecDecodeGate || vecCandidateKeyPats.isEmpty) {
+      modIn.rawInst := in.mops(i).bits.info.rawInst
+      modIn.vtype   := in.mops(i).bits.info.vtype
+      modIn.fromCSR := in.mops(i).bits.info.fromCSR
+      modIn.vstart  := in.mops(i).bits.info.vstart
+    } else {
+      val raw = in.mops(i).bits.info.rawInst
+      val key = Cat(raw(31, 27), raw(14, 12), raw(6, 0))
+      val mayBeVec = in.mops(i).valid && VecInit(vecCandidateKeyPats.map(_ === key)).asUInt.orR
+      modIn := Mux(mayBeVec, in.mops(i).bits.info, 0.U.asTypeOf(modIn))
+    }
   }
 
   val vsetDecodeChannelsIn: Seq[VsetDecoder.In] = vsetDecodeChannels.map(_.in)

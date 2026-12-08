@@ -172,32 +172,86 @@ class BloomFilter(n: Int, bypass: Boolean = true)(implicit p: Parameters) extend
     val resp = Vec(LoadPipelineWidth, ValidIO(new BloomRespBundle))
   })
 
-  val data = RegInit(0.U(n.W))
-  val data_next = Wire(Vec(n, Bool()))
+  val useLegacyBloom = sys.env.getOrElse("XS_LEGACY_BLOOM_FILTER", "0") == "1" || n < 64 || !isPow2(n)
+  if (useLegacyBloom) {
+    val data = RegInit(0.U(n.W))
+    val data_next = Wire(Vec(n, Bool()))
 
-  for (i <- 0 until n) {
-    when(io.clr.valid && i.U === io.clr.bits.addr) {
-      data_next(i) := false.B
-    }.elsewhen(io.set.valid && i.U === io.set.bits.addr) {
-      data_next(i) := true.B
-    }.otherwise {
-      data_next(i) := data(i).asBool
+    for (i <- 0 until n) {
+      when(io.clr.valid && i.U === io.clr.bits.addr) {
+        data_next(i) := false.B
+      }.elsewhen(io.set.valid && i.U === io.set.bits.addr) {
+        data_next(i) := true.B
+      }.otherwise {
+        data_next(i) := data(i).asBool
+      }
     }
-  }
 
-  // resp will valid in next cycle
-  for(i <- 0 until LoadPipelineWidth) {
-    io.resp(i).valid := GatedValidRegNext(io.query(i).valid)
-    if(bypass) {
-      io.resp(i).bits.res := RegEnable(data_next(io.query(i).bits.addr), io.query(i).valid)
-    }else {
-      io.resp(i).bits.res := RegEnable(data(io.query(i).bits.addr), io.query(i).valid)
+    // resp will valid in next cycle
+    for(i <- 0 until LoadPipelineWidth) {
+      io.resp(i).valid := GatedValidRegNext(io.query(i).valid)
+      if(bypass) {
+        io.resp(i).bits.res := RegEnable(data_next(io.query(i).bits.addr), io.query(i).valid)
+      }else {
+        io.resp(i).bits.res := RegEnable(data(io.query(i).bits.addr), io.query(i).valid)
+      }
     }
+
+    data := data_next.asUInt
+
+    assert(PopCount(data ^ data_next.asUInt) <= 2.U)
+
+    XSPerfHistogram("valid_nums", PopCount(data), true.B, 0, n + 1, 20)
+  } else {
+    val addrWidth = log2Ceil(n)
+    val numWords = n / 64
+    val dataWords = RegInit(VecInit(Seq.fill(numWords)(0.U(64.W))))
+    val validCnt = RegInit(0.U(log2Ceil(n + 1).W))
+
+    def readBit(addr: UInt): Bool = dataWords(addr(addrWidth - 1, 6))(addr(5, 0))
+
+    val sameAddr = io.clr.bits.addr === io.set.bits.addr
+    val effSetValid = io.set.valid && !(io.clr.valid && sameAddr)
+
+    val setWordIdx = io.set.bits.addr(addrWidth - 1, 6)
+    val setBitMask = UIntToOH(io.set.bits.addr(5, 0), 64)
+    val clrWordIdx = io.clr.bits.addr(addrWidth - 1, 6)
+    val clrBitMask = UIntToOH(io.clr.bits.addr(5, 0), 64)
+
+    for (w <- 0 until numWords) {
+      val wHitSet = effSetValid && (setWordIdx === w.U)
+      val wHitClr = io.clr.valid && (clrWordIdx === w.U)
+      when (wHitSet || wHitClr) {
+        val withSet = Mux(wHitSet, dataWords(w) | setBitMask, dataWords(w))
+        dataWords(w) := Mux(wHitClr, withSet & (~clrBitMask).asUInt, withSet)
+      }
+    }
+
+    // resp will valid in next cycle
+    for (i <- 0 until LoadPipelineWidth) {
+      val qAddr = io.query(i).bits.addr
+      val oldQBit = readBit(qAddr)
+      val nextQBit = Mux(
+        io.clr.valid && (qAddr === io.clr.bits.addr),
+        false.B,
+        Mux(io.set.valid && (qAddr === io.set.bits.addr), true.B, oldQBit)
+      )
+      io.resp(i).valid := GatedValidRegNext(io.query(i).valid)
+      if (bypass) {
+        io.resp(i).bits.res := RegEnable(nextQBit, io.query(i).valid)
+      } else {
+        io.resp(i).bits.res := RegEnable(oldQBit, io.query(i).valid)
+      }
+    }
+
+    val setFlips0To1 = effSetValid && !readBit(io.set.bits.addr)
+    val clrFlips1To0 = io.clr.valid && readBit(io.clr.bits.addr)
+    when (setFlips0To1 =/= clrFlips1To0) {
+      validCnt := Mux(setFlips0To1, validCnt + 1.U, validCnt - 1.U)
+    }
+
+    assert(PopCount(Seq(setFlips0To1, clrFlips1To0)) <= 2.U)
+
+    XSPerfHistogram("valid_nums", validCnt, true.B, 0, n + 1, 20)
   }
-
-  data := data_next.asUInt
-
-  assert(PopCount(data ^ data_next.asUInt) <= 2.U)
-
-  XSPerfHistogram("valid_nums", PopCount(data), true.B, 0, n + 1, 20)
 }
