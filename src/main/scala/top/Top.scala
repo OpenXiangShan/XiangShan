@@ -320,13 +320,6 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
     val peripheral = IO(new VerilogAXI4Record(misc.peripheral.elts.head.params))
     val memory = IO(new VerilogAXI4Record(misc.memory.elts.head.params))
 
-    socMisc match {
-      case Some(m) =>
-        m.dma.elements.head._2 <> dma.get.viewAs[AXI4Bundle]
-        dontTouch(dma.get)
-      case None =>
-    }
-
     peripheral.viewAs[AXI4Bundle] <> misc.peripheral.elements.head._2
 
     val io = IO(new Bundle {
@@ -621,6 +614,27 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
       (core_with_l2.map(_.module)).zip(dmResetReqVec).map { case(core, dmResetReq) =>
         ResetGen(Seq(Seq(core)), (syncResetCores || dmResetReq).asAsyncReset, !debugOpts.ResetGen)
       }
+    }
+
+    // Gate external AXI4 DMA slave port while SoCMisc is held in internal ResetGen tail
+    socMisc match {
+      case Some(m) =>
+        val dmaIn      = dma.get.viewAs[AXI4Bundle]
+        val dmaOut     = m.dma.elements.head._2
+        val socInReset = m.module.reset.asBool
+        dmaOut <> dmaIn
+        dmaIn.aw.ready  := dmaOut.aw.ready && !socInReset
+        dmaOut.aw.valid := dmaIn.aw.valid  && !socInReset
+        dmaIn.w.ready   := dmaOut.w.ready  && !socInReset
+        dmaOut.w.valid  := dmaIn.w.valid   && !socInReset
+        dmaIn.ar.ready  := dmaOut.ar.ready && !socInReset
+        dmaOut.ar.valid := dmaIn.ar.valid  && !socInReset
+        dmaIn.b.valid   := dmaOut.b.valid  && !socInReset
+        dmaOut.b.ready  := dmaIn.b.ready   && !socInReset
+        dmaIn.r.valid   := dmaOut.r.valid  && !socInReset
+        dmaOut.r.ready  := dmaIn.r.ready   && !socInReset
+        dontTouch(dma.get)
+      case None =>
     }
 
   }
