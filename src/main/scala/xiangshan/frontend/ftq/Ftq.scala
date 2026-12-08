@@ -31,7 +31,6 @@ import utility.XSPerfAccumulate
 import utility.XSPerfHistogram
 import utility.XSPerfRolling
 import utility.XSPerfSeqAccumulate
-import utility.XSPerfSeqRolling
 import xiangshan.RedirectLevel
 import xiangshan.SoftIPrefetchBundle
 import xiangshan.TopDownCounters
@@ -53,7 +52,6 @@ import xiangshan.frontend.bpu.BpuPredictionSource
 import xiangshan.frontend.bpu.BpuRedirectMeta
 import xiangshan.frontend.bpu.BpuResolveMeta
 import xiangshan.frontend.bpu.BpuTrain
-import xiangshan.frontend.bpu.BranchAttribute
 import xiangshan.frontend.bpu.BranchInfo
 import xiangshan.frontend.bpu.CompareMatrix
 import xiangshan.frontend.bpu.HalfAlignHelper
@@ -130,8 +128,7 @@ class Ftq(implicit p: Parameters) extends FtqModule
   private val prefetchQueue = Module(new PrefetchQueue)
 
   // perfQueue stores information for performance monitoring. These queues should not exist in hardware
-  private val perfQueue        = Module(new PerfQueue)
-  private val perfQueueEntries = perfQueue.io.entries
+  private val perfQueue = Module(new PerfQueue)
 
   private val (backendRedirectFtqIdxInAdvance, backendRedirect) = receiveBackendRedirect(io.fromBackend)
 
@@ -140,6 +137,7 @@ class Ftq(implicit p: Parameters) extends FtqModule
   perfQueue.io.prediction.bits.meta   := io.fromBpu.perfMeta
   perfQueue.io.resolve                := io.fromBackend.resolve
   perfQueue.io.backendRedirect        := backendRedirect
+  perfQueue.io.trainReadPtr           := resolveQueue.io.bpuTrain.bits.ftqIdx
 
   private val specTopAddr = metaQueueRedirect(io.fromIfu.wbRedirect.bits.ftqIdx.value).ras.topRetAddr.toUInt
   private val (ifuRedirectFtqIdxInAdvance, ifuRedirect, ifuResolve) = receiveIfuRedirect(
@@ -443,7 +441,7 @@ class Ftq(implicit p: Parameters) extends FtqModule
         cachedBranch.bits  := branch.bits
         cachedBranch.valid := branch.valid && mask
     }
-    trainCache.bits.perfMeta     := perfQueueEntries(resolveQueue.io.bpuTrain.bits.ftqIdx.value).bpuPerf
+    trainCache.bits.perfMeta     := perfQueue.io.trainMeta
     trainCache.bits.debug_source := resolveQueue.io.bpuTrain.bits.debug_source
     trainIndexCache              := resolveQueue.io.bpuTrain.bits.ftqIdx
   }.elsewhen(io.toBpu.train.fire) {
@@ -465,6 +463,8 @@ class Ftq(implicit p: Parameters) extends FtqModule
     io.fromBackend.commit.valid
   )
   private val commit = commitPtr <= robCommitPtr
+  perfQueue.io.commit.valid := commit
+  perfQueue.io.commit.bits  := commitPtr(0)
   when(commit) {
     commitPtr := commitPtr + 1.U
   }
@@ -479,7 +479,7 @@ class Ftq(implicit p: Parameters) extends FtqModule
   // --------------------------------------------------------------------------------
   // Performance monitoring
   // --------------------------------------------------------------------------------
-  private val redirectPerfMeta = perfQueueEntries(backendRedirect.bits.ftqIdx.value).bpuPerf
+  private val redirectPerfMeta = perfQueue.io.redirectMeta
   private val redirectCfiOffset = getAlignedPosition(
     GuardedPcInit(redirect.bits.pc),
     redirect.bits.ftqOffset
@@ -496,8 +496,6 @@ class Ftq(implicit p: Parameters) extends FtqModule
     redirectPerfMeta,
     perf_backendRedirectBranchInfo
   )
-
-  private val commitPerfMeta = perfQueueEntries(commitPtr(0).value)
 
   // Topdown analysis
   io.topdownOverride.valid := backendRedirect.valid || ifuRedirect.valid
@@ -609,128 +607,6 @@ class Ftq(implicit p: Parameters) extends FtqModule
   XSPerfAccumulate("resolve_redirects", backendRedirect.valid)
   XSPerfAccumulate("resolve_branch_mispredicts", backendRedirect.valid && backendRedirect.bits.isMisPred)
   XSPerfAccumulate("resolve_other_redirects", backendRedirect.valid && !backendRedirect.bits.isMisPred)
-
-  // Commit-time statistics, should be correct-path only
-  XSPerfSeqAccumulate(
-    "commit_branch",
-    commit,
-    Seq(
-      ("num", true.B, PopCount(commitPerfMeta.isCfi)),
-      ("mispredicts", true.B, commitPerfMeta.mispredict)
-    )
-  )
-
-  private def PerfNumCfiWithAttr(
-      perfMeta: PerfMeta,
-      withAttr: BranchAttribute => Bool
-  ): UInt =
-    PopCount(perfMeta.isCfi zip perfMeta.cfiAttr map { case (v, attr) => v && withAttr(attr) })
-
-  XSPerfSeqAccumulate(
-    "commit_branch_type",
-    commit,
-    Seq(
-      ("conditional", true.B, PerfNumCfiWithAttr(commitPerfMeta, attr => attr.isConditional)),
-      ("direct", true.B, PerfNumCfiWithAttr(commitPerfMeta, attr => attr.isDirect)),
-      ("indirect", true.B, PerfNumCfiWithAttr(commitPerfMeta, attr => attr.isIndirect)),
-      (
-        "indirect_retcall",
-        true.B,
-        PerfNumCfiWithAttr(commitPerfMeta, attr => attr.isReturnAndCall && attr.isIndirect)
-      ),
-      ("call", true.B, PerfNumCfiWithAttr(commitPerfMeta, attr => attr.isCall)),
-      ("ret", true.B, PerfNumCfiWithAttr(commitPerfMeta, attr => attr.isReturn))
-    )
-  )
-
-  private val perf_commitHasMispredict = commit && commitPerfMeta.mispredict
-  private val perf_commitHasMispredictConditional =
-    perf_commitHasMispredict && commitPerfMeta.mispredictBranchInfo.attribute.isConditional
-  private val perf_commitHasEarlierNonCfiRedirect =
-    perf_commitHasMispredict &&
-      commitPerfMeta.nonCfiInfo.hasRedirect &&
-      commitPerfMeta.nonCfiInfo.cfiPosition < commitPerfMeta.mispredictBranchInfo.cfiPosition
-  private val perf_commitHasBpuMispredict =
-    perf_commitHasMispredict && !perf_commitHasEarlierNonCfiRedirect
-  XSPerfSeqAccumulate(
-    "commit_branch_mispredicts_s1_mispred_s1_source",
-    perf_commitHasMispredict &&
-      !commitPerfMeta.bpuPerf.bpSource.s2Override && !commitPerfMeta.bpuPerf.bpSource.s3Override,
-    BpuPredictionSource.Stage1.getValidSeq(commitPerfMeta.bpuPerf.bpSource.s1Source)
-  )
-  XSPerfSeqAccumulate(
-    "commit_branch_mispredicts_s2_mispred_s2_source",
-    perf_commitHasMispredict &&
-      commitPerfMeta.bpuPerf.bpSource.s2Override && !commitPerfMeta.bpuPerf.bpSource.s3Override,
-    BpuPredictionSource.Stage2.getValidSeq(commitPerfMeta.bpuPerf.bpSource.s2Source)
-  )
-  XSPerfSeqAccumulate(
-    "commit_branch_mispredicts_s1_source",
-    perf_commitHasMispredict,
-    BpuPredictionSource.Stage1.getValidSeq(commitPerfMeta.bpuPerf.bpSource.s1Source)
-  )
-  XSPerfSeqAccumulate(
-    "commit_branch_mispredicts_s2_source",
-    perf_commitHasMispredict,
-    BpuPredictionSource.Stage2.getValidSeq(commitPerfMeta.bpuPerf.bpSource.s2Source)
-  )
-  XSPerfSeqAccumulate(
-    "commit_branch_mispredicts_s3_source",
-    perf_commitHasMispredict,
-    BpuPredictionSource.Stage3.getValidSeq(commitPerfMeta.bpuPerf.bpSource.s3Source)
-  )
-  XSPerfSeqAccumulate(
-    "commit_branch_mispredicts_reason",
-    perf_commitHasBpuMispredict,
-    BlameBpuSource.BlameType.getValidSeq(BlameBpuSource(
-      perf_commitHasMispredict,
-      commitPerfMeta.bpuPerf,
-      commitPerfMeta.mispredictBranchInfo
-    ))
-  )
-  XSPerfAccumulate(
-    "commit_branch_mispredicts_reason_non_cfi_redirect",
-    perf_commitHasEarlierNonCfiRedirect
-  )
-  XSPerfSeqAccumulate(
-    "commit_conditional_branch_mispredicts_reason",
-    perf_commitHasMispredictConditional,
-    BlameBpuSource.BlameType.getValidSeq(BlameBpuSource(
-      perf_commitHasMispredictConditional,
-      commitPerfMeta.bpuPerf,
-      commitPerfMeta.mispredictBranchInfo
-    ))
-  )
-
-  private val mispredictAttr = commitPerfMeta.mispredictBranchInfo.attribute
-  XSPerfSeqAccumulate(
-    "commit_branch_mispredicts_type",
-    perf_commitHasMispredict,
-    Seq(
-      ("conditional", mispredictAttr.isConditional),
-      ("direct", mispredictAttr.isDirect),
-      ("indirect", mispredictAttr.isIndirect),
-      ("indirect_retcall", mispredictAttr.isReturnAndCall && mispredictAttr.isIndirect),
-      ("call", mispredictAttr.isCall),
-      ("ret", mispredictAttr.isReturn)
-    )
-  )
-
-  XSPerfSeqRolling(
-    "rolling_commit_mispredict",
-    perf_commitHasMispredict,
-    Seq(
-      ("conditional", mispredictAttr.isConditional),
-      ("direct", mispredictAttr.isDirect),
-      ("indirect", mispredictAttr.isIndirect),
-      ("indirect_retcall", mispredictAttr.isReturnAndCall && mispredictAttr.isIndirect),
-      ("call", mispredictAttr.isCall),
-      ("ret", mispredictAttr.isReturn)
-    ),
-    10000,
-    clock,
-    reset
-  )
 
   XSPerfRolling("rolling_ifu_redirect", io.fromIfu.wbRedirect.valid, 10000, clock, reset)
 
