@@ -48,9 +48,9 @@ SCALA_FILE = $(shell find ./src/main/scala -name '*.scala')
 TEST_FILE = $(shell find ./src/test/scala -name '*.scala')
 
 CONFIG ?= DefaultConfig
-NUM_CORES ?= 1
+NUM_CORES ?= $(if $(filter DefaultConfig PrefetchComparisonConfig,$(CONFIG)),2,1)
 ISSUE ?= E.b
-LLC ?= OpenLLC
+LLC ?= $(if $(filter DefaultConfig PrefetchComparisonConfig,$(CONFIG)),ZhuJiang,OpenLLC)
 
 SUPPORT_CHI_ISSUE = B C E.b
 ifeq ($(findstring $(ISSUE), $(SUPPORT_CHI_ISSUE)),)

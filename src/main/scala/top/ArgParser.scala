@@ -63,10 +63,12 @@ object ArgParser {
       prefix = ""
     }
     val c = Class.forName(prefix + confString).getConstructor(Integer.TYPE)
-    c.newInstance(1.asInstanceOf[Object]).asInstanceOf[Parameters]
+    val configClass = c.getDeclaringClass
+    val cores = if (configClass == classOf[DefaultConfig] || configClass == classOf[PrefetchComparisonConfig]) 2 else 1
+    c.newInstance(cores.asInstanceOf[Object]).asInstanceOf[Parameters]
   }
   def parse(args: Array[String]): (Parameters, Array[String], Array[String]) = {
-    val default = new DefaultConfig(1)
+    val default = new DefaultConfig()
     var firrtlOpts = Array[String]()
     var firtoolOpts = Array[String]()
     @tailrec
