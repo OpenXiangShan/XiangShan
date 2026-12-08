@@ -195,19 +195,28 @@ def _capture_path_evidence(env, phases):
             previous_gate = None
             return
         first = read("isFirstInstr")
-        # The generated RTL connects emptyAfter to these two inputs. Its
-        # optimized child-port storage is not a reliable cycle probe.
-        backend = int(env.dut.io_backend_backendEmpty.value)
-        ibuffer = read("io_ibufferEmpty")
-        assert backend in (0, 1) and ibuffer in (0, 1)
-        empty = backend & ibuffer
-        gate = {"cycle": int(cycle), "state": state, "first": first,
-                "backend_empty": backend, "ibuffer_empty": ibuffer, "empty_after": empty,
-                "sample_phase": "post_step", "empty_after_source": "backend_and_ibuffer",
-                "signal_paths": paths}
+        flush = read("uncacheUnit.io_flush")
+        empty = read("uncacheUnit.io_pipelineEmpty")
+        for key, path in (
+            ("backend_empty", "io_backend_backendEmpty"),
+            ("ibuffer_empty", "Frontend_top.Frontend.inner_ibuffer.io_empty"),
+            ("ibuffer_empty_delayed", "Frontend_top.Frontend.inner_ifu_io_pipelineEmpty_REG"),
+        ):
+            paths[key] = path
+        components = {key: read_live(env.dut, paths[key]) for key in (
+            "backend_empty", "ibuffer_empty", "ibuffer_empty_delayed",
+        )}
+        assert all(value in (0, 1) for value in (
+            first, flush, empty, *components.values(),
+        )), {"invalid_path_transition_gate": components, "signal_paths": paths}
+        assert empty == int(all(components.values())), (empty, components, paths)
+        gate = {"cycle": int(cycle), "state": state, "first": first, "flush": flush,
+                "pipeline_empty": empty, **components,
+                "sample_phase": "post_step", "signal_paths": paths}
         if previous_gate is not None and previous_gate["state"] == 1 and state == 2:
             assert int(cycle) == previous_gate["cycle"] + 1, previous_gate
-            assert previous_gate["first"] == 1 or previous_gate["empty_after"] == 1, previous_gate
+            assert previous_gate["flush"] == 0, previous_gate
+            assert previous_gate["first"] == 1 or previous_gate["pipeline_empty"] == 1, previous_gate
             gate["wait_last_commit_released"] = True
         gates.append(gate)
         previous_gate = gate
