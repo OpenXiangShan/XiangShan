@@ -13,6 +13,8 @@ def witness():
         instr_resp_valid=0,
         finish=0,
         to_valid=0,
+        to_ready=0,
+        to_enq=0,
         to_ftq_flag=0,
         to_ftq_value=0,
     )
@@ -76,11 +78,14 @@ def test_pending_d_discard_witness_passes():
     ("finish-delivery", "raised IFU uncacheFinish"),
     ("wrong-entry", "did not target the pending entry"),
     ("wrong-owner", "old request owner identity mismatch"),
-    ("old-owner-delivery", "old FTQ owner appeared"),
+    ("old-owner-valid-offer", "valid IBuffer delivery offer"),
+    ("old-owner-held-offer", "valid IBuffer delivery offer"),
+    ("old-owner-accepted", "actually accepted by IBuffer"),
     ("younger-redirect", "not older than the old MMIO owner"),
     ("same-owner", "not older than the old MMIO owner"),
     ("entry-not-retired", "did not retire"),
     ("old-owner-observed", "old source PC was observed"),
+    ("missing-owner", "missing old FTQ owner"),
     ("wrong-response-count", "complete exactly once"),
 ])
 def test_pending_d_discard_fails_closed(defect, message):
@@ -104,8 +109,18 @@ def test_pending_d_discard_fails_closed(defect, message):
         samples[4] = {**samples[4], "entry_state": 1}
     elif defect == "wrong-owner":
         overrides["source_owner"] = (0, 3)
-    elif defect == "old-owner-delivery":
-        samples[3] = {**samples[3], "to_ftq_flag": 0, "to_ftq_value": 2}
+    elif defect == "old-owner-valid-offer":
+        samples[3] = {**samples[3], "to_valid": 1, "to_ftq_flag": 0, "to_ftq_value": 2}
+    elif defect == "old-owner-held-offer":
+        samples[3] = {
+            **samples[3], "to_valid": 1, "to_ready": 0,
+            "to_ftq_flag": 0, "to_ftq_value": 2,
+        }
+    elif defect == "old-owner-accepted":
+        samples[3] = {
+            **samples[3], "to_valid": 1, "to_ready": 1, "to_enq": 1,
+            "to_ftq_flag": 0, "to_ftq_value": 2,
+        }
     elif defect == "younger-redirect":
         overrides["redirect_owner"] = (0, 4)
     elif defect == "same-owner":
@@ -114,6 +129,8 @@ def test_pending_d_discard_fails_closed(defect, message):
         samples.pop()
     elif defect == "old-owner-observed":
         overrides["source_observed_after_redirect"] = True
+    elif defect == "missing-owner":
+        overrides["source_owner"] = None
     else:
         overrides["response_after"] = 6
     with pytest.raises(AssertionError, match=message):
@@ -124,3 +141,29 @@ def test_pointer_distance_handles_wrap():
     assert pointer_distance((0, 63), (1, 0)) == 1
     assert pointer_distance((1, 63), (0, 0)) == 1
     assert pointer_distance((0, 0), (0, 63)) == 63
+
+
+def test_invalid_owner_pointer_residue_is_not_delivery():
+    samples = witness()
+    samples[3] = {**samples[3], "to_ftq_flag": 0, "to_ftq_value": 2}
+    proof = check(samples)
+    assert proof["invalid_owner_pointer_residue_ignored"] == 1
+
+
+def test_first_owner_is_legal_when_redirect_is_older_across_wrap():
+    samples = witness()
+    owner_capture = {
+        "s2_valid": 1,
+        "s2_ftq_flag": 0,
+        "s2_ftq_value": 0,
+        "s2_pc": 0x3000 >> 1,
+        "s2_instr_pc": 0x3000 >> 1,
+    }
+    proof = check(
+        samples,
+        source_owner=(0, 0),
+        redirect_owner=(1, 62),
+        owner_capture=owner_capture,
+    )
+    assert proof["source_owner"] == [0, 0]
+    assert proof["source_owner_distance"] == 2
