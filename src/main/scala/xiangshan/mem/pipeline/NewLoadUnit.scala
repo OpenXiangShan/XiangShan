@@ -1227,8 +1227,12 @@ class LoadUnitS2(param: ExeUnitParams)(
 
   io.unalignTailValid := pipeIn.valid && isUnalignTail
 
+  // Sbuffer asserts this hint on a valid full-line response. Kill only an L1 miss.
+  val cancelStreamMiss = dcacheMiss &&
+    io.sbufferForwardResp.bits.cancelDCacheMiss && sqSbufferForwardValid
+
   io.dcacheKill := kill || exception || isUncache || isUncacheReplay ||
-    specialModeReplay
+    specialModeReplay || cancelStreamMiss
   io.dcacheResp.ready := true.B
 
   io.rarNukeQueryReq.valid := nukeQueryReqValid && pipeIn.valid
