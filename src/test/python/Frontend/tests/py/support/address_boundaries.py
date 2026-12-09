@@ -128,7 +128,7 @@ class _Witness:
                 "cycle": cycle, "va": read("inner_itlb.io_requestor_0_req_bits_fullva"),
                 "pre": tuple(read(f"inner_itlb.preCheck_prepare.io_resp_preFault_{kind}") for kind in ("pf", "gpf", "af")),
             })
-        if read("inner_icache.prefetcher.tlbValidPulse"):
+        if read("Frontend_top.Frontend.inner_icache.prefetcher.tlbValidPulse"):
             self.responses.append({
                 "cycle": cycle, "va": read("inner_itlb.req_out_0_fullva"),
                 "miss": read("inner_itlb.io_requestor_0_resp_bits_miss"),
@@ -136,7 +136,10 @@ class _Witness:
                 "pa": read("inner_itlb.io_requestor_0_resp_bits_paddr_0"),
                 "gpa": read("inner_itlb.io_requestor_0_resp_bits_gpaddr_0"),
                 "nonleaf": read("inner_itlb.io_requestor_0_resp_bits_isForVSnonLeafPTE"),
-                "ftq": (read("inner_icache.prefetcher.s1_req_0_ftqIdx_flag"), read("inner_icache.prefetcher.s1_req_0_ftqIdx_value")),
+                "ftq": (
+                    read("Frontend_top.Frontend.inner_icache.prefetcher.s1_req_0_ftqIdx_flag"),
+                    read("Frontend_top.Frontend.inner_icache.prefetcher.s1_req_0_ftqIdx_value"),
+                ),
             })
         if read("inner_ifu.s1_prevEndHalfRviInfo_valid"):
             self.halves.append((read("inner_ifu.s1_prevEndHalfRviInfo_bits_pc_addr") << 1,
@@ -147,8 +150,8 @@ class _Witness:
                 "pc": read("inner_ifu.s2_fetchBlock_0_startVAddr_addr") << 1,
                 "ftq": (read("inner_ifu.s2_fetchBlock_0_ftqIdx_flag"), read("inner_ifu.s2_fetchBlock_0_ftqIdx_value")),
                 "gpa": read("inner_ifu.s2_icacheMeta_0_gpAddr_addr") << 1,
-                "way_valid": read("inner_icache.wayLookup.exceptionEntry_valid"),
-                "way_gpa": read("inner_icache.wayLookup.exceptionEntry_bits_gpAddr_addr") << 1,
+                "way_valid": read("Frontend_top.Frontend.inner_icache.wayLookup.exceptionEntry_valid"),
+                "way_gpa": read("Frontend_top.Frontend.inner_icache.wayLookup.exceptionEntry_bits_gpAddr_addr") << 1,
                 "flush": read("inner_ifu.s2_flush"),
             })
 
