@@ -2,7 +2,9 @@ package xiangshan.mem.prefetch.temporal
 
 import chisel3._
 import chisel3.util._
+import org.chipsalliance.cde.config.Parameters
 import utility.ReplacementPolicy
+import utility.XSPerfAccumulate
 import xiangshan.mem.prefetch.PrefetchSRAM
 import xiangshan.mem.prefetch.temporal.TPPolicy._
 
@@ -36,8 +38,11 @@ private[prefetch] class TPMeta(
   compactSlots: Int = defaultCompactSlots,
   fullSlots: Int = defaultFullSlots,
   sameCycleCommit: Boolean = true,
-  replacementPolicy: TPMetaReplacement = TPMetaReplacement.default
-) extends Module {
+  replacementPolicy: TPMetaReplacement = TPMetaReplacement.default,
+  separatePayload: Boolean = false,
+  remotePayload: Boolean = false,
+  asynchronousEvictions: Boolean = false
+)(implicit p: Parameters = Parameters.empty) extends Module {
   import TPAddress._
   import TPMetaOp._
 
@@ -49,6 +54,8 @@ private[prefetch] class TPMeta(
   private val confidenceRRPV = replacementPolicy == TPMetaReplacement.ConfidenceRRPV
   private val feedbackRRPV = replacementPolicy == TPMetaReplacement.FeedbackRRPV
   require(implicitBits < lineBits && implicitBits <= 10)
+  require(!remotePayload || (separatePayload && sameCycleCommit))
+  require(!asynchronousEvictions || remotePayload)
 
   val io = IO(new Bundle {
     val requestFromEngine = Flipped(Decoupled(new Bundle {
@@ -66,6 +73,8 @@ private[prefetch] class TPMeta(
       val ref = new TPRecordRef
     })
     val generationWrapToEngine = Decoupled(UInt(directorySlotBits.W))
+    val payload = Option.when(separatePayload)(Flipped(new TPPayloadPort(lineBits, aliasBits, remotePayload,
+      asynchronousEvictions)))
   })
 
   private class Entry extends Bundle {
@@ -78,9 +87,16 @@ private[prefetch] class TPMeta(
     val rrpv = Option.when(!treePLRU)(UInt(replacementBits.W))
   }
 
-  private val pools = Module(new TPRecordPools(lineBits, aliasBits, compactSlots, fullSlots))
+  private val pools = Option.when(!separatePayload)(Module(new TPRecordPools(lineBits, aliasBits, compactSlots, fullSlots)))
+  private val payload = pools.map(_.io).getOrElse(io.payload.get)
   private val directory = Module(new PrefetchSRAM(new Entry, set = sets, way = ways))
   private val valid = RegInit(VecInit.fill(sets)(0.U(ways.W)))
+  private val initialized = Option.when(remotePayload)(RegInit(VecInit.fill(sets)(0.U(ways.W))))
+  private val evictionRead = Option.when(remotePayload)(Wire(Valid(UInt(setBits.W))))
+  private val evictionClear = Option.when(remotePayload)(Wire(Valid(new Bundle {
+    val set = UInt(setBits.W)
+    val wayMask = UInt(ways.W)
+  })))
   private val treeReplacement = Option.when(treePLRU)(ReplacementPolicy.fromString("setplru", ways, sets))
   private val responseQueue = Module(new Queue(chiselTypeOf(io.responseToEngine.bits), resultQueueDepth))
   io.responseToEngine <> responseQueue.io.deq
@@ -109,8 +125,10 @@ private[prefetch] class TPMeta(
   private val s0_eligible = s0_readCreditsUsed < directoryReadQueue.entries.U && !mutationPending
   private val s0_valid = io.requestFromEngine.fire
 
-  directory.io.r(io.requestFromEngine.valid && s0_eligible, s0_set)
-  io.requestFromEngine.ready := s0_eligible && directory.io.r.req.ready
+  private val readingEviction = evictionRead.map(_.valid).getOrElse(false.B)
+  directory.io.r(readingEviction || (io.requestFromEngine.valid && s0_eligible),
+    evictionRead.map(read => Mux(read.valid, read.bits, s0_set)).getOrElse(s0_set))
+  io.requestFromEngine.ready := s0_eligible && directory.io.r.req.ready && !readingEviction
   nextMutationPending := (s0_valid && s0_request.op =/= Query) || (mutationPending && !mutationFinished)
   when(s0_valid && s0_request.op === Feedback) {
     assert(feedbackRRPV.B)
@@ -130,7 +148,10 @@ private[prefetch] class TPMeta(
   private val s1_row = s1_read.bits.row
   private val s1_key = s1_request.record
   private val s1_tag = s1_key.trigger(lineBits - 1, implicitBits)
-  private val s1_validWays = valid(s1_set)
+  private def liveWays(set: UInt): UInt = evictionClear.map { clear =>
+    Mux(clear.valid && clear.bits.set === set, valid(set) & ~clear.bits.wayMask, valid(set))
+  }.getOrElse(valid(set))
+  private val s1_validWays = liveWays(s1_set)
   private val s1_hits = VecInit(s1_row.zipWithIndex.map { case (entry, i) =>
     s1_validWays(i) && entry.pc === s1_key.pc && entry.tag === s1_tag
   })
@@ -153,7 +174,7 @@ private[prefetch] class TPMeta(
   private val s1_slow = s1_readPayload || s1_request.op === Install || (s1_request.op === Feedback && s1_current)
   private val s1_fastValid = s1_valid && !s2_busy && !s1_slow
   private val s1_poolRead = s1_valid && !s2_busy && s1_readPayload
-  private val s1_advance = s1_valid && !s2_busy && s1_slow && (!s1_readPayload || pools.io.requestFromMeta.ready)
+  private val s1_advance = s1_valid && !s2_busy && s1_slow && (!s1_readPayload || payload.requestFromMeta.ready)
   private val s1_result = WireDefault(0.U.asTypeOf(io.responseToEngine.bits))
   private val s1_aging = !treePLRU.B && s1_request.op === Install && !s1_hit && !s1_empty.orR
   private val s1_preparedRow = WireInit(s1_row)
@@ -178,7 +199,9 @@ private[prefetch] class TPMeta(
   }
   when(!s1_present) {
     s1_preparedRow(s1_way).payload.slot := TPPoolRef.invalidSlot.U
-    s1_preparedRow(s1_way).generation := 0.U
+    when(!initialized.map(_(s1_set)(s1_way)).getOrElse(false.B)) {
+      s1_preparedRow(s1_way).generation := 0.U
+    }
   }
   if (feedbackRRPV) {
     when(s1_request.op === Feedback) { s1_preparedRow(s1_way).rrpv.get := s1_request.priority }
@@ -198,7 +221,7 @@ private[prefetch] class TPMeta(
   private val s2_result = RegEnable(s1_result, s1_advance)
   private val s2_install = s2_request.op === Install
   private val s2_query = s2_request.op === Query
-  private val s2_poolResult = pools.io.resultToMeta
+  private val s2_poolResult = payload.resultToMeta
   private val s2_nextOldPending = Wire(Bool())
   private val s2_oldPending = RegNext(s2_nextOldPending, false.B)
   private val s2_nextAllocate = Wire(Bool())
@@ -206,13 +229,13 @@ private[prefetch] class TPMeta(
   private val s2_nextAllocationPending = Wire(Bool())
   private val s2_allocationPending = RegNext(s2_nextAllocationPending, false.B)
   private val s2_oldReturned = s2_oldPending && s2_poolResult.fire
-  private val s2_allocationAccepted = s2_allocate && pools.io.requestFromMeta.fire
+  private val s2_allocationAccepted = s2_allocate && payload.requestFromMeta.fire
   private val s2_allocationReturned = s2_allocationPending && s2_poolResult.fire
   private val s2_sameTargets = s2_poolResult.bits.targets.zip(s2_request.record.targets).zipWithIndex.map {
     case ((previous, replacement), i) => i.U >= s2_request.record.length || previous.line === replacement.line
   }.reduce(_ && _)
   private val s2_samePayload = RegEnable(s2_poolResult.bits.ref.length === s2_request.record.length &&
-    s2_sameTargets, s2_oldReturned && s2_install)
+    s2_sameTargets && s2_poolResult.bits.success, s2_oldReturned && s2_install)
   private val s2_hadPayload = RegEnable(s1_readPayload, s1_advance)
   private val s2_sameRecord = s2_hadPayload && s2_samePayload
   private val s2_sameSequence = Option.when(confidenceRRPV) {
@@ -240,13 +263,81 @@ private[prefetch] class TPMeta(
   private val s2_nextWrapReported = Wire(Bool())
   private val s2_wrapReported = RegNext(s2_nextWrapReported, false.B)
   private val s2_wrapReady = !s2_needsWrap || s2_wrapReported || io.generationWrapToEngine.fire
-  private val s2_finish = s2_valid && Mux(s2_install, s2_allocationReady && s2_wrapReady,
+  private val s2_evictionReady = evictionRead.filter(_ => !asynchronousEvictions).map { read =>
+    val clear = evictionClear.get
+    val evicted = s2_poolResult.bits.evictedOwner.get
+    val slot = evicted.bits.ref.slot
+    val set = (slot >> wayBits)(setBits - 1, 0)
+    val way = slot(wayBits - 1, 0)
+    val checked = RegInit(false.B)
+    val returning = RegNext(read.valid && directory.io.r.req.fire, false.B)
+    val needsCheck = s2_valid && s2_allocationReady && s2_allocationOK && evicted.valid &&
+      slot =/= s2_result.ref.slot && slot < (sets * ways).U
+    read.valid := needsCheck && !checked && !returning
+    read.bits := set
+    val old = directory.io.r.resp.data(way)
+    val current = valid(set)(way) && old.generation === evicted.bits.ref.generation &&
+      old.payload.slot === evicted.bits.location
+    // A displaced row can belong to a slot that has since been reused.
+    when(returning) { checked := true.B }
+    clear.valid := returning && current
+    clear.bits.set := set
+    clear.bits.wayMask := UIntToOH(way, ways)
+    when(s2_allocationReturned) { checked := false.B }
+    XSPerfAccumulate("tp_remote_evict_current", returning && current)
+    XSPerfAccumulate("tp_remote_evict_stale", returning && !current)
+    !needsCheck || checked
+  }.getOrElse(true.B)
+  payload.evictionToMeta.zip(evictionClear).foreach { case (notice, clear) =>
+    val read = evictionRead.get
+    val slot = notice.bits.ref.slot
+    read.valid := notice.valid
+    read.bits := (slot >> wayBits)(setBits - 1, 0)
+    notice.ready := directory.io.r.req.ready
+    when(notice.fire) {
+      assert(slot < (sets * ways).U)
+      assert(directory.io.r.req.fire)
+    }
+    val returning = RegNext(notice.fire, false.B)
+    val saved = RegEnable(notice.bits, notice.fire)
+    val set = (saved.ref.slot >> wayBits)(setBits - 1, 0)
+    val way = saved.ref.slot(wayBits - 1, 0)
+    val old = directory.io.r.resp.data(way)
+    val current = valid(set)(way) && old.generation === saved.ref.generation && old.payload.slot === saved.location
+    clear.valid := returning && current
+    clear.bits.set := set
+    clear.bits.wayMask := UIntToOH(way, ways)
+    XSPerfAccumulate("tp_remote_evict_current", returning && current)
+    XSPerfAccumulate("tp_remote_evict_stale", returning && !current)
+  }
+  private val s2_finish = s2_valid && Mux(s2_install, s2_allocationReady && s2_wrapReady && s2_evictionReady,
     !s2_query || (s2_oldPending && s2_poolResult.valid))
   private val s2_retire = s2_finish && responseQueue.io.enq.ready
   private val s2_installed = s2_install && s2_allocationOK
   private val s2_directoryWrite = s2_retire && (s2_installed ||
     (feedbackRRPV.B && (s2_request.op === Feedback || (s2_install && s2_aging))))
   private val s2_writeRow = WireInit(s2_row)
+  private val installWay = s2_retire && s2_installed
+  private val clearMissing = remotePayload.B && s2_retire && s2_query && !s2_poolResult.bits.success
+  private val updateRow = installWay || clearMissing
+  private val selected = UIntToOH(s2_way, ways)
+
+  // Apply an unrelated eviction in parallel. Apply a same-set eviction
+  // before the new owner is published or the missing owner is cleared.
+  evictionClear.foreach { clear =>
+    val set = clear.bits.set
+    when(clear.valid && !(updateRow && set === s2_set)) {
+      valid(set) := valid(set) & ~clear.bits.wayMask
+    }
+  }
+  when(updateRow) {
+    val clearMask = Mux(clearMissing, selected, 0.U)
+    val installMask = Mux(installWay, selected, 0.U)
+    valid(s2_set) := (liveWays(s2_set) & ~clearMask) | installMask
+  }
+  when(installWay) {
+    initialized.foreach(bits => bits(s2_set) := bits(s2_set) | selected)
+  }
 
   s2_busy := s2_valid
   s2_nextValid := s1_advance || (s2_valid && !s2_retire)
@@ -259,12 +350,17 @@ private[prefetch] class TPMeta(
   mutationFinished := (s1_retire && !s1_slow && s1_request.op === Feedback) || (s2_retire && !s2_query)
 
   val poolRecord = Mux(s2_allocate, s2_request.record, s1_key)
-  pools.io.requestFromMeta.valid := s1_poolRead || s2_allocate
-  pools.io.requestFromMeta.bits.install := s2_allocate
-  pools.io.requestFromMeta.bits.previous := Mux(s2_allocate, s2_entry.payload, s1_entry.payload)
-  pools.io.requestFromMeta.bits.trigger := poolRecord.trigger
-  pools.io.requestFromMeta.bits.length := poolRecord.length
-  pools.io.requestFromMeta.bits.targets := poolRecord.targets
+  payload.requestFromMeta.valid := s1_poolRead || s2_allocate
+  payload.requestFromMeta.bits.install := s2_allocate
+  payload.requestFromMeta.bits.previous := Mux(s2_allocate, s2_entry.payload, s1_entry.payload)
+  payload.requestFromMeta.bits.trigger := poolRecord.trigger
+  payload.requestFromMeta.bits.length := poolRecord.length
+  payload.requestFromMeta.bits.targets := poolRecord.targets
+  payload.requestFromMeta.bits.owner.foreach { owner =>
+    owner.slot := Mux(s2_allocate, s2_result.ref.slot, s1_result.ref.slot)
+    owner.generation := Mux(s2_allocate,
+      s2_entry.generation + !s2_sameRecord, s1_entry.generation)
+  }
   s2_poolResult.ready := (s2_oldPending && (s2_install || responseQueue.io.enq.ready)) ||
     (s2_allocationPending && (if (sameCycleCommit) s2_retire else true.B))
 
@@ -291,7 +387,6 @@ private[prefetch] class TPMeta(
         TPInstallConfidence.Low.asUInt -> (basePriority + (basePriority =/= oldestPriority.U))
       ))
     }
-    when(s2_retire) { valid(s2_set) := valid(s2_set) | UIntToOH(s2_way, ways) }
   }
   directory.io.w(s2_directoryWrite, s2_writeRow, s2_set, Fill(ways, true.B))
   when(s2_directoryWrite) { assert(directory.io.w.req.ready) }
@@ -303,19 +398,22 @@ private[prefetch] class TPMeta(
   // installed way only once the directory and payload have committed.
   treeReplacement.foreach { tree =>
     val queryTouch = s1_retire && s1_request.op === Query && s1_hit
-    val installTouch = s2_retire && s2_installed
-    assert(!(queryTouch && installTouch))
-    when(queryTouch || installTouch) {
-      tree.access(Mux(installTouch, s2_set, s1_set), Mux(installTouch, s2_way, s1_way))
+    assert(!(queryTouch && installWay))
+    when(queryTouch || installWay) {
+      tree.access(Mux(installWay, s2_set, s1_set), Mux(installWay, s2_way, s1_way))
     }
   }
 
   responseQueue.io.enq.valid := s1_fastValid || s2_finish
   responseQueue.io.enq.bits := Mux(s2_finish, s2_result, s1_result)
   when(s2_finish && s2_query) {
-    responseQueue.io.enq.bits.success := true.B
-    responseQueue.io.enq.bits.record.length := s2_poolResult.bits.ref.length
-    responseQueue.io.enq.bits.record.targets := s2_poolResult.bits.targets
+    responseQueue.io.enq.bits.success := s2_poolResult.bits.success
+    when(remotePayload.B && !s2_poolResult.bits.success) {
+      responseQueue.io.enq.bits.hit := false.B
+    }.otherwise {
+      responseQueue.io.enq.bits.record.length := s2_poolResult.bits.ref.length
+      responseQueue.io.enq.bits.record.targets := s2_poolResult.bits.targets
+    }
   }
   when(s2_finish && s2_install) {
     responseQueue.io.enq.bits.success := s2_allocationOK

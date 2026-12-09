@@ -397,6 +397,8 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     val debug_ls = new DebugLSIO
     val l2_hint = Input(Vec(numMemChannelsFromDcache, Valid(new L2ToL1Hint())))
     val l2_fdbk_pf_ctrl = Input(new L2ToL1PfCtrl)
+    val tpMetaCache = Option.when(l1TPUsesCache)(Flipped(tpMetaCachePort))
+    val tpMetaReset = Option.when(l1TPUsesL3)(Output(Bool()))
     val l2PfqBusy = Input(Bool())
     val l2_tlb_req = Flipped(new TlbRequestIO(nRespDups = 2))
     val l2_pmp_resp = new PMPRespBundle
@@ -794,6 +796,8 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   val prefetcher = Module(new PrefetcherWrapper)
   prefetcher.io.pfCtrlFromTile.l2PfqBusy := io.l2PfqBusy
   prefetcher.io.l2_fdbk_pf_ctrl := io.l2_fdbk_pf_ctrl
+  io.tpMetaCache.foreach(_ <> prefetcher.io.tpMetaCache.get)
+  io.tpMetaReset.foreach(_ := prefetcher.reset.asBool)
   prefetcher.io.pfCtrlFromCSR := io.ooo_to_mem.csrCtrl.pfCtrl
   prefetcher.io.pfCtrlFromDCache <> dcache.io.pf_ctrl
   prefetcher.io.fromDCache.sms_agt_evict_req <> dcache.io.sms_agt_evict_req

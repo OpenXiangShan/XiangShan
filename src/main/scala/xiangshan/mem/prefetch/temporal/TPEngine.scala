@@ -4,6 +4,7 @@ import xiangshan.mem.prefetch.lldp.LLDPDependencePCs
 import xiangshan.mem.prefetch.temporal.TPPolicy._
 import chisel3._
 import chisel3.util._
+import org.chipsalliance.cde.config.Parameters
 
 private[xiangshan] class TPOwner extends Bundle {
   val pc = UInt(TPAddress.hashedPCBits.W)
@@ -42,8 +43,10 @@ private[prefetch] class TPEngine(
   sameCycleMetaCommit: Boolean = true,
   recorderQueueDepth: Int = 0,
   metaReqQueueDepth: Int = defaultMetaReqQueueDepth,
-  replacementPolicy: TPMetaReplacement = TPMetaReplacement.default
-) extends Module {
+  replacementPolicy: TPMetaReplacement = TPMetaReplacement.default,
+  remotePayload: Boolean = false,
+  asynchronousEvictions: Boolean = false
+)(implicit p: Parameters = Parameters.empty) extends Module {
   import TPAddress._
 
   val io = IO(new Bundle {
@@ -64,12 +67,21 @@ private[prefetch] class TPEngine(
     val staleFeedback = Output(Bool())
     val querySpaceBlocked = Output(Bool())
     val issuedMiss = Output(UInt(log2Ceil(TPConfidence.updatePorts + 1).W))
+    val payload = Option.when(remotePayload)(Flipped(new TPPayloadPort(lineBits, aliasBits, remote = true,
+      asynchronousEvictions = asynchronousEvictions)))
   })
 
   private val training = Module(new TPTraining(lineBits, aliasBits, samplerSets, samplerWays))
   private val recorder = Module(new TPRecorder(recorderSets, lineBits, aliasBits))
   private val meta = Module(new TPMeta(lineBits, aliasBits, metaSets, metaWays, compactSlots, fullSlots,
-    sameCycleMetaCommit, replacementPolicy))
+    sameCycleMetaCommit, replacementPolicy, separatePayload = true, remotePayload = remotePayload,
+    asynchronousEvictions = asynchronousEvictions))
+  if (remotePayload) {
+    io.payload.get <> meta.io.payload.get
+  } else {
+    val localPayload = Module(new TPRecordPools(lineBits, aliasBits, compactSlots, fullSlots))
+    localPayload.io <> meta.io.payload.get
+  }
   private val conf = Module(new TPConfidence(confWays))
 
   private class MetaCommand extends Bundle {

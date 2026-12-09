@@ -125,6 +125,8 @@ class XSTile()(implicit p: Parameters) extends LazyModule
         val l3MissMatch = Input(Bool())
       }
       val l3Miss = Input(Bool())
+      val tpMetaCache = Option.when(l1TPUsesL3)(Flipped(tpMetaCachePort))
+      val tpMetaReset = Option.when(l1TPUsesL3)(Output(Bool()))
       val chi = Option.when(isOpenLLC)(new PortIO)
       val decoupledCHI = Option.when(isZhuJiang)(new DecoupledPortIO)
       val nodeID = Some(Input(UInt(NodeIDWidth.W)))
@@ -143,6 +145,9 @@ class XSTile()(implicit p: Parameters) extends LazyModule
     val core_soft_rst = core_reset_sink.in.head._1 // unused
 
     l2top.module.io.hartId.fromTile := io.hartId
+    l2top.module.io.tpMetaCache.foreach(_ <> core.module.io.tpMetaCache.get)
+    io.tpMetaCache.foreach(_ <> core.module.io.tpMetaCache.get)
+    io.tpMetaReset.foreach(_ := core.module.io.tpMetaReset.get)
     core.module.io.hartId := l2top.module.io.hartId.toCore
     core.module.io.reset_vector := l2top.module.io.reset_vector.toCore
     core.module.io.reset_mtvec.foreach(_ := l2top.module.io.reset_mtvec.get.toCore)

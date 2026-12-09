@@ -22,6 +22,7 @@ import chisel3.util._
 import chisel3.experimental.dataview._
 import difftest.{DifftestMemIO, DifftestModule, HasDiffTestInterfaces}
 import xiangshan._
+import xiangshan.mem.prefetch.temporal.TPMetaCacheResetGuard
 import utils._
 import utility._
 import utility.sram.SramBroadcastBundle
@@ -94,6 +95,8 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
 {
   private val useExternalLLC = p(UseExternalLLCKey)
   require(!useExternalLLC || isOpenLLC, "External LLC requires LLC=OpenLLC")
+  require(!soc.OpenLLCParamsOpt.exists(_.enableTPMeta) || (isOpenLLC && !useExternalLLC),
+    "L1 TP payload routing requires the internal OpenLLC")
 
   val nocMisc = Some(LazyModule(new MemMisc()))
   val misc: MemMisc = nocMisc.get
@@ -525,6 +528,14 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
           require(coreCHI.getWidth == llcLogger.io.up.getWidth)
         }
         chi_openllc_opt.foreach { openLLC =>
+          openLLC.io.tpMeta.foreach(_.zip(core_with_l2).foreach { case (port, tile) =>
+            val guard = withClockAndReset(io.clock, io.reset) {
+              Module(new TPMetaCacheResetGuard(chiselTypeOf(port)))
+            }
+            guard.io.hartReset := tile.module.io.tpMetaReset.get
+            guard.io.hart <> tile.module.io.tpMetaCache.get
+            port <> guard.io.cache
+          })
           val memLogger = CHILogger(s"LLC_MEM", true)
           openLLC.io.sn.connect(memLogger.io.up)
           chi_llcBridge_opt.get.module.io.chi.connect(memLogger.io.down)
