@@ -50,12 +50,20 @@ case class SMSParams
   active_gen_table_size: Int = 16,
   pht_size: Int = 64,
   pht_ways: Int = 2,
-  pht_hist_bits: Int = 2,
+  pht_hist_bits: Int = 3,
   pht_tag_bits: Int = 13,
   pht_lookup_queue_size: Int = 4,
   pf_filter_size: Int = 16,
-  train_filter_size: Int = 8
+  train_filter_size: Int = 8,
+  enable_dynamic_level: Boolean = true,
+  pht_high_threshold: Int = 6,
+  pht_mid_threshold: Int = 4,
+  pht_low_threshold: Int = 3
 ) extends PrefetcherParams {
+  require(pht_hist_bits >= 2, "PHT single-update training needs to represent 2")
+  require(!enable_dynamic_level || (0 < pht_low_threshold && pht_low_threshold < pht_mid_threshold &&
+    pht_mid_threshold < pht_high_threshold && pht_high_threshold < (BigInt(1) << pht_hist_bits)),
+    "dynamic PHT thresholds must be positive, strictly ordered and fit in the history counter")
   override def name = "SMS"
 }
 
@@ -249,13 +257,14 @@ class StridePF()(implicit p: Parameters) extends XSModule with HasSMSModuleHelpe
   val s2_full_vaddr = Wire(UInt(VAddrBits.W))
   s2_full_vaddr := s2_pf_block_vaddr ## 0.U(BLOCK_OFFSET.W)
 
-  val s2_region_tag = region_hash_tag(region_addr(s2_full_vaddr))
+  val s2_pf_region_vaddr = region_addr(s2_full_vaddr)
 
   io.s2_gen_req.valid := s2_pf_gen_valid && io.stride_en
-  io.s2_gen_req.bits.region_tag := s2_region_tag
+  io.s2_gen_req.bits.region_vaddr := s2_pf_region_vaddr
   io.s2_gen_req.bits.region_addr := s2_pf_region_addr
-  io.s2_gen_req.bits.alias_bits := get_alias_bits(region_addr(s2_full_vaddr))
+  io.s2_gen_req.bits.alias_bits := get_alias_bits(s2_pf_region_vaddr)
   io.s2_gen_req.bits.region_bits := region_offset_to_bits(s2_pf_region_offset)
+  io.s2_gen_req.bits.l2_mask := io.s2_gen_req.bits.region_bits
   io.s2_gen_req.bits.paddr_valid := s2_pf_gen_paddr_valid
   io.s2_gen_req.bits.decr_mode := false.B
   io.s2_gen_req.bits.debug_source_type := HW_PREFETCH_STRIDE.U
@@ -276,9 +285,10 @@ class AGTEntry()(implicit p: Parameters) extends XSBundle with HasSMSModuleHelpe
 }
 
 class PfGenReq()(implicit p: Parameters) extends XSBundle with HasSMSModuleHelper {
-  val region_tag = UInt(REGION_TAG_WIDTH.W)
+  val region_vaddr = UInt(REGION_ADDR_BITS.W)
   val region_addr = UInt(REGION_ADDR_BITS.W)
   val region_bits = UInt(REGION_BLKS.W)
+  val l2_mask = UInt(REGION_BLKS.W)
   val paddr_valid = Bool()
   val decr_mode = Bool()
   val alias_bits = UInt(2.W)
@@ -492,7 +502,6 @@ class ActiveGenerationTable()(implicit p: Parameters) extends XSModule with HasS
     Cat(s1_region_paddr(REGION_ADDR_BITS - 1, REGION_ADDR_PAGE_BIT), s1_pf_gen_vaddr(REGION_ADDR_PAGE_BIT - 1, 0)),
     s1_pf_gen_vaddr
   )
-  val s1_pf_gen_region_tag = region_hash_tag(s1_pf_gen_vaddr)
   val s1_pf_gen_incr_region_bits = VecInit((0 until REGION_BLKS).map(i => {
     if(i == 0) true.B else !s1_pf_gen_offset_mask(i - 1, 0).orR
   })).asUInt
@@ -508,6 +517,7 @@ class ActiveGenerationTable()(implicit p: Parameters) extends XSModule with HasS
   val s1_pht_lookup = Wire(new PhtLookup())
 
   s1_pht_lookup_valid := !s1_pf_gen_valid && prev_lookup_valid
+  s1_pht_lookup.trigger := s1_alloc
   s1_pht_lookup.pht_index := s1_agt_entry.pht_index
   s1_pht_lookup.pht_tag := s1_agt_entry.pht_tag
   s1_pht_lookup.region_vaddr := s1_region_vaddr
@@ -526,7 +536,7 @@ class ActiveGenerationTable()(implicit p: Parameters) extends XSModule with HasS
   val s2_update = RegNext(s1_update, false.B)
   val s2_real_update = RegNext(((s1_alloc || s1_do_dcache_evict) && s1_evict_valid), false.B)
   val s2_paddr_valid = RegEnable(s1_pf_gen_paddr_valid, s1_pf_gen_valid)
-  val s2_pf_gen_region_tag = RegEnable(s1_pf_gen_region_tag, s1_pf_gen_valid)
+  val s2_pf_gen_region_vaddr = RegEnable(s1_pf_gen_vaddr, s1_pf_gen_valid)
   val s2_pf_gen_decr_mode = RegEnable(s1_pf_gen_decr_mode, s1_pf_gen_valid)
   val s2_pf_gen_region_paddr = RegEnable(s1_pf_gen_region_addr, s1_pf_gen_valid)
   val s2_pf_gen_alias_bits = RegEnable(get_alias_bits(s1_pf_gen_vaddr), s1_pf_gen_valid)
@@ -539,10 +549,11 @@ class ActiveGenerationTable()(implicit p: Parameters) extends XSModule with HasS
   io.s2_evict.bits := s2_evict_entry
   io.s2_evict.bits.single_update := s2_update && (!s2_real_update)
 
-  io.s2_pf_gen_req.bits.region_tag := s2_pf_gen_region_tag
+  io.s2_pf_gen_req.bits.region_vaddr := s2_pf_gen_region_vaddr
   io.s2_pf_gen_req.bits.region_addr := s2_pf_gen_region_paddr
   io.s2_pf_gen_req.bits.alias_bits := s2_pf_gen_alias_bits
   io.s2_pf_gen_req.bits.region_bits := s2_pf_gen_region_bits
+  io.s2_pf_gen_req.bits.l2_mask := s2_pf_gen_region_bits
   io.s2_pf_gen_req.bits.paddr_valid := s2_paddr_valid
   io.s2_pf_gen_req.bits.decr_mode := s2_pf_gen_decr_mode
   io.s2_pf_gen_req.valid := false.B
@@ -573,6 +584,7 @@ class ActiveGenerationTable()(implicit p: Parameters) extends XSModule with HasS
 }
 
 class PhtLookup()(implicit p: Parameters) extends XSBundle with HasSMSModuleHelper {
+  val trigger = Bool()
   val pht_index = UInt(PHT_INDEX_BITS.W)
   val pht_tag = UInt(PHT_TAG_BITS.W)
   val region_paddr = UInt(REGION_ADDR_BITS.W)
@@ -664,6 +676,7 @@ class PatternHistoryTable()(implicit p: Parameters) extends XSModule with HasSMS
   s1_valid_r := Mux(s1_valid && s1_wait, true.B, s0_valid)
   s1_valid := s1_valid_r
   val s1_reg_en = s0_valid && (!s1_wait || !s1_valid)
+  val s1_trigger = RegEnable(lookup.bits.trigger, s1_reg_en)
   val s1_ram_raddr = RegEnable(s0_ram_raddr, s1_reg_en)
   val s1_tag = RegEnable(s0_tag, s1_reg_en)
   val s1_access_cnt_signal = RegEnable(s0_access_cnt_signal, s1_reg_en)
@@ -703,6 +716,7 @@ class PatternHistoryTable()(implicit p: Parameters) extends XSModule with HasSMS
   // pipe s2: generate ram write addr/data
   val s2_valid = GatedValidRegNext(s1_valid && !s1_wait, false.B)
   val s2_reg_en = s1_valid && !s1_wait
+  val s2_trigger = RegEnable(s1_trigger, s2_reg_en)
   val s2_hist_update_mask = RegEnable(s1_hist_update_mask, s2_reg_en)
   val s2_single_update = RegEnable(s1_single_update, s2_reg_en)
   val s2_has_been_single_update = RegEnable(s1_has_been_single_update, s2_reg_en)
@@ -714,7 +728,6 @@ class PatternHistoryTable()(implicit p: Parameters) extends XSModule with HasSMS
   val s2_region_paddr = RegEnable(s1_region_paddr, s2_reg_en)
   val s2_region_vaddr = RegEnable(s1_region_vaddr, s2_reg_en)
   val s2_region_offset = RegEnable(s1_region_offset, s2_reg_en)
-  val s2_region_offset_mask = region_offset_to_bits(s2_region_offset)
   val s2_evict = RegEnable(s1_evict, s2_reg_en)
   val s2_pht_valids = s1_pht_valids.map(v => RegEnable(v, s2_reg_en))
   val s2_replace_way = RegEnable(s1_replace_way, s2_reg_en)
@@ -740,7 +753,15 @@ class PatternHistoryTable()(implicit p: Parameters) extends XSModule with HasSMS
   })))
 
 
-  val s2_hist_pf_gen = Mux1H(s2_hit_vec, s2_ram_rdata.map(way => VecInit(way.hist.map(_.head(1))).asUInt))
+  val s2_scores = Mux1H(s2_hit_vec, s2_ram_rdata.map(_.hist))
+  val s2_hist_l2_mask = VecInit(s2_scores.map { score =>
+    if (smsParams.enable_dynamic_level) s2_trigger && score >= smsParams.pht_mid_threshold.U
+    else score(PHT_HIST_BITS - 1)
+  }).asUInt
+  val s2_hist_pf_gen = if (smsParams.enable_dynamic_level) {
+    VecInit(s2_scores.map(score => Mux(s2_trigger,
+      score >= smsParams.pht_low_threshold.U, score >= smsParams.pht_high_threshold.U))).asUInt
+  } else s2_hist_l2_mask
   val s2_new_hist = VecInit(s2_hist_bits.asBools.map(b => Cat(0.U((PHT_HIST_BITS - 1).W), b)))
   val s2_new_hist_single = VecInit(s2_hist_bit_single.asBools.map(b => Cat(0.U((PHT_HIST_BITS - 1).W), b)))
   val s2_new_hist_real = Mux(s2_single_update,s2_new_hist_single,s2_new_hist)
@@ -759,11 +780,9 @@ class PatternHistoryTable()(implicit p: Parameters) extends XSModule with HasSMS
   val s3_evict = RegEnable(s2_evict, s2_valid)
   val s3_hist = RegEnable(s2_hist, s2_valid)
   val s3_hist_pf_gen = RegEnable(s2_hist_pf_gen, s2_valid)
-
-  val s3_hist_update_mask = RegEnable(s2_hist_update_mask.asUInt, s2_valid)
+  val s3_hist_l2_mask = RegEnable(s2_hist_l2_mask, s2_valid)
 
   val s3_region_offset = RegEnable(s2_region_offset, s2_valid)
-  val s3_region_offset_mask = RegEnable(s2_region_offset_mask, s2_valid)
   val s3_decr_mode = RegEnable(s2_decr_mode, s2_valid)
   val s3_region_paddr = RegEnable(s2_region_paddr, s2_valid)
   val s3_region_vaddr = RegEnable(s2_region_vaddr, s2_valid)
@@ -817,24 +836,27 @@ class PatternHistoryTable()(implicit p: Parameters) extends XSModule with HasSMS
     s3_ram_en, s3_ram_wdata, s3_ram_waddr, s3_way_mask
   )
   when(s3_valid && s3_hit){
-    assert(!Cat(s3_hit_vec).andR, "sms_pht: multi-hit!")
+    assert(PopCount(s3_hit_vec) === 1.U, "sms_pht: multi-hit!")
   }
 
   // generate pf req if hit
-  val s3_hist_hi = s3_hist_pf_gen.head(REGION_BLKS - 1)
-  val s3_hist_lo = s3_hist_pf_gen.tail(REGION_BLKS - 1)
-  val s3_hist_hi_shifted = (Cat(0.U((REGION_BLKS - 1).W), s3_hist_hi) << s3_region_offset)(2 * (REGION_BLKS - 1) - 1, 0)
-  val s3_hist_lo_shifted = (Cat(0.U((REGION_BLKS - 1).W), s3_hist_lo) << s3_region_offset)(2 * (REGION_BLKS - 1) - 1, 0)
-  val s3_cur_region_bits = Cat(s3_hist_hi_shifted.tail(REGION_BLKS - 1), 0.U(1.W)) |
-    Cat(0.U(1.W), s3_hist_lo_shifted.head(REGION_BLKS - 1))
-  val s3_incr_region_bits = Cat(0.U(1.W), s3_hist_hi_shifted.head(REGION_BLKS - 1))
-  val s3_decr_region_bits = Cat(s3_hist_lo_shifted.tail(REGION_BLKS - 1), 0.U(1.W))
+  // Insert the lookup line (never predicted) between negative and positive offsets.
+  // The low bit is offset -(REGION_BLKS-1), i.e. line 1 of the preceding region at offset 0.
+  def mapRegions(history: UInt): (UInt, UInt, UInt) = {
+    val span = REGION_BLKS - 1
+    val aligned = Cat(history.head(span), 0.U(1.W), history.tail(span), 0.U(1.W)) << s3_region_offset
+    (
+      aligned(2 * REGION_BLKS - 1, REGION_BLKS),
+      aligned >> (2 * REGION_BLKS),
+      aligned(REGION_BLKS - 1, 0)
+    )
+  }
+  val (s3_cur_region_bits, s3_incr_region_bits, s3_decr_region_bits) = mapRegions(s3_hist_pf_gen)
+  val (s3_cur_l2_mask, s3_incr_l2_mask, s3_decr_l2_mask) = mapRegions(s3_hist_l2_mask)
   val s3_pf_gen_valid = s3_valid && s3_hit && !s3_evict
-  val s3_cur_region_valid =  s3_pf_gen_valid && (s3_hist_pf_gen & s3_hist_update_mask).orR
-  val s3_incr_region_valid = s3_pf_gen_valid && (s3_hist_hi & (~s3_hist_update_mask.head(REGION_BLKS - 1)).asUInt).orR
-  val s3_decr_region_valid = s3_pf_gen_valid && (s3_hist_lo & (~s3_hist_update_mask.tail(REGION_BLKS - 1)).asUInt).orR
-  val s3_incr_alias_bits = get_alias_bits(s3_incr_region_vaddr)
-  val s3_decr_alias_bits = get_alias_bits(s3_decr_region_vaddr)
+  val s3_cur_region_valid = s3_pf_gen_valid && s3_cur_region_bits.orR
+  val s3_incr_region_valid = s3_pf_gen_valid && s3_incr_region_bits.orR
+  val s3_decr_region_valid = s3_pf_gen_valid && s3_decr_region_bits.orR
   val s3_incr_region_paddr = Cat(
     s3_region_paddr(REGION_ADDR_BITS - 1, REGION_ADDR_PAGE_BIT),
     s3_incr_region_vaddr(REGION_ADDR_PAGE_BIT - 1, 0)
@@ -845,66 +867,75 @@ class PatternHistoryTable()(implicit p: Parameters) extends XSModule with HasSMS
   )
   val s3_incr_crosspage = s3_incr_region_vaddr(REGION_ADDR_PAGE_BIT) =/= s3_region_vaddr(REGION_ADDR_PAGE_BIT)
   val s3_decr_crosspage = s3_decr_region_vaddr(REGION_ADDR_PAGE_BIT) =/= s3_region_vaddr(REGION_ADDR_PAGE_BIT)
-  val s3_cur_region_tag = region_hash_tag(s3_region_vaddr)
-  val s3_incr_region_tag = region_hash_tag(s3_incr_region_vaddr)
-  val s3_decr_region_tag = region_hash_tag(s3_decr_region_vaddr)
 
   val pf_gen_req_arb = Module(new Arbiter(new PfGenReq, 3))
   val s4_pf_gen_cur_region_valid = RegInit(false.B)
   val s4_pf_gen_cur_region = Reg(new PfGenReq)
-  val s4_pf_gen_incr_region_valid = RegInit(false.B)
-  val s4_pf_gen_incr_region = Reg(new PfGenReq)
-  val s4_pf_gen_decr_region_valid = RegInit(false.B)
-  val s4_pf_gen_decr_region = Reg(new PfGenReq)
 
   s4_pf_gen_cur_region_valid := s3_cur_region_valid
   when(s3_cur_region_valid){
     s4_pf_gen_cur_region.region_addr := s3_region_paddr
     s4_pf_gen_cur_region.alias_bits := get_alias_bits(s3_region_vaddr)
-    s4_pf_gen_cur_region.region_tag := s3_cur_region_tag
+    s4_pf_gen_cur_region.region_vaddr := s3_region_vaddr
     s4_pf_gen_cur_region.region_bits := s3_cur_region_bits
+    s4_pf_gen_cur_region.l2_mask := s3_cur_l2_mask
     s4_pf_gen_cur_region.paddr_valid := true.B
     s4_pf_gen_cur_region.decr_mode := false.B
   }
-  s4_pf_gen_incr_region_valid := s3_incr_region_valid ||
-    (!pf_gen_req_arb.io.in(1).ready && s4_pf_gen_incr_region_valid)
-  when(s3_incr_region_valid){
-    s4_pf_gen_incr_region.region_addr := Mux(s3_incr_crosspage, s3_incr_region_vaddr, s3_incr_region_paddr)
-    s4_pf_gen_incr_region.alias_bits := s3_incr_alias_bits
-    s4_pf_gen_incr_region.region_tag := s3_incr_region_tag
-    s4_pf_gen_incr_region.region_bits := s3_incr_region_bits
-    s4_pf_gen_incr_region.paddr_valid := !s3_incr_crosspage
-    s4_pf_gen_incr_region.decr_mode := false.B
-  }
-  s4_pf_gen_decr_region_valid := s3_decr_region_valid ||
-    (!pf_gen_req_arb.io.in(2).ready && s4_pf_gen_decr_region_valid)
-  when(s3_decr_region_valid){
-    s4_pf_gen_decr_region.region_addr := Mux(s3_decr_crosspage, s3_decr_region_vaddr, s3_decr_region_paddr)
-    s4_pf_gen_decr_region.alias_bits := s3_decr_alias_bits
-    s4_pf_gen_decr_region.region_tag := s3_decr_region_tag
-    s4_pf_gen_decr_region.region_bits := s3_decr_region_bits
-    s4_pf_gen_decr_region.paddr_valid := !s3_decr_crosspage
-    s4_pf_gen_decr_region.decr_mode := true.B
-  }
-
   pf_gen_req_arb.io.in.head.valid := s4_pf_gen_cur_region_valid
   pf_gen_req_arb.io.in.head.bits := s4_pf_gen_cur_region
   pf_gen_req_arb.io.in.head.bits.debug_source_type := HW_PREFETCH_PHT_CUR.U
-  pf_gen_req_arb.io.in(1).valid := s4_pf_gen_incr_region_valid
-  pf_gen_req_arb.io.in(1).bits := s4_pf_gen_incr_region
-  pf_gen_req_arb.io.in(1).bits.debug_source_type := HW_PREFETCH_PHT_INC.U
-  pf_gen_req_arb.io.in(2).valid := s4_pf_gen_decr_region_valid
-  pf_gen_req_arb.io.in(2).bits := s4_pf_gen_decr_region
-  pf_gen_req_arb.io.in(2).bits.debug_source_type := HW_PREFETCH_PHT_DEC.U
+
+  def bufferAdjacent(
+    port: DecoupledIO[PfGenReq], valid: Bool,
+    vaddr: UInt, paddr: UInt, crossPage: Bool,
+    regionBits: UInt, l2_mask: UInt, decr: Boolean
+  ): Unit = {
+    val s4_adjacent_req = Reg(new PfGenReq)
+    val s4_adjacent_valid = RegInit(false.B)
+    val s4_adjacent_held = s4_adjacent_valid && !port.ready
+    s4_adjacent_valid := valid || s4_adjacent_held
+    when(valid) {
+      // Keep pending lines and their strongest levels only for another prediction of the same target.
+      val merge = if (smsParams.enable_dynamic_level) {
+        s4_adjacent_held && s4_adjacent_req.region_vaddr === vaddr && s4_adjacent_req.paddr_valid === !crossPage &&
+          (crossPage || s4_adjacent_req.region_addr === paddr)
+      } else false.B
+      s4_adjacent_req.region_vaddr := vaddr
+      s4_adjacent_req.region_addr := Mux(crossPage, vaddr, paddr)
+      s4_adjacent_req.paddr_valid := !crossPage
+      s4_adjacent_req.region_bits := Mux(merge, s4_adjacent_req.region_bits | regionBits, regionBits)
+      s4_adjacent_req.l2_mask := Mux(merge, s4_adjacent_req.l2_mask | l2_mask, l2_mask)
+      s4_adjacent_req.alias_bits := get_alias_bits(vaddr)
+      s4_adjacent_req.decr_mode := decr.B
+    }
+    port.valid := s4_adjacent_valid
+    port.bits := s4_adjacent_req
+    port.bits.debug_source_type := (if (decr) HW_PREFETCH_PHT_DEC else HW_PREFETCH_PHT_INC).U
+  }
+  bufferAdjacent(
+    pf_gen_req_arb.io.in(1), s3_incr_region_valid,
+    s3_incr_region_vaddr, s3_incr_region_paddr, s3_incr_crosspage,
+    s3_incr_region_bits, s3_incr_l2_mask, decr = false
+  )
+  bufferAdjacent(
+    pf_gen_req_arb.io.in(2), s3_decr_region_valid,
+    s3_decr_region_vaddr, s3_decr_region_paddr, s3_decr_crosspage,
+    s3_decr_region_bits, s3_decr_l2_mask, decr = true
+  )
   pf_gen_req_arb.io.out.ready := true.B
 
   io.pf_gen_req.valid := pf_gen_req_arb.io.out.valid
   io.pf_gen_req.bits := pf_gen_req_arb.io.out.bits
 
+  val s2_lookup_hit = s2_valid && !s2_evict && s2_pht_hit
   XSPerfAccumulate("sms_pht_update", io.agt_update.valid)
   XSPerfAccumulate("sms_pht_update_hit", s2_valid && s2_evict && s2_pht_hit)
   XSPerfAccumulate("sms_pht_lookup", io.s2_agt_lookup.valid)
-  XSPerfAccumulate("sms_pht_lookup_hit", s2_valid && !s2_evict && s2_pht_hit)
+  XSPerfAccumulate("sms_pht_lookup_hit", s2_lookup_hit)
+  XSPerfAccumulate("sms_pht_classified_l2", Mux(s2_lookup_hit, PopCount(s2_hist_l2_mask), 0.U))
+  XSPerfAccumulate("sms_pht_classified_l3", Mux(s2_lookup_hit, PopCount(s2_hist_pf_gen & ~s2_hist_l2_mask), 0.U))
+  XSPerfAccumulate("sms_pht_filtered", Mux(s2_lookup_hit, PopCount(~s2_hist_pf_gen), 0.U))
   for(i <- 0 until smsParams.pht_ways){
     XSPerfAccumulate(s"sms_pht_write_way_$i", pht_ram.io.w.req.fire && pht_ram.io.w.req.bits.waymask.get(i))
   }
@@ -915,9 +946,10 @@ class PatternHistoryTable()(implicit p: Parameters) extends XSModule with HasSMS
 }
 
 class PrefetchFilterEntry()(implicit p: Parameters) extends XSBundle with HasSMSModuleHelper {
-  val region_tag = UInt(REGION_TAG_WIDTH.W)
+  val region_vaddr = UInt(REGION_ADDR_BITS.W) // Stable identity even after the TLB rewrites region_addr.
   val region_addr = UInt(REGION_ADDR_BITS.W)
   val region_bits = UInt(REGION_BLKS.W)
+  val l2_mask = UInt(REGION_BLKS.W)
   val filter_bits = UInt(REGION_BLKS.W)
   val alias_bits = UInt(2.W)
   val paddr_valid = Bool()
@@ -927,10 +959,13 @@ class PrefetchFilterEntry()(implicit p: Parameters) extends XSBundle with HasSMS
 
 class PrefetchFilter()(implicit p: Parameters) extends XSModule with HasSMSModuleHelper {
   val io = IO(new Bundle() {
+    val enable = Input(Bool())
+    val allow_insert = Input(Bool())
     val gen_req = Flipped(ValidIO(new PfGenReq()))
     val tlb_req = new TlbRequestIO(2)
     val pmp_resp = Flipped(new PMPRespBundle())
     val l2_pf_addr = DecoupledIO(UInt(PAddrBits.W))
+    val l3_pf_addr = DecoupledIO(UInt(PAddrBits.W))
     val pf_alias_bits = Output(UInt(2.W))
     val debug_source_type = Output(UInt(log2Up(nSourceType).W))
   })
@@ -938,43 +973,84 @@ class PrefetchFilter()(implicit p: Parameters) extends XSModule with HasSMSModul
   val valids = Seq.fill(smsParams.pf_filter_size){ RegInit(false.B) }
   val replacement = ReplacementPolicy.fromString("plru", smsParams.pf_filter_size)
 
-  val prev_valid = GatedValidRegNext(io.gen_req.valid, false.B)
-  val prev_gen_req = RegEnable(io.gen_req.bits, io.gen_req.valid)
+  val ways = smsParams.pf_filter_size
+  val tlb_req_arb = Module(new TwoLevelRRArbiter(new TlbReq, ways))
+  val l2_arb = Module(new TwoLevelRRArbiter(UInt(PAddrBits.W), ways))
+  val l3_arb = Module(new TwoLevelRRArbiter(UInt(PAddrBits.W), ways))
+  for ((arb, out) <- Seq(l2_arb -> io.l2_pf_addr, l3_arb -> io.l3_pf_addr)) {
+    out.valid := arb.io.out.valid && io.enable
+    out.bits := arb.io.out.bits
+    arb.io.out.ready := out.ready && io.enable
+  }
+  io.pf_alias_bits := Mux1H(l2_arb.io.chosenOH, entries.map(_.alias_bits))
+  io.debug_source_type := Mux1H(l2_arb.io.chosenOH, entries.map(_.debug_source_type))
 
-  val tlb_req_arb = Module(new TwoLevelRRArbiter(new TlbReq, smsParams.pf_filter_size))
-  val pf_req_arb = Module(new TwoLevelRRArbiter(UInt(PAddrBits.W), smsParams.pf_filter_size))
+  val s0_valid = io.gen_req.valid && io.allow_insert
+  val s1_valid = GatedValidRegNext(s0_valid)
+  val s1_gen_req = RegEnable(io.gen_req.bits, s0_valid)
+  val s1_way_mask = Reg(UInt(ways.W)) // one-hot for both alloc and update
+  val s1_va_hit = Reg(Bool())
+  val s1_replace_vec = Wire(UInt(ways.W))
 
-  io.l2_pf_addr <> pf_req_arb.io.out
-  io.pf_alias_bits := Mux1H(entries.zipWithIndex.map({
-    case (entry, i) => (i.U === pf_req_arb.io.chosen) -> entry.alias_bits
-  }))
+  // Carry ownership from selection (S0) through request (S1), response (S2) and PMP (S3).
+  // A replacement before request fire cancels the request; a later replacement disowns its response.
+  tlb_req_arb.io.out.ready := true.B
+  val s1_tlb_way_mask = GatedValidRegNext(VecInit(tlb_req_arb.io.in.map(_.fire))).asUInt
+  io.tlb_req.req.valid := s1_tlb_way_mask.orR && !(s1_tlb_way_mask & s1_replace_vec).orR
+  io.tlb_req.req.bits := RegEnable(tlb_req_arb.io.out.bits, tlb_req_arb.io.out.fire)
+  io.tlb_req.req_kill := false.B
+  io.tlb_req.resp.ready := true.B
+  val s2_tlb_way_mask = RegNext(Mux(io.tlb_req.req.fire, s1_tlb_way_mask, 0.U), 0.U(ways.W))
+  val s3_tlb_way_mask = RegNext(Mux(io.tlb_req.resp.fire, s2_tlb_way_mask & ~s1_replace_vec, 0.U), 0.U(ways.W))
+  val tlb_busy_mask = s1_tlb_way_mask | s2_tlb_way_mask | s3_tlb_way_mask
+  val s3_tlb_resp = RegEnable(io.tlb_req.resp.bits, io.tlb_req.resp.fire)
+  val s3_pmp_resp = io.pmp_resp
+  val s3_update_valid = RegNext(io.tlb_req.resp.fire && !io.tlb_req.resp.bits.miss, false.B)
+  val s3_drop = s3_update_valid && (
+    !PmemRanges.map(_.cover(s3_tlb_resp.paddr.head)).reduce(_ || _) ||
+    s3_tlb_resp.excp.head.pf.ld || s3_tlb_resp.excp.head.gpf.ld || s3_tlb_resp.excp.head.af.ld ||
+    s3_pmp_resp.mmio || Pbmt.isUncache(s3_tlb_resp.pbmt.head) || s3_pmp_resp.ld
+  )
 
-  io.debug_source_type := VecInit(entries.map(_.debug_source_type))(pf_req_arb.io.chosen)
+  // VA chooses the way. A known incoming PA needs a known, matching PA in that way.
+  // Compare a concurrent S3 refill first; a denied refill is excluded from the update below.
+  val s1_pa_match = VecInit(entries.indices.map { i =>
+    val s3_paddr_write = s3_update_valid && s3_tlb_way_mask(i)
+    val resident_paddr_valid = entries(i).paddr_valid || s3_paddr_write
+    val resident_paddr = Mux(s3_paddr_write, region_addr(s3_tlb_resp.paddr.head), entries(i).region_addr)
+    s1_way_mask(i) && resident_paddr_valid && resident_paddr === s1_gen_req.region_addr
+  }).asUInt.orR
+  val s1_merge_candidate = s1_valid && s1_va_hit && (!s1_gen_req.paddr_valid || s1_pa_match)
+  s1_replace_vec := Mux(s1_valid && !s1_merge_candidate, s1_way_mask, 0.U)
 
-  val s1_valid = Wire(Bool())
-  val s1_hit = Wire(Bool())
-  val s1_replace_vec = Wire(UInt(smsParams.pf_filter_size.W))
-  val s1_tlb_fire_vec = Wire(UInt(smsParams.pf_filter_size.W))
-  val s2_tlb_fire_vec = Wire(UInt(smsParams.pf_filter_size.W))
-  val s3_tlb_fire_vec = Wire(UInt(smsParams.pf_filter_size.W))
-  val not_tlbing_vec = VecInit((0 until smsParams.pf_filter_size).map{case i =>
-    !s1_tlb_fire_vec(i) && !s2_tlb_fire_vec(i) && !s3_tlb_fire_vec(i)
-  })
+  val s3_drop_vec = Mux(s3_drop, s3_tlb_way_mask & ~s1_replace_vec, 0.U)
+  val s1_update_vec = Mux(s1_merge_candidate, s1_way_mask & ~s3_drop_vec, 0.U)
 
-  // s0: entries lookup
-  val s0_gen_req = io.gen_req.bits
-  val s0_match_prev = prev_valid && (s0_gen_req.region_tag === prev_gen_req.region_tag)
-  val s0_gen_req_valid = io.gen_req.valid && !s0_match_prev
-  val s0_match_vec = valids.indices.map(i => {
-    valids(i) && entries(i).region_tag === s0_gen_req.region_tag && !(s1_valid && !s1_hit && s1_replace_vec(i))
-  })
-  val s0_any_matched = Cat(s0_match_vec).orR
-  val s0_replace_vec = UIntToOH(replacement.way)
-  val s0_hit = s0_gen_req_valid && s0_any_matched
+  // Probe the virtual regions as they will be after this edge, including S1's write port.
+  val s0_forward_match = s1_gen_req.region_vaddr === io.gen_req.bits.region_vaddr
+  val s0_match_vec = VecInit(entries.indices.map { i =>
+    Mux(s1_valid && s1_way_mask(i), s0_forward_match,
+      valids(i) && !s3_drop_vec(i) && entries(i).region_vaddr === io.gen_req.bits.region_vaddr)
+  }).asUInt
+  val s0_access_way = Mux(s0_match_vec.orR, OHToUInt(s0_match_vec), replacement.way)
+  when(s0_valid) {
+    assert(PopCount(s0_match_vec) <= 1.U, "sms_pf_filter: multi-hit")
+    assert((io.gen_req.bits.l2_mask & ~io.gen_req.bits.region_bits) === 0.U,
+      "sms_pf_filter: L2 mask exceeds incoming region bits")
+    s1_way_mask := Mux(s0_match_vec.orR, s0_match_vec, UIntToOH(replacement.way, ways))
+    s1_va_hit := s0_match_vec.orR
+    replacement.access(s0_access_way)
+  }
+
+  val promotions = Wire(Vec(ways, UInt(REGION_BLKS.W)))
 
   for(((v, ent), i) <- valids.zip(entries).zipWithIndex){
-    val is_evicted = s1_valid && s1_replace_vec(i)
-    tlb_req_arb.io.in(i).valid := v && not_tlbing_vec(i) && !ent.paddr_valid && !is_evicted
+    val write = s1_valid && s1_way_mask(i)
+    val update = s1_update_vec(i)
+    // If S1 coincides with a denied translation, discard all resident bits. The incoming
+    // request starts fresh with its own address and translation status.
+    val alloc = s1_replace_vec(i) || (write && s3_drop_vec(i))
+    tlb_req_arb.io.in(i).valid := v && !tlb_busy_mask(i) && !ent.paddr_valid && !alloc
     tlb_req_arb.io.in(i).bits.vaddr := Cat(ent.region_addr, 0.U(log2Up(REGION_SIZE).W))
     tlb_req_arb.io.in(i).bits.cmd := TlbCmd.read
     tlb_req_arb.io.in(i).bits.isPrefetch := true.B
@@ -990,118 +1066,65 @@ class PrefetchFilter()(implicit p: Parameters) extends XSModule with HasSMSModul
     tlb_req_arb.io.in(i).bits.pmp_addr := DontCare
     tlb_req_arb.io.in(i).bits.frm_mabuf := DontCare
 
-    val pending_req_vec = ent.region_bits & (~ent.filter_bits).asUInt
-    val first_one_offset = PriorityMux(
-      pending_req_vec.asBools,
-      (0 until smsParams.pf_filter_size).map(_.U(REGION_OFFSET.W))
-    )
-    val last_one_offset = PriorityMux(
-      pending_req_vec.asBools.reverse,
-      (0 until smsParams.pf_filter_size).reverse.map(_.U(REGION_OFFSET.W))
-    )
-    val pf_addr = Cat(
-      ent.region_addr,
-      Mux(ent.decr_mode, last_one_offset, first_one_offset),
-      0.U(log2Up(dcacheParameters.blockBytes).W)
-    )
-    pf_req_arb.io.in(i).valid := v && Cat(pending_req_vec).orR && ent.paddr_valid && !is_evicted
-    pf_req_arb.io.in(i).bits := pf_addr
-  }
+    val promoted_mask = Mux(update, ent.region_bits & ~ent.l2_mask & s1_gen_req.l2_mask, 0.U)
+    promotions(i) := promoted_mask
+    val pending_mask = ent.region_bits & ~ent.filter_bits
+    def issue(port: DecoupledIO[UInt], candidate_mask: UInt): UInt = {
+      val offset = PriorityEncoder(Mux(ent.decr_mode, Reverse(candidate_mask), candidate_mask))
+      val line = Mux(ent.decr_mode, (REGION_BLKS - 1).U - offset, offset)
+      port.valid := v && ent.paddr_valid && !alloc && candidate_mask.orR
+      port.bits := Cat(ent.region_addr, line, 0.U(log2Up(dcacheParameters.blockBytes).W))
+      Mux(port.fire, UIntToOH(line, REGION_BLKS), 0.U)
+    }
+    val l2_sent_mask = issue(l2_arb.io.in(i), pending_mask & ent.l2_mask)
+    val l3_sent_mask = issue(l3_arb.io.in(i), pending_mask & ~ent.l2_mask & ~promoted_mask)
 
-  val s0_tlb_fire_vec = VecInit(tlb_req_arb.io.in.map(_.fire))
-  val s0_pf_fire_vec = VecInit(pf_req_arb.io.in.map(_.fire))
-
-  val s0_update_way = OHToUInt(s0_match_vec)
-  val s0_replace_way = replacement.way
-  val s0_access_way = Mux(s0_any_matched, s0_update_way, s0_replace_way)
-  when(s0_gen_req_valid){
-    replacement.access(s0_access_way)
-  }
-
-  // s1: update or alloc
-  val s1_valid_r = GatedValidRegNext(s0_gen_req_valid, false.B)
-  val s1_hit_r = RegEnable(s0_hit, false.B, s0_gen_req_valid)
-  val s1_gen_req = RegEnable(s0_gen_req, s0_gen_req_valid)
-  val s1_replace_vec_r = RegEnable(s0_replace_vec, s0_gen_req_valid && !s0_hit)
-  val s1_update_vec = RegEnable(VecInit(s0_match_vec).asUInt, s0_gen_req_valid && s0_hit)
-  val s1_tlb_fire_vec_r = GatedValidRegNext(s0_tlb_fire_vec)
-  // tlb req will latch one cycle after tlb_arb
-  val s1_tlb_req_valid = GatedValidRegNext(tlb_req_arb.io.out.fire)
-  val s1_tlb_req_bits  = RegEnable(tlb_req_arb.io.out.bits, tlb_req_arb.io.out.fire)
-  val s1_alloc_entry = Wire(new PrefetchFilterEntry())
-  s1_valid := s1_valid_r
-  s1_hit := s1_hit_r
-  s1_replace_vec := s1_replace_vec_r
-  s1_tlb_fire_vec := s1_tlb_fire_vec_r.asUInt
-  s1_alloc_entry.region_tag := s1_gen_req.region_tag
-  s1_alloc_entry.region_addr := s1_gen_req.region_addr
-  s1_alloc_entry.region_bits := s1_gen_req.region_bits
-  s1_alloc_entry.paddr_valid := s1_gen_req.paddr_valid
-  s1_alloc_entry.decr_mode := s1_gen_req.decr_mode
-  s1_alloc_entry.filter_bits := 0.U
-  s1_alloc_entry.alias_bits := s1_gen_req.alias_bits
-  s1_alloc_entry.debug_source_type := s1_gen_req.debug_source_type
-  io.tlb_req.req.valid := s1_tlb_req_valid && !((s1_tlb_fire_vec & s1_replace_vec).orR && s1_valid && !s1_hit)
-  io.tlb_req.req.bits := s1_tlb_req_bits
-  io.tlb_req.resp.ready := true.B
-  io.tlb_req.req_kill := false.B
-  tlb_req_arb.io.out.ready := true.B
-
-  // s2: get response from tlb
-  val s2_tlb_fire_vec_r = GatedValidRegNext(s1_tlb_fire_vec_r)
-  s2_tlb_fire_vec := s2_tlb_fire_vec_r.asUInt
-
-  // s3: get pmp response form PMPChecker
-  val s3_tlb_fire_vec_r = GatedValidRegNext(s2_tlb_fire_vec_r)
-  val s3_tlb_resp_fire = RegNext(io.tlb_req.resp.fire)
-  val s3_tlb_resp = RegEnable(io.tlb_req.resp.bits, io.tlb_req.resp.valid)
-  val s3_pmp_resp = io.pmp_resp
-  val s3_update_valid = s3_tlb_resp_fire && !s3_tlb_resp.miss
-  val s3_drop = s3_update_valid && (
-    // is region addr in pmem ranges
-    !PmemRanges.map(_.cover(s3_tlb_resp.paddr.head)).reduce(_ || _) ||
-    // page/access fault
-    s3_tlb_resp.excp.head.pf.ld || s3_tlb_resp.excp.head.gpf.ld || s3_tlb_resp.excp.head.af.ld ||
-    // uncache
-    s3_pmp_resp.mmio || Pbmt.isUncache(s3_tlb_resp.pbmt.head) ||
-    // pmp access fault
-    s3_pmp_resp.ld
-  )
-  s3_tlb_fire_vec := s3_tlb_fire_vec_r.asUInt
-
-  for(((v, ent), i) <- valids.zip(entries).zipWithIndex){
-    val alloc = s1_valid && !s1_hit && s1_replace_vec(i)
-    val update = s1_valid && s1_hit && s1_update_vec(i)
-    // for pf: use s0 data
-    val pf_fired = s0_pf_fire_vec(i)
-    val tlb_fired = s3_tlb_fire_vec(i) && s3_update_valid
-    when(tlb_fired){
-      when(s3_drop){
-        v := false.B
-      }.otherwise{
-        ent.paddr_valid := !s3_tlb_resp.miss
-        ent.region_addr := region_addr(s3_tlb_resp.paddr.head)
-      }
+    when(s3_drop_vec(i)) {
+      v := false.B
+    }.elsewhen(s3_update_valid && s3_tlb_way_mask(i) && !alloc) {
+      ent.paddr_valid := true.B
+      ent.region_addr := region_addr(s3_tlb_resp.paddr.head)
     }
     when(update){
       ent.region_bits := ent.region_bits | s1_gen_req.region_bits
+      ent.l2_mask := ent.l2_mask | s1_gen_req.l2_mask
     }
-    when(pf_fired){
-      val curr_bit = UIntToOH(block_addr(pf_req_arb.io.in(i).bits)(REGION_OFFSET - 1, 0))
-      ent.filter_bits := ent.filter_bits | curr_bit
+    when(l2_arb.io.in(i).fire || l3_arb.io.in(i).fire || promoted_mask.orR) {
+      ent.filter_bits := (ent.filter_bits | l2_sent_mask | l3_sent_mask) & ~promoted_mask
     }
     when(alloc){
-      ent := s1_alloc_entry
+      ent.region_vaddr := s1_gen_req.region_vaddr
+      ent.region_addr := s1_gen_req.region_addr
+      ent.region_bits := s1_gen_req.region_bits
+      ent.l2_mask := s1_gen_req.l2_mask
+      ent.paddr_valid := s1_gen_req.paddr_valid
+      ent.decr_mode := s1_gen_req.decr_mode
+      ent.filter_bits := 0.U
+      ent.alias_bits := s1_gen_req.alias_bits
+      ent.debug_source_type := s1_gen_req.debug_source_type
       v := true.B
     }
+    when(v) {
+      assert(((ent.l2_mask | ent.filter_bits) & ~ent.region_bits) === 0.U,
+        "sms_pf_filter: L2 or filter mask exceeds resident region bits")
+    }
+    when(update) {
+      assert(v && ent.region_vaddr === s1_gen_req.region_vaddr, "sms_pf_filter: stale update")
+    }
   }
-  when(s1_valid && s1_hit){
-    assert(PopCount(s1_update_vec) === 1.U, "sms_pf_filter: multi-hit")
+  when(io.l2_pf_addr.fire && io.l3_pf_addr.fire) {
+    // Distinct virtual regions can alias physically; within an entry the selected lines must differ.
+    assert(l2_arb.io.chosen =/= l3_arb.io.chosen || io.l2_pf_addr.bits =/= io.l3_pf_addr.bits,
+      "sms_pf_filter: L2 and L3 issued the same line from the same entry")
   }
-  assert(!io.tlb_req.resp.fire || Cat(s2_tlb_fire_vec).orR, "sms_pf_filter: tlb resp fires, but no tlb req from tlb_req_arb 2 cycles ago")
+  assert(!io.tlb_req.resp.fire || s2_tlb_way_mask.orR, "sms_pf_filter: response without a TLB request")
 
-  XSPerfAccumulate("sms_pf_filter_recv_req", io.gen_req.valid)
-  XSPerfAccumulate("sms_pf_filter_hit", s1_valid && s1_hit)
+  // At most one resident way can be promoted per cycle; count every line in it.
+  XSPerfAccumulate("sms_pf_filter_promote_l3_to_l2", PopCount(promotions.reduce(_ | _)))
+  XSPerfAccumulate("sms_pf_filter_l2_fire", io.l2_pf_addr.fire)
+  XSPerfAccumulate("sms_pf_filter_l3_fire", io.l3_pf_addr.fire)
+  XSPerfAccumulate("sms_pf_filter_recv_req", s0_valid)
+  XSPerfAccumulate("sms_pf_filter_hit", s1_update_vec.orR)
   XSPerfAccumulate("sms_pf_filter_tlb_req", io.tlb_req.req.fire)
   XSPerfAccumulate("sms_pf_filter_tlb_resp_miss", io.tlb_req.resp.fire && io.tlb_req.resp.bits.miss)
   XSPerfAccumulate("sms_pf_filter_tlb_resp_drop", s3_drop)
@@ -1115,7 +1138,7 @@ class PrefetchFilter()(implicit p: Parameters) extends XSModule with HasSMSModul
     s3_update_valid && (s3_pmp_resp.ld)
   )
   for(i <- 0 until smsParams.pf_filter_size){
-    XSPerfAccumulate(s"sms_pf_filter_access_way_$i", s0_gen_req_valid && s0_access_way === i.U)
+    XSPerfAccumulate(s"sms_pf_filter_access_way_$i", s0_valid && s0_access_way === i.U)
   }
   XSPerfAccumulate("sms_pf_filter_l2_req", io.l2_pf_addr.valid)
 }
@@ -1227,16 +1250,22 @@ class SMSPrefetcher()(implicit p: Parameters) extends BasePrefecher with HasSMSM
     pht.io.pf_gen_req.bits
   )
   assert(!(agt_gen_valid && stride_gen_valid))
-  val l2_pf_gen_valid = pht_gen_valid || agt_gen_valid || stride_gen_valid
-  pf_filter.io.gen_req.valid := l2_pf_gen_valid && io.fdbkDegree > 0.U
+  val pf_gen_valid = pht_gen_valid || agt_gen_valid || stride_gen_valid
+  pf_filter.io.enable := io.enable
+  pf_filter.io.allow_insert := io.fdbkDegree =/= 0.U
+  pf_filter.io.gen_req.valid := pf_gen_valid
   pf_filter.io.gen_req.bits := pf_gen_req
   io.tlb_req <> pf_filter.io.tlb_req
   pf_filter.io.pmp_resp := io.pmp_resp
 
-  io.l2_req.valid := pf_filter.io.l2_pf_addr.valid && io.enable
+  io.l2_req.valid := pf_filter.io.l2_pf_addr.valid
   io.l2_req.bits.addr := pf_filter.io.l2_pf_addr.bits
   io.l2_req.bits.source := MemReqSource.Prefetch2L2SMS.id.U
   pf_filter.io.l2_pf_addr.ready := io.l2_req.ready
+  io.l3_req.valid := pf_filter.io.l3_pf_addr.valid
+  io.l3_req.bits.addr := pf_filter.io.l3_pf_addr.bits
+  io.l3_req.bits.source := MemReqSource.Prefetch2L3Unknown.id.U
+  pf_filter.io.l3_pf_addr.ready := io.l3_req.ready
 
   // for now, sms will not send l1 prefetch requests
   io.l1_req.bits.paddr := pf_filter.io.l2_pf_addr.bits
@@ -1263,8 +1292,9 @@ class SMSPrefetcher()(implicit p: Parameters) extends BasePrefecher with HasSMSM
   )
   XSPerfAccumulate("sms_pht_disabled", pht.io.pf_gen_req.valid && !io_pht_en)
   XSPerfAccumulate("sms_agt_disabled", active_gen_table.io.s2_pf_gen_req.valid && !io_agt_en)
+  // Legacy L2 valid cycles. sms_pf_filter_l2_fire and sms_pf_filter_l3_fire count port handshakes.
   XSPerfAccumulate("sms_pf_real_issued", io.l2_req.valid)
   XSPerfAccumulate("sms_l1_req_valid", io.l1_req.valid)
   XSPerfAccumulate("sms_l1_req_fire", io.l1_req.fire)
-  XSPerfAccumulate("sms_l2_feedback_control_drop", l2_pf_gen_valid && io.fdbkDegree === 0.U)
+  XSPerfAccumulate("sms_l2_feedback_control_drop", pf_gen_valid && io.fdbkDegree === 0.U)
 }

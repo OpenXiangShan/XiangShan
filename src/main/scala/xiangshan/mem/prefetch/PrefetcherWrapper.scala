@@ -150,7 +150,7 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
   /** Prefetchor
     * L1: Stride, Berti
     * L2: Stride, SMS, Berti
-    * L3: Stride, Berti
+    * L3: Stride, SMS, Berti
     */
   val HasSMS = prefetcherSeq.exists(_.isInstanceOf[SMSParams])
   val IdxSMS = prefetcherSeq.indexWhere(_.isInstanceOf[SMSParams])
@@ -212,8 +212,8 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
     pf.io.pmp_resp := io.pmp_resp(IdxSMS)
 
     l2_pf_arb.io.in(IdxSMS) <> pf.io.l2_req
+    l3_pf_arb.io.in(IdxSMS) <> pf.io.l3_req
     pf.io.l1_req.ready := false.B
-    pf.io.l3_req.ready := false.B
   })
 
   val streamStrideOpt: Option[L1Prefetcher] = if(HasStreamStride) Some(Module(new L1Prefetcher())) else None
