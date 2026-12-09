@@ -1228,6 +1228,8 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   val blockMatch = (0 until reqNum).map { i =>
     (0 until reqNum).map { j => super.blockMatch(io.queryMQ(i).req.bits, io.queryMQ(j).req.bits) }
   }
+  // A STREAM store can lead a merge into its existing owner.
+  val streamCanLead = !stream || can_merge_vec(0)
   // Loads follow only earlier demand ports; a MainPipe PF can follow any load.
   val sameCycleMerge = (0 until reqNum).map { i =>
     (0 until reqNum).map { j =>
@@ -1235,7 +1237,7 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
       val leader = io.queryMQ(j).req.bits
       val follows = if (i == 0) (j > 0).B && mainpipeIsPrefetch else (j < i).B
       follows && blockMatch(i)(j) && aliasMatch(follower, leader) &&
-      (if (j == 0) !stream && (leader.isFromLoad || leader.isFromStore) else true.B)
+      (if (j == 0) streamCanLead && (leader.isFromLoad || leader.isFromStore) else true.B)
     }
   }
   val leaderIdx = VecInit(mergeLeaders(query_valid, sameCycleMerge))
@@ -1564,8 +1566,10 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
       e.io.miss_req_pipe_reg       := DontCare
       e.io.miss_req_pipe_reg.merge := false.B
       e.io.miss_req_pipe_reg.alloc := false.B
+      val pipeRegMatches = VecInit(parallel_pipe_regs.map(reg => reg.reg_valid() && reg.mshr_id === i.U))
+      assert(PopCount(pipeRegMatches) <= 1.U, "multiple pipeline requests targeting one MissEntry")
       for(req <- 0 until reqNum) {
-        when(parallel_pipe_regs(req).reg_valid() && parallel_pipe_regs(req).mshr_id === i.U) {
+        when(pipeRegMatches(req)) {
           e.io.miss_req_pipe_reg := parallel_pipe_regs(req)
         }
       }
