@@ -66,84 +66,68 @@ class StreamHistorySource(vaBits: Int) extends Bundle {
 
 class StreamHistoryCandidate(vaBits: Int) extends StreamHistorySource(vaBits) {
   val decreasing = Bool()
-  val targets    = Vec(2, UInt(15.W))
+  val targets    = Vec(2, UInt(region.getWidth.W))
 }
 
 class StreamHistoryEntry extends Bundle {
-  val valid           = Bool()
-  val tag             = UInt(14.W)
-  val length          = UInt(10.W)
-  val shrinkLength    = UInt(10.W)
-  val confidence      = UInt(2.W)
-  val confirmations   = UInt(2.W)
-  val overruns        = UInt(2.W)
-  val open            = Bool()
-  val clean           = Bool()
-  val streamDirection = UInt(2.W)  // 0 unknown, 1 forward, 2 backward
-  val head            = UInt(15.W)
-  val span            = UInt(10.W) // inclusive Region count; all ones means unbounded
+  val valid         = Bool()
+  val tag           = UInt(14.W)
+  val length        = UInt(10.W)
+  val shrinkLength  = UInt(10.W)
+  val confident     = Bool()
+  val confirmations = UInt(2.W)
+  val overruns      = UInt(2.W)
+  val clean         = Bool()     // An open segment observed from its start.
+  val down          = Bool()     // Direction locks on the first advance.
+  val head          = UInt(15.W)
+  val span          = UInt(10.W) // 0 closed, 1 direction unknown, all ones unbounded
 
-  private def nextOverruns: UInt = Mux(overruns < 2.U, overruns + 1.U, overruns)
-
-  // Only complete segments train the prediction. Shrinking takes two confirmations, or four after an overrun.
-  private def learnLength(next: StreamHistoryEntry): Unit =
-    when(length === 0.U || span > (length +& 1.U)) {
-      next.length        := span
-      next.confidence    := 1.U
-      next.confirmations := 0.U
-      when(length.orR && confidence.orR)(next.overruns := nextOverruns)
-    }.elsewhen(span >= length) {
+  // A complete segment resumes gating. Only a live advance can overrun the prediction.
+  private def learnLength(next: StreamHistoryEntry): Unit = {
+    next.confident     := true.B
+    next.confirmations := 0.U
+    when(span >= length) {
       next.length := span
-      when(!confidence.andR)(next.confidence := confidence + 1.U)
-      next.confirmations := 0.U
-    }.otherwise {
-      when(!confidence.orR)(next.confidence := 1.U)
-      when(overruns === 2.U && span < 64.U) {
-        next.confirmations := 0.U
+    }.elsewhen(overruns =/= 2.U || span >= 64.U) {
+      val agrees = confirmations.orR && span <= (shrinkLength +& 1.U) && shrinkLength <= (span +& 1.U)
+      val bound  = Mux(agrees && shrinkLength > span, shrinkLength, span)
+      next.shrinkLength := bound
+      when(agrees && confirmations === Mux(overruns.orR, 3.U, 1.U)) {
+        next.length := bound
       }.otherwise {
-        val agrees        = confirmations.orR && span <= (shrinkLength +& 1.U) && shrinkLength <= (span +& 1.U)
-        val shorterLength = Mux(agrees && shrinkLength > span, shrinkLength, span)
-        next.shrinkLength := shorterLength
-        when(agrees && confirmations === Mux(overruns.orR, 3.U, 1.U)) {
-          next.length        := shorterLength
-          next.confidence    := 1.U
-          next.confirmations := 0.U
-        }.otherwise {
-          next.confirmations := Mux(agrees, confirmations + 1.U, 1.U)
-        }
+        next.confirmations := Mux(agrees, confirmations + 1.U, 1.U)
       }
     }
+  }
 
   def observe(region: UInt): StreamHistoryEntry = {
     val next       = WireDefault(this)
     val gap        = (region - head).asSInt
-    val unknown    = streamDirection === 0.U
-    val decreasing = Mux(unknown, gap < 0.S, streamDirection === 2.U)
+    val decreasing = Mux(span === 1.U, gap < 0.S, down)
     val step       = Mux(decreasing, -gap, gap)
     val forward    = step === 1.S || step === 2.S
-    val inside     = forward || gap === 0.S || (!unknown && span >= 3.U && step === -1.S)
+    val inside     = forward || gap === 0.S || (span >= 3.U && step === -1.S)
 
-    when(!open || !inside) {
-      when(open && clean && span >= 2.U)(learnLength(next))
-      next.head            := region
-      next.span            := 1.U
-      next.streamDirection := 0.U
-      next.open            := true.B
-      next.clean           := true.B
+    when(!span.orR || !inside) {
+      when(clean && span >= 2.U)(learnLength(next))
+      next.head  := region
+      next.span  := 1.U
+      next.down  := false.B
+      next.clean := true.B
     }.elsewhen(forward) {
       val sum     = span +& Mux(step === 2.S, 2.U, 1.U)
-      val newSpan = Mux(sum >= 1023.U, 1023.U, sum(9, 0))
-      next.head            := region
-      next.span            := newSpan
-      next.streamDirection := Mux(decreasing, 2.U, 1.U)
+      val newSpan = Mux(sum(10), 1023.U, sum(9, 0))
+      next.head := region
+      next.span := newSpan
+      next.down := decreasing
 
       // An overrun suspends gating until the segment closes.
-      when(confidence.orR && newSpan > (length +& 1.U)) {
-        next.confidence    := 0.U
-        next.overruns      := nextOverruns
+      when(confident && newSpan > (length +& 1.U)) {
+        next.confident     := false.B
+        next.overruns      := Mux(overruns.orR, 2.U, 1.U)
         next.confirmations := 0.U
         next.length        := newSpan
-      }.elsewhen(newSpan.andR || (!confidence.orR && length.orR && newSpan > length)) {
+      }.elsewhen(newSpan.andR || (!confident && length.orR && newSpan > length)) {
         next.length := newSpan
       }
     }
@@ -159,22 +143,21 @@ class StreamHistory(vaBits: Int) extends Module {
     val flush     = Input(Bool())
     val allow     = Output(Vec(2, Bool()))
   })
-  private val table = RegInit(0.U.asTypeOf(Vec(16, Vec(4, new StreamHistoryEntry))))
-  private val plru  = RegInit(0.U.asTypeOf(Vec(16, UInt(3.W))))
-  require(table.getWidth + plru.getWidth == 566 * 8)
+  private val table  = RegInit(0.U.asTypeOf(Vec(16, Vec(4, new StreamHistoryEntry))))
+  private val policy = ReplacementPolicy.fromString("plru", table.head.length)
+  private val plru   = RegInit(0.U.asTypeOf(Vec(table.length, UInt(policy.nBits.W))))
+  require(table.getWidth + plru.getWidth == 542 * 8)
 
   private def pcSet(pc: UInt): UInt = ((pc >> 1) ^ (pc >> 5) ^ (pc >> 16))(3, 0)
   private def pcTag(pc: UInt): UInt = XORFold(pc(vaBits - 1, 5), 14)
   private def hitWays(ways: Vec[StreamHistoryEntry], tag: UInt): UInt =
     VecInit(ways.map(e => e.valid && e.tag === tag)).asUInt
-  private def touch(tree: UInt, way: UInt): UInt =
-    Cat(!way(1), Mux(way(1), !way(0), tree(1)), Mux(way(1), tree(0), !way(0)))
 
   private val train     = io.train.bits
   private val trainSet  = pcSet(train.pc)
   private val trainHits = hitWays(table(trainSet), pcTag(train.pc))
   private val trainWay  = OHToUInt(trainHits)
-  private val trainTree = touch(plru(trainSet), trainWay)
+  private val trainTree = policy.get_next_state(plru(trainSet), trainWay)
   private val update    = io.train.valid && trainHits.orR && !io.flush
   when(update) {
     val entry = table(trainSet)(trainWay)
@@ -191,32 +174,33 @@ class StreamHistory(vaBits: Int) extends Module {
     // A simultaneous S0 hit updates this set's PLRU before S2 chooses the victim.
     val tree   = Mux(update && trainSet === candidateSet, trainTree, plru(candidateSet))
     val free   = VecInit(ways.map(e => !e.valid)).asUInt
-    val victim = Cat(tree(2), Mux(tree(2), tree(1), tree(0)))
+    val victim = policy.get_replace_way(tree)
     val way    = Mux(free.orR, PriorityEncoder(free), victim)
     val fresh  = WireDefault(0.U.asTypeOf(new StreamHistoryEntry))
     fresh.valid              := true.B
     fresh.tag                := candidateTag
     fresh.head               := candidate.region
-    fresh.span               := 1.U
-    fresh.open               := true.B // Admission can occur mid-segment, so fresh.clean stays false.
+    fresh.span               := 1.U // Admission can occur mid-segment, so fresh.clean stays false.
     table(candidateSet)(way) := fresh
-    plru(candidateSet)       := touch(tree, way)
+    plru(candidateSet)       := policy.get_next_state(tree, way)
   }
   when(io.flush) {
     for (set <- table; entry <- set) {
-      entry.open  := false.B
+      entry.span  := 0.U
       entry.clean := false.B
     }
   }
 
   private val entry  = ways(OHToUInt(hits))
   private val offset = entry.span - 1.U
-  private val start  = Mux(entry.streamDirection === 2.U, entry.head + offset, entry.head - offset)
-  private val hasBound = !io.flush && hits.orR && entry.open && entry.confidence.orR &&
-    !entry.length.andR && !entry.span.andR
+  private val start  = Mux(entry.down, entry.head + offset, entry.head - offset)
+  private val hasBound = !io.flush && hits.orR && entry.clean && entry.confident &&
+    !entry.length.andR
+  // A negative region distance wraps above the largest representable prediction.
+  require(candidate.region.getWidth > entry.length.getWidth)
   for ((target, allow) <- candidate.targets.zip(io.allow)) {
-    val distance = Mux(candidate.decreasing, start - target, target - start).asSInt
-    allow := !hasBound || (distance >= 0.S && distance.asUInt < entry.length)
+    val distance = Mux(candidate.decreasing, start - target, target - start)
+    allow := !hasBound || distance < entry.length
   }
 }
 
