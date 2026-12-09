@@ -56,7 +56,7 @@ class FakeDCache()(implicit p: Parameters) extends XSModule with HasDCacheParame
     stream.classified.valid := false.B
     stream.classified.bits := 0.U
     stream.send.foreach(_.ready := false.B)
-    stream.read.foreach { read => read.id := 0.U; read.beat := 0.U }
+    stream.read := 0.U.asTypeOf(stream.read)
     stream.sent.foreach { sent => sent.valid := false.B; sent.bits := 0.U }
     stream.done.valid := false.B
     stream.done.bits.id := 0.U
