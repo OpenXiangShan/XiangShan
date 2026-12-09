@@ -142,9 +142,6 @@ class MissResp(implicit p: Parameters) extends DCacheBundle {
   val handled = Bool()
   // Accepted through an existing owner or as a same-cycle follower.
   val merged = Bool()
-  // This request is the leader that actually allocated a new MissEntry. Same-cycle
-  // followers may share that allocation, but must not count as allocations.
-  val allocated = Bool()
 }
 
 class MissQueueBlockReqBundle(implicit p: Parameters) extends XSBundle {
@@ -1184,7 +1181,6 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   val parallel_pipe_regs = RegInit(VecInit.fill(reqNum)(
     (new MissReqPipeRegBundle(edge)).Lit(_.alloc -> false.B, _.merge -> false.B)
   ))
-  val active_pipe_regs = parallel_pipe_regs
   val parallel_regs_channel = Wire(Vec(reqNum, UInt(memChannelBits.W)))
 
   val acquire_from_pipereg_vec = Wire(Vec(reqNum, chiselTypeOf(io.mem_acquire(0))))
@@ -1200,11 +1196,11 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     s"nMaxPrefetchEntry${p(XSCoreParamsKey).HartId}", initValue = cfg.nMissEntries - 2)
   // Only MainPipe (port 0) can allocate hardware prefetches. Count its pending
   // allocation until it moves into an entry; demand hits return quota by clearing prefetch.
-  val pending_prefetch_alloc = active_pipe_regs.head.alloc && active_pipe_regs.head.req.isFromPrefetch
+  val pending_prefetch_alloc = parallel_pipe_regs.head.alloc && parallel_pipe_regs.head.req.isFromPrefetch
   val prefetch_count = PopCount(entries.map(_.io.prefetch_occupied) :+ pending_prefetch_alloc)
   val prefetch_quota_available = prefetch_count < nMaxPrefetchEntry
   assert(prefetch_count <= cfg.nMissEntries.U, "prefetch count exceeds MSHR capacity")
-  active_pipe_regs.tail.foreach { preg =>
+  parallel_pipe_regs.tail.foreach { preg =>
     assert(!(preg.alloc && preg.req.isFromPrefetch), "only MainPipe may allocate hardware prefetch entries")
   }
 
@@ -1351,12 +1347,12 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
       val signals_j = computeMatchSignals(parallel_pipe_regs(j).req, io.queryMQ(i).req.bits)
 
       // merge into pipe_reg
-      when (active_pipe_regs(j).merge_req(signals_j)) {
+      when (parallel_pipe_regs(j).merge_req(signals_j)) {
         can_merge_into_pipe(i) := true.B
-        can_merge_into_pipe_mshrId(i) := active_pipe_regs(j).mshr_id
+        can_merge_into_pipe_mshrId(i) := parallel_pipe_regs(j).mshr_id
       }
 
-      when(active_pipe_regs(j).alloc && signals_j.block_match) {
+      when(parallel_pipe_regs(j).alloc && signals_j.block_match) {
         match_with_pipe(i) := true.B
         // Only request 0 consumes this index for prefetch late-source stats.
         if (i == 0) { mainpipeMatchPipeIdx := j.U }
@@ -1528,7 +1524,6 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     // PF ready is consumption, not proof that its selected load was accepted.
     val followerMerged = !isLeader(i) && (if (i == 0) query_fire(leader) && prefetch_quota_available else true.B)
     io.resp(i).merged := query_fire(i) && (followerMerged || mergeValid(i))
-    io.resp(i).allocated := query_fire(i) && allocValid(i)
 
     when (query_valid(i)) {
       assert(leaderIdx(leader) === leader, "same-cycle followers must point directly to a leader")
@@ -1767,7 +1762,7 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   val store_block_addr = get_block(io.store_block.req.bits.addr)
   io.store_block.block := io.store_block.req.valid && Cat(
     entries.map(e => e.io.req_addr.valid && get_block(e.io.req_addr.bits) === store_block_addr) ++
-    active_pipe_regs.map(preg => preg.reg_valid() && get_block(preg.req.addr) === store_block_addr)
+    parallel_pipe_regs.map(preg => preg.reg_valid() && get_block(preg.req.addr) === store_block_addr)
   ).orR
 
   val btot_evict_set_hit = entries.map(e => e.io.req_isBtoT && e.io.req_vaddr.valid && addr_to_dcache_set(e.io.req_vaddr.bits) === io.evict_set) ++
@@ -1800,7 +1795,8 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     Seq(parallel_pipe_regs(mainpipeMatchPipeIdx).req.pf_source) ++ entries.map(_.io.prefetch_info.hit_pf_source)
   )
 
-  io.prefetch_stat.prefetch_miss := io.resp(0).allocated && mainpipeIsPrefetch
+  val allocFire = (0 until reqNum).map(i => query_fire(i) && allocValid(i))
+  io.prefetch_stat.prefetch_miss := allocFire(0) && mainpipeIsPrefetch
   io.prefetch_stat.pf_source := io.queryMQ(0).req.bits.pf_source
   io.prefetch_stat.load_miss := PopCount((0 until reqNum).map(j => query_fire(j) && io.queryMQ(j).req.bits.isFromLoad))
 
@@ -1895,15 +1891,15 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
 
   // Perf count - adapted for multiple enqueue ports
   XSPerfAccumulate("miss_req", PopCount(query_fire))
-  XSPerfAccumulate("miss_req_allocate", PopCount(Cat((0 until reqNum).map(i => io.resp(i).allocated))))
-  XSPerfAccumulate("miss_req_load_allocate", PopCount(Cat((0 until reqNum).map(i => io.resp(i).allocated && io.queryMQ(i).req.bits.isFromLoad))))
-  XSPerfAccumulate("miss_req_store_allocate", PopCount(Cat((0 until reqNum).map(i => io.resp(i).allocated && io.queryMQ(i).req.bits.isFromStore))))
-  XSPerfAccumulate("miss_req_amo_allocate", PopCount(Cat((0 until reqNum).map(i => io.resp(i).allocated && io.queryMQ(i).req.bits.isFromAMO))))
-  XSPerfAccumulate("miss_req_prefetch_allocate", PopCount(Cat((0 until reqNum).map(i => io.resp(i).allocated && io.queryMQ(i).req.bits.isFromPrefetch))))
+  XSPerfAccumulate("miss_req_allocate", PopCount(allocFire))
+  XSPerfAccumulate("miss_req_load_allocate", PopCount(Cat((0 until reqNum).map(i => allocFire(i) && io.queryMQ(i).req.bits.isFromLoad))))
+  XSPerfAccumulate("miss_req_store_allocate", PopCount(Cat((0 until reqNum).map(i => allocFire(i) && io.queryMQ(i).req.bits.isFromStore))))
+  XSPerfAccumulate("miss_req_amo_allocate", PopCount(Cat((0 until reqNum).map(i => allocFire(i) && io.queryMQ(i).req.bits.isFromAMO))))
+  XSPerfAccumulate("miss_req_prefetch_allocate", PopCount(Cat((0 until reqNum).map(i => allocFire(i) && io.queryMQ(i).req.bits.isFromPrefetch))))
   XSPerfAccumulate("miss_req_merge_load", PopCount(Cat((0 until reqNum).map(i => io.resp(i).merged && io.queryMQ(i).req.bits.isFromLoad))))
   XSPerfAccumulate("miss_req_reject_load", PopCount(Cat((0 until reqNum).map(i => io.queryMQ(i).req.valid && !io.queryMQ(i).req.bits.cancel && !io.queryMQ(i).ready && io.queryMQ(i).req.bits.isFromLoad))))
   XSPerfAccumulate("probe_blocked_by_miss", io.probe.block)
-  XSPerfAccumulate("prefetch_primary_fire", PopCount(Cat((0 until reqNum).map(i => io.resp(i).allocated && io.queryMQ(i).req.bits.isFromPrefetch))))
+  XSPerfAccumulate("prefetch_primary_fire", PopCount(Cat((0 until reqNum).map(i => allocFire(i) && io.queryMQ(i).req.bits.isFromPrefetch))))
   XSPerfAccumulate("prefetch_secondary_fire", PopCount(Cat((0 until reqNum).map(i => io.resp(i).merged && io.queryMQ(i).req.bits.isFromPrefetch))))
   XSPerfAccumulate("memSetPattenDetected", memSetPattenDetected)
   XSPerfAccumulate("no_free_entry", !ParallelORR(Cat(entries.map(e => e.io.primary_ready))))
