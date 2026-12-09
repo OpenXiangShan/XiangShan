@@ -24,6 +24,7 @@ import chisel3.experimental.dataview._
 import device.{AXI4MemorySlave, SimJTAG}
 import difftest._
 import difftest.fpga.DifftestMemCtrl
+import difftest.gateway.Gateway
 import freechips.rocketchip.amba.axi4._
 import freechips.rocketchip.diplomacy._
 import freechips.rocketchip.util.HeterogeneousBag
@@ -197,7 +198,7 @@ object XiangShanSim extends App {
   val enableChiselDB = config(DebugOptionsKey).EnableChiselDB
   val enableConstantin = config(DebugOptionsKey).EnableConstantin
   Constantin.init(enableConstantin && !envInFPGA)
-  ChiselDB.init(enableChiselDB && !envInFPGA)
+  ChiselDB.init(enableChiselDB && !envInFPGA, gsim = Gateway.isGSIM)
 
   Generator.execute(
     firrtlOpts,
