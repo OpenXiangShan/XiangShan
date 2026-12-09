@@ -56,6 +56,7 @@ class VirtualLoadQueue(implicit p: Parameters) extends XSModule
 
     val lqDeqRobIdx = Output(new RobPtr)
     val lqDeqUopIdx = Output(UopIdx())
+    val robHeadPtr  = Input(new RobPtr)
   })
 
   println("VirtualLoadQueue: size: " + VirtualLoadQueueSize)
@@ -94,8 +95,13 @@ class VirtualLoadQueue(implicit p: Parameters) extends XSModule
   val allowEnqueue = validCount <= (VirtualLoadQueueSize - LSQLdEnqWidth).U
   val canEnqueue = io.enq.req.map(_.valid)
   val vLoadFlow = io.enq.req.map(_.bits.numLsElem.asTypeOf(UInt(elemIdxBits.W)))
+  val robHeadPtr = GatedRegNext(io.robHeadPtr)
+  val robCommitted = RegInit(VecInit(List.fill(VirtualLoadQueueSize)(false.B)))
+  robCommitted := VecInit((0 until VirtualLoadQueueSize).map(i =>
+    allocated(i) && (robCommitted(i) || isBefore(robIdx(i), robHeadPtr))
+  ))
   val needCancel = WireInit(VecInit((0 until VirtualLoadQueueSize).map(i => {
-    robIdx(i).needFlush(io.redirect) && allocated(i)
+    robIdx(i).needFlush(io.redirect) && allocated(i) && !robCommitted(i)
   })))
   val lastNeedCancel = GatedValidRegNext(needCancel)
   val enqCancel = canEnqueue.zip(io.enq.req).map{case (v , x) =>
@@ -186,6 +192,7 @@ class VirtualLoadQueue(implicit p: Parameters) extends XSModule
       uopIdx(i) := selectBits.uopIdx
       isvec(i) :=  FuType.isVLoad(selectBits.fuType)
       committed(i) := false.B
+      robCommitted(i) := false.B
 
       debug_mmio(i) := false.B
       debug_paddr(i) := 0.U

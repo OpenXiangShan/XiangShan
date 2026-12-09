@@ -259,6 +259,7 @@ class LoadQueue(implicit p: Parameters) extends XSModule
   virtualLoadQueue.io.ldWbPtr       <> io.lqDeqPtr
   virtualLoadQueue.io.lqDeqRobIdx   <> io.lqDeqRobIdx
   virtualLoadQueue.io.lqDeqUopIdx   <> io.lqDeqUopIdx
+  virtualLoadQueue.io.robHeadPtr    := io.rob.pendingPtrNext
 
   /**
    * Load queue exception buffer
