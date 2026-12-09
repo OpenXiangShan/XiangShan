@@ -165,13 +165,13 @@ def _initialize_path_stream(env, trace):
 def _capture_path_evidence(env, phases):
     deliveries, gates = {}, []
     by_pc = {phase["pc"]: phase for phase in phases}
-    previous_gate = None
+    falling_cycle = None
+    falling_gate = None
+    falling_error = None
 
-    def capture_gate(cycle):
-        nonlocal previous_gate
+    def read_gate(cycle, phase):
         if int(env.dut.reset.value):
-            previous_gate = None
-            return
+            return None
         recorder = env.functional_coverage
 
         def read_live(dut, path):
@@ -179,8 +179,6 @@ def _capture_path_evidence(env, phases):
             value = None if signal is None else getattr(signal, "value", None)
             return None if value is None else int(value)
 
-        # Sample after env.step returns, when the simulator has completed the
-        # cycle. The callback does not reuse a rising-edge snapshot.
         live = SimpleNamespace(_try_read_dut_signal=read_live)
         paths = {}
 
@@ -192,34 +190,53 @@ def _capture_path_evidence(env, phases):
 
         state = read("uncacheUnit.uncacheState")
         if state not in (1, 2):
-            previous_gate = None
-            return
+            return None
         first = read("isFirstInstr")
         flush = read("uncacheUnit.io_flush")
         empty = read("uncacheUnit.io_pipelineEmpty")
+        components = {}
         for key, path in (
-            ("backend_empty", "io_backend_backendEmpty"),
+            # The public XData input can already hold the next drive when
+            # the evaluated RTL and its combination gate still see this value.
+            ("backend_empty", "Frontend_top.io_backend_backendEmpty"),
             ("ibuffer_empty", "Frontend_top.Frontend.inner_ibuffer.io_empty"),
             ("ibuffer_empty_delayed", "Frontend_top.Frontend.inner_ifu_io_pipelineEmpty_REG"),
         ):
             paths[key] = path
-        components = {key: read_live(env.dut, paths[key]) for key in (
-            "backend_empty", "ibuffer_empty", "ibuffer_empty_delayed",
-        )}
-        assert all(value in (0, 1) for value in (
-            first, flush, empty, *components.values(),
-        )), {"invalid_path_transition_gate": components, "signal_paths": paths}
-        assert empty == int(all(components.values())), (empty, components, paths)
+            components[key] = read_live(env.dut, path)
         gate = {"cycle": int(cycle), "state": state, "first": first, "flush": flush,
-                "pipeline_empty": empty, **components,
-                "sample_phase": "post_step", "signal_paths": paths}
-        if previous_gate is not None and previous_gate["state"] == 1 and state == 2:
-            assert int(cycle) == previous_gate["cycle"] + 1, previous_gate
-            assert previous_gate["flush"] == 0, previous_gate
-            assert previous_gate["first"] == 1 or previous_gate["pipeline_empty"] == 1, previous_gate
+                "pipeline_empty": empty, **components, "sample_phase": phase,
+                "queued_backend_empty": int(env.dut.io_backend_backendEmpty.value),
+                "signal_paths": paths}
+        assert all(value in (0, 1) for value in (first, flush, empty, *components.values())), gate
+        assert empty == int(all(components.values())), gate
+        return gate
+
+    def capture_falling(cycle):
+        nonlocal falling_cycle, falling_gate, falling_error
+        falling_cycle, falling_gate, falling_error = int(cycle), None, None
+        try:
+            falling_gate = read_gate(cycle, "falling_before_rise")
+        except AssertionError as error:
+            # Report in the Python test after Step. The clock callback
+            # adapter logs callback exceptions without failing pytest.
+            falling_error = error
+
+    def capture_gate(cycle):
+        assert falling_cycle == int(cycle), {"cycle": cycle, "falling_cycle": falling_cycle}
+        if falling_error is not None:
+            raise falling_error
+        gate = read_gate(cycle, "after_rise")
+        if gate is None:
+            return
+        if falling_gate is not None and falling_gate["state"] == 1 and gate["state"] == 2:
+            assert falling_gate["flush"] == 0, falling_gate
+            assert falling_gate["first"] == 1 or falling_gate["pipeline_empty"] == 1, falling_gate
             gate["wait_last_commit_released"] = True
+            gate["release_inputs"] = falling_gate
         gates.append(gate)
-        previous_gate = gate
+
+    env.dut.StepFal(capture_falling)
 
     def capture(cycle, active_env):
         if int(active_env.dut.reset.value):
@@ -268,9 +285,6 @@ class _PostStepObserverEnv:
         if int(cycles) != 1:
             raise ValueError("path gate evidence requires single-cycle steps")
         result = self._env.step(1)
-        # Inputs driven in clock callbacks need a combinational evaluation
-        # before comparing them with an internal derived DUT signal.
-        self._env.dut.RefreshComb()
         self._observer(self._env.current_cycle)
         return result
 

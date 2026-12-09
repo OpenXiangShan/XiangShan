@@ -148,33 +148,36 @@ def test_jump_encoder_rejects_unrepresentable_or_unaligned_target(pc, target):
     (0, 0, 1, False), (0, 1, 0, False), (0, 1, 1, True), (1, 0, 1, True),
 ])
 def test_wait_last_commit_observer_requires_actual_prior_release_gate(first, backend, ibuffer, allowed):
-    callbacks = []
-    gate_callbacks = []
-    values = {"uncacheUnit.uncacheState": 1, "isFirstInstr": first,
-              "uncacheUnit.io_emptyAfter": backend & ibuffer, "io_ibufferEmpty": ibuffer,
-              "io_toIBuffer_valid": 0}
+    callbacks, gate_callbacks = [], []
     prefix = "Frontend_top.Frontend.inner_ifu."
-    def lookup(_dut, path):
-        return values.get(path[len(prefix):]) if path.startswith(prefix) else None
-    def lookup_signal(dut, path):
-        value = lookup(dut, path)
-        return None if value is None else SimpleNamespace(value=value)
+    values = {
+        prefix + "uncacheUnit.uncacheState": 1,
+        prefix + "isFirstInstr": first,
+        prefix + "uncacheUnit.io_flush": 0,
+        prefix + "uncacheUnit.io_pipelineEmpty": backend & ibuffer,
+        "Frontend_top.Frontend.inner_ibuffer.io_empty": ibuffer,
+        "Frontend_top.Frontend.inner_ifu_io_pipelineEmpty_REG": 1,
+        "Frontend_top.io_backend_backendEmpty": backend,
+    }
+
+    def lookup_signal(_dut, path):
+        return SimpleNamespace(value=values[path]) if path in values else None
+
     env = SimpleNamespace(
         dut=SimpleNamespace(reset=SimpleNamespace(value=0), StepFal=gate_callbacks.append,
-                            io_backend_backendEmpty=SimpleNamespace(value=backend)),
-        functional_coverage=SimpleNamespace(_try_read_dut_signal=lookup, _lookup_dut_signal=lookup_signal),
+                            io_backend_backendEmpty=SimpleNamespace(value=1-backend)),
+        functional_coverage=SimpleNamespace(_lookup_dut_signal=lookup_signal),
         register_cycle_observer=callbacks.append,
     )
     _deliveries, gates, observe_gate = case._capture_path_evidence(env, [])
-    gate_callbacks.append(observe_gate)
     gate_callbacks[0](1)
-    values["uncacheUnit.uncacheState"] = 2
+    values[prefix + "uncacheUnit.uncacheState"] = 2
     if allowed:
-        gate_callbacks[0](2)
+        observe_gate(1)
         assert gates[-1]["wait_last_commit_released"] is True
     else:
         with pytest.raises(AssertionError):
-            gate_callbacks[0](2)
+            observe_gate(1)
 
 
 def test_path_program_never_manually_clears_backend_or_drives_empty():
