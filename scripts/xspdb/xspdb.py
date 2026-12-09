@@ -315,7 +315,7 @@ class XSPdb(pdb.Pdb):
             else:
                 self.set_trace()
                 while True:
-                    dut.Step(1000)
+                    self.dut.Step(1000)
         except BdbQuit:
             pass
 
