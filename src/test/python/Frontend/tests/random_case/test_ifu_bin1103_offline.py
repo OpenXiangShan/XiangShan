@@ -78,6 +78,8 @@ def test_pending_d_discard_witness_passes():
     ("live-consumer", "old InstrUncache response was consumed"),
     ("ibuffer-delivery", "valid IBuffer delivery offer"),
     ("finish-delivery", "raised IFU uncacheFinish"),
+    ("missing-finish", "missing IFU uncacheFinish sample"),
+    ("unreadable-finish", "unreadable IFU uncacheFinish sample"),
     ("wrong-entry", "did not target the pending entry"),
     ("wrong-owner", "old request owner identity mismatch"),
     ("old-owner-valid-offer", "valid IBuffer delivery offer"),
@@ -110,6 +112,10 @@ def test_pending_d_discard_fails_closed(defect, message):
         }
     elif defect == "finish-delivery":
         samples[4] = {**samples[4], "finish": 1}
+    elif defect == "missing-finish":
+        samples[4].pop("finish")
+    elif defect == "unreadable-finish":
+        samples[4]["finish"] = None
     elif defect == "wrong-entry":
         samples[4] = {**samples[4], "entry_state": 1}
     elif defect == "wrong-owner":
@@ -352,3 +358,27 @@ def test_admission_rejects_direct_register_mismatch_and_wrong_owner():
     gates = _admission_samples(0, current_empty=1, delayed_empty=1, backend_empty=1)
     with pytest.raises(AssertionError, match="differs from the first target S2 owner"):
         admission_transition(gates, 0x3000, expected_source_owner=(0, 1))
+
+
+def test_capture_mmio_snapshots_preserves_finish_producer_field(monkeypatch):
+    from tests.py.mmio import support
+
+    class Env:
+        functional_coverage = object()
+        dut = object()
+
+        def __init__(self):
+            self.observer = None
+
+        def register_cycle_observer(self, observer):
+            self.observer = observer
+
+    monkeypatch.setattr(
+        support.owner_funcov,
+        "_snapshot",
+        lambda _recorder, _dut: {"finish": 0, "entry_state": 2},
+    )
+    env = Env()
+    snapshots = support.capture_mmio_snapshots(env)
+    env.observer(37, env)
+    assert snapshots == [{"finish": 0, "entry_state": 2, "cycle": 37}]

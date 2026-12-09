@@ -309,6 +309,14 @@ class PostStepObserverEnv:
         return result
 
 
+def require_uncache_finish(sample):
+    """Return the physical uncacheFinish value, failing closed when unavailable."""
+    assert "finish" in sample, "missing IFU uncacheFinish sample"
+    value = sample["finish"]
+    assert value is not None, "unreadable IFU uncacheFinish sample"
+    return int(value)
+
+
 def pointer_distance(older, younger):
     """Return the positive FTQ enqueue distance from older to younger."""
     older_flag, older_value = older
@@ -370,11 +378,11 @@ def check_pending_d_redirect(
     assert len(d_samples) == 1, "expected one naturally returned old D after redirect"
     old_d = d_samples[0]
     assert old_d["entry_state"] == ENTRY_REFILL_RESP, "old D did not target the pending entry"
-    assert not old_d["finish"], "redirected old D raised IFU uncacheFinish"
+    assert not require_uncache_finish(old_d), "redirected old D raised IFU uncacheFinish"
 
     invalid_pointer_matches = 0
     for sample in after_redirect:
-        assert not sample["finish"], "redirected old D raised IFU uncacheFinish"
+        assert not require_uncache_finish(sample), "redirected old D raised IFU uncacheFinish"
         old_owner_on_port = (sample["to_ftq_flag"], sample["to_ftq_value"]) == tuple(source_owner)
         if old_owner_on_port and not sample["to_valid"]:
             # IFU assigns the raw FTQ pointer from its S2 block independently of

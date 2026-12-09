@@ -32,6 +32,7 @@ from .ifu_bin1103 import (
     check_preamble_canary,
     PostStepObserverEnv,
     pointer_distance,
+    require_uncache_finish,
     RuntimeSignalPicker,
 )
 
@@ -379,7 +380,7 @@ def test_native_pending_d_redirect(env, split_recovery, variant):
             lambda: snapshots[-1]["entry_state"] == ENTRY_INVALID,
             max_cycles=16,
         ), snapshots[-16:]
-        assert not snapshots[-1]["finish"]
+        assert not require_uncache_finish(snapshots[-1])
         assert (
             snapshots[-1]["to_ftq_flag"],
             snapshots[-1]["to_ftq_value"],

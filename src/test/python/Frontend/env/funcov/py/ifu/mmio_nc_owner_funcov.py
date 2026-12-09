@@ -315,6 +315,7 @@ def _snapshot(recorder, dut) -> dict[str, Optional[int]]:
             *(prefix + "s2_icacheMeta_0_itlbPbmt" for prefix in _IFU_PREFIXES),
         ),
         "uncache_state": _read_uncache(recorder, dut, "uncacheState"),
+        "finish": _read_uncache(recorder, dut, "uncacheFinish"),
         "pipeline_empty": _read(
             recorder, dut, "inner_ifu.uncacheUnit.io_pipelineEmpty",
             "Frontend_top.Frontend.inner_ifu.uncacheUnit.io_pipelineEmpty",

@@ -79,6 +79,7 @@ def test_snapshot_reads_current_verilator_derived_aliases():
             "uncacheUnit.io_toUncache_req_valid": 1,
             "uncacheUnit.uncachePAddr_addr": 0x2080,
             "uncacheUnit.io_emptyAfter": 1,
+            "Frontend_top.Frontend.inner_ifu.uncacheUnit.uncacheFinish": 1,
             "Frontend_top.Frontend.inner_ifu.s2_uncacheData": 0xAABBCCDD,
             "Frontend_top.Frontend.inner_ifu.s2_alignShiftNum": 0,
             "Frontend_top.Frontend.inner_ifu.s2_alignedInstrPcVec_0_addr": 0x400,
@@ -113,6 +114,7 @@ def test_snapshot_reads_current_verilator_derived_aliases():
     assert snapshot["to_uncache_ready"] == 1
     assert snapshot["to_uncache_addr"] == 0x2080
     assert snapshot["empty_after"] == 1
+    assert snapshot["finish"] == 1
     assert snapshot["s2_uncache_data"] == 0xAABBCCDD
     assert snapshot["s2_instr_pc"] == 0x400
     assert snapshot["to_foldpc"] == fold_pc(0x800)
