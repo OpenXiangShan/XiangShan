@@ -61,6 +61,113 @@ ENTRY_INVALID = 0
 ENTRY_REFILL_RESP = 2
 
 
+RUNTIME_SIGNAL_ALIASES = {
+    # The flattened IFU scope does not expose a "reset" pin. The failed
+    # ab5ea989de run and its VCD inventory both contain the shared top reset.
+    "Frontend_top.reset": (
+        "Frontend_top.reset",
+        "Frontend_top.Frontend.reset",
+    ),
+    "Frontend_top.Frontend.inner_ifu.uncacheUnit.uncacheState": (
+        "Frontend_top.Frontend.inner_ifu.uncacheUnit.uncacheState",
+    ),
+    "Frontend_top.Frontend.inner_ibuffer.io_empty": (
+        "Frontend_top.Frontend.inner_ibuffer.io_empty",
+    ),
+    "Frontend_top.Frontend.inner_ifu.isFirstInstr": (
+        "Frontend_top.Frontend.inner_ifu.isFirstInstr",
+    ),
+    "Frontend_top.io_backend_backendEmpty": (
+        "Frontend_top.io_backend_backendEmpty",
+    ),
+    "Frontend_top.Frontend.inner_ifu.uncacheUnit.io_pipelineEmpty": (
+        "Frontend_top.Frontend.inner_ifu.uncacheUnit.io_pipelineEmpty",
+    ),
+    "Frontend_top.Frontend.inner_ifu_io_pipelineEmpty_REG": (
+        "Frontend_top.Frontend.inner_ifu_io_pipelineEmpty_REG",
+    ),
+    "Frontend_top.io_backend_toIBuf_decodeCanAccept": (
+        "Frontend_top.io_backend_toIBuf_decodeCanAccept",
+    ),
+    "Frontend_top.Frontend.inner_ifu.s2_fetchBlock_0_ftqIdx_flag": (
+        "Frontend_top.Frontend.inner_ifu.s2_fetchBlock_0_ftqIdx_flag",
+    ),
+    "Frontend_top.Frontend.inner_ifu.s2_fetchBlock_0_ftqIdx_value": (
+        "Frontend_top.Frontend.inner_ifu.s2_fetchBlock_0_ftqIdx_value",
+    ),
+    "Frontend_top.Frontend.inner_ifu.s2_fetchBlock_0_startVAddr_addr": (
+        "Frontend_top.Frontend.inner_ifu.s2_fetchBlock_0_startVAddr_addr",
+    ),
+    "Frontend_top.Frontend.inner_ifu.s2_alignedInstrPcVec_0_addr": (
+        "Frontend_top.Frontend.inner_ifu.s2_alignedInstrPcVec_0_addr",
+    ),
+    "Frontend_top.Frontend.inner_ftq.backendRedirect_valid": (
+        "Frontend_top.Frontend.inner_ftq.backendRedirect_valid",
+    ),
+    "Frontend_top.Frontend.inner_ftq.aheadIdxMatch": (
+        "Frontend_top.Frontend.inner_ftq.aheadIdxMatch",
+    ),
+    "Frontend_top.Frontend.inner_ftq.redirectReg_bits_ftqIdx_flag": (
+        "Frontend_top.Frontend.inner_ftq.redirectReg_bits_ftqIdx_flag",
+    ),
+    "Frontend_top.Frontend.inner_ftq.redirectReg_bits_ftqIdx_value": (
+        "Frontend_top.Frontend.inner_ftq.redirectReg_bits_ftqIdx_value",
+    ),
+}
+RUNTIME_OBSERVER_PATHS = tuple(RUNTIME_SIGNAL_ALIASES)
+
+
+class RuntimeSignalPicker:
+    """Resolve and read every runtime observer pin through verified aliases."""
+
+    def __init__(self, dut):
+        self._dut = dut
+        self._pins = {}
+
+    def _lookup(self, alias):
+        try:
+            pin = getattr(self._dut, alias, None)
+        except Exception:
+            pin = None
+        if pin is not None:
+            return pin
+        getter = getattr(self._dut, "GetInternalSignal", None)
+        if not callable(getter):
+            return None
+        try:
+            return getter(alias)
+        except Exception:
+            return None
+
+    def resolve(self, name):
+        aliases = RUNTIME_SIGNAL_ALIASES.get(name, (name,))
+        for alias in aliases:
+            pin = self._lookup(alias)
+            if pin is not None:
+                self._pins[name] = pin
+                return pin
+        raise AssertionError({
+            "missing_runtime_observer_signal": name,
+            "checked_aliases": list(aliases),
+        })
+
+    def preload(self, names=RUNTIME_OBSERVER_PATHS):
+        for name in names:
+            self.resolve(name)
+        return self
+
+    def read(self, name):
+        pin = self._pins.get(name)
+        if pin is None:
+            pin = self.resolve(name)
+        try:
+            value = pin.value
+        except Exception as exc:
+            raise AssertionError({"unreadable_runtime_observer_signal": name}) from exc
+        if value is None:
+            raise AssertionError({"unreadable_runtime_observer_signal": name})
+        return int(value)
+
 def check_preamble_canary(*, target_pc, preamble_cfi_pcs, fallthrough_pcs, observed_pcs, target_sample):
     """Require both real cacheable CFIs to reach the target S2 without fallthrough."""
     missing = [pc for pc in preamble_cfi_pcs if int(pc) not in observed_pcs]

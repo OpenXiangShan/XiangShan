@@ -12,7 +12,7 @@ from env.core.transactions import ProgramImage
 from env.model.backend_state import PATH_STATE_CORRECT
 from env.runtime.fixtures import env, frontend_init_config
 from env.sequences import LoadProgramSequence
-from env.support import PmpPmaConfig, record_scenario, require_sig, scenario_rng
+from env.support import PmpPmaConfig, record_scenario, scenario_rng
 from tests.py.mmio.support import (
     capture_accepted_mmio_instructions,
     capture_mmio_snapshots,
@@ -32,6 +32,7 @@ from .ifu_bin1103 import (
     check_preamble_canary,
     PostStepObserverEnv,
     pointer_distance,
+    RuntimeSignalPicker,
 )
 
 
@@ -159,50 +160,49 @@ def test_native_pending_d_redirect(env, split_recovery, variant):
     request_before = response_before = observation_cursor = tl_a_observed_cycle = None
     preamble_pcs = preamble_cfi_pcs = older_cfi = redirect_source_owner = canary = admission = None
     status, error = "RUNTIME_ERROR", None
-
+    runtime_probe = RuntimeSignalPicker(env.dut).preload()
 
     def observe_admission_gate(cycle):
         nonlocal last_ibuffer_empty
-        if require_sig(env.dut, "Frontend_top.Frontend.inner_ifu.reset"):
+        if runtime_probe.read("Frontend_top.reset"):
             last_ibuffer_empty = None
             return
-        state_value = require_sig(
-            env.dut, "Frontend_top.Frontend.inner_ifu.uncacheUnit.uncacheState"
+        state_value = runtime_probe.read(
+            "Frontend_top.Frontend.inner_ifu.uncacheUnit.uncacheState"
         )
-        ibuffer_empty = require_sig(env.dut, "Frontend_top.Frontend.inner_ibuffer.io_empty")
+        ibuffer_empty = runtime_probe.read("Frontend_top.Frontend.inner_ibuffer.io_empty")
         if state_value in (uncache._IFU_UNCACHE_WAIT_LAST_COMMIT, uncache._IFU_UNCACHE_SEND_REQ):
-            predecessor = "Frontend_top.Frontend.inner_ifu.uncacheUnit."
             gate = {
                 "cycle": int(cycle),
                 "state": int(state_value),
-                "is_first_mmio": require_sig(
-                    env.dut, "Frontend_top.Frontend.inner_ifu.isFirstInstr"
+                "is_first_mmio": runtime_probe.read(
+                    "Frontend_top.Frontend.inner_ifu.isFirstInstr"
                 ),
                 "ibuffer_empty_current": int(ibuffer_empty),
                 "ibuffer_empty_delayed": (
                     0 if last_ibuffer_empty is None else int(last_ibuffer_empty)
                 ),
-                "backend_empty": require_sig(
-                    env.dut, "Frontend_top.io_backend_backendEmpty"
+                "backend_empty": runtime_probe.read(
+                    "Frontend_top.io_backend_backendEmpty"
                 ),
-                "pipeline_empty": require_sig(
-                    env.dut, predecessor + "io_pipelineEmpty"
+                "pipeline_empty": runtime_probe.read(
+                    "Frontend_top.Frontend.inner_ifu.uncacheUnit.io_pipelineEmpty"
                 ),
-                "pipeline_empty_reg": require_sig(
-                    env.dut, "Frontend_top.Frontend.inner_ifu_io_pipelineEmpty_REG"
+                "pipeline_empty_reg": runtime_probe.read(
+                    "Frontend_top.Frontend.inner_ifu_io_pipelineEmpty_REG"
                 ),
-                "backend_accept": require_sig(
-                    env.dut, "Frontend_top.io_backend_toIBuf_decodeCanAccept"
+                "backend_accept": runtime_probe.read(
+                    "Frontend_top.io_backend_toIBuf_decodeCanAccept"
                 ),
                 "source_owner": (
-                    require_sig(env.dut, "Frontend_top.Frontend.inner_ifu.s2_fetchBlock_0_ftqIdx_flag"),
-                    require_sig(env.dut, "Frontend_top.Frontend.inner_ifu.s2_fetchBlock_0_ftqIdx_value"),
+                    runtime_probe.read("Frontend_top.Frontend.inner_ifu.s2_fetchBlock_0_ftqIdx_flag"),
+                    runtime_probe.read("Frontend_top.Frontend.inner_ifu.s2_fetchBlock_0_ftqIdx_value"),
                 ),
-                "s2_pc": require_sig(
-                    env.dut, "Frontend_top.Frontend.inner_ifu.s2_fetchBlock_0_startVAddr_addr"
+                "s2_pc": runtime_probe.read(
+                    "Frontend_top.Frontend.inner_ifu.s2_fetchBlock_0_startVAddr_addr"
                 ),
-                "s2_instr_pc": require_sig(
-                    env.dut, "Frontend_top.Frontend.inner_ifu.s2_alignedInstrPcVec_0_addr"
+                "s2_instr_pc": runtime_probe.read(
+                    "Frontend_top.Frontend.inner_ifu.s2_alignedInstrPcVec_0_addr"
                 ),
                 "sample_phase": "post_step_refresh_comb",
             }
@@ -210,20 +210,18 @@ def test_native_pending_d_redirect(env, split_recovery, variant):
         last_ibuffer_empty = int(ibuffer_empty)
 
     def capture_redirect_owner(cycle, active_env):
-        if require_sig(active_env.dut, "Frontend_top.Frontend.inner_ftq.backendRedirect_valid"):
-            assert require_sig(active_env.dut, "Frontend_top.Frontend.inner_ftq.aheadIdxMatch") == 0, (
+        if runtime_probe.read("Frontend_top.Frontend.inner_ftq.backendRedirect_valid"):
+            assert runtime_probe.read("Frontend_top.Frontend.inner_ftq.aheadIdxMatch") == 0, (
                 "registered backend redirect owner was replaced by ftqIdxAhead"
             )
             redirect_owners.append({
                 "cycle": int(cycle),
                 "owner": (
-                    require_sig(
-                        active_env.dut,
-                        "Frontend_top.Frontend.inner_ftq.redirectReg_bits_ftqIdx_flag",
+                    runtime_probe.read(
+                        "Frontend_top.Frontend.inner_ftq.redirectReg_bits_ftqIdx_flag"
                     ),
-                    require_sig(
-                        active_env.dut,
-                        "Frontend_top.Frontend.inner_ftq.redirectReg_bits_ftqIdx_value",
+                    runtime_probe.read(
+                        "Frontend_top.Frontend.inner_ftq.redirectReg_bits_ftqIdx_value"
                     ),
                 ),
             })
