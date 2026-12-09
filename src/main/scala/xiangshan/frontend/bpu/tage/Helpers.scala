@@ -55,8 +55,11 @@ trait TableHelper extends TopHelper {
     maxWidth = Option(VAddrBits)
   )
 
+  def getPcBankIndex(pc: PrunedAddr): UInt =
+    addrFields.extract("bankIdx", pc)
+
   def getBankIndex(pc: PrunedAddr, hist: UInt): UInt =
-    addrFields.extract("bankIdx", pc) ^ hist
+    getPcBankIndex(pc) ^ hist
 
   def getSetIndex(pc: PrunedAddr, hist: UInt): UInt =
     addrFields.extract("setIdx", pc) ^ hist

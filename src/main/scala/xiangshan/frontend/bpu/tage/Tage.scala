@@ -230,7 +230,8 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
 
   // Meta stores provider and alternate state for training correct predictions.
   // Re-read SRAM only on a misprediction to re-match entries and obtain allocation state.
-  private val t0_needRead = t0_branches.zipWithIndex.map { case (branch, i) =>
+  // Balance the branch reduction on the trainReady path.
+  private val t0_needRead = ParallelORR(t0_branches.zipWithIndex.map { case (branch, i) =>
     val mbtbHit = t0_mbtbHitMask(i)
     val isCond  = t0_condMask(i)
     val meta    = t0_meta(i)
@@ -244,18 +245,25 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
     val tageMispredicted = tagePred =/= branch.bits.taken
     val mispredicted     = branch.bits.mispredict
     mbtbHit && isCond && (tageMispredicted || mispredicted)
-  }.reduce(_ || _)
+  })
   private val t0_useMeta = !t0_needRead
 
-  private val t0_readBankConflict = t0_needRead && s0_fire &&
-    t0_bankIdx.zip(s0_bankIdx).map { case (trainBank, predictBank) => trainBank === predictBank }.reduce(_ || _)
+  // The original bank match is (trainFold ^ trainPcBank) === predBank,
+  // where predBank = predictFold ^ predictPcBank.
+  // XOR both sides with trainPcBank to get trainFold === (predictFold ^ pcBankDelta).
+  // The PC bank bits are common across tables, so compute pcBankDelta once in parallel
+  // with PHR folding. Keep the cross-table OR balanced.
+  private val pcBankDelta = tables.head.getPcBankIndex(s0_startPc) ^ tables.head.getPcBankIndex(t0_startPc)
+  private val t0_hasBankMatch = ParallelORR(t0_foldedHist.zip(s0_foldedHist).map {
+    case (trainHist, predictHist) => trainHist.forBankIdx === (predictHist.forBankIdx ^ pcBankDelta)
+  })
+  private val t0_readBankConflict = t0_needRead && s0_fire && t0_hasBankMatch
   io.trainReady := !t0_readBankConflict
 
   // t0_readBankConflict can be high even there's no train.valid, causing perf counters to be inaccurate
   // so we use a debug_ signal for perf counters
   private val debug_readBankConflict = io.debug_trainValid && t0_readBankConflict
-  private val debug_readBankNoConflict = io.debug_trainValid && t0_needRead && s0_fire &&
-    !t0_bankIdx.zip(s0_bankIdx).map { case (trainBank, predictBank) => trainBank === predictBank }.reduce(_ || _)
+  private val debug_readBankNoConflict = io.debug_trainValid && t0_needRead && s0_fire && !t0_hasBankMatch
 
   private val t0_setIdx = VecInit((tables zip t0_foldedHist).map { case (table, hist) =>
     table.getSetIndex(t0_startPc, hist.forSetIdx)

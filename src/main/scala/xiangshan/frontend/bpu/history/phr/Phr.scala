@@ -53,9 +53,12 @@ class Phr(implicit p: Parameters) extends PhrModule with HasPhrParameters with H
   private val pendingShiftBits = RegInit(0.U(Shamt.W))
   private val pendingBits      = Cat(pendingLowBits, pendingShiftBits)
 
-  // Read PHR through the logical view, including pending-write bypass.
+  // Logical history starts at ptr + 1. Shift the duplicated data by one bit
+  // so the dynamic shift uses the pointer directly.
+  private val phrReadBits = Cat(phr.asUInt, phr.asUInt) >> 1
+
   private def getPhr(ptr: PhrPtr): UInt =
-    (Cat(phr.asUInt, phr.asUInt) >> (ptr.value + 1.U))(PhrHistoryLength - 1, 0)
+    (phrReadBits >> ptr.value)(PhrHistoryLength - 1, 0)
 
   private def getRedirectPhr(phrMeta: PhrMeta): UInt = {
     val redirectErrorPhr = getPhr(phrMeta.phrPtr)
