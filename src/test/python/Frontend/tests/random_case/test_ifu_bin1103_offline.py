@@ -203,3 +203,64 @@ def test_cacheable_preamble_uses_real_default_memory_model():
         assert jalr & 0x7F == 0x67 and ((jalr >> 15) & 0x1F) == 6
     assert len(payloads) == len(image_hashes) == 2
     assert image_hashes[0] != image_hashes[1]
+
+
+def _canary_sample(**changes):
+    value = {
+        "s2_valid": 1,
+        "s2_pc": 0x3000 >> 1,
+        "s2_instr_pc": 0x3000 >> 1,
+        "s2_ftq_flag": 0,
+        "s2_ftq_value": 2,
+    }
+    value.update(changes)
+    return value
+
+
+def _check_canary(**overrides):
+    from .ifu_bin1103 import check_preamble_canary
+
+    args = {
+        "target_pc": 0x3000,
+        "preamble_cfi_pcs": (0x80000004, 0x80001004),
+        "fallthrough_pcs": (0x80000008, 0x80001008),
+        "observed_pcs": {0x80000004, 0x80001004},
+        "target_sample": _canary_sample(),
+    }
+    args.update(overrides)
+    return check_preamble_canary(**args)
+
+
+def test_preamble_canary_accepts_both_taken_cfis_and_target_s2():
+    proof = _check_canary()
+    assert proof["status"] == "PASS"
+    assert proof["target_owner"] == [0, 2]
+
+
+@pytest.mark.parametrize(("defect", "message"), [
+    ("missing-first", "CFIs were not delivered"),
+    ("missing-second", "CFIs were not delivered"),
+    ("first-fallthrough", "JALR fell through"),
+    ("second-fallthrough", "JALR fell through"),
+    ("missing-target", "target S2 was never observed"),
+    ("invalid-target", "target S2 sample is not valid"),
+    ("wrong-target", "wrong S2 PC"),
+])
+def test_preamble_canary_rejects_fallthrough_and_wrong_target(defect, message):
+    overrides = {}
+    if defect == "missing-first":
+        overrides["observed_pcs"] = {0x80001004}
+    elif defect == "missing-second":
+        overrides["observed_pcs"] = {0x80000004}
+    elif defect == "first-fallthrough":
+        overrides["observed_pcs"] = {0x80000004, 0x80001004, 0x80000008}
+    elif defect == "second-fallthrough":
+        overrides["observed_pcs"] = {0x80000004, 0x80001004, 0x80001008}
+    elif defect == "missing-target":
+        overrides["target_sample"] = None
+    elif defect == "invalid-target":
+        overrides["target_sample"] = _canary_sample(s2_valid=0)
+    else:
+        overrides["target_sample"] = _canary_sample(s2_pc=0x4000 >> 1, s2_instr_pc=0x4000 >> 1)
+    with pytest.raises(AssertionError, match=message):
+        _check_canary(**overrides)

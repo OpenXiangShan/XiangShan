@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from hashlib import sha256
 
+from env.model.golden_trace import GoldenTrace, TraceEntry
+
 
 CACHEABLE_PREAMBLE_PAGES = (0x80000000, 0x80001000)
 NOP = 0x00000013
@@ -35,10 +37,48 @@ def cacheable_preamble_images(target_pc):
     return pages, cfi_pcs, tuple(payloads), tuple(sha256(payload).hexdigest() for payload in payloads)
 
 
+def cacheable_preamble_trace(target_pc):
+    """Build the auto_bin trace for both absolute AUIPC/JALR transitions."""
+    pages, cfi_pcs, payloads, _hashes = cacheable_preamble_images(target_pc)
+    instructions = [
+        int.from_bytes(payload[offset:offset + 4], "little")
+        for payload in payloads for offset in (0, 4)
+    ]
+    return GoldenTrace([
+        TraceEntry(0, pages[0], instructions[0], 4),
+        TraceEntry(1, cfi_pcs[0], instructions[1], 4, "jump_indirect", True, pages[1]),
+        TraceEntry(2, pages[1], instructions[2], 4),
+        TraceEntry(3, cfi_pcs[1], instructions[3], 4, "jump_indirect", True, int(target_pc)),
+        TraceEntry(4, int(target_pc), 0x0001, 2),
+    ])
+
+
 IFU_INVALID = 0
 IFU_WAIT_RESP = 3
 ENTRY_INVALID = 0
 ENTRY_REFILL_RESP = 2
+
+
+def check_preamble_canary(*, target_pc, preamble_cfi_pcs, fallthrough_pcs, observed_pcs, target_sample):
+    """Require both real cacheable CFIs to reach the target S2 without fallthrough."""
+    missing = [pc for pc in preamble_cfi_pcs if int(pc) not in observed_pcs]
+    assert not missing, f"cacheable preamble CFIs were not delivered: {[hex(pc) for pc in missing]}"
+    bad = [pc for pc in fallthrough_pcs if int(pc) in observed_pcs]
+    assert not bad, f"cacheable JALR fell through: {[hex(pc) for pc in bad]}"
+    assert target_sample is not None, "target S2 was never observed"
+    assert target_sample["s2_valid"] == 1, "target S2 sample is not valid"
+    target_pcs = {
+        None if target_sample["s2_pc"] is None else target_sample["s2_pc"] << 1,
+        None if target_sample["s2_instr_pc"] is None else target_sample["s2_instr_pc"] << 1,
+    }
+    assert int(target_pc) in target_pcs, "preamble entered the wrong S2 PC"
+    return {
+        "status": "PASS",
+        "preamble_cfi_pcs": [hex(pc) for pc in preamble_cfi_pcs],
+        "target_pc": hex(int(target_pc)),
+        "target_owner": [target_sample["s2_ftq_flag"], target_sample["s2_ftq_value"]],
+        "fallthrough_observed": False,
+    }
 
 
 def pointer_distance(older, younger):
