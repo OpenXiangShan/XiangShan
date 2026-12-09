@@ -118,10 +118,10 @@ jobs:
         run: |
           echo "Checking picker command..."
           picker --check || echo "picker not exist"
-      - name: build XSPdb 
+      - name: build XSPdb
         run: |
           source ${{ env.UNITYCHIP_ENV }}/activate
-          make pdb
+          make pdb CC=clang CXX=clang++
           make package-pdb
           mv ${{ env.PDB_HOME }}/XSPdb.tar.bz2 "${{ env.PDB_HOME }}/${{ env.FILE_NAME }}"
       - name: test run pdb (PR only)
@@ -149,6 +149,8 @@ jobs:
       volumes:
         - /mnt:/mnt
       options: --privileged # for swapon
+    env:
+      COURSIER_CACHE: /github/home/.cache/coursier/v1
     steps:
       - name: Set test branch or commit
         id: set_test
@@ -160,6 +162,13 @@ jobs:
         uses: actions/checkout@v7
         with:
           ref: ${{ steps.set_test.outputs.commit_sha }}
+      - name: Cache Coursier dependencies
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.COURSIER_CACHE }}
+          key: artifacts-uploading-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.mill-version', 'build.mill') }}
+          restore-keys: |
+            artifacts-uploading-deps-${{ runner.os }}-${{ runner.arch }}-
       - name: Init submodules
         run: |
           git config --global --add safe.directory ${GITHUB_WORKSPACE}

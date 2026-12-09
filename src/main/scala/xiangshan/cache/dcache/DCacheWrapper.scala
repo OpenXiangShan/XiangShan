@@ -879,7 +879,6 @@ class DCacheIO(implicit p: Parameters) extends DCacheBundle {
   val l2_pf_store_only = Input(Bool())
   val lsu = new DCacheToLsuIO
   val error = ValidIO(new L1CacheErrorInfo)
-  val mshrFull = Output(Bool())
   val mshr_store_empty = Output(Bool())
   val memSetPattenDetected = Output(Bool())
   val lqEmpty = Input(Bool())
@@ -1716,6 +1715,7 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
   missQueue.io.evict_set := mainPipe.io.evict_set
   missQueue.io.btot_ways_for_set <> mainPipe.io.btot_ways_for_set
   missQueue.io.replace <> mainPipe.io.replace
+  missQueue.io.store_block <> mainPipe.io.store_block
   val probeArb = Wire(Decoupled(new TLBundleB(edge.bundle)))
   TLArbiter.lowest(edge, probeArb, buses.map(_.b):_*)
   missQueue.io.probe.req.valid := probeArb.valid
@@ -1892,7 +1892,6 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
   val num_loads = PopCount(ldu.map(e => e.io.lsu.req.fire))
   XSPerfAccumulate("num_loads", num_loads)
 
-  io.mshrFull := missQueue.io.full
   io.l1Miss := missQueue.io.l1Miss
 
   // performance counter

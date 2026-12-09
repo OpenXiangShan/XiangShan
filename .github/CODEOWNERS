@@ -14,14 +14,16 @@ src/main/scala/xiangshan/backend/datapath/ @Lemover
 src/main/scala/xiangshan/backend/decode/ @HeiHuDie @Lemover
 src/main/scala/xiangshan/backend/dispatch/ @Lemover
 src/main/scala/xiangshan/backend/exu/ @sinceforYy @Lemover
+src/main/scala/xiangshan/backend/float/ @Lemover
 src/main/scala/xiangshan/backend/fu/ @sinceforYy @Lemover
-src/main/scala/xiangshan/backend/fu/NewCSR/ @huxuan0307 @Lemover
+src/main/scala/xiangshan/backend/fu/NewCSR/ @huxuan0307 @Lemover @sinceforYy @wissygh
 src/main/scala/xiangshan/backend/issue/ @Lemover
 src/main/scala/xiangshan/backend/regcache/ @Lemover
 src/main/scala/xiangshan/backend/regfile/ @Lemover
-src/main/scala/xiangshan/backend/rename/ @Tang-Haojin @Lemover
-src/main/scala/xiangshan/backend/rob/ @Lemover
+src/main/scala/xiangshan/backend/rename/ @Tang-Haojin @Lemover @HeiHuDie
+src/main/scala/xiangshan/backend/rob/ @Lemover @HeiHuDie
 src/main/scala/xiangshan/backend/trace/ @wissygh @Lemover
+src/main/scala/xiangshan/backend/vector/ @Lemover @huxuan0307
 
 src/main/scala/xiangshan/cache/ @linjuanZ
 src/main/scala/xiangshan/cache/dcache/ @Maxpicca-Li @linjuanZ
@@ -37,6 +39,7 @@ src/main/scala/xiangshan/mem/sbuffer/ @good-circle @linjuanZ
 src/main/scala/xiangshan/mem/vector/ @weidingliu @good-circle @linjuanZ
 
 src/main/scala/xiangshan/L2Top.scala @linjuanZ
+src/main/scala/xiangshan/Parameters.scala @Yan-Muzi @Lemover @linjuanZ
 src/main/scala/xiangshan/XSTile.scala @linjuanZ
 
 coupledL2/ @linjuanZ
