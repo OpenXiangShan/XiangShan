@@ -449,7 +449,7 @@ class Ftq(implicit p: Parameters) extends FtqModule
     trainCache.bits.branches.zip(trainBranches).zipWithIndex.foreach {
       case ((cachedBranch, branch), i) =>
         cachedBranch.bits  := branch.bits
-        cachedBranch.valid := branch.valid && trainFirstMispredictMask(i) && trainFlushedMask(i)
+        cachedBranch.valid := branch.valid && trainFlushedMask(i)
     }
     trainCache.bits.perfMeta     := perfQueue(resolveQueue.io.bpuTrain.bits.ftqIdx.value).bpuPerf
     trainCache.bits.debug_source := resolveQueue.io.bpuTrain.bits.debug_source
