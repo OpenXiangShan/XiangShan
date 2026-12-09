@@ -72,10 +72,11 @@ case class DCacheParameters
 
   // ========== MissTrack / SpecMiss ==========
   enMissTrack: Boolean = true,
-  missTrackEntries: Int = 16,
+  missTrackEntries: Int = 128,
   missTrackHashBits: Int = 5
 ) extends L1CacheParameters {
-  require(missTrackEntries >= 2, "MissTrack needs at least two entries")
+  require(missTrackEntries >= 2 && isPow2(missTrackEntries), "MissTrack needs a power-of-two number of entries")
+  val missTrackSets = missTrackEntries / 2
   require(missTrackHashBits > 0, "MissTrack hash must be nonempty")
   // if sets * blockBytes > 4KB(page size),
   // cache alias will happen,
