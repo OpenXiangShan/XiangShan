@@ -182,7 +182,6 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
     val fdbkDegree = Input(UInt(DEGREE_WIDTH.W))
     // TODO: flush all entry when process changing happens, or disable stream prefetch for a while
     val flush = Input(Bool())
-    val historyFlush = Input(Bool())
     val dynamic_depth = Input(UInt(DEPTH_BITS.W))
     val confidence = Input(UInt(1.W))
     val train_req = Flipped(DecoupledIO(new TrainReqBundle))
@@ -425,7 +424,7 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
   p(StreamHistoryKey) match {
     case Some(StreamSingle64) =>
       val history = Module(new StreamSingleHistory(VAddrBits))
-      history.io.flush := io.flush || io.historyFlush
+      history.io.flush := io.flush
       history.io.train.valid := s0_fire
       history.io.train.bits.pc := s0_pc
       history.io.train.bits.region := s0_region_tag(14, 0)
@@ -443,7 +442,7 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
       XSPerfAccumulate("history_l1_allowed_blocks", l1Blocks)
     case Some(config: StreamHistoryParams) =>
       val history = Module(new StreamHistory(config, VAddrBits))
-      history.io.flush := io.flush || io.historyFlush
+      history.io.flush := io.flush
       history.io.train.valid := s0_fire
       history.io.train.bits.pc := s0_pc
       history.io.train.bits.vaddr := s0_vaddr

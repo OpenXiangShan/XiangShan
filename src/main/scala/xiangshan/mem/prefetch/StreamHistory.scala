@@ -27,10 +27,9 @@ case class StreamHistoryParams(policy: Int = 2) extends StreamHistoryPolicy {
   def tagBits(vaBits: Int): Int = if (policy == 1) vaBits - 1 - setBits else 24
   def entryBits(vaBits: Int): Int =
     tagBits(vaBits) + (vaBits - 10) + 2 * lengthBits + 14 + (if (policy == 1) 0 else lengthBits)
-  // Context identity (3 x 64b + V + privilege), conservative PC transport,
-  // two pointer/epoch/valid/progress stages and spare control bits are charged.
+  // Include PC transport, two pointer/epoch/valid/progress stages and spare control bits.
   def storageBits(vaBits: Int): Int =
-    entries * entryBits(vaBits) + sets * 3 + 2 * (indexBits + 4) + 195 + 500 + 16
+    entries * entryBits(vaBits) + sets * 3 + 2 * (indexBits + 4) + 500 + 16
 }
 
 case object StreamHistoryKey extends Field[Option[StreamHistoryPolicy]](Some(StreamSingle64))
@@ -62,7 +61,7 @@ class StreamHistoryCandidate(vaBits: Int) extends Bundle {
   * allocate new PC entries. Never modifies the native bitmap/count/activation.
   */
 class StreamHistory(c: StreamHistoryParams, vaBits: Int)(implicit p: Parameters) extends Module {
-  require(vaBits == 50, "Re-audit history/context/PC storage before changing VA width")
+  require(vaBits == 50, "Re-audit history and PC storage before changing VA width")
   require(c.storageBits(vaBits) <= 8192, "Stream history exceeds 1 KiB per core")
   val regionBits = vaBits - 10
   val io = IO(new Bundle {
