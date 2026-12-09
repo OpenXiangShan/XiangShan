@@ -124,15 +124,15 @@ class HermesL1(implicit p: Parameters) extends PrefetchModule {
   val pendingLineMatch = VecInit(pendingValid.zip(pendingAddr).map {
     case (valid, addr) => valid && addr === selectedLineAddr
   }).asUInt.orR
-  // A pending entry represents a request admitted to the Hermes queue. A
-  // filtered miss must not consume the table, otherwise warmup can leave the
-  // table full and suppress every measured-window request.
+  // Track demand outcomes even when prediction or pressure suppresses issue.
+  // Observation-only entries age out; queued requests retain their metadata.
+  val trainingCandidate = io.enable && trainAny && selectedMiss && !pendingLineMatch
+  val allocatePending = trainingCandidate && freePending.asUInt.orR
   val retryAttempt = Module(new SnPrefetchAttempt)
   retryAttempt.io.blocked := io.snPrefetchBlocked
   retryAttempt.io.grant := io.snPrefetchRetry
   retryAttempt.io.epoch := io.snPrefetchRetryEpoch
-  val issueCandidate = io.enable && retryAttempt.io.allow && trainAny && selectedMiss && selectedAllow &&
-    freePending.asUInt.orR && !pendingLineMatch
+  val issueCandidate = allocatePending && retryAttempt.io.allow && selectedAllow
   val issueQ = Module(new Queue(new xscache.coupledL2.HermesRequest, entries = 8))
   issueQ.io.enq.valid := issueCandidate
   issueQ.io.enq.bits.addr := selectedLineAddr
@@ -207,14 +207,14 @@ class HermesL1(implicit p: Parameters) extends PrefetchModule {
   }
   // Keep negative predictions too: a later off-chip outcome must be able to
   // correct a false negative even when no speculative request was issued.
-  when (issueQ.io.enq.fire) {
+  when (allocatePending) {
     val index = PriorityEncoder(freePending.asUInt)
     pendingValid(index) := true.B
     pendingAddr(index) := selectedLineAddr
     pendingIndices(index) := VecInit(selectedIndices)
     pendingScore(index) := selectedScoreNarrow
     pendingPrediction(index) := selectedPrediction
-    pendingQueued(index) := true.B
+    pendingQueued(index) := issueQ.io.enq.fire
     pendingAge(index) := 65535.U
   }
 
@@ -223,7 +223,7 @@ class HermesL1(implicit p: Parameters) extends PrefetchModule {
   XSPerfAccumulate("hermes_l1_req_queue_drop", issueCandidate && !issueQ.io.enq.ready)
   XSPerfAccumulate("hermes_l1_req_sent", io.issue.fire)
   XSPerfAccumulate("hermes_l1_req_duplicate", trainAny && selectedMiss && pendingLineMatch)
-  XSPerfAccumulate("hermes_l1_pending_full", issueCandidate && !freePending.asUInt.orR)
+  XSPerfAccumulate("hermes_l1_pending_full", trainingCandidate && !freePending.asUInt.orR)
   XSPerfAccumulate("hermes_l1_pending_timeout", PopCount(pendingValid.indices.map(i =>
     pendingValid(i) && !pendingQueued(i) && pendingAge(i) === 0.U)))
   XSPerfAccumulate("hermes_l1_train_hit", trainAny && selectedHit)
