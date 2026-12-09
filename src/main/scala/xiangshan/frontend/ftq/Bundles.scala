@@ -54,9 +54,10 @@ object ResolveSource extends EnumUInt(2) {
 }
 
 class ResolveEntry(implicit p: Parameters) extends FtqBundle {
-  val ftqIdx:  FtqPtr = new FtqPtr
-  val flushed: Bool   = Bool()
-  val startPc: Pc     = Pc()
+  val ftqIdx:          FtqPtr = new FtqPtr
+  val flushed:         Bool   = Bool()
+  val flushedPosition: UInt   = UInt(CfiPositionWidth.W)
+  val startPc:         Pc     = Pc()
   // TODO: Reconsider branch number
   val branches: Vec[Valid[BranchInfo]] = Vec(ResolveEntryBranchNumber, Valid(new BranchInfo))
   // used for bptrace & other debug proposes

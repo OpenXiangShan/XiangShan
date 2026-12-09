@@ -394,8 +394,12 @@ class Ftq(implicit p: Parameters) extends FtqModule
   io.toBpu.redirect.bits.meta      := RegNext(metaQueueRedirect(redirectFtqIdxInAdvance.value))
   io.toBpu.redirectFromIFU         := ifuRedirect.valid
 
-  resolveQueue.io.backendRedirect    := backendRedirect.valid
-  resolveQueue.io.backendRedirectPtr := backendRedirect.bits.ftqIdx
+  resolveQueue.io.redirect.valid    := backendRedirect.valid
+  resolveQueue.io.redirect.bits.ptr := backendRedirect.bits.ftqIdx
+  resolveQueue.io.redirect.bits.position := getAlignedPosition(
+    GuardedPcInit(backendRedirect.bits.pc),
+    backendRedirect.bits.ftqOffset
+  )._1
 
   // --------------------------------------------------------------------------------
   // Resolve and train BPU
@@ -418,6 +422,9 @@ class Ftq(implicit p: Parameters) extends FtqModule
   private val trainFirstMispredictMask = trainCompareMatrix.getLowerElementMask(
     VecInit(trainBranches.map(b => b.valid && b.bits.mispredict))
   )
+  private val trainFlushedMask = VecInit(trainBranches.map(
+    _.bits.cfiPosition <= resolveQueue.io.bpuTrain.bits.flushedPosition
+  ))
 
   when(flushTrainCache) {
     trainCache.valid := false.B
@@ -439,10 +446,10 @@ class Ftq(implicit p: Parameters) extends FtqModule
           startPc := getAlignedPc(resolveQueue.io.bpuTrain.bits.startPc + (i << FetchBlockAlignWidth).U)
       }
     }
-    trainCache.bits.branches.zip(trainBranches).zip(trainFirstMispredictMask).foreach {
-      case ((cachedBranch, branch), mask) =>
+    trainCache.bits.branches.zip(trainBranches).zipWithIndex.foreach {
+      case ((cachedBranch, branch), i) =>
         cachedBranch.bits  := branch.bits
-        cachedBranch.valid := branch.valid && mask
+        cachedBranch.valid := branch.valid && trainFirstMispredictMask(i) && trainFlushedMask(i)
     }
     trainCache.bits.perfMeta     := perfQueue(resolveQueue.io.bpuTrain.bits.ftqIdx.value).bpuPerf
     trainCache.bits.debug_source := resolveQueue.io.bpuTrain.bits.debug_source

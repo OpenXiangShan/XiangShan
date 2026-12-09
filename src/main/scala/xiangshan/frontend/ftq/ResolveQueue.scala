@@ -24,19 +24,22 @@ import utility.XSError
 import utility.XSPerfAccumulate
 import xiangshan.Resolve
 import xiangshan.frontend.bpu.HalfAlignHelper
-import xiangshan.frontend.bpu.SaturateCounter
 
 class ResolveQueue(implicit p: Parameters) extends FtqModule with HalfAlignHelper with HasCircularQueuePtrHelper {
 
   class ResolveQueueIO extends Bundle {
+    class Redirect extends Bundle {
+      val ptr:      FtqPtr = new FtqPtr
+      val position: UInt   = UInt(CfiPositionWidth.W)
+    }
+
     val backendResolve: Vec[Valid[Resolve]]       = Input(Vec(backendParams.BrhCnt, Valid(new Resolve)))
     val ifuResolve:     Valid[Resolve]            = Input(Valid(new Resolve))
     val bpuTrain:       DecoupledIO[ResolveEntry] = Decoupled(new ResolveEntry)
 
-    val backendRedirect:    Bool   = Input(Bool())
-    val backendRedirectPtr: FtqPtr = Input(new FtqPtr)
-    val bpuEnqueue:         Bool   = Input(Bool())
-    val bpuEnqueuePtr:      FtqPtr = Input(new FtqPtr)
+    val redirect:      Valid[Redirect] = Flipped(Valid(new Redirect))
+    val bpuEnqueue:    Bool            = Input(Bool())
+    val bpuEnqueuePtr: FtqPtr          = Input(new FtqPtr)
   }
 
   val io: ResolveQueueIO = IO(new ResolveQueueIO)
@@ -53,15 +56,16 @@ class ResolveQueue(implicit p: Parameters) extends FtqModule with HalfAlignHelpe
   // cannot be updated by BPU. To handle this case, backend redirect will be propagated for several cycles to make sure
   // newly resolved branches can be flushed correctly.
   // 3 cycles may be enough, we'll see in practice.
-  private def RedirectDelay   = 3
-  private val backendRedirect = WireDefault(VecInit.fill(RedirectDelay)(false.B))
-  backendRedirect := VecInit((0 until RedirectDelay).map(i =>
-    if (i == 0) io.backendRedirect else RegNext(backendRedirect(i - 1))
+  private def RedirectDelay    = 3
+  private val redirectValidVec = WireDefault(VecInit.fill(RedirectDelay)(false.B))
+  redirectValidVec := VecInit((0 until RedirectDelay).map(i =>
+    if (i == 0) io.redirect.valid else RegNext(redirectValidVec(i - 1))
   ))
-  private val backendRedirectPtr = DataHoldBypass(io.backendRedirectPtr, FtqPtr(false.B, 0.U), io.backendRedirect)
+  private val redirectValid = redirectValidVec.reduce(_ || _)
+  private val redirectPtr   = DataHoldBypass(io.redirect.bits.ptr, FtqPtr(false.B, 0.U), io.redirect.valid)
   XSError(
-    RegNext(backendRedirect(RedirectDelay - 1)) && !backendRedirect.reduce(_ || _) && io.backendResolve.map(branch =>
-      branch.valid && branch.bits.ftqIdx > backendRedirectPtr
+    RegNext(redirectValidVec.last) && !redirectValid && io.backendResolve.map(branch =>
+      branch.valid && branch.bits.ftqIdx > redirectPtr
     ).reduce(_ || _),
     "Backend resolves branches that should have been flushed\n"
   )
@@ -155,10 +159,19 @@ class ResolveQueue(implicit p: Parameters) extends FtqModule with HalfAlignHelpe
   }
 
   mem.foreach { entry =>
-    when(entry.valid &&
-      (backendRedirect.reduce(_ || _) && entry.bits.ftqIdx > backendRedirectPtr ||
-        io.bpuEnqueue && entry.bits.ftqIdx.value === io.bpuEnqueuePtr.value)) {
-      entry.bits.flushed := true.B
+    when(entry.valid) {
+      when(
+        redirectValid && entry.bits.ftqIdx > redirectPtr ||
+          io.bpuEnqueue && entry.bits.ftqIdx.value === io.bpuEnqueuePtr.value
+      ) {
+        entry.bits.flushed := true.B
+      }
+      when(
+        io.redirect.valid && entry.bits.ftqIdx === io.redirect.bits.ptr &&
+          entry.bits.flushedPosition > io.redirect.bits.position
+      ) {
+        entry.bits.flushedPosition := io.redirect.bits.position
+      }
     }
   }
 
@@ -172,8 +185,9 @@ class ResolveQueue(implicit p: Parameters) extends FtqModule with HalfAlignHelpe
   when(io.bpuTrain.fire || mem(deqPtr.value).valid && mem(deqPtr.value).bits.flushed) {
     deqPtr := deqPtr + 1.U
 
-    mem(deqPtr.value).valid        := false.B
-    mem(deqPtr.value).bits.flushed := false.B
+    mem(deqPtr.value).valid                := false.B
+    mem(deqPtr.value).bits.flushed         := false.B
+    mem(deqPtr.value).bits.flushedPosition := Fill(CfiPositionWidth, true.B)
     mem(deqPtr.value).bits.branches.foreach(_.valid := false.B)
   }
 
