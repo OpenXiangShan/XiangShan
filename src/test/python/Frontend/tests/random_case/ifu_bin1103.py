@@ -53,6 +53,35 @@ def cacheable_preamble_trace(target_pc):
     ])
 
 
+def recovery_suffix_trace(recovery):
+    """Build the auto_bin trace starting at the redirect recovery target."""
+    entries = []
+    for index, item in enumerate(recovery):
+        pc, instr, is_rvc = item
+        entries.append(TraceEntry(
+            index=index,
+            pc=int(pc),
+            instr=int(instr),
+            size=2 if bool(is_rvc) else 4,
+        ))
+    assert entries, "recovery trace cannot be empty"
+    return GoldenTrace(entries)
+
+
+def check_recovery_accepted(accepted, recovery, *, start):
+    """Require the complete recovery suffix without grading preamble history."""
+    start = int(start)
+    assert 0 <= start <= len(accepted), "recovery accepted start is out of range"
+    segment = list(accepted[start:])
+    expected = [tuple(item) for item in recovery]
+    assert segment == expected, {
+        "recovery_accept_start": start,
+        "accepted_recovery": segment,
+        "expected_recovery": expected,
+    }
+    return segment
+
+
 IFU_INVALID = 0
 IFU_WAIT_LAST_COMMIT = 1
 IFU_SEND_REQ = 2

@@ -416,11 +416,20 @@ def prepare_mmio_redirect_stream(env, rng: random.Random, *, modes: tuple[str, .
     return rounds
 
 
-def complete_mmio_redirect_recovery(env, parameters, accepted, expected):
-    """Drain each recovery instruction, stopping before another A request fires."""
+def complete_mmio_redirect_recovery(
+    env,
+    parameters,
+    accepted,
+    expected,
+    *,
+    recovery_accept_start=None,
+):
+    """Drain recovery instructions and optionally grade only the recovery suffix."""
     agent = env.uncache_agent
     request_before = agent.req_count
-    expected.extend(parameters["recovery"])
+    accepted_before = len(accepted) if recovery_accept_start is None else int(recovery_accept_start)
+    if recovery_accept_start is None:
+        expected.extend(parameters["recovery"])
     recovery_requests = []
     for pc, _, is_rvc in parameters["recovery"]:
         recovery_requests.append(pc & ~7)
@@ -444,14 +453,25 @@ def complete_mmio_redirect_recovery(env, parameters, accepted, expected):
         assert run_until(env, lambda: agent.req_count == first_recovery_request + offset, max_cycles=2000), parameters
     agent.set_a_ready(0)
     assert run_until(env, lambda: agent.resp_count == agent.req_count, max_cycles=512), parameters
-    assert run_until(env, lambda: len(accepted) >= len(expected), max_cycles=2000), {
+    required_accepted = (
+        len(expected)
+        if recovery_accept_start is None
+        else accepted_before + len(parameters["recovery"])
+    )
+    assert run_until(env, lambda: len(accepted) >= required_accepted, max_cycles=2000), {
         "parameters": parameters,
         "stats": agent.get_stats(),
         "accepted": accepted[-16:],
         "observed": [(item.cycle, item.pc, item.instr, bool(item.is_rvc)) for item in env.monitor.observations[-16:]],
         "errors": env.get_errors(),
     }
-    assert accepted == expected, {"parameters": parameters, "accepted": accepted[-16:]}
+    if recovery_accept_start is None:
+        assert accepted == expected, {"parameters": parameters, "accepted": accepted[-16:]}
+    else:
+        from tests.random_case.ifu_bin1103 import check_recovery_accepted
+        check_recovery_accepted(
+            accepted, parameters["recovery"], start=recovery_accept_start,
+        )
     assert agent.req_count == first_recovery_request + len(recovery_requests) - 1, parameters
     assert agent.response_addrs == agent.request_addrs, parameters
     assert agent.request_addrs[first_recovery_request - 1:] == recovery_requests, parameters

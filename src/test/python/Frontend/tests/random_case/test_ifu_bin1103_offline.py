@@ -382,3 +382,75 @@ def test_capture_mmio_snapshots_preserves_finish_producer_field(monkeypatch):
     snapshots = support.capture_mmio_snapshots(env)
     env.observer(37, env)
     assert snapshots == [{"finish": 0, "entry_state": 2, "cycle": 37}]
+
+
+def test_recovery_suffix_trace_starts_at_redirect_target():
+    from .ifu_bin1103 import recovery_suffix_trace, check_recovery_accepted
+
+    recovery = [(0x3100, 0x00000013, True), (0x3102, 0x00100093, False)]
+    trace = recovery_suffix_trace(recovery)
+    assert [(entry.pc, entry.instr, entry.size) for entry in trace.entries] == [
+        (0x3100, 0x00000013, 2),
+        (0x3102, 0x00100093, 4),
+    ]
+    accepted = [(0x2000, 0x13, True), *recovery]
+    assert check_recovery_accepted(accepted, recovery, start=1) == recovery
+    with pytest.raises(AssertionError, match="expected_recovery"):
+        check_recovery_accepted(accepted, recovery, start=2)
+    with pytest.raises(AssertionError, match="expected_recovery"):
+        check_recovery_accepted([*accepted, (0x4000, 0x13, True)], recovery, start=1)
+
+
+def test_complete_recovery_waits_for_six_and_grades_only_suffix(monkeypatch):
+    from types import SimpleNamespace
+    from tests.py.mmio import support
+
+    recovery = [
+        (0x3100, 0x0001, True),
+        (0x3102, 0x00100093, False),
+        (0x3106, 0x0001, False),
+        (0x3108, 0x0001, True),
+        (0x310A, 0x0001, True),
+        (0x310C, 0x0001, True),
+    ]
+    requests = [0x3100, 0x3100, 0x3100, 0x3108, 0x3108, 0x3108, 0x3108]
+    accepted = [(0x80000000, 0x13, False)]
+    agent = SimpleNamespace(
+        req_count=0, resp_count=0, request_addrs=[], response_addrs=[],
+        configure=lambda **_kwargs: None,
+        set_a_ready=lambda _value: None,
+        get_stats=lambda: {},
+    )
+    monitor = SimpleNamespace(observations=[])
+    env = SimpleNamespace(
+        uncache_agent=agent, monitor=monitor, get_errors=lambda: [],
+    )
+    parameters = {
+        "mode": "before_d",
+        "recovery": recovery,
+        "recovery_latency": 1,
+    }
+    calls = {"count": 0}
+
+    def fake_run_until(_env, predicate, max_cycles):
+        calls["count"] += 1
+        call = calls["count"]
+        if call == 1:
+            agent.request_addrs.append(requests[0])
+            agent.req_count = 1
+        elif 2 <= call <= len(requests):
+            agent.request_addrs.append(requests[call - 1])
+            agent.req_count = call
+        elif call == len(requests) + 1:
+            agent.resp_count = agent.req_count
+            agent.response_addrs = list(agent.request_addrs)
+        else:
+            accepted.extend(recovery)
+        assert predicate()
+        return True
+
+    monkeypatch.setattr(support, "run_until", fake_run_until)
+    support.complete_mmio_redirect_recovery(
+        env, parameters, accepted, [], recovery_accept_start=1,
+    )
+    assert accepted == [(0x80000000, 0x13, False), *recovery]
