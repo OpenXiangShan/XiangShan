@@ -91,7 +91,7 @@ class CompressUnit(implicit p: Parameters) extends XSModule{
   }
 
   val allowInterruptsVec = io.in.map{ x =>
-    !CommitType.isLoadStore(x.bits.commitType) && !FuType.isFence(x.bits.fuType) && !FuType.isCsr(x.bits.fuType) && !FuType.isVset(x.bits.fuType) && !FuType.isAMO(x.bits.fuType)
+    !CommitType.isLoadStore(x.bits.commitType) && !FuType.isFence(x.bits.fuType) && !FuType.isCsr(x.bits.fuType) && !FuType.isVset(x.bits.fuType) && !FuType.isAMO(x.bits.fuType) && !FuType.isExtProxy(x.bits.fuType)
   }
 
   val isVectorInstrVec = VecInit(io.in.map { x =>
