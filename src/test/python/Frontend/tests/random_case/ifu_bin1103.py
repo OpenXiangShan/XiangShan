@@ -1,6 +1,39 @@
 """Reusable observation contract for a pending MMIO D overtaken by redirect."""
 from __future__ import annotations
 
+from hashlib import sha256
+
+
+CACHEABLE_PREAMBLE_PAGES = (0x80000000, 0x80001000)
+NOP = 0x00000013
+PAGE_SIZE = 0x1000
+
+
+def _auipc_jalr_words(pc, target):
+    """Return AUIPC x6 + JALR x0,x6,lo12 for an aligned absolute target."""
+    assert int(target) % 2 == 0
+    delta = int(target) - int(pc)
+    assert -(1 << 31) <= delta < (1 << 31)
+    high = (delta + 0x800) >> 12
+    low = delta - (high << 12)
+    auipc = ((high & 0xFFFFF) << 12) | (6 << 7) | 0x17
+    jalr = ((low & 0xFFF) << 20) | (6 << 15) | 0x67
+    return auipc, jalr
+
+
+def cacheable_preamble_images(target_pc):
+    """Build two default-cacheable AUIPC/JALR pages reaching an MMIO target."""
+    pages = CACHEABLE_PREAMBLE_PAGES
+    cfi_pcs = (pages[0] + 4, pages[1] + 4)
+    payloads = []
+    for pc, next_pc in ((pages[0], pages[1]), (pages[1], int(target_pc))):
+        payload = bytearray(NOP.to_bytes(4, "little") * (PAGE_SIZE // 4))
+        auipc, jalr = _auipc_jalr_words(pc, next_pc)
+        payload[:4] = auipc.to_bytes(4, "little")
+        payload[4:8] = jalr.to_bytes(4, "little")
+        payloads.append(bytes(payload))
+    return pages, cfi_pcs, tuple(payloads), tuple(sha256(payload).hexdigest() for payload in payloads)
+
 
 IFU_INVALID = 0
 IFU_WAIT_RESP = 3

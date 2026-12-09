@@ -179,3 +179,27 @@ def test_old_d_can_return_while_new_mmio_owner_is_active():
     samples[4] = {**samples[4], "uncache_state": 3}
     proof = check(samples)
     assert proof["old_d_consumer"] == "inactive-owned"
+
+
+def test_cacheable_preamble_uses_real_default_memory_model():
+    from env.model.memory_model import MemoryModel
+
+    from .ifu_bin1103 import cacheable_preamble_images
+
+    target = 0x1008F050
+    pages, cfi_pcs, payloads, image_hashes = cacheable_preamble_images(target)
+    model = MemoryModel()
+    assert model.is_mmio(target)
+    for page in pages:
+        assert not model.is_mmio(page)
+    assert pages == (0x80000000, 0x80001000)
+    assert cfi_pcs == (0x80000004, 0x80001004)
+    for page, cf, payload in zip(pages, cfi_pcs, payloads, strict=True):
+        model.load_bin(payload, page)
+        assert model.read_block(page, len(payload)) == payload
+        auipc = model.read_u32(page)
+        jalr = model.read_u32(cf)
+        assert auipc & 0x7F == 0x17 and ((auipc >> 7) & 0x1F) == 6
+        assert jalr & 0x7F == 0x67 and ((jalr >> 15) & 0x1F) == 6
+    assert len(payloads) == len(image_hashes) == 2
+    assert image_hashes[0] != image_hashes[1]

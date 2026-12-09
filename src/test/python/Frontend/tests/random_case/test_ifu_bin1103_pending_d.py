@@ -23,7 +23,12 @@ from tests.py.support import uncache_scenarios as uncache
 from tests.py.support.dut_support import run_until
 from tests.py.support.instructions import encode_jal_x0
 
-from .ifu_bin1103 import ENTRY_INVALID, check_pending_d_redirect, pointer_distance
+from .ifu_bin1103 import (
+    ENTRY_INVALID,
+    cacheable_preamble_images,
+    check_pending_d_redirect,
+    pointer_distance,
+)
 
 
 SCENARIO_KEY = "zhaoxinran/mmio/handoff/pending-response-redirect-stream"
@@ -67,42 +72,28 @@ def _owner_capture(samples, source_pc):
 
 
 def _load_cacheable_preamble(env, target_pc):
-    """Install two nearby cacheable JALs whose owners precede the MMIO target."""
-    target_page = int(target_pc) & ~0xFFF
-    occupied = [(int(lo), int(hi)) for lo, hi in env.memory.mmio_ranges]
-    page0 = None
-    for delta in range(0x10000, 0x1FFF, -0x2000):
-        candidate = target_page - delta
-        if candidate < uncache._MMIO_BASE:
-            continue
-        if any(candidate < hi and candidate + 0x2000 > lo for lo, hi in occupied):
-            continue
-        page0 = candidate
-        break
-    assert page0 is not None, "no idle cacheable preamble window near MMIO target"
-    page1 = page0 + 0x1000
-    cnop = int(uncache._CNOP).to_bytes(2, "little")
-    for pc, next_pc in ((page0, page1), (page1, target_pc)):
-        payload = bytearray(cnop * (0x1000 // 2))
-        payload[:4] = int(encode_jal_x0(next_pc - pc)).to_bytes(4, "little")
+    """Install two default-cacheable JALR chains whose owners precede MMIO."""
+    pages, cfi_pcs, payloads, _hashes = cacheable_preamble_images(target_pc)
+    for page, payload in zip(pages, payloads, strict=True):
         LoadProgramSequence(
-            image=ProgramImage(payload=bytes(payload), base_addr=pc),
+            image=ProgramImage(payload=payload, base_addr=page),
             step_cycles=0,
         ).run(env)
-    return page0, page1
+    return pages, cfi_pcs
 
 
-def _configure_preamble_attributes(env, *, preamble_pc, mmio_pc):
+def _configure_preamble_attributes(env, *, preamble_pcs, mmio_pc):
     exec_config = PmpPmaConfig(match="napot", read=True, write=True, execute=True)
     cacheable = PmpPmaConfig(
         match="napot", read=True, write=True, execute=True,
         cacheable=True, atomic=True,
     )
     mmio = PmpPmaConfig(match="napot", read=True, write=True, execute=True)
-    env.write_pmp_entry(0, exec_config, preamble_pc, size=0x2000, settle_cycles=4)
-    env.write_pmp_entry(1, exec_config, mmio_pc & ~0xFFF, size=0x1000, settle_cycles=4)
-    env.write_pma_entry(0, cacheable, preamble_pc, size=0x2000, settle_cycles=4)
-    env.write_pma_entry(1, mmio, mmio_pc & ~0xFFF, size=0x1000, settle_cycles=4)
+    for index, pc in enumerate(preamble_pcs):
+        env.write_pmp_entry(index, exec_config, pc, size=0x1000, settle_cycles=4)
+        env.write_pma_entry(index, cacheable, pc, size=0x1000, settle_cycles=4)
+    env.write_pmp_entry(2, exec_config, mmio_pc & ~0xFFF, size=0x1000, settle_cycles=4)
+    env.write_pma_entry(2, mmio, mmio_pc & ~0xFFF, size=0x1000, settle_cycles=4)
 
 
 def _older_preamble_cfi(env, *, target_owner, preamble_pcs, observations):
@@ -147,7 +138,7 @@ def test_native_pending_d_redirect(env, split_recovery, variant):
     parameters = proof = None
     source_owner = redirect_owner = pre_redirect = owner_capture = None
     request_before = response_before = observation_cursor = tl_a_observed_cycle = None
-    preamble_pc = older_cfi = redirect_source_owner = None
+    preamble_pcs = preamble_cfi_pcs = older_cfi = redirect_source_owner = None
     status, error = "RUNTIME_ERROR", None
 
     def capture_redirect_owner(cycle, active_env):
@@ -191,7 +182,8 @@ def test_native_pending_d_redirect(env, split_recovery, variant):
 
         agent = env.uncache_agent
         source_pc = parameters["source_pc"]
-        preamble_pc, _ = _load_cacheable_preamble(env, source_pc)
+        preamble_pcs, preamble_cfi_pcs = _load_cacheable_preamble(env, source_pc)
+        preamble_pc, preamble_next_pc = preamble_pcs
         assert agent.req_count == agent.resp_count and not agent.pending
         agent.set_a_ready(0)
         agent.configure(latency=parameters["latency"])
@@ -200,7 +192,9 @@ def test_native_pending_d_redirect(env, split_recovery, variant):
         env.backend_model.commit_max_delay = 4096
         env.backend_model.set_can_accept(1)
         env.initialize(reset_vector=preamble_pc, bare_mode=True, reset_cycles=20)
-        _configure_preamble_attributes(env, preamble_pc=preamble_pc, mmio_pc=source_pc)
+        _configure_preamble_attributes(
+            env, preamble_pcs=preamble_pcs, mmio_pc=source_pc,
+        )
         env.monitor.clear()
         env.monitor.set_expected_pc(preamble_pc)
         uncache._force_redirect_to(env, preamble_pc)
@@ -242,7 +236,7 @@ def test_native_pending_d_redirect(env, split_recovery, variant):
         older_cfi = _older_preamble_cfi(
             env,
             target_owner=source_owner,
-            preamble_pcs=(preamble_pc, preamble_pc + 0x1000),
+            preamble_pcs=preamble_cfi_pcs,
             observations=env.monitor.observations[observation_cursor:],
         )
         redirect_source_owner = (older_cfi.ftq_flag, older_cfi.ftq_value)
@@ -362,7 +356,8 @@ def test_native_pending_d_redirect(env, split_recovery, variant):
             request_count_before=request_before,
             response_count_before=response_before,
             tl_a_observed_cycle=tl_a_observed_cycle,
-            preamble_pc=None if preamble_pc is None else hex(preamble_pc),
+            preamble_pcs=None if preamble_pcs is None else [hex(pc) for pc in preamble_pcs],
+            preamble_cfi_pcs=None if preamble_cfi_pcs is None else [hex(pc) for pc in preamble_cfi_pcs],
             redirect_source_pc=None if older_cfi is None else hex(int(older_cfi.pc)),
             redirect_source_owner=None if older_cfi is None else [
                 int(older_cfi.ftq_flag), int(older_cfi.ftq_value)
