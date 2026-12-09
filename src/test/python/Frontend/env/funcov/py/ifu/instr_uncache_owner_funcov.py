@@ -262,7 +262,9 @@ def _sample_attribute_transition(recorder, state, cycle, s, evidence):
     clean_s2 = (s["s2_valid"], s["s2_use_uncache"], s["s2_exception"]) == (1, 1, 0)
     if s["req_valid"] == s["req_ready"] == 1:
         attrs = (s["req_is_mmio"], s["req_pbmt"])
-        mode = {(0, 1): "nc", (1, 0): "mmio", (1, 2): "mmio"}.get(attrs)
+        # This leaf requires a PBMT.NC and a PMA-MMIO transaction. PBMT.IO
+        # retains its own attribute even when the address also decodes as MMIO.
+        mode = {(0, 1): "nc", (1, 0): "mmio"}.get(attrs)
         state["attribute_transaction"] = None
         clean_start = (s["uncache_state"], s["entry_state"], s["tl_a_valid"],
                        s["attribute_d_valid"], s["attribute_grant_valid"], s["instr_resp_valid"]) == (
