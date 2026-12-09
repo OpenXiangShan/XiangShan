@@ -917,36 +917,20 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
 
       // Target changes alone do not break direction retention.
       val countBranchDirection = s3PathDedupedHitMask(i) && s3_isCondVec(i)
-      val directionFromS1      = countBranchDirection && matchesS1Direction && (!s3_s2Override || matchesS2Direction)
-      val directionFromS2      = countBranchDirection && !directionFromS1 && matchesS2Direction
-      val directionFromS3      = countBranchDirection && !directionFromS1 && !directionFromS2
-      val directionFromS1Utage = directionFromS1 && s1Branch.usesUtage
-      val directionFromS3Sc    = directionFromS3 && s3UsesSc
-      // Use the same S1 match as attribution, even when multiple aBTB lanes have this position.
-      val utageSameAsAbtbBase = s1Branch.taken === s1Branch.baseTaken
-      val scSameAsTage        = s3_scTakenMask(i) === s3_tagePrediction.takenVec(i).bits
-      val direction = Seq(
-        "total"       -> countBranchDirection,
-        "s1"          -> directionFromS1,
-        "s1_Ubtb"     -> (directionFromS1 && s1Branch.usesUbtb),
-        "s1_Abtb"     -> (directionFromS1 && !s1Branch.usesUbtb && !s1Branch.usesUtage),
-        "s1_Utage"    -> directionFromS1Utage,
-        "s2"          -> directionFromS2,
-        "s2_FastTage" -> (directionFromS2 && s2UsesFastTage),
-        "s2_Mbtb"     -> (directionFromS2 && !s2UsesFastTage),
-        "s3"          -> directionFromS3,
-        "s3_Sc"       -> directionFromS3Sc,
-        "s3_Tage"     -> (directionFromS3 && !s3UsesSc && s3TageValid),
-        "s3_Mbtb"     -> (directionFromS3 && !s3UsesSc && !s3TageValid)
-      )
-      val directionDetails = Seq(
-        "s1_Utage_sameAsAbtbBase"   -> (directionFromS1Utage && utageSameAsAbtbBase),
-        "s1_Utage_diffFromAbtbBase" -> (directionFromS1Utage && !utageSameAsAbtbBase),
-        "s3_Sc_sameAsTage"          -> (directionFromS3Sc && s3TageValid && scSameAsTage),
-        "s3_Sc_diffFromTage"        -> (directionFromS3Sc && s3TageValid && !scSameAsTage),
-        "s3_Sc_noTage"              -> (directionFromS3Sc && !s3TageValid)
-      )
-      direction ++ directionDetails
+      val contribution         = s3_perfMeta.debug_directionContributions(i)
+      contribution.valid              := countBranchDirection
+      contribution.cfiPosition        := position
+      contribution.predictedTaken     := taken
+      contribution.s1Candidate        := s1Branch
+      contribution.matchesS1Direction := matchesS1Direction
+      contribution.matchesS2Direction := matchesS2Direction
+      contribution.s2Override         := s3_s2Override
+      contribution.s2UsesFastTage     := s2UsesFastTage
+      contribution.s3UsesSc           := s3UsesSc
+      contribution.tageValid          := s3TageValid
+      contribution.tageTaken          := s3_tagePrediction.takenVec(i).bits
+      contribution.scTaken            := s3_scTakenMask(i)
+      contribution.counters
     }
   }
 
@@ -1069,28 +1053,9 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
     perf_fullTakenSourceVec
   )
 
-  private val perf_targetSources = {
-    // An applied override changes the target owner only if it changes the taken branch or full target.
-    val targetFromS3 = s3_override && !perf_s3PreviousPrediction.sameTakenTarget(s3_prediction)
-    val targetFromS2 = !targetFromS3 && s3_s2Override && !s3_s1Prediction.sameTakenTarget(s3_s2Prediction)
-    val targetFromS1 = !targetFromS3 && !targetFromS2
-
-    val s1Source   = s3_perfMeta.bpSource
-    val s1UsesUras = s1Source.s1UbtbUras || s1Source.s1AbtbUras
-
-    Seq(
-      "s1"        -> targetFromS1,
-      "s1_Ubtb"   -> (targetFromS1 && s1Source.s1Ubtb),
-      "s1_Abtb"   -> (targetFromS1 && !s1UsesUras && !s1Source.s1Ubtb),
-      "s1_Uras"   -> (targetFromS1 && s1UsesUras),
-      "s2"        -> targetFromS2,
-      "s2_Mbtb"   -> targetFromS2,
-      "s3"        -> targetFromS3,
-      "s3_Ras"    -> (targetFromS3 && s3_useRas),
-      "s3_ITTage" -> (targetFromS3 && !s3_useRas && s3_useIttage),
-      "s3_Mbtb"   -> (targetFromS3 && !s3_useRas && !s3_useIttage)
-    )
-  }
+  s3_perfMeta.debug_targetUsesRas    := s3_useRas
+  s3_perfMeta.debug_targetUsesIttage := s3_useIttage
+  private val perf_targetSources = s3_perfMeta.targetCounters
 
   XSPerfSeqAccumulate("finalTakenPred_target", perf_finalTaken, perf_targetSources)
 

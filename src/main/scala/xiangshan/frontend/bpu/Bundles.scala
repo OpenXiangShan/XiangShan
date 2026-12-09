@@ -362,6 +362,10 @@ class BpuPerfMeta(implicit p: Parameters) extends BpuBundle {
   val mbtbMeta:     MainBtbMeta         = new MainBtbMeta
   val bpSource:     BpuPredictionSource = new BpuPredictionSource
   val rasEnable:    Bool                = Bool()
+  // Performance-only history for commit attribution; debug_ names allow PD flows to mask these signals.
+  val debug_directionContributions = Vec(NumBtbResultEntries, new BpuDirectionContribution)
+  val debug_targetUsesRas:    Bool = Bool()
+  val debug_targetUsesIttage: Bool = Bool()
 
   def bpPred: Prediction = MuxCase(
     s1Prediction,
@@ -370,6 +374,77 @@ class BpuPerfMeta(implicit p: Parameters) extends BpuBundle {
       bpSource.s2Override -> s2Prediction
     )
   )
+
+  def targetCounters: Seq[(String, Bool)] = {
+    val previousPrediction = Mux(bpSource.s2Override, s2Prediction, s1Prediction)
+    val fromS3             = bpSource.s3Override && !previousPrediction.sameTakenTarget(s3Prediction)
+    val fromS2             = !fromS3 && bpSource.s2Override && !s1Prediction.sameTakenTarget(s2Prediction)
+    val fromS1             = !fromS3 && !fromS2
+    val s1UsesUras         = bpSource.s1UbtbUras || bpSource.s1AbtbUras
+    Seq(
+      "s1"        -> fromS1,
+      "s1_Ubtb"   -> (fromS1 && bpSource.s1Ubtb),
+      "s1_Abtb"   -> (fromS1 && !s1UsesUras && !bpSource.s1Ubtb),
+      "s1_Uras"   -> (fromS1 && s1UsesUras),
+      "s2"        -> fromS2,
+      "s2_Mbtb"   -> fromS2,
+      "s3"        -> fromS3,
+      "s3_Ras"    -> (fromS3 && debug_targetUsesRas),
+      "s3_ITTage" -> (fromS3 && !debug_targetUsesRas && debug_targetUsesIttage),
+      "s3_Mbtb"   -> (fromS3 && !debug_targetUsesRas && !debug_targetUsesIttage)
+    )
+  }
+}
+
+// Performance-only candidates and comparisons; no encoded final owner is stored.
+class BpuDirectionContribution(implicit p: Parameters) extends BpuBundle {
+  val valid:          Bool = Bool()
+  val cfiPosition:    UInt = UInt(CfiPositionWidth.W)
+  val predictedTaken: Bool = Bool()
+  val s1Candidate = new S1DirectionCandidate
+  val matchesS1Direction: Bool = Bool()
+  val matchesS2Direction: Bool = Bool()
+  val s2Override:         Bool = Bool()
+  val s2UsesFastTage:     Bool = Bool()
+  val s3UsesSc:           Bool = Bool()
+  val tageValid:          Bool = Bool()
+  val tageTaken:          Bool = Bool()
+  val scTaken:            Bool = Bool()
+
+  def counters: Seq[(String, Bool)] = {
+    val fromS1              = valid && matchesS1Direction && (!s2Override || matchesS2Direction)
+    val fromS2              = valid && !fromS1 && matchesS2Direction
+    val fromS3              = valid && !fromS1 && !fromS2
+    val s1Ubtb              = fromS1 && s1Candidate.usesUbtb
+    val s1Abtb              = fromS1 && !s1Candidate.usesUbtb && !s1Candidate.usesUtage
+    val s1Utage             = fromS1 && s1Candidate.usesUtage
+    val s2FastTage          = fromS2 && s2UsesFastTage
+    val s2Mbtb              = fromS2 && !s2UsesFastTage
+    val s3Sc                = fromS3 && s3UsesSc
+    val s3Tage              = fromS3 && !s3UsesSc && tageValid
+    val s3Mbtb              = fromS3 && !s3UsesSc && !tageValid
+    val utageSameAsAbtbBase = s1Candidate.taken === s1Candidate.baseTaken
+    val scSameAsTage        = scTaken === tageTaken
+    Seq(
+      "total"                     -> valid,
+      "s1"                        -> fromS1,
+      "s1_Ubtb"                   -> s1Ubtb,
+      "s1_Abtb"                   -> s1Abtb,
+      "s1_Utage"                  -> s1Utage,
+      "s2"                        -> fromS2,
+      "s2_FastTage"               -> s2FastTage,
+      "s2_Mbtb"                   -> s2Mbtb,
+      "s3"                        -> fromS3,
+      "s3_Sc"                     -> s3Sc,
+      "s3_Tage"                   -> s3Tage,
+      "s3_Mbtb"                   -> s3Mbtb,
+      "s1_Utage_sameAsAbtbBase"   -> (s1Utage && utageSameAsAbtbBase),
+      "s1_Utage_diffFromAbtbBase" -> (s1Utage && !utageSameAsAbtbBase),
+      "s3_Sc_sameAsTage"          -> (s3Sc && tageValid && scSameAsTage),
+      "s3_Sc_diffFromTage"        -> (s3Sc && tageValid && !scSameAsTage),
+      "s3_Sc_noTage"              -> (s3Sc && !tageValid)
+    )
+  }
 }
 
 // S1 branch data carried to S3 for direction contribution counters.

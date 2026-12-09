@@ -164,6 +164,12 @@ class PerfQueue(implicit p: Parameters) extends FtqModule with HalfAlignHelper {
         updatedPerfMeta.cfiAttr := VecInit(basePerfMeta.cfiAttr.zipWithIndex.map { case (attr, pos) =>
           Mux(cfiPositionOH(pos), newBranchInfo.attribute, attr)
         })
+        updatedPerfMeta.debug_resolvedTaken := VecInit(basePerfMeta.debug_resolvedTaken.zipWithIndex.map {
+          case (taken, pos) => Mux(cfiPositionOH(pos), newBranchInfo.taken, taken)
+        })
+        updatedPerfMeta.debug_resolvedTarget := VecInit(basePerfMeta.debug_resolvedTarget.zipWithIndex.map {
+          case (target, pos) => Mux(cfiPositionOH(pos), newBranchInfo.target, target)
+        })
         when(branch.bits.mispredict) {
           updatedPerfMeta.mispredict           := true.B
           updatedPerfMeta.mispredictBranchInfo := newBranchInfo
@@ -185,6 +191,126 @@ class PerfQueue(implicit p: Parameters) extends FtqModule with HalfAlignHelper {
   io.trainMeta    := entries(io.trainReadPtr.value).bpuPerf
   io.redirectMeta := entries(io.backendRedirect.bits.ftqIdx.value).bpuPerf
   protected val commitPerfMeta = entries(io.commit.bits.value)
+
+  private val commitEntryValid = io.commit.valid && entryValid(io.commit.bits.value) &&
+    entryPtr(io.commit.bits.value) === io.commit.bits
+  private def afterNonCfiRedirect(position: UInt): Bool =
+    commitPerfMeta.nonCfiInfo.hasRedirect && commitPerfMeta.nonCfiInfo.cfiPosition < position
+
+  // Retain the prediction-time MBTB/path/dedup scope, then intersect it with resolved surviving CFIs.
+  // Do not attribute branches after an earlier non-CFI redirect to the original prediction.
+  private val commitDirectionSamples = commitPerfMeta.bpuPerf.debug_directionContributions.map { contribution =>
+    val position = contribution.cfiPosition
+    val survives = commitPerfMeta.isCfi(position) && commitPerfMeta.cfiAttr(position).isConditional
+    contribution.counters.map { case (name, valid) =>
+      name -> (valid && survives && !afterNonCfiRedirect(position))
+    }
+  }
+  private val commitDirectionCounts = commitDirectionSamples.transpose.map { samples =>
+    s"commit_mbtbHitBranch_direction_${samples.head._1}" ->
+      Mux(commitEntryValid, PopCount(samples.map(_._2)), 0.U)
+  }
+  private val commitDirectionAccuracySamples = commitDirectionSamples.zip(
+    commitPerfMeta.bpuPerf.debug_directionContributions
+  ).map { case (samples, contribution) =>
+    val correct = contribution.predictedTaken === commitPerfMeta.debug_resolvedTaken(contribution.cfiPosition)
+    samples.flatMap { case (name, valid) =>
+      Seq(s"${name}_correct" -> (valid && correct), s"${name}_wrong" -> (valid && !correct))
+    }
+  }
+  private val commitDirectionAccuracyCounts = commitDirectionAccuracySamples.transpose.map { samples =>
+    s"commit_mbtbHitBranch_direction_${samples.head._1}" ->
+      Mux(commitEntryValid, PopCount(samples.map(_._2)), 0.U)
+  }
+
+  // Compare the attributed predictor with its baseline, not every unused predictor candidate.
+  private val commitDirectionBenefitSamples = commitDirectionSamples.zip(
+    commitPerfMeta.bpuPerf.debug_directionContributions
+  ).map { case (samples, contribution) =>
+    val accepted    = samples.toMap
+    val actualTaken = commitPerfMeta.debug_resolvedTaken(contribution.cfiPosition)
+    Seq(
+      ("s1_Utage", accepted("s1_Utage"), contribution.s1Candidate.taken, contribution.s1Candidate.baseTaken),
+      ("s3_Sc", accepted("s3_Sc") && contribution.tageValid, contribution.scTaken, contribution.tageTaken)
+    ).flatMap { case (name, valid, predicted, baseline) =>
+      val predictorCorrect = predicted === actualTaken
+      val baselineCorrect  = baseline === actualTaken
+      Seq(
+        s"${name}_compared"     -> valid,
+        s"${name}_corrected"    -> (valid && predictorCorrect && !baselineCorrect),
+        s"${name}_damaged"      -> (valid && !predictorCorrect && baselineCorrect),
+        s"${name}_both_correct" -> (valid && predictorCorrect && baselineCorrect),
+        s"${name}_both_wrong"   -> (valid && !predictorCorrect && !baselineCorrect)
+      )
+    }
+  }
+  private val commitDirectionBenefitCounts = commitDirectionBenefitSamples.transpose.map { samples =>
+    s"commit_mbtbHitBranch_direction_${samples.head._1}" ->
+      Mux(commitEntryValid, PopCount(samples.map(_._2)), 0.U)
+  }
+  private val commitConditionalUncovered = commitPerfMeta.isCfi.zipWithIndex.map { case (isCfi, position) =>
+    val covered = commitPerfMeta.bpuPerf.debug_directionContributions.map { contribution =>
+      contribution.valid && contribution.cfiPosition === position.U
+    }.reduce(_ || _)
+    isCfi && commitPerfMeta.cfiAttr(position).isConditional && !covered &&
+    !afterNonCfiRedirect(position.U)
+  }
+  private val commitConditionalAfterNonCfi = commitPerfMeta.isCfi.zipWithIndex.map { case (isCfi, position) =>
+    isCfi && commitPerfMeta.cfiAttr(position).isConditional && afterNonCfiRedirect(position.U)
+  }
+  private val commitDirectionCoverageCounts = Seq(
+    "total" -> PopCount(commitPerfMeta.isCfi.zip(commitPerfMeta.cfiAttr).map {
+      case (isCfi, attr) => isCfi && attr.isConditional
+    }),
+    "uncovered"        -> PopCount(commitConditionalUncovered),
+    "non_cfi_redirect" -> PopCount(commitConditionalAfterNonCfi)
+  ).map { case (name, count) =>
+    s"commit_conditionalBranch_direction_$name" -> Mux(commitEntryValid, count, 0.U)
+  }
+
+  // Count a predicted taken target when its branch survives, even if its resolved direction/target was wrong.
+  // These are contribution counters, not accuracy counters or counts of actually taken branches.
+  private val commitPrediction = commitPerfMeta.bpuPerf.bpPred
+  private val commitTargetSurvives = commitEntryValid && commitPrediction.taken &&
+    commitPerfMeta.isCfi(commitPrediction.cfiPosition) &&
+    commitPerfMeta.cfiAttr(commitPrediction.cfiPosition) === commitPrediction.attribute
+  private val commitTargetAfterNonCfi = afterNonCfiRedirect(commitPrediction.cfiPosition)
+  private val commitTargetValid       = commitTargetSurvives && !commitTargetAfterNonCfi
+  private val commitTargetSources     = commitPerfMeta.bpuPerf.targetCounters
+  private val commitTargetCounts = Seq(
+    "commit_finalTakenPred_total"            -> commitTargetValid.asUInt,
+    "commit_finalTakenPred_non_cfi_redirect" -> (commitTargetSurvives && commitTargetAfterNonCfi).asUInt
+  ) ++ commitTargetSources.map { case (name, valid) =>
+    s"commit_finalTakenPred_target_$name" -> (commitTargetValid && valid).asUInt
+  } ++ (("total" -> true.B) +: commitTargetSources).map { case (name, valid) =>
+    s"commit_finalTakenPred_target_conditional_$name" ->
+      (commitTargetValid && commitPrediction.attribute.isConditional && valid).asUInt
+  }
+
+  // A not-taken outcome is a direction error, not an eligible target prediction.
+  private val commitTargetEligible = commitTargetValid &&
+    commitPerfMeta.debug_resolvedTaken(commitPrediction.cfiPosition)
+  // Resolve reports Pc, without the extra guard/overflow bit carried by predictions.
+  private val commitTargetCorrect = commitPrediction.target.unGuard ===
+    commitPerfMeta.debug_resolvedTarget(commitPrediction.cfiPosition)
+  private val commitTargetAccuracyCounts = Seq(
+    ("commit_finalTakenPred_target", true.B),
+    ("commit_finalTakenPred_target_conditional", commitPrediction.attribute.isConditional)
+  ).flatMap { case (prefix, groupValid) =>
+    (("total" -> true.B) +: commitTargetSources).flatMap { case (name, valid) =>
+      val eligible = commitTargetEligible && groupValid && valid
+      Seq(
+        s"${prefix}_${name}_eligible" -> eligible.asUInt,
+        s"${prefix}_${name}_correct"  -> (eligible && commitTargetCorrect).asUInt,
+        s"${prefix}_${name}_wrong"    -> (eligible && !commitTargetCorrect).asUInt
+      )
+    }
+  }
+
+  protected val commitContributionCounters =
+    commitDirectionCounts ++ commitDirectionAccuracyCounts ++ commitDirectionBenefitCounts ++
+      commitDirectionCoverageCounts ++ commitTargetCounts ++ commitTargetAccuracyCounts
+  commitContributionCounters.foreach { case (name, count) => XSPerfAccumulate(name, count) }
 
   // Commit-time statistics, should be correct-path only.
   XSPerfSeqAccumulate(

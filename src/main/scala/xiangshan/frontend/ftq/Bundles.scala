@@ -119,6 +119,10 @@ class PerfMeta(implicit p: Parameters) extends FtqBundle {
   val isCfi:   Vec[Bool]            = Vec(FetchBlockInstNum, Bool())
   val cfiAttr: Vec[BranchAttribute] = Vec(FetchBlockInstNum, new BranchAttribute)
 
+  // Only positions marked by isCfi have valid resolve results; flushed/reused slots must not be sampled.
+  val debug_resolvedTaken:  Vec[Bool] = Vec(FetchBlockInstNum, Bool())
+  val debug_resolvedTarget: Vec[Pc]   = Vec(FetchBlockInstNum, new Pc)
+
   // This block mispredicted
   // no matter how many mispredictions happened before, count correct-path only
   val mispredict:           Bool       = Bool()
