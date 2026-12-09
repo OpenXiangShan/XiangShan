@@ -94,6 +94,8 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
 {
   private val useExternalLLC = p(UseExternalLLCKey)
   require(!useExternalLLC || isOpenLLC, "External LLC requires LLC=OpenLLC")
+  require(!soc.OpenLLCParamsOpt.exists(_.enableTPMeta) || (isOpenLLC && !useExternalLLC),
+    "L1 TP payload routing requires the internal OpenLLC")
 
   val nocMisc = Some(LazyModule(new MemMisc()))
   val misc: MemMisc = nocMisc.get
@@ -525,6 +527,9 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
           require(coreCHI.getWidth == llcLogger.io.up.getWidth)
         }
         chi_openllc_opt.foreach { openLLC =>
+          openLLC.io.tpMeta.foreach(_.zip(core_with_l2).foreach { case (port, tile) =>
+            port <> tile.module.io.tpMetaCache.get
+          })
           val memLogger = CHILogger(s"LLC_MEM", true)
           openLLC.io.sn.connect(memLogger.io.up)
           chi_llcBridge_opt.get.module.io.chi.connect(memLogger.io.down)

@@ -20,6 +20,7 @@ import chisel3._
 import chisel3.util._
 import xscache.coupledL2._
 import xscache.chi._
+import xscache.tpmeta.TPMetaCachePort
 import freechips.rocketchip.diplomacy.AddressSet
 import freechips.rocketchip.tile.MaxHartIdBits
 import org.chipsalliance.cde.config.{Field, Parameters}
@@ -39,6 +40,7 @@ import xiangshan.cache.mmu.{L2TLBParameters, TLBParameters}
 import xiangshan.cache.wpu.WPUParameters
 import xiangshan.frontend._
 import xiangshan.mem.prefetch._
+import xiangshan.mem.prefetch.temporal.TPFixedCachePayload
 import scala.math.{max, pow}
 
 case object XSTileKey extends Field[Seq[XSCoreParameters]]
@@ -660,6 +662,26 @@ trait HasXSParameter {
   def prefetcherSeq = coreParams.prefetcher
   def hasL1LLDP = prefetcherSeq.exists(_.isInstanceOf[xiangshan.mem.prefetch.lldp.L1LLDPParams])
   def hasL1TP = prefetcherSeq.exists(_.isInstanceOf[xiangshan.mem.prefetch.temporal.L1TPParams])
+  def l1TPUsesL2: Boolean = hasL1TP && coreParams.L2CacheParamsOpt.exists(_.enableTPMeta)
+  def l1TPUsesL3: Boolean = hasL1TP && p(SoCParamsKey).OpenLLCParamsOpt.exists(_.enableTPMeta)
+  def l1TPUsesCache: Boolean = l1TPUsesL2 || l1TPUsesL3
+  def tpMetaAsyncEvictions: Boolean = l1TPUsesL3 ||
+    (l1TPUsesL2 && coreParams.L2CacheParamsOpt.exists(_.shareTPMeta))
+  def tpMetaLocationBits: Int = {
+    if (l1TPUsesL3) {
+      val llc = p(SoCParamsKey).OpenLLCParamsOpt.get
+      log2Ceil(llc.sets) + log2Ceil(llc.banks)
+    } else {
+      log2Ceil(coreParams.L2CacheParamsOpt.get.sets) + log2Ceil(coreParams.L2NBanks)
+    }
+  }
+  def tpMetaCachePort: TPMetaCachePort = {
+    val blockBytes = dcacheParameters.blockBytes
+    require(!(l1TPUsesL2 && l1TPUsesL3))
+    val evictionLocationBits = if (tpMetaAsyncEvictions) tpMetaLocationBits else 0
+    new TPMetaCachePort(PAddrBits - log2Ceil(blockBytes), TPFixedCachePayload.ownerBits, blockBytes * 8,
+      evictionLocationBits)
+  }
   def prefetcherNum = max(prefetcherSeq.size, 1) //TODO lyq: 1 for simpler code generation, but it's also ugly
   def prefetcherTlbPorts = prefetcherSeq.zipWithIndex.filterNot { case (pf, _) =>
     hasL1LLDP && pf.isInstanceOf[xiangshan.mem.prefetch.temporal.L1TPParams]

@@ -13,10 +13,34 @@ private[prefetch] object TPPoolRef {
 private[prefetch] class TPPoolRef extends Bundle {
   val slot = UInt(TPPoolRef.slotBits.W)
   val compact = Bool()
-  // Completed records have 9 to 12 targets.
   val lengthCode = UInt(log2Ceil(TPAddress.maxRecordLength - minimumRecordLength + 1).W)
   def length: UInt = lengthCode +& minimumRecordLength.U
   def validSlot: Bool = slot =/= TPPoolRef.invalidSlot.U
+}
+
+private[prefetch] class TPPayloadEviction extends Bundle {
+  val ref = new TPRecordRef
+  val location = UInt(TPPoolRef.slotBits.W)
+}
+
+private[prefetch] class TPPayloadPort(lineBits: Int, aliasBits: Int, remote: Boolean = false,
+    asynchronousEvictions: Boolean = false) extends Bundle {
+  require(!asynchronousEvictions || remote)
+  val requestFromMeta = Flipped(Decoupled(new Bundle {
+    val install = Bool()
+    val previous = new TPPoolRef
+    val trigger = UInt(lineBits.W)
+    val length = UInt(log2Ceil(TPAddress.maxRecordLength + 1).W)
+    val targets = Vec(TPAddress.maxRecordLength, new TPLine(lineBits, aliasBits))
+    val owner = Option.when(remote)(new TPRecordRef)
+  }))
+  val resultToMeta = Decoupled(new Bundle {
+    val success = Bool()
+    val ref = new TPPoolRef
+    val targets = Vec(TPAddress.maxRecordLength, new TPLine(lineBits, aliasBits))
+    val evictedOwner = Option.when(remote)(Valid(new TPPayloadEviction))
+  })
+  val evictionToMeta = Option.when(asynchronousEvictions)(Decoupled(new TPPayloadEviction))
 }
 
 /** The two single-port banks store signed offsets or full physical lines.
@@ -34,21 +58,7 @@ private[prefetch] class TPRecordPools(
   require(compactSlots > 1 && compactSlots < TPPoolRef.invalidSlot)
   require(fullSlots > 1 && fullSlots < TPPoolRef.invalidSlot)
   private val lineType = new TPLine(lineBits, aliasBits)
-  val io = IO(new Bundle {
-    val requestFromMeta = Flipped(Decoupled(new Bundle {
-      val install = Bool()
-      val previous = new TPPoolRef
-      val trigger = UInt(lineBits.W)
-      val length = UInt(log2Ceil(maxRecordLength + 1).W)
-      val targets = Vec(maxRecordLength, lineType.cloneType)
-    }))
-    // For an install, fire authorizes both the payload write and any release.
-    val resultToMeta = Decoupled(new Bundle {
-      val success = Bool()
-      val ref = new TPPoolRef
-      val targets = Vec(maxRecordLength, lineType.cloneType)
-    })
-  })
+  val io = IO(new TPPayloadPort(lineBits, aliasBits))
 
   private val compact = Module(new PrefetchSRAM(new TPLine(compactOffsetBits, aliasBits), set = compactSlots,
     way = maxRecordLength))
@@ -119,6 +129,7 @@ private[prefetch] class TPRecordPools(
   private val s1_savedFull = RegEnable(s1_fullRaw, s1_fullReturn && !s1_retire)
   private val s1_compactRow = Mux(s1_compactReturn, s1_compactRaw, s1_savedCompact)
   private val s1_fullRow = Mux(s1_fullReturn, s1_fullRaw, s1_savedFull)
+  // Accepting an install result authorizes both the payload write and any release.
   private val s1_install = s1_retire && s1_request.install && s1_available
   private val s1_release = s1_install && s1_request.previous.validSlot && !s1_reuse
   private val s1_releaseCompact = s1_release && s1_request.previous.compact

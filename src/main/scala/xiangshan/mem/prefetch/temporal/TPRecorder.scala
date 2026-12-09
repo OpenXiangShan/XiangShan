@@ -7,7 +7,7 @@ import xiangshan.mem.prefetch.PrefetchSRAM
 
 private[prefetch] object TPAddress {
   val hashedPCBits = 22
-  val maxRecordLength = 12
+  val maxRecordLength = 11
   val triggerHashBits = log2Ceil(maxRecordLength)
   def triggerHash(line: UInt): UInt = {
     val chunks = line.asBools.grouped(triggerHashBits).map(bits => VecInit(bits).asUInt.pad(triggerHashBits))

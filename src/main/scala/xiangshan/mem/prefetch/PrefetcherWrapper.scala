@@ -127,6 +127,7 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
     val l1_pf_to_l2 = Output(new xscache.coupledL2.PrefetchRecv())
     val l1_pf_to_l3 = Output(new xscache.coupledL2.PrefetchRecv())
     val l2_fdbk_pf_ctrl = Input(new xscache.coupledL2.L2ToL1PfCtrl)
+    val tpMetaCache = Option.when(l1TPUsesCache)(Flipped(tpMetaCachePort))
     // TODO: l2_pf degree control internally
   })
 
@@ -376,6 +377,7 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
     module.io.allocate := source.allocate
     module.io.load := source.load
     module.io.feedback <> source.feedback
+    io.tpMetaCache.foreach(_ <> module.io.tpMetaCache.get)
     module.io.dependenceFromLLDP.valid := false.B
     module.io.dependenceFromLLDP.bits := 0.U.asTypeOf(module.io.dependenceFromLLDP.bits)
     lldp.foreach(pf => module.io.dependenceFromLLDP <> pf.io.dependenceToTP)

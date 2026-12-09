@@ -52,12 +52,21 @@ class L1TPPrefetcher(params: L1TPParams)(implicit p: Parameters) extends Prefetc
     val tlb = new TlbRequestIO(nRespDups = 2)
     val pmp = Flipped(new PMPRespBundle)
     val request = Decoupled(new L1PrefetchReq)
+    val tpMetaCache = Option.when(l1TPUsesCache)(Flipped(tpMetaCachePort))
   })
 
   private val engine = Module(new TPEngine(
     lineBits, aliasBits, VAddrBits,
-    params.samplerSets, params.samplerWays, params.recorderSets, params.confWays
+    params.samplerSets, params.samplerWays, params.recorderSets, params.confWays,
+    remotePayload = l1TPUsesCache,
+    asynchronousEvictions = tpMetaAsyncEvictions
   ))
+  io.tpMetaCache.foreach { cache =>
+    val remote = Module(new TPFixedCachePayload(lineBits, aliasBits, cacheParams.blockBytes, tpMetaLocationBits,
+      asynchronousEvictions = tpMetaAsyncEvictions))
+    remote.io.payload <> engine.io.payload.get
+    cache <> remote.io.cache
+  }
   engine.io.dependenceFromLLDP <> io.dependenceFromLLDP
   engine.io.feedbackFromL1 <> io.feedback
   engine.io.generationWrap.ready := true.B
