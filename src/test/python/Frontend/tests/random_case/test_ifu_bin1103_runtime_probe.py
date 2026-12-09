@@ -97,8 +97,8 @@ def test_probe_waits_for_synchronized_reset_deassert_and_records_cycle():
         max_wait_cycles=8,
     )
     assert capture["reset_deassert_cycle"] == 3
-    assert capture["sample_cycle"] == 3
-    assert capture["reset_wait_cycles"] == 3
+    assert capture["sample_cycle"] == 4
+    assert capture["reset_wait_cycles"] == 4
     assert capture["samples"][SYNCHRONIZED_RESET_PATH] == 0
 
 

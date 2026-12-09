@@ -179,18 +179,24 @@ def capture_runtime_probe_after_synchronized_reset(
     refresh,
     max_wait_cycles=64,
 ):
-    """Wait boundedly for synchronized reset deassert, then capture one sample."""
+    """Wait for deassert, advance a full cycle, then capture a stable sample."""
     start_cycle = int(current_cycle())
     for waited in range(int(max_wait_cycles) + 1):
         refresh()
         reset = picker.read(SYNCHRONIZED_RESET_PATH)
         if reset == 0:
+            deassert_cycle = int(current_cycle())
+            step()
+            refresh()
+            assert picker.read(SYNCHRONIZED_RESET_PATH) == 0, (
+                "synchronized reset reasserted during stable sample cycle"
+            )
             sample_cycle = int(current_cycle())
             return {
                 "sample_cycle": sample_cycle,
-                "reset_deassert_cycle": sample_cycle,
+                "reset_deassert_cycle": deassert_cycle,
                 "reset_wait_cycles": sample_cycle - start_cycle,
-                "sample_phase": "post_step_refresh_comb_after_synchronized_reset_deassert",
+                "sample_phase": "full_cycle_after_synchronized_reset_deassert",
                 "samples": {name: picker.read(name) for name in RUNTIME_OBSERVER_PATHS},
             }
         if waited < int(max_wait_cycles):
