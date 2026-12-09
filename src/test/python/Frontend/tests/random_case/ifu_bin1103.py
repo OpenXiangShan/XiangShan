@@ -62,9 +62,11 @@ ENTRY_REFILL_RESP = 2
 
 
 RUNTIME_SIGNAL_ALIASES = {
-    # The flattened IFU scope does not expose a "reset" pin. The failed
-    # ab5ea989de run and its VCD inventory both contain the shared top reset.
-    "Frontend_top.reset": (
+    # The flattened IFU scope does not expose a reset pin. Generated
+    # Frontend.sv connects Ifu.reset directly to Frontend's synchronized
+    # ResetGen output. Keep broader reset aliases only as fail-safe fallbacks.
+    "Frontend_top.Frontend._resetGen_o_reset": (
+        "Frontend_top.Frontend._resetGen_o_reset",
         "Frontend_top.reset",
         "Frontend_top.Frontend.reset",
     ),

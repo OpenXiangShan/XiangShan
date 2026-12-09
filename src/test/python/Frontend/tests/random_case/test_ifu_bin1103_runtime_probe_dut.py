@@ -46,7 +46,7 @@ def test_native_runtime_observer_probe(env):
         env.step(1)
         env.dut.RefreshComb()
         samples = {name: picker.read(name) for name in RUNTIME_OBSERVER_PATHS}
-        assert samples["Frontend_top.reset"] in (0, 1)
+        assert samples["Frontend_top.Frontend._resetGen_o_reset"] in (0, 1)
         assert len(samples) == len(RUNTIME_OBSERVER_PATHS) == 16
         status = "PASS"
         return {

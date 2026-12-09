@@ -21,31 +21,39 @@ class InertDut:
 
 def observer_inventory():
     assert len(RUNTIME_OBSERVER_PATHS) == 16
-    assert "Frontend_top.reset" in RUNTIME_OBSERVER_PATHS
+    assert "Frontend_top.Frontend._resetGen_o_reset" in RUNTIME_OBSERVER_PATHS
     assert "Frontend_top.Frontend.inner_ifu.reset" not in RUNTIME_OBSERVER_PATHS
     return {name: InertPin(index & 1) for index, name in enumerate(RUNTIME_OBSERVER_PATHS)}
 
 
 def test_preload_and_read_all_paths_through_top_reset_alias():
     signals = observer_inventory()
-    signals.pop("Frontend_top.reset")
-    signals["Frontend_top.Frontend.reset"] = InertPin(1)
+    signals["Frontend_top.Frontend._resetGen_o_reset"] = InertPin(1)
     picker = RuntimeSignalPicker(InertDut(signals)).preload()
     assert set(RUNTIME_OBSERVER_PATHS).issubset(picker._pins)
-    assert picker.read("Frontend_top.reset") == 1
+    assert picker.read("Frontend_top.Frontend._resetGen_o_reset") == 1
     for name in RUNTIME_OBSERVER_PATHS:
         assert picker.read(name) in (0, 1)
 
 
+def test_synchronized_resetgen_is_preferred_over_top_reset_aliases():
+    signals = observer_inventory()
+    signals["Frontend_top.Frontend._resetGen_o_reset"] = InertPin(0)
+    signals["Frontend_top.reset"] = InertPin(1)
+    signals["Frontend_top.Frontend.reset"] = InertPin(1)
+    picker = RuntimeSignalPicker(InertDut(signals)).preload()
+    assert picker.read("Frontend_top.Frontend._resetGen_o_reset") == 0
+
+
 def test_invalid_inner_ifu_reset_does_not_satisfy_top_reset_contract():
     signals = observer_inventory()
-    signals.pop("Frontend_top.reset")
+    signals.pop("Frontend_top.Frontend._resetGen_o_reset")
     signals["Frontend_top.Frontend.inner_ifu.reset"] = InertPin(1)
     with pytest.raises(AssertionError) as error:
         RuntimeSignalPicker(InertDut(signals)).preload()
     message = str(error.value)
     assert "missing_runtime_observer_signal" in message
-    assert "Frontend_top.reset" in message
+    assert "Frontend_top.Frontend._resetGen_o_reset" in message
 
 
 def test_missing_non_reset_observer_path_fails_before_collection():
@@ -58,7 +66,7 @@ def test_missing_non_reset_observer_path_fails_before_collection():
 
 def test_unreadable_pin_is_not_defaulted():
     signals = observer_inventory()
-    signals["Frontend_top.reset"] = InertPin(None)
+    signals["Frontend_top.Frontend._resetGen_o_reset"] = InertPin(None)
     picker = RuntimeSignalPicker(InertDut(signals)).preload()
     with pytest.raises(AssertionError, match="unreadable_runtime_observer_signal"):
-        picker.read("Frontend_top.reset")
+        picker.read("Frontend_top.Frontend._resetGen_o_reset")

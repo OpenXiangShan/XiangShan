@@ -164,7 +164,7 @@ def test_native_pending_d_redirect(env, split_recovery, variant):
 
     def observe_admission_gate(cycle):
         nonlocal last_ibuffer_empty
-        if runtime_probe.read("Frontend_top.reset"):
+        if runtime_probe.read("Frontend_top.Frontend._resetGen_o_reset"):
             last_ibuffer_empty = None
             return
         state_value = runtime_probe.read(
