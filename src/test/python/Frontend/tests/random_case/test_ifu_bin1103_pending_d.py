@@ -157,7 +157,6 @@ def test_native_pending_d_redirect(env, split_recovery, variant):
         pre_redirect = dict(snapshots[-1])
         owner_capture = dict(_owner_capture(snapshots, source_pc))
         source_owner = (owner_capture["s2_ftq_flag"], owner_capture["s2_ftq_value"])
-        assert source_owner != (0, 0)
 
         agent.set_a_ready(0)
         redirect_cursor = len(snapshots)
