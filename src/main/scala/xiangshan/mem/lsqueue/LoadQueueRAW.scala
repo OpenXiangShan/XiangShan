@@ -51,6 +51,7 @@ class LoadQueueRAW(implicit p: Parameters) extends XSModule
     // to LoadQueueReplay
     val stAddrReadySqPtr = Input(new SqPtr)
     val stIssuePtr       = Input(new SqPtr)
+    val robHeadPtr       = Input(new RobPtr)
     val lqFull           = Output(Bool())
   })
 
@@ -178,13 +179,16 @@ class LoadQueueRAW(implicit p: Parameters) extends XSModule
   // init
   freeMaskVec.map(e => e := false.B)
 
+  val robHeadPtr = GatedRegNext(io.robHeadPtr)
+  val olderCommittedVec = VecInit(uop.map(u => isNotAfter(u.robIdx, robHeadPtr)))
+
   // when the stores that "older than" current load address were ready.
   // current load will be released.
   for (i <- 0 until LoadQueueRAWSize) {
     val deqNotBlock = Mux(!allAddrCheck, !isBefore(io.stAddrReadySqPtr, uop(i).sqIdx), true.B)
     val needCancel = uop(i).robIdx.needFlush(io.redirect)
 
-    when (allocated(i) && (deqNotBlock || needCancel)) {
+    when (allocated(i) && (deqNotBlock || needCancel || olderCommittedVec(i))) {
       allocated(i) := false.B
       freeMaskVec(i) := true.B
     }
@@ -295,7 +299,7 @@ class LoadQueueRAW(implicit p: Parameters) extends XSModule
 
     val addrMaskMatch = paddrModule.io.violationMmask(i).asUInt & maskModule.io.violationMmask(i).asUInt
     val entryNeedCheck = GatedValidRegNext(VecInit((0 until LoadQueueRAWSize).map(j => {
-      allocated(j) && storeIn(i).valid && isAfter(uop(j).robIdx, storeIn(i).bits.uop.robIdx) && datavalid(j) && !uop(j).robIdx.needFlush(io.redirect)
+      allocated(j) && !olderCommittedVec(j) && storeIn(i).valid && isAfter(uop(j).robIdx, storeIn(i).bits.uop.robIdx) && datavalid(j) && !uop(j).robIdx.needFlush(io.redirect)
     })))
     val lqViolationSelVec = VecInit((0 until LoadQueueRAWSize).map(j => {
       addrMaskMatch(j) && entryNeedCheck(j)
