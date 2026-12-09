@@ -582,10 +582,10 @@ private class DefaultConfigBase(n: Int) extends Config(
     ++ new BaseConfig(n)
 )
 
-class DefaultConfig(n: Int = 1) extends Config(new L1LldpTemporalConfig(n))
+class DefaultConfig(n: Int = 1) extends Config(new L3TPMetaSharedConfig(n))
 
 class L2TPMetaCapacityConfig(n: Int = 1) extends Config(
-  new DefaultConfig(n).alter((site, here, up) => {
+  new L1LldpTemporalConfig(n).alter((site, here, up) => {
     case XSTileKey => up(XSTileKey).map(core =>
       core.copy(L2CacheParamsOpt = core.L2CacheParamsOpt.map(_.copy(tpMetaReservedWays = 1))))
   })
@@ -599,7 +599,7 @@ class L2TPMetaFixedConfig(n: Int = 1) extends Config(
 )
 
 class L3TPMetaCapacityConfig(n: Int = 1) extends Config(
-  new DefaultConfig(n).alter((site, here, up) => {
+  new L1LldpTemporalConfig(n).alter((site, here, up) => {
     case SoCParamsKey => up(SoCParamsKey).copy(
       OpenLLCParamsOpt = up(SoCParamsKey).OpenLLCParamsOpt.map(_.copy(tpMetaReservedWays = 1)))
   })
@@ -613,7 +613,7 @@ class L3TPMetaFixedConfig(n: Int = 1) extends Config(
 )
 
 class L3TPMetaSharedConfig(n: Int = 1) extends Config(
-  new DefaultConfig(n).alter((site, here, up) => {
+  new L1LldpTemporalConfig(n).alter((site, here, up) => {
     case SoCParamsKey => up(SoCParamsKey).copy(OpenLLCParamsOpt =
       up(SoCParamsKey).OpenLLCParamsOpt.map(_.copy(tpMetaOwnerBits = Some(TPFixedCachePayload.ownerBits),
         tpMetaSharedWays = 1)))
