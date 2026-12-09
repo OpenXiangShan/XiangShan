@@ -273,3 +273,62 @@ def test_preamble_canary_rejects_fallthrough_and_wrong_target(defect, message):
         overrides["target_sample"] = _canary_sample(backend_accept=0)
     with pytest.raises(AssertionError, match=message):
         _check_canary(**overrides)
+
+
+def _admission_samples(is_first, *, current_empty, delayed_empty, backend_empty):
+    common = {
+        "backend_empty": backend_empty,
+        "backend_accept": 1,
+        "s2_pc": 0x3000 >> 1,
+        "s2_instr_pc": 0x3000 >> 1,
+    }
+    return [
+        {"cycle": 1, "uncache_state": 3, "ibuffer_empty": delayed_empty, **common},
+        {"cycle": 2, "uncache_state": 1, "ibuffer_empty": delayed_empty, **common},
+        {"cycle": 3, "uncache_state": 2, "is_first": is_first,
+         "ibuffer_empty": current_empty, **common},
+    ]
+
+
+def test_admission_records_external_empty_inputs_for_nonfirst_mmio():
+    from .ifu_bin1103 import admission_transition
+
+    proof = admission_transition(
+        _admission_samples(0, current_empty=1, delayed_empty=1, backend_empty=1),
+        0x3000,
+    )
+    assert proof["pipeline_empty"] == 1
+    assert proof["tb_backend_empty_forced"] is True
+    assert proof["tb_commit_delay_forced"] == 4096
+    assert proof["whole_core_reachability_claimed"] is False
+
+
+@pytest.mark.parametrize(("current_empty", "delayed_empty", "backend_empty", "message"), [
+    (0, 1, 1, "non-empty IBuffer"),
+    (1, 0, 1, "delayed non-empty IBuffer"),
+    (1, 1, 0, "backendEmpty=0"),
+])
+def test_admission_rejects_nonfirst_mmio_without_all_empty_inputs(
+    current_empty, delayed_empty, backend_empty, message,
+):
+    from .ifu_bin1103 import admission_transition
+
+    with pytest.raises(AssertionError, match=message):
+        admission_transition(
+            _admission_samples(
+                0, current_empty=current_empty,
+                delayed_empty=delayed_empty, backend_empty=backend_empty,
+            ),
+            0x3000,
+        )
+
+
+def test_first_mmio_does_not_require_empty_inputs_but_records_them():
+    from .ifu_bin1103 import admission_transition
+
+    proof = admission_transition(
+        _admission_samples(1, current_empty=0, delayed_empty=0, backend_empty=0),
+        0x3000,
+    )
+    assert proof["is_first_mmio"] == 1
+    assert proof["pipeline_empty"] == 0

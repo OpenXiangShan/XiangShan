@@ -25,6 +25,7 @@ from tests.py.support.instructions import encode_jal_x0
 
 from .ifu_bin1103 import (
     ENTRY_INVALID,
+    admission_transition,
     cacheable_preamble_images,
     cacheable_preamble_trace,
     check_pending_d_redirect,
@@ -53,6 +54,19 @@ def _write_evidence(path, case, status, error, **payload):
             indent=2,
             default=_json_default,
         )
+
+
+def _target_s2_sample(samples, target_pc, start=0):
+    for sample in reversed(samples[start:]):
+        if sample["s2_valid"] != 1:
+            continue
+        pcs = {
+            None if sample["s2_pc"] is None else sample["s2_pc"] << 1,
+            None if sample["s2_instr_pc"] is None else sample["s2_instr_pc"] << 1,
+        }
+        if int(target_pc) in pcs:
+            return sample
+    return None
 
 
 def _owner_capture(samples, source_pc):
@@ -140,7 +154,7 @@ def test_native_pending_d_redirect(env, split_recovery, variant):
     parameters = proof = None
     source_owner = redirect_owner = pre_redirect = owner_capture = None
     request_before = response_before = observation_cursor = tl_a_observed_cycle = None
-    preamble_pcs = preamble_cfi_pcs = older_cfi = redirect_source_owner = canary = None
+    preamble_pcs = preamble_cfi_pcs = older_cfi = redirect_source_owner = canary = admission = None
     status, error = "RUNTIME_ERROR", None
 
     def capture_redirect_owner(cycle, active_env):
@@ -211,12 +225,34 @@ def test_native_pending_d_redirect(env, split_recovery, variant):
             before_release=before_release,
         )
         observation_cursor = 0
-        assert run_until(env, lambda: agent.req_count == request_before + 1, max_cycles=4096), {
-            "reason": "auto_bin cacheable preamble did not enter target MMIO S2",
+        assert run_until(
+            env,
+            lambda: _target_s2_sample(snapshots, source_pc, observation_cursor) is not None,
+            max_cycles=2048,
+        ), {
+            "reason": "auto_bin cacheable preamble did not enter target S2",
             "preamble_pcs": [hex(pc) for pc in preamble_pcs],
             "preamble_cfi_pcs": [hex(pc) for pc in preamble_cfi_pcs],
             "target_pc": hex(source_pc),
             "observations": [(item.cycle, hex(item.pc)) for item in env.monitor.observations[-64:]],
+        }
+        owner_capture = dict(_target_s2_sample(snapshots, source_pc, observation_cursor))
+        source_owner = (owner_capture["s2_ftq_flag"], owner_capture["s2_ftq_value"])
+        observed_pcs = {int(item.pc) for item in env.monitor.observations[observation_cursor:]}
+        canary = check_preamble_canary(
+            target_pc=source_pc,
+            preamble_cfi_pcs=preamble_cfi_pcs,
+            fallthrough_pcs=(preamble_pc + 8, preamble_next_pc + 8),
+            observed_pcs=observed_pcs,
+            target_sample=owner_capture,
+        )
+        admission = admission_transition(snapshots, source_pc)
+
+        assert run_until(env, lambda: agent.req_count == request_before + 1, max_cycles=2048), {
+            "reason": "target S2 was reached but MMIO TL-A did not fire",
+            "canary": canary,
+            "preamble_pcs": [hex(pc) for pc in preamble_pcs],
+            "target_pc": hex(source_pc),
         }
         assert agent.request_addrs[-1] == parameters["first_beat"]
         assert snapshots[-1]["uncache_state"] == uncache._IFU_UNCACHE_WAIT_RESP
@@ -246,16 +282,6 @@ def test_native_pending_d_redirect(env, split_recovery, variant):
         assert snapshots[-1]["tl_d_valid"] == 0
         assert agent.pending and agent.resp_count == response_before
         pre_redirect = dict(snapshots[-1])
-        owner_capture = dict(_owner_capture(snapshots, source_pc))
-        source_owner = (owner_capture["s2_ftq_flag"], owner_capture["s2_ftq_value"])
-        observed_pcs = {int(item.pc) for item in env.monitor.observations[observation_cursor:]}
-        canary = check_preamble_canary(
-            target_pc=source_pc,
-            preamble_cfi_pcs=preamble_cfi_pcs,
-            fallthrough_pcs=(preamble_pc + 8, preamble_next_pc + 8),
-            observed_pcs=observed_pcs,
-            target_sample=owner_capture,
-        )
         older_cfi = _older_preamble_cfi(
             env,
             target_owner=source_owner,
@@ -388,6 +414,13 @@ def test_native_pending_d_redirect(env, split_recovery, variant):
             ],
             redirect_source_offset=None if older_cfi is None else int(older_cfi.ftq_offset),
             canary=canary,
+            admission=admission,
+            tb_external_inputs={
+                "commit_min_delay": 4096,
+                "commit_max_delay": 4096,
+                "backend_empty_for_dut": 1,
+                "qualification": "explicit frontend TB input; not whole-core reachability",
+            },
             accepted=accepted,
             observations=[
                 asdict(item) for item in env.monitor.observations[observation_cursor or 0:]
