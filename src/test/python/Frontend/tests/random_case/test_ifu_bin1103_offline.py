@@ -212,6 +212,9 @@ def _canary_sample(**changes):
         "s2_instr_pc": 0x3000 >> 1,
         "s2_ftq_flag": 0,
         "s2_ftq_value": 2,
+        "is_first": 0,
+        "backend_empty": 1,
+        "backend_accept": 1,
     }
     value.update(changes)
     return value
@@ -245,6 +248,8 @@ def test_preamble_canary_accepts_both_taken_cfis_and_target_s2():
     ("missing-target", "target S2 was never observed"),
     ("invalid-target", "target S2 sample is not valid"),
     ("wrong-target", "wrong S2 PC"),
+    ("nonfirst-not-empty", "not released by backendEmpty"),
+    ("decode-blocked", "cannot reach decode acceptance"),
 ])
 def test_preamble_canary_rejects_fallthrough_and_wrong_target(defect, message):
     overrides = {}
@@ -260,7 +265,11 @@ def test_preamble_canary_rejects_fallthrough_and_wrong_target(defect, message):
         overrides["target_sample"] = None
     elif defect == "invalid-target":
         overrides["target_sample"] = _canary_sample(s2_valid=0)
-    else:
+    elif defect == "wrong-target":
         overrides["target_sample"] = _canary_sample(s2_pc=0x4000 >> 1, s2_instr_pc=0x4000 >> 1)
+    elif defect == "nonfirst-not-empty":
+        overrides["target_sample"] = _canary_sample(backend_empty=0)
+    else:
+        overrides["target_sample"] = _canary_sample(backend_accept=0)
     with pytest.raises(AssertionError, match=message):
         _check_canary(**overrides)

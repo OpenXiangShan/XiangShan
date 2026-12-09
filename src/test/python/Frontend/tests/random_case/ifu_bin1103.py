@@ -67,6 +67,10 @@ def check_preamble_canary(*, target_pc, preamble_cfi_pcs, fallthrough_pcs, obser
     assert not bad, f"cacheable JALR fell through: {[hex(pc) for pc in bad]}"
     assert target_sample is not None, "target S2 was never observed"
     assert target_sample["s2_valid"] == 1, "target S2 sample is not valid"
+    assert target_sample["backend_accept"] == 1, "target MMIO cannot reach decode acceptance"
+    assert target_sample["s2_pc"] is not None, "target S2 PC is missing"
+    if target_sample["is_first"] == 0:
+        assert target_sample["backend_empty"] == 1, "non-first MMIO was not released by backendEmpty"
     target_pcs = {
         None if target_sample["s2_pc"] is None else target_sample["s2_pc"] << 1,
         None if target_sample["s2_instr_pc"] is None else target_sample["s2_instr_pc"] << 1,
@@ -77,6 +81,9 @@ def check_preamble_canary(*, target_pc, preamble_cfi_pcs, fallthrough_pcs, obser
         "preamble_cfi_pcs": [hex(pc) for pc in preamble_cfi_pcs],
         "target_pc": hex(int(target_pc)),
         "target_owner": [target_sample["s2_ftq_flag"], target_sample["s2_ftq_value"]],
+        "is_first_mmio": target_sample["is_first"],
+        "backend_empty_at_admission": target_sample["backend_empty"],
+        "decode_can_accept_at_admission": target_sample["backend_accept"],
         "fallthrough_observed": False,
     }
 

@@ -193,6 +193,7 @@ def test_native_pending_d_redirect(env, split_recovery, variant):
         env.backend_model.commit_min_delay = 4096
         env.backend_model.commit_max_delay = 4096
         env.backend_model.set_can_accept(1)
+        env.backend_model.backend_empty_for_dut = lambda: 1
         env.backend_model.set_golden_trace(cacheable_preamble_trace(source_pc))
 
         def before_release():
@@ -266,6 +267,7 @@ def test_native_pending_d_redirect(env, split_recovery, variant):
         agent.set_a_ready(0)
         redirect_owners.clear()
         redirect_cursor = len(snapshots)
+        env.backend_model.set_backend_mode("auto_python")
         env.backend_model.inject_redirect_from_cfvec(
             source_pc=int(older_cfi.pc),
             source_ftq_flag=int(older_cfi.ftq_flag),
