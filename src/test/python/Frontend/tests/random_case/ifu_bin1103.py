@@ -90,47 +90,69 @@ def check_preamble_canary(*, target_pc, preamble_cfi_pcs, fallthrough_pcs, obser
     }
 
 
-def admission_transition(samples, target_pc):
-    """Describe the real WaitLastCommit->SendReq edge and its empty inputs."""
-    ordered = sorted(samples, key=lambda sample: sample["cycle"])
+def admission_transition(gates, target_pc):
+    """Validate the stable gate cycle immediately before WaitLastCommit->SendReq."""
+    ordered = sorted(gates, key=lambda gate: gate["cycle"])
     for previous, current in zip(ordered, ordered[1:]):
         if current["cycle"] != previous["cycle"] + 1:
             continue
         if not (
-            previous["uncache_state"] == IFU_WAIT_LAST_COMMIT
-            and current["uncache_state"] == IFU_SEND_REQ
+            previous["state"] == IFU_WAIT_LAST_COMMIT
+            and current["state"] == IFU_SEND_REQ
         ):
             continue
+        if previous["source_owner"] != current["source_owner"]:
+            continue
         pcs = {
-            None if current["s2_pc"] is None else current["s2_pc"] << 1,
-            None if current["s2_instr_pc"] is None else current["s2_instr_pc"] << 1,
+            None if previous["s2_pc"] is None else previous["s2_pc"] << 1,
+            None if previous["s2_instr_pc"] is None else previous["s2_instr_pc"] << 1,
         }
         if int(target_pc) not in pcs:
             continue
+        if previous["is_first_mmio"] == 0:
+            assert previous["ibuffer_empty_current"] == 1, "non-first MMIO saw non-empty IBuffer"
+            assert previous["ibuffer_empty_delayed"] == 1, "non-first MMIO saw delayed non-empty IBuffer"
+            assert previous["backend_empty"] == 1, "non-first MMIO saw backendEmpty=0"
+        expected_pipeline_empty = int(
+            previous["ibuffer_empty_current"] == 1
+            and previous["ibuffer_empty_delayed"] == 1
+            and previous["backend_empty"] == 1
+        )
+        assert previous["backend_accept"] == 1, "MMIO admission lacked decode acceptance"
+        assert previous["pipeline_empty"] == expected_pipeline_empty, (
+            "pipelineEmpty does not equal current/delayed IBuffer empty and backendEmpty"
+        )
+        assert previous["is_first_mmio"] == 1 or previous["pipeline_empty"] == 1, (
+            "non-first MMIO entered SendReq without pipelineEmpty"
+        )
         result = {
-            "previous_cycle": previous["cycle"],
-            "cycle": current["cycle"],
-            "is_first_mmio": current["is_first"],
-            "ibuffer_empty_current": current["ibuffer_empty"],
-            "ibuffer_empty_delayed": previous["ibuffer_empty"],
-            "backend_empty": current["backend_empty"],
-            "backend_accept": current["backend_accept"],
+            **previous,
+            "transition_cycle": current["cycle"],
             "tb_backend_empty_forced": True,
             "tb_commit_delay_forced": 4096,
             "whole_core_reachability_claimed": False,
         }
-        if current["is_first"] == 0:
-            assert current["ibuffer_empty"] == 1, "non-first MMIO saw non-empty IBuffer"
-            assert previous["ibuffer_empty"] == 1, "non-first MMIO saw delayed non-empty IBuffer"
-            assert current["backend_empty"] == 1, "non-first MMIO saw backendEmpty=0"
-        assert current["backend_accept"] == 1, "MMIO admission lacked decode acceptance"
-        result["pipeline_empty"] = int(
-            current["ibuffer_empty"] == 1
-            and previous["ibuffer_empty"] == 1
-            and current["backend_empty"] == 1
-        )
         return result
-    raise AssertionError("no target MMIO WaitLastCommit->SendReq transition was observed")
+    raise AssertionError("no same-owner target WaitLastCommit->SendReq transition was observed")
+
+
+class PostStepObserverEnv:
+    """Wrap env.step so gate evidence is sampled after combinational settle."""
+
+    def __init__(self, env, observer):
+        self._env = env
+        self._observer = observer
+
+    def __getattr__(self, name):
+        return getattr(self._env, name)
+
+    def step(self, cycles):
+        result = None
+        for _ in range(int(cycles)):
+            result = self._env.step(1)
+            self._env.dut.RefreshComb()
+            self._observer(self._env.current_cycle)
+        return result
 
 
 def pointer_distance(older, younger):

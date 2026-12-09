@@ -279,14 +279,20 @@ def _admission_samples(is_first, *, current_empty, delayed_empty, backend_empty)
     common = {
         "backend_empty": backend_empty,
         "backend_accept": 1,
+        "source_owner": (0, 2),
         "s2_pc": 0x3000 >> 1,
         "s2_instr_pc": 0x3000 >> 1,
     }
+    prefix = {
+        "is_first_mmio": is_first,
+        "ibuffer_empty_current": current_empty,
+        "ibuffer_empty_delayed": delayed_empty,
+        "pipeline_empty": int(current_empty == delayed_empty == backend_empty == 1),
+        **common,
+    }
     return [
-        {"cycle": 1, "uncache_state": 3, "ibuffer_empty": delayed_empty, **common},
-        {"cycle": 2, "uncache_state": 1, "ibuffer_empty": delayed_empty, **common},
-        {"cycle": 3, "uncache_state": 2, "is_first": is_first,
-         "ibuffer_empty": current_empty, **common},
+        {"cycle": 2, "state": 1, **prefix},
+        {"cycle": 3, "state": 2, **prefix},
     ]
 
 

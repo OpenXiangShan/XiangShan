@@ -30,6 +30,7 @@ from .ifu_bin1103 import (
     cacheable_preamble_trace,
     check_pending_d_redirect,
     check_preamble_canary,
+    PostStepObserverEnv,
     pointer_distance,
 )
 
@@ -151,11 +152,56 @@ def test_native_pending_d_redirect(env, split_recovery, variant):
     snapshots = capture_mmio_snapshots(env)
     accepted = capture_accepted_mmio_instructions(env)
     redirect_owners = []
+    gate_samples = []
+    last_ibuffer_empty = None
     parameters = proof = None
     source_owner = redirect_owner = pre_redirect = owner_capture = None
     request_before = response_before = observation_cursor = tl_a_observed_cycle = None
     preamble_pcs = preamble_cfi_pcs = older_cfi = redirect_source_owner = canary = admission = None
     status, error = "RUNTIME_ERROR", None
+
+
+    def observe_admission_gate(cycle):
+        nonlocal last_ibuffer_empty
+        if require_sig(env.dut, "Frontend_top.Frontend.inner_ifu.reset"):
+            last_ibuffer_empty = None
+            return
+        state_value = require_sig(
+            env.dut, "Frontend_top.Frontend.inner_ifu.uncacheUnit.uncacheState"
+        )
+        ibuffer_empty = require_sig(env.dut, "Frontend_top.Frontend.inner_ibuffer.io_empty")
+        if state_value in (uncache._IFU_UNCACHE_WAIT_LAST_COMMIT, uncache._IFU_UNCACHE_SEND_REQ):
+            predecessor = "Frontend_top.Frontend.inner_ifu.uncacheUnit."
+            gate = {
+                "cycle": int(cycle),
+                "state": int(state_value),
+                "is_first_mmio": require_sig(
+                    env.dut, "Frontend_top.Frontend.inner_ifu.isFirstInstr"
+                ),
+                "ibuffer_empty_current": int(ibuffer_empty),
+                "ibuffer_empty_delayed": (
+                    0 if last_ibuffer_empty is None else int(last_ibuffer_empty)
+                ),
+                "backend_empty": require_sig(
+                    env.dut, "Frontend_top.io_backend_backendEmpty"
+                ),
+                "pipeline_empty": require_sig(
+                    env.dut, predecessor + "io_pipelineEmpty"
+                ),
+                "source_owner": (
+                    require_sig(env.dut, "Frontend_top.Frontend.inner_ifu.s2_fetchBlock_0_ftqIdx_flag"),
+                    require_sig(env.dut, "Frontend_top.Frontend.inner_ifu.s2_fetchBlock_0_ftqIdx_value"),
+                ),
+                "s2_pc": require_sig(
+                    env.dut, "Frontend_top.Frontend.inner_ifu.s2_fetchBlock_0_startVAddr_addr"
+                ),
+                "s2_instr_pc": require_sig(
+                    env.dut, "Frontend_top.Frontend.inner_ifu.s2_alignedInstrPcVec_0_addr"
+                ),
+                "sample_phase": "post_step_refresh_comb",
+            }
+            gate_samples.append(gate)
+        last_ibuffer_empty = int(ibuffer_empty)
 
     def capture_redirect_owner(cycle, active_env):
         if require_sig(active_env.dut, "Frontend_top.Frontend.inner_ftq.backendRedirect_valid"):
@@ -225,8 +271,9 @@ def test_native_pending_d_redirect(env, split_recovery, variant):
             before_release=before_release,
         )
         observation_cursor = 0
+        observed_env = PostStepObserverEnv(env, observe_admission_gate)
         assert run_until(
-            env,
+            observed_env,
             lambda: _target_s2_sample(snapshots, source_pc, observation_cursor) is not None,
             max_cycles=2048,
         ), {
@@ -246,13 +293,22 @@ def test_native_pending_d_redirect(env, split_recovery, variant):
             observed_pcs=observed_pcs,
             target_sample=owner_capture,
         )
-        admission = admission_transition(snapshots, source_pc)
-
-        assert run_until(env, lambda: agent.req_count == request_before + 1, max_cycles=2048), {
+        assert run_until(observed_env, lambda: agent.req_count == request_before + 1, max_cycles=2048), {
             "reason": "target S2 was reached but MMIO TL-A did not fire",
             "canary": canary,
             "preamble_pcs": [hex(pc) for pc in preamble_pcs],
             "target_pc": hex(source_pc),
+        }
+        for _ in range(64):
+            try:
+                admission = admission_transition(gate_samples, source_pc)
+            except AssertionError:
+                observed_env.step(1)
+            else:
+                break
+        assert admission is not None, {
+            "reason": "target TL-A fired but no same-owner WaitLastCommit->SendReq gate was captured",
+            "gate_samples": gate_samples[-32:],
         }
         assert agent.request_addrs[-1] == parameters["first_beat"]
         assert snapshots[-1]["uncache_state"] == uncache._IFU_UNCACHE_WAIT_RESP
@@ -276,7 +332,7 @@ def test_native_pending_d_redirect(env, split_recovery, variant):
         response_cycle = int(agent.pending[0].ready_cycle)
         redirect_cycle = response_cycle - int(parameters["redirect_lead_cycles"])
         assert int(env.current_cycle) < redirect_cycle
-        env.step(redirect_cycle - int(env.current_cycle))
+        observed_env.step(redirect_cycle - int(env.current_cycle))
         assert snapshots[-1]["uncache_state"] == uncache._IFU_UNCACHE_WAIT_RESP
         assert snapshots[-1]["entry_state"] == uncache._INSTR_UNCACHE_REFILL_RESP
         assert snapshots[-1]["tl_d_valid"] == 0
@@ -305,11 +361,11 @@ def test_native_pending_d_redirect(env, split_recovery, variant):
             level=0,
             delay_cycles=3,
         )
-        assert run_until(env, lambda: snapshots[-1]["backend_redirect"] == 1, max_cycles=24), (
+        assert run_until(observed_env, lambda: snapshots[-1]["backend_redirect"] == 1, max_cycles=24), (
             snapshots[-24:]
         )
         assert run_until(
-            env,
+            observed_env,
             lambda: any(sample["ifu_flush"] == 1 for sample in snapshots[redirect_cursor:]),
             max_cycles=8,
         ), snapshots[-16:]
@@ -318,12 +374,12 @@ def test_native_pending_d_redirect(env, split_recovery, variant):
         assert redirect_owner == redirect_source_owner
 
         assert run_until(
-            env,
+            observed_env,
             lambda: agent.resp_count == response_before + 1,
             max_cycles=max(128, int(parameters["latency"]) + 64),
         ), {"parameters": parameters, "stats": agent.get_stats(), "snapshots": snapshots[-32:]}
         assert run_until(
-            env,
+            observed_env,
             lambda: snapshots[-1]["entry_state"] == ENTRY_INVALID,
             max_cycles=16,
         ), snapshots[-16:]
