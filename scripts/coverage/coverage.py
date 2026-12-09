@@ -42,7 +42,7 @@ if __name__ == "__main__":
             # remove the coverage results of random init variables
             reg_init = re.compile('`ifdef RANDOMIZE_REG_INIT')
             mem_init = re.compile('`ifdef RANDOMIZE_MEM_INIT')
-            coverage = re.compile('^\s*(%?\d+)\s+')
+            coverage = re.compile(r'^\s*(%?\d+)\s+')
 
 
             ifdef_match = ifdef.search(line)
