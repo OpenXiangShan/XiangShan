@@ -1963,7 +1963,7 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   val store_block_addr = get_block(io.store_block.req.bits.addr)
   io.store_block.block := io.store_block.req.valid && Cat(
     entries.map(e => e.io.req_addr.valid && get_block(e.io.req_addr.bits) === store_block_addr) ++
-    active_pipe_regs.map(preg => preg.reg_valid() && !preg.cancel && get_block(preg.req.addr) === store_block_addr)
+    parallel_pipe_regs.map(preg => preg.reg_valid() && !preg.cancel && get_block(preg.req.addr) === store_block_addr)
   ).orR
 
   val btot_evict_set_hit = entries.map(e => e.io.req_isBtoT && e.io.req_vaddr.valid && addr_to_dcache_set(e.io.req_vaddr.bits) === io.evict_set) ++
