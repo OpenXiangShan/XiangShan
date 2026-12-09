@@ -188,6 +188,12 @@ def test_native_pending_d_redirect(env, split_recovery, variant):
                 "pipeline_empty": require_sig(
                     env.dut, predecessor + "io_pipelineEmpty"
                 ),
+                "pipeline_empty_reg": require_sig(
+                    env.dut, "Frontend_top.Frontend.inner_ifu_io_pipelineEmpty_REG"
+                ),
+                "backend_accept": require_sig(
+                    env.dut, "Frontend_top.io_backend_toIBuf_decodeCanAccept"
+                ),
                 "source_owner": (
                     require_sig(env.dut, "Frontend_top.Frontend.inner_ifu.s2_fetchBlock_0_ftqIdx_flag"),
                     require_sig(env.dut, "Frontend_top.Frontend.inner_ifu.s2_fetchBlock_0_ftqIdx_value"),
@@ -299,17 +305,9 @@ def test_native_pending_d_redirect(env, split_recovery, variant):
             "preamble_pcs": [hex(pc) for pc in preamble_pcs],
             "target_pc": hex(source_pc),
         }
-        for _ in range(64):
-            try:
-                admission = admission_transition(gate_samples, source_pc)
-            except AssertionError:
-                observed_env.step(1)
-            else:
-                break
-        assert admission is not None, {
-            "reason": "target TL-A fired but no same-owner WaitLastCommit->SendReq gate was captured",
-            "gate_samples": gate_samples[-32:],
-        }
+        admission = admission_transition(
+            gate_samples, source_pc, expected_source_owner=source_owner,
+        )
         assert agent.request_addrs[-1] == parameters["first_beat"]
         assert snapshots[-1]["uncache_state"] == uncache._IFU_UNCACHE_WAIT_RESP
         assert agent.pending and agent.pending[0].addr == parameters["first_beat"]

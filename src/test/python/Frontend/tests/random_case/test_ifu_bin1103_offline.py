@@ -288,6 +288,7 @@ def _admission_samples(is_first, *, current_empty, delayed_empty, backend_empty)
         "ibuffer_empty_current": current_empty,
         "ibuffer_empty_delayed": delayed_empty,
         "pipeline_empty": int(current_empty == delayed_empty == backend_empty == 1),
+        "pipeline_empty_reg": int(current_empty == delayed_empty == backend_empty == 1),
         **common,
     }
     return [
@@ -301,7 +302,7 @@ def test_admission_records_external_empty_inputs_for_nonfirst_mmio():
 
     proof = admission_transition(
         _admission_samples(0, current_empty=1, delayed_empty=1, backend_empty=1),
-        0x3000,
+        0x3000, expected_source_owner=(0, 2),
     )
     assert proof["pipeline_empty"] == 1
     assert proof["tb_backend_empty_forced"] is True
@@ -325,7 +326,7 @@ def test_admission_rejects_nonfirst_mmio_without_all_empty_inputs(
                 0, current_empty=current_empty,
                 delayed_empty=delayed_empty, backend_empty=backend_empty,
             ),
-            0x3000,
+            0x3000, expected_source_owner=(0, 2),
         )
 
 
@@ -334,7 +335,20 @@ def test_first_mmio_does_not_require_empty_inputs_but_records_them():
 
     proof = admission_transition(
         _admission_samples(1, current_empty=0, delayed_empty=0, backend_empty=0),
-        0x3000,
+        0x3000, expected_source_owner=(0, 2),
     )
     assert proof["is_first_mmio"] == 1
     assert proof["pipeline_empty"] == 0
+
+
+def test_admission_rejects_direct_register_mismatch_and_wrong_owner():
+    from .ifu_bin1103 import admission_transition
+
+    gates = _admission_samples(0, current_empty=1, delayed_empty=1, backend_empty=1)
+    gates[0]["pipeline_empty_reg"] = 0
+    with pytest.raises(AssertionError, match="direct pipelineEmpty register"):
+        admission_transition(gates, 0x3000, expected_source_owner=(0, 2))
+
+    gates = _admission_samples(0, current_empty=1, delayed_empty=1, backend_empty=1)
+    with pytest.raises(AssertionError, match="differs from the first target S2 owner"):
+        admission_transition(gates, 0x3000, expected_source_owner=(0, 1))

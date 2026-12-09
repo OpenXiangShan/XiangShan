@@ -90,7 +90,7 @@ def check_preamble_canary(*, target_pc, preamble_cfi_pcs, fallthrough_pcs, obser
     }
 
 
-def admission_transition(gates, target_pc):
+def admission_transition(gates, target_pc, *, expected_source_owner):
     """Validate the stable gate cycle immediately before WaitLastCommit->SendReq."""
     ordered = sorted(gates, key=lambda gate: gate["cycle"])
     for previous, current in zip(ordered, ordered[1:]):
@@ -103,6 +103,9 @@ def admission_transition(gates, target_pc):
             continue
         if previous["source_owner"] != current["source_owner"]:
             continue
+        assert tuple(previous["source_owner"]) == tuple(expected_source_owner), (
+            "admission transition owner differs from the first target S2 owner"
+        )
         pcs = {
             None if previous["s2_pc"] is None else previous["s2_pc"] << 1,
             None if previous["s2_instr_pc"] is None else previous["s2_instr_pc"] << 1,
@@ -119,6 +122,9 @@ def admission_transition(gates, target_pc):
             and previous["backend_empty"] == 1
         )
         assert previous["backend_accept"] == 1, "MMIO admission lacked decode acceptance"
+        assert previous["pipeline_empty_reg"] == previous["pipeline_empty"], (
+            "direct pipelineEmpty register disagrees with uncache-unit pipelineEmpty"
+        )
         assert previous["pipeline_empty"] == expected_pipeline_empty, (
             "pipelineEmpty does not equal current/delayed IBuffer empty and backendEmpty"
         )
