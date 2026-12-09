@@ -200,6 +200,7 @@ def _snapshot(recorder, dut) -> dict[str, Optional[int]]:
     active_to_ftq_value = None
     active_to_ftq_offset = None
     active_to_foldpc = None
+    active_to_pc = None
     if enq is not None and int(enq) != 0:
         active_slot = (int(enq) & -int(enq)).bit_length() - 1
         active_to_ftq_flag = _read_ifu(
@@ -213,6 +214,10 @@ def _snapshot(recorder, dut) -> dict[str, Optional[int]]:
         )
         active_to_foldpc = _read_ifu(
             recorder, dut, f"io_toIBuffer_bits_foldpc_{active_slot}"
+        )
+        active_to_pc = _read(
+            recorder, dut, f"inner_ifu.s2_alignedInstrPcVec_{active_slot}_addr",
+            f"Frontend_top.Frontend.inner_ifu.s2_alignedInstrPcVec_{active_slot}_addr",
         )
     s2_align_shift = _read_ifu(recorder, dut, "s2_alignShiftNum")
     s2_instr_pc = (
@@ -310,6 +315,10 @@ def _snapshot(recorder, dut) -> dict[str, Optional[int]]:
             *(prefix + "s2_icacheMeta_0_itlbPbmt" for prefix in _IFU_PREFIXES),
         ),
         "uncache_state": _read_uncache(recorder, dut, "uncacheState"),
+        "pipeline_empty": _read(
+            recorder, dut, "inner_ifu.uncacheUnit.io_pipelineEmpty",
+            "Frontend_top.Frontend.inner_ifu.uncacheUnit.io_pipelineEmpty",
+        ),
         "ifu_stall": _read_uncache(recorder, dut, "io_ifuStall"),
         "to_uncache_valid": _read(
             recorder,
@@ -360,6 +369,29 @@ def _snapshot(recorder, dut) -> dict[str, Optional[int]]:
         ),
         "tl_a_addr": _read(
             recorder, dut, "auto_inner_instrUncache_client_out_a_bits_address"
+        ),
+        # BIN-1131 observes the evaluated pins, including inputs whose public
+        # XData objects can already hold a drive for the next edge.
+        "attribute_a_ready": _read(
+            recorder, dut, "Frontend_top.auto_inner_instrUncache_client_out_a_ready"
+        ),
+        "attribute_d_valid": _read(
+            recorder, dut, "Frontend_top.auto_inner_instrUncache_client_out_d_valid"
+        ),
+        "attribute_d_source": _read(
+            recorder, dut, "Frontend_top.auto_inner_instrUncache_client_out_d_bits_source"
+        ),
+        "attribute_d_data": _read(
+            recorder, dut, "Frontend_top.auto_inner_instrUncache_client_out_d_bits_data"
+        ),
+        "attribute_d_corrupt": _read(
+            recorder, dut, "Frontend_top.auto_inner_instrUncache_client_out_d_bits_corrupt"
+        ),
+        "attribute_d_denied": _read(
+            recorder, dut, "Frontend_top.auto_inner_instrUncache_client_out_d_bits_denied"
+        ),
+        "attribute_grant_valid": _read(
+            recorder, dut, "Frontend_top.Frontend.inner_instrUncache.entries_0.io_mmioGrant_valid"
         ),
         "tl_d_valid": _read(
             recorder, dut, "auto_inner_instrUncache_client_out_d_valid"
@@ -434,6 +466,11 @@ def _snapshot(recorder, dut) -> dict[str, Optional[int]]:
         "to_ftq_value": active_to_ftq_value,
         "to_ftq_offset": active_to_ftq_offset,
         "to_foldpc": active_to_foldpc,
+        "attribute_to_pc": active_to_pc,
+        "attribute_to_valid_mask": _read(
+            recorder, dut, "inner_ifu.io_toIBuffer_bits_valid",
+            "Frontend_top.Frontend.inner_ifu.io_toIBuffer_bits_valid",
+        ),
         "to_is_rvc": is_rvc_mask if is_rvc_available else None,
         "to_exception": _read_ifu(
             recorder, dut, "io_toIBuffer_bits_exceptionType_value"

@@ -1143,7 +1143,8 @@ def test_tl_user_attributes_must_match_entry_and_cover_mmio_and_nc_modes():
     assert not _hit(recorder, 38)
 
     drive_transaction(10, mode="nc", ftq_value=2, pc=0x5000)
-    assert _hit(recorder, 38)
+    # User bits and an unowned response alone establish only the attribute leaves.
+    assert not _hit(recorder, 38)
 
 
 def test_mixed_attribute_modes_require_completed_distinct_ifu_identities():

@@ -18,6 +18,11 @@ INSTR_UNCACHE_OWNER_SAMPLER_BIN_KEYS = frozenset(
 _ENTRY_IDLE = 0
 _ENTRY_REFILL_REQ = 1
 _ENTRY_REFILL_RESP = 2
+_ENTRY_SEND_RESP = 3
+_IFU_IDLE = 0
+_IFU_WAIT_LAST_COMMIT = 1
+_IFU_SEND_REQ = 2
+_IFU_WAIT_RESP = 3
 _REDIRECTED_RESEND_TIMEOUT_CYCLES = 512
 
 
@@ -39,8 +44,9 @@ def initialize_instr_uncache_owner_coverage_state(recorder) -> None:
         "non_cross_rvi_offsets": set(),
         "attribute_modes": set(),
         "accepted_request_attributes": None,
-        "attribute_transactions": [],
-        "completed_attribute_transactions": [],
+        "attribute_transaction": None,
+        "last_completed_attribute_transaction": None,
+        "attribute_sample_cycle": None,
         "wfi_retracted_a": None,
     }
 
@@ -129,6 +135,182 @@ def _entry_evidence(s: dict[str, Optional[int]]) -> dict[str, Any]:
     }
 
 
+def _advance_attribute_transaction(transaction, cycle, s):
+    """Follow one owned request through the single-entry InstrUncache."""
+    address = transaction["paddr_halfword"]
+    stage = transaction["stage"]
+    state = s["entry_state"]
+    ifu_state = s["uncache_state"]
+    if stage != "a" and s["tl_a_valid"] != 0:
+        return False
+    if stage != "d" and (s["attribute_d_valid"], s["attribute_grant_valid"]) != (0, 0):
+        return False
+    if stage != "response" and s["instr_resp_valid"] != 0:
+        return False
+    if stage == "ifu":
+        if state != _ENTRY_IDLE:
+            return False
+        if transaction["mode"] == "mmio" and "mmio_release_cycle" not in transaction:
+            wait_ready = transaction.get("wait_ready", False)
+            if not wait_ready:
+                first, empty = s["is_first"], s["pipeline_empty"]
+                if (ifu_state, s["to_uncache_valid"]) != (_IFU_WAIT_LAST_COMMIT, 0):
+                    return False
+                if first not in (0, 1) or empty not in (0, 1):
+                    return False
+                transaction["wait_ready"] = bool(first or empty)
+                if transaction["wait_ready"]:
+                    transaction.update(wait_cycle=cycle, wait_first=first, wait_pipeline_empty=empty)
+                return True
+            if ifu_state != _IFU_SEND_REQ:
+                return False
+            transaction["mmio_release_cycle"] = cycle
+        if ifu_state != _IFU_SEND_REQ:
+            return False
+        valid, ready = s["to_uncache_valid"], s["to_uncache_ready"]
+        if valid not in (0, 1) or ready not in (0, 1):
+            return False
+        if not (valid and ready):
+            return True
+        if s["to_uncache_addr"] != address:
+            return False
+        transaction.update(stage="a", entry_request_cycle=cycle)
+        return True
+
+    if stage == "delivery":
+        if (ifu_state, state) != (_IFU_IDLE, _ENTRY_IDLE):
+            return False
+        if cycle == transaction["response_cycle"] + 1:
+            return (s["resp_valid"], s["resp_data"], s["resp_exception"], s["resp_need_resend"]) == (
+                1, transaction["expected_word"], 0, 0,
+            )
+        return s["resp_valid"] == 0
+
+    if ifu_state != _IFU_WAIT_RESP or s["to_uncache_valid"] != 0:
+        return False
+    if (s["entry_req_addr"], s["entry_mem_back_type_mm"], s["entry_mem_page_type_nc"]) != (
+        address, *transaction["user"],
+    ):
+        return False
+
+    if stage == "a":
+        resend = int("low_half" in transaction)
+        if (state, s["entry_resending"]) != (_ENTRY_REFILL_REQ, resend):
+            return False
+        valid, ready = s["tl_a_valid"], s["attribute_a_ready"]
+        if valid not in (0, 1) or ready not in (0, 1):
+            return False
+        if not (valid and ready):
+            return True
+        beat_addr = ((address >> 2) + resend) << 3
+        if (s["tl_a_addr"], s["tl_a_mem_back_type_mm"], s["tl_a_mem_page_type_nc"]) != (
+            beat_addr, *transaction["user"],
+        ):
+            return False
+        transaction["beats"].append({"address": beat_addr, "a_cycle": cycle})
+        transaction["stage"] = "d"
+        return True
+
+    if stage == "d":
+        resend = int("low_half" in transaction)
+        if (state, s["entry_resending"]) != (_ENTRY_REFILL_RESP, resend):
+            return False
+        if s["attribute_d_valid"] == 0:
+            return s["attribute_grant_valid"] == 0
+        if (s["attribute_d_valid"], s["attribute_d_source"], s["attribute_grant_valid"],
+            s["attribute_d_corrupt"], s["attribute_d_denied"]) != (1, 0, 1, 0, 0):
+            return False
+        data = s["attribute_d_data"]
+        if data is None:
+            return False
+        transaction["beats"][-1].update(d_cycle=cycle, source=0)
+        if resend:
+            expected_word = transaction["low_half"] | ((data & 0xFFFF) << 16)
+        else:
+            expected_word = _selected_word(data, address)
+            if address & 3 == 3 and expected_word & 3 == 3:
+                if address & 0x7FF == 0x7FF:
+                    return False  # Cross-page recovery is a separate IFU request.
+                transaction.update(stage="a", low_half=expected_word & 0xFFFF)
+                return True
+        transaction.update(stage="response", expected_word=expected_word)
+        return True
+
+    if stage == "response":
+        if (state, s["instr_resp_valid"], s["instr_resp_data"],
+            s["instr_resp_corrupt"], s["instr_resp_denied"], s["instr_resp_need_resend"]) != (
+                _ENTRY_SEND_RESP, 1, transaction["expected_word"], 0, 0, 0,
+            ):
+            return False
+        transaction.update(stage="delivery", response_cycle=cycle)
+        return True
+    return False
+
+
+def _sample_attribute_transition(recorder, state, cycle, s, evidence):
+    last_sample = state["attribute_sample_cycle"]
+    state["attribute_sample_cycle"] = cycle
+    if last_sample is not None and cycle != last_sample + 1:
+        state["attribute_transaction"] = None
+        state["last_completed_attribute_transaction"] = None
+    active = state["attribute_transaction"]
+    if s["ifu_flush"] != 0 or s["backend_redirect"] != 0:
+        state["attribute_transaction"] = None
+        return
+
+    owner = (s["s2_ftq_flag"], s["s2_ftq_value"], s["s2_instr_pc"])
+    clean_s2 = (s["s2_valid"], s["s2_use_uncache"], s["s2_exception"]) == (1, 1, 0)
+    if s["req_valid"] == s["req_ready"] == 1:
+        attrs = (s["req_is_mmio"], s["req_pbmt"])
+        mode = {(0, 1): "nc", (1, 0): "mmio", (1, 2): "mmio"}.get(attrs)
+        state["attribute_transaction"] = None
+        clean_start = (s["uncache_state"], s["entry_state"], s["tl_a_valid"],
+                       s["attribute_d_valid"], s["attribute_grant_valid"], s["instr_resp_valid"]) == (
+            _IFU_IDLE, _ENTRY_IDLE, 0, 0, 0, 0,
+        )
+        if clean_s2 and clean_start and mode is not None and None not in (*owner, s["s2_paddr"]):
+            state["attribute_transaction"] = {
+                "owner": owner, "mode": mode, "paddr_halfword": s["s2_paddr"], "attributes": attrs,
+                "user": (int(mode == "nc"), int(mode == "nc")), "beats": [],
+                "request_cycle": cycle, "stage": "ifu",
+            }
+        else:
+            state["last_completed_attribute_transaction"] = None
+        return
+    if active is None:
+        return
+    if (
+        not clean_s2 or (active["owner"], active["paddr_halfword"]) != (owner, s["s2_paddr"])
+        or not _advance_attribute_transaction(active, cycle, s)
+    ):
+        state["attribute_transaction"] = None
+        return
+    if s["to_valid"] != 1 or s["to_ready"] != 1:
+        return
+
+    state["attribute_transaction"] = None
+    enq, valid = s["to_enq"], s["attribute_to_valid_mask"]
+    delivered = (s["to_ftq_flag"], s["to_ftq_value"], s["attribute_to_pc"])
+    if (
+        active["stage"] != "delivery" or active["response_cycle"] >= cycle
+        or enq is None or valid is None or not 0 < enq < (1 << 36) or enq.bit_count() != 1
+        or enq & valid != enq or (s["to_exception"], s["to_exception_cross_page"]) != (0, 0)
+        or delivered != owner
+        or s["to_foldpc"] != _folded_instr_pc(owner[2])
+        or s["s2_uncache_data"] != active["expected_word"]
+    ):
+        return
+    previous = state["last_completed_attribute_transaction"]
+    completed = {**active, "delivery_cycle": cycle}
+    state["last_completed_attribute_transaction"] = completed
+    if previous is not None and previous["owner"] != owner and previous["mode"] != completed["mode"]:
+        _mark(
+            recorder, 38, cycle,
+            {**evidence, "ordered_completed_transactions": [previous, completed],
+             "distinct_ifu_identities": True, "single_instruncache_transaction_per_mode": True},
+        )
+
+
 def sample_instr_uncache_owner_coverage(
     recorder,
     cycle: int,
@@ -176,18 +358,6 @@ def sample_instr_uncache_owner_coverage(
             "s2_ftq_value": s["s2_ftq_value"],
             "s2_instr_pc": s["s2_instr_pc"],
         }
-        if mode is not None:
-            state["attribute_transactions"].append(
-                {
-                    **accepted_attributes,
-                    "s2_ftq_flag": s["s2_ftq_flag"],
-                    "s2_ftq_value": s["s2_ftq_value"],
-                    "s2_instr_pc": s["s2_instr_pc"],
-                    "tl_a_addr": None,
-                    "tl_a_fire": False,
-                    "response_seen": False,
-                }
-            )
 
     stalled = state["stalled_a"]
     if (
@@ -1052,81 +1222,9 @@ def sample_instr_uncache_owner_coverage(
         if expected_mem_page_type_nc == 0 and expected_mem_back_type_mm == 0:
             state["attribute_modes"].add("mmio")
 
-    attribute_transactions = state["attribute_transactions"]
-    if tl_a_fire and not entry_resending:
-        pending_a = next(
-            (
-                transaction
-                for transaction in attribute_transactions
-                if not transaction["tl_a_fire"]
-            ),
-            None,
-        )
-        if pending_a is not None:
-            pending_a["tl_a_fire"] = True
-            pending_a["tl_a_addr"] = s["tl_a_addr"]
-    if s["instr_resp_valid"] == 1:
-        pending_response = next(
-            (
-                transaction
-                for transaction in attribute_transactions
-                if transaction["tl_a_fire"] and not transaction["response_seen"]
-            ),
-            None,
-        )
-        if pending_response is not None:
-            pending_response["response_seen"] = True
-    if s["to_valid"] == 1 and s["to_ready"] == 1 and single_delivery:
-        completed = next(
-            (
-                transaction
-                for transaction in attribute_transactions
-                if transaction["response_seen"]
-                and None
-                not in (
-                    transaction["s2_ftq_flag"],
-                    transaction["s2_ftq_value"],
-                    transaction["s2_instr_pc"],
-                    s["to_ftq_flag"],
-                    s["to_ftq_value"],
-                    s["to_foldpc"],
-                )
-                and transaction["s2_ftq_flag"] == s["to_ftq_flag"]
-                and transaction["s2_ftq_value"] == s["to_ftq_value"]
-                and _folded_instr_pc(transaction["s2_instr_pc"])
-                == s["to_foldpc"]
-                and s["to_exception"] in {0, None}
-            ),
-            None,
-        )
-        if completed is not None:
-            completed_record = dict(completed)
-            completed_record["to_ftq_flag"] = s["to_ftq_flag"]
-            completed_record["to_ftq_value"] = s["to_ftq_value"]
-            completed_record["to_foldpc"] = s["to_foldpc"]
-            state["completed_attribute_transactions"].append(completed_record)
-            attribute_transactions.remove(completed)
-            recent = state["completed_attribute_transactions"][-2:]
-            if (
-                len(recent) == 2
-                and recent[0]["mode"] != recent[1]["mode"]
-                and {transaction["mode"] for transaction in recent}
-                == {"mmio", "nc"}
-            ):
-                _mark(
-                    recorder,
-                    38,
-                    cycle,
-                    {
-                        **evidence,
-                        "ordered_completed_transactions": recent,
-                        "distinct_ifu_identities": True,
-                        "single_instruncache_transaction_per_mode": True,
-                    },
-                )
+    _sample_attribute_transition(recorder, state, cycle, s, evidence)
 
     if s["backend_redirect"] == 1 or s["ifu_flush"] == 1:
-        state["attribute_transactions"].clear()
         state["first_page_tl_fault_pending"] = None
     if s["ifu_flush"] == 1:
         state["active_instruncache_request"] = None
