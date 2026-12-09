@@ -575,6 +575,7 @@ class UncacheImp(outer: Uncache)extends LazyModuleImp(outer)
     )
     // response
     forward.s2Resp.bits.matchInvalid := f1_tagMismatchVec(i) // paddr / vaddr cam result does not match
+    forward.s2Resp.bits.cancelDCacheMiss := false.B
     for (j <- 0 until VDataBytes) {
       forward.s2Resp.bits.forwardData(j) := f1_fwdData(j)
       forward.s2Resp.bits.forwardMask(j) := false.B

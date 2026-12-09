@@ -1026,6 +1026,18 @@ class Sbuffer(implicit p: Parameters)
     val selectedValidMaskFast = Mux1H(line_offset_mask, Mux1H(valid_tag_matches, mask).asTypeOf(Vec(CacheLineVWords, Vec(VDataBytes, Bool()))))
 
     s2Resp.matchInvalid := tag_mismatch // paddr / vaddr cam result does not match
+
+    if (EnableStreamStore) {
+      // Only full lines become STREAM-owned. Capture the entry ID with the forwarding data.
+      val s1StreamEntryOH = VecInit(widthMap(w =>
+        inflight_tag_matches(w) && stateVec(w).stream.get.owned
+      )).asUInt
+      val s2StreamEntryOH = RegEnable(s1StreamEntryOH, 0.U(StoreBufferSize.W), s1ReqValid)
+      s2Resp.cancelDCacheMiss := s2RespValid && !tag_mismatch && s2StreamEntryOH.orR
+    } else {
+      s2Resp.cancelDCacheMiss := false.B
+    }
+
     for (j <- 0 until VDataBytes) {
       s2Resp.forwardMask(j) := false.B
       s2Resp.forwardData(j) := DontCare

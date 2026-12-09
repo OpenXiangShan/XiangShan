@@ -112,6 +112,7 @@ object Bundles {
     val forwardMask = Vec((VLEN/8), Bool())
     val forwardData = Vec((VLEN/8), UInt(8.W))
     val matchInvalid = Bool()
+    val cancelDCacheMiss = Bool()
   }
 
   class SQForwardRespS1(implicit p: Parameters) extends XSBundle {
