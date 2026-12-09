@@ -8,9 +8,13 @@ package xiangshan.mem.prefetch
 
 import chisel3._
 import chisel3.util._
-import org.chipsalliance.cde.config.Parameters
+import org.chipsalliance.cde.config.{Field, Parameters}
 import utility.XORFold
 import utility.XSPerfAccumulate
+
+sealed trait StreamHistoryPolicy
+case object StreamSingle64 extends StreamHistoryPolicy
+case object StreamHistoryKey extends Field[Option[StreamHistoryPolicy]](Some(StreamSingle64))
 
 class SingleHistorySource(vaBits: Int) extends Bundle {
   val pc     = UInt(vaBits.W)
