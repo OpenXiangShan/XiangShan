@@ -3,7 +3,12 @@ from __future__ import annotations
 
 import pytest
 
-from .ifu_bin1103 import RuntimeSignalPicker, RUNTIME_OBSERVER_PATHS
+from .ifu_bin1103 import (
+    RuntimeSignalPicker,
+    RUNTIME_OBSERVER_PATHS,
+    SYNCHRONIZED_RESET_PATH,
+    capture_runtime_probe_after_synchronized_reset,
+)
 
 
 class InertPin:
@@ -70,3 +75,43 @@ def test_unreadable_pin_is_not_defaulted():
     picker = RuntimeSignalPicker(InertDut(signals)).preload()
     with pytest.raises(AssertionError, match="unreadable_runtime_observer_signal"):
         picker.read("Frontend_top.Frontend._resetGen_o_reset")
+
+
+def test_probe_waits_for_synchronized_reset_deassert_and_records_cycle():
+    signals = observer_inventory()
+    reset = signals[SYNCHRONIZED_RESET_PATH]
+    reset.value = 1
+    state = {"cycle": 0}
+
+    def step():
+        state["cycle"] += 1
+        if state["cycle"] >= 3:
+            reset.value = 0
+
+    picker = RuntimeSignalPicker(InertDut(signals)).preload()
+    capture = capture_runtime_probe_after_synchronized_reset(
+        picker,
+        current_cycle=lambda: state["cycle"],
+        step=step,
+        refresh=lambda: None,
+        max_wait_cycles=8,
+    )
+    assert capture["reset_deassert_cycle"] == 3
+    assert capture["sample_cycle"] == 3
+    assert capture["reset_wait_cycles"] == 3
+    assert capture["samples"][SYNCHRONIZED_RESET_PATH] == 0
+
+
+def test_probe_reset_wait_is_bounded():
+    signals = observer_inventory()
+    signals[SYNCHRONIZED_RESET_PATH].value = 1
+    picker = RuntimeSignalPicker(InertDut(signals)).preload()
+    state = {"cycle": 7}
+    with pytest.raises(AssertionError, match="synchronized reset did not deassert"):
+        capture_runtime_probe_after_synchronized_reset(
+            picker,
+            current_cycle=lambda: state["cycle"],
+            step=lambda: state.__setitem__("cycle", state["cycle"] + 1),
+            refresh=lambda: None,
+            max_wait_cycles=2,
+        )

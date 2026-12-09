@@ -117,6 +117,7 @@ RUNTIME_SIGNAL_ALIASES = {
     ),
 }
 RUNTIME_OBSERVER_PATHS = tuple(RUNTIME_SIGNAL_ALIASES)
+SYNCHRONIZED_RESET_PATH = "Frontend_top.Frontend._resetGen_o_reset"
 
 
 class RuntimeSignalPicker:
@@ -169,6 +170,38 @@ class RuntimeSignalPicker:
         if value is None:
             raise AssertionError({"unreadable_runtime_observer_signal": name})
         return int(value)
+
+def capture_runtime_probe_after_synchronized_reset(
+    picker,
+    *,
+    current_cycle,
+    step,
+    refresh,
+    max_wait_cycles=64,
+):
+    """Wait boundedly for synchronized reset deassert, then capture one sample."""
+    start_cycle = int(current_cycle())
+    for waited in range(int(max_wait_cycles) + 1):
+        refresh()
+        reset = picker.read(SYNCHRONIZED_RESET_PATH)
+        if reset == 0:
+            sample_cycle = int(current_cycle())
+            return {
+                "sample_cycle": sample_cycle,
+                "reset_deassert_cycle": sample_cycle,
+                "reset_wait_cycles": sample_cycle - start_cycle,
+                "sample_phase": "post_step_refresh_comb_after_synchronized_reset_deassert",
+                "samples": {name: picker.read(name) for name in RUNTIME_OBSERVER_PATHS},
+            }
+        if waited < int(max_wait_cycles):
+            step()
+    raise AssertionError({
+        "reason": "synchronized reset did not deassert within bound",
+        "start_cycle": start_cycle,
+        "max_wait_cycles": int(max_wait_cycles),
+        "reset_path": SYNCHRONIZED_RESET_PATH,
+    })
+
 
 def check_preamble_canary(*, target_pc, preamble_cfi_pcs, fallthrough_pcs, observed_pcs, target_sample):
     """Require both real cacheable CFIs to reach the target S2 without fallthrough."""

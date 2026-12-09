@@ -1,4 +1,4 @@
-"""One-cycle DUT probe for every BIN-1103 runtime observer path."""
+"""Bounded-reset DUT probe for every BIN-1103 runtime observer path."""
 from __future__ import annotations
 
 from dataclasses import asdict, is_dataclass
@@ -10,7 +10,12 @@ import pytest
 
 from env.runtime.fixtures import env, frontend_init_config
 
-from .ifu_bin1103 import RuntimeSignalPicker, RUNTIME_OBSERVER_PATHS
+from .ifu_bin1103 import (
+    RuntimeSignalPicker,
+    RUNTIME_OBSERVER_PATHS,
+    SYNCHRONIZED_RESET_PATH,
+    capture_runtime_probe_after_synchronized_reset,
+)
 
 
 def _json_default(value):
@@ -36,6 +41,7 @@ def test_native_runtime_observer_probe(env):
     status = "RUNTIME_ERROR"
     error = None
     samples = {}
+    capture = {}
     try:
         picker = RuntimeSignalPicker(env.dut).preload()
         env.initialize(
@@ -43,18 +49,17 @@ def test_native_runtime_observer_probe(env):
             bare_mode=True,
             reset_cycles=4,
         )
-        env.step(1)
-        env.dut.RefreshComb()
-        samples = {name: picker.read(name) for name in RUNTIME_OBSERVER_PATHS}
-        assert samples["Frontend_top.Frontend._resetGen_o_reset"] in (0, 1)
+        capture = capture_runtime_probe_after_synchronized_reset(
+            picker,
+            current_cycle=lambda: env.current_cycle,
+            step=lambda: env.step(1),
+            refresh=lambda: env.dut.RefreshComb(),
+            max_wait_cycles=64,
+        )
+        samples = capture["samples"]
+        assert samples[SYNCHRONIZED_RESET_PATH] == 0
         assert len(samples) == len(RUNTIME_OBSERVER_PATHS) == 16
         status = "PASS"
-        return {
-            "status": status,
-            "cycle": int(env.current_cycle),
-            "sample_count": len(samples),
-            "samples": samples,
-        }
     except Exception as exc:
         error = f"{type(exc).__name__}: {exc}"
         raise
@@ -66,6 +71,10 @@ def test_native_runtime_observer_probe(env):
                 "status": status,
                 "error": error,
                 "sample_count": len(samples),
+                "sample_cycle": capture.get("sample_cycle"),
+                "reset_deassert_cycle": capture.get("reset_deassert_cycle"),
+                "reset_wait_cycles": capture.get("reset_wait_cycles"),
+                "sample_phase": capture.get("sample_phase"),
                 "samples": samples,
                 "canonical_hit_contribution": 0,
             },
