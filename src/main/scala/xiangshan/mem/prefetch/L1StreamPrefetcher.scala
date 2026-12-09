@@ -51,8 +51,8 @@ trait HasStreamPrefetchHelper extends HasL1PrefetchHelper {
 
   val HISTORY_SETS = 16
   val HISTORY_WAYS = 4
-  val HISTORY_TAG_BITS = 14
-  val HISTORY_REGION_BITS = 15
+  val HISTORY_TAG_BITS = 9
+  val HISTORY_REGION_BITS = 12
   val HISTORY_LEN_BITS = 10
 
   val ENABLE_DECR_MODE = true
@@ -75,38 +75,59 @@ class StreamHistoryCandidate(implicit p: Parameters) extends StreamHistorySource
   val target_regions = Vec(2, UInt(HISTORY_REGION_BITS.W))
 }
 
+// The four ways in a set share one pending shrink. A zero count means the record is free.
+class StreamHistoryPending(implicit p: Parameters) extends XSBundle {
+  val way = UInt(2.W)
+  val count = UInt(2.W)
+  val length = UInt(8.W)
+
+  def clear_for(owner: UInt): Unit = {
+    when(way === owner) {
+      count := 0.U
+    }
+  }
+}
+
 class StreamHistoryEntry(implicit p: Parameters) extends XSBundle with HasStreamPrefetchHelper {
-  val valid = Bool()
   val tag = UInt(HISTORY_TAG_BITS.W)
-  val pred_len = UInt(HISTORY_LEN_BITS.W)
-  val shrink_len = UInt(HISTORY_LEN_BITS.W)
-  val confident = Bool()
-  val shrink_cnt = UInt(2.W)
-  val overrun_cnt = UInt(2.W)
-  val seg_clean = Bool() // An open segment observed from its start.
-  val decr_mode = Bool() // Direction locks on the first advance.
   val head_region = UInt(HISTORY_REGION_BITS.W)
   val cur_span = UInt(HISTORY_LEN_BITS.W) // 0 closed, 1 direction unknown, all ones unbounded
+  val pred_len = UInt(HISTORY_LEN_BITS.W)
+  val decr_mode = Bool() // Direction locks on the first advance.
+  // 0 invalid, 1 partial first segment, 2 learning, 3 confident.
+  // 4/5 and 6/7 encode paused/confident after one and two overruns, respectively.
+  val state = UInt(3.W)
 
-  // A complete segment resumes gating. Only a live advance can overrun the prediction.
-  private def learn_length(): Unit = {
-    confident := true.B
-    shrink_cnt := 0.U
+  def valid: Bool = state.orR
+  def partial: Bool = state === 1.U
+  def confident: Bool = state(0) && !partial
+  private def has_overrun: Bool = state(2)
+  private def two_overruns: Bool = state(2, 1).andR
+  private def after_overrun: UInt = Mux(has_overrun, 6.U(3.W), 4.U(3.W))
+
+  private def learn_length(way: UInt, pending: StreamHistoryPending): Unit = {
+    state := state | 1.U // A complete segment resumes gating.
+    pending.clear_for(way)
     when(cur_span >= pred_len) {
       pred_len := cur_span
-    }.elsewhen(overrun_cnt =/= 2.U || cur_span >= 64.U) {
-      val agrees = shrink_cnt.orR && cur_span <= (shrink_len +& 1.U) && shrink_len <= (cur_span +& 1.U)
-      val bound = Mux(agrees && shrink_len > cur_span, shrink_len, cur_span)
-      shrink_len := bound
-      when(agrees && shrink_cnt === Mux(overrun_cnt.orR, 3.U, 1.U)) {
+    }.elsewhen(!(two_overruns && cur_span < 64.U)) {
+      val code = cur_span(pending.length.getWidth - 1, 0)
+      // The low eight bits wrap at 255. Reconstruct the confirmed length from the full current span.
+      val previous_longer = pending.length === (code + 1.U)
+      val near_previous = pending.length === code || previous_longer || pending.length === (code - 1.U)
+      val agrees = pending.count.orR && pending.way === way && near_previous
+      val bound = Mux(agrees && previous_longer, cur_span + 1.U, cur_span)
+      when(agrees && pending.count === Mux(has_overrun, 3.U, 1.U)) {
         pred_len := bound
       }.otherwise {
-        shrink_cnt := Mux(agrees, shrink_cnt + 1.U, 1.U)
+        pending.way := way
+        pending.length := bound(pending.length.getWidth - 1, 0)
+        pending.count := Mux(agrees, pending.count + 1.U, 1.U)
       }
     }
   }
 
-  def update(region_tag: UInt): Unit = {
+  def update(region_tag: UInt, way: UInt, pending: StreamHistoryPending): Unit = {
     val gap = (region_tag - head_region).asSInt
     val next_decr_mode = Mux(cur_span === 1.U, gap < 0.S, decr_mode)
     val step = Mux(next_decr_mode, -gap, gap)
@@ -114,26 +135,25 @@ class StreamHistoryEntry(implicit p: Parameters) extends XSBundle with HasStream
     val inside = forward || gap === 0.S || (cur_span >= 3.U && step === -1.S)
 
     when(!cur_span.orR || !inside) {
-      when(seg_clean && cur_span >= 2.U) {
-        learn_length()
+      when(!partial && cur_span >= 2.U) {
+        learn_length(way, pending)
       }
       head_region := region_tag
       cur_span := 1.U
       decr_mode := false.B
-      seg_clean := true.B
+      when(partial) {
+        state := 2.U
+      }
     }.elsewhen(forward) {
       val span_sum = cur_span +& Mux(step === 2.S, 2.U, 1.U)
       val span_next = Mux(span_sum(HISTORY_LEN_BITS), ~0.U(HISTORY_LEN_BITS.W), span_sum(HISTORY_LEN_BITS - 1, 0))
       head_region := region_tag
       cur_span := span_next
       decr_mode := next_decr_mode
-
-      // An overrun suspends gating until the segment closes.
       when(confident && span_next > (pred_len +& 1.U)) {
-        confident := false.B
-        overrun_cnt := Mux(overrun_cnt.orR, 2.U, 1.U)
-        shrink_cnt := 0.U
+        state := after_overrun
         pred_len := span_next
+        pending.clear_for(way)
       }.elsewhen(span_next.andR || (!confident && pred_len.orR && span_next > pred_len)) {
         pred_len := span_next
       }
@@ -150,6 +170,7 @@ class StreamHistory(implicit p: Parameters) extends XSModule with HasStreamPrefe
   })
 
   val table = RegInit(0.U.asTypeOf(Vec(HISTORY_SETS, Vec(HISTORY_WAYS, new StreamHistoryEntry))))
+  val pending = RegInit(0.U.asTypeOf(Vec(HISTORY_SETS, new StreamHistoryPending)))
   val replacement = Seq.fill(HISTORY_SETS) { ReplacementPolicy.fromString("plru", HISTORY_WAYS) }
 
   def get_pc_set(pc: UInt): UInt = ((pc >> 1) ^ (pc >> 5) ^ (pc >> 16))(log2Ceil(HISTORY_SETS) - 1, 0)
@@ -195,12 +216,16 @@ class StreamHistory(implicit p: Parameters) extends XSModule with HasStreamPrefe
     plru.access(Seq(s0_touch, s2_touch))
   }
 
+  // An S0 confirmation takes priority over clearing the S2 victim's pending record.
+  when(s2_alloc) {
+    pending(s2_set).clear_for(s2_alloc_way)
+  }
   when(s0_update) {
-    table(s0_set)(s0_way).update(s0_train.region_tag)
+    table(s0_set)(s0_way).update(s0_train.region_tag, s0_way, pending(s0_set))
   }
   when(s2_alloc) {
     val entry = WireDefault(0.U.asTypeOf(new StreamHistoryEntry))
-    entry.valid := true.B
+    entry.state := 1.U
     entry.tag := s2_tag
     entry.head_region := s2_candidate.region_tag
     entry.cur_span := 1.U // The first segment may already be in progress.
@@ -209,7 +234,9 @@ class StreamHistory(implicit p: Parameters) extends XSModule with HasStreamPrefe
   when(io.flush) {
     for (ways <- table; entry <- ways) {
       entry.cur_span := 0.U
-      entry.seg_clean := false.B
+      when(entry.partial) {
+        entry.state := 2.U
+      }
     }
   }
 
@@ -217,7 +244,7 @@ class StreamHistory(implicit p: Parameters) extends XSModule with HasStreamPrefe
   val s2_entry = s2_ways(OHToUInt(s2_hit_vec))
   val s2_offset = s2_entry.cur_span - 1.U
   val s2_start_region = Mux(s2_entry.decr_mode, s2_entry.head_region + s2_offset, s2_entry.head_region - s2_offset)
-  val s2_has_bound = !io.flush && s2_hit_vec.orR && s2_entry.seg_clean && s2_entry.confident &&
+  val s2_has_bound = !io.flush && s2_hit_vec.orR && s2_entry.cur_span.orR && s2_entry.confident &&
     !s2_entry.pred_len.andR
   // A negative region distance wraps above the largest representable prediction.
   for ((target, allow) <- s2_candidate.target_regions.zip(io.s2_allow)) {
