@@ -2173,7 +2173,6 @@ class NewLoadUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSMo
   s2.io.staNukeQueryReq := io.staNukeQueryReq
   io.rarNukeQuery.s1Reserve := s1.io.rarReserve
   io.rarNukeQuery.req <> s2.io.rarNukeQueryReq
-  io.rarNukeQuery.mayLateRevoke := s1.io_pipeOut.get.bits.unalignHead.get
   io.rawNukeQuery.req <> s2.io.rawNukeQueryReq
   io.prefetchTrainHintS2 := s2.io.prefetchTrain.valid
   io.prefetchTrain.valid := GatedValidRegNext(s2.io.prefetchTrain.valid)
