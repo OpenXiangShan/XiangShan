@@ -3,7 +3,6 @@ package xiangshan.mem.prefetch
 import org.chipsalliance.cde.config.Parameters
 import chisel3._
 import chisel3.util._
-import freechips.rocketchip.util.SetAssocLRU
 import utils._
 import utility._
 import xiangshan._
@@ -151,7 +150,7 @@ class StreamHistory(implicit p: Parameters) extends XSModule with HasStreamPrefe
   })
 
   val table = RegInit(0.U.asTypeOf(Vec(HISTORY_SETS, Vec(HISTORY_WAYS, new StreamHistoryEntry))))
-  val replacement = new SetAssocLRU(HISTORY_SETS, HISTORY_WAYS, "plru")
+  val replacement = Seq.fill(HISTORY_SETS) { ReplacementPolicy.fromString("plru", HISTORY_WAYS) }
 
   def get_pc_set(pc: UInt): UInt = ((pc >> 1) ^ (pc >> 5) ^ (pc >> 16))(log2Ceil(HISTORY_SETS) - 1, 0)
   def get_pc_tag(pc: UInt): UInt = XORFold(pc(VAddrBits - 1, 5), HISTORY_TAG_BITS)
@@ -165,6 +164,7 @@ class StreamHistory(implicit p: Parameters) extends XSModule with HasStreamPrefe
   val s0_hit_vec = get_hit_vec(table(s0_set), get_pc_tag(s0_train.pc))
   val s0_way = OHToUInt(s0_hit_vec)
   val s0_update = io.s0_train.valid && s0_hit_vec.orR && !io.flush
+  val s0_touches = (0 until HISTORY_SETS).map(i => Pipe(s0_update && s0_set === i.U, s0_way, 0))
 
   // s2: allocate only when this PC generates a native stream candidate
   val s2_candidate = io.s2_candidate.bits
@@ -173,13 +173,18 @@ class StreamHistory(implicit p: Parameters) extends XSModule with HasStreamPrefe
   val s2_ways = table(s2_set)
   val s2_hit_vec = get_hit_vec(s2_ways, s2_tag)
   val s2_alloc = io.s2_candidate.valid && !s2_hit_vec.orR && !io.flush
-  // way(set) reads the registered tree. Forward an S0 hit before choosing a same-set victim.
-  val s0_plru_next = replacement.logic.get_next_state(replacement.state_vec(s0_set), s0_way)
-  val s2_victim_way = Mux(s0_update && s0_set === s2_set,
-    replacement.logic.get_replace_way(s0_plru_next), replacement.way(s2_set))
+  // Each set sees its S0 touch before S2 chooses a victim.
+  val s2_set_match = (0 until HISTORY_SETS).map(i => s2_set === i.U)
+  val s2_victim_way = Mux1H(s2_set_match, replacement.zip(s0_touches).map { case (r, touch) =>
+    val after_s0 = r.get_next_state(r.state_read(r.nBits - 1, 0), Seq(touch))
+    r.get_replace_way(after_s0)
+  })
   val s2_free_vec = VecInit(s2_ways.map(e => !e.valid)).asUInt
   val s2_alloc_way = Mux(s2_free_vec.orR, PriorityEncoder(s2_free_vec), s2_victim_way)
-  replacement.access(Seq(s0_set, s2_set), Seq(Pipe(s0_update, s0_way, 0), Pipe(s2_alloc, s2_alloc_way, 0)))
+  for ((r, i) <- replacement.zipWithIndex) {
+    val s2_touch = Pipe(s2_alloc && s2_set_match(i), s2_alloc_way, 0)
+    r.access(Seq(s0_touches(i), s2_touch))
+  }
 
   when(s0_update) {
     table(s0_set)(s0_way).update(s0_train.region_tag)
