@@ -68,10 +68,8 @@ def check_pending_d_redirect(
     d_samples = [sample for sample in after_redirect if sample["tl_d_valid"] == 1]
     assert len(d_samples) == 1, "expected one naturally returned old D after redirect"
     old_d = d_samples[0]
-    assert old_d["uncache_state"] == IFU_INVALID, "IFU accepted old D instead of staying idle"
     assert old_d["entry_state"] == ENTRY_REFILL_RESP, "old D did not target the pending entry"
     assert not old_d["finish"], "redirected old D raised IFU uncacheFinish"
-    assert not old_d["to_valid"], "redirected old D drove IBuffer valid"
 
     invalid_pointer_matches = 0
     for sample in after_redirect:
@@ -89,9 +87,11 @@ def check_pending_d_redirect(
         assert not (old_owner_on_port and sample["to_valid"]), (
             "old FTQ owner had a valid IBuffer delivery offer"
         )
-        assert not (sample["instr_resp_valid"] == 1 and sample["uncache_state"] == IFU_WAIT_RESP), (
-            "old InstrUncache response was consumed by a live IFU WAIT_RESP owner"
-        )
+        assert not (
+            sample["instr_resp_valid"] == 1
+            and sample["uncache_state"] == IFU_WAIT_RESP
+            and sample["entry_req_addr"] == pre_redirect["entry_req_addr"]
+        ), "old InstrUncache response was consumed by a live IFU WAIT_RESP owner"
 
     assert any(
         sample["cycle"] > old_d["cycle"] and sample["entry_state"] == ENTRY_INVALID

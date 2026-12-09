@@ -8,8 +8,11 @@ from pathlib import Path
 
 import pytest
 
+from env.core.transactions import ProgramImage
+from env.model.backend_state import PATH_STATE_CORRECT
 from env.runtime.fixtures import env, frontend_init_config
-from env.support import record_scenario, require_sig, scenario_rng
+from env.sequences import LoadProgramSequence
+from env.support import PmpPmaConfig, record_scenario, require_sig, scenario_rng
 from tests.py.mmio.support import (
     capture_accepted_mmio_instructions,
     capture_mmio_snapshots,
@@ -18,8 +21,9 @@ from tests.py.mmio.support import (
 )
 from tests.py.support import uncache_scenarios as uncache
 from tests.py.support.dut_support import run_until
+from tests.py.support.instructions import encode_jal_x0
 
-from .ifu_bin1103 import ENTRY_INVALID, check_pending_d_redirect
+from .ifu_bin1103 import ENTRY_INVALID, check_pending_d_redirect, pointer_distance
 
 
 SCENARIO_KEY = "zhaoxinran/mmio/handoff/pending-response-redirect-stream"
@@ -62,6 +66,74 @@ def _owner_capture(samples, source_pc):
     return candidates[-1]
 
 
+def _load_cacheable_preamble(env, target_pc):
+    """Install two nearby cacheable JALs whose owners precede the MMIO target."""
+    target_page = int(target_pc) & ~0xFFF
+    occupied = [(int(lo), int(hi)) for lo, hi in env.memory.mmio_ranges]
+    page0 = None
+    for delta in range(0x10000, 0x1FFF, -0x2000):
+        candidate = target_page - delta
+        if candidate < uncache._MMIO_BASE:
+            continue
+        if any(candidate < hi and candidate + 0x2000 > lo for lo, hi in occupied):
+            continue
+        page0 = candidate
+        break
+    assert page0 is not None, "no idle cacheable preamble window near MMIO target"
+    page1 = page0 + 0x1000
+    cnop = int(uncache._CNOP).to_bytes(2, "little")
+    for pc, next_pc in ((page0, page1), (page1, target_pc)):
+        payload = bytearray(cnop * (0x1000 // 2))
+        payload[:4] = int(encode_jal_x0(next_pc - pc)).to_bytes(4, "little")
+        LoadProgramSequence(
+            image=ProgramImage(payload=bytes(payload), base_addr=pc),
+            step_cycles=0,
+        ).run(env)
+    return page0, page1
+
+
+def _configure_preamble_attributes(env, *, preamble_pc, mmio_pc):
+    exec_config = PmpPmaConfig(match="napot", read=True, write=True, execute=True)
+    cacheable = PmpPmaConfig(
+        match="napot", read=True, write=True, execute=True,
+        cacheable=True, atomic=True,
+    )
+    mmio = PmpPmaConfig(match="napot", read=True, write=True, execute=True)
+    env.write_pmp_entry(0, exec_config, preamble_pc, size=0x2000, settle_cycles=4)
+    env.write_pmp_entry(1, exec_config, mmio_pc & ~0xFFF, size=0x1000, settle_cycles=4)
+    env.write_pma_entry(0, cacheable, preamble_pc, size=0x2000, settle_cycles=4)
+    env.write_pma_entry(1, mmio, mmio_pc & ~0xFFF, size=0x1000, settle_cycles=4)
+
+
+def _older_preamble_cfi(env, *, target_owner, preamble_pcs, observations):
+    candidates = [
+        entry for entry in env.backend_model._cfvec_queue
+        if int(entry.pc) in preamble_pcs
+        and bool(entry.is_cfi)
+        and entry.path_state == PATH_STATE_CORRECT
+        and 1 <= pointer_distance((entry.ftq_flag, entry.ftq_value), target_owner) < 64
+        and any(int(item.pc) == int(entry.pc) for item in observations)
+    ]
+    assert candidates, {
+        "reason": "no delivered cacheable preamble CFI is older than the pending MMIO owner",
+        "target_owner": target_owner,
+        "preamble_pcs": sorted(hex(pc) for pc in preamble_pcs),
+        "cfvec": [
+            {
+                "pc": hex(int(entry.pc)),
+                "owner": [int(entry.ftq_flag), int(entry.ftq_value)],
+                "is_cfi": bool(entry.is_cfi),
+                "path_state": entry.path_state,
+            }
+            for entry in env.backend_model._cfvec_queue
+        ],
+    }
+    return min(
+        candidates,
+        key=lambda entry: pointer_distance((entry.ftq_flag, entry.ftq_value), target_owner),
+    )
+
+
 @pytest.mark.funcov_bins("BIN-1103")
 @pytest.mark.skipif(
     os.getenv("TB_ENABLE_DUT_TESTS") != "1" or os.getenv("TB_IFU_BIN1103") != "1",
@@ -75,6 +147,7 @@ def test_native_pending_d_redirect(env, split_recovery, variant):
     parameters = proof = None
     source_owner = redirect_owner = pre_redirect = owner_capture = None
     request_before = response_before = observation_cursor = tl_a_observed_cycle = None
+    preamble_pc = older_cfi = redirect_source_owner = None
     status, error = "RUNTIME_ERROR", None
 
     def capture_redirect_owner(cycle, active_env):
@@ -118,15 +191,24 @@ def test_native_pending_d_redirect(env, split_recovery, variant):
 
         agent = env.uncache_agent
         source_pc = parameters["source_pc"]
+        preamble_pc, _ = _load_cacheable_preamble(env, source_pc)
         assert agent.req_count == agent.resp_count and not agent.pending
         agent.set_a_ready(0)
         agent.configure(latency=parameters["latency"])
-        uncache._initialize_mmio_fetch(env, reset_vector=source_pc)
+        env.icache_agent.configure(hit_latency=8, miss_latency=8, miss_rate=0.0, seed=17)
+        env.backend_model.commit_min_delay = 4096
+        env.backend_model.commit_max_delay = 4096
+        env.backend_model.set_can_accept(1)
+        env.initialize(reset_vector=preamble_pc, bare_mode=True, reset_cycles=20)
+        _configure_preamble_attributes(env, preamble_pc=preamble_pc, mmio_pc=source_pc)
+        env.monitor.clear()
+        env.monitor.set_expected_pc(preamble_pc)
+        uncache._force_redirect_to(env, preamble_pc)
         request_before = agent.req_count
         response_before = agent.resp_count
         observation_cursor = len(env.monitor.observations)
         agent.set_a_ready(None)
-        assert run_until(env, lambda: agent.req_count == request_before + 1, max_cycles=8000)
+        assert run_until(env, lambda: agent.req_count == request_before + 1, max_cycles=12000)
         assert agent.request_addrs[-1] == parameters["first_beat"]
         assert snapshots[-1]["uncache_state"] == uncache._IFU_UNCACHE_WAIT_RESP
         assert agent.pending and agent.pending[0].addr == parameters["first_beat"]
@@ -157,12 +239,30 @@ def test_native_pending_d_redirect(env, split_recovery, variant):
         pre_redirect = dict(snapshots[-1])
         owner_capture = dict(_owner_capture(snapshots, source_pc))
         source_owner = (owner_capture["s2_ftq_flag"], owner_capture["s2_ftq_value"])
+        older_cfi = _older_preamble_cfi(
+            env,
+            target_owner=source_owner,
+            preamble_pcs=(preamble_pc, preamble_pc + 0x1000),
+            observations=env.monitor.observations[observation_cursor:],
+        )
+        redirect_source_owner = (older_cfi.ftq_flag, older_cfi.ftq_value)
 
         agent.set_a_ready(0)
+        redirect_owners.clear()
         redirect_cursor = len(snapshots)
-        uncache._force_redirect_to(env, parameters["recovery"][0][0])
-        assert run_until(env, lambda: snapshots[-1]["backend_redirect"] == 1, max_cycles=16), (
-            snapshots[-16:]
+        env.backend_model.inject_redirect_from_cfvec(
+            source_pc=int(older_cfi.pc),
+            source_ftq_flag=int(older_cfi.ftq_flag),
+            source_ftq_value=int(older_cfi.ftq_value),
+            source_ftq_offset=int(older_cfi.ftq_offset),
+            target_pc=parameters["recovery"][0][0],
+            reason="bin1103_older_cacheable_preamble",
+            taken=1,
+            level=0,
+            delay_cycles=3,
+        )
+        assert run_until(env, lambda: snapshots[-1]["backend_redirect"] == 1, max_cycles=24), (
+            snapshots[-24:]
         )
         assert run_until(
             env,
@@ -171,6 +271,7 @@ def test_native_pending_d_redirect(env, split_recovery, variant):
         ), snapshots[-16:]
         assert len(redirect_owners) == 1, redirect_owners
         redirect_owner = tuple(redirect_owners[0]["owner"])
+        assert redirect_owner == redirect_source_owner
 
         assert run_until(
             env,
@@ -182,9 +283,11 @@ def test_native_pending_d_redirect(env, split_recovery, variant):
             lambda: snapshots[-1]["entry_state"] == ENTRY_INVALID,
             max_cycles=16,
         ), snapshots[-16:]
-        assert snapshots[-1]["uncache_state"] == uncache._IFU_UNCACHE_INVALID
         assert not snapshots[-1]["finish"]
-        assert not snapshots[-1]["to_valid"]
+        assert (
+            snapshots[-1]["to_ftq_flag"],
+            snapshots[-1]["to_ftq_value"],
+        ) != source_owner or not snapshots[-1]["to_valid"]
 
         evidence = [
             sample for sample in snapshots[redirect_cursor:]
@@ -259,6 +362,12 @@ def test_native_pending_d_redirect(env, split_recovery, variant):
             request_count_before=request_before,
             response_count_before=response_before,
             tl_a_observed_cycle=tl_a_observed_cycle,
+            preamble_pc=None if preamble_pc is None else hex(preamble_pc),
+            redirect_source_pc=None if older_cfi is None else hex(int(older_cfi.pc)),
+            redirect_source_owner=None if older_cfi is None else [
+                int(older_cfi.ftq_flag), int(older_cfi.ftq_value)
+            ],
+            redirect_source_offset=None if older_cfi is None else int(older_cfi.ftq_offset),
             accepted=accepted,
             observations=[
                 asdict(item) for item in env.monitor.observations[observation_cursor or 0:]

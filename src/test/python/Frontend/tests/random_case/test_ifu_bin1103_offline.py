@@ -17,6 +17,7 @@ def witness():
         to_enq=0,
         to_ftq_flag=0,
         to_ftq_value=0,
+        entry_req_addr=0x9000,
     )
     samples = [
         {**values, "cycle": 10, "uncache_state": 3},
@@ -47,6 +48,7 @@ def check(samples, **overrides):
             "cycle": 9,
             "uncache_state": 3,
             "entry_state": 2,
+            "entry_req_addr": 0x9000,
             "tl_d_valid": 0,
         },
         "samples": samples,
@@ -74,7 +76,7 @@ def test_pending_d_discard_witness_passes():
     ("duplicate-d", "one naturally returned old D"),
     ("missing-flush", "did not flush IFU"),
     ("live-consumer", "old InstrUncache response was consumed"),
-    ("ibuffer-delivery", "drove IBuffer valid"),
+    ("ibuffer-delivery", "valid IBuffer delivery offer"),
     ("finish-delivery", "raised IFU uncacheFinish"),
     ("wrong-entry", "did not target the pending entry"),
     ("wrong-owner", "old request owner identity mismatch"),
@@ -102,7 +104,10 @@ def test_pending_d_discard_fails_closed(defect, message):
     elif defect == "live-consumer":
         samples[3] = {**samples[3], "uncache_state": 3, "instr_resp_valid": 1}
     elif defect == "ibuffer-delivery":
-        samples[4] = {**samples[4], "to_valid": 1}
+        samples[4] = {
+            **samples[4], "to_valid": 1,
+            "to_ftq_flag": 0, "to_ftq_value": 2,
+        }
     elif defect == "finish-delivery":
         samples[4] = {**samples[4], "finish": 1}
     elif defect == "wrong-entry":
@@ -167,3 +172,10 @@ def test_first_owner_is_legal_when_redirect_is_older_across_wrap():
     )
     assert proof["source_owner"] == [0, 0]
     assert proof["source_owner_distance"] == 2
+
+
+def test_old_d_can_return_while_new_mmio_owner_is_active():
+    samples = witness()
+    samples[4] = {**samples[4], "uncache_state": 3}
+    proof = check(samples)
+    assert proof["old_d_consumer"] == "inactive-owned"
