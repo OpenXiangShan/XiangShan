@@ -120,6 +120,7 @@ def test_same_vpn_real_request_identity_is_preserved(stage,get_gpa):
     agent,events=_agent()
     agent.on_clock_edge(1,_snapshot(1,request=1,stage=stage,get_gpa=get_gpa))
     agent.on_clock_edge(4,_snapshot(4,ready=1))
+    agent.on_clock_edge(5,_snapshot(5,ready=1))
     request=next(e for e in events if e['type']=='handshake.ptw_req')
     response=next(e for e in events if e['type']=='handshake.ptw_resp')
     for field in ('vpn','s2xlate','get_gpa','sequence_id'):
@@ -177,9 +178,10 @@ def test_periodic_request_ready_blocks_then_accepts_a_real_request_snapshot():
     agent.on_clock_edge(3,_snapshot(3,request=1,request_ready=0))
     agent.on_clock_edge(4,_snapshot(4,request=1,request_ready=1))
     agent.on_clock_edge(5,_snapshot(5,ready=1))
+    agent.on_clock_edge(6,_snapshot(6,ready=1))
     assert agent.req_count==agent.resp_count==1
     assert [e['cycle'] for e in events if e['type']=='handshake.ptw_req']==[4]
-    assert [e['cycle'] for e in events if e['type']=='handshake.ptw_resp']==[5]
+    assert [e['cycle'] for e in events if e['type']=='handshake.ptw_resp']==[6]
 
 
 def test_pending_snapshot_preserves_asid_vmid_epoch_during_context_reuse():

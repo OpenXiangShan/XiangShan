@@ -105,7 +105,7 @@ def test_ptw_checker_requires_current_monitor_snapshot(checker_name: str) -> Non
 
 
 @pytest.mark.parametrize("ready", [0, 1])
-def test_ptw_agent_response_is_checked_after_handshake_decision(ready: int) -> None:
+def test_ptw_agent_response_is_checked_until_handshake(ready: int) -> None:
     env = FrontendEnv(FakeDUTFrontend(), register_callbacks=False)
     env.ptw_agent.configure(latency=1, response_source="model")
     env.ptw_if.req_0_valid.value = 1
@@ -116,7 +116,8 @@ def test_ptw_agent_response_is_checked_after_handshake_decision(ready: int) -> N
     env.ptw_if.req_0_valid.value = 0
     env.ptw_if.resp_ready.value = ready
     env.ptw_agent.on_clock_edge(11, env.monitor.capture_ptw_agent_inputs(11))
-    assert (env.ptw_agent.active_resp is None) == bool(ready)
+    assert env.ptw_agent.active_resp is not None
+    assert env.ptw_agent.resp_count == 0
     assert env.ptw_agent.get_last_drive_expectation() is not None
 
     env.monitor.capture_cycle_observation(11)
@@ -124,6 +125,12 @@ def test_ptw_agent_response_is_checked_after_handshake_decision(ready: int) -> N
 
     assert env.ptw_resp_input_checker.get_stats()["checked_count"] == 1
     assert env.ptw_resp_input_checker.get_stats()["error_count"] == 0
+
+    env.ptw_agent.on_clock_edge(12, env.monitor.capture_ptw_agent_inputs(12))
+    assert (env.ptw_agent.active_resp is None) == bool(ready)
+    assert env.ptw_agent.resp_count == ready
+    assert int(env.ptw_if.resp_valid.value) == 1 - ready
+    assert (env.ptw_agent.get_last_drive_expectation() is None) == bool(ready)
 
 
 def test_ptw_agent_uses_monitored_request_and_context() -> None:

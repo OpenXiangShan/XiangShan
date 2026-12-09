@@ -612,26 +612,9 @@ class PTWAgent:
         elif req_valid == 1:
             self.req_blocked_cycles += 1
 
-        if self.active_resp is None and self.pending and cycle >= self.pending[0].ready_cycle:
-            self.active_resp = self.pending.popleft()
-
-        if self.active_resp is None:
-            self.last_drive_expectation = None
-            self._drive_response(None, 0)
-            return
-
-        self.last_drive_expectation = {
-            "sequence_id": int(self.active_resp.snapshot.sequence_id),
-            "vpn": int(self.active_resp.vpn),
-            "s2xlate": int(self.active_resp.s2xlate),
-            "get_gpa": int(self.active_resp.get_gpa),
-            "cycle": int(self.active_resp.snapshot.cycle),
-            "ready_cycle": int(self.active_resp.ready_cycle),
-            "driven_source": str(self.active_resp.driven_source),
-            "resp": dict(self.active_resp.resp),
-        }
-        self._drive_response(self.active_resp.resp, 1)
-        if sampled.resp_ready == 1:
+        # Retire the response already presented at this edge before selecting
+        # the next payload. Sampled ready cannot accept a newly driven response.
+        if self.active_resp is not None and self._resp_valid_driven and sampled.resp_ready == 1:
             item = self.active_resp
             self.active_resp = None
             self.resp_count += 1
@@ -655,6 +638,26 @@ class PTWAgent:
                 },
                 level="DEBUG",
             )
+
+        if self.active_resp is None and self.pending and cycle >= self.pending[0].ready_cycle:
+            self.active_resp = self.pending.popleft()
+
+        if self.active_resp is None:
+            self.last_drive_expectation = None
+            self._drive_response(None, 0)
+            return
+
+        self.last_drive_expectation = {
+            "sequence_id": int(self.active_resp.snapshot.sequence_id),
+            "vpn": int(self.active_resp.vpn),
+            "s2xlate": int(self.active_resp.s2xlate),
+            "get_gpa": int(self.active_resp.get_gpa),
+            "cycle": int(self.active_resp.snapshot.cycle),
+            "ready_cycle": int(self.active_resp.ready_cycle),
+            "driven_source": str(self.active_resp.driven_source),
+            "resp": dict(self.active_resp.resp),
+        }
+        self._drive_response(self.active_resp.resp, 1)
 
     def get_stats(self) -> dict:
         return {

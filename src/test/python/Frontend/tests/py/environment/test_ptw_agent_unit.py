@@ -5,6 +5,8 @@ from types import SimpleNamespace
 import pytest
 
 from env.agents.ptw_agent import PTWAgent
+from env.model.page_table_model import PageTableModel
+from env.monitors.frontend_monitor import PTWAgentInputSnapshot
 
 
 class _CountingSignal:
@@ -32,6 +34,7 @@ class _SignalList:
 
 def _interface() -> SimpleNamespace:
     scalar_names = (
+        "req_0_ready",
         "resp_valid",
         "resp_bits_s2xlate",
         "resp_bits_s2_entry_tag",
@@ -139,6 +142,60 @@ def test_ptw_drives_new_stage_permissions_from_response() -> None:
     assert [getattr(interface, "resp_bits_" + key).value for key in (
         "s1_entry_perm_d", "s2_entry_perm_d", "s2_entry_perm_r", "s2_entry_perm_w"
     )] == [1, 1, 1, 0]
+
+
+@pytest.mark.parametrize("stall_cycles", [0, 1, 3])
+def test_ptw_consecutive_responses_retire_only_after_acceptance(stall_cycles: int) -> None:
+    table = PageTableModel("sv39")
+    table.map_page(0x80000, 0x88000)
+    table.map_page(0x80001, 0x88001)
+    table.map_stage2_page(0x88000, 0x84000)
+    table.map_stage2_page(0x88001, 0x84001)
+    agent = PTWAgent(table)
+    agent.interface = _interface()
+    agent.configure(latency=1, response_source="model")
+    events = []
+    agent.set_event_sink(events.append)
+
+    def tick(cycle, ready, vpn=None, get_gpa=0):
+        agent.on_clock_edge(cycle, PTWAgentInputSnapshot(
+            cycle=cycle, sfence_valid=0, req_valid=int(vpn is not None), req_ready=1,
+            req_vpn=vpn or 0, req_s2xlate=3, req_get_gpa=get_gpa,
+            resp_ready=ready, context={},
+        ))
+
+    tick(10, 1, 0x80000, get_gpa=1)
+    tick(11, 1, 0x80001)
+    assert agent.req_count == 2 and agent.resp_count == 0
+    assert agent.active_resp.vpn == 0x80000
+    assert agent.interface.resp_valid.value == 1
+
+    # This edge accepts the old getGpa response, then presents the new response.
+    tick(12, 1)
+    assert agent.resp_count == 1 and agent.active_resp.vpn == 0x80001
+    expected = agent.get_last_drive_expectation()
+    assert (expected["sequence_id"], expected["get_gpa"]) == (2, 0)
+    assert agent.interface.resp_bits_s1_addr_low.value == 1
+    writes = _write_count(agent.interface)
+    for cycle in range(13, 13 + stall_cycles):
+        tick(cycle, 0)
+        assert agent.resp_count == 1 and agent.active_resp.vpn == 0x80001
+        assert agent.interface.resp_valid.value == 1
+        assert agent.get_last_drive_expectation() == expected
+        # Only request ready is driven again; response valid/payload stay held.
+        assert _write_count(agent.interface) == writes + cycle - 12
+
+    tick(13 + stall_cycles, 1)
+    assert agent.req_count == agent.resp_count == 2
+    assert agent.active_resp is None and not agent.pending
+    assert agent.interface.resp_valid.value == 0
+    assert agent.get_last_drive_expectation() is None
+    tick(14 + stall_cycles, 1)
+    responses = [event for event in events if event["type"] == "handshake.ptw_resp"]
+    assert [(event["cycle"], event["payload"]["sequence_id"]) for event in responses] == [
+        (12, 1), (13 + stall_cycles, 2),
+    ]
+    assert agent.resp_count == 2
 
 
 def test_nemu_adapter_must_supply_new_permissions() -> None:
