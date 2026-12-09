@@ -579,8 +579,6 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
 
   val lsq     = Module(new LsqWrapper)
   val sbuffer = Module(new Sbuffer)
-  val streamDetector = Module(new StreamDetector)
-  sbuffer.io.streamMode := streamDetector.io.streamMode
 
   // Violation rollback: same-ROB redirects that flush themselves take priority.
   def isOlder(left: Redirect, right: Redirect): Bool = {

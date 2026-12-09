@@ -207,7 +207,6 @@ class Sbuffer(implicit p: Parameters)
     "STREAM stores currently require store prefetching to be disabled")
 
   val io = IO(new Bundle() {
-    val streamMode = Input(Bool())
     val streamBusy = Output(Bool())
     val hartId = Input(UInt(hartIdLen.W))
     val in = Flipped(new SbufferWriteIO)  //Todo: store logic only support Width == 2 now
@@ -244,12 +243,22 @@ class Sbuffer(implicit p: Parameters)
   val missqReplayCount = RegInit(VecInit(Seq.fill(StoreBufferSize)(0.U(MissqReplayCountBits.W))))
 
   val sbuffer_out_s0_fire = Wire(Bool())
-  val streamStoreEnable = if (EnableStreamStore) {
+  val streamEnabled = if (EnableStreamStore) {
     Constantin.createRecord(s"StreamStoreEnable_${p(XSCoreParamsKey).HartId}", initValue = true)
   } else {
     false.B
   }
-  val streamEnabled = streamStoreEnable && io.streamMode
+  // Control offload independently of STREAM selection and completed-byte accounting.
+  val streamOffloadEnabled = WireDefault(false.B)
+  val streamOffloadThresholdBytes = WireDefault((1 << 20).U(Constantin.UIntWidth.W))
+  if (cfg.enableStreamStoreLLC) {
+    streamOffloadEnabled := Constantin.createRecord(s"StreamStoreOffloadEnable_${p(XSCoreParamsKey).HartId}",
+      initValue = true)
+    streamOffloadThresholdBytes := Constantin.createRecord(
+      s"StreamStoreOffloadThresholdBytes_${p(XSCoreParamsKey).HartId}", initValue = 1 << 20)
+  }
+  // Track up to 32 bits of completed STREAM byte volume in cache-line units.
+  val streamCompletedLines = Option.when(EnableStreamStore)(RegInit(0.U((32 - OffsetWidth).W)))
 
   /*
        idle --[flush]   --> drain   --[buf empty]--> idle
@@ -564,6 +573,7 @@ class Sbuffer(implicit p: Parameters)
   val inReq_empty = !Cat(io.in.req.map(_.valid)).orR
   val cmo_empty = sbuffer_mshr_empty && inReq_empty
   val all_empty = cmo_empty && io.sqempty
+  val drainAllDone = Mux(io.flush.isCmo, cmo_empty, all_empty)
   val threshold = Wire(UInt(5.W)) // RegNext(io.csrCtrl.sbuffer_threshold +& 1.U)
   threshold := Constantin.createRecord(s"StoreBufferThreshold_${p(XSCoreParamsKey).HartId}", initValue = 9)
   val base = Wire(UInt(5.W))
@@ -591,7 +601,7 @@ class Sbuffer(implicit p: Parameters)
       }
     }
     is(x_drain_all){
-      when(Mux(io.flush.isCmo, cmo_empty, all_empty)){
+      when(drainAllDone){
         sbuffer_state := x_idle
       }
     }
@@ -648,6 +658,12 @@ class Sbuffer(implicit p: Parameters)
   // * update line state
 
   val sbuffer_out_s1_ready = Wire(Bool())
+  // Compare completed bytes strictly against the threshold, including unaligned byte thresholds.
+  val preferLLC = if (cfg.enableStreamStoreLLC) {
+    streamOffloadEnabled && (streamCompletedLines.get << OffsetWidth) > streamOffloadThresholdBytes
+  } else {
+    false.B
+  }
 
   // Stream Logic
   // Avoid selecting entries written this cycle; prior writes complete before S1 reads data/mask.
@@ -692,27 +708,15 @@ class Sbuffer(implicit p: Parameters)
 
   // Update Stream Info
   streamArb.io.out.ready := sbuffer_out_s0_fire && streamValid && !missqReplayHasTimeOut
-  if (EnableStreamStore) {
-    for (i <- 0 until StoreBufferSize) {
-      val stream = stateVec(i).stream.get
-      when(sbuffer_out_s0_evictionIdx === i.U && sbuffer_out_s0_fire) {
-        stream.owned := stream.owned || (streamEnabled && streamStableFull(i))
-      }
-    }
-  }
-
   val sbuffer_out_s0_stream = if (EnableStreamStore) {
-    stateVec(sbuffer_out_s0_evictionIdx).stream.get.owned ||
-      (streamEnabled && streamStableFull(sbuffer_out_s0_evictionIdx))
+    val stream = stateVec(sbuffer_out_s0_evictionIdx).stream.get
+    val selectStream = streamEnabled && streamStableFull(sbuffer_out_s0_evictionIdx)
+    when(sbuffer_out_s0_fire && selectStream) {
+      stream.owned := true.B
+    }
+    stream.owned || selectStream
   } else {
     false.B
-  }
-
-  // Include S0 fire before owned is registered; stay busy through replay and AccessAck.
-  io.streamBusy := false.B
-  if (EnableStreamStore) {
-    io.streamBusy := stateVec.map(_.stream.get.owned).reduce(_ || _) ||
-      (sbuffer_out_s0_fire && sbuffer_out_s0_stream)
   }
 
   // ---------------------------------------------------------------------------
@@ -824,7 +828,12 @@ class Sbuffer(implicit p: Parameters)
    * 3. Updating the state of STREAM requests based on memory channel responses.
    *
    */
+  io.streamBusy := false.B
   io.dcache.stream.foreach { stream =>
+    // WFI drains descriptors accepted by a sender through AccessAck. Earlier entries stay local.
+    io.streamBusy := stream.read.map(_.valid).reduce(_ || _) ||
+      stateVec.map(_.stream.get.waitAck).reduce(_ || _)
+
     // Handle the confirmed STREAM request from MainPipe
     val classifiedId = id_to_sbuffer_id(stream.classified.bits)
     val classifiedStreamState = stateVec(classifiedId).stream.get
@@ -846,13 +855,15 @@ class Sbuffer(implicit p: Parameters)
         descriptors.io.in(i).bits.id := i.U
         descriptors.io.in(i).bits.paddr := getAddr(ptag(i))
         descriptors.io.in(i).bits.vaddr := getAddr(vtag(i))
+        // The sender latches the current policy when it accepts the descriptor.
+        descriptors.io.in(i).bits.preferLLC := preferLLC
         when(descriptors.io.in(i).fire) { entryStream.ready := false.B }
       }
 
       // Sending the selected STREAM request to the corresponding memory channel
       stream.send(ch) <> descriptors.io.out
 
-      val read = stream.read(ch)
+      val read = stream.read(ch).bits
       stream.data(ch) := data(id_to_sbuffer_id(read.id)).asUInt.asTypeOf(Vec(blockBytes / (l1BusDataWidth / 8), UInt(l1BusDataWidth.W)))(read.beat)
 
       // Update state
@@ -870,6 +881,18 @@ class Sbuffer(implicit p: Parameters)
     stream.donePAddr := getAddr(ptag(doneId))
     val doneState = stateVec(doneId)
     val doneStream = doneState.stream.get   // for BEU report
+
+    // The optional STREAM interface supplies the full-line AccessAck completion event.
+    // Count successful completions for all STREAM writes, including those carrying the LLC hint.
+    val completed = done.fire && !done.bits.denied
+    val completedLines = streamCompletedLines.get
+
+    // Disabling STREAM or completing an explicit drain takes priority over counting an Ack.
+    when(!streamEnabled || (sbuffer_state === x_drain_all && drainAllDone)) {
+      completedLines := 0.U
+    }.elsewhen(completed && !completedLines.andR) {
+      completedLines := completedLines + 1.U
+    }
 
     when(done.fire) {
       assert(done.bits.id < StoreBufferSize.U)
@@ -891,7 +914,7 @@ class Sbuffer(implicit p: Parameters)
     dataModule.io.maskFlushReq.last.bits.wvec := UIntToOH(doneId, StoreBufferSize)
 
     XSPerfAccumulate("stream_store_classified", stream.classified.valid)
-    XSPerfAccumulate("stream_store_completed", done.fire && !done.bits.denied)
+    XSPerfAccumulate("stream_store_completed", completed)
     XSPerfAccumulate("stream_store_denied", done.fire && done.bits.denied)
   }
 

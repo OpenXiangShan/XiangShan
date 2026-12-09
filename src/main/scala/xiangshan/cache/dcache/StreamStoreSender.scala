@@ -23,12 +23,13 @@ import freechips.rocketchip.tilelink._
 import org.chipsalliance.cde.config.Parameters
 import utility.{MemReqSource, ReqSourceKey, XSPerfAccumulate}
 import xscache.common.{AliasKey, PrefetchKey}
-import xscache.coupledL2.{IsKeywordKey, MemBackTypeMM, MemPageTypeNC, VaddrKey}
+import xscache.coupledL2.{IsKeywordKey, MemBackTypeMM, MemPageTypeNC, StreamPreferLLCKey, VaddrKey}
 
 class StreamStoreRequest(implicit p: Parameters) extends DCacheBundle {
   val id = UInt(reqIdWidth.W)
   val paddr = UInt(PAddrBits.W)
   val vaddr = UInt(VAddrBits.W)
+  val preferLLC = Bool()
 }
 
 class StreamStoreResponse(implicit p: Parameters) extends DCacheBundle {
@@ -45,7 +46,7 @@ class StreamStoreRead(implicit p: Parameters) extends DCacheBundle {
 class StreamStoreIO(implicit p: Parameters) extends DCacheBundle {
   val classified = Valid(UInt(reqIdWidth.W))
   val send = Vec(numMemChannels, Flipped(Decoupled(new StreamStoreRequest)))
-  val read = Output(Vec(numMemChannels, new StreamStoreRead))
+  val read = Vec(numMemChannels, ValidIO(new StreamStoreRead))
   val data = Input(Vec(numMemChannels, UInt(l1BusDataWidth.W)))
   val sent = Vec(numMemChannels, Valid(UInt(reqIdWidth.W)))
   val done = Decoupled(new StreamStoreResponse)
@@ -57,7 +58,8 @@ class StreamStoreIO(implicit p: Parameters) extends DCacheBundle {
 class StreamStoreSender(edge: TLEdgeOut)(implicit p: Parameters) extends DCacheModule {
   val io = IO(new Bundle {
     val req = Flipped(Decoupled(new StreamStoreRequest))
-    val read = Output(new StreamStoreRead)
+    val wfiReq = Input(Bool())
+    val read = ValidIO(new StreamStoreRead)
     val data = Input(UInt(l1BusDataWidth.W))
     val a = Decoupled(new TLBundleA(edge.bundle))
     val sent = Valid(UInt(reqIdWidth.W))
@@ -68,7 +70,8 @@ class StreamStoreSender(edge: TLEdgeOut)(implicit p: Parameters) extends DCacheM
   val busy = RegInit(false.B)
   val descriptor = Reg(new StreamStoreRequest)
   val beat = RegInit(0.U(math.max(1, log2Ceil(beats)).W))
-  io.req.ready := !busy
+  // Freeze new descriptors during WFI. A descriptor already accepted must finish sending.
+  io.req.ready := !busy && !io.wfiReq
   when(io.req.fire) {
     assert(io.req.bits.paddr(blockOffBits - 1, 0) === 0.U)
     assert(io.req.bits.id < StoreBufferSize.U)
@@ -76,8 +79,9 @@ class StreamStoreSender(edge: TLEdgeOut)(implicit p: Parameters) extends DCacheM
     busy := true.B
     beat := 0.U
   }
-  io.read.id := descriptor.id
-  io.read.beat := beat
+  io.read.valid := busy
+  io.read.bits.id := descriptor.id
+  io.read.bits.beat := beat
   val (legal, put) = edge.Put(streamSourceBase.U(edge.bundle.sourceBits.W) + descriptor.id,
     descriptor.paddr, blockOffBits.U, io.data)
   io.a.valid := busy
@@ -86,6 +90,7 @@ class StreamStoreSender(edge: TLEdgeOut)(implicit p: Parameters) extends DCacheM
   io.a.bits.echo := 0.U.asTypeOf(io.a.bits.echo)
   io.a.bits.user.lift(AliasKey).foreach(_ := get_alias(descriptor.vaddr))
   io.a.bits.user.lift(VaddrKey).foreach(_ := descriptor.vaddr >> blockOffBits)
+  io.a.bits.user.lift(StreamPreferLLCKey).foreach(_ := descriptor.preferLLC)
   io.a.bits.user.lift(PrefetchKey).foreach(_ := false.B)
   io.a.bits.user.lift(ReqSourceKey).foreach(_ := MemReqSource.CPUStoreData.id.U)
   io.a.bits.user.lift(MemBackTypeMM).foreach(_ := true.B)

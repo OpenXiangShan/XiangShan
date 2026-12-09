@@ -19,7 +19,9 @@ package xiangshan.cache
 import chisel3._
 import chisel3.experimental.ExtModule
 import chisel3.util._
-import xscache.coupledL2.{IsKeywordKey, IsKeywordField, MemBackTypeMMField, MemPageTypeNCField, PCField, VaddrField}
+import xscache.coupledL2.{
+  IsKeywordKey, IsKeywordField, MemBackTypeMMField, MemPageTypeNCField, PCField, StreamPreferLLCField, VaddrField
+}
 import freechips.rocketchip.diplomacy._
 import freechips.rocketchip.tilelink._
 import freechips.rocketchip.util.BundleFieldBase
@@ -55,6 +57,7 @@ case class DCacheParameters
   blockBytes: Int = 64,
   nMaxPrefetchEntry: Int = 1,
   enableStreamStore: Boolean = false,
+  enableStreamStoreLLC: Boolean = false,
   alwaysReleaseData: Boolean = false,
   isKeywordBitsOpt: Option[Boolean] = Some(true),
   enableDataEcc: Boolean = false,
@@ -78,6 +81,7 @@ case class DCacheParameters
   missTrackEntries: Int = 16,
   missTrackHashBits: Int = 5
 ) extends L1CacheParameters {
+  require(!enableStreamStoreLLC || enableStreamStore, "LLC offload requires STREAM stores")
   require(missTrackEntries >= 2, "MissTrack needs at least two entries")
   require(missTrackHashBits > 0, "MissTrack hash must be nonempty")
   // if sets * blockBytes > 4KB(page size),
@@ -1026,7 +1030,8 @@ class DCache()(implicit p: Parameters) extends LazyModule with HasDCacheParamete
     MemBackTypeMMField(),
     MemPageTypeNCField()
   //  IsKeywordField()
-  ) ++ l2ClientPcBitsOpt.map(PCField(_)).toSeq ++ cacheParams.aliasBitsOpt.map(AliasField)
+  ) ++ l2ClientPcBitsOpt.map(PCField(_)).toSeq ++ cacheParams.aliasBitsOpt.map(AliasField) ++
+    Option.when(cfg.enableStreamStoreLLC)(StreamPreferLLCField())
   val echoFields: Seq[BundleFieldBase] = Seq(
     IsKeywordField()
   )
@@ -1721,6 +1726,7 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
       val stream = io.lsu.store.stream.get
       val sender = Module(new StreamStoreSender(edges(ch)))
       sender.io.req <> stream.send(ch)
+      sender.io.wfiReq := io.wfi.wfiReq
       stream.read(ch) := sender.io.read
       sender.io.data := stream.data(ch)
       stream.sent(ch) := sender.io.sent
