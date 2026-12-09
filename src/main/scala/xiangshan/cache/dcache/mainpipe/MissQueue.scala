@@ -297,7 +297,11 @@ class MissReqPipeRegBundle(edge: TLEdgeOut)(implicit p: Parameters) extends DCac
     acquire.user.lift(PrefetchKey).foreach(_ := Mux(l2_pf_store_only, req.isFromStore, true.B))
     // req source
     when(req.isFromLoad) {
-      acquire.user.lift(ReqSourceKey).foreach(_ := MemReqSource.CPULoadData.id.U)
+      acquire.user.lift(ReqSourceKey).foreach(_ := Mux(
+        req.isFromSoftwarePrefetch,
+        MemReqSource.L1DataPrefetch.id.U,
+        MemReqSource.CPULoadData.id.U
+      ))
     }.elsewhen(req.isFromStore) {
       acquire.user.lift(ReqSourceKey).foreach(_ := MemReqSource.CPUStoreData.id.U)
     }.elsewhen(req.isFromAMO) {
@@ -931,7 +935,11 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     when(req.isFromStore) {
       io.mem_acquire.bits.user.lift(ReqSourceKey).foreach(_ := MemReqSource.CPUStoreData.id.U)
     }.elsewhen(req.isFromLoad) {
-      io.mem_acquire.bits.user.lift(ReqSourceKey).foreach(_ := MemReqSource.CPULoadData.id.U)
+      io.mem_acquire.bits.user.lift(ReqSourceKey).foreach(_ := Mux(
+        req.isFromSoftwarePrefetch,
+        MemReqSource.L1DataPrefetch.id.U,
+        MemReqSource.CPULoadData.id.U
+      ))
     }.elsewhen(req.isFromAMO) {
       io.mem_acquire.bits.user.lift(ReqSourceKey).foreach(_ := MemReqSource.CPUAtomicData.id.U)
     }.otherwise {
