@@ -1111,6 +1111,26 @@ def test_sv39_same_page_sfence_retranslates_changed_attribute(env, old_attr: str
     assert not env.monitor.get_errors()
 
 
+def _bin1131_request_pair(stats, *, nc_pa: int, mmio_pa: int):
+    """Bind each agent response to the ordered request with the expected attributes."""
+    assert nc_pa != mmio_pa and nc_pa % 8 == mmio_pa % 8 == 0
+    requests = stats["request_records"]
+    responses = stats["response_addrs"]
+    assert len(responses) <= len(requests)
+    assert not stats["denied_resp_count"] and not stats["corrupt_resp_count"], stats
+    pair = []
+    expected = {nc_pa: (1, 1), mmio_pa: (0, 0)}
+    for request, response in zip(requests, responses):
+        address = request["address"]
+        assert response == address, (request, response)
+        if address in expected:
+            assert (request["mem_back_type_mm"], request["mem_page_type_nc"]) == expected[address], request
+            if not pair or pair[-1]["address"] != address:
+                pair.append(request)
+    assert [request["address"] for request in pair] == [nc_pa, mmio_pa], pair
+    return pair
+
+
 @pytest.mark.parametrize(
     "old_attr,new_attr",
     (
@@ -1139,7 +1159,7 @@ def test_sv39_redirect_transitions_to_changed_attribute(env, old_attr: str, new_
     )
     old_pbmt = _PBMT_NC if old_attr == "nc" else _PBMT_PMA
     new_pbmt = _PBMT_NC if new_attr == "nc" else _PBMT_PMA
-    _, old_mapping = _prepare_sv39_mapped_pbmt_nc_cfi_stream(
+    old_block, old_mapping = _prepare_sv39_mapped_pbmt_nc_cfi_stream(
         env,
         vaddr=entry.va,
         paddr=entry.pa,
@@ -1157,6 +1177,13 @@ def test_sv39_redirect_transitions_to_changed_attribute(env, old_attr: str, new_
         paddr=old_mapping.paddr,
         pbmt=old_pbmt,
     )
+    check_mixed_attributes = (old_attr, new_attr) == ("nc", "mmio")
+    if check_mixed_attributes:
+        accepted = capture_accepted_mmio_instructions(env)
+        env._emit_event("uncache.bin1131_expected_pair", {
+            "nc": {"pc": old_mapping.vaddr, "pa": old_mapping.paddr},
+            "mmio": {"pc": target_mapping.vaddr, "pa": target_mapping.paddr},
+        })
     _initialize_sv39_fetch(env, reset_vector=old_mapping.vaddr)
     _configure_exec_pmp(env, base_addr=entry.pa & ~0x3FFF, size=0x4000)
     _configure_translation_attribute(env, attr=old_attr, paddr=old_mapping.paddr)
@@ -1167,7 +1194,19 @@ def test_sv39_redirect_transitions_to_changed_attribute(env, old_attr: str, new_
         assert _wait_for_request_addr(env, old_mapping.paddr, max_cycles=6000), env.uncache_agent.get_stats()
     assert _wait_for_observed_pc(env, old_mapping.vaddr, max_cycles=12000)
 
-    _configure_translation_attribute(env, attr=new_attr, paddr=target_mapping.paddr)
+    if check_mixed_attributes:
+        assert run_until(env, lambda: old_block[0] in accepted, max_cycles=2000), accepted
+        accepted_before_redirect = len(accepted)
+        # Keep the old NC mapping's PMA active while its redirect source runs.
+        env.write_pma_entry(
+            1,
+            PmpPmaConfig(match="napot", read=True, write=True, execute=True, cacheable=False),
+            target_mapping.paddr,
+            size=_SV39_PAGE_SIZE,
+            settle_cycles=4,
+        )
+    else:
+        _configure_translation_attribute(env, attr=new_attr, paddr=target_mapping.paddr)
     _queue_stream_cfi_redirect(
         env,
         source_pc=old_mapping.vaddr + 0x10,
@@ -1185,6 +1224,18 @@ def test_sv39_redirect_transitions_to_changed_attribute(env, old_attr: str, new_
         and bool(obs.is_rvc) == bool(expected_block[0][2])
         for obs in env.monitor.observations
     )
+    if check_mixed_attributes:
+        assert run_until(
+            env, lambda: expected_block[0] in accepted[accepted_before_redirect:], max_cycles=2000
+        ), accepted
+        pair = _bin1131_request_pair(
+            env.uncache_agent.get_stats(), nc_pa=old_mapping.paddr, mmio_pa=target_mapping.paddr,
+        )
+        assert env.functional_coverage.key_hit("ifu_instruncache_owner_v3", "instruncache_leaf_038"), pair
+        env._emit_event("uncache.bin1131_completed_pair", {
+            "requests": pair, "nc_delivery": old_block[0], "mmio_delivery": expected_block[0],
+        })
+        assert not env.get_errors()
     assert not env.monitor.get_errors()
 
 
