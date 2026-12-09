@@ -368,7 +368,16 @@ case class L2CacheConfig
     ))
 })
 
-case class OpenLLCConfig(size: String, ways: Int = 8, banks: Int = 1) extends Config((site, here, up) => {
+case class OpenLLCConfig(
+  size: String,
+  ways: Int = 8,
+  banks: Int = 1,
+  replacement: String = "plru",
+  cleanFirst: Boolean = false,
+  cleanFirstMaxDirty: Int = 16,
+  cleanFirstProtectStash: Boolean = false,
+  cleanFirstSkipWriteBackTouch: Boolean = false
+) extends Config((site, here, up) => {
   case SoCParamsKey =>
     val sizeInBytes = CacheSizeParser.toBytes(size)
     val sets = sizeInBytes / banks / ways / 64
@@ -383,6 +392,11 @@ case class OpenLLCConfig(size: String, ways: Int = 8, banks: Int = 1) extends Co
         ways = ways,
         sets = sets,
         banks = banks,
+        replacement = replacement,
+        cleanFirst = cleanFirst,
+        cleanFirstMaxDirty = cleanFirstMaxDirty,
+        cleanFirstProtectStash = cleanFirstProtectStash,
+        cleanFirstSkipWriteBackTouch = cleanFirstSkipWriteBackTouch,
         fullAddressBits = 48,
         clientCaches = tiles.map { core =>
           val l2params = core.L2CacheParamsOpt.get
@@ -573,7 +587,14 @@ class FuzzConfig(dummy: Int = 0) extends Config(
 ) with DeprecatedConfigWarning
 
 class DefaultConfig(n: Int = 1) extends Config(
-  OpenLLCConfig("32MB", ways = 16, banks = 4)
+  OpenLLCConfig(
+    "32MB",
+    ways = 16,
+    banks = 4,
+    cleanFirst = true,
+    cleanFirstProtectStash = true,
+    cleanFirstSkipWriteBackTouch = true
+  )
     ++ ZhuJiangConfig("32MB", ways = 16)
     ++ L2CacheConfig("2MB", inclusive = true, banks = 4, tp = false)
     ++ WithNKBL1D(64, ways = 4, numMemChannels = 2)
