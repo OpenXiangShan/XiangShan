@@ -391,8 +391,7 @@ object BlameBpuSource {
       }.elsewhen(attr.isReturn) {
         when(branch.cfiPosition < pred.cfiPosition) {
           blame := BTB
-        }
-        when(branch.cfiPosition === pred.cfiPosition) {
+        }.elsewhen(branch.cfiPosition === pred.cfiPosition) {
           // if branch type is return, prediction use ras directly when ras is enabled
           // so blame to ras only when source is ras
           // and trigger assertion when source is mbtb while ras is enabled
