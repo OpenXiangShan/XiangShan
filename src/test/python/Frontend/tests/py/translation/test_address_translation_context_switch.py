@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
 from env.core.transactions import RedirectTxn
 from env.runtime.frontend_init import FrontendInitConfig, initialize_frontend
-from env.support import require_sig
+from env.support import record_scenario, require_sig, scenario_rng
 from env.sequences import (
     InjectRedirectSequence,
     TranslationPte,
@@ -155,6 +157,7 @@ def test_tlb_csr_change_retranslates_same_vpn_with_new_pte_signature(env) -> Non
         ("translation-context-hgatp-after-refill", {"hgatp_vmid": 11}, "hgatp"),
         ("translation-context-priv-virt-after-refill", {"priv_virt": 0}, "priv_virt"),
     ),
+    ids=("vsatp-context", "hgatp-context", "privilege-context"),
 )
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_all_stage_context_change_after_refill(env, scenario_id, context_update, changed_name) -> None:
@@ -266,6 +269,7 @@ def test_all_stage_context_change_after_refill(env, scenario_id, context_update,
         ("translation-sfence-single-address-all-id", 0, 1, 0, (0,)),
         ("translation-sfence-single-address-single-id", 0, 0, 3, (0,)),
     ),
+    ids=("all-addresses-all-ids", "selected-address-all-ids", "selected-address-selected-id"),
 )
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_sfence_scope_after_refill(
@@ -294,6 +298,7 @@ def test_sfence_scope_after_refill(
         ("translation-sfence-all-stage-vs", 3, 1, 0),
         ("translation-sfence-all-stage-g", 3, 0, 1),
     ),
+    ids=("only-stage1", "only-stage2", "all-stage-vs", "all-stage-g"),
 )
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_sfence_stage_after_refill(env, scenario_id, s2xlate, hv, hg) -> None:
@@ -316,9 +321,22 @@ def test_sfence_stage_after_refill(env, scenario_id, s2xlate, hv, hg) -> None:
 
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_unmatched_sfence_during_ptw_wait_preserves_translation(env) -> None:
+    probes = {
+        "fence_valid": "inner_itlb.sfence_delay.io_out_valid",
+        "fence_addr": "inner_itlb.sfence_delay.io_out_bits_addr",
+        "fence_rs1": "inner_itlb.sfence_delay.io_out_bits_rs1",
+        "fence_rs2": "inner_itlb.sfence_delay.io_out_bits_rs2",
+        "fence_id": "inner_itlb.sfence_delay.io_out_bits_id",
+        "refill_valid": "inner_itlb.entries.io_w_valid",
+        "refill_tag": "inner_itlb.entries.io_w_bits_data_s1_entry_tag",
+        "refill_asid": "inner_itlb.entries.io_w_bits_data_s1_entry_asid",
+    }
+    for signal in probes.values():
+        require_sig(env.dut, signal)
     scenario = _randomize_context_timing(env, replace(
         _sfence_stage_scenario(env, "translation-unmatched-sfence-ptw-wait", s2xlate=0),
         ptw_response_latency=32,
+        ptw_flush_pending_on_sfence=False,
     ), latency_min=24, latency_max=48)
     initialize_frontend(
         env, FrontendInitConfig(reset_vector=scenario.va, bare_mode=False, reset_cycles=20)
@@ -333,15 +351,93 @@ def test_unmatched_sfence_during_ptw_wait_preserves_translation(env) -> None:
         description="inflight PTW response",
     )
 
+    pending = env.ptw_agent.pending[0]
+    source = pending.snapshot
+    key = "zhaoxinran/translation/unmatched-sfence/context"
+    base_seed, seed, rng = scenario_rng(key)
+    ident = (scenario.satp_asid + rng.randint(1, 0xFFFF)) & 0xFFFF
+    assert ident != scenario.satp_asid
+    before = env.ptw_agent.get_stats()["sfence_dropped_responses"]
+    responses = []
+    sfence_inputs = []
+    delayed_sfence = []
+    refills = []
+
+    def observe_sfence_input(cycle, active):
+        fence = active.ptw_if
+        if int(fence.sfence_valid.value):
+            sfence_inputs.append({
+                "cycle": int(cycle), "addr": int(fence.sfence_bits_addr.value),
+                "rs1": int(fence.sfence_bits_rs1.value), "rs2": int(fence.sfence_bits_rs2.value),
+                "ident": int(fence.sfence_bits_id.value),
+            })
+        if require_sig(active.dut, probes["fence_valid"]):
+            delayed_sfence.append({
+                "cycle": int(cycle), "addr": require_sig(active.dut, probes["fence_addr"]),
+                "rs1": require_sig(active.dut, probes["fence_rs1"]),
+                "rs2": require_sig(active.dut, probes["fence_rs2"]),
+                "ident": require_sig(active.dut, probes["fence_id"]),
+            })
+        if require_sig(active.dut, probes["refill_valid"]):
+            refills.append({
+                "cycle": int(cycle), "tag": require_sig(active.dut, probes["refill_tag"]),
+                "asid": require_sig(active.dut, probes["refill_asid"]),
+            })
+
+    def observe_response(cycle, active):
+        response = active.ptw_agent.get_last_drive_expectation()
+        if response is not None:
+            responses.append({"drive_cycle": cycle, **response})
+
+    env.register_pre_drive_cycle_observer(observe_sfence_input)
+    env.register_cycle_observer(observe_response)
+    fence_cycle = env.current_cycle
+    record_scenario(env, key, base_seed=base_seed, seed=seed, parameters={
+        "request_sequence": source.sequence_id, "request_vpn": pending.vpn,
+        "request_asid": scenario.satp_asid, "sfence_id": ident,
+        "sfence_rs1": 0, "sfence_rs2": 0, "ready_cycle": pending.ready_cycle,
+    })
+    # The interface bits mean rs1/rs2 is x0; zero selects VA/ASID filtering.
     env.pulse_sfence(
-        addr=scenario.va + 0x2000,
-        rs1=1,
-        rs2=1,
-        ident=scenario.satp_asid,
+        addr=scenario.va,
+        rs1=0,
+        rs2=0,
+        ident=ident,
         advance_translation_epoch=False,
     )
 
     _wait_until(env, lambda: _translation_complete(env), description="translation after unmatched SFENCE")
+    Path(env.waveform_path).with_suffix(".sfence-pending.json").write_text(json.dumps({
+        "request_sequence": source.sequence_id, "request_vpn": source.vpn,
+        "request_asid": scenario.satp_asid, "sfence_id": ident,
+        "sfence_inputs": sfence_inputs, "delayed_sfence": delayed_sfence,
+        "ptw_responses": responses, "refills": refills,
+    }, indent=2) + "\n", encoding="utf-8")
     env.assert_translation_scenario()
+    assert source.vpn == scenario.va >> 12
+    assert source.sfence_bits_rs1 == 0 and source.sfence_bits_rs2 == 0
+    assert source.sfence_bits_addr == source.sfence_bits_id == 0
+    assert sfence_inputs == [{
+        "cycle": fence_cycle + 1, "addr": scenario.va, "rs1": 0, "rs2": 0, "ident": ident,
+    }]
+    assert delayed_sfence and all(
+        sample["addr"] == scenario.va and sample["ident"] == ident
+        and sample["rs1"] == sample["rs2"] == 0 for sample in delayed_sfence
+    ), delayed_sfence
+    original_responses = [sample for sample in responses if sample["sequence_id"] == source.sequence_id]
+    assert original_responses and original_responses[0]["drive_cycle"] > delayed_sfence[-1]["cycle"]
+    assert original_responses[0]["vpn"] == pending.vpn
+    matching_refills = [sample for sample in refills
+                       if sample["tag"] == original_responses[0]["resp"]["s1_entry_tag"]
+                       and sample["asid"] == scenario.satp_asid]
+    assert matching_refills and matching_refills[0]["cycle"] > original_responses[0]["drive_cycle"], refills
+    assert not any(
+        sample["vpn"] == pending.vpn and sample["sequence_id"] != source.sequence_id
+        and sample["drive_cycle"] <= matching_refills[0]["cycle"] for sample in responses
+    ), {"responses": responses, "refills": refills}
+    assert env.ptw_agent.get_stats()["sfence_dropped_responses"] == before
+    active = env.translation_oracle.get_active()
+    assert active["translation_epoch"] == state.translation_epoch == env.translation_epoch
+    assert not any(record["kind"] == "stale_ptw_response" for record in env.translation_oracle.get_stats()["records"])
     env.translation_oracle.disarm()
     assert not env.get_errors()

@@ -55,6 +55,10 @@ src/test/python/Frontend/scripts/run_random_regression_suite.sh nightly
 - translation stream 使用独立的 `TB_TRANSLATION_RANDOM_SEED`，以及
   `TB_TRANSLATION_RANDOM_COUNT` 和 `TB_TRANSLATION_RANDOM_START_ORDINAL`。
   runner 的 nightly seed 列表只传给 `TB_SEED`，translation seed 需单独设置。
+  每个 ordinal 保留原权限/异常探测，并补充相同翻译配置下的独立正常交付阶段，
+  实际比较 2048～3072 条随机 RVC/RVI 的 PC、编码、长度、顺序和异常位，
+  同时施加分段背压与随机 PTW 时序。阶段间复位，不作为无复位恢复流；
+  `.translation-stream.json` 保存已完成阶段及实际比较数量。
 - `env/support/random_regression.py` 的 `record_scenario()` 记录派生 seed、
   ordinal、参数哈希和用例提供的参数。fixture 将这些记录纳入运行 metadata。
 - 有波形产物路径的用例会在每次记录计划时同步写入 `.scenarios.jsonl`，
@@ -87,7 +91,7 @@ source-bound redirect 进入；51 位目标由公共 backend 接口驱动。
 | 页尾首拍异常、补半与 half 状态 | `mmio/test_mmio_fetch_boundary.py::test_mmio_page_tail_first_beat_fault_preserves_resend_contract` | 独立保留复位后首条跨页 RVI 的 corrupt、denied、corrupt+denied 三种条件；denied-only 检查重新取页并完成拼接，corrupt 检查不产生 half 状态 |
 | 页尾 RVI 拼接、半指令保持及 redirect 恢复 | `uncache/test_instr_uncache_port_boundaries.py::test_uncache_page_tail_rvi_need_resend_rechecks_next_page` | `test_mmio_page_tail_rvi_rechecks_next_page_before_delivery`、`test_mmio_page_tail_rvi_preserves_half_pc_data_and_state` |
 | 非 MMIO 的 PBMT.NC 取指 | `uncache/test_instr_uncache_port_boundaries.py::test_uncache_pbmt_nc_non_mmio_uses_uncache_path` | `test_pbmt_nc_non_mmio_enters_uncache_send_path` |
-| 后端取指异常重定向及恢复 | `frontend/test_redirect_flush_recovery_scenarios.py::test_rfr_s01_fault_redirect_recovery_three_fetches` | `test_backend_fault_redirect_recovery` |
+| 后端取指异常重定向及恢复 | `frontend/test_redirect_flush_recovery_scenarios.py::test_rfr_s01_fault_redirect_main_fetch_recovery` | `test_backend_fault_redirect_recovery` |
 | 页尾 RVC 交付与后续 PC 推进 | `uncache/test_instr_uncache_port_boundaries.py::test_uncache_page_tail_rvc_does_not_fetch_next_page_before_delivery` | `test_mmio_page_tail_rvc_delivers_before_next_page_fetch`；保留交付前不取下一页、多周期等待无 half 状态，以及下一页 RVC 交付检查 |
 | MMIO 响应预留槽、IBuffer 背压及提交门控 | `mmio/test_mmio_fetch_flow_control.py::test_mmio_wait_last_commit_holds_request_while_ibuffer_is_nonempty` | `test_mmio_backend_can_accept_rise_coincides_with_cfvec_valid`、`test_mmio_response_uses_reserved_ibuffer_slot_under_backend_pressure`、`test_uncache_mmio_commit_order_waits_last_commit` |
 | backend 非空阻塞及清空后的请求释放 | `mmio/test_mmio_fetch_flow_control.py::test_mmio_wait_last_commit_keeps_request_when_backend_nonempty_and_ibuffer_empty` | `test_mmio_empty_release_enters_send_req_before_tl_a`；保留 WAIT_LAST_COMMIT、emptyAfter、SEND_REQ 和 TL-A 的顺序检查 |
@@ -138,3 +142,20 @@ cfVec，source-bound redirect 的异常源、CFI 和提交等待源保持不加�
 
 跨页首发涉及半指令交接及独立的 FTQ 提交边界，保留专项入口，不在该连续流中插入人工重取。
 跨页正常拼接与恢复继续由 `test_uncache_page_tail_rvi_need_resend_rechecks_next_page` 等专项用例检查。
+
+## 混合取指异常与恢复
+
+`translation/test_fetch_fault_mixed_stream.py::test_fetch_fault_mixed_stream`
+在同一次初始化后执行 IAF、IPF、IGPF 的三种单类、三种两类和一种三类组合。
+七种组合每次都执行，组合顺序、各组合 32～48 次异常的排列、正常 RVC/RVI 指令间隔、
+编码、PTW 延迟及请求背压、ICache 命中和缺失时序、后端保持及恢复延迟由 `TB_SEED` 派生。
+每种组合包含所有有序异常转换，包括同类重复；每笔事务只触发一种异常。
+
+通过条件按后端实际接收的指令计数：每种组合至少比较 1024 条正常指令，
+全部组合至少 7168 条，最后再比较 1024 条连续恢复指令。每次异常检查精确 PC、异常位、
+PTW 响应来源；IGPF 还检查 GPA 写入和 FTQ 身份。恢复使用异常来源的 FTQ 身份发起
+trap-handler redirect，轮次间不复位。单阶段翻译 oracle 不用于整段混合流，
+该用例逐笔核对实际交付，保留公共 PTW、指令和恢复检查；生成的程序长度和预取请求不代替完成量。
+
+波形旁的 `.fault-mix.json` 保存 seed、完整计划、实际交付、逐轮异常和恢复、PTW 响应、
+请求统计、复位次数及各组合已检查指令数。此入口不替代跨页、首发和同拍等独立定向条件。

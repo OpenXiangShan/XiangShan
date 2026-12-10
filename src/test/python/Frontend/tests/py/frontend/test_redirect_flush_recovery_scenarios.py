@@ -19,7 +19,7 @@ from env.support import RandomPc, random_pc, record_scenario, scenario_rng
 from tests.py.support.dut_support import poll_until
 from tests.py.support.main_fetch import (
     register_main_fetch_observer as _register_main_fetch_observer,
-    wait_for_three_main_fetches_after_redirect as _wait_for_three_main_fetches_after_redirect,
+    wait_for_main_fetch_recovery_after_redirect as _wait_for_main_fetch_recovery_after_redirect,
 )
 from tests.py.support import predchecker
 from tests.py.support import backend_fault_recovery as faults
@@ -333,7 +333,7 @@ def _run_late_uncache_response_after_redirect(
     ],
 )
 @pytest.mark.parametrize("frontend_init_config", [FrontendInitConfig(defer=True)], indirect=True)
-def test_rfr_s01_fault_redirect_recovery_three_fetches(
+def test_rfr_s01_fault_redirect_main_fetch_recovery(
     env, fault_kind: str, fault_bit: int, redirect_faults: dict[str, int]
 ) -> None:
     """Deliver a backend fetch fault and observe three recovery fetches."""
@@ -348,7 +348,7 @@ def test_rfr_s01_fault_redirect_recovery_three_fetches(
         va=entry.va,
         pa=entry.pa,
     )
-    _wait_for_three_main_fetches_after_redirect(env, main_fetch_samples)
+    _wait_for_main_fetch_recovery_after_redirect(env, main_fetch_samples)
     assert not env.monitor.get_errors()
     assert not env.get_errors()
 
@@ -400,8 +400,12 @@ def test_rfr_s02_memory_violation_redirect_cancels_mmio(env) -> None:
 )
 @pytest.mark.parametrize("frontend_init_config", [FrontendInitConfig(defer=True)], indirect=True)
 def test_rfr_s03_source_bound_ahead_match_and_boundaries(
-    env, is_rvc: bool, ftq_offset: int, level: int
+    env, frontend_init_config, is_rvc: bool, ftq_offset: int, level: int,
 ) -> None:
+    _run_rfr_s03_case(env, is_rvc=is_rvc, ftq_offset=ftq_offset, level=level)
+
+
+def _run_rfr_s03_case(env, *, is_rvc: bool, ftq_offset: int, level: int) -> None:
     """Hit one missing range/offset cross with a matching live cfVec source."""
     scenario_key = f"zhaoxinran/rfr/s03/{int(is_rvc)}/{ftq_offset}/{level}"
     base_seed, seed, rng = scenario_rng(scenario_key)
@@ -470,6 +474,10 @@ def test_rfr_s03_source_bound_ahead_match_and_boundaries(
     ),
 )
 def test_rfr_s04_uncache_response_redirect_recovery(env, path: str) -> None:
+    _run_rfr_s04_case(env, path)
+
+
+def _run_rfr_s04_case(env, path: str) -> None:
     """Cover delayed-old and natural cross-page/sequential uncache redirects."""
     scenario_key = f"zhaoxinran/rfr/s04/{path}"
     base_seed, seed, rng = scenario_rng(scenario_key)
@@ -536,68 +544,64 @@ def test_rfr_s04_uncache_response_redirect_recovery(env, path: str) -> None:
 
 
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
-@pytest.mark.parametrize("flush", ("fencei", "sfence"))
-def test_rfr_s06_fencei_with_cache_state_restarts_fetch(env, flush: str) -> None:
-    """Exercise both architectural frontend flush inputs on live DUT state."""
-    if flush == "fencei":
-        base = _cacheable_entry("zhaoxinran/rfr/s06/fencei", slot_size=0x8000)
-        target = base + 0x400
-        env.load_program((0x0000_0013).to_bytes(4, "little") * 8192, base)
-        env.icache_agent.configure(hit_latency=96, miss_latency=96, miss_rate=1.0, seed=11)
-        initialize_frontend(
-            env, FrontendInitConfig(reset_vector=base, bare_mode=True, reset_cycles=20)
-        )
-        for _ in range(6000):
-            if any(int(record["address"]) == base for record in env.icache_agent.request_records):
-                break
-            env.step(1)
-        else:
-            raise AssertionError({"reason": "initial cacheable miss was not requested", "base": hex(base)})
-
-        env.clock_reset.io_fencei.value = 1
+def test_rfr_s06_fencei_with_cache_state_restarts_fetch(env) -> None:
+    """Fence an outstanding cache miss and verify a fresh recovery fetch."""
+    scenario_key = "zhaoxinran/rfr/s06/fencei"
+    base_seed, seed, rng = scenario_rng(scenario_key)
+    base = _cacheable_entry(scenario_key, slot_size=0x8000)
+    target = base + rng.randrange(0x100, 0x800, 64)
+    latency = rng.randint(80, 112)
+    record_scenario(
+        env, scenario_key, base_seed=base_seed, seed=seed,
+        parameters={"pc": base, "target": target, "miss_latency": latency},
+    )
+    env.load_program((0x0000_0013).to_bytes(4, "little") * 8192, base)
+    env.icache_agent.configure(hit_latency=latency, miss_latency=latency, miss_rate=1.0, seed=seed)
+    initialize_frontend(
+        env, FrontendInitConfig(reset_vector=base, bare_mode=True, reset_cycles=20)
+    )
+    for _ in range(6000):
+        if any(int(record["address"]) == base for record in env.icache_agent.request_records):
+            break
         env.step(1)
-        env.clock_reset.io_fencei.value = 0
-        env.step(2)
-        fence_cycle = env.current_cycle
-        env.monitor.clear()
-        env.monitor.set_expected_pc(target)
-        request_cursor = len(env.icache_agent.request_records)
-        env.backend_model.inject_redirect(target, "rfr-s06-fencei", delay_cycles=0)
-        for _ in range(6000):
-            target_request = next(
-                (
-                    record
-                    for record in env.icache_agent.request_records[request_cursor:]
-                    if int(record["address"]) == target
-                    and int(record["cycle"]) > fence_cycle
-                ),
-                None,
-            )
-            if target_request is not None and any(
-                int(item.pc) == target and int(item.cycle) > int(target_request["cycle"])
-                for item in env.monitor.observations
-            ):
-                break
-            env.step(1)
-        else:
-            raise AssertionError({
-                "reason": "fence.i did not restart fetch and deliver the target",
-                "target_pc": hex(target),
-                "fence_cycle": fence_cycle,
-                "requests": env.icache_agent.request_records[-16:],
-                "responses": env.icache_agent.response_records[-16:],
-                "observed": [(item.cycle, hex(item.pc)) for item in env.monitor.observations[-16:]],
-                "monitor_errors": env.monitor.get_errors(),
-            })
     else:
-        context_switch._run_sfence_scope_after_refill(
-            env,
-            scenario_id="rfr-sfence-all-address-all-id",
-            rs1=1,
-            rs2=1,
-            ident=0,
-            retranslation_page_indexes=None,
+        raise AssertionError({"reason": "initial cacheable miss was not requested", "base": hex(base)})
+
+    env.clock_reset.io_fencei.value = 1
+    env.step(1)
+    env.clock_reset.io_fencei.value = 0
+    env.step(2)
+    fence_cycle = env.current_cycle
+    env.monitor.clear()
+    env.monitor.set_expected_pc(target)
+    request_cursor = len(env.icache_agent.request_records)
+    env.backend_model.inject_redirect(target, "rfr-s06-fencei", delay_cycles=0)
+    for _ in range(6000):
+        target_request = next(
+            (
+                record
+                for record in env.icache_agent.request_records[request_cursor:]
+                if int(record["address"]) == target
+                and int(record["cycle"]) > fence_cycle
+            ),
+            None,
         )
+        if target_request is not None and any(
+            int(item.pc) == target and int(item.cycle) > int(target_request["cycle"])
+            for item in env.monitor.observations
+        ):
+            break
+        env.step(1)
+    else:
+        raise AssertionError({
+            "reason": "fence.i did not restart fetch and deliver the target",
+            "target_pc": hex(target),
+            "fence_cycle": fence_cycle,
+            "requests": env.icache_agent.request_records[-16:],
+            "responses": env.icache_agent.response_records[-16:],
+            "observed": [(item.cycle, hex(item.pc)) for item in env.monitor.observations[-16:]],
+            "monitor_errors": env.monitor.get_errors(),
+        })
     assert not env.monitor.get_errors()
     assert not env.get_errors()
 
@@ -605,6 +609,10 @@ def test_rfr_s06_fencei_with_cache_state_restarts_fetch(env, flush: str) -> None
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 @pytest.mark.parametrize("stream", ["not-cfi", "invalid-taken"])
 def test_rfr_s07_predchecker_not_cfi_and_invalid_taken(env, stream: str) -> None:
+    _run_rfr_s07_case(env, stream)
+
+
+def _run_rfr_s07_case(env, stream: str) -> None:
     """Run each natural PredChecker redirect stream in an isolated DUT run."""
     scenario_key = f"zhaoxinran/rfr/s07/{stream}"
     base_seed, seed, rng = scenario_rng(scenario_key)

@@ -32,7 +32,7 @@ def register_main_fetch_observer(env) -> list[dict[str, int]]:
     return samples
 
 
-def wait_for_three_main_fetches_after_redirect(
+def wait_for_main_fetch_recovery_after_redirect(
     env, samples: list[dict[str, int]], *, max_cycles: int = 1024
 ) -> None:
     redirect_cycles = [sample["cycle"] for sample in samples if sample["redirect"] == 1]

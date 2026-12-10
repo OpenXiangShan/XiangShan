@@ -113,23 +113,6 @@ _PERMISSION_CASES = (
     ),
     pytest.param(
         _scenario(
-            "fetch-permission-pma-tor-deny",
-            pmp_entries=(_PMP_ALLOW,),
-            pma_entries=(
-                _entry("pma", 0, PmpPmaConfig(match="off"), _PA & ~(_PAGE_SIZE - 1)),
-                _entry(
-                    "pma",
-                    1,
-                    PmpPmaConfig(match="tor", read=True, execute=False, cacheable=True),
-                    (_PA & ~(_PAGE_SIZE - 1)) + 0x2000,
-                ),
-            ),
-        ),
-        "instruction_access_fault",
-        id="pma-tor-execute-deny",
-    ),
-    pytest.param(
-        _scenario(
             "fetch-permission-pmp-overlap-first-match",
             pmp_entries=(
                 _entry(

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+import json
+from pathlib import Path
 
 import pytest
 
@@ -247,6 +249,48 @@ def test_ptw_timing_by_translation_stage(
     expected_fault: str | None,
 ) -> None:
     scenario = _randomize_ptw_timing(env, scenario, expected_fault)
+    key = f"zhaoxinran/translation/ptw-timing/{scenario.scenario_id}/handshake"
+    base_seed, seed, rng = scenario_rng(key)
+    hold_cycles = rng.randint(3, 12) if scenario.ptw_req_ready_strategy == "periodic" else 0
+    record_scenario(env, key, base_seed=base_seed, seed=seed, parameters={"initial_hold_cycles": hold_cycles})
+    blocked = []
+    requests = []
+    responses = {}
+    response_at_edge = {}
+    released = not hold_cycles
+
+    def before_drive(cycle, active):
+        if not released:
+            active.ptw_agent.ready_strategy = "periodic"
+            active.ptw_agent.ready_high_cycles = 0
+            active.ptw_agent.ready_low_cycles = 1
+        response_at_edge.update(
+            valid=int(active.ptw_if.resp_valid.value),
+            expectation=active.ptw_agent.get_last_drive_expectation(),
+        )
+
+    def observe(cycle, active):
+        nonlocal released
+        if int(active.dut.reset.value):
+            return
+        sampled = active.monitor.ptw_agent_input_snapshot
+        assert sampled is not None and sampled.cycle == cycle
+        if sampled.req_valid and not sampled.req_ready and not released:
+            blocked.append({"cycle": cycle, "vpn": sampled.req_vpn,
+                            "s2xlate": sampled.req_s2xlate, "get_gpa": sampled.req_get_gpa})
+            if len(blocked) == hold_cycles:
+                released = True
+                active.ptw_agent.ready_high_cycles = scenario.ptw_req_ready_high_cycles
+                active.ptw_agent.ready_low_cycles = scenario.ptw_req_ready_low_cycles
+        if sampled.req_valid and sampled.req_ready:
+            requests.append({"cycle": cycle, "vpn": sampled.req_vpn,
+                             "s2xlate": sampled.req_s2xlate, "get_gpa": sampled.req_get_gpa})
+        driven = response_at_edge["expectation"]
+        if response_at_edge["valid"] and driven is not None:
+            responses.setdefault(driven["sequence_id"], {"observed_cycle": cycle, **driven})
+
+    env.register_pre_drive_cycle_observer(before_drive)
+    env.register_cycle_observer(observe)
     sequence = TranslationScenarioSequence(
         actions=(
             TranslationScenarioPhase(
@@ -259,6 +303,24 @@ def test_ptw_timing_by_translation_stage(
     phases = [record for record in sequence.run(env) if record["kind"] == "phase"]
 
     assert len(phases) == 1
+    assert requests and responses
+    if hold_cycles:
+        assert len(blocked) == hold_cycles
+        assert [sample["cycle"] for sample in blocked] == list(range(blocked[0]["cycle"], blocked[0]["cycle"] + hold_cycles))
+        assert {(sample["vpn"], sample["s2xlate"], sample["get_gpa"]) for sample in blocked} == {
+            (requests[0]["vpn"], requests[0]["s2xlate"], requests[0]["get_gpa"]),
+        }
+        assert requests[0]["cycle"] > blocked[-1]["cycle"]
+        assert env.ptw_agent.req_blocked_cycles >= hold_cycles
+    first_response = next(iter(responses.values()))
+    assert (first_response["vpn"], first_response["s2xlate"], first_response["get_gpa"]) == (
+        requests[0]["vpn"], requests[0]["s2xlate"], requests[0]["get_gpa"],
+    )
+    observed_latency = first_response["observed_cycle"] - requests[0]["cycle"]
+    # The agent drives after the edge; the DUT first samples that response on the following edge.
+    assert scenario.ptw_response_latency + 1 <= observed_latency <= (
+        scenario.ptw_response_latency_max or scenario.ptw_response_latency
+    ) + 1, {"requests": requests, "responses": responses}
     state = phases[0]["state"]
     if expected_fault is None:
         assert all(outcome["ok"] for outcome in state.expected_page_outcomes)
@@ -266,3 +328,8 @@ def test_ptw_timing_by_translation_stage(
         assert state.expected_page_outcomes[0]["outcome"] == expected_fault
         assert_exact_oracle_fault(env, pc=scenario.va, expected_fault=expected_fault)
     assert not env.get_errors()
+    Path(env.waveform_path).with_suffix(".ptw-timing.json").write_text(json.dumps({
+        "scenario_id": scenario.scenario_id, "initial_hold_cycles": hold_cycles,
+        "blocked": blocked, "requests": requests, "responses": list(responses.values()),
+        "first_response_latency": observed_latency, "errors": env.get_errors(),
+    }, indent=2) + "\n", encoding="utf-8")

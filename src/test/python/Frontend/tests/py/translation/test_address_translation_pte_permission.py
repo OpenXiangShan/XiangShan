@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 import pytest
 
-from env.runtime.frontend_init import FrontendInitConfig, initialize_frontend
+from env.runtime.frontend_init import FrontendInitConfig, InitCallback, initialize_frontend
 from env.sequences import TranslationPmpPmaEntry, TranslationPte, TranslationScenario, TranslationScenarioBuilder
 from env.support import PmpPmaConfig
 from tests.py.support.dut_support import poll_until
@@ -154,12 +154,9 @@ def test_address_translation_pte_permission(env, scenario: TranslationScenario, 
         scenario_key=f"zhaoxinran/translation/pte-permission/{scenario.scenario_id}",
         expected_fault=expected_fault,
     )
-    initialize_frontend(
-        env, FrontendInitConfig(reset_vector=scenario.va, bare_mode=False, reset_cycles=20)
-    )
     prepared: dict[str, object] = {}
 
-    def arm_before_reset_release() -> None:
+    def prepare_scenario(_env) -> None:
         state = TranslationScenarioBuilder(env).build(scenario)
         env.monitor.clear()
         env.monitor.set_expected_pc(scenario.va)
@@ -167,7 +164,10 @@ def test_address_translation_pte_permission(env, scenario: TranslationScenario, 
         env.arm_translation_scenario(state, page_indexes=(0,))
         prepared["state"] = state
 
-    env.reset(before_release=arm_before_reset_release)
+    initialize_frontend(env, FrontendInitConfig(
+        reset_vector=scenario.va, bare_mode=False, reset_cycles=20,
+        after_reset=(InitCallback(prepare_scenario),),
+    ))
     state = prepared["state"]
 
     def fault_or_error() -> bool:

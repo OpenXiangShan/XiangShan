@@ -397,7 +397,7 @@ _NORMAL_CASES = (
             physical_size=0x4000,
             s1_pte=TranslationPte(level=1),
         ),
-        id="superpage-three-page",
+        id="superpage-repeated-boundary",
     ),
     pytest.param(
         *_scenario(
@@ -422,7 +422,7 @@ _NORMAL_CASES = (
                 TranslationSectorLane(lane=3, ppn=(_SECTOR_PA >> 12) + 2),
             ),
         ),
-        id="sector-three-page-multi-lane",
+        id="sector-multi-lane",
     ),
     pytest.param(
         *_scenario(
@@ -451,7 +451,7 @@ _NORMAL_CASES = (
                 TranslationSectorLane(lane=3, ppn=(_WIDE_SECTOR_PA >> 12) + 3),
             ),
         ),
-        id="sector-wide-lanes-four-page",
+        id="sector-wide-lanes",
     ),
     pytest.param(
         *_scenario(
@@ -544,7 +544,7 @@ _NORMAL_CASES = (
 
 
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
-def test_cacheable_cross_page_rvi_with_two_mapped_pages(env) -> None:
+def test_cacheable_cross_page_rvi_with_mapped_pages(env) -> None:
     run_mapped_cross_page_rvi(env)
 
 
@@ -650,14 +650,10 @@ def _assert_all_stage_pbmt_route(
     })
 
 
-@pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
-def test_all_stage_vs_mmio_overrides_g_uncache(env) -> None:
-    _assert_all_stage_pbmt_route(env, stage1_pbmt=2, stage2_pbmt=1, pma_cacheable=False)
-
-
 @pytest.mark.parametrize(
     "stage1_pbmt,stage2_pbmt,pma_cacheable",
     [
+        pytest.param(2, 1, False, id="vs-io-g-nc-mmio-pma"),
         pytest.param(2, 1, True, id="vs-io-g-nc-cacheable-pma"),
         pytest.param(1, 2, True, id="vs-nc-g-io-cacheable-pma"),
         pytest.param(1, 2, False, id="vs-nc-g-io-mmio-pma"),

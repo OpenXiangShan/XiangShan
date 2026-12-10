@@ -9,11 +9,13 @@ from env.core.transactions import RedirectTxn
 from env.runtime.frontend_init import FrontendInitConfig, initialize_frontend
 from env.sequences import (
     InjectRedirectSequence,
+    TranslationPmpPmaEntry,
     TranslationPte,
     TranslationScenario,
     TranslationScenarioBuilder,
 )
-from env.support import PcMapping, random_pc, record_scenario, scenario_rng
+from env.support import PcMapping, PmpPmaConfig, random_pc, record_scenario, scenario_rng
+from env.support.rvc_decoder import expand_rvc
 from tests.py.support.dut_support import wait_until as _wait_until
 from tests.py.support.backend_fault_recovery import (
     _VA as _BACKEND_FAULT_VA,
@@ -152,6 +154,57 @@ def randomize_translation_layout(
         parameters={"va": relocated.va, "pa": relocated.pa, "gpa": relocated.gpa},
     )
     return relocated
+
+
+def make_translation_delivery_scenario(scenario: TranslationScenario, rng: random.Random):
+    """Supplement a random permission/fault probe with a checked legal stream."""
+    lengths = [False, False, True, True, False]
+    lengths.extend(bool(rng.getrandbits(1)) for _ in range(rng.randint(2048, 3072) - len(lengths) - 1))
+    payload = bytearray()
+    expected = []
+    for rvc in lengths:
+        if rvc:
+            immediate = rng.randint(1, 63)
+            raw = ((immediate & 0x20) << 7) | (rng.randint(1, 31) << 7) | ((immediate & 31) << 2) | 1
+        else:
+            raw = (rng.randrange(1 << 12) << 20) | (rng.randrange(32) << 15) | (rng.randint(1, 31) << 7) | 0x13
+        pc = scenario.va + len(payload)
+        expected.append((pc, expand_rvc(raw) if rvc else raw, rvc))
+        payload.extend(raw.to_bytes(2 if rvc else 4, "little"))
+    # Keep execution on mapped code after the last checked instruction.
+    expected.append((scenario.va + len(payload), 0x6F, False))
+    payload.extend(b"\x6f\x00\x00\x00")
+    pages = (scenario.va % 0x1000 + len(payload) + 0xFFF) // 0x1000 + 1
+    pa_base = scenario.pa & ~0xFFF
+    permissions = {
+        name: tuple(
+            TranslationPmpPmaEntry(
+                kind, page, PmpPmaConfig(match="napot", read=True, execute=True, cacheable=kind == "pma"),
+                pa_base + page * 0x1000, size=0x1000,
+            )
+            for page in range(pages)
+        )
+        for name, kind in (("pmp_entries", "pmp"), ("pma_entries", "pma"))
+    }
+    delivery = replace(
+        scenario, scenario_id=f"{scenario.scenario_id}-delivery", payload=bytes(payload), page_count=pages,
+        s1_pte=replace(scenario.s1_pte, v=1, r=rng.randrange(2), w=0, x=1, a=1,
+                       u=int(scenario.priv_imode == 0), pbmt=0),
+        s2_pte=replace(scenario.s2_pte, v=1, r=rng.randrange(2), w=0, x=1, a=1, pbmt=0),
+        s1_pf=0, s1_af=0, s2_gpf=0, s2_gaf=0,
+        s1_sector_lanes=tuple(replace(lane, valid=1) for lane in scenario.s1_sector_lanes),
+        expected_path="cacheable", expected_result="normal", **permissions,
+        ptw_response_latency=rng.randint(1, 4), ptw_response_latency_max=rng.randint(8, 24),
+        ptw_response_seed=rng.randrange(1, 1 << 31),
+        ptw_req_ready_strategy="periodic", ptw_req_ready_high_cycles=rng.randint(1, 3),
+        ptw_req_ready_low_cycles=rng.randint(2, 8),
+    )
+    holds = []
+    cursor = rng.randint(64, 128)
+    while cursor < len(expected):
+        holds.append({"after_instructions": cursor, "cycles": rng.randint(1, 12)})
+        cursor += rng.randint(64, 128)
+    return delivery, expected, holds
 
 
 def randomize_gstage_entry(env, scenario: TranslationScenario, *, stride: int = 0x4000) -> TranslationScenario:

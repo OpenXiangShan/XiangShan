@@ -1,24 +1,25 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
-from dataclasses import asdict
+from dataclasses import asdict, replace
+from pathlib import Path
 
 import pytest
 
-from env.runtime.frontend_init import FrontendInitConfig, initialize_frontend
+from env.runtime.frontend_init import FrontendInitConfig, InitCallback, initialize_frontend
+from env.model.golden_trace import GoldenTrace
 from env.sequences import (
-    TranslationPmpPmaEntry,
-    TranslationScenario,
     TranslationScenarioBuilder,
-    TranslationScenarioPhase,
     TranslationScenarioRandomizer,
-    TranslationScenarioSequence,
+    RunUntilGoldenTraceCompleteSequence,
 )
-from env.support import PmpPmaConfig, record_scenario
+from env.support import record_scenario, scenario_rng
 from tests.py.support.dut_support import poll_until
 from tests.py.support.translation_scenarios import ptw_responses_complete
-from tests.py.translation.support import randomize_permission_entry, randomize_translation_layout
+from tests.py.support.translation_faults import _capture_cfvec_deliveries
+from tests.py.translation.support import make_translation_delivery_scenario, randomize_translation_layout
 
 
 _RUN_DUT = os.getenv("TB_ENABLE_DUT_TESTS") == "1"
@@ -31,31 +32,6 @@ pytestmark = pytest.mark.parametrize(
 
 def _read_int(name: str, default: str) -> int:
     return int(os.getenv(name, default), 0)
-
-
-def _normal_cross_page_scenarios() -> tuple[TranslationScenario, ...]:
-    payload = b"\x13\x00\x00\x00" * 512
-    return tuple(
-        TranslationScenario(
-            scenario_id=f"translation-normal-cross-page-{mode}",
-            va=0x8020_0F00,
-            pa=0x8040_0F00,
-            payload=payload,
-            page_count=2,
-            mode=mode,
-            pmp_entries=(
-                TranslationPmpPmaEntry(
-                    "pmp", 0, PmpPmaConfig(match="napot", read=True, execute=True), 0x8040_0000, size=0x2000
-                ),
-            ),
-            pma_entries=(
-                TranslationPmpPmaEntry(
-                    "pma", 0, PmpPmaConfig(match="napot", read=True, execute=True, cacheable=True), 0x8040_0000, size=0x2000
-                ),
-            ),
-        )
-        for mode in ("sv39", "sv48")
-    )
 
 
 def _translation_complete(env) -> bool:
@@ -120,7 +96,7 @@ def test_translation_constrained_random_stream_dut(env) -> None:
     if start_ordinal < 0:
         raise ValueError("TB_TRANSLATION_RANDOM_START_ORDINAL must be non-negative")
 
-    phase_results = []
+    plans = []
     for ordinal in range(start_ordinal, start_ordinal + count):
         generated = TranslationScenarioRandomizer(seed).next(ordinal)
         kind = TranslationScenarioRandomizer.kind_for_ordinal(ordinal)
@@ -129,6 +105,16 @@ def test_translation_constrained_random_stream_dut(env) -> None:
             scenario_key=f"zhaoxinran/translation/random/{generated.scenario.scenario_id}/pc",
             stride=0x20_0000 if kind == "superpage" else 0x8000,
         )
+        _, delivery_seed, rng = scenario_rng(
+            "zhaoxinran/translation/delivery", base_seed=seed, ordinal=ordinal,
+        )
+        delivery, expected, holds = make_translation_delivery_scenario(scenario, rng)
+        plans.extend(((ordinal, kind, scenario, None, [], None),
+                      (ordinal, kind, delivery, expected, holds, delivery_seed)))
+
+    phase_results = []
+    deliveries = _capture_cfvec_deliveries(env, accepted_only=True)
+    for ordinal, kind, scenario, expected, holds, delivery_seed in plans:
         scenario_parameters = {
             "scenario_id": scenario.scenario_id,
             "mode": scenario.mode,
@@ -141,6 +127,10 @@ def test_translation_constrained_random_stream_dut(env) -> None:
             "declared_expected_path": scenario.expected_path,
             "declared_expected_result": scenario.expected_result,
             "payload_sha256": hashlib.sha256(scenario.payload).hexdigest(),
+            "payload_hex": scenario.payload.hex(),
+            "delivery_seed": delivery_seed,
+            "planned_checked_instructions": len(expected) if expected is not None else None,
+            "delivery_holds": holds,
             "s1_pte": asdict(scenario.s1_pte),
             "s2_pte": asdict(scenario.s2_pte),
             "s1_sector_lanes": [asdict(lane) for lane in scenario.s1_sector_lanes],
@@ -169,77 +159,97 @@ def test_translation_constrained_random_stream_dut(env) -> None:
         }
         translation_enabled = str(scenario.mode).lower() != "bare" or int(scenario.s2xlate) != 0
         env.translation_oracle.disarm()
+        env.backend_model.set_golden_trace(None)
+        def prepare_phase(_env) -> None:
+            state = TranslationScenarioBuilder(env).build(scenario)
+            if expected is not None:
+                env.load_program(b"\x01\x00" * 128, scenario.pa + len(scenario.payload))
+            env.monitor.clear()
+            env.monitor.set_expected_pc(scenario.va)
+            env.translation_oracle.clear()
+            env.arm_translation_scenario(state, page_indexes=_fault_probe_pages(state))
+            if expected is not None:
+                trace = GoldenTrace.from_memory(env.memory, scenario.pa, len(expected))
+                delta = scenario.va - scenario.pa
+                trace = GoldenTrace([
+                    replace(entry, pc=entry.pc + delta,
+                            target_pc=entry.target_pc + delta if entry.target_pc is not None else None)
+                    for entry in trace.entries
+                ])
+                env.backend_model.set_golden_trace(trace)
+                env.translation_oracle.bind_golden_replay(trace)
+            deliveries.clear()
+            scenario_parameters.update(
+                {
+                    "oracle_expected_outcome": state.expected_outcome,
+                    "oracle_expected_page_outcomes": list(state.expected_page_outcomes),
+                }
+            )
+            record_scenario(
+                env, f"zhaoxinran/translation/{kind}", base_seed=seed, seed=seed,
+                ordinal=ordinal, parameters=scenario_parameters,
+            )
+
         initialize_frontend(
             env,
             FrontendInitConfig(
                 reset_vector=scenario.va,
                 bare_mode=not translation_enabled,
                 reset_cycles=20,
+                after_reset=(InitCallback(prepare_phase),),
             ),
         )
-        prepared: dict[str, object] = {}
-
-        def arm_before_reset_release() -> None:
-            state = TranslationScenarioBuilder(env).build(scenario)
-            env.monitor.clear()
-            env.monitor.set_expected_pc(scenario.va)
-            env.translation_oracle.clear()
-            env.arm_translation_scenario(state, page_indexes=_fault_probe_pages(state))
-            prepared["state"] = state
-
-        env.reset(before_release=arm_before_reset_release)
-        state = prepared["state"]
-        scenario_parameters.update(
-            {
-                "oracle_expected_outcome": state.expected_outcome,
-                "oracle_expected_page_outcomes": list(state.expected_page_outcomes),
-            }
-        )
-        record_scenario(
-            env,
-            f"zhaoxinran/translation/{kind}",
-            base_seed=seed,
-            seed=seed,
-            ordinal=ordinal,
-            parameters=scenario_parameters,
-        )
-        poll_until(
-            env,
-            lambda: _translation_complete(env) or bool(env.translation_oracle.get_stats()["errors"]),
-            max_cycles=12000,
-        )
+        for hold in holds:
+            assert poll_until(
+                env,
+                lambda: len(deliveries) >= hold["after_instructions"] or bool(env.get_errors()),
+                max_cycles=4000,
+            ), {"scenario_id": scenario.scenario_id, "hold": hold, "delivered": len(deliveries)}
+            assert not env.get_errors(), env.get_errors()
+            env.backend_model.set_can_accept(0)
+            env.step(1)
+            assert int(env.backend_to_ibuf_if.decode_can_accept.value) == 0
+            before = len(deliveries)
+            env.step(hold["cycles"])
+            assert len(deliveries) == before, {"scenario_id": scenario.scenario_id, "hold": hold}
+            env.backend_model.set_can_accept(1)
+        if expected is None:
+            assert poll_until(
+                env, lambda: _translation_complete(env) or bool(env.get_errors()), max_cycles=12000,
+            ), {"scenario_id": scenario.scenario_id, "delivered": len(deliveries)}
+        else:
+            result = RunUntilGoldenTraceCompleteSequence(max_cycles=12000).run(env)
+            env._last_run_until_golden_result = result
+            assert result.ok and result.completed and result.pending_work == 0, result
         env.assert_translation_scenario()
+        if env.translation_oracle.get_active()["expected_path"] == "fault":
+            env.step(16)
+            env.assert_translation_scenario()
+        if expected is not None:
+            actual = deliveries[:len(expected)]
+            assert [(r["pc"], r["instr"], r["is_rvc"]) for r in actual] == expected, {
+                "scenario_id": scenario.scenario_id, "delivery_seed": delivery_seed,
+                "delivered": len(actual), "expected": len(expected),
+            }
+            assert all(not r["exception_bits"] for r in actual), scenario.scenario_id
+            assert len(actual) >= 2048
+        assert not env.get_errors(), env.get_errors()
         phase_results.append(
             {
-                "kind": "phase",
+                "kind": kind,
                 "scenario_id": scenario.scenario_id,
-                "state": state,
+                "checked_instructions": len(expected) if expected is not None else 0,
+                "translation": env.translation_oracle.get_stats(),
             }
         )
+        Path(env.waveform_path).with_suffix(".translation-stream.json").write_text(
+            json.dumps({"planned_phases": len(plans), "completed_phases": phase_results}, indent=2) + "\n",
+            encoding="utf-8",
+        )
 
-    assert len(phase_results) == count
+    assert len(phase_results) == 2 * count
     assert [record["scenario_id"] for record in phase_results] == [
-        f"translation-random-s{seed}-n{ordinal}" for ordinal in range(start_ordinal, start_ordinal + count)
+        scenario.scenario_id for _, _, scenario, _, _, _ in plans
     ]
-    assert not env.get_errors()
-
-
-@pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
-def test_translation_normal_cross_page_stream_dut(env) -> None:
-    for scenario in _normal_cross_page_scenarios():
-        scenario = randomize_permission_entry(env, scenario)
-        sequence = TranslationScenarioSequence(actions=(TranslationScenarioPhase(scenario=scenario),))
-        sequence.initialize_first_phase(env)
-        phase_results = [record for record in sequence.run(env) if record["kind"] == "phase"]
-
-        assert len(phase_results) == 1
-        state = phase_results[0]["state"]
-        assert all(outcome["ok"] and outcome["expected_path"] == "cacheable" for outcome in state.expected_page_outcomes)
-        observed_pcs = [int(observation.pc) for observation in env.monitor.observations]
-        for outcome in state.expected_page_outcomes:
-            page_va = int(outcome["va"])
-            assert any(page_va <= pc < page_va + 0x1000 for pc in observed_pcs), (
-                f"{scenario.scenario_id} did not deliver a normal cfVec from VA page 0x{page_va:x}"
-            )
-
+    assert sum(record["checked_instructions"] for record in phase_results) >= 2048 * count
     assert not env.get_errors()

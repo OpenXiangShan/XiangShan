@@ -1,7 +1,5 @@
 from types import SimpleNamespace
 
-import pytest
-
 from env.model.golden_trace import _decode_rv32
 from tests.py.support.cross_page_cases import _case_addresses, _cross_page_program, _wrong_path_scenario
 
@@ -21,8 +19,12 @@ def test_cross_page_addresses_are_reproducible_and_seeded(monkeypatch) -> None:
     assert len(set(addresses)) == len(addresses)
 
 
-@pytest.mark.parametrize("base_seed", (1, 2, 3))
-def test_wrong_path_program_and_traces_follow_randomized_pc(monkeypatch, base_seed) -> None:
+def test_wrong_path_program_and_traces_follow_randomized_pc(monkeypatch) -> None:
+    for base_seed in (1, 2, 3):
+        _assert_wrong_path_program_and_traces(monkeypatch, base_seed)
+
+
+def _assert_wrong_path_program_and_traces(monkeypatch, base_seed: int) -> None:
     monkeypatch.setenv("TB_SEED", str(base_seed))
     scenario, training, recovery = _wrong_path_scenario(SimpleNamespace())
     va = scenario.va
@@ -45,8 +47,12 @@ def test_wrong_path_program_and_traces_follow_randomized_pc(monkeypatch, base_se
     assert recovery.entries[-2].pc == cross_pc - 2
 
 
-@pytest.mark.parametrize("base_seed", (1, 2, 3))
-def test_mapped_program_keeps_cross_page_nop_at_boundary(monkeypatch, base_seed) -> None:
+def test_mapped_program_keeps_cross_page_nop_at_boundary(monkeypatch) -> None:
+    for base_seed in (1, 2, 3):
+        _assert_mapped_program_keeps_cross_page_nop_at_boundary(monkeypatch, base_seed)
+
+
+def _assert_mapped_program_keeps_cross_page_nop_at_boundary(monkeypatch, base_seed: int) -> None:
     monkeypatch.setenv("TB_SEED", str(base_seed))
     env = SimpleNamespace()
     va = _case_addresses(env, "unit-mapped-cross-page", 0x8000_0000).va

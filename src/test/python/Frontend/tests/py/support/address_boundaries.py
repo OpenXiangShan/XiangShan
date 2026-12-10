@@ -69,12 +69,12 @@ _INVALID = (
         for label, target in (("positive-overflow", 1 << bits), ("negative-overflow", -(1 << bits) - 2))
     ),
     *(
-        _param(context, (1 << bits) + offset, tp, f"overflow-{offset:x}")
+        _param(context, (1 << bits) + offset, tp, f"overflow-{placement}")
         for context, bits, tp in (
             ("g39", 41, "TP-D7130E4FCF0D"), ("g48", 50, "TP-8DDDD50578EF"),
             ("bare", 48, "TP-F9DED559E3D3"),
         )
-        for offset in (0, 0x20)
+        for placement, offset in (("page-start", 0), ("page-interior", 0x20))
     ),
 )
 _CROSS = (

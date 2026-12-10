@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 
 from env.core.transactions import BackendRedirectClass, RedirectTxn
-from env.runtime.frontend_init import FrontendInitConfig, initialize_frontend
+from env.runtime.frontend_init import FrontendInitConfig, InitCallback, initialize_frontend
 from env.sequences import (
     InjectRedirectSequence,
     TranslationPmpPmaEntry,
@@ -205,18 +205,17 @@ def _run_backend_fault_redirect_recovery(
     builder = TranslationScenarioBuilder(env)
     records = _capture_backend_fault_recovery(env)
 
-    initialize_frontend(
-        env, FrontendInitConfig(reset_vector=fault_pc, bare_mode=False, reset_cycles=20)
-    )
-
-    def arm_fault_before_reset_release() -> None:
+    def prepare_fault(_env) -> None:
         fault_state = builder.build(fault)
         env.monitor.clear()
         env.monitor.set_expected_pc(fault_pc)
         env.translation_oracle.clear()
         env.arm_translation_scenario(fault_state, page_indexes=(1,))
 
-    env.reset(before_release=arm_fault_before_reset_release)
+    initialize_frontend(env, FrontendInitConfig(
+        reset_vector=fault_pc, bare_mode=False, reset_cycles=20,
+        after_reset=(InitCallback(prepare_fault),),
+    ))
     _wait_until(
         env,
         lambda: any(

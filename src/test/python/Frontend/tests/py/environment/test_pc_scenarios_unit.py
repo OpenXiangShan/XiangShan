@@ -6,11 +6,14 @@ from types import SimpleNamespace
 
 import pytest
 
+from env.core.frontend_env import FrontendEnv
 from env.model.golden_trace import GoldenTrace
 from env.model.memory_model import MemoryModel
 from env.model.page_table_model import PageTableModel
-from env.sequences import TranslationScenarioRandomizer
+from env.runtime.dut_factory import FakeDUTFrontend
+from env.sequences import TranslationScenarioBuilder, TranslationScenarioRandomizer
 from env.support import fold_pc, scenario_rng
+from env.support.rvc_decoder import expand_rvc
 from tests.py.support import uncache_scenarios as uncache
 from tests.py.support.instructions import encode_jal_x0
 from tests.py.support.translation_context_switch import (
@@ -30,6 +33,7 @@ from tests.py.mmio.support import (
 )
 from tests.py.translation.support import (
     _sfence_stage_scenario,
+    make_translation_delivery_scenario,
     randomize_gstage_entry,
     randomize_permission_entry,
     randomize_translation_layout,
@@ -362,32 +366,74 @@ def test_sv39_dual_stream_keeps_relative_mappings_and_pma_window() -> None:
     assert len(pcs) > 1
 
 
-@pytest.mark.parametrize("ordinal", range(6))
-def test_generated_translation_layout_keeps_scenario_constraints(monkeypatch, ordinal: int) -> None:
-    original = TranslationScenarioRandomizer(0x5A390001).next(ordinal).scenario
-    stride = 0x20_0000 if ordinal == 5 else 0x8000
-    pcs = set()
-    for seed in range(1, 9):
-        monkeypatch.setenv("TB_SEED", str(seed))
-        kwargs = {"scenario_key": f"test/generated/{ordinal}/pc", "stride": stride}
-        scenario = randomize_translation_layout(SimpleNamespace(), original, **kwargs)
-        assert scenario == randomize_translation_layout(SimpleNamespace(), original, **kwargs)
-        delta = scenario.va - original.va
-        assert scenario.pa - original.pa == delta and delta % stride == 0
-        assert scenario.payload == original.payload and scenario.page_count == original.page_count
-        assert scenario.gpa == (None if original.gpa is None else original.gpa + delta)
-        assert scenario.s1_sector_lanes == tuple(
-            replace(lane, ppn=lane.ppn + (delta >> 12)) for lane in original.s1_sector_lanes
-        )
-        assert scenario.permission_probes == tuple(
-            replace(probe, va=probe.va + delta) for probe in original.permission_probes
-        )
-        for items in ("pmp_entries", "pma_entries"):
-            assert getattr(scenario, items) == tuple(
-                replace(item, addr=item.addr + delta) for item in getattr(original, items)
+def test_translation_delivery_keeps_probe_and_replays_checked_program() -> None:
+    signatures = set()
+    outcomes = set()
+    for seed in range(8):
+        originals = TranslationScenarioRandomizer(seed).generate(6)
+        for item in originals:
+            original = item.scenario
+            env = FrontendEnv(FakeDUTFrontend(), register_callbacks=False)
+            probe = TranslationScenarioBuilder(env).build(original)
+            outcomes.update(outcome["outcome"] for outcome in probe.expected_page_outcomes)
+            stream, expected, holds = make_translation_delivery_scenario(original, random.Random(seed))
+            assert (stream, expected, holds) == make_translation_delivery_scenario(original, random.Random(seed))
+            state = TranslationScenarioBuilder(env).build(stream)
+            assert all(outcome["ok"] and outcome["expected_path"] == "cacheable"
+                       for outcome in state.expected_page_outcomes)
+            assert (stream.mode, stream.stage2_mode, stream.s2xlate, stream.priv_imode, stream.priv_virt,
+                    stream.s1_pte.level, stream.s2_pte.level, stream.va, stream.pa, stream.gpa) == (
+                original.mode, original.stage2_mode, original.s2xlate, original.priv_imode, original.priv_virt,
+                original.s1_pte.level, original.s2_pte.level, original.va, original.pa, original.gpa,
             )
-        pcs.add(scenario.va)
-    assert len(pcs) > 1
+            assert bool(stream.s1_sector_lanes) == bool(original.s1_sector_lanes)
+            trace = GoldenTrace.from_memory(env.memory, stream.pa, len(expected)).entries
+            assert [(entry.pc + stream.va - stream.pa,
+                     expand_rvc(entry.instr) if entry.size == 2 else entry.instr, entry.size == 2)
+                    for entry in trace] == expected
+            assert 2048 <= len(expected) <= 3072
+            assert sum(entry.size for entry in trace) == len(stream.payload)
+            assert trace[-1].kind == "jump" and trace[-1].target_pc == trace[-1].pc
+            lengths = [rvc for _, _, rvc in expected]
+            assert set(zip(lengths, lengths[1:])) == {(False, False), (False, True), (True, False), (True, True)}
+            assert holds and [hold["after_instructions"] for hold in holds] == sorted(
+                {hold["after_instructions"] for hold in holds}
+            )
+            assert all(0 < hold["after_instructions"] < len(expected) and 1 <= hold["cycles"] <= 12
+                       for hold in holds)
+            signatures.add(stream.payload)
+        assert originals == TranslationScenarioRandomizer(seed).generate(6)
+    assert len(signatures) == 8
+    assert {"instruction_page_fault", "instruction_guest_page_fault", "instruction_access_fault"} <= outcomes
+
+
+def test_generated_translation_layout_keeps_scenario_constraints(monkeypatch) -> None:
+    generated = TranslationScenarioRandomizer(0x5A390001).generate(6)
+    for ordinal, item in enumerate(generated):
+        original = item.scenario
+        stride = 0x20_0000 if TranslationScenarioRandomizer.kind_for_ordinal(ordinal) == "superpage" else 0x8000
+        pcs = set()
+        for seed in range(1, 9):
+            monkeypatch.setenv("TB_SEED", str(seed))
+            kwargs = {"scenario_key": f"test/generated/{ordinal}/pc", "stride": stride}
+            scenario = randomize_translation_layout(SimpleNamespace(), original, **kwargs)
+            assert scenario == randomize_translation_layout(SimpleNamespace(), original, **kwargs)
+            delta = scenario.va - original.va
+            assert scenario.pa - original.pa == delta and delta % stride == 0
+            assert scenario.payload == original.payload and scenario.page_count == original.page_count
+            assert scenario.gpa == (None if original.gpa is None else original.gpa + delta)
+            assert scenario.s1_sector_lanes == tuple(
+                replace(lane, ppn=lane.ppn + (delta >> 12)) for lane in original.s1_sector_lanes
+            )
+            assert scenario.permission_probes == tuple(
+                replace(probe, va=probe.va + delta) for probe in original.permission_probes
+            )
+            for items in ("pmp_entries", "pma_entries"):
+                assert getattr(scenario, items) == tuple(
+                    replace(entry, addr=entry.addr + delta) for entry in getattr(original, items)
+                )
+            pcs.add(scenario.va)
+        assert len(pcs) > 1
 
 
 @pytest.mark.parametrize("pbmt,instr_count", ((uncache._PBMT_IO, 256), (uncache._PBMT_NC, 4096)))
@@ -559,27 +605,29 @@ def test_same_vpn_context_pair_tracks_pte_signature(monkeypatch) -> None:
     assert len(entries) > 1
 
 
-@pytest.mark.parametrize("s2xlate", (0, 1, 2, 3))
-def test_sfence_stage_entry_tracks_translation_and_permissions(monkeypatch, s2xlate: int) -> None:
-    entries = set()
-    for seed in range(1, 9):
-        monkeypatch.setenv("TB_SEED", str(seed))
-        env = SimpleNamespace()
-        scenario = _sfence_stage_scenario(env, f"sfence-stage-{s2xlate}", s2xlate=s2xlate)
-        assert scenario == _sfence_stage_scenario(SimpleNamespace(), f"sfence-stage-{s2xlate}", s2xlate=s2xlate)
-        assert scenario.va & 0x3FFF == 0xF00
-        assert scenario.pa - scenario.va == 0x20_0000
-        assert scenario.gpa == (scenario.va + 0x40_0000 if s2xlate in (2, 3) else None)
-        assert scenario.page_count == 2
-        assert scenario.payload[0:4] == b"\x13\x00\x00\x00"
-        assert scenario.va % 0x1000 + len(scenario.payload) > 0x1000
-        for permission in (*scenario.pmp_entries, *scenario.pma_entries):
-            assert permission.addr == scenario.pa & ~0x3FFF
-            assert scenario.pa + len(scenario.payload) <= permission.addr + permission.size
-        assert env.random_scenario_records[0]["parameters"]["va"] == scenario.va
-        assert env.random_scenario_records[0]["parameters"]["gpa"] == scenario.gpa
-        entries.add(scenario.va)
-    assert len(entries) > 1
+def test_sfence_stage_entry_tracks_translation_and_permissions(monkeypatch) -> None:
+    for s2xlate in range(4):
+        entries = set()
+        for seed in range(1, 9):
+            monkeypatch.setenv("TB_SEED", str(seed))
+            env = SimpleNamespace()
+            scenario = _sfence_stage_scenario(env, f"sfence-stage-{s2xlate}", s2xlate=s2xlate)
+            assert scenario == _sfence_stage_scenario(
+                SimpleNamespace(), f"sfence-stage-{s2xlate}", s2xlate=s2xlate
+            )
+            assert scenario.va & 0x3FFF == 0xF00
+            assert scenario.pa - scenario.va == 0x20_0000
+            assert scenario.gpa == (scenario.va + 0x40_0000 if s2xlate in (2, 3) else None)
+            assert scenario.page_count == 2
+            assert scenario.payload[0:4] == b"\x13\x00\x00\x00"
+            assert scenario.va % 0x1000 + len(scenario.payload) > 0x1000
+            for permission in (*scenario.pmp_entries, *scenario.pma_entries):
+                assert permission.addr == scenario.pa & ~0x3FFF
+                assert scenario.pa + len(scenario.payload) <= permission.addr + permission.size
+            assert env.random_scenario_records[0]["parameters"]["va"] == scenario.va
+            assert env.random_scenario_records[0]["parameters"]["gpa"] == scenario.gpa
+            entries.add(scenario.va)
+        assert len(entries) > 1
 
 
 @pytest.mark.parametrize("original,expected_fault", _TIMING_CASES)
@@ -667,23 +715,23 @@ def test_gstage_provenance_entry_tracks_override_vpn(monkeypatch, original, expe
     assert len(entries) > 1
 
 
-@pytest.mark.parametrize("original", [*(case.values[0] for case in _PERMISSION_CASES),
-                                     *(case.values[0] for case in _PMP_LOCK_MODE_CASES)])
-def test_permission_entry_preserves_pmp_pma_boundaries(monkeypatch, original) -> None:
-    entries = set()
-    for seed in range(1, 5):
-        monkeypatch.setenv("TB_SEED", str(seed))
-        env = SimpleNamespace()
-        scenario = randomize_permission_entry(env, original)
-        assert scenario == randomize_permission_entry(SimpleNamespace(), original)
-        delta = scenario.pa - original.pa
-        assert scenario.va - original.va == delta
-        assert delta % 0x4000 == 0
-        assert scenario.va & 0x3FFF == original.va & 0x3FFF
-        assert scenario.pa + len(scenario.payload) <= (scenario.pa & ~0x1F_FFFF) + 0x20_0000
-        assert scenario.pmp_entries == tuple(replace(item, addr=item.addr + delta) for item in original.pmp_entries)
-        assert scenario.pma_entries == tuple(replace(item, addr=item.addr + delta) for item in original.pma_entries)
-        assert scenario.payload == original.payload
-        assert env.random_scenario_records[0]["parameters"]["pa"] == scenario.pa
-        entries.add(scenario.va)
-    assert len(entries) > 1
+def test_permission_entry_preserves_pmp_pma_boundaries(monkeypatch) -> None:
+    originals = [*(case.values[0] for case in _PERMISSION_CASES), *(case.values[0] for case in _PMP_LOCK_MODE_CASES)]
+    for original in originals:
+        entries = set()
+        for seed in range(1, 5):
+            monkeypatch.setenv("TB_SEED", str(seed))
+            env = SimpleNamespace()
+            scenario = randomize_permission_entry(env, original)
+            assert scenario == randomize_permission_entry(SimpleNamespace(), original)
+            delta = scenario.pa - original.pa
+            assert scenario.va - original.va == delta
+            assert delta % 0x4000 == 0
+            assert scenario.va & 0x3FFF == original.va & 0x3FFF
+            assert scenario.pa + len(scenario.payload) <= (scenario.pa & ~0x1F_FFFF) + 0x20_0000
+            assert scenario.pmp_entries == tuple(replace(item, addr=item.addr + delta) for item in original.pmp_entries)
+            assert scenario.pma_entries == tuple(replace(item, addr=item.addr + delta) for item in original.pma_entries)
+            assert scenario.payload == original.payload
+            assert env.random_scenario_records[0]["parameters"]["pa"] == scenario.pa
+            entries.add(scenario.va)
+        assert len(entries) > 1

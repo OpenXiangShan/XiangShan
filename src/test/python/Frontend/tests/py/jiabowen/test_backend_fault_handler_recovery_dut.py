@@ -89,7 +89,7 @@ def _assert_handler_delivery(
     [("iaf", 1, {"backend_iaf": 1}), ("ipf", 12, {"backend_ipf": 1}), ("igpf", 20, {"backend_igpf": 1})],
     ids=["iaf", "ipf", "igpf"],
 )
-def test_backend_fault_handler_redirect_recovers_three_fetches(
+def test_backend_fault_handler_redirect_recovers_main_fetch(
     env, fault_kind: str, fault_bit: int, redirect_faults: dict[str, int],
 ) -> None:
     records = faults._capture_backend_fault_recovery(env)
@@ -134,7 +134,7 @@ def test_backend_fault_handler_redirect_recovers_three_fetches(
         "backend_iaf": 0, "backend_ipf": 0, "backend_igpf": 0,
         "debug_is_ctrl": 0, "debug_is_mem_vio": 0,
     }
-    rfr._wait_for_three_main_fetches_after_redirect(env, fetches)
+    rfr._wait_for_main_fetch_recovery_after_redirect(env, fetches)
     faults._wait_until(
         env,
         lambda: len([item for item in env.monitor.observations if item.cycle > redirect["cycle"] + 1]) >= 16,
