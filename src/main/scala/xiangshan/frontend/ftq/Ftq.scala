@@ -236,10 +236,16 @@ class Ftq(implicit p: Parameters) extends FtqModule
     bpuPtr := bpuPtr + prediction.bits.numBlocks
   }
 
+  // Which entries hold a group's later block. What a second block is worth is not what the predictor offers but what
+  // the icache goes on to fetch, and those are not the same number: a later block is always the younger of its pair,
+  // so it is the one a redirect reaches first.
+  private val entryIsLaterBlock = RegInit(VecInit(Seq.fill(FtqSize)(false.B)))
+
   private val entryEnqueue = (prediction.fire || bpuS2Redirect || bpuS3Redirect) && !redirect.valid
   when(entryEnqueue) {
-    predictionBlocks.zip(predictionPtrVec.ptrs).foreach { case (block, ptr) =>
+    predictionBlocks.zip(predictionPtrVec.ptrs).zipWithIndex.foreach { case ((block, ptr), blockIdx) =>
       when(block.valid) {
+        entryIsLaterBlock(ptr.value)      := (blockIdx > 0).B
         metaQueueResolveValid(ptr.value)  := false.B
         entryQueue(ptr.value).startPc     := block.bits.startPc
         entryQueue(ptr.value).taken       := block.bits.taken
@@ -247,6 +253,16 @@ class Ftq(implicit p: Parameters) extends FtqModule
       }
     }
   }
+
+  // Frontend bandwidth at the two interfaces Ftq sits between: fetch blocks accepted from Bpu, and fetch blocks
+  // handed on to ICache. A 2-taken group raises the first directly; the second is what that is worth.
+  XSPerfAccumulate("bandwidth_blocksEnqueued", Mux(entryEnqueue, prediction.bits.numBlocks, 0.U))
+  XSPerfAccumulate(
+    "bandwidth_laterBlocksEnqueued",
+    Mux(entryEnqueue && prediction.bits.numBlocks > 1.U, prediction.bits.numBlocks - 1.U, 0.U)
+  )
+  XSPerfAccumulate("bandwidth_groupsEnqueued", entryEnqueue)
+  XSPerfAccumulate("bandwidth_enqueueStalledCycles", prediction.valid && !prediction.ready)
 
   // Enqueue contract: blocks are enqueued atomically into consecutive entries with no holes, a block only exists
   // because its predecessor jumped, and it starts where its predecessor jumped to. The last property is what lets
@@ -328,6 +344,21 @@ class Ftq(implicit p: Parameters) extends FtqModule
     qPort.valid := ioPort.valid
     qPort.bits  := ioPort.bits // NOTE this ":=" is overloaded, we cannot use qPort := ioPort on a whole
   }
+  XSPerfAccumulate(
+    "bandwidth_blocksFetched",
+    Mux(io.toICache.toMainPipe.fire, Mux(io.fromICache.fromMainPipe.realTwoFetchValid, 2.U, 1.U), 0.U)
+  )
+  private val fetchHeadIsLater = entryIsLaterBlock(fetchPtr(0).value)
+  private val fetchNextIsLater = entryIsLaterBlock((fetchPtr(0) + 1.U).value)
+  XSPerfAccumulate(
+    "bandwidth_laterBlocksFetched",
+    Mux(
+      io.toICache.toMainPipe.fire,
+      fetchHeadIsLater.asUInt +&
+        Mux(io.fromICache.fromMainPipe.realTwoFetchValid, fetchNextIsLater.asUInt, 0.U),
+      0.U
+    )
+  )
 
   prefetchQueue.io.fdip.entries.zipWithIndex.foreach { case (qPort, i) =>
     qPort.bits := entryQueue(pfPtr(i).value)
@@ -747,6 +778,82 @@ class Ftq(implicit p: Parameters) extends FtqModule
   XSPerfAccumulate("resolve_redirects", backendRedirect.valid)
   XSPerfAccumulate("resolve_branch_mispredicts", backendRedirect.valid && backendRedirect.bits.isMisPred)
   XSPerfAccumulate("resolve_other_redirects", backendRedirect.valid && !backendRedirect.bits.isMisPred)
+
+  /* *** a group's blocks, told apart ***
+   * Everything below is split by whether the entry holds the first block of a group or one that followed it. A later
+   * block is predicted from a pair held in one pTAGE entry rather than from a lookup of its own address, and it is
+   * checked by a duplicate of the main predictors rather than by them, so nothing about it can be assumed to behave
+   * like a first block until it is counted separately.
+   */
+  private val commitIsLater      = entryIsLaterBlock(commitPtr(0).value)
+  private val commitPred         = commitPerfMeta.bpuPerf.bpPred
+  private val commitMispredInfo  = commitPerfMeta.mispredictBranchInfo
+  private val commitCfiNum       = PopCount(commitPerfMeta.isCfi)
+  private val commitMispredicted = commit && commitPerfMeta.mispredict
+
+  XSPerfAccumulate("grp_commit_blocks_first", commit && !commitIsLater)
+  XSPerfAccumulate("grp_commit_blocks_later", commit && commitIsLater)
+  XSPerfAccumulate("grp_commit_cfi_first", Mux(commit && !commitIsLater, commitCfiNum, 0.U))
+  XSPerfAccumulate("grp_commit_cfi_later", Mux(commit && commitIsLater, commitCfiNum, 0.U))
+  XSPerfAccumulate("grp_commit_mispred_first", commitMispredicted && !commitIsLater)
+  XSPerfAccumulate("grp_commit_mispred_later", commitMispredicted && commitIsLater)
+  XSPerfAccumulate("grp_commit_taken_first", commit && !commitIsLater && commitPred.taken)
+  XSPerfAccumulate("grp_commit_taken_later", commit && commitIsLater && commitPred.taken)
+
+  // why a block that committed had been mispredicted, in the order a predictor would have had to get them right
+  private val commitWrongTaken  = commitMispredInfo.taken =/= commitPred.taken
+  private val commitWrongPos    = commitMispredInfo.cfiPosition =/= commitPred.cfiPosition
+  private val commitWrongAttr   = commitMispredInfo.attribute =/= commitPred.attribute
+  private val commitWrongTarget = commitMispredInfo.target.toUInt =/= commitPred.target.toUInt
+  Seq("first" -> !commitIsLater, "later" -> commitIsLater).foreach { case (role, isRole) =>
+    XSPerfSeqAccumulate(
+      s"grp_commit_mispred_reason_$role",
+      commitMispredicted && isRole,
+      Seq(
+        ("wrong_taken", commitWrongTaken),
+        ("wrong_position", commitWrongPos),
+        ("wrong_attribute", commitWrongAttr),
+        ("wrong_target", commitWrongTarget)
+      ),
+      withPriority = true
+    )
+  }
+
+  // which stage of the predictor the committed block's answer came from
+  Seq("first" -> !commitIsLater, "later" -> commitIsLater).foreach { case (role, isRole) =>
+    XSPerfSeqAccumulate(
+      s"grp_commit_source_$role",
+      commit && isRole,
+      Seq(
+        ("s3Override", commitPerfMeta.bpuPerf.bpSource.s3Override),
+        ("s2Override", commitPerfMeta.bpuPerf.bpSource.s2Override),
+        ("s1", true.B)
+      ),
+      withPriority = true
+    )
+  }
+
+  // a redirect names one entry; whether that entry is a later block says whose prediction cost the flush
+  private val redirectIsLater = entryIsLaterBlock(backendRedirect.bits.ftqIdx.value)
+  XSPerfAccumulate("grp_redirect_on_first", backendRedirect.valid && !redirectIsLater)
+  XSPerfAccumulate("grp_redirect_on_later", backendRedirect.valid && redirectIsLater)
+  XSPerfAccumulate(
+    "grp_redirect_mispred_on_first",
+    backendRedirect.valid && backendRedirect.bits.isMisPred && !redirectIsLater
+  )
+  XSPerfAccumulate(
+    "grp_redirect_mispred_on_later",
+    backendRedirect.valid && backendRedirect.bits.isMisPred && redirectIsLater
+  )
+
+  // the shape the predictor actually offered, as opposed to what it was able to propose
+  XSPerfAccumulate("grp_enqueue_size1", entryEnqueue && prediction.bits.numBlocks === 1.U)
+  XSPerfAccumulate("grp_enqueue_size2", entryEnqueue && prediction.bits.numBlocks === 2.U)
+  XSPerfAccumulate("grp_enqueue_blocked_no_room", prediction.valid && !prediction.ready && !ftqHasRoom)
+  XSPerfAccumulate(
+    "grp_enqueue_blocked_room_for_one_only",
+    prediction.valid && !prediction.ready && ftqHasRoomForOne && !ftqHasRoom
+  )
 
   // Commit-time statistics, should be correct-path only
   XSPerfSeqAccumulate(

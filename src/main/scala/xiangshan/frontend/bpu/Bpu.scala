@@ -1190,6 +1190,35 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper with Ha
       FetchBlockInstNum + 1
     )
   }
+  private def perf_blockSize(block: BpuPredictionBlock): UInt =
+    Mux(block.taken, getFtqOffset(block.startPc, block.endPosition), FetchBlockInstNum.U)
+
+  // The two blocks of a group together. A second block only widens the fetch window
+  // if the pair covers more than one block would have; if instead the first block is cut short to make room, the
+  // group holds the same instructions in two entries and the window has been split rather than widened.
+  XSPerfHistogram(
+    "fetchGroupSize",
+    perf_blockSize(firstBlock.bits) +& Mux(secondBlock.valid, perf_blockSize(secondBlock.bits), 0.U),
+    io.toFtq.prediction.fire && firstBlock.valid,
+    0,
+    2 * FetchBlockInstNum + 1
+  )
+  // A block that carries no instruction at all costs an entry and a prediction and returns nothing.
+  XSPerfAccumulate(
+    "blockFirstEmpty",
+    io.toFtq.prediction.fire && firstBlock.valid && perf_blockSize(firstBlock.bits) === 0.U
+  )
+  XSPerfAccumulate(
+    "blockSecondEmpty",
+    io.toFtq.prediction.fire && secondBlock.valid && perf_blockSize(secondBlock.bits) === 0.U
+  )
+  // Whether an empty first block is one that a group produced, which is what separates a group cutting its own first
+  // block short from a short block the predictor would have made anyway.
+  XSPerfAccumulate(
+    "blockFirstEmptyInGroup",
+    io.toFtq.prediction.fire && secondBlock.valid && perf_blockSize(firstBlock.bits) === 0.U
+  )
+  XSPerfAccumulate("blockGroupEmitted", io.toFtq.prediction.fire && secondBlock.valid)
   XSPerfSeqAccumulate(
     "s1_use",
     s1PredictionFire,
