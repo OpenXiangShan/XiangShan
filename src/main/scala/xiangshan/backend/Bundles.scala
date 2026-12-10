@@ -12,6 +12,7 @@ import xiangshan.backend.datapath.WbConfig.PregWB
 import xiangshan.backend.decode.ImmUnion
 import xiangshan.backend.exu.ExeUnitParams
 import xiangshan.backend.fu.FuType
+import xiangshan.backend.fu.NewCSR.CSRBundles.InterruptState
 import xiangshan.backend.fu.fpu.Bundles.Frm
 import xiangshan.backend.fu.vector.Bundles._
 import xiangshan.backend.issue._
@@ -1734,7 +1735,7 @@ object Bundles {
     val isFetchMalAddr = Bool()
     val gpaddr = UInt(XLEN.W)
     val crossPageIPFFix = Bool()
-    val isInterrupt = Bool()
+    val interruptState = new InterruptState
     val isHls = Bool()
     val vls = Bool()
     val trigger = TriggerAction()

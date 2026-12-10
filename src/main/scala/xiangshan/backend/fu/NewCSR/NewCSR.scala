@@ -7,7 +7,7 @@ import org.chipsalliance.cde.config.Parameters
 import top.{ArgParser, Generator}
 import utility._
 import utils.OptionWrapper
-import xiangshan.backend.fu.NewCSR.CSRBundles.{CSRCustomState, PrivState, RobCommitCSR}
+import xiangshan.backend.fu.NewCSR.CSRBundles.{CSRCustomState, InterruptState, PrivState, RobCommitCSR}
 import xiangshan.backend.fu.NewCSR.CSRDefines._
 import xiangshan.backend.fu.NewCSR.CSREnumTypeImplicitCast._
 import xiangshan.backend.fu.NewCSR.CSRFunc._
@@ -144,7 +144,7 @@ class NewCSR(implicit val p: Parameters) extends Module
         val trapVec = UInt(64.W)
         val trigger = TriggerAction()
         val crossPageIPFFix = Bool()
-        val isInterrupt = Bool()
+        val interruptState = new InterruptState
         val isHls = Bool()
         val isFetchMalAddr = Bool()
         val isForVSnonLeafPTE = Bool()
@@ -171,7 +171,7 @@ class NewCSR(implicit val p: Parameters) extends Module
     val out = DecoupledIO(new NewCSROutput)
     val status = Output(new Bundle {
       val privState = new PrivState
-      val interrupt = Bool()
+      val interruptState = new InterruptState
       val wfiEvent = Bool()
       // fp
       val fpState = new Bundle {
@@ -277,13 +277,15 @@ class NewCSR(implicit val p: Parameters) extends Module
   val trapVec = io.fromRob.trap.bits.trapVec
   val trapPC = io.fromRob.trap.bits.pc
   val trapPCGPA = io.fromRob.trap.bits.pcGPA
-  val trapIsInterrupt = io.fromRob.trap.bits.isInterrupt
+  val trapInterrupt = io.fromRob.trap.bits.interruptState
+  val trapIsInterrupt = trapInterrupt.interruptVec.valid
   val trapIsCrossPageIPF = io.fromRob.trap.bits.crossPageIPFFix
   val trigger = io.fromRob.trap.bits.trigger
   val trapIsHls = io.fromRob.trap.bits.isHls
   val trapIsFetchMalAddr = io.fromRob.trap.bits.isFetchMalAddr
   val trapIsForVSnonLeafPTE = io.fromRob.trap.bits.isForVSnonLeafPTE
   val trapIsSatpFlushFirstFetchFault = io.fromRob.trap.bits.satpFlushFirstFetchFault
+  val isRnmiTrap = hasTrap && trapIsInterrupt && trapInterrupt.nmi
 
   val oldSatpMode  = io.oldSatpMode
   val oldVsatpMode = io.oldVsatpMode
@@ -425,22 +427,15 @@ class NewCSR(implicit val p: Parameters) extends Module
   intrMod.io.in.mvienSEIE := mvien.regOut.SEIE.asBool
   intrMod.io.in.mvipSEIP := mvip.regOut.SEIP.asBool
 
-  val intrVec = RegEnable(intrMod.io.out.interruptVec.bits, 0.U, intrMod.io.out.interruptVec.valid)
-  val debug = RegEnable(intrMod.io.out.debug, false.B, intrMod.io.out.interruptVec.valid)
-  val nmi = trapIsInterrupt && intrMod.io.out.nmi
-  val virtualInterruptIsHvictlInject = RegEnable(intrMod.io.out.virtualInterruptIsHvictlInject, false.B, intrMod.io.out.interruptVec.valid)
-  val irToHS = RegEnable(intrMod.io.out.irToHS, false.B, intrMod.io.out.interruptVec.valid)
-  val irToVS = RegEnable(intrMod.io.out.irToVS, false.B, intrMod.io.out.interruptVec.valid)
-
   val trapHandleMod = Module(new TrapHandleModule)
 
   trapHandleMod.io.in.trapInfo.valid := hasTrap
   trapHandleMod.io.in.trapInfo.bits.trapVec := trapVec.asUInt
-  trapHandleMod.io.in.trapInfo.bits.intrVec := intrVec
+  trapHandleMod.io.in.trapInfo.bits.intrVec := trapInterrupt.interruptVec.bits
   trapHandleMod.io.in.trapInfo.bits.isInterrupt := trapIsInterrupt
-  trapHandleMod.io.in.trapInfo.bits.irToHS := irToHS
-  trapHandleMod.io.in.trapInfo.bits.irToVS := irToVS
-  trapHandleMod.io.in.trapInfo.bits.virtualIRIsHvictlInject := virtualInterruptIsHvictlInject
+  trapHandleMod.io.in.trapInfo.bits.irToHS := trapInterrupt.irToHS
+  trapHandleMod.io.in.trapInfo.bits.irToVS := trapInterrupt.irToVS
+  trapHandleMod.io.in.trapInfo.bits.virtualIRIsHvictlInject := trapInterrupt.virtualInterruptIsHvictlInject
   trapHandleMod.io.in.privState := privState
   trapHandleMod.io.in.mstatus  := mstatus.regOut
   trapHandleMod.io.in.sstatus   := mstatus.sstatus
@@ -843,10 +838,10 @@ class NewCSR(implicit val p: Parameters) extends Module
     }
   }
 
-  trapEntryMNEvent.valid  := ((hasTrap && nmi) || dbltrpToMN) && !entryDebugMode && !debugMode && mnstatus.regOut.NMIE
-  trapEntryMEvent .valid  := hasTrap && entryPrivState.isModeM && !dbltrpToMN && !entryDebugMode && !debugMode && !nmi && mnstatus.regOut.NMIE
-  trapEntryHSEvent.valid  := hasTrap && entryPrivState.isModeHS && !entryDebugMode && !debugMode && !nmi && mnstatus.regOut.NMIE
-  trapEntryVSEvent.valid  := hasTrap && entryPrivState.isModeVS && !entryDebugMode && !debugMode && !nmi && mnstatus.regOut.NMIE
+  trapEntryMNEvent.valid  := (isRnmiTrap || dbltrpToMN) && !entryDebugMode && !debugMode && mnstatus.regOut.NMIE
+  trapEntryMEvent .valid  := hasTrap && entryPrivState.isModeM && !dbltrpToMN && !entryDebugMode && !debugMode && !isRnmiTrap && mnstatus.regOut.NMIE
+  trapEntryHSEvent.valid  := hasTrap && entryPrivState.isModeHS && !entryDebugMode && !debugMode && !isRnmiTrap && mnstatus.regOut.NMIE
+  trapEntryVSEvent.valid  := hasTrap && entryPrivState.isModeVS && !entryDebugMode && !debugMode && !isRnmiTrap && mnstatus.regOut.NMIE
 
   Seq(trapEntryMEvent, trapEntryMNEvent, trapEntryHSEvent, trapEntryVSEvent, trapEntryDEvent).foreach { eMod =>
     eMod.in match {
@@ -899,8 +894,8 @@ class NewCSR(implicit val p: Parameters) extends Module
         in.memExceptionGPAddr := io.fromMem.excpGPA
         in.memExceptionIsForVSnonLeafPTE := io.fromMem.excpIsForVSnonLeafPTE
 
-        in.virtualInterruptIsHvictlInject := virtualInterruptIsHvictlInject
-        in.hvictlIID := hvictl.regOut.IID.asUInt
+        in.virtualInterruptIsHvictlInject := trapInterrupt.virtualInterruptIsHvictlInject
+        in.hvictlIID := trapInterrupt.interruptVec.bits
     }
   }
 
@@ -1188,12 +1183,16 @@ class NewCSR(implicit val p: Parameters) extends Module
   io.status.vecState.vtype := vtype.rdata.asUInt // Todo: check correct
   io.status.vecState.vlenb := vlenb.rdata.asUInt
   io.status.vecState.off := mstatus.regOut.VS === ContextStatus.Off
-  io.status.interrupt := intrMod.io.out.interruptVec.valid
+  io.status.interruptState.interruptVec := intrMod.io.out.interruptVec
+  io.status.interruptState.debug  := intrMod.io.out.debug
+  io.status.interruptState.nmi    := intrMod.io.out.nmi
+  io.status.interruptState.irToHS := intrMod.io.out.irToHS
+  io.status.interruptState.irToVS := intrMod.io.out.irToVS
+  io.status.interruptState.virtualInterruptIsHvictlInject := intrMod.io.out.virtualInterruptIsHvictlInject
   io.status.wfiEvent := debugIntr || nmip.asUInt.orR ||
                         (mtopi.regOut.IID.asUInt =/= 0.U) ||
                         (stopi.regOut.IID.asUInt =/= 0.U) ||
-                        (vstopi.regOut.IID.asUInt =/= 0.U) ||
-                        (vstopi.regOut.IPRIO.asUInt =/= 0.U)
+                        vstopi.regOut.asUInt.orR
   io.status.debugMode := debugMode
   io.status.singleStepFlag := !debugMode && dcsr.regOut.STEP
   io.status.satp.valid  := satp.w.wen
@@ -1272,7 +1271,7 @@ class NewCSR(implicit val p: Parameters) extends Module
     trapEntryHSEvent.valid -> trapEntryHSEvent.out.scause.bits,
     trapEntryVSEvent.valid -> trapEntryVSEvent.out.vscause.bits,
   ))
-  trapTriggerMatcher.in.isNmi := hasTrap && nmi
+  trapTriggerMatcher.in.isNmi := isRnmiTrap
   trapTriggerMatcher.in.privState := privState
   trapTriggerMatcher.in.debugMode := debugMode
   trapTriggerMatcher.in.canRaiseBreakpoint := triggerCanRaiseBpExp
@@ -1305,7 +1304,7 @@ class NewCSR(implicit val p: Parameters) extends Module
   val debugMod = Module(new Debug)
   debugMod.io.in.trapInfo.valid            := hasTrap
   debugMod.io.in.trapInfo.bits.trapVec     := trapVec.asUInt
-  debugMod.io.in.trapInfo.bits.isDebugIntr := debug
+  debugMod.io.in.trapInfo.bits.isDebugIntr := trapInterrupt.debug
   debugMod.io.in.trapInfo.bits.isInterrupt := trapIsInterrupt
   debugMod.io.in.trapInfo.bits.trigger     := trigger
   debugMod.io.in.trapInfo.bits.criticalErrorState := criticalErrorState
@@ -1756,8 +1755,7 @@ class NewCSR(implicit val p: Parameters) extends Module
 
     val hartId = io.fromTop.hartId
     val interrupt = trapHandleMod.io.out.causeNO.Interrupt.asBool
-    val trapNO = Mux(virtualInterruptIsHvictlInject && interrupt, hvictl.regOut.IID.asUInt, trapHandleMod.io.out.causeNO.ExceptionCode.asUInt)
-    val hasNMI = nmi && hasTrap
+    val trapNO = trapHandleMod.io.out.causeNO.ExceptionCode.asUInt
     val interruptNO = Mux(interrupt, trapNO, 0.U)
     val exceptionNO = Mux(!interrupt, trapNO, 0.U)
     val isSv39: Bool =
@@ -1784,10 +1782,10 @@ class NewCSR(implicit val p: Parameters) extends Module
     diffArchEvent.interrupt := RegEnable(interruptNO, hasTrap)
     diffArchEvent.exception := RegEnable(exceptionNO, hasTrap)
     diffArchEvent.exceptionPC := RegEnable(exceptionPC, hasTrap)
-    diffArchEvent.hasNMI := RegEnable(hasNMI, hasTrap)
-    diffArchEvent.virtualInterruptIsHvictlInject := RegEnable(virtualInterruptIsHvictlInject && interrupt, hasTrap)
-    diffArchEvent.irToHS := RegEnable(irToHS, hasTrap)
-    diffArchEvent.irToVS := RegEnable(irToVS, hasTrap)
+    diffArchEvent.hasNMI := RegEnable(isRnmiTrap, hasTrap)
+    diffArchEvent.virtualInterruptIsHvictlInject := RegEnable(trapInterrupt.virtualInterruptIsHvictlInject && interrupt, hasTrap)
+    diffArchEvent.irToHS := RegEnable(trapInterrupt.irToHS, hasTrap)
+    diffArchEvent.irToVS := RegEnable(trapInterrupt.irToVS, hasTrap)
     io.fromRob.trap.bits.instr.foreach { instr =>
       diffArchEvent.exceptionInst := RegEnable(instr, hasTrap)
     }
@@ -1920,12 +1918,13 @@ class NewCSR(implicit val p: Parameters) extends Module
 
     val mtopeiChange = RegNext(fromAIA.mtopei.asUInt) =/= fromAIA.mtopei.asUInt
     val stopeiChange = RegNext(fromAIA.stopei.asUInt) =/= fromAIA.stopei.asUInt
-    val vstopeiChange = RegNext(hstatus.regOut.VGEIN.asUInt) =/= hstatus.regOut.VGEIN.asUInt
+    val vstopeiChange = RegNext(vstopei.rdata) =/= vstopei.rdata
+    val vgeinChange = RegNext(hstatus.regOut.VGEIN.asUInt) =/= hstatus.regOut.VGEIN.asUInt
     val hgeipChange = RegNext(fromAIA.vseip) =/= fromAIA.vseip
 
     val diffSyncAIAEvent = DifftestModule(new DiffSyncAIAEvent)
     diffSyncAIAEvent.coreid := hartId
-    diffSyncAIAEvent.valid := mtopeiChange || stopeiChange || vstopeiChange || hgeipChange
+    diffSyncAIAEvent.valid := mtopeiChange || stopeiChange || vstopeiChange || vgeinChange || hgeipChange
     diffSyncAIAEvent.mtopei := mtopei.rdata
     diffSyncAIAEvent.stopei := stopei.rdata
     diffSyncAIAEvent.vstopei := vstopei.rdata
