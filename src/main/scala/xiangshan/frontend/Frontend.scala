@@ -189,6 +189,7 @@ class FrontendInlinedImp(outer: FrontendInlined) extends FrontendInlinedImpBase(
     } else {
       checker.apply(tlbCsr.priv.imode, tlbCsr.priv.debug, pmp.io.pmp, pmp.io.pma, requestor.req)
     }
+    pmp.io.epmpCSR.foreach(epmpCSR => checker.check_env.epmpCSR.foreach(_ <> epmpCSR))
     requestor.resp := checker.resp
   }
 
