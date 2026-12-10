@@ -1,0 +1,26 @@
+--- a/pgo.mk
++++ b/pgo.mk
+@@ -87,6 +87,9 @@
+ 	@echo "Training emu with PGO Workload..."
+ 	@mkdir -p $(PGO_DIR)
+ 	@sync -d $(BUILD_DIR) $(PGO_EMU_DIR)
++ifdef PGO_BOLT_TRAIN_COMMAND
++	$(PGO_BOLT_TRAIN_COMMAND)
++else
+ 	@((perf record -j any,u -o $(PGO_DIR)/perf.data -- sh -c "\
+ 		$(PGO_TARGET).pre-bolt $(PGO_RUN_OPT) || true") && \
+ 		(TMPDIR=$(PGO_DIR) perf2bolt -p=$(PGO_DIR)/perf.data -o=$(PGO_DIR)/perf.fdata $(PGO_TARGET).pre-bolt || true)) || \
+@@ -95,9 +98,11 @@
+ 			-instrument --instrumentation-file=$(PGO_DIR)/perf.fdata \
+ 			-o $(PGO_DIR)/emu.instrumented && \
+ 		($(PGO_DIR)/emu.instrumented $(PGO_RUN_OPT) || true))
++endif
+ 	@echo "Processing BOLT profile data..."
+ 	@$(LLVM_BOLT) $(PGO_TARGET).pre-bolt -o $(PGO_TARGET) -data=$(PGO_DIR)/perf.fdata -reorder-blocks=ext-tsp || \
+-		(echo -e "\033[31mBOLT optimization failed, fallback to non-PGO build\033[0m" && \
+-		mv $(PGO_TARGET).pre-bolt $(PGO_TARGET))
++		(if [ "$(PGO_BOLT_STRICT)" = "1" ]; then \
++			echo "BOLT optimization failed; preserving pre-bolt input" >&2; exit 1; \
++		else mv $(PGO_TARGET).pre-bolt $(PGO_TARGET); fi)
+ endif # ifneq ($(PGO_BOLT),1)
+ 	@sync -d $(BUILD_DIR) $(PGO_EMU_DIR)
