@@ -1,6 +1,6 @@
 name: Performance Regression Trigger
 
-run-name: "${{ github.event.inputs.note }} - ${{ github.event.inputs.test_branch }} - ${{ github.event.inputs.benchmark_type }} - ${{ github.event.inputs.xs_config }} - ${{ github.event.inputs.num_cores }}c - ${{ github.event.inputs.llc }}"
+run-name: "${{ github.event.inputs.note }} - ${{ inputs.test_branch || github.ref_name }} - ${{ github.event.inputs.benchmark_type }} - ${{ github.event.inputs.xs_config }} - ${{ github.event.inputs.num_cores }}c - ${{ github.event.inputs.llc }} - ${{ inputs.cst_file || format('History {0}', inputs.stream_history) }}"
 
 on:
   workflow_dispatch:
@@ -11,10 +11,9 @@ on:
         type: string
         default: Performance Regression
       test_branch:
-        description: Branch or commit to run performance test on
+        description: Branch or commit to build (empty uses the selected workflow revision)
         required: false
         type: string
-        default: perf/stream-hermes-clean-20261208
       emulator:
         description: emulator to use
         required: false
@@ -41,13 +40,21 @@ on:
           - "2"
         default: "1"
       llc:
-        description: L3 cache implementation
+        description: L3 cache implementation (DefaultConfig uses 16 MiB with ZhuJiang)
         required: false
         type: choice
         options:
           - OpenLLC
           - ZhuJiang
         default: ZhuJiang
+      stream_history:
+        description: StreamHistory for L2/L3/DDR with Stream DDR enabled and Hermes disabled
+        required: true
+        type: choice
+        options:
+          - 'on'
+          - 'off'
+        default: 'on'
       benchmark_type:
         description: Benchmark type
         required: false
@@ -65,13 +72,14 @@ on:
           - spec26-gcc15-0.3c
           - spec26-gcc15-1.0c
           - custom
-        default: spec06-rva23-novec-gcc16-1.0c
+        default: spec06-rva23-novec-gcc16-0.3c
       benchmarks:
         description: Specific benchmarks to run (comma-separated), leave empty to run all
         required: false
         type: string
+        default: libquantum
       cst_file:
-        description: Constantin file path (empty for default init setting, or file path for specific file)
+        description: Optional custom Constantin file overriding the StreamHistory preset
         required: false
         type: string
       disable_diff:
@@ -118,13 +126,13 @@ jobs:
   build:
     uses: ./.github/workflows/perf-build.yml
     with:
-        test_branch: ${{ github.event.inputs.test_branch }}
+        test_branch: ${{ inputs.test_branch || github.sha }}
         emulator: ${{ github.event.inputs.emulator }}
         xs_config: ${{ github.event.inputs.xs_config }}
         num_cores: ${{ fromJSON(github.event.inputs.num_cores) }}
         llc: ${{ github.event.inputs.llc }}
         benchmark_type: ${{ github.event.inputs.benchmark_type }}
-        cst_file: ${{ github.event.inputs.cst_file }}
+        cst_file: ${{ inputs.cst_file || format('.github/perf/libquantum-history-{0}.cst', inputs.stream_history) }}
         disable_diff: ${{ fromJSON(github.event.inputs.disable_diff) }}
         enable_db: ${{ fromJSON(github.event.inputs.enable_db) }}
         enable_rolling: ${{ fromJSON(github.event.inputs.enable_rolling) }}
