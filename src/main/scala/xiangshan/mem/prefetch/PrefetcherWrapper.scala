@@ -285,6 +285,7 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
       pf.io.ld_in(i).valid := source.valid && source.bits.isFirstIssue && !source.bits.isHwPrefetch
       // && isLoadAccess(source.bits.uop)
       pf.io.ld_in(i).bits := source.bits
+      pf.io.ld_in(i).bits.pc := Mux(io.trainSource.s3_ptrChasing(i), s2_loadPcVec(i), s3_loadPcVec(i))
     }
 
     for (i <- 0 until ST_TRAIN_WIDTH) {
