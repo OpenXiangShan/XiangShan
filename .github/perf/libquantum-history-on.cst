@@ -3,7 +3,7 @@ hermesCBusyGateEnable 1
 hnCBusyMode 2
 hn_pbop_enable 0
 streamDdrPrefetchEnable0 1
-streamDdrPrefetchDepth0 976
+streamDdrPrefetchDepth0 996
 hermesL1Enable0 0
 hermesL2Enable0 0
 pf_enableL1StreamPrefetcher0 1
