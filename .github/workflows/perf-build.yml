@@ -183,6 +183,26 @@ jobs:
         run: |
           python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --clean
 
+      - name: Prepare per-hart PGO compatibility
+        if: inputs.emulator == 'gsim' && inputs.num_cores == 2
+        env:
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        run: |
+          set -euo pipefail
+          if ! git cat-file -e "${WORKFLOW_SHA}^{commit}" 2>/dev/null; then
+            git fetch --no-tags origin "$WORKFLOW_SHA"
+          fi
+          COMPAT_TOOLS=$(mktemp -d "$RUNNER_TEMP/perf-pgo-tools.XXXXXX")
+          for FILE in prepare_pgo_compat.py pgo-per-hart-compat.patch; do
+            git show "${WORKFLOW_SHA}:.github/scripts/$FILE" > "$COMPAT_TOOLS/$FILE"
+          done
+          mkdir -p "$SPEC_DIR"
+          COMPAT_OUTPUT=$(mktemp -d "$SPEC_DIR/pgo-compat.XXXXXX")
+          python3 "$COMPAT_TOOLS/prepare_pgo_compat.py" \
+            --xiangshan-dir "$GITHUB_WORKSPACE" \
+            --output-dir "$COMPAT_OUTPUT" \
+            --workflow-sha "$WORKFLOW_SHA"
+
       - name: Build EMU & stage files
         id: build
         env:
