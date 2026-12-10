@@ -54,6 +54,8 @@ on:
         type: choice
         options:
           - splash2-looppoint-multi
+          - splash2-looppoint-single
+          - splash2-looppoint-dcfg-113
           - spec06-gcc16-2harts-dual-0.3c
           - spec06-gcc16-2harts-park-hart1-0.3c
           - spec06-rva23-novec-gcc16-0.3c
@@ -128,7 +130,7 @@ jobs:
         test_branch: ${{ github.event.inputs.test_branch }}
         emulator: ${{ github.event.inputs.emulator }}
         xs_config: ${{ github.event.inputs.xs_config }}
-        num_cores: ${{ github.event.inputs.benchmark_type == 'splash2-looppoint-multi' && 2 || fromJSON(github.event.inputs.num_cores) }}
+        num_cores: ${{ startsWith(github.event.inputs.benchmark_type, 'splash2-looppoint-') && 2 || fromJSON(github.event.inputs.num_cores) }}
         llc: ${{ github.event.inputs.llc }}
         benchmark_type: ${{ github.event.inputs.benchmark_type }}
         cst_file: ${{ github.event.inputs.cst_file }}

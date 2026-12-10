@@ -97,7 +97,7 @@ on:
 
 jobs:
   run:
-    if: inputs.benchmark_type != 'splash2-looppoint-multi'
+    if: "!startsWith(inputs.benchmark_type, 'splash2-looppoint-')"
     runs-on: perf
     env:
       DUAL_HART_PROFILE_ROOT: /nfs/home/zhengzhongqiang/WorkMemblockTiming/ci-checkpoint-profiles/spec06-gcc16-2harts-0.3c-20261206
@@ -345,13 +345,14 @@ jobs:
           path: ${{ steps.set_env.outputs.SCORE_FILE }}
 
   looppoint:
-    if: inputs.benchmark_type == 'splash2-looppoint-multi'
+    if: startsWith(inputs.benchmark_type, 'splash2-looppoint-')
     runs-on: perf
     timeout-minutes: 7200
-    name: Run merged LoopPoint W-S-E checkpoints
+    name: Run selected LoopPoint W-S-E checkpoints
     outputs:
       SCORE_FILE: ${{ steps.set_env.outputs.SCORE_FILE }}
     env:
+      LP_BENCHMARK_TYPE: ${{ inputs.benchmark_type }}
       LP_SPEC_DIR: ${{ inputs.spec_dir }}
       LP_WORKERS: ${{ inputs.looppoint_workers }}
       LP_WORKLOADS: ${{ inputs.benchmarks }}
@@ -382,7 +383,7 @@ jobs:
             echo "LoopPoint warmup and measurement stop at S/E, not fixed instruction limits" >&2
             exit 1
           fi
-          LP_RESULT_DIR="$LP_SPEC_DIR/looppoint-multi-${{ github.run_id }}-${{ github.run_attempt }}"
+          LP_RESULT_DIR="$LP_SPEC_DIR/${LP_BENCHMARK_TYPE}-${{ github.run_id }}-${{ github.run_attempt }}"
           echo "LP_RESULT_DIR=$LP_RESULT_DIR" >> "$GITHUB_ENV"
           echo "SCORE_FILE=$LP_RESULT_DIR/summary.json" >> "$GITHUB_OUTPUT"
 
@@ -393,6 +394,7 @@ jobs:
           if [ -n "$LP_CST_FILE" ]; then EXTRA_ARGS+=(--cst-file "$LP_CST_FILE"); fi
           if [ "$LP_DUMP_DB" = true ]; then EXTRA_ARGS+=(--dump-db); fi
           python3 "$GITHUB_WORKSPACE/.github/scripts/run_looppoint_ci.py" \
+            --benchmark-type "$LP_BENCHMARK_TYPE" \
             --spec-dir "$LP_SPEC_DIR" --output "$LP_RESULT_DIR" \
             --workers "$LP_WORKERS" --max-cycles "${LP_MAX_CYCLES:-2000000000}" \
             --workloads "$LP_WORKLOADS" "${EXTRA_ARGS[@]}"
@@ -401,7 +403,7 @@ jobs:
         if: always() && env.LP_RESULT_DIR != ''
         uses: actions/upload-artifact@v4
         with:
-          name: looppoint-checkpoint-results
+          name: ${{ inputs.benchmark_type }}-checkpoint-results
           if-no-files-found: warn
           path: |
             ${{ env.LP_RESULT_DIR }}/summary.json

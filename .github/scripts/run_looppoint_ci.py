@@ -13,8 +13,29 @@ import sys
 
 DEFAULT_PROFILE = Path('/nfs/home/zhengzhongqiang/WorkL3Prefetch/looppoint-experiments/20261210-multi-merged-ci-v1/profile.json')
 DEFAULT_PROFILE_SHA256 = 'bf3a4a7998cb8e367b2d78899321816e4892e474f71219f68fe43ecf2b1b130e'
+PROFILES = {
+    'splash2-looppoint-multi': (DEFAULT_PROFILE, DEFAULT_PROFILE_SHA256),
+    'splash2-looppoint-single': (
+        DEFAULT_PROFILE.parent.parent / '20261210-single-ci-v1/profile.json',
+        '542597ca051b9d99cc5cbd5a93e3a2f2271b4916686630f26d0374c87001c5b5'),
+    'splash2-looppoint-dcfg-113': (
+        DEFAULT_PROFILE.parent.parent / '20261210-dcfg-113-ci-v1/profile.json',
+        'cdd66ad509cc95fa2c9eb9577509bfe4dae7966c6b7ffef0b3016e66d174e9be'),
+}
 CORE_CHECK = Path('/nfs/home/zhengzhongqiang/.codex/skills/xiangshan/xiangshan-run/xiangshan-core-contract-check/scripts/check_core_contract.py')
 DRAM_CONFIG = Path('/nfs/home/share/ci-workloads/DRAMsim3/configs/XiangShan.ini')
+
+
+def select_profile(benchmark_type, override=None, sha256=None):
+    if benchmark_type not in PROFILES:
+        raise ValueError('unknown LoopPoint checkpoint set: ' + benchmark_type)
+    if (override is None) != (sha256 is None):
+        raise ValueError('--profile and --profile-sha256 must be specified together')
+    if override is not None:
+        if len(sha256) != 64 or any(ch not in '0123456789abcdef' for ch in sha256):
+            raise ValueError('invalid profile SHA256')
+        return Path(override), sha256
+    return PROFILES[benchmark_type]
 
 
 def read(path):
@@ -320,8 +341,9 @@ def run(profile, spec, output, workers, max_cycles, workloads=None, cst_file=Non
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--profile', type=Path, default=DEFAULT_PROFILE)
-    parser.add_argument('--profile-sha256', default=DEFAULT_PROFILE_SHA256)
+    parser.add_argument('--benchmark-type', choices=sorted(PROFILES), default='splash2-looppoint-multi')
+    parser.add_argument('--profile', type=Path)
+    parser.add_argument('--profile-sha256')
     parser.add_argument('--check', action='store_true')
     parser.add_argument('--require-source', type=Path)
     parser.add_argument('--prepare-only', action='store_true')
@@ -334,7 +356,7 @@ def main():
     parser.add_argument('--dump-db', action='store_true')
     args = parser.parse_args()
     try:
-        profile = load_profile(args.profile, args.profile_sha256)
+        profile = load_profile(*select_profile(args.benchmark_type, args.profile, args.profile_sha256))
         if args.require_source:
             for path in ['src/test/csrc/common/looppoint.cpp', 'src/test/csrc/common/qemu-control.cpp']:
                 if not (args.require_source / path).is_file():
@@ -344,7 +366,10 @@ def main():
             ready, blocked = classify(profile, workloads)
             print(json.dumps({'status': 'READY_WITH_BLOCKED_CASES' if blocked else 'READY',
                               'representatives': len(ready) + len(blocked), 'ready': len(ready),
-                              'blocked': blocked, 'unique_checkpoints': profile['expected_unique_checkpoints']}, indent=2))
+                              'blocked': blocked, 'unique_checkpoints': profile['expected_unique_checkpoints'],
+                              'profile_id': profile['id'], 'checkpoint_home': profile['checkpoint_home'],
+                              'checkpoint_json': profile['checkpoint_list']['path'],
+                              'profile_registry': profile['registry']['path']}, indent=2))
             return 0
         if args.output is None:
             raise ValueError('--output is required')

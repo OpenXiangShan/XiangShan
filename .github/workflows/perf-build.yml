@@ -133,7 +133,7 @@ jobs:
             SPEC_TAG="${SPEC_TAG}-gsim-bolt"
           fi
           case "${{ inputs.benchmark_type }}" in
-            spec06-gcc16-2harts-dual-0.3c|spec06-gcc16-2harts-park-hart1-0.3c|splash2-looppoint-multi)
+            spec06-gcc16-2harts-dual-0.3c|spec06-gcc16-2harts-park-hart1-0.3c|splash2-looppoint-*)
               if [ "$NUM_CORES" != 2 ] || [ "${{ inputs.emulator }}" != "gsim" ]; then
                 echo "The dual/park checkpoint profiles require a two-core GSIM build" >&2
                 exit 1
@@ -141,7 +141,7 @@ jobs:
               SPEC_TAG="${SPEC_TAG}-${{ inputs.benchmark_type }}"
               ;;
           esac
-          if [ "${{ inputs.benchmark_type }}" = splash2-looppoint-multi ] && [ "${{ inputs.disable_diff }}" = true ]; then
+          if [[ "${{ inputs.benchmark_type }}" == splash2-looppoint-* ]] && [ "${{ inputs.disable_diff }}" = true ]; then
             echo "LoopPoint checkpoint measurements require differential checking" >&2
             exit 1
           fi
@@ -167,9 +167,10 @@ jobs:
       - name: Initialize submodules
         run: make init-force
 
-      - name: Check merged LoopPoint checkpoint intent
-        if: inputs.benchmark_type == 'splash2-looppoint-multi'
+      - name: Check selected LoopPoint checkpoint intent
+        if: startsWith(inputs.benchmark_type, 'splash2-looppoint-')
         env:
+          LP_BENCHMARK_TYPE: ${{ inputs.benchmark_type }}
           WORKFLOW_SHA: ${{ github.workflow_sha }}
         run: |
           set -euo pipefail
@@ -178,14 +179,22 @@ jobs:
           fi
           LP_TOOLS=$(mktemp -d "$RUNNER_TEMP/looppoint-tools.XXXXXX")
           git show "${WORKFLOW_SHA}:.github/scripts/run_looppoint_ci.py" > "$LP_TOOLS/run_looppoint_ci.py"
-          python3 "$LP_TOOLS/run_looppoint_ci.py" --check --require-source "$GITHUB_WORKSPACE/difftest"
-          LP_ROOT=/nfs/home/zhengzhongqiang/WorkL3Prefetch/looppoint-experiments/20261210-multi-merged-ci-v1
+          python3 "$LP_TOOLS/run_looppoint_ci.py" --benchmark-type "$LP_BENCHMARK_TYPE" \
+            --check --require-source "$GITHUB_WORKSPACE/difftest" > "$LP_TOOLS/profile-check.json"
+          cat "$LP_TOOLS/profile-check.json"
+          mapfile -t LP_PROFILE < <(python3 -c '
+          import json, sys
+          p = json.load(open(sys.argv[1]))
+          for key in ("checkpoint_home", "checkpoint_json", "profile_registry", "unique_checkpoints"):
+              print(p[key])
+          ' "$LP_TOOLS/profile-check.json")
+          test "${#LP_PROFILE[@]}" = 4
           CORE_CONTRACT_CHECK="${CORE_CONTRACT_CHECK:-/nfs/home/zhengzhongqiang/.codex/skills/xiangshan/xiangshan-run/xiangshan-core-contract-check/scripts/check_core_contract.py}"
           python3 "$CORE_CONTRACT_CHECK" --stage intent --spec-dir "$SPEC_DIR/looppoint-intent" \
             --nemu-so "$GITHUB_WORKSPACE/ready-to-run/riscv64-nemu-interpreter-dual-so" \
-            --nemu-capability multi-core --expected-cores 2 --expected-case-count 84 \
-            --checkpoint-home "$LP_ROOT/checkpoints" --checkpoint-json "$LP_ROOT/checkpoints.json" \
-            --profile-registry "$LP_ROOT/profile-registry.json"
+            --nemu-capability multi-core --expected-cores 2 --expected-case-count "${LP_PROFILE[3]}" \
+            --checkpoint-home "${LP_PROFILE[0]}" --checkpoint-json "${LP_PROFILE[1]}" \
+            --profile-registry "${LP_PROFILE[2]}"
 
       - name: Check dual-hart checkpoint intent
         if: inputs.benchmark_type == 'spec06-gcc16-2harts-dual-0.3c' || inputs.benchmark_type == 'spec06-gcc16-2harts-park-hart1-0.3c'
