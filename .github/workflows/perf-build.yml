@@ -133,7 +133,7 @@ jobs:
             SPEC_TAG="${SPEC_TAG}-gsim-bolt"
           fi
           case "${{ inputs.benchmark_type }}" in
-            spec06-gcc16-2harts-dual-0.3c|spec06-gcc16-2harts-park-hart1-0.3c|splash2-looppoint-*)
+            spec06-gcc16-2harts-dual-0.3c|spec06-gcc16-2harts-park-hart1-0.3c|splash2-looppoint-*|splash2-full-roi)
               if [ "$NUM_CORES" != 2 ] || [ "${{ inputs.emulator }}" != "gsim" ]; then
                 echo "The dual/park checkpoint profiles require a two-core GSIM build" >&2
                 exit 1
@@ -141,7 +141,7 @@ jobs:
               SPEC_TAG="${SPEC_TAG}-${{ inputs.benchmark_type }}"
               ;;
           esac
-          if [[ "${{ inputs.benchmark_type }}" == splash2-looppoint-* ]] && [ "${{ inputs.disable_diff }}" = true ]; then
+          if [[ "${{ inputs.benchmark_type }}" == splash2-looppoint-* || "${{ inputs.benchmark_type }}" == splash2-full-roi ]] && [ "${{ inputs.disable_diff }}" = true ]; then
             echo "LoopPoint checkpoint measurements require differential checking" >&2
             exit 1
           fi
@@ -195,6 +195,22 @@ jobs:
             --nemu-capability multi-core --expected-cores 2 --expected-case-count "${LP_PROFILE[3]}" \
             --checkpoint-home "${LP_PROFILE[0]}" --checkpoint-json "${LP_PROFILE[1]}" \
             --profile-registry "${LP_PROFILE[2]}"
+
+      - name: Check original full-ROI image intent
+        if: inputs.benchmark_type == 'splash2-full-roi'
+        env:
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        run: |
+          set -euo pipefail
+          if ! git cat-file -e "${WORKFLOW_SHA}^{commit}" 2>/dev/null; then
+            git fetch --no-tags origin "$WORKFLOW_SHA"
+          fi
+          LP_TOOLS=$(mktemp -d "$RUNNER_TEMP/full-roi-tools.XXXXXX")
+          git show "${WORKFLOW_SHA}:.github/scripts/run_looppoint_ci.py" > "$LP_TOOLS/run_looppoint_ci.py"
+          python3 "$LP_TOOLS/run_looppoint_ci.py" --benchmark-type splash2-full-roi \
+            --intent --require-source "$GITHUB_WORKSPACE/difftest" \
+            --nemu-so "$GITHUB_WORKSPACE/ready-to-run/riscv64-nemu-interpreter-dual-so" \
+            --output "$SPEC_DIR/full-roi-intent-${{ github.run_id }}-${{ github.run_attempt }}"
 
       - name: Check dual-hart checkpoint intent
         if: inputs.benchmark_type == 'spec06-gcc16-2harts-dual-0.3c' || inputs.benchmark_type == 'spec06-gcc16-2harts-park-hart1-0.3c'

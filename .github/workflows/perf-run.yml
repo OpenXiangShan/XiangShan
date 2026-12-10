@@ -97,7 +97,7 @@ on:
 
 jobs:
   run:
-    if: "!startsWith(inputs.benchmark_type, 'splash2-looppoint-')"
+    if: "!(startsWith(inputs.benchmark_type, 'splash2-looppoint-') || inputs.benchmark_type == 'splash2-full-roi')"
     runs-on: perf
     env:
       DUAL_HART_PROFILE_ROOT: /nfs/home/zhengzhongqiang/WorkMemblockTiming/ci-checkpoint-profiles/spec06-gcc16-2harts-0.3c-20261206
@@ -345,10 +345,10 @@ jobs:
           path: ${{ steps.set_env.outputs.SCORE_FILE }}
 
   looppoint:
-    if: startsWith(inputs.benchmark_type, 'splash2-looppoint-')
+    if: startsWith(inputs.benchmark_type, 'splash2-looppoint-') || inputs.benchmark_type == 'splash2-full-roi'
     runs-on: perf
     timeout-minutes: 7200
-    name: Run selected LoopPoint W-S-E checkpoints
+    name: Run selected full or sampled ROI measurements
     outputs:
       SCORE_FILE: ${{ steps.set_env.outputs.SCORE_FILE }}
     env:
@@ -371,44 +371,55 @@ jobs:
           ref: ${{ github.workflow_sha }}
           fetch-depth: 1
 
-      - name: Set LoopPoint result directory
+      - name: Set ROI result directory
         id: set_env
         run: |
           set -euo pipefail
           if [ "$LP_NUM_CORES" != 2 ] || [ "$LP_EMULATOR" != gsim ] || [ "$LP_DISABLE_DIFF" = true ]; then
-            echo "LoopPoint requires a two-core GSIM build with differential checking" >&2
+            echo "ROI measurements require a two-core GSIM build with differential checking" >&2
             exit 1
           fi
           if [ -n "$LP_WARMUP" ] || [ -n "$LP_MAX_INSTR" ]; then
-            echo "LoopPoint warmup and measurement stop at S/E, not fixed instruction limits" >&2
+            echo "ROI measurements use S/E boundaries, not fixed instruction limits" >&2
             exit 1
           fi
           LP_RESULT_DIR="$LP_SPEC_DIR/${LP_BENCHMARK_TYPE}-${{ github.run_id }}-${{ github.run_attempt }}"
           echo "LP_RESULT_DIR=$LP_RESULT_DIR" >> "$GITHUB_ENV"
           echo "SCORE_FILE=$LP_RESULT_DIR/summary.json" >> "$GITHUB_OUTPUT"
 
-      - name: Run representative checkpoints
+      - name: Run selected ROI measurements
         run: |
           set -euo pipefail
+          MAX_CYCLES="${LP_MAX_CYCLES:-2000000000}"
+          if [ "$LP_BENCHMARK_TYPE" = splash2-full-roi ] && [ -z "$LP_MAX_CYCLES" ]; then
+            MAX_CYCLES=18446744073709551615
+          fi
           EXTRA_ARGS=()
           if [ -n "$LP_CST_FILE" ]; then EXTRA_ARGS+=(--cst-file "$LP_CST_FILE"); fi
           if [ "$LP_DUMP_DB" = true ]; then EXTRA_ARGS+=(--dump-db); fi
           python3 "$GITHUB_WORKSPACE/.github/scripts/run_looppoint_ci.py" \
             --benchmark-type "$LP_BENCHMARK_TYPE" \
             --spec-dir "$LP_SPEC_DIR" --output "$LP_RESULT_DIR" \
-            --workers "$LP_WORKERS" --max-cycles "${LP_MAX_CYCLES:-2000000000}" \
+            --workers "$LP_WORKERS" --max-cycles "$MAX_CYCLES" \
             --workloads "$LP_WORKLOADS" "${EXTRA_ARGS[@]}"
 
-      - name: Upload LoopPoint receipts and summary
+      - name: Upload ROI receipts and summary
         if: always() && env.LP_RESULT_DIR != ''
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ inputs.benchmark_type }}-checkpoint-results
+          name: ${{ inputs.benchmark_type }}-roi-results
           if-no-files-found: warn
           path: |
             ${{ env.LP_RESULT_DIR }}/summary.json
             ${{ env.LP_RESULT_DIR }}/plan.json
             ${{ env.LP_RESULT_DIR }}/concurrency.json
             ${{ env.LP_RESULT_DIR }}/preflight.log
+            ${{ env.LP_RESULT_DIR }}/preflight-api.json
+            ${{ env.LP_RESULT_DIR }}/workflow-preflight/*.json
+            ${{ env.LP_RESULT_DIR }}/core-images/**/core-contract-pre-run.json
             ${{ env.LP_RESULT_DIR }}/execution/runs.jsonl
             ${{ env.LP_RESULT_DIR }}/cases/**/region-end.json
+            ${{ env.LP_RESULT_DIR }}/cases/**/region.cfg
+            ${{ env.LP_RESULT_DIR }}/cases/**/region-end.json.diagnostics.json
+            ${{ env.LP_RESULT_DIR }}/cases/**/stdout.log
+            ${{ env.LP_RESULT_DIR }}/cases/**/stderr.log

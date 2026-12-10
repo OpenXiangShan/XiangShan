@@ -53,6 +53,7 @@ on:
         required: false
         type: choice
         options:
+          - splash2-full-roi
           - splash2-looppoint-multi
           - splash2-looppoint-single
           - splash2-looppoint-dcfg-113
@@ -93,7 +94,7 @@ on:
         type: boolean
         default: false
       servers:
-        description: SPEC worker nodes; LoopPoint runs on the perf runner
+        description: SPEC worker nodes; full ROI and LoopPoint run on the perf runner
         required: false
         type: string
       checkpoint_path:
@@ -118,7 +119,7 @@ on:
         type: string
 
       looppoint_workers:
-        description: Concurrent LoopPoint EMUs on perf runner (CPU/memory bounded)
+        description: Concurrent full-ROI or LoopPoint EMUs (CPU/memory bounded)
         required: false
         type: number
         default: 40
@@ -130,7 +131,7 @@ jobs:
         test_branch: ${{ github.event.inputs.test_branch }}
         emulator: ${{ github.event.inputs.emulator }}
         xs_config: ${{ github.event.inputs.xs_config }}
-        num_cores: ${{ startsWith(github.event.inputs.benchmark_type, 'splash2-looppoint-') && 2 || fromJSON(github.event.inputs.num_cores) }}
+        num_cores: ${{ (startsWith(github.event.inputs.benchmark_type, 'splash2-looppoint-') || github.event.inputs.benchmark_type == 'splash2-full-roi') && 2 || fromJSON(github.event.inputs.num_cores) }}
         llc: ${{ github.event.inputs.llc }}
         benchmark_type: ${{ github.event.inputs.benchmark_type }}
         cst_file: ${{ github.event.inputs.cst_file }}
