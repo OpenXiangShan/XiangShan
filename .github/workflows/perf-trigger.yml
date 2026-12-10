@@ -54,7 +54,7 @@ on:
         options:
           - 'on'
           - 'off'
-        default: 'on'
+        default: 'off'
       benchmark_type:
         description: Benchmark type
         required: false
