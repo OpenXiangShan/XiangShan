@@ -54,6 +54,9 @@ trait HasStreamPrefetchHelper extends HasL1PrefetchHelper {
   val HISTORY_TAG_BITS = 14
   val HISTORY_REGION_BITS = 15
   val HISTORY_LEN_BITS = 10
+  val HISTORY_LEN_INF = (1 << HISTORY_LEN_BITS) - 1
+  val HISTORY_MAX_STEP = 3
+  val HISTORY_BACK_MIN_SPAN = 4
 
   val ENABLE_DECR_MODE = true
   val ENABLE_STRICT_ACTIVE_DETECTION = true
@@ -70,73 +73,68 @@ class StreamHistorySource(implicit p: Parameters) extends XSBundle with HasStrea
   val region_tag = UInt(HISTORY_REGION_BITS.W)
 }
 
-class StreamHistoryCandidate(implicit p: Parameters) extends StreamHistorySource {
-  val decr_mode = Bool()
-  val target_regions = Vec(2, UInt(HISTORY_REGION_BITS.W))
-}
-
 class StreamHistoryEntry(implicit p: Parameters) extends XSBundle with HasStreamPrefetchHelper {
-  val valid = Bool()
   val tag = UInt(HISTORY_TAG_BITS.W)
   val pred_len = UInt(HISTORY_LEN_BITS.W)
-  val shrink_len = UInt(HISTORY_LEN_BITS.W)
   val confident = Bool()
-  val shrink_cnt = UInt(2.W)
-  val overrun_cnt = UInt(2.W)
-  val seg_clean = Bool() // An open segment observed from its start.
-  val decr_mode = Bool() // Direction locks on the first advance.
+  val decr_mode = Bool()
   val head_region = UInt(HISTORY_REGION_BITS.W)
-  val cur_span = UInt(HISTORY_LEN_BITS.W) // 0 closed, 1 direction unknown, all ones unbounded
+  val cur_span = UInt(HISTORY_LEN_BITS.W)
 
-  // A complete segment resumes gating. Only a live advance can overrun the prediction.
-  private def learn_length(): Unit = {
-    confident := true.B
-    shrink_cnt := 0.U
-    when(cur_span >= pred_len) {
-      pred_len := cur_span
-    }.elsewhen(overrun_cnt =/= 2.U || cur_span >= 64.U) {
-      val agrees = shrink_cnt.orR && cur_span <= (shrink_len +& 1.U) && shrink_len <= (cur_span +& 1.U)
-      val bound = Mux(agrees && shrink_len > cur_span, shrink_len, cur_span)
-      shrink_len := bound
-      when(agrees && shrink_cnt === Mux(overrun_cnt.orR, 3.U, 1.U)) {
-        pred_len := bound
-      }.otherwise {
-        shrink_cnt := Mux(agrees, shrink_cnt + 1.U, 1.U)
-      }
+  def alloc(pc_tag: UInt, region_tag: UInt): Unit = {
+    tag := pc_tag
+    pred_len := 0.U
+    confident := false.B
+    head_region := region_tag
+    cur_span := 1.U
+    decr_mode := false.B
+  }
+
+  private def forward_segment(region_tag: UInt, region_step: UInt, decr_mode_next: Bool): Unit = {
+    val span_sum = cur_span + region_step
+    val span_saturated = cur_span >= (HISTORY_LEN_INF.U - region_step)
+    val span_next = Mux(span_saturated, HISTORY_LEN_INF.U, span_sum)
+    head_region := region_tag
+    cur_span := span_next
+    decr_mode := decr_mode_next
+
+    val pred_len_overrun = confident && (cur_span > pred_len)
+    when(span_saturated) {
+      pred_len := HISTORY_LEN_INF.U
+    }
+    when(pred_len_overrun) {
+      confident := false.B
     }
   }
 
   def update(region_tag: UInt): Unit = {
-    val gap = (region_tag - head_region).asSInt
-    val next_decr_mode = Mux(cur_span === 1.U, gap < 0.S, decr_mode)
-    val step = Mux(next_decr_mode, -gap, gap)
-    val forward = step === 1.S || step === 2.S
-    val inside = forward || gap === 0.S || (cur_span >= 3.U && step === -1.S)
+    val incr_match_vec = (1 to HISTORY_MAX_STEP).map(i => head_region === region_tag - i.U)
+    val decr_match_vec = (1 to HISTORY_MAX_STEP).map(i => head_region === region_tag + i.U)
+    val incr_hit = VecInit(incr_match_vec).asUInt.orR
+    val decr_hit = VecInit(decr_match_vec).asUInt.orR
+    val first_region = cur_span === 1.U
+    val decr_mode_next = Mux(first_region, decr_hit, decr_mode)
+    val forward = (incr_hit && (first_region || !decr_mode)) || (decr_hit && (first_region || decr_mode))
 
-    when(!cur_span.orR || !inside) {
-      when(seg_clean && cur_span >= 2.U) {
-        learn_length()
+    val region_delta = (region_tag - head_region)(2, 0).asSInt
+    val region_step = region_delta.abs(1, 0)
+
+    val back_one_hit = Mux(decr_mode, incr_match_vec.head, decr_match_vec.head)
+    val skip = (region_tag === head_region) || (cur_span >= HISTORY_BACK_MIN_SPAN.U && back_one_hit)
+    val restart = !(forward || skip)
+
+    when(restart && cur_span >= 2.U) {
+      confident := true.B
+      when(cur_span > pred_len) {
+        pred_len := cur_span
       }
+    }
+    when(restart) {
       head_region := region_tag
       cur_span := 1.U
       decr_mode := false.B
-      seg_clean := true.B
     }.elsewhen(forward) {
-      val span_sum = cur_span +& Mux(step === 2.S, 2.U, 1.U)
-      val span_next = Mux(span_sum(HISTORY_LEN_BITS), ~0.U(HISTORY_LEN_BITS.W), span_sum(HISTORY_LEN_BITS - 1, 0))
-      head_region := region_tag
-      cur_span := span_next
-      decr_mode := next_decr_mode
-
-      // An overrun suspends gating until the segment closes.
-      when(confident && span_next > (pred_len +& 1.U)) {
-        confident := false.B
-        overrun_cnt := Mux(overrun_cnt.orR, 2.U, 1.U)
-        shrink_cnt := 0.U
-        pred_len := span_next
-      }.elsewhen(span_next.andR || (!confident && pred_len.orR && span_next > pred_len)) {
-        pred_len := span_next
-      }
+      forward_segment(region_tag, region_step, decr_mode_next)
     }
   }
 }
@@ -144,85 +142,82 @@ class StreamHistoryEntry(implicit p: Parameters) extends XSBundle with HasStream
 class StreamHistory(implicit p: Parameters) extends XSModule with HasStreamPrefetchHelper {
   val io = IO(new XSBundle {
     val s0_train = Flipped(ValidIO(new StreamHistorySource))
-    val s2_candidate = Flipped(ValidIO(new StreamHistoryCandidate))
-    val s2_allow = Output(Vec(2, Bool()))
-    val flush = Input(Bool())
+    val s2_candidate_valid = Input(Bool())
+    val s2_decr_mode = Input(Bool())
+    val s3_target_regions = Input(Vec(2, UInt(HISTORY_REGION_BITS.W)))
+    val s3_allow = Output(Vec(2, Bool()))
   })
 
-  val table = RegInit(0.U.asTypeOf(Vec(HISTORY_SETS, Vec(HISTORY_WAYS, new StreamHistoryEntry))))
+  val table = Reg(Vec(HISTORY_SETS, Vec(HISTORY_WAYS, new StreamHistoryEntry)))
+  val valids = RegInit(0.U.asTypeOf(Vec(HISTORY_SETS, Vec(HISTORY_WAYS, Bool()))))
   val replacement = Seq.fill(HISTORY_SETS) { ReplacementPolicy.fromString("plru", HISTORY_WAYS) }
 
   def get_pc_set(pc: UInt): UInt = ((pc >> 1) ^ (pc >> 5) ^ (pc >> 16))(log2Ceil(HISTORY_SETS) - 1, 0)
   def get_pc_tag(pc: UInt): UInt = XORFold(pc(VAddrBits - 1, 5), HISTORY_TAG_BITS)
-  def get_hit_vec(ways: Vec[StreamHistoryEntry], tag: UInt): UInt = {
-    VecInit(ways.map(e => e.valid && e.tag === tag)).asUInt
+  def get_hit_vec(set: UInt, tag: UInt): UInt = {
+    VecInit(table(set).map(_.tag === tag)).asUInt & valids(set).asUInt
   }
 
-  // s0: train an existing entry on every access
+  val s0_valid = io.s0_train.valid
   val s0_train = io.s0_train.bits
   val s0_set = get_pc_set(s0_train.pc)
-  val s0_hit_vec = get_hit_vec(table(s0_set), get_pc_tag(s0_train.pc))
+  val s0_hit_vec = get_hit_vec(s0_set, get_pc_tag(s0_train.pc))
   val s0_way = OHToUInt(s0_hit_vec)
-  val s0_update = io.s0_train.valid && s0_hit_vec.orR && !io.flush
+  val s0_hit = s0_hit_vec.orR
 
-  // s2: allocate only when this PC generates a native stream candidate
-  val s2_candidate = io.s2_candidate.bits
-  val s2_set = get_pc_set(s2_candidate.pc)
-  val s2_tag = get_pc_tag(s2_candidate.pc)
-  val s2_ways = table(s2_set)
-  val s2_hit_vec = get_hit_vec(s2_ways, s2_tag)
-  val s2_alloc = io.s2_candidate.valid && !s2_hit_vec.orR && !io.flush
+  val s1_valid = GatedValidRegNext(s0_valid)
+  val s1_train = RegEnable(s0_train, s0_valid)
+  val s1_train_hit = RegEnable(s0_hit, s0_valid)
+  val s1_set = RegEnable(s0_set, s0_valid)
+  val s1_way = RegEnable(s0_way, s0_valid)
 
+  val s2_valid = GatedValidRegNext(s1_valid)
+  val s2_train = RegEnable(s1_train, s1_valid)
+  val s2_train_hit = RegEnable(s1_train_hit, s1_valid)
+  val s2_candidate_valid = io.s2_candidate_valid
+  val s2_set = get_pc_set(s2_train.pc)
+  val s2_tag = get_pc_tag(s2_train.pc)
+  val s2_hit_vec = get_hit_vec(s2_set, s2_tag)
+  val s2_hit = s2_hit_vec.orR
+  val s2_hit_way = OHToUInt(s2_hit_vec)
+  val s2_entry = Mux1H(s2_hit_vec, table(s2_set))
+  val s2_bound_decr = Mux(s2_entry.cur_span >= 2.U, s2_entry.decr_mode, io.s2_decr_mode)
+  val s2_has_bound = s2_hit && s2_entry.confident && !s2_entry.pred_len.andR
+
+  val s2_alloc = s2_candidate_valid && !s2_hit
   val s2_set_match = (0 until HISTORY_SETS).map(i => s2_set === i.U)
-  val s2_victim_ways = Wire(Vec(HISTORY_SETS, UInt(log2Ceil(HISTORY_WAYS).W)))
-  val s2_victim_way = Mux1H(s2_set_match, s2_victim_ways)
-  val s2_free_vec = VecInit(s2_ways.map(e => !e.valid)).asUInt
+  val s2_victim_way = Mux1H(s2_set_match, replacement.map(_.way))
+  val s2_free_vec = ~valids(s2_set).asUInt
   val s2_alloc_way = Mux(s2_free_vec.orR, PriorityEncoder(s2_free_vec), s2_victim_way)
 
+  val s2_access = s2_candidate_valid || (s2_valid && s2_train_hit && s2_hit)
+  val s2_touch_way = Mux(s2_hit, s2_hit_way, s2_alloc_way)
   for (i <- 0 until HISTORY_SETS) {
-    val plru = replacement(i)
-    val s0_touch = Wire(Valid(chiselTypeOf(s0_way)))
-    s0_touch.valid := s0_update && s0_set === i.U
-    s0_touch.bits  := s0_way
-
-    // S2 selects its victim after accounting for a same-cycle S0 hit in this set.
-    val state_after_s0 = plru.get_next_state(plru.state_read(plru.nBits - 1, 0), Seq(s0_touch))
-    s2_victim_ways(i) := plru.get_replace_way(state_after_s0)
-
-    val s2_touch = Wire(Valid(chiselTypeOf(s2_alloc_way)))
-    s2_touch.valid := s2_alloc && s2_set_match(i)
-    s2_touch.bits  := s2_alloc_way
-    plru.access(Seq(s0_touch, s2_touch))
-  }
-
-  when(s0_update) {
-    table(s0_set)(s0_way).update(s0_train.region_tag)
-  }
-  when(s2_alloc) {
-    val entry = WireDefault(0.U.asTypeOf(new StreamHistoryEntry))
-    entry.valid := true.B
-    entry.tag := s2_tag
-    entry.head_region := s2_candidate.region_tag
-    entry.cur_span := 1.U // The first segment may already be in progress.
-    table(s2_set)(s2_alloc_way) := entry
-  }
-  when(io.flush) {
-    for (ways <- table; entry <- ways) {
-      entry.cur_span := 0.U
-      entry.seg_clean := false.B
+    when(s2_access && s2_set_match(i)) {
+      replacement(i).access(s2_touch_way)
     }
   }
 
-  // s2: gate L2 and L3 against the predicted segment length
-  val s2_entry = s2_ways(OHToUInt(s2_hit_vec))
-  val s2_offset = s2_entry.cur_span - 1.U
-  val s2_start_region = Mux(s2_entry.decr_mode, s2_entry.head_region + s2_offset, s2_entry.head_region - s2_offset)
-  val s2_has_bound = !io.flush && s2_hit_vec.orR && s2_entry.seg_clean && s2_entry.confident &&
-    !s2_entry.pred_len.andR
-  // A negative region distance wraps above the largest representable prediction.
-  for ((target, allow) <- s2_candidate.target_regions.zip(io.s2_allow)) {
-    val distance = Mux(s2_candidate.decr_mode, s2_start_region - target, target - s2_start_region)
-    allow := !s2_has_bound || distance < s2_entry.pred_len
+  val s0_slot_replaced = s2_alloc && s0_set === s2_set && s0_way === s2_alloc_way
+  val s1_slot_replaced = RegEnable(s0_slot_replaced, s0_valid)
+  when(s1_valid && s1_train_hit && !s1_slot_replaced) {
+    table(s1_set)(s1_way).update(s1_train.region_tag)
+  }
+  when(s2_alloc) {
+    valids(s2_set)(s2_alloc_way) := true.B
+    table(s2_set)(s2_alloc_way).alloc(s2_tag, s2_train.region_tag)
+  }
+
+  val s3_bound_decr = RegEnable(s2_bound_decr, s2_candidate_valid)
+  val s3_has_bound = RegEnable(s2_has_bound, s2_candidate_valid)
+  val s3_pred_len = RegEnable(s2_entry.pred_len, s2_candidate_valid)
+  val s3_head_region = RegEnable(s2_entry.head_region, s2_candidate_valid)
+  val s3_cur_span = RegEnable(s2_entry.cur_span, s2_candidate_valid)
+
+  for ((target, allow) <- io.s3_target_regions.zip(io.s3_allow)) {
+    val from_head = Mux(s3_bound_decr, s3_head_region - target, target - s3_head_region)
+    val distance = from_head + (s3_cur_span - 1.U)
+    allow := !s3_has_bound || distance < s3_pred_len
   }
 }
 
@@ -233,6 +228,8 @@ class StreamBitVectorBundle(implicit p: Parameters) extends XSBundle with HasStr
   // cnt can be optimized
   val cnt = UInt((log2Up(BIT_VEC_WITDH) + 1).W)
   val decr_mode = Bool()
+  val incr_count = UInt(3.W)
+  val decr_count = UInt(3.W)
 
   // debug usage
   val trigger_full_va = UInt(VAddrBits.W)
@@ -243,6 +240,8 @@ class StreamBitVectorBundle(implicit p: Parameters) extends XSBundle with HasStr
     active := false.B
     cnt := 0.U
     decr_mode := INIT_DEC_MODE.B
+    incr_count := 0.U
+    decr_count := 0.U
     trigger_full_va := 0xdeadbeefL.U
   }
 
@@ -250,14 +249,17 @@ class StreamBitVectorBundle(implicit p: Parameters) extends XSBundle with HasStr
     valid1 && valid2 && region_hash_tag(tag) === region_hash_tag(new_tag)
   }
 
-  def alloc(alloc_tag: UInt, alloc_bit_vec: UInt, alloc_active: Bool, alloc_decr_mode: Bool, alloc_full_vaddr: UInt) = {
+  def alloc(alloc_tag: UInt, alloc_bit_vec: UInt, alloc_active: Bool, minus_one_hit: Bool,
+            plus_one_hit: Bool, alloc_full_vaddr: UInt) = {
     tag := alloc_tag
     bit_vec := alloc_bit_vec
     active := alloc_active
     cnt := 1.U
     trigger_full_va := alloc_full_vaddr
+    incr_count := minus_one_hit.asUInt
+    decr_count := plus_one_hit.asUInt
     if(ENABLE_DECR_MODE) {
-      decr_mode := alloc_decr_mode
+      decr_mode := plus_one_hit
     }else {
       decr_mode := INIT_DEC_MODE.B
     }
@@ -266,7 +268,7 @@ class StreamBitVectorBundle(implicit p: Parameters) extends XSBundle with HasStr
     assert(PopCount(alloc_bit_vec) === 1.U, "alloc vector should be one hot")
   }
 
-  def update(update_bit_vec: UInt, update_active: Bool, update_decr_mode: Bool) = {
+  def update(update_bit_vec: UInt, update_active: Bool, minus_one_hit: Bool, plus_one_hit: Bool) = {
     // if the slot is 0 before, increment cnt
     val cnt_en = !((bit_vec & update_bit_vec).orR)
     val cnt_next = Mux(cnt_en, cnt + 1.U, cnt)
@@ -281,7 +283,13 @@ class StreamBitVectorBundle(implicit p: Parameters) extends XSBundle with HasStr
     }
     
     if(ENABLE_DECR_MODE) {
-      decr_mode := decr_mode || update_decr_mode
+      val incr_next = Mux(minus_one_hit && !incr_count.andR, incr_count + 1.U, incr_count)
+      val decr_next = Mux(plus_one_hit && !decr_count.andR, decr_count + 1.U, decr_count)
+      incr_count := incr_next
+      decr_count := decr_next
+      when(incr_next =/= decr_next) {
+        decr_mode := decr_next > incr_next
+      }
     }
 
     assert(PopCount(update_bit_vec) === 1.U, "update vector should be one hot")
@@ -467,22 +475,25 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
 
   // s1: alloc or update
   val s1_valid = GatedValidRegNext(s0_valid)
+  val s1_fire = GatedValidRegNext(s0_fire)
   val s1_index = RegEnable(s0_index, s0_valid)
-  val s1_pc    = RegEnable(s0_pc, s0_valid)
+  val s1_pc    = RegEnable(s0_pc, s0_fire)
   val s1_vaddr = RegEnable(s0_vaddr, s0_valid)
   val s1_miss  = RegEnable(s0_miss, s0_valid)
   val s1_pfHit = RegEnable(s0_pfHit, s0_valid)
   val s1_plus_one_index = RegEnable(s0_plus_one_index, s0_valid)
   val s1_minus_one_index = RegEnable(s0_minus_one_index, s0_valid)
   val s1_hit = RegEnable(s0_hit, s0_valid)
-  val s1_plus_one_hit = if(ENABLE_STRICT_ACTIVE_DETECTION)
-                            RegEnable(s0_plus_one_hit, s0_valid) && array(s1_plus_one_index).active && (array(s1_plus_one_index).cnt >= ACTIVE_THRESHOLD.U)
+  val s1_plus_one_hit = RegEnable(s0_plus_one_hit, s0_valid)
+  val s1_minus_one_hit = RegEnable(s0_minus_one_hit, s0_valid)
+  val s1_plus_one_active = if(ENABLE_STRICT_ACTIVE_DETECTION)
+                            s1_plus_one_hit && array(s1_plus_one_index).active && (array(s1_plus_one_index).cnt >= ACTIVE_THRESHOLD.U)
                         else
-                            RegEnable(s0_plus_one_hit, s0_valid) && array(s1_plus_one_index).active
-  val s1_minus_one_hit = if(ENABLE_STRICT_ACTIVE_DETECTION)
-                            RegEnable(s0_minus_one_hit, s0_valid) && array(s1_minus_one_index).active && (array(s1_minus_one_index).cnt >= ACTIVE_THRESHOLD.U)
+                            s1_plus_one_hit && array(s1_plus_one_index).active
+  val s1_minus_one_active = if(ENABLE_STRICT_ACTIVE_DETECTION)
+                            s1_minus_one_hit && array(s1_minus_one_index).active && (array(s1_minus_one_index).cnt >= ACTIVE_THRESHOLD.U)
                         else
-                            RegEnable(s0_minus_one_hit, s0_valid) && array(s1_minus_one_index).active
+                            s1_minus_one_hit && array(s1_minus_one_index).active
   val s1_region_tag = RegEnable(s0_region_tag, s0_valid)
   val s1_region_bits = RegEnable(s0_region_bits, s0_valid)
   val s1_alloc = s1_valid && !s1_hit
@@ -506,8 +517,9 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
     array(s1_index).alloc(
       alloc_tag = s1_region_tag,
       alloc_bit_vec = UIntToOH(s1_region_bits),
-      alloc_active = s1_plus_one_hit || s1_minus_one_hit,
-      alloc_decr_mode = RegEnable(s0_plus_one_hit, s0_valid),
+      alloc_active = s1_plus_one_active || s1_minus_one_active,
+      minus_one_hit = s1_minus_one_hit,
+      plus_one_hit = s1_plus_one_hit,
       alloc_full_vaddr = RegEnable(s0_vaddr, s0_valid)
       )
 
@@ -516,15 +528,16 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
     assert(array(s1_index).cnt =/= 0.U || valids(s1_index), "entry should have been allocated before")
     array(s1_index).update(
       update_bit_vec = UIntToOH(s1_region_bits),
-      update_active = s1_plus_one_hit || s1_minus_one_hit,
-      update_decr_mode = RegEnable(s0_plus_one_hit, s0_valid)
+      update_active = s1_plus_one_active || s1_minus_one_active,
+      minus_one_hit = s1_minus_one_hit,
+      plus_one_hit = s1_plus_one_hit
       )
   }
 
   XSPerfAccumulate("s1_alloc", s1_alloc)
   XSPerfAccumulate("s1_update", s1_update)
-  XSPerfAccumulate("s1_active_plus_one_hit", s1_valid && s1_plus_one_hit)
-  XSPerfAccumulate("s1_active_minus_one_hit", s1_valid && s1_minus_one_hit)
+  XSPerfAccumulate("s1_plus_one_active", s1_valid && s1_plus_one_active)
+  XSPerfAccumulate("s1_minus_one_active", s1_valid && s1_minus_one_active)
 
   val stream_array_table = ChiselDB.createTable("StreamArrayTable" + p(XSCoreParamsKey).HartId.toString, new StreamBitVectorBundle, basicDB = false)
   stream_array_table.log(
@@ -538,7 +551,7 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
   // s2: trigger prefetch if hit active bit vector, compute meta of prefetch req
   val s2_valid = GatedValidRegNext(s1_valid)
   val s2_index = RegEnable(s1_index, s1_valid)
-  val s2_pc    = RegEnable(s1_pc, s1_valid)
+  val s2_pc    = RegEnable(s1_pc, s1_fire)
   val s2_vaddr = RegEnable(s1_vaddr, s1_valid)
   val s2_region_bits = RegEnable(s1_region_bits, s1_valid)
   val s2_region_tag = RegEnable(s1_region_tag, s1_valid)
@@ -588,34 +601,33 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
     )
 
   val history = Module(new StreamHistory)
-  history.io.flush := io.flush
   history.io.s0_train.valid := s0_fire
   history.io.s0_train.bits.pc := s0_pc
   history.io.s0_train.bits.region_tag := s0_region_tag(HISTORY_REGION_BITS - 1, 0)
-  history.io.s2_candidate.valid := s2_pf_req_valid
-  history.io.s2_candidate.bits.pc := s2_pc
-  history.io.s2_candidate.bits.region_tag := s2_region_tag(HISTORY_REGION_BITS - 1, 0)
-  history.io.s2_candidate.bits.decr_mode := s2_decr_mode
-  for ((req, i) <- Seq(s2_pf_l2_req_bits, s2_pf_l3_req_bits).zipWithIndex) {
-    history.io.s2_candidate.bits.target_regions(i) := req.region(HISTORY_REGION_BITS - 1, 0)
-    val blocks = PopCount(req.bit_vec)
-    val prefix = s"history_l${i + 2}_"
-    XSPerfAccumulate(prefix + "candidate_blocks", Mux(s2_pf_req_valid, blocks, 0.U))
-    XSPerfAccumulate(prefix + "blocked_blocks", Mux(s2_pf_req_valid && !history.io.s2_allow(i), blocks, 0.U))
-  }
-
+  history.io.s2_candidate_valid := s2_pf_req_valid
+  history.io.s2_decr_mode := s2_decr_mode
   XSPerfAccumulate("s2_valid", s2_valid)
   XSPerfAccumulate("s2_will_not_send_pf", s2_valid && !s2_will_send_pf)
   XSPerfAccumulate("s2_will_send_decr_pf", s2_valid && s2_will_send_pf && s2_decr_mode)
   XSPerfAccumulate("s2_will_send_incr_pf", s2_valid && s2_will_send_pf && !s2_decr_mode)
 
   // s3: send the l1 prefetch req out
-  val s3_pf_l1_valid = GatedValidRegNext(s2_pf_req_valid)
+  val s3_candidate_valid = GatedValidRegNext(s2_pf_req_valid)
+  val s3_pf_l1_valid = s3_candidate_valid
   val s3_pf_l1_bits = RegEnable(s2_pf_l1_req_bits, s2_pf_req_valid)
-  val s3_pf_l2_valid = GatedValidRegNext(s2_pf_req_valid && history.io.s2_allow(0))
   val s3_pf_l2_bits = RegEnable(s2_pf_l2_req_bits, s2_pf_req_valid)
-  val s3_pf_l3_valid = GatedValidRegNext(s2_pf_req_valid && history.io.s2_allow(1))
   val s3_pf_l3_bits = RegEnable(s2_pf_l3_req_bits, s2_pf_req_valid)
+
+  for ((req, i) <- Seq(s3_pf_l2_bits, s3_pf_l3_bits).zipWithIndex) {
+    history.io.s3_target_regions(i) := req.region(HISTORY_REGION_BITS - 1, 0)
+    val blocks = PopCount(req.bit_vec)
+    val prefix = s"history_l${i + 2}_"
+    XSPerfAccumulate(prefix + "candidate_blocks", Mux(s3_candidate_valid, blocks, 0.U))
+    XSPerfAccumulate(prefix + "blocked_blocks", Mux(s3_candidate_valid && !history.io.s3_allow(i), blocks, 0.U))
+  }
+
+  val s3_pf_l2_valid = s3_candidate_valid && history.io.s3_allow(0)
+  val s3_pf_l3_valid = s3_candidate_valid && history.io.s3_allow(1)
 
   XSPerfAccumulate("s3_pf_sent", s3_pf_l1_valid)
 
