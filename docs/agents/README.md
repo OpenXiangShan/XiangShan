@@ -18,6 +18,8 @@ Read an additional document only when the task needs it:
   `docs/agents/frontend-backend-model.md`.
 - `resolve`, `redirect`, or FTQ-entry `commit` RTL background:
   `docs/agents/frontend-backend-controlflow/README.md`.
+- fence.i plus backend redirect/flush stimulus design:
+  `docs/agents/frontend-backend-controlflow/fence-i-driver.md`.
 - Instruction-uncache or MMIO/non-MMIO boundaries:
   `docs/agents/frontend-uncache-boundaries.md` and, when applicable,
   `docs/agents/frontend-mmio-nonmmio-switch-risks.md`.

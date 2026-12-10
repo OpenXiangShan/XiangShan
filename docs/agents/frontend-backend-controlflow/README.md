@@ -26,6 +26,8 @@
   说明 FTQ 指针、commit meta 和实际 RTL 消费路径。
 - `frontend-backend-redirect-risks.md`
   说明 frontend 直接接 backend redirect 的主路径，并整理当前实现中的主要功能正确性风险、env 已经能硬约束的子集，以及仍需靠 DUT/RTL 验证的问题。
+- `fence-i-driver.md`
+  说明 fence.i 如何由 BackendModel/BackendAgent 作为单个事务持续生成，避免 directed test 手写 fencei 和 redirect，并定义协议 checker 与迁移步骤。
 
 ## 建议阅读顺序
 
@@ -33,6 +35,7 @@
 2. `backend-redirect.md`
 3. `../frontend-backend-model.md`
 4. `frontend-backend-redirect-risks.md`
+5. `fence-i-driver.md`
 
 CFI 的执行完成和 redirect 仲裁看前两篇。提交条件及 BPU/RAS 的 commit meta
 看第三篇和 FTQ 说明。redirect 接收路径的验证关注点看第四篇。
