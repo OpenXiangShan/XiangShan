@@ -139,6 +139,10 @@ object ChiselIOPMP extends ChiselModule {
   def moduleDeps = Seq(`rocket-chip`, utility)
 }
 
+object YuQuan extends ChiselModule {
+  def millSourcePath = pwd / "YuQuan"
+}
+
 object macros extends ScalaModule {
   def scalaVersion: T[String] = defaultScalaVersion
 
@@ -287,7 +291,7 @@ object xiangshan extends ChiselModule {
   }
 
   object test extends SbtTests with TestModule.ScalaTest {
-    def moduleDeps: Seq[JavaModule] = super.moduleDeps ++ Seq(xiangshan, difftest.test)
+    def moduleDeps: Seq[JavaModule] = super.moduleDeps ++ Seq(xiangshan, difftest.test, YuQuan)
 
     def forkArgs: T[Seq[String]] = xiangshan.forkArgs
 
