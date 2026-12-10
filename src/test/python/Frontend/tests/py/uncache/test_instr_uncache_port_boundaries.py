@@ -708,24 +708,8 @@ def test_uncache_pbmt_nc_mmio_pma_second_fetch_waits_commit(env, tmp_path):
     """PBMT.NC with MMIO PMA obeys both backend-empty and acceptance gates."""
     scenario_label = "stimulus"
     base_seed, seed, rng = scenario_rng(scenario_label)
-    modes = []
-    while len(modes) < 48:
-        group = ["backend_empty", "can_accept"]
-        rng.shuffle(group)
-        modes.extend(group)
-    rounds = [
-        {
-            "mode": mode,
-            "latency": rng.randint(1, 16),
-            "blocked_cycles": rng.randint(48, 80) if mode == "backend_empty" else rng.randint(96, 160),
-            "instructions": rng.randint(64, 96),
-            "stream_latency": rng.randint(1, 8),
-        }
-        for mode in modes[:rng.randint(32, 48)]
-    ]
-    payload, expected = make_single_beat_program(
-        rng, sum(parameters["instructions"] for parameters in rounds) + 1,
-    )
+    instruction_count = rng.randint(2049, 3072)
+    payload, expected = make_single_beat_program(rng, instruction_count)
     bin_path = tmp_path / "pbmt_nc_commit_gate.bin"
     bin_path.write_bytes(payload)
     _, mapping = _prepare_sv39_mapped_pbmt_nc_cfi_stream(env, bin_path=bin_path, map_seed=seed)
@@ -738,21 +722,21 @@ def test_uncache_pbmt_nc_mmio_pma_second_fetch_waits_commit(env, tmp_path):
         parameters={
             "va": mapping.vaddr,
             "pa": mapping.paddr,
-            "rounds": rounds,
+            "instruction_count": instruction_count,
             "expected": expected,
             "paddr_pages": list(mapping.paddr_pages),
             "payload_sha256": hashlib.sha256(payload).hexdigest(),
-            "expected_path": "pbmt_nc_mmio_repeated_commit_gate",
+            "expected_path": "pbmt_nc_mmio_random_commit_gate_stream",
         },
     )
     agent = env.uncache_agent
-    agent.configure(latency=rounds[0]["latency"])
-    backend_empty = rounds[0]["mode"] != "backend_empty"
+    initial_mode = rng.choice(("backend_empty", "can_accept"))
+    agent.configure(latency=rng.randint(1, 16))
+    backend_empty = initial_mode != "backend_empty"
     env.backend_model.backend_empty_for_dut = lambda: int(backend_empty)
-    env.backend_model.set_can_accept(int(rounds[0]["mode"] == "backend_empty"))
+    env.backend_model.set_can_accept(int(initial_mode == "backend_empty"))
     accepted = capture_accepted_mmio_instructions(env)
-    sampling_gate = True
-    snapshots = capture_mmio_snapshots(env, enabled=lambda: sampling_gate)
+    snapshots = capture_mmio_snapshots(env)
     _initialize_sv39_fetch(env, reset_vector=mapping.vaddr)
     for page_index, page in enumerate(mapping.paddr_pages):
         _configure_exec_pmp(env, base_addr=page, size=_SV39_PAGE_SIZE, index=page_index)
@@ -762,64 +746,101 @@ def test_uncache_pbmt_nc_mmio_pma_second_fetch_waits_commit(env, tmp_path):
             page, size=_SV39_PAGE_SIZE, settle_cycles=4,
         )
     _force_redirect_to(env, mapping.vaddr)
-    assert _wait_for_resp_delta(env, env.ptw_agent, max_cycles=6000)
-    ptw_resp = env.ptw_agent.get_last_drive_expectation()
-    assert ptw_resp is not None and int(ptw_resp["resp"]["s1_entry_pbmt"]) == _PBMT_NC
+    ptw = env.ptw_if
+    assert run_until(env, lambda: int(ptw.resp_valid.value) and int(ptw.resp_ready.value), max_cycles=6000)
+    assert int(ptw.resp_bits_s1_entry_pbmt.value) == _PBMT_NC
     assert run_until(env, lambda: agent.req_count == 1, max_cycles=6000)
     assert agent.request_addrs == [mapping.paddr]
 
-    cursor = 0
-    for index, parameters in enumerate(rounds):
-        context = {"round": index, **parameters}
-        request_count = cursor + 1
-        assert agent.req_count == request_count, context
-        assert run_until(env, lambda: agent.resp_count == request_count, max_cycles=512), context
-        assert run_until(
-            env,
-            lambda: snapshots[-1]["uncache_state"] == _IFU_UNCACHE_WAIT_LAST_COMMIT
-            and snapshots[-1]["s2_valid"] == 1
-            and snapshots[-1]["s2_pmp_mmio"] == 1
-            and snapshots[-1]["s2_pbmt"] == _PBMT_NC
-            and snapshots[-1]["is_first"] == 0,
-            max_cycles=2000,
-        ), {**context, "snapshots": snapshots[-16:]}
+    block_events = []
+    handled_resp_count = 0
+    last_accepted_count = 0
+    last_progress_cycle = int(env.current_cycle)
+
+    def at_wait_last_commit() -> bool:
+        if not snapshots:
+            return False
+        sample = snapshots[-1]
+        return (
+            sample["uncache_state"] == _IFU_UNCACHE_WAIT_LAST_COMMIT
+            and sample["s2_valid"] == 1
+            and sample["s2_pmp_mmio"] == 1
+            and sample["s2_pbmt"] == _PBMT_NC
+            and sample["is_first"] == 0
+        )
+
+    while len(accepted) < len(expected):
+        env.step(1)
+        if len(accepted) > last_accepted_count:
+            last_accepted_count = len(accepted)
+            last_progress_cycle = int(env.current_cycle)
+        if agent.resp_count <= handled_resp_count:
+            assert int(env.current_cycle) - last_progress_cycle <= 12000, {
+                "reason": "no instruction or response progress in the continuous MMIO stream",
+                "accepted_count": len(accepted),
+                "request_count": int(agent.req_count),
+                "response_count": int(agent.resp_count),
+                "uncache": agent.get_stats(),
+                "snapshots": snapshots[-16:],
+            }
+            continue
+        response_count = int(agent.resp_count)
+        last_progress_cycle = int(env.current_cycle)
+        handled_resp_count = response_count
+        if response_count == len(expected):
+            break
+        if len(block_events) >= 48 or (len(block_events) >= 2 and rng.random() >= 0.12):
+            continue
+
+        if len(block_events) == 1:
+            mode = "can_accept" if block_events[0]["mode"] == "backend_empty" else "backend_empty"
+        else:
+            mode = rng.choice(("backend_empty", "can_accept"))
+        parameters = {
+            "mode": mode,
+            "latency": rng.randint(1, 16),
+            "blocked_cycles": rng.randint(48, 80) if mode == "backend_empty" else rng.randint(96, 160),
+        }
+        context = {
+            "response_count": response_count,
+            "accepted_count": len(accepted),
+            **parameters,
+        }
+        request_count_before = int(agent.req_count)
+        backend_empty = mode != "backend_empty"
+        env.backend_model.set_can_accept(int(mode == "backend_empty"))
+        assert run_until(env, at_wait_last_commit, max_cycles=2000), {
+            **context,
+            "snapshots": snapshots[-16:],
+            "uncache": agent.get_stats(),
+        }
         commit_before = int(env.backend_model.commit_count)
         snapshot_cursor = len(snapshots)
         env.step(parameters["blocked_cycles"])
-        assert agent.req_count == request_count, context
+        assert agent.req_count == request_count_before, context
         assert all(
             sample["uncache_state"] == _IFU_UNCACHE_WAIT_LAST_COMMIT
             for sample in snapshots[snapshot_cursor:]
         ), context
-        if parameters["mode"] == "can_accept":
+        if mode == "can_accept":
             assert int(env.backend_to_ibuf_if.decode_can_accept.value) == 0, context
             assert int(env.backend_to_ftq_if.commit_valid.value) == 0, context
             assert int(env.backend_model.commit_count) == commit_before, context
         else:
             assert require_sig(env.dut, "io_backend_backendEmpty") == 0, context
             assert int(env.backend_to_ibuf_if.decode_can_accept.value) == 1, context
-
+        block_events.append({**context, "cycle": int(env.current_cycle)})
+        agent.configure(latency=parameters["latency"])
         backend_empty = True
         env.backend_model.set_can_accept(1)
-        sampling_gate = False
-        agent.configure(latency=parameters["stream_latency"])
-        cursor += parameters["instructions"]
-        assert run_until(env, lambda: agent.req_count == cursor, max_cycles=parameters["instructions"] * 256), context
-        sampling_gate = True
-        if index + 1 < len(rounds):
-            agent.configure(latency=rounds[index + 1]["latency"])
-        assert run_until(env, lambda: agent.req_count == cursor + 1, max_cycles=2000), context
-        next_mode = rounds[index + 1]["mode"] if index + 1 < len(rounds) else "can_accept"
-        backend_empty = next_mode != "backend_empty"
-        env.backend_model.set_can_accept(int(next_mode == "backend_empty"))
 
-    backend_empty = True
     agent.set_a_ready(0)
-    assert run_until(env, lambda: agent.resp_count == len(expected), max_cycles=512)
+    backend_empty = True
     env.backend_model.set_can_accept(1)
+    assert run_until(env, lambda: agent.resp_count == agent.req_count, max_cycles=2000)
     assert run_until(env, lambda: len(accepted) >= len(expected), max_cycles=2000)
     assert accepted == expected
-    assert agent.req_count == agent.resp_count == len(expected) >= 2049
+    assert agent.req_count == agent.resp_count == len(expected)
     assert agent.request_addrs == [
         mapping.paddr_pages[(pc - mapping.vaddr) // _SV39_PAGE_SIZE] + ((pc - mapping.vaddr) % _SV39_PAGE_SIZE & ~7)
         for pc, _, _ in expected
@@ -827,9 +848,10 @@ def test_uncache_pbmt_nc_mmio_pma_second_fetch_waits_commit(env, tmp_path):
     assert agent.response_addrs == agent.request_addrs
     assert all(record["mem_page_type_nc"] == 1 and record["mem_back_type_mm"] == 0
                for record in agent.request_records)
+    assert {event["mode"] for event in block_events} == {"backend_empty", "can_accept"}
     env.logger.info(
-        "PBMT.NC MMIO stream: rounds=%d checked_instructions=%d requests=%d responses=%d",
-        len(rounds), len(accepted), agent.req_count, agent.resp_count,
+        "PBMT.NC MMIO stream: blocks=%d checked_instructions=%d requests=%d responses=%d",
+        len(block_events), len(accepted), agent.req_count, agent.resp_count,
     )
     assert not env.monitor.get_errors()
     assert not env.get_errors()
