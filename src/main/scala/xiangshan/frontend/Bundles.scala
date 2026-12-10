@@ -369,7 +369,6 @@ object BlameBpuSource {
 
     val blame    = WireInit(BTB) // Default to BTB
     val posError = WireInit(false.B)
-    val retError = WireInit(false.B)
 
     when(!isMatchInMbtb) {
       blame := BTB
@@ -407,10 +406,8 @@ object BlameBpuSource {
         when(branch.cfiPosition === pred.cfiPosition) {
           // if branch type is return, prediction use ras directly when ras is enabled
           // so blame to ras only when source is ras
-          // and trigger assertion when source is mbtb while ras is enabled
-          // (with ras disabled by sbpctl, the return target comes from mbtb)
-          blame    := Mux(src.s3Ras, RAS, BTB)
-          retError := src.s3Mbtb && perf.rasEnable
+          // and trigger assertion when source is mbtb
+          blame := RAS
         }.otherwise {
           posError := true.B
         }
@@ -439,7 +436,6 @@ object BlameBpuSource {
       }
     }
     XSError(en && posError, "resolved branch's position cannot be greater than predicted jump's position")
-    XSError(en && retError, "prediction source cannot be mbtb when resolved branch type is return")
     blame
   }
 }

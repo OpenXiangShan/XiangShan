@@ -150,7 +150,7 @@ class Ftq(implicit p: Parameters) extends FtqModule
   private val ifuAdvanceRedirectMeta =
     Mux(ifuBlockSelEarlyByOneCycle, ifuRedirectMetaEarlyByOneCycle(1), ifuRedirectMetaEarlyByOneCycle(0))
 
-  private val specReadReq      = Wire(new RasSpecReadReq)
+  private val specReadReq = Wire(new RasSpecReadReq)
   specReadReq.tosr       := ifuAdvanceRedirectMeta.tosr
   specReadReq.ssp        := ifuAdvanceRedirectMeta.ssp
   specReadReq.tosrInSpec := ifuAdvanceRedirectMeta.tosrInSpec
@@ -828,6 +828,13 @@ class Ftq(implicit p: Parameters) extends FtqModule
       commitPerfMeta.bpuPerf,
       commitPerfMeta.mispredictBranchInfo
     ))
+  )
+  XSPerfAccumulate(
+    "commit_branch_mispredicts_reason_mbtb_ras",
+    perf_commitHasBpuMispredict &&
+      commitPerfMeta.mispredictBranchInfo.attribute.isReturn &&
+      commitPerfMeta.mispredictBranchInfo.cfiPosition === commitPerfMeta.bpuPerf.bpPred.cfiPosition &&
+      commitPerfMeta.bpuPerf.bpSource.s3Mbtb
   )
   XSPerfAccumulate(
     "commit_branch_mispredicts_reason_non_cfi_redirect",
