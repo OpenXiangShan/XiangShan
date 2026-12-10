@@ -12,12 +12,12 @@ on:
         description: L3 cache implementation returned by perf-build
         required: false
         type: string
-        default: OpenLLC
+        default: ZhuJiang
       num_cores:
         description: Core count returned by perf-build
         required: false
         type: number
-        default: 1
+        default: 2
       emulator:
         description: Emulator built by perf-build
         required: false

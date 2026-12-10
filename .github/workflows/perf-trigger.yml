@@ -39,7 +39,7 @@ on:
         options:
           - "1"
           - "2"
-        default: "1"
+        default: "2"
       llc:
         description: L3 cache implementation
         required: false
@@ -47,7 +47,7 @@ on:
         options:
           - OpenLLC
           - ZhuJiang
-        default: OpenLLC
+        default: ZhuJiang
       benchmark_type:
         description: Benchmark type
         required: false

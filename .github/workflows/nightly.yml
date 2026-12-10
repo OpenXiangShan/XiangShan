@@ -9,6 +9,8 @@ jobs:
     name: Build EMU
     uses: ./.github/workflows/perf-build.yml
     with:
+      num_cores: 1
+      llc: OpenLLC
       test_branch: kunminghu-v3
 
   run:
