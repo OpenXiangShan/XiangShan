@@ -160,6 +160,7 @@ def test_native_pending_d_redirect(env, split_recovery, variant):
     parameters = proof = None
     source_owner = redirect_owner = pre_redirect = owner_capture = None
     request_before = response_before = observation_cursor = tl_a_observed_cycle = None
+    recovery_accept_start = None
     preamble_pcs = preamble_cfi_pcs = older_cfi = redirect_source_owner = canary = admission = None
     status, error = "RUNTIME_ERROR", None
     runtime_probe = RuntimeSignalPicker(env.dut).preload()
@@ -476,11 +477,14 @@ def test_native_pending_d_redirect(env, split_recovery, variant):
             canary=canary,
             admission=admission,
             tb_external_inputs={
-                "commit_min_delay": 4096,
-                "commit_max_delay": 4096,
+                "commit_min_delay_during_old_d_proof": 4096,
+                "commit_max_delay_during_old_d_proof": 4096,
+                "recovery_commit_min_delay": 0,
+                "recovery_commit_max_delay": 0,
                 "backend_empty_for_dut": 1,
                 "qualification": "explicit frontend TB input; not whole-core reachability",
             },
+            recovery_accept_start=recovery_accept_start,
             accepted=accepted,
             observations=[
                 asdict(item) for item in env.monitor.observations[observation_cursor or 0:]
