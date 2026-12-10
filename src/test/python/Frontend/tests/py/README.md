@@ -25,6 +25,10 @@
 通过 `scripts/run_bin_trace_pipeline.sh` 或 `scripts/run_bin_trace_suite.sh` 执行。
 用例和参数以当前 pytest 收集结果为准。
 
+测试文件、函数和 helper 按功能、场景或检查目标命名，不把指令数、请求数、
+seed、具体地址、延迟等可调取值写进名称；这些信息保留在参数和运行记录中。
+跨页、跨 beat、fault 来源和恢复路径等影响预期行为的语义条件仍应明确。
+
 ## Helper 维护
 
 优先复用 `env/` 和 `support/` 中的已有能力。
@@ -70,6 +74,11 @@ src/test/python/Frontend/scripts/run_random_regression_suite.sh nightly
 随机化时保留会改变异常类型、fault PC、请求顺序、跨 beat/跨页性质或恢复行为
 的各个语义场景。场景内的地址、载荷和延迟可由 seed 派生，修改前后逐项核对
 触发条件和可观察预期。
+
+VType 一般随机流使用单一行为入口，不按随机样本序号重复列出测试。
+每次必含两种立即数配置指令及各自保留位非法形式之间的全部相邻转换，
+随机化编码、配置顺序、指令间隔和背压，逐条检查几千条实际接收的指令及 VType 状态。
+特定反馈、同拍优先级和恢复专项独立保留。
 
 ## 随机流程与专项检查
 

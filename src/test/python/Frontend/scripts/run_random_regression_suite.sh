@@ -93,9 +93,11 @@ exception_paths_case="${FRONTEND_DIR}/tests/py/ifu/test_frontend_exception_paths
 rfr_case="${FRONTEND_DIR}/tests/py/frontend/test_redirect_flush_recovery_scenarios.py"
 nc_case="${FRONTEND_DIR}/tests/py/uncache/test_nc_fetch_paths.py"
 uncache_boundary_case="${FRONTEND_DIR}/tests/py/uncache/test_instr_uncache_port_boundaries.py"
+vtype_case="${FRONTEND_DIR}/tests/py/vtype/test_vector_vtype_dut.py"
+ibuffer_case="${FRONTEND_DIR}/tests/py/ibuffer/test_ibuffer_delivery_paths.py"
 
-smoke_filter='translation_constrained_random_stream_dut or multi_branch_random_positions or multi_cfi_per_ftq_entry or multi_branch_dense_loop or large_loop_multi_segment or mmio_rvi_non_tail_8b_offsets_deliver_instruction or mmio_fetch_stream or nc_tl_a_backpressure_holds_payload_until_fire or nc_d_response_fault_reports_exception or nc_8b_tail_delivery_uses_correct_second_beat_policy or nc_cfi_instruction_is_delivered_with_control_flow_type or nc_mixed_beat_types_preserve_delivery_order_and_pc_progress or nc_page_tail_delivery_uses_correct_next_page_policy'
-nightly_filter="${smoke_filter} or address_translation_normal or ptw_timing_by_translation_stage or address_translation_fault or cacheable_cross_page_second_page_translation_fault or address_translation_gstage_provenance or address_translation_pte_permission or instruction_fetch_permission_boundary or pmp_lock_mode or satp_asid_switch or tlb_csr_change or satp_switch_records_late or all_stage_context_change or sfence_scope_after_refill or sfence_stage_after_refill or unmatched_sfence_during_ptw_wait or mmio_wait_last_commit or mmio_backend_can_accept or mmio_send_req_ibuffer_stall or mmio_flush_cancels or mmio_d_response_coincides or mmio_backend_redirect_wins or mmio_cross_page_second_page_translation_fault or mmio_page_tail_first_page_pmp or mmio_cross_page_second_page_pmp or cacheable_cross64_refill_fault_delivery or cacheable_illegal_rvc or cacheable_execute_pc_trigger or uncache_wfi_blocks or uncache_flushed_fault_response or uncache_consecutive_redirects or uncache_redirect_to_mmio_while_icache_response_pending or uncache_mmio_and_icache_pending_redirects or sv39_same_page_sfence_retranslates_changed_attribute or sv39_redirect_transitions_to_changed_attribute or uncache_cacheable_non_mmio_uses_icache_path or uncache_sv39_revisit_uses_existing_translation_refill or uncache_sv39_sector_lane or uncache_translation_sequence_refills_after_sfence or uncache_sv39_all_stage_response_fault_priority or uncache_sv39_execute_denied or uncache_sv39_pmp_execute_denied or uncache_sv39_cross_page_rvi_uses_second_page_pma_path"
+smoke_filter='translation_constrained_random_stream_dut or multi_branch_random_positions or multi_cfi_per_ftq_entry or multi_branch_dense_loop or multi_segment_branch_loop or mmio_rvi_non_tail_8b_offsets_deliver_instruction or mmio_fetch_stream or nc_tl_a_backpressure_holds_payload_until_fire or nc_d_response_fault_reports_exception or nc_8b_tail_delivery_uses_correct_second_beat_policy or nc_cfi_instruction_is_delivered_with_control_flow_type or nc_mixed_beat_types_preserve_delivery_order_and_pc_progress or nc_page_tail_delivery_uses_correct_next_page_policy or vector_vtype_instruction_order or ibuffer_empty_bypass'
+nightly_filter="${smoke_filter} or address_translation_normal or ptw_timing_by_translation_stage or address_translation_fault or cacheable_cross_page_second_page_translation_fault or address_translation_gstage_provenance or address_translation_pte_permission or instruction_fetch_permission_boundary or pmp_lock_mode or satp_asid_switch or tlb_csr_change or satp_switch_records_late or all_stage_context_change or sfence_scope_after_refill or sfence_stage_after_refill or unmatched_sfence_during_ptw_wait or mmio_commit_gate_stream or mmio_send_req_ibuffer_stall or mmio_flush_cancels or mmio_backend_redirect_wins or mmio_cross_page_second_page_translation_fault or mmio_page_tail_first_page_pmp or mmio_cross_page_second_page_pmp or cacheable_cross64_refill_fault_delivery or cacheable_illegal_rvc or cacheable_execute_pc_trigger or uncache_wfi_blocks or uncache_flushed_fault_response or uncache_consecutive_redirects or uncache_redirect_to_mmio_while_icache_response_pending or uncache_mmio_and_icache_pending_redirects or sv39_same_page_sfence_retranslates_changed_attribute or sv39_redirect_transitions_to_changed_attribute or uncache_cacheable_non_mmio_uses_icache_path or uncache_sv39_revisit_uses_existing_translation_refill or uncache_sv39_sector_lane or uncache_translation_sequence_refills_after_sfence or uncache_sv39_all_stage_response_fault_priority or uncache_sv39_execute_denied or uncache_sv39_pmp_execute_denied or uncache_sv39_cross_page_rvi_uses_second_page_pma_path"
 nightly_filter+=" or mmio_page_tail_first_beat_fault"
 nightly_filter+=" or nc_page_tail_denied_response or nc_cross_page_second_page_translation_fault_has_exact_pc or nc_pmp_execute_denied or nc_pending_backend_can_accept or nc_response_and_redirect_same_cycle"
 nightly_filter+=" or uncache_csr_changed_before_ptw_response or uncache_resend_first_beat or uncache_non_crossing_rvi_offsets or uncache_cross_page_half_is_flushed or uncache_page_tail_rvc_does_not_fetch"
@@ -103,6 +105,9 @@ nightly_filter+=" or uncache_pbmt_nc_non_mmio or uncache_pbmt_io_waits_commit or
 nightly_filter+=" or uncache_pbmt_nc_pending_redirect_to_cacheable or uncache_cacheable_pending_redirect_to_pbmt_nc or uncache_page_tail_rvi_need_resend"
 nightly_filter+=" or jal_forward_jump_observes_target_pc or jal_resolve_drains_pending_queue"
 nightly_filter+=" or rfr_s01 or rfr_s02 or rfr_s03 or rfr_s04 or rfr_s07"
+nightly_filter+=" or vector_vtype_instruction_order or vector_vtype_special_configuration"
+nightly_filter+=" or vector_vtype_commit_with_new_vset or vector_vtype_random_stream"
+nightly_filter+=" or ibuffer_empty_bypass"
 
 if [[ "${mode}" == "smoke" ]]; then
   seeds=("${TB_SEED:-0x20260909}")
@@ -127,7 +132,7 @@ for seed in "${seeds[@]}"; do
     "${branch_case}" "${mmio_case}" "${mmio_flow_case}" "${mmio_flush_case}" \
     "${mmio_handoff_case}" "${mmio_translation_fault_case}" \
     "${exception_paths_case}" "${rfr_case}" \
-    "${nc_case}" "${uncache_boundary_case}" \
+    "${nc_case}" "${uncache_boundary_case}" "${vtype_case}" "${ibuffer_case}" \
     -k "${pytest_filter}"; then
     failed=1
     echo "[frontend-random-suite][error] failed seed=${seed}" >&2

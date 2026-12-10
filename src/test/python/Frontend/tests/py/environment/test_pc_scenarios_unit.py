@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import random
 from dataclasses import replace
+from itertools import product
 from types import SimpleNamespace
 
 import pytest
@@ -21,7 +22,8 @@ from tests.py.support.translation_context_switch import (
     satp_switch_scenarios,
 )
 from tests.py.support.translation_scenarios import FAULT_NOP_PAYLOAD, randomize_translation_fault_entry
-from tests.py.bpu.support import jal_forward_program
+from tests.py.bpu.support import jal_forward_program, make_branch_position_plan
+from tests.py.bpu.test_multi_branch import _make_multi_segment_program
 from tests.py.ifu.support import exception_entry
 from tests.py.mmio.support import (
     mmio_non_crossing_rvi_stream,
@@ -45,7 +47,7 @@ from tests.py.uncache.support import (
     prepare_sv39_dual_stream,
     sv39_layout_entry,
 )
-from tests.py.vtype.support import vtype_entry
+from tests.py.vtype.support import make_vtype_followup_program, make_vtype_stream_program, vtype_entry
 from tests.py.mmio.test_mmio_fetch_flow_control import _prepare_random_flow_stream
 from tests.py.translation.test_address_translation_fault import _FAULT_CASES
 from tests.py.translation.test_address_translation_normal import (
@@ -62,6 +64,49 @@ from tests.py.translation.test_instruction_fetch_permission_boundary import (
     _PERMISSION_CASES,
     _PMP_LOCK_MODE_CASES,
 )
+
+
+def test_branch_position_plan_keeps_cfi_types_and_transitions() -> None:
+    plans = set()
+    for seed in (*range(16), 559):
+        for program_size, stride in product((64, 96, 128), range(2, 6)):
+            plan = make_branch_position_plan(random.Random(seed), program_size, stride)
+            assert plan == make_branch_position_plan(random.Random(seed), program_size, stride)
+            assert [position for position, _ in plan] == list(range(0, program_size // 2, stride))
+            order = [kind for _, kind in plan]
+            assert set(order) == {"jal", "beq"}
+            assert set(product(("jal", "beq"), repeat=2)).issubset(zip(order, order[1:]))
+            plans.add(tuple(plan))
+    assert len(plans) > 12
+
+
+def test_branch_segments_keep_reachable_taken_and_not_taken_paths() -> None:
+    for seed in (0, 1, 559, 0x5A390001):
+        for program_size, segment_count in product((1024, 1280, 1536), range(3, 7)):
+            generated = _make_multi_segment_program(random.Random(seed), program_size, segment_count)
+            assert generated == _make_multi_segment_program(random.Random(seed), program_size, segment_count)
+            program, parameters, beqs, bnes = generated
+            assert len(program) == program_size
+            memory = MemoryModel()
+            base = 0x8000_0000
+            memory.load_bin(b"".join(word.to_bytes(4, "little") for word in program), base)
+            entries = GoldenTrace.from_memory(memory, base, len(program)).entries
+            assert beqs == sum(entry.instr & 0x707F == 0x63 for entry in entries)
+            assert bnes == sum(entry.instr & 0x707F == 0x1063 for entry in entries)
+            segment_length = program_size // segment_count
+            for index, settings in enumerate(parameters):
+                start = index * segment_length
+                segment = entries[start:start + segment_length]
+                assert set(settings["entry_branches"]) == {"beq", "bne"}
+                assert {entry.instr >> 12 & 7 for entry in segment[:2]} == {0, 1}
+                for entry in segment[:-1]:
+                    if entry.kind == "branch":
+                        assert entry.instr >> 15 & 0x3FF == 0
+                        assert entry.pc < entry.target_pc < segment[-1].pc
+                assert all(entry.kind == "branch" and entry.target_pc == entry.pc + 4 for entry in segment[:2])
+                assert segment[-1].kind == "jump"
+                target = (index + 1) * segment_length if index + 1 < segment_count else 0
+                assert segment[-1].target_pc == base + target * 4
 
 
 def test_non_crossing_rvi_entries_keep_all_offsets_and_replay() -> None:
@@ -567,7 +612,51 @@ def test_vtype_entry_is_reproducible_and_keeps_program_offsets(monkeypatch) -> N
     assert len(folded_pcs) > 1
 
 
-@pytest.mark.parametrize("kind,offset", (("cross64", 0x3E), ("illegal_rvc", 0x3E), ("trigger", 0)))
+def test_vtype_stream_preserves_configuration_transitions_and_seed() -> None:
+    programs = set()
+    kinds = {"vsetvli", "vsetivli", "vsetvli_reserved", "vsetivli_reserved"}
+    for seed in range(16):
+        program, cases = make_vtype_stream_program(random.Random(seed))
+        assert (program, cases) == make_vtype_stream_program(random.Random(seed))
+        assert len(program) >= 2048 and 1056 <= len(cases) <= 1568
+        assert {(left, right) for left in kinds for right in kinds} <= set(zip(cases, cases[1:]))
+        observed, gaps = [], []
+        gap = 0
+        for instr in program:
+            if instr == 0x13:
+                gap += 1
+                continue
+            assert instr & 0x707F == 0x7057
+            assert (instr >> 7) & 31 and (instr >> 15) & 31
+            kind = "vsetivli" if instr >> 31 else "vsetvli"
+            kind += "_reserved" if instr & (1 << 28) else ""
+            observed.append(kind)
+            if len(observed) > 1:
+                gaps.append(gap)
+            gap = 0
+        assert observed == cases and set(gaps) == set(range(6))
+        programs.add(tuple(program))
+    assert len(programs) == 16
+
+
+def test_vtype_followup_keeps_all_configurations_and_replays() -> None:
+    programs = set()
+    for seed in range(16):
+        program = make_vtype_followup_program(random.Random(seed))
+        assert program == make_vtype_followup_program(random.Random(seed))
+        assert 33 <= len(program) <= 49 and program[-1] == 0x13
+        assert {(bool(instr >> 31), (instr >> 20) & 0x3FF) for instr in program[:-1]} == {
+            (immediate, setting) for immediate in (False, True) for setting in (0xD0, 0x49, 0x9A, 0x149)
+        }
+        assert all(instr & 0x707F == 0x7057 and (instr >> 7) & 31 != 0 for instr in program[:-1])
+        programs.add(tuple(program))
+    assert len(programs) == 16
+
+
+@pytest.mark.parametrize(
+    "kind,offset", (("cross64", 0x3E), ("illegal_rvc", 0x3E), ("trigger", 0)),
+    ids=("cross-cacheline-rvi", "illegal-rvc-before-cacheline", "execute-trigger"),
+)
 def test_exception_entry_preserves_instruction_boundary(kind: str, offset: int) -> None:
     entries = [exception_entry(random.Random(seed), kind) for seed in range(20)]
     assert entries[0] == exception_entry(random.Random(0), kind)

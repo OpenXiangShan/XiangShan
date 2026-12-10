@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 import os
+from pathlib import Path
 
 import pytest
 
@@ -12,7 +14,7 @@ from env.sequences import LoadProgramSequence
 from env.runtime.frontend_init import FrontendInitConfig, initialize_frontend
 from env.support import fold_pc, record_scenario, scenario_rng
 from tests.py.support.bin_trace import run_bin_trace
-from tests.py.vtype.support import vtype_entry
+from tests.py.vtype.support import make_vtype_followup_program, make_vtype_stream_program, vtype_entry
 
 
 pytestmark = pytest.mark.parametrize(
@@ -258,16 +260,12 @@ def _wait_for_cfvec(env, predicate, *, description: str, max_cycles: int = 1200)
     raise AssertionError(f"{description} was not observed in cfVec")
 
 
-_STRESS_VSET_COUNT = 32
-
-
-def _vtype_stress_stream() -> list[int]:
-    settings = (0xD0, 0x49, 0x9A, 0x149)
-    return [
-        (_encode_vsetvli(1, 0, settings[index % 4])
-         if index % 2 == 0 else _encode_vsetivli(1, 4, settings[index % 4]))
-        for index in range(_STRESS_VSET_COUNT)
-    ] + [0x00000013]
+def _vtype_stress_stream(env) -> list[int]:
+    key = "zhaoxinran/vtype/followup"
+    base_seed, seed, rng = scenario_rng(key)
+    program = make_vtype_followup_program(rng)
+    record_scenario(env, key, base_seed=base_seed, seed=seed, parameters={"program": program})
+    return program
 
 
 def _check_vtype_stress(env, start_pc: int, stream: list[int], initial: VTypeState):
@@ -275,6 +273,7 @@ def _check_vtype_stress(env, start_pc: int, stream: list[int], initial: VTypeSta
     model.state = initial
     expected = {start_pc + 4 * index: model.step(instr) for index, instr in enumerate(stream)}
     accepted: set[int] = set()
+    accepted_order = []
     can_accept_at_edge: dict[int, bool] = {}
 
     def capture_accept(cycle: int, active_env) -> None:
@@ -298,6 +297,10 @@ def _check_vtype_stress(env, start_pc: int, stream: list[int], initial: VTypeSta
             assert _slot_vtype(slot, "vtype") == transition.vtype, f"stress vtype mismatch at 0x{pc:x}"
             if can_accept_at_edge[int(cycle)]:
                 accepted.add(pc)
+                accepted_order.append(pc)
+                assert accepted_order == list(expected)[:len(accepted_order)], {
+                    "cycle": cycle, "accepted": accepted_order,
+                }
 
     env.register_pre_drive_cycle_observer(capture_accept)
     env.register_cycle_observer(check)
@@ -309,7 +312,7 @@ def _check_vtype_stress(env, start_pc: int, stream: list[int], initial: VTypeSta
             env.step(1)
         assert accepted == expected.keys(), (
             f"only {len(accepted) - int(start_pc + 4 * (len(stream) - 1) in accepted)}"
-            f"/{_STRESS_VSET_COUNT} vset instructions accepted; missing={sorted(expected.keys() - accepted)}"
+            f"/{len(stream) - 1} vset instructions accepted; missing={sorted(expected.keys() - accepted)}"
         )
         assert not env.get_errors()
 
@@ -317,7 +320,7 @@ def _check_vtype_stress(env, start_pc: int, stream: list[int], initial: VTypeSta
 
 
 def _load_vtype_stress_program(env, program: list[int], initial: VTypeState, base: int):
-    stream = _vtype_stress_stream()
+    stream = _vtype_stress_stream(env)
     start_pc = base + 4 * (len(program) + 16)
     _load_vtype_program(env, program + [0x00000013] * 16 + stream + [0x00000013] * 1024, base)
     return _check_vtype_stress(env, start_pc, stream, initial)
@@ -327,12 +330,18 @@ def _load_vtype_stress_program(env, program: list[int], initial: VTypeState, bas
 @pytest.mark.parametrize("spacing", [0, 16], ids=("same_fetch_block", "separate_fetch_blocks"))
 @pytest.mark.parametrize("sequence", ["plain_vsetvl_plain", "multiple_imm", "imm_then_vsetvl", "vsetvl_then_imm"])
 def test_vector_vtype_instruction_order(env, sequence: str, spacing: int) -> None:
+    _run_vtype_instruction_order_case(env, sequence, spacing)
+
+
+def _run_vtype_instruction_order_case(env, sequence: str, spacing: int) -> None:
+    scenario_key = f"zhaoxinran/vtype/instruction-order/{sequence}/{spacing}"
+    base_seed, scenario_seed, rng = scenario_rng(scenario_key)
     base = vtype_entry(env, f"instruction_order/{sequence}/{spacing}")
     nop = 0x00000013
     state_a = VTypeState(False, True, True, 2, 0)
     state_b = VTypeState(False, False, True, 1, 1)
     state_c = VTypeState(False, True, False, 3, 2)
-    seed = _encode_vsetvli(1, 0, 0xD0)
+    initial_vset = _encode_vsetvli(1, 0, 0xD0)
     vset_b = _encode_vsetivli(1, 4, 0x49)
     vset_c = _encode_vsetvli(1, 2, 0x9A)
     vsetvl = _encode_vsetvl()
@@ -342,15 +351,38 @@ def test_vector_vtype_instruction_order(env, sequence: str, spacing: int) -> Non
         "imm_then_vsetvl": [(vset_b, state_a, state_b), (vsetvl, state_b, state_b)],
         "vsetvl_then_imm": [(vsetvl, state_a, state_a), (vset_c, state_a, state_c)],
     }
-    program = [seed] + [nop] * 16
+    initial_gap = 16
+    instruction_spacing = 0 if spacing == 0 else rng.randint(16, 31)
+    program = [initial_vset] + [nop] * initial_gap
     expected = {}
     focus_pcs = []
+    filler_instructions = []
     for instr, before, after in cases[sequence]:
         pc = base + 4 * len(program)
         expected[pc] = (instr, before, after)
         focus_pcs.append(pc)
         program.append(instr)
-        program.extend([nop] * spacing)
+        fillers = [
+            nop if rng.getrandbits(1) else ((rng.randrange(1 << 12) << 20) | 0x13)
+            for _ in range(instruction_spacing)
+        ]
+        filler_instructions.extend(fillers)
+        program.extend(fillers)
+    record_scenario(
+        env,
+        scenario_key,
+        base_seed=base_seed,
+        seed=scenario_seed,
+        parameters={
+            "sequence": sequence,
+            "spacing_class": spacing,
+            "instruction_spacing": instruction_spacing,
+            "initial_gap": initial_gap,
+            "focus_pcs": focus_pcs,
+            "fillers": filler_instructions,
+            "program": program,
+        },
+    )
     finish_stress = _load_vtype_stress_program(env, program, cases[sequence][-1][2], base)
 
     observed = {}
@@ -382,31 +414,14 @@ def test_vector_vtype_instruction_order(env, sequence: str, spacing: int) -> Non
 
 
 @pytest.mark.skipif(os.getenv("TB_ENABLE_DUT_TESTS") != "1", reason="requires a real DUT")
-@pytest.mark.parametrize("ordinal", range(3))
-def test_vector_vtype_random_stream(env, ordinal: int) -> None:
+def test_vector_vtype_random_stream(env) -> None:
     scenario_key = "zhaoxinran/vtype/random_stream"
-    base_seed, seed, rng = scenario_rng(scenario_key, ordinal=ordinal)
-    base = vtype_entry(env, "random_stream", ordinal=ordinal)
+    base_seed, seed, rng = scenario_rng(scenario_key)
+    base = vtype_entry(env, "random_stream")
     nop = 0x00000013
-    cases = (["vsetvli", "vsetivli"] * 14) + (["vsetvli_reserved", "vsetivli_reserved"] * 2)
-    assert len(cases) == _STRESS_VSET_COUNT
-    rng.shuffle(cases)
-    program = []
-    for kind in cases:
-        zimm = rng.randrange(4) | (rng.randrange(4) << 3) | (rng.randrange(4) << 6)
-        if kind.endswith("_reserved"):
-            zimm |= 1 << 8
-        rd = rng.randrange(1, 32)
-        operand = rng.randrange(1, 32)
-        instr = (
-            _encode_vsetivli(rd, operand, zimm)
-            if kind.startswith("vsetivli") else _encode_vsetvli(rd, operand, zimm)
-        )
-        program.append(instr)
-        program.extend([nop] * rng.randrange(6))
-    program.append(nop)
+    program, cases = make_vtype_stream_program(rng)
     record_scenario(
-        env, scenario_key, base_seed=base_seed, seed=seed, ordinal=ordinal,
+        env, scenario_key, base_seed=base_seed, seed=seed,
         parameters={"program": [f"0x{instr:08x}" for instr in program]},
     )
     model = VTypeModel()
@@ -423,8 +438,9 @@ def test_vector_vtype_random_stream(env, ordinal: int) -> None:
 
     env.register_pre_drive_cycle_observer(capture_accept)
     accepted = set()
+    accepted_order = []
     stalled_cycles = 0
-    for _ in range(1200):
+    for _ in range(len(program) * 12):
         can_accept = rng.randrange(4) != 0
         env.backend_model.set_can_accept(int(can_accept))
         env.step(1)
@@ -446,11 +462,19 @@ def test_vector_vtype_random_stream(env, ordinal: int) -> None:
             assert _slot_vtype(slot, "vtype") == transition.vtype, f"seed={seed} pc=0x{pc:x}: wrong vtype"
             if edge_accept:
                 accepted.add(pc)
+                accepted_order.append(pc)
         if len(accepted) == len(expected):
             break
     assert accepted == expected.keys(), f"seed={seed}: missing accepted cfVec PCs {expected.keys() - accepted}"
+    assert accepted_order == list(expected), f"seed={seed}: duplicated or reordered accepted instructions"
+    assert len(accepted_order) >= 2048
     assert stalled_cycles > 0, f"seed={seed}: no backpressure applied to valid cfVec output"
     assert not env.get_errors()
+    Path(env.waveform_path).with_suffix(".vtype-stream.json").write_text(json.dumps({
+        "completed": True, "checked_instructions": len(accepted_order), "vset_count": len(cases),
+        "stalled_cycles": stalled_cycles, "random_scenarios": env.random_scenario_records,
+        "errors": env.get_errors(),
+    }, indent=2) + "\n", encoding="utf-8")
 
 
 @pytest.mark.skipif(os.getenv("TB_ENABLE_DUT_TESTS") != "1", reason="requires a real DUT")
@@ -472,37 +496,60 @@ def test_vector_vtype_random_stream(env, ordinal: int) -> None:
     ),
 )
 def test_vector_vtype_special_configuration(env, scenario: str, spacing: int) -> None:
+    _run_vtype_special_configuration_case(env, scenario, spacing)
+
+
+def _run_vtype_special_configuration_case(env, scenario: str, spacing: int) -> None:
+    scenario_key = f"zhaoxinran/vtype/special-configuration/{scenario}/{spacing}"
+    base_seed, scenario_seed, rng = scenario_rng(scenario_key)
     base = vtype_entry(env, f"special_configuration/{scenario}/{spacing}")
     nop = 0x00000013
     state_a = VTypeState(False, True, True, 2, 0)
     state_b = VTypeState(False, False, True, 1, 1)
     seed = _encode_vsetvli(1, 0, 0xD0)
+    reserved_rd = rng.randint(1, 31)
+    keep_rd = rng.randint(1, 31)
     cases = {
         "vsetvli_reserved": (
-            [_encode_vsetvli(1, 2, 0x149)], state_a,
+            [_encode_vsetvli(reserved_rd, 2, 0x149)], state_a,
             VTypeState(True, False, False, 0, 0),
         ),
         "vsetivli_reserved": (
-            [_encode_vsetivli(1, 4, 0x149)], state_a,
+            [_encode_vsetivli(reserved_rd, 4, 0x149)], state_a,
             VTypeState(True, False, False, 0, 0),
         ),
         "unsupported_sew_lmul": (
-            [_encode_vsetivli(1, 4, 0x9F)], state_a,
+            [_encode_vsetivli(reserved_rd, 4, 0x9F)], state_a,
             VTypeState(True, False, False, 0, 0),
         ),
         "keep_vl_same_vlmax": (
-            [_encode_vsetivli(1, 4, 0x49), _encode_vsetvli(0, 0, 0x49)], state_b,
+            [_encode_vsetivli(keep_rd, 4, 0x49), _encode_vsetvli(0, 0, 0x49)], state_b,
             state_b,
         ),
         "keep_vl_changed_vlmax": (
-            [_encode_vsetivli(1, 4, 0x49), _encode_vsetvli(0, 0, 0xD0)], state_b,
+            [_encode_vsetivli(keep_rd, 4, 0x49), _encode_vsetvli(0, 0, 0xD0)], state_b,
             VTypeState(True, True, True, 2, 0),
         ),
     }
     special_sequence, before, after = cases[scenario]
-    if spacing:
-        special_sequence = [special_sequence[0]] + [nop] * spacing + special_sequence[1:]
+    actual_spacing = 0 if spacing == 0 else rng.randint(16, 31)
+    if actual_spacing:
+        special_sequence = [special_sequence[0]] + [nop] * actual_spacing + special_sequence[1:]
     program = [seed] + [nop] * 16 + special_sequence + [nop]
+    record_scenario(
+        env,
+        scenario_key,
+        base_seed=base_seed,
+        seed=scenario_seed,
+        parameters={
+            "scenario": scenario,
+            "spacing_class": spacing,
+            "actual_spacing": actual_spacing,
+            "reserved_rd": reserved_rd,
+            "keep_rd": keep_rd,
+            "program": program,
+        },
+    )
     special_pc = base + 4 * (17 + len(special_sequence) - 1)
     next_pc = special_pc + 4
     finish_stress = _load_vtype_stress_program(env, program, after, base)
@@ -801,20 +848,67 @@ def test_vector_vsetvl_redirect_feedback_order(env, recovery: str) -> None:
 @pytest.mark.skipif(os.getenv("TB_ENABLE_DUT_TESTS") != "1", reason="requires a real DUT")
 @pytest.mark.parametrize("committed_kind", ["vsetvli", "vsetivli"])
 @pytest.mark.parametrize("output_kind", ["vsetvli", "vsetivli"])
-def test_vector_vtype_commit_with_new_vset(env, committed_kind: str, output_kind: str) -> None:
+def test_vector_vtype_commit_with_new_vset(
+    env, committed_kind: str, output_kind: str,
+) -> None:
+    _run_vtype_commit_with_new_vset_case(env, committed_kind, output_kind)
+
+
+def _run_vtype_commit_with_new_vset_case(
+    env, committed_kind: str, output_kind: str,
+) -> None:
+    scenario_key = f"zhaoxinran/vtype/commit-with-new-vset/{committed_kind}/{output_kind}"
+    base_seed, scenario_seed, rng = scenario_rng(scenario_key)
     base = vtype_entry(env, f"commit_with_new_vset/{committed_kind}/{output_kind}")
     nop = 0x00000013
     state_a = VTypeState(False, True, True, 2, 0)
     state_b = VTypeState(False, False, True, 1, 1)
     state_c = VTypeState(False, True, False, 3, 2)
+    committed_rd = rng.randint(1, 31)
+    output_rd = rng.randint(1, 31)
     encode = {
-        "vsetvli": lambda zimm: _encode_vsetvli(1, 2, zimm),
-        "vsetivli": lambda zimm: _encode_vsetivli(1, 4, zimm),
+        "vsetvli": lambda rd, zimm: _encode_vsetvli(rd, 2, zimm),
+        "vsetivli": lambda rd, zimm: _encode_vsetivli(rd, 4, zimm),
     }
-    committed_vset = encode[committed_kind](0xD0)
-    output_vset = encode[output_kind](0x49)
+    committed_vset = encode[committed_kind](committed_rd, 0xD0)
+    output_vset = encode[output_kind](output_rd, 0x49)
     next_vset = _encode_vsetvli(1, 2, 0x9A)
-    program = [committed_vset] + [nop] * 16 + [output_vset] + [nop] * 16 + [next_vset, nop]
+    before_output = 16
+    after_output = 16
+    before_fillers = [
+        nop if rng.getrandbits(1) else ((rng.randrange(1 << 12) << 20) | 0x13)
+        for _ in range(before_output)
+    ]
+    after_fillers = [
+        nop if rng.getrandbits(1) else ((rng.randrange(1 << 12) << 20) | 0x13)
+        for _ in range(after_output)
+    ]
+    program = (
+        [committed_vset] + before_fillers
+        + [output_vset] + after_fillers
+        + [next_vset, nop]
+    )
+    output_index = 1 + before_output
+    next_index = output_index + 1 + after_output
+    record_scenario(
+        env,
+        scenario_key,
+        base_seed=base_seed,
+        seed=scenario_seed,
+        parameters={
+            "committed_kind": committed_kind,
+            "output_kind": output_kind,
+            "committed_rd": committed_rd,
+            "output_rd": output_rd,
+            "before_output": before_output,
+            "after_output": after_output,
+            "before_fillers": before_fillers,
+            "after_fillers": after_fillers,
+            "output_pc": base + 4 * output_index,
+            "next_pc": base + 4 * next_index,
+            "program": program,
+        },
+    )
     finish_stress = _load_vtype_stress_program(env, program, state_c, base)
 
     first = _wait_for_cfvec(env, lambda slot: slot.instr == committed_vset, description="vset before commit")
@@ -822,7 +916,7 @@ def test_vector_vtype_commit_with_new_vset(env, committed_kind: str, output_kind
     to_ibuf = env.backend_to_ibuf_if
     commit_cycles = []
     overlap_cycles = []
-    output_pc = base + 4 * 17
+    output_pc = base + 4 * output_index
     # The pre-drive callback schedules commit for the next edge.
     preceding_foldpc = fold_pc(output_pc - 8)
 
@@ -850,7 +944,7 @@ def test_vector_vtype_commit_with_new_vset(env, committed_kind: str, output_kind
         commit_cycles.append(int(cycle))
 
     env.register_pre_drive_cycle_observer(drive_commit_with_output)
-    next_pc = base + 4 * 34
+    next_pc = base + 4 * next_index
     next_observed = []
 
     def observe_next_vset(_cycle: int, active_env) -> None:
@@ -890,9 +984,10 @@ def test_vector_vtype_fetch_fault_on_vset(env, kind: str) -> None:
     faulting_vset = (
         _encode_vsetvli(1, 2, 0x49) if kind == "vsetvli" else _encode_vsetivli(1, 4, 0x49)
     )
-    stress = _vtype_stress_stream()
-    target = base + 4 * (len(stress) + 31)
-    program = stress + [seed] + [nop] * 30 + [faulting_vset] + [nop] * 1024
+    stress = _vtype_stress_stream(env)
+    target_index = ((len(stress) + 31 + 15) // 16) * 16
+    target = base + 4 * target_index
+    program = stress + [seed] + [nop] * (target_index - len(stress) - 1) + [faulting_vset] + [nop] * 1024
     LoadProgramSequence(
         image=ProgramImage(
             payload=b"".join(instr.to_bytes(4, "little") for instr in program), base_addr=base

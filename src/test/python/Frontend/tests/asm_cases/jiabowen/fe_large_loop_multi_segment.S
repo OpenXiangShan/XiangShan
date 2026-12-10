@@ -1,5 +1,5 @@
     # Name   : fe_large_loop_multi_segment
-    # Source : test_large_loop_multi_segment
+    # Source : test_multi_segment_branch_loop
     # Goal   : large multi-segment stream with mixed taken/not-taken branches
 
     .section .text, "ax"
