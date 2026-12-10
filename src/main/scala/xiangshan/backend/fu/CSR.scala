@@ -82,6 +82,7 @@ class CSRFileIO(implicit p: Parameters) extends XSBundle with HasSoCParameter {
   // from rob
   val exception = Flipped(ValidIO(new ExceptionInfo))
   val robDeqPtr = Input(new RobPtr)
+  val interruptBlockSideEffects = Input(Bool())
   val icountEvent = Input(Valid(new IcountEvent))
   val icountResponse = Output(new IcountResponse)
   // Observation-only handshake: publish a latter trap after the former retires.
@@ -90,6 +91,8 @@ class CSRFileIO(implicit p: Parameters) extends XSBundle with HasSoCParameter {
   // to ROB
   val trapTarget = Output(new TargetPCBundle)
   val interruptState = Output(new InterruptState)
+  val interruptRecheckStart = Output(Bool())
+  val interruptRecheckDone = Output(Bool())
   val wfiEvent = Output(Bool())
   //trace
   val traceCSR = Output(new TraceCSR)

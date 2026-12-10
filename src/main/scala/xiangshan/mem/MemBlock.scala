@@ -186,6 +186,7 @@ class ooo_to_mem(implicit p: Parameters) extends MemBlockBundle {
   val lsqio = new Bundle {
     val pendingPtr = Input(new RobPtr)
     val pendingPtrNext = Input(new RobPtr)
+    val interruptBlockSideEffects = Input(Bool())
   }
 
   val isVlsException = Input(Bool())
@@ -485,6 +486,12 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
 
   val hartId = p(XSCoreParamsKey).HartId
   val redirect = RegNextWithEnable(io.redirect)
+  val interruptBlockSideEffects = io.ooo_to_mem.lsqio.interruptBlockSideEffects
+
+  def canStartAtomic(robIdx: RobPtr): Bool = {
+    robIdx.isSameSlot(io.ooo_to_mem.lsqio.pendingPtr) &&
+      !interruptBlockSideEffects && !robIdx.needFlush(io.redirect) && !robIdx.needFlush(redirect)
+  }
 
   private val dcache = outer.dcache.module
   val uncache = outer.uncache.module
@@ -984,8 +991,12 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
 
   // StoreUnit
   for (i <- 0 until StdCnt) {
+    val atomicDataAllowed = !FuType.storeIsAMO(issueStd(i).bits.fuType) ||
+      canStartAtomic(issueStd(i).bits.robIdx)
     stdExeUnits(i).io.flush <> redirect
-    stdExeUnits(i).io.in <> issueStd(i)
+    stdExeUnits(i).io.in.valid := issueStd(i).valid && atomicDataAllowed
+    stdExeUnits(i).io.in.bits := issueStd(i).bits
+    issueStd(i).ready := stdExeUnits(i).io.in.ready && atomicDataAllowed
     stdExeUnits(i).io.vstdIn := vstdStoreData(i)
     lsq.io.std.storeDataIn(i) := stdExeUnits(i).io.sqData
     stdExeUnits(i).io.sqDeqPtr := lsq.io.sqDeqPtr
@@ -1055,6 +1066,7 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   io.mem_to_ooo.lsqio.mmioBusy   := lsq.io.rob.mmioBusy
   lsq.io.rob.pendingPtr          := io.ooo_to_mem.lsqio.pendingPtr
   lsq.io.rob.pendingPtrNext      := io.ooo_to_mem.lsqio.pendingPtrNext
+  lsq.io.rob.interruptBlockSideEffects := interruptBlockSideEffects
 
   //  lsq.io.rob            <> io.lsqio.rob
   lsq.io.enq            <> io.ooo_to_mem.enqLsq
@@ -1200,19 +1212,24 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   val st_atomics = Seq.tabulate(StaCnt)(i =>
     issueSta(i).valid && FuType.storeIsAMO(issueSta(i).bits.fuType)
   )
+  val allowedAtomics = st_atomics.zip(issueSta).map { case (valid, issue) =>
+    valid && canStartAtomic(issue.bits.robIdx)
+  }
 
   for (i <- 0 until StaCnt) when(st_atomics(i)) {
-    issueSta(i).ready := atomicsUnit.io.in.ready
+    issueSta(i).ready := allowedAtomics(i) && atomicsUnit.io.in.ready
     storeUnits(i).io.stin.valid := false.B
 
-    state := s_atomics(i)
+    when (issueSta(i).fire) {
+      state := s_atomics(i)
+    }
   }
   when (atomicsUnit.io.out.toRob.valid) {
     state := s_normal
   }
 
-  atomicsUnit.io.in.valid := st_atomics.reduce(_ || _)
-  atomicsUnit.io.in.bits := Mux1H(st_atomics, issueSta.map(_.bits))
+  atomicsUnit.io.in.valid := allowedAtomics.reduce(_ || _)
+  atomicsUnit.io.in.bits := Mux1H(allowedAtomics, issueSta.map(_.bits))
   atomicsUnit.io.storeDataIn.zipWithIndex.foreach { case (stdin, i) =>
     stdin := stdExeUnits(i).io.atomicData
   }

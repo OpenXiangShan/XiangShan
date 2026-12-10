@@ -13,6 +13,7 @@ import system.HasSoCParameter
 import xiangshan.ExceptionNO._
 import xiangshan.backend.Bundles.TrapInstInfo
 import xiangshan.backend.decode.Imm_Z
+import xiangshan.backend.decode.isa.CSRs
 import xiangshan.backend.fu.NewCSR.CSRBundles.PrivState
 import xiangshan.backend.fu.NewCSR.CSRDefines.PrivMode
 import xiangshan.backend.rob.RobPtr
@@ -61,6 +62,7 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
   private val isDret   = CSROpType.isSystemOp(func) && addr === privDret
   private val isWfi    = CSROpType.isWfi(func)
   private val isCSRAcc = CSROpType.isCsrAccess(func)
+  private val isXRet   = isMNret || isMret || isSret || isDret
 
   val csrMod = Module(new NewCSR)
   val trapInstMod = Module(new TrapInstMod)
@@ -89,13 +91,16 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
     CSROpType.isCSRRW(func) && rd =/= 0.U ||
     CSROpType.isCSRRSorRC(func)
   )
+  private val aiaAccess = isCSRAcc && Cat(Seq(CSRs.mireg, CSRs.sireg, CSRs.vsireg,
+    CSRs.mtopei, CSRs.stopei, CSRs.vstopei).map(csr => addr === csr.U)).orR
+  private val interruptBlocked = valid && (csrWen || isXRet || aiaAccess) && csrIn.interruptBlockSideEffects
 
   private val waddrReg = RegEnable(addr, 0.U(12.W), io.in.fire)
   private val wdataReg = RegEnable(wdata, 0.U(64.W), io.in.fire)
 
   private val robIdxReg = RegEnable(io.in.bits.ctrl.robIdx, io.in.fire)
   private val thisRobIdx = Wire(new RobPtr)
-  when (io.in.valid) {
+  when (io.in.fire) {
     thisRobIdx := io.in.bits.ctrl.robIdx
   }.otherwise {
     thisRobIdx := robIdxReg
@@ -104,7 +109,7 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
 
   csrMod.io.in match {
     case in =>
-      in.valid := valid
+      in.valid := valid && !interruptBlocked && !redirectFlush
       in.bits.wen := csrWen
       in.bits.ren := csrRen
       in.bits.op  := CSROpType.getCSROp(func)
@@ -272,8 +277,6 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
   exceptionVec(EX_II    ) := csrMod.io.out.bits.EX_II
   exceptionVec(EX_VI    ) := csrMod.io.out.bits.EX_VI
 
-  val isXRet = valid && func === CSROpType.jmp && !isEcall && !isEbreak
-
   flushPipe := csrMod.io.out.bits.flushPipe
   satpFlush := csrMod.io.status.satp.valid || csrMod.io.status.vsatp.valid
 
@@ -326,7 +329,7 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
   tlb.pmm := csrMod.io.tlb.pmm
 
   /** Since some CSR read instructions are allowed to be pipelined, ready/valid signals should be modified */
-  io.in.ready := csrMod.io.in.ready // Todo: Async read imsic may block CSR
+  io.in.ready := csrMod.io.in.ready && !interruptBlocked
   io.outValidAhead3Cycle.get := csrModOutValid
   val isXRetReg = RegEnable(isXRet, false.B, io.in.fire)
   // CSR reads that are not serialised (CSROoORead) execute speculatively. The CtrlBlock only drops a write-back
@@ -352,7 +355,7 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
   /** initialize NewCSR's io_out_ready from wrapper's io */
   csrMod.io.out.ready := io.out.ready
 
-  io.out.bits.res.redirect.get.valid := io.out.valid && isXRetReg
+  io.out.bits.res.redirect.get.valid := io.out.valid && isXRetReg && !exceptionVec(EX_II) && !exceptionVec(EX_VI)
   val redirect = io.out.bits.res.redirect.get.bits
   redirect := 0.U.asTypeOf(redirect)
   redirect.level := RedirectLevel.flushAfter
@@ -393,6 +396,8 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
 
   csrOut.trapTarget := csrMod.io.trapTargetPc.bits
   csrOut.interruptState := csrMod.io.status.interruptState
+  csrOut.interruptRecheckStart := csrMod.io.status.interruptRecheckStart
+  csrOut.interruptRecheckDone := csrMod.io.status.interruptRecheckDone
   csrOut.wfiEvent := csrMod.io.status.wfiEvent
 
   csrOut.tlb := tlb

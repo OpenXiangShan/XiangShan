@@ -230,6 +230,8 @@ class InterruptFilter extends Module {
   private val mipriosReg = Reg(Vec(8, new IpriosSort))
   private val hsipriosReg = Reg(Vec(8, new IpriosSort))
   private val hvipriosReg = Reg(Vec(8, new IpriosSort))
+  // Track the sample that includes the completed CSR or IMSIC update.
+  private val recheckInPriorityStage = RegNext(io.in.recheck, false.B)
 
   for (i <- 0 until 8) {
     mipriosReg(i) := mipriosTmp(i)
@@ -486,6 +488,7 @@ class InterruptFilter extends Module {
   val hsIRVecReg = RegNext(hsIRVecTmp, 0.U.asTypeOf(hsIRVecTmp))
   val vsIRVecReg = RegNext(vsIRVecTmp, 0.U.asTypeOf(vsIRVecTmp))
   val vsIRValidReg = RegNext(vsIRValidTmp, false.B)
+  io.out.recheckDone := RegNext(recheckInPriorityStage, false.B)
 
   val mIRNotZero  = mIRVecReg.orR
   val hsIRNotZero = hsIRVecReg.orR
@@ -573,6 +576,7 @@ class InterruptFilter extends Module {
 
 class InterruptFilterIO extends Bundle {
   val in = Input(new Bundle {
+    val recheck = Bool()
     val privState = new PrivState
     val mstatusMIE  = Bool()
     val sstatusSIE  = Bool()
@@ -618,6 +622,7 @@ class InterruptFilterIO extends Bundle {
   })
 
   val out = Output(new Bundle {
+    val recheckDone = Bool()
     val debug = Bool()
     val nmi = Bool()
     val interruptVec = ValidIO(UInt(12.W))

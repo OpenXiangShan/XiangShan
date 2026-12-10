@@ -122,10 +122,12 @@ class UncacheEntry(entryIndex: Int)(implicit p: Parameters) extends XSModule
     * (4) s_wait: wait for loadunit to receive writeback req
     */
   val pendingPtr = GatedRegNext(io.rob.pendingPtr)
-  val canSendReq = req_valid && !needFlush && Mux(
-    req.nc, true.B,
-    req.uop.robIdx.isNotAfterSlot(pendingPtr)
-  )
+  // NC loads backed by main memory can issue speculatively. MMIO and NC loads
+  // backed by I/O need permission before entering the non-cancellable request pipeline.
+  val needsSideEffectPermission = req.mmio || (req.nc && !req.memBackTypeMM)
+  val sideEffectsAllowed = !needsSideEffectPermission ||
+    (!io.rob.interruptBlockSideEffects && req.uop.robIdx.isNotAfterSlot(pendingPtr))
+  val canSendReq = req_valid && !needFlush && sideEffectsAllowed
   switch (uncacheState) {
     is (s_idle) {
       when (needFlush) {
@@ -177,7 +179,7 @@ class UncacheEntry(entryIndex: Int)(implicit p: Parameters) extends XSModule
   io.slaveId.bits := slaveId
 
   /* uncahce req */
-  io.uncache.req.valid     := uncacheState === s_req && !needFlush
+  io.uncache.req.valid     := uncacheState === s_req && !needFlush && sideEffectsAllowed
   io.uncache.req.bits      := DontCare
   io.uncache.req.bits.cmd  := MemoryOpConstants.M_XRD
   io.uncache.req.bits.data := DontCare
