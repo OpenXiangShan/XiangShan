@@ -23,6 +23,7 @@ import utility.HasCircularQueuePtrHelper
 import utility.XSError
 import utility.XSPerfAccumulate
 import xiangshan.Resolve
+import xiangshan.frontend.bpu.CompareMatrix // TODO: move to utils
 import xiangshan.frontend.bpu.HalfAlignHelper
 
 class ResolveQueue(implicit p: Parameters) extends FtqModule with HalfAlignHelper with HasCircularQueuePtrHelper {
@@ -44,7 +45,11 @@ class ResolveQueue(implicit p: Parameters) extends FtqModule with HalfAlignHelpe
 
   val io: ResolveQueueIO = IO(new ResolveQueueIO)
 
-  private val mem = RegInit(0.U.asTypeOf(Vec(ResolveQueueSize, Valid(new ResolveEntry))))
+  private val mem = RegInit(VecInit.tabulate(ResolveQueueSize) { _ =>
+    val init = WireInit(0.U.asTypeOf(Valid(new ResolveEntry)))
+    init.bits.flushedPosition := ((1 << CfiPositionWidth) - 1).U // init to MAX
+    init
+  })
 
   private val enqPtr = RegInit(ResolveQueuePtr(false.B, 0.U))
   private val deqPtr = RegInit(ResolveQueuePtr(false.B, 0.U))
@@ -121,6 +126,14 @@ class ResolveQueue(implicit p: Parameters) extends FtqModule with HalfAlignHelpe
     branch.valid && !hit(i) && !hitPrevious(i).fold(false.B)(_ || _)
   }
 
+  // mark the earliest mispredict (per ftqIdx), to update flushedPosition
+  private val compareMatrix = CompareMatrix(VecInit(resolve.map(_.bits.ftqOffset)))
+  private val isEarliestMispredict = resolve.zipWithIndex.map { case (branch, i) =>
+    branch.valid && branch.bits.mispredict && resolve.zipWithIndex.map { case (other, j) =>
+      !(other.valid && other.bits.mispredict && other.bits.ftqIdx === branch.bits.ftqIdx && compareMatrix(j)(i))
+    }.reduce(_ && _)
+  }
+
   // backendParams.BrhCnt backend resolves + 1 IFU resolve.
   private val enqIndex = WireDefault(VecInit.fill(backendParams.BrhCnt + 1)(0.U(log2Ceil(ResolveQueueSize).W)))
   enqIndex := VecInit((0 until backendParams.BrhCnt + 1).map { i =>
@@ -133,6 +146,8 @@ class ResolveQueue(implicit p: Parameters) extends FtqModule with HalfAlignHelpe
   })
   when(!full)(enqPtr := enqPtr + PopCount(needNewEntry))
 
+  private val resolvedFlushedPosition = WireInit(VecInit(mem.map(_.bits.flushedPosition)))
+
   resolve.zipWithIndex.foreach { case (branch, i) =>
     when(branch.valid && !full) {
       mem(enqIndex(i)).valid             := true.B
@@ -140,12 +155,18 @@ class ResolveQueue(implicit p: Parameters) extends FtqModule with HalfAlignHelpe
       mem(enqIndex(i)).bits.startPc      := branch.bits.pc
       mem(enqIndex(i)).bits.debug_source := branch.bits.debug_source
 
+      val position = getAlignedPosition(branch.bits.pc, branch.bits.ftqOffset)._1
+      when(isEarliestMispredict(i) && position < mem(enqIndex(i)).bits.flushedPosition) {
+        mem(enqIndex(i)).bits.flushedPosition := position
+        resolvedFlushedPosition(enqIndex(i))  := position // prevent resolve / redirect update conflict
+      }
+
       val firstEmpty = mem(enqIndex(i)).bits.branches.indexWhere(!_.valid)
       val branchSlot = mem(enqIndex(i)).bits.branches(firstEmpty + PopCount(hitPrevious(i)))
       branchSlot.valid            := true.B
       branchSlot.bits.target      := branch.bits.target
       branchSlot.bits.taken       := branch.bits.taken
-      branchSlot.bits.cfiPosition := getAlignedPosition(branch.bits.pc, branch.bits.ftqOffset)._1
+      branchSlot.bits.cfiPosition := position
       branchSlot.bits.attribute   := branch.bits.attribute
       branchSlot.bits.mispredict  := branch.bits.mispredict
       if (branchSlot.bits.debug_realCfiPc.isDefined) {
@@ -158,7 +179,7 @@ class ResolveQueue(implicit p: Parameters) extends FtqModule with HalfAlignHelpe
     }
   }
 
-  mem.foreach { entry =>
+  mem.zipWithIndex.foreach { case (entry, i) =>
     when(entry.valid) {
       when(
         redirectValid && entry.bits.ftqIdx > redirectPtr ||
@@ -168,7 +189,7 @@ class ResolveQueue(implicit p: Parameters) extends FtqModule with HalfAlignHelpe
       }
       when(
         io.redirect.valid && entry.bits.ftqIdx === io.redirect.bits.ptr &&
-          entry.bits.flushedPosition > io.redirect.bits.position
+          io.redirect.bits.position <= resolvedFlushedPosition(i)
       ) {
         entry.bits.flushedPosition := io.redirect.bits.position
       }
@@ -187,7 +208,7 @@ class ResolveQueue(implicit p: Parameters) extends FtqModule with HalfAlignHelpe
 
     mem(deqPtr.value).valid                := false.B
     mem(deqPtr.value).bits.flushed         := false.B
-    mem(deqPtr.value).bits.flushedPosition := Fill(CfiPositionWidth, true.B)
+    mem(deqPtr.value).bits.flushedPosition := ((1 << CfiPositionWidth) - 1).U
     mem(deqPtr.value).bits.branches.foreach(_.valid := false.B)
   }
 
