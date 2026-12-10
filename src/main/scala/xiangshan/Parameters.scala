@@ -615,7 +615,8 @@ case class DebugOptions
   EnableChiselDB: Boolean = false,
   AlwaysBasicDB: Boolean = true,
   EnableRollingDB: Boolean = false,
-  EnableSimFrontend: Boolean = false
+  EnableSimFrontend: Boolean = false,
+  TraceRTLMode: Boolean = false
 )
 
 case object DFTOptionsKey extends Field[DFTOptions]
@@ -718,6 +719,7 @@ trait HasXSParameter {
   def CacheLineSize = coreParams.CacheLineSize
   def CacheLineHalfWord = CacheLineSize / 16
   def FtqSize = coreParams.frontendParameters.ftqParameters.FtqSize
+  def MaxPredictionNum = coreParams.frontendParameters.MaxPredictionNum
   def FetchBlockInstOffsetWidth: Int = log2Ceil(coreParams.frontendParameters.FetchBlockSize / instBytes)
   def backendParams: BackendParams = coreParams.backendParams
   def DecodeWidth = coreParams.DecodeWidth
