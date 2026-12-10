@@ -385,6 +385,38 @@ class BpuPerfMeta(implicit p: Parameters) extends BpuBundle {
   )
 }
 
+// S1 branch data carried to S3 for direction contribution counters.
+class S1DirectionCandidate(implicit p: Parameters) extends BpuBundle {
+  val valid:       Bool            = Bool()
+  val cfiPosition: UInt            = UInt(CfiPositionWidth.W)
+  val attribute:   BranchAttribute = new BranchAttribute
+  val taken:       Bool            = Bool()
+  val baseTaken:   Bool            = Bool()
+  val usesUbtb:    Bool            = Bool()
+  val usesUtage:   Bool            = Bool()
+}
+
+object S1DirectionCandidate {
+  def apply(
+      prediction: Prediction,
+      valid:      Bool,
+      taken:      Bool,
+      baseTaken:  Bool,
+      usesUbtb:   Bool,
+      usesUtage:  Bool
+  )(implicit p: Parameters): S1DirectionCandidate = {
+    val candidate = Wire(new S1DirectionCandidate)
+    candidate.valid       := valid
+    candidate.cfiPosition := prediction.cfiPosition
+    candidate.attribute   := prediction.attribute
+    candidate.taken       := taken
+    candidate.baseTaken   := baseTaken
+    candidate.usesUbtb    := usesUbtb
+    candidate.usesUtage   := usesUtage
+    candidate
+  }
+}
+
 class BpuMeta(implicit p: Parameters) extends BpuBundle {
   val redirectMeta: BpuRedirectMeta = new BpuRedirectMeta
   val resolveMeta:  BpuResolveMeta  = new BpuResolveMeta
@@ -442,4 +474,10 @@ class Prediction(implicit p: Parameters) extends BpuBundle {
   val taken:       Bool            = Bool()
 
   def targetLower: UInt = target(MaxBtbTargetWidth + instOffsetBits - 1, instOffsetBits)
+
+  def onStagePath(position: UInt, branchTaken: Bool): Bool =
+    Mux(branchTaken, taken && position === cfiPosition, !taken || position < cfiPosition)
+
+  def sameTakenTarget(that: Prediction): Bool =
+    taken && that.taken && cfiPosition === that.cfiPosition && target === that.target
 }
