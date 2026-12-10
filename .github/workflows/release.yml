@@ -149,6 +149,8 @@ jobs:
       volumes:
         - /mnt:/mnt
       options: --privileged # for swapon
+    env:
+      COURSIER_CACHE: /github/home/.cache/coursier/v1
     steps:
       - name: Set test branch or commit
         id: set_test
@@ -160,6 +162,13 @@ jobs:
         uses: actions/checkout@v7
         with:
           ref: ${{ steps.set_test.outputs.commit_sha }}
+      - name: Cache Coursier dependencies
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.COURSIER_CACHE }}
+          key: artifacts-uploading-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.mill-version', 'build.mill') }}
+          restore-keys: |
+            artifacts-uploading-deps-${{ runner.os }}-${{ runner.arch }}-
       - name: Init submodules
         run: |
           git config --global --add safe.directory ${GITHUB_WORKSPACE}

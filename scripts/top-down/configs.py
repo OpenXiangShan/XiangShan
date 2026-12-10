@@ -1,3 +1,6 @@
+import re
+
+
 stats_dir = ''
 
 CSV_BASE = 'results/results_base.csv'
@@ -9,6 +12,7 @@ OUT_REF = 'results/results-weighted_ref.csv'
 INT_ONLY = False
 FP_ONLY = False
 
+# Legacy analysis switches; metadata-based plots are selected with --draw.
 TOTAL_ANALYSE = True
 BACKEND_ANALYSE = True
 FRONTEND_ANALYSE = True
@@ -324,102 +328,9 @@ xs_fine_grain_rename_map = {
 
 XS_CORE_PREFIX = r'\[PERF\s*\]\[time=\s*\d+\].*?\.core'
 
-targets = {
+auxiliary_targets = {
     'if_fetch_bubble': fr'{XS_CORE_PREFIX}.frontend.*?ibuffer: if_fetch_bubble,\s+(\d+)',
     'if_fetch_bubble_eq_max': fr'{XS_CORE_PREFIX}.frontend.*?ibuffer: if_fetch_bubble_eq_max,\s+(\d+)',
-
-    'NoStall': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: NoStall,\s+(\d+)',
-
-    'OverrideBubble': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: OverrideBubble,\s+(\d+)',
-    'FtqUpdateBubble': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: FtqUpdateBubble,\s+(\d+)',
-    'TAGEMissBubble': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: TAGEMissBubble,\s+(\d+)',
-    'SCMissBubble': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: SCMissBubble,\s+(\d+)',
-    'ITTAGEMissBubble': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: ITTAGEMissBubble,\s+(\d+)',
-    'RASMissBubble': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: RASMissBubble,\s+(\d+)',
-    'MemVioRedirectBubble': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: MemVioRedirectBubble,\s+(\d+)',
-    'OtherRedirectBubble': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: OtherRedirectBubble,\s+(\d+)',
-    'FtqFullStall': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: FtqFullStall,\s+(\d+)',
-
-    'ICacheMissBubble': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: ICacheMissBubble,\s+(\d+)',
-    'ITLBMissBubble': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: ITLBMissBubble,\s+(\d+)',
-    'BTBMissBubble': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: BTBMissBubble,\s+(\d+)',
-    'FetchFragBubble': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: FetchFragBubble,\s+(\d+)',
-    'FrontendOtherCoreStall': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: FrontendOtherCoreStall,\s+(\d+)',
-
-    'IssueCancelStallOg0': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: IssueCancelStallOg0,\s+(\d+)',
-    'IssueCancelStallOg1': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: IssueCancelStallOg1,\s+(\d+)',
-    'IssueCancelStallLd': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: IssueCancelStallLd,\s+(\d+)',
-    'IssueCancelStallSt': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: IssueCancelStallSt,\s+(\d+)',
-    'IssueCancelStallOther': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: IssueCancelStallOther,\s+(\d+)',
-    'IssueDelayStall': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: IssueDelayStall,\s+(\d+)',
-    'DivStall': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: DivStall,\s+(\d+)',
-    'IntNotReadyStall': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: IntNotReadyStall,\s+(\d+)',
-    'FPNotReadyStall': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: FPNotReadyStall,\s+(\d+)',
-    'MemNotReadyStall': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: MemNotReadyStall,\s+(\d+)',
-    'OtherNotReadyStall': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: OtherNotReadyStall,\s+(\d+)',
-    'RobStall': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: RobStall,\s+(\d+)',
-    'LqStall': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: LqStall,\s+(\d+)',
-    'SqStall': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: SqStall,\s+(\d+)',
-
-    'IntFlStall': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: IntFlStall,\s+(\d+)',
-    'FpFlStall': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: FpFlStall,\s+(\d+)',
-    'VecFlStall': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: VecFlStall,\s+(\d+)',
-    'V0FlStall': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: V0FlStall,\s+(\d+)',
-    'VlFlStall': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: VlFlStall,\s+(\d+)',
-    'MultiFlStall': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: MultiFlStall,\s+(\d+)',
-
-    'FusionBubble': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: FusionBubble,\s+(\d+)',
-
-    'LoadDispatchPolicyStall': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: LoadDispatchPolicyStall,\s+(\d+)',
-    'StoreDispatchPolicyStall': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: StoreDispatchPolicyStall,\s+(\d+)',
-    'OtherDispatchPolicyStall': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: OtherDispatchPolicyStall,\s+(\d+)',
-
-    'BalanceDispatchPolicyStallAlu': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: BalanceDispatchPolicyStallAlu,\s+(\d+)',
-    'BalanceDispatchPolicyStallBrh': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: BalanceDispatchPolicyStallBrh,\s+(\d+)',
-    'BalanceDispatchPolicyStallInt': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: BalanceDispatchPolicyStallInt,\s+(\d+)',
-    'BalanceDispatchPolicyStallFp':  fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: BalanceDispatchPolicyStallFp,\s+(\d+)',
-    'BalanceDispatchPolicyStallVec': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: BalanceDispatchPolicyStallVec,\s+(\d+)',
-    'BalanceDispatchPolicyStallLoad': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: BalanceDispatchPolicyStallLoad,\s+(\d+)',
-    'BalanceDispatchPolicyStallStore': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: BalanceDispatchPolicyStallStore,\s+(\d+)',
-    'OtherBalanceDispatchPolicyStall': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: OtherBalanceDispatchPolicyStall,\s+(\d+)',
-
-    'IQEnqPolicyStallIssued': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: IQEnqPolicyStallIssued,\s+(\d+)',
-    'IQEnqPolicyStall': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: IQEnqPolicyStall,\s+(\d+)',
-
-    'IntIQFullStallAlu': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: IntIQFullStallAlu,\s+(\d+)',
-    'IntIQFullStallBrh': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: IntIQFullStallBrh,\s+(\d+)',
-    'IntIQFullStallOther': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: IntIQFullStallOther,\s+(\d+)',
-    'FpIQFullStall': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: FpIQFullStall,\s+(\d+)',
-    'VecIQFullStall': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: VecIQFullStall,\s+(\d+)',
-    'LoadIQFullStall': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: LoadIQFullStall,\s+(\d+)',
-    'StoreIQFullStall': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: StoreIQFullStall,\s+(\d+)',
-    'OtherIQFullStall': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: OtherIQFullStall,\s+(\d+)',
-    'RobHeadNotIssued': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: RobHeadNotIssued,\s+(\d+)',
-
-    'LoadTLBStall': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: LoadTLBStall,\s+(\d+)',
-    'LoadL1Stall': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: LoadL1Stall,\s+(\d+)',
-    'LoadL2Stall': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: LoadL2Stall,\s+(\d+)',
-    'LoadL3Stall': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: LoadL3Stall,\s+(\d+)',
-    'LoadMemStall': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: LoadMemStall,\s+(\d+)',
-    'StoreStall': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: StoreStall,\s+(\d+)',
-    'AtomicStall': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: AtomicStall,\s+(\d+)',
-
-    'LoadVioReplayStall': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: LoadVioReplayStall,\s+(\d+)',
-    'LoadMSHRReplayStall': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: LoadMSHRReplayStall,\s+(\d+)',
-
-
-    'ControlRedirectStall': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: ControlRedirectStall,\s+(\d+)',
-    'MemVioRedirectStall': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: MemVioRedirectStall,\s+(\d+)',
-    'OtherRedirectStall': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: OtherRedirectStall,\s+(\d+)',
-
-    'ControlRecoveryStall': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: ControlRecoveryStall,\s+(\d+)',
-    'MemVioRecoveryStall': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: MemVioRecoveryStall,\s+(\d+)',
-    'OtherRecoveryStall': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: OtherRecoveryStall,\s+(\d+)',
-
-
-    'FlushedInsts': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: FlushedInsts,\s+(\d+)',
-    'SpecialInsts': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: SpecialInsts,\s+(\d+)',
-    'BackendOtherCoreStall': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: BackendOtherCoreStall,\s+(\d+)',
 
     'inst_spec': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.decode: inst_spec,\s+(\d+)',
     'recovery_bubble': fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.decode: recovery_bubble,\s+(\d+)',
@@ -452,6 +363,92 @@ targets = {
     "commitInstr": fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock.rob: commitInstr,\s+(\d+)',
     "total_cycles": fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock.rob: clock_cycle,\s+(\d+)'
 }
+
+
+def get_metadata_counters(metadata: dict) -> list:
+    # This script only guarantees compatibility with the SchemaVersion 1 format.
+    if not isinstance(metadata, dict) or type(metadata.get('version')) is not int or metadata['version'] != 1:
+        raise ValueError('TopDown metadata must use version 1')
+    counters = metadata.get('counters')
+    if not isinstance(counters, list) or not counters:
+        raise ValueError('TopDown metadata must contain a non-empty counters list')
+
+    names = set()
+    priorities = set()
+    reserved = set(auxiliary_targets) | {'ipc', 'cpi', 'coverage', 'bmk', 'point', 'workload'}
+    for item in counters:
+        if not isinstance(item, dict):
+            raise ValueError('TopDown counters must be objects')
+        if not isinstance(item.get('name'), str) or not item['name'].strip():
+            raise ValueError('TopDown counter requires a non-empty name')
+        name = item['name']
+        priority = item.get('priority')
+        if name == 'NumStallReasons' or name in reserved:
+            raise ValueError(f'Reserved TopDown counter name: {name}')
+        if name in names:
+            raise ValueError(f'Duplicate TopDown counter name: {name}')
+        if type(priority) is not int or priority < 0 or priority in priorities:
+            raise ValueError(f'Invalid or duplicate TopDown priority for {name}: {priority}')
+        names.add(name)
+        priorities.add(priority)
+    return sorted(counters, key=lambda item: item['priority'])
+
+
+def build_targets(metadata: dict) -> dict:
+    targets = {}
+    for item in get_metadata_counters(metadata):
+        name = re.escape(item['name'])
+        targets[item['name']] = fr'{XS_CORE_PREFIX}.backend.*?ctrlBlock\.dispatch: {name},\s+(\d+)'
+    targets.update(auxiliary_targets)
+    return targets
+
+
+def build_rename_maps(metadata: dict, requested=None) -> list:
+    """Build (plot name, rename map) pairs for the existing drawing pipeline."""
+    total_map = {}
+    l1_maps = {}
+    l2_groups = {}
+    l1_names = {}
+    for item in get_metadata_counters(metadata):
+        name = item['name']
+        for field in ('l1_group', 'l2_group'):
+            group = item.get(field)
+            if not isinstance(group, str) or not group.strip():
+                raise ValueError(f'TopDown counter {name}: missing or invalid {field}')
+        l1, l2 = item['l1_group'], item['l2_group']
+        tag = l1.lower()
+        # L1 tags are used as CLI names and filenames.
+        if not re.fullmatch(r'[a-z0-9][a-z0-9_-]*', tag) or tag in ('total', 'custom', 'intel_topdown', 'robhead'):
+            raise ValueError(f'TopDown counter {name}: invalid or reserved l1_group {l1!r}')
+        if tag in l1_names and l1_names[tag] != l1:
+            raise ValueError(f'TopDown counter {name}: ambiguous l1_group {l1!r}')
+        l1_names[tag] = l1
+        total_map[name] = 'Merge' + l1
+        l1_maps.setdefault(tag, {})[name] = 'Merge' + l2
+        l2_groups.setdefault(tag, set()).add(l2)
+
+    jobs = {'total': total_map}
+    for tag, rename_map in l1_maps.items():
+        if len(l2_groups[tag]) > 1:
+            jobs[tag] = rename_map
+    if requested is None:
+        return list(jobs.items())
+
+    jobs['custom'] = xs_custom_rename_map.copy()
+    selected = []
+    seen = set()
+    for name in requested:
+        tag = name.lower()
+        if tag in seen:
+            continue
+        seen.add(tag)
+        if tag in jobs:
+            selected.append((tag, jobs[tag]))
+        elif tag in l1_maps:
+            print(f'[INFO] Skip plot {name}: L1 group has only one L2 group')
+        else:
+            print(f'[WARN] Unknown plot {name}; skipping')
+    return selected
 
 
 spec_bmks = {

@@ -125,7 +125,8 @@ class XSPdb(pdb.Pdb):
         self.in_tui = False
         # Init dut uart echo
         self.dut.InitClock("clock")
-        self.c_stderr_echo = xsp.ComUseEcho(dut.difftest_uart_out_valid.CSelf(), dut.difftest_uart_out_ch.CSelf())
+        echo_type = xsp.XEcho if hasattr(xsp, "XEcho") else xsp.ComUseEcho
+        self.c_stderr_echo = echo_type(dut.difftest_uart_out_valid.CSelf(), dut.difftest_uart_out_ch.CSelf())
         self.dut.StepRis(self.c_stderr_echo.GetCb(), self.c_stderr_echo.CSelf(), "uart_echo")
         # Init difftest
         self.exec_bin_file = default_file

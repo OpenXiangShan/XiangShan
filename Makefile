@@ -263,7 +263,7 @@ ifeq ($(ENABLE_SIMFRONTEND),1)
 override SIM_ARGS += --enable-simfrontend
 endif
 
-ifeq ($(GSIM), 1)
+ifneq ($(filter gsim,$(GOALS))$(filter 1,$(GSIM)),)
 override SIM_ARGS += --difftest-config G
 endif
 
