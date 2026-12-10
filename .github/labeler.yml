@@ -36,6 +36,7 @@
   - any-glob-to-any-file:
     - src/main/resources/*
     - src/test/**
+    - src/main/scala/xiangshan/tracertl/**
     - .github/**
     - difftest
     - ready-to-run
@@ -73,6 +74,7 @@
     - difftest
     - ready-to-run
     - rocket-chip
+    - TraceRTL
     - utility
     - yunsuan
 
