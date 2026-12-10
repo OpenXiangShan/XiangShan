@@ -94,6 +94,10 @@ class MemXbar(implicit p: Parameters) extends LazyModule
 class XiangShanSim(implicit p: Parameters) extends Module with HasDiffTestInterfaces {
   val debugOpts = p(DebugOptionsKey)
   require(
+    !(debugOpts.UseDRAMSim && debugOpts.UseMCSim),
+    "DRAMSim3 and MCSim memory backends are mutually exclusive"
+  )
+  require(
     !(debugOpts.UseDRAMSim && debugOpts.UseYuQuan),
     "DRAMSim3 and YuQuan DDR memory backends are mutually exclusive"
   )
@@ -126,13 +130,16 @@ class XiangShanSim(implicit p: Parameters) extends Module with HasDiffTestInterf
   val l_memXbar = LazyModule(new MemXbar())
   val memXbar = Module(l_memXbar.module)
 
-  val l_simAXIMem = AXI4MemorySlave(
-    l_memXbar.memNode,
-    debugOpts.SimMemSize,
-    useBlackBox = true,
-    dynamicLatency = debugOpts.UseDRAMSim || debugOpts.UseMCSim,
-    useYuQuan = debugOpts.UseYuQuan
-  )
+  val l_simAXIMem = if (debugOpts.UseYuQuan) {
+    LazyModule(new AXI4YuQuanDDRWrapper(l_memXbar.memNode, debugOpts.SimMemSize))
+  } else {
+    AXI4MemorySlave(
+      l_memXbar.memNode,
+      debugOpts.SimMemSize,
+      useBlackBox = true,
+      dynamicLatency = debugOpts.UseDRAMSim || debugOpts.UseMCSim
+    )
+  }
   val simAXIMem = Module(l_simAXIMem.module)
 
   l_memXbar.io_cpuNode.elements.head._2 :<>= soc.memory.viewAs[AXI4Bundle].waiveAll
