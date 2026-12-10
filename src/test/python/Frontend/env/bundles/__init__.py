@@ -41,6 +41,13 @@ def _dut_pin_required(dut, signal_name: str, bundle_type: type[Bundle]):
     return pin
 
 
+def _signal_candidates(bundle_type: type[Bundle], attr_name: str) -> tuple[str, ...]:
+    bindings = getattr(bundle_type, "SIGNAL_BINDINGS", {})
+    candidates = getattr(bundle_type, "SIGNAL_CANDIDATES", {})
+    names = candidates.get(attr_name, (bindings.get(attr_name, attr_name),))
+    return tuple(dict.fromkeys(str(name) for name in names))
+
+
 def _bind_bundle_member(value, dut, *, bundle_type: type[Bundle], required: bool) -> None:
     if isinstance(value, SignalList):
         for idx, signal_name in enumerate(value.names):
@@ -77,7 +84,11 @@ def _bind_bundle(bundle_type: type[Bundle], dut, *, required: bool):
             continue
         attr_value = getattr(bundle, attr_name)
         if isinstance(attr_value, Signal):
-            signal_name = signal_bindings.get(attr_name, attr_name)
+            candidates = _signal_candidates(bundle_type, attr_name)
+            signal_name = next(
+                (name for name in candidates if getattr(dut, name, None) is not None),
+                candidates[0],
+            )
             setattr(
                 bundle,
                 attr_name,

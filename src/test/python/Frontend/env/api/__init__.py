@@ -325,9 +325,20 @@ def api_Frontend_capture_frontend_stall_snapshot(env) -> dict:
         "active_wrong_path_episode": active_wrong_path_episode,
         "backend_can_accept": _read_sig(dut, "io_backend_toIBuf_decodeCanAccept", 0),
         "from_ftq": {
-            "wen": _read_sig(dut, "io_backend_fromFtq_wen", 0),
-            "ftq_idx": _read_sig(dut, "io_backend_fromFtq_ftqIdx", 0),
-            "start_pc_addr": _read_sig(dut, "io_backend_fromFtq_startPc_addr", 0),
+            "wen": _read_first_sig(
+                dut, ("io_backend_fromFtq_wen_0", "io_backend_fromFtq_wen"), 0
+            ),
+            "ftq_idx": _read_first_sig(
+                dut, ("io_backend_fromFtq_ftqIdx_0", "io_backend_fromFtq_ftqIdx"), 0
+            ),
+            "start_pc_addr": _read_first_sig(
+                dut,
+                (
+                    "io_backend_fromFtq_startPc_0_addr",
+                    "io_backend_fromFtq_startPc_addr",
+                ),
+                0,
+            ),
         },
         "from_ifu_gpaddr": {
             "wen": _read_sig(dut, "io_backend_fromIfu_gpAddrMem_wen", 0),

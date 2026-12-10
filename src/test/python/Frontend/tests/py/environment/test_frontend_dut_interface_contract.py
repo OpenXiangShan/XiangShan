@@ -169,9 +169,9 @@ def _required_public_signals() -> dict[str, tuple[str, int]]:
         "io_backend_toFtq_redirect_valid": ("input", 1),
         "io_backend_toFtq_redirect_bits_pc": ("input", 51),
         "io_backend_toFtq_resolve_0_valid": ("input", 1),
-        "io_backend_fromFtq_wen": ("output", 1),
-        "io_backend_fromFtq_ftqIdx": ("output", 6),
-        "io_backend_fromFtq_startPc_addr": ("output", 50),
+        "io_backend_fromFtq_wen_0": ("output", 1),
+        "io_backend_fromFtq_ftqIdx_0": ("output", 6),
+        "io_backend_fromFtq_startPc_0_addr": ("output", 50),
         "io_tlbCsr_mPBMTE": ("input", 1),
         "io_tlbCsr_hPBMTE": ("input", 1),
     }
@@ -200,7 +200,10 @@ def _bundle_signal_names(bundle_types: tuple[type, ...]) -> set[str]:
                 continue
             value = getattr(bundle, attr_name)
             if isinstance(value, Signal):
-                names.add(str(bindings.get(attr_name, attr_name)))
+                candidates = getattr(bundle_type, "SIGNAL_CANDIDATES", {}).get(
+                    attr_name, (bindings.get(attr_name, attr_name),)
+                )
+                names.add(str(candidates[0]))
             elif isinstance(value, SignalList):
                 names.update(str(name) for name in value.names)
     return names

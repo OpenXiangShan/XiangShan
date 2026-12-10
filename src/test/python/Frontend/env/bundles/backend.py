@@ -48,6 +48,25 @@ class BackendStatusBundle(Bundle):
 
 
 class BackendFromFtqBundle(Bundle):
+    # #6797 turns fromFtq into per-prediction-block vectors. The default
+    # MaxPredictionNum=1 DUT publishes the vectorized ``_0`` names, while older
+    # frozen DUTs still expose the original scalar names. Bind the new form when
+    # present and retain the scalar fallback for historical evidence replay.
+    SIGNAL_CANDIDATES = {
+        "io_backend_fromFtq_wen": (
+            "io_backend_fromFtq_wen_0",
+            "io_backend_fromFtq_wen",
+        ),
+        "io_backend_fromFtq_ftqIdx": (
+            "io_backend_fromFtq_ftqIdx_0",
+            "io_backend_fromFtq_ftqIdx",
+        ),
+        "io_backend_fromFtq_startPc_addr": (
+            "io_backend_fromFtq_startPc_0_addr",
+            "io_backend_fromFtq_startPc_addr",
+        ),
+    }
+
     io_backend_fromFtq_wen = Signal()
     io_backend_fromFtq_ftqIdx = Signal()
     io_backend_fromFtq_startPc_addr = Signal()
