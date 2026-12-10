@@ -1962,7 +1962,7 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     satp: TlbSatpBundle, vsatp: TlbSatpBundle, hgatp: TlbHgatpBundle,
     vaddr: UInt
   ) = {
-    require(VAddrBits >= 50)
+    require(vaddr.getWidth >= GPAddrBitsSv48x4)
 
     val satpNone = satp.mode === 0.U
     val satpSv39 = satp.mode === 8.U

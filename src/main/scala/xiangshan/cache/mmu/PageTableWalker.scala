@@ -52,7 +52,7 @@ class PTWIO()(implicit p: Parameters) extends MMUIOBaseBundle with HasPtwConst {
       val jmp_bitmap_check = Bool() // super page in PtwCache ptw hit, but need bitmap check
       val pte = UInt(XLEN.W) // Page Table Entry
       val cfs = Vec(tlbcontiguous, Bool()) // Bitmap Check Failed Vector
-      val SPlevel = UInt(log2Up(Level).W)
+      val SPlevel = UInt(log2Up(Level + 1).W)
     })
   }))
   val resp = DecoupledIO(new Bundle {
@@ -186,7 +186,7 @@ class PTW()(implicit p: Parameters) extends XSModule with HasPtwConst with HasPe
   val hptw_addr = Wire(UInt(ptePaddrLen.W))
   val mem_addr = Wire(UInt(PAddrBits.W))
 
-  l3addr := MakeAddr(satp.ppn, getVpnn(vpn, 3))
+  l3addr := (if (EnableSv48) MakeAddr(satp.ppn, getVpnn(vpn, 3)) else 0.U(ptePaddrLen.W))
   if (EnableSv48) {
     when (mode === Sv48) {
       l2addr := MakeAddr(Mux(l3Hit, ppn, pte.getPPN()), getVpnn(vpn, 2))
@@ -373,8 +373,11 @@ class PTW()(implicit p: Parameters) extends XSModule with HasPtwConst with HasPe
     req_s2xlate := io.req.bits.req_info.s2xlate
     when(io.req.bits.req_info.s2xlate === onlyStage2){
       full_gvpn_reg := io.req.bits.req_info.vpn
-      val onlys2_gpaddr = Cat(io.req.bits.req_info.vpn, 0.U(offLen.W)) // is 50 bits, don't need to check high bits when sv48x4 is enabled
-      val check_gpa_high_fail = Mux(io.req.bits.req_info.s2xlate === onlyStage2 && io.csr.hgatp.mode === Sv39x4, onlys2_gpaddr(onlys2_gpaddr.getWidth - 1, GPAddrBitsSv39x4) =/= 0.U, false.B)
+      val onlys2_gpaddr = Cat(io.req.bits.req_info.vpn, 0.U(offLen.W))
+      val check_gpa_high_fail = if (onlys2_gpaddr.getWidth > GPAddrBitsSv39x4) {
+        io.req.bits.req_info.s2xlate === onlyStage2 && io.csr.hgatp.mode === Sv39x4 &&
+          onlys2_gpaddr(onlys2_gpaddr.getWidth - 1, GPAddrBitsSv39x4) =/= 0.U
+      } else false.B
       need_last_s2xlate := false.B
       when(check_gpa_high_fail){
         mem_addr_update := true.B
@@ -1158,7 +1161,7 @@ class HPTWIO()(implicit p: Parameters) extends MMUIOBaseBundle with HasPtwConst 
       val cfs = Vec(tlbcontiguous, Bool()) // Bitmap Check Failed Vector
       val hitway = UInt(l2tlbParams.l0nWays.W)
       val fromSP = Bool()
-      val SPlevel = UInt(log2Up(Level).W)
+      val SPlevel = UInt(log2Up(Level + 1).W)
     })
   }))
   val resp = DecoupledIO(new Bundle {

@@ -24,6 +24,8 @@ trait HasL1PrefetchHelper extends HasCircularQueuePtrHelper with HasDCacheParame
   val REGION_BITS = log2Up(BIT_VEC_WITDH)
   val REGION_TAG_OFFSET = BLOCK_OFFSET + REGION_BITS
   val REGION_TAG_BITS = VAddrBits - BLOCK_OFFSET - REGION_BITS
+  val PADDR_REGION_TAG_BITS = PAddrBits - REGION_TAG_OFFSET
+  val REGION_STORAGE_BITS = REGION_TAG_BITS max PADDR_REGION_TAG_BITS
 
   // hash related
   val VADDR_HASH_WIDTH = 5
@@ -253,7 +255,7 @@ class TrainFilter(size: Int, name: String)(implicit p: Parameters) extends XSMod
 
 class MLPReqFilterBundle(implicit p: Parameters) extends XSBundle with HasL1PrefetchHelper {
   val tag = UInt(HASH_TAG_WIDTH.W)
-  val region = UInt(REGION_TAG_BITS.W)
+  val region = UInt(REGION_STORAGE_BITS.W)
   val bit_vec = UInt(BIT_VEC_WITDH.W)
   // NOTE: l1 will not use sent_vec, for making more prefetch reqs to l1 dcache
   val sent_vec = UInt(BIT_VEC_WITDH.W)
@@ -304,15 +306,14 @@ class MLPReqFilterBundle(implicit p: Parameters) extends XSBundle with HasL1Pref
   }
 
   def get_pf_addr(): UInt = {
-    require(PAddrBits <= VAddrBits)
-    require((region.getWidth + REGION_BITS + BLOCK_OFFSET) == VAddrBits)
+    require(region.getWidth == REGION_STORAGE_BITS)
 
     val candidate = Mux(
       sink === SINK_L1,
       PriorityEncoder(bit_vec).asTypeOf(UInt(REGION_BITS.W)),
       PriorityEncoder(bit_vec & ~sent_vec).asTypeOf(UInt(REGION_BITS.W))
     )
-    Cat(region, candidate, 0.U(BLOCK_OFFSET.W))
+    Cat(region(PADDR_REGION_TAG_BITS - 1, 0), candidate, 0.U(BLOCK_OFFSET.W))
   }
 
   def get_pf_debug_vaddr(): UInt = {
@@ -325,8 +326,8 @@ class MLPReqFilterBundle(implicit p: Parameters) extends XSBundle with HasL1Pref
   }
 
   def get_tlb_va(): UInt = {
-    require((region.getWidth + REGION_TAG_OFFSET) == VAddrBits)
-    Cat(region, 0.U(REGION_TAG_OFFSET.W))
+    require(region.getWidth == REGION_STORAGE_BITS)
+    Cat(region(REGION_TAG_BITS - 1, 0), 0.U(REGION_TAG_OFFSET.W))
   }
 
   def fromStreamPrefetchReqBundle(x : StreamPrefetchReqBundle): MLPReqFilterBundle = {
@@ -667,7 +668,7 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
       l1_array(s3_tlb_update_index).is_vaddr := s3_tlb_resp.miss
 
       when(!s3_tlb_resp.miss) {
-        l1_array(s3_tlb_update_index).region := Cat(0.U((VAddrBits - PAddrBits).W), s3_tlb_resp.paddr.head(s3_tlb_resp.paddr.head.getWidth - 1, REGION_TAG_OFFSET))
+        l1_array(s3_tlb_update_index).region := s3_tlb_resp.paddr.head(PAddrBits - 1, REGION_TAG_OFFSET)
         when(s3_drop) {
           invalid_array(s3_tlb_update_index, false)
         }
@@ -677,7 +678,7 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
       l2_array(inner_index).is_vaddr := s3_tlb_resp.miss
 
       when(!s3_tlb_resp.miss) {
-        l2_array(inner_index).region := Cat(0.U((VAddrBits - PAddrBits).W), s3_tlb_resp.paddr.head(s3_tlb_resp.paddr.head.getWidth - 1, REGION_TAG_OFFSET))
+        l2_array(inner_index).region := s3_tlb_resp.paddr.head(PAddrBits - 1, REGION_TAG_OFFSET)
         when(s3_drop) {
           invalid_array(inner_index, true)
         }
