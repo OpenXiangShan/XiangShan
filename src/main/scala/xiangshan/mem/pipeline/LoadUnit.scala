@@ -1735,7 +1735,7 @@ class LoadUnit(implicit p: Parameters) extends XSModule
   // feedback slow
   val s3_late_writeback_error = s3_safe_writeback && s3_vecActive && !s3_in.isPrefetch &&
     s3_uses_dcache && !s3_mis_align && (s3_hw_err || io.dcache.resp.bits.tl_error_delayed.asUInt.orR)
-  s3_fast_rep := RegNext(s2_fast_rep) && !s3_late_writeback_error
+  s3_fast_rep := RegNext(s2_fast_rep && !s2_real_exception) && !s3_late_writeback_error
 
   val s3_fb_no_waiting = !s3_in.isLoadReplay &&
                         (!(s3_fast_rep && !s3_fast_rep_canceled)) &&
