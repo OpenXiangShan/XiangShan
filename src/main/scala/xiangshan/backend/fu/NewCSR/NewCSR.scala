@@ -1885,6 +1885,12 @@ class NewCSR(implicit val p: Parameters) extends Module
     diffTriggerCSRState.tdata1    := tdata1.rdata
     diffTriggerCSRState.tinfo     := tinfo.rdata
 
+    if (HasShadowStack) {
+      val diffSSPCSRState = DifftestModule(new DiffSSPCSRState)
+      diffSSPCSRState.coreid := hartId
+      diffSSPCSRState.ssp := ssp.get.rdata.asUInt
+    }
+
     val diffVecCSRState = DifftestModule(new DiffVecCSRState)
     diffVecCSRState.coreid := hartId
     diffVecCSRState.vstart := vstart.rdata.asUInt
