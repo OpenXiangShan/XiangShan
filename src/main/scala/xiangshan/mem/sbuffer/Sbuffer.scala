@@ -47,7 +47,7 @@ trait HasSbufferConst extends HasXSParameter {
   // refill pipe resp and main pipe resp (fixed:only main pipe resp)
   // val NumDcacheWriteResp = 2 // hardcoded
   val NumDcacheWriteResp = 1 // hardcoded
-  val NumMaskFlush = NumDcacheWriteResp + (if (dcacheParameters.enableStreamStore) 1 else 0)
+  val NumMaskFlush = NumDcacheWriteResp + (if (dcacheParameters.enableStoreOffload) 1 else 0)
 
   val SbufferIndexWidth: Int = log2Up(StoreBufferSize)
   // paddr = ptag + offset
@@ -65,10 +65,12 @@ trait HasSbufferConst extends HasXSParameter {
   val VWordOffsetWidth: Int = PAddrBits - VWordWidth
 }
 
-class SbufferStreamState extends Bundle {
-  // Ownership starts when a full line is selected, before tag classification.
+class SbufferOffloadState extends Bundle {
+  // The entry has been selected as a full-line Store Offload candidate.
   val owned = Bool()
+  // The entry has been classified and is waiting for descriptor arbitration.
   val ready = Bool()
+  // The offload transaction has been sent and is waiting for its completion response.
   val waitAck = Bool()
 }
 
@@ -77,7 +79,7 @@ class SbufferEntryState (implicit p: Parameters) extends SbufferBundle {
   val state_inflight = Bool() // sbuffer is trying to write this entry to dcache
   val w_timeout = Bool() // with timeout resp, waiting for resend store pipeline req timeout
   val w_sameblock_inflight = Bool() // same cache block dcache req is inflight
-  val stream = Option.when(dcacheParameters.enableStreamStore)(new SbufferStreamState)
+  val storeOffload = Option.when(dcacheParameters.enableStoreOffload)(new SbufferOffloadState)
 
   def isInvalid(): Bool = !state_valid
   def isValid(): Bool = state_valid
@@ -201,13 +203,13 @@ class Sbuffer(implicit p: Parameters)
   extends DCacheModule
     with HasSbufferConst
     with HasPerfEvents {
-  // TODO: Define how STREAM stores coexist with store prefetching.
-  require(!EnableStreamStore || !(EnableStorePrefetchAtIssue || EnableStorePrefetchAtCommit ||
+  // TODO: Define how Store Offload coexists with store prefetching.
+  require(!EnableStoreOffload || !(EnableStorePrefetchAtIssue || EnableStorePrefetchAtCommit ||
     EnableStorePrefetchSMS || EnableStorePrefetchSPB),
-    "STREAM stores currently require store prefetching to be disabled")
+    "Store Offload currently requires store prefetching to be disabled")
 
   val io = IO(new Bundle() {
-    val streamBusy = Output(Bool())
+    val storeOffloadBusy = Output(Bool())
     val hartId = Input(UInt(hartIdLen.W))
     val in = Flipped(new SbufferWriteIO)  //Todo: store logic only support Width == 2 now
     val dcache = Flipped(new DCacheToSbufferIO)
@@ -243,22 +245,22 @@ class Sbuffer(implicit p: Parameters)
   val missqReplayCount = RegInit(VecInit(Seq.fill(StoreBufferSize)(0.U(MissqReplayCountBits.W))))
 
   val sbuffer_out_s0_fire = Wire(Bool())
-  val streamEnabled = if (EnableStreamStore) {
-    Constantin.createRecord(s"StreamStoreEnable_${p(XSCoreParamsKey).HartId}", initValue = true)
+  val storeOffloadEnabled = if (EnableStoreOffload) {
+    Constantin.createRecord(s"StoreOffloadEnable_${p(XSCoreParamsKey).HartId}", initValue = true)
   } else {
     false.B
   }
-  // Control offload independently of STREAM selection and completed-byte accounting.
-  val streamOffloadEnabled = WireDefault(false.B)
-  val streamOffloadThresholdBytes = WireDefault((1 << 20).U(Constantin.UIntWidth.W))
-  if (cfg.enableStreamStoreLLC) {
-    streamOffloadEnabled := Constantin.createRecord(s"StreamStoreOffloadEnable_${p(XSCoreParamsKey).HartId}",
-      initValue = true)
-    streamOffloadThresholdBytes := Constantin.createRecord(
-      s"StreamStoreOffloadThresholdBytes_${p(XSCoreParamsKey).HartId}", initValue = 1 << 20)
+  // Control LLC offload independently of Store Offload selection and completed-byte accounting.
+  val storeOffloadLLCEnabled = WireDefault(false.B)
+  val storeOffloadLLCThresholdBytes = WireDefault((1 << 20).U(Constantin.UIntWidth.W))
+  if (cfg.enableStoreOffloadLLC) {
+    storeOffloadLLCEnabled := Constantin.createRecord(
+      s"StoreOffloadLLCEnable_${p(XSCoreParamsKey).HartId}", initValue = true)
+    storeOffloadLLCThresholdBytes := Constantin.createRecord(
+      s"StoreOffloadLLCThresholdBytes_${p(XSCoreParamsKey).HartId}", initValue = 1 << 20)
   }
-  // Track up to 32 bits of completed STREAM byte volume in cache-line units.
-  val streamCompletedLines = Option.when(EnableStreamStore)(RegInit(0.U((32 - OffsetWidth).W)))
+  // Track up to 32 bits of completed Store Offload byte volume in cache-line units.
+  val storeOffloadCompletedLines = Option.when(EnableStoreOffload)(RegInit(0.U((32 - OffsetWidth).W)))
 
   /*
        idle --[flush]   --> drain   --[buf empty]--> idle
@@ -659,23 +661,23 @@ class Sbuffer(implicit p: Parameters)
 
   val sbuffer_out_s1_ready = Wire(Bool())
   // Compare completed bytes strictly against the threshold, including unaligned byte thresholds.
-  val preferLLC = if (cfg.enableStreamStoreLLC) {
-    streamOffloadEnabled && (streamCompletedLines.get << OffsetWidth) > streamOffloadThresholdBytes
+  val preferLLC = if (cfg.enableStoreOffloadLLC) {
+    storeOffloadLLCEnabled && (storeOffloadCompletedLines.get << OffsetWidth) > storeOffloadLLCThresholdBytes
   } else {
     false.B
   }
 
-  // Stream Logic
+  // Store Offload candidates
   // Avoid selecting entries written this cycle; prior writes complete before S1 reads data/mask.
-  val streamStableFull = VecInit(widthMap { i =>
+  val storeOffloadStableFull = VecInit(widthMap { i =>
     val updating = writeReq.map(w => w.valid && w.bits.wvec(i)).reduce(_ || _)
     stateVec(i).isDcacheReqCandidate() && mask(i).asUInt.andR && !updating
   })
 
-  val streamArb = Module(new RRArbiter(UInt(SbufferIndexWidth.W), StoreBufferSize))
+  val storeOffloadArb = Module(new RRArbiter(UInt(SbufferIndexWidth.W), StoreBufferSize))
   for (i <- 0 until StoreBufferSize) {
-    streamArb.io.in(i).valid := streamEnabled && streamStableFull(i)
-    streamArb.io.in(i).bits := i.U
+    storeOffloadArb.io.in(i).valid := storeOffloadEnabled && storeOffloadStableFull(i)
+    storeOffloadArb.io.in(i).bits := i.U
   }
 
   // ---------------------------------------------------------------------------
@@ -685,12 +687,12 @@ class Sbuffer(implicit p: Parameters)
   val need_drain = needDrain(sbuffer_state)
   val need_replace = do_eviction || (sbuffer_state === x_replace)
 
-  val streamValid = !need_drain && !cohHasTimeOut && !need_replace && streamArb.io.out.valid
+  val storeOffloadValid = !need_drain && !cohHasTimeOut && !need_replace && storeOffloadArb.io.out.valid
   val sbuffer_out_s0_evictionIdx = Mux(missqReplayHasTimeOut,
     missqReplayTimeOutIdx,
     Mux(need_drain,
       drainIdx,
-      Mux(cohHasTimeOut, cohTimeOutIdx, Mux(streamValid, streamArb.io.out.bits, replaceIdx))
+      Mux(cohHasTimeOut, cohTimeOutIdx, Mux(storeOffloadValid, storeOffloadArb.io.out.bits, replaceIdx))
     )
   )
 
@@ -698,7 +700,7 @@ class Sbuffer(implicit p: Parameters)
   // current eviction should be blocked.
   val sbuffer_out_s0_valid = missqReplayHasTimeOut ||
     stateVec(sbuffer_out_s0_evictionIdx).isDcacheReqCandidate() &&
-    (need_drain || cohHasTimeOut || need_replace || streamValid)
+    (need_drain || cohHasTimeOut || need_replace || storeOffloadValid)
   assert(!(
     stateVec(sbuffer_out_s0_evictionIdx).isDcacheReqCandidate() &&
     !noSameBlockInflight(sbuffer_out_s0_evictionIdx)
@@ -706,15 +708,15 @@ class Sbuffer(implicit p: Parameters)
   val sbuffer_out_s0_cango = sbuffer_out_s1_ready
   sbuffer_out_s0_fire := sbuffer_out_s0_valid && sbuffer_out_s0_cango
 
-  // Update Stream Info
-  streamArb.io.out.ready := sbuffer_out_s0_fire && streamValid && !missqReplayHasTimeOut
-  val sbuffer_out_s0_stream = if (EnableStreamStore) {
-    val stream = stateVec(sbuffer_out_s0_evictionIdx).stream.get
-    val selectStream = streamEnabled && streamStableFull(sbuffer_out_s0_evictionIdx)
-    when(sbuffer_out_s0_fire && selectStream) {
-      stream.owned := true.B
+  // Update Store Offload ownership
+  storeOffloadArb.io.out.ready := sbuffer_out_s0_fire && storeOffloadValid && !missqReplayHasTimeOut
+  val sbuffer_out_s0_storeOffload = if (EnableStoreOffload) {
+    val storeOffload = stateVec(sbuffer_out_s0_evictionIdx).storeOffload.get
+    val selectStoreOffload = storeOffloadEnabled && storeOffloadStableFull(sbuffer_out_s0_evictionIdx)
+    when(sbuffer_out_s0_fire && selectStoreOffload) {
+      storeOffload.owned := true.B
     }
-    stream.owned || selectStream
+    storeOffload.owned || selectStoreOffload
   } else {
     false.B
   }
@@ -771,7 +773,7 @@ class Sbuffer(implicit p: Parameters)
   io.dcache.req.bits.data  := data(sbuffer_out_s1_evictionIdx).asUInt
   io.dcache.req.bits.mask  := mask(sbuffer_out_s1_evictionIdx).asUInt
   io.dcache.req.bits.id := sbuffer_out_s1_evictionIdx
-  io.dcache.req.bits.stream := RegEnable(sbuffer_out_s0_stream, false.B, sbuffer_out_s0_fire)
+  io.dcache.req.bits.storeOffload := RegEnable(sbuffer_out_s0_storeOffload, false.B, sbuffer_out_s0_fire)
 
   XSDebug(sbuffer_out_s1_fire,
     p"send buf [$sbuffer_out_s1_evictionIdx] to Dcache, req fire\n"
@@ -788,8 +790,8 @@ class Sbuffer(implicit p: Parameters)
   io.dcache.hit_resps.map(resp => {
     val dcache_resp_id = resp.bits.id
     when (resp.fire) {
-      // Clean STREAM mark when req accept by dcache
-      stateVec(id_to_sbuffer_id(dcache_resp_id)).stream.foreach(_.owned := false.B)
+      // Clear Store Offload ownership when DCache accepts the request.
+      stateVec(id_to_sbuffer_id(dcache_resp_id)).storeOffload.foreach(_.owned := false.B)
       stateVec(dcache_resp_id).state_inflight := false.B
       stateVec(dcache_resp_id).state_valid := false.B
       assert(!resp.bits.replay)
@@ -818,77 +820,78 @@ class Sbuffer(implicit p: Parameters)
     maskFlush.bits.wvec := UIntToOH(resp.bits.id)
   }}
 
-  // STREAM request handler
+  // Store Offload request handler
   /**
-   * STREAM request handling logic
+   * Store Offload request handling logic
    *
-   * This section manages the lifecycle of STREAM requests, including:
-   * 1. Confirming STREAM requests from the MainPipe.
-   * 2. Sending STREAM requests to StreamSender for memory channel access.
-   * 3. Updating the state of STREAM requests based on memory channel responses.
+   * This section manages the lifecycle of Store Offload requests, including:
+   * 1. Confirming Store Offload requests from the MainPipe.
+   * 2. Sending Store Offload requests to StoreOffloadSender for memory channel access.
+   * 3. Updating the state of Store Offload requests based on memory channel responses.
    *
    */
-  io.streamBusy := false.B
-  io.dcache.stream.foreach { stream =>
-    // WFI drains descriptors accepted by a sender through AccessAck. Earlier entries stay local.
-    io.streamBusy := stream.read.map(_.valid).reduce(_ || _) ||
-      stateVec.map(_.stream.get.waitAck).reduce(_ || _)
 
-    // Handle the confirmed STREAM request from MainPipe
-    val classifiedId = id_to_sbuffer_id(stream.classified.bits)
-    val classifiedStreamState = stateVec(classifiedId).stream.get
-    when(stream.classified.valid) {
-      assert(stateVec(classifiedId).isInflight() && classifiedStreamState.owned)
+  io.storeOffloadBusy := false.B
+  io.dcache.storeOffload.foreach { storeOffload =>
+    // WFI drains descriptors accepted by a sender through AccessAck. Earlier entries stay local.
+    io.storeOffloadBusy := storeOffload.read.map(_.valid).reduce(_ || _) ||
+      stateVec.map(_.storeOffload.get.waitAck).reduce(_ || _)
+
+    // Handle the confirmed Store Offload request from MainPipe
+    val classifiedId = id_to_sbuffer_id(storeOffload.classified.bits)
+    val classifiedOffloadState = stateVec(classifiedId).storeOffload.get
+    when(storeOffload.classified.valid) {
+      assert(stateVec(classifiedId).isInflight() && classifiedOffloadState.owned)
       assert(mask(classifiedId).asUInt.andR)
-      assert(!classifiedStreamState.ready && !classifiedStreamState.waitAck)
-      classifiedStreamState.ready := true.B
+      assert(!classifiedOffloadState.ready && !classifiedOffloadState.waitAck)
+      classifiedOffloadState.ready := true.B
     }
 
-    // Sending STREAM requests to the memory channels
+    // Sending Store Offload requests to the memory channels
     for (ch <- 0 until numMemChannels) {
       // Arbiter Logic
-      val descriptors = Module(new RRArbiter(new StreamStoreRequest, StoreBufferSize))
+      val descriptors = Module(new RRArbiter(new StoreOffloadRequest, StoreBufferSize))
       for (i <- 0 until StoreBufferSize) {
-        val entryStream = stateVec(i).stream.get
+        val entryOffload = stateVec(i).storeOffload.get
         val channel = if (numMemChannels > 1 && channelSelByAddr) ptag(i)(memChannelBits - 1, 0) else 0.U
-        descriptors.io.in(i).valid := entryStream.ready && channel === ch.U
+        descriptors.io.in(i).valid := entryOffload.ready && channel === ch.U
         descriptors.io.in(i).bits.id := i.U
         descriptors.io.in(i).bits.paddr := getAddr(ptag(i))
         descriptors.io.in(i).bits.vaddr := getAddr(vtag(i))
         // The sender latches the current policy when it accepts the descriptor.
         descriptors.io.in(i).bits.preferLLC := preferLLC
-        when(descriptors.io.in(i).fire) { entryStream.ready := false.B }
+        when(descriptors.io.in(i).fire) { entryOffload.ready := false.B }
       }
 
-      // Sending the selected STREAM request to the corresponding memory channel
-      stream.send(ch) <> descriptors.io.out
+      // Sending the selected Store Offload request to the corresponding memory channel
+      storeOffload.send(ch) <> descriptors.io.out
 
-      val read = stream.read(ch).bits
-      stream.data(ch) := data(id_to_sbuffer_id(read.id)).asUInt.asTypeOf(Vec(blockBytes / (l1BusDataWidth / 8), UInt(l1BusDataWidth.W)))(read.beat)
+      val read = storeOffload.read(ch).bits
+      storeOffload.data(ch) := data(id_to_sbuffer_id(read.id)).asUInt
+        .asTypeOf(Vec(blockBytes / (l1BusDataWidth / 8), UInt(l1BusDataWidth.W)))(read.beat)
 
       // Update state
-      val sentStream = stateVec(id_to_sbuffer_id(stream.sent(ch).bits)).stream.get
-      when(stream.sent(ch).valid) {
-        assert(sentStream.owned)
-        sentStream.waitAck := true.B
+      val sentOffload = stateVec(id_to_sbuffer_id(storeOffload.sent(ch).bits)).storeOffload.get
+      when(storeOffload.sent(ch).valid) {
+        assert(sentOffload.owned)
+        sentOffload.waitAck := true.B
       }
     }
 
-    // Handling the completion of a STREAM request and updating the corresponding state
-    stream.done.ready := true.B
-    val done = stream.done
+    // Handling the completion of a Store Offload request and updating the corresponding state
+    storeOffload.done.ready := true.B
+    val done = storeOffload.done
     val doneId = id_to_sbuffer_id(done.bits.id)
-    stream.donePAddr := getAddr(ptag(doneId))
+    storeOffload.donePAddr := getAddr(ptag(doneId))
     val doneState = stateVec(doneId)
-    val doneStream = doneState.stream.get   // for BEU report
+    val doneOffload = doneState.storeOffload.get   // for BEU report
 
-    // The optional STREAM interface supplies the full-line AccessAck completion event.
-    // Count successful completions for all STREAM writes, including those carrying the LLC hint.
+    // Count successful completions for all Store Offload writes, including those carrying the LLC hint.
     val completed = done.fire && !done.bits.denied
-    val completedLines = streamCompletedLines.get
+    val completedLines = storeOffloadCompletedLines.get
 
-    // Disabling STREAM or completing an explicit drain takes priority over counting an Ack.
-    when(!streamEnabled || (sbuffer_state === x_drain_all && drainAllDone)) {
+    // Disabling Store Offload or completing an explicit drain takes priority over counting an Ack.
+    when(!storeOffloadEnabled || (sbuffer_state === x_drain_all && drainAllDone)) {
       completedLines := 0.U
     }.elsewhen(completed && !completedLines.andR) {
       completedLines := completedLines + 1.U
@@ -896,9 +899,9 @@ class Sbuffer(implicit p: Parameters)
 
     when(done.fire) {
       assert(done.bits.id < StoreBufferSize.U)
-      assert(doneStream.owned && doneState.isInflight())
-      assert(doneStream.waitAck || stream.sent.map(s => s.valid && s.bits === done.bits.id).reduce(_ || _))
-      doneStream := 0.U.asTypeOf(new SbufferStreamState)
+      assert(doneOffload.owned && doneState.isInflight())
+      assert(doneOffload.waitAck || storeOffload.sent.map(s => s.valid && s.bits === done.bits.id).reduce(_ || _))
+      doneOffload := 0.U.asTypeOf(new SbufferOffloadState)
       doneState.state_inflight := false.B
       doneState.state_valid := false.B
       doneState.w_timeout := false.B
@@ -913,9 +916,9 @@ class Sbuffer(implicit p: Parameters)
     dataModule.io.maskFlushReq.last.valid := done.fire
     dataModule.io.maskFlushReq.last.bits.wvec := UIntToOH(doneId, StoreBufferSize)
 
-    XSPerfAccumulate("stream_store_classified", stream.classified.valid)
-    XSPerfAccumulate("stream_store_completed", completed)
-    XSPerfAccumulate("stream_store_denied", done.fire && done.bits.denied)
+    XSPerfAccumulate("store_offload_classified", storeOffload.classified.valid)
+    XSPerfAccumulate("store_offload_completed", completed)
+    XSPerfAccumulate("store_offload_denied", done.fire && done.bits.denied)
   }
 
   // replay resp
@@ -951,9 +954,9 @@ class Sbuffer(implicit p: Parameters)
       difftest.mask   := mask(dcache_resp_id).asUInt
     }}
 
-    // STREAM completion
-    if (EnableStreamStore) {
-      val done = io.dcache.stream.get.done
+    // Store Offload completion
+    if (EnableStoreOffload) {
+      val done = io.dcache.storeOffload.get.done
       val doneId = id_to_sbuffer_id(done.bits.id)
       val difftest = DifftestModule(new DiffSbufferEvent, delay = 1)
       difftest.coreid := io.hartId
@@ -1027,13 +1030,13 @@ class Sbuffer(implicit p: Parameters)
 
     s2Resp.matchInvalid := tag_mismatch // paddr / vaddr cam result does not match
 
-    if (EnableStreamStore) {
-      // Only full lines become STREAM-owned. Capture the entry ID with the forwarding data.
-      val s1StreamEntryOH = VecInit(widthMap(w =>
-        inflight_tag_matches(w) && stateVec(w).stream.get.owned
+    if (EnableStoreOffload) {
+      // Only full lines become owned by Store Offload. Capture the entry ID with the forwarding data.
+      val s1StoreOffloadEntryOH = VecInit(widthMap(w =>
+        inflight_tag_matches(w) && stateVec(w).storeOffload.get.owned
       )).asUInt
-      val s2StreamEntryOH = RegEnable(s1StreamEntryOH, 0.U(StoreBufferSize.W), s1ReqValid)
-      s2Resp.cancelDCacheMiss := s2RespValid && !tag_mismatch && s2StreamEntryOH.orR
+      val s2StoreOffloadEntryOH = RegEnable(s1StoreOffloadEntryOH, 0.U(StoreBufferSize.W), s1ReqValid)
+      s2Resp.cancelDCacheMiss := s2RespValid && !tag_mismatch && s2StoreOffloadEntryOH.orR
     } else {
       s2Resp.cancelDCacheMiss := false.B
     }

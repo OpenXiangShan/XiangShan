@@ -582,7 +582,7 @@ class DefaultConfig(n: Int = 1) extends Config(
     ++ new BaseConfig(n)).alter((site, here, up) => {
     case XSTileKey => up(XSTileKey).map { core =>
       core.copy(dcacheParametersOpt = core.dcacheParametersOpt.map(_.copy(
-        enableStreamStore = true, enableStreamStoreLLC = true)))
+        enableStoreOffload = true, enableStoreOffloadLLC = true)))
     }
   })
 )
