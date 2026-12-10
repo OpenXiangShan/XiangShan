@@ -34,7 +34,6 @@ import utility.XSPerfRolling
 import utility.XSPerfSeqAccumulate
 import utility.XSPerfSeqRolling
 import xiangshan.RedirectLevel
-import xiangshan.Resolve
 import xiangshan.SoftIPrefetchBundle
 import xiangshan.TopDownCounters
 import xiangshan.backend.CtrlToFtqIO
@@ -139,9 +138,8 @@ class Ftq(implicit p: Parameters) extends FtqModule
   private val perfQueue = Reg(Vec(FtqSize, new PerfMeta))
 
   private val (backendRedirectFtqIdxInAdvance, backendRedirect) = receiveBackendRedirect(io.fromBackend)
-  private val (ifuFtqPtrsEarlyByOneCycles, ifuRedirect, rawIfuResolve, ifuBlockSelEarlyByOneCycle) =
+  private val (ifuFtqPtrsEarlyByOneCycles, ifuRedirect, ifuResolve, ifuBlockSelEarlyByOneCycle) =
     receiveIfuRedirect(io.fromIfu.wbRedirect, backendRedirect.valid)
-  private val ifuResolve       = Wire(Valid(new Resolve))
   private val needChangeTarget = Wire(Bool())
 
   // redirectFtqIdxInAdvance is always one cycle ahead of redirect
@@ -588,7 +586,7 @@ class Ftq(implicit p: Parameters) extends FtqModule
   io.toBpu.commit.bits.meta := metaQueueCommit(commitPtr(0).value)
 
   // --------------------------------------------------------------------------------
-  // Get Return Address from RAS
+  // RAS spec read request for the redirect target fix
   // --------------------------------------------------------------------------------
   private val ifuFtqPtrsEarlyByTwoCycles = io.fromIfu.advanceFtqIdx
   private val ifuRedirectMetaEarlyByOneCycle = ifuFtqPtrsEarlyByTwoCycles.map {
@@ -602,19 +600,11 @@ class Ftq(implicit p: Parameters) extends FtqModule
   specReadReq.ssp        := ifuAdvanceRedirectMeta.ssp
   specReadReq.tosrInSpec := ifuAdvanceRedirectMeta.tosrInSpec
 
-  private val specRead          = io.fromBpu.specRead
-  private val debug_specRetAddr = ifuAdvanceRedirectMeta.debug_topRetAddr.map(x => RegNext(x))
-  // Fix the target fed to the training path with the fresh RAS address (BPU fixes its own redirect target itself).
-  ifuResolve             := rawIfuResolve
-  ifuResolve.bits.target := Mux(rawIfuResolve.bits.attribute.isReturn, specRead.unGuard, rawIfuResolve.bits.target)
   private val isIfuReturn = io.fromIfu.wbRedirect.valid && io.fromIfu.wbRedirect.bits.attribute.isReturn
   needChangeTarget := RegNext(isIfuReturn, init = false.B) && !backendRedirect.valid
 
   io.toBpu.specReadReq := specReadReq
 
-  // How often the return address stored in the FTQ meta differs from the value freshly read out of the RAS.
-  private val diffRetAddr = debug_specRetAddr.fold(false.B)(retAddr => needChangeTarget && (specRead =/= retAddr))
-  XSPerfAccumulate("bpu_redirect_from_ifu_retDiff", diffRetAddr)
   // --------------------------------------------------------------------------------
   // Performance monitoring
   // --------------------------------------------------------------------------------

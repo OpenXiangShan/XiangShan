@@ -313,9 +313,8 @@ class RasStack(implicit p: Parameters) extends RasModule
   private val specCommitRetAddr = commitStack(commitStackIdx(io.specRead.req.ssp)).retAddr
   private val isInQueue         = tosrInRange(io.specRead.req.tosr, tosw, io.specRead.req.tosrInSpec)
   private val specReadRetAddr   = Mux(isInQueue, specQueueRetAddr, specCommitRetAddr)
-  io.spec.popAddr := timingTop.retAddr
-  // One register per output port, duplicated on purpose for timing / placement.
-  io.specRead.retAddr.foreach(_ := RegNext(specReadRetAddr, init = 0.U.asTypeOf(specReadRetAddr)))
+  io.spec.popAddr     := timingTop.retAddr
+  io.specRead.retAddr := RegNext(specReadRetAddr, init = 0.U.asTypeOf(specReadRetAddr))
 
   io.meta.tosw       := tosw
   io.meta.tosr       := tosr

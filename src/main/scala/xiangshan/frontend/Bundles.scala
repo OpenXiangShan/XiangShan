@@ -60,8 +60,6 @@ class BpuToFtqIO(implicit p: Parameters) extends FrontendBundle {
   // perfMeta uses the same valid signal as meta
   val perfMeta: BpuPerfMeta   = Output(new BpuPerfMeta)
   val topdown:  TopdownBundle = Output(new TopdownBundle())
-  // return address read out of the RAS for the FTQ-stored spec read request
-  val specRead: GuardedPc = Output(GuardedPc())
 }
 
 class FtqToBpuIO(implicit p: Parameters) extends FrontendBundle {
