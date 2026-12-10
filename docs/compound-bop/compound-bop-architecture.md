@@ -1,86 +1,140 @@
-# Compound BOP 的共享训练与互补偏移选择
+# Compound BOP
 
-**评审建议**　香山 L2 采用非 FIFO 的双测试 Compound BOP。每次训练最多测试两个 offset，每个 Student 槽有 2048 个覆盖位。主路覆盖率门限取 33%，补充路独有覆盖率门限取 3%，打开 secondChance，域发出门限取 14。完整 RTL SPEC CPU2006 0.3c 相对原始双 BOP，总分由 **23.957358 变为 23.952021 分/GHz（−0.022%）**，归一化 BOP 出口请求减少 **6.126%**。按本文列明的表、队列与控制状态计算，每个预取器节省 **2.5435 KiB（45.29%）**。物理面积和时序尚待综合。[来源与口径](source-audit.md)
+**摘要**：当前探索了一套 Compound BOP 机制用来代替香山现有的 PBOP + VBOP。Compound BOP 每次训练最多测试两个 offset，每个 Student 槽有 2048 个 FilterTable Set。主路覆盖率门限取 33%，补充路独有覆盖率门限取 3%，打开 secondChance 机制，issue gate 取 14。完整 RTL SPEC CPU2006 0.3c 相对原始双 BOP，总分由 **23.957358 变为 23.952021 分/GHz（−0.022%）**，BOP 预取请求减少 **6.126%**。按本文列明的表、队列与控制状态计算，相比 PBOP + VBOP 节省 **2.5435 KiB（45.29%）**。
 
 ## 背景
 
-L2 收到训练地址 X 后，Best Offset Prefetcher（BOP）尝试预取 X 加上某个偏移的缓存行。如果访问序列经常从一行走到另一行，提前发请求能缩短后面需求访问的等待时间。原始双 BOP 已把偏移按大小分给两套 Teacher–Student 学习器。PBOP 在物理地址空间寻找页内短偏移，VBOP 在虚拟地址空间寻找更远、可跨页的偏移。Teacher 轮询所有候选，Student 保存少数历次好候选，通过预测地址与后续需求的匹配情况重新选择。[原始 RTL](source-audit.md#rtl)
+L2 收到训练地址 X 后，Best Offset Prefetcher（BOP）尝试预取 X 加上某个偏移（offset）的缓存行。原始双 BOP 已把偏移按大小分给两套 Teacher–Student 学习器。PBOP 在物理地址空间寻找页内短偏移，VBOP 在虚拟地址空间寻找更远、可跨页的偏移。Teacher 轮询所有候选，Student 保存少数历次好候选，通过预测地址与后续需求的匹配情况重新选择。
 
-两套学习器各自保留最近请求表（RR）、延迟队列、覆盖位图和训练入口，各自决定是否发请求。两种偏移即使数值不同，也可能覆盖同一段需求流。独立的 Student 能估计自己的覆盖，却看不到对方已经覆盖了哪些需求。将两者接到同一个 L2 出口，既要承担重复的存储，又可能付出多一次仲裁、翻译或下级请求的代价。融合的目标是保留短偏移和长偏移各自能解决的问题，只在第二条路有独立贡献时给它发出机会。[训练回放与双路出口数据](source-audit.md#trace)
+两套学习器各自保留最近请求表（RR）、延迟队列、覆盖位图和训练入口，各自决定是否发请求。两种偏移即使数值不同，也可能覆盖同一段需求流。独立的 PBOP Student 能估计自己的覆盖，却看不到对方（VBOP）已经覆盖了哪些需求。将两者接到同一个 L2 出口，既要承担重复的存储，又可能付出多一次仲裁、翻译或下级请求的代价。
+
+融合的目标复用已有的组件，降低整体面积开销，同时保留短偏移和长偏移各自解决问题的能力，保证预取的覆盖率。
 
 ## 动机与差异化训练
 
-GEM5 记录的十个敏感切片中，两路并不总是学到可相互替代的 offset。以 `bwaves_13153` 为例，原始双 BOP 主要配合使用 +32 和 +2。早期简单合并的 degree-2 方案在测量段一次也没发出这两个 offset，转而选择 +8、+10、+5 等中间距离。单纯保留两个发射位置无法保证保留两种学习目标。[GEM5 trace 分析](source-audit.md#trace)
+最简单的思路为：将 PBOP 的 offsetList 合并到 VBOP 中，利用 VBOP 的 student 评估多个 offset 覆盖率的特性，加入 degree 参数，即发送预取时选取覆盖率最高的 n 个 offset。想要利用 VBOP 简单替代 PBOP + VBOP，最直接能想到的思路就是使用 degree-2，以期待这两个 offset 能够带来和原始 PBOP + VBOP 一样的覆盖率。
 
-在同一组 trace 的异步 V2/P2 候选池消融中，只将 P 的预测写入也推迟 300 拍，离开本地缓冲的预取目标对后续需求的地址覆盖率就从 **75.66% 降至 72.58%**（按切片权重），按需求数加权则从 **59.36% 降至 57.83%**。这些是固定输入回放上的目标匹配率。早期回放使用自己的缓冲和时序模型，IPC 要由闭环仿真单独测量。[消融数据](source-audit.md#trace)
+但 degree-2 方案相比原始的双 BOP 覆盖率下降非常严重。以 `bwaves_13153` 为例，原始双 BOP 主要配合使用 +32（V） 和 +2（P）。早期简单合并的 degree-2 方案一次也没发出这两个 offset，转而选择 +8、+10、+5 等中间距离。主要是由以下描述的 offset 重叠与 PV 两个 list 差异化的问题导致的。
 
-- **PBOP 优先覆盖页内机会。** 相邻需求间隔可能很短，即使预取没赶在需求前填入 L2，也可能已经开始取数，让需求合并到在途请求。P Student 在当前训练地址被接受后就生成预测写入，使这类短距离机会也能得分。这里的“立即”仍经过写流水。
-- **VBOP 同时追求及时性与覆盖。** 大偏移可更早发起请求，也可能走错方向。V Student 等基地址经过 DelayQueue 后才把预测目标计入覆盖表。后来的需求若仍能命中，说明这个候选在训练中留出了提前量。300 拍约束的是学习样本，最终的发射仍使用当次需求地址。
+如果两个偏移预测的需求高度重合，例如顺序访问模式下 VBOP 发 128，PBOP 发 16，可以考虑只让 VBOP 发送。反之如果重合度不高，可以考虑让 PBOP 和 VBOP 一起发送来获得更高的覆盖率。GEM5 记录的十个敏感切片中，PBOP 与 VBOP 经常能够学到各自不相互覆盖的 offset 模式，**指示我们需要考虑 offset 选取时不能只看单一 offset 自身的覆盖率，也应该结合考虑多个 offset 之间不重叠的覆盖率。**
 
-如果两个偏移预测的需求高度重合，立即写入的 P 可能看起来更强，而 V 的更早到达在单纯的地址覆盖计数中体现不出来。secondChance 针对这种情况重新考虑 V。[策略与实验](source-audit.md#rtl)
+简单地将 PBOP offset 和 VBOP offset 合并为一个整体，并复用所有原有 VBOP 的逻辑，会导致所有短 offset（PBOP 的 offsetList）也经过 300 拍的 delayQueue 才更新 student FilterTable（在原始 PBOP 中并没有这样的要求），使得预取覆盖率就从 **75.66% 降至 72.58%**（按切片权重）。这说明 PBOP 的短 offset 和 VBOP 的长 offset 具备不同的特性，应该差异化对待：
+
+- **PBOP 优先覆盖页内机会。** 相邻 demand 间隔可能很短，即使预取没赶在 demand 前填入 L2，也可能已经开始取数据，即使是 late prefetch，也确实降低了一部分 demand 访存延迟。PBOP 的短 offsetList 可以寻找这样的机会，追求页内覆盖率最大化。
+- **VBOP 同时追求及时性与覆盖。** 大偏移可更早发起请求，也可能走错方向。V Student 等基地址经过 300 cycle DelayQueue 后才把预测目标计入覆盖表。后来的 demand 若仍能命中，说明这个候选在训练中的及时性不错。VBOP 的大 offsetList 让它有能力追求更高的及时性，且有不错的覆盖率
+
+PBOP 和 VBOP 虽然主体思路和训练逻辑是一致的，仍然有一些细节上的区别，例如 PBOP 的 student 不接入 300 cycle delayQueue 的延迟、PBOP 与 VBOP 的 badScore 也不相同，所以后续的设计中，虽然整体融合为一个 BOP，但针对 PBOP 和 VBOP 的两个 offsetList，具体的操作仍然需要有细微的区分，不能直接简单地消除这个差异。
 
 ## 方案
 
-### 训练和发射的数据流
+### 整体架构
 
 ![Compound BOP 架构图](images/compound-bop-architecture.svg)
 
-图中实线表示随训练请求推进的操作，虚线表示 phase 结束时的选择和状态更新。左侧 Teacher 共享候选扫描、RR Table 和 DelayQueue。右侧 Student 保留 V/P 独立候选槽，P 直接记录短偏移预测，V 等待 DelayQueue 后再记录预测。覆盖率、方向相关的额外覆盖率和 secondChance 共同决定 primary 与可选 extra，最后经过域置信门控、双域请求缓冲和地址翻译发出预取。
+Compound BOP 将原来两套 BOP 中功能相同的部分合并，包括训练入口、Teacher、RR Table 和 DelayQueue。PBOP 与 VBOP 的 offsetList 都由同一个 Teacher 扫描，使用同一个 RR Table 计算 score。Student 也共用一套 FilterTable 访问逻辑，但每个候选 offset 仍然保存自己的预测记录。
 
-Compound 使用同一次已提交的训练地址学习两域，offset 单位为 64 B 缓存行。V/P 指偏移集合、候选池及预测写入时刻，primary/extra 则是本期选择的角色。两域在最终实现中都用 VA 学习、计算目标。P 域保留对页内短偏移的偏好，`crossPage=true` 允许两域处理跨页目标。入口同时取得训练 PA，供同页快捷路径使用。[RTL 顶层与参数](source-audit.md#rtl)
+合并后仍然保留 P 和 V 两组 offset。P 组对应原 PBOP 的短 offset，V 组对应原 VBOP 的长 offset。两组 offset 的主要区别体现在 Student 训练时机上。P 组在收到当前训练地址后立即记录预测地址，V 组则在训练地址经过 300 cycle DelayQueue 后再记录预测地址。DelayQueue 中成熟的地址同时用于更新 RR Table。这样可以保留 PBOP 对 late prefetch 的覆盖能力，同时要求 VBOP 选出的长 offset 具备一定的及时性。P 和 V 都使用 VA 训练，也都允许产生跨页预取。
 
-### Teacher 怎样提名，Student 怎样验证
+每个 phase 结束时，Student 根据每个 offset 的覆盖率选出 primary，并在另一组 offset 中判断是否需要选出 extra。
 
-1. **同一个训练样本送到两级学习器。** 四项训练队列的队头须同时被 Teacher 和 Student 接受才算一次提交。每次提交向 DQ 另存一份基地址。DQ 满时只丢这份延迟记录，训练端口、Student 即时查询和发射仍可继续。入口队列本身也可能满，此时外层 tap 单独记丢样本。[训练与 DQ](source-audit.md#rtl)
-2. **一轮扫描两个域。** Teacher 对地址 X 的每个候选 O 查 RR 中是否出现过 X−O，命中则该候选加一，分数饱和于 24。V 有 72 项，P 有 37 项。合并后保留 V 的六项前缀，其余带域标识按数值排序。每个训练最多测两个连续候选。四个单端口 bank 按 RR 索引低位分流，第二个候选若与第一个冲突，本次只测第一个，未测项留给下一次训练。一个测试批次不会跨 round，同 bank 读优先于到期的 RR 写。[Teacher 与 RR](source-audit.md#rtl)
-3. **一个 phase 出三个结果。** 扫完 109 项为一个 round，尾部等待在途 RR 返回，并把最后的命中计入。全局最高分达到 24，或已完成 33 轮，才在轮尾结算 phase。每域最高分须严格大于本域 badScore（V 为 2，P 为 0）才可提名，同分取合并次序在前者。全局最高分严格大于 2 才可作 fallback，全局同分保留先达到该分数者。phase 结束清分数、保留 RR 历史。[Teacher](source-audit.md#rtl)
-4. **Student 给全部在池候选同时记账。** 已接受的每条需求使样本数 N 加一。每个有效槽在独立位图平面中标出自己预测的目标，查询同一需求得到各槽命中掩码。用 C(i) 统计槽 i 匹配的需求数，用 M(j|i) 统计“j 命中而 i 没命中”的次数。每对 V/P 槽各有两个方向的 M。C 衡量独立覆盖，M 衡量在保留主路后能多覆盖多少需求。比率均以 N 为分母。一条需求可让多个 C 同时加一。[Student 与 FilterTable](source-audit.md#rtl)
-5. **覆盖位共享访问流程，分槽保存。** P 槽用本次需求基址生成 X+O，V 槽用 DQ 成熟的基址生成预测。DQ 先用一个读指针将基址写 RR，再由另一个读指针供 Student 消费并释放，允许对不同项同时推进。若没有有效 V 槽，第二个消费者可跳过预测。FilterTable 用 `pairs_low9` 将目标 VA 映射到每槽 2048 个单 bit 位置，每行 64 bit。一个需求读出所有槽，每槽的单端口优先完成已发起的预测写，再服务新查询。phase 收尾排空已接受的读写并清行 valid，首次写旧行时覆盖整行，后续按位写。尚在 DQ 的基址跨 phase 保留，按消费时的候选池更新。[FilterTable 与 DQ](source-audit.md#rtl)
+由于 V 组在 Student 中接入的是 DelayQueue 的训练，因此有 300 cycle Student 中的 FilterTable 是看不到 V 的训练更新，导致最终评估出来的 V 组的覆盖率基本都会比 P 组低，直接按照最高覆盖率确定 primary 会对 V 组产生不公平的情况。于是加入了 secondChance 机制，用于处理 P offset 覆盖率较高，但 V offset 可能具有更好及时性的情况。最终选出的一个或两个 offset 经过各自的 issue gate 后生成预取请求。
 
-### 如何选择 primary、extra 和 secondChance
+### Teacher 训练
 
-结算先用旧池的 C 排序。取有效槽中 C 最大者作为 primary，平局依次看较高的 Student confidence、较小的 |offset|、较小的有符号 offset。只有 N>0 且 `100×C ≥ 33×N` 才接管，否则使用有效的 Teacher 全局 fallback，只选一条，fallback 也无效则这次决策没有可发 offset。[Student 选择逻辑](source-audit.md#rtl)
+Teacher 将 P 和 V 的 offsetList 合并成一张候选表，并为每个 offset 保留所属的 P/V 标记。对于训练地址 X，Teacher 查询 RR Table 中是否出现过 X-O。如果查询命中，offset O 的 score 加一。
 
-通常在另一域选择 M(extra|primary) 最大的有效槽，M 相同时才用上面的 C 排序规则。只有 `100×M ≥ 3×N` 才附加该槽。如果 primary 已覆盖大量需求，某个自身覆盖较低的候选也可能是最好的补充。[边际排序](source-audit.md#rtl)
+当前共有 72 个 V offset 和 37 个 P offset。RR Table 分成 4 个 bank，每个训练请求最多测试 `maxTestNum=2` 个 offset。如果两个 offset 访问同一个 bank，本次只测试第一个，第二个留到后续训练请求继续测试。这样不需要增加 RR Table 的读端口，也能够在没有 bank 冲突时提高 Teacher 的扫描速度。
 
-**secondChance 的判断对象是 V 域按自身覆盖排序的 Vbest。** 当原 primary 是已过门限的 P，Vbest 自身覆盖达到 33%，但它作为 P 的 extra 时独有覆盖低于 3%，就把 **Vbest 翻为 primary，原 P primary 固定作 extra 候选**。这时改查反方向 M(P原|Vbest)，达到 3% 才双发，否则只选 V。即便另一 V 槽能够通过常规 extra 门限，Vbest 自己被门控也可触发翻转。翻转后不会再去 P 池另找一条 extra。[实现与逐片观察](source-audit.md#rtl)
+所有 offset 扫描一次称为一个 round。一个 phase 最多进行 33 个 round，如果最高 score 提前达到 24，也可以在当前 round 结束后提前结束 phase。phase 结束时，Teacher 分别检查 P 组和 V 组中 score 最高的 offset。P 组最高 score 大于 0、V 组最高 score 大于 2 时，才将对应 offset 送入 Student 候选池。Teacher 同时保留全局最高 score 的 offset。Student 没有选出有效 primary 时，只有全局最高 score 大于 2，才使用这个 offset 作为备选方案，否则本次训练没有可选的预取 offset。
 
-用一个便于手算的例子说明。若 N=100，P 命中 57 次，Vbest 命中 55 次，其中 54 次重合，P 原本胜出。V 作为 extra 只能补 1 次，但自身已过 33%。翻转以后 P 能补 3 次，刚好通过门限，所以选 V primary 与 P extra。如果 P 只命中 56 次，保持 54 次重合，P 只能补 2 次，最后只选 V。这是说明判定条件的构造例，并非实测命中数。
+### Student 训练
 
-### phase 交接与实际发射
+Student 中保留 2 个 V 候选槽和 6 个 P 候选槽。Teacher 每个 phase 选出的 P/V offset 会更新到对应的候选槽中。P 和 V 分开保存候选，是为了避免数量更多的短 offset 将长 offset 全部替换掉。
 
-结算还要决定下期保留哪些候选。每域单独选 best、worst，`confAlpha=0` 时分别赋 +1、−1，其余赋 0，若本域只有一个有效槽，worst 更新优先。保存上期覆盖，然后把 Teacher 的合格域 winner 注入对应分区。已有相同偏移就保留，优先填空位，满时依次淘汰 confidence 更低、上期覆盖更低、|offset| 更大、同绝对值下有符号 offset 更小的槽。新提名从下个学习窗口开始积累覆盖。旧池选路、更新池、清 N/C/M 是同一 phase 边界的不同工作。[Student 更新](source-audit.md#rtl)
+每个候选槽都有一份 2048 项的 FilterTable。对于候选 offset i，Student 将预测地址写入对应的 FilterTable，后续 demand 命中该位置时，认为 offset i 覆盖了这次 demand。P 候选使用当前训练地址生成预测地址，V 候选使用经过 DelayQueue 的训练地址生成预测地址。
 
-域级发出门控另用两个 4 bit 计数器。一个 phase 中 Teacher 的域 winner 合格，该域计数减 1，最低为 0，不合格则加 2，最高为 15。仅当计数 **小于 14** 才允许该域对应角色发出，同时须通过外部域使能、Compound 使能与反馈 degree。Student 的槽 confidence 控制排序和替换，域计数控制发射，可独立挡住其中一路。普通训练使用提交时的选择，若最后一条训练恰好结束 phase，它使用新选出的 offset，保留该条训练提交时锁存的域 gate 和 enable。[发出时序](source-audit.md#rtl)
+Student 统计两类信息。
 
-地址越界时丢弃。同页目标直接用训练 PA 页号拼接目标页内偏移，跨页走 TLB/PMP，首次 miss 延迟重试，重试仍 miss 或出现权限、MMIO 等异常时丢弃。用“目标虚拟行、训练物理页号、needT、source”作为键查两个域的缓冲和在途分配，同拍同键优先保留 primary。两域请求池各 8 项，满则丢本域新候选。有资格的两域在 TLB 和预取出口分别按 V:P=3:1 仲裁，一边空闲时另一边使用该机会。下游反压时锁住 grant 和条目，选择两条 offset 只代表产生两个候选，计入流量须在 BOP 出口真正握手。[请求缓冲与外层接线](source-audit.md#rtl)
+- `C(i)` 表示 offset i 覆盖的 demand 数量。
+- `M(j|i)` 表示 offset i 没有覆盖，但 offset j 能够覆盖的 demand 数量。
 
-### 最终参数
+`C(i)` 用于选择 primary。`M(j|i)` 用于判断已经选择 i 以后，再发送 j 能够增加多少覆盖率。两个统计都使用当前 phase 的训练请求数量 N 作为分母。
 
-| 位置 | 最终值 | 作用 |
+FilterTable 使用 hash 后的地址索引，两个不同地址可能落到同一个位置。因此 Student 有时会把没有预测到的 demand 也统计为命中。当前每个候选使用 2048 项 FilterTable，primary 阈值设置为 33%，用来过滤覆盖率较低以及主要由 hash 冲突产生的候选。
+
+### Primary 和 extra 的选择
+
+phase 结束时，Student 先比较所有有效候选的 `C(i)`，选取覆盖率最高的 offset i。只有 `C(i)/N >= 33%` 时，offset i 才可以成为 primary。如果所有候选都没有达到 33%，则检查 Teacher 的备选 offset，其 score 大于 2 时选择这个 offset，否则本次不选择 offset。
+
+primary 选出后，extra 只从另一组 offset 中选择。
+
+- primary 属于 P 组时，在 V 组中选择 `M(j|i)` 最大的 offset。
+- primary 属于 V 组时，在 P 组中选择 `M(j|i)` 最大的 offset。
+
+只有 `M(j|i)/N >= 3%` 时，offset j 才会被选为 extra。这个判断关注的是 extra 能够增加的覆盖率，而不是 extra 自身的覆盖率。两个 offset 即使各自覆盖率都很高，如果它们覆盖的是同一批 demand，也只会选出 primary。选中的 primary 和 extra 还要分别通过 P/V issue gate，之后才会生成预取请求。
+
+### secondChance
+
+只按照覆盖率选择 primary 时，P offset 更容易胜出。P 组不经过 DelayQueue，能够统计到更多距离较近的 demand。V offset 即使能够更早发出预取，也可能因为和 P offset 覆盖的 demand 高度重合，作为 extra 时无法达到 3% 的额外覆盖率。
+
+secondChance 用来重新判断这种情况。当 primary 属于 P 组时，先找到 V 组中自身覆盖率最高的 Vbest。Vbest 满足以下两个条件时，将 Vbest 改为 primary。这里检查的是 Vbest 自身作为 P 组的 extra 时的覆盖情况。
+
+- `C(Vbest)/N >= 33%`
+- `M(Vbest|P)/N < 3%`
+
+第二个条件主要是说，P 的 primary offset 能够大量覆盖 V 的 extra Vbest offset，此时若无 secondChance，V 的 Vbest offset 会被过滤掉，可以联想流式访存场景，V 总是会被过滤掉，最终退化为 P 一直在发。但是我们仍然需要 V 的及时性，所以这里即给了 Vbest offset 一个“第二次”机会，只要它自身的覆盖率高于 33%，即可获得 secondChance 成为 primary。这里的设计给 V 的 secondChance 条件比较宽松，更好的做法应该是根据 V 的实际及时性预取表现来判断到底要不要给 secondChance，但本方案还没有考虑这种复杂性。
+
+翻转后，原来的 P primary 成为 extra，再使用反方向的 `M(P|Vbest)` 判断 P 是否还能额外覆盖 3% 的 demand。如果达到 3%，同时发送 V 和 P，否则只发送 V。
+
+例如一个 phase 有 100 次 demand。P 覆盖 57 次，Vbest 覆盖 55 次，其中 54 次重合。如果选择 P 作为 primary，V 只能增加 1 次覆盖，因此无法作为 extra。如果选择 V 作为 primary，P 还能增加 3 次覆盖，此时发送 V 和 P。若 P 只能增加 2 次覆盖，则最终只发送 V。
+
+### Offset 更新与预取发送
+
+每个 phase 结束时，Teacher 产生新的 P/V 候选，Student 使用刚结束 phase 的覆盖率更新候选槽。相同 offset 已经在候选池中时继续保留，新 offset 优先进入空槽。没有空槽时，先替换 confidence 最低的候选。confidence 相同时，再比较上一 phase 的覆盖率。下一 phase 使用更新后的候选重新统计覆盖率。
+
+P 和 V 各有一个 issue gate，用来避免某一组 Teacher 长期无法找到有效 offset 时仍持续发送预取。issue gate 的取值范围为 0 到 15。Teacher 在一个 phase 找到有效 offset 时，计数减 1，否则加 2。只有计数小于 14 时，该组 offset 才允许发送。
+
+通过 primary、extra、secondChance 和 issue gate 后，P/V 分别进入 8 项请求 buffer。目标地址未跨页时直接使用当前物理页号，跨页时通过 TLB 和 PMP 检查。两个 offset 产生相同目标时只保留 primary。BOP 流量统计使用最终从请求 buffer 发出并被 L2 接受的预取请求数量。
+
+### 主要参数
+
+| 模块 | 参数 | 当前设置 |
 |---|---|---|
-| 训练地址、offset | 虚拟地址 50 位、物理地址 48 位、缓存行 64 B，带符号 offset 9 位 | P 包含 1、2、3、4、5、6、8、9、10、12、15、16、18、20、24、25、27、30 的正负值及 −32，V 为源码给定的 72 个长偏移，范围 −256 到 +250，含 +32。完整列表见来源 |
-| Teacher 搜索 | bankNum=4、maxTestNum=2、测试无 FIFO | 单表 256 项、12 位 tag 加 valid，各 bank 64 项 |
-| Teacher phase | roundMax=33、scoreMax=24、scoreBits=5、roundBits=6、countBits=12 | V/P badScore=2/0，fallbackBadScore=2 |
-| Student 候选与时序 | V/P 槽位 2/6，useDelayOut=true/false | DQ 16 项，dQLatency=300，训练队列 4 项 |
-| 覆盖表 | 每槽 2048 bit，32 行 × 64 bit，8 个槽，pairs_low9，studentHashAddrBits=50 | 保留行地址低 9 位，高位通过异或折叠，仅用于估计覆盖 |
-| 选择与门控 | primary=33%、extra=3%、secondChance=true、confAlpha=0 | issueConfThreshold=14、上限 15、合格 −1、不合格 +2 |
-| 请求与翻译 | crossPage=true、tlbReplayCnt=10、reqBufferEntries=8/8 | TLB 和 issue 的域权重均为 3:1，recentFilterEntries=128，enableRecentFilter=false，未实例化近期历史表 |
-| 外层接口 | hasPrefetchBit=true、hasPrefetchSrc=true、inflightEntries=16 | 沿用现有 L2 BOP 来源标记和预取反馈接口 |
+| offset | 缓存行大小、offset 位宽 | 64 B、9 bit 有符号数 |
+| P offsetList | 页内短 offset | 37 项，包含 ±1、±2、±3、±4、±5、±6、±8、±9、±10、±12、±15、±16、±18、±20、±24、±25、±27、±30 和 −32 |
+| V offsetList | 长 offset | 72 项，范围 −256 到 +250，包含 +32 |
+| Teacher | RR Table、bank、每次测试数 | 256 项、4 bank、`maxTestNum=2` |
+| Teacher phase | round、score | `roundMax=33`、`scoreMax=24` |
+| Student 候选 | V/P 候选槽 | V 2 项、P 6 项 |
+| DelayQueue | 深度、延迟 | 16 项、300 cycle，用于更新 RR Table 和 V Student 训练 |
+| FilterTable | 每个候选的表项 | 2048 项 |
+| 选择阈值 | primary、extra | 33%、3% |
+| secondChance | 是否打开 | 打开 |
+| issue gate | 发出阈值 | 14 |
+| 请求 buffer | V/P 深度 | 各 8 项 |
 
-参数和各派生位宽来自 33% CI 对应 XSCache 提交及展开日志。[配置记录](source-audit.md#rtl)
+## GEM5 实验
 
-## GEM5 结果与设计空间探索
+### 完整 SPEC CPU2006 结果
 
-### 完整 SPEC 的早期算法评估
+早期先在 GEM5 上验证 Compound BOP 是否能够代替 PBOP + VBOP。原始双 BOP 的 SPEC CPU2006 分数为 22.930199。初始 Compound BOP 的分数为 22.948302，相对提升 0.0789%，BOP 预取请求减少 5.40%。这说明合并结构本身不会必然造成性能下降，但 offset 的训练和选择参数仍然需要继续调整。
 
-在 `kmhv3.py`、gcc16、0.3c 的完整 SPEC CPU2006 上，原始双 BOP 为 **22.930199 分/GHz**。早期默认 Compound 为 **22.948302（+0.0789%）**，该次 GEM5 报告的 BOP issued 减少 **5.40%**。用 16 个敏感切片搜索学习参数，再将候选送回完整 0.3c，单测试 `trial_0168` 为 **22.952753**，双测试 `trial_0149` 为 **22.971454（较原始双 BOP +0.1799%）**。两个候选的 round、score 和 Student 参数也有变化。这轮结果支持将双测试的整组参数用于 RTL。双测试候选的同口径 issued 未在这四份 CI score 文件中给出。[四份 CI 分数、历史流量与实验设置](source-audit.md#gem5)
+在 16 个敏感切片上进行参数搜索后，选出两组配置回到完整 0.3c 测试。`trial_0168` 使用单测试配置，分数为 22.952753。`trial_0149` 使用双测试配置，分数为 22.971454，相对原始双 BOP 提升 0.1799%。两组配置除了每次测试的 offset 数量，还同时调整了 round、score 和 Student 参数，因此这组结果比较的是两套完整配置。RTL 最终采用表现更好的 `trial_0149` 参数，其中 `maxTestNum=2`。
 
-### 为什么一起调 Teacher 宽度、FilterTable 与门限
+| 配置 | SPEC2006/GHz | 相对原始双 BOP |
+|---|---:|---:|
+| 原始双 BOP | 22.930199 | 基准 |
+| 初始 Compound BOP | 22.948302 | +0.0789% |
+| `trial_0168`，单测试配置 | 22.952753 | +0.0984% |
+| `trial_0149`，双测试配置 | 22.971454 | +0.1799% |
 
-闭环 GEM5 六个敏感切片，各预热 50 万、测量 500 万指令。此表基准是**同轮 Compound 的 2 tests / 每槽 2048 bit / primary 33%**。性能是六片 IPC 比值几何平均，流量是六片送入 L2 的 HWP_BOP 请求数之和。[实验与原始统计](source-audit.md#dse)
+### FilterTable 和 phase 长度探索
 
-| maxTestNum | 每槽覆盖位 | primary | IPC 变化 | BOP 请求变化 |
+`maxTestNum` 会改变完成一个 round 所需要的训练请求数量。每次测试更多 offset 时，Teacher 更快结束 round 和 phase，Student 用来统计覆盖率的训练请求也会减少。FilterTable 中写入的地址数量和 hash 冲突率会随之变化，因此同一个 primary 阈值在不同 phase 长度下并不完全等价。
+
+在 6 个敏感切片上，以 `maxTestNum=2`、每个候选 2048 项 FilterTable、primary 33% 为基准，得到以下结果。
+
+| maxTestNum | FilterTable 项数 | primary 阈值 | IPC 变化 | BOP 请求变化 |
 |---:|---:|---:|---:|---:|
 | 2 | 2048 | 33% | 基准 | 基准 |
 | 2 | 1024 | 33% | +0.043% | −0.34% |
@@ -90,69 +144,56 @@ Compound 使用同一次已提交的训练地址学习两域，offset 单位为 
 | 4 | 1024 | 33% | +0.360% | −12.99% |
 | 4 | 1024 | 25% | −0.080% | −3.43% |
 
-更快扫描会提前结束 phase，位图更疏，每个候选积累真实覆盖的时间也更短。固定地址、时间和 offset 的回放中，`bwaves_13153` 的假阳性覆盖率在每槽 2048 bit 下随清表周期从 1815 缩到 924 个样本由 **13.42% 降到 8.64%**，维持短周期并将容量减半又升至 **17.72%**。因此“估计覆盖超过 33%”会随表大小和采样窗口改变含义。闭环的 `zeusmp_66319` 在 4 tests / 2048 bit 下，门限从 33% 降到 20%，其 IPC 对上述基准的回退从 **−3.533% 缩至 −0.426%**。其他切片却会为更频繁的双发付出带宽。[影子表、固定流和闭环数据](source-audit.md#dse)
+这些短切片结果没有显示一个对所有配置都适用的 primary 阈值。增加 `maxTestNum` 后，保持 33% 会显著减少预取请求。降低阈值可以恢复一部分请求，但不同切片对流量和性能的反应不一致。FilterTable 减半也会改变 hash 冲突率，不能只根据表面积选择阈值。
 
-另一次 50 万预热、100 万测量的六片 GEM5 实验中，只将 primary 从 2% 调为 33% 没有改变 IPC 或发出量，在 33% 上开启当时的 secondChance 试验，IPC 几何平均 **−0.423%**，送入 L2 的 BOP 请求 **+8.36%**。该原型的触发由日志推断，最终 RTL 采用 Vbest 自身边际覆盖判断。短窗口反映长偏移恢复和额外竞争的代价。[短窗口实验](source-audit.md#dse)
+phase 长度决定何时重新训练和更换 offset。较短的 phase 能更快跟随 pattern 变化，但也会减少 Student 评估每个候选的样本数量。
 
-### 静态 trace 能回答哪些 phase 问题
+## RTL 实验
 
-连续历史 oracle 在固定地址流上重新选 offset，能度量相同访问序列下错过了多少预测机会。10 个长 trace 等权平均，在每次 1、2、4 个测试时，固定 phase 分别为 3597、1815、924 个训练样本。窗口内单 offset oracle 覆盖分别为 **75.878%、76.054%、76.274%**，实际 Student primary 与 extra 的理想地址联合覆盖却为 **80.773%、79.988%、78.470%**。联合覆盖可高于单 offset oracle，因为它包含两路预测及先前 phase 已经产生的目标。短 phase 提供更频繁的理论选优机会，同时减少 Teacher 发现、Student 验证和保留好候选的时间。[连续历史模型与结果](source-audit.md#dse)
+RTL 实验代码位于 [XSCache `codex/compound-bop-delivery` 分支](https://github.com/OpenXiangShan/XSCache/tree/codex/compound-bop-delivery)。
 
-这组静态实验设 primary/extra 门限均为 0，关闭 scoreMax 提前结束，用功能模型保留一批完整 test，评价地址历史跨 phase 连续。模型抽象了缓存容量、请求到达时刻和真实 RR bank 反压，所列百分数只衡量地址覆盖。真实非 FIFO RTL 可能因 bank 冲突每次只测一个 offset，也可因为达到 scoreMax 而提前结束 phase。[静态模型假设](source-audit.md#dse)
+完整 RTL 实验使用 SPEC CPU2006 gcc16 0.3c，共包含 55 个输入和 145 个切片。性能按照各切片权重计算。BOP 流量同样先在每个输入内部按切片权重归一化，再将所有输入的结果相加。统计对象是 BOP 出口实际被 L2 接受的预取请求。
 
-## RTL 完整 0.3c 结果
-
-比较范围为同一 SPEC CPU2006 gcc16 0.3c 切片清单，55 个输入、145 个切片。每片预热 2000 万条指令后测量约 2000 万条。性能用各输入的切片加权 CPI 估算项目运行时间，再对项目分数取几何平均。流量只数 BOP 出口实际接受的请求，双 BOP 取 V/P 两路 `bop_req` 之和，Compound 取 `compound_prefetch_fire`，其值等于 V/P × primary/extra 四类实发之和。[汇总脚本和数据](source-audit.md#results)
-
-**流量归一化**　对输入 i，设切片 s 的权重为 wᵢₛ，实发计数为 qᵢₛ，实际采样覆盖率为 cᵢ = Σₛwᵢₛ。先求每个输入归一到 1.0c 的请求量 Qᵢ = Σₛ(wᵢₛ qᵢₛ) / cᵢ，再求 **Q = Σᵢ₌₁⁵⁵ Qᵢ**。表中百分比是 Q 与双 BOP 对应 Q 的比值变化。每个输入各用自己的覆盖率，表中小数来自加权运算。[逐输入计算](source-audit.md#results)
-
-| 方案 | SPEC2006/GHz | 性能相对双 BOP | 归一化 BOP 出口请求 | 流量相对双 BOP |
+| 方案 | SPEC2006/GHz | 性能相对双 BOP | BOP 预取请求 | 流量相对双 BOP |
 |---|---:|---:|---:|---:|
 | 原始双 BOP | 23.957358 | 基准 | 15,858,681.7 | 基准 |
-| 旧 Compound，extra 0% | 23.958088 | +0.003% | 15,711,997.7 | −0.925% |
-| 旧 Compound，extra 3% | 23.854882 | −0.428% | 12,055,306.7 | −23.983% |
-| **非 FIFO，primary 33%** | **23.952021** | **−0.022%** | **14,887,247.6** | **−6.126%** |
-| 非 FIFO，primary 38% | 23.904555 | −0.220% | 14,250,421.6 | −10.141% |
-| 非 FIFO，primary 43% | 23.905435 | −0.217% | 13,632,905.6 | −14.035% |
+| Compond 非 FIFO，primary 3% extra 0% | 23.958088 | +0.003% | 15,711,997.7 | −0.925% |
+| Compond 非 FIFO，primary 3% extra 3% | 23.854882 | −0.428% | 12,055,306.7 | −23.983% |
+| **Compond 非 FIFO，primary 33% extra 3%** | **23.952021** | **−0.022%** | **14,887,247.6** | **−6.126%** |
+| Compond 非 FIFO，primary 38% extra 3% | 23.904555 | −0.220% | 14,250,421.6 | −10.141% |
+| Compond 非 FIFO，primary 43% extra 3% | 23.905435 | −0.217% | 13,632,905.6 | −14.035% |
 | Teacher test FIFO，primary 33% | 23.913079 | −0.185% | 14,687,353.5 | −7.386% |
-| Teacher test FIFO，primary 33%，每槽 1024 bit | 23.847686 | −0.458% | 15,433,789.1 | −2.679% |
+| Teacher test FIFO，primary 33%，FilterTable 1024 项 | 23.847686 | −0.458% | 15,433,789.1 | −2.679% |
 
-旧版两行调整 **extra** 门限，后五行采用 secondChance、extra=3%，按列出的 **primary** 门限比较。原始双 BOP 与旧版使用固定 seed 1322，新版 33% CI 使用逐片 seed，尚缺同配置重复测量的误差区间。[配对改动及 seed](source-audit.md#results)
+本次 0.3c 回归中，33% primary 阈值配置相对原始双 BOP 的 SPEC CPU2006 分数变化为 −0.022%，BOP 预取请求减少 6.126%。将 primary 阈值提高到 38% 或 43% 可以继续降低流量，但这两组回归中的性能下降扩大到约 0.22%。
 
-- **首选 33%。** INT 由 21.93233 降至 **21.92100（−0.052%）**，FP 由 25.49837 变为 **25.49798（−0.002%）**。在优先守住分数的条件下，它比旧版 0% 多省约 5.20 个百分点流量，整体分数仍贴近双 BOP。−0.022% 的单次差异不足以判定稳定的性能变化。[完整回归](source-audit.md#results)
-- **更重视流量时，43% 是可选点。** 从 33% 到 43% 又省约 7.91 个百分点流量，整体分数损失扩大至 0.217%。38% 的实测分数与 43% 接近，流量节省较少。旧版 extra 3% 的流量最低，同时扩大了性能损失。[完整回归](source-audit.md#results)
-- **保留两测试、非 FIFO 和每槽 2048 bit。** 附加 4 项 Teacher test FIFO 能把同一训练的整个测试批次分配给该地址，等待相冲突的读端口，改变候选与训练地址的配对。六片短跑每轮训练从约 63.4 次降至 55.0 次，但完整 33% 表中性能代价更大。在 FIFO 33% 内再减半位图，相对双 BOP 的流量节省从 7.386% 缩至 2.679%，性能回退从 0.185% 扩至 0.458%。六片 RTL 短跑将 FIFO 测试宽度从 2 增至 4，IPC 几何平均 −3.542%，出口请求合计 −12.584%，其中 zeusmp 的 IPC −17.481%。这些线索支持保留当前点。[FIFO、宽度与容量探索](source-audit.md#dse)
+FIFO 机制指的是 Teacher scoreTable 在 test score 时，如果当前 cycle 因为 RR bank 冲突而没有发出的，就使用一个 FIFO 来保存这些 test 请求，等下一个 cycle 再 test，使每个训练请求能够完成更多数量的 offset test。它将 6 个短切片中每个 round 所需的训练请求从约 63.4 个降到 55.0 个，但完整 0.3c 的分数下降 0.185%。继续将 FilterTable 从 2048 项减半到 1024 项后，性能和流量都没有改善。因此最终选择不使用 Teacher test FIFO，并保留 2048 项 FilterTable。
 
 ## 硬件开销
 
-以下为**每个 L2 BOP 实例的命名架构存储位估算**。比较性能基线实际展开的原始双 BOP FIR 和最终参数对应的非 FIFO FIR。构建归档名称中的 `vbest` 指按 Vbest 自身判定 secondChance，此策略、参数文件 SHA-256 均与 33% CI 的 XSCache `7b171ef6` 相符，展开日志给出了 72/37 个偏移、2/6 个槽、4 bank、2 tests、2048 bit、33%/3%、门限 14。脚本读取实例引用、SRAM 宏逻辑尺寸、寄存器和队列字段宽度求和。单位 1 KiB = 8192 bit。[FIR、源码哈希与复算方法](source-audit.md#storage)
+以下结果按照 RTL 实验中最优结果对应的配置中保存的表项、队列和状态位进行估算。不计入组合逻辑、SRAM 外围、时钟树和布线，最终物理面积和时序仍需要通过综合确认。
 
-| 结构 | 原始双 BOP（bit / KiB） | 最终 Compound（bit / KiB） |
+| 结构 | 原始双 BOP（bit / KiB） | 33% Compound BOP（bit / KiB） |
 |---|---:|---:|
-| RR 的 tag 与 valid | 6,656 / 0.8125 | 3,328 / 0.4062 |
-| Student 覆盖位 | 32,768 / 4.0000 | 16,384 / 2.0000 |
-| 覆盖表行 valid | 512 / 0.0625 | 256 / 0.0312 |
-| Teacher 候选分数 | 545 / 0.0665 | 545 / 0.0665 |
-| Teacher 轮询、winner 与 phase 控制 | 94 / 0.0115 | 55 / 0.0067 |
+| RR Table 的 tag 与 valid | 6,656 / 0.8125 | 3,328 / 0.4062 |
+| Student FilterTable | 32,768 / 4.0000 | 16,384 / 2.0000 |
+| FilterTable 行 valid | 512 / 0.0625 | 256 / 0.0312 |
+| Teacher offset score | 545 / 0.0665 | 545 / 0.0665 |
+| Teacher 控制状态 | 94 / 0.0115 | 55 / 0.0067 |
 | Student 候选池 | 500 / 0.0610 | 288 / 0.0352 |
-| 双向边际覆盖计数 | 0 / 0.0000 | 288 / 0.0352 |
-| 样本计数、已选 offset 与域门控 | 52 / 0.0063 | 44 / 0.0054 |
-| 延迟队列数据与管理位 | 1,744 / 0.2129 | 966 / 0.1179 |
-| 训练队列数据与管理位 | 1,234 / 0.1506 | 617 / 0.0753 |
-| 请求缓冲项与每项标志 | 1,902 / 0.2322 | 2,400 / 0.2930 |
+| extra 覆盖率计数 | 0 / 0.0000 | 288 / 0.0352 |
+| 样本计数、已选 offset 和 issue gate | 52 / 0.0063 | 44 / 0.0054 |
+| DelayQueue | 1,744 / 0.2129 | 966 / 0.1179 |
+| 训练队列 | 1,234 / 0.1506 | 617 / 0.0753 |
+| 请求 buffer | 1,902 / 0.2322 | 2,400 / 0.2930 |
 | **合计** | **46,007 / 5.6161** | **25,171 / 3.0726** |
 
-合计减少 **20,836 bit，即 2.5435 KiB（45.29%）**。RR 主阵列从两份 256×13 降至四个 64×13 bank，节省 3328 bit。覆盖位从 V 的 4×4096 加 P 的 8×2048，变为 8×2048，节省 16,384 bit。109 个 offset 仍需各自的 5 bit 分数，新增 24 个 12 bit 有方向的边际计数器。旧 VBOP 有 16 项翻译缓冲，旧 PBOP 走单项 skid，新两域各有 8 项、各记录训练页号和翻译状态，请求缓冲反而增加 498 bit。[逐字段公式](source-audit.md#storage)
+存储位节省主要来自两部分。共享 RR Table 减少 3328 bit，Student FilterTable 和行 valid 减少 16,640 bit。Compound BOP 新增了 extra 覆盖率统计，并为 P 和 V 各保留 8 项请求 buffer，因此请求 buffer 相比原始双 BOP 增加 498 bit。
 
-按声明位宽计数会保留综合时可被常量传播、无用位删除或折叠的字段，包括对齐地址低位和仿真可观察的 offset 字段。表中计入列出的控制状态，未计入逐级流水暂存、仲裁锁及 TLB 返回暂存、SRAM 外围、MBIST、监测计数器、时钟树和布线。增加的 bank 译码、双 lane 加法与比较、P/V 边际选择及跨域去重都会占用组合面积。物理面积、最长路径、功耗需要用相同工艺、宏库、频率目标和综合约束测量。[计数边界](source-audit.md#storage)
-
-## 限制与后续方向
-
-1. **校准门限与别名。** 位图可能把不同地址映射到同一位，从而抬高 C 或改变有向 M。结合各 phase 的 N、位图占用率、精确地址影子表、V/P 门限前后的分布判断，能分清缩表、缩短 phase 与候选变化的影响。优先复核六片方向与完整 RTL 结果相反的缩表配置。[容量与门限实验](source-audit.md#dse)
-2. **跟踪 Teacher 候选稳定性。** 固定流回放显示缩短 phase 有时增加 oracle 的理想覆盖，却使在线选中的 primary 偏离它。按域记录 winner 注入、驻留长度、决策翻转和 score tie，再对照 `zeusmp`、`bwaves` 的 demand miss 与负载等待，能判断问题出在候选供给还是发射时刻。[phase 与短窗数据](source-audit.md#dse)
-3. **核验 V 的提前量与 P extra 的收益。** secondChance 可能恢复有用的长偏移，也可能使高度重叠的两路一起竞争。下一组对照可指定同一组 seed，在触发翻转的 phase 比较只发 V 与 V+P 的及时命中、在途合并、MSHR 压力及出口计数，以判断额外请求是否缩短需求等待。[触发切片证据](source-audit.md#dse)
-4. **补齐物理和全套验证。** 对默认点先做同 seed 完整重复测量，再用相同约束综合双 BOP 和 Compound，核对 bank 切分、位图写掩码、多槽选择及仲裁对面积和时序的影响。FIFO、maxTestNum=4 和缩表仍作为探索项。[完整结果与结构估算](source-audit.md)
+33% 对应版本中，表内存储结构合计减少 20,836 bit，即每个 L2 BOP 实例减少 2.5435 KiB，下降 45.29%。这个比例表示 RTL 存储位的估算结果，不等同于综合后的物理面积比例。
 
 ## 结论
 
-建议评审通过非 FIFO、maxTestNum=2 的 33%/3% secondChance 方案作为默认候选。它共享了能共享的历史与搜索资源，保留 P 对短距离机会、V 对提前量的独立学习。在完整 RTL 测量中，BOP 出口少发 6.126% 的请求，分数与双 BOP 接近。若目标改为更积极地压低流量，43% 给出了清晰的实测代价。[完整回归与源数据](source-audit.md#results)
+Compound BOP 共享了原 PBOP 和 VBOP 中重复的 Teacher、RR Table、DelayQueue 和 FilterTable，同时保留 P/V offsetList 在 Student 训练时机上的区别。primary 根据 offset 自身覆盖率选择，extra 根据它在 primary 之外还能覆盖多少 demand 决定，secondChance 用来避免长 offset 因为和短 offset 高度重合而失去发送机会。
+
+当前最终配置使用 `maxTestNum=2`、每个候选 2048 项 FilterTable、primary 33%、extra 3%，打开 secondChance，不使用 Teacher test FIFO。本次完整 RTL SPEC CPU2006 0.3c 回归中，分数相对原始双 BOP 变化为 −0.022%，BOP 预取请求减少 6.126%。按 33% CI 对应 RTL 的存储位估算，每个实例减少 2.5435 KiB，下降 45.29%。
