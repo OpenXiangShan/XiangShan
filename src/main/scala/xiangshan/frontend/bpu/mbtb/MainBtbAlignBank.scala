@@ -30,7 +30,8 @@ import xiangshan.frontend.bpu.Prediction
 import xiangshan.frontend.bpu.StageCtrl
 
 class MainBtbAlignBank(
-    alignIdx: Int
+    alignIdx: Int,
+    mirrorOf: Option[MainBtbAlignBank] = None
 )(implicit p: Parameters) extends MainBtbModule with Helpers {
   class MainBtbAlignBankIO extends Bundle {
     class Read extends Bundle {
@@ -94,15 +95,15 @@ class MainBtbAlignBank(
   private val r = io.read
   private val w = io.write
 
-  private val internalBanks = Seq.tabulate(NumInternalBanks) { bankIdx =>
-    Module(new MainBtbInternalBank(alignIdx, bankIdx))
+  private val internalBanks: Seq[MainBtbInternalBank] = Seq.tabulate(NumInternalBanks) { bankIdx =>
+    Module(new MainBtbInternalBank(alignIdx, bankIdx, mirrorOf.map(_.internalBanks(bankIdx))))
   }
 
   private val replacer = Module(new MainBtbReplacer)
 
   // One fully-associative VBTB and replacer is shared by all internal banks of
   // this align bank. Each entry carries the originating internal-bank index.
-  private val victimBtb     = Module(new VictimBtb)
+  private val victimBtb: VictimBtb = Module(new VictimBtb(mirrorOf.map(_.victimBtb)))
   private val vbtbEntries   = victimBtb.io.trainEntry.entries
   private val vbtbValidMask = VecInit(vbtbEntries.map(_.entry.valid))
 

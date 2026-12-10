@@ -189,14 +189,20 @@ class Ftq(implicit p: Parameters) extends FtqModule
   // One enqueue carries up to MaxPredictionNum blocks and cannot be partially accepted, so that many entries must be
   // free before we accept one.
   private val ftqHasRoom = distanceBetween(bpuPtr(0), commitPtr(0)) <= (FtqSize - MaxPredictionNum).U
+  // A group that carries no second block does not need a second entry. Holding a whole group's worth back for every
+  // enqueue stalls Bpu on a queue that had room for what it was actually offering, and Bpu is the frontend's rate
+  // limiter, so that stall costs a prediction group outright.
+  private val ftqHasRoomForOne = distanceBetween(bpuPtr(0), commitPtr(0)) <= (FtqSize - 1).U
 
   // We limit the distance between BP and IF and stall counts of BP train so that branch update can be written back to
   // BPU
   private val bpNotRunTooFar = distanceBetween(bpuPtr(0), fetchPtr(0)) < PrefetchDepth.U &&
     bpTrainStallCnt < BpTrainStallLimit.U
 
-  io.fromBpu.prediction.ready := ftqHasRoom && bpNotRunTooFar
-  io.fromBpu.meta.ready       := true.B
+  // which level applies is decided by Bpu, whose group width does not depend on ready
+  io.fromBpu.prediction.ready :=
+    Mux(io.fromBpu.predictionIsGroup, ftqHasRoom, ftqHasRoomForOne) && bpNotRunTooFar
+  io.fromBpu.meta.ready := true.B
 
   private val prediction       = io.fromBpu.prediction
   private val predictionBlocks = prediction.bits.blocks
@@ -207,10 +213,14 @@ class Ftq(implicit p: Parameters) extends FtqModule
   io.toBpu.bpuPtr := bpuPtr(0)
   private val bpuEnqueue = prediction.fire && !redirect.valid
 
+  // The first entry an s3 override takes back. A correction that only concerns a later block of the group leaves the
+  // earlier ones standing, so the override starts past them and their fetch is never flushed.
+  private val s3OverrideBase = io.fromBpu.s3FtqPtr + io.fromBpu.s3OverrideKeptBlocks
+
   private val predictionPtr = MuxCase(
     bpuPtr(0),
     Seq(
-      prediction.bits.s3Override -> io.fromBpu.s3FtqPtr,
+      prediction.bits.s3Override -> s3OverrideBase,
       prediction.bits.s2Override -> io.fromBpu.s2FtqPtr
     )
   )
@@ -219,7 +229,7 @@ class Ftq(implicit p: Parameters) extends FtqModule
   predictionPtrVec := predictionPtr
 
   when(prediction.bits.s3Override) {
-    bpuPtr := io.fromBpu.s3FtqPtr + prediction.bits.numBlocks
+    bpuPtr := s3OverrideBase + prediction.bits.numBlocks
   }.elsewhen(prediction.bits.s2Override) {
     bpuPtr := io.fromBpu.s2FtqPtr + prediction.bits.numBlocks
   }.elsewhen(bpuEnqueue) {
@@ -389,7 +399,7 @@ class Ftq(implicit p: Parameters) extends FtqModule
   private val flushFromBpu = Wire(new BpuFlushInfo)
   for (stage <- 2 to 3) {
     val redirect = if (stage == 2) prediction.bits.s2Override else prediction.bits.s3Override
-    val ftqIdx   = if (stage == 2) io.fromBpu.s2FtqPtr else io.fromBpu.s3FtqPtr
+    val ftqIdx   = if (stage == 2) io.fromBpu.s2FtqPtr else s3OverrideBase
 
     flushFromBpu.stage(stage).valid := redirect
     flushFromBpu.stage(stage).bits  := ftqIdx
@@ -654,7 +664,7 @@ class Ftq(implicit p: Parameters) extends FtqModule
         flushFromBpu.shouldFlushByStage2(fetchPtr(0), true.B) ||
           flushFromBpu.shouldFlushByStage3(fetchPtr(0), true.B)
       )                                                                    -> TopDownCounters.OverrideBubble,
-      !ftqHasRoom                                                          -> TopDownCounters.FtqFullStall,
+      !Mux(io.fromBpu.predictionIsGroup, ftqHasRoom, ftqHasRoomForOne)     -> TopDownCounters.FtqFullStall,
       (pfPtr(0) === fetchPtr(0) && bpTrainStallCnt >= BpTrainStallLimit.U) -> TopDownCounters.FtqUpdateBubble
     )
   )

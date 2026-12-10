@@ -17,6 +17,7 @@ package xiangshan.frontend.bpu.tage
 
 import chisel3._
 import chisel3.util._
+import chisel3.util.experimental.BoringUtils
 import freechips.rocketchip.util.SeqToAugmentedSeq
 import org.chipsalliance.cde.config.Parameters
 import utility.ChiselDB
@@ -33,7 +34,9 @@ import xiangshan.frontend.bpu.TageTableInfo
 /**
  * This module is the implementation of the TAGE (TAgged GEometric history length predictor).
  */
-class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters with TopHelper with HalfAlignHelper {
+/** With `mirrorOf` set, a read-only copy of that TAGE: every table copies the original's, see [[TageTable]]. */
+class Tage(mirrorOf: Option[Tage] = None)(implicit p: Parameters) extends BasePredictor with HasTageParameters
+    with TopHelper with HalfAlignHelper {
   class TageIO(implicit p: Parameters) extends BasePredictorIO {
     val fromPhr:     PhrToTageIO     = new PhrToTageIO
     val fromMainBtb: MainBtbToTageIO = new MainBtbToTageIO
@@ -46,7 +49,9 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
   val io: TageIO = IO(new TageIO)
 
   /* *** submodules *** */
-  private val tables = TableInfos.zipWithIndex.map { case (info, i) => Module(new TageTable(i, info)) }
+  private val tables: Seq[TageTable] = TableInfos.zipWithIndex.map { case (info, i) =>
+    Module(new TageTable(i, info, mirrorOf.map(_.tables(i))))
+  }
 
   // reset all usefulCtr when usefulResetCtr saturated
   private val usefulResetCtr      = RegInit(UsefulResetCounter.Zero)
@@ -54,6 +59,9 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
 
   // use the alternate prediction when counter is positive
   private val useAltOnNaVec = RegInit(VecInit.fill(NumUseAltOnNa)(UseAltOnNaCounter.WeakPositive))
+  // A copy is never trained, so it predicts from the original's counters rather than from its own, which stay at reset.
+  private val predUseAltOnNaVec =
+    mirrorOf.map(m => BoringUtils.tapAndRead(m.useAltOnNaVec)).getOrElse(useAltOnNaVec)
 
   /* *** reset *** */
   io.sramResetDone := tables.map(_.io.sramResetDone).reduce(_ && _)
@@ -168,7 +176,7 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
     val altConf          = Mux(hasAlt, !alt.takenCtr.isWeak, io.fromMainBtb.baseConf(i))
     val providerTableIdx = OHToUInt(providerTableOH)
     val useAltOnNaIdx    = Cat(providerTableIdx, altConf)
-    val useAltOnNa       = useAltOnNaVec(useAltOnNaIdx).isPositive
+    val useAltOnNa       = predUseAltOnNaVec(useAltOnNaIdx).isPositive
 
     // If the entry is recognized as a newly allocated entry and USE_ALT_ON_NA is positive,
     // use the alternate prediction.

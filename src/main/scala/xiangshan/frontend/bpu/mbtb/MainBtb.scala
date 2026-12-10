@@ -27,7 +27,9 @@ import xiangshan.frontend.bpu.BasePredictor
 import xiangshan.frontend.bpu.BasePredictorIO
 import xiangshan.frontend.bpu.Prediction
 
-class MainBtb(implicit p: Parameters) extends BasePredictor with HasMainBtbParameters with Helpers {
+/** With `mirrorOf` set, a read-only copy of that main btb: every bank copies the original's arrays. */
+class MainBtb(mirrorOf: Option[MainBtb] = None)(implicit p: Parameters) extends BasePredictor
+    with HasMainBtbParameters with Helpers {
   class MainBtbIO(implicit p: Parameters) extends BasePredictorIO {
     // prediction specific bundle
     val result: Vec[Valid[Prediction]] = Output(Vec(NumBtbResultEntries, Valid(new Prediction)))
@@ -49,7 +51,9 @@ class MainBtb(implicit p: Parameters) extends BasePredictor with HasMainBtbParam
   addrFields.show(indent = 4)
 
   /* *** submodules *** */
-  private val alignBanks = Seq.tabulate(NumAlignBanks)(alignIdx => Module(new MainBtbAlignBank(alignIdx)))
+  private val alignBanks: Seq[MainBtbAlignBank] = Seq.tabulate(NumAlignBanks) { alignIdx =>
+    Module(new MainBtbAlignBank(alignIdx, mirrorOf.map(_.alignBanks(alignIdx))))
+  }
 
   io.sramResetDone := alignBanks.map(_.io.sramResetDone).reduce(_ && _)
 

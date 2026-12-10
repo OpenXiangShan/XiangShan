@@ -31,6 +31,9 @@ class Phr(implicit p: Parameters) extends PhrModule with HasPhrParameters with H
     val s1_foldedPhr: PhrAllFoldedHistories = Output(new PhrAllFoldedHistories(AllFoldedHistoryInfo))
     // the meta each later block of the s1 group starts from, so a redirect inside that block can rebuild its history
     val s1_laterPhrMeta: Vec[PhrMeta]          = Output(Vec(MaxPredictionNum - 1, new PhrMeta))
+    // the folded history each later block of the s1 group starts from, for a lookup made at that block
+    val s1_laterFoldedPhr: Vec[PhrAllFoldedHistories] =
+      Output(Vec(MaxPredictionNum - 1, new PhrAllFoldedHistories(AllFoldedHistoryInfo)))
     val s2_foldedPhr:    PhrAllFoldedHistories = Output(new PhrAllFoldedHistories(AllFoldedHistoryInfo))
     val s3_foldedPhr:    PhrAllFoldedHistories = Output(new PhrAllFoldedHistories(AllFoldedHistoryInfo))
     val phr:             UInt                  = Output(UInt(PhrHistoryLength.W))
@@ -296,7 +299,8 @@ class Phr(implicit p: Parameters) extends PhrModule with HasPhrParameters with H
     // the pointer and low bits that go with it, moved on exactly as an update would move them
     meta.phrPtr     := s1AdvancedPtr(insOH)
     meta.phrLowBits := s1AdvancedLowBits(insOH, prefix)
-    meta.predFoldedHist.foreach(_ := foldGroup(s1_foldedPhrReg, s1_oldestBitsVec, prefix, insOH))
+    io.s1_laterFoldedPhr(i) := foldGroup(s1_foldedPhrReg, s1_oldestBitsVec, prefix, insOH)
+    meta.predFoldedHist.foreach(_ := io.s1_laterFoldedPhr(i))
   }
 
   // Every update is the same shape: shift the history by one Shamt per taken block and XOR the group's token over

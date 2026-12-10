@@ -16,6 +16,7 @@ package xiangshan.frontend.bpu.mbtb
 
 import chisel3._
 import chisel3.util._
+import chisel3.util.experimental.BoringUtils
 import org.chipsalliance.cde.config.Parameters
 import utility.XSPerfAccumulate
 import utility.XSPerfHistogram
@@ -26,7 +27,8 @@ import xiangshan.frontend.bpu.Prediction
 import xiangshan.frontend.bpu.SaturateCounter
 import xiangshan.frontend.bpu.StageCtrl
 
-class VictimBtb(implicit p: Parameters) extends MainBtbModule with Helpers {
+/** With `mirrorOf` set, a read-only copy of that victim btb: lookups see the original's entries. */
+class VictimBtb(mirrorOf: Option[VictimBtb] = None)(implicit p: Parameters) extends MainBtbModule with Helpers {
   class VictimBtbIO extends Bundle {
     class Read extends Bundle {
       class Req extends Bundle {
@@ -86,12 +88,15 @@ class VictimBtb(implicit p: Parameters) extends MainBtbModule with Helpers {
   private val entries = RegInit(VecInit.fill(NumVictimBtbWays)(0.U.asTypeOf(new VictimBtbEntry)))
   trainEntry.entries := entries
 
+  // what a lookup sees: a copy keeps no entries of its own worth reading, so it reads the original's
+  private val lookupEntries = mirrorOf.map(m => BoringUtils.tapAndRead(m.entries)).getOrElse(entries)
+
   private val replacer = Module(new VictimBtbReplacer)
   replacer.io.valids := VecInit(entries.map(_.entry.valid))
 
-  private val s1_readRawHitMask    = getVictimBtbRawHitMask(entries, read.req.startPc)
+  private val s1_readRawHitMask    = getVictimBtbRawHitMask(lookupEntries, read.req.startPc)
   private val s1_readAlignedOffset = getAlignedInstOffset(read.req.startPc)
-  private val s1_hitMask = VecInit((s1_readRawHitMask zip entries).map { case (rawHit, e) =>
+  private val s1_hitMask = VecInit((s1_readRawHitMask zip lookupEntries).map { case (rawHit, e) =>
     rawHit && e.entry.position >= s1_readAlignedOffset && !read.req.crossPage
   })
 
@@ -100,11 +105,11 @@ class VictimBtb(implicit p: Parameters) extends MainBtbModule with Helpers {
   // position; if all are not-taken, expose the earliest one for TAGE/SC.
   // The non-strict order makes a lower physical way win when keys are equal.
   private val s1_readPriorityMatrix = CompareMatrix(
-    VecInit(entries.map(e => Cat(!e.counter.isPositive, e.entry.position))),
+    VecInit(lookupEntries.map(e => Cat(!e.counter.isPositive, e.entry.position))),
     order = (a: UInt, b: UInt) => a <= b
   )
   private val s1_selectOH    = s1_readPriorityMatrix.getLeastElementOH(s1_hitMask).asUInt
-  private val s1_selectEntry = Mux1H(s1_selectOH, entries)
+  private val s1_selectEntry = Mux1H(s1_selectOH, lookupEntries)
   private val s1_prediction  = Wire(Valid(new Prediction))
 
   s1_prediction.valid            := s1_selectOH.orR
@@ -123,7 +128,7 @@ class VictimBtb(implicit p: Parameters) extends MainBtbModule with Helpers {
   private val s2_fire = io.stageCtrl.s2_fire
 
   private val s2_hitMask     = RegEnable(s1_hitMask, s1_fire)
-  private val s2_positions   = RegEnable(VecInit(entries.map(_.entry.position)), s1_fire)
+  private val s2_positions   = RegEnable(VecInit(lookupEntries.map(_.entry.position)), s1_fire)
   private val s2_selectOH    = RegEnable(s1_selectOH, s1_fire)
   private val s2_selectEntry = RegEnable(s1_selectEntry, s1_fire)
   private val s2_prediction  = RegEnable(s1_prediction, s1_fire)

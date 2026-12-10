@@ -23,10 +23,17 @@ import utility.sram.SRAMTemplate
 import utils.EnumUInt
 import xiangshan.frontend.bpu.SaturateCounter
 import xiangshan.frontend.bpu.WriteBuffer
+import xiangshan.frontend.bpu.block2.SramMirror
 
+/** One internal bank of the main btb.
+  *
+  * With `mirrorOf` set, the bank is a read-only copy of that bank: its arrays take exactly the writes that land in the
+  * original's, and whatever it would write itself is discarded. See [[SramMirror]].
+  */
 class MainBtbInternalBank(
     alignIdx: Int,
-    bankIdx:  Int
+    bankIdx:  Int,
+    mirrorOf: Option[MainBtbInternalBank] = None
 )(implicit p: Parameters) extends MainBtbModule with Helpers {
   class MainBtbInternalBankIO extends Bundle {
     class Read extends Bundle {
@@ -101,7 +108,8 @@ class MainBtbInternalBank(
         new MainBtbEntry,
         set = NumSets,
         way = 1, // Not using way in the template, preparing for future skewed assoc
-        singlePort = true,
+        singlePort = mirrorOf.isEmpty,
+        conflictBehavior = SramMirror.conflictBehavior(mirrorOf.isDefined),
         shouldReset = true,
         holdRead = true,
         withClockGate = true,
@@ -117,7 +125,8 @@ class MainBtbInternalBank(
     TakenCounter(),
     set = NumSets,
     way = NumWay,
-    singlePort = true,
+    singlePort = mirrorOf.isEmpty,
+    conflictBehavior = SramMirror.conflictBehavior(mirrorOf.isDefined),
     shouldReset = true,
     holdRead = true,
     withClockGate = true,
@@ -228,6 +237,15 @@ class MainBtbInternalBank(
   counterSram.io.w.req.bits.setIdx      := counterWriteBuffer.io.deq.bits.setIdx
   counterSram.io.w.req.bits.waymask.get := counterWriteBuffer.io.deq.bits.wayMask
   counterWriteBuffer.io.deq.ready       := counterSram.io.w.req.ready && !counterSram.io.r.req.valid
+
+  // A copy discards its own writes and takes the original's instead, overriding everything connected above.
+  mirrorOf.foreach { original =>
+    require(original.entrySrams.size == entrySrams.size, "a copy must have the original's shape")
+    entrySrams.zip(original.entrySrams).foreach { case (copy, from) => SramMirror(copy.io.w, from.io.w) }
+    SramMirror(counterSram.io.w, original.counterSram.io.w)
+    entryWriteBuffer.io.read.foreach(_.ready := true.B)
+    counterWriteBuffer.io.deq.ready := true.B
+  }
 
   /* *** io -> writeBuffer *** */
   // entry

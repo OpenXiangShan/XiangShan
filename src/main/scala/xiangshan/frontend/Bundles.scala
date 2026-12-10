@@ -54,6 +54,13 @@ class BpuToFtqIO(implicit p: Parameters) extends FrontendBundle {
   val s3FtqPtr:   FtqPtr                     = Output(new FtqPtr)
   // how many entries the group now leaving s3 occupies, so Ftq knows how far the point of no return has moved
   val s3NumBlocks: UInt = Output(UInt(log2Ceil(MaxPredictionNum + 1).W))
+  // How many of the group's leading blocks an s3 override leaves standing. A correction that only concerns a later
+  // block of the group has nothing to say about the ones before it, so those keep their entries and their fetch, and
+  // the override takes back only what followed them.
+  val s3OverrideKeptBlocks: UInt = Output(UInt(log2Ceil(MaxPredictionNum + 1).W))
+  // whether the group being offered this cycle carries a second block, so Ftq can hold back only the space that
+  // group actually needs rather than always reserving a whole group's worth
+  val predictionIsGroup: Bool = Output(Bool())
 
   // perfMeta uses the same valid signal as meta
   val perfMeta: BpuPerfMeta   = Output(new BpuPerfMeta)
