@@ -54,19 +54,19 @@ class SDBPMetadataTest extends AnyFlatSpec {
     case _ =>
   }
   behavior of "SDBP MSHR metadata"
-  it should "preserve normal refill PCs and replace a prefetch's metadata with its merged demand" in {
+  it should "preserve a merged Hint's training metadata alongside the demand refill PC" in {
     implicit val p: Parameters = parameters
     simulate(new MSHR) { dut =>
       zeroInputs(dut.io)
       dut.reset.poke(true.B); dut.clock.step(2); dut.reset.poke(false.B)
-      def allocate(prefetch: Boolean, pc: BigInt, signature: Int): Unit = {
+      def allocate(prefetch: Boolean, pc: BigInt, signature: Int, pcValid: Boolean = true): Unit = {
         dut.io.alloc.bits.state.elements.values.foreach(_.asInstanceOf[Bool].poke(true.B))
         dut.io.alloc.bits.state.s_refill.poke(false.B)
         dut.io.alloc.bits.task.channel.poke(1.U)
         dut.io.alloc.bits.task.opcode.poke(if (prefetch) TLMessages.Hint else TLMessages.AcquireBlock)
         dut.io.alloc.bits.task.param.poke(0.U)
         dut.io.alloc.bits.task.pc.get.poke(pc.U)
-        dut.io.alloc.bits.task.pcValid.poke(true.B)
+        dut.io.alloc.bits.task.pcValid.poke(pcValid.B)
         dut.io.alloc.bits.task.signature.poke(signature.U)
         dut.io.alloc.bits.task.sdbpSource.poke(if (prefetch) SDBPSource.L2SmsAgt else SDBPSource.Demand)
         for (table <- 0 until 3) dut.io.alloc.bits.task.indices(table).poke((11 + table).U)
@@ -78,29 +78,39 @@ class SDBPMetadataTest extends AnyFlatSpec {
       dut.io.tasks.mainpipe.bits.pcValid.expect(true.B)
       dut.io.tasks.mainpipe.bits.signature.expect(17.U)
       dut.io.tasks.mainpipe.bits.sdbpSource.expect(SDBPSource.Demand)
+      dut.io.tasks.mainpipe.bits.mergedHint.valid.expect(false.B)
       for (table <- 0 until 3) dut.io.tasks.mainpipe.bits.indices(table).expect((11 + table).U)
-      dut.reset.poke(true.B); dut.clock.step(2); dut.reset.poke(false.B)
-      zeroInputs(dut.io)
-      allocate(prefetch = true, pc = 0, signature = 7)
-      dut.io.tasks.mainpipe.bits.pcValid.expect(true.B)
-      dut.io.tasks.mainpipe.bits.signature.expect(7.U)
-      dut.io.tasks.mainpipe.bits.sdbpSource.expect(SDBPSource.L2SmsAgt)
-      dut.io.aMergeTask.bits.channel.poke(1.U)
-      dut.io.aMergeTask.bits.opcode.poke(TLMessages.AcquireBlock)
-      dut.io.aMergeTask.bits.pc.get.poke("h81234567".U)
-      dut.io.aMergeTask.bits.pcValid.poke(true.B)
-      dut.io.aMergeTask.bits.signature.poke(23.U)
-      for (table <- 0 until 3) dut.io.aMergeTask.bits.indices(table).poke((31 + table).U)
-      dut.io.aMergeTask.bits.reqSource.poke(MemReqSource.CPULoadData.id.U)
-      dut.io.aMergeTask.valid.poke(true.B); dut.clock.step(); dut.io.aMergeTask.valid.poke(false.B)
-      dut.io.tasks.mainpipe.valid.expect(true.B)
-      dut.io.tasks.mainpipe.bits.mergeA.expect(true.B)
-      dut.io.tasks.mainpipe.bits.pc.get.expect("h81234567".U)
-      dut.io.tasks.mainpipe.bits.pcValid.expect(true.B)
-      dut.io.tasks.mainpipe.bits.signature.expect(23.U)
-      dut.io.tasks.mainpipe.bits.sdbpSource.expect(SDBPSource.Demand)
-      dut.io.tasks.mainpipe.bits.reqSource.expect(MemReqSource.CPULoadData.id.U)
-      for (table <- 0 until 3) dut.io.tasks.mainpipe.bits.indices(table).expect((31 + table).U)
+      for ((hintPcValid, demandPcValid) <- Seq((true, true), (true, false), (false, true))) {
+        dut.reset.poke(true.B); dut.clock.step(2); dut.reset.poke(false.B)
+        zeroInputs(dut.io)
+        allocate(prefetch = true, pc = 0, signature = 7, pcValid = hintPcValid)
+        val refill = dut.io.tasks.mainpipe.bits
+        refill.pcValid.expect(hintPcValid.B)
+        refill.signature.expect(7.U)
+        refill.sdbpSource.expect(SDBPSource.L2SmsAgt)
+        refill.mergedHint.valid.expect(false.B)
+        dut.io.aMergeTask.bits.channel.poke(1.U)
+        dut.io.aMergeTask.bits.opcode.poke(TLMessages.AcquireBlock)
+        dut.io.aMergeTask.bits.pc.get.poke("h81234567".U)
+        dut.io.aMergeTask.bits.pcValid.poke(demandPcValid.B)
+        dut.io.aMergeTask.bits.signature.poke(23.U)
+        for (table <- 0 until 3) dut.io.aMergeTask.bits.indices(table).poke((31 + table).U)
+        dut.io.aMergeTask.bits.reqSource.poke(MemReqSource.CPULoadData.id.U)
+        dut.io.aMergeTask.valid.poke(true.B); dut.clock.step(); dut.io.aMergeTask.valid.poke(false.B)
+        dut.io.tasks.mainpipe.valid.expect(true.B)
+        refill.mergeA.expect(true.B)
+        refill.pc.get.expect("h81234567".U)
+        refill.pcValid.expect(demandPcValid.B)
+        refill.signature.expect(23.U)
+        refill.sdbpSource.expect(SDBPSource.Demand)
+        refill.reqSource.expect(MemReqSource.CPULoadData.id.U)
+        refill.mergedHint.valid.expect(hintPcValid.B)
+        refill.mergedHint.bits.source.expect(SDBPSource.L2SmsAgt)
+        for (table <- 0 until 3) {
+          refill.indices(table).expect((31 + table).U)
+          refill.mergedHint.bits.indices(table).expect((11 + table).U)
+        }
+      }
     }
   }
   behavior of "SDBP Directory victim selection"
@@ -375,18 +385,28 @@ class SDBPMetadataTest extends AnyFlatSpec {
       dut.io.dirReplWayOH_s3.poke(4.U)
       def request(mshr: Boolean, hit: Boolean, tagWrite: Boolean, retry: Boolean = false,
         denied: Boolean = false, corrupt: Boolean = false, opcode: UInt = TLMessages.Get,
-        expected: Boolean, expectedHintHit: Boolean = false): Unit = {
+        expected: Boolean, expectedHintHit: Boolean = false, mergedHint: Boolean = false): Unit = {
         val task = dut.io.taskFromArb_s2.bits
         task.channel.poke(1.U); task.opcode.poke(opcode)
         task.mshrTask.poke(mshr.B); task.tagWen.poke(tagWrite.B)
         task.metaWen.poke(mshr.B); task.replTask.poke(tagWrite.B)
         task.denied.poke(denied.B); task.corrupt.poke(corrupt.B)
+        task.mergeA.poke(mergedHint.B)
+        task.mergedHint.valid.poke(mergedHint.B)
+        task.mergedHint.bits.source.poke(SDBPSource.L2Bop)
+        task.mergedHint.bits.indices.foreach(_.poke(7.U))
         dut.io.dirResp_s3.hit.poke(hit.B)
         dut.io.replResp.bits.validHold.poke(retry.B)
         dut.io.replResp.bits.retry.poke(retry.B)
         dut.io.taskFromArb_s2.valid.poke(true.B); dut.clock.step()
         dut.io.taskFromArb_s2.valid.poke(false.B)
         dut.io.sdbpCommit.valid.expect(expected.B)
+        val trainsHint = expected && tagWrite && mergedHint
+        dut.io.sdbpCommit.bits.mergedHint.valid.expect(trainsHint.B)
+        if (trainsHint) {
+          dut.io.sdbpCommit.bits.mergedHint.bits.source.expect(SDBPSource.L2Bop)
+          dut.io.sdbpCommit.bits.mergedHint.bits.indices.foreach(_.expect(7.U))
+        }
         if (expected) {
           dut.io.sdbpCommit.bits.refill.expect(tagWrite.B)
           dut.io.sdbpCommit.bits.hintHit.expect(expectedHintHit.B)
@@ -394,6 +414,7 @@ class SDBPMetadataTest extends AnyFlatSpec {
         }
         dut.clock.step(5)
         dut.io.sdbpCommit.valid.expect(false.B)
+        dut.io.sdbpCommit.bits.mergedHint.valid.expect(false.B)
       }
       request(mshr = false, hit = false, tagWrite = false, expected = false)
       request(mshr = false, hit = false, tagWrite = false, opcode = TLMessages.Hint, expected = false)
@@ -401,6 +422,13 @@ class SDBPMetadataTest extends AnyFlatSpec {
       request(mshr = false, hit = true, tagWrite = false, opcode = TLMessages.Hint, expected = true, expectedHintHit = true)
       request(mshr = true, hit = false, tagWrite = true, opcode = TLMessages.GrantData, expected = true)
       request(mshr = true, hit = false, tagWrite = true, opcode = TLMessages.HintAck, expected = true)
+      request(mshr = true, hit = false, tagWrite = true, opcode = TLMessages.HintAck, expected = true, mergedHint = true)
+      request(mshr = true, hit = false, tagWrite = true, retry = true, opcode = TLMessages.HintAck,
+        expected = false, mergedHint = true)
+      request(mshr = true, hit = false, tagWrite = true, denied = true, opcode = TLMessages.HintAck,
+        expected = false, mergedHint = true)
+      request(mshr = true, hit = false, tagWrite = true, corrupt = true, opcode = TLMessages.HintAck,
+        expected = false, mergedHint = true)
       request(mshr = true, hit = false, tagWrite = true, retry = true, opcode = TLMessages.GrantData, expected = false)
       request(mshr = true, hit = false, tagWrite = true, denied = true, opcode = TLMessages.GrantData, expected = false)
       request(mshr = true, hit = false, tagWrite = true, corrupt = true, opcode = TLMessages.GrantData, expected = false)

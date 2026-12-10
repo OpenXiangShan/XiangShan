@@ -256,6 +256,7 @@ class SDBPTest extends AnyFlatSpec {
     val random = new Random(108)
     simulate(new SCArray(params)) { dut =>
       dut.io.query.valid.poke(false.B); dut.io.training.valid.poke(false.B)
+      dut.io.mergedHintLive.valid.poke(false.B)
       dut.reset.poke(true.B); dut.clock.step(2); dut.reset.poke(false.B)
       for (cycle <- 0 until 1800) {
         // Directed saturation/decrement/shift, then dense random collisions.
@@ -266,14 +267,21 @@ class SDBPTest extends AnyFlatSpec {
         val dead = if (cycle < 24) cycle < 8 || cycle >= 16 else random.nextInt(3) != 0
         val querySource = if (cycle < 24) 0 else random.nextInt(sdbpSources.size)
         val trainingSource = if (cycle < 24) 0 else random.nextInt(sdbpSources.size)
+        val mergedHint = if (cycle < 24) cycle == 16 else random.nextBoolean()
+        val hintSource = if (cycle == 16 || random.nextBoolean()) trainingSource else random.nextInt(sdbpSources.size)
+        val hintIndices = (0 until 3).map(t =>
+          if (cycle == 16 || random.nextBoolean()) trainIndices(t) else random.nextInt(64))
         dut.io.query.valid.poke(query.B)
         dut.io.query.bits.source.poke(sdbpSources(querySource))
         dut.io.training.valid.poke(training.B)
         dut.io.training.bits.dead.poke(dead.B)
         dut.io.training.bits.source.poke(sdbpSources(trainingSource))
+        dut.io.mergedHintLive.valid.poke(mergedHint.B)
+        dut.io.mergedHintLive.bits.source.poke(sdbpSources(hintSource))
         for (table <- 0 until 3) {
           dut.io.query.bits.indices(table).poke(indices(table).U)
           dut.io.training.bits.indices(table).poke(trainIndices(table).U)
+          dut.io.mergedHintLive.bits.indices(table).poke(hintIndices(table).U)
         }
         val expected = (0 until 3).map(t => golden(querySource)(t)(indices(t)))
         dut.clock.step()
@@ -284,9 +292,15 @@ class SDBPTest extends AnyFlatSpec {
           golden(trainingSource)(table)(trainIndices(table)) = if (dead) math.min(3, old + 1)
             else if ((table & 1) != 0) old >> 1 else math.max(0, old - 1)
         }
+        if (mergedHint) for (table <- 0 until 3) {
+          val index = hintIndices(table)
+          val old = golden(hintSource)(table)(index)
+          golden(hintSource)(table)(index) = if (table == 1) old >> 1 else math.max(0, old - 1)
+        }
       }
       // Read every trained entry after the last update, then reset and recheck.
       dut.io.training.valid.poke(false.B); dut.io.query.valid.poke(true.B)
+      dut.io.mergedHintLive.valid.poke(false.B)
       for (source <- sdbpSources.indices; entry <- 0 until 64) {
         dut.io.query.bits.source.poke(sdbpSources(source))
         dut.io.query.bits.indices.foreach(_.poke(entry.U)); dut.clock.step()

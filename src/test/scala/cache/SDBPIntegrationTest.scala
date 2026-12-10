@@ -62,7 +62,7 @@ class SDBPIntegrationTest extends AnyFlatSpec {
 
   behavior of "SDBP three-stage commits"
   it should "predict by current source and train by the displaced or hit sampler entry's source" in {
-    import SDBPSource.{Demand, L1Stream, L2Stream, L2SmsAgt, L2Pht, Other}
+    import SDBPSource.{Demand, L1Stream, L2Bop, L2Stream, L2SmsAgt, L2Pht, Other}
     val params = SDBPParams(samplerSets = 2, samplerWays = Some(1), predictorEntries = 64)
     val resource = scala.io.Source.fromResource("sdbp-root-hash-vectors.csv")
     val indices = try resource.getLines().next().split(',').drop(2).map(_.toInt & 63) finally resource.close()
@@ -74,7 +74,8 @@ class SDBPIntegrationTest extends AnyFlatSpec {
       dut.reset.poke(true.B); dut.clock.step(2); dut.reset.poke(false.B)
       def access(tag: Int, accepted: Boolean, refill: Boolean, source: SDBPSource.Type = Demand,
         pcValid: Boolean = true, training: Option[(SDBPSource.Type, Boolean)] = None, set: Int = 0,
-        samplerWrite: Boolean = true, candidate: Boolean = true, hintHit: Boolean = false): Unit = {
+        samplerWrite: Boolean = true, candidate: Boolean = true, hintHit: Boolean = false,
+        mergedHint: Option[SDBPSource.Type] = None): Unit = {
         dut.io.read.bits.set.poke(set.U); dut.io.read.bits.tag.poke(tag.U)
         dut.io.read.bits.candidate.poke(candidate.B)
         dut.io.read.bits.signature.poke(0.U) // PC zero is valid, not a missing-PC sentinel.
@@ -89,6 +90,11 @@ class SDBPIntegrationTest extends AnyFlatSpec {
         dut.io.commit.bits.set.poke(set.U); dut.io.commit.bits.way.poke(2.U)
         dut.io.commit.bits.refill.poke(refill.B)
         dut.io.commit.bits.hintHit.poke(hintHit.B)
+        dut.io.commit.bits.mergedHint.valid.poke(mergedHint.nonEmpty.B)
+        dut.io.commit.bits.mergedHint.bits.source.poke(mergedHint.getOrElse(Demand))
+        for (table <- 0 until 3) dut.io.commit.bits.mergedHint.bits.indices(table).poke(indices(table).U)
+        val trainsHint = accepted && refill && set == 0 && mergedHint.nonEmpty
+        dut.io.mergedHintLiveTraining.expect(trainsHint.B)
         dut.io.liveTraining.expect(training.exists(!_._2).B)
         dut.io.deadTraining.expect(training.exists(_._2).B)
         dut.io.samplerWrite.expect((accepted && predicts && samplerWrite).B)
@@ -101,6 +107,12 @@ class SDBPIntegrationTest extends AnyFlatSpec {
             val old = counters(previousSource)(table)
             counters(previousSource)(table) =
               if (dead) math.min(3, old + 1) else if (table == 1) old >> 1 else math.max(0, old - 1)
+          }
+        }
+        if (trainsHint) {
+          val hintCounters = counters(mergedHint.get)
+          for (table <- 0 until 3) {
+            hintCounters(table) = if (table == 1) hintCounters(table) >> 1 else math.max(0, hintCounters(table) - 1)
           }
         }
       }
@@ -127,6 +139,19 @@ class SDBPIntegrationTest extends AnyFlatSpec {
       }
       access(12, accepted = true, refill = false, source = L2Pht, training = Some(L2SmsAgt -> false))
       access(14, accepted = false, refill = false, candidate = false, samplerWrite = false)
+      access(15, accepted = true, refill = true, source = L2Bop, training = Some(L2Pht -> true))
+      for (tag <- 16 to 18) {
+        access(tag, accepted = true, refill = true, source = L2Bop, training = Some(L2Bop -> true))
+      }
+      val hint = Some(L2Bop)
+      access(19, accepted = false, refill = true, mergedHint = hint)
+      access(19, accepted = true, refill = true, set = 1, samplerWrite = false, mergedHint = hint)
+      access(18, accepted = true, refill = false, pcValid = false, mergedHint = hint)
+      access(19, accepted = true, refill = false, source = L2Bop, set = 1, samplerWrite = false)
+      access(19, accepted = true, refill = true, pcValid = false, mergedHint = hint)
+      access(19, accepted = true, refill = false, source = L2Bop, set = 1, samplerWrite = false)
+      access(20, accepted = true, refill = true, training = Some(L2Bop -> true), mergedHint = hint)
+      access(20, accepted = true, refill = false, training = Some(Demand -> false))
     }
   }
 }
