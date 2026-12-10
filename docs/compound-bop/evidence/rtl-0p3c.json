@@ -1,0 +1,229 @@
+{
+  "method": "Within each of 55 SPEC inputs, weighted sum across slices divided by sampled coverage; then sum the 55 normalized input values.",
+  "summary": {
+    "dual": {
+      "label": "原始双 BOP",
+      "run": null,
+      "score": {
+        "int": 21.932333644048413,
+        "fp": 25.498368127029003,
+        "all": 23.957357897632072
+      },
+      "traffic": {
+        "v_primary": 7839649.175182613,
+        "v_extra": 0.0,
+        "p_primary": 8019032.493972566,
+        "p_extra": 0.0,
+        "issue": 15858681.66915518
+      },
+      "score_delta_vs_dual_pct": {
+        "int": 0.0,
+        "fp": 0.0,
+        "all": 0.0
+      },
+      "traffic_delta_vs_dual_pct": {
+        "v_primary": 0.0,
+        "v_extra": null,
+        "p_primary": 0.0,
+        "p_extra": null,
+        "issue": 0.0
+      }
+    },
+    "pct0": {
+      "label": "旧 Compound 0%",
+      "run": null,
+      "score": {
+        "int": 21.92961404580646,
+        "fp": 25.501925156805218,
+        "all": 23.95808757830565
+      },
+      "traffic": {
+        "v_primary": 7229544.954481373,
+        "v_extra": 0.0,
+        "p_primary": 8482452.775364423,
+        "p_extra": 0.0,
+        "issue": 15711997.729845794
+      },
+      "score_delta_vs_dual_pct": {
+        "int": -0.012399949253416587,
+        "fp": 0.013950029109688344,
+        "all": 0.0030457476851042387
+      },
+      "traffic_delta_vs_dual_pct": {
+        "v_primary": -7.782289832976208,
+        "v_extra": null,
+        "p_primary": 5.779004907888607,
+        "p_extra": null,
+        "issue": -0.9249440928919328
+      }
+    },
+    "pct3": {
+      "label": "旧 Compound 3%",
+      "run": null,
+      "score": {
+        "int": 21.928925933988676,
+        "fp": 25.31537012573909,
+        "all": 23.85488239065799
+      },
+      "traffic": {
+        "v_primary": 3579426.664321926,
+        "v_extra": 0.0,
+        "p_primary": 8475880.066510562,
+        "p_extra": 0.0,
+        "issue": 12055306.730832487
+      },
+      "score_delta_vs_dual_pct": {
+        "int": -0.015537380175967286,
+        "fp": -0.7176851490191316,
+        "all": -0.4277412701849226
+      },
+      "traffic_delta_vs_dual_pct": {
+        "v_primary": -54.342004542077625,
+        "v_extra": null,
+        "p_primary": 5.6970410443077935,
+        "p_extra": null,
+        "issue": -23.982920003496766
+      }
+    },
+    "sc33": {
+      "label": "非 FIFO secondChance 33%",
+      "run": 46808076756,
+      "score": {
+        "int": 21.921004568969106,
+        "fp": 25.49797665031915,
+        "all": 23.952020821499396
+      },
+      "traffic": {
+        "v_primary": 3381026.830177795,
+        "v_extra": 3034494.9736258625,
+        "p_primary": 5454387.335838527,
+        "p_extra": 3017338.470757357,
+        "issue": 14887247.610399542
+      },
+      "score_delta_vs_dual_pct": {
+        "int": -0.05165467233524401,
+        "fp": -0.0015353010353602592,
+        "all": -0.022277398682613025
+      },
+      "traffic_delta_vs_dual_pct": {
+        "v_primary": -56.87272791643716,
+        "v_extra": null,
+        "p_primary": -31.981977377716465,
+        "p_extra": null,
+        "issue": -6.12556629246842
+      }
+    },
+    "sc38": {
+      "label": "非 FIFO secondChance 38%",
+      "run": 47023954531,
+      "score": {
+        "int": 21.914549384202942,
+        "fp": 25.417123693864873,
+        "all": 23.904555269608846
+      },
+      "traffic": {
+        "v_primary": 2660377.96949275,
+        "v_extra": 3120939.7903352682,
+        "p_primary": 5907274.6338050505,
+        "p_extra": 2561829.2278438597,
+        "issue": 14250421.621476928
+      },
+      "score_delta_vs_dual_pct": {
+        "int": -0.08108694739967781,
+        "fp": -0.3186260107289285,
+        "all": -0.2204025512698382
+      },
+      "traffic_delta_vs_dual_pct": {
+        "v_primary": -66.06508901043036,
+        "v_extra": null,
+        "p_primary": -26.334322273351553,
+        "p_extra": null,
+        "issue": -10.141196356859139
+      }
+    },
+    "sc43": {
+      "label": "非 FIFO secondChance 43%",
+      "run": 47023959964,
+      "score": {
+        "int": 21.925389226335852,
+        "fp": 25.409847503303453,
+        "all": 23.905434743786543
+      },
+      "traffic": {
+        "v_primary": 2255740.2571737417,
+        "v_extra": 3118198.6350668636,
+        "p_primary": 6102253.013652081,
+        "p_extra": 2156713.6834081193,
+        "issue": 13632905.589300804
+      },
+      "score_delta_vs_dual_pct": {
+        "int": -0.031662922082364986,
+        "fp": -0.3471619175178353,
+        "all": -0.2167315530677172
+      },
+      "traffic_delta_vs_dual_pct": {
+        "v_primary": -71.22651528445216,
+        "v_extra": null,
+        "p_primary": -23.902877083503714,
+        "p_extra": null,
+        "issue": -14.035063735363739
+      }
+    },
+    "fifo33": {
+      "label": "Teacher FIFO 33%",
+      "run": 47052100370,
+      "score": {
+        "int": 21.91032939215812,
+        "fp": 25.43604321880611,
+        "all": 23.913078700288068
+      },
+      "traffic": {
+        "v_primary": 2969711.599013488,
+        "v_extra": 3237763.209758498,
+        "p_primary": 5751776.537549149,
+        "p_extra": 2728102.1170867854,
+        "issue": 14687353.46340792
+      },
+      "score_delta_vs_dual_pct": {
+        "int": -0.10032790968537153,
+        "fp": -0.24442704690904593,
+        "all": -0.18482504428578572
+      },
+      "traffic_delta_vs_dual_pct": {
+        "v_primary": -62.119330436182274,
+        "v_extra": null,
+        "p_primary": -28.273435207147234,
+        "p_extra": null,
+        "issue": -7.386037693318926
+      }
+    },
+    "fifo33_half": {
+      "label": "Teacher FIFO 33% + FilterTable 1024",
+      "run": 47077978334,
+      "score": {
+        "int": 21.663612991385804,
+        "fp": 25.52068883215854,
+        "all": 23.84768644509264
+      },
+      "traffic": {
+        "v_primary": 4332461.468656972,
+        "v_extra": 2652963.8664891385,
+        "p_primary": 4727253.363750255,
+        "p_extra": 3721110.354223267,
+        "issue": 15433789.053119633
+      },
+      "score_delta_vs_dual_pct": {
+        "int": -1.2252259929281584,
+        "fp": 0.08753777896035597,
+        "all": -0.4577777441404307
+      },
+      "traffic_delta_vs_dual_pct": {
+        "v_primary": -44.736538946514095,
+        "v_extra": null,
+        "p_primary": -41.04957964313709,
+        "p_extra": null,
+        "issue": -2.6792429843771615
+      }
+    }
+  }
+}

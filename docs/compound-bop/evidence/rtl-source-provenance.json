@@ -1,0 +1,27 @@
+{
+  "target_root": "7b97fc960a9cffd8ef39f993900ca6568daec346",
+  "gitlink": "160000 commit 7b171ef6b95628bd95ffaf5d18345f11c1827d21\tXSCache",
+  "local_elaboration": "[709] CompoundBOP trial_0149: offsets=72/37 total=109 slots=2/6 bankNum=4 maxTestNum=2 RR=256/12 roundMax=33 scoreMax=24 scoreBits=5 countBits=12 DQ=16/300 filter=2048 x 8 row=64 thresholdPct=33/3 secondChance=true issueThreshold=14 badScore=2/0 delayOut=true/false reqEntries=8/8 enableRecentFilter=false tlbWeights=3/1 issueWeights=3/1",
+  "sources": {
+    "XSCache/src/main/scala/coupledL2/prefetch/Prefetcher.scala": {
+      "archive": "/nfs/home/lixin/tmp_ci/compound-bop-spec06-gcc16-0.3c-20261125-181526/legacy-dual-bop/source-context.json",
+      "sha256_archived": "fc780414d86fe48d84eccc2e227fd5074864514b9a1c9fff7e021e60e443dad4",
+      "sha256_at_target_gitlink": "fc780414d86fe48d84eccc2e227fd5074864514b9a1c9fff7e021e60e443dad4"
+    },
+    "XSCache/src/main/scala/coupledL2/prefetch/BestOffsetPrefetch.scala": {
+      "archive": "/nfs/home/lixin/tmp_ci/compound-bop-spec06-gcc16-0.3c-20261125-181526/legacy-dual-bop/source-context.json",
+      "sha256_archived": "9b0c734e6b353206f741338fde0fe61a17ed44ebdf85834af87e93fef8608885",
+      "sha256_at_target_gitlink": "9b0c734e6b353206f741338fde0fe61a17ed44ebdf85834af87e93fef8608885"
+    },
+    "XSCache/src/main/scala/coupledL2/prefetch/compoundBop/CompoundBOPParameters.scala": {
+      "archive": "/nfs/home/lixin/tmp_local/compound-bop-second-chance-vbest-rtl-50w100w-20261202/source.sha256",
+      "sha256_archived": "0161f159cc8b37a583c8c6ead7e83bd3f31a89b0389ab716a17e3c08128c86d0",
+      "sha256_at_target_gitlink": "0161f159cc8b37a583c8c6ead7e83bd3f31a89b0389ab716a17e3c08128c86d0"
+    },
+    "XSCache/src/main/scala/coupledL2/prefetch/compoundBop/StudentCoverageLearner.scala": {
+      "archive": "/nfs/home/lixin/tmp_local/compound-bop-second-chance-vbest-rtl-50w100w-20261202/source.sha256",
+      "sha256_archived": "bbb5ed5ae3e332d582a43f095e9fffc98b29d1ac64430ea1e1435ece5752c77e",
+      "sha256_at_target_gitlink": "bbb5ed5ae3e332d582a43f095e9fffc98b29d1ac64430ea1e1435ece5752c77e"
+    }
+  }
+}
