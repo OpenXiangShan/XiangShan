@@ -76,6 +76,76 @@ def test_backend_model_requires_current_monitor_snapshot_for_cfvec() -> None:
         model.observed_cfvec_pc(0)
 
 
+def test_cfvec_backpressure_holds_cross_ftq_packet_until_accepted() -> None:
+    model = BackendModel()
+    interface = _ObserveIf()
+    model.cfvec_if = interface
+    port = SimpleNamespace(decode_can_accept=_Signal(0), resuming_vtype=_Signal())
+    model.to_ibuf_if = port
+    pcs = (0x80000038, 0x80000044, 0x80000048)
+    model.set_golden_trace(GoldenTrace([
+        TraceEntry(index=index, pc=pc, instr=0x13, size=4)
+        for index, pc in enumerate(pcs)
+    ]))
+    _set_first_cfvec(model, interface, pcs[0], ftq_value=3)
+    interface.cfvec_valid[1].value = 1
+    interface.cfvec_foldpc[1].value = fold_pc(pcs[1])
+    interface.cfvec_ftq_ptr_value[1].value = 4
+    model._ftq_start_pc_by_value[4] = pcs[1] + 2
+
+    for cycle in (10, 11):
+        model.begin_cycle(cycle)
+        _sample_cfvec(model, interface)
+        assert not model._cfvec_queue
+        assert model.golden_trace.cursor == 0
+        assert model._current_ftq_entry is None
+        assert not model._pending_resolves
+
+    model.begin_cycle(12)
+    port.decode_can_accept.value = 1
+    model.set_can_accept(0)
+    snapshot = _capture_cfvec(model, interface)
+    port.decode_can_accept.value = 0
+    model._sample_cfvec(snapshot)
+    assert [entry.pc for entry in model._cfvec_queue] == list(pcs[:2])
+    assert model.golden_trace.cursor == 2
+
+    model.begin_cycle(13)
+    model.set_can_accept(1)
+    snapshot = _capture_cfvec(model, interface)
+    port.decode_can_accept.value = 1
+    model._sample_cfvec(snapshot)
+    assert [entry.pc for entry in model._cfvec_queue] == list(pcs[:2])
+    assert model.golden_trace.cursor == 2
+
+    model.begin_cycle(14)
+    _set_first_cfvec(model, interface, pcs[2], ftq_value=4)
+    interface.cfvec_valid[1].value = 0
+    _sample_cfvec(model, interface)
+    assert [entry.pc for entry in model._cfvec_queue] == list(pcs)
+    assert model.golden_trace.cursor == 3
+    assert model._active_wrong_path_episode() is None
+
+
+def test_cfvec_vtype_resume_waits_for_acceptance() -> None:
+    model = BackendModel()
+    interface = _ObserveIf()
+    model.cfvec_if = interface
+    model.to_ibuf_if = SimpleNamespace(
+        decode_can_accept=_Signal(1), resuming_vtype=_Signal(1),
+    )
+    _set_first_cfvec(model, interface, 0x80001000)
+    model.begin_cycle(10)
+    _sample_cfvec(model, interface)
+    assert not model._cfvec_queue
+    assert model._current_ftq_entry is None
+
+    model.to_ibuf_if.resuming_vtype.value = 0
+    model.begin_cycle(11)
+    _sample_cfvec(model, interface)
+    assert [entry.pc for entry in model._cfvec_queue] == [0x80001000]
+
+
 def _source_bound_cfi_model() -> tuple[BackendModel, QueueInstr]:
     model = BackendModel()
     source = _queue_instr(0x80000020, 1, 9)
@@ -520,6 +590,30 @@ def test_cfvec_boundary_inference_does_not_classify_failed_translation_as_mmio()
     )
 
     assert model._cfvec_uses_uncache_fetch(0x10001000) is False
+
+
+def test_cfvec_boundary_inference_uses_observed_fetch_privilege() -> None:
+    model = BackendModel()
+    interface = _ObserveIf()
+    model.cfvec_if = interface
+    va, pa = 0x803C0FF8, 0x805C0FF8
+    model.env = SimpleNamespace(
+        page_table=PageTableModel("sv39"),
+        pma_cacheable_for_addr=lambda addr: not (0x805C0000 <= addr < 0x805C1000),
+    )
+    model.env.page_table.map_page(va >> 12, pa >> 12, u=1)
+    assert model._cfvec_uses_uncache_fetch(va) is False
+
+    model.begin_cycle(10)
+    model.consume_backend_observation(BackendObservationSnapshot(priv_imode=0))
+    _set_first_cfvec(model, interface, va)
+    _sample_cfvec(model, interface)
+
+    assert model._cfvec_queue[0].is_last_in_entry is True
+    assert model._current_ftq_entry is None
+    assert model.ftq_entries[0].observed_last_in_entry is True
+    model.begin_cycle(30)
+    assert model._plan_commit_entry_for_cycle() is not None
 
 
 def test_cfvec_boundary_inference_uses_stage2_pbmt_when_stage1_is_pma() -> None:

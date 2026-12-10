@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Optional
 
-from ..bundles import BackendCfVecBundle, BackendFromIfuBundle, BackendToFtqBundle
+from ..bundles import BackendCfVecBundle, BackendFromIfuBundle, BackendToFtqBundle, BackendToIBufBundle
 from ..bundles.ptw import PTWBundle
 from ..model.backend_runtime import (
     BackendObservationSnapshot,
@@ -80,6 +80,7 @@ class FrontendMonitor:
     def __init__(self) -> None:
         self.cfvec_if = None
         self.backend_to_ftq_if = None
+        self.backend_to_ibuf_if = None
         self.backend_from_ifu_if = None
         self.from_ftq_if = None
         self.ptw_if = None
@@ -177,6 +178,11 @@ class FrontendMonitor:
             raise TypeError("FrontendMonitor requires an explicitly bound BackendFromIfuBundle")
         self.backend_from_ifu_if = target
 
+    def bind_backend_to_ibuf(self, target) -> None:
+        if not isinstance(target, BackendToIBufBundle):
+            raise TypeError("FrontendMonitor requires an explicitly bound BackendToIBufBundle")
+        self.backend_to_ibuf_if = target
+
     def bind_observation_interfaces(self, *, from_ftq_if, ptw_if, ptw_get_gpa_provider, ftq_write_flag_provider=None) -> None:
         self.from_ftq_if = from_ftq_if
         self.ptw_if = ptw_if
@@ -206,9 +212,13 @@ class FrontendMonitor:
             return 0
 
     def capture_cfvec_snapshot(self, cycle: int) -> CfVecCycleSnapshot:
-        if self.cfvec_if is None:
+        if self.cfvec_if is None or self.backend_to_ibuf_if is None:
             raise AssertionError("FrontendMonitor observation interface is not bound")
-        return capture_cfvec_snapshot(cycle, self._read_cfvec_slot)
+        return capture_cfvec_snapshot(
+            cycle, self._read_cfvec_slot,
+            decode_can_accept=bool(self._read(self.backend_to_ibuf_if.decode_can_accept)),
+            resuming_vtype=bool(self._read(self.backend_to_ibuf_if.resuming_vtype)),
+        )
 
     def capture_icache_request(self, cycle: int) -> ICacheRequestSnapshot:
         if self.icache_if is None:
@@ -305,14 +315,20 @@ class FrontendMonitor:
         wen = self._read(self.from_ftq_if.io_backend_fromFtq_wen)
         index = self._read(self.from_ftq_if.io_backend_fromFtq_ftqIdx)
         flag = self.ftq_write_flag_provider(index) if wen and self.ftq_write_flag_provider else None
+        sampled = self.ptw_agent_input_snapshot
+        priv_imode = 1
+        if sampled is not None and sampled.cycle == int(cycle) and sampled.req_valid:
+            priv_imode = int(sampled.context["priv_imode"])
+        elif self.csr_ctrl_if is not None:
+            priv_imode = self._read(self.csr_ctrl_if.io_tlbCsr_priv_imode, 1)
         backend = BackendObservationSnapshot(
             from_ftq_wen=wen,
             from_ftq_ftq_idx=index,
             from_ftq_start_pc_addr=self._read(self.from_ftq_if.io_backend_fromFtq_startPc_addr),
             from_ftq_flag=flag,
+            priv_imode=priv_imode,
         )
         cfvec = self.capture_cfvec_snapshot(cycle)
-        sampled = self.ptw_agent_input_snapshot
         if sampled is not None and sampled.cycle == int(cycle):
             request = {
                 "req_valid": sampled.req_valid,

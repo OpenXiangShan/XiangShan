@@ -291,6 +291,7 @@ class FrontendEnv:
         )
         self.monitor.bind_cfvec(self.backend_cfvec_if)
         self.monitor.bind_backend_to_ftq(self.backend_to_ftq_if)
+        self.monitor.bind_backend_to_ibuf(self.backend_to_ibuf_if)
         self.monitor.bind_backend_from_ifu(self.backend_from_ifu_if)
         self.monitor.bind_icache(self.icache_if)
         self.monitor.bind_uncache(self.uncache_if)

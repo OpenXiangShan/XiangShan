@@ -37,12 +37,19 @@ def test_frontend_monitor_snapshot_is_shared_before_backend_drive(monkeypatch) -
     dut.io_ptw_resp_valid.value = 1
     dut.io_ptw_resp_ready.value = 1
     dut.io_ptw_resp_bits_s1_entry_ppn.value = 0x123
+    dut.io_backend_toIBuf_decodeCanAccept.value = 1
+    dut.io_backend_toIBuf_resumingVType.value = 0
+    dut.io_tlbCsr_priv_imode.value = 0
     env.ptw_agent.last_drive_expectation = {
         "vpn": 0x80001, "s2xlate": 0, "get_gpa": 0,
         "resp": {"s1_entry_ppn": 0x123},
     }
 
+    env.monitor.capture_ptw_agent_inputs(7)
     snapshot = env.monitor.capture_cycle_observation(7)
+    assert snapshot.cfvec.decode_can_accept is True
+    assert snapshot.cfvec.resuming_vtype is False
+    assert snapshot.backend.priv_imode == 0
     env._begin_backend_cycle(7)
     assert env.backend_model.current_frontend_observation() is snapshot.backend
     assert env.backend_model._cfvec_cycle_snapshot is snapshot.cfvec
@@ -52,6 +59,9 @@ def test_frontend_monitor_snapshot_is_shared_before_backend_drive(monkeypatch) -
     dut.io_ptw_req_0_valid.value = 0
     dut.io_ptw_resp_valid.value = 0
     dut.io_ptw_resp_bits_s1_entry_ppn.value = 0
+    dut.io_backend_toIBuf_decodeCanAccept.value = 0
+    dut.io_backend_toIBuf_resumingVType.value = 1
+    dut.io_tlbCsr_priv_imode.value = 1
 
     env.ptw_resp_input_checker.on_clock_edge(7)
     assert env.ptw_resp_input_checker.get_stats()["checked_count"] == 1
@@ -80,9 +90,13 @@ def test_frontend_monitor_snapshot_is_shared_before_backend_drive(monkeypatch) -
     assert env.monitor.observations[0].pc == pc
     assert env.monitor.exception_mark_count == 1
 
+    env.monitor.capture_ptw_agent_inputs(8)
     next_snapshot = env.monitor.capture_cycle_observation(8)
     assert next_snapshot.backend.from_ftq_wen == 0
     assert not next_snapshot.cfvec.slots[0].valid
+    assert next_snapshot.cfvec.decode_can_accept is False
+    assert next_snapshot.cfvec.resuming_vtype is True
+    assert next_snapshot.backend.priv_imode == 1
     assert next_snapshot.ptw["resp_valid"] == 0
 
 

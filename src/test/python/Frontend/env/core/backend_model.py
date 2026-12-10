@@ -2973,7 +2973,7 @@ class BackendModel:
         pbmt = 0
         page_table = getattr(self.env, "page_table", None)
         if page_table is not None:
-            translate_kwargs = {}
+            translate_kwargs = {"priv_imode": int(self._last_observation.priv_imode)}
             if page_table.mode == "bare":
                 oracle = getattr(self.env, "translation_oracle", None)
                 active = oracle.get_active() if oracle is not None else None
@@ -3933,6 +3933,9 @@ class BackendModel:
             or int(snapshot.cycle) != int(self.current_cycle)
         ):
             raise AssertionError("BackendModel requires the active cfVec snapshot for the current cycle")
+        # Valid output can remain visible across stalls without a new transfer.
+        if not snapshot.decode_can_accept or snapshot.resuming_vtype:
+            return
         recovery_first_cfvec_seen = False
         recovery_target_seen_this_cycle = False
 

@@ -36,9 +36,17 @@ class CfVecSlotSnapshot:
 class CfVecCycleSnapshot:
     cycle: int
     slots: tuple[CfVecSlotSnapshot, ...]
+    decode_can_accept: bool = True
+    resuming_vtype: bool = False
 
 
-def capture_cfvec_snapshot(cycle: int, read_slot: Callable[[str, int], int]) -> CfVecCycleSnapshot:
+def capture_cfvec_snapshot(
+    cycle: int,
+    read_slot: Callable[[str, int], int],
+    *,
+    decode_can_accept: bool,
+    resuming_vtype: bool,
+) -> CfVecCycleSnapshot:
     exception_signals = (
         (1, "cfvec_exception_vec_1"),
         (2, "cfvec_exception_vec_2"),
@@ -79,7 +87,10 @@ def capture_cfvec_snapshot(cycle: int, read_slot: Callable[[str, int], int]) -> 
             specvtype_vsew=read_slot("cfvec_specvtype_vsew", slot),
             specvtype_vlmul=read_slot("cfvec_specvtype_vlmul", slot),
         ))
-    return CfVecCycleSnapshot(cycle=int(cycle), slots=tuple(slots))
+    return CfVecCycleSnapshot(
+        cycle=int(cycle), slots=tuple(slots),
+        decode_can_accept=bool(decode_can_accept), resuming_vtype=bool(resuming_vtype),
+    )
 
 
 @dataclass(frozen=True)
@@ -89,6 +100,7 @@ class BackendObservationSnapshot:
     from_ftq_start_pc_addr: int = 0
     from_ftq_flag: Optional[int] = None
     ibuf_full: int = 0
+    priv_imode: int = 1
 
 
 @dataclass(frozen=True)

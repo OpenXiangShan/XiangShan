@@ -1,5 +1,7 @@
 """Shared fakes and cfVec helpers for backend model tests."""
 
+from types import SimpleNamespace
+
 from env.core.backend_model import BackendModel
 from env.model.backend_state import QueueInstr
 from env.monitors.frontend_monitor import FrontendMonitor
@@ -46,6 +48,9 @@ class ObserveIf:
 def capture_cfvec(model: BackendModel, interface: ObserveIf):
     monitor = FrontendMonitor()
     monitor.cfvec_if = interface
+    monitor.backend_to_ibuf_if = model.to_ibuf_if or SimpleNamespace(
+        decode_can_accept=Signal(model.can_accept), resuming_vtype=Signal(),
+    )
     snapshot = monitor.capture_cfvec_snapshot(model.current_cycle)
     model.accept_cfvec_snapshot(snapshot)
     return snapshot

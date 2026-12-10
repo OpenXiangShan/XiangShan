@@ -93,6 +93,9 @@ def _new_monitor(memory: MemoryModel | None = None) -> tuple[FrontendFlowChecker
     interface = _ObserveIf()
     sampler = FrontendMonitor()
     sampler.cfvec_if = interface
+    sampler.backend_to_ibuf_if = SimpleNamespace(
+        decode_can_accept=_Signal(1), resuming_vtype=_Signal(),
+    )
     sampler.backend_to_ftq_if = interface
     sampler.from_ftq_if = SimpleNamespace(
         io_backend_fromFtq_wen=_Signal(),

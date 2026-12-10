@@ -12,7 +12,9 @@
 
 ## [规范] 总体模型
 
-首先，采集 DUT 的输出 `cfVec` 信号，并将其中所有有效指令按出现顺序依次放入一个逻辑 queue 中。
+首先，采集 DUT 的输出 `cfVec` 信号，并将其中实际接收的有效指令按出现顺序依次放入一个逻辑 queue 中。
+当前接口以同一 pre-backend 快照中的 `valid && decodeCanAccept && !resumingVType`
+作为接收条件。背压或 VType 恢复期间仍可观测到有效输出，但保持的输出不代表新事务，不入队。
 
 由于 Frontend 中的 BPU 只负责预测，因此 `cfVec` 中的指令流可能因为 BPU 预测错误而与 golden trace
 产生偏差。Backend Agent 的职责，就是基于这个 queue 与 golden trace 的比较结果，生成语义等价的：
@@ -53,7 +55,7 @@ BackendModel 只持久保存一条指令队列。instruction commit 和 FTQ-entr
 
 ### `cfVec_queue` 语义
 
-- 所有有效 `cfVec` 指令按观测顺序入队
+- 所有实际接收的有效 `cfVec` 指令按观测顺序入队；接收控制与指令来自同一周期、同一采样相位
 - queue 头与 golden trace 对比；匹配成功表示该指令位于正确路径
 - 首次 mismatch 标记唯一的 wrong-path 起点，并在后续某个时刻触发 `redirect`
 - 任意时刻只允许存在一段 active wrong-path episode；在该 episode 被 `redirect` 清除之前，不得把后续观测重新切成第二段 wrong-path，也不得因为中途看到某个临时 target、wait 条件或 FTQ pointer 变化而重置 wrong-path 起点
@@ -84,6 +86,8 @@ BackendModel 只持久保存一条指令队列。instruction commit 和 FTQ-entr
   计算 instruction commit 候选、选择 FTQ-entry commit 和 redirect。
 - `_sample_cfvec()` 负责“DUT 观测 -> queue entry -> 路径/异常语义”；
   exception-marked entry 保留身份，但不分类为普通 CFI。
+- `_cfvec_uses_uncache_fetch()` 推断单指令 FTQ 边界时使用观察快照中的实际
+  `priv_imode`，不能用 PageTableModel 默认 S 态解释 U 态取指。
 - `_ready_resolves_for_cycle()` 处理 resolve ready 条件；
   `_plan_instruction_commits_for_cycle()` 推进 instruction commit；
   `_plan_commit_entry_for_cycle()` 决定 FTQ-entry commit。
@@ -140,7 +144,7 @@ BackendModel 只持久保存一条指令队列。instruction commit 和 FTQ-entr
 ### 必须项（违反即语义错误）
 
 - `cfVec_queue` 入队严格按 DUT 观测顺序，不因等待目标 PC 而暂停或跳过包。
-- 除非该指令位于 DUT 首次看到 redirect valid 的周期 `M` 或下一拍 `M+1` 的 skip 窗口，或在语义上被某次 `redirect` 作为 wrong-path flush 清除，否则任何已观测到的 `cfVec` 包都不得被丢弃、跳过采样或绕过入队。
+- 除非该指令位于 DUT 首次看到 redirect valid 的周期 `M` 或下一拍 `M+1` 的 skip 窗口，或在语义上被某次 `redirect` 作为 wrong-path flush 清除，否则任何已实际接收的 `cfVec` 包都不得被丢弃、跳过采样或绕过入队。`valid` 为真但接收条件不成立的保持拍不算新包，不得推动 golden、FTQ 或 resolve 状态。
 - 首次 mismatch 只定义一个 wrong-path 起点，并沿该起点向后标记同一段 wrong-path。
 - 任意时刻只允许存在一个 active wrong-path episode；在该 episode 被 `redirect` 清除之前，不得重新开第二个 wrong-path episode。
 - mismatch 后继续接收 `cfVec`，不得进入“暂停构队列”等待模式。

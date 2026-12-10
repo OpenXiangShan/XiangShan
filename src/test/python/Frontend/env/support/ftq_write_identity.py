@@ -10,8 +10,8 @@ _POINTER_INPUTS = {
     's3_value': 'inner_ftq.io_fromBpu_s3FtqPtr_value',
     's2_flag': 'inner_ftq.io_fromBpu_s2FtqPtr_flag',
     's2_value': 'inner_ftq.io_fromBpu_s2FtqPtr_value',
-    'bpu_flag': 'inner_ftq.bpuPtr_ptrs_0_flag',
-    'bpu_value': 'inner_ftq.bpuPtr_ptrs_0_value',
+    'bpu_flag': 'Frontend_top.Frontend.inner_ftq.bpuPtr_ptrs_0_flag',
+    'bpu_value': 'Frontend_top.Frontend.inner_ftq.bpuPtr_ptrs_0_value',
 }
 
 
