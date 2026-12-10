@@ -5,30 +5,39 @@ on:
     - cron: '33 15 * * *'
 
 jobs:
-  run:
-    name: Run Performance Test
-    uses: ./.github/workflows/perf-template.yml
+  build:
+    name: Build EMU
+    uses: ./.github/workflows/perf-build.yml
     with:
       test_branch: kunminghu-v3
+
+  run:
+    name: Run Performance Test
+    needs: build
+    uses: ./.github/workflows/perf-run.yml
+    with:
+      spec_dir: ${{ needs.build.outputs.SPEC_DIR }}
+      num_cores: ${{ fromJSON(needs.build.outputs.NUM_CORES) }}
+      llc: ${{ needs.build.outputs.LLC }}
       benchmark_type: spec06-rva23-novec-gcc16-0.3c
       servers: all
 
   report:
     name: Generate Report
-    needs: run
+    needs: [build, run]
     runs-on: perf
     steps:
       - uses: actions/checkout@v7
       - name: Link current report
         run: |
-          if [ ! -L "/nfs/home/cirunner/perf-report/nightly-${{ needs.run.outputs.DATE }}" ]; then
-            ln -s "${{ needs.run.outputs.SPEC_DIR }}" "/nfs/home/cirunner/perf-report/nightly-${{ needs.run.outputs.DATE }}"
+          if [ ! -L "/nfs/home/cirunner/perf-report/nightly-${{ needs.build.outputs.DATE }}" ]; then
+            ln -s "${{ needs.build.outputs.SPEC_DIR }}" "/nfs/home/cirunner/perf-report/nightly-${{ needs.build.outputs.DATE }}"
           else
             echo "Symlink already exists"
           fi
       - name: Find previous commit
         run: |
-          PREV_DIR=$(find "/nfs/home/cirunner/perf-report" -maxdepth 1 -name "nightly-*" ! -name "nightly-${{ needs.run.outputs.DATE }}" | sort | tail -n1)
+          PREV_DIR=$(find "/nfs/home/cirunner/perf-report" -maxdepth 1 -name "nightly-*" ! -name "nightly-${{ needs.build.outputs.DATE }}" | sort | tail -n1)
           echo "Found previous report: $PREV_DIR"
           PREV_DIR=$(readlink -f "$PREV_DIR" || true)
           echo "Resolved to: $PREV_DIR"
