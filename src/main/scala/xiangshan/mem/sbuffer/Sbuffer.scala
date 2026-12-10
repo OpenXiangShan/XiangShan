@@ -203,11 +203,6 @@ class Sbuffer(implicit p: Parameters)
   extends DCacheModule
     with HasSbufferConst
     with HasPerfEvents {
-  // TODO: Define how Store Offload coexists with store prefetching.
-  require(!EnableStoreOffload || !(EnableStorePrefetchAtIssue || EnableStorePrefetchAtCommit ||
-    EnableStorePrefetchSMS || EnableStorePrefetchSPB),
-    "Store Offload currently requires store prefetching to be disabled")
-
   val io = IO(new Bundle() {
     val storeOffloadBusy = Output(Bool())
     val hartId = Input(UInt(hartIdLen.W))
