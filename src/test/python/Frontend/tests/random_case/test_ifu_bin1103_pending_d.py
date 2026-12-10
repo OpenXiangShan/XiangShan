@@ -415,6 +415,7 @@ def test_native_pending_d_redirect(env, split_recovery, variant):
         complete_mmio_redirect_recovery(
             env, parameters, accepted, expected,
             recovery_accept_start=recovery_accept_start,
+            drain_backend=True,
         )
         assert len(redirect_owners) == 1, redirect_owners
         assert not any(

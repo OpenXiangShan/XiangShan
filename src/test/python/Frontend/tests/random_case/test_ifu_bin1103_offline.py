@@ -421,9 +421,15 @@ def test_complete_recovery_waits_for_six_and_grades_only_suffix(monkeypatch):
         set_a_ready=lambda _value: None,
         get_stats=lambda: {},
     )
+    backend_model = SimpleNamespace(
+        commit_min_delay=4096,
+        commit_max_delay=4096,
+        set_can_accept=lambda value: setattr(backend_model, "can_accept", value),
+    )
     monitor = SimpleNamespace(observations=[])
     env = SimpleNamespace(
-        uncache_agent=agent, monitor=monitor, get_errors=lambda: [],
+        uncache_agent=agent, backend_model=backend_model,
+        monitor=monitor, get_errors=lambda: [],
     )
     parameters = {
         "mode": "before_d",
@@ -452,5 +458,8 @@ def test_complete_recovery_waits_for_six_and_grades_only_suffix(monkeypatch):
     monkeypatch.setattr(support, "run_until", fake_run_until)
     support.complete_mmio_redirect_recovery(
         env, parameters, accepted, [], recovery_accept_start=1,
+        drain_backend=True,
     )
     assert accepted == [(0x80000000, 0x13, False), *recovery]
+    assert backend_model.can_accept == 1
+    assert backend_model.commit_min_delay == backend_model.commit_max_delay == 0

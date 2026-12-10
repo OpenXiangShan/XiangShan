@@ -423,9 +423,18 @@ def complete_mmio_redirect_recovery(
     expected,
     *,
     recovery_accept_start=None,
+    drain_backend=False,
 ):
     """Drain recovery instructions and optionally grade only the recovery suffix."""
     agent = env.uncache_agent
+    if drain_backend:
+        # The pre-redirect phase intentionally held commits to keep the old
+        # request pending. Once that proof is complete, recover with the normal
+        # backend accepting and draining entries so a long suffix cannot fill
+        # IBuffer and stop before all recovery requests are issued.
+        env.backend_model.set_can_accept(1)
+        env.backend_model.commit_min_delay = 0
+        env.backend_model.commit_max_delay = 0
     request_before = agent.req_count
     accepted_before = len(accepted) if recovery_accept_start is None else int(recovery_accept_start)
     if recovery_accept_start is None:
