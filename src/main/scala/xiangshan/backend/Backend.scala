@@ -224,6 +224,8 @@ class BackendInlinedImp(override val wrapper: BackendInlined)(implicit p: Parame
   println(s"[Backend] ctrlBlock.io.fromWB.wbData.size = ${ctrlBlock.io.fromWB.wbData.size}, wbDataPathToCtrlBlock.size = ${wbDataPathToCtrlBlock.size}")
   assert(ctrlBlock.io.fromWB.wbData.size == wbDataPathToCtrlBlock.size, "ctrlBlock.io.fromWB.wbData.size == wbDataPathToCtrlBlock.size")
   ctrlBlock.io.fromWB.wbData.zip(wbDataPathToCtrlBlock.sortBy(_.bits.params.exuIdx)).map(x => x._1 := x._2)
+  // TraceRTL raises exceptions only from the trace (at decode)
+  if (env.TraceRTLMode) ctrlBlock.io.fromWB.wbData.foreach(wb => wb.bits.exceptionVec := 0.U.asTypeOf(wb.bits.exceptionVec))
   ctrlBlock.io.fromWB.delayedOldestExuRedirect := intRegion.io.wbDataPathToCtrlBlock.delayedOldestExuRedirect.get
   ctrlBlock.io.fromMem.stIn <> io.mem.stIn
   ctrlBlock.io.fromMem.violation <> io.mem.memoryViolation
@@ -271,7 +273,7 @@ class BackendInlinedImp(override val wrapper: BackendInlined)(implicit p: Parame
   ctrlBlock.io.toDispatch.vlWriteBackInfo.vlFromIntIsVlmax := vlFromIntIsVlmax
   ctrlBlock.io.csrCtrl <> intRegion.io.csrio.get.customCtrl
   private val csr2rob = ctrlBlock.io.robio.csr.csr2rob
-  csr2rob.intrBitSet := csrio.interrupt
+  csr2rob.interruptState := csrio.interruptState
   csr2rob.trapTarget := csrio.trapTarget
   csr2rob.wfiEvent := csrio.wfiEvent
   csr2rob.criticalErrorState := csrio.criticalErrorState

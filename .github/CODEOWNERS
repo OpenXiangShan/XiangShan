@@ -42,9 +42,12 @@ src/main/scala/xiangshan/L2Top.scala @linjuanZ
 src/main/scala/xiangshan/Parameters.scala @Yan-Muzi @Lemover @linjuanZ
 src/main/scala/xiangshan/XSTile.scala @linjuanZ
 
+src/main/scala/xiangshan/tracertl/ @Lemover @trace1729
+
 coupledL2/ @linjuanZ
 huancun/ @linjuanZ
 yunsuan/ @Lemover
+TraceRTL/ @Lemover @trace1729
 
 src/main/scala/top/ @Tang-Haojin
 

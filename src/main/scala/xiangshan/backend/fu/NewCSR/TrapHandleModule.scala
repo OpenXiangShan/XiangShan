@@ -4,6 +4,7 @@ import chisel3._
 import chisel3.util._
 import xiangshan.ExceptionNO
 import xiangshan.backend.fu.NewCSR.CSRBundles.{CauseBundle, PrivState, XtvecBundle}
+import xiangshan.backend.fu.NewCSR.CSRConfig.HIIDWidth
 import xiangshan.backend.fu.NewCSR.CSRDefines.XtvecMode
 import xiangshan.backend.fu.NewCSR.CSRBundleImplicitCast._
 
@@ -119,7 +120,7 @@ class TrapHandleIO extends Bundle {
   val in = Input(new Bundle {
     val trapInfo = ValidIO(new Bundle {
       val trapVec = UInt(64.W)
-      val intrVec = UInt(12.W)
+      val intrVec = UInt(HIIDWidth.W)
       val isInterrupt = Bool()
       // trap to x mode
       val irToHS = Bool()

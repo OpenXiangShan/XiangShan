@@ -46,12 +46,15 @@ import xiangshan.frontend.icache.ICachePerfInfo
 import xiangshan.frontend.icache.MainPipeToIfuReq
 import xiangshan.frontend.instruncache.InstrUncacheReq
 import xiangshan.frontend.instruncache.InstrUncacheResp
+import xiangshan.tracertl.TracertlInstrBundle
 
 class BpuToFtqIO(implicit p: Parameters) extends FrontendBundle {
   val prediction: DecoupledIO[BpuPrediction] = Decoupled(new BpuPrediction)
   val meta:       DecoupledIO[BpuMeta]       = Decoupled(new BpuMeta)
   val s2FtqPtr:   FtqPtr                     = Output(new FtqPtr)
   val s3FtqPtr:   FtqPtr                     = Output(new FtqPtr)
+  // how many entries the group now leaving s3 occupies, so Ftq knows how far the point of no return has moved
+  val s3NumBlocks: UInt = Output(UInt(log2Ceil(MaxPredictionNum + 1).W))
 
   // perfMeta uses the same valid signal as meta
   val perfMeta: BpuPerfMeta   = Output(new BpuPerfMeta)
@@ -323,6 +326,9 @@ class FetchToIBuffer(implicit p: Parameters) extends FrontendBundle {
   val debug_seqNum:   Vec[InstSeqNum] = Vec(IBufferEnqueueWidth, InstSeqNum())
   val ftqPtr:         Vec[FtqPtr]     = Vec(IBufferEnqueueWidth, new FtqPtr)
   val topdown:        TopdownBundle   = new TopdownBundle
+
+  val tracertlInfo: Option[Vec[TracertlInstrBundle]] =
+    Option.when(env.TraceRTLMode)(Vec(IBufferEnqueueWidth, new TracertlInstrBundle))
 }
 
 class IfuToGpAddrMem(implicit p: Parameters) extends FrontendBundle {

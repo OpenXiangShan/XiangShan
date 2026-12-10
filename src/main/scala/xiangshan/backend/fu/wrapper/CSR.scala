@@ -17,6 +17,7 @@ import xiangshan.backend.fu.NewCSR.CSRBundles.PrivState
 import xiangshan.backend.fu.NewCSR.CSRDefines.PrivMode
 import xiangshan.backend.rob.RobPtr
 import xiangshan.frontend.ftq.FtqPtr
+import xiangshan.tracertl.TraceFakeSatpPpn
 import CSRConst._
 
 class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
@@ -116,6 +117,7 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
       in.bits.sret := isSret
       in.bits.dret := isDret
       in.bits.redirectFlush := redirectFlush
+      in.bits.tracertlInfo.foreach(_ := io.in.bits.ctrl.tracertlInfo.get)
   }
   csrMod.io.trapInst := trapInstMod.io.currentTrapInst
   csrMod.io.fetchMalTval := trapTvalMod.io.tval
@@ -136,7 +138,7 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
   // We use 64bits trap vector in CSR, and 24 bits exceptionVec in exception bundle.
   csrMod.io.fromRob.trap.bits.trapVec := csrIn.exception.bits.exceptionVec.asUInt
   csrMod.io.fromRob.trap.bits.crossPageIPFFix := csrIn.exception.bits.crossPageIPFFix
-  csrMod.io.fromRob.trap.bits.isInterrupt := csrIn.exception.bits.isInterrupt
+  csrMod.io.fromRob.trap.bits.interruptState := csrIn.exception.bits.interruptState
   csrMod.io.fromRob.trap.bits.trigger := csrIn.exception.bits.trigger
   csrMod.io.fromRob.trap.bits.isHls := csrIn.exception.bits.isHls
   csrMod.io.fromRob.trap.bits.isFetchMalAddr := csrIn.exception.bits.isFetchMalAddr
@@ -149,6 +151,7 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
   csrIn.diffArchEvent.zip(csrMod.io.diffArchEvent).foreach { case (sink, source) =>
     sink := source
   }
+  csrMod.io.fromRob.trap.bits.tracertlInfo.foreach(_ := csrIn.exception.bits.tracertlInfo.get)
 
   csrMod.io.fromRob.commit.fflags := setFflags
   csrMod.io.fromRob.commit.fsDirty := setFsDirty
@@ -201,7 +204,7 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
   trapInstMod.io.fromRob.flush.bits.ftqPtr := io.flush.bits.ftqIdx
   trapInstMod.io.fromRob.flush.bits.ftqOffset := io.flush.bits.ftqOffset
   trapInstMod.io.fromRob.isInterrupt.valid := csrIn.exception.valid
-  trapInstMod.io.fromRob.isInterrupt.bits := csrIn.exception.bits.isInterrupt
+  trapInstMod.io.fromRob.isInterrupt.bits := csrIn.exception.bits.interruptState.interruptVec.valid
   trapInstMod.io.faultCsrUop.valid         := csrMod.io.out.valid && (csrMod.io.out.bits.EX_II || csrMod.io.out.bits.EX_VI)
   trapInstMod.io.faultCsrUop.bits.fuOpType := DataHoldBypass(io.in.bits.ctrl.fuOpType, io.in.fire)
   trapInstMod.io.faultCsrUop.bits.imm      := DataHoldBypass(io.in.bits.data.imm, io.in.fire)
@@ -210,7 +213,7 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
   // Clear trap instruction when instruction fault trap(EX_II, EX_VI) occurs.
   trapInstMod.io.readClear := (csrMod.io.fromRob.trap match {
     case t =>
-      t.valid && !t.bits.isInterrupt && (t.bits.trapVec(EX_II) || t.bits.trapVec(EX_VI))
+      t.valid && !t.bits.interruptState.interruptVec.valid && (t.bits.trapVec(EX_II) || t.bits.trapVec(EX_VI))
   })
 
   trapTvalMod.io.targetPc := csrMod.io.trapTargetPc
@@ -325,6 +328,16 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
   // pointer masking extension
   tlb.pmm := csrMod.io.tlb.pmm
 
+  // TraceRTL translates through the trace-generated page table with a fixed Sv39 root.
+  if (env.TraceRTLMode) {
+    val traceSatp = Module(new TraceFakeSatpPpn)
+    tlb.satp.changed := false.B
+    tlb.satp.mode := 8.U
+    tlb.satp.asid := 0.U
+    tlb.satp.ppn := traceSatp.io.ppn
+    tlb.vsatp := 0.U.asTypeOf(tlb.vsatp)
+  }
+
   /** Since some CSR read instructions are allowed to be pipelined, ready/valid signals should be modified */
   io.in.ready := csrMod.io.in.ready // Todo: Async read imsic may block CSR
   io.outValidAhead3Cycle.get := csrModOutValid
@@ -365,6 +378,7 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
   redirect.backendIPF := csrMod.io.xretTargetPc.bits.raiseIPF
   redirect.backendIAF := csrMod.io.xretTargetPc.bits.raiseIAF
   redirect.backendIGPF := csrMod.io.xretTargetPc.bits.raiseIGPF
+  redirect.tracertlInfo.foreach(_ := RegEnable(io.in.bits.ctrl.tracertlInfo.get, io.in.fire))
   // Only mispred will send redirect to frontend
   redirect.isMisPred := false.B
 
@@ -392,7 +406,7 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
   csrOut.vpu.vxrm   := csrMod.io.status.vecState.vxrm.asUInt
 
   csrOut.trapTarget := csrMod.io.trapTargetPc.bits
-  csrOut.interrupt := csrMod.io.status.interrupt
+  csrOut.interruptState := csrMod.io.status.interruptState
   csrOut.wfiEvent := csrMod.io.status.wfiEvent
 
   csrOut.tlb := tlb

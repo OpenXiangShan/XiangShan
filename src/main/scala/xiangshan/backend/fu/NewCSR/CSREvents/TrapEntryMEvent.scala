@@ -7,6 +7,7 @@ import utility.SignExt
 import xiangshan.{ExceptionNO, TriggerAction}
 import xiangshan.backend.fu.NewCSR.CSRBundles.{CauseBundle, OneFieldBundle, PrivState}
 import xiangshan.backend.fu.NewCSR.CSRConfig.{VaddrMaxWidth, XLEN}
+import xiangshan.backend.fu.NewCSR.CSRDefines.SatpMode
 import xiangshan.backend.fu.NewCSR._
 import xiangshan.AddrTransType
 
@@ -142,7 +143,9 @@ class TrapEntryMEventModule(implicit val p: Parameters) extends Module with CSRE
                                       Mux(isFetchMalAddrExcp, in.fetchMalTval, tval)))
   out.mtval2.bits.ALL           := Mux(isDTExcp,
                                     precause,
-                                    Mux(satpFlushFirstFetchFault, tval2FromSatpFlush >> 2, tval2 >> 2))
+                                    Mux(satpFlushFirstFetchFault && vsatp.MODE === SatpMode.Bare,
+                                      tval2FromSatpFlush >> 2,
+                                      tval2 >> 2))
   out.mtinst.bits.ALL           := Mux(isFetchGuestExcp && in.trapIsForVSnonLeafPTE || isLSGuestExcp && in.memExceptionIsForVSnonLeafPTE, 0x3000.U, 0.U)
 
   dontTouch(isLSGuestExcp)
