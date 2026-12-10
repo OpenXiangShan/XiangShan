@@ -682,6 +682,54 @@ def test_oracle_allows_only_declared_first_page_fetch_before_cross_page_fault() 
         env.assert_translation_scenario()
 
 
+@pytest.mark.parametrize("invalid_request", ("path", "pbmt", "fault-page", "after-fault"))
+def test_oracle_rechecks_repeated_mmio_beat_before_later_page_fault(invalid_request: str) -> None:
+    env = FrontendEnv(FakeDUTFrontend(), register_callbacks=False)
+    scenario = TranslationScenario(
+        scenario_id="oracle-mmio-before-page-fault",
+        va=0x80200FF8, pa=0x80400FF8,
+        payload=b"\x13\x00\x00\x00" * 4, page_count=2,
+        s1_pte=TranslationPte(pbmt=2),
+        pmp_entries=tuple(
+            TranslationPmpPmaEntry(
+                kind="pmp", index=page,
+                config=PmpPmaConfig(match="napot", read=True, execute=page == 0),
+                addr=0x80400000 + page * 0x1000, size=0x1000,
+            ) for page in range(2)
+        ),
+    )
+    state = TranslationScenarioBuilder(env).build(scenario)
+    active = env.arm_translation_scenario(state)
+    assert active["first_fault_page"] == 1
+    for request in active["expected_ptw_requests"]:
+        fields = {key: request[key] for key in ("vpn", "s2xlate", "get_gpa")}
+        env.translation_oracle.observe_ptw_request(10, **fields)
+        env.translation_oracle.observe_ptw_response(
+            11, **fields, response=env.page_table.build_ptw_resp(**fields),
+        )
+    for cycle, pc in ((20, scenario.va), (22, scenario.va + 4)):
+        env.translation_oracle.observe_fetch_request(
+            cycle, path="uncache", pa=scenario.pa, mem_page_type_nc=0,
+        )
+        env.translation_oracle.observe_cfvec(cycle + 1, pc=pc, exception_bits={})
+    assert not env.translation_oracle.errors
+    assert active["observed_fetch_pas"] == [scenario.pa]
+
+    if invalid_request in ("fault-page", "after-fault"):
+        env.translation_oracle.observe_cfvec(24, pc=0x80201000, exception_bits={1: 1})
+        assert env.assert_translation_scenario()["error_count"] == 0
+    env.translation_oracle.observe_fetch_request(
+        25, path="icache" if invalid_request == "path" else "uncache",
+        pa=0x80401000 if invalid_request == "fault-page" else scenario.pa,
+        mem_page_type_nc=int(invalid_request == "pbmt"),
+    )
+    expected_error = {
+        "path": "translated_pa_or_path_mismatch", "pbmt": "translated_pbmt_mismatch",
+        "fault-page": "unexpected_fetch_after_fault", "after-fault": "unexpected_fetch_after_fault",
+    }[invalid_request]
+    assert [error["reason"] for error in env.translation_oracle.errors] == [expected_error]
+
+
 def test_oracle_rejects_wrong_cfvec_fault_type_with_scenario_context() -> None:
     env, state = _state(
         scenario_id="oracle-fault-type",

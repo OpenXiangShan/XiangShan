@@ -831,7 +831,8 @@ class TranslationScenarioChecker:
         matching_fetches = [
             item
             for item in self.active["expected_fetches"]
-            if int(item["pa"]) == actual_pa and int(item["pa"]) not in self.active["observed_fetch_pas"]
+            if int(item["pa"]) == actual_pa
+            and not (self.active["expected_path"] == "fault" and self.active["fault_seen"])
         ]
         if matching_fetches:
             expected = matching_fetches[0]
@@ -861,8 +862,9 @@ class TranslationScenarioChecker:
                         actual_mem_page_type_nc=int(mem_page_type_nc),
                     )
                     return
-            self.active["fetched_pages"].append(int(expected["page"]))
-            self.active["observed_fetch_pas"].append(actual_pa)
+            if actual_pa not in self.active["observed_fetch_pas"]:
+                self.active["fetched_pages"].append(int(expected["page"]))
+                self.active["observed_fetch_pas"].append(actual_pa)
             self.active["fetch_seen"] = True
             return
         if self.active["expected_path"] == "fault":
