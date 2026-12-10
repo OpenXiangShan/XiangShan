@@ -57,6 +57,7 @@ trait HasStreamPrefetchHelper extends HasL1PrefetchHelper {
   val HISTORY_LEN_INF = (1 << HISTORY_LEN_BITS) - 1
   val HISTORY_MAX_STEP = 3
   val HISTORY_BACK_MIN_SPAN = 4
+  val HISTORY_MIN_LEARN_SPAN = 2
 
   val ENABLE_DECR_MODE = true
   val ENABLE_STRICT_ACTIVE_DETECTION = true
@@ -123,7 +124,7 @@ class StreamHistoryEntry(implicit p: Parameters) extends XSBundle with HasStream
     val skip = (region_tag === head_region) || (cur_span >= HISTORY_BACK_MIN_SPAN.U && back_one_hit)
     val restart = !(forward || skip)
 
-    when(restart && cur_span >= 2.U) {
+    when(restart && cur_span >= HISTORY_MIN_LEARN_SPAN.U) {
       confident := true.B
       when(cur_span > pred_len) {
         pred_len := cur_span
