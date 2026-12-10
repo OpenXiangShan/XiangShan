@@ -159,7 +159,8 @@ class StreamHistory(implicit p: Parameters) extends XSModule with HasStreamPrefe
     VecInit(table(set).map(_.tag === tag)).asUInt & valids(set).asUInt
   }
 
-  val s0_valid = io.s0_train.valid
+  val history_enable = Constantin.createRecord(s"streamHistoryEnable${p(XSCoreParamsKey).HartId}", initValue = true)
+  val s0_valid = io.s0_train.valid && history_enable
   val s0_train = io.s0_train.bits
   val s0_set = get_pc_set(s0_train.pc)
   val s0_hit_vec = get_hit_vec(s0_set, get_pc_tag(s0_train.pc))
@@ -175,7 +176,7 @@ class StreamHistory(implicit p: Parameters) extends XSModule with HasStreamPrefe
   val s2_valid = GatedValidRegNext(s1_valid)
   val s2_train = RegEnable(s1_train, s1_valid)
   val s2_train_hit = RegEnable(s1_train_hit, s1_valid)
-  val s2_candidate_valid = io.s2_candidate_valid
+  val s2_candidate_valid = io.s2_candidate_valid && history_enable
   val s2_set = get_pc_set(s2_train.pc)
   val s2_tag = get_pc_tag(s2_train.pc)
   val s2_hit_vec = get_hit_vec(s2_set, s2_tag)
@@ -218,7 +219,7 @@ class StreamHistory(implicit p: Parameters) extends XSModule with HasStreamPrefe
   for ((target, allow) <- io.s3_target_regions.zip(io.s3_allow)) {
     val from_head = Mux(s3_bound_decr, s3_head_region - target, target - s3_head_region)
     val distance = from_head + (s3_cur_span - 1.U)
-    allow := !s3_has_bound || distance < s3_pred_len
+    allow := !history_enable || !s3_has_bound || distance < s3_pred_len
   }
 }
 
