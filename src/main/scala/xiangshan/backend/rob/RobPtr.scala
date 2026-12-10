@@ -107,10 +107,6 @@ class RobPtr(entries: Int) extends CircularQueuePtr[RobPtr](
     out
   }
 
-  def isBeforeWithChannel(that: RobPtr, thisChannelIdx: UInt, thatChannelIdx: UInt): Bool = {
-    isBeforeSlot(that) || isSameSlot(that) && (thisChannelIdx < thatChannelIdx)
-  }
-
 }
 
 object RobPtr {

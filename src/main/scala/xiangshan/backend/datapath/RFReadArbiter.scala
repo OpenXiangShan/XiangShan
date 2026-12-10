@@ -10,7 +10,6 @@ import xiangshan.backend.datapath.DataConfig._
 import xiangshan.backend.datapath.RdConfig._
 import xiangshan.backend.regfile.PregParams
 import utility._
-import xiangshan.XSCoreParamsKey
 import xiangshan.backend.rob.RobPtr
 import yunsuan.vector.LZD
 
@@ -33,7 +32,6 @@ class RFArbiterBundle(var rdCfg: Option[RdConfig], pregWidth: Int, numBank: Int 
   val bankValidVec = Option.when(numBank > 1)(Vec(numBank, Bool()))
   val addr       = UInt(pregWidth.W)
   val robIdx     = new RobPtr
-  val chanelIdx  = UInt(log2Up(p(XSCoreParamsKey).RenameWidth).W)
   val issueValid = Bool()
 
   def this(rdCfg_ : RdConfig, pregWidth_ : Int, numBank_ : Int)(implicit p: Parameters) = this(Some(rdCfg_), pregWidth_,  numBank_)
@@ -45,7 +43,11 @@ class OldestArbiterIO(pregWidth: Int, n: Int)(implicit p: Parameters) extends Bu
   val in  = Flipped(Vec(n, Decoupled(new RFArbiterBundle(pregWidth))))
   val out = Valid(new RFArbiterBundle(pregWidth))
 }
-// use robIdx to check age in T0, and adjustment priority in T2
+/** Rank shared-port requests ahead of grant selection.
+  * The sampled `robIdx` still orders different ROB slots by age, including across wrap.
+  * Only requests in the same slot tie; the configured input order breaks that tie.
+  * The grant logic uses the registered ranks to choose among currently valid inputs.
+  */
 class OldestArbiter(pregWidth: Int, n: Int)(implicit p: Parameters) extends Module {
   val io = IO(new OldestArbiterIO(pregWidth, n))
   if (n == 1) {
@@ -57,7 +59,6 @@ class OldestArbiter(pregWidth: Int, n: Int)(implicit p: Parameters) extends Modu
     val validVec = io.in.map(_.valid)
     val validVecReg = RegNext(VecInit(io.in.map(x => x.valid)), VecInit.tabulate(n)(i => false.B))
     val robIdxVecReg = RegNext(VecInit(io.in.map(x => x.bits.robIdx)))
-    val chanelIdxVecReg = RegNext(VecInit(io.in.map(x => x.bits.chanelIdx)))
     val priorityVecReg = RegInit(VecInit((0 until n).map(i => (1 << i).U(n.W))))
     val mergePriority = validVec.zip(priorityVecReg).map(x => Mux(x._1, x._2, 0.U)).reduce(_ | _)
     val lzdMergePriority = LZD(Reverse(mergePriority))
@@ -65,12 +66,12 @@ class OldestArbiter(pregWidth: Int, n: Int)(implicit p: Parameters) extends Modu
     for (i <- 0 until n) {
       // count valid and older than other num
       val otherValidVec = validVecReg.zipWithIndex.filter(_._2 != i).map(_._1)
-      val otherRobIdxVec = robIdxVecReg.zipWithIndex.filter(_._2 != i).map(_._1)
-      val otherChanelIdxVec = chanelIdxVecReg.zipWithIndex.filter(_._2 != i).map(_._1)
+      val otherRobIdxVec = robIdxVecReg.zipWithIndex.filter(_._2 != i)
       val indexLowerInvalidVec = validVecReg.zipWithIndex.filter(_._2 < i).map(!_._1)
-      val olderThanOtherNum = PopCount(otherRobIdxVec.zip(otherChanelIdxVec).map {
-        case (thatRobidx, thatChanelIdx) =>
-          robIdxVecReg(i).isBeforeWithChannel(thatRobidx, chanelIdxVecReg(i), thatChanelIdx)
+      // Input order breaks same-slot ties consistently across read ports; checked by BackendParams.
+      val olderThanOtherNum = PopCount(otherRobIdxVec.map { case (thatRobIdx, j) =>
+        robIdxVecReg(i).isBeforeSlot(thatRobIdx) ||
+          (robIdxVecReg(i).isSameSlot(thatRobIdx) && (i < j).B)
       }.zip(otherValidVec).map(x => x._1 || !x._2))
       val otherValidNum = PopCount(otherValidVec)
       dontTouch(olderThanOtherNum)
@@ -215,7 +216,6 @@ abstract class RFBankReadArbiterBase(val params: RFRdArbParams)(implicit p: Para
             arbiterIn.valid := (if(params.pregParams.numBank == 1) ioIn.valid else ioIn.bits.bankValidVec.get(i))
             arbiterIn.bits.addr := pregParams.bankAddr(ioIn.bits.addr)
             arbiterIn.bits.robIdx := ioIn.bits.robIdx
-            arbiterIn.bits.chanelIdx := ioIn.bits.chanelIdx
             arbiterIn.bits.issueValid := ioIn.bits.issueValid
             ioIn.ready := arbiters.get.map(x => x.io.in(idx).ready).reduce(_ && _)
           }

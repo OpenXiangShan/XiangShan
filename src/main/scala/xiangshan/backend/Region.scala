@@ -472,14 +472,16 @@ class Region(val params: SchdBlockParams)(implicit p: Parameters) extends XSModu
     io.csrToDecode.get <> exuBlock.io.csrToDecode.get
 
     dataPath.io.ldCancel := io.ldCancel
-    dataPath.io.fromIntIQ.zip(issueQueues).zip(io.intIQOut.get).map{ case ((sink, source), iqOut) =>
-      sink.zipWithIndex.map{ case (s, i) =>
-        s.valid := source.io.deqDelay(i).valid
-        iqOut(i).valid := source.io.deqDelay(i).valid
-        s.bits := source.io.deqDelay(i).bits
-        iqOut(i).bits := source.io.deqDelay(i).bits
-        source.io.deqDelay(i).ready := s.ready && iqOut(i).ready
-      }
+    dataPath.io.fromIntIQ.zip(issueQueues).zip(io.intIQOut.get).zip(dataPath.io.physicalFpReadReady.get).map {
+      case (((sink, source), iqOut), fpReady) =>
+        sink.zipWithIndex.map{ case (s, i) =>
+          s.valid := source.io.deqDelay(i).valid
+          iqOut(i).valid := source.io.deqDelay(i).valid
+          s.bits := source.io.deqDelay(i).bits
+          iqOut(i).bits := source.io.deqDelay(i).bits
+          fpReady(i) := iqOut(i).ready
+          source.io.deqDelay(i).ready := s.ready
+        }
     }
     dataPath.io.fromIntIQDeqOg1Payload.zip(issueQueues).zip(io.intIQDeqOg1PayloadOut.get).map { case ((sink, source), plOut) =>
       sink.zipWithIndex.map { case (s, i) =>
