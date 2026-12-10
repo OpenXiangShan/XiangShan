@@ -81,10 +81,10 @@ on:
         type: string
         default: ""
       looppoint_workers:
-        description: Requested concurrent LoopPoint EMUs
+        description: "Concurrent EMUs: -1 runs all tasks; positive values are CPU/memory bounded"
         required: false
         type: number
-        default: 40
+        default: -1
       artifact_name:
         description: Name of the uploaded score artifact
         required: false

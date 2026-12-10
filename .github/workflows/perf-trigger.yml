@@ -119,10 +119,10 @@ on:
         type: string
 
       looppoint_workers:
-        description: Concurrent full-ROI or LoopPoint EMUs (CPU/memory bounded)
+        description: "Concurrent EMUs: -1 runs all tasks; positive values are CPU/memory bounded"
         required: false
         type: number
-        default: 40
+        default: -1
 
 jobs:
   build:
@@ -159,4 +159,4 @@ jobs:
         warmup: ${{ github.event.inputs.warmup }}
         max_instr: ${{ github.event.inputs.max_instr }}
         max_cycles: ${{ github.event.inputs.max_cycles }}
-        looppoint_workers: ${{ fromJSON(github.event.inputs.looppoint_workers || '40') }}
+        looppoint_workers: ${{ fromJSON(github.event.inputs.looppoint_workers || '-1') }}

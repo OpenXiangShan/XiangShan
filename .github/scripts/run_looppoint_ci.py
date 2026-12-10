@@ -397,9 +397,25 @@ def backend(spec, profile, output):
             'preflight': roi.artifact(admission)}
 
 
+def worker_capacity(workers, tasks, available_memory):
+    if workers != -1 and workers <= 0:
+        raise ValueError('workers must be -1 (all tasks) or a positive integer')
+    if not tasks:
+        return 0
+    if workers == -1:
+        return tasks
+    capacity = min(workers, tasks, os.cpu_count() or 1,
+                   max(0, (available_memory - 16 * 2**30) // (2 * 2**30)))
+    if capacity < 1:
+        raise ValueError('insufficient memory for even one EMU with the reserve')
+    return capacity
+
+
 def run(profile, spec, output, workers, max_cycles, workloads=None, cst_file=None, dump_db=False):
-    if workers <= 0 or not 0 < max_cycles < 2**64:
-        raise ValueError('workers must be positive and cycle safety limit must fit a positive uint64')
+    if workers != -1 and workers <= 0:
+        raise ValueError('workers must be -1 (all tasks) or a positive integer')
+    if not 0 < max_cycles < 2**64:
+        raise ValueError('cycle safety limit must fit a positive uint64')
     if max_cycles != 2**64-1 and max_cycles > 2**63-1:
         raise ValueError('explicit EMU cycle limit must fit a signed 64-bit integer')
     plan, roi, runner = build_plan(profile, output, workloads)
@@ -408,12 +424,12 @@ def run(profile, spec, output, workers, max_cycles, workloads=None, cst_file=Non
     full = profile.get('mode') == 'full_roi'
     memory = int(next(line.split()[1] for line in Path('/proc/meminfo').read_text().splitlines()
                       if line.startswith('MemAvailable:'))) * 1024
-    capacity = min(workers, os.cpu_count() or 1, max(0, (memory - 16 * 2**30) // (2 * 2**30)))
-    if capacity < 1:
-        raise ValueError('insufficient memory for even one EMU with the reserve')
+    capacity = worker_capacity(workers, len(plan['cases']), memory)
     os.environ['LP_EMU_SLOT_DIR'] = str(output / 'execution-slots')
     os.environ['LP_EMU_SLOTS'] = str(capacity)
-    write(output / 'concurrency.json', {'requested': workers, 'effective': capacity, 'available_memory': memory})
+    write(output / 'concurrency.json', {'requested': workers, 'effective': capacity,
+                                        'mode': 'all_selected_tasks' if workers == -1 else 'resource_bounded',
+                                        'ready_tasks': len(plan['cases']), 'available_memory': memory})
     launch = {'backend': target,
               'argv': ['{emu}', '-i', '{image}', '--diff', '{nemu}', '--ram-size=512MB',
                        '--dramsim3-ini=' + str(DRAM_CONFIG),
@@ -489,7 +505,8 @@ def main():
     parser.add_argument('--prepare-only', action='store_true')
     parser.add_argument('--spec-dir', type=Path)
     parser.add_argument('--output', type=Path)
-    parser.add_argument('--workers', type=int, default=40)
+    parser.add_argument('--workers', type=int, default=-1,
+                        help='-1: all selected tasks, no CPU/memory cap; positive: resource-bounded concurrency')
     parser.add_argument('--max-cycles', type=int)
     parser.add_argument('--workloads', default='')
     parser.add_argument('--cst-file', type=Path)
