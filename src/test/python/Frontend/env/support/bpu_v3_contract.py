@@ -34,6 +34,7 @@ BPU_V3_SIGNAL_GROUPS: dict[str, tuple[str, ...]] = {
         _BPU + "__Vtogcov__s2_s1Prediction_taken",
     ),
     "s3_override": (
+        _BPU + "io_toFtq_prediction_bits_s3Override",
         _FTQ + "bpuS3Redirect",
         _ICACHE + "__Vtogcov__io_fromFtq_flushFromBpu_s3_valid",
         _MAINPIPE + "io_flushFromBpu_s3_valid",
@@ -114,7 +115,10 @@ BPU_TARGET_DIFF_SIGNAL_GROUPS: dict[str, tuple[str, ...]] = {
     "s3_start_pc": (_BPU + "s3_startPc_dup_0_addr",),
     "ittage_hit": (_BPU + "ittage.io_prediction_hit",),
     "ras_enable": (_BPU + "ras.io_enable",),
-    "s3_override": (_FTQ + "bpuS3Redirect",),
+    "s3_override": (
+        _BPU + "io_toFtq_prediction_bits_s3Override",
+        _FTQ + "bpuS3Redirect",
+    ),
     **{f"s3_first_{i}": (_BPU + f"s3_firstTakenBranchOH_{i}",)
        for i in range(BTB_RESULT_ENTRIES)},
     **{f"s2_first_{i}": (_BPU + f"s3_s2FirstTakenBranchOH_{i}",)

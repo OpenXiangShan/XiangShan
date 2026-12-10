@@ -1,6 +1,7 @@
 """Position-coordinate and generated-RTL contracts, not BIN-978 HIT proof."""
 
 from pathlib import Path
+import re
 
 import pytest
 
@@ -46,7 +47,7 @@ def test_default_geometry_and_cross_owner_source_contract():
     boundary = (root / "src/main/scala/xiangshan/frontend/ifu/InstrBoundary.scala").read_text()
     ifu = (root / "src/main/scala/xiangshan/frontend/ifu/Ifu.scala").read_text()
     generated = (root / "build-frontend/rtl/Ifu.sv").read_text()
-    assert "FetchBlockSize:           Int = 64" in frontend
+    assert re.search(r"FetchBlockSize:\s+Int\s*=\s*64", frontend)
     assert "FetchBlockAlignSize.getOrElse(FetchBlockSize / 2)" in bpu
     assert "getAlignedPc(s1_startPc + FetchBlockSize.U)" in fallthrough
     assert "!io.req.fetchBlock(0).takenCfiOffset.valid" in boundary
