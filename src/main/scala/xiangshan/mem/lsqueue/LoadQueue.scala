@@ -239,6 +239,7 @@ class LoadQueue(implicit p: Parameters) extends XSModule
   loadQueueRAW.io.storeIn          <> io.sta.storeAddrIn
   loadQueueRAW.io.stAddrReadySqPtr <> io.sq.stAddrReadySqPtr
   loadQueueRAW.io.stIssuePtr       <> io.sq.stIssuePtr
+  loadQueueRAW.io.robHeadPtr       := io.rob.pendingPtrNext
   for (w <- 0 until LoadPipelineWidth) {
     loadQueueRAW.io.query(w).req    <> io.ldu.stld_nuke_query(w).req // from load_s1
     loadQueueRAW.io.query(w).resp   <> io.ldu.stld_nuke_query(w).resp // to load_s2
