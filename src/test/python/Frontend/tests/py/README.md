@@ -57,6 +57,9 @@ src/test/python/Frontend/scripts/run_random_regression_suite.sh nightly
   runner 的 nightly seed 列表只传给 `TB_SEED`，translation seed 需单独设置。
 - `env/support/random_regression.py` 的 `record_scenario()` 记录派生 seed、
   ordinal、参数哈希和用例提供的参数。fixture 将这些记录纳入运行 metadata。
+- 有波形产物路径的用例会在每次记录计划时同步写入 `.scenarios.jsonl`，
+  fixture 结束时独立写入 `.run.json`。这两个文件不依赖功能覆盖率或 INFO 日志，
+  前者保留驱动前的随机计划，后者记录用例结果、初始化和检查摘要。
 - 目录迁移保留原有 `zhaoxinran/...` scenario key；它们用于派生随机 seed，
   不代表文件路径，保持原值以兼容已有 seed 的重放。
 

@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import random
+from pathlib import Path
 from typing import Any
 
 
@@ -84,6 +85,12 @@ def record_scenario(
         records = []
         setattr(env, "random_scenario_records", records)
     records.append(record)
+    waveform_path = getattr(env, "waveform_path", None)
+    if waveform_path:
+        replay_path = Path(waveform_path).with_suffix(".scenarios.jsonl")
+        replay_path.parent.mkdir(parents=True, exist_ok=True)
+        with replay_path.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(record, sort_keys=True) + "\n")
     summary_keys = (
         "scenario_id",
         "pc",

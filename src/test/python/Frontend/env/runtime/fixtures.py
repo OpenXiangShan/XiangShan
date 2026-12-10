@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 import os
 import random
@@ -668,6 +669,11 @@ def env(dut, request, frontend_init_config):
         # A deferred plan must keep the DUT quiescent until its explicit boot.
         tb._write(tb.clock_reset.reset, 1)
     yield tb
+    metadata = _funcov_run_metadata(request, tb)
+    waveform.parent.mkdir(parents=True, exist_ok=True)
+    waveform.with_suffix(".run.json").write_text(
+        json.dumps(metadata, indent=2) + "\n", encoding="utf-8",
+    )
     if _is_enabled("TB_ENABLE_TOFFEE_LINE_COVERAGE", default="1") and coverage.is_file():
         from toffee_test.reporter import set_line_coverage
 
@@ -676,7 +682,7 @@ def env(dut, request, frontend_init_config):
         toffee_sink.flush_pending()
         session_coverage = _session_toffee_coverage(request)
         session_coverage.add(toffee_sink.cov_groups)
-        session_coverage.set_run_metadata(_funcov_run_metadata(request, tb))
+        session_coverage.set_run_metadata(metadata)
         if request.config.getoption("--toffee-report", default=False):
             from toffee_test.reporter import set_func_coverage
 

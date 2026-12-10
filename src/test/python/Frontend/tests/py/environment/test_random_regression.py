@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import logging
 from types import SimpleNamespace
 
 import pytest
@@ -99,6 +101,19 @@ def test_funcov_run_metadata_includes_random_scenario_records(
 
     assert execution["random_scenarios"] == records
     assert execution["random_scenarios"] is not records
+
+
+def test_record_scenario_persists_each_plan_without_coverage_or_info_logging(tmp_path, caplog) -> None:
+    caplog.set_level(logging.WARNING, logger="env.random_regression")
+    waveform = tmp_path / "case.fst"
+    env = SimpleNamespace(waveform_path=str(waveform), functional_coverage=None)
+    first = record_scenario(env, "entry", base_seed=1, seed=2, parameters={"instructions": [0x13, 1]})
+    replay_path = waveform.with_suffix(".scenarios.jsonl")
+    assert [json.loads(line) for line in replay_path.read_text().splitlines()] == [first]
+    second = record_scenario(env, "recovery", base_seed=1, seed=3, parameters={"hold": 8})
+    assert [json.loads(line) for line in replay_path.read_text().splitlines()] == [first, second]
+    assert env.random_scenario_records == [first, second]
+    assert not [record for record in caplog.records if record.name == "env.random_regression"]
 
 
 @pytest.mark.parametrize("scenario_key,ordinal", [("", 0), ("valid", -1)])
