@@ -53,6 +53,7 @@ on:
         required: false
         type: choice
         options:
+          - splash2-looppoint-multi
           - spec06-gcc16-2harts-dual-0.3c
           - spec06-gcc16-2harts-park-hart1-0.3c
           - spec06-rva23-novec-gcc16-0.3c
@@ -90,7 +91,7 @@ on:
         type: boolean
         default: false
       servers:
-        description: Servers to run emulation on, leave empty to let the script select
+        description: SPEC worker nodes; LoopPoint runs on the perf runner
         required: false
         type: string
       checkpoint_path:
@@ -114,6 +115,12 @@ on:
         required: false
         type: string
 
+      looppoint_workers:
+        description: Concurrent LoopPoint EMUs on perf runner (CPU/memory bounded)
+        required: false
+        type: number
+        default: 40
+
 jobs:
   build:
     uses: ./.github/workflows/perf-build.yml
@@ -121,7 +128,7 @@ jobs:
         test_branch: ${{ github.event.inputs.test_branch }}
         emulator: ${{ github.event.inputs.emulator }}
         xs_config: ${{ github.event.inputs.xs_config }}
-        num_cores: ${{ fromJSON(github.event.inputs.num_cores) }}
+        num_cores: ${{ github.event.inputs.benchmark_type == 'splash2-looppoint-multi' && 2 || fromJSON(github.event.inputs.num_cores) }}
         llc: ${{ github.event.inputs.llc }}
         benchmark_type: ${{ github.event.inputs.benchmark_type }}
         cst_file: ${{ github.event.inputs.cst_file }}
@@ -149,3 +156,4 @@ jobs:
         warmup: ${{ github.event.inputs.warmup }}
         max_instr: ${{ github.event.inputs.max_instr }}
         max_cycles: ${{ github.event.inputs.max_cycles }}
+        looppoint_workers: ${{ fromJSON(github.event.inputs.looppoint_workers || '40') }}

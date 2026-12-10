@@ -133,7 +133,7 @@ jobs:
             SPEC_TAG="${SPEC_TAG}-gsim-bolt"
           fi
           case "${{ inputs.benchmark_type }}" in
-            spec06-gcc16-2harts-dual-0.3c|spec06-gcc16-2harts-park-hart1-0.3c)
+            spec06-gcc16-2harts-dual-0.3c|spec06-gcc16-2harts-park-hart1-0.3c|splash2-looppoint-multi)
               if [ "$NUM_CORES" != 2 ] || [ "${{ inputs.emulator }}" != "gsim" ]; then
                 echo "The dual/park checkpoint profiles require a two-core GSIM build" >&2
                 exit 1
@@ -141,6 +141,10 @@ jobs:
               SPEC_TAG="${SPEC_TAG}-${{ inputs.benchmark_type }}"
               ;;
           esac
+          if [ "${{ inputs.benchmark_type }}" = splash2-looppoint-multi ] && [ "${{ inputs.disable_diff }}" = true ]; then
+            echo "LoopPoint checkpoint measurements require differential checking" >&2
+            exit 1
+          fi
           if [[ -n "${{ inputs.cst_file }}" ]]; then
             if [[ ! -f "${{ inputs.cst_file }}" ]]; then
               echo "Error: cst_file does not exist: ${{ inputs.cst_file }}"
@@ -162,6 +166,26 @@ jobs:
 
       - name: Initialize submodules
         run: make init-force
+
+      - name: Check merged LoopPoint checkpoint intent
+        if: inputs.benchmark_type == 'splash2-looppoint-multi'
+        env:
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        run: |
+          set -euo pipefail
+          if ! git cat-file -e "${WORKFLOW_SHA}^{commit}" 2>/dev/null; then
+            git fetch --no-tags origin "$WORKFLOW_SHA"
+          fi
+          LP_TOOLS=$(mktemp -d "$RUNNER_TEMP/looppoint-tools.XXXXXX")
+          git show "${WORKFLOW_SHA}:.github/scripts/run_looppoint_ci.py" > "$LP_TOOLS/run_looppoint_ci.py"
+          python3 "$LP_TOOLS/run_looppoint_ci.py" --check --require-source "$GITHUB_WORKSPACE/difftest"
+          LP_ROOT=/nfs/home/zhengzhongqiang/WorkL3Prefetch/looppoint-experiments/20261210-multi-merged-ci-v1
+          CORE_CONTRACT_CHECK="${CORE_CONTRACT_CHECK:-/nfs/home/zhengzhongqiang/.codex/skills/xiangshan/xiangshan-run/xiangshan-core-contract-check/scripts/check_core_contract.py}"
+          python3 "$CORE_CONTRACT_CHECK" --stage intent --spec-dir "$SPEC_DIR/looppoint-intent" \
+            --nemu-so "$GITHUB_WORKSPACE/ready-to-run/riscv64-nemu-interpreter-dual-so" \
+            --nemu-capability multi-core --expected-cores 2 --expected-case-count 84 \
+            --checkpoint-home "$LP_ROOT/checkpoints" --checkpoint-json "$LP_ROOT/checkpoints.json" \
+            --profile-registry "$LP_ROOT/profile-registry.json"
 
       - name: Check dual-hart checkpoint intent
         if: inputs.benchmark_type == 'spec06-gcc16-2harts-dual-0.3c' || inputs.benchmark_type == 'spec06-gcc16-2harts-park-hart1-0.3c'

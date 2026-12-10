@@ -80,6 +80,11 @@ on:
         required: false
         type: string
         default: ""
+      looppoint_workers:
+        description: Requested concurrent LoopPoint EMUs
+        required: false
+        type: number
+        default: 40
       artifact_name:
         description: Name of the uploaded score artifact
         required: false
@@ -88,10 +93,11 @@ on:
     outputs:
       SCORE_FILE:
         description: Path to the score file generated in this run
-        value: ${{ jobs.run.outputs.SCORE_FILE }}
+        value: ${{ jobs.run.outputs.SCORE_FILE || jobs.looppoint.outputs.SCORE_FILE }}
 
 jobs:
   run:
+    if: inputs.benchmark_type != 'splash2-looppoint-multi'
     runs-on: perf
     env:
       DUAL_HART_PROFILE_ROOT: /nfs/home/zhengzhongqiang/WorkMemblockTiming/ci-checkpoint-profiles/spec06-gcc16-2harts-0.3c-20261206
@@ -337,3 +343,70 @@ jobs:
         with:
           name: ${{ inputs.artifact_name }}
           path: ${{ steps.set_env.outputs.SCORE_FILE }}
+
+  looppoint:
+    if: inputs.benchmark_type == 'splash2-looppoint-multi'
+    runs-on: perf
+    timeout-minutes: 7200
+    name: Run merged LoopPoint W-S-E checkpoints
+    outputs:
+      SCORE_FILE: ${{ steps.set_env.outputs.SCORE_FILE }}
+    env:
+      LP_SPEC_DIR: ${{ inputs.spec_dir }}
+      LP_WORKERS: ${{ inputs.looppoint_workers }}
+      LP_WORKLOADS: ${{ inputs.benchmarks }}
+      LP_MAX_CYCLES: ${{ inputs.max_cycles }}
+      LP_CST_FILE: ${{ inputs.cst_file }}
+      LP_DUMP_DB: ${{ inputs.enable_db || inputs.enable_rolling }}
+      LP_NUM_CORES: ${{ inputs.num_cores }}
+      LP_EMULATOR: ${{ inputs.emulator }}
+      LP_DISABLE_DIFF: ${{ inputs.disable_diff }}
+      LP_WARMUP: ${{ inputs.warmup }}
+      LP_MAX_INSTR: ${{ inputs.max_instr }}
+    steps:
+      - name: Checkout workflow tooling
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 1
+
+      - name: Set LoopPoint result directory
+        id: set_env
+        run: |
+          set -euo pipefail
+          if [ "$LP_NUM_CORES" != 2 ] || [ "$LP_EMULATOR" != gsim ] || [ "$LP_DISABLE_DIFF" = true ]; then
+            echo "LoopPoint requires a two-core GSIM build with differential checking" >&2
+            exit 1
+          fi
+          if [ -n "$LP_WARMUP" ] || [ -n "$LP_MAX_INSTR" ]; then
+            echo "LoopPoint warmup and measurement stop at S/E, not fixed instruction limits" >&2
+            exit 1
+          fi
+          LP_RESULT_DIR="$LP_SPEC_DIR/looppoint-multi-${{ github.run_id }}-${{ github.run_attempt }}"
+          echo "LP_RESULT_DIR=$LP_RESULT_DIR" >> "$GITHUB_ENV"
+          echo "SCORE_FILE=$LP_RESULT_DIR/summary.json" >> "$GITHUB_OUTPUT"
+
+      - name: Run representative checkpoints
+        run: |
+          set -euo pipefail
+          EXTRA_ARGS=()
+          if [ -n "$LP_CST_FILE" ]; then EXTRA_ARGS+=(--cst-file "$LP_CST_FILE"); fi
+          if [ "$LP_DUMP_DB" = true ]; then EXTRA_ARGS+=(--dump-db); fi
+          python3 "$GITHUB_WORKSPACE/.github/scripts/run_looppoint_ci.py" \
+            --spec-dir "$LP_SPEC_DIR" --output "$LP_RESULT_DIR" \
+            --workers "$LP_WORKERS" --max-cycles "${LP_MAX_CYCLES:-2000000000}" \
+            --workloads "$LP_WORKLOADS" "${EXTRA_ARGS[@]}"
+
+      - name: Upload LoopPoint receipts and summary
+        if: always() && env.LP_RESULT_DIR != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: looppoint-checkpoint-results
+          if-no-files-found: warn
+          path: |
+            ${{ env.LP_RESULT_DIR }}/summary.json
+            ${{ env.LP_RESULT_DIR }}/plan.json
+            ${{ env.LP_RESULT_DIR }}/concurrency.json
+            ${{ env.LP_RESULT_DIR }}/preflight.log
+            ${{ env.LP_RESULT_DIR }}/execution/runs.jsonl
+            ${{ env.LP_RESULT_DIR }}/cases/**/region-end.json
