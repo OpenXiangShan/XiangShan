@@ -31,6 +31,7 @@ import xiangshan.frontend.bpu.history.phr.PhrMeta
 import xiangshan.frontend.bpu.ittage.IttageMeta
 import xiangshan.frontend.bpu.mbtb.MainBtbMeta
 import xiangshan.frontend.bpu.ptage.PtageMeta
+import xiangshan.frontend.bpu.ptage.PtagePairTag
 import xiangshan.frontend.bpu.ras.RasCommitMeta
 import xiangshan.frontend.bpu.ras.RasRedirectMeta
 import xiangshan.frontend.bpu.sc.ScMeta
@@ -365,6 +366,12 @@ class BpuResolveMeta(implicit p: Parameters) extends BpuBundle {
   val ittage:   IttageMeta          = new IttageMeta
   val phr:      PhrMeta             = new PhrMeta
   val commonHR: CommonHRResolveMeta = new CommonHRResolveMeta
+
+  // This entry is a group's later block. Only a predictor that looked that block up can train from it: the fields
+  // filled by a lookup at the group's start describe the first block and say nothing about this one.
+  val isLaterBlock: Bool = Bool()
+  // for a later block, the pTAGE entry that put it out, so its resolution can be reported back
+  val laterPair: Valid[PtagePairTag] = Valid(new PtagePairTag)
 
   // val debug_utage: Option[MicroTageMeta] = Option.when(!env.FPGAPlatform)(new MicroTageMeta)
   val utage: MicroTageMeta = new MicroTageMeta

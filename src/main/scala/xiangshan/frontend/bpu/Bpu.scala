@@ -110,11 +110,13 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper with Ha
 
   // Measurement switches for second blocks, all off by default. ptageGate: which confidence conditions a pair must meet
   // before its second block is put out (see Ptage). secondBlockNoVerify: s3's second-block lookup only observes, and
-  // never takes a second block back.
+  // never takes a second block back. laterTrainReread: a later block trains the main btb and tage by reading them back
+  // instead of from the second-block lookup's meta, which is how it would train with no such lookup.
   private def measurementSwitch(name: String): UInt =
     if (env.EnableConstantin && !env.FPGAPlatform) Constantin.createRecord(name) else 0.U(64.W)
   private val ptageGate           = measurementSwitch("ptageGate")(2, 0)
   private val secondBlockNoVerify = measurementSwitch("secondBlockNoVerify")(0)
+  private val laterTrainReread    = measurementSwitch("laterTrainReread")(0)
   // ptageConfThreshold: the confidence the pair-confidence condition of ptageGate asks for; 0 means the maximum
   private val ptageConfThreshold = measurementSwitch("ptageConfThreshold")
 
@@ -182,11 +184,13 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper with Ha
   // of its own: it is the first block's target, which already travels down as the s1 prediction.
   private val s1_secondBlockIn = Wire(Valid(new Prediction))
   private val s2_secondBlock   = RegEnable(s1_secondBlockIn, s1_fire)
+  private val s2_pairTag       = RegEnable(ptage.io.pairTag, s1_fire)
   // An override at s2 replaces the group with a single corrected block, so the second block s1 proposed dies with the
   // rest of that group and must not reach s3 still looking valid.
   private val s2_secondBlockOut = WireInit(s2_secondBlock)
   when(s2_override)(s2_secondBlockOut.valid := false.B)
   private val s3_secondBlock = RegEnable(s2_secondBlockOut, s2_fire)
+  private val s3_pairTag     = RegEnable(s2_pairTag, s2_fire)
 
   private val s1_utageMeta     = Wire(new MicroTageMeta)
   private val s2_utageMeta     = RegEnable(s1_utageMeta, s1_fire)
@@ -597,10 +601,63 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper with Ha
   private val s3_fallThroughPrediction = RegEnable(s2_fallThroughPrediction, s2_fire)
 
   // used for mainBTB replacer
-  mbtb.io.s3_takenMask := s3_takenMask
+  mbtb.io.s3_takenMask      := s3_takenMask
+  mbtb.io.laterReread       := laterTrainReread
+  tage.io.laterReread       := laterTrainReread
+  tage.io.t1_mbtbRereadMeta := mbtb.io.t1_rereadMeta
 
-  // nothing reports how a second block resolved yet
-  ptage.io.pairOutcome := 0.U.asTypeOf(ptage.io.pairOutcome)
+  /* *** how a second block resolved ***
+   * A later block's training is the first time anything learns whether its second block was right: a mispredict
+   * anywhere in it means the pair was wrong, since the pair claimed every branch before its exit falls through and the
+   * exit itself is taken to the stored target. The verdict goes back to the pTAGE entry, and every second block is
+   * counted by the confidence it was put out at and by what s3's lookup said about it, which is the table that decides
+   * whether a gate can stand in for that lookup.
+   */
+  private val trainPair        = train.meta.laterPair
+  private val trainIsLaterPair = io.fromFtq.train.fire && train.meta.isLaterBlock && trainPair.valid
+  private val trainPairCorrect = !train.branches.map(b => b.valid && b.bits.mispredict).reduce(_ || _)
+  ptage.io.pairOutcome.valid        := trainIsLaterPair
+  ptage.io.pairOutcome.bits.tag     := trainPair.bits
+  ptage.io.pairOutcome.bits.correct := trainPairCorrect
+
+  (0 to (1 << trainPair.bits.conf.getWidth) - 1).foreach { c =>
+    val atConf = trainIsLaterPair && trainPair.bits.conf === c.U
+    XSPerfAccumulate(s"pairResolvedConf${c}Right", atConf && trainPairCorrect)
+    XSPerfAccumulate(s"pairResolvedConf${c}Wrong", atConf && !trainPairCorrect)
+  }
+  Seq(true, false).foreach { sat =>
+    val inClass = trainIsLaterPair && trainPair.bits.p2Saturated === sat.B
+    XSPerfAccumulate(s"pairResolvedSaturated${sat}Right", inClass && trainPairCorrect)
+    XSPerfAccumulate(s"pairResolvedSaturated${sat}Wrong", inClass && !trainPairCorrect)
+  }
+  (0 until (1 << trainPair.bits.table.getWidth)).foreach { t =>
+    val inClass = trainIsLaterPair && trainPair.bits.table === t.U
+    XSPerfAccumulate(s"pairResolvedTable${t}Right", inClass && trainPairCorrect)
+    XSPerfAccumulate(s"pairResolvedTable${t}Wrong", inClass && !trainPairCorrect)
+  }
+  Seq(true, false).foreach { ok =>
+    val inClass = trainIsLaterPair && trainPair.bits.verifierConfirmed === ok.B
+    XSPerfAccumulate(s"pairResolvedVerifier${if (ok) "Confirmed" else "Rejected"}Right", inClass && trainPairCorrect)
+    XSPerfAccumulate(s"pairResolvedVerifier${if (ok) "Confirmed" else "Rejected"}Wrong", inClass && !trainPairCorrect)
+  }
+  private val trainConfThreshold = {
+    val t = ptageConfThreshold(trainPair.bits.conf.getWidth - 1, 0)
+    Mux(t === 0.U, ((1 << trainPair.bits.conf.getWidth) - 1).U, t)
+  }
+  XSPerfAccumulate(
+    "pairResolvedAllThreeRight",
+    trainIsLaterPair && trainPairCorrect && trainPair.bits.p2Saturated && trainPair.bits.table =/= 0.U &&
+      trainPair.bits.conf >= trainConfThreshold
+  )
+  XSPerfAccumulate(
+    "pairResolvedAllThreeWrong",
+    trainIsLaterPair && !trainPairCorrect && trainPair.bits.p2Saturated && trainPair.bits.table =/= 0.U &&
+      trainPair.bits.conf >= trainConfThreshold
+  )
+  XSPerfAccumulate("trainLaterBlock", io.fromFtq.train.fire && train.meta.isLaterBlock)
+  XSPerfAccumulate("trainLaterBlockReread", io.fromFtq.train.fire && train.meta.isLaterBlock && laterTrainReread)
+  XSPerfAccumulate("trainRefusedByMbtb", io.fromFtq.train.valid && !mbtb.io.trainReady)
+  XSPerfAccumulate("trainRefusedByTage", io.fromFtq.train.valid && !tage.io.trainReady)
 
   s3_prediction       := Mux(s3_taken, s3_firstTakenBranch.bits, s3_fallThroughPrediction)
   s3_prediction.taken := s3_taken
@@ -765,6 +822,29 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper with Ha
   s3_resolveMeta.phr      := s3_phrMeta
   // s3_resolveMeta.debug_utage.foreach(_ := s3_utageMeta)
   s3_resolveMeta.utage := s3_utageMeta
+
+  s3_resolveMeta.isLaterBlock := false.B
+  s3_resolveMeta.laterPair    := 0.U.asTypeOf(s3_resolveMeta.laterPair)
+
+  /* *** the second block's resolve meta ***
+   * Its branches commit like any others, so without a meta of their own the whole training event is dropped and the
+   * predictors never see them. The duplicated lookup is what a meta is: it read the same arrays at that block's pc,
+   * with the history as it stood there. Only the fields that lookup actually produced are filled; the rest describe
+   * the first block, and the predictors that would read them are told to sit this event out.
+   */
+  private val s3_laterResolveMeta = WireInit(0.U.asTypeOf(new BpuResolveMeta))
+  s3_laterResolveMeta.tage := block2.io.tageMeta
+  // Without this the meta is all zeros, so every predictor that asks whether its btb held the branch decides it did
+  // not, and a later block trains nothing at all. The duplicated lookup is the one that read this block's address.
+  s3_laterResolveMeta.mbtb                             := block2.io.mbtbMeta
+  s3_laterResolveMeta.phr                              := s3_laterPhrMeta(0)
+  s3_laterResolveMeta.isLaterBlock                     := true.B
+  s3_laterResolveMeta.laterPair.valid                  := true.B
+  s3_laterResolveMeta.laterPair.bits                   := s3_pairTag
+  s3_laterResolveMeta.laterPair.bits.verifierConfirmed := s3_dupConfirms
+
+  io.toFtq.s3LaterResolveMeta.valid := s3_secondBlock.valid && !s3_override
+  io.toFtq.s3LaterResolveMeta.bits  := s3_laterResolveMeta
 
   private val s3_commitMeta = Wire(new BpuCommitMeta)
   s3_commitMeta.ras       := ras.io.commitMeta

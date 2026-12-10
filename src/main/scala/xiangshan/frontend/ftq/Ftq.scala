@@ -275,18 +275,29 @@ class Ftq(implicit p: Parameters) extends FtqModule
     // block starts after the blocks before it, all of them taken, so its path history differs from the group's.
     (0 until MaxPredictionNum).foreach { i =>
       when(i.U < io.fromBpu.s3NumBlocks) {
-        metaQueueRedirect((io.fromBpu.s3FtqPtr + i.U).value) := io.fromBpu.meta.bits.redirectMeta(i)
+        val groupPtr = (io.fromBpu.s3FtqPtr + i.U).value
+        metaQueueRedirect(groupPtr) := io.fromBpu.meta.bits.redirectMeta(i)
+        // Commit meta belongs to the group for the same reason the recovery state does: any of its entries can be the
+        // one that commits, and this is what the return stack is trained from. An entry left holding what the index
+        // last carried would train it from a block that retired long ago.
+        metaQueueCommit(groupPtr) := io.fromBpu.meta.bits.commitMeta
+        // Likewise the performance meta. Leaving it stale does not change what the core does, but it does decide what
+        // every commit-time counter says about a group's later block, which is how the block gets judged.
+        s3PerfQueue(groupPtr).bpuPerf := io.fromBpu.perfMeta
+        s3PerfQueue(groupPtr).isCfi.foreach(_ := false.B)
+        s3PerfQueue(groupPtr).mispredict             := false.B
+        s3PerfQueue(groupPtr).nonCfiInfo.hasRedirect := false.B
+        s3PerfQueue(groupPtr).nonCfiInfo.cfiPosition := 0.U
       }
     }
     metaQueueResolve(s3BpuPtr)      := io.fromBpu.meta.bits.resolveMeta
     metaQueueResolveValid(s3BpuPtr) := true.B
-    metaQueueCommit(s3BpuPtr)       := io.fromBpu.meta.bits.commitMeta
-
-    s3PerfQueue(s3BpuPtr).bpuPerf := io.fromBpu.perfMeta
-    s3PerfQueue(s3BpuPtr).isCfi.foreach(_ := false.B)
-    s3PerfQueue(s3BpuPtr).mispredict             := false.B
-    s3PerfQueue(s3BpuPtr).nonCfiInfo.hasRedirect := false.B
-    s3PerfQueue(s3BpuPtr).nonCfiInfo.cfiPosition := 0.U
+    // The group's later block carries its own, so its branches train rather than being dropped for want of a meta.
+    when(io.fromBpu.s3LaterResolveMeta.valid) {
+      val laterPtr = (io.fromBpu.s3FtqPtr + 1.U).value
+      metaQueueResolve(laterPtr)      := io.fromBpu.s3LaterResolveMeta.bits
+      metaQueueResolveValid(laterPtr) := true.B
+    }
   }
 
   // The group sitting in s3 always leaves s3 in the next cycle, whether or not it overrides, and an override writes
@@ -512,8 +523,14 @@ class Ftq(implicit p: Parameters) extends FtqModule
     trainCache.valid := false.B
   }
 
+  // A later block waits for the train port like any other: every block trains the predictors.
   io.toBpu.train.valid := trainCache.valid && !flushTrainCache
-  io.toBpu.train.bits  := trainCache.bits
+  XSPerfAccumulate(
+    "trainLaterBlockWaited",
+    trainCache.valid && trainCache.bits.meta.isLaterBlock && !io.toBpu.train.ready
+  )
+  XSPerfAccumulate("trainLaterBlockAccepted", io.toBpu.train.fire && trainCache.bits.meta.isLaterBlock)
+  io.toBpu.train.bits := trainCache.bits
 
   // default next state receives s3 prediction meta
   perfQueue := s3PerfQueue
@@ -767,7 +784,8 @@ class Ftq(implicit p: Parameters) extends FtqModule
   // A group's later blocks are enqueued without Bpu meta of their own, so their perf meta describes whichever block
   // last held the index. Attributing a mispredict from one would blame a prediction that was never made.
   private val perf_commitHasMispredict =
-    commit && commitPerfMeta.mispredict && metaQueueResolveValid(commitPtr(0).value)
+    commit && commitPerfMeta.mispredict && metaQueueResolveValid(commitPtr(0).value) &&
+      !metaQueueResolve(commitPtr(0).value).isLaterBlock
   private val perf_commitHasMispredictConditional =
     perf_commitHasMispredict && commitPerfMeta.mispredictBranchInfo.attribute.isConditional
   private val perf_commitHasEarlierNonCfiRedirect =

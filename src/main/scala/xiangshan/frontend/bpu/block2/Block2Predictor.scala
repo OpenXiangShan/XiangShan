@@ -25,7 +25,9 @@ import xiangshan.frontend.bpu.CompareMatrix
 import xiangshan.frontend.bpu.StageCtrl
 import xiangshan.frontend.bpu.history.phr.PhrAllFoldedHistories
 import xiangshan.frontend.bpu.mbtb.MainBtb
+import xiangshan.frontend.bpu.mbtb.MainBtbMeta
 import xiangshan.frontend.bpu.tage.Tage
+import xiangshan.frontend.bpu.tage.TageMeta
 
 /** The main btb and tage, looked up a second time at a prediction group's *second* block.
   *
@@ -58,6 +60,12 @@ class Block2Predictor(mainMbtb: MainBtb, mainTage: Tage)(implicit p: Parameters)
 
     // the second block as this predictor sees it, valid at Bpu s3
     val prediction: Block2Prediction = Output(new Block2Prediction)
+    // what the copied tage read, so the second block's branches can train the main one: the copy holds what the main
+    // arrays hold, so the ways and counters named here are the main arrays' own.
+    val tageMeta: TageMeta = Output(new TageMeta)
+    // This copy's btb meta for the same block. Tage only trains a branch its btb holds, so a later block needs one
+    // from the array that actually looked the block up.
+    val mbtbMeta: MainBtbMeta = Output(new MainBtbMeta)
   }
 
   val io: Block2PredictorIO = IO(new Block2PredictorIO)
@@ -87,7 +95,10 @@ class Block2Predictor(mainMbtb: MainBtb, mainTage: Tage)(implicit p: Parameters)
   }
 
   // The replacer only matters to training, which this copy never does.
-  mbtb.io.s3_takenMask := VecInit.fill(NumBtbResultEntries)(false.B)
+  mbtb.io.s3_takenMask      := VecInit.fill(NumBtbResultEntries)(false.B)
+  mbtb.io.laterReread       := false.B
+  tage.io.laterReread       := false.B
+  tage.io.t1_mbtbRereadMeta := 0.U.asTypeOf(tage.io.t1_mbtbRereadMeta)
 
   tage.io.fromMainBtb.result       := mbtb.io.result
   tage.io.fromMainBtb.s1_positions := mbtb.io.s1_positions
@@ -117,6 +128,9 @@ class Block2Predictor(mainMbtb: MainBtb, mainTage: Tage)(implicit p: Parameters)
   private val firstTakenBranch  = Mux1H(compareMatrix.getLeastElementOH(takenMask), result)
   private val anyEntry          = result.map(_.valid).reduce(_ || _)
   private val tageDecidedItTrue = Mux1H(compareMatrix.getLeastElementOH(takenMask), tagePred).valid
+
+  io.tageMeta := tage.io.meta
+  io.mbtbMeta := mbtb.io.meta
 
   io.prediction.hasEntry          := anyEntry
   io.prediction.taken             := taken

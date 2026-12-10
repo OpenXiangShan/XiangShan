@@ -21,6 +21,7 @@ import org.chipsalliance.cde.config.Parameters
 import utility.XSPerfAccumulate
 import utility.XSPerfHistogram
 import xiangshan.frontend.GuardedPc
+import xiangshan.frontend.Pc
 import xiangshan.frontend.bpu.BranchAttribute
 import xiangshan.frontend.bpu.CompareMatrix
 import xiangshan.frontend.bpu.Prediction
@@ -45,6 +46,13 @@ class VictimBtb(mirrorOf: Option[VictimBtb] = None)(implicit p: Parameters) exte
       }
       val req:  Req  = Input(new Req)
       val resp: Resp = Output(new Resp)
+    }
+
+    class TrainLookup extends Bundle {
+      val startPc:       Pc               = Input(new Pc)
+      val posHigherBits: UInt             = Input(UInt(AlignBankIdxLen.W))
+      val crossPage:     Bool             = Input(Bool())
+      val meta:          MainBtbMetaEntry = Output(new MainBtbMetaEntry)
     }
 
     class Snapshot extends Bundle {
@@ -76,6 +84,9 @@ class VictimBtb(mirrorOf: Option[VictimBtb] = None)(implicit p: Parameters) exte
     val s3_vbtbTaken:        Bool      = Input(Bool())
 
     val read:       Read       = new Read
+    // A training event that carries no meta reads the entries back, and needs the meta a prediction lookup at its
+    // start pc would have produced. The entries are registers, so the answer is in the same cycle.
+    val trainLookup: TrainLookup = new TrainLookup
     val snapshot:   Snapshot   = new Snapshot
     val trainEntry: TrainEntry = new TrainEntry
   }
@@ -94,21 +105,27 @@ class VictimBtb(mirrorOf: Option[VictimBtb] = None)(implicit p: Parameters) exte
   private val replacer = Module(new VictimBtbReplacer)
   replacer.io.valids := VecInit(entries.map(_.entry.valid))
 
-  private val s1_readRawHitMask    = getVictimBtbRawHitMask(lookupEntries, read.req.startPc)
-  private val s1_readAlignedOffset = getAlignedInstOffset(read.req.startPc)
-  private val s1_hitMask = VecInit((s1_readRawHitMask zip lookupEntries).map { case (rawHit, e) =>
-    rawHit && e.entry.position >= s1_readAlignedOffset && !read.req.crossPage
-  })
+  private def lookupHitMask(rawHitMask: Vec[Bool], alignedOffset: UInt, crossPage: Bool): Vec[Bool] =
+    VecInit((rawHitMask zip lookupEntries).map { case (rawHit, e) =>
+      rawHit && e.entry.position >= alignedOffset && !crossPage
+    })
 
   // Writes keep unconditional-jump counters positive, so the counter sign
   // alone encodes taken priority. Prefer taken entries, then the earliest
   // position; if all are not-taken, expose the earliest one for TAGE/SC.
   // The non-strict order makes a lower physical way win when keys are equal.
-  private val s1_readPriorityMatrix = CompareMatrix(
+  private val readPriorityMatrix = CompareMatrix(
     VecInit(lookupEntries.map(e => Cat(!e.counter.isPositive, e.entry.position))),
     order = (a: UInt, b: UInt) => a <= b
   )
-  private val s1_selectOH    = s1_readPriorityMatrix.getLeastElementOH(s1_hitMask).asUInt
+  private def lookupSelectOH(hitMask: Vec[Bool]): UInt = readPriorityMatrix.getLeastElementOH(hitMask).asUInt
+
+  private val s1_hitMask = lookupHitMask(
+    getVictimBtbRawHitMask(lookupEntries, read.req.startPc),
+    getAlignedInstOffset(read.req.startPc),
+    read.req.crossPage
+  )
+  private val s1_selectOH    = lookupSelectOH(s1_hitMask)
   private val s1_selectEntry = Mux1H(s1_selectOH, lookupEntries)
   private val s1_prediction  = Wire(Valid(new Prediction))
 
@@ -123,6 +140,17 @@ class VictimBtb(mirrorOf: Option[VictimBtb] = None)(implicit p: Parameters) exte
   s1_prediction.bits.taken     := s1_selectEntry.counter.isPositive
 
   read.resp.s1_position := s1_prediction.bits.cfiPosition
+
+  private val trainSelectOH = lookupSelectOH(lookupHitMask(
+    getVictimBtbRawHitMask(lookupEntries, io.trainLookup.startPc),
+    getAlignedInstOffset(io.trainLookup.startPc),
+    io.trainLookup.crossPage
+  ))
+  private val trainSelectEntry = Mux1H(trainSelectOH, lookupEntries)
+  io.trainLookup.meta.rawHit    := trainSelectOH.orR
+  io.trainLookup.meta.attribute := trainSelectEntry.entry.attribute
+  io.trainLookup.meta.position  := Cat(io.trainLookup.posHigherBits, trainSelectEntry.entry.position)
+  io.trainLookup.meta.counter   := trainSelectEntry.counter
 
   private val s1_fire = io.stageCtrl.s1_fire && io.enable
   private val s2_fire = io.stageCtrl.s2_fire
