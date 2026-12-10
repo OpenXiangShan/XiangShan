@@ -93,38 +93,45 @@ source-bound redirect 进入；51 位目标由公共 backend 接口驱动。
 | 非 MMIO 的 PBMT.NC 取指 | `uncache/test_instr_uncache_port_boundaries.py::test_uncache_pbmt_nc_non_mmio_uses_uncache_path` | `test_pbmt_nc_non_mmio_enters_uncache_send_path` |
 | 后端取指异常重定向及恢复 | `frontend/test_redirect_flush_recovery_scenarios.py::test_rfr_s01_fault_redirect_main_fetch_recovery` | `test_backend_fault_redirect_recovery` |
 | 页尾 RVC 交付与后续 PC 推进 | `uncache/test_instr_uncache_port_boundaries.py::test_uncache_page_tail_rvc_does_not_fetch_next_page_before_delivery` | `test_mmio_page_tail_rvc_delivers_before_next_page_fetch`；保留交付前不取下一页、多周期等待无 half 状态，以及下一页 RVC 交付检查 |
-| MMIO 响应预留槽、IBuffer 背压及提交门控 | `mmio/test_mmio_fetch_flow_control.py::test_mmio_wait_last_commit_holds_request_while_ibuffer_is_nonempty` | `test_mmio_backend_can_accept_rise_coincides_with_cfvec_valid`、`test_mmio_response_uses_reserved_ibuffer_slot_under_backend_pressure`、`test_uncache_mmio_commit_order_waits_last_commit` |
-| backend 非空阻塞及清空后的请求释放 | `mmio/test_mmio_fetch_flow_control.py::test_mmio_wait_last_commit_keeps_request_when_backend_nonempty_and_ibuffer_empty` | `test_mmio_empty_release_enters_send_req_before_tl_a`；保留 WAIT_LAST_COMMIT、emptyAfter、SEND_REQ 和 TL-A 的顺序检查 |
+| MMIO 提交门控、响应预留槽与接收边沿 | `mmio/test_mmio_fetch_flow_control.py::test_mmio_commit_gate_stream` | 合并 IBuffer 非空阻塞、backend 非空而 IBuffer 为空时的阻塞、无 cfVec 时 canAccept 下降三种流程；保留 WAIT_LAST_COMMIT、emptyAfter、SEND_REQ、TL-A 顺序及 canAccept 上升时 cfVec 有效检查 |
 | PBMT.NC 与 MMIO PMA 的两种提交门控 | `uncache/test_instr_uncache_port_boundaries.py::test_uncache_pbmt_nc_mmio_pma_second_fetch_waits_commit` | `test_pmp_mmio_with_pbmt_nc_waits_for_mmio_commit_order`；轮换 backendEmpty 阻塞和 canAccept 阻塞，保留翻译属性、无新请求、无提交及恢复检查 |
 | WFI 阻塞、未握手请求撤回与提交门控 | `uncache/test_instr_uncache_port_boundaries.py::test_uncache_wfi_blocks_new_acquire_and_refill_not_safe` | `test_uncache_wfi_during_a_ready_backpressure_retracts_unaccepted_request`、`test_uncache_wfi_during_mmio_commit_gate_blocks_next_request`；保留初始 WFI、pending response 的 wfiSafe、A 请求撤回和两级门控检查 |
 | flush 取消未握手的跨 8B 补取与跨页补半 | `mmio/test_mmio_fetch_flush.py::test_mmio_flush_cancels_unaccepted_8b_resend` | `test_mmio_flush_cancels_unaccepted_page_half_recheck`；两种边界均逐轮检查未握手、旧指令不交付、resending/half 清除及恢复 |
-| redirect 丢弃已接受请求的正常响应 | `mmio/test_mmio_fetch_response_handoff.py::test_mmio_backend_redirect_wins_over_uncache_response` | `test_uncache_pending_response_flushed_by_redirect`；覆盖请求刚接受、响应前随机时刻、D 与 flush 同拍和 SEND_RESP 四个窗口，检查 redirect 抑制响应交付及旧路径不交付 |
+| redirect 丢弃已接受请求的正常响应 | `mmio/test_mmio_fetch_response_handoff.py::test_mmio_backend_redirect_wins_over_uncache_response` | `test_uncache_pending_response_flushed_by_redirect`、`test_mmio_d_response_coincides_with_ifu_flush`；覆盖请求刚接受、响应前随机时刻、D 与 flush 同拍、SEND_RESP 及 uncacheFinish 五个窗口，检查 redirect 抑制响应交付及旧路径不交付 |
 
-MMIO 的 IBuffer 背压和 backend 非空两个流控入口每次执行 32～48 轮阻塞与释放，并完成至少 33 笔请求和响应。
-每轮使用随机响应延迟和保持周期，每四轮覆盖短/长响应与短/长背压的四种组合；指令流混合 RVC 与
-不跨 8B 的 RVI，并随机化 RVI 载荷和起始地址。seed、逐轮参数及完整预期指令流
-由 `record_scenario()` 记录。检查按每轮事务划分观察窗口，最后逐条核对实际接收的
-PC、指令、长度和请求/响应地址顺序；背压下持续 valid 的指令不重复计为接收。
+MMIO 提交门控流每次执行 32～48 轮，随机混合三种门控；每轮释放后连续完成
+64～96 条混合 RVC/RVI 指令，至少核对 2049 条实际接收的指令及对应请求和响应。
+每种门控保留独立的首发参数场景，后续轮次不复位。IBuffer 和 backend 门控的
+短/长响应与短/长保持四种组合每次必测，无 cfVec 时的 canAccept 下降安排在长响应窗口。
+只在门控检查窗口采样内部状态，连续段仍始终检查实际交付及公共协议、指令 checker。
+最终逐条核对 PC、指令、长度及完整请求/响应地址顺序，背压期间持续 valid 不重复计数。
+波形旁 `.flow.json` 保存 seed、完整计划、逐轮时序、实际交付和完成统计。
 
-PBMT.NC 门控和 WFI 入口也各执行 32～48 轮、至少完成 33 笔请求和响应。
-PBMT.NC 每两轮必测两种门控，WFI 每三轮必测未完成响应、A 通道背压和提交门控；
-各组内部顺序、响应延迟和保持周期由 seed 随机化。两个入口均逐条比较实际接收的
-指令及请求/响应地址顺序。这是当前合并阶段的激励规模，后续随机回归仍需扩大
-跨 seed 的事务量和场景组合。
+PBMT.NC 与 MMIO PMA 门控入口执行 32～48 轮，每两轮必测两种门控，
+每次释放后完成 64～96 条随机 RVC/RVI 指令，至少比较 2049 条实际接收指令及等量请求/响应。
+程序允许多页非连续物理映射，逐笔核对物理请求地址及 NC/MMIO 属性；门控轮次间不复位。
+WFI 入口保持现有 32～48 轮、至少 33 笔请求和响应，不属于本次改造范围。
 
-补取取消和正常响应丢弃入口各执行 32～48 轮。补取取消覆盖跨 8B 和跨页补半两种边界，
-正常响应丢弃覆盖请求刚接受、响应前随机时刻、D 与 flush 同拍及 SEND_RESP 四个窗口。
+NC 混合流检查 2048～3072 条实际接收的随机 RVC/RVI 指令，保证四种相邻长度转换，
+随机化分段背压和响应延迟；每条指令比较 PC、展开编码、长度和异常，
+多页物理请求以及跨 beat/page RVI 的补取逐笔核对。
+MMIO 非尾部 RVI 流在 8～12 个不同页面间以程序 JAL 衔接，每页随机 256～384 条 RVI，
+保证 0/2/4 字节偏移，逐条核对指令及对应请求窗口，至少检查 2048 条目标 RVI。
+
+补取取消入口执行 32～48 轮，覆盖跨 8B 和跨页补半两种边界；正常响应丢弃执行
+40～48 轮，覆盖请求刚接受、响应前随机时刻、D 与 flush 同拍、SEND_RESP 及 uncacheFinish 五个窗口。
 每次执行必测各窗口或边界与恢复入口 0/2/4/6 字节偏移、恢复流包含或不包含跨 8B RVI 的全部组合，
 组合顺序、源地址、响应延迟及指令载荷随机。补取请求 valid 后的背压保持为 0～20 周期。
-每轮使用独立的两页地址区间，完成 6～10 条混合 RVC/RVI 恢复指令，逐条比较实际接收的指令，
-逐笔比较请求/响应地址顺序，跨 8B RVI 的补取也纳入期望请求。每个入口至少完成 224 笔请求和响应。
+每轮使用独立的两页地址区间，完成 64～96 条混合 RVC/RVI 恢复指令，逐条比较实际接收的指令，
+逐笔比较请求/响应地址顺序，跨 8B RVI 的补取也纳入期望请求。
+每个入口至少比较 2048 条恢复指令并完成 2080 笔请求和响应。
 每轮恢复后收齐已接受事务的响应，再复位进入下一轮，以保留原用例的初始化条件；
 旧路径被 IFU 丢弃的响应单独归属，不能算作恢复指令的请求。逐轮参数、恢复指令及程序载荷哈希随 seed 一并记录。
 flush 与 D 同拍、补取状态与 flush 重叠的检查统一在 pre-drive 相位读取实时 flush 别名，
 避免将 agent 新驱动的 D 与尚未重新求值的内部信号组合为同拍证据。
 
 `test_mmio_fetch_stream` 每个实例仅初始化一次，完成 32～48 轮取指与恢复。
-每轮有连续混合 RVC/RVI 前缀和一个目标事务；单拍、跨 8B 的正常/错误响应，以及
+每轮有至少 64 条连续混合 RVC/RVI 前缀和一个目标事务，至少实际比较 2048 条指令；单拍、跨 8B 的正常/错误响应，以及
 提交等待中的取消条件均按 seed 打乱，每次执行保证覆盖全部规定模式。
 前缀保证四种相邻长度组合与 0/2/4/6 字节偏移的全部 16 种组合，指令长度、RVI 立即数、
 地址、逐笔响应延迟、零/短/长 A 背压及交付等待均由 seed 决定。

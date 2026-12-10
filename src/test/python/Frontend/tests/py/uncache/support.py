@@ -6,6 +6,7 @@ import random
 from typing import Sequence
 
 from env.support import PcMapping, RandomPc, random_pc
+from env.support.rvc_decoder import expand_rvc
 from tests.py.support.dut_support import _assert_observed_instrs, _wait_for_resp_delta
 from tests.py.support.uncache_scenarios import (
     _ADDI_X0_X0_0,
@@ -57,6 +58,27 @@ def prepare_sv39_cfi_stream(
     return _prepare_sv39_mapped_pbmt_nc_cfi_stream(
         env, vaddr=placement.va, paddr=placement.pa, pbmt=pbmt, instr_count=instr_count,
     )
+
+
+def make_nc_mixed_program(rng: random.Random):
+    payload = bytearray()
+    expected = []
+    # Preserve the original head and guarantee all adjacent length transitions.
+    head = (False, True, True, False, False)
+    for index in range(rng.randint(2048, 3072)):
+        is_rvc = head[index] if index < len(head) else bool(rng.getrandbits(1))
+        if is_rvc:
+            instruction = 1 if index < len(head) else (
+                (rng.randint(1, 31) << 7) | (rng.randint(0, 31) << 2) | 1
+            )
+            decoded = expand_rvc(instruction)
+        else:
+            instruction = 0x13 if index < len(head) else (rng.randrange(1 << 12) << 20) | 0x13
+            decoded = instruction
+        expected.append((len(payload), decoded, is_rvc))
+        payload.extend(instruction.to_bytes(2 if is_rvc else 4, "little"))
+    payload.extend(b"\x01\x00" * 128)
+    return bytes(payload), expected
 
 
 def _half_rvi_state_is_quiescent(sample: dict) -> bool:

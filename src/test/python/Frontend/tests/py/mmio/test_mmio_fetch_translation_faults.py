@@ -150,6 +150,18 @@ def test_mmio_cross_page_second_page_translation_fault(
     expected_result: str,
     expected_fault: str,
 ):
+    _run_mmio_cross_page_second_page_translation_fault(
+        env, s2xlate, response_field, expected_result, expected_fault,
+    )
+
+
+def _run_mmio_cross_page_second_page_translation_fault(
+    env,
+    s2xlate: int,
+    response_field: str,
+    expected_result: str,
+    expected_fault: str,
+):
     cross_page_va, cross_page_pa, payload = prepare_sv39_mmio_page_tail(
         env, scenario_rng(f"zhaoxinran/mmio/pc/cross-page-second/{s2xlate}/{response_field}")[2],
     )
@@ -165,13 +177,22 @@ def test_mmio_cross_page_second_page_translation_fault(
         pa=cross_page_pa,
         payload=payload,
     )
-    scenario = _randomize_mmio_fault_timing(env, scenario, expected_fault)
+    scenario, a_stall_cycles = translation_faults.randomize_uncache_cross_page_fault_timing(
+        env, scenario,
+        scenario_key=f"zhaoxinran/mmio/translation-fault/{scenario.scenario_id}",
+        expected_fault=expected_fault,
+    )
     state = TranslationScenarioBuilder(env).build(scenario)
     env.monitor.clear()
     env.monitor.set_expected_pc(cross_page_va)
     env.arm_translation_scenario(state)
+    env.uncache_agent.set_a_ready(0)
     uncache._force_redirect_to(env, cross_page_va)
 
+    uncache._hold_uncache_a_request(
+        env, cross_page_pa & ~(uncache._UNCACHE_BEAT_BYTES - 1),
+        hold_cycles=a_stall_cycles,
+    )
     assert uncache._wait_for_request_addr(
         env,
         cross_page_pa & ~(uncache._UNCACHE_BEAT_BYTES - 1),
@@ -210,6 +231,7 @@ def test_mmio_cross_page_second_page_translation_fault(
     first_beat = cross_page_pa & ~(uncache._UNCACHE_BEAT_BYTES - 1)
     next_page_pa = (cross_page_pa & ~(uncache._SV39_PAGE_SIZE - 1)) + uncache._SV39_PAGE_SIZE
     assert first_beat in uncache_stats.get("request_addrs", [])
+    assert first_beat in uncache_stats.get("response_addrs", [])
     assert next_page_pa not in uncache_stats.get("request_addrs", [])
     assert env.monitor.exception_mark_count > 0
     _, ftq_value = translation_faults._assert_fault_ftq_identity(

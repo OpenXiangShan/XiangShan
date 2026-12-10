@@ -24,15 +24,30 @@ def load_mmio_payload(env, payload: bytes, *, base: int = uncache._MMIO_BASE) ->
 def load_random_mmio_stream(env, rng: random.Random, payload: bytes) -> int:
     page_size = uncache._SV39_PAGE_SIZE
     block_size = uncache._FETCH_BLOCK_SIZE
+    mapped_size = ((len(payload) + page_size - 1) // page_size) * page_size
     placement = random_pc(
         rng,
-        mappings=(PcMapping(uncache._MMIO_BASE, uncache._MMIO_BASE, page_size),),
-        entry_offsets=tuple(range(0, page_size - len(payload) + 1, block_size)),
+        mappings=(PcMapping(uncache._MMIO_BASE, uncache._MMIO_BASE, mapped_size),),
+        entry_offsets=tuple(range(0, mapped_size - len(payload) + 1, block_size)),
         same_address=True,
         memory="mmio",
     )
     load_mmio_payload(env, payload, base=placement.pa)
     return placement.pc
+
+
+def make_single_beat_program(rng: random.Random, instruction_count: int):
+    payload = bytearray()
+    expected = []
+    for index in range(instruction_count):
+        is_rvc = len(payload) % uncache._UNCACHE_BEAT_BYTES == 6 or (
+            index != 1 and (index == 0 or bool(rng.getrandbits(1)))
+        )
+        instruction = uncache._CNOP if is_rvc else (rng.randrange(1 << 12) << 20) | 0x13
+        expected.append((len(payload), uncache._ADDI_X0_X0_0 if is_rvc else instruction, is_rvc))
+        payload.extend(instruction.to_bytes(2 if is_rvc else 4, "little"))
+    payload.extend(uncache._CNOP.to_bytes(2, "little") * 128)
+    return bytes(payload), expected
 
 
 def prepare_mmio_cnop_stream(env, rng: random.Random) -> int:
@@ -85,22 +100,25 @@ def prepare_sv39_mmio_page_tail(env, rng: random.Random) -> tuple[int, int, byte
 def mmio_non_crossing_rvi_stream(
     rng: random.Random,
 ) -> tuple[list[ProgramImage], list[TraceEntry]]:
-    """Link compact runs of single-beat RVI targets on distinct MMIO pages."""
+    """Link randomized single-beat RVI runs on distinct MMIO pages."""
     beat_bytes = uncache._UNCACHE_BEAT_BYTES
     page_size = uncache._SV39_PAGE_SIZE
     beats_per_page = page_size // beat_bytes
-    # Bound simulation work while always exercising a cross-page jump.
-    target_count = rng.randint(16, 100)
-    page_count = rng.randint(2, 8)
-    splits = [0, *sorted(rng.sample(range(1, target_count), page_count - 1)), target_count]
+    page_count = rng.randint(8, 12)
+    targets_per_page = [rng.randint(256, 384) for _ in range(page_count)]
     # A 1 MiB window keeps any pair of entries within the signed JAL displacement.
     pages = rng.sample(range(0x10_0000 // page_size), page_count)
     placements = []
-    for page, start, end in zip(pages, splits, splits[1:]):
-        targets = end - start
+    for page, targets in zip(pages, targets_per_page):
         first_beat = rng.randrange(beats_per_page - (targets + 2) + 1)
         base = uncache._MMIO_BASE + page * page_size + first_beat * beat_bytes
-        pcs = [base + beat * beat_bytes + rng.choice((0, 2, 4)) for beat in range(targets)]
+        offsets = []
+        pcs = []
+        for beat in range(targets):
+            if not offsets:
+                offsets = [0, 2, 4]
+                rng.shuffle(offsets)
+            pcs.append(base + beat * beat_bytes + offsets.pop())
         placements.append((base, pcs))
 
     images = []
@@ -113,8 +131,9 @@ def mmio_non_crossing_rvi_stream(
             for padding_pc in range(cursor, pc, 2):
                 trace.append(TraceEntry(len(trace), padding_pc, uncache._CNOP, 2))
             offset = pc - base
-            payload[offset:offset + 4] = uncache._ADDI_X0_X0_0.to_bytes(4, "little")
-            trace.append(TraceEntry(len(trace), pc, uncache._ADDI_X0_X0_0, 4))
+            instruction = (rng.randrange(1 << 12) << 20) | 0x13
+            payload[offset:offset + 4] = instruction.to_bytes(4, "little")
+            trace.append(TraceEntry(len(trace), pc, instruction, 4))
             cursor = pc + 4
 
         if index + 1 < page_count:
@@ -144,8 +163,10 @@ def prepare_mmio_cross_beat_stream(env, rng: random.Random) -> tuple[int, int]:
 
 
 def prepare_non_crossing_rvi_offsets(env, rng: random.Random) -> tuple[int, int, int]:
-    offsets = (0, 10, 20)
-    payload = bytearray(uncache._CNOP.to_bytes(2, "little") * 128)
+    beats = rng.sample(range(0, 0x800, uncache._UNCACHE_BEAT_BYTES), 3)
+    offsets = [beat + within_beat for beat, within_beat in zip(beats, (0, 2, 4))]
+    rng.shuffle(offsets)
+    payload = bytearray(uncache._CNOP.to_bytes(2, "little") * ((max(offsets) + 4 + 256) // 2))
     for offset in offsets:
         payload[offset:offset + 4] = uncache._ADDI_X0_X0_0.to_bytes(4, "little")
     base = load_random_mmio_stream(env, rng, bytes(payload))
@@ -160,10 +181,12 @@ def configure_random_mmio_latency(
     return latency
 
 
-def capture_mmio_snapshots(env) -> list[dict[str, int | None]]:
+def capture_mmio_snapshots(env, *, enabled=lambda: True) -> list[dict[str, int | None]]:
     snapshots: list[dict[str, int | None]] = []
 
     def capture(cycle: int, active_env) -> None:
+        if not enabled():
+            return
         sample = owner_funcov._snapshot(active_env.functional_coverage, active_env.dut)
         sample["cycle"] = int(cycle)
         snapshots.append(sample)
@@ -269,7 +292,7 @@ def prepare_mmio_lifecycle_stream(env, rng: random.Random, *, first: str):
         base, payload = image(pages.pop())
         pc = base + rng.randrange(0x100, 0x180, 8) + offset
         prefix = []
-        for is_rvc in (left, right, *(bool(rng.getrandbits(1)) for _ in range(rng.randint(4, 8)))):
+        for is_rvc in (left, right, *(bool(rng.getrandbits(1)) for _ in range(rng.randint(62, 94)))):
             prefix.append(emit(payload, pc, base, is_rvc))
             pc += 2 if is_rvc else 4
         alignment = 6 if shape == "cross_8b" else rng.choice((0, 2, 4, 6) if shape == "single_rvc" else (0, 2, 4))
@@ -330,7 +353,7 @@ def prepare_mmio_lifecycle_stream(env, rng: random.Random, *, first: str):
 
 def prepare_mmio_redirect_stream(env, rng: random.Random, *, modes: tuple[str, ...]):
     """Cross redirect windows with recovery alignment and split-instruction shapes."""
-    round_count = rng.randint(32, 48)
+    round_count = rng.randint(max(32, len(modes) * 8), 48)
     scenarios = []
     while len(scenarios) < round_count:
         group = [(mode, offset, split) for mode in modes for offset in (0, 2, 4, 6) for split in (False, True)]
@@ -355,7 +378,7 @@ def prepare_mmio_redirect_stream(env, rng: random.Random, *, modes: tuple[str, .
         recovery = []
         split_seen = False
         rvi_seen = False
-        for index in range(rng.randint(6, 10)):
+        for index in range(rng.randint(64, 96)):
             if index == 0:
                 is_rvc = True
             elif split and not split_seen:

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from env.runtime.frontend_init import FrontendInitConfig, initialize_frontend
@@ -10,7 +12,7 @@ from env.sequences import (
     TranslationScenario,
     TranslationScenarioBuilder,
 )
-from env.support import PmpPmaConfig, fold_pc, scenario_rng
+from env.support import PmpPmaConfig, fold_pc, record_scenario, scenario_rng
 from tests.py.support.cfvec import iter_valid_cfvec_slots, read_cfvec_exception_bits
 from tests.py.support.dut_support import poll_until
 from tests.py.support.translation_scenarios import _randomize_ptw_response_timing
@@ -30,6 +32,44 @@ _FAULT_BITS = {
     "instruction_guest_page_fault": 20,
     "instruction_page_fault": 12,
 }
+
+
+def randomize_uncache_cross_page_fault_timing(
+    env, scenario: TranslationScenario, *, scenario_key: str, expected_fault: str,
+) -> tuple[TranslationScenario, int]:
+    base_seed, seed, rng = scenario_rng(scenario_key)
+    randomized = replace(
+        scenario,
+        ptw_response_latency=rng.randint(1, 4),
+        ptw_response_latency_max=rng.randint(8, 24),
+        ptw_response_seed=seed,
+        ptw_req_ready_strategy="periodic",
+        ptw_req_ready_high_cycles=rng.randint(1, 3),
+        ptw_req_ready_low_cycles=rng.randint(2, 8),
+    )
+    latency = rng.randint(8, 24)
+    a_stall_cycles = rng.randint(4, 24)
+    env.uncache_agent.configure(latency=latency, mmio_latency=latency)
+    record_scenario(
+        env, scenario_key, base_seed=base_seed, seed=seed,
+        parameters={
+            "scenario_id": randomized.scenario_id,
+            "va": randomized.va,
+            "pa": randomized.pa,
+            "gpa": randomized.gpa,
+            "s2xlate": randomized.s2xlate,
+            "ptw_latency_min": randomized.ptw_response_latency,
+            "ptw_latency_max": randomized.ptw_response_latency_max,
+            "ptw_ready_strategy": randomized.ptw_req_ready_strategy,
+            "ptw_ready_high_cycles": randomized.ptw_req_ready_high_cycles,
+            "ptw_ready_low_cycles": randomized.ptw_req_ready_low_cycles,
+            "latency": latency,
+            "a_stall_cycles": a_stall_cycles,
+            "expected_fault": expected_fault,
+            "expected_path": "second_page_translation_fault_exact_pc",
+        },
+    )
+    return randomized, a_stall_cycles
 
 
 def poll_for_oracle_fault(env, *, max_cycles: int) -> bool:

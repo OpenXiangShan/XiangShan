@@ -11,25 +11,10 @@ from tests.py.support import uncache_scenarios as uncache
 from tests.py.mmio.support import (
     capture_accepted_mmio_instructions,
     complete_mmio_redirect_recovery,
-    prepare_mmio_cnop_stream,
     prepare_mmio_redirect_stream,
 )
 
 _RUN_DUT = os.getenv("TB_ENABLE_DUT_TESTS") == "1"
-
-
-def _random_flush_parameters(
-    env,
-    scenario_key: str,
-    *,
-    latency_min: int = 1,
-    latency_max: int = 16,
-) -> tuple[int, int, int, int]:
-    base_seed, seed, rng = scenario_rng(scenario_key)
-    latency = rng.randint(int(latency_min), int(latency_max))
-    target_offset = rng.randrange(0x40, 0x100, 8)
-    env.uncache_agent.configure(latency=latency, mmio_latency=latency)
-    return base_seed, seed, latency, target_offset
 
 
 def _flush_snapshot(env) -> dict[str, int]:
@@ -46,9 +31,6 @@ def _flush_snapshot(env) -> dict[str, int]:
         ),
         "tl_a_valid": require_sig(
             env.dut, "Frontend_top.auto_inner_instrUncache_client_out_a_valid"
-        ),
-        "tl_d_valid": require_sig(
-            env.dut, "Frontend_top.auto_inner_instrUncache_client_out_d_valid"
         ),
         "ifu_flush": require_sig(env.dut, f"{ifu}uncacheUnit.io_flush"),
     }
@@ -132,62 +114,11 @@ def test_mmio_flush_cancels_unaccepted_8b_resend(env):
         assert not env.monitor.get_errors(), context
         assert not env.get_errors(), context
 
-    assert agent.req_count == agent.resp_count >= 7 * len(rounds) >= 224
-    assert len(accepted) == len(expected) >= 6 * len(rounds)
+    assert agent.req_count == agent.resp_count >= 65 * len(rounds) >= 2080
+    assert len(accepted) == len(expected) >= 64 * len(rounds) >= 2048
     assert not env.monitor.get_errors()
     assert not env.get_errors()
     env.logger.info(
         "MMIO resend cancellation stream: rounds=%d checked_instructions=%d requests=%d responses=%d",
         len(rounds), len(accepted), agent.req_count, agent.resp_count,
     )
-
-
-@pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
-def test_mmio_d_response_coincides_with_ifu_flush(env):
-    """Deliver TL-D on the cycle a redirect flushes the pending MMIO."""
-    scenario_key = "zhaoxinran/mmio/flush/d-response-coincides"
-    base_seed, seed, latency, target_offset = _random_flush_parameters(
-        env,
-        scenario_key,
-        latency_min=24,
-        latency_max=48,
-    )
-    pc = prepare_mmio_cnop_stream(env, scenario_rng(f"{scenario_key}/pc")[2])
-    target_pc = pc + target_offset
-    record_scenario(
-        env,
-        scenario_key,
-        base_seed=base_seed,
-        seed=seed,
-        parameters={
-            "pc": pc,
-            "latency": latency,
-            "redirect_target": target_pc,
-            "expected_path": "d_response_coincides_with_ifu_flush",
-        },
-    )
-    snapshots = _register_flush_snapshot_observer(env)
-    uncache._initialize_mmio_fetch(env, reset_vector=pc)
-
-    assert uncache._wait_for_request_addr(env, pc, max_cycles=8000)
-    assert env.uncache_agent.pending
-    response_cycle = int(env.uncache_agent.pending[0].ready_cycle)
-    while int(env.current_cycle) < response_cycle - 2:
-        env.step(1)
-
-    uncache._force_redirect_to(env, target_pc)
-    env.step(8)
-
-    assert any(
-        sample["entry_state"] == uncache._INSTR_UNCACHE_REFILL_RESP
-        and sample["tl_d_valid"] == 1
-        and sample["ifu_flush"] == 1
-        for sample in snapshots
-    ), {
-        "response_cycle": response_cycle,
-        "snapshots": snapshots[-64:],
-    }
-    assert uncache._wait_for_request_addr(env, target_pc, max_cycles=8000)
-    assert uncache._wait_for_observed_pc(env, target_pc, max_cycles=8000)
-    assert not any(int(item.pc) == pc for item in env.monitor.observations)
-    assert not env.monitor.get_errors()

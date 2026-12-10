@@ -74,6 +74,7 @@ def test_mmio_rvi_non_tail_8b_offsets_deliver_instruction(env):
     beat_bytes = uncache._UNCACHE_BEAT_BYTES
     observations = env.monitor.observations
     requests = env.uncache_agent.request_records
+    assert len(target_pcs) >= 2048
     for index, entry in enumerate(trace[:-1]):  # Exclude the final monitor guard entry.
         pc = entry.pc
         beat = pc & ~(beat_bytes - 1)
@@ -99,6 +100,9 @@ def test_mmio_rvi_non_tail_8b_offsets_deliver_instruction(env):
             for record in requests
         ), {**context, "missing_request_beat": hex(beat), "delivery_cycle": observed.cycle}
     assert not (errors := env.monitor.get_errors()), {"base_seed": base_seed, "errors": errors}
+    assert not env.get_errors()
+    env.logger.info("MMIO non-tail stream: checked_instructions=%d checked_rvi=%d pages=%d",
+                    len(trace) - 1, len(target_pcs), len(images))
 
 
 @pytest.mark.parametrize("first", ("rvc", "rvi", "branch", "jal", "jalr"))
@@ -300,10 +304,11 @@ def test_mmio_fetch_stream(env, first):
         pc = target["pc"]
         next_instructions = plan["rounds"][round_index + 1]["prefix"] if round_index + 1 < len(plan["rounds"]) else plan["finish"]
         next_pc = next_instructions[0]["pc"]
-        owner_enabled = parameters["action"] != "complete"
+        owner_enabled = False
         owner_cursor = len(owner_samples)
         request_before = agent.req_count
         for index, instruction in enumerate(parameters["prefix"]):
+            owner_enabled = parameters["action"] != "complete" and index == len(parameters["prefix"]) - 1
             complete(instruction, block_commit=parameters["action"] == "cancel_commit" and index == len(parameters["prefix"]) - 1)
         count = agent.req_count
         if parameters["action"] == "cancel_commit":
@@ -360,7 +365,7 @@ def test_mmio_fetch_stream(env, first):
     assert agent.req_count == agent.resp_count == len(expected_requests)
     assert agent.request_addrs == agent.response_addrs == expected_requests
     assert not agent.pending and not agent.response_faults_by_addr
-    assert len(accepted) == len(expected) >= 6 * len(plan["rounds"])
+    assert len(accepted) == len(expected) >= 64 * len(plan["rounds"]) >= 2048
     assert [item[0] for item in accepted] == [item[0] for item in expected]
     assert all(observed == reference for observed, reference in zip(accepted, expected) if reference[0] not in faults)
     assert {r["pc"] for r in cfvec if r["exception_bits"]} == set(faults)

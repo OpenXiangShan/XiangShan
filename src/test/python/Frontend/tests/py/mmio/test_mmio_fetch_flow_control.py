@@ -1,19 +1,24 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
+from pathlib import Path
 
 import pytest
 
-from env.support import record_scenario, require_sig, scenario_rng
-from tests.py.support.dut_support import _wait_for_req_delta, _wait_for_resp_delta, run_until
+from env.support import record_scenario, scenario_rng
+from env.runtime.frontend_init import FrontendInitConfig
+from env.funcov.py.ifu import mmio_nc_owner_funcov as owner_funcov
+from env.support.signal_utils import read_first_signal
+from tests.py.support.dut_support import _wait_for_resp_delta, run_until
 from tests.py.support import uncache_scenarios as uncache
+from tests.py.support.translation_faults import _capture_cfvec_deliveries
 from tests.py.mmio.support import (
     capture_accepted_mmio_instructions,
-    capture_mmio_snapshots,
     configure_random_mmio_latency,
     load_random_mmio_stream,
-    prepare_mmio_cnop_stream,
+    make_single_beat_program,
 )
 from tests.py.uncache.support import prepare_sv39_cfi_stream
 
@@ -24,43 +29,51 @@ _WAIT_LAST_COMMIT = 1
 _SEND_REQ = 2
 
 
-def _flow_snapshot(env) -> dict[str, int]:
+def _flow_snapshot(env, cache) -> dict[str, int]:
+    def read(name):
+        value = read_first_signal(env.dut, (name,), cache=cache)
+        assert value is not None, {"missing_dut_signal": name}
+        return value
+
     prefix = "Frontend_top.Frontend."
     pipeline_empty_signal = "inner_ifu.io_pipelineEmpty"
     if os.getenv("TB_FRONTEND_SIM", "verilator").strip().lower() == "vcs":
         pipeline_empty_signal = f"{prefix}inner_ifu.io_pipelineEmpty"
     ibuffer = f"{prefix}inner_ibuffer."
     enq_ptr = (
-        require_sig(env.dut, f"{ibuffer}enqPtrDup_0_flag"),
-        require_sig(env.dut, f"{ibuffer}enqPtrDup_0_value"),
+        read(f"{ibuffer}enqPtrDup_0_flag"),
+        read(f"{ibuffer}enqPtrDup_0_value"),
     )
     deq_ptr = (
-        require_sig(env.dut, f"{ibuffer}deqPtrVec_0_flag"),
-        require_sig(env.dut, f"{ibuffer}deqPtrVec_0_value"),
+        read(f"{ibuffer}deqPtrVec_0_flag"),
+        read(f"{ibuffer}deqPtrVec_0_value"),
     )
     return {
-        "uncache_state": require_sig(env.dut, f"{prefix}inner_ifu.uncacheUnit.uncacheState"
+        "uncache_state": read(f"{prefix}inner_ifu.uncacheUnit.uncacheState"
         ),
-        "pipeline_empty": require_sig(env.dut, pipeline_empty_signal),
+        "pipeline_empty": read(pipeline_empty_signal),
         "ifu_stall": 1
-        - require_sig(env.dut, f"{ibuffer}allowEnq"),
+        - read(f"{ibuffer}allowEnq"),
         "ibuffer_empty": int(
             enq_ptr == deq_ptr
-            and require_sig(env.dut, f"{ibuffer}outputEntries_0_valid") == 0
+            and read(f"{ibuffer}outputEntries_0_valid") == 0
         ),
-        "backend_empty": require_sig(env.dut, "io_backend_backendEmpty"),
-        "backend_accept": require_sig(env.dut, "io_backend_toIBuf_decodeCanAccept"
+        "backend_empty": read("io_backend_backendEmpty"),
+        "backend_accept": read("io_backend_toIBuf_decodeCanAccept"
         ),
-        "tl_a_valid": require_sig(env.dut, "Frontend_top.auto_inner_instrUncache_client_out_a_valid"
+        "tl_a_valid": read("Frontend_top.auto_inner_instrUncache_client_out_a_valid"
         ),
     }
 
 
-def _register_flow_snapshot_observer(env):
+def _register_flow_snapshot_observer(env, enabled=lambda: True):
     snapshots: list[dict[str, int]] = []
+    handles = {}
 
     def capture(cycle: int, active_env) -> None:
-        sample = _flow_snapshot(active_env)
+        if not enabled():
+            return
+        sample = _flow_snapshot(active_env, handles)
         sample["cycle"] = int(cycle)
         sample["cfvec_valid"] = int(
             any(int(signal.value) for signal in active_env.backend_cfvec_if.cfvec_valid)
@@ -71,39 +84,37 @@ def _register_flow_snapshot_observer(env):
     return snapshots
 
 
-def _prepare_random_flow_stream(env, scenario_key: str):
+def _prepare_random_flow_stream(env, scenario_key: str, *, initial_gate: str = "ibuffer"):
     base_seed, seed, rng = scenario_rng(scenario_key)
-    rounds = [
-        {
-            "latency": rng.randint(1, 8) if index % 2 == 0 else rng.randint(9, 24),
-            "hold_cycles": rng.randint(1, 16) if index % 4 < 2 else rng.randint(48, 80),
-        }
-        for index in range(rng.randint(32, 48))
-    ]
-    payload = bytearray()
-    instructions = []
-    for index in range(len(rounds) + 1):
-        # Keep the single-beat contract while varying instruction size and data.
-        is_rvc = len(payload) % uncache._UNCACHE_BEAT_BYTES == 6 or (
-            index != 1 and (index == 0 or bool(rng.getrandbits(1)))
-        )
-        instruction = uncache._CNOP if is_rvc else (rng.randrange(1 << 12) << 20) | 0x13
-        instructions.append((len(payload), uncache._ADDI_X0_X0_0 if is_rvc else instruction, is_rvc))
-        payload.extend(instruction.to_bytes(2 if is_rvc else 4, "little"))
-    payload.extend(uncache._CNOP.to_bytes(2, "little") * 128)
+    rounds = []
+    shapes = []
+    for _ in range(rng.randint(32, 48)):
+        if not shapes:
+            shapes = [(gate, short, brief) for gate in ("ibuffer", "backend", "accept_fall")
+                      for short in (False, True) for brief in (False, True)]
+            rng.shuffle(shapes)
+        gate, short, brief = shapes.pop()
+        rounds.append({
+            "gate": gate,
+            "latency": (rng.randint(24, 48) if gate == "accept_fall" else
+                        rng.randint(1, 8) if short else rng.randint(9, 24)),
+            "hold_cycles": rng.randint(1, 16) if brief else rng.randint(48, 80),
+            "instructions": rng.randint(64, 96),
+            "stream_latency": rng.randint(1, 8),
+        })
+    first = next(index for index, parameters in enumerate(rounds) if parameters["gate"] == initial_gate)
+    rounds[0], rounds[first] = rounds[first], rounds[0]
+    payload, instructions = make_single_beat_program(
+        rng, sum(parameters["instructions"] for parameters in rounds) + 1,
+    )
     pc = load_random_mmio_stream(env, rng, bytes(payload))
     expected = [(pc + offset, instruction, is_rvc) for offset, instruction, is_rvc in instructions]
     record_scenario(
-        env,
-        scenario_key,
-        base_seed=base_seed,
-        seed=seed,
+        env, scenario_key, base_seed=base_seed, seed=seed,
         parameters={
-            "pc": pc,
-            "rounds": rounds,
-            "expected": expected,
+            "pc": pc, "initial_gate": initial_gate, "rounds": rounds, "expected": expected,
             "payload_sha256": hashlib.sha256(payload).hexdigest(),
-            "expected_path": "mmio_repeated_hold_release_stream",
+            "expected_path": "mmio_commit_gate_stream",
         },
     )
     return expected, rounds
@@ -113,212 +124,175 @@ def _assert_flow_stream_delivery(env, expected, accepted):
     assert run_until(env, lambda: len(accepted) >= len(expected), max_cycles=2000)
     assert accepted == expected
     stats = env.uncache_agent.get_stats()
-    assert int(stats["req_count"]) >= len(expected) >= 33
-    assert int(stats["resp_count"]) >= len(expected)
-    assert stats["request_addrs"][:len(expected)] == [pc & ~7 for pc, _, _ in expected]
-    assert stats["response_addrs"][:len(expected)] == stats["request_addrs"][:len(expected)]
-    env.logger.info(
-        "MMIO flow stream: checked_instructions=%d requests=%d responses=%d",
-        len(accepted), stats["req_count"], stats["resp_count"],
-    )
+    assert int(stats["req_count"]) == int(stats["resp_count"]) == len(expected) >= 2049
+    assert stats["request_addrs"] == [pc & ~7 for pc, _, _ in expected]
+    assert stats["response_addrs"] == stats["request_addrs"]
     assert not env.monitor.get_errors()
     assert not env.get_errors()
 
 
-@pytest.mark.funcov_bins("BIN-1022", "BIN-1028", "BIN-1029", "BIN-1046", "BIN-1047")
+@pytest.mark.funcov_bins("BIN-1022", "BIN-1028", "BIN-1029", "BIN-1031", "BIN-1046", "BIN-1047")
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
-def test_mmio_wait_last_commit_holds_request_while_ibuffer_is_nonempty(env):
-    """Exercise reserved response space, commit ordering and accept edges repeatedly."""
-    expected, rounds = _prepare_random_flow_stream(env, "zhaoxinran/mmio/flow/ibuffer-pressure-stream")
-    env.backend_model.set_can_accept(0)
-    env.uncache_agent.configure(latency=rounds[0]["latency"])
-    snapshots = _register_flow_snapshot_observer(env)
-    response_samples = capture_mmio_snapshots(env)
-    accepted = capture_accepted_mmio_instructions(env)
-    uncache._initialize_mmio_fetch(env, reset_vector=expected[0][0])
-    assert run_until(env, lambda: env.uncache_agent.req_count == 1, max_cycles=2000)
-
-    for index, parameters in enumerate(rounds):
-        context = {"round": index, "pc": expected[index][0], **parameters}
-        request_count = index + 1
-        assert env.uncache_agent.req_count == request_count, context
-        response_cursor = len(response_samples)
-        assert run_until(env, lambda: env.uncache_agent.resp_count == request_count, max_cycles=512), context
-        assert run_until(
-            env,
-            lambda: any(
-                sample["resp_valid"] == sample["to_valid"] == sample["to_ready"] == 1
-                and sample["s2_req_uncache"] == sample["s2_pmp_mmio"] == 1
-                for sample in response_samples[response_cursor:]
-            ),
-            max_cycles=64,
-        ), {**context, "snapshots": response_samples[-32:]}
-        assert run_until(
-            env,
-            lambda: bool(snapshots)
-            and snapshots[-1]["uncache_state"] == _WAIT_LAST_COMMIT
-            and snapshots[-1]["ibuffer_empty"] == 0
-            and snapshots[-1]["cfvec_valid"] == 1,
-            max_cycles=512,
-        ), {**context, "snapshots": snapshots[-32:]}
-        hold_cursor = len(snapshots)
-        env.step(parameters["hold_cycles"])
-        assert all(
-            sample["uncache_state"] == _WAIT_LAST_COMMIT
-            and sample["backend_accept"] == 0
-            and sample["ibuffer_empty"] == 0
-            and sample["cfvec_valid"] == 1
-            and sample["tl_a_valid"] == 0
-            for sample in snapshots[hold_cursor:]
-        ), {**context, "snapshots": snapshots[-32:]}
-        assert env.uncache_agent.req_count == request_count, context
-
-        release_cursor = len(snapshots)
-        env.backend_model.set_can_accept(1)
-        assert run_until(
-            env,
-            lambda: any(
-                snapshots[position - 1]["backend_accept"] == 0
-                and snapshots[position]["backend_accept"] == 1
-                and snapshots[position]["cfvec_valid"] == 1
-                for position in range(release_cursor, len(snapshots))
-            ),
-            max_cycles=512,
-        ), {**context, "snapshots": snapshots[-32:]}
-        assert env.uncache_agent.req_count == request_count, context
-        if index + 1 < len(rounds):
-            env.uncache_agent.configure(latency=rounds[index + 1]["latency"])
-        assert run_until(env, lambda: env.uncache_agent.req_count == request_count + 1, max_cycles=2000), context
-        env.backend_model.set_can_accept(0)
-
-    assert run_until(env, lambda: env.uncache_agent.resp_count == len(expected), max_cycles=512)
-    env.backend_model.set_can_accept(1)
-    _assert_flow_stream_delivery(env, expected, accepted)
-
-
-@pytest.mark.funcov_bins("BIN-1028", "BIN-1029", "BIN-1031", "BIN-1046", "BIN-1047")
-@pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
-def test_mmio_wait_last_commit_keeps_request_when_backend_nonempty_and_ibuffer_empty(env):
-    """Repeatedly hold backendEmpty low, then check the complete release sequence."""
-    expected, rounds = _prepare_random_flow_stream(env, "zhaoxinran/mmio/flow/backend-empty-stream")
-    backend_empty = False
-    env.backend_model.backend_empty_for_dut = lambda: int(backend_empty)
-    env.backend_model.set_can_accept(1)
-    env.uncache_agent.configure(latency=rounds[0]["latency"])
-    snapshots = _register_flow_snapshot_observer(env)
-    accepted = capture_accepted_mmio_instructions(env)
-    uncache._initialize_mmio_fetch(env, reset_vector=expected[0][0])
-    assert run_until(env, lambda: env.uncache_agent.req_count == 1, max_cycles=2000)
-
-    for index, parameters in enumerate(rounds):
-        context = {"round": index, "pc": expected[index][0], **parameters}
-        request_count = index + 1
-        assert env.uncache_agent.req_count == request_count, context
-        assert run_until(env, lambda: env.uncache_agent.resp_count == request_count, max_cycles=512), context
-        assert run_until(
-            env,
-            lambda: bool(snapshots)
-            and snapshots[-1]["uncache_state"] == _WAIT_LAST_COMMIT
-            and snapshots[-1]["backend_empty"] == 0
-            and snapshots[-1]["ibuffer_empty"] == 1,
-            max_cycles=512,
-        ), {**context, "snapshots": snapshots[-32:]}
-        hold_cursor = len(snapshots)
-        env.step(parameters["hold_cycles"])
-        assert all(
-            sample["uncache_state"] == _WAIT_LAST_COMMIT
-            and sample["backend_empty"] == 0
-            and sample["ibuffer_empty"] == 1
-            and sample["tl_a_valid"] == 0
-            for sample in snapshots[hold_cursor:]
-        ), {**context, "snapshots": snapshots[-32:]}
-        assert env.uncache_agent.req_count == request_count, context
-
-        backend_empty = True
-        assert run_until(
-            env,
-            lambda: snapshots[-1]["uncache_state"] == _WAIT_LAST_COMMIT
-            and snapshots[-1]["pipeline_empty"] == 1,
-            max_cycles=512,
-        ), {**context, "snapshots": snapshots[-32:]}
-        assert run_until(
-            env,
-            lambda: snapshots[-1]["uncache_state"] == _SEND_REQ
-            and snapshots[-1]["pipeline_empty"] == 1
-            and snapshots[-1]["ifu_stall"] == 0
-            and snapshots[-1]["tl_a_valid"] == 0,
-            max_cycles=512,
-        ), {**context, "snapshots": snapshots[-32:]}
-        assert env.uncache_agent.req_count == request_count, context
-        if index + 1 < len(rounds):
-            env.uncache_agent.configure(latency=rounds[index + 1]["latency"])
-        assert run_until(env, lambda: env.uncache_agent.req_count == request_count + 1, max_cycles=2000), context
-        backend_empty = False
-
-    backend_empty = True
-    assert run_until(env, lambda: env.uncache_agent.resp_count == len(expected), max_cycles=512)
-    _assert_flow_stream_delivery(env, expected, accepted)
-
-
-@pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
-def test_mmio_backend_can_accept_fall_happens_without_cfvec(env):
-    """Drop backend acceptance while a pending MMIO has no visible cfVec."""
-    scenario_key = "zhaoxinran/mmio/flow/backend-accept-fall-without-cfvec"
-    base_seed, seed, rng = scenario_rng(scenario_key)
-    latency = configure_random_mmio_latency(env, rng, minimum=24, maximum=48)
-    pc = prepare_mmio_cnop_stream(env, rng)
-    record_scenario(
-        env,
-        scenario_key,
-        base_seed=base_seed,
-        seed=seed,
-        parameters={
-            "pc": pc,
-            "latency": latency,
-            "expected_path": "backend_accept_fall_without_cfvec",
-        },
+@pytest.mark.parametrize("frontend_init_config", [FrontendInitConfig(defer=True)], indirect=True)
+@pytest.mark.parametrize("initial_gate", ("ibuffer", "backend", "accept_fall"))
+def test_mmio_commit_gate_stream(env, initial_gate):
+    """Mix commit gates and acceptance edges while checking every transaction."""
+    scenario_key = f"zhaoxinran/mmio/flow/commit-gate-stream/{initial_gate}"
+    expected, rounds = _prepare_random_flow_stream(env, scenario_key, initial_gate=initial_gate)
+    agent = env.uncache_agent
+    default_empty = env.backend_model.backend_empty_for_dut
+    backend_override = None
+    env.backend_model.backend_empty_for_dut = lambda: (
+        default_empty() if backend_override is None else int(backend_override)
     )
-    env.backend_model.set_can_accept(1)
-    snapshots = _register_flow_snapshot_observer(env)
-    uncache._initialize_mmio_fetch(env, reset_vector=pc)
+    sampling_gate = True
+    snapshots = _register_flow_snapshot_observer(env, enabled=lambda: sampling_gate)
+    response_samples = []
 
-    assert _wait_for_req_delta(env, env.uncache_agent)
-    for _ in range(512):
-        if (
-            snapshots
-            and snapshots[-1]["uncache_state"] != 0
-            and snapshots[-1]["cfvec_valid"] == 0
-        ):
-            break
-        env.step(1)
-    assert snapshots[-1]["uncache_state"] != 0
-    assert snapshots[-1]["cfvec_valid"] == 0, {"snapshots": snapshots[-64:]}
-    held_req_count = int(env.uncache_agent.get_stats().get("req_count", 0))
-    env.backend_model.set_can_accept(0)
-    for _ in range(512):
-        if any(
-            index > 0
-            and snapshots[index - 1]["backend_accept"] == 1
-            and sample["backend_accept"] == 0
-            and sample["cfvec_valid"] == 0
-            for index, sample in enumerate(snapshots)
-        ):
-            break
-        env.step(1)
+    def capture_response(cycle, active_env):
+        if not sampling_gate:
+            return
+        dut = active_env.dut
+        response_samples.append({
+            "cycle": int(cycle),
+            "resp_valid": owner_funcov._read_uncache(None, dut, "io_resp_valid"),
+            "to_valid": owner_funcov._read_ifu(None, dut, "io_toIBuffer_valid"),
+            "to_ready": owner_funcov._read_ifu(None, dut, "io_toIBuffer_ready"),
+            "s2_req_uncache": owner_funcov._read_req_uncache(
+                None, dut, valid_stem="s2_valid_valid", pmp_mmio_stem="s2_icacheMeta_0_pmpMmio",
+                pbmt_stem="s2_icacheMeta_0_itlbPbmt",
+            ),
+            "s2_pmp_mmio": owner_funcov._read_ifu(None, dut, "s2_icacheMeta_0_pmpMmio"),
+        })
 
-    assert any(
-        index > 0
-        and snapshots[index - 1]["backend_accept"] == 1
-        and sample["backend_accept"] == 0
-        and sample["uncache_state"] != 0
-        and sample["tl_a_valid"] == 0
-        and sample["cfvec_valid"] == 0
-        for index, sample in enumerate(snapshots)
-    ), {"snapshots": snapshots[-64:]}
-    assert int(env.uncache_agent.get_stats().get("req_count", 0)) == held_req_count
-    env.backend_model.set_can_accept(1)
-    assert _wait_for_resp_delta(env, env.uncache_agent)
-    assert not env.monitor.get_errors()
+    env.register_cycle_observer(capture_response)
+    accepted = capture_accepted_mmio_instructions(env)
+    results = []
+    completed = False
+
+    def select_gate(parameters):
+        nonlocal backend_override
+        backend_override = False if parameters["gate"] == "backend" else None
+        env.backend_model.set_can_accept(int(parameters["gate"] != "ibuffer"))
+
+    try:
+        select_gate(rounds[0])
+        agent.configure(latency=rounds[0]["latency"])
+        uncache._initialize_mmio_fetch(env, reset_vector=expected[0][0])
+        assert run_until(env, lambda: agent.req_count == 1, max_cycles=2000)
+        cursor = 0
+        for index, parameters in enumerate(rounds):
+            context = {"round": index, "pc": expected[cursor][0], **parameters}
+            request_count = cursor + 1
+            assert agent.req_count == request_count, context
+            start_cycle = env.current_cycle
+            if parameters["gate"] == "accept_fall":
+                assert snapshots[-1]["uncache_state"] != 0 and snapshots[-1]["cfvec_valid"] == 0, context
+                edge_cursor = len(snapshots)
+                env.backend_model.set_can_accept(0)
+                assert run_until(
+                    env,
+                    lambda: any(
+                        snapshots[position - 1]["backend_accept"] == 1
+                        and snapshots[position]["backend_accept"] == 0
+                        and snapshots[position]["cfvec_valid"] == snapshots[position]["tl_a_valid"] == 0
+                        and snapshots[position]["uncache_state"] != 0
+                        for position in range(edge_cursor, len(snapshots))
+                    ), max_cycles=64,
+                ), {**context, "snapshots": snapshots[-32:]}
+                assert agent.req_count == request_count, context
+
+            response_cursor = len(response_samples)
+            assert run_until(env, lambda: agent.resp_count == request_count, max_cycles=512), context
+            if parameters["gate"] != "backend":
+                assert run_until(
+                    env,
+                    lambda: any(
+                        sample["resp_valid"] == sample["to_valid"] == sample["to_ready"] == 1
+                        and sample["s2_req_uncache"] == sample["s2_pmp_mmio"] == 1
+                        for sample in response_samples[response_cursor:]
+                    ), max_cycles=64,
+                ), {**context, "snapshots": response_samples[-32:]}
+            assert run_until(
+                env,
+                lambda: snapshots[-1]["uncache_state"] == _WAIT_LAST_COMMIT
+                and (snapshots[-1]["backend_empty"] == 0 and snapshots[-1]["ibuffer_empty"] == 1
+                     if parameters["gate"] == "backend"
+                     else snapshots[-1]["ibuffer_empty"] == 0 and snapshots[-1]["cfvec_valid"] == 1),
+                max_cycles=512,
+            ), {**context, "snapshots": snapshots[-32:]}
+            hold_cursor = len(snapshots)
+            env.step(parameters["hold_cycles"])
+            held = snapshots[hold_cursor:]
+            assert len(held) == parameters["hold_cycles"], context
+            assert all(
+                sample["uncache_state"] == _WAIT_LAST_COMMIT and sample["tl_a_valid"] == 0
+                and (sample["backend_empty"] == 0 and sample["ibuffer_empty"] == 1
+                     if parameters["gate"] == "backend"
+                     else sample["backend_accept"] == 0 and sample["ibuffer_empty"] == 0
+                     and sample["cfvec_valid"] == 1)
+                for sample in held
+            ), {**context, "snapshots": held[-32:]}
+            assert agent.req_count == request_count, context
+
+            release_cycle = env.current_cycle
+            if parameters["gate"] == "backend":
+                backend_override = True
+                assert run_until(
+                    env,
+                    lambda: snapshots[-1]["uncache_state"] == _WAIT_LAST_COMMIT
+                    and snapshots[-1]["pipeline_empty"] == 1, max_cycles=512,
+                ), {**context, "snapshots": snapshots[-32:]}
+                assert run_until(
+                    env,
+                    lambda: snapshots[-1]["uncache_state"] == _SEND_REQ
+                    and snapshots[-1]["pipeline_empty"] == 1
+                    and snapshots[-1]["ifu_stall"] == snapshots[-1]["tl_a_valid"] == 0,
+                    max_cycles=512,
+                ), {**context, "snapshots": snapshots[-32:]}
+            else:
+                edge_cursor = len(snapshots)
+                env.backend_model.set_can_accept(1)
+                assert run_until(
+                    env,
+                    lambda: any(
+                        snapshots[position - 1]["backend_accept"] == 0
+                        and snapshots[position]["backend_accept"] == snapshots[position]["cfvec_valid"] == 1
+                        for position in range(edge_cursor, len(snapshots))
+                    ), max_cycles=512,
+                ), {**context, "snapshots": snapshots[-32:]}
+            assert agent.req_count == request_count, context
+            backend_override = None
+            sampling_gate = False
+            agent.configure(latency=parameters["stream_latency"])
+            cursor += parameters["instructions"]
+            assert run_until(env, lambda: agent.req_count == cursor, max_cycles=parameters["instructions"] * 256), context
+            sampling_gate = True
+            if index + 1 < len(rounds):
+                agent.configure(latency=rounds[index + 1]["latency"])
+            assert run_until(env, lambda: agent.req_count == cursor + 1, max_cycles=2000), context
+            results.append({**context, "start_cycle": start_cycle, "release_cycle": release_cycle,
+                            "next_request_cycle": env.current_cycle})
+            if index + 1 < len(rounds):
+                select_gate(rounds[index + 1])
+            if (index + 1) % 8 == 0:
+                env.logger.info("MMIO gates: rounds=%d/%d checked_instructions=%d requests=%d",
+                                index + 1, len(rounds), len(accepted), agent.req_count)
+
+        agent.set_a_ready(0)
+        backend_override = None
+        env.backend_model.set_can_accept(1)
+        assert run_until(env, lambda: agent.resp_count == len(expected), max_cycles=512)
+        _assert_flow_stream_delivery(env, expected, accepted)
+        completed = True
+    finally:
+        env.backend_model.backend_empty_for_dut = default_empty
+        Path(env.waveform_path).with_suffix(".flow.json").write_text(json.dumps({
+            "completed": completed, "random_scenarios": env.random_scenario_records,
+            "completed_rounds": len(results), "planned_rounds": len(rounds), "rounds": results,
+            "checked_instructions": len(accepted), "accepted": accepted,
+            "uncache": agent.get_stats(), "errors": env.get_errors(),
+        }, indent=2) + "\n", encoding="utf-8")
 
 
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
@@ -328,6 +302,7 @@ def test_mmio_send_req_ibuffer_stall_suppresses_tl_a(env):
     base_seed, seed, rng = scenario_rng(scenario_key)
     latency = configure_random_mmio_latency(env, rng)
     expected, mapping = prepare_sv39_cfi_stream(env, rng, instr_count=4096)
+    hold_cycles = rng.randint(8, 24)
     record_scenario(
         env,
         scenario_key,
@@ -337,6 +312,7 @@ def test_mmio_send_req_ibuffer_stall_suppresses_tl_a(env):
             "va": mapping.vaddr,
             "pa": mapping.paddr,
             "latency": latency,
+            "hold_cycles": hold_cycles,
             "expected_path": "send_req_stall_suppresses_tl_a",
         },
     )
@@ -348,16 +324,36 @@ def test_mmio_send_req_ibuffer_stall_suppresses_tl_a(env):
 
     assert run_until(
         env,
-        lambda: any(
-            sample["uncache_state"] == _SEND_REQ
-            and sample["ifu_stall"] == 1
-            and sample["tl_a_valid"] == 0
-            for sample in snapshots
-        ),
+        lambda: bool(snapshots) and snapshots[-1]["uncache_state"] == _SEND_REQ
+        and snapshots[-1]["ifu_stall"] == 1 and snapshots[-1]["tl_a_valid"] == 0,
         max_cycles=4000,
     ), {"snapshots": snapshots[-64:]}
+    accepted = _capture_cfvec_deliveries(env, accepted_only=True)
+    request_count = env.uncache_agent.req_count
+    hold_cursor = len(snapshots)
+    env.step(hold_cycles)
+    held = snapshots[hold_cursor:]
+    assert len(held) == hold_cycles and all(
+        sample["uncache_state"] == _SEND_REQ and sample["ifu_stall"] == 1
+        and sample["tl_a_valid"] == sample["backend_accept"] == 0 for sample in held
+    ), held
+    assert env.uncache_agent.req_count == request_count
+    assert not accepted, accepted
+    release_cycle = int(env.current_cycle)
     env.backend_model.set_can_accept(1)
     assert uncache._wait_for_request_addr(env, mapping.paddr, max_cycles=6000)
     assert _wait_for_resp_delta(env, env.uncache_agent)
     assert uncache._wait_for_observed_pc(env, expected[0][0], max_cycles=12000)
+    assert run_until(
+        env, lambda: len(accepted) >= len(expected) or bool(env.get_errors()), max_cycles=12000,
+    ), {"accepted": accepted, "errors": env.get_errors()}
+    delivered = accepted[:len(expected)]
+    assert [(item["pc"], item["instr"], item["is_rvc"]) for item in delivered] == expected, delivered
+    assert all(item["cycle"] > release_cycle and not item["exception_bits"] for item in delivered), delivered
     assert not env.monitor.get_errors()
+    assert not env.get_errors()
+    Path(env.waveform_path).with_suffix(".send-req-stall.json").write_text(json.dumps({
+        "completed": True, "hold_cycles": hold_cycles, "held": held,
+        "request_count_before_hold": request_count, "release_cycle": release_cycle,
+        "checked_instructions": len(delivered), "accepted": delivered,
+    }, indent=2) + "\n", encoding="utf-8")

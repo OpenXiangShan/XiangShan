@@ -40,10 +40,13 @@ def test_mmio_backend_redirect_wins_over_uncache_response(env):
         parameters={"rounds": rounds, "expected_path": "pending_responses_discarded_on_redirect"},
     )
     agent = env.uncache_agent
-    snapshots = capture_mmio_snapshots(env)
+    sampling_source = True
+    snapshots = capture_mmio_snapshots(env, enabled=lambda: sampling_source)
     response_samples = []
 
     def capture_response_flush(cycle, active_env):
+        if not sampling_source:
+            return
         # Sample settled inputs and internal state before the agent replaces D.
         # IFU s2_flush directly drives uncacheUnit.io_flush.
         finish = require_sig(active_env.dut, "Frontend_top.Frontend.inner_ifu.uncacheUnit.uncacheFinish")
@@ -51,6 +54,7 @@ def test_mmio_backend_redirect_wins_over_uncache_response(env):
             response_samples.append({
                 "cycle": int(cycle),
                 "entry_state": require_sig(active_env.dut, "Frontend_top.Frontend.inner_instrUncache.entries_0.state"),
+                "tl_d_valid": int(active_env.uncache_if.d_valid.value),
                 "ifu_flush": require_sig(
                     active_env.dut, "Frontend_top.Frontend.inner_ifu.uncacheUnit.io_flush"
                 ),
@@ -66,6 +70,7 @@ def test_mmio_backend_redirect_wins_over_uncache_response(env):
     expected = []
 
     for index, parameters in enumerate(rounds):
+        sampling_source = True
         context = {"round": index, **parameters}
         source_pc = parameters["source_pc"]
         assert agent.req_count == agent.resp_count and not agent.pending, context
@@ -110,6 +115,7 @@ def test_mmio_backend_redirect_wins_over_uncache_response(env):
         if parameters["mode"] == "with_d":
             assert any(
                 sample["entry_state"] == uncache._INSTR_UNCACHE_REFILL_RESP
+                and sample["tl_d_valid"] == 1
                 and sample["ifu_flush"] == 1
                 for sample in response_samples[response_cursor:]
             ), str({**context, "samples": response_samples[response_cursor:]})
@@ -119,14 +125,15 @@ def test_mmio_backend_redirect_wins_over_uncache_response(env):
                 for sample in response_samples[response_cursor:]
             ), str({**context, "samples": response_samples[response_cursor:]})
         assert agent.req_count == request_before + 1, context
+        sampling_source = False
         complete_mmio_redirect_recovery(env, parameters, accepted, expected)
         assert agent.response_addrs[request_before] == parameters["first_beat"], context
         assert not any(int(item.pc) == source_pc for item in env.monitor.observations[observation_cursor:]), context
         assert not env.monitor.get_errors(), context
         assert not env.get_errors(), context
 
-    assert agent.req_count == agent.resp_count >= 7 * len(rounds) >= 224
-    assert len(accepted) == len(expected) >= 6 * len(rounds)
+    assert agent.req_count == agent.resp_count >= 65 * len(rounds) >= 2080
+    assert len(accepted) == len(expected) >= 64 * len(rounds) >= 2048
     assert not env.monitor.get_errors()
     assert not env.get_errors()
     env.logger.info(

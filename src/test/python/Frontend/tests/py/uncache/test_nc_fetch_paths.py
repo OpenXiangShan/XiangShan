@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
+from pathlib import Path
 
 import pytest
 
@@ -31,9 +33,9 @@ from tests.py.support.dut_support import (
     _wait_for_resp_delta,
     run_until,
 )
-from tests.py.support.translation_scenarios import ptw_responses_complete
 from tests.py.support import uncache_scenarios as uncache
 from tests.py.uncache.support import (
+    make_nc_mixed_program,
     prepare_sv39_cfi_stream,
     prepare_sv39_dual_stream,
     sv39_layout_entry,
@@ -127,35 +129,6 @@ def _register_nc_timing_observer(env) -> list[dict]:
 
     env.register_pre_drive_cycle_observer(capture)
     return samples
-
-
-def _reset_nc_backend_runtime(env) -> None:
-    """Start the next matrix member with a fresh backend semantic context."""
-    backend = env.backend_model
-    backend._pending_resolves.clear()
-    backend.ftq_entries.clear()
-    backend._current_ftq_entry = None
-    backend._current_ftq_seen_packets.clear()
-    backend._current_ftq_max_offset = -1
-    backend._current_ftq_observed_pending_target_pc = False
-    backend.pending_events.clear()
-    backend.commit_count = 0
-    backend.commit_ptr_flag = 0
-    backend.commit_ptr_value = 0
-    backend._reuse_commit_ptr_once = False
-    backend.ibuf_full_streak = 0
-    backend._ftq_start_pc_cache.clear()
-    backend._ftq_start_pc_by_value.clear()
-    backend._ftq_group_pc_history.clear()
-    backend._pc_group_occurrences.clear()
-    backend._pending_level0_target_ftq = None
-    backend._pending_level0_target_pc = None
-    backend._planned_commit_apply = None
-    backend._recovery_commit_block_ftq = None
-    backend._recovery_commit_block_cycle = -1
-    backend._clear_cfvec_queue_state()
-    backend._backend_state = backend._backend_state.__class__(ftq_size=backend.ftq_size)
-    backend._ftq_scoreboard = backend._ftq_scoreboard.__class__(backend._backend_state)
 
 
 def _s2_has_taken_prediction_at(env, target_pc: int) -> bool:
@@ -633,14 +606,10 @@ def test_nc_cfi_instruction_is_delivered_with_control_flow_type(env, tmp_path, i
 
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_nc_mixed_beat_types_preserve_delivery_order_and_pc_progress(env, tmp_path):
-    """Exercise all missing RVI/RVC transitions across bounded backend backpressure."""
+    """Check a randomized NC stream containing mixed RVI and RVC instructions."""
     scenario_key = "zhaoxinran/nc/mixed-beat-types"
     base_seed, seed, rng = scenario_rng(scenario_key)
-    payload = bytearray()
-    payload.extend(int(uncache._ADDI_X0_X0_0).to_bytes(4, "little"))
-    payload.extend(int(uncache._CNOP).to_bytes(2, "little") * 2)
-    payload.extend(int(uncache._ADDI_X0_X0_0).to_bytes(4, "little"))
-    payload.extend(int(uncache._CNOP).to_bytes(2, "little") * 128)
+    payload, expected = make_nc_mixed_program(rng)
     bin_path = tmp_path / "nc_mixed_beat_types.bin"
     bin_path.write_bytes(bytes(payload))
 
@@ -651,9 +620,13 @@ def test_nc_mixed_beat_types_preserve_delivery_order_and_pc_progress(env, tmp_pa
         map_seed=seed,
     )
     uncache._initialize_sv39_fetch(env, reset_vector=mapping.vaddr)
-    uncache._configure_exec_attrs_for_mapping(env, mapping)
-    latency = rng.randint(8, 24)
-    env.uncache_agent.configure(latency=latency, mmio_latency=latency)
+    _configure_exec_attrs_for_pages(env, mapping.paddr_pages)
+    rounds = []
+    target = 0
+    while target < len(expected):
+        target = min(len(expected), target + rng.randint(64, 96))
+        rounds.append({"target": target, "latency": rng.randint(1, 16), "hold_cycles": rng.randint(0, 8)})
+    env.uncache_agent.configure(latency=rounds[0]["latency"])
     _record_nc_scenario(
         env,
         scenario_key,
@@ -662,53 +635,55 @@ def test_nc_mixed_beat_types_preserve_delivery_order_and_pc_progress(env, tmp_pa
         mapping=mapping,
         payload=payload,
         parameters={
-            "latency": latency,
-            "expected_pc_offsets": [0, 4, 6, 8],
+            "rounds": rounds,
+            "instruction_count": len(expected),
         },
     )
+    accepted = translation_faults._capture_cfvec_deliveries(env, accepted_only=True)
     uncache._force_redirect_to(env, mapping.vaddr)
 
-    representative = {
-        mapping.vaddr + 0x00: False,
-        mapping.vaddr + 0x04: True,
-        mapping.vaddr + 0x06: True,
-        mapping.vaddr + 0x08: False,
-    }
     assert _wait_for_resp_delta(env, env.ptw_agent, max_cycles=6000), env.ptw_agent.get_stats()
     assert _wait_for_req_count(env, env.uncache_agent, 1, max_cycles=12000), {
         "mapping": mapping,
         "uncache": env.uncache_agent.get_stats(),
     }
-    assert uncache._wait_for_observed_pc_sequence(
-        env, list(representative), max_cycles=12000
-    ), {
-        "mapping": mapping,
-        "observed": [
-            (int(obs.pc), int(obs.instr), bool(obs.is_rvc))
-            for obs in env.monitor.observations[-32:]
-        ],
-        "uncache": env.uncache_agent.get_stats(),
-    }
-
-    observed = {
-        int(obs.pc): obs
-        for obs in env.monitor.observations
-        if int(obs.pc) in representative
-    }
-    for pc, is_rvc in representative.items():
-        assert bool(observed[pc].is_rvc) is bool(is_rvc)
-        assert int(observed[pc].instr) == int(uncache._ADDI_X0_X0_0)
-    ordered = [
-        int(obs.pc)
-        for obs in env.monitor.observations
-        if int(obs.pc) in representative
+    expected_observations = [
+        (mapping.vaddr + offset, instruction, is_rvc)
+        for offset, instruction, is_rvc in expected
     ]
-    assert ordered[: len(representative)] == list(representative), ordered
+    for parameters in rounds:
+        env.uncache_agent.configure(latency=parameters["latency"])
+        env.backend_model.set_can_accept(0)
+        env.step(parameters["hold_cycles"])
+        env.backend_model.set_can_accept(1)
+        assert run_until(
+            env, lambda: len(accepted) >= parameters["target"] or bool(env.get_errors()), max_cycles=8000,
+        ), {"parameters": parameters, "accepted": len(accepted), "uncache": env.uncache_agent.get_stats()}
+        delivered = accepted[:parameters["target"]]
+        assert [(item["pc"], item["instr"], item["is_rvc"]) for item in delivered] == (
+            expected_observations[:parameters["target"]]
+        ), {"parameters": parameters, "tail": delivered[-16:]}
+        assert all(not item["exception_bits"] for item in delivered)
+        assert not env.get_errors()
+
+    expected_requests = []
+    for offset, _, is_rvc in expected:
+        for byte_offset in (offset, offset + 2) if not is_rvc and offset % 8 == 6 else (offset,):
+            page, within_page = divmod(byte_offset, uncache._SV39_PAGE_SIZE)
+            expected_requests.append(mapping.paddr_pages[page] + (within_page & ~7))
     stats = env.uncache_agent.get_stats()
-    assert int(stats.get("req_count", 0)) >= len(representative), stats
-    assert int(stats.get("resp_count", 0)) >= len(representative), stats
-    assert not env.memory.is_mmio(mapping.paddr)
+    assert stats["request_addrs"][:len(expected_requests)] == expected_requests, stats
+    assert stats["response_addrs"][:len(expected_requests)] == expected_requests, stats
+    assert all(record["mem_page_type_nc"] == 1 for record in stats["request_records"]), stats
+    assert all(record["mem_back_type_mm"] == 1 for record in stats["request_records"]), stats
+    assert stats["response_addrs"] == stats["request_addrs"][: len(stats["response_addrs"])], stats
+    assert all(not env.memory.is_mmio(page) for page in mapping.paddr_pages)
     assert not env.monitor.get_errors()
+    assert not env.get_errors()
+    env.logger.info(
+        "NC mixed stream: checked_instructions=%d checked_requests=%d rounds=%d",
+        len(expected), len(expected_requests), len(rounds),
+    )
 
 
 @pytest.mark.parametrize("is_rvc", [pytest.param(False, id="rvi"), pytest.param(True, id="rvc")])
@@ -912,6 +887,7 @@ def test_nc_page_tail_denied_response_reports_exact_instruction_access_fault(env
     assert not env.monitor.get_errors()
 
 
+@pytest.mark.funcov_bins("BIN-1127")
 @pytest.mark.parametrize(
     "s2xlate,response_field,expected_result,expected_fault",
     translation_faults._CROSS_PAGE_FAULT_CASES,
@@ -921,6 +897,14 @@ def test_nc_page_tail_denied_response_reports_exact_instruction_access_fault(env
 )
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_nc_cross_page_second_page_translation_fault_has_exact_pc(
+    env, frontend_init_config, s2xlate, response_field, expected_result, expected_fault,
+):
+    _run_nc_cross_page_fault_case(
+        env, s2xlate, response_field, expected_result, expected_fault,
+    )
+
+
+def _run_nc_cross_page_fault_case(
     env,
     s2xlate: int,
     response_field: str,
@@ -931,30 +915,16 @@ def test_nc_cross_page_second_page_translation_fault_has_exact_pc(
     scenario_key = (
         f"zhaoxinran/nc/cross-page-fault/{s2xlate}/{response_field}/{expected_fault}"
     )
-    base_seed, seed, rng = scenario_rng(scenario_key)
-    latency = rng.randint(8, 24)
     scenario, cross_page_va, cross_page_pa = _nc_cross_page_fault_scenario(
         entry=sv39_layout_entry(scenario_rng(f"{scenario_key}/pc")[2]),
         s2xlate=s2xlate,
         response_field=response_field,
         expected_result=expected_result,
     )
-    env.uncache_agent.configure(latency=latency, mmio_latency=latency)
-    record_scenario(
-        env,
-        scenario_key,
-        base_seed=base_seed,
-        seed=seed,
-        parameters={
-            "cross_page_va": cross_page_va,
-            "cross_page_pa": cross_page_pa,
-            "s2xlate": s2xlate,
-            "response_field": response_field,
-            "latency": latency,
-            "expected_fault": expected_fault,
-            "expected_path": "second_page_translation_fault_exact_pc",
-        },
+    scenario, a_stall_cycles = translation_faults.randomize_uncache_cross_page_fault_timing(
+        env, scenario, scenario_key=scenario_key, expected_fault=expected_fault,
     )
+    env.uncache_agent.set_a_ready(0)
     initialize_frontend(
         env,
         FrontendInitConfig(
@@ -968,6 +938,7 @@ def test_nc_cross_page_second_page_translation_fault_has_exact_pc(
     timing_samples = _register_nc_timing_observer(env)
 
     first_beat = cross_page_pa & ~(uncache._UNCACHE_BEAT_BYTES - 1)
+    uncache._hold_uncache_a_request(env, first_beat, hold_cycles=a_stall_cycles)
     translation_faults.poll_for_oracle_fault(env, max_cycles=12000)
 
     active = env.translation_oracle.get_active()
@@ -1000,6 +971,7 @@ def test_nc_cross_page_second_page_translation_fault_has_exact_pc(
     assert any(
         record["pc"] == int(cross_page_va)
         and record["bits"] == (expected_exception_bit,)
+        and record["cross_page"] == 1
         for record in exception_records
     ), {
         "s2xlate": s2xlate,
@@ -1036,6 +1008,7 @@ def test_nc_cross_page_second_page_translation_fault_has_exact_pc(
         "timing_tail": timing_samples[-32:],
     }
     assert not env.memory.is_mmio(first_beat)
+    assert first_beat in env.uncache_agent.get_stats().get("response_addrs", [])
     next_page_pa = (
         cross_page_pa & ~(uncache._SV39_PAGE_SIZE - 1)
     ) + uncache._SV39_PAGE_SIZE
@@ -1044,105 +1017,7 @@ def test_nc_cross_page_second_page_translation_fault_has_exact_pc(
     )
     assert env.assert_translation_scenario()["error_count"] == 0
     assert not env.monitor.get_errors()
-
-
-@pytest.mark.funcov_bins("BIN-1127")
-@pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
-def test_nc_cross_page_second_page_fault_matrix_keeps_original_identity(env):
-    entry = sv39_layout_entry(scenario_rng("zhaoxinran/nc/cross-page-fault-matrix/pc")[2])
-    fault_matrix = (
-        (0, "s1_pf", "page_fault", "instruction_page_fault"),
-        (3, "s2_gpf", "guest_fault", "instruction_guest_page_fault"),
-        (0, "s1_af", "access_fault", "instruction_access_fault"),
-    )
-    scenarios = [
-        _nc_cross_page_fault_scenario(
-            entry=entry,
-            s2xlate=s2xlate,
-            response_field=response_field,
-            expected_result=expected_result,
-            scenario_index=index,
-        )
-        for index, (s2xlate, response_field, expected_result, _) in enumerate(
-            fault_matrix
-        )
-    ]
-    env.uncache_agent.configure(latency=16, mmio_latency=16)
-    uncache._initialize_sv39_fetch(env, reset_vector=scenarios[0][1])
-    exception_records = _register_cfvec_exception_observer(env)
-    for index, (fault_case, scenario_info) in enumerate(zip(fault_matrix, scenarios)):
-        if index:
-            _reset_nc_backend_runtime(env)
-        s2xlate, response_field, _, expected_fault = fault_case
-        scenario, cross_page_va, cross_page_pa = scenario_info
-        state = TranslationScenarioBuilder(env).build(scenario)
-        env.monitor.clear()
-        env.monitor.set_expected_pc(cross_page_va)
-        env.arm_translation_scenario(state)
-        exception_cursor = len(exception_records)
-        request_cursor = len(env.uncache_agent.get_stats().get("request_addrs", []))
-        uncache._force_redirect_to(env, cross_page_va)
-
-        first_beat = cross_page_pa & ~(uncache._UNCACHE_BEAT_BYTES - 1)
-        for _ in range(12000):
-            new_requests = env.uncache_agent.get_stats().get("request_addrs", [])[request_cursor:]
-            if first_beat in new_requests:
-                break
-            env.step(1)
-        else:
-            raise AssertionError(
-                {
-                    "s2xlate": s2xlate,
-                    "response_field": response_field,
-                    "first_beat": hex(first_beat),
-                    "uncache": env.uncache_agent.get_stats(),
-                    "ptw": env.ptw_agent.get_stats(),
-                }
-            )
-
-        translation_faults.poll_for_oracle_fault(env, max_cycles=12000)
-        active = env.translation_oracle.get_active()
-        assert active is not None and active.get("fault_seen"), {
-            "s2xlate": s2xlate,
-            "response_field": response_field,
-            "active": active,
-            "ptw": env.ptw_agent.get_stats(),
-        }
-
-        for _ in range(6000):
-            active = env.translation_oracle.get_active()
-            if ptw_responses_complete(active):
-                break
-            env.step(1)
-        else:
-            raise AssertionError(
-                {
-                    "s2xlate": s2xlate,
-                    "response_field": response_field,
-                    "active": active,
-                }
-            )
-
-        expected_exception_bit = translation_faults._FAULT_BITS[expected_fault]
-        phase_exception_records = exception_records[exception_cursor:]
-        assert any(
-            record["bits"] == (expected_exception_bit,)
-            and record["cross_page"] == 1
-            and record["pc"] == int(cross_page_va)
-            for record in phase_exception_records
-        ), {
-            "s2xlate": s2xlate,
-            "response_field": response_field,
-            "expected_pc": hex(cross_page_va),
-            "records": phase_exception_records,
-        }
-
-        new_requests = env.uncache_agent.get_stats().get("request_addrs", [])[request_cursor:]
-        assert first_beat in new_requests
-        assert (cross_page_pa + 2) not in new_requests
-        assert env.assert_translation_scenario()["error_count"] == 0
-        assert not env.monitor.get_errors()
-        env.translation_oracle.disarm()
+    assert not env.get_errors()
 
 
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
@@ -1262,6 +1137,7 @@ def test_nc_pending_backend_can_accept_fall_holds_then_releases_response(env):
         "mapping": mapping,
         "uncache": env.uncache_agent.get_stats(),
     }
+    accepted = translation_faults._capture_cfvec_deliveries(env, accepted_only=True)
     observations_before_fall = len(env.monitor.observations)
     commits_before_fall = int(env.backend_model.commit_count)
     env.backend_model.set_can_accept(0)
@@ -1279,7 +1155,9 @@ def test_nc_pending_backend_can_accept_fall_holds_then_releases_response(env):
         )
     }, held_observations
     assert int(env.backend_model.commit_count) == commits_before_fall
+    assert not accepted, accepted
 
+    release_cycle = int(env.current_cycle)
     env.backend_model.set_can_accept(1)
     assert _wait_for_resp_delta(env, env.uncache_agent, max_cycles=6000) > 0
     assert uncache._wait_for_observed_pc(env, mapping.vaddr, max_cycles=12000), {
@@ -1287,12 +1165,24 @@ def test_nc_pending_backend_can_accept_fall_holds_then_releases_response(env):
         "observed": [(int(obs.pc), int(obs.instr), bool(obs.is_rvc)) for obs in env.monitor.observations[-16:]],
         "uncache": env.uncache_agent.get_stats(),
     }
+    assert run_until(
+        env, lambda: len(accepted) >= len(_expected_block) or bool(env.get_errors()), max_cycles=12000,
+    ), {"mapping": mapping, "accepted": accepted, "errors": env.get_errors()}
+    delivered = accepted[:len(_expected_block)]
+    assert [(item["pc"], item["instr"], item["is_rvc"]) for item in delivered] == _expected_block, delivered
+    assert all(item["cycle"] > release_cycle and not item["exception_bits"] for item in delivered), delivered
     stats = env.uncache_agent.get_stats()
     assert not env.memory.is_mmio(mapping.paddr)
     assert int(stats.get("req_count", 0)) > 0
     assert int(stats.get("resp_count", 0)) > 0
     assert mapping.paddr in stats.get("request_addrs", [])
     assert not env.monitor.get_errors()
+    assert not env.get_errors()
+    Path(env.waveform_path).with_suffix(".nc-hold-release.json").write_text(json.dumps({
+        "completed": True, "checked_instructions": len(delivered),
+        "release_cycle": release_cycle, "held_observations": len(held_observations),
+        "accepted": delivered, "errors": env.get_errors(),
+    }, indent=2) + "\n", encoding="utf-8")
 
 
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")

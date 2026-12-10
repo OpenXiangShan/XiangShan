@@ -30,6 +30,7 @@ from tests.py.mmio.support import (
     prepare_mmio_lifecycle_stream,
     prepare_mmio_page_tail_stream,
     prepare_mmio_redirect_stream,
+    prepare_non_crossing_rvi_offsets,
 )
 from tests.py.translation.support import (
     _sfence_stage_scenario,
@@ -39,6 +40,7 @@ from tests.py.translation.support import (
     randomize_translation_layout,
 )
 from tests.py.uncache.support import (
+    make_nc_mixed_program,
     prepare_sv39_cfi_stream,
     prepare_sv39_dual_stream,
     sv39_layout_entry,
@@ -62,6 +64,26 @@ from tests.py.translation.test_instruction_fetch_permission_boundary import (
 )
 
 
+def test_non_crossing_rvi_entries_keep_all_offsets_and_replay() -> None:
+    entries = set()
+    orders = set()
+    for seed in range(16):
+        memory = MemoryModel()
+        env = SimpleNamespace(memory=memory, load_program=memory.load_bin)
+        pcs = prepare_non_crossing_rvi_offsets(env, random.Random(seed))
+        repeat_memory = MemoryModel()
+        repeat = SimpleNamespace(memory=repeat_memory, load_program=repeat_memory.load_bin)
+        assert pcs == prepare_non_crossing_rvi_offsets(repeat, random.Random(seed))
+        assert {pc % 8 for pc in pcs} == {0, 2, 4}
+        assert len({pc // 8 for pc in pcs}) == 3
+        for pc in pcs:
+            assert memory.read_u32(pc) == uncache._ADDI_X0_X0_0
+            assert memory.is_mmio(pc) and pc % 8 + 4 <= 8
+        entries.add(pcs)
+        orders.add(tuple(pc % 8 for pc in pcs))
+    assert len(entries) == 16 and len(orders) > 1
+
+
 def test_mmio_non_crossing_rvi_stream_links_random_pages() -> None:
     beat_bytes = uncache._UNCACHE_BEAT_BYTES
     page_size = uncache._SV39_PAGE_SIZE
@@ -71,7 +93,7 @@ def test_mmio_non_crossing_rvi_stream_links_random_pages() -> None:
         images, trace = mmio_non_crossing_rvi_stream(random.Random(seed))
         assert (images, trace) == mmio_non_crossing_rvi_stream(random.Random(seed))
         pages = [image.base_addr // page_size for image in images]
-        assert 2 <= len(images) == len(set(pages)) <= 8
+        assert 8 <= len(images) == len(set(pages)) <= 12
         page_counts.add(len(images))
         memory = MemoryModel()
         for image in images:
@@ -106,7 +128,8 @@ def test_mmio_non_crossing_rvi_stream_links_random_pages() -> None:
             assert [pc // beat_bytes for pc in pcs] == list(range(first_beat, first_beat + len(pcs)))
             target_offsets.update(pc % beat_bytes for pc in pcs)
             page_targets.append(len(pcs))
-        assert 16 <= sum(page_targets) <= 100
+        assert all(256 <= count <= 384 for count in page_targets)
+        assert 2048 <= sum(page_targets) <= 4608
         target_counts.add(sum(page_targets))
         uneven_split |= max(page_targets) - min(page_targets) > 1
     assert len(page_counts) > 1 and len(target_counts) > 1
@@ -116,24 +139,25 @@ def test_mmio_non_crossing_rvi_stream_links_random_pages() -> None:
 
 def test_mmio_flow_stream_preserves_single_beat_requests_and_seed(monkeypatch) -> None:
     signatures = set()
-    for scenario_key in (
-        "zhaoxinran/mmio/flow/ibuffer-pressure-stream",
-        "zhaoxinran/mmio/flow/backend-empty-stream",
-    ):
+    for initial_gate in ("ibuffer", "backend", "accept_fall"):
+        scenario_key = f"zhaoxinran/mmio/flow/commit-gate-stream/{initial_gate}"
         for seed in range(16):
             monkeypatch.setenv("TB_SEED", str(seed))
 
             def generate():
                 memory = MemoryModel()
                 env = SimpleNamespace(memory=memory, load_program=memory.load_bin)
-                expected, rounds = _prepare_random_flow_stream(env, scenario_key)
+                expected, rounds = _prepare_random_flow_stream(env, scenario_key, initial_gate=initial_gate)
                 return env, expected, rounds
 
             env, expected, rounds = generate()
             repeat, repeat_expected, repeat_rounds = generate()
             assert (expected, rounds) == (repeat_expected, repeat_rounds)
             assert env.random_scenario_records == repeat.random_scenario_records
-            assert 32 <= len(rounds) <= 48 and len(expected) == len(rounds) + 1
+            assert 32 <= len(rounds) <= 48
+            assert len(expected) == sum(p["instructions"] for p in rounds) + 1 >= 2049
+            assert rounds[0]["gate"] == initial_gate
+            assert all(64 <= p["instructions"] <= 96 and 1 <= p["stream_latency"] <= 8 for p in rounds)
             assert {is_rvc for _, _, is_rvc in expected} == {False, True}
             trace = GoldenTrace.from_memory(env.memory, expected[0][0], len(expected)).entries
             for entry, (pc, instruction, is_rvc) in zip(trace, expected):
@@ -142,17 +166,16 @@ def test_mmio_flow_stream_preserves_single_beat_requests_and_seed(monkeypatch) -
                 assert entry.instr == (uncache._CNOP if is_rvc else instruction)
                 assert pc % 8 + size <= 8
                 assert env.memory.is_mmio(pc)
-            for index, parameters in enumerate(rounds):
-                latency_min, latency_max = (1, 8) if index % 2 == 0 else (9, 24)
-                hold_min, hold_max = (1, 16) if index % 4 < 2 else (48, 80)
-                assert latency_min <= parameters["latency"] <= latency_max
-                assert hold_min <= parameters["hold_cycles"] <= hold_max
-            assert {
-                (parameters["latency"] <= 8, parameters["hold_cycles"] <= 16)
-                for parameters in rounds
-            } == {(False, False), (False, True), (True, False), (True, True)}
+            assert all(1 <= p["latency"] <= 48 and (1 <= p["hold_cycles"] <= 16 or 48 <= p["hold_cycles"] <= 80)
+                       for p in rounds)
+            assert all(p["latency"] >= 24 for p in rounds if p["gate"] == "accept_fall")
+            for gate in ("ibuffer", "backend"):
+                assert {(p["latency"] <= 8, p["hold_cycles"] <= 16) for p in rounds if p["gate"] == gate} == {
+                    (False, False), (False, True), (True, False), (True, True),
+                }
+            assert {p["hold_cycles"] <= 16 for p in rounds if p["gate"] == "accept_fall"} == {False, True}
             signatures.add(env.random_scenario_records[0]["parameters_sha256"])
-    assert len(signatures) == 32
+    assert len(signatures) == 48
 
 
 @pytest.mark.parametrize("first", ("rvc", "rvi", "branch", "jal", "jalr"))
@@ -193,7 +216,7 @@ def test_mmio_lifecycle_stream_preserves_stages_boundaries_and_data(first) -> No
         pages = set()
         for round_index, parameters in enumerate(rounds):
             prefix, target = parameters["prefix"], parameters["target"]
-            assert 6 <= len(prefix)
+            assert 64 <= len(prefix)
             assert (prefix[0]["is_rvc"], prefix[1]["is_rvc"]) == parameters["pair"]
             assert prefix[0]["pc"] % 8 == parameters["offset"]
             for left, right in zip(prefix, [*prefix[1:], target]):
@@ -240,7 +263,11 @@ def test_mmio_lifecycle_stream_preserves_stages_boundaries_and_data(first) -> No
     assert len(signatures) == 16
 
 
-@pytest.mark.parametrize("modes", (("cross_8b", "page_half"), ("refill_req", "before_d", "with_d", "send_resp")))
+@pytest.mark.parametrize(
+    "modes",
+    (("cross_8b", "page_half"), ("refill_req", "before_d", "with_d", "send_resp", "with_finish")),
+    ids=("pending-half-redirect", "response-handoff"),
+)
 def test_mmio_redirect_stream_preserves_source_boundaries_and_recovery(modes) -> None:
     signatures = set()
     for seed in range(16):
@@ -250,7 +277,7 @@ def test_mmio_redirect_stream_preserves_source_boundaries_and_recovery(modes) ->
         repeat_memory = MemoryModel()
         repeat_env = SimpleNamespace(memory=repeat_memory, load_program=repeat_memory.load_bin)
         assert rounds == prepare_mmio_redirect_stream(repeat_env, random.Random(seed), modes=modes)
-        assert 32 <= len(rounds) <= 48
+        assert max(32, len(modes) * 8) <= len(rounds) <= 48
         combinations = {
             (parameters["mode"], parameters["recovery"][0][0] % 8, parameters["recovery_cross_8b"])
             for parameters in rounds[:len(modes) * 8]
@@ -274,8 +301,10 @@ def test_mmio_redirect_stream_preserves_source_boundaries_and_recovery(modes) ->
             elif parameters["mode"] in {"before_d", "with_d"}:
                 lead = parameters["redirect_lead_cycles"]
                 assert lead == 2 if parameters["mode"] == "with_d" else 3 <= lead <= parameters["latency"] - 2
+            elif parameters["mode"] == "with_finish":
+                assert parameters["redirect_lead_cycles"] == 0
             recovery = parameters["recovery"]
-            assert 6 <= len(recovery) <= 10
+            assert 64 <= len(recovery) <= 96
             assert {is_rvc for _, _, is_rvc in recovery} == {False, True}
             assert parameters["recovery_cross_8b"] == any(not is_rvc and pc % 8 == 6 for pc, _, is_rvc in recovery)
             trace = GoldenTrace.from_memory(memory, recovery[0][0], len(recovery)).entries
@@ -436,8 +465,12 @@ def test_generated_translation_layout_keeps_scenario_constraints(monkeypatch) ->
         assert len(pcs) > 1
 
 
-@pytest.mark.parametrize("pbmt,instr_count", ((uncache._PBMT_IO, 256), (uncache._PBMT_NC, 4096)))
-def test_sv39_cfi_stream_moves_payload_and_page_table_with_pc(pbmt: int, instr_count: int) -> None:
+def test_sv39_cfi_stream_moves_payload_and_page_table_with_pc() -> None:
+    for pbmt, instr_count in ((uncache._PBMT_IO, 256), (uncache._PBMT_NC, 4096)):
+        _check_sv39_cfi_stream_moves_payload_and_page_table_with_pc(pbmt, instr_count)
+
+
+def _check_sv39_cfi_stream_moves_payload_and_page_table_with_pc(pbmt: int, instr_count: int) -> None:
     def prepare(seed: int | None):
         programs = []
         env = SimpleNamespace(
@@ -474,6 +507,33 @@ def test_sv39_cfi_stream_moves_payload_and_page_table_with_pc(pbmt: int, instr_c
         starts.add(mapping.vaddr)
     assert len(starts) > 1
     assert prepare(0)[1] == prepare(0)[1]
+
+
+def test_nc_mixed_program_preserves_length_transitions_and_encoding() -> None:
+    programs = set()
+    for seed in range(16):
+        payload, expected = make_nc_mixed_program(random.Random(seed))
+        assert (payload, expected) == make_nc_mixed_program(random.Random(seed))
+        assert 2048 <= len(expected) <= 3072
+        assert {pair for pair in zip(
+            (item[2] for item in expected), (item[2] for item in expected[1:]),
+        )} == {(left, right) for left in (False, True) for right in (False, True)}
+        offset = 0
+        for pc, instruction, is_rvc in expected:
+            assert pc == offset
+            size = 2 if is_rvc else 4
+            raw = int.from_bytes(payload[pc:pc + size], "little")
+            if is_rvc:
+                assert raw & 0xE003 == 1
+                rd = (raw >> 7) & 31
+                assert instruction == (((raw >> 2) & 31) << 20) | (rd << 15) | (rd << 7) | 0x13
+            else:
+                assert raw == instruction and raw & 0xFFFFF == 0x13
+            offset += size
+        assert payload[offset:] == b"\x01\x00" * 128
+        assert 2 <= (len(payload) + 4095) // 4096 <= 4
+        programs.add(payload)
+    assert len(programs) == 16
 
 
 def test_forward_jal_program_follows_randomized_start_pc() -> None:

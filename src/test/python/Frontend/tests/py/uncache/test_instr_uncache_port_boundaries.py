@@ -7,6 +7,7 @@ from dataclasses import replace
 import pytest
 
 from env.runtime.pylib import frontend_offset_path
+from env.funcov.py.ifu.mmio_nc_owner_funcov import read_instr_uncache_response_valid
 
 from env.sequences import (
     InjectRedirectSequence,
@@ -77,6 +78,7 @@ from tests.py.support.uncache_scenarios import (
 from tests.py.mmio.support import (
     capture_accepted_mmio_instructions,
     capture_mmio_snapshots,
+    make_single_beat_program,
     prepare_mmio_cnop_stream,
     prepare_mmio_cross_beat_stream,
     prepare_mmio_page_tail_stream,
@@ -359,6 +361,7 @@ def test_uncache_wfi_blocks_new_acquire_and_refill_not_safe(env):
         ({"corrupt": 1}, "hwe"),
         ({"denied": 1}, "af"),
     ],
+    ids=("corrupt-response", "denied-response"),
 )
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_uncache_flushed_fault_response_does_not_report_exception(env, fault_kwargs, blocked_exception):
@@ -701,7 +704,7 @@ def test_uncache_pbmt_nc_after_ibuffer_backpressure_can_output_multiple_cfvec_la
 
 @pytest.mark.funcov_bins("BIN-418")
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
-def test_uncache_pbmt_nc_mmio_pma_second_fetch_waits_commit(env):
+def test_uncache_pbmt_nc_mmio_pma_second_fetch_waits_commit(env, tmp_path):
     """PBMT.NC with MMIO PMA obeys both backend-empty and acceptance gates."""
     scenario_key = "zhaoxinran/uncache/pbmt-nc-mmio-order-stream"
     base_seed, seed, rng = scenario_rng(scenario_key)
@@ -715,15 +718,18 @@ def test_uncache_pbmt_nc_mmio_pma_second_fetch_waits_commit(env):
             "mode": mode,
             "latency": rng.randint(1, 16),
             "blocked_cycles": rng.randint(48, 80) if mode == "backend_empty" else rng.randint(96, 160),
+            "instructions": rng.randint(64, 96),
+            "stream_latency": rng.randint(1, 8),
         }
         for mode in modes[:rng.randint(32, 48)]
     ]
-    expected_block, mapping = prepare_sv39_cfi_stream(env, rng)
-    expected = list(expected_block)
-    while len(expected) < len(rounds) + 1:
-        previous_pc, _, previous_rvc = expected[-1]
-        expected.append((previous_pc + (2 if previous_rvc else 4), _ADDI_X0_X0_0, True))
-    expected = expected[:len(rounds) + 1]
+    payload, expected = make_single_beat_program(
+        rng, sum(parameters["instructions"] for parameters in rounds) + 1,
+    )
+    bin_path = tmp_path / "pbmt_nc_commit_gate.bin"
+    bin_path.write_bytes(payload)
+    _, mapping = _prepare_sv39_mapped_pbmt_nc_cfi_stream(env, bin_path=bin_path, map_seed=seed)
+    expected = [(mapping.vaddr + offset, instruction, is_rvc) for offset, instruction, is_rvc in expected]
     record_scenario(
         env,
         scenario_key,
@@ -734,6 +740,8 @@ def test_uncache_pbmt_nc_mmio_pma_second_fetch_waits_commit(env):
             "pa": mapping.paddr,
             "rounds": rounds,
             "expected": expected,
+            "paddr_pages": list(mapping.paddr_pages),
+            "payload_sha256": hashlib.sha256(payload).hexdigest(),
             "expected_path": "pbmt_nc_mmio_repeated_commit_gate",
         },
     )
@@ -743,10 +751,16 @@ def test_uncache_pbmt_nc_mmio_pma_second_fetch_waits_commit(env):
     env.backend_model.backend_empty_for_dut = lambda: int(backend_empty)
     env.backend_model.set_can_accept(int(rounds[0]["mode"] == "backend_empty"))
     accepted = capture_accepted_mmio_instructions(env)
-    snapshots = capture_mmio_snapshots(env)
+    sampling_gate = True
+    snapshots = capture_mmio_snapshots(env, enabled=lambda: sampling_gate)
     _initialize_sv39_fetch(env, reset_vector=mapping.vaddr)
-    _configure_exec_pmp_4k(env, base_addr=mapping.paddr)
-    _configure_exec_mmio_pma_4k(env, base_addr=mapping.paddr)
+    for page_index, page in enumerate(mapping.paddr_pages):
+        _configure_exec_pmp(env, base_addr=page, size=_SV39_PAGE_SIZE, index=page_index)
+        env.write_pma_entry(
+            page_index,
+            PmpPmaConfig(match="napot", read=True, write=True, execute=True, cacheable=False),
+            page, size=_SV39_PAGE_SIZE, settle_cycles=4,
+        )
     _force_redirect_to(env, mapping.vaddr)
     assert _wait_for_resp_delta(env, env.ptw_agent, max_cycles=6000)
     ptw_resp = env.ptw_agent.get_last_drive_expectation()
@@ -754,9 +768,10 @@ def test_uncache_pbmt_nc_mmio_pma_second_fetch_waits_commit(env):
     assert run_until(env, lambda: agent.req_count == 1, max_cycles=6000)
     assert agent.request_addrs == [mapping.paddr]
 
+    cursor = 0
     for index, parameters in enumerate(rounds):
         context = {"round": index, **parameters}
-        request_count = index + 1
+        request_count = cursor + 1
         assert agent.req_count == request_count, context
         assert run_until(env, lambda: agent.resp_count == request_count, max_cycles=512), context
         assert run_until(
@@ -769,12 +784,12 @@ def test_uncache_pbmt_nc_mmio_pma_second_fetch_waits_commit(env):
             max_cycles=2000,
         ), {**context, "snapshots": snapshots[-16:]}
         commit_before = int(env.backend_model.commit_count)
-        cursor = len(snapshots)
+        snapshot_cursor = len(snapshots)
         env.step(parameters["blocked_cycles"])
         assert agent.req_count == request_count, context
         assert all(
             sample["uncache_state"] == _IFU_UNCACHE_WAIT_LAST_COMMIT
-            for sample in snapshots[cursor:]
+            for sample in snapshots[snapshot_cursor:]
         ), context
         if parameters["mode"] == "can_accept":
             assert int(env.backend_to_ibuf_if.decode_can_accept.value) == 0, context
@@ -786,24 +801,35 @@ def test_uncache_pbmt_nc_mmio_pma_second_fetch_waits_commit(env):
 
         backend_empty = True
         env.backend_model.set_can_accept(1)
+        sampling_gate = False
+        agent.configure(latency=parameters["stream_latency"])
+        cursor += parameters["instructions"]
+        assert run_until(env, lambda: agent.req_count == cursor, max_cycles=parameters["instructions"] * 256), context
+        sampling_gate = True
         if index + 1 < len(rounds):
             agent.configure(latency=rounds[index + 1]["latency"])
-        assert run_until(env, lambda: agent.req_count == request_count + 1, max_cycles=2000), context
+        assert run_until(env, lambda: agent.req_count == cursor + 1, max_cycles=2000), context
         next_mode = rounds[index + 1]["mode"] if index + 1 < len(rounds) else "can_accept"
         backend_empty = next_mode != "backend_empty"
         env.backend_model.set_can_accept(int(next_mode == "backend_empty"))
 
     backend_empty = True
+    agent.set_a_ready(0)
     assert run_until(env, lambda: agent.resp_count == len(expected), max_cycles=512)
     env.backend_model.set_can_accept(1)
     assert run_until(env, lambda: len(accepted) >= len(expected), max_cycles=2000)
     assert accepted == expected
-    assert agent.req_count == agent.resp_count == len(expected) >= 33
-    assert agent.request_addrs == [(mapping.paddr + pc - mapping.vaddr) & ~7 for pc, _, _ in expected]
+    assert agent.req_count == agent.resp_count == len(expected) >= 2049
+    assert agent.request_addrs == [
+        mapping.paddr_pages[(pc - mapping.vaddr) // _SV39_PAGE_SIZE] + ((pc - mapping.vaddr) % _SV39_PAGE_SIZE & ~7)
+        for pc, _, _ in expected
+    ]
     assert agent.response_addrs == agent.request_addrs
+    assert all(record["mem_page_type_nc"] == 1 and record["mem_back_type_mm"] == 0
+               for record in agent.request_records)
     env.logger.info(
-        "PBMT.NC MMIO stream: rounds=%d requests=%d responses=%d",
-        len(rounds), agent.req_count, agent.resp_count,
+        "PBMT.NC MMIO stream: rounds=%d checked_instructions=%d requests=%d responses=%d",
+        len(rounds), len(accepted), agent.req_count, agent.resp_count,
     )
     assert not env.monitor.get_errors()
     assert not env.get_errors()
@@ -1726,6 +1752,11 @@ def test_uncache_translation_sequence_refills_after_sfence(env):
         pytest.param("atp-144-s1-af-s2-gpf-dut", 0, 1, 1, 0, marks=pytest.mark.funcov_tps("ATP-144")),
         pytest.param("atp-145-s1-af-s2-gaf-dut", 0, 1, 0, 1, marks=pytest.mark.funcov_tps("ATP-145")),
     ],
+    ids=(
+        "vs-leaf-g-page-fault", "vs-page-fault-g-leaf", "vs-access-fault-g-leaf",
+        "vs-page-fault-g-page-fault", "vs-page-fault-g-access-fault",
+        "vs-access-fault-g-page-fault", "vs-access-fault-g-access-fault",
+    ),
 )
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_uncache_sv39_all_stage_response_fault_priority(env, scenario_id, s1_pf, s1_af, s2_gpf, s2_gaf):
@@ -2209,6 +2240,23 @@ def test_uncache_non_crossing_rvi_offsets_do_not_resend(env):
             "expected_path": "non_crossing_rvi_no_resend",
         },
     )
+    responses = []
+
+    def capture_response(cycle, active):
+        if int(active.dut.reset.value):
+            return
+        valid = read_instr_uncache_response_valid(None, active.dut)
+        assert valid is not None, "InstrUncache response-valid signal is unavailable"
+        if valid:
+            responses.append({
+                "cycle": cycle,
+                "pc": require_sig(active.dut, "Frontend_top.Frontend.inner_instrUncache.entries_0.reqReg_addr_addr") << 1,
+                "need_resend": require_sig(
+                    active.dut, "Frontend_top.Frontend.inner_instrUncache.respArbiter.io_in_0_bits_needResend",
+                ),
+            })
+
+    env.register_pre_drive_cycle_observer(capture_response)
     _initialize_mmio_fetch(env, reset_vector=pcs[0])
 
     assert _wait_for_observed_pc(env, pcs[0])
@@ -2244,7 +2292,17 @@ def test_uncache_non_crossing_rvi_offsets_do_not_resend(env):
         ).run(env)
         assert _wait_for_observed_pc(env, pc)
 
+    assert {pc % _UNCACHE_BEAT_BYTES for pc in pcs} == {0, 2, 4}
+    for pc in pcs:
+        matched = [response for response in responses if response["pc"] == pc]
+        assert matched and all(response["need_resend"] == 0 for response in matched), {
+            "pc": hex(pc), "responses": responses,
+        }
+        observed = [item for item in env.monitor.observations if item.pc == pc]
+        assert observed and all(item.instr == _ADDI_X0_X0_0 and not item.is_rvc for item in observed)
+    assert env.monitor.exception_mark_count == 0
     assert not env.monitor.get_errors()
+    assert not env.get_errors()
 
 
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")

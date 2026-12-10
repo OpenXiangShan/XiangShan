@@ -502,6 +502,35 @@ def _wait_for_uncache_a_valid_addr(env, addr: int, *, max_cycles: int = 2000) ->
         max_cycles=max_cycles,
     )
 
+def _hold_uncache_a_request(env, addr: int, *, hold_cycles: int) -> None:
+    """Check a request stalled by set_a_ready(0), then release it."""
+    port = env.uncache_if
+    payload_signals = (
+        port.a_bits_address,
+        port.a_bits_user_mem_back_type_mm,
+        port.a_bits_user_mem_page_type_nc,
+    )
+    try:
+        assert run_until(
+            env,
+            lambda: int(port.a_valid.value) == 1 and int(port.a_bits_address.value) == int(addr),
+            max_cycles=12000,
+        ), env.uncache_agent.get_stats()
+        payload = tuple(int(signal.value) for signal in payload_signals)
+        req_count = env.uncache_agent.req_count
+        start_cycle = int(env.current_cycle)
+        for _ in range(hold_cycles):
+            assert int(port.a_valid.value) == 1 and int(port.a_ready.value) == 0
+            assert tuple(int(signal.value) for signal in payload_signals) == payload
+            assert env.uncache_agent.req_count == req_count
+            env.step(1)
+        assert int(port.a_valid.value) == 1 and int(port.a_ready.value) == 0
+        assert tuple(int(signal.value) for signal in payload_signals) == payload
+        assert env.uncache_agent.req_count == req_count
+        assert int(env.current_cycle) - start_cycle == hold_cycles
+    finally:
+        env.uncache_agent.set_a_ready(None)
+
 def _force_redirect_to(env, target_pc: int) -> None:
     env.backend_model.inject_redirect(int(target_pc), "ctrl_redirect", delay_cycles=0)
 
