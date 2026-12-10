@@ -245,22 +245,27 @@ class Sbuffer(implicit p: Parameters)
   val missqReplayCount = RegInit(VecInit(Seq.fill(StoreBufferSize)(0.U(MissqReplayCountBits.W))))
 
   val sbuffer_out_s0_fire = Wire(Bool())
+
   val storeOffloadEnabled = if (EnableStoreOffload) {
     Constantin.createRecord(s"StoreOffloadEnable_${p(XSCoreParamsKey).HartId}", initValue = true)
   } else {
     false.B
   }
-  // Control LLC offload independently of Store Offload selection and completed-byte accounting.
+
   val storeOffloadLLCEnabled = WireDefault(false.B)
-  val storeOffloadLLCThresholdBytes = WireDefault((1 << 20).U(Constantin.UIntWidth.W))
   if (cfg.enableStoreOffloadLLC) {
     storeOffloadLLCEnabled := Constantin.createRecord(
       s"StoreOffloadLLCEnable_${p(XSCoreParamsKey).HartId}", initValue = true)
-    storeOffloadLLCThresholdBytes := Constantin.createRecord(
-      s"StoreOffloadLLCThresholdBytes_${p(XSCoreParamsKey).HartId}", initValue = 1 << 20)
   }
-  // Track up to 32 bits of completed Store Offload byte volume in cache-line units.
-  val storeOffloadCompletedLines = Option.when(EnableStoreOffload)(RegInit(0.U((32 - OffsetWidth).W)))
+
+  private val storeOffloadEnterThreshold = 4
+  private val storeOffloadExitThreshold = 8
+  private val storeOffloadLLCThreshold = 4096
+  val posStoreOffload = Option.when(EnableStoreOffload)(RegInit(0.U(64.W)))
+  val negStoreOffload = Option.when(EnableStoreOffload)(RegInit(0.U(64.W)))
+  val storeOffloadActive = posStoreOffload.map { pos =>
+    storeOffloadEnabled && pos >= storeOffloadEnterThreshold.U
+  }.getOrElse(false.B)
 
   /*
        idle --[flush]   --> drain   --[buf empty]--> idle
@@ -660,12 +665,6 @@ class Sbuffer(implicit p: Parameters)
   // * update line state
 
   val sbuffer_out_s1_ready = Wire(Bool())
-  // Compare completed bytes strictly against the threshold, including unaligned byte thresholds.
-  val preferLLC = if (cfg.enableStoreOffloadLLC) {
-    storeOffloadLLCEnabled && (storeOffloadCompletedLines.get << OffsetWidth) > storeOffloadLLCThresholdBytes
-  } else {
-    false.B
-  }
 
   // Store Offload candidates
   // Avoid selecting entries written this cycle; prior writes complete before S1 reads data/mask.
@@ -676,7 +675,7 @@ class Sbuffer(implicit p: Parameters)
 
   val storeOffloadArb = Module(new RRArbiter(UInt(SbufferIndexWidth.W), StoreBufferSize))
   for (i <- 0 until StoreBufferSize) {
-    storeOffloadArb.io.in(i).valid := storeOffloadEnabled && storeOffloadStableFull(i)
+    storeOffloadArb.io.in(i).valid := storeOffloadActive && storeOffloadStableFull(i)
     storeOffloadArb.io.in(i).bits := i.U
   }
 
@@ -709,10 +708,13 @@ class Sbuffer(implicit p: Parameters)
   sbuffer_out_s0_fire := sbuffer_out_s0_valid && sbuffer_out_s0_cango
 
   // Update Store Offload ownership
+  val sbuffer_out_s0_timeout = !missqReplayHasTimeOut && !need_drain && cohHasTimeOut
   storeOffloadArb.io.out.ready := sbuffer_out_s0_fire && storeOffloadValid && !missqReplayHasTimeOut
   val sbuffer_out_s0_storeOffload = if (EnableStoreOffload) {
     val storeOffload = stateVec(sbuffer_out_s0_evictionIdx).storeOffload.get
-    val selectStoreOffload = storeOffloadEnabled && storeOffloadStableFull(sbuffer_out_s0_evictionIdx)
+    // A timeout starts a new training window. Replays keep their original ownership.
+    val selectStoreOffload = storeOffloadActive && !sbuffer_out_s0_timeout &&
+      storeOffloadStableFull(sbuffer_out_s0_evictionIdx)
     when(sbuffer_out_s0_fire && selectStoreOffload) {
       storeOffload.owned := true.B
     }
@@ -786,6 +788,38 @@ class Sbuffer(implicit p: Parameters)
     id(log2Up(StoreBufferSize)-1, 0)
   }
 
+  if (EnableStoreOffload) {
+    val pos = posStoreOffload.get
+    val neg = negStoreOffload.get
+    val replay = RegEnable(missqReplayHasTimeOut, false.B, sbuffer_out_s0_fire)
+    val timeout = RegEnable(sbuffer_out_s0_timeout, false.B, sbuffer_out_s0_fire)
+
+    // Sample the final mask after any merge at S0. A replay carries the previous decision.
+    val observe = sbuffer_out_s1_fire && !replay
+    val fullLine = io.dcache.req.bits.mask.andR
+    val posBefore = Mux(timeout, 0.U, pos)
+    val negBefore = Mux(timeout, 0.U, neg)
+    val exitStoreOffload = observe && !fullLine && negBefore === (storeOffloadExitThreshold - 1).U
+    val acceptedByL1 = io.dcache.hit_resps.map { resp =>
+      resp.fire && stateVec(id_to_sbuffer_id(resp.bits.id)).storeOffload.get.owned
+    }.reduce(_ || _)
+    val sentPut = io.dcache.storeOffload.get.sent.map(_.valid).reduce(_ || _)
+
+    when(!storeOffloadEnabled || (sbuffer_state === x_drain_all && drainAllDone) || exitStoreOffload) {
+      pos := 0.U
+      neg := 0.U
+    }.otherwise {
+      when(observe) {
+        pos := Mux(fullLine, posBefore + 1.U, posBefore)
+        neg := Mux(fullLine, negBefore, negBefore + 1.U)
+      }
+      // A timeout sample belongs to the next window, even if an older store is accepted this cycle.
+      when((acceptedByL1 || sentPut) && !(observe && timeout)) {
+        neg := 0.U
+      }
+    }
+  }
+
   // hit resp
   io.dcache.hit_resps.map(resp => {
     val dcache_resp_id = resp.bits.id
@@ -848,6 +882,12 @@ class Sbuffer(implicit p: Parameters)
     }
 
     // Sending Store Offload requests to the memory channels
+    val preferLLC = if (cfg.enableStoreOffloadLLC) {
+      storeOffloadEnabled && storeOffloadLLCEnabled && posStoreOffload.get >= storeOffloadLLCThreshold.U
+    } else {
+      false.B
+    }
+
     for (ch <- 0 until numMemChannels) {
       // Arbiter Logic
       val descriptors = Module(new RRArbiter(new StoreOffloadRequest, StoreBufferSize))
@@ -886,16 +926,7 @@ class Sbuffer(implicit p: Parameters)
     val doneState = stateVec(doneId)
     val doneOffload = doneState.storeOffload.get   // for BEU report
 
-    // Count successful completions for all Store Offload writes, including those carrying the LLC hint.
     val completed = done.fire && !done.bits.denied
-    val completedLines = storeOffloadCompletedLines.get
-
-    // Disabling Store Offload or completing an explicit drain takes priority over counting an Ack.
-    when(!storeOffloadEnabled || (sbuffer_state === x_drain_all && drainAllDone)) {
-      completedLines := 0.U
-    }.elsewhen(completed && !completedLines.andR) {
-      completedLines := completedLines + 1.U
-    }
 
     when(done.fire) {
       assert(done.bits.id < StoreBufferSize.U)
