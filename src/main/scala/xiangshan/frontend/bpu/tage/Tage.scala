@@ -230,10 +230,8 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
 
   // Meta stores provider and alternate state for training correct predictions.
   // Re-read SRAM only on a misprediction to re-match entries and obtain allocation state.
-  private val t0_needRead = t0_branches.zipWithIndex.map { case (branch, i) =>
-    val mbtbHit = t0_mbtbHitMask(i)
-    val isCond  = t0_condMask(i)
-    val meta    = t0_meta(i)
+  private val t0_rawMiss = VecInit(t0_branches.zipWithIndex.map { case (branch, i) =>
+    val meta = t0_meta(i)
     val tagePred = MuxCase(
       t0_baseCtr(i).isPositive,
       Seq(
@@ -241,9 +239,10 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
         meta.hasAlt      -> meta.altTakenCtr.isPositive
       )
     )
-    val tageMispredicted = tagePred =/= branch.bits.taken
-    val mispredicted     = branch.bits.mispredict
-    mbtbHit && isCond && (tageMispredicted || mispredicted)
+    tagePred =/= branch.bits.taken
+  })
+  private val t0_needRead = t0_branches.zipWithIndex.map { case (branch, i) =>
+    t0_mbtbHitMask(i) && t0_condMask(i) && (t0_rawMiss(i) || branch.bits.mispredict)
   }.reduce(_ || _)
   private val t0_useMeta = !t0_needRead
 
@@ -315,6 +314,7 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
   private val t1_bankMask = RegEnable(t0_bankMask, t0_fire)
 
   private val t1_useMeta     = RegEnable(t0_useMeta, t0_fire)
+  private val t1_rawMiss     = RegEnable(t0_rawMiss, t0_fire)
   private val t1_meta        = RegEnable(VecInit(t0_meta), t0_fire)
   private val t1_baseCtr     = RegEnable(VecInit(t0_baseCtr), t0_fire)
   private val t1_mbtbHitMask = RegEnable(VecInit(t0_mbtbHitMask), t0_fire)
@@ -342,6 +342,7 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
   private val t2_readResp = RegEnable(t1_readResp, t1_fire)
 
   private val t2_useMeta     = RegEnable(t1_useMeta, t1_fire)
+  private val t2_rawMiss     = RegEnable(t1_rawMiss, t1_fire)
   private val t2_meta        = RegEnable(t1_meta, t1_fire)
   private val t2_baseCtr     = RegEnable(t1_baseCtr, t1_fire)
   private val t2_mbtbHitMask = RegEnable(t1_mbtbHitMask, t1_fire)
@@ -429,10 +430,9 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
     val incProviderUsefulCtr = hasProvider && providerPred === actualTaken && providerPred =/= altOrBasePred
     val providerNewUsefulCtr = provider.usefulCtr.getIncrease(en = incProviderUsefulCtr)
 
-    // allocate when mispredict, but except when:
-    // 1. already on the highest table
-    // 2. providerPred is not used, providerPred is right and provider is weak
-    val needAllocate = branch.bits.mispredict && (finalPred =/= actualTaken) &&
+    // A longer history can help if TAGE still misses on re-read. Preserve a correct weak provider.
+    val allocationCandidate = (branch.bits.mispredict || ((NumTables == 8).B && t2_rawMiss(i))) &&
+      (finalPred =/= actualTaken) &&
       !(hasProvider && providerTableOH(NumTables - 1)) &&
       !(hasProvider && !useProvider && providerPred === actualTaken && provider.takenCtr.isWeak)
 
@@ -470,7 +470,7 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
     trainInfo.altEntry.takenCtr := altNewTakenCtr
     trainInfo.altOldUsefulCtr   := alt.usefulCtr
 
-    trainInfo.needAllocate             := needAllocate
+    trainInfo.needAllocate             := allocationCandidate
     trainInfo.needUpdateProviderCtr    := needUpdateProviderCtr
     trainInfo.needUpdateProviderUseful := needUpdateProviderUseful
     trainInfo.needUpdateAltCtr         := needUpdateAltCtr
@@ -505,9 +505,21 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
   private val t3_mbtbHitMask  = RegEnable(t2_mbtbHitMask, t2_fire)
   private val t3_trainInfoVec = RegEnable(t2_trainInfoVec, t2_fire)
 
-  private val t3_needAllocateBranchOH = t3_trainInfoVec.map(info => info.valid && info.needAllocate)
+  // FTQ supplies at most one redirect. Give it the allocation slot before sampling a corrected raw miss.
+  private val t2_redirectAlloc =
+    t2_trainInfoVec.map(info => info.valid && info.needAllocate && info.mispredicted).asUInt
+  private val t2_allocBranchMask = if (NumTables == 8) {
+    val corrected         = t2_trainInfoVec.map(info => info.valid && info.needAllocate && !info.mispredicted).asUInt
+    val sampleOpportunity = corrected.orR && !t2_redirectAlloc.orR
+    val sample            = random.LFSR(10, t2_fire && sampleOpportunity)(4, 0).andR
+    XSPerfAccumulate("allocate_corrected_opportunity", t2_fire && sampleOpportunity)
+    XSPerfAccumulate("allocate_corrected_sampled", t2_fire && sampleOpportunity && sample)
+    Mux(sampleOpportunity && sample, PriorityEncoderOH(corrected), t2_redirectAlloc)
+  } else t2_redirectAlloc
+  private val t3_needAllocateBranchOH = RegEnable(t2_allocBranchMask, t2_fire).asBools
   when(t3_fire) {
     assert(PopCount(t3_needAllocateBranchOH) <= 1.U)
+    assert(!t3_needAllocateBranchOH.asUInt.orR || !t3_useMeta)
   }
   private val t3_needAllocate            = t3_needAllocateBranchOH.reduce(_ || _)
   private val t3_allocateBranch          = Mux1H(t3_needAllocateBranchOH, t3_branches)
@@ -549,33 +561,34 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
   // Randomly filter allocation candidates, then prefer the shorter-history table among the remaining candidates.
   // Fall back to the original candidate mask when the random mask filters out every candidate.
   require(NumTables <= 15, s"TAGE NumTables ($NumTables) must be less than the 15-bit LFSR width")
-  private val t3_allocateTableRandomMask    = random.LFSR(width = 15)(NumTables - 1, 0)
-  private val t3_randomCanAllocateTableMask = t3_canAllocateTableMask & t3_allocateTableRandomMask
-  private val t3_preferredAllocateTableMask = Mux(
-    t3_randomCanAllocateTableMask.orR,
-    t3_randomCanAllocateTableMask,
-    t3_canAllocateTableMask
-  )
-  private val t3_allocateTableOH = PriorityEncoderOH(t3_preferredAllocateTableMask)
-  private val t3_allocateWayMask = Mux1H(t3_allocateTableOH, t3_allTableCanAllocateWayMask)
-  private val t3_allocateWayOH   = PriorityEncoderOH(t3_allocateWayMask)
-  dontTouch(t3_allocateTableOH)
-  dontTouch(t3_allocateWayOH)
-
-  private val t3_allocateEntry = {
-    val rawTag      = Mux1H(t3_allocateTableOH, t3_rawTag)
-    val position    = t3_allocateBranch.bits.cfiPosition
-    val actualTaken = t3_allocateBranch.bits.taken
-    val entry       = Wire(new TageEntry)
-    entry.valid := true.B
-    entry.tag   := rawTag ^ position
-    entry.takenCtr := Mux(
-      actualTaken,
-      TakenCounter.WeakPositive,
-      TakenCounter.WeakNegative
-    )
-    entry
+  private val t3_allocateTableRandomMask = random.LFSR(width = 15)(NumTables - 1, 0)
+  private def selectTable(candidates: UInt): UInt = {
+    val preferred = candidates & t3_allocateTableRandomMask
+    PriorityEncoderOH(Mux(preferred.orR, preferred, candidates))
   }
+  private val t3_firstTableOH = selectTable(t3_canAllocateTableMask)
+  private val t3_allocateTableMask = if (NumTables == 8) {
+    val pressure      = RegInit(0.U(5.W))
+    val allowSecond   = !pressure(4)
+    val remaining     = t3_canAllocateTableMask & ~t3_firstTableOH
+    val secondTableOH = Mux(allowSecond, selectTable(remaining), 0.U)
+
+    // Account for probes in increasing history order, independently of the randomized installation choices.
+    // Clearing the lowest candidate leaves the second success as the stopping point for a two-entry budget.
+    val afterFirst    = t3_canAllocateTableMask & (t3_canAllocateTableMask - 1.U)
+    val installSecond = allowSecond && afterFirst.orR
+    val stop          = Mux(allowSecond, afterFirst, t3_canAllocateTableMask)
+    val probed        = stop ^ (stop - 1.U) // through the lowest set bit, or all tables if the budget was not filled
+    val blocked       = PopCount(probed & t3_longerHistoryTableMask & ~t3_canAllocateTableMask)
+    val credit        = Mux(installSecond, 4.U, Mux(t3_canAllocate, 2.U, 0.U))
+    val nextPressure  = (pressure +& blocked).zext - credit.zext
+    when(t3_fire && t3_needAllocate) {
+      pressure := Mux(nextPressure < 0.S, 0.U, Mux(nextPressure > 31.S, 31.U, nextPressure.asUInt(4, 0)))
+    }
+    XSPerfAccumulate("allocate_two_tables", t3_fire && t3_needAllocate && installSecond)
+    t3_firstTableOH | secondTableOH
+  } else t3_firstTableOH
+  private val t3_allocateWayOH = t3_allTableCanAllocateWayMask.map(mask => PriorityEncoderOH(mask))
 
   private val t3_usefulResetStart = t3_fire && usefulResetCtr.isSaturatePositive && !usefulResetInFlight
 
@@ -613,17 +626,23 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
       val updatedEntry     = Mux(updateProviderEn, updateInfo.providerEntry, updateInfo.altEntry)
       val updatedUsefulCtr = updateInfo.providerNewUsefulCtr
 
-      val allocate = t3_fire && t3_allocate && t3_allocateTableOH(tableIdx) && t3_allocateWayOH(wayIdx)
+      val allocate = t3_fire && t3_allocate && t3_allocateTableMask(tableIdx) && t3_allocateWayOH(tableIdx)(wayIdx)
       val update   = t3_fire && (updateProviderEn || updateAltEn)
 
       // Allocation takes priority over counter updates. Other write operations can be arbitrated here.
       writeReq.valid := allocate || update
       writeReq.bits  := 0.U.asTypeOf(writeReq.bits)
       when(allocate) {
-        writeReq.bits.op            := TageWriteOp.Allocate
-        writeReq.bits.setIdx        := t3_setIdx(tableIdx)
-        writeReq.bits.bankMask      := t3_bankMask(tableIdx)
-        writeReq.bits.entry         := t3_allocateEntry
+        writeReq.bits.op          := TageWriteOp.Allocate
+        writeReq.bits.setIdx      := t3_setIdx(tableIdx)
+        writeReq.bits.bankMask    := t3_bankMask(tableIdx)
+        writeReq.bits.entry.valid := true.B
+        writeReq.bits.entry.tag   := t3_rawTag(tableIdx) ^ t3_allocateBranch.bits.cfiPosition
+        writeReq.bits.entry.takenCtr := Mux(
+          t3_allocateBranch.bits.taken,
+          TakenCounter.WeakPositive,
+          TakenCounter.WeakNegative
+        )
         writeReq.bits.usefulCtr     := UsefulCounter.Init
         writeReq.bits.writeEntryEn  := true.B
         writeReq.bits.writeUsefulEn := true.B
@@ -711,12 +730,13 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
     trace.actualTaken := t3_branches(i).bits.taken
     trace.mispredict  := t3_branches(i).bits.mispredict
 
-    trace.needAllocate     := t3_trainInfoVec(i).needAllocate
-    trace.allocateSuccess  := t3_trainInfoVec(i).needAllocate && t3_canAllocate
-    trace.allocateFailure  := t3_trainInfoVec(i).needAllocate && !t3_canAllocate
-    trace.allocateTableIdx := OHToUInt(t3_allocateTableOH)
+    trace.needAllocate    := t3_needAllocateBranchOH(i)
+    trace.allocateSuccess := trace.needAllocate && t3_canAllocate
+    trace.allocateFailure := trace.needAllocate && !t3_canAllocate
+    // The single-entry trace describes the first installation.
+    trace.allocateTableIdx := OHToUInt(t3_firstTableOH)
     trace.allocateSetIdx   := t3_setIdx(trace.allocateTableIdx)
-    trace.allocateWayIdx   := OHToUInt(t3_allocateWayOH)
+    trace.allocateWayIdx   := OHToUInt(Mux1H(t3_firstTableOH, t3_allocateWayOH))
   }
 
   private val tageTraceDBTables = (0 until ResolveEntryBranchNumber).map { i =>
@@ -770,7 +790,7 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
   XSPerfAccumulate("allocate_success", t3_fire && t3_allocate)
   XSPerfAccumulate("allocate_failure", t3_fire && t3_needAllocate && !t3_canAllocate)
   for (i <- 0 until NumTables) {
-    XSPerfAccumulate(s"table_${i}_allocate", t3_fire && t3_allocate && t3_allocateTableOH(i))
+    XSPerfAccumulate(s"table_${i}_allocate", t3_fire && t3_allocate && t3_allocateTableMask(i))
     XSPerfAccumulate(
       s"allocate_branch_provider_is_table_${i}",
       t3_fire && t3_allocateBranchTrainInfo.hasProvider && t3_allocateBranchTrainInfo.providerTableOH(i)
