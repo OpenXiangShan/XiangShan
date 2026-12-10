@@ -35,6 +35,16 @@ for _path in (_PYLIB_PATH,):
 os.makedirs(_DATA_DIR, exist_ok=True)
 
 
+@pytest.fixture(autouse=True)
+def _random_scenario_context(request):
+    from env.support.random_regression import scenario_test_context
+
+    path = request.node.path.relative_to(_TEST_ROOT).as_posix()
+    name = request.node.nodeid.split("::", 1)[1]
+    with scenario_test_context(f"{path}::{name}"):
+        yield
+
+
 class _FailedTests:
     def __init__(self):
         self.nodeids: dict[str, None] = {}

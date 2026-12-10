@@ -261,7 +261,7 @@ def _wait_for_cfvec(env, predicate, *, description: str, max_cycles: int = 1200)
 
 
 def _vtype_stress_stream(env) -> list[int]:
-    key = "zhaoxinran/vtype/followup"
+    key = "followup"
     base_seed, seed, rng = scenario_rng(key)
     program = make_vtype_followup_program(rng)
     record_scenario(env, key, base_seed=base_seed, seed=seed, parameters={"program": program})
@@ -334,8 +334,8 @@ def test_vector_vtype_instruction_order(env, sequence: str, spacing: int) -> Non
 
 
 def _run_vtype_instruction_order_case(env, sequence: str, spacing: int) -> None:
-    scenario_key = f"zhaoxinran/vtype/instruction-order/{sequence}/{spacing}"
-    base_seed, scenario_seed, rng = scenario_rng(scenario_key)
+    scenario_label = f"order/{sequence}/{spacing}"
+    base_seed, scenario_seed, rng = scenario_rng(scenario_label)
     base = vtype_entry(env, f"instruction_order/{sequence}/{spacing}")
     nop = 0x00000013
     state_a = VTypeState(False, True, True, 2, 0)
@@ -370,7 +370,7 @@ def _run_vtype_instruction_order_case(env, sequence: str, spacing: int) -> None:
         program.extend(fillers)
     record_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=scenario_seed,
         parameters={
@@ -415,13 +415,13 @@ def _run_vtype_instruction_order_case(env, sequence: str, spacing: int) -> None:
 
 @pytest.mark.skipif(os.getenv("TB_ENABLE_DUT_TESTS") != "1", reason="requires a real DUT")
 def test_vector_vtype_random_stream(env) -> None:
-    scenario_key = "zhaoxinran/vtype/random_stream"
-    base_seed, seed, rng = scenario_rng(scenario_key)
+    scenario_label = "stimulus"
+    base_seed, seed, rng = scenario_rng(scenario_label)
     base = vtype_entry(env, "random_stream")
     nop = 0x00000013
     program, cases = make_vtype_stream_program(rng)
     record_scenario(
-        env, scenario_key, base_seed=base_seed, seed=seed,
+        env, scenario_label, base_seed=base_seed, seed=seed,
         parameters={"program": [f"0x{instr:08x}" for instr in program]},
     )
     model = VTypeModel()
@@ -500,8 +500,8 @@ def test_vector_vtype_special_configuration(env, scenario: str, spacing: int) ->
 
 
 def _run_vtype_special_configuration_case(env, scenario: str, spacing: int) -> None:
-    scenario_key = f"zhaoxinran/vtype/special-configuration/{scenario}/{spacing}"
-    base_seed, scenario_seed, rng = scenario_rng(scenario_key)
+    scenario_label = f"configuration/{scenario}/{spacing}"
+    base_seed, scenario_seed, rng = scenario_rng(scenario_label)
     base = vtype_entry(env, f"special_configuration/{scenario}/{spacing}")
     nop = 0x00000013
     state_a = VTypeState(False, True, True, 2, 0)
@@ -538,7 +538,7 @@ def _run_vtype_special_configuration_case(env, scenario: str, spacing: int) -> N
     program = [seed] + [nop] * 16 + special_sequence + [nop]
     record_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=scenario_seed,
         parameters={
@@ -857,8 +857,8 @@ def test_vector_vtype_commit_with_new_vset(
 def _run_vtype_commit_with_new_vset_case(
     env, committed_kind: str, output_kind: str,
 ) -> None:
-    scenario_key = f"zhaoxinran/vtype/commit-with-new-vset/{committed_kind}/{output_kind}"
-    base_seed, scenario_seed, rng = scenario_rng(scenario_key)
+    scenario_label = f"commit/{committed_kind}/{output_kind}"
+    base_seed, scenario_seed, rng = scenario_rng(scenario_label)
     base = vtype_entry(env, f"commit_with_new_vset/{committed_kind}/{output_kind}")
     nop = 0x00000013
     state_a = VTypeState(False, True, True, 2, 0)
@@ -892,7 +892,7 @@ def _run_vtype_commit_with_new_vset_case(
     next_index = output_index + 1 + after_output
     record_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=scenario_seed,
         parameters={

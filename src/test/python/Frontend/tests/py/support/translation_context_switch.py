@@ -36,8 +36,8 @@ def randomize_context_timing(
     latency_max: int = 8,
     keep_latency_max: bool = False,
 ) -> TranslationScenario:
-    scenario_key = f"zhaoxinran/translation/context/{scenario.scenario_id}"
-    base_seed, seed, rng = scenario_rng(scenario_key)
+    scenario_label = scenario.scenario_id
+    base_seed, seed, rng = scenario_rng(scenario_label)
     randomized = randomize_ptw_response(
         scenario, rng, seed=seed,
         latency_range=(int(latency_min), int(latency_max)),
@@ -46,7 +46,7 @@ def randomize_context_timing(
     )
     record_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=seed,
         parameters={
@@ -106,8 +106,8 @@ def translation_complete(env) -> bool:
     return ptw_responses_complete(active) and len(active["expected_fetches"]) == len(active["observed_fetch_pas"])
 
 
-def _context_entry(scenario_key: str):
-    base_seed, seed, rng = scenario_rng(scenario_key)
+def _context_entry(scenario_label: str):
+    base_seed, seed, rng = scenario_rng(scenario_label)
     entry = random_pc(
         rng,
         mappings=(PcMapping(OLD_VA & ~0x1F_FFFF, OLD_PA & ~0x1F_FFFF, 0x20_0000),),
@@ -118,13 +118,13 @@ def _context_entry(scenario_key: str):
 
 
 def satp_switch_scenarios(env) -> tuple[TranslationScenario, TranslationScenario]:
-    scenario_key = "zhaoxinran/translation/context/satp-switch-placement"
-    entry, base_seed, seed = _context_entry(scenario_key)
+    scenario_label = "satp-switch-placement"
+    entry, base_seed, seed = _context_entry(scenario_label)
     old = scenario("translation-context-switch-old", va=entry.va, pa=entry.pa, asid=3)
     new = scenario("translation-context-switch-new", va=entry.va + 0x2000, pa=entry.pa + 0x2000, asid=9)
     record_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=seed,
         parameters={"va": old.va, "pa": old.pa, "new_va": new.va, "new_pa": new.pa},
@@ -133,8 +133,8 @@ def satp_switch_scenarios(env) -> tuple[TranslationScenario, TranslationScenario
 
 
 def same_vpn_context_scenarios(env) -> tuple[TranslationScenario, TranslationScenario]:
-    scenario_key = "zhaoxinran/translation/context/same-vpn-placement"
-    entry, base_seed, seed = _context_entry(scenario_key)
+    scenario_label = "same-vpn-placement"
+    entry, base_seed, seed = _context_entry(scenario_label)
     old = replace(
         scenario("translation-context-csr-signature-old", va=entry.va, pa=entry.pa, asid=3),
         s1_pte=TranslationPte(asid=3, pbmt=0),
@@ -144,7 +144,7 @@ def same_vpn_context_scenarios(env) -> tuple[TranslationScenario, TranslationSce
         s1_pte=TranslationPte(asid=9, pbmt=1),
     )
     record_scenario(
-        env, scenario_key, base_seed=base_seed, seed=seed,
+        env, scenario_label, base_seed=base_seed, seed=seed,
         parameters={"va": old.va, "pa": old.pa, "old_asid": old.satp_asid, "new_asid": new.satp_asid},
     )
     return old, new

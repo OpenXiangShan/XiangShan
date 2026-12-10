@@ -43,7 +43,7 @@ def test_random_pc_combines_cross_page_and_cross_cacheline() -> None:
 
 def test_random_pc_replays_with_scenario_seed() -> None:
     def draw(base_seed):
-        _, _, rng = scenario_rng("random-pc/replay", base_seed=base_seed)
+        _, _, rng = scenario_rng("replay", base_seed=base_seed)
         return random_pc(rng, va_range=_VA, pa_range=_PA,
                          boundaries=(PcBoundary(64, width=4, relation="within"),))
 

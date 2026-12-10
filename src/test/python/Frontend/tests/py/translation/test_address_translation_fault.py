@@ -222,7 +222,7 @@ def test_address_translation_fault(env, frontend_init_config, scenario: Translat
     scenario = randomize_translation_fault_entry(
         env,
         scenario,
-        scenario_key=f"zhaoxinran/translation/fault/{scenario.scenario_id}",
+        scenario_label=scenario.scenario_id,
         expected_fault=expected_fault,
     )
     initialize_frontend(

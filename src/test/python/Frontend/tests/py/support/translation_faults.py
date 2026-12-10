@@ -35,9 +35,9 @@ _FAULT_BITS = {
 
 
 def randomize_uncache_cross_page_fault_timing(
-    env, scenario: TranslationScenario, *, scenario_key: str, expected_fault: str,
+    env, scenario: TranslationScenario, *, scenario_label: str, expected_fault: str,
 ) -> tuple[TranslationScenario, int]:
-    base_seed, seed, rng = scenario_rng(scenario_key)
+    base_seed, seed, rng = scenario_rng(scenario_label)
     randomized = replace(
         scenario,
         ptw_response_latency=rng.randint(1, 4),
@@ -51,7 +51,7 @@ def randomize_uncache_cross_page_fault_timing(
     a_stall_cycles = rng.randint(4, 24)
     env.uncache_agent.configure(latency=latency, mmio_latency=latency)
     record_scenario(
-        env, scenario_key, base_seed=base_seed, seed=seed,
+        env, scenario_label, base_seed=base_seed, seed=seed,
         parameters={
             "scenario_id": randomized.scenario_id,
             "va": randomized.va,
@@ -248,10 +248,10 @@ def run_cacheable_cross_page_second_page_fault(
     env, s2xlate: int, response_field: str, expected_result: str, expected_fault: str
 ) -> None:
     scenario_id = f"cacheable-cross-page-second-s2xlate-{s2xlate}-{response_field}"
-    scenario_key = f"zhaoxinran/translation/fault/{scenario_id}"
+    scenario_label = scenario_id
     addresses = {}
     if s2xlate == 2 and response_field == "s2_gpf":
-        _, _, rng = scenario_rng(scenario_key)
+        _, _, rng = scenario_rng(scenario_label)
         addresses = {
             "va": rng.randrange(0x8020_0000, 0x8028_0000, 0x2000),
             "pa": rng.randrange(0x8040_0000, 0x8048_0000, 0x2000),
@@ -265,7 +265,7 @@ def run_cacheable_cross_page_second_page_fault(
     )
     scenario = _randomize_ptw_response_timing(
         env, scenario,
-        scenario_key=scenario_key,
+        scenario_label=scenario_label,
         parameters={
             "page_count": scenario.page_count,
             "expected_path": "fault",

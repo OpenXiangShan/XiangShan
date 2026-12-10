@@ -33,14 +33,14 @@ def _randomize_ptw_timing(
     scenario: TranslationScenario,
     expected_fault: str | None,
 ) -> TranslationScenario:
-    scenario_key = f"zhaoxinran/translation/ptw-timing/{scenario.scenario_id}"
-    base_seed, seed, rng = scenario_rng(scenario_key)
-    entry, _, _ = _context_entry(scenario_key)
+    scenario_label = scenario.scenario_id
+    base_seed, seed, rng = scenario_rng(scenario_label)
+    entry, _, _ = _context_entry(scenario_label)
     relocated = relocate_translation_entry(scenario, entry, s1_ppn_delta=(entry.pa - scenario.pa) >> 12)
     randomized = randomize_ptw_timing(relocated, rng, seed=seed, latency_limit=4)
     record_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=seed,
         parameters={
@@ -249,7 +249,7 @@ def test_ptw_timing_by_translation_stage(
     expected_fault: str | None,
 ) -> None:
     scenario = _randomize_ptw_timing(env, scenario, expected_fault)
-    key = f"zhaoxinran/translation/ptw-timing/{scenario.scenario_id}/handshake"
+    key = f"{scenario.scenario_id}/handshake"
     base_seed, seed, rng = scenario_rng(key)
     hold_cycles = rng.randint(3, 12) if scenario.ptw_req_ready_strategy == "periodic" else 0
     record_scenario(env, key, base_seed=base_seed, seed=seed, parameters={"initial_hold_cycles": hold_cycles})

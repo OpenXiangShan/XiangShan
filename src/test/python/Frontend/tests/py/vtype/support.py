@@ -51,8 +51,8 @@ def make_vtype_followup_program(rng: random.Random) -> list[int]:
 
 
 def vtype_entry(env, scenario_id: str, *, ordinal: int = 0) -> int:
-    scenario_key = f"zhaoxinran/vtype/entry/{scenario_id}"
-    base_seed, seed, rng = scenario_rng(scenario_key, ordinal=ordinal)
+    scenario_label = scenario_id
+    base_seed, seed, rng = scenario_rng(scenario_label, ordinal=ordinal)
     placement = random_pc(
         rng,
         va_range=(0x80000000, 0x80020000),
@@ -62,7 +62,7 @@ def vtype_entry(env, scenario_id: str, *, ordinal: int = 0) -> int:
         instruction_bytes=4,
     )
     record_scenario(
-        env, scenario_key, base_seed=base_seed, seed=seed, ordinal=ordinal,
+        env, scenario_label, base_seed=base_seed, seed=seed, ordinal=ordinal,
         parameters={"pc": placement.pc, "pa": placement.pa},
     )
     return placement.pc

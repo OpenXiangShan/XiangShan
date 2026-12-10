@@ -87,13 +87,11 @@ def _rand_resolve_delays(rng: Random, env) -> tuple:
 
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_jal_forward_jump_observes_target_pc(env):
-    scenario_key = "zhaoxinran/multi-branch/jal-forward-target"
-    base_seed, seed, rng = scenario_rng(scenario_key)
+    base_seed, seed, rng = scenario_rng()
     placement, payload, target_pc = jal_forward_program(rng)
     pc = placement.pc
     record_scenario(
         env,
-        scenario_key,
         base_seed=base_seed,
         seed=seed,
         parameters={
@@ -119,9 +117,8 @@ def test_jal_forward_jump_observes_target_pc(env):
 
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_jal_resolve_drains_pending_queue(env):
-    scenario_key = "zhaoxinran/multi-branch/jal-resolve-drain"
-    base = initialize_branch_entry(env, scenario_key)
-    base_seed, seed, rng = scenario_rng(scenario_key)
+    base = initialize_branch_entry(env)
+    base_seed, seed, rng = scenario_rng()
     min_delay, max_delay = _rand_resolve_delays(rng, env)
 
     prog = [NOP] * 64
@@ -129,7 +126,6 @@ def test_jal_resolve_drains_pending_queue(env):
     payload = _instructions_to_bytes(prog)
     record_scenario(
         env,
-        scenario_key,
         base_seed=base_seed,
         seed=seed,
         parameters={
@@ -162,9 +158,8 @@ def test_multi_branch_random_positions(env):
 
     Randomized: prog_size, stride, branch type at each slot, resolve delays.
     """
-    scenario_key = "zhaoxinran/multi-branch/random-positions"
-    base = initialize_branch_entry(env, scenario_key)
-    base_seed, seed, rng = scenario_rng(scenario_key)
+    base = initialize_branch_entry(env)
+    base_seed, seed, rng = scenario_rng()
     prog_size = rng.choice([64, 96, 128])
     stride = rng.randint(2, 5)
     min_d, max_d = _rand_resolve_delays(rng, env)
@@ -189,7 +184,6 @@ def test_multi_branch_random_positions(env):
     target_instructions = rng.randint(2048, 4096)
     record_scenario(
         env,
-        scenario_key,
         base_seed=base_seed,
         seed=seed,
         parameters={
@@ -243,9 +237,8 @@ def test_multi_cfi_per_ftq_entry(env):
       - At least one CFI target per block crosses a fetch-block boundary.
       - Each FTQ entry has a distinct start_addr (base + 0x40, base + 0x80, ...).
     """
-    scenario_key = "zhaoxinran/multi-branch/multi-cfi-per-ftq-entry"
-    base = initialize_branch_entry(env, scenario_key)
-    base_seed, seed, rng = scenario_rng(scenario_key)
+    base = initialize_branch_entry(env)
+    base_seed, seed, rng = scenario_rng()
 
     BLOCK_SIZE = 16       # 16 × 4 B = 64-byte fetch block
     INNER_STRIDE = 2      # instruction distance between consecutive within-block BEQs
@@ -281,7 +274,6 @@ def test_multi_cfi_per_ftq_entry(env):
     target_instructions = rng.randint(2048, 4096)
     record_scenario(
         env,
-        scenario_key,
         base_seed=base_seed,
         seed=seed,
         parameters={
@@ -343,9 +335,8 @@ def test_multi_branch_dense_loop(env):
 
     Randomized: loop_size, beq_stride, target_instructions, resolve delays.
     """
-    scenario_key = "zhaoxinran/multi-branch/dense-loop"
-    base = initialize_branch_entry(env, scenario_key)
-    base_seed, seed, rng = scenario_rng(scenario_key)
+    base = initialize_branch_entry(env)
+    base_seed, seed, rng = scenario_rng()
 
     loop_size = rng.randint(8, 16)
     beq_stride = rng.randint(2, 3)
@@ -366,7 +357,6 @@ def test_multi_branch_dense_loop(env):
 
     record_scenario(
         env,
-        scenario_key,
         base_seed=base_seed,
         seed=seed,
         parameters={
@@ -446,9 +436,8 @@ def test_multi_segment_branch_loop(env):
       - jump count >= N_SEG (each segment's JAL committed at least once)
       - branch count >= 1 if any BEQ/BNE was placed
     """
-    scenario_key = "zhaoxinran/multi-branch/large-loop-multi-segment"
-    base = initialize_branch_entry(env, scenario_key)
-    base_seed, seed, rng = scenario_rng(scenario_key)
+    base = initialize_branch_entry(env)
+    base_seed, seed, rng = scenario_rng()
 
     prog_size = rng.choice([1024, 1280, 1536])
     N_SEG     = rng.randint(3, 6)
@@ -460,7 +449,6 @@ def test_multi_segment_branch_loop(env):
     target_instructions = rng.randint(2048, 4096)
     record_scenario(
         env,
-        scenario_key,
         base_seed=base_seed,
         seed=seed,
         parameters={

@@ -225,8 +225,8 @@ def _run_multi_branch_positions(env):
 
     Randomized: prog_size, stride, branch type at each slot, resolve delays.
     """
-    scenario_key = "zhaoxinran/multi-branch/random-positions"
-    base_seed, seed, rng = scenario_rng(scenario_key)
+    scenario_label = "stimulus"
+    base_seed, seed, rng = scenario_rng(scenario_label)
     prog_size = rng.choice([64, 96, 128])
     stride = rng.randint(2, 5)
     min_d, max_d = randomize_resolve_delays(rng, env)
@@ -247,7 +247,7 @@ def _run_multi_branch_positions(env):
     target_commits = max(n_placed * 3, 10)
     record_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=seed,
         parameters={

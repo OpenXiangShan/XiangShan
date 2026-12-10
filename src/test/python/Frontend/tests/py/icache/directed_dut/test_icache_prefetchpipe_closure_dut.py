@@ -178,8 +178,8 @@ def run_large_loop_multi_segment(env):
       - jump count >= N_SEG (each segment's JAL committed at least once)
       - branch count >= 1 if any BEQ/BNE was placed
     """
-    scenario_key = "zhaoxinran/multi-branch/large-loop-multi-segment"
-    base_seed, seed, rng = scenario_rng(scenario_key)
+    scenario_label = "large-loop-multi-segment"
+    base_seed, seed, rng = scenario_rng(scenario_label)
     prog_size = rng.choice([1024, 1280, 1536])
     N_SEG = rng.randint(3, 6)
     seg_len = prog_size // N_SEG
@@ -215,7 +215,7 @@ def run_large_loop_multi_segment(env):
     target_commits = prog_size // 3 + N_SEG
     record_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=seed,
         parameters={

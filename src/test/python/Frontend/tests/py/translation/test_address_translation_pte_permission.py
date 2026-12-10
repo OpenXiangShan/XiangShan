@@ -151,7 +151,7 @@ def test_address_translation_pte_permission(env, scenario: TranslationScenario, 
     scenario = randomize_translation_fault_entry(
         env,
         scenario,
-        scenario_key=f"zhaoxinran/translation/pte-permission/{scenario.scenario_id}",
+        scenario_label=scenario.scenario_id,
         expected_fault=expected_fault,
     )
     prepared: dict[str, object] = {}

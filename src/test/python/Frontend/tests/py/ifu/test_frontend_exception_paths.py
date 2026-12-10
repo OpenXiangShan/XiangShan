@@ -121,15 +121,15 @@ def test_cacheable_cross64_refill_fault_delivery(
     fault: dict[str, int],
     expected_denied: int,
 ) -> None:
-    scenario_key = f"zhaoxinran/exception/cross64/{fault_line}/{expected_denied}"
-    base_seed, seed, rng = scenario_rng(scenario_key)
+    scenario_label = f"cross64/{fault_line}/{expected_denied}"
+    base_seed, seed, rng = scenario_rng(scenario_label)
     latency = rng.randint(8, 20)
     pc = exception_entry(rng, "cross64").pc
     first_line = pc & ~0x3F
     second_line = first_line + 0x40
     record_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=seed,
         parameters={
@@ -224,15 +224,15 @@ def test_cacheable_cross64_refill_fault_delivery(
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 @pytest.mark.parametrize("frontend_init_config", [FrontendInitConfig(defer=True)], indirect=True)
 def test_cacheable_illegal_rvc_is_followed_by_clean_legal_delivery(env) -> None:
-    scenario_key = "zhaoxinran/exception/illegal-rvc-then-clean"
-    base_seed, seed, rng = scenario_rng(scenario_key)
+    scenario_label = "stimulus"
+    base_seed, seed, rng = scenario_rng(scenario_label)
     latency = rng.randint(8, 20)
     illegal_pc = exception_entry(rng, "illegal_rvc").pc
     base = illegal_pc - 0x3E
     legal_pc = base + 0x40
     record_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=seed,
         parameters={
@@ -322,13 +322,13 @@ def test_cacheable_illegal_rvc_is_followed_by_clean_legal_delivery(env) -> None:
 
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_cacheable_execute_pc_trigger_is_delivered_to_cfvec(env) -> None:
-    scenario_key = "zhaoxinran/exception/execute-pc-trigger"
-    base_seed, seed, rng = scenario_rng(scenario_key)
+    scenario_label = "stimulus"
+    base_seed, seed, rng = scenario_rng(scenario_label)
     latency = rng.randint(8, 20)
     pc = exception_entry(rng, "trigger").pc
     record_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=seed,
         parameters={

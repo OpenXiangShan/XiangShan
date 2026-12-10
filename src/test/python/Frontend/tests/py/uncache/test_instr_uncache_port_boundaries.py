@@ -103,11 +103,11 @@ _INSTR_UNCACHE_SEND_RESP = 3
 
 def _configure_random_path_latencies(
     env,
-    scenario_key: str,
+    scenario_label: str,
     *,
     parameters: dict,
 ) -> None:
-    base_seed, seed, rng = scenario_rng(scenario_key)
+    base_seed, seed, rng = scenario_rng(scenario_label)
     uncache_latency = rng.randint(1, 16)
     icache_latency = rng.randint(1, 16)
     env.uncache_agent.configure(
@@ -122,7 +122,7 @@ def _configure_random_path_latencies(
     )
     record_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=seed,
         parameters={
@@ -235,8 +235,8 @@ def _queue_stream_cfi_redirect(env, *, source_pc: int, target_pc: int) -> None:
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_uncache_wfi_blocks_new_acquire_and_refill_not_safe(env):
     """Repeat WFI at pending responses, unaccepted A requests and commit gates."""
-    scenario_key = "zhaoxinran/uncache/wfi-request-stream"
-    base_seed, seed, rng = scenario_rng(scenario_key)
+    scenario_label = "stimulus"
+    base_seed, seed, rng = scenario_rng(scenario_label)
     modes = []
     while len(modes) < 48:
         group = ["pending_response", "a_backpressure", "commit_gate"]
@@ -256,7 +256,7 @@ def test_uncache_wfi_blocks_new_acquire_and_refill_not_safe(env):
     expected = [(pc + 2 * index, _ADDI_X0_X0_0, True) for index in range(len(rounds) + 1)]
     record_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=seed,
         parameters={
@@ -365,15 +365,15 @@ def test_uncache_wfi_blocks_new_acquire_and_refill_not_safe(env):
 )
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_uncache_flushed_fault_response_does_not_report_exception(env, fault_kwargs, blocked_exception):
-    scenario_key = f"zhaoxinran/uncache/flushed-fault-response/{blocked_exception}"
-    base_seed, seed, rng = scenario_rng(scenario_key)
+    scenario_label = f"response/{blocked_exception}"
+    base_seed, seed, rng = scenario_rng(scenario_label)
     latency = rng.randint(24, 48)
-    pc = prepare_mmio_cnop_stream(env, scenario_rng(f"{scenario_key}/pc")[2])
+    pc = prepare_mmio_cnop_stream(env, scenario_rng(f"{scenario_label}/pc")[2])
     target_pc = pc + rng.randrange(0x40, 0x100, 8)
     env.uncache_agent.configure(latency=latency, mmio_latency=latency)
     record_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=seed,
         parameters={
@@ -407,17 +407,17 @@ def test_uncache_flushed_fault_response_does_not_report_exception(env, fault_kwa
 
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_uncache_consecutive_redirects_drop_older_pending_fetch(env):
-    scenario_key = "zhaoxinran/uncache/consecutive-redirects-drop-older"
-    base_seed, seed, rng = scenario_rng(scenario_key)
+    scenario_label = "stimulus"
+    base_seed, seed, rng = scenario_rng(scenario_label)
     latency = rng.randint(40, 72)
-    pc = prepare_mmio_cnop_stream(env, scenario_rng(f"{scenario_key}/pc")[2])
+    pc = prepare_mmio_cnop_stream(env, scenario_rng(f"{scenario_label}/pc")[2])
     first_target = pc + rng.choice((0x40, 0x60))
     second_target = pc + rng.choice((0x80, 0xA0, 0xC0))
     redirect_gap = rng.randint(2, 6)
     env.uncache_agent.configure(latency=latency, mmio_latency=latency)
     record_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=seed,
         parameters={
@@ -444,8 +444,8 @@ def test_uncache_consecutive_redirects_drop_older_pending_fetch(env):
 @pytest.mark.funcov_bins("BIN-421")
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_uncache_redirect_to_mmio_while_icache_response_pending(env):
-    scenario_key = "zhaoxinran/uncache/redirect-to-mmio-with-icache-pending"
-    base_seed, seed, rng = scenario_rng(scenario_key)
+    scenario_label = "stimulus"
+    base_seed, seed, rng = scenario_rng(scenario_label)
     icache_latency = rng.randint(48, 96)
     uncache_latency = rng.randint(1, 16)
     env.uncache_agent.configure(
@@ -458,10 +458,10 @@ def test_uncache_redirect_to_mmio_while_icache_response_pending(env):
         miss_rate=0.0,
         seed=seed,
     )
-    normal_pc, mmio_pc = prepare_normal_and_mmio_cnop_stream(env, scenario_rng(f"{scenario_key}/pc")[2])
+    normal_pc, mmio_pc = prepare_normal_and_mmio_cnop_stream(env, scenario_rng(f"{scenario_label}/pc")[2])
     record_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=seed,
         parameters={
@@ -490,11 +490,11 @@ def test_uncache_redirect_to_mmio_while_icache_response_pending(env):
 
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_uncache_mmio_and_icache_pending_redirects_do_not_pollute_new_path(env):
-    scenario_key = "zhaoxinran/uncache/mmio-and-icache-pending-redirects"
-    base_seed, seed, rng = scenario_rng(scenario_key)
+    scenario_label = "stimulus"
+    base_seed, seed, rng = scenario_rng(scenario_label)
     uncache_latency = rng.randint(72, 112)
     icache_latency = rng.randint(72, 112)
-    normal_pc, mmio_pc = prepare_normal_and_mmio_cnop_stream(env, scenario_rng(f"{scenario_key}/pc")[2])
+    normal_pc, mmio_pc = prepare_normal_and_mmio_cnop_stream(env, scenario_rng(f"{scenario_label}/pc")[2])
     target_pc = mmio_pc + rng.randrange(0x80, 0x100, 8)
     env.uncache_agent.configure(
         latency=uncache_latency,
@@ -508,7 +508,7 @@ def test_uncache_mmio_and_icache_pending_redirects_do_not_pollute_new_path(env):
     )
     record_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=seed,
         parameters={
@@ -542,25 +542,25 @@ def test_uncache_mmio_and_icache_pending_redirects_do_not_pollute_new_path(env):
 def test_uncache_pbmt_nc_non_mmio_uses_uncache_path(env):
     _configure_random_path_latencies(
         env,
-        "zhaoxinran/uncache/pbmt-nc-non-mmio-path",
+        "pbmt-nc-non-mmio-path",
         parameters={"expected_path": "pbmt_nc_uses_uncache"},
     )
     return _run_uncache_pbmt_nc_non_mmio_uses_uncache_path(
-        env, scenario_rng("zhaoxinran/uncache/pbmt-nc-non-mmio-path/pc")[2],
+        env, scenario_rng("pbmt-nc-non-mmio-path/pc")[2],
     )
 
 
 @pytest.mark.funcov_bins("BIN-422")
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_uncache_pbmt_io_waits_commit_on_cacheable_pma(env):
-    scenario_key = "zhaoxinran/uncache/pbmt-io-waits-commit"
-    base_seed, seed, rng = scenario_rng(scenario_key)
+    scenario_label = "stimulus"
+    base_seed, seed, rng = scenario_rng(scenario_label)
     latency = rng.randint(1, 16)
     expected_block, mapping = prepare_sv39_cfi_stream(env, rng, pbmt=_PBMT_IO)
     env.uncache_agent.configure(latency=latency, mmio_latency=latency)
     record_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=seed,
         parameters={
@@ -601,15 +601,15 @@ def test_uncache_pbmt_io_waits_commit_on_cacheable_pma(env):
 
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_uncache_pbmt_nc_after_ibuffer_backpressure_can_output_multiple_cfvec_lanes(env):
-    scenario_key = "zhaoxinran/uncache/pbmt-nc-multi-cfvec-lanes"
-    base_seed, seed, rng = scenario_rng(scenario_key)
+    scenario_label = "stimulus"
+    base_seed, seed, rng = scenario_rng(scenario_label)
     latency = rng.randint(1, 16)
     blocked_cycles = rng.randint(24, 48)
     expected_block, mapping = prepare_sv39_cfi_stream(env, rng)
     env.uncache_agent.configure(latency=latency, mmio_latency=latency)
     record_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=seed,
         parameters={
@@ -706,8 +706,8 @@ def test_uncache_pbmt_nc_after_ibuffer_backpressure_can_output_multiple_cfvec_la
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_uncache_pbmt_nc_mmio_pma_second_fetch_waits_commit(env, tmp_path):
     """PBMT.NC with MMIO PMA obeys both backend-empty and acceptance gates."""
-    scenario_key = "zhaoxinran/uncache/pbmt-nc-mmio-order-stream"
-    base_seed, seed, rng = scenario_rng(scenario_key)
+    scenario_label = "stimulus"
+    base_seed, seed, rng = scenario_rng(scenario_label)
     modes = []
     while len(modes) < 48:
         group = ["backend_empty", "can_accept"]
@@ -732,7 +732,7 @@ def test_uncache_pbmt_nc_mmio_pma_second_fetch_waits_commit(env, tmp_path):
     expected = [(mapping.vaddr + offset, instruction, is_rvc) for offset, instruction, is_rvc in expected]
     record_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=seed,
         parameters={
@@ -837,8 +837,8 @@ def test_uncache_pbmt_nc_mmio_pma_second_fetch_waits_commit(env, tmp_path):
 
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_uncache_pbmt_nc_real_bin_uses_generated_sv39_vaddr_mapping(env, tmp_path):
-    scenario_key = "zhaoxinran/uncache/pbmt-nc-generated-sv39-mapping"
-    base_seed, seed, rng = scenario_rng(scenario_key)
+    scenario_label = "stimulus"
+    base_seed, seed, rng = scenario_rng(scenario_label)
     latency = rng.randint(1, 16)
     bin_path = tmp_path / "pbmt_nc_real_payload.bin"
     payload = bytearray()
@@ -858,7 +858,7 @@ def test_uncache_pbmt_nc_real_bin_uses_generated_sv39_vaddr_mapping(env, tmp_pat
     env.uncache_agent.configure(latency=latency, mmio_latency=latency)
     record_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=seed,
         parameters={
@@ -897,9 +897,9 @@ def test_uncache_pbmt_nc_real_bin_uses_generated_sv39_vaddr_mapping(env, tmp_pat
 @pytest.mark.funcov_bins("BIN-420")
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_uncache_pbmt_nc_pending_redirect_to_cacheable_non_mmio_has_enough_requests(env):
-    scenario_key = "zhaoxinran/uncache/pending-nc-to-cacheable"
-    base_seed, seed, rng = scenario_rng(scenario_key)
-    entry = sv39_layout_entry(scenario_rng(f"{scenario_key}/pc")[2])
+    scenario_label = "stimulus"
+    base_seed, seed, rng = scenario_rng(scenario_label)
+    entry = sv39_layout_entry(scenario_rng(f"{scenario_label}/pc")[2])
     uncache_latency = rng.randint(20, 36)
     icache_latency = rng.randint(8, 24)
     nc_expected, _cacheable_pcs = prepare_sv39_dual_stream(env, entry)
@@ -913,7 +913,7 @@ def test_uncache_pbmt_nc_pending_redirect_to_cacheable_non_mmio_has_enough_reque
     )
     record_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=seed,
         parameters={
@@ -973,14 +973,14 @@ def test_uncache_pbmt_nc_pending_redirect_to_cacheable_non_mmio_has_enough_reque
 @pytest.mark.funcov_bins("BIN-423")
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_uncache_cacheable_pending_redirect_to_pbmt_nc_has_enough_requests(env):
-    scenario_key = "zhaoxinran/uncache/pending-cacheable-to-nc"
-    base_seed, seed, rng = scenario_rng(scenario_key)
-    entry = sv39_layout_entry(scenario_rng(f"{scenario_key}/pc")[2])
+    scenario_label = "stimulus"
+    base_seed, seed, rng = scenario_rng(scenario_label)
+    entry = sv39_layout_entry(scenario_rng(f"{scenario_label}/pc")[2])
     uncache_latency = rng.randint(8, 24)
     icache_latency = rng.randint(48, 80)
     record_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=seed,
         parameters={
@@ -1082,10 +1082,10 @@ def _configure_translation_attribute(env, *, attr: str, paddr: int) -> int:
 )
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_sv39_same_page_sfence_retranslates_changed_attribute(env, old_attr: str, new_attr: str) -> None:
-    scenario_key = f"zhaoxinran/uncache/sfence-attribute/{old_attr}-to-{new_attr}"
+    scenario_label = f"attribute/{old_attr}-to-{new_attr}"
     _configure_random_path_latencies(
         env,
-        scenario_key,
+        scenario_label,
         parameters={
             "old_attribute": old_attr,
             "new_attribute": new_attr,
@@ -1096,7 +1096,7 @@ def test_sv39_same_page_sfence_retranslates_changed_attribute(env, old_attr: str
     # fetch path, so it does not establish a post-SFENCE translation transition.
     pbmt_by_attr = {"cacheable": _PBMT_PMA, "nc": _PBMT_NC, "mmio": _PBMT_IO}
     old_pbmt = pbmt_by_attr[old_attr]
-    expected_block, mapping = prepare_sv39_cfi_stream(env, scenario_rng(f"{scenario_key}/pc")[2], pbmt=old_pbmt)
+    expected_block, mapping = prepare_sv39_cfi_stream(env, scenario_rng(f"{scenario_label}/pc")[2], pbmt=old_pbmt)
     # Make the second instruction a live redirect source even for the serial
     # PBMT.IO path; waiting for the later CFI can stop at its commit gate.
     env.load_program(_JAL_X0_PLUS_4.to_bytes(4, "little"), mapping.paddr + 2)
@@ -1173,10 +1173,10 @@ def _bin1131_request_pair(stats, *, nc_pa: int, mmio_pa: int):
 )
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_sv39_redirect_transitions_to_changed_attribute(env, old_attr: str, new_attr: str) -> None:
-    entry = sv39_layout_entry(scenario_rng(f"zhaoxinran/uncache/redirect-attribute/{old_attr}-to-{new_attr}/pc")[2])
+    entry = sv39_layout_entry(scenario_rng(f"attribute/{old_attr}-to-{new_attr}/pc")[2])
     _configure_random_path_latencies(
         env,
-        f"zhaoxinran/uncache/redirect-attribute/{old_attr}-to-{new_attr}",
+        f"attribute/{old_attr}-to-{new_attr}",
         parameters={
             "old_attribute": old_attr,
             "new_attribute": new_attr,
@@ -1268,7 +1268,7 @@ def test_sv39_redirect_transitions_to_changed_attribute(env, old_attr: str, new_
 @pytest.mark.funcov_tps("ATP-113")
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_uncache_cacheable_non_mmio_uses_icache_path(env):
-    entry = sv39_layout_entry(scenario_rng("zhaoxinran/uncache/cacheable-non-mmio-uses-icache-path/pc")[2])
+    entry = sv39_layout_entry(scenario_rng("cacheable-non-mmio-uses-icache-path/pc")[2])
     _initialize_sv39_fetch(env, reset_vector=entry.va)
     scenario = TranslationScenario(
         scenario_id="atp-113-sv39-cacheable-dut",
@@ -1322,7 +1322,7 @@ def test_uncache_cacheable_non_mmio_uses_icache_path(env):
 
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_uncache_sv39_revisit_uses_existing_translation_refill(env):
-    entry = sv39_layout_entry(scenario_rng("zhaoxinran/uncache/sv39-revisit-uses-existing-translation-refill/pc")[2])
+    entry = sv39_layout_entry(scenario_rng("sv39-revisit-uses-existing-translation-refill/pc")[2])
     _initialize_sv39_fetch(env, reset_vector=entry.va)
     scenario = TranslationScenario(
         scenario_id="sv39-revisit-translation-refill-dut",
@@ -1380,7 +1380,7 @@ def test_uncache_sv39_sector_lane_reuses_refill_on_adjacent_page(env):
 
 
 def _run_uncache_sv39_sector_lane_reuses_refill_on_adjacent_page(env):
-    entry = sv39_layout_entry(scenario_rng("zhaoxinran/uncache/sv39-sector-lane-reuses-refill-on-adjacent-page/pc")[2])
+    entry = sv39_layout_entry(scenario_rng("sv39-sector-lane-reuses-refill-on-adjacent-page/pc")[2])
     _initialize_sv39_fetch(env, reset_vector=entry.va)
     scenario = TranslationScenario(
         scenario_id="sv39-sector-lane-reuse-dut",
@@ -1448,7 +1448,7 @@ def _run_uncache_sv39_sector_lane_reuses_refill_on_adjacent_page(env):
 
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_uncache_sv39_invalid_sector_lane_rewalks_and_refetches(env):
-    entry = sv39_layout_entry(scenario_rng("zhaoxinran/uncache/sv39-invalid-sector-lane-rewalks-and-refetches/pc")[2])
+    entry = sv39_layout_entry(scenario_rng("sv39-invalid-sector-lane-rewalks-and-refetches/pc")[2])
     _initialize_sv39_fetch(env, reset_vector=entry.va)
     scenario = TranslationScenario(
         scenario_id="sv39-sector-lane-invalid-rewalk-dut",
@@ -1515,7 +1515,7 @@ def test_uncache_sv39_invalid_sector_lane_rewalks_and_refetches(env):
 
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_uncache_sv39_sector_lane_rewalk_response_fault_dut(env):
-    entry = sv39_layout_entry(scenario_rng("zhaoxinran/uncache/sv39-sector-lane-rewalk-response-fault-dut/pc")[2])
+    entry = sv39_layout_entry(scenario_rng("sv39-sector-lane-rewalk-response-fault-dut/pc")[2])
     _initialize_sv39_fetch(env, reset_vector=entry.va)
     scenario = TranslationScenario(
         scenario_id="sv39-sector-lane-rewalk-response-fault-dut",
@@ -1590,7 +1590,7 @@ def test_uncache_sv39_sector_lane_rewalk_response_fault_dut(env):
 
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_uncache_sv39_sector_lane_missing_pte_reports_dut_exception(env):
-    entry = sv39_layout_entry(scenario_rng("zhaoxinran/uncache/sv39-sector-lane-missing-pte-reports-dut-exception/pc")[2])
+    entry = sv39_layout_entry(scenario_rng("sv39-sector-lane-missing-pte-reports-dut-exception/pc")[2])
     _initialize_sv39_fetch(env, reset_vector=entry.va)
     scenario = TranslationScenario(
         scenario_id="sv39-sector-lane-missing-pte-dut",
@@ -1657,7 +1657,7 @@ def test_uncache_sv39_sector_lane_missing_pte_reports_dut_exception(env):
 
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_uncache_translation_sequence_refills_after_sfence(env):
-    entry = sv39_layout_entry(scenario_rng("zhaoxinran/uncache/translation-sequence-refills-after-sfence/pc")[2])
+    entry = sv39_layout_entry(scenario_rng("translation-sequence-refills-after-sfence/pc")[2])
     _initialize_sv39_fetch(env, reset_vector=entry.va)
     scenario = TranslationScenario(
         scenario_id="sv39-sequence-sfence-retranslate-dut",
@@ -1760,7 +1760,7 @@ def test_uncache_translation_sequence_refills_after_sfence(env):
 )
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_uncache_sv39_all_stage_response_fault_priority(env, scenario_id, s1_pf, s1_af, s2_gpf, s2_gaf):
-    entry = sv39_layout_entry(scenario_rng(f"zhaoxinran/uncache/{scenario_id}/pc")[2])
+    entry = sv39_layout_entry(scenario_rng(f"{scenario_id}/pc")[2])
     _initialize_sv39_fetch(env, reset_vector=entry.va)
     scenario = TranslationScenario(
         scenario_id=scenario_id,
@@ -1803,7 +1803,7 @@ def test_uncache_sv39_all_stage_response_fault_priority(env, scenario_id, s1_pf,
 @pytest.mark.funcov_tps("ATP-124")
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_uncache_sv39_execute_denied_reports_instruction_page_fault(env):
-    entry = sv39_layout_entry(scenario_rng("zhaoxinran/uncache/sv39-execute-denied-reports-instruction-page-fault/pc")[2])
+    entry = sv39_layout_entry(scenario_rng("sv39-execute-denied-reports-instruction-page-fault/pc")[2])
     _initialize_sv39_fetch(env, reset_vector=entry.va)
     scenario = TranslationScenario(
         scenario_id="atp-124-sv39-execute-denied-dut",
@@ -1841,7 +1841,7 @@ def test_uncache_sv39_pmp_execute_denied_reports_instruction_access_fault(env):
 
 
 def _run_uncache_sv39_pmp_execute_denied_reports_instruction_access_fault(env):
-    entry = sv39_layout_entry(scenario_rng("zhaoxinran/uncache/sv39-pmp-execute-denied-reports-instruction-access-fault/pc")[2])
+    entry = sv39_layout_entry(scenario_rng("sv39-pmp-execute-denied-reports-instruction-access-fault/pc")[2])
     _initialize_sv39_fetch(env, reset_vector=entry.va)
     scenario = TranslationScenario(
         scenario_id="atp-076-sv39-pmp-execute-denied-dut",
@@ -1896,7 +1896,7 @@ def test_uncache_sv39_cross_page_rvi_uses_second_page_pma_path(env):
 
 
 def _run_uncache_sv39_cross_page_rvi_uses_second_page_pma_path(env):
-    entry = sv39_layout_entry(scenario_rng("zhaoxinran/uncache/sv39-cross-page-rvi-uses-second-page-pma-path/pc")[2])
+    entry = sv39_layout_entry(scenario_rng("sv39-cross-page-rvi-uses-second-page-pma-path/pc")[2])
     cross_page_va = entry.va + _SV39_PAGE_SIZE - 2
     cross_page_pa = entry.pa + _SV39_PAGE_SIZE - 2
     next_page_pa = entry.pa + _SV39_PAGE_SIZE
@@ -1980,9 +1980,9 @@ def _run_uncache_sv39_cross_page_rvi_uses_second_page_pma_path(env):
 @pytest.mark.funcov_tps("ATP-035")
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_uncache_csr_changed_before_ptw_response_discards_stale_translation(env):
-    scenario_key = "zhaoxinran/uncache/csr-change-discards-stale-translation"
-    base_seed, seed, _ = scenario_rng(scenario_key)
-    entry = sv39_layout_entry(scenario_rng(f"{scenario_key}/pc")[2])
+    scenario_label = "stimulus"
+    base_seed, seed, _ = scenario_rng(scenario_label)
+    entry = sv39_layout_entry(scenario_rng(f"{scenario_label}/pc")[2])
     old_va = entry.va + 0xF00
     old_pa = entry.pa + 0xF00
     reentry_va = entry.va + _SV39_PAGE_SIZE
@@ -2040,7 +2040,7 @@ def test_uncache_csr_changed_before_ptw_response_discards_stale_translation(env)
     )
     record_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=seed,
         parameters={
@@ -2224,14 +2224,14 @@ def test_uncache_csr_changed_before_ptw_response_discards_stale_translation(env)
 @pytest.mark.funcov_bins("BIN-1106")
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_uncache_non_crossing_rvi_offsets_do_not_resend(env):
-    scenario_key = "zhaoxinran/uncache/resend/non-crossing-rvi-offsets"
-    base_seed, seed, rng = scenario_rng(scenario_key)
+    scenario_label = "stimulus"
+    base_seed, seed, rng = scenario_rng(scenario_label)
     latency = rng.randint(1, 16)
-    pcs = prepare_non_crossing_rvi_offsets(env, scenario_rng(f"{scenario_key}/pc")[2])
+    pcs = prepare_non_crossing_rvi_offsets(env, scenario_rng(f"{scenario_label}/pc")[2])
     env.uncache_agent.configure(latency=latency, mmio_latency=latency)
     record_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=seed,
         parameters={
@@ -2307,10 +2307,10 @@ def test_uncache_non_crossing_rvi_offsets_do_not_resend(env):
 
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_uncache_resend_first_beat_denied_allows_resend(env):
-    scenario_key = "zhaoxinran/uncache/resend/first-beat-denied"
-    base_seed, seed, rng = scenario_rng(scenario_key)
+    scenario_label = "stimulus"
+    base_seed, seed, rng = scenario_rng(scenario_label)
     latency = rng.randint(1, 16)
-    pc, first_beat = prepare_mmio_cross_beat_stream(env, scenario_rng(f"{scenario_key}/pc")[2])
+    pc, first_beat = prepare_mmio_cross_beat_stream(env, scenario_rng(f"{scenario_label}/pc")[2])
     env.uncache_agent.configure(latency=latency, mmio_latency=latency)
     env.uncache_agent.inject_response_fault_at(
         first_beat,
@@ -2318,7 +2318,7 @@ def test_uncache_resend_first_beat_denied_allows_resend(env):
     )
     record_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=seed,
         parameters={
@@ -2348,15 +2348,15 @@ def test_uncache_resend_first_beat_denied_allows_resend(env):
 )
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_uncache_page_tail_rvi_need_resend_rechecks_next_page(env):
-    scenario_key = "zhaoxinran/uncache/page-tail/rvi-resend-recheck"
-    base_seed, seed, rng = scenario_rng(scenario_key)
+    scenario_label = "stimulus"
+    base_seed, seed, rng = scenario_rng(scenario_label)
     second_latency = rng.randint(12, 24)
-    pc = prepare_mmio_page_tail_stream(env, scenario_rng(f"{scenario_key}/pc")[2])
+    pc = prepare_mmio_page_tail_stream(env, scenario_rng(f"{scenario_label}/pc")[2])
     redirect_target = pc & ~(_SV39_PAGE_SIZE - 1)
     redirect_target = redirect_target + rng.choice((0x40, 0x60, 0x80, 0xA0))
     record_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=seed,
         parameters={
@@ -2377,17 +2377,17 @@ def test_uncache_page_tail_rvi_need_resend_rechecks_next_page(env):
 @pytest.mark.funcov_bins("BIN-1122")
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_uncache_cross_page_half_is_flushed_while_second_page_response_pending(env):
-    scenario_key = "zhaoxinran/uncache/page-tail/pending-half-flushed"
-    base_seed, seed, rng = scenario_rng(scenario_key)
+    scenario_label = "stimulus"
+    base_seed, seed, rng = scenario_rng(scenario_label)
     first_latency = rng.randint(1, 3)
     second_latency = rng.randint(48, 80)
-    pc = prepare_mmio_page_tail_stream(env, scenario_rng(f"{scenario_key}/pc")[2])
+    pc = prepare_mmio_page_tail_stream(env, scenario_rng(f"{scenario_label}/pc")[2])
     redirect_target = pc & ~(_SV39_PAGE_SIZE - 1)
     redirect_target = redirect_target + rng.choice((0x40, 0x60, 0x80, 0xA0))
     env.uncache_agent.configure(latency=first_latency, mmio_latency=second_latency)
     record_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=seed,
         parameters={
@@ -2474,14 +2474,14 @@ def test_uncache_cross_page_half_is_flushed_while_second_page_response_pending(e
 @pytest.mark.funcov_bins("BIN-416", "BIN-1107", "BIN-1117")
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_uncache_page_tail_rvc_does_not_fetch_next_page_before_delivery(env):
-    scenario_key = "zhaoxinran/uncache/page-tail/rvc-no-next-page"
-    base_seed, seed, rng = scenario_rng(scenario_key)
+    scenario_label = "stimulus"
+    base_seed, seed, rng = scenario_rng(scenario_label)
     latency = rng.randint(12, 24)
-    pc = prepare_mmio_page_tail_stream(env, scenario_rng(f"{scenario_key}/pc")[2], is_rvc=True)
+    pc = prepare_mmio_page_tail_stream(env, scenario_rng(f"{scenario_label}/pc")[2], is_rvc=True)
     env.uncache_agent.configure(latency=2, mmio_latency=latency)
     record_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=seed,
         parameters={

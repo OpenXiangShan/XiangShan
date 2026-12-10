@@ -185,14 +185,14 @@ def test_mmio_non_crossing_rvi_stream_links_random_pages() -> None:
 def test_mmio_flow_stream_preserves_single_beat_requests_and_seed(monkeypatch) -> None:
     signatures = set()
     for initial_gate in ("ibuffer", "backend", "accept_fall"):
-        scenario_key = f"zhaoxinran/mmio/flow/commit-gate-stream/{initial_gate}"
+        scenario_label = f"gate/{initial_gate}"
         for seed in range(16):
             monkeypatch.setenv("TB_SEED", str(seed))
 
             def generate():
                 memory = MemoryModel()
                 env = SimpleNamespace(memory=memory, load_program=memory.load_bin)
-                expected, rounds = _prepare_random_flow_stream(env, scenario_key, initial_gate=initial_gate)
+                expected, rounds = _prepare_random_flow_stream(env, scenario_label, initial_gate=initial_gate)
                 return env, expected, rounds
 
             env, expected, rounds = generate()
@@ -489,7 +489,7 @@ def test_generated_translation_layout_keeps_scenario_constraints(monkeypatch) ->
         pcs = set()
         for seed in range(1, 9):
             monkeypatch.setenv("TB_SEED", str(seed))
-            kwargs = {"scenario_key": f"test/generated/{ordinal}/pc", "stride": stride}
+            kwargs = {"scenario_label": f"generated/{ordinal}/pc", "stride": stride}
             scenario = randomize_translation_layout(SimpleNamespace(), original, **kwargs)
             assert scenario == randomize_translation_layout(SimpleNamespace(), original, **kwargs)
             delta = scenario.va - original.va
@@ -675,20 +675,20 @@ def test_exception_entry_preserves_instruction_boundary(kind: str, offset: int) 
 def test_translation_fault_entry_keeps_fault_and_mapping(original, expected_fault, monkeypatch) -> None:
     entries = set()
     group = "pte-permission" if original.scenario_id.startswith("translation-pte-") else "fault"
-    scenario_key = f"zhaoxinran/translation/{group}/{original.scenario_id}"
+    scenario_label = f"{group}/{original.scenario_id}"
     for seed in range(1, 5):
         monkeypatch.setenv("TB_SEED", str(seed))
         env = SimpleNamespace()
         scenario = randomize_translation_fault_entry(
             env,
             original,
-            scenario_key=scenario_key,
+            scenario_label=scenario_label,
             expected_fault=expected_fault,
         )
         assert scenario == randomize_translation_fault_entry(
             SimpleNamespace(),
             original,
-            scenario_key=scenario_key,
+            scenario_label=scenario_label,
             expected_fault=expected_fault,
         )
         assert scenario.payload == FAULT_NOP_PAYLOAD
@@ -834,8 +834,8 @@ def test_normal_entry_preserves_page_offset_permissions_and_lanes(monkeypatch, o
 def test_normal_pc_placement_does_not_consume_ptw_timing_rng(monkeypatch) -> None:
     original, expected_paths = _NORMAL_CASES[-1].values
     monkeypatch.setenv("TB_SEED", "1")
-    scenario_key = f"zhaoxinran/translation/normal/{original.scenario_id}"
-    _, _, rng = scenario_rng(scenario_key)
+    scenario_label = original.scenario_id
+    _, _, rng = scenario_rng(scenario_label)
     expected = (rng.randint(1, 5), rng.randint(1, 2), rng.randint(1, 4))
     scenario = _randomize_normal_ptw_timing(SimpleNamespace(), original, expected_paths)
     assert (scenario.ptw_response_latency, scenario.ptw_req_ready_high_cycles,

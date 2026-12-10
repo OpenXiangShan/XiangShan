@@ -353,7 +353,7 @@ def test_unmatched_sfence_during_ptw_wait_preserves_translation(env) -> None:
 
     pending = env.ptw_agent.pending[0]
     source = pending.snapshot
-    key = "zhaoxinran/translation/unmatched-sfence/context"
+    key = "stimulus"
     base_seed, seed, rng = scenario_rng(key)
     ident = (scenario.satp_asid + rng.randint(1, 0xFFFF)) & 0xFFFF
     assert ident != scenario.satp_asid

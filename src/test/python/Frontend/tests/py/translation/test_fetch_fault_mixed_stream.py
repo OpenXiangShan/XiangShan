@@ -59,7 +59,7 @@ def _make_plan(rng):
 @pytest.mark.skipif(os.getenv("TB_ENABLE_DUT_TESTS") != "1", reason="requires real Frontend DUT")
 @pytest.mark.parametrize("frontend_init_config", [FrontendInitConfig(defer=True)], indirect=True)
 def test_fetch_fault_mixed_stream(env):
-    key = "zhaoxinran/translation/fetch-fault-mixed-stream"
+    key = "stimulus"
     base_seed, seed, rng = scenario_rng(key)
     plan = _make_plan(rng)
     rounds = plan["rounds"]

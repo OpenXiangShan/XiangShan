@@ -33,10 +33,10 @@ _RUN_DUT = os.getenv("TB_ENABLE_DUT_TESTS") == "1"
 _BASE = 0x8000_0000
 
 
-def _cacheable_entry(scenario_key: str, *, slot_size: int = 0x1000) -> int:
+def _cacheable_entry(scenario_label: str, *, slot_size: int = 0x1000) -> int:
     region = (_BASE, _BASE + 0x10_0000)
     return random_pc(
-        scenario_rng(f"{scenario_key}/pc")[2],
+        scenario_rng(f"{scenario_label}/pc")[2],
         va_range=region, pa_range=region, slot_size=slot_size, offsets=(0,), same_address=True,
     ).pc
 
@@ -337,7 +337,7 @@ def test_rfr_s01_fault_redirect_main_fetch_recovery(
     env, fault_kind: str, fault_bit: int, redirect_faults: dict[str, int]
 ) -> None:
     """Deliver a backend fetch fault and observe three recovery fetches."""
-    entry = context_switch.backend_fault_entry(env, f"zhaoxinran/rfr/s01/{fault_kind}/pc")
+    entry = context_switch.backend_fault_entry(env, f"s01/{fault_kind}/pc")
     main_fetch_samples = _register_main_fetch_observer(env)
     faults._run_backend_fault_redirect_recovery(
         env,
@@ -356,14 +356,14 @@ def test_rfr_s01_fault_redirect_main_fetch_recovery(
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_rfr_s02_memory_violation_redirect_cancels_mmio(env) -> None:
     """Use the structured memory-violation class on a live MMIO source."""
-    scenario_key = "zhaoxinran/rfr/s02-memory-violation-mmio"
-    base_seed, seed, rng = scenario_rng(scenario_key)
+    scenario_label = "stimulus"
+    base_seed, seed, rng = scenario_rng(scenario_label)
     latency = rng.randint(1, 16)
-    pc = mmio.prepare_mmio_cnop_stream(env, scenario_rng(f"{scenario_key}/pc")[2])
+    pc = mmio.prepare_mmio_cnop_stream(env, scenario_rng(f"{scenario_label}/pc")[2])
     target_pc = pc + rng.choice((0x40, 0x60, 0x80, 0xA0))
     record_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=seed,
         parameters={
@@ -407,9 +407,9 @@ def test_rfr_s03_source_bound_ahead_match_and_boundaries(
 
 def _run_rfr_s03_case(env, *, is_rvc: bool, ftq_offset: int, level: int) -> None:
     """Hit one missing range/offset cross with a matching live cfVec source."""
-    scenario_key = f"zhaoxinran/rfr/s03/{int(is_rvc)}/{ftq_offset}/{level}"
-    base_seed, seed, rng = scenario_rng(scenario_key)
-    base = _cacheable_entry(scenario_key)
+    scenario_label = f"source/{int(is_rvc)}/{ftq_offset}/{level}"
+    base_seed, seed, rng = scenario_rng(scenario_label)
+    base = _cacheable_entry(scenario_label)
     latency = rng.randint(1, 12)
     env.icache_agent.configure(
         hit_latency=latency,
@@ -419,7 +419,7 @@ def _run_rfr_s03_case(env, *, is_rvc: bool, ftq_offset: int, level: int) -> None
     )
     record_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=seed,
         parameters={
@@ -479,14 +479,14 @@ def test_rfr_s04_uncache_response_redirect_recovery(env, path: str) -> None:
 
 def _run_rfr_s04_case(env, path: str) -> None:
     """Cover delayed-old and natural cross-page/sequential uncache redirects."""
-    scenario_key = f"zhaoxinran/rfr/s04/{path}"
-    base_seed, seed, rng = scenario_rng(scenario_key)
-    pc_rng = scenario_rng(f"{scenario_key}/pc")[2]
+    scenario_label = f"response/{path}"
+    base_seed, seed, rng = scenario_rng(scenario_label)
+    pc_rng = scenario_rng(f"{scenario_label}/pc")[2]
     uncache_latency = rng.randint(80, 112) if path == "late-old-response" else rng.randint(8, 24)
     icache_latency = rng.randint(1, 8)
     record_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=seed,
         parameters={
@@ -546,13 +546,13 @@ def _run_rfr_s04_case(env, path: str) -> None:
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_rfr_s06_fencei_with_cache_state_restarts_fetch(env) -> None:
     """Fence an outstanding cache miss and verify a fresh recovery fetch."""
-    scenario_key = "zhaoxinran/rfr/s06/fencei"
-    base_seed, seed, rng = scenario_rng(scenario_key)
-    base = _cacheable_entry(scenario_key, slot_size=0x8000)
+    scenario_label = "stimulus"
+    base_seed, seed, rng = scenario_rng(scenario_label)
+    base = _cacheable_entry(scenario_label, slot_size=0x8000)
     target = base + rng.randrange(0x100, 0x800, 64)
     latency = rng.randint(80, 112)
     record_scenario(
-        env, scenario_key, base_seed=base_seed, seed=seed,
+        env, scenario_label, base_seed=base_seed, seed=seed,
         parameters={"pc": base, "target": target, "miss_latency": latency},
     )
     env.load_program((0x0000_0013).to_bytes(4, "little") * 8192, base)
@@ -614,9 +614,9 @@ def test_rfr_s07_predchecker_not_cfi_and_invalid_taken(env, stream: str) -> None
 
 def _run_rfr_s07_case(env, stream: str) -> None:
     """Run each natural PredChecker redirect stream in an isolated DUT run."""
-    scenario_key = f"zhaoxinran/rfr/s07/{stream}"
-    base_seed, seed, rng = scenario_rng(scenario_key)
-    base = _cacheable_entry(scenario_key)
+    scenario_label = f"prediction/{stream}"
+    base_seed, seed, rng = scenario_rng(scenario_label)
+    base = _cacheable_entry(scenario_label)
     latency = rng.randint(1, 12)
     env.icache_agent.configure(
         hit_latency=latency,
@@ -626,7 +626,7 @@ def _run_rfr_s07_case(env, stream: str) -> None:
     )
     record_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=seed,
         parameters={

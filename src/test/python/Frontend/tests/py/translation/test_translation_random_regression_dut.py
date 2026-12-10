@@ -102,11 +102,11 @@ def test_translation_constrained_random_stream_dut(env) -> None:
         kind = TranslationScenarioRandomizer.kind_for_ordinal(ordinal)
         scenario = randomize_translation_layout(
             env, generated.scenario,
-            scenario_key=f"zhaoxinran/translation/random/{generated.scenario.scenario_id}/pc",
+            scenario_label=f"{generated.scenario.scenario_id}/pc",
             stride=0x20_0000 if kind == "superpage" else 0x8000,
         )
         _, delivery_seed, rng = scenario_rng(
-            "zhaoxinran/translation/delivery", base_seed=seed, ordinal=ordinal,
+            "delivery", base_seed=seed, ordinal=ordinal,
         )
         delivery, expected, holds = make_translation_delivery_scenario(scenario, rng)
         plans.extend(((ordinal, kind, scenario, None, [], None),
@@ -186,7 +186,7 @@ def test_translation_constrained_random_stream_dut(env) -> None:
                 }
             )
             record_scenario(
-                env, f"zhaoxinran/translation/{kind}", base_seed=seed, seed=seed,
+                env, f"{kind}", base_seed=seed, seed=seed,
                 ordinal=ordinal, parameters=scenario_parameters,
             )
 

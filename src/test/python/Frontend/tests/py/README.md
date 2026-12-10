@@ -52,8 +52,10 @@ src/test/python/Frontend/scripts/run_random_regression_suite.sh smoke
 src/test/python/Frontend/scripts/run_random_regression_suite.sh nightly
 ```
 
-- `TB_SEED` 控制使用 `scenario_rng()` 的场景，seed 由 base seed、scenario key
-  和 ordinal 稳定派生。
+- `TB_SEED` 控制使用 `scenario_rng()` 的场景。pytest 自动提供相对 Frontend
+  根目录的测试文件、函数和参数组合身份；seed 由该身份、局部场景标签、base seed
+  和 ordinal 稳定派生。用例不再手写完整 key，普通激励直接使用 `scenario_rng()`，
+  独立随机流仅传 `pc`、`timing`、`recovery` 等标签。
 - `TB_RANDOM_NIGHTLY_SEEDS` 指定 nightly 的 seed 列表，选择和默认值见 runner
   的 `--help`。
 - translation stream 使用独立的 `TB_TRANSLATION_RANDOM_SEED`，以及
@@ -63,13 +65,16 @@ src/test/python/Frontend/scripts/run_random_regression_suite.sh nightly
   实际比较 2048～3072 条随机 RVC/RVI 的 PC、编码、长度、顺序和异常位，
   同时施加分段背压与随机 PTW 时序。阶段间复位，不作为无复位恢复流；
   `.translation-stream.json` 保存已完成阶段及实际比较数量。
-- `env/support/random_regression.py` 的 `record_scenario()` 记录派生 seed、
-  ordinal、参数哈希和用例提供的参数。fixture 将这些记录纳入运行 metadata。
+- `env/support/random_regression.py` 的 `record_scenario()` 自动组成完整 key，
+  记录测试身份、局部标签、派生 seed、ordinal、参数哈希和用例提供的参数。
+  生成与记录必须使用相同标签和 ordinal；fixture 将这些记录纳入运行 metadata。
 - 有波形产物路径的用例会在每次记录计划时同步写入 `.scenarios.jsonl`，
   fixture 结束时独立写入 `.run.json`。这两个文件不依赖功能覆盖率或 INFO 日志，
   前者保留驱动前的随机计划，后者记录用例结果、初始化和检查摘要。
-- 目录迁移保留原有 `zhaoxinran/...` scenario key；它们用于派生随机 seed，
-  不代表文件路径，保持原值以兼容已有 seed 的重放。
+- 场景标识按功能和行为组织，不包含个人目录前缀。
+  测试改名、参数 ID 或标签变更会改变同一基础 seed 的激励，历史记录需使用对应版本重放。
+  离线调用须通过 `env.support.random_regression.scenario_test_context()` 显式绑定测试身份，
+  不从调用栈或缺省全局身份推断。
 
 随机化时保留会改变异常类型、fault PC、请求顺序、跨 beat/跨页性质或恢复行为
 的各个语义场景。场景内的地址、载荷和延迟可由 seed 派生，修改前后逐项核对

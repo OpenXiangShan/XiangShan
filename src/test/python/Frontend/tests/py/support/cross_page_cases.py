@@ -27,7 +27,7 @@ def _case_addresses(
     env, scenario_id: str, virtual_base: int, offsets: tuple[int, ...] = _START_OFFSETS,
     boundaries: tuple[PcBoundary, ...] = (),
 ) -> RandomPc:
-    key = f"zhaoxinran/translation/{scenario_id}"
+    key = scenario_id
     base_seed, seed, rng = scenario_rng(key)
     placement = random_pc(
         rng, va_range=(virtual_base, virtual_base + 64 * 0x2000),

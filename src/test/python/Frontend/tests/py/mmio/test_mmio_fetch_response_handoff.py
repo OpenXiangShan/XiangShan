@@ -27,14 +27,14 @@ _RUN_DUT = os.getenv("TB_ENABLE_DUT_TESTS") == "1"
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_mmio_backend_redirect_wins_over_uncache_response(env):
     """Vary redirect timing around D and verify mixed-instruction recovery."""
-    scenario_key = "zhaoxinran/mmio/handoff/pending-response-redirect-stream"
-    base_seed, seed, rng = scenario_rng(scenario_key)
+    scenario_label = "stimulus"
+    base_seed, seed, rng = scenario_rng(scenario_label)
     rounds = prepare_mmio_redirect_stream(
         env, rng, modes=("refill_req", "before_d", "with_d", "send_resp", "with_finish"),
     )
     record_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=seed,
         parameters={"rounds": rounds, "expected_path": "pending_responses_discarded_on_redirect"},
@@ -146,7 +146,7 @@ def test_mmio_backend_redirect_wins_over_uncache_response(env):
 @pytest.mark.parametrize("frontend_init_config", [FrontendInitConfig(defer=True)], indirect=True)
 def test_mmio_request_selection_overlaps_natural_predchecker_writeback_redirect(env):
     """An older JAL redirect cancels a younger MMIO request before TL-A."""
-    _, _, rng = scenario_rng("zhaoxinran/mmio/natural-predchecker-redirect/pc")
+    _, _, rng = scenario_rng("natural-predchecker-redirect/pc")
     region = (uncache._NORMAL_BASE, uncache._NORMAL_BASE + 0x10_0000)
     source_page = random_pc(
         rng, va_range=region, pa_range=region, slot_size=0x4000,

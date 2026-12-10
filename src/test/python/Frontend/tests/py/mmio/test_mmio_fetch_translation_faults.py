@@ -31,8 +31,8 @@ def _randomize_mmio_fault_timing(
     scenario: TranslationScenario,
     expected_fault: str,
 ) -> TranslationScenario:
-    scenario_key = f"zhaoxinran/mmio/translation-fault/{scenario.scenario_id}"
-    base_seed, seed, rng = scenario_rng(scenario_key)
+    scenario_label = scenario.scenario_id
+    base_seed, seed, rng = scenario_rng(scenario_label)
     ptw_latency = rng.randint(1, 8)
     uncache_latency = configure_random_mmio_latency(env, rng)
     randomized = replace(
@@ -42,7 +42,7 @@ def _randomize_mmio_fault_timing(
     )
     record_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=seed,
         parameters={
@@ -163,7 +163,7 @@ def _run_mmio_cross_page_second_page_translation_fault(
     expected_fault: str,
 ):
     cross_page_va, cross_page_pa, payload = prepare_sv39_mmio_page_tail(
-        env, scenario_rng(f"zhaoxinran/mmio/pc/cross-page-second/{s2xlate}/{response_field}")[2],
+        env, scenario_rng(f"pc/cross-page-second/{s2xlate}/{response_field}")[2],
     )
     uncache._initialize_sv39_fetch(env, reset_vector=cross_page_va)
     gpaddr_writes = translation_faults._capture_gpaddr_writes(env)
@@ -179,7 +179,7 @@ def _run_mmio_cross_page_second_page_translation_fault(
     )
     scenario, a_stall_cycles = translation_faults.randomize_uncache_cross_page_fault_timing(
         env, scenario,
-        scenario_key=f"zhaoxinran/mmio/translation-fault/{scenario.scenario_id}",
+        scenario_label=scenario.scenario_id,
         expected_fault=expected_fault,
     )
     state = TranslationScenarioBuilder(env).build(scenario)
@@ -258,7 +258,7 @@ def _run_mmio_cross_page_second_page_translation_fault(
 def test_mmio_page_tail_first_page_pmp_execute_fault_reports_iaf(env):
     """A first-page MMIO PMP execute denial must be IAF, never illegal."""
     cross_page_va, cross_page_pa, payload = prepare_sv39_mmio_page_tail(
-        env, scenario_rng("zhaoxinran/mmio/pc/page-tail-first-pmp")[2],
+        env, scenario_rng("pc/page-tail-first-pmp")[2],
     )
     first_page_pa = cross_page_pa & ~(uncache._SV39_PAGE_SIZE - 1)
     scenario = TranslationScenario(
@@ -366,7 +366,7 @@ def test_mmio_page_tail_first_page_pmp_execute_fault_reports_iaf(env):
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_mmio_cross_page_second_page_pmp_execute_fault_keeps_original_pc(env):
     cross_page_va, cross_page_pa, payload = prepare_sv39_mmio_page_tail(
-        env, scenario_rng("zhaoxinran/mmio/pc/cross-page-second-pmp")[2],
+        env, scenario_rng("pc/cross-page-second-pmp")[2],
     )
     first_page_pa = cross_page_pa & ~(uncache._SV39_PAGE_SIZE - 1)
     next_page_pa = first_page_pa + uncache._SV39_PAGE_SIZE

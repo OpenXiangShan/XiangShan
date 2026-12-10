@@ -382,7 +382,7 @@ def _run_fetch_permission_phase(
     scenario = _randomize_ptw_response_timing(
         env,
         scenario,
-        scenario_key=f"zhaoxinran/translation/permission/{scenario.scenario_id}",
+        scenario_label=scenario.scenario_id,
         parameters={
             "page_count": scenario.page_count,
             "priv_imode": scenario.priv_imode,

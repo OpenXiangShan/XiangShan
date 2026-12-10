@@ -67,11 +67,11 @@ def _all_stage_scenario(scenario_id: str) -> TranslationScenario:
 
 
 def _sfence_stage_scenario(env, scenario_id: str, *, s2xlate: int) -> TranslationScenario:
-    scenario_key = f"zhaoxinran/translation/sfence/{scenario_id}"
-    entry, base_seed, seed = _context_entry(scenario_key)
+    scenario_label = scenario_id
+    entry, base_seed, seed = _context_entry(scenario_label)
     gpa = _OLD_GPA + entry.va - _OLD_VA
     record_scenario(
-        env, scenario_key, base_seed=base_seed, seed=seed,
+        env, scenario_label, base_seed=base_seed, seed=seed,
         parameters={"va": entry.va, "pa": entry.pa, "gpa": gpa if s2xlate in (2, 3) else None,
                     "s2xlate": s2xlate},
     )
@@ -130,9 +130,9 @@ def randomize_ptw_timing(
 
 
 def randomize_translation_layout(
-    env, scenario: TranslationScenario, *, scenario_key: str, stride: int = 0x4000,
+    env, scenario: TranslationScenario, *, scenario_label: str, stride: int = 0x4000,
 ) -> TranslationScenario:
-    base_seed, seed, rng = scenario_rng(scenario_key)
+    base_seed, seed, rng = scenario_rng(scenario_label)
     span = max(0x20_0000, stride * 32)
     entry = random_pc(
         rng,
@@ -150,7 +150,7 @@ def randomize_translation_layout(
         permission_probes=tuple(replace(probe, va=probe.va + va_delta) for probe in scenario.permission_probes),
     )
     record_scenario(
-        env, scenario_key, base_seed=base_seed, seed=seed,
+        env, scenario_label, base_seed=base_seed, seed=seed,
         parameters={"va": relocated.va, "pa": relocated.pa, "gpa": relocated.gpa},
     )
     return relocated
@@ -209,27 +209,27 @@ def make_translation_delivery_scenario(scenario: TranslationScenario, rng: rando
 
 def randomize_gstage_entry(env, scenario: TranslationScenario, *, stride: int = 0x4000) -> TranslationScenario:
     return randomize_translation_layout(
-        env, scenario, scenario_key=f"zhaoxinran/translation/gstage/{scenario.scenario_id}/pc", stride=stride,
+        env, scenario, scenario_label=f"{scenario.scenario_id}/pc", stride=stride,
     )
 
 
-def backend_fault_entry(env, scenario_key: str):
-    base_seed, seed, rng = scenario_rng(scenario_key)
+def backend_fault_entry(env, scenario_label: str):
+    base_seed, seed, rng = scenario_rng(scenario_label)
     entry = random_pc(
         rng,
         mappings=(PcMapping(_BACKEND_FAULT_VA & ~0xFFF, _BACKEND_FAULT_PA & ~0xFFF, 0x10_0000),),
         entry_offsets=tuple(range(0xF00, 0x10_0000, 0x4000)),
     )
     record_scenario(
-        env, scenario_key, base_seed=base_seed, seed=seed,
+        env, scenario_label, base_seed=base_seed, seed=seed,
         parameters={"reset_pc": entry.va + 0x100, "va": entry.va, "pa": entry.pa},
     )
     return entry
 
 
 def randomize_permission_entry(env, scenario: TranslationScenario) -> TranslationScenario:
-    scenario_key = f"zhaoxinran/translation/permission/{scenario.scenario_id}/pc"
-    base_seed, seed, rng = scenario_rng(scenario_key)
+    scenario_label = f"{scenario.scenario_id}/pc"
+    base_seed, seed, rng = scenario_rng(scenario_label)
     entry = random_pc(
         rng,
         mappings=(PcMapping(scenario.va & ~0x1F_FFFF, scenario.pa & ~0x1F_FFFF, 0x20_0000),),
@@ -238,7 +238,7 @@ def randomize_permission_entry(env, scenario: TranslationScenario) -> Translatio
     )
     relocated = relocate_translation_entry(scenario, entry, relocate_gpa=False)
     record_scenario(
-        env, scenario_key, base_seed=base_seed, seed=seed,
+        env, scenario_label, base_seed=base_seed, seed=seed,
         parameters={"va": relocated.va, "pa": relocated.pa},
     )
     return relocated

@@ -72,7 +72,7 @@ def run_gstage_provenance(
     scenario = _randomize_ptw_response_timing(
         env,
         scenario,
-        scenario_key=f"zhaoxinran/translation/gstage/{scenario.scenario_id}",
+        scenario_label=scenario.scenario_id,
         parameters={
             "gpa": scenario.gpa,
             "expected_path": "fault",

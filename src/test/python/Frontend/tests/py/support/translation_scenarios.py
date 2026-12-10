@@ -97,11 +97,11 @@ def randomize_translation_fault_entry(
     env,
     scenario: TranslationScenario,
     *,
-    scenario_key: str,
+    scenario_label: str,
     expected_fault: str,
 ) -> TranslationScenario:
     """Relocate a two-page fault stream while preserving superpage mappings."""
-    _, _, rng = scenario_rng(scenario_key)
+    _, _, rng = scenario_rng(scenario_label)
     entry = random_pc(
         rng,
         mappings=(PcMapping(_FAULT_VA_BASE, _FAULT_PA_BASE, _SUPERPAGE_SIZE),),
@@ -115,7 +115,7 @@ def randomize_translation_fault_entry(
     return _randomize_ptw_response_timing(
         env,
         relocated,
-        scenario_key=scenario_key,
+        scenario_label=scenario_label,
         parameters={
             "page_count": relocated.page_count,
             "gpa": relocated.gpa,
@@ -130,13 +130,13 @@ def _randomize_ptw_response_timing(
     env,
     scenario: TranslationScenario,
     *,
-    scenario_key: str,
+    scenario_label: str,
     latency_min: int = 1,
     latency_max: int = 8,
     parameters: Mapping[str, object] | None = None,
 ) -> TranslationScenario:
     """Randomize the PTW response latency shared by translation scenarios."""
-    base_seed, seed, rng = scenario_rng(str(scenario_key))
+    base_seed, seed, rng = scenario_rng(str(scenario_label))
     randomized = randomize_ptw_response(
         scenario, rng, seed=seed, latency_range=(int(latency_min), int(latency_max)),
     )
@@ -150,7 +150,7 @@ def _randomize_ptw_response_timing(
         recorded_parameters.update(dict(parameters))
     record_scenario(
         env,
-        str(scenario_key),
+        str(scenario_label),
         base_seed=base_seed,
         seed=seed,
         parameters=recorded_parameters,
@@ -168,7 +168,7 @@ def _randomize_translation_timing(
     return _randomize_ptw_response_timing(
         env,
         scenario,
-        scenario_key=f"zhaoxinran/uncache/translation/{scenario.scenario_id}",
+        scenario_label=scenario.scenario_id,
         latency_min=latency_min,
         latency_max=latency_max,
         parameters={

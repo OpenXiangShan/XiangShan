@@ -40,9 +40,9 @@ def _payload_sha256(payload: bytes) -> str:
 @pytest.mark.parametrize("frontend_init_config", [FrontendInitConfig(defer=True)], indirect=True)
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_mmio_rvi_non_tail_8b_offsets_deliver_instruction(env):
-    scenario_key = "zhaoxinran/mmio/rvi-non-tail"
-    base_seed, seed, rng = scenario_rng(scenario_key)
-    _, layout_seed, layout_rng = scenario_rng(f"{scenario_key}/pc", base_seed=base_seed)
+    scenario_label = "stimulus"
+    base_seed, seed, rng = scenario_rng(scenario_label)
+    _, layout_seed, layout_rng = scenario_rng(f"{scenario_label}/pc", base_seed=base_seed)
     images, trace = mmio_non_crossing_rvi_stream(layout_rng)
     target_pcs = [entry.pc for entry in trace if entry.size == 4 and entry.kind == "normal"]
     jumps = [(entry.pc, entry.target_pc) for entry in trace if entry.kind == "jump"]
@@ -54,7 +54,7 @@ def test_mmio_rvi_non_tail_8b_offsets_deliver_instruction(env):
     latency = configure_random_mmio_latency(env, rng)
     record_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=seed,
         parameters={
@@ -113,10 +113,10 @@ def test_mmio_rvi_non_tail_8b_offsets_deliver_instruction(env):
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_mmio_fetch_stream(env, first):
     """Vary request, response, delivery and recovery stages without resetting."""
-    scenario_key = f"zhaoxinran/mmio/request-lifecycle/{first}"
-    base_seed, seed, rng = scenario_rng(scenario_key)
+    scenario_label = f"lifecycle/{first}"
+    base_seed, seed, rng = scenario_rng(scenario_label)
     plan = prepare_mmio_lifecycle_stream(env, rng, first=first)
-    record_scenario(env, scenario_key, base_seed=base_seed, seed=seed, parameters=plan)
+    record_scenario(env, scenario_label, base_seed=base_seed, seed=seed, parameters=plan)
     agent = env.uncache_agent
     accepted = capture_accepted_mmio_instructions(env)
     cfvec = _capture_cfvec_deliveries(env)
@@ -404,10 +404,10 @@ def test_mmio_fetch_stream(env, first):
 def test_mmio_page_tail_first_beat_fault_preserves_resend_contract(
     env, fault: dict[str, int], expect_page_recheck: bool
 ):
-    scenario_key = "zhaoxinran/mmio/page-tail/first-beat-fault"
+    scenario_label = "stimulus"
     ordinal = 2 if fault.get("corrupt") and fault.get("denied") else int(bool(fault.get("denied")))
-    base_seed, seed, rng = scenario_rng(scenario_key, ordinal=ordinal)
-    pc = prepare_mmio_page_tail_stream(env, scenario_rng(f"{scenario_key}/pc", ordinal=ordinal)[2])
+    base_seed, seed, rng = scenario_rng(scenario_label, ordinal=ordinal)
+    pc = prepare_mmio_page_tail_stream(env, scenario_rng(f"{scenario_label}/pc", ordinal=ordinal)[2])
     latency = configure_random_mmio_latency(env, rng)
     first_beat = pc & ~(uncache._UNCACHE_BEAT_BYTES - 1)
     next_page = pc + 2
@@ -416,7 +416,7 @@ def test_mmio_page_tail_first_beat_fault_preserves_resend_contract(
     env.uncache_agent.inject_response_fault_at(first_beat, **fault)
     record_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=seed,
         ordinal=ordinal,

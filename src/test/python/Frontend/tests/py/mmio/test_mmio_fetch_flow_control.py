@@ -84,8 +84,8 @@ def _register_flow_snapshot_observer(env, enabled=lambda: True):
     return snapshots
 
 
-def _prepare_random_flow_stream(env, scenario_key: str, *, initial_gate: str = "ibuffer"):
-    base_seed, seed, rng = scenario_rng(scenario_key)
+def _prepare_random_flow_stream(env, scenario_label: str, *, initial_gate: str = "ibuffer"):
+    base_seed, seed, rng = scenario_rng(scenario_label)
     rounds = []
     shapes = []
     for _ in range(rng.randint(32, 48)):
@@ -110,7 +110,7 @@ def _prepare_random_flow_stream(env, scenario_key: str, *, initial_gate: str = "
     pc = load_random_mmio_stream(env, rng, bytes(payload))
     expected = [(pc + offset, instruction, is_rvc) for offset, instruction, is_rvc in instructions]
     record_scenario(
-        env, scenario_key, base_seed=base_seed, seed=seed,
+        env, scenario_label, base_seed=base_seed, seed=seed,
         parameters={
             "pc": pc, "initial_gate": initial_gate, "rounds": rounds, "expected": expected,
             "payload_sha256": hashlib.sha256(payload).hexdigest(),
@@ -137,8 +137,8 @@ def _assert_flow_stream_delivery(env, expected, accepted):
 @pytest.mark.parametrize("initial_gate", ("ibuffer", "backend", "accept_fall"))
 def test_mmio_commit_gate_stream(env, initial_gate):
     """Mix commit gates and acceptance edges while checking every transaction."""
-    scenario_key = f"zhaoxinran/mmio/flow/commit-gate-stream/{initial_gate}"
-    expected, rounds = _prepare_random_flow_stream(env, scenario_key, initial_gate=initial_gate)
+    scenario_label = f"gate/{initial_gate}"
+    expected, rounds = _prepare_random_flow_stream(env, scenario_label, initial_gate=initial_gate)
     agent = env.uncache_agent
     default_empty = env.backend_model.backend_empty_for_dut
     backend_override = None
@@ -298,14 +298,14 @@ def test_mmio_commit_gate_stream(env, initial_gate):
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_mmio_send_req_ibuffer_stall_suppresses_tl_a(env):
     """Use a legal PBMT.NC request to hold SEND_REQ under IBuffer stall."""
-    scenario_key = "zhaoxinran/mmio/flow/send-req-ibuffer-stall"
-    base_seed, seed, rng = scenario_rng(scenario_key)
+    scenario_label = "stimulus"
+    base_seed, seed, rng = scenario_rng(scenario_label)
     latency = configure_random_mmio_latency(env, rng)
     expected, mapping = prepare_sv39_cfi_stream(env, rng, instr_count=4096)
     hold_cycles = rng.randint(8, 24)
     record_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=seed,
         parameters={

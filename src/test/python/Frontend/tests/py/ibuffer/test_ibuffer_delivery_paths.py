@@ -30,8 +30,8 @@ def test_ibuffer_empty_bypass_preserves_first_rvc_pc(env, frontend_init_config):
 
 
 def _run_ibuffer_empty_bypass_case(env, halfword_offset: int) -> dict:
-    scenario_key = f"zhaoxinran/ibuffer/empty-bypass/{halfword_offset}"
-    base_seed, seed, rng = scenario_rng(scenario_key)
+    scenario_label = f"offset/{halfword_offset}"
+    base_seed, seed, rng = scenario_rng(scenario_label)
     base = rng.randrange(0x8010_0000, 0x8018_0000, 0x1_0000)
     entry = base + 2 * halfword_offset
     instruction_count = rng.randint(2048, 4096)
@@ -44,7 +44,7 @@ def _run_ibuffer_empty_bypass_case(env, halfword_offset: int) -> dict:
     miss_rate = rng.choice((0.0, 0.5, 1.0))
     record_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=seed,
         parameters={

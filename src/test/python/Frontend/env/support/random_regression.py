@@ -5,11 +5,36 @@ import json
 import logging
 import os
 import random
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
 
 logger = logging.getLogger("env.random_regression")
+_testcase_nodeid: ContextVar[str | None] = ContextVar("random_scenario_testcase", default=None)
+
+
+@contextmanager
+def scenario_test_context(testcase_nodeid: str):
+    identity = str(testcase_nodeid).strip()
+    if not identity:
+        raise ValueError("random scenario testcase identity must be non-empty")
+    token = _testcase_nodeid.set(identity)
+    try:
+        yield
+    finally:
+        _testcase_nodeid.reset(token)
+
+
+def _scenario_key(scenario_label: str) -> str:
+    label = str(scenario_label).strip()
+    if not label:
+        raise ValueError("random scenario label must be non-empty")
+    identity = _testcase_nodeid.get()
+    if identity is None:
+        raise RuntimeError("random scenarios require a testcase identity; use scenario_test_context outside pytest")
+    return f"{identity}::{label}"
 
 
 def read_seed(name: str = "TB_SEED", default: int = 1) -> int:
@@ -32,7 +57,7 @@ def derive_seed(base_seed: int, scenario_key: str, *, ordinal: int = 0) -> int:
 
 
 def scenario_rng(
-    scenario_key: str,
+    scenario_label: str = "stimulus",
     *,
     ordinal: int = 0,
     base_seed: int | None = None,
@@ -40,7 +65,7 @@ def scenario_rng(
     selected_base_seed = read_seed() if base_seed is None else int(base_seed)
     selected_seed = derive_seed(
         selected_base_seed,
-        str(scenario_key),
+        _scenario_key(scenario_label),
         ordinal=int(ordinal),
     )
     return selected_base_seed, selected_seed, random.Random(selected_seed)
@@ -58,22 +83,22 @@ def _json_value(value: Any) -> Any:
 
 def record_scenario(
     env,
-    scenario_key: str,
+    scenario_label: str = "stimulus",
     *,
     base_seed: int,
     seed: int,
     ordinal: int = 0,
     parameters: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    key = str(scenario_key).strip()
-    if not key:
-        raise ValueError("random scenario key must be non-empty")
+    key = _scenario_key(scenario_label)
     if int(ordinal) < 0:
         raise ValueError("random scenario ordinal must be non-negative")
     normalized_parameters = _json_value(parameters or {})
     parameters_json = json.dumps(normalized_parameters, sort_keys=True, separators=(",", ":"))
     record = {
         "scenario_key": key,
+        "scenario_label": str(scenario_label).strip(),
+        "testcase_nodeid": _testcase_nodeid.get(),
         "base_seed": int(base_seed),
         "seed": int(seed),
         "ordinal": int(ordinal),

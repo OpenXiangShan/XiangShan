@@ -48,9 +48,9 @@ def _randomize_normal_ptw_timing(
     scenario: TranslationScenario,
     expected_paths: tuple[str, ...],
 ) -> TranslationScenario:
-    scenario_key = f"zhaoxinran/translation/normal/{scenario.scenario_id}"
-    base_seed, seed, rng = scenario_rng(scenario_key)
-    _, placement_seed, placement_rng = scenario_rng(f"{scenario_key}/pc")
+    scenario_label = scenario.scenario_id
+    base_seed, seed, rng = scenario_rng(scenario_label)
+    _, placement_seed, placement_rng = scenario_rng(f"{scenario_label}/pc")
     entry = random_pc(
         placement_rng,
         mappings=(PcMapping(scenario.va & ~0x1F_FFFF, scenario.pa & ~0x1F_FFFF, 0x20_0000),),
@@ -63,7 +63,7 @@ def _randomize_normal_ptw_timing(
     randomized = randomize_ptw_timing(relocated, rng, seed=seed, latency_limit=5 if has_ptw else None)
     record_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=seed,
         parameters={

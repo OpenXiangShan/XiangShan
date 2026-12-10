@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+from contextvars import Context
 from types import SimpleNamespace
 
 import pytest
@@ -12,18 +13,68 @@ from env.support.random_regression import (
     read_seed,
     record_scenario,
     scenario_rng,
+    scenario_test_context,
 )
 
 
 def test_scenario_rng_replays_independently_of_call_order() -> None:
-    first = scenario_rng("zhaoxinran/multi-branch/dense-loop", base_seed=0x1234)
-    scenario_rng("zhaoxinran/translation/stage1", ordinal=7, base_seed=0x1234)
-    replay = scenario_rng("zhaoxinran/multi-branch/dense-loop", base_seed=0x1234)
+    first = scenario_rng("pc", base_seed=0x1234)
+    scenario_rng("timing", ordinal=7, base_seed=0x1234)
+    replay = scenario_rng("pc", base_seed=0x1234)
 
     assert first[:2] == replay[:2]
     assert [first[2].getrandbits(32) for _ in range(8)] == [
         replay[2].getrandbits(32) for _ in range(8)
     ]
+
+
+@pytest.mark.parametrize("path", ("cacheable", "uncache"))
+def test_scenario_rng_uses_pytest_identity(path) -> None:
+    env = SimpleNamespace()
+    base_seed, seed, _ = scenario_rng(base_seed=17)
+    record = record_scenario(env, base_seed=base_seed, seed=seed)
+    identity = f"tests/py/environment/test_random_regression.py::test_scenario_rng_uses_pytest_identity[{path}]"
+    assert record["testcase_nodeid"] == identity
+    assert record["scenario_label"] == "stimulus"
+    assert record["scenario_key"] == f"{identity}::stimulus"
+    assert seed == derive_seed(base_seed, record["scenario_key"])
+
+
+def test_scenario_context_isolates_tests_parameters_labels_and_ordinals() -> None:
+    seeds = set()
+    for identity in ("case.py::test_fetch[cacheable]", "case.py::test_fetch[uncache]", "case.py::test_recovery"):
+        with scenario_test_context(identity):
+            for label in ("pc", "timing"):
+                for ordinal in (0, 1):
+                    base_seed, seed, rng = scenario_rng(label, ordinal=ordinal, base_seed=17)
+                    record = record_scenario(
+                        SimpleNamespace(), label, base_seed=base_seed, seed=seed, ordinal=ordinal,
+                    )
+                    assert seed == derive_seed(base_seed, record["scenario_key"], ordinal=ordinal)
+                    assert rng.getstate() == scenario_rng(label, ordinal=ordinal, base_seed=17)[2].getstate()
+                    seeds.add(seed)
+    assert len(seeds) == 12
+
+
+def test_scenario_context_restores_identity_after_exception() -> None:
+    original = scenario_rng(base_seed=17)[:2]
+    with pytest.raises(AssertionError, match="stop"):
+        with scenario_test_context("case.py::test_nested"):
+            assert scenario_rng(base_seed=17)[:2] != original
+            raise AssertionError("stop")
+    assert scenario_rng(base_seed=17)[:2] == original
+
+
+def test_scenario_requires_explicit_identity_outside_pytest() -> None:
+    with pytest.raises(RuntimeError, match="testcase identity"):
+        Context().run(scenario_rng)
+    with pytest.raises(RuntimeError, match="testcase identity"):
+        Context().run(lambda: record_scenario(SimpleNamespace(), base_seed=1, seed=2))
+    with pytest.raises(ValueError, match="identity must be non-empty"):
+        with scenario_test_context(""):
+            pass
+    with pytest.raises(ValueError, match="label must be non-empty"):
+        scenario_rng("")
 
 
 def test_scenario_seed_changes_with_each_identity_component() -> None:
@@ -45,17 +96,16 @@ def test_read_seed_accepts_prefixed_integer_and_rejects_invalid_value(monkeypatc
 
 def test_record_scenario_keeps_replay_identity_and_json_parameters() -> None:
     env = SimpleNamespace()
-    record = record_scenario(
-        env,
-        "zhaoxinran/translation/stage2",
-        base_seed=0x5A39,
-        seed=0x1234,
-        ordinal=2,
-        parameters={"path": "fault", "latency": (2, 7)},
-    )
+    with scenario_test_context("case.py::test_translation"):
+        record = record_scenario(
+            env, "stage2", base_seed=0x5A39, seed=0x1234, ordinal=2,
+            parameters={"path": "fault", "latency": (2, 7)},
+        )
 
     assert record == {
-        "scenario_key": "zhaoxinran/translation/stage2",
+        "scenario_key": "case.py::test_translation::stage2",
+        "scenario_label": "stage2",
+        "testcase_nodeid": "case.py::test_translation",
         "base_seed": 0x5A39,
         "seed": 0x1234,
         "ordinal": 2,
@@ -71,7 +121,9 @@ def test_funcov_run_metadata_includes_random_scenario_records(
 ) -> None:
     records = [
         {
-            "scenario_key": "zhaoxinran/multi-branch/dense-loop",
+            "scenario_key": "case.py::test_case::stimulus",
+            "scenario_label": "stimulus",
+            "testcase_nodeid": "case.py::test_case",
             "base_seed": 0x12,
             "seed": 0x9A,
             "ordinal": 0,
@@ -116,10 +168,10 @@ def test_record_scenario_persists_each_plan_without_coverage_or_info_logging(tmp
     assert not [record for record in caplog.records if record.name == "env.random_regression"]
 
 
-@pytest.mark.parametrize("scenario_key,ordinal", [("", 0), ("valid", -1)])
+@pytest.mark.parametrize("scenario_label,ordinal", [("", 0), ("valid", -1)])
 def test_random_scenario_identity_rejects_ambiguous_values(
-    scenario_key: str,
+    scenario_label: str,
     ordinal: int,
 ) -> None:
     with pytest.raises(ValueError):
-        derive_seed(1, scenario_key, ordinal=ordinal)
+        derive_seed(1, scenario_label, ordinal=ordinal)

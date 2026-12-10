@@ -71,10 +71,10 @@ def check_branch_loop(env, instructions: list[int], base: int, *, instruction_co
     return checked
 
 
-def initialize_branch_entry(env, scenario_key: str) -> int:
+def initialize_branch_entry(env) -> int:
     region = (0x8000_0000, 0x8010_0000)
     entry = random_pc(
-        scenario_rng(f"{scenario_key}/pc")[2],
+        scenario_rng("pc")[2],
         va_range=region, pa_range=region, offsets=(0,), same_address=True,
     )
     initialize_frontend(env, FrontendInitConfig(reset_vector=entry.pc))

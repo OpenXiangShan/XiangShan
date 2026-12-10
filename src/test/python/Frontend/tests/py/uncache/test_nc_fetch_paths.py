@@ -185,7 +185,7 @@ def _configure_exec_attrs_for_pages(env, pages: tuple[int, ...]) -> None:
 
 def _record_nc_scenario(
     env,
-    scenario_key: str,
+    scenario_label: str,
     *,
     base_seed: int,
     seed: int,
@@ -204,7 +204,7 @@ def _record_nc_scenario(
         details["payload_sha256"] = hashlib.sha256(bytes(payload)).hexdigest()
     record_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=seed,
         ordinal=ordinal,
@@ -339,8 +339,8 @@ def _nc_cross_page_fault_scenario(
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_nc_tl_a_backpressure_holds_payload_until_fire(env):
     """Exercise NC TL-A stall/stability/release with a non-MMIO PBMT.NC page."""
-    scenario_key = "zhaoxinran/nc/tl-a-backpressure"
-    base_seed, seed, rng = scenario_rng(scenario_key)
+    scenario_label = "stimulus"
+    base_seed, seed, rng = scenario_rng(scenario_label)
     _expected_block, mapping = uncache._prepare_sv39_mapped_pbmt_nc_cfi_stream(
         env,
         pbmt=uncache._PBMT_NC,
@@ -350,7 +350,7 @@ def test_nc_tl_a_backpressure_holds_payload_until_fire(env):
     stall_cycles = rng.randint(4, 16)
     _record_nc_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=seed,
         mapping=mapping,
@@ -405,9 +405,9 @@ def test_nc_tl_a_backpressure_holds_payload_until_fire(env):
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_nc_d_response_fault_reports_exception(env, fault, expected_exception_bit):
     """Exercise NC D corrupt/denied responses and require an exception-marked cfVec."""
-    scenario_key = "zhaoxinran/nc/d-response-fault"
+    scenario_label = "stimulus"
     ordinal = int(bool(fault.get("denied")))
-    base_seed, seed, rng = scenario_rng(scenario_key, ordinal=ordinal)
+    base_seed, seed, rng = scenario_rng(scenario_label, ordinal=ordinal)
     _expected_block, mapping = uncache._prepare_sv39_mapped_pbmt_nc_cfi_stream(
         env,
         pbmt=uncache._PBMT_NC,
@@ -418,7 +418,7 @@ def test_nc_d_response_fault_reports_exception(env, fault, expected_exception_bi
     env.uncache_agent.configure(latency=latency, mmio_latency=latency)
     _record_nc_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=seed,
         ordinal=ordinal,
@@ -467,9 +467,9 @@ def test_nc_d_response_fault_reports_exception(env, fault, expected_exception_bi
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_nc_8b_tail_delivery_uses_correct_second_beat_policy(env, tmp_path, is_rvc):
     """Exercise NC 8B-tail RVI resend and RVC no-resend at physical offset ...e."""
-    scenario_key = "zhaoxinran/nc/8b-tail-delivery"
+    scenario_label = "stimulus"
     ordinal = int(bool(is_rvc))
-    base_seed, seed, rng = scenario_rng(scenario_key, ordinal=ordinal)
+    base_seed, seed, rng = scenario_rng(scenario_label, ordinal=ordinal)
     payload = bytearray(int(uncache._CNOP).to_bytes(2, "little") * 7)
     if is_rvc:
         payload.extend(int(uncache._CNOP).to_bytes(2, "little"))
@@ -489,7 +489,7 @@ def test_nc_8b_tail_delivery_uses_correct_second_beat_policy(env, tmp_path, is_r
     env.uncache_agent.configure(latency=latency, mmio_latency=latency)
     _record_nc_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=seed,
         ordinal=ordinal,
@@ -549,9 +549,9 @@ def test_nc_8b_tail_delivery_uses_correct_second_beat_policy(env, tmp_path, is_r
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_nc_cfi_instruction_is_delivered_with_control_flow_type(env, tmp_path, instruction, branch_kind):
     """Exercise NC branch/jump delivery without relying on a Python coverage key."""
-    scenario_key = "zhaoxinran/nc/cfi-delivery"
+    scenario_label = "stimulus"
     ordinal = {"branch": 0, "jump": 1}[branch_kind]
-    base_seed, seed, rng = scenario_rng(scenario_key, ordinal=ordinal)
+    base_seed, seed, rng = scenario_rng(scenario_label, ordinal=ordinal)
     payload = bytearray(int(instruction).to_bytes(4, "little"))
     payload.extend(int(uncache._CNOP).to_bytes(2, "little") * 128)
     bin_path = tmp_path / f"nc_{branch_kind}.bin"
@@ -567,7 +567,7 @@ def test_nc_cfi_instruction_is_delivered_with_control_flow_type(env, tmp_path, i
     env.uncache_agent.configure(latency=latency, mmio_latency=latency)
     _record_nc_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=seed,
         ordinal=ordinal,
@@ -607,8 +607,8 @@ def test_nc_cfi_instruction_is_delivered_with_control_flow_type(env, tmp_path, i
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_nc_mixed_beat_types_preserve_delivery_order_and_pc_progress(env, tmp_path):
     """Check a randomized NC stream containing mixed RVI and RVC instructions."""
-    scenario_key = "zhaoxinran/nc/mixed-beat-types"
-    base_seed, seed, rng = scenario_rng(scenario_key)
+    scenario_label = "stimulus"
+    base_seed, seed, rng = scenario_rng(scenario_label)
     payload, expected = make_nc_mixed_program(rng)
     bin_path = tmp_path / "nc_mixed_beat_types.bin"
     bin_path.write_bytes(bytes(payload))
@@ -629,7 +629,7 @@ def test_nc_mixed_beat_types_preserve_delivery_order_and_pc_progress(env, tmp_pa
     env.uncache_agent.configure(latency=rounds[0]["latency"])
     _record_nc_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=seed,
         mapping=mapping,
@@ -690,9 +690,9 @@ def test_nc_mixed_beat_types_preserve_delivery_order_and_pc_progress(env, tmp_pa
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_nc_page_tail_delivery_uses_correct_next_page_policy(env, tmp_path, is_rvc):
     """Exercise a real NC page tail at the sampler-compatible physical ...ffe offset."""
-    scenario_key = "zhaoxinran/nc/page-tail-delivery"
+    scenario_label = "stimulus"
     ordinal = int(bool(is_rvc))
-    base_seed, seed, rng = scenario_rng(scenario_key, ordinal=ordinal)
+    base_seed, seed, rng = scenario_rng(scenario_label, ordinal=ordinal)
     payload = bytearray(
         int(uncache._CNOP).to_bytes(2, "little")
         * (uncache._SV39_PAGE_SIZE // 2 + 128)
@@ -728,7 +728,7 @@ def test_nc_page_tail_delivery_uses_correct_next_page_policy(env, tmp_path, is_r
     env.uncache_agent.configure(latency=latency, mmio_latency=latency)
     _record_nc_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=seed,
         ordinal=ordinal,
@@ -812,8 +812,8 @@ def test_nc_page_tail_delivery_uses_correct_next_page_policy(env, tmp_path, is_r
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_nc_page_tail_denied_response_reports_exact_instruction_access_fault(env, tmp_path):
     """Reject a denied first-page tail response without an illegal resend."""
-    scenario_key = "zhaoxinran/nc/page-tail-denied-exact-iaf"
-    base_seed, seed, rng = scenario_rng(scenario_key)
+    scenario_label = "stimulus"
+    base_seed, seed, rng = scenario_rng(scenario_label)
     latency = rng.randint(8, 24)
     payload = bytearray(
         int(uncache._CNOP).to_bytes(2, "little")
@@ -844,7 +844,7 @@ def test_nc_page_tail_denied_response_reports_exact_instruction_access_fault(env
     env.uncache_agent.configure(latency=latency, mmio_latency=latency)
     _record_nc_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=seed,
         mapping=mapping,
@@ -912,17 +912,17 @@ def _run_nc_cross_page_fault_case(
     expected_fault: str,
 ):
     """Require a PBMT.NC cross-page fault to retain its original virtual PC."""
-    scenario_key = (
-        f"zhaoxinran/nc/cross-page-fault/{s2xlate}/{response_field}/{expected_fault}"
+    scenario_label = (
+        f"fault/{s2xlate}/{response_field}/{expected_fault}"
     )
     scenario, cross_page_va, cross_page_pa = _nc_cross_page_fault_scenario(
-        entry=sv39_layout_entry(scenario_rng(f"{scenario_key}/pc")[2]),
+        entry=sv39_layout_entry(scenario_rng(f"{scenario_label}/pc")[2]),
         s2xlate=s2xlate,
         response_field=response_field,
         expected_result=expected_result,
     )
     scenario, a_stall_cycles = translation_faults.randomize_uncache_cross_page_fault_timing(
-        env, scenario, scenario_key=scenario_key, expected_fault=expected_fault,
+        env, scenario, scenario_label=scenario_label, expected_fault=expected_fault,
     )
     env.uncache_agent.set_a_ready(0)
     initialize_frontend(
@@ -1023,10 +1023,10 @@ def _run_nc_cross_page_fault_case(
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_nc_pmp_execute_denied_reports_exact_instruction_access_fault(env):
     """Reject a PBMT.NC fetch before issuing TL-A when PMP denies execute."""
-    scenario_key = "zhaoxinran/nc/pmp-execute-denied-exact-iaf"
-    base_seed, seed, rng = scenario_rng(scenario_key)
+    scenario_label = "stimulus"
+    base_seed, seed, rng = scenario_rng(scenario_label)
     ptw_latency = rng.randint(1, 8)
-    entry = sv39_layout_entry(scenario_rng(f"{scenario_key}/pc")[2])
+    entry = sv39_layout_entry(scenario_rng(f"{scenario_label}/pc")[2])
     scenario = TranslationScenario(
         scenario_id="nc-pbmt-nc-pmp-execute-denied",
         va=entry.va,
@@ -1066,7 +1066,7 @@ def test_nc_pmp_execute_denied_reports_exact_instruction_access_fault(env):
     )
     record_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=seed,
         parameters={
@@ -1110,15 +1110,15 @@ def test_nc_pmp_execute_denied_reports_exact_instruction_access_fault(env):
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_nc_pending_backend_can_accept_fall_holds_then_releases_response(env):
     """Exercise an NC pending response across a backend canAccept fall/rise."""
-    scenario_key = "zhaoxinran/nc/backend-can-accept-hold-release"
-    base_seed, seed, rng = scenario_rng(scenario_key)
+    scenario_label = "stimulus"
+    base_seed, seed, rng = scenario_rng(scenario_label)
     latency = rng.randint(24, 48)
     hold_cycles = rng.randint(latency + 4, latency + 24)
     _expected_block, mapping = prepare_sv39_cfi_stream(env, rng, instr_count=64)
     env.uncache_agent.configure(latency=latency, mmio_latency=latency)
     _record_nc_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=seed,
         mapping=mapping,
@@ -1188,11 +1188,11 @@ def test_nc_pending_backend_can_accept_fall_holds_then_releases_response(env):
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_nc_response_and_redirect_same_cycle_recover_on_cacheable_path(env):
     """Flush an outstanding NC response and recover through a cacheable page."""
-    scenario_key = "zhaoxinran/nc/response-redirect-same-cycle"
-    base_seed, seed, rng = scenario_rng(scenario_key)
+    scenario_label = "stimulus"
+    base_seed, seed, rng = scenario_rng(scenario_label)
     uncache_latency = rng.randint(40, 64)
     icache_latency = rng.randint(4, 12)
-    entry = sv39_layout_entry(scenario_rng(f"{scenario_key}/pc")[2])
+    entry = sv39_layout_entry(scenario_rng(f"{scenario_label}/pc")[2])
     nc_expected, cacheable_pcs = prepare_sv39_dual_stream(env, entry)
     cacheable_target = int(cacheable_pcs[0])
     expected_instr = int(nc_expected[0][1])
@@ -1206,7 +1206,7 @@ def test_nc_response_and_redirect_same_cycle_recover_on_cacheable_path(env):
     )
     record_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=seed,
         parameters={

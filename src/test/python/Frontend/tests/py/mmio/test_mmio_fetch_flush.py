@@ -55,12 +55,12 @@ def _register_flush_snapshot_observer(env):
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_mmio_flush_cancels_unaccepted_8b_resend(env):
     """Vary resend backpressure and exercise aligned and split-instruction recovery."""
-    scenario_key = "zhaoxinran/mmio/flush/unaccepted-resend-stream"
-    base_seed, seed, rng = scenario_rng(scenario_key)
+    scenario_label = "stimulus"
+    base_seed, seed, rng = scenario_rng(scenario_label)
     rounds = prepare_mmio_redirect_stream(env, rng, modes=("cross_8b", "page_half"))
     record_scenario(
         env,
-        scenario_key,
+        scenario_label,
         base_seed=base_seed,
         seed=seed,
         parameters={"rounds": rounds, "expected_path": "flush_cancels_unaccepted_resends"},
