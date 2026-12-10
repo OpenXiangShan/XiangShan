@@ -245,7 +245,8 @@ class RobEntryDebugBundle(implicit p: Parameters) extends XSBundle {
 
   def connectEnq(robEnq: EnqRobUop): Unit = {
     this.commit.noCompressReason.foreach(_ := robEnq.noCompressReason)
-    this.commit.rfWen.foreach(_ := robEnq.rfWen)
+    this.commit.rfWen.foreach(_ :=
+      robEnq.rfWen && (if (HasShadowStack) robEnq.ldest < 32.U else true.B))
     this.commit.commitType.foreach(_ := robEnq.commitType)
     this.commit.basicDebug.foreach(_.connectBasicDebug(robEnq))
     this.commit.debug_fuType.foreach(_ := robEnq.fuType)
