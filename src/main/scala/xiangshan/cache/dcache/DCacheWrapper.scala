@@ -20,7 +20,7 @@ import chisel3._
 import chisel3.experimental.ExtModule
 import chisel3.util._
 import xscache.coupledL2.{
-  IsKeywordKey, IsKeywordField, MemBackTypeMMField, MemPageTypeNCField, PCField, StreamPreferLLCField, VaddrField
+  IsKeywordKey, IsKeywordField, MemBackTypeMMField, MemPageTypeNCField, PCField, StoreOffloadPreferLLCField, VaddrField
 }
 import freechips.rocketchip.diplomacy._
 import freechips.rocketchip.tilelink._
@@ -57,8 +57,8 @@ case class DCacheParameters
   nMMIOs: Int = 1,
   blockBytes: Int = 64,
   nMaxPrefetchEntry: Int = 1,
-  enableStreamStore: Boolean = false,
-  enableStreamStoreLLC: Boolean = false,
+  enableStoreOffload: Boolean = false,
+  enableStoreOffloadLLC: Boolean = false,
   alwaysReleaseData: Boolean = false,
   isKeywordBitsOpt: Option[Boolean] = Some(true),
   enableDataEcc: Boolean = false,
@@ -80,7 +80,7 @@ case class DCacheParameters
   missTrackEntries: Int = 16,
   missTrackHashBits: Int = 5
 ) extends L1CacheParameters {
-  require(!enableStreamStoreLLC || enableStreamStore, "LLC offload requires STREAM stores")
+  require(!enableStoreOffloadLLC || enableStoreOffload, "LLC offload requires Store Offload")
   require(missTrackEntries >= 2, "MissTrack needs at least two entries")
   require(missTrackHashBits > 0, "MissTrack hash must be nonempty")
   // if sets * blockBytes > 4KB(page size),
@@ -158,9 +158,9 @@ trait HasDCacheParameters
   require(cfg.nMissEntries < cfg.nReleaseEntries)
   val nEntries = cfg.nMissEntries + cfg.nReleaseEntries + 1 // nMissEntries + nReleaseEntries + 1CMO_Entry
   val releaseIdBase = cfg.nMissEntries + 1
-  val EnableStreamStore = cfg.enableStreamStore
-  val streamSourceBase = nEntries + 1 // Used as TL transaction source ID for stream store requests
-  val clientSourceEnd = streamSourceBase + (if (EnableStreamStore) StoreBufferSize else 0)
+  val EnableStoreOffload = cfg.enableStoreOffload
+  val storeOffloadSourceBase = nEntries + 1 // Used as TL transaction source ID for Store Offload requests
+  val clientSourceEnd = storeOffloadSourceBase + (if (EnableStoreOffload) StoreBufferSize else 0)
   val EnableDataEcc = cacheParams.enableDataEcc
   val EnableTagEcc = cacheParams.enableTagEcc
 
@@ -466,7 +466,7 @@ class DCacheLineReq(implicit p: Parameters) extends DCacheBundle
   val mask   = UInt(cfg.blockBytes.W)
   val id     = UInt(reqIdWidth.W)
   val ntl    = Bool()
-  val stream = Bool()
+  val storeOffload = Bool()
   def dump(cond: Bool) = {
     XSDebug(cond, "DCacheLineReq: cmd: %x addr: %x data: %x mask: %x id: %d\n",
       cmd, addr, data, mask, id)
@@ -741,7 +741,7 @@ class DCacheToSbufferIO(implicit p: Parameters) extends DCacheBundle {
   //val refill_hit_resp = ValidIO(new DCacheLineResp)
 
   val replay_resp = ValidIO(new DCacheLineResp)
-  val stream = Option.when(EnableStreamStore)(new StreamStoreIO)
+  val storeOffload = Option.when(EnableStoreOffload)(new StoreOffloadIO)
 
   //def hit_resps: Seq[ValidIO[DCacheLineResp]] = Seq(main_pipe_hit_resp, refill_hit_resp)
   def hit_resps: Seq[ValidIO[DCacheLineResp]] = Seq(main_pipe_hit_resp)
@@ -1017,7 +1017,7 @@ class DCache()(implicit p: Parameters) extends LazyModule with HasDCacheParamete
     MemPageTypeNCField()
   //  IsKeywordField()
   ) ++ l2ClientPcBitsOpt.map(PCField(_)).toSeq ++ cacheParams.aliasBitsOpt.map(AliasField) ++
-    Option.when(cfg.enableStreamStoreLLC)(StreamPreferLLCField())
+    Option.when(cfg.enableStoreOffloadLLC)(StoreOffloadPreferLLCField())
   val echoFields: Seq[BundleFieldBase] = Seq(
     IsKeywordField()
   )
@@ -1170,8 +1170,8 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
   io.wfi <> missQueue.io.wfi
   io.refillTrain := missQueue.io.refill_train
   mainPipe.io.prefetch_req <> io.prefetch_req
-  val streamError = WireDefault(0.U.asTypeOf(Valid(new RERIErrorInfo)))
-  io.error := Mux(streamError.valid, streamError, mainPipe.io.error)
+  val storeOffloadError = WireDefault(0.U.asTypeOf(Valid(new RERIErrorInfo)))
+  io.error := Mux(storeOffloadError.valid, storeOffloadError, mainPipe.io.error)
 
   //----------------------------------------
   // meta array
@@ -1597,7 +1597,7 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
   missReadyGen.io.in(MainPipeMissReqPort).bits := mainPipe.io.miss_req.bits
   // MQ ready keeps its original meaning: an MSHR accepted the request.
   mainPipe.io.miss_req.ready := missReadyGen.io.in(MainPipeMissReqPort).ready ||
-    missQueue.io.resp(MainPipeMissReqPort).streamReady
+    missQueue.io.resp(MainPipeMissReqPort).storeOffloadReady
   for (w <- 0 until backendParams.LduCnt) {
     missReadyGen.io.in(w + 1) <> ldu(w).io.miss_req
   }
@@ -1630,8 +1630,8 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
   missQueue.io.wbq_block_miss_req := wb.io.block_miss_req
 
   missReadyGen.io.queryMQ <> missQueue.io.queryMQ
-  io.lsu.store.stream.foreach { stream =>
-    stream.classified := mainPipe.io.streamClassified
+  io.lsu.store.storeOffload.foreach { storeOffload =>
+    storeOffload.classified := mainPipe.io.storeOffloadClassified
   }
   for (w <- 0 until LoadPipelineWidth) {
     ldu(w).io.spec_query <> missQueue.io.spec_query(w)
@@ -1671,14 +1671,14 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
   // ========== Multi-channel support ==========
   // Each channel connects to its corresponding MissQueue TL interface
   for (ch <- 0 until numMemChannels) {
-    if (EnableStreamStore) {
-      val stream = io.lsu.store.stream.get
-      val sender = Module(new StreamStoreSender(edges(ch)))
-      sender.io.req <> stream.send(ch)
+    if (EnableStoreOffload) {
+      val storeOffload = io.lsu.store.storeOffload.get
+      val sender = Module(new StoreOffloadSender(edges(ch)))
+      sender.io.req <> storeOffload.send(ch)
       sender.io.wfiReq := io.wfi.wfiReq
-      stream.read(ch) := sender.io.read
-      sender.io.data := stream.data(ch)
-      stream.sent(ch) := sender.io.sent
+      storeOffload.read(ch) := sender.io.read
+      sender.io.data := storeOffload.data(ch)
+      storeOffload.sent(ch) := sender.io.sent
       TLArbiter.robin(edges(ch), buses(ch).a, missQueue.io.mem_acquire(ch), sender.io.a)
     } else {
       buses(ch).a <> missQueue.io.mem_acquire(ch)
@@ -1766,15 +1766,15 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
   // * and timing requirements
   // CHANGE IT WITH CARE
 
-  val streamCompletion = Option.when(EnableStreamStore)(
-    Module(new RRArbiter(new StreamStoreResponse, numMemChannels)))
-  streamCompletion.foreach { arb =>
-    io.lsu.store.stream.get.done <> arb.io.out
+  val storeOffloadCompletion = Option.when(EnableStoreOffload)(
+    Module(new RRArbiter(new StoreOffloadResponse, numMemChannels)))
+  storeOffloadCompletion.foreach { arb =>
+    io.lsu.store.storeOffload.get.done <> arb.io.out
     val done = arb.io.out
-    streamError.valid := done.fire && done.bits.denied
-    streamError.bits.severity := SeverityLevel.UEC
-    streamError.bits.errorSource := ErrorSource.dataError
-    streamError.bits.errorPaddr := io.lsu.store.stream.get.donePAddr
+    storeOffloadError.valid := done.fire && done.bits.denied
+    storeOffloadError.bits.severity := SeverityLevel.UEC
+    storeOffloadError.bits.errorSource := ErrorSource.dataError
+    storeOffloadError.bits.errorPaddr := io.lsu.store.storeOffload.get.donePAddr
   }
   // connect bus d - route Grant/ReleaseAck/AccessAck by opcode and source
   for (ch <- 0 until numMemChannels) {
@@ -1783,7 +1783,7 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
     wb.io.mem_grant(ch).valid := false.B
     wb.io.mem_grant(ch).bits  := DontCare
 
-    val regularSource = buses(ch).d.bits.source < streamSourceBase.U
+    val regularSource = buses(ch).d.bits.source < storeOffloadSourceBase.U
     val busGrant = buses(ch).d.valid && regularSource && (buses(ch).d.bits.opcode === TLMessages.Grant ||
       buses(ch).d.bits.opcode === TLMessages.GrantData || buses(ch).d.bits.opcode === TLMessages.CBOAck)
     val busReleaseAck = buses(ch).d.valid && regularSource && buses(ch).d.bits.opcode === TLMessages.ReleaseAck
@@ -1793,18 +1793,18 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
     wb.io.mem_grant(ch).valid := busReleaseAck
     wb.io.mem_grant(ch).bits  := buses(ch).d.bits
 
-    val streamAck = EnableStreamStore.B && buses(ch).d.bits.opcode === TLMessages.AccessAck &&
-      buses(ch).d.bits.source >= streamSourceBase.U && buses(ch).d.bits.source < clientSourceEnd.U
-    streamCompletion.foreach { arb =>
-      arb.io.in(ch).valid := buses(ch).d.valid && streamAck
-      arb.io.in(ch).bits.id := buses(ch).d.bits.source - streamSourceBase.U
+    val storeOffloadAck = EnableStoreOffload.B && buses(ch).d.bits.opcode === TLMessages.AccessAck &&
+      buses(ch).d.bits.source >= storeOffloadSourceBase.U && buses(ch).d.bits.source < clientSourceEnd.U
+    storeOffloadCompletion.foreach { arb =>
+      arb.io.in(ch).valid := buses(ch).d.valid && storeOffloadAck
+      arb.io.in(ch).bits.id := buses(ch).d.bits.source - storeOffloadSourceBase.U
       arb.io.in(ch).bits.denied := buses(ch).d.bits.denied
-      when(buses(ch).d.valid && streamAck) { assert(!buses(ch).d.bits.corrupt) }
+      when(buses(ch).d.valid && storeOffloadAck) { assert(!buses(ch).d.bits.corrupt) }
     }
-    buses(ch).d.ready := Mux(streamAck, streamCompletion.map(_.io.in(ch).ready).getOrElse(false.B), Mux(busGrant, missQueue.io.mem_grant(ch).ready,
+    buses(ch).d.ready := Mux(storeOffloadAck, storeOffloadCompletion.map(_.io.in(ch).ready).getOrElse(false.B), Mux(busGrant, missQueue.io.mem_grant(ch).ready,
       Mux(busReleaseAck, wb.io.mem_grant(ch).ready, false.B)))
 
-    assert(!(buses(ch).d.valid && !busGrant && !busReleaseAck && !streamAck))
+    assert(!(buses(ch).d.valid && !busGrant && !busReleaseAck && !storeOffloadAck))
   }
 
   //----------------------------------------

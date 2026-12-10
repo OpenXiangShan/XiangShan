@@ -616,7 +616,7 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   ptw.io.wfi.wfiReq := io.wfi.wfiReq
 
   io.wfi.wfiSafe := dcache.io.wfi.wfiSafe && uncache.io.wfi.wfiSafe && lsq.io.wfi.wfiSafe &&
-    ptw.io.wfi.wfiSafe && !sbuffer.io.streamBusy
+    ptw.io.wfi.wfiSafe && !sbuffer.io.storeOffloadBusy
 
   val perfEventsPTW = if (!coreParams.softPTW) {
     ptw.getPerfEvents
