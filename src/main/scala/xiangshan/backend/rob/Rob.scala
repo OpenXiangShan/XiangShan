@@ -831,6 +831,16 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   // a stale latter state survive either a whole-entry flush or a redirect that
   // removes only the latter half of the head entry.
   out.lsq.pendingPtr := Mux(resetsPendingSlot, deqPtr.asFormer, pendingPtrReg)
+
+  val slotIsLoad = VecInit(slotUopBuf(deqPtr.value).map { slot =>
+    FuType.isLoad(slot.fuType) && !LSUOpType.isVecMemOp(slot.fuOpType) && !LSUOpType.isPrefetch(slot.fuOpType)
+  })
+  val pendingIsLoad = pendingEntry.valid && slotIsLoad(!pendingPtrInput.isFormer)
+  val pendingIsLoadReg = RegNext(pendingIsLoad, false.B)
+  out.lsq.headIsLoad := Mux(resetsPendingSlot,
+    pendingEntry.valid && slotIsLoad(0), pendingIsLoadReg) &&
+    !out.lsq.pendingPtr.needFlush(in.redirect)
+
   out.lsq.pendingPtrNext := RegNext(deqPtrVecNext.head)
 
   /**
@@ -2741,6 +2751,7 @@ object Rob {
     // Ordered replay boundary.
     val pendingPtr = Output(new RobPtr)
     val pendingPtrNext = Output(new RobPtr)
+    val headIsLoad = Output(Bool())
 
     // MMIO serialization.
     val mmioBusy = Input(Bool())
