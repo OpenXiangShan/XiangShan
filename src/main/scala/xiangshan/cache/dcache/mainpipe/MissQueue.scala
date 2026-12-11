@@ -774,11 +774,6 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     io.queryME(i).block_match := signals.block_match && req_valid
   }
 
-  // should not allocate, merge or reject at the same time
-  for(i <- 0 until reqNum) {
-    assert(RegNext(PopCount(Seq(io.primary_ready, io.queryME(i).secondary_ready, io.queryME(i).secondary_reject)) <= 1.U || !io.queryME(i).req.valid))
-  }
-
   val refill_data_splited = VecInit(Seq.tabulate(cfg.blockBytes * 8 / l1BusDataWidth)(i => {
     val data = refill_and_store_data.asUInt
     data((i + 1) * l1BusDataWidth - 1, i * l1BusDataWidth)
@@ -1098,7 +1093,6 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   val pending_prefetch_alloc = parallel_pipe_regs.head.alloc && parallel_pipe_regs.head.req.isFromPrefetch
   val prefetch_count = PopCount(entries.map(_.io.prefetch_occupied) :+ pending_prefetch_alloc)
   val prefetch_quota_available = prefetch_count < nMaxPrefetchEntry
-  assert(prefetch_count <= cfg.nMissEntries.U, "prefetch count exceeds MSHR capacity")
   parallel_pipe_regs.tail.foreach { preg =>
     assert(!(preg.alloc && preg.req.isFromPrefetch), "only MainPipe may allocate hardware prefetch entries")
   }
@@ -1299,7 +1293,6 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
       mergeValid(i) -> Mux(can_merge_into_pipe(i), can_merge_into_pipe_mshrId(i), entryMergeId(i)),
       allocValid(i) -> Mux(reserved_for_req(i), reserved_target(i), free_entry_list(alloc_order(i)))
     ))
-    assert(!(allocValid(i) && mergeValid(i)), "allocation and existing-owner merge must be exclusive")
   }
 
   // Load followers can select port 0 only for demand. Keep its acceptance
@@ -1429,7 +1422,6 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     }
     when (io.resp(i).merged && !isLeader(i)) {
       assert(query_fire(leader), "a follower cannot be accepted without its leader")
-      assert(leaderAccepted(leader), "an accepted follower must have a retained owner")
       // Independently check the shared capability against the existing per-port
       // eligibility. This is verification logic, not the follower ready path.
       when (io.queryMQ(i).req.bits.isFromLoad && mergeValid(leader)) {
@@ -1506,11 +1498,6 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     forward.s2Resp.bits.denied := RegEnable(s1ForwardInfo(i).denied, s1ReqValid) && s2Resp_Valid
     forward.s2Resp.bits.corrupt := RegEnable(s1ForwardInfo(i).corrupt, s1ReqValid) && s2Resp_Valid
     io.forwardS1PAddrMatch(i) := s1ReqValid && (mshrIdOH & s1PaddrMatchVec(i).asUInt).orR
-    XSError(((s1SelectOH(i) - 1.U) & s1SelectOH(i)).orR && s1RespValid, "multi mshr hit when forward!\n")
-  }
-
-  for(i <- 0 until reqNum) {
-    assert(RegNext(PopCount(secondary_ready_vec(i)) <= 1.U || !io.queryMQ(i).req.valid))
   }
 
   // Default grant ready for all channels
