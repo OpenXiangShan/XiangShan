@@ -66,6 +66,13 @@ class BackendFromFtqBundle(Bundle):
             "io_backend_fromFtq_startPc_addr",
         ),
     }
+    SIGNAL_CANDIDATES_FAKE_DUT = {
+        "io_backend_fromFtq_wen": ("io_backend_fromFtq_wen",),
+        "io_backend_fromFtq_ftqIdx": ("io_backend_fromFtq_ftqIdx",),
+        "io_backend_fromFtq_startPc_addr": (
+            "io_backend_fromFtq_startPc_addr",
+        ),
+    }
 
     io_backend_fromFtq_wen = Signal()
     io_backend_fromFtq_ftqIdx = Signal()

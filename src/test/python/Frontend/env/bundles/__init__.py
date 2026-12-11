@@ -102,12 +102,19 @@ def _bind_bundle(bundle_type: type[Bundle], dut, *, required: bool):
         if not any(getattr(dut, name, None) is not None for name in names):
             absent_optional_members.update(group)
 
+    fake_dut_candidates = (
+        getattr(bundle_type, "SIGNAL_CANDIDATES_FAKE_DUT", {})
+        if getattr(dut, "_is_fake_frontend_dut", False)
+        else {}
+    )
     for attr_name in dir(bundle):
         if attr_name.startswith("_"):
             continue
         attr_value = getattr(bundle, attr_name)
         if isinstance(attr_value, Signal):
-            candidates = _signal_candidates(bundle_type, attr_name)
+            candidates = fake_dut_candidates.get(attr_name)
+            if candidates is None:
+                candidates = _signal_candidates(bundle_type, attr_name)
             signal_name = next(
                 (name for name in candidates if _dut_pin_if_present(dut, name) is not None),
                 candidates[0],
