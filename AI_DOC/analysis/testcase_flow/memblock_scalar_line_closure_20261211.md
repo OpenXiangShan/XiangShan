@@ -41,6 +41,8 @@
 
 两份新 cfg 随后以正式配置名复跑：Stream 的 261211141、SMS 的 261211144 均 PASS。再分别尝试 S1 PF 权重 10（261211142、261211145）与 S1 level=1（261211143、261211146，关闭固定主存范围以启用页级权重），保持 512/256 笔 Load，均 PASS。六个 PASS 合并后仅增 H3 的 4 项，T1/T5 没有进一步增量；参数打开或用例通过不等同于目标预取端口收到了该属性的响应。见[页级/故障对照](/nfs/home/lixiangrui/.tmp/atomic_sta1_coverage/pf_page_fault.VRZV42/results/results.tsv)。
 
+扩大训练地址窗口到 1 MiB、每个 seed 2,048 笔，保留相同 PC 索引。Stream 运行 261211151/152/153，SMS 运行 261211154/155/156；每组依次为正常、S1 PF 权重 15、S1 level 0/1 权重 30/70，6/6 PASS。与上一轮合并报告相比新增 **1,994 项**：T1 +1,972、T5 +18、H3 +1、D8 +3。见[仿真结果](/nfs/home/lixiangrui/.tmp/atomic_sta1_coverage/pf_more_ways.RGvAdg/results/results.tsv)和[冻结参数](/nfs/home/lixiangrui/.tmp/atomic_sta1_coverage/pf_more_ways.RGvAdg/tasks.json)。T1 达到本轮 Line 目标；这一结果不替代逐阶段权限功能覆盖检查。
+
 原批次记录保留：[首批](/nfs/home/lixiangrui/.tmp/atomic_sta1_coverage/first_cfg_run.4wQ5VM/results/results.tsv) 除 I05 PASS 外，261211101–108 共 8 次因未自然退出而中止；[第二批](/nfs/home/lixiangrui/.tmp/atomic_sta1_coverage/second_cfg_run.kJirMj/results/results.tsv) 261211209/210 FAIL，205–208、211–212 因联停 ABORTED。后续结果见 [排空对照](/nfs/home/lixiangrui/.tmp/atomic_sta1_coverage/flush_diag.CdFgSx/results/results.tsv)、[压力小样](/nfs/home/lixiangrui/.tmp/atomic_sta1_coverage/cfg_pilots.FboqtW/results/results.tsv)、[Uncache/CBO 恢复](/nfs/home/lixiangrui/.tmp/atomic_sta1_coverage/nc_cbo_recovery.jpEJU6/results/results.tsv)、[PC 与降压对照](/nfs/home/lixiangrui/.tmp/atomic_sta1_coverage/targeted_cfg_retry.qg0ERa/results/results.tsv)。原运行与改变参数的诊断变体分别记账。
 
 - **排空**：原 seed 261211101 在终结 4,000 项后无全局收尾；保持 seed、请求数，仅打开周期排空后完成。本现象与长 Sbuffer 超时和收尾要求看到新鲜 `sbIsEmpty=1` 一致。261211137 则已经发起 flush，等待 empty 超过 40,000 拍，仍需核对实际 Sbuffer/Uncache 哪个未空，暂不判定为 RTL 缺陷。
@@ -48,11 +50,11 @@
 
 ## 4. 逐场景剩余点
 
-[剩余逐行 CSV](/nfs/home/lixiangrui/.tmp/atomic_sta1_coverage/urg_scalar.tA5viB/remaining_scalar_lines.csv) 按实例、源码和行号关联场景。下表“新增”是所有 PASS 的并集；已排除项只记在排除列。顶层可构造但尚未验证的场景仍保留在分母。
+[剩余逐行 CSV](/nfs/home/lixiangrui/.tmp/atomic_sta1_coverage/urg_scalar.5gvQxW/remaining_scalar_lines.csv) 按实例、源码和行号关联场景。下表“新增”是所有 PASS 的并集；已排除项只记在排除列。顶层可构造但尚未验证的场景仍保留在分母。
 
 | 场景 | 基线未命中 | 新增 | 排除 | 仍未命中 | 入口和下一步 |
 |---|---:|---:|---:|---:|---|
-| T1 | 2,726 | 754 | 0 | 1,972 | 固定训练索引已命中普通预取翻译；余项按故障、页级和 stage 分组。优先尝试既有页级/故障 cfg，只有需要指定首次预取 VPN 或回包顺序才定向。 |
+| T1 | 2,726 | 2,726 | 0 | 0 | 扩大真实 Load 训练窗口后，本次基线列出的 T1 Line 已全部命中。 |
 | L1 | 1,221 | 0 | 0 | 1,221 | 随机与降压 cfg 均未自然结束。用较老 Store 延迟送 STA，年轻 Load 的顶层 issue 指明等待 ROB；分别对照 strict，检查实际 cause[0]、槽号和自然排空。 |
 | B1 | 976 | 841 | 0 | 135 | 密集 Store 与合法 flushSb 已覆盖 841 项；剩余 135 项包括全行写和组合。CBO.ZERO 单测通过但增量为零，需查目标口选择与提交并发。 |
 | L2 | 310 | 0 | 0 | 310 | 复用顶层 issue 入口，先发真实 STA，再延迟其 STD；年轻 Load 读取同地址，观测 data-invalid、重放最终写回及槽号。 |
@@ -61,7 +63,7 @@
 | B2 | 206 | 206 | 0 | 0 | 密集可缓存 Store + 周期 flushSb 已覆盖全部。 |
 | U1 | 187 | 0 | 0 | 187 | 第二批 NC 同窗和地址复用，拉长旧项在 A 前的等待；严格拍序以顶层背压定向。 |
 | I11 | 138 | 0 | 0 | 138 | 需 Frontend/I-Cache 顶层接口的真实请求与匹配响应；当前 agent 不提供驱动，保持缺口。 |
-| T5 | 103 | 18 | 0 | 85 | 预取训练实增 18 项；剩余加大 TLB 并行，按真实请求测试 stage、页级和各 slot。 |
+| T5 | 103 | 36 | 0 | 67 | 预取训练实增 36 项；剩余加大 TLB 并行，按真实请求测试 stage、页级和各 slot。 |
 | P1 | 97 | 0 | 0 | 97 | 先核实 PMP 高组 CSR 输入和 RM 对应；按 csr 写掩码/锁定再发不同权限访存。 |
 | D4 | 91 | 0 | 0 | 91 | 合法 MMIO 访问 DCache CtrlUnit；先核对寄存器访问路由，与 I10 一起构造。 |
 | D3 | 90 | 0 | 0 | 90 | 需要同一物理块、前一拍 Load/Prefetch 建项及下一拍已提交 Store；优先 cfg 压力，必要时顶层定向。 |
@@ -72,11 +74,11 @@
 | S02 | 36 | 0 | 0 | 36 | 常规 cfg 未自然结束，128 笔纯 Load 短延时变体 PASS 但无增量。按真实 miss 和 D.source 锁定回包 beat，改变目标 Load lane 发射相位。 |
 | U2 | 30 | 0 | 0 | 30 | 第二批 NC 压力；高槽及字节重叠不足时，以合法总线控制驻留。 |
 | U3 | 30 | 0 | 0 | 30 | 第二批 NC 错误响应；通过真实 A.source 返回匹配 D。历史异常不计 PASS 覆盖。 |
-| H3 | 24 | 16 | 0 | 8 | 已命中 16/24；提高双来源候选并发，剩余按真实相邻握手观察选中顺序。 |
+| H3 | 24 | 17 | 0 | 7 | 已命中 17/24；提高双来源候选并发，剩余按真实相邻握手观察选中顺序。 |
 | D5 | 22 | 0 | 0 | 22 | Probe 批 cfg PASS；不足以占满低槽。下一步从顶层 B 连续发合法 Probe，按匹配的 C 握手验证高槽。 |
 | S04 | 17 | 0 | 17 | 0 | 同一个合法 DCache 响应的 miss 与 replay 相等。状态判断需要 miss=1 且 replay 不取真，在该 RTL 构型不可达。 |
 | H1 | 14 | 14 | 0 | 0 | Stream 稳定 PC 训练已全部命中。 |
-| D8 | 12 | 0 | 0 | 12 | 与 D4 一起核对伪错误控制是否有合法 MMIO 入口；预取监控用普通访存训练。 |
+| D8 | 12 | 3 | 0 | 9 | 预取负载新增 3 项；余项与 D4 一起核对伪错误控制是否有合法 MMIO 入口；预取监控用普通访存训练。 |
 | H2 | 8 | 8 | 0 | 0 | SMS 稳定 PC 训练已全部命中。 |
 | I01 | 8 | 4 | 0 | 4 | 普通预取训练已覆盖一半；按真实 PF0/PF1 请求检查阶段选择，剩余组合需对应的顶层 CSR 和 L2TLB 合法响应。 |
 | T2 | 8 | 0 | 0 | 8 | 先核实合法顶层翻译事务可否保留重叠映射；不可由合法事务构造时必须有静态证明。 |
@@ -100,9 +102,9 @@
 | 原基线原排除 | 159,949 / 167,060 | 7,111 |
 | 加入 S04 静态不可达排除 | 159,949 / 167,043 | 7,094 |
 | 加入共享实例的 68 项向量专用排除 | 159,949 / 166,975 | 7,026 |
-| 合入 22 个补测 PASS | **161,815 / 166,975（96.9097%）** | **5,160** |
+| 合入 28 个补测 PASS | **163,809 / 166,975（98.1039%）** | **3,166** |
 
 - S04 的同一合法 DCache 响应的 miss/replay 两位恒等。见 `MainPipe.sv:2632/2634`、`DCache.sv:20348`；两位若都为 X，`if (miss)` 也不取真。因此 `AtomicsUnit.sv:441–451,453–458` 对应 Block 71–81、83–88 仅减去 17 个分母项。
 - 向量专用只排十个块：MemBlock 590；VirtualLoadQueue 2558/2559；StoreQueue 5079–5082、7061、7067、7069。包括向量 Segment 异常寄存器、向量提交和异常 ROB key。保持相邻的共享异常输出、S2 等待及标量 CBO/MMIO。见 [独立映射](/nfs/home/lixiangrui/.tmp/atomic_sta1_coverage/revisit_wave.ajLJfZ/vector_exclusion_handoff.txt)。
-- [排除文件](/nfs/home/lixiangrui/.tmp/atomic_sta1_coverage/memblock_line_exclude_scalar.elfile)、[同口径基线](/nfs/home/lixiangrui/.tmp/atomic_sta1_coverage/baseline_exclude_scalar/hierarchy.html:100)、[累计报告](/nfs/home/lixiangrui/.tmp/atomic_sta1_coverage/urg_scalar.tA5viB/cumulative/hierarchy.html:100)、[PASS 选择](/nfs/home/lixiangrui/.tmp/atomic_sta1_coverage/urg_scalar.tA5viB/pass_rows.tsv)及[逐项差值](/nfs/home/lixiangrui/.tmp/atomic_sta1_coverage/urg_scalar.tA5viB/delta/line_delta.csv)。相对于同一分母基线实增 1,866 项；85 项排除未进入新增计数。
-- 本轮未到 100%。T1 仍缺 1,972，L1/L2 仍缺 1,531。优先按翻译属性继续拆 cfg，LSQ 收尾另作顶层定向定位；多路响应择拍、尾部槽占用再使用顶层定向。对 I11 等缺对端的场景，先补合法顶层事务和检查。尚未查清可达性或缺驱动的项不作为分母排除。
+- [排除文件](/nfs/home/lixiangrui/.tmp/atomic_sta1_coverage/memblock_line_exclude_scalar.elfile)、[同口径基线](/nfs/home/lixiangrui/.tmp/atomic_sta1_coverage/baseline_exclude_scalar/hierarchy.html:100)、[累计报告](/nfs/home/lixiangrui/.tmp/atomic_sta1_coverage/urg_scalar.5gvQxW/cumulative/hierarchy.html:100)、[PASS 选择](/nfs/home/lixiangrui/.tmp/atomic_sta1_coverage/urg_scalar.5gvQxW/pass_rows.tsv)及[逐项差值](/nfs/home/lixiangrui/.tmp/atomic_sta1_coverage/urg_scalar.5gvQxW/delta/line_delta.csv)。相对于同一分母基线实增 3,860 项；85 项排除未进入新增计数。
+- 本轮未到 100%。T1 已补齐，L1/L2 仍缺 1,531。后续优先处理 LSQ 收尾及顶层定向；多路响应择拍、尾部槽占用再使用顶层定向。对 I11 等缺对端的场景，先补合法顶层事务和检查。尚未查清可达性或缺驱动的项不作为分母排除。
