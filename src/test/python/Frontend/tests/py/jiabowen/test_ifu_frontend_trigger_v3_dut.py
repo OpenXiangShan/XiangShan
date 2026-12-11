@@ -16,6 +16,7 @@ _BASE = 0x8000_0000
 _TARGET = _BASE + 0x200
 _RECOVERY_TARGET = _BASE + 0x3000
 _CNOP = 0x0001
+_TIMING_INPUT = "io_csrCtrl_frontendTrigger_tUpdate_bits_tdata_timing"
 _PIPELINE_OWNER_GROUP = "ifu_v3_pipeline_owner_model"
 _BOUNDARY_OWNER_GROUP = "ifu_v3_boundary_owner_model"
 _OWNER_LEAVES = {
@@ -217,19 +218,16 @@ def _redirect_to_target(env) -> None:
         marks=(
             pytest.mark.funcov_bins("BIN-1000"),
             pytest.mark.funcov_closure_pending,
-            pytest.mark.xfail(
-                strict=True,
-                raises=AssertionError,
-                reason=(
-                    "current Frontend DUT has no tUpdate.tdata.timing input; "
-                    "retain the exact timing-chain scenario for design review"
-                ),
-            ),
         ),
     ),
 ])
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_frontend_trigger_config_compare_chain_action_and_lane_alignment(env, timing_mismatch) -> None:
+    if timing_mismatch and getattr(env.dut, _TIMING_INPUT, None) is None:
+        pytest.skip(
+            "current DUT does not export tUpdate.tdata.timing; "
+            "BIN-1000 remains closure-pending until the design exposes the capability"
+        )
     payload = int(_CNOP).to_bytes(2, "little") * 8192
     LoadProgramSequence(
         image=ProgramImage(payload=payload, base_addr=_BASE),
