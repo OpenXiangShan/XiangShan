@@ -421,10 +421,12 @@ def test_complete_recovery_waits_for_six_and_grades_only_suffix(monkeypatch):
         set_a_ready=lambda _value: None,
         get_stats=lambda: {},
     )
+    release_calls = []
     backend_model = SimpleNamespace(
         commit_min_delay=4096,
         commit_max_delay=4096,
         set_can_accept=lambda value: setattr(backend_model, "can_accept", value),
+        release_commit_ready_holds=lambda **kwargs: release_calls.append(kwargs) or 1,
     )
     monitor = SimpleNamespace(observations=[])
     env = SimpleNamespace(
@@ -462,4 +464,4 @@ def test_complete_recovery_waits_for_six_and_grades_only_suffix(monkeypatch):
     )
     assert accepted == [(0x80000000, 0x13, False), *recovery]
     assert backend_model.can_accept == 1
-    assert backend_model.commit_min_delay == backend_model.commit_max_delay == 0
+    assert release_calls == [{"min_delay": 3, "max_delay": 10}]

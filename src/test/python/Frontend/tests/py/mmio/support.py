@@ -433,8 +433,12 @@ def complete_mmio_redirect_recovery(
         # backend accepting and draining entries so a long suffix cannot fill
         # IBuffer and stop before all recovery requests are issued.
         env.backend_model.set_can_accept(1)
-        env.backend_model.commit_min_delay = 0
-        env.backend_model.commit_max_delay = 0
+        release = getattr(env.backend_model, "release_commit_ready_holds", None)
+        if callable(release):
+            release(min_delay=3, max_delay=10)
+        else:
+            env.backend_model.commit_min_delay = 3
+            env.backend_model.commit_max_delay = 10
     request_before = agent.req_count
     accepted_before = len(accepted) if recovery_accept_start is None else int(recovery_accept_start)
     if recovery_accept_start is None:

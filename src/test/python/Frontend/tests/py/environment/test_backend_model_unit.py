@@ -59,6 +59,24 @@ def _sample_cfvec(model: BackendModel, interface: _ObserveIf) -> None:
     model._sample_cfvec()
 
 
+def test_release_commit_ready_holds_clamps_live_ftq_timers() -> None:
+    model = BackendModel(commit_min_delay=4096, commit_max_delay=4096)
+    model.current_cycle = 700
+    current = FtqEntry(ftq_flag=0, ftq_value=2, commit_ready_cycle=4796)
+    older = FtqEntry(ftq_flag=0, ftq_value=1, commit_ready_cycle=4795)
+    already_ready = FtqEntry(ftq_flag=0, ftq_value=3, commit_ready_cycle=700)
+    model._current_ftq_entry = current
+    model.ftq_entries = deque([older, already_ready, current])
+
+    released = model.release_commit_ready_holds(min_delay=3, max_delay=10)
+
+    assert released == 2
+    assert current.commit_ready_cycle == 700
+    assert older.commit_ready_cycle == 700
+    assert already_ready.commit_ready_cycle == 700
+    assert (model.commit_min_delay, model.commit_max_delay) == (3, 10)
+
+
 def test_backend_model_requires_current_monitor_snapshot_for_cfvec() -> None:
     model = BackendModel()
     interface = _ObserveIf()

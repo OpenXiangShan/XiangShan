@@ -3081,6 +3081,41 @@ class BackendModel:
         self.can_accept = 1 if int(value) else 0
         self.logger.info("backend can_accept=%d", self.can_accept)
         self._publish("backend.can_accept", {"value": self.can_accept}, level="DEBUG")
+    def release_commit_ready_holds(
+        self, *, min_delay: int = 3, max_delay: int = 10,
+    ) -> int:
+        """Release an explicit test-only commit hold across the live FTQ epoch.
+
+        Tests use long commit delays to hold a particular in-flight FTQ entry
+        across a redirect. Because the resulting ``commit_ready_cycle`` is
+        absolute, restoring delay configuration alone cannot release entries
+        that were already sampled. This method deliberately clamps those active
+        timers to the current cycle after the frozen proof has completed.
+        """
+        self.commit_min_delay = int(min_delay)
+        self.commit_max_delay = int(max_delay)
+        if self.commit_max_delay < self.commit_min_delay:
+            raise ValueError("commit_max_delay must be >= commit_min_delay")
+        now = int(self.current_cycle)
+        released = 0
+        entries = list(self.ftq_entries)
+        if self._current_ftq_entry is not None:
+            entries.append(self._current_ftq_entry)
+        seen: set[int] = set()
+        for entry in entries:
+            identity = id(entry)
+            if identity in seen:
+                continue
+            seen.add(identity)
+            if int(entry.commit_ready_cycle) > now:
+                entry.commit_ready_cycle = now
+                released += 1
+        self.logger.info(
+            "commit holds released: entries=%d current_cycle=%d min_delay=%d max_delay=%d",
+            released, now, self.commit_min_delay, self.commit_max_delay,
+        )
+        return released
+
 
     def live_ftq_identities(self) -> tuple[dict, ...]:
         """Snapshot observed, uncommitted instructions with authoritative FTQ start PCs."""
