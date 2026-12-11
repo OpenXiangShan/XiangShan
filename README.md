@@ -14,6 +14,13 @@ Copyright 2020-2022 by Peng Cheng Laboratory.
 
 * Micro-architecture documentation of XiangShan has been published. Please check out https://xiangshan-doc.readthedocs.io
 
+## Implementation
+
+Now The TraceRTL implementation has merged into the OpenXiangShan @ kunminghu-v3. 
+
+- [OpenXiangShan](https://github.com/OpenXiangShan/XiangShan)
+- [TraceRTL Pr](https://github.com/OpenXiangShan/XiangShan/pull/6774/)
+
 ## Publications
 
 ### MICRO 2022: Towards Developing High Performance RISC-V Processors Using Agile Methodology
