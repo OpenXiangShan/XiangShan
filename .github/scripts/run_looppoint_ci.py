@@ -420,6 +420,9 @@ def run(profile, spec, output, workers, max_cycles, workloads=None, cst_file=Non
         raise ValueError('explicit EMU cycle limit must fit a signed 64-bit integer')
     plan, roi, runner = build_plan(profile, output, workloads)
     output = Path(output).resolve()
+    print('BATCH_PREPARED ' + json.dumps({'profile': profile['id'],
+          'selected': len(plan['requested_case_ids']), 'runnable': len(plan['cases']),
+          'blocked': len(plan['blocked_cases']), 'output': str(output)}, allow_nan=False), flush=True)
     target = backend(spec, profile, output)
     full = profile.get('mode') == 'full_roi'
     memory = int(next(line.split()[1] for line in Path('/proc/meminfo').read_text().splitlines()
@@ -454,7 +457,20 @@ def run(profile, spec, output, workers, max_cycles, workloads=None, cst_file=Non
     target['target_config'] = roi.artifact(output / 'runtime-config.json')
     for case in plan['cases']:
         (Path(case['config']['path']).parent / 'dramsim3').mkdir()
-    records = runner.run_suite(plan, launch, output / 'execution', workers=capacity) if plan['cases'] else []
+    progress_path = Path(__file__).with_name('roi_ci_progress.py')
+    progress_spec = importlib.util.spec_from_file_location('roi_ci_progress', progress_path)
+    progress_module = importlib.util.module_from_spec(progress_spec)
+    progress_spec.loader.exec_module(progress_module)
+    progress = progress_module.ProgressReporter(plan, output, workers, capacity)
+    progress.start()
+    records = []
+    try:
+        records = runner.run_suite(plan, launch, output / 'execution', workers=capacity) if plan['cases'] else []
+    except BaseException as error:
+        progress.finish(records, error=error)
+        raise
+    else:
+        progress.finish(records)
     by_id = {case['case_id']: case for case in plan['cases']}
     measurements = []
     for record in records:
@@ -490,6 +506,7 @@ def run(profile, spec, output, workers, max_cycles, workloads=None, cst_file=Non
     summary['profile'] = profile['_manifest']
     summary['result_directory'] = str(output)
     write(output / 'summary.json', summary)
+    progress.results(summary, measurements)
     return summary
 
 

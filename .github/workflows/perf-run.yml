@@ -413,6 +413,7 @@ jobs:
             ${{ env.LP_RESULT_DIR }}/summary.json
             ${{ env.LP_RESULT_DIR }}/plan.json
             ${{ env.LP_RESULT_DIR }}/concurrency.json
+            ${{ env.LP_RESULT_DIR }}/progress.jsonl
             ${{ env.LP_RESULT_DIR }}/preflight.log
             ${{ env.LP_RESULT_DIR }}/preflight-api.json
             ${{ env.LP_RESULT_DIR }}/workflow-preflight/*.json
