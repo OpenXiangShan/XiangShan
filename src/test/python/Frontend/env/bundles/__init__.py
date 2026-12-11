@@ -21,10 +21,24 @@ from .performance import FrontendPerformanceBundle
 from .uncache import UncacheBundle
 
 
-def _dut_pin_optional(dut, signal_name: str):
+def _dut_pin_if_present(dut, signal_name: str):
     if dut is None:
-        return DummySignal()
-    pin = getattr(dut, str(signal_name), None)
+        return None
+    backing = getattr(dut, "_signals", None)
+    if isinstance(backing, dict):
+        pin = backing.get(str(signal_name))
+        if pin is not None:
+            return pin
+        pin = vars(dut).get(str(signal_name))
+        if pin is not None:
+            return pin
+        if getattr(dut, "_is_fake_frontend_dut", False):
+            return None
+    return getattr(dut, str(signal_name), None)
+
+
+def _dut_pin_optional(dut, signal_name: str):
+    pin = _dut_pin_if_present(dut, signal_name)
     return DummySignal() if pin is None else pin
 
 
@@ -86,7 +100,7 @@ def _bind_bundle(bundle_type: type[Bundle], dut, *, required: bool):
         if isinstance(attr_value, Signal):
             candidates = _signal_candidates(bundle_type, attr_name)
             signal_name = next(
-                (name for name in candidates if getattr(dut, name, None) is not None),
+                (name for name in candidates if _dut_pin_if_present(dut, name) is not None),
                 candidates[0],
             )
             setattr(
