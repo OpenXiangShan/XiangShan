@@ -327,52 +327,110 @@ case class XSCoreParameters
   val RegCacheSize = IntRegCacheSize + MemRegCacheSize
   val RegCacheIdxWidth = log2Up(RegCacheSize)
 
+  // Group endpoints by physical port. Each (port, priority) pair sets priority independently of tuple position.
+  // SrcN names the EXU source slot. An RF qualifier distinguishes alternatives in the same slot.
+
+  // List all integer and floating-point read ports so moving a source only changes two rows.
+  private val (alu0Src0, std0IntSrc0)        = (IntRD(0, 0), IntRD(0, 1))
+  private val (alu0Src1, bju0Src0)           = (IntRD(1, 0), IntRD(1, 1))
+  private val (alu1Src0, std1IntSrc0)        = (IntRD(2, 0), IntRD(2, 1))
+  private val (alu1Src1, bju1Src0)           = (IntRD(3, 0), IntRD(3, 1))
+  private val alu2Src0                       = IntRD(4, 0)
+  private val (alu2Src1, bju2Src0)           = (IntRD(5, 0), IntRD(5, 1))
+  private val (alu3Src0, sta0Src0)           = (IntRD(6, 0), IntRD(6, 1))
+  private val (ldu0Src0, alu3Src1, bju0Src1) = (IntRD(7, 0), IntRD(7, 1), IntRD(7, 2))
+  private val (alu4Src0, sta1Src0)           = (IntRD(8, 0), IntRD(8, 1))
+  private val (ldu1Src0, alu4Src1, bju1Src1) = (IntRD(9, 0), IntRD(9, 1), IntRD(9, 2))
+  private val alu5Src0                       = IntRD(10, 0)
+  private val (ldu2Src0, alu5Src1, bju2Src1) = (IntRD(11, 0), IntRD(11, 1), IntRD(11, 2))
+
+  private val alu0IntWb               = IntWB(0, 0)
+  private val alu1IntWb               = IntWB(1, 0)
+  private val alu2IntWb               = IntWB(2, 0)
+  private val (alu3IntWb, fex0IntWb)  = (IntWB(3, 0), IntWB(3, 1))
+  private val (alu4IntWb, vfex0IntWb) = (IntWB(4, 0), IntWB(4, 1))
+  private val alu5IntWb               = IntWB(5, 0)
+  private val ldu0IntWb               = IntWB(6, 0)
+  private val ldu1IntWb               = IntWB(7, 0)
+  private val ldu2IntWb               = IntWB(8, 0)
+
+  private val fex0Src0                  = FpRD(0, 0)
+  private val fex0Src1                  = FpRD(1, 0)
+  private val fex0Src2                  = FpRD(2, 0)
+  private val fex1Src0                  = FpRD(3, 0)
+  private val fex1Src1                  = FpRD(4, 0)
+  private val fex1Src2                  = FpRD(5, 0)
+  private val fex2Src0                  = FpRD(6, 0)
+  private val fex2Src1                  = FpRD(7, 0)
+  private val fex2Src2                  = FpRD(8, 0)
+  private val fex3Src0                  = FpRD(9, 0)
+  private val fex3Src1                  = FpRD(10, 0)
+  private val fex3Src2                  = FpRD(11, 0)
+  private val (std0FpSrc0, vfex0FpSrc0) = (FpRD(12, 0), FpRD(12, 1))
+  private val (std1FpSrc0, vfex1FpSrc0) = (FpRD(13, 0), FpRD(13, 1))
+
+  private val (fex0FpWb, alu2FpWb)  = (FpWB(0, 0), FpWB(0, 1))
+  private val fex1FpWb              = FpWB(1, 0)
+  private val fex2FpWb              = FpWB(2, 0)
+  private val fex3FpWb              = FpWB(3, 0)
+  private val ldu0FpWb              = FpWB(4, 0)
+  private val ldu1FpWb              = FpWB(5, 0)
+  private val (ldu2FpWb, vfex0FpWb) = (FpWB(6, 0), FpWB(6, 0))
+
+  private val ldu0VfWb  = VfWB(0, 0)
+  private val ldu1VfWb  = VfWB(1, 0)
+  private val ldu2VfWb  = VfWB(2, 0)
+  private val vfex0VfWb = VfWB(3, 0)
+  private val vfex1VfWb = VfWB(4, 0)
+  private val vfex2VfWb = VfWB(5, 0)
+  private val vfex3VfWb = VfWB(6, 0)
+
   val intSchdParams = {
     implicit val schdType: SchedulerType = IntScheduler()
     SchdBlockParams(Seq(
       IssueBlockParams(Seq(
-        ExeUnitParams("ALU0", Seq(AluCfg, CsrCfg, FenceCfg, LinkCfg), Seq(IntWB(port = 0, 0)), Seq(Seq(IntRD(0, 0)), Seq(IntRD(1, 0))), true, 2),
-        ExeUnitParams("BJU0", Seq(BrhCfg, NJmpCfg), Seq(), Seq(Seq(IntRD(1, 1)), Seq(IntRD(7, 2))))
+        ExeUnitParams("ALU0", Seq(AluCfg, CsrCfg, FenceCfg, LinkCfg), Seq(alu0IntWb), Seq(Seq(alu0Src0), Seq(alu0Src1)), true, 2),
+        ExeUnitParams("BJU0", Seq(BrhCfg, NJmpCfg), Seq(), Seq(Seq(bju0Src0), Seq(bju0Src1)))
       ), numEntries = 18, numEnq = 2, numComp = 10),
       IssueBlockParams(Seq(
-        ExeUnitParams("ALU1", Seq(AluCfg, DivCfg), Seq(IntWB(port = 1, 0)), Seq(Seq(IntRD(2, 0)), Seq(IntRD(3, 0))), true, 2),
-        ExeUnitParams("BJU1", Seq(BrhCfg, NJmpCfg), Seq(), Seq(Seq(IntRD(3, 1)), Seq(IntRD(9, 2))))
+        ExeUnitParams("ALU1", Seq(AluCfg, DivCfg), Seq(alu1IntWb), Seq(Seq(alu1Src0), Seq(alu1Src1)), true, 2),
+        ExeUnitParams("BJU1", Seq(BrhCfg, NJmpCfg), Seq(), Seq(Seq(bju1Src0), Seq(bju1Src1)))
       ), numEntries = 18, numEnq = 2, numComp = 10),
       IssueBlockParams(Seq(
         ExeUnitParams(
           "ALU2",
           Seq(AluCfg, I2fCfg),
-          Seq(IntWB(port = 2, 0), FpWB(port = 0, 1)),
-          Seq(Seq(IntRD(4, 0)), Seq(IntRD(5, 0))),
+          Seq(alu2IntWb, alu2FpWb),
+          Seq(Seq(alu2Src0), Seq(alu2Src1)),
           true,
           2,
         ),
-        ExeUnitParams("BJU2", Seq(BrhCfg, NJmpCfg), Seq(), Seq(Seq(IntRD(5, 1)), Seq(IntRD(11, 2))))
+        ExeUnitParams("BJU2", Seq(BrhCfg, NJmpCfg), Seq(), Seq(Seq(bju2Src0), Seq(bju2Src1)))
       ), numEntries = 18, numEnq = 2, numComp = 10),
       IssueBlockParams(Seq(
         ExeUnitParams(
           "ALU3",
           Seq(AluCfg, BkuCfg, VSetCfg),
-          Seq(IntWB(port = 3, 0)),
-          Seq(Seq(IntRD(6, 0)), Seq(IntRD(7, 1))),
+          Seq(alu3IntWb),
+          Seq(Seq(alu3Src0), Seq(alu3Src1)),
           true,
           2,
           vlRD = VlRD(9, 0),
-          vlWB = VlWB(port = intSchdVlWbPort, 0),
+          vlWB = VlWB(intSchdVlWbPort, 0),
         )
       ), numEntries = IssueQueueSize, numEnq = 2, numComp = IssueQueueCompEntrySize),
       IssueBlockParams(Seq(
-        ExeUnitParams("ALU4", Seq(AluCfg, MulCfg), Seq(IntWB(port = 4, 0)), Seq(Seq(IntRD(8, 0)), Seq(IntRD(9, 1))), true, 2)
+        ExeUnitParams("ALU4", Seq(AluCfg, MulCfg), Seq(alu4IntWb), Seq(Seq(alu4Src0), Seq(alu4Src1)), true, 2)
       ), numEntries = IssueQueueSize, numEnq = 2, numComp = IssueQueueCompEntrySize),
       IssueBlockParams(Seq(
-        ExeUnitParams("ALU5", Seq(AluCfg, MulCfg), Seq(IntWB(port = 5, 0)), Seq(Seq(IntRD(10, 0)), Seq(IntRD(11, 1))), true, 2)
+        ExeUnitParams("ALU5", Seq(AluCfg, MulCfg), Seq(alu5IntWb), Seq(Seq(alu5Src0), Seq(alu5Src1)), true, 2)
       ), numEntries = IssueQueueSize, numEnq = 2, numComp = IssueQueueCompEntrySize),
       IssueBlockParams(Seq(
         ExeUnitParams(
           "LDU0",
           Seq(LduCfg),
-          Seq(IntWB(6, 0), FpWB(4, 0), VfWB(0, 0)),
-          Seq(Seq(IntRD(7, 0))),
+          Seq(ldu0IntWb, ldu0FpWb, ldu0VfWb),
+          Seq(Seq(ldu0Src0)),
           true,
           2,
           vlRD = VlRD(4, 0),
@@ -384,8 +442,8 @@ case class XSCoreParameters
         ExeUnitParams(
           "LDU1",
           Seq(LduCfg),
-          Seq(IntWB(7, 0), FpWB(5, 0), VfWB(1, 0)),
-          Seq(Seq(IntRD(9, 0))),
+          Seq(ldu1IntWb, ldu1FpWb, ldu1VfWb),
+          Seq(Seq(ldu1Src0)),
           true,
           2,
           vlRD = VlRD(5, 0),
@@ -397,8 +455,8 @@ case class XSCoreParameters
         ExeUnitParams(
           "LDU2",
           Seq(LduCfg),
-          Seq(IntWB(8, 0), FpWB(6, 0), VfWB(2, 0)),
-          Seq(Seq(IntRD(11, 0))),
+          Seq(ldu2IntWb, ldu2FpWb, ldu2VfWb),
+          Seq(Seq(ldu2Src0)),
           true,
           2,
           vlRD = VlRD(6, 0),
@@ -411,7 +469,7 @@ case class XSCoreParameters
           "STA0",
           Seq(StaCfg, MouCfg),
           Seq(FakeIntWB()),
-          Seq(Seq(IntRD(6, 1))),
+          Seq(Seq(sta0Src0)),
           vlRD = VlRD(7, 0),
           v0RD = V0RD(7, 0),
         ),
@@ -421,16 +479,16 @@ case class XSCoreParameters
           "STA1",
           Seq(StaCfg, MouCfg),
           Seq(FakeIntWB()),
-          Seq(Seq(IntRD(8, 1))),
+          Seq(Seq(sta1Src0)),
           vlRD = VlRD(8, 0),
           v0RD = V0RD(8, 0),
         ),
       ), numEntries = 16, numEnq = 2, numComp = 12),
       IssueBlockParams(Seq(
-        ExeUnitParams("STD0", Seq(StdCfg, MoudCfg), Seq(), Seq(Seq(IntRD(0, 1), FpRD(12, 0)))),
+        ExeUnitParams("STD0", Seq(StdCfg, MoudCfg), Seq(), Seq(Seq(std0IntSrc0, std0FpSrc0))),
       ), numEntries = 16, numEnq = 2, numComp = 12),
       IssueBlockParams(Seq(
-        ExeUnitParams("STD1", Seq(StdCfg, MoudCfg), Seq(), Seq(Seq(IntRD(2, 1), FpRD(13, 0)))),
+        ExeUnitParams("STD1", Seq(StdCfg, MoudCfg), Seq(), Seq(Seq(std1IntSrc0, std1FpSrc0))),
       ), numEntries = 16, numEnq = 2, numComp = 12),
     ),
       numPregs = intPreg.numEntries,
@@ -448,18 +506,18 @@ case class XSCoreParameters
         ExeUnitParams(
           "FEX0",
           Seq(FaluCfg, FmulCfg, FcvtCfg, FcmpCfg),
-          Seq(FpWB(port = 0, 0), IntWB(port = 3, 1)),
-          Seq(Seq(FpRD(0, 0)), Seq(FpRD(1, 0)), Seq(FpRD(2, 0))),
+          Seq(fex0FpWb, fex0IntWb),
+          Seq(Seq(fex0Src0), Seq(fex0Src1), Seq(fex0Src2)),
         ),
       ), numEntries = 20, numEnq = 2, numComp = 18),
       IssueBlockParams(Seq(
-        ExeUnitParams("FEX1", Seq(FaluCfg, FmulCfg, FdivCfg), Seq(FpWB(port = 1, 0)), Seq(Seq(FpRD(3, 0)), Seq(FpRD(4, 0)), Seq(FpRD(5, 0)))),
+        ExeUnitParams("FEX1", Seq(FaluCfg, FmulCfg, FdivCfg), Seq(fex1FpWb), Seq(Seq(fex1Src0), Seq(fex1Src1), Seq(fex1Src2))),
       ), numEntries = 20, numEnq = 2, numComp = 18),
       IssueBlockParams(Seq(
-        ExeUnitParams("FEX2", Seq(FaluCfg, FmulCfg, FdivCfg), Seq(FpWB(port = 2, 0)), Seq(Seq(FpRD(6, 0)), Seq(FpRD(7, 0)), Seq(FpRD(8, 0)))),
+        ExeUnitParams("FEX2", Seq(FaluCfg, FmulCfg, FdivCfg), Seq(fex2FpWb), Seq(Seq(fex2Src0), Seq(fex2Src1), Seq(fex2Src2))),
       ), numEntries = 20, numEnq = 2, numComp = 18),
       IssueBlockParams(Seq(
-        ExeUnitParams("FEX3", Seq(FaluCfg, FmulCfg), Seq(FpWB(port = 3, 0)), Seq(Seq(FpRD(9, 0)), Seq(FpRD(10, 0)), Seq(FpRD(11, 0)))),
+        ExeUnitParams("FEX3", Seq(FaluCfg, FmulCfg), Seq(fex3FpWb), Seq(Seq(fex3Src0), Seq(fex3Src1), Seq(fex3Src2))),
       ), numEntries = 20, numEnq = 2, numComp = 18),
     ),
       numPregs = fpPreg.numEntries,
@@ -476,8 +534,8 @@ case class XSCoreParameters
         ExeUnitParams(
           "VFEX0",
           Seq(VialuCfg, VimacCfg, VmoveCfg, VfcvtCfg, VfmacCfg),
-          Seq(VfWB(port = 3, 0), IntWB(port = 4, 1), FpWB(port = 6, 0)),
-          Seq(Seq(VfRD(0, 0), FpRD(12, 1)), Seq(VfRD(1, 0)), Seq(VfRD(2, 0))),
+          Seq(vfex0VfWb, vfex0IntWb, vfex0FpWb),
+          Seq(Seq(VfRD(0, 0), vfex0FpSrc0), Seq(VfRD(1, 0)), Seq(VfRD(2, 0))),
           vlRD = VlRD(0, 0),
           v0WB = V0WB(0, 0),
           v0RD = V0RD(0, 0),
@@ -487,8 +545,8 @@ case class XSCoreParameters
         ExeUnitParams(
           "VFEX1",
           Seq(VialuCfg, VidivCfg, VfmacCfg, VfdivCfg),
-          Seq(VfWB(port = 4, 0)),
-          Seq(Seq(VfRD(3, 0), FpRD(13, 1)), Seq(VfRD(4, 0)), Seq(VfRD(5, 0))),
+          Seq(vfex1VfWb),
+          Seq(Seq(VfRD(3, 0), vfex1FpSrc0), Seq(VfRD(4, 0)), Seq(VfRD(5, 0))),
           vlRD = VlRD(1, 0),
           v0WB = V0WB(1, 0),
           v0RD = V0RD(1, 0),
@@ -498,7 +556,7 @@ case class XSCoreParameters
         ExeUnitParams(
           "VFEX2",
           Seq(VialuCfg),
-          Seq(VfWB(port = 5, 0)),
+          Seq(vfex2VfWb),
           Seq(Seq(VfRD(6, 0)), Seq(VfRD(7, 0)), Seq(VfRD(8, 0))),
           vlRD = VlRD(2, 0),
           v0WB = V0WB(2, 0),
@@ -509,7 +567,7 @@ case class XSCoreParameters
         ExeUnitParams(
           "VFEX3",
           Seq(VialuCfg),
-          Seq(VfWB(port = 6, 0)),
+          Seq(vfex3VfWb),
           Seq(Seq(VfRD(9, 0)), Seq(VfRD(10, 0)), Seq(VfRD(11, 0))),
           vlRD = VlRD(3, 0),
           v0WB = V0WB(3, 0),
