@@ -94,6 +94,59 @@ trait Helpers extends HasPhrParameters with HalfAlignHelper with PhrHelper {
     updateResult
   }
 
+  // Shift one more block's path hash into a running hash: the older bits move up by Shamt, the new hash lands below.
+  def shiftInHash(acc: UInt, hash: UInt, width: Int): UInt =
+    ((acc << Shamt).asUInt ^ hash)(width - 1, 0)
+
+  // The part of a group hash that numTaken taken blocks reach: one whole path hash, plus one Shamt per further block.
+  def groupHashUpTo(groupHash: UInt, numTaken: Int): UInt =
+    if (numTaken == 0) 0.U else groupHash(PathHashWidth + (numTaken - 1) * Shamt - 1, 0)
+
+  // A window after numTaken taken blocks: shifted by one Shamt per block, with the group hash XORed over its newest bits.
+  def advanceWindow(base: UInt, groupHash: UInt, numTaken: Int, width: Int): UInt =
+    ((base << (numTaken * Shamt)).asUInt ^ groupHashUpTo(groupHash, numTaken))(width - 1, 0)
+
+  // advanceWindow for a runtime count of taken blocks, given one-hot over 0 to MaxPredictionNum
+  def advanceWindow(base: UInt, groupHash: UInt, numTakenOH: Seq[Bool], width: Int): UInt =
+    Mux1H(numTakenOH, numTakenOH.indices.map(n => advanceWindow(base, groupHash, n, width)))
+
+  /** Advance every folded history by numTaken taken blocks, as advanceWindow advances the window it folds.
+    *
+    * Folding is linear over XOR, so the window's shift and the group hash fold separately and combine at the end. That
+    * is what lets one step carry several blocks: their path hashes sit at different offsets within the group hash,
+    * which a single hash-high argument could not express. oldestBits(i) holds the bits that leave
+    * baseFoldedPhr.hist(i)'s span.
+    */
+  def foldGroup(
+      baseFoldedPhr: PhrAllFoldedHistories,
+      oldestBits:    Seq[Vec[Bool]],
+      groupHash:     UInt,
+      numTaken:      Int
+  ): PhrAllFoldedHistories =
+    if (numTaken == 0) baseFoldedPhr
+    else {
+      val res = Wire(chiselTypeOf(baseFoldedPhr))
+      for (i <- baseFoldedPhr.hist.indices) {
+        val h       = baseFoldedPhr.hist(i)
+        val num     = numTaken * Shamt
+        val shifted = h.update(oldestBits(i), num, 0.U(num.W), 0.U(PathHashHighWidth.W)).foldedHist
+        // bits past the span are dropped: they leave the window as they arrive
+        val bits = groupHashUpTo(groupHash, numTaken)
+        res.hist(i).foldedHist :=
+          shifted ^ computeFoldedHist(bits, h.info.FoldedLength)(min(bits.getWidth, h.info.HistoryLength))
+      }
+      res
+    }
+
+  // foldGroup for a runtime count of taken blocks, given one-hot over 0 to MaxPredictionNum
+  def foldGroup(
+      baseFoldedPhr: PhrAllFoldedHistories,
+      oldestBits:    Seq[Vec[Bool]],
+      groupHash:     UInt,
+      numTakenOH:    Seq[Bool]
+  ): PhrAllFoldedHistories =
+    Mux1H(numTakenOH, numTakenOH.indices.map(n => foldGroup(baseFoldedPhr, oldestBits, groupHash, n)))
+
   def computeAllFoldedPhr(hist: UInt): PhrAllFoldedHistories = {
     val foldedPhr = WireInit(0.U.asTypeOf(new PhrAllFoldedHistories(AllFoldedHistoryInfo)))
     AllFoldedHistoryInfo.foreach { info =>
