@@ -126,6 +126,10 @@ class L2TLBImp(outer: L2TLB)(implicit p: Parameters) extends PtwModule(outer) wi
     }
   }
 
+  pmp.io.epmpCSR.foreach { epmpCSR =>
+    pmp_check.foreach(_.check_env.epmpCSR.foreach(_ <> epmpCSR))
+  }
+
   // add bitmapcheck
   val bitmap = Option.when(HasBitmapCheck)(Module(new Bitmap))
   val bitmapcache = Option.when(HasBitmapCheck)(Module(new BitmapCache))

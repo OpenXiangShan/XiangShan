@@ -769,6 +769,11 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     } else {
       p.apply(pmpMode, tlbcsr.priv.debug, pmp.io.pmp, pmp.io.pma, d)
     }
+
+    pmp.io.epmpCSR.foreach { epmpCSR =>
+      p.check_env.epmpCSR.foreach(_ <> epmpCSR)
+    }
+
     require(p.req.bits.size.getWidth == d.bits.size.getWidth)
   }
 
