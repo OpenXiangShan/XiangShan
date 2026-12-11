@@ -193,3 +193,7 @@ class InstrCompactBundle(width: Int)(implicit p: Parameters) extends IfuBundle {
   val instrPcLower:   Vec[UInt]            = Vec(width, UInt((PcCutPoint + 1).W))
   val instrEndOffset: Vec[UInt]            = Vec(width, UInt(log2Ceil(FetchBlockInstNum).W))
 }
+
+class FrontendTriggerHighCmp(implicit p: Parameters) extends IfuBundle {
+  val pcEq, pc1Eq, pcGt, pc1Gt, pcLt, pc1Lt = Bool()
+}
