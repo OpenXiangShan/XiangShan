@@ -20,6 +20,7 @@ class memblock_dispatch_real_smoke_vseq extends virtual_base_sequence;
     extern virtual task start_background_responders();
     extern virtual task start_core_dispatch_flow();
     extern virtual task start_main_dispatch_sequence();
+    extern virtual task start_static_csr_sequence();
     extern virtual task wait_for_explicit_l2tlb_start_barrier();
     extern virtual function bit uses_explicit_control_workers();
     extern virtual function bit uses_static_mmu_sv39_csr();
@@ -134,6 +135,13 @@ task memblock_dispatch_real_smoke_vseq::start_main_dispatch_sequence();
     `uvm_do_on(main_seq, p_sequencer)
 endtask:start_main_dispatch_sequence
 
+// 抽象职责：在原 CSR sequencer 上启动静态场景的唯一 producer。
+task memblock_dispatch_real_smoke_vseq::start_static_csr_sequence();
+    memblock_mmu_sv39_csr_sequence mmu_sv39_csr_seq;
+
+    `uvm_do_on(mmu_sv39_csr_seq, p_sequencer.csr_ctrl_sqr)
+endtask:start_static_csr_sequence
+
 task memblock_dispatch_real_smoke_vseq::start_core_dispatch_flow();
     memblock_lsqenq_dispatch_base_sequence                  lsqenq_seq;
     memblock_issue_dispatch_base_sequence                   issue_seq;
@@ -141,7 +149,6 @@ task memblock_dispatch_real_smoke_vseq::start_core_dispatch_flow();
     memblock_l2tlb_base_sequence                            l2tlb_seq;
     memblock_csr_control_base_sequence                      csr_control_seq;
     memblock_sfence_control_base_sequence                   sfence_control_seq;
-    memblock_mmu_sv39_csr_sequence                          mmu_sv39_csr_seq;
 
     // 中文注释：agent sequence 只在对应真实 agent sequencer 上启动，主 orchestration
     // sequence 在 virtual sequencer 上启动；fork/join 和原 real-smoke 并发边界保持不变。
@@ -170,7 +177,7 @@ task memblock_dispatch_real_smoke_vseq::start_core_dispatch_flow();
         end
         begin : start_static_mmu_sv39_csr_sequence
             if (uses_static_mmu_sv39_csr()) begin
-                `uvm_do_on(mmu_sv39_csr_seq, p_sequencer.csr_ctrl_sqr)
+                start_static_csr_sequence();
             end
         end
         begin : start_csr_control_worker

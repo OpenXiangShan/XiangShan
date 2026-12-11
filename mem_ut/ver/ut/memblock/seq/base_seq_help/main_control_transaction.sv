@@ -51,6 +51,9 @@ class main_control_transaction extends uvm_object;
     rand bit                 denied;
 
     rand int unsigned        delay;
+    // 定向主表可单独指定普通 Store 的首次 STD 发射延迟。
+    bit                      std_delay_override_valid;
+    int unsigned             std_delay_override;
     rand int unsigned        send_pri;
     rand int unsigned        send_pri_std;
 
@@ -101,6 +104,8 @@ class main_control_transaction extends uvm_object;
         corrupt      = 1'b0;
         denied       = 1'b0;
         delay        = 0;
+        std_delay_override_valid = 1'b0;
+        std_delay_override = 0;
         send_pri     = 0;
         send_pri_std = 0;
     endfunction:new
@@ -143,6 +148,8 @@ class main_control_transaction extends uvm_object;
         corrupt = source.corrupt;
         denied = source.denied;
         delay = source.delay;
+        std_delay_override_valid = source.std_delay_override_valid;
+        std_delay_override = source.std_delay_override;
         send_pri = source.send_pri;
         send_pri_std = source.send_pri_std;
         foreach (std_data_override_valid[i]) begin

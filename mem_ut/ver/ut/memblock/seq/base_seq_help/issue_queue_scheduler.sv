@@ -97,6 +97,10 @@ class issue_queue_scheduler extends uvm_object;
         item.target      = target;
         item.send_pri    = (target == MEMBLOCK_ISSUE_TARGET_STD) ? main_tr.send_pri_std : main_tr.send_pri;
         item.ready_cycle = main_tr.delay;
+        if (target == MEMBLOCK_ISSUE_TARGET_STD && main_tr.std_delay_override_valid &&
+            main_tr.op_class == MEMBLOCK_OP_CLASS_STORE && !behavior.is_atomic &&
+            status.replay_seq == 0)
+            item.ready_cycle = main_tr.std_delay_override;
         item.replay_seq  = status.replay_seq;
         item.dynamic_epoch = status.dynamic_epoch;
         item.uncache_retry_count = status.uncache_retry_count;
