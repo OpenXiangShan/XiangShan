@@ -932,10 +932,10 @@ class LoadUnitS2(param: ExeUnitParams)(
     uop.exceptionVec(loadPageFault) ||
     uop.exceptionVec(loadGuestPageFault)
   val tlbAccessable = !tlbUnaccessable
-  val pmpUnaccessable = (pmp.ld || pmp.instr && LSUOpType.isHlvx(uop.fuOpType)) && tlbHit
+  val pmpUnaccessable = (pmp.ld || pmp.instr && LSUOpType.isHlvx(uop.fuOpType)) && tlbNotMiss
 
   val isNC = tlbHit && tlbAccessable && Pbmt.isNC(pbmt)
-  val isMMIO = tlbHit && tlbAccessable && (Pbmt.isIO(pbmt) || Pbmt.isPMA(pbmt) && pmp.mmio)
+  val isMMIO = tlbNotMiss && !isUncacheReplay && tlbAccessable && (Pbmt.isIO(pbmt) || Pbmt.isPMA(pbmt) && pmp.mmio)
   val isUncache = isNC || isMMIO
   val isVector  = accessType.isVector()
 
@@ -1201,7 +1201,7 @@ class LoadUnitS2(param: ExeUnitParams)(
   stageInfo.troubleMaker.get := troubleMaker
   stageInfo.rrBankConflictFastReplay.get := rrBankConflictFastReplay
   stageInfo.rrBankConflictFastReplayGrant.get := io.rrBankConflictFastReplayGrant
-  stageInfo.shouldFastReplay.get := in.shouldFastReplay.get || fastReplay && !exception
+  stageInfo.shouldFastReplay.get := (in.shouldFastReplay.get || fastReplay) && !exception
   stageInfo.matchInvalid.get := matchInvalid && troubleMaker
   stageInfo.shouldWakeup.get := shouldWakeup
   stageInfo.shouldWriteback.get := shouldWriteback
