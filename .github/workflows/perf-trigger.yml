@@ -91,7 +91,7 @@ on:
         type: boolean
         default: false
       servers:
-        description: Servers to run emulation on, leave empty to let the script select
+        description: Node servers only; empty selects automatically, unknown or unavailable nodes are skipped
         required: false
         type: string
       checkpoint_path:

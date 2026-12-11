@@ -52,7 +52,7 @@ on:
         type: boolean
         default: false
       servers:
-        description: Servers to run emulation on, leave empty to let the script select
+        description: Node servers only; empty selects automatically, unknown or unavailable nodes are skipped
         required: false
         type: string
       checkpoint_path:
@@ -102,18 +102,16 @@ jobs:
     steps:
       - name: Set env
         id: set_env
+        env:
+          REQUESTED_SERVERS: ${{ inputs.servers }}
         run: |
           echo "SCRIPTS_HOME=/nfs/home/share/ci-workloads/env-scripts" >> "$GITHUB_ENV"
           SPEC_DIR="${{ inputs.spec_dir }}"
           echo "SPEC_DIR=${SPEC_DIR}" >> "$GITHUB_ENV"
-          if [[ -z "${{ inputs.servers }}" ]]; then
-            if [[ "${{ inputs.emulator }}" == "gsim" ]]; then
-              echo "SERVER_LIST=node" >> "$GITHUB_ENV"
-            else
-              echo "SERVER_LIST=open" >> "$GITHUB_ENV"
-            fi
+          if [[ -z "$REQUESTED_SERVERS" ]]; then
+            echo "SERVER_LIST=node" >> "$GITHUB_ENV"
           else
-            echo "SERVER_LIST=${{ inputs.servers }}" >> "$GITHUB_ENV"
+            printf 'SERVER_LIST=%s\n' "$(printf '%s' "$REQUESTED_SERVERS" | tr -d '[:space:]')" >> "$GITHUB_ENV"
           fi
           if [[ -n "${{ inputs.cst_file }}" ]]; then
             if [[ ! -f "${{ inputs.cst_file }}" ]]; then
@@ -218,6 +216,99 @@ jobs:
             echo "Error: NEMU library not found in ${SPEC_DIR}"
             exit 1
           fi
+
+      - name: Filter unavailable emulation servers
+        shell: python
+        env:
+          REQUESTED_SERVERS: ${{ inputs.servers }}
+          EMULATOR: ${{ inputs.emulator }}
+        run: |
+          import ast
+          from concurrent.futures import ThreadPoolExecutor
+          import json
+          import os
+          from pathlib import Path
+          import shlex
+          import subprocess
+
+          requested = os.environ["REQUESTED_SERVERS"].strip()
+          if requested in ("", "node"):
+              with open(os.environ["GITHUB_ENV"], "a") as environment:
+                  environment.write("SERVER_LIST=node\n")
+              print("Keeping the native scheduler's node-only automatic selection")
+              raise SystemExit(0)
+
+          # Read the actual scheduler allowlist without importing its dependencies.
+          scheduler = Path(os.environ["SCRIPTS_HOME"]) / "perf_trigger" / "main.py"
+          pool = None
+          for statement in ast.parse(scheduler.read_text()).body:
+              if (isinstance(statement, ast.Assign) and
+                      any(isinstance(target, ast.Name) and target.id == "SERVER_POOL"
+                          for target in statement.targets)):
+                  pool = ast.literal_eval(statement.value)
+                  break
+          if not isinstance(pool, list) or not all(isinstance(host, str) for host in pool):
+              raise SystemExit("Cannot read the native scheduler's SERVER_POOL; refusing to guess")
+
+          if requested == "all":
+              candidates = list(dict.fromkeys(host for host in pool if host.startswith("node")))
+          else:
+              candidates = list(dict.fromkeys(
+                  host.strip() for host in requested.split(",") if host.strip()
+              ))
+          spec = Path(os.environ["SPEC_DIR"])
+          emu = spec / ("emu-" + os.environ["EMULATOR"])
+          node_checks = ["test -x " + shlex.quote(str(emu))]
+          for filename in ("riscv64-nemu-interpreter-so",):
+              path = spec / filename
+              if path.is_file():
+                  node_checks.append("test -r " + shlex.quote(str(path)))
+          if os.environ.get("CST_FILE"):
+              node_checks.append("test -r " + shlex.quote(os.environ["CST_FILE"]))
+
+          def probe(host):
+              if not host.startswith("node"):
+                  return host, "non-node servers are disabled in this worktree"
+              if host not in pool:
+                  return host, "not in the native scheduler's SERVER_POOL"
+              checks = ["command -v python3 >/dev/null", "command -v numactl >/dev/null"]
+              checks.extend(node_checks)
+              command = [
+                  "ssh", "-n", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
+                  "-o", "ConnectionAttempts=1", "-o", "ServerAliveInterval=3",
+                  "-o", "ServerAliveCountMax=2", host, " && ".join(checks)
+              ]
+              try:
+                  result = subprocess.run(command, capture_output=True, text=True, timeout=15)
+              except subprocess.TimeoutExpired:
+                  return host, "SSH preflight timed out after 15 seconds"
+              except OSError as error:
+                  return host, "SSH preflight could not start: " + str(error)
+              if result.returncode:
+                  detail = (result.stderr.strip() or "remote tool or shared artifact check failed")
+                  return host, f"SSH preflight exit {result.returncode}: {detail[:400]}"
+              return host, None
+
+          with ThreadPoolExecutor(max_workers=8) as executor:
+              results = list(executor.map(probe, candidates))
+          selected = [host for host, reason in results if reason is None]
+          skipped = [{"node": host, "reason": reason} for host, reason in results if reason is not None]
+          report = {"requested": candidates, "selected": selected, "skipped": skipped}
+          (spec / "ci-server-selection.json").write_text(json.dumps(report, indent=2) + "\n")
+          for entry in skipped:
+              message = f"Skipping {entry['node']}: {entry['reason']}"
+              message = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+              print("::warning::" + message)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              summary.write("### Emulation server selection\n")
+              summary.write("Selected: " + (", ".join(selected) or "none") + "\n\n")
+              for entry in skipped:
+                  summary.write(f"- Skipped {entry['node']}: {entry['reason']}\n")
+          if not selected:
+              raise SystemExit("No usable requested servers remain; refusing an empty or fallback run")
+          with open(os.environ["GITHUB_ENV"], "a") as environment:
+              environment.write("SERVER_LIST=" + ",".join(selected) + "\n")
+          print("Using servers: " + ", ".join(selected))
 
       - name: Validate dual-core GSIM artifacts
         if: inputs.emulator == 'gsim' && inputs.num_cores == 2
