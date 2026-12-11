@@ -195,8 +195,8 @@ trait HasTlbConst extends HasXSParameter {
     MuxCase(noS2xlate, Seq(
       !isVirt -> noS2xlate,
       (vsatpMode =/= 0.U && hgatpMode =/= 0.U) -> allStage,
-      (vsatpMode === 0.U) -> onlyStage2,
-      (hgatpMode === 0.U) -> onlyStage1
+      (hgatpMode =/= 0.U) -> onlyStage2,
+      (vsatpMode =/= 0.U) -> onlyStage1
     ))
   }
 
