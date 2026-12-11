@@ -34,6 +34,15 @@ def _dut_pin_if_present(dut, signal_name: str):
             return pin
         if getattr(dut, "_is_fake_frontend_dut", False):
             return None
+        return None
+    getter = getattr(dut, "GetInternalSignal", None)
+    if callable(getter):
+        try:
+            pin = getter(str(signal_name))
+        except Exception:
+            pin = None
+        if pin is not None:
+            return pin
     return getattr(dut, str(signal_name), None)
 
 

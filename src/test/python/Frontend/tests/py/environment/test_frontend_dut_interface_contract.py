@@ -203,7 +203,7 @@ def _bundle_signal_names(bundle_types: tuple[type, ...]) -> set[str]:
                 candidates = getattr(bundle_type, "SIGNAL_CANDIDATES", {}).get(
                     attr_name, (bindings.get(attr_name, attr_name),)
                 )
-                names.add(str(candidates[-1]))
+                names.add(str(candidates[0]))
             elif isinstance(value, SignalList):
                 names.update(str(name) for name in value.names)
     return names
