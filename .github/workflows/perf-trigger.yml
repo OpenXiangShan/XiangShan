@@ -74,10 +74,10 @@ on:
           - custom
         default: spec06-rva23-novec-gcc16-0.3c
       benchmarks:
-        description: Specific benchmarks to run (comma-separated), leave empty to run all
+        description: Choose benchmarks separated by commas. Leave empty to run all SPEC benchmarks.
         required: false
         type: string
-        default: libquantum
+        default: ""
       cst_file:
         description: Optional custom Constantin file overriding the StreamHistory preset
         required: false
