@@ -193,10 +193,6 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
     val ddr_prefetch_req = ValidIO(new StreamPrefetchReqBundle)
     val ddrEnable = Input(Bool())
     val snPrefetchBlocked = Input(Bool())
-    val snPrefetchRetry = Input(Bool())
-    val snPrefetchRetryEpoch = Input(Bool())
-    val retryGenerated = Output(Bool())
-    val retryPending = Output(Bool())
 
     // Stride send lookup req here
     val stream_lookup_req  = Flipped(ValidIO(UInt(VAddrBits.W)))
@@ -293,7 +289,7 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
   val l1_depth_const = Constantin.createRecord(s"streamL1Depth${p(XSCoreParamsKey).HartId}", initValue = 64)
   val l2_depth_const = Constantin.createRecord(s"streamL2Depth${p(XSCoreParamsKey).HartId}", initValue = 640)
   val l3_depth_const = Constantin.createRecord(s"streamL3Depth${p(XSCoreParamsKey).HartId}", initValue = 960)
-  val ddr_depth_const = Constantin.createRecord(s"streamDdrPrefetchDepth${p(XSCoreParamsKey).HartId}", initValue = 1280)
+  val ddr_depth = 996.U(DEPTH_BITS.W)
 
   val l1_depth = Wire(UInt(DEPTH_BITS.W))
   val l2_depth = Wire(UInt(DEPTH_BITS.W))
@@ -431,8 +427,8 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
     )
   val ddr_vaddr_raw = Mux(
     s2_decr_mode,
-    Cat(region_to_block_addr(s2_region_tag, s2_region_bits) - ddr_depth_const, 0.U(BLOCK_OFFSET.W)),
-    Cat(region_to_block_addr(s2_region_tag, s2_region_bits) + ddr_depth_const, 0.U(BLOCK_OFFSET.W))
+    Cat(region_to_block_addr(s2_region_tag, s2_region_bits) - ddr_depth, 0.U(BLOCK_OFFSET.W)),
+    Cat(region_to_block_addr(s2_region_tag, s2_region_bits) + ddr_depth, 0.U(BLOCK_OFFSET.W))
   )
   // Addition and subtraction may add a carry bit; keep the target at VAddrBits.
   val ddr_vaddr = ddr_vaddr_raw(VAddrBits - 1, 0)
@@ -459,21 +455,9 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
   val s3_pf_l2_valid = GatedValidRegNext(s2_pf_req_valid)
   val s3_pf_l2_bits = RegEnable(s2_pf_l2_req_bits, s2_pf_req_valid)
   val s3_pf_l3_bits = RegEnable(s2_pf_l3_req_bits, s2_pf_req_valid)
-  val retryAttempt = Module(new SnPrefetchAttempt)
-  retryAttempt.io.blocked := io.snPrefetchBlocked
-  retryAttempt.io.grant := io.snPrefetchRetry
-  retryAttempt.io.epoch := io.snPrefetchRetryEpoch
-  val s2_pf_ddr_valid = s2_pf_req_valid && io.ddrEnable && retryAttempt.io.allow
-  retryAttempt.io.accepted := s2_pf_ddr_valid
-  io.retryGenerated := io.snPrefetchBlocked && s2_pf_ddr_valid
-  val s2_ddr_bits = WireDefault(s2_pf_ddr_req_bits)
-  when(io.snPrefetchBlocked) {
-    // A retry represents one cache line, not an entire Stream region.
-    s2_ddr_bits.bit_vec := PriorityEncoderOH(s2_pf_ddr_req_bits.bit_vec)
-  }
+  val s2_pf_ddr_valid = s2_pf_req_valid && io.ddrEnable && !io.snPrefetchBlocked
   val s3_pf_ddr_valid = GatedValidRegNext(s2_pf_ddr_valid)
-  val s3_pf_ddr_bits = RegEnable(s2_ddr_bits, s2_pf_ddr_valid)
-  io.retryPending := s3_pf_ddr_valid
+  val s3_pf_ddr_bits = RegEnable(s2_pf_ddr_req_bits, s2_pf_ddr_valid)
 
   XSPerfAccumulate("s3_pf_sent", s3_pf_l1_valid)
 
@@ -495,7 +479,7 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
   io.l3_prefetch_req.bits := s5_pf_l3_bits
   io.ddr_prefetch_req.valid := s3_pf_ddr_valid && io.ddrEnable
   io.ddr_prefetch_req.bits := s3_pf_ddr_bits
-  XSPerfAccumulate("stream_ddr_generation_suppressed", s2_pf_req_valid && io.ddrEnable && !retryAttempt.io.allow)
+  XSPerfAccumulate("stream_ddr_blocked_by_sn", s2_pf_req_valid && io.ddrEnable && io.snPrefetchBlocked)
 
   XSPerfAccumulate("s4_pf_sent", s4_pf_l2_valid)
   XSPerfAccumulate("stream_l3_candidate", s5_pf_l3_valid)

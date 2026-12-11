@@ -142,10 +142,8 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
   hermesL1.io.l2Feedback := io.l2_fdbk_pf_ctrl.hermesFeedback
   val streamDdrValid = WireDefault(false.B)
   val streamDdrAddr = WireDefault(0.U(64.W))
-  val streamRetryPending = WireDefault(false.B)
-  val streamRetryGenerated = WireDefault(false.B)
-  io.snPrefetchRetryPending := RegNext(hermesL1.io.retryPending || streamRetryPending, false.B)
-  io.snPrefetchRetryGenerated := RegNext(hermesL1.io.retryGenerated || streamRetryGenerated, false.B)
+  io.snPrefetchRetryPending := RegNext(hermesL1.io.retryPending, false.B)
+  io.snPrefetchRetryGenerated := RegNext(hermesL1.io.retryGenerated, false.B)
   val streamDdrHermes = Wire(Decoupled(new xscache.coupledL2.HermesRequest))
   streamDdrHermes.valid := streamDdrValid
   streamDdrHermes.bits.addr := streamDdrAddr
@@ -257,10 +255,6 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
     pf.pf_ctrl <> io.pfCtrlFromDCache
     pf.l2PfqBusy := io.pfCtrlFromTile.l2PfqBusy
     pf.snPrefetchBlocked := io.l2_fdbk_pf_ctrl.snPrefetchBlocked
-    pf.snPrefetchRetry := io.l2_fdbk_pf_ctrl.snPrefetchRetry && io.l2_fdbk_pf_ctrl.snPrefetchRetryStream
-    pf.snPrefetchRetryEpoch := io.l2_fdbk_pf_ctrl.snPrefetchRetryEpoch
-    streamRetryPending := pf.retryPending
-    streamRetryGenerated := pf.retryGenerated
     pf.streamEnable := l1D_pf_enable && enableL1StreamPrefetcher &&
       GatedRegNextN(io.pfCtrlFromCSR.l1D_pf_stream_enable, 2, Some(false.B))
     pf.strideEnable := l1D_pf_enable && enableL1StridePrefetcher && strideModeEnable &&
