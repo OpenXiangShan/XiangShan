@@ -711,9 +711,11 @@ object ScalaUopTable {
 
   val tableSmmtt = {
     import xiangshan.backend.decode.isa.Instructions.SMMTTType
+    import xiangshan.backend.decode.opcode.OpcodeTraits.FlushPipe
 
     SMMTTType.mapUopcode(
-      _.MFENCE -> mfence,
+      _.MFENCE_PA -> mfence,
+      _.MINVAL_PA -> mfence.copy().removeTraits(FlushPipe),
     )
   }
 
