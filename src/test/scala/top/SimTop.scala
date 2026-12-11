@@ -210,5 +210,19 @@ object XiangShanSim extends App {
   // tools: write cpp files
   ChiselDB.addToFileRegisters
   Constantin.addToFileRegisters
+  if (config(xiangshan.DebugOptionsKey).EnableMdpOracle) {
+    Seq("mdp_oracle.h", "mdp_oracle.cpp").foreach { name =>
+      val source = scala.io.Source.fromResource(s"mdp_oracle/$name")
+      val contents = try source.mkString finally source.close()
+      FileRegisters.add(s"generated-src/$name", contents)
+    }
+    // The pinned Utility emits DPI readers; GSIM needs C++ ExtModule entry points.
+    val readers = Constantin.getTXT.linesIterator.filter(_.nonEmpty).map(_.takeWhile(_ != ' ')).map { name =>
+      s"""extern "C" uint64_t ${name}_constantin_read();
+         |void ${name}_constantinReader(uint64_t& value) { value = ${name}_constantin_read(); }
+         |""".stripMargin
+    }.mkString
+    FileRegisters.add("generated-src/mdp_constantin.cpp", s"#ifdef GSIM\n#include <cstdint>\n$readers\n#endif\n")
+  }
   FileRegisters.write(fileDir = "./build")
 }

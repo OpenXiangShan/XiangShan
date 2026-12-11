@@ -232,7 +232,35 @@ class LoadUnitS0(param: ExeUnitParams)(
   XSError(fastReplay.valid && fastReplay.ready =/= io.fastReplayCanAccept, "fast replay canAccept must match arbiter ready")
 
   // alias for arbitration result
-  val uop = sink.bits.uop
+  val uop = WireDefault(sink.bits.uop)
+  if (env.EnableMdpOracle) {
+    val mode = xiangshan.mem.mdp.MdpOracle.mode
+    val oracle = Module(new xiangshan.mem.mdp.MdpOracleQuery)
+    oracle.reset := reset
+    oracle.valid := sink.valid && sink.bits.accessType.isScalar()
+    oracle.cycle := GTimer()
+    oracle.mode := mode
+    oracle.seq := sink.bits.uop.debug_seqNum.seqNum
+    oracle.sq := Cat(sink.bits.uop.sqIdx.first_flag, sink.bits.uop.sqIdx.second_flag, sink.bits.uop.sqIdx.value)
+    val known = oracle.result(0)
+    val dependency = oracle.result(1)
+    when(mode === 1.U || mode === 2.U && known && !dependency) {
+      uop.loadWaitBit := false.B
+      uop.loadWaitStrict := false.B
+      when(mode === 1.U) { uop.storeSetHit := false.B }
+    }
+    when(mode === 3.U && known) {
+      uop.storeSetHit := dependency
+      uop.loadWaitBit := dependency
+      uop.loadWaitStrict := false.B
+      uop.waitSqIdx.first_flag := oracle.result(15)
+      uop.waitSqIdx.second_flag := oracle.result(14)
+      uop.waitSqIdx.value := oracle.result(13, 8)
+    }
+    pipeIn.bits.uop := uop
+    xiangshan.mem.mdp.MdpOracle.event(5, Seq(sink.fire && sink.bits.accessType.isScalar()),
+      Seq(Seq(oracle.seq, oracle.result, sink.bits.uop.loadWaitBit.asUInt, uop.loadWaitBit.asUInt)), clock, reset)
+  }
   val isPrefetch = sink.bits.accessType.isPrefetch()
   val isSwInstrPrefetch = sink.bits.accessType.isInstrPrefetch()
   val isHwPrefetch = sink.bits.accessType.isHwPrefetch()
@@ -1551,6 +1579,10 @@ class LoadUnitS3(param: ExeUnitParams)(
   ldout.toRob.bits.debugInfo.vaddr.foreach(_ := vaddr)
   ldout.toRob.bits.debugInfo.perfDebugInfo.foreach(_ := uop.perfDebugInfo)
   ldout.toRob.bits.debugInfo.debug_seqNum.foreach(_ := uop.debug_seqNum)
+  if (env.EnableMdpOracle) {
+    xiangshan.mem.mdp.MdpOracle.event(3, Seq(ldoutValid && isScalar && !s3Exception),
+      Seq(Seq(uop.debug_seqNum.seqNum, paddr, (1.U(64.W) << in.size), 0.U)), clock, reset)
+  }
 
   // Writeback to backend(vector)
   val vldoutValid = pipeIn.valid && shouldWriteback && uop.vecWen && endPipe

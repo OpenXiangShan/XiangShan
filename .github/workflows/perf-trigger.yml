@@ -29,6 +29,7 @@ on:
         type: choice
         options:
           - DefaultConfig
+          - MdpOracleConfig
           - BackendV2Config
           - KunminghuV2Config
         default: DefaultConfig

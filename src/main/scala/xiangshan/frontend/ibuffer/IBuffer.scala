@@ -542,6 +542,27 @@ class IBuffer(implicit p: Parameters) extends IBufferModule with HasCircularQueu
     io.stallReason.reason(i) := Mux(io.out(i).valid, TopDownCounters.NoStall.id.U, topdownPipe.io.out.reason)
   }
 
+  if (env.EnableMdpOracle) {
+    require(!utility.PerfCCT.enableCCT && !env.TraceRTLMode, "MDP oracle owns the simulation instruction IDs")
+    val nextSeq  = RegInit(1.U(56.W))
+    val accepted = io.out.map(out => out.fire && !io.flush)
+    for (i <- io.out.indices) {
+      val prior = if (i == 0) 0.U else PopCount(accepted.take(i))
+      io.out(i).bits.debug_seqNum.seqNum := nextSeq + prior
+      io.out(i).bits.debug_seqNum.uopIdx := 0.U
+    }
+    nextSeq := nextSeq + PopCount(accepted)
+    xiangshan.mem.mdp.MdpOracle.event(
+      1,
+      accepted,
+      io.out.map(out =>
+        Seq(out.bits.debug_seqNum.seqNum, utility.SignExt(out.bits.pc, 64), out.bits.instr)
+      ),
+      clock,
+      reset
+    )
+  }
+
   // Debug info
   XSError(
     deqPtr.value =/= deqBankPtr.value + deqInBankPtr(deqBankPtr.value).value * NumReadBank.asUInt,

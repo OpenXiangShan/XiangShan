@@ -159,6 +159,19 @@ class Dispatch(implicit p: Parameters) extends XSModule with HasPerfEvents {
   val issueBlockParams = backendParams.allIssueParams
   val renameIn = io.renameIn
   val fromRename = io.fromRename
+  if (env.EnableMdpOracle) {
+    require(backendParams.debugEn && StoreQueuePhysicalSize == 64 && StoreQueueMultiple == 2)
+    def robId(ptr: xiangshan.backend.rob.RobPtr): UInt = Cat(ptr.flag, ptr.value, ptr.isFormer)
+    def sqId(ptr: SqPtr): UInt = Cat(ptr.first_flag, ptr.second_flag, ptr.value)
+    MdpOracle.event(0, Seq(io.redirect.valid), Seq(Seq(robId(io.redirect.bits.robIdx),
+      io.redirect.bits.flushItself().asUInt)), clock, reset)
+    MdpOracle.event(2, fromRename.map(in => in.fire && !io.redirect.valid), fromRename.map { in =>
+      val uop = in.bits
+      Seq(uop.debug.get.debug_seqNum.seqNum, robId(uop.robIdx), sqId(uop.lsqIdxStart.sqIdx),
+        sqId(uop.lsqIdxEnd.sqIdx), uop.traceBlockInPipe.iretire, uop.formerTraceIretire,
+        Mux(FuType.isStore(uop.fuType), 2.U, Mux(FuType.isLoad(uop.fuType), 1.U, 0.U)))
+    }, clock, reset)
+  }
   io.toRenameAllFire := io.fromRename.map(x => !x.valid || x.fire).reduce(_ && _)
   val fromRenameUpdate = Wire(Vec(RenameWidth, Flipped(ValidIO(new DispatchUpdateUop))))
 

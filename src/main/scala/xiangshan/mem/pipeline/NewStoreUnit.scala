@@ -521,6 +521,10 @@ class StoreUnitS1(param: ExeUnitParams)(
 
   io.toSqAddr.valid := toSqAddrValid
   io.toSqAddr.bits := toSqAddr
+  if (env.EnableMdpOracle) {
+    xiangshan.mem.mdp.MdpOracle.event(3, Seq(toSqAddrValid && feedBackHit && !isCbo && align),
+      Seq(Seq(uop.debug_seqNum.seqNum, paddr, (1.U(64.W) << size), 1.U)), clock, reset)
+  }
 
   io.toUnalignQueue.valid := toUnalignQueueValid
   io.toUnalignQueue.bits.sqIdx := uop.sqIdx

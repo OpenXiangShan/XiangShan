@@ -984,6 +984,11 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   lsq.io.cmoOpReq <> dcache.io.cmoOpReq
   lsq.io.cmoOpResp <> dcache.io.cmoOpResp
 
+  if (env.EnableMdpOracle) {
+    val ptr = lsq.io.sqDeqPtr
+    mdp.MdpOracle.event(4, Seq(true.B), Seq(Seq(Cat(ptr.first_flag, ptr.second_flag, ptr.value))), clock, reset)
+  }
+
   // StoreUnit
   for (i <- 0 until StdCnt) {
     stdExeUnits(i).io.flush <> redirect
