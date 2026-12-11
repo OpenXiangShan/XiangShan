@@ -461,7 +461,7 @@ class NewCSR(implicit val p: Parameters) extends Module
   pmaEntryMod.io.in.wdata := wdata
 
   // Todo: all wen and wdata of CSRModule assigned in this for loop
-  for ((id, (wBundle, _)) <- csrRwMap) {
+  for ((id, (wBundle, _)) <- csrRwMap if id != CSRs.mcountinhibit) {
     if (vsMapS.contains(id)) {
       // VS access CSR by S: privState.isModeVS && addrMappedToVS === sMapVS(id).U
       wBundle.wen := wenLegalReg && ((isModeVS && addr === vsMapS(id).U) || (!isModeVS && addr === id.U))
@@ -572,6 +572,19 @@ class NewCSR(implicit val p: Parameters) extends Module
     mod.w.wen   := wenLegalReg && (addr === (CSRConst.PmacfgBase + i / 8 * 2).U)
     mod.w.wdata := pmaEntryMod.io.out.pmaCfgWdata(8*((i%8)+1)-1,8*(i%8))
   }
+
+  val pendingMcountinhibit     = RegInit(false.B)
+  val pendingMcountinhibitData = Reg(UInt(XLEN.W))
+  when(wenLegalReg && addr === CSRs.mcountinhibit.U) {
+    pendingMcountinhibit     := true.B
+    pendingMcountinhibitData := wdata
+  }
+  when(io.fromRob.commit.instNum.bits.orR || redirectFlush) {
+    pendingMcountinhibit := false.B
+  }
+
+  mcountinhibit.w.wen   := pendingMcountinhibit && io.fromRob.commit.instNum.bits.orR
+  mcountinhibit.w.wdata := pendingMcountinhibitData
 
   csrMods.foreach { mod =>
     mod match {
