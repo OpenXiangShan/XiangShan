@@ -21,9 +21,9 @@ import org.chipsalliance.cde.config.Parameters
 import scala.math.min
 import utility.ChiselDB
 import utility.ParallelSingedExpandingAdd
+import utility.PerfCounterOptionsKey
 import utility.XSError
 import utility.XSPerfAccumulate
-import utility.XSPerfSeqAccumulate
 import xiangshan.frontend.bpu.BasePredictor
 import xiangshan.frontend.bpu.BasePredictorIO
 import xiangshan.frontend.bpu.FoldedHistoryInfo
@@ -419,9 +419,6 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   biasTable.io.trainReadReq.bits.setIdx   := t0_biasIdx
   biasTable.io.trainReadReq.bits.bankMask := t0_bankMask
 
-  dontTouch(t0_bankConflict)
-  XSPerfAccumulate("t0_writeConflict", t0_bankConflict)
-
   /*
    *  train pipeline stage 1
    */
@@ -697,143 +694,153 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
    *  PerfAccumulate
    */
 
-  private val scCorrectVec   = WireInit(VecInit.fill(NumBtbResultEntries)(false.B))
-  private val scWrongVec     = WireInit(VecInit.fill(NumBtbResultEntries)(false.B))
-  private val tageCorrectVec = WireInit(VecInit.fill(NumBtbResultEntries)(false.B))
-  private val tageWrongVec   = WireInit(VecInit.fill(NumBtbResultEntries)(false.B))
-  private val trainUseScVec  = WireInit(VecInit.fill(NumBtbResultEntries)(false.B))
+  // Performance sampling assumes SC stays enabled from prediction through resolve.
+  if (p(PerfCounterOptionsKey).enablePerfPrint) {
+    val s3_fire = io.stageCtrl.s3_fire && io.enable
+    val s3_providerCount = RegEnable(
+      PopCount(s2_hitMask.zip(s2_providerValid).map { case (hit, provider) => hit && provider }),
+      s2_fire
+    )
 
-  private val scPathCorrectVec   = WireInit(VecInit.fill(NumBtbResultEntries)(false.B))
-  private val scPathWrongVec     = WireInit(VecInit.fill(NumBtbResultEntries)(false.B))
-  private val scGlobalCorrectVec = WireInit(VecInit.fill(NumBtbResultEntries)(false.B))
-  private val scGlobalWrongVec   = WireInit(VecInit.fill(NumBtbResultEntries)(false.B))
-  private val scBWCorrectVec     = WireInit(VecInit.fill(NumBtbResultEntries)(false.B))
-  private val scBWWrongVec       = WireInit(VecInit.fill(NumBtbResultEntries)(false.B))
-  private val scImliCorrectVec   = WireInit(VecInit.fill(NumBtbResultEntries)(false.B))
-  private val scImliWrongVec     = WireInit(VecInit.fill(NumBtbResultEntries)(false.B))
-  private val scBiasCorrectVec   = WireInit(VecInit.fill(NumBtbResultEntries)(false.B))
-  private val scBiasWrongVec     = WireInit(VecInit.fill(NumBtbResultEntries)(false.B))
+    XSPerfAccumulate("total_pred_provider", Mux(s3_fire, s3_providerCount, 0.U))
+    XSPerfAccumulate("total_pred_use_sc", Mux(s3_fire, PopCount(io.meta.useScPred), 0.U))
 
-  private val scUsedVec    = WireInit(VecInit.fill(NumBtbResultEntries)(false.B))
-  private val scNotUsedVec = WireInit(VecInit.fill(NumBtbResultEntries)(false.B))
-  private val changeVec    = VecInit.fill(NumWays)(false.B)
-  // foreach train branches
-  for (i <- 0 until ResolveEntryBranchNumber) {
-    val branchWayIdx = t1_branchesScIdxVec(i)
-    when(t1_meta.useScPred(branchWayIdx) && t1_writeValidVec(i)) {
-      tageCorrectVec(branchWayIdx) := t1_writeTakenVec(i) === t1_tagePred(branchWayIdx)
-      tageWrongVec(branchWayIdx)   := t1_writeTakenVec(i) =/= t1_tagePred(branchWayIdx)
-      scCorrectVec(branchWayIdx)   := t1_writeTakenVec(i) === t1_meta.scPred(branchWayIdx)
-      scWrongVec(branchWayIdx)     := t1_writeTakenVec(i) =/= t1_meta.scPred(branchWayIdx)
-      trainUseScVec(branchWayIdx)  := true.B
+    case class ResolvedBranch(
+        lane:        UInt,
+        conditional: Bool,
+        hit:         Bool,
+        provider:    Bool,
+        useSc:       Bool,
+        taken:       Bool,
+        scCorrect:   Bool,
+        tageCorrect: Bool
+    )
 
-      scPathCorrectVec(branchWayIdx) := t1_writeTakenVec(i) === t1_meta.debug_scPathTakenVec.get(branchWayIdx)
-      scPathWrongVec(branchWayIdx)   := t1_writeTakenVec(i) =/= t1_meta.debug_scPathTakenVec.get(branchWayIdx)
-      scGlobalCorrectVec(branchWayIdx) := t1_writeTakenVec(i) ===
-        t1_meta.debug_scGlobalTakenVec.get(branchWayIdx) && t1_commonHR.valid
-      scGlobalWrongVec(branchWayIdx) := t1_writeTakenVec(i) =/=
-        t1_meta.debug_scGlobalTakenVec.get(branchWayIdx) && t1_commonHR.valid
-      scBWCorrectVec(branchWayIdx) := t1_writeTakenVec(i) ===
-        t1_meta.debug_scBWTakenVec.get(branchWayIdx) && t1_commonHR.valid
-      scBWWrongVec(branchWayIdx) := t1_writeTakenVec(i) =/=
-        t1_meta.debug_scBWTakenVec.get(branchWayIdx) && t1_commonHR.valid
+    // Reconstruct the S3 direction without SC from prediction-time metadata.
+    val t0_baselineTaken = VecInit(io.train.meta.tage.entries.zip(t0_mbtbEntries).map { case (tage, mbtb) =>
+      MuxCase(
+        mbtb.counter.isPositive,
+        Seq(
+          tage.useProvider -> tage.providerTakenCtr.isPositive,
+          tage.hasAlt      -> tage.altTakenCtr.isPositive
+        )
+      )
+    })
+    val t1_baselineTaken   = RegEnable(t0_baselineTaken, t0_fire)
+    val t1_mbtbConditional = RegEnable(VecInit(t0_mbtbEntries.map(_.attribute.isConditional)), t0_fire)
+    // Use the same MBTB lane as SC training, including branches it skips for updates.
+    val resolved = t1_branches.zipWithIndex.map { case (branch, i) =>
+      val lane        = t1_branchesScIdxVec(i)
+      val conditional = t1_fire && branch.valid && branch.bits.attribute.isConditional
+      val hit         = conditional && t1_branchesScIdxHitVec(i) && t1_mbtbConditional(lane)
+      ResolvedBranch(
+        lane,
+        conditional,
+        hit,
+        hit && t1_meta.tagePredValid(lane),
+        t1_meta.useScPred(lane),
+        branch.bits.taken,
+        t1_meta.scPred(lane) === branch.bits.taken,
+        t1_baselineTaken(lane) === branch.bits.taken
+      )
+    }
 
-      scImliCorrectVec(branchWayIdx) := t1_writeTakenVec(i) === t1_meta.debug_scImliTakenVec.get(branchWayIdx)
-      scImliWrongVec(branchWayIdx)   := t1_writeTakenVec(i) =/= t1_meta.debug_scImliTakenVec.get(branchWayIdx)
-      scBiasCorrectVec(branchWayIdx) := t1_writeTakenVec(i) === t1_meta.debug_scBiasTakenVec.get(branchWayIdx)
-      scBiasWrongVec(branchWayIdx)   := t1_writeTakenVec(i) =/= t1_meta.debug_scBiasTakenVec.get(branchWayIdx)
+    def countResolved(name: String)(event: ResolvedBranch => Bool): Unit =
+      XSPerfAccumulate(name, PopCount(resolved.map(event)))
 
-      scUsedVec(branchWayIdx) := true.B
-    }.otherwise {
-      scNotUsedVec(branchWayIdx) := !t1_meta.useScPred(branchWayIdx) && t1_writeValidVec(i)
+    def countByLane(name: String)(event: ResolvedBranch => Bool): Unit =
+      for (lane <- 0 until NumBtbResultEntries) {
+        countResolved(s"$name${lane}")(branch => branch.lane === lane.U && event(branch))
+      }
+
+    val used   = (branch: ResolvedBranch) => branch.provider && branch.useSc
+    val unused = (branch: ResolvedBranch) => branch.provider && !branch.useSc
+
+    countResolved("total_resolved_conditional")(_.conditional)
+    countResolved("total_resolved_no_mbtb_match")(branch => branch.conditional && !branch.hit)
+    countResolved("total_resolved_no_provider")(branch => branch.hit && !branch.provider)
+    countResolved("total_resolved_provider")(_.provider)
+    countResolved("total_resolved_use_sc")(used)
+    countResolved("total_resolved_not_use_sc")(unused)
+    countByLane("t1_use_sc")(used)
+    countByLane("t1_not_use_sc")(unused)
+
+    for {
+      scCorrect   <- Seq(true, false)
+      tageCorrect <- Seq(true, false)
+    } {
+      val scResult   = if (scCorrect) "correct" else "wrong"
+      val tageResult = if (tageCorrect) "correct" else "wrong"
+      val name       = s"sc_${scResult}_tage_$tageResult"
+      val outcome = (branch: ResolvedBranch) =>
+        (branch.scCorrect === scCorrect.B) &&
+          (branch.tageCorrect === tageCorrect.B)
+      countByLane(name)(branch => used(branch) && outcome(branch))
+      countResolved(s"total_$name")(branch => used(branch) && outcome(branch))
+    }
+
+    countResolved("total_sc_correct")(branch => used(branch) && branch.scCorrect)
+    countResolved("total_sc_wrong")(branch => used(branch) && !branch.scCorrect)
+    countResolved("total_tage_correct")(branch => used(branch) && branch.tageCorrect)
+    countResolved("total_tage_wrong")(branch => used(branch) && !branch.tageCorrect)
+
+    // Component direction is the sign of that table group's score, on adopted SC predictions.
+    val components = Seq(
+      ("path", t1_meta.debug_scPathTakenVec.get, PathEnable.B),
+      ("global", t1_meta.debug_scGlobalTakenVec.get, GlobalEnable.B && t1_commonHR.valid),
+      ("bw", t1_meta.debug_scBWTakenVec.get, BWEnable.B && t1_commonHR.valid),
+      ("imli", t1_meta.debug_scImliTakenVec.get, ImliEnable.B),
+      ("bias", t1_meta.debug_scBiasTakenVec.get, BiasEnable.B)
+    )
+    for {
+      (table, predictions, valid) <- components
+      correct                     <- Seq(true, false)
+    } {
+      val name = s"sc_${table}_${if (correct) "correct" else "wrong"}"
+      val event = (branch: ResolvedBranch) =>
+        used(branch) && valid &&
+          ((predictions(branch.lane) === branch.taken) === correct.B)
+      countByLane(name)(event)
+      countResolved(s"total_$name")(event)
     }
   }
-  // foreach prediction result lane
-  for (i <- 0 until NumBtbResultEntries) {
-    XSPerfAccumulate(s"sc_correct_tage_wrong${i}", scCorrectVec(i) && tageWrongVec(i))
-    XSPerfAccumulate(s"sc_wrong_tage_correct${i}", scWrongVec(i) && tageCorrectVec(i))
-    XSPerfAccumulate(s"sc_correct_tage_correct${i}", scCorrectVec(i) && tageCorrectVec(i))
-    XSPerfAccumulate(s"sc_wrong_tage_wrong${i}", scWrongVec(i) && tageWrongVec(i))
 
-    XSPerfAccumulate(s"t1_use_sc${i}", scUsedVec(i))
-    XSPerfAccumulate(s"t1_not_use_sc${i}", scNotUsedVec(i))
+  // Count adopted SC branches that pass the t0 training filter.
+  XSPerfAccumulate(
+    "total_train_use_sc",
+    PopCount(t1_writeValidVec.zip(t1_branchesScIdxVec).map { case (valid, lane) =>
+      valid && t1_meta.useScPred(lane)
+    })
+  )
 
-    XSPerfAccumulate(s"sc_path_correct${i}", scPathCorrectVec(i))
-    XSPerfAccumulate(s"sc_path_wrong${i}", scPathWrongVec(i))
-    XSPerfAccumulate(s"sc_global_correct${i}", scGlobalCorrectVec(i))
-    XSPerfAccumulate(s"sc_global_wrong${i}", scGlobalWrongVec(i))
-    XSPerfAccumulate(s"sc_bw_correct${i}", scBWCorrectVec(i))
-    XSPerfAccumulate(s"sc_bw_wrong${i}", scBWWrongVec(i))
-    XSPerfAccumulate(s"sc_imli_correct${i}", scImliCorrectVec(i))
-    XSPerfAccumulate(s"sc_imli_wrong${i}", scImliWrongVec(i))
-    XSPerfAccumulate(s"sc_bias_correct${i}", scBiasCorrectVec(i))
-    XSPerfAccumulate(s"sc_bias_wrong${i}", scBiasWrongVec(i))
+  // Count enabled t2 updates with the same way masks that feed the write buffers.
+  private val tableGroups = Seq(
+    "path"   -> pathTable,
+    "global" -> globalTable,
+    "bw"     -> bwTable,
+    "imli"   -> Seq(imliTable),
+    "bias"   -> Seq(biasTable)
+  )
+  private val changedByGroup = tableGroups.map { case (name, tables) =>
+    val groupWidth = if (name == "bias") 1 << BiasUseTageBitWidth else 1
+    (0 until NumWays).map { way =>
+      val changed = tables.flatMap { table =>
+        val ways = table.io.update.wayMask.slice(way * groupWidth, (way + 1) * groupWidth)
+        ways.map(_ && table.io.update.valid)
+      }.reduce(_ || _)
+      XSPerfAccumulate(s"${name}_table_change$way", changed)
+      changed
+    }
   }
-
-  // foreach physical table way
-  for (i <- 0 until NumWays) {
-    val pChange = t1_oldPathEntries.zip(t1_writePathEntryVec).map {
-      case (oldEntries, writeEntries) =>
-        oldEntries(i).ctr =/= writeEntries(i).ctr
-    }.reduce(_ || _) && PathEnable.B
-    val gChange = t1_oldGlobalEntries.zip(t1_writeGlobalEntryVec).map {
-      case (oldEntries, writeEntries) =>
-        oldEntries(i).ctr =/= writeEntries(i).ctr
-    }.reduce(_ || _) && GlobalEnable.B
-    // val bChange =
-    //   (t1_oldBiasEntries(i).ctr.value =/= t1_writeBiasEntryVec(i).ctr.value) && t1_writeBiasWayMask(i) && BiasEnable.B
-    changeVec(i) := pChange || gChange
-
-    XSPerfAccumulate(s"path_table_change${i}", t1_writeValid && pChange)
-    XSPerfAccumulate(s"global_table_change${i}", t1_writeValid && gChange)
-    // XSPerfAccumulate(s"bias_table_change${i}", t1_writeValid && bChange)
-    XSPerfAccumulate(s"sc_train${i}", t1_writeValid && changeVec(i))
+  private val changedScWays = (0 until NumWays).map { way =>
+    val changed = changedByGroup.map(_(way)).reduce(_ || _)
+    XSPerfAccumulate(s"sc_train$way", changed)
+    changed
   }
+  XSPerfAccumulate("total_sc_train", changedScWays.reduce(_ || _))
 
-  XSPerfSeqAccumulate(
-    "total",
-    t1_writeValid,
-    Seq(
-      ("sc_train", changeVec.reduce(_ || _)),
-      ("train_use_sc", trainUseScVec.reduce(_ || _)),
-      ("pred_use_sc", t1_meta.useScPred.reduce(_ || _))
-    )
-  )
-
-  XSPerfAccumulate(
-    s"total_sc_correct_tage_wrong",
-    scCorrectVec zip tageWrongVec map { case (scC, tageW) => scC && tageW } reduce (_ || _)
-  )
-  XSPerfAccumulate(
-    s"total_sc_wrong_tage_correct",
-    scWrongVec zip tageCorrectVec map { case (scW, tageC) => scW && tageC } reduce (_ || _)
-  )
-  XSPerfAccumulate(
-    s"total_sc_correct_tage_correct",
-    scCorrectVec zip tageCorrectVec map { case (scC, tageC) => scC && tageC } reduce (_ || _)
-  )
-  XSPerfAccumulate(
-    s"total_sc_wrong_tage_wrong",
-    scWrongVec zip tageWrongVec map { case (scW, tageW) => scW && tageW } reduce (_ || _)
-  )
-  XSPerfAccumulate(s"total_sc_correct", scCorrectVec.reduce(_ || _))
-  XSPerfAccumulate(s"total_sc_wrong", scWrongVec.reduce(_ || _))
-  XSPerfAccumulate(s"total_tage_correct", tageCorrectVec.reduce(_ || _))
-  XSPerfAccumulate(s"total_tage_wrong", tageWrongVec.reduce(_ || _))
-
-  XSPerfAccumulate(s"total_sc_path_correct", scPathCorrectVec.reduce(_ || _))
-  XSPerfAccumulate(s"total_sc_path_wrong", scPathWrongVec.reduce(_ || _))
-  XSPerfAccumulate(s"total_sc_global_correct", scGlobalCorrectVec.reduce(_ || _))
-  XSPerfAccumulate(s"total_sc_global_wrong", scGlobalWrongVec.reduce(_ || _))
-  XSPerfAccumulate(s"total_sc_bw_correct", scBWCorrectVec.reduce(_ || _))
-  XSPerfAccumulate(s"total_sc_bw_wrong", scBWWrongVec.reduce(_ || _))
-  XSPerfAccumulate(s"total_sc_imli_correct", scImliCorrectVec.reduce(_ || _))
-  XSPerfAccumulate(s"total_sc_imli_wrong", scImliWrongVec.reduce(_ || _))
-  XSPerfAccumulate(s"total_sc_bias_correct", scBiasCorrectVec.reduce(_ || _))
-  XSPerfAccumulate(s"total_sc_bias_wrong", scBiasWrongVec.reduce(_ || _))
-
-  XSPerfAccumulate(s"threshold_try_overflow", t1_writeValid && t1_thresholdOverflowVec.reduce(_ || _))
-  XSPerfAccumulate(s"threshold_try_underflow", t1_writeValid && t1_thresholdUnderflowVec.reduce(_ || _))
+  XSPerfAccumulate("threshold_try_overflow", Mux(t1_writeValid, PopCount(t1_thresholdOverflowVec), 0.U))
+  XSPerfAccumulate("threshold_try_underflow", Mux(t1_writeValid, PopCount(t1_thresholdUnderflowVec), 0.U))
 
   dontTouch(s2_sumPercsum)
   dontTouch(s2_totalPercsum)
@@ -843,27 +850,22 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   dontTouch(t1_branchesWayIdxVec)
   dontTouch(t1_writeThresVec)
   dontTouch(t1_meta)
-  dontTouch(scCorrectVec)
-  dontTouch(scWrongVec)
 
-  private val sc_path_predIdx_diff_trainIdx = t1_writeValid && (t1_meta.debug_predPathIdx.get.zip(t1_pathSetIdx).map {
-    case (predIdx, trainIdx) => predIdx =/= trainIdx
-  }.reduce(_ || _))
-  private val sc_global_predIdx_diff_trainIdx =
-    t1_writeValid && (t1_meta.debug_predGlobalIdx.get.zip(t1_globalSetIdx).map {
-      case (predIdx, trainIdx) => predIdx =/= trainIdx
-    }.reduce(_ || _))
-  private val sc_bias_predIdx_diff_trainIdx = t1_writeValid && (t1_meta.debug_predBiasIdx.get =/= t1_biasSetIdx)
+  // Index mismatches are per train-read bundle, on tables that actually read.
+  private val indexChecks = Seq(
+    ("path", PathEnable.B, t1_meta.debug_predPathIdx.get.toSeq, t1_pathSetIdx.toSeq),
+    ("global", GlobalEnable.B && t1_commonHR.valid, t1_meta.debug_predGlobalIdx.get.toSeq, t1_globalSetIdx.toSeq),
+    ("bw", BWEnable.B && t1_commonHR.valid, t1_meta.debug_predBWIdx.get.toSeq, t1_bwSetIdx.toSeq),
+    ("imli", ImliEnable.B, Seq(t1_meta.debug_predImliIdx.get), Seq(t1_imliSetIdx)),
+    ("bias", BiasEnable.B, Seq(t1_meta.debug_predBiasIdx.get), Seq(t1_biasSetIdx))
+  )
+  indexChecks.foreach { case (table, enabled, predIndices, trainIndices) =>
+    val diff = predIndices.zip(trainIndices).map { case (pred, train) => pred =/= train }.reduce(_ || _)
+    XSPerfAccumulate(s"sc_${table}_predIdx_diff_trainIdx", t1_writeValid && enabled && diff)
+  }
 
-  dontTouch(sc_path_predIdx_diff_trainIdx)
-  dontTouch(sc_global_predIdx_diff_trainIdx)
-  dontTouch(sc_bias_predIdx_diff_trainIdx)
-
-  XSPerfAccumulate("sc_global_table_invalid", s0_fire && !s0_commonHR.valid)
-  XSPerfAccumulate("sc_global_table_valid", s0_fire && s0_commonHR.valid)
-  XSPerfAccumulate("sc_path_predIdx_diff_trainIdx", sc_path_predIdx_diff_trainIdx)
-  XSPerfAccumulate("sc_global_predIdx_diff_trainIdx", sc_global_predIdx_diff_trainIdx)
-  XSPerfAccumulate("sc_bias_predIdx_diff_trainIdx", sc_bias_predIdx_diff_trainIdx)
+  XSPerfAccumulate("sc_global_table_invalid", s0_fire && GlobalEnable.B && !s0_commonHR.valid)
+  XSPerfAccumulate("sc_global_table_valid", s0_fire && GlobalEnable.B && s0_commonHR.valid)
 
   /* *** Sc Trace *** */
   private val scTraceVec = Wire(Vec(ResolveEntryBranchNumber, Valid(new ScConditionalBranchTrace)))
@@ -890,12 +892,16 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
     trace.bits.actualTaken := t1_writeTakenVec(i)
     trace.bits.mispredict  := t1_branches(i).bits.mispredict
 
-    trace.bits.scCorrectTageWrong   := scCorrectVec(predWayIdx) && tageWrongVec(predWayIdx)
-    trace.bits.scWrongTageCorrect   := scWrongVec(predWayIdx) && tageCorrectVec(predWayIdx)
-    trace.bits.scCorrectTageCorrect := scCorrectVec(predWayIdx) && tageCorrectVec(predWayIdx)
-    trace.bits.scWrongTageWrong     := scWrongVec(predWayIdx) && tageWrongVec(predWayIdx)
-    trace.bits.scWrong              := scWrongVec(predWayIdx)
-    trace.bits.scCorrect            := scCorrectVec(predWayIdx)
+    // The training trace compares SC against the provider recorded in this row.
+    val scCorrect       = t1_meta.scPred(predWayIdx) === t1_writeTakenVec(i)
+    val providerCorrect = t1_tagePred(predWayIdx) === t1_writeTakenVec(i)
+    val useSc           = t1_meta.useScPred(predWayIdx)
+    trace.bits.scCorrectTageWrong   := useSc && scCorrect && !providerCorrect
+    trace.bits.scWrongTageCorrect   := useSc && !scCorrect && providerCorrect
+    trace.bits.scCorrectTageCorrect := useSc && scCorrect && providerCorrect
+    trace.bits.scWrongTageWrong     := useSc && !scCorrect && !providerCorrect
+    trace.bits.scWrong              := useSc && !scCorrect
+    trace.bits.scCorrect            := useSc && scCorrect
 
   }
 
