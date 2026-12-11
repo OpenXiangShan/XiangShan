@@ -14,7 +14,7 @@ on:
         description: Branch or commit to run performance test on
         required: false
         type: string
-        default: kunminghu-v3
+        default: perf/l2-filter-only-20261208
       emulator:
         description: emulator to use
         required: false
