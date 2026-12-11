@@ -828,9 +828,7 @@ class PteBundle(implicit p: Parameters) extends PtwBundle{
   }
 
   def isStage1Gpf(mode: UInt) = {
-    val sv39_high = Cat(ppn_high, ppn) >> (GPAddrBitsSv39x4 - offLen)
-    val sv48_high = Cat(ppn_high, ppn) >> (GPAddrBitsSv48x4 - offLen)
-    !(Mux(mode === Sv39, sv39_high, Mux(mode === Sv48, sv48_high, 0.U)) === 0.U) && perm.v
+    isGpaOutOfRange(Cat(ppn_high, ppn, 0.U(offLen.W)), mode) && perm.v
   }
 
   def isNapot(level: UInt): Bool = {

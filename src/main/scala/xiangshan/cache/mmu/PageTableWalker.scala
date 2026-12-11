@@ -804,6 +804,14 @@ class LLPTW(implicit p: Parameters) extends XSModule with HasPtwConst with HasPe
   val mbmc = io.csr.mbmc
   val bitmap_enable = (if (HasBitmapCheck) true.B else false.B) && mbmc.BME === 1.U && mbmc.CMODE === 0.U
 
+  // The cached VS-stage PPN must be checked before it is narrowed to a G-stage address.
+  val firstS2Gpaddr = Cat(io.in.bits.ppn, 0.U(offLen.W))
+  val firstS2GpaddrGpf = io.in.bits.req_info.s2xlate === allStage && isGpaOutOfRange(firstS2Gpaddr, io.csr.hgatp.mode)
+  val firstS2GpfResp = WireInit(0.U.asTypeOf(new HptwResp()))
+  firstS2GpfResp.gpf := true.B
+  firstS2GpfResp.entry.tag := io.in.bits.ppn(gvpnLen - 1, 0)
+  firstS2GpfResp.entry.vmid.map(_ := io.csr.hgatp.vmid)
+
   val flush = io.sfence.valid || io.csr.satp.changed || io.csr.vsatp.changed || io.csr.hgatp.changed || io.csr.priv.virtChanged || (if (HasMptCheck) io.csr.mmpt.changed else false.B)
   val entries = RegInit(VecInit(Seq.fill(l2tlbParams.llptwsize)(0.U.asTypeOf(new LLPTWEntry()))))
   val state_idle :: state_hptw_req :: state_hptw_resp :: state_addr_check :: state_mem_req :: state_mem_waiting :: state_mem_out :: state_last_hptw_req :: state_last_hptw_resp :: state_cache :: state_bitmap_check :: state_bitmap_resp :: stage_mpt_req ::stage_mpt_resp :: Nil = Enum(14)
@@ -1015,6 +1023,16 @@ class LLPTW(implicit p: Parameters) extends XSModule with HasPtwConst with HasPe
       entries(enq_ptr).first_s2xlate_fault := false.B
       mem_resp_hit(enq_ptr) := false.B
     }
+  }
+
+  when (io.in.fire && firstS2GpaddrGpf) {
+    state(enq_ptr) := Mux(from_pre(io.in.bits.req_info.source), state_idle, state_mem_out)
+    entries(enq_ptr).ppn := io.in.bits.ppn
+    entries(enq_ptr).af := false.B
+    entries(enq_ptr).wait_id := enq_ptr
+    entries(enq_ptr).hptw_resp := firstS2GpfResp
+    entries(enq_ptr).first_s2xlate_fault := true.B
+    mem_resp_hit(enq_ptr) := false.B
   }
 
   val enq_ptr_reg = RegNext(enq_ptr)
