@@ -375,8 +375,8 @@ jobs:
         id: set_env
         run: |
           set -euo pipefail
-          if [ "$LP_NUM_CORES" != 2 ] || [ "$LP_EMULATOR" != gsim ] || [ "$LP_DISABLE_DIFF" = true ]; then
-            echo "ROI measurements require a two-core GSIM build with differential checking" >&2
+          if [ "$LP_NUM_CORES" != 2 ] || [ "$LP_EMULATOR" != gsim ]; then
+            echo "ROI measurements require a two-core GSIM build" >&2
             exit 1
           fi
           if [ -n "$LP_WARMUP" ] || [ -n "$LP_MAX_INSTR" ]; then
@@ -395,6 +395,7 @@ jobs:
             MAX_CYCLES=18446744073709551615
           fi
           EXTRA_ARGS=()
+          if [ "$LP_DISABLE_DIFF" = true ]; then EXTRA_ARGS+=(--no-diff); fi
           if [ -n "$LP_CST_FILE" ]; then EXTRA_ARGS+=(--cst-file "$LP_CST_FILE"); fi
           if [ "$LP_DUMP_DB" = true ]; then EXTRA_ARGS+=(--dump-db); fi
           python3 "$GITHUB_WORKSPACE/.github/scripts/run_looppoint_ci.py" \
@@ -413,6 +414,10 @@ jobs:
             ${{ env.LP_RESULT_DIR }}/summary.json
             ${{ env.LP_RESULT_DIR }}/plan.json
             ${{ env.LP_RESULT_DIR }}/concurrency.json
+            ${{ env.LP_RESULT_DIR }}/runtime-config.json
+            ${{ env.LP_RESULT_DIR }}/layouts/**/*.tsv
+            ${{ env.LP_RESULT_DIR }}/layouts/**/layout-binding.json
+            ${{ inputs.spec_dir }}/nodiff-build-evidence/*
             ${{ env.LP_RESULT_DIR }}/progress.jsonl
             ${{ env.LP_RESULT_DIR }}/preflight.log
             ${{ env.LP_RESULT_DIR }}/preflight-api.json

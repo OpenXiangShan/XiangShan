@@ -240,6 +240,11 @@ ifeq ($(GSIM), 1)
 override SIM_ARGS += --difftest-config G
 endif
 
+ifeq ($(FULL_BASIC_DIFF),1)
+override DEBUG_ARGS += --full-basicdiff
+RELEASE_ARGS += --full-basicdiff
+endif
+
 # emu for the release version
 RELEASE_ARGS += --fpga-platform --reset-gen --firtool-opt --ignore-read-enable-mem --firtool-opt "--default-layer-specialization=disable"
 ifeq ($(FPGA), 1)

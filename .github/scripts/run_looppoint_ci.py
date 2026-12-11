@@ -254,7 +254,15 @@ def classify(profile, workloads=None):
     return ready, blocked
 
 
-def build_plan(profile, output, workloads=None):
+def nodiff_tools():
+    path = Path(__file__).with_name('looppoint_nodiff.py')
+    spec = importlib.util.spec_from_file_location('looppoint_nodiff', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def build_plan(profile, output, workloads=None, no_diff=False):
     roi, runner = load_tools(profile)
     ready, blocked = classify(profile, workloads)
     output = Path(output).resolve()
@@ -263,11 +271,27 @@ def build_plan(profile, output, workloads=None):
     cases, artifacts = [], [profile['_manifest'], *profile['tools'], profile['restorer']]
     if full:
         artifacts.extend([profile['registry'], profile['batch_contract']])
+    layouts = {}
+    if no_diff:
+        nd = nodiff_tools()
+        nd.image_evidence(profile)
+        if not full:
+            artifacts.extend([profile['registry'], profile['checkpoint_list']])
+        selected = {c['workload'] for c, _ in ready} | {c['workload'] for c in blocked}
+        for original in profile['cases']:
+            workload = original['workload']
+            if workload in selected and workload not in layouts:
+                binding, evidence = nd.instruction_layout(profile, original, output / 'layouts' / workload)
+                layouts[workload] = binding
+                artifacts.extend([binding[k] for k in ['binary', 'identity', 'instruction_layout', 'disassembler']])
+                artifacts.append(evidence)
     for original, counts in ready:
         directory = output / 'cases' / original['case_id']
         directory.mkdir(parents=True)
         config_path = directory / 'region.cfg'
         config = region_config(original, counts, directory / 'region-end.json')
+        if no_diff:
+            config['instruction_layout'] = layouts[original['workload']]['instruction_layout']['path']
         config_path.write_text(''.join(f'{key} {value}\n' for key, value in config.items()))
         cases.append({'case_id': original['case_id'], 'arm': 'full_roi' if full else 'checkpoint',
                       'workload': original['workload'], 'representative': original['representative'],
@@ -288,6 +312,10 @@ def build_plan(profile, output, workloads=None):
             'requested_case_ids': requested, 'blocked_cases': blocked,
             'status': 'PREPARED_NOT_MEASURED', 'numeric_correctness_validated': False,
             'performance_accuracy_validated': False}
+    if no_diff:
+        plan.update(checking_mode='no-diff', differential_checking=False,
+                    differential_correctness_validated=False)
+        plan['artifacts'].append(roi.artifact(Path(__file__).with_name('looppoint_nodiff.py')))
     write(output / 'plan.json', plan)
     return plan, roi, runner
 
@@ -359,23 +387,33 @@ def full_image_preflight(profile, output, nemu, manifest=None, emu=None):
     return target
 
 
-def backend(spec, profile, output):
+def backend(spec, profile, output, no_diff=False):
     spec, output = Path(spec).resolve(), Path(output).resolve()
     manifest_path = spec / 'build-validation.json'
     manifest = read(manifest_path)
     if (manifest.get('schema_version') != 2 or manifest.get('num_cores') != 2
             or manifest.get('emulator') != 'gsim' or manifest.get('status') != 'static_validated'
-            or manifest.get('nemu', {}).get('capability') != 'multi-core'):
-        raise ValueError('a validated two-core GSIM/NEMU build is required')
+            or (not no_diff and manifest.get('nemu', {}).get('capability') != 'multi-core')):
+        raise ValueError('a validated two-core GSIM build is required' if no_diff else
+                         'a validated two-core GSIM/NEMU build is required')
     pgo = manifest.get('pgo_validation', {})
     if (pgo.get('status') != 'passed' or pgo.get('method') != 'BOLT'
             or pgo.get('emu_sha256') != manifest['emu_sha256'] or pgo.get('active_harts') != [0, 1]):
         raise ValueError('missing per-hart BOLT build validation')
     emu, nemu = spec / 'emu-gsim', spec / 'riscv64-nemu-interpreter-so'
     verify({'path': str(emu), 'sha256': manifest['emu_sha256']}, set())
-    verify({'path': str(nemu), 'sha256': manifest['nemu']['sha256']}, set())
+    if not no_diff:
+        verify({'path': str(nemu), 'sha256': manifest['nemu']['sha256']}, set())
     if not os.access(emu, os.X_OK):
         raise ValueError('EMU is not executable')
+    if no_diff:
+        nodiff_tools().validate_build(spec)
+        roi, _ = load_tools(profile)
+        admission = nodiff_tools().preflight(profile, output, roi.artifact(emu), roi.artifact(manifest_path))
+        return {'kind': 'emu', 'harts': 2, 'interval': roi.INTERVAL, 'frequency_hz': None,
+                'checking_mode': 'no-diff', 'differential_checking': False,
+                'emu': roi.artifact(emu), 'restorer': profile['restorer'],
+                'target_config': roi.artifact(manifest_path), 'preflight': roi.artifact(admission)}
     if profile.get('mode') == 'full_roi':
         admission = full_image_preflight(profile, output, nemu, manifest_path, emu)
     else:
@@ -411,19 +449,21 @@ def worker_capacity(workers, tasks, available_memory):
     return capacity
 
 
-def run(profile, spec, output, workers, max_cycles, workloads=None, cst_file=None, dump_db=False):
+def run(profile, spec, output, workers, max_cycles, workloads=None, cst_file=None, dump_db=False,
+        no_diff=False):
     if workers != -1 and workers <= 0:
         raise ValueError('workers must be -1 (all tasks) or a positive integer')
     if not 0 < max_cycles < 2**64:
         raise ValueError('cycle safety limit must fit a positive uint64')
     if max_cycles != 2**64-1 and max_cycles > 2**63-1:
         raise ValueError('explicit EMU cycle limit must fit a signed 64-bit integer')
-    plan, roi, runner = build_plan(profile, output, workloads)
+    plan, roi, runner = (build_plan(profile, output, workloads, no_diff=True) if no_diff else
+                         build_plan(profile, output, workloads))
     output = Path(output).resolve()
     print('BATCH_PREPARED ' + json.dumps({'profile': profile['id'],
           'selected': len(plan['requested_case_ids']), 'runnable': len(plan['cases']),
           'blocked': len(plan['blocked_cases']), 'output': str(output)}, allow_nan=False), flush=True)
-    target = backend(spec, profile, output)
+    target = backend(spec, profile, output, no_diff=True) if no_diff else backend(spec, profile, output)
     full = profile.get('mode') == 'full_roi'
     memory = int(next(line.split()[1] for line in Path('/proc/meminfo').read_text().splitlines()
                       if line.startswith('MemAvailable:'))) * 1024
@@ -433,8 +473,9 @@ def run(profile, spec, output, workers, max_cycles, workloads=None, cst_file=Non
     write(output / 'concurrency.json', {'requested': workers, 'effective': capacity,
                                         'mode': 'all_selected_tasks' if workers == -1 else 'resource_bounded',
                                         'ready_tasks': len(plan['cases']), 'available_memory': memory})
+    checking_args = ['--no-diff'] if no_diff else ['--diff', '{nemu}']
     launch = {'backend': target,
-              'argv': ['{emu}', '-i', '{image}', '--diff', '{nemu}', '--ram-size=512MB',
+              'argv': ['{emu}', '-i', '{image}', *checking_args, '--ram-size=512MB',
                        '--dramsim3-ini=' + str(DRAM_CONFIG),
                        '--dramsim3-outdir={case_dir}/dramsim3'],
               'checkpoint_args': ['-r', '{restorer}', '--overwrite-auto=1'],
@@ -444,6 +485,8 @@ def run(profile, spec, output, workers, max_cycles, workloads=None, cst_file=Non
     runtime = {'build': target['target_config'],
                'max_cycles_safety_limit': None if max_cycles == 2**64-1 else max_cycles,
                'normal_stop': 'representative E marker', 'dump_db': dump_db}
+    if no_diff:
+        runtime.update(checking_mode='no-diff', differential_checking=False)
     plan['artifacts'].append(target['target_config'])
     if cst_file:
         cst = roi.artifact(cst_file)
@@ -465,7 +508,9 @@ def run(profile, spec, output, workers, max_cycles, workloads=None, cst_file=Non
     progress.start()
     records = []
     try:
-        records = runner.run_suite(plan, launch, output / 'execution', workers=capacity) if plan['cases'] else []
+        if plan['cases']:
+            records = (nodiff_tools().run_suite(plan, launch, output / 'execution', roi, workers=capacity)
+                       if no_diff else runner.run_suite(plan, launch, output / 'execution', workers=capacity))
     except BaseException as error:
         progress.finish(records, error=error)
         raise
@@ -483,8 +528,11 @@ def run(profile, spec, output, workers, max_cycles, workloads=None, cst_file=Non
                 raise ValueError('unexpected E receipt path')
             roi.check_artifact(record['receipt'])
             receipt = read(record['receipt']['path'])
-            row.update(roi.validate_receipt(receipt, case, 2), valid=True,
-                       receipt=record['receipt']['path'])
+            validated = (nodiff_tools().validate_receipt(receipt, case, 2, roi, mode='no-diff')
+                         if no_diff else roi.validate_receipt(receipt, case, 2))
+            if not no_diff and receipt.get('differential_checking') is False:
+                raise ValueError('DUT-only receipt cannot pass differential validation')
+            row.update(validated, valid=True, receipt=record['receipt']['path'])
             if full:
                 hs = receipt['measurement_harts']
                 if any(h['measured_retired_application_range'] <= 0 for h in hs):
@@ -503,6 +551,14 @@ def run(profile, spec, output, workers, max_cycles, workloads=None, cst_file=Non
                                         and r['case_id'] not in summary['duplicates']},
                        program_exit_validated=False, measurement_mode='full_roi',
                        meaning='Original image to complete ROI end retirement group; not program exit or numeric oracle validation.')
+    if no_diff:
+        summary.update(checking_mode='no-diff', differential_checking=False,
+                       differential_correctness_validated=False,
+                       instruction_source=nodiff_tools().INSTRUCTION_SOURCE,
+                       effective_work_diagnostics_status='PARTIAL_UNKNOWN_PRIVILEGE',
+                       effective_work_filtering_complete=False,
+                       meaning='DUT architectural PC/count W/S/E receipts only; no differential checking, '
+                               'full-ROI accuracy or numeric oracle comparison.')
     summary['profile'] = profile['_manifest']
     summary['result_directory'] = str(output)
     write(output / 'summary.json', summary)
@@ -518,6 +574,8 @@ def main():
     parser.add_argument('--check', action='store_true')
     parser.add_argument('--intent', action='store_true')
     parser.add_argument('--nemu-so', type=Path)
+    parser.add_argument('--no-diff', action='store_true',
+                        help='DUT-only PC/count W/S/E; no runtime reference library or differential claim')
     parser.add_argument('--require-source', type=Path)
     parser.add_argument('--prepare-only', action='store_true')
     parser.add_argument('--spec-dir', type=Path)
@@ -536,6 +594,22 @@ def main():
                 if not (args.require_source / path).is_file():
                     raise ValueError('selected test revision lacks LoopPoint or QEMU notification support: ' + path)
         workloads = [item.strip() for item in args.workloads.split(',') if item.strip()] or None
+        if args.no_diff and (args.check or args.intent):
+            nodiff_tools().image_evidence(profile)
+            if args.spec_dir:
+                nodiff_tools().validate_build(args.spec_dir)
+        if args.intent and args.no_diff:
+            if args.output is None:
+                raise ValueError('--intent --no-diff requires --output')
+            args.output.mkdir(parents=True, exist_ok=False)
+            if args.spec_dir:
+                backend(args.spec_dir, profile, args.output, no_diff=True)
+            else:
+                nodiff_tools().preflight(profile, args.output)
+            print(json.dumps({'status': 'PASS', 'checking_mode': 'no-diff',
+                              'differential_checking': False, 'expected_cores': 2,
+                              'programs': len({c['workload'] for c in profile['cases']})}))
+            return 0
         if args.intent:
             if profile.get('mode') != 'full_roi' or args.output is None or args.nemu_so is None:
                 raise ValueError('--intent requires full-ROI profile, --output and --nemu-so')
@@ -547,12 +621,14 @@ def main():
             ready, blocked = classify(profile, workloads)
             if profile.get('mode') == 'full_roi':
                 print(json.dumps({'status': 'READY', 'mode': 'full_roi', 'profile_id': profile['id'],
+                                  'checking_mode': 'no-diff' if args.no_diff else 'diff',
                                   'programs': len(ready), 'workloads': sorted(c['workload'] for c, _ in ready),
                                   'blocked': []}, indent=2))
                 return 0
             print(json.dumps({'status': 'READY_WITH_BLOCKED_CASES' if blocked else 'READY',
                               'representatives': len(ready) + len(blocked), 'ready': len(ready),
                               'blocked': blocked, 'unique_checkpoints': profile['expected_unique_checkpoints'],
+                              'checking_mode': 'no-diff' if args.no_diff else 'diff',
                               'profile_id': profile['id'], 'checkpoint_home': profile['checkpoint_home'],
                               'checkpoint_json': profile['checkpoint_list']['path'],
                               'profile_registry': profile['registry']['path']}, indent=2))
@@ -560,7 +636,7 @@ def main():
         if args.output is None:
             raise ValueError('--output is required')
         if args.prepare_only:
-            plan, _, _ = build_plan(profile, args.output, workloads)
+            plan, _, _ = build_plan(profile, args.output, workloads, no_diff=args.no_diff)
             print(json.dumps({'status': plan['status'], 'requested': len(plan['requested_case_ids']),
                               'ready': len(plan['cases']), 'blocked': plan['blocked_cases']}, indent=2))
             return 0
@@ -569,13 +645,15 @@ def main():
         max_cycles = args.max_cycles if args.max_cycles is not None else (
             2**64-1 if profile.get('mode') == 'full_roi' else 2000000000)
         result = run(profile, args.spec_dir, args.output, args.workers, max_cycles, workloads,
-                     cst_file=args.cst_file, dump_db=args.dump_db)
+                     cst_file=args.cst_file, dump_db=args.dump_db, no_diff=args.no_diff)
         summary_file = os.environ.get('GITHUB_STEP_SUMMARY')
         if summary_file:
             with Path(summary_file).open('a') as stream:
                 stream.write(f"## {profile['id']}: {result['status']}\n\nRequested: {result['requested']}; "
                              f"valid E receipts: {result['completed']}; blocked: {result['blocked']}.\n\n"
                              f"Results: `{args.output}`\n\nNo sampling-accuracy, program-exit or numeric-oracle claim.\n")
+                if args.no_diff:
+                    stream.write('\nDUT-only PC/count receipts; differential correctness was not validated.\n')
                 if result.get('measurement_mode') == 'full_roi':
                     stream.write('\n| Program | ROI cycles | Instructions | Hart0 IPC | Hart1 IPC | Aggregate IPC |\n|---|---:|---:|---:|---:|---:|\n')
                     for w, m in sorted(result['full_roi_metrics'].items()):

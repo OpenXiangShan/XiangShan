@@ -141,10 +141,6 @@ jobs:
               SPEC_TAG="${SPEC_TAG}-${{ inputs.benchmark_type }}"
               ;;
           esac
-          if [[ "${{ inputs.benchmark_type }}" == splash2-looppoint-* || "${{ inputs.benchmark_type }}" == splash2-full-roi ]] && [ "${{ inputs.disable_diff }}" = true ]; then
-            echo "LoopPoint checkpoint measurements require differential checking" >&2
-            exit 1
-          fi
           if [[ -n "${{ inputs.cst_file }}" ]]; then
             if [[ ! -f "${{ inputs.cst_file }}" ]]; then
               echo "Error: cst_file does not exist: ${{ inputs.cst_file }}"
@@ -171,6 +167,7 @@ jobs:
         if: startsWith(inputs.benchmark_type, 'splash2-looppoint-')
         env:
           LP_BENCHMARK_TYPE: ${{ inputs.benchmark_type }}
+          LP_DISABLE_DIFF: ${{ inputs.disable_diff }}
           WORKFLOW_SHA: ${{ github.workflow_sha }}
         run: |
           set -euo pipefail
@@ -178,10 +175,15 @@ jobs:
             git fetch --no-tags origin "$WORKFLOW_SHA"
           fi
           LP_TOOLS=$(mktemp -d "$RUNNER_TEMP/looppoint-tools.XXXXXX")
-          git show "${WORKFLOW_SHA}:.github/scripts/run_looppoint_ci.py" > "$LP_TOOLS/run_looppoint_ci.py"
+          for FILE in run_looppoint_ci.py looppoint_nodiff.py; do
+            git show "${WORKFLOW_SHA}:.github/scripts/$FILE" > "$LP_TOOLS/$FILE"
+          done
+          LP_MODE_ARGS=()
+          if [ "$LP_DISABLE_DIFF" = true ]; then LP_MODE_ARGS+=(--no-diff); fi
           python3 "$LP_TOOLS/run_looppoint_ci.py" --benchmark-type "$LP_BENCHMARK_TYPE" \
-            --check --require-source "$GITHUB_WORKSPACE/difftest" > "$LP_TOOLS/profile-check.json"
+            --check --require-source "$GITHUB_WORKSPACE/difftest" "${LP_MODE_ARGS[@]}" > "$LP_TOOLS/profile-check.json"
           cat "$LP_TOOLS/profile-check.json"
+          if [ "$LP_DISABLE_DIFF" = true ]; then exit 0; fi
           mapfile -t LP_PROFILE < <(python3 -c '
           import json, sys
           p = json.load(open(sys.argv[1]))
@@ -199,6 +201,7 @@ jobs:
       - name: Check original full-ROI image intent
         if: inputs.benchmark_type == 'splash2-full-roi'
         env:
+          LP_DISABLE_DIFF: ${{ inputs.disable_diff }}
           WORKFLOW_SHA: ${{ github.workflow_sha }}
         run: |
           set -euo pipefail
@@ -206,10 +209,13 @@ jobs:
             git fetch --no-tags origin "$WORKFLOW_SHA"
           fi
           LP_TOOLS=$(mktemp -d "$RUNNER_TEMP/full-roi-tools.XXXXXX")
-          git show "${WORKFLOW_SHA}:.github/scripts/run_looppoint_ci.py" > "$LP_TOOLS/run_looppoint_ci.py"
+          for FILE in run_looppoint_ci.py looppoint_nodiff.py; do
+            git show "${WORKFLOW_SHA}:.github/scripts/$FILE" > "$LP_TOOLS/$FILE"
+          done
+          LP_MODE_ARGS=(--nemu-so "$GITHUB_WORKSPACE/ready-to-run/riscv64-nemu-interpreter-dual-so")
+          if [ "$LP_DISABLE_DIFF" = true ]; then LP_MODE_ARGS=(--no-diff); fi
           python3 "$LP_TOOLS/run_looppoint_ci.py" --benchmark-type splash2-full-roi \
-            --intent --require-source "$GITHUB_WORKSPACE/difftest" \
-            --nemu-so "$GITHUB_WORKSPACE/ready-to-run/riscv64-nemu-interpreter-dual-so" \
+            --intent --require-source "$GITHUB_WORKSPACE/difftest" "${LP_MODE_ARGS[@]}" \
             --output "$SPEC_DIR/full-roi-intent-${{ github.run_id }}-${{ github.run_attempt }}"
 
       - name: Check dual-hart checkpoint intent
@@ -256,6 +262,7 @@ jobs:
         id: build
         env:
           WITH_ROLLINGDB: ${{ inputs.enable_rolling && '1' || '0' }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
         run: |
           set -euo pipefail
           if [ "${{ inputs.emulator }}" = "gsim" ] && [ "$NUM_CORES" = 2 ]; then
@@ -301,6 +308,11 @@ jobs:
               --no-trace-fst
               --run
             )
+            LP_NO_DIFF=false
+            if [[ "${{ inputs.benchmark_type }}" == splash2-looppoint-* || "${{ inputs.benchmark_type }}" == splash2-full-roi ]] && [ "${{ inputs.disable_diff }}" = true ]; then
+              LP_NO_DIFF=true
+              BUILD_ARGS+=(--make-var FULL_BASIC_DIFF=1)
+            fi
             if [ -n "$CST_COMPILE_OPT" ]; then
               BUILD_ARGS+=(--with-constantin --pgo-training-cst "${{ inputs.cst_file }}")
             else
@@ -311,7 +323,14 @@ jobs:
             else
               BUILD_ARGS+=(--without-chiseldb)
             fi
-            python3 "$GSIM_BUILD_EMU_SCRIPT" "${BUILD_ARGS[@]}"
+            if [ "$LP_NO_DIFF" = true ]; then
+              LP_BUILD_ADAPTER=$(mktemp "$RUNNER_TEMP/looppoint-nodiff.XXXXXX.py")
+              git show "${WORKFLOW_SHA}:.github/scripts/looppoint_nodiff.py" > "$LP_BUILD_ADAPTER"
+              python3 "$LP_BUILD_ADAPTER" --generate-build --build-generator "$GSIM_BUILD_EMU_SCRIPT" -- "${BUILD_ARGS[@]}"
+              python3 "$LP_BUILD_ADAPTER" --stamp-build --spec-dir "$SPEC_DIR" --source "$GITHUB_WORKSPACE"
+            else
+              python3 "$GSIM_BUILD_EMU_SCRIPT" "${BUILD_ARGS[@]}"
+            fi
           else
             if [ ! -e "$SPEC_DIR/emu-${{ inputs.emulator }}" ]; then
               python3 "$GITHUB_WORKSPACE/scripts/xiangshan.py" --build \
