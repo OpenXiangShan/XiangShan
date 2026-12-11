@@ -324,7 +324,7 @@ $(TOP_V): $(SCALA_FILE)
 		--target-dir $(@D) --config $(CONFIG) --issue $(ISSUE) \
 		--num-cores $(NUM_CORES) $(TOPMAIN_ARGS)
 ifeq ($(CHISEL_TARGET),systemverilog)
-	@{ git log -n 1; git diff; } | sed 's/^/\/\// ' > $(dir $@).__diff__
+	@{ git log -n 1; git diff; } | sed 's/^/\/\/ | /' > $(dir $@).__diff__
 	@cat $(dir $@).__diff__ $@ > $(dir $@).__out__ && mv $(dir $@).__out__ $@
 endif
 
@@ -338,7 +338,7 @@ $(SIM_TOP_OUT): $(SCALA_FILE) $(TEST_FILE)
 		--target-dir $(@D) --config $(CONFIG) --issue $(ISSUE) \
 		--num-cores $(NUM_CORES) $(SIM_ARGS) --full-stacktrace
 ifeq ($(CHISEL_TARGET),systemverilog)
-	@{ git log -n 1; git diff; } | sed 's/^/\/\// ' > $(dir $@).__diff__
+	@{ git log -n 1; git diff; } | sed 's/^/\/\/ | /' > $(dir $@).__diff__
 	@cat $(dir $@).__diff__ $@ > $(dir $@).__out__ && mv $(dir $@).__out__ $@
 ifeq ($(PLDM),1)
 	sed -i -e 's/$$fatal/$$finish/g' $(RTL_DIR)/*.$(RTL_SUFFIX)
