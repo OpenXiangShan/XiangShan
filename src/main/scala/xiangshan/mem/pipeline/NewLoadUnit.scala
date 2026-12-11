@@ -1308,6 +1308,9 @@ class LoadUnitS3(param: ExeUnitParams)(
 
     // DCache response
     val dcacheError = Input(Bool())
+    val dcacheDenied = Input(Bool())
+    val dcacheCorrupt = Input(Bool())
+    val dcacheReplay = Input(Bool())
 
     // Unalign head from S4
     val unalignConcat = Flipped(ValidIO(new LoadStageIO))
@@ -1380,9 +1383,7 @@ class LoadUnitS3(param: ExeUnitParams)(
   val isUnalignHead = in.unalignHead.get
   val isUnalignTail = LoadEntrance.isUnalignTail(entrance)
   val troubleMaker = in.troubleMaker.get
-  val cause = in.cause.get
-  val causeOrR = in.causeOrR.get
-  val shouldReplay = causeOrR || in.shouldFastReplay.get
+  val dcacheReplay = troubleMaker && io.dcacheReplay
 
   assert(!pipeIn.valid || !accessType.isPrefetch(), "Prefetch should be killed in S2")
 
@@ -1436,7 +1437,12 @@ class LoadUnitS3(param: ExeUnitParams)(
     *
     * Noted that exception can affect control signals for wakeup and writeback
     */
-  val dcacheError = EnableAccurateLoadError.B && io.csrCtrl.cacheErrorEnable && troubleMaker && io.dcacheError
+  // Denied and corrupt terminate the load differently, but both must suppress
+  // wakeup and complete through ROB. Denied has priority over corrupt/ECC.
+  val dcacheDenied = io.csrCtrl.cacheErrorEnable && troubleMaker && io.dcacheDenied
+  val dcacheCorrupt = io.csrCtrl.cacheErrorEnable && troubleMaker &&
+    (io.dcacheCorrupt || io.dcacheError)
+  val dcacheFault = dcacheDenied || dcacheCorrupt
   val s3ExceptionVec = WireInit(TraceRTLDontCareValue(uop.exceptionVec.selectByFu(LduCfg)))
   val s3Exception = s3ExceptionVec.orR
   val exceptionVec = ExceptSparseVec.mux2(
@@ -1446,6 +1452,13 @@ class LoadUnitS3(param: ExeUnitParams)(
   )
   val triggerAction = Mux(s4HeadValid && s4HeadHasException, s4Head.uop.trigger, uop.trigger)
   val exception = s4HeadValid && s4HeadHasException || s3Exception
+  // An architectural exception owns the completion; ECC replay cannot also
+  // request the same uop be replayed.
+  val eccReplay = dcacheReplay && !exception
+  val cause = WireInit(in.cause.get)
+  cause(C_DR) := in.cause.get(C_DR) || eccReplay
+  val causeOrR = in.causeOrR.get || eccReplay
+  val shouldReplay = causeOrR || in.shouldFastReplay.get
   val exceptionFullva = Mux(s4HeadValid && s4HeadHasException, s4Head.fullva, in.fullva)
   val exceptionGpaddr = Mux(s4HeadValid && s4HeadHasException, s4Head.gpaddr.get, in.gpaddr.get)
   val exceptionIsForVSnonLeafPTE = Mux(
@@ -1459,8 +1472,8 @@ class LoadUnitS3(param: ExeUnitParams)(
     in.tlbException.get.vaNeedExt
   )
 
-  val s3ShouldWakeup = in.shouldWakeup.get && !dcacheError
-  val s3ShouldWriteback = in.shouldWriteback.get || dcacheError
+  val s3ShouldWakeup = in.shouldWakeup.get && !dcacheFault && !eccReplay
+  val s3ShouldWriteback = (in.shouldWriteback.get || dcacheFault) && !eccReplay
   val shouldWakeup = s3ShouldWakeup && (!s4HeadValid || s4HeadShouldWakeup)
   val shouldWriteback = Mux(
     s4HeadValid,
@@ -1468,7 +1481,10 @@ class LoadUnitS3(param: ExeUnitParams)(
     s3ShouldWriteback
   )
 
-  s3ExceptionVec(hardwareError) := TraceRTLDontCareValue(uop.exceptionVec(hardwareError) || dcacheError)
+  s3ExceptionVec(loadAccessFault) := TraceRTLDontCareValue(uop.exceptionVec(loadAccessFault) || dcacheDenied)
+  s3ExceptionVec(hardwareError) := TraceRTLDontCareValue(
+    (uop.exceptionVec(hardwareError) || dcacheCorrupt) && !dcacheDenied
+  )
 
   /**
     * Fast replay
@@ -1484,7 +1500,7 @@ class LoadUnitS3(param: ExeUnitParams)(
   )
   val allowRRBankConflictFastReplay = !rrBankConflictFastReplayCandidate || rrBankConflictFastReplayGrant
   val allowFastReplay = io.fastReplay.ready && allowRRBankConflictFastReplay
-  val doFastReplay = shouldFastReplay && allowFastReplay
+  val doFastReplay = !exception && shouldFastReplay && allowFastReplay && !eccReplay
   val fastReplay = Wire(new FastReplayIO)
   connectSamePort(fastReplay, in)
   fastReplay.cause.get := 0.U.asTypeOf(fastReplay.cause.get)
@@ -1574,7 +1590,9 @@ class LoadUnitS3(param: ExeUnitParams)(
   val lqWriteTlbId = Mux(useS4HeadReplay, s4Head.tlbId.get, in.tlbId.get)
   val lqWriteTlbFull = Mux(useS4HeadReplay, s4Head.tlbFull.get, in.tlbFull.get)
 
-  val lqWriteNeedReplay = useS4HeadReplay || causeOrR
+  // The LQ still needs the exception completion, but an exception must not
+  // also leave a replay request that can re-execute the same uop.
+  val lqWriteNeedReplay = !exception && (useS4HeadReplay || causeOrR)
   val lqWriteCauseOH = PriorityEncoderOH(lqWriteCause)
   val lqWrite = Wire(new LqWriteBundle)
   val lqWriteMshrId = Mux(s4HeadCacheMiss && s4HeadValid, s4HeadMshrId, in.mshrId.get)
@@ -1721,6 +1739,8 @@ class LoadUnitS3(param: ExeUnitParams)(
   // Consider only unalign head
   val stageInfo = Wire(pipeOut.bits.cloneType)
   connectSamePort(stageInfo, in)
+  stageInfo.cause.get := cause
+  stageInfo.causeOrR.get := causeOrR
   stageInfo.uop.exceptionVec extendFrom s3ExceptionVec
   stageInfo.matchInvalid.get := s3MatchInvalid
   stageInfo.shouldWakeup.get := s3ShouldWakeup
@@ -1748,7 +1768,8 @@ class LoadUnitS3(param: ExeUnitParams)(
   io.vldS3WakeUp.pdest := vldout.pdest
   io.vldS3WakeUp.delay := BypassDelay.delay0
 
-  io.fastReplay.valid := pipeIn.valid && !kill && shouldFastReplay && allowRRBankConflictFastReplay
+  io.fastReplay.valid := pipeIn.valid && !kill && !exception && shouldFastReplay &&
+    allowRRBankConflictFastReplay && !eccReplay
   io.fastReplay.bits := fastReplay
   io.rrBankConflictFastReplayCandidate := rrBankConflictFastReplayCandidate
   io.rrBankConflictFastReplayGrant := rrBankConflictFastReplayCandidate && rrBankConflictFastReplayGrant
@@ -2181,6 +2202,9 @@ class NewLoadUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSMo
   // S3
   s3.io.redirect := io.redirect
   s3.io.dcacheError := io.dcache.resp.bits.error_delayed
+  s3.io.dcacheDenied := io.dcache.resp.bits.tl_error_delayed.tl_denied
+  s3.io.dcacheCorrupt := io.dcache.resp.bits.tl_error_delayed.tl_corrupt
+  s3.io.dcacheReplay := io.dcache.resp.bits.ecc_replay_delayed
   io.ldout <> s3.io.ldout
   io.vldout := s3.io.vldout
   io.lqWrite <> s3.io.lqWrite
