@@ -2586,6 +2586,7 @@ class common_data_transaction extends uvm_object;
             status.atomic_sta_fire_order[idx] = 0;
         end
         status.atomic_sta_fire_count = 0;
+        status.atomic_sta_issue_pipe_index = 0;
         status.atomic_piece_fire_count = 0;
         status.atomic_feedback_expected_count = 0;
         status.atomic_feedback_seen_count = 0;
@@ -3686,6 +3687,7 @@ class common_data_transaction extends uvm_object;
     function bit mark_atomic_issue_snapshot(input memblock_uid_t uid,
                                              input memblock_issue_target_e issue_target,
                                              input int unsigned slot,
+                                             input int unsigned issue_pipe_index,
                                              output int unsigned issue_epoch);
         status_transaction status;
         memblock_op_behavior_t behavior;
@@ -3717,6 +3719,17 @@ class common_data_transaction extends uvm_object;
                                  status.atomic_required_std_mask))
             return 1'b0;
         end
+        if ((issue_target == MEMBLOCK_ISSUE_TARGET_STA &&
+             (issue_pipe_index >= MEMBLOCK_DUT_STA_PIPE_NUM ||
+              (status.atomic_sta_fire_count != 0 &&
+               issue_pipe_index != status.atomic_sta_issue_pipe_index))) ||
+            (issue_target == MEMBLOCK_ISSUE_TARGET_STD && issue_pipe_index != 0)) begin
+            `uvm_fatal("ATOMIC_ISSUE",
+                       $sformatf("invalid atomic issue pipe uid=%0d target=%0d slot=%0d pipe=%0d previous_sta_pipe=%0d previous_sta_count=%0d",
+                                 uid, issue_target, slot, issue_pipe_index,
+                                 status.atomic_sta_issue_pipe_index, status.atomic_sta_fire_count))
+            return 1'b0;
+        end
         // The ordinary TLB/target lifecycle belongs to the architectural AMO,
         // not to each CAS piece.  Freeze it once on the first piece; later
         // pieces only receive their independent per-slot issue epoch.
@@ -3731,6 +3744,9 @@ class common_data_transaction extends uvm_object;
             status.atomic_sta_issue_epoch_valid[slot] = 1'b1;
             status.atomic_sta_issue_epoch_by_slot[slot] = issue_epoch;
             status.atomic_sta_fire_order[status.atomic_sta_fire_count] = slot;
+            if (status.atomic_sta_fire_count == 0) begin
+                status.atomic_sta_issue_pipe_index = issue_pipe_index;
+            end
             status.atomic_sta_fire_count++;
             if (status.sta_issue_epoch == 0) begin
                 status.sta_issue_epoch = issue_epoch;

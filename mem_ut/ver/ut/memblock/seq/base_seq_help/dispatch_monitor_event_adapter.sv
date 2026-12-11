@@ -255,7 +255,7 @@ class dispatch_monitor_event_adapter extends uvm_object;
         int unsigned issue_epoch;
 
         ensure_handles();
-        if (!data.active_atomic_barrier_valid || raw.port_id != 0) begin
+        if (!data.active_atomic_barrier_valid) begin
             return 1'b0;
         end
         uid = data.active_atomic_barrier_uid;
@@ -266,10 +266,14 @@ class dispatch_monitor_event_adapter extends uvm_object;
             !data.peek_next_atomic_feedback(uid, slot, issue_epoch)) begin
             return 1'b0;
         end
+        // 原子慢反馈按真实握手的 STA 通道认领；其他通道反馈保留普通 SQ 处理。
+        if (raw.port_id != status.atomic_sta_issue_pipe_index) begin
+            return 1'b0;
+        end
         if (!raw.hit) begin
             `uvm_fatal("ATOMIC_FEEDBACK_ATTACH",
-                       $sformatf("atomic STA feedback must hit uid=%0d slot=%0d",
-                                 uid, slot))
+                       $sformatf("atomic STA feedback must hit uid=%0d slot=%0d pipe=%0d",
+                                 uid, slot, raw.port_id))
         end
         wb_event.valid = 1'b1;
         wb_event.source = MEMBLOCK_WB_EVENT_SOURCE_STA_FEEDBACK;

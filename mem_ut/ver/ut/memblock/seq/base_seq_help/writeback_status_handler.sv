@@ -221,8 +221,8 @@ class writeback_status_handler extends uvm_object;
             return 1'b0;
         end
         `uvm_info("ATOMIC_FEEDBACK",
-                  $sformatf("consume atomic STA feedback uid=%0d slot=%0d count=%0d/%0d",
-                            wb_event.uid, wb_event.uop_index,
+                  $sformatf("consume atomic STA feedback uid=%0d slot=%0d pipe=%0d count=%0d/%0d",
+                            wb_event.uid, wb_event.uop_index, wb_event.port_id,
                             status.atomic_feedback_seen_count,
                             status.atomic_feedback_expected_count), UVM_LOW)
         return 1'b1;

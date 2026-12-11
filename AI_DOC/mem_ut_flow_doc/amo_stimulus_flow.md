@@ -102,10 +102,10 @@ admission 调用 service_atomic_admission_token：等待全部更老 UID termina
 
 route_atomic_target_slots 将每个尚未 fire 的 STA/STD slot 放入对应队列；
 select_issue_candidates 优先返回 held piece；否则按 order mode 和剩余 slot 选择一片并冻结；
-仅在 STA0 或 STD0 端口真实 fire 后记录逐片 issue snapshot、置 fired mask、清 held piece、删除精确队列项；
+仅在配置指定的 STA 端口（默认 STA0）或 STD0 真实 fire 后记录逐片 issue snapshot、置 fired mask、清 held piece、删除精确队列项；
 未 fire 时不删队列、不推进 mask，也不重新随机。
 
-adapter 把真实 STA feedback 绑定到 owner 的下一 STA fire slot，把真实 LDA0 WB 绑定到主 STA0 epoch；
+adapter 把真实 STA feedback 绑定到 owner 的下一 STA fire slot，把真实 LDA0 WB 绑定到主地址 slot 0 的 epoch；
 handler 分别消费反馈和最终 WB，CAS Q 期待两次最终 WB；
 每次 piece fire、feedback 或 WB 到达都会尝试汇总，但只有三类条件全部齐全才置 writeback/pass 或 fault；
 正常提交后释放 barrier；fault 等公共 redirect recovery 完成再异常 terminal，cursor 前进到 UID+1。
@@ -131,7 +131,7 @@ AMO 类别默认权重为 0 是默认不抽样，不是能力禁用；CBO 和 ve
 | `AMO_LR_SC_DIST_{0,1_5,6_10,11_100}_WT` | 各 1 | 四档距离权重，与固定分支不能全部为 0 |
 
 配置沿 `env/plus.sv -> seq_csr_common::init() -> getter` 使用；启用 AMO 要求至少一个 STA 和一个
-STD pipe。CAS Q 的 STA2 目的寄存器需要 `MEMBLOCK_PDEST_RANGE>=2`。这些是配置/字段合同，
+STD pipe。CAS Q 的地址 slot 2 目的寄存器需要 `MEMBLOCK_PDEST_RANGE>=2`。这些是配置/字段合同，
 不能据此宣称任意配置组合已通过验证。独立 RM 原子计算与比较不在本激励闭环的完成承诺内。
 
 ## 4. 建表、地址和 LR/SC 配对
@@ -349,7 +349,7 @@ end else if (target == MEMBLOCK_ISSUE_TARGET_STD) begin
     for (int unsigned slot = 0; slot < behavior.atomic_data_uop_count; slot++)
         slot_list.push_back(slot);
 end
-// 对未 fire slot 构造 item，item.uop_index=slot，issue_pipe_index=0，再入队。
+// 对未 fire slot 构造 item，item.uop_index=slot；地址片使用 MEMBLOCK_AMO_STA_PIPE_INDEX，数据片使用 STD0，再入队。
 ```
 
 文字伪代码：`route_uid()` 识别 atomic 后直接进入专用分片入口，不经过要求 SQ owner 的普通
@@ -357,7 +357,7 @@ end
 `push_issue_queue_item()` 按含 slot 的精确身份去重，分别写 `sta_issue_q/std_issue_q`。
 `derive_std_data()` 统一选择数据：有效 override 优先，否则 atomic 调用 `derive_atomic_std_data()`，普通 Store 使用 `src_0`。旧 atomic helper 对非 CAS 的 STD0 使用 `src_0`，无 override 的 CAS 由 UID/src_0 派生稳定数据，
 slot0/1/2/3 依次表示 compare low/new low/compare high/new high；这不是独立原子 RM。
-`compute_atomic_sta_pdest()` 为 CAS Q 的 STA0/STA2 产生不同 pdest，不能因两片走同一端口而覆盖身份。
+`compute_atomic_sta_pdest()` 为 CAS Q 的地址 slot 0/2 产生不同 pdest，不能因两片走同一端口而覆盖身份。
 
 ### 6.2 `select_issue_candidates()` / `hold_atomic_issue_piece()`
 
@@ -375,7 +375,7 @@ choose_std = std_eligible.size() != 0 &&
               mode == 0 || (mode == 2 && $urandom_range(1, 0) == 0));
 if (seq_csr_common::get_amo_std_shuffle_en() && std_eligible.size() > 1)
     selected_idx = $urandom_range(std_eligible.size() - 1, 0);
-// selected.issue_pipe_index = 0; data.hold_atomic_issue_piece(selected);
+// 保留队列项的 issue_pipe_index，再调用 data.hold_atomic_issue_piece(selected)。
 ```
 
 文字伪代码：
@@ -383,11 +383,11 @@ if (seq_csr_common::get_amo_std_shuffle_en() && std_eligible.size() > 1)
 ```text
 全局 flush 先尝试清理未 fire 的 held piece，并返回空候选；
 有 atomic barrier 时优先返回同一 held piece，身份或 eligibility 丢失则 fatal；
-没有 held piece 时，仅收集 owner 的未 fire 合法 slot，STA0 未消耗前不允许 STA2；
+没有 held piece 时，仅收集 owner 的未 fire 合法 slot，地址 slot 0 未消耗前不允许地址 slot 2；
 根据 mode 选择 STA 或 STD，但 LR 与 amo_expect_misaligned 强制优先消耗剩余 STD；
 选择 STD 时，shuffle=1 每片都从 remaining mask 对应的 eligible queue 中重抽；否则选最小 slot；
-选择 STA 时选最小 slot；冻结选中片，本拍 LOAD 为空，STA/STD 合计最多一片且只用 pipe0；
-无 fire 时保留 held piece，下一轮既不改 target 也不改 slot。
+选择 STA 时选最小 slot；冻结选中片，本拍 LOAD 为空，STA/STD 合计最多一片，STA 使用入队时选定的物理端口，STD 使用 STD0；
+无 fire 时保留 held piece，下一轮保持 target、slot 和物理端口。
 ```
 
 ### 6.3 `mark_issue_fire()` / `mark_atomic_issue_snapshot()`
@@ -437,9 +437,9 @@ wb_event.issue_epoch = status.atomic_sta_issue_epoch_by_slot[0];
 // handle_atomic_feedback_event -> record_atomic_feedback
 ```
 
-文字伪代码：`attach_atomic_sta_feedback_snapshot()` 只认 port0 和 active owner，用
+文字伪代码：`attach_atomic_sta_feedback_snapshot()` 按活跃 owner 的真实 STA 握手端口认领反馈，用
 `peek_next_atomic_feedback()` 按 STA fire 顺序绑定下一 slot/epoch；反馈必须 hit。
-`attach_atomic_final_wb_snapshot()` 从真实 LDA0 WB 的完整 ROB key 反查原子 owner，绑定主 STA0
+`attach_atomic_final_wb_snapshot()` 从真实 LDA0 WB 的完整 ROB key 反查原子 owner，绑定主地址 slot 0 的
 epoch；CAS Q 两次最终 WB 都归同一个 owner，不按 LQ/SQ 或两个独立 UID 计算。
 `handle_atomic_feedback_event()` 和 `handle_atomic_final_writeback_event()` 分别交给
 `record_atomic_feedback()`、`record_atomic_final_wb()`；旧代际不推进计数，超出预期的 WB fatal，
@@ -480,7 +480,7 @@ fail-fast。pre-fire token 可在 redirect/reset 时取消，未 fire barrier �
 
 ```text
 普通 AMO：随机 opcode/地址 -> shared D/R/Q + registered gate -> 单 owner/barrier
-  -> STA/STD pipe0 每拍一片 -> 真实 feedback + final WB + 全片 fire
+  -> 选定 STA / STD0 每拍一片 -> 真实 feedback + final WB + 全片 fire
   -> pass/writeback -> normal ROB commit -> terminal/inactive -> barrier 释放
 
 LR/SC：LR 主表项 -> future SC reservation -> 同宽 SC 主表项

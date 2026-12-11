@@ -68,6 +68,9 @@ class status_transaction extends uvm_object;
     int unsigned atomic_std_issue_epoch_by_slot[4];
     int unsigned atomic_sta_fire_order[4];
     int unsigned atomic_sta_fire_count;
+    // 原子地址片真实握手的物理 STA 编号，atomic_sta_fire_count 非零时有效。
+    // 首片握手登记，后续地址片必须同路，慢反馈按本编号认领；清理原子状态时清零。
+    int unsigned atomic_sta_issue_pipe_index;
     int unsigned atomic_piece_fire_count;
     int unsigned atomic_feedback_expected_count;
     int unsigned atomic_feedback_seen_count;
@@ -261,6 +264,7 @@ class status_transaction extends uvm_object;
             atomic_sta_fire_order[idx] = 0;
         end
         atomic_sta_fire_count = 0;
+        atomic_sta_issue_pipe_index = 0;
         atomic_piece_fire_count = 0;
         atomic_feedback_expected_count = 0;
         atomic_feedback_seen_count = 0;

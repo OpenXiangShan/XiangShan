@@ -279,7 +279,9 @@ class issue_queue_scheduler extends uvm_object;
             end
             item = make_issue_item(uid, target, behavior);
             item.uop_index = slot_list[idx];
-            item.issue_pipe_index = 0;
+            // 同一原子的地址片使用同一物理 STA，避免覆盖 DUT 共享原子单元的反馈路由。
+            item.issue_pipe_index = (target == MEMBLOCK_ISSUE_TARGET_STA) ?
+                                    seq_csr_common::get_amo_sta_pipe_index() : 0;
             data.push_issue_queue_item(item);
         end
         set_target_queued(uid, target, slot_list.size() != 0);
@@ -413,10 +415,14 @@ class issue_queue_scheduler extends uvm_object;
             return 1'b0;
         end
         if (behavior.is_atomic) begin
+            bit pipe_ok;
+            pipe_ok = (item.target == MEMBLOCK_ISSUE_TARGET_STA &&
+                       item.issue_pipe_index < MEMBLOCK_DUT_STA_PIPE_NUM) ||
+                      (item.target == MEMBLOCK_ISSUE_TARGET_STD &&
+                       item.issue_pipe_index == 0);
             return data.active_atomic_barrier_valid &&
                    data.active_atomic_barrier_uid == item.uid &&
-                   item.issue_pipe_index == 0 &&
-                   data.issue_queue_contains_exact(item);
+                   pipe_ok && data.issue_queue_contains_exact(item);
         end
         case (item.target)
             MEMBLOCK_ISSUE_TARGET_LOAD: eligible = !status.load_dispatched && !status.writeback && !status.pass;
@@ -698,7 +704,6 @@ class issue_queue_scheduler extends uvm_object;
                                          selected.uid, selected.target,
                                          selected.uop_index))
                 end
-                selected.issue_pipe_index = 0;
                 case (selected.target)
                     MEMBLOCK_ISSUE_TARGET_STA: sta_items.push_back(selected);
                     MEMBLOCK_ISSUE_TARGET_STD: std_items.push_back(selected);
@@ -747,7 +752,6 @@ class issue_queue_scheduler extends uvm_object;
                     end
                 end
                 selected = std_eligible[selected_idx];
-                selected.issue_pipe_index = 0;
                 data.hold_atomic_issue_piece(selected);
                 std_items.push_back(selected);
             end else begin
@@ -758,7 +762,6 @@ class issue_queue_scheduler extends uvm_object;
                         selected_idx = idx;
                 end
                 selected = sta_eligible[selected_idx];
-                selected.issue_pipe_index = 0;
                 data.hold_atomic_issue_piece(selected);
                 sta_items.push_back(selected);
             end
@@ -852,14 +855,20 @@ class issue_queue_scheduler extends uvm_object;
                 `uvm_fatal("ISSUE_Q", "atomic piece fired twice or used an invalid slot")
             end
             if (!data.mark_atomic_issue_snapshot(item.uid, item.target,
-                                                 item.uop_index, issue_epoch)) begin
+                                                 item.uop_index, item.issue_pipe_index,
+                                                 issue_epoch)) begin
                 return 1'b0;
             end
             data.consume_atomic_held_piece(item);
-            if (item.target == MEMBLOCK_ISSUE_TARGET_STA)
+            if (item.target == MEMBLOCK_ISSUE_TARGET_STA) begin
                 status.atomic_sta_fired_mask[item.uop_index] = 1'b1;
-            else
+                `uvm_info("ATOMIC_STA_FIRE",
+                          $sformatf("atomic STA fire uid=%0d rob=%0d/%0d slot=%0d pipe=%0d issue_epoch=%0d",
+                                    item.uid, item.rob_key.flag, item.rob_key.value,
+                                    item.uop_index, item.issue_pipe_index, issue_epoch), UVM_LOW)
+            end else begin
                 status.atomic_std_fired_mask[item.uop_index] = 1'b1;
+            end
             status.atomic_piece_fire_count++;
             void'(data.try_finalize_atomic_owner(item.uid, memblock_sync_pkg::get_dispatch_service_cycle()));
             data.delete_issue_queue_entry_exact(item);

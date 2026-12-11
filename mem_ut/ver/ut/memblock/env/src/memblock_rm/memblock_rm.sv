@@ -2462,6 +2462,7 @@ function void memblock_rm::observer_check_atomic_issue_monitor(
         bit [MEMBLOCK_ROB_VALUE_W-1:0] sta_rob_value;
         bit [7:0] sta_pdest;
         int unsigned slot;
+        int unsigned expected_pipe;
 
         if (pipe == 0) begin
             sta_valid = monitor_tr.io_ooo_to_mem_issueSta_0_valid;
@@ -2491,13 +2492,16 @@ function void memblock_rm::observer_check_atomic_issue_monitor(
             continue;
         end
         slot = sta_fuop[8:6];
-        if (slot >= 4 || pipe != 0 || sta_fuop[5:0] != main_view.fu_op_type[5:0] ||
+        // 被动检查以冻结的测试配置为期望，不依赖 scheduler 对实际握手的记账时序。
+        expected_pipe = seq_csr_common::get_amo_sta_pipe_index();
+        if (slot >= 4 || pipe != expected_pipe ||
+            sta_fuop[5:0] != main_view.fu_op_type[5:0] ||
             sta_rob_flag != main_view.rob_idx_flag ||
             sta_rob_value != main_view.rob_idx_value ||
             !monitor_tr.memblock_monitor_atomic_owner_required_sta_mask[slot]) begin
             `uvm_error("RM_ATOMIC_STA_INPUT",
-                       $sformatf("uid=%0d epoch=%0d pipe=%0d slot=%0d STA identity mismatch",
-                                 owner_uid, status_view.dynamic_epoch, pipe, slot))
+                       $sformatf("uid=%0d epoch=%0d pipe=%0d expected_pipe=%0d slot=%0d STA identity mismatch",
+                                 owner_uid, status_view.dynamic_epoch, pipe, expected_pipe, slot))
         end else begin
             if (slot == 0) begin
                 observer_atomic_sta_pdest_valid[owner_uid][0] = 1'b1;

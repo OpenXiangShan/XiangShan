@@ -120,6 +120,8 @@ class seq_csr_common;
     static int unsigned amo_fuop_amocas_q_wt = 0;
     static int unsigned amo_issue_order_mode = 0;
     static int unsigned amo_std_shuffle_en = 0;
+    // 启动时冻结原子专用 STA 物理编号，供发射及被动输入检查使用；与普通 STA 发射宽度无关。
+    static int unsigned amo_sta_pipe_index = 0;
     static int unsigned amo_misalign_permille = 1;
     static int unsigned amo_lr_sc_pair_en_1_wt = 80;
     static int unsigned amo_lr_sc_same_addr_1_wt = 90;
@@ -549,6 +551,7 @@ class seq_csr_common;
         amo_fuop_amocas_q_wt        = get_non_negative_int("MEMBLOCK_AMO_FUOP_AMOCAS_Q_WT", plus::MEMBLOCK_AMO_FUOP_AMOCAS_Q_WT);
         amo_issue_order_mode        = get_non_negative_int("MEMBLOCK_AMO_ISSUE_ORDER_MODE", plus::MEMBLOCK_AMO_ISSUE_ORDER_MODE);
         amo_std_shuffle_en          = get_non_negative_int("MEMBLOCK_AMO_STD_SHUFFLE_EN", plus::MEMBLOCK_AMO_STD_SHUFFLE_EN);
+        amo_sta_pipe_index          = get_non_negative_int("MEMBLOCK_AMO_STA_PIPE_INDEX", plus::MEMBLOCK_AMO_STA_PIPE_INDEX);
         amo_misalign_permille       = get_non_negative_int("MEMBLOCK_AMO_MISALIGN_PERMILLE", plus::MEMBLOCK_AMO_MISALIGN_PERMILLE);
         amo_lr_sc_pair_en_1_wt      = get_non_negative_int("MEMBLOCK_AMO_LR_SC_PAIR_EN_1_WT", plus::MEMBLOCK_AMO_LR_SC_PAIR_EN_1_WT);
         amo_lr_sc_same_addr_1_wt    = get_non_negative_int("MEMBLOCK_AMO_LR_SC_SAME_ADDR_1_WT", plus::MEMBLOCK_AMO_LR_SC_SAME_ADDR_1_WT);
@@ -1283,6 +1286,12 @@ class seq_csr_common;
             `uvm_fatal("SEQ_CSR_CFG", "compile-time LSQ enqueue/issue resource counts must be non-zero")
         end
 
+        if (amo_sta_pipe_index > 1 || amo_sta_pipe_index >= MEMBLOCK_DUT_STA_PIPE_NUM) begin
+            `uvm_fatal("SEQ_CSR_CFG",
+                       $sformatf("MEMBLOCK_AMO_STA_PIPE_INDEX=%0d must select STA0 or STA1 within %0d physical STA pipes",
+                                 amo_sta_pipe_index, MEMBLOCK_DUT_STA_PIPE_NUM))
+        end
+
         if (enq_per_cycle == 0 || enq_per_cycle > MEMBLOCK_DUT_LSQ_ENQ_SLOT_NUM) begin
             `uvm_fatal("SEQ_CSR_CFG",
                        $sformatf("MEMBLOCK_ENQ_PER_CYCLE=%0d must be in [1:%0d]",
@@ -1611,6 +1620,11 @@ class seq_csr_common;
         check_initialized("get_amo_std_shuffle_en");
         return amo_std_shuffle_en != 0;
     endfunction:get_amo_std_shuffle_en
+
+    static function int unsigned get_amo_sta_pipe_index();
+        check_initialized("get_amo_sta_pipe_index");
+        return amo_sta_pipe_index;
+    endfunction:get_amo_sta_pipe_index
 
     static function int unsigned get_amo_misalign_permille();
         check_initialized("get_amo_misalign_permille");

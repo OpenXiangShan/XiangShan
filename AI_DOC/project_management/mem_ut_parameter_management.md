@@ -82,6 +82,10 @@
 
 ### 2.2.1 DUT物理结构、runtime行为限制和集中收敛规则
 
+`MEMBLOCK_AMO_STA_PIPE_INDEX` 是原子地址片使用的物理 STA 编号，默认 0，取值 0 或 1，
+且必须小于 `MEMBLOCK_DUT_STA_PIPE_NUM`。通过 plus 和 `seq_csr_common` 在启动时冻结，
+与普通 STA 每拍最多发射几笔无关。设置为 1 时，同一原子的所有地址片走 STA1；数据仍走 STD0。
+
 参数必须按以下三层建立单一权威：
 
 ```text

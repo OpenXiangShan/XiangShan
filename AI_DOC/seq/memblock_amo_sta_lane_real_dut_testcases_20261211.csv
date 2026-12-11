@@ -1,0 +1,5 @@
+test_type,testcase_name,entry,cfg,purpose,expected_result,status,seed,runtime_plusarg
+real_dut,amoadd_sta0_line_control,basicTest / memblock_dispatch_real_smoke_vseq,tc_dispatch_real_amoaddd_check_store,确认默认 STA0 正常工作与 STA1 状态线未命中,STA0 发射/反馈，LDA0 写回，CHECK_STORE 通过；目标 0/1,PASS_20261211,363706809,
+real_dut,amoadd_sta1_line_i05,basicTest / memblock_dispatch_real_smoke_vseq,tc_dispatch_real_amoaddd_check_store,从顶层 STA1 发实际原子地址，覆盖 I05 状态更新,STA1 发射/反馈，LDA0 写回，CHECK_STORE 通过；目标 1/1,PASS_20261211,20505005,+MEMBLOCK_AMO_STA_PIPE_INDEX=1
+real_dut,casq_both_sta1,basicTest / memblock_dispatch_real_smoke_vseq,tc_dispatch_real_casq_check_store,验证两片地址和各自慢反馈走 STA1,slot 0/2 均走 STA1，两次 LDA0 写回，CHECK_STORE 通过,PASS_20261211,666666,+MEMBLOCK_AMO_STA_PIPE_INDEX=1
+real_dut,amo_misaligned_sta1,basicTest / memblock_dispatch_real_smoke_vseq,tc_dispatch_real_amo_misaligned_check_store,验证 STA1 非对齐原子的异常和零写效果,异常 0x40 与 RM 一致，CHECK_STORE 未记录正常写效果,PASS_20261211,1472279988,+MEMBLOCK_AMO_STA_PIPE_INDEX=1
