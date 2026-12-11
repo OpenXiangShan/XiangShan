@@ -46,6 +46,8 @@ ifneq ($(partcmp_op),on)
 CMP_OPTIONS += -top ${TOP_NAME}
 endif
 CMP_OPTIONS += ${COMPILE_MACRO}
+# 屏蔽 RTL 中受 SYNTHESIS 条件保护的仿真初始化等代码。
+CMP_OPTIONS += +define+SYNTHESIS
 #-kdb时用于生产verdi GUI debug时使用的数据库，如果不需要关联design debug以及interactive debug，可以不适用该选项，会影响compile性能
 #如果只需要下载波形文件，使用-debug_access即可
 #CMP_OPTIONS += -full64 +vpi -sverilog +v2k -lca -debug_access+all -kdb +libext+.v -LDFLAGS -Wl,--no-as-needed
@@ -66,6 +68,8 @@ CMP_OPTIONS += ${DPILIB}
 VRD_OPTIONS += ${udf}
 ifeq ($(ccov),on)
 CMP_OPTIONS += ${COVER_OPTIONS} ${COVER_TYPE} ${COVER_DIR}
+# 代码覆盖率排除 L2TLB wrapper 及其全部子模块。
+CMP_OPTIONS += -cm_hier ../cfg/vcs_mk/coverage_exclude.cfg
 endif
 ifeq ($(fcov),on)
 CMP_OPTIONS += ${COVER_DEFINE}
