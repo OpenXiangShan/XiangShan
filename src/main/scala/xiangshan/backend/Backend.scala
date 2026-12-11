@@ -274,6 +274,8 @@ class BackendInlinedImp(override val wrapper: BackendInlined)(implicit p: Parame
   ctrlBlock.io.csrCtrl <> intRegion.io.csrio.get.customCtrl
   private val csr2rob = ctrlBlock.io.robio.csr.csr2rob
   csr2rob.interruptState := csrio.interruptState
+  csr2rob.interruptRecheckStart := csrio.interruptRecheckStart
+  csr2rob.interruptRecheckDone := csrio.interruptRecheckDone
   csr2rob.trapTarget := csrio.trapTarget
   csr2rob.wfiEvent := csrio.wfiEvent
   csr2rob.criticalErrorState := csrio.criticalErrorState
@@ -563,6 +565,7 @@ class BackendInlinedImp(override val wrapper: BackendInlined)(implicit p: Parame
   csrio.diffCommitForTrap.zip(ctrlBlock.io.robio.diffCommitForTrap).foreach { case (sink, source) => sink := source }
   ctrlBlock.io.robio.diffArchEvent.zip(csrio.diffArchEvent).foreach { case (sink, source) => sink := source }
   csrio.robDeqPtr := ctrlBlock.io.robio.robDeqPtr
+  csrio.interruptBlockSideEffects := ctrlBlock.io.robio.lsq.interruptBlockSideEffects
   csrio.memExceptionVAddr := io.mem.exceptionAddr.vaddr
   csrio.memExceptionGPAddr := io.mem.exceptionAddr.gpaddr
   csrio.memExceptionIsForVSnonLeafPTE := io.mem.exceptionAddr.isForVSnonLeafPTE

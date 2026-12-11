@@ -30,7 +30,10 @@ class SstcInterruptGen extends Module {
     val VSTIP = Bool()
   }))
 
+  private val stcWrite = i.stimecmp.wen || i.menvcfg.wen
+  private val vstcWrite = i.vstimecmp.wen || i.htimedeltaWen || i.menvcfg.wen || i.henvcfg.wen
+
   // Guard TIP by envcfg.STCE to avoid wrong assertion of time interrupt
-  o.STIP  := RegEnable(i.stime.bits >= i.stimecmp.rdata && i.menvcfg.STCE, false.B, i.stime.valid || i.stimecmp.wen || i.menvcfg.wen)
-  o.VSTIP := RegEnable(i.vstime.bits >= i.vstimecmp.rdata && i.henvcfg.STCE, false.B, i.vstime.valid || i.vstimecmp.wen || i.htimedeltaWen || i.menvcfg.wen || i.henvcfg.wen)
+  o.STIP  := RegEnable(i.stime.bits >= i.stimecmp.rdata && i.menvcfg.STCE, false.B, i.stime.valid || stcWrite)
+  o.VSTIP := RegEnable(i.vstime.bits >= i.vstimecmp.rdata && i.henvcfg.STCE, false.B, i.vstime.valid || vstcWrite)
 }

@@ -285,6 +285,7 @@ class VirtualStoreQueueToPhysicalQueueIO(PhysicalQueuePtr: MultiFlagCircularQueu
 
 class ROBToVirtualStoreQueueIO(implicit p: Parameters) extends XSBundle {
   val robHeadPtr         = Input(new RobPtr)
+  val interruptBlockSideEffects = Input(Bool())
 }
 
 class ToLsqEnqCtrl(hasStore: Boolean, hasLoad: Boolean) (implicit p: Parameters) extends XSBundle {

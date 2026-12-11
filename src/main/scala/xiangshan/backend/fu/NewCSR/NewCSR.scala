@@ -175,6 +175,8 @@ class NewCSR(implicit val p: Parameters) extends Module
     val status = Output(new Bundle {
       val privState = new PrivState
       val interruptState = new InterruptState
+      val interruptRecheckStart = Bool()
+      val interruptRecheckDone = Bool()
       val wfiEvent = Bool()
       // fp
       val fpState = new Bundle {
@@ -263,7 +265,7 @@ class NewCSR(implicit val p: Parameters) extends Module
   dontTouch(io.fromTop.clintTime)
 
   /* Alias of input valid/ready */
-  val valid = io.in.valid
+  val valid = io.in.fire && !io.in.bits.redirectFlush
 
   /* Alias of input signals */
   val wen   = io.in.bits.wen && valid
@@ -345,6 +347,17 @@ class NewCSR(implicit val p: Parameters) extends Module
   val legalMret  = permitMod.io.out.hasLegalMret
   val legalMNret = permitMod.io.out.hasLegalMNret
   val legalDret  = permitMod.io.out.hasLegalDret
+
+  private val interruptControlAddresses = Seq(
+    CSRs.mip, CSRs.mie, CSRs.sip, CSRs.sie, CSRs.vsip, CSRs.vsie,
+    CSRs.mstatus, CSRs.mideleg, CSRs.mvien, CSRs.mvip, CSRs.mnstatus,
+    CSRs.sstatus, CSRs.vsstatus,
+    CSRs.hstatus, CSRs.hip, CSRs.hie, CSRs.hideleg, CSRs.hvip, CSRs.hvien, CSRs.hgeie,
+    CSRs.hvictl, CSRs.hviprio1, CSRs.hviprio2,
+    CSRs.mireg, CSRs.sireg, CSRs.vsireg, CSRs.mtopei, CSRs.stopei, CSRs.vstopei,
+    CSRs.stimecmp, CSRs.vstimecmp, CSRs.htimedelta, CSRs.menvcfg, CSRs.henvcfg, CSRs.dcsr
+  ) ++ mbmc.map(_.addr)
+  private val interruptControlWrite = wenLegal && Cat(interruptControlAddresses.map(csr => addr === csr.U)).orR
 
   private val wenLegalReg = GatedValidRegNext(wenLegal)
 
@@ -1110,12 +1123,8 @@ class NewCSR(implicit val p: Parameters) extends Module
   /** State machine of newCSR */
   switch(state) {
     is(s_idle) {
-      when(valid && redirectFlush) {
-        stateNext := s_idle
-      }.elsewhen(valid && asyncAccess) {
-        stateNext := s_waitIMSIC
-      }.elsewhen(valid) {
-        stateNext := s_finish
+      when(valid) {
+        stateNext := Mux(asyncAccess, s_waitIMSIC, s_finish)
       }
     }
     is(s_waitIMSIC) {
@@ -1152,9 +1161,23 @@ class NewCSR(implicit val p: Parameters) extends Module
    **/
 
   /** Data that have been read before,and should be stored because output not fired */
-  val normalCSRValid = state === s_idle && valid && !asyncAccess
+  val normalCSRValid = valid && !asyncAccess
   val waitIMSICValid = state === s_waitIMSIC && fromAIA.rdata.valid
   val claimAIA = mtopei.w.wen | stopei.w.wen | vstopei.w.wen
+
+  private val imsicInterruptControlWrite = RegEnable(interruptControlWrite, false.B, asyncAccess)
+  // Finish every started recheck, including an illegal or redirected IMSIC access.
+  private val finishIMSICInterruptControlWrite = state === s_waitIMSIC && imsicInterruptControlWrite &&
+    (fromAIA.rdata.valid || redirectFlush)
+
+  // Align with wenLegalReg, then start the filter when the written state is visible.
+  private val localInterruptWrite = RegNext(interruptControlWrite && !asyncAccess, false.B)
+  private val writesTimerInterruptControl = stimecmp.w.wen || vstimecmp.w.wen || htimedelta.w.wen ||
+    menvcfg.w.wen || henvcfg.w.wen
+  private val localInterruptWriteApplied = RegNext(localInterruptWrite && !writesTimerInterruptControl, false.B)
+  private val timerInterruptWriteApplied = RegNext(RegNext(writesTimerInterruptControl, false.B), false.B)
+  private val imsicInterruptWriteFinished = RegNext(finishIMSICInterruptControlWrite, false.B)
+  intrMod.io.in.recheck := localInterruptWriteApplied || timerInterruptWriteApplied || imsicInterruptWriteFinished
 
   io.out.valid := (waitIMSICValid || state === s_finish) && !redirectFlush
   io.out.bits.EX_II := DataHoldBypass(Mux1H(Seq(
@@ -1193,6 +1216,10 @@ class NewCSR(implicit val p: Parameters) extends Module
   io.status.interruptState.irToHS := intrMod.io.out.irToHS
   io.status.interruptState.irToVS := intrMod.io.out.irToVS
   io.status.interruptState.virtualInterruptIsHvictlInject := intrMod.io.out.virtualInterruptIsHvictlInject
+  // xRET redirects before a younger instruction can reach the ROB, so only writes need a marker.
+  // Register the accepted request to break the path back to CSR issue through ROB.
+  io.status.interruptRecheckStart := RegNext(interruptControlWrite, false.B)
+  io.status.interruptRecheckDone := intrMod.io.out.recheckDone
   io.status.wfiEvent := debugIntr || nmip.asUInt.orR ||
                         (mtopi.regOut.IID.asUInt =/= 0.U) ||
                         (stopi.regOut.IID.asUInt =/= 0.U) ||
