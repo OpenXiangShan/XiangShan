@@ -1220,9 +1220,12 @@ class FakePTW()(implicit p: Parameters) extends XSModule with HasPtwConst {
     io.csr.tlb.satp.changed ||
     io.csr.tlb.vsatp.changed ||
     io.csr.tlb.hgatp.changed ||
-    io.csr.tlb.priv.virtChanged
+    io.csr.tlb.priv.virtChanged ||
+    (if (HasMptCheck) io.csr.tlb.mmpt.changed else false.B)
+
   for (i <- 0 until PtwWidth) {
-    val fenceDelay = if (i == 0) itlbParams.fenceDelay else ldtlbParams.fenceDelay
+    val fenceDelay =
+      if (i == 0) itlbParams.fenceDelay else ldtlbParams.fenceDelay
     flush(i) := DelayN(flushCond, fenceDelay)
   }
 
