@@ -1,6 +1,6 @@
 name: Performance Regression Trigger
 
-run-name: "${{ github.event.inputs.note }} - ${{ inputs.test_branch || github.ref_name }} - ${{ github.event.inputs.benchmark_type }} - ${{ github.event.inputs.xs_config }} - ${{ github.event.inputs.num_cores }}c - ${{ github.event.inputs.llc }} - ${{ inputs.cst_file || format('History {0}', inputs.stream_history) }}"
+run-name: "${{ github.event.inputs.note }} - ${{ inputs.test_branch || github.ref_name }} - ${{ github.event.inputs.benchmark_type }} - ${{ github.event.inputs.xs_config }} - ${{ github.event.inputs.num_cores }}c - ${{ github.event.inputs.llc }}"
 
 on:
   workflow_dispatch:
@@ -47,14 +47,6 @@ on:
           - OpenLLC
           - ZhuJiang
         default: ZhuJiang
-      stream_history:
-        description: StreamHistory for L2/L3/DDR with Stream DDR enabled and Hermes disabled
-        required: true
-        type: choice
-        options:
-          - 'on'
-          - 'off'
-        default: 'off'
       benchmark_type:
         description: Benchmark type
         required: false
@@ -79,7 +71,7 @@ on:
         type: string
         default: ""
       cst_file:
-        description: Optional custom Constantin file overriding the StreamHistory preset
+        description: Optional Constantin file for other experiment settings (empty uses RTL defaults)
         required: false
         type: string
       disable_diff:
@@ -132,7 +124,7 @@ jobs:
         num_cores: ${{ fromJSON(github.event.inputs.num_cores) }}
         llc: ${{ github.event.inputs.llc }}
         benchmark_type: ${{ github.event.inputs.benchmark_type }}
-        cst_file: ${{ inputs.cst_file || format('.github/perf/libquantum-history-{0}.cst', inputs.stream_history) }}
+        cst_file: ${{ inputs.cst_file }}
         disable_diff: ${{ fromJSON(github.event.inputs.disable_diff) }}
         enable_db: ${{ fromJSON(github.event.inputs.enable_db) }}
         enable_rolling: ${{ fromJSON(github.event.inputs.enable_rolling) }}
