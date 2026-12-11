@@ -159,7 +159,7 @@ class StreamHistory(implicit p: Parameters) extends XSModule with HasStreamPrefe
     VecInit(table(set).map(_.tag === tag)).asUInt & valids(set).asUInt
   }
 
-  val history_enable = Constantin.createRecord(s"streamHistoryEnable${p(XSCoreParamsKey).HartId}", initValue = true)
+  val history_enable = true.B
   val s0_valid = io.s0_train.valid && history_enable
   val s0_train = io.s0_train.bits
   val s0_set = get_pc_set(s0_train.pc)
@@ -470,7 +470,7 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
   val l1_depth_const = Constantin.createRecord(s"streamL1Depth${p(XSCoreParamsKey).HartId}", initValue = 64)
   val l2_depth_const = Constantin.createRecord(s"streamL2Depth${p(XSCoreParamsKey).HartId}", initValue = 640)
   val l3_depth_const = Constantin.createRecord(s"streamL3Depth${p(XSCoreParamsKey).HartId}", initValue = 960)
-  val ddr_depth_const = Constantin.createRecord(s"streamDdrPrefetchDepth${p(XSCoreParamsKey).HartId}", initValue = 1280)
+  val ddr_depth = 996.U(DEPTH_BITS.W)
 
   val l1_depth = Wire(UInt(DEPTH_BITS.W))
   val l2_depth = Wire(UInt(DEPTH_BITS.W))
@@ -613,8 +613,8 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
     )
   val ddr_vaddr_raw = Mux(
     s2_decr_mode,
-    Cat(region_to_block_addr(s2_region_tag, s2_region_bits) - ddr_depth_const, 0.U(BLOCK_OFFSET.W)),
-    Cat(region_to_block_addr(s2_region_tag, s2_region_bits) + ddr_depth_const, 0.U(BLOCK_OFFSET.W))
+    Cat(region_to_block_addr(s2_region_tag, s2_region_bits) - ddr_depth, 0.U(BLOCK_OFFSET.W)),
+    Cat(region_to_block_addr(s2_region_tag, s2_region_bits) + ddr_depth, 0.U(BLOCK_OFFSET.W))
   )
   // Addition and subtraction may add a carry bit; keep the target at VAddrBits.
   val ddr_vaddr = ddr_vaddr_raw(VAddrBits - 1, 0)
@@ -662,9 +662,8 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
   val s3_pf_l2_valid = s3_candidate_valid && history.io.s3_allow(0)
   val s3_pf_l3_valid = s3_candidate_valid && history.io.s3_allow(1)
 
-  val ddr_history_enable = Constantin.createRecord(s"streamDdrHistoryEnable${p(XSCoreParamsKey).HartId}", initValue = true)
   history.io.s3_target_regions(2) := s3_pf_ddr_bits.region(HISTORY_REGION_BITS - 1, 0)
-  val s3_ddr_history_allow = !ddr_history_enable || history.io.s3_allow(2)
+  val s3_ddr_history_allow = history.io.s3_allow(2)
 
   // Keep the grant and epoch from the candidate's S2 cycle. Only an issued line consumes the retry.
   val retryAttempt = Module(new SnPrefetchAttempt)

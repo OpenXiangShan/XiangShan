@@ -1060,9 +1060,6 @@ class L1Prefetcher(implicit p: Parameters) extends BasePrefecher with HasStreamP
   val stream_train_filter = Module(new TrainFilter(STREAM_FILTER_SIZE, "stream"))
   val stream_bit_vec_array = Module(new StreamBitVectorArray)
   val pf_queue_filter = Module(new MutiLevelPrefetchFilter)
-  val streamDdrEnable = Constantin.createRecord(
-    s"streamDdrPrefetchEnable${p(XSCoreParamsKey).HartId}", initValue = false
-  )
 
   // for now, if the stream is disabled, train and prefetch process will continue, without sending out and reqs
   // Stream 0, Stride 1
@@ -1089,7 +1086,7 @@ class L1Prefetcher(implicit p: Parameters) extends BasePrefecher with HasStreamP
 
   stream_bit_vec_array.io.enable := streamEnable
   stream_bit_vec_array.io.fdbkDegree := streamFdbkDegree
-  stream_bit_vec_array.io.ddrEnable := io.enable && streamEnable && streamDdrEnable && stream_pf_ctrl.enable
+  stream_bit_vec_array.io.ddrEnable := io.enable && streamEnable && stream_pf_ctrl.enable
   stream_bit_vec_array.io.snPrefetchBlocked := snPrefetchBlocked
   stream_bit_vec_array.io.snPrefetchRetry := snPrefetchRetry
   stream_bit_vec_array.io.snPrefetchRetryEpoch := snPrefetchRetryEpoch
@@ -1128,7 +1125,7 @@ class L1Prefetcher(implicit p: Parameters) extends BasePrefecher with HasStreamP
     stride_meta_array.io.l2_prefetch_req.bits
   )
   val streamDdrPrefetchValid = stream_bit_vec_array.io.ddr_prefetch_req.valid &&
-    stream_pf_ctrl.enable && streamEnable && streamDdrEnable
+    stream_pf_ctrl.enable && streamEnable
   val streamL3PrefetchValid =
     stream_bit_vec_array.io.l3_prefetch_req.valid && stream_pf_ctrl.enable && streamEnable
   pf_queue_filter.io.l3_prefetch_req.valid := streamL3PrefetchValid
@@ -1160,11 +1157,11 @@ class L1Prefetcher(implicit p: Parameters) extends BasePrefecher with HasStreamP
   pf_queue_filter.io.l3_pf_addr.ready := io.l3_req.ready
 
   val ddr_in_pmem = PmemRanges.map(_.cover(pf_queue_filter.io.ddr_pf_addr.bits.addr)).reduce(_ || _)
-  val ddr_can_send = pf_queue_filter.io.ddr_pf_addr.valid && ddr_in_pmem && io.enable && streamDdrEnable
+  val ddr_can_send = pf_queue_filter.io.ddr_pf_addr.valid && ddr_in_pmem && io.enable
   ddr_req.valid := ddr_can_send
   ddr_req.bits.addr := pf_queue_filter.io.ddr_pf_addr.bits.addr
   ddr_req.bits.source := MemReqSource.Prefetch2L2Stream.id.U
-  pf_queue_filter.io.ddr_pf_addr.ready := !streamDdrEnable || ddr_req.ready
+  pf_queue_filter.io.ddr_pf_addr.ready := ddr_req.ready
 
   XSPerfAccumulate("stream_ddr_candidate", pf_queue_filter.io.ddr_pf_addr.valid && ddr_in_pmem && io.enable)
   XSPerfAccumulate("stream_ddr_enqueued", ddr_can_send && ddr_req.ready)
