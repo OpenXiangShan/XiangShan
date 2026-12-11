@@ -58,6 +58,7 @@ import xiangshan.frontend.bpu.BranchAttribute
 import xiangshan.frontend.bpu.BranchInfo
 import xiangshan.frontend.bpu.CompareMatrix
 import xiangshan.frontend.bpu.HalfAlignHelper
+import xiangshan.frontend.bpu.ras.RasSpecReadReq
 import xiangshan.frontend.icache.ICacheDataHelper
 import xiangshan.frontend.icache.ICacheToFtqIO
 import xiangshan.frontend.icache.TwoFetchFailReason
@@ -137,19 +138,15 @@ class Ftq(implicit p: Parameters) extends FtqModule
   private val perfQueue = Reg(Vec(FtqSize, new PerfMeta))
 
   private val (backendRedirectFtqIdxInAdvance, backendRedirect) = receiveBackendRedirect(io.fromBackend)
-
-  private val specTopAddr = metaQueueRedirect(io.fromIfu.wbRedirect.bits.ftqIdx.value).ras.topRetAddr.toUInt
-  private val (ifuRedirectFtqIdxInAdvance, ifuRedirect, ifuResolve) = receiveIfuRedirect(
-    io.fromIfu.wbRedirect,
-    specTopAddr,
-    backendRedirect.valid
-  )
+  private val (ifuFtqPtrsEarlyByOneCycles, ifuRedirect, ifuResolve, ifuBlockSelEarlyByOneCycle) =
+    receiveIfuRedirect(io.fromIfu.wbRedirect, backendRedirect.valid)
+  private val needChangeTarget = Wire(Bool())
 
   // redirectFtqIdxInAdvance is always one cycle ahead of redirect
   private val redirectFtqIdxInAdvance = Mux(
     backendRedirectFtqIdxInAdvance.valid,
     backendRedirectFtqIdxInAdvance.bits,
-    ifuRedirectFtqIdxInAdvance.bits
+    ifuFtqPtrsEarlyByOneCycles
   )
 
   private val redirect = Mux(backendRedirect.valid, backendRedirect, ifuRedirect)
@@ -439,7 +436,7 @@ class Ftq(implicit p: Parameters) extends FtqModule
   io.toBpu.redirect.bits.taken     := redirect.bits.taken
   io.toBpu.redirect.bits.attribute := redirect.bits.attribute
   io.toBpu.redirect.bits.meta      := RegNext(metaQueueRedirect(redirectFtqIdxInAdvance.value))
-  io.toBpu.redirectFromIFU         := ifuRedirect.valid
+  io.toBpu.needChangeTarget        := needChangeTarget
 
   resolveQueue.io.backendRedirect    := backendRedirect.valid
   resolveQueue.io.backendRedirectPtr := backendRedirect.bits.ftqIdx
@@ -447,7 +444,6 @@ class Ftq(implicit p: Parameters) extends FtqModule
   // --------------------------------------------------------------------------------
   // Resolve and train BPU
   // --------------------------------------------------------------------------------
-
   resolveQueue.io.backendResolve := io.fromBackend.resolve
   resolveQueue.io.ifuResolve     := ifuResolve
 
@@ -590,6 +586,26 @@ class Ftq(implicit p: Parameters) extends FtqModule
   io.toBpu.commit.bits.meta := metaQueueCommit(commitPtr(0).value)
 
   // --------------------------------------------------------------------------------
+  // RAS spec read request for the redirect target fix
+  // --------------------------------------------------------------------------------
+  private val ifuFtqPtrsEarlyByTwoCycles = io.fromIfu.advanceFtqIdx
+  private val ifuRedirectMetaEarlyByOneCycle = ifuFtqPtrsEarlyByTwoCycles.map {
+    case ftqIdx => RegNext(metaQueueRedirect(ftqIdx.value)).ras
+  }
+  private val ifuAdvanceRedirectMeta =
+    Mux(ifuBlockSelEarlyByOneCycle, ifuRedirectMetaEarlyByOneCycle(1), ifuRedirectMetaEarlyByOneCycle(0))
+
+  private val specReadReq = Wire(new RasSpecReadReq)
+  specReadReq.tosr       := ifuAdvanceRedirectMeta.tosr
+  specReadReq.ssp        := ifuAdvanceRedirectMeta.ssp
+  specReadReq.tosrInSpec := ifuAdvanceRedirectMeta.tosrInSpec
+
+  private val isIfuReturn = io.fromIfu.wbRedirect.valid && io.fromIfu.wbRedirect.bits.attribute.isReturn
+  needChangeTarget := RegNext(isIfuReturn, init = false.B) && !backendRedirect.valid
+
+  io.toBpu.specReadReq := specReadReq
+
+  // --------------------------------------------------------------------------------
   // Performance monitoring
   // --------------------------------------------------------------------------------
   private val redirectPerfMeta = perfQueue(backendRedirect.bits.ftqIdx.value).bpuPerf
@@ -693,6 +709,7 @@ class Ftq(implicit p: Parameters) extends FtqModule
       ("conditional", redirect.bits.attribute.isConditional),
       ("direct", redirect.bits.attribute.isDirect),
       ("indirect", redirect.bits.attribute.isIndirect),
+      ("ret", redirect.bits.attribute.isReturn),
       ("indirect_ret_call", redirect.bits.attribute.isReturnAndCall && redirect.bits.attribute.isIndirect)
     )
   )
@@ -803,6 +820,13 @@ class Ftq(implicit p: Parameters) extends FtqModule
       commitPerfMeta.bpuPerf,
       commitPerfMeta.mispredictBranchInfo
     ))
+  )
+  XSPerfAccumulate(
+    "commit_branch_mispredicts_reason_mbtb_ras",
+    perf_commitHasBpuMispredict &&
+      commitPerfMeta.mispredictBranchInfo.attribute.isReturn &&
+      commitPerfMeta.mispredictBranchInfo.cfiPosition === commitPerfMeta.bpuPerf.bpPred.cfiPosition &&
+      commitPerfMeta.bpuPerf.bpSource.s3Mbtb
   )
   XSPerfAccumulate(
     "commit_branch_mispredicts_reason_non_cfi_redirect",

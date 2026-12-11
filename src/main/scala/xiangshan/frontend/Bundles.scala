@@ -39,6 +39,7 @@ import xiangshan.frontend.bpu.BpuRedirect
 import xiangshan.frontend.bpu.BpuTrain
 import xiangshan.frontend.bpu.BranchAttribute
 import xiangshan.frontend.bpu.BranchInfo
+import xiangshan.frontend.bpu.ras.RasSpecReadReq
 import xiangshan.frontend.ibuffer.IBufPtr
 import xiangshan.frontend.icache.HasICacheParameters
 import xiangshan.frontend.icache.ICacheCacheLineHelper
@@ -62,11 +63,12 @@ class BpuToFtqIO(implicit p: Parameters) extends FrontendBundle {
 }
 
 class FtqToBpuIO(implicit p: Parameters) extends FrontendBundle {
-  val redirect:        Valid[BpuRedirect]    = Valid(new BpuRedirect)
-  val train:           DecoupledIO[BpuTrain] = Decoupled(new BpuTrain)
-  val commit:          Valid[BpuCommit]      = Valid(new BpuCommit)
-  val bpuPtr:          FtqPtr                = Output(new FtqPtr)
-  val redirectFromIFU: Bool                  = Output(Bool())
+  val redirect:         Valid[BpuRedirect]    = Valid(new BpuRedirect)
+  val train:            DecoupledIO[BpuTrain] = Decoupled(new BpuTrain)
+  val commit:           Valid[BpuCommit]      = Valid(new BpuCommit)
+  val bpuPtr:           FtqPtr                = Output(new FtqPtr)
+  val needChangeTarget: Bool                  = Output(Bool())
+  val specReadReq:      RasSpecReadReq        = Output(new RasSpecReadReq)
 }
 
 // TODO: unify FetchRequestBundle (Ftq->Ifu) with FtqFetchRequest (Ftq->ICache.MainPipe)
@@ -143,10 +145,12 @@ class FrontendRedirect(implicit p: Parameters) extends FrontendBundle {
   val isRVC:     Bool            = Bool()                            // seems unused for now, keep it.
   val attribute: BranchAttribute = new BranchAttribute
   val target:    UInt            = UInt(GuardedVAddrBits.W)
+  val blockSel:  Bool            = Bool()
 }
 
 class IfuToFtqIO(implicit p: Parameters) extends FrontendBundle {
-  val wbRedirect: Valid[FrontendRedirect] = Valid(new FrontendRedirect)
+  val advanceFtqIdx: Vec[FtqPtr]             = Vec(FetchPorts, new FtqPtr)
+  val wbRedirect:    Valid[FrontendRedirect] = Valid(new FrontendRedirect)
 }
 
 class ExceptionType extends Bundle {
@@ -363,7 +367,6 @@ object BlameBpuSource {
 
     val blame    = WireInit(BTB) // Default to BTB
     val posError = WireInit(false.B)
-    val retError = WireInit(false.B)
 
     when(!isMatchInMbtb) {
       blame := BTB
@@ -401,10 +404,8 @@ object BlameBpuSource {
         when(branch.cfiPosition === pred.cfiPosition) {
           // if branch type is return, prediction use ras directly when ras is enabled
           // so blame to ras only when source is ras
-          // and trigger assertion when source is mbtb while ras is enabled
-          // (with ras disabled by sbpctl, the return target comes from mbtb)
-          blame    := Mux(src.s3Ras, RAS, BTB)
-          retError := src.s3Mbtb && perf.rasEnable
+          // and trigger assertion when source is mbtb
+          blame := RAS
         }.otherwise {
           posError := true.B
         }
@@ -433,7 +434,6 @@ object BlameBpuSource {
       }
     }
     XSError(en && posError, "resolved branch's position cannot be greater than predicted jump's position")
-    XSError(en && retError, "prediction source cannot be mbtb when resolved branch type is return")
     blame
   }
 }
