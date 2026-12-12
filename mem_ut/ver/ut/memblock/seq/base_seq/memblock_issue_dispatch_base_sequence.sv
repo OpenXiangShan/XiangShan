@@ -25,6 +25,10 @@ class memblock_issue_dispatch_base_sequence extends lintsissue_agent_agent_defau
     extern virtual task drive_dispatch_issue_loop();
     extern virtual task send_issue_cycle(input int unsigned cycle_idx,
                                          output bit has_fire);
+    extern protected virtual function void select_dispatch_items(
+        output memblock_issue_q_item_t load_items[$],
+        output memblock_issue_q_item_t sta_items[$],
+        output memblock_issue_q_item_t std_items[$]);
     extern task wait_for_main_table();
     extern function void configure_from_plus();
     extern function void ensure_helpers();
@@ -182,7 +186,7 @@ task memblock_issue_dispatch_base_sequence::send_issue_cycle(input int unsigned 
     tr.memblock_dispatch_fired_mask = '0;
     bookkept_fired_mask = '0;
     if (!data.issue_blocked_by_global_flush()) begin
-        issue_sched.select_issue_candidates(load_items, sta_items, std_items);
+        select_dispatch_items(load_items, sta_items, std_items);
         if (!data.issue_blocked_by_global_flush()) begin
             assign_issue_items(tr, load_items, fired_items);
             assign_issue_items(tr, sta_items, fired_items);
@@ -252,6 +256,15 @@ task memblock_issue_dispatch_base_sequence::send_issue_cycle(input int unsigned 
         return;
     end
 endtask:send_issue_cycle
+
+// 抽象职责：选择本轮可提交给 lintsissue driver 的候选；普通场景沿用原仲裁。
+function void memblock_issue_dispatch_base_sequence::select_dispatch_items(
+    output memblock_issue_q_item_t load_items[$],
+    output memblock_issue_q_item_t sta_items[$],
+    output memblock_issue_q_item_t std_items[$]
+);
+    issue_sched.select_issue_candidates(load_items, sta_items, std_items);
+endfunction:select_dispatch_items
 
 task memblock_issue_dispatch_base_sequence::wait_for_main_table();
     int unsigned wait_count;

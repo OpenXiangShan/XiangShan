@@ -20,6 +20,7 @@ class memblock_dispatch_real_smoke_vseq extends virtual_base_sequence;
     extern virtual task start_background_responders();
     extern virtual task start_core_dispatch_flow();
     extern virtual task start_main_dispatch_sequence();
+    extern protected virtual task start_issue_dispatch_sequence();
     extern virtual task start_static_csr_sequence();
     extern virtual task wait_for_explicit_l2tlb_start_barrier();
     extern virtual function bit uses_explicit_control_workers();
@@ -142,9 +143,15 @@ task memblock_dispatch_real_smoke_vseq::start_static_csr_sequence();
     `uvm_do_on(mmu_sv39_csr_seq, p_sequencer.csr_ctrl_sqr)
 endtask:start_static_csr_sequence
 
+// 抽象职责：在原 lintsissue sequencer 上启动唯一的发射 producer。
+task memblock_dispatch_real_smoke_vseq::start_issue_dispatch_sequence();
+    memblock_issue_dispatch_base_sequence issue_seq;
+
+    `uvm_do_on(issue_seq, p_sequencer.lintsissue_sqr)
+endtask:start_issue_dispatch_sequence
+
 task memblock_dispatch_real_smoke_vseq::start_core_dispatch_flow();
     memblock_lsqenq_dispatch_base_sequence                  lsqenq_seq;
-    memblock_issue_dispatch_base_sequence                   issue_seq;
     memblock_lsqcommit_dispatch_base_sequence               lsqcommit_seq;
     memblock_l2tlb_base_sequence                            l2tlb_seq;
     memblock_csr_control_base_sequence                      csr_control_seq;
@@ -163,7 +170,7 @@ task memblock_dispatch_real_smoke_vseq::start_core_dispatch_flow();
             if (uses_static_mmu_sv39_csr()) begin
                 wait_for_explicit_l2tlb_start_barrier();
             end
-            `uvm_do_on(issue_seq, p_sequencer.lintsissue_sqr)
+            start_issue_dispatch_sequence();
         end
         begin : start_lsqcommit_sequence
             `uvm_do_on(lsqcommit_seq, p_sequencer.lsqcommit_sqr)
