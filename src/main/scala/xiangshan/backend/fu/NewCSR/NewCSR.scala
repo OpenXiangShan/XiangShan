@@ -1266,6 +1266,7 @@ class NewCSR(implicit val p: Parameters) extends Module
   )
 
   io.status.frontendTrigger := debugMod.io.out.frontendTrigger
+  io.status.frontendTrigger.instrAddrTransType := io.status.instrAddrTransType
   io.status.memTrigger      := debugMod.io.out.memTrigger
 
   mcontext.fromHcontext <> hcontext.toMcontext
