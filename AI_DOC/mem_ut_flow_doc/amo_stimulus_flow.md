@@ -102,7 +102,7 @@ admission 调用 service_atomic_admission_token：等待全部更老 UID termina
 
 route_atomic_target_slots 将每个尚未 fire 的 STA/STD slot 放入对应队列；
 select_issue_candidates 优先返回 held piece；否则按 order mode 和剩余 slot 选择一片并冻结；
-仅在配置指定的 STA 端口（默认 STA0）或 STD0 真实 fire 后记录逐片 issue snapshot、置 fired mask、清 held piece、删除精确队列项；
+仅在配置指定的 STA 端口（默认 STA0）或选定 STD 端口（默认 STD0）真实 fire 后记录逐片 issue snapshot、置 fired mask、清 held piece、删除精确队列项；
 未 fire 时不删队列、不推进 mask，也不重新随机。
 
 adapter 把真实 STA feedback 绑定到 owner 的下一 STA fire slot，把真实 LDA0 WB 绑定到主地址 slot 0 的 epoch；
@@ -349,12 +349,16 @@ end else if (target == MEMBLOCK_ISSUE_TARGET_STD) begin
     for (int unsigned slot = 0; slot < behavior.atomic_data_uop_count; slot++)
         slot_list.push_back(slot);
 end
-// 对未 fire slot 构造 item，item.uop_index=slot；地址片使用 MEMBLOCK_AMO_STA_PIPE_INDEX，数据片使用 STD0，再入队。
+// 对未 fire slot 构造 item，item.uop_index=slot；地址片使用 MEMBLOCK_AMO_STA_PIPE_INDEX，
+// 数据片使用 get_amo_std_pipe_index(fuOpType, slot)，再入队。
 ```
 
 文字伪代码：`route_uid()` 识别 atomic 后直接进入专用分片入口，不经过要求 SQ owner 的普通
 `route_target()`；`make_issue_item()` 保存动态身份和 non-owning 指针快照，`has_lqIdx/has_sqIdx=0`；
 `push_issue_queue_item()` 按含 slot 的精确身份去重，分别写 `sta_issue_q/std_issue_q`。
+默认数据片使用 STD0。启用 `MEMBLOCK_AMOCAS_Q_PAIRED_STD_EN=1` 后，只对 CAS.Q 使用整核交错配对：
+逻辑片 0、2 与 STA 通道同编号，1、3 与 STA 通道异编号。入队时冻结物理编号，其后候选资格、
+真实发射快照和被动 RM 检查均使用同一规则；逻辑标签与操作数仍由分片决定。
 `derive_std_data()` 统一选择数据：有效 override 优先，否则 atomic 调用 `derive_atomic_std_data()`，普通 Store 使用 `src_0`。旧 atomic helper 对非 CAS 的 STD0 使用 `src_0`，无 override 的 CAS 由 UID/src_0 派生稳定数据，
 slot0/1/2/3 依次表示 compare low/new low/compare high/new high；这不是独立原子 RM。
 `compute_atomic_sta_pdest()` 为 CAS Q 的地址 slot 0/2 产生不同 pdest，不能因两片走同一端口而覆盖身份。
@@ -386,7 +390,7 @@ if (seq_csr_common::get_amo_std_shuffle_en() && std_eligible.size() > 1)
 没有 held piece 时，仅收集 owner 的未 fire 合法 slot，地址 slot 0 未消耗前不允许地址 slot 2；
 根据 mode 选择 STA 或 STD，但 LR 与 amo_expect_misaligned 强制优先消耗剩余 STD；
 选择 STD 时，shuffle=1 每片都从 remaining mask 对应的 eligible queue 中重抽；否则选最小 slot；
-选择 STA 时选最小 slot；冻结选中片，本拍 LOAD 为空，STA/STD 合计最多一片，STA 使用入队时选定的物理端口，STD 使用 STD0；
+选择 STA 时选最小 slot；冻结选中片，本拍 LOAD 为空，STA/STD 合计最多一片，STA 与 STD 均使用入队时选定的物理端口；
 无 fire 时保留 held piece，下一轮保持 target、slot 和物理端口。
 ```
 
@@ -480,7 +484,7 @@ fail-fast。pre-fire token 可在 redirect/reset 时取消，未 fire barrier �
 
 ```text
 普通 AMO：随机 opcode/地址 -> shared D/R/Q + registered gate -> 单 owner/barrier
-  -> 选定 STA / STD0 每拍一片 -> 真实 feedback + final WB + 全片 fire
+  -> 选定物理 STA / STD 每拍一片 -> 真实 feedback + final WB + 全片 fire
   -> pass/writeback -> normal ROB commit -> terminal/inactive -> barrier 释放
 
 LR/SC：LR 主表项 -> future SC reservation -> 同宽 SC 主表项

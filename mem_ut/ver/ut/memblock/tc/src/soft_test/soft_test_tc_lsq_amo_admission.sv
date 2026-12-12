@@ -196,21 +196,36 @@ class memblock_amo_rm_core_soft_checker extends uvm_object;
         main_view.atomic_std_data_flat[63:0] = 64'h1111_2222_3333_4444;
         main_view.atomic_std_data_flat[127:64] = 64'haaaa_bbbb_cccc_dddd;
         check_expect(memblock_rm::observer_atomic_std_sample_matches(
-                         main_view, 4'b0011, 0,
+                         main_view, 4'b0011, 0, 0,
                          main_view.atomic_std_data_flat[63:0],
                          {3'd0, main_view.fu_op_type[5:0]}, 7, decoded_slot) &&
                      decoded_slot == 0,
                      "valid CAS.D compare STD sample was rejected");
         check_expect(!memblock_rm::observer_atomic_std_sample_matches(
-                         main_view, 4'b0011, 0,
+                         main_view, 4'b0011, 0, 0,
                          main_view.atomic_std_data_flat[127:64],
                          {3'd0, main_view.fu_op_type[5:0]}, 7, decoded_slot),
                      "CAS.D compare/new STD payload swap was accepted");
         check_expect(!memblock_rm::observer_atomic_std_sample_matches(
-                         main_view, 4'b0011, 1,
+                         main_view, 4'b0011, 1, 0,
                          main_view.atomic_std_data_flat[63:0],
                          {3'd0, main_view.fu_op_type[5:0]}, 7, decoded_slot),
-                     "atomic STD sample on unsupported pipe 1 was accepted");
+                     "unpaired CAS.D STD sample on pipe 1 was accepted");
+
+        main_view.fu_op_type = MEMBLOCK_LSUOP_AMOCAS_Q;
+        main_view.atomic_std_valid_mask = 4'b1111;
+        main_view.atomic_std_data_flat[191:128] = 64'h5467_88aa_cccc_dddd;
+        check_expect(memblock_rm::observer_atomic_std_sample_matches(
+                         main_view, 4'b1111, 1, 1,
+                         main_view.atomic_std_data_flat[191:128],
+                         {3'd2, main_view.fu_op_type[5:0]}, 7, decoded_slot) &&
+                     decoded_slot == 2,
+                     "paired CAS.Q compare-high sample on expected STD1 was rejected");
+        check_expect(!memblock_rm::observer_atomic_std_sample_matches(
+                         main_view, 4'b1111, 0, 1,
+                         main_view.atomic_std_data_flat[191:128],
+                         {3'd2, main_view.fu_op_type[5:0]}, 7, decoded_slot),
+                     "paired CAS.Q compare-high sample on wrong STD0 was accepted");
 
         amo_w_ops = '{MEMBLOCK_LSUOP_AMOSWAP_W, MEMBLOCK_LSUOP_AMOADD_W,
                       MEMBLOCK_LSUOP_AMOXOR_W, MEMBLOCK_LSUOP_AMOAND_W,

@@ -122,6 +122,8 @@ class seq_csr_common;
     static int unsigned amo_std_shuffle_en = 0;
     // 启动时冻结原子专用 STA 物理编号，供发射及被动输入检查使用；与普通 STA 发射宽度无关。
     static int unsigned amo_sta_pipe_index = 0;
+    // 启动时冻结；仅控制 CAS.Q 数据片的物理 STD 配对，0 保留原 STD0 路由。
+    static int unsigned amocas_q_paired_std_en = 0;
     static int unsigned amo_misalign_permille = 1;
     static int unsigned amo_lr_sc_pair_en_1_wt = 80;
     static int unsigned amo_lr_sc_same_addr_1_wt = 90;
@@ -552,6 +554,7 @@ class seq_csr_common;
         amo_issue_order_mode        = get_non_negative_int("MEMBLOCK_AMO_ISSUE_ORDER_MODE", plus::MEMBLOCK_AMO_ISSUE_ORDER_MODE);
         amo_std_shuffle_en          = get_non_negative_int("MEMBLOCK_AMO_STD_SHUFFLE_EN", plus::MEMBLOCK_AMO_STD_SHUFFLE_EN);
         amo_sta_pipe_index          = get_non_negative_int("MEMBLOCK_AMO_STA_PIPE_INDEX", plus::MEMBLOCK_AMO_STA_PIPE_INDEX);
+        amocas_q_paired_std_en      = get_non_negative_int("MEMBLOCK_AMOCAS_Q_PAIRED_STD_EN", plus::MEMBLOCK_AMOCAS_Q_PAIRED_STD_EN);
         amo_misalign_permille       = get_non_negative_int("MEMBLOCK_AMO_MISALIGN_PERMILLE", plus::MEMBLOCK_AMO_MISALIGN_PERMILLE);
         amo_lr_sc_pair_en_1_wt      = get_non_negative_int("MEMBLOCK_AMO_LR_SC_PAIR_EN_1_WT", plus::MEMBLOCK_AMO_LR_SC_PAIR_EN_1_WT);
         amo_lr_sc_same_addr_1_wt    = get_non_negative_int("MEMBLOCK_AMO_LR_SC_SAME_ADDR_1_WT", plus::MEMBLOCK_AMO_LR_SC_SAME_ADDR_1_WT);
@@ -1292,6 +1295,14 @@ class seq_csr_common;
                                  amo_sta_pipe_index, MEMBLOCK_DUT_STA_PIPE_NUM))
         end
 
+        if (amocas_q_paired_std_en > 1 ||
+            (amocas_q_paired_std_en != 0 &&
+             (MEMBLOCK_DUT_STA_PIPE_NUM != 2 || MEMBLOCK_DUT_STD_PIPE_NUM != 2))) begin
+            `uvm_fatal("SEQ_CSR_CFG",
+                       $sformatf("MEMBLOCK_AMOCAS_Q_PAIRED_STD_EN=%0d requires 0 or 1; 1 requires 2 STA/STD ports (got %0d/%0d)",
+                                 amocas_q_paired_std_en, MEMBLOCK_DUT_STA_PIPE_NUM, MEMBLOCK_DUT_STD_PIPE_NUM))
+        end
+
         if (enq_per_cycle == 0 || enq_per_cycle > MEMBLOCK_DUT_LSQ_ENQ_SLOT_NUM) begin
             `uvm_fatal("SEQ_CSR_CFG",
                        $sformatf("MEMBLOCK_ENQ_PER_CYCLE=%0d must be in [1:%0d]",
@@ -1625,6 +1636,16 @@ class seq_csr_common;
         check_initialized("get_amo_sta_pipe_index");
         return amo_sta_pipe_index;
     endfunction:get_amo_sta_pipe_index
+
+    // 使用逻辑片号推导期望物理 STD。CAS.Q 的标签 0/2 与地址片同编号，
+    // 标签 1/3 走另一个编号；不改变 fuOpType 标签或操作数索引。
+    static function int unsigned get_amo_std_pipe_index(input bit [8:0] fu_op_type,
+                                                        input int unsigned slot);
+        check_initialized("get_amo_std_pipe_index");
+        if (amocas_q_paired_std_en == 0 || fu_op_type != MEMBLOCK_LSUOP_AMOCAS_Q)
+            return 0;
+        return slot[0] ? 1 - amo_sta_pipe_index : amo_sta_pipe_index;
+    endfunction:get_amo_std_pipe_index
 
     static function int unsigned get_amo_misalign_permille();
         check_initialized("get_amo_misalign_permille");

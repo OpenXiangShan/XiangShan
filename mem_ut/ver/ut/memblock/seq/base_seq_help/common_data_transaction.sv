@@ -3691,6 +3691,7 @@ class common_data_transaction extends uvm_object;
                                              output int unsigned issue_epoch);
         status_transaction status;
         memblock_op_behavior_t behavior;
+        main_control_transaction main_tr;
 
         issue_epoch = 0;
         if (!is_valid_uid(uid) || status_by_uid[uid] == null || slot >= 4 ||
@@ -3703,8 +3704,8 @@ class common_data_transaction extends uvm_object;
             return 1'b0;
         end
         status = status_by_uid[uid];
-        behavior = memblock_op_behavior_util::derive_op_behavior(
-            get_main_transaction(uid));
+        main_tr = get_main_transaction(uid);
+        behavior = memblock_op_behavior_util::derive_op_behavior(main_tr);
         if (!behavior.is_atomic ||
             (issue_target == MEMBLOCK_ISSUE_TARGET_STA &&
              (!status.atomic_required_sta_mask[slot] ||
@@ -3723,7 +3724,9 @@ class common_data_transaction extends uvm_object;
              (issue_pipe_index >= MEMBLOCK_DUT_STA_PIPE_NUM ||
               (status.atomic_sta_fire_count != 0 &&
                issue_pipe_index != status.atomic_sta_issue_pipe_index))) ||
-            (issue_target == MEMBLOCK_ISSUE_TARGET_STD && issue_pipe_index != 0)) begin
+            (issue_target == MEMBLOCK_ISSUE_TARGET_STD &&
+             (issue_pipe_index >= MEMBLOCK_DUT_STD_PIPE_NUM ||
+              issue_pipe_index != seq_csr_common::get_amo_std_pipe_index(main_tr.fuOpType, slot)))) begin
             `uvm_fatal("ATOMIC_ISSUE",
                        $sformatf("invalid atomic issue pipe uid=%0d target=%0d slot=%0d pipe=%0d previous_sta_pipe=%0d previous_sta_count=%0d",
                                  uid, issue_target, slot, issue_pipe_index,

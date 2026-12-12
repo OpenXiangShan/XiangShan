@@ -236,6 +236,7 @@ class memblock_rm  extends tcnt_rm_base #(.seq_item_t(memblock_common_xaction));
         input memblock_rm_readonly_api::main_transaction_view_t main_view,
         input bit [3:0] required_std_mask,
         input int unsigned pipe,
+        input int unsigned expected_pipe,
         input bit [63:0] std_data,
         input bit [8:0] std_fuop,
         input bit [MEMBLOCK_ROB_VALUE_W-1:0] std_rob_value,
@@ -2351,13 +2352,14 @@ function bit memblock_rm::observer_atomic_std_sample_matches(
     input memblock_rm_readonly_api::main_transaction_view_t main_view,
     input bit [3:0] required_std_mask,
     input int unsigned pipe,
+    input int unsigned expected_pipe,
     input bit [63:0] std_data,
     input bit [8:0] std_fuop,
     input bit [MEMBLOCK_ROB_VALUE_W-1:0] std_rob_value,
     output int unsigned slot
 );
     slot = std_fuop[8:6];
-    return slot < 4 && pipe == 0 &&
+    return slot < 4 && pipe == expected_pipe &&
            std_fuop[5:0] == main_view.fu_op_type[5:0] &&
            std_rob_value == main_view.rob_idx_value &&
            required_std_mask[slot] &&
@@ -2409,6 +2411,7 @@ function void memblock_rm::observer_check_atomic_issue_monitor(
         bit [8:0] std_fuop;
         bit [MEMBLOCK_ROB_VALUE_W-1:0] std_rob_value;
         int unsigned slot;
+        int unsigned expected_pipe;
 
         if (pipe == 0) begin
             std_valid = monitor_tr.io_ooo_to_mem_issueStd_0_valid;
@@ -2435,13 +2438,16 @@ function void memblock_rm::observer_check_atomic_issue_monitor(
                                  monitor_tr.memblock_monitor_atomic_owner_activation_flush_epoch))
             continue;
         end
+        // 用冻结配置和采样标签核对物理通道，随后仍按主表检查标签和冻结数据。
+        expected_pipe = seq_csr_common::get_amo_std_pipe_index(main_view.fu_op_type,
+                                                             int'(std_fuop[8:6]));
         if (!observer_atomic_std_sample_matches(
                 main_view,
                 monitor_tr.memblock_monitor_atomic_owner_required_std_mask,
-                pipe, std_data, std_fuop, std_rob_value, slot)) begin
+                pipe, expected_pipe, std_data, std_fuop, std_rob_value, slot)) begin
             `uvm_error("RM_ATOMIC_STD_INPUT",
-                       $sformatf("uid=%0d epoch=%0d pipe=%0d slot=%0d actual(op=0x%0h rob=%0d data=0x%0h) expected(op=0x%0h rob=%0d data=0x%0h required=0x%0h)",
-                                 owner_uid, status_view.dynamic_epoch, pipe, slot,
+                       $sformatf("uid=%0d epoch=%0d pipe=%0d expected_pipe=%0d slot=%0d actual(op=0x%0h rob=%0d data=0x%0h) expected(op=0x%0h rob=%0d data=0x%0h required=0x%0h)",
+                                 owner_uid, status_view.dynamic_epoch, pipe, expected_pipe, slot,
                                  std_fuop, std_rob_value, std_data,
                                  main_view.fu_op_type, main_view.rob_idx_value,
                                  slot < 4 ? main_view.atomic_std_data_flat[(slot * 64) +: 64] : '0,

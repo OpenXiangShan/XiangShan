@@ -260,7 +260,9 @@ class issue_queue_scheduler extends uvm_object;
                                             input memblock_issue_target_e target,
                                             input memblock_op_behavior_t behavior);
         int unsigned slot_list[$];
+        main_control_transaction main_tr;
 
+        main_tr = data.get_main_transaction(uid);
         if (target == MEMBLOCK_ISSUE_TARGET_STA) begin
             slot_list.push_back(0);
             if (behavior.atomic_sta_uop_count == 2) slot_list.push_back(2);
@@ -285,7 +287,8 @@ class issue_queue_scheduler extends uvm_object;
             item.uop_index = slot_list[idx];
             // 同一原子的地址片使用同一物理 STA，避免覆盖 DUT 共享原子单元的反馈路由。
             item.issue_pipe_index = (target == MEMBLOCK_ISSUE_TARGET_STA) ?
-                                    seq_csr_common::get_amo_sta_pipe_index() : 0;
+                                    seq_csr_common::get_amo_sta_pipe_index() :
+                                    seq_csr_common::get_amo_std_pipe_index(main_tr.fuOpType, item.uop_index);
             data.push_issue_queue_item(item);
         end
         set_target_queued(uid, target, slot_list.size() != 0);
@@ -423,7 +426,9 @@ class issue_queue_scheduler extends uvm_object;
             pipe_ok = (item.target == MEMBLOCK_ISSUE_TARGET_STA &&
                        item.issue_pipe_index < MEMBLOCK_DUT_STA_PIPE_NUM) ||
                       (item.target == MEMBLOCK_ISSUE_TARGET_STD &&
-                       item.issue_pipe_index == 0);
+                       item.issue_pipe_index < MEMBLOCK_DUT_STD_PIPE_NUM &&
+                       item.issue_pipe_index ==
+                           seq_csr_common::get_amo_std_pipe_index(main_tr.fuOpType, item.uop_index));
             return data.active_atomic_barrier_valid &&
                    data.active_atomic_barrier_uid == item.uid &&
                    pipe_ok && data.issue_queue_contains_exact(item);
@@ -872,6 +877,11 @@ class issue_queue_scheduler extends uvm_object;
                                     item.uop_index, item.issue_pipe_index, issue_epoch), UVM_LOW)
             end else begin
                 status.atomic_std_fired_mask[item.uop_index] = 1'b1;
+                if (item.issue_pipe_index != 0)
+                    `uvm_info("ATOMIC_STD_FIRE",
+                              $sformatf("atomic STD fire uid=%0d rob=%0d/%0d slot=%0d pipe=%0d issue_epoch=%0d",
+                                        item.uid, item.rob_key.flag, item.rob_key.value,
+                                        item.uop_index, item.issue_pipe_index, issue_epoch), UVM_LOW)
             end
             status.atomic_piece_fire_count++;
             void'(data.try_finalize_atomic_owner(item.uid, memblock_sync_pkg::get_dispatch_service_cycle()));

@@ -84,7 +84,11 @@
 
 `MEMBLOCK_AMO_STA_PIPE_INDEX` 是原子地址片使用的物理 STA 编号，默认 0，取值 0 或 1，
 且必须小于 `MEMBLOCK_DUT_STA_PIPE_NUM`。通过 plus 和 `seq_csr_common` 在启动时冻结，
-与普通 STA 每拍最多发射几笔无关。设置为 1 时，同一原子的所有地址片走 STA1；数据仍走 STD0。
+与普通 STA 每拍最多发射几笔无关。设置为 1 时，同一原子的所有地址片走 STA1；默认数据走 STD0。
+
+`MEMBLOCK_AMOCAS_Q_PAIRED_STD_EN` 默认 0，取值 0 或 1。只在具备两个 STA 与两个 STD 的环境中
+允许开启。开启后只改变 CAS.Q 的物理数据通道：数据标签 0、2 与地址通道同编号，1、3 与地址通道异编号。
+与 `MEMBLOCK_AMO_STA_PIPE_INDEX` 配合可选择两种整核可达的配对；不改变逻辑标签、冻结的数据或普通 Store。
 
 参数必须按以下三层建立单一权威：
 
