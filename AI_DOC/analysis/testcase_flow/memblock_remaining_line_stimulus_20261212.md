@@ -93,3 +93,9 @@ L3 对余下 214 项的独立源码判定：178 项依赖向量语义；34 项�
 | I11 | 3/3 PASS（2 专项 + 1 默认对照），138/138：ICache 50、ICacheCtrl 44、InstrUncache 44。提交 `9940e5ee12`。 |
 
 [合并报告](/nfs/home/lixiangrui/.tmp/atomic_sta1_coverage/urg_replay_lq_i11.EoZxAh/cumulative/hierarchy.html:100)：**166,265 / 166,934（99.60%）**，较本轮起点增加 1,350 项，余 669。只加入真实 PASS，既有排除不变。
+
+### S05：CAS.Q 的 STD1 配对
+
+- [6 个真实 DUT seed](/nfs/home/lixiangrui/.tmp/atomic_sta1_coverage/s05_casq_pair.70Hzjs/results/results.tsv) 全部通过，每 seed 8 个业务请求及 1 个 CHECK_STORE。默认对照不走 STD1；STA0 配对把逻辑片 1/3 送入 STD1，命中 `AtomicsUnit.sv:600/604`；STA1 配对把逻辑片 0/2 送入 STD1，命中 `608/612`。保留原有分片、数据、写回与内存效果检查，源码提交 `2b600ea262`。
+- [实际 STD1 握手](/nfs/home/lixiangrui/.tmp/atomic_sta1_coverage/urg_s05_paired.W1uCkS/std1_fire.tsv) 与 [逐行报告](/nfs/home/lixiangrui/.tmp/atomic_sta1_coverage/urg_s05_paired.W1uCkS/line_results.tsv) 对应，目标 4/4。关闭 CAS 预填的对照未产生成功写效果，该对照未额外检查失败 CAS 后的内存。软件自测 seed 261212557 的 CSR 采样错误在改动前的二进制也复现，未纳入覆盖。
+- [同口径累计报告](/nfs/home/lixiangrui/.tmp/atomic_sta1_coverage/urg_s05_cumulative.pxWVqF/cumulative/hierarchy.html:100)：**166,269 / 166,934（99.60%）**，本轮累计 +1,354，剩 **665** 项。余项中现已确认 178 项依赖向量、4 项在指定的合法标量条件下不可达，仍留在该报告分母内。
