@@ -41,6 +41,7 @@ module top_tb;
     `include "../env/fcov/dtlb/memblock_dtlb_fcov_bind.sv"
     `include "../env/fcov/store_unit/memblock_storeunit_fcov_bind.sv"
     `include "../tb/tc_if_connect.sv"
+    `include "../tb/frontend_bridge_agent_connect.sv"
     `include "../../../ut/memblock/tb/memblock_connect.sv"
     `MEMBLOCK_CONNECT(env,top_tb.U_MEMBLOCK)
     `include "../tb/cmo_path_agent_connect.sv"

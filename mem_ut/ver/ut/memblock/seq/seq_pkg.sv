@@ -16,6 +16,8 @@
 package seq_pkg;
 
     import uvm_pkg::*;
+    import frontend_bridge_agent_dec::*;
+    import frontend_bridge_agent_pkg::*;
     import tcnt_realtime::*;
     import tcnt_dec_base::*;
     import tcnt_common_method::*;
@@ -144,6 +146,7 @@ package seq_pkg;
     `include "virtual_base_sequence.sv"
     `include "memblock_backend_cycle_selftest_vseq.sv"
     `include "memblock_backend_transport_selftest_vseq.sv"
+    `include "memblock_frontend_bridge_line_vseq.sv"
     `include "memblock_mmu_sv39_csr_sequence.sv"
     `include "memblock_mmu_sv39_pbmt0_non_nc_csr_sequence.sv"
     `include "memblock_l2tlb_pbmt_toggle_csr_sequence.sv"

@@ -12,6 +12,9 @@ class memblock_env_cfg extends uvm_object;
 
     memblock_user_cfg u_user_cfg;
 
+    // 专项默认关闭，不参加随机化或个人配置覆盖。
+    frontend_bridge_agent_cfg u_frontend_bridge_agent_cfg;
+
     rand backendToTopBypass_agent_agent_cfg u_backendToTopBypass_agent_agent_cfg;
     rand fence_agent_agent_cfg     u_fence_agent_agent_cfg;
     rand csr_ctrl_agent_agent_cfg  u_csr_ctrl_agent_agent_cfg;
@@ -49,6 +52,7 @@ endclass:memblock_env_cfg
 function memblock_env_cfg::new(string  name = "memblock_env_cfg");
     super.new(name);
     this.u_user_cfg = memblock_user_cfg::type_id::create("u_user_cfg");
+    this.u_frontend_bridge_agent_cfg = frontend_bridge_agent_cfg::type_id::create("u_frontend_bridge_agent_cfg");
     this.u_backendToTopBypass_agent_agent_cfg = backendToTopBypass_agent_agent_cfg::type_id::create("u_backendToTopBypass_agent_agent_cfg");
     this.u_fence_agent_agent_cfg   = fence_agent_agent_cfg::type_id::create("u_fence_agent_agent_cfg");
     this.u_csr_ctrl_agent_agent_cfg = csr_ctrl_agent_agent_cfg::type_id::create("u_csr_ctrl_agent_agent_cfg");

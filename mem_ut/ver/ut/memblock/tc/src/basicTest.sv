@@ -192,6 +192,9 @@ class basicTest extends tcnt_test_base ;
                     "env.u_fence_agent_agent.sqr.main_phase",
                     "default_sequence",
                     tcnt_default_sequence_base#(fence_agent_agent_xaction)::type_id::get());
+            // 前端桥在独立场景中才需要 active agent；其他用例仍保持顶层输入 idle。
+            real_smoke_cfg.u_frontend_bridge_agent_cfg.enabled =
+                (main_vseq_name == "memblock_frontend_bridge_line_vseq");
             end
             `uvm_info(get_type_name(),$sformatf("usr_test_vseq_name:%0s",main_vseq_name),UVM_LOW)
             main_vseq_wrapper = uvm_factory::get().find_wrapper_by_name(main_vseq_name);

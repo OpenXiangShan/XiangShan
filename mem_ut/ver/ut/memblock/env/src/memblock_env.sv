@@ -12,6 +12,7 @@ class memblock_env  extends tcnt_env_base;
 
     memblock_env_cfg cfg;
     memblock_virtual_sequencer vsqr;
+    frontend_bridge_agent u_frontend_bridge_agent;
 
     backendToTopBypass_agent_agent  u_backendToTopBypass_agent_agent    ;
     uvm_tlm_analysis_fifo #(backendToTopBypass_agent_agent_xaction) backendToTopBypass_agent_mon2rm_fifo;
@@ -113,6 +114,11 @@ function void memblock_env::build_phase(uvm_phase phase);
 
     this.cfg.apply_user_cfg();
     this.vsqr = memblock_virtual_sequencer::type_id::create("vsqr", this);
+    if (cfg.u_frontend_bridge_agent_cfg.enabled) begin
+        uvm_config_db#(frontend_bridge_agent_cfg)::set(
+            this, "u_frontend_bridge_agent", "cfg", cfg.u_frontend_bridge_agent_cfg);
+        u_frontend_bridge_agent = frontend_bridge_agent::type_id::create("u_frontend_bridge_agent", this);
+    end
 
     backendToTopBypass_agent_mon2rm_fifo = new($sformatf("backendToTopBypass_agent_mon2rm_fifo"),this) ;
     this.u_backendToTopBypass_agent_agent = backendToTopBypass_agent_agent::type_id::create("u_backendToTopBypass_agent_agent",this);
@@ -213,6 +219,9 @@ endfunction
 
 function void memblock_env::connect_phase(uvm_phase phase);
     super.connect_phase(phase);
+    // 三个桥的传输由 scenario 比对，不接入架构访存 RM。
+    if (u_frontend_bridge_agent != null)
+        vsqr.frontend_bridge_sqr = u_frontend_bridge_agent.sqr;
     // 中文注释：连接期建立类型化事实通道，早于任何真实dispatch admission。
     commit_observer = new();
     commit_observer.owner = this.rm;

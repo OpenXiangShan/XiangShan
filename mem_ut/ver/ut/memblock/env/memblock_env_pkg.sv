@@ -62,6 +62,7 @@ package memblock_env_pkg;
     import other_ctrl_agent_agent_pkg::*;
     import cmo_path_agent_dec::*;
     import cmo_path_agent_pkg::*;
+    import frontend_bridge_agent_pkg::*;
 
 
     import memblock_dec::*;

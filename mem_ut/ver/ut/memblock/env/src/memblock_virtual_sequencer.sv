@@ -30,6 +30,7 @@ class memblock_virtual_sequencer extends uvm_sequencer;
     io_mem_to_ooo_wakeup_agent_agent_sequencer     io_mem_to_ooo_wakeup_sqr;
     io_mem_to_ooo_iq_feedback_agent_agent_sequencer io_mem_to_ooo_iq_feedback_sqr;
     other_ctrl_agent_agent_sequencer               other_ctrl_sqr;
+    frontend_bridge_agent_sequencer               frontend_bridge_sqr;
 
     `uvm_component_utils(memblock_virtual_sequencer)
 

@@ -24,6 +24,7 @@
 -F ../agent/io_mem_to_ooo_wakeup_agent_agent/io_mem_to_ooo_wakeup_agent_agent.f
 -F ../agent/io_mem_to_ooo_iq_feedback_agent_agent/io_mem_to_ooo_iq_feedback_agent_agent.f
 -F ../agent/other_ctrl_agent_agent/other_ctrl_agent_agent.f
+-F ../agent/frontend_bridge_agent/frontend_bridge_agent.f
 
 -F ../subagent/cmo_path_agent/cmo_path_agent.f
 

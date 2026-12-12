@@ -82,6 +82,7 @@ seq_pkg.sv
 // ./virtual_sequence/virtual_base_sequence.sv
 // ./virtual_sequence/memblock_mmu_sv39_csr_sequence.sv
 // ./virtual_sequence/memblock_mmu_sv39_pbmt0_non_nc_csr_sequence.sv
+// ./virtual_sequence/memblock_frontend_bridge_line_vseq.sv
 // ./virtual_sequence/memblock_l2tlb_pbmt_toggle_csr_sequence.sv
 // ./virtual_sequence/memblock_pending_mmio_directed_vseq.sv
 // ./virtual_sequence/memblock_dispatch_real_smoke_vseq.sv
