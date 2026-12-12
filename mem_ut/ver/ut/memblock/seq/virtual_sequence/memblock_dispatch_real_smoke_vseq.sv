@@ -18,6 +18,7 @@ class memblock_dispatch_real_smoke_vseq extends virtual_base_sequence;
     extern virtual function void require_real_smoke_sqr();
     extern virtual function void initialize_shared_memory_store();
     extern virtual task start_background_responders();
+    extern protected virtual task start_dcache_responder();
     extern virtual task start_core_dispatch_flow();
     extern virtual task start_main_dispatch_sequence();
     extern protected virtual task start_issue_dispatch_sequence();
@@ -109,15 +110,14 @@ function void memblock_dispatch_real_smoke_vseq::initialize_shared_memory_store(
 endfunction:initialize_shared_memory_store
 
 task memblock_dispatch_real_smoke_vseq::start_background_responders();
-    dcache_mem__access_base_sequence        dcache_seq;
     sbuffer_mem_access_base_sequence        sbuffer_seq;
     memblock_redirect_dispatch_base_sequence redirect_seq;
 
     // 中文注释：三个 responder 都由 virtual sequencer 显式调度；它们在 real-smoke
     // global stop 且各自无 inflight 后自然退出，因此本 task 的 join 可作为完成握手。
     fork
-        begin : start_dcache_responder
-            `uvm_do_on(dcache_seq, p_sequencer.dcache_sqr)
+        begin : dcache_responder_branch
+            start_dcache_responder();
         end
         begin : start_sbuffer_responder
             `uvm_do_on(sbuffer_seq, p_sequencer.sbuffer_sqr)
@@ -127,6 +127,12 @@ task memblock_dispatch_real_smoke_vseq::start_background_responders();
         end
     join
 endtask:start_background_responders
+
+// 抽象职责：启动 real-smoke 的唯一 DCache 对端，默认沿用原 producer。
+task memblock_dispatch_real_smoke_vseq::start_dcache_responder();
+    dcache_mem__access_base_sequence dcache_seq;
+    `uvm_do_on(dcache_seq, p_sequencer.dcache_sqr)
+endtask:start_dcache_responder
 
 // 抽象职责：启动 real-smoke topology 中唯一的主表与持续 monitor service owner。
 // 派生场景只覆盖该 hook 选择主表 builder，不复制其它 worker/responder fork。

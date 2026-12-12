@@ -220,6 +220,24 @@ E.fire：按 sink 释放 Grant owner 和 sink。
 `MEMBLOCK_DUT_DCACHE_A_MAX_OUTSTANDING=16` 是 compile-time 结构上限，不能由 plus 改变。
 `MEMBLOCK_L2_RSP_DELAY_*_WT` 和 `MEMBLOCK_L2_RSP_REORDER_EN` 只改变 DCache 返回调度。
 
+### 4.1 DCache 写回队列 Line 专项的响应调度
+
+抽象功能描述：`memblock_dispatch_real_smoke_vseq::start_dcache_responder()` 在原 sequencer
+启动此场景的唯一对端。缺省仍为公共 producer；写回队列专项只替换该 producer。
+`enqueue_dcache_response()` 的专项覆写只推迟 ReleaseAck 可进入调度的时间，
+保留 C 预约计数、响应上限、其它 D 流量的原始资格和最后一拍 D.fire 的释放。
+
+```text
+启动 real-smoke 后台线程 → 在原 DCache sequencer 启动一个 producer；
+A 或完整 C 被公共对端接收 → 构造原 response record；
+若是专项 ReleaseAck，在 original eligible_cycle 上加 512；否则直接传递；
+公共入队 → 继续以原容量、原 timer、原 TileLink 握手调度。
+```
+
+例如，专项的完整脏行 C 事务在周期 t 完成，ReleaseAck 从 t+515 起可被选中；
+此时到期的 Grant 仍可以先应答。16 条是对端的记录容量；DUT 可以先占满 18 个写回槽，
+剩下的槽在 C.ready 反压时等待。普通场景不使用此专项延迟。
+
 ## 5. Uncache Response Pipeline
 
 ### 5.1 Slot owner lifecycle
