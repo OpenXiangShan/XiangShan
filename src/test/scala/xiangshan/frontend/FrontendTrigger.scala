@@ -31,8 +31,7 @@ class FrontendTriggerTest extends AnyFlatSpec with Matchers with ChiselSim {
     val tdata2     = 0x1234_567f // same cache line, low 6 bits == 0x3f
     simulate(new FrontendTrigger()(defaultConfig)) {
       m: FrontendTrigger =>
-        // 1) load trigger #1, enable only #1, keep s0/s1 quiet this cycle
-        m.io.s0_fire.poke(false.B)
+        // 1) load trigger #1, enable only #1, keep s1 quiet this cycle
         m.io.s1_fire.poke(false.B)
         m.io.frontendTrigger.debugMode.poke(false.B)
         m.io.frontendTrigger.tEnableVec.map(_.poke(false.B))
@@ -48,14 +47,12 @@ class FrontendTriggerTest extends AnyFlatSpec with Matchers with ChiselSim {
         m.io.frontendTrigger.tUpdate.bits.tdata.timing.poke(false.B)
         m.clock.step()
 
-        // 2) s0: feed fetch-block high bits, latch config into s1
+        // 2) s1: feed fetch-block high bits and per-lane low offsets, latch hits into s2
         m.io.frontendTrigger.tUpdate.valid.poke(false.B)
-        m.io.s0_fetchBlock(0).startVAddr.addr.poke((blockStart >> 1).U)
-        m.io.s0_fire.poke(true.B)
-        m.clock.step()
-        m.io.s0_fire.poke(false.B)
-
-        // 3) s1: feed per-lane low offsets, latch hits into s2
+        for (i <- 0 until m.io.s1_fetchBlock.length) {
+          m.io.s1_fetchBlock(i).startVAddr.addr.poke((blockStart >> 1).U)
+          m.io.s1_fetchBlock(i).pcUpperBitsPlus1.poke(((blockStart >> 6) + 1).U)
+        }
         val idxMask = (1 << m.io.s1_instr(0).index.getWidth) - 1
         for (i <- 0 until m.io.s1_instr.length) {
           m.io.s1_instr(i).index.poke((i & idxMask).U)

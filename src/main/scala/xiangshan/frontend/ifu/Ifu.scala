@@ -537,9 +537,8 @@ class Ifu(implicit p: Parameters) extends IfuModule
   dontTouch(s2_fixedInstrValid)
 
   /* ** frontend Trigger  ** */
-  frontendTrigger.io.s0_fire               := s0_fire
-  frontendTrigger.io.s0_fetchBlock         := s0_fetchBlock
   frontendTrigger.io.s1_fire               := s1_fire
+  frontendTrigger.io.s1_fetchBlock         := s1_fetchBlock
   frontendTrigger.io.s1_instr              := s1_alignedInstrVec
   frontendTrigger.io.s1_prevEndHalfRviInfo := s1_prevEndHalfRviInfo
   frontendTrigger.io.s1_shiftNum           := s1_alignShiftInstrNum

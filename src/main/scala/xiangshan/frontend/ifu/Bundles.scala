@@ -91,7 +91,7 @@ class FetchBlock(implicit p: Parameters) extends IfuBundle {
   }
 }
 class IfuData(implicit p: Parameters) extends IfuBundle with HasICacheParameters {
-  val index:       Vec[UInt] = Vec(FetchBlockInstNum, UInt(log2Ceil(ICacheLineBytes / instBytes).W))
+  val index:       Vec[UInt] = Vec(FetchBlockInstNum, UInt(log2Ceil(ICacheLineBytes).W))
   val maybeRvcMap: UInt      = UInt(FetchBlockInstNum.W)
   val firstRange:  UInt      = UInt(FetchBlockInstNum.W)
   val totalRange:  UInt      = UInt(FetchBlockInstNum.W)
@@ -102,8 +102,8 @@ class IfuData(implicit p: Parameters) extends IfuBundle with HasICacheParameters
 
     def getDataIndex(i: Int): (Bool, UInt, UInt) = {
       val fromReq0 = i.U < req.info(0).size
-      val req0Idx  = (reqStartOffset(0) +& i.U)(log2Ceil(ICacheLineBytes / instBytes) - 1, 0)
-      val req1Idx  = (reqStartOffset(1) +& (i.U - req.info(0).size))(log2Ceil(ICacheLineBytes / instBytes) - 1, 0)
+      val req0Idx  = (reqStartOffset(0) +& i.U)(log2Ceil(ICacheLineBytes) - 1, 0)
+      val req1Idx  = (reqStartOffset(1) +& (i.U - req.info(0).size))(log2Ceil(ICacheLineBytes) - 1, 0)
       (fromReq0, req0Idx, req1Idx)
     }
 
@@ -140,7 +140,11 @@ class Instruction(implicit p: Parameters) extends IfuBundle with HasICacheParame
   val isPrevEndHalfRvi:  Bool = Bool()
   val isCrossBlockInstr: Bool = Bool()
   // Compatible with miniConfig
-  val index: UInt = UInt(log2Ceil(ICacheLineBytes / 2).W)
+  val index: UInt = UInt(log2Ceil(ICacheLineBytes).W)
+  def lowerPC: UInt =
+    Cat(index, 0.U(1.W))
+  def cacheIndex: UInt =
+    index(log2Ceil(ICacheLineBytes / 2) - 1, 0)
 }
 
 class PredCheckRedirect(implicit p: Parameters) extends IfuBundle {

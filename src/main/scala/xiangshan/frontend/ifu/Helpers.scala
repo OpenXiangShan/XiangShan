@@ -82,15 +82,8 @@ trait IfuHelper extends HasIfuParameters with PreDecodeHelper {
       Cat(high, low(PcCutPoint - 1, 0))
     ))
 
-  def getInstrPcLowerBits(instr: Instruction, fetchBlock: Vec[FetchBlock]): UInt =
-    Mux(
-      instr.blockSel,
-      Cat(0.U(1.W), fetchBlock(1).startVAddr(PcCutPoint - 1, 0)),
-      Cat(0.U(1.W), fetchBlock(0).startVAddr(PcCutPoint - 1, 0))
-    ) + (instr.startOffset << 1)
-
   def getInstrPc(instr: Instruction, fetchBlock: Vec[FetchBlock]): GuardedPc = {
-    val pcLower = getInstrPcLowerBits(instr, fetchBlock)
+    val pcLower = instr.lowerPC
     Mux(
       instr.isCrossBlockInstr,
       GuardedPcInit(fetchBlock(1).startVAddr.toUInt - 2.U),
@@ -125,8 +118,12 @@ trait IfuHelper extends HasIfuParameters with PreDecodeHelper {
   ): UInt =
     Mux(
       !instr.blockSel,
-      Mux(instr.isCrossBlockInstr, Cat(secondStartRviData, firstData(instr.index)(15, 0)), firstData(instr.index)),
-      secondData(instr.index)
+      Mux(
+        instr.isCrossBlockInstr,
+        Cat(secondStartRviData, firstData(instr.cacheIndex)(15, 0)),
+        firstData(instr.cacheIndex)
+      ),
+      secondData(instr.cacheIndex)
     )
 
   def genBaseInstrData(
@@ -211,11 +208,10 @@ trait IfuHelper extends HasIfuParameters with PreDecodeHelper {
 
   // The PC comparison splits the address at the cache line boundary (low bits come from
   // `Instruction.index`, the high bits are compared once per fetch block).
-  def frontendTriggerHighCmp(startPC: GuardedPc, tdata: UInt): FrontendTriggerHighCmp = {
-    val highBits  = log2Ceil(ICacheLineBytes)
-    val highPC    = startPC(VAddrBits - 1, highBits)
-    val highPC1   = highPC + 1.U
-    val highTdata = tdata(VAddrBits - 1, highBits)
+  def frontendTriggerHighCmp(fetchBlock: FetchBlock, tdata: UInt): FrontendTriggerHighCmp = {
+    val highPC    = fetchBlock.pcUpperBits(VAddrBits - PcCutPoint - 1, 0)
+    val highPC1   = fetchBlock.pcUpperBitsPlus1(VAddrBits - PcCutPoint - 1, 0)
+    val highTdata = tdata(VAddrBits - 1, PcCutPoint)
     val result    = Wire(new FrontendTriggerHighCmp)
     result.pcEq  := highPC === highTdata
     result.pc1Eq := highPC1 === highTdata
@@ -227,18 +223,16 @@ trait IfuHelper extends HasIfuParameters with PreDecodeHelper {
   }
 
   def frontendTriggerCmpConsecutive(
-      instrVec:       Vec[Instruction],
-      tdata:          UInt,
-      firstCutPoint:  Bool,
-      secondCutPoint: Bool,
-      firstHigh:      FrontendTriggerHighCmp,
-      secondHigh:     FrontendTriggerHighCmp,
-      matchType:      UInt,
-      enable:         Bool
+      instrVec:   Vec[Instruction],
+      tdata:      UInt,
+      firstHigh:  FrontendTriggerHighCmp,
+      secondHigh: FrontendTriggerHighCmp,
+      matchType:  UInt,
+      enable:     Bool
   ): Vec[Bool] = {
     // Only the two possible high parts (orig and orig + 1) need to be compared.
     val pcVecWidth = instrVec.length
-    val highBits   = log2Ceil(ICacheLineBytes)
+    val highBits   = PcCutPoint
     val lowTdata   = tdata(highBits - 1, 0)
 
     val highPCEqualVec    = Wire(Vec(pcVecWidth, Bool()))
@@ -259,14 +253,11 @@ trait IfuHelper extends HasIfuParameters with PreDecodeHelper {
     }
 
     val lowPCVec = Wire(Vec(pcVecWidth, UInt(highBits.W)))
-    // `index` is the halfword offset within the cache line, so index << 1 is the low PC.
-    lowPCVec.zipWithIndex.foreach { case (low, i) => low := Cat(instrVec(i).index, 0.U(instOffsetBits.W)) }
+    lowPCVec.zipWithIndex.foreach { case (low, i) => low := instrVec(i).lowerPC(PcCutPoint - 1, 0) }
 
     val carryVec = Wire(Vec(pcVecWidth, Bool()))
     carryVec.zipWithIndex.foreach { case (carry, i) =>
-      val cutPoint = Mux(instrVec(i).blockSel, secondCutPoint, firstCutPoint)
-      // A block starting in the upper half of the line wraps into the next line after the halfway point.
-      carry := cutPoint && !lowPCVec(i)(highBits - 1)
+      carry := instrVec(i).lowerPC(PcCutPoint)
     }
 
     val lowPCEqualVec   = Wire(Vec(pcVecWidth, Bool()))
