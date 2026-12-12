@@ -736,18 +736,18 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     deqHasFlushed := true.B
   }
 
-  // Difftest drives this observation gate in the section below.
-  // FIXME: diffTrapPending is simulation signal but affect after-silicon behavior
-  val diffTrapPending = WireDefault(false.B)
-
   // TODO:  Bad timing: directly read rob entry with walking pointer and use.
   val walk_v = VecInit(walkingPtrVec.map(ptr => robEntries(ptr.value).valid))
   val deqValidBankOrder = VecInit(deqEntriesBankOrder.map(_.valid))
   val deqAllWritebackedBankOrder = VecInit(deqEntriesBankOrder.map(_.allWritebacked))
   val commit_block = VecInit((0 until CommitWidth).map(i => !deqAllWritebackedBankOrder(i) && !hasCommitted(i)))
+  // Keep the row-wide scan gated by CompressType.isNotNORMAL for slotNeedFlush(1) so a younger
+  // downgraded entry never serializes older entries and a just-retired slot does not stall the
+  // next cycle. Gate only the current commit head with slotNeedFlush(1) so a surviving former
+  // slot after a latter-slot exception/flush always retires alone regardless of difftest config.
   val allowOnlyOneCommit = VecInit(deqEntriesBankOrder.map(x =>
     x.valid && (x.slotNeedFlush(0) || x.slotNeedFlush(1) && CompressType.isNotNORMAL(x.entryPairType))
-  )).asUInt.orR || intrBitSetReg || diffTrapPending
+  )).asUInt.orR || (commitHeadValid && commitHeadEntry.slotNeedFlush(1)) || intrBitSetReg
 
   // for instructions that may block others, we don't allow them to commit
   val blockCommit = lastCycleFlush || hasWFI || in.redirect.valid ||
@@ -933,6 +933,9 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
 
     // Restore metadata for the surviving former slot.
     // CtrlBlock suppresses enqueue during a redirect.
+    // Intentionally preserve any existing slotNeedFlush(1) so allowOnlyOneCommit forces a surviving
+    // former slot to retire alone when it reaches the commit head; deqNeedFlush stays gated by
+    // CompressType.isNotNORMAL(commitHeadEntry.entryPairType) to prevent triggering a second flush.
     when(downgradeToFormer) {
       entry.entryPairType := CompressType.NORMAL
       entry.traceBlockInPipe := entry.formerTraceBlockInPipe
@@ -2261,11 +2264,13 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     }
     when(release) {
       assert(CompressType.isNORMAL(out.commits.info.head.entryPairType))
+      assert(commitHeadEntry.slotNeedFlush(1), "Downgraded entry must retain slotNeedFlush(1) to retire alone")
       assert(PopCount(out.commits.commitValid) === 1.U)
+      assert(deqPtrVecNext.head.isSameEntry(deqPtr.addEntries(1.U)),
+        "Dequeue pointer must advance by exactly one entry on latter-exception release")
       assert(in.diffArchEvent.get.valid && in.diffArchEvent.get.bits,
         "The surviving former and its latter exception must be observed together")
     }
-    diffTrapPending := pending
     out.diffCommitForTrap.get := release
   }
 
