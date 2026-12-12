@@ -61,20 +61,20 @@ def get_line_annotation(lines):
     # pattern_1: 040192     if(array_0_MPORT_en & array_0_MPORT_mask) begin
     # pattern_2: 2218110        end else if (_T_30) begin // @[Conditional.scala 40:58]
     # pattern_2: 000417     end else begin
-    line_coverred_pattern_1 = re.compile('^\s*(\d+)\s+if')
-    line_coverred_pattern_2 = re.compile('^\s*(\d+)\s+end else')
-    not_line_coverred_pattern_1 = re.compile('^\s*(%0+)\s+if')
-    not_line_coverred_pattern_2 = re.compile('^\s*(%0+)\s+end else')
+    line_coverred_pattern_1 = re.compile(r'^\s*(\d+)\s+if')
+    line_coverred_pattern_2 = re.compile(r'^\s*(\d+)\s+end else')
+    not_line_coverred_pattern_1 = re.compile(r'^\s*(%0+)\s+if')
+    not_line_coverred_pattern_2 = re.compile(r'^\s*(%0+)\s+end else')
 
-    toggle_coverred_pattern_1 = re.compile('^\s*(\d+)\s+reg')
-    toggle_coverred_pattern_2 = re.compile('^\s*(\d+)\s+wire')
-    toggle_coverred_pattern_3 = re.compile('^\s*(\d+)\s+input')
-    toggle_coverred_pattern_4 = re.compile('^\s*(\d+)\s+output')
+    toggle_coverred_pattern_1 = re.compile(r'^\s*(\d+)\s+reg')
+    toggle_coverred_pattern_2 = re.compile(r'^\s*(\d+)\s+wire')
+    toggle_coverred_pattern_3 = re.compile(r'^\s*(\d+)\s+input')
+    toggle_coverred_pattern_4 = re.compile(r'^\s*(\d+)\s+output')
 
-    not_toggle_coverred_pattern_1 = re.compile('^\s*(%0+)\s+reg')
-    not_toggle_coverred_pattern_2 = re.compile('^\s*(%0+)\s+wire')
-    not_toggle_coverred_pattern_3 = re.compile('^\s*(%0+)\s+input')
-    not_toggle_coverred_pattern_4 = re.compile('^\s*(%0+)\s+output')
+    not_toggle_coverred_pattern_1 = re.compile(r'^\s*(%0+)\s+reg')
+    not_toggle_coverred_pattern_2 = re.compile(r'^\s*(%0+)\s+wire')
+    not_toggle_coverred_pattern_3 = re.compile(r'^\s*(%0+)\s+input')
+    not_toggle_coverred_pattern_4 = re.compile(r'^\s*(%0+)\s+output')
 
     line_cnt = 0
 
@@ -145,9 +145,9 @@ def get_coverage_statistics(line_annotations, start, end):
 def get_modules(lines):
     modules = {}
 
-    module_pattern = re.compile("module (\w+)\(")
+    module_pattern = re.compile(r"module (\w+)\(")
     endmodule_pattern = re.compile("endmodule")
-    submodule_pattern = re.compile("(\w+) (\w+) \( // @\[\w+.scala \d+:\d+\]")
+    submodule_pattern = re.compile(r"(\w+) (\w+) \( // @\[\w+.scala \d+:\d+\]")
 
     line_count = 0
 
