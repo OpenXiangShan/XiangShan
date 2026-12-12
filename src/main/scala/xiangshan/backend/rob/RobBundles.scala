@@ -50,15 +50,16 @@ class RobEntryBundle(implicit p: Parameters) extends XSBundle {
   val predTaken = Bool()
   val needVTB = Bool()
 
+  // The entry-wide encoding also supplies the instruction count for the retirement counter.
   val traceBlockInPipe = new TracePipe(IretireWidthEncoded)
-  // Preserve the former slot's exact trace metadata so a latter-slot squash
-  // can rebuild the surviving physical entry without stale metadata.
+  // Retain the former slot independently so it can survive a latter-slot squash.
   val formerTraceBlockInPipe = new TracePipe(IretireWidthEncoded)
+  val latterTracePc = new TraceSlotPc
   val slotNeedFlush = UInt(2.W)
 
   def isWritebacked: Bool = !formerNumWb.orR && !latterNumWb.orR
 
-  def connectEnq(robEnq: EnqRobUop): Unit = {
+  def connectEnq(robEnq: EnqRobUop, youngestTrace: TracePipe): Unit = {
     this.valid := true.B
     this.entryPairType := robEnq.entryPairType
     this.formerNumWb := robEnq.formerNumWb
@@ -71,8 +72,30 @@ class RobEntryBundle(implicit p: Parameters) extends XSBundle {
     this.slotHeadRvcMask := robEnq.slotHeadRvcMask
     this.predTaken := robEnq.predTaken
     this.needVTB := robEnq.isVset
-    this.traceBlockInPipe := robEnq.traceBlockInPipe
+    val paired = CompressType.isNotNORMAL(robEnq.entryPairType)
+    this.traceBlockInPipe.iretire := robEnq.traceBlockInPipe.iretire
+    this.traceBlockInPipe.itype := Mux(paired, robEnq.latterTraceItype, youngestTrace.itype)
+    this.traceBlockInPipe.ilastsize := Mux(paired, robEnq.latterTraceIlastsize, youngestTrace.ilastsize)
+    this.formerTraceBlockInPipe := Mux(paired, robEnq.traceBlockInPipe, youngestTrace)
+    this.formerTraceBlockInPipe.iretire := robEnq.formerTraceIretire
+    this.latterTracePc := robEnq.latterTracePc
     this.slotNeedFlush := robEnq.slotNeedFlush
+  }
+
+  // Apply the same updates to the stored entry and to data bypassed into the dequeue group.
+  def updateTrace(current: RobEntryBundle, formerTaken: Bool, latterTaken: Bool, squashLatter: Bool): Unit = {
+    val former = current.formerTraceBlockInPipe
+    val lastIsFormer = CompressType.isNORMAL(current.entryPairType) || squashLatter
+    when(squashLatter) {
+      this.traceBlockInPipe := former
+    }
+    when(current.valid && formerTaken && Itype.isNonTaken(former.itype)) {
+      this.formerTraceBlockInPipe.itype := Itype.Taken
+    }
+    val lastItype = Mux(squashLatter, former.itype, current.traceBlockInPipe.itype)
+    when(current.valid && Mux(lastIsFormer, formerTaken, latterTaken) && Itype.isNonTaken(lastItype)) {
+      this.traceBlockInPipe.itype := Itype.Taken
+    }
   }
 }
 
@@ -149,6 +172,34 @@ class RobCommitEntryBundle(implicit p: Parameters) extends XSBundle {
     this.debug_pc.foreach(_ := debug.debug_pc.get)
     this.basicDebug.foreach(_ := debug.basicDebug.get)
     this.debug_fuType.foreach(_ := debug.debug_fuType.get)
+  }
+}
+
+class RobDeqEntryBundle(implicit p: Parameters) extends RobCommitEntryBundle {
+  val formerTraceItype = Itype()
+  val formerTraceIlastsize = Ilastsize()
+  val latterTracePc = new TraceSlotPc
+
+  override def connectCommitEntry(robEntry: RobEntryBundle, allWritebacked: Bool): Unit = {
+    super.connectCommitEntry(robEntry, allWritebacked)
+    formerTraceItype := robEntry.formerTraceBlockInPipe.itype
+    formerTraceIlastsize := robEntry.formerTraceBlockInPipe.ilastsize
+    latterTracePc := robEntry.latterTracePc
+  }
+
+  def traceBlocks(commit: Bool, entryHalfWords: UInt, formerHalfWords: UInt): Vec[Valid[TraceBlock]] = {
+    val blocks = Wire(Vec(TraceCommitWidth / CommitWidth, Valid(new TraceBlock(false, IretireWidthCommited))))
+    val first = blocks.head
+    first.valid := commit
+    first.bits.fromSlot(ftqIdx, ftqOffset, slotHeadRvcMask(0),
+      formerTraceItype, formerHalfWords, formerTraceIlastsize)
+    if (EnableRobCompression) {
+      val second = blocks(1)
+      second.valid := commit && CompressType.isNotNORMAL(entryPairType)
+      second.bits.fromSlot(latterTracePc.ftqIdx, latterTracePc.endOffset, slotHeadRvcMask(1),
+        traceBlockInPipe.itype, entryHalfWords - formerHalfWords, traceBlockInPipe.ilastsize)
+    }
+    blocks
   }
 }
 

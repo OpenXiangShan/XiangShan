@@ -1455,16 +1455,17 @@ class NewCSR(implicit val p: Parameters) extends Module
   val xret = legalDret || legalMNret || legalMret || legalSret
   val currentPriv = privForTrace
   val lastPriv = RegEnable(privForTrace, Priv.M, (xret || io.fromRob.trap.valid))
+  val lastTrapIsMN = RegEnable(trapEntryMNEvent.valid, false.B, io.fromRob.trap.valid)
 
   io.status.traceCSR.lastPriv       := lastPriv
   io.status.traceCSR.currentPriv    := privForTrace
   io.status.traceCSR.cause := Mux1H(
-    Seq(privState.isModeM, privState.isModeHS, privState.isModeVS),
-    Seq(mcause.rdata,      scause.rdata,       vscause.rdata)
+    Seq(privState.isModeM && !lastTrapIsMN, privState.isModeM && lastTrapIsMN, privState.isModeHS, privState.isModeVS),
+    Seq(mcause.rdata,                       mncause.rdata,                     scause.rdata,       vscause.rdata)
   )
   io.status.traceCSR.tval  := Mux1H(
-    Seq(privState.isModeM, privState.isModeHS, privState.isModeVS),
-    Seq(mtval.rdata,       stval.rdata,        vstval.rdata)
+    Seq(privState.isModeM && !lastTrapIsMN, privState.isModeM && lastTrapIsMN, privState.isModeHS, privState.isModeVS),
+    Seq(mtval.rdata,                        0.U,                               stval.rdata,        vstval.rdata)
   )
   io.status.traceCSR.mstatus  := mstatus.regOut.asUInt
 
