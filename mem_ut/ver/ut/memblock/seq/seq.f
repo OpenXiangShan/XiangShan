@@ -89,6 +89,7 @@ seq_pkg.sv
 // ./virtual_sequence/memblock_lsq_addr_wait_line_vseq.sv
 // ./virtual_sequence/memblock_csr_perf_event_line_vseq.sv
 // ./virtual_sequence/memblock_nc_outstanding_line_vseq.sv
+// ./virtual_sequence/memblock_pma_pmp_line_vseq.sv
 // ./virtual_sequence/memblock_dispatch_real_cbo_fault_cold_vseq.sv
 // isolated class is in the same included source
 // ./virtual_sequence/memblock_dispatch_real_mmu_sv39_pbmt0_non_nc_vseq.sv

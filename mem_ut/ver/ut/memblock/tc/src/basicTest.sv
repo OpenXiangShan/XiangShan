@@ -24,6 +24,7 @@ class basicTest extends tcnt_test_base ;
                  vseq_name == "memblock_dispatch_real_cbo_directed_vseq" ||
                  vseq_name == "memblock_lsq_addr_wait_line_vseq" ||
                  vseq_name == "memblock_nc_outstanding_line_vseq" ||
+                 vseq_name == "memblock_pma_pmp_line_vseq" ||
                  vseq_name == "memblock_lsq_data_wait_line_vseq" ||
                  vseq_name == "memblock_csr_perf_event_line_vseq" ||
                  vseq_name == "memblock_dispatch_real_cbo_fault_cold_vseq" ||
@@ -86,6 +87,7 @@ class basicTest extends tcnt_test_base ;
                   vseq_name == "memblock_dispatch_real_cbo_directed_vseq" ||
                   vseq_name == "memblock_lsq_addr_wait_line_vseq" ||
                   vseq_name == "memblock_nc_outstanding_line_vseq" ||
+                  vseq_name == "memblock_pma_pmp_line_vseq" ||
                   vseq_name == "memblock_lsq_data_wait_line_vseq" ||
                   vseq_name == "memblock_csr_perf_event_line_vseq" ||
                  vseq_name == "memblock_dispatch_real_cbo_fault_cold_vseq" ||

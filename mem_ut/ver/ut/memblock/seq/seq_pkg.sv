@@ -158,6 +158,7 @@ package seq_pkg;
     `include "memblock_lsq_addr_wait_line_vseq.sv"
     `include "memblock_csr_perf_event_line_vseq.sv"
     `include "memblock_nc_outstanding_line_vseq.sv"
+    `include "memblock_pma_pmp_line_vseq.sv"
     `include "memblock_dispatch_real_cbo_fault_cold_vseq.sv"
     `include "memblock_l2tlb_routed_ppn_vseq.sv"
     `include "soft_test/memblock_l2tlb_routed_ppn_soft_vseq.sv"
