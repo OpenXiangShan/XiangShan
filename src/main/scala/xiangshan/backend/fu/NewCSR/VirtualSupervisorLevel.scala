@@ -40,14 +40,18 @@ trait VirtualSupervisorLevel { self: NewCSR with SupervisorLevel with Hypervisor
         assert(reg.VS =/= ContextStatus.Off, "The vsstatus.VS should not be Off when set dirty, please check decode")
         reg.VS := ContextStatus.Dirty
       }
-      // when menvcfg or henvcfg.DTE close,  vsstatus.SDT is read-only
+      // when menvcfg or henvcfg.DTE close, vsstatus.SDT is read-only zero
+      val dteEnable = this.menvcfg.DTE.asBool && this.henvcfg.DTE.asBool
       val writeSDT = Wire(Bool())
-      writeSDT := Mux(this.menvcfg.DTE && this.henvcfg.DTE, w.wdataFields.SDT.asBool, 0.U)
-      when (!(this.menvcfg.DTE && this.henvcfg.DTE)) {
+      writeSDT := Mux(dteEnable, w.wdataFields.SDT.asBool, reg.SDT.asBool)
+      when (!dteEnable) {
         regOut.SDT := false.B
+        when (w.wen) {
+          reg.SDT := reg.SDT
+        }
       }
       // SDT and SIE is the same as mstatus
-      when (writeSDT && w.wen ) {
+      when (writeSDT && w.wen) {
         reg.SIE := false.B
       }
 
