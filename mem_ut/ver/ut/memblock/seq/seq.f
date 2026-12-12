@@ -72,6 +72,8 @@ seq_pkg.sv
 // ./base_seq/memblock_main_dispatch_auto_build_main_table_base_sequence.sv
 // ./base_seq/memblock_main_dispatch_cbo_directed_sequence.sv
 // ./base_seq/memblock_lsq_addr_wait_line_main_sequence.sv
+// ./base_seq/memblock_sq_exception_line_main_sequence.sv
+// ./base_seq/memblock_lq_exception_line_main_sequence.sv
 // ./base_seq/memblock_main_dispatch_cbo_fault_cold_sequence.sv
 // isolated class is in the same included source
 // ./base_seq/memblock_main_dispatch_manual_main_table_sequence.sv
@@ -91,6 +93,8 @@ seq_pkg.sv
 // ./virtual_sequence/memblock_csr_perf_event_line_vseq.sv
 // ./virtual_sequence/memblock_nc_outstanding_line_vseq.sv
 // ./virtual_sequence/memblock_pma_pmp_line_vseq.sv
+// ./virtual_sequence/memblock_sq_exception_line_vseq.sv
+// ./virtual_sequence/memblock_lq_exception_line_vseq.sv
 // ./virtual_sequence/memblock_dispatch_real_cbo_fault_cold_vseq.sv
 // isolated class is in the same included source
 // ./virtual_sequence/memblock_dispatch_real_mmu_sv39_pbmt0_non_nc_vseq.sv
