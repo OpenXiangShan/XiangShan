@@ -45,6 +45,7 @@ module top_tb;
     `include "../../../ut/memblock/tb/memblock_connect.sv"
     `MEMBLOCK_CONNECT(env,top_tb.U_MEMBLOCK)
     `include "../tb/cmo_path_agent_connect.sv"
+    `include "../sub_env/dcachectrl_env/dcachectrl_connect.svh"
 
     initial begin
         // Initialize the shared sample coordinator before any UVM monitor can

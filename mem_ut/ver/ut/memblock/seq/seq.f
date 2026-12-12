@@ -93,6 +93,8 @@ seq_pkg.sv
 // ./virtual_sequence/memblock_csr_perf_event_line_vseq.sv
 // ./virtual_sequence/memblock_nc_outstanding_line_vseq.sv
 // ./virtual_sequence/memblock_pma_pmp_line_vseq.sv
+// ./base_seq/memblock_dcachectrl_line_main_sequence.sv
+// ./virtual_sequence/memblock_dcachectrl_line_vseq.sv
 // ./virtual_sequence/memblock_sq_exception_line_vseq.sv
 // ./virtual_sequence/memblock_lq_exception_line_vseq.sv
 // ./virtual_sequence/memblock_dispatch_real_cbo_fault_cold_vseq.sv

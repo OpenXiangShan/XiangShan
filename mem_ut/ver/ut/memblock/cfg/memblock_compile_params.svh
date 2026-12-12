@@ -20,6 +20,7 @@
 // 统一控制 store_unit 目录的标量/SVA、分层 core/integration 模型及对应 bind。
 // 默认保持未定义；关闭时删除或注释本地定义，不能用定义为 0 代替关闭。
 // 必须同时使用 fcov=on，并在开关变化后重新编译。
+// MEMBLOCK_RM_DCACHECTRL_EN：默认未定义，独立于 fcov 的 DCacheCtrl 设备观察和 RM。
 `include "user_compile_cfg.local.svh"
 
 // V2默认参数：当前worktree生成的MemBlock顶层ROB value为8 bit，

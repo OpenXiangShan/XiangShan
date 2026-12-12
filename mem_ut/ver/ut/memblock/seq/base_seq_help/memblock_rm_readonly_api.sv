@@ -441,7 +441,8 @@ class memblock_rm_readonly_api extends uvm_object;
         input memblock_rob_key_t key, input int unsigned dynamic_epoch,
         input longint unsigned commit_sample, input longint unsigned reset_epoch,
         input longint unsigned path_watermark, output dut_writeback_view_t view,
-        output bit pending, output string detail);
+        output bit pending, output string detail,
+        input bit internal_device = 0);
     extern function bit mark_dut_mmio_completion_consumed_for_rm(input dut_writeback_view_t completion,
         input longint unsigned commit_sample, input longint unsigned reset_epoch);
 
@@ -723,12 +724,13 @@ function bit memblock_rm_readonly_api::read_dut_mmio_store_writeback_for_rm(inpu
     input memblock_rob_key_t key, input int unsigned dynamic_epoch,
     input longint unsigned commit_sample, input longint unsigned reset_epoch,
     input longint unsigned path_watermark, output dut_writeback_view_t view,
-    output bit pending, output string detail);
+    output bit pending, output string detail, input bit internal_device);
     view='0; pending=0; detail=""; void'(get());
     if(commit_sample==0 || reset_epoch!=memblock_sync_pkg::get_l2tlb_current_reset_epoch()) begin
         detail="MMIO Store冻结提交/reset身份无效"; return 0;
     end
-    if(path_watermark<commit_sample || mem_access_base_sequence::uncache_history_sample_watermark<commit_sample) begin
+    if(path_watermark<commit_sample || (!internal_device &&
+       mem_access_base_sequence::uncache_history_sample_watermark<commit_sample)) begin
         pending=1; detail="等待MMIO Store提交边界路径/独立响应水位"; return 0;
     end
     return m_dut_writeback_observer.read_mmio_sta0_by_rob(key,uid,dynamic_epoch,

@@ -3,6 +3,8 @@
 +incdir+../cfg
 ../env/plus_pkg.sv
 ../common/memblock_common/src/memblock_sync_pkg.sv
+../sub_env/dcachectrl_env/dcachectrl_monitor_pkg.sv
+../sub_env/dcachectrl_env/dcachectrl_monitor.sv
 
 -F ../agent/backendToTopBypass_agent_agent/backendToTopBypass_agent_agent.f
 -F ../agent/fence_agent_agent/fence_agent_agent.f

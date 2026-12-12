@@ -112,6 +112,43 @@ class rm_uncache_error_observer extends uvm_object;
         end
         return match_count==1;
     endfunction
+`ifdef MEMBLOCK_RM_DCACHECTRL_EN
+    // 抽象职责：仅当仍在途的 Store 槽属于内部设备时，核对真实内部 A/D 与 Uncache D 消费。
+    // 外部错误通知路径继续依靠独立外置 responder token；此处没有合成外 D。
+    function bit consume_dcachectrl_store(cmo_path_probe_t e,longint unsigned sample);
+        segment_t seg;
+        segment_id_t segment_id;
+        dcachectrl_monitor_pkg::device_transfer_t t;
+        owner_key_t key;
+        if (slot_segments[e.id].size()==0) return 0;
+        segment_id=slot_segments[e.id][0];
+        seg=segment_by_id[segment_id];
+        if (seg.access_kind!=mem_access_base_sequence::UNCACHE_ACCESS_MMIO_STORE ||
+            seg.request.addr[63:7]!=(64'h3802_2000 >> 7)) return 0;
+        t=dcachectrl_monitor_pkg::last_write;
+        if (slot_segments[e.id].size()!=1 || active_source_segments[e.id].size()!=0 ||
+            delivered_source_segments[e.id].size()!=0 || e.qual[1:0]!==2'b10 || e.raw!==2'b00 ||
+            !dcachectrl_monitor_pkg::last_write_valid ||
+            t.reset_epoch!=memblock_sync_pkg::get_l2tlb_current_reset_epoch() ||
+            t.a_sample<seg.alloc_sample || t.d_sample<t.a_sample || t.d_sample>=sample ||
+            t.a.rob!==seg.owner.rob || t.a.address!==seg.request.addr[29:0] ||
+            t.a.data!==seg.request.data[63:0] || t.a.mask!==seg.request.mask[7:0] ||
+            t.d.opcode!==4'd0 || t.d.denied!==1'b0 || t.d.corrupt!==1'b0) begin
+            fail($sformatf("内部 DCacheCtrl Store D 消费错配：uid=%0d ROB=%h slot=%0d A/D/consume=%0d/%0d/%0d",
+                seg.owner.uid,seg.owner.rob,e.id,t.a_sample,t.d_sample,sample));
+            return 1;
+        end
+        key=owner_key(seg.owner);
+        terminal_sample_by_owner[key]=sample;
+        slot_segments[e.id].delete();
+        segments_by_owner.delete(key);
+        segment_by_id.delete(segment_id);
+        `uvm_info("DCACHECTRL_UNCACHE_CONSUME",
+            $sformatf("uid=%0d slot=%0d consumed device D sample=%0d",seg.owner.uid,e.id,sample),UVM_LOW)
+        return 1;
+    endfunction
+`endif
+
     // 抽象职责：固定批次按enqueue、SQ接受、真实slot分配、TL接受/完成的因果顺序解析。
     function void observe_batch(input cmo_path_agent_xaction tr);
         owner_t owner;
@@ -209,6 +246,9 @@ class rm_uncache_error_observer extends uvm_object;
             cmo_path_probe_t e;
             e=tr.events[i];
             if(e.id>=16) begin fail("Uncache内部D消费source越界"); continue; end
+`ifdef MEMBLOCK_RM_DCACHECTRL_EN
+            if (consume_dcachectrl_store(e,tr.sample_seq)) continue;
+`endif
             if(!e.qual[1]) begin
                 if(delivered_source_segments[e.id].size()!=0) fail("外D Store generation在内部被错误识别为Load");
                 continue;

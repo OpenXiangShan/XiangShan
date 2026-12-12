@@ -352,6 +352,10 @@ class rm_ls_program_item_t;
     bit             all_normal_cacheable;
     bit             uncache_path;
     bit             uncache_nc_path;
+`ifdef MEMBLOCK_RM_DCACHECTRL_EN
+    bit             dcachectrl_selected;
+    bit [63:0]      dcachectrl_expected_data;
+`endif
     bit             lq_flag;
     bit [MEMBLOCK_LQ_VALUE_W-1:0] lq_value;
     // 中文注释：当前 Load/Store 的任一翻译 byte 是否因 PBMT 非零且对应
@@ -1183,6 +1187,13 @@ class rm_ls_model_t;
             set_error(RM_LS_ERR_TRANSLATION_NOT_READY, $sformatf("uid %0d translation", item.uid));
             return 0;
         end
+`ifdef MEMBLOCK_RM_DCACHECTRL_EN
+        if (item.dcachectrl_selected) begin
+            expected = memblock_rm_format_load_data(item.dcachectrl_expected_data,
+                item.op,item.fp_wen,item.is_signed,item.size_bytes);
+            return 1;
+        end
+`endif
         for (int unsigned i = 0; i < item.size_bytes; i++) begin
             longint unsigned pa;
             if (!item.pa_valid_mask[i]) begin
@@ -1430,6 +1441,12 @@ class rm_ls_model_t;
                 return 0;
             end
         end
+`ifdef MEMBLOCK_RM_DCACHECTRL_EN
+        if (item.dcachectrl_selected) begin
+            rec.compare_pass=1; rec.error_code=RM_LS_ERR_NONE;
+            rec.detail="MMIO Store DCacheCtrl accepted"; history.push_back(rec); return 1;
+        end
+`endif
         if (!commit_memory_effect(item, RM_MEMORY_EFFECT_STORE,
                                   item.store_data, item.store_byte_mask)) return 1'b0;
         rec.compare_pass = 1'b1; rec.error_code = RM_LS_ERR_NONE;

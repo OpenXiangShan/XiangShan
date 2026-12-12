@@ -10,6 +10,9 @@
 
 // 纯值型核心不读取或写入验证环境 owner；UVM adapter 只向它传递值型快照。
 `include "rm_ls_core.sv"
+`ifdef MEMBLOCK_RM_DCACHECTRL_EN
+`include "../sub_env/dcachectrl_env/rm_dcachectrl_device.sv"
+`endif
 `include "rm_cmo_request_observer.sv"
 `include "rm_dcache_error_observer.sv"
 `include "rm_uncache_error_observer.sv"
@@ -79,6 +82,11 @@ class memblock_rm  extends tcnt_rm_base #(.seq_item_t(memblock_common_xaction));
     rm_ls_program_item_t observer_pending_address[$];
     rm_cmo_request_observer_t cmo_requests;
     rm_dcache_error_observer dcache_errors;
+`ifdef MEMBLOCK_RM_DCACHECTRL_EN
+    rm_dcachectrl_device dcachectrl;
+    extern function bit observer_check_dcachectrl(rm_ls_program_item_t item,
+        longint unsigned wb_sample);
+`endif
     rm_uncache_error_observer uncache_errors;
     uvm_tlm_analysis_fifo#(cmo_path_agent_xaction) cmo_path_fifo;
     longint unsigned path_observed_sample;
@@ -456,6 +464,9 @@ function void memblock_rm::build_phase(uvm_phase phase);
     this.ls_model = new();
     cmo_requests = new();
     dcache_errors = new();
+`ifdef MEMBLOCK_RM_DCACHECTRL_EN
+    dcachectrl = new();
+`endif
     uncache_errors = new("uncache_errors");
     path_observed_sample = 0;
     observer_pending_evidence = 0;
@@ -663,6 +674,9 @@ function void memblock_rm::check_phase(uvm_phase phase);
     observer_service_path_facts();
     observer_service_exception_addresses(1);
     uncache_errors.final_check(path_observed_sample);
+`ifdef MEMBLOCK_RM_DCACHECTRL_EN
+    dcachectrl.final_check();
+`endif
     void'(cmo_requests.check_drained());
     if(ls_model.configured && ls_model.current_uid!=observer_main_count)
         `uvm_error("RM_PROGRAM_NOT_DRAINED",
@@ -1953,6 +1967,30 @@ function bit memblock_rm::observer_capture_reference_candidate(
     return 1'b1;
 endfunction:observer_capture_reference_candidate
 
+`ifdef MEMBLOCK_RM_DCACHECTRL_EN
+// 抽象职责：只桥接独立设备证据与当前实际写回的执行代次，不反馈 ROB 许可。
+function bit memblock_rm::observer_check_dcachectrl(rm_ls_program_item_t item, longint unsigned wb_sample);
+    memblock_rm_readonly_api ro;
+    memblock_rm_readonly_api::tlb_request_context_view_t identity;
+    bit pending;
+    string detail;
+    ro=memblock_rm_readonly_api::get();
+    if (!ro.read_access_identity_for_rm(item.uid,identity) ||
+        identity.issue_epoch!=item.issue_epoch ||
+        identity.replay_seq!=item.replay_seq || identity.reset_epoch!=item.reset_epoch) begin
+        ls_model.set_error(RM_LS_ERR_D_ERROR_NOT_READY,"DCacheCtrl 缺少当前 issue/reset 身份");
+        return 0;
+    end
+    if (!dcachectrl.check(item,wb_sample,identity.issue_sample,pending,detail)) begin
+        observer_pending_evidence=pending;
+        ls_model.set_error(pending ? RM_LS_ERR_D_ERROR_NOT_READY :
+            RM_LS_ERR_EXCEPTION_MISMATCH,detail);
+        return 0;
+    end
+    return 1;
+endfunction
+`endif
+
 function bit memblock_rm::observer_apply_load_d_error_expectation(
     rm_ls_program_item_t item,
     longint unsigned access_sample
@@ -1980,6 +2018,9 @@ function bit memblock_rm::observer_apply_load_d_error_expectation(
     end
     ro = memblock_rm_readonly_api::get();
     uncache_error_view = '{default:'0};
+`ifdef MEMBLOCK_RM_DCACHECTRL_EN
+    if (rm_dcachectrl_device::selects(item)) return observer_check_dcachectrl(item,access_sample);
+`endif
     if (item.uncache_path) begin
         if (item.all_normal_cacheable) begin
             ls_model.set_error(
@@ -2114,8 +2155,15 @@ function bit memblock_rm::observer_capture_commit_actual(
         !item.uncache_nc_path && item.expected_exception==0) begin
         memblock_rm_readonly_api::dut_writeback_view_t store_view;
         rm_commit_reference reference;
-        bit pending;
+        bit pending, internal_device;
+        longint unsigned path_watermark;
         string detail;
+        internal_device=0;
+        path_watermark=uncache_errors.path_watermark;
+`ifdef MEMBLOCK_RM_DCACHECTRL_EN
+        internal_device=rm_dcachectrl_device::selects(item);
+        if (internal_device) path_watermark=dcachectrl_monitor_pkg::watermark;
+`endif
         observer_mmio_selected_by_uid.delete(item.uid);
         if(!commit_reference_by_uid.exists(item.uid)) begin
             ls_model.set_error(RM_LS_ERR_EXCEPTION_MISMATCH,"MMIO Store缺少冻结提交事件"); return 0;
@@ -2133,11 +2181,16 @@ function bit memblock_rm::observer_capture_commit_actual(
         end
         if (!ro.read_dut_mmio_store_writeback_for_rm(item.uid,reference.event_item.rob_key,
             item.dynamic_epoch,reference.event_item.commit_sample,reference.event_item.reset_epoch,
-            uncache_errors.path_watermark,store_view,pending,detail)) begin
+            path_watermark,store_view,pending,detail,internal_device)) begin
             observer_pending_evidence=pending;
             ls_model.set_error(pending ? RM_LS_ERR_D_ERROR_NOT_READY : RM_LS_ERR_EXCEPTION_MISMATCH,detail);
             return 0;
         end
+`ifdef MEMBLOCK_RM_DCACHECTRL_EN
+        if (internal_device) begin
+            if (!observer_check_dcachectrl(item,store_view.sample_seq)) return 0;
+        end else
+`endif
         if(!uncache_errors.apply_store_expectation(item,store_view.sample_seq,detail)) begin
             observer_pending_evidence=uncache_errors.observation_pending();
             ls_model.set_error(RM_LS_ERR_D_ERROR_NOT_READY,detail); return 0;
@@ -2259,6 +2312,9 @@ function bit memblock_rm::observer_capture_load_backing(rm_ls_program_item_t ite
     memblock_rm_readonly_api::memory_read_view_t memory_view;
 
     if (item.kind != RM_LS_KIND_LOAD || item.expected_exception != '0) return 1'b1;
+`ifdef MEMBLOCK_RM_DCACHECTRL_EN
+    if (item.dcachectrl_selected) return 1'b1;
+`endif
     ro = memblock_rm_readonly_api::get();
     for (int unsigned byte_index = 0; byte_index < item.size_bytes; byte_index++) begin
         if (ls_model.expected_store_byte_exists(item.pa_by_byte[byte_index])) continue;
@@ -2845,6 +2901,9 @@ function bit memblock_rm::observer_process_current_commit();
             observer_mmio_selected_by_uid[item.uid].commit_sample,observer_mmio_selected_by_uid[item.uid].reset_epoch))
             `uvm_error("RM_MMIO_DUPLICATE_COMPLETION","MMIO提交后终态审计注册失败")
     end
+`ifdef MEMBLOCK_RM_DCACHECTRL_EN
+    if (compare_result && item.dcachectrl_selected) dcachectrl.retire(item);
+`endif
     if(ls_model.current_uid!=uid_before) begin
         observer_mmio_selected_by_uid.delete(item.uid);
         if((item.kind inside {RM_LS_KIND_LOAD,RM_LS_KIND_STORE}) &&

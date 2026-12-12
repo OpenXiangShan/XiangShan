@@ -30,6 +30,7 @@ class basicTest extends tcnt_test_base ;
                  vseq_name == "memblock_lsq_replay_slot_sweep_001_vseq" ||
                  vseq_name == "memblock_nc_outstanding_line_vseq" ||
                  vseq_name == "memblock_pma_pmp_line_vseq" ||
+                 vseq_name == "memblock_dcachectrl_line_vseq" ||
                  vseq_name == "memblock_sq_exception_line_vseq" ||
                  vseq_name == "memblock_sq_exception_overlap_line_vseq" ||
                  vseq_name == "memblock_lq_exception_empty_line_vseq" ||
@@ -103,6 +104,7 @@ class basicTest extends tcnt_test_base ;
                   vseq_name == "memblock_lsq_replay_slot_sweep_001_vseq" ||
                   vseq_name == "memblock_nc_outstanding_line_vseq" ||
                   vseq_name == "memblock_pma_pmp_line_vseq" ||
+                  vseq_name == "memblock_dcachectrl_line_vseq" ||
                   vseq_name == "memblock_sq_exception_line_vseq" ||
                   vseq_name == "memblock_sq_exception_overlap_line_vseq" ||
                   vseq_name == "memblock_lq_exception_empty_line_vseq" ||

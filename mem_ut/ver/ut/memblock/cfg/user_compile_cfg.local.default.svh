@@ -6,3 +6,5 @@
 // `define MEMBLOCK_FCOV_LOAD_UNIT_EN
 // `define MEMBLOCK_FCOV_STORE_UNIT_EN
 // `define MEMBLOCK_FCOV_DTLB_EN
+// 局部 RM（不需要 fcov=on）：
+// `define MEMBLOCK_RM_DCACHECTRL_EN
