@@ -583,7 +583,7 @@ class Ftq(implicit p: Parameters) extends FtqModule
   }
 
   when(redirect.valid) {
-    metaQueueCommit(redirect.bits.ftqIdx.value).attribute.rasAction := redirect.bits.attribute.rasAction
+    metaQueueCommit(redirect.bits.ftqIdx.value).rasAction := redirect.bits.attribute.rasAction
   }
 
   io.toBpu.commit.valid     := commit

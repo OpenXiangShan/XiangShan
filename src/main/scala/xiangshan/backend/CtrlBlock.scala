@@ -41,7 +41,6 @@ import xiangshan.frontend.GuardedPc
 import xiangshan.tracertl.TraceRTLDontCareValue
 import xiangshan.mem.{LqPtr, LsqEnqCtrl, LsqEnqIO, SqPtr, ToLsqEnqCtrl}
 import xiangshan.backend.trace._
-import xiangshan.frontend.bpu.BranchAttribute
 import xiangshan.TopDownCounters._
 import xiangshan.backend.vector.{Decoder, VecIssueQueue}
 import xiangshan.backend.float.FltIssueQueue.FltWakeUpBundle

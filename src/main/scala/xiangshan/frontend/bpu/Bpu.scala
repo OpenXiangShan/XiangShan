@@ -537,7 +537,7 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
 
   private val s3_commitMeta = Wire(new BpuCommitMeta)
   s3_commitMeta.ras       := ras.io.commitMeta
-  s3_commitMeta.attribute := s3_prediction.attribute
+  s3_commitMeta.rasAction := s3_prediction.attribute.rasAction
 
   println(s"bpu redirect meta width: ${s3_redirectMeta.getWidth}")
   println(s"bpu resolve meta width: ${s3_resolveMeta.getWidth}")

@@ -90,8 +90,6 @@ object BranchAttribute {
     def Push: UInt = (1 << pushBit).U(width.W)
     // return & call: jalr with rd=x1/x5 and rs1=x1/x5 and rs1!=rd
     def PopAndPush: UInt = ((1 << popBit) | (1 << pushBit)).U(width.W)
-
-    def apply(pop: Bool, push: Bool): UInt = push ## pop
   }
 
   def apply(branchType: UInt, rasAction: UInt, canAssert: Bool = true.B): BranchAttribute = {
@@ -337,11 +335,11 @@ class FastTrain(implicit p: Parameters) extends BpuBundle {
 
 // metadata for commit training (e.g. ras)
 class BpuCommitMeta(implicit p: Parameters) extends BpuBundle {
-  val ras:       RasCommitMeta   = new RasCommitMeta
-  val attribute: BranchAttribute = new BranchAttribute
+  val ras:       RasCommitMeta = new RasCommitMeta
+  val rasAction: UInt          = BranchAttribute.RasAction()
 }
 
-class BpuCommit(implicit p: Parameters) extends BpuBundle with HalfAlignHelper {
+class BpuCommit(implicit p: Parameters) extends BpuBundle {
   val meta: BpuCommitMeta = new BpuCommitMeta
 }
 
