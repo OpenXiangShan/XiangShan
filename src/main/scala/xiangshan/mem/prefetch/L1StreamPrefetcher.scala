@@ -439,19 +439,20 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
   val s4_pf_l2_bits = RegEnable(s3_pf_l2_bits, s3_pf_l2_valid)
   val s4_pf_l3_bits = RegEnable(s3_pf_l3_bits, s3_pf_l2_valid)
 
-  val enable_l3_pf = Constantin.createRecord(s"enableL3StreamPrefetch${p(XSCoreParamsKey).HartId}", initValue = true)
+  val enable_l2_pf = Constantin.createRecord(s"enableL2StreamPrefetch${p(XSCoreParamsKey).HartId}", initValue = false)
+  val enable_l3_pf = Constantin.createRecord(s"enableL3StreamPrefetch${p(XSCoreParamsKey).HartId}", initValue = false)
   // s5: send the l3 prefetch req out
   val s5_pf_l3_valid = GatedValidRegNext(s4_pf_l2_valid) && enable_l3_pf
   val s5_pf_l3_bits = RegEnable(s4_pf_l3_bits, s4_pf_l2_valid)
 
   io.l1_prefetch_req.valid := s3_pf_l1_valid
   io.l1_prefetch_req.bits := s3_pf_l1_bits
-  io.l2_prefetch_req.valid := s4_pf_l2_valid
+  io.l2_prefetch_req.valid := s4_pf_l2_valid && enable_l2_pf
   io.l2_prefetch_req.bits := s4_pf_l2_bits
   io.l3_prefetch_req.valid := s5_pf_l3_valid
   io.l3_prefetch_req.bits := s5_pf_l3_bits
 
-  XSPerfAccumulate("s4_pf_sent", s4_pf_l2_valid)
+  XSPerfAccumulate("s4_pf_sent", io.l2_prefetch_req.valid)
   XSPerfAccumulate("stream_l3_candidate", s5_pf_l3_valid)
   XSPerfAccumulate("s5_pf_sent", s5_pf_l3_valid)
   XSPerfAccumulate(

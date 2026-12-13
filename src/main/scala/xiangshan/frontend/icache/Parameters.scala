@@ -55,6 +55,7 @@ case class ICacheParameters(
     /* *** submodule enable *** */
     // if not enabled, the whole CtrlUnit will not be created, and parity-fault injection will not be supported
     EnableCtrlUnit: Boolean = true,
+    EnablePrefetcher: Boolean = true,
     /* *** submodule parameters *** */
     ctrlUnitParameters: ICacheCtrlUnitParameters = ICacheCtrlUnitParameters(),
     /* *** testing *** */
