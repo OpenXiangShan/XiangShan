@@ -48,6 +48,7 @@ import freechips.rocketchip.diplomacy._
 import xiangshan.backend.regfile._
 import xiangshan.cache.DCacheParameters
 import xiangshan.cache.mmu.{L2TLBParameters, TLBParameters}
+import xiangshan.mem.prefetch.StreamStrideParams
 import device.EnableJtag
 import xscache.coupledL2._
 import xscache.coupledL2.prefetch._
@@ -575,7 +576,20 @@ class FuzzConfig(dummy: Int = 0) extends Config(
 ) with DeprecatedConfigWarning
 
 class DefaultConfig(n: Int = 1) extends Config(
-  OpenLLCConfig("32MB", ways = 16, banks = 4)
+  new Config((site, here, up) => {
+    case XSTileKey => up(XSTileKey).map(p => p.copy(
+      EnableSoftPrefetchAfterReset = false,
+      EnableStorePrefetchAtIssue = false,
+      EnableStorePrefetchAtCommit = false,
+      EnableStorePrefetchSMS = false,
+      EnableStorePrefetchSPB = false,
+      prefetcher = Seq(StreamStrideParams(enableStream = false, enableStride = true)),
+      L2CacheParamsOpt = p.L2CacheParamsOpt.map(_.copy(prefetch = Seq(PrefetchReceiverParams()))),
+      frontendParameters = p.frontendParameters.copy(
+        icacheParameters = p.frontendParameters.icacheParameters.copy(EnablePrefetcher = false)
+      )
+    ))
+  }) ++ OpenLLCConfig("32MB", ways = 16, banks = 4)
     ++ ZhuJiangConfig("32MB", ways = 16)
     ++ L2CacheConfig("2MB", inclusive = true, banks = 4, tp = false)
     ++ WithNKBL1D(64, ways = 4, numMemChannels = 2)

@@ -229,6 +229,7 @@ class StrideMetaArray(implicit p: Parameters) extends XSModule with HasStridePre
   val l1_stride_ratio = l1_stride_ratio_const(3, 0)
   val l2_stride_ratio_const = Constantin.createRecord(s"l2_stride_ratio${p(XSCoreParamsKey).HartId}", initValue = 5)
   val l2_stride_ratio = l2_stride_ratio_const(3, 0)
+  val enableL2Stride = Constantin.createRecord(s"enableL2StridePrefetch${p(XSCoreParamsKey).HartId}", initValue = false)
   // s2: calculate L1 & L2 pf addr
   val s2_valid = GatedValidRegNext(s1_valid && s1_can_send_pf)
   val s2_vaddr = RegEnable(s1_vaddr, s1_valid && s1_can_send_pf)
@@ -271,7 +272,7 @@ class StrideMetaArray(implicit p: Parameters) extends XSModule with HasStridePre
   val s3_l2_pf_req_bits = RegEnable(s2_l2_pf_req_bits, s2_valid)
 
   // s4: send l2 pf out
-  val s4_valid = GatedValidRegNext(s3_valid)
+  val s4_valid = GatedValidRegNext(s3_valid && enableL2Stride)
   val s4_l2_pf_req_bits = RegEnable(s3_l2_pf_req_bits, s3_valid)
 
   io.l1_prefetch_req.valid := s3_valid && io.enable
