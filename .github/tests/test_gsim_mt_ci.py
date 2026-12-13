@@ -209,6 +209,21 @@ class IntegrationTests(unittest.TestCase):
                     q = subprocess.run(['bash', '-n'], input=shell, text=True, capture_output=True)
                     self.assertEqual(q.returncode, 0, (name, step.get('name'), q.stderr))
 
+    def test_intent_tools_run_from_isolated_workflow_staging(self):
+        import yaml
+        doc = yaml.load((ROOT / '.github/workflows/perf-build.yml').read_text(), Loader=yaml.BaseLoader)
+        names = ['Check selected LoopPoint checkpoint intent', 'Check original full-ROI image intent']
+        for name in names:
+            with self.subTest(step=name), tempfile.TemporaryDirectory() as tmp:
+                step = next(s for s in doc['jobs']['build']['steps'] if s.get('name') == name)
+                loop = re.search(r'for FILE in .*?; do\n.*?\n\s*done', step['run'], re.S).group()
+                env = dict(os.environ, WORKFLOW_SHA='HEAD', LP_TOOLS=tmp, PYTHONPATH='')
+                subprocess.run(['bash', '-euc', loop], cwd=ROOT, env=env, check=True, capture_output=True)
+                q = subprocess.run([sys.executable, str(Path(tmp) / 'run_looppoint_ci.py'), '--help'],
+                                   cwd=tmp, env=env, capture_output=True, text=True)
+                self.assertEqual(q.returncode, 0, q.stderr)
+                self.assertIn('--gsim-threads', q.stdout)
+
     def test_spec_reuses_native_scheduler_without_admission_wrapper(self):
         import yaml
         doc = yaml.load((ROOT / '.github/workflows/perf-run.yml').read_text(), Loader=yaml.BaseLoader)

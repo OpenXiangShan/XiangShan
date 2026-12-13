@@ -198,7 +198,7 @@ jobs:
             git fetch --no-tags origin "$WORKFLOW_SHA"
           fi
           LP_TOOLS=$(mktemp -d "$RUNNER_TEMP/looppoint-tools.XXXXXX")
-          for FILE in run_looppoint_ci.py looppoint_nodiff.py; do
+          for FILE in run_looppoint_ci.py looppoint_nodiff.py gsim_ci_runtime.py; do
             git show "${WORKFLOW_SHA}:.github/scripts/$FILE" > "$LP_TOOLS/$FILE"
           done
           LP_MODE_ARGS=()
@@ -232,7 +232,7 @@ jobs:
             git fetch --no-tags origin "$WORKFLOW_SHA"
           fi
           LP_TOOLS=$(mktemp -d "$RUNNER_TEMP/full-roi-tools.XXXXXX")
-          for FILE in run_looppoint_ci.py looppoint_nodiff.py; do
+          for FILE in run_looppoint_ci.py looppoint_nodiff.py gsim_ci_runtime.py; do
             git show "${WORKFLOW_SHA}:.github/scripts/$FILE" > "$LP_TOOLS/$FILE"
           done
           LP_MODE_ARGS=(--nemu-so "$GITHUB_WORKSPACE/ready-to-run/riscv64-nemu-interpreter-dual-so")
