@@ -17,7 +17,7 @@ on:
         description: Core count returned by perf-build
         required: false
         type: number
-        default: 1
+        default: 2
       emulator:
         description: Emulator built by perf-build
         required: false
@@ -27,7 +27,7 @@ on:
         description: Benchmark type
         required: false
         type: string
-        default: spec06-rva23-novec-gcc16-1.0c
+        default: spec06-gcc16-2harts-dual-0.3c
       benchmarks:
         description: Specific benchmarks to run (comma-separated), leave empty to run all
         required: false

@@ -39,7 +39,7 @@ on:
         options:
           - "1"
           - "2"
-        default: "1"
+        default: "2"
       llc:
         description: L3 cache implementation
         required: false
@@ -65,7 +65,7 @@ on:
           - spec26-gcc15-0.3c
           - spec26-gcc15-1.0c
           - custom
-        default: spec06-rva23-novec-gcc16-1.0c
+        default: spec06-gcc16-2harts-dual-0.3c
       benchmarks:
         description: Specific benchmarks to run (comma-separated), leave empty to run all
         required: false
