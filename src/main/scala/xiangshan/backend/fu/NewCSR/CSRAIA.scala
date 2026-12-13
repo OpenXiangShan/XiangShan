@@ -286,6 +286,8 @@ class AIAToCSRBundle(implicit p: Parameters) extends XSBundle with HasSoCParamet
   val mtopei  = new TopEIBundle
   val stopei  = new TopEIBundle
   val vstopei = new TopEIBundle
+  val meipPlatSel = Bool()
+  val seipPlatSel = Bool()
 }
 
 trait HasAIABundle { self: CSRModule[_] =>

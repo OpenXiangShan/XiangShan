@@ -249,6 +249,8 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
   csrMod.fromAIA.mtopei  := imsic.toCSR.topeis(0)
   csrMod.fromAIA.stopei  := imsic.toCSR.topeis(1)
   csrMod.fromAIA.vstopei := imsic.toCSR.topeis(2)
+  csrMod.fromAIA.meipPlatSel := imsic.toCSR.platSel(0)
+  csrMod.fromAIA.seipPlatSel := imsic.toCSR.platSel(1)
 
   imsic.msiio.vld_req := io.csrin.get.msiInfo.valid
   imsic.msiio.data := io.csrin.get.msiInfo.bits
