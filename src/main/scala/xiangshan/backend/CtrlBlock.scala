@@ -41,7 +41,6 @@ import xiangshan.frontend.GuardedPc
 import xiangshan.tracertl.TraceRTLDontCareValue
 import xiangshan.mem.{LqPtr, LsqEnqCtrl, LsqEnqIO, SqPtr, ToLsqEnqCtrl}
 import xiangshan.backend.trace._
-import xiangshan.frontend.bpu.BranchAttribute
 import xiangshan.TopDownCounters._
 import xiangshan.backend.vector.{Decoder, VecIssueQueue}
 import xiangshan.backend.float.FltIssueQueue.FltWakeUpBundle
@@ -137,15 +136,19 @@ class CtrlBlockImp(
   s1_robFlushRedirect.bits := RegEnable(s0_robFlushRedirect.bits, s0_robFlushRedirect.valid)
   s1_robFlushPcInfo := RegEnable(s0_robFlushPcInfo, s0_robFlushRedirect.valid)
 
-  println(s"[CtrlBlock] pcMem read port for \"robFlush\": ${pcMemRdIndexes("robFlush").head}.")
-  pcMem.io.ren.get(pcMemRdIndexes("robFlush").head) := s0_robFlushRedirect.valid
-  pcMem.io.raddr(pcMemRdIndexes("robFlush").head) := s0_robFlushRedirect.bits.ftqIdx.value
+  val robFlushPcPort = pcMemRdIndexes("robFlush").head
+  println(s"[CtrlBlock] pcMem read port for \"robFlush\": $robFlushPcPort.")
+  val traceTrapPcReadRen = Wire(Bool())
+  val traceTrapPcReadAddr = Wire(UInt(log2Up(FtqSize).W))
+  assert(!(s0_robFlushRedirect.valid && traceTrapPcReadRen), "robFlush pcMem read port conflict with trace trap PC capture")
+  pcMem.io.ren.get(robFlushPcPort) := s0_robFlushRedirect.valid || traceTrapPcReadRen
+  pcMem.io.raddr(robFlushPcPort) := Mux(s0_robFlushRedirect.valid, s0_robFlushRedirect.bits.ftqIdx.value, traceTrapPcReadAddr)
   val robFlushPCOffset = Reg(UInt(GuardedVAddrBits.W))
   when(s0_robFlushRedirect.valid) {
     // exception-related datapath needs guard bit, apply signExt to offset
     robFlushPCOffset := SignExt(s0_robFlushRedirect.bits.getPcOffset(), GuardedVAddrBits)
   }
-  private val s1_robFlushPc = pcMem.io.rdata(pcMemRdIndexes("robFlush").head).toUInt + robFlushPCOffset
+  private val s1_robFlushPc = pcMem.io.rdata(robFlushPcPort).toUInt + robFlushPCOffset
   private val s1_robFlushPcAdjusted = s1_robFlushPc + s1_robFlushPcInfo.formerLen
   private val s3_redirectGen = redirectGen.io.stage2Redirect
   private val s1_s3_redirect = Mux(s1_robFlushRedirect.valid, s1_robFlushRedirect, s3_redirectGen)
@@ -311,11 +314,16 @@ class CtrlBlockImp(
   /**
    * trace begin
    */
+  private val s4_csrIsTrap = DelayN(rob.out.exception.valid, 3)
+
   val trace = Module(new Trace)
-  trace.io.in.fromEncoder.stall  := io.traceCoreInterface.fromEncoder.stall
-  trace.io.in.fromEncoder.enable := io.traceCoreInterface.fromEncoder.enable
-  trace.io.in.fromRob            := rob.out.trace.traceCommitInfo
-  rob.out.trace.blockCommit       := trace.io.out.blockRobCommit
+  trace.io.in.fromEncoder.stall        := io.traceCoreInterface.fromEncoder.stall
+  trace.io.in.fromEncoder.enable       := io.traceCoreInterface.fromEncoder.enable
+  trace.io.in.fromRob                  := rob.out.trace.traceCommitInfo
+  trace.io.in.fromRobIsSurvivingFormer := rob.out.trace.isSurvivingFormer
+  rob.out.trace.enable                 := io.traceCoreInterface.fromEncoder.enable
+  rob.out.trace.blockCommit            := trace.io.out.blockRobCommit
+  rob.out.trace.busy                   := trace.io.out.busy
   val tracePcStart = Wire(Vec(TraceGroupNum, UInt(IaddrWidth.W)))
   for ((pcMemIdx, i) <- pcMemRdIndexes("trace").zipWithIndex) {
     println(s"[CtrlBlock] pcMem read port for \"trace\" index $i: $pcMemIdx.")
@@ -326,18 +334,45 @@ class CtrlBlockImp(
   }
 
   // Trap/Xret only occur in block(0).
-  val tracePriv = Mux(Itype.isTrapOrXret(trace.toEncoder.blocks(0).bits.tracePipe.itype),
-    io.fromCSR.traceCSR.lastPriv,
-    io.fromCSR.traceCSR.currentPriv
+  val (tracePriv, traceCause, traceTval, traceBlockTrap) = Trace.alignTrapCsr(
+    enable = io.traceCoreInterface.fromEncoder.enable,
+    s4CsrIsTrap = s4_csrIsTrap,
+    robTrapPending = rob.out.trace.trapPending,
+    traceTrapInFlight = trace.io.out.trapInFlight,
+    tracePrivChangeInFlight = trace.io.out.privChangeInFlight,
+    toEncoderBlock0Valid = trace.io.out.toEncoder.blocks(0).valid,
+    toEncoderBlock0Itype = trace.io.out.toEncoder.blocks(0).bits.tracePipe.itype,
+    fromCsr = io.fromCSR.traceCSR
   )
-  io.traceCoreInterface.toEncoder.trap.cause := io.fromCSR.traceCSR.cause
-  io.traceCoreInterface.toEncoder.trap.tval  := io.fromCSR.traceCSR.tval
+  val (traceTrapPcRen, traceTrapPcRaddr, traceGroup0Pc, traceGroup0Offset) = Trace.alignTrapPc(
+    enable = io.traceCoreInterface.fromEncoder.enable,
+    robExceptionValid = rob.out.exception.valid,
+    robExceptionIsFormer = rob.out.exception.bits.isFormer,
+    robTrapPending = rob.out.trace.trapPending,
+    trapFtqIdx = rob.out.trace.trapFtqIdx,
+    trapFtqOffset = rob.out.trace.trapFtqOffset,
+    trapFormerFtqIdx = rob.out.trace.trapFormerFtqIdx,
+    trapFormerFtqOffset = rob.out.trace.trapFormerFtqOffset,
+    pcMemRdataBase = pcMem.io.rdata(robFlushPcPort).unGuard.toUInt,
+    toEncoderBlock0Valid = trace.io.out.toEncoder.blocks(0).valid,
+    toEncoderBlock0Itype = trace.io.out.toEncoder.blocks(0).bits.tracePipe.itype,
+    toEncoderIsSurvivingFormer = trace.io.out.toEncoderIsSurvivingFormer,
+    normalBlock0Pc = tracePcStart(0),
+    normalBlock0Offset = trace.io.out.toEncoder.blocks(0).bits.ftqOffset.get
+  )
+  traceTrapPcReadRen := traceTrapPcRen
+  traceTrapPcReadAddr := traceTrapPcRaddr
+  rob.out.trace.blockTrap := traceBlockTrap
+  io.traceCoreInterface.toEncoder.trap.cause := traceCause
+  io.traceCoreInterface.toEncoder.trap.tval  := traceTval
   io.traceCoreInterface.toEncoder.priv       := tracePriv
   io.traceCoreInterface.toEncoder.mstatus    := io.fromCSR.traceCSR.mstatus
   (0 until TraceGroupNum).foreach(i => {
     io.traceCoreInterface.toEncoder.groups(i).valid := trace.io.out.toEncoder.blocks(i).valid
-    io.traceCoreInterface.toEncoder.groups(i).bits.iaddr := tracePcStart(i)
-    io.traceCoreInterface.toEncoder.groups(i).bits.ftqOffset.foreach(_ := trace.io.out.toEncoder.blocks(i).bits.ftqOffset.getOrElse(0.U))
+    io.traceCoreInterface.toEncoder.groups(i).bits.iaddr := (if (i == 0) traceGroup0Pc else tracePcStart(i))
+    io.traceCoreInterface.toEncoder.groups(i).bits.ftqOffset.foreach { offset =>
+      offset := (if (i == 0) traceGroup0Offset else trace.io.out.toEncoder.blocks(i).bits.ftqOffset.get)
+    }
     io.traceCoreInterface.toEncoder.groups(i).bits.itype := trace.io.out.toEncoder.blocks(i).bits.tracePipe.itype
     io.traceCoreInterface.toEncoder.groups(i).bits.iretire := trace.io.out.toEncoder.blocks(i).bits.tracePipe.iretire
     io.traceCoreInterface.toEncoder.groups(i).bits.ilastsize := trace.io.out.toEncoder.blocks(i).bits.tracePipe.ilastsize
@@ -378,13 +413,15 @@ class CtrlBlockImp(
   // If we commit them to frontend, it will cause flush after commit, which is not acceptable by frontend.
   val frontendCommit = rob.out.commits.commitValid.reduce(_ || _) &&
     rob.out.commits.isCommit && !s0_robFlushRedirect.valid
-  io.frontend.toFtq.commit.valid := RegNext(frontendCommit)
-  io.frontend.toFtq.commit.bits := RegEnable(
-    ParallelPriorityMux(
-      rob.out.commits.commitValid.reverse,
-      rob.out.commits.info.map(_.ftqIdx).reverse
-    ),
-    frontendCommit
+  val robCommitFtqPtr = ParallelPriorityMux(
+    rob.out.commits.commitValid.reverse,
+    rob.out.commits.info.map(_.ftqIdx).reverse
+  )
+  io.frontend.toFtq.commit := Trace.clampFtqCommit(
+    enable = io.traceCoreInterface.fromEncoder.enable,
+    frontendCommit = frontendCommit,
+    robCommitFtqPtr = robCommitFtqPtr,
+    traceOldestFtqIdx = trace.io.out.oldestFtqIdx
   )
 
   io.frontend.toFtq.redirect.valid := s5_flushFromRobValid || s3_redirectGen.valid
@@ -405,7 +442,6 @@ class CtrlBlockImp(
     s1_robFlushPcAdjusted, // replay inst
     s1_robFlushPcAdjusted + Mux(s1_robFlushPcInfo.flushIsRVC, 2.U, 4.U) // flush pipe
   ), s1_robFlushRedirect.valid)
-  private val s4_csrIsTrap = DelayN(rob.out.exception.valid, 3)
   private val s4_trapTargetFromCsr = io.robio.csr.csr2rob.trapTarget
 
   val flushTarget = Mux(s4_csrIsTrap, s4_trapTargetFromCsr.pc, s2_robFlushPc)

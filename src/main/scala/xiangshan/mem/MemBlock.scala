@@ -1353,13 +1353,10 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
       traceFromBackend.toEncoder.groups(i).bits.ilastsize,
       traceFromBackend.toEncoder.groups(i).valid
     )
-    traceToL2Top.toEncoder.groups(i).bits.iaddr := RegEnable(
-      traceFromBackend.toEncoder.groups(i).bits.iaddr,
-      traceFromBackend.toEncoder.groups(i).valid
-    ) + (RegEnable(
-      traceFromBackend.toEncoder.groups(i).bits.ftqOffset.getOrElse(0.U),
-      traceFromBackend.toEncoder.groups(i).valid
-    ) << instOffsetBits)
+    val group = traceFromBackend.toEncoder.groups(i)
+    val base = RegEnable(group.bits.iaddr, group.valid)
+    val offset = RegEnable(group.bits.ftqOffset.get, group.valid)
+    traceToL2Top.toEncoder.groups(i).bits.iaddr := base + SignExt(offset << instOffsetBits, IaddrWidth)
   }
 
   // top-down info

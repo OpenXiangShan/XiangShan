@@ -128,7 +128,7 @@ private[rob] final class RobBanking(Size: Int, accessWidth: Int) {
   // Load one updated row into the shared dequeue registers, keeping each entry paired
   // with its commit readiness in the order returned by readRows.
   def updateDeqEntries(
-    deqEntries: Vec[RobCommitEntryBundle],
+    deqEntries: Vec[RobDeqEntryBundle],
     entries: Vec[RobEntryBundle],
     allWritebacked: Vec[Bool],
     selectNextRow: Bool

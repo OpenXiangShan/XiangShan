@@ -202,7 +202,9 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     vtypeBuffer.in.canEnqForDispatch && !in.fromVecExcpMod.busy
   in.enq.canAccept := allowEnqueue && !hasBlockBackward && rab.in.canEnq &&
     vtypeBuffer.in.canEnq && !in.fromVecExcpMod.busy
-  in.enq.isEmpty := RegNext(isEmpty && !VecInit(in.enq.req.map(_.valid)).asUInt.orR)
+  in.enq.isEmpty := RegNext(
+    isEmpty && !VecInit(in.enq.req.map(_.valid)).asUInt.orR && !(out.trace.enable && out.trace.busy)
+  )
 
   // Due to rob compression, a uop may enq rob but share an entry with other uops.
   // In other words, some uops may not allocate a new ROB entry and belong to an existing one.
@@ -261,24 +263,8 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     }
 
     when(allocatingByEntry(i)) {
-      robEntries(i).connectEnq(enqBankSelectUops(i))
-
-      // uop belong to this rob entry
-      val uopsBelongEntry = enqUopHitsByEntry.zip(in.enq.req.map(_.bits))
-      // Select the youngest uop that hits this rob entry to update the traceBlockInPipe fields.
-      val lastUop = ParallelPosteriorityMux(uopsBelongEntry)
-      robEntries(i).traceBlockInPipe.itype := lastUop.traceBlockInPipe.itype
-      robEntries(i).traceBlockInPipe.ilastsize := lastUop.traceBlockInPipe.ilastsize
-
-      // Update the formerTraceBlockInPipe fields for the uop that is marked as former.
-      robEntries(i).formerTraceBlockInPipe.iretire := enqBankSelectUops(i).formerTraceIretire
-      // The allocating uop is in the former slot, so the selection is never empty here.
-      val formerUopsBelongEntry = uopsBelongEntry.map { case (hit, uop) =>
-        (hit && uop.robIdx.isFormer, uop)
-      }
-      val lastFormerUop = ParallelPosteriorityMux(formerUopsBelongEntry)
-      robEntries(i).formerTraceBlockInPipe.itype := lastFormerUop.traceBlockInPipe.itype
-      robEntries(i).formerTraceBlockInPipe.ilastsize := lastFormerUop.traceBlockInPipe.ilastsize
+      val youngestTrace = ParallelPosteriorityMux(enqUopHitsByEntry.zip(in.enq.req.map(_.bits.traceBlockInPipe)))
+      robEntries(i).connectEnq(enqBankSelectUops(i), youngestTrace)
     }
   }
 
@@ -329,7 +315,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
    */
 
   // The selected row in bank order, shared by commit and walk.
-  val deqEntriesBankOrder = Reg(Vec(CommitWidth, new RobCommitEntryBundle))
+  val deqEntriesBankOrder = Reg(Vec(CommitWidth, new RobDeqEntryBundle))
   // Entries in dequeue order. Commit eligibility is checked separately.
   val commitEntries = (0 until CommitWidth).map { i =>
     deqEntriesBankOrder(deqPtrVec(i).value(commitOffsetWidth - 1, 0))
@@ -404,14 +390,12 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     bits.exceptionVec.orR || bits.flushPipe.getOrElse(false.B) || bits.replay.getOrElse(false.B)
   }
 
-  // The entry-level trace block describes the youngest instruction in the
-  // surviving compressed entry, while debug/difftest keep both slots exact.
-  for (wb <- branchWBs) {
-    val wbIdx = wb.bits.robIdx.value
-    when(wb.valid && wb.bits.robIdx.isFormer && wb.bits.redirect.get.bits.taken &&
-      Itype.isNonTaken(robEntries(wbIdx).formerTraceBlockInPipe.itype)) {
-      robEntries(wbIdx).formerTraceBlockInPipe.itype := Itype.Taken
-    }
+  private def takenBranchesAt(idx: UInt): (Bool, Bool) = {
+    val hits = VecInit(branchWBs.map { wb =>
+      wb.valid && wb.bits.robIdx.value === idx && wb.bits.redirect.get.bits.taken
+    }).asUInt
+    val former = VecInit(branchWBs.map(_.bits.robIdx.isFormer)).asUInt
+    ((hits & former).orR, (hits & ~former).orR)
   }
 
   /**
@@ -528,6 +512,23 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   /**
    * Trap: Interrupt and Exceptions
    */
+  val traceEnable = out.trace.enable
+  val traceTrapPending = RegInit(false.B)
+  val traceTrapWaitFormer = RegInit(false.B)
+  val traceTrapPtr = Reg(new RobPtr)
+  val traceTrapBlock = Reg(new TraceBlock(hasIaddr = false, IretireWidthCommited))
+  val traceTrapFormerFtqIdx = Reg(new FtqPtr)
+  val traceTrapFormerFtqOffset = Reg(UInt((FetchBlockInstOffsetWidth + 1).W))
+  val traceSuppressFormer = RegInit(false.B)
+  val traceSuppressFormerPtr = Reg(new RobPtr)
+  val traceTrapEmit = traceEnable && traceTrapPending && !traceTrapWaitFormer
+  val blockTrapForTrace = traceEnable && (traceTrapPending || out.trace.blockTrap)
+  out.trace.trapPending := traceEnable && traceTrapPending
+  out.trace.trapFtqIdx := traceTrapBlock.ftqIdx.get
+  out.trace.trapFtqOffset := traceTrapBlock.ftqOffset.get
+  out.trace.trapFormerFtqIdx := traceTrapFormerFtqIdx
+  out.trace.trapFormerFtqOffset := traceTrapFormerFtqOffset
+
   val excpState = excpGen.out.state
 
   // Slot-specific views of the head entry for exception and flush checks.
@@ -542,7 +543,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   val intrState = RegNext(in.csr.interruptState, 0.U.asTypeOf(new InterruptState))
   val intrBitSetReg = intrState.interruptVec.valid
   val intrEnable = Wire(Bool())
-  intrEnable := intrBitSetReg && !hasWaitForward && commitHeadEntry.interruptSafe && !deqHasFlushed
+  intrEnable := intrBitSetReg && !hasWaitForward && commitHeadEntry.interruptSafe && !deqHasFlushed && !blockTrapForTrace
 
   // Exception infomation. Use the dequeue slot's info
   // TODO: move slot uop back to rob but notice the read port.
@@ -581,7 +582,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
 
   // lock at assertion of deqVlsExcpNeedCommit until condition not assert
   val deqVlsExcpLock = RegInit(false.B)
-  val handleVlsExcp = deqIsVlsExcp && deqVlsCanCommit && !deqVlsExcpLock && normalState
+  val handleVlsExcp = deqIsVlsExcp && deqVlsCanCommit && !deqVlsExcpLock && normalState && !blockTrapForTrace
   when(handleVlsExcp) {
     deqVlsExcpLock := true.B
   }.elsewhen(deqPtrVec.head =/= deqPtrVecNext.head) {
@@ -607,7 +608,8 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   val deqCanFlushPipe = deqHasFlushPipe && (!deqIsVlsFlushPipe || deqVlsCanCommit)
   val lastCycleFlush = RegNext(out.flushOut.valid)
 
-  out.flushOut.valid := normalState && commitHeadValid && (intrEnable || deqCanExcp || deqCanFlushPipe) && !lastCycleFlush
+  out.flushOut.valid := normalState && commitHeadValid && (intrEnable || deqCanExcp || deqCanFlushPipe) &&
+    !blockTrapForTrace && !lastCycleFlush
   out.flushOut.bits := DontCare
   val flushIsFormer = intrEnable || commitHeadEntry.slotNeedFlush(0)
   val flushBaseIsRVC = Mux(flushIsFormer, commitHeadEntry.slotHeadRvcMask(0), Mux(commitHeadEntry.predTaken, commitHeadEntry.slotHeadRvcMask(1), commitHeadEntry.slotHeadRvcMask(0)))
@@ -652,7 +654,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
    * Exception report to csr
    * Collect exception information like gpaddr, pc, exception Num and other details.
    */
-  val excpHappen = normalState && commitHeadValid && (intrEnable || deqCanExcp) && !lastCycleFlush
+  val excpHappen = normalState && commitHeadValid && (intrEnable || deqCanExcp) && !blockTrapForTrace && !lastCycleFlush
   val excpIsFormer = deqExcpIsFormer
   val trapInterrupt = Mux(intrEnable, intrState, 0.U.asTypeOf(new InterruptState))
   out.exception.valid := RegNext(excpHappen)
@@ -747,12 +749,12 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   val commit_block = VecInit((0 until CommitWidth).map(i => !deqAllWritebackedBankOrder(i) && !hasCommitted(i)))
   val allowOnlyOneCommit = VecInit(deqEntriesBankOrder.map(x =>
     x.valid && (x.slotNeedFlush(0) || x.slotNeedFlush(1) && CompressType.isNotNORMAL(x.entryPairType))
-  )).asUInt.orR || intrBitSetReg || diffTrapPending
+  )).asUInt.orR || intrBitSetReg || diffTrapPending || (traceEnable && traceTrapPending) || traceSuppressFormer
 
   // for instructions that may block others, we don't allow them to commit
   val blockCommit = lastCycleFlush || hasWFI || in.redirect.valid ||
     (deqNeedFlush && !deqHasFlushed) ||
-    in.csr.criticalErrorState || out.trace.blockCommit
+    in.csr.criticalErrorState || out.trace.blockCommit || traceTrapEmit
 
   // Commit state
   out.commits.isCommit := normalState && !blockCommit
@@ -935,7 +937,6 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     // CtrlBlock suppresses enqueue during a redirect.
     when(downgradeToFormer) {
       entry.entryPairType := CompressType.NORMAL
-      entry.traceBlockInPipe := entry.formerTraceBlockInPipe
 
       when(CompressType.isCC(entryPairType) || CompressType.isCS(entryPairType)) {
         entry.realDestSize := entry.complexSlotHasDest
@@ -985,22 +986,8 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
         s"ROB entry $i latter writeback count underflow")
     }
 
-    // Apply writeback to the surviving slot after restoring its trace above.
-    val youngestSlotIsFormer = CompressType.isNORMAL(entryPairType) || redirectClearsLatter
-    val traceType = Mux(
-      redirectClearsLatter,
-      robEntries(i).formerTraceBlockInPipe.itype,
-      robEntries(i).traceBlockInPipe.itype
-    )
-    val taken = branchWBs.map(writeback =>
-      writeback.valid &&
-      writeback.bits.robIdx.value === i.U &&
-      (writeback.bits.robIdx.isFormer === youngestSlotIsFormer) &&
-      writeback.bits.redirect.get.bits.taken
-    ).reduce(_ || _)
-    when(robEntries(i).valid && Itype.isNonTaken(traceType) && taken) {
-      robEntries(i).traceBlockInPipe.itype := Itype.Taken
-    }
+    val (formerTaken, latterTaken) = takenBranchesAt(i.U)
+    entry.updateTrace(entry, formerTaken, latterTaken, redirectClearsLatter)
   }
 
   // Forward updates to the entries read for the next commit or walk cycle.
@@ -1070,18 +1057,9 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     }
     rdataUpdateValid(i) := deqBankRdataUpdate(i).isWritebacked
 
-    // trace
-    val youngestSlotIsFormer = CompressType.isNORMAL(deqBankRdata(i).entryPairType) || redirectClearsLatter
-    val taken = branchWBs.map(writeback =>
-      writeback.valid &&
-      writeback.bits.robIdx.value === rdataUpdateRobIdx(i) &&
-      (writeback.bits.robIdx.isFormer === youngestSlotIsFormer) &&
-      writeback.bits.redirect.get.bits.taken
-    ).reduce(_ || _)
-    when(deqBankRdata(i).valid && Itype.isNonTaken(deqBankRdata(i).traceBlockInPipe.itype) && taken){
-      // BranchType code(notaken itype = 4) must be correctly replaced!
-      deqBankRdataUpdate(i).traceBlockInPipe.itype := Itype.Taken
-    }
+    // Retirement is blocked during redirect. The stored entry supplies the surviving slot after recovery.
+    val (formerTaken, latterTaken) = takenBranchesAt(rdataUpdateRobIdx(i))
+    updatedEntry.updateTrace(readEntry, formerTaken, latterTaken, false.B)
   }
   deqBanking.updateDeqEntries(
     deqEntries = deqEntriesBankOrder,
@@ -1110,7 +1088,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   deqPtrGenModule.in.deq_v := deqValidBankOrder
   deqPtrGenModule.in.deq_w := deqAllWritebackedBankOrder
   deqPtrGenModule.in.excp_state := excpState
-  deqPtrGenModule.in.intrBitSetReg := intrBitSetReg
+  deqPtrGenModule.in.intrBitSetReg := intrBitSetReg && !blockTrapForTrace
   deqPtrGenModule.in.hasNoSpecExec := hasWaitForward
   deqPtrGenModule.in.allowOnlyOneCommit := allowOnlyOneCommit
   deqPtrGenModule.in.interruptSafe := deqEntriesBankOrder(deqPtr.value(commitOffsetWidth - 1, 0)).interruptSafe
@@ -1527,11 +1505,11 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
       (6, 6, 21), (6, 7, 22), (6, 8, 23), (6, 9, 24), (6, 10, 25), (6, 11, 26), (6, 12, 27),
     )
   */
-  val iretireCommit = Wire(Vec(CommitWidth, UInt(IretireWidthCommited.W)))
+  val entryHalfWordsCommit = Wire(Vec(CommitWidth, UInt(IretireWidthCommited.W)))
   val formerHalfWordsCommit = Wire(Vec(CommitWidth, UInt(IretireWidthCommited.W)))
 
   for (i <- 0 until CommitWidth) {
-    iretireCommit(i) := decodeTraceHalfWords(commitEntries(i).traceBlockInPipe.iretire)
+    entryHalfWordsCommit(i) := decodeTraceHalfWords(commitEntries(i).traceBlockInPipe.iretire)
     instrSizeCommit(i) := decodeTraceInstrCount(commitEntries(i).traceBlockInPipe.iretire)
     formerInstrCntCommit(i) := decodeTraceInstrCount(commitEntries(i).formerTraceIretire)
     formerHalfWordsCommit(i) := decodeTraceHalfWords(commitEntries(i).formerTraceIretire)
@@ -1573,28 +1551,63 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   val retireCounter = Mux(isCommitReg, trueCommitCnt, 0.U)
   out.csr.perfinfo.retiredInstr := retireCounter
 
-  val traceValids = out.trace.traceCommitInfo.blocks.map(_.valid)
-  val traceBlocks = out.trace.traceCommitInfo.blocks
-  val traceBlockInPipe = out.trace.traceCommitInfo.blocks.map(_.bits.tracePipe)
+  val excpTraceBlock = Wire(new TraceBlock(hasIaddr = false, IretireWidthCommited))
+  excpTraceBlock.fromSlot(
+    idx = Mux(excpIsFormer, commitHeadEntry.ftqIdx, commitHeadEntry.latterTracePc.ftqIdx),
+    endOffset = Mux(excpIsFormer, commitHeadEntry.ftqOffset, commitHeadEntry.latterTracePc.endOffset),
+    headIsRVC = Mux(excpIsFormer, commitHeadEntry.slotHeadRvcMask(0), commitHeadEntry.slotHeadRvcMask(1)),
+    itype = Mux(intrEnable, Itype.Interrupt, Itype.Exception),
+    halfWords = 0.U,
+    lastSize = Mux(excpIsFormer, commitHeadEntry.formerTraceIlastsize, commitHeadEntry.traceBlockInPipe.ilastsize)
+  )
+  val traceTrapReleaseFormer = traceEnable && traceTrapPending && traceTrapWaitFormer &&
+    out.commits.isCommit && out.commits.commitValid.head && deqPtr.isSameEntry(traceTrapPtr)
+  val traceDisableDuringFormerCommit = !traceEnable && traceTrapPending && traceTrapWaitFormer &&
+    out.commits.isCommit && out.commits.commitValid.head && deqPtr.isSameEntry(traceTrapPtr)
+  val traceSuppressFormerRelease = traceSuppressFormer &&
+    out.commits.isCommit && out.commits.commitValid.head && deqPtr.isSameEntry(traceSuppressFormerPtr)
+  val traceSuppressFormerFlushed = traceSuppressFormer &&
+    in.redirect.valid && traceSuppressFormerPtr.asFormer.needFlush(in.redirect)
+  out.trace.isSurvivingFormer := traceTrapReleaseFormer
 
-  for (i <- 0 until CommitWidth) {
-    traceBlocks(i).bits.ftqIdx.foreach(_ := commitEntries(i).ftqIdx)
-    traceBlocks(i).bits.ftqOffset.foreach(_ := commitEntries(i).ftqOffset)
-    traceBlockInPipe(i).itype := commitEntries(i).traceBlockInPipe.itype
-    traceBlockInPipe(i).iretire := iretireCommit(i)
-    traceBlockInPipe(i).ilastsize := commitEntries(i).traceBlockInPipe.ilastsize
-    traceValids(i) := out.commits.isCommit && out.commits.commitValid(i)
-    // exception only occur in block(0).
-    if(i == 0) {
-      when(out.exception.valid){ // trace exception
-        traceBlocks(i).bits.tracePipe.itype := Mux(out.exception.bits.interruptState.interruptVec.valid,
-          Itype.Interrupt,
-          Itype.Exception
-        )
-        traceValids(i) := true.B
-        traceBlockInPipe(i).iretire := 0.U
-      }
-    }
+  when(!traceEnable) {
+    traceTrapPending := false.B
+    traceTrapWaitFormer := false.B
+  }.elsewhen(excpHappen) {
+    assert(!traceTrapPending, "A trace trap is already pending")
+    traceTrapPending := true.B
+    traceTrapWaitFormer := !excpIsFormer
+    traceTrapPtr := deqPtr
+    traceTrapBlock := excpTraceBlock
+    traceTrapFormerFtqIdx := commitHeadEntry.ftqIdx
+    traceTrapFormerFtqOffset := commitHeadEntry.ftqOffset -& (!commitHeadEntry.slotHeadRvcMask(0)).asUInt
+  }.elsewhen(traceTrapReleaseFormer) {
+    traceTrapWaitFormer := false.B
+  }.elsewhen(traceTrapEmit && !out.trace.blockCommit) {
+    traceTrapPending := false.B
+  }
+
+  when(!traceEnable && excpHappen && !excpIsFormer) {
+    traceSuppressFormer := true.B
+    traceSuppressFormerPtr := deqPtr
+  }.elsewhen(!traceEnable && traceTrapPending && traceTrapWaitFormer && !traceDisableDuringFormerCommit) {
+    traceSuppressFormer := true.B
+    traceSuppressFormerPtr := traceTrapPtr
+  }.elsewhen(traceSuppressFormerRelease || traceSuppressFormerFlushed) {
+    traceSuppressFormer := false.B
+  }
+
+  val traceBlocks = out.trace.traceCommitInfo.blocks
+  traceBlocks := VecInit(commitEntries.zipWithIndex.flatMap { case (entry, i) =>
+    entry.traceBlocks(out.commits.isCommit && out.commits.commitValid(i),
+      entryHalfWordsCommit(i), formerHalfWordsCommit(i))
+  })
+  when(traceTrapEmit) {
+    traceBlocks.foreach(_.valid := false.B)
+    traceBlocks.head.valid := true.B
+    traceBlocks.head.bits := traceTrapBlock
+  }.elsewhen(traceSuppressFormerRelease) {
+    traceBlocks.foreach(_.valid := false.B)
   }
 
   // Shared retirement views must precede HPM, simulation, database, and difftest users.
@@ -2611,11 +2624,32 @@ object Rob {
   }
 
   class RobTraceIO(implicit p: Parameters) extends XSBundle {
+    // Trace encoder enable (unifies disable-discard across ROB and Trace).
+    val enable = Input(Bool())
+
     // Trace backpressure.
     val blockCommit = Input(Bool())
 
+    // Hold a new trap until the previous trap or privilege change drains from Trace.
+    val blockTrap = Input(Bool())
+
+    // Trace pipeline holds retired blocks not yet drained to toEncoder.
+    val busy = Input(Bool())
+
+    // A trap is queued in ROB waiting to be emitted to Trace.
+    val trapPending = Output(Bool())
+
+    // Marks lane 0 as the surviving former slot of a latter-slot exception.
+    val isSurvivingFormer = Output(Bool())
+
+    // Exact recorded FTQ coordinates of the faulting slot (and surviving former slot) for pre-redirect PC capture.
+    val trapFtqIdx = Output(new FtqPtr)
+    val trapFtqOffset = Output(UInt((FetchBlockInstOffsetWidth + 1).W))
+    val trapFormerFtqIdx = Output(new FtqPtr)
+    val trapFormerFtqOffset = Output(UInt((FetchBlockInstOffsetWidth + 1).W))
+
     // Trace output.
-    val traceCommitInfo = new TraceBundle(hasIaddr = false, CommitWidth, IretireWidthCommited)
+    val traceCommitInfo = new TraceBundle(hasIaddr = false, TraceCommitWidth, IretireWidthCommited)
   }
 
   class RobWfiIO extends Bundle {
