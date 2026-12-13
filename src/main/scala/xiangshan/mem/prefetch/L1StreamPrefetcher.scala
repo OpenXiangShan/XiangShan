@@ -289,7 +289,7 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
   val l1_depth_const = Constantin.createRecord(s"streamL1Depth${p(XSCoreParamsKey).HartId}", initValue = 64)
   val l2_depth_const = Constantin.createRecord(s"streamL2Depth${p(XSCoreParamsKey).HartId}", initValue = 640)
   val l3_depth_const = Constantin.createRecord(s"streamL3Depth${p(XSCoreParamsKey).HartId}", initValue = 960)
-  val ddr_depth = 996.U(DEPTH_BITS.W)
+  val ddr_depth_const = Constantin.createRecord(s"streamDdrPrefetchDepth${p(XSCoreParamsKey).HartId}", initValue = 996)
 
   val l1_depth = Wire(UInt(DEPTH_BITS.W))
   val l2_depth = Wire(UInt(DEPTH_BITS.W))
@@ -427,8 +427,8 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
     )
   val ddr_vaddr_raw = Mux(
     s2_decr_mode,
-    Cat(region_to_block_addr(s2_region_tag, s2_region_bits) - ddr_depth, 0.U(BLOCK_OFFSET.W)),
-    Cat(region_to_block_addr(s2_region_tag, s2_region_bits) + ddr_depth, 0.U(BLOCK_OFFSET.W))
+    Cat(region_to_block_addr(s2_region_tag, s2_region_bits) - ddr_depth_const, 0.U(BLOCK_OFFSET.W)),
+    Cat(region_to_block_addr(s2_region_tag, s2_region_bits) + ddr_depth_const, 0.U(BLOCK_OFFSET.W))
   )
   // Addition and subtraction may add a carry bit; keep the target at VAddrBits.
   val ddr_vaddr = ddr_vaddr_raw(VAddrBits - 1, 0)
