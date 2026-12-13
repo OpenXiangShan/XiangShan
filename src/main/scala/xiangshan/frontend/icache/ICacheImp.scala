@@ -146,7 +146,7 @@ class ICacheImp(outer: ICache) extends LazyModuleImp(outer) with HasICacheParame
   }
 
   prefetcher.io.flush        := io.fromFtq.redirectFlush
-  prefetcher.io.csrPfEnable  := io.csrPfEnable
+  prefetcher.io.csrPfEnable  := io.csrPfEnable && icacheParameters.EnablePrefetcher.B
   prefetcher.io.eccEnable    := eccEnable
   prefetcher.io.missResp     := missUnit.io.resp
   prefetcher.io.flushFromBpu := io.fromFtq.flushFromBpu
