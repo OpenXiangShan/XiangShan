@@ -240,7 +240,6 @@ object WbFuBusyTable {
     ctrlBlocks: Option[Vec[CtrlBlockEntry]],
     wbPortIds: Seq[Int],
     targetPortId: Option[Int],
-    wen: Option[Bool],
     writebackSlot: UInt,
     fuType: UInt,
   ): Bool = {
@@ -253,7 +252,7 @@ object WbFuBusyTable {
         } else {
           val tableHit = busyTables(wbPortIdx)(writebackSlot)
           val ctrlBlock = ctrlBlocks.map(_(wbPortIdx)).getOrElse(0.U.asTypeOf(new CtrlBlockEntry))
-          wen.getOrElse(false.B) && Mux(
+          Mux(
             isNonFixedLatFu,
             ctrlBlock.nonFixedLatFuBlock,
             ctrlBlock.normalFuBlock || tableHit
@@ -271,37 +270,38 @@ object WbFuBusyTable {
     writebackSlot: UInt,
   ): Bool = {
     val exuParam = param.exuParams(deqIdx)
+    // Check every busy table the Exu writes regardless of the entry's own wen:
+    // the Exu has a single output, so a slot taken by a uop writing another
+    // register file is still taken (see VecIssueQueue.connectWbFuBusyTableIn).
     def hit(
       busyTables: Vec[UInt],
       ctrlBlocks: Option[Vec[CtrlBlockEntry]],
       wbPortIds: Seq[Int],
       targetPortId: Option[Int],
-      wen: Option[Bool],
     ): Bool = wbBusyTableHit(
       busyTables,
       ctrlBlocks,
       wbPortIds,
       targetPortId,
-      wen,
       writebackSlot,
       entry.payload.fuType,
     )
 
     Seq(
       in.intWbFuBusyTableRead.map(tables =>
-        hit(tables, in.intCtrlBlockRead, param.intWbPortIds, exuParam.getGpWriteCfg.map(_.port), entry.payload.gpWen)
+        hit(tables, in.intCtrlBlockRead, param.intWbPortIds, exuParam.getGpWriteCfg.map(_.port))
       ),
       in.fpWbFuBusyTableRead.map(tables =>
-        hit(tables, in.fpCtrlBlockRead, param.fpWbPortIds, exuParam.getFpWriteCfg.map(_.port), entry.payload.fpWen)
+        hit(tables, in.fpCtrlBlockRead, param.fpWbPortIds, exuParam.getFpWriteCfg.map(_.port))
       ),
       in.vpWbFuBusyTableRead.map(tables =>
-        hit(tables, in.vpCtrlBlockRead, param.vpWbPortIds, exuParam.getVpWriteCfg.map(_.port), entry.payload.vpWen)
+        hit(tables, in.vpCtrlBlockRead, param.vpWbPortIds, exuParam.getVpWriteCfg.map(_.port))
       ),
       in.v0WbFuBusyTableRead.map(tables =>
-        hit(tables, in.v0CtrlBlockRead, param.v0WbPortIds, exuParam.getV0WriteCfg.map(_.port), entry.payload.v0Wen)
+        hit(tables, in.v0CtrlBlockRead, param.v0WbPortIds, exuParam.getV0WriteCfg.map(_.port))
       ),
       in.vlWbFuBusyTableRead.map(tables =>
-        hit(tables, in.vlCtrlBlockRead, param.vlWbPortIds, exuParam.getVlWriteCfg.map(_.port), entry.payload.vlWen)
+        hit(tables, in.vlCtrlBlockRead, param.vlWbPortIds, exuParam.getVlWriteCfg.map(_.port))
       ),
     ).flatten.reduceOption(_ || _).getOrElse(false.B)
   }

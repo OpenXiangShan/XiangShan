@@ -131,6 +131,23 @@ class VecRegionImp(
   private val v0NonFixedLatFuWbSources = nonFixedLatFuWbSources(_.getV0WriteCfg.map(_.port), _.writeV0Rf)
   private val vlNonFixedLatFuWbSources = nonFixedLatFuWbSources(_.getVlWriteCfg.map(_.port), _.writeVlRf)
 
+  // VecIssueQueue reserves a dequeued uop's write-back slot in every busy table
+  // its Exu writes (see VecIssueQueue.connectWbFuBusyTableIn). That is only
+  // correct while each register-file write-back port has at most one vector Exu.
+  Seq[(String, ExuParam => Option[Int])](
+    "Int" -> (_.getGpWriteCfg.map(_.port)),
+    "Fp" -> (_.getFpWriteCfg.map(_.port)),
+    "Vp" -> (_.getVpWriteCfg.map(_.port)),
+    "V0" -> (_.getV0WriteCfg.map(_.port)),
+    "Vl" -> (_.getVlWriteCfg.map(_.port)),
+  ).foreach { case (wbType, wbPortSel) =>
+    val ports = param.issueParams.flatMap(_.exuParams).flatMap(wbPortSel)
+    require(
+      ports.distinct.size == ports.size,
+      s"vector Exus share $wbType write-back ports ${ports.diff(ports.distinct).distinct}",
+    )
+  }
+
   private val intWbFuBusyTable = buildWbFuBusyTable(
     intRegfileWbPortIds,
     nonFixedLatFuPortIndices(_.intNonFixedLatFuWbPortIds, intWbPortIdxMap),
