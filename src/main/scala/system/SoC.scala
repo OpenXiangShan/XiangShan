@@ -35,7 +35,7 @@ import freechips.rocketchip.diplomacy.{AddressSet, IdRange, InModuleBody, LazyMo
 import freechips.rocketchip.interrupts.{IntSourceNode, IntSourcePortSimple}
 import freechips.rocketchip.regmapper.{RegField, RegFieldDesc, RegFieldGroup}
 import freechips.rocketchip.tilelink._
-import freechips.rocketchip.util.{AsyncQueueParams, AsyncQueueSource, AsyncBundle}
+import freechips.rocketchip.util.{AsyncQueueParams, AsyncQueueSink, AsyncQueueSource, AsyncBundle}
 import top.BusPerfMonitor
 import xiangshan.backend.fu.{MemoryRange, PMAConfigEntry, PMAConst}
 import xiangshan.{DebugOptionsKey, PMParameKey, XSTileKey}
@@ -647,10 +647,16 @@ class MemMisc()(implicit p: Parameters) extends BaseSoC
     val pll0_lock = IO(Input(Bool()))
     val pll0_ctrl = IO(Output(Vec(6, UInt(32.W))))
     val cacheable_check = IO(new TLPMAIO)
-    val clintTime = IO(EnableClintAsyncBridge match {
-      case Some(param) => new AsyncBundle(UInt(64.W), param)
-      case None => (ValidIO(UInt(64.W)))
-    })
+    val clintTime = IO(
+      if (p(top.XSTopLLCAsyncKey)) {
+        ValidIO(UInt(64.W))
+      } else {
+        EnableClintAsyncBridge match {
+          case Some(param) => new AsyncBundle(UInt(64.W), param)
+          case None => ValidIO(UInt(64.W))
+        }
+      }
+    )
     val scntIO = IO(new Bundle {
       val update_en = Input(Bool())
       val update_value = Input(UInt(timeWidth.W))
@@ -686,18 +692,38 @@ class MemMisc()(implicit p: Parameters) extends BaseSoC
     val pll_lock = RegNext(next = pll0_lock, init = false.B)
 
     // timer instance
-    EnableClintAsyncBridge match {
-      case Some(param) =>
-        withClockAndReset(rtc_clock, rtc_reset) {
-          val time_source = Module(new AsyncQueueSource(UInt(64.W), param))
-          time_source.io.enq.valid := syscnt.module.io.time.valid
-          time_source.io.enq.bits := syscnt.module.io.time.bits
-          clintTime <> time_source.io.async
-        }
-      case None =>
-        clintTime <> syscnt.module.io.time
+    if (p(top.XSTopLLCAsyncKey)) {
+      val param = EnableClintAsyncBridge.getOrElse(AsyncQueueParams(depth = 8, sync = 3, safe = true))
+      val timer_time_source = withClockAndReset(rtc_clock, rtc_reset) {
+        val source = Module(new AsyncQueueSource(UInt(64.W), param))
+        source.io.enq.valid := syscnt.module.io.time.valid
+        source.io.enq.bits := syscnt.module.io.time.bits
+        source
+      }
+      val timer_time_sink = Module(new AsyncQueueSink(UInt(64.W), param))
+      timer_time_sink.io.async <> timer_time_source.io.async
+      timer_time_sink.io.deq.ready := true.B
+      timer.module.io.time.valid := timer_time_sink.io.deq.valid
+      timer.module.io.time.bits := timer_time_sink.io.deq.bits
+      // Export the LLC-domain time stream to XSTop so the LLC->core AsyncQueue
+      // stays colocated with the tiles rather than spanning FPGA boundaries.
+      val llcClintTime = clintTime.asInstanceOf[ValidIO[UInt]]
+      llcClintTime.valid := timer_time_sink.io.deq.valid
+      llcClintTime.bits := timer_time_sink.io.deq.bits
+    } else {
+      EnableClintAsyncBridge match {
+        case Some(param) =>
+          withClockAndReset(rtc_clock, rtc_reset) {
+            val time_source = Module(new AsyncQueueSource(UInt(64.W), param))
+            time_source.io.enq.valid := syscnt.module.io.time.valid
+            time_source.io.enq.bits := syscnt.module.io.time.bits
+            clintTime <> time_source.io.async
+          }
+        case None =>
+          clintTime <> syscnt.module.io.time
+      }
+      timer.module.io.time <> syscnt.module.io.time
     }
-    timer.module.io.time <> syscnt.module.io.time
     timer.module.io.hartId := 0.U
 
     // instance syscnt
