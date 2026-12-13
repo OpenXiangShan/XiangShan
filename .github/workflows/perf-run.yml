@@ -23,6 +23,11 @@ on:
         required: false
         type: string
         default: gsim
+      gsim_threads:
+        description: Must equal the validated GSIM build width
+        required: false
+        type: number
+        default: 8
       benchmark_type:
         description: Benchmark type
         required: false
@@ -81,7 +86,7 @@ on:
         type: string
         default: ""
       looppoint_workers:
-        description: "Concurrent EMUs: -1 runs all tasks; positive values are CPU/memory bounded"
+        description: "Concurrent EMUs: -1 queues all tasks; active jobs are CPU/memory bounded"
         required: false
         type: number
         default: -1
@@ -225,6 +230,17 @@ jobs:
             exit 1
           fi
 
+      - name: Validate GSIM thread and placement contract
+        if: inputs.emulator == 'gsim'
+        env:
+          GSIM_THREADS: ${{ inputs.gsim_threads }}
+        run: |
+          set -euo pipefail
+          python3 "$SPEC_DIR/gsim-ci-tools/gsim_ci_runtime.py" validate \
+            --spec-dir "$SPEC_DIR" --threads "$GSIM_THREADS"
+          test -x "$SPEC_DIR/emu-gsim-ci-launch"
+          echo "GSIM_THREADS=$GSIM_THREADS" >> "$GITHUB_ENV"
+
       - name: Validate dual-core GSIM artifacts
         if: inputs.emulator == 'gsim' && inputs.num_cores == 2
         run: |
@@ -278,7 +294,13 @@ jobs:
 
       - name: Run SPEC CPU checkpoints
         run: |
-          cd $SCRIPTS_HOME/perf_trigger
+          set -euo pipefail
+          cd "$SCRIPTS_HOME/perf_trigger"
+          EMU_PATH="$SPEC_DIR/emu-${{ inputs.emulator }}"
+          HOST_THREADS=8
+          if [ "${{ inputs.emulator }}" = gsim ]; then
+            HOST_THREADS="$GSIM_THREADS"
+          fi
           EXTRA_OPTS=()
           if [[ -n "${{ inputs.warmup }}" ]]; then
             EXTRA_OPTS+=(--warmup "${{ inputs.warmup }}")
@@ -297,8 +319,8 @@ jobs:
             --json-path "$CKPT_JSON_PATH" \
             --result-path "$SPEC_DIR" \
             --benchmarks "${{ inputs.benchmarks }}" \
-            --emu-path "$SPEC_DIR/emu-${{ inputs.emulator }}" \
-            --threads $([ "${{ inputs.emulator }}" = "gsim" ] && echo 1 || echo 8) \
+            --emu-path "$EMU_PATH" \
+            --threads "$HOST_THREADS" \
             --server-list "$SERVER_LIST" \
             ${{ !inputs.disable_diff && '--nemu-so-path $SPEC_DIR/riscv64-nemu-interpreter-so' || '' }} \
             --log-level ${{ runner.debug && 'DEBUG' || 'INFO' }} \
@@ -355,6 +377,7 @@ jobs:
       LP_BENCHMARK_TYPE: ${{ inputs.benchmark_type }}
       LP_SPEC_DIR: ${{ inputs.spec_dir }}
       LP_WORKERS: ${{ inputs.looppoint_workers }}
+      LP_GSIM_THREADS: ${{ inputs.gsim_threads }}
       LP_WORKLOADS: ${{ inputs.benchmarks }}
       LP_MAX_CYCLES: ${{ inputs.max_cycles }}
       LP_CST_FILE: ${{ inputs.cst_file }}
@@ -401,7 +424,7 @@ jobs:
           python3 "$GITHUB_WORKSPACE/.github/scripts/run_looppoint_ci.py" \
             --benchmark-type "$LP_BENCHMARK_TYPE" \
             --spec-dir "$LP_SPEC_DIR" --output "$LP_RESULT_DIR" \
-            --workers "$LP_WORKERS" --max-cycles "$MAX_CYCLES" \
+            --workers "$LP_WORKERS" --gsim-threads "$LP_GSIM_THREADS" --max-cycles "$MAX_CYCLES" \
             --workloads "$LP_WORKLOADS" "${EXTRA_ARGS[@]}"
 
       - name: Upload ROI receipts and summary
@@ -415,6 +438,7 @@ jobs:
             ${{ env.LP_RESULT_DIR }}/plan.json
             ${{ env.LP_RESULT_DIR }}/concurrency.json
             ${{ env.LP_RESULT_DIR }}/runtime-config.json
+            ${{ env.LP_RESULT_DIR }}/cases/**/host-placement.json
             ${{ env.LP_RESULT_DIR }}/layouts/**/*.tsv
             ${{ env.LP_RESULT_DIR }}/layouts/**/layout-binding.json
             ${{ inputs.spec_dir }}/nodiff-build-evidence/*

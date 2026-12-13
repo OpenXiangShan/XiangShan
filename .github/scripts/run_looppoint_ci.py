@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from gsim_ci_runtime import positive, validate as validate_gsim_threads, host_core_limit, available_memory
 
 DEFAULT_PROFILE = Path('/nfs/home/zhengzhongqiang/WorkL3Prefetch/looppoint-experiments/20261210-multi-merged-ci-v1/profile.json')
 DEFAULT_PROFILE_SHA256 = 'bf3a4a7998cb8e367b2d78899321816e4892e474f71219f68fe43ecf2b1b130e'
@@ -435,14 +436,14 @@ def backend(spec, profile, output, no_diff=False):
             'preflight': roi.artifact(admission)}
 
 
-def worker_capacity(workers, tasks, available_memory):
+def worker_capacity(workers, tasks, available_memory, host_threads=1):
     if workers != -1 and workers <= 0:
         raise ValueError('workers must be -1 (all tasks) or a positive integer')
     if not tasks:
         return 0
-    if workers == -1:
-        return tasks
-    capacity = min(workers, tasks, os.cpu_count() or 1,
+    host_threads = positive(host_threads)
+    requested = tasks if workers == -1 else workers
+    capacity = min(requested, tasks, host_core_limit() // host_threads,
                    max(0, (available_memory - 16 * 2**30) // (2 * 2**30)))
     if capacity < 1:
         raise ValueError('insufficient memory for even one EMU with the reserve')
@@ -450,7 +451,9 @@ def worker_capacity(workers, tasks, available_memory):
 
 
 def run(profile, spec, output, workers, max_cycles, workloads=None, cst_file=None, dump_db=False,
-        no_diff=False):
+        no_diff=False, gsim_threads=8):
+    gsim_threads = positive(gsim_threads)
+    validate_gsim_threads(spec, gsim_threads)
     if workers != -1 and workers <= 0:
         raise ValueError('workers must be -1 (all tasks) or a positive integer')
     if not 0 < max_cycles < 2**64:
@@ -465,26 +468,30 @@ def run(profile, spec, output, workers, max_cycles, workloads=None, cst_file=Non
           'blocked': len(plan['blocked_cases']), 'output': str(output)}, allow_nan=False), flush=True)
     target = backend(spec, profile, output, no_diff=True) if no_diff else backend(spec, profile, output)
     full = profile.get('mode') == 'full_roi'
-    memory = int(next(line.split()[1] for line in Path('/proc/meminfo').read_text().splitlines()
-                      if line.startswith('MemAvailable:'))) * 1024
-    capacity = worker_capacity(workers, len(plan['cases']), memory)
+    memory = available_memory()
+    capacity = worker_capacity(workers, len(plan['cases']), memory, gsim_threads)
     os.environ['LP_EMU_SLOT_DIR'] = str(output / 'execution-slots')
     os.environ['LP_EMU_SLOTS'] = str(capacity)
     write(output / 'concurrency.json', {'requested': workers, 'effective': capacity,
                                         'mode': 'all_selected_tasks' if workers == -1 else 'resource_bounded',
-                                        'ready_tasks': len(plan['cases']), 'available_memory': memory})
+                                        'ready_tasks': len(plan['cases']), 'available_memory': memory,
+                                        'host_threads_per_emu': gsim_threads})
     checking_args = ['--no-diff'] if no_diff else ['--diff', '{nemu}']
     launch = {'backend': target,
-              'argv': ['{emu}', '-i', '{image}', *checking_args, '--ram-size=512MB',
+              'argv': [sys.executable, str(Path(__file__).with_name('gsim_ci_runtime.py').resolve()),
+                       'run', '--threads', str(gsim_threads), '--spec-dir', str(Path(spec).resolve()),
+                       '--receipt', '{case_dir}/host-placement.json', '--',
+                       '{emu}', '-i', '{image}', *checking_args, '--ram-size=512MB',
                        '--dramsim3-ini=' + str(DRAM_CONFIG),
                        '--dramsim3-outdir={case_dir}/dramsim3'],
               'checkpoint_args': ['-r', '{restorer}', '--overwrite-auto=1'],
-              'environment': {'LP_QEMU_CONTROL': 'keep-timers'}}
+              'environment': {'LP_QEMU_CONTROL': 'keep-timers', 'GSIM_THREADS': str(gsim_threads)}}
     if max_cycles != 2**64-1:
         launch['argv'] += ['-C', str(max_cycles)]
     runtime = {'build': target['target_config'],
                'max_cycles_safety_limit': None if max_cycles == 2**64-1 else max_cycles,
-               'normal_stop': 'representative E marker', 'dump_db': dump_db}
+               'normal_stop': 'representative E marker', 'dump_db': dump_db,
+               'host_threads': gsim_threads, 'placement': 'contiguous-physical-cores-one-NUMA'}
     if no_diff:
         runtime.update(checking_mode='no-diff', differential_checking=False)
     plan['artifacts'].append(target['target_config'])
@@ -496,6 +503,7 @@ def run(profile, spec, output, workers, max_cycles, workloads=None, cst_file=Non
     if dump_db:
         launch['argv'].append('--dump-db')
     plan['artifacts'].append(roi.artifact(DRAM_CONFIG))
+    plan['artifacts'].append(roi.artifact(Path(__file__).with_name('gsim_ci_runtime.py').resolve()))
     write(output / 'runtime-config.json', runtime)
     target['target_config'] = roi.artifact(output / 'runtime-config.json')
     for case in plan['cases']:
@@ -581,7 +589,8 @@ def main():
     parser.add_argument('--spec-dir', type=Path)
     parser.add_argument('--output', type=Path)
     parser.add_argument('--workers', type=int, default=-1,
-                        help='-1: all selected tasks, no CPU/memory cap; positive: resource-bounded concurrency')
+                        help='-1: queue all selected tasks; live EMUs are CPU/memory bounded')
+    parser.add_argument('--gsim-threads', type=int, default=8)
     parser.add_argument('--max-cycles', type=int)
     parser.add_argument('--workloads', default='')
     parser.add_argument('--cst-file', type=Path)
@@ -645,7 +654,8 @@ def main():
         max_cycles = args.max_cycles if args.max_cycles is not None else (
             2**64-1 if profile.get('mode') == 'full_roi' else 2000000000)
         result = run(profile, args.spec_dir, args.output, args.workers, max_cycles, workloads,
-                     cst_file=args.cst_file, dump_db=args.dump_db, no_diff=args.no_diff)
+                     cst_file=args.cst_file, dump_db=args.dump_db, no_diff=args.no_diff,
+                     gsim_threads=args.gsim_threads)
         summary_file = os.environ.get('GITHUB_STEP_SUMMARY')
         if summary_file:
             with Path(summary_file).open('a') as stream:

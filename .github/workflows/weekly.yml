@@ -27,6 +27,7 @@ jobs:
     uses: ./.github/workflows/perf-run.yml
     with:
       spec_dir: ${{ needs.build.outputs.SPEC_DIR }}
+      gsim_threads: ${{ fromJSON(needs.build.outputs.GSIM_THREADS) }}
       num_cores: ${{ fromJSON(needs.build.outputs.NUM_CORES) }}
       llc: ${{ needs.build.outputs.LLC }}
       benchmark_type: spec06-rva23-novec-gcc16-1.0c
@@ -38,6 +39,7 @@ jobs:
     uses: ./.github/workflows/perf-run.yml
     with:
       spec_dir: ${{ needs.build.outputs.SPEC_DIR }}
+      gsim_threads: ${{ fromJSON(needs.build.outputs.GSIM_THREADS) }}
       num_cores: ${{ fromJSON(needs.build.outputs.NUM_CORES) }}
       llc: ${{ needs.build.outputs.LLC }}
       benchmark_type: spec06-rv64gcb-xscc-1.0c
@@ -50,6 +52,7 @@ jobs:
     uses: ./.github/workflows/perf-run.yml
     with:
       spec_dir: ${{ needs.build.outputs.SPEC_DIR }}
+      gsim_threads: ${{ fromJSON(needs.build.outputs.GSIM_THREADS) }}
       num_cores: ${{ fromJSON(needs.build.outputs.NUM_CORES) }}
       llc: ${{ needs.build.outputs.LLC }}
       benchmark_type: spec17-rva23-novec-gcc16-1.0c

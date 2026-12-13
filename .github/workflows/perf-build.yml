@@ -12,6 +12,16 @@ on:
         required: false
         type: string
         default: gsim
+      gsim_threads:
+        description: GSIM host/model thread count, independent of simulated harts
+        required: false
+        type: number
+        default: 8
+      gsim_bin:
+        description: Optional GSIM tool override; MT requires --mt-mode support
+        required: false
+        type: string
+        default: ""
       xs_config:
         description: Config for XiangShan core
         required: false
@@ -70,6 +80,9 @@ on:
       NUM_CORES:
         description: Core count selected for this build
         value: ${{ jobs.build.outputs.NUM_CORES }}
+      GSIM_THREADS:
+        description: Validated GSIM model width for downstream admission
+        value: ${{ jobs.build.outputs.GSIM_THREADS }}
       CST_FILE:
         description: Shared Constantin file path, if supplied
         value: ${{ jobs.build.outputs.CST_FILE }}
@@ -89,6 +102,7 @@ jobs:
       CST_FILE: ${{ steps.build.outputs.CST_FILE }}
       NUM_CORES: ${{ steps.set_env.outputs.NUM_CORES }}
       LLC: ${{ steps.set_env.outputs.LLC }}
+      GSIM_THREADS: ${{ steps.set_env.outputs.GSIM_THREADS }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -128,7 +142,16 @@ jobs:
           echo "NUM_CORES=$NUM_CORES" >> "$GITHUB_OUTPUT"
           echo "LLC=$LLC" >> "$GITHUB_ENV"
           echo "LLC=$LLC" >> "$GITHUB_OUTPUT"
+          GSIM_THREADS="${{ inputs.gsim_threads }}"
+          if ! [[ "$GSIM_THREADS" =~ ^[1-9][0-9]*$ ]] || (( GSIM_THREADS > 128 )); then
+            echo "gsim_threads must be an integer in [1,128]" >&2; exit 1
+          fi
+          echo "GSIM_THREADS=$GSIM_THREADS" >> "$GITHUB_ENV"
+          echo "GSIM_THREADS=$GSIM_THREADS" >> "$GITHUB_OUTPUT"
           SPEC_TAG="-${{ inputs.xs_config }}-${NUM_CORES}c-${LLC}"
+          if [ "${{ inputs.emulator }}" = gsim ]; then
+            SPEC_TAG="${SPEC_TAG}-gsim-t${GSIM_THREADS}"
+          fi
           if [ "${{ inputs.emulator }}" = "gsim" ] && [ "$NUM_CORES" = 2 ]; then
             SPEC_TAG="${SPEC_TAG}-gsim-bolt"
           fi
@@ -239,7 +262,7 @@ jobs:
           python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --clean
 
       - name: Prepare per-hart PGO compatibility
-        if: inputs.emulator == 'gsim' && inputs.num_cores == 2
+        if: inputs.emulator == 'gsim'
         env:
           WORKFLOW_SHA: ${{ github.workflow_sha }}
         run: |
@@ -258,17 +281,50 @@ jobs:
             --output-dir "$COMPAT_OUTPUT" \
             --workflow-sha "$WORKFLOW_SHA"
 
+      - name: Prepare GSIM model/runtime thread integration
+        if: inputs.emulator == 'gsim'
+        env:
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        run: |
+          set -euo pipefail
+          GSIM_CI_TOOLS="$SPEC_DIR/gsim-ci-tools"
+          mkdir -p "$GSIM_CI_TOOLS"
+          if ! git cat-file -e "${WORKFLOW_SHA}^{commit}" 2>/dev/null; then
+            git fetch --no-tags origin "$WORKFLOW_SHA"
+          fi
+          for FILE in gsim_ci_runtime.py prepare_gsim_mt.py generate_gsim_ci_build.py gsim_bolt_training.py; do
+            git show "${WORKFLOW_SHA}:.github/scripts/$FILE" > "$GSIM_CI_TOOLS/$FILE"
+          done
+          echo "GSIM_CI_TOOLS=$GSIM_CI_TOOLS" >> "$GITHUB_ENV"
+          python3 "$GSIM_CI_TOOLS/prepare_gsim_mt.py" prepare --source "$GITHUB_WORKSPACE" \
+            --spec-dir "$SPEC_DIR" --threads "$GSIM_THREADS"
+          if [ "$GSIM_THREADS" -gt 1 ]; then
+            echo "GSIM_MT_MODE=on" >> "$GITHUB_ENV"
+          else
+            echo "GSIM_MT_MODE=off" >> "$GITHUB_ENV"
+          fi
+
       - name: Build EMU & stage files
         id: build
         env:
           WITH_ROLLINGDB: ${{ inputs.enable_rolling && '1' || '0' }}
           WORKFLOW_SHA: ${{ github.workflow_sha }}
+          GSIM_REQUESTED_BIN: ${{ inputs.gsim_bin }}
         run: |
           set -euo pipefail
-          if [ "${{ inputs.emulator }}" = "gsim" ] && [ "$NUM_CORES" = 2 ]; then
+          if [ "${{ inputs.emulator }}" = "gsim" ]; then
             GSIM_BUILD_EMU_SCRIPT="${GSIM_BUILD_EMU_SCRIPT:-/nfs/home/zhengzhongqiang/.codex/skills/xiangshan/xiangshan-run/xiangshan-build-emu/scripts/generate_build_emu_shell.py}"
             test -r "$GSIM_BUILD_EMU_SCRIPT"
-            GSIM_BIN="${GSIM_BIN:-/nfs/home/zhengzhongqiang/WorkL3Prefetch/xs-env_v3_zj/spec-results/gsim-reset-perf-full-dual-20261123/tool/bin/gsim}"
+            GSIM_BIN="$GSIM_REQUESTED_BIN"
+            if [ -z "$GSIM_BIN" ]; then
+              if [ "$GSIM_THREADS" -gt 1 ]; then
+                GSIM_BIN="${GSIM_MT_BIN:-/nfs/home/zhengzhongqiang/WorkMemblockTiming/tools/gsim-cptopdown-dirty-chunk/build/gsim/gsim}"
+              else
+                GSIM_BIN="${GSIM_SERIAL_BIN:-/nfs/home/zhengzhongqiang/WorkL3Prefetch/xs-env_v3_zj/spec-results/gsim-reset-perf-full-dual-20261123/tool/bin/gsim}"
+              fi
+            fi
+            export GSIM_BIN GSIM_THREADS GSIM_MT_MODE
+            export GSIM_CI_GENERATOR="$GSIM_BUILD_EMU_SCRIPT" SPEC_DIR
             if [ ! -x "$GSIM_BIN" ]; then
               echo "Required optimized GSIM is not executable: $GSIM_BIN" >&2
               exit 1
@@ -295,7 +351,7 @@ jobs:
               --llc "$LLC"
               --make-var "NUM_CORES=$NUM_CORES"
               --make-var PGO_MAX_CYCLE=400000
-              --threads 1
+              --threads "$GSIM_THREADS"
               --make-threads 200
               --dramsim3 /nfs/home/share/ci-workloads/DRAMsim3
               --with-dramsim3
@@ -303,11 +359,13 @@ jobs:
               --pgo "$GITHUB_WORKSPACE/ready-to-run/coremark-2-iteration.bin"
               --pgo-method bolt
               --pgo-training-jobs "$NUM_CORES"
-              --gsim-reset-chunk 4096
               --gsim-printf-chunk 64
               --no-trace-fst
-              --run
             )
+            if [ "$GSIM_THREADS" = 1 ]; then BUILD_ARGS+=(--gsim-reset-chunk 4096); fi
+            BOLT=$(readlink -f "$(command -v llvm-bolt-19 || command -v llvm-bolt)")
+            LLVM_BIN=$(dirname "$BOLT")
+            BUILD_ARGS+=(--bolt-bin "$BOLT" --perf2bolt "$LLVM_BIN/perf2bolt" --merge-fdata "$LLVM_BIN/merge-fdata")
             LP_NO_DIFF=false
             if [[ "${{ inputs.benchmark_type }}" == splash2-looppoint-* || "${{ inputs.benchmark_type }}" == splash2-full-roi ]] && [ "${{ inputs.disable_diff }}" = true ]; then
               LP_NO_DIFF=true
@@ -326,10 +384,10 @@ jobs:
             if [ "$LP_NO_DIFF" = true ]; then
               LP_BUILD_ADAPTER=$(mktemp "$RUNNER_TEMP/looppoint-nodiff.XXXXXX.py")
               git show "${WORKFLOW_SHA}:.github/scripts/looppoint_nodiff.py" > "$LP_BUILD_ADAPTER"
-              python3 "$LP_BUILD_ADAPTER" --generate-build --build-generator "$GSIM_BUILD_EMU_SCRIPT" -- "${BUILD_ARGS[@]}"
+              python3 "$LP_BUILD_ADAPTER" --generate-build --build-generator "$GSIM_CI_TOOLS/generate_gsim_ci_build.py" -- "${BUILD_ARGS[@]}"
               python3 "$LP_BUILD_ADAPTER" --stamp-build --spec-dir "$SPEC_DIR" --source "$GITHUB_WORKSPACE"
             else
-              python3 "$GSIM_BUILD_EMU_SCRIPT" "${BUILD_ARGS[@]}"
+              python3 "$GSIM_CI_TOOLS/generate_gsim_ci_build.py" "${BUILD_ARGS[@]}"
             fi
           else
             if [ ! -e "$SPEC_DIR/emu-${{ inputs.emulator }}" ]; then
@@ -355,6 +413,11 @@ jobs:
               fi
               cp "$GITHUB_WORKSPACE/ready-to-run/$NEMU_SO" "$SPEC_DIR/riscv64-nemu-interpreter-so"
             fi
+          fi
+
+          if [ "${{ inputs.emulator }}" = gsim ]; then
+            python3 "$GSIM_CI_TOOLS/prepare_gsim_mt.py" stamp --source "$GITHUB_WORKSPACE" \
+              --spec-dir "$SPEC_DIR" --threads "$GSIM_THREADS"
           fi
 
           if [[ -n "${{ inputs.cst_file }}" ]]; then

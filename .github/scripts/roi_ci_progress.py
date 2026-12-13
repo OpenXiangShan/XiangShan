@@ -1,6 +1,7 @@
 """Observe ROIperf launch evidence without changing its frozen execution tools."""
 from datetime import datetime, timezone
 import json
+import math
 from pathlib import Path
 import socket
 import sys
@@ -38,9 +39,45 @@ class ProgressReporter:
                     self.journal = None
                     print('MONITOR_WARNING journal_write_error=' + repr(str(error)),
                           file=self.stream, flush=True)
-            text = ' '.join(key + '=' + json.dumps(value, ensure_ascii=True)
-                            for key, value in fields.items())
-            print(event + ' ' + text, file=self.stream, flush=True)
+            text = self.console_line(event, fields)
+            if text is not None:
+                print(text, file=self.stream, flush=True)
+
+    @staticmethod
+    def duration(seconds):
+        if not isinstance(seconds, (int, float)) or not math.isfinite(seconds) or seconds < 0:
+            return '未知'
+        minutes, seconds = divmod(int(seconds), 60)
+        hours, minutes = divmod(minutes, 60)
+        return f'{hours:02d}:{minutes:02d}:{seconds:02d}'
+
+    def console_line(self, event, fields):
+        # Keep forensic detail in progress.jsonl, not in each user-facing update.
+        labels = {'BATCH_START': '开始', 'EMU_STARTED': '派发', 'EMU_FINISHED': '完成·待校验',
+                  'PROGRESS': '进度', 'BATCH_ERROR': '异常', 'MONITOR_WARNING': '监控警告',
+                  'BATCH_FINISHED': '结束 ' + str(fields.get('status', 'UNKNOWN'))}
+        if event not in labels:
+            return None
+        failed = fields.get('failed', sum(row.get('returncode') != 0 for row in self.finished.values()))
+        text = (f'[{labels[event]}] 节点={self.node} 总数={len(self.plan["requested_case_ids"])} '
+                f'已派发={len(self.started)} 完成={len(self.finished)} 失败={failed}')
+        if event in ('EMU_STARTED', 'EMU_FINISHED'):
+            text += ' 用例=' + str(fields['case'])
+        if event == 'EMU_FINISHED':
+            text += ' 耗时=' + self.duration(fields.get('host_wall_seconds'))
+        if event == 'BATCH_FINISHED':
+            blocked = fields.get('blocked', 0)
+            missing = fields.get('missing', 0)
+            if blocked:
+                text += f' 阻塞={blocked}'
+            if missing:
+                text += f' 未完成={missing}'
+            text += ' 耗时=' + self.duration(fields.get('elapsed_seconds'))
+        elif event in ('BATCH_START', 'PROGRESS') and self.plan['blocked_cases']:
+            text += f' 阻塞={len(self.plan["blocked_cases"])}'
+        if event in ('BATCH_ERROR', 'MONITOR_WARNING'):
+            text += '（详情见 progress.jsonl）'
+        return text
 
     def start(self):
         try:
@@ -71,6 +108,7 @@ class ProgressReporter:
         receipt = record.get('receipt', {}).get('path')
         self.emit('EMU_FINISHED', case=case_id, node=self.node, pid=self.started.get(case_id),
                   returncode=record.get('returncode'), launch_error=record.get('launch_error'),
+                  host_wall_seconds=record.get('host_wall_seconds'),
                   receipt_present=bool(receipt and Path(receipt).is_file()), receipt=receipt,
                   validation='pending batch receipt validation')
 
@@ -169,8 +207,12 @@ class ProgressReporter:
             for row in measurements:
                 self.emit('ROI_VALIDATED', **{key: row.get(key) for key in
                           ['case_id', 'valid', 'cycles', 'aggregate_ipc', 'error', 'receipt']})
+            failed_ids = ({row['case_id'] for row in summary.get('invalid', [])}
+                          | set(summary.get('duplicates', [])))
             self.emit('BATCH_FINISHED', status=summary['status'], requested=summary['requested'],
-                      valid=summary['completed'], blocked=summary['blocked'],
+                      valid=summary['completed'], blocked=summary['blocked'], failed=len(failed_ids),
+                      missing=len(summary.get('missing', [])),
+                      elapsed_seconds=round(time.monotonic() - self.origin, 1),
                       summary=str(self.output / 'summary.json'))
         finally:
             if self.journal is not None:

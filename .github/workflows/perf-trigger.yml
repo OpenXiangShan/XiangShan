@@ -23,6 +23,16 @@ on:
           - gsim
           - verilator
         default: gsim
+      gsim_threads:
+        description: GSIM host threads (1 disables MT; default 8). Each EMU reserves a consecutive physical-core block.
+        required: false
+        type: number
+        default: 8
+      gsim_bin:
+        description: Optional MT-capable GSIM executable path (shared filesystem)
+        required: false
+        type: string
+        default: ""
       xs_config:
         description: Config for XiangShan core
         required: false
@@ -119,7 +129,7 @@ on:
         type: string
 
       looppoint_workers:
-        description: "Concurrent EMUs: -1 runs all tasks; positive values are CPU/memory bounded"
+        description: "Concurrent EMUs: -1 queues all tasks; active jobs are CPU/memory bounded"
         required: false
         type: number
         default: -1
@@ -131,6 +141,8 @@ jobs:
         test_branch: ${{ github.event.inputs.test_branch }}
         emulator: ${{ github.event.inputs.emulator }}
         xs_config: ${{ github.event.inputs.xs_config }}
+        gsim_threads: ${{ fromJSON(github.event.inputs.gsim_threads || '8') }}
+        gsim_bin: ${{ github.event.inputs.gsim_bin }}
         num_cores: ${{ (startsWith(github.event.inputs.benchmark_type, 'splash2-looppoint-') || github.event.inputs.benchmark_type == 'splash2-full-roi') && 2 || fromJSON(github.event.inputs.num_cores) }}
         llc: ${{ github.event.inputs.llc }}
         benchmark_type: ${{ github.event.inputs.benchmark_type }}
@@ -144,6 +156,7 @@ jobs:
     uses: ./.github/workflows/perf-run.yml
     with:
         spec_dir: ${{ needs.build.outputs.SPEC_DIR }}
+        gsim_threads: ${{ fromJSON(needs.build.outputs.GSIM_THREADS) }}
         num_cores: ${{ fromJSON(needs.build.outputs.NUM_CORES) }}
         llc: ${{ needs.build.outputs.LLC }}
         emulator: ${{ github.event.inputs.emulator }}
