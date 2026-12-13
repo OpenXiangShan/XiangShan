@@ -34,7 +34,6 @@ import xs.utils.perf.{LogUtilsOptions => ZJLogUtilsOptions, LogUtilsOptionsKey =
 import xs.utils.perf.{PerfCounterOptions => ZJPerfCounterOptions, PerfCounterOptionsKey => ZJPerfCounterOptionsKey, XSPerfLevel => ZJXSPerfLevel}
 import zhujiang.{HasCHIToZhuJiangBridge, HasZhuJiangAXI4Bridge, Zhujiang, ZJParametersKey}
 import zhujiang.perf.{XiangShanUtilityPerfBackend, ZJPerfBackendKey}
-import dongjiang.directory.LlcDrripEnableKey
 import cc.xiangshan.openncb._
 import system._
 import device._
@@ -350,7 +349,6 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
     val zhujiangParams = p.alterPartial {
       case ZJParametersKey => ZhuJiangNoCTopology(NumCores, soc.ZhuJiangParams, L3OuterBusWidth)
       case ZJPerfBackendKey => XiangShanUtilityPerfBackend
-      case LlcDrripEnableKey => () => Constantin.createRecord("zj_llc_drrip_enable", initValue = false)
       case HardwareAssertionKey => HwaParams(enable = false)
       case ZJLogUtilsOptionsKey => ZJLogUtilsOptions(
         enableDebug = false,
