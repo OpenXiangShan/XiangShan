@@ -578,7 +578,7 @@ class DefaultConfig(n: Int = 1) extends Config(
       L2CacheParamsOpt = tile.L2CacheParamsOpt.map(_.copy(
         replacement = "lru",
         enablePrefetchFeedback = false,
-        enableFdpInsertion = true,
+        enableFdpInsertion = false,
         enableFdpTaggedFilter = true,
         useFdpTaggedFeedback = false
       ))
