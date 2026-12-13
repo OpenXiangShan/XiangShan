@@ -52,6 +52,7 @@ object ArgParser {
       |--disable-alwaysdb
       |--disable-clockgate
       |--external-llc
+      |--async-llc
       |--enable-dfx
       |--dump-csr
       |--imsic-bus-type <NONE|TL|AXI>
@@ -167,6 +168,10 @@ object ArgParser {
         case "--disable-clockgate" :: tail =>
           nextOption(config.alter((site, here, up) => {
             case XSTileKey => up(XSTileKey).map(_.copy(EnableClockGate = false))
+          }), tail)
+        case "--async-llc" :: tail =>
+          nextOption(config.alter((_, _, _) => {
+            case XSTopLLCAsyncKey => true
           }), tail)
         case "--external-llc" :: tail =>
           nextOption(config.alter((site, here, up) => {
