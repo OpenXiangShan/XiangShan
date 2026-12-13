@@ -34,8 +34,8 @@ $(STANDALONE_DEVICES_PATH): $(SCALA_FILE)
 		--device-addr-width $(DEVICE_ADDR_WIDTH) --device-data-width $(DEVICE_DATA_WIDTH)
 	@git log -n 1 >> .__head__
 	@git diff >> .__diff__
-	@sed -i 's/^/\/\// ' .__head__
-	@sed -i 's/^/\/\//' .__diff__
+	@sed -i 's/^/\/\/ | /' .__head__
+	@sed -i 's/^/\/\/ | /' .__diff__
 	@cat .__head__ .__diff__ $@ > .__out__
 	@mv .__out__ $@
 	@rm .__head__ .__diff__
