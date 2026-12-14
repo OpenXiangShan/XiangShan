@@ -225,12 +225,14 @@ trait MachineLevel { self: NewCSR =>
   val mhpmevents: Seq[CSRModule[_]] = (3 to 0x1F).map(num =>
     Module(new CSRModule(s"Mhpmevent", new MhpmeventBundle) with HasOfFromPerfCntBundle with HasSiregCfgBundle {
       toSireg2 := regOut.asUInt
+      val hardwareOverflow = ofFromPerfCnt && !wen && !fromSireg2.valid
+      lcofiReq := hardwareOverflow && !reg.OF.asBool
       when(wen) {
         reg := wdata
       }.elsewhen(fromSireg2.valid) {
         reg := fromSireg2.bits
-      }.elsewhen(ofFromPerfCnt) {
-        reg.OF := ofFromPerfCnt
+      }.elsewhen(hardwareOverflow) {
+        reg.OF := true.B
       }
     })
       .setAddr(CSRs.mhpmevent3 - 3 + num).suggestName(s"Mhpmevent$num")
@@ -409,19 +411,20 @@ trait MachineLevel { self: NewCSR =>
     Module(new CSRModule(s"Mhpmcounter$num", new MhpmcounterBundle) with HasMachineCounterControlBundle with HasPerfCounterBundle with HasSiregCounterBundle {
       toSireg := regOut.asUInt
       val countingInhibit = this.mcountinhibit.asUInt(num) | !countingEn
+      val increment = perf.value =/= 0.U && !countingInhibit && !w.wen && !fromSireg.valid
       val counterAdd = reg.ALL.asUInt +& perf.value
       when (w.wen) {
         reg := w.wdata
       }.elsewhen(fromSireg.valid) {
         reg := fromSireg.bits
-      }.elsewhen (perf.value =/= 0.U && !countingInhibit) {
+      }.elsewhen (increment) {
         reg := counterAdd.tail(1)
       }.otherwise {
         reg := reg
       }
       // Count overflow never results from writes to the mhpmcountern or mhpmeventn registers, only from
       // hardware increments of counter registers.
-      toMhpmeventOF := !countingInhibit & counterAdd.head(1)
+      toMhpmeventOF := increment && counterAdd.head(1).asBool
     }).setAddr(CSRs.mhpmcounter3 - 3 + num)
   )
 
@@ -886,6 +889,7 @@ class McontextBundle extends CSRBundle {
 
 trait HasOfFromPerfCntBundle { self: CSRModule[_] =>
   val ofFromPerfCnt = IO(Input(Bool()))
+  val lcofiReq = IO(Output(Bool()))
 }
 
 trait HasMipToAlias { self: CSRModule[_] =>

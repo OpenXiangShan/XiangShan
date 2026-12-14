@@ -77,6 +77,12 @@ object CSRs {
   val satp = 0x180
   val srmcfg = 0x181
   val scontext = 0x5a8
+  // Sspesa (Supervisor-level Precise Event Sample Attribution) prototype CSRs.
+  // The Sspesa v0.9 text does not assign CSR numbers.
+  // 0x5d0/0x5d1 live in the supervisor custom read/write space; 0x5c0-0x5c4 are
+  // already used by XiangShan's own supervisor custom CSRs.
+  val shpmspc = 0x5d0
+  val shpmsdata = 0x5d1
   val vsstatus = 0x200
   val vsie = 0x204
   val vstvec = 0x205
@@ -534,6 +540,8 @@ object CSRs {
     res += satp
     res += srmcfg
     res += scontext
+    res += shpmspc
+    res += shpmsdata
     res += vsstatus
     res += vsie
     res += vstvec

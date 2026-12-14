@@ -66,6 +66,8 @@ class PerfCounterIO(implicit p: Parameters) extends XSBundle {
   val perfEventsBackend   = Vec(numCSRPCntCtrl, new PerfEvent)
   val perfEventsLsu       = Vec(numCSRPCntLsu, new PerfEvent)
   val perfEventsHc        = Vec(numPCntHc * coreParams.L2NBanks + 1, new PerfEvent)
+  val hpmSamplePC         = Valid(UInt(GuardedVAddrBits.W))
+  val hpmHeadCommit       = Bool()
   val retiredInstr = UInt(7.W)
 }
 

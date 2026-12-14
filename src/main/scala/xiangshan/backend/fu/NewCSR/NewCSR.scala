@@ -1503,12 +1503,12 @@ class NewCSR(implicit val p: Parameters) extends Module
     mhpmevents(i) match {
       case m: HasOfFromPerfCntBundle =>
         m.ofFromPerfCnt := ofFromPerfCntVec(i)
+        lcofiReqVec(i) := m.lcofiReq
       case _ =>
     }
 
     val mhpmevent = Wire(new MhpmeventBundle)
     mhpmevent := mhpmevents(i).rdata
-    lcofiReqVec(i) := ofFromPerfCntVec(i) && !mhpmevent.OF.asBool
 
     countingEn(i) := (privState.isModeM && !mhpmevent.MINH) ||
       (privState.isModeHS && !mhpmevent.SINH)  ||
@@ -1521,6 +1521,33 @@ class NewCSR(implicit val p: Parameters) extends Module
   mip match {
     case m: HasLocalInterruptReqBundle =>
       m.lcofiReq := lcofiReq
+    case _ =>
+  }
+
+  // Sspesa (Supervisor-level Precise Event Sample Attribution)
+  val sspesaMod = Module(new SspesaModule)
+
+  sspesaMod.in.lcofiReqVec    := lcofiReqVec.asUInt
+  sspesaMod.in.menvcfgCDE     := menvcfg.regOut.CDE.asBool
+  sspesaMod.in.mcounterenHPM  := mcounteren.regOut.HPM.asUInt
+  sspesaMod.in.midelegLCOFI   := mideleg.regOut.LCOFI.asBool
+  sspesaMod.in.hidelegLCOFI   := hideleg.regOut.LCOFI.asBool
+  sspesaMod.in.vsipLCOFIP     := vsip.regOut.LCOFIP.asBool
+  sspesaMod.in.sipLCOFIP      := sip.regOut.LCOFIP.asBool
+  sspesaMod.in.mipLCOFIP      := mip.regOut.LCOFIP.asBool
+  sspesaMod.in.contextChanged := hasTrap || entryDebugMode || xretTargetUpdate || satp.w.wen || vsatp.w.wen || hgatp.w.wen
+  sspesaMod.in.xretStart      := xretTargetUpdate
+  sspesaMod.in.privState      := privState
+  sspesaMod.in.hpmSamplePC    := io.perf.hpmSamplePC
+  sspesaMod.in.hpmHeadCommit  := io.perf.hpmHeadCommit
+
+  csrMods.foreach {
+    case m: HasSspesaCaptureBundle =>
+      m.capture.fire   := sspesaMod.out.valid
+      m.capture.pc     := sspesaMod.out.bits.pc
+      m.capture.cntrId := sspesaMod.out.bits.id
+      m.capture.priv   := sspesaMod.out.bits.priv
+      m.capture.pcType := sspesaMod.out.bits.pcType
     case _ =>
   }
   // Smcntrpmf extension

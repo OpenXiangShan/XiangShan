@@ -596,6 +596,14 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   out.flushOut.bits.satpFlush := isFlushPipe && excpState.bits.satpFlush
   out.flushOut.bits.tracertlInfo.foreach(_ := excpUopInfo.tracertlInfo.get)
 
+  // The frontend commit coordinates are adjusted for FTQ reclamation. Sample the
+  // original former slot, including a stalled head that has not written back yet.
+  out.hpmHead.valid := commitHeadValid && !isEmpty &&
+    !in.redirect.valid && !out.flushOut.valid && !lastCycleFlush && !deqHasFlushed
+  out.hpmHead.bits.ftqIdx := commitHeadEntry.ftqIdx.value
+  out.hpmHead.bits.ftqOffset := commitHeadEntry.ftqOffset
+  out.hpmHead.bits.isRVC := commitHeadEntry.slotHeadRvcMask(0)
+
   /**
    * Exception report to csr
    * Collect exception information like gpaddr, pc, exception Num and other details.
@@ -2444,6 +2452,9 @@ object Rob {
     // Instruction trace and backpressure.
     val trace = new RobTraceIO
 
+    // HPM head information for performance monitoring.
+    val hpmHead = ValidIO(new HpmHeadBundle)
+
     // Difftest commit and trap notifications.
     val diffCommitPc = Option.when(env.EnableDifftest)(Output(Vec(RobCommitWidth, UInt(XLEN.W))))
     val diffCommitForTrap = Option.when(env.EnableDifftest || env.AlwaysBasicDiff)(Output(Bool()))
@@ -2647,5 +2658,11 @@ object Rob {
     val redirect = Valid(new Redirect)   // info of redirect
     val redirect_pc = UInt(VAddrBits.W)  // PC of the redirect uop
     val debugLsInfo = new DebugLsInfo()
+  }
+
+  class HpmHeadBundle()(implicit p: Parameters) extends XSBundle {
+    val ftqIdx    = UInt(log2Ceil(FtqSize).W)
+    val ftqOffset = UInt(FetchBlockInstOffsetWidth.W)
+    val isRVC     = Bool()
   }
 }

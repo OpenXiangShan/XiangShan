@@ -102,7 +102,8 @@ class CtrlBlockImp(
     "load"      -> params.LduCnt,
     "hybrid"    -> params.HyuCnt,
     "store"     -> (if(EnableStorePrefetchSMS) params.StaCnt else 0),
-    "trace"     -> TraceGroupNum
+    "trace"     -> TraceGroupNum,
+    "hpmHead"   -> 1,
   ))
 
   private val numPcMemRead = pcMemRdIndexes.maxIdx
@@ -147,6 +148,7 @@ class CtrlBlockImp(
   }
   private val s1_robFlushPc = pcMem.io.rdata(pcMemRdIndexes("robFlush").head).toUInt + robFlushPCOffset
   private val s1_robFlushPcAdjusted = s1_robFlushPc + s1_robFlushPcInfo.formerLen
+
   private val s3_redirectGen = redirectGen.io.stage2Redirect
   private val s1_s3_redirect = Mux(s1_robFlushRedirect.valid, s1_robFlushRedirect, s3_redirectGen)
   private val s2_s4_pendingRedirectValid = RegInit(false.B)
@@ -155,6 +157,20 @@ class CtrlBlockImp(
   }.elsewhen (GatedValidRegNext(io.frontend.toFtq.redirect.valid)) {
     s2_s4_pendingRedirectValid := false.B
   }
+
+  // Issue independently of overflow detection. The CSR pairs the response with
+  // the previous cycle's capture request, even if the ROB has since advanced.
+  private val hpmHead = rob.out.hpmHead
+  private val hpmRead = hpmHead.valid
+  pcMem.io.ren.get(pcMemRdIndexes("hpmHead").head) := hpmRead
+  pcMem.io.raddr(pcMemRdIndexes("hpmHead").head) := hpmHead.bits.ftqIdx
+  private val hpmReadOffset = Reg(UInt(GuardedVAddrBits.W))
+  val hpmReadFtqOffset = hpmHead.bits.ftqOffset << instOffsetBits
+  val hpmReadRvcOffset = Mux(hpmHead.bits.isRVC, 0.U, 2.U)
+  hpmReadOffset := SignExt(hpmReadFtqOffset -& hpmReadRvcOffset, GuardedVAddrBits)
+  io.toCSR.hpmSamplePC.valid := RegNext(hpmRead, false.B)
+  io.toCSR.hpmSamplePC.bits := pcMem.io.rdata(pcMemRdIndexes("hpmHead").head).toUInt + hpmReadOffset
+  io.toCSR.hpmHeadCommit := RegNext(rob.out.commits.isCommit && rob.out.commits.commitValid(0), false.B)
 
   // Redirect will be RegNext at ExuBlocks and IssueBlocks
   val s2_s4_redirect = RegNextWithEnable(s1_s3_redirect)
@@ -991,6 +1007,8 @@ class CtrlBlockIO()(implicit p: Parameters, params: BackendParams) extends XSBun
   }
   val toCSR = new Bundle {
     val trapInstInfo = Output(ValidIO(new TrapInstInfo))
+    val hpmSamplePC = Output(Valid(UInt(GuardedVAddrBits.W)))
+    val hpmHeadCommit = Output(Bool())
   }
   val fromWB = new Bundle {
     val wbData = Flipped(MixedVec(params.genWrite2RobBundles))

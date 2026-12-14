@@ -736,6 +736,9 @@ class BackendInlinedImp(override val wrapper: BackendInlined)(implicit p: Parame
   val allPerfInc = allPerfEvents.map(_._2.asTypeOf(new PerfEvent))
   val perfEvents = HPerfMonitor(csrevents, allPerfInc).getPerfEvents
   csrio.perf.perfEventsBackend := VecInit(perfEvents.map(_._2.asTypeOf(new PerfEvent)))
+  // Sspesa: synchronous ROB head lookup, one cycle after the sampling point.
+  csrio.perf.hpmSamplePC := ctrlBlock.io.toCSR.hpmSamplePC
+  csrio.perf.hpmHeadCommit := ctrlBlock.io.toCSR.hpmHeadCommit
 
   val ctrlBlockError = ctrlBlock.getCriticalErrors
   val intExuBlockError = intRegion.getCriticalErrors

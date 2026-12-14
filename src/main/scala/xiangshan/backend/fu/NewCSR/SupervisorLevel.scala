@@ -171,6 +171,26 @@ trait SupervisorLevel { self: NewCSR with MachineLevel =>
     ))
   }).setAddr(CSRs.scountovf)
 
+  // Forward both fields to CSR reads and read-modify-writes in the cycle
+  // following overflow. The delayed hardware write wins over an older CSR write.
+  val shpmspc = Module(new CSRModule("Shpmspc", new ShpmspcBundle) with HasSspesaCaptureBundle {
+    when (capture.fire) {
+      reg.PC := capture.pc
+      regOut.PC := capture.pc
+    }
+  }).setAddr(CSRs.shpmspc)
+
+  val shpmsdata = Module(new CSRModule("Shpmsdata", new ShpmsdataBundle) with HasSspesaCaptureBundle {
+    when (capture.fire) {
+      reg.CNTRID := capture.cntrId
+      reg.PRIV := capture.priv
+      reg.PCTYPE := capture.pcType
+      regOut.CNTRID := capture.cntrId
+      regOut.PRIV := capture.priv
+      regOut.PCTYPE := capture.pcType
+    }
+  }).setAddr(CSRs.shpmsdata)
+
   val sstateen0 = Module(new CSRModule("Sstateen0", new Sstateen0Bundle) with HasStateenBundle {
     // For every bit in an mstateen CSR that is zero (whether read-only zero or set to zero), the same bit
     // appears as read-only zero in the matching hstateen and sstateen CSRs. For every bit in an hstateen
@@ -202,6 +222,8 @@ trait SupervisorLevel { self: NewCSR with MachineLevel =>
     stimecmp,
     satp,
     scountovf,
+    shpmspc,
+    shpmsdata,
     sstateen0,
     sstateen1,
     sstateen2,
@@ -289,4 +311,45 @@ trait HasMhpmeventOfBundle { self: CSRModule[_] =>
   val privState = IO(Input(new PrivState))
   val mcounteren = IO(Input(new Counteren))
   val hcounteren = IO(Input(new Counteren))
+}
+
+// Hardware sample captured by both Sspesa CSRs when an eligible overflow pends an LCOFI.
+trait HasSspesaCaptureBundle { self: CSRModule[_] =>
+  val capture = IO(Input(new Bundle {
+    val fire   = Bool()
+    val pc     = UInt(XLEN.W)
+    val cntrId = UInt(5.W)
+    val priv   = UInt(3.W)
+    val pcType = UInt(2.W)
+  }))
+}
+
+class ShpmspcBundle extends CSRBundle {
+  val PC = WARL(63, 0, wNoFilter).withReset(0.U)
+    .withDescription("Sample PC captured when a counter overflow pends a local counter overflow interrupt.")
+}
+
+class ShpmsdataBundle extends CSRBundle {
+  val CNTRID = WARL(4, 0, wNoFilter).withReset(0.U)
+    .withDescription("ID of the counter whose overflow caused the sample to be captured.")
+  val PRIV = SspesaSamplePrivilege(7, 5, wNoFilter).withReset(SspesaSamplePrivilege.U)
+    .withDescription("Privilege mode and virtualization state at the time shpmspc was captured.")
+  val PCTYPE = WARL(9, 8, wNoFilter).withReset(0.U)
+    .withDescription("Sample PC source: reserved (0), ROB head, retired history, or unavailable.")
+}
+
+object SamplePcType {
+  val Reference   = 1.U(2.W)
+  val History     = 2.U(2.W)
+  val Unavailable = 3.U(2.W)
+}
+
+object SspesaSamplePrivilege extends CSREnum with WARLApply {
+  val U  = Value(0.U)
+  val HS = Value(1.U)
+  val M  = Value(3.U)
+  val VU = Value(4.U)
+  val VS = Value(5.U)
+
+  override protected def legalValues: Seq[EnumType] = Seq(U, HS, M, VU, VS)
 }
