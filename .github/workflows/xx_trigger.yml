@@ -1,0 +1,180 @@
+name: XX Evaluation Trigger
+
+run-name: "${{ inputs.note }} - ${{ inputs.test_branch }} - ${{ inputs.target }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      note:
+        description: Evaluation note shown in the run title
+        required: false
+        type: string
+        default: XX Evaluation
+      test_branch:
+        description: Branch or commit to evaluate
+        required: false
+        type: string
+        default: kunminghu-v3
+      rtl:
+        description: Verilog directory, source file, or file list
+        required: false
+        type: string
+        default: build/rtl
+      target:
+        description: RTL hierarchy to evaluate
+        required: true
+        type: choice
+        options:
+          - frontend
+          - backend
+          - memblock
+          - l2
+        default: frontend
+      top:
+        description: Optional top module override
+        required: false
+        type: string
+      clock_port:
+        description: Clock port name
+        required: false
+        type: string
+        default: clock
+      clock_frequency:
+        description: Target clock frequency in GHz, ignored when a period is set
+        required: false
+        type: string
+        default: "2.7"
+      clock_period:
+        description: Optional target clock period in ns
+        required: false
+        type: string
+      max_cores:
+        description: Maximum tool parallelism
+        required: false
+        type: string
+        default: "8"
+      server:
+        description: Optional shared host for the evaluation
+        required: false
+        type: string
+      library:
+        description: Optional standard-cell library database path
+        required: false
+        type: string
+      memory_compiler:
+        description: Optional memory compiler adapter path
+        required: false
+        type: string
+      mc2_config:
+        description: Optional memory compiler process profile
+        required: false
+        type: string
+      plan_only:
+        description: Only list sources and memory requests
+        required: false
+        type: boolean
+        default: false
+      logic_only:
+        description: Run the logic mapping diagnostic mode
+        required: false
+        type: boolean
+        default: false
+
+env:
+  NOOP_HOME: ${{ github.workspace }}
+  SCRIPTS_HOME: /nfs/home/share/ci-workloads/env-scripts-internal
+  XX_REPORT_ROOT: /nfs/home/cirunner/xx-report
+
+jobs:
+  evaluate:
+    name: Evaluate ${{ inputs.target }}
+    runs-on: eda
+    timeout-minutes: 7200
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.test_branch }}
+          fetch-depth: 0
+          submodules: true
+
+      - name: Initialize submodules
+        run: make init-force
+
+      - name: Generate Verilog
+        run: make verilog
+
+      - name: Set result directory
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          result_dir="$XX_REPORT_ROOT/run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${TARGET}"
+          mkdir -p "$result_dir"
+          echo "XX_RESULT_DIR=$result_dir" >> "$GITHUB_ENV"
+
+      - name: Run XX evaluation
+        env:
+          RTL_PATH: ${{ inputs.rtl }}
+          TARGET: ${{ inputs.target }}
+          TOP_MODULE: ${{ inputs.top }}
+          CLOCK_PORT: ${{ inputs.clock_port }}
+          CLOCK_FREQUENCY: ${{ inputs.clock_frequency }}
+          CLOCK_PERIOD: ${{ inputs.clock_period }}
+          MAX_CORES: ${{ inputs.max_cores }}
+          SERVER: ${{ inputs.server }}
+          LIBRARY: ${{ inputs.library }}
+          MEMORY_COMPILER: ${{ inputs.memory_compiler }}
+          MC2_CONFIG: ${{ inputs.mc2_config }}
+          PLAN_ONLY: ${{ inputs.plan_only }}
+          LOGIC_ONLY: ${{ inputs.logic_only }}
+        run: |
+          set -euo pipefail
+          args=(
+            --rtl "$RTL_PATH"
+            --target "$TARGET"
+            --result-dir "$XX_RESULT_DIR"
+            --clock-port "$CLOCK_PORT"
+            --max-cores "$MAX_CORES"
+          )
+          if [[ -n "$TOP_MODULE" ]]; then
+            args+=(--top "$TOP_MODULE")
+          fi
+          if [[ -n "$CLOCK_PERIOD" ]]; then
+            args+=(--clock-period "$CLOCK_PERIOD")
+          else
+            args+=(--clock-frequency "$CLOCK_FREQUENCY")
+          fi
+          if [[ -n "$SERVER" ]]; then
+            args+=(--server "$SERVER")
+          fi
+          if [[ -n "$LIBRARY" ]]; then
+            args+=(--library "$LIBRARY")
+          fi
+          if [[ -n "$MEMORY_COMPILER" ]]; then
+            args+=(--memory-compiler "$MEMORY_COMPILER")
+          fi
+          if [[ -n "$MC2_CONFIG" ]]; then
+            args+=(--mc2-config "$MC2_CONFIG")
+          fi
+          if [[ "$PLAN_ONLY" == "true" ]]; then
+            args+=(--plan-only)
+          fi
+          if [[ "$LOGIC_ONLY" == "true" ]]; then
+            args+=(--logic-only)
+          fi
+
+          python3 "$SCRIPTS_HOME/xx_trigger/main.py" "${args[@]}"
+
+      - name: Summarize result
+        if: always()
+        run: |
+          echo "## XX Evaluation" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Target: ${{ inputs.target }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Result directory: \`$XX_RESULT_DIR\`" >> "$GITHUB_STEP_SUMMARY"
+          if [[ -d "$XX_RESULT_DIR" ]]; then
+            echo >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            find "$XX_RESULT_DIR" -maxdepth 2 -type f -printf '%P\n' | sort >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+          fi
