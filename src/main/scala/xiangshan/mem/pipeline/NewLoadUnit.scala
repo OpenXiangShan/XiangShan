@@ -1455,7 +1455,11 @@ class LoadUnitS3(param: ExeUnitParams)(
   )
   val triggerAction = Mux(s4HeadValid && s4HeadHasException, s4Head.uop.trigger, uop.trigger)
   val exception = s4HeadValid && s4HeadHasException || s3Exception
-  val exceptionFullva = Mux(s4HeadValid && s4HeadHasException, s4Head.fullva, in.fullva)
+  val useHeadExceptionVa = s4HeadValid && (
+    s4HeadHasException ||
+      exceptionVec(loadAddrMisaligned) && !exceptionVec(breakPoint)
+  )
+  val exceptionFullva = Mux(useHeadExceptionVa, s4Head.fullva, in.fullva)
   val exceptionGpaddr = Mux(s4HeadValid && s4HeadHasException, s4Head.gpaddr.get, in.gpaddr.get)
   val exceptionIsForVSnonLeafPTE = Mux(
     s4HeadValid && s4HeadHasException,
@@ -1463,7 +1467,7 @@ class LoadUnitS3(param: ExeUnitParams)(
     in.isForVSnonLeafPTE.get
   )
   val exceptionVaNeedExt = Mux(
-    s4HeadValid && s4HeadHasException,
+    useHeadExceptionVa,
     s4Head.tlbException.get.vaNeedExt,
     in.tlbException.get.vaNeedExt
   )
