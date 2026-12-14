@@ -2123,6 +2123,19 @@ class dcache_mem__access_base_sequence extends mem_access_base_sequence;
     extern virtual function void capture_dcache_a_xaction(output dcache_agent_agent_xaction req_xact);
     extern virtual function void check_dcache_c_payload_known();
     extern virtual function void capture_dcache_c_xaction(output dcache_agent_agent_xaction req_xact);
+    // D5 私有行为只通过默认空操作扩展点进入，公共 responder 仍独占协议 owner 和握手记账。
+    extern virtual function void on_dcache_cycle_sample(
+        input dcache_agent_agent_xaction sampled_c_xact,
+        input bit sampled_c_valid,
+        input bit c_fire
+    );
+    extern virtual function void adjust_dcache_cycle_xaction(
+        input dcache_agent_agent_xaction sampled_c_xact,
+        input bit sampled_c_valid,
+        input bit sampled_b_ready,
+        inout dcache_agent_agent_xaction cycle_xact
+    );
+    extern virtual function void on_dcache_runtime_reset();
     extern virtual function void check_a_payload_stable(
         input dcache_agent_agent_xaction expected_xact,
         input dcache_agent_agent_xaction observed_xact
@@ -2641,6 +2654,27 @@ function void dcache_mem__access_base_sequence::capture_dcache_c_xaction(output 
     req_xact.auto_inner_dcache_client_out_c_bits_data           = dcache_vif.drv_cb.auto_inner_dcache_client_out_c_bits_data;
     req_xact.auto_inner_dcache_client_out_c_bits_corrupt        = dcache_vif.drv_cb.auto_inner_dcache_client_out_c_bits_corrupt;
 endfunction:capture_dcache_c_xaction
+
+function void dcache_mem__access_base_sequence::on_dcache_cycle_sample(
+    input dcache_agent_agent_xaction sampled_c_xact,
+    input bit sampled_c_valid,
+    input bit c_fire
+);
+    // 默认 responder 不改变公共 sample/fire 行为。
+endfunction:on_dcache_cycle_sample
+
+function void dcache_mem__access_base_sequence::adjust_dcache_cycle_xaction(
+    input dcache_agent_agent_xaction sampled_c_xact,
+    input bit sampled_c_valid,
+    input bit sampled_b_ready,
+    inout dcache_agent_agent_xaction cycle_xact
+);
+    // 默认 responder 不改变公共 cycle item。
+endfunction:adjust_dcache_cycle_xaction
+
+function void dcache_mem__access_base_sequence::on_dcache_runtime_reset();
+    // 默认 responder 没有子类私有运行状态需要清理。
+endfunction:on_dcache_runtime_reset
 
 function void dcache_mem__access_base_sequence::check_a_payload_stable(
     input dcache_agent_agent_xaction expected_xact,
@@ -4614,7 +4648,7 @@ task dcache_mem__access_base_sequence::body();
     dcache_agent_agent_xaction cycle_xact;
     dcache_agent_agent_xaction sampled_req_xact;
     dcache_agent_agent_xaction fired_a_req_xact;
-    dcache_agent_agent_xaction fired_c_req_xact;
+    dcache_agent_agent_xaction sampled_c_xact;
     common_data_transaction    data;
     logic                      sampled_a_valid_raw;
     logic                      sampled_b_ready_raw;
@@ -4674,6 +4708,7 @@ task dcache_mem__access_base_sequence::body();
     stop_wait_cycles = 0;
     stop_drain_timeout_reported = 1'b0;
     clear_runtime_state(1'b1);
+    on_dcache_runtime_reset();
 
     forever begin
         // 中文注释：上一轮 item 已在前一个 drv_cb 边界更新到 clocking output；
@@ -4699,6 +4734,7 @@ task dcache_mem__access_base_sequence::body();
         sampled_d_ready = (sampled_d_ready_raw === 1'b1);
         sampled_e_valid = (sampled_e_valid_raw === 1'b1);
         sampled_l2_flush_en = (sampled_l2_flush_en_raw === 1'b1);
+        sampled_c_xact = null;
         a_fire          = 1'b0;
         b_fire          = 1'b0;
         c_fire          = 1'b0;
@@ -4716,10 +4752,15 @@ task dcache_mem__access_base_sequence::body();
                        "DCache channel valid/ready or L2 flush request sampled as X/Z outside reset")
         end
 
+        if (!reset_active && sampled_c_valid) begin
+            capture_dcache_c_xaction(sampled_c_xact);
+        end
+
         build_dcache_idle_xaction(cycle_xact);
 
         if (reset_active) begin
             clear_runtime_state(1'b1);
+            on_dcache_runtime_reset();
             invalidate_dcache_runtime_observer();
             send_dcache_xaction(cycle_xact);
             last_drive_cycle = service_cycle;
@@ -4741,7 +4782,12 @@ task dcache_mem__access_base_sequence::body();
             c_fire = (last_cycle_xact.auto_inner_dcache_client_out_c_ready == 1'b1) && sampled_c_valid;
             d_fire = (last_cycle_xact.auto_inner_dcache_client_out_d_valid == 1'b1) && sampled_d_ready;
             e_fire = (last_cycle_xact.auto_inner_dcache_client_out_e_ready == 1'b1) && sampled_e_valid;
+        end
 
+        // 在旧 owner 尚未推进时校验本拍快照，首个非 reset sample 的 fire 默认是 0。
+        on_dcache_cycle_sample(sampled_c_xact, sampled_c_valid, c_fire);
+
+        if (last_cycle_valid && (last_cycle_xact != null)) begin
             if (d_fire) begin
                 process_d_fire();
             end
@@ -4756,14 +4802,13 @@ task dcache_mem__access_base_sequence::body();
                 if (!c_accept_armed || (armed_c_req_xact == null)) begin
                     `uvm_fatal(get_type_name(), "C.fire observed without an armed C snapshot")
                 end
-                capture_dcache_c_xaction(fired_c_req_xact);
-                check_c_payload_stable(armed_c_req_xact, fired_c_req_xact);
+                check_c_payload_stable(armed_c_req_xact, sampled_c_xact);
                 // 中文注释：C.fire 的状态推进必须消费当前 sample 已完成四态检查的 fired snapshot。
                 // armed snapshot 只用于 valid 等待 ready 期间的稳定性比较，不能作为最终 data/corrupt 的写回来源。
                 if (c_assembly_owner == DCACHE_C_OWNER_NONE) begin
-                    start_c_assembly(fired_c_req_xact, last_drive_cycle);
+                    start_c_assembly(sampled_c_xact, last_drive_cycle);
                 end else begin
-                    consume_c_beat(fired_c_req_xact, last_drive_cycle);
+                    consume_c_beat(sampled_c_xact, last_drive_cycle);
                 end
                 c_accept_armed = 1'b0;
                 armed_c_req_xact = null;
@@ -4957,7 +5002,7 @@ task dcache_mem__access_base_sequence::body();
         // 当前采样拍已经 fire 的 A/C payload 不能在状态更新后再次被当作新请求 arm。
         if (!c_fire && (c_assembly_owner != DCACHE_C_OWNER_NONE)) begin
             if (sampled_c_valid) begin
-                capture_dcache_c_xaction(sampled_req_xact);
+                sampled_req_xact = sampled_c_xact;
                 cycle_xact.auto_inner_dcache_client_out_c_ready = 1'b1;
                 c_accept_armed = 1'b1;
                 armed_c_req_xact = sampled_req_xact;
@@ -4965,7 +5010,7 @@ task dcache_mem__access_base_sequence::body();
         end
         else if (!c_fire && has_waiting_probe_c()) begin
             if (sampled_c_valid) begin
-                capture_dcache_c_xaction(sampled_req_xact);
+                sampled_req_xact = sampled_c_xact;
                 case (sampled_req_xact.auto_inner_dcache_client_out_c_bits_opcode)
                     TL_C_OPCODE_PROBE_ACK,
                     TL_C_OPCODE_PROBE_ACKDATA,
@@ -4989,7 +5034,7 @@ task dcache_mem__access_base_sequence::body();
             end
         end
         else if (!c_fire && sampled_c_valid) begin
-            capture_dcache_c_xaction(sampled_req_xact);
+            sampled_req_xact = sampled_c_xact;
             case (sampled_req_xact.auto_inner_dcache_client_out_c_bits_opcode)
                 TL_C_OPCODE_RELEASE,
                 TL_C_OPCODE_RELEASEDATA: begin
@@ -5055,6 +5100,7 @@ task dcache_mem__access_base_sequence::body();
 
         service_hint(service_cycle, cycle_xact);
         cycle_xact.io_l2_flush_done = (l2_flush_state == DCACHE_L2_FLUSH_DONE);
+        adjust_dcache_cycle_xaction(sampled_c_xact, sampled_c_valid, sampled_b_ready, cycle_xact);
         send_dcache_xaction(cycle_xact);
         last_cycle_xact  = cycle_xact;
         last_cycle_valid = 1'b1;
