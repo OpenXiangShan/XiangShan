@@ -69,8 +69,10 @@ class BypassShadowBuffer(
     val tryWrite:     Valid[WriteReq] = Output(Valid(new WriteReq))
     val writeSuccess: Bool            = Input(Bool())
     val usefulReset:  Bool            = Input(Bool())
+    val contextFlush: Option[Bool]    = Option.when(HasBpuFlush)(Input(Bool()))
   }
   val io = IO(new BypassBufferIO)
+  private val contextFlush = if (HasBpuFlush) io.contextFlush.get else false.B
   class BufferEntry extends Bundle {
     val valid:     Bool                  = Bool()
     val entryData: Valid[MicroTageEntry] = Valid(new MicroTageEntry)
@@ -268,6 +270,16 @@ class BypassShadowBuffer(
   io.tryWrite.bits.writeIndex := entries(deqPtr.value).index
   io.tryWrite.bits.writeData  := entries(deqPtr.value).entryData.bits
   io.tryWrite.bits.forceWrite := forceWrite && statusEntries(deqPtr.value).valid && statusEntries(deqPtr.value).dirty
+
+  if (HasBpuFlush) {
+    when(contextFlush) {
+      entries       := 0.U.asTypeOf(entries)
+      statusEntries := 0.U.asTypeOf(statusEntries)
+      enqPtr        := 0.U.asTypeOf(enqPtr)
+      deqPtr        := 0.U.asTypeOf(deqPtr)
+      usefulEntries := 0.U.asTypeOf(usefulEntries)
+    }
+  }
 
   // ==========================================================================
   // Buffer Performance Diagnostic Counters

@@ -46,6 +46,8 @@ class MicroTage(implicit p: Parameters) extends BasePredictor with HasMicroTageP
   val io: MicroTageIO = IO(new MicroTageIO)
   io.trainReady := true.B
 
+  private val contextFlush = if (HasBpuFlush) io.contextFlush.get else false.B
+
   // Ahead pipeline implementation. Advantage: get data one cycle earlier.
   // Disadvantage: multi-position competition for the same entry.
   // Problem scenario: the same entry accessed by different branches in different cycles.
@@ -65,7 +67,13 @@ class MicroTage(implicit p: Parameters) extends BasePredictor with HasMicroTageP
       )).io
       t
   }
+  if (HasBpuFlush) {
+    tables.foreach(_.contextFlush.get := io.contextFlush.get)
+  }
   io.sramResetDone := tables.map(_.sramResetDone).reduce(_ && _)
+  if (HasBpuFlush) {
+    io.resetDone.get := io.sramResetDone && !contextFlush
+  }
   // High-order tables have longer history, better discrimination, relatively stable,
   // and lower access frequency. No need to frequently clean dead entries based on useful counters.
   private val lowTickCounter  = RegInit(0.U((LowTickWidth + 1).W))
@@ -249,6 +257,18 @@ class MicroTage(implicit p: Parameters) extends BasePredictor with HasMicroTageP
     a3_posHitVec := a2_posHitVec
   }
 
+  if (HasBpuFlush) {
+    when(contextFlush) {
+      a1_readIndex         := 0.U.asTypeOf(a1_readIndex)
+      a2_readIndex         := 0.U.asTypeOf(a2_readIndex)
+      a2_predRead          := 0.U.asTypeOf(a2_predRead)
+      a2_foldedPathHist    := 0.U.asTypeOf(a2_foldedPathHist)
+      a2_fromAbtbPos       := 0.U.asTypeOf(a2_fromAbtbPos)
+      a2_abtbUseTableIDVec := 0.U.asTypeOf(a2_abtbUseTableIDVec)
+      a2_abtbTakenVec      := 0.U.asTypeOf(a2_abtbTakenVec)
+    }
+  }
+
   // ------------ MicroTage is only concerned with conditional branches ---------- //
   private val t0_train                  = RegNext(io.fastTrain.get.bits, 0.U.asTypeOf(new FastTrain))
   private val t0_fire                   = io.enable && RegNext(io.fastTrain.get.valid, false.B)
@@ -387,6 +407,13 @@ class MicroTage(implicit p: Parameters) extends BasePredictor with HasMicroTageP
     highTickCounter := 0.U
   }.elsewhen((t1_normalAllocMask === 0.U) && t1_needAlloc && t1_fire) {
     highTickCounter := highTickCounter + 1.U
+  }
+
+  if (HasBpuFlush) {
+    when(contextFlush) {
+      lowTickCounter  := 0.U
+      highTickCounter := 0.U
+    }
   }
 
   // ==========================================================================
