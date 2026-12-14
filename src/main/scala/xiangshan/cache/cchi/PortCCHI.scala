@@ -2,7 +2,6 @@ package xiangshan.cache
 
 import chisel3._
 import chisel3.util._
-import freechips.rocketchip.tilelink.TLPermissions
 import oceanus.compactchi._
 // CCHIParametersKey lives in xscache.oceanus.compactchi (see that package's Flit.scala)
 import xscache.oceanus.compactchi.CCHIParametersKey
@@ -151,17 +150,16 @@ object DCacheCCHI {
       rsp.Resp := 0.U(3.W)
     }
 
-    // TL shrink/report param from onProbe + dirty → CHI SnpResp/SnpRespData Resp
-    def probeResp(tlParam: UInt, dirty: Bool): UInt = {
-      val base = MuxLookup(tlParam, CCHIResp.I.U)(Seq(
-        TLPermissions.TtoN -> CCHIResp.I.U,
-        TLPermissions.BtoN -> CCHIResp.I.U,
-        TLPermissions.NtoN -> CCHIResp.I.U,
-        TLPermissions.TtoB -> CCHIResp.SC.U,
-        TLPermissions.BtoB -> CCHIResp.SC.U,
-        TLPermissions.TtoT -> CCHIResp.UC.U
+    // Resp[1:0] reports the local final state; Resp[2] passes dirty data to Home.
+    def snpRespStatus(snoopState: UInt, passDirty: Bool): UInt = {
+      val base = MuxLookup(snoopState, CCHIResp.I.U)(Seq(
+        L1DCohState.Invalid     -> CCHIResp.I.U,
+        L1DCohState.SharedClean -> CCHIResp.SC.U,
+        // CCHI Resp[1:0] encodes both local unique states as UC.
+        L1DCohState.UniqueClean -> CCHIResp.UC.U,
+        L1DCohState.UniqueDirty -> CCHIResp.UC.U
       ))
-      Mux(dirty, base | 0b100.U(3.W), base)
+      Mux(passDirty, base | 0b100.U(3.W), base)
     }
 
     def evtEvict(evt: FlitEVT, txnId: UInt, addr: UInt, srcId: UInt): Unit = {
@@ -179,19 +177,37 @@ object DCacheCCHI {
     }
 
     // tgtId = Snp SrcID, txnId = Snp TxnID (both echoed back).
-    def snpResp(rsp: FlitUpRSP, txnId: UInt, tgtId: UInt, tlParam: UInt, dirty: Bool, traceTag: UInt, srcId: UInt): Unit = {
+    def snpResp(
+      rsp: FlitUpRSP,
+      txnId: UInt,
+      tgtId: UInt,
+      snoopState: UInt,
+      passDirty: Bool,
+      traceTag: UInt,
+      srcId: UInt
+    ): Unit = {
       fillUpRsp(rsp, tgtId, srcId, traceTag)
       rsp.Opcode := CCHIOpcode.SnpResp.U
       rsp.TxnID := txnId
-      rsp.Resp := probeResp(tlParam, dirty)
+      rsp.Resp := snpRespStatus(snoopState, passDirty)
     }
 
-    def snpRespData(dat: FlitUpDAT, txnId: UInt, tgtId: UInt, tlParam: UInt, dirty: Bool, dataId: UInt,
-      beatData: UInt, corrupt: Bool, traceTag: UInt, srcId: UInt): Unit = {
+    def snpRespData(
+      dat: FlitUpDAT,
+      txnId: UInt,
+      tgtId: UInt,
+      snoopState: UInt,
+      passDirty: Bool,
+      dataId: UInt,
+      beatData: UInt,
+      corrupt: Bool,
+      traceTag: UInt,
+      srcId: UInt
+    ): Unit = {
       fillUpDat(dat, tgtId, srcId, traceTag)
       dat.Opcode := CCHIOpcode.SnpRespData.U
       dat.TxnID := txnId
-      dat.Resp := probeResp(tlParam, dirty)
+      dat.Resp := snpRespStatus(snoopState, passDirty)
       dat.DataID := dataId
       dat.Data := beatData
       // All bytes are present; corruption is reported through RespErr (DERR).
@@ -215,6 +231,13 @@ object DCacheCCHI {
   }
 
   object Rx {
+    def snoopTarget(opcode: UInt): UInt = MuxLookup(opcode, L1DCohSnoopTarget.Invalid)(Seq(
+      CCHIOpcode.SnpToClean.U      -> L1DCohSnoopTarget.Unique,
+      CCHIOpcode.SnpToShared.U     -> L1DCohSnoopTarget.Shared,
+      CCHIOpcode.SnpToInvalid.U    -> L1DCohSnoopTarget.Invalid,
+      CCHIOpcode.SnpMakeInvalid.U  -> L1DCohSnoopTarget.Invalid
+    ))
+
     // Decode the CCHI response status directly into the L1D refill state.
     def refillCoh(resp: UInt): UInt = MuxLookup(resp, L1DCohState.Invalid)(Seq(
       CCHIResp.I.U     -> L1DCohState.Invalid,

@@ -18,18 +18,17 @@ package xiangshan.cache
 
 import chisel3._
 import chisel3.util._
-import freechips.rocketchip.tilelink.TLPermissions._
 import org.chipsalliance.cde.config.Parameters
 import oceanus.compactchi._
 import utility.{XSDebug, XSPerfAccumulate, HasPerfEvents}
 
 
 class WritebackReqCtrl(implicit p: Parameters) extends DCacheBundle {
-  val param  = UInt(cWidth.W)
+  val snoop_state = UInt(L1DCohState.width.W)
   val voluntary = Bool()
   val hasData = Bool()
   val corrupt = Bool()
-  val dirty = Bool()
+  val data_dirty = Bool()
 
   val snp_txn_id = UInt(DCacheCCHI.dnTxnIdWidth.W) // SNP TxnID for probe response; unused for voluntary EVT
   val snp_tgt_id = UInt(DCacheCCHI.dnNodeIdWidth.W) // SNP SrcID, echoed as SnpResp/SnpRespData TgtID
@@ -41,8 +40,8 @@ class WritebackReqWodata(implicit p: Parameters) extends WritebackReqCtrl {
   val addr = UInt(PAddrBits.W)
 
   def dump(cond: Bool) = {
-    XSDebug(cond, "WritebackReq addr: %x param: %d voluntary: %b hasData: %b\n",
-      addr, param, voluntary, hasData)
+    XSDebug(cond, "WritebackReq addr: %x snoop_state: %d voluntary: %b hasData: %b\n",
+      addr, snoop_state, voluntary, hasData)
   }
 }
 
@@ -54,8 +53,8 @@ class WritebackReq(implicit p: Parameters) extends WritebackReqWodata {
   val data = UInt((cfg.blockBytes * 8).W)
 
   override def dump(cond: Bool) = {
-    XSDebug(cond, "WritebackReq addr: %x param: %d voluntary: %b hasData: %b data: %x\n",
-      addr, param, voluntary, hasData, data)
+    XSDebug(cond, "WritebackReq addr: %x snoop_state: %d voluntary: %b hasData: %b data: %x\n",
+      addr, snoop_state, voluntary, hasData, data)
   }
 
   def toWritebackReqData(): WritebackReqData = {
@@ -172,7 +171,7 @@ class WritebackEntry()(implicit p: Parameters) extends DCacheModule
   }
 
   when (busy) {
-    assert(!req.dirty || req.hasData)
+    assert(!req.data_dirty || req.hasData)
   }
 
   val tx_fire = io.txevt.fire || io.txrsp.fire || io.txdat.fire
@@ -195,7 +194,7 @@ class WritebackEntry()(implicit p: Parameters) extends DCacheModule
 
   when (state === s_probe_rsp) {
     io.txrsp.valid := busy
-    DCacheCCHI.Tx.snpResp(io.txrsp.bits, snp_txn_id, snp_tgt_id, req.param, req.dirty, trace_tag,
+    DCacheCCHI.Tx.snpResp(io.txrsp.bits, snp_txn_id, snp_tgt_id, req.snoop_state, req.data_dirty, trace_tag,
       cchiDcacheSrcId(resp_channel))
     when (io.txrsp.fire) {
       remain_clr := PriorityEncoderOH(remain_dup_1)
@@ -205,7 +204,7 @@ class WritebackEntry()(implicit p: Parameters) extends DCacheModule
 
   when (state === s_probe_dat) {
     io.txdat.valid := busy
-    DCacheCCHI.Tx.snpRespData(io.txdat.bits, snp_txn_id, snp_tgt_id, req.param, req.dirty, beat, beat_data(beat),
+    DCacheCCHI.Tx.snpRespData(io.txdat.bits, snp_txn_id, snp_tgt_id, req.snoop_state, req.data_dirty, beat, beat_data(beat),
       req.corrupt, trace_tag, cchiDcacheSrcId(resp_channel))
     when (io.txdat.fire) {
       remain_clr := PriorityEncoderOH(remain_dup_1)

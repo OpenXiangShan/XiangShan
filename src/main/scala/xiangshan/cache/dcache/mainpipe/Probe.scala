@@ -19,7 +19,6 @@ package xiangshan.cache
 import org.chipsalliance.cde.config.Parameters
 import chisel3._
 import chisel3.util._
-import freechips.rocketchip.tilelink.TLPermissions
 import oceanus.compactchi._
 import utility.{XSDebug, XSPerfAccumulate, HasPerfEvents}
 
@@ -30,13 +29,13 @@ class ProbeReq(implicit p: Parameters) extends DCacheBundle
   val opcode = UInt()
   val addr   = UInt(PAddrBits.W)
   val vaddr  = UInt(VAddrBits.W) // l2 uses vaddr index to probe l1
-  val param  = UInt(TLPermissions.bdWidth.W)
+  val target = UInt(L1DCohSnoopTarget.width.W)
   val trace_tag = UInt(1.W)
   val snp_channel = UInt(CCHIChannelBits.W)
 
   def dump(cond: Bool) = {
-    XSDebug(cond, "ProbeReq txn_id: %d opcode: %d addr: %x param: %d\n",
-      txn_id, opcode, addr, param)
+    XSDebug(cond, "ProbeReq txn_id: %d opcode: %d addr: %x target: %d\n",
+      txn_id, opcode, addr, target)
   }
 }
 
@@ -98,7 +97,7 @@ class ProbeEntry(implicit p: Parameters) extends DCacheModule {
     pipe_req := DontCare
     pipe_req.miss := false.B
     pipe_req.probe := true.B
-    pipe_req.probe_param := req.param
+    pipe_req.probe_target := req.target
     pipe_req.addr   := req.addr
     pipe_req.vaddr  := req.vaddr
     pipe_req.probe_snp_txn_id := req.txn_id
@@ -163,12 +162,7 @@ class ProbeQueue()(implicit p: Parameters) extends DCacheModule with HasPerfEven
   } else {
     req.vaddr := snp_addr
   }
-  req.param := MuxLookup(snp.Opcode, TLPermissions.toN)(Seq(
-    CCHIOpcode.SnpToClean.U -> TLPermissions.toT,
-    CCHIOpcode.SnpToShared.U -> TLPermissions.toB,
-    CCHIOpcode.SnpToInvalid.U -> TLPermissions.toN,
-    CCHIOpcode.SnpMakeInvalid.U -> TLPermissions.toN
-  ))
+  req.target := DCacheCCHI.Rx.snoopTarget(snp.Opcode)
   req.trace_tag := snp.TraceTag
   req.snp_channel := io.rxsnp_channel
 

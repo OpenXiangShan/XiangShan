@@ -18,8 +18,6 @@ package xiangshan.cache
 
 import chisel3._
 import chisel3.util._
-import freechips.rocketchip.tilelink.TLPermissions._
-import freechips.rocketchip.tilelink.TLPermissions
 import org.chipsalliance.cde.config.Parameters
 import utility._
 import xiangshan.mem.HasL1PrefetchSourceParameter
@@ -34,7 +32,7 @@ class MainPipeReq(implicit p: Parameters) extends DCacheBundle {
   val miss_fail_cause_evict_btot = Bool()
 
   val probe = Bool()
-  val probe_param = UInt(TLPermissions.bdWidth.W)
+  val probe_target = UInt(L1DCohSnoopTarget.width.W)
   val probe_snp_txn_id = UInt(DCacheCCHI.dnTxnIdWidth.W)
   val probe_snp_src_id = UInt(DCacheCCHI.dnNodeIdWidth.W)
   val probe_snp_trace_tag = UInt(1.W)
@@ -638,33 +636,8 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   val s3_sc_fail  = Wire(Bool()) // miss or lr mismatch
   val s3_need_replacement = RegEnable(s2_need_replacement && !s2_refill_tag_eq_way, s2_fire_to_s3)
 
-  // Keep the existing TL report encoding at the WBQ boundary until the snoop migration.
-  def probeShrinkParam(state: UInt, param: UInt): UInt = {
-    MuxLookup(Cat(param, state), 0.U(cWidth.W))(Seq(
-      Cat(toT, L1DCohState.UniqueDirty)  -> TtoT,
-      Cat(toT, L1DCohState.UniqueClean)  -> TtoT,
-      Cat(toT, L1DCohState.SharedClean)  -> BtoB,
-      Cat(toT, L1DCohState.Invalid)      -> NtoN,
-      Cat(toB, L1DCohState.UniqueDirty)  -> TtoB,
-      Cat(toB, L1DCohState.UniqueClean)  -> TtoB,
-      Cat(toB, L1DCohState.SharedClean)  -> BtoB,
-      Cat(toB, L1DCohState.Invalid)      -> NtoN,
-      Cat(toN, L1DCohState.UniqueDirty)  -> TtoN,
-      Cat(toN, L1DCohState.UniqueClean)  -> TtoN,
-      Cat(toN, L1DCohState.SharedClean)  -> BtoN,
-      Cat(toN, L1DCohState.Invalid)      -> NtoN
-    ))
-  }
-
-  val s3_probe_target = Mux(
-    s3_req.probe_param === toT,
-    L1DCohSnoopTarget.Unique,
-    Mux(s3_req.probe_param === toB, L1DCohSnoopTarget.Shared, L1DCohSnoopTarget.Invalid)
-  )
-  val probe_snoop = L1DCohState.onSnoop(s3_coh.state, s3_probe_target)
-  val probe_shrink_param = probeShrinkParam(s3_coh.state, s3_req.probe_param)
+  val probe_snoop = L1DCohState.onSnoop(s3_coh.state, s3_req.probe_target)
   val probe_new_coh = L1DCohState(probe_snoop.nextState)
-  val miss_shrink_param = probeShrinkParam(s3_coh.state, toN)
 
   val miss_update_meta = s3_req.miss
   val probe_update_meta = s3_req.probe && s3_tag_match && s3_coh =/= probe_new_coh
@@ -829,9 +802,8 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   val replace_wb = s3_req.replace
   val need_wb = miss_wb || probe_wb || replace_wb
 
-  val writeback_param = Mux(probe_wb, probe_shrink_param, miss_shrink_param)
   val probe_has_data = s3_tag_match && s3_req.probe &&
-    s3_coh === L1DCohState.UniqueDirty && !s3_req.probe_snp_make_invalid
+    probe_snoop.wasDirty && !s3_req.probe_snp_make_invalid
   val writeback_data = if (dcacheParameters.alwaysReleaseData) {
     probe_has_data || (s3_coh === L1DCohState.UniqueDirty && !s3_req.probe) ||
     (miss_wb || replace_wb) && s3_coh.state =/= L1DCohState.Invalid
@@ -1127,10 +1099,13 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
     ) && need_wb
 
   io.wb.bits.addr := get_block_addr(Cat(s3_tag, get_untag(s3_req.vaddr)))
-  io.wb.bits.param := writeback_param
+  io.wb.bits.snoop_state := Mux(probe_wb, probe_snoop.nextState, L1DCohState.Invalid)
   io.wb.bits.voluntary := s3_req.miss || s3_req.replace
   io.wb.bits.hasData := writeback_data && !s3_tag_error_wb
-  io.wb.bits.dirty := s3_coh === L1DCohState.UniqueDirty && !(s3_req.probe && s3_req.probe_snp_make_invalid)
+  io.wb.bits.data_dirty := Mux(probe_wb,
+    probe_snoop.wasDirty && !s3_req.probe_snp_make_invalid,
+    s3_coh === L1DCohState.UniqueDirty
+  )
   io.wb.bits.data := s3_data_line
   io.wb.bits.corrupt := s3_tag_error_wb || s3_data_error_wb
   io.wb.bits.snp_txn_id := Mux(s3_req.probe, s3_req.probe_snp_txn_id, 0.U)
