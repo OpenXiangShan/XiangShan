@@ -771,13 +771,22 @@ class StoreUnitS3(param: ExeUnitParams)(
   val headExceptionVec = head.uop.exceptionVec
   val headHasException = headValid && head.hasException.get
 
+  val useHeadExceptionVa = headHasException ||
+    (headValid &&
+      in.uop.exceptionVec(storeAddrMisaligned) &&
+      !in.uop.exceptionVec(breakPoint))
   wbData.vaddr := Mux(headValid, head.vaddr, in.vaddr)
   wbData.mask := Mux(headValid, head.mask, in.mask)
-  wbData.fullva := Mux(headHasException, head.fullva, in.fullva)
+  wbData.fullva := Mux(useHeadExceptionVa, head.fullva, in.fullva)
   wbData.hasException.get := hasException || headHasException
   wbData.uop.exceptionVec := Mux(headHasException, headExceptionVec, in.uop.exceptionVec)
   wbData.uop.trigger := Mux(headHasException, head.uop.trigger, in.uop.trigger)
   wbData.tlbException.get := Mux(headHasException, head.tlbException.get, in.tlbException.get)
+  wbData.tlbException.get.vaNeedExt := Mux(
+    useHeadExceptionVa,
+    head.tlbException.get.vaNeedExt,
+    in.tlbException.get.vaNeedExt
+  )
   // Todo[Vector]: support vector exception
   wbData.isForVSnonLeafPTE.get := Mux(
     headHasException,
