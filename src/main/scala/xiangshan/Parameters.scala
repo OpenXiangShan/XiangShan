@@ -177,8 +177,6 @@ case class XSCoreParameters
   VecMemLSQEnqIteratorNumberSeq: Seq[Int] = Seq(16, 16, 16, 16, 16, 16),
   StoreBufferSize: Int = 16,
   StoreBufferThreshold: Int = 9,
-  EnableSbufferEarlyHint: Boolean = false,
-  SbufferEarlyHintMargin: Int = 0,
   EnsbufferWidth: Int = 2,
   LoadDependencyWidth: Int = 2,
   // ============ VLSU ============
@@ -816,8 +814,6 @@ trait HasXSParameter {
   def VecMemLSQEnqIteratorNumberSeq = coreParams.VecMemLSQEnqIteratorNumberSeq
   def StoreBufferSize = coreParams.StoreBufferSize
   def StoreBufferThreshold = coreParams.StoreBufferThreshold
-  def SbufferEarlyHintMargin = coreParams.SbufferEarlyHintMargin
-  def enableSbufferEarlyHint = coreParams.EnableSbufferEarlyHint
   def EnsbufferWidth = coreParams.EnsbufferWidth
   def LoadDependencyWidth = coreParams.LoadDependencyWidth
   def VlMergeBufferSize = coreParams.VlMergeBufferSize

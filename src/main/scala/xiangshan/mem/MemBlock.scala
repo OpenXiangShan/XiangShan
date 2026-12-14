@@ -338,7 +338,11 @@ class MemBlockInlined()(implicit p: Parameters) extends LazyModule
   )
 
   // NOTE: we currently only use one output port to L2 and L3 prefetch sender respectively
-  val l2_pf_sender_opt = if (coreParams.prefetcher.nonEmpty || enableSbufferEarlyHint)
+  // The L2 prefetch sideband is part of the general L1->L2 prefetch path: it
+  // exists whenever the L2 has a prefetch receiver (hardware prefetchers or an
+  // L1D that may source sbuffer hints), independently of the hint enable knob.
+  val l2_pf_sender_opt = if (coreParams.L2CacheParamsOpt.isDefined &&
+    (coreParams.prefetcher.nonEmpty || coreParams.dcacheParametersOpt.isDefined))
     Some(BundleBridgeSource(() => new L2PrefetchRecv)) else None
   val l3_pf_sender_opt = if (coreParams.prefetcher.nonEmpty)
     Some(BundleBridgeSource(() => new PrefetchRecv)) else None

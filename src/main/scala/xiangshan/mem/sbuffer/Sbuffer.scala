@@ -31,6 +31,25 @@ import xiangshan.cache._
 import difftest._
 import xscache.coupledL2.L2PrefetchRecv
 
+/** Elaboration-time configuration of the sbuffer early hint.
+  *
+  * `enable` turns hint generation on/off and `margin` is the number of
+  * store-buffer entries below the pressure threshold at which hints start
+  * (0 also disables it). It is a plain object in the mem subsystem so that
+  * changing it only touches this file; it is not platform-specific.
+  *
+  * Whether the L1-to-L2 prefetch sideband exists is decided separately from
+  * the L1D/L2 presence (it also carries the hardware prefetches), so the hint
+  * hardware is only gated by this knob and by the margin fitting the buffer.
+  */
+object SbufferEarlyHintConfig {
+  val enable: Boolean = true
+  val margin: Int = 4
+
+  def effectiveMargin(storeBufferSize: Int): Int =
+    if (enable && margin > 0 && margin < storeBufferSize) margin else 0
+}
+
 class SbufferEarlyHint(implicit p: Parameters) extends XSBundle {
   val paddr = UInt(PAddrBits.W)
 }
@@ -214,15 +233,24 @@ class SbufferData(implicit p: Parameters) extends XSModule with HasSbufferConst 
   io.maskOut := mask
 }
 
-class Sbuffer(implicit p: Parameters)
+class Sbuffer(
+  earlyHintMarginOverride: Option[Int] = None
+)(implicit p: Parameters)
   extends DCacheModule
     with HasSbufferConst
     with HasPerfEvents {
+  // The early-hint margin lives in the mem subsystem; an override is only used
+  // by the directed unit test, which instantiates Sbuffer directly.
+  val hintMargin = earlyHintMarginOverride
+    .getOrElse(SbufferEarlyHintConfig.effectiveMargin(StoreBufferSize))
+  require(hintMargin >= 0 && hintMargin < StoreBufferSize,
+    s"Sbuffer early hint margin ($hintMargin) must be in [0, StoreBufferSize($StoreBufferSize))")
+
   val io = IO(new Bundle() {
     val hartId = Input(UInt(hartIdLen.W))
     val in = Flipped(new SbufferWriteIO)  //Todo: store logic only support Width == 2 now
     val dcache = Flipped(new DCacheToSbufferIO)
-    val earlyHint = Option.when(enableSbufferEarlyHint)(Decoupled(new SbufferEarlyHint))
+    val earlyHint = Option.when(hintMargin > 0)(Decoupled(new SbufferEarlyHint))
     val forward = Vec(LoadPipelineWidth, Flipped(new SbufferForward))
     val sqempty = Input(Bool())
     val physicalStoreQueueFull = Input(Bool())
@@ -707,11 +735,9 @@ class Sbuffer(implicit p: Parameters)
   sbuffer_out_s0_fire := sbuffer_out_s0_valid && sbuffer_out_s0_cango
 
   io.earlyHint.zip(earlyHinted).foreach { case (hint, (hinted, hintHistory)) =>
-    // The margin is an elaboration-time parameter, configured in Configs.scala
-    // (WithSbufferEarlyHint), not a runtime Constantin.
-    require(SbufferEarlyHintMargin >= 0 && SbufferEarlyHintMargin < StoreBufferSize,
-      s"SbufferEarlyHintMargin ($SbufferEarlyHintMargin) must be in [0, StoreBufferSize($StoreBufferSize))")
-    val margin = SbufferEarlyHintMargin.U
+    // The margin comes from the mem-local SbufferEarlyHintConfig (or the
+    // directed unit test's override), checked above.
+    val margin = hintMargin.U
     // forceThreshold may exceed the pool size (it comes from the CSR/Constantin
     // threshold, independent of StoreBufferSize), clamp the pressure window to
     // the entries that actually exist in this buffer.

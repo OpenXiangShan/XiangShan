@@ -75,8 +75,6 @@ class L2TopInlined()(implicit p: Parameters) extends LazyModule
     (buffers, node)
   }
   val enableL2 = coreParams.L2CacheParamsOpt.isDefined
-  require(!enableSbufferEarlyHint || (enableL2 && coreParams.dcacheParametersOpt.isDefined),
-    "Sbuffer sideband early hints require a DCache and a CoupledL2")
   // =========== Components ============
   private val specMissEnabled = coreParams.dcacheParametersOpt.exists(_.enMissTrack)
   val l1_l2_fabric = LazyModule(new CustomL1L2Fabric(
@@ -119,7 +117,10 @@ class L2TopInlined()(implicit p: Parameters) extends LazyModule
   val l2cache = if (enableL2) {
     val l2Params = coreParams.L2CacheParamsOpt.get
     val defaultPrefetchers = l2Params.prefetch
-    val prefetchers = if (enableSbufferEarlyHint && !defaultPrefetchers.exists(_.isInstanceOf[PrefetchReceiverParams])) {
+    // The L2 prefetch receiver is part of the general L1->L2 prefetch path, so
+    // provide it whenever an L1D exists, even without a hardware prefetcher.
+    val prefetchers = if (coreParams.dcacheParametersOpt.isDefined &&
+      !defaultPrefetchers.exists(_.isInstanceOf[PrefetchReceiverParams])) {
       defaultPrefetchers :+ PrefetchReceiverParams()
     } else defaultPrefetchers
     val sliceCoherentClientMap =
