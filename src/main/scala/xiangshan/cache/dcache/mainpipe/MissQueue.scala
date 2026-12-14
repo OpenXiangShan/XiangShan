@@ -27,7 +27,6 @@ import chisel3._
 import chisel3.experimental.dataview._
 import chisel3.util._
 import difftest._
-import freechips.rocketchip.tilelink.TLPermissions
 import org.chipsalliance.cde.config.Parameters
 import utility._
 import xiangshan._
@@ -106,8 +105,7 @@ class MissReqStoreData(implicit p: Parameters) extends DCacheBundle {
 
 class MissQueueRefillInfo(implicit p: Parameters) extends MissReqStoreData {
   // refill_info for mainpipe req awake
-  val miss_param = UInt(TLPermissions.bdWidth.W)
-  val miss_dirty = Bool()
+  val refill_coh = new L1DCohState
   val error      = new TLError()
   val refill_latency = UInt(LATENCY_WIDTH.W)
 }
@@ -567,7 +565,7 @@ class MissEntry(reqNum: Int)(implicit p: Parameters) extends DCacheModule
   val dbid = Reg(UInt(DCacheCCHI.dnTxnIdWidth.W))
   // L2 slice SrcID from the CompData/Comp; echoed as CompAck TgtID (L2 routes UpRSP by it)
   val grant_src_id = Reg(UInt(DCacheCCHI.dnNodeIdWidth.W))
-  val grant_param = Reg(UInt(TLPermissions.bdWidth.W))
+  val refill_coh = Reg(UInt(L1DCohState.width.W))
 
   // refill data with store data, this reg will be used to store:
   // 1. store data (if needed), before l2 refill data
@@ -763,7 +761,6 @@ class MissEntry(reqNum: Int)(implicit p: Parameters) extends DCacheModule
   }
 
   val hasData = RegInit(true.B)
-  val isDirty = RegInit(false.B)
   io.wfi.wfiSafe := GatedValidRegNext(no_pending && io.wfi.wfiReq)
 
   val next_dataid0 = got_dataid0 || (io.rxdat.fire && io.rxdat.bits.DataID === 0.U)
@@ -777,8 +774,7 @@ class MissEntry(reqNum: Int)(implicit p: Parameters) extends DCacheModule
     w_grantfirst := true.B
     dbid := io.rxdat.bits.DBID
     grant_src_id := io.rxdat.bits.SrcID
-    grant_param := DCacheCCHI.Rx.grantParam(io.rxdat.bits.Resp)
-    isDirty := DCacheCCHI.Rx.dirty(io.rxdat.bits.Resp)
+    refill_coh := DCacheCCHI.Rx.refillCoh(io.rxdat.bits.Resp)
     got_dataid0 := next_dataid0
     got_dataid1 := next_dataid1
     w_grantlast := refill_done
@@ -801,8 +797,7 @@ class MissEntry(reqNum: Int)(implicit p: Parameters) extends DCacheModule
     w_grantfirst := true.B
     dbid := io.rxrsp.bits.DBID
     grant_src_id := io.rxrsp.bits.SrcID
-    grant_param := DCacheCCHI.Rx.grantParam(io.rxrsp.bits.Resp)
-    isDirty := DCacheCCHI.Rx.dirty(io.rxrsp.bits.Resp)
+    refill_coh := DCacheCCHI.Rx.refillCoh(io.rxrsp.bits.Resp)
     w_grantlast := true.B
     no_pending := true.B
     hasData := false.B
@@ -1017,8 +1012,7 @@ for(i <- 0 until reqNum) {
   io.refill_info.valid := req_valid && w_grantlast
   io.refill_info.bits.store_data := refill_and_store_data.asUInt
   io.refill_info.bits.store_mask := ~0.U(blockBytes.W)
-  io.refill_info.bits.miss_param := grant_param
-  io.refill_info.bits.miss_dirty := isDirty
+  io.refill_info.bits.refill_coh.state := refill_coh
   io.refill_info.bits.error.tl_denied  := denied
   io.refill_info.bits.error.tl_corrupt := corrupt
   io.refill_info.bits.refill_latency := Mux(

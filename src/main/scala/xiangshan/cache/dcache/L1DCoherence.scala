@@ -58,13 +58,13 @@ object L1DCohState {
     result
   }
 
-  def onRefill(op: UInt, shared: Bool, unique: Bool, dirty: Bool): UInt = {
+  def onRefill(op: UInt, refillCoh: UInt): UInt = {
     val validOp =
       op === L1DCohAccessOp.ReadOnly || op === L1DCohAccessOp.WriteIntent || op === L1DCohAccessOp.Write
-    val uniqueState = Mux(dirty, UniqueDirty, UniqueClean)
-    val readState = Mux(unique, uniqueState, Mux(shared, SharedClean, Invalid))
-    val writeIntentState = Mux(unique, uniqueState, Invalid)
-    val writeState = Mux(unique, UniqueDirty, Invalid)
+    val hasUnique = refillCoh === UniqueClean || refillCoh === UniqueDirty
+    val readState = refillCoh
+    val writeIntentState = Mux(hasUnique, refillCoh, Invalid)
+    val writeState = Mux(hasUnique, UniqueDirty, Invalid)
 
     assert(validOp, "Invalid L1D coherence access operation")
     Mux(

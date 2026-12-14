@@ -30,8 +30,6 @@ import xiangshan.mem.{L1PrefetchReq, skidBuffer}
 class MainPipeReq(implicit p: Parameters) extends DCacheBundle {
   val miss = Bool() // only amo miss will refill in main pipe
   val miss_id = UInt(log2Up(cfg.nMissEntries).W)
-  val miss_param = UInt(TLPermissions.bdWidth.W)
-  val miss_dirty = Bool()
   val occupy_way = UInt(nWays.W)
   val miss_fail_cause_evict_btot = Bool()
 
@@ -88,7 +86,6 @@ class MainPipeReq(implicit p: Parameters) extends DCacheBundle {
     val req = Wire(new MainPipeReq)
     req := DontCare
     req.miss := false.B
-    req.miss_dirty := false.B
     req.probe := false.B
     req.source := STORE_SOURCE.U
     req.cmd := store.cmd
@@ -107,7 +104,6 @@ class MainPipeReq(implicit p: Parameters) extends DCacheBundle {
     val req = Wire(new MainPipeReq)
     req := DontCare
     req.miss := false.B
-    req.miss_dirty := false.B
     req.probe := false.B
     req.source := DCACHE_PREFETCH_SOURCE.U
     req.cmd := MemoryOpConstants.M_PFR
@@ -591,8 +587,7 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   // s3: write data, meta and tag
   val s3_valid = RegInit(false.B)
   val s3_req = RegEnable(s2_req, s2_valid_to_s3)
-  val s3_miss_param = RegEnable(io.refill_info.bits.miss_param, s2_valid_to_s3)
-  val s3_miss_dirty = RegEnable(io.refill_info.bits.miss_dirty, s2_fire_to_s3)
+  val s3_miss_coh = RegEnable(io.refill_info.bits.refill_coh.state, s2_valid_to_s3)
   val s3_tag = RegEnable(s2_tag, s2_valid_to_s3)
   val s3_tag_match = RegEnable(s2_tag_match, s2_fire_to_s3)
   val s3_coh = RegEnable(s2_coh, s2_fire_to_s3)
@@ -678,12 +673,7 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   val amo_wait_amoalu = s3_req.isAMO && s3_req.cmd =/= M_XLR && s3_req.cmd =/= M_XSC && !isAMOCAS(s3_req.cmd)
   val update_meta = (miss_update_meta || probe_update_meta || store_update_meta || amo_update_meta) && !s3_req.replace
 
-  val miss_new_coh = L1DCohState(L1DCohState.onRefill(
-    L1DCohAccessOp.fromCommand(s3_req.cmd),
-    s3_miss_param === toB,
-    s3_miss_param === toT,
-    s3_miss_dirty
-  ))
+  val miss_new_coh = L1DCohState(L1DCohState.onRefill(L1DCohAccessOp.fromCommand(s3_req.cmd), s3_miss_coh))
 
   // report ecc error
   val s3_tag_error_beu = RegEnable(s2_tag_error, s2_fire)

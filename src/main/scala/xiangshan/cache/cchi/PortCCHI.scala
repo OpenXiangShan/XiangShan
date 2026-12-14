@@ -215,15 +215,16 @@ object DCacheCCHI {
   }
 
   object Rx {
-    // UC*→toT, SC*→toB, I*→toN; *_PD → dirty
-    def grantParam(resp: UInt): UInt = {
-      MuxLookup(resp(1, 0), TLPermissions.toN)(Seq(
-        2.U(2.W) -> TLPermissions.toT, // UC
-        1.U(2.W) -> TLPermissions.toB, // SC
-        0.U(2.W) -> TLPermissions.toN  // I
-      ))
-    }
-    def dirty(resp: UInt): Bool = CCHIResp.isPD(resp)
+    // Decode the CCHI response status directly into the L1D refill state.
+    def refillCoh(resp: UInt): UInt = MuxLookup(resp, L1DCohState.Invalid)(Seq(
+      CCHIResp.I.U     -> L1DCohState.Invalid,
+      CCHIResp.SC.U    -> L1DCohState.SharedClean,
+      CCHIResp.UC.U    -> L1DCohState.UniqueClean,
+      CCHIResp.I_PD.U  -> L1DCohState.Invalid,
+      CCHIResp.SC_PD.U -> L1DCohState.SharedClean,
+      CCHIResp.UC_PD.U -> L1DCohState.UniqueDirty
+    ))
+
     def denied(respErr: UInt): Bool = respErr === "b11".U // NDERR
     def corrupt(respErr: UInt): Bool = respErr === "b10".U || respErr === "b11".U // DERR | NDERR
   }
