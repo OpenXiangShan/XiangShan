@@ -584,7 +584,7 @@ class DefaultConfig(n: Int = 1) extends Config(
       EnableStorePrefetchSMS = false,
       EnableStorePrefetchSPB = false,
       prefetcher = Seq(StreamStrideParams(enableStream = true, enableStride = false)),
-      L2CacheParamsOpt = p.L2CacheParamsOpt.map(_.copy(prefetch = Seq(PrefetchReceiverParams()))),
+      L2CacheParamsOpt = p.L2CacheParamsOpt.map(_.copy(prefetch = Nil)),
       frontendParameters = p.frontendParameters.copy(
         icacheParameters = p.frontendParameters.icacheParameters.copy(EnablePrefetcher = false)
       )
