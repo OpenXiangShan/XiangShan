@@ -19,7 +19,6 @@ package xiangshan.cache
 import org.chipsalliance.cde.config.Parameters
 import chisel3._
 import chisel3.util._
-import freechips.rocketchip.tilelink.ClientMetadata
 import utility.{XSDebug, XSPerfAccumulate, HasPerfEvents}
 import xiangshan.L1CacheErrorInfo
 
@@ -128,12 +127,14 @@ class StorePipe(id: Int)(implicit p: Parameters) extends DCacheModule{
   val s1_tag_match = Wire(UInt(nWays.W))
   s1_tag_match := wayMap((wayid: Int) => {s1_tag_resp(wayid) === get_tag(s1_paddr) && s1_meta_resp(wayid).coh.isValid()}).asUInt
   val s1_fake_meta = Wire(new Meta)
-  s1_fake_meta.coh := ClientMetadata.onReset
+  s1_fake_meta.coh := L1DCohState.onReset
   val s1_hit_meta = Mux(s1_tag_match.orR, Mux1H(s1_tag_match, wayMap((wayid: Int) => {s1_meta_resp(wayid)})), s1_fake_meta)
   val s1_hit_coh = s1_hit_meta.coh
 
-  val (s1_has_permission, _, s1_new_hit_coh) = s1_hit_coh.onAccess(s1_req.cmd)
-  val s1_hit = s1_has_permission && s1_new_hit_coh === s1_hit_coh && s1_tag_match.orR
+  val s1_access = L1DCohState.onAccess(s1_hit_coh.state, L1DCohAccessOp.fromCommand(s1_req.cmd))
+  val s1_has_permission = s1_access.hit
+  val s1_coh_after_access = L1DCohState(s1_access.nextState)
+  val s1_hit = s1_has_permission && s1_coh_after_access === s1_hit_coh && s1_tag_match.orR
 
   /**
     * Don't choose a replace_way anymore

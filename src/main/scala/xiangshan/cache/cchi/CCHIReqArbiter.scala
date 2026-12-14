@@ -34,7 +34,7 @@ class CCHIReqArbiter(implicit p: Parameters) extends DCacheModule {
         request.bits.id,
         request.bits.paddr,
         request.bits.alias(DCacheCCHI.tagAliasWidth - 1, 0),
-        request.bits.grow,
+        request.bits.coh_request,
         false.B,
         cchiDcacheSrcId(ch.U)
       )

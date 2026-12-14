@@ -27,7 +27,7 @@ import chisel3._
 import chisel3.experimental.dataview._
 import chisel3.util._
 import difftest._
-import freechips.rocketchip.tilelink.{ClientMetadata, TLPermissions}
+import freechips.rocketchip.tilelink.TLPermissions
 import org.chipsalliance.cde.config.Parameters
 import utility._
 import xiangshan._
@@ -61,7 +61,7 @@ class MissReqWoStoreData(implicit p: Parameters) extends DCacheBundle {
   val amo_mask   = UInt(QuadWordBytes.W)
   val amo_cmp    = UInt(QuadWordBits.W) // data to be compared in AMOCAS
 
-  val req_coh = new ClientMetadata
+  val req_coh = new L1DCohState
   val id = UInt(reqIdWidth.W)
 
   /**
@@ -291,13 +291,13 @@ class MissReqPipeRegBundle()(implicit p: Parameters) extends DCacheBundle
 
   def get_acquire(l2_pf_store_only: Bool): FlitREQ = {
     val acquire = Wire(new FlitREQ)
-    val grow_param = req.req_coh.onAccess(req.cmd)._2
+    val coh_request = L1DCohState.onAccess(req.req_coh.state, L1DCohAccessOp.fromCommand(req.cmd)).request
     DCacheCCHI.Tx.missReq(
       acquire,
       mshr_id,
       get_block_addr(req.addr),
       get_alias(req.vaddr),
-      grow_param,
+      coh_request,
       req.full_overwrite,
       cchiDcacheSrcId(selectCCHIChannel(req.addr, mshr_id))
     )
@@ -956,13 +956,13 @@ for(i <- 0 until reqNum) {
   io.txreq.valid := !s_acquire &&
     !(io.miss_req_pipe_reg.merge && !io.miss_req_pipe_reg.cancel && miss_req_pipe_reg_bits.isFromStore) &&
     !io.wfi.wfiReq
-  val grow_param = req.req_coh.onAccess(req.cmd)._2
+  val coh_request = L1DCohState.onAccess(req.req_coh.state, L1DCohAccessOp.fromCommand(req.cmd)).request
   DCacheCCHI.Tx.missReq(
     io.txreq.bits,
     io.id,
     req.addr,
     get_alias(req.vaddr),
-    grow_param,
+    coh_request,
     full_overwrite,
     cchiDcacheSrcId(channel_sel)
   )
@@ -1648,7 +1648,7 @@ class MissQueue(reqNum: Int)(implicit p: Parameters) extends DCacheModule
     io.spec_fabric.candidate(w).bits.vaddr := request.bits.vaddr
     io.spec_fabric.candidate(w).bits.paddr := get_block_addr(request.bits.paddr)
     io.spec_fabric.candidate(w).bits.pc := request.bits.pc
-    io.spec_fabric.candidate(w).bits.grow := request.bits.grow
+    io.spec_fabric.candidate(w).bits.coh_request := request.bits.coh_request
     io.spec_fabric.candidate(w).bits.id := choice.id
     io.spec_fabric.candidate(w).bits.alias := get_alias(request.bits.vaddr)
     io.spec_fabric.candidate(w).bits.prefetch := !io.l2_pf_store_only

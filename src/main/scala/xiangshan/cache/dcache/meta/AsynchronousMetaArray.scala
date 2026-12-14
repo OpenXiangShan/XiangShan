@@ -18,17 +18,16 @@ package xiangshan.cache
 
 import chisel3._
 import chisel3.util._
-import freechips.rocketchip.tilelink.ClientMetadata
 import org.chipsalliance.cde.config.Parameters
 
 class Meta(implicit p: Parameters) extends DCacheBundle {
-  val coh = new ClientMetadata
+  val coh = new L1DCohState
 }
 
 object Meta {
   def apply(meta: UInt)(implicit p: Parameters) = {
     val m = Wire(new Meta)
-    m.coh := meta.asTypeOf(new ClientMetadata)
+    m.coh := meta.asTypeOf(new L1DCohState)
     m
   }
 }

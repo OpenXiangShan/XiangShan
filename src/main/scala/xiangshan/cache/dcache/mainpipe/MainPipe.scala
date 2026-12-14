@@ -18,10 +18,8 @@ package xiangshan.cache
 
 import chisel3._
 import chisel3.util._
-import freechips.rocketchip.tilelink.ClientStates._
-import freechips.rocketchip.tilelink.MemoryOpCategories._
 import freechips.rocketchip.tilelink.TLPermissions._
-import freechips.rocketchip.tilelink.{ClientMetadata, ClientStates, TLPermissions}
+import freechips.rocketchip.tilelink.TLPermissions
 import org.chipsalliance.cde.config.Parameters
 import utility._
 import xiangshan.mem.HasL1PrefetchSourceParameter
@@ -356,11 +354,11 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
 
   val meta_resp = Wire(Vec(nWays, (new Meta).asUInt))
   val s1_repl_way_en = WireInit(0.U(nWays.W))
-  val s1_repl_coh = ParallelMux(s1_repl_way_en.asBools, (0 until nWays).map(w => meta_resp(w))).asTypeOf(new ClientMetadata)
+  val s1_repl_coh = ParallelMux(s1_repl_way_en.asBools, (0 until nWays).map(w => meta_resp(w))).asTypeOf(new L1DCohState)
   val s1_need_data = if (dcacheParameters.alwaysReleaseData) {
     RegEnable(banked_need_data, s0_fire)
   } else {
-    Mux(!s1_req.miss, RegEnable(banked_need_data, s0_fire), s1_repl_coh.state === ClientStates.Dirty)
+    Mux(!s1_req.miss, RegEnable(banked_need_data, s0_fire), s1_repl_coh.state === L1DCohState.UniqueDirty)
   }
 
   val s1_banked_rmask = RegEnable(s0_banked_rmask, s0_fire)
@@ -413,7 +411,7 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   val s1_real_tag_match_way = PriorityEncoder(s1_real_tag_eq_way)
 
   val s1_hit_tag = get_tag(s1_req.addr)
-  val s1_hit_coh = ClientMetadata(ParallelMux(s1_tag_ecc_match_way.asBools, (0 until nWays).map(w => meta_resp(w))))
+  val s1_hit_coh = L1DCohState(ParallelMux(s1_tag_ecc_match_way.asBools, (0 until nWays).map(w => meta_resp(w))))
   val s1_hit_prefetch = ParallelMux(s1_tag_ecc_match_way.asBools, (0 until nWays).map(w => io.extra_meta_resp(w).prefetch))
   val s1_extra_meta = Wire(io.extra_meta_resp.head.cloneType)
   s1_extra_meta := Mux(
@@ -449,7 +447,7 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   val s1_real_tag = ParallelMux(s1_real_tag_match_way_en.asBools, (0 until nWays).map(w => io.tag_resp(w)))
 
   val s1_need_replacement = s1_req.miss && !s1_tag_match
-  val s1_need_eviction = s1_req.miss && !s1_tag_match && s1_repl_coh.state =/= ClientStates.Nothing
+  val s1_need_eviction = s1_req.miss && !s1_tag_match && s1_repl_coh.state =/= L1DCohState.Invalid
 
   val s1_way_en = Mux(io.pseudo_error.valid && s1_has_real_tag_eq_way, s1_real_tag_match_way_en, 
                       Mux(s1_need_replacement, s1_repl_way_en, s1_tag_ecc_match_way))
@@ -463,12 +461,15 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   XSPerfAccumulate("store_has_invalid_way_but_select_valid_way", io.replace_way.set.valid && wayMap(w => !meta_resp(w).asTypeOf(new Meta).coh.isValid()).asUInt.orR && s1_need_replacement && s1_repl_coh.isValid())
   XSPerfAccumulate("store_using_replacement", io.replace_way.set.valid && s1_need_replacement)
 
-  val (s1_has_permission, s1_shrink_perm, s1_new_hit_coh) = s1_hit_coh.onAccess(s1_req.cmd)
+  val s1_access = L1DCohState.onAccess(s1_hit_coh.state, L1DCohAccessOp.fromCommand(s1_req.cmd))
+  val s1_has_permission = s1_access.hit
+  val s1_access_request = s1_access.request
+  val s1_coh_after_access = L1DCohState(s1_access.nextState)
   val s1_hit = s1_tag_match && s1_has_permission
   val s1_isStore = !s1_req.replace && !s1_req.probe && !s1_req.miss && s1_req.isStore
   val s1_isAMO = !s1_req.replace && !s1_req.probe && !s1_req.miss && s1_req.isAMO && s1_req.cmd =/= M_XSC
   val s1_pregen_can_go_to_mq = (s1_isStore || s1_isAMO || s1_isPrefetch) && !s1_hit
-  val s1_grow_perm = s1_shrink_perm === BtoT && !s1_has_permission
+  val s1_grow_perm = s1_access_request === L1DCohRequest.SharedToUnique && !s1_has_permission
 
   // s2: select data, return resp if this is a store miss
   val s2_valid = RegInit(false.B)
@@ -481,7 +482,7 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   val s2_tag_ecc_match_way = RegEnable(s1_tag_ecc_match_way, s1_fire)
   val s2_hit_coh = RegEnable(s1_hit_coh, s1_fire)
   val s2_has_permission = RegEnable(s1_has_permission, s1_fire)
-  val s2_new_hit_coh = RegEnable(s1_new_hit_coh, s1_fire)
+  val s2_coh_after_access = RegEnable(s1_coh_after_access, s1_fire)
   val s2_grow_perm = RegEnable(s1_grow_perm, s1_fire) && s2_tag_match
   val s2_hit_prefetch = RegEnable(s1_hit_prefetch, s1_fire)
 
@@ -509,7 +510,7 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   val s2_refill_latency = Mux(io.refill_info.valid && isFromL1Prefetch(s2_req.pf_source), io.refill_info.bits.refill_latency, 0.U)
   val s2_error = s2_flag_error.asUInt.orR || s2_tag_error || s2_l2_error.asUInt.orR // data_error not included
 
-  val s2_may_report_data_error = s2_need_data && s2_coh.state =/= ClientStates.Nothing
+  val s2_may_report_data_error = s2_need_data && s2_coh.state =/= L1DCohState.Invalid
 
   val s2_hit = (s2_tag_match || s2_refill_tag_eq_way) && s2_has_permission
   val s2_sc = s2_req.cmd === M_XSC
@@ -599,7 +600,7 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   val s3_amo_hit = RegEnable(s2_amo_hit, s2_fire_to_s3)
   val s3_store_hit = RegEnable(s2_store_hit, s2_fire_to_s3)
   val s3_hit_coh = RegEnable(s2_hit_coh, s2_fire_to_s3)
-  val s3_new_hit_coh = RegEnable(s2_new_hit_coh, s2_fire_to_s3)
+  val s3_coh_after_access = RegEnable(s2_coh_after_access, s2_fire_to_s3)
   val s3_way_en = RegEnable(s2_way_en, s2_fire_to_s3)
   val s3_banked_store_wmask = RegEnable(s2_banked_store_wmask, s2_fire_to_s3)
   val s3_idx = RegEnable(s2_idx, s2_fire_to_s3)
@@ -642,31 +643,47 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   val s3_sc_fail  = Wire(Bool()) // miss or lr mismatch
   val s3_need_replacement = RegEnable(s2_need_replacement && !s2_refill_tag_eq_way, s2_fire_to_s3)
 
-  val (_, probe_shrink_param, probe_new_coh) = s3_coh.onProbe(s3_req.probe_param)
-  val (_, miss_shrink_param, _) = s3_coh.onCacheControl(M_FLUSH)
+  // Keep the existing TL report encoding at the WBQ boundary until the snoop migration.
+  def probeShrinkParam(state: UInt, param: UInt): UInt = {
+    MuxLookup(Cat(param, state), 0.U(cWidth.W))(Seq(
+      Cat(toT, L1DCohState.UniqueDirty)  -> TtoT,
+      Cat(toT, L1DCohState.UniqueClean)  -> TtoT,
+      Cat(toT, L1DCohState.SharedClean)  -> BtoB,
+      Cat(toT, L1DCohState.Invalid)      -> NtoN,
+      Cat(toB, L1DCohState.UniqueDirty)  -> TtoB,
+      Cat(toB, L1DCohState.UniqueClean)  -> TtoB,
+      Cat(toB, L1DCohState.SharedClean)  -> BtoB,
+      Cat(toB, L1DCohState.Invalid)      -> NtoN,
+      Cat(toN, L1DCohState.UniqueDirty)  -> TtoN,
+      Cat(toN, L1DCohState.UniqueClean)  -> TtoN,
+      Cat(toN, L1DCohState.SharedClean)  -> BtoN,
+      Cat(toN, L1DCohState.Invalid)      -> NtoN
+    ))
+  }
+
+  val s3_probe_target = Mux(
+    s3_req.probe_param === toT,
+    L1DCohSnoopTarget.Unique,
+    Mux(s3_req.probe_param === toB, L1DCohSnoopTarget.Shared, L1DCohSnoopTarget.Invalid)
+  )
+  val probe_snoop = L1DCohState.onSnoop(s3_coh.state, s3_probe_target)
+  val probe_shrink_param = probeShrinkParam(s3_coh.state, s3_req.probe_param)
+  val probe_new_coh = L1DCohState(probe_snoop.nextState)
+  val miss_shrink_param = probeShrinkParam(s3_coh.state, toN)
 
   val miss_update_meta = s3_req.miss
   val probe_update_meta = s3_req.probe && s3_tag_match && s3_coh =/= probe_new_coh
-  val store_update_meta = s3_req.isStore && !s3_req.probe && s3_hit_coh =/= s3_new_hit_coh
-  val amo_update_meta = s3_req.isAMO && !s3_req.probe && s3_hit_coh =/= s3_new_hit_coh && !s3_sc_fail
+  val store_update_meta = s3_req.isStore && !s3_req.probe && s3_hit_coh =/= s3_coh_after_access
+  val amo_update_meta = s3_req.isAMO && !s3_req.probe && s3_hit_coh =/= s3_coh_after_access && !s3_sc_fail
   val amo_wait_amoalu = s3_req.isAMO && s3_req.cmd =/= M_XLR && s3_req.cmd =/= M_XSC && !isAMOCAS(s3_req.cmd)
   val update_meta = (miss_update_meta || probe_update_meta || store_update_meta || amo_update_meta) && !s3_req.replace
 
-  def missCohGen(cmd: UInt, param: UInt, dirty: Bool) = {
-    val c = categorize(cmd)
-    MuxLookup(Cat(c, param, dirty), Nothing)(Seq(
-      //(effect param) -> (next)
-      Cat(rd, toB, false.B)  -> Branch,
-      Cat(rd, toB, true.B)   -> Branch,
-      Cat(rd, toT, false.B)  -> Trunk,
-      Cat(rd, toT, true.B)   -> Dirty,
-      Cat(wi, toT, false.B)  -> Trunk,
-      Cat(wi, toT, true.B)   -> Dirty,
-      Cat(wr, toT, false.B)  -> Dirty,
-      Cat(wr, toT, true.B)   -> Dirty))
-  }
-
-  val miss_new_coh = ClientMetadata(missCohGen(s3_req.cmd, s3_miss_param, s3_miss_dirty))
+  val miss_new_coh = L1DCohState(L1DCohState.onRefill(
+    L1DCohAccessOp.fromCommand(s3_req.cmd),
+    s3_miss_param === toB,
+    s3_miss_param === toT,
+    s3_miss_dirty
+  ))
 
   // report ecc error
   val s3_tag_error_beu = RegEnable(s2_tag_error, s2_fire)
@@ -817,19 +834,19 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
     )
   }
   val s3_amo_data_merged_reg = RegEnable(s3_amo_data_merged, do_amoalu)
-  val miss_wb = s3_req.miss && s3_need_replacement && s3_coh.state =/= ClientStates.Nothing
+  val miss_wb = s3_req.miss && s3_need_replacement && s3_coh.state =/= L1DCohState.Invalid
   val probe_wb = s3_req.probe
   val replace_wb = s3_req.replace
   val need_wb = miss_wb || probe_wb || replace_wb
 
   val writeback_param = Mux(probe_wb, probe_shrink_param, miss_shrink_param)
   val probe_has_data = s3_tag_match && s3_req.probe &&
-    s3_coh === ClientStates.Dirty && !s3_req.probe_snp_make_invalid
+    s3_coh === L1DCohState.UniqueDirty && !s3_req.probe_snp_make_invalid
   val writeback_data = if (dcacheParameters.alwaysReleaseData) {
-    probe_has_data || (s3_coh === ClientStates.Dirty && !s3_req.probe) ||
-    (miss_wb || replace_wb) && s3_coh.state =/= ClientStates.Nothing
+    probe_has_data || (s3_coh === L1DCohState.UniqueDirty && !s3_req.probe) ||
+    (miss_wb || replace_wb) && s3_coh.state =/= L1DCohState.Invalid
   } else {
-    probe_has_data || (s3_coh === ClientStates.Dirty && !s3_req.probe)
+    probe_has_data || (s3_coh === L1DCohState.UniqueDirty && !s3_req.probe)
   }
 
   val s3_probe_can_go = s3_req.probe && io.wb.ready && (io.meta_write.ready || !probe_update_meta)
@@ -842,7 +859,7 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
     (s3_s_amoalu || !amo_wait_amoalu) &&
     io.tag_write.ready &&
     io.wb.ready
-  val s3_replace_nothing = s3_req.replace && s3_coh.state === ClientStates.Nothing
+  val s3_replace_nothing = s3_req.replace && s3_coh.state === L1DCohState.Invalid
   val s3_replace_can_go = s3_req.replace && (s3_replace_nothing || io.wb.ready)
   val s3_can_go = s3_probe_can_go || s3_store_can_go || s3_amo_can_go || s3_miss_can_go || s3_replace_can_go || s3_prefetch_can_go
   val s3_update_data_cango = s3_store_can_go || s3_amo_can_go || s3_miss_can_go // used to speed up data_write gen
@@ -864,8 +881,8 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
       s3_probe_new_coh,
       Mux(
         store_update_meta || amo_update_meta,
-        s3_new_hit_coh,
-        ClientMetadata.onReset
+        s3_coh_after_access,
+        L1DCohState.onReset
       )
     )
   )
@@ -1020,7 +1037,7 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   io.error_flag_write.bits.way_en := s3_way_en
   io.error_flag_write.bits.error := s3_l2_error_wb
 
-  // if we use (prefetch_flag && meta =/= ClientStates.Nothing) for prefetch check
+  // if we use (prefetch_flag && meta =/= L1DCohState.Invalid) for prefetch check
   // prefetch_flag_write can be omited
   io.prefetch_flag_write.valid := s3_fire && s3_req.miss
   io.prefetch_flag_write.bits.idx := s3_idx
@@ -1123,7 +1140,7 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   io.wb.bits.param := writeback_param
   io.wb.bits.voluntary := s3_req.miss || s3_req.replace
   io.wb.bits.hasData := writeback_data && !s3_tag_error_wb
-  io.wb.bits.dirty := s3_coh === ClientStates.Dirty && !(s3_req.probe && s3_req.probe_snp_make_invalid)
+  io.wb.bits.dirty := s3_coh === L1DCohState.UniqueDirty && !(s3_req.probe && s3_req.probe_snp_make_invalid)
   io.wb.bits.data := s3_data_line
   io.wb.bits.corrupt := s3_tag_error_wb || s3_data_error_wb
   io.wb.bits.snp_txn_id := Mux(s3_req.probe, s3_req.probe_snp_txn_id, 0.U)

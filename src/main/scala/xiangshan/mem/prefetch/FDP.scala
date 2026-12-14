@@ -27,10 +27,6 @@ package xiangshan.mem.prefetch
 import org.chipsalliance.cde.config.Parameters
 import chisel3._
 import chisel3.util._
-import freechips.rocketchip.tilelink.ClientStates._
-import freechips.rocketchip.tilelink.MemoryOpCategories._
-import freechips.rocketchip.tilelink.TLPermissions._
-import freechips.rocketchip.tilelink.{ClientMetadata, ClientStates, TLPermissions}
 import utils._
 import utility._
 import utility.CircularQueuePtr

@@ -21,7 +21,6 @@ import chisel3.experimental.ExtModule
 import chisel3.util._
 import xscache.coupledL2.{IsKeywordKey, IsKeywordField, MemBackTypeMMField, MemPageTypeNCField, PCField, VaddrField}
 import freechips.rocketchip.diplomacy._
-import freechips.rocketchip.tilelink._
 import freechips.rocketchip.util.BundleFieldBase
 import xscache.common.{AliasField, PrefetchField}
 import org.chipsalliance.cde.config.Parameters
@@ -960,7 +959,7 @@ class DCacheSpecMissQueryIOBundle(implicit p: Parameters) extends DCacheBundle {
 
 class DCacheSpecMissReq(implicit p: Parameters) extends MissTrackLine {
   val pc = UInt(VAddrBits.W)
-  val grow = UInt(TLPermissions.aWidth.W)
+  val coh_request = UInt(L1DCohRequest.width.W)
 }
 
 class SpecMissFabricRequest(implicit p: Parameters) extends DCacheSpecMissReq {

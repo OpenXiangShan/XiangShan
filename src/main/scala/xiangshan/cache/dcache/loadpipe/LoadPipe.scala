@@ -17,9 +17,7 @@
 package xiangshan.cache
 
 import chisel3._
-import freechips.rocketchip.tilelink.ClientMetadata
 import chisel3.util._
-import freechips.rocketchip.tilelink.TLPermissions
 import org.chipsalliance.cde.config.Parameters
 import utility._
 import xiangshan.cache.wpu._
@@ -310,12 +308,13 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   io.bloom_filter_query.query.bits.addr := io.bloom_filter_query.query.bits.get_addr(s1_paddr_dup_dcache)
 
   // get s1_will_send_miss_req in lpad_s1
-  val (s1_has_permission, s1_shrink_perm, s1_new_hit_coh) = s1_hit_coh.onAccess(s1_req.cmd)
-  // SpecMiss can commit only after S2 confirms that no tag matched. Its
-  // permissions therefore start at Nothing, independently of the late SRAM
-  // response. Keep the command decode: a write prefetch needs NtoT, not NtoB.
-  io.spec_query.req.bits.grow := ClientMetadata.onReset.onAccess(s1_req.cmd)._2
-  val s1_hit = s1_tag_match_dup_dc && s1_has_permission && s1_hit_coh === s1_new_hit_coh
+  val s1_access = L1DCohState.onAccess(s1_hit_coh.state, L1DCohAccessOp.fromCommand(s1_req.cmd))
+  val s1_has_permission = s1_access.hit
+  val s1_coh_after_access = L1DCohState(s1_access.nextState)
+  val s1_spec_request = L1DCohState.onAccess(L1DCohState.Invalid, L1DCohAccessOp.fromCommand(s1_req.cmd)).request
+  // SpecMiss starts from Invalid independently of the late SRAM response.
+  io.spec_query.req.bits.coh_request := s1_spec_request
+  val s1_hit = s1_tag_match_dup_dc && s1_has_permission && s1_hit_coh === s1_coh_after_access
   val s1_will_send_miss_req = s1_valid && !s1_nack && !s1_hit
 
   // data read
@@ -355,7 +354,7 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   val s2_spec_candidate = RegNext(s1_spec_candidate, false.B)
   val s2_spec_reserved = io.spec_query.grant.valid
   val s2_spec_id = io.spec_query.grant.bits
-  val s2_spec_grow = RegEnable(io.spec_query.req.bits.grow, s1_fire)
+  val s2_spec_request = RegEnable(io.spec_query.req.bits.coh_request, s1_fire)
 
   // occupy set check, it will fail if the number of BtoT at same set great equal nWays - 1
   io.occupy_set := addr_to_dcache_set(s2_vaddr)
@@ -392,9 +391,9 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   val s2_hit_meta = RegEnable(s1_hit_meta, s1_fire)
   val s2_hit_coh = RegEnable(s1_hit_coh, s1_fire)
   val s2_has_permission = RegEnable(s1_has_permission, s1_fire)
-  val s2_new_hit_coh = RegEnable(s1_new_hit_coh, s1_fire)
+  val s2_coh_after_access = RegEnable(s1_coh_after_access, s1_fire)
   val s2_grow_perm_btot = RegEnable(
-    s1_shrink_perm === TLPermissions.BtoT && !s1_has_permission && s1_tag_match_dup_lsu && !s2_wpu_pred_fail,
+    s1_access.request === L1DCohRequest.SharedToUnique && s1_tag_match_dup_lsu && !s1_wpu_pred_fail,
     s1_fire
   )
   // BtoT occupy fail
@@ -405,9 +404,10 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   val s2_can_send_miss_req_dup = RegEnable(s1_will_send_miss_req, s1_fire)
   val s2_specmiss_confirm = s2_valid && s2_spec_reserved && !s2_tag_match &&
     !s2_tl_error.asUInt.orR && !s2_tag_error && !s2_btot_occupy_fail && !io.lsu.s2_kill
+  val s2_expected_spec_request = L1DCohState
+    .onAccess(s2_hit_coh.state, L1DCohAccessOp.fromCommand(s2_req.cmd)).request
   when (s2_specmiss_confirm) {
-    assert(s2_spec_grow === s2_hit_coh.onAccess(s2_req.cmd)._2,
-      "SpecMiss permissions must match the accurately confirmed miss")
+    assert(s2_spec_request === s2_expected_spec_request, "SpecMiss request must match the accurately confirmed miss")
   }
   val s2_request_cancel = io.lsu.s2_kill || s2_tag_error || s2_btot_occupy_fail
   val s2_miss_req_valid     = s2_valid && s2_can_send_miss_req
@@ -437,7 +437,7 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   val s2_hit_access = RegEnable(s1_hit_access, s1_fire)
   val s2_hit_refill_latency = RegEnable(s1_hit_refill_latency, s1_fire)
 
-  val s2_hit = s2_tag_match && s2_has_permission && s2_hit_coh === s2_new_hit_coh && !s2_wpu_pred_fail
+  val s2_hit = s2_tag_match && s2_has_permission && s2_hit_coh === s2_coh_after_access && !s2_wpu_pred_fail
 
   val s2_data128bit = Cat((0 until DCacheVWordBankCount).reverse.map(i => io.banked_data_resp(i).raw_data))
   val s2_resp_data  = s2_data128bit
@@ -523,7 +523,7 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   io.mtrack.s2.bits.vaddr := s2_vaddr
   io.mtrack.s2.bits.paddr := s2_paddr
   io.mtrack.s2.bits.way := s2_real_way_en
-  io.mtrack.s2.bits.hit := s2_tag_match && s2_has_permission && s2_hit_coh === s2_new_hit_coh
+  io.mtrack.s2.bits.hit := s2_tag_match && s2_has_permission && s2_hit_coh === s2_coh_after_access
   resp.bits.debug_robIdx := s2_req.debug_robIdx
   // debug info
   io.lsu.s2_first_hit := s2_req.isFirstIssue && s2_hit

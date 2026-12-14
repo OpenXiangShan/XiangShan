@@ -43,7 +43,7 @@ object L1DCohState {
     val hasRead = isValid(state)
     val hasUnique = state === UniqueClean || state === UniqueDirty
 
-    assert(readOnly || writeIntent || write, "Invalid L1 coherence access operation")
+    assert(readOnly || writeIntent || write, "Invalid L1D coherence access operation")
     result.hit := Mux(readOnly, hasRead, hasUnique)
     result.request := Mux(
       result.hit,
@@ -58,8 +58,20 @@ object L1DCohState {
     result
   }
 
-  def onRefill(unique: Bool, dirty: Bool): UInt = {
-    Mux(unique, Mux(dirty, UniqueDirty, UniqueClean), SharedClean)
+  def onRefill(op: UInt, shared: Bool, unique: Bool, dirty: Bool): UInt = {
+    val validOp =
+      op === L1DCohAccessOp.ReadOnly || op === L1DCohAccessOp.WriteIntent || op === L1DCohAccessOp.Write
+    val uniqueState = Mux(dirty, UniqueDirty, UniqueClean)
+    val readState = Mux(unique, uniqueState, Mux(shared, SharedClean, Invalid))
+    val writeIntentState = Mux(unique, uniqueState, Invalid)
+    val writeState = Mux(unique, UniqueDirty, Invalid)
+
+    assert(validOp, "Invalid L1D coherence access operation")
+    Mux(
+      op === L1DCohAccessOp.ReadOnly,
+      readState,
+      Mux(op === L1DCohAccessOp.WriteIntent, writeIntentState, writeState)
+    )
   }
 
   def onSnoop(state: UInt, target: UInt): L1DCohSnoopResult = {
@@ -95,15 +107,22 @@ class L1DCohState extends Bundle {
 
   def ===(rhs: UInt): Bool = state === rhs
 
+  def ===(rhs: L1DCohState): Bool = state === rhs.state
+
   def =/=(rhs: UInt): Bool = state =/= rhs
+
+  def =/=(rhs: L1DCohState): Bool = state =/= rhs.state
 }
 
-object L1DCohAccessOp {
+object L1DCohAccessOp extends MemoryOpConstants {
   val width = 2
 
   def ReadOnly: UInt = 0.U(width.W)
   def WriteIntent: UInt = 1.U(width.W)
   def Write: UInt = 2.U(width.W)
+
+  // isWriteIntent includes writes, so classify actual writes first.
+  def fromCommand(cmd: UInt): UInt = Mux(isWrite(cmd), Write, Mux(isWriteIntent(cmd), WriteIntent, ReadOnly))
 }
 
 object L1DCohRequest {

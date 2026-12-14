@@ -16,7 +16,7 @@ import org.chipsalliance.cde.config.Parameters
 import utility.{MemReqSource, ReqSourceKey}
 import xscache.common.{AliasKey, PrefetchKey}
 import xscache.coupledL2.{IsKeywordKey, MemBackTypeMM, MemPageTypeNC, PCKey, VaddrKey}
-import xiangshan.cache.{SpecMissFabricIO, SpecMissReqBuffer}
+import xiangshan.cache.{L1DCohRequest, SpecMissFabricIO, SpecMissReqBuffer}
 
 /**
   * The private L1-to-L2 TileLink fabric.
@@ -139,7 +139,11 @@ class CustomL1L2Fabric(
             candidate.valid := request.valid && request.bits.channel === ch.U
             candidate.bits := 0.U.asTypeOf(candidate.bits)
             candidate.bits.opcode := TLMessages.AcquireBlock
-            candidate.bits.param := request.bits.grow
+            candidate.bits.param := MuxLookup(request.bits.coh_request, TLPermissions.NtoB)(Seq(
+              L1DCohRequest.ReadShared -> TLPermissions.NtoB,
+              L1DCohRequest.ReadUnique -> TLPermissions.NtoT,
+              L1DCohRequest.SharedToUnique -> TLPermissions.BtoT
+            ))
             candidate.bits.size := log2Ceil(specBlockBytes).U
             candidate.bits.source := request.bits.id
             candidate.bits.address := request.bits.paddr

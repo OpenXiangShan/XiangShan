@@ -109,14 +109,29 @@ object DCacheCCHI {
       dat.TraceTag := traceTag
     }
 
-    def missReq(req: FlitREQ, txnId: UInt, addr: UInt, alias: UInt, growParam: UInt, fullOverwrite: Bool, srcId: UInt): Unit = {
+    def missReqOpcode(cohRequest: UInt, fullOverwrite: Bool): UInt = {
+      Mux(
+        fullOverwrite,
+        CCHIOpcode.MakeUnique.U,
+        Mux(cohRequest === L1DCohRequest.ReadShared, CCHIOpcode.ReadShared.U, CCHIOpcode.ReadUnique.U)
+      )
+    }
+
+    def missReq(
+      req: FlitREQ,
+      txnId: UInt,
+      addr: UInt,
+      alias: UInt,
+      cohRequest: UInt,
+      fullOverwrite: Bool,
+      srcId: UInt
+    ): Unit = {
       require(alias.getWidth <= req.paramCCHI.TagAlias_Width, s"alias is ${alias.getWidth}b but FlitREQ.TagAlias is ${req.paramCCHI.TagAlias_Width}b")
       fillReq(req, expCompData = !fullOverwrite, srcId)
       req.TxnID := txnId
       req.Addr := addr(47, 0)
       req.TagAlias := alias
-      req.Opcode := Mux(fullOverwrite, CCHIOpcode.MakeUnique.U,
-        Mux(growParam === TLPermissions.NtoB, CCHIOpcode.ReadShared.U, CCHIOpcode.ReadUnique.U))
+      req.Opcode := missReqOpcode(cohRequest, fullOverwrite)
     }
 
     def cmoReq(req: FlitREQ, txnId: UInt, addr: UInt, cmoOpcode: UInt, srcId: UInt): Unit = {
