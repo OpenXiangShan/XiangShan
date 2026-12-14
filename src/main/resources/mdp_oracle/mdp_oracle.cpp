@@ -34,10 +34,19 @@
 #include <unistd.h>
 #include <vector>
 
+extern "C" uint64_t MdpOracleMode_constantin_read() __attribute__((weak));
+
 // This simulation model supports the single-core DefaultConfig SQ geometry.
 static_assert(NUM_CORES == 1, "MDP oracle requires a single core");
 
 namespace {
+uint64_t effective_mode(uint64_t rtl_mode) {
+  // GSIM folds the Constantin initial value into the model, so use the value loaded by --cst-file.
+  if (!MdpOracleMode_constantin_read) return rtl_mode;
+  static const uint64_t configured_mode = MdpOracleMode_constantin_read();
+  return configured_mode;
+}
+
 [[noreturn]] void fail(const char *what, uint64_t pc = 0, uint64_t seq = 0) {
   fprintf(stderr, "MDP_ORACLE ERROR: %s pc=%016lx seq=%lu\n", what, pc, seq);
   abort();
@@ -475,7 +484,20 @@ public:
 
   void arch_event(uint64_t pc, bool interrupt) {
     drain();
-    if (!interrupt) {
+    if (interrupt) {
+      for (auto it = insts.begin(); it != insts.end();) {
+        if (!it->second.retired) {
+          uint64_t seq = it->first;
+          actual.erase(seq);
+          for (auto &s : stores) if (s.seq == seq) s = {};
+          it = insts.erase(it);
+        } else {
+          ++it;
+        }
+      }
+      groups.clear();
+      bind_seq = 0;
+    } else {
       auto next = std::find_if(insts.begin(), insts.end(), [](const auto &v) { return v.second.bound && !v.second.retired; });
       // The RTL redirect may have removed the faulting instruction already.
       if (next != insts.end() && next->second.pc == pc) next->second.retired = true;
@@ -514,6 +536,7 @@ void check_private_ram() {
 extern "C" void mdp_oracle_event(uint64_t cycle, uint64_t mode, uint64_t kind, uint64_t lane,
                                  uint64_t p0, uint64_t p1, uint64_t p2, uint64_t p3, uint64_t p4, uint64_t p5, uint64_t p6) {
   auto &o = oracle();
+  mode = effective_mode(mode);
   if (mode > 3) fail("mode must be 0/off, 1/no_mdp, 2/filter or 3/wait");
   o.mode = mode;
   if (mode < 2) return;
@@ -521,12 +544,17 @@ extern "C" void mdp_oracle_event(uint64_t cycle, uint64_t mode, uint64_t kind, u
 }
 
 extern "C" uint64_t mdp_oracle_query(uint64_t cycle, uint64_t mode, uint64_t seq, uint64_t sq) {
+  auto &o = oracle();
+  mode = effective_mode(mode);
+  if (mode > 3) fail("mode must be 0/off, 1/no_mdp, 2/filter or 3/wait");
+  o.mode = mode;
   if (mode < 2) return 0;
-  return oracle().query(cycle, seq, sq);
+  return o.query(cycle, seq, sq);
 }
 
 void mdp_oracle_ref_init(RefProxy *main) {
   auto &o = oracle();
+  o.mode = effective_mode(o.mode);
   if (o.mode < 2) return;
   check_private_ram();
   o.ref.start(*main);

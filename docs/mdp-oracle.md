@@ -56,3 +56,8 @@ clang++ -std=c++17 -O1 -DNUM_CORES=1 \
 This checks SQ wrap/byte overlap/unknown fallback, compressed-half squash,
 negative store offsets, real NEMU lookahead and parent-state isolation, and page
 translation. Full-core DiffTest remains necessary for the pipeline integration.
+
+After building `MdpOracleConfig`, run `scripts/tests/mdp_oracle_targeted.sh` for
+the interrupt-boundary, LR/SC and AMO resynchronization, and partial-overlap
+wait cases in native and wait modes. The timer case checks vectored entry,
+register preservation, handler progress, and `mret` return under DiffTest.

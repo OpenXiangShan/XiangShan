@@ -108,6 +108,118 @@ static void window_tests() {
   printf("PASS %lu full-SQ/byte-overlap/unknown cases, compressed ROB squash and wrap\n", cases);
 }
 
+static void partial_overlap_tests() {
+  Oracle o;
+  o.mode = 3;
+  o.initialized = true;
+  o.head = 10;
+  auto &load = o.insts[50];
+  load.annotated = true;
+  load.truth.kind = 1;
+  load.truth.known = true;
+  load.truth.pa = 0x1000;
+  load.truth.bytes = 8;
+  o.stores[10] = {48, true, {0, 0, 0x1000, 0, 8, 2, true, false}};
+  o.stores[11] = {49, true, {0, 0, 0x1004, 0, 4, 2, true, false}};
+  assert(o.query(0, 50, 12) == (3 | (11 << 8)));
+  printf("PASS partial-overlap wait selects youngest store and leaves older overlap for RAW recovery\n");
+}
+
+static void bind_one(Oracle &o, uint64_t seq, uint16_t rob, uint64_t pc) {
+  o.apply({1, 1, 0, {seq, pc}});
+  o.apply({2, 2, 0, {seq, rob, 0, 0, 1, 1, 0}});
+}
+
+static void interrupt_lifecycle_tests(RefProxy &main) {
+  uint32_t code[] = {0x0020b023, 0x0000b183}; // sd x2,0(x1); ld x3,0(x1)
+  uint32_t handler[] = {0x00100313, 0x30200073}; // addi x6, x0, 1; mret
+  uint64_t data = 0;
+  main.ref_memcpy(PMEM_BASE, code, sizeof(code), DUT_TO_REF);
+  main.ref_memcpy(PMEM_BASE + 0x11c, handler, sizeof(handler), DUT_TO_REF);
+  main.ref_memcpy(PMEM_BASE + 4096, &data, sizeof(data), DUT_TO_REF);
+  ref_state_t state{};
+  ref_state_t after{};
+  main.ref_regcpy(&state, REF_TO_DUT, false);
+  state.pc = PMEM_BASE;
+  state.csr.privilegeMode = 3;
+  state.csr.mtvec = PMEM_BASE + 0x101; // vectored machine-timer entry is base + 7*4
+  state.csr.mstatus = 1UL << 3;
+  state.csr.mie = 1UL << 7;
+  state.xrf.value[1] = PMEM_BASE + 4096;
+  state.xrf.value[2] = 42;
+  state.xrf.value[5] = 0x5555;
+  state.xrf.value[7] = 0x7777;
+  main.ref_regcpy(&state, DUT_TO_REF, true);
+  main.ref_exec(1); // retire the older store; leave its following load in flight
+
+  Oracle o;
+  o.mode = 3;
+  o.initialized = true;
+  o.ref.start(main);
+  bind_one(o, 10, 3, PMEM_BASE + 4);
+  assert(o.insts[10].annotated && o.insts[10].truth.kind == 1);
+  o.arch_event(PMEM_BASE + 4, true);
+  main.ref_regcpy(&state, REF_TO_DUT, false);
+  state.pc = PMEM_BASE + 0x11c;
+  state.csr.mepc = PMEM_BASE + 4;
+  state.csr.mcause = (1UL << 63) | 7;
+  state.csr.mstatus &= ~(1UL << 3);
+  main.ref_regcpy(&state, DUT_TO_REF, true);
+  main.ref_regcpy(&after, REF_TO_DUT, false);
+  assert(after.pc == PMEM_BASE + 0x11c);
+  assert(after.csr.mepc == PMEM_BASE + 4);
+  assert(after.xrf.value[5] == 0x5555 && after.xrf.value[7] == 0x7777);
+  o.sync(main);
+
+  bind_one(o, 11, 5, PMEM_BASE + 0x11c);
+  o.retire(main);
+  main.ref_exec(1);
+  main.ref_regcpy(&after, REF_TO_DUT, false);
+  assert(after.xrf.value[6] == 1);
+  bind_one(o, 12, 7, PMEM_BASE + 0x120);
+  o.retire(main);
+  main.ref_exec(1); // mret returns to the interrupted load
+  o.sync(main);
+  main.ref_regcpy(&after, REF_TO_DUT, false);
+  assert(after.pc == PMEM_BASE + 4);
+  assert(after.xrf.value[5] == 0x5555 && after.xrf.value[7] == 0x7777);
+  printf("PASS vectored timer entry, live-register preservation, handler progress and mret retry\n");
+}
+
+static void atomic_resync_tests(RefProxy &main) {
+  uint32_t code[] = {0x100532af, 0x18b5332f, 0x00b533af}; // lr.d; sc.d; amoadd.d
+  uint64_t data = 7;
+  main.ref_memcpy(PMEM_BASE, code, sizeof(code), DUT_TO_REF);
+  main.ref_memcpy(PMEM_BASE + 4096, &data, sizeof(data), DUT_TO_REF);
+  ref_state_t state{};
+  main.ref_regcpy(&state, REF_TO_DUT, false);
+  state.pc = PMEM_BASE;
+  state.csr.privilegeMode = 3;
+  state.xrf.value[10] = PMEM_BASE + 4096;
+  state.xrf.value[11] = 8;
+  main.ref_regcpy(&state, DUT_TO_REF, true);
+
+  Oracle o;
+  o.mode = 3;
+  o.initialized = true;
+  o.ref.start(main);
+  for (unsigned i = 0; i < 3; ++i) {
+    uint64_t seq = 20 + i;
+    bind_one(o, seq, 2 * i + 3, PMEM_BASE + i * 4);
+    assert(o.insts[seq].annotated && o.insts[seq].truth.barrier);
+    o.retire(main);
+    assert(o.resync);
+    main.ref_exec(1);
+    o.sync(main);
+  }
+  uint64_t result;
+  main.ref_memcpy(PMEM_BASE + 4096, &result, sizeof(result), REF_TO_DUT);
+  main.ref_regcpy(&state, REF_TO_DUT, false);
+  assert(result == 16 && state.xrf.value[5] == 7 && state.xrf.value[6] == 0 && state.xrf.value[7] == 8);
+  assert(o.resets == 3);
+  printf("PASS LR/SC and AMO trigger reference resynchronization\n");
+}
+
 static void nemu_tests(const char *so) {
   difftest_ref_so = so;
   TestMemory memory;
@@ -215,6 +327,8 @@ static void nemu_tests(const char *so) {
   assert(translate(main, state, va, pa, false) && pa == PMEM_BASE + (va & ((1UL << 21) - 1)));
   write_pte(PMEM_BASE + 12288 + ((va >> 21) & 511) * 8, PMEM_BASE + 4096, 0xcf);
   assert(!translate(main, state, va, pa, false));
+  interrupt_lifecycle_tests(main);
+  atomic_resync_tests(main);
   printf("PASS pinned NEMU fork isolation, real store/load lookahead, CSR barrier and Sv39\n");
   simMemory = nullptr;
 }
@@ -222,6 +336,7 @@ static void nemu_tests(const char *so) {
 int main(int argc, char **argv) {
   assert(argc == 2);
   window_tests();
+  partial_overlap_tests();
   nemu_tests(argv[1]);
   mdp_oracle_event(0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0);
   assert(!oracle().initialized && oracle().events.empty());
