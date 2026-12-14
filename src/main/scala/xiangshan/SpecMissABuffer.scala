@@ -18,7 +18,8 @@ class SpecMissABuffer[T <: Data](gen: T, depth: Int, earlyA: Boolean = false) ex
     val pending = Output(Bool())
   })
 
-  val empty :: ordinary :: preview :: resolving :: committed :: canceled :: Nil = Enum(6)
+  // Bit 0 marks exactly the states that can drive A when previews are enabled.
+  val empty :: ordinary :: resolving :: preview :: canceled :: committed :: Nil = Enum(6)
   val state = RegInit(VecInit(Seq.fill(depth)(empty)))
   val data = Reg(Vec(depth, gen.cloneType))
   val enqPtr = Counter(depth)
@@ -46,9 +47,11 @@ class SpecMissABuffer[T <: Data](gen: T, depth: Int, earlyA: Boolean = false) ex
   // With early A, only T+1 can preview. A stalled request retries from registered
   // state at T+3. Without previews, keep the original T+2 confirmed handoff.
   val resolvingHead = head === resolving && io.decision.valid
-  val canSendNow = if (earlyA) head === preview else resolvingHead && io.decision.bits
   io.pending := head === preview
-  io.deq.valid := head === ordinary || head === committed || canSendNow
+  io.deq.valid := {
+    if (earlyA) head(0)
+    else head === ordinary || head === committed || resolvingHead && io.decision.bits
+  }
   io.deq.bits := data(deqPtr.value)
   io.deq_speculative := head =/= empty && head =/= ordinary
 
