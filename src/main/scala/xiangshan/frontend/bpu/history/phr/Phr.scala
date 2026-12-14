@@ -38,8 +38,15 @@ class Phr(implicit p: Parameters) extends PhrModule with HasPhrParameters with H
     val commit:         Valid[Train]          = Input(Valid(new Train)) // trian bp data from reslove
     val oldFoldedPhr:   PhrAllFoldedHistories = Output(new PhrAllFoldedHistories(AllFoldedHistoryInfo))
     val trainFoldedPhr: PhrAllFoldedHistories = Output(new PhrAllFoldedHistories(AllFoldedHistoryInfo))
+
+    val contextFlush: Option[Bool] = Option.when(HasBpuFlush)(Input(Bool()))
+    val bpuFlushing:  Option[Bool] = Option.when(HasBpuFlush)(Input(Bool()))
+    val resetDone:    Option[Bool] = Option.when(HasBpuFlush)(Output(Bool()))
   }
   val io: PhrIO = IO(new PhrIO)
+
+  private val contextFlush = if (HasBpuFlush) io.contextFlush.get else false.B
+  private val bpuFlushing  = if (HasBpuFlush) io.bpuFlushing.get else false.B
 
   private val phr    = RegInit(0.U.asTypeOf(Vec(PhrHistoryLength, Bool())))
   private val phrPtr = RegInit(0.U.asTypeOf(new PhrPtr))
@@ -136,7 +143,7 @@ class Phr(implicit p: Parameters) extends PhrModule with HasPhrParameters with H
 
   // Organize the input data into the structure required for PHR updates
 
-  redirectData.valid   := io.train.redirect.valid
+  redirectData.valid   := io.train.redirect.valid && (if (HasBpuFlush) !bpuFlushing else true.B)
   redirectData.taken   := io.train.redirect.bits.taken
   redirectData.cfiPc   := io.train.redirect.bits.cfiPc.unGuard
   redirectData.target  := io.train.redirect.bits.target.unGuard
@@ -344,6 +351,18 @@ class Phr(implicit p: Parameters) extends PhrModule with HasPhrParameters with H
   io.s3_foldedPhr   := s3_foldedPhrReg
   io.trainFoldedPhr := metaPhrFolded
   io.oldFoldedPhr   := oldFoldedPhr
+
+  if (HasBpuFlush) {
+    when(contextFlush) {
+      phr             := 0.U.asTypeOf(Vec(PhrHistoryLength, Bool()))
+      phrPtr          := 0.U.asTypeOf(new PhrPtr)
+      pendingValid    := false.B
+      s0_foldedPhrReg := 0.U.asTypeOf(new PhrAllFoldedHistories(AllFoldedHistoryInfo))
+      s1_foldedPhrReg := 0.U.asTypeOf(new PhrAllFoldedHistories(AllFoldedHistoryInfo))
+      s1_phrPtr       := 0.U.asTypeOf(new PhrPtr)
+    }
+    io.resetDone.get := !contextFlush
+  }
 
   // TODO: Currently unavailable，waiting for ftq commit info
   // commit time phr checker
