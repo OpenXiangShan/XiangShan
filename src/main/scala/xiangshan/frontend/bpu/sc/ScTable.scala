@@ -40,9 +40,13 @@ class ScTable(
     val trainReadResp:   Vec[ScEntry]      = Output(Vec(numWays, new ScEntry()))
     val update:          ScTableTrain      = Input(new ScTableTrain(numSets, numWays))
     val sramResetDone:   Bool              = Output(Bool())
+
+    val contextFlush: Option[Bool] = Option.when(HasBpuFlush)(Input(Bool()))
   }
 
   val io = IO(new ScTableIO())
+
+  private val contextFlush = if (HasBpuFlush) io.contextFlush.get else false.B
 
   println(f"Sc$tableType[$tableIdx]:")
   println(f"  Size(set, bank, way): $numSets * $NumBanks * $numWays")
@@ -58,12 +62,16 @@ class ScTable(
       way = numWays,
       singlePort = true,
       shouldReset = true,
+      extraReset = HasBpuFlush,
       withClockGate = true,
       hasMbist = hasMbist,
       hasSramCtl = hasSramCtl,
       suffix = Option("bpu_sc")
     ))
   )
+  if (HasBpuFlush) {
+    sram.foreach(_.extra_reset.get := io.contextFlush.get)
+  }
 
   private val writeBuffer = Seq.tabulate(NumBanks)(bankIdx =>
     Module(new WriteBuffer(
@@ -72,9 +80,13 @@ class ScTable(
       numPorts = 1,
       numWays = numWays,
       hasWayMask = true,
+      hasContextFlush = HasBpuFlush,
       nameSuffix = s"sc${tableType}${tableIdx}_${bankIdx}"
     ))
   )
+  if (HasBpuFlush) {
+    writeBuffer.foreach(_.io.contextFlush.get := io.contextFlush.get)
+  }
 
   // read path table by setIndex
   sram.zipWithIndex.foreach { case (bank, bankIdx) =>
@@ -90,7 +102,17 @@ class ScTable(
   private val predictReadBankMaskNext = RegEnable(io.predictReadReq.bits.bankMask, io.predictReadReq.valid)
   private val predictReadData         = Mux1H(predictReadBankMaskNext, sram.map(_.io.r.resp.data))
   // Preserve the prediction response across s1 stalls while training reads share the SRAM banks.
-  io.predictReadResp := DataHoldBypass(predictReadData, RegNext(io.predictReadReq.valid, init = false.B))
+  private val predictRespValid = RegNext(io.predictReadReq.valid, init = false.B)
+  // the hold register is inside DataHoldBypass, so load zero into it one cycle after contextFlush
+  io.predictReadResp := (if (HasBpuFlush) {
+                           val flushed = RegNext(contextFlush, init = false.B)
+                           DataHoldBypass(
+                             Mux(flushed, 0.U.asTypeOf(predictReadData), predictReadData),
+                             predictRespValid || flushed
+                           )
+                         } else {
+                           DataHoldBypass(predictReadData, predictRespValid)
+                         })
 
   private val trainReadBankMaskNext = RegEnable(io.trainReadReq.bits.bankMask, io.trainReadReq.valid)
   io.trainReadResp := Mux1H(trainReadBankMaskNext, sram.map(_.io.r.resp.data))
