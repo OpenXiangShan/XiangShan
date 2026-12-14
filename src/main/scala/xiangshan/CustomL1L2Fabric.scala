@@ -133,7 +133,24 @@ class CustomL1L2Fabric(
       val sourceBases = dcacheInputs.map(i => inputRanges(i).start.U)
       val channelVisibility = dcacheInputs.map(i => node.in(i)._2.client.clients.flatMap(_.visibility))
       val bankAddresses = node.out.map(_._2.manager.managers.flatMap(_.address))
-      val bankMask = AddressDecoder(bankAddresses)
+
+      // Match TLXbar's per-input decode. A client that sees only part of the banks
+      // can route on fewer address bits than a candidate with a global address.
+      def bankHits(address: UInt, banks: Seq[Seq[AddressSet]]): UInt = {
+        val mask = AddressDecoder(banks)
+        VecInit(banks.map { addresses =>
+          val routes = AddressSet.unify(addresses.map(_.widen(~mask)).distinct)
+          routes.map(_.contains(address)).foldLeft(false.B)(_ || _)
+        }).asUInt
+      }
+      val ordinaryBanks = node.in.map { case (in, edge) =>
+        val visibility = edge.client.clients.flatMap(_.visibility)
+        val banks = bankAddresses.map { addresses =>
+          if (visibility.exists(region => addresses.exists(region.overlaps))) addresses else Nil
+        }
+        in.a.valid -> bankHits(edge.address(in.a.bits), banks)
+      }
+      val candidateBanks = spec.candidate.map(req => bankHits(req.bits.paddr, bankAddresses))
       val readyBySlice = Wire(Vec(slices.size, Vec(specOwners, Bool())))
 
       slices.zipWithIndex.foreach { case (((downstream, edge), (arbitrationOut, _)), slice) =>
@@ -141,17 +158,16 @@ class CustomL1L2Fabric(
         val buffer = Module(new SpecMissABuffer(chiselTypeOf(ordinary.bits), a.depth, earlyA = previewAtL2))
         ordinary.ready := buffer.io.enq.ready
         // A bubble between beats of an ordinary Put still belongs to that Put.
-        val idle = !ordinary.valid && edge.first(ordinary)
+        val first = edge.first(ordinary)
+        val idle = !ordinary.valid && first
         val specReady = idle && buffer.io.enq.ready
 
         val addresses = bankAddresses(slice)
-        val routes = AddressSet.unify(addresses.map(_.widen(~bankMask)).distinct)
         val channels = channelVisibility.indices.filter { ch =>
           channelVisibility(ch).exists(region => addresses.exists(region.overlaps))
         }
-        val targets = spec.candidate.map { req =>
-          val addressHit = routes.map(_.contains(req.bits.paddr)).orR
-          addressHit && req.bits.channel.isOneOf(channels.map(_.U))
+        val targets = spec.candidate.zip(candidateBanks).map { case (req, banks) =>
+          banks(slice) && req.bits.channel.isOneOf(channels.map(_.U))
         }
         val valids = VecInit(spec.candidate.zip(targets).map { case (req, hit) => req.valid && hit }).asUInt
         val permits = TLArbiter.roundRobin(specOwners, valids, specReady)
@@ -198,16 +214,23 @@ class CustomL1L2Fabric(
           banks(slice).commit := sentPending && decision.bits
         }
         for (w <- 0 until specOwners) {
-          readyBySlice(slice)(w) := specReady && targets(w) && permits(w)
+          readyBySlice(slice)(w) := first && buffer.io.enq.ready && targets(w) && permits(w)
         }
         downstream.a <> buffer.io.deq
         XSPerfAccumulate(s"specmiss_a_fire_$slice", buffer.io.deq.fire && buffer.io.deq_speculative)
       }
 
+      val ordinaryValid = VecInit(arbitrationOutputs.map(_._1.a.valid)).asUInt
       for (w <- 0 until specOwners) {
         val request = spec.candidate(w)
-        val ready = VecInit(readyBySlice.map(_(w)))
-        request.ready := ready.asUInt.orR
+        val ready = VecInit(readyBySlice.map(_(w))).asUInt
+        // On a first beat any ordinary request to this bank takes priority.
+        // Check that conflict in parallel with the candidate grant and slot lookup.
+        val conflict = ordinaryBanks.map { case (valid, banks) =>
+          valid && (banks & candidateBanks(w)).orR
+        }.orR
+        request.ready := ready.orR && !conflict
+        assert(request.ready === (ready & ~ordinaryValid).orR)
         when(request.valid) {
           assert(request.bits.channel < specChannels.U)
           assert(PopCount(ready) <= 1.U, "SpecMiss candidate may reserve at most one slice")
