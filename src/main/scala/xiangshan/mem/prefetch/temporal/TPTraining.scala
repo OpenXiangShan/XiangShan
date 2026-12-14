@@ -62,8 +62,18 @@ private[prefetch] class TPTraining(lineBits: Int, aliasBits: Int,
   private val s5_ready = Wire(Bool())
   private val s0_filterRAW = Wire(Bool())
   private val s3_samplerRAW = Wire(Bool())
+  private val filterCached = RegInit(false.B)
+  private val filterCachedSet = Reg(UInt(filterIndexBits.W))
+  private val filterCachedRow = Reg(Vec(filterWays, new FilterEntry))
+  private val samplerCached = RegInit(false.B)
+  private val samplerCachedSet = Reg(UInt(samplerIndexBits.W))
+  private val samplerCachedRow = Reg(Vec(samplerWays, new SamplerEntry))
+  private val s0_filterForward = Wire(Bool())
+  private val s0_filterForwardRow = Wire(Vec(filterWays, new FilterEntry))
+  private val s3_samplerForward = Wire(Bool())
+  private val s3_samplerForwardRow = Wire(Vec(samplerWays, new SamplerEntry))
 
-  // s0 accepts a load only when the Filter port accepts its read.
+  // s0 accepts a load with a forwarded row or an accepted Filter read.
   private val s0_load = io.loadFromEngine.bits
   private val s0_filterSet = placementPC(s0_load.pc)(filterIndexBits - 1, 0)
   private val s0_filterEligible = s1_ready && !s0_filterRAW
@@ -73,8 +83,8 @@ private[prefetch] class TPTraining(lineBits: Int, aliasBits: Int,
   private val s0_epoch = nextAcceptedLoads(sampleCountBits - 1, epochIntervalBits)
 
   when(s0_valid) { acceptedLoads := nextAcceptedLoads }
-  filterTable.io.r(io.loadFromEngine.valid && s0_filterEligible, s0_filterSet)
-  io.loadFromEngine.ready := s0_filterEligible && filterTable.io.r.req.ready
+  filterTable.io.r(io.loadFromEngine.valid && s0_filterEligible && !s0_filterForward, s0_filterSet)
+  io.loadFromEngine.ready := s0_filterEligible && (s0_filterForward || filterTable.io.r.req.ready)
 
   // s1 compares the synchronous return. Save it if s2 cannot take the result.
   private val s1_nextValid = Wire(Bool())
@@ -83,9 +93,12 @@ private[prefetch] class TPTraining(lineBits: Int, aliasBits: Int,
   private val s1_load = RegEnable(s0_load, s0_valid)
   private val s1_filterSet = RegEnable(s0_filterSet, s0_valid)
   private val s1_epoch = RegEnable(s0_epoch, s0_valid)
-  private val s1_filterReturn = RegNext(s0_valid, false.B)
+  private val s1_filterReturn = RegNext(filterTable.io.r.req.fire, false.B)
+  private val s1_filterForward = RegEnable(s0_filterForward, s0_valid)
+  private val s1_filterForwardRow = RegEnable(s0_filterForwardRow, s0_valid && s0_filterForward)
   private val s1_filterSaved = RegEnable(filterTable.io.r.resp.data, s1_filterReturn && !s1_advance)
-  private val s1_filterRow = Mux(s1_filterReturn, filterTable.io.r.resp.data, s1_filterSaved)
+  private val s1_filterRow = Mux(s1_filterForward, s1_filterForwardRow,
+    Mux(s1_filterReturn, filterTable.io.r.resp.data, s1_filterSaved))
   private val s1_filterTag = s1_load.pc(hashedPCBits - 1, filterIndexBits)
   private val s1_filterValidWays = filterValid(s1_filterSet)
   private val s1_filterHits = VecInit(s1_filterRow.zipWithIndex.map { case (entry, way) =>
@@ -116,7 +129,21 @@ private[prefetch] class TPTraining(lineBits: Int, aliasBits: Int,
   s1_pair.base := s1_filterTableEntry.last
   s1_pair.target := s1_load.target
 
-  when(s1_advance) { assert(PopCount(s1_filterHits) <= 1.U) }
+  private val s1_updatedFilterRow = WireInit(s1_filterRow)
+  s1_updatedFilterRow(s1_filterWay) := s1_filterUpdate
+  private val s0_fromFilterCompare = s1_valid && s1_filterSet === s0_filterSet
+  s0_filterForward := s0_fromFilterCompare || (filterCached && filterCachedSet === s0_filterSet)
+  s0_filterForwardRow := Mux(s0_fromFilterCompare, s1_updatedFilterRow, filterCachedRow)
+  // Logical updates are ordered at comparison. The following stage owns
+  // the irrevocable SRAM write and the matching Sampler enqueue.
+  when(s1_advance) {
+    assert(PopCount(s1_filterHits) <= 1.U)
+    filterCached := true.B
+    filterCachedSet := s1_filterSet
+    filterCachedRow := s1_updatedFilterRow
+    filterValid(s1_filterSet) := filterValid(s1_filterSet) | UIntToOH(s1_filterWay, filterWays)
+    filterReplacement.access(s1_filterSet, s1_filterWay)
+  }
 
   // s2 writes the Filter and queues a hit together. A blocked enqueue
   // holds the whole stage, including its write, until it can commit once.
@@ -146,12 +173,8 @@ private[prefetch] class TPTraining(lineBits: Int, aliasBits: Int,
   s2_samplerEnq.bits.bypass := s2_bypass
   s2_ready := !s2_valid || s2_filterWrite
   s2_nextValid := s1_advance || (s2_valid && !s2_filterWrite)
-  s0_filterRAW := (s1_valid && s1_filterSet === s0_filterSet) ||
-    (s2_valid && s2_filterSet === s0_filterSet)
-  when(s2_filterWrite) {
-    filterValid(s2_filterSet) := filterValid(s2_filterSet) | UIntToOH(s2_filterWay, filterWays)
-    filterReplacement.access(s2_filterSet, s2_filterWay)
-  }
+  s0_filterRAW := ((s1_valid && s1_filterSet === s0_filterSet) ||
+    (s2_valid && s2_filterSet === s0_filterSet)) && !s0_filterForward
   assert(s2_samplerEnq.fire === (s2_filterWrite && s2_filterHit))
   io.filterMissToEngine.valid := s2_filterWrite && !s2_filterHit
   io.filterMissToEngine.bits := s2_pair.pc
@@ -163,8 +186,8 @@ private[prefetch] class TPTraining(lineBits: Int, aliasBits: Int,
   private val s3_count = s3_sample.bits.count
   private val s3_bypass = s3_sample.bits.bypass
   private val s3_samplerSet = s3_pair.base.line(samplerIndexBits - 1, 0)
-  s3_ready := s4_ready && !s3_samplerRAW && samplerTable.io.r.req.ready
-  samplerTable.io.r(s3_sample.valid && s4_ready && !s3_bypass && !s3_samplerRAW, s3_samplerSet)
+  s3_ready := s4_ready && !s3_samplerRAW && (s3_samplerForward || samplerTable.io.r.req.ready)
+  samplerTable.io.r(s3_sample.valid && s4_ready && !s3_bypass && !s3_samplerRAW && !s3_samplerForward, s3_samplerSet)
   s3_sample.ready := Mux(s3_bypass, s4_ready, s3_ready)
   private val s3_advance = s3_sample.fire
   io.bypassToEngine := s3_advance && s3_bypass
@@ -179,8 +202,11 @@ private[prefetch] class TPTraining(lineBits: Int, aliasBits: Int,
   private val s4_bypass = RegEnable(s3_bypass, s3_advance)
   private val s4_samplerSet = RegEnable(s3_samplerSet, s3_advance)
   private val s4_samplerReturn = RegNext(samplerTable.io.r.req.fire, false.B)
+  private val s4_samplerForward = RegEnable(s3_samplerForward, s3_advance)
+  private val s4_samplerForwardRow = RegEnable(s3_samplerForwardRow, s3_advance && s3_samplerForward && !s3_bypass)
   private val s4_samplerSaved = RegEnable(samplerTable.io.r.resp.data, s4_samplerReturn && !s4_advance)
-  private val s4_samplerRow = Mux(s4_samplerReturn, samplerTable.io.r.resp.data, s4_samplerSaved)
+  private val s4_samplerRow = Mux(s4_samplerForward, s4_samplerForwardRow,
+    Mux(s4_samplerReturn, samplerTable.io.r.resp.data, s4_samplerSaved))
   private val s4_samplerTag = s4_pair.base.line(lineBits - 1, samplerIndexBits)
   private val s4_samplerValidWays = samplerValid(s4_samplerSet)
   private val s4_samplerHits = VecInit(s4_samplerRow.zipWithIndex.map { case (entry, way) =>
@@ -210,10 +236,25 @@ private[prefetch] class TPTraining(lineBits: Int, aliasBits: Int,
     Mux(s4_matchingPair, s4_samplerTableEntry.stability + !s4_samplerTableEntry.stability.andR,
       s4_samplerTableEntry.stability - (!s4_sameTarget && s4_samplerTableEntry.stability.orR)), 0.U)
 
-  when(s4_advance && !s4_bypass) { assert(PopCount(s4_samplerHits) <= 1.U) }
+  private val s4_samplerNeedsWrite = (!s4_samplerHit || s4_record) && !s4_unchanged
+  private val s4_updatedSamplerRow = WireInit(s4_samplerRow)
+  when(s4_samplerNeedsWrite) { s4_updatedSamplerRow(s4_samplerWay) := s4_samplerUpdate }
+  private val s3_fromSamplerCompare = s4_valid && !s4_bypass && s4_samplerSet === s3_samplerSet
+  s3_samplerForward := s3_fromSamplerCompare || (samplerCached && samplerCachedSet === s3_samplerSet)
+  s3_samplerForwardRow := Mux(s3_fromSamplerCompare, s4_updatedSamplerRow, samplerCachedRow)
+  when(s4_advance && !s4_bypass) {
+    assert(PopCount(s4_samplerHits) <= 1.U)
+    samplerCached := true.B
+    samplerCachedSet := s4_samplerSet
+    samplerCachedRow := s4_updatedSamplerRow
+    when(s4_samplerNeedsWrite) {
+      samplerValid(s4_samplerSet) := samplerValid(s4_samplerSet) | UIntToOH(s4_samplerWay, samplerWays)
+    }
+    samplerReplacement.access(s4_samplerSet, s4_samplerWay)
+  }
 
-  // s5 retires a discard or delivers a pair. Sampler write, replacement
-  // touch and reporting occur exactly once, on retirement.
+  // s5 retires a discard or delivers a pair. The physical Sampler write
+  // and reporting occur once here; logical row and PLRU updates occur in s4.
   private val s5_nextValid = Wire(Bool())
   private val s5_valid = RegNext(s5_nextValid, false.B)
   private val s5_pair = RegEnable(s4_pair, s4_advance)
@@ -223,22 +264,20 @@ private[prefetch] class TPTraining(lineBits: Int, aliasBits: Int,
   private val s5_samplerWay = RegEnable(s4_samplerWay, s4_advance)
   private val s5_samplerUpdate = RegEnable(s4_samplerUpdate, s4_advance && !s4_bypass)
   private val s5_samplerUnchanged = RegEnable(s4_unchanged, s4_advance)
-  private val s5_samplerNeedsWrite = RegEnable((!s4_samplerHit || s4_record) && !s4_unchanged, s4_advance)
+  private val s5_samplerNeedsWrite = RegEnable(s4_samplerNeedsWrite, s4_advance)
   private val s5_retire = s5_valid && (!s5_emit || io.pairToRecorder.ready)
   private val s5_samplerTouch = s5_retire && !s5_bypass
   private val s5_samplerWrite = s5_samplerTouch && s5_samplerNeedsWrite
 
   s5_ready := !s5_valid || s5_retire
   s5_nextValid := s4_advance || (s5_valid && !s5_retire)
-  s3_samplerRAW := (s4_valid && !s4_bypass && s4_samplerSet === s3_samplerSet) ||
-    (s5_valid && !s5_bypass && !s5_retire && s5_samplerSet === s3_samplerSet)
+  s3_samplerRAW := ((s4_valid && !s4_bypass && s4_samplerSet === s3_samplerSet) ||
+    (s5_valid && !s5_bypass && s5_samplerSet === s3_samplerSet)) && !s3_samplerForward
 
   samplerTable.io.w(s5_samplerWrite, s5_samplerUpdate, s5_samplerSet, UIntToOH(s5_samplerWay, samplerWays))
   when(s5_samplerWrite) {
     assert(samplerTable.io.w.req.ready)
-    samplerValid(s5_samplerSet) := samplerValid(s5_samplerSet) | UIntToOH(s5_samplerWay, samplerWays)
   }
-  when(s5_samplerTouch) { samplerReplacement.access(s5_samplerSet, s5_samplerWay) }
 
   io.pairToRecorder.valid := s5_valid && s5_emit
   io.pairToRecorder.bits := s5_pair

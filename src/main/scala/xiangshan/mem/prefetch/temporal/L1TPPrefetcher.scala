@@ -63,10 +63,34 @@ class L1TPPrefetcher(params: L1TPParams)(implicit p: Parameters) extends Prefetc
 
   // Clearing on LQ allocation also covers a redirect that reuses the same wrapped pointer.
   private val seen = RegInit(VecInit.fill(VirtualLoadQueueSize)(false.B))
-  private val loadLaneQueues = Seq.fill(LD_TRAIN_WIDTH)(Module(new Queue(new L1TPLoad, loadQueueDepth, hasFlush = true)))
+  private val sampleOrderBits = log2Ceil(2 * LD_TRAIN_WIDTH * loadQueueDepth)
+  private class OrderedLoad extends Bundle {
+    val load = new L1TPLoad
+    val order = UInt(sampleOrderBits.W)
+  }
+  private val loadLaneQueues = Seq.fill(LD_TRAIN_WIDTH)(
+    Module(new Queue(new OrderedLoad, loadQueueDepth, hasFlush = true)))
   private[temporal] val loadFIFOFull = VecInit(loadLaneQueues.map(queue => !queue.io.enq.ready))
-  private val sampleArb = Module(new RRArbiter(new L1TPLoad, LD_TRAIN_WIDTH))
-  private val flushSamples = io.redirect.valid || io.translationFlush || !io.enable
+  private val nextSampleOrder = RegInit(0.U(sampleOrderBits.W))
+  private val sample = Wire(Decoupled(new L1TPLoad))
+  private val flushSamples = io.translationFlush || !io.enable
+  private val headAges = VecInit(loadLaneQueues.map(queue => nextSampleOrder - queue.io.deq.bits.order))
+  private val oldestHeads = VecInit(loadLaneQueues.zipWithIndex.map { case (queue, lane) =>
+    queue.io.deq.valid && !loadLaneQueues.zipWithIndex.filter(_._2 != lane).map { case (other, index) =>
+      other.io.deq.valid && headAges(index) > headAges(lane)
+    }.foldLeft(false.B)(_ || _)
+  })
+  sample.valid := oldestHeads.asUInt.orR
+  sample.bits := Mux1H(oldestHeads, loadLaneQueues.map(_.io.deq.bits.load))
+  // An accepted sequence remains live until the oldest head retires. Its
+  // distance cannot exceed the total FIFO capacity, even across counter wrap.
+  when(loadLaneQueues.map(_.io.enq.fire).reduce(_ || _)) {
+    nextSampleOrder := nextSampleOrder + PopCount(loadLaneQueues.map(_.io.enq.fire))
+  }
+  when(flushSamples) {
+    seen.foreach(_ := false.B)
+    nextSampleOrder := 0.U
+  }
 
   for (alloc <- io.allocate) {
     when(alloc.valid) {
@@ -80,80 +104,82 @@ class L1TPPrefetcher(params: L1TPParams)(implicit p: Parameters) extends Prefetc
     }.foldLeft(false.B)(_ || _)
     queue.io.flush.get := flushSamples
     queue.io.enq.valid := load.valid && !flushSamples && !seen(load.bits.lqIdx.value) && !alreadyQueued
-    queue.io.enq.bits := load.bits
-    sampleArb.io.in(lane) <> queue.io.deq
+    queue.io.enq.bits.load := load.bits
+    queue.io.enq.bits.order := nextSampleOrder + PopCount(loadLaneQueues.take(lane).map(_.io.enq.fire))
+    queue.io.deq.ready := sample.ready && oldestHeads(lane)
     when(queue.io.enq.fire) {
       seen(load.bits.lqIdx.value) := true.B
     }
     XSPerfAccumulate(s"tp_load_queue_full_$lane", queue.io.enq.valid && loadFIFOFull(lane))
   }
 
-  engine.io.load.valid := sampleArb.io.out.valid && !flushSamples
-  engine.io.load.bits.pc := sampleArb.io.out.bits.pc
-  engine.io.load.bits.kind := sampleArb.io.out.bits.kind
-  engine.io.load.bits.target.line := sampleArb.io.out.bits.paddr >> blockOffBits
-  engine.io.load.bits.target.alias := get_alias(sampleArb.io.out.bits.vaddr)
-  sampleArb.io.out.ready := engine.io.load.ready && !flushSamples
+  engine.io.load.valid := sample.valid && !flushSamples
+  engine.io.load.bits.pc := sample.bits.pc
+  engine.io.load.bits.kind := sample.bits.kind
+  engine.io.load.bits.target.line := sample.bits.paddr >> blockOffBits
+  engine.io.load.bits.target.alias := get_alias(sample.bits.vaddr)
+  sample.ready := engine.io.load.ready && !flushSamples
 
   engine.io.flush := io.translationFlush || !io.enable
   private val candidateQueue = Module(new Queue(candidateType, candidateQueueDepth, hasFlush = true))
   candidateQueue.io.flush.get := engine.io.flush
   candidateQueue.io.enq <> engine.io.candidate
   private val candidate = candidateQueue.io.deq
-  private val pending = Reg(candidateType)
-  private val idle :: waitTLB :: waitPmp :: send :: Nil = Enum(4)
-  private val state = RegInit(idle)
-  private val killed = RegInit(false.B)
-  private val paddr = Cat(pending.target.line, 0.U(blockOffBits.W))
-  private val vaddr = if (cacheParams.aliasBitsOpt.isDefined) {
-    Cat(0.U((VAddrBits - pgIdxBits - aliasBits).W), pending.target.alias, paddr(pgIdxBits - 1, 0))
-  } else {
-    paddr.pad(VAddrBits)
-  }
+  private val active = io.enable && !io.translationFlush
+  private val sendQueue = Module(new Queue(candidateType, resultQueueDepth, pipe = true, hasFlush = true))
+  sendQueue.io.flush.get := !active
+  private val s1_nextValid = Wire(Bool())
+  private val s1_valid = RegNext(s1_nextValid, false.B)
+  private val s1_candidate = RegEnable(candidate.bits, io.tlb.req.fire)
+  private val s1_canceled = RegInit(false.B)
+  private val s2_valid = Wire(Bool())
+  private val reservedSlots = sendQueue.io.count +& s1_valid +& s2_valid
   private val candidatePaddr = Cat(candidate.bits.target.line, 0.U(blockOffBits.W))
   private val inMemory = PmemRanges.map(_.cover(candidatePaddr)).reduce(_ || _)
-  private val active = io.enable && !io.translationFlush
   private val discard = !active || !inMemory
-  private val cancel = killed || !active
 
-  io.tlb.req.valid := state === idle && candidate.valid && !discard
+  // Reserve a send slot before issuing the sole outstanding permission request.
+  // The request payload remains stable through the DTLB and its following PMP cycle.
+  io.tlb.req.valid := candidate.valid && !discard && !s1_valid && reservedSlots < sendQueue.entries.U
   io.tlb.req.bits := 0.U.asTypeOf(io.tlb.req.bits)
   io.tlb.req.bits.cmd := TlbCmd.read
   io.tlb.req.bits.size := 3.U
   io.tlb.req.bits.isPrefetch := true.B
   io.tlb.req.bits.no_translate := io.tlb.req.valid
-  io.tlb.req.bits.pmp_addr := paddr
+  io.tlb.req.bits.pmp_addr := Cat(s1_candidate.target.line, 0.U(blockOffBits.W))
   io.tlb.req_kill := false.B
   io.tlb.resp.ready := true.B
-  candidate.ready := state === idle && (discard || io.tlb.req.ready)
-  io.request.valid := state === send && !cancel
+  candidate.ready := discard || io.tlb.req.fire
+  private val s1_response = s1_valid && io.tlb.resp.fire
+  private val s1_exception = io.tlb.resp.bits.excp.head
+  private val s1_denied = io.tlb.resp.bits.miss || s1_exception.pf.ld || s1_exception.af.ld || s1_exception.gpf.ld
+  s1_nextValid := io.tlb.req.fire || (s1_valid && !s1_response)
+  when(s1_valid && !active) { s1_canceled := true.B }
+  when(io.tlb.req.fire) { s1_canceled := false.B }
+
+  s2_valid := RegNext(s1_response && !s1_denied && !s1_canceled && active, false.B)
+  private val s2_candidate = RegEnable(s1_candidate, s1_response)
+  private val s2_denied = io.pmp.ld || io.pmp.mmio
+  sendQueue.io.enq.valid := s2_valid && active && !s2_denied
+  sendQueue.io.enq.bits := s2_candidate
+  when(sendQueue.io.enq.valid) { assert(sendQueue.io.enq.ready) }
+
+  private val outgoing = sendQueue.io.deq
+  private val paddr = Cat(outgoing.bits.target.line, 0.U(blockOffBits.W))
+  private val vaddr = if (cacheParams.aliasBitsOpt.isDefined) {
+    Cat(0.U((VAddrBits - pgIdxBits - aliasBits).W), outgoing.bits.target.alias, paddr(pgIdxBits - 1, 0))
+  } else {
+    paddr.pad(VAddrBits)
+  }
+  io.request.valid := outgoing.valid && active
+  outgoing.ready := io.request.ready && active
   io.request.bits.paddr := paddr
   io.request.bits.vaddr := vaddr
   io.request.bits.confidence := 0.U
   io.request.bits.is_store := false.B
   io.request.bits.pf_source.value := L1_HW_PREFETCH_TEMPORAL
-  io.request.bits.temporalOwner.get := pending.owner
+  io.request.bits.temporalOwner.get := outgoing.bits.owner
   io.request.bits.triggerForLLDP.foreach(trigger => trigger := 0.U.asTypeOf(trigger))
-
-  when(state =/= idle && !active) {
-    killed := true.B
-  }
-  when(io.tlb.req.fire) {
-    pending := candidate.bits
-    killed := false.B
-    state := waitTLB
-  }
-  when(state === waitTLB && io.tlb.resp.fire) {
-    val excp = io.tlb.resp.bits.excp.head
-    val denied = io.tlb.resp.bits.miss || excp.pf.ld || excp.af.ld || excp.gpf.ld
-    state := Mux(denied || cancel, idle, waitPmp)
-  }
-  when(state === waitPmp) {
-    state := Mux(io.pmp.ld || io.pmp.mmio || cancel, idle, send)
-  }
-  when(state === send && (io.request.fire || cancel)) {
-    state := idle
-  }
 
   XSPerfAccumulate("tp_query_space_blocked", engine.io.querySpaceBlocked)
   XSPerfAccumulate("tp_issued_conf_miss", engine.io.issuedMiss)
@@ -165,6 +191,6 @@ class L1TPPrefetcher(params: L1TPParams)(implicit p: Parameters) extends Prefetc
   XSPerfAccumulate("tp_bypass", engine.io.bypass)
   XSPerfAccumulate("tp_candidate", engine.io.candidate.fire)
   XSPerfAccumulate("tp_candidate_drop", candidate.fire && discard)
-  XSPerfAccumulate("tp_pmp_drop", state === waitPmp && (io.pmp.ld || io.pmp.mmio))
+  XSPerfAccumulate("tp_pmp_drop", s2_valid && s2_denied)
   XSPerfAccumulate("tp_l1_fire", io.request.fire)
 }

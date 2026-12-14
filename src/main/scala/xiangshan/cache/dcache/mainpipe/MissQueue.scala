@@ -1264,6 +1264,7 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     val mshr_store_empty = Output(Bool())
 
     val prefetch_stat = Output(new MissPrefetchStatBundle)
+    val prefetchMshrDuplicate = Output(Bool())
 
     val wfi = Flipped(new WfiReqBundle)
 
@@ -2092,8 +2093,11 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
 
   // prefetch related. The prefetch_req only in mainPipe, Now!
   val late_in_reg = match_from_pipe(0)
-  io.prefetch_stat.pf_late_in_mshr := io.queryMQ(0).req.valid && io.queryMQ(0).req.bits.isFromPrefetch && 
-                                        (late_in_reg || Cat(entries.map(_.io.matched)).orR)
+  private val prefetchMshrMatch = late_in_reg || Cat(entries.map(_.io.matched)).orR
+  io.prefetchMshrDuplicate := io.queryMQ(0).req.valid && !io.queryMQ(0).req.bits.cancel &&
+    io.queryMQ(0).req.bits.isFromPrefetch && prefetchMshrMatch
+  io.prefetch_stat.pf_late_in_mshr := io.queryMQ(0).req.valid &&
+    io.queryMQ(0).req.bits.isFromPrefetch && prefetchMshrMatch
   io.prefetch_stat.pf_late_in_mshr_source := ParallelMux(
     Seq(late_in_reg) ++ entries.map(_.io.matched)
     zip

@@ -37,6 +37,7 @@ import xiangshan.mem.Bundles._
 import xiangshan.mem.LoadReplayCauses._
 import xiangshan.mem.LoadStage._
 import xiangshan.mem.prefetch._
+import xiangshan.mem.prefetch.lldp.LLDPWakeup
 import xiangshan.mem.prefetch.temporal.{L1TPLoad, L1TPParams}
 import xiangshan.cache._
 import xiangshan.cache.mmu._
@@ -1250,7 +1251,7 @@ class LoadUnitS2(param: ExeUnitParams)(
       (!io.dcacheResp.bits.replay || io.dcacheResp.bits.handled)
     load.bits.robIdx := robIdx
     load.bits.lqIdx := uop.lqIdx
-    load.bits.pc := uop.pc
+    load.bits.pc := LLDPWakeup.instructionPC(uop.pc, uop.isRVC, uop.HasCExtension)
     load.bits.vaddr := in.vaddr
     load.bits.paddr := paddr
     load.bits.miss := io.dcacheResp.bits.miss

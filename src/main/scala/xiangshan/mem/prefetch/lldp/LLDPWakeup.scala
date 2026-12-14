@@ -20,7 +20,7 @@ private[xiangshan] class LLDPWakeup(implicit p: Parameters) extends XSBundle {
 private[xiangshan] object LLDPWakeup {
   // The FTQ offset and the LDU PC identify the final instruction parcel.
   // Keep the subtraction at full PC width for loads straddling fetch blocks.
-  private def instructionPC(endPC: UInt, isRVC: Bool, hasC: Boolean): UInt =
+  def instructionPC(endPC: UInt, isRVC: Bool, hasC: Boolean): UInt =
     if (hasC) Mux(isRVC, endPC, endPC - 2.U) else endPC
 
   def fromLoad(uop: DynInst)(implicit p: Parameters): LLDPWakeup =

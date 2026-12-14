@@ -1636,6 +1636,7 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
   }
 
   mainPipe.io.miss_resp := missQueue.io.resp(0)
+  mainPipe.io.prefetchMshrDuplicate := missQueue.io.prefetchMshrDuplicate
   for (w <- 0 until LoadPipelineWidth) { ldu(w).io.miss_resp := missQueue.io.resp(w + 1) }
 
   io.temporalFeedback.foreach { feedback =>

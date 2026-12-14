@@ -93,12 +93,15 @@ private[prefetch] class TPMeta(
   private val directoryReadQueue = Module(new Queue(new DirectoryRead, 2, flow = true))
   private val s1_directoryReturn = RegNext(io.requestFromEngine.fire, false.B)
   private val s2_busy = Wire(Bool())
+  private val responseBusy = Wire(Bool())
   private val mutationFinished = Wire(Bool())
-  private val nextMutationPending = Wire(Bool())
-  private val mutationPending = RegNext(nextMutationPending, false.B)
+  private val mutationSet = Wire(UInt(setBits.W))
+  private val mutationSlots = directoryReadQueue.entries + 2
+  private val mutationValid = RegInit(VecInit.fill(mutationSlots)(false.B))
+  private val mutationSets = Reg(Vec(mutationSlots, UInt(setBits.W)))
 
-  // s0 issues the directory read. A mutation excludes younger reads until
-  // its directory and payload state have both been published.
+  // s0 issues the directory read. A mutation excludes younger reads of
+  // its own set until directory and payload state have both been published.
   private val s0_request = io.requestFromEngine.bits
   private val s0_keySet = (metaHash(s0_request.record.pc, s0_request.record.trigger) % sets.U)(setBits - 1, 0)
   private val s0_set = if (feedbackRRPV) Mux(s0_request.op === Feedback,
@@ -106,12 +109,34 @@ private[prefetch] class TPMeta(
   // The return can go directly to comparison. Reserve space for the
   // outstanding read so acceptance depends only on queue occupancy.
   private val s0_readCreditsUsed = directoryReadQueue.io.count +& s1_directoryReturn
-  private val s0_eligible = s0_readCreditsUsed < directoryReadQueue.entries.U && !mutationPending
+  private val s0_sameMutation = VecInit(mutationValid.zip(mutationSets).map { case (present, set) =>
+    present && set === s0_set
+  }).asUInt.orR
+  private val mutationEmpty = ~mutationValid.asUInt
+  // Feedback references carry a global wrap epoch sampled on Query acceptance.
+  // Keep this policy's younger Queries behind every directory mutation.
+  private val s0_mutationBlocked = if (feedbackRRPV) mutationValid.asUInt.orR else s0_sameMutation
+  private val s0_eligible = s0_readCreditsUsed < directoryReadQueue.entries.U && !s0_mutationBlocked &&
+    (s0_request.op === Query || mutationEmpty.orR)
   private val s0_valid = io.requestFromEngine.fire
 
   directory.io.r(io.requestFromEngine.valid && s0_eligible, s0_set)
   io.requestFromEngine.ready := s0_eligible && directory.io.r.req.ready
-  nextMutationPending := (s0_valid && s0_request.op =/= Query) || (mutationPending && !mutationFinished)
+  when(mutationFinished) {
+    val retiring = VecInit(mutationValid.zip(mutationSets).map { case (present, set) =>
+      present && set === mutationSet
+    })
+    assert(PopCount(retiring) === 1.U)
+    for (slot <- 0 until mutationSlots) {
+      when(retiring(slot)) { mutationValid(slot) := false.B }
+    }
+  }
+  when(s0_valid && s0_request.op =/= Query) {
+    assert(mutationEmpty.orR)
+    val slot = PriorityEncoder(mutationEmpty)
+    mutationValid(slot) := true.B
+    mutationSets(slot) := s0_set
+  }
   when(s0_valid && s0_request.op === Feedback) {
     assert(feedbackRRPV.B)
     assert(s0_request.ref.slot < (sets * ways).U)
@@ -151,7 +176,7 @@ private[prefetch] class TPMeta(
   private val s1_readPayload = s1_hit && (s1_request.op === Install || (s1_request.op === Query && s1_request.allowReplay))
   private val s1_current = feedbackRRPV.B && s1_present && s1_request.ref.generation === s1_entry.generation
   private val s1_slow = s1_readPayload || s1_request.op === Install || (s1_request.op === Feedback && s1_current)
-  private val s1_fastValid = s1_valid && !s2_busy && !s1_slow
+  private val s1_fastValid = s1_valid && !responseBusy && !s1_slow
   private val s1_poolRead = s1_valid && !s2_busy && s1_readPayload
   private val s1_advance = s1_valid && !s2_busy && s1_slow && (!s1_readPayload || pools.io.requestFromMeta.ready)
   private val s1_result = WireDefault(0.U.asTypeOf(io.responseToEngine.bits))
@@ -216,8 +241,7 @@ private[prefetch] class TPMeta(
   private val s2_hadPayload = RegEnable(s1_readPayload, s1_advance)
   private val s2_sameRecord = s2_hadPayload && s2_samePayload
   private val s2_sameSequence = Option.when(confidenceRRPV) {
-    val samePayloadAliases = RegEnable(s2_poolResult.bits.targets, s2_oldReturned && s2_install)
-    val sameAliases = samePayloadAliases.zip(s2_request.record.targets).zipWithIndex.map {
+    val sameAliases = s2_poolResult.bits.targets.zip(s2_request.record.targets).zipWithIndex.map {
       case ((previous, replacement), i) => i.U >= s2_request.record.length || previous.alias === replacement.alias
     }.reduce(_ && _)
     s2_sameRecord && RegEnable(sameAliases, s2_oldReturned && s2_install)
@@ -248,7 +272,8 @@ private[prefetch] class TPMeta(
     (feedbackRRPV.B && (s2_request.op === Feedback || (s2_install && s2_aging))))
   private val s2_writeRow = WireInit(s2_row)
 
-  s2_busy := s2_valid
+  responseBusy := s2_valid
+  s2_busy := s2_valid && !(s2_retire && s2_query)
   s2_nextValid := s1_advance || (s2_valid && !s2_retire)
   s2_nextOldPending := (s1_advance && s1_readPayload) || (s2_oldPending && !s2_oldReturned)
   s2_nextAllocate := (s1_advance && s1_request.op === Install && !s1_readPayload) ||
@@ -257,6 +282,7 @@ private[prefetch] class TPMeta(
   s2_retireAllocation := s2_retire && s2_install
   s2_nextWrapReported := !s2_retire && (s2_wrapReported || io.generationWrapToEngine.fire)
   mutationFinished := (s1_retire && !s1_slow && s1_request.op === Feedback) || (s2_retire && !s2_query)
+  mutationSet := Mux(s2_valid, s2_set, s1_set)
 
   val poolRecord = Mux(s2_allocate, s2_request.record, s1_key)
   pools.io.requestFromMeta.valid := s1_poolRead || s2_allocate
