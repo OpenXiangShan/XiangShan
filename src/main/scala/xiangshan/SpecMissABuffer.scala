@@ -11,27 +11,51 @@ class SpecMissABuffer[T <: Data](gen: T, depth: Int, earlyA: Boolean = false) ex
       val data = gen.cloneType
       val speculative = Bool()
     }))
-    // In-order decisions for speculative requests still in the data FIFO.
+    // At T+2 the fabric returns a decision only if the T request is still queued.
     val decision = Flipped(Valid(Bool()))
     val deq = Decoupled(gen.cloneType)
     val deq_speculative = Output(Bool())
     val pending = Output(Bool())
   })
 
-  val head = Queue(io.enq, depth)
-  val decisions = Module(new Queue(Bool(), depth, flow = true))
-  decisions.io.enq.valid := io.decision.valid
-  decisions.io.enq.bits := io.decision.bits
-  assert(!decisions.io.enq.valid || decisions.io.enq.ready)
-  val result = decisions.io.deq
+  val empty :: ordinary :: preview :: resolving :: committed :: canceled :: Nil = Enum(6)
+  val state = RegInit(VecInit(Seq.fill(depth)(empty)))
+  val data = Reg(Vec(depth, gen.cloneType))
+  val enqPtr = Counter(depth)
+  val deqPtr = Counter(depth)
+  val head = state(deqPtr.value)
 
-  val specHead = head.valid && head.bits.speculative
-  io.pending := specHead && !result.valid
-  val dropHead = specHead && result.valid && !result.bits
-  io.deq.valid := head.valid && !dropHead && (earlyA.B || !io.pending)
-  io.deq.bits := head.bits.data
-  io.deq_speculative := head.bits.speculative
+  // Each bank accepts at most one request per cycle. Age all speculative slots,
+  // including those behind another request, so exactly the T entry resolves at T+2.
+  assert(io.decision.valid === state.map(_ === resolving).reduce(_ || _))
+  for (slot <- state) {
+    when(slot === preview) {
+      slot := resolving
+    }.elsewhen(slot === resolving && io.decision.valid) {
+      slot := Mux(io.decision.bits, committed, canceled)
+    }
+  }
 
-  head.ready := io.deq.fire || dropHead
-  result.ready := head.fire && head.bits.speculative
+  io.enq.ready := state(enqPtr.value) === empty
+  when(io.enq.fire) {
+    data(enqPtr.value) := io.enq.bits.data
+    state(enqPtr.value) := Mux(io.enq.bits.speculative, preview, ordinary)
+    enqPtr.inc()
+  }
+
+  // With early A, only T+1 can preview. A stalled request retries from registered
+  // state at T+3. Without previews, keep the original T+2 confirmed handoff.
+  val resolvingHead = head === resolving && io.decision.valid
+  val canSendNow = if (earlyA) head === preview else resolvingHead && io.decision.bits
+  io.pending := head === preview
+  io.deq.valid := head === ordinary || head === committed || canSendNow
+  io.deq.bits := data(deqPtr.value)
+  io.deq_speculative := head =/= empty && head =/= ordinary
+
+  // A successful preview leaves no slot to resolve. Its decision goes to L2 S2.
+  val dropHead = head === canceled || (resolvingHead && !io.decision.bits)
+  when(io.deq.fire || dropHead) {
+    state(deqPtr.value) := empty
+    deqPtr.inc()
+  }
 }
