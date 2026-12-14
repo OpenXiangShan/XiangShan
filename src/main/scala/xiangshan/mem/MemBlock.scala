@@ -336,9 +336,10 @@ class MemBlockInlined()(implicit p: Parameters) extends LazyModule
   )
 
   // NOTE: we currently only use one output port to L2 and L3 prefetch sender respectively
-  val l2_pf_sender_opt = if (coreParams.prefetcher.nonEmpty)
+  private val sendPrefetchHints = coreParams.prefetcher.nonEmpty && coreParams.L2CacheParamsOpt.exists(_.prefetch.nonEmpty)
+  val l2_pf_sender_opt = if (sendPrefetchHints)
     Some(BundleBridgeSource(() => new PrefetchRecv)) else None
-  val l3_pf_sender_opt = if (coreParams.prefetcher.nonEmpty)
+  val l3_pf_sender_opt = if (sendPrefetchHints)
     Some(BundleBridgeSource(() => new PrefetchRecv)) else None
   val frontendBridge = LazyModule(new FrontendBridge)
   // interrupt sinks

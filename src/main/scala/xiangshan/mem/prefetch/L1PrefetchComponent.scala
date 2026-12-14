@@ -11,7 +11,7 @@ import xiangshan.cache.HasDCacheParameters
 import xiangshan.cache.mmu._
 import xiangshan.mem.{L1PrefetchReq, L1PrefetchSource}
 
-case class StreamStrideParams() extends PrefetcherParams{
+case class StreamStrideParams(enableStream: Boolean = true, enableStride: Boolean = true) extends PrefetcherParams{
   override def name = "StreamStride"
   override def tlbPlace = TLBPlace.dtlb_ld
 }

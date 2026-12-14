@@ -154,7 +154,8 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
     */
   val HasSMS = prefetcherSeq.exists(_.isInstanceOf[SMSParams])
   val IdxSMS = prefetcherSeq.indexWhere(_.isInstanceOf[SMSParams])
-  val HasStreamStride = prefetcherSeq.exists(_.isInstanceOf[StreamStrideParams])
+  val streamStrideParams = prefetcherSeq.collectFirst { case p: StreamStrideParams => p }
+  val HasStreamStride = streamStrideParams.isDefined
   val IdxStreamStride = prefetcherSeq.indexWhere(_.isInstanceOf[StreamStrideParams])
   val HasBerti = prefetcherSeq.exists(_.isInstanceOf[BertiParams])
   val IdxBerti = prefetcherSeq.indexWhere(_.isInstanceOf[BertiParams])
@@ -218,8 +219,12 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
 
   val streamStrideOpt: Option[L1Prefetcher] = if(HasStreamStride) Some(Module(new L1Prefetcher())) else None
   streamStrideOpt.foreach(pf => {
-    val enableL1StreamPrefetcher = Constantin.createRecord(s"pf_enableL1StreamPrefetcher$hartId", initValue = true)
-    val enableL1StridePrefetcher = Constantin.createRecord(s"pf_enableL1StridePrefetcher$hartId", initValue = true)
+    val enableL1StreamPrefetcher = if (streamStrideParams.get.enableStream)
+      Constantin.createRecord(s"pf_enableL1StreamPrefetcher$hartId", initValue = true)
+    else false.B
+    val enableL1StridePrefetcher = if (streamStrideParams.get.enableStride)
+      Constantin.createRecord(s"pf_enableL1StridePrefetcher$hartId", initValue = true)
+    else false.B
     // constantinCtrl && master switch csrCtrl && single switch csrCtrl
     pf.io.enable := l1D_pf_enable
     pf.io.fdbkDegree := 1.U
