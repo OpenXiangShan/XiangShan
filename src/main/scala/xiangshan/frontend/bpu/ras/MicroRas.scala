@@ -62,6 +62,10 @@ class MicroRas(implicit p: Parameters) extends BasePredictor with HasRasParamete
   }
   val io = IO(new MicroRasIO)
   io.sramResetDone := true.B
+  if (HasBpuFlush) {
+    // cycle T is always a redirect cycle, which already invalidates all uRAS state
+    io.resetDone.get := true.B
+  }
   io.trainReady    := true.B
 
   // Track whether S2/S3 stages contain pending push/pop operations

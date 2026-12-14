@@ -54,12 +54,18 @@ class Ras(implicit p: Parameters) extends BasePredictor with HasRasParameters wi
 
   // Ras used Regfile instead of SRAM to store entires
   io.sramResetDone := true.B
+  if (HasBpuFlush) {
+    io.resetDone.get := !io.contextFlush.get
+  }
 
   io.trainReady := true.B
 
   def alignMask: UInt = Cat(Fill(GuardedVAddrBits - FetchBlockAlignWidth, 1.U), 0.U(FetchBlockAlignWidth.W))
 
   private val stack = Module(new RasStack).io
+  if (HasBpuFlush) {
+    stack.contextFlush.get := io.contextFlush.get
+  }
   // Here is an assertion that the same piece of valid data lasts for only one cycle.
   // io.specIn.valid = s3_fire
   private val stackNearOverflow = stack.specNearOverflow
