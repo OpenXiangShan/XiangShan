@@ -572,8 +572,25 @@ class FuzzConfig(dummy: Int = 0) extends Config(
     ++ new DefaultConfig(1)
 ) with DeprecatedConfigWarning
 
+/** Enable the sbuffer early hint with an elaboration-time margin (in entries).
+  * Must be composed to the left of the configs that build the tile list
+  * (e.g. L2CacheConfig/WithNKBL1D) so that the L1/L2 presence check sees them.
+  */
+case class WithSbufferEarlyHint(margin: Int = 6) extends Config((site, here, up) => {
+  case XSTileKey =>
+    require(margin >= 0, s"Sbuffer early hint margin must be non-negative, got $margin")
+    up(XSTileKey).map { tile =>
+      if (tile.L2CacheParamsOpt.isDefined && tile.dcacheParametersOpt.isDefined) {
+        require(margin < tile.StoreBufferSize,
+          s"Sbuffer early hint margin ($margin) must be < StoreBufferSize (${tile.StoreBufferSize})")
+        tile.copy(EnableSbufferEarlyHint = margin > 0, SbufferEarlyHintMargin = margin)
+      } else tile
+    }
+})
+
 class DefaultConfig(n: Int = 1) extends Config(
-  OpenLLCConfig("32MB", ways = 16, banks = 4)
+  WithSbufferEarlyHint(4)
+    ++ OpenLLCConfig("32MB", ways = 16, banks = 4)
     ++ ZhuJiangConfig("32MB", ways = 16)
     ++ L2CacheConfig("2MB", inclusive = true, banks = 4, tp = false)
     ++ WithNKBL1D(64, ways = 4, numMemChannels = 2)

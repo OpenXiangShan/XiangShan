@@ -94,6 +94,13 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
 {
   private val useExternalLLC = p(UseExternalLLCKey)
   require(!useExternalLLC || isOpenLLC, "External LLC requires LLC=OpenLLC")
+  private val integratedLLCParams = Option.when(isOpenLLC && !useExternalLLC) {
+    val params = soc.OpenLLCParamsOpt.get
+    params.copy(
+      hartIds = tiles.map(_.HartId),
+      FPGAPlatform = debugOpts.FPGAPlatform
+    )
+  }
 
   val nocMisc = Some(LazyModule(new MemMisc()))
   val misc: MemMisc = nocMisc.get
@@ -113,7 +120,7 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
       case CHIPoisonKey if isZhuJiang => false
     }))))
   )
-  val chi_llcBridge_opt = Option.when(isOpenLLC && !useExternalLLC)(
+  val chi_llcBridge_opt = integratedLLCParams.map { _ =>
     LazyModule(new OpenNCB()(p.alter((site, here, up) => {
       case NCBParametersKey => new NCBParameters(
         outstandingDepth    = 64,
@@ -125,7 +132,7 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
         chiDataCheck        = EnumCHIDataCheck.OddParity
       )
     })))
-  )
+  }
 
   val chi_extllc_opt = Option.when(useExternalLLC) {
     require(NumCores <= 2, s"External LLC wrapper currently supports up to two RNs, got $NumCores")
@@ -332,13 +339,10 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
 
     val reset_sync = withClockAndReset(io.clock, io.reset) { ResetGen() }
     val jtag_reset_sync = withClockAndReset(io.systemjtag.jtag.TCK, io.systemjtag.reset) { ResetGen() }
-    val chi_openllc_opt = Option.when(isOpenLLC && !useExternalLLC) {
+    val chi_openllc_opt = integratedLLCParams.map { params =>
       withClockAndReset(io.clock, io.reset) {
         Module(new OpenLLC()(p.alter((site, here, up) => {
-          case OpenLLCParamKey => soc.OpenLLCParamsOpt.get.copy(
-            hartIds = tiles.map(_.HartId),
-            FPGAPlatform = debugOpts.FPGAPlatform
-          )
+          case OpenLLCParamKey => params
         })))
       }
     }

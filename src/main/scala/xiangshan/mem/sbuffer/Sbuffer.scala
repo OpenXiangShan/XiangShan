@@ -29,6 +29,32 @@ import xiangshan.backend.fu.FuType._
 import xiangshan.mem.Bundles._
 import xiangshan.cache._
 import difftest._
+import xscache.coupledL2.L2PrefetchRecv
+
+class SbufferEarlyHint(implicit p: Parameters) extends XSBundle {
+  val paddr = UInt(PAddrBits.W)
+}
+
+class SbufferEarlyHintSideband(implicit p: Parameters) extends XSModule {
+  val io = IO(new Bundle {
+    val hint = Flipped(Decoupled(new SbufferEarlyHint))
+    val readPrefetch = Input(new L2PrefetchRecv)
+    val out = Output(new L2PrefetchRecv)
+  })
+
+  val hint = Queue(io.hint, 1)
+  hint.ready := !io.readPrefetch.addr_valid
+  io.out := io.readPrefetch
+  when(hint.fire) {
+    io.out.addr_valid := true.B
+    io.out.addr := hint.bits.paddr
+    io.out.pf_source := MemReqSource.NoWhere.id.U
+    io.out.needT := true.B
+  }
+
+  XSPerfAccumulate("early_hint_sideband_sent", hint.fire)
+  XSPerfAccumulate("early_hint_sideband_wait", hint.valid && !hint.ready)
+}
 
 class SbufferFlushBundle extends Bundle {
   val valid = Output(Bool())
@@ -196,6 +222,7 @@ class Sbuffer(implicit p: Parameters)
     val hartId = Input(UInt(hartIdLen.W))
     val in = Flipped(new SbufferWriteIO)  //Todo: store logic only support Width == 2 now
     val dcache = Flipped(new DCacheToSbufferIO)
+    val earlyHint = Option.when(enableSbufferEarlyHint)(Decoupled(new SbufferEarlyHint))
     val forward = Vec(LoadPipelineWidth, Flipped(new SbufferForward))
     val sqempty = Input(Bool())
     val physicalStoreQueueFull = Input(Bool())
@@ -348,6 +375,21 @@ class Sbuffer(implicit p: Parameters)
   // -- if the first or second req can be merged into an existing line, it is merged
   // -- if the first and second req are in the same line, they can be inserted or merged into the same entry
   val invalidMask = VecInit(stateVec.map(s => s.isInvalid()))
+  val earlyHinted = io.earlyHint.map { _ =>
+    val hinted = RegInit(VecInit(Seq.fill(StoreBufferSize)(false.B)))
+    // `hintHistory(j)` records that the line currently stored in entry j's ptag has
+    // already been hinted. Unlike `hinted`, it is NOT cleared when the entry becomes
+    // invalid: when the same line is written again later (possibly into another
+    // entry), the new entry inherits the state and does not send a second hint.
+    // A slot is recycled only when it is allocated for a different line.
+    val hintHistory = RegInit(VecInit(Seq.fill(StoreBufferSize)(false.B)))
+    for ((sent, invalid) <- hinted.zip(invalidMask)) {
+      when(invalid) {
+        sent := false.B
+      }
+    }
+    (hinted, hintHistory)
+  }
   val evenInvalidMask = GetEvenBits(invalidMask.asUInt)
   val oddInvalidMask = GetOddBits(invalidMask.asUInt)
 
@@ -437,11 +479,22 @@ class Sbuffer(implicit p: Parameters)
     wordOffset: UInt
   ): Unit = {
     assert(UIntToOH(insertIdx) === insertVec)
-    val sameBlockInflightMask = genSameBlockInflightMask(reqptag)
+    val samePtagVec = VecInit(widthMap(entryIdx => ptag(entryIdx) === reqptag))
+    val sameBlockInflightMask = VecInit(widthMap(entryIdx => samePtagVec(entryIdx) && inflightMask(entryIdx))).asUInt
+    assert(!(PopCount(sameBlockInflightMask) > 1.U))
+    // Suppress the hint if this line was already hinted by any sbuffer entry,
+    // including entries that are in flight or already retired (see `hintHistory`).
+    val inheritHint = earlyHinted.map { case (_, history) =>
+      (history.asUInt & samePtagVec.asUInt).orR
+    }
     (0 until StoreBufferSize).map(entryIdx => {
       when(insertVec(entryIdx)){
         stateVec(entryIdx).state_valid := true.B
         stateVec(entryIdx).w_sameblock_inflight := sameBlockInflightMask.orR // set w_sameblock_inflight when a line is first allocated
+        earlyHinted.zip(inheritHint).foreach { case ((hinted, history), inherit) =>
+          hinted(entryIdx) := inherit
+          history(entryIdx) := inherit
+        }
         when(sameBlockInflightMask.orR){
           waitInflightMask(entryIdx) := sameBlockInflightMask
         }
@@ -658,6 +711,53 @@ class Sbuffer(implicit p: Parameters)
   ))
   val sbuffer_out_s0_cango = sbuffer_out_s1_ready
   sbuffer_out_s0_fire := sbuffer_out_s0_valid && sbuffer_out_s0_cango
+
+  io.earlyHint.zip(earlyHinted).foreach { case (hint, (hinted, hintHistory)) =>
+    // The margin is an elaboration-time parameter, configured in Configs.scala
+    // (WithSbufferEarlyHint), not a runtime Constantin.
+    require(SbufferEarlyHintMargin >= 0 && SbufferEarlyHintMargin < StoreBufferSize,
+      s"SbufferEarlyHintMargin ($SbufferEarlyHintMargin) must be in [0, StoreBufferSize($StoreBufferSize))")
+    val margin = SbufferEarlyHintMargin.U
+    // forceThreshold may exceed the pool size (it comes from the CSR/Constantin
+    // threshold, independent of StoreBufferSize), clamp the pressure window to
+    // the entries that actually exist in this buffer.
+    val maxThreshold = (StoreBufferSize - 1).U
+    val replaceThreshold = Mux(forceThreshold < maxThreshold, forceThreshold, maxThreshold)
+    val earlyThreshold = Mux(replaceThreshold > margin, replaceThreshold - margin, 1.U)
+    val underPressure = ActiveCount >= earlyThreshold || ValidCount === StoreBufferSize.U
+
+    val unhinted = VecInit(widthMap(idx => candidateVec(idx) && !hinted(idx)))
+    val hasData = VecInit(mask.map(_.asUInt.orR))
+    val fullLine = VecInit(mask.map(_.asUInt.andR))
+    val fullCandidates = VecInit(widthMap(idx => unhinted(idx) && fullLine(idx)))
+    val newEviction = sbuffer_out_s0_valid && !missqReplayHasTimeOut
+    val victim = sbuffer_out_s0_evictionIdx
+    val hintVictim = newEviction && unhinted(victim) && hasData(victim)
+    val hintReplacement = unhinted(replaceIdx) && hasData(replaceIdx)
+    val speculate = !need_drain && !io.flush.valid && !do_uarch_drain
+    val hintIdx = Mux(hintVictim, victim, Mux(hintReplacement, replaceIdx, PriorityEncoder(fullCandidates)))
+    hint.valid := margin.orR && underPressure && (hintVictim || speculate && (hintReplacement || fullCandidates.asUInt.orR))
+    hint.bits.paddr := getAddr(ptag(hintIdx))
+    // A block is hinted at most once per sbuffer record lifetime: the target is
+    // always an unhinted, data-holding dcache-request candidate, and the successor
+    // of a hinted line inherits both `hinted` and `hintHistory` on allocation.
+    assert(!hint.fire || unhinted(hintIdx), "sbuffer early hint sent twice for the same entry")
+    assert(!hint.fire || hasData(hintIdx), "sbuffer early hint sent for an entry without data")
+    when(hint.fire) {
+      hinted(hintIdx) := true.B
+      hintHistory(hintIdx) := true.B
+    }
+
+    XSPerfSeqAccumulate("early_hint", hint.fire, Seq(
+      "full_line" -> fullLine(hintIdx),
+      "partial_line" -> !fullLine(hintIdx)
+    ))
+    val evictingNew = sbuffer_out_s0_fire && newEviction
+    XSPerfSeqAccumulate("early_hint", evictingNew, Seq(
+      "evictions" -> true.B,
+      "evictions_hinted" -> (hinted(victim) || hint.fire && hintIdx === victim)
+    ))
+  }
 
   // ---------------------------------------------------------------------------
   // sbuffer_out_s1
