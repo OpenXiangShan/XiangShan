@@ -181,6 +181,7 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
     val temporalStoreHit = Option.when(hasL1TP)(Valid(new MissTrackResident))
     // pass to Prefetch Monitor for statistic
     val prefetch_stat = Output(new PipePrefetchStatBundle)
+    val prefetchMshrDuplicate = Input(Bool())
 
     // data sram
     val data_read = Vec(LoadPipelineWidth, Input(Bool()))
@@ -324,6 +325,17 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   val s0_can_go = io.meta_read.ready && io.tag_read.ready && s1_ready && !set_conflict
   val s0_fire = req.valid && s0_can_go
 
+  // A skid-buffered request can outlive the flush pulse while S0 is stalled.
+  private val s0_feedbackCanceled = io.prefetchFlush.map { flush =>
+    val canceled = RegInit(false.B)
+    when(s0_fire) {
+      canceled := false.B
+    }.elsewhen(req.valid && flush) {
+      canceled := true.B
+    }
+    canceled
+  }.getOrElse(false.B)
+
   req.ready := s0_can_go
 
   val bank_write = VecInit((0 until DCacheBanks).map(i => get_mask_of_bank(i, s0_req.store_mask).orR)).asUInt
@@ -370,7 +382,7 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   val s1_valid = RegInit(false.B)
   val s1_req = RegEnable(s0_req, s0_fire)
   private val s1_feedbackValid = io.prefetchFlush.map { flush =>
-    val valid = RegEnable(true.B && !flush, false.B, s0_fire || flush)
+    val valid = RegEnable(!s0_feedbackCanceled && !flush, false.B, s0_fire || flush)
     valid && !flush
   }.getOrElse(true.B)
 
@@ -971,6 +983,7 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
     result.bits.cacheHit := s2_hit
     result.bits.allocated := io.miss_resp.allocated
     result.bits.merged := prefetchMerged
+    result.bits.mshrDuplicate := io.prefetchMshrDuplicate
     result.bits.owner := s2_req.temporalOwner.get
   }
   io.prefetchForLLDP.foreach { result =>
@@ -978,6 +991,9 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
     result.bits.trigger := s2_req.triggerForLLDP.get.bits
     result.bits.fromLLDP := s2_req.pf_source === L1_HW_PREFETCH_LLDP
     result.bits.dataHit := s2_hit && canReplayLLDPHit(s2_req)
+    result.bits.cacheHit := s2_hit
+    result.bits.mshrDuplicate := io.prefetchMshrDuplicate
+    result.bits.writebackDuplicate := io.wbq_block_miss_req
     result.bits.mshr := io.miss_resp.id
     result.bits.allocated := io.miss_resp.allocated
     result.bits.merged := prefetchMerged

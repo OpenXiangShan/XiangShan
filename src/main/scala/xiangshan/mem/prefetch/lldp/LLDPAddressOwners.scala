@@ -55,8 +55,10 @@ private[prefetch] class LLDPAddressOwners(implicit p: Parameters) extends Prefet
     misses(result.mshr).set := addr_to_dcache_set(result.vaddr)
     misses(result.mshr).ref := addressOwner.bits
   }
-  emit(io.prefetch.valid && addressOwner.valid && !allocated, addressOwner.bits,
-    Mux(result.merged, LLDPAddressOutcome.Merged, LLDPAddressOutcome.Late))
+  private val duplicate = result.cacheHit || result.mshrDuplicate || result.writebackDuplicate
+  private val rejectedOutcome = Mux(result.merged, LLDPAddressOutcome.Merged,
+    Mux(duplicate, LLDPAddressOutcome.Late, LLDPAddressOutcome.Dropped))
+  emit(io.prefetch.valid && addressOwner.valid && !allocated, addressOwner.bits, rejectedOutcome)
   for (drop <- io.dropped) {
     emit(drop.valid, drop.bits, LLDPAddressOutcome.Dropped)
   }

@@ -104,12 +104,12 @@ private[prefetch] class L1LLDPPrefetcher(implicit p: Parameters) extends Prefetc
   address.io.lookupFromDependenceTable.bits.ruleGeneration := addressRule.bits.generation
   address.io.observationsFromPrefetcher := PopCount(demands.asUInt) +& prefetchLookup +& chainHit
 
-  private val addressTrain = bufferedLanes(io.addressTrain, !active || io.redirect.valid, "lldp_address_train_drop")
+  private val addressTrain = bufferedLanes(io.addressTrain, !active, "lldp_address_train_drop")
   private val addressTrainRetryQueue = Module(new Queue(new Bundle {
     val train = new LLDPAddressTrain
     val retries = UInt(retryBits.W)
   }, addressQueueDepth, pipe = true, hasFlush = true))
-  addressTrainRetryQueue.io.flush.get := !active || io.redirect.valid
+  addressTrainRetryQueue.io.flush.get := !active
   private val sample = addressTrainRetryQueue.io.deq.bits
   table.io.addressTrainKey.producer := sample.train.producer
   table.io.addressTrainKey.consumer := sample.train.consumer

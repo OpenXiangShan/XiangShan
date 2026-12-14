@@ -54,7 +54,6 @@ private[prefetch] class TPConfidence(ways: Int) extends Module {
     val tagPC = UInt((hashedPCBits - confIndexBits).W)
     val issue = UInt(scoreBits.W)
     val meta = UInt(scoreBits.W)
-    val dependent = Bool()
     val usefulness = UInt(scoreBits.W)
     val timeliness = UInt(scoreBits.W)
     val sentEvidence = UInt(evidenceBits.W)
@@ -77,12 +76,11 @@ private[prefetch] class TPConfidence(ways: Int) extends Module {
   private def matchingRoles(entry: RoleEntry, pc: UInt): UInt =
     Mux(entry.tagPC === roleTag(pc), entry.roles, 0.U)
 
-  private def freshEntry(pc: UInt, role: UInt): Confidence = {
+  private def freshEntry(pc: UInt): Confidence = {
     val entry = Wire(new Confidence)
     entry.tagPC := confTag(pc)
     entry.issue := initialScore.U
     entry.meta := initialScore.U
-    entry.dependent := role.orR
     entry.usefulness := initialScore.U
     entry.timeliness := initialScore.U
     entry.sentEvidence := 0.U
@@ -99,7 +97,7 @@ private[prefetch] class TPConfidence(ways: Int) extends Module {
     val row = entries(set)
     val hits = matchingWays(row, validWays(set), pc)
     val currentRoles = matchingRoles(roles(roleSet(pc)), pc)
-    val current = Mux(hits.orR, Mux1H(hits, row), freshEntry(pc, currentRoles))
+    val current = Mux(hits.orR, Mux1H(hits, row), freshEntry(pc))
     val result = io.lookupToEngine(port)
     result.roles := currentRoles
     result.issue := current.issue
@@ -165,14 +163,11 @@ private[prefetch] class TPConfidence(ways: Int) extends Module {
     val write = op =/= Touch || !hit
     val nextValid = valid | UIntToOH(way, ways)
     val nextPLRU = if (ways > 1) policy.get_next_state(plru, way) else plru
-    val current = Mux(hit, Mux1H(hits, row), freshEntry(pc, role.roles))
+    val current = Mux(hit, Mux1H(hits, row), freshEntry(pc))
     val data = WireInit(current)
     val event = request.bits
 
     switch(op) {
-      is(Mark) {
-        data.dependent := current.dependent || event.roles.orR
-      }
       is(Issued) {
         data.issue := decrease(current.issue, (event.issued +& (issueCostDivisor - 1).U) / issueCostDivisor.U)
         val metaCost = (metaCostNumerator.U * event.issued +& (metaCostDivisor - 1).U) / metaCostDivisor.U

@@ -13,6 +13,7 @@ private[xiangshan] class TPL1Result(implicit p: Parameters) extends DCacheBundle
   val cacheHit = Bool()
   val allocated = Bool()
   val merged = Bool()
+  val mshrDuplicate = Bool()
   val owner = new TPOwner
 }
 
@@ -39,19 +40,22 @@ private[xiangshan] class TPL1Feedback(implicit p: Parameters) extends DCacheModu
     val feedback = Decoupled(new TPFeedback)
   })
 
-  private class Owner extends Bundle {
+  private class ResidentOwner extends Bundle {
     val id = new TPOwner
     val line = UInt(lineBits.W)
-    val set = UInt(idxBits.W)
     val sent = Bool()
     val settled = Bool()
     val late = Bool()
     val read = Bool()
   }
 
-  private val inFlight = Reg(Vec(cfg.nMissEntries, new Owner))
+  private class InFlightOwner extends ResidentOwner {
+    val set = UInt(idxBits.W)
+  }
+
+  private val inFlight = Reg(Vec(cfg.nMissEntries, new InFlightOwner))
   private val inflightValid = RegInit(VecInit.fill(cfg.nMissEntries)(false.B))
-  private val resident = Reg(Vec(residentSlots, new Owner))
+  private val resident = Reg(Vec(residentSlots, new ResidentOwner))
   private val residentValid = RegInit(VecInit.fill(residentSlots)(false.B))
   private val events = scala.collection.mutable.ArrayBuffer.empty[ValidIO[TPFeedback]]
 
@@ -84,11 +88,12 @@ private[xiangshan] class TPL1Feedback(implicit p: Parameters) extends DCacheModu
     newOwner.line := result.paddr >> blockOffBits
     newOwner.set := addr_to_dcache_set(result.vaddr)
   }
-  emit(io.result.valid && result.merged, result.owner).legacyUseful := true.B
+  private val duplicate = !result.cacheHit && !result.allocated && (result.merged || result.mshrDuplicate)
+  emit(io.result.valid && duplicate, result.owner).legacyUseful := true.B
   XSPerfAccumulate("tp_cache_duplicate", io.result.valid && result.cacheHit)
   XSPerfAccumulate("tp_mshr_allocated", io.result.valid && result.allocated)
-  XSPerfAccumulate("tp_mshr_duplicate", io.result.valid && result.merged)
-  XSPerfAccumulate("tp_l1_rejected", io.result.valid && !result.cacheHit && !result.allocated && !result.merged)
+  XSPerfAccumulate("tp_mshr_duplicate", io.result.valid && duplicate)
+  XSPerfAccumulate("tp_l1_rejected", io.result.valid && !result.cacheHit && !result.allocated && !duplicate)
 
   for ((sent, channel) <- io.sent.zipWithIndex) {
     val id = sent.bits.mshr
@@ -206,7 +211,10 @@ private[xiangshan] class TPL1Feedback(implicit p: Parameters) extends DCacheModu
     when(io.install.valid && inflightValid(io.refill.bits) &&
       filled.line === (io.install.bits.paddr >> blockOffBits) && filled.set === filledSet) {
       residentValid(filledSlot) := true.B
-      resident(filledSlot) := filled
+      resident(filledSlot).id := filled.id
+      resident(filledSlot).line := filled.line
+      resident(filledSlot).sent := filled.sent
+      resident(filledSlot).read := filled.read
       resident(filledSlot).late := filled.late || lateWithFill
       resident(filledSlot).settled := filled.settled || lateWithFill
     }

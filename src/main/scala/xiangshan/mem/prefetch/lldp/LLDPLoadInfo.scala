@@ -49,6 +49,9 @@ private[xiangshan] class LLDPPrefetchResult(implicit p: Parameters) extends DCac
   val merged = Bool()
   val fromLLDP = Bool()
   val dataHit = Bool()
+  val cacheHit = Bool()
+  val mshrDuplicate = Bool()
+  val writebackDuplicate = Bool()
   val paddr = UInt(PAddrBits.W)
   val vaddr = UInt(VAddrBits.W)
 }

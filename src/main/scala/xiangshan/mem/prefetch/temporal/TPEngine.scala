@@ -4,6 +4,7 @@ import xiangshan.mem.prefetch.lldp.LLDPDependencePCs
 import xiangshan.mem.prefetch.temporal.TPPolicy._
 import chisel3._
 import chisel3.util._
+import utility.ReplacementPolicy
 
 private[xiangshan] class TPOwner extends Bundle {
   val pc = UInt(TPAddress.hashedPCBits.W)
@@ -150,16 +151,21 @@ private[prefetch] class TPEngine(
   private val loadSet = trainingSet(loadPC)
   private val loadHash = triggerHash(io.load.bits.target.line)
   private val historyEntries = math.min(recorderSets, 1 << log2Ceil(maxPending))
-  private val historyIndex = loadSet(log2Ceil(historyEntries) - 1, 0)
   private class InputHistory extends Bundle {
-    val tagPC = UInt((hashedPCBits - log2Ceil(historyEntries)).W)
+    val tagPC = UInt(hashedPCBits.W)
     val lineHash = UInt(triggerHashBits.W)
   }
   private val history = Reg(Vec(historyEntries, new InputHistory))
   private val historyValid = RegInit(VecInit.fill(historyEntries)(false.B))
-  private val historyTag = loadPC(hashedPCBits - 1, log2Ceil(historyEntries))
-  private val previousHash = history(historyIndex).lineHash
-  private val sameStream = historyValid(historyIndex) && history(historyIndex).tagPC === historyTag
+  private val historyHits = VecInit(history.zip(historyValid).map { case (entry, present) =>
+    present && entry.tagPC === loadPC
+  })
+  private val sameStream = historyHits.asUInt.orR
+  private val historyReplacement = ReplacementPolicy.fromString("plru", historyEntries)
+  private val historyEmpty = ~historyValid.asUInt
+  private val historyIndex = Mux(sameStream, OHToUInt(historyHits),
+    Mux(historyEmpty.orR, PriorityEncoder(historyEmpty), historyReplacement.way))
+  private val previousHash = Mux1H(historyHits, history.map(_.lineHash))
   recorder.io.probeSetFromEngine := loadSet
   private val recorderTriggers = recorder.io.partialTriggersToEngine.map { tag =>
     Mux(tag.valid, UIntToOH(tag.bits, hazardBits), 0.U)
@@ -386,9 +392,14 @@ private[prefetch] class TPEngine(
   // sample, then track possible trigger hashes for later loads of that PC.
   when(io.load.fire) {
     val seed = Mux(sameStream, recorderTriggers | UIntToOH(previousHash, hazardBits), Fill(hazardBits, true.B))
-    possibleTriggers(loadSet) := Mux(trainingPending, possibleTriggers(loadSet), seed) | UIntToOH(loadHash, hazardBits)
+    // Another PC may already own this set's active fence. Include this
+    // stream's prior endpoint before permitting its younger lookups.
+    possibleTriggers(loadSet) := Mux(trainingPending, possibleTriggers(loadSet), 0.U) |
+      seed | UIntToOH(loadHash, hazardBits)
     historyValid(historyIndex) := true.B
-    history(historyIndex).tagPC := historyTag
+    history(historyIndex).tagPC := loadPC
+    historyReplacement.access(historyIndex)
+    assert(PopCount(historyHits) <= 1.U)
     history(historyIndex).lineHash := loadHash
   }
 

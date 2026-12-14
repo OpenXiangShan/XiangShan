@@ -85,8 +85,10 @@ private[prefetch] class LLDPTable(inputPCBits: Int, offsetBits: Int = 6, rows: I
     val generation = UInt(generationBits.W)
   }
 
+  require(initialProducerConfidence >= producerThreshold,
+    "Every valid LLDT producer must satisfy the fixed producer threshold")
+
   private class Confidence extends Bundle {
-    val producerConf = UInt(confidenceBits.W)
     val consumerConf = UInt(confidenceBits.W)
     val offsetConf = UInt(confidenceBits.W)
   }
@@ -125,8 +127,6 @@ private[prefetch] class LLDPTable(inputPCBits: Int, offsetBits: Int = 6, rows: I
   when(dependenceTrain.fire) {
     val entry = entries(trainRow)
     entry.dependence := sample.dependence
-    trainConfidence.producerConf := Mux(!trainHit, initialProducerConfidence.U,
-      Mux(sameConsumer, trainConfidence.producerConf, increase(trainConfidence.producerConf)))
     trainConfidence.consumerConf := Mux(sameConsumer, increase(trainConfidence.consumerConf), 1.U)
     trainConfidence.offsetConf := Mux(!sameConsumer, 1.U,
       Mux(sameOffset, increase(trainConfidence.offsetConf), trainConfidence.offsetConf - trainConfidence.offsetConf.orR))
@@ -146,14 +146,14 @@ private[prefetch] class LLDPTable(inputPCBits: Int, offsetBits: Int = 6, rows: I
   private val lookupConfidence = confidence(lookupRow)
   private val dataFits = (lookup.offset +& (1.U(8.W) << lookup.dataType.size)) <= (1 << offsetBits).U
   private val depthFits = lookup.source =/= LLDPValueSource.Chain || !lookup.depth
-  io.hint.valid := io.lookup.valid && lookupHits.orR && lookupConfidence.producerConf >= producerThreshold.U &&
+  io.hint.valid := io.lookup.valid && lookupHits.orR &&
     dataFits && depthFits && !lookup.dataType.floating
   io.hint.bits.row := lookupRow
   io.hint.bits.generation := lookupEntry.generation
   io.hint.bits.dataType := lookup.dataType
   io.hint.bits.offset := lookup.offset
   io.hint.bits.source := lookup.source
-  io.addressRule.valid := io.lookup.valid && lookupHits.orR && lookupConfidence.producerConf >= producerThreshold.U &&
+  io.addressRule.valid := io.lookup.valid && lookupHits.orR &&
     lookupConfidence.consumerConf >= consumerThreshold.U && dataFits && depthFits
   io.addressRule.bits.consumer := lookupEntry.dependence.consumer
   io.addressRule.bits.dataType := lookupEntry.dependence.consumerType
