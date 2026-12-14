@@ -70,7 +70,8 @@ class ICacheMainPipe(implicit p: Parameters) extends ICacheModule
     // backend/Beu
     val error: Valid[L1CacheErrorInfo] = Output(ValidIO(new L1CacheErrorInfo))
 
-    val topdownOverride: Valid[TopdownOverrideBundle] = Flipped(Valid(new TopdownOverrideBundle))
+    val topdownOverride: Option[Valid[TopdownOverrideBundle]] =
+      topDownOpt.map(_ => Flipped(Valid(new TopdownOverrideBundle)))
 
     val perf:           MainPipePerfInfo     = Output(new MainPipePerfInfo)
     val perf_prefetch:  PrefetchPipePerfInfo = Input(new PrefetchPipePerfInfo)
@@ -586,38 +587,40 @@ class ICacheMainPipe(implicit p: Parameters) extends ICacheModule
   private val perf_s1PendingMiss = s1_valid && !s1_fetchFinish
   private val perf_waitingMeta   = io.fromFtq.valid && !io.fromWayLookup.valid
 
-  private val perf_waylookupEmptyReason = RegInit(TopDownCounters.FrontendOtherCoreStall.id.U)
-  when(io.topdownOverride.valid) {
-    perf_waylookupEmptyReason := io.topdownOverride.bits.reason
-  }.elsewhen(io.perf_prefetch.bpuFlush) {
-    perf_waylookupEmptyReason := TopDownCounters.OverrideBubble.id.U
-  }.elsewhen(io.perf_prefetch.pendingItlbMiss) {
-    perf_waylookupEmptyReason := TopDownCounters.ITLBMissBubble.id.U
-  }.elsewhen(io.perf_prefetch.pendingUpdate) {
-    perf_waylookupEmptyReason := TopDownCounters.ICacheStructualConflict.id.U
-  }
+  topDownOpt.foreach { _ =>
+    val perf_waylookupEmptyReason = RegInit(TopDownCounters.FrontendOtherCoreStall.id.U)
+    when(io.topdownOverride.get.valid) {
+      perf_waylookupEmptyReason := io.topdownOverride.get.bits.reason
+    }.elsewhen(io.perf_prefetch.bpuFlush) {
+      perf_waylookupEmptyReason := TopDownCounters.OverrideBubble.id.U
+    }.elsewhen(io.perf_prefetch.pendingItlbMiss) {
+      perf_waylookupEmptyReason := TopDownCounters.ITLBMissBubble.id.U
+    }.elsewhen(io.perf_prefetch.pendingUpdate) {
+      perf_waylookupEmptyReason := TopDownCounters.ICacheStructualConflict.id.U
+    }
 
-  // topdown: fromFtq -> toIfu has 1 stage
-  private val topdownPipe = Module(new TopDownPipeline(1))
-  topdownPipe.io.in := io.fromFtq.bits.topdown
-  topdownPipe.setReason(
-    0,
-    Seq(
-      s0_bpuFlush                                           -> TopDownCounters.OverrideBubble,
-      (s0_valid && !toData.ready)                           -> TopDownCounters.ICacheStructualConflict,
-      (perf_waitingMeta && io.perf_waylookup.pendingUpdate) -> TopDownCounters.ICacheStructualConflict,
-      (perf_waitingMeta && io.perf_waylookup.empty)         -> perf_waylookupEmptyReason
+    // topdown: fromFtq -> toIfu has 1 stage
+    val topdownPipe = Module(new TopDownPipeline(1))
+    topdownPipe.io.in := io.fromFtq.bits.topdown.get
+    topdownPipe.setReason(
+      0,
+      Seq(
+        s0_bpuFlush                                           -> TopDownCounters.OverrideBubble,
+        (s0_valid && !toData.ready)                           -> TopDownCounters.ICacheStructualConflict,
+        (perf_waitingMeta && io.perf_waylookup.pendingUpdate) -> TopDownCounters.ICacheStructualConflict,
+        (perf_waitingMeta && io.perf_waylookup.empty)         -> perf_waylookupEmptyReason
+      )
     )
-  )
-  topdownPipe.setReason(
-    1,
-    Seq(
-      s1_bpuFlush        -> TopDownCounters.OverrideBubble,
-      perf_s1PendingMiss -> TopDownCounters.ICacheMissBubble
+    topdownPipe.setReason(
+      1,
+      Seq(
+        s1_bpuFlush        -> TopDownCounters.OverrideBubble,
+        perf_s1PendingMiss -> TopDownCounters.ICacheMissBubble
+      )
     )
-  )
-  topdownPipe.setReason(Seq(io.topdownOverride.valid -> io.topdownOverride.bits.reason))
-  io.toIfu.topdown := topdownPipe.io.out
+    topdownPipe.setReason(Seq(io.topdownOverride.get.valid -> io.topdownOverride.get.bits.reason))
+    io.toIfu.topdown.get := topdownPipe.io.out
+  }
 
   // when fired, tell ifu raw hit state of each cache line
   // NOTE: we cannot use s2_hits, it will be reset when refilled from L2

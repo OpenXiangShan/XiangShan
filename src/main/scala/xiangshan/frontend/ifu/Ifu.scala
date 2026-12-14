@@ -84,7 +84,8 @@ class Ifu(implicit p: Parameters) extends IfuModule
     val csrFsIsOff: Bool = Input(Bool())
 
     // Topdown analysis
-    val topdownOverride: Valid[TopdownOverrideBundle] = Flipped(Valid(new TopdownOverrideBundle))
+    val topdownOverride: Option[Valid[TopdownOverrideBundle]] =
+      topDownOpt.map(_ => Flipped(Valid(new TopdownOverrideBundle)))
   }
   val io: IfuIO = IO(new IfuIO)
 
@@ -789,24 +790,26 @@ class Ifu(implicit p: Parameters) extends IfuModule
   wbRedirect.halfRviInfo       := wbSelectedEndHalfRvi
   wbRedirect.halfRviInfo.valid := wbSelectedEndHalfRvi.valid && checkerRedirect.bits.invalidTaken
 
-  private val topdownPipe = Module(new TopDownPipeline(2))
-  topdownPipe.io.in := io.fromICache.topdown
-  topdownPipe.setReason(
-    0,
-    Seq(
-      s0_flushFromBpu -> TopDownCounters.OverrideBubble
+  topDownOpt.foreach { _ =>
+    val topdownPipe = Module(new TopDownPipeline(2))
+    topdownPipe.io.in := io.fromICache.topdown.get
+    topdownPipe.setReason(
+      0,
+      Seq(
+        s0_flushFromBpu -> TopDownCounters.OverrideBubble
+      )
     )
-  )
-  topdownPipe.setReason(
-    2,
-    Seq(
-      (s2_valid && s2_useUncacheFetch && !s2_uncacheCanGo) -> TopDownCounters.UncacheFetchBubble
+    topdownPipe.setReason(
+      2,
+      Seq(
+        (s2_valid && s2_useUncacheFetch && !s2_uncacheCanGo) -> TopDownCounters.UncacheFetchBubble
+      )
     )
-  )
-  topdownPipe.setReason(Seq(
-    io.topdownOverride.valid -> io.topdownOverride.bits.reason
-  ))
-  io.toIBuffer.bits.topdown := topdownPipe.io.out
+    topdownPipe.setReason(Seq(
+      io.topdownOverride.get.valid -> io.topdownOverride.get.bits.reason
+    ))
+    io.toIBuffer.bits.topdown.get := topdownPipe.io.out
+  }
 
   /* ** TraceRTL: replays the trace against the IFU pipeline ** */
   traceRTL.foreach { trace =>

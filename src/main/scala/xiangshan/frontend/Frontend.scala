@@ -259,10 +259,10 @@ class FrontendInlinedImp(outer: FrontendInlined) extends FrontendInlinedImpBase(
   ibuffer.io.fromBackend := io.backend.toIBuf
 
   // topdown: broadcast reason override
-  bpu.io.topdownOverride     := ftq.io.topdownOverride
-  icache.io.topdownOverride  := ftq.io.topdownOverride
-  ifu.io.topdownOverride     := ftq.io.topdownOverride
-  ibuffer.io.topdownOverride := ftq.io.topdownOverride
+  bpu.io.topdownOverride.foreach(_ := ftq.io.topdownOverride.get)
+  icache.io.topdownOverride.foreach(_ := ftq.io.topdownOverride.get)
+  ifu.io.topdownOverride.foreach(_ := ftq.io.topdownOverride.get)
+  ibuffer.io.topdownOverride.foreach(_ := ftq.io.topdownOverride.get)
 
   io.backend.cfVec <> ibuffer.io.out
   io.backend.stallReason <> ibuffer.io.stallReason

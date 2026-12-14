@@ -55,7 +55,8 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
     val fromFtq:     FtqToBpuIO = Flipped(new FtqToBpuIO)
     val toFtq:       BpuToFtqIO = new BpuToFtqIO
 
-    val topdownOverride: Valid[TopdownOverrideBundle] = Flipped(Valid(new TopdownOverrideBundle))
+    val topdownOverride: Option[Valid[TopdownOverrideBundle]] =
+      topDownOpt.map(_ => Flipped(Valid(new TopdownOverrideBundle)))
   }
 
   val io: BpuIO = IO(new BpuIO)
@@ -739,17 +740,20 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   io.toFtq.perfMeta := s3_perfMeta
 
   /* *** top-down *** */
-  private val topdownPipe = Module(new TopDownPipeline(3))
+  private val topdownPipe = topDownOpt.map(_ => Module(new TopDownPipeline(3)))
   // BPU is the starting point of the top-down pipeline, starts with FrontendOtherCoreStall.
   // The later part of the pipeline might override to other reason (i.e. ICacheMiss).
   // At last, IBuffer will expand reason from per-fetch-block to per-instruction,
   // all valid instructions will be marked as NoStall, the reason from topdown pipeline is used only on empty slots.
-  topdownPipe.io.in.reason := TopDownCounters.FrontendOtherCoreStall.id.U
 
-  topdownPipe.setReason(1, Seq((s2_override || s3_override) -> TopDownCounters.OverrideBubble))
-  topdownPipe.setReason(2, Seq(s3_override -> TopDownCounters.OverrideBubble))
-  topdownPipe.setReason(Seq(io.topdownOverride.valid -> io.topdownOverride.bits.reason))
-  io.toFtq.topdown := topdownPipe.io.out
+  topdownPipe.foreach { pipe =>
+    pipe.io.in.reason := TopDownCounters.FrontendOtherCoreStall.id.U
+
+    pipe.setReason(1, Seq((s2_override || s3_override) -> TopDownCounters.OverrideBubble))
+    pipe.setReason(2, Seq(s3_override -> TopDownCounters.OverrideBubble))
+    pipe.setReason(Seq(io.topdownOverride.get.valid -> io.topdownOverride.get.bits.reason))
+    io.toFtq.topdown.get := pipe.io.out
+  }
 
   /* *** BpTrace *** */
   when(io.toFtq.meta.fire) {
