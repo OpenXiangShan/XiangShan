@@ -29,7 +29,11 @@ for mode in 0 3; do
     log="$tmp_dir/$workload-mode-$mode.log"
     "$emu" -i "$tmp_dir/$workload.bin" --diff="$ref_so" --cst-file="$cst_file" > "$log" 2>&1
     rg -q 'HIT GOOD TRAP' "$log"
-    ! rg -q 'HIT BAD TRAP|MDP_ORACLE ERROR:' "$log"
+    pass_pc=$(riscv64-linux-gnu-nm "$tmp_dir/$workload.elf" | awk '$3 == "pass_trap" {sub(/^0+/, "", $1); print $1}')
+    rg -q "HIT GOOD TRAP at pc = 0x$pass_pc\\b" "$log"
+    if rg -q 'HIT BAD TRAP|MDP_ORACLE ERROR:' "$log"; then
+      exit 1
+    fi
     rg -q "MDP_ORACLE mode=$mode " "$log"
     if [[ "$mode" == 0 ]]; then
       rg -q 'MDP_ORACLE mode=0 queries=0 known=0 dependencies=0 removed=0 added=0 checked_ref=0 checked_dut=0 resyncs=0 pc_unknown=0' "$log"

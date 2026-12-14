@@ -61,3 +61,5 @@ After building `MdpOracleConfig`, run `scripts/tests/mdp_oracle_targeted.sh` for
 the interrupt-boundary, LR/SC and AMO resynchronization, and partial-overlap
 wait cases in native and wait modes. The timer case checks vectored entry,
 register preservation, handler progress, and `mret` return under DiffTest.
+The workloads pass `a0` to XSTrap. The script also checks that the terminal PC
+matches the ELF's `pass_trap` symbol so a failure-path trap cannot pass the suite.

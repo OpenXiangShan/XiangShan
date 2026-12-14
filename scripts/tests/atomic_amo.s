@@ -17,10 +17,11 @@ _start:
   li t3, 15
   bne t6, t3, fail
   li a0, 0
-  .word 0x0000006b
+pass_trap:
+  .word 0x0005006b
 fail:
   li a0, 1
-  .word 0x0000006b
+  .word 0x0005006b
 
 .section .data
 .balign 8

@@ -15,10 +15,11 @@ loop:
   addi t4, t4, -1
   bnez t4, loop
   li a0, 0
-  .word 0x0000006b
+pass_trap:
+  .word 0x0005006b
 fail:
   li a0, 1
-  .word 0x0000006b
+  .word 0x0005006b
 
 .section .data
 .balign 8

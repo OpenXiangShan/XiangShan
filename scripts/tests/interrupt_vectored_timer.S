@@ -44,11 +44,12 @@ loop:
   li t0, 0x13579bdf
   bne s1, t0, fail
   li a0, 0
-  .word 0x0000006b
+pass_trap:
+  .word 0x0005006b
 
 fail:
   li a0, 1
-  .word 0x0000006b
+  .word 0x0005006b
 
 .balign 128
 vectors:
@@ -85,7 +86,7 @@ progress:
   .dword 0
 interrupted_at:
   .dword 0
+save_area:
+  .dword 0, 0
 handler_count:
   .dword 0
-save_area:
-  .dword 0, 0, 0
