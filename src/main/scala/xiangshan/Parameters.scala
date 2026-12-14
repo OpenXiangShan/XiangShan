@@ -55,6 +55,8 @@ case class XSCoreParameters
   HSXLEN: Int = 64,
   HasMptCheck: Boolean = false, //enable mpt
   HasBitmapCheck: Boolean = true,
+  HasBpuFlush: Boolean = true,
+  HasBpuFlushDefault: Boolean = true,
   HasMExtension: Boolean = true,
   HasCExtension: Boolean = true,
   HasHExtension: Boolean = true,
@@ -655,6 +657,8 @@ trait HasXSParameter {
   assert(!(HasMptCheck == true && HasBitmapCheck == true), "Conflicts: MPT and Bitmap can't be used together")
   def HasMptCheck = coreParams.HasMptCheck && !coreParams.HasBitmapCheck
   def HasBitmapCheck = coreParams.HasBitmapCheck
+  def HasBpuFlush: Boolean = coreParams.HasBpuFlush
+  def HasBpuFlushDefault: Boolean = coreParams.HasBpuFlushDefault
 
   /** prefetch config */
   def prefetcherSeq = coreParams.prefetcher

@@ -56,6 +56,7 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
     val toFtq:       BpuToFtqIO = new BpuToFtqIO
 
     val topdownOverride: Valid[TopdownOverrideBundle] = Flipped(Valid(new TopdownOverrideBundle))
+    val flush: Option[Bool] = Option.when(HasBpuFlush)(Input(Bool()))
   }
 
   val io: BpuIO = IO(new BpuIO)

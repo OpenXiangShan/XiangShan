@@ -154,6 +154,7 @@ case class CboIInstPattern()(implicit rawInst: BitPat) extends CboInstPattern
 case class FenceInstPattern()(implicit rawInst: BitPat) extends IntITypePattern
 
 case class FenceiInstPattern()(implicit rawInst: BitPat) extends IntITypePattern
+case class FencetimeInstPattern()(implicit rawInst: BitPat) extends IntITypePattern
 
 case class AmoInstPattern()(implicit rawInst: BitPat) extends IntRTypePattern
 
@@ -376,6 +377,7 @@ object InstPattern {
         func3.rawString match {
           case "000" => FenceInstPattern() // FENCE
           case "001" => FenceiInstPattern() // FENCE_I
+          case "011" | "100" => FencetimeInstPattern() // FENCE_TIME / FENCE_HPD
           case "010" => // CBO
           rs2(2, 0).rawString match {
             case "000" => CboIInstPattern()

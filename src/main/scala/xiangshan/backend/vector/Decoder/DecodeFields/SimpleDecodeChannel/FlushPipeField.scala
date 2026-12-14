@@ -24,5 +24,7 @@ object FlushPipeField extends BoolDecodeField[InstPattern] {
     SFENCE_INVAL_IR,
     HFENCE_GVMA,
     HFENCE_VVMA,
+    FENCE_TIME,
+    FENCE_HPD,
   )
 }

@@ -74,6 +74,7 @@ class FrontendIO(implicit p: Parameters) extends FrontendBundle {
   val reset_vector: PrunedAddr       = Input(PrunedAddr(PAddrBits))
   val sfence:       SfenceBundle     = Input(new SfenceBundle)
   val fencei:       Bool             = Input(Bool())
+  val bpuFlush:     Option[Bool]     = Option.when(HasBpuFlush)(Input(Bool()))
   val ptw:          TlbPtwIO         = new TlbPtwIO
   val backend:      FrontendToCtrlIO = new FrontendToCtrlIO
   val softPrefetch: Vec[Valid[SoftIPrefetchBundle]] =
@@ -242,6 +243,9 @@ class FrontendInlinedImp(outer: FrontendInlined) extends FrontendInlinedImpBase(
   // ICache-Backend
   icache.io.csrPfEnable := RegNext(csrCtrl.pfCtrl.l1I_pf_enable)
   icache.io.fencei      := RegNext(io.fencei)
+  if (HasBpuFlush) {
+    bpu.io.flush.get := RegNext(io.bpuFlush.get)
+  }
 
   // IFU-Ibuffer
   ifu.io.toIBuffer <> ibuffer.io.in

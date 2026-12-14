@@ -197,7 +197,7 @@ object BpuPredictionSource {
 
 /* *** public *** */
 // Csr -> Bpu
-class BpuCtrl extends Bundle {
+class BpuCtrl(implicit p: Parameters) extends BpuBundle {
   // s1 predictor enable
   val ubtbEnable: Bool = Bool()
   val abtbEnable: Bool = Bool()
@@ -208,9 +208,18 @@ class BpuCtrl extends Bundle {
   val scEnable:     Bool = Bool()
   val ittageEnable: Bool = Bool()
   val rasEnable:    Bool = Bool()
+  // context flush enable
+  val bpuFlushEn:        Option[Bool] = Option.when(HasBpuFlush)(Bool())
+  val ubtbFlushEnable:   Option[Bool] = Option.when(HasBpuFlush)(Bool())
+  val abtbFlushEnable:   Option[Bool] = Option.when(HasBpuFlush)(Bool())
+  val mbtbFlushEnable:   Option[Bool] = Option.when(HasBpuFlush)(Bool())
+  val tageFlushEnable:   Option[Bool] = Option.when(HasBpuFlush)(Bool())
+  val scFlushEnable:     Option[Bool] = Option.when(HasBpuFlush)(Bool())
+  val ittageFlushEnable: Option[Bool] = Option.when(HasBpuFlush)(Bool())
+  val rasFlushEnable:    Option[Bool] = Option.when(HasBpuFlush)(Bool())
 }
 // for constantin
-class BpuConstCtrl extends Bundle {
+class BpuConstCtrl(implicit p: Parameters) extends BpuBundle {
   val use:  Bool    = Bool()
   val ctrl: BpuCtrl = new BpuCtrl
 }

@@ -621,6 +621,14 @@ object ScalaUopTable {
     )
   }
 
+  val tableZifencetime = {
+    import xiangshan.backend.decode.isa.Instructions.ZIFENCETIMEType
+    ZIFENCETIMEType.mapUopcode(
+      _.FENCE_TIME -> fencetime,
+      _.FENCE_HPD  -> fencetime,
+    )
+  }
+
   val tableZimop = {
     import xiangshan.backend.decode.isa.Instructions.ZIMOPType
 

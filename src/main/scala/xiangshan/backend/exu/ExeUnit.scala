@@ -445,6 +445,11 @@ class ExeUnitImp(implicit p: Parameters, val exuParams: ExeUnitParams) extends X
 
   io.vtype.foreach(exuio => funcUnits.foreach(fu => fu.io.vtype.foreach(fuio => exuio := fuio)))
   io.fenceio.foreach(exuio => funcUnits.foreach(fu => fu.io.fenceio.foreach(fuio => fuio <> exuio)))
+  funcUnits.foreach(fu => fu.io.bpuFlushEn.foreach { en =>
+    val csrFu = funcUnits.find(_.cfg.isCsr) // CSR in the same ExeUnit
+    require(csrFu.isDefined, s"${exuParams.name}: Fence FU needs a CSR FU in the same ExeUnit for BPU_FLUSH_EN")
+    en := csrFu.get.io.csrio.get.customCtrl.bpCtrl.bpuFlushEn.get
+  })
   io.frm.foreach(exuio => funcUnits.foreach(fu => fu.io.frm.foreach(fuio => fuio <> exuio)))
   io.vxrm.foreach(exuio => funcUnits.foreach(fu => fu.io.vxrm.foreach(fuio => fuio <> exuio)))
   io.vlIsZero.foreach(exuio => funcUnits.foreach(fu => fu.io.vlIsZero.foreach(fuio => exuio := fuio)))

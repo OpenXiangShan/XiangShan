@@ -1556,6 +1556,16 @@ class NewCSR(implicit val p: Parameters) extends Module
   io.status.custom.bpCtrl.scEnable     := sbpctl.regOut.SC_ENABLE.asBool
   io.status.custom.bpCtrl.ittageEnable := sbpctl.regOut.ITTAGE_ENABLE.asBool
   io.status.custom.bpCtrl.rasEnable    := sbpctl.regOut.RAS_ENABLE.asBool
+  if (HasBpuFlush) {
+    io.status.custom.bpCtrl.bpuFlushEn       .get := sbpctl.regOut.BPU_FLUSH_EN       .get.asBool
+    io.status.custom.bpCtrl.ubtbFlushEnable  .get := sbpctl.regOut.UBTB_FLUSH_ENABLE  .get.asBool
+    io.status.custom.bpCtrl.abtbFlushEnable  .get := sbpctl.regOut.ABTB_FLUSH_ENABLE  .get.asBool
+    io.status.custom.bpCtrl.mbtbFlushEnable  .get := sbpctl.regOut.MBTB_FLUSH_ENABLE  .get.asBool
+    io.status.custom.bpCtrl.tageFlushEnable  .get := sbpctl.regOut.TAGE_FLUSH_ENABLE  .get.asBool
+    io.status.custom.bpCtrl.scFlushEnable    .get := sbpctl.regOut.SC_FLUSH_ENABLE    .get.asBool
+    io.status.custom.bpCtrl.ittageFlushEnable.get := sbpctl.regOut.ITTAGE_FLUSH_ENABLE.get.asBool
+    io.status.custom.bpCtrl.rasFlushEnable   .get := sbpctl.regOut.RAS_FLUSH_ENABLE   .get.asBool
+  }
 
   io.status.custom.sbufferTimeout                  := smblockctl.regOut.SBUFFER_TIMEOUT.asUInt
   io.status.custom.sbufferThreshold                := smblockctl.regOut.SBUFFER_THRESHOLD.asUInt

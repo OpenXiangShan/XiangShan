@@ -369,7 +369,9 @@ object FuConfig {
     ),
     piped = false,
     latency = UncertainLatency(),
-    flushPipe = true
+    exceptionOut = Seq(illegalInstr),
+    flushPipe = true,
+    immType = Set(Imm_I()),
   )
 
   // Todo: split it to simple bitmap exu and complex bku
