@@ -37,8 +37,25 @@ class CommonHR(implicit p: Parameters) extends CommonHRModule with Helpers with 
     val s3ResolveMeta:  CommonHRResolveMeta = Output(new CommonHRResolveMeta)
 
     val s0_startPc: Option[Pc] = Some(Input(Pc())) // for debug
+
+    val contextFlush: Option[Bool] = Option.when(HasBpuFlush)(Input(Bool()))
+    val bpuFlushing:  Option[Bool] = Option.when(HasBpuFlush)(Input(Bool()))
+    val resetDone:    Option[Bool] = Option.when(HasBpuFlush)(Output(Bool()))
   }
   val io = IO(new CommonHRIO)
+
+  private val contextFlush = if (HasBpuFlush) io.contextFlush.get else false.B
+  private val bpuFlushing  = if (HasBpuFlush) io.bpuFlushing.get else false.B
+
+  // redirects inside the flush window keep pointer recovery but carry no history
+  private val redirect = Wire(new CommonHRRedirect)
+  redirect := io.redirect
+  if (HasBpuFlush) {
+    when(bpuFlushing) {
+      redirect.taken := false.B
+      redirect.meta  := 0.U.asTypeOf(new CommonHRMeta)
+    }
+  }
 
   // stage ctrl
   private val s0_fire = io.stageCtrl.s0_fire
@@ -63,7 +80,7 @@ class CommonHR(implicit p: Parameters) extends CommonHRModule with Helpers with 
   private val debugCommonHR          = RegInit(0.U.asTypeOf(new CommonHREntry))
   private val s3_commonHRResolveMeta = WireInit(0.U.asTypeOf(new CommonHRResolveMeta))
 
-  private val r1_valid    = RegNext(io.redirect.valid, false.B)
+  private val r1_valid    = RegNext(redirect.valid, false.B)
   private val r1_commonHR = WireInit(0.U.asTypeOf(new CommonHREntry))
 
   private val enqPtr     = RegInit(HistPtr(false.B, 0.U))
@@ -169,22 +186,22 @@ class CommonHR(implicit p: Parameters) extends CommonHRModule with Helpers with 
   /*
    * ghr/bw is not involved in prediction during redirect; used here as a placeholder
    */
-  private val r0_valid    = io.redirect.valid
-  private val r0_taken    = io.redirect.taken
-  private val r0_isCond   = io.redirect.attribute.isConditional
-  private val r0_bwTaken  = isBackwardBranch(io.redirect.cfiPc, io.redirect.target)
+  private val r0_valid    = redirect.valid
+  private val r0_taken    = redirect.taken
+  private val r0_isCond   = redirect.attribute.isConditional
+  private val r0_bwTaken  = isBackwardBranch(redirect.cfiPc, redirect.target)
   private val r0_commonHR = WireInit(0.U.asTypeOf(new CommonHREntry))
   r0_commonHR.valid           := false.B
-  r0_commonHR.predStartPc.get := io.redirect.target
-  r0_commonHR.ghr             := io.redirect.meta.ghr
-  r0_commonHR.bw              := io.redirect.meta.bw
+  r0_commonHR.predStartPc.get := redirect.target
+  r0_commonHR.ghr             := redirect.meta.ghr
+  r0_commonHR.bw              := redirect.meta.bw
 
   /*
    * Perform GHR/BW calculation one cycle after the redirect occurs
    */
 
-  private val r1_redirect     = RegEnable(io.redirect, 0.U.asTypeOf(new CommonHRRedirect), io.redirect.valid)
-  private val r1_s0StartPc    = RegEnable(io.s0_startPc.get, 0.U.asTypeOf(Pc()), io.redirect.valid)
+  private val r1_redirect     = RegEnable(redirect, 0.U.asTypeOf(new CommonHRRedirect), redirect.valid)
+  private val r1_s0StartPc    = RegEnable(io.s0_startPc.get, 0.U.asTypeOf(Pc()), redirect.valid)
   private val r1_metaGhr      = r1_redirect.meta.ghr
   private val r1_metaBW       = r1_redirect.meta.bw
   private val r1_oldPositions = r1_redirect.meta.position
@@ -216,17 +233,17 @@ class CommonHR(implicit p: Parameters) extends CommonHRModule with Helpers with 
   /*
    * Directly resume and update commonHR after redirection for debugging
    */
-  private val debug_metaGhr      = io.redirect.meta.ghr
-  private val debug_metaBW       = io.redirect.meta.bw
-  private val debug_oldPositions = io.redirect.meta.position
-  private val debug_oldCondHits = VecInit(io.redirect.meta.hitMask.zip(io.redirect.meta.attribute).map {
+  private val debug_metaGhr      = redirect.meta.ghr
+  private val debug_metaBW       = redirect.meta.bw
+  private val debug_oldPositions = redirect.meta.position
+  private val debug_oldCondHits = VecInit(redirect.meta.hitMask.zip(redirect.meta.attribute).map {
     case (hit, attr) => hit && attr.isConditional
   })
   private val debug_oldHits       = dedupHitPositions(debug_oldCondHits, debug_oldPositions)
-  private val debug_taken         = io.redirect.taken
-  private val debug_isCond        = io.redirect.attribute.isConditional
-  private val debug_bwTaken       = isBackwardBranch(io.redirect.cfiPc, io.redirect.target)
-  private val debug_takenPosition = getAlignedInstOffset(io.redirect.cfiPc)
+  private val debug_taken         = redirect.taken
+  private val debug_isCond        = redirect.attribute.isConditional
+  private val debug_bwTaken       = isBackwardBranch(redirect.cfiPc, redirect.target)
+  private val debug_takenPosition = getAlignedInstOffset(redirect.cfiPc)
   private val debug_lessThanPc = debug_oldPositions.zip(debug_oldHits).map {
     case (pos, hit) => hit && (pos < debug_takenPosition)
   } // positions less than redirect branch pc
@@ -279,7 +296,7 @@ class CommonHR(implicit p: Parameters) extends CommonHRModule with Helpers with 
   when(r0_valid) {
     val r0_newImli = Mux(
       r0_taken && r0_bwTaken && r0_isCond,
-      Mux(io.redirect.meta.imli.andR, io.redirect.meta.imli, io.redirect.meta.imli + 1.U),
+      Mux(redirect.meta.imli.andR, redirect.meta.imli, redirect.meta.imli + 1.U),
       0.U
     )
     imli    := r0_newImli
@@ -431,5 +448,10 @@ class CommonHR(implicit p: Parameters) extends CommonHRModule with Helpers with 
     dontTouch(r1_lessThanPcUInt)
     dontTouch(ghrUInt)
     dontTouch(bwUInt)
+  }
+
+  if (HasBpuFlush) {
+    // history is rewritten in the triggering redirect's r1 cycle (T+1)
+    io.resetDone.get := !contextFlush && !RegNext(contextFlush, false.B)
   }
 }
