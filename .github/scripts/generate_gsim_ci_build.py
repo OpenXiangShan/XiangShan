@@ -29,7 +29,10 @@ def adapt(text, tools, threads, blocks, spec):
         command = shlex.split(command_text)
         if len(command) < 2 or not command[1].endswith('/bolt_pgo.py') or '--merge-fdata' not in command:
             raise ValueError('unrecognized native BOLT helper invocation')
-        command = prefix + command[2:] + ['--model-threads', str(threads),
+        # Tool/structural preflight starts no EMU: do not reserve training cores.
+        # Keep the admission wrapper on the real Make training hook only.
+        invocation = [sys.executable, str(helper)] if '--preflight' in command else prefix
+        command = invocation + command[2:] + ['--model-threads', str(threads),
                    '--runtime-instrumentation-lib', 'libbolt_rt_instr.a', '--training-timeout', '1800']
         rendered = shlex.join(command)
         output.append('export PGO_BOLT_TRAIN_COMMAND=' + shlex.quote(rendered) if hook else rendered)

@@ -3,6 +3,8 @@
 import contextlib
 import hashlib
 import json
+import io
+import shlex
 from argparse import Namespace
 import tempfile
 from pathlib import Path
@@ -105,6 +107,39 @@ class PlacementTests(unittest.TestCase):
         result=adapt(native,Path('/tools'),32,2,Path('/spec'))
         self.assertEqual(result.count('--model-threads 32'),2)
         self.assertEqual(result.count('--threads 32 --blocks 2'),2)
+
+    def test_preflight_checks_tools_without_acquiring_training_cores(self):
+        native = ("python3 /native/bolt_pgo.py --merge-fdata merge-fdata --preflight\n"
+                  "export PGO_BOLT_TRAIN_COMMAND='python3 /native/bolt_pgo.py --merge-fdata merge-fdata'\n")
+        result = adapt(native, Path('/tools'), 32, 2, Path('/spec'))
+        preflight, hook = result.splitlines()
+        command = shlex.split(preflight)
+        self.assertEqual(command[1], '/tools/gsim_bolt_training.py')
+        self.assertIn('--preflight', command)
+        self.assertNotIn('gsim_ci_runtime.py', preflight)
+        self.assertIn('--model-threads 32', preflight)
+        self.assertIn('--threads 32 --blocks 2', hook)
+        self.assertNotIn('--preflight', hook)
+
+    def test_admission_timeout_explains_resource_rejection(self):
+        # Busy masks can describe a shared host, without allocating or changing CPUs.
+        import psutil
+        info = machine()
+        occupied = {info[c]['physical'] for c in range(64)}
+        with patch.object(runtime.os, 'sched_getaffinity', return_value=set(range(64))), \
+             patch.object(runtime, 'topology', return_value=info), \
+             patch.object(runtime, 'available_memory', return_value=100 * 2**30), \
+             patch.object(runtime, 'host_core_limit', return_value=64), \
+             patch.object(runtime, 'occupied_physical', return_value=occupied), \
+             patch.object(psutil, 'cpu_percent', return_value=[0] * 128), \
+             contextlib.redirect_stderr(io.StringIO()) as diagnostics:
+            with self.assertRaises(ValueError) as error:
+                with runtime.lease(64, wait=0):
+                    self.fail('must not lease occupied cores')
+        self.assertIn('requested_physical_cores', str(error.exception))
+        self.assertIn('"requested_physical_cores": 64', diagnostics.getvalue())
+        self.assertIn('"topology_candidates":', diagnostics.getvalue())
+        self.assertIn('"unoccupied_candidates": 0', diagnostics.getvalue())
 
     def test_worker_actual_affinity_receipt_and_mismatch(self):
         with tempfile.TemporaryDirectory() as td:

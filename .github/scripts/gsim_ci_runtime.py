@@ -188,15 +188,26 @@ def lease(width, within=False, wait=600):
     lockdir = Path('/tmp') / f'gsim-ci-core-locks-{os.getuid()}'
     lockdir.mkdir(mode=0o700, exist_ok=True)
     deadline = time.monotonic() + wait
+    next_diagnostic = 0
+    structural = blocks(allowed, all_info, width)
     while True:
-        if available_memory() < 2 * 2**30 + 16 * 2**30 or host_core_limit() < width:
-            candidates = []
-        else:
-            busy = dict(enumerate(psutil.cpu_percent(interval=0.25, percpu=True)))
-            # Exclude only our own parents, never other tasks sharing the same window.
-            parents = {p.pid for p in psutil.Process().parents()}
-            occupied = occupied_physical(all_info, psutil, parents)
-            candidates = blocks(allowed, all_info, width, occupied, busy)
+        memory, core_limit = available_memory(), host_core_limit()
+        # Exclude only our own parents, never other tasks sharing the same window.
+        parents = {p.pid for p in psutil.Process().parents()}
+        occupied = occupied_physical(all_info, psutil, parents)
+        busy = dict(enumerate(psutil.cpu_percent(interval=0.25, percpu=True)))
+        unoccupied = blocks(allowed, all_info, width, occupied)
+        idle = blocks(allowed, all_info, width, occupied, busy)
+        candidates = idle if memory >= 18 * 2**30 and core_limit >= width else []
+        diagnostic = {
+            'host': socket.gethostname(), 'requested_physical_cores': width,
+            'allowed_logical_cpus': len(allowed), 'host_core_limit': core_limit,
+            'available_memory_gib': round(memory / 2**30, 2), 'required_memory_gib': 18,
+            'topology_candidates': len(structural),
+            'occupied_physical_cores': len(occupied),
+            'unoccupied_candidates': len(unoccupied), 'idle_candidates': len(idle),
+            'eligible_candidates': len(candidates), 'lock_conflicts': 0,
+        }
         for cpus in candidates:
             held = []
             try:
@@ -210,6 +221,7 @@ def lease(width, within=False, wait=600):
                         raise
                     held.append(fd)
             except BlockingIOError:
+                diagnostic['lock_conflicts'] += 1
                 for fd in held:
                     fd.close()
                 continue
@@ -219,8 +231,14 @@ def lease(width, within=False, wait=600):
                 for fd in held:
                     fd.close()
             return
-        if time.monotonic() >= deadline:
-            raise ValueError('no free contiguous physical-core block; refusing oversubscription')
+        now = time.monotonic()
+        if now >= next_diagnostic:
+            print('GSIM CI waiting for cores: ' + json.dumps(diagnostic, sort_keys=True),
+                  file=sys.stderr, flush=True)
+            next_diagnostic = now + 30
+        if now >= deadline:
+            raise ValueError('no free contiguous physical-core block; refusing oversubscription; '
+                             + json.dumps(diagnostic, sort_keys=True))
         time.sleep(1)
 
 
