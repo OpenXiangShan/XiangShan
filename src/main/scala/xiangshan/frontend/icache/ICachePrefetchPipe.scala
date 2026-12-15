@@ -317,8 +317,9 @@ class ICachePrefetchPipe(implicit p: Parameters) extends ICacheModule
 
   toWayLookup.bits.blocks.zipWithIndex.foreach { case (block, i) =>
     // first block is always valid, the second block is valid only if we can do 2-prefetch
+    // also drop the second block when exception detected, the first block will redirect anyway
     block.valid :=
-      (if (i == 0) true.B else s1_req(i).source.inStream && s1_twoPrefetchCase.valid)
+      (if (i == 0) true.B else s1_req(i).source.inStream && s1_twoPrefetchCase.valid && !s1_itlbException.hasException)
 
     block.bits.ftqIdx            := s1_req(i).ftqIdx
     block.bits.entry.vSetIdx     := VecInit(get_idx(s1_req(i).startVAddr), get_idx(s1_req(i).nextLineVAddr))
