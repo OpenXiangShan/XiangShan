@@ -736,18 +736,18 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     deqHasFlushed := true.B
   }
 
-  // Difftest drives this observation gate in the section below.
-  // FIXME: diffTrapPending is simulation signal but affect after-silicon behavior
-  val diffTrapPending = WireDefault(false.B)
-
   // TODO:  Bad timing: directly read rob entry with walking pointer and use.
   val walk_v = VecInit(walkingPtrVec.map(ptr => robEntries(ptr.value).valid))
   val deqValidBankOrder = VecInit(deqEntriesBankOrder.map(_.valid))
   val deqAllWritebackedBankOrder = VecInit(deqEntriesBankOrder.map(_.allWritebacked))
   val commit_block = VecInit((0 until CommitWidth).map(i => !deqAllWritebackedBankOrder(i) && !hasCommitted(i)))
+  // Keep the row-wide scan gated by CompressType.isNotNORMAL for slotNeedFlush(1) so a younger
+  // downgraded entry never serializes older entries and a just-retired slot does not stall the
+  // next cycle. Gate only the current commit head with slotNeedFlush(1) so a surviving former
+  // slot after a latter-slot exception/flush always retires alone regardless of difftest config.
   val allowOnlyOneCommit = VecInit(deqEntriesBankOrder.map(x =>
     x.valid && (x.slotNeedFlush(0) || x.slotNeedFlush(1) && CompressType.isNotNORMAL(x.entryPairType))
-  )).asUInt.orR || intrBitSetReg || diffTrapPending
+  )).asUInt.orR || (commitHeadValid && commitHeadEntry.slotNeedFlush(1)) || intrBitSetReg
 
   // for instructions that may block others, we don't allow them to commit
   val blockCommit = lastCycleFlush || hasWFI || in.redirect.valid ||
@@ -831,6 +831,16 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   // a stale latter state survive either a whole-entry flush or a redirect that
   // removes only the latter half of the head entry.
   out.lsq.pendingPtr := Mux(resetsPendingSlot, deqPtr.asFormer, pendingPtrReg)
+
+  val slotIsLoad = VecInit(slotUopBuf(deqPtr.value).map { slot =>
+    FuType.isLoad(slot.fuType) && !LSUOpType.isVecMemOp(slot.fuOpType) && !LSUOpType.isPrefetch(slot.fuOpType)
+  })
+  val pendingIsLoad = pendingEntry.valid && slotIsLoad(!pendingPtrInput.isFormer)
+  val pendingIsLoadReg = RegNext(pendingIsLoad, false.B)
+  out.lsq.headIsLoad := Mux(resetsPendingSlot,
+    pendingEntry.valid && slotIsLoad(0), pendingIsLoadReg) &&
+    !out.lsq.pendingPtr.needFlush(in.redirect)
+
   out.lsq.pendingPtrNext := RegNext(deqPtrVecNext.head)
 
   /**
@@ -933,6 +943,9 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
 
     // Restore metadata for the surviving former slot.
     // CtrlBlock suppresses enqueue during a redirect.
+    // Intentionally preserve any existing slotNeedFlush(1) so allowOnlyOneCommit forces a surviving
+    // former slot to retire alone when it reaches the commit head; deqNeedFlush stays gated by
+    // CompressType.isNotNORMAL(commitHeadEntry.entryPairType) to prevent triggering a second flush.
     when(downgradeToFormer) {
       entry.entryPairType := CompressType.NORMAL
       entry.traceBlockInPipe := entry.formerTraceBlockInPipe
@@ -2261,11 +2274,13 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     }
     when(release) {
       assert(CompressType.isNORMAL(out.commits.info.head.entryPairType))
+      assert(commitHeadEntry.slotNeedFlush(1), "Downgraded entry must retain slotNeedFlush(1) to retire alone")
       assert(PopCount(out.commits.commitValid) === 1.U)
+      assert(deqPtrVecNext.head.isSameEntry(deqPtr.addEntries(1.U)),
+        "Dequeue pointer must advance by exactly one entry on latter-exception release")
       assert(in.diffArchEvent.get.valid && in.diffArchEvent.get.bits,
         "The surviving former and its latter exception must be observed together")
     }
-    diffTrapPending := pending
     out.diffCommitForTrap.get := release
   }
 
@@ -2741,6 +2756,7 @@ object Rob {
     // Ordered replay boundary.
     val pendingPtr = Output(new RobPtr)
     val pendingPtrNext = Output(new RobPtr)
+    val headIsLoad = Output(Bool())
 
     // MMIO serialization.
     val mmioBusy = Input(Bool())

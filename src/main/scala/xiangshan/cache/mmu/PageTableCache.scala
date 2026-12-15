@@ -218,7 +218,8 @@ class PtwCache()(implicit p: Parameters) extends XSModule with HasPtwConst with 
   val refill = io.refill.bits
   val refill_prefetch_dup = io.refill.bits.req_info_dup.map(a => from_pre(a.source))
   val refill_h = io.refill.bits.req_info_dup.map(a => Mux(a.s2xlate === allStage, onlyStage1, a.s2xlate))
-  val flush_dup = sfence_dup.zip(io.csr_dup).map(f => f._1.valid || f._2.satp.changed || f._2.vsatp.changed || f._2.hgatp.changed || f._2.priv.virtChanged)
+  val flush_dup = sfence_dup.zip(io.csr_dup).map(f => f._1.valid || f._2.satp.changed || f._2.vsatp.changed ||
+    f._2.hgatp.changed || f._2.priv.virtChanged || (if (HasMptCheck) f._2.mmpt.changed else false.B))
   val flush = flush_dup(0)
 
   // when refill, refuce to accept new req
@@ -694,6 +695,7 @@ class PtwCache()(implicit p: Parameters) extends XSModule with HasPtwConst with 
   val isOnlyStage2 = stageResp.bits.req_info.s2xlate === onlyStage2
   val stage1Hit = (resp_res.l0.hit || resp_res.sp.hit) && isAllStage
   val idx = stageResp.bits.req_info.vpn(2, 0)
+  val respL0Cfs = if (HasBitmapCheck) resp_res.l0.bitmapCheck.get.cfs else VecInit(Seq.fill(tlbcontiguous)(false.B))
   val stage1Pf = !Mux(resp_res.l0.hit, resp_res.l0.v(idx), resp_res.sp.v)
   io.resp.bits.req_info   := stageResp.bits.req_info
   io.resp.bits.isFirst  := stageResp.bits.isFirst
@@ -805,7 +807,7 @@ class PtwCache()(implicit p: Parameters) extends XSModule with HasPtwConst with 
     io.resp.bits.stage1.entry(i).perm.map(_ := Mux(resp_res.l0.hit, resp_res.l0.perm(i),  Mux(resp_res.sp.hit, resp_res.sp.perm, 0.U.asTypeOf(new PtePermBundle))))
     io.resp.bits.stage1.entry(i).pf := !io.resp.bits.stage1.entry(i).v
     io.resp.bits.stage1.entry(i).af := false.B
-    io.resp.bits.stage1.entry(i).cf := Mux(resp_res.l0.hit, l0cfs(i), false.B) // L0 lavel Bitmap Check Failed Vector
+    io.resp.bits.stage1.entry(i).cf := Mux(resp_res.l0.hit, respL0Cfs(i), false.B) // Use the cfs latched with the L0 response
   }
   io.resp.bits.stage1.pteidx := UIntToOH(idx).asBools
   io.resp.bits.stage1.not_super := Mux(resp_res.l0.hit, true.B, false.B)

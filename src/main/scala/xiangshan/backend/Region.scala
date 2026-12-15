@@ -27,6 +27,7 @@ import xiangshan.backend.fu.{CSRFileIO, FenceIO, FuType}
 import xiangshan.backend.regfile.RfWritePortBundle
 import xiangshan.backend.exu.ExuBlock
 import xiangshan.mem._
+import xiangshan.mem.Bundles.LrqCreditUpdate
 import utility._
 import utils.BundleUtils.makeValid
 import xiangshan.backend.fu.vector.Bundles.{VType, Vstart}
@@ -528,6 +529,7 @@ class Region(val params: SchdBlockParams)(implicit p: Parameters) extends XSModu
     }
     val toMem = Wire(io.toMemExu.get.cloneType)
     io.toMemExu.get <> toMem
+
     // A load which writes the FP register file can wake an FMA src2 four
     // cycles before its normal s3 writeback. Capture the event at the OG1 to
     // memory-pipeline transfer below, rather than inferring it from the
@@ -536,12 +538,26 @@ class Region(val params: SchdBlockParams)(implicit p: Parameters) extends XSModu
       Array.fill[Seq[(Bool, UInt)]](backendParams.getFpRfWriteSize)(Seq.empty)
     val firstMemExu = bypassNetwork.io.toExus.int.indexWhere(x => x.map(xx => xx.bits.params.isMemExeUnit).reduce(_ || _))
     println(s"[Regin_int] firstMemExu = $firstMemExu")
+
+    // Reserve LRQ capacity at OG1 acceptance, before physical allocation at LoadUnit S0.
+    val lrqCreditManager = Module(new LrqCreditManager)
+    lrqCreditManager.io.update := io.lrqCreditUpdate.get
+    lrqCreditManager.io.redirect := flushCopyRegVec.last.valid
+
+    // Redirect recovery must also account for loads still held outside the LRQ.
+    val heldLoadCredit = Wire(Vec(LoadPipelineWidth, Bool()))
+    val canceledHeldCredit = Wire(Vec(LoadPipelineWidth, Bool()))
+    lrqCreditManager.io.heldCount := PopCount(heldLoadCredit)
+    lrqCreditManager.io.canceledHeldCount := PopCount(canceledHeldCredit)
+
+    val loadInputs = bypassNetwork.io.toExus.int.flatten.filter(_.bits.params.hasLoadFu)
     for (i <- toMem.indices) {
       for (j <- toMem(i).indices) {
         val toMemExuInput = bypassNetwork.io.toExus.int(firstMemExu + i)(j)
         val shouldLdCancel = LoadShouldCancel(toMemExuInput.bits.ctrl.loadDependency, io.ldCancel)
         toMemExuInput.ready := true.B
         val toMemValidAfterCancel = toMemExuInput.valid && !(toMemExuInput.bits.robIdx.needFlush(flushCopyRegVec.last) || shouldLdCancel)
+
         val exuParams = toMemExuInput.bits.params
         if (exuParams.hasLoadFu && exuParams.writeFpRf) {
           val fpPort = exuParams.getFpWBPort.get.port
@@ -549,16 +565,38 @@ class Region(val params: SchdBlockParams)(implicit p: Parameters) extends XSModu
           loadM4Candidates(fpPort) = loadM4Candidates(fpPort) :+
             ((toMemExuInput.fire && toMemValidAfterCancel && fpWen, toMemExuInput.bits.toRF.pdest))
         }
+
         toMem(i)(j).valid := RegNext(toMemValidAfterCancel)
         toMem(i)(j).bits := RegNext(toMemExuInput.bits)
         if (toMem(i)(j).bits.params.hasLoadFu){
-          val toMemValidReg = RegInit(Bool(), false.B)
-          toMemExuInput.ready := toMem(i)(j).ready || !toMemValidReg
-          toMemValidReg := toMemValidAfterCancel && (!toMemValidReg || toMem(i)(j).fire) ||
-                           toMemValidReg && !toMem(i)(j).fire && !toMem(i)(j).bits.robIdx.needFlush(flushCopyRegVec.last)
+          // Retain the accepted load until S0 consumes it or a redirect cancels it.
+          val loadIdx = loadInputs.indexOf(toMemExuInput)
+          val toMemValidReg = RegInit(false.B)
+          val accepted = toMemExuInput.fire && toMemValidAfterCancel
+          val holdBits = RegEnable(toMemExuInput.bits, accepted)
+          val holdCancel = toMemValidReg && holdBits.robIdx.needFlush(flushCopyRegVec.last)
+
+          // Prefetches own no credit; a canceled hold transferred to S0 is accounted for downstream.
+          heldLoadCredit(loadIdx) := toMemValidReg && !LSUOpType.isPrefetch(holdBits.ctrl.fuOpType)
+          canceledHeldCredit(loadIdx) := heldLoadCredit(loadIdx) && holdCancel && !toMem(i)(j).fire
+
+          // Let the ROB head progress even when ordinary credit admission is blocked.
+          val holdAvailable = !toMemValidReg || toMem(i)(j).fire
+          val isPrefetch = LSUOpType.isPrefetch(toMemExuInput.bits.ctrl.fuOpType)
+          val isOldest = toMemExuInput.bits.robIdx.isSameSlot(io.robHeadPtr.get)
+          val admitted = isPrefetch || isOldest || lrqCreditManager.io.permit(loadIdx)
+          toMemExuInput.ready := holdAvailable && admitted
+          lrqCreditManager.io.accepted(loadIdx) := accepted && !isPrefetch
+
+          // Allow same-cycle replacement when S0 consumes the previous load; otherwise retain only uncanceled loads.
+          toMemValidReg := accepted || toMemValidReg && !toMem(i)(j).fire && !holdCancel
           toMem(i)(j).valid := toMemValidReg
-          toMem(i)(j).bits := RegEnable(toMemExuInput.bits, toMemValidAfterCancel && (!toMem(i)(j).valid || toMem(i)(j).fire))
+          toMem(i)(j).bits := holdBits
+
+          XSError(accepted && toMemValidReg && !toMem(i)(j).fire,
+            p"LRQ hold overwritten: load=$loadIdx\n")
         }
+
         val thisIQ = issueQueues.filter(x => x.param.allExuParams.contains(toMem(i)(j).bits.params)).head
         if (thisIQ.io.s0Resp.nonEmpty) {
           thisIQ.io.s0Resp.get(j).failed := toMem(i)(j).valid && !toMem(i)(j).ready
@@ -577,6 +615,30 @@ class Region(val params: SchdBlockParams)(implicit p: Parameters) extends XSModu
         }
       }
     }
+
+    // LRQ credit performance counters.
+    val lastDataPathFlush = RegNextWithEnable(flushCopyRegVec.last)
+    val og0LoadInputs = dataPath.io.fromIntIQ.flatten.filter(_.bits.exuParams.hasLoadFu)
+    val loadHolds = toMem.flatten.filter(_.bits.params.hasLoadFu)
+    val lrqCreditBlocked = VecInit(loadInputs.zip(og0LoadInputs).zip(loadHolds).map {
+      case ((og1Input, og0Input), hold) =>
+        // Match DataPath's request valid before ready-dependent OG1 failure filtering.
+        val og0Flush = og0Input.bits.robIdx.needFlush(Seq(flushCopyRegVec.last, lastDataPathFlush))
+        val og0LdCancel = LoadShouldCancel(og0Input.bits.loadDependency, io.ldCancel)
+        val og1RequestValid = RegNext(og0Input.fire && !og0Flush && !og0LdCancel, false.B)
+
+        val og1Canceled = og1Input.bits.robIdx.needFlush(flushCopyRegVec.last) ||
+          LoadShouldCancel(og1Input.bits.ctrl.loadDependency, io.ldCancel)
+        val holdAvailable = !hold.valid || hold.fire
+
+        // With the hold available, ready can only be blocked by credit admission.
+        og1RequestValid && !og1Canceled && holdAvailable && !og1Input.ready
+    })
+
+    // Repeated blockage of the same load counts once per blocked cycle.
+    XSPerfAccumulate("lrq_credit_blocked_loads", PopCount(lrqCreditBlocked))
+    XSPerfAccumulate("lrq_credit_blocked_cycles", lrqCreditBlocked.asUInt.orR)
+
     io.loadFpWbM4Wakeup.get.zip(loadM4Candidates).foreach { case (wakeup, candidates) =>
       if (candidates.nonEmpty) {
         wakeup.valid := candidates.map(_._1).foldLeft(false.B)(_ || _)
@@ -974,6 +1036,10 @@ class RegionIO(val params: SchdBlockParams)(implicit p: Parameters) extends XSBu
   val toVecRegionVStd = Option.when(params.isIntSchd)(MixedVec(
     vecSchdParam.issueBlockParams.filter(_.VStdCnt > 0).map(x => Vec(x.numEnq, Decoupled(new RegionInUop(x))))
   ))
+
+  // LRQ feedback and the ROB head slot drive load admission in the integer region.
+  val lrqCreditUpdate = Option.when(params.isIntSchd)(Input(new LrqCreditUpdate))
+  val robHeadPtr = Option.when(params.isIntSchd)(Input(new RobPtr))
 
   val hartId = Input(UInt(8.W))
   val flush = Flipped(ValidIO(new Redirect))
