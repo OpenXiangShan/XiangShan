@@ -392,6 +392,7 @@ class AtomicsUnit(implicit p: Parameters) extends XSModule
     exceptionVec(loadAccessFault)  := canTriggerCacheError && isLr && dcache_resp_tl_error.tl_denied
     exceptionVec(storeAccessFault) := canTriggerCacheError && !isLr && dcache_resp_tl_error.tl_denied
     exceptionVec(hardwareError)    := canTriggerCacheError && dcache_resp_tl_error.tl_corrupt && !dcache_resp_tl_error.tl_denied
+    atom_override_xtval            := canTriggerCacheError
 
     resp_data := resp_data_wire
     state := s_finish
