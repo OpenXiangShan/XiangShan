@@ -14,7 +14,6 @@
 // See the Mulan PSL v2 for more details.
 
 package xiangshan.frontend.bpu
-package xiangshan.frontend.bpu
 
 import chisel3._
 import chisel3.util._
