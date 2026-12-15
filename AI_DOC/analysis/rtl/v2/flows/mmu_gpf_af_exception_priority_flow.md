@@ -9,7 +9,8 @@
 | 核验 commit | `7861962dba6f1b6ceb1da7996764b31d3207b5e6` |
 | 权威源码 | `src/main/scala/xiangshan/cache/mmu/{MMUBundle.scala,MMUConst.scala,PageTableCache.scala,PageTableWalker.scala,L2TLB.scala,TLB.scala}`；`src/main/scala/xiangshan/mem/pipeline/{LoadUnit.scala,StoreUnit.scala,HybridUnit.scala}`；`src/main/scala/xiangshan/frontend/FrontendBundle.scala`；`src/main/scala/xiangshan/backend/fu/CSR.scala` |
 | PMM补充核验commit | `264d54012bd97d0bc09f2cbdef4a4a2722d95864`；本次仅补核PMM、高位预异常及相关地址输出，既有walker结论保留原核验记录 |
-| 最后核验日期 | `2026-11-17`（PMM补充） |
+| 最后核验日期 | `2026-11-20`（本轮仅核验下述 onlyS2/MXR 专项） |
+| 本轮专项基线 | `37a5cca730159349e015cd46f1eb976e33e63dd0`，`TLB.scala:66-107,146-160,276-307,367-400,461-553,697-719`；历史其他主题保留各自修订记录的基线 |
 
 ## Flow 范围
 
@@ -26,6 +27,7 @@
    `level` 对 `PPN` 补齐和两阶段地址合成的直接作用。
 7. S2 response 的 `g_perm` bundle 中哪些字段实际参与 G-stage permission，及其 `.g` 位是否具有
    global、hit 或 fence 效果。
+8. onlyS2 普通 load 的 HS/VS MXR 作用范围、S1 无效门控，以及命中后 PF=0/GPF=1 的判读。
 
 入口是 TLB request，出口是 `TlbResp.excp` 或写回 ROB 的异常向量。本文只核验 V2，
 不把 V3 的 MMU 行为套用到 V2。
@@ -73,6 +75,9 @@
 13. 上述“原样携带”有两个必须区分的例外：`HptwResp.apply()` 在 `s2.gaf=1` 时以全零 PTE 生成 S2
     payload，因此 S2 PPN/permission/PBMT 不可使用；启用 bitmap check 时 L2TLB 会预先补齐相应 PPN
     并把被规范化的 stage `level` 置为 0。二者都不表示正常 translation PPN。
+
+14. onlyS2 下 S1 的 `mxr(idx)=HS MXR OR VS MXR` 仍可组合求值，但 `s1_valid=0`，不会贡献最终 PF 或
+    `hasPf`。G-stage 普通读直接用 `csr.priv.mxr`；HS MXR=0、VS MXR=1 不能读取 G X-only 页。
 
 ## 主流程图
 
@@ -390,7 +395,7 @@ GPF/AF 合法组合；本文的互斥结论针对真实 PTW/HPTW 路径。
 
 ### 3. L1 TLB `perm_check()`：同一个 `excp(d)` 的互斥条件
 
-源码位置：`src/main/scala/xiangshan/cache/mmu/TLB.scala:416-505`。
+源码位置：`src/main/scala/xiangshan/cache/mmu/TLB.scala:461-553`（2026-11-20 专项复核；早期行号为 416-505）。
 
 先按翻译模式合并 AF：
 
@@ -423,7 +428,7 @@ PTW 已报告 `af`，得到的物理翻译不可信，RTL 通过 `!af` 抑制 PF
 
 因此，以下任一条件都会阻止 GPF 与 AF 同时出现：
 
-1. `perm.af=1`（S1 PTE PPN 高位/bitmap 或 page-table PMP/PMA AF）；
+1. 非 `onlyStage2` 模式的 `perm.af=1`（生效的 S1 PTE PPN 高位/bitmap 或 page-table PMP/PMA AF）；onlyS2 的 S1 AF 不参与此处合并；
 2. all-stage/only-stage2 下 `g_perm.af=1`（G-stage `gaf`）；
 3. S1 已产生 PF 或 A/D update（`hasPf=1`）；
 4. 请求只做 S1/no-S2 翻译，此时 `s2_valid=0`，本来就不产生 GPF。
@@ -467,6 +472,49 @@ fullva与gpaddr使用该故障位置，vaNeedExt=false，isForVSnonLeafPTE=false
 按上述顺序，首地址先经过掩码才能判断高位是否合法，不能先截断成VPN而漏掉错误。只有末字节越出合法范围时报告该末字节所在页首，triggerVa则保留有效首地址。预GPF不表示访问VS页表时的隐式GPF；普通分支的AF/S1 PF/GPF收敛规则也不能反过来覆盖这个预异常分支。LSU后续raw vector是否合入独立AF仍按第5节区分。
 
 这里的miss覆盖只描述响应；内部并行missVec可能仍参与PTW请求控制，不据此断言完全没有内部查表。CSR来源、选择优先级、地址扩展、only-S2高两位和HFENCE边界见[PMM专题](memory_pointer_masking_flow.md)。
+
+#### 3.2 onlyS2 的 HS/VS MXR 来源与有效阶段门控
+
+本小节于 2026-11-20 以 `mem_ut_uvm_v2` / `37a5cca730159349e015cd46f1eb976e33e63dd0` 专项核验。入口为活动 guest 普通 load：vsatp Bare、hgatp 开启、有效 U/S 模式、`no_translate=0`、`hlvx=0`；固定合法 G 叶和无前置/AF 故障。出口为该端口最终 `excp.gpf.ld`。其他主题不据此宣称已经全篇重新核验。
+
+术语：HS MXR 是 `csr.priv.mxr`，VS MXR 是 `csr.priv.vmxr`；`mxr(idx)` 是 S1 读使用的局部选择结果，不是各阶段共用的最终读许可。`perm` 是 S1 权限，`g_perm` 是独立 G 权限；X-only 指合法 G.R=0/W=0/X=1 叶。
+
+抽象功能描述：`TLB.perm_check` 在查表/旁路之后，以原始阶段权限、操作类型与内部 CSR 形成最终异常；它不修改 PTE、CSR 或缓存。源码位置：`src/main/scala/xiangshan/cache/mmu/TLB.scala:94-95,481-508,534-547`。
+
+```scala
+val mxr = (0 until Width).map(i => Mux(virt_out(i) || isHyperInst(i), csr.priv.vmxr || csr.priv.mxr, csr.priv.mxr))
+```
+
+中文伪代码：虚拟化或 hyper 访问为 S1 选择两个 MXR 的逻辑或，宿主访问只选 HS；Mux 只选择控制值。该结果由第 482 行 S1 `ldPermFail` 使用，不能直接当成 G 的输入，也不写 PTE.R。
+
+本题 `s2xlate=onlyStage2`，第 490 行 `s1_valid = portTranslateEnable(idx) && !onlyS2` 为 0。第 508 行 `hasPf` 和第 534～536 行最终 S1 PF 均受其门控，所以 S1 OR 既不会放宽 G，也不会以 S1 PF 抢占 GPF。
+
+抽象功能描述：下面的 G 读检查独立消费 G.R/X 与 HS MXR，输出普通读/HLVX 的权限失败；不复用 S1 的控制值。源码位置：`src/main/scala/xiangshan/cache/mmu/TLB.scala:497`。
+
+```scala
+val g_ldPermFail = !Mux(hlvx, g_perm.x, (g_perm.r || csr.priv.mxr && g_perm.x))
+```
+
+中文伪代码：对 HLVX 选择 G.X；对普通 load 只以 G.R 或“HS MXR 且 G.X”判断 G 读许可，然后取反得到失败。Mux 不读取 VS MXR，也不消费 S1 的 mxr(idx)；本行没有状态副作用。
+
+第 503 行 `s2_valid` 在活动 onlyS2 为 1，第 541 行最终 GPF 为 `(ldGpf || g_ldUpdate) && s2_valid && !af && !hasPf`。代入 G.R=0/X=1/A=1、HS MXR=0、VS MXR=1、原始 GPF/AF=0，得到 G 读失败、S1 valid=0、hasPf=0、最终 load GPF=1。
+
+| HS MXR | VS MXR | onlyS2 的 G X-only 普通读 |
+|---|---|---|
+| 0 | 0 | GPF |
+| 0 | 1 | GPF |
+| 1 | 0 | 允许 |
+| 1 | 1 | 允许 |
+
+`TLBRead` 第 367～370 行的附加 GPF miss 条件带 `!isOnlys2xlate`，因此只要映射命中，本题可同时返回 miss=0、S1 PF=0、GPF=1；前两者不能代替页权限检查。普通 LoadUnit 查询由 `LoadUnit.scala:1028-1034` 将 GPF 接入 `loadGuestPageFault`，并区别已有 NC 数据、延迟错误、真正 miss 与 tlbNoQuery。
+
+权限来源也保持分离：回包旁路在 `TLB.scala:714` 保存 `hptwresp_to_tlbperm(s2)`；转换函数 `MMUConst.scala:204-218` 原样复制 G.R/X。缓存由 `MMUBundle.scala:377` 的 `g_perm.applyS2(s2)` 保存，`TLBStorage.scala:135,152` 选择命中 G 权限；`TLBRead:400` 在旁路/缓存之间选择。没有把 VMXR 提前折成 G.R 的逻辑。
+
+边界：HLVX 按 X 的分支可以在 HS MXR=0 时读合法 G X-only 页，与 VMXR 无关；高位预检查/AF 可能替代 GPF，不能解释为通过。动态输入必须核对 `TLB.scala:67` 延迟后的内部 CSR；onlyS2 的两个 SUM 也不能代替 G 自身权限。本轮为静态源码核验，未新增仿真。
+
+另有 `TLB.scala:186` 的 HS/VS MXR OR 用于指针屏蔽模式选择，可改变地址处理；它不改变第 497 行 G 读权限来源。不要把本节结论扩大成 VMXR 在 onlyS2 的全部地址逻辑中都无作用。
+
+完整逐项解释和 `perm_check` 原文见 [用户指定目录的 Chisel 专项文档](/nfs/home/wangyan/Mem_env_work_20260716/DTLB_MXR_miss回填与Replay分析_20261119/onlyS2下VMXR与MXR的Chisel源码分析_20261120.md)。
 
 ### 4. 前端 instruction path：异常被编码成单一 `ExceptionType`
 
@@ -727,6 +775,7 @@ AF 优先路径。若 testcase 要验证这些真实边界，模型需要提供�
 
 | 日期 | commit | 旧结论 | 新结论 | 修订原因 | 影响范围 |
 |---|---|---|---|---|---|
+| 2026-11-20 | `37a5cca730159349e015cd46f1eb976e33e63dd0` | 旧文档说明 G 权限和异常优先级，未展开 S1 MXR OR 与 onlyS2 的隔离；AF 列表未明确排除 onlyS2 的 S1 AF | 明确 S1 OR 由 S1 valid 屏蔽、G 普通读只取 HS MXR、命中后 miss=0/PF=0/GPF=1 的含义；修正 S1 AF 的生效范围 | 用户要求根据当前 TLB Chisel 再次解释 onlyS2 下 VMXR=1/MXR=0 的 X-only 页权限并写入文档 | V2 TLB.perm_check、TLBRead、回填原始权限与 LoadUnit 普通查询 |
 | 2026-11-17 | `264d54012bd97d0bc09f2cbdef4a4a2722d95864` | 高位检查未说明PMM及首末端点，主图易被读成prePF/GPF后必然walk | 补齐先掩码再预检查、仅末错误页首地址、预异常响应覆盖和trigger地址分工，链接PMM独立地址flow | 用户要求结合架构手册整理PMM | V2 DTLB完整地址与预异常；既有walker/raw异常边界保持原结论 |
 | 2026-07-23 | `7c25383b9a9a661d8aed7912a757736cef99d597` | 首次建立，无旧结论修订 | 明确 HPTW/L1 TLB 同一请求的 GPF/AF 互斥、AF 优先，以及 LSU raw exception vector 可能因独立 PMP OR 路径出现双 bit 的边界 | 用户要求结合 V2 Scala MMU 源码分析 GPF/AF 同时触发条件 | V2 HPTW/PTW/L2TLB/L1 TLB/LSU/ROB |
 | 2026-07-23 | `bace94b6ef730d098fd44406ca3957fa24eb7cda` | 旧文档未解释 `level=3/0` 的方向，也未区分 reset 初值、运行时 mode 和 page-table cache hit | 明确 level 数值越大越靠近根页表；Sv48 无命中从 3、Sv39 无命中从 2 开始，L0 固定为最低层，并补充 HPTW cache bypass 与 PTW/LLPTW 分工 | 用户追问 Scala MMU 中 `level=3` 与 `level=0` 哪个代表第一次翻译 | V2 PTW/HPTW/LLPTW page walk level 语义 |
