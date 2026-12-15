@@ -74,9 +74,9 @@ flowchart LR
 | `seq/base_seq/soft_test/soft_test_memblock_pending_mmio_directed_sequence.sv` | 人工 pending/mmio 入口绑定；第 8 章 |
 | `seq/base_seq/soft_test/soft_test_rm_provenance_followup_sequence.sv` | public canonical 优先与无历史 fallback 自测迁移；第 8 章 |
 | `seq/virtual_sequence/soft_test/memblock_virtualization_rm_selftest_vseq.sv` | 公共 CSR 发布、候选计算、PMM 与提交解耦/快照专项；第 8 章 |
-| `seq/virtual_sequence/dtlb_0102/memblock_dtlb_0102_pipeline_vseq.sv` | 执行补充第11项（102），真实请求驱动helper：1处输入路径同义改名；第11.12章 |
-| `seq/virtual_sequence/dtlb_0103_0105/dtlb_0103_0105_input_defaults.svh` | 执行补充第11项（102），局部初始化块：6处请求路径改名及3处PTW返回来源0；第11.12章 |
-| `seq/virtual_sequence/dtlb_0101/memblock_dtlb_0101_source_vseq.sv` | 执行补充第11项（102），真实请求驱动helper：1处输入路径同义改名；第11.12章 |
+| `seq/virtual_sequence/dtlb/0102/memblock_dtlb_0102_pipeline_vseq.sv` | 执行补充第11项（102），真实请求驱动helper：1处输入路径同义改名；第11.12章 |
+| `seq/virtual_sequence/dtlb/0103-0105/dtlb_0103_0105_input_defaults.svh` | 执行补充第11项（102），局部初始化块：6处请求路径改名及3处PTW返回来源0；第11.12章 |
+| `seq/virtual_sequence/dtlb/0101/memblock_dtlb_0101_source_vseq.sv` | 执行补充第11项（102），真实请求驱动helper：1处输入路径同义改名；第11.12章 |
 | `seq/virtual_sequence/dtlb/0306-0307/dtlb_0306_0307_input_defaults.svh` | 执行补充第11项（102），局部初始化块：6处请求路径改名及3处PTW返回来源0；第11.12章 |
 | `seq/virtual_sequence/dtlb/0201-0204/dtlb_0201_0204_input_defaults.svh` | 执行补充第11项（102），局部初始化块：6处请求路径改名及3处PTW返回来源0；第11.12章 |
 | `seq/virtual_sequence/dtlb/0701-0705/memblock_dtlb_0701_0705_vseq.sv` | 执行补充第11项（102），真实请求驱动helper：2处输入路径同义改名；第11.12章 |
@@ -1970,7 +1970,7 @@ endfunction:is_commit_observer_bound_for_rm
 
 抽象功能描述：该分支在原流水压力节拍中把已确定的地址和命令送入真实顶层L2查询口，结果继续由原流水观察逻辑核验。
 
-源码位置：`mem_ut/ver/ut/memblock/seq/virtual_sequence/dtlb_0102/memblock_dtlb_0102_pipeline_vseq.sv`，函数/初始化块：`drive_beat()的l2_query分支`，行145。功能简析：输入来自当前beat的address/cmd，唯一修改为来源输入路径，valid和其它字段的原设置顺序保持。
+源码位置：`mem_ut/ver/ut/memblock/seq/virtual_sequence/dtlb/0102/memblock_dtlb_0102_pipeline_vseq.sv`，函数/初始化块：`drive_beat()的l2_query分支`，行145。功能简析：输入来自当前beat的address/cmd，唯一修改为来源输入路径，valid和其它字段的原设置顺序保持。
 
 ```systemverilog
                 "l2_query": begin
@@ -1994,7 +1994,7 @@ endfunction:is_commit_observer_bound_for_rm
 
 抽象功能描述：该初始化块在专项启动时为group0对应真实DTLB模块准备输入；同时为自行构造的PTW返回提供确定来源。
 
-源码位置：`mem_ut/ver/ut/memblock/seq/virtual_sequence/dtlb_0103_0105/dtlb_0103_0105_input_defaults.svh`，函数/初始化块：`group0输入初始化块`，行11。功能简析：本段覆盖该组全部本次改动，保留相邻原输入赋值和顺序。
+源码位置：`mem_ut/ver/ut/memblock/seq/virtual_sequence/dtlb/0103-0105/dtlb_0103_0105_input_defaults.svh`，函数/初始化块：`group0输入初始化块`，行11。功能简析：本段覆盖该组全部本次改动，保留相邻原输入赋值和顺序。
 
 ```systemverilog
     drive({unit_path,".io_requestor_0_req_bits_kill"},0);
@@ -2068,7 +2068,7 @@ endfunction:is_commit_observer_bound_for_rm
 
 抽象功能描述：该初始化块在专项启动时为group1对应真实DTLB模块准备输入；同时为自行构造的PTW返回提供确定来源。
 
-源码位置：`mem_ut/ver/ut/memblock/seq/virtual_sequence/dtlb_0103_0105/dtlb_0103_0105_input_defaults.svh`，函数/初始化块：`group1输入初始化块`，行70。功能简析：本段覆盖该组全部本次改动，保留相邻原输入赋值和顺序。
+源码位置：`mem_ut/ver/ut/memblock/seq/virtual_sequence/dtlb/0103-0105/dtlb_0103_0105_input_defaults.svh`，函数/初始化块：`group1输入初始化块`，行70。功能简析：本段覆盖该组全部本次改动，保留相邻原输入赋值和顺序。
 
 ```systemverilog
     drive({unit_path,".io_ptw_resp_valid"},0);
@@ -2083,7 +2083,7 @@ endfunction:is_commit_observer_bound_for_rm
 
 抽象功能描述：该初始化块在专项启动时为group2对应真实DTLB模块准备输入；同时为自行构造的PTW返回提供确定来源。
 
-源码位置：`mem_ut/ver/ut/memblock/seq/virtual_sequence/dtlb_0103_0105/dtlb_0103_0105_input_defaults.svh`，函数/初始化块：`group2输入初始化块`，行230。功能简析：本段覆盖该组全部本次改动，保留相邻原输入赋值和顺序。
+源码位置：`mem_ut/ver/ut/memblock/seq/virtual_sequence/dtlb/0103-0105/dtlb_0103_0105_input_defaults.svh`，函数/初始化块：`group2输入初始化块`，行230。功能简析：本段覆盖该组全部本次改动，保留相邻原输入赋值和顺序。
 
 ```systemverilog
     drive({unit_path,".io_requestor_0_req_bits_kill"},0);
@@ -2119,7 +2119,7 @@ endfunction:is_commit_observer_bound_for_rm
 
 抽象功能描述：该helper从顶层L2查询输入发起一笔真实请求，并沿原一拍响应检查完成查询；不创建指令提交。
 
-源码位置：`mem_ut/ver/ut/memblock/seq/virtual_sequence/dtlb_0101/memblock_dtlb_0101_source_vseq.sv`，函数/初始化块：`drive_l2_query()`，行195。功能简析：输入为读写命令选择，副作用为真实顶层请求force、响应核验及原撤销等待。
+源码位置：`mem_ut/ver/ut/memblock/seq/virtual_sequence/dtlb/0101/memblock_dtlb_0101_source_vseq.sv`，函数/初始化块：`drive_l2_query()`，行195。功能简析：输入为读写命令选择，副作用为真实顶层请求force、响应核验及原撤销等待。
 
 ```systemverilog
     task drive_l2_query(input bit write_cmd);
@@ -3084,7 +3084,7 @@ endfunction:is_commit_observer_bound_for_rm
 
 抽象功能描述：该块在原专项初始化时，为group0已接管的4个真实请求口指定单字节访问宽度；不改变翻译返回所有权。
 
-源码位置：`mem_ut/ver/ut/memblock/seq/virtual_sequence/dtlb_0103_0105/dtlb_0103_0105_input_defaults.svh`，函数/初始化块：`group0请求初始化块`，行7。功能简析：本段提供明确的访问宽度输入，后续原地址预检查及响应比较继续使用真实DUT结果。
+源码位置：`mem_ut/ver/ut/memblock/seq/virtual_sequence/dtlb/0103-0105/dtlb_0103_0105_input_defaults.svh`，函数/初始化块：`group0请求初始化块`，行7。功能简析：本段提供明确的访问宽度输入，后续原地址预检查及响应比较继续使用真实DUT结果。
 
 ```systemverilog
     drive({unit_path,".io_requestor_0_req_bits_cmd"},0);
@@ -3146,7 +3146,7 @@ endfunction:is_commit_observer_bound_for_rm
 
 抽象功能描述：该块在原专项初始化时，为group1已接管的2个真实请求口指定单字节访问宽度；不改变翻译返回所有权。
 
-源码位置：`mem_ut/ver/ut/memblock/seq/virtual_sequence/dtlb_0103_0105/dtlb_0103_0105_input_defaults.svh`，函数/初始化块：`group1请求初始化块`，行138。功能简析：本段提供明确的访问宽度输入，后续原地址预检查及响应比较继续使用真实DUT结果。
+源码位置：`mem_ut/ver/ut/memblock/seq/virtual_sequence/dtlb/0103-0105/dtlb_0103_0105_input_defaults.svh`，函数/初始化块：`group1请求初始化块`，行138。功能简析：本段提供明确的访问宽度输入，后续原地址预检查及响应比较继续使用真实DUT结果。
 
 ```systemverilog
     drive({unit_path,".io_requestor_0_req_bits_cmd"},0);
@@ -3170,7 +3170,7 @@ endfunction:is_commit_observer_bound_for_rm
 
 抽象功能描述：该块在原专项初始化时，为group2已接管的1个真实请求口指定单字节访问宽度；不改变翻译返回所有权。
 
-源码位置：`mem_ut/ver/ut/memblock/seq/virtual_sequence/dtlb_0103_0105/dtlb_0103_0105_input_defaults.svh`，函数/初始化块：`group2请求初始化块`，行226。功能简析：本段提供明确的访问宽度输入，后续原地址预检查及响应比较继续使用真实DUT结果。
+源码位置：`mem_ut/ver/ut/memblock/seq/virtual_sequence/dtlb/0103-0105/dtlb_0103_0105_input_defaults.svh`，函数/初始化块：`group2请求初始化块`，行226。功能简析：本段提供明确的访问宽度输入，后续原地址预检查及响应比较继续使用真实DUT结果。
 
 ```systemverilog
     drive({unit_path,".io_requestor_0_req_bits_cmd"},0);
