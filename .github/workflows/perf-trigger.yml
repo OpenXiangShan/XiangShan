@@ -24,7 +24,7 @@ on:
           - verilator
         default: gsim
       gsim_threads:
-        description: GSIM host threads (1 disables MT; default 8). Each EMU reserves a consecutive physical-core block.
+        description: GSIM host workers (1 disables MT; default 8; supports 32). Requires an equal contiguous physical-core block in one socket/NUMA; no scattered or SMT fallback.
         required: false
         type: number
         default: 8

@@ -13,7 +13,7 @@ on:
         type: string
         default: gsim
       gsim_threads:
-        description: GSIM host/model thread count, independent of simulated harts
+        description: GSIM host/model workers (e.g. 8 or 32); equal contiguous physical cores in one socket/NUMA, independent of simulated harts
         required: false
         type: number
         default: 8
@@ -292,10 +292,11 @@ jobs:
           if ! git cat-file -e "${WORKFLOW_SHA}^{commit}" 2>/dev/null; then
             git fetch --no-tags origin "$WORKFLOW_SHA"
           fi
-          for FILE in gsim_ci_runtime.py prepare_gsim_mt.py generate_gsim_ci_build.py gsim_bolt_training.py; do
+          for FILE in gsim_ci_runtime.py prepare_gsim_mt.py generate_gsim_ci_build.py gsim_bolt_training.py test_gsim_placement.py; do
             git show "${WORKFLOW_SHA}:.github/scripts/$FILE" > "$GSIM_CI_TOOLS/$FILE"
           done
           echo "GSIM_CI_TOOLS=$GSIM_CI_TOOLS" >> "$GITHUB_ENV"
+          python3 "$GSIM_CI_TOOLS/test_gsim_placement.py"
           python3 "$GSIM_CI_TOOLS/prepare_gsim_mt.py" prepare --source "$GITHUB_WORKSPACE" \
             --spec-dir "$SPEC_DIR" --threads "$GSIM_THREADS"
           if [ "$GSIM_THREADS" -gt 1 ]; then

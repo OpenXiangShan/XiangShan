@@ -24,7 +24,7 @@ on:
         type: string
         default: gsim
       gsim_threads:
-        description: Must equal the validated GSIM build width
+        description: Must equal the compiled GSIM width (e.g. 32); allocates that many consecutive physical cores in one socket/NUMA
         required: false
         type: number
         default: 8

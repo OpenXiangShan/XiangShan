@@ -36,25 +36,87 @@ def topology(cpus, root=Path('/sys/devices/system/cpu')):
     return result
 
 
+def placement_evidence(cpus, info, width):
+    """Verify Linux CPU adjacency AND physical/socket/NUMA identity."""
+    cpus = list(cpus)
+    if width < 1 or len(cpus) != width or cpus != list(range(cpus[0], cpus[0] + width)):
+        raise ValueError('expected exactly N consecutive CPU IDs, not scattered CPUs')
+    if any(c not in info for c in cpus):
+        raise ValueError('CPU topology missing for requested block')
+    physical = {info[c]['physical'] for c in cpus}
+    if len(physical) != width:
+        raise ValueError('SMT siblings cannot substitute for distinct physical cores')
+    if len({info[c]['physical'][0] for c in cpus}) != 1:
+        raise ValueError('core block crosses CPU sockets')
+    if len({info[c]['numa'] for c in cpus}) != 1 or not info[cpus[0]]['numa']:
+        raise ValueError('core block must be within one known NUMA domain')
+    return {'contiguous_cpu_ids': True, 'cpu_range': f'{cpus[0]}-{cpus[-1]}',
+            'socket': info[cpus[0]]['physical'][0], 'physical_core_count': len(physical),
+            'physical_cores': [list(info[c]['physical']) for c in cpus],
+            'numa': info[cpus[0]]['numa'],
+            'l3_domains': sorted({info[c]['l3'] for c in cpus}),
+            'os_exclusive_reservation': False}
+
+
 def blocks(allowed, info, width, occupied=(), busy=None):
-    """Consecutive Linux CPU IDs, unique physical cores, one NUMA; prefer one L3."""
+    """Consecutive physical cores in one socket/NUMA; minimize L3 domains.
+
+    A 32-worker EMU may need four eight-core L3 domains. Never replace a
+    missing contiguous block with scattered cores or SMT siblings.
+    """
     occupied = set(occupied)
     busy = busy or {}
+    busy_physical = {info[c]['physical'] for c, usage in busy.items()
+                     if usage > 20 and c in info}
     candidates = []
+    if width < 1:
+        return candidates
+    allowed = set(allowed)
     for start in sorted(allowed):
         cpus = list(range(start, start + width))
         if not set(cpus).issubset(allowed):
             continue
+        try:
+            placement_evidence(cpus, info, width)
+        except ValueError:
+            continue
         physical = {info[c]['physical'] for c in cpus}
-        if len(physical) != width or physical & occupied:
-            continue
-        if len({info[c]['numa'] for c in cpus}) != 1:
-            continue
-        if any(busy.get(c, 0) > 20 for c in cpus):
+        if physical & (occupied | busy_physical):
             continue
         candidates.append(cpus)
     return sorted(candidates, key=lambda cs: (len({info[c]['l3'] for c in cs}),
                                              sum(busy.get(c, 0) for c in cs), cs[0]))
+
+
+def worker_affinity(pid, cpus, proc_root=Path('/proc')):
+    """Verify actual worker masks, rather than only the parent's taskset."""
+    expected = set(cpus)
+    workers = []
+    for thread in sorted((Path(proc_root) / str(pid) / 'task').glob('*')):
+        text = (thread / 'status').read_text()
+        masks = [line.split(':', 1)[1].strip() for line in text.splitlines()
+                 if line.startswith('Cpus_allowed_list:')]
+        if len(masks) != 1 or not masks[0].isdigit():
+            raise ValueError('GSIM worker has not pinned itself to one CPU yet')
+        workers.append({'tid': int(thread.name), 'cpu': int(masks[0])})
+    actual = [w['cpu'] for w in workers]
+    if len(workers) != len(cpus) or set(actual) != expected or len(set(actual)) != len(actual):
+        raise ValueError('actual GSIM workers do not cover the leased core block exactly once')
+    return {'status': 'PASS', 'workers': workers}
+
+
+def wait_worker_affinity(child, cpus, timeout=60):
+    deadline = time.monotonic() + timeout
+    last = 'GSIM worker startup pending'
+    while child.poll() is None and time.monotonic() < deadline:
+        try:
+            return worker_affinity(child.pid, cpus)
+        except (ValueError, OSError) as exc:
+            last = str(exc)
+        time.sleep(0.05)
+    if child.poll() is not None:
+        raise ValueError('EMU exited before worker affinity verification')
+    raise ValueError('GSIM worker affinity verification failed: ' + last)
 
 
 def validate(spec, threads):
@@ -169,6 +231,8 @@ def run(args):
     command = args.command[1:] if args.command[:1] == ['--'] else args.command
     if not command:
         raise ValueError('missing child command')
+    if args.blocks < 1:
+        raise ValueError('core-block count must be positive')
     with lease(threads * args.blocks, args.within_affinity, args.wait_seconds) as (cpus, info):
         env = dict(os.environ, GSIM_THREADS=str(threads))
         if threads > 1:
@@ -176,6 +240,7 @@ def run(args):
         receipt = {'threads': threads, 'blocks': args.blocks, 'cpus': cpus,
                    'numa': info[cpus[0]]['numa'], 'l3': sorted({info[c]['l3'] for c in cpus}),
                    'host': socket.gethostname(), 'started': time.time(), 'argv': command}
+        receipt['placement'] = placement_evidence(cpus, info, threads * args.blocks)
         path = Path(args.receipt) if args.receipt else Path(args.receipt_dir) / f'{socket.gethostname()}-{os.getpid()}.json'
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(receipt, indent=2) + '\n')
@@ -189,6 +254,14 @@ def run(args):
         for sig in (signal.SIGTERM, signal.SIGINT):
             signal.signal(sig, stop)
         try:
+            if args.spec_dir and args.blocks == 1:
+                try:
+                    receipt['worker_affinity'] = wait_worker_affinity(child, cpus)
+                    path.write_text(json.dumps(receipt, indent=2) + '\n')
+                except ValueError as exc:
+                    receipt['worker_affinity'] = {'status': 'FAIL', 'error': str(exc)}
+                    path.write_text(json.dumps(receipt, indent=2) + '\n')
+                    raise
             rc = child.wait()
         finally:
             if child.poll() is None:
@@ -207,7 +280,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest='action', required=True)
     v = sub.add_parser('validate'); v.add_argument('--spec-dir', required=True); v.add_argument('--threads', required=True)
-    r = sub.add_parser('run'); r.add_argument('--threads', required=True); r.add_argument('--blocks', type=int, default=1)
+    r = sub.add_parser('run'); r.add_argument('--threads', required=True, help='Compiled worker count; e.g. 32 leases 32 consecutive physical cores'); r.add_argument('--blocks', type=int, default=1)
     r.add_argument('--spec-dir'); r.add_argument('--within-affinity', action='store_true')
     group = r.add_mutually_exclusive_group(required=True); group.add_argument('--receipt'); group.add_argument('--receipt-dir')
     r.add_argument('--wait-seconds', type=int, default=600); r.add_argument('command', nargs=argparse.REMAINDER)

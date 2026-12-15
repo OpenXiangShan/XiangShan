@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+from gsim_ci_runtime import blocks, positive, topology
 
 
 def sha(path):
@@ -74,27 +75,23 @@ def validate_training(out, err, hart, cores, returncode):
     return counts
 
 
-def select_training_cpus(requested, allowed=None):
-    """Select distinct physical cores within the build process's allowed affinity."""
-    if requested < 1:
+def training_cpu_groups(model_threads, jobs, allowed=None, info=None):
+    """Split the reserved PGO window into whole N-worker physical blocks."""
+    model_threads = positive(model_threads)
+    if jobs < 1:
         raise ValueError('Training jobs must be positive')
-    allowed = sorted(os.sched_getaffinity(0) if allowed is None else allowed)
-    selected, seen = [], set()
-    for cpu in allowed:
-        topology = Path(f'/sys/devices/system/cpu/cpu{cpu}/topology')
-        try:
-            identity = ((topology / 'physical_package_id').read_text().strip(),
-                        (topology / 'core_id').read_text().strip())
-        except OSError:
-            identity = ('unknown', cpu)
-        if identity in seen:
-            continue
-        selected.append(cpu)
-        seen.add(identity)
-        if len(selected) == requested:
+    allowed = set(os.sched_getaffinity(0) if allowed is None else allowed)
+    info = topology(allowed) if info is None else info
+    selected, occupied = [], set()
+    for _ in range(jobs):
+        candidates = blocks(allowed, info, model_threads, occupied=occupied)
+        if not candidates:
             break
+        cpus = candidates[0]
+        selected.append(cpus)
+        occupied.update(info[c]['physical'] for c in cpus)
     if not selected:
-        raise ValueError('No allowed physical CPU for BOLT training')
+        raise ValueError('No contiguous physical-core block for threaded BOLT training')
     return selected
 
 
@@ -266,14 +263,8 @@ def main():
             if not re.search(r'(?:LLVM|version).*19\.', q.stdout + q.stderr, re.I):
                 raise ValueError('BOLT pipeline currently requires matching LLVM 19 tools: ' + v)
         tools['taskset'] = tool('taskset')
-        if a.model_threads < 1:
-            raise ValueError('Model thread count must be positive')
-        physical = select_training_cpus(min(a.training_jobs, a.cores) * a.model_threads)
-        if len(physical) < a.model_threads:
-            raise ValueError('Insufficient physical cores for one threaded EMU')
-        cpus = [','.join(map(str, physical[i:i+a.model_threads]))
-                for i in range(0, len(physical)-a.model_threads+1, a.model_threads)]
-        cpus = cpus[:min(a.training_jobs, a.cores)]
+        groups = training_cpu_groups(a.model_threads, min(a.training_jobs, a.cores))
+        cpus = [','.join(map(str, group)) for group in groups]
         mk = (root / 'difftest/pgo.mk').read_text()
         if '$(PGO_BOLT_TRAIN_COMMAND)' not in mk or 'PGO_BOLT_STRICT' not in mk:
             raise ValueError('Checkout lacks native BOLT training/strict hooks')
