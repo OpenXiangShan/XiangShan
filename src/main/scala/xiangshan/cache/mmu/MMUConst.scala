@@ -376,6 +376,13 @@ trait HasPtwConst extends HasTlbConst with MemoryOpConstants{
     )
   }
 
+  def isGpaOutOfRange(gpa: UInt, mode: UInt): Bool = {
+    val fullGpa = gpa.pad(ptePaddrLen)
+    val sv39High = fullGpa(ptePaddrLen - 1, GPAddrBitsSv39x4)
+    val sv48High = fullGpa(ptePaddrLen - 1, GPAddrBitsSv48x4)
+    Mux(mode === Sv39x4, sv39High =/= 0.U, Mux(mode === Sv48x4, sv48High =/= 0.U, false.B))
+  }
+
   def getVpnClip(vpn: UInt, level: Int) = {
     // level 2  /* vpnn2 */
     // level 1  /* vpnn2 * vpnn1 */
