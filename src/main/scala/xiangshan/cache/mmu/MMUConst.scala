@@ -35,9 +35,6 @@ case class TLBParameters
   Replacer: Option[String] = Some("plru"),
   Associative: String = "fa", // must be fa
   outReplace: Boolean = false,
-  partialStaticPMP: Boolean = false, // partial static pmp result stored in entries
-  outsideRecvFlush: Boolean = false, // if outside moudle waiting for tlb recv flush pipe
-  saveLevel: Boolean = false,
   lgMaxSize: Int = 3
 )
 
@@ -82,6 +79,8 @@ case class L2TLBParameters
   missqueueExtendSize: Int = 0,
   // llptw
   llptwsize: Int = 6,
+  // number of L1TLB ports
+  ptwWidth: Int = 2,
   // way size
   blockBytes: Int = 64,
   // prefetch
@@ -94,10 +93,12 @@ case class L2TLBParameters
 
 trait MPTCacheParam extends HasTlbConst {
   val perms16Len = 48 // length of the perms
-  val mptSourceWidth = 4 // id len of the source
+  val mptSourceWidth = log2Ceil(mptClientIdBase + PtwWidth) // id len of the source
   val mptLevelLenOH = 4 // level number 4 length in OH
   val mptLevelLenUInt = 2 // level number 4 length in int
   val mptOff = 16 // mpt offset of PA
+  val smmpt43PAddrBits = 43
+  val smmpt52PAddrBits = 52
   // l3 8T
   val l3Size  = 1
   val mptL3TagLen = 5
@@ -135,6 +136,13 @@ trait MPTCacheParam extends HasTlbConst {
   def switch0(switch: Bool, data: UInt, len: Int) = (Fill(len, switch) & data)
 }
 trait HasTlbConst extends HasXSParameter {
+  val PtwWidth = l2tlbParams.ptwWidth
+  // MPT source IDs: 
+  //   [0, llptwsize) for LLPTW,
+  //   llptwsize for PTW, llptwsize + 1 for HPTW,
+  //   [mptClientIdBase, mptClientIdBase + PtwWidth) for TLB clients.
+  val mptClientIdBase = l2tlbParams.llptwsize + 2
+
   val Level = if (EnableSv48) 3 else 2
 
   val mptLevelLEN = 4 // HasMptCheck param
@@ -182,6 +190,16 @@ trait HasTlbConst extends HasXSParameter {
   def onlyStage1 = "b01".U
   def onlyStage2 = "b10".U
 
+  // Select translation stages from virtual mode and the VS/G-stage page-table modes
+  def getS2xlate(isVirt: Bool, vsatpMode: UInt, hgatpMode: UInt): UInt = {
+    MuxCase(noS2xlate, Seq(
+      !isVirt -> noS2xlate,
+      (vsatpMode =/= 0.U && hgatpMode =/= 0.U) -> allStage,
+      (vsatpMode === 0.U) -> onlyStage2,
+      (hgatpMode === 0.U) -> onlyStage1
+    ))
+  }
+
   def noSfence = "b00".U
   def isSfence = "b01".U
   def isVSfence = "b10".U
@@ -213,25 +231,18 @@ trait HasTlbConst extends HasXSParameter {
     addr(offLen-1, 0)
   }
 
+  def getVpnn(vpn: UInt, idx: UInt): UInt = {
+    MuxLookup(idx, 0.U)(Seq(
+      0.U -> vpn(vpnnLen - 1, 0),
+      1.U -> vpn(vpnnLen * 2 - 1, vpnnLen),
+      2.U -> vpn(vpnnLen * 3 - 1, vpnnLen * 2),
+      3.U -> vpn(vpnnLen * 4 - 1, vpnnLen * 3))
+    )
+  }
+
   def get_set_idx(vpn: UInt, nSets: Int): UInt = {
     require(nSets >= 1)
     vpn(log2Up(nSets)-1, 0)
-  }
-
-  def drop_set_idx(vpn: UInt, nSets: Int): UInt = {
-    require(nSets >= 1)
-    require(vpn.getWidth > log2Ceil(nSets))
-    vpn(vpn.getWidth-1, log2Ceil(nSets))
-  }
-
-  def drop_set_equal(vpn1: UInt, vpn2: UInt, nSets: Int): Bool = {
-    require(nSets >= 1)
-    require(vpn1.getWidth == vpn2.getWidth)
-    if (vpn1.getWidth <= log2Ceil(nSets)) {
-      true.B
-    } else {
-      drop_set_idx(vpn1, nSets) === drop_set_idx(vpn2, nSets)
-    }
   }
 
   def replaceWrapper(v: UInt, lruIdx: UInt): UInt = {
@@ -248,40 +259,15 @@ trait HasTlbConst extends HasXSParameter {
   import scala.language.implicitConversions
 
   implicit def hptwresp_to_tlbperm(hptwResp: HptwResp): TlbPermBundle = {
-    val tp = Wire(new TlbPermBundle)
-    val ptePerm = hptwResp.entry.perm.get.asTypeOf(new PtePermBundle().cloneType)
-    tp.pf := hptwResp.gpf
-    tp.af := hptwResp.gaf
-    tp.v := DontCare
-    tp.d := ptePerm.d
-    tp.a := ptePerm.a
-    tp.g := ptePerm.g
-    tp.u := ptePerm.u
-    tp.x := ptePerm.x
-    tp.w := ptePerm.w
-    tp.r := ptePerm.r
-    tp
+    Wire(new TlbPermBundle(hasV = false)).applyS2(hptwResp)
   }
 
   implicit def ptwresp_to_tlbperm(ptwResp: PtwSectorResp): TlbPermBundle = {
-    val tp = Wire(new TlbPermBundle)
-    val ptePerm = ptwResp.entry.perm.get.asTypeOf(new PtePermBundle().cloneType)
-    tp.pf := ptwResp.pf
-    tp.af := ptwResp.af
-    tp.v := ptwResp.entry.v
-    tp.d := ptePerm.d
-    tp.a := ptePerm.a
-    tp.g := ptePerm.g
-    tp.u := ptePerm.u
-    tp.x := ptePerm.x
-    tp.w := ptePerm.w
-    tp.r := ptePerm.r
-    tp
+    Wire(new TlbPermBundle()).apply(ptwResp)
   }
 }
 
 trait HasPtwConst extends HasTlbConst with MemoryOpConstants{
-  val PtwWidth = 2
   val sourceWidth = { if (l2tlbParams.enablePrefetch) PtwWidth + 1 else PtwWidth}
   val prefetchID = PtwWidth
 
@@ -379,15 +365,6 @@ trait HasPtwConst extends HasTlbConst with MemoryOpConstants{
 
   def getVpnn(vpn: UInt, idx: Int): UInt = {
     vpn(vpnnLen*(idx+1)-1, vpnnLen*idx)
-  }
-
-  def getVpnn(vpn: UInt, idx: UInt): UInt = {
-    MuxLookup(idx, 0.U)(Seq(
-      0.U -> vpn(vpnnLen - 1, 0),
-      1.U -> vpn(vpnnLen * 2 - 1, vpnnLen),
-      2.U -> vpn(vpnnLen * 3 - 1, vpnnLen * 2),
-      3.U -> vpn(vpnnLen * 4 - 1, vpnnLen * 3))
-    )
   }
 
   def getGVpnn(vpn: UInt, idx: UInt, mode: UInt): UInt = {

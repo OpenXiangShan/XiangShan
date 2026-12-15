@@ -48,6 +48,7 @@ class ReplacerState(
     def predictWrite: Valid[Write]      = write.head
     def trainWrite:   Valid[Write]      = write.last
     def extraWrite:   Seq[Valid[Write]] = write.init.tail
+
     val contextFlush: Option[Bool] = Option.when(hasContextFlush)(Input(Bool()))
   }
 
@@ -58,6 +59,7 @@ class ReplacerState(
   val io: ReplacerStateIO = IO(new ReplacerStateIO)
 
   private val contextFlush = if (hasContextFlush) io.contextFlush.get else false.B
+
   private val states = RegInit(VecInit(Seq.fill(NumSets)(0.U.asTypeOf(UInt(StateBits.W)))))
 
   /* *** write *** */

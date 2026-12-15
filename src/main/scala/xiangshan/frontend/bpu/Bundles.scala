@@ -22,7 +22,8 @@ import utils.Duplicate
 import utils.EnumUInt
 import xiangshan.Resolve
 import xiangshan.backend.decode.isa.predecode.PreDecodeInst
-import xiangshan.frontend.PrunedAddr
+import xiangshan.frontend.GuardedPc
+import xiangshan.frontend.Pc
 import xiangshan.frontend.bpu.abtb.AheadBtbMeta
 import xiangshan.frontend.bpu.history.commonhr.CommonHRMeta
 import xiangshan.frontend.bpu.history.commonhr.CommonHRResolveMeta
@@ -147,12 +148,19 @@ object BranchAttribute {
 
 class BpuPredictionSource extends Bundle {
   val s1Source:   UInt = BpuPredictionSource.Stage1()
+  val s2Source:   UInt = BpuPredictionSource.Stage2()
   val s3Source:   UInt = BpuPredictionSource.Stage3()
+  val s2Override: Bool = Bool()
   val s3Override: Bool = Bool()
 
   def s1Ubtb:        Bool = s1Source === BpuPredictionSource.Stage1.Ubtb
   def s1Abtb:        Bool = s1Source === BpuPredictionSource.Stage1.Abtb
   def s1Fallthrough: Bool = s1Source === BpuPredictionSource.Stage1.Fallthrough
+  def s1UbtbUras:    Bool = s1Source === BpuPredictionSource.Stage1.UbtbUras
+  def s1AbtbUras:    Bool = s1Source === BpuPredictionSource.Stage1.AbtbUras
+  def s2Tage:        Bool = s2Source === BpuPredictionSource.Stage2.Tage
+  def s2Mbtb:        Bool = s2Source === BpuPredictionSource.Stage2.Mbtb
+  def s2Fallthrough: Bool = s2Source === BpuPredictionSource.Stage2.Fallthrough
   def s3Ras:         Bool = s3Source === BpuPredictionSource.Stage3.Ras
   def s3ITTage:      Bool = s3Source === BpuPredictionSource.Stage3.ITTage
   def s3Sc:          Bool = s3Source === BpuPredictionSource.Stage3.Sc
@@ -162,12 +170,20 @@ class BpuPredictionSource extends Bundle {
 }
 
 object BpuPredictionSource {
-  object Stage1 extends EnumUInt(5) {
+  object Stage1 extends EnumUInt(7) {
     def Ubtb:        UInt = 0.U(width.W)
     def Abtb:        UInt = 1.U(width.W)
-    def UbtbUtage:   UInt = 2.U(width.W)
+    def UbtbUtage:   UInt = 2.U(width.W) // now utage must work with abtb, so this is unused and reserved
     def AbtbUtage:   UInt = 3.U(width.W)
     def Fallthrough: UInt = 4.U(width.W)
+    // The BTB supplies the branch; micro-RAS supplies its return target.
+    def UbtbUras: UInt = 5.U(width.W)
+    def AbtbUras: UInt = 6.U(width.W)
+  }
+  object Stage2 extends EnumUInt(3) {
+    def Tage:        UInt = 0.U(width.W)
+    def Mbtb:        UInt = 1.U(width.W)
+    def Fallthrough: UInt = 2.U(width.W)
   }
   object Stage3 extends EnumUInt(6) {
     def Ras:         UInt = 0.U(width.W)
@@ -192,7 +208,7 @@ class BpuCtrl(implicit p: Parameters) extends BpuBundle {
   val scEnable:     Bool = Bool()
   val ittageEnable: Bool = Bool()
   val rasEnable:    Bool = Bool()
-  // BPU context flush enables (not generated when HasBpuFlush is off)
+  // context flush enable
   val bpuFlushEn:        Option[Bool] = Option.when(HasBpuFlush)(Bool())
   val ubtbFlushEnable:   Option[Bool] = Option.when(HasBpuFlush)(Bool())
   val abtbFlushEnable:   Option[Bool] = Option.when(HasBpuFlush)(Bool())
@@ -202,17 +218,21 @@ class BpuCtrl(implicit p: Parameters) extends BpuBundle {
   val ittageFlushEnable: Option[Bool] = Option.when(HasBpuFlush)(Bool())
   val rasFlushEnable:    Option[Bool] = Option.when(HasBpuFlush)(Bool())
 }
+// for constantin
+class BpuConstCtrl(implicit p: Parameters) extends BpuBundle {
+  val use:  Bool    = Bool()
+  val ctrl: BpuCtrl = new BpuCtrl
+}
 
 // Bpu -> Ftq
-class BpuPrediction(implicit p: Parameters) extends BpuBundle {
-  val startPc:     PrunedAddr = PrunedAddr(VAddrBits)
-  val target:      PrunedAddr = PrunedAddr(VAddrBits)
-  val taken:       Bool       = Bool()
-  val endPosition: UInt       = UInt(CfiPositionWidth.W)
-  // override valid
-  val s3Override: Bool = Bool()
+// One prediction block, which becomes one Ftq entry.
+class BpuPredictionBlock(implicit p: Parameters) extends BpuBundle {
+  val startPc:     GuardedPc = GuardedPc()
+  val target:      GuardedPc = GuardedPc()
+  val taken:       Bool      = Bool()
+  val endPosition: UInt      = UInt(CfiPositionWidth.W)
 
-  def fromStage(startPc: PrunedAddr, prediction: Prediction): Unit = {
+  def fromStage(startPc: GuardedPc, prediction: Prediction): Unit = {
     this.startPc     := startPc
     this.target      := prediction.target
     this.taken       := prediction.taken
@@ -220,18 +240,33 @@ class BpuPrediction(implicit p: Parameters) extends BpuBundle {
   }
 }
 
+// Bpu -> Ftq
+// Blocks of one enqueue are written to consecutive Ftq entries, and blocks(i+1) starts at blocks(i)'s target,
+// so Ftq keeps deriving a block's target from its successor's startPc.
+// The blocks are enqueued atomically: either all valid blocks are accepted, or none of them is.
+// Ftq records one redirect meta per enqueue and gives it to every block, so a block whose cfi pushes or pops the
+// return stack must be the last valid block.
+class BpuPrediction(implicit p: Parameters) extends BpuBundle {
+  val blocks: Vec[Valid[BpuPredictionBlock]] = Vec(MaxPredictionNum, Valid(new BpuPredictionBlock))
+  // override valid
+  val s2Override: Bool = Bool()
+  val s3Override: Bool = Bool()
+
+  def numBlocks: UInt = PopCount(blocks.map(_.valid))
+}
+
 // Backend & Ftq -> Bpu
 class BpuRedirect(implicit p: Parameters) extends BpuBundle {
   // BpuRedirect need the virtual address of the control flow instruction (cfiPc) instead of startPc in other bundles
-  val cfiPc:     PrunedAddr      = PrunedAddr(VAddrBits)
-  val target:    PrunedAddr      = PrunedAddr(VAddrBits)
+  val cfiPc:     GuardedPc       = GuardedPc()
+  val target:    GuardedPc       = GuardedPc()
   val taken:     Bool            = Bool()
   val attribute: BranchAttribute = new BranchAttribute
   val meta:      BpuRedirectMeta = new BpuRedirectMeta
 }
 
 class BranchInfo(implicit p: Parameters) extends BpuBundle with HalfAlignHelper {
-  val target:      PrunedAddr      = PrunedAddr(VAddrBits)
+  val target:      Pc              = Pc()
   val taken:       Bool            = Bool()
   val cfiPosition: UInt            = UInt(CfiPositionWidth.W)
   val attribute:   BranchAttribute = new BranchAttribute
@@ -239,6 +274,7 @@ class BranchInfo(implicit p: Parameters) extends BpuBundle with HalfAlignHelper 
 
   val debug_realCfiPc: Option[UInt] = Option.when(!env.FPGAPlatform)(UInt(VAddrBits.W))
 
+  // backend resolve train s1/s3 predictor
   def fromResolve(resolve: Resolve): Unit = {
     this.taken       := resolve.taken
     this.target      := resolve.target
@@ -254,31 +290,41 @@ class BranchInfo(implicit p: Parameters) extends BpuBundle with HalfAlignHelper 
       )
     }
   }
+
+  // s3 prediction train s1 predictor
+  def fromPrediction(prediction: Prediction, hasOverride: Bool): Unit = {
+    this.taken       := prediction.taken
+    this.target      := prediction.target.unGuard // s1 training does not need guard bit
+    this.cfiPosition := prediction.cfiPosition
+    this.attribute   := prediction.attribute
+    this.mispredict  := hasOverride
+    // not available
+    this.debug_realCfiPc.foreach(_ := DontCare)
+  }
 }
 
 // Backend & Ftq -> Bpu
 class BpuTrain(implicit p: Parameters) extends BpuBundle with HalfAlignHelper {
-  val startPcVec: Duplicate[Vec[PrunedAddr]] =
-    Duplicate(NumStartPcDuplicate, Vec(NumBtbAlignBanks, PrunedAddr(VAddrBits)))
+  val startPcVec: Duplicate[Vec[Pc]] =
+    Duplicate(NumStartPcDuplicate, Vec(NumBtbAlignBanks, Pc()))
   val branches: Vec[Valid[BranchInfo]] = Vec(ResolveEntryBranchNumber, Valid(new BranchInfo))
   val meta:     BpuResolveMeta         = new BpuResolveMeta
   val perfMeta: BpuPerfMeta            = new BpuPerfMeta
 
   val debug_source: UInt = ResolveSource()
 
-  def startPc: PrunedAddr = startPcVec.get.head // get one duplicate and use its head (startPc for first alignBank)
+  def startPc: Pc = startPcVec.get.head // get one duplicate and use its head (startPc for first alignBank)
 
-  // we masked out all branches after the first mispredict branch in Bpu top (refer to Bpu.scala t0_firstMispredictMask)
-  // so, we can assert that branches.map(b => b.valid && b.bits.mispredict) is at-most-one-hot
-  // NOTE: do not use this on Bpu.io.fromFtq.train, it does not ensure the above assertion
+  // FTQ masks out all branches after the first mispredicted branch before sending training to BPU,
+  // so branches.map(b => b.valid && b.bits.mispredict) is at-most-one-hot.
   def mispredictBranch: Valid[BranchInfo] =
     Mux1H(branches.map(b => (b.valid && b.bits.mispredict, b)))
 }
 
 // Bpu top -> predictors
 class Train(NumStartPcVecDup: Int = 1)(implicit p: Parameters) extends BpuTrain {
-  override val startPcVec: Duplicate[Vec[PrunedAddr]] =
-    Duplicate(NumStartPcVecDup, Vec(NumBtbAlignBanks, PrunedAddr(VAddrBits)))
+  override val startPcVec: Duplicate[Vec[Pc]] =
+    Duplicate(NumStartPcVecDup, Vec(NumBtbAlignBanks, Pc()))
 
   def fromBpuTrain(that: BpuTrain): Unit = {
     this.startPcVec := that.startPcVec // NOTE this ':=' is overloaded for fan-out balancing
@@ -292,21 +338,20 @@ class Train(NumStartPcVecDup: Int = 1)(implicit p: Parameters) extends BpuTrain 
 
 // use s3 prediction to train s1 predictors
 class FastTrain(implicit p: Parameters) extends BpuBundle {
-  val startPc:         PrunedAddr    = PrunedAddr(VAddrBits)
-  val finalPrediction: Prediction    = new Prediction
-  val hasOverride:     Bool          = Bool()
-  val abtbMeta:        AheadBtbMeta  = new AheadBtbMeta
-  val utageMeta:       MicroTageMeta = new MicroTageMeta
+  val startPc:   Pc            = Pc()
+  val branch:    BranchInfo    = new BranchInfo
+  val abtbMeta:  AheadBtbMeta  = new AheadBtbMeta
+  val utageMeta: MicroTageMeta = new MicroTageMeta
 }
 
 // metadata for commit training (e.g. ras)
 class BpuCommitMeta(implicit p: Parameters) extends BpuBundle {
-  val ras: RasCommitMeta = new RasCommitMeta
+  val ras:       RasCommitMeta   = new RasCommitMeta
+  val attribute: BranchAttribute = new BranchAttribute
 }
 
 class BpuCommit(implicit p: Parameters) extends BpuBundle with HalfAlignHelper {
-  val meta:      BpuCommitMeta   = new BpuCommitMeta
-  val attribute: BranchAttribute = new BranchAttribute
+  val meta: BpuCommitMeta = new BpuCommitMeta
 }
 
 // metadata for redirect (e.g. speculative state recovery) & training (e.g. rasPtr, phr)
@@ -332,13 +377,21 @@ class BpuResolveMeta(implicit p: Parameters) extends BpuBundle {
 class BpuPerfMeta(implicit p: Parameters) extends BpuBundle {
   val bpId:         UInt                = UInt(XLEN.W)
   val scUsed:       UInt                = UInt(NumBtbResultEntries.W)
-  val startPc:      PrunedAddr          = new PrunedAddr(VAddrBits)
+  val startPc:      Pc                  = new Pc
   val s1Prediction: Prediction          = new Prediction
+  val s2Prediction: Prediction          = new Prediction
   val s3Prediction: Prediction          = new Prediction
   val mbtbMeta:     MainBtbMeta         = new MainBtbMeta
   val bpSource:     BpuPredictionSource = new BpuPredictionSource
+  val rasEnable:    Bool                = Bool()
 
-  def bpPred: Prediction = Mux(bpSource.s3Override, s3Prediction, s1Prediction)
+  def bpPred: Prediction = MuxCase(
+    s1Prediction,
+    Seq(
+      bpSource.s3Override -> s3Prediction,
+      bpSource.s2Override -> s2Prediction
+    )
+  )
 }
 
 class BpuMeta(implicit p: Parameters) extends BpuBundle {
@@ -393,7 +446,9 @@ class StageCtrl(implicit p: Parameters) extends BpuBundle {
 // sub predictors -> Bpu top
 class Prediction(implicit p: Parameters) extends BpuBundle {
   val cfiPosition: UInt            = UInt(CfiPositionWidth.W)
-  val target:      PrunedAddr      = PrunedAddr(VAddrBits)
+  val target:      GuardedPc       = GuardedPc()
   val attribute:   BranchAttribute = new BranchAttribute
   val taken:       Bool            = Bool()
+
+  def targetLower: UInt = target(MaxBtbTargetWidth + instOffsetBits - 1, instOffsetBits)
 }

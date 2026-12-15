@@ -17,6 +17,7 @@ import xiangshan.backend.fu.NewCSR.CSRBundles.PrivState
 import xiangshan.backend.fu.NewCSR.CSRDefines.PrivMode
 import xiangshan.backend.rob.RobPtr
 import xiangshan.frontend.ftq.FtqPtr
+import xiangshan.tracertl.TraceFakeSatpPpn
 import CSRConst._
 
 class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
@@ -26,14 +27,13 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
   val csrOut = io.csrio.get
   val csrToDecode = io.csrToDecode.get
 
-  val setFsDirty = csrIn.fpu.dirty_fs
+  val setFsDirty = csrIn.fpu.dirtyFs
   val setFflags = csrIn.fpu.fflags
 
-  val setVsDirty = csrIn.vpu.dirty_vs
-  val setVstart = csrIn.vpu.set_vstart
-  val setVtype = csrIn.vpu.set_vtype
-  val setVxsat = csrIn.vpu.set_vxsat
-  val vlFromPreg = csrIn.vpu.vl
+  val setVsDirty = csrIn.vpu.dirtyVs
+  val setVstart = csrIn.vpu.setVstart
+  val setVtype = csrIn.vpu.setVtype
+  val setVxsat = csrIn.vpu.setVxsat
 
   val flushPipe = Wire(Bool())
   val satpFlush = Wire(Bool())
@@ -79,7 +79,7 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
     CSROpType.wrti -> csri,
     CSROpType.seti -> (regOut | csri),
     CSROpType.clri -> (regOut & (~csri).asUInt),
-  ))
+  ).map { case (k, v) => k.encode -> v })
 
   private val csrAccess = valid && CSROpType.isCsrAccess(func)
   private val csrWen = valid && (
@@ -117,6 +117,7 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
       in.bits.sret := isSret
       in.bits.dret := isDret
       in.bits.redirectFlush := redirectFlush
+      in.bits.tracertlInfo.foreach(_ := io.in.bits.ctrl.tracertlInfo.get)
   }
   csrMod.io.trapInst := trapInstMod.io.currentTrapInst
   csrMod.io.fetchMalTval := trapTvalMod.io.tval
@@ -129,28 +130,34 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
 
   csrMod.io.fromRob.trap.valid := csrIn.exception.valid
   csrMod.io.fromRob.trap.bits.pc := csrIn.exception.bits.pc
-  csrMod.io.fromRob.trap.bits.instr := csrIn.exception.bits.instr
+  csrMod.io.fromRob.trap.bits.instr.zip(csrIn.exception.bits.instr).foreach { case (sink, source) =>
+    sink := source
+  }
   csrMod.io.fromRob.trap.bits.pcGPA := csrIn.exception.bits.gpaddr
   // Todo: shrink the width of trap vector.
   // We use 64bits trap vector in CSR, and 24 bits exceptionVec in exception bundle.
   csrMod.io.fromRob.trap.bits.trapVec := csrIn.exception.bits.exceptionVec.asUInt
-  csrMod.io.fromRob.trap.bits.isFetchBkpt := csrIn.exception.bits.isPcBkpt
-  csrMod.io.fromRob.trap.bits.singleStep := csrIn.exception.bits.singleStep
   csrMod.io.fromRob.trap.bits.crossPageIPFFix := csrIn.exception.bits.crossPageIPFFix
-  csrMod.io.fromRob.trap.bits.isInterrupt := csrIn.exception.bits.isInterrupt
+  csrMod.io.fromRob.trap.bits.interruptState := csrIn.exception.bits.interruptState
   csrMod.io.fromRob.trap.bits.trigger := csrIn.exception.bits.trigger
   csrMod.io.fromRob.trap.bits.isHls := csrIn.exception.bits.isHls
   csrMod.io.fromRob.trap.bits.isFetchMalAddr := csrIn.exception.bits.isFetchMalAddr
   csrMod.io.fromRob.trap.bits.isForVSnonLeafPTE := csrIn.exception.bits.isForVSnonLeafPTE
   csrMod.io.fromRob.trap.bits.satpFlushFirstFetchFault := csrIn.exception.bits.satpFlushFirstFetchFault
+  csrMod.io.fromRob.trap.bits.isFormer := csrIn.exception.bits.isFormer
+  csrMod.io.fromRob.diffCommitForTrap.zip(csrIn.diffCommitForTrap).foreach { case (sink, source) =>
+    sink := source
+  }
+  csrIn.diffArchEvent.zip(csrMod.io.diffArchEvent).foreach { case (sink, source) =>
+    sink := source
+  }
+  csrMod.io.fromRob.trap.bits.tracertlInfo.foreach(_ := csrIn.exception.bits.tracertlInfo.get)
 
   csrMod.io.fromRob.commit.fflags := setFflags
   csrMod.io.fromRob.commit.fsDirty := setFsDirty
-  csrMod.io.fromRob.commit.vxsat.valid := setVxsat.valid
-  csrMod.io.fromRob.commit.vxsat.bits := setVxsat.bits
+  csrMod.io.fromRob.commit.vxsat := setVxsat
   csrMod.io.fromRob.commit.vsDirty := setVsDirty
   csrMod.io.fromRob.commit.vstart := setVstart
-  csrMod.io.fromRob.commit.vl := vlFromPreg
   // Todo: correct vtype
   csrMod.io.fromRob.commit.vtype.valid := setVtype.valid
   csrMod.io.fromRob.commit.vtype.bits.VILL := setVtype.bits(XLEN - 1)
@@ -162,7 +169,12 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
   csrMod.io.fromRob.commit.instNum.valid := true.B  // Todo: valid control signal
   csrMod.io.fromRob.commit.instNum.bits  := csrIn.perf.retiredInstr
 
-  csrMod.io.fromRob.robDeqPtr := csrIn.robDeqPtr
+  csrMod.io.icountEvent := csrIn.icountEvent
+  csrOut.icountResponse := RegNext(csrMod.io.status.icount, 0.U.asTypeOf(new IcountResponse))
+
+  csrMod.io.fromRename.diffVl.zip(csrIn.vpu.diffVl).foreach { case (sink, source) =>
+    sink := source
+  }
 
   csrMod.io.fromVecExcpMod.busy := io.csrin.get.fromVecExcpMod.busy
 
@@ -182,6 +194,7 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
   csrMod.io.fromTop.hartId := io.csrin.get.hartId
   csrMod.io.fromTop.clintTime := io.csrin.get.clintTime
   csrMod.io.fromTop.l2FlushDone := io.csrin.get.l2FlushDone
+  csrMod.io.fromTop.reset_mtvec.foreach(_ := io.csrin.get.reset_mtvec.get)
   csrMod.io.fromTop.criticalErrorState := io.csrin.get.criticalErrorState
   private val csrModOutValid = csrMod.io.out.valid
   private val csrModOut      = csrMod.io.out.bits
@@ -191,7 +204,7 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
   trapInstMod.io.fromRob.flush.bits.ftqPtr := io.flush.bits.ftqIdx
   trapInstMod.io.fromRob.flush.bits.ftqOffset := io.flush.bits.ftqOffset
   trapInstMod.io.fromRob.isInterrupt.valid := csrIn.exception.valid
-  trapInstMod.io.fromRob.isInterrupt.bits := csrIn.exception.bits.isInterrupt
+  trapInstMod.io.fromRob.isInterrupt.bits := csrIn.exception.bits.interruptState.interruptVec.valid
   trapInstMod.io.faultCsrUop.valid         := csrMod.io.out.valid && (csrMod.io.out.bits.EX_II || csrMod.io.out.bits.EX_VI)
   trapInstMod.io.faultCsrUop.bits.fuOpType := DataHoldBypass(io.in.bits.ctrl.fuOpType, io.in.fire)
   trapInstMod.io.faultCsrUop.bits.imm      := DataHoldBypass(io.in.bits.data.imm, io.in.fire)
@@ -200,7 +213,7 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
   // Clear trap instruction when instruction fault trap(EX_II, EX_VI) occurs.
   trapInstMod.io.readClear := (csrMod.io.fromRob.trap match {
     case t =>
-      t.valid && !t.bits.isInterrupt && (t.bits.trapVec(EX_II) || t.bits.trapVec(EX_VI))
+      t.valid && !t.bits.interruptState.interruptVec.valid && (t.bits.trapVec(EX_II) || t.bits.trapVec(EX_VI))
   })
 
   trapTvalMod.io.targetPc := csrMod.io.trapTargetPc
@@ -246,10 +259,10 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
     teemsiio.data := io.csrin.get.teemsiInfo.get.bits
     io.csrio.get.teemsiAck.get := teemsiio.vld_ack
   }
-  csrMod.fromAIA.notice_pending := false.B
+  csrMod.fromAIA.noticePending := false.B
   imsic.sec.foreach { imsicsec =>
     imsicsec.cmode := csrMod.io.tlb.mbmc.CMODE.asBool
-    csrMod.fromAIA.notice_pending := imsicsec.notice_pending
+    csrMod.fromAIA.noticePending := imsicsec.notice_pending
   }
 
   private val exceptionVec = Wire(ExceptSparseVec(cfg.exceptionOut))
@@ -302,7 +315,8 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
   tlb.priv.vsum := csrMod.io.tlb.vsum
   tlb.priv.spvp := csrMod.io.tlb.spvp
   tlb.priv.virt := csrMod.io.tlb.dvirt
-  tlb.priv.virt_changed := DataChanged(tlb.priv.virt)
+  tlb.priv.virtChanged := DataChanged(tlb.priv.virt)
+  tlb.priv.fenceVirt := csrMod.io.tlb.virt
   tlb.priv.imode := csrMod.io.tlb.imode
   tlb.priv.dmode := csrMod.io.tlb.dmode
   tlb.priv.debug := csrMod.io.tlb.debug
@@ -314,11 +328,31 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
   // pointer masking extension
   tlb.pmm := csrMod.io.tlb.pmm
 
+  // TraceRTL translates through the trace-generated page table with a fixed Sv39 root.
+  if (env.TraceRTLMode) {
+    val traceSatp = Module(new TraceFakeSatpPpn)
+    tlb.satp.changed := false.B
+    tlb.satp.mode := 8.U
+    tlb.satp.asid := 0.U
+    tlb.satp.ppn := traceSatp.io.ppn
+    tlb.vsatp := 0.U.asTypeOf(tlb.vsatp)
+  }
+
   /** Since some CSR read instructions are allowed to be pipelined, ready/valid signals should be modified */
   io.in.ready := csrMod.io.in.ready // Todo: Async read imsic may block CSR
   io.outValidAhead3Cycle.get := csrModOutValid
   val isXRetReg = RegEnable(isXRet, false.B, io.in.fire)
-  io.out.valid := Mux(isXRetReg, csrModOutValid, DelayN(csrModOutValid, 3))
+  // CSR reads that are not serialised (CSROoORead) execute speculatively. The CtrlBlock only drops a write-back
+  // flushed by a redirect in the same or the previous cycle, so drop a uop flushed while it is in the delay stages.
+  private val outDelayValid = Wire(Vec(4, Bool()))
+  private val outDelayRobIdx = Wire(Vec(4, new RobPtr))
+  outDelayValid(0) := csrModOutValid && !isXRetReg
+  outDelayRobIdx(0) := robIdxReg
+  for (i <- 1 to 3) {
+    outDelayValid(i) := RegNext(outDelayValid(i - 1) && !outDelayRobIdx(i - 1).needFlush(io.flush), false.B)
+    outDelayRobIdx(i) := RegEnable(outDelayRobIdx(i - 1), outDelayValid(i - 1))
+  }
+  io.out.valid := Mux(isXRetReg, csrModOutValid, outDelayValid(3))
   io.out.bits.ctrl.exceptionVec := ExceptSparseVec.mux2(
     isXRetReg,
     exceptionVec,
@@ -344,6 +378,7 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
   redirect.backendIPF := csrMod.io.xretTargetPc.bits.raiseIPF
   redirect.backendIAF := csrMod.io.xretTargetPc.bits.raiseIAF
   redirect.backendIGPF := csrMod.io.xretTargetPc.bits.raiseIGPF
+  redirect.tracertlInfo.foreach(_ := RegEnable(io.in.bits.ctrl.tracertlInfo.get, io.in.fire))
   // Only mispred will send redirect to frontend
   redirect.isMisPred := false.B
 
@@ -351,7 +386,6 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
   val pdestReg = RegEnable(io.in.bits.ctrl.pdest, io.in.fire)
   io.outRFWenAhead3Cycle.get := rfWenReg
   io.outPdestAhead3Cycle.get := pdestReg
-  io.out.bits.ctrl.toRobValid := RegEnable(io.in.bits.ctrl.toRobValid, io.in.fire)
   io.out.bits.ctrl.robIdx := Mux(isXRetReg, robIdxReg, DelayNWithValid(robIdxReg, csrModOutValid, 3)._2)
   io.out.bits.ctrl.pdest := DelayNWithValid(RegEnable(io.in.bits.ctrl.pdest, io.in.fire), csrModOutValid, 3)._2
   io.out.bits.ctrl.rfWen.foreach(_ := Mux(isXRetReg, rfWenReg, DelayNWithValid(rfWenReg, csrModOutValid, 3)._2))
@@ -359,8 +393,8 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
   io.out.bits.ctrl.isRVC.foreach(_ := Mux(isXRetReg, isRVCReg, DelayNWithValid(isRVCReg, csrModOutValid, 3)._2))
   val perfDebugInfoReg = io.in.bits.perfDebugInfo.map(x => RegEnable(io.in.bits.perfDebugInfo.get, io.in.fire))
   io.out.bits.perfDebugInfo.foreach(_ := Mux(isXRetReg, perfDebugInfoReg.get, DelayNWithValid(perfDebugInfoReg.get, csrModOutValid, 3)._2))
-  val debug_seqNumReg = io.in.bits.debug_seqNum.map(x => RegEnable(io.in.bits.debug_seqNum.get, io.in.fire))
-  io.out.bits.debug_seqNum.foreach(_ := Mux(isXRetReg, debug_seqNumReg.get, DelayNWithValid(debug_seqNumReg.get, csrModOutValid, 3)._2))
+  val debugSeqNumReg = io.in.bits.debug_seqNum.map(x => RegEnable(io.in.bits.debug_seqNum.get, io.in.fire))
+  io.out.bits.debug_seqNum.foreach(_ := Mux(isXRetReg, debugSeqNumReg.get, DelayNWithValid(debugSeqNumReg.get, csrModOutValid, 3)._2))
 
   override val criticalErrors = csrMod.getCriticalErrors
   generateCriticalErrors()
@@ -372,8 +406,8 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
   csrOut.vpu.vxrm   := csrMod.io.status.vecState.vxrm.asUInt
 
   csrOut.trapTarget := csrMod.io.trapTargetPc.bits
-  csrOut.interrupt := csrMod.io.status.interrupt
-  csrOut.wfi_event := csrMod.io.status.wfiEvent
+  csrOut.interruptState := csrMod.io.status.interruptState
+  csrOut.wfiEvent := csrMod.io.status.wfiEvent
 
   csrOut.tlb := tlb
 
@@ -383,39 +417,39 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
 
   csrOut.customCtrl match {
     case custom =>
-      custom.pf_ctrl                  := csrMod.io.status.custom.pf_ctrl
+      custom.pfCtrl                  := csrMod.io.status.custom.pfCtrl
       // Load violation predictor
-      custom.lvpred_disable           := csrMod.io.status.custom.lvpred_disable
-      custom.no_spec_load             := csrMod.io.status.custom.no_spec_load
-      custom.storeset_wait_store      := csrMod.io.status.custom.storeset_wait_store
-      custom.storeset_no_fast_wakeup  := csrMod.io.status.custom.storeset_no_fast_wakeup
-      custom.lvpred_timeout           := csrMod.io.status.custom.lvpred_timeout
+      custom.lvpredDisable           := csrMod.io.status.custom.lvpredDisable
+      custom.noSpecLoad             := csrMod.io.status.custom.noSpecLoad
+      custom.storesetWaitStore      := csrMod.io.status.custom.storesetWaitStore
+      custom.storesetNoFastWakeup  := csrMod.io.status.custom.storesetNoFastWakeup
+      custom.lvpredTimeout           := csrMod.io.status.custom.lvpredTimeout
       // Branch predictor
-      custom.bp_ctrl                  := csrMod.io.status.custom.bp_ctrl
+      custom.bpCtrl                  := csrMod.io.status.custom.bpCtrl
       // Memory Block
-      custom.sbuffer_timeout                  := csrMod.io.status.custom.sbuffer_timeout
-      custom.sbuffer_threshold                := csrMod.io.status.custom.sbuffer_threshold
-      custom.ldld_vio_check_enable            := csrMod.io.status.custom.ldld_vio_check_enable
-      custom.soft_prefetch_enable             := csrMod.io.status.custom.soft_prefetch_enable
-      custom.cache_error_enable               := csrMod.io.status.custom.cache_error_enable
-      custom.uncache_write_outstanding_enable := csrMod.io.status.custom.uncache_write_outstanding_enable
-      custom.hd_misalign_st_enable            := csrMod.io.status.custom.hd_misalign_st_enable
-      custom.hd_misalign_ld_enable            := csrMod.io.status.custom.hd_misalign_ld_enable
-      custom.power_down_enable                := csrMod.io.status.custom.power_down_enable
-      custom.flush_l2_enable                  := csrMod.io.status.custom.flush_l2_enable
+      custom.sbufferTimeout                  := csrMod.io.status.custom.sbufferTimeout
+      custom.sbufferThreshold                := csrMod.io.status.custom.sbufferThreshold
+      custom.ldldVioCheckEnable            := csrMod.io.status.custom.ldldVioCheckEnable
+      custom.softPrefetchEnable             := csrMod.io.status.custom.softPrefetchEnable
+      custom.cacheErrorEnable               := csrMod.io.status.custom.cacheErrorEnable
+      custom.uncacheWriteOutstandingEnable := csrMod.io.status.custom.uncacheWriteOutstandingEnable
+      custom.hdMisalignStEnable            := csrMod.io.status.custom.hdMisalignStEnable
+      custom.hdMisalignLdEnable            := csrMod.io.status.custom.hdMisalignLdEnable
+      custom.powerDownEnable                := csrMod.io.status.custom.powerDownEnable
+      custom.commitStuckCheckEnable        := csrMod.io.status.custom.commitStuckCheckEnable
+      custom.flushL2Enable                  := csrMod.io.status.custom.flushL2Enable
       // Rename
-      custom.fusion_enable            := csrMod.io.status.custom.fusion_enable
-      custom.wfi_enable               := csrMod.io.status.custom.wfi_enable
+      custom.fusionEnable            := csrMod.io.status.custom.fusionEnable
+      custom.highDensityRobCompressionEnable := csrMod.io.status.custom.highDensityRobCompressionEnable
+      custom.wfiEnable               := csrMod.io.status.custom.wfiEnable
       // distribute csr write signal
       // write to frontend and memory
-      custom.distribute_csr.w.valid := csrMod.io.distributedWenLegal
-      custom.distribute_csr.w.bits.addr := waddrReg
-      custom.distribute_csr.w.bits.data := wdataReg
-      // rename single step
-      custom.singlestep := csrMod.io.status.singleStepFlag
+      custom.distributeCsr.w.valid := csrMod.io.distributedWenLegal
+      custom.distributeCsr.w.bits.addr := waddrReg
+      custom.distributeCsr.w.bits.data := wdataReg
       // trigger
-      custom.frontend_trigger := csrMod.io.status.frontendTrigger
-      custom.mem_trigger      := csrMod.io.status.memTrigger
+      custom.frontendTrigger := csrMod.io.status.frontendTrigger
+      custom.memTrigger      := csrMod.io.status.memTrigger
       // virtual mode
       custom.virtMode := csrMod.io.status.privState.V.asBool
       // xstatus.fs field is off
@@ -435,6 +469,7 @@ class CSRInput(implicit p: Parameters) extends XSBundle with HasSoCParameter {
   val criticalErrorState = Input(Bool())
   val clintTime = Input(ValidIO(UInt(64.W)))
   val l2FlushDone = Input(Bool())
+  val reset_mtvec = Option.when(enableResetMtvec)(Input(UInt(PAddrBits.W)))
   val trapInstInfo = Input(ValidIO(new TrapInstInfo))
   val fromVecExcpMod = Input(new Bundle {
     val busy = Bool()
@@ -498,7 +533,7 @@ class CSRToDecode(implicit p: Parameters) extends XSBundle {
      * illegal wrs_nto
      * raise EX_II when !isModeM && mstatus.TW=1
      */
-    val wrs_nto = Bool()
+    val wrsNto = Bool()
 
     /**
      * frm reserved
@@ -560,7 +595,7 @@ class CSRToDecode(implicit p: Parameters) extends XSBundle {
      * illegal wrs_nto
      * raise EX_VI when privState.V && mstatus.TW=0 && hstatus.VTW=1
      */
-    val wrs_nto = Bool()
+    val wrsNto = Bool()
 
     /**
      * illegal CBO.ZERO
@@ -594,4 +629,20 @@ class CSRToDecode(implicit p: Parameters) extends XSBundle {
      */
     val cboI2F = Bool()
   }
+
+  val custom = new Bundle {
+    // Rename
+    val fusionEnable = Bool()
+    val highDensityRobCompressionEnable = Bool()
+    val wfiEnable = Bool()
+    val commitStuckCheckEnable = Bool()
+  }
+
+  // Pipeline action: OtherTrigger for native BP, DebugMode for Debug entry.
+  // Every accepted trap replaces the pending action; None acknowledges a trap
+  // with no matching itrigger/etrigger. Raw tdata1.action=0 stays inside CSR.
+  val trapTrigger = Valid(TriggerAction())
+
+  // rename single step
+  val singlestep = Bool()
 }

@@ -21,53 +21,50 @@ import freechips.rocketchip.util.SeqToAugmentedSeq
 import org.chipsalliance.cde.config.Parameters
 import utility.HasCircularQueuePtrHelper
 import utility.XSError
-import xiangshan.frontend.PrunedAddr
+import xiangshan.frontend.Pc
 import xiangshan.frontend.bpu.StageCtrl
 
 class CommonHR(implicit p: Parameters) extends CommonHRModule with Helpers with HasCircularQueuePtrHelper {
   class CommonHRIO extends CommonHRBundle {
     val stageCtrl:      StageCtrl           = Input(new StageCtrl)
     val s1_imliTaken:   Bool                = Input(Bool())
-    val s2StartPc:      PrunedAddr          = Input(PrunedAddr(VAddrBits))
-    val s2CondHitMask:  Vec[Bool]           = Input(Vec(NumBtbResultEntries, Bool()))
-    val s2CfiPositions: Vec[UInt]           = Input(Vec(NumBtbResultEntries, UInt(CfiPositionWidth.W)))
-    val s2CfiTargets:   Vec[PrunedAddr]     = Input(Vec(NumBtbResultEntries, PrunedAddr(VAddrBits)))
-    val update:         CommonHRUpdate      = Input(new CommonHRUpdate)
+    val s2Update:       S2Update            = Input(new S2Update)
+    val s3Update:       S3Update            = Input(new S3Update)
     val redirect:       CommonHRRedirect    = Input(new CommonHRRedirect)
     val s0_imli:        UInt                = Output(UInt(ImliHistoryLength.W))
     val s0_commonHR:    CommonHREntry       = Output(new CommonHREntry)
     val s3DedupHitMask: Vec[Bool]           = Output(Vec(NumBtbResultEntries, Bool()))
     val s3ResolveMeta:  CommonHRResolveMeta = Output(new CommonHRResolveMeta)
 
-    val s0_startPc: Option[PrunedAddr] = Some(Input(PrunedAddr(VAddrBits))) // for debug
+    val s0_startPc: Option[Pc] = Some(Input(Pc())) // for debug
 
-    // Context flush ports (SPEC 12 §4.1): CommonHR is all registers so the clear finishes in
-    // one cycle; bpuFlushing only isolates the S3 metadata outputs for the whole flush window,
-    // while the pipeline itself keeps advancing (SPEC 12 §4.3).
-    // CommonHR has no CSR flush-enable bit and joins every accepted flush transaction. None of
-    // these ports is generated when HasBpuFlush is off.
     val contextFlush: Option[Bool] = Option.when(HasBpuFlush)(Input(Bool()))
     val bpuFlushing:  Option[Bool] = Option.when(HasBpuFlush)(Input(Bool()))
     val resetDone:    Option[Bool] = Option.when(HasBpuFlush)(Output(Bool()))
   }
   val io = IO(new CommonHRIO)
 
-  // Unpack the flush inputs once (SPEC 12 §4.1); all consumers use these aliases.
   private val contextFlush = if (HasBpuFlush) io.contextFlush.get else false.B
   private val bpuFlushing  = if (HasBpuFlush) io.bpuFlushing.get else false.B
 
+  // redirects inside the flush window keep pointer recovery but carry no history
+  private val redirect = Wire(new CommonHRRedirect)
+  redirect := io.redirect
+  if (HasBpuFlush) {
+    when(bpuFlushing) {
+      redirect.taken := false.B
+      redirect.meta  := 0.U.asTypeOf(new CommonHRMeta)
+    }
+  }
+
   // stage ctrl
-  // CommonHR is an companion-state module of the S0~S3 pipeline: it must allocate a queue slot
-  // for every S0 request the BPU accepts and service the matching slot for every S3 writeback.
-  // The fires therefore always follow io.stageCtrl directly — including across the flush
-  // window — so only the events that trigger the flush are masked on the single contextFlush
-  // cycle (SPEC 12 §4.3).
   private val s0_fire = io.stageCtrl.s0_fire
   private val s1_fire = io.stageCtrl.s1_fire
   private val s2_fire = io.stageCtrl.s2_fire
   private val s3_fire = io.stageCtrl.s3_fire
 
-  private val s3_override = io.update.s3Override && (if (HasBpuFlush) !contextFlush else true.B)
+  private val s2_override = io.s2Update.isOverride
+  private val s3_override = io.s3Update.isOverride
 
   // common history register
   private val s0_imli                = WireInit(0.U(ImliHistoryLength.W))
@@ -83,6 +80,7 @@ class CommonHR(implicit p: Parameters) extends CommonHRModule with Helpers with 
   private val debugCommonHR          = RegInit(0.U.asTypeOf(new CommonHREntry))
   private val s3_commonHRResolveMeta = WireInit(0.U.asTypeOf(new CommonHRResolveMeta))
 
+  private val r1_valid    = RegNext(redirect.valid, false.B)
   private val r1_commonHR = WireInit(0.U.asTypeOf(new CommonHREntry))
 
   private val enqPtr     = RegInit(HistPtr(false.B, 0.U))
@@ -99,28 +97,28 @@ class CommonHR(implicit p: Parameters) extends CommonHRModule with Helpers with 
   s3_commonHRResolveMeta.bw    := s3_commonHR.bw
   s3_commonHRResolveMeta.imli  := s3_imli
 
-  // The two S0 outputs are combinational Wires over registers that only clear at the
-  // end-of-cycle write, so zero their data on the contextFlush cycle itself (SPEC 12 §4.4).
-  io.s0_imli     := (if (HasBpuFlush) Mux(contextFlush, 0.U(ImliHistoryLength.W), s0_imli) else s0_imli)
-  io.s0_commonHR := (if (HasBpuFlush) Mux(contextFlush, 0.U.asTypeOf(new CommonHREntry), s0_commonHR) else s0_commonHR)
+  io.s0_imli       := s0_imli
   io.s3ResolveMeta := s3_commonHRResolveMeta
+  io.s0_commonHR   := s0_commonHR
 
   /*
    * Precompute per-CFI candidate information in s2 for the s3 CommonHR update.
    */
   // Deduplicate conditional hits by position before counting older conditional branches.
-  private val s2_hitMask          = dedupHitPositions(io.s2CondHitMask, io.s2CfiPositions)
+  private val s2_update           = io.s2Update
+  private val s2_prediction       = s2_update.prediction
+  private val s2_hitMask          = dedupHitPositions(s2_update.condHitMask, s2_update.positions)
   private val s2_numHit           = PopCount(s2_hitMask)
   private val s2_bwTakenCandidate = Wire(Vec(NumBtbResultEntries, Bool()))
   private val s2_numLessCandidate = Wire(Vec(NumBtbResultEntries, UInt(log2Ceil(NumBtbResultEntries + 1).W)))
 
   for (i <- 0 until NumBtbResultEntries) {
-    val pos    = io.s2CfiPositions(i)
-    val target = io.s2CfiTargets(i)
-    val lessThanCurrent = VecInit(io.s2CfiPositions.zip(s2_hitMask).map { case (otherPos, hit) =>
+    val pos    = s2_update.positions(i)
+    val target = s2_update.targets(i)
+    val lessThanCurrent = VecInit(s2_update.positions.zip(s2_hitMask).map { case (otherPos, hit) =>
       hit && (otherPos < pos)
     })
-    val currentCfiPc = getCfiPcFromPosition(io.s2StartPc, pos)
+    val currentCfiPc = getCfiPcFromPosition(s2_update.startPc, pos)
 
     s2_numLessCandidate(i) := PopCount(lessThanCurrent)
     s2_bwTakenCandidate(i) := isBackwardBranch(currentCfiPc, target)
@@ -129,14 +127,15 @@ class CommonHR(implicit p: Parameters) extends CommonHRModule with Helpers with 
   /*
    * Use the latched s2 candidate information to update CommonHR when s3 fires.
    */
-  private val s3_update           = io.update // bp pipeline s3 level update
+  private val s3_update           = io.s3Update // bp pipeline s3 level update
+  private val s3_prediction       = s3_update.prediction
   private val s3_hitMask          = RegEnable(s2_hitMask, s2_fire)
-  private val s3_taken            = s3_update.taken
-  private val s3_firstTakenPos    = s3_update.firstTakenBranch.bits.cfiPosition
-  private val s3_firstTakenIsCond = s3_update.firstTakenBranch.bits.attribute.isConditional
+  private val s3_taken            = s3_prediction.taken
+  private val s3_firstTakenPos    = s3_prediction.cfiPosition
+  private val s3_firstTakenIsCond = s3_prediction.attribute.isConditional
   private val s3_cfiPc            = getCfiPcFromPosition(s3_update.startPc, s3_firstTakenPos)
   private val s3_bwTakenDiff      = WireInit(false.B)
-  private val s3_bwTaken          = isBackwardBranch(s3_cfiPc, s3_update.target)
+  private val s3_bwTaken          = isBackwardBranch(s3_cfiPc, s3_prediction.target.unGuard)
 
   // NOTE: Usually, the maximum value of GhrShamt is NumBtbResultEntries, but in reality, the maximum value is NumBtbResultEntries+ 1
   private val s3_numLessCandidate = RegEnable(s2_numLessCandidate, s2_fire)
@@ -157,7 +156,7 @@ class CommonHR(implicit p: Parameters) extends CommonHRModule with Helpers with 
   s3_takenCommonHR.foreach(_ := 0.U.asTypeOf(new CommonHREntry))
   for (i <- 0 until NumBtbResultEntries) {
     val candidate      = s3_takenCommonHR(i)
-    val isCond         = s3_update.attributes(i).isConditional
+    val isCond         = s3_firstTakenIsCond
     val numLessCurrent = s3_numLessCandidate(i)
     val currentBwTaken = s3_bwTakenCandidate(i)
     candidate.valid           := s3_fire
@@ -178,32 +177,31 @@ class CommonHR(implicit p: Parameters) extends CommonHRModule with Helpers with 
   s3_defaultCommonHR.ghr             := (commonHR.ghr << s3_numHit)(GhrHistoryLength - 1, 0)
   s3_defaultCommonHR.bw              := (commonHR.bw << s3_numHit)(BWHistoryLength - 1, 0)
 
-  XSError(s3_fire && s3_taken && !s3_update.firstTakenBranchOH.reduce(_ || _), "taken but no firstTakenBranchOH")
+  XSError(
+    s3_fire && s3_taken && !s3_update.firstTakenBranchOH.reduce(_ || _),
+    "taken but no firstTakenBranchOH"
+  )
   s3_newCommonHR := Mux(s3_taken, s3_selectedTakenCommonHR, s3_defaultCommonHR)
 
   /*
    * ghr/bw is not involved in prediction during redirect; used here as a placeholder
    */
-  // The redirect that triggers the flush carries pre-flush recovery history; it is masked on
-  // the single contextFlush cycle, and r1_valid is derived from the filtered r0_valid so it
-  // cannot re-inject old-context state one cycle later (SPEC 12 §4.3).
-  private val r0_valid    = io.redirect.valid && (if (HasBpuFlush) !contextFlush else true.B)
-  private val r1_valid    = RegNext(r0_valid, false.B)
-  private val r0_taken    = io.redirect.taken
-  private val r0_isCond   = io.redirect.attribute.isConditional
-  private val r0_bwTaken  = isBackwardBranch(io.redirect.cfiPc, io.redirect.target)
+  private val r0_valid    = redirect.valid
+  private val r0_taken    = redirect.taken
+  private val r0_isCond   = redirect.attribute.isConditional
+  private val r0_bwTaken  = isBackwardBranch(redirect.cfiPc, redirect.target)
   private val r0_commonHR = WireInit(0.U.asTypeOf(new CommonHREntry))
   r0_commonHR.valid           := false.B
-  r0_commonHR.predStartPc.get := io.redirect.target
-  r0_commonHR.ghr             := io.redirect.meta.ghr
-  r0_commonHR.bw              := io.redirect.meta.bw
+  r0_commonHR.predStartPc.get := redirect.target
+  r0_commonHR.ghr             := redirect.meta.ghr
+  r0_commonHR.bw              := redirect.meta.bw
 
   /*
    * Perform GHR/BW calculation one cycle after the redirect occurs
    */
 
-  private val r1_redirect     = RegEnable(io.redirect, 0.U.asTypeOf(new CommonHRRedirect), io.redirect.valid)
-  private val r1_s0StartPc    = RegEnable(io.s0_startPc.get, 0.U.asTypeOf(PrunedAddr(VAddrBits)), io.redirect.valid)
+  private val r1_redirect     = RegEnable(redirect, 0.U.asTypeOf(new CommonHRRedirect), redirect.valid)
+  private val r1_s0StartPc    = RegEnable(io.s0_startPc.get, 0.U.asTypeOf(Pc()), redirect.valid)
   private val r1_metaGhr      = r1_redirect.meta.ghr
   private val r1_metaBW       = r1_redirect.meta.bw
   private val r1_oldPositions = r1_redirect.meta.position
@@ -235,17 +233,17 @@ class CommonHR(implicit p: Parameters) extends CommonHRModule with Helpers with 
   /*
    * Directly resume and update commonHR after redirection for debugging
    */
-  private val debug_metaGhr      = io.redirect.meta.ghr
-  private val debug_metaBW       = io.redirect.meta.bw
-  private val debug_oldPositions = io.redirect.meta.position
-  private val debug_oldCondHits = VecInit(io.redirect.meta.hitMask.zip(io.redirect.meta.attribute).map {
+  private val debug_metaGhr      = redirect.meta.ghr
+  private val debug_metaBW       = redirect.meta.bw
+  private val debug_oldPositions = redirect.meta.position
+  private val debug_oldCondHits = VecInit(redirect.meta.hitMask.zip(redirect.meta.attribute).map {
     case (hit, attr) => hit && attr.isConditional
   })
   private val debug_oldHits       = dedupHitPositions(debug_oldCondHits, debug_oldPositions)
-  private val debug_taken         = io.redirect.taken
-  private val debug_isCond        = io.redirect.attribute.isConditional
-  private val debug_bwTaken       = isBackwardBranch(io.redirect.cfiPc, io.redirect.target)
-  private val debug_takenPosition = getAlignedInstOffset(io.redirect.cfiPc)
+  private val debug_taken         = redirect.taken
+  private val debug_isCond        = redirect.attribute.isConditional
+  private val debug_bwTaken       = isBackwardBranch(redirect.cfiPc, redirect.target)
+  private val debug_takenPosition = getAlignedInstOffset(redirect.cfiPc)
   private val debug_lessThanPc = debug_oldPositions.zip(debug_oldHits).map {
     case (pos, hit) => hit && (pos < debug_takenPosition)
   } // positions less than redirect branch pc
@@ -290,10 +288,15 @@ class CommonHR(implicit p: Parameters) extends CommonHRModule with Helpers with 
   }
 
   // imli update
+  private val s2_overrideCfiPc   = getCfiPcFromPosition(s2_update.startPc, s2_prediction.cfiPosition)
+  private val s2_overrideBwTaken = isBackwardBranch(s2_overrideCfiPc, s2_prediction.target.unGuard)
+  private val s2_overrideImliTaken =
+    s2_prediction.taken && s2_overrideBwTaken && s2_prediction.attribute.isConditional
+
   when(r0_valid) {
     val r0_newImli = Mux(
       r0_taken && r0_bwTaken && r0_isCond,
-      Mux(io.redirect.meta.imli.andR, io.redirect.meta.imli, io.redirect.meta.imli + 1.U),
+      Mux(redirect.meta.imli.andR, redirect.meta.imli, redirect.meta.imli + 1.U),
       0.U
     )
     imli    := r0_newImli
@@ -302,6 +305,14 @@ class CommonHR(implicit p: Parameters) extends CommonHRModule with Helpers with 
     val s3_newImli = Mux(s3_taken && s3_bwTaken && s3_firstTakenIsCond, Mux(s3_imli.andR, s3_imli, s3_imli + 1.U), 0.U)
     imli    := s3_newImli
     s0_imli := s3_newImli
+  }.elsewhen(s2_override) {
+    val s2_newImli = Mux(
+      s2_overrideImliTaken,
+      Mux(s2_imli.andR, s2_imli, s2_imli + 1.U),
+      0.U
+    )
+    imli    := s2_newImli
+    s0_imli := s2_newImli
   }.elsewhen(s1_fire) {
     val s1_newImli = Mux(io.s1_imliTaken, Mux(s1_imli.andR, s1_imli, s1_imli + 1.U), 0.U)
     imli    := s1_newImli
@@ -341,6 +352,28 @@ class CommonHR(implicit p: Parameters) extends CommonHRModule with Helpers with 
     predPtr                           := realRecoverPtr
     writePtr                          := writePtr + 1.U
     recoverPtr                        := realRecoverPtr
+  }.elsewhen(s2_override) {
+    // S2 keeps the corrected block, flushes the younger S1 block, and starts a
+    // new S0 block. Compact the queue so the next write still corresponds to
+    // the block that will reach S3 next.
+    val writePtrPlus1 = writePtr + 1.U
+    val writePtrPlus2 = writePtr + 2.U
+    val writePtrPlus3 = writePtr + 3.U
+    val nextWritePtr  = Mux(s3_fire, writePtrPlus1, writePtr)
+    val newS0Ptr      = Mux(s3_fire, writePtrPlus2, writePtrPlus1)
+    val nextEnqPtr    = Mux(s3_fire, writePtrPlus3, writePtrPlus2)
+
+    when(s3_fire) {
+      histQueue(writePtr.value) := s3_newCommonHR
+    }
+    histQueue(newS0Ptr.value) := initCommonHR
+
+    enqPtr := nextEnqPtr
+    // Keep predPtr on the corresponding queue entry. The S0 block launched by
+    // an S2 override reuses the flushed S1 block's history below, and the
+    // following cycle must consume the S3 update before predPtr advances.
+    writePtr   := nextWritePtr
+    recoverPtr := Mux(recoverInc, recoverPtr + 1.U, recoverPtr)
   }.otherwise {
     when(enqEnable) {
       histQueue(enqPtr.value) := initCommonHR
@@ -354,8 +387,10 @@ class CommonHR(implicit p: Parameters) extends CommonHRModule with Helpers with 
     }
   }
 
+  private val redirectRecoverCommonHR = WireInit(r1_commonHR)
+  redirectRecoverCommonHR.valid := true.B
   when(r1_valid) {
-    histQueue(recoverPtr.value) := r1_commonHR
+    histQueue(recoverPtr.value) := redirectRecoverCommonHR
   }
 
   io.s3DedupHitMask := s3_hitMask
@@ -375,9 +410,13 @@ class CommonHR(implicit p: Parameters) extends CommonHRModule with Helpers with 
   s0_commonHR := MuxCase(
     0.U.asTypeOf(new CommonHREntry),
     Seq(
-      r0_valid                     -> r0_commonHR,
-      r1_valid                     -> r1_commonHR,
-      s3_override                  -> histQueue(recoverPtr.value),
+      r0_valid    -> r0_commonHR,
+      r1_valid    -> r1_commonHR,
+      s3_override -> histQueue(recoverPtr.value),
+      // S2 override replaces the younger S1 block.  Reuse the history that
+      // this S1 block carried when it was predicted in S0, rather than the
+      // S3 update produced in the same cycle.
+      s2_override                  -> s1_commonHR,
       (s0_fire && s3_fire && sync) -> s3_newCommonHR, // bypass s3_newCommonHR
       s0_fire                      -> histQueue(predPtr.value)
     )
@@ -411,57 +450,8 @@ class CommonHR(implicit p: Parameters) extends CommonHRModule with Helpers with 
     dontTouch(bwUInt)
   }
 
-  /* *** context flush (structurally eliminated when HasBpuFlush is off) (SPEC 12 §4.2/§4.4/§4.5) *** */
   if (HasBpuFlush) {
-    // S3 metadata is held in registers that can still carry old-context values after the clear
-    // cycle, so keep these two outputs forced to zero for the whole bpuFlushing window.
-    when(bpuFlushing) {
-      io.s3ResolveMeta  := 0.U.asTypeOf(new CommonHRResolveMeta)
-      io.s3DedupHitMask := 0.U.asTypeOf(io.s3DedupHitMask)
-    }
-
-    // Last-connect clear of every register holding old-context state, with priority over the
-    // same-cycle updates (§4.2): core history state and the four pointers, S1~S3 history
-    // snapshots, and the S3 candidate latches written by s2_fire. contextFlush coincides with
-    // the redirect that triggers it, and s0_fire can still be high on that cycle — the new S0
-    // request must survive, so the queue is rebuilt from flushedHistQueue with its placeholder
-    // in slot 0 (enqPtr=1 marks it allocated, writePtr=0 is where it will be written back at
-    // S3); with no new request everything returns to the all-zero initial state.
-    // The S1 snapshots hold the zero history that the retained request uses; S2/S3 snapshots
-    // carry pipeline content discarded by the redirect. debugCommonHR joins the clear because
-    // it feeds the equality XSError against commonHR. s0_commonHR/s0_imli are Wires and rely on
-    // the output isolation above; the r1 payload registers are only consumed under r1_valid,
-    // and any stale r1_valid's writes are overridden by this clear, so they need no clear.
-    val flushedHistQueue = WireInit(0.U.asTypeOf(histQueue))
-    when(s0_fire) {
-      flushedHistQueue(0) := initCommonHR
-    }
-
-    when(contextFlush) {
-      commonHR      := 0.U.asTypeOf(new CommonHREntry)
-      debugCommonHR := 0.U.asTypeOf(new CommonHREntry)
-      imli          := 0.U
-      histQueue     := flushedHistQueue
-      enqPtr        := Mux(s0_fire, HistPtr(false.B, 1.U), HistPtr(false.B, 0.U))
-      predPtr       := HistPtr(false.B, 0.U)
-      writePtr      := HistPtr(false.B, 0.U)
-      recoverPtr    := HistPtr(false.B, 0.U)
-
-      s1_commonHR := 0.U.asTypeOf(new CommonHREntry)
-      s2_commonHR := 0.U.asTypeOf(new CommonHREntry)
-      s3_commonHR := 0.U.asTypeOf(new CommonHREntry)
-      s1_imli     := 0.U
-      s2_imli     := 0.U
-      s3_imli     := 0.U
-
-      s3_hitMask          := 0.U.asTypeOf(s3_hitMask)
-      s3_numLessCandidate := 0.U.asTypeOf(s3_numLessCandidate)
-      s3_numHit           := 0.U
-      s3_bwTakenCandidate := 0.U.asTypeOf(s3_bwTakenCandidate)
-    }
-
-    // CommonHR is all registers: the one-cycle clear above is the whole reset, so done is
-    // exactly "not currently clearing" (§4.5); it does not depend on bpuFlushing.
-    io.resetDone.get := !contextFlush
+    // history is rewritten in the triggering redirect's r1 cycle (T+1)
+    io.resetDone.get := !contextFlush && !RegNext(contextFlush, false.B)
   }
 }

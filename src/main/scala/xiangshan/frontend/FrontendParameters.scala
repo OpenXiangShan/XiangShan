@@ -25,9 +25,15 @@ import xiangshan.frontend.icache.ICacheParameters
 import xiangshan.frontend.ifu.IfuParameters
 
 case class FrontendParameters(
-    FetchBlockSize:           Int = 64, // bytes
-    FetchPorts:               Int = 2,  // 2-fetch
+    FetchBlockSize: Int = 64, // bytes
+    FetchPorts:     Int = 2,  // 2-fetch
+    // Bpu enqueues at most this many prediction blocks (i.e. Ftq entries) per cycle. A block ends at a taken cfi, so
+    // enqueueing more than one means predicting more than one taken branch per cycle. Blocks of one enqueue go to
+    // consecutive Ftq entries, and block i+1 starts at block i's target.
+    // Bpu predicts a single block per cycle for now, so only one slot is provided.
+    MaxPredictionNum:         Int = 1,
     ResolveEntryBranchNumber: Int = 8,
+    PrefetchDepth:            Int = 32, // maximum icache prefetch / bpu runahead depth
     bpuParameters:            BpuParameters = BpuParameters(),
     ftqParameters:            FtqParameters = FtqParameters(),
     icacheParameters:         ICacheParameters = ICacheParameters(),
@@ -79,6 +85,8 @@ trait HasFrontendParameters extends HasXSParameter {
   def FetchBlockInstNum: Int = FetchBlockSize / instBytes
 //  def FetchBlockInstOffsetWidth = log2Ceil(FetchBlockInstNum) inherited from HasXSParameter
   def CfiPositionWidth: Int = log2Ceil(FetchBlockInstNum) // 2/4B(inst) aligned
+
+  def PrefetchDepth: Int = frontendParameters.PrefetchDepth
 
   // shared by Ifu and IBuffer
   // NOTE: we can enqueue FetchBlockInstNum instructions from Ifu,

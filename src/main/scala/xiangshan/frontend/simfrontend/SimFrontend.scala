@@ -197,7 +197,7 @@ class SimFrontendInlinedImp(outer: FrontendInlined) extends FrontendInlinedImpBa
 
   val fetchHelper = Module(new SimFrontFetchHelper)
 
-  val readyCount = Mux(io.backend.canAccept, PopCount(io.backend.cfVec.map(_.ready)), 0.U)
+  val readyCount = Mux(io.backend.toIBuf.decodeCanAccept, PopCount(io.backend.cfVec.map(_.ready)), 0.U)
 
   fetchHelper.clock := this.clock
   fetchHelper.reset := this.reset
@@ -245,8 +245,7 @@ class SimFrontendInlinedImp(outer: FrontendInlined) extends FrontendInlinedImpBa
 
     cfVec.bits.isRvc := fetchOut.preDecode(1)
 
-    cfVec.bits.fixedTaken := fetchOut.preDecode(6)
-    cfVec.bits.predTaken  := fetchOut.preDecode(6)
+    cfVec.bits.predTaken := fetchOut.preDecode(6)
 
     cfVec.bits.ftqPtr.value := fetchOut.preDecode(12, 7)
     cfVec.bits.ftqPtr.flag  := fetchOut.preDecode(13)
@@ -259,15 +258,19 @@ class SimFrontendInlinedImp(outer: FrontendInlined) extends FrontendInlinedImpBa
       (idx + 1).U,
       fetchOut.pc,
       fetchOut.instr,
-      io.backend.canAccept && cfVec.fire,
+      io.backend.toIBuf.decodeCanAccept && cfVec.fire,
       clock,
       reset
     )
   }
 
-  io.backend.fromFtq.wen     := fetchHelper.io.out_ftqPackData(6)
-  io.backend.fromFtq.ftqIdx  := fetchHelper.io.out_ftqPackData(5, 0)
-  io.backend.fromFtq.startPc := PrunedAddrInit(fetchHelper.io.out_ftqPc)
+  // the fetch helper writes at most one pc mem entry per cycle, so only the first write port is used
+  io.backend.fromFtq.wen.head     := fetchHelper.io.out_ftqPackData(6)
+  io.backend.fromFtq.ftqIdx.head  := fetchHelper.io.out_ftqPackData(5, 0)
+  io.backend.fromFtq.startPc.head := GuardedPcInit(fetchHelper.io.out_ftqPc(GuardedVAddrBits - 1, 0))
+  io.backend.fromFtq.wen.tail.foreach(_ := false.B)
+  io.backend.fromFtq.ftqIdx.tail.foreach(_ := 0.U)
+  io.backend.fromFtq.startPc.tail.foreach(pc => pc := 0.U.asTypeOf(pc))
 
   XSPerfAccumulate("all_redirect", io.backend.toFtq.redirect.valid)
   XSPerfAccumulate("mispred_redirect", io.backend.toFtq.redirect.valid && io.backend.toFtq.redirect.bits.isMisPred)

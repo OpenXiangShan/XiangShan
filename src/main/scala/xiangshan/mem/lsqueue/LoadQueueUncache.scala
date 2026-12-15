@@ -23,7 +23,8 @@ import utils._
 import utility._
 import xiangshan._
 import xiangshan.ExceptionNO._
-import xiangshan.backend.rob.{RobPtr, RobLsqIO}
+import xiangshan.backend.rob.RobPtr
+import xiangshan.backend.rob.Rob.RobLsqIO
 import xiangshan.backend.Bundles
 import xiangshan.backend.Bundles.{DynInst, MemExuOutput}
 import xiangshan.backend.fu.FuConfig.LduCfg
@@ -39,6 +40,7 @@ class UncacheEntry(entryIndex: Int)(implicit p: Parameters) extends XSModule
     val redirect = Flipped(Valid(new Redirect))
     // redirect flush
     val flush = Output(Bool())
+    val allocated = Output(Bool())
     // mmio commit
     val rob = Flipped(new RobLsqIO)
     // mmio select
@@ -72,6 +74,7 @@ class UncacheEntry(entryIndex: Int)(implicit p: Parameters) extends XSModule
   val uncacheData = Reg(io.uncache.resp.bits.data.cloneType)
   val nderr = RegInit(false.B)
   val derr = RegInit(false.B)
+  val respAccept = RegInit(false.B)
 
   val writeback = Mux(req.nc, io.ncOut.fire, io.mmioOut.fire)
   val slaveAck = req_valid && io.uncache.idResp.valid && io.uncache.idResp.bits.mid === entryIndex.U
@@ -122,7 +125,7 @@ class UncacheEntry(entryIndex: Int)(implicit p: Parameters) extends XSModule
   val pendingPtr = GatedRegNext(io.rob.pendingPtr)
   val canSendReq = req_valid && !needFlush && Mux(
     req.nc, true.B,
-    req.uop.robIdx === pendingPtr
+    req.uop.robIdx.isNotAfterSlot(pendingPtr)
   )
   switch (uncacheState) {
     is (s_idle) {
@@ -169,6 +172,7 @@ class UncacheEntry(entryIndex: Int)(implicit p: Parameters) extends XSModule
 
   /* control */
   io.flush := flush
+  io.allocated := req_valid
   io.rob.mmioBusy := DontCare // will be assign later!
   io.mmioSelect := (uncacheState =/= s_idle) && req.mmio
   io.slaveId.valid := slaveAccept
@@ -190,10 +194,16 @@ class UncacheEntry(entryIndex: Int)(implicit p: Parameters) extends XSModule
   io.uncache.resp.ready := true.B
 
   /* uncache resp */
-  when (io.uncache.resp.fire) {
+  when (io.uncache.resp.fire && !respAccept) {
     uncacheData := io.uncache.resp.bits.data
     nderr := io.uncache.resp.bits.nderr
     derr := io.uncache.resp.bits.error
+  }
+
+  when(needFlush || writeback) {
+    respAccept := false.B
+  }.elsewhen(io.uncache.resp.fire && !needFlushReg && !needFlush) {
+    respAccept := true.B
   }
 
   /* uncache writeback */
@@ -204,7 +214,7 @@ class UncacheEntry(entryIndex: Int)(implicit p: Parameters) extends XSModule
   io.ncOut.bits := DontCare
 
   when(req.nc){
-    io.ncOut.valid := (uncacheState === s_wait) && !needFlush
+    io.ncOut.valid := (uncacheState === s_wait) // we will be flush in loadUnit s1, don't need to flush in s0.
     io.ncOut.bits := DontCare
     io.ncOut.bits.uop := req.uop
     io.ncOut.bits.uop.lqIdx := req.uop.lqIdx
@@ -213,7 +223,7 @@ class UncacheEntry(entryIndex: Int)(implicit p: Parameters) extends XSModule
     io.ncOut.bits.data := uncacheData
     io.ncOut.bits.paddr := req.paddr
   }.otherwise{
-    io.mmioOut.valid := (uncacheState === s_wait) && !needFlush
+    io.mmioOut.valid := (uncacheState === s_wait) // we will be flush in loadUnit s1, don't need to flush in s0.
     io.mmioOut.bits := DontCare
     io.mmioOut.bits.uop := req.uop
     io.mmioOut.bits.uop.lqIdx := req.uop.lqIdx
@@ -228,15 +238,15 @@ class UncacheEntry(entryIndex: Int)(implicit p: Parameters) extends XSModule
     io.mmioRawData.uop := req.uop
     io.mmioRawData.addrOffset := req.paddr
   }
-  io.ncWakeup.valid := uncacheState === s_wakeup && req.nc && !needFlush && !needFlushReg
+  io.ncWakeup.valid := uncacheState === s_wakeup && req.nc && !needFlushReg
   io.ncWakeup.bits := req.uop.lqIdx
-  io.mmioWakeup.valid := uncacheState === s_wakeup && req.mmio && !needFlush && !needFlushReg
+  io.mmioWakeup.valid := uncacheState === s_wakeup && req.mmio && !needFlushReg
   io.mmioWakeup.bits := req.uop.lqIdx
 
-  io.exception.valid := writeback
-  io.exception.bits := req
-  io.exception.bits.uop.exceptionVec(loadAccessFault) := nderr
-  io.exception.bits.uop.exceptionVec(hardwareError) := derr
+  io.exception.valid := RegNext(writeback)
+  io.exception.bits := RegEnable(req, writeback)
+  io.exception.bits.uop.exceptionVec(loadAccessFault) := RegEnable(nderr, writeback)
+  io.exception.bits.uop.exceptionVec(hardwareError) := RegEnable(derr, writeback)
 
   /* debug log */
   XSDebug(io.uncache.req.fire,
@@ -297,14 +307,12 @@ class LoadQueueUncache(implicit p: Parameters) extends XSModule
    ******************************************************************/
   val entries = Seq.tabulate(LoadUncacheBufferSize)(i => Module(new UncacheEntry(i)))
 
-  val freeList = Module(new FreeList(
+  val allocated = VecInit(entries.map(_.io.allocated))
+  val freeList = Module(new BitMapFreeList(
     size = LoadUncacheBufferSize,
-    allocWidth = LoadPipelineWidth,
-    freeWidth = 4,
-    enablePreAlloc = true,
-    moduleName = "LoadQueueUncache freelist"
-  ))
-  freeList.io := DontCare
+    allocWidth = LoadPipelineWidth
+  )).suggestName("LoadQueueUncacheFreelist")
+  freeList.io.freeBitmap := ~allocated.asUInt
 
   // set default IO
   entries.foreach {
@@ -332,7 +340,9 @@ class LoadQueueUncache(implicit p: Parameters) extends XSModule
    *    ready: freelist can allocate
    ******************************************************************/
 
-  val s1_sortedVec = HwSort(VecInit(io.req.map { case x => DataWithPtr(x.valid, x.bits, x.bits.uop.robIdx) }))
+  val s1_sortedVec = HwSort(
+    VecInit(io.req.map { case x => DataWithPtr(x.valid, x.bits, x.bits.uop.robIdx) })
+  )((a, b) => a.isBeforeSlot(b))
   val s1_req = VecInit(s1_sortedVec.map(_.bits))
   val s1_valid = VecInit(s1_sortedVec.map(_.valid))
   val s2_enqueue = Wire(Vec(LoadPipelineWidth, Bool()))
@@ -358,14 +368,7 @@ class LoadQueueUncache(implicit p: Parameters) extends XSModule
   val s2_enqValidVec = Wire(Vec(LoadPipelineWidth, Bool()))
   val s2_enqIndexVec = Wire(Vec(LoadPipelineWidth, UInt()))
 
-  for (w <- 0 until LoadPipelineWidth) {
-    freeList.io.allocateReq(w) := true.B
-  }
-
-  // freeList real-allocate
-  for (w <- 0 until LoadPipelineWidth) {
-    freeList.io.doAllocate(w) := s2_enqValidVec(w)
-  }
+  freeList.io.allocateCount := PopCount(s2_enqValidVec)
 
   for (w <- 0 until LoadPipelineWidth) {
     val offset = PopCount(s2_enqueue.take(w))
@@ -547,26 +550,6 @@ class LoadQueueUncache(implicit p: Parameters) extends XSModule
   }
 
   /******************************************************************
-   * Deallocate
-   ******************************************************************/
-  // UncacheBuffer deallocate
-  val freeMaskVec = Wire(Vec(LoadUncacheBufferSize, Bool()))
-
-  // init
-  freeMaskVec.map(e => e := false.B)
-
-  // dealloc logic
-  entries.zipWithIndex.foreach {
-    case (e, i) =>
-      when ((e.io.mmioSelect && e.io.mmioOut.fire) || e.io.ncOut.fire || e.io.flush) {
-        freeMaskVec(i) := true.B
-      }
-  }
-
-  freeList.io.free := freeMaskVec.asUInt
-
-
-  /******************************************************************
    * Uncache rollback detection
    *
    * When uncache loads enqueue, it searches uncache loads, They can not enqueue and need re-execution.
@@ -604,8 +587,8 @@ class LoadQueueUncache(implicit p: Parameters) extends XSModule
     redirect.bits.ftqIdx      := reqSelUops(i).ftqPtr
     redirect.bits.ftqOffset   := reqSelUops(i).ftqOffset
     redirect.bits.level       := RedirectLevel.flush
-    redirect.bits.target      := reqSelUops(i).pc // TODO: check if need pc
-    redirect.bits.debug_runahead_checkpoint_id := reqSelUops(i).perfDebugInfo.runahead_checkpoint_id
+    redirect.bits.tracertlInfo.foreach(_ := reqSelUops(i).tracertlInfo.get)
+    redirect.bits.debug_runahead_checkpoint_id.foreach(_ := reqSelUops(i).perfDebugInfo.runahead_checkpoint_id)
     redirect
   })
   val oldestOneHot = Redirect.selectOldestRedirect(allRedirect)
@@ -626,8 +609,8 @@ class LoadQueueUncache(implicit p: Parameters) extends XSModule
   /******************************************************************
    * Perf Counter
    ******************************************************************/
-  val validCount = freeList.io.validCount
-  val allowEnqueue = !freeList.io.empty
+  val validCount = PopCount(allocated)
+  val allowEnqueue = freeList.io.canAllocate.head
   QueuePerf(LoadUncacheBufferSize, validCount, !allowEnqueue)
 
   XSPerfAccumulate("mmio_uncache_req", io.uncache.req.fire && !io.uncache.req.bits.nc)

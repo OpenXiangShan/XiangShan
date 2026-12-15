@@ -24,11 +24,10 @@ import freechips.rocketchip.tilelink.TLBundleD
 import freechips.rocketchip.tilelink.TLEdgeOut
 import org.chipsalliance.cde.config.Parameters
 import utility.ChiselDB
-import utility.Constantin
+import utility.ValidHold
 import utility.XSPerfAccumulate
 import utility.XSPerfHistogram
 import xiangshan.WfiReqBundle
-import xiangshan.XSCoreParamsKey
 
 class ICacheMissUnit(edge: TLEdgeOut)(implicit p: Parameters) extends ICacheModule with ICacheAddrHelper {
   class ICacheMissUnitIO(edge: TLEdgeOut)(implicit p: Parameters) extends ICacheBundle {
@@ -89,7 +88,6 @@ class ICacheMissUnit(edge: TLEdgeOut)(implicit p: Parameters) extends ICacheModu
   prefetchDemux.io.in <> io.prefetchReq
   prefetchDemux.io.in.valid := io.prefetchReq.valid && !prefetchHit
   io.prefetchReq.ready      := prefetchDemux.io.in.ready || prefetchHit
-  acquireArb.io.in.last <> prefetchArb.io.out
 
   // mem_acquire connect
   io.memAcquire.valid     := acquireArb.io.out.valid
@@ -97,8 +95,7 @@ class ICacheMissUnit(edge: TLEdgeOut)(implicit p: Parameters) extends ICacheModu
   acquireArb.io.out.ready := io.memAcquire.ready
 
   private val allMshr = (0 until NumAllMshr).map { i =>
-    val isFetch = i < NumFetchMshr
-    val mshr    = Module(new ICacheMshr(edge, isFetch, i))
+    val mshr = Module(new ICacheMshr(edge, i))
     mshr.io.fencei               := io.fencei
     mshr.io.wfi.wfiReq           := io.wfi.wfiReq
     mshr.io.lookUps(0).req.valid := io.fetchReq.valid
@@ -106,7 +103,7 @@ class ICacheMissUnit(edge: TLEdgeOut)(implicit p: Parameters) extends ICacheModu
     mshr.io.lookUps(1).req.valid := io.prefetchReq.valid
     mshr.io.lookUps(1).req.bits  := io.prefetchReq.bits
     mshr.io.victimWay            := io.victim.resp.way
-    if (isFetch) {
+    if (mshr.isFetch) {
       mshr.io.flush := false.B
       mshr.io.req <> fetchDemux.io.out(i)
       acquireArb.io.in(i) <> mshr.io.acquire
@@ -117,6 +114,8 @@ class ICacheMissUnit(edge: TLEdgeOut)(implicit p: Parameters) extends ICacheModu
     }
     mshr
   }
+
+  acquireArb.io.in.last <> prefetchArb.io.out
 
   /**
     ******************************************************************************
@@ -166,14 +165,16 @@ class ICacheMissUnit(edge: TLEdgeOut)(implicit p: Parameters) extends ICacheModu
   private val readBeatCnt = RegInit(UInt(log2Up(refillCycles).W), 0.U)
   private val respDataReg = RegInit(VecInit(Seq.fill(refillCycles)(0.U(beatBits.W))))
 
+  private val grantDataFire = io.memGrant.fire && edge.hasData(io.memGrant.bits)
+
   private val waitLast = readBeatCnt === (refillCycles - 1).U
-  when(io.memGrant.fire && edge.hasData(io.memGrant.bits)) {
+  when(grantDataFire) {
     respDataReg(readBeatCnt) := io.memGrant.bits.data
     readBeatCnt              := Mux(waitLast, 0.U, readBeatCnt + 1.U)
   }
 
   // last transition finish or corrupt
-  private val lastFire = io.memGrant.fire && edge.hasData(io.memGrant.bits) && waitLast
+  private val lastFire = grantDataFire && waitLast
 
   private val (_, _, refillDone, _) = edge.addr_inc(io.memGrant)
   assert(!(refillDone ^ lastFire), "refill not done!")
@@ -182,28 +183,15 @@ class ICacheMissUnit(edge: TLEdgeOut)(implicit p: Parameters) extends ICacheModu
   private val lastFireNext = RegNext(lastFire)
   private val idNext       = RegNext(io.memGrant.bits.source)
 
-  private val corruptReg = RegInit(false.B)
-  private val deniedReg  = RegInit(false.B)
-  when(io.memGrant.fire && edge.hasData(io.memGrant.bits)) {
-    // Set corruptReg / deniedReg when any beat is corrupt / denied
-    corruptReg := corruptReg || io.memGrant.bits.corrupt
-    deniedReg  := deniedReg || io.memGrant.bits.denied
-  }.elsewhen(lastFireNext) {
-    // Clear corruptReg / deniedReg when response it sent to mainPipe
-    // This used to be io.resp.valid (lastFireNext && mshrValid) but when mshr is flushed by io.flush/fencei,
-    // mshrValid is false.B and corruptReg will never be cleared, that's not correct
-    // so we remove mshrValid here, and the condition leftover is lastFireNext
-    // or, actually, io.resp.valid || (lastFireNext && !mshrValid)
-    corruptReg := false.B
-    deniedReg  := false.B
-  }
+  private val corruptReg = ValidHold(grantDataFire && io.memGrant.bits.corrupt, lastFireNext)
+  private val deniedReg  = ValidHold(grantDataFire && io.memGrant.bits.denied, lastFireNext)
 
   /**
     ******************************************************************************
     * invalid mshr when finish transition
     ******************************************************************************
     */
-  (0 until NumAllMshr).foreach(i => allMshr(i).io.invalid := lastFireNext && (idNext === i.U))
+  allMshr.foreach(mshr => mshr.io.finish := lastFireNext && idNext === mshr.id.U)
 
   /* *****************************************************************************
    * respond to fetch and write SRAM
@@ -264,14 +252,18 @@ class ICacheMissUnit(edge: TLEdgeOut)(implicit p: Parameters) extends ICacheModu
   io.wfi.wfiSafe := allMshr.map(_.io.wfi.wfiSafe).reduce(_ && _)
 
   /* *** perf *** */
-  // Total requests, duplicate requests will be excluded.
+  // Valid requests (Total - Duplicate)
   XSPerfAccumulate("enqFetchReq", fetchDemux.io.in.fire)
   XSPerfAccumulate("enqPrefetchReq", prefetchDemux.io.in.fire)
 
-  // Duplicate requests
+  // Duplicated requests
   XSPerfAccumulate("duplicateFetchReq", fetchHit)
   XSPerfAccumulate("duplicatePrefetchReq", prefetchHit) // includes prefetchHitFetchReq
   XSPerfAccumulate("prefetchHitFetchReq", prefetchHitFetchReq)
+
+  // Sent requests (Total - Duplicated - Cancelled)
+  XSPerfAccumulate("sentFetchReq", io.memAcquire.fire && io.memAcquire.bits.source < NumFetchMshr.U)
+  XSPerfAccumulate("sentPrefetchReq", io.memAcquire.fire && io.memAcquire.bits.source >= NumFetchMshr.U)
 
   // Mshr occupancy
   XSPerfHistogram(
@@ -279,14 +271,23 @@ class ICacheMissUnit(edge: TLEdgeOut)(implicit p: Parameters) extends ICacheModu
     PopCount(fetchDemux.io.out.map(_.ready)),
     true.B,
     0,
-    NumFetchMshr
+    NumFetchMshr + 1 // emptyCnt can be [0, NumMshr], but XSPerfHistogram accepts [start, end), so +1 here
   )
   XSPerfHistogram(
     "prefetchMshrEmptyCnt",
     PopCount(prefetchDemux.io.out.map(_.ready)),
     true.B,
     0,
-    NumPrefetchMshr
+    NumPrefetchMshr + 1 // same +1 here
+  )
+
+  XSPerfHistogram(
+    "responseLatency",
+    MuxCase(0.U, allMshr.map(mshr => (idNext === mshr.id.U) -> mshr.io.perf_latency)),
+    lastFireNext,
+    0,
+    200,
+    10
   )
 
   // missTrace

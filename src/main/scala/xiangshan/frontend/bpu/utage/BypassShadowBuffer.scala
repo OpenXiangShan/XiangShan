@@ -69,14 +69,10 @@ class BypassShadowBuffer(
     val tryWrite:     Valid[WriteReq] = Output(Valid(new WriteReq))
     val writeSuccess: Bool            = Input(Bool())
     val usefulReset:  Bool            = Input(Bool())
-    val contextFlush: Option[Bool]     = Option.when(HasBpuFlush)(Input(Bool()))
-    val bpuFlushing:  Option[Bool]     = Option.when(HasBpuFlush)(Input(Bool()))
+    val contextFlush: Option[Bool]    = Option.when(HasBpuFlush)(Input(Bool()))
   }
   val io = IO(new BypassBufferIO)
-
   private val contextFlush = if (HasBpuFlush) io.contextFlush.get else false.B
-  private val bpuFlushing  = if (HasBpuFlush) io.bpuFlushing.get  else false.B
-
   class BufferEntry extends Bundle {
     val valid:     Bool                  = Bool()
     val entryData: Valid[MicroTageEntry] = Valid(new MicroTageEntry)
@@ -123,10 +119,7 @@ class BypassShadowBuffer(
   io.resp.readEntry := a1_bufferEntry.bits
 
   // Training logic - stage 0
-  // Re-gate both local stages at the module boundary so the buffer does not rely
-  // solely on the top-level training-valid contract during a flush (SPEC 05 §4.5).
-  private val t0_fire = io.train.t0_trainIndex.valid &&
-    (if (HasBpuFlush) !bpuFlushing else true.B)
+  private val t0_fire       = io.train.t0_trainIndex.valid
   private val t0_trainIndex = io.train.t0_trainIndex.bits
   private val t0_entryHit   = Wire(Vec(numEntry, Bool()))
   t0_entryHit := entries.map(e => (e.index === t0_trainIndex) && e.valid)
@@ -164,8 +157,7 @@ class BypassShadowBuffer(
   private val bypassHit       = Wire(Bool())
   private val bypassReadEntry = Wire(new MicroTageEntry)
 
-  private val t1_fire = RegNext(t0_fire, false.B) &&
-    (if (HasBpuFlush) !bpuFlushing else true.B)
+  private val t1_fire           = RegNext(t0_fire, false.B)
   private val t1_trainIndex     = RegNext(t0_trainIndex, 0.U(log2Ceil(MaxNumSets).W))
   private val t1_hasHit         = RegNext(Mux(needBypass, bypassHasHit, t0_hasHit), false.B)
   private val t1_microTageHit   = RegNext(Mux(needBypass, bypassHit, t0_microTageHit))
@@ -187,7 +179,7 @@ class BypassShadowBuffer(
   // Update logic: either allocation or update
   private val doAlloc  = io.train.t1_alloc.valid
   private val doUpdate = io.train.t1_update.valid
-  writeBufferValid := (doAlloc || doUpdate) && !bpuFlushing
+  writeBufferValid := doAlloc || doUpdate
 
   // New entry values
   newMicroTageEntry.valid := true.B
@@ -212,12 +204,12 @@ class BypassShadowBuffer(
     if (tableId < NumTables / 2) UsefulCounter.WeakNegative else UsefulCounter.WeakPositive,
     oldUseful.getUpdate(io.train.t1_update.bits.needUseful)
   )
-  when((doAlloc || (io.train.t1_update.valid && io.train.t1_update.bits.usefulValid)) && !bpuFlushing) {
+  when(doAlloc || (io.train.t1_update.valid && io.train.t1_update.bits.usefulValid)) {
     t1_trainReadUseful := newUseful
   }
 
   // Useful counter reset logic
-  when(io.usefulReset && !bpuFlushing) {
+  when(io.usefulReset) {
     for (bankIdx <- 0 until numBanks) {
       for (setIdx <- 0 until numSets / numBanks) {
         val entry = usefulEntries(bankIdx)(setIdx)
@@ -265,7 +257,9 @@ class BypassShadowBuffer(
   }
 
   when(t1_hasWrite && t1_hasHit) {
-    statusEntries(t1_cleanId).dirty := false.B
+    when(t1_cleanId =/= enqPtr.value) {
+      statusEntries(t1_cleanId).dirty := false.B
+    }
   }
 
   private val forceWrite = RegInit(false.B)
@@ -279,24 +273,11 @@ class BypassShadowBuffer(
 
   if (HasBpuFlush) {
     when(contextFlush) {
-      entries := 0.U.asTypeOf(entries)
-      for (i <- 0 until numEntry) {
-        statusEntries(i).valid := false.B
-        statusEntries(i).dirty := false.B
-      }
-      enqPtr              := 0.U.asTypeOf(enqPtr)
-      deqPtr              := 0.U.asTypeOf(deqPtr)
-      priorityMask        := 0.U.asTypeOf(priorityMask)
-      a1_chosenFirstMask  := 0.U.asTypeOf(a1_chosenFirstMask)
-      a1_firstHit         := 0.U.asTypeOf(a1_firstHit)
-      a1_entryHit         := 0.U.asTypeOf(a1_entryHit)
-      t1_trainIndex       := 0.U.asTypeOf(t1_trainIndex)
-      t1_hasHit           := false.B
-      t1_microTageHit     := false.B
-      t1_trainReadEntry   := 0.U.asTypeOf(t1_trainReadEntry)
-      t1_cleanId          := 0.U.asTypeOf(t1_cleanId)
-      forceWrite          := false.B
-      usefulEntries       := 0.U.asTypeOf(usefulEntries)
+      entries       := 0.U.asTypeOf(entries)
+      statusEntries := 0.U.asTypeOf(statusEntries)
+      enqPtr        := 0.U.asTypeOf(enqPtr)
+      deqPtr        := 0.U.asTypeOf(deqPtr)
+      usefulEntries := 0.U.asTypeOf(usefulEntries)
     }
   }
 

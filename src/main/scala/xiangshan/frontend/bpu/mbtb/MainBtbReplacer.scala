@@ -28,10 +28,6 @@ class MainBtbReplacer(implicit p: Parameters) extends MainBtbModule {
       val wayMask: UInt = UInt(NumWay.W)
     }
 
-    class Predict extends Bundle {
-      val touch: Valid[Touch] = Flipped(Valid(new Touch))
-    }
-
     class Train extends Bundle {
       val t0_setIdx: UInt         = Input(UInt(SetIdxLen.W))
       val t0_fire:   Bool         = Input(Bool())
@@ -39,55 +35,29 @@ class MainBtbReplacer(implicit p: Parameters) extends MainBtbModule {
       val t1_touch:  Valid[Touch] = Flipped(Valid(new Touch))
     }
 
-    val predict: Predict = new Predict
-    val train:   Train   = new Train
+    val train: Train = new Train
 
-    // context flush handshake (not generated when HasBpuFlush is off);
-    // bpuFlushing stays in MainBtbAlignBank to gate the touch enables (SPEC 04 §4.6.1)
     val contextFlush: Option[Bool] = Option.when(HasBpuFlush)(Input(Bool()))
   }
 
   val io: MainBtbReplacerIO = IO(new MainBtbReplacerIO)
 
-  // Intermediate unpacked signal (SPEC 04 §4.6.1); else false.B is only a Scala
-  // type placeholder: all consumers below live inside if (HasBpuFlush) guards.
-  private val contextFlush = if (HasBpuFlush) io.contextFlush.get else false.B
-
-  private val predictStateGen = Module(ReplacerStateGen(Replacer, NumWay, accessSize = NumWay))
-  private val trainStateGen   = Module(ReplacerStateGen(Replacer, NumWay))
-  private val victimStateGen  = Module(ReplacerStateGen(Replacer, NumWay))
-  private val stateBank       = Module(new ReplacerState(
+  private val trainStateGen  = Module(ReplacerStateGen(Replacer, NumWay))
+  private val victimStateGen = Module(ReplacerStateGen(Replacer, NumWay))
+  private val stateBank = Module(new ReplacerState(
     NumSets,
-    predictStateGen.StateWidth,
-    hasContextFlush = HasBpuFlush // clears all sets' states in 1 cycle (SPEC 04 §4.6.2)
+    trainStateGen.StateWidth,
+    hasContextFlush = HasBpuFlush
   ))
-
   if (HasBpuFlush) {
-    stateBank.io.contextFlush.get := contextFlush
+    stateBank.io.contextFlush.get := io.contextFlush.get
   }
 
-  /* *** predict *** */
-  // read current state
-  stateBank.io.predictRead.setIdx := io.predict.touch.bits.setIdx
-  private val predictState = stateBank.io.predictRead.state
-
-  // compose touch way vec
-  private val predictTouchWay = VecInit((0 until NumWay).map { i =>
-    val wayValid = Wire(Valid(UInt(log2Up(NumWay).W)))
-    wayValid.valid := io.predict.touch.valid && io.predict.touch.bits.wayMask(i)
-    wayValid.bits  := i.U
-    wayValid
-  })
-
-  // generate next state
-  predictStateGen.io.state   := predictState
-  predictStateGen.io.touches := predictTouchWay
-  private val predictNextState = predictStateGen.io.nextState
-
-  // write back next state
-  stateBank.io.predictWrite.valid       := io.predict.touch.valid
-  stateBank.io.predictWrite.bits.setIdx := io.predict.touch.bits.setIdx
-  stateBank.io.predictWrite.bits.state  := predictNextState
+  // Shared class, fields zeroed out (interface unused here)
+  stateBank.io.predictRead.setIdx       := 0.U
+  stateBank.io.predictWrite.valid       := false.B
+  stateBank.io.predictWrite.bits.setIdx := 0.U
+  stateBank.io.predictWrite.bits.state  := 0.U
 
   /* *** train t0 *** */
   // read current state
@@ -96,14 +66,7 @@ class MainBtbReplacer(implicit p: Parameters) extends MainBtbModule {
   // if t1 is about to write the same set as t0 read, we need to use the updated state (trainStateGen.io.nextState)
   private val trainNextState = trainStateGen.io.nextState
   private val trainSameSet   = io.train.t1_touch.valid && (io.train.t1_touch.bits.setIdx === io.train.t0_setIdx)
-  private val predictSameSet = io.predict.touch.valid && (io.predict.touch.bits.setIdx === io.train.t0_setIdx)
-  private val trainState = MuxCase(
-    stateBank.io.trainRead.state,
-    Seq(
-      trainSameSet   -> trainNextState, // trainNextState has higher priority, see ReplacerState.scala
-      predictSameSet -> predictNextState
-    )
-  )
+  private val trainState     = Mux(trainSameSet, trainNextState, stateBank.io.trainRead.state)
 
   // generate victim
   victimStateGen.io.state   := trainState

@@ -30,7 +30,7 @@ class FallThroughPredictor(implicit p: Parameters) extends BasePredictor
   val io: FallThroughPredictorIO = IO(new FallThroughPredictorIO)
 
   io.sramResetDone := true.B
-  // context flush placeholder: real flush scheme comes later
+  // no state to flush: always done
   if (HasBpuFlush) {
     io.resetDone.get := true.B
   }

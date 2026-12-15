@@ -43,21 +43,22 @@ import xiangshan.frontend.ibuffer.IBufPtr
 import xiangshan.frontend.icache.HasICacheParameters
 import xiangshan.frontend.icache.ICacheCacheLineHelper
 import xiangshan.frontend.icache.ICachePerfInfo
-import xiangshan.frontend.icache.ICacheTopdownInfo
 import xiangshan.frontend.icache.MainPipeToIfuReq
-import xiangshan.frontend.icache.WayLookupBundle
-import xiangshan.frontend.icache.WayLookupWriteBundle
 import xiangshan.frontend.instruncache.InstrUncacheReq
 import xiangshan.frontend.instruncache.InstrUncacheResp
+import xiangshan.tracertl.TracertlInstrBundle
 
 class BpuToFtqIO(implicit p: Parameters) extends FrontendBundle {
   val prediction: DecoupledIO[BpuPrediction] = Decoupled(new BpuPrediction)
   val meta:       DecoupledIO[BpuMeta]       = Decoupled(new BpuMeta)
+  val s2FtqPtr:   FtqPtr                     = Output(new FtqPtr)
   val s3FtqPtr:   FtqPtr                     = Output(new FtqPtr)
+  // how many entries the group now leaving s3 occupies, so Ftq knows how far the point of no return has moved
+  val s3NumBlocks: UInt = Output(UInt(log2Ceil(MaxPredictionNum + 1).W))
 
   // perfMeta uses the same valid signal as meta
-  val perfMeta:       BpuPerfMeta           = Output(new BpuPerfMeta)
-  val topdownReasons: FrontendTopDownBundle = Output(new FrontendTopDownBundle())
+  val perfMeta: BpuPerfMeta   = Output(new BpuPerfMeta)
+  val topdown:  TopdownBundle = Output(new TopdownBundle())
 }
 
 class FtqToBpuIO(implicit p: Parameters) extends FrontendBundle {
@@ -72,10 +73,10 @@ class FtqToBpuIO(implicit p: Parameters) extends FrontendBundle {
 class FetchRequestBundle(implicit p: Parameters) extends FrontendBundle with ICacheCacheLineHelper {
 
   // fast path: Timing critical
-  val valid:         Bool       = Bool()
-  val startVAddr:    PrunedAddr = PrunedAddr(VAddrBits)
-  val nextLineVAddr: PrunedAddr = PrunedAddr(VAddrBits)
-  val target:        PrunedAddr = PrunedAddr(VAddrBits)
+  val valid:         Bool      = Bool()
+  val startVAddr:    GuardedPc = GuardedPc()
+  val nextLineVAddr: GuardedPc = GuardedPc()
+  val target:        GuardedPc = GuardedPc()
   // slow path
   val ftqIdx:         FtqPtr      = new FtqPtr
   val takenCfiOffset: Valid[UInt] = Valid(UInt(CfiPositionWidth.W))
@@ -89,17 +90,17 @@ class FetchRequestBundle(implicit p: Parameters) extends FrontendBundle with ICa
 }
 
 class FtqFetchRequest(implicit p: Parameters) extends FrontendBundle with HasICacheParameters {
-  val valid:               Bool            = Bool()
-  val vAddr:               Vec[PrunedAddr] = Vec(PortNumber, PrunedAddr(VAddrBits))
-  def startVAddr:          PrunedAddr      = vAddr(0)
-  def nextLineVAddr:       PrunedAddr      = vAddr(1)
-  val taken:               Bool            = Bool()
-  val endPosition:         UInt            = UInt(CfiPositionWidth.W)
-  val bankSel:             Vec[UInt]       = Vec(PortNumber, UInt(DataBanks.W))
-  val ftqIdx:              FtqPtr          = new FtqPtr
-  val vSetIdx:             Vec[UInt]       = Vec(PortNumber, UInt(idxBits.W))
-  val hasBackendException: Bool            = Bool()
-  val hasSatpFlush:        Bool            = Bool()
+  val valid:               Bool           = Bool()
+  val vAddr:               Vec[GuardedPc] = Vec(PortNumber, GuardedPc())
+  def startVAddr:          GuardedPc      = vAddr(0)
+  def nextLineVAddr:       GuardedPc      = vAddr(1)
+  val taken:               Bool           = Bool()
+  val endPosition:         UInt           = UInt(CfiPositionWidth.W)
+  val bankSel:             Vec[UInt]      = Vec(PortNumber, UInt(DataBanks.W))
+  val ftqIdx:              FtqPtr         = new FtqPtr
+  val vSetIdx:             Vec[UInt]      = Vec(PortNumber, UInt(idxBits.W))
+  val hasBackendException: Bool           = Bool()
+  val hasSatpFlush:        Bool           = Bool()
 }
 
 class FtqToICacheIO(implicit p: Parameters) extends FrontendBundle {
@@ -110,11 +111,11 @@ class FtqToICacheIO(implicit p: Parameters) extends FrontendBundle {
 }
 
 class ICacheToIfuIO(implicit p: Parameters) extends FrontendBundle with HasICacheParameters {
-  val req:        DecoupledIO[Vec[MainPipeToIfuReq]] = DecoupledIO(Vec(FetchPorts, new MainPipeToIfuReq))
-  val corrupt:    Vec[Vec[Bool]]                     = Vec(FetchPorts, Vec(PortNumber, Bool()))
-  val topdown:    ICacheTopdownInfo                  = Output(new ICacheTopdownInfo)
-  val perf:       ICachePerfInfo                     = Output(new ICachePerfInfo)
-  val fetchReady: Bool                               = Output(Bool())
+  val req:        DecoupledIO[MainPipeToIfuReq] = DecoupledIO(new MainPipeToIfuReq)
+  val corrupt:    Vec[Vec[Bool]]                = Vec(FetchPorts, Vec(PortNumber, Bool()))
+  val topdown:    TopdownBundle                 = Output(new TopdownBundle)
+  val perf:       ICachePerfInfo                = Output(new ICachePerfInfo)
+  val fetchReady: Bool                          = Output(Bool())
 }
 
 class IfuToInstrUncacheIO(implicit p: Parameters) extends FrontendBundle {
@@ -126,22 +127,22 @@ class InstrUncacheToIfuIO(implicit p: Parameters) extends FrontendBundle {
 }
 
 class FtqToIfuIO(implicit p: Parameters) extends FrontendBundle {
-  val redirect:     Valid[Redirect]       = Valid(new Redirect)
-  val flushFromBpu: BpuFlushInfo          = new BpuFlushInfo
-  val topdownInfo:  FrontendTopDownBundle = new FrontendTopDownBundle
+  val redirect:     Valid[Redirect] = Valid(new Redirect)
+  val flushFromBpu: BpuFlushInfo    = new BpuFlushInfo
 }
 
 class FrontendRedirect(implicit p: Parameters) extends FrontendBundle {
   val ftqIdx: FtqPtr = new FtqPtr
   //
-  val canTrain: Bool = Bool()
-  val pc:       UInt = UInt(VAddrBits.W)
-  val taken:    Bool = Bool()
+  val canTrain:  Bool = Bool()
+  val pc:        UInt = UInt(GuardedVAddrBits.W)
+  val taken:     Bool = Bool()
+  val isMisPred: Bool = Bool()
   // The early end position may not always be a branch instruction.
   val ftqOffset: UInt            = UInt(FetchBlockInstOffsetWidth.W) // maybe use later
   val isRVC:     Bool            = Bool()                            // seems unused for now, keep it.
   val attribute: BranchAttribute = new BranchAttribute
-  val target:    UInt            = UInt(VAddrBits.W)
+  val target:    UInt            = UInt(GuardedVAddrBits.W)
 }
 
 class IfuToFtqIO(implicit p: Parameters) extends FrontendBundle {
@@ -298,9 +299,8 @@ class FtqPcOffset(implicit p: Parameters) extends FrontendBundle {
 }
 
 class InstrEndOffset(implicit p: Parameters) extends FrontendBundle {
-  val predTaken:  Bool = Bool()
-  val fixedTaken: Bool = Bool()
-  val offset:     UInt = UInt(FetchBlockInstOffsetWidth.W)
+  val predTaken: Bool = Bool()
+  val offset:    UInt = UInt(FetchBlockInstOffsetWidth.W)
 }
 
 class FetchToIBuffer(implicit p: Parameters) extends FrontendBundle {
@@ -315,27 +315,31 @@ class FetchToIBuffer(implicit p: Parameters) extends FrontendBundle {
   val isBackendException: Bool          = Bool()
   val hasSatpFlush:       Bool          = Bool()
   val exceptionCrossPage: Bool          = Bool()
-  val exceptionMask:      Vec[Bool]     = Vec(IBufferEnqueueWidth, Bool())
+  val exceptionMask:      UInt          = UInt(IBufferEnqueueWidth.W)
 
   val triggered:        Vec[UInt] = Vec(IBufferEnqueueWidth, TriggerAction())
   val isLastInFtqEntry: Vec[Bool] = Vec(IBufferEnqueueWidth, Bool())
 
-  val pc:             Vec[PrunedAddr]       = Vec(IBufferEnqueueWidth, PrunedAddr(VAddrBits))
-  val prevIBufEnqPtr: IBufPtr               = new IBufPtr
-  val prevInstrCount: UInt                  = UInt(log2Ceil(IBufferEnqueueWidth).W)
-  val debug_seqNum:   Vec[InstSeqNum]       = Vec(IBufferEnqueueWidth, InstSeqNum())
-  val ftqPtr:         Vec[FtqPtr]           = Vec(IBufferEnqueueWidth, new FtqPtr)
-  val topdownInfo:    FrontendTopDownBundle = new FrontendTopDownBundle
+  val pc:             Vec[Pc]         = Vec(IBufferEnqueueWidth, Pc())
+  val prevIBufEnqPtr: IBufPtr         = new IBufPtr
+  val prevInstrCount: UInt            = UInt(log2Ceil(IBufferEnqueueWidth).W)
+  val debug_seqNum:   Vec[InstSeqNum] = Vec(IBufferEnqueueWidth, InstSeqNum())
+  val ftqPtr:         Vec[FtqPtr]     = Vec(IBufferEnqueueWidth, new FtqPtr)
+  val topdown:        TopdownBundle   = new TopdownBundle
+
+  val tracertlInfo: Option[Vec[TracertlInstrBundle]] =
+    Option.when(env.TraceRTLMode)(Vec(IBufferEnqueueWidth, new TracertlInstrBundle))
+}
+
+class IfuToGpAddrMem(implicit p: Parameters) extends FrontendBundle {
+  val wen:   Bool        = Bool()
+  val waddr: UInt        = UInt(log2Ceil(FtqSize).W)
+  val wdata: GPAMemEntry = new GPAMemEntry
 }
 
 class IfuToBackendIO(implicit p: Parameters) extends FrontendBundle {
   // write to backend gpaddr mem
-  class ToGpAddrMem extends Bundle {
-    val wen:   Bool        = Bool()
-    val waddr: UInt        = UInt(log2Ceil(FtqSize).W)
-    val wdata: GPAMemEntry = new GPAMemEntry
-  }
-  val gpAddrMem: ToGpAddrMem = new ToGpAddrMem
+  val gpAddrMem: IfuToGpAddrMem = new IfuToGpAddrMem
 }
 
 object BlameBpuSource {
@@ -393,13 +397,13 @@ object BlameBpuSource {
       }.elsewhen(attr.isReturn) {
         when(branch.cfiPosition < pred.cfiPosition) {
           blame := BTB
-        }
-        when(branch.cfiPosition === pred.cfiPosition) {
-          // if branch type is return, prediction use ras directly
+        }.elsewhen(branch.cfiPosition === pred.cfiPosition) {
+          // if branch type is return, prediction use ras directly when ras is enabled
           // so blame to ras only when source is ras
-          // and trigger assertion when source is mbtb
+          // and trigger assertion when source is mbtb while ras is enabled
+          // (with ras disabled by sbpctl, the return target comes from mbtb)
           blame    := Mux(src.s3Ras, RAS, BTB)
-          retError := src.s3Mbtb
+          retError := src.s3Mbtb && perf.rasEnable
         }.otherwise {
           posError := true.B
         }
@@ -433,38 +437,14 @@ object BlameBpuSource {
   }
 }
 
-class BackendRedirectTopdown(implicit p: Parameters) extends FrontendBundle {
-  val backendRedirect:         Bool = Bool()
-  val controlFlowRedirect:     Bool = Bool()
-  val memoryViolationRedirect: Bool = Bool()
-
-  val btbMissBubble:    Bool = Bool()
-  val tageMissBubble:   Bool = Bool()
-  val scMissBubble:     Bool = Bool()
-  val ittageMissBubble: Bool = Bool()
-  val rasMissBubble:    Bool = Bool()
+class TopdownBundle(implicit p: Parameters) extends FrontendBundle {
+  val reason: UInt = UInt(log2Ceil(TopDownCounters.NumStallReasons.id).W)
 }
 
-class FrontendTopDownBundle(implicit p: Parameters) extends FrontendBundle {
-  val reasons:    Vec[Bool] = Vec(TopDownCounters.NumStallReasons.id, Bool())
-  val stallWidth: UInt      = UInt(FetchBlockInstOffsetWidth.W)
-
-  def backendRedirectOverride(backendRedirectTopdown: BackendRedirectTopdown): Unit =
-    when(backendRedirectTopdown.backendRedirect) {
-      when(backendRedirectTopdown.controlFlowRedirect) {
-        reasons(TopDownCounters.BTBMissBubble.id)    := backendRedirectTopdown.btbMissBubble
-        reasons(TopDownCounters.TAGEMissBubble.id)   := backendRedirectTopdown.tageMissBubble
-        reasons(TopDownCounters.SCMissBubble.id)     := backendRedirectTopdown.scMissBubble
-        reasons(TopDownCounters.ITTAGEMissBubble.id) := backendRedirectTopdown.ittageMissBubble
-        reasons(TopDownCounters.RASMissBubble.id)    := backendRedirectTopdown.rasMissBubble
-      }.elsewhen(backendRedirectTopdown.memoryViolationRedirect) {
-        reasons(TopDownCounters.MemVioRedirectBubble.id) := true.B
-      }.otherwise {
-        reasons(TopDownCounters.OtherRedirectBubble.id) := true.B
-      }
-    }
+class TopdownOverrideBundle(implicit p: Parameters) extends TopdownBundle {
+  val isIfuRedirect: Bool = Bool() // if true, do not affect Ibuffer attribution
 }
 
 class FrontendDebugTopDownInfo(implicit p: Parameters) extends FrontendBundle {
-  val robHeadVaddr: Valid[PrunedAddr] = Valid(PrunedAddr(VAddrBits))
+  val robHeadVaddr: Valid[Pc] = Valid(Pc())
 }

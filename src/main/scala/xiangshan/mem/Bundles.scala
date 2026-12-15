@@ -33,6 +33,18 @@ import utils.OptionWrapper
 
 object Bundles {
 
+  class LrqAlloc(implicit p: Parameters) extends XSBundle {
+    val robIdx = new RobPtr
+    val lqIdx = new LqPtr
+  }
+
+  class LrqCreditUpdate(implicit p: Parameters) extends XSBundle {
+    val returned = UInt(log2Ceil(LoadPipelineWidth + 1).W)
+    // Live owners after redirect cancellation, before this message's normal returns.
+    val snapshot = Valid(UInt(log2Ceil(LoadQueueReplaySize + 1).W))
+    val borrowAllowed = Bool()
+  }
+
   object StLdNukeMatchType {
     def Normal      = "b00".U
     def CacheLine   = "b10".U
@@ -63,6 +75,7 @@ object Bundles {
     val memBackTypeMM = Bool()
     val isHyper = Bool()
     val isForVSnonLeafPTE = Bool()
+    val specialModeRequest = Bool()
     val isvec = Bool()
     val isLastElem = Bool()
     val is128bit = Bool()
@@ -97,7 +110,7 @@ object Bundles {
     val loadWaitStrict = Bool()
     val ssid = UInt(SSIDWidth.W)
     val storeSetHit = Bool() // inst has been allocated an store set
-    val waitForRobIdx = new RobPtr // store set predicted previous store robIdx
+    val waitSqIdx = new SqPtr // store set predicted previous store sqIdx
 
     val debug_robIdx = OptionWrapper(debugEn, new RobPtr)
   }
@@ -293,6 +306,7 @@ object Bundles {
     val ftqOffset = UInt(FetchBlockInstOffsetWidth.W)
     val pc = UInt(VAddrBits.W)
     val debugInfo = new PerfDebugInfo
+    val tracertlInfo = xiangshan.tracertl.TracertlInfo()
   }
 
   class LoadNukeQueryResp(implicit p: Parameters) extends XSBundle {
@@ -316,6 +330,9 @@ object Bundles {
   class StoreNukeQueryReq(implicit p: Parameters) extends XSBundle {
     //  robIdx: Requestor's (a store instruction) rob index for match logic.
     val robIdx = new RobPtr
+
+    // sqIdx: Requestor's full store queue pointer for precise MDP matching.
+    val sqIdx = new SqPtr
 
     //  paddr: requestor's (a store instruction) physical address for match logic.
     val paddr  = UInt(PAddrBits.W)
@@ -345,11 +362,6 @@ object Bundles {
 
       val uop = new DynInst()
     })
-  }
-
-  class StoreMaBufToVecStoreMergeBufferIO(implicit p: Parameters)  extends VLSUBundle{
-    val mbIndex = Output(UInt(vsmBindexBits.W))
-    val flush   = Output(Bool())
   }
 
   // Store byte valid mask write bundle
@@ -450,7 +462,6 @@ class DifftestPmaStoreIO(implicit p: Parameters) extends XSBundle {
   val addr           = UInt(PAddrBits.W)
   val wline          = Bool()
   val vecValid       = Bool()
-  val diffIsHighPart = Bool() // indicate whether valid data in high 64-bit, only for scalar store event!
 }
 
 class DiffStoreIO(implicit p: Parameters) extends XSBundle{

@@ -24,10 +24,11 @@ import chisel3.experimental.dataview._
 import device.{AXI4MemorySlave, SimJTAG}
 import difftest._
 import difftest.fpga.DifftestMemCtrl
+import difftest.gateway.Gateway
 import freechips.rocketchip.amba.axi4._
 import freechips.rocketchip.diplomacy._
 import freechips.rocketchip.util.HeterogeneousBag
-import utility.{ChiselDB, Constantin, FileRegisters, GTimer, XSLog}
+import utility.{ChiselDB, ClockGate, Constantin, FileRegisters, GTimer, XSLog}
 import xiangshan.DebugOptionsKey
 import system._
 import device._
@@ -48,7 +49,10 @@ class MemXbar(implicit p: Parameters) extends LazyModule
   val devNode = AXI4MasterNode(Seq(AXI4MasterPortParameters(
     Seq(AXI4MasterParameters(
       name = "device_node",
-      id = IdRange(0, 1 << 14),
+      // IOMMU translated traffic and page-table walks are merged by an AXI
+      // crossbar before reaching this port.  Preserve its full 17-bit ID so
+      // responses can be routed back to the originating IOMMU master.
+      id = IdRange(0, 1 << 17),
       aligned = true
     ))
   )))
@@ -96,8 +100,13 @@ class XiangShanSim(implicit p: Parameters) extends Module with HasDiffTestInterf
   // so that we can re-use this XiangShanSim for any generated Verilog RTL.
   dontTouch(soc.io)
 
-  if (!l_soc.module.dma.isEmpty) {
-    l_soc.module.dma.get <> WireDefault(0.U.asTypeOf(l_soc.module.dma.get))
+  l_soc.module.imsic_axi4.foreach { port =>
+    port <> WireDefault(0.U.asTypeOf(port))
+  }
+  l_soc.module.imsic_axi4s.foreach { ports =>
+    ports.foreach { port =>
+      port <> WireDefault(0.U.asTypeOf(port))
+    }
   }
 
   val l_simMMIO = LazyModule(new SimMMIO(l_soc.misc.peripheralNode.in.head._2)(p.alter((site, here, up) => {
@@ -132,7 +141,9 @@ class XiangShanSim(implicit p: Parameters) extends Module with HasDiffTestInterf
   soc.io.sram_config := 0.U
   soc.io.pll0_lock := true.B
   soc.io.cacheable_check := DontCare
-  soc.io.riscv_rst_vec.foreach(_ := 0x10000000L.U)
+  // TraceRTL boots straight into the traced workload.
+  soc.io.riscv_rst_vec.foreach(_ := (if (p(DebugOptionsKey).TraceRTLMode) 0x80000000L else 0x10000000L).U)
+  soc.io.riscv_rst_mtvec.foreach{ _.foreach(_ := 0.U) }
   l_soc.nmi.foreach(_.foreach(intr => { intr := false.B; dontTouch(intr) }))
   soc.io.traceCoreInterface.foreach(_.fromEncoder.enable := false.B)
   soc.io.traceCoreInterface.foreach(_.fromEncoder.stall  := false.B)
@@ -146,7 +157,10 @@ class XiangShanSim(implicit p: Parameters) extends Module with HasDiffTestInterf
   when (rtcCounter === 0.U) {
     rtcClock := ~rtcClock
   }
-  soc.io.rtc_clock := rtcClock.asClock
+  // rtc_clock has one rising edge per rtcClockDiv cycles, on the cycle where rtcClock above would rise. It is generated
+  // through a clock gate instead of a register-divided clock, so that GSIM, which has no derived-clock support,
+  // evaluates the rtc domain once per rtcClockDiv cycles.
+  soc.io.rtc_clock := ClockGate(false.B, rtcCounter === 0.U && !rtcClock, clock)
 
   val success = Wire(Bool())
   val jtag = Module(new SimJTAG(tickDelay = 3)(p))
@@ -156,7 +170,7 @@ class XiangShanSim(implicit p: Parameters) extends Module with HasDiffTestInterf
   soc.io.systemjtag.part_number := 0.U(16.W)
   soc.io.systemjtag.version := 0.U(4.W)
 
-  override def cpuName: Option[String] = Some("XiangShan")
+  override def cpuName: Option[String] = Some("XIANGSHAN_KMHV3")
 
   val uart = IO(new UARTIO)
   simMMIO.io.uart <> uart
@@ -185,7 +199,7 @@ object XiangShanSim extends App {
   val enableChiselDB = config(DebugOptionsKey).EnableChiselDB
   val enableConstantin = config(DebugOptionsKey).EnableConstantin
   Constantin.init(enableConstantin && !envInFPGA)
-  ChiselDB.init(enableChiselDB && !envInFPGA)
+  ChiselDB.init(enableChiselDB && !envInFPGA, gsim = Gateway.isGSIM)
 
   Generator.execute(
     firrtlOpts,

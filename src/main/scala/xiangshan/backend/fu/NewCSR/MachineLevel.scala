@@ -16,6 +16,8 @@ import xiangshan.backend.fu.NewCSR.CSRConfig._
 import xiangshan.backend.fu.NewCSR.CSRFunc._
 import xiangshan.backend.fu.util.CSRConst._
 import xiangshan.backend.decode.isa.CSRs
+import xiangshan.DebugOptionsKey
+import xiangshan.tracertl.TraceRTLChoose
 import system.HasSoCParameter
 import utility.ZeroExt
 import scala.collection.immutable.SeqMap
@@ -23,16 +25,10 @@ import scala.collection.immutable.SeqMap
 trait MachineLevel { self: NewCSR =>
   // Machine level Custom Read/Write
   val mbmc = if (HasBitmapCheck) Some(Module(new CSRModule("Mbmc", new MbmcBundle) {
-    val mbmc_lock = reg.BME.asBool
-    if (!HasBitmapCheckDefault) {
-      reg.BME := Mux(wen && !mbmc_lock, wdata.BME, reg.BME)
-      reg.CMODE := Mux(wen, wdata.CMODE, reg.CMODE)
-      reg.BMA := Mux(wen && !mbmc_lock, wdata.BMA, reg.BMA)
-    } else {
-      reg.BME := 1.U
-      reg.CMODE := 0.U
-      reg.BMA := BMAField.TestBMA
-    }
+    val mbmcLock = reg.BME.asBool
+    reg.BME := Mux(wen && !mbmcLock, wdata.BME, reg.BME)
+    reg.CMODE := Mux(wen, wdata.CMODE, reg.CMODE)
+    reg.BMA := Mux(wen && !mbmcLock, wdata.BMA, reg.BMA)
     reg.BCLEAR := Mux(reg.BCLEAR.asBool, 0.U, Mux(wen && wdata.BCLEAR.asBool, 1.U, 0.U))
     reg.KEYIDEN := Mux(wen, wdata.KEYIDEN, reg.KEYIDEN)
   })
@@ -40,30 +36,18 @@ trait MachineLevel { self: NewCSR =>
 
   val mmpt = if (HasMptCheck) Some(Module(new CSRModule("Mmpt", new MmptBundle) {
     val ppnMask = ZeroExt(Fill(PPNLengthMpt, 1.U(1.W)).take(PAddrBits - PageOffsetWidth), PPNLengthMpt)
-    if (!HasMptCheckDefault) {
-      when(wen) {
-        reg.SDID := wdata.SDID
-        reg.PPN := wdata.PPN & ppnMask
-        reg.optOutInNode := wdata.optOutInNode
-        when(wdata.MODE.isLegal) {
-          reg.MODE := wdata.MODE
-        }.otherwise {
-          reg.MODE := reg.MODE
-        }
+    when(wen) {
+      reg.SDID := wdata.SDID
+      reg.PPN := wdata.PPN & ppnMask
+      reg.optOutInNode := wdata.optOutInNode
+      when(wdata.MODE.isLegal) {
+        reg.MODE := wdata.MODE
       }.otherwise {
-        reg := reg
+        reg.MODE := reg.MODE
       }
-    } else {
-      reg.SDID := 0.U.asTypeOf(reg.SDID)
-      reg.PPN := "h00000080000".U(PPNLengthMpt.W) & ppnMask //for testing, will be removed later
-      if (HasMptInodeOpt) {
-        reg.optOutInNode := 1.U.asTypeOf(reg.optOutInNode)
-      } else {
-        reg.optOutInNode := 0.U.asTypeOf(reg.optOutInNode)
-      }
-      reg.MODE := 2.U.asTypeOf(reg.MODE)
+    }.otherwise {
+      reg := reg
     }
-
   })
     .setAddr(Mmpt)) else None
 
@@ -148,7 +132,20 @@ trait MachineLevel { self: NewCSR =>
     }
   }).setAddr(CSRs.mie)
 
-  val mtvec = Module(new CSRModule("Mtvec", new XtvecBundle))
+  val mtvec = Module(new CSRModule("Mtvec", new XtvecBundle){
+    val reset_mtvec = Option.when(enableResetMtvec)(IO(Input(UInt(PAddrBits.W))))
+    reset_mtvec.foreach{ init =>
+      val shouldReset = RegNext(false.B, true.B)
+      when(shouldReset){
+        reg := init.asTypeOf(reg)
+      }.elsewhen(wen){
+        reg.addr := wdata.addr
+        reg.mode := Mux(XtvecMode.isLegal(wdata.mode), wdata.mode, reg.mode)
+      }.otherwise{
+        reg := reg
+      }
+    }
+  })
     .setAddr(CSRs.mtvec)
 
   // Todo: support "Stimecmp/Vstimecmp" Extension, Version 1.0.0
@@ -333,21 +330,22 @@ trait MachineLevel { self: NewCSR =>
     regOut.SGEIP := Cat(hgeip.asUInt & hgeie.asUInt).orR
 
     // bit 13 LCOFIP
-    when (fromSip.LCOFIP.valid || fromVSip.LCOFIP.valid || wen) {
+    val lcofiReqHold = lcofiReq || RegNext(lcofiReq, false.B)
+    when(lcofiReqHold) {
+      reg.LCOFIP := lcofiReqHold
+    }.elsewhen (fromSip.LCOFIP.valid || fromVSip.LCOFIP.valid || wen) {
       reg.LCOFIP := Mux1H(Seq(
         fromSip.LCOFIP.valid  -> fromSip.LCOFIP.bits,
         fromVSip.LCOFIP.valid -> fromVSip.LCOFIP.bits,
         wen -> wdata.LCOFIP,
       ))
-    }.elsewhen(lcofiReq) {
-      reg.LCOFIP := lcofiReq
     }.otherwise {
       reg.LCOFIP := reg.LCOFIP
     }
 
     if (soc.IMSICParams.HasTEEIMSIC) {
       // bit 48 LCOFIP
-      regOut.LC48IP := aiaToCSR.notice_pending
+      regOut.LC48IP := aiaToCSR.noticePending
     }
   }).setAddr(CSRs.mip)
 
@@ -358,7 +356,7 @@ trait MachineLevel { self: NewCSR =>
     .setAddr(CSRs.mtval2)
 
   val mseccfg = Module(new CSRModule("Mseccfg", new CSRBundle {
-    val PMM   = EnvPMM(33, 32, wNoEffect).withReset(EnvPMM.Disable).withDescription("Machine security memory protection mode from the Smmpm extension.")
+    val PMM   = EnvPMM(33, 32, wNoFilter).withReset(EnvPMM.Disable).withDescription("Machine security memory protection mode from the Smmpm extension.")
     val MLPE  = RO(10).withDescription("Machine landing-pad enable from the Zicfilp extension.")
     val SSEED = RO( 9).withDescription("Seed CSR enable from the Zkr extension.")
     val USEED = RO( 8).withDescription("User seed CSR enable from the Zkr extension.")
@@ -383,12 +381,25 @@ trait MachineLevel { self: NewCSR =>
 
   val minstret = Module(new CSRModule("Minstret", new CounterValueBundle("Machine retired-instruction counter value.")) with HasMachineCounterControlBundle with HasRobCommitBundle with SmcntrpmfBundle with HasSiregCounterBundle {
     toSireg := regOut.asUInt
+    val written = RegInit(false.B)
+    val commitInstNum = robCommit.instNum.bits
+
+    when(robCommit.instNum.valid && commitInstNum.orR) {
+      written := false.B
+    }
+
     when(w.wen) {
       reg := w.wdata
+      written := true.B
     }.elsewhen(fromSireg.valid) {
       reg := fromSireg.bits
+      written := true.B
     }.elsewhen(!this.mcountinhibit.IR && robCommit.instNum.valid && countingEn) {
-      reg := reg.ALL.asUInt + robCommit.instNum.bits
+      when(written) {
+        reg := reg
+      }.otherwise {
+        reg := reg.ALL.asUInt + commitInstNum
+      }
     }.otherwise {
       reg := reg
     }
@@ -454,7 +465,8 @@ trait MachineLevel { self: NewCSR =>
     val ALL = RO(hartIdLen - 1, 0).withDescription("Hardware thread identifier.")
   }) {
     val hartid = IO(Input(UInt(hartIdLen.W)))
-    this.regOut.ALL := hartid
+    val dmode  = IO(Input(Bool()))
+    this.regOut.ALL := (if(hartIDDmodeWidth > 0) Mux(dmode, hartid(hartIDDmodeWidth - 1, 0), hartid) else hartid)
   })
     .setAddr(CSRs.mhartid)
 
@@ -600,7 +612,10 @@ class MstatusBundle extends CSRBundle {
   ).withDescription("Dirty summary bit for the floating-point or vector context.")
 }
 
-class MstatusModule(implicit override val p: Parameters) extends CSRModule("MStatus", new MstatusBundle)
+class MstatusModule(implicit override val p: Parameters) extends CSRModule("MStatus", new MstatusBundle {
+  // TraceRTL never executes the CSR writes that enable FP/vector, so they start enabled.
+  if (p(DebugOptionsKey).TraceRTLMode) Seq(FS, VS).foreach(_.withReset(ContextStatus.Clean))
+})
   with TrapEntryMEventSinkBundle
   with TrapEntryHSEventSinkBundle
   with DretEventSinkBundle
@@ -626,12 +641,12 @@ class MstatusModule(implicit override val p: Parameters) extends CSRModule("MSta
   reconnectReg()
 
   when (robCommit.fsDirty || writeFCSR) {
-    assert(reg.FS =/= ContextStatus.Off, "The [m|s]status.FS should not be Off when set dirty, please check decode")
+    assert(TraceRTLChoose(reg.FS =/= ContextStatus.Off, true.B), "The [m|s]status.FS should not be Off when set dirty, please check decode")
     reg.FS := ContextStatus.Dirty
   }
 
   when (robCommit.vsDirty || writeVCSR || robCommit.vstart.valid && robCommit.vstart.bits =/= 0.U) {
-    assert(reg.VS =/= ContextStatus.Off, "The [m|s]status.VS should not be Off when set dirty, please check decode")
+    assert(TraceRTLChoose(reg.VS =/= ContextStatus.Off, true.B), "The [m|s]status.VS should not be Off when set dirty, please check decode")
     reg.VS := ContextStatus.Dirty
   }
   // when MDT is explicitly written by 1, clear MIE

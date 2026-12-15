@@ -28,6 +28,7 @@ import xiangshan.backend.Bundles.DynInst
 import xiangshan.mem.mdp._
 import xiangshan.mem.Bundles._
 import xiangshan.cache._
+import xiangshan.tracertl.TracertlInfo
 
 class LoadQueueRAW(implicit p: Parameters) extends XSModule
   with HasDCacheParameters
@@ -84,8 +85,9 @@ class LoadQueueRAW(implicit p: Parameters) extends XSModule
     // only fo
     val pc = UInt(VAddrBits.W)
     val debugInfo = new PerfDebugInfo
+    val tracertlInfo = TracertlInfo()
   }
-  private def isOlder(left: UopEntry, right: UopEntry): Bool = isBefore(left.robIdx, right.robIdx)
+  private def isOlder(left: UopEntry, right: UopEntry): Bool = left.robIdx.isBeforeSlot(right.robIdx)
   val allocated = RegInit(VecInit(List.fill(LoadQueueRAWSize)(false.B))) // The control signals need to explicitly indicate the initial value
   val uop = Reg(Vec(LoadQueueRAWSize, new UopEntry))
   val paddrModule = Module(new LqPAddrModule(
@@ -112,18 +114,11 @@ class LoadQueueRAW(implicit p: Parameters) extends XSModule
   maskModule.io := DontCare
   val datavalid = RegInit(VecInit(List.fill(LoadQueueRAWSize)(false.B)))
 
-  // freeliset: store valid entries index.
-  // +---+---+--------------+-----+-----+
-  // | 0 | 1 |      ......  | n-2 | n-1 |
-  // +---+---+--------------+-----+-----+
-  val freeList = Module(new FreeList(
+  val freeList = Module(new BitMapFreeList(
     size = LoadQueueRAWSize,
-    allocWidth = LoadPipelineWidth,
-    freeWidth = 4,
-    enablePreAlloc = true,
-    moduleName = "LoadQueueRAW freelist"
-  ))
-  freeList.io := DontCare
+    allocWidth = LoadPipelineWidth
+  )).suggestName("LoadQueueRAWFreelist")
+  freeList.io.freeBitmap := ~allocated.asUInt
 
   //  LoadQueueRAW enqueue
   val canEnqueue = io.query.map(_.req.valid)
@@ -136,15 +131,13 @@ class LoadQueueRAW(implicit p: Parameters) extends XSModule
   // Allocate logic
   val acceptedVec = Wire(Vec(LoadPipelineWidth, Bool()))
   val enqIndexVec = Wire(Vec(LoadPipelineWidth, UInt(log2Up(LoadQueueRAWSize).W)))
+  freeList.io.allocateCount := PopCount(acceptedVec)
 
   // Enqueue
   for ((enq, w) <- io.query.map(_.req).zipWithIndex) {
     acceptedVec(w) := false.B
     paddrModule.io.wen(w) := false.B
     maskModule.io.wen(w) := false.B
-    freeList.io.doAllocate(w) := false.B
-
-    freeList.io.allocateReq(w) := true.B
 
     //  Allocate ready
     val offset = PopCount(needEnqueue.take(w))
@@ -155,8 +148,6 @@ class LoadQueueRAW(implicit p: Parameters) extends XSModule
     enqIndexVec(w) := enqIndex
     when (needEnqueue(w) && enq.ready) {
       acceptedVec(w) := true.B
-
-      freeList.io.doAllocate(w) := true.B
 
       //  Allocate new entry
       allocated(enqIndex) := true.B
@@ -179,6 +170,7 @@ class LoadQueueRAW(implicit p: Parameters) extends XSModule
       uop(enqIndex).ftqOffset := enq.bits.ftqOffset
       uop(enqIndex).pc := enq.bits.pc
       uop(enqIndex).debugInfo := enq.bits.debugInfo
+      uop(enqIndex).tracertlInfo.foreach(_ := enq.bits.tracertlInfo.get)
       datavalid(enqIndex) := enq.bits.dataValid
     }
     val debug_robIdx = enq.bits.robIdx.asUInt
@@ -186,11 +178,6 @@ class LoadQueueRAW(implicit p: Parameters) extends XSModule
   }
 
   //  LoadQueueRAW deallocate
-  val freeMaskVec = Wire(Vec(LoadQueueRAWSize, Bool()))
-
-  // init
-  freeMaskVec.map(e => e := false.B)
-
   // when the stores that "older than" current load address were ready.
   // current load will be released.
   for (i <- 0 until LoadQueueRAWSize) {
@@ -199,7 +186,6 @@ class LoadQueueRAW(implicit p: Parameters) extends XSModule
 
     when (allocated(i) && (deqNotBlock || needCancel)) {
       allocated(i) := false.B
-      freeMaskVec(i) := true.B
     }
   }
 
@@ -218,18 +204,15 @@ class LoadQueueRAW(implicit p: Parameters) extends XSModule
 
     when (allocated(revokeLastIndex) && revokeLastCycle) {
       allocated(revokeLastIndex) := false.B
-      freeMaskVec(revokeLastIndex) := true.B
       willRevoke(revokeLastIndex) := true.B
     }
     when (allocated(revokeLastLastIndex) && revokeLastLastCycle) {
       allocated(revokeLastLastIndex) := false.B
-      freeMaskVec(revokeLastLastIndex) := true.B
       willRevoke(revokeLastLastIndex) := true.B
     }
   }
-  freeList.io.free := freeMaskVec.asUInt
 
-  io.lqFull := freeList.io.empty
+  io.lqFull := !freeList.io.canAllocate.head
 
   /**
     * Store-Load Memory violation detection
@@ -326,7 +309,7 @@ class LoadQueueRAW(implicit p: Parameters) extends XSModule
 
     val addrMaskMatch = paddrModule.io.violationMmask(i).asUInt & maskModule.io.violationMmask(i).asUInt
     val entryNeedCheck = GatedValidRegNext(VecInit((0 until LoadQueueRAWSize).map(j => {
-      allocated(j) && storeIn(i).valid && isAfter(uop(j).robIdx, storeIn(i).bits.uop.robIdx) && datavalid(j) && !uop(j).robIdx.needFlush(io.redirect) && !willRevoke(j)
+      allocated(j) && storeIn(i).valid && uop(j).robIdx.isAfterSlot(storeIn(i).bits.uop.robIdx) && datavalid(j) && !uop(j).robIdx.needFlush(io.redirect) && !willRevoke(j)
     })))
     val lqViolationSelVec = VecInit((0 until LoadQueueRAWSize).map(j => {
       addrMaskMatch(j) && entryNeedCheck(j)
@@ -387,8 +370,8 @@ class LoadQueueRAW(implicit p: Parameters) extends XSModule
     redirect.bits.stFtqIdx    := stFtqIdx(i)
     redirect.bits.stFtqOffset := stFtqOffset(i)
     redirect.bits.level       := RedirectLevel.flush
-    redirect.bits.target      := rollbackLqWb(i).bits.pc
-    redirect.bits.debug_runahead_checkpoint_id := rollbackLqWb(i).bits.debugInfo.runahead_checkpoint_id
+    redirect.bits.tracertlInfo.foreach(_ := rollbackLqWb(i).bits.tracertlInfo.get)
+    redirect.bits.debug_runahead_checkpoint_id.foreach(_ := rollbackLqWb(i).bits.debugInfo.runahead_checkpoint_id)
     redirect
   })
   io.rollback := allRedirect
@@ -398,7 +381,7 @@ class LoadQueueRAW(implicit p: Parameters) extends XSModule
 
   // perf cnt
   val canEnqCount = PopCount(io.query.map(_.req.fire))
-  val validCount = freeList.io.validCount
+  val validCount = PopCount(allocated)
   val allowEnqueue = validCount <= (LoadQueueRAWSize - LoadPipelineWidth).U
   val rollbaclValid = io.rollback.map(_.valid).reduce(_ || _).asUInt
   val storeDelay = allRedirect.zipWithIndex.map{case (redirect, i) =>

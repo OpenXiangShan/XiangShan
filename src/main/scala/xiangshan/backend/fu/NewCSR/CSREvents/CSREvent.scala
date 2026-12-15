@@ -4,7 +4,7 @@ import chisel3._
 import chisel3.util._
 import org.chipsalliance.cde.config.Parameters
 import utility.{SignExt, ZeroExt}
-import xiangshan.HasXSParameter
+import xiangshan.{HasXSParameter, TriggerAction}
 import xiangshan.backend.fu.NewCSR.CSRBundles.{CauseBundle, PrivState}
 import xiangshan.backend.fu.NewCSR.CSRConfig._
 import xiangshan.backend.fu.NewCSR.CSRDefines.{HgatpMode, SatpMode}
@@ -99,10 +99,10 @@ trait CSREventBase {
 
     val bareAddr   = ZeroExt(addr(PAddrWidth - 1, 0), XLEN)
     // When enable virtual memory, the higher bit should fill with the msb of address of Sv39/Sv48/Sv57
-    val sv39Addr   = SignExt(addr.take(39), XLEN)
-    val sv39x4Addr = ZeroExt(addr.take(39 + 2), XLEN)
-    val sv48Addr   = SignExt(addr.take(48), XLEN)
-    val sv48x4Addr = ZeroExt(addr.take(48 + 2), XLEN)
+    val sv39Addr   = SignExt(addr.take(40), XLEN)
+    val sv39x4Addr = ZeroExt(addr.take(40 + 2), XLEN)
+    val sv48Addr   = SignExt(addr.take(49), XLEN)
+    val sv48x4Addr = ZeroExt(addr.take(49 + 2), XLEN)
 
     val trapAddr = Mux1H(Seq(
       isBare   -> bareAddr,
@@ -118,14 +118,14 @@ trait CSREventBase {
 
 class TrapEntryEventInput(implicit val p: Parameters) extends Bundle with HasXSParameter {
   val causeNO = Input(new CauseBundle)
-  val trapPc = Input(UInt(VaddrMaxWidth.W))
+  val trapPc = Input(UInt((VaddrMaxWidth+1).W))
   val trapPcGPA = Input(UInt(PAddrBitsMax.W))
   val trapInst = Input(ValidIO(UInt(InstWidth.W)))
   val fetchMalTval = Input(UInt(XLEN.W))
   val isCrossPageIPF = Input(Bool())
   val isHls = Input(Bool())
   val isFetchMalAddr = Input(Bool())
-  val isFetchBkpt = Input(Bool())
+  val trigger = Input(TriggerAction())
   val trapIsForVSnonLeafPTE = Input(Bool())
   val hasDTExcp = Input(Bool())
   val satpFlushFirstFetchFault = Input(Bool())

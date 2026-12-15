@@ -28,7 +28,8 @@ import org.chipsalliance.cde.config.Parameters
 import utility._
 import utils._
 import xiangshan._
-import xiangshan.backend.rob.{RobDebugRollingIO, RobPtr}
+import xiangshan.backend.rob.RobPtr
+import xiangshan.backend.rob.Rob.RobDebugRollingIO
 import xiangshan.cache.wpu._
 import xiangshan.mem.prefetch._
 import xiangshan.mem.Bundles.SbufferForwardReq
@@ -66,10 +67,18 @@ case class DCacheParameters
   numMemChannels: Int = 1,
 
   // Channel selection strategy
-  // true = select by address set低位
+  // true = select by address
   // false = select by MSHR ID
-  channelSelByAddr: Boolean = true
+  // only supported 'true' for now, cause L2 slices splite by address
+  channelSelByAddr: Boolean = true,
+
+  // ========== MissTrack / SpecMiss ==========
+  enMissTrack: Boolean = true,
+  missTrackEntries: Int = 16,
+  missTrackHashBits: Int = 5
 ) extends L1CacheParameters {
+  require(missTrackEntries >= 2, "MissTrack needs at least two entries")
+  require(missTrackHashBits > 0, "MissTrack hash must be nonempty")
   // if sets * blockBytes > 4KB(page size),
   // cache alias will happen,
   // we need to avoid this by recoding additional bits in L2 cache
@@ -383,6 +392,20 @@ trait HasDCacheParameters
     }
     source.ready := Mux1H((0 until n).map(i => (channel === i.U) -> outputs(i).ready))
     outputs
+  }
+
+  // to adapt muti-channel memory system, we need to select the channel for each request
+  def selectChannel(addr: UInt, mshrId: UInt): UInt = {
+    if (hasDualChannel) {
+      if (channelSelByAddr) get_block(addr)(memChannelBits - 1, 0)
+      else {
+        assert(false.B, "select channel by MSHR ID is not supported for now")
+        mshrId(memChannelBits - 1, 0)
+        // not supported for now, cause L2 slices splite by address
+      }
+    } else {
+      0.U(memChannelBits.W)
+    }
   }
 
   require(isPow2(nSets), s"nSets($nSets) must be pow2")
@@ -856,7 +879,6 @@ class DCacheIO(implicit p: Parameters) extends DCacheBundle {
   val l2_pf_store_only = Input(Bool())
   val lsu = new DCacheToLsuIO
   val error = ValidIO(new L1CacheErrorInfo)
-  val mshrFull = Output(Bool())
   val mshr_store_empty = Output(Bool())
   val memSetPattenDetected = Output(Bool())
   val lqEmpty = Input(Bool())
@@ -935,6 +957,34 @@ class DCacheMQQueryIOBundle(implicit p: Parameters) extends DCacheBundle
   val ready  = Input(Bool())
 }
 
+class DCacheSpecMissQueryIOBundle(implicit p: Parameters) extends DCacheBundle {
+  val req = ValidIO(new DCacheSpecMissReq)
+  val grant = Flipped(ValidIO(UInt(log2Up(cfg.nMissEntries).W)))
+}
+
+class DCacheSpecMissReq(implicit p: Parameters) extends MissTrackLine {
+  val pc = UInt(VAddrBits.W)
+  val grow = UInt(TLPermissions.aWidth.W)
+}
+
+class SpecMissFabricRequest(implicit p: Parameters) extends DCacheSpecMissReq {
+  val id = UInt(log2Up(cfg.nMissEntries).W)
+  val alias = UInt(VAddrBits.W)
+  val prefetch = Bool()
+  val channel = UInt(2.W)
+}
+
+class SpecMissFabricResolve(implicit p: Parameters) extends DCacheBundle {
+  val id = UInt(log2Up(cfg.nMissEntries).W)
+  val commit = Bool()
+}
+
+class SpecMissFabricIO(implicit p: Parameters) extends DCacheBundle {
+  val candidate = Vec(LoadPipelineWidth, DecoupledIO(new SpecMissFabricRequest))
+  // Resolution commits or cancels an already reserved slot and cannot be backpressured.
+  val resolve = Vec(LoadPipelineWidth, ValidIO(new SpecMissFabricResolve))
+}
+
 class MissReadyGen(val n: Int)(implicit p: Parameters) extends XSModule {
   val io = IO(new Bundle {
     val in = Vec(n, Flipped(DecoupledIO(new MissReq)))
@@ -959,6 +1009,10 @@ class MissReadyGen(val n: Int)(implicit p: Parameters) extends XSModule {
 class DCache()(implicit p: Parameters) extends LazyModule with HasDCacheParameters {
   override def shouldBeInlined: Boolean = false
 
+  val specFabricSource = Option.when(cfg.enMissTrack)(
+    BundleBridgeSource(() => new SpecMissFabricIO)
+  )
+
   val reqFields: Seq[BundleFieldBase] = Seq(
     PrefetchField(),
     ReqSourceField(),
@@ -976,7 +1030,7 @@ class DCache()(implicit p: Parameters) extends LazyModule with HasDCacheParamete
   // When channelSelByAddr is enabled, address space is partitioned across channels
   // using the lower memChannelBits of the block address.
   val clientNodes = Seq.tabulate(numMemChannels) { i =>
-    val visibility = if (channelSelByAddr) {
+    val visibility = if (hasDualChannel && channelSelByAddr) {
       // Partition address space: channel i gets addresses where the lower
       // memChannelBits of the block address equal i.
       val channelMask = ~BigInt(((1 << memChannelBits) - 1) * cfg.blockBytes)
@@ -1429,6 +1483,44 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
     }
   }
 
+  /** MissTrack observes all load ports and qualifies SpecMiss requests. */
+  if (cfg.enMissTrack) {
+    val misstrack = Module(new MissTrack)
+    // Keep ECC/readline control off the same-cycle MissTrack age cone. The
+    // table is advisory, so observing install/error events one cycle later is
+    // safe; the functional load/miss pipeline is unchanged.
+    val delayedInstall = RegNext(
+      mainPipe.io.misstrack_install,
+      0.U.asTypeOf(Valid(new MissTrackResident))
+    )
+    val delayedClear = RegNext(
+      mainPipe.io.error.valid || ldu.map(_.io.error.valid).reduce(_ || _),
+      false.B
+    )
+    for (w <- 0 until LoadPipelineWidth) {
+      misstrack.io.loads(w) := ldu(w).io.mtrack
+      ldu(w).io.specmiss := misstrack.io.spec(w)
+      ldu(w).io.mshr_full := missQueue.io.full
+    }
+    misstrack.io.install := delayedInstall
+    val tagWrite = mainPipe.io.tag_write
+    val metaWrite = mainPipe.io.meta_write
+    // Both ports belong to the same MainPipe s3 transaction. Tag writes remove
+    // the old occupant; installation of the new line is handled independently.
+    misstrack.io.invalidate.valid := tagWrite.fire ||
+      (metaWrite.fire && !metaWrite.bits.meta.coh.isValid())
+    misstrack.io.invalidate.bits.idx := metaWrite.bits.idx
+    misstrack.io.invalidate.bits.way := metaWrite.bits.way_en
+    // Error reports can arrive after the s2 training observation. Conservatively
+    // clear the small history table; normal cache error handling remains intact.
+    misstrack.io.clear := delayedClear
+  } else {
+    for (w <- 0 until LoadPipelineWidth) {
+      ldu(w).io.specmiss := false.B
+      ldu(w).io.mshr_full := missQueue.io.full
+    }
+  }
+
   //----------------------------------------
   // load pipe
   // the s1 kill signal
@@ -1572,6 +1664,23 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
   missQueue.io.wbq_block_miss_req := wb.io.block_miss_req
 
   missReadyGen.io.queryMQ <> missQueue.io.queryMQ
+  for (w <- 0 until LoadPipelineWidth) {
+    ldu(w).io.spec_query <> missQueue.io.spec_query(w)
+  }
+  outer.specFabricSource match {
+    case Some(source) =>
+      val fabric = source.bundle
+      for (w <- 0 until LoadPipelineWidth) {
+        fabric.candidate(w).valid := missQueue.io.spec_fabric.candidate(w).valid
+        fabric.candidate(w).bits := missQueue.io.spec_fabric.candidate(w).bits
+        missQueue.io.spec_fabric.candidate(w).ready := fabric.candidate(w).ready
+        fabric.resolve(w) := missQueue.io.spec_fabric.resolve(w)
+      }
+    case None =>
+      for (w <- 0 until LoadPipelineWidth) {
+        missQueue.io.spec_fabric.candidate(w).ready := false.B
+      }
+  }
   io.cmoOpReq <> missQueue.io.cmo_req
   io.cmoOpResp <> missQueue.io.cmo_resp
 
@@ -1589,9 +1698,6 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
   // If a store is miss and accepted by mshr, Sbuffer releases the entry and mshr provides corresponding st-ld forwarding data.
   missQueue.io.forward_stData := io.lsu.forward_mshrStData
 
-  // refill to load queue
- // io.lsu.lsq <> missQueue.io.refill_to_ldq
-
   // tilelink stuff
   // ========== Multi-channel support ==========
   // Each channel connects to its corresponding MissQueue TL interface
@@ -1603,6 +1709,7 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
   missQueue.io.evict_set := mainPipe.io.evict_set
   missQueue.io.btot_ways_for_set <> mainPipe.io.btot_ways_for_set
   missQueue.io.replace <> mainPipe.io.replace
+  missQueue.io.store_block <> mainPipe.io.store_block
   val probeArb = Wire(Decoupled(new TLBundleB(edge.bundle)))
   TLArbiter.lowest(edge, probeArb, buses.map(_.b):_*)
   missQueue.io.probe.req.valid := probeArb.valid
@@ -1779,7 +1886,6 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
   val num_loads = PopCount(ldu.map(e => e.io.lsu.req.fire))
   XSPerfAccumulate("num_loads", num_loads)
 
-  io.mshrFull := missQueue.io.full
   io.l1Miss := missQueue.io.l1Miss
 
   // performance counter

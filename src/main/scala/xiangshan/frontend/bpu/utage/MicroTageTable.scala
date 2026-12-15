@@ -48,18 +48,12 @@ class MicroTageTable(
     val usefulReset:   Bool                = Input(Bool())
     val sramResetDone: Bool                = Output(Bool())
     val contextFlush:  Option[Bool]        = Option.when(HasBpuFlush)(Input(Bool()))
-    val bpuFlushing:   Option[Bool]        = Option.when(HasBpuFlush)(Input(Bool()))
   }
   val io = IO(new MicroTageTableIO)
-
-  private val contextFlush = if (HasBpuFlush) io.contextFlush.get else false.B
-  private val bpuFlushing  = if (HasBpuFlush) io.bpuFlushing.get  else false.B
-
   // Write buffer to handle write conflicts
   private val wbuffer = Module(new BypassShadowBuffer(numSets, tableId, numBanks))
   if (HasBpuFlush) {
-    wbuffer.io.contextFlush.get := contextFlush
-    wbuffer.io.bpuFlushing.get  := bpuFlushing
+    wbuffer.io.contextFlush.get := io.contextFlush.get
   }
 
   // Banked SRAM for storing MicroTage entries
@@ -78,9 +72,7 @@ class MicroTageTable(
     )).suggestName(s"utage_entry_sram_bank${bankIdx}")
   }
   if (HasBpuFlush) {
-    entrySram.foreach { bank =>
-      bank.extra_reset.get := contextFlush
-    }
+    entrySram.foreach(_.extra_reset.get := io.contextFlush.get)
   }
 
   // Calculate bank selection for read access
@@ -90,7 +82,7 @@ class MicroTageTable(
 
   // Read from all SRAM banks
   entrySram.zipWithIndex.foreach { case (bank, bankIdx) =>
-    bank.io.r.req.valid       := bankOH(bankIdx) && io.req.valid
+    bank.io.r.req.valid       := bankOH(bankIdx)
     bank.io.r.req.bits.setIdx := bankReadInnerIndex
   }
 
@@ -109,12 +101,7 @@ class MicroTageTable(
   private val bufferReadEntry = wbuffer.io.resp.readEntry
   // Convert SRAM response to proper type
   private val sramRealReadEntry = WireDefault(0.U.asTypeOf(new MicroTageEntry))
-  private val sramReadEntry =
-    if (HasBpuFlush) {
-      Mux(bpuFlushing, 0.U.asTypeOf(new MicroTageEntry), bankReadEntries.asTypeOf(new MicroTageEntry))
-    } else {
-      bankReadEntries.asTypeOf(new MicroTageEntry)
-    }
+  private val sramReadEntry     = bankReadEntries.asTypeOf(new MicroTageEntry)
   sramRealReadEntry := sramReadEntry
 
   // Select data from buffer (if hit) or SRAM (if miss)

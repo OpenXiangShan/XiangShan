@@ -22,7 +22,6 @@ import utility.XSError
 import utility.XSPerfAccumulate
 import utility.XSWarn
 import xiangshan.frontend.PrunedAddr
-import xiangshan.frontend.PrunedAddrInit
 import xiangshan.frontend.bpu.Train
 
 // PHR: Predicted History Register
@@ -40,25 +39,21 @@ class Phr(implicit p: Parameters) extends PhrModule with HasPhrParameters with H
     val oldFoldedPhr:   PhrAllFoldedHistories = Output(new PhrAllFoldedHistories(AllFoldedHistoryInfo))
     val trainFoldedPhr: PhrAllFoldedHistories = Output(new PhrAllFoldedHistories(AllFoldedHistoryInfo))
 
-    // Context flush ports (SPEC 11 §4.1): PHR is all registers so the clear finishes in one
-    // cycle; bpuFlushing blocks the three update paths for the whole flush window. PHR has no
-    // CSR flush-enable bit and joins every accepted flush transaction. None of these ports is
-    // generated when HasBpuFlush is off.
     val contextFlush: Option[Bool] = Option.when(HasBpuFlush)(Input(Bool()))
     val bpuFlushing:  Option[Bool] = Option.when(HasBpuFlush)(Input(Bool()))
     val resetDone:    Option[Bool] = Option.when(HasBpuFlush)(Output(Bool()))
   }
   val io: PhrIO = IO(new PhrIO)
 
-  // Unpack the flush inputs once (SPEC 11 §4.1); all consumers use these aliases.
   private val contextFlush = if (HasBpuFlush) io.contextFlush.get else false.B
   private val bpuFlushing  = if (HasBpuFlush) io.bpuFlushing.get else false.B
 
   private val phr    = RegInit(0.U.asTypeOf(Vec(PhrHistoryLength, Bool())))
   private val phrPtr = RegInit(0.U.asTypeOf(new PhrPtr))
 
-  // s1Train and s3 override commit to the physical PHR one cycle later.
-  // A redirect cancels any pending write; s3 override also cancels pending writes from s1.
+  // s1Train, s2 override and s3 override commit to the physical PHR one
+  // cycle later. A redirect cancels any pending write; either override also
+  // cancels pending writes from s1.
   private val pendingValid     = RegInit(false.B)
   private val pendingTaken     = RegInit(false.B)
   private val pendingLowBits   = RegInit(0.U(PathHashHighWidth.W))
@@ -90,10 +85,7 @@ class Phr(implicit p: Parameters) extends PhrModule with HasPhrParameters with H
    */
 
   private val s0_stall = io.train.s0_stall
-  // All three update sources are blocked for the whole flush window, not just the single
-  // contextFlush cycle: old-context redirect/override/train can keep arriving while the BPU
-  // waits for the SRAM-based predictors to finish clearing (SPEC 11 §4.4).
-  private val s1_valid = io.s1Train.valid && (if (HasBpuFlush) !bpuFlushing else true.B)
+  private val s1_valid = io.s1Train.valid
   private val s0_fire  = io.train.stageCtrl.s0_fire
   private val s1_fire  = io.train.stageCtrl.s1_fire
   private val s2_fire  = io.train.stageCtrl.s2_fire
@@ -124,13 +116,21 @@ class Phr(implicit p: Parameters) extends PhrModule with HasPhrParameters with H
 
   private val s1UpdateData    = WireInit(0.U.asTypeOf(new PhrUpdateData))
   private val redirectData    = WireInit(0.U.asTypeOf(new PhrUpdateData))
-  private val s3_override     = WireInit(false.B)
-  private val s3_overrideData = WireInit(0.U.asTypeOf(new PhrUpdateData))
+  private val s2_overrideData = Wire(new PhrUpdateData)
+  private val s3_overrideData = Wire(new PhrUpdateData)
+  s2_overrideData.fromUpdateStage(io.train.s2)
+  s3_overrideData.fromUpdateStage(io.train.s3)
+  private val s2_override = s2_overrideData.valid
+  private val s3_override = s3_overrideData.valid
 
   private val redirectS0PhrPtr     = WireInit(0.U.asTypeOf(new PhrPtr))
   private val redirectS0PhrLowBits = WireInit(0.U(PathHashHighWidth.W))
   private val redirectS0FoldedPhr  = WireInit(0.U.asTypeOf(new PhrAllFoldedHistories(AllFoldedHistoryInfo)))
   private val redirectUpdate       = WireInit(0.U.asTypeOf(new PhrUpdateResult))
+  private val s2S0PhrPtr           = WireInit(0.U.asTypeOf(new PhrPtr))
+  private val s2S0PhrLowBits       = WireInit(0.U(PathHashHighWidth.W))
+  private val s2S0FoldedPhr        = WireInit(0.U.asTypeOf(new PhrAllFoldedHistories(AllFoldedHistoryInfo)))
+  private val s2Update             = WireInit(0.U.asTypeOf(new PhrUpdateResult))
   private val s3S0PhrPtr           = WireInit(0.U.asTypeOf(new PhrPtr))
   private val s3S0PhrLowBits       = WireInit(0.U(PathHashHighWidth.W))
   private val s3S0FoldedPhr        = WireInit(0.U.asTypeOf(new PhrAllFoldedHistories(AllFoldedHistoryInfo)))
@@ -145,42 +145,41 @@ class Phr(implicit p: Parameters) extends PhrModule with HasPhrParameters with H
 
   redirectData.valid   := io.train.redirect.valid && (if (HasBpuFlush) !bpuFlushing else true.B)
   redirectData.taken   := io.train.redirect.bits.taken
-  redirectData.cfiPc   := io.train.redirect.bits.cfiPc
-  redirectData.target  := io.train.redirect.bits.target
+  redirectData.cfiPc   := io.train.redirect.bits.cfiPc.unGuard
+  redirectData.target  := io.train.redirect.bits.target.unGuard
   redirectData.phrMeta := io.train.redirect.bits.meta.phr
-
-  s3_override             := io.train.s3_override && (if (HasBpuFlush) !bpuFlushing else true.B)
-  s3_overrideData.valid   := s3_override
-  s3_overrideData.taken   := io.train.s3_prediction.taken
-  s3_overrideData.cfiPc   := getCfiPcFromPosition(io.train.s3_startPc, io.train.s3_prediction.cfiPosition)
-  s3_overrideData.target  := io.train.s3_prediction.target
-  s3_overrideData.phrMeta := io.train.s3_phrMeta
 
   s1UpdateData.valid              := s1_valid
   s1UpdateData.taken              := io.s1Train.prediction.taken
   s1UpdateData.cfiPc              := getCfiPcFromPosition(io.s1Train.startPc, io.s1Train.prediction.cfiPosition)
-  s1UpdateData.target             := io.s1Train.prediction.target
+  s1UpdateData.target             := io.s1Train.prediction.target.unGuard
   s1UpdateData.phrMeta.phrPtr     := s1_phrPtr
   s1UpdateData.phrMeta.phrLowBits := s1_phrLowBits
 
   // Compute all ShiftBits values and the high bits of the hash
   private val redirectHashComponents = getPathHashComponents(redirectData.cfiPc, redirectData.target)
+  private val s2HashComponents       = getPathHashComponents(s2_overrideData.cfiPc, s2_overrideData.target)
   private val s3HashComponents       = getPathHashComponents(s3_overrideData.cfiPc, s3_overrideData.target)
   private val s1HashComponents       = getPathHashComponents(s1UpdateData.cfiPc, s1UpdateData.target)
 
   private val redirectShiftBits = redirectHashComponents._1
   private val redirectHashHigh  = redirectHashComponents._2
+  private val s2ShiftBits       = s2HashComponents._1
+  private val s2HashHigh        = s2HashComponents._2
   private val s3ShiftBits       = s3HashComponents._1
   private val s3HashHigh        = s3HashComponents._2
 
   // Compute all phrPtr and phrLowBits for updates
   redirectUpdate := getUpdatePtrs(redirectData, redirectHashHigh)
+  s2Update       := getUpdatePtrs(s2_overrideData, s2HashHigh)
   s3Update       := getUpdatePtrs(s3_overrideData, s3HashHigh)
   s1Update       := getUpdatePtrs(s1UpdateData, s1HashComponents._2)
   private val s1ShiftBits = s1HashComponents._1
 
   redirectS0PhrPtr     := redirectUpdate.phrPtr
   redirectS0PhrLowBits := redirectUpdate.phrLowBits
+  s2S0PhrPtr           := s2Update.phrPtr
+  s2S0PhrLowBits       := s2Update.phrLowBits
   s3S0PhrPtr           := s3Update.phrPtr
   s3S0PhrLowBits       := s3Update.phrLowBits
   s1S0PhrPtr           := Mux(io.s1Train.prediction.taken, s1Update.phrPtr, s1_phrPtr)
@@ -191,6 +190,7 @@ class Phr(implicit p: Parameters) extends PhrModule with HasPhrParameters with H
     Seq(
       redirectData.valid -> redirectS0PhrPtr,
       s3_override        -> s3S0PhrPtr,
+      s2_override        -> s2S0PhrPtr,
       s1_valid           -> s1S0PhrPtr
     )
   )
@@ -199,6 +199,7 @@ class Phr(implicit p: Parameters) extends PhrModule with HasPhrParameters with H
     Seq(
       redirectData.valid -> redirectS0PhrPtr,
       s3_override        -> s3S0PhrPtr,
+      s2_override        -> s2S0PhrPtr,
       s1_valid           -> s1S0PhrPtr
     )
   )
@@ -219,8 +220,20 @@ class Phr(implicit p: Parameters) extends PhrModule with HasPhrParameters with H
     RegEnable(s2_oldestBits, 0.U.asTypeOf(new PhrAllFoldedHistoryOldestBits(AllFoldedHistoryInfo)), s2_fire)
 
   XSError(
-    s3_fire && s3_override && s3_phrMeta.asUInt =/= io.train.s3_phrMeta.asUInt,
+    s2_fire && s2_override && s2_phrMeta.asUInt =/= io.train.s2.phrMeta.asUInt,
+    "s2_phrMeta mismatch!\n"
+  )
+  XSError(
+    s3_fire && s3_override && s3_phrMeta.asUInt =/= io.train.s3.phrMeta.asUInt,
     "s3_phrMeta mismatch!\n"
+  )
+
+  s2S0FoldedPhr := getNextFoldedPhr(
+    s2_overrideData,
+    s2_oldestBits,
+    s2_foldedPhrReg,
+    s2HashHigh,
+    s2ShiftBits
   )
 
   s3S0FoldedPhr := getNextFoldedPhr(
@@ -255,13 +268,19 @@ class Phr(implicit p: Parameters) extends PhrModule with HasPhrParameters with H
 
   private val redirectBits = Cat(redirectS0PhrLowBits, redirectShiftBits)
 
-  private val s1UpdateWins = s1_valid && io.s1Train.prediction.taken && !redirectData.valid && !s3_override
+  private val s1UpdateWins =
+    s1_valid && io.s1Train.prediction.taken && !redirectData.valid && !s3_override && !s2_override
+  private val s2UpdateWins = s2_override && !redirectData.valid && !s3_override
   private val s3UpdateWins = s3_override && !redirectData.valid
-  pendingValid := s3UpdateWins || s1UpdateWins
+  pendingValid := s3UpdateWins || s2UpdateWins || s1UpdateWins
   when(s3UpdateWins) {
     pendingTaken     := s3_overrideData.taken
     pendingLowBits   := s3S0PhrLowBits
     pendingShiftBits := s3ShiftBits
+  }.elsewhen(s2UpdateWins) {
+    pendingTaken     := s2_overrideData.taken
+    pendingLowBits   := s2S0PhrLowBits
+    pendingShiftBits := s2ShiftBits
   }.elsewhen(s1UpdateWins) {
     pendingTaken     := true.B
     pendingLowBits   := s1S0PhrLowBits
@@ -293,6 +312,7 @@ class Phr(implicit p: Parameters) extends PhrModule with HasPhrParameters with H
     Seq(
       redirectData.valid                        -> redirectS0FoldedPhr,
       s3_override                               -> s3S0FoldedPhr,
+      s2_override                               -> s2S0FoldedPhr,
       (s1_valid && io.s1Train.prediction.taken) -> s1S0FoldedPhr
     )
   )
@@ -318,6 +338,7 @@ class Phr(implicit p: Parameters) extends PhrModule with HasPhrParameters with H
     Seq(
       redirectData.valid -> computeAllFoldedPhr(redirectPhr),
       s3_override        -> s3_foldedPhrReg,
+      s2_override        -> s2_foldedPhrReg,
       s1_valid           -> s1_foldedPhrReg
     )
   )
@@ -331,53 +352,15 @@ class Phr(implicit p: Parameters) extends PhrModule with HasPhrParameters with H
   io.trainFoldedPhr := metaPhrFolded
   io.oldFoldedPhr   := oldFoldedPhr
 
-  /* *** context flush (structurally eliminated when HasBpuFlush is off) (SPEC 11 §4.2~§4.6) *** */
   if (HasBpuFlush) {
-    // Register clears only land at the end-of-cycle write, so on the contextFlush cycle both
-    // read paths could still present old-context history; zero the seven locally-generated
-    // outputs combinationally (§4.5). trainFoldedPhr is derived from commit meta, which does
-    // not follow the local clear, so it stays forced to zero for the whole bpuFlushing window.
     when(contextFlush) {
-      io.phr          := 0.U(PhrHistoryLength.W)
-      io.phrMeta      := 0.U.asTypeOf(new PhrMeta)
-      io.s0_foldedPhr := 0.U.asTypeOf(new PhrAllFoldedHistories(AllFoldedHistoryInfo))
-      io.s1_foldedPhr := 0.U.asTypeOf(new PhrAllFoldedHistories(AllFoldedHistoryInfo))
-      io.s2_foldedPhr := 0.U.asTypeOf(new PhrAllFoldedHistories(AllFoldedHistoryInfo))
-      io.s3_foldedPhr := 0.U.asTypeOf(new PhrAllFoldedHistories(AllFoldedHistoryInfo))
-      io.oldFoldedPhr := 0.U.asTypeOf(new PhrAllFoldedHistories(AllFoldedHistoryInfo))
-    }
-    when(bpuFlushing) {
-      io.trainFoldedPhr := 0.U.asTypeOf(new PhrAllFoldedHistories(AllFoldedHistoryInfo))
-    }
-
-    // Last-connect clear of every register holding old-context state, with priority over the
-    // same-cycle three-path updates and the pending write-back to the physical phr: phr/phrPtr
-    // (§4.2, phrPtr must return to flag=false/value=0 or updatePtr starts from a stale ring
-    // position), pending payload (§4.3.1), folded-PHR pipeline and s1 snapshot (§4.3.1),
-    // PhrMeta pipeline and S3 pre-read oldest bits (§4.3.2). s1_phrMeta and s2_oldestBits are
-    // combinational and read the cleared state, so they need no explicit clear.
-    when(contextFlush) {
-      phr    := 0.U.asTypeOf(Vec(PhrHistoryLength, Bool()))
-      phrPtr := 0.U.asTypeOf(new PhrPtr)
-
-      pendingValid     := false.B
-      pendingTaken     := false.B
-      pendingLowBits   := 0.U
-      pendingShiftBits := 0.U
-
+      phr             := 0.U.asTypeOf(Vec(PhrHistoryLength, Bool()))
+      phrPtr          := 0.U.asTypeOf(new PhrPtr)
+      pendingValid    := false.B
       s0_foldedPhrReg := 0.U.asTypeOf(new PhrAllFoldedHistories(AllFoldedHistoryInfo))
       s1_foldedPhrReg := 0.U.asTypeOf(new PhrAllFoldedHistories(AllFoldedHistoryInfo))
-      s2_foldedPhrReg := 0.U.asTypeOf(new PhrAllFoldedHistories(AllFoldedHistoryInfo))
-      s3_foldedPhrReg := 0.U.asTypeOf(new PhrAllFoldedHistories(AllFoldedHistoryInfo))
-
-      s1_phrPtr     := 0.U.asTypeOf(new PhrPtr)
-      s2_phrMeta    := 0.U.asTypeOf(new PhrMeta)
-      s3_phrMeta    := 0.U.asTypeOf(new PhrMeta)
-      s3_oldestBits := 0.U.asTypeOf(new PhrAllFoldedHistoryOldestBits(AllFoldedHistoryInfo))
+      s1_phrPtr       := 0.U.asTypeOf(new PhrPtr)
     }
-
-    // PHR is all registers: the one-cycle clear above is the whole reset, so done is exactly
-    // "not currently clearing" (§4.6); it does not depend on bpuFlushing.
     io.resetDone.get := !contextFlush
   }
 

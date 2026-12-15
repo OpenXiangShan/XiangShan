@@ -25,11 +25,14 @@ import xiangshan.CtrlFlow
 import xiangshan.ExceptionNO
 import xiangshan.TriggerAction
 import xiangshan.XSCoreParamsKey
+import xiangshan.backend.fu.vector.Bundles.VType
 import xiangshan.frontend.ExceptionType
 import xiangshan.frontend.FetchToIBuffer
+import xiangshan.frontend.Pc
 import xiangshan.frontend.PreDecodeInfo
-import xiangshan.frontend.PrunedAddr
 import xiangshan.frontend.ftq.FtqPtr
+import xiangshan.tracertl.TracertlInfo
+import xiangshan.tracertl.TracertlInstrBundle
 
 // FIXME: these ptrs have ambiguous names
 // FIXME: if these ptrs are never used outside ibuffer, we can move them to class IBuffer as private inner classes
@@ -47,16 +50,17 @@ class IBufBankPtr(implicit p: Parameters) extends CircularQueuePtr[IBufBankPtr](
     ) {}
 
 class IBufEntry(implicit p: Parameters) extends IBufferBundle {
-  val inst:             UInt       = UInt(32.W)
-  val pc:               PrunedAddr = PrunedAddr(VAddrBits)
-  val foldpc:           UInt       = UInt(MemPredPCWidth.W)
-  val isRvc:            Bool       = Bool()
-  val predTaken:        Bool       = Bool()
-  val fixedTaken:       Bool       = Bool()
-  val ftqPtr:           FtqPtr     = new FtqPtr
-  val instrEndOffset:   UInt       = UInt(FetchBlockInstOffsetWidth.W)
-  val triggered:        UInt       = TriggerAction()
-  val isLastInFtqEntry: Bool       = Bool()
+  val inst:             UInt   = UInt(32.W)
+  val pc:               Pc     = Pc()
+  val foldpc:           UInt   = UInt(MemPredPCWidth.W)
+  val isRvc:            Bool   = Bool()
+  val predTaken:        Bool   = Bool()
+  val ftqPtr:           FtqPtr = new FtqPtr
+  val instrEndOffset:   UInt   = UInt(FetchBlockInstOffsetWidth.W)
+  val triggered:        UInt   = TriggerAction()
+  val isLastInFtqEntry: Bool   = Bool()
+
+  val tracertlInfo: Option[TracertlInstrBundle] = TracertlInfo()
 
   val debug_seqNum: InstSeqNum = InstSeqNum()
 
@@ -66,12 +70,12 @@ class IBufEntry(implicit p: Parameters) extends IBufferBundle {
     foldpc           := fetch.foldpc(i)
     isRvc            := fetch.isRvc(i)
     predTaken        := fetch.instrEndOffset(i).predTaken
-    fixedTaken       := fetch.instrEndOffset(i).fixedTaken
     ftqPtr           := fetch.ftqPtr(i)
     instrEndOffset   := fetch.instrEndOffset(i).offset
     triggered        := fetch.triggered(i)
     isLastInFtqEntry := fetch.isLastInFtqEntry(i)
     debug_seqNum     := fetch.debug_seqNum(i)
+    tracertlInfo.foreach(_ := fetch.tracertlInfo.get(i))
     this
   }
 
@@ -84,7 +88,6 @@ class IBufEntry(implicit p: Parameters) extends IBufferBundle {
     result.foldpc             := foldpc
     result.isRvc              := isRvc
     result.predTaken          := predTaken
-    result.fixedTaken         := fixedTaken
     result.ftqPtr             := ftqPtr
     result.exceptionType      := exception.exceptionType
     result.exceptionCrossPage := exception.exceptionCrossPage
@@ -92,8 +95,11 @@ class IBufEntry(implicit p: Parameters) extends IBufferBundle {
     result.hasSatpFlush       := exception.hasSatpFlush
     result.triggered          := triggered
     result.isLastInFtqEntry   := isLastInFtqEntry
+    result.vtype              := DontCare // assign outside
+    result.specvtype          := DontCare // assign outside
     result.debug_seqNum       := debug_seqNum
     result.instrEndOffset     := instrEndOffset
+    result.tracertlInfo.foreach(_ := tracertlInfo.get)
     result
   }
 }
@@ -118,11 +124,10 @@ class IBufExceptionEntry(implicit p: Parameters) extends IBufferBundle {
 // in the IBuffer, which will be differentiated from IBufEntry.
 class IBufOutEntry(implicit p: Parameters) extends IBufferBundle {
   val inst:               UInt          = UInt(32.W)
-  val pc:                 PrunedAddr    = PrunedAddr(VAddrBits)
+  val pc:                 Pc            = Pc()
   val foldpc:             UInt          = UInt(MemPredPCWidth.W)
   val isRvc:              Bool          = Bool()
   val predTaken:          Bool          = Bool()
-  val fixedTaken:         Bool          = Bool()
   val ftqPtr:             FtqPtr        = new FtqPtr
   val exceptionType:      ExceptionType = new ExceptionType
   val exceptionCrossPage: Bool          = Bool()
@@ -131,7 +136,12 @@ class IBufOutEntry(implicit p: Parameters) extends IBufferBundle {
   val triggered:          UInt          = TriggerAction()
   val isLastInFtqEntry:   Bool          = Bool()
   val instrEndOffset:     UInt          = UInt(FetchBlockInstOffsetWidth.W)
-  val debug_seqNum:       InstSeqNum    = InstSeqNum()
+  val vtype:              VType         = VType()
+  val specvtype:          VType         = VType()
+
+  val tracertlInfo: Option[TracertlInstrBundle] = TracertlInfo()
+
+  val debug_seqNum: InstSeqNum = InstSeqNum()
 
   def toCtrlFlow: CtrlFlow = {
     val cf = Wire(new CtrlFlow)
@@ -148,18 +158,20 @@ class IBufOutEntry(implicit p: Parameters) extends IBufferBundle {
     cf.satpFlushFirstFetchFault                      := hasSatpFlush && exceptionType.hasException
     cf.trigger                                       := triggered
     cf.isRvc                                         := isRvc
-    cf.fixedTaken                                    := fixedTaken
     cf.predTaken                                     := predTaken
     cf.crossPageIPFFix                               := exceptionCrossPage
     cf.storeSetHit                                   := DontCare
-    cf.waitForRobIdx                                 := DontCare
+    cf.waitSqIdx                                     := DontCare
     cf.loadWaitBit                                   := DontCare
     cf.loadWaitStrict                                := DontCare
     cf.ssid                                          := DontCare
     cf.ftqPtr                                        := ftqPtr
     cf.ftqOffset                                     := instrEndOffset
     cf.isLastInFtqEntry                              := isLastInFtqEntry
+    cf.vtype                                         := vtype
+    cf.specvtype                                     := specvtype
     cf.debug_seqNum                                  := debug_seqNum
+    cf.tracertlInfo.foreach(_ := tracertlInfo.get)
     cf
   }
 }

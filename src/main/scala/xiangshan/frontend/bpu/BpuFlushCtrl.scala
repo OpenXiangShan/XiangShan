@@ -19,14 +19,16 @@ import chisel3._
 import chisel3.util._
 
 class BpuFlushCtrlIO(numPredictors: Int) extends Bundle {
-  val flush      = Input(Bool())       // phase-1: io.flush (Bpu top-level Option port's .get)
-  val redirectEn = Input(Bool())       // phase-2: io.fromFtq.redirect.valid
-  val bpuFlushEn = Input(Bool())       // sticky enable: once set, sbpctl.BPU_FLUSH_EN stays high until reset
-  val flushMask  = Input(UInt(numPredictors.W))  // per-predictor enables on the phase-1 cycle
-  val resetDone  = Input(Bool())       // aggregated done: all predictors selected by activeFlushMask
-  val contextFlush = Output(Bool())
-  val bpuFlushing  = Output(Bool())
-  val activeFlushMask = Output(UInt(numPredictors.W)) // mask latched for this transaction
+  val flush      = Input(Bool()) // phase-1
+  val redirectEn = Input(Bool()) // phase-2
+  val bpuFlushEn = Input(Bool())
+  val flushMask  = Input(UInt(numPredictors.W))
+  val resetDone  = Input(Bool()) // aggregated
+
+  val contextFlush    = Output(Bool())
+  val bpuFlushing     = Output(Bool())
+  val activeFlushMask = Output(UInt(numPredictors.W))
+  val stall           = Output(Bool()) // s_waiting or s_flushing
 }
 
 class BpuFlushCtrl(numPredictors: Int, minWindow: Int) extends Module {
@@ -34,18 +36,16 @@ class BpuFlushCtrl(numPredictors: Int, minWindow: Int) extends Module {
   val io = IO(new BpuFlushCtrlIO(numPredictors))
 
   val s_idle :: s_waiting :: s_flushing :: s_done :: Nil = Enum(4)
-  val flushState = RegInit(s_idle)
-  val activeFlushMask = RegInit(0.U(numPredictors.W))
+  val flushState                                         = RegInit(s_idle)
+  val activeFlushMask                                    = RegInit(0.U(numPredictors.W))
 
   val acceptFlush = (flushState === s_idle) && io.flush && io.bpuFlushEn
   when(acceptFlush) {
-    activeFlushMask := io.flushMask // snapshot at transaction start, mid-transaction CSR writes take no effect
+    activeFlushMask := io.flushMask
   }
   io.activeFlushMask := activeFlushMask
 
-  // Count only s_flushing cycles, excluding the contextFlush trigger cycle.
-  // At T+j the counter is j-1; with minWindow=256, the earliest exit is T+257.
-  // Saturate while waiting for slower tables, and restart on each contextFlush.
+  // counts s_flushing cycles only, saturates at minWindow - 1
   val windowCnt = RegInit(0.U(log2Ceil(minWindow).W))
   val windowMet = windowCnt === (minWindow - 1).U
   when(io.contextFlush) {
@@ -54,20 +54,18 @@ class BpuFlushCtrl(numPredictors: Int, minWindow: Int) extends Module {
     windowCnt := windowCnt + 1.U
   }
 
-  // state transitions
   when(acceptFlush) {
     flushState := s_waiting
   }.elsewhen(flushState === s_waiting && io.redirectEn) {
-    flushState := s_flushing   // contextFlush is high in this cycle, next cycle enters flushing
+    flushState := s_flushing
   }.elsewhen(flushState === s_flushing && io.resetDone && windowMet) {
-    flushState := s_done       // all selected tables are done and the minimum window has elapsed
+    flushState := s_done
   }.elsewhen(flushState === s_done) {
-    flushState := s_idle       // stays for 1 cycle only, reserved for future completion handling
+    flushState := s_idle
   }
 
-  // contextFlush is high only on the waiting -> flushing transition cycle
-  io.contextFlush := (flushState === s_waiting) && io.redirectEn
-
-  // bpuFlushing covers the whole flush window: cycle T contextFlush ~ the state machine leaves s_flushing
-  io.bpuFlushing := io.contextFlush || (flushState === s_flushing)
+  io.contextFlush := (flushState === s_waiting) && io.redirectEn // cycle T only
+  io.bpuFlushing  := io.contextFlush || (flushState === s_flushing)
+  // registers only; s_waiting already covers cycle T
+  io.stall := (flushState === s_waiting) || (flushState === s_flushing)
 }

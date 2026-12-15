@@ -21,27 +21,27 @@ import org.chipsalliance.cde.config.Parameters
 import utility.HasCircularQueuePtrHelper
 import utility.XSError
 import utility.XSPerfAccumulate
-import xiangshan.frontend.PrunedAddr
-import xiangshan.frontend.PrunedAddrInit
+import xiangshan.frontend.GuardedPc
+import xiangshan.frontend.GuardedPcInit
 
 class RasStack(implicit p: Parameters) extends RasModule
     with HasCircularQueuePtrHelper
     with Helpers {
   class RasStackIO extends Bundle {
     class RasSpecIO extends Bundle {
-      val fire:      Bool       = Input(Bool())
-      val pushValid: Bool       = Input(Bool())
-      val popValid:  Bool       = Input(Bool())
-      val pushAddr:  PrunedAddr = Input(PrunedAddr(VAddrBits))
-      val popAddr:   PrunedAddr = Output(PrunedAddr(VAddrBits))
+      val fire:      Bool      = Input(Bool())
+      val pushValid: Bool      = Input(Bool())
+      val popValid:  Bool      = Input(Bool())
+      val pushAddr:  GuardedPc = Input(GuardedPc())
+      val popAddr:   GuardedPc = Output(GuardedPc())
     }
 
     class RasCommitIO extends Bundle {
-      val valid:     Bool       = Input(Bool())
-      val pushValid: Bool       = Input(Bool())
-      val popValid:  Bool       = Input(Bool())
-      val pushAddr:  PrunedAddr = Input(PrunedAddr(VAddrBits))
-      val metaTosw:  RasPtr     = Input(new RasPtr)
+      val valid:     Bool      = Input(Bool())
+      val pushValid: Bool      = Input(Bool())
+      val popValid:  Bool      = Input(Bool())
+      val pushAddr:  GuardedPc = Input(GuardedPc())
+      val metaTosw:  RasPtr    = Input(new RasPtr)
       // for debug purpose only
       val metaSsp: UInt = Input(UInt(log2Up(CommitStackSize).W))
     }
@@ -49,7 +49,7 @@ class RasStack(implicit p: Parameters) extends RasModule
     class RasRedirectIO extends Bundle {
       val valid:    Bool            = Input(Bool())
       val isCall:   Bool            = Input(Bool())
-      val callAddr: PrunedAddr      = Input(PrunedAddr(VAddrBits))
+      val callAddr: GuardedPc       = Input(GuardedPc())
       val isRet:    Bool            = Input(Bool())
       val meta:     RasInternalMeta = Input(new RasInternalMeta)
     }
@@ -61,17 +61,16 @@ class RasStack(implicit p: Parameters) extends RasModule
 
     val specNearOverflow: Bool     = Output(Bool())
     val debug:            RasDebug = new RasDebug
-    // context flush clear pulse (SPEC 06 §4), not generated when HasBpuFlush is off
+
     val contextFlush: Option[Bool] = Option.when(HasBpuFlush)(Input(Bool()))
   }
   val io: RasStackIO = IO(new RasStackIO)
 
-  // read-only optional flush I/O unpacked once at module top; no scattered .get below
-  private val contextFlush = if (HasBpuFlush) io.contextFlush.get else false.B
-
-  private val commitStack = RegInit(VecInit(Seq.fill(CommitStackSize)(RasEntry(PrunedAddrInit(0.U(VAddrBits.W)), 0.U))))
-  private val specQueue   = RegInit(VecInit(Seq.fill(SpecQueueSize)(RasEntry(PrunedAddrInit(0.U(VAddrBits.W)), 0.U))))
-  private val specNos     = RegInit(VecInit(Seq.fill(SpecQueueSize)(RasPtr(false.B, 0.U))))
+  private val commitStack =
+    RegInit(VecInit(Seq.fill(CommitStackSize)(RasEntry(GuardedPcInit(0.U(GuardedVAddrBits.W)), 0.U))))
+  private val specQueue =
+    RegInit(VecInit(Seq.fill(SpecQueueSize)(RasEntry(GuardedPcInit(0.U(GuardedVAddrBits.W)), 0.U))))
+  private val specNos = RegInit(VecInit(Seq.fill(SpecQueueSize)(RasPtr(false.B, 0.U))))
 
   private val nsp = RegInit(0.U(log2Up(CommitStackSize).W))
   private val ssp = RegInit(0.U(log2Up(CommitStackSize).W))
@@ -135,7 +134,7 @@ class RasStack(implicit p: Parameters) extends RasModule
   }
 
   def specPush(
-      retAddr:  PrunedAddr,
+      retAddr:  GuardedPc,
       currSsp:  UInt,
       currSctr: UInt,
       currTosr: RasPtr,
@@ -325,8 +324,7 @@ class RasStack(implicit p: Parameters) extends RasModule
     specPop(ssp, sctr, tosr, tosw, topNos)
   }
 
-  // combinational output zeroing on contextFlush (SPEC 06 §4.3): output 0 on the T cycle, else timingTop
-  io.spec.popAddr := (if (HasBpuFlush) Mux(contextFlush, PrunedAddrInit(0.U(VAddrBits.W)), timingTop.retAddr) else timingTop.retAddr)
+  io.spec.popAddr := timingTop.retAddr
 
   io.meta.tosw := tosw
   io.meta.tosr := tosr
@@ -423,47 +421,25 @@ class RasStack(implicit p: Parameters) extends RasModule
     specNearOverflowed := false.B
   }
 
+  if (HasBpuFlush) {
+    when(io.contextFlush.get) {
+      commitStack.foreach(_ := RasEntry(GuardedPcInit(0.U(GuardedVAddrBits.W)), 0.U))
+      specQueue.foreach(_ := RasEntry(GuardedPcInit(0.U(GuardedVAddrBits.W)), 0.U))
+      specNos.foreach(_ := RasPtr(false.B, 0.U))
+      nsp       := 0.U
+      ssp       := 0.U
+      sctr      := 0.U
+      tosr      := RasPtr(true.B, (SpecQueueSize - 1).U)
+      tosw      := RasPtr(false.B, 0.U)
+      bos       := RasPtr(false.B, 0.U)
+      timingTop := 0.U.asTypeOf(new RasEntry)
+    }
+  }
+
   io.specNearOverflow := specNearOverflowed
   XSPerfAccumulate("specNearOverflow", specNearOverflowed)
   io.debug.bos := bos
   io.debug.commitStack.zipWithIndex.foreach { case (a, i) => a := commitStack(i) }
   io.debug.specNos.zipWithIndex.foreach { case (a, i) => a := specNos(i) }
   io.debug.specQueue.zipWithIndex.foreach { case (a, i) => a := specQueue(i) }
-
-  // context flush: clear all stack data / pointers / bypass / timing registers (SPEC 06 §4.1/§4.2/§4.4)
-  // placed last to override (last-connect) all writes from commit / specPush / specPop / redirect / realPush
-  if (HasBpuFlush) {
-    when(contextFlush) {
-      // stack data
-      commitStack.foreach { e =>
-        e.retAddr := PrunedAddrInit(0.U(VAddrBits.W))
-        e.ctr     := 0.U
-      }
-      specQueue.foreach { e =>
-        e.retAddr := PrunedAddrInit(0.U(VAddrBits.W))
-        e.ctr     := 0.U
-      }
-      specNos.foreach { p =>
-        p.flag  := false.B
-        p.value := 0.U
-      }
-      // pointers and counters (restore power-on initial values)
-      nsp                := 0.U
-      ssp                := 0.U
-      sctr               := 0.U
-      tosr               := RasPtr(true.B, (SpecQueueSize - 1).U)
-      tosw               := RasPtr(false.B, 0.U)
-      bos                := RasPtr(false.B, 0.U)
-      specNearOverflowed := false.B
-      // writeBypass: clear X-state residue
-      writeBypassEntry   := 0.U.asTypeOf(new RasEntry)
-      writeBypassNos     := 0.U.asTypeOf(new RasPtr)
-      writeBypassValid   := false.B
-      // block the delayed write channel on the T cycle
-      realPush           := false.B
-      // pipeline staging
-      timingTop          := 0.U.asTypeOf(new RasEntry)
-      timingNos          := 0.U.asTypeOf(new RasPtr)
-    }
-  }
 }

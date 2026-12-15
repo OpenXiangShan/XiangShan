@@ -29,14 +29,13 @@ import freechips.rocketchip.diplomacy.LazyModuleImp
 import org.chipsalliance.cde.config.Parameters
 import utility.HasPerfEvents
 import utility.RegNextWithEnable
-import utility.XSPerfAccumulate
 import utils.AddrField
 import xiangshan.L1CacheErrorInfo
-import xiangshan.SoftIfetchPrefetchBundle
 import xiangshan.WfiReqBundle
 import xiangshan.cache.mmu.TlbRequestIO
 import xiangshan.frontend.FtqToICacheIO
 import xiangshan.frontend.ICacheToIfuIO
+import xiangshan.frontend.TopdownOverrideBundle
 
 class ICacheImp(outer: ICache) extends LazyModuleImp(outer) with HasICacheParameters with HasPerfEvents {
   class ICacheIO(implicit p: Parameters) extends ICacheBundle {
@@ -44,9 +43,6 @@ class ICacheImp(outer: ICache) extends LazyModuleImp(outer) with HasICacheParame
     // FTQ
     val fromFtq: FtqToICacheIO = Flipped(new FtqToICacheIO)
     val toFtq:   ICacheToFtqIO = new ICacheToFtqIO
-    // memblock
-    val softPrefetchReq: Vec[Valid[SoftIfetchPrefetchBundle]] =
-      Vec(backendParams.LduCnt, Flipped(Valid(new SoftIfetchPrefetchBundle)))
     // IFU
     val toIfu: ICacheToIfuIO = new ICacheToIfuIO
     // PMP: magic number 2: mainPipe & prefetchPipe both need a Pmp check
@@ -63,6 +59,8 @@ class ICacheImp(outer: ICache) extends LazyModuleImp(outer) with HasICacheParame
     val flush:  Bool = Input(Bool())
     // wfi
     val wfi: WfiReqBundle = Flipped(new WfiReqBundle)
+    // topdown
+    val topdownOverride: Valid[TopdownOverrideBundle] = Flipped(Valid(new TopdownOverrideBundle))
   }
 
   val io: ICacheIO = IO(new ICacheIO)
@@ -71,7 +69,7 @@ class ICacheImp(outer: ICache) extends LazyModuleImp(outer) with HasICacheParame
   println(s"  Size(set * way * block): $nSets * $nWays * $blockBytes = ${nSets * nWays * blockBytes} bytes")
   println(s"  Replacer: $Replacer")
   println(s"  Mshr(fetch, prefetch): $NumFetchMshr, $NumPrefetchMshr entries")
-  println(s"  WayLookupSize: $WayLookupSize entries")
+  println(s"  WayLookup: $PrefetchDepth entries")
   println(s"  DataBanks: $DataBanks banks")
   println(s"  DataEccUnit: $DataEccUnit bits")
   println(s"  DataSramWidth(data + ecc + padding): $ICacheDataBits + $DataEccBits + $DataPaddingBits = $DataSramWidth")
@@ -89,7 +87,7 @@ class ICacheImp(outer: ICache) extends LazyModuleImp(outer) with HasICacheParame
       ("(virtual) setIdx", idxBits),
       ("(virtual) tag (unused)", vtagBits)
     ),
-    maxWidth = Option(VAddrBits),
+    maxWidth = Option(VAddrBits max PAddrBits),
     extraFields = Seq(
       ("(physical) tag", pgUntagBits, tagBits),
       ("blockOffset", 0, blockOffBits),
@@ -152,30 +150,7 @@ class ICacheImp(outer: ICache) extends LazyModuleImp(outer) with HasICacheParame
   prefetcher.io.eccEnable    := eccEnable
   prefetcher.io.missResp     := missUnit.io.resp
   prefetcher.io.flushFromBpu := io.fromFtq.flushFromBpu
-  // cache softPrefetch
-  private val softPrefetchValid = RegInit(false.B)
-  private val softPrefetch      = RegInit(0.U.asTypeOf(new PrefetchReqBundle))
-  /* FIXME:
-   * If there is already a pending softPrefetch request, it will be overwritten.
-   * Also, if there are multiple softPrefetch requests in the same cycle, only the first one will be accepted.
-   * We should implement a softPrefetchQueue (like ibuffer, multi-in, single-out) to solve this.
-   * However, the impact on performance still needs to be assessed.
-   * Considering that the frequency of prefetch.i may not be high, let's start with a temporary dummy solution.
-   */
-  when(io.softPrefetchReq.map(_.valid).reduce(_ || _)) {
-    softPrefetchValid := true.B
-    softPrefetch.fromSoftPrefetch(MuxCase(
-      0.U.asTypeOf(new SoftIfetchPrefetchBundle),
-      io.softPrefetchReq.map(req => req.valid -> req.bits)
-    ))
-  }.elsewhen(prefetcher.io.fromFtq.fire) {
-    softPrefetchValid := false.B
-  }
-  // software prefetch has higher priority
-  prefetcher.io.fromFtq.valid       := softPrefetchValid || io.fromFtq.toPrefetch.valid
-  prefetcher.io.fromFtq.bits        := io.fromFtq.toPrefetch.bits
-  prefetcher.io.fromFtq.bits.req(0) := Mux(softPrefetchValid, softPrefetch, io.fromFtq.toPrefetch.bits.req(0))
-  io.fromFtq.toPrefetch.ready       := prefetcher.io.fromFtq.ready && !softPrefetchValid
+  prefetcher.io.fromFtq <> io.fromFtq.toPrefetch
 
   missUnit.io.hartId := io.hartId
   missUnit.io.fencei := io.fencei
@@ -195,6 +170,10 @@ class ICacheImp(outer: ICache) extends LazyModuleImp(outer) with HasICacheParame
   mainPipe.io.fromFtq <> io.fromFtq.toMainPipe
   mainPipe.io.fromWayLookup <> wayLookup.io.toMainPipe
   io.toFtq.fromMainPipe := mainPipe.io.toFtq
+
+  mainPipe.io.perf_prefetch   := prefetcher.io.perf
+  mainPipe.io.perf_waylookup  := wayLookup.io.perf
+  mainPipe.io.topdownOverride := io.topdownOverride
 
   wayLookup.io.flush        := io.fromFtq.redirectFlush
   wayLookup.io.flushFromBpu := io.fromFtq.flushFromBpu
@@ -216,18 +195,13 @@ class ICacheImp(outer: ICache) extends LazyModuleImp(outer) with HasICacheParame
 
   // send final accepted fetch bundle
   io.toIfu.req <> mainPipe.io.toIfu.req
+  io.toIfu.topdown := mainPipe.io.toIfu.topdown
   io.toIfu.corrupt := mainPipe.io.toIfu.corrupt
 
   // perf
   io.toIfu.perf.hits         := mainPipe.io.perf.rawHits
-  io.toIfu.perf.isDoubleLine := mainPipe.io.toIfu.req.bits(0).perf_isCrossLine
-  io.toIfu.perf.exception    := mainPipe.io.toIfu.req.bits(0).icacheMeta.exception
-
-  // topdown perf
-  // when mainPipe is handling a miss, it will create a bubble in Ifu pipe
-  io.toIfu.topdown.iCacheMissBubble := mainPipe.io.perf.pendingMiss
-  // when prefetcher is handling an Itlb miss, and wayLookup is empty, it will create a bubble in MainPipe
-  io.toIfu.topdown.itlbMissBubble := prefetcher.io.perf.pendingItlbMiss && wayLookup.io.perf.empty
+  io.toIfu.perf.isDoubleLine := mainPipe.io.toIfu.req.bits.info(0).perf_isCrossLine
+  io.toIfu.perf.exception    := mainPipe.io.toIfu.req.bits.info(0).icacheMeta.exception
 
   bus.b.ready := false.B
   bus.c.valid := false.B
@@ -240,19 +214,12 @@ class ICacheImp(outer: ICache) extends LazyModuleImp(outer) with HasICacheParame
   // send parity error to BEU
   io.error <> RegNextWithEnable(mainPipe.io.error)
 
-  XSPerfAccumulate(
-    "softPrefetch_drop_not_ready",
-    io.softPrefetchReq.map(_.valid).reduce(_ || _) && softPrefetchValid && !prefetcher.io.fromFtq.fire
-  )
-  XSPerfAccumulate("softPrefetch_drop_multi_req", PopCount(io.softPrefetchReq.map(_.valid)) > 1.U)
-  XSPerfAccumulate("softPrefetch_block_ftq", softPrefetchValid && io.fromFtq.toPrefetch.valid)
-
   val perfEvents: Seq[(String, Bool)] = Seq(
     (
       "icache_miss_cnt",                // count misses when:
       mainPipe.io.toIfu.req.valid && (  // response is sent to Ifu, and
         !mainPipe.io.perf.rawHits(0) || // port 0 miss, or
-          mainPipe.io.toIfu.req.bits(0).perf_isCrossLine && !mainPipe.io.perf.rawHits(
+          mainPipe.io.toIfu.req.bits.info(0).perf_isCrossLine && !mainPipe.io.perf.rawHits(
             1
           ) // port 1 is needed and miss
       )

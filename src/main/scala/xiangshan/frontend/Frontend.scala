@@ -51,7 +51,7 @@ import xiangshan.DebugOptionsKey
 import xiangshan.FrontendToCtrlIO
 import xiangshan.L1BusErrorUnitInfo
 import xiangshan.SfenceBundle
-import xiangshan.SoftIfetchPrefetchBundle
+import xiangshan.SoftIPrefetchBundle
 import xiangshan.TlbCsrBundle
 import xiangshan.backend.fu.NewCSR.PFEvent
 import xiangshan.backend.fu.PMP
@@ -68,6 +68,7 @@ import xiangshan.frontend.icache.ICache
 import xiangshan.frontend.ifu.Ifu
 import xiangshan.frontend.instruncache.InstrUncache
 import xiangshan.frontend.simfrontend.SimFrontendInlinedImp
+import xiangshan.tracertl.TraceRTLChoose
 
 class FrontendIO(implicit p: Parameters) extends FrontendBundle {
   val hartId:       UInt             = Input(UInt(hartIdLen.W))
@@ -77,8 +78,8 @@ class FrontendIO(implicit p: Parameters) extends FrontendBundle {
   val bpuFlush:     Option[Bool]     = Option.when(HasBpuFlush)(Input(Bool()))
   val ptw:          TlbPtwIO         = new TlbPtwIO
   val backend:      FrontendToCtrlIO = new FrontendToCtrlIO
-  val softPrefetch: Vec[Valid[SoftIfetchPrefetchBundle]] =
-    Vec(backendParams.LduCnt, Flipped(Valid(new SoftIfetchPrefetchBundle)))
+  val softPrefetch: Vec[Valid[SoftIPrefetchBundle]] =
+    Vec(backendParams.LduCnt, Flipped(Valid(new SoftIPrefetchBundle)))
   val error: L1BusErrorUnitInfo = Output(new L1BusErrorUnitInfo)
 
   // ctrl
@@ -100,6 +101,8 @@ class Frontend()(implicit p: Parameters) extends LazyModule with HasFrontendPara
 
   val inner:       FrontendInlined = LazyModule(new FrontendInlined)
   lazy val module: FrontendImp     = new FrontendImp(this)
+
+  require(VAddrBits >= PAddrBits, s"VAddrBits ($VAddrBits) must be greater than or equal to PAddrBits ($PAddrBits)")
 }
 
 class FrontendImp(wrapper: Frontend)(implicit p: Parameters) extends LazyModuleImp(wrapper) {
@@ -145,18 +148,18 @@ class FrontendInlinedImp(outer: FrontendInlined) extends FrontendInlinedImpBase(
   private val sfence  = DelayN(io.sfence, SfencePortDelay)
 
   // trigger
-  ifu.io.frontendTrigger := csrCtrl.frontend_trigger
+  ifu.io.frontendTrigger := csrCtrl.frontendTrigger
 
   // RVCDecoder fsIsOff
   ifu.io.csrFsIsOff := csrCtrl.fsIsOff
 
   // bpu ctrl
-  bpu.io.ctrl        := csrCtrl.bp_ctrl
+  bpu.io.ctrl        := csrCtrl.bpCtrl
   bpu.io.resetVector := io.reset_vector
 
   // pmp
   private val pmp = Module(new PMP)
-  pmp.io.distribute_csr := csrCtrl.distribute_csr
+  pmp.io.distributeCsr := csrCtrl.distributeCsr
 
   private val pmpChecker = VecInit(Seq.fill(coreParams.ipmpPortNum)(Module(new PMPChecker(sameCycle = true)).io))
 
@@ -192,10 +195,11 @@ class FrontendInlinedImp(outer: FrontendInlined) extends FrontendInlinedImpBase(
   }
 
   // icache use a non-block tlb port
-  private val itlb = Module(new TLB(coreParams.itlbPortNum, nRespDups = 1, Seq(false), itlbParams))
+  private val itlb = Module(new TLB(coreParams.itlbPortNum, nRespDups = 1, itlbParams))
   itlb.io.hartId := io.hartId
   itlb.io.flushPipe.foreach(_ := icache.io.itlbFlushPipe)
-  itlb.io.redirect := DontCare // itlb has flushpipe, don't need redirect signal
+  itlb.io.redirect      := DontCare // itlb has flushpipe, don't need redirect signal
+  itlb.io.robPendingPtr := DontCare // only lsu
   itlb.io.base_connect(sfence, tlbCsr)
 
   private val itlbRequestor = VecInit(Seq(icache.io.itlb))
@@ -212,8 +216,8 @@ class FrontendInlinedImp(outer: FrontendInlined) extends FrontendInlinedImpBase(
   private val itlbRepeater2 =
     PTWRepeaterNB(passReady = false, itlbParams.fenceDelay, itlbRepeater1.io.ptw, io.ptw, sfence, tlbCsr)
 
-  // ICache-Memblock
-  icache.io.softPrefetchReq <> io.softPrefetch
+  // Ftq-Memblock
+  ftq.io.softPrefetch <> io.softPrefetch
 
   // wfi (backend-icache, backend-instrUncache)
   private val wfiReq = DelayN(io.backend.wfi.wfiReq, WfiReqPortDelay)
@@ -238,32 +242,31 @@ class FrontendInlinedImp(outer: FrontendInlined) extends FrontendInlinedImpBase(
   ifu.io.fromICache <> icache.io.toIfu
 
   // ICache-Backend
-  icache.io.csrPfEnable := RegNext(csrCtrl.pf_ctrl.l1I_pf_enable)
-  // iCache flush: FENCE.I only, unchanged from baseline
-  val fencei_reg = RegNext(io.fencei)
-  icache.io.fencei := fencei_reg
-  // BPU phase-1 flush trigger: FENCE.TIME only; FENCE.I no longer flushes the BPU
+  icache.io.csrPfEnable := RegNext(csrCtrl.pfCtrl.l1I_pf_enable)
+  icache.io.fencei      := RegNext(io.fencei)
   if (HasBpuFlush) {
-    val bpuFlush_reg = RegNext(io.bpuFlush.get)
-    bpu.io.flush.get := bpuFlush_reg
+    bpu.io.flush.get := RegNext(io.bpuFlush.get)
   }
 
   // IFU-Ibuffer
   ifu.io.toIBuffer <> ibuffer.io.in
-  ifu.io.ibufferEmpty := ibuffer.io.empty
 
   ftq.io.fromBackend <> io.backend.toFtq
   io.backend.fromFtq := ftq.io.toBackend
 
-  ifu.io.backendEmpty := io.backend.backendEmpty
-  io.backend.fromIfu  := ifu.io.toBackend
+  io.backend.fromIfu := ifu.io.toBackend
+  // backendEmpty is delayed for exact one cycle, so ibufferEmpty is also delayed for one cycle to align with
+  // backendEmpty.
+  ifu.io.pipelineEmpty := ibuffer.io.empty && RegNext(ibuffer.io.empty) && io.backend.backendEmpty
 
-  ibuffer.io.flush           := needFlush
-  ibuffer.io.decodeCanAccept := io.backend.canAccept
+  ibuffer.io.flush       := needFlush || TraceRTLChoose(false.B, io.backend.toFtq.redirect.valid)
+  ibuffer.io.fromBackend := io.backend.toIBuf
 
-  // Topdown analysis
-  ifu.io.backendRedirectTopdown     := ftq.io.backendRedirectTopdown
-  ibuffer.io.backendRedirectTopdown := ftq.io.backendRedirectTopdown
+  // topdown: broadcast reason override
+  bpu.io.topdownOverride     := ftq.io.topdownOverride
+  icache.io.topdownOverride  := ftq.io.topdownOverride
+  ifu.io.topdownOverride     := ftq.io.topdownOverride
+  ibuffer.io.topdownOverride := ftq.io.topdownOverride
 
   io.backend.cfVec <> ibuffer.io.out
   io.backend.stallReason <> ibuffer.io.stallReason
@@ -283,7 +286,7 @@ class FrontendInlinedImp(outer: FrontendInlined) extends FrontendInlinedImpBase(
 
   // PFEvent
   private val pfevent = Module(new PFEvent)
-  pfevent.io.distribute_csr := io.csrCtrl.distribute_csr
+  pfevent.io.distributeCsr := io.csrCtrl.distributeCsr
   private val csrevents = pfevent.io.hpmevent.take(8)
 
   private val perfFromUnits = Seq(ifu, ibuffer, icache, ftq).flatMap(_.getPerfEvents)
@@ -355,16 +358,16 @@ class FrontendInlinedImp(outer: FrontendInlined) extends FrontendInlinedImpBase(
   )
   XSPerfAccumulate(
     "validCycles",
-    ibuffer.io.out.map(_.valid && io.backend.canAccept).reduce(_ || _)
+    ibuffer.io.out.map(_.valid && io.backend.toIBuf.decodeCanAccept).reduce(_ || _)
   )
   XSPerfAccumulate(
     "validInstrs",
-    PopCount(ibuffer.io.out.map(_.valid && io.backend.canAccept))
+    PopCount(ibuffer.io.out.map(_.valid && io.backend.toIBuf.decodeCanAccept))
   )
   XSPerfHistogram(
     "validInstrsDist",
     PopCount(ibuffer.io.out.map(_.valid)),
-    io.backend.canAccept,
+    io.backend.toIBuf.decodeCanAccept,
     0,
     DecodeWidth + 1
   )
@@ -378,7 +381,7 @@ class FrontendInlinedImp(outer: FrontendInlined) extends FrontendInlinedImpBase(
     "fetchedCacheLines",
     Mux(
       icache.io.toIfu.req.valid && icache.io.toIfu.req.ready,
-      Mux(icache.io.toIfu.req.bits(0).perf_isCrossLine, 2.U, 1.U),
+      Mux(icache.io.toIfu.req.bits.info(0).perf_isCrossLine, 2.U, 1.U),
       0.U
     )
   )
@@ -398,7 +401,7 @@ class FrontendInlinedImp(outer: FrontendInlined) extends FrontendInlinedImpBase(
   )
   XSPerfAccumulate(
     "stallCycles_decodeFull",
-    !io.backend.canAccept
+    !io.backend.toIBuf.decodeCanAccept
   )
   XSPerfAccumulate(
     "stallCycles_ibufferFull",

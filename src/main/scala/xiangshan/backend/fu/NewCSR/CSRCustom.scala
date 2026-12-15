@@ -18,17 +18,14 @@ trait CSRCustom { self: NewCSR =>
     if (HasBpuFlush) {
       val bpuFlushLock = reg.BPU_FLUSH_EN.get.asBool
       if (!HasBpuFlushDefault) {
-        reg.BPU_FLUSH_EN.get := Mux(
-          wen && !bpuFlushLock,
-          wdata.BPU_FLUSH_EN.get,
-          reg.BPU_FLUSH_EN.get,
-        )
+        // software may write 1 once, then it is locked
+        reg.BPU_FLUSH_EN.get := Mux(wen && !bpuFlushLock, wdata.BPU_FLUSH_EN.get, reg.BPU_FLUSH_EN.get)
       } else {
+        // HasBpuFlushDefault: hardwired to 1, software cannot clear it
         reg.BPU_FLUSH_EN.get := 1.U
       }
     }
-  })
-    .setAddr(0x5C0)
+  }).setAddr(0x5C0)
 
   val spfctl = Module(new CSRModule("Spfctl", new SpfctlBundle))
     .setAddr(0x5C1)
@@ -81,6 +78,14 @@ trait CSRCustom { self: NewCSR =>
 }
 
 class SbpctlBundle(implicit val p: Parameters) extends CSRBundle with HasXSParameter {
+  val RAS_FLUSH_ENABLE    = Option.when(HasBpuFlush)(RW(14).withReset(true.B).withDescription("Enable RAS flush on BPU context flush."))
+  val ITTAGE_FLUSH_ENABLE = Option.when(HasBpuFlush)(RW(13).withReset(true.B).withDescription("Enable ITTAGE flush on BPU context flush."))
+  val SC_FLUSH_ENABLE     = Option.when(HasBpuFlush)(RW(12).withReset(true.B).withDescription("Enable SC flush on BPU context flush."))
+  val TAGE_FLUSH_ENABLE   = Option.when(HasBpuFlush)(RW(11).withReset(true.B).withDescription("Enable TAGE flush on BPU context flush."))
+  val MBTB_FLUSH_ENABLE   = Option.when(HasBpuFlush)(RW(10).withReset(true.B).withDescription("Enable mBTB flush on BPU context flush."))
+  val ABTB_FLUSH_ENABLE   = Option.when(HasBpuFlush)(RW(9).withReset(true.B).withDescription("Enable aBTB flush on BPU context flush."))
+  val UBTB_FLUSH_ENABLE   = Option.when(HasBpuFlush)(RW(8).withReset(true.B).withDescription("Enable uBTB flush on BPU context flush."))
+  val BPU_FLUSH_EN        = Option.when(HasBpuFlush)(RW(7).withReset(false.B).withDescription("Enable BPU context flush. Once set, it remains set until reset."))
   val RAS_ENABLE    = RW(6).withReset(true.B).withDescription("Enable the return-address stack predictor.")
   val ITTAGE_ENABLE = RW(5).withReset(true.B).withDescription("Enable the indirect-target TAGE predictor.")
   val SC_ENABLE     = RW(4).withReset(true.B).withDescription("Enable the statistical corrector.")
@@ -88,15 +93,6 @@ class SbpctlBundle(implicit val p: Parameters) extends CSRBundle with HasXSParam
   val MBTB_ENABLE   = RW(2).withReset(true.B).withDescription("Enable the macro-BTB predictor.")
   val ABTB_ENABLE   = RW(1).withReset(true.B).withDescription("Enable the alternate branch target buffer.")
   val UBTB_ENABLE   = RW(0).withReset(true.B).withDescription("Enable the micro-BTB predictor.")
-  // BPU context flush enables (not generated when HasBpuFlush is off)
-  val BPU_FLUSH_EN        = Option.when(HasBpuFlush)(RW(7).withReset(false.B).withDescription("Enable BPU context flush. Once set, it remains set until reset."))
-  val UBTB_FLUSH_ENABLE   = Option.when(HasBpuFlush)(RW(8).withReset(true.B).withDescription("Enable uBTB flush on BPU context flush."))
-  val ABTB_FLUSH_ENABLE   = Option.when(HasBpuFlush)(RW(9).withReset(true.B).withDescription("Enable aBTB flush on BPU context flush."))
-  val MBTB_FLUSH_ENABLE   = Option.when(HasBpuFlush)(RW(10).withReset(true.B).withDescription("Enable mBTB flush on BPU context flush."))
-  val TAGE_FLUSH_ENABLE   = Option.when(HasBpuFlush)(RW(11).withReset(true.B).withDescription("Enable TAGE flush on BPU context flush."))
-  val SC_FLUSH_ENABLE     = Option.when(HasBpuFlush)(RW(12).withReset(true.B).withDescription("Enable SC flush on BPU context flush."))
-  val ITTAGE_FLUSH_ENABLE = Option.when(HasBpuFlush)(RW(13).withReset(true.B).withDescription("Enable ITTAGE flush on BPU context flush."))
-  val RAS_FLUSH_ENABLE    = Option.when(HasBpuFlush)(RW(14).withReset(true.B).withDescription("Enable RAS flush on BPU context flush."))
 }
 
 class SpfctlBundle extends CSRBundle {
@@ -129,6 +125,7 @@ class SlvpredctlBundle extends CSRBundle {
 }
 
 class SmblockctlBundle extends CSRBundle {
+  val PF_REFRESH_ENABLE                = RW(  32).withReset(true.B).withDescription("L1 TLB page-fault entry refresh enable.")
   val SBUFFER_TIMEOUT                  = SbufferTimeout(31, 10).withReset(SbufferTimeout.initValue).withDescription("Store-buffer flush timeout.")
   val HD_MISALIGN_LD_ENABLE            = RW(   9).withReset(true.B).withDescription("Enable hardware handling of misaligned loads.")
   val HD_MISALIGN_ST_ENABLE            = RW(   8).withReset(true.B).withDescription("Enable hardware handling of misaligned stores.")
@@ -140,12 +137,14 @@ class SmblockctlBundle extends CSRBundle {
 }
 
 class SrnctlBundle extends CSRBundle {
+  val HIGH_DENSITY_ROB_COMPRESSION_ENABLE = RW(4).withReset(true.B).withDescription("Enable high-density ROB compression.")
   val WFI_ENABLE     = RW(2).withReset(true.B).withDescription("Enable WFI execution.")
   val FUSION_ENABLE  = RW(0).withReset(true.B).withDescription("Enable instruction fusion.")
 }
 
 class McorepwrBundle extends CSRBundle {
-  val POWER_DOWN_ENABLE = RW(0).withReset(false.B).withDescription("Enable core power-down requests.")
+  val COMMIT_STUCK_CHECK_ENABLE = RW(1).withReset(false.B).withDescription("Enable commit stuck check.")
+  val POWER_DOWN_ENABLE         = RW(0).withReset(false.B).withDescription("Enable core power-down requests.")
 }
 
 class MflushpwrBundle extends CSRBundle {

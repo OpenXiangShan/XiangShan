@@ -21,6 +21,7 @@ import org.chipsalliance.cde.config.Parameters
 import utility.ChiselDB
 import utility.XSPerfAccumulate
 import utility.XSPerfHistogram
+import utility.XSPerfRolling
 import utils.VecRotate
 import xiangshan.frontend.bpu.BasePredictor
 import xiangshan.frontend.bpu.BasePredictorIO
@@ -41,11 +42,6 @@ class MainBtb(implicit p: Parameters) extends BasePredictor with HasMainBtbParam
 
   val io: MainBtbIO = IO(new MainBtbIO)
 
-  // Intermediate unpacked signals (SPEC 04 §4.2.1); else false.B is only a Scala
-  // type placeholder: all consumers below live inside if (HasBpuFlush) guards.
-  private val contextFlush = if (HasBpuFlush) io.contextFlush.get else false.B
-  private val bpuFlushing  = if (HasBpuFlush) io.bpuFlushing.get  else false.B
-
   // print params
   println(f"MainBtb:")
   println(f"  Size(set, way, align, internal): $NumSets * $NumWay * $NumAlignBanks * $NumInternalBanks = $NumEntries")
@@ -55,37 +51,29 @@ class MainBtb(implicit p: Parameters) extends BasePredictor with HasMainBtbParam
   /* *** submodules *** */
   private val alignBanks = Seq.tabulate(NumAlignBanks)(alignIdx => Module(new MainBtbAlignBank(alignIdx)))
 
+  private val contextFlush = if (HasBpuFlush) io.contextFlush.get else false.B
+
+  if (HasBpuFlush) {
+    alignBanks.foreach(_.io.contextFlush.get := io.contextFlush.get)
+  }
+
   io.sramResetDone := alignBanks.map(_.io.sramResetDone).reduce(_ && _)
-  // Real flush completion: the 40 SRAMs finish their 256-cycle sweep at T+257,
-  // resetDone combinationally follows, masked low on the contextFlush pulse cycle (SPEC 04 §4.9)
   if (HasBpuFlush) {
     io.resetDone.get := io.sramResetDone && !contextFlush
   }
 
-  // Top-level fan-out of the flush signals (Option-to-Option, generated only when on)
-  if (HasBpuFlush) {
-    alignBanks.foreach { b =>
-      b.io.contextFlush.get := io.contextFlush.get
-      b.io.bpuFlushing.get  := io.bpuFlushing.get
-    }
-  }
-
   io.trainReady := true.B
 
-  private val s0_fire, s1_fire, s2_fire, s3_fire, t0_fire = Wire(Bool())
   alignBanks.foreach { b =>
-    b.io.stageCtrl.s0_fire := s0_fire
-    b.io.stageCtrl.s1_fire := s1_fire
-    b.io.stageCtrl.s2_fire := s2_fire
-    b.io.stageCtrl.s3_fire := s3_fire
-    b.io.stageCtrl.t0_fire := t0_fire
+    b.io.stageCtrl := io.stageCtrl
+    b.io.enable    := io.enable
   }
 
   /* *** s0 ***
    * calculate per-bank startPc and posHigherBits
    * send read request to alignBanks
    */
-  s0_fire := io.stageCtrl.s0_fire && io.enable
+  // predict pipeline is in the alignBank, so no top-level s0_fire etc..
   private val s0_startPc = io.startPc
   // rotate read addresses according to the first align bank index
   // e.g. if NumAlignBanks = 4, startPc locates in alignBank 1,
@@ -113,15 +101,7 @@ class MainBtb(implicit p: Parameters) extends BasePredictor with HasMainBtbParam
   /* *** s1 ***
    * just wait alignBanks
    */
-  s1_fire := io.stageCtrl.s1_fire && io.enable
-
   io.s1_positions := VecInit(alignBanks.flatMap(_.io.read.s1_positions))
-
-  /* *** s2 ***
-   * receive read response from alignBanks
-   * send out prediction result and meta info
-   */
-  s2_fire := io.stageCtrl.s2_fire && io.enable
 
   // we don't care about the order of alignBanks' responses,
   // (as s0_posHigherBitsVec is already computed and concatenated to each entry's posLowerBits)
@@ -134,24 +114,22 @@ class MainBtb(implicit p: Parameters) extends BasePredictor with HasMainBtbParam
   /* *** s3 ***
    * touch replacer using final takenMask (mbtb + tage + sc)
    */
-  s3_fire := io.enable && io.stageCtrl.s3_fire
-  // io.result is flattened, so is s3_takenMask from Bpu top, here we need to slice it back to alignBank structure
+  // io.result is flattened, so use each align bank's last result as its VBTB taken feedback.
   alignBanks.zipWithIndex.foreach { case (b, i) =>
-    b.io.s3_takenMask := io.s3_takenMask.slice(i * NumWay, (i + 1) * NumWay)
+    b.io.s3_vbtbTaken := io.s3_takenMask(i * (NumWay + 1) + NumWay)
   }
 
   /* *** t0 ***
    * receive training data
    * send startPc to alignBank for replacer state reading
    */
-  // gate the local Wire (not io.stageCtrl.t0_fire) so the train pipeline stalls
-  // during the whole flush window: no new data is loaded into t1 registers (SPEC 04 §4.8 strategy 2)
-  t0_fire := io.stageCtrl.t0_fire && io.enable && (if (HasBpuFlush) !bpuFlushing else true.B)
+  private val t0_fire  = io.stageCtrl.t0_fire && io.enable
   private val t0_train = io.train
 
-  private val t0_startPc    = t0_train.startPc
-  private val t0_rotator    = VecRotate(getAlignBankIndex(t0_startPc))
-  private val t0_startPcVec = t0_rotator.rotate(t0_train.startPcVec.get)
+  private val t0_startPc          = t0_train.startPc
+  private val t0_rotator          = VecRotate(getAlignBankIndex(t0_startPc))
+  private val t0_startPcVec       = t0_rotator.rotate(t0_train.startPcVec.get)
+  private val t0_posBitsHigherVec = t0_rotator.rotate(VecInit.tabulate(NumAlignBanks)(_.U(AlignBankIdxLen.W)))
 
   alignBanks.zipWithIndex.foreach { case (b, i) =>
     b.io.t0_startPc := t0_startPcVec(i)
@@ -160,21 +138,12 @@ class MainBtb(implicit p: Parameters) extends BasePredictor with HasMainBtbParam
   /* *** t1 ***
    * calculate write data and write to alignBanks
    */
-  private val t1_fire = RegNext(t0_fire, init = false.B) && io.enable && (if (HasBpuFlush) !bpuFlushing else true.B)
+  private val t1_fire  = RegNext(t0_fire, init = false.B)
   private val t1_train = RegEnable(t0_train, t0_fire)
 
-  private val t1_rotator    = RegEnable(t0_rotator, t0_fire)
-  private val t1_startPcVec = RegEnable(t0_startPcVec, t0_fire)
-
-  // clear t1 data registers on the contextFlush pulse, last-connect overrides the
-  // RegEnable loads above; control signals (fires) are not cleared (SPEC 04 §4.8 strategy 1)
-  if (HasBpuFlush) {
-    when(contextFlush) {
-      t1_train      := 0.U.asTypeOf(t1_train)
-      t1_rotator    := 0.U.asTypeOf(t1_rotator)
-      t1_startPcVec := 0.U.asTypeOf(t1_startPcVec)
-    }
-  }
+  private val t1_rotator          = RegEnable(t0_rotator, t0_fire)
+  private val t1_startPcVec       = RegEnable(t0_startPcVec, t0_fire)
+  private val t1_posBitsHigherVec = RegEnable(t0_posBitsHigherVec, t0_fire)
 
   private val t1_meta           = t1_train.meta.mbtb
   private val t1_mispredictInfo = t1_train.mispredictBranch
@@ -183,11 +152,12 @@ class MainBtb(implicit p: Parameters) extends BasePredictor with HasMainBtbParam
   private val t1_writeAlignBankMask = t1_rotator.rotate(VecInit(UIntToOH(t1_writeAlignBankIdx).asBools))
 
   alignBanks.zipWithIndex.foreach { case (b, i) =>
-    b.io.write.req.valid          := t1_fire
-    b.io.write.req.bits.needWrite := t1_writeAlignBankMask(i)
-    b.io.write.req.bits.startPc   := t1_startPcVec(i)
-    b.io.write.req.bits.branches  := t1_train.branches
-    b.io.write.req.bits.meta      := t1_meta.entries(i)
+    b.io.write.req.valid              := t1_fire
+    b.io.write.req.bits.needWrite     := t1_writeAlignBankMask(i)
+    b.io.write.req.bits.startPc       := t1_startPcVec(i)
+    b.io.write.req.bits.branches      := t1_train.branches
+    b.io.write.req.bits.meta          := t1_meta.entries(i)
+    b.io.write.req.bits.posHigherBits := t1_posBitsHigherVec(i)
     // see comments in MainBtbAlignBank.scala
     b.io.write.req.bits.mispredictInfo := t1_mispredictInfo
   }
@@ -216,13 +186,18 @@ class MainBtb(implicit p: Parameters) extends BasePredictor with HasMainBtbParam
   )
 
   /* *** statistics *** */
+  private val s2_fire                    = io.stageCtrl.s2_fire && io.enable
   private val perf_s2HitMask             = VecInit(alignBanks.flatMap(_.io.read.resp.predictions.map(_.valid)))
   private val perf_t1HitMispredictBranch = t1_meta.entries.flatten.map(_.hit(t1_mispredictInfo.bits)).reduce(_ || _)
+  private val pref_pred_miss             = s2_fire && perf_s2HitMask.reduce(!_ && !_)
 
   XSPerfAccumulate("total_train", t1_fire)
   XSPerfAccumulate("pred_hit", s2_fire && perf_s2HitMask.reduce(_ || _))
-  XSPerfHistogram("pred_hit_count", PopCount(perf_s2HitMask), s2_fire, 0, NumWay * NumAlignBanks + 1)
+  XSPerfHistogram("pred_hit_count", PopCount(perf_s2HitMask), s2_fire, 0, NumBtbResultEntries + 1)
   XSPerfAccumulate("train_has_mispredict", t1_fire && t1_mispredictInfo.valid)
   XSPerfAccumulate("train_hit_mispredict", t1_fire && t1_mispredictInfo.valid && perf_t1HitMispredictBranch)
-  XSPerfAccumulate("pred_miss", s2_fire && perf_s2HitMask.reduce(!_ && !_))
+  XSPerfAccumulate("pred_miss", pref_pred_miss)
+
+  XSPerfRolling("rolling_mbtb_pred_miss", pref_pred_miss, 10000, clock, reset)
+
 }

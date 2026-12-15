@@ -20,6 +20,9 @@ import chisel3.util._
 import freechips.rocketchip.util.SeqToAugmentedSeq
 import org.chipsalliance.cde.config.Parameters
 import utility.ChiselDB
+import utility.DataHoldBypass
+import utility.ParallelORR
+import utility.ParallelPriorityMux
 import utility.XSPerfAccumulate
 import utility.XSPerfHistogram
 import xiangshan.frontend.bpu.BasePredictor
@@ -43,22 +46,11 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
   val io: TageIO = IO(new TageIO)
 
   private val contextFlush = if (HasBpuFlush) io.contextFlush.get else false.B
-  private val bpuFlushing  = if (HasBpuFlush) io.bpuFlushing.get else false.B
-
-  // Isolate external prediction data even when the source predictor is not flushed.
-  private val mbtbResult =
-    if (HasBpuFlush) Mux(bpuFlushing, 0.U.asTypeOf(io.fromMainBtb.result), io.fromMainBtb.result) else io.fromMainBtb.result
-  private val mbtbPositions =
-    if (HasBpuFlush) Mux(bpuFlushing, 0.U.asTypeOf(io.fromMainBtb.s1_positions), io.fromMainBtb.s1_positions) else io.fromMainBtb.s1_positions
 
   /* *** submodules *** */
   private val tables = TableInfos.zipWithIndex.map { case (info, i) => Module(new TageTable(i, info)) }
-
   if (HasBpuFlush) {
-    tables.foreach { table =>
-      table.io.contextFlush.get := contextFlush
-      table.io.bpuFlushing.get  := bpuFlushing
-    }
+    tables.foreach(_.io.contextFlush.get := io.contextFlush.get)
   }
 
   // reset all usefulCtr when usefulResetCtr saturated
@@ -66,15 +58,13 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
   private val usefulResetInFlight = RegInit(false.B)
 
   // use the alternate prediction when counter is positive
-  private val useAltOnNaVec = RegInit(VecInit.fill(NumUseAltOnNa)(UseAltOnNaCounter.Zero))
+  private val useAltOnNaVec = RegInit(VecInit.fill(NumUseAltOnNa)(UseAltOnNaCounter.WeakPositive))
 
   /* *** reset *** */
   io.sramResetDone := tables.map(_.io.sramResetDone).reduce(_ && _)
   if (HasBpuFlush) {
-    val allEntryResetDone = tables.map(_.io.entryResetDone.get).reduce(_ && _)
-    val allUsefulResetDone = !tables.map(_.io.usefulResetInFlight).reduce(_ || _)
-    val contextStorageDone = allEntryResetDone && allUsefulResetDone
-    io.resetDone.get := !bpuFlushing || (!contextFlush && contextStorageDone)
+    val usefulResetDone = !tables.map(_.io.usefulResetInFlight).reduce(_ || _)
+    io.resetDone.get := io.sramResetDone && usefulResetDone && !contextFlush
   }
 
   /* --------------------------------------------------------------------------------------------------------------
@@ -83,118 +73,140 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
      -------------------------------------------------------------------------------------------------------------- */
 
   private val s0_fire    = io.stageCtrl.s0_fire && io.enable
-  private val s0_startPc = io.startPc
-  private val s0_sramReadValid = s0_fire && (if (HasBpuFlush) !bpuFlushing else true.B)
+  private val s0_startPc = io.startPc.unGuard
 
   private val s0_foldedHist = getFoldedHist(io.fromPhr.foldedPathHist)
   private val s0_setIdx = VecInit((tables zip s0_foldedHist).map { case (table, hist) =>
-    table.getSetIndex(s0_startPc, hist.forIdx)
+    table.getSetIndex(s0_startPc, hist.forSetIdx)
   })
 
-  // currently all tables share the same bank index
-  private val s0_bankIdx  = tables.head.getBankIndex(s0_startPc)
-  private val s0_bankMask = UIntToOH(s0_bankIdx, NumBanks)
+  private val s0_bankIdx = VecInit((tables zip s0_foldedHist).map { case (table, hist) =>
+    table.getBankIndex(s0_startPc, hist.forBankIdx)
+  })
+  private val s0_bankMask = VecInit(s0_bankIdx.map(UIntToOH(_, NumBanks)))
 
   tables.zipWithIndex.foreach { case (table, tableIdx) =>
-    table.io.readReq(0).valid         := s0_sramReadValid
+    table.io.readReq(0).valid         := s0_fire
     table.io.readReq(0).bits.setIdx   := s0_setIdx(tableIdx)
-    table.io.readReq(0).bits.bankMask := s0_bankMask
+    table.io.readReq(0).bits.bankMask := s0_bankMask(tableIdx)
   }
 
   /* --------------------------------------------------------------------------------------------------------------
      predict pipeline stage 1
      - get read resp from tables
-     - compute tag
+     - compute tags
      -------------------------------------------------------------------------------------------------------------- */
 
-  private val s1_fire       = io.stageCtrl.s1_fire
+  private val s1_fire       = io.stageCtrl.s1_fire && io.enable
   private val s1_startPc    = RegEnable(s0_startPc, s0_fire)
   private val s1_foldedHist = RegEnable(s0_foldedHist, s0_fire)
 
-  // Vec[NumBtbResultEntries][NumTables]
-  private val s1_tag = VecInit(mbtbPositions.map { position =>
-    VecInit((tables zip s1_foldedHist).map { case (table, hist) =>
+  private val s1_rawReadResp   = VecInit(tables.map(_.io.readResp(0)))
+  private val s1_readRespValid = RegNext(s0_fire)
+  // the hold register is inside DataHoldBypass, so load zero into it one cycle after contextFlush
+  private val s1_readResp = if (HasBpuFlush) {
+    val flushed = RegNext(contextFlush, init = false.B)
+    DataHoldBypass(Mux(flushed, 0.U.asTypeOf(s1_rawReadResp), s1_rawReadResp), s1_readRespValid || flushed)
+  } else {
+    DataHoldBypass(s1_rawReadResp, s1_readRespValid)
+  }
+
+  private val s1_tags = VecInit(io.fromMainBtb.s1_positions.map { position =>
+    VecInit(tables.zip(s1_foldedHist).map { case (table, hist) =>
       table.getTag(s1_startPc, hist.forTag, position)
     })
   })
 
-  private val s1_rawReadResp   = VecInit(tables.map(_.io.readResp(0)))
-  private val s1_readRespValid = RegNext(s0_sramReadValid, init = false.B)
-  private val s1_readRespHold  = RegEnable(s1_rawReadResp, s1_readRespValid)
-  private val s1_heldReadResp  = Mux(s1_readRespValid, s1_rawReadResp, s1_readRespHold)
-  private val s1_readResp =
-    if (HasBpuFlush) Mux(bpuFlushing, 0.U.asTypeOf(s1_heldReadResp), s1_heldReadResp) else s1_heldReadResp
+  private val s1_hits = VecInit(s1_tags.map { branchTags =>
+    VecInit(s1_readResp.zip(branchTags).map { case (tableReadResp, tag) =>
+      tableReadResp.entries.map(entry => entry.valid && entry.tag === tag).asUInt
+    })
+  })
 
   /* --------------------------------------------------------------------------------------------------------------
      predict pipeline stage 2
      - get results from mbtb
-     - get prediction for each branch
+     - generate the fast provider candidate for each table way
+     - select the hit way and provider
+     - select the alternate and complete the prediction for each branch
      -------------------------------------------------------------------------------------------------------------- */
 
-  private val s2_fire     = io.stageCtrl.s2_fire
-  private val s2_startPc  = RegEnable(s1_startPc, s1_fire)
-  private val s2_tag      = RegEnable(s1_tag, s1_fire)
+  private val s2_fire     = io.stageCtrl.s2_fire && io.enable
   private val s2_readResp = RegEnable(s1_readResp, s1_fire)
+  private val s2_hits     = RegEnable(s1_hits, s1_fire)
+  private val s2_branches = io.fromMainBtb.result
 
-  if (HasBpuFlush) {
-    when(contextFlush) {
-      s1_startPc      := 0.U.asTypeOf(s1_startPc)
-      s1_foldedHist   := 0.U.asTypeOf(s1_foldedHist)
-      s1_readRespHold := 0.U.asTypeOf(s1_readRespHold)
-      s2_startPc      := 0.U.asTypeOf(s2_startPc)
-      s2_tag          := 0.U.asTypeOf(s2_tag)
-      s2_readResp     := 0.U.asTypeOf(s2_readResp)
+  s2_branches.indices.foreach { branchIdx =>
+    val candidates = TableInfos.indices.reverse.flatMap { tableIdx =>
+      (0 until TableInfos(tableIdx).NumWays).map { wayIdx =>
+        val hit   = s2_hits(branchIdx)(tableIdx)(wayIdx)
+        val taken = s2_readResp(tableIdx).entries(wayIdx).takenCtr.isPositive
+        hit -> taken
+      }
     }
+    io.prediction.fastTakenVec(branchIdx).valid := ParallelORR(candidates.map(_._1))
+    io.prediction.fastTakenVec(branchIdx).bits  := ParallelPriorityMux(candidates)
   }
 
-  private val s2_branches = mbtbResult
-
   s2_branches.zipWithIndex.foreach { case (branch, i) =>
-    val position      = branch.bits.cfiPosition
-    val cfiPc         = getCfiPcFromPosition(s2_startPc, position)
-    val useAltOnNaIdx = getUseAltOnNaIdx(cfiPc)
-    val useAltOnNa    = useAltOnNaVec(useAltOnNaIdx).isPositive
-
-    // compare tags of each branch with all tables
     val allTableTagMatchResults = s2_readResp.zipWithIndex.map { case (tableReadResp, tableIdx) =>
-      val tag          = s2_tag(i)(tableIdx)
-      val hitWayMask   = tableReadResp.entries.map(entry => entry.valid && entry.tag === tag)
+      val hitWayMask   = s2_hits(i)(tableIdx)
       val hitWayMaskOH = PriorityEncoderOH(hitWayMask)
 
-      val result = Wire(new PredictTagMatchResult).suggestName(s"s2_branch_${i}_table_${tableIdx}_result")
-      result.hit          := hitWayMask.reduce(_ || _)
+      val result = Wire(new PredictTagMatchResult)
+      result.hit          := hitWayMask.orR
       result.hitWayMaskOH := hitWayMaskOH.asUInt
       result.takenCtr     := Mux1H(hitWayMaskOH, tableReadResp.entries.map(_.takenCtr))
       result.usefulCtr    := Mux1H(hitWayMaskOH, tableReadResp.usefulCtrs)
       result.hitWayMask   := hitWayMask.asUInt
       result
     }
+
     // find the provider, the table with the longest history among the hit tables
-    val hitTableMask    = allTableTagMatchResults.map(_.hit)
-    val hasProvider     = hitTableMask.reduce(_ || _)
-    val providerTableOH = getLongestHistTableOH(hitTableMask)
-    val provider        = Mux1H(providerTableOH, allTableTagMatchResults)
+    val hitTableMask = VecInit(allTableTagMatchResults.map(_.hit)).asUInt
+    val hasProvider  = ParallelORR(hitTableMask)
+    val providerTableOH = ParallelPriorityMux(
+      allTableTagMatchResults.zipWithIndex.reverse.map { case (result, tableIdx) =>
+        result.hit -> UIntToOH(tableIdx.U, NumTables)
+      }
+    )
+    val provider = ParallelPriorityMux(
+      allTableTagMatchResults.reverse.map(result => result.hit -> result)
+    )
 
     // find the alt, the table with the second longest history among the hit tables
-    val hitTableMaskNoProvider = hitTableMask.zip(providerTableOH).map { case (a, b) => a && !b }
-    val hasAlt                 = hasProvider && hitTableMaskNoProvider.reduce(_ || _)
-    val altTableOH             = getLongestHistTableOH(hitTableMaskNoProvider)
-    val alt                    = Mux1H(altTableOH, allTableTagMatchResults)
+    val hitTableMaskNoProvider = hitTableMask & (~providerTableOH)
+    val hasAlt                 = hasProvider && ParallelORR(hitTableMaskNoProvider)
+    val altTableOH             = getLongestHistTableOH(hitTableMaskNoProvider.asBools).asUInt
+    val alt = ParallelPriorityMux(
+      hitTableMaskNoProvider.asBools.zip(allTableTagMatchResults).reverse
+    )
 
+    val altConf          = Mux(hasAlt, !alt.takenCtr.isWeak, io.fromMainBtb.baseConf(i))
+    val providerTableIdx = OHToUInt(providerTableOH)
+    val useAltOnNaIdx    = Cat(providerTableIdx, altConf)
+    val useAltOnNa       = useAltOnNaVec(useAltOnNaIdx).isPositive
+
+    // If the entry is recognized as a newly allocated entry and USE_ALT_ON_NA is positive,
+    // use the alternate prediction.
     val useProvider = hasProvider && !(useAltOnNa && provider.takenCtr.isWeak)
 
-    io.prediction.takenVec(i).valid := useProvider || hasAlt
+    io.prediction.takenVec(i).valid := (useProvider || hasAlt) && io.enable
     io.prediction.takenVec(i).bits  := Mux(useProvider, provider.takenCtr.isPositive, alt.takenCtr.isPositive)
 
-    io.toSc.providerTakenCtrVec(i).valid := hasProvider && branch.valid
+    io.toSc.providerTakenCtrVec(i).valid := (hasProvider && branch.valid) && io.enable
     io.toSc.providerTakenCtrVec(i).bits  := provider.takenCtr
 
     io.meta.entries(i).useProvider       := useProvider
-    io.meta.entries(i).providerTableIdx  := OHToUInt(providerTableOH)
+    io.meta.entries(i).hasProvider       := hasProvider
+    io.meta.entries(i).hasAlt            := hasAlt
+    io.meta.entries(i).providerTableIdx  := providerTableIdx
     io.meta.entries(i).providerWayIdx    := OHToUInt(provider.hitWayMaskOH)
     io.meta.entries(i).providerTakenCtr  := provider.takenCtr
     io.meta.entries(i).providerUsefulCtr := provider.usefulCtr
-    io.meta.entries(i).altOrBasePred     := Mux(hasAlt, alt.takenCtr.isPositive, branch.bits.taken)
+    io.meta.entries(i).altTableIdx       := OHToUInt(altTableOH)
+    io.meta.entries(i).altWayIdx         := OHToUInt(alt.hitWayMaskOH)
+    io.meta.entries(i).altTakenCtr       := alt.takenCtr
 
     XSPerfAccumulate(
       s"s2_branch_${i}_multihit_on_same_table",
@@ -211,57 +223,66 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
   private val t0_startPc  = io.train.startPc
   private val t0_branches = io.train.branches
 
-  // currently all tables share the same bank index
-  private val t0_bankIdx  = tables.head.getBankIndex(t0_startPc)
-  private val t0_bankMask = UIntToOH(t0_bankIdx, NumBanks)
+  private val t0_foldedHist = getFoldedHist(io.fromPhr.foldedPathHistForTrain)
+  private val t0_bankIdx = VecInit((tables zip t0_foldedHist).map { case (table, hist) =>
+    table.getBankIndex(t0_startPc, hist.forBankIdx)
+  })
+  private val t0_bankMask = VecInit(t0_bankIdx.map(UIntToOH(_, NumBanks)))
 
   private val t0_condMask = VecInit(t0_branches.map(branch => branch.valid && branch.bits.attribute.isConditional))
   private val t0_hasCond  = t0_condMask.reduce(_ || _)
 
-  private val t0_fire = if (HasBpuFlush) {
-    io.stageCtrl.t0_fire && t0_hasCond && io.enable && !bpuFlushing
-  } else {
-    io.stageCtrl.t0_fire && t0_hasCond && io.enable
-  }
+  private val t0_fire = io.stageCtrl.t0_fire && t0_hasCond && io.enable
 
-  private val (t0_mbtbHitMask, t0_basePred, t0_meta) = t0_branches.map { branch =>
+  private val (t0_mbtbHitMask, t0_baseCtr, t0_meta) = t0_branches.map { branch =>
     val mbtbMeta  = io.train.meta.mbtb.entries.flatten
     val tageMeta  = io.train.meta.tage.entries
     val hitMask   = mbtbMeta.map(_.hit(branch.bits))
     val hitMaskOH = PriorityEncoderOH(hitMask)
     val mbtbHit   = hitMask.reduce(_ || _)
-    val basePred  = Mux1H(hitMaskOH, mbtbMeta.map(_.counter.isPositive))
+    val baseCtr   = Mux1H(hitMaskOH, mbtbMeta.map(_.counter))
     val meta      = Mux1H(hitMaskOH, tageMeta)
-    (mbtbHit, basePred, meta)
+    (mbtbHit, baseCtr, meta)
   }.unzip3
 
-  // if all hit conditional branches use provider and no mispredict, use meta to train
-  private val t0_useMeta = t0_branches.zipWithIndex.map { case (branch, i) =>
-    val mbtbHit      = t0_mbtbHitMask(i)
-    val isCond       = t0_condMask(i)
-    val useProvider  = t0_meta(i).useProvider
-    val mispredicted = branch.bits.mispredict
-    !(mbtbHit && isCond) || (useProvider && !mispredicted)
-  }.reduce(_ && _)
-  private val t0_needRead = !t0_useMeta
+  // Meta stores provider and alternate state for training correct predictions.
+  // Re-read SRAM only on a misprediction to re-match entries and obtain allocation state.
+  private val t0_needRead = t0_branches.zipWithIndex.map { case (branch, i) =>
+    val mbtbHit = t0_mbtbHitMask(i)
+    val isCond  = t0_condMask(i)
+    val meta    = t0_meta(i)
+    val tagePred = MuxCase(
+      t0_baseCtr(i).isPositive,
+      Seq(
+        meta.useProvider -> meta.providerTakenCtr.isPositive,
+        meta.hasAlt      -> meta.altTakenCtr.isPositive
+      )
+    )
+    val tageMispredicted = tagePred =/= branch.bits.taken
+    val mispredicted     = branch.bits.mispredict
+    mbtbHit && isCond && (tageMispredicted || mispredicted)
+  }.reduce(_ || _)
+  private val t0_useMeta = !t0_needRead
 
-  private val t0_readBankConflict = t0_hasCond && t0_needRead && s0_fire && t0_bankIdx === s0_bankIdx
+  private val t0_readBankConflict = t0_needRead && s0_fire &&
+    t0_bankIdx.zip(s0_bankIdx).map { case (trainBank, predictBank) => trainBank === predictBank }.reduce(_ || _)
   io.trainReady := !t0_readBankConflict
 
   // t0_readBankConflict can be high even there's no train.valid, causing perf counters to be inaccurate
   // so we use a debug_ signal for perf counters
   private val debug_readBankConflict = io.debug_trainValid && t0_readBankConflict
+  private val debug_readBankNoConflict = io.debug_trainValid && t0_needRead && s0_fire &&
+    !t0_bankIdx.zip(s0_bankIdx).map { case (trainBank, predictBank) => trainBank === predictBank }.reduce(_ || _)
 
-  private val t0_foldedHist = getFoldedHist(io.fromPhr.foldedPathHistForTrain)
   private val t0_setIdx = VecInit((tables zip t0_foldedHist).map { case (table, hist) =>
-    table.getSetIndex(t0_startPc, hist.forIdx)
+    table.getSetIndex(t0_startPc, hist.forSetIdx)
   })
   dontTouch(t0_setIdx)
 
   tables.zipWithIndex.foreach { case (table, tableIdx) =>
     table.io.readReq(1).valid         := t0_fire && t0_needRead
     table.io.readReq(1).bits.setIdx   := t0_setIdx(tableIdx)
-    table.io.readReq(1).bits.bankMask := t0_bankMask
+    table.io.readReq(1).bits.bankMask := t0_bankMask(tableIdx)
   }
 
   // only for perf
@@ -274,7 +295,7 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
   private val debug_s1BankIdx               = RegEnable(s0_bankIdx, s0_fire)
   // pred target within align 64B,and not blocked by s2
   private val debug_readBankConflictShortLoop = debug_readBankConflictReg && s1_fire &&
-    (debug_s1BankIdx === s0_bankIdx) &&
+    debug_s1BankIdx.zip(s0_bankIdx).map { case (lastBank, bank) => lastBank === bank }.reduce(_ || _) &&
     (debug_s0AlignedPc.toUInt - debug_s1AlignedPc.toUInt <= FetchBlockSize.U ||
       debug_s1AlignedPc.toUInt - debug_s0AlignedPc.toUInt <= FetchBlockSize.U) && s0_fire
   private val debug_readBankConflictShortLoopReg = RegNext(debug_readBankConflictShortLoop)
@@ -303,7 +324,7 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
      - compute temp tag
      -------------------------------------------------------------------------------------------------------------- */
 
-  private val t1_fire = RegNext(t0_fire, init = false.B) && (if (HasBpuFlush) !bpuFlushing else true.B)
+  private val t1_fire     = RegNext(t0_fire, init = false.B)
   private val t1_startPc  = RegEnable(t0_startPc, t0_fire)
   private val t1_branches = RegEnable(t0_branches, t0_fire)
 
@@ -312,7 +333,7 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
 
   private val t1_useMeta     = RegEnable(t0_useMeta, t0_fire)
   private val t1_meta        = RegEnable(VecInit(t0_meta), t0_fire)
-  private val t1_basePred    = RegEnable(VecInit(t0_basePred), t0_fire)
+  private val t1_baseCtr     = RegEnable(VecInit(t0_baseCtr), t0_fire)
   private val t1_mbtbHitMask = RegEnable(VecInit(t0_mbtbHitMask), t0_fire)
 
   private val t1_foldedHist = RegEnable(t0_foldedHist, t0_fire)
@@ -327,7 +348,7 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
     - generate train info for each branch
      -------------------------------------------------------------------------------------------------------------- */
 
-  private val t2_fire = RegNext(t1_fire, init = false.B) && (if (HasBpuFlush) !bpuFlushing else true.B)
+  private val t2_fire     = RegNext(t1_fire, init = false.B)
   private val t2_branches = RegEnable(t1_branches, t1_fire)
   private val t2_startPc  = RegEnable(t1_startPc, t1_fire)
   dontTouch(t2_startPc)
@@ -339,22 +360,15 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
 
   private val t2_useMeta     = RegEnable(t1_useMeta, t1_fire)
   private val t2_meta        = RegEnable(t1_meta, t1_fire)
-  private val t2_basePred    = RegEnable(t1_basePred, t1_fire)
+  private val t2_baseCtr     = RegEnable(t1_baseCtr, t1_fire)
   private val t2_mbtbHitMask = RegEnable(t1_mbtbHitMask, t1_fire)
 
-  private val t2_cfiUseAltOnNaIdxVec = VecInit(t2_branches.map { branch =>
-    val cfiPc = getCfiPcFromPosition(t2_startPc, branch.bits.cfiPosition)
-    getUseAltOnNaIdx(cfiPc)
-  })
-
   private val t2_trainInfoVec = VecInit(t2_branches.zipWithIndex.map { case (branch, i) =>
-    val isCond        = branch.valid && branch.bits.attribute.isConditional
-    val mbtbHit       = t2_mbtbHitMask(i)
-    val meta          = t2_meta(i)
-    val position      = branch.bits.cfiPosition
-    val actualTaken   = branch.bits.taken
-    val useAltOnNaIdx = t2_cfiUseAltOnNaIdxVec(i)
-    val useAltOnNa    = useAltOnNaVec(useAltOnNaIdx).isPositive
+    val isCond      = branch.valid && branch.bits.attribute.isConditional
+    val mbtbHit     = t2_mbtbHitMask(i)
+    val meta        = t2_meta(i)
+    val position    = branch.bits.cfiPosition
+    val actualTaken = branch.bits.taken
 
     val allTableTagMatchResults = t2_readResp.zipWithIndex.map { case (tableReadResp, tableIdx) =>
       val tag          = t2_rawTag(tableIdx) ^ position
@@ -386,22 +400,24 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
     val altOrBasePred = Wire(Bool())
 
     when(t2_useMeta) {
-      hasProvider     := true.B
-      providerTableOH := UIntToOH(meta.providerTableIdx, NumTables)
+      hasProvider     := meta.hasProvider
+      providerTableOH := Mux(meta.hasProvider, UIntToOH(meta.providerTableIdx, NumTables), 0.U)
 
-      provider.hit          := true.B
-      provider.hitWayMaskOH := UIntToOH(meta.providerWayIdx, MaxNumWays)
+      provider.hit          := meta.hasProvider
+      provider.hitWayMaskOH := Mux(meta.hasProvider, UIntToOH(meta.providerWayIdx, MaxNumWays), 0.U)
       provider.tag          := t2_rawTag(meta.providerTableIdx) ^ position
       provider.takenCtr     := meta.providerTakenCtr
       provider.usefulCtr    := meta.providerUsefulCtr
 
-      hasAlt     := false.B
-      altTableOH := 0.U
-      alt        := 0.U.asTypeOf(new TrainTagMatchResult)
+      hasAlt     := meta.hasAlt
+      altTableOH := Mux(meta.hasAlt, UIntToOH(meta.altTableIdx, NumTables), 0.U)
 
-      useProvider   := true.B
-      useAlt        := false.B
-      altOrBasePred := meta.altOrBasePred
+      alt.hit          := meta.hasAlt
+      alt.hitWayMaskOH := Mux(meta.hasAlt, UIntToOH(meta.altWayIdx, MaxNumWays), 0.U)
+      alt.tag          := t2_rawTag(meta.altTableIdx) ^ position
+      alt.takenCtr     := meta.altTakenCtr
+      // Alternate training never writes useful. Its trace value is unavailable when useMeta is true.
+      alt.usefulCtr := UsefulCounter.Zero
     }.otherwise { // use result from sram read resp
       hasProvider     := hitTableMask.reduce(_ || _)
       providerTableOH := getLongestHistTableOH(hitTableMask).asUInt
@@ -411,11 +427,15 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
       hasAlt     := hasProvider && hitTableMaskNoProvider.reduce(_ || _)
       altTableOH := getLongestHistTableOH(hitTableMaskNoProvider).asUInt
       alt        := Mux1H(altTableOH, allTableTagMatchResults)
-
-      useProvider   := hasProvider && (!useAltOnNa || !provider.takenCtr.isWeak)
-      useAlt        := !useProvider && hasAlt
-      altOrBasePred := Mux(hasAlt, alt.takenCtr.isPositive, t2_basePred(i))
     }
+
+    // MainBTB meta already stores the prediction-time base counter, including VBTB results.
+    altOrBasePred := Mux(hasAlt, alt.takenCtr.isPositive, t2_baseCtr(i).isPositive)
+    val altConf       = Mux(hasAlt, !alt.takenCtr.isWeak, t2_baseCtr(i).isSaturate)
+    val useAltOnNaIdx = Cat(OHToUInt(providerTableOH), altConf)
+    val useAltOnNa    = useAltOnNaVec(useAltOnNaIdx).isPositive
+    useProvider := Mux(t2_useMeta, meta.useProvider, hasProvider && !(useAltOnNa && provider.takenCtr.isWeak))
+    useAlt      := !useProvider && hasAlt
 
     val providerPred = provider.takenCtr.isPositive
     val finalPred    = Mux(useProvider, providerPred, altOrBasePred)
@@ -438,8 +458,11 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
 
     val needUpdateAltCtr = !alt.takenCtr.shouldHold(actualTaken) && useAlt
 
-    val incUseAltOnNa = hasProvider && provider.takenCtr.isWeak && altOrBasePred === actualTaken
-    val decUseAltOnNa = hasProvider && provider.takenCtr.isWeak && altOrBasePred =/= actualTaken
+    // Train the selector only when it can change the prediction.
+    // When the weak provider and alternate/base disagree, exactly one of them is correct.
+    val trainUseAltOnNa = hasProvider && provider.takenCtr.isWeak && providerPred =/= altOrBasePred
+    val incUseAltOnNa   = trainUseAltOnNa && altOrBasePred === actualTaken
+    val decUseAltOnNa   = trainUseAltOnNa && altOrBasePred =/= actualTaken
 
     val trainInfo = Wire(new TrainInfo).suggestName(s"t2_branch_${i}_trainInfo")
     trainInfo.valid := isCond && mbtbHit // Only consider update if conditional branch
@@ -453,6 +476,7 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
     trainInfo.providerEntry.takenCtr := providerNewTakenCtr
     trainInfo.providerOldUsefulCtr   := provider.usefulCtr
     trainInfo.providerNewUsefulCtr   := providerNewUsefulCtr
+    trainInfo.incProviderUsefulCtr   := incProviderUsefulCtr
 
     trainInfo.hasAlt            := hasAlt
     trainInfo.useAlt            := useAlt
@@ -470,6 +494,7 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
 
     trainInfo.incUseAltOnNa := incUseAltOnNa
     trainInfo.decUseAltOnNa := decUseAltOnNa
+    trainInfo.useAltOnNaIdx := useAltOnNaIdx
 
     trainInfo.finalPred   := finalPred
     trainInfo.actualTaken := actualTaken
@@ -486,17 +511,16 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
      - allocate a new entry when mispredict
      -------------------------------------------------------------------------------------------------------------- */
 
-  private val t3_fire = RegNext(t2_fire, init = false.B) && (if (HasBpuFlush) !bpuFlushing else true.B)
-  private val t3_branches            = RegEnable(t2_branches, t2_fire)
-  private val t3_startPc             = RegEnable(t2_startPc, t2_fire)
-  private val t3_setIdx              = RegEnable(t2_setIdx, t2_fire)
-  private val t3_bankMask            = RegEnable(t2_bankMask, t2_fire)
-  private val t3_rawTag              = RegEnable(t2_rawTag, t2_fire)
-  private val t3_readResp            = RegEnable(t2_readResp, t2_fire)
-  private val t3_useMeta             = RegEnable(t2_useMeta, t2_fire)
-  private val t3_mbtbHitMask         = RegEnable(t2_mbtbHitMask, t2_fire)
-  private val t3_cfiUseAltOnNaIdxVec = RegEnable(t2_cfiUseAltOnNaIdxVec, t2_fire)
-  private val t3_trainInfoVec        = RegEnable(t2_trainInfoVec, t2_fire)
+  private val t3_fire         = RegNext(t2_fire, init = false.B)
+  private val t3_branches     = RegEnable(t2_branches, t2_fire)
+  private val t3_startPc      = RegEnable(t2_startPc, t2_fire)
+  private val t3_setIdx       = RegEnable(t2_setIdx, t2_fire)
+  private val t3_bankMask     = RegEnable(t2_bankMask, t2_fire)
+  private val t3_rawTag       = RegEnable(t2_rawTag, t2_fire)
+  private val t3_readResp     = RegEnable(t2_readResp, t2_fire)
+  private val t3_useMeta      = RegEnable(t2_useMeta, t2_fire)
+  private val t3_mbtbHitMask  = RegEnable(t2_mbtbHitMask, t2_fire)
+  private val t3_trainInfoVec = RegEnable(t2_trainInfoVec, t2_fire)
 
   private val t3_needAllocateBranchOH = t3_trainInfoVec.map(info => info.valid && info.needAllocate)
   when(t3_fire) {
@@ -536,7 +560,20 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
   private val t3_canAllocate          = t3_canAllocateTableMask.orR
   private val t3_allocate             = t3_needAllocate && t3_canAllocate
 
-  private val t3_allocateTableOH = PriorityEncoderOH(t3_canAllocateTableMask)
+  // Keep a 15-bit maximal-period LFSR (period 2^15 - 1) even though only the low NumTables bits are used.
+  // The longer period avoids short-period correlation with allocation/training events at negligible hardware cost.
+  // Its taps are {15, 14}, requiring only one feedback XOR; a shorter 8-bit maximal-period LFSR uses four taps.
+  // Randomly filter allocation candidates, then prefer the shorter-history table among the remaining candidates.
+  // Fall back to the original candidate mask when the random mask filters out every candidate.
+  require(NumTables <= 15, s"TAGE NumTables ($NumTables) must be less than the 15-bit LFSR width")
+  private val t3_allocateTableRandomMask    = random.LFSR(width = 15)(NumTables - 1, 0)
+  private val t3_randomCanAllocateTableMask = t3_canAllocateTableMask & t3_allocateTableRandomMask
+  private val t3_preferredAllocateTableMask = Mux(
+    t3_randomCanAllocateTableMask.orR,
+    t3_randomCanAllocateTableMask,
+    t3_canAllocateTableMask
+  )
+  private val t3_allocateTableOH = PriorityEncoderOH(t3_preferredAllocateTableMask)
   private val t3_allocateWayMask = Mux1H(t3_allocateTableOH, t3_allTableCanAllocateWayMask)
   private val t3_allocateWayOH   = PriorityEncoderOH(t3_allocateWayMask)
   dontTouch(t3_allocateTableOH)
@@ -558,73 +595,69 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
   }
 
   private val t3_usefulResetStart = t3_fire && usefulResetCtr.isSaturatePositive && !usefulResetInFlight
-  private val usefulResetStart = if (HasBpuFlush) {
-    contextFlush || (t3_usefulResetStart && !bpuFlushing)
-  } else {
-    t3_usefulResetStart
-  }
 
   tables.zipWithIndex.foreach { case (table, tableIdx) =>
     implicit val info: TageTableInfo = TableInfos(tableIdx)
 
-    val writeWayMask    = Wire(Vec(NumWays, Bool()))
-    val writeEntryEn    = Wire(Vec(NumWays, Bool()))
-    val writeUsefulEn   = Wire(Vec(NumWays, Bool()))
-    val writeEntries    = Wire(Vec(NumWays, new TageEntry))
-    val writeUsefulCtrs = Wire(Vec(NumWays, UsefulCounter()))
-    val actualTakenMask = Wire(Vec(NumWays, Bool()))
+    table.io.writeReq.zipWithIndex.foreach { case (writeReq, wayIdx) =>
+      // These masks select training branches and may be all zero when no update is needed.
+      val providerUpdateCtrBranchOH = t3_trainInfoVec.map { info =>
+        info.valid && info.needUpdateProviderCtr && info.providerTableOH(tableIdx) && info.providerWayOH(wayIdx)
+      }.asUInt
+      val providerUpdateUsefulBranchOH = t3_trainInfoVec.map { info =>
+        info.valid && info.needUpdateProviderUseful && info.providerTableOH(tableIdx) && info.providerWayOH(wayIdx)
+      }.asUInt
+      val altUpdateCtrBranchOH = t3_trainInfoVec.map { info =>
+        info.valid && info.needUpdateAltCtr && info.altTableOH(tableIdx) && info.altWayOH(wayIdx)
+      }.asUInt
 
-    (0 until NumWays).foreach { wayIdx =>
-      val (providerWriteCtr, providerWriteUseful, altWriteCtr) = t3_trainInfoVec.map { info =>
-        val providerNeedUpdateCtr =
-          info.valid && info.needUpdateProviderCtr && info.providerTableOH(tableIdx) && info.providerWayOH(wayIdx)
-        val providerNeedUpdateUseful =
-          info.valid && info.needUpdateProviderUseful && info.providerTableOH(tableIdx) && info.providerWayOH(wayIdx)
-        val altNeedUpdateCtr = info.valid && info.needUpdateAltCtr && info.altTableOH(tableIdx) && info.altWayOH(wayIdx)
-        (providerNeedUpdateCtr, providerNeedUpdateUseful, altNeedUpdateCtr)
-      }.unzip3
+      val providerUpdateBranchOH = providerUpdateCtrBranchOH | providerUpdateUsefulBranchOH
+      val altUpdateBranchOH      = altUpdateCtrBranchOH
+      val updateBranchOH         = providerUpdateBranchOH | altUpdateBranchOH
 
-      val hitProvider = providerWriteCtr.reduce(_ || _) || providerWriteUseful.reduce(_ || _)
-      val hitProviderMask = (providerWriteCtr zip providerWriteUseful).map {
-        case (writeCtr, writeUseful) =>
-          writeCtr || writeUseful
-      }
-      val hitAlt = altWriteCtr.reduce(_ || _)
+      val updateCtrEn    = providerUpdateCtrBranchOH.orR || altUpdateCtrBranchOH.orR
+      val updateUsefulEn = providerUpdateUsefulBranchOH.orR
+
+      val updateProviderEn = providerUpdateBranchOH.orR
+      val updateAltEn      = altUpdateBranchOH.orR
+
       when(t3_fire) {
-        assert(PopCount(hitProviderMask) <= 1.U)
-        assert(PopCount(altWriteCtr) <= 1.U)
-        assert(!(hitProvider && hitAlt))
+        assert(PopCount(updateBranchOH) <= 1.U, "Each way must select at most one training branch!")
+        assert(!(updateProviderEn && updateAltEn), "A way can never be both the provider and the alt!")
       }
 
-      val providerInfo = Mux1H(hitProviderMask, t3_trainInfoVec)
-      val altInfo      = Mux1H(altWriteCtr, t3_trainInfoVec)
+      val updateInfo       = Mux1H(updateBranchOH, t3_trainInfoVec)
+      val updatedEntry     = Mux(updateProviderEn, updateInfo.providerEntry, updateInfo.altEntry)
+      val updatedUsefulCtr = updateInfo.providerNewUsefulCtr
 
-      val updateEn                = hitProvider || hitAlt
-      val updateEntry             = Mux(hitProvider, providerInfo.providerEntry, altInfo.altEntry)
-      val updateUsefulCtr         = Mux(hitProvider, providerInfo.providerNewUsefulCtr, altInfo.altOldUsefulCtr)
-      val updateBranchActualTaken = Mux(hitProvider, providerInfo.actualTaken, altInfo.actualTaken)
+      val allocate = t3_fire && t3_allocate && t3_allocateTableOH(tableIdx) && t3_allocateWayOH(wayIdx)
+      val update   = t3_fire && (updateProviderEn || updateAltEn)
 
-      val allocateEn = t3_allocate && t3_allocateTableOH(tableIdx) && t3_allocateWayOH(wayIdx)
-
-      writeWayMask(wayIdx)    := updateEn || allocateEn
-      writeEntryEn(wayIdx)    := providerWriteCtr.reduce(_ || _) || hitAlt || allocateEn
-      writeUsefulEn(wayIdx)   := providerWriteUseful.reduce(_ || _) || allocateEn
-      writeEntries(wayIdx)    := Mux(allocateEn, t3_allocateEntry, updateEntry)
-      writeUsefulCtrs(wayIdx) := Mux(allocateEn, UsefulCounter.Init, updateUsefulCtr)
-      actualTakenMask(wayIdx) := Mux(allocateEn, t3_allocateBranch.bits.taken, updateBranchActualTaken)
+      // Allocation takes priority over counter updates. Other write operations can be arbitrated here.
+      writeReq.valid := allocate || update
+      writeReq.bits  := 0.U.asTypeOf(writeReq.bits)
+      when(allocate) {
+        writeReq.bits.op            := TageWriteOp.Allocate
+        writeReq.bits.setIdx        := t3_setIdx(tableIdx)
+        writeReq.bits.bankMask      := t3_bankMask(tableIdx)
+        writeReq.bits.entry         := t3_allocateEntry
+        writeReq.bits.usefulCtr     := UsefulCounter.Init
+        writeReq.bits.writeEntryEn  := true.B
+        writeReq.bits.writeUsefulEn := true.B
+      }.elsewhen(update) {
+        writeReq.bits.op            := TageWriteOp.Update
+        writeReq.bits.setIdx        := t3_setIdx(tableIdx)
+        writeReq.bits.bankMask      := t3_bankMask(tableIdx)
+        writeReq.bits.entry         := updatedEntry
+        writeReq.bits.usefulCtr     := updatedUsefulCtr
+        writeReq.bits.writeEntryEn  := updateCtrEn
+        writeReq.bits.writeUsefulEn := updateUsefulEn
+        writeReq.bits.actualTaken   := updateInfo.actualTaken
+        writeReq.bits.incUseful     := updateProviderEn && updateInfo.incProviderUsefulCtr
+      }
     }
 
-    table.io.writeReq.valid                := t3_fire && writeWayMask.reduce(_ || _)
-    table.io.writeReq.bits.setIdx          := t3_setIdx(tableIdx)
-    table.io.writeReq.bits.bankMask        := t3_bankMask
-    table.io.writeReq.bits.wayMask         := writeWayMask.asUInt
-    table.io.writeReq.bits.writeEntryEn    := writeEntryEn
-    table.io.writeReq.bits.writeUsefulEn   := writeUsefulEn
-    table.io.writeReq.bits.entries         := writeEntries
-    table.io.writeReq.bits.usefulCtrs      := writeUsefulCtrs
-    table.io.writeReq.bits.actualTakenMask := actualTakenMask
-
-    table.io.usefulResetStart := usefulResetStart
+    table.io.usefulResetStart := t3_usefulResetStart || contextFlush
   }
 
   when(t3_usefulResetStart) {
@@ -639,66 +672,36 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
     usefulResetCtr.selfIncrease()
   }
 
-  useAltOnNaVec.zipWithIndex.map { case (ctr, i) =>
-    val idxMatchMask = t3_cfiUseAltOnNaIdxVec.map(_ === i.U)
+  useAltOnNaVec.zipWithIndex.foreach { case (ctr, i) =>
+    val idxMatchMask = t3_trainInfoVec.map(updateInfo => updateInfo.valid && updateInfo.useAltOnNaIdx === i.U)
     val increaseMask = idxMatchMask.zip(t3_trainInfoVec).map { case (idxMatch, updateInfo) =>
-      idxMatch && updateInfo.valid && updateInfo.incUseAltOnNa
+      idxMatch && updateInfo.incUseAltOnNa
     }
     val decreaseMask = idxMatchMask.zip(t3_trainInfoVec).map { case (idxMatch, updateInfo) =>
-      idxMatch && updateInfo.valid && updateInfo.decUseAltOnNa
+      idxMatch && updateInfo.decUseAltOnNa
     }
-    val increase = increaseMask.reduce(_ || _)
-    val decrease = decreaseMask.reduce(_ || _)
+    val increaseCount = PopCount(increaseMask)
+    val decreaseCount = PopCount(decreaseMask)
+    val increase      = increaseCount >= decreaseCount
+    val step          = Mux(increase, increaseCount - decreaseCount, decreaseCount - increaseCount)
+    val updatedCtr = Mux(
+      increase,
+      ctr.getIncrease(step, en = step.orR),
+      ctr.getDecrease(step, en = step.orR)
+    )
 
     when(t3_fire) {
-      assert(PopCount(increaseMask) <= 1.U)
-      assert(PopCount(decreaseMask) <= 1.U)
-      assert(!(increase && decrease))
-
-      when(increase) {
-        ctr.selfIncrease()
-      }.elsewhen(decrease) {
-        ctr.selfDecrease()
-      }
+      ctr := updatedCtr
     }
   }
 
   if (HasBpuFlush) {
     when(contextFlush) {
-      t1_startPc      := 0.U.asTypeOf(t1_startPc)
-      t1_branches     := 0.U.asTypeOf(t1_branches)
-      t1_setIdx       := 0.U.asTypeOf(t1_setIdx)
-      t1_bankMask     := 0.U.asTypeOf(t1_bankMask)
-      t1_useMeta      := false.B
-      t1_meta         := 0.U.asTypeOf(t1_meta)
-      t1_basePred     := 0.U.asTypeOf(t1_basePred)
-      t1_mbtbHitMask  := 0.U.asTypeOf(t1_mbtbHitMask)
-      t1_foldedHist   := 0.U.asTypeOf(t1_foldedHist)
-
-      t2_branches     := 0.U.asTypeOf(t2_branches)
-      t2_startPc      := 0.U.asTypeOf(t2_startPc)
-      t2_setIdx       := 0.U.asTypeOf(t2_setIdx)
-      t2_bankMask     := 0.U.asTypeOf(t2_bankMask)
-      t2_rawTag       := 0.U.asTypeOf(t2_rawTag)
-      t2_readResp     := 0.U.asTypeOf(t2_readResp)
-      t2_useMeta      := false.B
-      t2_meta         := 0.U.asTypeOf(t2_meta)
-      t2_basePred     := 0.U.asTypeOf(t2_basePred)
-      t2_mbtbHitMask  := 0.U.asTypeOf(t2_mbtbHitMask)
-
-      t3_branches            := 0.U.asTypeOf(t3_branches)
-      t3_startPc             := 0.U.asTypeOf(t3_startPc)
-      t3_setIdx              := 0.U.asTypeOf(t3_setIdx)
-      t3_bankMask            := 0.U.asTypeOf(t3_bankMask)
-      t3_rawTag              := 0.U.asTypeOf(t3_rawTag)
-      t3_readResp            := 0.U.asTypeOf(t3_readResp)
-      t3_useMeta             := false.B
-      t3_mbtbHitMask         := 0.U.asTypeOf(t3_mbtbHitMask)
-      t3_cfiUseAltOnNaIdxVec := 0.U.asTypeOf(t3_cfiUseAltOnNaIdxVec)
-      t3_trainInfoVec        := 0.U.asTypeOf(t3_trainInfoVec)
-
+      s2_hits := 0.U.asTypeOf(s2_hits)
+      t2_fire := false.B
+      t3_fire := false.B
       usefulResetCtr.resetZero()
-      useAltOnNaVec.foreach(_.resetZero())
+      useAltOnNaVec.foreach(_.resetWeakPositive())
     }
   }
 
@@ -765,9 +768,22 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
       Mux(io.stageCtrl.s2_fire, PopCount(condMask), 0.U)
     }
   )
+  XSPerfAccumulate(
+    "fast_final_prediction_mismatch", {
+      val mismatchMask = s2_branches.zipWithIndex.map { case (branch, i) =>
+        val fastTaken  = Mux(io.prediction.fastTakenVec(i).valid, io.prediction.fastTakenVec(i).bits, branch.bits.taken)
+        val finalTaken = Mux(io.prediction.takenVec(i).valid, io.prediction.takenVec(i).bits, branch.bits.taken)
+        branch.valid && branch.bits.attribute.isConditional && fastTaken =/= finalTaken
+      }
+      Mux(s2_fire, PopCount(mismatchMask), 0.U)
+    }
+  )
   XSPerfAccumulate("total_train", io.stageCtrl.t0_fire)
   XSPerfAccumulate("train_has_cond", t0_fire)
+  XSPerfAccumulate("total_train_read", t0_fire && t0_needRead)
+  XSPerfAccumulate("both_read", s0_fire && io.debug_trainValid && t0_needRead)
   XSPerfAccumulate("read_conflict", debug_readBankConflict)
+  XSPerfAccumulate("read_no_conflict", debug_readBankNoConflict)
   XSPerfAccumulate("reset_useful", t3_usefulResetStart)
   XSPerfAccumulate(
     "allocate_not_needed_due_to_already_on_highest_table", {

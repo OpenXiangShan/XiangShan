@@ -7,7 +7,7 @@ import org.chipsalliance.cde.config.Parameters
 import top.{ArgParser, Generator}
 import utility._
 import utils.OptionWrapper
-import xiangshan.backend.fu.NewCSR.CSRBundles.{CSRCustomState, PrivState, RobCommitCSR}
+import xiangshan.backend.fu.NewCSR.CSRBundles.{CSRCustomState, InterruptState, PrivState, RobCommitCSR}
 import xiangshan.backend.fu.NewCSR.CSRDefines._
 import xiangshan.backend.fu.NewCSR.CSREnumTypeImplicitCast._
 import xiangshan.backend.fu.NewCSR.CSRFunc._
@@ -15,12 +15,12 @@ import xiangshan.backend.fu.NewCSR.CSREvents.{CSREvents, DretEventSinkBundle, Ev
 import xiangshan.backend.fu.fpu.Bundles.Frm
 import xiangshan.backend.fu.vector.Bundles.{Vl, Vstart, Vxrm, Vxsat}
 import xiangshan.backend.fu.wrapper.CSRToDecode
-import xiangshan.backend.rob.RobPtr
 import xiangshan._
 import xiangshan.backend.fu.PerfCounterIO
 import xiangshan.backend.fu.util.CSRConst
 import xiangshan.backend.trace._
 import xiangshan.backend.decode.isa.CSRs
+import xiangshan.tracertl.{TracertlInfo, TraceRTLChoose}
 
 import scala.collection.immutable.SeqMap
 
@@ -86,6 +86,7 @@ class NewCSRInput(implicit p: Parameters) extends Bundle {
   val sret = Input(Bool())
   val dret = Input(Bool())
   val redirectFlush = Input(Bool())
+  val tracertlInfo = TracertlInfo()
 }
 
 class NewCSROutput(implicit p: Parameters) extends Bundle {
@@ -127,6 +128,7 @@ class NewCSR(implicit val p: Parameters) extends Module
       val hartId = UInt(hartIdLen.W)
       val clintTime = Input(ValidIO(UInt(64.W)))
       val l2FlushDone = Input(Bool())
+      val reset_mtvec = Option.when(enableResetMtvec)(Input(UInt(PAddrBits.W)))
       val criticalErrorState = Input(Bool())
     })
     val in = Flipped(DecoupledIO(new NewCSRInput))
@@ -138,22 +140,28 @@ class NewCSR(implicit val p: Parameters) extends Module
     })
     val fromRob = Input(new Bundle {
       val trap = ValidIO(new Bundle {
-        val pc = UInt(VaddrMaxWidth.W)
+        val pc = UInt((VaddrMaxWidth+1).W)
         val pcGPA = UInt(PAddrBitsMax.W)
-        val instr = UInt(InstWidth.W)
+        val instr = Option.when(env.EnableDifftest || (env.AlwaysBasicDiff && env.FullBasicDiff))(UInt(InstWidth.W))
         val trapVec = UInt(64.W)
-        val isFetchBkpt = Bool()
-        val singleStep = Bool()
         val trigger = TriggerAction()
         val crossPageIPFFix = Bool()
-        val isInterrupt = Bool()
+        val interruptState = new InterruptState
         val isHls = Bool()
         val isFetchMalAddr = Bool()
         val isForVSnonLeafPTE = Bool()
         val satpFlushFirstFetchFault = Bool()
+        val isFormer = Bool()
+        val tracertlInfo = TracertlInfo()
       })
       val commit = Input(new RobCommitCSR)
-      val robDeqPtr = Input(new RobPtr)
+      val diffCommitForTrap = Option.when(env.EnableDifftest || env.AlwaysBasicDiff)(Bool())
+    })
+    val diffArchEvent = Option.when(env.EnableDifftest || env.AlwaysBasicDiff)(Output(Valid(Bool())))
+    val icountEvent = Input(Valid(new IcountEvent))
+
+    val fromRename = Input(new Bundle {
+      val diffVl = Option.when(backendParams.basicDebugEn)(Vl())
     })
 
     val fromVecExcpMod = Input(new Bundle {
@@ -166,7 +174,7 @@ class NewCSR(implicit val p: Parameters) extends Module
     val out = DecoupledIO(new NewCSROutput)
     val status = Output(new Bundle {
       val privState = new PrivState
-      val interrupt = Bool()
+      val interruptState = new InterruptState
       val wfiEvent = Bool()
       // fp
       val fpState = new Bundle {
@@ -192,6 +200,7 @@ class NewCSR(implicit val p: Parameters) extends Module
       // trigger
       val frontendTrigger = new FrontendTdataDistributeIO()
       val memTrigger = new MemTdataDistributeIO()
+      val icount = new IcountResponse
       // Instruction fetch address translation type
       val instrAddrTransType = new AddrTransType
       // trace
@@ -220,6 +229,7 @@ class NewCSR(implicit val p: Parameters) extends Module
       val dmode = UInt(2.W)
       val debug = Bool()
       val dvirt = Bool()
+      val virt = Bool()
       val mPBMTE = Bool()
       val hPBMTE = Bool()
       val pmm = new Bundle {
@@ -270,21 +280,22 @@ class NewCSR(implicit val p: Parameters) extends Module
   val trapVec = io.fromRob.trap.bits.trapVec
   val trapPC = io.fromRob.trap.bits.pc
   val trapPCGPA = io.fromRob.trap.bits.pcGPA
-  val trapIsInterrupt = io.fromRob.trap.bits.isInterrupt
+  val trapInterrupt = io.fromRob.trap.bits.interruptState
+  val trapIsInterrupt = trapInterrupt.interruptVec.valid
   val trapIsCrossPageIPF = io.fromRob.trap.bits.crossPageIPFFix
   val trigger = io.fromRob.trap.bits.trigger
-  val singleStep = io.fromRob.trap.bits.singleStep
   val trapIsHls = io.fromRob.trap.bits.isHls
   val trapIsFetchMalAddr = io.fromRob.trap.bits.isFetchMalAddr
-  val trapIsFetchBkpt = io.fromRob.trap.bits.isFetchBkpt
   val trapIsForVSnonLeafPTE = io.fromRob.trap.bits.isForVSnonLeafPTE
   val trapIsSatpFlushFirstFetchFault = io.fromRob.trap.bits.satpFlushFirstFetchFault
+  val isRnmiTrap = hasTrap && trapIsInterrupt && trapInterrupt.nmi
 
   val oldSatpMode  = io.oldSatpMode
   val oldVsatpMode = io.oldVsatpMode
   val oldPrivState = io.oldPrivState
+  val trapIsFormer = io.fromRob.trap.bits.isFormer
 
-  // debug_intrrupt
+  // Debug interrupt
   val debugIntrEnable = RegInit(true.B) // debug interrupt will be handle only when debugIntrEnable
   val debugIntr = platformIRP.debugIP && debugIntrEnable
 
@@ -405,7 +416,8 @@ class NewCSR(implicit val p: Parameters) extends Module
   intrMod.io.in.hviprio2 := hviprio2.regOut
   intrMod.io.in.miprios := Cat(miregiprios.map(_.rdata).reverse)
   intrMod.io.in.hsiprios := Cat(siregiprios.map(_.rdata).reverse)
-  intrMod.io.in.mnstatusNMIE := mnstatus.regOut.NMIE.asBool
+  // TraceRTL takes interrupts from the trace only.
+  intrMod.io.in.mnstatusNMIE := TraceRTLChoose(mnstatus.regOut.NMIE.asBool, false.B)
   intrMod.io.in.nmi := nmip.asUInt.orR
   intrMod.io.in.nmiVec := nmip.asUInt
   intrMod.io.in.debugMode := debugMode
@@ -415,27 +427,22 @@ class NewCSR(implicit val p: Parameters) extends Module
   intrMod.io.in.platform.seip := platformIRP.SEIP
   intrMod.io.in.fromAIA.meip := fromAIA.meip
   intrMod.io.in.fromAIA.seip := fromAIA.seip
-  intrMod.io.in.fromAIA.notice_pending := fromAIA.notice_pending
+  intrMod.io.in.fromAIA.noticePending := fromAIA.noticePending
   intrMod.io.in.mvienSEIE := mvien.regOut.SEIE.asBool
   intrMod.io.in.mvipSEIP := mvip.regOut.SEIP.asBool
-
-  val intrVec = RegEnable(intrMod.io.out.interruptVec.bits, 0.U, intrMod.io.out.interruptVec.valid)
-  val debug = RegEnable(intrMod.io.out.debug, false.B, intrMod.io.out.interruptVec.valid)
-  val nmi = intrMod.io.out.nmi
-  val virtualInterruptIsHvictlInject = intrMod.io.out.virtualInterruptIsHvictlInject
-  val irToHS = RegEnable(intrMod.io.out.irToHS, false.B, intrMod.io.out.interruptVec.valid)
-  val irToVS = RegEnable(intrMod.io.out.irToVS, false.B, intrMod.io.out.interruptVec.valid)
 
   val trapHandleMod = Module(new TrapHandleModule)
 
   trapHandleMod.io.in.trapInfo.valid := hasTrap
   trapHandleMod.io.in.trapInfo.bits.trapVec := trapVec.asUInt
-  trapHandleMod.io.in.trapInfo.bits.intrVec := intrVec
+  trapHandleMod.io.in.trapInfo.bits.intrVec := trapInterrupt.interruptVec.bits
   trapHandleMod.io.in.trapInfo.bits.isInterrupt := trapIsInterrupt
-  trapHandleMod.io.in.trapInfo.bits.irToHS := irToHS
-  trapHandleMod.io.in.trapInfo.bits.irToVS := irToVS
+  trapHandleMod.io.in.trapInfo.bits.irToHS := trapInterrupt.irToHS
+  trapHandleMod.io.in.trapInfo.bits.irToVS := trapInterrupt.irToVS
+  trapHandleMod.io.in.trapInfo.bits.virtualIRIsHvictlInject := trapInterrupt.virtualInterruptIsHvictlInject
   trapHandleMod.io.in.privState := privState
   trapHandleMod.io.in.mstatus  := mstatus.regOut
+  trapHandleMod.io.in.sstatus   := mstatus.sstatus
   trapHandleMod.io.in.vsstatus := vsstatus.regOut
   trapHandleMod.io.in.mnstatus := mnstatus.regOut
   trapHandleMod.io.in.mideleg  := mideleg.regOut
@@ -447,7 +454,6 @@ class NewCSR(implicit val p: Parameters) extends Module
   trapHandleMod.io.in.mtvec := mtvec.regOut
   trapHandleMod.io.in.stvec := stvec.regOut
   trapHandleMod.io.in.vstvec := vstvec.regOut
-  trapHandleMod.io.in.trapInfo.bits.singleStep  := hasTrap && !trapIsInterrupt && singleStep
 
   val entryPrivState = trapHandleMod.io.out.entryPrivState
   val entryDebugMode = WireInit(false.B)
@@ -595,6 +601,8 @@ class NewCSR(implicit val p: Parameters) extends Module
   }
 
   mhartid.hartid := this.io.fromTop.hartId
+  mhartid.dmode  := debugMode
+  mtvec.reset_mtvec.foreach(_ := this.io.fromTop.reset_mtvec.get)
 
   pmpcfgs.zipWithIndex.foreach { case (mod, i) =>
     mod.w.wen   := wenLegalReg && (addr === (CSRs.pmpcfg0 + i / 8 * 2).U)
@@ -645,12 +653,13 @@ class NewCSR(implicit val p: Parameters) extends Module
       case m: HasRobCommitBundle =>
         // Todo: move RegNext from ROB to CSR
         m.robCommit.instNum := io.fromRob.commit.instNum
-        m.robCommit.fflags  := RegNextWithEnable(io.fromRob.commit.fflags)
+        for (i <- 0 until 5) {
+          m.robCommit.fflags(i)  := RegNext(io.fromRob.commit.fflags(i), false.B)
+        }
         m.robCommit.fsDirty := GatedValidRegNext(io.fromRob.commit.fsDirty)
         m.robCommit.vsDirty := GatedValidRegNext(io.fromRob.commit.vsDirty)
-        m.robCommit.vxsat   := RegNextWithEnable(io.fromRob.commit.vxsat)
+        m.robCommit.vxsat   := RegNext(io.fromRob.commit.vxsat, false.B)
         m.robCommit.vtype   := RegNextWithEnable(io.fromRob.commit.vtype)
-        m.robCommit.vl      := DelayN           (io.fromRob.commit.vl, 2) // not used yet
         m.robCommit.vstart  := RegNextWithEnable(io.fromRob.commit.vstart)
         m.writeFCSR         := writeFpLegal
         m.writeVCSR         := writeVecLegal
@@ -718,7 +727,7 @@ class NewCSR(implicit val p: Parameters) extends Module
         m.aiaToCSR.mtopei  := fromAIA.mtopei
         m.aiaToCSR.stopei  := fromAIA.stopei
         m.aiaToCSR.vstopei := fromAIA.vstopei
-        m.aiaToCSR.notice_pending := fromAIA.notice_pending
+        m.aiaToCSR.noticePending := fromAIA.noticePending
       case _ =>
     }
     mod match {
@@ -833,10 +842,10 @@ class NewCSR(implicit val p: Parameters) extends Module
     }
   }
 
-  trapEntryMNEvent.valid  := ((hasTrap && nmi) || dbltrpToMN) && !entryDebugMode && !debugMode && mnstatus.regOut.NMIE
-  trapEntryMEvent .valid  := hasTrap && entryPrivState.isModeM && !dbltrpToMN && !entryDebugMode && !debugMode && !nmi && mnstatus.regOut.NMIE
-  trapEntryHSEvent.valid  := hasTrap && entryPrivState.isModeHS && !entryDebugMode && !debugMode && mnstatus.regOut.NMIE
-  trapEntryVSEvent.valid  := hasTrap && entryPrivState.isModeVS && !entryDebugMode && !debugMode && mnstatus.regOut.NMIE
+  trapEntryMNEvent.valid  := (isRnmiTrap || dbltrpToMN) && !entryDebugMode && !debugMode && mnstatus.regOut.NMIE
+  trapEntryMEvent .valid  := hasTrap && entryPrivState.isModeM && !dbltrpToMN && !entryDebugMode && !debugMode && !isRnmiTrap && mnstatus.regOut.NMIE
+  trapEntryHSEvent.valid  := hasTrap && entryPrivState.isModeHS && !entryDebugMode && !debugMode && !isRnmiTrap && mnstatus.regOut.NMIE
+  trapEntryVSEvent.valid  := hasTrap && entryPrivState.isModeVS && !entryDebugMode && !debugMode && !isRnmiTrap && mnstatus.regOut.NMIE
 
   Seq(trapEntryMEvent, trapEntryMNEvent, trapEntryHSEvent, trapEntryVSEvent, trapEntryDEvent).foreach { eMod =>
     eMod.in match {
@@ -849,7 +858,7 @@ class NewCSR(implicit val p: Parameters) extends Module
         in.isCrossPageIPF := trapIsCrossPageIPF
         in.isHls := trapIsHls
         in.isFetchMalAddr := trapIsFetchMalAddr
-        in.isFetchBkpt := trapIsFetchBkpt
+        in.trigger := trigger
         in.trapIsForVSnonLeafPTE := trapIsForVSnonLeafPTE
         in.hasDTExcp := hasDTExcp
         in.satpFlushFirstFetchFault := trapIsSatpFlushFirstFetchFault
@@ -889,8 +898,8 @@ class NewCSR(implicit val p: Parameters) extends Module
         in.memExceptionGPAddr := io.fromMem.excpGPA
         in.memExceptionIsForVSnonLeafPTE := io.fromMem.excpIsForVSnonLeafPTE
 
-        in.virtualInterruptIsHvictlInject := virtualInterruptIsHvictlInject
-        in.hvictlIID := hvictl.regOut.IID.asUInt
+        in.virtualInterruptIsHvictlInject := trapInterrupt.virtualInterruptIsHvictlInject
+        in.hvictlIID := trapInterrupt.interruptVec.bits
     }
   }
 
@@ -1022,6 +1031,8 @@ class NewCSR(implicit val p: Parameters) extends Module
   )
 
   val triggerFrontendChange = Wire(Bool())
+  val triggerBpGateChange = Wire(Bool())
+  val icountConfigChange = Wire(Bool())
 
   val vstartChange = vstart.w.wen && (
     vstart.w.wdata === 0.U && vstart.regOut.vstart.asUInt =/= 0.U ||
@@ -1039,7 +1050,7 @@ class NewCSR(implicit val p: Parameters) extends Module
   val writeContext = Cat(Seq(mcontext, hcontext, scontext).map(_.addr.U === addr)).orR && wenLegalReg
 
   val flushPipe = resetSatp ||
-    triggerFrontendChange || floatStatusOnOff || vectorStatusOnOff ||
+    triggerFrontendChange || triggerBpGateChange || icountConfigChange || floatStatusOnOff || vectorStatusOnOff ||
     vstartChange || frmChange || writeContext
 
   /**
@@ -1176,11 +1187,16 @@ class NewCSR(implicit val p: Parameters) extends Module
   io.status.vecState.vtype := vtype.rdata.asUInt // Todo: check correct
   io.status.vecState.vlenb := vlenb.rdata.asUInt
   io.status.vecState.off := mstatus.regOut.VS === ContextStatus.Off
-  io.status.interrupt := intrMod.io.out.interruptVec.valid
+  io.status.interruptState.interruptVec := intrMod.io.out.interruptVec
+  io.status.interruptState.debug  := intrMod.io.out.debug
+  io.status.interruptState.nmi    := intrMod.io.out.nmi
+  io.status.interruptState.irToHS := intrMod.io.out.irToHS
+  io.status.interruptState.irToVS := intrMod.io.out.irToVS
+  io.status.interruptState.virtualInterruptIsHvictlInject := intrMod.io.out.virtualInterruptIsHvictlInject
   io.status.wfiEvent := debugIntr || nmip.asUInt.orR ||
                         (mtopi.regOut.IID.asUInt =/= 0.U) ||
                         (stopi.regOut.IID.asUInt =/= 0.U) ||
-                        (vstopi.regOut.IID.asUInt =/= 0.U)
+                        vstopi.regOut.asUInt.orR
   io.status.debugMode := debugMode
   io.status.singleStepFlag := !debugMode && dcsr.regOut.STEP
   io.status.satp.valid  := satp.w.wen
@@ -1196,7 +1212,7 @@ class NewCSR(implicit val p: Parameters) extends Module
   nonDebugTrapTargetPc.raiseIAF  := io.status.instrAddrTransType.checkAccessFault(delayedPcFromXtvec)
   nonDebugTrapTargetPc.raiseIGPF := io.status.instrAddrTransType.checkGuestPageFault(delayedPcFromXtvec)
 
-  private val trapTargetUpdate = RegNext(nonDebugTrapEventValid || trapEntryDEvent.valid, false.B)
+  private val trapTargetUpdate = RegNext(nonDebugTrapEventValid, false.B) || trapEntryDEvent.out.targetPc.valid
   io.trapTargetPc.valid := trapTargetUpdate
   io.trapTargetPc.bits := DataHoldBypass(
     Mux(
@@ -1224,6 +1240,25 @@ class NewCSR(implicit val p: Parameters) extends Module
     xretTargetUpdate
   )
 
+  // TraceRTL takes trap/xret targets from the trace instead of the modeled CSR state.
+  if (env.TraceRTLMode) {
+    def traceTargetPc(target: UInt): TargetPCBundle = {
+      val out = WireInit(0.U.asTypeOf(new TargetPCBundle))
+      out.pc := SignExt(target, XLEN)
+      out
+    }
+    val traceTrapUpdate = RegNext(io.fromRob.trap.valid, false.B)
+    io.trapTargetPc.valid := traceTrapUpdate
+    io.trapTargetPc.bits := DataHoldBypass(
+      RegEnable(traceTargetPc(io.fromRob.trap.bits.tracertlInfo.get.target), io.fromRob.trap.valid),
+      traceTrapUpdate
+    )
+    io.xretTargetPc.bits := DataHoldBypass(
+      Mux(ceReEntryDmode, targetCeReEntryDmode, traceTargetPc(io.in.bits.tracertlInfo.get.target)),
+      xretTargetUpdate
+    )
+  }
+
   /**
    * debug_begin
    */
@@ -1249,13 +1284,52 @@ class NewCSR(implicit val p: Parameters) extends Module
     medeleg.regOut.EX_BP && privState.isModeHS && !mstatus.sstatus.SIE ||
     medeleg.regOut.EX_BP && hedeleg.regOut.EX_BP && privState.isModeVS && !vsstatus.regOut.SIE)
 
+  // Match the trap while its source mode/context is still current. DecodeDebug
+  // marks the handler's instructions before they split into uops.
+  val trapTriggerMatcher = Module(new TrapTriggerMatcher)
+  trapTriggerMatcher.in.trap.valid := hasTrap && nonDebugTrapEventValid
+  trapTriggerMatcher.in.trap.bits := Mux1H(Seq(
+    trapEntryMEvent.valid -> trapEntryMEvent.out.mcause.bits,
+    trapEntryMNEvent.valid -> trapEntryMNEvent.out.mncause.bits,
+    trapEntryHSEvent.valid -> trapEntryHSEvent.out.scause.bits,
+    trapEntryVSEvent.valid -> trapEntryVSEvent.out.vscause.bits,
+  ))
+  trapTriggerMatcher.in.isNmi := isRnmiTrap
+  trapTriggerMatcher.in.privState := privState
+  trapTriggerMatcher.in.debugMode := debugMode
+  trapTriggerMatcher.in.canRaiseBreakpoint := triggerCanRaiseBpExp
+  trapTriggerMatcher.in.tdata1 := tdata1Vec
+  trapTriggerMatcher.in.tdata2 := VecInit(tdata2RegVec.map(_.rdata))
+  trapTriggerMatcher.in.tdata3 := tdata3Vec
+  trapTriggerMatcher.in.scontext := scontext.regOut.ALL.asUInt
+  trapTriggerMatcher.in.mhcontext := mcontext.regOut.HCONTEXT.asUInt
+  trapTriggerMatcher.in.satpAsid := satp.regOut.ASID.asUInt
+  trapTriggerMatcher.in.vsatpAsid := vsatp.regOut.ASID.asUInt
+  trapTriggerMatcher.in.vmid := hgatp.regOut.VMID.asUInt
+
+  // Native triggers also obey reentrancy protection in the handler mode.
+  // Trap entry clears that mode's xIE, so action0 is allowed only when the
+  // breakpoint goes to a higher privilege. RNMI retains MIE unchanged.
+  val handlerCanRaiseBreakpoint = MuxCase(false.B, Seq(
+    trapEntryMNEvent.valid -> mstatus.regOut.MIE.asBool,
+    trapEntryHSEvent.valid -> !medeleg.regOut.EX_BP.asBool,
+    trapEntryVSEvent.valid -> !(medeleg.regOut.EX_BP.asBool && hedeleg.regOut.EX_BP.asBool),
+  ))
+  val matchedTrapTriggerAction = trapTriggerMatcher.out.action
+  io.toDecode.trapTrigger.valid := hasTrap
+  // Convert architectural action0 to the pipeline's native-trigger BP code
+  // before leaving CSR. DebugMode and None already use pipeline encodings.
+  io.toDecode.trapTrigger.bits := Mux(
+    matchedTrapTriggerAction === TrigAction.BreakpointExp.asUInt,
+    Mux(handlerCanRaiseBreakpoint, TriggerAction.OtherTrigger, TriggerAction.None),
+    matchedTrapTriggerAction)
+
   val debugMod = Module(new Debug)
   debugMod.io.in.trapInfo.valid            := hasTrap
   debugMod.io.in.trapInfo.bits.trapVec     := trapVec.asUInt
-  debugMod.io.in.trapInfo.bits.isDebugIntr := debug
+  debugMod.io.in.trapInfo.bits.isDebugIntr := trapInterrupt.debug
   debugMod.io.in.trapInfo.bits.isInterrupt := trapIsInterrupt
   debugMod.io.in.trapInfo.bits.trigger     := trigger
-  debugMod.io.in.trapInfo.bits.singleStep  := singleStep
   debugMod.io.in.trapInfo.bits.criticalErrorState := criticalErrorState
   debugMod.io.in.privState                 := privState
   debugMod.io.in.debugMode                 := debugMode
@@ -1276,6 +1350,28 @@ class NewCSR(implicit val p: Parameters) extends Module
   debugMod.io.in.tdata1Wdata               := wdata
   debugMod.io.in.triggerCanRaiseBpExp      := triggerCanRaiseBpExp
 
+  val icountMod = Module(new IcountController)
+  val modifyIcount = tdata1Update && tselect.rdata === 0.U &&
+    (tdata1Vec.head.TYPE === Tdata1Type.Icount || wdata(63, 60) === Tdata1Type.Icount.asUInt)
+  icountMod.in.tdata1 := tdata1Vec.head
+  icountMod.in.priv := privState
+  icountMod.in.contextMatch := debugMod.io.out.icountContextMatch
+  icountMod.in.debugMode := debugMode
+  icountMod.in.canRaiseBreakpoint := triggerCanRaiseBpExp
+  icountMod.in.modifyIcount := modifyIcount
+  icountMod.in.trap.valid := hasTrap
+  icountMod.in.trap.bits.isInterrupt := trapIsInterrupt
+  icountMod.in.trap.bits.breakpoint := trapVec(ExceptionNO.breakPoint)
+  icountMod.in.trap.bits.trigger := trigger
+  icountMod.in.trap.bits.toDebug := entryDebugMode
+  icountMod.in.event <> io.icountEvent
+  io.status.icount := icountMod.out.response
+  icountConfigChange := modifyIcount || tdata3Update && tselect.rdata === 0.U && tdata1Vec.head.TYPE === Tdata1Type.Icount
+  tdata1RegVec.zipWithIndex.foreach { case (mod: HasIcountUpdate, idx) =>
+    mod.icountUpdate.valid := (idx == 0).B && icountMod.out.update.valid
+    mod.icountUpdate.bits := icountMod.out.update.bits
+  }
+
   entryDebugMode := debugMod.io.out.hasDebugTrap && !debugMode
 
   trapEntryDEvent.valid                           := entryDebugMode
@@ -1295,7 +1391,7 @@ class NewCSR(implicit val p: Parameters) extends Module
     tdata1Pre := (if (idx > 0) tdata1RegVec(idx - 1) else tdata1RegVec(idx)).rdata.asUInt
     mcontrol6Pre := tdata1Pre.DATA.asUInt
     val canWriteDmode = WireInit(false.B)
-    canWriteDmode := (if (idx > 0) (Mux(mcontrol6Pre.CHAIN.asBool, tdata1Pre.DMODE.asBool && tdata1Pre.TYPE.isLegal, true.B)) && debugMode else debugMode).asBool
+    canWriteDmode := (if (idx > 0) (Mux(tdata1Pre.isMcontrol6 && mcontrol6Pre.CHAIN.asBool, tdata1Pre.DMODE.asBool, true.B)) && debugMode else debugMode).asBool
 
     val tdata1Next = Wire(new Tdata1Bundle)
     tdata1Next := (if (idx < TriggerNum - 1) tdata1RegVec(idx + 1) else tdata1RegVec(idx)).rdata.asUInt
@@ -1321,6 +1417,23 @@ class NewCSR(implicit val p: Parameters) extends Module
   }}
 
   triggerFrontendChange := debugMod.io.out.triggerFrontendChange
+  // The frontend applies triggerCanRaiseBpExp when instructions are fetched.
+  // Refetch when CSR writes change the MIE/SIE gate of the current mode while fetch triggers are enabled.
+  // Compare the effective write values: MDT/SDT can clear MIE/SIE even if their wdata bits do not change.
+  val mstatusWriteMIE = mstatus.w.wdataFields.MIE && !mstatus.w.wdataFields.MDT
+  // Match MstatusModule's alias write: with DTE=0, the stored SDT is retained and still clears SIE.
+  val sstatusWriteSDT = Mux(menvcfg.regOut.DTE.asBool, mstatus.wAliasSstatus.wdataFields.SDT.asBool, mstatus.regOut.SDT.asBool)
+  val sstatusWriteSIE = mstatus.wAliasSstatus.wdataFields.SIE && !sstatusWriteSDT
+  val vsstatusWriteSDT = menvcfg.regOut.DTE && henvcfg.regOut.DTE && vsstatus.w.wdataFields.SDT
+  val vsstatusWriteSIE = vsstatus.w.wdataFields.SIE && !vsstatusWriteSDT
+  // Only the current mode's delegated breakpoint gate is affected by its interrupt enable.
+  triggerBpGateChange := (debugMod.io.out.frontendTrigger.tEnableVec.asUInt.orR || tdata1Vec.head.TYPE === Tdata1Type.Icount) && (
+    privState.isModeM && mstatus.w.wen && mstatusWriteMIE =/= mstatus.regOut.MIE.asBool ||
+    privState.isModeHS && medeleg.regOut.EX_BP &&
+      mstatus.wAliasSstatus.wen && sstatusWriteSIE =/= mstatus.regOut.SIE.asBool ||
+    privState.isModeVS && medeleg.regOut.EX_BP && hedeleg.regOut.EX_BP &&
+      vsstatus.w.wen && vsstatusWriteSIE =/= vsstatus.regOut.SIE.asBool
+  )
 
   io.status.frontendTrigger := debugMod.io.out.frontendTrigger
   io.status.memTrigger      := debugMod.io.out.memTrigger
@@ -1435,65 +1548,66 @@ class NewCSR(implicit val p: Parameters) extends Module
   /**
    * [[io.status.custom]] connection
    */
-  io.status.custom.pf_ctrl.l1I_pf_enable           := spfctl.regOut.L1I_PF_ENABLE.asBool
-  io.status.custom.pf_ctrl.l2_pf_enable            := spfctl.regOut.L2_PF_ENABLE.asBool
-  io.status.custom.pf_ctrl.l1D_pf_enable           := spfctl.regOut.L1D_PF_ENABLE.asBool
-  io.status.custom.pf_ctrl.l1D_pf_train_on_hit     := spfctl.regOut.L1D_PF_TRAIN_ON_HIT.asBool
-  io.status.custom.pf_ctrl.l1D_pf_enable_agt       := spfctl.regOut.L1D_PF_ENABLE_AGT.asBool
-  io.status.custom.pf_ctrl.l1D_pf_enable_pht       := spfctl.regOut.L1D_PF_ENABLE_PHT.asBool
-  io.status.custom.pf_ctrl.l1D_pf_active_threshold := spfctl.regOut.L1D_PF_ACTIVE_THRESHOLD.asUInt
-  io.status.custom.pf_ctrl.l1D_pf_active_stride    := spfctl.regOut.L1D_PF_ACTIVE_STRIDE.asUInt
-  io.status.custom.pf_ctrl.l1D_pf_stride_enable    := spfctl.regOut.L1D_PF_STRIDE_ENABLE.asBool
-  io.status.custom.pf_ctrl.l2_pf_store_only        := spfctl.regOut.L2_PF_STORE_ONLY.asBool
-  io.status.custom.pf_ctrl.l2_pf_recv_enable       := spfctl.regOut.L2_PF_RECV_ENABLE.asBool
-  io.status.custom.pf_ctrl.l2_pf_pbop_enable       := spfctl.regOut.L2_PF_PBOP_ENABLE.asBool
-  io.status.custom.pf_ctrl.l2_pf_vbop_enable       := spfctl.regOut.L2_PF_VBOP_ENABLE.asBool
-  io.status.custom.pf_ctrl.l2_pf_tp_enable         := spfctl.regOut.L2_PF_TP_ENABLE.asBool
-  io.status.custom.pf_ctrl.l2_pf_delay_latency     := spfctl.regOut.L2_PF_DELAY_LATENCY.asUInt
-  io.status.custom.pf_ctrl.l1D_pf_berti_enable     := spfctl.regOut.L1D_PF_BERTI_ENABLE.asBool
-  io.status.custom.pf_ctrl.l1D_pf_stream_enable    := spfctl.regOut.L1D_PF_STREAM_ENABLE.asBool
-  io.status.custom.pf_ctrl.l2_pf_cdp_enable        := spfctl.regOut.L2_PF_CDP_ENABLE.asBool
+  io.status.custom.pfCtrl.l1I_pf_enable           := spfctl.regOut.L1I_PF_ENABLE.asBool
+  io.status.custom.pfCtrl.l2_pf_enable            := spfctl.regOut.L2_PF_ENABLE.asBool
+  io.status.custom.pfCtrl.l1D_pf_enable           := spfctl.regOut.L1D_PF_ENABLE.asBool
+  io.status.custom.pfCtrl.l1D_pf_train_on_hit     := spfctl.regOut.L1D_PF_TRAIN_ON_HIT.asBool
+  io.status.custom.pfCtrl.l1D_pf_enable_agt       := spfctl.regOut.L1D_PF_ENABLE_AGT.asBool
+  io.status.custom.pfCtrl.l1D_pf_enable_pht       := spfctl.regOut.L1D_PF_ENABLE_PHT.asBool
+  io.status.custom.pfCtrl.l1D_pf_active_threshold := spfctl.regOut.L1D_PF_ACTIVE_THRESHOLD.asUInt
+  io.status.custom.pfCtrl.l1D_pf_active_stride    := spfctl.regOut.L1D_PF_ACTIVE_STRIDE.asUInt
+  io.status.custom.pfCtrl.l1D_pf_stride_enable    := spfctl.regOut.L1D_PF_STRIDE_ENABLE.asBool
+  io.status.custom.pfCtrl.l2_pf_store_only        := spfctl.regOut.L2_PF_STORE_ONLY.asBool
+  io.status.custom.pfCtrl.l2_pf_recv_enable       := spfctl.regOut.L2_PF_RECV_ENABLE.asBool
+  io.status.custom.pfCtrl.l2_pf_pbop_enable       := spfctl.regOut.L2_PF_PBOP_ENABLE.asBool
+  io.status.custom.pfCtrl.l2_pf_vbop_enable       := spfctl.regOut.L2_PF_VBOP_ENABLE.asBool
+  io.status.custom.pfCtrl.l2_pf_tp_enable         := spfctl.regOut.L2_PF_TP_ENABLE.asBool
+  io.status.custom.pfCtrl.l2_pf_delay_latency     := spfctl.regOut.L2_PF_DELAY_LATENCY.asUInt
+  io.status.custom.pfCtrl.l1D_pf_berti_enable     := spfctl.regOut.L1D_PF_BERTI_ENABLE.asBool
+  io.status.custom.pfCtrl.l1D_pf_stream_enable    := spfctl.regOut.L1D_PF_STREAM_ENABLE.asBool
+  io.status.custom.pfCtrl.l2_pf_cdp_enable        := spfctl.regOut.L2_PF_CDP_ENABLE.asBool
 
-  io.status.custom.lvpred_disable          := slvpredctl.regOut.LVPRED_DISABLE.asBool
-  io.status.custom.no_spec_load            := slvpredctl.regOut.NO_SPEC_LOAD.asBool
-  io.status.custom.storeset_wait_store     := slvpredctl.regOut.STORESET_WAIT_STORE.asBool
-  io.status.custom.storeset_no_fast_wakeup := slvpredctl.regOut.STORESET_NO_FAST_WAKEUP.asBool
-  io.status.custom.lvpred_timeout          := slvpredctl.regOut.LVPRED_TIMEOUT.asUInt
+  io.status.custom.lvpredDisable          := slvpredctl.regOut.LVPRED_DISABLE.asBool
+  io.status.custom.noSpecLoad            := slvpredctl.regOut.NO_SPEC_LOAD.asBool
+  io.status.custom.storesetWaitStore     := slvpredctl.regOut.STORESET_WAIT_STORE.asBool
+  io.status.custom.storesetNoFastWakeup := slvpredctl.regOut.STORESET_NO_FAST_WAKEUP.asBool
+  io.status.custom.lvpredTimeout          := slvpredctl.regOut.LVPRED_TIMEOUT.asUInt
 
-  io.status.custom.bp_ctrl.ubtbEnable   := sbpctl.regOut.UBTB_ENABLE.asBool
-  io.status.custom.bp_ctrl.abtbEnable   := sbpctl.regOut.ABTB_ENABLE.asBool
-  io.status.custom.bp_ctrl.mbtbEnable   := sbpctl.regOut.MBTB_ENABLE.asBool
-  io.status.custom.bp_ctrl.tageEnable   := sbpctl.regOut.TAGE_ENABLE.asBool
-  io.status.custom.bp_ctrl.scEnable     := sbpctl.regOut.SC_ENABLE.asBool
-  io.status.custom.bp_ctrl.ittageEnable := sbpctl.regOut.ITTAGE_ENABLE.asBool
-  io.status.custom.bp_ctrl.rasEnable    := sbpctl.regOut.RAS_ENABLE.asBool
-
+  io.status.custom.bpCtrl.ubtbEnable   := sbpctl.regOut.UBTB_ENABLE.asBool
+  io.status.custom.bpCtrl.abtbEnable   := sbpctl.regOut.ABTB_ENABLE.asBool
+  io.status.custom.bpCtrl.mbtbEnable   := sbpctl.regOut.MBTB_ENABLE.asBool
+  io.status.custom.bpCtrl.tageEnable   := sbpctl.regOut.TAGE_ENABLE.asBool
+  io.status.custom.bpCtrl.scEnable     := sbpctl.regOut.SC_ENABLE.asBool
+  io.status.custom.bpCtrl.ittageEnable := sbpctl.regOut.ITTAGE_ENABLE.asBool
+  io.status.custom.bpCtrl.rasEnable    := sbpctl.regOut.RAS_ENABLE.asBool
   if (HasBpuFlush) {
-    io.status.custom.bp_ctrl.bpuFlushEn       .get := sbpctl.regOut.BPU_FLUSH_EN       .get.asBool
-    io.status.custom.bp_ctrl.ubtbFlushEnable  .get := sbpctl.regOut.UBTB_FLUSH_ENABLE  .get.asBool
-    io.status.custom.bp_ctrl.abtbFlushEnable  .get := sbpctl.regOut.ABTB_FLUSH_ENABLE  .get.asBool
-    io.status.custom.bp_ctrl.mbtbFlushEnable  .get := sbpctl.regOut.MBTB_FLUSH_ENABLE  .get.asBool
-    io.status.custom.bp_ctrl.tageFlushEnable  .get := sbpctl.regOut.TAGE_FLUSH_ENABLE  .get.asBool
-    io.status.custom.bp_ctrl.scFlushEnable    .get := sbpctl.regOut.SC_FLUSH_ENABLE    .get.asBool
-    io.status.custom.bp_ctrl.ittageFlushEnable.get := sbpctl.regOut.ITTAGE_FLUSH_ENABLE.get.asBool
-    io.status.custom.bp_ctrl.rasFlushEnable   .get := sbpctl.regOut.RAS_FLUSH_ENABLE   .get.asBool
+    io.status.custom.bpCtrl.bpuFlushEn       .get := sbpctl.regOut.BPU_FLUSH_EN       .get.asBool
+    io.status.custom.bpCtrl.ubtbFlushEnable  .get := sbpctl.regOut.UBTB_FLUSH_ENABLE  .get.asBool
+    io.status.custom.bpCtrl.abtbFlushEnable  .get := sbpctl.regOut.ABTB_FLUSH_ENABLE  .get.asBool
+    io.status.custom.bpCtrl.mbtbFlushEnable  .get := sbpctl.regOut.MBTB_FLUSH_ENABLE  .get.asBool
+    io.status.custom.bpCtrl.tageFlushEnable  .get := sbpctl.regOut.TAGE_FLUSH_ENABLE  .get.asBool
+    io.status.custom.bpCtrl.scFlushEnable    .get := sbpctl.regOut.SC_FLUSH_ENABLE    .get.asBool
+    io.status.custom.bpCtrl.ittageFlushEnable.get := sbpctl.regOut.ITTAGE_FLUSH_ENABLE.get.asBool
+    io.status.custom.bpCtrl.rasFlushEnable   .get := sbpctl.regOut.RAS_FLUSH_ENABLE   .get.asBool
   }
 
-  io.status.custom.sbuffer_timeout                  := smblockctl.regOut.SBUFFER_TIMEOUT.asUInt
-  io.status.custom.sbuffer_threshold                := smblockctl.regOut.SBUFFER_THRESHOLD.asUInt
-  io.status.custom.ldld_vio_check_enable            := smblockctl.regOut.LDLD_VIO_CHECK_ENABLE.asBool
-  io.status.custom.soft_prefetch_enable             := smblockctl.regOut.SOFT_PREFETCH_ENABLE.asBool
-  io.status.custom.cache_error_enable               := smblockctl.regOut.CACHE_ERROR_ENABLE.asBool
-  io.status.custom.uncache_write_outstanding_enable := smblockctl.regOut.UNCACHE_WRITE_OUTSTANDING_ENABLE.asBool
-  io.status.custom.hd_misalign_st_enable            := smblockctl.regOut.HD_MISALIGN_ST_ENABLE.asBool
-  io.status.custom.hd_misalign_ld_enable            := smblockctl.regOut.HD_MISALIGN_LD_ENABLE.asBool
+  io.status.custom.sbufferTimeout                  := smblockctl.regOut.SBUFFER_TIMEOUT.asUInt
+  io.status.custom.sbufferThreshold                := smblockctl.regOut.SBUFFER_THRESHOLD.asUInt
+  io.status.custom.ldldVioCheckEnable            := smblockctl.regOut.LDLD_VIO_CHECK_ENABLE.asBool
+  io.status.custom.softPrefetchEnable             := smblockctl.regOut.SOFT_PREFETCH_ENABLE.asBool
+  io.status.custom.cacheErrorEnable               := smblockctl.regOut.CACHE_ERROR_ENABLE.asBool
+  io.status.custom.uncacheWriteOutstandingEnable := smblockctl.regOut.UNCACHE_WRITE_OUTSTANDING_ENABLE.asBool
+  io.status.custom.hdMisalignStEnable            := smblockctl.regOut.HD_MISALIGN_ST_ENABLE.asBool
+  io.status.custom.hdMisalignLdEnable            := smblockctl.regOut.HD_MISALIGN_LD_ENABLE.asBool
 
-  io.status.custom.fusion_enable           := srnctl.regOut.FUSION_ENABLE.asBool
-  io.status.custom.wfi_enable              := srnctl.regOut.WFI_ENABLE.asBool && (!io.status.singleStepFlag) && !debugMode
+  io.status.custom.fusionEnable           := srnctl.regOut.FUSION_ENABLE.asBool
+  io.status.custom.highDensityRobCompressionEnable := srnctl.regOut.HIGH_DENSITY_ROB_COMPRESSION_ENABLE.asBool
+  io.status.custom.wfiEnable              := srnctl.regOut.WFI_ENABLE.asBool && (!io.status.singleStepFlag) && !debugMode
 
-  io.status.custom.power_down_enable := mcorepwr.regOut.POWER_DOWN_ENABLE.asBool
+  io.status.custom.powerDownEnable := mcorepwr.regOut.POWER_DOWN_ENABLE.asBool
+  io.status.custom.commitStuckCheckEnable := mcorepwr.regOut.COMMIT_STUCK_CHECK_ENABLE.asBool
 
-  io.status.custom.flush_l2_enable := mflushpwr.regOut.FLUSH_L2_ENABLE.asBool
+  io.status.custom.flushL2Enable := mflushpwr.regOut.FLUSH_L2_ENABLE.asBool
 
   io.status.instrAddrTransType.bare := privState.isModeM ||
     (!privState.isVirtual && satp.regOut.MODE === SatpMode.Bare) ||
@@ -1576,6 +1690,7 @@ class NewCSR(implicit val p: Parameters) extends Module
     mstatus.regOut.MPV.asUInt,
     V.asUInt
   )
+  io.tlb.virt := V.asUInt.asBool
   io.tlb.debug := debugMode
   io.tlb.mPBMTE := RegNext(menvcfg.regOut.PBMTE.asBool)
   io.tlb.hPBMTE := RegNext(henvcfg.regOut.PBMTE.asBool)
@@ -1600,8 +1715,8 @@ class NewCSR(implicit val p: Parameters) extends Module
   io.toDecode.illegalInst.vsIsOff    := mstatus.regOut.VS === ContextStatus.Off || (isModeVS || isModeVU) && vsstatus.regOut.VS === ContextStatus.Off
   io.toDecode.illegalInst.wfi        := isModeHU || !isModeM && mstatus.regOut.TW
   io.toDecode.virtualInst.wfi        := isModeVS && !mstatus.regOut.TW && hstatus.regOut.VTW || isModeVU && !mstatus.regOut.TW
-  io.toDecode.illegalInst.wrs_nto    := !isModeM && mstatus.regOut.TW
-  io.toDecode.virtualInst.wrs_nto    := privState.V && !mstatus.regOut.TW && hstatus.regOut.VTW
+  io.toDecode.illegalInst.wrsNto    := !isModeM && mstatus.regOut.TW
+  io.toDecode.virtualInst.wrsNto    := privState.V && !mstatus.regOut.TW && hstatus.regOut.VTW
   io.toDecode.illegalInst.frm        := frmIsReserved
   // Ref: The RISC-V Instruction Set Manual Volume I - 20.5. Control and Status Register State
   io.toDecode.illegalInst.cboZ       := !isModeM && !menvcfg.regOut.CBZE || isModeHU && !senvcfg.regOut.CBZE
@@ -1626,12 +1741,19 @@ class NewCSR(implicit val p: Parameters) extends Module
     senvcfg.regOut.CBIE === EnvCBIE.Flush && (isModeHU || isModeVU) ||
     henvcfg.regOut.CBIE === EnvCBIE.Flush && (isModeVS || isModeVU)
   )
+  // Rename
+  io.toDecode.custom.fusionEnable := srnctl.regOut.FUSION_ENABLE.asBool
+  io.toDecode.custom.highDensityRobCompressionEnable := srnctl.regOut.HIGH_DENSITY_ROB_COMPRESSION_ENABLE.asBool
+  io.toDecode.custom.wfiEnable    := srnctl.regOut.WFI_ENABLE.asBool && (!io.status.singleStepFlag) && !debugMode
+  io.toDecode.custom.commitStuckCheckEnable := mcorepwr.regOut.COMMIT_STUCK_CHECK_ENABLE.asBool
+  io.toDecode.singlestep := io.status.singleStepFlag
 
   io.distributedWenLegal := wenLegalReg && !noCSRIllegalReg
   io.status.criticalErrorState := criticalErrorState && !dcsr.regOut.CETRIG.asBool
 
   val criticalErrors = Seq(
-    ("csr_dbltrp_inMN", !mnstatus.regOut.NMIE && hasTrap && !(entryDebugMode || debugMode)),
+    // mnstatus.NMIE is not traced; its reset value would latch a false double trap in TraceRTL.
+    ("csr_dbltrp_inMN", TraceRTLChoose(!mnstatus.regOut.NMIE && hasTrap && !(entryDebugMode || debugMode), false.B)),
   )
   criticalErrorStateInCSR := criticalErrors.map(criticalError => criticalError._2).reduce(_ || _).asBool
   generateCriticalErrors()
@@ -1650,19 +1772,24 @@ class NewCSR(implicit val p: Parameters) extends Module
 
   // Always instantiate basic difftest modules.
   if (env.AlwaysBasicDiff || env.EnableDifftest) {
-    // Delay trap passed to difftest until VecExcpMod is not busy
+    // Hardware trap handling above is unchanged. Only the observation waits
+    // for an older surviving former slot, or for vector exception recovery.
     val pendingTrap = RegInit(false.B)
+    val pendingLatter = RegEnable(!trapIsFormer, hasTrap)
+    val trapValid = pendingTrap && !io.fromVecExcpMod.busy &&
+      (!pendingLatter || io.fromRob.diffCommitForTrap.get)
     when (hasTrap) {
+      assert(!pendingTrap || trapValid, "An architectural event observation is already pending")
       pendingTrap := true.B
-    }.elsewhen (!io.fromVecExcpMod.busy) {
+    }.elsewhen (trapValid) {
       pendingTrap := false.B
     }
+    io.diffArchEvent.get.valid := trapValid
+    io.diffArchEvent.get.bits := pendingLatter
 
     val hartId = io.fromTop.hartId
-    val trapValid = pendingTrap && !io.fromVecExcpMod.busy
     val interrupt = trapHandleMod.io.out.causeNO.Interrupt.asBool
-    val trapNO = Mux(virtualInterruptIsHvictlInject && interrupt, hvictl.regOut.IID.asUInt, trapHandleMod.io.out.causeNO.ExceptionCode.asUInt)
-    val hasNMI = nmi && hasTrap
+    val trapNO = trapHandleMod.io.out.causeNO.ExceptionCode.asUInt
     val interruptNO = Mux(interrupt, trapNO, 0.U)
     val exceptionNO = Mux(!interrupt, trapNO, 0.U)
     val isSv39: Bool =
@@ -1685,15 +1812,16 @@ class NewCSR(implicit val p: Parameters) extends Module
     val diffArchEvent = DifftestModule(new DiffArchEvent, delay = 3, dontCare = true)
     diffArchEvent.coreid := hartId
     diffArchEvent.valid := trapValid
+    diffArchEvent.isLatter := pendingLatter
     diffArchEvent.interrupt := RegEnable(interruptNO, hasTrap)
     diffArchEvent.exception := RegEnable(exceptionNO, hasTrap)
     diffArchEvent.exceptionPC := RegEnable(exceptionPC, hasTrap)
-    diffArchEvent.hasNMI := RegEnable(hasNMI, hasTrap)
-    diffArchEvent.virtualInterruptIsHvictlInject := RegNext(virtualInterruptIsHvictlInject && interrupt)
-    diffArchEvent.irToHS := RegEnable(irToHS, hasTrap)
-    diffArchEvent.irToVS := RegEnable(irToVS, hasTrap)
-    if (env.EnableDifftest) {
-      diffArchEvent.exceptionInst := RegEnable(io.fromRob.trap.bits.instr, hasTrap)
+    diffArchEvent.hasNMI := RegEnable(isRnmiTrap, hasTrap)
+    diffArchEvent.virtualInterruptIsHvictlInject := RegEnable(trapInterrupt.virtualInterruptIsHvictlInject && interrupt, hasTrap)
+    diffArchEvent.irToHS := RegEnable(trapInterrupt.irToHS, hasTrap)
+    diffArchEvent.irToVS := RegEnable(trapInterrupt.irToVS, hasTrap)
+    io.fromRob.trap.bits.instr.foreach { instr =>
+      diffArchEvent.exceptionInst := RegEnable(instr, hasTrap)
     }
 
     val diffCriticalErrorEvent = DifftestModule(new DiffCriticalErrorEvent, delay = 4, dontCare = true)
@@ -1742,7 +1870,7 @@ class NewCSR(implicit val p: Parameters) extends Module
     diffVecCSRState.vxsat := vcsr.vxsat.asUInt
     diffVecCSRState.vxrm := vcsr.vxrm.asUInt
     diffVecCSRState.vcsr := vcsr.rdata.asUInt
-    diffVecCSRState.vl := DelayN(io.fromRob.commit.vl, 2)
+    diffVecCSRState.vl := DelayN(io.fromRename.diffVl.get, 2)
     diffVecCSRState.vtype := vtype.rdata.asUInt
     diffVecCSRState.vlenb := vlenb.rdata.asUInt
 
@@ -1824,12 +1952,13 @@ class NewCSR(implicit val p: Parameters) extends Module
 
     val mtopeiChange = RegNext(fromAIA.mtopei.asUInt) =/= fromAIA.mtopei.asUInt
     val stopeiChange = RegNext(fromAIA.stopei.asUInt) =/= fromAIA.stopei.asUInt
-    val vstopeiChange = RegNext(hstatus.regOut.VGEIN.asUInt) =/= hstatus.regOut.VGEIN.asUInt
+    val vstopeiChange = RegNext(vstopei.rdata) =/= vstopei.rdata
+    val vgeinChange = RegNext(hstatus.regOut.VGEIN.asUInt) =/= hstatus.regOut.VGEIN.asUInt
     val hgeipChange = RegNext(fromAIA.vseip) =/= fromAIA.vseip
 
     val diffSyncAIAEvent = DifftestModule(new DiffSyncAIAEvent)
     diffSyncAIAEvent.coreid := hartId
-    diffSyncAIAEvent.valid := mtopeiChange || stopeiChange || vstopeiChange || hgeipChange
+    diffSyncAIAEvent.valid := mtopeiChange || stopeiChange || vstopeiChange || vgeinChange || hgeipChange
     diffSyncAIAEvent.mtopei := mtopei.rdata
     diffSyncAIAEvent.stopei := stopei.rdata
     diffSyncAIAEvent.vstopei := vstopei.rdata

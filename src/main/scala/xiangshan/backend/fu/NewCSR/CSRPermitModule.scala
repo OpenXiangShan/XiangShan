@@ -8,6 +8,7 @@ import xiangshan.backend.fu.NewCSR.CSRDefines._
 import xiangshan.backend.decode.isa.CSRs
 import org.chipsalliance.cde.config.Parameters
 import system.HasSoCParameter
+import xiangshan.DebugOptionsKey
 
 class CSRPermitModule(implicit p: Parameters) extends Module {
   val io = IO(new CSRPermitIO)
@@ -76,15 +77,15 @@ class CSRPermitModule(implicit p: Parameters) extends Module {
   val indirectPermit_EX_II = indirectCSRPermitMod.io.out.indirectCSR_EX_II
   val indirectPermit_EX_VI = indirectCSRPermitMod.io.out.indirectCSR_EX_VI
 
-  val directPermit_illegal = mPermit_EX_II || sPermit_EX_II || pPermit_EX_II || pPermit_EX_VI || vPermit_EX_II || vPermit_EX_VI
+  val directPermitIllegal = mPermit_EX_II || sPermit_EX_II || pPermit_EX_II || pPermit_EX_VI || vPermit_EX_II || vPermit_EX_VI
 
   val csrAccess_EX_II = csrAccess && (
     (mPermit_EX_II || sPermit_EX_II || pPermit_EX_II || vPermit_EX_II) ||
-    (!directPermit_illegal && indirectPermit_EX_II)
+    (!directPermitIllegal && indirectPermit_EX_II)
   )
   val csrAccess_EX_VI = csrAccess && (
     (pPermit_EX_VI || vPermit_EX_VI) ||
-    (!directPermit_illegal && indirectPermit_EX_VI)
+    (!directPermitIllegal && indirectPermit_EX_VI)
   )
 
   val Xret_EX_II = xRetPermitMod.io.out.Xret_EX_II
@@ -101,6 +102,16 @@ class CSRPermitModule(implicit p: Parameters) extends Module {
 
   io.out.hasLegalWriteFcsr := mLevelPermitMod.io.out.hasLegalWriteFcsr
   io.out.hasLegalWriteVcsr := mLevelPermitMod.io.out.hasLegalWriteVcsr
+
+  // TraceRTL takes exceptions from the trace only.
+  if (p(DebugOptionsKey).TraceRTLMode) {
+    io.out.EX_II         := false.B
+    io.out.EX_VI         := false.B
+    io.out.hasLegalMNret := io.in.xRet.mnret
+    io.out.hasLegalMret  := io.in.xRet.mret
+    io.out.hasLegalSret  := io.in.xRet.sret
+    io.out.hasLegalDret  := io.in.xRet.dret
+  }
 }
 
 class XRetPermitModule extends Module {

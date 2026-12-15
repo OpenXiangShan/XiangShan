@@ -33,10 +33,10 @@ class ResolveQueue(implicit p: Parameters) extends FtqModule with HalfAlignHelpe
     val ifuResolve:     Valid[Resolve]            = Input(Valid(new Resolve))
     val bpuTrain:       DecoupledIO[ResolveEntry] = Decoupled(new ResolveEntry)
 
-    val backendRedirect:    Bool   = Input(Bool())
-    val backendRedirectPtr: FtqPtr = Input(new FtqPtr)
-    val bpuEnqueue:         Bool   = Input(Bool())
-    val bpuEnqueuePtr:      FtqPtr = Input(new FtqPtr)
+    val backendRedirect:    Bool        = Input(Bool())
+    val backendRedirectPtr: FtqPtr      = Input(new FtqPtr)
+    val bpuEnqueue:         Vec[Bool]   = Input(Vec(MaxPredictionNum, Bool()))
+    val bpuEnqueuePtr:      Vec[FtqPtr] = Input(Vec(MaxPredictionNum, new FtqPtr))
   }
 
   val io: ResolveQueueIO = IO(new ResolveQueueIO)
@@ -85,8 +85,10 @@ class ResolveQueue(implicit p: Parameters) extends FtqModule with HalfAlignHelpe
 
   private val backendFilteredResolve = io.backendResolve.map { backendResolve =>
     val filteredResolve = Wire(Valid(new ResolveWithSource))
-    filteredResolve.valid := backendResolve.valid &&
-      !(backendResolve.bits.attribute.isDirect || backendResolve.bits.attribute.isReturn)
+    filteredResolve.valid := backendResolve.valid && !(
+      (backendResolve.bits.attribute.isDirect && !backendResolve.bits.mispredict) ||
+        backendResolve.bits.attribute.isReturn
+    )
     filteredResolve.bits.fromResolve(ResolveSource.Backend, backendResolve.bits)
     filteredResolve
   }
@@ -94,39 +96,7 @@ class ResolveQueue(implicit p: Parameters) extends FtqModule with HalfAlignHelpe
   ifuFilteredResolve.valid := io.ifuResolve.valid
   ifuFilteredResolve.bits.fromResolve(ResolveSource.Ifu, io.ifuResolve.bits)
 
-  private val filteredResolve = backendFilteredResolve ++ Seq(ifuFilteredResolve)
-
-  /*
-   * When dropResolveCounter saturates,
-   * it indicates that the BPU has been predicting everything correctly over the previous period of time.
-   * Therefore, the ResolveQueue will enter a state where it drops update operations,
-   * and it will exit this state when a misprediction occurs.
-   * This can reduce the number of updates, lower power consumption,
-   * and also reduce read-port conflicts within TAGE and SC.
-   */
-  private val dropResolveCounter = RegInit(0.U.asTypeOf(new SaturateCounter(DropResolveCounterWidth)))
-
-  private val hasResolve    = filteredResolve.map(_.valid).reduce(_ || _)
-  private val hasMispredict = filteredResolve.map(branch => branch.valid && branch.bits.mispredict).reduce(_ || _)
-
-  when(hasResolve) {
-    when(hasMispredict) {
-      dropResolveCounter.selfDecrease(step = DropResolveCounterDecreaseValue.U)
-    }.otherwise {
-      dropResolveCounter.selfIncrease(step = 1.U)
-    }
-  }
-
-  private val resolve = filteredResolve.map { filteredResolve =>
-    val hasMispredict = filteredResolve.bits.mispredict
-    val isDirect      = filteredResolve.bits.attribute.isDirect
-    val shouldDrop    = !hasMispredict && (dropResolveCounter.isSaturatePositive || isDirect)
-
-    val resolve = Wire(Valid(new ResolveWithSource))
-    resolve.valid := filteredResolve.valid && !shouldDrop
-    resolve.bits  := filteredResolve.bits
-    resolve
-  }
+  private val resolve = backendFilteredResolve ++ Seq(ifuFilteredResolve)
 
   private val hit = resolve.map { branch =>
     mem.map(entry =>
@@ -184,10 +154,16 @@ class ResolveQueue(implicit p: Parameters) extends FtqModule with HalfAlignHelpe
     }
   }
 
+  // An entry whose Ftq index is being written by a new prediction refers to a fetch block that no longer exists.
+  private def overwrittenByBpu(ftqIdx: FtqPtr): Bool =
+    io.bpuEnqueue.zip(io.bpuEnqueuePtr).map { case (enqueue, ptr) =>
+      enqueue && ftqIdx.value === ptr.value
+    }.reduce(_ || _)
+
   mem.foreach { entry =>
     when(entry.valid &&
       (backendRedirect.reduce(_ || _) && entry.bits.ftqIdx > backendRedirectPtr ||
-        io.bpuEnqueue && entry.bits.ftqIdx.value === io.bpuEnqueuePtr.value)) {
+        overwrittenByBpu(entry.bits.ftqIdx))) {
       entry.bits.flushed := true.B
     }
   }
@@ -214,7 +190,7 @@ class ResolveQueue(implicit p: Parameters) extends FtqModule with HalfAlignHelpe
   // entries from being enqueued. More sophisticated designs should be considered.
   XSPerfAccumulate("resolveQueueFull", full)
   XSPerfAccumulate("resolveQueueFullDropResolve", PopCount(resolve.map(_.valid && full)))
-  XSPerfAccumulate("originResolve", PopCount(io.backendResolve.map(_.valid && !full)))
-  XSPerfAccumulate("filteredResolve", PopCount(filteredResolve.map(_.valid && !full)))
-  XSPerfAccumulate("finalResolve", PopCount(resolve.map(_.valid && !full)))
+  XSPerfAccumulate("backendResolve", PopCount(io.backendResolve.map(_.valid && !full)))
+  XSPerfAccumulate("ifuResolve", io.ifuResolve.valid && !full)
+  XSPerfAccumulate("resolve", PopCount(resolve.map(_.valid && !full)))
 }
