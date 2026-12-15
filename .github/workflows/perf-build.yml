@@ -22,6 +22,16 @@ on:
         required: false
         type: string
         default: ""
+      gsim_pgo_nodes:
+        description: "PGO-only SSH candidate nodes, comma-separated (e.g. node007,node029); empty keeps training local. Requires shared paths and runner SSH access."
+        required: false
+        type: string
+        default: ""
+      gsim_pgo_wait_seconds:
+        description: "PGO core-admission wait budget in seconds; candidates are rescanned every 30 seconds"
+        required: false
+        type: number
+        default: 7200
       xs_config:
         description: Config for XiangShan core
         required: false
@@ -292,11 +302,16 @@ jobs:
           if ! git cat-file -e "${WORKFLOW_SHA}^{commit}" 2>/dev/null; then
             git fetch --no-tags origin "$WORKFLOW_SHA"
           fi
-          for FILE in gsim_ci_runtime.py prepare_gsim_mt.py generate_gsim_ci_build.py gsim_bolt_training.py test_gsim_placement.py; do
+          for FILE in gsim_ci_runtime.py prepare_gsim_mt.py generate_gsim_ci_build.py gsim_bolt_training.py gsim_pgo_dispatch.py test_gsim_placement.py test_gsim_pgo_dispatch.py; do
             git show "${WORKFLOW_SHA}:.github/scripts/$FILE" > "$GSIM_CI_TOOLS/$FILE"
+          done
+          mkdir -p "$GSIM_CI_TOOLS/workflow-fixtures"
+          for FILE in perf-trigger.yml perf-build.yml; do
+            git show "${WORKFLOW_SHA}:.github/workflows/$FILE" > "$GSIM_CI_TOOLS/workflow-fixtures/$FILE"
           done
           echo "GSIM_CI_TOOLS=$GSIM_CI_TOOLS" >> "$GITHUB_ENV"
           python3 "$GSIM_CI_TOOLS/test_gsim_placement.py"
+          python3 "$GSIM_CI_TOOLS/test_gsim_pgo_dispatch.py"
           python3 "$GSIM_CI_TOOLS/prepare_gsim_mt.py" prepare --source "$GITHUB_WORKSPACE" \
             --spec-dir "$SPEC_DIR" --threads "$GSIM_THREADS"
           if [ "$GSIM_THREADS" -gt 1 ]; then
@@ -330,6 +345,8 @@ jobs:
           WITH_ROLLINGDB: ${{ inputs.enable_rolling && '1' || '0' }}
           WORKFLOW_SHA: ${{ github.workflow_sha }}
           GSIM_REQUESTED_BIN: ${{ inputs.gsim_bin }}
+          GSIM_PGO_NODES: ${{ inputs.gsim_pgo_nodes }}
+          GSIM_PGO_WAIT_SECONDS: ${{ inputs.gsim_pgo_wait_seconds }}
         run: |
           set -euo pipefail
           if [ "${{ inputs.emulator }}" = "gsim" ]; then

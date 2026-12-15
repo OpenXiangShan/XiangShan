@@ -14,6 +14,10 @@ import sys
 import time
 
 
+class AdmissionUnavailable(ValueError):
+    """No core lease was granted; callers may safely try another host."""
+
+
 def positive(value):
     n = int(value)
     if str(n) != str(value) or not 1 <= n <= 128:
@@ -272,7 +276,7 @@ def lease(width, within=False, wait=600, count=1):
                   file=sys.stderr, flush=True)
             next_diagnostic = now + 30
         if now >= deadline:
-            raise ValueError('no free disjoint contiguous physical-core groups; refusing oversubscription; '
+            raise AdmissionUnavailable('no free disjoint contiguous physical-core groups; refusing oversubscription; '
                              + json.dumps(diagnostic, sort_keys=True))
         time.sleep(1)
 

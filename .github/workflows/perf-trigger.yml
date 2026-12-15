@@ -33,6 +33,16 @@ on:
         required: false
         type: string
         default: ""
+      gsim_pgo_nodes:
+        description: "PGO-only SSH candidate nodes, comma-separated (e.g. node007,node029); empty keeps training local. Requires shared paths and runner SSH access."
+        required: false
+        type: string
+        default: ""
+      gsim_pgo_wait_seconds:
+        description: "PGO core-admission wait budget in seconds; candidates are rescanned every 30 seconds"
+        required: false
+        type: number
+        default: 7200
       xs_config:
         description: Config for XiangShan core
         required: false
@@ -143,6 +153,8 @@ jobs:
         xs_config: ${{ github.event.inputs.xs_config }}
         gsim_threads: ${{ fromJSON(github.event.inputs.gsim_threads || '8') }}
         gsim_bin: ${{ github.event.inputs.gsim_bin }}
+        gsim_pgo_nodes: ${{ github.event.inputs.gsim_pgo_nodes }}
+        gsim_pgo_wait_seconds: ${{ fromJSON(github.event.inputs.gsim_pgo_wait_seconds || '7200') }}
         num_cores: ${{ (startsWith(github.event.inputs.benchmark_type, 'splash2-looppoint-') || github.event.inputs.benchmark_type == 'splash2-full-roi') && 2 || fromJSON(github.event.inputs.num_cores) }}
         llc: ${{ github.event.inputs.llc }}
         benchmark_type: ${{ github.event.inputs.benchmark_type }}
