@@ -610,7 +610,10 @@ class DefaultKmhV3Config(n: Int = 1) extends Config(
     ++ new BaseConfig(n)
 )
 
-class DefaultConfig(n: Int = 1) extends DefaultKmhV3Config(n)
+class DefaultConfig(n: Int = 1) extends Config(
+  new WithKmhV5Forward(robSize = 512, enableRobCompression = false, rabSize = 512)
+    ++ new DefaultKmhV3Config(n)
+)
 
 class NoRobCompressionConfig(n: Int = 1) extends Config(
   new DefaultConfig(n).alter((site, here, up) => {
