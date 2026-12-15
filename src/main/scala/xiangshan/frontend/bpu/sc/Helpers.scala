@@ -68,25 +68,20 @@ trait Helpers extends HasScParameters with PhrHelper {
       oldEntries:    Vec[ScEntry],
       writeValidVec: Vec[Bool],
       takenMask:     Vec[Bool],
-      wayIdxVec:     Vec[UInt],
-      branchIdxVec:  Vec[UInt],
-      metaData:      ScMeta
+      wayIdxVec:     Vec[UInt]
   ): Vec[ScEntry] = {
     require(
       writeValidVec.length == takenMask.length &&
-        writeValidVec.length == wayIdxVec.length &&
-        writeValidVec.length == branchIdxVec.length,
-      "Length of writeValidVec, takenMask, wayIdxVec and branchIdxVec should be the same"
+        writeValidVec.length == wayIdxVec.length,
+      "Length of writeValidVec, takenMask and wayIdxVec should be the same"
     )
     val newEntries = Wire(Vec(oldEntries.length, new ScEntry()))
     // For each resolved branch, record its update direction, update requirement, and target way.
     val writeNeedMask = VecInit(Seq.fill(writeValidVec.length)(VecInit(Seq.fill(oldEntries.length)(false.B))))
     val writeDirMask  = VecInit(Seq.fill(writeValidVec.length)(VecInit(Seq.fill(oldEntries.length)(false.B))))
-    writeValidVec.zip(takenMask).zip(wayIdxVec).zip(branchIdxVec).zipWithIndex.foreach {
-      case ((((valid, taken), writeIdx), oldIdx), i) =>
-        val needUpdate = valid && metaData.tagePredValid(oldIdx) &&
-          (metaData.scPred(oldIdx) =/= taken || !metaData.sumAboveThres(oldIdx))
-        writeNeedMask(i)(writeIdx) := needUpdate
+    writeValidVec.zip(takenMask).zip(wayIdxVec).zipWithIndex.foreach {
+      case (((valid, taken), writeIdx), i) =>
+        writeNeedMask(i)(writeIdx) := valid
         writeDirMask(i)(writeIdx)  := taken
     }
     oldEntries.zip(newEntries).zipWithIndex.foreach { case ((oldEntry, newEntry), i) =>

@@ -71,7 +71,7 @@ class ScMeta(implicit p: Parameters) extends ScBundle with HasScParameters {
   // Unlike TAGE meta's hasProvider, this includes prediction-time MBTB validity and TAGE enable.
   val tagePredValid: Vec[Bool] = Vec(NumBtbResultEntries, Bool())
   val useScPred:     Vec[Bool] = Vec(NumBtbResultEntries, Bool())
-  val sumAboveThres: Vec[Bool] = Vec(NumBtbResultEntries, Bool())
+  val needTrain:     Vec[Bool] = Vec(NumBtbResultEntries, Bool()) // prediction-time margin, independent of useScPred
 
   // for debug
   val debug_scPathTakenVec:   Option[Vec[Bool]] = Some(Vec(NumBtbResultEntries, Bool()))
