@@ -158,6 +158,8 @@ class BackendModel:
         self._last_correct_cfi_context: Optional[dict] = None
         self._last_committed_correct_cfi_context: Optional[dict] = None
         self._planned_commit_apply: Optional[dict] = None
+        self._auto_fencei_pulse_cycle: Optional[int] = None
+        self._auto_sfence_pulse_cycle: Optional[int] = None
         self._recovery_commit_block_ftq: Optional[tuple[int, int]] = None
         self._recovery_commit_block_cycle = -1
         self._last_driven_redirect_signature: Optional[tuple[int, int, int, int, int, int]] = None
@@ -3325,11 +3327,20 @@ class BackendModel:
         delay_cycles: Optional[int] = None,
         flush_on_drive: bool = False,
         payload_extra: Optional[Dict] = None,
+        allow_subminimum_delay: bool = False,
     ) -> None:
         if delay_cycles is None:
             effective_delay = self._sample_redirect_delay()
         else:
-            effective_delay = 0 if int(delay_cycles) <= 0 else self._clamp_backend_delay(delay_cycles)
+            effective_delay = (
+                0
+                if int(delay_cycles) <= 0
+                else (
+                    int(delay_cycles)
+                    if allow_subminimum_delay
+                    else self._clamp_backend_delay(delay_cycles)
+                )
+            )
         ready_cycle = self.current_cycle + effective_delay
         from_pc = int(target_pc)
         if self.monitor is not None and self.monitor.observations:
@@ -4100,7 +4111,13 @@ class BackendModel:
                 golden_entry = self._consume_golden_entry(int(pc))
             if golden_entry is not None:
                 self._cfvec_queue_mark_matched(int(queue_index), golden_entry)
-            elif int(exception_bits) == 0 and (expected_golden is not None or episode is not None):
+            # A matching recovery target is replayed below. Treating it as a
+            # mismatch first can rearm an older CFI after a fence redirect.
+            elif (
+                not hit_recovery_target
+                and int(exception_bits) == 0
+                and (expected_golden is not None or episode is not None)
+            ):
                 self._cfvec_queue_note_mismatch(int(queue_index))
             self._current_ftq_max_offset = max(int(self._current_ftq_max_offset), int(ftq_offset))
             self._record_ftq_group_pc(int(ftq_flag), int(ftq_value), int(pc), bool(is_rvc))
@@ -4434,6 +4451,65 @@ class BackendModel:
             return
         self._apply_planned_commit_entry()
 
+    def _planned_fence(self) -> Optional[tuple[QueueInstr, str]]:
+        plan = self._planned_commit_apply
+        if plan is None:
+            return None
+        if plan["mode"] == "queue":
+            entries = islice(self._cfvec_queue, int(plan["span_len"]))
+        else:
+            candidate = plan["entry"]
+            entries = (
+                entry for entry in self._cfvec_queue
+                if self._ftq_entry_matches(entry, candidate.ftq_flag, candidate.ftq_value)
+            )
+        for entry in entries:
+            if entry.is_rvc or entry.exception_marked or entry.fence_redirect_scheduled:
+                continue
+            if entry.instr == 0x0000100F:
+                return entry, "fencei"
+            # Only x0,x0 has an invalidation scope determined by the opcode alone.
+            if entry.instr == 0x12000073:
+                return entry, "sfence"
+            if entry.instr & 0x707F == 0x000F:
+                return entry, "fence"
+        return None
+
+    def _schedule_fence_redirect(self, source: QueueInstr, fence: str) -> None:
+        target_pc = self._sequential_next_pc(source.pc, source.is_rvc)
+        if self.golden_trace is not None:
+            index = source.golden_index
+            entries = self.golden_trace.entries
+            if index is None or not 0 <= index < len(entries):
+                self._raise_logged_assertion(f"{fence} has no matched golden instruction at pc=0x{source.pc:x}")
+            golden = entries[index]
+            if (golden.pc, golden.instr, golden.size) != (source.pc, source.instr, 4):
+                self._raise_logged_assertion(f"{fence} does not match golden instruction at pc=0x{source.pc:x}")
+
+        delay = self._rng.randint(1, 3) if fence != "fence" else 0
+        self._queue_redirect_event(
+            target_pc=target_pc,
+            reason=f"{fence}_sequential_redirect",
+            delay_cycles=delay,
+            flush_on_drive=True,
+            payload_extra={
+                "source_bound": True,
+                "pc": source.pc,
+                "ftq_flag": source.ftq_flag,
+                "ftq_value": source.ftq_value,
+                "ftq_offset": source.ftq_offset,
+                "is_rvc": 0,
+                "taken": 0,
+                "level": 0,
+                "redirect_class": BackendRedirectClass.OTHER,
+                "fence_redirect": True,
+            },
+            allow_subminimum_delay=True,
+        )
+        source.fence_redirect_scheduled = True
+        self.logger.info("%s stimulus: target=0x%x redirect_delay=%d mode=%s",
+                         fence, target_pc, delay, self.backend_mode)
+
     def _plan_commit_entry_for_cycle(self, *, apply: bool = True) -> Optional[FtqEntry]:
         if self.can_accept == 0:
             return None
@@ -4671,6 +4747,10 @@ class BackendModel:
                         f"pc=0x{int(from_pc):x} ftq=({int(ftq_flag)},{int(ftq_value)}) "
                         f"offset={int(ftq_offset)} matches={len(source_indices)}"
                     )
+                if payload.get("fence_redirect") and self.golden_trace is not None:
+                    source = self._cfvec_queue[source_indices[0]]
+                    # Entries younger than the fence will be fetched and matched again.
+                    self.golden_trace.reset(source.golden_index + 1)
                 flush_origin = int(source_indices[0]) + (0 if flush_itself else 1)
                 self._set_active_wrong_path_episode(
                     origin_index=int(flush_origin),
@@ -4778,6 +4858,8 @@ class BackendModel:
         }
         if payload.get("guarded_target") is not None:
             drive_payload["guarded_target"] = payload["guarded_target"]
+        if payload.get("fence_redirect"):
+            drive_payload["fence_redirect"] = True
         if self.monitor is not None:
             self.monitor.notify_redirect(target_pc, reason=reason)
         checker = getattr(self.env, "translation_checker", None)
@@ -5107,7 +5189,34 @@ class BackendModel:
                 )
             )
         )
-        commit_entry = None if exception_redirect else self._plan_commit_entry_for_cycle(apply=False)
+        fence_redirect = redirect_payload is not None and redirect_payload.get("fence_redirect", False)
+        commit_entry = None if exception_redirect or fence_redirect else (
+            self._plan_commit_entry_for_cycle(apply=False)
+        )
+        fencei_valid = None
+        if self._auto_fencei_pulse_cycle is not None and self.current_cycle > self._auto_fencei_pulse_cycle:
+            self._auto_fencei_pulse_cycle = None
+            fencei_valid = False
+        sfence_payload = None
+        if self._auto_sfence_pulse_cycle is not None and self.current_cycle > self._auto_sfence_pulse_cycle:
+            self._auto_sfence_pulse_cycle = None
+            sfence_payload = {"valid": 0}
+
+        planned_fence = self._planned_fence() if commit_entry is not None else None
+        if planned_fence is not None:
+            source, fence = planned_fence
+            self._planned_commit_apply = None
+            commit_entry = None
+            if redirect_payload is None and not self.pending_events and fencei_valid is None and sfence_payload is None:
+                self._schedule_fence_redirect(source, fence)
+                if fence == "fencei":
+                    fencei_valid = True
+                    self._auto_fencei_pulse_cycle = self.current_cycle
+                elif fence == "sfence":
+                    sfence_payload = {"valid": 1, "addr": 0, "rs1": 1, "rs2": 1, "id": 0, "hv": 0, "hg": 0}
+                    self._auto_sfence_pulse_cycle = self.current_cycle
+                else:
+                    redirect_payload = self._ready_redirect_for_cycle()
         if self.vtype_checker is not None and self._cfvec_cycle_snapshot is not None:
             snapshot = self._cfvec_cycle_snapshot
             self.vtype_checker.check_cycle(
@@ -5125,6 +5234,8 @@ class BackendModel:
             ftq_idx_ahead=ftq_idx_ahead,
             redirect_payload=redirect_payload,
             vtype_commit=vtype_commit,
+            fencei_valid=fencei_valid,
+            sfence_payload=sfence_payload,
         )
 
     def on_clock_edge(self, cycle: int) -> None:

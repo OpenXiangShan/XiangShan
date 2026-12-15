@@ -13,16 +13,28 @@ def _assert_no_old_actions(record, new_pc):
 
 @pytest.mark.skipif(os.getenv("TB_ENABLE_DUT_TESTS") != "1", reason="requires real Frontend DUT")
 def test_backend_reset_starts_fresh_ftq_epoch_and_cancels_old_redirect(env):
-    old_pc, new_pc, abandoned_pc = 0x80000000, 0x80010000, 0x80008000
+    old_pc, new_pc = 0x80000000, 0x80010000
+    fence_pc = old_pc + 0x200
+    abandoned_pc = fence_pc + 4
     new_instr = 0x00100393  # ADDI x7,x0,1, independently encoded.
     env.load_program((0x13).to_bytes(4, "little") * 4096, old_pc)
+    env.load_program((0x0000100F).to_bytes(4, "little"), fence_pc)
     env.load_program(new_instr.to_bytes(4, "little") * 16384, new_pc)
     env.initialize(reset_vector=old_pc, bare_mode=True)
-    for _ in range(2000):
-        if env.backend_model.commit_count >= 4:
-            break
-        env.step(1)
     model = env.backend_model
+    # Reset immediately after the FENCE.I pulse while its redirect is pending.
+    for _ in range(2000):
+        env.step(1)
+        assert not env.backend_to_ftq_if.redirect_valid.value
+        if env.clock_reset.io_fencei.value:
+            break
+    assert env.clock_reset.io_fencei.value
+    assert any(
+        event.kind == "redirect"
+        and event.payload.get("target_pc") == abandoned_pc
+        and event.ready_cycle > env.current_cycle
+        for event in model.pending_events
+    )
     assert model.commit_count >= 4 and model._ftq_start_pc_by_value
     assert not env.get_errors()
     previous = {
@@ -32,11 +44,6 @@ def test_backend_reset_starts_fresh_ftq_epoch_and_cancels_old_redirect(env):
         "reset_epoch": model.hardware_reset_count,
         "monitor_observations": len(env.monitor.observations),
     }
-    # Queue a not-yet-driven testbench request. Hardware reset must discard
-    # it, not silently retarget its stale FTQ context to the new program.
-    model.inject_redirect(abandoned_pc, "ctrl_redirect", delay_cycles=96)
-    assert model.pending_events
-    queued_cycle = env.current_cycle
     records, paths, ftq_starts = [], {}, {}
 
     def ftq_value(stem):
@@ -63,6 +70,7 @@ def test_backend_reset_starts_fresh_ftq_epoch_and_cancels_old_redirect(env):
             "software_commit_ptr": [model.commit_ptr_flag, model.commit_ptr_value],
             "hardware_commit_ptr": [ftq_value("commitPtr_ptrs_0_flag"), ftq_value("commitPtr_ptrs_0_value")],
             "commit": int(ctrl.commit_valid.value), "redirect": int(ctrl.redirect_valid.value),
+            "fencei": int(active_env.clock_reset.io_fencei.value),
             "ahead": int(ctrl.ftq_idx_ahead_valid.value),
             "resolves": [int(s.value) for s in ctrl.resolve_valid],
             "commit_start_pc": ftq_starts.get(int(ctrl.commit_bits_value.value)),
@@ -98,13 +106,14 @@ def test_backend_reset_starts_fresh_ftq_epoch_and_cancels_old_redirect(env):
             break
         env.step(1)
     # Exceed the old event's ready cycle; no delayed stale redirect may escape.
-    env.step(max(150, queued_cycle + 120 - env.current_cycle))
+    env.step(150)
     fresh = env.monitor.observations[previous["monitor_observations"]:]
     assert len(fresh) >= 32
     assert [o.pc for o in fresh] == [new_pc + 4 * i for i in range(len(fresh))]
     assert all(o.instr == new_instr and not o.is_rvc for o in fresh)
     for r in records:
         _assert_no_old_actions(r, new_pc)
+        assert r["fencei"] == 0, r
     assert model.commit_count > 0
     assert model.get_stats()["commit_count"] == previous["commit_count"] + model.commit_count
     assert all(pc >= new_pc for pc in model._ftq_start_pc_by_value.values())

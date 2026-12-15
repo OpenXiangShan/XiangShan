@@ -88,6 +88,7 @@ class QueueInstr:
     is_cfi: bool = False
     exception_marked: bool = False
     exception_bits: int = 0
+    fence_redirect_scheduled: bool = False
 
 
 @dataclass

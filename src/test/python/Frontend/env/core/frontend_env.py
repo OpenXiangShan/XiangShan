@@ -529,6 +529,17 @@ class FrontendEnv:
 
     def _drive_backend_cycle(self, cycle: int) -> None:
         actions = self.backend_model.plan_cycle_actions()
+        if actions.fencei_valid is not None:
+            self.clock_reset.io_fencei.value = int(actions.fencei_valid)
+        if actions.sfence_payload is not None:
+            sfence = actions.sfence_payload
+            self.ptw_if.sfence_bits_addr.value = int(sfence.get("addr", 0))
+            self.ptw_if.sfence_bits_rs1.value = int(sfence.get("rs1", 0))
+            self.ptw_if.sfence_bits_rs2.value = int(sfence.get("rs2", 0))
+            self.ptw_if.sfence_bits_id.value = int(sfence.get("id", 0))
+            self.ptw_if.sfence_bits_hv.value = int(sfence.get("hv", 0))
+            self.ptw_if.sfence_bits_hg.value = int(sfence.get("hg", 0))
+            self.ptw_if.sfence_valid.value = int(sfence.get("valid", 0))
         self.backend_agent.start_cycle(actions.can_accept, actions.wfi_req, actions.backend_empty)
         if self.backend_model.backend_mode == "auto_bin":
             self.backend_agent.drive_vtype_commit(actions.vtype_commit)
@@ -586,6 +597,8 @@ class FrontendEnv:
                     "walkVType.valid requires resumingVType in the same cycle"
                 )
         if in_reset:
+            self.clock_reset.io_fencei.value = 0
+            self.ptw_if.sfence_valid.value = 0
             self.icache_agent.reset()
             self.icache_control_agent.reset()
             self.uncache_agent.reset()

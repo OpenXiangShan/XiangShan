@@ -113,6 +113,8 @@ class BackendCycleActions:
     ftq_idx_ahead: Optional[FtqIdxAheadTxn] = None
     redirect_payload: Optional[dict] = None
     vtype_commit: Optional[tuple[int, bool]] = None
+    fencei_valid: Optional[bool] = None
+    sfence_payload: Optional[dict] = None
 
 
 __all__ = [
