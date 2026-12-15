@@ -304,6 +304,25 @@ jobs:
             echo "GSIM_MT_MODE=off" >> "$GITHUB_ENV"
           fi
 
+      - name: Prepare ROI out-of-range commit monitor
+        if: startsWith(inputs.benchmark_type, 'splash2-')
+        env:
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        run: |
+          set -euo pipefail
+          if ! git cat-file -e "${WORKFLOW_SHA}^{commit}" 2>/dev/null; then
+            git fetch --no-tags origin "$WORKFLOW_SHA"
+          fi
+          ROI_MONITOR_TOOLS=$(mktemp -d "$RUNNER_TEMP/roi-monitor-tools.XXXXXX")
+          for FILE in prepare_roi_commit_monitor.py roi-commit-monitor.patch.b64 test_arch_event_receipt.py arch_event_test.cpp; do
+            git show "${WORKFLOW_SHA}:.github/scripts/$FILE" > "$ROI_MONITOR_TOOLS/$FILE"
+          done
+          python3 "$ROI_MONITOR_TOOLS/prepare_roi_commit_monitor.py" \
+            --source "$GITHUB_WORKSPACE" \
+            --output-dir "$SPEC_DIR/roi-commit-monitor"
+          DIFFTEST_DIR="$GITHUB_WORKSPACE/difftest" \
+            python3 "$ROI_MONITOR_TOOLS/test_arch_event_receipt.py"
+
       - name: Build EMU & stage files
         id: build
         env:
