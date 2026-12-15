@@ -23,9 +23,10 @@ private[xiangshan] class TPFeedback extends Bundle {
   val priority = UInt(replacementBits.W)
 }
 
-private[prefetch] class TPCandidate(lineBits: Int, aliasBits: Int) extends Bundle {
+private[prefetch] class TPCandidate(lineBits: Int, aliasBits: Int, cooperation: Boolean = false) extends Bundle {
   val target = new TPLine(lineBits, aliasBits)
   val owner = new TPOwner
+  val coopOwner = Option.when(cooperation)(Valid(UInt(12.W)))
 }
 
 private[prefetch] class TPEngine(
@@ -43,7 +44,8 @@ private[prefetch] class TPEngine(
   sameCycleMetaCommit: Boolean = true,
   recorderQueueDepth: Int = 0,
   metaReqQueueDepth: Int = defaultMetaReqQueueDepth,
-  replacementPolicy: TPMetaReplacement = TPMetaReplacement.default
+  replacementPolicy: TPMetaReplacement = TPMetaReplacement.default,
+  cooperation: Boolean = false
 ) extends Module {
   import TPAddress._
 
@@ -52,10 +54,15 @@ private[prefetch] class TPEngine(
       val pc = UInt(virtualPCBits.W)
       val kind = UInt(kindBits.W)
       val target = new TPLine(lineBits, aliasBits)
+      val joint = Option.when(cooperation)(new TPJointDemand)
     }))
+    val jointEnable = Input(Bool())
+    val peek = Option.when(cooperation)(Flipped(Decoupled(new TPPeek(lineBits, virtualPCBits))))
+    val result = Option.when(cooperation)(Valid(new TPJointResult(lineBits, aliasBits, virtualPCBits)))
+    val roleless = Output(new TPRolelessStats)
     val dependenceFromLLDP = Flipped(Decoupled(new LLDPDependencePCs(virtualPCBits)))
     val feedbackFromL1 = Flipped(Decoupled(new TPFeedback))
-    val candidate = Decoupled(new TPCandidate(lineBits, aliasBits))
+    val candidate = Decoupled(new TPCandidate(lineBits, aliasBits, cooperation))
     val flush = Input(Bool())
     val generationWrap = Decoupled(UInt(directorySlotBits.W))
     val trainPair = Output(Bool())
@@ -81,6 +88,7 @@ private[prefetch] class TPEngine(
     val feedbackEpoch = UInt(wrapEpochBits.W)
     val installConfidence = TPInstallConfidence()
     val lowIssue = Bool()
+    val readForShortcut = Bool()
   }
   private class LoadQuery extends Bundle {
     val pc = UInt(hashedPCBits.W)
@@ -88,11 +96,14 @@ private[prefetch] class TPEngine(
     val kind = UInt(kindBits.W)
     val roles = UInt(roleBits.W)
     val lowIssue = Bool()
+    val peek = Bool()
+    val readForShortcut = Bool()
   }
   private class MetaPending extends Bundle {
     val op = TPMetaOp()
     val pc = UInt(hashedPCBits.W)
     val lowIssue = Bool()
+    val allowReplay = Bool()
     val wrapEpoch = UInt(wrapEpochBits.W)
   }
   private class Replay extends Bundle {
@@ -126,8 +137,9 @@ private[prefetch] class TPEngine(
   private val queryResponse = Wire(Bool())
   private val maxPendingQueries = pendingQueryQueue.entries + metaReqQueue.entries + metaReqSeqRespQueue.entries
   private val pendingQueries = RegInit(0.U(log2Ceil(maxPendingQueries + 1).W))
-  when(io.load.fire || queryResponse) {
-    pendingQueries := pendingQueries + io.load.fire - queryResponse
+  private val queryAccepted = pendingQueryQueue.io.enq.fire
+  when(queryAccepted || queryResponse) {
+    pendingQueries := pendingQueries + queryAccepted - queryResponse
   }
   when(queryResponse) { assert(pendingQueries.orR) }
   assert(pendingQueries <= maxPendingQueries.U + 1.U)
@@ -174,8 +186,8 @@ private[prefetch] class TPEngine(
   private val canOverlap = sameStream && !possibleTriggers(loadSet)(loadHash) &&
     pendingTraining(loadSet) < maxPending.U
 
-  // An admission snapshots both paths together. Training is independent
-  // of Meta once the load has been accepted.
+  // All demand samples query Meta. Only loads admitted by the training gate
+  // create a Recorder fence or change the Filter's endpoint history.
   private val trainInput = trainQueue.io.enq
   private val queryInput = pendingQueryQueue.io.enq
   private val recordToInstall = recordToMetaQueue
@@ -183,23 +195,83 @@ private[prefetch] class TPEngine(
   conf.io.lookupPCFromEngine(1) := recordToInstall.bits.pc
   private val loadConfidence = conf.io.lookupToEngine(0)
   private val installConfidence = conf.io.lookupToEngine(1)
+  private val jointEnable = cooperation.B && io.jointEnable
+  private val skipTraining = if (cooperation) {
+    val roleless = Module(new TPRoleless)
+    roleless.io.enable := jointEnable
+    roleless.io.hit := !io.load.bits.joint.get.miss
+    roleless.io.conf := loadConfidence
+    roleless.io.accepted := io.load.fire
+    io.roleless := roleless.io.stats
+    roleless.io.skip
+  } else {
+    io.roleless := 0.U.asTypeOf(io.roleless)
+    false.B
+  }
+  private val trainReady = skipTraining || trainInput.ready
   private val loadAllowed = (!trainingPending || canOverlap) && !cancelReplay
   private val loadEligible = io.load.valid && loadAllowed
-  io.load.ready := loadAllowed && trainInput.ready && queryInput.ready
-  io.querySpaceBlocked := loadEligible && trainInput.ready && !queryInput.ready
-  trainInput.valid := loadEligible && queryInput.ready
+
+  // Share the ordered Query path with read-only LLDP hints. A peek never
+  // participates in the training, confidence or native replay pipelines.
+  private val selectPeek = io.peek.map { peek =>
+    val preferPeek = RegInit(false.B)
+    val grant = jointEnable && !cancelReplay && (preferPeek || !loadEligible || !trainReady)
+    peek.ready := grant && queryInput.ready
+    when(queryAccepted) { preferPeek := !peek.fire }
+    grant && peek.valid
+  }.getOrElse(false.B)
+  io.load.ready := loadAllowed && trainReady && queryInput.ready && !selectPeek
+  io.querySpaceBlocked := loadEligible && trainReady && !queryInput.ready
+  trainInput.valid := loadEligible && queryInput.ready && !selectPeek && !skipTraining
   trainInput.bits.pc := loadPC
   trainInput.bits.kind := io.load.bits.kind
   trainInput.bits.roles := loadConfidence.roles
   trainInput.bits.target := io.load.bits.target
   trainInput.bits.bypassSampler := loadConfidence.canBypassSampler
-  queryInput.valid := loadEligible && trainInput.ready
+  // Epochs count every observed demand, including sampled-out hits.
+  private val acceptedLoads = RegInit(0.U(sampleCountBits.W))
+  private val nextAcceptedLoads = acceptedLoads + 1.U
+  trainInput.bits.epoch := nextAcceptedLoads(sampleCountBits - 1, epochIntervalBits)
+  when(io.load.fire) { acceptedLoads := nextAcceptedLoads }
+  queryInput.valid := selectPeek || (loadEligible && trainReady)
   queryInput.bits.pc := loadPC
   queryInput.bits.trigger := io.load.bits.target.line
   queryInput.bits.kind := io.load.bits.kind
   queryInput.bits.roles := loadConfidence.roles
-  queryInput.bits.lowIssue := loadConfidence.issue < initialScore.U
-  assert(io.load.fire === trainInput.fire && io.load.fire === queryInput.fire)
+  queryInput.bits.lowIssue := !selectPeek && loadConfidence.issue < initialScore.U
+  queryInput.bits.peek := selectPeek
+  queryInput.bits.readForShortcut := jointEnable && !selectPeek &&
+    io.load.bits.joint.map(demand => demand.miss && demand.fieldValid).getOrElse(false.B)
+  assert((io.load.fire && !skipTraining) === trainInput.fire)
+  assert((io.load.fire || selectPeek && queryInput.ready) === queryAccepted)
+
+  // The command path hashes the PC. Carry the original PC and demand data
+  // in order alongside the queries, without duplicating them on installs.
+  private val contexts = io.peek.map { peek =>
+    val queue = Module(new Queue(new TPJointContext(aliasBits, virtualPCBits), maxPendingQueries, pipe = true))
+    val demand = io.load.bits.joint.get
+    when(selectPeek) {
+      queryInput.bits.pc := hashPC(peek.bits.pc)
+      queryInput.bits.trigger := peek.bits.line
+      queryInput.bits.roles := 0.U
+      queryInput.bits.kind := 0.U
+    }
+    queue.io.enq.valid := queryAccepted
+    queue.io.enq.bits.pc := Mux(selectPeek, peek.bits.pc, io.load.bits.pc)
+    queue.io.enq.bits.alias := io.load.bits.target.alias
+    queue.io.enq.bits.resident := selectPeek && peek.bits.resident
+    queue.io.enq.bits.miss := !selectPeek && demand.miss
+    queue.io.enq.bits.producer := !selectPeek && loadConfidence.roles(0)
+    queue.io.enq.bits.field := demand.field
+    queue.io.enq.bits.fieldValid := !selectPeek && demand.fieldValid
+    queue.io.enq.bits.tpData.valid := !selectPeek && demand.tpData.valid
+    queue.io.enq.bits.tpData.bits := demand.tpData.bits
+    queue.io.deq.ready := queryResponse
+    when(queryAccepted) { assert(queue.io.enq.ready) }
+    when(queryResponse) { assert(queue.io.deq.valid) }
+    queue.io.deq.bits
+  }
 
   private val metaArbiter = Module(new RRArbiter(new MetaCommand, if (feedbackRRPV) 3 else 2))
   for (port <- metaArbiter.io.in) {
@@ -210,12 +282,13 @@ private[prefetch] class TPEngine(
   private val queryCommand = metaArbiter.io.in(0)
   queryCommand.valid := queuedQuery.valid
   queuedQuery.ready := queryCommand.ready
-  queryCommand.bits.op := TPMetaOp.Query
+  queryCommand.bits.op := Mux(queuedQuery.bits.peek, TPMetaOp.Peek, TPMetaOp.Query)
   queryCommand.bits.record.pc := queuedQuery.bits.pc
   queryCommand.bits.record.trigger := queuedQuery.bits.trigger
   queryCommand.bits.record.kind := queuedQuery.bits.kind
   queryCommand.bits.record.roles := queuedQuery.bits.roles
   queryCommand.bits.lowIssue := queuedQuery.bits.lowIssue
+  queryCommand.bits.readForShortcut := queuedQuery.bits.readForShortcut
 
   // Count the queries already waiting when this record reaches the head.
   // This orders its own load before installation, even with Meta stalled.
@@ -271,11 +344,13 @@ private[prefetch] class TPEngine(
   request.bits.ref := command.bits.ref
   request.bits.priority := command.bits.priority
   request.bits.installConfidence := command.bits.installConfidence
-  request.bits.allowReplay := !cancelReplay && (!command.bits.lowIssue || issueProbe.andR)
+  private val allowReplay = !cancelReplay && (!command.bits.lowIssue || issueProbe.andR)
+  request.bits.allowReplay := allowReplay || (!cancelReplay && command.bits.readForShortcut)
   metaReqSeqRespQueue.io.enq.valid := request.fire
   metaReqSeqRespQueue.io.enq.bits.op := command.bits.op
   metaReqSeqRespQueue.io.enq.bits.pc := command.bits.record.pc
   metaReqSeqRespQueue.io.enq.bits.lowIssue := command.bits.lowIssue
+  metaReqSeqRespQueue.io.enq.bits.allowReplay := allowReplay
   metaReqSeqRespQueue.io.enq.bits.wrapEpoch := wrapEpoch
 
   private val pending = metaReqSeqRespQueue.io.deq
@@ -285,9 +360,28 @@ private[prefetch] class TPEngine(
   private val canFinish = !needsHit || potentialPrefetchQueue.io.enq.ready
   reply.ready := pending.valid && canFinish
   pending.ready := reply.valid && canFinish
-  queryResponse := reply.fire && loadReply
+  queryResponse := reply.fire && TPMetaOp.isRead(pending.bits.op)
+  private val nativeReplay = loadReply && reply.bits.success && pending.bits.allowReplay
+  io.result.foreach { result =>
+    val ctx = contexts.get
+    result.valid := queryResponse && !cancelReplay && jointEnable
+    result.bits.pc := ctx.pc
+    result.bits.line := reply.bits.record.trigger
+    result.bits.alias := ctx.alias
+    result.bits.peek := pending.bits.op === TPMetaOp.Peek
+    result.bits.resident := ctx.resident
+    result.bits.miss := ctx.miss
+    result.bits.producer := ctx.producer
+    result.bits.field := ctx.field
+    result.bits.fieldValid := ctx.fieldValid
+    result.bits.tpData := ctx.tpData
+    result.bits.hit := reply.bits.hit
+    result.bits.replay := nativeReplay
+    result.bits.length := Mux(reply.bits.success, reply.bits.record.length, 0.U)
+    result.bits.targets := reply.bits.record.targets
+  }
   potentialPrefetchQueue.io.enq.valid := reply.fire && needsHit
-  potentialPrefetchQueue.io.enq.bits.replay := reply.bits.success
+  potentialPrefetchQueue.io.enq.bits.replay := nativeReplay
   potentialPrefetchQueue.io.enq.bits.snapshot.record := reply.bits.record
   potentialPrefetchQueue.io.enq.bits.snapshot.ref := reply.bits.ref
   potentialPrefetchQueue.io.enq.bits.snapshot.wrapEpoch := pending.bits.wrapEpoch
@@ -328,6 +422,7 @@ private[prefetch] class TPEngine(
   io.candidate.bits.owner.pc := record.pc
   io.candidate.bits.owner.record := replay.bits.ref
   io.candidate.bits.owner.wrapEpoch := replay.bits.wrapEpoch
+  io.candidate.bits.coopOwner.foreach(owner => owner := 0.U.asTypeOf(owner))
   replay.ready := last && (skip || io.candidate.ready)
   when(advanceSender) {
     sent := Mux(last, 0.U, accepted)
@@ -379,7 +474,7 @@ private[prefetch] class TPEngine(
     trainingMask(pairCommitted.valid, pairCommitted.bits),
     trainingMask(installRejected, recordToInstall.bits.pc),
     trainingMask(installFinished, pending.bits.pc))
-  private val newLoad = trainingMask(io.load.fire, loadPC)
+  private val newLoad = trainingMask(trainInput.fire, loadPC)
   for (set <- 0 until recorderSets) {
     val done = PopCount(completions.map(_(set)))
     when(newLoad(set) || done.orR) {
@@ -390,7 +485,7 @@ private[prefetch] class TPEngine(
 
   // A new stream can have an unknown Filter.last. Serialize its first
   // sample, then track possible trigger hashes for later loads of that PC.
-  when(io.load.fire) {
+  when(trainInput.fire) {
     val seed = Mux(sameStream, recorderTriggers | UIntToOH(previousHash, hazardBits), Fill(hazardBits, true.B))
     // Another PC may already own this set's active fence. Include this
     // stream's prior endpoint before permitting its younger lookups.

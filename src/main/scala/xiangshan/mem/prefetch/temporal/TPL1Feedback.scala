@@ -6,6 +6,45 @@ import org.chipsalliance.cde.config.Parameters
 import utility.XSPerfAccumulate
 import xiangshan.cache._
 
+private[xiangshan] class CooperationL1Result(implicit p: Parameters) extends DCacheBundle {
+  val owner = Valid(UInt(12.W))
+  val paddr = UInt(PAddrBits.W)
+  val vaddr = UInt(VAddrBits.W)
+  val mshr = UInt(log2Up(cfg.nMissEntries).W)
+  val isTP = Bool()
+  val allocated = Bool()
+  val cacheHit = Bool()
+  val duplicate = Bool()
+  val consumer = UInt(VAddrBits.W)
+  val depth = Bool()
+}
+
+private[xiangshan] class TPL1Send(implicit p: Parameters) extends DCacheBundle {
+  val mshr = UInt(log2Up(cfg.nMissEntries).W)
+  val paddr = UInt(PAddrBits.W)
+}
+
+/** Keep simultaneous transactions visible to the shared owners, including
+  * a demand merging in the same cycle as allocation or refill.
+  */
+private[xiangshan] class CooperationCacheEvents(implicit p: Parameters) extends DCacheBundle {
+  private val mshrBits = log2Up(cfg.nMissEntries)
+  val clear = Bool()
+  val result = Valid(new CooperationL1Result)
+  val alloc = Vec(MissReqPortCount, Valid(UInt(mshrBits.W)))
+  val sent = Vec(cfg.numMemChannels, Valid(new TPL1Send))
+  val install = Valid(new MissTrackResident {
+    val mshr = UInt(mshrBits.W)
+    val readable = Bool()
+  })
+  val invalidate = Valid(new MissTrackInvalidate)
+  val loads = Vec(LoadPipelineWidth, Valid(new MissTrackLoadResult {
+    val pc = UInt(VAddrBits.W)
+    val mshr = UInt(mshrBits.W)
+    val missAccepted = Bool()
+  }))
+}
+
 private[xiangshan] class TPL1Result(implicit p: Parameters) extends DCacheBundle {
   val paddr = UInt(PAddrBits.W)
   val vaddr = UInt(VAddrBits.W)
@@ -15,6 +54,7 @@ private[xiangshan] class TPL1Result(implicit p: Parameters) extends DCacheBundle
   val merged = Bool()
   val mshrDuplicate = Bool()
   val owner = new TPOwner
+  val cooperative = Option.when(hasL1Cooperation)(Bool())
 }
 
 /** Match feedback to the exact L1 MSHR and resident set/way selected by the cache. */
@@ -27,16 +67,15 @@ private[xiangshan] class TPL1Feedback(implicit p: Parameters) extends DCacheModu
     val clear = Input(Bool())
     val result = Flipped(Valid(new TPL1Result))
     val alloc = Flipped(Vec(MissReqPortCount, Valid(UInt(mshrBits.W))))
-    val sent = Flipped(Vec(cfg.numMemChannels, Valid(new Bundle {
-      val mshr = UInt(mshrBits.W)
-      val paddr = UInt(PAddrBits.W)
-    })))
+    val sent = Flipped(Vec(cfg.numMemChannels, Valid(new TPL1Send)))
     val refill = Flipped(Valid(UInt(mshrBits.W)))
     val install = Flipped(Valid(new MissTrackResident))
     val invalidate = Flipped(Valid(new MissTrackInvalidate))
     val storeHit = Flipped(Valid(new MissTrackResident))
     val loads = Flipped(Vec(LoadPipelineWidth, Valid(new MissTrackLoadResult)))
     val loadMiss = Flipped(Vec(LoadPipelineWidth, Valid(UInt(mshrBits.W))))
+    val prefetchOnly = Option.when(hasL1Cooperation)(Input(Bool()))
+    val tpResident = Option.when(hasL1Cooperation)(Output(Vec(LoadPipelineWidth, Bool())))
     val feedback = Decoupled(new TPFeedback)
   })
 
@@ -46,7 +85,7 @@ private[xiangshan] class TPL1Feedback(implicit p: Parameters) extends DCacheModu
     val sent = Bool()
     val settled = Bool()
     val late = Bool()
-    val read = Bool()
+    val readSettled = Bool()
   }
 
   private class InFlightOwner extends ResidentOwner {
@@ -56,6 +95,7 @@ private[xiangshan] class TPL1Feedback(implicit p: Parameters) extends DCacheModu
   private val inFlight = Reg(Vec(cfg.nMissEntries, new InFlightOwner))
   private val inflightValid = RegInit(VecInit.fill(cfg.nMissEntries)(false.B))
   private val resident = Reg(Vec(residentSlots, new ResidentOwner))
+  private val pureFill = Option.when(hasL1Cooperation)(Reg(Vec(residentSlots, Bool())))
   private val residentValid = RegInit(VecInit.fill(residentSlots)(false.B))
   private val events = scala.collection.mutable.ArrayBuffer.empty[ValidIO[TPFeedback]]
 
@@ -80,6 +120,7 @@ private[xiangshan] class TPL1Feedback(implicit p: Parameters) extends DCacheModu
   }
 
   private val result = io.result.bits
+  private val cooperative = result.cooperative.getOrElse(false.B)
   private val newOwner = inFlight(result.mshr)
   when(io.result.valid && result.allocated) {
     inflightValid(result.mshr) := true.B
@@ -87,9 +128,13 @@ private[xiangshan] class TPL1Feedback(implicit p: Parameters) extends DCacheModu
     newOwner.id := result.owner
     newOwner.line := result.paddr >> blockOffBits
     newOwner.set := addr_to_dcache_set(result.vaddr)
+    // Cooperative targets carry no native TP record. Keep their residency for
+    // field replay, but leave both feedback streams to the shared owner.
+    newOwner.settled := cooperative
+    newOwner.readSettled := cooperative
   }
   private val duplicate = !result.cacheHit && !result.allocated && (result.merged || result.mshrDuplicate)
-  emit(io.result.valid && duplicate, result.owner).legacyUseful := true.B
+  emit(io.result.valid && duplicate && !cooperative, result.owner).legacyUseful := true.B
   XSPerfAccumulate("tp_cache_duplicate", io.result.valid && result.cacheHit)
   XSPerfAccumulate("tp_mshr_allocated", io.result.valid && result.allocated)
   XSPerfAccumulate("tp_mshr_duplicate", io.result.valid && duplicate)
@@ -99,19 +144,24 @@ private[xiangshan] class TPL1Feedback(implicit p: Parameters) extends DCacheModu
     val id = sent.bits.mshr
     val owner = inFlight(id)
     val matches = inflightValid(id) && owner.line === (sent.bits.paddr >> blockOffBits)
-    val first = sent.valid && matches && !owner.sent
+    val bypass = hasL1Cooperation.B && io.result.valid && result.allocated && result.mshr === id &&
+      (result.paddr >> blockOffBits) === (sent.bits.paddr >> blockOffBits)
+    val first = sent.valid && (bypass || (matches && !owner.sent))
     when(first) {
       owner.sent := true.B
     }
-    emit(first, owner.id).sent := true.B
+    emit(first && !Mux(bypass, cooperative, owner.readSettled), Mux(bypass, result.owner, owner.id)).sent := true.B
     XSPerfAccumulate(s"tp_l2_sent_$channel", first)
   }
 
   private val hitSlots = io.loads.map(load => slot(addr_to_dcache_set(load.bits.vaddr), load.bits.way))
-  private val readHits = io.loads.zip(hitSlots).map { case (load, index) =>
+  private val readHits = io.loads.zip(hitSlots).zipWithIndex.map { case ((load, index), lane) =>
     val owner = resident(index)
-    load.valid && load.bits.hit && load.bits.way.orR && residentValid(index) &&
-      owner.line === (load.bits.paddr >> blockOffBits) && !owner.read
+    val hit = load.valid && load.bits.hit && load.bits.way.orR && residentValid(index) &&
+      owner.line === (load.bits.paddr >> blockOffBits)
+    // TP provenance survives the first load and stores that clear the cache's prefetch bit.
+    io.tpResident.foreach(_(lane) := hit && owner.sent && pureFill.get(index) && !io.clear)
+    hit && !owner.readSettled
   }
   private val lateHits = io.loads.zip(io.loadMiss).map { case (load, miss) =>
     val owner = inFlight(miss.bits)
@@ -129,7 +179,7 @@ private[xiangshan] class TPL1Feedback(implicit p: Parameters) extends DCacheModu
     newOwner.settled := true.B
     newOwner.late := true.B
   }
-  private val allocLateFeedback = emit(allocatedLate, result.owner)
+  private val allocLateFeedback = emit(allocatedLate && !cooperative, result.owner)
   allocLateFeedback.legacyUseful := true.B
   allocLateFeedback.adjustRecord := true.B
   allocLateFeedback.priority := 1.U
@@ -141,7 +191,7 @@ private[xiangshan] class TPL1Feedback(implicit p: Parameters) extends DCacheModu
     val read = readHits(lane) && !earlierRead
     val timely = !owner.late
     when(read) {
-      owner.read := true.B
+      owner.readSettled := true.B
       owner.settled := true.B
     }
     val feedback = emit(read, owner.id)
@@ -194,7 +244,7 @@ private[xiangshan] class TPL1Feedback(implicit p: Parameters) extends DCacheModu
   when(evict) {
     residentValid(evictSlot) := false.B
   }
-  private val unused = evict && !evicted.read && !readWithEvict
+  private val unused = evict && !evicted.readSettled && !readWithEvict
   private val evictFeedback = emit(unused && !evicted.settled && !(store && storeSlot === evictSlot), evicted.id)
   evictFeedback.adjustRecord := true.B
   evictFeedback.priority := 3.U
@@ -211,10 +261,11 @@ private[xiangshan] class TPL1Feedback(implicit p: Parameters) extends DCacheModu
     when(io.install.valid && inflightValid(io.refill.bits) &&
       filled.line === (io.install.bits.paddr >> blockOffBits) && filled.set === filledSet) {
       residentValid(filledSlot) := true.B
+      pureFill.foreach(_(filledSlot) := io.prefetchOnly.get && !filled.late && !lateWithFill)
       resident(filledSlot).id := filled.id
       resident(filledSlot).line := filled.line
       resident(filledSlot).sent := filled.sent
-      resident(filledSlot).read := filled.read
+      resident(filledSlot).readSettled := filled.readSettled
       resident(filledSlot).late := filled.late || lateWithFill
       resident(filledSlot).settled := filled.settled || lateWithFill
     }

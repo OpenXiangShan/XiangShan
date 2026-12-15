@@ -830,6 +830,7 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
     l1_pf_req_arb.io.in(i).bits.req.is_store := false.B
     l1_pf_req_arb.io.in(i).bits.req.pf_source := l1_array(i).source
     l1_pf_req_arb.io.in(i).bits.req.temporalOwner.foreach(_ := DontCare)
+    l1_pf_req_arb.io.in(i).bits.req.coopOwner.foreach(id => id := 0.U.asTypeOf(id))
     l1_pf_req_arb.io.in(i).bits.req.triggerForLLDP.foreach { trigger =>
       val selected = get_candidate_oh(l1_pf_req_arb.io.in(i).bits.req.paddr)
       trigger := Mux1H(selected, l1_array(i).triggersForLLDP.get)

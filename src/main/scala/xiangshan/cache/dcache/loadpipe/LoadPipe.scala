@@ -501,6 +501,7 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   // * report a miss if bank conflict is detected
   val real_miss = !s2_real_way_en.orR
 
+  resp.bits.tpResident.foreach(_ := false.B) // Supplied by the L1 feedback tracker in DCache.
   resp.bits.real_miss := real_miss
   resp.bits.miss := real_miss
   resp.bits.data := s2_resp_data

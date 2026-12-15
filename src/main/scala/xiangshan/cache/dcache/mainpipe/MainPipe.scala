@@ -26,8 +26,8 @@ import org.chipsalliance.cde.config.Parameters
 import utility._
 import xiangshan.mem.HasL1PrefetchSourceParameter
 import xiangshan.mem.prefetch._
-import xiangshan.mem.prefetch.lldp.{LLDPPrefetchResult, LLDPRefill, LLDPTrigger}
-import xiangshan.mem.prefetch.temporal.{TPL1Result, TPOwner}
+import xiangshan.mem.prefetch.lldp.{LLDPPrefetchResult, LLDPRefill, LLDPTrigger, LLDPValueSource}
+import xiangshan.mem.prefetch.temporal.{CooperationL1Result, TPL1Result, TPOwner}
 import xiangshan.{L1CacheErrorInfo, XSCoreParamsKey}
 import xiangshan.mem.{L1PrefetchReq, skidBuffer}
 
@@ -74,6 +74,7 @@ class MainPipeReq(implicit p: Parameters) extends DCacheBundle {
   // prefetch
   val pf_source = UInt(L1PfSourceBits.W)
   val temporalOwner = Option.when(hasL1TP)(new TPOwner)
+  val coopOwner = Option.when(hasL1Cooperation)(Valid(UInt(12.W)))
   val triggerForLLDP = Option.when(hasL1LLDP)(Valid(new LLDPTrigger))
   val access = Bool()
 
@@ -123,6 +124,7 @@ class MainPipeReq(implicit p: Parameters) extends DCacheBundle {
     req.miss_fail_cause_evict_btot := false.B
     req.pf_source := prefetch.pf_source.value
     req.temporalOwner.foreach(_ := prefetch.temporalOwner.get)
+    req.coopOwner.foreach(_ := prefetch.coopOwner.get)
     req.triggerForLLDP.foreach(_ := prefetch.triggerForLLDP.get)
     req.access := false.B
     req.id := 0.U
@@ -177,6 +179,7 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
     val refillForLLDP = Option.when(hasL1LLDP)(Valid(new LLDPRefill))
     val prefetchForLLDP = Option.when(hasL1LLDP)(Valid(new LLDPPrefetchResult))
     val temporalResult = Option.when(hasL1TP)(Valid(new TPL1Result))
+    val cooperationResult = Option.when(hasL1Cooperation)(Valid(new CooperationL1Result))
     val temporalRefill = Option.when(hasL1TP)(Valid(UInt(log2Up(cfg.nMissEntries).W)))
     val temporalStoreHit = Option.when(hasL1TP)(Valid(new MissTrackResident))
     // pass to Prefetch Monitor for statistic
@@ -985,6 +988,24 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
     result.bits.merged := prefetchMerged
     result.bits.mshrDuplicate := io.prefetchMshrDuplicate
     result.bits.owner := s2_req.temporalOwner.get
+    result.bits.cooperative.foreach(_ := s2_req.coopOwner.get.valid)
+  }
+  io.cooperationResult.foreach { result =>
+    val isTP = s2_req.pf_source === L1_HW_PREFETCH_TEMPORAL
+    val trigger = s2_req.triggerForLLDP.get
+    result.valid := s2_feedbackValid && s2_fire && s2_isPrefetch && (isTP || s2_req.pf_source === L1_HW_PREFETCH_LLDP)
+    result.bits.owner := s2_req.coopOwner.get
+    result.bits.paddr := s2_req.addr
+    result.bits.vaddr := s2_req.vaddr
+    result.bits.mshr := io.miss_resp.id
+    result.bits.isTP := isTP
+    result.bits.allocated := io.miss_req.fire && io.miss_resp.allocated
+    result.bits.cacheHit := s2_hit
+    result.bits.duplicate := s2_hit || prefetchMerged || io.prefetchMshrDuplicate ||
+      (io.wbq_conflict_check.valid && io.wbq_block_miss_req)
+    val demand = !isTP && trigger.valid && trigger.bits.source === LLDPValueSource.Demand.asUInt
+    result.bits.consumer := Mux(demand, trigger.bits.pc, 0.U)
+    result.bits.depth := trigger.bits.depth
   }
   io.prefetchForLLDP.foreach { result =>
     result.valid := s2_feedbackValid && s2_fire && s2_isPrefetch && s2_req.triggerForLLDP.get.valid

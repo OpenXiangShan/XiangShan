@@ -31,6 +31,8 @@ class L1TPLoad(implicit p: Parameters) extends PrefetchBundle {
   val miss = Bool()
   val kind = UInt(kindBits.W)
   val mshr = Option.when(hasL1LLDP)(UInt(log2Up(cfg.nMissEntries).W))
+  val tpData = Option.when(hasL1Cooperation)(Valid(UInt(64.W)))
+  val field = Option.when(hasL1Cooperation)(Valid(UInt(9.W)))
   val missAccepted = Option.when(hasL1LLDP)(Bool())
 }
 
@@ -38,7 +40,7 @@ class L1TPPrefetcher(params: L1TPParams)(implicit p: Parameters) extends Prefetc
 
   private val lineBits = PAddrBits - blockOffBits
   private val aliasBits = cacheParams.aliasBitsOpt.getOrElse(1)
-  private val candidateType = new TPCandidate(lineBits, aliasBits)
+  private val candidateType = new TPCandidate(lineBits, aliasBits, hasL1Cooperation)
 
   val io = IO(new Bundle {
     val enable = Input(Bool())
@@ -47,6 +49,7 @@ class L1TPPrefetcher(params: L1TPParams)(implicit p: Parameters) extends Prefetc
     val allocate = Flipped(Vec(LSQEnqWidth, Valid(new LqPtr)))
     val load = Flipped(Vec(LD_TRAIN_WIDTH, Valid(new L1TPLoad)))
     val dependenceFromLLDP = Flipped(Decoupled(new LLDPDependencePCs(VAddrBits)))
+    val joint = Option.when(hasL1Cooperation)(new TPJointIO(lineBits, aliasBits, VAddrBits))
     val feedback = Flipped(Decoupled(new TPFeedback))
     val tlb = new TlbRequestIO(nRespDups = 2)
     val pmp = Flipped(new PMPRespBundle)
@@ -55,7 +58,8 @@ class L1TPPrefetcher(params: L1TPParams)(implicit p: Parameters) extends Prefetc
 
   private val engine = Module(new TPEngine(
     lineBits, aliasBits, VAddrBits,
-    params.samplerSets, params.samplerWays, params.recorderSets, params.confWays
+    params.samplerSets, params.samplerWays, params.recorderSets, params.confWays,
+    cooperation = hasL1Cooperation
   ))
   engine.io.dependenceFromLLDP <> io.dependenceFromLLDP
   engine.io.feedbackFromL1 <> io.feedback
@@ -119,11 +123,41 @@ class L1TPPrefetcher(params: L1TPParams)(implicit p: Parameters) extends Prefetc
   engine.io.load.bits.target.line := sample.bits.paddr >> blockOffBits
   engine.io.load.bits.target.alias := get_alias(sample.bits.vaddr)
   sample.ready := engine.io.load.ready && !flushSamples
+  engine.io.jointEnable := io.joint.map(_.enable).getOrElse(false.B)
+  io.joint.foreach { joint =>
+    val demand = engine.io.load.bits.joint.get
+    demand.miss := sample.bits.miss
+    demand.fieldValid := sample.bits.field.get.valid
+    demand.field := sample.bits.field.get.bits
+    demand.tpData := sample.bits.tpData.get
+    engine.io.peek.get <> joint.peek
+    joint.result := engine.io.result.get
+    val stats = engine.io.roleless
+    XSPerfAccumulate("tp_roleless_trials", stats.trials)
+    XSPerfAccumulate("tp_roleless_protected", stats.protectedHit)
+    XSPerfAccumulate("tp_roleless_restored", stats.restored)
+    XSPerfAccumulate("tp_roleless_sampled", stats.sampled)
+    XSPerfAccumulate("tp_roleless_skipped", stats.skipped)
+  }
 
   engine.io.flush := io.translationFlush || !io.enable
   private val candidateQueue = Module(new Queue(candidateType, candidateQueueDepth, hasFlush = true))
   candidateQueue.io.flush.get := engine.io.flush
-  candidateQueue.io.enq <> engine.io.candidate
+  if (hasL1Cooperation) {
+    // Both kinds of physical request take the same range, DTLB and PMP checks.
+    val arb = Module(new RRArbiter(candidateType, 2))
+    val joint = io.joint.get.candidate
+    arb.io.in(0) <> engine.io.candidate
+    arb.io.in(1).valid := joint.valid
+    arb.io.in(1).bits.target := joint.bits.target
+    arb.io.in(1).bits.owner := 0.U.asTypeOf(new TPOwner)
+    arb.io.in(1).bits.coopOwner.get.valid := true.B
+    arb.io.in(1).bits.coopOwner.get.bits := joint.bits.id
+    joint.ready := arb.io.in(1).ready
+    candidateQueue.io.enq <> arb.io.out
+  } else {
+    candidateQueue.io.enq <> engine.io.candidate
+  }
   private val candidate = candidateQueue.io.deq
   private val active = io.enable && !io.translationFlush
   private val sendQueue = Module(new Queue(candidateType, resultQueueDepth, pipe = true, hasFlush = true))
@@ -179,6 +213,18 @@ class L1TPPrefetcher(params: L1TPParams)(implicit p: Parameters) extends Prefetc
   io.request.bits.is_store := false.B
   io.request.bits.pf_source.value := L1_HW_PREFETCH_TEMPORAL
   io.request.bits.temporalOwner.get := outgoing.bits.owner
+  io.joint.foreach { joint =>
+    io.request.bits.coopOwner.get := outgoing.bits.coopOwner.get
+    val rejected = Seq(
+      (candidate.fire && discard, candidate.bits),
+      (s1_response && s1_denied && !s1_canceled, s1_candidate),
+      (s2_valid && s2_denied, s2_candidate)
+    )
+    for ((drop, (denied, owner)) <- joint.drop.zip(rejected)) {
+      drop.valid := active && denied && owner.coopOwner.get.valid
+      drop.bits := owner.coopOwner.get.bits
+    }
+  }
   io.request.bits.triggerForLLDP.foreach(trigger => trigger := 0.U.asTypeOf(trigger))
 
   XSPerfAccumulate("tp_query_space_blocked", engine.io.querySpaceBlocked)

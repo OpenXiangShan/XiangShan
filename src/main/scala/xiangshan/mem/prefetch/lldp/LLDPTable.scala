@@ -35,9 +35,13 @@ private[prefetch] class LLDPValueHint(rowBits: Int, generationBits: Int, offsetB
   val source = LLDPValueSource()
 }
 
-private[prefetch] class LLDPTable(inputPCBits: Int, offsetBits: Int = 6, rows: Int = dependenceRows)
+private[prefetch] class LLDPTable(
+  inputPCBits: Int, offsetBits: Int = 6, rows: Int = dependenceRows, cooperationLineBits: Int = 0
+)
     extends Module {
   require(rows >= 2 && isPow2(rows))
+  private val cooperate = cooperationLineBits > 0
+  require(!cooperate || (rows == dependenceRows && offsetBits == 6))
   private val rowBits = log2Ceil(rows)
   private val generationBits = ownerGenerationBits
 
@@ -58,12 +62,16 @@ private[prefetch] class LLDPTable(inputPCBits: Int, offsetBits: Int = 6, rows: I
     val returned = Flipped(Decoupled(new Bundle {
       val hint = new LLDPValueHint(rowBits, generationBits, offsetBits)
       val bytes = UInt(64.W)
+      val origin = Option.when(cooperate)(UInt(cooperationLineBits.W))
+      val fieldLane = Option.when(cooperate)(Valid(Bool()))
     }))
+    val cooperation = Option.when(cooperate)(new LLDPTableCooperation(inputPCBits, cooperationLineBits))
     val candidate = Decoupled(new Bundle {
       val vaddr = UInt(64.W)
       val consumer = UInt(inputPCBits.W)
       val dataType = new LLDPDataType
       val source = LLDPValueSource()
+      val coopOwner = Option.when(cooperate)(Valid(UInt(12.W)))
     })
   })
 
@@ -111,6 +119,27 @@ private[prefetch] class LLDPTable(inputPCBits: Int, offsetBits: Int = 6, rows: I
   private val trainConfidence = confidence(trainRow)
   private val sameConsumer = trainHit && trainOld.dependence.consumer === sample.dependence.consumer
   private val sameOffset = trainOld.dependence.descriptor.displacement === sample.dependence.descriptor.displacement
+
+  private def qualified(entry: Entry, conf: Confidence): Bool =
+    conf.consumerConf >= consumerThreshold.U && conf.offsetConf >= consumerThreshold.U &&
+      entry.dependence.descriptor.length.orR
+
+  io.cooperation.foreach { joint =>
+    // A new operation, displacement or load type also breaks address history,
+    // even if the two PCs (and therefore the native generation) stay the same.
+    val changed = !sameConsumer || trainOld.dependence.descriptor.asUInt =/= sample.dependence.descriptor.asUInt ||
+      trainOld.dependence.consumerType.asUInt =/= sample.dependence.consumerType.asUInt
+    joint.invalidate.valid := dependenceTrain.fire && rowsValid(trainRow) && changed
+    joint.invalidate.bits := trainRow
+    for ((relation, i) <- joint.relations.zipWithIndex) {
+      val dep = entries(i).dependence
+      relation.valid := rowsValid(i) && dep.producer.orR && dep.consumer.orR && dep.producer =/= dep.consumer &&
+        !(joint.invalidate.valid && trainRow === i.U)
+      relation.bits.producerPC := dep.producer
+      relation.bits.consumerPC := dep.consumer
+      relation.bits.current := qualified(entries(i), confidence(i))
+    }
+  }
   when(dependenceTrain.fire) {
     val entry = entries(trainRow)
     entry.dependence := sample.dependence
@@ -150,6 +179,7 @@ private[prefetch] class LLDPTable(inputPCBits: Int, offsetBits: Int = 6, rows: I
     val consumer = UInt(inputPCBits.W)
     val dataType = new LLDPDataType
     val source = LLDPValueSource()
+    val coopOwner = Option.when(cooperate)(Valid(UInt(12.W)))
   }
   private val replay = Module(new LLDPReplay((new ReplayOwner).getWidth))
   replay.io.flush := io.flush
@@ -157,12 +187,17 @@ private[prefetch] class LLDPTable(inputPCBits: Int, offsetBits: Int = 6, rows: I
   private val returnedEntry = entries(hint.row)
   private val returnedConfidence = confidence(hint.row)
   private val isReplacing = dependenceTrain.fire && !sameConsumer && trainRow === hint.row
-  private val current = rowsValid(hint.row) && returnedEntry.generation === hint.generation && !isReplacing
-  private val replayable = current && returnedConfidence.consumerConf >= consumerThreshold.U &&
-    returnedConfidence.offsetConf >= consumerThreshold.U &&
-    returnedEntry.dependence.descriptor.length =/= 0.U && !hint.dataType.floating
+  private val field = io.returned.bits.fieldLane.map(_.valid).getOrElse(false.B)
+  private val invalidating = io.cooperation.map(j => j.invalidate.valid && j.invalidate.bits === hint.row)
+    .getOrElse(false.B)
+  // Field replays come directly from the shared pending slots. An invalidation
+  // kills a slot before it can be accepted, including on this very cycle.
+  private val current = rowsValid(hint.row) && !isReplacing &&
+    Mux(field, !invalidating, returnedEntry.generation === hint.generation)
+  private val replayable = current && qualified(returnedEntry, returnedConfidence) && !hint.dataType.floating
   io.returned.ready := !replayable || replay.io.input.ready
-  replay.io.input.valid := io.returned.valid && replayable
+  private val granted = io.cooperation.map(_.grant.valid).getOrElse(false.B)
+  replay.io.input.valid := io.returned.valid && replayable && (!field || granted)
   replay.io.input.bits.bytes := io.returned.bits.bytes
   replay.io.input.bits.size := hint.dataType.size
   replay.io.input.bits.sext := hint.dataType.sext
@@ -171,6 +206,19 @@ private[prefetch] class LLDPTable(inputPCBits: Int, offsetBits: Int = 6, rows: I
   owner.consumer := returnedEntry.dependence.consumer
   owner.dataType := returnedEntry.dependence.consumerType
   owner.source := hint.source
+  io.cooperation.foreach { joint =>
+    // Only demand-derived LLDP sends can teach a field. When all owners are
+    // busy keep the native request, but drop an untrackable cooperative one.
+    joint.bind.valid := io.returned.fire && replayable && !invalidating && !io.flush &&
+      (hint.source === LLDPValueSource.Demand || field)
+    joint.bind.bits.training := !field
+    joint.bind.bits.row := hint.row
+    joint.bind.bits.field := Cat(hint.dataType.sext, hint.dataType.size, hint.offset)
+    joint.bind.bits.origin := io.returned.bits.origin.get
+    joint.bind.bits.lane := io.returned.bits.fieldLane.get.bits
+    owner.coopOwner.get.valid := joint.bind.valid && joint.grant.valid
+    owner.coopOwner.get.bits := joint.grant.bits
+  }
   replay.io.input.bits.source := owner.asUInt
   replay.io.input.bits.descriptor := returnedEntry.dependence.descriptor
 
@@ -180,5 +228,6 @@ private[prefetch] class LLDPTable(inputPCBits: Int, offsetBits: Int = 6, rows: I
   io.candidate.bits.consumer := replayOwner.consumer
   io.candidate.bits.dataType := replayOwner.dataType
   io.candidate.bits.source := replayOwner.source
+  io.candidate.bits.coopOwner.foreach(_ := replayOwner.coopOwner.get)
   replay.io.output.ready := io.candidate.ready
 }

@@ -24,13 +24,15 @@ private[prefetch] class L1LLDPPrefetcher(implicit p: Parameters) extends Prefetc
     val refill = Flipped(Valid(new LLDPRefill))
     val prefetch = Flipped(Valid(new LLDPPrefetchResult))
     val dependenceToTP = Decoupled(new LLDPDependencePCs(VAddrBits))
+    val cooperation = Option.when(hasL1Cooperation)(new LLDPCooperation(VAddrBits, PAddrBits - blockOffBits))
     val tlb = new TlbRequestIO(nRespDups = 2)
     val pmp = Flipped(new PMPRespBundle)
     val request = Decoupled(new L1PrefetchReq)
   })
 
   private val active = io.enable && !io.translationFlush
-  private val table = Module(new LLDPTable(VAddrBits, blockOffBits))
+  private val table = Module(new LLDPTable(VAddrBits, blockOffBits,
+    cooperationLineBits = if (hasL1Cooperation) PAddrBits - blockOffBits else 0))
   table.io.flush := !active
 
   // Core-side training events cannot be retried. Buffer simultaneous lanes
@@ -103,6 +105,8 @@ private[prefetch] class L1LLDPPrefetcher(implicit p: Parameters) extends Prefetc
   refillReturnQueue.io.enq.valid := active && fillValid && refill.readable && refillMatches
   refillReturnQueue.io.enq.bits.hint := hint
   refillReturnQueue.io.enq.bits.bytes := (refill.data >> Cat(hint.offset, 0.U(3.W)))(63, 0)
+  refillReturnQueue.io.enq.bits.origin.foreach(_ := refill.paddr >> blockOffBits)
+  refillReturnQueue.io.enq.bits.fieldLane.foreach(lane => lane := 0.U.asTypeOf(lane))
   private val hitLookup = table.io.hint.valid && chainHit
   private val chainHitReturnQueue = Module(new Queue(chiselTypeOf(table.io.returned.bits), eventQueueDepth, hasFlush = true))
   chainHitReturnQueue.io.flush.get := !active
@@ -112,10 +116,43 @@ private[prefetch] class L1LLDPPrefetcher(implicit p: Parameters) extends Prefetc
   chainHitReturnQueue.io.enq.valid := active && s1_hitValid
   chainHitReturnQueue.io.enq.bits.hint := s1_hitHint
   chainHitReturnQueue.io.enq.bits.bytes := s1_hitBytes
+  chainHitReturnQueue.io.enq.bits.origin.foreach(_ := 0.U)
+  chainHitReturnQueue.io.enq.bits.fieldLane.foreach(lane => lane := 0.U.asTypeOf(lane))
 
-  private val returnArb = Module(new RRArbiter(chiselTypeOf(table.io.returned.bits), 2))
+  private val returnArb = Module(new RRArbiter(chiselTypeOf(table.io.returned.bits), if (hasL1Cooperation) 3 else 2))
   returnArb.io.in(0) <> refillReturnQueue.io.deq
   returnArb.io.in(1) <> chainHitReturnQueue.io.deq
+  io.cooperation.foreach { joint =>
+    val rules = table.io.cooperation.get
+    joint.relations := rules.relations
+    joint.invalidate := rules.invalidate
+    joint.bind := rules.bind
+    rules.grant := joint.grant
+
+    // The pending queue keeps the bytes from the demand itself. Mark this
+    // replay as terminal so a hit or refill cannot start another LLDP chain.
+    val field = joint.fieldReplay
+    val port = returnArb.io.in(2)
+    val code = field.bits.field
+    val fits = (code(5, 0) +& (1.U(8.W) << code(7, 6))) <= 64.U
+    val discard = !active || !fits
+    field.ready := discard || port.ready
+    port.valid := field.valid && !discard
+    port.bits.hint.row := field.bits.row
+    port.bits.hint.generation := 0.U
+    port.bits.hint.dataType.size := code(7, 6)
+    port.bits.hint.dataType.sext := code(8)
+    port.bits.hint.dataType.floating := false.B
+    port.bits.hint.offset := code(5, 0)
+    port.bits.hint.source := LLDPValueSource.Chain
+    port.bits.bytes := field.bits.bytes
+    port.bits.origin.get := 0.U
+    port.bits.fieldLane.get.valid := true.B
+    port.bits.fieldLane.get.bits := field.bits.lane
+
+    XSPerfAccumulate("lldp_field_replay", port.fire && rules.bind.valid && rules.grant.valid)
+    XSPerfAccumulate("lldp_field_replay_drop", field.fire && !(rules.bind.valid && rules.grant.valid && port.fire))
+  }
   table.io.returned <> returnArb.io.out
 
   when(fillValid) {
@@ -168,10 +205,11 @@ private[prefetch] class L1LLDPPrefetcher(implicit p: Parameters) extends Prefetc
       state := waitTLB
     }
   }
+  private val response = io.tlb.resp.bits
+  private val excp = response.excp.head
+  private val badPage = excp.pf.ld || excp.af.ld || excp.gpf.ld || Pbmt.isUncache(response.pbmt.head)
+  private val denied = io.pmp.ld || io.pmp.mmio || !inMemory
   when(state === waitTLB && io.tlb.resp.fire) {
-    val response = io.tlb.resp.bits
-    val excp = response.excp.head
-    val badPage = excp.pf.ld || excp.af.ld || excp.gpf.ld || Pbmt.isUncache(response.pbmt.head)
     when(cancel) {
       state := idle
     }.elsewhen(response.miss) {
@@ -188,7 +226,14 @@ private[prefetch] class L1LLDPPrefetcher(implicit p: Parameters) extends Prefetc
     state := Mux(cancel, idle, translate)
   }
   when(state === waitPmp) {
-    state := Mux(io.pmp.ld || io.pmp.mmio || !inMemory || cancel, idle, send)
+    state := Mux(denied || cancel, idle, send)
+  }
+  io.cooperation.foreach { joint =>
+    val tag = pending.coopOwner.get
+    val tlbDrop = state === waitTLB && io.tlb.resp.fire && Mux(response.miss, retries.andR, badPage)
+    joint.drop.valid := tag.valid && !cancel && (tlbDrop || (state === waitPmp && denied))
+    joint.drop.bits := tag.bits
+    io.request.bits.coopOwner.get := tag
   }
   io.request.valid := state === send && !cancel
   io.request.bits.paddr := get_block_addr(paddr)

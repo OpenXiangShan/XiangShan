@@ -864,6 +864,7 @@ class LoadUnitS2(param: ExeUnitParams)(
     val temporalLoad = Option.when(hasL1LLDP || prefetcherSeq.exists(_.isInstanceOf[L1TPParams]))(
       ValidIO(new L1TPLoad)
     )
+    val coopReader = Option.when(hasL1Cooperation)(ValidIO(UInt(VAddrBits.W)))
 
     // CSR control signals
     val csrCtrl = Flipped(new CustomCSRCtrlIO)
@@ -1256,8 +1257,16 @@ class LoadUnitS2(param: ExeUnitParams)(
     load.bits.paddr := paddr
     load.bits.miss := io.dcacheResp.bits.miss
     load.bits.kind := 2.U
+    load.bits.field.foreach(f => f := 0.U.asTypeOf(f))
     load.bits.mshr.foreach(_ := io.dcacheResp.bits.mshr_id)
     load.bits.missAccepted.foreach(_ := io.dcacheResp.bits.handled && io.dcacheResp.bits.miss)
+    io.coopReader.foreach { reader =>
+      val hit = !dcacheMiss && !io.dcacheResp.bits.replay && shouldWakeup && !matchInvalid && !isUnalign
+      reader.valid := load.valid && needDCacheAccess && (hit || load.bits.missAccepted.get)
+      reader.bits := load.bits.pc
+      load.bits.tpData.get.valid := reader.valid && hit && io.dcacheResp.bits.tpResident.get
+      load.bits.tpData.get.bits := 0.U // The aligned and forwarded bytes are available in S3.
+    }
   }
 
   io.debugInfo.isBankConflict := pipeIn.valid && !kill && cause(C_BC)
@@ -2195,6 +2204,11 @@ class NewLoadUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSMo
   io.temporalLoad.zip(s2.io.temporalLoad).foreach { case (out, in) =>
     out.valid := GatedValidRegNext(in.valid) && !out.bits.robIdx.needFlush(io.redirect)
     out.bits := RegEnable(in.bits, in.valid)
+    out.bits.tpData.foreach { data =>
+      data.valid := out.valid && RegNext(in.bits.tpData.get.valid, false.B) && !io.dcache.resp.bits.error_delayed &&
+        !s3.io.rollback.valid && !s3.io.cancel
+      data.bits := dataPath.io.s3ShiftData(63, 0)
+    }
   }
   s2.io.csrCtrl := io.csrCtrl
   s2.io.stdDataWrite := io.stdDataWrite
@@ -2276,6 +2290,7 @@ class NewLoadUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSMo
   io.dcache.s0_pc := s0.io.debugInfo.pc
   io.dcache.s1_pc := s1.io.debugInfo.pc
   io.dcache.s2_pc := s2.io.debugInfo.pc
+  io.dcache.s2_coopReader.foreach(_ := s2.io.coopReader.get)
 
   val perfEvents = stages.collect { case stage if stage.isInstanceOf[HasPerfEvents] =>
     stage.asInstanceOf[HasPerfEvents]

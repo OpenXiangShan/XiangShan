@@ -39,6 +39,7 @@ object ArgParser {
       |--config <ConfigClassName>
       |--llc <OpenLLC|ZhuJiang>
       |--num-cores <Int>
+      |--l1d-disable-lldp-tp-cooperation   keep L1 LLDP and TP independent
       |--hartidbits <Int>
       |--with-dramsim3
       |--with-iommu
@@ -275,7 +276,10 @@ object ArgParser {
       }
     }
     val (newArgs, firtoolOptions) = DifftestModule.parseArgs(args)
-    val config = nextOption(default, newArgs.toList).alter((site, here, up) => {
+    val disableCooperation = "--l1d-disable-lldp-tp-cooperation"
+    val config = nextOption(default, newArgs.toList.filterNot(_ == disableCooperation)).alter((site, here, up) => {
+      case XSTileKey if newArgs.contains(disableCooperation) =>
+        up(XSTileKey).map(_.copy(EnableL1Cooperation = false))
       case LogUtilsOptionsKey => LogUtilsOptions(
         enableDebug = here(DebugOptionsKey).EnableDebug,
         enablePerf = here(DebugOptionsKey).EnablePerfDebug,

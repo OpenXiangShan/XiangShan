@@ -26,6 +26,8 @@ private[prefetch] class TPConfResult extends Bundle {
   val issue = UInt(scoreBits.W)
   val meta = UInt(scoreBits.W)
   val canBypassSampler = Bool()
+  val sentEvidence = UInt(evidenceBits.W)
+  val timeliness = UInt(scoreBits.W)
   val installConfidence = TPInstallConfidence()
 }
 
@@ -102,6 +104,8 @@ private[prefetch] class TPConfidence(ways: Int) extends Module {
     result.roles := currentRoles
     result.issue := current.issue
     result.meta := current.meta
+    result.sentEvidence := current.sentEvidence
+    result.timeliness := current.timeliness
     val enoughEvidence = current.sentEvidence >= bypassEvidence.U
     val high = enoughEvidence &&
       current.usefulness >= bypassUsefulness.U && current.timeliness >= bypassTimeliness.U

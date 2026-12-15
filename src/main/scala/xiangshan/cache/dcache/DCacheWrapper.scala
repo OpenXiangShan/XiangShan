@@ -33,7 +33,7 @@ import xiangshan.backend.rob.Rob.RobDebugRollingIO
 import xiangshan.cache.wpu._
 import xiangshan.mem.prefetch._
 import xiangshan.mem.prefetch.lldp.{LLDPPrefetchResult, LLDPRefill}
-import xiangshan.mem.prefetch.temporal.{TPFeedback, TPL1Feedback}
+import xiangshan.mem.prefetch.temporal.{CooperationCacheEvents, TPFeedback, TPL1Feedback}
 import xiangshan.mem.Bundles.SbufferForwardReq
 import xiangshan.mem.{AddPipelineReg, HasL1PrefetchSourceParameter, HasMemBlockParameters, LqPtr, MemorySize}
 import freechips.rocketchip.tilelink.TLMessages.GrantData
@@ -528,6 +528,7 @@ class DCacheWordResp(implicit p: Parameters) extends BaseDCacheWordResp
   // s2
   val handled = Bool()
   val real_miss = Bool()
+  val tpResident = Option.when(hasL1Cooperation)(Bool())
   // s3: 1 cycle after data resp
   val error_delayed = Bool() // all kinds of errors, include tag error
   val tl_error_delayed = new TLError()
@@ -692,6 +693,7 @@ class DCacheLoadIO(implicit p: Parameters) extends DCacheWordIO
   val s0_pc             = Output(UInt(VAddrBits.W))
   val s1_pc             = Output(UInt(VAddrBits.W))
   val s2_pc             = Output(UInt(VAddrBits.W))
+  val s2_coopReader     = Option.when(hasL1Cooperation)(Valid(UInt(VAddrBits.W)))
   // cycle 0: load has updated replacement before
   val replacementUpdated = Output(Bool())
   val is128Req = Bool()
@@ -886,6 +888,7 @@ class DCacheIO(implicit p: Parameters) extends DCacheBundle {
   val prefetchForLLDP = Option.when(hasL1LLDP)(Valid(new LLDPPrefetchResult))
   val prefetchFlush = Option.when(hasL1TP || hasL1LLDP)(Input(Bool()))
   val temporalFeedback = Option.when(hasL1TP)(Decoupled(new TPFeedback))
+  val cooperation = Option.when(hasL1Cooperation)(Output(new CooperationCacheEvents))
 }
 
 private object ArbiterCtrl {
@@ -1665,6 +1668,37 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
       tracker.io.loads(lane) := ldu(lane).io.mtrack.s2
       tracker.io.loadMiss(lane).valid := ldu(lane).io.miss_req.fire && !miss.allocated
       tracker.io.loadMiss(lane).bits := miss.id
+      io.lsu.load(lane).resp.bits.tpResident.foreach(_ := tracker.io.tpResident.get(lane))
+    }
+    io.cooperation.foreach { events =>
+      events.clear := tracker.io.clear
+      events.result := mainPipe.io.cooperationResult.get
+      events.alloc := tracker.io.alloc
+      events.sent := tracker.io.sent
+      events.invalidate := tracker.io.invalidate
+      events.install.valid := tracker.io.refill.valid
+      events.install.bits.mshr := tracker.io.refill.bits
+      // MissQueue marks an MSHR accessed when a demand (including a store)
+      // merges. Only a pure prefetch fill can carry cooperative provenance.
+      val prefetchOnly = !mainPipe.io.access_flag_write.bits.flag
+      tracker.io.prefetchOnly.get := prefetchOnly
+      events.install.bits.readable := tracker.io.install.valid && prefetchOnly
+      events.install.bits.paddr := tracker.io.install.bits.paddr
+      events.install.bits.vaddr := tracker.io.install.bits.vaddr
+      events.install.bits.way := tracker.io.install.bits.way
+      for ((event, lane) <- events.loads.zipWithIndex) {
+        val load = tracker.io.loads(lane)
+        val miss = tracker.io.loadMiss(lane)
+        val reader = io.lsu.load(lane).s2_coopReader.get
+        event.valid := load.valid && reader.valid && (load.bits.hit || miss.valid)
+        event.bits.pc := reader.bits
+        event.bits.paddr := load.bits.paddr
+        event.bits.vaddr := load.bits.vaddr
+        event.bits.way := load.bits.way
+        event.bits.hit := load.bits.hit
+        event.bits.mshr := miss.bits
+        event.bits.missAccepted := miss.valid
+      }
     }
     feedback <> tracker.io.feedback
   }

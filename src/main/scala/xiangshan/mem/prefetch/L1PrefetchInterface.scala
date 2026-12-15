@@ -67,6 +67,7 @@ class L1PrefetchReq(implicit p: Parameters) extends XSBundle with HasDCacheParam
   val is_store = Bool()
   val pf_source = new L1PrefetchSource
   val temporalOwner = Option.when(hasL1TP)(new TPOwner)
+  val coopOwner = Option.when(hasL1Cooperation)(Valid(UInt(12.W)))
   val triggerForLLDP = Option.when(hasL1LLDP)(Valid(new LLDPTrigger))
 
   // when l1 cache prefetch req arrives at load unit:
@@ -106,6 +107,7 @@ class L1PrefetchFuzzer(implicit p: Parameters) extends DCacheModule{
   io.req.bits.confidence := LFSR64(seed=Some(789L))(4,0) === 0.U
   io.req.bits.is_store := LFSR64(seed=Some(890L))(4,0) === 0.U
   io.req.bits.temporalOwner.foreach(_ := DontCare)
+  io.req.bits.coopOwner.foreach(id => id := 0.U.asTypeOf(id))
   io.req.bits.triggerForLLDP.foreach(trigger => trigger := 0.U.asTypeOf(trigger))
   io.req.valid := LFSR64(seed=Some(901L))(3,0) === 0.U
 }

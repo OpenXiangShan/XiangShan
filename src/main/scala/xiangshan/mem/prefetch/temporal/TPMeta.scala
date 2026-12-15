@@ -7,7 +7,10 @@ import xiangshan.mem.prefetch.PrefetchSRAM
 import xiangshan.mem.prefetch.temporal.TPPolicy._
 
 private[prefetch] object TPMetaOp extends ChiselEnum {
-  val Query, Install, Feedback = Value
+  val Query, Install, Feedback, Peek = Value
+
+  // A peek reads the payload on a hit without touching replacement state.
+  def isRead(op: Type): Bool = op === Query || op === Peek
 }
 
 private[prefetch] object TPInstallConfidence extends ChiselEnum {
@@ -117,7 +120,7 @@ private[prefetch] class TPMeta(
   // Keep this policy's younger Queries behind every directory mutation.
   private val s0_mutationBlocked = if (feedbackRRPV) mutationValid.asUInt.orR else s0_sameMutation
   private val s0_eligible = s0_readCreditsUsed < directoryReadQueue.entries.U && !s0_mutationBlocked &&
-    (s0_request.op === Query || mutationEmpty.orR)
+    (isRead(s0_request.op) || mutationEmpty.orR)
   private val s0_valid = io.requestFromEngine.fire
 
   directory.io.r(io.requestFromEngine.valid && s0_eligible, s0_set)
@@ -131,7 +134,7 @@ private[prefetch] class TPMeta(
       when(retiring(slot)) { mutationValid(slot) := false.B }
     }
   }
-  when(s0_valid && s0_request.op =/= Query) {
+  when(s0_valid && !isRead(s0_request.op)) {
     assert(mutationEmpty.orR)
     val slot = PriorityEncoder(mutationEmpty)
     mutationValid(slot) := true.B
@@ -173,7 +176,8 @@ private[prefetch] class TPMeta(
     s1_request.ref.slot(wayBits - 1, 0), s1_keyWay) else s1_keyWay
   private val s1_entry = s1_row(s1_way)
   private val s1_present = s1_validWays(s1_way)
-  private val s1_readPayload = s1_hit && (s1_request.op === Install || (s1_request.op === Query && s1_request.allowReplay))
+  private val s1_readPayload = s1_hit &&
+    (s1_request.op === Install || (isRead(s1_request.op) && s1_request.allowReplay))
   private val s1_current = feedbackRRPV.B && s1_present && s1_request.ref.generation === s1_entry.generation
   private val s1_slow = s1_readPayload || s1_request.op === Install || (s1_request.op === Feedback && s1_current)
   private val s1_fastValid = s1_valid && !responseBusy && !s1_slow
@@ -222,7 +226,7 @@ private[prefetch] class TPMeta(
   private val s2_aging = RegEnable(s1_aging, s1_advance)
   private val s2_result = RegEnable(s1_result, s1_advance)
   private val s2_install = s2_request.op === Install
-  private val s2_query = s2_request.op === Query
+  private val s2_query = isRead(s2_request.op)
   private val s2_poolResult = pools.io.resultToMeta
   private val s2_nextOldPending = Wire(Bool())
   private val s2_oldPending = RegNext(s2_nextOldPending, false.B)

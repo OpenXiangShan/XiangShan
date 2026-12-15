@@ -809,6 +809,7 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
       tlbcsr.hgatp.changed || tlbcsr.priv.virtChanged || mode =/= RegNext(mode)
     dcache.io.prefetchFlush.get := flush
   }
+  prefetcher.io.cooperation.foreach(_ := dcache.io.cooperation.get)
   prefetcher.io.temporal.foreach { temporal =>
     temporal.redirect := redirect
     temporal.load := newLoadUnits.map(_.io.temporalLoad.get)
@@ -861,7 +862,14 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
       spatialTrigger.bits.source := LLDPValueSource.Spatial.asUInt
       spatialTrigger.bits.depth := false.B
       prefetcher.io.temporal.foreach { temporal =>
-        temporal.load(i).bits.kind := Mux(present, info(loadSlot).dataType.floating.asUInt, 2.U)
+        val dataType = info(loadSlot).dataType
+        temporal.load(i).bits.kind := Mux(present, dataType.floating.asUInt, 2.U)
+        temporal.load(i).bits.field.foreach { field =>
+          val offset = load.bits.paddr(5, 0)
+          val fits = (offset +& (1.U(8.W) << dataType.size)) <= 64.U
+          field.valid := acceptedLoad && !dataType.floating && fits
+          field.bits := Cat(dataType.sext, dataType.size, offset)
+        }
       }
     }
     for (i <- enq.req.indices) {

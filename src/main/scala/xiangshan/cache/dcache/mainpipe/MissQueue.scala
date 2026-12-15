@@ -1062,6 +1062,7 @@ for(i <- 0 until reqNum) {
   io.main_pipe_req.bits.id := req.id
   io.main_pipe_req.bits.pf_source := req.pf_source
   io.main_pipe_req.bits.temporalOwner.foreach(_ := DontCare)
+  io.main_pipe_req.bits.coopOwner.foreach(_ := DontCare)
   io.main_pipe_req.bits.triggerForLLDP.foreach(_ := DontCare)
   io.main_pipe_req.bits.access := access
   io.main_pipe_req.bits.occupy_way := req.occupy_way

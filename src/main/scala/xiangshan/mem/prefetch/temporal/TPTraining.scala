@@ -11,6 +11,7 @@ private[prefetch] class TPTrainingLoad(lineBits: Int, aliasBits: Int) extends Bu
   val target = new TPLine(lineBits, aliasBits)
   val roles = UInt(roleBits.W)
   val kind = UInt(kindBits.W)
+  val epoch = UInt(epochBits.W)
   val bypassSampler = Bool()
 }
 
@@ -78,11 +79,6 @@ private[prefetch] class TPTraining(lineBits: Int, aliasBits: Int,
   private val s0_filterSet = placementPC(s0_load.pc)(filterIndexBits - 1, 0)
   private val s0_filterEligible = s1_ready && !s0_filterRAW
   private val s0_valid = io.loadFromEngine.fire
-  private val acceptedLoads = RegInit(0.U(sampleCountBits.W))
-  private val nextAcceptedLoads = acceptedLoads + 1.U
-  private val s0_epoch = nextAcceptedLoads(sampleCountBits - 1, epochIntervalBits)
-
-  when(s0_valid) { acceptedLoads := nextAcceptedLoads }
   filterTable.io.r(io.loadFromEngine.valid && s0_filterEligible && !s0_filterForward, s0_filterSet)
   io.loadFromEngine.ready := s0_filterEligible && (s0_filterForward || filterTable.io.r.req.ready)
 
@@ -92,7 +88,6 @@ private[prefetch] class TPTraining(lineBits: Int, aliasBits: Int,
   private val s1_advance = s1_valid && s2_ready
   private val s1_load = RegEnable(s0_load, s0_valid)
   private val s1_filterSet = RegEnable(s0_filterSet, s0_valid)
-  private val s1_epoch = RegEnable(s0_epoch, s0_valid)
   private val s1_filterReturn = RegNext(filterTable.io.r.req.fire, false.B)
   private val s1_filterForward = RegEnable(s0_filterForward, s0_valid)
   private val s1_filterForwardRow = RegEnable(s0_filterForwardRow, s0_valid && s0_filterForward)
@@ -110,7 +105,7 @@ private[prefetch] class TPTraining(lineBits: Int, aliasBits: Int,
     PriorityEncoder(s1_filterEmpty), filterReplacement.way(s1_filterSet))
   private val s1_filterWay = Mux(s1_filterHit, OHToUInt(s1_filterHits), s1_filterVictim)
   private val s1_filterTableEntry = s1_filterRow(s1_filterWay)
-  private val s1_count = Mux(s1_filterTableEntry.epoch === s1_epoch,
+  private val s1_count = Mux(s1_filterTableEntry.epoch === s1_load.epoch,
     s1_filterTableEntry.count, s1_filterTableEntry.count >> 1)
   private val s1_roles = Mux(s1_filterHit, s1_filterTableEntry.roles | s1_load.roles, s1_load.roles)
   private val s1_filterUpdate = Wire(new FilterEntry)
@@ -121,7 +116,7 @@ private[prefetch] class TPTraining(lineBits: Int, aliasBits: Int,
   s1_filterUpdate.tagPC := s1_filterTag
   s1_filterUpdate.last := s1_load.target
   s1_filterUpdate.count := Mux(s1_filterHit, s1_count + !s1_count.andR, 0.U)
-  s1_filterUpdate.epoch := s1_epoch
+  s1_filterUpdate.epoch := s1_load.epoch
   s1_filterUpdate.roles := s1_roles
   s1_pair.pc := s1_load.pc
   s1_pair.roles := s1_roles

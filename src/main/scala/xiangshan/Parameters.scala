@@ -162,6 +162,7 @@ case class XSCoreParameters
     *      TODO: separate Stream and Stride prefetcher in the future.
     */
   prefetcher: Seq[PrefetcherParams] = Seq(StreamStrideParams(), BertiParams(), SMSParams()),
+  EnableL1Cooperation: Boolean = true,
   modeStrideBerti: Int = 0b01, // 00 bothOff, 01 strideOnBertiOff, 10 strideOffBertiOn, 11 bothOn
   IfuRedirectNum: Int = 1,
   LoadPipelineWidth: Int = 3,
@@ -660,6 +661,7 @@ trait HasXSParameter {
   def prefetcherSeq = coreParams.prefetcher
   def hasL1LLDP = prefetcherSeq.exists(_.isInstanceOf[xiangshan.mem.prefetch.lldp.L1LLDPParams])
   def hasL1TP = prefetcherSeq.exists(_.isInstanceOf[xiangshan.mem.prefetch.temporal.L1TPParams])
+  def hasL1Cooperation = hasL1LLDP && hasL1TP && coreParams.EnableL1Cooperation && p(XSTileKey).size == 1
   def prefetcherNum = max(prefetcherSeq.size, 1) //TODO lyq: 1 for simpler code generation, but it's also ugly
   def prefetcherTlbPorts = prefetcherSeq.zipWithIndex.filterNot { case (pf, _) =>
     hasL1LLDP && pf.isInstanceOf[xiangshan.mem.prefetch.temporal.L1TPParams]

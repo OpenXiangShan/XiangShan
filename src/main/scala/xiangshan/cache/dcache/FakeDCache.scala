@@ -29,6 +29,7 @@ class FakeDCache()(implicit p: Parameters) extends XSModule with HasDCacheParame
   io.refillForLLDP.foreach(_.valid := false.B)
   io.prefetchForLLDP.foreach(_.valid := false.B)
   io.temporalFeedback.foreach(_.valid := false.B)
+  io.cooperation.foreach(c => c := 0.U.asTypeOf(c))
   // to LoadUnit
   for (i <- 0 until LoadPipelineWidth) {
     val ram = DifftestMem(64L * 1024 * 1024 * 1024, 8)
@@ -39,6 +40,7 @@ class FakeDCache()(implicit p: Parameters) extends XSModule with HasDCacheParame
     io.lsu.load(i).resp.valid := RegNext(ren && !io.lsu.load(i).s1_kill)
     io.lsu.load(i).resp.bits.data := ram.readAndHold(raddr, ren)
     io.lsu.load(i).resp.bits.miss := false.B
+    io.lsu.load(i).resp.bits.tpResident.foreach(_ := false.B)
     io.lsu.load(i).resp.bits.replay := false.B
     io.lsu.load(i).resp.bits.id := DontCare
     io.lsu.load(i).s2_hit := true.B

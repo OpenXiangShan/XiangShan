@@ -13,7 +13,7 @@ import xiangshan.cache.mmu._
 import xiangshan.cache.{HasDCacheParameters, LoadPfDbBundle}
 import xiangshan.mem._
 import xiangshan.mem.prefetch.lldp.{L1LLDPParams, L1LLDPPrefetcher, LLDPDependence, LLDPLoadInfo, LLDPPrefetchResult, LLDPRefill}
-import xiangshan.mem.prefetch.temporal.{L1TPLoad, L1TPParams, L1TPPrefetcher, TPFeedback}
+import xiangshan.mem.prefetch.temporal.{CooperationCacheEvents, L1TPLoad, L1TPParams, L1TPPrefetcher, TPFeedback}
 import xiangshan.mem.trace._
 
 object TLBPlace extends Enumeration{
@@ -98,6 +98,7 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
     val fromOOO = Flipped(new OOOToPrefetchIO)
     // train
     val trainSource = Flipped(new TrainSourceIO)
+    val cooperation = Option.when(hasL1Cooperation)(Input(new CooperationCacheEvents))
     val temporal = temporalParams.map { _ =>
       Flipped(new Bundle {
         val redirect = Valid(new Redirect)
@@ -380,6 +381,13 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
     module
   }
   for (dependence <- lldp; timing <- temporal) {
+    io.cooperation.foreach { cache =>
+      val joint = Module(new LldpTpCooperation)
+      joint.io.enable := dependence.io.enable && timing.io.enable && !io.translationFlush.get
+      joint.io.cache := cache
+      joint.io.lldp <> dependence.io.cooperation.get
+      joint.io.tp <> timing.io.joint.get
+    }
     val clients = Seq(dependence.io.tlb, timing.io.tlb)
     val port = io.tlb_req(indexForLLDP)
     val arb = Module(new RRArbiter(chiselTypeOf(port.req.bits), clients.size))

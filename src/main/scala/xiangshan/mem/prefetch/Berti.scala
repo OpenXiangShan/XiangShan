@@ -1004,6 +1004,7 @@ extends DCacheModule {
   io.l1_req.bits.is_store := false.B
   io.l1_req.bits.pf_source.value := L1_HW_PREFETCH_BERTI
   io.l1_req.bits.temporalOwner.foreach(_ := DontCare)
+  io.l1_req.bits.coopOwner.foreach(id => id := 0.U.asTypeOf(id))
   io.l1_req.bits.triggerForLLDP.foreach(_ := entries(l1PfIdxGlobal).triggerForLLDP.get)
   io.triggerFlush.foreach { flush =>
     when(flush) {
