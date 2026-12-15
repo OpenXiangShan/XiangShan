@@ -194,12 +194,40 @@ endif
 RELEASE_ARGS += $(MFC_ARGS) $(COMMON_EXTRA_ARGS)
 override DEBUG_ARGS += $(MFC_ARGS) $(COMMON_EXTRA_ARGS)
 
+EMU_BACKEND_DEPS :=
+EMU_BACKEND_ARGS :=
+
+# External memory backends are mutually exclusive.
+MEMORY_BACKEND_COUNT := $(words $(filter 1,$(WITH_DRAMSIM3) $(WITH_MCSIM) $(WITH_YUQUAN)))
+ifneq ($(filter-out 0 1,$(MEMORY_BACKEND_COUNT)),)
+$(error WITH_DRAMSIM3, WITH_MCSIM, and WITH_YUQUAN are mutually exclusive)
+endif
+
 # co-simulation with DRAMsim3
 ifeq ($(WITH_DRAMSIM3),1)
 ifndef DRAMSIM3_HOME
 $(error DRAMSIM3_HOME is not set)
 endif
 override SIM_ARGS += --with-dramsim3
+endif
+
+# co-simulation with MCSim
+ifeq ($(WITH_MCSIM),1)
+ifndef MCSIM_HOME
+$(error MCSIM_HOME is not set; source xs-env/env.sh or pass MCSIM_HOME=/path/to/MCSim)
+endif
+MCSIM_CPU_FREQ_MHZ ?= 3000
+MCSIM_CXX ?= clang++
+override SIM_ARGS += --with-mcsim
+EMU_BACKEND_DEPS += mcsim-verilator-lib
+EMU_BACKEND_ARGS += WITH_MCSIM=1 MCSIM_HOME=$(MCSIM_HOME) MCSIM_CPU_FREQ_MHZ=$(MCSIM_CPU_FREQ_MHZ)
+endif
+
+# co-simulation with YuQuan (Chisel-integrated for Verilator and GSIM)
+ifeq ($(WITH_YUQUAN),1)
+override SIM_ARGS += --with-yuquan
+EMU_BACKEND_ARGS += WITH_EXTERNAL_MEMORY_BACKEND=1
+EMU_BACKEND_ARGS += EXTERNAL_MEMORY_BACKEND_MK=$(abspath ./YuQuan/simulation/Makefile.difftest.mk)
 endif
 
 # OpenIOMMU is enabled only for the configuration that provides the BOSC
@@ -394,19 +422,26 @@ check-format:
 reformat:
 	mill xiangshan.reformat
 
-# verilator simulation
-emu-mk: sim-verilog
-	$(MAKE) -C ./difftest emu-mk NUM_CORES=$(NUM_CORES) RTL_SUFFIX=$(RTL_SUFFIX) RTL_INCLUDE="$(RTL_INCLUDE)"
+# verilator and gsim simulation
+ifeq ($(WITH_MCSIM),1)
+mcsim-verilator-lib:
+	$(MAKE) -C $(MCSIM_HOME) verilator-lib CXX=$(MCSIM_CXX)
+
+.PHONY: mcsim-verilator-lib
+endif
+
+emu-mk: sim-verilog $(EMU_BACKEND_DEPS)
+	$(MAKE) -C ./difftest emu-mk NUM_CORES=$(NUM_CORES) RTL_SUFFIX=$(RTL_SUFFIX) RTL_INCLUDE="$(RTL_INCLUDE)" $(EMU_BACKEND_ARGS)
 
 emu: $(call docker-deps,emu-mk)
-	$(MAKE) -C ./difftest emu NUM_CORES=$(NUM_CORES) RTL_SUFFIX=$(RTL_SUFFIX) OBJCACHE=$(OBJCACHE)
+	$(MAKE) -C ./difftest emu NUM_CORES=$(NUM_CORES) RTL_SUFFIX=$(RTL_SUFFIX) OBJCACHE=$(OBJCACHE) $(EMU_BACKEND_ARGS)
 
 emu-tracertl:
 	@echo "emu-tracertl: warning: raw SIM_ARGS is not forwarded; pass build options as individual variables (e.g. WITH_ROLLINGDB=1 SIM_MEM_SIZE=64)" >&2
 	$(MAKE) -C ./TraceRTL MODE=xiangshan emu
 
-gsim: sim-chirrtl
-	$(MAKE) -C ./difftest emu GSIM=1 SIM_TOP=SimTop DESIGN_DIR=$(NOOP_HOME) NUM_CORES=$(NUM_CORES) RTL_SUFFIX=$(RTL_SUFFIX)
+gsim: sim-chirrtl $(EMU_BACKEND_DEPS)
+	$(MAKE) -C ./difftest emu GSIM=1 SIM_TOP=SimTop DESIGN_DIR=$(NOOP_HOME) NUM_CORES=$(NUM_CORES) RTL_SUFFIX=$(RTL_SUFFIX) $(EMU_BACKEND_ARGS)
 
 # vcs simulation
 simv: sim-verilog
