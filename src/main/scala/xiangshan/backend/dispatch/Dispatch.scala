@@ -412,8 +412,22 @@ class Dispatch(implicit p: Parameters) extends XSModule with HasPerfEvents {
     })
     needAppendIQValidNumVec(iqDeqIdx) := (if (enableDispatchIQBalanceOpt) selIQNum else 0.U)
   }}
-  val issueQueueCountReg = VecInit(io.IQValidNumVec.zip(needAppendIQValidNumVec).map(x => RegNext(x._1 + x._2)))
-  val issueQueueCountAddEnq = VecInit(issueQueueCountReg.zip(needAppendIQValidNumVec).map(x => x._1 + x._2))
+  val useLegacy8WideDispatchCount = CommitWidth == 8 && RenameWidth == 8
+  val maxIQCountWidth = (allIssueParams.map(_.numEntries).max + 3 * RenameWidth).U.getWidth
+  val issueQueueCountReg =
+    if (useLegacy8WideDispatchCount) {
+      VecInit(io.IQValidNumVec.zip(needAppendIQValidNumVec).map(x => RegNext(x._1 + x._2)))
+    } else {
+      VecInit(io.IQValidNumVec.zip(needAppendIQValidNumVec).map(x =>
+        RegNext(x._1.pad(maxIQCountWidth) + x._2.pad(maxIQCountWidth))
+      ))
+    }
+  val issueQueueCountAddEnq =
+    if (useLegacy8WideDispatchCount) {
+      VecInit(issueQueueCountReg.zip(needAppendIQValidNumVec).map(x => x._1 + x._2))
+    } else {
+      VecInit(issueQueueCountReg.zip(needAppendIQValidNumVec).map(x => x._1 + x._2.pad(maxIQCountWidth)))
+    }
   val minIQSelAll = Wire(Vec(needMultiExu.size, Vec(renameWidth, Vec(issueQueueNum, Bool()))))
   needMultiExu.zipWithIndex.map{ case ((fus, exuidx), needMultiExuidx) => {
     val suffix = fus.map(_.name).mkString("_")
@@ -431,8 +445,10 @@ class Dispatch(implicit p: Parameters) extends XSModule with HasPerfEvents {
     val IQSort = Reg(Vec(iqNum, Vec(iqNum, Bool()))).suggestName(s"IQSort_$suffix}")
     val IQSortWire = Wire(Vec(iqNum, Vec(iqNum, Bool()))).suggestName(s"IQSortWire_$suffix}")
     IQSort := IQSortWire
-    val IQSortValidCnt = Reg(Vec(iqNum, UInt(maxIQSize.U.getWidth.W))).suggestName(s"IQSortValidCnt_$suffix}")
-    val IQSortValidCntAddEnq = Wire(Vec(iqNum, UInt(maxIQSize.U.getWidth.W))).suggestName(s"IQSortValidCntAddEnq_$suffix}")
+    val iqSortCntWidth = if (useLegacy8WideDispatchCount) maxIQSize.U.getWidth else maxIQCountWidth
+    val iqSortAddWidth = if (useLegacy8WideDispatchCount) maxIQSize.U.getWidth else RenameWidth.U.getWidth
+    val IQSortValidCnt = Reg(Vec(iqNum, UInt(iqSortCntWidth.W))).suggestName(s"IQSortValidCnt_$suffix}")
+    val IQSortValidCntAddEnq = Wire(Vec(iqNum, UInt(iqSortAddWidth.W))).suggestName(s"IQSortValidCntAddEnq_$suffix}")
     for (i <- 0 until iqNum){
       // i = 0 minimum iq, i = iqNum - 1 -> maximum iq
       IQSortWire(i) := compareMatrix.map(x => PopCount(x) === (iqNum - 1 - i).U)
@@ -451,8 +467,16 @@ class Dispatch(implicit p: Parameters) extends XSModule with HasPerfEvents {
       for (i <- 0 until realNum) {
         for (j <- 0 until realNum) {
           if (i == j) compareMatrixNew(i)(j) := false.B
-          else if (i < j) compareMatrixNew(i)(j) := IQSortValidCnt(startNum+i) + IQSortValidCntAddEnq(startNum+i) <
-                                                 IQSortValidCnt(startNum+j) + IQSortValidCntAddEnq(startNum+j)
+          else if (i < j) {
+            compareMatrixNew(i)(j) :=
+              (if (useLegacy8WideDispatchCount) {
+                IQSortValidCnt(startNum+i) + IQSortValidCntAddEnq(startNum+i) <
+                  IQSortValidCnt(startNum+j) + IQSortValidCntAddEnq(startNum+j)
+              } else {
+                (IQSortValidCnt(startNum+i) +& IQSortValidCntAddEnq(startNum+i)) <
+                  (IQSortValidCnt(startNum+j) +& IQSortValidCntAddEnq(startNum+j))
+              })
+          }
           else compareMatrixNew(i)(j) := !compareMatrixNew(j)(i)
         }
       }

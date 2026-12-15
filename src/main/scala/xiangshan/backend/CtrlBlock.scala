@@ -532,13 +532,13 @@ class CtrlBlockImp(
   for (i <- 0 until DecodeWidth) {
     when(decodeBufValid(0) && decodeBufNotAccept.asUInt.orR) {
       decodeBufReason(i) := Mux(
-        decodeBufAcceptNum + i.U < DecodeWidth.U,
+        decodeBufAcceptNum +& i.U < DecodeWidth.U,
         decodeBufReason(decodeBufAcceptNum + i.U),
         BackendOtherCoreStall.id.U
       )
     }.elsewhen(!decodeBufValid(0) && decodeFromFrontendNotAccept.asUInt.orR) {
       decodeBufReason(i) := Mux(
-        decodeFromFrontendAcceptNum + i.U < DecodeWidth.U,
+        decodeFromFrontendAcceptNum +& i.U < DecodeWidth.U,
         io.frontend.stallReason.reason(decodeFromFrontendAcceptNum + i.U),
         BackendOtherCoreStall.id.U
       )

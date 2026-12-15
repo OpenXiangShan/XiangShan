@@ -3,7 +3,15 @@ package xiangshan.backend.vector.Decoder
 import chisel3._
 import chisel3.util._
 import xiangshan.backend.vector.Decoder.RVVDecodeUtil.{DecodePatternComb2, UopNumOHsPattern}
-import xiangshan.backend.vector.Decoder.Select.ChannelUopSelectUtil.{genDecodeOutPort2, genUopBufferPort2, genUopNumPatterns2}
+import xiangshan.backend.vector.Decoder.Select.ChannelUopSelectUtil.{
+  FromChannel,
+  FromUopBuffer,
+  UnusedOutPort,
+  genDecodeOutPort2,
+  genUopBufferPort2,
+  genUopNumPatterns2,
+  toFilteredPorts,
+}
 import xiangshan.backend.vector._
 import xiangshan.backend.vector.util.ChiselTypeExt._
 import xiangshan.backend.vector.util.ScalaTypeExt._
@@ -114,19 +122,25 @@ class UopBufferCtrlDecoder(
   // if isEmpty, use uopBuffer[uopIdx] instead
   val uopUsedPorts: Seq[Seq[Option[(Int, Int)]]] = patternsForUopSel.zipWithIndex.map {
     case (patterns: Seq[UopNumWithChannelUopNum], i) =>
-      patterns.map {
-        pattern: UopNumWithChannelUopNum => {
-          genDecodeOutPort2(pattern.p1.num, pattern.p2.uopNumSeq, i)
-        }
-      }.distinct
+      toFilteredPorts(
+        patterns.map(pattern => genDecodeOutPort2(pattern.p1.num, pattern.p2.uopNumSeq, i)),
+        mopWidth,
+      )
   }
 
   // if isEmpty, use uopBuffer[uopIdx - uopWidth] instead
-  val bufferUsedPorts: Seq[Seq[Option[(Int, Int)]]] = (0 to uopBufferLength).map {
+  val bufferUsedPorts: Seq[Seq[Option[(Int, Int)]]] = (0 until uopBufferLength).map {
     uopBufferIdx =>
       patternsForBufferSel.map {
         case (pattern: UopNumWithChannelUopNum) =>
-          genUopBufferPort2(pattern.p1.num, pattern.p2.uopNumSeq, uopWidth, uopBufferIdx)
+          val port = genUopBufferPort2(pattern.p1.num, pattern.p2.uopNumSeq, uopWidth, uopBufferIdx)
+          port.foreach { case (m, p) =>
+            require(
+              m >= 0 && m < mopWidth && p >= 0 && p < maxSplitUopNum,
+              s"Illegal buffer port ($m, $p) for mopWidth=$mopWidth",
+            )
+          }
+          port
       }.distinct
   }
 
@@ -240,21 +254,24 @@ object UopBufferCtrlDecoderUtil extends HasVectorSettings {
     override def chiselType: UopSelectBundle = new UopSelectBundle(mopWidth)
 
     override def genTable(op: UopNumWithChannelUopNum): BitPat = {
-      val channelPort: Option[(Int, Int)] = genDecodeOutPort2(op.p1.num, op.p2.uopNumSeq, uopIdx)
-
-      val uopBufferBP = channelPort.isEmpty.toBitPat
-      val channelBP = channelPort match {
-        case Some((mopIdx, portIdx)) =>
-          Seq.tabulate(mopWidth) { i =>
-          if (i == mopIdx)
-            (1 << portIdx).U(8.W).toBitPat
-          else
-            BitPat.N(8)
-        }.reverse.reduce(_ ## _)
-        case None => BitPat.N(mopWidth * maxSplitUopNum)
+      genDecodeOutPort2(op.p1.num, op.p2.uopNumSeq, uopIdx) match {
+        case FromUopBuffer =>
+          BitPat.Y(1) ## BitPat.N(mopWidth * maxSplitUopNum)
+        case FromChannel(mopIdx, portIdx) =>
+          require(
+            mopIdx >= 0 && mopIdx < mopWidth && portIdx >= 0 && portIdx < maxSplitUopNum,
+            s"Illegal UopSelectField port ($mopIdx, $portIdx) for mopWidth=$mopWidth",
+          )
+          val channelBP = Seq.tabulate(mopWidth) { i =>
+            if (i == mopIdx)
+              (1 << portIdx).U(maxSplitUopNum.W).toBitPat
+            else
+              BitPat.N(maxSplitUopNum)
+          }.reverse.reduce(_ ## _)
+          BitPat.N(1) ## channelBP
+        case UnusedOutPort =>
+          BitPat.N(1 + mopWidth * maxSplitUopNum)
       }
-
-      uopBufferBP ## channelBP
     }
   }
 
@@ -267,7 +284,7 @@ object UopBufferCtrlDecoderUtil extends HasVectorSettings {
     override def genTable(op: UopNumWithChannelUopNum): BitPat = {
       val uopBufferCount = op.p1.num
       val channelUopNums = op.p2.uopNumSeq
-      require(uopBufferCount + channelUopNums.sum >= 8 || channelUopNums.last == 0)
+      require(uopBufferCount + channelUopNums.sum >= uopWidth || channelUopNums.last == 0)
       val uopValids = Seq.tabulate(uopWidth) { case i =>
         i < uopBufferCount + channelUopNums.sum
       }

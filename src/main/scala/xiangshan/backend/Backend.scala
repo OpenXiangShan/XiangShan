@@ -86,6 +86,10 @@ class BackendInlined(val params: BackendParams)(implicit p: Parameters) extends 
 
   // check read & write port config
   params.configChecks
+  if (coreParams.EnableKmhV5ForwardBackend) {
+    require(LSQLdEnqWidth == 8, s"Expected LSQLdEnqWidth == 8, got $LSQLdEnqWidth")
+    require(LSQStEnqWidth == 4, s"Expected LSQStEnqWidth == 4, got $LSQStEnqWidth")
+  }
 
   println(params.iqWakeUpParams)
 

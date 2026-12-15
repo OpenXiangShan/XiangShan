@@ -217,14 +217,21 @@ class PTWFilterEntry(Width: Int, Size: Int, hasHint: Boolean = false)(implicit p
   io.memidx := 0.U.asTypeOf(new MemBlockidxBundle)
   io.getGpa := 0.U
 
-  require(Width > 0 && Width <= 4, s"DTLB Filter Width ($Width) must equal or less than 4")
+  require(Width > 0 && Width <= Size, s"DTLB Filter Width ($Width) must be in 1..$Size")
   require(Size >= Width && ((Size & (Size-1)) == 0), s"DTLB Filter Size ($Size) must be bigger than Width ($Width) and a power of 2")
   val step = Size / Width
+  val canenqRawOpt = Option.when(coreParams.EnableKmhV5ForwardBackend && backendParams.debugEn)(
+    WireInit(VecInit(Seq.fill(Width)(false.B)))
+  )
   for(i <- 0 until (Width - 1)) {
-    canenq(i) := !(Cat(VecInit(v.slice(i * step, (i + 1) * step))).andR)
+    val raw = !(Cat(VecInit(v.slice(i * step, (i + 1) * step))).andR)
+    canenqRawOpt.foreach(_(i) := raw)
+    canenq(i) := raw
     enqidx(i) := firstValidIndex(v.slice(i * step, (i + 1) * step), false.B) + (i * step).U
   }
-  canenq(Width-1) := !(Cat(VecInit(v.slice((Width - 1) * step, Size))).andR)
+  val lastRaw = !(Cat(VecInit(v.slice((Width - 1) * step, Size))).andR)
+  canenqRawOpt.foreach(_(Width - 1) := lastRaw)
+  canenq(Width-1) := lastRaw
   enqidx(Width-1) := firstValidIndex(v.slice((Width - 1) * step, Size), false.B) + ((Width - 1) * step).U
 
   for (i <- 0 until Width) {
@@ -321,6 +328,87 @@ class PTWFilterEntry(Width: Int, Size: Int, hasHint: Boolean = false)(implicit p
     fastHint.valid := fastRespValidReg && fastMatchReg.orR && !io.flush
     fastHint.bits.id := fastHintId
     fastHint.bits.replay_all := false.B
+
+    // A11 (NM7/RM8/C03): PTW load filter strong assertions (V5 debug only)
+    if (coreParams.EnableKmhV5ForwardBackend && backendParams.debugEn) {
+      val canenqRaw = canenqRawOpt.get
+      for (i <- 0 until LdExuCnt) {
+        val lo = i * step
+        val hi = if (i == Width - 1) Size else (i + 1) * step
+        val sameCycleMergeVec = (0 until i).map { j =>
+          io.tlb.req(j).valid &&
+            io.tlb.req(i).bits.vpn === io.tlb.req(j).bits.vpn &&
+            io.tlb.req(i).bits.s2xlate === io.tlb.req(j).bits.s2xlate
+        }
+        val hasSameCycleMerge = if (i == 0) false.B else VecInit(sameCycleMergeVec).asUInt.orR
+        val mergeEnqIdx = if (i == 0) 0.U(log2Up(Size).W)
+          else PriorityMux(sameCycleMergeVec.zipWithIndex.reverse.map { case (m, j) => m -> enqidx(j) })
+        val mergeCanEnq = if (i == 0) false.B
+          else PriorityMux(sameCycleMergeVec.zipWithIndex.reverse.map { case (m, j) => m -> canenq(j) })
+
+        when(io.tlb.req(i).valid) {
+          when(hasSameCycleMerge) {
+            assert(!enqvalid(i), s"A11: port $i merged same-cycle must not allocate new entry")
+            assert(hintIO.req(i).id === mergeEnqIdx, s"A11: port $i same-cycle merge hint id mismatch")
+            assert(
+              hintIO.req(i).full === (!mergeCanEnq || ptwResp_ReqMatchVec(i)),
+              s"A11: port $i same-cycle merge hint full mismatch"
+            )
+          }.elsewhen(enqvalid(i)) {
+            assert(hintIO.req(i).id === enqidx(i), s"A11: port $i new alloc hint id mismatch")
+            assert(
+              hintIO.req(i).id >= lo.U && hintIO.req(i).id < hi.U,
+              s"A11: port $i new alloc id out of partition [$lo, $hi)"
+            )
+            assert(!hintIO.req(i).full, s"A11: port $i new alloc must report full=false")
+            assert(!v(enqidx(i)), s"A11: port $i new alloc overwrote valid slot")
+          }.elsewhen(!ptwResp_ReqMatchVec(i) && entryIsMatchVec(i)) {
+            assert(hintIO.req(i).id === entryMatchIndexVec(i), s"A11: port $i existing merge hint id mismatch")
+            assert(hintIO.req(i).full === !canenqRaw(i), s"A11: port $i existing merge hint full mismatch")
+          }.elsewhen(!canenqRaw(i)) {
+            assert(hintIO.req(i).full, s"A11: port $i partition full must report full=true")
+          }
+        }
+      }
+
+      // C03: same-cycle io.refill fast vs slow hint id consistency (single match, identical match vector)
+      when(
+        fastHint.valid && io.refill && !io.flush &&
+          PopCount(fastMatchReg) === 1.U &&
+          PopCount(ptwResp_EntryMatchVec) === 1.U &&
+          fastMatchReg === VecInit(ptwResp_EntryMatchVec).asUInt
+      ) {
+        assert(fastHint.bits.id === hintIO.resp.bits.id, "A11: PTWFilter fastHint.id != slow hintIO.resp.id")
+      }
+      when(io.refill && PopCount(ptwResp_EntryMatchVec) > 1.U) {
+        assert(hintIO.resp.bits.replay_all, "A11: PTWFilter multi-match refill must assert replay_all")
+      }
+    }
+  }
+
+  // A11 partition fullness & pairwise unique new allocation checks across all Width ports (V5 debug only)
+  if (coreParams.EnableKmhV5ForwardBackend && backendParams.debugEn) {
+    val canenqRaw = canenqRawOpt.get
+    for (i <- 0 until Width) {
+      val lo = i * step
+      val hi = if (i == Width - 1) Size else (i + 1) * step
+      assert(
+        Cat(VecInit(v.slice(lo, hi))).andR === !canenqRaw(i),
+        s"A11: port $i partition [$lo, $hi) fullness mismatch with canenqRaw"
+      )
+      when(enqvalid(i)) {
+        assert(
+          enqidx(i) >= lo.U && enqidx(i) < hi.U,
+          s"A11: port $i enqidx out of partition [$lo, $hi)"
+        )
+      }
+      for (j <- (i + 1) until Width) {
+        assert(
+          !(enqvalid(i) && enqvalid(j) && enqidx(i) === enqidx(j)),
+          s"A11: ports ($i, $j) allocated identical PTWFilter slot"
+        )
+      }
+    }
   }
 
   io.rob_head_miss_in_tlb := VecInit(v.zip(vpn).map{case (vi, vpni) => {

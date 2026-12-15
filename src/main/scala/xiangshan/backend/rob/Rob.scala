@@ -76,9 +76,11 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
    * ROB submodules
    */
 
+  private val usePow2DeqBanking = isPow2(CommitWidth)
+
   // Generate enq and deq pointer vector
   val enqPtrGenModule = Module(new RobEnqPtrWrapper)
-  val deqPtrGenModule = Module(new RobDeqPtrWrapper)
+  val deqPtrGenModuleOpt = Option.when(usePow2DeqBanking)(Module(new RobDeqPtrWrapper))
 
   // Rename buffer to record the mapping from architectural to physical registers
   val rab = Module(new RenameBuffer(RabSize))
@@ -126,8 +128,15 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
    */
   val robEntries = RegInit(VecInit.fill(RobSize)((new RobEntryBundle).Lit(_.valid -> false.B)))
   private val enqBanking = new RobBanking(RobSize, RenameWidth)
-  private val deqBanking = new RobBanking(RobSize, CommitWidth)
-  require(isPow2(CommitWidth), "ROB commit rows require a power-of-two CommitWidth")
+  private val deqBankingOpt = Option.when(usePow2DeqBanking)(new RobBanking(RobSize, CommitWidth))
+  if (usePow2DeqBanking) {
+    require(RobSize % CommitWidth == 0, "ROB commit rows require RobSize divisible by CommitWidth")
+  } else {
+    require(
+      RobSize % (1 << log2Ceil(CommitWidth)) == 0,
+      s"Non-power-of-two CommitWidth ($CommitWidth) requires RobSize ($RobSize) divisible by ${1 << log2Ceil(CommitWidth)}",
+    )
+  }
   // Per-slot functional state used by exception handling and performance
   // accounting.
   // TODO: move slotUopBuf back to RoB entries
@@ -146,9 +155,14 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   })
 
   // Dequeue: the current commit candidates start at the ROB head (deqPtr).
-  val deqPtrVec = deqPtrGenModule.out.ptrVec
-  // Dequeue pointers for the next cycle after the current commit decision.
-  val deqPtrVecNext = deqPtrGenModule.out.nextPtrVec
+  val (deqPtrVec, deqPtrVecNext) = if (usePow2DeqBanking) {
+    (deqPtrGenModuleOpt.get.out.ptrVec, deqPtrGenModuleOpt.get.out.nextPtrVec)
+  } else {
+    val ptrVecReg = RegInit(VecInit((0 until CommitWidth).map(i => RobPtr(false.B, i.U))))
+    val ptrVecNextWire = Wire(Vec(CommitWidth, new RobPtr))
+    ptrVecReg := ptrVecNextWire
+    (ptrVecReg, ptrVecNextWire)
+  }
   val deqPtr = deqPtrVec.head
   out.robDeqPtr := deqPtr
 
@@ -158,8 +172,29 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
 
   // Width of an entry offset within a commit row.
   val commitOffsetWidth = log2Ceil(CommitWidth)
+  private val windowBankBits = commitOffsetWidth
+  private val windowBankNum = 1 << windowBankBits
+  private val windowRowCount = RobSize / windowBankNum
 
-  // Walk: read one row at a time. walkPtr points to the first entry in the current row.
+  private def readWindowAligned[T <: Data](entries: Seq[T], baseIdx: UInt): Vec[T] = {
+    require(entries.length == RobSize)
+    val baseOff = baseIdx(windowBankBits - 1, 0)
+    val baseRowOH = UIntToOH(baseIdx >> windowBankBits, windowRowCount)
+    val nextRowOH =
+      if (windowRowCount == 1) baseRowOH
+      else Cat(baseRowOH(windowRowCount - 2, 0), baseRowOH(windowRowCount - 1))
+    val bankReads = VecInit((0 until windowBankNum).map { b =>
+      val bankEntries = VecInit((0 until windowRowCount).map(r => entries(r * windowBankNum + b)))
+      val rowSel = Mux(b.U >= baseOff, baseRowOH, nextRowOH)
+      Mux1H(rowSel, bankEntries)
+    })
+    VecInit((0 until CommitWidth).map { k =>
+      val bankIdx = (baseOff + k.U)(windowBankBits - 1, 0)
+      bankReads(bankIdx)
+    })
+  }
+
+  // Walk: read one row at a time (pow2) or head-aligned window (non-pow2).
   val walkPtrVec = Reg(Vec(CommitWidth, new RobPtr))
   val walkPtr = walkPtrVec(0)
   // Next cycle's read pointers. On redirect, walkPtrNext selects the bank row.
@@ -174,12 +209,12 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   val walkPtrTrueNext = Wire(new RobPtr)
   // Inclusive limit from the redirect. walkFinished is true once walkPtrTrue passes it.
   val lastWalkPtr = Reg(new RobPtr)
-  // Starting entry offset, used to mask earlier entries in the first row.
-  val walkPtrLowBits = Reg(UInt(commitOffsetWidth.W))
+  // Starting entry offset, used to mask earlier entries in the first row (pow2 banking only).
+  val walkPtrLowBitsOpt = Option.when(usePow2DeqBanking)(Reg(UInt(commitOffsetWidth.W)))
 
-  // Without a snapshot, align the next dequeue pointer to a row and enumerate its entries.
-  val deqPtrVecForWalk = VecInit(
-    (0 until CommitWidth).map(_.U).map(deqPtrVecNext(0).lineHeadPtr.addEntries)
+  // Without a snapshot, align the next dequeue pointer to a row and enumerate its entries (pow2 banking only).
+  val deqPtrVecForWalkOpt = Option.when(usePow2DeqBanking)(
+    VecInit((0 until CommitWidth).map(_.U).map(deqPtrVecNext(0).lineHeadPtr.addEntries))
   )
 
   // Allocation controls.
@@ -245,40 +280,46 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   val enqBankSelectUops =
     enqBanking.bankWriteSelect(enqFirstUopFireVec.toSeq, allocatePtrVec.map(_.value), in.enq.req.map(_.bits))
 
-  // Write the ROB entries
-  for (i <- 0 until RobSize) {
-    val enqOH = allocatingOHByEntry(i)
-    val enqUopHitsByEntry = enqUopHitsFor(i.U)
-    val enqUpdatesRealDestSizeByEntry = Mux(robEntries(i).valid, Cat(enqUopHitsByEntry).orR, allocatingByEntry(i))
-    // Should not be allocated twice
-    assert(PopCount(enqOH) < 2.U, s"ROB entry $i allocation lanes are not one-hot")
+  // Write the ROB entries (for pow2 banking; non-pow2 uses unified applyRobEntryUpdate below)
+  if (usePow2DeqBanking) {
+    for (i <- 0 until RobSize) {
+      val enqOH = allocatingOHByEntry(i)
+      val enqUopHitsByEntry = enqUopHitsFor(i.U)
+      val enqUpdatesRealDestSizeByEntry = Mux(robEntries(i).valid, Cat(enqUopHitsByEntry).orR, allocatingByEntry(i))
+      // Should not be allocated twice
+      assert(PopCount(enqOH) < 2.U, s"ROB entry $i allocation lanes are not one-hot")
 
-    val realDestEnqNum = PopCount(enqNeedWriteRFSeq.zip(enqUopHitsByEntry).map { case (needWrite, hit) =>
-      needWrite && hit
-    })
-    when(enqUpdatesRealDestSizeByEntry) {
-      robEntries(i).realDestSize := Mux(robEntries(i).valid, robEntries(i).realDestSize + realDestEnqNum, realDestEnqNum)
-    }
-
-    when(allocatingByEntry(i)) {
-      robEntries(i).connectEnq(enqBankSelectUops(i))
-
-      // uop belong to this rob entry
-      val uopsBelongEntry = enqUopHitsByEntry.zip(in.enq.req.map(_.bits))
-      // Select the youngest uop that hits this rob entry to update the traceBlockInPipe fields.
-      val lastUop = ParallelPosteriorityMux(uopsBelongEntry)
-      robEntries(i).traceBlockInPipe.itype := lastUop.traceBlockInPipe.itype
-      robEntries(i).traceBlockInPipe.ilastsize := lastUop.traceBlockInPipe.ilastsize
-
-      // Update the formerTraceBlockInPipe fields for the uop that is marked as former.
-      robEntries(i).formerTraceBlockInPipe.iretire := enqBankSelectUops(i).formerTraceIretire
-      // The allocating uop is in the former slot, so the selection is never empty here.
-      val formerUopsBelongEntry = uopsBelongEntry.map { case (hit, uop) =>
-        (hit && uop.robIdx.isFormer, uop)
+      val realDestEnqNum = PopCount(enqNeedWriteRFSeq.zip(enqUopHitsByEntry).map { case (needWrite, hit) =>
+        needWrite && hit
+      })
+      when(enqUpdatesRealDestSizeByEntry) {
+        robEntries(i).realDestSize := Mux(robEntries(i).valid, robEntries(i).realDestSize + realDestEnqNum, realDestEnqNum)
       }
-      val lastFormerUop = ParallelPosteriorityMux(formerUopsBelongEntry)
-      robEntries(i).formerTraceBlockInPipe.itype := lastFormerUop.traceBlockInPipe.itype
-      robEntries(i).formerTraceBlockInPipe.ilastsize := lastFormerUop.traceBlockInPipe.ilastsize
+
+      when(allocatingByEntry(i)) {
+        robEntries(i).connectEnq(enqBankSelectUops(i))
+
+        // uop belong to this rob entry
+        val uopsBelongEntry = enqUopHitsByEntry.zip(in.enq.req.map(_.bits))
+        // Select the youngest uop that hits this rob entry to update the traceBlockInPipe fields.
+        val lastUop = ParallelPosteriorityMux(uopsBelongEntry)
+        robEntries(i).traceBlockInPipe.itype := lastUop.traceBlockInPipe.itype
+        robEntries(i).traceBlockInPipe.ilastsize := lastUop.traceBlockInPipe.ilastsize
+
+        // Update the formerTraceBlockInPipe fields for the uop that is marked as former.
+        robEntries(i).formerTraceBlockInPipe.iretire := enqBankSelectUops(i).formerTraceIretire
+        // The allocating uop is in the former slot, so the selection is never empty here.
+        val formerUopsBelongEntry = uopsBelongEntry.map { case (hit, uop) =>
+          (hit && uop.robIdx.isFormer, uop)
+        }
+        val lastFormerUop = ParallelPosteriorityMux(formerUopsBelongEntry)
+        robEntries(i).formerTraceBlockInPipe.itype := lastFormerUop.traceBlockInPipe.itype
+        robEntries(i).formerTraceBlockInPipe.ilastsize := lastFormerUop.traceBlockInPipe.ilastsize
+      }
+    }
+  } else {
+    for (i <- 0 until RobSize) {
+      assert(PopCount(allocatingOHByEntry(i)) < 2.U, s"ROB entry $i allocation lanes are not one-hot")
     }
   }
 
@@ -307,20 +348,21 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
    * Signal declaration
    */
 
-  // dequeue bank one-hot row selector
-  val deqBankRaddr = RegInit(deqBanking.firstRowSelect)
-  val deqBankRaddrNext = WireInit(deqBankRaddr)
-  deqBankRaddr := deqBankRaddrNext
+  // dequeue bank one-hot row selector (pow2 banking only)
+  val deqBankRaddrOpt = Option.when(usePow2DeqBanking)(RegInit(deqBankingOpt.get.firstRowSelect))
+  val deqBankRaddrNextOpt = Option.when(usePow2DeqBanking)(WireInit(deqBankRaddrOpt.get))
+  deqBankRaddrOpt.foreach(_ := deqBankRaddrNextOpt.get)
 
-  // dequeue bank read data (CommitWidth * 2 entries)
-  val deqBankRdata =
-    deqBanking.readRows(robEntries.toSeq, deqBankRaddr, backendParams.debugEn)
+  // dequeue bank read data (CommitWidth * 2 entries, pow2 banking only)
+  val deqBankRdataOpt = Option.when(usePow2DeqBanking)(
+    deqBankingOpt.get.readRows(robEntries.toSeq, deqBankRaddrOpt.get, backendParams.debugEn)
+  )
   // The Update suffix marks read data with same-cycle updates for deqEntriesBankOrder.
   // This data does not drive the next state of robEntries.
-  val deqBankRdataUpdate = WireInit(deqBankRdata)
+  val deqBankRdataUpdateOpt = Option.when(usePow2DeqBanking)(WireInit(deqBankRdataOpt.get))
 
   // Match forwarding to the rows actually read, including during recovery walk.
-  val rdataUpdateRobIdx = deqBanking.rowIndices(deqBankRaddr)
+  val rdataUpdateRobIdxOpt = Option.when(usePow2DeqBanking)(deqBankingOpt.get.rowIndices(deqBankRaddrOpt.get))
 
   /**
    * Commit and walk stage
@@ -328,29 +370,47 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
    * Signal declaration
    */
 
-  // The selected row in bank order, shared by commit and walk.
-  val deqEntriesBankOrder = Reg(Vec(CommitWidth, new RobCommitEntryBundle))
+  // The selected row in bank order (pow2) or head-aligned sliding window (non-pow2).
+  val deqEntriesBankOrderOpt = Option.when(usePow2DeqBanking)(Reg(Vec(CommitWidth, new RobCommitEntryBundle)))
+  val deqWindowOpt = Option.when(!usePow2DeqBanking)(
+    RegInit(VecInit.fill(CommitWidth)((new RobCommitEntryBundle).Lit(_.valid -> false.B)))
+  )
+  val windowBaseRegOpt = Option.when(!usePow2DeqBanking)(RegInit(RobPtr(false.B, 0.U)))
+  val nextWindowBaseOpt = Option.when(!usePow2DeqBanking)(Wire(new RobPtr))
+
   // Entries in dequeue order. Commit eligibility is checked separately.
-  val commitEntries = (0 until CommitWidth).map { i =>
-    deqEntriesBankOrder(deqPtrVec(i).value(commitOffsetWidth - 1, 0))
+  val commitEntries = if (usePow2DeqBanking) {
+    (0 until CommitWidth).map { i =>
+      deqEntriesBankOrderOpt.get(deqPtrVec(i).value(commitOffsetWidth - 1, 0))
+    }
+  } else {
+    deqWindowOpt.get.toSeq
   }
   val commitHeadEntry = commitEntries.head
   val commitHeadValid = commitHeadEntry.valid
 
   // When find no snapshot, walk from deqPtr(oldest instruction)
   // Walk will take over deq bank addr and commit is blocked.
-  val walkEntries = (0 until CommitWidth).map { i =>
-    deqEntriesBankOrder(walkPtrVec(i).value(commitOffsetWidth - 1, 0))
+  val walkEntries = if (usePow2DeqBanking) {
+    (0 until CommitWidth).map { i =>
+      deqEntriesBankOrderOpt.get(walkPtrVec(i).value(commitOffsetWidth - 1, 0))
+    }
+  } else {
+    deqWindowOpt.get.toSeq
   }
 
-  // Commit eligibility in bank order.
-  val commitValidThisLine = Wire(Vec(CommitWidth, Bool()))
-  // Whether each commit entry has already committed
-  val hasCommitted = RegInit(VecInit(Seq.fill(CommitWidth)(false.B)))
-  // All commit entries have committed
-  val allCommitted = Wire(Bool())
+  // Commit eligibility in bank order (pow2 banking only).
+  val commitValidThisLineOpt = Option.when(usePow2DeqBanking)(Wire(Vec(CommitWidth, Bool())))
+  // Whether each commit entry has already committed (pow2 banking only)
+  val hasCommittedOpt = Option.when(usePow2DeqBanking)(RegInit(VecInit(Seq.fill(CommitWidth)(false.B))))
+  // All commit entries have committed (pow2 banking only)
+  val allCommittedOpt = Option.when(usePow2DeqBanking)(Wire(Bool()))
   // Track the length of committed instructions before the exception
   val formerLenCommit = Wire(Vec(CommitWidth, UInt(log2Ceil(RenameWidth * 4 + 1).W)))
+
+  // Single-source commit signals for non-pow2 sliding window.
+  val actualCommitMaskOpt = Option.when(!usePow2DeqBanking)(Wire(Vec(CommitWidth, Bool())))
+  val actualCommitCountOpt = Option.when(!usePow2DeqBanking)(Wire(UInt(log2Up(CommitWidth + 1).W)))
 
   /**
    * Dequeue select stage
@@ -358,35 +418,45 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
    * Select and pointer bump
    */
 
-  // Determine deqBankRaddrNext to update deqBankRaddr
-  val changeBankAddrToDeqPtr = walkPtr.addEntries(CommitWidth.U).isAfterSlot(lastWalkPtr)
-  when(in.redirect.valid) {
-    // Use walkPtrNext so the read address and the recovery pointer update
-    // on the same clock edge.
-    deqBankRaddrNext := deqBanking.rowSelect(walkPtrNext.value)
-  }.elsewhen(allCommitted || out.commits.isWalk && !changeBankAddrToDeqPtr) {
-    // Advance one row when the current row finishes committing or the walk
-    // continues into the next row.
-    deqBankRaddrNext := deqBanking.nextRowSelect(deqBankRaddr)
-  }.elsewhen(out.commits.isWalk && changeBankAddrToDeqPtr) {
-    // Select the dequeue row for commit when the next row starts past the walk limit.
-    deqBankRaddrNext := deqBanking.rowSelect(deqPtr.value)
-  }
+  // Determine deqBankRaddrNext to update deqBankRaddr (pow2 banking only)
+  val changeBankAddrToDeqPtrOpt = Option.when(usePow2DeqBanking)(walkPtr.addEntries(CommitWidth.U).isAfterSlot(lastWalkPtr))
+  if (usePow2DeqBanking) {
+    val deqBanking = deqBankingOpt.get
+    val deqBankRaddr = deqBankRaddrOpt.get
+    val deqBankRaddrNext = deqBankRaddrNextOpt.get
+    val allCommitted = allCommittedOpt.get
+    val hasCommitted = hasCommittedOpt.get
+    val commitValidThisLine = commitValidThisLineOpt.get
+    val changeBankAddrToDeqPtr = changeBankAddrToDeqPtrOpt.get
 
-  /**
-   * Commit checks
-   */
+    when(in.redirect.valid) {
+      // Use walkPtrNext so the read address and the recovery pointer update
+      // on the same clock edge.
+      deqBankRaddrNext := deqBanking.rowSelect(walkPtrNext.value)
+    }.elsewhen(allCommitted || out.commits.isWalk && !changeBankAddrToDeqPtr) {
+      // Advance one row when the current row finishes committing or the walk
+      // continues into the next row.
+      deqBankRaddrNext := deqBanking.nextRowSelect(deqBankRaddr)
+    }.elsewhen(out.commits.isWalk && changeBankAddrToDeqPtr) {
+      // Select the dequeue row for commit when the next row starts past the walk limit.
+      deqBankRaddrNext := deqBanking.rowSelect(deqPtr.value)
+    }
 
-  // update commit status.
-  // The below is only used when deq banking
-  // TODO: Delete me when deq banking is no longer used
-  allCommitted := out.commits.isCommit && commitValidThisLine.last
-  when(allCommitted) {
-    // if allCommitted is true, then let next line come in, hasCommitted will be reset
-    hasCommitted := 0.U.asTypeOf(hasCommitted)
-  }.elsewhen(out.commits.isCommit){
-    for (i <- 0 until CommitWidth){
-      hasCommitted(i) := commitValidThisLine(i) || hasCommitted(i)
+    /**
+     * Commit checks
+     */
+
+    // update commit status.
+    // The below is only used when deq banking
+    // TODO: Delete me when deq banking is no longer used
+    allCommitted := out.commits.isCommit && commitValidThisLine.last
+    when(allCommitted) {
+      // if allCommitted is true, then let next line come in, hasCommitted will be reset
+      hasCommitted := 0.U.asTypeOf(hasCommitted)
+    }.elsewhen(out.commits.isCommit){
+      for (i <- 0 until CommitWidth){
+        hasCommitted(i) := commitValidThisLine(i) || hasCommitted(i)
+      }
     }
   }
 
@@ -406,11 +476,13 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
 
   // The entry-level trace block describes the youngest instruction in the
   // surviving compressed entry, while debug/difftest keep both slots exact.
-  for (wb <- branchWBs) {
-    val wbIdx = wb.bits.robIdx.value
-    when(wb.valid && wb.bits.robIdx.isFormer && wb.bits.redirect.get.bits.taken &&
-      Itype.isNonTaken(robEntries(wbIdx).formerTraceBlockInPipe.itype)) {
-      robEntries(wbIdx).formerTraceBlockInPipe.itype := Itype.Taken
+  if (usePow2DeqBanking) {
+    for (wb <- branchWBs) {
+      val wbIdx = wb.bits.robIdx.value
+      when(wb.valid && wb.bits.robIdx.isFormer && wb.bits.redirect.get.bits.taken &&
+        Itype.isNonTaken(robEntries(wbIdx).formerTraceBlockInPipe.itype)) {
+        robEntries(wbIdx).formerTraceBlockInPipe.itype := Itype.Taken
+      }
     }
   }
 
@@ -421,8 +493,8 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   // Shared walk signals.
   // The ROB has reached the end once its pointer passes the inclusive walk limit.
   val walkFinished = walkPtrTrue.isAfterSlot(lastWalkPtr)
-  // Mask all lanes while the read is prepared, then skip lanes before the walk start.
-  val donotNeedWalk = RegInit(VecInit(Seq.fill(CommitWidth)(false.B)))
+  // Mask all lanes while the read is prepared, then skip lanes before the walk start (pow2 banking only).
+  val donotNeedWalkOpt = Option.when(usePow2DeqBanking)(RegInit(VecInit(Seq.fill(CommitWidth)(false.B))))
 
   /**
    * Walk state
@@ -580,11 +652,26 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   val deqIsVlsFlushPipe = deqHasFlushPipe && excpUopInfo.isVectorMemory
 
   // lock at assertion of deqVlsExcpNeedCommit until condition not assert
+  val lastCycleFlush = RegNext(out.flushOut.valid)
   val deqVlsExcpLock = RegInit(false.B)
-  val handleVlsExcp = deqIsVlsExcp && deqVlsCanCommit && !deqVlsExcpLock && normalState
+  val acceptVlsExcpOpt = Option.when(coreParams.EnableKmhV5ForwardBackend)(
+    normalState && commitHeadValid && deqIsVlsExcp && deqVlsCanCommit &&
+      commitHeadEntry.enqComplete.get && !deqVlsExcpLock && !lastCycleFlush && !in.redirect.valid
+  )
+  val handleVlsExcp = if (coreParams.EnableKmhV5ForwardBackend) {
+    acceptVlsExcpOpt.get
+  } else {
+    deqIsVlsExcp && deqVlsCanCommit && !deqVlsExcpLock && normalState
+  }
   when(handleVlsExcp) {
     deqVlsExcpLock := true.B
-  }.elsewhen(deqPtrVec.head =/= deqPtrVecNext.head) {
+  }.elsewhen(
+    if (coreParams.EnableKmhV5ForwardBackend) {
+      deqPtrVec.head =/= deqPtrVecNext.head || (in.redirect.valid && deqPtr.needFlush(in.redirect))
+    } else {
+      deqPtrVec.head =/= deqPtrVecNext.head
+    }
+  ) {
     deqVlsExcpLock := false.B
   }
 
@@ -603,9 +690,12 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
    */
   // out.flushOut will trigger redirect at the next cycle.
   // Block any redirect or commit at the next cycle.
-  val deqCanExcp = deqHasExcp && (!deqIsVlsExcp || deqVlsCanCommit)
+  val deqCanExcp = if (coreParams.EnableKmhV5ForwardBackend) {
+    deqHasExcp && (!deqIsVlsExcp || acceptVlsExcpOpt.get)
+  } else {
+    deqHasExcp && (!deqIsVlsExcp || deqVlsCanCommit)
+  }
   val deqCanFlushPipe = deqHasFlushPipe && (!deqIsVlsFlushPipe || deqVlsCanCommit)
-  val lastCycleFlush = RegNext(out.flushOut.valid)
 
   out.flushOut.valid := normalState && commitHeadValid && (intrEnable || deqCanExcp || deqCanFlushPipe) && !lastCycleFlush
   out.flushOut.bits := DontCare
@@ -738,50 +828,91 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
 
   // TODO:  Bad timing: directly read rob entry with walking pointer and use.
   val walk_v = VecInit(walkingPtrVec.map(ptr => robEntries(ptr.value).valid))
-  val deqValidBankOrder = VecInit(deqEntriesBankOrder.map(_.valid))
-  val deqAllWritebackedBankOrder = VecInit(deqEntriesBankOrder.map(_.allWritebacked))
-  val commit_block = VecInit((0 until CommitWidth).map(i => !deqAllWritebackedBankOrder(i) && !hasCommitted(i)))
-  // Keep the row-wide scan gated by CompressType.isNotNORMAL for slotNeedFlush(1) so a younger
-  // downgraded entry never serializes older entries and a just-retired slot does not stall the
-  // next cycle. Gate only the current commit head with slotNeedFlush(1) so a surviving former
-  // slot after a latter-slot exception/flush always retires alone regardless of difftest config.
-  val allowOnlyOneCommit = VecInit(deqEntriesBankOrder.map(x =>
-    x.valid && (x.slotNeedFlush(0) || x.slotNeedFlush(1) && CompressType.isNotNORMAL(x.entryPairType))
-  )).asUInt.orR || (commitHeadValid && commitHeadEntry.slotNeedFlush(1)) || intrBitSetReg
+  val deqValidBankOrderOpt = Option.when(usePow2DeqBanking)(VecInit(deqEntriesBankOrderOpt.get.map(_.valid)))
+  val deqAllWritebackedBankOrderOpt = Option.when(usePow2DeqBanking)(VecInit(deqEntriesBankOrderOpt.get.map(_.allWritebacked)))
+  val allowOnlyOneCommit = if (usePow2DeqBanking) {
+    VecInit(deqEntriesBankOrderOpt.get.map(x =>
+      x.valid && (x.slotNeedFlush(0) || x.slotNeedFlush(1) && CompressType.isNotNORMAL(x.entryPairType))
+    )).asUInt.orR || (commitHeadValid && commitHeadEntry.slotNeedFlush(1)) || intrBitSetReg
+  } else {
+    VecInit(deqWindowOpt.get.map(x =>
+      x.valid && (x.slotNeedFlush(0) || x.slotNeedFlush(1) && CompressType.isNotNORMAL(x.entryPairType))
+    )).asUInt.orR || (commitHeadValid && commitHeadEntry.slotNeedFlush(1)) || intrBitSetReg
+  }
 
   // for instructions that may block others, we don't allow them to commit
   val blockCommit = lastCycleFlush || hasWFI || in.redirect.valid ||
     (deqNeedFlush && !deqHasFlushed) ||
     in.csr.criticalErrorState || out.trace.blockCommit
 
-  // Commit state
-  out.commits.isCommit := normalState && !blockCommit
-  out.commits.commitValid := PriorityMux(commitValidThisLine, (0 until CommitWidth).map(i =>
-    (commitValidThisLine.asUInt >> i).asUInt.asTypeOf(out.commits.commitValid))
-  )
-
   // Walk state
   // After a redirect at T, read the walk row at T+1 and use it from T+2.
   val canWalk = walkState && !in.redirect.valid && !redirectValidReg
   out.commits.isWalk := walkState
-  out.commits.walkValid := VecInit(walkingPtrVec.zip(donotNeedWalk).map { case (ptr, skip) =>
-    canWalk && !skip && ptr.isNotAfterSlot(lastWalkPtr)
-  })
 
-  // Per-entry commit eligibility and metadata.
-  for (i <- 0 until CommitWidth) {
-    // defaults: state === s_idle and instructions commit
-    // when intrBitSetReg, allow only one instruction to commit at each clock cycle
-    val isBlocked = intrEnable || (deqNeedFlush && !deqHasFlushed)
-    val isBlockedByOlder = if (i != 0) commit_block.asUInt(i, 0).orR || allowOnlyOneCommit && !hasCommitted.asUInt(i - 1, 0).andR else false.B
-    commitValidThisLine(i) :=
-      deqValidBankOrder(i) && deqAllWritebackedBankOrder(i) && !isBlocked && !isBlockedByOlder && !hasCommitted(i)
+  if (usePow2DeqBanking) {
+    val deqValidBankOrder = deqValidBankOrderOpt.get
+    val deqAllWritebackedBankOrder = deqAllWritebackedBankOrderOpt.get
+    val hasCommitted = hasCommittedOpt.get
+    val commitValidThisLine = commitValidThisLineOpt.get
+    val donotNeedWalk = donotNeedWalkOpt.get
+    val commit_block = VecInit((0 until CommitWidth).map(i => !deqAllWritebackedBankOrder(i) && !hasCommitted(i)))
 
-    val entry = commitEntries(i)
-    out.commits.info(i) := entry
-    out.commits.info(i).ftqOffset := 0.U
-    out.commits.info(i).ftqIdx := entry.ftqIdx - 1.U
-    out.commits.robIdx(i) := deqPtrVec(i)
+    // Commit state
+    out.commits.isCommit := normalState && !blockCommit
+    out.commits.commitValid := PriorityMux(commitValidThisLine, (0 until CommitWidth).map(i =>
+      (commitValidThisLine.asUInt >> i).asUInt.asTypeOf(out.commits.commitValid))
+    )
+    out.commits.walkValid := VecInit(walkingPtrVec.zip(donotNeedWalk).map { case (ptr, skip) =>
+      canWalk && !skip && ptr.isNotAfterSlot(lastWalkPtr)
+    })
+
+    // Per-entry commit eligibility and metadata.
+    for (i <- 0 until CommitWidth) {
+      // defaults: state === s_idle and instructions commit
+      // when intrBitSetReg, allow only one instruction to commit at each clock cycle
+      val isBlocked = intrEnable || (deqNeedFlush && !deqHasFlushed)
+      val isBlockedByOlder = if (i != 0) commit_block.asUInt(i, 0).orR || allowOnlyOneCommit && !hasCommitted.asUInt(i - 1, 0).andR else false.B
+      commitValidThisLine(i) :=
+        deqValidBankOrder(i) && deqAllWritebackedBankOrder(i) && !isBlocked && !isBlockedByOlder && !hasCommitted(i)
+
+      val entry = commitEntries(i)
+      out.commits.info(i) := entry
+      out.commits.info(i).ftqOffset := 0.U
+      out.commits.info(i).ftqIdx := entry.ftqIdx - 1.U
+      out.commits.robIdx(i) := deqPtrVec(i)
+    }
+  } else {
+    val deqWindow = deqWindowOpt.get
+    val actualCommitMask = actualCommitMaskOpt.get
+    val actualCommitCount = actualCommitCountOpt.get
+
+    val entryCommitReady = VecInit(deqWindow.map(e => e.valid && e.allWritebacked && e.enqComplete.get))
+    val commitPrefixValid = Wire(Vec(CommitWidth, Bool()))
+    commitPrefixValid(0) := entryCommitReady(0) && !(intrEnable || (deqNeedFlush && !deqHasFlushed))
+    for (k <- 1 until CommitWidth) {
+      commitPrefixValid(k) := commitPrefixValid(k - 1) && entryCommitReady(k) && !allowOnlyOneCommit
+    }
+
+    out.commits.isCommit := normalState && !blockCommit
+    out.commits.commitValid := commitPrefixValid
+    for (k <- 0 until CommitWidth) {
+      actualCommitMask(k) := out.commits.isCommit && commitPrefixValid(k)
+    }
+    actualCommitCount := Mux(out.commits.isCommit, PopCount(commitPrefixValid), 0.U)
+    deqPtrVecNext := VecInit(deqPtrVec.map(_.addEntries(actualCommitCount).asFormer))
+
+    out.commits.walkValid := VecInit(walkingPtrVec.map { ptr =>
+      canWalk && ptr.isNotAfterSlot(lastWalkPtr)
+    })
+
+    for (i <- 0 until CommitWidth) {
+      val entry = deqWindow(i)
+      out.commits.info(i) := entry
+      out.commits.info(i).ftqOffset := 0.U
+      out.commits.info(i).ftqIdx := entry.ftqIdx - 1.U
+      out.commits.robIdx(i) := deqPtrVec(i)
+    }
   }
 
   /**
@@ -851,40 +982,60 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   // (1) redirect occurs: update according to state
   // (2) walk: move forwards
   val snapshots = snapshotGen.io.snapshots
-  val snapPtrReadBank = snapshots(in.snpt.snptSelect)(0).lineHeadPtr
-  val snapPtrVecForWalk = VecInit((0 until CommitWidth).map(i => snapPtrReadBank.addEntries(i.U).asFormer))
+  val snapPtrReadBankOpt = Option.when(usePow2DeqBanking)(snapshots(in.snpt.snptSelect)(0).lineHeadPtr)
+  val snapPtrVecForWalkOpt = Option.when(usePow2DeqBanking)(
+    VecInit((0 until CommitWidth).map(i => snapPtrReadBankOpt.get.addEntries(i.U).asFormer))
+  )
 
-  walkPtrVecNext := Mux(in.redirect.valid,
-    Mux(in.snpt.useSnpt, snapPtrVecForWalk, deqPtrVecForWalk),
-    Mux(walkState && !walkFinished, VecInit(walkPtrVec.map(_.addEntries(CommitWidth.U).asFormer)), walkPtrVec)
-  )
-  walkPtrTrueNext := Mux(in.redirect.valid,
-    Mux(in.snpt.useSnpt, snapshots(in.snpt.snptSelect)(0), deqPtrVecNext(0)),
-    Mux(walkState && !walkFinished, walkPtrNext, walkPtrTrue)
-  )
-  walkPtrVec := walkPtrVecNext
-  walkPtrTrue := walkPtrTrueNext
-  // T in.redirect.valid, T+1 walkPtrLowBits update, T+2 donotNeedWalk update
-  when(in.redirect.valid){
-    walkPtrLowBits := Mux(
-      in.snpt.useSnpt,
-      snapshots(in.snpt.snptSelect)(0).value(commitOffsetWidth-1, 0),
-      deqPtrVecNext(0).value(commitOffsetWidth-1, 0)
+  if (usePow2DeqBanking) {
+    val walkPtrLowBits = walkPtrLowBitsOpt.get
+    val donotNeedWalk = donotNeedWalkOpt.get
+    walkPtrVecNext := Mux(in.redirect.valid,
+      Mux(in.snpt.useSnpt, snapPtrVecForWalkOpt.get, deqPtrVecForWalkOpt.get),
+      Mux(walkState && !walkFinished, VecInit(walkPtrVec.map(_.addEntries(CommitWidth.U).asFormer)), walkPtrVec)
     )
-  }
-  when(in.redirect.valid) {
-    donotNeedWalk := Fill(donotNeedWalk.length, true.B).asTypeOf(donotNeedWalk)
-  }.elsewhen(RegNext(in.redirect.valid)){
-    donotNeedWalk := (0 until CommitWidth).map(i => (i.U < walkPtrLowBits))
-  }.otherwise{
-    donotNeedWalk := 0.U.asTypeOf(donotNeedWalk)
+    walkPtrTrueNext := Mux(in.redirect.valid,
+      Mux(in.snpt.useSnpt, snapshots(in.snpt.snptSelect)(0), deqPtrVecNext(0)),
+      Mux(walkState && !walkFinished, walkPtrNext, walkPtrTrue)
+    )
+    walkPtrVec := walkPtrVecNext
+    walkPtrTrue := walkPtrTrueNext
+    // T in.redirect.valid, T+1 walkPtrLowBits update, T+2 donotNeedWalk update
+    when(in.redirect.valid){
+      walkPtrLowBits := Mux(
+        in.snpt.useSnpt,
+        snapshots(in.snpt.snptSelect)(0).value(commitOffsetWidth-1, 0),
+        deqPtrVecNext(0).value(commitOffsetWidth-1, 0)
+      )
+    }
+    when(in.redirect.valid) {
+      donotNeedWalk := Fill(donotNeedWalk.length, true.B).asTypeOf(donotNeedWalk)
+    }.elsewhen(RegNext(in.redirect.valid)){
+      donotNeedWalk := (0 until CommitWidth).map(i => (i.U < walkPtrLowBits))
+    }.otherwise{
+      donotNeedWalk := 0.U.asTypeOf(donotNeedWalk)
+    }
+  } else {
+    val walkStartPtr = Mux(in.snpt.useSnpt, snapshots(in.snpt.snptSelect)(0), deqPtrVecNext(0))
+    val walkStartVec = VecInit((0 until CommitWidth).map(k => walkStartPtr.addEntries(k.U).asFormer))
+    walkPtrVecNext := Mux(in.redirect.valid,
+      walkStartVec,
+      Mux(walkState && !walkFinished, VecInit(walkPtrVec.map(_.addEntries(CommitWidth.U).asFormer)), walkPtrVec)
+    )
+    walkPtrTrueNext := Mux(in.redirect.valid,
+      walkStartPtr,
+      Mux(walkState && !walkFinished, walkPtrNext, walkPtrTrue)
+    )
+    walkPtrVec := walkPtrVecNext
+    walkPtrTrue := walkPtrTrueNext
   }
   val numValidEntries = distanceBetween(enqPtr, deqPtr)
   val commitCnt = PopCount(out.commits.commitValid)
 
   val dispatchNum = Mux(in.enq.canAccept, PopCount(in.enq.req.map(req => req.valid && req.bits.firstUop)), 0.U)
-  allowEnqueue := numValidEntries + dispatchNum <= (RobSize - RenameWidth).U
-  allowEnqueueForDispatch := numValidEntries + dispatchNum <= (RobSize - 2 * RenameWidth).U
+  val numValidAfterEnq = if (coreParams.EnableKmhV5ForwardBackend) numValidEntries +& dispatchNum else numValidEntries + dispatchNum
+  allowEnqueue := numValidAfterEnq <= (RobSize - RenameWidth).U
+  allowEnqueueForDispatch := numValidAfterEnq <= (RobSize - 2 * RenameWidth).U
 
   when(in.redirect.valid) {
     // TODO: lastWalkPtr points the last valid entry
@@ -916,192 +1067,378 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
       (in.redirect.bits.robIdx.value === enqPtr.value) && (in.redirect.bits.robIdx.flag ^ enqPtr.flag)
   }
 
-  // update robEntries valid
-  for (i <- 0 until RobSize) {
-    val commitCond = out.commits.isCommit && out.commits.commitValid.zip(deqPtrVec.map(_.value === i.U)).map(x => x._1 && x._2).reduce(_ || _)
-    // TODO: fix the needFlush logic for CROB
-    // redirectBegin is still valid, but redirectBegin+1 is invalid
-    val needFlush = redirectValidReg && (Mux(
-      redirectEnd > redirectBegin,
-      (i.U > redirectBegin) && (i.U < redirectEnd),
-      (i.U > redirectBegin) || (i.U < redirectEnd)
-    ) || redirectAll)
-
-    when(commitCond || needFlush) {
-      robEntries(i).valid := false.B
-    }
-  }
-
   val redirectFlushesLatterOnly = in.redirect.valid &&
     (in.redirect.bits.robIdx.isFormer =/= in.redirect.bits.flushItself())
 
-  for (i <- 0 until RobSize) {
-    val entry = robEntries(i)
-    val entryPairType = entry.entryPairType
-    val downgradeToFormer = redirectFlushesLatterOnly && in.redirect.bits.robIdx.value === i.U &&
-      CompressType.isNotNORMAL(entryPairType)
+  val rdataUpdateValidOpt = Option.when(usePow2DeqBanking)(Wire(Vec(deqBankRdataUpdateOpt.get.length, Bool())))
 
-    // Restore metadata for the surviving former slot.
-    // CtrlBlock suppresses enqueue during a redirect.
-    // Intentionally preserve any existing slotNeedFlush(1) so allowOnlyOneCommit forces a surviving
-    // former slot to retire alone when it reaches the commit head; deqNeedFlush stays gated by
-    // CompressType.isNotNORMAL(commitHeadEntry.entryPairType) to prevent triggering a second flush.
-    when(downgradeToFormer) {
-      entry.entryPairType := CompressType.NORMAL
-      entry.traceBlockInPipe := entry.formerTraceBlockInPipe
+  if (usePow2DeqBanking) {
+    val deqBanking = deqBankingOpt.get
+    val deqBankRdata = deqBankRdataOpt.get
+    val deqBankRdataUpdate = deqBankRdataUpdateOpt.get
+    val rdataUpdateRobIdx = rdataUpdateRobIdxOpt.get
+    val deqEntriesBankOrder = deqEntriesBankOrderOpt.get
+    val allCommitted = allCommittedOpt.get
+    val rdataUpdateValid = rdataUpdateValidOpt.get
 
-      when(CompressType.isCC(entryPairType) || CompressType.isCS(entryPairType)) {
-        entry.realDestSize := entry.complexSlotHasDest
-      }.elsewhen(CompressType.isSC(entryPairType)) {
-        entry.realDestSize := entry.realDestSize - entry.complexSlotHasDest
+    // update robEntries valid
+    for (i <- 0 until RobSize) {
+      val commitCond = out.commits.isCommit && out.commits.commitValid.zip(deqPtrVec.map(_.value === i.U)).map(x => x._1 && x._2).reduce(_ || _)
+      // TODO: fix the needFlush logic for CROB
+      // redirectBegin is still valid, but redirectBegin+1 is invalid
+      val needFlush = redirectValidReg && (Mux(
+        redirectEnd > redirectBegin,
+        (i.U > redirectBegin) && (i.U < redirectEnd),
+        (i.U > redirectBegin) || (i.U < redirectEnd)
+      ) || redirectAll)
+
+      when(commitCond || needFlush) {
+        robEntries(i).valid := false.B
+      }
+    }
+
+    for (i <- 0 until RobSize) {
+      val entry = robEntries(i)
+      val entryPairType = entry.entryPairType
+      val downgradeToFormer = redirectFlushesLatterOnly && in.redirect.bits.robIdx.value === i.U &&
+        CompressType.isNotNORMAL(entryPairType)
+
+      // Restore metadata for the surviving former slot.
+      // CtrlBlock suppresses enqueue during a redirect.
+      // Intentionally preserve any existing slotNeedFlush(1) so allowOnlyOneCommit forces a surviving
+      // former slot to retire alone when it reaches the commit head; deqNeedFlush stays gated by
+      // CompressType.isNotNORMAL(commitHeadEntry.entryPairType) to prevent triggering a second flush.
+      when(downgradeToFormer) {
+        entry.entryPairType := CompressType.NORMAL
+        entry.traceBlockInPipe := entry.formerTraceBlockInPipe
+
+        when(CompressType.isCC(entryPairType) || CompressType.isCS(entryPairType)) {
+          entry.realDestSize := entry.complexSlotHasDest
+        }.elsewhen(CompressType.isSC(entryPairType)) {
+          entry.realDestSize := entry.realDestSize - entry.complexSlotHasDest
+        }
+
+        assert(entry.valid, s"ROB entry $i must be valid when dropping its latter slot")
       }
 
-      assert(entry.valid, s"ROB entry $i must be valid when dropping its latter slot")
-    }
+      val formerWbCnt = PopCount(in.writeback.map(writeback => writeback.valid && writeback.bits.robIdx.value === i.U && writeback.bits.robIdx.isFormer))
+      val latterWbCnt = PopCount(in.writeback.map(writeback => writeback.valid && writeback.bits.robIdx.value === i.U && !writeback.bits.robIdx.isFormer))
+      val slotNeedFlush = robEntries(i).slotNeedFlush
+      val canWbExcpNeedFlushSeq = excpWBs.zip(writebackNeedFlush).map { case (writeback, needFlushWb) =>
+        writeback.valid && needFlushWb && writeback.bits.robIdx.value === i.U
+      }
+      val canWbFormerExcpNeedFlushSeq = canWbExcpNeedFlushSeq.zip(excpWBs).map {
+        case (canWbExcpNeedFlush, writeback) => canWbExcpNeedFlush && writeback.bits.robIdx.isFormer
+      }
+      val canWbLaterExcpNeedFlushSeq = canWbExcpNeedFlushSeq.zip(excpWBs).map {
+        case (canWbExcpNeedFlush, writeback) => canWbExcpNeedFlush && !writeback.bits.robIdx.isFormer
+      }
+      val needFlushWriteBack = Cat(canWbExcpNeedFlushSeq).orR
+      val needFlushWriteBackFormer = Cat(canWbFormerExcpNeedFlushSeq).orR
+      val needFlushWriteBackLater = Cat(canWbLaterExcpNeedFlushSeq).orR
+      when(robEntries(i).valid && needFlushWriteBack){
+        slotNeedFlush := slotNeedFlush | Cat(needFlushWriteBackLater, needFlushWriteBackFormer)
+      }
 
-    val formerWbCnt = PopCount(in.writeback.map(writeback => writeback.valid && writeback.bits.robIdx.value === i.U && writeback.bits.robIdx.isFormer))
-    val latterWbCnt = PopCount(in.writeback.map(writeback => writeback.valid && writeback.bits.robIdx.value === i.U && !writeback.bits.robIdx.isFormer))
-    val slotNeedFlush = robEntries(i).slotNeedFlush
-    val canWbExcpNeedFlushSeq = excpWBs.zip(writebackNeedFlush).map { case (writeback, needFlushWb) =>
-      writeback.valid && needFlushWb && writeback.bits.robIdx.value === i.U
-    }
-    val canWbFormerExcpNeedFlushSeq = canWbExcpNeedFlushSeq.zip(excpWBs).map {
-      case (canWbExcpNeedFlush, writeback) => canWbExcpNeedFlush && writeback.bits.robIdx.isFormer
-    }
-    val canWbLaterExcpNeedFlushSeq = canWbExcpNeedFlushSeq.zip(excpWBs).map {
-      case (canWbExcpNeedFlush, writeback) => canWbExcpNeedFlush && !writeback.bits.robIdx.isFormer
-    }
-    val needFlushWriteBack = Cat(canWbExcpNeedFlushSeq).orR
-    val needFlushWriteBackFormer = Cat(canWbFormerExcpNeedFlushSeq).orR
-    val needFlushWriteBackLater = Cat(canWbLaterExcpNeedFlushSeq).orR
-    when(robEntries(i).valid && needFlushWriteBack){
-      slotNeedFlush := slotNeedFlush | Cat(needFlushWriteBackLater, needFlushWriteBackFormer)
-    }
-
-    val redirectClearsLatter = entry.valid && downgradeToFormer
-    // Keep canceled counts at zero if another writeback arrives before redirect.
-    // A flush marked at enqueue can still have writebacks to count.
-    val clearFormerNumWb = needFlushWriteBackFormer || slotNeedFlush(0) && !entry.formerNumWb.orR
-    // An unpaired entry has no latter slot, even if a squashed uop writes back late.
-    val clearLatterNumWb = CompressType.isNORMAL(entryPairType) || redirectClearsLatter ||
-      needFlushWriteBackFormer || needFlushWriteBackLater || slotNeedFlush.orR && !entry.latterNumWb.orR
-    // A new allocation initializes both counts in connectEnq.
-    when(!allocatingByEntry(i)) {
-      entry.formerNumWb := Mux(clearFormerNumWb, 0.U, entry.formerNumWb - formerWbCnt)
-      entry.latterNumWb := Mux(clearLatterNumWb, 0.U, entry.latterNumWb - latterWbCnt)
-    }
-
-    when(entry.valid) {
-      assert(clearFormerNumWb || formerWbCnt <= entry.formerNumWb,
-        s"ROB entry $i former writeback count underflow")
-      assert(clearLatterNumWb || latterWbCnt <= entry.latterNumWb,
-        s"ROB entry $i latter writeback count underflow")
-    }
-
-    // Apply writeback to the surviving slot after restoring its trace above.
-    val youngestSlotIsFormer = CompressType.isNORMAL(entryPairType) || redirectClearsLatter
-    val traceType = Mux(
-      redirectClearsLatter,
-      robEntries(i).formerTraceBlockInPipe.itype,
-      robEntries(i).traceBlockInPipe.itype
-    )
-    val taken = branchWBs.map(writeback =>
-      writeback.valid &&
-      writeback.bits.robIdx.value === i.U &&
-      (writeback.bits.robIdx.isFormer === youngestSlotIsFormer) &&
-      writeback.bits.redirect.get.bits.taken
-    ).reduce(_ || _)
-    when(robEntries(i).valid && Itype.isNonTaken(traceType) && taken) {
-      robEntries(i).traceBlockInPipe.itype := Itype.Taken
-    }
-  }
-
-  // Forward updates to the entries read for the next commit or walk cycle.
-  // Each rdataUpdateValid bit indicates that no uops remain to be written back.
-  // TODO: Delete me after remove the dequeue banking
-  val rdataUpdateValid = Wire(Vec(deqBankRdataUpdate.length, Bool()))
-  for (i <- deqBankRdataUpdate.indices) {
-    val enqHeadOH = allocatingOHFor(rdataUpdateRobIdx(i))
-    val uopCanEnqSeq = enqUopHitsFor(rdataUpdateRobIdx(i))
-    val instCanEnqFlag = enqHeadOH.asUInt.orR
-    val realDestEnqNum = PopCount(enqNeedWriteRFSeq.zip(uopCanEnqSeq).map { case (writeFlag, valid) => writeFlag && valid })
-    when(!deqBankRdataUpdate(i).valid && instCanEnqFlag) {
-      deqBankRdataUpdate(i).realDestSize := realDestEnqNum
-    }.elsewhen(deqBankRdataUpdate(i).valid && instCanEnqFlag) {
-      deqBankRdataUpdate(i).realDestSize := deqBankRdata(i).realDestSize + realDestEnqNum
-    }
-    val enqFormerNumWb = Mux1H(enqHeadOH, enqFormerNumWbVec)
-    val enqLatterNumWb = Mux1H(enqHeadOH, enqLatterNumWbVec)
-    val formerWbCnt = PopCount(in.writeback.map(writeback =>
-      writeback.valid && writeback.bits.robIdx.value === rdataUpdateRobIdx(i) && writeback.bits.robIdx.isFormer
-    ))
-    val latterWbCnt = PopCount(in.writeback.map(writeback =>
-      writeback.valid && writeback.bits.robIdx.value === rdataUpdateRobIdx(i) && !writeback.bits.robIdx.isFormer
-    ))
-    val slotNeedFlush = deqBankRdata(i).slotNeedFlush
-    val canWbExcpNeedFlushSeq = excpWBs.zip(writebackNeedFlush).map { case (writeback, needFlushWb) =>
-      writeback.valid && needFlushWb && (writeback.bits.robIdx.value === rdataUpdateRobIdx(i))
-    }
-    val canWbFormerExcpNeedFlushSeq = canWbExcpNeedFlushSeq.zip(excpWBs).map {
-      case (canWbExcpNeedFlush, writeback) => canWbExcpNeedFlush && writeback.bits.robIdx.isFormer
-    }
-    val canWbLaterExcpNeedFlushSeq = canWbExcpNeedFlushSeq.zip(excpWBs).map {
-      case (canWbExcpNeedFlush, writeback) => canWbExcpNeedFlush && !writeback.bits.robIdx.isFormer
-    }
-    val needFlushWriteBack = Cat(canWbExcpNeedFlushSeq).orR
-    val needFlushWriteBackFormer = Cat(canWbFormerExcpNeedFlushSeq).orR
-    val needFlushWriteBackLater = Cat(canWbLaterExcpNeedFlushSeq).orR
-    when(deqBankRdataUpdate(i).valid && needFlushWriteBack) {
-      deqBankRdataUpdate(i).slotNeedFlush :=
-        slotNeedFlush | Cat(needFlushWriteBackLater, needFlushWriteBackFormer)
-    }
-
-    val redirectHitThisEntry = deqBankRdataUpdate(i).valid &&
-      in.redirect.valid &&
-      in.redirect.bits.robIdx.value === rdataUpdateRobIdx(i)
-    val entryPairType = deqBankRdata(i).entryPairType
-    val redirectClearsLatter = redirectHitThisEntry &&
-      CompressType.isNotNORMAL(entryPairType) && (
-        in.redirect.bits.robIdx.isFormer && !in.redirect.bits.flushItself() ||
-        !in.redirect.bits.robIdx.isFormer && in.redirect.bits.flushItself()
-      )
-    val readEntry = deqBankRdata(i)
-    val updatedEntry = deqBankRdataUpdate(i)
-    when(readEntry.valid) {
-      val clearFormerNumWb = needFlushWriteBackFormer || slotNeedFlush(0) && !readEntry.formerNumWb.orR
+      val redirectClearsLatter = entry.valid && downgradeToFormer
+      // Keep canceled counts at zero if another writeback arrives before redirect.
+      // A flush marked at enqueue can still have writebacks to count.
+      val clearFormerNumWb = needFlushWriteBackFormer || slotNeedFlush(0) && !entry.formerNumWb.orR
+      // An unpaired entry has no latter slot, even if a squashed uop writes back late.
       val clearLatterNumWb = CompressType.isNORMAL(entryPairType) || redirectClearsLatter ||
-        needFlushWriteBackFormer || needFlushWriteBackLater || slotNeedFlush.orR && !readEntry.latterNumWb.orR
-      assert(clearFormerNumWb || formerWbCnt <= readEntry.formerNumWb,
-        s"ROB read slot $i former writeback count underflow")
-      assert(clearLatterNumWb || latterWbCnt <= readEntry.latterNumWb,
-        s"ROB read slot $i latter writeback count underflow")
-      updatedEntry.formerNumWb := Mux(clearFormerNumWb, 0.U, readEntry.formerNumWb - formerWbCnt)
-      updatedEntry.latterNumWb := Mux(clearLatterNumWb, 0.U, readEntry.latterNumWb - latterWbCnt)
-    }.elsewhen(instCanEnqFlag) {
-      updatedEntry.formerNumWb := enqFormerNumWb
-      updatedEntry.latterNumWb := enqLatterNumWb
-    }
-    rdataUpdateValid(i) := deqBankRdataUpdate(i).isWritebacked
+        needFlushWriteBackFormer || needFlushWriteBackLater || slotNeedFlush.orR && !entry.latterNumWb.orR
+      // A new allocation initializes both counts in connectEnq.
+      when(!allocatingByEntry(i)) {
+        entry.formerNumWb := Mux(clearFormerNumWb, 0.U, entry.formerNumWb - formerWbCnt)
+        entry.latterNumWb := Mux(clearLatterNumWb, 0.U, entry.latterNumWb - latterWbCnt)
+      }
 
-    // trace
-    val youngestSlotIsFormer = CompressType.isNORMAL(deqBankRdata(i).entryPairType) || redirectClearsLatter
-    val taken = branchWBs.map(writeback =>
-      writeback.valid &&
-      writeback.bits.robIdx.value === rdataUpdateRobIdx(i) &&
-      (writeback.bits.robIdx.isFormer === youngestSlotIsFormer) &&
-      writeback.bits.redirect.get.bits.taken
-    ).reduce(_ || _)
-    when(deqBankRdata(i).valid && Itype.isNonTaken(deqBankRdata(i).traceBlockInPipe.itype) && taken){
-      // BranchType code(notaken itype = 4) must be correctly replaced!
-      deqBankRdataUpdate(i).traceBlockInPipe.itype := Itype.Taken
+      when(entry.valid) {
+        assert(clearFormerNumWb || formerWbCnt <= entry.formerNumWb,
+          s"ROB entry $i former writeback count underflow")
+        assert(clearLatterNumWb || latterWbCnt <= entry.latterNumWb,
+          s"ROB entry $i latter writeback count underflow")
+      }
+
+      // Apply writeback to the surviving slot after restoring its trace above.
+      val youngestSlotIsFormer = CompressType.isNORMAL(entryPairType) || redirectClearsLatter
+      val traceType = Mux(
+        redirectClearsLatter,
+        robEntries(i).formerTraceBlockInPipe.itype,
+        robEntries(i).traceBlockInPipe.itype
+      )
+      val taken = branchWBs.map(writeback =>
+        writeback.valid &&
+        writeback.bits.robIdx.value === i.U &&
+        (writeback.bits.robIdx.isFormer === youngestSlotIsFormer) &&
+        writeback.bits.redirect.get.bits.taken
+      ).reduce(_ || _)
+      when(robEntries(i).valid && Itype.isNonTaken(traceType) && taken) {
+        robEntries(i).traceBlockInPipe.itype := Itype.Taken
+      }
+    }
+
+    // Forward updates to the entries read for the next commit or walk cycle.
+    // Each rdataUpdateValid bit indicates that no uops remain to be written back.
+    // TODO: Delete me after remove the dequeue banking
+    for (i <- deqBankRdataUpdate.indices) {
+      val enqHeadOH = allocatingOHFor(rdataUpdateRobIdx(i))
+      val uopCanEnqSeq = enqUopHitsFor(rdataUpdateRobIdx(i))
+      val instCanEnqFlag = enqHeadOH.asUInt.orR
+      val realDestEnqNum = PopCount(enqNeedWriteRFSeq.zip(uopCanEnqSeq).map { case (writeFlag, valid) => writeFlag && valid })
+      when(!deqBankRdataUpdate(i).valid && instCanEnqFlag) {
+        deqBankRdataUpdate(i).realDestSize := realDestEnqNum
+      }.elsewhen(deqBankRdataUpdate(i).valid && instCanEnqFlag) {
+        deqBankRdataUpdate(i).realDestSize := deqBankRdata(i).realDestSize + realDestEnqNum
+      }
+      val enqFormerNumWb = Mux1H(enqHeadOH, enqFormerNumWbVec)
+      val enqLatterNumWb = Mux1H(enqHeadOH, enqLatterNumWbVec)
+      val formerWbCnt = PopCount(in.writeback.map(writeback =>
+        writeback.valid && writeback.bits.robIdx.value === rdataUpdateRobIdx(i) && writeback.bits.robIdx.isFormer
+      ))
+      val latterWbCnt = PopCount(in.writeback.map(writeback =>
+        writeback.valid && writeback.bits.robIdx.value === rdataUpdateRobIdx(i) && !writeback.bits.robIdx.isFormer
+      ))
+      val slotNeedFlush = deqBankRdata(i).slotNeedFlush
+      val canWbExcpNeedFlushSeq = excpWBs.zip(writebackNeedFlush).map { case (writeback, needFlushWb) =>
+        writeback.valid && needFlushWb && (writeback.bits.robIdx.value === rdataUpdateRobIdx(i))
+      }
+      val canWbFormerExcpNeedFlushSeq = canWbExcpNeedFlushSeq.zip(excpWBs).map {
+        case (canWbExcpNeedFlush, writeback) => canWbExcpNeedFlush && writeback.bits.robIdx.isFormer
+      }
+      val canWbLaterExcpNeedFlushSeq = canWbExcpNeedFlushSeq.zip(excpWBs).map {
+        case (canWbExcpNeedFlush, writeback) => canWbExcpNeedFlush && !writeback.bits.robIdx.isFormer
+      }
+      val needFlushWriteBack = Cat(canWbExcpNeedFlushSeq).orR
+      val needFlushWriteBackFormer = Cat(canWbFormerExcpNeedFlushSeq).orR
+      val needFlushWriteBackLater = Cat(canWbLaterExcpNeedFlushSeq).orR
+      when(deqBankRdataUpdate(i).valid && needFlushWriteBack) {
+        deqBankRdataUpdate(i).slotNeedFlush :=
+          slotNeedFlush | Cat(needFlushWriteBackLater, needFlushWriteBackFormer)
+      }
+
+      val redirectHitThisEntry = deqBankRdataUpdate(i).valid &&
+        in.redirect.valid &&
+        in.redirect.bits.robIdx.value === rdataUpdateRobIdx(i)
+      val entryPairType = deqBankRdata(i).entryPairType
+      val redirectClearsLatter = redirectHitThisEntry &&
+        CompressType.isNotNORMAL(entryPairType) && (
+          in.redirect.bits.robIdx.isFormer && !in.redirect.bits.flushItself() ||
+          !in.redirect.bits.robIdx.isFormer && in.redirect.bits.flushItself()
+        )
+      val readEntry = deqBankRdata(i)
+      val updatedEntry = deqBankRdataUpdate(i)
+      when(readEntry.valid) {
+        val clearFormerNumWb = needFlushWriteBackFormer || slotNeedFlush(0) && !readEntry.formerNumWb.orR
+        val clearLatterNumWb = CompressType.isNORMAL(entryPairType) || redirectClearsLatter ||
+          needFlushWriteBackFormer || needFlushWriteBackLater || slotNeedFlush.orR && !readEntry.latterNumWb.orR
+        assert(clearFormerNumWb || formerWbCnt <= readEntry.formerNumWb,
+          s"ROB read slot $i former writeback count underflow")
+        assert(clearLatterNumWb || latterWbCnt <= readEntry.latterNumWb,
+          s"ROB read slot $i latter writeback count underflow")
+        updatedEntry.formerNumWb := Mux(clearFormerNumWb, 0.U, readEntry.formerNumWb - formerWbCnt)
+        updatedEntry.latterNumWb := Mux(clearLatterNumWb, 0.U, readEntry.latterNumWb - latterWbCnt)
+      }.elsewhen(instCanEnqFlag) {
+        updatedEntry.formerNumWb := enqFormerNumWb
+        updatedEntry.latterNumWb := enqLatterNumWb
+      }
+      rdataUpdateValid(i) := deqBankRdataUpdate(i).isWritebacked
+
+      // trace
+      val youngestSlotIsFormer = CompressType.isNORMAL(deqBankRdata(i).entryPairType) || redirectClearsLatter
+      val taken = branchWBs.map(writeback =>
+        writeback.valid &&
+        writeback.bits.robIdx.value === rdataUpdateRobIdx(i) &&
+        (writeback.bits.robIdx.isFormer === youngestSlotIsFormer) &&
+        writeback.bits.redirect.get.bits.taken
+      ).reduce(_ || _)
+      when(deqBankRdata(i).valid && Itype.isNonTaken(deqBankRdata(i).traceBlockInPipe.itype) && taken){
+        // BranchType code(notaken itype = 4) must be correctly replaced!
+        deqBankRdataUpdate(i).traceBlockInPipe.itype := Itype.Taken
+      }
+    }
+    deqBanking.updateDeqEntries(
+      deqEntries = deqEntriesBankOrder,
+      entries = deqBankRdataUpdate,
+      allWritebacked = rdataUpdateValid,
+      selectNextRow = allCommitted
+    )
+  } else {
+    val deqWindow = deqWindowOpt.get
+    val windowBaseReg = windowBaseRegOpt.get
+    val nextWindowBase = nextWindowBaseOpt.get
+    val actualCommitMask = actualCommitMaskOpt.get
+
+    def calcNeedFlushFor(idx: UInt): Bool =
+      redirectValidReg && (Mux(
+        redirectEnd > redirectBegin,
+        (idx > redirectBegin) && (idx < redirectEnd),
+        (idx > redirectBegin) || (idx < redirectEnd),
+      ) || redirectAll)
+
+    def calcCommitCondFor(idx: UInt): Bool =
+      actualCommitMask.zip(deqPtrVec).map { case (v, p) => v && p.value === idx }.reduce(_ || _)
+
+    // Shared pure entry transition function used by BOTH robEntries(0..RobSize-1)
+    // and deqWindow(0..CommitWidth-1) so main storage and read-side bypass can never diverge (B01/M01).
+    def applyRobEntryUpdate(
+      base: RobEntryBundle,
+      idx: UInt,
+      allocUop: EnqRobUop,
+      allocating: Bool,
+      commitCond: Bool,
+      needFlush: Bool,
+      checkAssert: Boolean,
+    ): RobEntryBundle = {
+      val next = WireInit(base)
+      val enqHits = enqUopHitsFor(idx)
+      val hasAnyUopHit = Cat(enqHits).orR
+      val hasLastUopHit = enqHits.zip(in.enq.req).map { case (h, r) => h && r.bits.lastUop }.reduce(_ || _)
+      val realDestEnqNum = PopCount(enqNeedWriteRFSeq.zip(enqHits).map { case (w, h) => w && h })
+      val uopsBelong = enqHits.zip(in.enq.req.map(_.bits))
+      val formerHits = enqHits.zip(in.enq.req).map { case (h, r) => h && r.bits.robIdx.isFormer }
+      val hasFormerUopHit = Cat(formerHits).orR
+      val youngestUop = ParallelPosteriorityMux(uopsBelong)
+      val youngestFormerUop = ParallelPosteriorityMux(formerHits.zip(in.enq.req.map(_.bits)))
+
+      val downgradeToFormer = base.valid && redirectFlushesLatterOnly &&
+        (in.redirect.bits.robIdx.value === idx) && CompressType.isNotNORMAL(base.entryPairType)
+
+      // A02 (P2B-N01): check continuation precondition outside P1/P2/P3 priority chain
+      if (checkAssert && coreParams.EnableKmhV5ForwardBackend && backendParams.debugEn) {
+        when(!allocating && hasAnyUopHit) {
+          assert(base.valid && !base.enqComplete.get, "A02: non-allocating continuation hit invalid or complete ROB entry")
+          assert(!commitCond && !needFlush, "A02: non-allocating continuation overlapped P1 commit/flush clear")
+        }
+      }
+
+      when(commitCond || needFlush) { // P1: commit or redirect clear
+        if (checkAssert && backendParams.debugEn) {
+          assert(!allocating, "P1 clearValid and P2 allocating must be mutually exclusive")
+        }
+        next.valid := false.B
+      }.elsewhen(allocating) { // P2: new entry allocation
+        if (checkAssert && backendParams.debugEn) {
+          assert(!base.valid && !in.redirect.valid, "P2 allocating must target invalid entry without redirect")
+        }
+        next.connectEnq(allocUop)
+        next.valid := true.B
+        next.realDestSize := realDestEnqNum
+        next.enqComplete.foreach(_ := hasLastUopHit)
+        next.traceBlockInPipe.itype := youngestUop.traceBlockInPipe.itype
+        next.traceBlockInPipe.ilastsize := youngestUop.traceBlockInPipe.ilastsize
+        next.formerTraceBlockInPipe.iretire := allocUop.formerTraceIretire
+        next.formerTraceBlockInPipe.itype := youngestFormerUop.traceBlockInPipe.itype
+        next.formerTraceBlockInPipe.ilastsize := youngestFormerUop.traceBlockInPipe.ilastsize
+      }.elsewhen(base.valid) { // P3: updates to live entry
+        // P3a: cross-cycle continuation uops
+        when(hasAnyUopHit) {
+          if (checkAssert && backendParams.debugEn) {
+            assert(!base.enqComplete.get && !in.redirect.valid, "P3a continuation hit complete entry or during redirect")
+          }
+          next.realDestSize := base.realDestSize + realDestEnqNum
+          next.enqComplete.foreach(_ := base.enqComplete.get || hasLastUopHit)
+          next.traceBlockInPipe.itype := youngestUop.traceBlockInPipe.itype
+          next.traceBlockInPipe.ilastsize := youngestUop.traceBlockInPipe.ilastsize
+          when(hasFormerUopHit) {
+            next.formerTraceBlockInPipe.itype := youngestFormerUop.traceBlockInPipe.itype
+            next.formerTraceBlockInPipe.ilastsize := youngestFormerUop.traceBlockInPipe.ilastsize
+          }
+        }
+        // P3b: downgradeToFormer (mutually exclusive with P3a)
+        when(downgradeToFormer) {
+          next.entryPairType := CompressType.NORMAL
+          next.traceBlockInPipe := base.formerTraceBlockInPipe
+          next.enqComplete.foreach(_ := true.B)
+          when(CompressType.isCC(base.entryPairType) || CompressType.isCS(base.entryPairType)) {
+            next.realDestSize := base.complexSlotHasDest
+          }.elsewhen(CompressType.isSC(base.entryPairType)) {
+            next.realDestSize := base.realDestSize - base.complexSlotHasDest
+          }
+        }
+        // P3c: WB exception & former/latterNumWb decrement
+        val formerWbCnt = PopCount(in.writeback.map(wb => wb.valid && wb.bits.robIdx.value === idx && wb.bits.robIdx.isFormer))
+        val latterWbCnt = PopCount(in.writeback.map(wb => wb.valid && wb.bits.robIdx.value === idx && !wb.bits.robIdx.isFormer))
+        val canWbExcpNeedFlushSeq = excpWBs.zip(writebackNeedFlush).map { case (wb, needFlushWb) =>
+          wb.valid && needFlushWb && wb.bits.robIdx.value === idx
+        }
+        val wbFlushF = Cat(canWbExcpNeedFlushSeq.zip(excpWBs).map { case (c, wb) => c && wb.bits.robIdx.isFormer }).orR
+        val wbFlushL = Cat(canWbExcpNeedFlushSeq.zip(excpWBs).map { case (c, wb) => c && !wb.bits.robIdx.isFormer }).orR
+        when(wbFlushF || wbFlushL) {
+          next.slotNeedFlush := base.slotNeedFlush | Cat(wbFlushL, wbFlushF)
+        }
+        val clearF = wbFlushF || (base.slotNeedFlush(0) && !base.formerNumWb.orR)
+        val clearL = CompressType.isNORMAL(base.entryPairType) || downgradeToFormer ||
+          wbFlushF || wbFlushL || (base.slotNeedFlush.orR && !base.latterNumWb.orR)
+        next.formerNumWb := Mux(clearF, 0.U, base.formerNumWb - formerWbCnt)
+        next.latterNumWb := Mux(clearL, 0.U, base.latterNumWb - latterWbCnt)
+        if (checkAssert) {
+          assert(clearF || formerWbCnt <= base.formerNumWb, "ROB entry former writeback count underflow")
+          assert(clearL || latterWbCnt <= base.latterNumWb, "ROB entry latter writeback count underflow")
+        }
+        // P3d: branch WB Taken update (evaluated after P3a/P3b trace assignment)
+        val formerTaken = branchWBs.map(wb =>
+          wb.valid && wb.bits.robIdx.value === idx && wb.bits.robIdx.isFormer && wb.bits.redirect.get.bits.taken
+        ).reduce(_ || _)
+        when(!hasFormerUopHit && Itype.isNonTaken(base.formerTraceBlockInPipe.itype) && formerTaken) {
+          next.formerTraceBlockInPipe.itype := Itype.Taken
+        }
+        val youngestIsFormer = CompressType.isNORMAL(base.entryPairType) || downgradeToFormer
+        val preYoungestItype = Mux(downgradeToFormer, base.formerTraceBlockInPipe.itype, base.traceBlockInPipe.itype)
+        val youngestTaken = branchWBs.map(wb =>
+          wb.valid && wb.bits.robIdx.value === idx &&
+            (wb.bits.robIdx.isFormer === youngestIsFormer) &&
+            wb.bits.redirect.get.bits.taken
+        ).reduce(_ || _)
+        when(!hasAnyUopHit && Itype.isNonTaken(preYoungestItype) && youngestTaken) {
+          next.traceBlockInPipe.itype := Itype.Taken
+        }
+      }.otherwise {
+        if (checkAssert && backendParams.debugEn) {
+          assert(!hasAnyUopHit, "A02: non-allocating continuation hit invalid ROB entry")
+        }
+      }
+      next
+    }
+
+    // Update main ROB storage via unified applyRobEntryUpdate
+    for (i <- 0 until RobSize) {
+      val idx = i.U(log2Up(RobSize).W)
+      robEntries(i) := applyRobEntryUpdate(
+        base = robEntries(i),
+        idx = idx,
+        allocUop = enqBankSelectUops(i),
+        allocating = allocatingByEntry(i),
+        commitCond = calcCommitCondFor(idx),
+        needFlush = calcNeedFlushFor(idx),
+        checkAssert = true,
+      )
+    }
+
+    // 16-bank single-row-per-bank read + 10-way head-aligned sliding window + same-cycle full bypass
+    nextWindowBase := Mux(
+      stateNext === s_walk && !in.redirect.valid && !walkFinished,
+      walkPtrVec(0),
+      deqPtrVecNext(0),
+    )
+    windowBaseReg := nextWindowBase
+    val windowReadData = readWindowAligned(robEntries.toSeq, nextWindowBase.value)
+    for (k <- 0 until CommitWidth) {
+      val nextIdx = nextWindowBase.addEntries(k.U).value
+      val allocOH = allocatingOHFor(nextIdx)
+      val allocUop = Mux1H(allocOH, in.enq.req.map(_.bits))
+      val updatedEntry = applyRobEntryUpdate(
+        base = windowReadData(k),
+        idx = nextIdx,
+        allocUop = allocUop,
+        allocating = allocOH.asUInt.orR,
+        commitCond = calcCommitCondFor(nextIdx),
+        needFlush = calcNeedFlushFor(nextIdx),
+        checkAssert = false,
+      )
+      deqWindow(k).connectCommitEntry(updatedEntry, updatedEntry.isWritebacked)
     }
   }
-  deqBanking.updateDeqEntries(
-    deqEntries = deqEntriesBankOrder,
-    entries = deqBankRdataUpdate,
-    allWritebacked = rdataUpdateValid,
-    selectNextRow = allCommitted
-  )
 
   val commitReadAddrNext = Mux(stateNext === s_idle,
     VecInit(deqPtrVecNext.map(_.value)),
@@ -1118,41 +1455,65 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   enqPtrGenModule.in.hasBlockBackward := hasBlockBackward
   enqPtrGenModule.in.enq := VecInit(in.enq.req.map(req => req.valid && req.bits.firstUop))
 
-  // Dequeue pointer generator
-  deqPtrGenModule.in.state := state
-  deqPtrGenModule.in.deq_v := deqValidBankOrder
-  deqPtrGenModule.in.deq_w := deqAllWritebackedBankOrder
-  deqPtrGenModule.in.excp_state := excpState
-  deqPtrGenModule.in.intrBitSetReg := intrBitSetReg
-  deqPtrGenModule.in.hasNoSpecExec := hasWaitForward
-  deqPtrGenModule.in.allowOnlyOneCommit := allowOnlyOneCommit
-  deqPtrGenModule.in.interruptSafe := deqEntriesBankOrder(deqPtr.value(commitOffsetWidth - 1, 0)).interruptSafe
-  deqPtrGenModule.in.blockCommit := blockCommit
-  deqPtrGenModule.in.hasCommitted := hasCommitted
+  // Dequeue pointer generator (pow2 banking only)
+  deqPtrGenModuleOpt.foreach { deqPtrGenModule =>
+    deqPtrGenModule.in.state := state
+    deqPtrGenModule.in.deq_v := deqValidBankOrderOpt.get
+    deqPtrGenModule.in.deq_w := deqAllWritebackedBankOrderOpt.get
+    deqPtrGenModule.in.excp_state := excpState
+    deqPtrGenModule.in.intrBitSetReg := intrBitSetReg
+    deqPtrGenModule.in.hasNoSpecExec := hasWaitForward
+    deqPtrGenModule.in.allowOnlyOneCommit := allowOnlyOneCommit
+    deqPtrGenModule.in.interruptSafe := deqEntriesBankOrderOpt.get(deqPtr.value(commitOffsetWidth - 1, 0)).interruptSafe
+    deqPtrGenModule.in.blockCommit := blockCommit
+    deqPtrGenModule.in.hasCommitted := hasCommittedOpt.get
+  }
 
   // Snapshot enqueue shared by the rename buffer, VType buffer, and snapshot generator.
   val snptEnq = in.enq.canAccept && in.enq.req.map(x => x.valid && x.bits.snapshot).reduce(_ || _)
 
   // Rename buffer
-  val realDestSizeSeq = VecInit(deqEntriesBankOrder.zip(hasCommitted).map { case (entry, committed) =>
-    Mux(committed, 0.U, entry.realDestSize)
-  })
-  val walkDestSizeSeq = VecInit(deqEntriesBankOrder.zip(donotNeedWalk).map { case (entry, skip) =>
-    Mux(skip, 0.U, entry.realDestSize)
-  })
-  val commitSizeSumSeq = VecInit((0 until CommitWidth).map(i => realDestSizeSeq.take(i + 1).reduce(_ +& _)))
-  val walkSizeSumSeq = VecInit((0 until CommitWidth).map(i => walkDestSizeSeq.take(i + 1).reduce(_ +& _)))
-  val commitSizeSumCond = VecInit(commitValidThisLine.zip(hasCommitted).map { case (valid, committed) =>
-    (valid || committed) && out.commits.isCommit
-  })
-  val walkSizeSumCond = VecInit(out.commits.walkValid.zip(donotNeedWalk).map { case (valid, skip) =>
-    (valid || skip) && out.commits.isWalk
-  })
-  val commitSizeSum = PriorityMuxDefault(commitSizeSumCond.reverse.zip(commitSizeSumSeq.reverse), 0.U)
-  val walkSizeSum = PriorityMuxDefault(walkSizeSumCond.reverse.zip(walkSizeSumSeq.reverse), 0.U)
+  val (realDestSizeSeqOpt, walkDestSizeSeqOpt, commitSizeSumSeqOpt, walkSizeSumSeqOpt, commitSizeSumCondOpt, walkSizeSumCondOpt, commitSizeSum, walkSizeSum) =
+    if (usePow2DeqBanking) {
+      val deqEntriesBankOrder = deqEntriesBankOrderOpt.get
+      val hasCommitted = hasCommittedOpt.get
+      val donotNeedWalk = donotNeedWalkOpt.get
+      val commitValidThisLine = commitValidThisLineOpt.get
+      val realDestSizeSeq = VecInit(deqEntriesBankOrder.zip(hasCommitted).map { case (entry, committed) =>
+        Mux(committed, 0.U, entry.realDestSize)
+      })
+      val walkDestSizeSeq = VecInit(deqEntriesBankOrder.zip(donotNeedWalk).map { case (entry, skip) =>
+        Mux(skip, 0.U, entry.realDestSize)
+      })
+      val commitSizeSumSeq = VecInit((0 until CommitWidth).map(i => realDestSizeSeq.take(i + 1).reduce(_ +& _)))
+      val walkSizeSumSeq = VecInit((0 until CommitWidth).map(i => walkDestSizeSeq.take(i + 1).reduce(_ +& _)))
+      val commitSizeSumCond = VecInit(commitValidThisLine.zip(hasCommitted).map { case (valid, committed) =>
+        (valid || committed) && out.commits.isCommit
+      })
+      val walkSizeSumCond = VecInit(out.commits.walkValid.zip(donotNeedWalk).map { case (valid, skip) =>
+        (valid || skip) && out.commits.isWalk
+      })
+      val cSum = PriorityMuxDefault(commitSizeSumCond.reverse.zip(commitSizeSumSeq.reverse), 0.U)
+      val wSum = PriorityMuxDefault(walkSizeSumCond.reverse.zip(walkSizeSumSeq.reverse), 0.U)
+      (Some(realDestSizeSeq), Some(walkDestSizeSeq), Some(commitSizeSumSeq), Some(walkSizeSumSeq), Some(commitSizeSumCond), Some(walkSizeSumCond), cSum, wSum)
+    } else {
+      val deqWindow = deqWindowOpt.get
+      val actualCommitMask = actualCommitMaskOpt.get
+      val cSum = Mux(
+        out.commits.isCommit,
+        (0 until CommitWidth).map(k => Mux(actualCommitMask(k), deqWindow(k).realDestSize, 0.U)).reduce(_ +& _),
+        0.U,
+      )
+      val wSum = Mux(
+        out.commits.isWalk,
+        (0 until CommitWidth).map(k => Mux(out.commits.walkValid(k), deqWindow(k).realDestSize, 0.U)).reduce(_ +& _),
+        0.U,
+      )
+      (None, None, None, None, None, None, cSum, wSum)
+    }
   val deqVlsExcpCommitSize = RegEnable(
     commitHeadEntry.realDestSize,
-    0.U(log2Up(MaxUopSize + 1).W),
+    0.U(log2Up(math.max(MaxUopSize, RenameWidth) + 1).W),
     !deqVlsExcpNeedCommit && handleVlsExcp
   )
 
@@ -1639,13 +2000,28 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   val commitLoadVec = VecInit(commitLoadValid)
   val commitBranchVec = VecInit(commitBranchValid)
   val commitStoreVec = VecInit(commitStoreValid)
-  val perfEvents = Seq(
+  val trueCommitCntMaxWidth = log2Up(CommitWidth * RenameWidth + 1)
+  if (coreParams.EnableKmhV5ForwardBackend) {
+    require(
+      trueCommitCntMaxWidth > 6 && trueCommitCntMaxWidth <= 12,
+      s"trueCommitCntMaxWidth ($trueCommitCntMaxWidth) must fit in low 6-bit + high 6-bit HPM events",
+    )
+    if (backendParams.debugEn) {
+      when(isCommitReg) {
+        assert(
+          trueCommitCnt <= (CommitWidth * RenameWidth).U,
+          "[P2B-M01] trueCommitCnt exceeded CommitWidth * RenameWidth",
+        )
+      }
+    }
+  }
+  val basePerfEvents = Seq(
     ("rob_interrupt_num      ", out.flushOut.valid && intrEnable),
     ("rob_exception_num      ", out.flushOut.valid && deqHasExcp),
     ("rob_flush_pipe_num     ", out.flushOut.valid && isFlushPipe),
     ("rob_replay_inst_num    ", out.flushOut.valid && isFlushPipe && deqHasReplayInst),
     ("rob_commitUop          ", ifCommit(commitCnt)),
-    ("rob_commitInstr        ", ifCommitReg(trueCommitCnt)),
+    ("rob_commitInstr        ", ifCommitReg(if (coreParams.EnableKmhV5ForwardBackend) trueCommitCnt(5, 0) else trueCommitCnt)),
     ("rob_commitInstrFused   ", ifCommitReg(fuseCommitCnt)),
     ("rob_commitInstrLoad    ", ifCommitReg(PopCount(RegEnable(commitLoadVec, isCommit)))),
     ("rob_commitInstrBranch  ", ifCommitReg(PopCount(RegEnable(commitBranchVec, isCommit)))),
@@ -1660,6 +2036,13 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     ("BR_MIS_PRED            ", misPred),
     ("TOTAL_FLUSH            ", in.redirect.valid)
   )
+  // P2B-M01: In 10-wide V5 compressed ROB, single-cycle trueCommitCnt can reach 100 (> 63).
+  // Append lossless high bits (rob_commitInstr + 64 * rob_commitInstr_hi) for V5 while keeping V3 HPM table identical.
+  val perfEvents = if (coreParams.EnableKmhV5ForwardBackend) {
+    basePerfEvents :+ ("rob_commitInstr_hi     ", ifCommitReg(trueCommitCnt(trueCommitCntMaxWidth - 1, 6)))
+  } else {
+    basePerfEvents
+  }
   require(perfEvents.length == out.perfEvents.length)
   generatePerfEvent()
 
@@ -1688,15 +2071,44 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
       }
     }
 
-    // Sample the same row on the same edge as the functional dequeue cache.
-    val deqDebugRead = deqBanking.readRows(entries.map(_.commit), deqBankRaddr, backendParams.debugEn)
-    for (bank <- 0 until CommitWidth) {
-      val debug = Mux(allCommitted, deqDebugRead(bank + CommitWidth), deqDebugRead(bank))
-      deqEntriesBankOrder(bank).connectCommitDebug(debug)
-    }
-    if (backendParams.debugEn) {
-      dontTouch(entries)
-      dontTouch(deqDebugRead)
+    // Sample the same row/window on the same edge as the functional dequeue cache.
+    if (usePow2DeqBanking) {
+      val deqDebugRead = deqBankingOpt.get.readRows(entries.map(_.commit), deqBankRaddrOpt.get, backendParams.debugEn)
+      for (bank <- 0 until CommitWidth) {
+        val debug = Mux(allCommittedOpt.get, deqDebugRead(bank + CommitWidth), deqDebugRead(bank))
+        deqEntriesBankOrderOpt.get(bank).connectCommitDebug(debug)
+      }
+      if (backendParams.debugEn) {
+        dontTouch(entries)
+        dontTouch(deqDebugRead)
+      }
+    } else {
+      val nextWindowBase = nextWindowBaseOpt.get
+      val deqDebugRead = readWindowAligned(entries.map(_.commit), nextWindowBase.value)
+      for (k <- 0 until CommitWidth) {
+        val nextIdx = nextWindowBase.addEntries(k.U).value
+        val allocOH = allocatingOHFor(nextIdx)
+        val allocUop = Mux1H(allocOH, in.enq.req.map(_.bits))
+        val debugNext = WireInit(deqDebugRead(k))
+        when(allocOH.asUInt.orR) {
+          val enqDbg = Wire(new RobEntryDebugBundle)
+          enqDbg := DontCare
+          enqDbg.connectEnq(allocUop)
+          debugNext := enqDbg.commit
+        }
+        val downgradeHit = redirectFlushesLatterOnly && in.redirect.bits.robIdx.value === nextIdx &&
+          CompressType.isNotNORMAL(robEntries(nextIdx).entryPairType)
+        debugNext.noCompressReason.foreach { reason =>
+          when(downgradeHit) {
+            reason := NoCompressReason.flushedHalf
+          }
+        }
+        deqWindowOpt.get(k).connectCommitDebug(debugNext)
+      }
+      if (backendParams.debugEn) {
+        dontTouch(entries)
+        dontTouch(deqDebugRead)
+      }
     }
   }
 
@@ -1807,15 +2219,38 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   XSPerfAccumulate("writeback", PopCount((0 until RobSize).map(i => robEntries(i).valid && robEntries(i).isWritebacked)))
   XSPerfAccumulate("walkInstr", Mux(out.commits.isWalk, PopCount(out.commits.walkValid), 0.U))
   XSPerfAccumulate("walkCycleTotal", walkState)
-  XSPerfAccumulate("waitRabWalkEnd", walkState && walkFinished && !rab.in.status.walkEnd)
-  private val walkCycle = RegInit(0.U(8.W))
-  private val waitRabWalkCycle = RegInit(0.U(8.W))
-  walkCycle := Mux(in.redirect.valid, 0.U, Mux(walkState, walkCycle + 1.U, 0.U))
-  waitRabWalkCycle := Mux(walkState && walkFinished, 0.U, Mux(walkState, walkCycle + 1.U, 0.U))
+  if (coreParams.EnableKmhV5ForwardBackend) {
+    val walkCycle = RegInit(0.U(8.W))
+    val waitRabWalkCycle = RegInit(0.U(8.W))
+    val robWalkDone = walkState && walkFinished && !redirectValidReg && !in.redirect.valid
+    val robWalkDonePrev = RegNext(robWalkDone, false.B)
+    val isPureWaitRabCycle = robWalkDone && !out.commits.walkValid.asUInt.orR && !rab.in.status.walkEnd
+    walkCycle := Mux(in.redirect.valid, 0.U, Mux(walkState, walkCycle + 1.U, 0.U))
+    waitRabWalkCycle := Mux(
+      in.redirect.valid || !walkState,
+      0.U,
+      Mux(isPureWaitRabCycle, waitRabWalkCycle + 1.U, waitRabWalkCycle),
+    )
+    XSPerfAccumulate("waitRabWalkEnd", isPureWaitRabCycle)
+    XSPerfHistogram("walkRobCycleHist", walkCycle, robWalkDone && !robWalkDonePrev, 0, 32)
+    XSPerfHistogram("walkRabExtraCycleHist", waitRabWalkCycle, walkState && stateNext === s_idle, 0, 32)
+    XSPerfHistogram("walkTotalCycleHist", walkCycle, walkState && stateNext === s_idle, 0, 32)
+    val robDowngradeEvent = redirectFlushesLatterOnly &&
+      robEntries(in.redirect.bits.robIdx.value).valid &&
+      CompressType.isNotNORMAL(robEntries(in.redirect.bits.robIdx.value).entryPairType)
+    XSPerfAccumulate("rob_downgrade_to_former", robDowngradeEvent)
+    XSPerfAccumulate("rob_commit_full_10", out.commits.isCommit && PopCount(out.commits.commitValid) === CommitWidth.U)
+  } else {
+    XSPerfAccumulate("waitRabWalkEnd", walkState && walkFinished && !rab.in.status.walkEnd)
+    val walkCycle = RegInit(0.U(8.W))
+    val waitRabWalkCycle = RegInit(0.U(8.W))
+    walkCycle := Mux(in.redirect.valid, 0.U, Mux(walkState, walkCycle + 1.U, 0.U))
+    waitRabWalkCycle := Mux(walkState && walkFinished, 0.U, Mux(walkState, walkCycle + 1.U, 0.U))
 
-  XSPerfHistogram("walkRobCycleHist", walkCycle, walkState && walkFinished, 0, 32)
-  XSPerfHistogram("walkRabExtraCycleHist", waitRabWalkCycle, walkState && walkFinished && rab.in.status.walkEnd, 0, 32)
-  XSPerfHistogram("walkTotalCycleHist", walkCycle, walkState && stateNext === s_idle, 0, 32)
+    XSPerfHistogram("walkRobCycleHist", walkCycle, walkState && walkFinished, 0, 32)
+    XSPerfHistogram("walkRabExtraCycleHist", waitRabWalkCycle, walkState && walkFinished && rab.in.status.walkEnd, 0, 32)
+    XSPerfHistogram("walkTotalCycleHist", walkCycle, walkState && stateNext === s_idle, 0, 32)
+  }
 
   private val deqNotWritebacked = robEntries(deqPtr.value).valid && !robEntries(deqPtr.value).isWritebacked
   private val deqHeadInfo = debug_microOp(deqPtr.value).head
@@ -2446,42 +2881,136 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     }
   }
 
+  // V5 high-risk RTL assertions (A01, A03, A03b, A04, A05, A06) — strictly isolated to V5 && debugEn (C01)
+  if (coreParams.EnableKmhV5ForwardBackend && backendParams.debugEn) {
+    val rabDbg = rab.out.debug.get
+    val vtbDbg = vtypeBuffer.out.debug.get
+    // A01: sliding window matches main robEntries storage every cycle (incl. P2B-S01 whole-window alignment)
+    deqWindowOpt.foreach { deqWindow =>
+      val windowBaseReg = windowBaseRegOpt.get
+      when(normalState) {
+        assert(windowBaseReg.isSameEntry(deqPtr), "[A01] windowBaseReg diverged from deqPtr in normalState")
+      }
+      when(out.commits.walkValid.asUInt.orR) {
+        assert(
+          windowBaseReg.isSameEntry(walkingPtrVec.head),
+          "[A06] windowBaseReg diverged from walkingPtrVec.head during walk",
+        )
+      }
+      for (k <- 0 until CommitWidth) {
+        val wIdx = windowBaseReg.addEntries(k.U).value
+        val ref = robEntries(wIdx)
+        val win = deqWindow(k)
+        assert(win.valid === ref.valid, s"[A01] deqWindow($k).valid diverged from robEntries")
+        when(win.valid) {
+          assert(
+            win.allWritebacked === ref.isWritebacked &&
+              win.enqComplete.get === ref.enqComplete.get &&
+              win.realDestSize === ref.realDestSize &&
+              win.entryPairType === ref.entryPairType &&
+              win.slotNeedFlush === ref.slotNeedFlush &&
+              win.needVTB === ref.needVTB &&
+              win.interruptSafe === ref.interruptSafe &&
+              win.ftqIdx === ref.ftqIdx &&
+              win.ftqOffset === ref.ftqOffset &&
+              win.slotHeadRvcMask === ref.slotHeadRvcMask &&
+              win.predTaken === ref.predTaken &&
+              win.formerTraceIretire === ref.formerTraceBlockInPipe.iretire &&
+              win.traceBlockInPipe.itype === ref.traceBlockInPipe.itype &&
+              win.traceBlockInPipe.iretire === ref.traceBlockInPipe.iretire &&
+              win.traceBlockInPipe.ilastsize === ref.traceBlockInPipe.ilastsize,
+            s"[A01] deqWindow($k) metadata diverged from robEntries",
+          )
+        }
+      }
+      // A03: ordinary commit requires valid && allWritebacked && enqComplete
+      val actualCommitMask = actualCommitMaskOpt.get
+      for (k <- 0 until CommitWidth) {
+        when(actualCommitMask(k)) {
+          assert(
+            deqWindow(k).valid && deqWindow(k).allWritebacked && deqWindow(k).enqComplete.get,
+            s"[A03] commit lane $k retired incomplete or unwritebacked entry",
+          )
+        }
+      }
+      // A03b: VLS special commit invariants
+      when(handleVlsExcp) {
+        assert(
+          commitHeadEntry.enqComplete.get &&
+            commitHeadEntry.realDestSize === robEntries(deqPtr.value).realDestSize,
+          "[A03b] handleVlsExcp fired before enqComplete or realDestSize diverged",
+        )
+      }
+      when(deqVlsExcpNeedCommit) {
+        assert(
+          !hasCommit && !walkState && rabDbg.isIdle,
+          "[A03b] VLS special commit must not overlap normal commit or walk",
+        )
+      }
+      // A06: walk invariants
+      for (k <- 0 until CommitWidth) {
+        when(out.commits.walkValid(k)) {
+          assert(robEntries(walkingPtrVec(k).value).valid, s"[A06] walk lane $k read invalid ROB entry")
+        }
+      }
+      when(walkState) {
+        assert(actualCommitCountOpt.get === 0.U, "[A06] actualCommitCount must be 0 during walkState")
+      }
+    }
+    // A04: steady-state RAB/ROB conservation via legal debug IO
+    when(
+      state === s_idle && rabDbg.isIdle && !in.redirect.valid && !redirectValidReg &&
+        !deqVlsExcpLock && !deqVlsExcpNeedCommit
+    ) {
+      val robValidRealDestSum = robEntries.map(e => Mux(e.valid, e.realDestSize, 0.U)).reduce(_ +& _)
+      assert(
+        rabDbg.numValidEntries === robValidRealDestSum +& rabDbg.commitSize,
+        "[A04] RAB occupancy mismatch against ROB valid realDestSize sum + RAB pending commitSize",
+      )
+    }
+    // A05: ROB/RAB/VTypeBuffer idle synchronization
+    when(state === s_idle) {
+      assert(rabDbg.isIdle && vtbDbg.isIdle, "[A05] ROB returned to s_idle while RAB or VTypeBuffer is not idle")
+    }
+  }
+
   // dontTouch for debug
   if (backendParams.debugEn) {
     dontTouch(enqPtrVec)
     dontTouch(deqPtrVec)
     dontTouch(robEntries)
-    dontTouch(deqEntriesBankOrder)
-    dontTouch(deqBankRaddr)
-    dontTouch(deqBankRaddrNext)
-    dontTouch(deqBankRdata)
-    dontTouch(deqBankRdataUpdate)
+    deqEntriesBankOrderOpt.foreach(dontTouch(_))
+    deqWindowOpt.foreach(dontTouch(_))
+    deqBankRaddrOpt.foreach(dontTouch(_))
+    deqBankRaddrNextOpt.foreach(dontTouch(_))
+    deqBankRdataOpt.foreach(dontTouch(_))
+    deqBankRdataUpdateOpt.foreach(dontTouch(_))
     val excpWBsVec = MixedVecInit(excpWBs)
     dontTouch(excpWBsVec)
-    dontTouch(deqAllWritebackedBankOrder)
-    dontTouch(deqValidBankOrder)
-    dontTouch(commitSizeSumSeq)
-    dontTouch(walkSizeSumSeq)
-    dontTouch(commitSizeSumCond)
-    dontTouch(walkSizeSumCond)
+    deqAllWritebackedBankOrderOpt.foreach(dontTouch(_))
+    deqValidBankOrderOpt.foreach(dontTouch(_))
+    commitSizeSumSeqOpt.foreach(dontTouch(_))
+    walkSizeSumSeqOpt.foreach(dontTouch(_))
+    commitSizeSumCondOpt.foreach(dontTouch(_))
+    walkSizeSumCondOpt.foreach(dontTouch(_))
     dontTouch(commitSizeSum)
     dontTouch(walkSizeSum)
-    dontTouch(realDestSizeSeq)
-    dontTouch(walkDestSizeSeq)
+    realDestSizeSeqOpt.foreach(dontTouch(_))
+    walkDestSizeSeqOpt.foreach(dontTouch(_))
     dontTouch(out.commits)
     dontTouch(commitIsVTypeVec)
     dontTouch(walkIsVTypeVec)
-    dontTouch(commitValidThisLine)
+    commitValidThisLineOpt.foreach(dontTouch(_))
     dontTouch(commitReadAddrNext)
-    dontTouch(donotNeedWalk)
+    donotNeedWalkOpt.foreach(dontTouch(_))
     dontTouch(walkPtrVecNext)
     dontTouch(walkPtrVec)
     dontTouch(deqPtrVecNext)
-    dontTouch(deqPtrVecForWalk)
-    dontTouch(snapPtrReadBank)
-    dontTouch(snapPtrVecForWalk)
+    deqPtrVecForWalkOpt.foreach(dontTouch(_))
+    snapPtrReadBankOpt.foreach(dontTouch(_))
+    snapPtrVecForWalkOpt.foreach(dontTouch(_))
     dontTouch(walkFinished)
-    dontTouch(changeBankAddrToDeqPtr)
+    changeBankAddrToDeqPtrOpt.foreach(dontTouch(_))
   }
   if (env.EnableDifftest || env.FullBasicDiff) {
     out.commits.info.map(info => dontTouch(info.debug_pc.get))
@@ -2619,7 +3148,10 @@ object Rob {
     val debugRolling = new RobDebugRollingIO
 
     // Hardware performance events.
-    val perfEvents = Output(Vec(PerfEventCount, new PerfEvent))
+    val perfEvents = Output(Vec(
+      if (coreParams.EnableKmhV5ForwardBackend) PerfEventCount + 1 else PerfEventCount,
+      new PerfEvent,
+    ))
 
     // Critical error notifications.
     val criticalErrors = Output(Vec(CriticalErrorCount, Bool()))

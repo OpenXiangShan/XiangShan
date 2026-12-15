@@ -375,6 +375,50 @@ class DataPath(implicit p: Parameters, params: BackendParams, param: SchdBlockPa
         sink <> source
       }
     }
+
+    // A12 (P2B-M02): 64-bit RegCache data scoreboard aligned to OG1 consumer read,
+    // including same-cycle IntRF write bypass from intRfWen/intRfWaddr/intRfWdata.
+    if (coreParams.EnableKmhV5ForwardBackend && backendParams.debugEn && backendParams.basicDebugEn) {
+      val a12RfSameCycleHits = collection.mutable.ArrayBuffer.empty[Bool]
+      for (i <- fromIntIQ.indices; j <- fromIntIQ(i).indices) {
+        val exuParams = fromIntIQ(i)(j).bits.exuParams
+        if (exuParams.isIntExeUnit || (exuParams.isMemExeUnit && exuParams.readIntRf)) {
+          val s0 = fromIntIQ(i)(j)
+          val s1 = toExu(i)(j)
+          val s1Flushed = s1.bits.robIdx.needFlush(io.flush)
+          val s1LdCancelled = LoadShouldCancel(s1.bits.loadDependency, io.ldCancel)
+          for (k <- 0 until exuParams.numIntSrc) {
+            val s1Psrc = RegEnable(fromIQDeqOg1Payload(i)(j).psrc(k), s0.fire)
+            val s1ReadRC = RegEnable(s0.bits.dataSources(k).readRegCache, false.B, s0.fire)
+            val s1UseRC = s1.fire && s1ReadRC && !s1Flushed && !s1LdCancelled
+            val rfHit = VecInit(intRfWen.indices.map { p =>
+              intRfWen(p) && intRfWaddr(p) === s1Psrc
+            })
+            val anyRfHit = rfHit.asUInt.orR
+            a12RfSameCycleHits += (s1UseRC && s1Psrc =/= 0.U && anyRfHit)
+            val goldenVal = Mux(
+              s1Psrc === 0.U,
+              0.U,
+              Mux(anyRfHit, Mux1H(rfHit, intRfWdata), intDiffReadData.get(s1Psrc)),
+            )
+            when(s1UseRC) {
+              when(s1Psrc =/= 0.U) {
+                assert(
+                  PopCount(rfHit) <= 1.U,
+                  s"[A12] multiple IntRF write ports hit same s1Psrc on ${exuParams.name} src$k",
+                )
+              }
+              assert(
+                s1_RCReadData(i)(j)(k) === goldenVal,
+                p"[A12] RegCache data mismatch on ${exuParams.name} src$k: psrc=$s1Psrc " +
+                  p"rc=0x${Hexadecimal(s1_RCReadData(i)(j)(k))} golden=0x${Hexadecimal(goldenVal)}",
+              )
+            }
+          }
+        }
+      }
+      XSPerfAccumulate("regcache_a12_rf_same_cycle_hit", PopCount(a12RfSameCycleHits.toSeq))
+    }
   }
   else if (param.isFpSchd) {
     val fpRfRaddr = Wire(Vec(params.numPregRd(FpData()), UInt(fpSchdParams.pregIdxWidth.W)))

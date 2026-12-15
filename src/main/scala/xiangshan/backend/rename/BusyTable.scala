@@ -169,7 +169,7 @@ class BusyTable(numReadPorts: Int, numWritePorts: Int, numPhyPregs: Int, pregWB:
 
   val oddTable = table.asBools.zipWithIndex.filter(_._2 % 2 == 1).map(_._1)
   val evenTable = table.asBools.zipWithIndex.filter(_._2 % 2 == 0).map(_._1)
-  val busyCount = RegNext(RegNext(PopCount(oddTable)) + RegNext(PopCount(evenTable)))
+  val busyCount = RegNext(RegNext(PopCount(oddTable)) +& RegNext(PopCount(evenTable)))
 
   XSPerfAccumulate("busy_count", PopCount(table))
 

@@ -737,7 +737,7 @@ class BankedDataArray(implicit p: Parameters) extends AbstractBankedDataArray {
   })
 
   // read each bank, get bank result
-  val rr_bank_conflict = Seq.tabulate(LoadPipelineWidth)(x => Seq.tabulate(LoadPipelineWidth)(y => {
+  val rr_bank_conflict_main = Seq.tabulate(LoadPipelineWidth)(x => Seq.tabulate(LoadPipelineWidth)(y => {
     if (x == y) {
       false.B
     } else {
@@ -746,20 +746,55 @@ class BankedDataArray(implicit p: Parameters) extends AbstractBankedDataArray {
       (io.read(x).bits.bankMask & io.read(y).bits.bankMask) =/= 0.U &&
       set_addrs(x) =/= set_addrs(y)
     }
+  }))
+
+  // Preserve outer signal names rr_bank_conflict and load_req_with_bank_conflict (RN3):
+  // V3 (<=3 LDU) uses main matrix bit-for-bit; V5 (>3 LDU) merges main + dup conflict matrices.
+  val rr_bank_conflict = if (LoadPipelineWidth <= 3) {
+    rr_bank_conflict_main
+  } else {
+    val rr_bank_conflict_dup = Seq.tabulate(LoadPipelineWidth)(x => Seq.tabulate(LoadPipelineWidth)(y => {
+      if (x == y) {
+        false.B
+      } else {
+        io.read(x).valid && io.read(y).valid &&
+        div_addrs_dup(x) === div_addrs_dup(y) &&
+        (io.read(x).bits.bankMask & io.read(y).bits.bankMask) =/= 0.U &&
+        set_addrs_dup(x) =/= set_addrs_dup(y)
+      }
+    }))
+    Seq.tabulate(LoadPipelineWidth)(x => Seq.tabulate(LoadPipelineWidth)(y =>
+      rr_bank_conflict_main(x)(y) || rr_bank_conflict_dup(x)(y)
+    ))
   }
-  ))
 
   val load_req_with_bank_conflict = rr_bank_conflict.map(_.reduce(_ || _))
   val load_req_valid = io.read.map(_.valid)
   val load_req_lqIdx = io.read.map(_.bits.lqIdx)
   val load_req_index = (0 until LoadPipelineWidth).map(_.asUInt)
 
-  val load_req_bank_conflict_selcet = selcetOldestPort(load_req_with_bank_conflict, load_req_lqIdx, load_req_index)
-  val load_req_bank_select_port  = UIntToOH(load_req_bank_conflict_selcet._2).asBools
+  val rr_bank_conflict_oldest: Seq[Bool] = if (LoadPipelineWidth <= 3) {
+    val load_req_bank_conflict_selcet = selcetOldestPort(load_req_with_bank_conflict, load_req_lqIdx, load_req_index)
+    val load_req_bank_select_port  = UIntToOH(load_req_bank_conflict_selcet._2).asBools
 
-  val rr_bank_conflict_oldest = (0 until LoadPipelineWidth).map(i =>
-    !load_req_bank_select_port(i) && load_req_with_bank_conflict(i)
-  )
+    (0 until LoadPipelineWidth).map(i =>
+      !load_req_bank_select_port(i) && load_req_with_bank_conflict(i)
+    )
+  } else {
+    // Pairwise oldest arbitration (B04/NB3): compute each unordered pair (i < j) once;
+    // equal full LqPtr tie-breaks to lower port index.
+    val pairJBeatsI: Map[(Int, Int), Bool] = (for {
+      i <- 0 until LoadPipelineWidth
+      j <- (i + 1) until LoadPipelineWidth
+    } yield (i, j) -> (load_req_lqIdx(j) < load_req_lqIdx(i))).toMap
+
+    (0 until LoadPipelineWidth).map { i =>
+      (0 until LoadPipelineWidth).filter(_ != i).map { j =>
+        val jBeatsI = if (i < j) pairJBeatsI((i, j)) else !pairJBeatsI((j, i))
+        rr_bank_conflict(i)(j) && jBeatsI
+      }.reduce(_ || _)
+    }
+  }
 
   val rrl_bank_conflict = Wire(Vec(LoadPipelineWidth, Bool()))
   val rrl_bank_conflict_intend = Wire(Vec(LoadPipelineWidth, Bool()))
@@ -875,7 +910,23 @@ class BankedDataArray(implicit p: Parameters) extends AbstractBankedDataArray {
         line_set_addr,
         PriorityMux(Seq.tabulate(LoadPipelineWidth)(i => bank_addr_matchs_dup(i) -> set_addrs_dup(i)))
       )
-      val read_enable = bank_addr_matchs.asUInt.orR || readline_match
+      val read_enable = if (LoadPipelineWidth > 3 && DuplicatedQueryBankSeq.contains(bank_index)) {
+        bank_addr_matchs_dup.asUInt.orR || readline_match
+      } else {
+        bank_addr_matchs.asUInt.orR || readline_match
+      }
+      if (LoadPipelineWidth > 3 && backendParams.debugEn) {
+        for (x <- 0 until LoadPipelineWidth; y <- (x + 1) until LoadPipelineWidth) {
+          assert(
+            !(bank_addr_matchs(x) && bank_addr_matchs(y) && set_addrs(x) =/= set_addrs(y)),
+            s"BankedDataArray main set conflict survived arbitration at div=$div_index bank=$bank_index ports=($x,$y)"
+          )
+          assert(
+            !(bank_addr_matchs_dup(x) && bank_addr_matchs_dup(y) && set_addrs_dup(x) =/= set_addrs_dup(y)),
+            s"BankedDataArray dup set conflict survived arbitration at div=$div_index bank=$bank_index ports=($x,$y)"
+          )
+        }
+      }
 
       // read raw data
       val data_bank = data_banks(div_index)(bank_index)

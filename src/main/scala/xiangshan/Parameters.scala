@@ -119,6 +119,7 @@ case class XSCoreParameters
   IssueQueueSize: Int = 20,
   IssueQueueCompEntrySize: Int = 12,
   EnableBackendV2Config: Boolean = false,
+  EnableKmhV5ForwardBackend: Boolean = false,
   EnableDispatchIQBalanceOpt: Boolean = true,
   intPreg: PregParams = IntPregParams(
     numEntries = 224,
@@ -325,7 +326,7 @@ case class XSCoreParameters
   val maxElemPerVreg: Int = VLEN / minVecElen
 
   val RegCacheSize = IntRegCacheSize + MemRegCacheSize
-  val RegCacheIdxWidth = log2Up(RegCacheSize)
+  val RegCacheIdxWidth = Math.max(log2Up(IntRegCacheSize), log2Up(MemRegCacheSize)) + 1
 
   val intSchdParams = {
     implicit val schdType: SchedulerType = IntScheduler()
@@ -540,7 +541,7 @@ case class XSCoreParameters
     )
   }
 
-  def PregIdxWidthMax = intPreg.addrWidth max vfPreg.addrWidth
+  def PregIdxWidthMax = intPreg.addrWidth max fpPreg.addrWidth max vfPreg.addrWidth
 
   def iqWakeUpParams = {
     Seq(
@@ -569,9 +570,27 @@ case class XSCoreParameters
 
   val backendParams: BackendParams = backend.BackendParams(
     Map(
-      IntScheduler() -> (if (EnableBackendV2Config) backend.BackendV2SchdParams.intSchdParams else intSchdParams),
-      FpScheduler()  -> (if (EnableBackendV2Config) backend.BackendV2SchdParams.fpSchdParams else fpSchdParams),
-      VecScheduler() -> (if (EnableBackendV2Config) backend.BackendV2SchdParams.vecSchdParams else vecSchdParams),
+      IntScheduler() -> (
+        if (EnableBackendV2Config) backend.BackendV2SchdParams.intSchdParams
+        else if (EnableKmhV5ForwardBackend)
+          backend.KmhV5ForwardSchdParams.intSchdParams(
+            intPreg,
+            intSchdVlWbPort,
+            IssueQueueSize,
+            IssueQueueCompEntrySize,
+          )
+        else intSchdParams
+      ),
+      FpScheduler() -> (
+        if (EnableBackendV2Config) backend.BackendV2SchdParams.fpSchdParams
+        else if (EnableKmhV5ForwardBackend) backend.KmhV5ForwardSchdParams.fpSchdParams(fpPreg)
+        else fpSchdParams
+      ),
+      VecScheduler() -> (
+        if (EnableBackendV2Config) backend.BackendV2SchdParams.vecSchdParams
+        else if (EnableKmhV5ForwardBackend) backend.KmhV5ForwardSchdParams.vecSchdParams(vfPreg)
+        else vecSchdParams
+      ),
     ),
     Seq(
       intPreg,
@@ -581,7 +600,9 @@ case class XSCoreParameters
       vlPreg,
       fakeIntPreg
     ),
-    (if (EnableBackendV2Config) backend.BackendV2SchdParams.iqWakeUpParams else iqWakeUpParams),
+    if (EnableBackendV2Config) backend.BackendV2SchdParams.iqWakeUpParams
+    else if (EnableKmhV5ForwardBackend) backend.KmhV5ForwardSchdParams.iqWakeUpParams
+    else iqWakeUpParams,
   )
 
   // Parameters for trace extension.

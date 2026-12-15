@@ -157,6 +157,7 @@ class LsqWrapper(implicit p: Parameters) extends XSModule
     val specialMode = Output(Bool())
 
     val diffStore = OptionWrapper(debugEn, Flipped(new DiffStoreIO))
+    val vlqDbgEnqPtr = Option.when(coreParams.EnableKmhV5ForwardBackend && backendParams.debugEn)(Output(new LqPtr))
   })
 
   val loadQueue = Module(new LoadQueue)
@@ -179,6 +180,7 @@ class LsqWrapper(implicit p: Parameters) extends XSModule
   io.sqCanAccept := storeQueue.io.enq.canAccept
   loadQueue.io.enq.sqCanAccept := storeQueue.io.enq.canAccept
   io.lqDeqPtr := loadQueue.io.lqDeqPtr
+  io.vlqDbgEnqPtr.zip(loadQueue.io.vlqDbgEnqPtr).foreach { case (out, in) => out := in }
   io.sqDeqPtr := storeQueue.io.sqDeqPtr
   io.rarValidCount := loadQueue.io.rarValidCount
   for (i <- io.enq.req.indices) {

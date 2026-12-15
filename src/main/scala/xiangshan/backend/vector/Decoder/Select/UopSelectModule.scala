@@ -3,7 +3,11 @@ package xiangshan.backend.vector.Decoder.Select
 import chisel3._
 import chisel3.util._
 import xiangshan.backend.vector.Decoder.RVVDecodeUtil.UopNumOHsPattern
-import xiangshan.backend.vector.Decoder.Select.ChannelUopSelectUtil.{genDecodeOutPort2, genUopNumPatterns2}
+import xiangshan.backend.vector.Decoder.Select.ChannelUopSelectUtil.{
+  genDecodeOutPort2,
+  genUopNumPatterns2,
+  toFilteredPorts,
+}
 import xiangshan.backend.vector.Decoder.UopBufferCtrlDecoderUtil.{UopNumPattern, UopNumWithChannelUopNum, UopSelectBundle}
 import xiangshan.backend.vector.HasVectorSettings
 import xiangshan.backend.vector.util.ChiselTypeExt._
@@ -22,6 +26,18 @@ class UopSelectModule[T1 <: Data, T2 <: Data](
 ) extends Module with HasVectorSettings {
 
   override def desiredName: String = s"UopSelectModule_${uopBundle}_${mopBundle}"
+
+  require(filteredPorts.length >= uopWidth, s"filteredPorts length (${filteredPorts.length}) < uopWidth ($uopWidth)")
+  for (uopIdx <- 0 until uopWidth) {
+    filteredPorts(uopIdx).foreach {
+      case Some((channelIdx, portIdx)) =>
+        require(
+          channelIdx >= 0 && channelIdx < mopWidth && portIdx >= 0 && portIdx < maxSplitUopNum,
+          s"UopSelectModule illegal port ($channelIdx, $portIdx) at uopIdx=$uopIdx for mopWidth=$mopWidth",
+        )
+      case None =>
+    }
+  }
 
   val in = IO(Input(new Bundle {
     val uopFromChannel = Vec(mopWidth, Vec(maxSplitUopNum, uopBundle))
@@ -98,12 +114,10 @@ object UopSelectModuleMain extends App {
   // if isEmpty, use uopBuffer[uopIdx] instead
   val uopUsedPorts: Seq[Seq[Option[(Int, Int)]]] = patternsForUopSel.zipWithIndex.map {
     case (patterns: Seq[UopNumWithChannelUopNum], i) =>
-      patterns.map {
-        pattern: UopNumWithChannelUopNum => {
-          val port = genDecodeOutPort2(pattern.p1.num, pattern.p2.uopNumSeq, i)
-          port
-        }
-      }.distinct
+      toFilteredPorts(
+        patterns.map(pattern => genDecodeOutPort2(pattern.p1.num, pattern.p2.uopNumSeq, i)),
+        mopWidth,
+      )
   }
 
   Verilog.emitVerilog(

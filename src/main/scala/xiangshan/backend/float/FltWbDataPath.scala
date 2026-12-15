@@ -23,6 +23,9 @@ class FltWbDataPath(pregParams: PregParams)(implicit val p: Parameters) extends 
   private val groupedExuToRf: Map[Int, Seq[Exu.ToRf]] = fromExus.groupBy(_.wbCfg.port)
 
   for ((wbNext, i) <- wb0Next.zipWithIndex) {
+    if (coreParams.EnableKmhV5ForwardBackend && backendParams.debugEn) {
+      assert(PopCount(groupedExuToRf(i).map(_.wen)) <= 1.U, s"FltWbDataPath port $i conflict")
+    }
     wbNext.wen := VecInit(groupedExuToRf(i).map(x => x.wen)).asUInt.orR
     wbNext.pdest := Mux1H(groupedExuToRf(i).map(x => x.wen -> x.pdest))
     wbNext.data := Mux1H(groupedExuToRf(i).map(x => x.wen -> x.data))

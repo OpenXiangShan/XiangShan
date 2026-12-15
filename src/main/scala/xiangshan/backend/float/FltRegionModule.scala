@@ -21,6 +21,7 @@ import difftest.{DiffPhyFpRegState, DifftestModule}
 import freechips.rocketchip.diplomacy.{LazyModule, LazyModuleImp}
 import org.chipsalliance.cde.config.Parameters
 import difftest.plugin.topdown.TopdownIQInfoCollect
+import utility.XSPerfAccumulate
 import xiangshan._
 import xiangshan.backend.Bundles.{IssueQueueDeqOg1Payload, TopdownIQExtendedInfo, connectSamePort}
 import xiangshan.backend.datapath.DataConfig._
@@ -182,6 +183,9 @@ class FltRegionImp(
       case (issueParams, idx) if (issueParams.exuBlockParams.map(_.wbPortConfigs.map(x => x.writeFp && x.port == wbPortIdx).fold(false)(_ | _)).reduce(_ | _)) => idx
     }
     val seqWakeup = seqIdx.map(x => fpWbM2WakeupOBeforeArbiter(x))
+    if (coreParams.EnableKmhV5ForwardBackend && backendParams.debugEn) {
+      assert(PopCount(seqWakeup.map(_.wen)) <= 1.U, s"FltRegionModule FP M2 wakeup port $wbPortIdx conflict")
+    }
     fpWbM2WakeUp(wbPortIdx) := Mux1H(seqWakeup.map(_.wen), seqWakeup)
   }
 
@@ -245,6 +249,17 @@ class FltRegionImp(
       in.fromVecRegion.wbNext
     ).flatten.flatten)
     .foreach { case (sink, source) => sink := source }
+
+  if (coreParams.EnableKmhV5ForwardBackend && backendParams.debugEn) {
+    assert(
+      !in.fromVecRegion.wbNext.flatten.map(_.wen).foldLeft(false.B)(_ || _),
+      "VFEX -> FpWB writeback must remain permanently zero while sharing FpWB(9) with LDU3",
+    )
+    assert(
+      !in.fromVecRegion.wbM3Wakeup.map(_.wen).foldLeft(false.B)(_ || _),
+      "VFEX -> FpWB M3 wakeup must remain permanently zero while sharing FpWB(9) with LDU3",
+    )
+  }
 
   fpWen := fpWbDataPath.out.wb0.map(_.wen)
   fpWaddr := fpWbDataPath.out.wb0.map(_.pdest)
@@ -446,6 +461,27 @@ class FltRegionImp(
 
   out.toRob.writeback.flatten zip issuePipes.flatMap(_.map(_.out.robWbNext)) foreach {
     case (sink: ValidIO[Exu.ToRob], source: ValidIO[Exu.ToRob]) => sink := source
+  }
+
+  if (coreParams.EnableKmhV5ForwardBackend) {
+    val flatPipes = issuePipes.flatten
+    flatPipes.foreach { pipe =>
+      XSPerfAccumulate(s"kmhv5_issue_${pipe.param.name}", pipe.in.is0Next.valid)
+      XSPerfAccumulate(
+        s"kmhv5_wb_${pipe.param.name}",
+        pipe.out.fpWbNext.map(_.wen).getOrElse(false.B) || pipe.out.gpWbNext.map(_.wen).getOrElse(false.B),
+      )
+      XSPerfAccumulate(s"kmhv5_rob_wb_${pipe.param.name}", pipe.out.robWbNext.valid)
+    }
+    (flatPipes.find(_.param.name == "FEX4"), flatPipes.find(_.param.name == "FEX5")) match {
+      case (Some(p4), Some(p5)) =>
+        val p4Exec = p4.out.ex0.valid && !p4.out.ex0.bits.ctrl.robIdx.needFlush(in.flush) && !p4.out.ex0Resp.fail
+        val p5Exec = p5.out.ex0.valid && !p5.out.ex0.bits.ctrl.robIdx.needFlush(in.flush) && !p5.out.ex0Resp.fail
+        XSPerfAccumulate("fex4_fex5_both_issue", p4.in.is0Next.valid && p5.in.is0Next.valid)
+        XSPerfAccumulate("fex4_fex5_both_exec", p4Exec && p5Exec)
+        XSPerfAccumulate("fex4_fex5_both_wb", p4.out.robWbNext.valid && p5.out.robWbNext.valid)
+      case _ =>
+    }
   }
 
   for (i <- out.gpWbNext.indices) {

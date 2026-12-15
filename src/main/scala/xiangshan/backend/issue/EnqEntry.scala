@@ -103,14 +103,22 @@ class EnqEntry(isComp: Boolean)(implicit p: Parameters, params: IssueBlockParams
 
     enqDelaySrcState(i)                     := (!enqDelayOut1.srcCancelByLoad(i) & entryReg.status.srcStatus(i).srcState) | enqDelayOut1.srcWakeUpByWB(i) | enqDelayOut1.srcWakeUpByIQ(i)
     if (params.hasIQWakeUp) {
-      enqDelaySrcLoadDependency(i)          := Mux(enqDelay1WakeUpValid, Mux1H(enqDelay1WakeUpOH, enqDelayOut1.shiftedWakeupLoadDependencyByIQVec), entryReg.status.srcStatus(i).srcLoadDependency)
+      val ldDepSel = if (coreParams.EnableKmhV5ForwardBackend) enqDelayOut1.srcWakeUpByIQ(i).asBool else enqDelay1WakeUpValid
+      enqDelaySrcLoadDependency(i)          := Mux(ldDepSel, Mux1H(enqDelay1WakeUpOH, enqDelayOut1.shiftedWakeupLoadDependencyByIQVec), entryReg.status.srcStatus(i).srcLoadDependency)
     } else {
       enqDelaySrcLoadDependency(i)          := entryReg.status.srcStatus(i).srcLoadDependency
     }
 
     if (params.needReadRegCache) {
       val enqDelay1WakeupSrcExuWriteRC = enqDelay1WakeUpOH.zip(io.enqDelayIn1.wakeUpFromIQ).filter(_._2.bits.params.needWriteRegCache)
-      val enqDelay1WakeupRC    = enqDelay1WakeupSrcExuWriteRC.map(_._1).fold(false.B)(_ || _) && SrcType.isXp(entryReg.status.srcStatus(i).srcType)
+      val enqDelay1WakeupRC = if (coreParams.EnableKmhV5ForwardBackend) {
+        enqDelay1WakeupSrcExuWriteRC.map(_._1).fold(false.B)(_ || _) &&
+          enqDelayOut1.srcWakeUpByIQ(i).asBool &&
+          SrcType.isXp(entryReg.status.srcStatus(i).srcType)
+      } else {
+        enqDelay1WakeupSrcExuWriteRC.map(_._1).fold(false.B)(_ || _) &&
+          SrcType.isXp(entryReg.status.srcStatus(i).srcType)
+      }
       val enqDelay1WakeupRCIdx = Mux1H(enqDelay1WakeupSrcExuWriteRC.map(_._1), enqDelay1WakeupSrcExuWriteRC.map(_._2.bits.rcDest.get))
       val enqDelay1ReplaceRC   = enqDelay1WakeupSrcExuWriteRC.map(x => x._2.bits.rfWen && x._2.bits.rcDest.get === entryReg.status.srcStatus(i).regCacheIdx.get).fold(false.B)(_ || _)
 

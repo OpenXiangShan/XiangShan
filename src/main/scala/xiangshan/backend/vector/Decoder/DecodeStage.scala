@@ -60,7 +60,7 @@ class DecodeStageImp(
   val decodeChannels: DecodeChannels = Module(new DecodeChannels(
     mopWidth = DecodeWidth,
     uopWidth = RenameWidth,
-    numM2M4M8Channel = (8, 8, 8),
+    numM2M4M8Channel = (DecodeWidth, DecodeWidth, DecodeWidth),
   ))
 
   val debug_globalCounter = RegInit(0.U(XLEN.W))

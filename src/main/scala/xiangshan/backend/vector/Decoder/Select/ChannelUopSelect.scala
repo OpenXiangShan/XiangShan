@@ -297,26 +297,60 @@ object ChannelUopSelectUtil extends HasVectorSettings {
     alluops
   }
 
+  sealed trait DecodeOutPortSel
+  case object FromUopBuffer extends DecodeOutPortSel
+  case class FromChannel(mopIdx: Int, portIdx: Int) extends DecodeOutPortSel {
+    require(mopIdx >= 0, s"mopIdx ($mopIdx) must be non-negative")
+    require(
+      portIdx >= 0 && portIdx < maxSplitUopNum,
+      s"portIdx ($portIdx) out of range [0, $maxSplitUopNum)",
+    )
+  }
+  case object UnusedOutPort extends DecodeOutPortSel
+
   /**
+   * Select the source for output lane `uopIdx` from uopBuffer or channel ports.
    *
-   * @param uopBufferCount
-   * @param pattern
-   * @param uopIdx
-   * @return (uopFromUopBuffer: Boolean, Some((channelIdx, portIdx)))
+   * @param uopBufferCount Number of valid uops already buffered in uopBuffer
+   * @param pattern        Channel uop count sequence
+   * @param uopIdx         Output uop lane index
+   * @return FromUopBuffer, FromChannel(channelIdx, portIdx), or UnusedOutPort
    */
   def genDecodeOutPort2(
     uopBufferCount: Int,
     pattern: Seq[Int],
     uopIdx: Int,
-  ): Option[(Int, Int)] = {
-    if (uopIdx < uopBufferCount)
-      None
-    else {
+  ): DecodeOutPortSel = {
+    val totalUops = uopBufferCount + pattern.sum
+    if (uopIdx >= totalUops) {
+      UnusedOutPort
+    } else if (uopIdx < uopBufferCount) {
+      require(uopIdx < maxSplitUopNum - 1, s"FromUopBuffer uopIdx ($uopIdx) >= uopBufferSize")
+      FromUopBuffer
+    } else {
       val portNum = uopIdx - (pattern.dropRight(1).sum + uopBufferCount)
       val curMopIdx = pattern.length - 1
-      Some((curMopIdx, portNum))
+      require(
+        portNum >= 0 && portNum < pattern.last,
+        s"portNum ($portNum) out of range [0, ${pattern.last}) for pattern=$pattern, uopBufferCount=$uopBufferCount, uopIdx=$uopIdx",
+      )
+      FromChannel(curMopIdx, portNum)
     }
   }
+
+  def toFilteredPorts(
+    sels: Seq[DecodeOutPortSel],
+    mopWidth: Int,
+  ): Seq[Option[(Int, Int)]] =
+    sels.collect {
+      case FromChannel(mopIdx, portIdx) =>
+        require(
+          mopIdx >= 0 && mopIdx < mopWidth && portIdx >= 0 && portIdx < maxSplitUopNum,
+          s"Illegal channel port ($mopIdx, $portIdx) for mopWidth=$mopWidth",
+        )
+        Some((mopIdx, portIdx))
+      case FromUopBuffer => None
+    }.distinct
 
   def genDecodeOutPort(
     pattern: Seq[Int],

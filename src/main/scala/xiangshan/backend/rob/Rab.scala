@@ -83,18 +83,39 @@ class RenameBuffer(size: Int)(implicit p: Parameters) extends XSModule with HasC
   val specialWalkCount = Mux(out.commits.isCommit && out.commits.isWalk, walkNum, 0.U)
 
   // number of pair(ldest, pdest) ready to commit to arch_rat
-  val commitSize = RegInit(0.U(log2Up(size).W))
-  val walkSize = RegInit(0.U(log2Up(size).W))
-  val specialWalkSize = RegInit(0.U(log2Up(size).W))
+  val rabSizeWidth = log2Up(size + 1)
+  val commitSize = RegInit(0.U(rabSizeWidth.W))
+  val walkSize = RegInit(0.U(rabSizeWidth.W))
+  val specialWalkSize = RegInit(0.U(rabSizeWidth.W))
 
   val newCommitSize = in.fromRob.commitSize
   val newWalkSize = in.fromRob.walkSize
 
-  val commitSizeNxt = commitSize + newCommitSize - commitCount
-  val walkSizeNxt = walkSize + newWalkSize - walkCount
-
-  val newSpecialWalkSize = Mux(in.redirect && !in.snpt.useSnpt, commitSizeNxt, 0.U)
-  val specialWalkSizeNext = specialWalkSize + newSpecialWalkSize - specialWalkCount
+  val (commitSizeNxt, walkSizeNxt, newSpecialWalkSize, specialWalkSizeNext) =
+    if (coreParams.EnableKmhV5ForwardBackend) {
+      val commitWide = (commitSize +& newCommitSize) - commitCount
+      val walkWide = (walkSize +& newWalkSize) - walkCount
+      val cNxt = commitWide(rabSizeWidth - 1, 0)
+      val wNxt = walkWide(rabSizeWidth - 1, 0)
+      val nSpcl = Mux(in.redirect && !in.snpt.useSnpt, cNxt, 0.U(rabSizeWidth.W))
+      val spclWide = (specialWalkSize +& nSpcl) - specialWalkCount
+      val sNxt = spclWide(rabSizeWidth - 1, 0)
+      if (backendParams.debugEn) {
+        assert(commitSize +& newCommitSize >= commitCount, "RAB commitSize underflow")
+        assert(walkSize +& newWalkSize >= walkCount, "RAB walkSize underflow")
+        assert(specialWalkSize +& nSpcl >= specialWalkCount, "RAB specialWalkSize underflow")
+        assert(commitWide <= size.U, "RAB commitSize overflow")
+        assert(walkWide <= size.U, "RAB walkSize overflow")
+        assert(spclWide <= size.U, "RAB specialWalkSize overflow")
+      }
+      (cNxt, wNxt, nSpcl, sNxt)
+    } else {
+      val cNxt = commitSize + newCommitSize - commitCount
+      val wNxt = walkSize + newWalkSize - walkCount
+      val nSpcl = Mux(in.redirect && !in.snpt.useSnpt, cNxt, 0.U)
+      val sNxt = specialWalkSize + nSpcl - specialWalkCount
+      (cNxt, wNxt, nSpcl, sNxt)
+    }
 
   commitSize := Mux(in.redirect && !in.snpt.useSnpt, 0.U, commitSizeNxt)
   specialWalkSize := specialWalkSizeNext
@@ -198,13 +219,31 @@ class RenameBuffer(size: Int)(implicit p: Parameters) extends XSModule with HasC
   }
 
   val numValidEntries = distanceBetween(enqPtr, deqPtr)
-  val allowEnqueue = GatedValidRegNext(numValidEntries + enqCount <= (size - RenameWidth).U, true.B)
-  val allowEnqueueForDispatch = GatedValidRegNext(numValidEntries + enqCount <= (size - 2*RenameWidth).U, true.B)
+  val allowEnqueue = GatedValidRegNext(
+    (if (coreParams.EnableKmhV5ForwardBackend) numValidEntries +& enqCount else numValidEntries + enqCount) <= (size - RenameWidth).U,
+    true.B,
+  )
+  val allowEnqueueForDispatch = GatedValidRegNext(
+    (if (coreParams.EnableKmhV5ForwardBackend) numValidEntries +& enqCount else numValidEntries + enqCount) <= (size - 2 * RenameWidth).U,
+    true.B,
+  )
+  if (coreParams.EnableKmhV5ForwardBackend && backendParams.debugEn) {
+    assert(numValidEntries <= size.U, "RAB numValidEntries exceeded RabSize")
+  }
+  out.debug.foreach { d =>
+    d.isIdle := state === s_idle
+    d.numValidEntries := numValidEntries
+    d.commitSize := commitSize
+  }
 
   in.canEnq := allowEnqueue && state === s_idle
   in.canEnqForDispatch := allowEnqueueForDispatch && state === s_idle
 
-  in.status.walkEnd := walkEndNext
+  if (coreParams.EnableKmhV5ForwardBackend) {
+    in.status.walkEnd := stateNext === s_idle
+  } else {
+    in.status.walkEnd := walkEndNext
+  }
   in.status.commitEnd := commitEndNext
 
   for (i <- 0 until RabCommitWidth) {
@@ -262,12 +301,21 @@ object RenameBuffer {
     val snpt = Input(new SnapshotPort)
   }
 
+  class RabDebugIO(size: Int)(implicit p: Parameters) extends XSBundle {
+    val isIdle = Bool()
+    val numValidEntries = UInt(log2Up(size + 1).W)
+    val commitSize = UInt(log2Up(size + 1).W)
+  }
+
   class Out(size: Int)(implicit p: Parameters) extends XSBundle {
     // Register mapping notifications.
     val commits = Output(new RabCommitIO)
 
     // Vector exception mappings.
     val toVecExcpMod = Output(new RabToVecExcpMod)
+
+    // Simulation-only debug state for cross-module ROB/RAB assertions (RM5/C01).
+    val debug = Option.when(coreParams.EnableKmhV5ForwardBackend && backendParams.debugEn)(Output(new RabDebugIO(size)))
   }
 
   class RabVecLoadExcp extends Bundle {
@@ -278,10 +326,10 @@ object RenameBuffer {
 
   class RobToRabIO(size: Int)(implicit p: Parameters) extends XSBundle {
     // ROB commit quota.
-    val commitSize = Input(UInt(log2Up(size).W))
+    val commitSize = Input(UInt(log2Up(size + 1).W))
 
     // ROB walk quota.
-    val walkSize = Input(UInt(log2Up(size).W))
+    val walkSize = Input(UInt(log2Up(size + 1).W))
     // ROB walk completion.
     val walkEnd = Input(Bool())
 

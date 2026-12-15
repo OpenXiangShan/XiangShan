@@ -233,10 +233,10 @@ endif
 # OpenIOMMU is enabled only for the configuration that provides the BOSC
 # lightweight integration. GSIM forces the effective option off above.
 ifeq ($(IOMMU_ENABLED),1)
-ifeq ($(CONFIG),DefaultConfig)
+ifneq ($(filter DefaultConfig DefaultKmhV3Config,$(CONFIG)),)
 override SIM_ARGS += --with-iommu
 else
-$(error WITH_IOMMU=1 requires CONFIG=DefaultConfig)
+$(error WITH_IOMMU=1 requires CONFIG=DefaultConfig or CONFIG=DefaultKmhV3Config)
 endif
 endif
 

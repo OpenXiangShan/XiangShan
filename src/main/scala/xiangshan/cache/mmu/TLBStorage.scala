@@ -224,21 +224,39 @@ class TLBFA(
     }
   }
 
-  XSPerfAccumulate(s"access", io.r.resp.map(_.valid.asUInt).fold(0.U)(_ + _))
-  XSPerfAccumulate(s"hit", io.r.resp.map(a => a.valid && a.bits.hit).fold(0.U)(_.asUInt + _.asUInt))
+  if (coreParams.EnableKmhV5ForwardBackend) {
+    XSPerfAccumulate(s"access", PopCount(io.r.resp.map(_.valid)))
+    XSPerfAccumulate(s"hit", PopCount(io.r.resp.map(a => a.valid && a.bits.hit)))
 
-  for (i <- 0 until nWays) {
-    XSPerfAccumulate(s"access${i}", io.r.resp.zip(io.access.map(acc => UIntToOH(acc.touch_ways.bits))).map{ case (a, b) =>
-      a.valid && a.bits.hit && b(i)}.fold(0.U)(_.asUInt + _.asUInt))
+    for (i <- 0 until nWays) {
+      XSPerfAccumulate(s"access${i}", PopCount(io.r.resp.zip(io.access.map(acc => UIntToOH(acc.touch_ways.bits))).map {
+        case (a, b) => a.valid && a.bits.hit && b(i)
+      }))
+    }
+  } else {
+    XSPerfAccumulate(s"access", io.r.resp.map(_.valid.asUInt).fold(0.U)(_ + _))
+    XSPerfAccumulate(s"hit", io.r.resp.map(a => a.valid && a.bits.hit).fold(0.U)(_.asUInt + _.asUInt))
+
+    for (i <- 0 until nWays) {
+      XSPerfAccumulate(s"access${i}", io.r.resp.zip(io.access.map(acc => UIntToOH(acc.touch_ways.bits))).map{ case (a, b) =>
+        a.valid && a.bits.hit && b(i)}.fold(0.U)(_.asUInt + _.asUInt))
+    }
   }
   for (i <- 0 until nWays) {
     XSPerfAccumulate(s"refill${i}", io.w.valid && io.w.bits.wayIdx === i.U)
   }
 
-  val perfEvents = Seq(
-    ("tlbstore_access", io.r.resp.map(_.valid.asUInt).fold(0.U)(_ + _)                            ),
-    ("tlbstore_hit   ", io.r.resp.map(a => a.valid && a.bits.hit).fold(0.U)(_.asUInt + _.asUInt)),
-  )
+  val perfEvents = if (coreParams.EnableKmhV5ForwardBackend) {
+    Seq(
+      ("tlbstore_access", PopCount(io.r.resp.map(_.valid))                            ),
+      ("tlbstore_hit   ", PopCount(io.r.resp.map(a => a.valid && a.bits.hit))         ),
+    )
+  } else {
+    Seq(
+      ("tlbstore_access", io.r.resp.map(_.valid.asUInt).fold(0.U)(_ + _)                            ),
+      ("tlbstore_hit   ", io.r.resp.map(a => a.valid && a.bits.hit).fold(0.U)(_.asUInt + _.asUInt)),
+    )
+  }
   generatePerfEvent()
 
   println(s"${parentName} tlb_fa: nSets${nSets} nWays:${nWays}")

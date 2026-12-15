@@ -987,6 +987,29 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     newLoadUnits(i).io.csrTrigger.debugMode := debugMode
   }
 
+  // A10 (RM7): Common VLQ active window [deqPtr, enqPtr) check for all S1 banked_data_read requests
+  if (coreParams.EnableKmhV5ForwardBackend && backendParams.debugEn) {
+    val ringWidth = log2Up(2 * VirtualLoadQueueSize) + 1
+    def linearLqPtr(p: LqPtr): UInt = {
+      val ext = p.value.pad(ringWidth)
+      Mux(p.flag, ext + VirtualLoadQueueSize.U(ringWidth.W), ext)
+    }
+    def ringSub2N(a: UInt, b: UInt): UInt =
+      Mux(a >= b, a - b, (a + (2 * VirtualLoadQueueSize).U(ringWidth.W)) - b)
+
+    val linH = linearLqPtr(lsq.io.lqDeqPtr)
+    val linT = linearLqPtr(lsq.io.vlqDbgEnqPtr.get)
+    val occupancy = ringSub2N(linT, linH)
+    assert(occupancy <= VirtualLoadQueueSize.U, "A10: VLQ occupancy exceeded VirtualLoadQueueSize")
+    for (i <- 0 until LoadPipelineWidth) {
+      val reqDbg = dcache.io.s1BankedReadDbg.get(i)
+      when(reqDbg.valid) {
+        val rankP = ringSub2N(linearLqPtr(reqDbg.bits), linH)
+        assert(rankP < occupancy, s"A10: LDU$i S1 banked_data_read lqIdx outside active VLQ [deqPtr, enqPtr)")
+      }
+    }
+  }
+
   lsq.io.fast_tlb_hint <> dtlbRepeater.io.fastHint
 
   lsq.io.cmoOpReq <> dcache.io.cmoOpReq

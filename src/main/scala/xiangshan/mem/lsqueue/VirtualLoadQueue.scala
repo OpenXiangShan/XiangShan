@@ -55,6 +55,7 @@ class VirtualLoadQueue(implicit p: Parameters) extends XSModule
     // tolsqEnqCtrl
     val lqRedirect  = ValidIO(new LqPtr)
     val lqRecoverStall = Output(Bool())
+    val vlqDbgEnqPtr = Option.when(coreParams.EnableKmhV5ForwardBackend && backendParams.debugEn)(Output(new LqPtr))
   })
 
   println("VirtualLoadQueue: size: " + VirtualLoadQueueSize)
@@ -153,6 +154,7 @@ class VirtualLoadQueue(implicit p: Parameters) extends XSModule
   io.lqRedirect.valid := RegNext(lastLastCycleRedirect.valid)
   io.lqRedirect.bits := RegEnable(enqPtrExtNext.head, lastLastCycleRedirect.valid)
   io.ldWbPtr := deqPtr
+  io.vlqDbgEnqPtr.foreach(_ := enqPtrExt(0))
   io.lqEmpty := RegNext(validCount === 0.U)
   val lqRecoverStall = io.redirect.valid || lastCycleRedirect.valid || lastLastCycleRedirect.valid
   io.lqRecoverStall := RegNext(lqRecoverStall) // means loadqueue haven't pending redirect

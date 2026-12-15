@@ -34,8 +34,16 @@ class RegCache()(implicit p: Parameters, params: BackendParams) extends XSModule
 
   println(s"[RegCache] dataWidth: ${params.intSchdParams.get.rfDataWidth}, addrWidth: ${RegCacheIdxWidth}, tagWidth: ${params.intSchdParams.get.pregIdxWidth}")
 
-  val regCacheRepSize = Math.max(log2Up(IntRegCacheSize + 1), log2Up(MemRegCacheSize + 1))
+  val regCacheRepSize = Math.max(log2Up(IntRegCacheSize), log2Up(MemRegCacheSize))
   require(RegCacheIdxWidth == (regCacheRepSize + 1), "IntRegCache or MemRegCache should be half of the whole RegCache")
+  require(
+    (1 << (RegCacheIdxWidth - 1)) >= IntRegCacheSize && (1 << (RegCacheIdxWidth - 1)) >= MemRegCacheSize,
+    s"RegCacheIdxWidth ($RegCacheIdxWidth) offset bits cannot address IntRegCacheSize=$IntRegCacheSize or MemRegCacheSize=$MemRegCacheSize",
+  )
+  require(
+    params.getIntExuRCWriteSize <= IntRegCacheSize && params.getMemExuRCWriteSize <= MemRegCacheSize,
+    "RegCache write ports exceed RegCache size",
+  )
 
   private val IntRegCacheReadSize = params.getExuRCReadSize
   private val IntRegCacheWriteSize = params.getIntExuRCWriteSize

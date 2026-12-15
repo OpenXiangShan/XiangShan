@@ -490,7 +490,7 @@ class FrontendDebugConfig(n: Int = 1) extends Config(
 )
 
 class BackendV2Config(n: Int = 1) extends Config(
-  new DefaultConfig(n).alter((site, here, up) => {
+  new DefaultKmhV3Config(n).alter((site, here, up) => {
     case XSTileKey => up(XSTileKey).map { p =>
       p.copy(
         EnableBackendV2Config = true,
@@ -574,13 +574,43 @@ class FuzzConfig(dummy: Int = 0) extends Config(
     ++ new DefaultConfig(1)
 ) with DeprecatedConfigWarning
 
-class DefaultConfig(n: Int = 1) extends Config(
+class WithKmhV5Forward(
+  robSize: Int,
+  enableRobCompression: Boolean,
+  rabSize: Int = 512,
+) extends Config((site, here, up) => {
+  case XSTileKey => up(XSTileKey).map { core =>
+    core.copy(
+      DecodeWidth = 10,
+      RenameWidth = 10,
+      CommitWidth = 10,
+      RobCommitWidth = 10,
+      RabCommitWidth = 10,
+      frontendParameters = core.frontendParameters.copy(
+        ibufferParameters = IBufferParameters(Size = 48, NumWriteBank = 4, NumReadBank = 12)
+      ),
+      RobSize = robSize,
+      EnableRobCompression = enableRobCompression,
+      RabSize = rabSize,
+      intPreg = IntPregParams(numEntries = 272, numBank = 4, numRead = None, numWrite = None),
+      fpPreg = FpPregParams(numEntries = 320, numBank = 1, numRead = None, numWrite = None),
+      IntRegCacheSize = 32,
+      MemRegCacheSize = 16,
+      LoadPipelineWidth = 4,
+      EnableKmhV5ForwardBackend = true,
+    )
+  }
+})
+
+class DefaultKmhV3Config(n: Int = 1) extends Config(
   OpenLLCConfig("32MB", ways = 16, banks = 4)
     ++ ZhuJiangConfig("32MB", ways = 16)
     ++ L2CacheConfig("2MB", inclusive = true, banks = 4, tp = false)
     ++ WithNKBL1D(64, ways = 4, numMemChannels = 2)
     ++ new BaseConfig(n)
 )
+
+class DefaultConfig(n: Int = 1) extends DefaultKmhV3Config(n)
 
 class NoRobCompressionConfig(n: Int = 1) extends Config(
   new DefaultConfig(n).alter((site, here, up) => {

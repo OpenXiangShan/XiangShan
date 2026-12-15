@@ -298,6 +298,23 @@ class VecRegionImp(
       (issuePipes.map(_.map(_.out.vpWbNext).collect { case x if x.nonEmpty => x.get }) ++
         vldS6VpWb).flatten.size
   )
+  locally {
+    val fromExusFlat = vpWbDataPath.in.fromExus.flatten.flatten
+    val intVfPorts = backendParams.getIntRegionParam.issueParams.flatMap(_.exuParams).flatMap(_.getVpWriteCfg).map(_.port)
+    val vecVfPorts = backendParams.getVecRegionParam.issueParams.flatMap(_.exuParams).flatMap(_.getVpWriteCfg).map(_.port)
+    require(
+      intVfPorts == (0 until backendParams.LdExuCnt),
+      s"LDU VfWB ports must be 0..${backendParams.LdExuCnt - 1}, got $intVfPorts",
+    )
+    require(
+      vecVfPorts == (backendParams.LdExuCnt until numVpWritePort),
+      s"VFEX VfWB ports must follow LDUs (${backendParams.LdExuCnt}..${numVpWritePort - 1}), got $vecVfPorts",
+    )
+    require(
+      fromExusFlat.map(_.wbCfg.port) == (0 until numVpWritePort),
+      s"vpWbDataPath fromExus port order must be strictly 0..${numVpWritePort - 1}, got ${fromExusFlat.map(_.wbCfg.port)}",
+    )
+  }
 
   vpWbDataPath.in.fromExus.flatten.flatten
     .zip(Seq(

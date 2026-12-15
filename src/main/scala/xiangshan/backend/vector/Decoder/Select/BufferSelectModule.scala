@@ -23,6 +23,21 @@ class BufferSelectModule[T1 <: Data, T2 <: Data](
 
   override def desiredName: String = s"BufferSelectModule_${uopBundle}_${mopBundle}"
 
+  require(
+    filteredPorts.length >= uopBufferLength,
+    s"filteredPorts length (${filteredPorts.length}) < uopBufferLength ($uopBufferLength)",
+  )
+  for (uopIdx <- 0 until uopBufferLength) {
+    filteredPorts(uopIdx).foreach {
+      case Some((channelIdx, portIdx)) =>
+        require(
+          channelIdx >= 0 && channelIdx < mopWidth && portIdx >= 0 && portIdx < maxSplitUopNum,
+          s"BufferSelectModule illegal port ($channelIdx, $portIdx) at uopIdx=$uopIdx for mopWidth=$mopWidth",
+        )
+      case None =>
+    }
+  }
+
   val in = IO(Input(new Bundle {
     val uopFromChannel = Vec(mopWidth, Vec(maxSplitUopNum, uopBundle))
     val uopFromBuffer = Vec(uopBufferLength, uopBundle)

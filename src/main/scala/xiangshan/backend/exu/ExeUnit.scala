@@ -390,16 +390,20 @@ class ExeUnitImp(implicit p: Parameters, val exuParams: ExeUnitParams) extends X
     out <> arb.io.out
   }
   // select one fu's result
+  // Note: Chisel Mux1H drops the select bit when sel.length == 1, so single-FU
+  // ExeUnits (e.g. KmhV5Forward ALU6/ALU7) must explicitly gate wen by fuOutValidOH.
+  private def mux1HValid(sel: Seq[Bool], data: Seq[Bool]): Bool =
+    if (sel.length == 1) sel.head && data.head else Mux1H(sel, data)
 
-  io.out.bits.toIntRf.          foreach(x => x.valid := Mux1H(fuOutValidOH, fuIntWenVec) || F2IIntWen)
+  io.out.bits.toIntRf.          foreach(x => x.valid := mux1HValid(fuOutValidOH, fuIntWenVec) || F2IIntWen)
   io.out.bits.toIntRf.          foreach(x => x.bits  := outIntData.get)
-  io.out.bits.toFpRf.           foreach(x => x.valid := Mux1H(fuOutValidOH, fuFpWenVec))
+  io.out.bits.toFpRf.           foreach(x => x.valid := mux1HValid(fuOutValidOH, fuFpWenVec))
   io.out.bits.toFpRf.           foreach(x => x.bits  := outFpData.get)
-  io.out.bits.toVecRf.          foreach(x => x.valid := Mux1H(fuOutValidOH, fuVecWenVec))
+  io.out.bits.toVecRf.          foreach(x => x.valid := mux1HValid(fuOutValidOH, fuVecWenVec))
   io.out.bits.toVecRf.          foreach(x => x.bits  := outVecData.get)
-  io.out.bits.toV0Rf.           foreach(x => x.valid := Mux1H(fuOutValidOH, fuV0WenVec))
+  io.out.bits.toV0Rf.           foreach(x => x.valid := mux1HValid(fuOutValidOH, fuV0WenVec))
   io.out.bits.toV0Rf.           foreach(x => x.bits  := outV0Data.get)
-  io.out.bits.toVlRf.           foreach(x => x.valid := Mux1H(fuOutValidOH, fuVlWenVec))
+  io.out.bits.toVlRf.           foreach(x => x.valid := mux1HValid(fuOutValidOH, fuVlWenVec))
   io.out.bits.toVlRf.           foreach(x => x.bits  := outVlData.get)
   val F2IPdest = io.F2IDataIn.map(_.pdest).getOrElse(0.U)
   io.out.bits.pdest                                  := Mux1H(fuOutValidOH :+ F2IIntWen, fuOutBitsVec.map(_.ctrl.pdest) :+ F2IPdest)

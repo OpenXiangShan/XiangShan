@@ -331,8 +331,10 @@ class VecExcpDataMergeModule(implicit p: Parameters) extends XSModule {
       when(sWaitRab_rabWriteOffset === 0.U) {
         // the first patch of RAB commit consider offset
         when(sWaitRab_vecExcpInfo.bits.isStride) {
-          (2 until RabCommitWidth).map { idx =>
-            val vdIdx = idx - 2
+          val offset = 2
+          (offset until math.min(RabCommitWidth, MaxLMUL + offset)).map { idx =>
+            val vdIdx = idx - offset
+            require(vdIdx >= 0 && vdIdx < MaxLMUL)
             when(regWriteFromRabVec(idx).valid) {
               regMaps(vdIdx).lreg := regWriteFromRabVec(idx).bits.lreg
               regMaps(vdIdx).newPreg := regWriteFromRabVec(idx).bits.preg
@@ -340,8 +342,10 @@ class VecExcpDataMergeModule(implicit p: Parameters) extends XSModule {
             }
           }
         }.otherwise {
-          (1 until RabCommitWidth).map { idx =>
-            val vdIdx = idx - 1
+          val offset = 1
+          (offset until math.min(RabCommitWidth, MaxLMUL + offset)).map { idx =>
+            val vdIdx = idx - offset
+            require(vdIdx >= 0 && vdIdx < MaxLMUL)
             when(regWriteFromRabVec(idx).valid) {
               regMaps(vdIdx).lreg := regWriteFromRabVec(idx).bits.lreg
               regMaps(vdIdx).newPreg := regWriteFromRabVec(idx).bits.preg
@@ -352,8 +356,10 @@ class VecExcpDataMergeModule(implicit p: Parameters) extends XSModule {
       }.otherwise {
         // the second patch of RAB/RAT commit need no offset
         when(sWaitRab_vecExcpInfo.bits.isStride) {
-          (0 until (MaxLMUL + 2 - RabCommitWidth)).map { idx =>
-            val vdIdx = idx - 2 + RabCommitWidth
+          val offset = 2
+          (0 until math.max(0, MaxLMUL + offset - RabCommitWidth)).map { idx =>
+            val vdIdx = idx - offset + RabCommitWidth
+            require(vdIdx >= 0 && vdIdx < MaxLMUL)
             when(regWriteFromRabVec(idx).valid) {
               regMaps(vdIdx).lreg := regWriteFromRabVec(idx).bits.lreg
               regMaps(vdIdx).newPreg := regWriteFromRabVec(idx).bits.preg
@@ -361,8 +367,10 @@ class VecExcpDataMergeModule(implicit p: Parameters) extends XSModule {
             }
           }
         }.otherwise {
-          (0 until MaxLMUL + 1 - RabCommitWidth).map { idx =>
-            val vdIdx = idx - 1 + RabCommitWidth
+          val offset = 1
+          (0 until math.max(0, MaxLMUL + offset - RabCommitWidth)).map { idx =>
+            val vdIdx = idx - offset + RabCommitWidth
+            require(vdIdx >= 0 && vdIdx < MaxLMUL)
             when(regWriteFromRabVec(idx).valid) {
               regMaps(vdIdx).lreg := regWriteFromRabVec(idx).bits.lreg
               regMaps(vdIdx).newPreg := regWriteFromRabVec(idx).bits.preg
@@ -375,16 +383,20 @@ class VecExcpDataMergeModule(implicit p: Parameters) extends XSModule {
       when (sWaitRab_ratWriteOffset === 0.U) {
         // the first patch of RAT commit consider offset
         when(sWaitRab_vecExcpInfo.bits.isStride) {
-          (2 until RabCommitWidth).map { idx =>
-            val vdIdx = idx - 2
+          val offset = 2
+          (offset until math.min(RabCommitWidth, MaxLMUL + offset)).map { idx =>
+            val vdIdx = idx - offset
+            require(vdIdx >= 0 && vdIdx < MaxLMUL)
             when(regWriteFromRatVec(idx).valid) {
               regMaps(vdIdx).oldPreg := regWriteFromRatVec(idx).bits
               ratCommitted(vdIdx) := true.B
             }
           }
         }.otherwise {
-          (1 until RabCommitWidth).map { idx =>
-            val vdIdx = idx - 1
+          val offset = 1
+          (offset until math.min(RabCommitWidth, MaxLMUL + offset)).map { idx =>
+            val vdIdx = idx - offset
+            require(vdIdx >= 0 && vdIdx < MaxLMUL)
             when(regWriteFromRatVec(idx).valid) {
               regMaps(vdIdx).oldPreg := regWriteFromRatVec(idx).bits
               ratCommitted(vdIdx) := true.B
@@ -394,16 +406,20 @@ class VecExcpDataMergeModule(implicit p: Parameters) extends XSModule {
       }.otherwise {
         // the second patch of RAT commit need no offset
         when(sWaitRab_vecExcpInfo.bits.isStride) {
-          (0 until (MaxLMUL + 2 - RabCommitWidth)).map { idx =>
-            val vdIdx = idx - 2 + RabCommitWidth
+          val offset = 2
+          (0 until math.max(0, MaxLMUL + offset - RabCommitWidth)).map { idx =>
+            val vdIdx = idx - offset + RabCommitWidth
+            require(vdIdx >= 0 && vdIdx < MaxLMUL)
             when(regWriteFromRatVec(idx).valid) {
               regMaps(vdIdx).oldPreg := regWriteFromRatVec(idx).bits
               ratCommitted(vdIdx) := true.B
             }
           }
         }.otherwise {
-          (0 until MaxLMUL + 1 - RabCommitWidth).map { idx =>
-            val vdIdx = idx - 1 + RabCommitWidth
+          val offset = 1
+          (0 until math.max(0, MaxLMUL + offset - RabCommitWidth)).map { idx =>
+            val vdIdx = idx - offset + RabCommitWidth
+            require(vdIdx >= 0 && vdIdx < MaxLMUL)
             when(regWriteFromRatVec(idx).valid) {
               regMaps(vdIdx).oldPreg := regWriteFromRatVec(idx).bits
               ratCommitted(vdIdx) := true.B

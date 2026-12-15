@@ -227,6 +227,7 @@ class LoadQueue(implicit p: Parameters) extends XSModule
     val debugTopDown = new LoadQueueTopDownIO
     val replayAllocate = Output(Bool())
     val specialMode = Output(Bool())
+    val vlqDbgEnqPtr = Option.when(coreParams.EnableKmhV5ForwardBackend && backendParams.debugEn)(Output(new LqPtr))
   })
 
   val loadQueueRAR = Module(new LoadQueueRAR)  //  read-after-read violation
@@ -264,6 +265,7 @@ class LoadQueue(implicit p: Parameters) extends XSModule
   virtualLoadQueue.io.lqRecoverStall<> io.lqRecoverStall
   virtualLoadQueue.io.lqEmpty       <> io.lqEmpty
   virtualLoadQueue.io.ldWbPtr       <> io.lqDeqPtr
+  io.vlqDbgEnqPtr.zip(virtualLoadQueue.io.vlqDbgEnqPtr).foreach { case (out, in) => out := in }
 
   /**
    * Load uncache buffer

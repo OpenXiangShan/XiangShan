@@ -133,9 +133,27 @@ class VTypeBuffer(size: Int)(implicit p: Parameters) extends XSModule with HasCi
   private val newWalkSize     = in.fromRob.walkSize
   private val newSpclWalkSize = Mux(in.redirect && !in.snpt.useSnpt, commitSizeNext, 0.U)
 
-  commitSizeNext   := commitSize + newCommitSize - commitCount
-  walkSizeNext     := walkSize + newWalkSize - walkCount
-  spclWalkSizeNext := spclWalkSize + newSpclWalkSize - spclWalkCount
+  if (coreParams.EnableKmhV5ForwardBackend) {
+    val vtbSizeWidth = size.U.getWidth
+    val commitWide = (commitSize +& newCommitSize) - commitCount
+    val walkWide = (walkSize +& newWalkSize) - walkCount
+    commitSizeNext := commitWide(vtbSizeWidth - 1, 0)
+    walkSizeNext := walkWide(vtbSizeWidth - 1, 0)
+    val spclWide = (spclWalkSize +& newSpclWalkSize) - spclWalkCount
+    spclWalkSizeNext := spclWide(vtbSizeWidth - 1, 0)
+    if (backendParams.debugEn) {
+      assert(commitSize +& newCommitSize >= commitCount, "VTypeBuffer commitSize underflow")
+      assert(walkSize +& newWalkSize >= walkCount, "VTypeBuffer walkSize underflow")
+      assert(spclWalkSize +& newSpclWalkSize >= spclWalkCount, "VTypeBuffer spclWalkSize underflow")
+      assert(commitWide <= size.U, "VTypeBuffer commitSize overflow")
+      assert(walkWide <= size.U, "VTypeBuffer walkSize overflow")
+      assert(spclWide <= size.U, "VTypeBuffer spclWalkSize overflow")
+    }
+  } else {
+    commitSizeNext   := commitSize + newCommitSize - commitCount
+    walkSizeNext     := walkSize + newWalkSize - walkCount
+    spclWalkSizeNext := spclWalkSize + newSpclWalkSize - spclWalkCount
+  }
 
   commitSize := Mux(in.redirect && !in.snpt.useSnpt, 0.U, commitSizeNext)
   spclWalkSize := spclWalkSizeNext
@@ -259,13 +277,19 @@ class VTypeBuffer(size: Int)(implicit p: Parameters) extends XSModule with HasCi
 
   val numValidEntries = distanceBetween(enqPtr, deqPtr)
   val allowEnqueue = GatedValidRegNext(
-    numValidEntries + enqCount <= (size - RenameWidth).U,
-    true.B
+    (if (coreParams.EnableKmhV5ForwardBackend) numValidEntries +& enqCount else numValidEntries + enqCount) <= (size - RenameWidth).U,
+    true.B,
   )
   val allowEnqueueForDispatch = GatedValidRegNext(
-    numValidEntries + enqCount <= (size - 2*RenameWidth).U,
-    true.B
+    (if (coreParams.EnableKmhV5ForwardBackend) numValidEntries +& enqCount else numValidEntries + enqCount) <= (size - 2 * RenameWidth).U,
+    true.B,
   )
+  if (coreParams.EnableKmhV5ForwardBackend && backendParams.debugEn) {
+    assert(numValidEntries <= size.U, "VTypeBuffer numValidEntries exceeded VTypeBufferSize")
+  }
+  out.debug.foreach { d =>
+    d.isIdle := state === s_idle
+  }
 
   private val decodeResumeVType = RegInit(0.U.asTypeOf(new ValidIO(VType())))
   private val newestVType = PriorityMux(walkValidVec.zip(infoVec).map { case(walkValid, info) => walkValid -> info }.reverse)
@@ -319,7 +343,11 @@ class VTypeBuffer(size: Int)(implicit p: Parameters) extends XSModule with HasCi
       }
   }
 
-  in.status.walkEnd := walkEndNext
+  if (coreParams.EnableKmhV5ForwardBackend) {
+    in.status.walkEnd := stateNext === s_idle
+  } else {
+    in.status.walkEnd := walkEndNext
+  }
   // update vtype in decode when VTypeBuffer resumes from walk state
   // note that VTypeBuffer can still send resuming request in the first cycle of s_idle
   out.toDecode.isResumeVType := state =/= s_idle || decodeResumeVType.valid
@@ -388,6 +416,10 @@ object VTypeBuffer {
     val status = Output(new VTypeBufferStatus)
   }
 
+  class VTypeBufferDebugIO extends Bundle {
+    val isIdle = Bool()
+  }
+
   class Out(size: Int)(implicit p: Parameters) extends XSBundle {
     // VL mapping notifications.
     val commits = Output(new VlCommitBundle(RabCommitWidth))
@@ -397,17 +429,22 @@ object VTypeBuffer {
 
     // Decode VTYPE interface.
     val toDecode = Output(new VTypeBufferToDecodeIO)
+
+    // Simulation-only debug state for cross-module ROB/VTB assertions (RM5/C01).
+    val debug = Option.when(coreParams.EnableKmhV5ForwardBackend && backendParams.debugEn)(Output(new VTypeBufferDebugIO))
   }
 
   class VTypeBufferFromRobIO(size: Int)(implicit p: Parameters) extends XSBundle {
+    private val quotaWidth = if (coreParams.EnableKmhV5ForwardBackend) log2Up(size + 1) else log2Up(size)
+
     // ROB walk quota.
-    val walkSize = Input(UInt(log2Up(size).W))
+    val walkSize = Input(UInt(quotaWidth.W))
 
     // ROB walk completion.
     val walkEnd = Input(Bool())
 
     // ROB commit quota.
-    val commitSize = Input(UInt(log2Up(size).W))
+    val commitSize = Input(UInt(quotaWidth.W))
   }
 
   class VTypeBufferCommitVType(implicit p: Parameters) extends XSBundle {

@@ -654,6 +654,45 @@ class Region(val params: SchdBlockParams)(implicit p: Parameters) extends XSModu
       sink.valid := source.valid
       sink.bits := source.bits
     }
+
+    if (coreParams.EnableKmhV5ForwardBackend) {
+      val intExuIssues = dataPath.io.toIntExu.flatten
+      intExuIssues.foreach { exu =>
+        XSPerfAccumulate(s"kmhv5_issue_${exu.bits.exuParams.name}", exu.fire)
+      }
+      val intExuOuts = (exuBlock.io.out ++ io.memIntWriteback.get).flatten
+      intExuOuts.foreach { exu =>
+        XSPerfAccumulate(s"kmhv5_wb_${exu.bits.params.name}", exu.valid)
+      }
+      wbDataPath.io.toCtrlBlock.writeback.foreach { wb =>
+        XSPerfAccumulate(s"kmhv5_rob_wb_${wb.bits.params.name}", wb.valid)
+      }
+      (
+        intExuIssues.find(_.bits.exuParams.name == "ALU6"),
+        intExuIssues.find(_.bits.exuParams.name == "ALU7"),
+      ) match {
+        case (Some(a6), Some(a7)) =>
+          XSPerfAccumulate("alu6_alu7_both_issue", a6.fire && a7.fire)
+        case _ =>
+      }
+      val intExuIns = exuBlock.io.in.flatten
+      (
+        intExuIns.find(_.bits.params.name == "ALU6"),
+        intExuIns.find(_.bits.params.name == "ALU7"),
+      ) match {
+        case (Some(a6), Some(a7)) =>
+          XSPerfAccumulate("alu6_alu7_both_exec", a6.valid && a7.valid)
+        case _ =>
+      }
+      (
+        intExuOuts.find(_.bits.params.name == "ALU6"),
+        intExuOuts.find(_.bits.params.name == "ALU7"),
+      ) match {
+        case (Some(a6), Some(a7)) =>
+          XSPerfAccumulate("alu6_alu7_both_wb", a6.valid && a7.valid)
+        case _ =>
+      }
+    }
   }
   else if (params.isFpSchd) {
     issueQueues.zipWithIndex.foreach { case (iq, i) =>

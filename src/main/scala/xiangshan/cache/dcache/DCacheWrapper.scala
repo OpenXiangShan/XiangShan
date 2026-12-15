@@ -894,6 +894,9 @@ class DCacheIO(implicit p: Parameters) extends DCacheBundle {
   val l1Miss = Output(Bool())
   val wfi = Flipped(new WfiReqBundle)
   val prefetch_req = Flipped(DecoupledIO(new L1PrefetchReq))
+  val s1BankedReadDbg = Option.when(coreParams.EnableKmhV5ForwardBackend && backendParams.debugEn)(
+    Vec(LoadPipelineWidth, Output(ValidIO(new LqPtr)))
+  )
 }
 
 private object ArbiterCtrl {
@@ -1412,6 +1415,10 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
 
     ldu(i).io.bank_conflict_slow := bankedDataArray.io.bank_conflict_slow(i)
     ldu(i).io.rr_bank_conflict_slow := bankedDataArray.io.rr_bank_conflict_slow(i)
+    io.s1BankedReadDbg.foreach { dbg =>
+      dbg(i).valid := ldu(i).io.banked_data_read.valid
+      dbg(i).bits := ldu(i).io.banked_data_read.bits.lqIdx
+    }
   })
 
   def processChannel(forward: DCacheForward, bus: TLBundle, i: Int): Unit = {

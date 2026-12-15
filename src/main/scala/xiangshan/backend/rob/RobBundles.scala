@@ -39,8 +39,9 @@ class RobEntryBundle(implicit p: Parameters) extends XSBundle {
   // Remaining writeback uops per slot. Unpaired entries have no latter uops.
   val formerNumWb = UInt(FormerNumWbWidth.W)
   val latterNumWb = UInt(LatterNumWbWidth.W)
-  val realDestSize = UInt(log2Up(MaxUopSize + 1).W)
+  val realDestSize = UInt(log2Up(math.max(MaxUopSize, RenameWidth) + 1).W)
   val complexSlotHasDest = UInt(1.W)
+  val enqComplete = Option.when(!isPow2(CommitWidth))(Bool())
 
   val vls = Bool()
   val interruptSafe = Bool()
@@ -97,7 +98,8 @@ class RobCommitEntryBundle(implicit p: Parameters) extends XSBundle {
   val valid = Bool()
   val allWritebacked = Bool()
   val entryPairType = CompressType()
-  val realDestSize = UInt(log2Up(MaxUopSize + 1).W)
+  val realDestSize = UInt(log2Up(math.max(MaxUopSize, RenameWidth) + 1).W)
+  val enqComplete = Option.when(!isPow2(CommitWidth))(Bool())
   val interruptSafe = Bool()
   val slotHeadRvcMask = UInt(2.W)
   val predTaken = Bool()
@@ -129,6 +131,7 @@ class RobCommitEntryBundle(implicit p: Parameters) extends XSBundle {
     this.allWritebacked := allWritebacked
     this.entryPairType := robEntry.entryPairType
     this.realDestSize := robEntry.realDestSize
+    this.enqComplete.foreach(_ := robEntry.enqComplete.get)
     this.interruptSafe := robEntry.interruptSafe
     this.needVTB := robEntry.needVTB
     this.slotHeadRvcMask := robEntry.slotHeadRvcMask
