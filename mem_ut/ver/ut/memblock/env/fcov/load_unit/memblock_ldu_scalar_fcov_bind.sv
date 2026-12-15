@@ -39,7 +39,8 @@ bind LoadUnit memblock_ldu_scalar_fcov u_memblock_ldu_scalar_fcov (
     .io_tlb_req_vaddr(io_tlb_req_bits_vaddr),
     .io_tlb_req_bits_checkfullva(io_tlb_req_bits_checkfullva), .io_tlb_req_bits_hyperinst(io_tlb_req_bits_hyperinst),
     .io_tlb_req_bits_hlvx(io_tlb_req_bits_hlvx), .io_tlb_req_bits_kill(io_tlb_req_bits_kill),
-    .io_tlb_req_bits_isPrefetch(io_tlb_req_bits_isPrefetch), .io_tlb_req_bits_no_translate(io_tlb_req_bits_no_translate),
+    // 覆盖模型保留旧端口名；当前 RTL 的该标志为 fromHwPrefetch，来自 s0_out_isHWPrefetch。
+    .io_tlb_req_bits_isPrefetch(io_tlb_req_bits_fromHwPrefetch), .io_tlb_req_bits_no_translate(io_tlb_req_bits_no_translate),
     .io_tlb_resp_valid(io_tlb_resp_valid), .io_tlb_resp_bits_miss(io_tlb_resp_bits_miss),
     .io_tlb_resp_bits_pbmt(io_tlb_resp_bits_pbmt_0), .io_tlb_resp_bits_excp_gpf(io_tlb_resp_bits_excp_0_gpf_ld),
     .io_tlb_resp_bits_excp_pf(io_tlb_resp_bits_excp_0_pf_ld), .io_tlb_resp_bits_excp_af(io_tlb_resp_bits_excp_0_af_ld),

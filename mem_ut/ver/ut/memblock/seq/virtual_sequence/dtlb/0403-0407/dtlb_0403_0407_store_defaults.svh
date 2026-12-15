@@ -50,6 +50,7 @@ drive({u,".io_tlb_resp_valid"},0);
 drive({u,".io_tlb_resp_bits_paddr_0"},0);
 drive({u,".io_tlb_resp_bits_gpaddr_0"},0);
 drive({u,".io_tlb_resp_bits_fullva"},0);
+drive({u,".io_tlb_resp_bits_triggerVa"},0);
 drive({u,".io_tlb_resp_bits_pbmt_0"},0);
 drive({u,".io_tlb_resp_bits_miss"},0);
 drive({u,".io_tlb_resp_bits_isForVSnonLeafPTE"},0);

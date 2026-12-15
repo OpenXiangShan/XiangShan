@@ -26,8 +26,8 @@ class memblock_dtlb_0301_0305_vseq extends memblock_dtlb_0201_0204_vseq;
     function logic [47:0] hit_vector(input int g,input int p);
         logic [47:0] value;string signal_path;
         for(int w=0;w<48;w++)begin
-            signal_path=p==0?$sformatf("%s.hitVecReg_%0d",array_path(g),w):
-                $sformatf("%s.hitVecReg_%0d_%0d",array_path(g),p,w);
+            signal_path=p==0?$sformatf("%s.portMultiHits_hitVecReg_%0d",array_path(g),w):
+                $sformatf("%s.portMultiHits_hitVecReg_%0d_%0d",array_path(g),p,w);
             value[w]=1'(read_hdl(signal_path));
         end
         return value;
