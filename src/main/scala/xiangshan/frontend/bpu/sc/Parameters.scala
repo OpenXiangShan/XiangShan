@@ -22,19 +22,19 @@ import xiangshan.frontend.bpu.ScTableInfo
 
 case class ScParameters(
     PathTableInfos: Seq[ScTableInfo] = Seq(
-      new ScTableInfo(128, 8),
-      new ScTableInfo(128, 16)
+      new ScTableInfo(64, 8),
+      new ScTableInfo(64, 16)
     ),
     GlobalTableInfos: Seq[ScTableInfo] = Seq(
-      new ScTableInfo(128, 8),
-      new ScTableInfo(128, 16)
+      new ScTableInfo(64, 8),
+      new ScTableInfo(64, 16)
     ),
     BackwardTableInfos: Seq[ScTableInfo] = Seq(
-      new ScTableInfo(128, 4),
-      new ScTableInfo(128, 8)
+      new ScTableInfo(64, 4),
+      new ScTableInfo(64, 8)
     ),
-    ImliTableInfo:       ScTableInfo = new ScTableInfo(128, 8),
-    BiasTableInfo:       ScTableInfo = new ScTableInfo(128, 0),
+    ImliTableInfo:       ScTableInfo = new ScTableInfo(64, 8),
+    BiasTableInfo:       ScTableInfo = new ScTableInfo(64, 0),
     NumWays:             Int = 8,
     BiasUseTageBitWidth: Int = 2,    // use tage_taken as index bits
     PathEnable:          Boolean = true,
@@ -45,19 +45,23 @@ case class ScParameters(
     CtrWidth:            Int = 6,
     ThresholdWidth:      Int = 13,
     ThresholdInit:       Int = 1130, // magic number,greater than min and less than max
-    NumBanks:            Int = 2,
+    NumBanks:            Int = 4,
     WriteBufferSize:     Int = 4,
+    WideTableTrain:      Boolean = true,
+    EnableNoProvider:    Boolean = true,
     EnableScTrace:       Boolean = false
 ) {}
 
 trait HasScParameters extends HasBpuParameters {
   def scParameters: ScParameters = bpuParameters.scParameters
 
-  def PathEnable:   Boolean = scParameters.PathEnable
-  def GlobalEnable: Boolean = scParameters.GlobalEnable
-  def BWEnable:     Boolean = scParameters.BWEnable
-  def ImliEnable:   Boolean = scParameters.ImliEnable
-  def BiasEnable:   Boolean = scParameters.BiasEnable
+  def PathEnable:       Boolean = scParameters.PathEnable
+  def GlobalEnable:     Boolean = scParameters.GlobalEnable
+  def BWEnable:         Boolean = scParameters.BWEnable
+  def ImliEnable:       Boolean = scParameters.ImliEnable
+  def BiasEnable:       Boolean = scParameters.BiasEnable
+  def WideTableTrain:   Boolean = scParameters.WideTableTrain
+  def EnableNoProvider: Boolean = scParameters.EnableNoProvider
 
   def TageTakenCtrWidth: Int = bpuParameters.tageParameters.TakenCtrWidth
   def CtrWidth:          Int = scParameters.CtrWidth

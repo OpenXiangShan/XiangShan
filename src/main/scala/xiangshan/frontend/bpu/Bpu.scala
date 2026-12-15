@@ -242,6 +242,9 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   ittage.io.s1_foldedPhr   := phr.io.s1_foldedPhr
   ittage.io.trainFoldedPhr := phr.io.trainFoldedPhr
 
+  private val s1_tageEnabled = RegEnable(tage.io.enable, false.B, s0_fire)
+  private val s2_tageEnabled = RegEnable(s1_tageEnabled && tage.io.enable, false.B, s1_fire)
+  sc.io.tageEnabled         := s2_tageEnabled && tage.io.enable
   sc.io.mbtbResult          := mbtb.io.result
   sc.io.providerTakenCtrs   := tage.io.toSc.providerTakenCtrVec
   sc.io.foldedPathHist      := phr.io.s0_foldedPhr
@@ -420,6 +423,10 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
 
   private val s3_s2FirstTakenBranchOH = RegEnable(s2_firstTakenBranchOH, s2_fire)
 
+  private val s3_scOverride = VecInit(s3_mbtbResult.zipWithIndex.map { case (entry, i) =>
+    val tage = s3_tagePrediction.takenVec(i)
+    s3_scUsed(i) && s3_scTakenMask(i) =/= Mux(tage.valid, tage.bits, entry.bits.taken)
+  })
   private val s3_takenMask = VecInit(s3_mbtbResult.zipWithIndex.map { case (entry, i) =>
     val useTage   = s3_tagePrediction.takenVec(i).valid
     val tageTaken = s3_tagePrediction.takenVec(i).bits
@@ -681,7 +688,7 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
 
   /* *** Debug Meta *** */
   // used for performance counters
-  private val s3_firstTakenBlameSc = Mux1H(s3_firstTakenBranchOH, s3_scUsed)
+  private val s3_firstTakenBlameSc = Mux1H(s3_firstTakenBranchOH, s3_scOverride)
   // see class BpuPredictionSource in bpu/Bundles.scala
   private val s1_predictionSource =
     MuxCase(
@@ -736,7 +743,7 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   s3_perfMeta.bpSource.s3Override := s3_override
   s3_perfMeta.rasEnable           := ras.io.enable
   s3_perfMeta.mbtbMeta            := RegEnable(mbtb.io.meta, s2_fire)
-  s3_perfMeta.scUsed              := s3_scUsed.asUInt
+  s3_perfMeta.scUsed              := s3_scOverride.asUInt
 
   io.toFtq.perfMeta := s3_perfMeta
 
