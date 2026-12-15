@@ -66,6 +66,7 @@ object Bundles {
     val uop = new DynInst
     val paddr = UInt(PAddrBits.W)
     val data = UInt(XLEN.W)
+    val ncRarViolation = Bool()
   }
 
   class LqWriteBundle(implicit p: Parameters) extends XSBundle
@@ -208,6 +209,7 @@ object Bundles {
     val data = UInt(VLEN.W)
     val nderr = Bool()
     val derr = Bool()
+    val ncRarViolation = Bool()
   }
 
   class UncacheBypass(implicit p: Parameters) extends XSBundle {
