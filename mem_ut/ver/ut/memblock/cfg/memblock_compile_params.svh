@@ -20,6 +20,9 @@
 // 统一控制 store_unit 目录的标量/SVA、分层 core/integration 模型及对应 bind。
 // 默认保持未定义；关闭时删除或注释本地定义，不能用定义为 0 代替关闭。
 // 必须同时使用 fcov=on，并在开关变化后重新编译。
+// MEMBLOCK_RM_DTLB_EN：局部 DTLB RM、monitor、bind 及标量提交异常检查。
+// 默认不定义，保持原环境路径；仅在本地编译头中显式定义后启用。
+// 此开关独立于 fcov=on；定义为 0 仍会开启，关闭时删除或注释定义并重新编译。
 `include "user_compile_cfg.local.svh"
 
 // V2默认参数：当前worktree生成的MemBlock顶层ROB value为8 bit，

@@ -6,3 +6,7 @@
 // `define MEMBLOCK_FCOV_LOAD_UNIT_EN
 // `define MEMBLOCK_FCOV_STORE_UNIT_EN
 // `define MEMBLOCK_FCOV_DTLB_EN
+
+// 局部 DTLB RM 默认关闭，与上述功能覆盖率开关独立，不要求 fcov=on。
+// 仅在需要局部模型和标量提交异常检查时取消注释，并重新编译。
+// `define MEMBLOCK_RM_DTLB_EN
