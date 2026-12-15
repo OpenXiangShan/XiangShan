@@ -141,6 +141,114 @@ class PlacementTests(unittest.TestCase):
         self.assertIn('"topology_candidates":', diagnostics.getvalue())
         self.assertIn('"unoccupied_candidates": 0', diagnostics.getvalue())
 
+    def test_two_separate_32_core_blocks_are_not_a_64_core_interval(self):
+        info = machine(128)
+        allowed = set(range(32)) | set(range(96, 128))
+        for cpu in range(96, 128):
+            info[cpu]['physical'] = ('1', str(cpu))
+            info[cpu]['numa'] = ('node1',)
+        self.assertEqual(runtime.blocks(allowed, info, 64), [])
+        candidates = runtime.blocks(allowed, info, 32)
+        groups = next(runtime.block_combinations(candidates, info, 2))
+        self.assertEqual(groups, [list(range(32)), list(range(96, 128))])
+        proof = runtime.group_placement_evidence(sum(groups, []), info, 32, 2)
+        self.assertEqual(proof['physical_core_count'], 64)
+        self.assertEqual([g['physical_core_count'] for g in proof['groups']], [32, 32])
+
+    def test_group_search_backtracks_instead_of_getting_stuck_on_middle_block(self):
+        info = machine()
+        candidates = [list(range(16, 48)), list(range(32)), list(range(32, 64))]
+        self.assertEqual(next(runtime.block_combinations(candidates, info, 2)),
+                         [list(range(32)), list(range(32, 64))])
+
+    def test_two_groups_cannot_reuse_smt_sibling_cores(self):
+        info = machine()
+        candidates = [list(range(32)), list(range(64, 96))]
+        self.assertEqual(list(runtime.block_combinations(candidates, info, 2)), [])
+        with self.assertRaises(ValueError):
+            runtime.group_placement_evidence(sum(candidates, []), info, 32, 2)
+
+    def test_preflight_group_search_does_not_strand_the_second_group(self):
+        info = machine()
+        for cpu in range(16, 48): info[cpu]['l3'] = ('preferred-middle',)
+        groups = training.training_cpu_groups(32, 2, allowed=set(range(64)), info=info)
+        self.assertEqual(groups, [list(range(32)), list(range(32, 64))])
+
+    def test_training_preserves_the_leased_group_assignment(self):
+        # Re-selecting greedily could pick 16..47 and strand the other group.
+        info = machine(); groups = [list(range(32)), list(range(32, 64))]
+        for cpu in range(16, 48): info[cpu]['l3'] = ('preferred-middle',)
+        self.assertEqual(training.training_cpu_groups(
+            32, 2, allowed=set(range(64)), info=info, reserved_groups=groups), groups)
+        with self.assertRaises(ValueError):
+            training.training_cpu_groups(32, 2, allowed=set(range(32)),
+                                         info=info, reserved_groups=groups)
+
+    def test_lease_accepts_two_disjoint_32_core_groups(self):
+        import psutil
+        info = machine(128); groups = [list(range(32)), list(range(96, 128))]
+        allowed = set(sum(groups, []))
+        with tempfile.TemporaryDirectory() as td, \
+             patch.object(runtime.os, 'sched_getaffinity', return_value=allowed), \
+             patch.object(runtime, 'topology', return_value=info), \
+             patch.object(runtime, 'available_memory', return_value=100 * 2**30), \
+             patch.object(runtime, 'host_core_limit', return_value=64), \
+             patch.object(runtime, 'occupied_physical', return_value=set()), \
+             patch.object(runtime.os, 'getuid', return_value='test-' + Path(td).name), \
+             patch.object(psutil, 'cpu_percent', return_value=[0] * 256):
+            with runtime.lease(32, within=True, wait=0, count=2) as (cpus, _):
+                self.assertEqual(cpus, sum(groups, []))
+
+    def test_group_lock_conflict_releases_partial_lease_and_tries_another_pair(self):
+        import psutil
+        info = machine(128)
+        allowed = set(range(32)) | set(range(64, 128))
+        original_flock = runtime.fcntl.flock
+        def conflict(fd, flags):
+            if Path(fd.name).name == '0-64.lock':
+                raise BlockingIOError('another CI job holds this group')
+            return original_flock(fd, flags)
+        with tempfile.TemporaryDirectory() as td, \
+             patch.object(runtime.os, 'sched_getaffinity', return_value=allowed), \
+             patch.object(runtime, 'topology', return_value=info), \
+             patch.object(runtime, 'available_memory', return_value=100 * 2**30), \
+             patch.object(runtime, 'host_core_limit', return_value=96), \
+             patch.object(runtime, 'occupied_physical', return_value=set()), \
+             patch.object(runtime.os, 'getuid', return_value='test-' + Path(td).name), \
+             patch.object(runtime.fcntl, 'flock', side_effect=conflict), \
+             patch.object(psutil, 'cpu_percent', return_value=[0] * 256):
+            with runtime.lease(32, wait=0, count=2) as (cpus, _):
+                self.assertEqual(cpus, list(range(32)) + list(range(72, 104)))
+            # After context exit every lock from both partial and successful sets is free.
+            for cpu in cpus:
+                path = Path('/tmp') / ('gsim-ci-core-locks-test-' + Path(td).name) / f'0-{cpu}.lock'
+                with path.open('a') as fd:
+                    original_flock(fd, runtime.fcntl.LOCK_EX | runtime.fcntl.LOCK_NB)
+
+    def test_pgo_launcher_receipt_and_environment_preserve_two_groups(self):
+        groups = [list(range(32)), list(range(96, 128))]; cpus = sum(groups, [])
+        info = machine(128)
+        @contextlib.contextmanager
+        def fake_lease(width, within, wait, count=1):
+            self.assertEqual((width, count), (32, 2))
+            yield cpus, info
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / 'placement.json'
+            args = Namespace(threads='32', blocks=2, spec_dir=None, command=['--', 'training'],
+                             within_affinity=False, wait_seconds=0, receipt=str(path), receipt_dir=None)
+            with patch.object(runtime, 'lease', fake_lease), \
+                 patch.object(runtime.subprocess, 'Popen') as launch, \
+                 patch.object(runtime.signal, 'signal'):
+                launch.return_value.wait.return_value = 0
+                launch.return_value.poll.return_value = 0
+                self.assertEqual(runtime.run(args), 0)
+                env = launch.call_args.kwargs['env']
+                self.assertEqual(json.loads(env['GSIM_CI_CPU_GROUPS']), groups)
+                receipt = json.loads(path.read_text())
+                self.assertEqual(receipt['cpu_groups'], groups)
+                self.assertEqual(receipt['placement']['physical_core_count'], 64)
+                self.assertEqual(len(receipt['placement']['groups']), 2)
+
     def test_worker_actual_affinity_receipt_and_mismatch(self):
         with tempfile.TemporaryDirectory() as td:
             proc=Path(td)
@@ -164,7 +272,7 @@ class PlacementTests(unittest.TestCase):
     def test_launch_uses_32_core_block_and_publishes_worker_proof(self):
         cpus=list(range(32));info=machine()
         @contextlib.contextmanager
-        def lease(*args):yield cpus,info
+        def lease(*args, **kwargs):yield cpus,info
         with tempfile.TemporaryDirectory() as td:
             path=Path(td)/'placement.json'
             args=Namespace(threads='32',blocks=1,spec_dir='/fixture',command=['--','/fixture/emu-gsim'],

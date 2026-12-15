@@ -88,6 +88,36 @@ def blocks(allowed, info, width, occupied=(), busy=None):
                                              sum(busy.get(c, 0) for c in cs), cs[0]))
 
 
+def block_combinations(candidates, info, count):
+    """Choose independent blocks, without requiring adjacency between processes."""
+    physical = [{info[c]['physical'] for c in group} for group in candidates]
+
+    def choose(start, selected, used):
+        if len(selected) == count:
+            yield selected
+            return
+        for i in range(start, len(candidates) - (count - len(selected)) + 1):
+            if not used.intersection(physical[i]):
+                yield from choose(i + 1, selected + [candidates[i]], used | physical[i])
+
+    if count > 0:
+        yield from choose(0, [], set())
+
+
+def group_placement_evidence(cpus, info, width, count):
+    if count < 1 or len(cpus) != width * count:
+        raise ValueError('CPU group count/width mismatch')
+    groups = [cpus[i * width:(i + 1) * width] for i in range(count)]
+    proofs = [placement_evidence(group, info, width) for group in groups]
+    if len({info[c]['physical'] for c in cpus}) != width * count:
+        raise ValueError('independent groups must not share physical cores or SMT siblings')
+    if count == 1:
+        return proofs[0]  # Preserve the existing single-EMU receipt schema.
+    return {'group_count': count, 'workers_per_group': width,
+            'physical_core_count': width * count, 'groups': proofs,
+            'os_exclusive_reservation': False}
+
+
 def worker_affinity(pid, cpus, proc_root=Path('/proc')):
     """Verify actual worker masks, rather than only the parent's taskset."""
     expected = set(cpus)
@@ -179,17 +209,20 @@ def occupied_physical(info, psutil, ignored_pids=()):
 
 
 @contextlib.contextmanager
-def lease(width, within=False, wait=600):
+def lease(width, within=False, wait=600, count=1):
     import psutil
     allowed = set(os.sched_getaffinity(0))
     all_info = topology(range(os.cpu_count() or 1))
-    if within and (len(allowed) != width or not blocks(allowed, all_info, width)):
-        raise ValueError('scheduler must bind exactly N consecutive physical CPUs in one NUMA domain')
+    if width < 1 or count < 1:
+        raise ValueError('core group count and width must be positive')
+    structural = blocks(allowed, all_info, width)
+    if within and (len(allowed) != width * count or
+                   next(block_combinations(structural, all_info, count), None) is None):
+        raise ValueError('scheduler must bind disjoint N-core blocks; each contiguous in one socket/NUMA')
     lockdir = Path('/tmp') / f'gsim-ci-core-locks-{os.getuid()}'
     lockdir.mkdir(mode=0o700, exist_ok=True)
     deadline = time.monotonic() + wait
     next_diagnostic = 0
-    structural = blocks(allowed, all_info, width)
     while True:
         memory, core_limit = available_memory(), host_core_limit()
         # Exclude only our own parents, never other tasks sharing the same window.
@@ -198,9 +231,10 @@ def lease(width, within=False, wait=600):
         busy = dict(enumerate(psutil.cpu_percent(interval=0.25, percpu=True)))
         unoccupied = blocks(allowed, all_info, width, occupied)
         idle = blocks(allowed, all_info, width, occupied, busy)
-        candidates = idle if memory >= 18 * 2**30 and core_limit >= width else []
+        candidates = idle if memory >= 18 * 2**30 and core_limit >= width * count else []
         diagnostic = {
-            'host': socket.gethostname(), 'requested_physical_cores': width,
+            'host': socket.gethostname(), 'requested_physical_cores': width * count,
+            'requested_groups': count, 'workers_per_group': width,
             'allowed_logical_cpus': len(allowed), 'host_core_limit': core_limit,
             'available_memory_gib': round(memory / 2**30, 2), 'required_memory_gib': 18,
             'topology_candidates': len(structural),
@@ -208,7 +242,8 @@ def lease(width, within=False, wait=600):
             'unoccupied_candidates': len(unoccupied), 'idle_candidates': len(idle),
             'eligible_candidates': len(candidates), 'lock_conflicts': 0,
         }
-        for cpus in candidates:
+        for groups in block_combinations(candidates, all_info, count):
+            cpus = [c for group in groups for c in group]
             held = []
             try:
                 for cpu in cpus:
@@ -237,7 +272,7 @@ def lease(width, within=False, wait=600):
                   file=sys.stderr, flush=True)
             next_diagnostic = now + 30
         if now >= deadline:
-            raise ValueError('no free contiguous physical-core block; refusing oversubscription; '
+            raise ValueError('no free disjoint contiguous physical-core groups; refusing oversubscription; '
                              + json.dumps(diagnostic, sort_keys=True))
         time.sleep(1)
 
@@ -251,14 +286,16 @@ def run(args):
         raise ValueError('missing child command')
     if args.blocks < 1:
         raise ValueError('core-block count must be positive')
-    with lease(threads * args.blocks, args.within_affinity, args.wait_seconds) as (cpus, info):
-        env = dict(os.environ, GSIM_THREADS=str(threads))
+    with lease(threads, args.within_affinity, args.wait_seconds, count=args.blocks) as (cpus, info):
+        groups = [cpus[i * threads:(i + 1) * threads] for i in range(args.blocks)]
+        env = dict(os.environ, GSIM_THREADS=str(threads), GSIM_CI_CPU_GROUPS=json.dumps(groups))
         if threads > 1:
             env.update(GSIM_MT_EXECUTOR='dense', GSIM_MT_CPU_AFFINITY='auto')
-        receipt = {'threads': threads, 'blocks': args.blocks, 'cpus': cpus,
-                   'numa': info[cpus[0]]['numa'], 'l3': sorted({info[c]['l3'] for c in cpus}),
+        receipt = {'threads': threads, 'blocks': args.blocks, 'cpus': cpus, 'cpu_groups': groups,
+                   'numa': sorted({n for c in cpus for n in info[c]['numa']}),
+                   'l3': sorted({info[c]['l3'] for c in cpus}),
                    'host': socket.gethostname(), 'started': time.time(), 'argv': command}
-        receipt['placement'] = placement_evidence(cpus, info, threads * args.blocks)
+        receipt['placement'] = group_placement_evidence(cpus, info, threads, args.blocks)
         path = Path(args.receipt) if args.receipt else Path(args.receipt_dir) / f'{socket.gethostname()}-{os.getpid()}.json'
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(receipt, indent=2) + '\n')
@@ -298,7 +335,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest='action', required=True)
     v = sub.add_parser('validate'); v.add_argument('--spec-dir', required=True); v.add_argument('--threads', required=True)
-    r = sub.add_parser('run'); r.add_argument('--threads', required=True, help='Compiled worker count; e.g. 32 leases 32 consecutive physical cores'); r.add_argument('--blocks', type=int, default=1)
+    r = sub.add_parser('run'); r.add_argument('--threads', required=True, help='Compiled worker count; e.g. 32 leases 32 consecutive physical cores'); r.add_argument('--blocks', type=int, default=1, help='Independent disjoint groups; only each group must be contiguous')
     r.add_argument('--spec-dir'); r.add_argument('--within-affinity', action='store_true')
     group = r.add_mutually_exclusive_group(required=True); group.add_argument('--receipt'); group.add_argument('--receipt-dir')
     r.add_argument('--wait-seconds', type=int, default=600); r.add_argument('command', nargs=argparse.REMAINDER)

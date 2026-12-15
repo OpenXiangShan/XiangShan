@@ -14,7 +14,7 @@ import subprocess
 import sys
 import threading
 import time
-from gsim_ci_runtime import blocks, positive, topology
+from gsim_ci_runtime import blocks, positive, topology, group_placement_evidence, block_combinations
 
 
 def sha(path):
@@ -75,24 +75,30 @@ def validate_training(out, err, hart, cores, returncode):
     return counts
 
 
-def training_cpu_groups(model_threads, jobs, allowed=None, info=None):
-    """Split the reserved PGO window into whole N-worker physical blocks."""
+def training_cpu_groups(model_threads, jobs, allowed=None, info=None, reserved_groups=None):
+    """Use admitted per-process groups exactly; never merge them into one interval."""
     model_threads = positive(model_threads)
     if jobs < 1:
         raise ValueError('Training jobs must be positive')
     allowed = set(os.sched_getaffinity(0) if allowed is None else allowed)
     info = topology(allowed) if info is None else info
-    selected, occupied = [], set()
-    for _ in range(jobs):
-        candidates = blocks(allowed, info, model_threads, occupied=occupied)
-        if not candidates:
-            break
-        cpus = candidates[0]
-        selected.append(cpus)
-        occupied.update(info[c]['physical'] for c in cpus)
-    if not selected:
-        raise ValueError('No contiguous physical-core block for threaded BOLT training')
-    return selected
+    if reserved_groups is not None:
+        if not isinstance(reserved_groups, list) or not 1 <= len(reserved_groups) <= jobs:
+            raise ValueError('Invalid reserved training group count')
+        if any(not isinstance(group, list) or any(type(c) is not int for c in group)
+               for group in reserved_groups):
+            raise ValueError('Invalid reserved training CPU groups')
+        cpus = [c for group in reserved_groups for c in group]
+        if any(len(group) != model_threads for group in reserved_groups) or not set(cpus) <= allowed:
+            raise ValueError('Reserved training groups do not match inherited affinity/worker width')
+        group_placement_evidence(cpus, info, model_threads, len(reserved_groups))
+        return reserved_groups
+    candidates = blocks(allowed, info, model_threads)
+    for count in range(jobs, 0, -1):
+        selected = next(block_combinations(candidates, info, count), None)
+        if selected:
+            return selected
+    raise ValueError('No contiguous physical-core block for threaded BOLT training')
 
 
 class InstrumentedModel:
@@ -263,7 +269,9 @@ def main():
             if not re.search(r'(?:LLVM|version).*19\.', q.stdout + q.stderr, re.I):
                 raise ValueError('BOLT pipeline currently requires matching LLVM 19 tools: ' + v)
         tools['taskset'] = tool('taskset')
-        groups = training_cpu_groups(a.model_threads, min(a.training_jobs, a.cores))
+        reserved = os.environ.get('GSIM_CI_CPU_GROUPS')
+        groups = training_cpu_groups(a.model_threads, min(a.training_jobs, a.cores),
+                                     reserved_groups=json.loads(reserved) if reserved else None)
         cpus = [','.join(map(str, group)) for group in groups]
         mk = (root / 'difftest/pgo.mk').read_text()
         if '$(PGO_BOLT_TRAIN_COMMAND)' not in mk or 'PGO_BOLT_STRICT' not in mk:
