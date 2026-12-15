@@ -36,6 +36,32 @@ module dtlb_rm_monitor #(
     endfunction
 `ifdef TCNT_USE_UVM12
     `include "dtlb_rm_trace.sv"
+    // 在请求拍固定身份，次拍只发布模型预测给本地检查器。
+    req_t previous_req[PORTS];
+    dtlb_rm_owner_t previous_id[PORTS];
+    bit previous_owned[PORTS];
+    function automatic void publish_commit_inputs(input sample_t s, input result_t exp);
+        resp_t e;
+        bit st;
+        logic eligible;
+        st = GROUP == "ST";
+        if (!st && GROUP != "LD") return;
+        for (int i = 0; i < PORTS; i++) begin
+            if (previous_owned[i]) begin
+                e = exp.port[i];
+                eligible = e.valid && !e.miss && !e.replay && e.pmp_valid &&
+                           !(|model.alternatives[i]) && !flushed(previous_req[i].rob,s.redir) &&
+                           (st ? ((e.pf_st ^ e.gpf_st) && !e.af_st) :
+                                 ((e.pf_ld ^ e.gpf_ld) && !e.af_ld));
+                dtlb_rm_commit_source::capture(st,previous_id[i],previous_req[i],e,eligible);
+            end
+            previous_req[i] = s.req[i];
+            previous_owned[i] = 0;
+            if (s.req[i].valid === 1'b1 && s.req[i].hwpf === 1'b0 &&
+                s.req[i].bypass === 1'b0 && s.req[i].cmd === (st ? 3'd1 : 3'd0))
+                previous_owned[i] = dtlb_rm_commit_source::lookup(st,s.req[i].rob,previous_id[i]);
+        end
+    endfunction
 `endif
     `include "dtlb_rm_checker.sv"
     `include "dtlb_rm_storage_checker.sv"
@@ -63,6 +89,11 @@ module dtlb_rm_monitor #(
                 age = 0;
                 model.reset_state();
                 model.sample_control(s);
+`ifdef TCNT_USE_UVM12
+                foreach (previous_owned[i]) previous_owned[i] = 0;
+                if (GROUP == "LD" || GROUP == "ST")
+                    dtlb_rm_commit_source::clear(GROUP == "ST");
+`endif
             end else if (initialized && mon_cb.reset === 1'b0) begin
                 errors_before = errors;
 `ifdef TCNT_USE_UVM12
@@ -71,6 +102,9 @@ module dtlb_rm_monitor #(
                 check_storage(mon_cb.stored_valid,mon_cb.stored,mon_cb.replacement,mon_cb.multi_counts);
                 // 本级按 G.U=1 建模，保留 PTW 原始输入供观察，不再根据 G.U 判错。
                 model.step(s,predicted);
+`ifdef TCNT_USE_UVM12
+                publish_commit_inputs(s,predicted);
+`endif
                 check_outputs(predicted,mon_cb.observed,present);
                 checked_cycles++;
                 if (errors != errors_before) failed_cycles++;
@@ -87,5 +121,8 @@ module dtlb_rm_monitor #(
             cycle,model.lookups,responses,walks,model.refills,checked_entries,model.multi_hits,model.recoveries,errors);
     end
 endmodule
+`ifdef TCNT_USE_UVM12
+    `include "dtlb_rm_commit_monitor.svh"
+`endif
 `endif
 `endif

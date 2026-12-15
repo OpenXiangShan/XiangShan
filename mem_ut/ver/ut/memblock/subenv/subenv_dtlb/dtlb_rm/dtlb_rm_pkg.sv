@@ -9,6 +9,11 @@ package dtlb_rm_pkg;
     `include "dtlb_rm_plru.sv"
     `include "dtlb_rm_storage.sv"
     `include "dtlb_rm_core.sv"
+`ifdef TCNT_USE_UVM12
+    import seq_pkg::*;
+    `include "dtlb_rm_commit.svh"
+    `include "dtlb_rm_commit_source.svh"
+`endif
 endpackage
 `endif
 `endif

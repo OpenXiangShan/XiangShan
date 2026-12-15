@@ -282,5 +282,39 @@ bind TLBNonBlock_2 dtlb_rm_monitor #(.PORTS(2), .GROUP("PF")) u_dtlb_rm (
 `undef DTLB_RM_WAY
 `undef DTLB_RM_BANK
 `undef DTLB_RM_VALID
+`ifdef TCNT_USE_UVM12
+// 独立采样 V2 的三路 LDA 和两路 STA。按各 lane 真实保留的位拼接四态向量。
+`define DTLB_WB_ID(P) P``_valid, P``_bits_uop_robIdx_flag, P``_bits_uop_robIdx_value
+`define DTLB_EX(P,N) P``_bits_uop_exceptionVec_``N
+`define DTLB_LDA(P,ST23,ST15,ST76) { \
+    `DTLB_WB_ID(P), P``_bits_uop_replayInst, P``_bits_uop_flushPipe, \
+    ST23, 1'b0, `DTLB_EX(P,21), 1'b0, `DTLB_EX(P,19), 3'b0, ST15, 1'b0, `DTLB_EX(P,13), \
+    5'b0, ST76, `DTLB_EX(P,5), `DTLB_EX(P,4), `DTLB_EX(P,3), 3'b0 }
+`define DTLB_STA0(P) { `DTLB_WB_ID(P), 2'b0, \
+    `DTLB_EX(P,23), `DTLB_EX(P,22), `DTLB_EX(P,21), `DTLB_EX(P,20), \
+    `DTLB_EX(P,19), `DTLB_EX(P,18), `DTLB_EX(P,17), `DTLB_EX(P,16), \
+    `DTLB_EX(P,15), `DTLB_EX(P,14), `DTLB_EX(P,13), `DTLB_EX(P,12), \
+    `DTLB_EX(P,11), `DTLB_EX(P,10), `DTLB_EX(P,9), `DTLB_EX(P,8), \
+    `DTLB_EX(P,7), `DTLB_EX(P,6), `DTLB_EX(P,5), `DTLB_EX(P,4), \
+    `DTLB_EX(P,3), `DTLB_EX(P,2), `DTLB_EX(P,1), `DTLB_EX(P,0) }
+`define DTLB_STA1(P) { `DTLB_WB_ID(P), 2'b0, `DTLB_EX(P,23), 3'b0, `DTLB_EX(P,19), \
+    3'b0, `DTLB_EX(P,15), 7'b0, `DTLB_EX(P,7), `DTLB_EX(P,6), 2'b0, `DTLB_EX(P,3), 3'b0 }
+bind MemBlock dtlb_rm_commit_monitor u_dtlb_rm_commit (
+    .clock(clock), .reset(reset),
+    .wb({`DTLB_STA1(io_mem_to_ooo_writebackSta_1),
+         `DTLB_STA0(io_mem_to_ooo_writebackSta_0),
+         `DTLB_LDA(io_mem_to_ooo_writebackLda_2,1'b0,1'b0,2'b0),
+         `DTLB_LDA(io_mem_to_ooo_writebackLda_1,1'b0,1'b0,2'b0),
+         `DTLB_LDA(io_mem_to_ooo_writebackLda_0,
+             `DTLB_EX(io_mem_to_ooo_writebackLda_0,23),
+             `DTLB_EX(io_mem_to_ooo_writebackLda_0,15),
+             {`DTLB_EX(io_mem_to_ooo_writebackLda_0,7),`DTLB_EX(io_mem_to_ooo_writebackLda_0,6)})})
+);
+`undef DTLB_WB_ID
+`undef DTLB_EX
+`undef DTLB_LDA
+`undef DTLB_STA0
+`undef DTLB_STA1
+`endif
 `endif
 `endif
