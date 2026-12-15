@@ -645,11 +645,11 @@ class NewIFU(implicit p: Parameters) extends XSModule
   }
 
   /*** MMIO State Machine***/
-  val f3_mmio_data     = Reg(Vec(2, UInt(16.W)))
-  val mmio_exception   = RegInit(0.U(ExceptionType.width.W))
-  val mmio_is_RVC      = RegInit(false.B)
-  val mmio_has_resend  = RegInit(false.B)
-  val mmio_resend_addr = RegInit(0.U(PAddrBits.W))
+  val f3_mmio_data           = Reg(Vec(2, UInt(16.W)))
+  val mmio_exception         = RegInit(0.U(ExceptionType.width.W))
+  val mmio_is_RVC            = RegInit(false.B)
+  val mmio_faultInSecondHalf = RegInit(false.B)
+  val mmio_resend_addr       = RegInit(0.U(PAddrBits.W))
   // NOTE: we dont use GPAddrBits here, refer to ICacheMainPipe.scala L43-48 and PR#3795
   val mmio_resend_gpaddr            = RegInit(0.U(PAddrBitsMax.W))
   val mmio_resend_isForVSnonLeafPTE = RegInit(false.B)
@@ -758,14 +758,21 @@ class NewIFU(implicit p: Parameters) extends XSModule
         // we should have f3_exception(1) != f3_exception(0) only if crossing page boundary
         val crossPageException = Mux(!isRVC && isLastInLine(f3_paddrs(0)), f3_exception(1), ExceptionType.none)
 
+        val hasBusException = ExceptionType.hasException(busException)
+
         // the bus exception of the current request has higher priority
         val exception = ExceptionType.merge(busException, crossPageException)
 
         val needResend = !isRVC && f3_paddrs(0)(2, 1) === 3.U && !ExceptionType.hasException(exception)
-        mmio_state      := Mux(needResend, m_sendTLB, m_waitCommit)
-        mmio_exception  := exception
-        mmio_is_RVC     := isRVC
-        mmio_has_resend := needResend
+        mmio_state             := Mux(needResend, m_sendTLB, m_waitCommit)
+        mmio_exception         := exception
+        mmio_is_RVC            := isRVC
+        mmio_faultInSecondHalf := needResend || !hasBusException && ExceptionType.hasException(crossPageException)
+        // capture gpf-related signal to mmio registers, so we don't have to select on toBackend.gpaddrMem_wdata port
+        when(!hasBusException && crossPageException === ExceptionType.gpf) {
+          mmio_resend_gpaddr            := f3_gpaddr
+          mmio_resend_isForVSnonLeafPTE := f3_isForVSnonLeafPTE
+        }
         f3_mmio_data(0) := fromUncache.bits.data(15, 0)
         f3_mmio_data(1) := fromUncache.bits.data(31, 16)
       }
@@ -839,7 +846,7 @@ class NewIFU(implicit p: Parameters) extends XSModule
       mmio_state                    := m_idle
       mmio_exception                := ExceptionType.none
       mmio_is_RVC                   := false.B
-      mmio_has_resend               := false.B
+      mmio_faultInSecondHalf        := false.B
       mmio_resend_addr              := 0.U
       mmio_resend_gpaddr            := 0.U
       mmio_resend_isForVSnonLeafPTE := false.B
@@ -852,7 +859,7 @@ class NewIFU(implicit p: Parameters) extends XSModule
     mmio_state                    := m_idle
     mmio_exception                := ExceptionType.none
     mmio_is_RVC                   := false.B
-    mmio_has_resend               := false.B
+    mmio_faultInSecondHalf        := false.B
     mmio_resend_addr              := 0.U
     mmio_resend_gpaddr            := 0.U
     mmio_resend_isForVSnonLeafPTE := false.B
@@ -1069,9 +1076,8 @@ class NewIFU(implicit p: Parameters) extends XSModule
     io.toIbuffer.bits.pd(0).isCall := isCall
     io.toIbuffer.bits.pd(0).isRet  := isRet
 
-    io.toIbuffer.bits.exceptionType(0) := mmio_exception
-    // exception can happens in next page only when resend
-    io.toIbuffer.bits.crossPageIPFFix(0) := mmio_has_resend && ExceptionType.hasException(mmio_exception)
+    io.toIbuffer.bits.exceptionType(0)   := mmio_exception
+    io.toIbuffer.bits.crossPageIPFFix(0) := mmio_faultInSecondHalf && ExceptionType.hasException(mmio_exception)
     io.toIbuffer.bits.illegalInstr(0)    := mmioRVCExpander.io.ill
 
     io.toIbuffer.bits.enqEnable := f3_mmio_range.asUInt
