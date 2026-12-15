@@ -214,8 +214,6 @@ object Bundles {
       FuType.isLoad(fuType) && LSUOpType.isPrefetch(fuOpType)
     }
 
-    def isMemAll: Bool = FuType.isMem(fuType)
-
     def connectDecodeInUop(source: DecodeInUop): Unit = {
       (this: Data).waiveAll :<= (source: Data).waiveAll
       this.exceptionVec extendFrom source.exceptionVec
@@ -493,7 +491,7 @@ object Bundles {
     val uopIdx   = Option.when(params.inVfSchd || params.isMemAddrIQ)(UopIdx())
     val lastUop  = Option.when(params.inVfSchd || params.isMemAddrIQ)(Bool())
     val latency  = Latency()
-    val ntl      = Option.when(params.isMemBlockIQ)(Bool())
+    val ntl      = Option.when(params.isMemAddrIQ)(Bool())
     // from rename
     val robIdx    = new RobPtr
     val chanelIdx = UInt(log2Up(RenameWidth).W)
@@ -542,7 +540,7 @@ object Bundles {
     val fflagsWen = Option.when(params.writeFflags)(Bool())
     val uopIdx   = Option.when(params.inVfSchd)(UopIdx())
     val lastUop  = Option.when(params.inVfSchd)(Bool())
-    val ntl      = Option.when(params.isMemBlockIQ)(Bool())
+    val ntl      = Option.when(params.isMemAddrIQ)(Bool())
     // from rename
     val rasAction = Option.when(params.needRasAction)(BranchAttribute.RasAction())
     // for mdp
@@ -1090,6 +1088,7 @@ object Bundles {
       this.vm.foreach(_ := source.vm.get)
       this.uopIdx.foreach(_ := source.uopIdx.get)
       this.lastUop.foreach(_ := source.lastUop.get)
+      this.ntl.foreach(_ := source.ntl.get)
       this.vtype.foreach(_ := source.vtype.get)
       this.fflagsWen.foreach(_ := source.fflagsWen.get)
 

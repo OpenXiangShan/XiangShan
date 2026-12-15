@@ -534,7 +534,7 @@ package object xiangshan {
 
     // Currently, CMO and atomics ignore NTL for simplicity.
     def isNtlIgnored(fuType: UInt, fuOpType: UInt): Bool =
-      FuType.isAMO(fuType) || LSUOpType.isCboAll(fuOpType)
+      FuType.isAMO(fuType) || (FuType.isStore(fuType) && LSUOpType.isCboAll(fuOpType))
 
     // Compress to 1-bit DCache NTL; currently only DCache NTL is supported.
     def toDcacheNtl(ntl: Valid[UInt], fuType: UInt, fuOpType: UInt): Bool =

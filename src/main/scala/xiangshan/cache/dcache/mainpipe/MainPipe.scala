@@ -133,6 +133,7 @@ class MainPipeReq(implicit p: Parameters) extends DCacheBundle {
     req.miss_fail_cause_evict_btot := false.B
     req.pf_source := prefetch.pf_source.value
     req.access := false.B
+    req.isNtl := false.B
     req.id := 0.U
     req
   }
@@ -1034,7 +1035,7 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   miss_req := DontCare
   miss_req.source := s2_req.source
   miss_req.pf_source := s2_req.pf_source
-  miss_req.isNtl := s2_req.isNtl
+  miss_req.isNtl := s2_req.isStore && s2_req.isNtl
   miss_req.cmd := s2_req.cmd
   miss_req.addr := s2_req.addr
   miss_req.vaddr := s2_req.vaddr

@@ -1297,7 +1297,7 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
 
       port.bits.wline    := !headCross16B && ctrlEntry.isCbo && isCboZero(dataEntry.cboType)
       port.bits.prefetch := !headCross16B && dataEntry.prefetch
-      port.bits.ntl      := dataEntry.ntl
+      port.bits.ntl      := Mux(headCross16B, headDataEntry.ntl, dataEntry.ntl)
       port.bits.vecValid := true.B
       if (i == 0) {
         // if cross16B, only port 1 deqPtr move, else both port 0 and port 1 deqPtr move.

@@ -165,6 +165,7 @@ class LoadUnitS0(param: ExeUnitParams)(
   prefetch.accessType.pftType := PrefetchType.hwData
   prefetch.accessType.pftCoh := Mux(io.prefetchReq.bits.is_store, PrefetchCoh.write, PrefetchCoh.read)
   prefetch.uop := DontCare
+  prefetch.uop.ntl := false.B
   prefetch.vaddr := io.prefetchReq.bits.vaddr
   prefetch.fullva := io.prefetchReq.bits.vaddr
   prefetch.size := DontCare
