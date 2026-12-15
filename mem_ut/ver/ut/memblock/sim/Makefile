@@ -7,8 +7,8 @@
 ##=========================================================
 
 #include ../../../../scr/verif/project_cfg.mk
-# RTL 源码根目录可由本地环境覆盖；未设置时沿用当前测试框架 worktree 的 RTL。
-MEMBLOCK_RTL_HOME ?= $(MEMBLOCK_XS_HOME)
+# RTL 源码根目录可由本地环境覆盖；未设置时使用外置 Xiangshan_rtl worktree 的 RTL。
+MEMBLOCK_RTL_HOME ?= /nfs/home/wangyan/Memblock_env_20260908/Xiangshan_rtl/XiangShan
 export MEMBLOCK_RTL_HOME
 EFFECTIVE_PLUSARGS = $(strip \
 	$(if $(strip $(plus_file)), \
@@ -73,6 +73,7 @@ eda_compile:
 	timeout_ns='$(timeout_ns)' simv_by_tc='$(simv_by_tc)' xprop='$(xprop)' \
 	partcmp_op='$(partcmp_op)' initreg='$(initreg)' regr_ini='$(regr_ini)' \
 	time_mem_chk='$(time_mem_chk)' gui_on='$(gui_on)' SIM_TOOLS='$(REMOTE_SIM_TOOLS)' \
+	DTLB_REPORT_DEFER='$(DTLB_REPORT_DEFER)' DTLB_REPORT_PYTHON='$(DTLB_REPORT_PYTHON)' \
 	'$(REMOTE_WRAPPER)' sync compile
 
 eda_batch_run:
@@ -86,6 +87,7 @@ eda_batch_run:
 	timeout_ns='$(timeout_ns)' simv_by_tc='$(simv_by_tc)' xprop='$(xprop)' \
 	partcmp_op='$(partcmp_op)' initreg='$(initreg)' regr_ini='$(regr_ini)' \
 	time_mem_chk='$(time_mem_chk)' gui_on='$(gui_on)' SIM_TOOLS='$(REMOTE_SIM_TOOLS)' \
+	DTLB_REPORT_DEFER='$(DTLB_REPORT_DEFER)' DTLB_REPORT_PYTHON='$(DTLB_REPORT_PYTHON)' \
 	'$(REMOTE_WRAPPER)' sync batch_run
 
 eda_run:
@@ -99,6 +101,7 @@ eda_run:
 	timeout_ns='$(timeout_ns)' simv_by_tc='$(simv_by_tc)' xprop='$(xprop)' \
 	partcmp_op='$(partcmp_op)' initreg='$(initreg)' regr_ini='$(regr_ini)' \
 	time_mem_chk='$(time_mem_chk)' gui_on='$(gui_on)' SIM_TOOLS='$(REMOTE_SIM_TOOLS)' \
+	DTLB_REPORT_DEFER='$(DTLB_REPORT_DEFER)' DTLB_REPORT_PYTHON='$(DTLB_REPORT_PYTHON)' \
 	'$(REMOTE_WRAPPER)' sync run
 
 eda_run_bg:
@@ -112,6 +115,7 @@ eda_run_bg:
 	timeout_ns='$(timeout_ns)' simv_by_tc='$(simv_by_tc)' xprop='$(xprop)' \
 	partcmp_op='$(partcmp_op)' initreg='$(initreg)' regr_ini='$(regr_ini)' \
 	time_mem_chk='$(time_mem_chk)' gui_on='$(gui_on)' SIM_TOOLS='$(REMOTE_SIM_TOOLS)' \
+	DTLB_REPORT_DEFER='$(DTLB_REPORT_DEFER)' DTLB_REPORT_PYTHON='$(DTLB_REPORT_PYTHON)' \
 	'$(REMOTE_WRAPPER)' async run
 
 eda_status:
