@@ -889,12 +889,12 @@ trait HasXSParameter {
   def ResetTimeMax2Pow = 20 //1078576
   def ResetTimeMin2Pow = 14 //1024
   // wait table parameters
-  def WaitTableSize = 1024
+  def WaitTableSize = 512
   def MemPredPCWidth = log2Up(WaitTableSize)
   def LWTUse2BitCounter = true
   // store set parameters
   def SSITSize = WaitTableSize
-  def LFSTSize = 64
+  def LFSTSize = 16
   def SSIDWidth = log2Up(LFSTSize)
   def LFSTWidth = 2
   def strictResetPeriod = 8192
