@@ -13,7 +13,7 @@ import freechips.rocketchip.diplomacy._
 import freechips.rocketchip.tilelink._
 import freechips.rocketchip.util.BundleField
 import org.chipsalliance.cde.config.Parameters
-import utility.{MemReqSource, ReqSourceKey}
+import utility.{MemReqSource, ReqSourceKey, XSPerfAccumulate}
 import xscache.common.{AliasKey, PrefetchKey}
 import xscache.coupledL2.{IsKeywordKey, MemBackTypeMM, MemPageTypeNC, PCKey, VaddrKey}
 import xiangshan.cache.SpecMissFabricIO
@@ -21,10 +21,8 @@ import xiangshan.cache.SpecMissFabricIO
 /**
   * The private L1-to-L2 TileLink fabric.
   *
-  * Unlike the old topology, arbitration and the downstream channel buffers live in one
-  * module. There is deliberately no input buffer in front of the arbitration point.
-  * In SpecMiss mode, tentative DCache Acquire requests share the input and xbar A
-  * arbiters with ordinary requests, then wait in the post-arbitration A queue for S2.
+  * Ordinary A travels through the crossbar. Each idle slice can enqueue a tentative
+  * Acquire in its A queue and release it when MissQueue confirms the reservation.
   *
   * The nexus keeps all protocol duties of TLXbar (global source IDs, B/D return routing,
   * C/E arbitration and multi-beat locking). Each downstream port (one per L2 slice) has
@@ -105,17 +103,18 @@ class CustomL1L2Fabric(
     // TLXbar LazyModule. Buffering and the module boundary are owned by this fabric.
     // Pass every slice to the circuit so A/C use address routing and E uses the global
     // sink namespace. B/D are arbitrated back to each originating client by source ID.
-    if (specChannels == 0) {
-      TLXbar.circuit(policy, node.in, arbitrationOutputs)
-      (node.out zip arbitrationOutputs).foreach { case ((downstream, _), (arbitrationOut, _)) =>
-        downstream.a <> a(arbitrationOut.a)
-        arbitrationOut.b <> b(downstream.b)
-        downstream.c <> c(arbitrationOut.c)
-        arbitrationOut.d <> d(downstream.d)
-        downstream.e <> e(arbitrationOut.e)
-      }
-    } else {
-      val spec = specSink.get.bundle
+    TLXbar.circuit(policy, node.in, arbitrationOutputs)
+    val slices = node.out.zip(arbitrationOutputs)
+    slices.foreach { case ((downstream, _), (arbitrationOut, _)) =>
+      if (specChannels == 0) downstream.a <> a(arbitrationOut.a)
+      arbitrationOut.b <> b(downstream.b)
+      downstream.c <> c(arbitrationOut.c)
+      arbitrationOut.d <> d(downstream.d)
+      downstream.e <> e(arbitrationOut.e)
+    }
+
+    specSink.foreach { sink =>
+      val spec = sink.bundle
       val dcacheInputs = (0 until specChannels).map { ch =>
         val name = if (ch == 0) "dcache" else s"dcache_ch$ch"
         val index = node.in.indexWhere { case (_, edge) => edge.client.clients.exists(_.name == name) }
@@ -124,98 +123,78 @@ class CustomL1L2Fabric(
       }
       require(dcacheInputs.distinct.size == specChannels)
 
-      val candidateFire = Wire(Vec(specOwners, Bool()))
-      val candidateReady = Wire(Vec(specChannels, Vec(specOwners, Bool())))
-      val candidateAccepted = Wire(Vec(specChannels, Vec(specOwners, Bool())))
-      val xbarInputs = node.in.zipWithIndex.map { case ((input, edge), index) =>
-        val ch = dcacheInputs.indexOf(index)
-        if (ch < 0) {
-          (input, edge)
-        } else {
-          val merged = Wire(TLBundle(input.params))
-          val candidates = (0 until specOwners).map { w =>
-            val request = spec.candidate(w)
-            val candidate = Wire(Decoupled(new TLBundleA(input.params)))
-            candidate.valid := request.valid && request.bits.channel === ch.U
-            candidate.bits := 0.U.asTypeOf(candidate.bits)
-            candidate.bits.opcode := TLMessages.AcquireBlock
-            candidate.bits.param := request.bits.grow
-            candidate.bits.size := log2Ceil(specBlockBytes).U
-            candidate.bits.source := request.bits.id
-            candidate.bits.address := request.bits.paddr
-            candidate.bits.mask := Fill(input.params.dataBits / 8, 1.U(1.W))
-            candidate.bits.user.lift(AliasKey).foreach(_ := request.bits.alias)
-            candidate.bits.user.lift(VaddrKey).foreach(_ := request.bits.vaddr >> log2Ceil(specBlockBytes))
-            candidate.bits.user.lift(PCKey).foreach(_ := request.bits.pc)
-            candidate.bits.user.lift(PrefetchKey).foreach(_ := request.bits.prefetch)
-            candidate.bits.user.lift(ReqSourceKey).foreach(_ := MemReqSource.CPULoadData.id.U)
-            candidate.bits.user.lift(MemBackTypeMM).foreach(_ := true.B)
-            candidate.bits.user.lift(MemPageTypeNC).foreach(_ := false.B)
-            candidate.bits.echo.lift(IsKeywordKey).foreach(_ := false.B)
-            candidateReady(ch)(w) := candidate.ready
-            candidateAccepted(ch)(w) := candidate.fire
-            candidate
-          }
-          TLArbiter.robin(edge, merged.a, (Seq(input.a) ++ candidates):_*)
-          input.b.valid := merged.b.valid
-          input.b.bits := merged.b.bits
-          merged.b.ready := input.b.ready
-          merged.c.valid := input.c.valid
-          merged.c.bits := input.c.bits
-          input.c.ready := merged.c.ready
-          input.d.valid := merged.d.valid
-          input.d.bits := merged.d.bits
-          merged.d.ready := input.d.ready
-          merged.e.valid := input.e.valid
-          merged.e.bits := input.e.bits
-          input.e.ready := merged.e.ready
-          (merged, edge)
-        }
-      }
-      for (w <- 0 until specOwners) {
-        val request = spec.candidate(w)
-        when(request.valid) {
-          assert(request.bits.channel < specChannels.U)
-        }
-        request.ready := Mux1H((0 until specChannels).map(ch =>
-          (request.bits.channel === ch.U) -> candidateReady(ch)(w)))
-        candidateFire(w) := VecInit((0 until specChannels).map(ch => candidateAccepted(ch)(w))).asUInt.orR
-      }
-      TLXbar.circuit(policy, xbarInputs, arbitrationOutputs)
+      // A bypassed Acquire uses the same global source as an A from its DCache channel.
+      val inputRanges = TLXbar.mapInputIds(node.in.map(_._2.client))
+      val sourceBases = dcacheInputs.map(i => inputRanges(i).start.U)
+      val bankAddresses = node.out.map(_._2.manager.managers.flatMap(_.address))
+      val bankMask = AddressDecoder(bankAddresses)
+      val readyBySlice = Wire(Vec(slices.size, Vec(specOwners, Bool())))
 
-      val committedBySlice = Wire(Vec(node.out.size, Vec(specOwners, Bool())))
-      val matchedBySlice = Wire(Vec(node.out.size, Vec(specOwners, Bool())))
-      (node.out zip arbitrationOutputs).zipWithIndex.foreach { case (((downstream, _), (arbitrationOut, _)), slice) =>
-        val buffer = Module(new SpecMissABuffer(chiselTypeOf(arbitrationOut.a.bits), a.depth, specOwners, specIdBits))
-        val winner = VecInit((0 until specOwners).map(w =>
-          candidateFire(w) && arbitrationOut.a.bits.address === spec.candidate(w).bits.paddr))
-        assert(PopCount(winner) <= 1.U, "multiple SpecMiss owners selected one A output")
-        buffer.io.enq.valid := arbitrationOut.a.valid
-        arbitrationOut.a.ready := buffer.io.enq.ready
-        buffer.io.enq.bits.data := arbitrationOut.a.bits
-        buffer.io.enq.bits.speculative := winner.asUInt.orR
-        buffer.io.enq.bits.committed := !winner.asUInt.orR
-        buffer.io.enq.bits.owner := Mux1H(winner, (0 until specOwners).map(_.U))
-        buffer.io.enq.bits.id := Mux1H(winner, (0 until specOwners).map(w => spec.candidate(w).bits.id))
+      slices.zipWithIndex.foreach { case (((downstream, edge), (arbitrationOut, _)), slice) =>
+        val ordinary = arbitrationOut.a
+        val buffer = Module(new SpecMissABuffer(chiselTypeOf(ordinary.bits), a.depth, specOwners, specIdBits))
+        ordinary.ready := buffer.io.enq.ready
+        // A bubble between beats of an ordinary Put still belongs to that Put.
+        val idle = !ordinary.valid && edge.first(ordinary)
+        val specReady = idle && buffer.io.enq.ready
+
+        val addresses = bankAddresses(slice)
+        val routes = AddressSet.unify(addresses.map(_.widen(~bankMask)).distinct)
+        val channels = dcacheInputs.indices.filter { ch =>
+          node.in(dcacheInputs(ch))._2.client.clients.exists(_.visibility.exists(v => addresses.exists(v.overlaps)))
+        }
+        val targets = spec.candidate.map { req =>
+          val reachable = channels.map(ch => req.bits.channel === ch.U).foldLeft(false.B)(_ || _)
+          reachable && routes.map(_.contains(req.bits.paddr)).reduce(_ || _)
+        }
+        val valids = VecInit(spec.candidate.zip(targets).map { case (req, hit) => req.valid && hit }).asUInt
+        val permits = TLArbiter.roundRobin(specOwners, valids, specReady)
+        val winner = (permits & valids).asBools
+        val request = Mux1H(winner, spec.candidate.map(_.bits))
+        // An address-partitioned slice has a constant DCache source prefix.
+        val sourceBase = if (channels.size == 1) sourceBases(channels.head) else {
+          Mux1H(dcacheInputs.indices.map(ch => request.channel === ch.U), sourceBases)
+        }
+
+        val specA = Wire(chiselTypeOf(ordinary.bits))
+        specA := 0.U.asTypeOf(specA)
+        specA.opcode := TLMessages.AcquireBlock
+        specA.param := request.grow
+        specA.size := log2Ceil(specBlockBytes).U
+        specA.source := request.id | sourceBase
+        specA.address := request.paddr
+        specA.mask := Fill(specA.mask.getWidth, 1.U(1.W))
+        specA.user.lift(AliasKey).foreach(_ := request.alias)
+        specA.user.lift(VaddrKey).foreach(_ := request.vaddr >> log2Ceil(specBlockBytes))
+        specA.user.lift(PCKey).foreach(_ := request.pc)
+        specA.user.lift(PrefetchKey).foreach(_ := request.prefetch)
+        specA.user.lift(ReqSourceKey).foreach(_ := MemReqSource.CPULoadData.id.U)
+        specA.user.lift(MemBackTypeMM).foreach(_ := true.B)
+        specA.user.lift(MemPageTypeNC).foreach(_ := false.B)
+        specA.echo.lift(IsKeywordKey).foreach(_ := false.B)
+
+        buffer.io.enq.valid := ordinary.valid || (idle && valids.orR)
+        buffer.io.enq.bits.data := Mux(ordinary.valid, ordinary.bits, specA)
+        buffer.io.enq.bits.speculative := !ordinary.valid
+        buffer.io.enq.bits.committed := ordinary.valid
+        buffer.io.enq.bits.owner := OHToUInt(VecInit(winner))
+        buffer.io.enq.bits.id := request.id
         for (w <- 0 until specOwners) {
+          readyBySlice(slice)(w) := specReady && targets(w) && permits(w)
           buffer.io.resolve(w) := spec.resolve(w)
-          committedBySlice(slice)(w) := buffer.io.committed(w)
-          matchedBySlice(slice)(w) := buffer.io.matched(w)
         }
         downstream.a <> buffer.io.deq
-        arbitrationOut.b <> b(downstream.b)
-        downstream.c <> c(arbitrationOut.c)
-        arbitrationOut.d <> d(downstream.d)
-        downstream.e <> e(arbitrationOut.e)
+        XSPerfAccumulate(s"specmiss_a_fire_$slice", buffer.io.deq.fire && buffer.io.deq_speculative)
       }
+
       for (w <- 0 until specOwners) {
-        val committed = VecInit(committedBySlice.map(_(w)))
-        val matched = VecInit(matchedBySlice.map(_(w)))
-        when(spec.resolve(w).valid) {
-          assert(PopCount(matched) === 1.U, "SpecMiss resolution must match one post-xbar A slot")
+        val request = spec.candidate(w)
+        val ready = VecInit(readyBySlice.map(_(w)))
+        request.ready := ready.asUInt.orR
+        when(request.valid) {
+          assert(request.bits.channel < specChannels.U)
+          assert(PopCount(ready) <= 1.U, "SpecMiss candidate may reserve at most one slice")
         }
-        assert(PopCount(committed) <= 1.U, "SpecMiss committed in multiple L2 slices")
-        spec.committed(w) := committed.asUInt.orR
       }
     }
   }

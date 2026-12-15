@@ -78,11 +78,10 @@ class CompressUnit(implicit p: Parameters) extends XSModule{
       val formerSlotMask = Vec(RenameWidth, Output(UInt(RenameWidth.W)))
       val latterSlotMask = Vec(RenameWidth, Output(UInt(RenameWidth.W)))
       val entryPairType = Vec(RenameWidth, CompressType())
-      val slotNeedFlushMask = Vec(RenameWidth, Output(UInt(2.W)))
+      val slotNeedFlush = Vec(RenameWidth, Output(UInt(2.W)))
       val interruptSafe = Vec(RenameWidth, Output(Bool()))
       val slotHeadRvcMask = Vec(RenameWidth, Output(UInt(2.W)))
       val complexSlotHasDest = Vec(RenameWidth, Output(UInt(1.W)))
-      val entryHasStore = Vec(RenameWidth, Output(Bool()))
       val noCompressReason = Vec(RenameWidth, NoCompressReason())
     }
   })
@@ -117,11 +116,10 @@ class CompressUnit(implicit p: Parameters) extends XSModule{
     io.out.formerSlotMask(i)       := 0.U
     io.out.latterSlotMask(i)       := 0.U
     io.out.entryPairType(i)        := CompressType.NORMAL
-    io.out.slotNeedFlushMask(i)    := 0.U
+    io.out.slotNeedFlush(i)    := 0.U
     io.out.interruptSafe(i)        := true.B
     io.out.slotHeadRvcMask(i)      := 0.U
     io.out.complexSlotHasDest(i)   := 0.U
-    io.out.entryHasStore(i)        := false.B
     io.out.noCompressReason(i)     := NoCompressReason.compressed
   }
 
@@ -188,7 +186,6 @@ class CompressUnit(implicit p: Parameters) extends XSModule{
 
   val unsafeMaskBits = Cat(io.in.zip(allowInterruptsVec).map { case (in, allow) => in.valid && !allow }.reverse)
   val actualMaskBits = Cat(actualValidVec.reverse)
-  val storeMaskBits = Cat(io.in.map(in => in.valid && FuType.isStore(in.bits.fuType)).reverse)
   val flushMaskBits = Cat(io.in.zip(slotNeedsFlushVec).map { case (in, flush) => in.valid && flush }.reverse)
   val rvcMaskBits = Cat(io.in.map(in => in.valid && in.bits.isRVC).reverse)
 
@@ -244,12 +241,11 @@ class CompressUnit(implicit p: Parameters) extends XSModule{
       io.out.latterSlotMask(i) := latter
       io.out.entryPairType(i) := Mux(!hasLatter, CompressType.NORMAL,
         Mux(formerComplex === latterComplex, CompressType.CC, Mux(formerComplex, CompressType.CS, CompressType.SC)))
-      io.out.slotNeedFlushMask(i) := Cat((latter & flushMaskBits).orR, (former & flushMaskBits).orR)
+      io.out.slotNeedFlush(i) := Cat((latter & flushMaskBits).orR, (former & flushMaskBits).orR)
       io.out.interruptSafe(i) := !(members & unsafeMaskBits).orR
       io.out.slotHeadRvcMask(i) := Cat((PriorityEncoderOH(latter) & rvcMaskBits).orR,
         (PriorityEncoderOH(former) & rvcMaskBits).orR)
       io.out.complexSlotHasDest(i) := (Mux(formerComplex, former, latter) & complexVec.asUInt & hasDestFromStart.asUInt).orR
-      io.out.entryHasStore(i) := (members & storeMaskBits).orR
       io.out.noCompressReason(i) := Mux(hasLatter || PopCount(former) > 1.U, NoCompressReason.compressed,
         Mux(noCompressTypeVec(i), NoCompressReason.cannotCompress, NoCompressReason.noEnoughInstr))
     }
