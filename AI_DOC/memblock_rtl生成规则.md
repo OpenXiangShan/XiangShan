@@ -67,14 +67,15 @@ build/rtl/MemBlockTop.sv
 
 ## MEMBLOCK_XS_HOME / MEMBLOCK_PROJECT 规则
 
-`mem_ut/ver/ut/memblock/cfg/rtl.f` 应引用当前工作树的 RTL：
+`mem_ut/ver/ut/memblock/cfg/rtl.f` 应引用验证环境实际选定的 RTL 仓库：
 
 ```text
--F $MEMBLOCK_XS_HOME/build/rtl/filelist.f
+-F $MEMBLOCK_RTL_HOME/build/rtl/filelist.f
 ```
 
-`MEMBLOCK_XS_HOME` 必须指向当前 XiangShan worktree 根目录。`MEMBLOCK_PROJECT`
-可继续指向 worktree 的上一级目录，用于兼容旧脚本或历史文档。
+`MEMBLOCK_RTL_HOME` 必须指向包含待使用生成 RTL 的 XiangShan 源码仓库根目录。它可以与测试框架所在仓库不同。`MEMBLOCK_XS_HOME` 在仿真时用于定位当前测试框架及公共验证源码，不能据此推断 RTL 更新目标；`MEMBLOCK_PROJECT` 仅为兼容旧脚本保留。
+
+更新 RTL 前，按 `memblock_update_code_rule.md` 检查 `MEMBLOCK_RTL_HOME` 最终生效值、该路径的 Git 状态和分支。RTL 更新和生成都在被选定的 RTL 仓库中进行；若环境切换到新的独立 RTL 路径，须同步配置 `MEMBLOCK_RTL_HOME`，使编译实际读取新路径的产物。
 
 如果某版本仍使用 `$MEMBLOCK_PROJECT/<worktree-name>/...` 形式，必须在对应
 profile 中明确 `<worktree-name>`，避免 V2/V3 多 worktree 共存时误读其他版本 RTL。

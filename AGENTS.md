@@ -201,11 +201,10 @@ cd mem_ut/ver/ut/memblock/sim
 `sequencer`、`interface`、`transaction`/`xaction` 等组件时，应优先阅读
 `mem_ut/ver/ut/memblock/rule/memblock_agent_add_rule.md`。
 
-后续更新最新代码、同步最新代码、拉取最新代码、更新到最新
-`kunminghu-v2` 或 `kunminghu-v3` 时，应优先阅读
+后续更新、同步或拉取最新 RTL 源码时，应优先阅读
 `mem_ut/ver/ut/memblock/rule/memblock_update_code_rule.md`。
-同时必须按当前分支或用户指定版本读取对应
-`mem_ut/ver/ut/memblock/rule/version/<v2|v3>/branch_policy.md`。
+先查明验证环境实际引用的 RTL 仓库路径；V2 当前测试分支 `mem_ut_uvm_v2` 的目标 RTL 上游为
+`origin/kunminghu-v2`，但更新目标是该 RTL 仓库，不是在测试框架分支更新 RTL。若 RTL 仓库有本地修改、暂存或未跟踪文件，须停止并请用户选择保留原路径处理，或换新路径拉取；不得自动 stash、提交或覆盖。按版本读取对应 RTL profile 和 branch policy。
 
 后续适配最新 DUT、同步最新 RTL 接口、检查 DUT 顶层端口或内部模块接口变化时，
 应优先阅读
@@ -478,27 +477,27 @@ V2 独立 worktree 默认由 `eda01_entry.sh` 自动导出：
 - 同步更新 `mem_ut/ver/ut/memblock/cfg/tb.f`
 - 同步完成 `mem_ut/ver/ut/memblock/env/src/memblock_env.sv` 中的声明、例化和必要连接
 
-## 更新最新代码规则
+## 更新 RTL 源码规则
 
 触发条件：
 
-- 用户要求更新最新代码
-- 用户要求同步最新代码、拉取最新代码
-- 用户要求更新到最新 `kunminghu-v2` 或 `kunminghu-v3`
+- 用户要求更新、同步或拉取最新 RTL 源码
+- 用户要求更新到当前验证版本对应的 V2/V3 RTL 上游
 
 处理以上任务时，必须先阅读：
 
 - `mem_ut/ver/ut/memblock/rule/memblock_update_code_rule.md`
-- 当前版本 profile 的 `branch_policy.md`
+- 当前版本 profile 的 `branch_policy.md` 和 `memblock_rtl_profile.md`
 
 核心要求：
 
-- 先运行 `git status`
-- 如果工作区存在任何修改、暂存或未跟踪文件，停止并反馈用户先选择本地提交所有修改或执行 `git stash`
-- 工作区干净后才按当前版本 profile 选择上游分支并依次运行 `git fetch`、`git rebase FETCH_HEAD`
-- rebase 成功后、生成 RTL 前必须在仓库根目录运行 `make init`，使所有 submodule 回到当前主仓 `HEAD` 锁定的 gitlink revision；若仍显示 submodule 脏状态，停止并报告，不得直接生成 RTL
-- rebase 成功后参考 `AI_DOC/memblock_rtl生成规则.md` 重新生成 memblock RTL
-- RTL 刷新成功后参考 `memblock_latest_dut_adapt_rule.md` 检查并同步 DUT 交接 interface 与对应 agent 字段
+- 先依据 `MEMBLOCK_RTL_HOME` 的最终生效值和 `cfg/rtl.f` 查明验证环境实际引用的 RTL 仓库路径；不要把 `mem_ut_uvm_v2` 测试分支当作 RTL 更新目标。
+- V2 的 RTL 上游是 `origin/kunminghu-v2`。只在实际 RTL 仓库中检查状态，fetch 后使用 `git merge --ff-only FETCH_HEAD`；若分支分叉则停止并报告，由用户决定后续处理。
+- RTL 仓库干净时才可在该路径更新。若存在修改、暂存或未跟踪文件，暂停并由用户选择处理当前路径或创建新 RTL 路径；不得自动 stash、提交、清理或覆盖。若本地与上游分叉，停止并报告，不创建 merge commit 或改写提交历史。
+- RTL 仓库快进更新成功后运行 `make init`，同步 HEAD 锁定的 submodule；仍有脏 submodule 时停止生成。
+- 参考 `AI_DOC/memblock_rtl生成规则.md` 重新生成 RTL，并确认 V2 的 `build/rtl/filelist.f` 与 `build/rtl/MemBlock.sv`。
+- 参考 `memblock_latest_dut_adapt_rule.md` 比对新 Verilog 与全部 UVM 交接接口；只有发现端口、层级或语义变化时才同步修改连接和相关 agent。
+- 必要适配完成后按远端 EDA 流程编译验证；涉及运行行为时执行相应仿真。
 
 ## 最新 DUT 适配规则
 

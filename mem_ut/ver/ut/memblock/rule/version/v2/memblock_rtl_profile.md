@@ -46,17 +46,17 @@ profile 记录映射关系。
 
 ## UVM RTL 路径
 
-V2 使用独立 worktree，因此 `mem_ut/ver/ut/memblock/cfg/rtl.f` 不得硬编码
-`$MEMBLOCK_PROJECT/XiangShan/...`。
+V2 验证框架与 RTL 源码可以位于不同仓库路径。`mem_ut/ver/ut/memblock/cfg/rtl.f` 必须通过 `MEMBLOCK_RTL_HOME` 引用当前验证实际使用的生成 RTL，不得假设 RTL 必须生成在 `mem_ut_uvm_v2` 测试仓库内，也不得硬编码 `$MEMBLOCK_PROJECT/XiangShan/...`。
 
 当前 V2 规则为：
 
 ```text
--F $MEMBLOCK_XS_HOME/build/rtl/filelist.f
+-F $MEMBLOCK_RTL_HOME/build/rtl/filelist.f
 ```
 
-`scripts/generate_memblock_rtl.sh` 和 `mem_ut/ver/ut/memblock/scripts/eda01_entry.sh`
-默认将 `MEMBLOCK_XS_HOME` 导出为当前 V2 XiangShan worktree 根目录。
+`mem_ut/ver/ut/memblock/scripts/eda01_entry.sh` 默认令 `MEMBLOCK_RTL_HOME` 等于 `MEMBLOCK_XS_HOME`，但可由验证环境显式指定独立 RTL 仓库路径。更新 RTL 前必须检查 `MEMBLOCK_RTL_HOME` 最终生效值和 `cfg/rtl.f`，并更新该实际路径中的 V2 源码；若需切换路径，按 `memblock_update_code_rule.md` 由用户选择后修改验证环境配置。
+
+从目标 RTL 仓库运行 `scripts/generate_memblock_rtl.sh`，生成该仓库下的 `build/rtl/filelist.f` 和 `build/rtl/MemBlock.sv`。生成脚本默认将 `MEMBLOCK_XS_HOME` 设为脚本所在 RTL 仓库根目录；这不改变 UVM 仿真时的独立 `MEMBLOCK_XS_HOME`（验证框架源码根）与 `MEMBLOCK_RTL_HOME`（DUT RTL 根）职责划分。
 
 ## 当前状态
 
