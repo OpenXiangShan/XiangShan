@@ -97,8 +97,7 @@ class VecRegionImp(
   val vlWen   = Wire(Vec(numVlWritePort, Bool()))
   val vlWaddr = Wire(Vec(numVlWritePort, UInt(VlPhyRegIdxWidth.W)))
   val vlWdata = Wire(Vec(numVlWritePort, UInt(vlWidth.W)))
-  val vlDiffReadAddr: Option[Vec[UInt]] = Option.when(basicDebugEn)(Wire(Vec(1, UInt(VlPhyRegIdxWidth.W))))
-  val vlDiffReadData: Option[Vec[UInt]] = Option.when(basicDebugEn)(Wire(Vec(1, UInt(vlWidth.W))))
+  val vlDiffReadData: Option[Vec[UInt]] = Option.when(basicDebugEn)(Wire(Vec(VlPhyRegs, UInt(vlWidth.W))))
 
   VfRegFile("VfRegFile", VfPhyRegs, 1, vpRaddr, vpRdata, Seq(vpWen), vpWaddr, vpWdata,
     debugAllRData = vpDiffReadData
@@ -107,8 +106,7 @@ class VecRegionImp(
   FpRegFile("VlRegFile", VlPhyRegs, vlRaddr, vlRdata, vlWen, vlWaddr, vlWdata,
     bankNum = 1,
     isVlRegfile = true,
-    debugReadAddr = vlDiffReadAddr,
-    debugReadData = vlDiffReadData,
+    debugAllRData = vlDiffReadData,
   )
 
   // These ids are global regfile writeback port indices from the active backend
@@ -408,8 +406,7 @@ class VecRegionImp(
 
   out.toVecExcpMod := 0.U.asTypeOf(out.toVecExcpMod)
 
-  out.diff.foreach(_.diffVl := vlDiffReadData.get.head)
-  vlDiffReadAddr.foreach(_ := in.diff.get.diffVlRat)
+  out.diff.foreach(_.vlValues := vlDiffReadData.get)
 
   if (env.AlwaysBasicDiff || env.EnableDifftest) {
     val diffNumWidth = 64
@@ -529,8 +526,6 @@ object VecRegionModule {
     val fromVecExcpMod = new ExcpModToVprf(maxMergeNumPerCycle * 2, maxMergeNumPerCycle)
 
     val vlWb0WakeUp = Vec(backendParams.getVlRfWriteSize, new WakeUpBundle(backendParams.vlPregParams))
-
-    val diff = Option.when(backendParams.basicDebugEn)(new DiffIn)
   }
 
   class FromMem(implicit p: Parameters, param: RegionParam) extends XSBundle {
@@ -634,12 +629,8 @@ object VecRegionModule {
     val wbM3Wakeup = Vec(param.getFpWriteSize, new FltWakeUpBundle(backendParams.fpPregParams))
   }
 
-  class DiffIn(implicit p: Parameters) extends XSBundle {
-    val diffVlRat = Vec(1, UInt(log2Up(VlPhyRegs).W))
-  }
-
   class DiffOut(implicit p: Parameters) extends XSBundle {
-    val diffVl = UInt(VlData().dataWidth.W)
+    val vlValues = Vec(VlPhyRegs, UInt(VlData().dataWidth.W))
   }
 
   class RfWriteBundle(val pregParams: PregParams) extends Bundle {

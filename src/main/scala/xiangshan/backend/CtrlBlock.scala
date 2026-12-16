@@ -34,7 +34,7 @@ import xiangshan.backend.fu.NewCSR.{IcountEvent, IcountResponse}
 import xiangshan.backend.fu.vector.Bundles.{VType, Vl}
 import xiangshan.backend.fu.wrapper.CSRToDecode
 import xiangshan.backend.rename.{RatReadPort, Rename, RenameTableWrapper, SnapshotGenerator}
-import xiangshan.backend.rob.{Rob, RobPtr}
+import xiangshan.backend.rob.{DiffRatStateBuffer, DiffRatStateParams, Rob, RobPtr}
 import xiangshan.backend.rob.Rob.{RobCSRIO, RobCoreTopDownIO, RobDebugRollingIO, RobLsqIO}
 import xiangshan.frontend.ftq.{FtqPtr, FtqRead, HasFtqParameters}
 import xiangshan.frontend.GuardedPc
@@ -707,7 +707,6 @@ class CtrlBlockImp(
   memCtrl.io.mdpFlodPcVec := mdpFlodPcVec
   memCtrl.io.dispatchLFSTio <> dispatch.io.lfst
 
-  rename.io.hartId := io.fromTop.hartId
   rename.io.diffRatCommitRobIdx.foreach(_ := rob.out.diffRatCommitRobIdx.get)
   rename.io.diffRatCommitRobIdxVec.foreach(_ := rob.out.diffRatCommitRobIdxVec.get)
 
@@ -879,7 +878,7 @@ class CtrlBlockImp(
   // rob to mem block
   io.robio.lsq <> rob.out.lsq
 
-  io.diff_vl_rat .foreach(_ := rename.io.diff_vl_rat.get)
+  io.diffRatIn.foreach(_ := rename.io.diffRatIn.get)
 
   rob.in.debug_ls := io.robio.debug_ls
   rob.in.debugHeadLsIssue := io.robio.robHeadLsIssue
@@ -1042,7 +1041,7 @@ class CtrlBlockIO()(implicit p: Parameters, params: BackendParams) extends XSBun
 
   val traceCoreInterface = new TraceCoreInterface(hasOffset = true)
 
-  val diff_vl_rat  = if (params.basicDebugEn) Some(Vec(1, Output(UInt(PhyRegIdxWidth.W)))) else None
+  val diffRatIn = Option.when(params.basicDebugEn)(Output(new DiffRatStateBuffer.In(DiffRatStateParams())))
 
   val sqCanAccept = Input(Bool())
   val lqCanAccept = Input(Bool())

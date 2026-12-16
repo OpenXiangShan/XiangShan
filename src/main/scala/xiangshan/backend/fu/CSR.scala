@@ -51,7 +51,7 @@ class VpuCsrIO(implicit p: Parameters) extends XSBundle {
   val vstart = Input(Vstart())
   val vxrm = Input(UInt(2.W))
 
-  val diffVl = Option.when(backendParams.basicDebugEn)(Output(Vl()))
+  val diffVecCSR = Option.when(env.AlwaysBasicDiff || env.EnableDifftest)(Input(new difftest.DiffVecCSRState))
 
   val setVstart = Output(Valid(UInt(XLEN.W)))
   val setVtype = Output(Valid(UInt(XLEN.W)))

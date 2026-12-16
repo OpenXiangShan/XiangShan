@@ -30,7 +30,7 @@ import xiangshan.backend.decode.isa.CustomInstructions.SIM_TRIG
 import xiangshan.backend.fu.FuType
 import xiangshan.backend.{StoreBubbleReason, PipelineStallReason}
 import xiangshan.backend.rename.freelist._
-import xiangshan.backend.rob.RobPtr
+import xiangshan.backend.rob.{DiffRatStateBuffer, DiffRatStateParams, RobPtr}
 import xiangshan.backend.rob.Rob.RobEnqIO
 import xiangshan.mem.mdp._
 import xiangshan.backend.fu.FuType._
@@ -86,12 +86,11 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
     val snptLastEnq = Flipped(ValidIO(new RobPtr))
     val snptIsFull= Input(Bool())
     // for rat
-    val hartId        = Input(UInt(8.W))
     val ratOldPdest      = Output(new RatToVecExcpMod)
     val diffRatCommitRobIdx = Option.when(backendParams.basicDebugEn)(Input(Valid(new RobPtr)))
     val diffRatCommitRobIdxVec =
       Option.when(backendParams.basicDebugEn)(Input(Vec(CommitWidth, Valid(new RobPtr))))
-    val diff_vl_rat      = Option.when(backendParams.basicDebugEn)(Output(Vec(VlLogicRegs, UInt(PhyRegIdxWidth.W))))
+    val diffRatIn = Option.when(backendParams.basicDebugEn)(Output(new DiffRatStateBuffer.In(DiffRatStateParams())))
     val ratSnpt = Input(new SnapshotPort)
     // perf only
     val debugDispatchAllFire = OptionWrapper(backendParams.debugEn, Input(Bool()))
@@ -196,7 +195,6 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
   rat.io.vecRenamePorts := vecRenamePorts
   rat.io.vlRenamePorts  := vlRenamePorts
 
-  rat.io.hartId := io.hartId
   rat.io.redirect := io.redirect.valid
   rat.io.rabCommits := io.rabCommits
   rat.io.vlCommits := io.vlCommits
@@ -226,7 +224,7 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
   debug_vec_rat.foreach(_ := rat.io.debug_vec_rat.get)
   debug_vl_rat.foreach (_ := rat.io.debug_vl_rat.get)
 
-  io.diff_vl_rat.foreach(_ := rat.io.diff_vl_rat.get)
+  io.diffRatIn.foreach(_ := rat.io.diffRatIn.get)
 
   // T  : rat receive rabCommit
   // T+1: rat return oldPdest

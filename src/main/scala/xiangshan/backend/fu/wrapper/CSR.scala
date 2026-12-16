@@ -172,7 +172,7 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
   csrMod.io.icountEvent := csrIn.icountEvent
   csrOut.icountResponse := RegNext(csrMod.io.status.icount, 0.U.asTypeOf(new IcountResponse))
 
-  csrMod.io.fromRename.diffVl.zip(csrIn.vpu.diffVl).foreach { case (sink, source) =>
+  csrOut.vpu.diffVecCSR.zip(csrMod.io.diffVecCSR).foreach { case (sink, source) =>
     sink := source
   }
 
