@@ -178,6 +178,8 @@ class StorePipe(id: Int)(implicit p: Parameters) extends DCacheModule{
   }
   io.miss_req.bits := DontCare
   io.miss_req.bits.qos := s2_req.qos
+  io.miss_req.bits.isBtoT := s2_hit_coh.state === freechips.rocketchip.tilelink.ClientStates.Branch
+  io.miss_req.bits.occupy_way := RegEnable(s1_tag_match, s1_valid)
   // only send out a prefetch write to Dcache
   io.miss_req.bits.source := DCACHE_PREFETCH_SOURCE.U
   io.miss_req.bits.pf_source := L1_HW_PREFETCH_STORE

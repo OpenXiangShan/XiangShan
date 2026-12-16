@@ -33,6 +33,7 @@ import xiangshan.mem.{L1PrefetchReq, skidBuffer}
 class MainPipeReq(implicit p: Parameters) extends DCacheBundle {
   val qos = new xiangshan.QosTag
   val qosCounted = Bool()
+  val retryMask = UInt(nWays.W)
   val miss = Bool() // only amo miss will refill in main pipe
   val miss_id = UInt(log2Up(cfg.nMissEntries).W)
   val miss_param = UInt(TLPermissions.bdWidth.W)
@@ -151,14 +152,18 @@ class MainPipeInfoToMQ(implicit p:Parameters) extends DCacheBundle {
   val s2_replay_to_mq = Bool()
   val s2_evict_BtoT_way = Bool()
   val s2_next_evict_way = UInt(nWays.W)
+  val s2_way_mask = UInt(nWays.W)
   val s3_valid = Bool()
   val s3_miss_id = UInt(log2Up(cfg.nMissEntries).W) // For mshr release
   val s3_refill_resp = Bool()
   val s3_replay_to_mq = Bool()
+  val s3_way_mask = UInt(nWays.W)
+  val s3_next_evict_way = UInt(nWays.W)
 }
 
 class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents with HasL1PrefetchSourceParameter {
   val io = IO(new Bundle() {
+    val wayMasks = Input(Vec(16, UInt(nWays.W)))
     val prefetchTag = Input(new xiangshan.QosTag)
     val qosAccess = Output(Valid(new QosLookup))
     val qosLines = Output(new QosLineEvents)
@@ -230,6 +235,7 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
     val replace_access = ValidIO(new ReplacementAccessBundle)
     // find the way to be replaced
     val replace_way = new ReplacementWayReqIO
+    val replaceWayMask = Output(UInt(nWays.W))
 
     val evict_set = Output(UInt())
     val btot_ways_for_set = Input(UInt(nWays.W))
@@ -448,20 +454,19 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   XSPerfAccumulate("replace_unused_prefetch", s1_req.replace && isFromL1Prefetch(s1_extra_meta.prefetch) && !s1_extra_meta.access) // may not be accurate
 
   // replacement policy
-  val s1_invalid_vec = wayMap(w => !meta_resp(w).asTypeOf(new Meta).coh.isValid())
-  val s1_have_invalid_way = s1_invalid_vec.asUInt.orR
-  val s1_invalid_way_en = ParallelPriorityMux(s1_invalid_vec.zipWithIndex.map(x => x._1 -> UIntToOH(x._2.U(nWays.W))))
+  val s1_way_mask = RegEnable(Mux(s0_req.miss_fail_cause_evict_btot,
+    s0_req.retryMask, io.wayMasks(s0_req.qos.rcid)), s0_fire)
+  val s1_invalid_allowed = ~s1_meta_valids & s1_way_mask
+  io.replaceWayMask := s1_way_mask
+  val s1_policy_way = UIntToOH(io.replace_way.way, nWays) & s1_way_mask
+  val s1_candidate = Mux(s1_invalid_allowed.orR, PriorityEncoderOH(s1_invalid_allowed), s1_policy_way)
+  val s1_locked = s1_req.miss_fail_cause_evict_btot && s1_req.occupy_way.orR
   s1_repl_way_en := Mux(
     GatedValidRegNext(s0_fire),
-    Mux(s1_req.miss_fail_cause_evict_btot, s1_req.occupy_way, UIntToOH(io.replace_way.way)),
+    Mux(s1_locked, s1_req.occupy_way, s1_candidate),
     RegEnable(s1_repl_way_en, s1_valid)
   )
-  val s1_repl_way = Wire(UInt(wayBits.W))
-  s1_repl_way := Mux(
-    GatedValidRegNext(s0_fire),
-    Mux(s1_req.miss_fail_cause_evict_btot, OHToUInt(s1_req.occupy_way), io.replace_way.way),
-    RegEnable(s1_repl_way, s1_valid)
-  ) // UInt format of `s1_repl_way_en`
+  val s1_repl_way = OHToUInt(s1_repl_way_en)
   val s1_repl_tag = ParallelMux(s1_repl_way_en.asBools,
                                 (0 until nWays).map(w => tag_resp(w)))
   val s1_repl_pf  = ParallelMux(s1_repl_way_en.asBools, s1_extra_meta_resp.map(_.prefetch))
@@ -520,6 +525,8 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   val s2_idx = get_dcache_idx(s2_req.vaddr)
 
   val s2_way_en = RegEnable(s1_way_en, s1_fire)
+  val s2_way_mask = RegEnable(s1_way_mask, s1_fire)
+  val s2_invalid_allowed = RegEnable(s1_invalid_allowed, s1_fire)
   val s2_tag = Mux(s2_req.local_evict,
     s2_local_evict_tag, Mux(s2_need_replacement, s2_repl_tag, RegEnable(s1_tag, s1_fire)))
   val s2_coh = Mux(s2_need_replacement, s2_repl_coh, RegEnable(s1_coh, s1_fire))
@@ -584,13 +591,14 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   )
 
   // Store misses enter MissQueue immediately; conflicting hits replay before reaching s3.
-  val s2_replace_block = io.replace.block && io.replace.req.valid
+  val s2_replace_block = (io.replace.block && io.replace.req.valid) ||
+    (s2_need_replacement && !(s2_way_en & s2_way_mask).orR)
   // A younger store must not bypass an outstanding miss to the same physical line.
   // Replay the hit so probes and refills can still make progress through MainPipe.
   val s2_store_hit_block = io.store_block.req.valid && io.store_block.block
-  val s2_req_miss_without_data = Mux(s2_valid, s2_req.miss && !io.refill_info.valid, false.B)
+  val s2_req_miss_without_data = s2_valid && s2_req.miss && !io.refill_info.valid && !s2_replace_block
   val s2_can_go_to_mq_no_data = (s2_req_miss_without_data && RegEnable(s2_req_miss_without_data && !io.mainpipe_info.s2_replay_to_mq, false.B, s2_valid)) // miss_req in s2 but refill data is invalid, can block 1 cycle
-  val s2_can_go_to_mq_evict_fail = s2_replace_block // refill eviction conflicts with in-flight MSHR (BtoT); replay to MQ for another evict way
+  val s2_can_go_to_mq_evict_fail = s2_valid && s2_replace_block
   val s2_can_go_to_mq_replay = s2_can_go_to_mq_no_data || s2_can_go_to_mq_evict_fail
   val s2_can_go_to_s3 = (s2_sc || s2_req.replace || s2_req.probe ||
     Mux(
@@ -604,6 +612,9 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   val s2_can_go = s2_can_go_to_s3 || s2_can_go_to_mq || s2_can_go_to_mq_replay || s2_store_hit_block
   val s2_fire = s2_valid && s2_can_go
   val s2_fire_to_s3 = s2_valid && s2_can_go_to_s3
+  when (s2_fire_to_s3 && s2_need_replacement) {
+    assert(PopCount(s2_way_en) === 1.U && (s2_way_en & s2_way_mask).orR)
+  }
   io.qosAccess.valid := s2_fire && !s2_req.miss && !s2_req.probe && !s2_req.replace &&
     (s2_req.isStore || s2_req.isAMO) && !s2_req.qosCounted
   io.qosAccess.bits.mcid := s2_req.qos.mcid
@@ -1346,7 +1357,11 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   io.mainpipe_info.s2_miss_id := s2_req.miss_id
   io.mainpipe_info.s2_replay_to_mq := s2_can_go_to_mq_no_data
   io.mainpipe_info.s2_evict_BtoT_way := s2_can_go_to_mq_evict_fail && !s2_tag_ce_recovery
-  io.mainpipe_info.s2_next_evict_way := PriorityEncoderOH(~io.btot_ways_for_set)
+  val retryWays = s2_way_mask & (~io.btot_ways_for_set | s2_invalid_allowed) & ~s2_way_en
+  val retryInvalid = retryWays & s2_invalid_allowed
+  io.mainpipe_info.s2_way_mask := s2_way_mask
+  io.mainpipe_info.s2_next_evict_way := Mux(s2_replace_block,
+    PriorityEncoderOH(Mux(retryInvalid.orR, retryInvalid, retryWays)), Mux(s2_need_replacement, s2_way_en, 0.U))
   io.mainpipe_info.s3_valid := s3_valid
   io.mainpipe_info.s3_miss_id := s3_req.miss_id
   // Refill ownership transfers on entry to s3 unless ECC requires a retry.
@@ -1354,6 +1369,8 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   io.mainpipe_info.s3_refill_resp := RegNext(s2_valid && s2_req.miss && s2_fire_to_s3, false.B) &&
     !s3_ecc_recovery
   io.mainpipe_info.s3_replay_to_mq := s3_fire && s3_ecc_recovery && s3_req.miss
+  io.mainpipe_info.s3_way_mask := RegEnable(s2_way_mask, s2_fire_to_s3)
+  io.mainpipe_info.s3_next_evict_way := Mux(s3_need_replacement, s3_way_en, 0.U)
   XSError(s2_valid && s2_way_en.andR, "s2_way_en should not be all 1")
 
   // Report ECC errors to RERI one cycle after the data response.
