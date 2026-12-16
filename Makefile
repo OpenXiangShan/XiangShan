@@ -289,11 +289,33 @@ comp:
 	mill -i xiangshan.compile
 	mill -i xiangshan.test.compile
 
-$(TOP_V): $(SCALA_FILE)
+# Both generators write split RTL into the same directory. Track the last
+# invocation there, including the YAML contents, not just its path or mtime.
+RTL_CONFIG_STAMP = $(BUILD_DIR)/.rtl-config
+RTL_COMMON_ARGS = --target-dir $(RTL_DIR) --config $(CONFIG) --issue $(ISSUE) --num-cores $(NUM_CORES)
+$(TOP_V): RTL_GEN_ARGS = xiangshan.runMain $(FPGATOP) $(RTL_COMMON_ARGS) $(TOPMAIN_ARGS)
+$(SIM_TOP_OUT): RTL_GEN_ARGS = xiangshan.test.runMain $(SIMTOP) $(RTL_COMMON_ARGS) $(SIM_ARGS) --full-stacktrace
+$(SIM_TOP_OUT): RTL_POST_FLAGS = PLDM=$(PLDM) ENABLE_XPROP=$(ENABLE_XPROP)
+
+# Inherit the target-specific arguments above. Preserve the stamp's mtime
+# when the inputs match so Make can skip elaboration.
+$(RTL_CONFIG_STAMP): FORCE
+	@mkdir -p $(@D)
+	@set -e; tmp=$$(mktemp "$@.XXXXXX"); \
+	trap 'rm -f "$$tmp"' EXIT; \
+	{ \
+		printf '%s\n' $(RTL_GEN_ARGS) $(RTL_POST_FLAGS); \
+		if [ -n "$(YAML_CONFIG)" ]; then cat "$(YAML_CONFIG)"; fi; \
+	} > "$$tmp"; \
+	if [ -f "$@" ]; then \
+		cmp -s "$@" "$$tmp" && exit 0; \
+		[ $$? -eq 1 ] || { echo "Failed to compare $@" >&2; exit 1; }; \
+	fi; \
+	mv "$$tmp" "$@"
+
+$(TOP_V): $(SCALA_FILE) $(RTL_CONFIG_STAMP)
 	mkdir -p $(@D)
-	$(TIME_CMD) mill -i $(MILL_BUILD_ARGS) xiangshan.runMain $(FPGATOP) \
-		--target-dir $(@D) --config $(CONFIG) --issue $(ISSUE) \
-		--num-cores $(NUM_CORES) $(TOPMAIN_ARGS)
+	$(TIME_CMD) mill -i $(MILL_BUILD_ARGS) $(RTL_GEN_ARGS)
 ifeq ($(CHISEL_TARGET),systemverilog)
 	@{ git log -n 1; git diff; } | sed 's/^/\/\// ' > $(dir $@).__diff__
 	@cat $(dir $@).__diff__ $@ > $(dir $@).__out__ && mv $(dir $@).__out__ $@
@@ -301,13 +323,11 @@ endif
 
 verilog: $(call docker-deps,$(TOP_V))
 
-$(SIM_TOP_OUT): $(SCALA_FILE) $(TEST_FILE)
+$(SIM_TOP_OUT): $(SCALA_FILE) $(TEST_FILE) $(RTL_CONFIG_STAMP)
 	mkdir -p $(@D)
 	@echo -e "\n[mill] Generating $(CHISEL_TARGET) files..." > $(TIMELOG)
 	@date -R | tee -a $(TIMELOG)
-	$(TIME_CMD) mill -i $(MILL_BUILD_ARGS) xiangshan.test.runMain $(SIMTOP) \
-		--target-dir $(@D) --config $(CONFIG) --issue $(ISSUE) \
-		--num-cores $(NUM_CORES) $(SIM_ARGS) --full-stacktrace
+	$(TIME_CMD) mill -i $(MILL_BUILD_ARGS) $(RTL_GEN_ARGS)
 ifeq ($(CHISEL_TARGET),systemverilog)
 	@{ git log -n 1; git diff; } | sed 's/^/\/\// ' > $(dir $@).__diff__
 	@cat $(dir $@).__diff__ $@ > $(dir $@).__out__ && mv $(dir $@).__out__ $@
