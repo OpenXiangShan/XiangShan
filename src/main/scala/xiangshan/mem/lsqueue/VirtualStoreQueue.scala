@@ -285,7 +285,11 @@ class VirtualStoreQueue[PhysicalQueuePtrType <: MultiFlagCircularQueuePtr[Physic
 
   // precommit store, it will be write to sbuffer before rob retire.
   val preCommitEntry = ctrlEntries(preCommitPtr.value)
-  val preCommitMoveValid = dataEntries(preCommitPtr.value).robIdx.isSameSlot(robHeadPtr) && preCommitEntry.allocated
+  val preCommitRobIdx = dataEntries(preCommitPtr.value).robIdx
+  // Blocking new precommits keeps the retirement and drain paths of older stores live.
+  // During redirect recovery robHeadPtr can still refer to the flushed head.
+  val preCommitMoveValid = preCommitRobIdx.isSameSlot(robHeadPtr) && preCommitEntry.allocated &&
+    !io.fromRob.interruptBlockSideEffects && state === WalkState.idle && !redirectReg.valid && !io.redirect.valid
 
   val preCommitPtrNext = WireInit(preCommitPtr)
   when(redirectReg.valid) { // redirect next cycle update preCommitPtr
@@ -375,7 +379,7 @@ class VirtualStoreQueue[PhysicalQueuePtrType <: MultiFlagCircularQueuePtr[Physic
   io.toPhysicalQueue.redirectPtr.valid := toPhysicalQueueRedirectValid
   io.toPhysicalQueue.redirectPtr.bits := toPhysicalQueueRedirectPtr
 
-  io.toPhysicalQueue.headRobIdx := RegEnable(dataEntries(preCommitPtr.value).robIdx, preCommitMoveValid)
+  io.toPhysicalQueue.headRobIdx := RegEnable(preCommitRobIdx, preCommitMoveValid)
 
   val sqRecoverStall = state =/= WalkState.idle || needCancelRegValid ||
     redirectLastValidPtrValid || toPhysicalQueueRedirectValid

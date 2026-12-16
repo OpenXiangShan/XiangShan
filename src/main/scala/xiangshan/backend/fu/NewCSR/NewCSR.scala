@@ -346,6 +346,18 @@ class NewCSR(implicit val p: Parameters) extends Module
   val legalMNret = permitMod.io.out.hasLegalMNret
   val legalDret  = permitMod.io.out.hasLegalDret
 
+  private val interruptControlAddresses = Seq(
+    CSRs.mip, CSRs.mie, CSRs.sip, CSRs.sie, CSRs.vsip, CSRs.vsie,
+    CSRs.mstatus, CSRs.mideleg, CSRs.mvien, CSRs.mvip, CSRs.mnstatus,
+    CSRs.sstatus, CSRs.vsstatus,
+    CSRs.hstatus, CSRs.hip, CSRs.hie, CSRs.hideleg, CSRs.hvip, CSRs.hvien, CSRs.hgeie,
+    CSRs.hvictl, CSRs.hviprio1, CSRs.hviprio2,
+    CSRs.mireg, CSRs.sireg, CSRs.vsireg, CSRs.mtopei, CSRs.stopei, CSRs.vstopei,
+    CSRs.stimecmp, CSRs.vstimecmp, CSRs.htimedelta, CSRs.menvcfg, CSRs.henvcfg, CSRs.dcsr
+  ) ++ mbmc.map(_.addr)
+  private val interruptControlWrite = wenLegal && !redirectFlush &&
+    Cat(interruptControlAddresses.map(csr => addr === csr.U)).orR
+
   private val wenLegalReg = GatedValidRegNext(wenLegal)
 
   var csrRwMap: SeqMap[Int, (CSRAddrWriteBundle[_], UInt)] =
@@ -1122,7 +1134,7 @@ class NewCSR(implicit val p: Parameters) extends Module
       when(redirectFlush) {
         stateNext := s_idle
       }.elsewhen(fromAIA.rdata.valid) {
-        when(io.out.ready) {
+        when(io.out.fire) {
           stateNext := s_idle
         }.otherwise {
           stateNext := s_finish
@@ -1130,7 +1142,7 @@ class NewCSR(implicit val p: Parameters) extends Module
       }
     }
     is(s_finish) {
-      when(redirectFlush || io.out.ready) {
+      when(redirectFlush || io.out.fire) {
         stateNext := s_idle
       }
     }
@@ -1145,18 +1157,35 @@ class NewCSR(implicit val p: Parameters) extends Module
   /** Set io.in.ready when state machine is ready to receive a new request synchronously */
   io.in.ready := (state === s_idle)
 
-  /**
-   * Valid signal of newCSR output.
-   * When in IDLE state, when input_valid is high, we set it.
-   * When in waitIMSIC state, and the next state is IDLE, we set it.
-   **/
-
   /** Data that have been read before,and should be stored because output not fired */
   val normalCSRValid = state === s_idle && valid && !asyncAccess
   val waitIMSICValid = state === s_waitIMSIC && fromAIA.rdata.valid
   val claimAIA = mtopei.w.wen | stopei.w.wen | vstopei.w.wen
 
-  io.out.valid := (waitIMSICValid || state === s_finish) && !redirectFlush
+  // Control writes are serialized by Dispatch. Keep their response here until the
+  // filter has evaluated the new state, including the no-interrupt case.
+  private val recheckPending = RegInit(false.B)
+  private val cancelRecheck = redirectFlush || (waitIMSICValid && imsicIllegal)
+  when(valid) {
+    recheckPending := interruptControlWrite
+  }.elsewhen(cancelRecheck || intrMod.io.out.recheckDone) {
+    recheckPending := false.B
+  }
+
+  // Align with wenLegalReg, then start the filter when the written state is visible.
+  private val localInterruptWrite = RegNext(interruptControlWrite && !asyncAccess, false.B)
+  private val writesTimerInterruptControl = stimecmp.w.wen || vstimecmp.w.wen || htimedelta.w.wen ||
+    menvcfg.w.wen || henvcfg.w.wen
+  // Both the timer comparator and the IMSIC claim return through a register.
+  private val delayedUpdate = writesTimerInterruptControl || claimAIA
+  private val delayedWrite = RegNext(localInterruptWrite && delayedUpdate && !redirectFlush, false.B)
+  private val updateVisible = (localInterruptWrite && !delayedUpdate) ||
+    delayedWrite || (waitIMSICValid && recheckPending)
+  intrMod.io.in.recheck := RegNext(updateVisible && !cancelRecheck, false.B)
+  intrMod.io.in.cancelRecheck := redirectFlush
+
+  private val resultReady = !recheckPending || intrMod.io.out.recheckDone
+  io.out.valid := (waitIMSICValid || state === s_finish) && (resultReady || imsicIllegal && waitIMSICValid) && !redirectFlush
   io.out.bits.EX_II := DataHoldBypass(Mux1H(Seq(
     normalCSRValid -> (permitMod.io.out.EX_II || noCSRIllegal),
     waitIMSICValid -> imsic_EX_II,
@@ -1165,7 +1194,10 @@ class NewCSR(implicit val p: Parameters) extends Module
     normalCSRValid -> permitMod.io.out.EX_VI,
     waitIMSICValid -> imsic_EX_VI,
   )), false.B, normalCSRValid || waitIMSICValid)
-  io.out.bits.flushPipe := flushPipe
+  // flushPipe is a write-stage pulse one cycle after io.in.fire, aligned with wenLegalReg.
+  // Capture it for every request so reads cannot inherit a previous write's flush.
+  // Bypass for responses in the write stage; hold through interrupt recheck or backpressure.
+  io.out.bits.flushPipe := DataHoldBypass(flushPipe, false.B, RegNext(io.in.fire, false.B))
 
   /** Prepare read data for output */
   io.out.bits.rData := DataHoldBypass(
@@ -1187,7 +1219,11 @@ class NewCSR(implicit val p: Parameters) extends Module
   io.status.vecState.vtype := vtype.rdata.asUInt // Todo: check correct
   io.status.vecState.vlenb := vlenb.rdata.asUInt
   io.status.vecState.off := mstatus.regOut.VS === ContextStatus.Off
+  // On the first cycle after trap entry, InterruptFilter still reports the pre-trap privilege and xIE.
+  // The ROB may already be empty and able to reserve that stale interrupt at the handler's first PC.
+  private val trapEntryLastCycle = RegNext(hasTrap, false.B)
   io.status.interruptState.interruptVec := intrMod.io.out.interruptVec
+  io.status.interruptState.interruptVec.valid := intrMod.io.out.interruptVec.valid && resultReady && !trapEntryLastCycle
   io.status.interruptState.debug  := intrMod.io.out.debug
   io.status.interruptState.nmi    := intrMod.io.out.nmi
   io.status.interruptState.irToHS := intrMod.io.out.irToHS
