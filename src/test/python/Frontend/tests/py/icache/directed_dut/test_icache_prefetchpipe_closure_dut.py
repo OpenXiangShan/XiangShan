@@ -132,11 +132,8 @@ def _run_trained_refill(env) -> None:
     assert hit_hit["req0_addr"] != hit_hit["req1_addr"]
     assert hit_hit["registered_exact"] is True
     split = len(samples)
-    fencei = getattr(env.dut, "io_fencei", None)
-    assert fencei is not None, {"missing_dut_signal": "io_fencei"}
-    fencei.value = 1
-    env.step(1)
-    fencei.value = 0
+    with env.component_fence_i(reason="prefetch_hit_to_miss"):
+        env.step(1)
     assert _run_until(
         env,
         lambda: any(
@@ -461,11 +458,8 @@ def test_tc_icache_prefetchpipe_bpu_flush(prefetchpipe_env) -> None:
         sc_enable=0,
         ittage_enable=0,
     )
-    fencei = getattr(env.dut, "io_fencei", None)
-    assert fencei is not None, {"missing_signal": "io_fencei"}
-    fencei.value = 1
-    env.step(1)
-    fencei.value = 0
+    with env.component_fence_i(reason="prefetch_bpu_flush_match"):
+        env.step(1)
     _wait_bins(
         env,
         [("icache_prefetchpipe_s0_entry", "bpu_flush_match_blocks_hw")],
@@ -736,13 +730,10 @@ def test_tc_icache_prefetchpipe_meta_resend_backpressure(prefetchpipe_env) -> No
     else:
         raise AssertionError("PrefetchPipe did not enter the ITLB retry state")
 
-    fencei = getattr(env.clock_reset, "io_fencei", None)
-    assert fencei is not None, {"missing_signal": "io_fencei"}
-    try:
+    with env.component_fence_i(reason="prefetch_itlb_meta_resend_blocked"):
         # fence.i legally owns the single-port MetaArray without flushing the
         # PrefetchPipe.  Keep it asserted until the completed ITLB retry has
         # spent two cycles in MetaResend, then release the same transaction.
-        fencei.value = 1
         blocked_cycles = 0
         for _ in range(4096):
             if (
@@ -757,10 +748,7 @@ def test_tc_icache_prefetchpipe_meta_resend_backpressure(prefetchpipe_env) -> No
             env.step(1)
         else:
             raise AssertionError("MetaRead retry did not remain blocked for two cycles")
-        fencei.value = 0
-        env.step(1)
-    finally:
-        fencei.value = 0
+    env.step(1)
 
     _wait_bins(
         env,

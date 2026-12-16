@@ -163,11 +163,15 @@ def _check_earlier_jal_priority(env, *, later_invalid_taken):
         }
 
     env.register_cycle_observer(observe)
-    _replace_u32s_while_fencei_held(env, (
-        (older_pc, _jal_x0(target_pc - older_pc)),
-        (younger_pc, younger_instruction),
-    ))
-    env.backend_model.inject_redirect(_BASE, f"earlier_jal_priority_{target_bin}", delay_cycles=1)
+    _replace_u32s_while_fencei_held(
+        env,
+        (
+            (older_pc, _jal_x0(target_pc - older_pc)),
+            (younger_pc, younger_instruction),
+        ),
+        redirect_target=_BASE,
+        transaction_id="ifu_predchecker_priority_rewrite",
+    )
     for _ in range(1024):
         env.step(1)
         if checkpoints:

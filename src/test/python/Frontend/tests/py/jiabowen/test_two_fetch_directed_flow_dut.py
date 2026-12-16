@@ -384,11 +384,10 @@ def _warm_frontend_execution(env, *, max_cycles: int | None = None) -> dict:
     )
 
 
-def _pulse_fencei(env) -> None:
-    env.clock_reset.io_fencei.value = 1
-    env.step(1)
-    env.clock_reset.io_fencei.value = 0
-    # Frontend registers fencei once before presenting it to ICache.
+def _invalidate_icache_component(env) -> None:
+    """Invalidate ICache without coupling this test's later redirect timing."""
+    with env.component_fence_i(reason="two_fetch_cache_invalidation_control"):
+        env.step(1)
     env.step(2)
 
 
@@ -723,7 +722,7 @@ def test_backend_redirect_drops_dual_miss_and_ignores_delayed_old_response(env):
     # accepted TL request is delayed, making the old dual fetch and its D
     # response overlap the backend redirect deterministically.
     env.icache_agent.configure(hit_latency=1, miss_latency=128, miss_rate=1.0, seed=0x6219)
-    _pulse_fencei(env)
+    _invalidate_icache_component(env)
 
     associated: dict | None = None
     for _ in range(_cycle_limit("TB_TWO_FETCH_MISS_ASSOC_MAX_CYCLES", 2048)):

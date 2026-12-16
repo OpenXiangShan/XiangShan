@@ -50,6 +50,51 @@ class RedirectTxn:
 
 
 @dataclass(frozen=True)
+class FenceITransaction:
+    """One backend-originated fence.i plus its redirect transaction.
+
+    The top-level ``fencei`` input and the backend-to-FTQ redirect are driven
+    in their own phases by BackendAgent.  The cycle fields record the logical
+    drive cycle chosen by BackendModel, not the following observation cycle.
+    """
+
+    transaction_id: str
+    target_pc: int
+    source_pc: Optional[int] = None
+    source_ftq_flag: Optional[int] = None
+    source_ftq_value: Optional[int] = None
+    source_ftq_offset: Optional[int] = None
+    redirect_level: int = 0
+    redirect_class: BackendRedirectClass = BackendRedirectClass.CONTROL_FLOW
+    delay_cycles: int = 0
+    redirect_delay_cycles: int = 1
+    fencei_assert_cycle: int = 0
+    redirect_cycle: int = 0
+    timeout_cycles: int = 64
+    timeout_cycle: int = 0
+
+    def __post_init__(self) -> None:
+        if not str(self.transaction_id).strip():
+            raise ValueError("fence.i transaction_id must be non-empty")
+        if int(self.target_pc) < 0 or int(self.target_pc) & 1:
+            raise ValueError("fence.i target_pc must be a non-negative halfword address")
+        if int(self.redirect_level) not in (0, 1):
+            raise ValueError("fence.i redirect_level must be 0 or 1")
+        if not isinstance(self.redirect_class, BackendRedirectClass):
+            raise TypeError("fence.i redirect_class must be a BackendRedirectClass")
+        if int(self.delay_cycles) < 0:
+            raise ValueError("fence.i delay_cycles must be non-negative")
+        if int(self.redirect_delay_cycles) < 0:
+            raise ValueError("fence.i redirect_delay_cycles must be non-negative")
+        if int(self.timeout_cycles) <= 0:
+            raise ValueError("fence.i timeout_cycles must be positive")
+        if int(self.redirect_cycle) < int(self.fencei_assert_cycle):
+            raise ValueError("fence.i redirect cannot precede the fence.i pulse")
+        if int(self.timeout_cycle) < int(self.redirect_cycle):
+            raise ValueError("fence.i timeout must not precede its redirect cycle")
+
+
+@dataclass(frozen=True)
 class FtqIdxAheadTxn:
     ftq_flag: int
     ftq_value: int

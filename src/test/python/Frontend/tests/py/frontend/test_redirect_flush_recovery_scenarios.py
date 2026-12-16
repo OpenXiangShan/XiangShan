@@ -567,15 +567,16 @@ def test_rfr_s06_fencei_with_cache_state_restarts_fetch(env) -> None:
     else:
         raise AssertionError({"reason": "initial cacheable miss was not requested", "base": hex(base)})
 
-    env.clock_reset.io_fencei.value = 1
-    env.step(1)
-    env.clock_reset.io_fencei.value = 0
-    env.step(2)
-    fence_cycle = env.current_cycle
     env.monitor.clear()
     env.monitor.set_expected_pc(target)
+    transaction = env.issue_fence_i(
+        transaction_id="rfr-s06-fencei",
+        target_pc=target,
+        timeout_cycles=64,
+    )
+    env.wait_fence_i(transaction, max_cycles=72)
+    fence_cycle = env.current_cycle
     request_cursor = len(env.icache_agent.request_records)
-    env.backend_model.inject_redirect(target, "rfr-s06-fencei", delay_cycles=0)
     for _ in range(6000):
         target_request = next(
             (
@@ -648,9 +649,12 @@ def _run_rfr_s07_case(env, stream: str) -> None:
         _wait_for_monitor_taken_prediction(env, source_pc)
         env.memory.write_u32(source_pc, predchecker._BRANCH_SAME_TARGET)
         group, name = "ifu_predchecker_v3_fault", "invalid_taken"
-    predchecker._pulse_fencei(env)
     env.monitor.clear()
-    env.backend_model.inject_redirect(base, f"rfr-s07-{stream}", delay_cycles=1)
+    predchecker._pulse_fencei(
+        env,
+        target_pc=base,
+        transaction_id=f"rfr-s07-{stream}",
+    )
     predchecker._run_until_bin(env, group, name, max_cycles=2048, debug_pc=source_pc)
     if stream == "invalid-taken":
         env.step(1)

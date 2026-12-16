@@ -7,7 +7,7 @@ import pytest
 
 from env.agents.backend_agent import BackendAgent
 from env.core.backend_model import BackendModel
-from env.core.transactions import BackendRedirectClass, FtqIdxAheadTxn
+from env.core.transactions import BackendRedirectClass, FenceITransaction, FtqIdxAheadTxn
 from env.model.backend_state import ActiveWrongPathEpisode
 from env.model.backend_state import BackendEvent
 from env.model.backend_state import ROB_COMMIT_STATE_COMMITTED
@@ -1046,6 +1046,60 @@ def test_backend_agent_drives_satp_flush_and_redirect_level() -> None:
     assert drive_if.redirect_valid.value == 1
 
 
+def test_backend_agent_drives_fence_i_with_redirect_and_clears_both() -> None:
+    agent = BackendAgent()
+    drive_if = _redirect_drive_if()
+    fencei = _Signal()
+    agent._drive_if = drive_if
+    agent._fencei_signal = fencei
+    transaction = FenceITransaction(
+        transaction_id="fence-unit",
+        target_pc=0x80000100,
+        redirect_level=1,
+        timeout_cycles=8,
+        timeout_cycle=8,
+    )
+    payload = {
+        "pc": 0x80000020,
+        "target_pc": 0x80000100,
+        "level": 1,
+        "redirect_class": BackendRedirectClass.CONTROL_FLOW,
+    }
+
+    agent.drive_fence_i(transaction, payload)
+
+    assert fencei.value == 1
+    assert drive_if.redirect_valid.value == 1
+    assert drive_if.redirect_bits_target.value == transaction.target_pc
+    assert drive_if.redirect_bits_level.value == transaction.redirect_level
+    agent.clear_one_shot_signals()
+    assert fencei.value == 0
+    assert drive_if.redirect_valid.value == 0
+
+
+def test_backend_agent_rejects_mismatched_fence_i_redirect() -> None:
+    agent = BackendAgent()
+    agent._drive_if = _redirect_drive_if()
+    agent._fencei_signal = _Signal()
+    transaction = FenceITransaction(
+        transaction_id="fence-mismatch",
+        target_pc=0x80000100,
+        timeout_cycles=8,
+        timeout_cycle=8,
+    )
+
+    with pytest.raises(AssertionError, match="redirect target"):
+        agent.drive_fence_i(
+            transaction,
+            {
+                "target_pc": 0x80000200,
+                "redirect_class": BackendRedirectClass.CONTROL_FLOW,
+            },
+        )
+    assert agent._fencei_signal.value == 0
+    assert agent._drive_if.redirect_valid.value == 0
+
+
 def test_backend_agent_sign_extends_high_half_pc_on_guarded_target_port() -> None:
     agent = BackendAgent()
     drive_if = _redirect_drive_if()
@@ -1062,6 +1116,47 @@ def test_backend_agent_sign_extends_high_half_pc_on_guarded_target_port() -> Non
 
     assert drive_if.redirect_bits_pc.value == 0x1004
     assert drive_if.redirect_bits_target.value == (1 << 51) - 0x2000
+
+
+def test_backend_model_queue_fence_i_binds_event_and_completion() -> None:
+    model = BackendModel()
+    model.current_cycle = 10
+
+    transaction = model.queue_fence_i(
+        transaction_id="fence-model",
+        target_pc=0x80000100,
+        delay_cycles=0,
+        redirect_delay_cycles=1,
+        timeout_cycles=8,
+    )
+
+    assert transaction.fencei_assert_cycle == 11
+    assert transaction.redirect_cycle == 12
+    assert transaction.timeout_cycle == 20
+    assert len(model.pending_events) == 1
+    assert model.pending_events[0].kind == "fence_i"
+    assert model.pending_events[0].payload["fence_i_transaction"] == transaction
+    with pytest.raises(AssertionError, match="overlapping fence.i"):
+        model.queue_fence_i(target_pc=0x80000200, transaction_id="fence-overlap")
+
+    model.current_cycle = 11
+    assert model._ready_redirect_for_cycle() is None
+    assert model._ready_fence_i_pulse_for_cycle() == transaction
+    record = model.fence_i_record("fence-model")
+    assert record["state"] == "fencei_driven"
+    assert record["fencei_driven_cycle"] == 11
+
+    model.current_cycle = 12
+    payload = model._ready_redirect_for_cycle()
+    assert payload is not None
+    assert payload["target_pc"] == 0x80000100
+    assert payload["fence_i_transaction"] == transaction
+    assert model.fence_i_record("fence-model")["redirect_driven_cycle"] == 12
+
+    model.mark_fence_i_observed("fence-model", 14)
+    record = model.fence_i_record("fence-model")
+    assert record["state"] == "completed"
+    assert record["observed_cycle"] == 14
 
 
 @pytest.mark.parametrize(

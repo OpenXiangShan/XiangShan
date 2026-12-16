@@ -75,11 +75,22 @@ def _read_direct(env, *names: str) -> int | None:
     return read_first_signal(env.dut, names)
 
 
-def _pulse_fencei(env) -> None:
-    env.clock_reset.io_fencei.value = 1
-    env.step(1)
-    env.clock_reset.io_fencei.value = 0
-    env.step(2)
+def _pulse_fencei(
+    env,
+    *,
+    target_pc: int,
+    transaction_id: str | None = None,
+    delay_cycles: int = 0,
+    timeout_cycles: int = 64,
+):
+    """Issue one complete fence.i plus backend redirect transaction."""
+    transaction = env.issue_fence_i(
+        transaction_id=transaction_id,
+        target_pc=int(target_pc),
+        delay_cycles=int(delay_cycles),
+        timeout_cycles=int(timeout_cycles),
+    )
+    return env.wait_fence_i(transaction, max_cycles=max(32, int(timeout_cycles) + 8))
 
 
 def _run_until_bin(

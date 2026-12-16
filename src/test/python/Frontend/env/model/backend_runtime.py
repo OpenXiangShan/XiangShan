@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
-from ..core.transactions import FtqIdxAheadTxn
+from ..core.transactions import FenceITransaction, FtqIdxAheadTxn
 
 
 @dataclass(frozen=True)
@@ -112,6 +112,7 @@ class BackendCycleActions:
     resolve_entries: tuple = ()
     ftq_idx_ahead: Optional[FtqIdxAheadTxn] = None
     redirect_payload: Optional[dict] = None
+    fence_i: Optional[FenceITransaction] = None
     vtype_commit: Optional[tuple[int, bool]] = None
     fencei_valid: Optional[bool] = None
     sfence_payload: Optional[dict] = None

@@ -172,22 +172,18 @@ def _drive_request_pair(
 
 
 def _pulse_fencei(env) -> None:
-    signal = getattr(env.clock_reset, "io_fencei", None)
-    assert signal is not None, {"missing_signal": "io_fencei"}
-    signal.value = 1
-    env.step(1)
-    signal.value = 0
+    with env.component_fence_i(reason="missunit_component_fencei"):
+        env.step(1)
     env.step(1)
 
 
 def _pulse_fencei_redirect(env, target: int) -> None:
-    signal = getattr(env.clock_reset, "io_fencei", None)
-    assert signal is not None, {"missing_signal": "io_fencei"}
-    signal.value = 1
-    env.backend_model.inject_redirect(int(target), "ctrl_redirect", delay_cycles=0)
-    env.step(1)
-    signal.value = 0
-    env.step(1)
+    transaction = env.issue_fence_i(
+        target_pc=int(target),
+        delay_cycles=0,
+        timeout_cycles=64,
+    )
+    env.wait_fence_i(transaction, max_cycles=72)
 
 
 def _mshr_present(
@@ -290,40 +286,21 @@ def _pulse_fencei_when(
     prefetch: int | None = None,
     max_cycles: int = 6000,
 ) -> dict[str, int | None]:
-    signal = getattr(env.clock_reset, "io_fencei", None)
-    assert signal is not None, {"missing_signal": "io_fencei"}
     for _ in range(int(max_cycles)):
         sample = _snapshot(env)
         if predicate(sample):
             if prefetch is not None:
                 _set_soft_prefetch(env, [int(prefetch)])
             if target is not None:
-                # Backend redirect is driven after cycle observers run. Wait
-                # until its combinational flush is visible, then assert
-                # fence.i for the next observer edge while the pre-flush MSHR
-                # state is still sampled.
-                signal.value = 0
-                env.backend_model.inject_redirect(
-                    int(target), "ctrl_redirect", delay_cycles=0
+                transaction = env.issue_fence_i(
+                    target_pc=int(target),
+                    delay_cycles=0,
+                    timeout_cycles=64,
                 )
-                env.step(1)
-                signal.value = 1
-                for _ in range(8):
-                    env.step(1)
-                    if _snapshot(env)["flush"] == 1:
-                        env.step(1)
-                        break
-                else:
-                    raise AssertionError(
-                        {
-                            "reason": "redirect flush did not overlap fence.i",
-                            "last": _snapshot(env),
-                        }
-                    )
+                env.wait_fence_i(transaction, max_cycles=72)
             else:
-                signal.value = 1
-                env.step(1)
-            signal.value = 0
+                with env.component_fence_i(reason="missunit_component_when"):
+                    env.step(1)
             _clear_soft_prefetch(env)
             env.step(1)
             return sample
@@ -1036,8 +1013,7 @@ def test_icache_missunit_fencei_dut(env) -> None:
     initialize_frontend(env, make_missunit_init_config(env.config, latency=128))
     _wait_initial_refill(env)
     _drive_soft_prefetch(env, [_BASE + 0x100, _BASE + 0x180, _BASE + 0x200])
-    _pulse_fencei(env)
-    env.backend_model.inject_redirect(_BASE + 0x900, "ctrl_redirect", delay_cycles=0)
+    _pulse_fencei_redirect(env, _BASE + 0x900)
     _drive_soft_prefetch(env, [_BASE + 0x280, _BASE + 0x2C0, _BASE + 0x300])
     _pulse_fencei_redirect(env, _BASE + 0x980)
     _drive_soft_prefetch(env, [_BASE + 0x340, _BASE + 0x380, _BASE + 0x3C0])
@@ -1096,12 +1072,9 @@ def test_icache_missunit_fencei_unissued_dut(env) -> None:
     # The cancellation/FIFO checks need pre-existing MSHRs, while blocking a
     # new request is best observed by keeping fence.i high as a fresh soft
     # prefetch traverses PrefetchPipe.
-    fencei = getattr(env.clock_reset, "io_fencei", None)
-    assert fencei is not None, {"missing_signal": "io_fencei"}
-    fencei.value = 1
-    _set_soft_prefetch(env, [_BASE + 0xE000])
-    env.step(24)
-    fencei.value = 0
+    with env.component_fence_i(reason="missunit_hold_blocks_soft_prefetch"):
+        _set_soft_prefetch(env, [_BASE + 0xE000])
+        env.step(24)
     _clear_soft_prefetch(env)
     env.step(1)
     _wait_bins(

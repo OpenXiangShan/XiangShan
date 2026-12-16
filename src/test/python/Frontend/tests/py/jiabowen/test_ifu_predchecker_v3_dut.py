@@ -315,27 +315,65 @@ def _warm_until_first_taken_two_fetch_window(
     )
 
 
-def _pulse_fencei(env) -> None:
-    env.clock_reset.io_fencei.value = 1
-    env.step(1)
-    env.clock_reset.io_fencei.value = 0
-    env.step(2)
+def _pulse_fencei(
+    env,
+    *,
+    target_pc: int,
+    transaction_id: str | None = None,
+    redirect_delay_cycles: int = 1,
+    timeout_cycles: int = 64,
+):
+    transaction = env.issue_fence_i(
+        transaction_id=transaction_id,
+        target_pc=int(target_pc),
+        delay_cycles=0,
+        redirect_delay_cycles=int(redirect_delay_cycles),
+        timeout_cycles=int(timeout_cycles),
+    )
+    return env.wait_fence_i(transaction, max_cycles=max(32, int(timeout_cycles) + 8))
 
 
 def _replace_u32s_while_fencei_held(
-    env, replacements: tuple[tuple[int, int], ...]
+    env,
+    replacements: tuple[tuple[int, int], ...],
+    *,
+    redirect_target: int,
+    transaction_id: str | None = None,
 ) -> None:
-    env.clock_reset.io_fencei.value = 1
+    env.backend_model.set_can_accept(0)
+    assert not env.monitor.get_errors()
+    transaction = env.issue_fence_i(
+        transaction_id=transaction_id,
+        target_pc=int(redirect_target),
+        delay_cycles=0,
+        redirect_delay_cycles=2,
+        timeout_cycles=64,
+    )
+    env.wait_fence_i_drive(transaction, max_cycles=64)
+    # Let the top-level pulse pass through Frontend's registered ICache input
+    # before replacing the backing memory.
     env.step(2)
     for address, value in replacements:
         env.memory.write_u32(int(address), int(value))
-    env.step(1)
-    env.clock_reset.io_fencei.value = 0
+    env.wait_fence_i(transaction, max_cycles=72)
     env.step(2)
+    env.backend_model.set_can_accept(1)
 
 
-def _replace_u32_while_fencei_held(env, address: int, value: int) -> None:
-    _replace_u32s_while_fencei_held(env, ((int(address), int(value)),))
+def _replace_u32_while_fencei_held(
+    env,
+    address: int,
+    value: int,
+    *,
+    redirect_target: int,
+    transaction_id: str | None = None,
+) -> None:
+    _replace_u32s_while_fencei_held(
+        env,
+        ((int(address), int(value)),),
+        redirect_target=redirect_target,
+        transaction_id=transaction_id,
+    )
 
 
 def _replace_u32s_after_redirect_flush(
@@ -349,24 +387,16 @@ def _replace_u32s_after_redirect_flush(
     env.backend_model.set_can_accept(0)
     env.step(2)
     assert not env.monitor.get_errors()
-
-    env.clock_reset.io_fencei.value = 1
-    env.backend_model.inject_redirect(
-        int(redirect_target),
-        str(reason),
+    transaction = env.issue_fence_i(
+        transaction_id=str(reason),
+        target_pc=int(redirect_target),
         delay_cycles=0,
+        redirect_delay_cycles=2,
+        timeout_cycles=64,
     )
-
-    # Backend inputs are driven on one edge and consumed on the next.  Keep
-    # memory unchanged until both that redirect and the registered fence.i
-    # have reached the frontend, so any still-visible old payload remains
-    # checker-consistent and is then flushed before the replacement.
-    env.step(3)
-    assert not env.monitor.get_errors()
+    env.wait_fence_i(transaction, max_cycles=72)
     for address, value in replacements:
         env.memory.write_u32(int(address), int(value))
-    env.step(2)
-    env.clock_reset.io_fencei.value = 0
     env.step(2)
     env.backend_model.set_can_accept(1)
 
@@ -399,13 +429,15 @@ def _replace_u16_after_redirect_flush(
     env.backend_model.set_can_accept(0)
     env.step(2)
     assert not env.monitor.get_errors()
-    env.clock_reset.io_fencei.value = 1
-    env.backend_model.inject_redirect(int(redirect_target), str(reason), delay_cycles=0)
-    env.step(3)
-    assert not env.monitor.get_errors()
+    transaction = env.issue_fence_i(
+        transaction_id=str(reason),
+        target_pc=int(redirect_target),
+        delay_cycles=0,
+        redirect_delay_cycles=2,
+        timeout_cycles=64,
+    )
+    env.wait_fence_i(transaction, max_cycles=72)
     env.memory.write_u16(int(address), int(value))
-    env.step(2)
-    env.clock_reset.io_fencei.value = 0
     env.step(2)
     env.backend_model.set_can_accept(1)
 
@@ -670,8 +702,13 @@ def test_fe_ifu_predchecker_false_taken(env) -> None:
 
     # Keep the taken prediction, but replace the RVI JAL ending at halfword 14
     # with a complete RVI Non-CFI at the same position.
-    _replace_u32_while_fencei_held(env, branch_pc, _ADDI_X0_X0_0)
-    env.backend_model.inject_redirect(_BASE, "ifu_predchecker_v3_not_cfi", delay_cycles=1)
+    _replace_u32_while_fencei_held(
+        env,
+        branch_pc,
+        _ADDI_X0_X0_0,
+        redirect_target=_BASE,
+        transaction_id="ifu_predchecker_v3_not_cfi",
+    )
 
     _run_until_bin(env, "ifu_predchecker_v3_fault", "not_cfi_taken")
     _run_until_bin(env, "ifu_v3_pipeline_owner_model", "owner_leaf_036")
@@ -712,11 +749,12 @@ def test_fe_ifu_predchecker_invalid_taken(env) -> None:
     # Offset 15 used to end a C.J. It now points at the low half of a
     # conditional RVI branch. Conditional branches avoid the higher-priority
     # JAL/JALR/NotCFI fault classes, isolating V3 invalidTaken.
-    _replace_u32_while_fencei_held(env, branch_pc, _BRANCH_SAME_TARGET)
-    env.backend_model.inject_redirect(
-        block_start,
-        "ifu_predchecker_v3_invalid_taken",
-        delay_cycles=1,
+    _replace_u32_while_fencei_held(
+        env,
+        branch_pc,
+        _BRANCH_SAME_TARGET,
+        redirect_target=block_start,
+        transaction_id="ifu_predchecker_v3_invalid_taken",
     )
 
     _run_until_bin(
@@ -928,11 +966,12 @@ def test_fe_ifu_predchecker_invalid_taken_half_state_recovery(env) -> None:
 
     env.register_cycle_observer(observe)
     env.register_pre_drive_cycle_observer(observe_backend_input)
-    _replace_u32_while_fencei_held(env, branch_pc, _BRANCH_SAME_TARGET)
-    env.backend_model.inject_redirect(
-        block_start,
-        "ifu_predchecker_v3_invalid_taken_half_recovery",
-        delay_cycles=1,
+    _replace_u32_while_fencei_held(
+        env,
+        branch_pc,
+        _BRANCH_SAME_TARGET,
+        redirect_target=block_start,
+        transaction_id="ifu_predchecker_v3_invalid_taken_half_recovery",
     )
 
     _run_until_bin(
@@ -1032,16 +1071,15 @@ def test_fe_ifu_invalid_taken_fetch_exception_priority(env) -> None:
 
     env.backend_model.set_can_accept(0)
     try:
-        env.backend_model.inject_redirect(
-            _BASE,
-            "ifu_invalid_taken_fetch_exception_priority",
-            delay_cycles=1,
-        )
         env.step(2)
         env.memory.write_u32(branch_pc, _BRANCH_SAME_TARGET)
         env.icache_agent.inject_response_fault_at(block_start, corrupt=1)
-        _pulse_fencei(env)
         env.monitor.clear()
+        _pulse_fencei(
+            env,
+            target_pc=_BASE,
+            transaction_id="ifu_invalid_taken_fetch_exception_priority_fence",
+        )
         _run_until_bin(
             env,
             "ifu_invalid_taken_exception",
@@ -1085,9 +1123,13 @@ def test_fe_ifu_predchecker_cfi_width_and_position_faults(env) -> None:
     _load_and_reset(env, branch_halfword=13)
     rvc_jalr_pc = _BASE + 26
     env.memory.write_u32(rvc_jalr_pc, _C_JALR_X1 | (_CNOP << 16))
-    _pulse_fencei(env)
     env.monitor.clear()
-    env.backend_model.inject_redirect(_BASE, "ifu_predchecker_v3_rvc_jalr", delay_cycles=8)
+    _pulse_fencei(
+        env,
+        target_pc=_BASE,
+        transaction_id="ifu_predchecker_v3_rvc_jalr",
+        redirect_delay_cycles=8,
+    )
     _run_until_bin(
         env,
         "ifu_v3_boundary_owner_model",
@@ -1103,9 +1145,12 @@ def test_fe_ifu_predchecker_cfi_width_and_position_faults(env) -> None:
     rvi_tail_pc = _BASE + 28
     _warm_until_prediction(env, rvi_tail_pc)
     env.memory.write_u32(rvi_tail_pc, _ADDI_X0_X0_0)
-    _pulse_fencei(env)
     env.monitor.clear()
-    env.backend_model.inject_redirect(_BASE, "ifu_predchecker_v3_rvi_not_cfi_tail", delay_cycles=1)
+    _pulse_fencei(
+        env,
+        target_pc=_BASE,
+        transaction_id="ifu_predchecker_v3_rvi_not_cfi_tail",
+    )
     _run_until_bin(
         env, "ifu_v3_boundary_owner_model", "owner_leaf_087", max_cycles=1024
     )
@@ -1122,10 +1167,13 @@ def test_fe_ifu_predchecker_rvc_not_cfi_taken(env) -> None:
     _load_and_reset(env, branch_halfword=13)
     branch_pc = _BASE + 26
     _warm_until_prediction(env, branch_pc)
-    env.memory.write_u32(branch_pc, _CNOP | (_CNOP << 16))
-    _pulse_fencei(env)
-    env.monitor.clear()
-    env.backend_model.inject_redirect(_BASE, "ifu_predchecker_v3_rvc_not_cfi", delay_cycles=1)
+    _replace_u32_while_fencei_held(
+        env,
+        branch_pc,
+        _CNOP | (_CNOP << 16),
+        redirect_target=_BASE,
+        transaction_id="ifu_predchecker_v3_rvc_not_cfi",
+    )
     _run_until_bin(
         env, "ifu_v3_boundary_owner_model", "owner_leaf_088", max_cycles=1024
     )
@@ -1138,10 +1186,13 @@ def test_fe_ifu_predchecker_illegal_rvc_cacheable(env) -> None:
     _load_and_reset(env, branch_halfword=13)
     illegal_pc = _BASE + 26
     _warm_until_prediction(env, illegal_pc)
-    env.memory.write_u32(illegal_pc, 0x00000000)
-    _pulse_fencei(env)
-    env.monitor.clear()
-    env.backend_model.inject_redirect(_BASE, "ifu_predchecker_illegal_rvc", delay_cycles=1)
+    _replace_u32_while_fencei_held(
+        env,
+        illegal_pc,
+        0x00000000,
+        redirect_target=_BASE,
+        transaction_id="ifu_predchecker_illegal_rvc",
+    )
     _run_until_bin(
         env, "ifu_v3_boundary_owner_model", "owner_leaf_065", max_cycles=1024
     )
@@ -1157,14 +1208,13 @@ def test_fe_ifu_predchecker_fetch_exception_over_illegal_rvc(env) -> None:
     illegal_pc = _BASE
     env.memory.write_u32(illegal_pc, 0)
     env.icache_agent.inject_response_fault_at(_BASE, corrupt=1)
-    _pulse_fencei(env)
-    env.monitor.clear()
     env.backend_model.set_can_accept(0)
     try:
-        env.backend_model.inject_redirect(
-            _BASE,
-            "ifu_predchecker_fetch_exception_over_illegal_rvc",
-            delay_cycles=1,
+        env.monitor.clear()
+        _pulse_fencei(
+            env,
+            target_pc=_BASE,
+            transaction_id="ifu_predchecker_fetch_exception_over_illegal_rvc",
         )
         _run_until_bin(
             env,

@@ -46,7 +46,7 @@ from ..model.backend_state import (
 )
 from ..model.ftq_scoreboard import FtqScoreboard
 from ..model.golden_trace import GoldenTrace, TraceEntry
-from .transactions import BackendRedirectClass, FtqIdxAheadTxn
+from .transactions import BackendRedirectClass, FenceITransaction, FtqIdxAheadTxn
 
 _MIN_BACKEND_DELAY = 3
 _GOLDEN_TRACE_RESOLVE_MIN_DELAY = 3
@@ -82,6 +82,7 @@ class BackendModel:
         self.to_ibuf_if = None
         self.status_if = None
         self.wfi_if = None
+        self.fencei_signal = None
         self.env = None
         self.monitor = None
         self.branch_checker = None
@@ -119,6 +120,8 @@ class BackendModel:
         self.vtype_checker: Optional[VTypeChecker] = None
         self._explicit_injection_enabled = True
         self._explicit_injection_block_reason = ""
+        self._fence_i_records: Dict[str, dict] = {}
+        self._next_fence_i_id = 0
         self.backend_mode = "auto_python"
         self.set_backend_mode(backend_mode)
         self._initialize_epoch_state()
@@ -133,6 +136,7 @@ class BackendModel:
         self._current_ftq_max_offset = -1
         self._current_ftq_observed_pending_target_pc = False
         self.pending_events: Deque[BackendEvent] = deque()
+        self._fence_i_pulses: Deque[FenceITransaction] = deque()
 
         self.commit_ptr_flag = 0
         self.commit_ptr_value = 0
@@ -165,6 +169,7 @@ class BackendModel:
         self._last_driven_redirect_signature: Optional[tuple[int, int, int, int, int, int]] = None
         self._last_driven_redirect_cycle: Optional[int] = None
         self._skip_cfvec_until_cycle: Optional[int] = None
+        self._planned_fence_i_for_cycle: Optional[FenceITransaction] = None
 
         self._backend_state = BackendState(ftq_size=self.ftq_size)
         self._ftq_scoreboard = FtqScoreboard(self._backend_state)
@@ -190,6 +195,12 @@ class BackendModel:
             "golden_cursor": None if self.golden_trace is None else int(self.golden_trace.cursor),
         }
         self._previous_epoch_commit_count += self.commit_count
+        for record in self._fence_i_records.values():
+            if record["state"] in ("queued", "active", "fencei_driven", "driven"):
+                record["state"] = "cancelled"
+                record["cancelled_cycle"] = int(cycle)
+                record["error"] = "hardware_reset"
+        self._planned_fence_i_for_cycle = None
         self._initialize_epoch_state()
         self.hardware_reset_count += 1
         self._hardware_reset_active = True
@@ -621,7 +632,7 @@ class BackendModel:
                 redirect_driven_cycle=episode["redirect_driven_cycle"],
             )
             return
-        if not any(evt.kind == "redirect" for evt in self.pending_events):
+        if not any(evt.kind in ("redirect", "fence_i") for evt in self.pending_events):
             return
         start_idx = self._first_non_correct_queue_index()
         if start_idx is None:
@@ -844,7 +855,7 @@ class BackendModel:
 
         if (
             self._recovery_phase_active()
-            and not any(evt.kind == "redirect" for evt in self.pending_events)
+            and not any(evt.kind in ("redirect", "fence_i") for evt in self.pending_events)
             and not any(entry.path_state != PATH_STATE_CORRECT for entry in self._cfvec_queue)
         ):
             target_pc = self._current_recovery_target_pc()
@@ -856,7 +867,7 @@ class BackendModel:
 
         if (
             not self._recovery_phase_active()
-            and not any(evt.kind == "redirect" for evt in self.pending_events)
+            and not any(evt.kind in ("redirect", "fence_i") for evt in self.pending_events)
             and any(entry.path_state == PATH_STATE_WRONG for entry in self._cfvec_queue)
         ):
             raise AssertionError(
@@ -1413,7 +1424,7 @@ class BackendModel:
 
     def _has_pending_redirect_for_target(self, target_pc: int) -> bool:
         return any(
-            evt.kind == "redirect"
+            evt.kind in ("redirect", "fence_i")
             and int(evt.payload.get("target_pc", -1)) == int(target_pc)
             for evt in self.pending_events
         )
@@ -1423,7 +1434,7 @@ class BackendModel:
         signature: tuple[int, int, int, int, int, int],
     ) -> bool:
         return any(
-            evt.kind == "redirect"
+            evt.kind in ("redirect", "fence_i")
             and self._redirect_signature_from_payload(
                 int(evt.payload.get("target_pc", -1)),
                 evt.payload,
@@ -2233,7 +2244,7 @@ class BackendModel:
         # be recovered by a queued redirect event. Do not infer a new origin
         # from residual wrong-path entries when there is no pending redirect.
         start_idx = self._first_non_correct_queue_index()
-        if not any(evt.kind == "redirect" for evt in self.pending_events):
+        if not any(evt.kind in ("redirect", "fence_i") for evt in self.pending_events):
             if self._active_wrong_path_in_recovery():
                 self._remap_active_wrong_path_episode(
                     new_origin_index=(
@@ -2847,6 +2858,7 @@ class BackendModel:
             to_ibuf_if=bind_bundle_optional(BackendToIBufBundle, dut),
             status_if=bind_bundle_optional(BackendStatusBundle, dut),
             wfi_if=bind_bundle_optional(BackendWfiBundle, dut),
+            fencei_signal=getattr(dut, "io_fencei", None),
         )
 
     @staticmethod
@@ -2866,6 +2878,7 @@ class BackendModel:
         to_ibuf_if,
         status_if,
         wfi_if,
+        fencei_signal=None,
     ) -> None:
         self.to_ftq_if = to_ftq_if
         self.cfvec_if = cfvec_if
@@ -2873,6 +2886,7 @@ class BackendModel:
         self.to_ibuf_if = to_ibuf_if
         self.status_if = status_if
         self.wfi_if = wfi_if
+        self.fencei_signal = fencei_signal
 
     def attach_env(self, env) -> None:
         self.env = env
@@ -3021,6 +3035,7 @@ class BackendModel:
             to_ibuf_if=self.to_ibuf_if,
             status_if=self.status_if,
             wfi_if=self.wfi_if,
+            fencei_signal=self.fencei_signal,
         )
         return agent
 
@@ -4856,6 +4871,8 @@ class BackendModel:
             "satp_flush": satp_flush,
             "redirect_class": redirect_class,
         }
+        if isinstance(payload.get("fence_i_transaction"), FenceITransaction):
+            drive_payload["fence_i_transaction"] = payload["fence_i_transaction"]
         if payload.get("guarded_target") is not None:
             drive_payload["guarded_target"] = payload["guarded_target"]
         if payload.get("fence_redirect"):
@@ -4910,12 +4927,63 @@ class BackendModel:
                     source="ready_redirect_for_cycle",
                 )
             return self._plan_redirect_payload(top.payload)
+        elif top.kind == "fence_i":
+            # Fence.scala's architectural fencei pulse is paired with the
+            # ROB flushPipe redirect on commit.  Re-establish the explicit
+            # redirect baseline before driving that redirect so the shadow
+            # backend stream cannot retain pre-fence entries.
+            self.pending_events = deque(
+                evt
+                for evt in self.pending_events
+                if evt.kind != "redirect"
+                or not bool(evt.payload.get("source_bound", False))
+            )
+            self._pending_resolves.clear()
+            self._clear_cfvec_queue_state()
+            self._current_ftq_entry = None
+            self._current_ftq_seen_packets.clear()
+            redirect_payload = self._plan_redirect_payload(top.payload)
+            transaction = top.payload.get("fence_i_transaction")
+            if not isinstance(transaction, FenceITransaction):
+                raise AssertionError("fence_i event lost its transaction object")
+            record = self._fence_i_records.get(transaction.transaction_id)
+            if record is None:
+                raise AssertionError(
+                    f"fence_i event lost its record: {transaction.transaction_id}"
+                )
+            record["redirect_driven_cycle"] = int(self.current_cycle)
+            record["state"] = "active"
+            redirect_payload["fence_i_transaction"] = transaction
+            return redirect_payload
         elif top.kind == "exception":
             redirect_payload = self._plan_redirect_payload(
                 {**top.payload, "trap_redirect": True}
             )
             self._emit_event("exception", {"cause": top.payload.get("cause", 0)})
             return redirect_payload
+        return None
+
+    def _ready_fence_i_pulse_for_cycle(self) -> Optional[FenceITransaction]:
+        for index, transaction in enumerate(self._fence_i_pulses):
+            if int(self.current_cycle) < int(transaction.fencei_assert_cycle):
+                continue
+            del self._fence_i_pulses[index]
+            record = self._fence_i_records.get(transaction.transaction_id)
+            if record is None:
+                raise AssertionError(
+                    f"fence.i pulse lost its record: {transaction.transaction_id}"
+                )
+            if record.get("fencei_driven_cycle") is not None:
+                raise AssertionError(
+                    f"fence.i pulse was already driven: {transaction.transaction_id}"
+                )
+            record["fencei_driven_cycle"] = int(self.current_cycle)
+            record["state"] = (
+                "active"
+                if record.get("redirect_driven_cycle") is not None
+                else "fencei_driven"
+            )
+            return transaction
         return None
 
     def _watchdog(self, observation: BackendObservationSnapshot) -> None:
@@ -4939,6 +5007,165 @@ class BackendModel:
                 level="WARNING",
             )
             self.ibuf_full_streak = 0
+
+    def queue_fence_i(
+        self,
+        *,
+        transaction_id: Optional[str] = None,
+        target_pc: int,
+        source_pc: Optional[int] = None,
+        source_ftq_flag: Optional[int] = None,
+        source_ftq_value: Optional[int] = None,
+        source_ftq_offset: Optional[int] = None,
+        redirect_level: int = 0,
+        redirect_class: BackendRedirectClass = BackendRedirectClass.CONTROL_FLOW,
+        delay_cycles: int = 0,
+        redirect_delay_cycles: int = 1,
+        timeout_cycles: int = 64,
+    ) -> FenceITransaction:
+        """Queue one fence.i plus its later backend redirect transaction."""
+        self._assert_explicit_injection_allowed("fence.i")
+        active = [
+            record
+            for record in self._fence_i_records.values()
+            if record["state"] in ("queued", "active", "fencei_driven", "driven")
+        ]
+        if active:
+            raise AssertionError(
+                "cannot queue overlapping fence.i transaction: "
+                f"active={active[0]['transaction'].transaction_id}"
+            )
+        if transaction_id is None:
+            self._next_fence_i_id += 1
+            transaction_id = f"fence-i-{self._next_fence_i_id:04d}"
+        transaction_id = str(transaction_id)
+        if transaction_id in self._fence_i_records:
+            raise ValueError(f"duplicate fence.i transaction_id: {transaction_id}")
+        if (source_ftq_flag is None) != (source_ftq_value is None):
+            raise ValueError("source_ftq_flag and source_ftq_value must be provided together")
+        if source_ftq_offset is not None and source_ftq_flag is None:
+            raise ValueError("source_ftq_offset requires source FTQ flag/value")
+        if source_ftq_flag is not None and int(source_ftq_flag) not in (0, 1):
+            raise ValueError("source_ftq_flag must be 0 or 1")
+        if source_ftq_value is not None and not 0 <= int(source_ftq_value) < self.ftq_size:
+            raise ValueError(f"source_ftq_value must be within [0, {self.ftq_size - 1}]")
+        if int(delay_cycles) < 0:
+            raise ValueError("fence.i delay_cycles must be non-negative")
+        if int(redirect_delay_cycles) < 0:
+            raise ValueError("fence.i redirect_delay_cycles must be non-negative")
+        effective_delay = 0 if int(delay_cycles) == 0 else self._clamp_backend_delay(delay_cycles)
+        # Commands queued after a StepRis callback are first planned at the
+        # next rising-edge callback.  Store that actual drive cycle, rather
+        # than the just-completed callback cycle.
+        fencei_ready_cycle = int(self.current_cycle) + 1 + int(effective_delay)
+        redirect_ready_cycle = fencei_ready_cycle + int(redirect_delay_cycles)
+        transaction = FenceITransaction(
+            transaction_id=transaction_id,
+            target_pc=int(target_pc),
+            source_pc=None if source_pc is None else int(source_pc),
+            source_ftq_flag=None if source_ftq_flag is None else int(source_ftq_flag),
+            source_ftq_value=None if source_ftq_value is None else int(source_ftq_value),
+            source_ftq_offset=(
+                None if source_ftq_flag is None else int(source_ftq_offset or 0)
+            ),
+            redirect_level=int(redirect_level),
+            redirect_class=redirect_class,
+            delay_cycles=int(delay_cycles),
+            redirect_delay_cycles=int(redirect_delay_cycles),
+            fencei_assert_cycle=fencei_ready_cycle,
+            redirect_cycle=redirect_ready_cycle,
+            timeout_cycles=int(timeout_cycles),
+            timeout_cycle=redirect_ready_cycle + int(timeout_cycles),
+        )
+        payload = {
+            "target_pc": int(target_pc),
+            "reason": f"fence.i:{transaction_id}",
+            "flush_on_drive": False,
+            "queued_cycle": int(self.current_cycle),
+            "level": int(redirect_level),
+            "redirect_class": redirect_class,
+            "fence_i_transaction": transaction,
+        }
+        if source_pc is not None:
+            payload["pc"] = int(source_pc)
+        if source_ftq_flag is not None:
+            payload.update(
+                ftq_flag=int(source_ftq_flag),
+                ftq_value=int(source_ftq_value),
+                ftq_offset=int(source_ftq_offset or 0),
+            )
+        self.pending_events.append(
+            BackendEvent(
+                kind="fence_i",
+                ready_cycle=redirect_ready_cycle,
+                payload=payload,
+            )
+        )
+        self._fence_i_pulses.append(transaction)
+        self._fence_i_records[transaction_id] = {
+            "transaction": transaction,
+            "state": "queued",
+            "queued_cycle": int(self.current_cycle),
+            "fencei_ready_cycle": int(fencei_ready_cycle),
+            "redirect_ready_cycle": int(redirect_ready_cycle),
+            "fencei_driven_cycle": None,
+            "redirect_driven_cycle": None,
+            "observed_cycle": None,
+            "error": None,
+        }
+        self.logger.info(
+            "fence.i queued: id=%s target=0x%x fencei_ready=%d redirect_ready=%d timeout_cycle=%d",
+            transaction_id,
+            int(target_pc),
+            int(fencei_ready_cycle),
+            int(redirect_ready_cycle),
+            int(transaction.timeout_cycle),
+        )
+        self._publish(
+            "backend.fence_i_queued",
+            {
+                "transaction_id": transaction_id,
+                "target_pc": int(target_pc),
+                "fencei_ready_cycle": int(fencei_ready_cycle),
+                "redirect_ready_cycle": int(redirect_ready_cycle),
+                "timeout_cycle": int(transaction.timeout_cycle),
+            },
+        )
+        return transaction
+
+    def mark_fence_i_observed(self, transaction_id: str, cycle: int) -> None:
+        record = self._fence_i_records.get(str(transaction_id))
+        if record is None:
+            raise KeyError(f"unknown fence.i transaction: {transaction_id}")
+        record["state"] = "completed"
+        record["observed_cycle"] = int(cycle)
+        self._publish(
+            "backend.fence_i_completed",
+            {"transaction_id": str(transaction_id), "observed_cycle": int(cycle)},
+        )
+
+    def fail_fence_i(self, transaction_id: str, cycle: int, reason: str) -> None:
+        record = self._fence_i_records.get(str(transaction_id))
+        if record is None:
+            return
+        record["state"] = "failed"
+        record["failed_cycle"] = int(cycle)
+        record["error"] = str(reason)
+        self._publish(
+            "backend.fence_i_failed",
+            {
+                "transaction_id": str(transaction_id),
+                "failed_cycle": int(cycle),
+                "reason": str(reason),
+            },
+            level="WARNING",
+        )
+
+    def fence_i_record(self, transaction_id: str) -> dict:
+        record = self._fence_i_records.get(str(transaction_id))
+        if record is None:
+            raise KeyError(f"unknown fence.i transaction: {transaction_id}")
+        return dict(record)
 
     def inject_redirect(
         self,
@@ -5165,16 +5392,38 @@ class BackendModel:
 
     def plan_cycle_actions(self) -> BackendCycleActions:
         observation = self._last_observation
+        self._planned_fence_i_for_cycle = None
         self._clear_stale_auxiliary_states()
         self._watchdog(observation)
         if self.cfvec_if is not None:
             self._sample_cfvec(self._cfvec_cycle_snapshot)
         ftq_idx_ahead = self._ready_ftq_idx_ahead_for_cycle()
         redirect_payload = self._ready_redirect_for_cycle()
+        fence_i_pulse = self._ready_fence_i_pulse_for_cycle()
+        redirect_fence = (
+            redirect_payload.get("fence_i_transaction")
+            if redirect_payload is not None
+            else None
+        )
+        if fence_i_pulse is not None and redirect_fence not in (None, fence_i_pulse):
+            raise AssertionError(
+                "fence.i pulse conflicts with a different same-cycle redirect: "
+                f"fence_i={fence_i_pulse.transaction_id} "
+                f"redirect_fence={redirect_fence.transaction_id}"
+            )
+        if isinstance(redirect_fence, FenceITransaction) and fence_i_pulse is None:
+            record = self._fence_i_records.get(redirect_fence.transaction_id)
+            if record is None or record.get("fencei_driven_cycle") is None:
+                raise AssertionError(
+                    "fence.i redirect became ready before its fence.i pulse: "
+                    f"{redirect_fence.transaction_id}"
+                )
+        self._planned_fence_i_for_cycle = fence_i_pulse
         resolve_entries = self._ready_resolves_for_cycle()
         vtype_commit, vsetvl_source = self._plan_instruction_commits_for_cycle(
             allow_vsetvl=redirect_payload is None and not any(
-                event.kind in ("redirect", "exception") for event in self.pending_events
+                event.kind in ("redirect", "exception", "fence_i")
+                for event in self.pending_events
             )
         )
         if vsetvl_source is not None:
@@ -5233,6 +5482,7 @@ class BackendModel:
             resolve_entries=resolve_entries,
             ftq_idx_ahead=ftq_idx_ahead,
             redirect_payload=redirect_payload,
+            fence_i=self._planned_fence_i_for_cycle,
             vtype_commit=vtype_commit,
             fencei_valid=fencei_valid,
             sfence_payload=sfence_payload,
@@ -5269,7 +5519,19 @@ class BackendModel:
         agent.drive_resolves(actions.resolve_entries)
         agent.drive_commit(actions.commit_entry)
         self.commit_entry_driven(actions.commit_entry)
-        if actions.redirect_payload is not None:
+        if actions.fence_i is not None:
+            marker = (
+                actions.redirect_payload.get("fence_i_transaction")
+                if actions.redirect_payload is not None
+                else None
+            )
+            if marker is not None and marker != actions.fence_i:
+                raise AssertionError("fence.i pulse and redirect transactions differ")
+            agent.drive_fence_i(
+                actions.fence_i,
+                actions.redirect_payload if marker == actions.fence_i else None,
+            )
+        elif actions.redirect_payload is not None:
             agent.drive_redirect(actions.redirect_payload)
 
     def get_stats(self) -> dict:

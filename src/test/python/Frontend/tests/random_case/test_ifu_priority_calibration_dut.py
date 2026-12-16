@@ -70,10 +70,13 @@ def test_single_fetch_exception(env):
         _load_and_reset(env, branch_halfword=13)
         env.memory.write_u32(_BASE, 0)
         env.icache_agent.inject_response_fault_at(_BASE, corrupt=1)
-        _pulse_fencei(env)
         env.monitor.clear()
         env.backend_model.set_can_accept(0)
-        env.backend_model.inject_redirect(_BASE, "random_ifu_single_fetch_calibration", delay_cycles=1)
+        _pulse_fencei(
+            env,
+            target_pc=_BASE,
+            transaction_id="random_ifu_single_fetch_calibration",
+        )
         result = _collect(env, collector, 2048)
         assert len(result.delivery.lanes) == 1
         assert result.delivery.exception is ExceptionType.HARDWARE

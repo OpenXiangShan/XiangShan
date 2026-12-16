@@ -547,17 +547,15 @@ def _replace_u32_after_redirect_flush(
     env.step(2)
     assert not env.monitor.get_errors()
 
-    env.clock_reset.io_fencei.value = 1
-    env.backend_model.inject_redirect(
-        int(redirect_target),
-        str(reason),
+    transaction = env.issue_fence_i(
+        transaction_id=str(reason),
+        target_pc=int(redirect_target),
         delay_cycles=0,
+        redirect_delay_cycles=2,
+        timeout_cycles=64,
     )
-    env.step(3)
-    assert not env.monitor.get_errors()
+    env.wait_fence_i(transaction, max_cycles=72)
     env.memory.write_u32(int(address), int(value))
-    env.step(2)
-    env.clock_reset.io_fencei.value = 0
     env.step(2)
     env.backend_model.set_can_accept(1)
 

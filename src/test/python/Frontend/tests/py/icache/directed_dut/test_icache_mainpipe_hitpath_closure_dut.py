@@ -448,31 +448,25 @@ def test_tc_icache_mainpipe_four_line_fixed_priority(env) -> None:
             ),
         ),
     )
-    fencei = getattr(env.clock_reset, "io_fencei", None)
-    assert fencei is not None, {"missing_signal": "io_fencei"}
-    try:
-        for _episode in range(2):
-            fencei.value = 1
+    for _episode in range(2):
+        with env.component_fence_i(reason="mainpipe_four_line_refill"):
             env.step(1)
-            fencei.value = 0
-            for _ in range(512):
-                if env.functional_coverage.key_hit(
-                    "icache_mainpipe_s1_miss", "four_line_fixed_priority"
-                ):
-                    break
-                env.step(1)
+        for _ in range(512):
             if env.functional_coverage.key_hit(
                 "icache_mainpipe_s1_miss", "four_line_fixed_priority"
             ):
                 break
-        _wait_hit(
-            env,
-            "icache_mainpipe_s1_miss",
-            "four_line_fixed_priority",
-            max_cycles=1,
-        )
-    finally:
-        fencei.value = 0
+            env.step(1)
+        if env.functional_coverage.key_hit(
+            "icache_mainpipe_s1_miss", "four_line_fixed_priority"
+        ):
+            break
+    _wait_hit(
+        env,
+        "icache_mainpipe_s1_miss",
+        "four_line_fixed_priority",
+        max_cycles=1,
+    )
     assert not env.monitor.get_errors()
 
 
@@ -496,34 +490,29 @@ def test_tc_icache_mainpipe_mshr_alignment(env) -> None:
         random.setstate(random_state)
 
     env.csr_ctrl_if.io_csrCtrl_pfCtrl_l1I_pf_enable.value = 0
-    fencei = getattr(env.clock_reset, "io_fencei", None)
-    assert fencei is not None, {"missing_signal": "io_fencei"}
-    try:
-        for _episode in range(8):
-            fencei.value = 1
+    for _episode in range(8):
+        with env.component_fence_i(reason="mainpipe_mshr_alignment"):
             env.step(1)
-            fencei.value = 0
-            for _ in range(192):
-                if env.functional_coverage.key_hit(
-                    "icache_mainpipe_maybe_rvc_align",
-                    "mshr_request_line_alignment",
-                ):
-                    break
-                env.step(1)
+        for _ in range(192):
             if env.functional_coverage.key_hit(
                 "icache_mainpipe_maybe_rvc_align",
                 "mshr_request_line_alignment",
             ):
                 break
-
-        _wait_hit(
-            env,
+            env.step(1)
+        if env.functional_coverage.key_hit(
             "icache_mainpipe_maybe_rvc_align",
             "mshr_request_line_alignment",
-            max_cycles=1,
-        )
-    finally:
-        env.csr_ctrl_if.io_csrCtrl_pfCtrl_l1I_pf_enable.value = 1
+        ):
+            break
+
+    _wait_hit(
+        env,
+        "icache_mainpipe_maybe_rvc_align",
+        "mshr_request_line_alignment",
+        max_cycles=1,
+    )
+    env.csr_ctrl_if.io_csrCtrl_pfCtrl_l1I_pf_enable.value = 1
     assert not env.monitor.get_errors()
 
 

@@ -106,11 +106,8 @@ def run_asymmetric_dual_refill(env, expected_pattern, evict_req) -> None:
     split = len(samples)
     split_cycle = int(samples[-1]["cycle"])
     env.icache_agent.inject_response_fault_at(fault_line, corrupt=1)
-    fencei = getattr(env.dut, "io_fencei", None)
-    assert fencei is not None, {"missing_dut_signal": "io_fencei"}
-    fencei.value = 1
-    env.step(1)
-    fencei.value = 0
+    with env.component_fence_i(reason="lowrisk_faulted_line_residency"):
+        env.step(1)
     assert run_until(
         env,
         lambda: any(
@@ -643,11 +640,8 @@ def _collect_target_refill_waymasks(
 
 
 def _pulse_fencei(env) -> None:
-    signal = getattr(env.clock_reset, "io_fencei", None)
-    assert signal is not None, {"missing_signal": "io_fencei"}
-    signal.value = 1
-    env.step(1)
-    signal.value = 0
+    with env.component_fence_i(reason="lowrisk_icache_component"):
+        env.step(1)
     env.step(2)
 
 

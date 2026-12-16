@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Iterable, Mapping, Optional
 
 from ..bundles import BackendStatusBundle, BackendToFtqBundle, BackendToIBufBundle, BackendWfiBundle
-from ..core.transactions import BackendRedirectClass, FtqIdxAheadTxn
+from ..core.transactions import BackendRedirectClass, FenceITransaction, FtqIdxAheadTxn
 from ..model.backend_state import FtqEntry, ResolveEntry
 
 
@@ -15,8 +15,10 @@ class BackendAgent:
         self._to_ibuf_if = None
         self._status_if = None
         self._wfi_if = None
+        self._fencei_signal = None
         self._commit_valid_driven = False
         self._redirect_valid_driven = False
+        self._fencei_driven = False
         self._resolve_valid_channels: set[int] = set()
         self._ftq_idx_ahead_valid_driven = False
 
@@ -27,7 +29,7 @@ class BackendAgent:
         except Exception:
             return
 
-    def bind(self, *, to_ftq_if, to_ibuf_if, status_if, wfi_if) -> None:
+    def bind(self, *, to_ftq_if, to_ibuf_if, status_if, wfi_if, fencei_signal=None) -> None:
         if not isinstance(to_ftq_if, BackendToFtqBundle):
             raise TypeError(f"BackendAgent.bind requires BackendToFtqBundle, got {type(to_ftq_if).__name__}")
         if not isinstance(to_ibuf_if, BackendToIBufBundle):
@@ -40,8 +42,10 @@ class BackendAgent:
         self._to_ibuf_if = to_ibuf_if
         self._status_if = status_if
         self._wfi_if = wfi_if
+        self._fencei_signal = fencei_signal
         self._commit_valid_driven = False
         self._redirect_valid_driven = False
+        self._fencei_driven = False
         self._resolve_valid_channels.clear()
         self._ftq_idx_ahead_valid_driven = False
 
@@ -72,6 +76,11 @@ class BackendAgent:
         if self._redirect_valid_driven:
             self._write(self._drive_if.redirect_valid, 0)
             self._redirect_valid_driven = False
+        if self._fencei_driven:
+            if self._fencei_signal is None:
+                raise AssertionError("BackendAgent cleared fence.i without a bound signal")
+            self._write(self._fencei_signal, 0)
+            self._fencei_driven = False
         for channel in self._resolve_valid_channels:
             self._write(self._drive_if.resolve_valid[channel], 0)
         self._resolve_valid_channels.clear()
@@ -89,8 +98,11 @@ class BackendAgent:
             self._status_if.drive_idle()
         if self._wfi_if is not None:
             self._wfi_if.drive_idle()
+        if self._fencei_signal is not None:
+            self._write(self._fencei_signal, 0)
         self._commit_valid_driven = False
         self._redirect_valid_driven = False
+        self._fencei_driven = False
         self._resolve_valid_channels.clear()
         self._ftq_idx_ahead_valid_driven = False
 
@@ -199,3 +211,24 @@ class BackendAgent:
         if not self._redirect_valid_driven:
             self._write(self._drive_if.redirect_valid, 1)
             self._redirect_valid_driven = True
+
+    def drive_fence_i(
+        self,
+        transaction: FenceITransaction,
+        redirect_payload: Optional[Mapping[str, object]] = None,
+    ) -> None:
+        """Drive the fence.i pulse, optionally with its transaction redirect."""
+        if not isinstance(transaction, FenceITransaction):
+            raise TypeError("drive_fence_i requires a FenceITransaction")
+        if self._fencei_signal is None:
+            raise AssertionError("BackendAgent has no fence.i signal bound")
+        if redirect_payload is not None:
+            if int(redirect_payload.get("target_pc", -1)) != int(transaction.target_pc):
+                raise AssertionError("fence.i redirect target does not match its transaction")
+            if int(redirect_payload.get("level", -1)) != int(transaction.redirect_level):
+                raise AssertionError("fence.i redirect level does not match its transaction")
+            if redirect_payload.get("redirect_class") is not transaction.redirect_class:
+                raise AssertionError("fence.i redirect class does not match its transaction")
+            self.drive_redirect(redirect_payload)
+        self._write(self._fencei_signal, 1)
+        self._fencei_driven = True

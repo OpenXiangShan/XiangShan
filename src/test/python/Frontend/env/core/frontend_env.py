@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+from contextlib import contextmanager
 from importlib import import_module
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
@@ -13,6 +14,7 @@ from ..agents.icache_ecc_injection_agent import ICacheECCInjectionAgent
 from ..agents.ptw_agent import PTWAgent
 from ..agents.uncache_agent import UncacheAgent
 from ..checkers.frontend_flow_checker import FrontendFlowChecker
+from ..checkers.fence_i_protocol_checker import FenceIProtocolChecker
 from ..checkers.fallthrough_reference_checker import FallThroughReferenceChecker
 from ..checkers.mbtb_reference_checker import MbtbReferenceChecker
 from ..checkers.ptw_checker import PTWFullPpnChecker, PTWRespInputChecker
@@ -20,6 +22,7 @@ from ..checkers.ras_reference_checker import RasReferenceChecker
 from ..checkers.translation_scenario_checker import TranslationScenarioChecker
 from ..checkers.ubtb_reference_checker import UbtbReferenceChecker
 from .backend_model import BackendModel
+from .transactions import FenceITransaction
 from ..bundles import (
     BackendCfVecBundle,
     BackendFromFtqBundle,
@@ -170,6 +173,11 @@ class FrontendEnv:
             "branch_checker": branch_checker,
             "monitor": FrontendMonitor(),
             "flow_checker": FrontendFlowChecker(memory=self.memory, page_table=self.page_table, branch_checker=branch_checker),
+            "fence_i_checker": FenceIProtocolChecker(
+                require_internal_probes=not bool(
+                    getattr(self.dut, "_is_fake_frontend_dut", False)
+                )
+            ),
             "icache_agent": ICacheAgent(self.memory),
             "icache_control_agent": ICacheControlAgent(),
             "uncache_agent": UncacheAgent(self.memory),
@@ -199,6 +207,7 @@ class FrontendEnv:
         self.branch_checker = collaborators["branch_checker"]
         self.monitor = collaborators["monitor"]
         self.flow_checker = collaborators["flow_checker"]
+        self.fence_i_checker = collaborators["fence_i_checker"]
         self.icache_agent = collaborators["icache_agent"]
         self.icache_control_agent = collaborators["icache_control_agent"]
         self.uncache_agent = collaborators["uncache_agent"]
@@ -283,11 +292,13 @@ class FrontendEnv:
         self.ptw_full_ppn_checker.bind_env(self)
         self.ptw_resp_input_checker.bind_env(self)
         self.translation_checker.bind_env(self)
+        self.fence_i_checker.bind_env(self)
         self.backend_agent.bind(
             to_ftq_if=self.backend_to_ftq_if,
             to_ibuf_if=self.backend_to_ibuf_if,
             status_if=self.backend_status_if,
             wfi_if=self.backend_wfi_if,
+            fencei_signal=self.clock_reset.io_fencei,
         )
         self.monitor.bind_cfvec(self.backend_cfvec_if)
         self.monitor.bind_backend_to_ftq(self.backend_to_ftq_if)
@@ -312,6 +323,7 @@ class FrontendEnv:
                 to_ibuf_if=self.backend_to_ibuf_if,
                 status_if=self.backend_status_if,
                 wfi_if=self.backend_wfi_if,
+                fencei_signal=self.clock_reset.io_fencei,
             )
         else:
             self.backend_model.bind(self.dut)
@@ -339,6 +351,7 @@ class FrontendEnv:
             self.ptw_resp_input_checker,
             self.translation_checker,
             self.flow_checker,
+            self.fence_i_checker,
             self.backend_model,
         )
 
@@ -529,6 +542,11 @@ class FrontendEnv:
 
     def _drive_backend_cycle(self, cycle: int) -> None:
         actions = self.backend_model.plan_cycle_actions()
+        if bool(actions.fencei_valid) and actions.fence_i is not None:
+            raise AssertionError(
+                "automatic architecture fence.i pulse conflicts with an explicit "
+                "fence.i transaction"
+            )
         if actions.fencei_valid is not None:
             self.clock_reset.io_fencei.value = int(actions.fencei_valid)
         if actions.sfence_payload is not None:
@@ -548,8 +566,33 @@ class FrontendEnv:
             self.backend_model.commit_entry_driven(actions.commit_entry)
         self.backend_agent.drive_resolves(actions.resolve_entries)
         self.backend_agent.drive_ftq_idx_ahead(actions.ftq_idx_ahead)
-        if actions.redirect_payload is not None:
-            self.backend_agent.drive_redirect(actions.redirect_payload)
+        redirect_payload = actions.redirect_payload
+        redirect_fence = (
+            redirect_payload.get("fence_i_transaction")
+            if redirect_payload is not None
+            else None
+        )
+        if actions.fence_i is not None:
+            if redirect_payload is not None and redirect_fence != actions.fence_i:
+                raise AssertionError(
+                    "fence.i pulse conflicts with a non-transaction redirect"
+                )
+            same_cycle_redirect = redirect_fence == actions.fence_i
+            self.backend_agent.drive_fence_i(
+                actions.fence_i,
+                redirect_payload if same_cycle_redirect else None,
+            )
+            self.fence_i_checker.expect_fencei_drive(actions.fence_i, cycle)
+            if same_cycle_redirect:
+                self.fence_i_checker.expect_redirect_drive(
+                    actions.fence_i, redirect_payload, cycle
+                )
+        elif redirect_payload is not None:
+            self.backend_agent.drive_redirect(redirect_payload)
+            if isinstance(redirect_fence, FenceITransaction):
+                self.fence_i_checker.expect_redirect_drive(
+                    redirect_fence, redirect_payload, cycle
+                )
 
     def _emit_event(self, event_type: str, payload: Dict, level: str = "INFO") -> None:
         if self.event_sink is None:
@@ -603,6 +646,7 @@ class FrontendEnv:
             self.icache_control_agent.reset()
             self.uncache_agent.reset()
             self.ptw_agent.reset()
+            self.fence_i_checker.on_hardware_reset(cycle)
         else:
             icache_request = self.monitor.capture_icache_request(cycle)
             self.icache_agent.on_clock_edge(cycle, icache_request)
@@ -621,6 +665,7 @@ class FrontendEnv:
             self.monitor.capture_cycle_observation(cycle)
             self.ptw_full_ppn_checker.on_clock_edge(cycle)
             self.ptw_resp_input_checker.on_clock_edge(cycle)
+            self.fence_i_checker.on_clock_edge(cycle, self.monitor.cycle_snapshot)
         if in_reset:
             self.backend_model.on_hardware_reset(cycle)
             self.backend_agent.drive_reset_idle()
@@ -651,6 +696,122 @@ class FrontendEnv:
 
     def step(self, cycles: int = 1) -> int:
         return self.dut.Step(int(cycles))
+
+    def issue_fence_i(
+        self,
+        *,
+        target_pc: int,
+        transaction_id: Optional[str] = None,
+        source_pc: Optional[int] = None,
+        source_ftq_flag: Optional[int] = None,
+        source_ftq_value: Optional[int] = None,
+        source_ftq_offset: Optional[int] = None,
+        redirect_level: int = 0,
+        delay_cycles: int = 0,
+        redirect_delay_cycles: int = 1,
+        timeout_cycles: int = 64,
+    ) -> FenceITransaction:
+        """Queue one architectural fence.i plus redirect transaction."""
+        transaction = self.backend_model.queue_fence_i(
+            transaction_id=transaction_id,
+            target_pc=int(target_pc),
+            source_pc=source_pc,
+            source_ftq_flag=source_ftq_flag,
+            source_ftq_value=source_ftq_value,
+            source_ftq_offset=source_ftq_offset,
+            redirect_level=int(redirect_level),
+            delay_cycles=int(delay_cycles),
+            redirect_delay_cycles=int(redirect_delay_cycles),
+            timeout_cycles=int(timeout_cycles),
+        )
+        self.fence_i_checker.register_transaction(transaction)
+        return transaction
+
+    def wait_fence_i(
+        self,
+        transaction: FenceITransaction,
+        *,
+        max_cycles: int = 128,
+    ) -> dict:
+        """Advance until the transaction is observed by the protocol checker."""
+        if not isinstance(transaction, FenceITransaction):
+            raise TypeError("wait_fence_i requires a FenceITransaction")
+        deadline = int(self.current_cycle) + max(0, int(max_cycles))
+        while True:
+            record = self.backend_model.fence_i_record(transaction.transaction_id)
+            if record["state"] == "completed":
+                return record
+            if record["state"] in ("failed", "cancelled"):
+                fence_errors = [
+                    item for item in self.fence_i_checker.get_errors()
+                    if item.get("transaction_id") == transaction.transaction_id
+                ]
+                raise AssertionError(
+                    "fence.i transaction did not complete: "
+                    f"id={transaction.transaction_id} state={record['state']} "
+                    f"error={record.get('error')} checker_errors={fence_errors[-2:]}"
+                )
+            if int(self.current_cycle) >= deadline:
+                raise AssertionError(
+                    "fence.i transaction timed out: "
+                    f"id={transaction.transaction_id} cycle={self.current_cycle} "
+                    f"max_cycles={max_cycles} record={record}"
+                )
+            self.step(1)
+
+    def wait_fence_i_drive(
+        self,
+        transaction: FenceITransaction,
+        *,
+        max_cycles: int = 64,
+    ) -> dict:
+        """Advance until the fence.i pulse has been driven to the DUT.
+
+        This phase boundary lets a directed test update the backing memory
+        after ICache invalidation is requested but before the associated ROB
+        redirect starts the recovery fetch.
+        """
+        if not isinstance(transaction, FenceITransaction):
+            raise TypeError("wait_fence_i_drive requires a FenceITransaction")
+        deadline = int(self.current_cycle) + max(0, int(max_cycles))
+        while True:
+            record = self.backend_model.fence_i_record(transaction.transaction_id)
+            if record["state"] in ("failed", "cancelled"):
+                raise AssertionError(
+                    "fence.i transaction failed before pulse: "
+                    f"id={transaction.transaction_id} state={record['state']} "
+                    f"error={record.get('error')}"
+                )
+            if record.get("fencei_driven_cycle") is not None:
+                return record
+            if int(self.current_cycle) >= deadline:
+                raise AssertionError(
+                    "fence.i pulse timed out: "
+                    f"id={transaction.transaction_id} cycle={self.current_cycle} "
+                    f"max_cycles={max_cycles} record={record}"
+                )
+            self.step(1)
+
+    @contextmanager
+    def component_fence_i(self, *, cycles: Optional[int] = None, reason: str = "component"):
+        """Explicitly isolate raw fence.i for ICache/MainPipe component tests."""
+        self.fence_i_checker.allow_component_fencei(True)
+        self._emit_event(
+            "fence_i.component_mode",
+            {"active": True, "cycles": cycles, "reason": reason},
+            level="DEBUG",
+        )
+        self._write(self.clock_reset.io_fencei, 1)
+        try:
+            yield self
+        finally:
+            self._write(self.clock_reset.io_fencei, 0)
+            self.fence_i_checker.allow_component_fencei(False)
+            self._emit_event(
+                "fence_i.component_mode",
+                {"active": False, "reason": reason},
+                level="DEBUG",
+            )
 
     def observed_cfvec_pc(self, slot: int) -> int:
         return int(self.backend_model.observed_cfvec_pc(int(slot)))
@@ -1225,6 +1386,10 @@ class FrontendEnv:
             error = getattr(getattr(self, name), "last_error", None)
             if error is not None:
                 errors.append({"checker": name, **error})
+        errors.extend(
+            {"checker": "fence_i_protocol", **error}
+            for error in self.fence_i_checker.get_errors()
+        )
         vtype_checker = self.backend_model.vtype_checker
         if vtype_checker is not None:
             errors.extend({"checker": "vtype", **error} for error in vtype_checker.errors)
@@ -1258,6 +1423,7 @@ class FrontendEnv:
             "ptw": self.ptw_agent.get_stats(),
             "ptw_resp_input_checker": self.ptw_resp_input_checker.get_stats(),
             "translation_oracle": self.translation_checker.get_stats(),
+            "fence_i_protocol": self.fence_i_checker.get_stats(),
             "backend": self.backend_model.get_stats(),
             "branch": self.branch_checker.get_stats(),
         }

@@ -38,9 +38,12 @@ def _boot(case, env):
     if case.family is Family.SINGLE_HWE:
         env.memory.write_u32(BASE, 0)
         env.icache_agent.inject_response_fault_at(BASE, corrupt=1)
-        _pulse_fencei(env)
         env.monitor.clear()
-        env.backend_model.inject_redirect(BASE, f"ifu_batch_{case.name}", delay_cycles=1)
+        _pulse_fencei(
+            env,
+            target_pc=BASE,
+            transaction_id=f"ifu_batch_{case.name}",
+        )
 
 
 def _write_evidence(root, case, collector, outcome, error, pressure, monitor_errors):

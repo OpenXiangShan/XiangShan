@@ -196,10 +196,16 @@ def test_earlier_jalr_wins_later_prediction(env, later_invalid_taken, target_bin
 
     env.register_cycle_observer(observe)
     env.register_pre_drive_cycle_observer(observe_backend_input)
-    _replace_u32s_while_fencei_held(env, (
-        (_BASE + 4, _AUIPC_X6_ZERO), (earlier_pc, _JALR_X0_X6_60), (later_pc, later_instr),
-    ))
-    env.backend_model.inject_redirect(_BASE, f"jalr_priority_{target_bin}", delay_cycles=1)
+    _replace_u32s_while_fencei_held(
+        env,
+        (
+            (_BASE + 4, _AUIPC_X6_ZERO),
+            (earlier_pc, _JALR_X0_X6_60),
+            (later_pc, later_instr),
+        ),
+        redirect_target=_BASE,
+        transaction_id="ifu_predchecker_jalr_priority_rewrite",
+    )
     for _ in range(1024):
         env.step(1)
         if checkpoints and all(i in checked_arch for i in range(12)):

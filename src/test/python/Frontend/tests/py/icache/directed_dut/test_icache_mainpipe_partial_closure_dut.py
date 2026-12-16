@@ -476,11 +476,8 @@ def test_tc_icache_mainpipe_selective_refill_dut(env) -> None:
         max_cycles=_cycle_limit("TB_ICACHE_MAINPIPE_SELECTIVE_WARM_WAIT", 3000),
         label="resident dual hit training",
     )
-    fencei = getattr(env.dut, "io_fencei", None)
-    assert fencei is not None, {"missing_dut_signal": "io_fencei"}
-    fencei.value = 1
-    env.step(1)
-    fencei.value = 0
+    with env.component_fence_i(reason="mainpipe_selective_refill"):
+        env.step(1)
 
     _wait_hit(
         env,

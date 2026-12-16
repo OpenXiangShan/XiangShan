@@ -884,11 +884,8 @@ def test_icache_trained_two_fetch_hit_hit_then_fencei_miss_miss(env) -> None:
     assert hit_hit["registered_exact"] is True
 
     split = len(samples)
-    fencei = getattr(env.dut, "io_fencei", None)
-    assert fencei is not None, {"missing_dut_signal": "io_fencei"}
-    fencei.value = 1
-    env.step(1)
-    fencei.value = 0
+    with env.component_fence_i(reason="mainpipe_dual_miss_response_residency"):
+        env.step(1)
 
     assert _run_until(
         env,
@@ -978,11 +975,8 @@ def test_icache_trained_two_fetch_asymmetric_line_refill(
     split = len(samples)
     split_cycle = int(samples[-1]["cycle"])
     env.icache_agent.inject_response_fault_at(fault_line, corrupt=1)
-    fencei = getattr(env.dut, "io_fencei", None)
-    assert fencei is not None, {"missing_dut_signal": "io_fencei"}
-    fencei.value = 1
-    env.step(1)
-    fencei.value = 0
+    with env.component_fence_i(reason="mainpipe_corrupt_refill_residency"):
+        env.step(1)
 
     assert _run_until(
         env,
