@@ -38,7 +38,8 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
     val dwpu = Flipped(new DwpuBaseIO(nWays = nWays, nPorts = 1))
     val mtrack = Output(new MissTrackLoadIO)
     val specmiss = Input(Bool())
-    val mshr_full = Input(Bool())
+    val mtrackPredHit = Input(Bool())
+    val s1_miss = ValidIO(new MissQueueS1Req)
     val spec_query = ValidIO(new DCacheSpecMissReq)
     val load128Req = Input(Bool())
     // req got nacked in stage 0?
@@ -190,8 +191,15 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   val s1_bank_oh = RegEnable(s0_bank_oh, s0_fire)
   val s1_nack = RegNext(io.nack)
   val s1_fire = s1_valid && s2_ready
-  val s1_spec_candidate = io.specmiss && !io.mshr_full &&
-    s1_fire && !s1_nack && !io.lsu.s1_kill
+  // A retry must remain eligible even if the same resident prediction persists.
+  val s1_lookup = s1_fire && !s1_nack && !io.lsu.s1_kill
+  val s1_filtered = s1_req.isFirstIssue && io.mtrackPredHit
+  io.s1_miss.valid := s1_lookup && !s1_filtered
+  io.s1_miss.bits.addr := get_block_addr(s1_paddr_dup_dcache)
+  io.s1_miss.bits.alias := get_alias(s1_vaddr)
+  io.s1_miss.bits.source := s1_req.instrtype
+  io.s1_miss.bits.cmd := s1_req.cmd
+  val s1_spec_candidate = io.specmiss && io.s1_miss.valid
   io.spec_query.valid := s1_spec_candidate
   io.spec_query.bits.vaddr := s1_vaddr
   io.spec_query.bits.paddr := s1_paddr_dup_dcache
@@ -351,6 +359,9 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   val s2_dm_way_num = RegEnable(s1_direct_map_way_num, s1_fire)
   val s2_wpu_pred_fail_and_real_hit = RegEnable(s1_wpu_pred_fail_and_real_hit, s1_fire)
   val s2_spec_candidate = RegNext(s1_spec_candidate, false.B)
+  // Observe the raw prediction, independent of MQ capacity and Fabric arbitration.
+  val s2_predHit = RegNext(s1_fire && io.mtrackPredHit, false.B)
+  val s2_predMiss = RegNext(s1_fire && io.specmiss, false.B)
   val s2_spec_grow = RegEnable(io.spec_query.bits.grow, s1_fire)
 
   // occupy set check, it will fail if the number of BtoT at same set great equal nWays - 1
@@ -702,6 +713,26 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   XSPerfAccumulate("load_miss", io.lsu.resp.fire && real_miss)
   XSPerfAccumulate("load_succeed", io.lsu.resp.fire && !resp.bits.miss && !resp.bits.replay)
   XSPerfAccumulate("load_miss_or_conflict", io.lsu.resp.fire && resp.bits.miss)
+  val mtrackEval = (s2_predHit || s2_predMiss) && s2_req.isFirstIssue && s2_valid &&
+    !s2_nack_hit && !s2_request_cancel && !s2_tl_error.asUInt.orR
+  val mtrackFn = mtrackEval && s2_predHit && !s2_tag_match
+  when (mtrackFn) {
+    assert(io.lsu.s2_mq_nack && !resp.bits.handled && !s2_miss_req_fire,
+      "A filtered tag miss must retry without waiting for an MSHR")
+  }
+  XSPerfAccumulate("mtrack_fn_nack", mtrackFn && io.lsu.s2_mq_nack)
+  XSPerfAccumulate("mtrack_filter_bypass", s1_lookup && !s1_req.isFirstIssue && io.mtrackPredHit)
+  XSPerfAccumulate("mtrack_retry_nack", !s2_req.isFirstIssue && s2_nack_no_mshr && !s2_request_cancel)
+  XSPerfAccumulate("mtrack_eval_first", mtrackEval)
+  XSPerfAccumulate("mtrack_pred_hit_first", mtrackEval && s2_predHit)
+  XSPerfAccumulate("mtrack_real_miss_first", mtrackEval && !s2_tag_match)
+  XSPerfAccumulate("mtrack_pred_hit_real_miss", mtrackFn)
+  XSPerfAccumulate("mtrack_fn_handled", mtrackFn && resp.bits.handled)
+  XSPerfAccumulate("mtrack_fn_unhandled", mtrackFn && !resp.bits.handled)
+  XSPerfAccumulate("mtrack_fn_merged", mtrackFn && s2_miss_merged)
+  XSPerfAccumulate("mtrack_fn_wbq", mtrackFn && io.wbq_block_miss_req)
+  XSPerfAccumulate("mtrack_pred_miss_real_hit", mtrackEval && s2_predMiss && s2_tag_match &&
+    s2_has_permission && s2_hit_coh === s2_new_hit_coh)
   XSPerfAccumulate("specmiss_s1_candidate", s1_spec_candidate)
   XSPerfAccumulate("specmiss_pmp_or_kill", s2_spec_candidate && s2_valid && io.lsu.s2_kill)
   XSPerfAccumulate("specmiss_hit_cancel", s2_spec_candidate && s2_valid && s2_hit)

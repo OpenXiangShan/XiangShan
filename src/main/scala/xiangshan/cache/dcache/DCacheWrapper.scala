@@ -927,15 +927,6 @@ class TreeArbiter[T <: MissReqWoStoreData](val gen: T, val n: Int) extends Modul
   io.out.valid := !grant.last || io.in.last.valid
 }
 
-class DCacheMEQueryIOBundle(implicit p: Parameters) extends DCacheBundle
-{
-  val req              = ValidIO(new MissReqWoStoreData)
-  val primary_ready    = Input(Bool())
-  val secondary_ready  = Input(Bool())
-  val secondary_reject = Input(Bool())
-  val block_match      = Input(Bool())
-}
-
 class DCacheMQQueryIOBundle(implicit p: Parameters) extends DCacheBundle
 {
   val req    = ValidIO(new MissReq)
@@ -1463,7 +1454,7 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
     val misstrack = Module(new MissTrack)
     // Keep ECC/readline control off the same-cycle MissTrack age cone. The
     // table is advisory, so observing install/error events one cycle later is
-    // safe; the functional load/miss pipeline is unchanged.
+    // safe; a filtered miss retries without prediction gating.
     val delayedInstall = RegNext(
       mainPipe.io.misstrack_install,
       0.U.asTypeOf(Valid(new MissTrackResident))
@@ -1475,7 +1466,7 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
     for (w <- 0 until LoadPipelineWidth) {
       misstrack.io.loads(w) := ldu(w).io.mtrack
       ldu(w).io.specmiss := misstrack.io.spec(w)
-      ldu(w).io.mshr_full := missQueue.io.full
+      ldu(w).io.mtrackPredHit := misstrack.io.predHit(w)
     }
     misstrack.io.install := delayedInstall
     val tagWrite = mainPipe.io.tag_write
@@ -1492,7 +1483,7 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
   } else {
     for (w <- 0 until LoadPipelineWidth) {
       ldu(w).io.specmiss := false.B
-      ldu(w).io.mshr_full := missQueue.io.full
+      ldu(w).io.mtrackPredHit := false.B
     }
   }
 
@@ -1606,8 +1597,10 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
   // seperately generating miss queue enq ready for better timeing
   val missReadyGen = Module(new MissReadyGen(MissReqPortCount))
 
+  missQueue.io.s1_miss(MainPipeMissReqPort) := mainPipe.io.s1_miss
   missReadyGen.io.in(MainPipeMissReqPort) <> mainPipe.io.miss_req
   for (w <- 0 until backendParams.LduCnt) {
+    missQueue.io.s1_miss(w + 1) := ldu(w).io.s1_miss
     missReadyGen.io.in(w + 1) <> ldu(w).io.miss_req
   }
 
@@ -1616,6 +1609,7 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
 
   if(StorePrefetchL1Enabled) {
     for (w <- 0 until backendParams.StaCnt) {
+      missQueue.io.s1_miss(1 + backendParams.LduCnt + w) := stu(w).io.s1_miss
       missReadyGen.io.in(1 + backendParams.LduCnt + w) <> stu(w).io.miss_req
     }
   }else {

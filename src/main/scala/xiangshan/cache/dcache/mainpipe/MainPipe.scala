@@ -144,6 +144,7 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
     // probe queue
     val probe_req = Flipped(DecoupledIO(new MainPipeReq))
     // store miss go to miss queue
+    val s1_miss = ValidIO(new MissQueueS1Req)
     val miss_req = DecoupledIO(new MissReq)
     val miss_resp = Input(new MissResp) // miss resp is used to support plru update
     val refill_req = Flipped(DecoupledIO(new MainPipeReq))
@@ -467,6 +468,11 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   val s1_isAMO = !s1_req.replace && !s1_req.probe && !s1_req.miss && s1_req.isAMO && s1_req.cmd =/= M_XSC
   val s1_pregen_can_go_to_mq = (s1_isStore || s1_isAMO || s1_isPrefetch) && !s1_hit
   val s1_grow_perm = s1_shrink_perm === BtoT && !s1_has_permission
+  io.s1_miss.valid := s1_fire && s1_pregen_can_go_to_mq
+  io.s1_miss.bits.addr := get_block_addr(s1_req.addr)
+  io.s1_miss.bits.alias := get_alias(s1_req.vaddr)
+  io.s1_miss.bits.source := s1_req.source
+  io.s1_miss.bits.cmd := s1_req.cmd
 
   // s2: select data, return resp if this is a store miss
   val s2_valid = RegInit(false.B)

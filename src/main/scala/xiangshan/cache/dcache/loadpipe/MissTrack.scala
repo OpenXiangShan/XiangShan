@@ -69,6 +69,7 @@ class MissTrack(implicit p: Parameters) extends DCacheModule {
     val invalidate = Flipped(Valid(new MissTrackInvalidate))
     val clear = Input(Bool())
     val spec = Output(Vec(LoadPipelineWidth, Bool()))
+    val predHit = Output(Vec(LoadPipelineWidth, Bool()))
   })
 
   private val entries = RegInit(VecInit(Seq.fill(cfg.missTrackEntries)(0.U.asTypeOf(new MissTrackEntry))))
@@ -85,7 +86,7 @@ class MissTrack(implicit p: Parameters) extends DCacheModule {
   val events = Wire(Vec(1 + LoadPipelineWidth, Valid(new MissTrackEntry)))
   events := 0.U.asTypeOf(events)
   // Count existing S1 decisions without a separate monitor or truth interface
-  val filterHit = Wire(Vec(LoadPipelineWidth, Bool()))
+  val filterHit = io.predHit
 
   def makeEntry(va: UInt, way: UInt): MissTrackEntry = {
     val e = WireDefault(0.U.asTypeOf(new MissTrackEntry))

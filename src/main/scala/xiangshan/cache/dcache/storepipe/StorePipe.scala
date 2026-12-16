@@ -73,6 +73,7 @@ class StorePipe(id: Int)(implicit p: Parameters) extends DCacheModule{
     val tag_resp = Input(Vec(nWays, UInt(encTagBits.W)))
 
     // send miss request to dcache miss queue
+    val s1_miss = ValidIO(new MissQueueS1Req)
     val miss_req = DecoupledIO(new MissReq)
 
     // update state vec in replacement algo, for now, set this as false
@@ -143,6 +144,12 @@ class StorePipe(id: Int)(implicit p: Parameters) extends DCacheModule{
   io.replace_way.dmWay     := get_direct_map_way(s1_req.vaddr)
 
   val s1_need_replacement = !s1_tag_match.orR
+  io.s1_miss.valid := s1_valid && !io.lsu.s1_kill && !s1_hit &&
+    (EnableStorePrefetchAtIssue.B || s1_req.instrtype === DCACHE_PREFETCH_SOURCE.U)
+  io.s1_miss.bits.addr := get_block_addr(s1_paddr)
+  io.s1_miss.bits.alias := get_alias(s1_req.vaddr)
+  io.s1_miss.bits.source := DCACHE_PREFETCH_SOURCE.U
+  io.s1_miss.bits.cmd := MemoryOpConstants.M_PFW
 
 /** S2:
   * miss: send a write hint to Dache
