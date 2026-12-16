@@ -104,16 +104,13 @@ class DecodeStageImp(
   val ntlAfterSlot = Wire(Vec(DecodeWidth + 1, Valid(NtlType())))
   ntlAfterSlot(0) := pendingNtl
   for (i <- in.mop.indices) {
-    val instr = in.mop(i).bits.instr
-    val isNtl = BitPat("b0000000_00???_00000_000_00000_0110011") === instr &&
-      instr(22, 20) >= 2.U && instr(22, 20) <= 5.U && !in.fromCSR.singlestep
+    val ntlHint = decodeChannels.out.ntlHints(i)
     val ctrl = decodeChannels.in.mops(i).bits.ctrl
-    ctrl.isNtlHint := isNtl
+    ctrl.isNtlHint := ntlHint.valid
     ctrl.ntl := ntlAfterSlot(i)
     ntlAfterSlot(i + 1) := ntlAfterSlot(i)
     when(in.mop(i).fire) {
-      ntlAfterSlot(i + 1).valid := isNtl
-      ntlAfterSlot(i + 1).bits := NtlType(instr(24, 20))
+      ntlAfterSlot(i + 1) := ntlHint
     }
   }
   pendingNtl := ntlAfterSlot(DecodeWidth)
