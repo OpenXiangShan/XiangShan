@@ -4,7 +4,7 @@
 
 本轮按原始缺口的 40 个场景编号追溯 7111 项 Line，提取 14 组场景、284 个测试点，包含恢复向量后待执行的 12 个测试点。第 1 节按场景查缺口，第 2 节按行为查条件与检查点，第 3 节记录排除前提，第 4 节按用例编号查入口、配置和 seed。
 
-**最终标量 Line 为 166726/166726，100%。** 其中 6 项只由 W38 失败用例触发。按相同排除范围扣掉这 6 项，严格 PASS 命中数推算为 166720。恢复本轮临时屏蔽的向量项后为 166726/166904。功能判定沿用每次运行的原结果。[最终报告](/nfs/home/lixiangrui/.tmp/atomic_sta1_coverage/line_final.OqRHd7/final/hierarchy.txt) · [恢复向量](/nfs/home/lixiangrui/.tmp/atomic_sta1_coverage/line_final.OqRHd7/final_shared/hierarchy.txt) · [合并日志](/nfs/home/lixiangrui/.tmp/atomic_sta1_coverage/line_final.OqRHd7/final.log)
+**合入已解释 FAIL 后，标量 Line 为 166726/166726，100%。** 2026-12-16 使用相同排除范围独立合并严格 PASS 数据，实测 **166720/166726（99.9964%）**。6 项缺口均在 StoreMisalignBuffer，仅由复现 W38 的失败用例触发，详见第 2.5 节。恢复本轮临时屏蔽的向量项后，含已解释 FAIL 的结果为 166726/166904。功能判定沿用每次运行的原结果。[严格 PASS 报告](/nfs/home/lixiangrui/.tmp/atomic_sta1_coverage/line_final.OqRHd7/strict_pass/hierarchy.txt:10) · [6 项缺口](/nfs/home/lixiangrui/.tmp/atomic_sta1_coverage/line_final.OqRHd7/strict_pass_delta/baseline_filtered_uncovered.csv) · [最终报告](/nfs/home/lixiangrui/.tmp/atomic_sta1_coverage/line_final.OqRHd7/final/hierarchy.txt) · [恢复向量](/nfs/home/lixiangrui/.tmp/atomic_sta1_coverage/line_final.OqRHd7/final_shared/hierarchy.txt) · [合并日志](/nfs/home/lixiangrui/.tmp/atomic_sta1_coverage/line_final.OqRHd7/final.log)
 
 ## 1. 闭环范围与测试点索引
 
