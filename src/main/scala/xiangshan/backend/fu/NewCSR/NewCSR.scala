@@ -1049,7 +1049,7 @@ class NewCSR(implicit val p: Parameters) extends Module
   // flush pipe when write xcontext.
   val writeContext = Cat(Seq(mcontext, hcontext, scontext).map(_.addr.U === addr)).orR && wenLegalReg
 
-  val flushPipe = resetSatp ||
+  val flushPipe = resetSatp || srmcfg.w.wen ||
     triggerFrontendChange || triggerBpGateChange || icountConfigChange || floatStatusOnOff || vectorStatusOnOff ||
     vstartChange || frmChange || writeContext
 
@@ -1585,6 +1585,8 @@ class NewCSR(implicit val p: Parameters) extends Module
   io.status.custom.sbufferThreshold                := smblockctl.regOut.SBUFFER_THRESHOLD.asUInt
   io.status.custom.ldldVioCheckEnable            := smblockctl.regOut.LDLD_VIO_CHECK_ENABLE.asBool
   io.status.custom.softPrefetchEnable             := smblockctl.regOut.SOFT_PREFETCH_ENABLE.asBool
+  io.status.custom.qos.rcid := srmcfg.regOut.RCID.asUInt
+  io.status.custom.qos.mcid := srmcfg.regOut.MCID.asUInt
   io.status.custom.cacheErrorEnable               := smblockctl.regOut.CACHE_ERROR_ENABLE.asBool
   io.status.custom.uncacheWriteOutstandingEnable := smblockctl.regOut.UNCACHE_WRITE_OUTSTANDING_ENABLE.asBool
   io.status.custom.hdMisalignStEnable            := smblockctl.regOut.HD_MISALIGN_ST_ENABLE.asBool

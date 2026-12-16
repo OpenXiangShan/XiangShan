@@ -22,6 +22,7 @@ class Hstateen0Bundle extends Sstateen0Bundle {
   val AIA     = RW(59).withDescription("Enable AIA state not covered by CSRIND or IMSIC.")
   val IMSIC   = RW(58).withDescription("Enable IMSIC state and top-of-interrupt CSRs, including [vs|s]topei from M-mode or stopei from HS-mode.")
   val CONTEXT = RW(57).withDescription("Enable scontext and hcontext state, including [h|s]context in Sdtrig from M-mode or scontext from HS-mode.")
+  val SRMCFG  = RW(55).withReset(0.U).withDescription("Enable VS-mode access to srmcfg state from HS-mode.")
 }
 
 class Mstateen0Bundle extends Hstateen0Bundle {
@@ -34,6 +35,7 @@ class Mstateen0Bundle extends Hstateen0Bundle {
   override val IMSIC   = RW(58).withReset(0.U).withDescription("Enable IMSIC state and top-of-interrupt CSRs, including [vs|s]topei from M-mode or stopei from HS-mode.")
   override val CONTEXT = RW(57).withReset(0.U).withDescription("Enable scontext and hcontext state, including [h|s]context in Sdtrig from M-mode or scontext from HS-mode.")
   val P1P13            = RO(56).withReset(0.U).withDescription("Enable access to hedelegh as defined by Privileged Spec 1.13.")
+  override val SRMCFG  = RW(55).withReset(0.U).withDescription("Enable access to srmcfg state from privilege modes lower than M-mode.")
   override val C       = RW(0).withReset(0.U).withDescription("Enable implementation-defined custom state.")
 }
 

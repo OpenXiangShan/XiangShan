@@ -431,6 +431,7 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
       custom.sbufferThreshold                := csrMod.io.status.custom.sbufferThreshold
       custom.ldldVioCheckEnable            := csrMod.io.status.custom.ldldVioCheckEnable
       custom.softPrefetchEnable             := csrMod.io.status.custom.softPrefetchEnable
+      custom.qos                            := csrMod.io.status.custom.qos
       custom.cacheErrorEnable               := csrMod.io.status.custom.cacheErrorEnable
       custom.uncacheWriteOutstandingEnable := csrMod.io.status.custom.uncacheWriteOutstandingEnable
       custom.hdMisalignStEnable            := csrMod.io.status.custom.hdMisalignStEnable

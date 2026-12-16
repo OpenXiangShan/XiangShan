@@ -17,7 +17,13 @@ import xiangshan.backend.decode.isa.CSRs
 
 import scala.collection.immutable.SeqMap
 
+class SrmcfgBundle extends CSRBundle {
+  val RCID = RW(3, 0).withReset(0.U).withDescription("Resource control ID.")
+  val MCID = RW(21, 16).withReset(0.U).withDescription("Monitoring counter ID.")
+}
+
 trait SupervisorLevel { self: NewCSR with MachineLevel =>
+  val srmcfg = Module(new CSRModule("Srmcfg", new SrmcfgBundle)).setAddr(CSRs.srmcfg)
   val sie = Module(new CSRModule("Sie", new SieBundle)
     with HasIpIeBundle
   {
@@ -192,6 +198,7 @@ trait SupervisorLevel { self: NewCSR with MachineLevel =>
     sie,
     stvec,
     scounteren,
+    srmcfg,
     senvcfg,
     scountinhibit,
     sscratch,
