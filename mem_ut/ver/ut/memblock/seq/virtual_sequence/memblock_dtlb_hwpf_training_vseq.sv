@@ -45,6 +45,34 @@ class memblock_dtlb_hwpf_training_main_sequence extends
     endfunction
 endclass
 
+// 每轮从扇区首两页的前一页开始，先递增训练再折返。
+class memblock_sector_training_main_sequence extends memblock_dtlb_hwpf_training_main_sequence;
+    `uvm_object_utils(memblock_sector_training_main_sequence)
+    function new(string name = "memblock_sector_training_main_sequence");
+        super.new(name);
+    endfunction
+
+    virtual function bit [63:0] training_offset(input memblock_uid_t uid);
+        int unsigned lane;
+        int unsigned sector;
+        // 先让需求口逐页完成两次回填，再从前一页向目标扇区训练。
+        if (uid < 12)
+            return (1 + uid / 2) * 'h8000 + (uid % 2) * 'h1000;
+        lane = (uid - 12) % 384;
+        sector = 1 + ((uid - 12) / 384) % 6;
+        if (lane >= 192)
+            lane = 383 - lane;
+        return 64'(sector) * 'h8000 - 'h1000 + 64'(lane) * 64;
+    endfunction
+
+    virtual function void randomize_main_transaction(
+        input main_control_transaction tr, input memblock_uid_t uid,
+        input memblock_rob_key_t rob_key);
+        super.randomize_main_transaction(tr, uid, rob_key);
+        tr.delay = uid < 12 ? uid * 48 : 640;
+    endfunction
+endclass
+
 // 抽象职责：每16笔进入新4KB区域，区域内重复四个间隔128B的偏移。
 // 此模式探索SMS训练条件，不把访问模式当作已产生TLB请求的证明。
 class memblock_dtlb_sms_training_main_sequence extends
@@ -124,5 +152,51 @@ class memblock_dtlb_sms_training_vseq extends memblock_dtlb_hwpf_training_vseq;
     virtual function memblock_dtlb_hwpf_training_main_sequence make_training_main();
         return memblock_dtlb_sms_training_main_sequence::type_id::create("sms_training_main");
     endfunction
+endclass
+
+class memblock_sector_training_vseq extends memblock_l2_query_line_vseq;
+    `uvm_object_utils(memblock_sector_training_vseq)
+
+    function new(string name = "memblock_sector_training_vseq");
+        super.new(name);
+    endfunction
+
+    virtual task body();
+        memblock_l2tlb_base_sequence::type_id::set_type_override(memblock_sector_line_responder::get_type());
+        super.body();
+    endtask
+
+    protected virtual task run_queries();
+        uvm_hdl_data_t valid;
+        if (!uvm_config_db#(virtual lintsissue_agent_agent_interface)::get(null,
+            "uvm_test_top.env.u_lintsissue_agent_agent", "vif", clock_vif))
+            `uvm_fatal(get_type_name(), "cannot get issue clock")
+        wait_for_explicit_l2tlb_start_barrier();
+        repeat (24) @(negedge clock_vif.clk);
+        drive_query("bits_cmd", 0);
+        drive_query("bits_fromHwPrefetch", 1);
+        for (int i = 0; i < 12; i++) begin
+            drive_query("bits_vaddr", 48'h8000_0000 + (1+i/2)*'h8000 + (i%2)*'h1000);
+            drive_query("valid", 1);
+            @(negedge clock_vif.clk);
+            drive_query("valid", 0);
+            valid = read_response("valid");
+            if (valid[0] !== 1)
+                `uvm_error("SECTOR_WARM", "missing warmup response")
+            repeat (47) @(negedge clock_vif.clk);
+        end
+        drive_query("bits_fromHwPrefetch", 0);
+        drive_query("bits_vaddr", 0);
+    endtask
+
+    virtual task start_main_dispatch_sequence();
+        memblock_sector_training_main_sequence main_seq;
+        fork
+            begin
+                `uvm_do_on(main_seq, p_sequencer)
+            end
+            run_queries();
+        join
+    endtask
 endclass
 `endif

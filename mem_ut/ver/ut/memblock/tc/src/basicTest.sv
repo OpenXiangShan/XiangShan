@@ -27,6 +27,8 @@ class basicTest extends tcnt_test_base ;
                  vseq_name == "memblock_dcache_release_queue_line_vseq" ||
                  vseq_name == "memblock_dcache_probe_queue_line_vseq" ||
                  vseq_name == "memblock_dcache_store_merge_line_vseq" ||
+                 vseq_name == "memblock_l2_query_line_vseq" ||
+                 vseq_name == "memblock_sector_line_vseq" ||
                  vseq_name == "memblock_prefetch_window_line_vseq" ||
                  vseq_name == "memblock_prefetch_late_line_vseq" ||
                  vseq_name == "memblock_lsq_adjacent_mask_line_vseq" ||
@@ -49,6 +51,7 @@ class basicTest extends tcnt_test_base ;
                  vseq_name == "memblock_dispatch_real_mmu_sv39_pbmt0_non_nc_vseq" ||
                   vseq_name == "memblock_dtlb_hwpf_training_vseq" ||
                   vseq_name == "memblock_dtlb_sms_training_vseq" ||
+                  vseq_name == "memblock_sector_training_vseq" ||
                   // 正式DTLB专项显式持有唯一responder及静态CSR/Fence。
                   vseq_name == "memblock_dtlb_0501_0504_vseq" ||
                   vseq_name == "memblock_dtlb_05_allocation_vseq" ||
@@ -107,6 +110,8 @@ class basicTest extends tcnt_test_base ;
                   vseq_name == "memblock_dcache_release_queue_line_vseq" ||
                   vseq_name == "memblock_dcache_probe_queue_line_vseq" ||
                   vseq_name == "memblock_dcache_store_merge_line_vseq" ||
+                  vseq_name == "memblock_l2_query_line_vseq" ||
+                  vseq_name == "memblock_sector_line_vseq" ||
                   vseq_name == "memblock_prefetch_window_line_vseq" ||
                   vseq_name == "memblock_prefetch_late_line_vseq" ||
                   vseq_name == "memblock_lsq_adjacent_mask_line_vseq" ||
@@ -129,6 +134,7 @@ class basicTest extends tcnt_test_base ;
                   vseq_name == "memblock_dispatch_real_mmu_sv39_pbmt0_non_nc_vseq" ||
                   vseq_name == "memblock_dtlb_hwpf_training_vseq" ||
                   vseq_name == "memblock_dtlb_sms_training_vseq" ||
+                  vseq_name == "memblock_sector_training_vseq" ||
                   // 正式DTLB专项显式持有唯一responder及静态CSR/Fence。
                   vseq_name == "memblock_dtlb_0501_0504_vseq" ||
                   vseq_name == "memblock_dtlb_05_allocation_vseq" ||
@@ -384,6 +390,7 @@ class basicTest extends tcnt_test_base ;
             "memblock_dispatch_real_smoke_vseq",
             "memblock_dtlb_hwpf_training_vseq",
             "memblock_dtlb_sms_training_vseq",
+            "memblock_sector_training_vseq",
             "memblock_l2tlb_pbmt_response_fault_vseq",
             "memblock_l2tlb_routed_ppn_vseq",
             "memblock_pmm00_preaf_real_vseq",

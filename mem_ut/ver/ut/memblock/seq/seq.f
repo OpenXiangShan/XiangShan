@@ -75,6 +75,8 @@ seq_pkg.sv
 // ./base_seq/memblock_dcache_release_queue_line_main_sequence.sv
 // ./base_seq/memblock_dcache_probe_queue_line_main_sequence.sv
 // ./base_seq/memblock_dcache_store_merge_line_main_sequence.sv
+// ./base_seq/memblock_l2_query_line_main_sequence.sv
+// ./base_seq/memblock_sector_line_main_sequence.sv
 // ./base_seq/memblock_prefetch_window_line_main_sequence.sv
 // ./base_seq/memblock_prefetch_late_line_main_sequence.sv
 // ./base_seq/memblock_sq_exception_line_main_sequence.sv
@@ -99,6 +101,8 @@ seq_pkg.sv
 // ./virtual_sequence/memblock_dcache_release_queue_line_vseq.sv
 // ./virtual_sequence/memblock_dcache_probe_queue_line_vseq.sv
 // ./virtual_sequence/memblock_dcache_store_merge_line_vseq.sv
+// ./virtual_sequence/memblock_l2_query_line_vseq.sv
+// ./virtual_sequence/memblock_sector_line_vseq.sv
 // ./virtual_sequence/memblock_prefetch_window_line_vseq.sv
 // ./virtual_sequence/memblock_prefetch_late_line_vseq.sv
 // ./virtual_sequence/memblock_csr_perf_event_line_vseq.sv

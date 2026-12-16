@@ -258,7 +258,7 @@ class memblock_l2tlb_base_sequence extends L2tlb_agent_agent_default_sequence;
     extern function void complete_driving_response();
     extern function L2tlb_agent_agent_xaction create_l2tlb_xaction(input string name);
     extern function void clear_l2tlb_xaction(input L2tlb_agent_agent_xaction tr);
-    extern function void fill_dtlb_resp_from_entry(input memblock_tlb_entry entry,
+    extern virtual function void fill_dtlb_resp_from_entry(input memblock_tlb_entry entry,
                                                    ref L2tlb_agent_agent_xaction resp);
     extern function void apply_pbmt_response_overlay(
         input memblock_tlb_entry entry,
