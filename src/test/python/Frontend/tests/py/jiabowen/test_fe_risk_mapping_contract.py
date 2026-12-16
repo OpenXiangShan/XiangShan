@@ -11,14 +11,11 @@ gap the contract is intended to expose.
 from __future__ import annotations
 
 import csv
-import re
 from pathlib import Path
 
 import pytest
 
-_REFERENCE_RE = re.compile(
-    r"^covergroup ([^,;]+), coverpoint ([^,;]+), bins ([^ (;]+) \((BIN-\d+)\)$"
-)
+from tools import backannotate_funcov
 
 
 def _frontend_root() -> Path:
@@ -46,19 +43,30 @@ def _active_bin_ids() -> set[str]:
     }
 
 
-def _mapped_rows(testpoint_rows: list[dict[str, str]], active: set[str]) -> dict[str, tuple[int, dict[str, str]]]:
+def _mapped_rows(
+    testpoint_rows: list[dict[str, str]],
+    pilot_bins,
+    active: set[str],
+) -> dict[str, tuple[int, dict[str, str]]]:
     mapped: dict[str, tuple[int, dict[str, str]]] = {}
     for line, row in enumerate(testpoint_rows, start=2):
-        match = _REFERENCE_RE.fullmatch(str(row.get("coverage") or "").strip())
-        if match is None:
-            continue
-        bin_id = match.group(4)
-        if bin_id not in active:
-            continue
-        if bin_id in mapped:
-            first_line = mapped[bin_id][0]
-            raise AssertionError(f"{bin_id} is mapped more than once (lines {first_line} and {line})")
-        mapped[bin_id] = (line, row)
+        for ref in backannotate_funcov.parse_references(row.get("coverage") or ""):
+            items = [
+                item
+                for item in backannotate_funcov._pilot_bins_for_reference(ref, pilot_bins)
+                if item.bin_id in active
+            ]
+            if not items:
+                continue
+            assert ref.kind == "bin" and len(items) == 1, (line, ref, items)
+            bin_id = items[0].bin_id
+            if bin_id in mapped:
+                first_line = mapped[bin_id][0]
+                raise AssertionError(
+                    f"{bin_id} is mapped more than once "
+                    f"(lines {first_line} and {line})"
+                )
+            mapped[bin_id] = (line, row)
     return mapped
 
 
@@ -72,16 +80,24 @@ def test_fe_risk_active_bins_have_one_actionable_canonical_mapping():
     }
     assert set(pilot_rows) == active
 
-    mapped = _mapped_rows(_read_rows(testpoint_path), active)
+    pilot_bins = backannotate_funcov.load_pilot(pilot_path)
+    mapped = _mapped_rows(_read_rows(testpoint_path), pilot_bins, active)
     assert set(mapped) == active
     for bin_id, (_line, row) in mapped.items():
         assert all(str(row.get(column) or "").strip() for column in ("Condition", "Checkpoint", "Object")), bin_id
-        match = _REFERENCE_RE.fullmatch(str(row.get("coverage") or "").strip())
-        assert match is not None
         pilot = pilot_rows[bin_id]
-        assert match.group(1) == str(pilot["Coverage_Group"]).strip()
-        assert match.group(2) == str(pilot["Coverpoint"]).strip()
-        assert match.group(3) == str(pilot["Bin_Name"]).strip()
+        matching_refs = [
+            ref
+            for ref in backannotate_funcov.parse_references(row.get("coverage") or "")
+            if ref.kind == "bin"
+            and (ref.group, ref.coverpoint, ref.bin_name)
+            == (
+                str(pilot["Coverage_Group"]).strip(),
+                str(pilot["Coverpoint"]).strip(),
+                str(pilot["Bin_Name"]).strip(),
+            )
+        ]
+        assert len(matching_refs) == 1, (bin_id, row.get("coverage"))
 
 
 @pytest.mark.parametrize(

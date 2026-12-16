@@ -53,6 +53,15 @@ HIERARCHY_COLUMNS = (
 BIN_REFERENCE_RE = re.compile(
     r"^covergroup ([^,;]+), coverpoint ([^,;]+), bins ([^ (;]+) \((BIN-\d+)\)$"
 )
+COVERGROUP_BIN_RE = re.compile(
+    r"^covergroup ([^,;]+?), coverpoint ([^,;]+?), bins ([^;()\s]+)$"
+)
+PYTHON_POINT_RE = re.compile(
+    r"^Python point ([A-Za-z0-9_]+)\.([A-Za-z0-9_]+)\.([A-Za-z0-9_]+)$"
+)
+PYTHON_GROUP_BIN_RE = re.compile(
+    r"^Python point ([A-Za-z0-9_]+)\.([A-Za-z0-9_]+)$"
+)
 POINT_REFERENCE_RE = re.compile(r"^covergroup ([^,;]+), coverpoint ([^,;()]+)$")
 BIN_ID_RE = re.compile(r"^BIN-\d+$")
 
@@ -273,6 +282,18 @@ def parse_reference(value: str) -> CoverageReference | None:
     if match:
         group, point, bin_name, bin_id = match.groups()
         return CoverageReference("bin", group, point, bin_name, bin_id)
+    match = COVERGROUP_BIN_RE.fullmatch(text)
+    if match:
+        group, point, bin_name = match.groups()
+        return CoverageReference("bin", group.strip(), point.strip(), bin_name.strip())
+    match = PYTHON_POINT_RE.fullmatch(text)
+    if match:
+        group, point, bin_name = match.groups()
+        return CoverageReference("bin", group, point, bin_name)
+    match = PYTHON_GROUP_BIN_RE.fullmatch(text)
+    if match:
+        group, bin_name = match.groups()
+        return CoverageReference("bin", group, "", bin_name)
     match = POINT_REFERENCE_RE.fullmatch(text)
     if match:
         group, point = match.groups()
@@ -302,8 +323,21 @@ def _pilot_bins_for_reference(
     pilot: dict[str, PilotBin],
 ) -> list[PilotBin]:
     if ref.kind == "bin":
-        item = pilot.get(str(ref.bin_id))
-        return [] if item is None else [item]
+        if ref.bin_id is not None:
+            item = pilot.get(str(ref.bin_id))
+            return [] if item is None else [item]
+        if ref.coverpoint:
+            return [
+                item
+                for item in pilot.values()
+                if (item.group, item.coverpoint, item.bin_name)
+                == (ref.group, ref.coverpoint, ref.bin_name)
+            ]
+        return [
+            item
+            for item in pilot.values()
+            if (item.group, item.bin_name) == (ref.group, ref.bin_name)
+        ]
     return [
         item
         for item in pilot.values()
@@ -369,18 +403,43 @@ def validate_mapping(
                     mapped[item.bin_id] = line
                 continue
 
-            bin_id = str(ref.bin_id)
+            if ref.bin_id is not None:
+                bin_id = str(ref.bin_id)
+                if bin_prefix is not None and not bin_id.startswith(bin_prefix):
+                    continue
+                expected = pilot.get(bin_id)
+                if expected is None:
+                    raise ValueError(f"line {line}: unknown pilot bin {bin_id}")
+                if (ref.group, ref.coverpoint, ref.bin_name) != (
+                    expected.group,
+                    expected.coverpoint,
+                    expected.bin_name,
+                ):
+                    raise ValueError(f"line {line}: pilot mismatch for {bin_id}")
+                candidates = [expected]
+            else:
+                candidates = _pilot_bins_for_reference(ref, pilot)
+                if bin_prefix is not None:
+                    candidates = [
+                        item for item in candidates
+                        if item.bin_id.startswith(bin_prefix)
+                    ]
+                if not candidates:
+                    if bin_prefix is not None:
+                        continue
+                    raise ValueError(
+                        f"line {line}: unknown pilot bin mapping "
+                        f"{ref.group}/{ref.coverpoint}/{ref.bin_name}"
+                    )
+                if len(candidates) != 1:
+                    raise ValueError(
+                        f"line {line}: ambiguous pilot bin mapping "
+                        f"{ref.group}/{ref.coverpoint}/{ref.bin_name}"
+                    )
+                expected = candidates[0]
+                bin_id = expected.bin_id
             if bin_prefix is not None and not bin_id.startswith(bin_prefix):
                 continue
-            expected = pilot.get(bin_id)
-            if expected is None:
-                raise ValueError(f"line {line}: unknown pilot bin {bin_id}")
-            if (ref.group, ref.coverpoint, ref.bin_name) != (
-                expected.group,
-                expected.coverpoint,
-                expected.bin_name,
-            ):
-                raise ValueError(f"line {line}: pilot mismatch for {bin_id}")
             if point_key in point_owners:
                 raise ValueError(
                     f"line {line}: coverpoint {point_key} mixes bin-level ownership "
