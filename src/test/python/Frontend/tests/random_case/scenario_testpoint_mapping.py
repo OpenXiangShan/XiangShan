@@ -16,7 +16,9 @@ FAMILY_TESTPOINT_IDS: dict[str, tuple[str, ...]] = {
         "TP-7AE61813536F",  # sequential s1 prediction path
         "TP-A5400D81695B",  # repeated loop branch / history update
         "TP-3AB632F5F0B9",  # mixed RVI/RVC delivery
-        "TP-9E9B3ECAF7B8",  # RVI instruction across a fetch-block boundary
+        # ID refreshed by 1653514fe3 after SV coverage backannotation; the
+        # condition/checkpoint/object remain identical.
+        "TP-F993779EE43A",  # RVI instruction across a fetch-block boundary
     ),
     "ras_indirect_history": (
         "TP-A3C71554887D",  # page-tail fall-through crosses a 4 KiB page
@@ -30,12 +32,14 @@ FAMILY_TESTPOINT_IDS: dict[str, tuple[str, ...]] = {
         "TP-3AB632F5F0B9",  # mixed RVI/RVC delivery
     ),
     "ibuffer_pressure_cross": (
-        "TP-5E43742AE3A9",  # IBuffer ready low holds s2 output payload stable
-        "TP-E81830286280",  # release resumes the held prediction block
-        "TP-7E0192010E33",  # backpressure protects against a new ICache response
-        "TP-D3534BCC613A",  # redirect during backpressure discards old payload
-        "TP-DABDD5BB59D1",  # path x stall/flush/redirect cross
-        "TP-9E9B3ECAF7B8",  # RVI instruction across a fetch-block boundary
+        # IDs refreshed by 1653514fe3 after SV coverage backannotation; the
+        # condition/checkpoint/object remain identical.
+        "TP-0388D9106D50",  # IBuffer ready low holds s2 output payload stable
+        "TP-634966E5073A",  # release resumes the held prediction block
+        "TP-E7B7580707F6",  # backpressure protects against a new ICache response
+        "TP-BA9B0B7CBFF0",  # redirect during backpressure discards old payload
+        "TP-A506B9EC8B5F",  # path x stall/flush/redirect cross
+        "TP-F993779EE43A",  # RVI instruction across a fetch-block boundary
         "TP-A3C71554887D",  # page-tail fall-through crosses a 4 KiB page
     ),
     "translation_timing_cross": (
