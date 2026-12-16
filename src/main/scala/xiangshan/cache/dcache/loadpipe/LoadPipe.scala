@@ -499,6 +499,7 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   val real_miss = !s2_real_way_en.orR
 
   resp.bits.real_miss := real_miss
+  resp.bits.qosLookup := s2_valid && !s2_nack_hit && !io.lsu.s2_kill && !s2_tag_error && !s2_is_prefetch
   resp.bits.miss := real_miss
   resp.bits.data := s2_resp_data
   io.lsu.s2_first_hit := s2_req.isFirstIssue && s2_hit

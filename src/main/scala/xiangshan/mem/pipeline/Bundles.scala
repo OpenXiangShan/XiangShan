@@ -74,6 +74,8 @@ class LoadPipeBundle(
   with HasMemBlockParameters {
   // basic info
   val entrance = LoadEntrance()
+  val qosCounted = UInt(2.W)
+  val qos = new xiangshan.QosTag
   val accessType = LoadAccessType()
   val uop = new DynInst
   val vaddr = UInt(VAddrBits.W)

@@ -425,6 +425,7 @@ class DCacheExtraMeta(implicit p: Parameters) extends DCacheBundle
 // memory request in word granularity(load, mmio, lr/sc, atomics)
 class DCacheWordReq(implicit p: Parameters) extends DCacheBundle
 {
+  val qos = new xiangshan.QosTag
   /**
     * TODO:
     * remove data, mask, id, either cmd or instrtype
@@ -437,6 +438,7 @@ class DCacheWordReq(implicit p: Parameters) extends DCacheBundle
   val id     = UInt(reqIdWidth.W)
   val instrtype   = UInt(sourceTypeWidth.W)
   val isFirstIssue = Bool()
+  val qosCounted = Bool()
   val replayCarry = new ReplayCarry(nWays)
   val lqIdx = new LqPtr
 
@@ -475,6 +477,8 @@ class DCacheWordReqWithVaddrAndPfFlag(implicit p: Parameters) extends DCacheWord
 
   def toDCacheWordReqWithVaddr() = {
     val res = Wire(new DCacheWordReqWithVaddr)
+    res.qos := qos
+    res.qosCounted := qosCounted
     res.vaddr := vaddr
     res.wline := wline
     res.cmd := cmd
@@ -514,6 +518,7 @@ class BaseDCacheWordResp(implicit p: Parameters) extends DCacheBundle
 
 class DCacheWordResp(implicit p: Parameters) extends BaseDCacheWordResp
 {
+  val qosLookup = Bool()
   // TODO: Signals from different stages should not be in the same bundle
   val meta_prefetch = UInt(L1PfSourceBits.W)
   val meta_access = Bool()
