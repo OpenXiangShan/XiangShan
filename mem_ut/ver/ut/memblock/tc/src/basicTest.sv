@@ -23,8 +23,10 @@ class basicTest extends tcnt_test_base ;
                  vseq_name == "memblock_dispatch_real_smoke_vseq" ||
                  vseq_name == "memblock_dispatch_real_cbo_directed_vseq" ||
                  vseq_name == "memblock_lsq_addr_wait_line_vseq" ||
+                 vseq_name == "memblock_dcache_grant_forward_line_vseq" ||
                  vseq_name == "memblock_dcache_release_queue_line_vseq" ||
                  vseq_name == "memblock_dcache_probe_queue_line_vseq" ||
+                 vseq_name == "memblock_dcache_store_merge_line_vseq" ||
                  vseq_name == "memblock_lsq_adjacent_mask_line_vseq" ||
                  vseq_name == "memblock_lsq_replay_slot_sweep_101_vseq" ||
                  vseq_name == "memblock_lsq_replay_slot_sweep_111_vseq" ||
@@ -99,8 +101,10 @@ class basicTest extends tcnt_test_base ;
                   vseq_name == "memblock_dispatch_real_smoke_vseq" ||
                   vseq_name == "memblock_dispatch_real_cbo_directed_vseq" ||
                   vseq_name == "memblock_lsq_addr_wait_line_vseq" ||
+                  vseq_name == "memblock_dcache_grant_forward_line_vseq" ||
                   vseq_name == "memblock_dcache_release_queue_line_vseq" ||
                   vseq_name == "memblock_dcache_probe_queue_line_vseq" ||
+                  vseq_name == "memblock_dcache_store_merge_line_vseq" ||
                   vseq_name == "memblock_lsq_adjacent_mask_line_vseq" ||
                   vseq_name == "memblock_lsq_replay_slot_sweep_101_vseq" ||
                   vseq_name == "memblock_lsq_replay_slot_sweep_111_vseq" ||

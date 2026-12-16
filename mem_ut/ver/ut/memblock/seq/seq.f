@@ -74,6 +74,7 @@ seq_pkg.sv
 // ./base_seq/memblock_lsq_addr_wait_line_main_sequence.sv
 // ./base_seq/memblock_dcache_release_queue_line_main_sequence.sv
 // ./base_seq/memblock_dcache_probe_queue_line_main_sequence.sv
+// ./base_seq/memblock_dcache_store_merge_line_main_sequence.sv
 // ./base_seq/memblock_sq_exception_line_main_sequence.sv
 // ./base_seq/memblock_lq_exception_line_main_sequence.sv
 // ./base_seq/memblock_main_dispatch_cbo_fault_cold_sequence.sv
@@ -92,8 +93,10 @@ seq_pkg.sv
 // ./virtual_sequence/memblock_dispatch_real_smoke_vseq.sv
 // ./virtual_sequence/memblock_dispatch_real_cbo_directed_vseq.sv
 // ./virtual_sequence/memblock_lsq_addr_wait_line_vseq.sv
+// ./virtual_sequence/memblock_dcache_grant_forward_line_vseq.sv
 // ./virtual_sequence/memblock_dcache_release_queue_line_vseq.sv
 // ./virtual_sequence/memblock_dcache_probe_queue_line_vseq.sv
+// ./virtual_sequence/memblock_dcache_store_merge_line_vseq.sv
 // ./virtual_sequence/memblock_csr_perf_event_line_vseq.sv
 // ./virtual_sequence/memblock_nc_outstanding_line_vseq.sv
 // ./virtual_sequence/memblock_pma_pmp_line_vseq.sv
