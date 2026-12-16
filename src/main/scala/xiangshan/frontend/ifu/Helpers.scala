@@ -81,15 +81,8 @@ trait IfuHelper extends HasIfuParameters with PreDecodeHelper {
       Cat(high, low(PcCutPoint - 1, 0))
     ))
 
-  def getInstrPcLowerBits(instr: Instruction, fetchBlock: Vec[FetchBlock]): UInt =
-    Mux(
-      instr.blockSel,
-      Cat(0.U(1.W), fetchBlock(1).startVAddr(PcCutPoint - 1, 0)),
-      Cat(0.U(1.W), fetchBlock(0).startVAddr(PcCutPoint - 1, 0))
-    ) + (instr.startOffset << 1)
-
   def getInstrPc(instr: Instruction, fetchBlock: Vec[FetchBlock]): GuardedPc = {
-    val pcLower = getInstrPcLowerBits(instr, fetchBlock)
+    val pcLower = instr.lowerPC
     Mux(
       instr.isCrossBlockInstr,
       GuardedPcInit(fetchBlock(1).startVAddr.toUInt - 2.U),
@@ -124,8 +117,12 @@ trait IfuHelper extends HasIfuParameters with PreDecodeHelper {
   ): UInt =
     Mux(
       !instr.blockSel,
-      Mux(instr.isCrossBlockInstr, Cat(secondStartRviData, firstData(instr.index)(15, 0)), firstData(instr.index)),
-      secondData(instr.index)
+      Mux(
+        instr.isCrossBlockInstr,
+        Cat(secondStartRviData, firstData(instr.cacheIndex)(15, 0)),
+        firstData(instr.cacheIndex)
+      ),
+      secondData(instr.cacheIndex)
     )
 
   def genBaseInstrData(
@@ -163,33 +160,53 @@ trait IfuHelper extends HasIfuParameters with PreDecodeHelper {
     out
   }
 
+  // Compact the raw halfword slots from InstrBoundary before applying the fetch range.
   def compact(in: Vec[Instruction], fire: Bool): Vec[Instruction] = {
     val n = in.length
-    require(n > 0)
-
-    // 1. Valid flag vector
+    require(n == FetchBlockInstNum && n % 2 == 0)
     val validVec = VecInit(in.map(_.valid))
 
-    // rank(i) = number of valid elements in [0, i)
-    val rank = VecInit((0 until n).map { i =>
-      if (i == 0) 0.U
-      else PopCount(validVec.take(i))
-    })
+    // S0: rank(i) counts valid slots strictly before i. With only 16/32-bit instructions,
+    // two adjacent slots cannot both be invalid. Each pair contributes one entry, plus one more for 11.
+    // Example in fetch order, with '-' marking invalid slots:
+    //   pairIdx       0    1    2    3    4
+    //   validVec     10   11   01   11   01
+    //   bothValid     0    1    0    1    0
+    //   extraBefore   0    0    1    1    2
+    //   rank         0-   12   -3   45   -6
+    val bothValid = (0 until n / 2).map(pairIdx => validVec(2 * pairIdx) && validVec(2 * pairIdx + 1))
+
+    // Count only the extra entries in the p pairs preceding pair p. Both slots share this count.
+    //   rank(2p)     = p + extraBefore(p)
+    //   rank(2p + 1) = p + extraBefore(p) + validVec(2p)
+    val extraBefore = bothValid.indices.map(pairIdx => if (pairIdx == 0) 0.U else PopCount(bothValid.take(pairIdx)))
 
     val inReg = RegEnable(in, fire)
-
-    // 3. Output vector, default all zeros
-    val out = WireDefault(0.U.asTypeOf(in))
-
-    for (idx <- 0 until n) {
-      val instrRange = idx until Math.min(2 * idx + 2, FetchBlockInstNum)
-      val validOH = instrRange.map {
-        i => validVec(i) && rank(i) === idx.U
+    val out   = Wire(Vec(n, new Instruction))
+    for (outIdx <- 0 until n) {
+      // Slot 0 is valid even for a carried half RVI. Each subsequent entry advances one or two slots.
+      val instrRange = outIdx until Math.min(2 * outIdx + 1, n)
+      val validOH = instrRange.map { i =>
+        // Compare rank(i) with outIdx by subtracting the fixed pair count at elaboration time.
+        val pairIdx  = i / 2
+        val required = outIdx - pairIdx
+        if (i % 2 == 0) {
+          validVec(i) && (extraBefore(pairIdx) === required.U)
+        } else {
+          // For an odd slot, compare both cases of extraBefore(pairIdx) + validVec(i - 1) == required
+          // in parallel. Since i is odd and i <= 2 * outIdx, required is at least 1.
+          validVec(i) && Mux(
+            validVec(i - 1),
+            extraBefore(pairIdx) === (required - 1).U,
+            extraBefore(pairIdx) === required.U
+          )
+        }
       }
-      val validOHReg   = RegEnable(VecInit(validOH), fire)
-      val candidateReg = instrRange.map(inReg(_))
-      out(idx)       := Mux1H(validOHReg, candidateReg)
-      out(idx).valid := validOHReg.reduce(_ || _)
+
+      // S1: select the instruction using the one-hot mask captured on the same fire as the data.
+      val validOHReg = RegEnable(VecInit(validOH), fire)
+      out(outIdx)       := Mux1H(validOHReg, instrRange.map(inReg(_)))
+      out(outIdx).valid := validOHReg.reduce(_ || _)
     }
     out
   }
