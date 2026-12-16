@@ -27,7 +27,7 @@ TIMING_OPTIONS += +define+TYPICAL_SDF
 endif
 
 ##coverage option
-COVER_OPTIONS = -cm line+cond+fsm+tgl
+COVER_OPTIONS = -cm line+cond+branch+fsm+tgl
 COVER_TYPE = -cm_line contassign -cm_cond allops
 COVER_DEFINE = +define+FCOV
 COVER_DIR = -cm_dir ${mode}/cov/simv.vdb/vcs_cov/simv_rtl.cm
@@ -146,5 +146,5 @@ endif
 ifeq ($(VCS_COV_TOOLS),dve)
 COV_GUI_CMD = dve -full64 -covdir ${mode}/cov/simv.vdb/vcs_cov/*.vdb ${COV_ADD_MERGE} ${COV_EX_OPTION} &
 endif
-COV_TXT_CMD = urg -full64 -dir ${mode}/cov/simv.vdb/vcs_cov/*.vdb ${COV_ADD_MERGE} -metric line+cond+fsm+tgl+group+assert  -format text ${COV_EX_OPTION}
-COV_TXT_SUM_CMD = urg -full64 -dir */cov/simv.vdb/vcs_cov/*.vdb ${COV_ADD_MERGE} -metric line+cond+fsm+tgl+group -format text
+COV_TXT_CMD = urg -full64 -dir ${mode}/cov/simv.vdb/vcs_cov/*.vdb ${COV_ADD_MERGE} -metric line+cond+branch+fsm+tgl+group+assert  -format text ${COV_EX_OPTION}
+COV_TXT_SUM_CMD = urg -full64 -dir */cov/simv.vdb/vcs_cov/*.vdb ${COV_ADD_MERGE} -metric line+cond+branch+fsm+tgl+group -format text
