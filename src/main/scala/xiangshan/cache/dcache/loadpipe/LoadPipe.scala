@@ -193,13 +193,19 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   val s1_fire = s1_valid && s2_ready
   // A retry must remain eligible even if the same resident prediction persists.
   val s1_lookup = s1_fire && !s1_nack && !io.lsu.s1_kill
-  val s1_filtered = s1_req.isFirstIssue && io.mtrackPredHit
+  // Simulation oracle: replace only the first-issue prediction. Keep the real
+  // MissTrack for eligibility, retry policy and shadow measurements.
+  val s1_oracle = s1_req.isFirstIssue && (io.mtrackPredHit || io.specmiss)
+  val s1_oracleHit = Wire(Bool())
+  val s1_predHit = Mux(s1_oracle, s1_oracleHit, io.mtrackPredHit)
+  val s1_predMiss = Mux(s1_oracle, !s1_oracleHit, io.specmiss)
+  val s1_filtered = s1_req.isFirstIssue && s1_predHit
   io.s1_miss.valid := s1_lookup && !s1_filtered
   io.s1_miss.bits.addr := get_block_addr(s1_paddr_dup_dcache)
   io.s1_miss.bits.alias := get_alias(s1_vaddr)
   io.s1_miss.bits.source := s1_req.instrtype
   io.s1_miss.bits.cmd := s1_req.cmd
-  val s1_spec_candidate = io.specmiss && io.s1_miss.valid
+  val s1_spec_candidate = s1_predMiss && io.s1_miss.valid
   io.spec_query.valid := s1_spec_candidate
   io.spec_query.bits.vaddr := s1_vaddr
   io.spec_query.bits.paddr := s1_paddr_dup_dcache
@@ -322,6 +328,8 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   // response. Keep the command decode: a write prefetch needs NtoT, not NtoB.
   io.spec_query.bits.grow := ClientMetadata.onReset.onAccess(s1_req.cmd)._2
   val s1_hit = s1_tag_match_dup_dc && s1_has_permission && s1_hit_coh === s1_new_hit_coh
+  // Match the DCache decision to request the MQ, not the WPU/data replay result.
+  s1_oracleHit := s1_hit
   val s1_will_send_miss_req = s1_valid && !s1_nack && !s1_hit
 
   // data read
@@ -359,9 +367,10 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   val s2_dm_way_num = RegEnable(s1_direct_map_way_num, s1_fire)
   val s2_wpu_pred_fail_and_real_hit = RegEnable(s1_wpu_pred_fail_and_real_hit, s1_fire)
   val s2_spec_candidate = RegNext(s1_spec_candidate, false.B)
-  // Observe the raw prediction, independent of MQ capacity and Fabric arbitration.
-  val s2_predHit = RegNext(s1_fire && io.mtrackPredHit, false.B)
-  val s2_predMiss = RegNext(s1_fire && io.specmiss, false.B)
+  val s2_predHit = RegNext(s1_fire && s1_predHit, false.B)
+  val s2_predMiss = RegNext(s1_fire && s1_predMiss, false.B)
+  val s2_shadowHit = RegNext(s1_fire && io.mtrackPredHit, false.B)
+  val s2_shadowMiss = RegNext(s1_fire && io.specmiss, false.B)
   val s2_spec_grow = RegEnable(io.spec_query.bits.grow, s1_fire)
 
   // occupy set check, it will fail if the number of BtoT at same set great equal nWays - 1
@@ -716,6 +725,23 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   val mtrackEval = (s2_predHit || s2_predMiss) && s2_req.isFirstIssue && s2_valid &&
     !s2_nack_hit && !s2_request_cancel && !s2_tl_error.asUInt.orR
   val mtrackFn = mtrackEval && s2_predHit && !s2_tag_match
+  val oracleTruth = s2_tag_match && s2_has_permission && s2_hit_coh === s2_new_hit_coh
+  when (s2_valid && (s2_shadowHit || s2_shadowMiss)) {
+    assert(s2_predHit =/= s2_predMiss, "MissTrack oracle lost a sampled request")
+    when (s2_req.isFirstIssue) {
+      assert(s2_predHit === oracleTruth, "MissTrack oracle differs from DCache residency")
+      assert(s2_spec_candidate === (!s2_nack_hit && !oracleTruth), "Oracle preview eligibility mismatch")
+    }.otherwise {
+      assert(s2_predHit === s2_shadowHit && s2_predMiss === s2_shadowMiss, "Oracle modified a retry")
+    }
+  }
+  XSPerfAccumulate("oracle_shadow_miss_real_hit", mtrackEval && s2_shadowMiss && oracleTruth)
+  XSPerfAccumulate("oracle_shadow_hit_real_miss", mtrackEval && s2_shadowHit && !s2_tag_match)
+  XSPerfAccumulate("oracle_shadow_hit_change_perm", mtrackEval && s2_shadowHit && s2_tag_match && !oracleTruth)
+  XSPerfAccumulate("oracle_eval_mismatch", mtrackEval && (s2_predHit =/= oracleTruth))
+  XSPerfAccumulate("oracle_first_preview", s2_valid && s2_req.isFirstIssue && s2_spec_candidate)
+  XSPerfAccumulate("oracle_retry_preview", s2_valid && !s2_req.isFirstIssue && s2_spec_candidate)
+  XSPerfAccumulate("oracle_first_hit_preview", s2_valid && s2_req.isFirstIssue && s2_spec_candidate && oracleTruth)
   when (mtrackFn) {
     assert(io.lsu.s2_mq_nack && !resp.bits.handled && !s2_miss_req_fire,
       "A filtered tag miss must retry without waiting for an MSHR")
