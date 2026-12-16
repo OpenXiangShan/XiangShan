@@ -98,7 +98,7 @@
 ,,Bpu,,,,,,,,,,BP-BPU-CORE
 ,,,顶层协同,,,,,,,,,
 ,,,,backend redirect、s3 override 和上一轮 s1 预测目标在同一个选择窗口内同时给出不同下一 PC,同一预测窗口内构造 redirect.valid、s3_override 和 s1_valid，三者目标地址互不相同,下一轮 s0 startPc 采用 backend redirect target,,,UNMAPPED,,,BP-BPU-CORE-001
-,,,,ABTB 和 uBTB 在同一 s1 窗口都给出 taken 候选,,,,,,,,BP-BPU-CORE-002
+,,,,ABTB 和 uBTB 在同一 s1 窗口都给出 taken 候选,同一 s1 预测窗口内，ABTB 给出有效 taken 候选，uBTB 也命中并给出 taken 预测,s1 输出采用 ABTB 候选，而不是 uBTB 候选,,,UNMAPPED,,,BP-BPU-CORE-002
 ,,,,ABTB 和 uBTB 在同一 s1 窗口都给出 taken 候选，ABTB 候选位置更靠后但仍为有效 taken,同一 startPc 训练出 ABTB taken 候选和 uBTB taken 候选；ABTB lane valid/taken，uBTB valid,s1 输出采用 ABTB 候选而不是 uBTB 或 fall-through,,,UNMAPPED,,,BP-BPU-CORE-003
 ,,,,同一个 MainBTB 条件候选同时具备 MainBTB base、TAGE provider、TAGE alt 和 SC 方向结果,MainBTB 条件候选有效；TAGE provider/alt 有效；SC used 有效；各方向构造为可区分结果,s3 taken mask 对该 lane 采用 SC 方向；SC 未使用时按 TAGE provider/alt/base 顺序退回,,,UNMAPPED,,,BP-BPU-CORE-004
 ,,,,s1 已经向 FTQ 输出 taken 预测后，s3 对同一预测块给出不同目标地址,先让 s1 使用 uBTB 或 ABTB 输出 taken target；随后 MainBTB/RAS/ITTAGE 在 s3 给出不同 target,BPU 对 FTQ 输出 s3Override，并用 s3 target 替换旧路径,,,UNMAPPED,,,BP-BPU-CORE-005
@@ -115,7 +115,7 @@
 ,,,,同一个起始地址开始的预测块内只有1条无条件跳转指令，先完成一次跳转训练后再次进入该起始地址,先运行 direct jump 形成 fastTrain；再次从同一 startPc 取指且 ABTB 优先级覆盖源缺省,uBTB 输出 valid 且 cfiPosition/target/branchType/rasAction 等于训练 direct CFI,,,UNMAPPED,,,BP-BPU-UBTB-001
 ,,,,同一个起始地址开始的预测块内只有1条条件分支，且该条件分支发生跳转,先运行 taken conditional branch 形成 fastTrain；再次从同一 startPc 取指,uBTB 命中周期 prediction taken 为 1 且属性为 conditional,,,UNMAPPED,,,BP-BPU-UBTB-002
 ,,,,已被 uBTB 训练过的 taken 预测块在 uBTB enable 打开的预测窗口再次出现,已训练 PC 在 ubtbEnable 打开窗口进入预测,enable 打开窗口输出已训练 entry 的 taken 预测,,,UNMAPPED,,,BP-BPU-UBTB-003
-,,,,branch non-taken,,,,,,,,BP-BPU-UBTB-004
+,,,,uBTB 命中条件分支 entry 后按 always-taken 预测，真实方向为 not-taken,已训练条件分支 entry，真实方向为 not-taken，且 ABTB 不覆盖 s1 预测,uBTB 命中仍输出 io_prediction_bits_taken=1；后续 s3_taken=0 时由 s3_override 修正最终方向,,,UNMAPPED,,,BP-BPU-UBTB-004
 ,,,,uBTB 命中一条 return 类型 CFI，且 uRAS 在同一 s1 窗口给出可用返回地址,训练 uBTB return entry；在 s1 预测该 return 前构造 uRAS specOut 可用,s1 return target 使用 uRAS retTarget，而不是 uBTB entry target,,,UNMAPPED,,,BP-BPU-UBTB-005
 ,,,训练,,,,,,,,,
 ,,,,某起始地址开始的预测块首次出现发生跳转的 CFI，且此前 uBTB 中没有该起始地址对应项,首次执行某 PC 的 taken CFI 并由最终预测结果生成 fastTrain,后续同 PC 预测命中刚分配的 uBTB entry,,,UNMAPPED,,,BP-BPU-UBTB-006
@@ -461,7 +461,7 @@ FTQ管理,,,,,,,,,,,,
 ,,,only-stage2 G-stage fault,,,,,,,,,
 ,,,,PTW resp 返回 G-stage guest page fault,"s2_gpf=1, s2_gaf=0",产生 IGPF，且被归因为 G-stage 翻译失败,,"covergroup frontend_atp_funcov_cg, coverpoint ATP_only_stage2_gpf_cp, bin observed, bins hit (ATP-131)",HIT,,,ATP-TLB-PERM-009
 ,,,,PTW resp 返回 G-stage guest access fault,"s2_gaf=1, s2_gpf=0",产生 IAF，不产生附加信息写回,,"covergroup frontend_atp_funcov_cg, coverpoint ATP_only_stage2_gaf_cp, bin observed, bins hit (ATP-132)",HIT,,,ATP-TLB-PERM-010
-,,,all-stage fault,,s2xlate=2'b11,,,,,,,
+,,,all-stage fault,,,,,,,,,
 ,,,,PTW resp 返回有效的 VS-stage leaf PTE，同时返回 G-stage guest page fault,"s1_entry_v=1, s1_entry_x=1, entry_perm_w=1时entry_perm_r=1, s1_pf=0, s1_af=0; s2_gpf=1, s2_gaf=0",产生 IGPF，且被归因为 G-stage 翻译失败,,"covergroup frontend_atp_funcov_cg, coverpoint ATP_all_stage_vs_leaf_gpf_cp, bin observed, bins hit (ATP-134)",HIT,,,ATP-TLB-PERM-011
 ,,,,PTW resp 返回有效的 VS-stage leaf PTE，同时返回 G-stage guest access fault,"s1_entry_v=1, s1_entry_x=1, entry_perm_w=1时entry_perm_r=1, s1_pf=0, s1_af=0; s2_gaf=1, s2_gpf=0",产生 IAF，不产生附加信息写回,,"covergroup frontend_atp_funcov_cg, coverpoint ATP_all_stage_vs_leaf_gaf_cp, bin observed, bins hit (ATP-135)",HIT,,,ATP-TLB-PERM-012
 ,,,,PTW resp 返回 VS-stage fake PTE，同时返回 G-stage guest page fault,"s1_entry_v=0, s1_pf=0, s1_af=0; s2_gpf=1, s2_gaf=0",产生 IGPF，且被归因为访问 VS-stage 页表项失败,,"covergroup frontend_atp_funcov_cg, coverpoint ATP_all_stage_vs_fake_gpf_cp, bin observed, bins hit (ATP-136)",HIT,,,ATP-TLB-PERM-013
