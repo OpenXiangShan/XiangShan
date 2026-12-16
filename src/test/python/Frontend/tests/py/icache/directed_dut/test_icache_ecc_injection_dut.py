@@ -18,7 +18,6 @@ from tests.py.icache.directed_dut.support import (
     drive_soft_prefetch as _drive_soft_prefetch,
     read_dut_signal,
     make_cacheable_init_config,
-    register_mainpipe_observer,
 )
 
 
@@ -58,7 +57,6 @@ def test_icache_sram_ecc_refetch(env, kind, bin_name):
     base = 0x80040000
     target = base + 0x30 if kind == "unselected" else base
     fault_line = base + 0x40 if kind == "unselected" else target
-    register_mainpipe_observer(env)
     initialize_frontend(env, make_cacheable_init_config(env.config, base, latency=8))
     run_initialization_steps(
         env,
