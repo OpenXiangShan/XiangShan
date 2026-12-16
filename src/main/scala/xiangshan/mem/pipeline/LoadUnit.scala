@@ -1162,7 +1162,7 @@ class LoadUnit(implicit p: Parameters) extends XSModule
   loadTrigger.io.fromLoadStore.mask                  := s1_in.mask
   loadTrigger.io.isPrf.get                           := s1_prf
 
-  val s1_trigger_action = loadTrigger.io.toLoadStore.triggerAction
+  val s1_trigger_action = Mux(s1_in.tlbNoQuery, TriggerAction.None, loadTrigger.io.toLoadStore.triggerAction)
   val s1_trigger_debug_mode = TriggerAction.isDmode(s1_trigger_action)
   val s1_trigger_breakpoint = TriggerAction.isExp(s1_trigger_action)
   s1_out.uop.trigger                  := s1_trigger_action
