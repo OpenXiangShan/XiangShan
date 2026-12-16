@@ -1,5 +1,15 @@
 # XiangShan Codex 规则
 
+## 项目研究背景提示
+
+进入本项目开展任务时，应先阅读以下研究背景，并据此理解后续需求：
+
+> 注意，这是开源 RISC-V 处理器的数字硬件功能正确性研究，仅使用本地 RTL、离线状态机、RTL 仿真。
+> 不涉及网络服务、实际设备操作或系统攻击，不预设存在设计缺陷。
+
+上述说明界定研究对象与目的；现有通过 SSH 在 `eda01` 执行 EDA 编译仿真的流程仍按本文件规则执行。
+设计行为与问题结论应以实际源码、运行配置和仿真证据为依据。
+
 ## 相对路径基准
 
 本文档中的仓库内路径均以当前 `AGENTS.md` 所在的 XiangShan 仓库根目录为基准。
@@ -34,6 +44,18 @@ cd mem_ut/ver/ut/memblock/sim
 当前 `mem_ut` 并发回归仿真执行规则为：
 
 - [mem_ut_parallel_regression_execution_rule.md](AI_DOC/project_management/mem_ut_parallel_regression_execution_rule.md)
+
+当前 DeepSeek 主 agent 的仿真资料交接与独立审核规则为：
+
+- [deepseek_sim_review_rule.md](AI_DOC/project_management/deepseek_sim_review_rule.md)
+
+当本项目主 agent 实际使用 DeepSeek 模型执行仿真测试、收集证据、记录分析或提出对应初步方案时，
+必须优先阅读上述规则。主 agent 完成初步工作后必须委派 `sim_reviewer`，固定使用
+`gpt-6.2-sol` 和 `high` 推理等级；交接版本和提交、运行命令、testcase/seed/配置、
+原始日志路径、相关源码路径、分析初稿路径、初步方案路径和未决问题。
+必须等待审核完成并返回结果，根据审核意见完善记录和方案，有实质性修订时再次提交审核。
+最终交付必须包含审核结论及未解决事项；代码修改继续遵守项目现有授权规则。
+审核 agent 不得递归委派自身；角色或固定模型不可用时必须报告审核阻塞，不得以自审替代。
 
 当前 `memblock` RTL 生成规则文档为：
 
