@@ -105,6 +105,7 @@ object DataQueuePtr {
 
 // don't need to initial
 class SQDataEntryBundle(implicit p: Parameters) extends MemBlockBundle {
+  val qos = new xiangshan.QosTag
   class UopInfo(implicit p: Parameters) extends MemBlockBundle {
     val uopIdx           = UopIdx()
   }
@@ -176,6 +177,7 @@ class UnalignQueueForwardEntry(implicit p: Parameters) extends MemBlockBundle {
 }
 
 class WriteToSbufferReqEntry(implicit p: Parameters) extends MemBlockBundle {
+  val qos = new xiangshan.QosTag
   val addr         = UInt(PAddrBits.W)
   val prefetch     = Bool()
   val vecValid     = Bool() //TODO: need to remove.
@@ -758,6 +760,7 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
     def ToSbufferConnect(source: WriteToSbufferReqEntry, sink: DCacheWordReqWithVaddrAndPfFlag) = {
       sink          := WireInit(0.U.asTypeOf(new DCacheWordReqWithVaddrAndPfFlag)) // TODO: init here.
       sink.data     := source.data
+      sink.qos      := source.qos
       sink.mask     := source.mask
       sink.vaddr    := source.vaddr
       sink.wline    := source.wline
@@ -1288,6 +1291,7 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
       val ctrlEntry = ctrlEntries(i)
 
       port.bits.data     := writeSbufferData(i)
+      port.bits.qos      := Mux(headCross16B, dataEntries.head.qos, dataEntry.qos)
       port.bits.mask     := writeSbufferMask(i)
       port.bits.addr     := writeSbufferPaddr(i)
       port.bits.vaddr    := writeSbufferVaddr(i)
@@ -1785,6 +1789,7 @@ class PhysicalStoreQueue(implicit p: Parameters) extends PhysicalStoreQueueBase 
 
     when(staSetValid) {
       connectSamePort(dataEntries(i).uop, selectBits.uop)
+      dataEntries(i).qos := selectBits.qos
     }
 
     io.fromStoreUnit.storeAddrIn.zipWithIndex.map{case (port, j) =>

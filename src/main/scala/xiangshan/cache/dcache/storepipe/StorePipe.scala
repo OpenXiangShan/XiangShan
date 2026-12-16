@@ -24,6 +24,7 @@ import utility.{XSDebug, XSPerfAccumulate, HasPerfEvents}
 import device.reri.RERIErrorInfo
 
 class DcacheStoreRequestIO(implicit p: Parameters) extends DCacheBundle {
+  val qos = new xiangshan.QosTag
   val cmd = UInt(M_SZ.W)
   val vaddr = UInt(VAddrBits.W)
   val instrtype   = UInt(sourceTypeWidth.W)

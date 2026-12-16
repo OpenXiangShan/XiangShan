@@ -103,6 +103,7 @@ class StaUopInfo(implicit p: Parameters) extends MemBlockBundle {
 }
 // TODO: distinguish storeAddrIn and storeAddrInRe
 class StoreAddrIO(implicit p: Parameters) extends MemBlockBundle {
+  val qos = new xiangshan.QosTag
   val uop             = new StaUopInfo
   val tlbMiss         = Bool()
   val cacheMiss       = Bool()

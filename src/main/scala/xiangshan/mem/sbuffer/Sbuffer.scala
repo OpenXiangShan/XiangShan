@@ -218,6 +218,7 @@ class Sbuffer(implicit p: Parameters)
   val writeReq = dataModule.io.writeReq
 
   val ptag = Reg(Vec(StoreBufferSize, UInt(PTagWidth.W)))
+  val qos = Reg(Vec(StoreBufferSize, new QosTag))
   val vtag = Reg(Vec(StoreBufferSize, UInt(VTagWidth.W)))
   val debug_mask = Reg(Vec(StoreBufferSize, Vec(CacheLineWords, Vec(DataBytes, Bool()))))
   val waitInflightMask = Reg(Vec(StoreBufferSize, UInt(StoreBufferSize.W)))
@@ -334,11 +335,15 @@ class Sbuffer(implicit p: Parameters)
   val mergeIdx = mergeMask.map(PriorityEncoder(_)) // avoid using mergeIdx for better timing
   val canMerge = mergeMask.map(ParallelOR(_))
   val mergeVec = mergeMask.map(_.asUInt)
+  val qosConflict = Wire(Vec(EnsbufferWidth, Bool()))
+  val pairConflict = sameTag && io.in.req(0).bits.qos.asUInt =/= io.in.req(1).bits.qos.asUInt
 
   for(i <- 0 until EnsbufferWidth){
-    mergeMask(i) := widthMap(j =>
-      inptags(i) === ptag(j) && activeMask(j)
-    )
+    val sameLine = widthMap(j => inptags(i) === ptag(j) && activeMask(j))
+    val sameQos = widthMap(j => io.in.req(i).bits.qos.asUInt === qos(j).asUInt)
+    mergeMask(i) := widthMap(j => sameLine(j) && sameQos(j))
+    qosConflict(i) := io.in.req(i).valid && io.in.req(i).bits.vecValid &&
+      ParallelOR(widthMap(j => sameLine(j) && !sameQos(j)))
     assert(!(PopCount(mergeMask(i).asUInt) > 1.U && io.in.req(i).fire && io.in.req(i).bits.vecValid))
   }
 
@@ -377,8 +382,8 @@ class Sbuffer(implicit p: Parameters)
                        (EnsbufferWidth >= 2).B
 
   val enqAllowed = sbuffer_state =/= x_drain_sbuffer
-  io.in.req(0).ready := (firstCanInsert || canMerge(0)) && enqAllowed
-  io.in.req(1).ready := (secondCanInsert || canMerge(1)) && io.in.req(0).ready
+  io.in.req(0).ready := (firstCanInsert || canMerge(0)) && enqAllowed && !qosConflict(0)
+  io.in.req(1).ready := (secondCanInsert || canMerge(1)) && io.in.req(0).ready && !qosConflict(1) && !pairConflict
 
   // this group of signals are only for debug or assert
   val evenRawInsertIdx = PriorityEncoderWithFlag(evenInvalidMask)._1
@@ -389,7 +394,7 @@ class Sbuffer(implicit p: Parameters)
   val secondInsertIdx = Mux(sameTag, firstInsertIdx, Mux(secondInsertEven, evenInsertIdx, oddInsertIdx))
 
   val forward_need_uarch_drain = WireInit(false.B)
-  val merge_need_uarch_drain = WireInit(false.B)
+  val merge_need_uarch_drain = WireInit(qosConflict.asUInt.orR)
   val do_uarch_drain = GatedValidRegNext(forward_need_uarch_drain) || GatedValidRegNext(GatedValidRegNext(merge_need_uarch_drain))
   XSPerfAccumulate("do_uarch_drain", do_uarch_drain)
 
@@ -446,6 +451,7 @@ class Sbuffer(implicit p: Parameters)
         cohCount(entryIdx) := 0.U
         // missqReplayCount(insertIdx) := 0.U
         ptag(entryIdx) := reqptag
+        qos(entryIdx) := req.qos
         vtag(entryIdx) := reqvtag // update vtag if a new sbuffer line is allocated
       }
     })
@@ -705,6 +711,8 @@ class Sbuffer(implicit p: Parameters)
   io.dcache.req.bits.data  := data(sbuffer_out_s1_evictionIdx).asUInt
   io.dcache.req.bits.mask  := mask(sbuffer_out_s1_evictionIdx).asUInt
   io.dcache.req.bits.id := sbuffer_out_s1_evictionIdx
+  io.dcache.req.bits.qos := qos(sbuffer_out_s1_evictionIdx)
+  io.dcache.req.bits.qosCounted := RegEnable(stateVec(sbuffer_out_s0_evictionIdx).w_timeout, sbuffer_out_s0_fire)
 
   XSDebug(sbuffer_out_s1_fire,
     p"send buf [$sbuffer_out_s1_evictionIdx] to Dcache, req fire\n"

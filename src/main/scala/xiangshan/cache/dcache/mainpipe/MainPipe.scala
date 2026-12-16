@@ -102,6 +102,8 @@ class MainPipeReq(implicit p: Parameters) extends DCacheBundle {
     req.probe_need_data := false.B
     req.source := STORE_SOURCE.U
     req.cmd := store.cmd
+    req.qos := store.qos
+    req.qosCounted := store.qosCounted
     req.addr := store.addr
     req.vaddr := store.vaddr
     req.store_data := store.data

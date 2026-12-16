@@ -266,6 +266,7 @@ class StorePipeBundle(
   with HasVLSUParameters {
   // Basic info
   val entrance = StoreEntrance()
+  val qos = new xiangshan.QosTag
   val accessType = StoreAccessType()
   val uop = new DynInst
   val vaddr = UInt(VAddrBits.W)
