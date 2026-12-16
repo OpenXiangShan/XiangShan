@@ -4,7 +4,7 @@
 
 ## 正式功能树与来源观察记录
 
-本轮按[特性拆分规则](../../../../../project_management/mem_ut_feature_decomposition_rule.md)重整“LSQ入队、出队与容量管理”及必要相邻职责。父功能先按条目生命周期定义，再选择IO观察点；同一申请或报告经过多个模块，只建立一个功能叶，在叶内保存多个观察边界。
+本轮按[特性拆分规则](../../../../../project_management/flow/mem_ut_feature_decomposition_rule.md)重整“LSQ入队、出队与容量管理”及必要相邻职责。父功能先按条目生命周期定义，再选择IO观察点；同一申请或报告经过多个模块，只建立一个功能叶，在叶内保存多个观察边界。
 
 JSON的`functional_testpoints`是本文件的正式功能树；旧`testpoints`2392行逐字段保留为兼容来源观察记录，其旧路径不再作为正式功能归属。旧记录不是2392互异功能场景；`new_observations`单独保存本轮新增的当前并发条件。57个excluded继续独立登记。
 

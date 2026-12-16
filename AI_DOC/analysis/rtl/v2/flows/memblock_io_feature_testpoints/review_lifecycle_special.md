@@ -1,6 +1,6 @@
 # LSQ生命周期重整：向量、预取与共享边界交叉复查
 
-日期：2026-11-30；版本：V2；复查者：module_vector。依据[特性拆分规则](../../../../../project_management/mem_ut_feature_decomposition_rule.md)复查作者重整后的正式功能树。结论：本轮交叉复查通过，无已知未关闭项；只完成静态分析，不代表仿真命中。
+日期：2026-11-30；版本：V2；复查者：module_vector。依据[特性拆分规则](../../../../../project_management/flow/mem_ut_feature_decomposition_rule.md)复查作者重整后的正式功能树。结论：本轮交叉复查通过，无已知未关闭项；只完成静态分析，不代表仿真命中。
 
 ## 范围与术语
 

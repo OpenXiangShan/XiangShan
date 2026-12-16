@@ -89,4 +89,4 @@ Scala 解释功能语义；生成 Verilog 决定模块、端口、位宽、连�
 
 2026-11-29 首次建立专题；同日根据用户确认，撤出无须分析的模块，合并 TLB 变体，并加入 LoadQueue/StoreQueue 特例。
 
-2026-11-30 按用户确认的条目生命周期重整LSQ一级及相邻职责，保留两份独立方向文档和原始catalog作为来源。组织原则见[特性拆分规则](../../../../../project_management/mem_ut_feature_decomposition_rule.md)；条件、采样及建仓原则另见[功能覆盖率建模分析准则](../../../../../project_management/mem_ut_functional_coverage_modeling_analysis_rule.md)，两份规则独立维护。
+2026-11-30 按用户确认的条目生命周期重整LSQ一级及相邻职责，保留两份独立方向文档和原始catalog作为来源。组织原则见[特性拆分规则](../../../../../project_management/flow/mem_ut_feature_decomposition_rule.md)；条件、采样及建仓原则另见[功能覆盖率建模分析准则](../../../../../project_management/flow/mem_ut_functional_coverage_modeling_analysis_rule.md)，两份规则独立维护。

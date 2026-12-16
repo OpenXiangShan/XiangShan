@@ -116,11 +116,20 @@ cd mem_ut/ver/ut/memblock/sim
 
 当前 `mem_ut` 功能覆盖率建模分析准则为：
 
-- [mem_ut_functional_coverage_modeling_analysis_rule.md](AI_DOC/project_management/mem_ut_functional_coverage_modeling_analysis_rule.md)
+- [mem_ut_functional_coverage_modeling_analysis_rule.md](AI_DOC/project_management/flow/mem_ut_functional_coverage_modeling_analysis_rule.md)
 
-当前 `mem_ut` 特性拆分规则为：
+`mem_ut` 特性拆分规则自 2026-12-08 起 **暂停生效**。暂停期间按用户指定的范围参考，恢复执行以用户明确要求为准。
 
-- [mem_ut_feature_decomposition_rule.md](AI_DOC/project_management/mem_ut_feature_decomposition_rule.md)
+- [mem_ut_feature_decomposition_rule.md](AI_DOC/project_management/flow/mem_ut_feature_decomposition_rule.md)
+
+拆分、归并或复查单个模块的 UT 测试点时，必须优先阅读 UT 模块测试点拆分规则。每个测试点只描述一种核心预期行为；若一个条件产生多个可独立判断的功能结果，必须拆成几条相关测试点。一个行为所需的多个信号、状态或多拍检查可以留在同一 checkpoint 中，但须共同证明该行为。特性归属须依据逻辑是否为该特性专有；通用逻辑归入通用功能，特性输入触发通用逻辑本身不足以将其归入该特性。特性交互产生的专有结果可单独建关联测试点。
+
+- [UT 模块测试点拆分规则](AI_DOC/project_management/flow/ut_module_testpoint_decomposition_rule.md)
+
+编写 UT 模块测试点文件时，必须优先阅读测试点文件描述规则，按其格式呈现测试点描述、`condition`、关键信号和 `checkpoint`。
+该规则状态为 **草稿ing**，其他范围按用户指定参考或试用。正式生效以用户明确启用为准。
+
+- [测试点文件描述规则](AI_DOC/project_management/flow/testpoint_description_rule_draft_20261208.md)
 
 当前分层 Scala 观测工程建立提示词与约束为：
 
@@ -239,15 +248,9 @@ testcase preset 的 Makefile `cfg=` 入口、编译期宏参数或 connect-time 
 `AI_DOC/project_management/mem_ut_fcov_file_management_rule.md`。每个模块使用独立目录；首次添加时必须
 新建该模块目录并添加对应的编译期宏进行隔离，默认关闭，模型与 bind 使用一致的门控条件。
 
-后续拆解、归纳、合并或复查 `mem_ut` 功能特性树与分层测试点时，必须优先阅读
-`AI_DOC/project_management/mem_ut_feature_decomposition_rule.md`。
-特性层次按功能职责分解，不得仅因模块或观察接口不同，将同一功能拆成多个同级特性；同功能多边界
-作为观察信息关联，底层细分必须说明其与父功能的逻辑关系，功能场景与来源观察数量分开统计。
-该规则与功能覆盖率建模规则分别维护，不启用未生效的历史拆解草案。
-
 后续分析、设计、新增、修改或复查 `mem_ut` 功能覆盖率的 condition、仓、交叉、采样条件及
 时序辅助状态时，必须优先阅读
-`AI_DOC/project_management/mem_ut_functional_coverage_modeling_analysis_rule.md`。
+`AI_DOC/project_management/flow/mem_ut_functional_coverage_modeling_analysis_rule.md`。
 以测试点完整 condition 建仓，预期行为另行检查；多周期条件优先使用经双向等价核验的内部状态与当前事件，
 在覆盖语义、采样时机、事务归属和分类粒度一致的前提下优先采用简单逻辑。
 
