@@ -559,9 +559,9 @@ class BackendInlinedImp(override val wrapper: BackendInlined)(implicit p: Parame
   csrio.vpu.setVtype.bits := ZeroExt(vtype, XLEN)
 
   // Keep the shadow RAT and its consumers together: a layer cannot drive VL back into the design.
-  if (params.basicDebugEn) {
+  if (params.basicDebugEn) utility.VerificationLayers.diff {
     import difftest._
-    val rat = Module(new rob.DiffRatStateBuffer)
+    val rat = utility.VerificationLayers.elideNestedLayers { Module(new rob.DiffRatStateBuffer) }
     rat.in := ctrlBlock.io.diffRatIn.get
     val state = rat.out.diffRat
     if (env.AlwaysBasicDiff || env.EnableDifftest) {

@@ -366,10 +366,12 @@ class DataPath(implicit p: Parameters, params: BackendParams, param: SchdBlockPa
     regCache.io.writePorts := io.fromBypassNetwork
 
     if (env.AlwaysBasicDiff || env.EnableDifftest) {
-      // Delay of PhyRegFile should be same as RenameTable
-      val difftest = DifftestModule(new DiffPhyIntRegState(intSchdParams.numPregs), delay = 2)
-      difftest.coreid := io.hartId
-      difftest.value := intDiffReadData.get
+      utility.VerificationLayers.diff {
+        // Delay of PhyRegFile should be same as RenameTable
+        val difftest = DifftestModule(new DiffPhyIntRegState(intSchdParams.numPregs), delay = 2)
+        difftest.coreid := io.hartId
+        difftest.value := intDiffReadData.get
+      }
 
       regCache.io.diffRcIdx.get.zip(io.diffRcIdx.get).foreach { case (sink, source) =>
         sink <> source
@@ -394,7 +396,7 @@ class DataPath(implicit p: Parameters, params: BackendParams, param: SchdBlockPa
       else
         fpRfRaddr(portIdx) := 0.U
     }
-    if (env.AlwaysBasicDiff || env.EnableDifftest) {
+    if (env.AlwaysBasicDiff || env.EnableDifftest) utility.VerificationLayers.diff {
       val difftest = DifftestModule(new DiffPhyFpRegState(fpSchdParams.numPregs), delay = 2)
       difftest.coreid := io.hartId
       difftest.value := fpDiffReadData.get
@@ -498,7 +500,7 @@ class DataPath(implicit p: Parameters, params: BackendParams, param: SchdBlockPa
       )
     }
 
-    if (env.AlwaysBasicDiff || env.EnableDifftest) {
+    if (env.AlwaysBasicDiff || env.EnableDifftest) utility.VerificationLayers.diff {
       val difftest = DifftestModule(new DiffPhyVecRegState(vecDiffNumPregs), delay = 2)
       difftest.coreid := io.hartId
       difftest.value := vecDiffReadData.get

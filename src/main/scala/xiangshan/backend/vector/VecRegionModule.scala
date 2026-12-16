@@ -408,7 +408,7 @@ class VecRegionImp(
 
   out.diff.foreach(_.vlValues := vlDiffReadData.get)
 
-  if (env.AlwaysBasicDiff || env.EnableDifftest) {
+  if (env.AlwaysBasicDiff || env.EnableDifftest) utility.VerificationLayers.diff {
     val diffNumWidth = 64
     val vecDiffNumPregs = VLEN / diffNumWidth * backendParams.vfPregParams.numEntries
     val vecDiffReadData: Option[Vec[UInt]] =

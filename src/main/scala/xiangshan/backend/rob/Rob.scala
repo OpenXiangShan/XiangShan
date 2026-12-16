@@ -2301,7 +2301,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     wpc(2 * i + j) := SignExt(debugMeta(commitDebugUop(2 * i + j)).pc, XLEN)
   }
 
-  if (env.EnableDifftest || env.AlwaysBasicDiff) {
+  if (env.EnableDifftest || env.AlwaysBasicDiff) utility.VerificationLayers.diff {
     // Keep the mainline debug payload, independently sampled at each slot head.
     val fullBasicDiff = env.EnableDifftest || env.FullBasicDiff
     val dt_basicDebug = Reg(Vec(RobSize, Vec(2, new BasicDebugInfo)))
@@ -2415,7 +2415,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     }
   }
 
-  if (env.EnableDifftest || env.AlwaysBasicDiff) {
+  if (env.EnableDifftest || env.AlwaysBasicDiff) utility.VerificationLayers.diff {
     val trapVec = commitSlotValid.zip(commitDebugUop).map { case (valid, uop) =>
       out.commits.isCommit && valid && uop.isXSTrap
     }
