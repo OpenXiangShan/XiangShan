@@ -1,6 +1,6 @@
 `ifdef MEMBLOCK_RM_DCACHECTRL_EN
 class rm_dcachectrl_device;
-    // 抽象职责：保存 ESE=0 时独立、复位为零的设备寄存器状态。
+    // 由已退休的写维护独立寄存器期望。持续模式的 ESE 由软件显式清零。
     bit [63:0] expected_registers[dcachectrl_monitor_pkg::CTRL_REGISTER_COUNT];
     longint unsigned reset_epoch, last_d_sample;
 
@@ -9,6 +9,18 @@ class rm_dcachectrl_device;
             item.uncache_path && !item.uncache_nc_path && item.all_pma_mmio &&
             item.expected_exception == 0 &&
             item.pa_by_byte[0][63:7] == (64'h3802_2000 >> 7);
+    endfunction
+
+    // 仅专项允许持续使能 bank0。以退休历史约束注入前和注入中的掩码。
+    local function bit supported_write(int unsigned idx, bit [63:0] value);
+        if (idx==0 && value[0]) begin
+            if (!dcachectrl_monitor_pkg::expect_pseudo_zero ||
+                !(value inside {64'h17,64'h1f}) || expected_registers[1]!=4)
+                return 0;
+            for (int i=2; i<dcachectrl_monitor_pkg::CTRL_REGISTER_COUNT; i++)
+                if (expected_registers[i]!=0) return 0;
+        end
+        return !(idx>=2 && expected_registers[0][0] && value!=0);
     endfunction
 
     // 抽象职责：用冻结 ROB 和已翻译 PA 检查设备 A；用独立状态检查设备 D。
@@ -34,8 +46,8 @@ class rm_dcachectrl_device;
             item.hyperinst || item.size_bytes != 8 || item.pa_valid_mask != 16'h00ff ||
             item.pa_by_byte[0][2:0] != 0 || idx>=dcachectrl_monitor_pkg::CTRL_REGISTER_COUNT ||
             (store && (item.store_byte_mask != 16'h00ff ||
-                       (idx==0 && item.store_data[0])))) begin
-            detail="DCacheCtrl 首轮只支持自然对齐全宽 LD/SD，CTRL.ESE 必须为零";
+                       !supported_write(idx,item.store_data[63:0])))) begin
+            detail="DCacheCtrl 需要自然对齐全宽 LD/SD，使能仅支持零掩码持续模式专项";
             return 0;
         end
         for (int i=0;i<8;i++) begin
@@ -83,6 +95,14 @@ class rm_dcachectrl_device;
     endfunction
 
     function void final_check();
+        if (dcachectrl_monitor_pkg::expect_pseudo_zero &&
+            (dcachectrl_monitor_pkg::a_count!=8 || expected_registers[0]!=0 ||
+             dcachectrl_monitor_pkg::active_component!=-1 ||
+             dcachectrl_monitor_pkg::next_component!=2 ||
+             dcachectrl_monitor_pkg::pseudo_out_sample[0]==0 ||
+             dcachectrl_monitor_pkg::pseudo_out_sample[1]==0 ||
+             dcachectrl_monitor_pkg::pseudo_out_valid!==2'b00))
+            `uvm_error("DCACHECTRL_PSEUDO","设备操作数、CTRL 清零或两路伪错误排空检查失败")
         if (dcachectrl_monitor_pkg::pending_valid ||
             dcachectrl_monitor_pkg::completed.size()!=0 ||
             dcachectrl_monitor_pkg::a_count != dcachectrl_monitor_pkg::d_count)

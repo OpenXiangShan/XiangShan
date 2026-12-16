@@ -34,3 +34,11 @@
 ## 5. 执行结果
 
 状态：已完成首阶段。DUT 保持基线版本；不修改 RTL、覆盖排除或分母。运行与逐行签核见 [实施复查](../../rm_review_doc/do/memblock_rm_dcachectrl_mmio_line_implementation_review_20261212.md)。
+
+## 6. 第二阶段零翻转掩码（2026-12-15）
+
+补测对象为两条伪错误流水线、CTRL 计数与重载，以及数据阵列 bank0 的消费选择。持续模式在软件写零前保留使能，异或掩码固定为零。按[独立复核](/nfs/home/lixiangrui/.tmp/atomic_sta1_coverage/dcachectrl_line.AVhmzD/phase2_independent_review.md)增加真实暖行访问，以验证下游排空。
+
+- `build_pseudo_table()` 负责构造两段独立的控制窗口。11 笔模式固定首笔暖缓存，随后各执行写 DELAY=4、写 CTRL、读 CTRL、清 CTRL、读暖行。Tag 用 0x17，Data 用 0x1f。后两次暖行读取分别延迟 500、1200 拍。
+- 设备观察器在 A/D 成对后建立窗口，按实际输入和输出握手检查 bank0、零掩码、背压期间有效和载荷稳定、关闭先于输出，以及前一路排空后才切换。RM 对照冻结的 STD 限定允许的使能写入，终态检查 8 次设备事务、两路完整握手、CTRL 清零与队列排空。
+- 带波形的首轮和第二个专项 seed 通过。原寄存器、普通缓存、外部错误应答对照通过。新增 D4 69 和 D8 1 项，非零掩码注错效果另行验证。[时序](/nfs/home/lixiangrui/.tmp/atomic_sta1_coverage/d4_zero.hQVI6L/d4_handshakes.tsv) · [逐行记录](../../../analysis/testcase_flow/memblock_remaining_line_stimulus_20261212.md)
