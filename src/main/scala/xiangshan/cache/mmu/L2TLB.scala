@@ -28,6 +28,7 @@ import utility._
 import freechips.rocketchip.diplomacy.{IdRange, LazyModule, LazyModuleImp}
 import freechips.rocketchip.tilelink._
 import xiangshan.backend.fu.{PMP, PMPChecker, PMPReqBundle, PMPRespBundle}
+import xiangshan.backend.fu.NewCSR.CSRDefines.BitmapMode
 import xiangshan.backend.fu.util.HasCSRConst
 import difftest._
 import xiangshan.tracertl.{TraceFakeDynPageTable, TraceFakeSatpPpn}
@@ -97,14 +98,14 @@ class L2TLBImp(outer: L2TLB)(implicit p: Parameters) extends PtwModule(outer) wi
   val satp   = csr_dup(0).satp
   val vsatp  = csr_dup(0).vsatp
   val hgatp  = csr_dup(0).hgatp
-  val priv   = csr_dup(0).priv
   val mPBMTE = csr_dup(0).mPBMTE
   val hPBMTE = csr_dup(0).hPBMTE
   val mmpt = csr_dup(0).mmpt
 
-  val flush  = sfence_dup(0).valid || satp.changed || vsatp.changed || hgatp.changed || priv.virtChanged || (if (HasMptCheck) (csr_dup(0).mmpt.changed) else false.B)
+  val flush  = sfence_dup(0).valid || satp.changed || vsatp.changed || hgatp.changed ||
+    csr_dup(0).priv.virtChanged || mmpt.map(_.changed).getOrElse(false.B)
 
-  val mptEn = Option.when(HasMptCheck) (mmpt.mode =/= 0.U)
+  val mptEn = Option.when(HasMptCheck) (mmpt.get.mode =/= 0.U)
 
   val pmp = Module(new PMP())
   val pmp_check = VecInit(Seq.fill(if (HasBitmapCheck || HasMptCheck) 5 else 4) (Module(new PMPChecker(lgMaxSize = 3, sameCycle = true)).io))
@@ -663,7 +664,8 @@ class L2TLBImp(outer: L2TLB)(implicit p: Parameters) extends PtwModule(outer) wi
       llptw.io.bitmap.get.resp.bits := Bitmap.io.resp.bits
 
       // mem -> bitmap
-      Bitmap.io.mem.resp.valid := mem_resp_done && mem_resp_from_bitmap
+      // Drain canceled reads on TileLink without delivering them to the Bitmap queue.
+      Bitmap.io.mem.resp.valid := mem_resp_done && mem_resp_from_bitmap && !flush && !flush_latch(mem.d.bits.source)
       Bitmap.io.mem.resp.bits.id := DataHoldBypass(mem.d.bits.source, mem.d.valid)
       Bitmap.io.mem.resp.bits.value := DataHoldBypass(refill_data_tmp.asUInt, mem.d.valid)
     }
@@ -845,30 +847,58 @@ class L2TLBImp(outer: L2TLB)(implicit p: Parameters) extends PtwModule(outer) wi
   }
 
   for (i <- 0 until PtwWidth) {
+    val resp = mergeArb(i).out.bits
+    val refill = outArb(i).in(0).bits
     outArb(i).in(0).valid := mergeArb(i).out.valid
-    outArb(i).in(0).bits.s2xlate := mergeArb(i).out.bits.s2xlate
+    refill.s2xlate := resp.s2xlate
+    refill.s1 := merge_ptwResp_to_sector_ptwResp(resp.s1)
+    refill.s2 := resp.s2
+
     if (HasBitmapCheck) {
-      // mbmc:bitmap csr
       val mbmc = csr_dup(0).mbmc
       val bitmap_enable = mbmc.BME === 1.U && mbmc.CMODE === 0.U
-      when (!bitmap_enable) {
-        outArb(i).in(0).bits.s1 := merge_ptwResp_to_sector_ptwResp(mergeArb(i).out.bits.s1)
-        outArb(i).in(0).bits.s2 := mergeArb(i).out.bits.s2
-      } .otherwise {
-        when (mergeArb(i).out.bits.s2xlate === noS2xlate || mergeArb(i).out.bits.s2xlate === onlyStage1) {
-          outArb(i).in(0).bits.s1 := ptwResp_to_sector_4kptwResp(mergeArb(i).out.bits.s1)
-          outArb(i).in(0).bits.s2 := mergeArb(i).out.bits.s2
-        } .otherwise {
-          outArb(i).in(0).bits.s1 := merge_ptwResp_to_sector_ptwResp(mergeArb(i).out.bits.s1)
-          outArb(i).in(0).bits.s2 := mergeArb(i).out.bits.s2
-          outArb(i).in(0).bits.s2.entry.level.map(_ := 0.U(2.W))
-          outArb(i).in(0).bits.s2.entry.ppn := get_4kppn(mergeArb(i).out.bits.s2.entry.ppn, mergeArb(i).out.bits.s2.entry.tag, mergeArb(i).out.bits.s2.entry.level.get, mergeArb(i).out.bits.s2.entry.n.get.asBool)
-          outArb(i).in(0).bits.s2.entry.n.map(_ := false.B)
+      val use_s1 = resp.s2xlate === noS2xlate || resp.s2xlate === onlyStage1
+      val s1 = resp.s1
+      val s2Entry = resp.s2.entry
+      val level = Mux(use_s1, s1.entry(OHToUInt(s1.pteidx)).level.get, s2Entry.level.get)
+      val s2PPN = get_4kppn(s2Entry.ppn, s2Entry.tag, s2Entry.level.get, s2Entry.n.get.asBool)
+      val ppn = Mux(use_s1, s1.genPPN(), s2PPN)
+
+      // Only split the final translation stage when its mapping exceeds the bitmap granule.
+      def splitSuperpage(targetLevel: Int, napot: Boolean = false): Unit = {
+        // Svnapot encodes a 64 KiB mapping with PPN[3:0] = 1000.
+        val low = if (napot) Cat(1.U(1.W), 0.U((pteNapotBits - 1).W)) else 0.U((targetLevel * vpnnLen).W)
+        val base = Cat(ppn(ppn.getWidth - 1, low.getWidth), low)
+        when (level > targetLevel.U) {
+          when (use_s1) {
+            refill.s1.entry.level.map(_ := targetLevel.U)
+            refill.s1.entry.ppn := base(base.getWidth - 1, sectortlbwidth)
+            refill.s1.ppn_low.foreach(_ := 0.U)
+            refill.s1.entry.n.map(_ := napot.B)
+          } .otherwise {
+            refill.s2.entry.level.map(_ := targetLevel.U)
+            refill.s2.entry.ppn := base
+            refill.s2.entry.n.map(_ := napot.B)
+          }
         }
       }
-    } else {
-      outArb(i).in(0).bits.s1 := merge_ptwResp_to_sector_ptwResp(mergeArb(i).out.bits.s1)
-      outArb(i).in(0).bits.s2 := mergeArb(i).out.bits.s2
+
+      when (bitmap_enable) {
+        switch (mbmc.GRANULARITY) {
+          is (BitmapMode.Bitmap1G.asUInt(1, 0))  { splitSuperpage(2) }
+          is (BitmapMode.Bitmap2M.asUInt(1, 0))  { splitSuperpage(1) }
+          is (BitmapMode.Bitmap64K.asUInt(1, 0)) { splitSuperpage(0, napot = true) }
+          is (BitmapMode.Bitmap4K.asUInt(1, 0)) {
+            when (use_s1) {
+              refill.s1 := ptwResp_to_sector_4kptwResp(s1)
+            } .otherwise {
+              refill.s2.entry.level.map(_ := 0.U)
+              refill.s2.entry.ppn := s2PPN
+              refill.s2.entry.n.map(_ := false.B)
+            }
+          }
+        }
+      }
     }
 
     if (HasMptCheck) {
@@ -1216,12 +1246,8 @@ class FakePTW()(implicit p: Parameters) extends XSModule with HasPtwConst {
   val io = IO(new L2TLBIO)
 
   val flush = VecInit(Seq.fill(PtwWidth)(false.B))
-  val flushCond = io.sfence.valid ||
-    io.csr.tlb.satp.changed ||
-    io.csr.tlb.vsatp.changed ||
-    io.csr.tlb.hgatp.changed ||
-    io.csr.tlb.priv.virtChanged ||
-    (if (HasMptCheck) io.csr.tlb.mmpt.changed else false.B)
+  val flushCond = io.sfence.valid || io.csr.tlb.satp.changed || io.csr.tlb.vsatp.changed ||
+    io.csr.tlb.hgatp.changed || io.csr.tlb.priv.virtChanged || io.csr.tlb.mmpt.map(_.changed).getOrElse(false.B)
 
   for (i <- 0 until PtwWidth) {
     val fenceDelay =

@@ -298,19 +298,22 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
     tlb.mbmc.KEYIDEN  := csrMod.io.tlb.mbmc.KEYIDEN.asUInt
     tlb.mbmc.BME      := csrMod.io.tlb.mbmc.BME.asUInt
     tlb.mbmc.CMODE    := csrMod.io.tlb.mbmc.CMODE.asUInt
-    tlb.mbmc.BCLEAR   := csrMod.io.tlb.mbmc.BCLEAR.asUInt
+    tlb.mbmc.GRANULARITY := csrMod.io.tlb.mbmc.GRANULARITY.asUInt
     tlb.mbmc.BMA      := csrMod.io.tlb.mbmc.BMA.asUInt
   } else {
     tlb.mbmc := DontCare
   }
-  if (HasMptCheck) {
-    tlb.mmpt.mode := csrMod.io.tlb.mmpt.get.MODE.asUInt
-    tlb.mmpt.sdid := csrMod.io.tlb.mmpt.get.SDID.asUInt
-    tlb.mmpt.optOutInNode := csrMod.io.tlb.mmpt.get.optOutInNode.asUInt
-    tlb.mmpt.ppn := csrMod.io.tlb.mmpt.get.PPN.asUInt
-    tlb.mmpt.changed := csrMod.io.tlb.mmptSDIDChanged
-  } else {
-    tlb.mmpt := DontCare
+  tlb.mmpt.foreach { mmpt =>
+    if (HasMptCheck) {
+      val data = csrMod.io.tlb.mmpt.get
+      mmpt.mode := data.MODE.asUInt
+      mmpt.sdid := data.SDID.asUInt
+      mmpt.optOutInNode := data.optOutInNode.asUInt
+      mmpt.ppn := data.PPN.asUInt
+    } else {
+      mmpt := DontCare
+    }
+    mmpt.changed := csrMod.io.tlb.mmptChanged.get
   }
   // expose several csr bits for tlb
   tlb.priv.mxr := csrMod.io.tlb.mxr
@@ -483,7 +486,7 @@ class CSRInput(implicit p: Parameters) extends XSBundle with HasSoCParameter {
 class CSRToDecode(implicit p: Parameters) extends XSBundle {
   val illegalInst = new Bundle {
 
-    val mfence = Option.when(HasMptCheck) (Bool())
+    val mfence = Option.when(HasMptCheck || HasBitmapCheck) (Bool())
     /**
      * illegal sfence.vma, sinval.vma
      * raise EX_II when isModeHS && mstatus.TVM=1 || isModeHU

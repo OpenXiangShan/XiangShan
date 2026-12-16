@@ -16,7 +16,7 @@ import xiangshan.backend.fu.NewCSR.CSRConfig._
 import xiangshan.backend.fu.NewCSR.CSRFunc._
 import xiangshan.backend.fu.util.CSRConst._
 import xiangshan.backend.decode.isa.CSRs
-import xiangshan.DebugOptionsKey
+import xiangshan.{DebugOptionsKey, HasXSParameter}
 import xiangshan.tracertl.TraceRTLChoose
 import system.HasSoCParameter
 import utility.ZeroExt
@@ -25,31 +25,24 @@ import scala.collection.immutable.SeqMap
 trait MachineLevel { self: NewCSR =>
   // Machine level Custom Read/Write
   val mmpt = if (HasBitmapCheck || HasMptCheck) Some(Module(new CSRModule("Mmpt", new MmptBundle) {
-    val ppnMask = ZeroExt(Fill(PPNLengthMpt, 1.U(1.W)).take(PAddrBits - PageOffsetWidth), PPNLengthMpt)
-    when(wen) {
-      reg.SDID := wdata.SDID
+    val offset = if (HasBitmapCheck) 6 else PageOffsetWidth
+    val ppnMask = ZeroExt(Fill(PPNLengthMpt, 1.U(1.W)).take(PAddrBits - offset), PPNLengthMpt)
+    when(wen && wdata.MODE.isLegal) {
       reg.PPN := wdata.PPN & ppnMask
-      reg.optOutInNode := wdata.optOutInNode
-      reg.KEYIDEN := wdata.KEYIDEN
-      when(wdata.MODE.isLegal) {
-        reg.MODE := wdata.MODE
-      }.otherwise {
-        reg.MODE := reg.MODE
-      }
     }.otherwise {
       reg := reg
     }
-    reg.BCLEAR := Mux(reg.BCLEAR.asBool, 0.U, Mux(wen && wdata.BCLEAR.asBool, 1.U, 0.U))
   })
     .setAddr(Mmpt)) else None
 
   protected def genMbmcFromMmpt(mmpt: MmptBundle): MbmcBundle = {
     val mbmc = Wire(new MbmcBundle)
-    mbmc.BME := (mmpt.MODE === MmptMode.bitmapmode).asUInt.asTypeOf(mbmc.BME)
-    mbmc.CMODE := (mmpt.SDID =/= 0.U.asTypeOf(mmpt.SDID)).asUInt
-    mbmc.BCLEAR := mmpt.BCLEAR
-    mbmc.KEYIDEN := mmpt.KEYIDEN
-    mbmc.BMA := (mmpt.PPN.asUInt << (PageOffsetWidth - 6)).asUInt.asTypeOf(mbmc.BMA)
+    val enabled = mmpt.MODE.asUInt(3, 2).andR
+    mbmc.BME := enabled.asUInt
+    mbmc.GRANULARITY := mmpt.MODE.asUInt(1, 0)
+    mbmc.CMODE := (enabled && mmpt.SDID.asUInt.orR).asUInt
+    mbmc.KEYIDEN := (enabled && mmpt.KEYIDEN.asBool).asUInt
+    mbmc.BMA := ZeroExt(mmpt.PPN.asUInt, mbmc.BMA.getWidth)
     mbmc
   }
 
@@ -567,22 +560,21 @@ trait MachineLevel { self: NewCSR =>
 }
 
 class MbmcBundle extends  CSRBundle {
-  val BMA     = BMAField(63, 6, null).withReset(BMAField.ResetBMA).withDescription("Bitmap access-policy encoding.")
+  val BMA     = BMAField(63, 6, null).withReset(BMAField.ResetBMA).withDescription("Bitmap base address in 64-byte units.")
   val KEYIDEN = RW(3).withReset(0.U).withDescription("Enable key-ID checking for bitmap accesses.")
   val BME     = RW(2).withReset(0.U).withDescription("Enable bitmap checking.")
-  val BCLEAR  = RW(1).withReset(0.U).withDescription("Request clearing of bitmap state.")
+  val GRANULARITY = RW(5, 4).withReset(0.U).withDescription("Low two bits of MMPT.MODE.")
   val CMODE   = RW(0).withReset(0.U).withDescription("Bitmap checking mode selector.")
 }
 
-class MmptBundle extends CSRBundle { //HasMptCheck
-  val MODE = MmptMode(63, 60, null).withReset(MmptMode.Bare) //wNoFilter
-  // WARL in privileged spec.
-  // RW, since we support max width of VMID
-  val optOutInNode = RW(59).withReset(0.U).withDescription("Skip non-leaf node check")
-  val KEYIDEN = RW(58).withReset(0.U).withDescription("Enable key-ID checking for bitmap accesses.")
+class MmptBundle(implicit val p: Parameters) extends CSRBundle with HasXSParameter {
+  val MODE = if (HasBitmapCheck) BitmapMode(63, 60, null).withReset(BitmapMode.Bare)
+             else MmptMode(63, 60, null).withReset(MmptMode.Bare)
+  val optOutInNode = (if (HasMptCheck) RW(59) else RO(59)).withReset(0.U).withDescription("Skip non-leaf node check")
+  val KEYIDEN = (if (HasBitmapCheck) RW(58) else RO(58)).withReset(0.U).withDescription("Enable key-ID checking for bitmap accesses.")
   val SDID = RW(52 - 1 + SDIDLEN, 52).withReset(0.U).withDescription("ID for security domain")
-  val BCLEAR = RW(51).withReset(0.U).withDescription("Request clearing of bitmap state.")
-  val PPN = RW(PPNLengthMpt-1, 0).withReset(0.U).withDescription("Mpt level3 talble adress.")
+  val PPN = RW(PPNLengthMpt-1, 0).withReset(0.U)
+    .withDescription(if (HasBitmapCheck) "Bitmap base address in 64-byte units." else "MPT root physical page number.")
 }
 
 class MstatusBundle extends CSRBundle {

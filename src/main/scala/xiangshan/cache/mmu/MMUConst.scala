@@ -321,8 +321,20 @@ trait HasPtwConst extends HasTlbConst with MemoryOpConstants{
     vec
   }
 
+  // The input is the resolved 4 KiB PPN, including superpage or NAPOT offsets.
+  def bitmapIndex(ppn: UInt, mbmc: TlbMbmcBundle): UInt = {
+    val physical = ppn(ppnLen - 1, 0)
+    val withoutKey = physical(ppnLen - KeyIDBits - 1, 0)
+    val page = Mux(mbmc.KEYIDEN.asBool, withoutKey, physical)
+    MuxCase(page, Seq(
+      mbmc.is1G  -> (page >> (2 * vpnnLen)),
+      mbmc.is2M  -> (page >> vpnnLen),
+      mbmc.is64K -> (page >> pteNapotBits)
+    ))
+  }
+
   def dupBitmapPPN(ppn1: UInt, ppn2: UInt) : Bool = {
-    ppn1(ppnLen-1, log2Up(XLEN)-1) === ppn2(ppnLen-1, log2Up(XLEN)-1)
+    ppn1(ppnLen-1, log2Up(XLEN)) === ppn2(ppnLen-1, log2Up(XLEN))
   }
 
   def genPtwL1Idx(vpn: UInt) = {

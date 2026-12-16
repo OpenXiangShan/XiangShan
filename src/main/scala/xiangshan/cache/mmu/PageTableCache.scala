@@ -147,7 +147,7 @@ class PtwCacheIO()(implicit p: Parameters) extends MMUIOBaseBundle with HasPtwCo
         val pte = UInt(XLEN.W) // Page Table Entry
         val ptes = Vec(tlbcontiguous, UInt(XLEN.W)) // Page Table Entry Vector
         val cfs = Vec(tlbcontiguous, Bool()) // Bitmap Check Failed Vector
-        val SPlevel = UInt(log2Up(Level).W)
+        val SPlevel = UInt(log2Up(Level + 1).W)
       })
     }
     val stage1 = new PtwMergeResp()
@@ -167,7 +167,7 @@ class PtwCacheIO()(implicit p: Parameters) extends MMUIOBaseBundle with HasPtwCo
         val ptes = Vec(tlbcontiguous, UInt(XLEN.W)) // Page Table Entry Vector
         val cfs = Vec(tlbcontiguous, Bool()) // Bitmap Check Failed Vector
         val fromSP = Bool()
-        val SPlevel = UInt(log2Up(Level).W)
+        val SPlevel = UInt(log2Up(Level + 1).W)
       })
     }
   })
@@ -218,8 +218,10 @@ class PtwCache()(implicit p: Parameters) extends XSModule with HasPtwConst with 
   val refill = io.refill.bits
   val refill_prefetch_dup = io.refill.bits.req_info_dup.map(a => from_pre(a.source))
   val refill_h = io.refill.bits.req_info_dup.map(a => Mux(a.s2xlate === allStage, onlyStage1, a.s2xlate))
-  val flush_dup = sfence_dup.zip(io.csr_dup).map(f => f._1.valid || f._2.satp.changed || f._2.vsatp.changed ||
-    f._2.hgatp.changed || f._2.priv.virtChanged || (if (HasMptCheck) f._2.mmpt.changed else false.B))
+  val flush_dup = sfence_dup.zip(io.csr_dup).map { case (sfence, csr) =>
+    sfence.valid || csr.satp.changed || csr.vsatp.changed || csr.hgatp.changed ||
+      csr.priv.virtChanged || csr.mmpt.map(_.changed).getOrElse(false.B)
+  }
   val flush = flush_dup(0)
 
   // when refill, refuce to accept new req
@@ -621,7 +623,8 @@ class PtwCache()(implicit p: Parameters) extends XSModule with HasPtwConst with 
     val wakeup_setindex = wakeup_req.setIndex
     val wakeup_way_info = wakeup_req.way_info
 
-    when (wakeup_req_valid && wakeup_hitVec(OHToUInt(wakeup_way_info))) {
+    // OneCycleValid clears on the next edge. Suppress the pending write on the flush cycle too.
+    when (!flush && wakeup_req_valid && wakeup_hitVec(OHToUInt(wakeup_way_info))) {
       l0BitmapReg(wakeup_setindex)(OHToUInt(wakeup_way_info))(wakeup_req.pte_index) := wakeup_req.check_success
     }
   }
@@ -806,7 +809,10 @@ class PtwCache()(implicit p: Parameters) extends XSModule with HasPtwConst with 
     io.resp.bits.stage1.entry(i).perm.map(_ := Mux(resp_res.l0.hit, resp_res.l0.perm(i),  Mux(resp_res.sp.hit, resp_res.sp.perm, 0.U.asTypeOf(new PtePermBundle))))
     io.resp.bits.stage1.entry(i).pf := !io.resp.bits.stage1.entry(i).v
     io.resp.bits.stage1.entry(i).af := false.B
-    io.resp.bits.stage1.entry(i).cf := Mux(resp_res.l0.hit, l0cfs(i), false.B) // L0 lavel Bitmap Check Failed Vector
+    // A physical sector shares a single check at 64 KiB and above. At 4 KiB use this response's check bits.
+    io.resp.bits.stage1.entry(i).cf := (if (HasBitmapCheck) {
+      resp_res.l0.hit && bitmapEnable && io.csr_dup(0).mbmc.is4K && resp_res.l0.bitmapCheck.get.cfs(i)
+    } else false.B)
   }
   io.resp.bits.stage1.pteidx := UIntToOH(idx).asBools
   io.resp.bits.stage1.not_super := Mux(resp_res.l0.hit, true.B, false.B)
@@ -1085,7 +1091,12 @@ class PtwCache()(implicit p: Parameters) extends XSModule with HasPtwConst with 
   val l2asidhit = VecInit(l2asids.map(_ === sfence_dup(2).bits.id)).asUInt
   val spasidhit = VecInit(spasids.map(_ === sfence_dup(0).bits.id)).asUInt
 
-  val sfence_valid = sfence_dup(0).valid && !sfence_dup(0).bits.hg && !sfence_dup(0).bits.hv
+  // Bitmap MFENCE has no VA or ASID operands. Keep the PTEs but require a new permission check.
+  val bitmapMfence = if (HasBitmapCheck) sfence_dup(0).valid && sfence_dup(0).bits.mfence.get else false.B
+  when (bitmapMfence) {
+    l0BitmapReg := 0.U.asTypeOf(l0BitmapReg)
+  }
+  val sfence_valid = sfence_dup(0).valid && !sfence_dup(0).bits.hg && !sfence_dup(0).bits.hv && !bitmapMfence
   when (sfence_valid) {
     val l0hashVmid = XORFold(io.csr_dup(0).hgatp.vmid, l2tlbParams.hashAsidWidth)
     val l1hashVmid = XORFold(io.csr_dup(1).hgatp.vmid, l2tlbParams.hashAsidWidth)

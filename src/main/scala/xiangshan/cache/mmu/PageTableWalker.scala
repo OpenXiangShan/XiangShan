@@ -52,7 +52,7 @@ class PTWIO()(implicit p: Parameters) extends MMUIOBaseBundle with HasPtwConst {
       val jmp_bitmap_check = Bool() // super page in PtwCache ptw hit, but need bitmap check
       val pte = UInt(XLEN.W) // Page Table Entry
       val cfs = Vec(tlbcontiguous, Bool()) // Bitmap Check Failed Vector
-      val SPlevel = UInt(log2Up(Level).W)
+      val SPlevel = UInt(log2Up(Level + 1).W)
     })
   }))
   val resp = DecoupledIO(new Bundle {
@@ -119,14 +119,14 @@ class PTW()(implicit p: Parameters) extends XSModule with HasPtwConst with HasPe
   val satp = Mux(enableS2xlate, io.csr.vsatp, io.csr.satp)
   val s1Pbmte = Mux(req_s2xlate =/= noS2xlate, io.csr.hPBMTE, io.csr.mPBMTE)
 
-  val mptEn = if (HasMptCheck) (io.csr.mmpt.mode =/= 0.U) else false.B // enable mpt when mpt mode is not bare
-  val checkIntermediateNode = if (HasMptCheck) (io.csr.mmpt.optOutInNode === 0.U) else false.B
+  val mptEn = if (HasMptCheck) (io.csr.mmpt.get.mode =/= 0.U) else false.B // enable mpt when mpt mode is not bare
+  val checkIntermediateNode = if (HasMptCheck) (io.csr.mmpt.get.optOutInNode === 0.U) else false.B
 
   val current_mode = current_satp.mode
   val mode = satp.mode
   val hgatp = io.csr.hgatp
-  val flush = io.sfence.valid || io.csr.satp.changed || io.csr.vsatp.changed || io.csr.hgatp.changed || io.csr.priv.virtChanged || (if (HasMptCheck) io.csr.mmpt.changed else false.B)
-  // changes in mpt flush all
+  val flush = sfence.valid || io.csr.satp.changed || io.csr.vsatp.changed || hgatp.changed ||
+    io.csr.priv.virtChanged || io.csr.mmpt.map(_.changed).getOrElse(false.B)
   val s2xlate = enableS2xlate && !onlyS1xlate
   val level = RegInit(3.U(log2Up(Level + 1).W))
   val af_level = RegInit(3.U(log2Up(Level + 1).W)) // access fault return this level
@@ -804,13 +804,14 @@ class LLPTW(implicit p: Parameters) extends XSModule with HasPtwConst with HasPe
   val mbmc = io.csr.mbmc
   val bitmap_enable = (if (HasBitmapCheck) true.B else false.B) && mbmc.BME === 1.U && mbmc.CMODE === 0.U
 
-  val flush = io.sfence.valid || io.csr.satp.changed || io.csr.vsatp.changed || io.csr.hgatp.changed || io.csr.priv.virtChanged || (if (HasMptCheck) io.csr.mmpt.changed else false.B)
+  val flush = io.sfence.valid || io.csr.satp.changed || io.csr.vsatp.changed || io.csr.hgatp.changed ||
+    io.csr.priv.virtChanged || io.csr.mmpt.map(_.changed).getOrElse(false.B)
   val entries = RegInit(VecInit(Seq.fill(l2tlbParams.llptwsize)(0.U.asTypeOf(new LLPTWEntry()))))
   val state_idle :: state_hptw_req :: state_hptw_resp :: state_addr_check :: state_mem_req :: state_mem_waiting :: state_mem_out :: state_last_hptw_req :: state_last_hptw_resp :: state_cache :: state_bitmap_check :: state_bitmap_resp :: stage_mpt_req ::stage_mpt_resp :: Nil = Enum(14)
   val state = RegInit(VecInit(Seq.fill(l2tlbParams.llptwsize)(state_idle)))
 
-  val mptEn = if (HasMptCheck) (io.csr.mmpt.mode =/= 0.U) else false.B
-  val checkIntermediateNode = if (HasMptCheck) (io.csr.mmpt.optOutInNode === 0.U) else false.B
+  val mptEn = if (HasMptCheck) (io.csr.mmpt.get.mode =/= 0.U) else false.B
+  val checkIntermediateNode = if (HasMptCheck) (io.csr.mmpt.get.optOutInNode === 0.U) else false.B
   val is_emptys = state.map(_ === state_idle)
   val is_mems = state.map(_ === state_mem_req)
   val is_waiting = state.map(_ === state_mem_waiting)
@@ -1141,8 +1142,9 @@ class LLPTW(implicit p: Parameters) extends XSModule with HasPtwConst with HasPe
 
   if (HasBitmapCheck) {
     when (bitmap_arb.get.io.out.fire) {
+      val selectedIndex = bitmapIndex(bitmap_arb.get.io.out.bits.bmppn, mbmc)
       for (i <- state.indices) {
-        when (is_bitmap_req(i) && bitmap_arb.get.io.out.bits.bmppn === entries(i).ppn(ppnLen - 1, 0)) {
+        when (is_bitmap_req(i) && selectedIndex === bitmapIndex(entries(i).ppn, mbmc)) {
           state(i) := state_bitmap_resp
           entries(i).wait_id := bitmap_arb.get.io.chosen
         }
@@ -1349,7 +1351,7 @@ class HPTWIO()(implicit p: Parameters) extends MMUIOBaseBundle with HasPtwConst 
       val cfs = Vec(tlbcontiguous, Bool()) // Bitmap Check Failed Vector
       val hitway = UInt(l2tlbParams.l0nWays.W)
       val fromSP = Bool()
-      val SPlevel = UInt(log2Up(Level).W)
+      val SPlevel = UInt(log2Up(Level + 1).W)
     })
   }))
   val resp = DecoupledIO(new Bundle {
@@ -1389,11 +1391,12 @@ class HPTW()(implicit p: Parameters) extends XSModule with HasPtwConst {
   val hgatp = io.csr.hgatp
   val mpbmte = io.csr.mPBMTE
   val sfence = io.sfence
-  val flush = sfence.valid || hgatp.changed || io.csr.satp.changed || io.csr.vsatp.changed || io.csr.priv.virtChanged || (if (HasMptCheck) io.csr.mmpt.changed else false.B)
+  val flush = sfence.valid || io.csr.satp.changed || io.csr.vsatp.changed || hgatp.changed ||
+    io.csr.priv.virtChanged || io.csr.mmpt.map(_.changed).getOrElse(false.B)
   val mode = hgatp.mode
 
-  val mptEn = if (HasMptCheck) (io.csr.mmpt.mode =/= 0.U) else false.B // mpt bare mode will generate the circuit but not using it
-  val checkIntermediateNode = if (HasMptCheck) (io.csr.mmpt.optOutInNode === 0.U) else false.B
+  val mptEn = if (HasMptCheck) (io.csr.mmpt.get.mode =/= 0.U) else false.B // Bare disables MPT at runtime
+  val checkIntermediateNode = if (HasMptCheck) (io.csr.mmpt.get.optOutInNode === 0.U) else false.B
   // mbmc:bitmap csr
   val mbmc = io.csr.mbmc
   val bitmap_enable = (if (HasBitmapCheck) true.B else false.B) && mbmc.BME === 1.U && mbmc.CMODE === 0.U

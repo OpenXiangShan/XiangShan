@@ -134,7 +134,7 @@ object Extensions {
 
   case object Zksh extends UnprivExt(Seq(ZKSHType), tableZksh)
 
-  case object Smmtt extends PrivExt(Seq(SMMTTType), tableSmmtt)
+  case class Smmtt(bitmap: Boolean) extends PrivExt(Seq(SMMTTType), tableSmmtt(bitmap))
 
   case object Sdext extends PrivExt(Seq(SDEXTType), tableSdext)
 
@@ -173,7 +173,7 @@ object Extensions {
     Zifencei, Zimop, Zknd, Zkne, Zknh, Zksed, Zksh,
     // Zcb, Zcmop,
     ZfaF, ZfaD, ZfaZfh, Zfh, Zfhmin, ZfhminD,
-  ) ++ Option.when(p(XSCoreParamsKey).HasMptCheck && !p(XSCoreParamsKey).HasBitmapCheck)(Smmtt).toSeq
+  ) ++ Option.when(p(XSCoreParamsKey).HasMptCheck || p(XSCoreParamsKey).HasBitmapCheck)(Smmtt(p(XSCoreParamsKey).HasBitmapCheck)).toSeq
 
   trait HasInst { self: ExtBase =>
     val types: Seq[InstType]

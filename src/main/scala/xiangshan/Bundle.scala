@@ -36,6 +36,7 @@ import xiangshan.backend.Bundles.DynInst
 import xiangshan.backend.Bundles.UopIdx
 import xiangshan.backend.{BackendToIBufBundle, CtrlToFtqIO}
 import xiangshan.backend.fu.FuType
+import xiangshan.backend.fu.NewCSR.CSRDefines.BitmapMode
 import xiangshan.backend.fu.NewCSR.Mcontrol6
 import xiangshan.backend.fu.NewCSR.Tdata1Bundle
 import xiangshan.backend.fu.NewCSR.Tdata1Type
@@ -483,7 +484,7 @@ class MbmcStruct(implicit p: Parameters) extends XSBundle {
   val KEYIDEN = UInt(1.W)
   val BME = UInt(1.W)
   val CMODE = UInt(1.W)
-  val BCLEAR = UInt(1.W)
+  val GRANULARITY = UInt(2.W)
   val BMA = UInt(58.W)
 }
 
@@ -494,9 +495,14 @@ class TlbMbmcBundle(implicit p: Parameters) extends MbmcStruct {
     KEYIDEN := mc.KEYIDEN
     BME := mc.BME
     CMODE := mc.CMODE
-    BCLEAR := mc.BCLEAR
+    GRANULARITY := mc.GRANULARITY
     BMA := mc.BMA
   }
+
+  def is1G: Bool = GRANULARITY === BitmapMode.Bitmap1G.asUInt(1, 0)
+  def is2M: Bool = GRANULARITY === BitmapMode.Bitmap2M.asUInt(1, 0)
+  def is64K: Bool = GRANULARITY === BitmapMode.Bitmap64K.asUInt(1, 0)
+  def is4K: Bool = GRANULARITY === BitmapMode.Bitmap4K.asUInt(1, 0)
 }
 
 class MmptStruct(implicit p: Parameters) extends XSBundle { // add new mpt csr
@@ -515,7 +521,7 @@ class TlbCsrBundle(implicit p: Parameters) extends XSBundle {
   val vsatp = new TlbSatpBundle()
   val hgatp = new TlbHgatpBundle()
   val mbmc = new TlbMbmcBundle()
-  val mmpt = new TlbMmptBundle() // mpt csr
+  val mmpt = Option.when(HasBitmapCheck || HasMptCheck)(new TlbMmptBundle())
   val priv = new Bundle {
     val mxr = Bool()
     val sum = Bool()
@@ -556,7 +562,7 @@ class SfenceBundle(implicit p: Parameters) extends XSBundle {
     val flushPipe = Bool()
     val hv = Bool()
     val hg = Bool()
-    val mfence = Option.when(HasMptCheck) (Bool())
+    val mfence = Option.when(HasMptCheck || HasBitmapCheck) (Bool())
   }
 
   override def toPrintable: Printable = {

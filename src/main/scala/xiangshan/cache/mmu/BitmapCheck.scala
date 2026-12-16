@@ -32,7 +32,7 @@ class bitmapReqBundle(implicit p: Parameters) extends XSBundle with HasPtwConst 
     val bmppn = UInt(ppnLen.W)
     val id = UInt(log2Up(l2tlbParams.llptwsize+2).W)
     val vpn = UInt(vpnLen.W)
-    val level = UInt(log2Up(Level).W)
+    val level = UInt(log2Up(Level + 1).W)
     val way_info = UInt(l2tlbParams.l0nWays.W)
     val hptw_bypassed = Bool()
     val s2xlate = UInt(2.W)
@@ -63,8 +63,9 @@ class bitmapEntry(implicit p: Parameters) extends XSBundle with HasPtwConst {
   // bitmap check faild? : 0 success, 1 faild
   val cf = Bool()
   val hit = Bool()
+  val is4K = Bool()
   val cfs = Vec(tlbcontiguous,Bool())
-  val level = UInt(log2Up(Level).W)
+  val level = UInt(log2Up(Level + 1).W)
   val way_info = UInt(l2tlbParams.l0nWays.W)
   val hptw_bypassed = Bool()
   val n = Bool() // Napot
@@ -102,16 +103,14 @@ class bitmapIO(implicit p: Parameters) extends MMUIOBaseBundle with HasPtwConst 
 }
 
 class Bitmap(implicit p: Parameters) extends XSModule with HasPtwConst {
-  def getRealPPN(ppn: UInt, vpn: UInt, level: UInt, n: Bool): UInt = {
-    val nokeyid_ppn = Cat(0.U(KeyIDBits.W), ppn(ppnLen-KeyIDBits-1, 0))
-    val check_ppn = Mux(csr.mbmc.KEYIDEN.asBool, nokeyid_ppn, ppn)
+  def getRealPPN(check_ppn: UInt, vpn: UInt, level: UInt, n: Bool): UInt = {
     val effective_ppn = MuxLookup(level, 0.U)(Seq(
       3.U -> Cat(check_ppn(ppnLen - 1, vpnnLen * 3), vpn(vpnnLen * 3 - 1, 0)),
       2.U -> Cat(check_ppn(ppnLen - 1, vpnnLen * 2), vpn(vpnnLen * 2 - 1, 0)),
       1.U -> Cat(check_ppn(ppnLen - 1, vpnnLen), vpn(vpnnLen - 1, 0)),
       0.U -> Mux(n === 0.U, check_ppn(ppnLen - 1, 0), Cat(check_ppn(ppnLen - 1, pteNapotBits), vpn(pteNapotBits - 1, 0)))
     ))
-    effective_ppn
+    bitmapIndex(effective_ppn, csr.mbmc)
   }
 
   def getBitmapAddr(effective_ppn: UInt): UInt = {
@@ -122,7 +121,8 @@ class Bitmap(implicit p: Parameters) extends XSModule with HasPtwConst {
 
   val csr = io.csr
   val sfence = io.sfence
-  val flush = sfence.valid || csr.satp.changed || csr.vsatp.changed || csr.hgatp.changed || csr.priv.virtChanged
+  val flush = sfence.valid || csr.satp.changed || csr.vsatp.changed || csr.hgatp.changed ||
+    csr.priv.virtChanged || csr.mmpt.get.changed
   val bitmap_base = csr.mbmc.BMA << 6
 
   val entries = RegInit(VecInit(Seq.fill(l2tlbParams.llptwsize+2)(0.U.asTypeOf(new bitmapEntry()))))
@@ -160,13 +160,14 @@ class Bitmap(implicit p: Parameters) extends XSModule with HasPtwConst {
   }
 
   val req_real_ppn = getRealPPN(io.req.bits.bmppn, io.req.bits.vpn, io.req.bits.level, io.req.bits.n)
+  val resp_ptr = (io.mem.resp.bits.id - state.length.U)(log2Up(state.length) - 1, 0)
 
   val dup_vec = state.indices.map(i =>
     dupBitmapPPN(req_real_ppn, entries(i).ppn)
   )
   val dup_req_fire = mem_arb.io.out.fire && dupBitmapPPN(req_real_ppn, mem_arb.io.out.bits.ppn)
   val dup_vec_wait = dup_vec.zip(is_waiting).map{case (d, w) => d && w}
-  val dup_wait_resp = io.mem.resp.fire && VecInit(dup_vec_wait)(io.mem.resp.bits.id - (l2tlbParams.llptwsize + 2).U)
+  val dup_wait_resp = io.mem.resp.fire && VecInit(dup_vec_wait)(resp_ptr)
   val wait_id = Mux(dup_req_fire, mem_arb.io.chosen, ParallelMux(dup_vec_wait zip entries.map(_.wait_id)))
 
   val to_wait = Cat(dup_vec_wait).orR || dup_req_fire
@@ -190,6 +191,7 @@ class Bitmap(implicit p: Parameters) extends XSModule with HasPtwConst {
   when (io.req.fire) {
     state(enq_ptr) := enq_state
     entries(enq_ptr).ppn := req_real_ppn
+    entries(enq_ptr).is4K := csr.mbmc.is4K
     entries(enq_ptr).vpn := io.req.bits.vpn
     entries(enq_ptr).id := io.req.bits.id
     entries(enq_ptr).wait_id := Mux(to_wait, wait_id, enq_ptr)
@@ -219,6 +221,7 @@ class Bitmap(implicit p: Parameters) extends XSModule with HasPtwConst {
     val ptr = enq_ptr_reg
     val accessFault = io.pmp.resp.ld || io.pmp.resp.mmio
     entries(ptr).cf := accessFault
+    entries(ptr).hit := accessFault // Skip refill on PMP failure.
     for (i <- 0 until tlbcontiguous) {
       entries(ptr).cfs(i) := accessFault
     }
@@ -251,7 +254,7 @@ class Bitmap(implicit p: Parameters) extends XSModule with HasPtwConst {
       )
       val cm_dup_req_fire = mem_arb.io.out.fire && dupBitmapPPN(entries(i).ppn, mem_arb.io.out.bits.ppn)
       val cm_dup_vec_wait = cm_dup_vec.zip(is_waiting).map{case (d, w) => d && w}
-      val cm_dup_wait_resp = io.mem.resp.fire && VecInit(cm_dup_vec_wait)(io.mem.resp.bits.id - (l2tlbParams.llptwsize + 2).U)
+      val cm_dup_wait_resp = io.mem.resp.fire && VecInit(cm_dup_vec_wait)(resp_ptr)
       val cm_wait_id = Mux(cm_dup_req_fire, mem_arb.io.chosen, ParallelMux(cm_dup_vec_wait zip entries.map(_.wait_id)))
       val cm_to_wait = Cat(cm_dup_vec_wait).orR || cm_dup_req_fire
       val cm_to_mem_out = cm_dup_wait_resp
@@ -289,6 +292,7 @@ class Bitmap(implicit p: Parameters) extends XSModule with HasPtwConst {
       when (state(i) === state_mem_req && dupBitmapPPN(entries(i).ppn, mem_arb.io.out.bits.ppn)) {
         state(i) := state_mem_waiting
         entries(i).wait_id := mem_arb.io.chosen
+        entries(i).hit := mem_arb.io.chosen =/= i.U // Only the issuing entry refills.
       }
     }
   }
@@ -317,22 +321,19 @@ class Bitmap(implicit p: Parameters) extends XSModule with HasPtwConst {
     state.map(_ := state_idle)
   }
 
-  io.req.ready := !full
+  io.req.ready := !full && !flush
 
   // io.resp.ready always ture
   val wakeup_valid_1cycle = io.resp.valid && !entries(mem_ptr).hptw_bypassed && entries(mem_ptr).level === 0.U && entries(mem_ptr).n === 0.U
-  // when wakeup is stall, block resp valid too
-  val wakeup_stall = {
-    val valid = RegInit(false.B)
-    when (wakeup_valid_1cycle) { valid := true.B }
-    when (io.wakeup.fire) { valid := false.B }
-    valid
-  }
+  // A flush also cancels a pending L0 wakeup held by backpressure.
+  val wakeup_stall = RegInit(false.B)
+  wakeup_stall := io.wakeup.valid && !io.wakeup.ready
 
-  io.resp.valid := ParallelOR(is_having).asBool && !wakeup_stall
+  io.resp.valid := ParallelOR(is_having).asBool && !wakeup_stall && !flush
   // if cache hit, resp the cache's resp
   io.resp.bits.cf := entries(mem_ptr).cf
-  io.resp.bits.cfs := entries(mem_ptr).cfs
+  io.resp.bits.cfs := Mux(entries(mem_ptr).is4K, entries(mem_ptr).cfs,
+    VecInit(Seq.fill(tlbcontiguous)(entries(mem_ptr).cf)))
   io.resp.bits.id := entries(mem_ptr).id
 
   io.mem.req.valid := mem_arb.io.out.valid && !flush
@@ -344,7 +345,7 @@ class Bitmap(implicit p: Parameters) extends XSModule with HasPtwConst {
 
   io.mem.req.bits.hptw_bypassed := false.B
 
-  io.wakeup.valid := ValidHoldBypass(wakeup_valid_1cycle, io.wakeup.ready)
+  io.wakeup.valid := (wakeup_valid_1cycle || wakeup_stall) && !flush
   io.wakeup.bits.setIndex := DataHoldBypass(genPtwL0SetIdx(entries(mem_ptr).vpn), wakeup_valid_1cycle)
   io.wakeup.bits.tag := DataHoldBypass(entries(mem_ptr).vpn(vpnLen - 1, vpnLen - SPTagLen), wakeup_valid_1cycle)
   io.wakeup.bits.way_info := DataHoldBypass(entries(mem_ptr).way_info, wakeup_valid_1cycle)
@@ -353,7 +354,7 @@ class Bitmap(implicit p: Parameters) extends XSModule with HasPtwConst {
   io.wakeup.bits.s2xlate := DataHoldBypass(entries(mem_ptr).s2xlate, wakeup_valid_1cycle)
 
   // when don't hit, refill the data to bitmap cache
-  io.refill.valid := io.resp.valid && !entries(mem_ptr).hit
+  io.refill.valid := io.resp.fire && !entries(mem_ptr).hit
   io.refill.bits.tag := entries(mem_ptr).ppn
   io.refill.bits.data := entries(mem_ptr).data
 
@@ -403,8 +404,9 @@ class BitmapCache(implicit p: Parameters) extends XSModule with HasPtwConst {
 
   val csr = io.csr
   val sfence = io.sfence
-  val flush = sfence.valid || csr.satp.changed || csr.vsatp.changed || csr.hgatp.changed || csr.priv.virtChanged
-  val bitmap_cache_clear = csr.mbmc.BCLEAR
+  val flush = sfence.valid || csr.satp.changed || csr.vsatp.changed || csr.hgatp.changed ||
+    csr.priv.virtChanged || csr.mmpt.get.changed
+  val bitmap_cache_clear = sfence.valid && sfence.bits.mfence.getOrElse(false.B)
 
   val bitmapCacheEntryType = new bitmapCacheEntry(ReservedBits = l2tlbParams.bcReservedBits)
   val bitmapcache = Module(new SplittedSRAM(
@@ -515,7 +517,7 @@ class BitmapCache(implicit p: Parameters) extends XSModule with HasPtwConst {
     bitmapReplace.access(bcRefillIdx, bcVictimWay)
     bcv := bcv | bcRfvOH
   }
-  when (bitmap_cache_clear === 1.U) {
+  when (bitmap_cache_clear) {
     bcv := 0.U
   }
 

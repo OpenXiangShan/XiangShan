@@ -89,10 +89,10 @@ class MptOutputSwitchBox(implicit p: Parameters) extends XSModule with MPTCacheP
   val mptOutDataReg = Reg(new MptTlbRespBundle())
   val mptOutMptOnly = RegInit(false.B)
   val mptOutReqPA   = Reg(UInt(ppnLen.W))
-  val mptEn = io.csr.mmpt.mode =/= 0.U
+  val mptEn = io.csr.mmpt.get.mode =/= 0.U
 
   val flush = io.sfence.valid || io.csr.satp.changed || io.csr.vsatp.changed || io.csr.hgatp.changed ||
-    io.csr.priv.virtChanged || io.csr.mmpt.changed
+    io.csr.priv.virtChanged || io.csr.mmpt.get.changed
 
   when(io.mptOut.valid) {
     mptOutDataReg := mptOutDataWire
@@ -439,7 +439,7 @@ class MPTCache(implicit p: Parameters) extends XSModule with MPTCacheParam {
   val mfencevalid  = io.sfence.valid && io.sfence.bits.mfence.get
   val rs1IsX0      = io.sfence.bits.rs1
   val rs2IsX0      = io.sfence.bits.rs2
-  val sdidMatches  = io.sfence.bits.id === io.csr.mmpt.sdid
+  val sdidMatches  = io.sfence.bits.id === io.csr.mmpt.get.sdid
   // This MPT design supports partial cache flushing by PA. When flushing, in addition to leaf nodes, intermediate nodes are also invalidated
   when(mfencevalid) {
     when(rs1IsX0) {
@@ -448,9 +448,9 @@ class MPTCache(implicit p: Parameters) extends XSModule with MPTCacheParam {
       fencePA := rs2IsX0 || sdidMatches
     }
   }
-  val flushAll      = mfenceActive || io.csr.mmpt.changed
+  val flushAll      = mfenceActive || io.csr.mmpt.get.changed
   val flushPipeOnly = io.sfence.valid || io.csr.satp.changed || io.csr.vsatp.changed || io.csr.hgatp.changed ||
-    io.csr.priv.virtChanged || io.csr.mmpt.changed
+    io.csr.priv.virtChanged || io.csr.mmpt.get.changed
 
   val pipeFlowEn = Wire(Bool())
   val refilling     = Wire(Bool())
@@ -617,11 +617,11 @@ class MPTCache(implicit p: Parameters) extends XSModule with MPTCacheParam {
 
   }
   // // // // // // gen addr hit(l3-l1) at stage check // // // // // //
-  val missLevel = Mux(io.csr.mmpt.mode === 2.U, "b1000".U, "b0100".U)
+  val missLevel = Mux(io.csr.mmpt.get.mode === 2.U, "b1000".U, "b0100".U)
     // enablesmmpt52 = true, 0 delay since io.csr.mmpt.mode will not change during cache read
   val hitAddrLevelTemp = Mux(l1Hit, "b0001".U, Mux(l2Hit, "b0010".U, Mux(l3Hit, "b0100".U, missLevel)))
   val hitAddrDataTemp = Mux(l1Hit, l1hitPPN.data, Mux(l2Hit, l2hitPPN.data,
-    Mux(l3Hit, l3hitPPN.data, io.csr.mmpt.ppn(ppnLen - 1, 0))))
+    Mux(l3Hit, l3hitPPN.data, io.csr.mmpt.get.ppn(ppnLen - 1, 0))))
   val hitAddrData  = RegEnable(hitAddrDataTemp, stageDelay.bits.dataValid)
   val hitAddrLevel = RegEnable(hitAddrLevelTemp, stageDelay.bits.dataValid)
 
@@ -745,7 +745,7 @@ class MPTCache(implicit p: Parameters) extends XSModule with MPTCacheParam {
   val smmpt43MaxPpn = maxPpnForMode(smmpt43PAddrBits)
   val smmpt52MaxPpn = maxPpnForMode(smmpt52PAddrBits)
   val reqPpnForRangeCheck = stageCheck.bits.reqPA.pad(rangeCompareWidth)
-  val overRangeFault = MuxLookup(io.csr.mmpt.mode, false.B)(Seq(
+  val overRangeFault = MuxLookup(io.csr.mmpt.get.mode, false.B)(Seq(
     1.U -> (reqPpnForRangeCheck > smmpt43MaxPpn),
     2.U -> (reqPpnForRangeCheck > smmpt52MaxPpn)
   ))
@@ -963,7 +963,7 @@ class MptMissQueue(implicit p: Parameters) extends XSModule with MPTCacheParam {
   val io = IO(new MptMissQueueIO)
 
   val flush = io.csr.satp.changed || io.csr.vsatp.changed ||
-io.csr.hgatp.changed || io.csr.priv.virtChanged || io.sfence.valid || io.csr.mmpt.changed
+io.csr.hgatp.changed || io.csr.priv.virtChanged || io.sfence.valid || io.csr.mmpt.get.changed
   val reqFIFO = Module(new Queue(new MissCacheBundle(), entries = 4, pipe = true, hasFlush = true)).io
   // FIFO queue,record offset
   val fifoNotEmpty = reqFIFO.deq.valid
@@ -1095,7 +1095,7 @@ class MPTTableWalker(implicit p: Parameters) extends XSModule with MPTCacheParam
   // an in-flight translation transaction, so a change of any translation
   // context must invalidate its local FSM state.
   val flush = io.sfence.valid || io.csr.satp.changed || io.csr.vsatp.changed ||
-    io.csr.hgatp.changed || io.csr.priv.virtChanged || io.csr.mmpt.changed
+    io.csr.hgatp.changed || io.csr.priv.virtChanged || io.csr.mmpt.get.changed
 
   // PTW convention: true means that no response is currently expected.  The
   // L2TLB source ownership (io.mem.mask) remains asserted until the old
@@ -1139,10 +1139,10 @@ class MPTTableWalker(implicit p: Parameters) extends XSModule with MPTCacheParam
     mpteData := mpteResp.data
   }
 
-  val rootAddr = Cat(io.csr.mmpt.ppn(ppnLen - 1, 0),0.U(12.W))
+  val rootAddr = Cat(io.csr.mmpt.get.ppn(ppnLen - 1, 0),0.U(12.W))
   val checkRootPMP = Wire(Bool())
   val rootLevel = Mux(
-    io.csr.mmpt.mode === 2.U,
+    io.csr.mmpt.get.mode === 2.U,
     "b1000".U, // Smmpt52
     "b0100".U  // Smmpt43
   )
@@ -1299,7 +1299,7 @@ class MptChecker(implicit p: Parameters) extends XSModule with HasPtwConst {
   mptMissQueueInst.csr <> io.csr
   mptMissQueueInst.sfence <> io.sfence
 
-  val mptEn = io.csr.mmpt.mode =/= 0.U
+  val mptEn = io.csr.mmpt.get.mode =/= 0.U
 
   mptCacheInst.req.bits.mptOnly := io.req.bits.mptOnly // need some fix
   mptCacheInst.req.bits.reqPA   := io.req.bits.reqPA

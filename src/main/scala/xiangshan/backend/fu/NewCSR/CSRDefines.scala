@@ -187,10 +187,18 @@ object CSRDefines {
     val Bare   = Value(0.U)
     val Smmpt43 = Value(1.U)
     val Smmpt52 = Value(2.U)
-    val smmpt64 = Value(3.U)
-    val bitmapmode = Value("b1111".U)
-    // XiangShan only support Sv39 & Sv48 Page
-    override def isLegal(enumeration: CSREnumType): Bool = enumeration.isOneOf(Bare, Smmpt43, Smmpt52, bitmapmode)
+
+    override protected def legalValues: Seq[EnumType] = Seq(Bare, Smmpt43, Smmpt52)
+  }
+
+  object BitmapMode extends CSREnum with WARLApply {
+    val Bare = Value(0.U)
+    val Bitmap1G  = Value("b1100".U)
+    val Bitmap2M  = Value("b1101".U)
+    val Bitmap64K = Value("b1110".U)
+    val Bitmap4K  = Value("b1111".U)
+
+    override protected def legalValues: Seq[EnumType] = Seq(Bare, Bitmap1G, Bitmap2M, Bitmap64K, Bitmap4K)
   }
 
   object EnvCBIE extends CSREnum with WARLApply {

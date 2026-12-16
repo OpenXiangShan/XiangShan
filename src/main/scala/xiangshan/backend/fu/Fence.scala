@@ -59,6 +59,8 @@ class Fence(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg) {
   val sbEmpty = toSbuffer.sbIsEmpty
   val uop = RegEnable(io.in.bits, io.in.fire)
   val func = uop.ctrl.fuOpType
+  val isTlbFence = func === FenceOpType.sfence || func === FenceOpType.hfence_v ||
+    func === FenceOpType.hfence_g || (if (HasMptCheck || HasBitmapCheck) func === FenceOpType.mfence else false.B)
 
   // NOTE: icache & tlb & sbuffer must receive flush signal at any time
   sbuffer      := state === s_wait
@@ -66,7 +68,8 @@ class Fence(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg) {
   val useVmid   = io.in.bits.ctrl.fuOpType === FenceOpType.hfence_g
   val fenceAsid = io.in.bits.data.src(1)(AsidLength - 1, 0)
   val fenceVmid = Cat(0.U((AsidLength - VmidLength).W), io.in.bits.data.src(1)(VmidLength - 1, 0))
-  sfence.valid := state === s_tlb && (func === FenceOpType.sfence || func === FenceOpType.hfence_v || func === FenceOpType.hfence_g || (if (HasMptCheck) (func === FenceOpType.mfence) else false.B))
+  sfence.valid := state === s_tlb
+  sfence.bits.mfence.foreach(_ := func === FenceOpType.mfence)
   sfence.bits.rs1  := uop.data.imm(4, 0) === 0.U
   sfence.bits.rs2  := uop.data.imm(9, 5) === 0.U
   sfence.bits.flushPipe := uop.ctrl.flushPipe.get
@@ -74,14 +77,10 @@ class Fence(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg) {
   sfence.bits.hg := func === FenceOpType.hfence_g
   sfence.bits.addr := RegEnable(io.in.bits.data.src(0), io.in.fire)
   sfence.bits.id   := RegEnable(Mux(useVmid, fenceVmid, fenceAsid), io.in.fire)
-  
-  if (HasMptCheck) {
-    sfence.bits.mfence.get := func === FenceOpType.mfence
-  } // TODO:implement remaining mfence functionality, not yet finished!!!
 
   when (state === s_idle && io.in.valid) { state := s_wait }
   when (state === s_wait && func === FenceOpType.fencei && sbEmpty) { state := s_icache }
-  when (state === s_wait && ((func === FenceOpType.sfence || func === FenceOpType.hfence_g || func === FenceOpType.hfence_v || (if (HasMptCheck) (func === FenceOpType.mfence) else false.B)) && sbEmpty)) { state := s_tlb }
+  when (state === s_wait && isTlbFence && sbEmpty) { state := s_tlb }
   when (state === s_wait && func === FenceOpType.fence  && sbEmpty) { state := s_fence }
   when (state === s_wait && func === FenceOpType.nofence  && sbEmpty) { state := s_nofence }
   when (state =/= s_idle && state =/= s_wait) { state := s_idle }

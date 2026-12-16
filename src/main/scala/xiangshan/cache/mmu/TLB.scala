@@ -64,8 +64,8 @@ class TLB(Width: Int, nRespDups: Int = 1, q: TLBParameters)(implicit p: Paramete
   val sfence = DelayN(io.sfence, q.fenceDelay)
   val csr = DelayN(io.csr, q.fenceDelay)
 
-  val flush_mmu = sfence.valid || csr.satp.changed || csr.vsatp.changed || csr.hgatp.changed || csr.priv.virtChanged ||
-  (if (HasMptCheck) csr.mmpt.changed else false.B)
+  val flush_mmu = sfence.valid || csr.satp.changed || csr.vsatp.changed || csr.hgatp.changed ||
+    csr.priv.virtChanged || csr.mmpt.map(_.changed).getOrElse(false.B)
   val flush_pipe = io.flushPipe
   val redirect = io.redirect
   val req_in = req
@@ -131,7 +131,7 @@ class TLB(Width: Int, nRespDups: Int = 1, q: TLBParameters)(implicit p: Paramete
   val BareMode = Option.when(HasMptCheck)(
     csr.hgatp.mode === 0.U && csr.vsatp.mode === 0.U && csr.satp.mode === 0.U)
   val useReqS1Paddr = (0 until Width).map(i => RegNext(req(i).bits.no_translate))
-  val mptEn = Option.when(HasMptCheck)(csr.mmpt.mode =/= 0.U)
+  val mptEn = Option.when(HasMptCheck)(csr.mmpt.get.mode =/= 0.U)
   val vmEnable = Seq.fill(Width)(Wire(Bool()))
   val accessInfo = (0 until Width).map { i =>
     val info = Wire(new TlbAccessCheckInfo)

@@ -42,7 +42,7 @@ class L2TlbPrefetch(implicit p: Parameters) extends XSModule with HasPtwConst {
   }
 
   val flush = io.sfence.valid || io.csr.satp.changed || io.csr.vsatp.changed || io.csr.hgatp.changed ||
-    io.csr.priv.virtChanged || (if (HasMptCheck) io.csr.mmpt.changed else false.B)
+    io.csr.priv.virtChanged || io.csr.mmpt.map(_.changed).getOrElse(false.B)
   val next_line = get_next_line(io.in.bits.vpn)
   val next_req = RegEnable(next_line, io.in.valid)
   val input_valid = io.in.valid && !flush && !already_have(next_line)
