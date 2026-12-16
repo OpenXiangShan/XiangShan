@@ -80,6 +80,7 @@ seq_pkg.sv
 // ./base_seq/memblock_prefetch_window_line_main_sequence.sv
 // ./base_seq/memblock_prefetch_late_line_main_sequence.sv
 // ./base_seq/memblock_atomic_replacement_line_main_sequence.sv
+// ./base_seq/memblock_load_split_redirect_main_sequence.sv
 // ./base_seq/memblock_gpa_redirect_main_sequence.sv
 // ./base_seq/memblock_tlb_replay_stage_main_sequence.sv
 // ./base_seq/memblock_sq_exception_line_main_sequence.sv
@@ -106,9 +107,11 @@ seq_pkg.sv
 // ./virtual_sequence/memblock_dcache_store_merge_line_vseq.sv
 // ./virtual_sequence/memblock_l2_query_line_vseq.sv
 // ./virtual_sequence/memblock_sector_line_vseq.sv
+// ./virtual_sequence/memblock_lq_cancel_line_vseq.sv
 // ./virtual_sequence/memblock_prefetch_window_line_vseq.sv
 // ./virtual_sequence/memblock_prefetch_late_line_vseq.sv
 // ./virtual_sequence/memblock_atomic_replacement_line_vseq.sv
+// ./virtual_sequence/memblock_load_split_redirect_vseq.sv
 // ./virtual_sequence/memblock_csr_perf_event_line_vseq.sv
 // ./virtual_sequence/memblock_nc_outstanding_line_vseq.sv
 // ./virtual_sequence/memblock_pma_pmp_line_vseq.sv

@@ -33,6 +33,7 @@ class basicTest extends tcnt_test_base ;
                  vseq_name == "memblock_prefetch_late_line_vseq" ||
                  vseq_name == "memblock_atomic_replacement_line_vseq" ||
                  vseq_name == "memblock_lr_replacement_line_vseq" ||
+                 vseq_name == "memblock_load_split_redirect_vseq" ||
                  vseq_name == "memblock_lsq_adjacent_mask_line_vseq" ||
                  vseq_name == "memblock_lsq_replay_slot_sweep_101_vseq" ||
                  vseq_name == "memblock_lsq_replay_slot_sweep_111_vseq" ||
@@ -122,6 +123,7 @@ class basicTest extends tcnt_test_base ;
                   vseq_name == "memblock_prefetch_late_line_vseq" ||
                   vseq_name == "memblock_atomic_replacement_line_vseq" ||
                   vseq_name == "memblock_lr_replacement_line_vseq" ||
+                  vseq_name == "memblock_load_split_redirect_vseq" ||
                   vseq_name == "memblock_lsq_adjacent_mask_line_vseq" ||
                   vseq_name == "memblock_lsq_replay_slot_sweep_101_vseq" ||
                   vseq_name == "memblock_lsq_replay_slot_sweep_111_vseq" ||
