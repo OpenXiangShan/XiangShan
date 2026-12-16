@@ -225,6 +225,18 @@ class basicTest extends tcnt_test_base ;
             // 前端桥在独立场景中才需要 active agent；其他用例仍保持顶层输入 idle。
             real_smoke_cfg.u_frontend_bridge_agent_cfg.enabled =
                 (main_vseq_name == "memblock_frontend_bridge_line_vseq");
+            // 负向自测依赖两个 driver 分别注入 fence 和 CSR 的运输故障。
+            // 在子组件 build 前绑定本用例的实例，避免由回归参数拼装测试拓扑。
+            if (main_vseq_name == "memblock_csr_mapping_transport_negative_vseq") begin
+                set_inst_override_by_type(
+                    "env.u_fence_agent_agent.drv",
+                    fence_agent_agent_driver::get_type(),
+                    memblock_csr_mapping_negative_fence_driver::get_type());
+                set_inst_override_by_type(
+                    "env.u_csr_ctrl_agent_agent.drv",
+                    csr_ctrl_agent_agent_driver::get_type(),
+                    memblock_csr_mapping_negative_csr_driver::get_type());
+            end
             // 中文注释：basicTest 先解析 VSEQ_MAIN，再冻结 topology 并校验场景能力；
             // VSEQ 本身只读 snapshot，不拥有 mode 的设置或修正权限。
             seq_csr_common::initialize_control_worker_topology_from_plus(get_type_name());
