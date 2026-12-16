@@ -1620,12 +1620,163 @@ def _half_queue_update(recorder, dut, block, packet, count):
     return True
 
 
+def _half_jal_request(recorder, dut, previous, state, proof):
+    """Bind the remasked, stalled S2 request before the WB registers load."""
+    def read(stem):
+        return _read_ifu_internal(recorder, dut, stem)
+
+    ptr = read("s2_prevIBufEnqPtr_value")
+    slot = read("predChecker.mispredIdx_bits")
+    if (previous["cycle"] != proof["save_cycle"] or proof["incoming_half"] != 0
+            or ptr is None or not 0 <= ptr < _IBUFFER_ENTRY_COUNT or ptr != previous["s1_ptr"]
+            or previous["first_half"] != 1 or previous["second_ptr"] != ptr
+            or slot is None or not (ptr & 3) <= slot < _IFU_OUTPUT_SLOT_COUNT
+            or read("predChecker.mispredIdx_valid") != 1 or read("wbEnable") != 1
+            or read("wbValid") != 0 or read("s2_wbNotFlush") != 0
+            or read("s2_prevEndIsHalfRviInfo_valid") != 0
+            or read("io_toIBuffer_bits_exceptionMask") != 0):
+        return None
+    lane = f"s2_alignedInstrVec_{slot}_"
+    pc = _decode_pruned_pc(read(f"s2_alignedInstrPcVec_{slot}_addr"))
+    word = read(lane + "data")
+    start = proof["old"]["pc"]
+    # A cold JAL x0 has a direct attribute and no RAS action. Re-decode
+    # the independently read instruction instead of trusting either mux.
+    if (pc is None or not start <= pc <= proof["half_pc"] - 4 or word is None
+            or word & 0xFFF != 0x06F or word != _read_raw_instruction(recorder.env, pc, False)
+            or read(lane + "valid") != 1 or any(read(lane + field) != 0 for field in (
+                "isRvc", "isPredTaken", "invalidTaken", "blockSel", "isCrossBlockInstr"))):
+        return None
+    # Derive lane and valid width from the accepted S1 bytes. This profile
+    # contains one complete JAL, a compressed prefix/suffix and the saved low half.
+    line = previous["half_line"] >> (8 * (start & 63))
+    index = (pc - start) // 2
+    if (line >> (16 * index)) & 0xFFFFFFFF != word:
+        return None
+    if any((line >> (16 * i)) & 3 == 3 for i in range(proof["old"]["size"] - 1)
+           if i not in (index, index + 1)):
+        return None
+    shift = ptr & 3
+    count = index + 1
+    remask = ((1 << count) - 1) << shift
+    valid = ((1 << (proof["old"]["size"] - 2)) - 1) << shift
+    restore = (ptr + count) % _IBUFFER_ENTRY_COUNT
+    offered_owner = tuple(read(f"io_toIBuffer_bits_ftqPtr_{slot}_{key}") for key in ("flag", "value"))
+    if (slot != shift + index or read(lane + "endOffset") != index + 1
+            or offered_owner != proof["old"]["owner"] or read(f"io_toIBuffer_bits_instrs_{slot}") != word
+            or read(f"io_toIBuffer_bits_isRvc_{slot}") != 0
+            or read(f"io_toIBuffer_bits_instrEndOffset_{slot}_offset") != index + 1
+            or read("io_toIBuffer_bits_valid") != valid
+            or read("s2_fixedInstrValid") != remask or read("io_toIBuffer_bits_enqEnable") != remask
+            or state["s1_ptr"] != (ptr + valid.bit_count()) % _IBUFFER_ENTRY_COUNT
+            or read("s1_prevIBufEnqPtrDup_dup_1_value") != state["s1_ptr"] or not restore
+            or read("s2_firstEndHalfRvi_valid") != 1
+            or _decode_pruned_pc(read("s2_firstEndHalfRvi_bits_pc_addr")) != proof["half_pc"]
+            or read("s2_firstEndHalfRvi_bits_data") != proof["low"]):
+        return None
+    return dict(cycle=state["cycle"], slot=slot, pc=pc, instruction=word, block_pc=start,
+                owner=proof["old"]["owner"], end_offset=index + 1, target=pc + _decode_cfi_offset(word, 2),
+                attribute=(2, 0), block_sel=0, cross=0, prev_ptr=ptr, instr_count=count,
+                wb_restore_ptr=restore, speculative_ptr=state["s1_ptr"], enq_enable=remask, valid_mask=valid)
+
+
+def _half_registered_jal(recorder, dut, previous, state, proof, source):
+    """Require the same single-block JAL on both registered redirect paths."""
+    req = previous.get("jal_request")
+    if (not req or not proof["successor"] or proof["held_cycles"] != [req["cycle"]]
+            or req["cycle"] + 1 != state["cycle"] or req["target"] == source["target"]
+            or state["s1_ptr"] != req["speculative_ptr"]
+            or proof["stitched"] != _read_raw_instruction(recorder.env, proof["half_pc"], False)):
+        return None
+    lane = f"s2_alignedInstrVec_{req['slot']}_"
+    expected = {
+        "wbValid": 1, "wbEnable": 0, "s2_wbNotFlush": 1, "s0_flushFromBpu": 0,
+        "s1_fire": 0, "io_toIBuffer_ready": 0, "s2_prevIBufEnqPtr_value": req["prev_ptr"],
+        "s2_prevEndIsHalfRviInfo_valid": 0, "s2_firstEndHalfRvi_valid": 1,
+        "s2_firstEndHalfRvi_bits_pc_addr": proof["half_pc"] >> 1,
+        "s2_firstEndHalfRvi_bits_data": proof["low"],
+        "s2_fixedInstrValid": req["enq_enable"], "io_toIBuffer_bits_enqEnable": req["enq_enable"],
+        "io_toIBuffer_bits_valid": req["valid_mask"], "io_toIBuffer_bits_exceptionMask": 0,
+        f"s2_alignedInstrPcVec_{req['slot']}_addr": req["pc"] >> 1,
+        lane + "data": req["instruction"], lane + "valid": 1, lane + "endOffset": req["end_offset"],
+        **{lane + name: 0 for name in ("isRvc", "isPredTaken", "invalidTaken", "blockSel", "isCrossBlockInstr")},
+        "wbAlignFetchBlock_0_ftqIdx_flag": req["owner"][0],
+        "wbAlignFetchBlock_0_ftqIdx_value": req["owner"][1],
+        "wbAlignFetchBlock_0_startVAddr_addr": req["block_pc"] >> 1,
+        "wbPrevIBufEnqPtr_value": req["prev_ptr"], "wbInstrCount": req["instr_count"],
+        "s1_prevIBufEnqPtrDup_dup_1_value": state["s1_ptr"], "checkFlushWb_select": 0,
+        "predChecker.wbValid": 1, "predChecker.mispredIdxNext_valid": 1,
+        "predChecker.mispredIdxNext_bits": req["slot"], "predChecker.fixedIsJumpNext": 1,
+        "predChecker.io_resp_stage2Out_checkerRedirect_valid": 1,
+    }
+    # FTQ ownership uses blockSel | isCrossBlockInstr. The half mux uses
+    # raw blockSel only. Both ends must agree for this single-block proof.
+    for which in ("First", "Total"):
+        expected[f"wb{which}EndHalfRvi_valid"] = 1
+        expected[f"wb{which}EndHalfRvi_bits_pc_addr"] = proof["half_pc"] >> 1
+        expected[f"wb{which}EndHalfRvi_bits_data"] = proof["low"]
+    attrs = dict(attribute_branchType=req["attribute"][0], attribute_rasAction=req["attribute"][1],
+                 taken=1, isRVC=0)
+    checker = dict(**attrs, invalidTaken=0, notCfiTaken=0, blockSel=req["block_sel"], isCrossBlockInstr=req["cross"],
+                   endOffset=req["end_offset"], target_addr=req["target"] >> 1)
+    outbound = dict(**attrs, pc=req["block_pc"], ftqIdx_flag=req["owner"][0],
+                    ftqIdx_value=req["owner"][1], ftqOffset=req["end_offset"],
+                    target=req["target"], canTrain=1, isMisPred=1)
+    expected.update({"predChecker.io_resp_stage2Out_checkerRedirect_bits_" + k: v for k, v in checker.items()})
+    expected.update({"io_toFtq_wbRedirect_bits_" + k: v for k, v in outbound.items()})
+    if any(_read_ifu_internal(recorder, dut, key) != val for key, val in expected.items()):
+        return None
+    # Ifu.scala gates selected.valid with invalidTaken. A real saved tail
+    # is present, but the cold JAL does not request half restoration.
+    return dict(**req, half_pc=proof["half_pc"], half_data=proof["low"], selected_half_valid=1,
+                wb_half_valid=0, checker=checker, outbound=outbound, s2_wb_not_flush=1)
+
+
+def _half_ftq_matches(recorder, dut, source=None):
+    backend = source is not None
+    expected = {"ifuRedirect_valid": 0, "ifuResolve_valid": 0,
+                "backendRedirect_valid": int(backend), "redirect_1_valid": int(backend)}
+    if backend:
+        expected.update(resolveQueue_io_backendRedirectPtr_flag=source["owner"][0],
+                        resolveQueue_io_backendRedirectPtr_value=source["owner"][1],
+                        backendRedirect_bits_ftqOffset=source["offset"])
+    return all(recorder._try_read_dut_signal(dut, "Frontend_top.Frontend.inner_ftq." + stem) == value
+               for stem, value in expected.items())
+
+
+def _half_wb_recovery_clean(recorder, dut, state, proof):
+    def read(stem):
+        return _read_ifu_internal(recorder, dut, stem)
+
+    if not _half_ftq_matches(recorder, dut):
+        return False
+    if state["cycle"] == proof["flush_cycle"] + 1:
+        if (read("io_fromICache_req_valid"), state["s0_fire"], read("s1_fire")) != (0, 0, 0):
+            return False
+    if proof["phase"] == "enqueue":
+        block = proof["recovery"]
+        return (recorder._try_read_dut_signal(dut, "Frontend_top.io_backend_toIBuf_decodeCanAccept") == 1
+                and recorder._try_read_dut_signal(dut, "Frontend_top.io_backend_toIBuf_resumingVType") == 0
+                and read("wbValid") == 1 and read("wbPrevIBufEnqPtr_value") == 0
+                and read("wbInstrCount") == len(proof["packet"])
+                and _decode_pruned_pc(read("wbAlignFetchBlock_0_startVAddr_addr")) == block["pc"]
+                and (read("wbAlignFetchBlock_0_ftqIdx_flag"), read("wbAlignFetchBlock_0_ftqIdx_value"))
+                == block["owner"])
+    if read("wbValid") != 0 or read("wbEnable") != int(proof["phase"] == "s2"):
+        return False
+    if proof["phase"] == "s2":
+        return read("s2_prevIBufEnqPtr_value") == 0
+    return read("s1_prevIBufEnqPtrDup_dup_1_value") == 0
+
+
 def _advance_half_recovery(recorder, dut, cycle, state, proof, ftq_size):
     """Track the first recovery through S0, S1, S2 fire and actual queue update."""
     def read(stem):
         return _read_ifu_internal(recorder, dut, stem)
 
     phase = proof["phase"]
+    if "writeback" in proof and not _half_wb_recovery_clean(recorder, dut, state, proof):
+        return None
     count = recorder._try_read_dut_signal(dut, "Frontend_top.Frontend.inner_ibuffer.numValid")
     if phase == "enqueue":
         packet = proof["packet"]
@@ -1634,6 +1785,11 @@ def _advance_half_recovery(recorder, dut, cycle, state, proof, ftq_size):
                 **proof, "event": "cacheable_half_redirect_recovery", "check_cycle": cycle,
                 "lanes": len(packet), "queue_count": count,
             }
+            if "writeback" in proof:
+                evidence["event"] = "registered_wb_half_cancellation"
+                mark_owner_v3_checked(recorder, "BIN-951", cycle, evidence,
+                                      producer="ifu_registered_wb_cleanup_sampler")
+                return None
             for bin_id in ("BIN-920", "BIN-960"):
                 mark_owner_v3_checked(recorder, bin_id, cycle, evidence,
                                       producer="ifu_redirect_cleanup_sampler")
@@ -1708,7 +1864,10 @@ def _advance_half_redirect(recorder, dut, cycle, previous, state):
     if proof is None and (state["s0_half"] != 1 or read("s1_totalEndIsHalfRvi") != 1
                           or state["s1_valid"] != 1 or read("s1_fire") != 1):
         return None
-    if (state["wb"], read("uncacheRedirect_valid"), read("io_toFtq_wbRedirect_valid")) != (0, 0, 0):
+    redirects = (state["wb"], read("uncacheRedirect_valid"), read("io_toFtq_wbRedirect_valid"))
+    collision = (redirects == (1, 0, 1) and state["ifu_redirect"] == 1
+                 and proof is not None and proof["phase"] == "old")
+    if redirects != (0, 0, 0) and not collision:
         return None
     config = getattr(getattr(recorder.env, "config", None), "backend", None)
     ftq_size = int(getattr(config, "ftq_size", 64))
@@ -1734,6 +1893,8 @@ def _advance_half_redirect(recorder, dut, cycle, previous, state):
             return None
         proof = dict(phase="old", old=old, old_s0_cycle=previous["cycle"], save_cycle=cycle, half_pc=pc, low=low,
                      incoming_half=previous["s0_half"], held_cycles=[], successor=None)
+        state.update(half_line=line, first_half=read("s1_firstEndIsHalfRvi"),
+                     second_ptr=read("s1_prevIBufEnqPtrDup_dup_1_value"))
     else:
         old, pc, low = proof["old"], proof["half_pc"], proof["low"]
         if (state["s0_half"] != 1 or state["s2_valid"] != 1 or read("s2_totalEndHalfRvi_valid") != 1
@@ -1770,7 +1931,12 @@ def _advance_half_redirect(recorder, dut, cycle, previous, state):
                     or not 0 < circular_distance(*old["owner"], *source["owner"], ftq_size) < ftq_size
                     or source["target"] in (pc, pc + 2)):
                 return None
-            if successor:
+            if collision:
+                wb = _half_registered_jal(recorder, dut, previous, state, proof, source)
+                if not wb or not _half_ftq_matches(recorder, dut, source):
+                    return None
+                proof["writeback"] = wb
+            elif successor:
                 if proof.get("stitch_cycle") not in proof["held_cycles"]:
                     return None
             elif state["s1_half_valid"] != 0 or cycle != proof["save_cycle"] + 1:
@@ -1781,6 +1947,8 @@ def _advance_half_redirect(recorder, dut, cycle, previous, state):
             return proof
         if (read("io_toIBuffer_valid"), read("io_toIBuffer_ready"), read("s1_fire")) != (1, 0, 0):
             return None
+        if state["backend"] == 1 and state["s0_fire"] == 1 and _half_ftq_matches(recorder, dut):
+            state["jal_request"] = _half_jal_request(recorder, dut, previous, state, proof)
         proof["held_cycles"].append(cycle)
 
     if previous.get("backend") != 0 or state["backend"] not in (0, 1):
@@ -3472,6 +3640,10 @@ def _sample_predchecker_v3(recorder, dut, cycle: int) -> None:
     if not hasattr(recorder, "_ifu_predchecker_v3_target_kinds"):
         recorder._ifu_predchecker_v3_target_kinds = set()
     pending = getattr(recorder, "_ifu_predchecker_v3_pending", None)
+    # The response is registered. Re-entering this cycle must not consume
+    # the held S2 request just sampled as the source of the current WB.
+    if pending is not None and int(pending["cycle"]) == int(cycle):
+        return
     training_pending = getattr(recorder, "_ifu_not_cfi_training_pending", None)
     if training_pending is not None and int(cycle) > int(training_pending["cycle"]):
         resolve_valid = _read_ftq_first(recorder, dut, "ifuResolve_valid")

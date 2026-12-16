@@ -44,7 +44,7 @@ def _samples(case):
     return rows
 
 
-def _replay(tmp_path, case, rows, *, missing=None, repeat=False):
+def _replay(tmp_path, case, rows, *, missing=None, repeat=False, paths=_PATHS):
     hub, env, dut, memory = _make_recorder(tmp_path)
     sink = hub.toffee_sink
     runtime = create_toffee_runtime(hub, sink)
@@ -61,7 +61,7 @@ def _replay(tmp_path, case, rows, *, missing=None, repeat=False):
         # The public input has already been driven for the next rise.
         # The qualified backing signal still belongs to this sample.
         drive = rows[index + 1] if index + 1 < len(rows) else row
-        for key, path in _PATHS.items():
+        for key, path in paths.items():
             if key != missing:
                 dut.set(path, row.get(key, 0))
                 if path.startswith("Frontend_top.io_backend_"):
@@ -100,6 +100,7 @@ def test_half_redirect_native_once_after_queue_update(tmp_path, case):
         assert proof["offer_cycle"] + 1 == proof["check_cycle"] == rows[-1]["cycle"]
     assert sink.hit_count_by_bin_id("BIN-923") == 1
     assert sink.hit_count_by_bin_id("BIN-950") == 0
+    assert sink.hit_count_by_bin_id("BIN-951") == 0
 
 
 def test_attached_first_stitch_only_on_flush_is_not_a_held_stitch(tmp_path):

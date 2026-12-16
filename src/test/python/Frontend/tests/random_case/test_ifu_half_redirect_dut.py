@@ -70,6 +70,8 @@ LANES = tuple(field for i in range(32) for field in (
 def aliases(path):
     if path == IFU + "reset":
         return ("Frontend_top.Frontend._resetGen_o_reset",)
+    if path == "Frontend_top.Frontend.inner_ftq.io_toBpu_redirect_bits_target_addr":
+        return ("Frontend_top.Frontend._inner_ftq_io_toBpu_redirect_bits_target_addr",)
     if path.startswith(IFU):
         stem = path[len(IFU):]
         return path, "Frontend_top.Frontend._inner_ifu_" + stem, "inner_ifu." + stem
@@ -78,7 +80,7 @@ def aliases(path):
     return (path,)
 
 
-def attach(env, case, rows, paths):
+def attach(env, case, rows, paths, probes=PROBES):
     handles = {}
 
     def read(path):
@@ -93,7 +95,7 @@ def attach(env, case, rows, paths):
         assert cycle == env.current_cycle + 1, "unpaired low phase"
         if not rows and not read(IFU + "s0_fire") and not read(PROBES["redirect"]):
             return
-        row = {key: read(path) for key, path in PROBES.items()}
+        row = {key: read(path) for key, path in probes.items()}
         row["cycle"] = cycle
         if row["s2_valid_valid"] and row["s2_fetchBlock_0_startVAddr_addr"] << 1 == case.target:
             row.update({stem: read(IFU + stem) for stem in LANES})
@@ -108,12 +110,16 @@ def attach(env, case, rows, paths):
 )
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case.name)
 def test_native_half_redirect(env, case):
+    run_half_case(env, case, "cacheable/half-redirect", DELAYS[case.phase], PROBES, check_edges)
+
+
+def run_half_case(env, case, scenario, delay, probes, check):
     root = Path(os.environ["TB_ARTIFACT_DIR"])
     rows, paths = [], {}
     proof, error, status = None, None, Outcome.RUNTIME_ERROR
     trace = None
     try:
-        record_scenario(env, "cacheable/half-redirect", base_seed=case.seed, seed=case.seed,
+        record_scenario(env, scenario, base_seed=case.seed, seed=case.seed,
                         parameters=case.manifest())
         LoadProgramSequence(image=ProgramImage(case.image, BASE), step_cycles=0).run(env)
         env.initialize(reset_vector=BASE, bare_mode=True, reset_cycles=20)
@@ -121,15 +127,15 @@ def test_native_half_redirect(env, case):
         env.monitor.set_expected_pc(BASE)
         trace = case.trace()
         env.backend_model.set_golden_trace(trace)
-        env.backend_model.redirect_min_delay = env.backend_model.redirect_max_delay = DELAYS[case.phase]
-        attach(env, case, rows, paths)
+        env.backend_model.redirect_min_delay = env.backend_model.redirect_max_delay = delay
+        attach(env, case, rows, paths, probes)
         for _ in range(1024):
             env.step(1)
             if trace.cursor >= 18:
                 break
         assert not env.monitor.get_errors() and not env.get_errors(), "frontend monitor or checker error"
         assert rows and rows[-1]["cycle"] <= env.current_cycle, "low sample lacks completed rise"
-        proof = check_edges(case, rows)
+        proof = check(case, rows)
         assert trace.cursor >= 18, "incomplete golden recovery"
         observed = [o for o in env.monitor.observations if o.cycle > proof["flush"]]
         expected = trace.entries[2:2 + len(observed)]

@@ -267,8 +267,8 @@ def _check_recovery(case, rows, source_owner):
                 post_flush_half_valid=rows[1]["s1_prevEndHalfRviInfo_valid"])
 
 
-def check_edges(case, rows):
-    """Grade consecutive settled low samples paired with completed rising edges."""
+def _redirect_window(case, rows):
+    """Locate the accepted backend redirect and its paired physical flush."""
     assert rows and all(b["cycle"] == a["cycle"] + 1 for a, b in zip(rows, rows[1:])), "edge gap"
     redirects = [i for i, s in enumerate(rows) if s["redirect"]]
     if not redirects:
@@ -282,6 +282,12 @@ def check_edges(case, rows):
     for s in rows:
         assert s["s0_fire"] == (s["io_fromICache_req_valid"] and s["io_fromICache_req_ready"] and not s["s0_flush"])
         assert s["s2_fire"] == (s["io_toIBuffer_valid"] and s["io_toIBuffer_ready"])
+    return index, flush_index, source
+
+
+def check_edges(case, rows):
+    """Grade consecutive settled low samples paired with completed rising edges."""
+    index, flush_index, source = _redirect_window(case, rows)
     for s in rows[index:]:
         assert not s["reset"] and not s["wbRedirect_valid"] and not s["io_toFtq_wbRedirect_valid"]
     old = _check_old_half(case, rows, flush_index, source)
