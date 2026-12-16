@@ -65,6 +65,8 @@ class basicTest extends tcnt_test_base ;
                   vseq_name == "memblock_dtlb_0804_live_vseq" ||
                  vseq_name == "memblock_dispatch_manual_control_vseq" ||
                  vseq_name == "memblock_csr_random_config_vseq" ||
+                 vseq_name == "memblock_gpa_redirect_vseq" ||
+                  vseq_name == "memblock_tlb_replay_stage_vseq" ||
                  vseq_name == "memblock_pmm10_real_vseq" ||
                  vseq_name == "memblock_pmm11_real_vseq" ||
                  vseq_name == "memblock_pmm00_preaf_real_vseq" ||
@@ -88,6 +90,8 @@ class basicTest extends tcnt_test_base ;
                  vseq_name == "memblock_dispatch_real_cbo_fault_cold_isolated_vseq" ||
                  vseq_name == "memblock_dispatch_manual_control_vseq" ||
                  vseq_name == "memblock_csr_random_config_vseq" ||
+                 vseq_name == "memblock_gpa_redirect_vseq" ||
+                 vseq_name == "memblock_tlb_replay_stage_vseq" ||
                  vseq_name == "memblock_pmm10_real_vseq" ||
                  vseq_name == "memblock_pmm11_real_vseq" ||
                  vseq_name == "memblock_pmm00_preaf_real_vseq" ||
