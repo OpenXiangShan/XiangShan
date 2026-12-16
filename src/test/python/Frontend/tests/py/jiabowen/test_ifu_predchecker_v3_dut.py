@@ -1350,6 +1350,9 @@ def test_fe_ifu_predchecker_cfi_width_and_position_faults(env) -> None:
     assert env.functional_coverage.key_hit(
         "ifu_v3_boundary_owner_model", "owner_leaf_087"
     )
+    # Keep the waveform open through the registered checkerRedirect edge and
+    # the following cycle so the independent FST postgate can replay it.
+    env.step(2)
 
     assert not env.monitor.get_errors()
 
@@ -1460,6 +1463,9 @@ def test_fe_ifu_predchecker_rvi_jal_cross_block_not_taken(env) -> None:
     assert env.functional_coverage.key_hit(
         "ifu_v3_boundary_owner_model", "owner_leaf_078"
     )
+    # Keep the waveform open through the registered checkerRedirect edge and
+    # the following cycle so the independent FST postgate can replay it.
+    env.step(2)
     assert not env.monitor.get_errors()
 
 
@@ -1494,4 +1500,7 @@ def test_fe_ifu_predchecker_rvi_jalr_cross_block_not_taken(env) -> None:
     assert env.functional_coverage.key_hit(
         "ifu_v3_boundary_owner_model", "owner_leaf_084"
     )
+    # Keep the waveform open through the registered checkerRedirect edge and
+    # the following cycle so the independent FST postgate can replay it.
+    env.step(2)
     assert not env.monitor.get_errors()
