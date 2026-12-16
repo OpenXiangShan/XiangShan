@@ -6,8 +6,7 @@ import xiangshan.backend.datapath.DataConfig._
 import xiangshan.backend.datapath.RdConfig._
 import xiangshan.backend.issue.{FpScheduler, IntScheduler}
 
-/** Check the static RF read order used to break ties within one ROB slot.
-  * Requests from different slots still use ROB age in [[OldestArbiter]].
+/** Check the configured priority order used for all shared RF reads.
   *
   * A uop must win every required read and clear the issue-time WB collision check.
   * In the example below, an arrow points from the preferred EXU to the one it blocks:

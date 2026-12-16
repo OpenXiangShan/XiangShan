@@ -262,7 +262,6 @@ class FltRegionImp(
         else sssink.valid := false.B
         sssink.bits.issueValid := false.B
         sssink.bits.addr := ssource2.psrc(i)
-        sssink.bits.robIdx := ssource1.bits.robIdx
         ssource1.ready := sssink.ready
       }
     }
@@ -274,7 +273,6 @@ class FltRegionImp(
         exuArb(raddr.srcIdx).valid := raddr.ren
         exuArb(raddr.srcIdx).bits.issueValid := false.B
         exuArb(raddr.srcIdx).bits.addr := raddr.addr
-        exuArb(raddr.srcIdx).bits.robIdx := raddr.robIdx
       }
     }
   }
@@ -284,7 +282,6 @@ class FltRegionImp(
         src.valid := issuePipes(iqIdx)(exuIdx).out.is0FpRdAddr(srcIdx).ren
         src.bits.issueValid := false.B
         src.bits.addr := issuePipes(iqIdx)(exuIdx).out.is0FpRdAddr(srcIdx).addr
-        src.bits.robIdx := issuePipes(iqIdx)(exuIdx).out.is0FpRdAddr(srcIdx).robIdx
         // TODO
         src.bits.bankValidVec.foreach(x => x := 0.U.asTypeOf(x))
       }
@@ -302,7 +299,6 @@ class FltRegionImp(
           arbInSeq(srcIdx).valid := allFpRFReadArbiterIn(iqIdx)(exuIdx)(srcIdx).valid
           arbInSeq(srcIdx).bits.issueValid := false.B
           arbInSeq(srcIdx).bits.addr := allFpRFReadArbiterIn(iqIdx)(exuIdx)(srcIdx).bits.addr
-          arbInSeq(srcIdx).bits.robIdx := allFpRFReadArbiterIn(iqIdx)(exuIdx)(srcIdx).bits.robIdx
           allFpRFReadArbiterIn(iqIdx)(exuIdx)(srcIdx).ready := arbInSeq(srcIdx).ready
         } else {
           println(s"fltRFReadArbiter.io.in is zero: iqIdx = $iqIdx, exuIdx = $exuIdx, srcIdx = $srcIdx")
