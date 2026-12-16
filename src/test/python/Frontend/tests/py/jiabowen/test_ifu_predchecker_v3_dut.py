@@ -19,7 +19,7 @@ _CNOP = 0x0001
 _ADDI_X0_X0_0 = 0x00000013
 _BRANCH_SAME_TARGET = 0x02000163
 _C_JALR_X1 = 0x9082
-_JALR_X0_X1_0 = 0x00008067
+_JALR_X0_X0_0 = 0x00000067
 _CROSS_TRAIN_LOOP_OFFSET = 0x3E
 _CROSS_TRAIN_RVI_OFFSET = 0x5E
 _CROSS_TRAIN_SECOND_START_OFFSET = 0x60
@@ -146,6 +146,31 @@ def _cross_block_not_taken_training_loop(*, stitch_rvi: bool = False) -> bytes:
     return b"".join(int(halfword).to_bytes(2, "little") for halfword in halfwords)
 
 
+def _cross_block_second_start_taken_training_loop() -> bytes:
+    """Train a taken CFI at block1 offset 0 across a 0x3e -> 0x60 boundary.
+
+    Block0 at 0x3e is a 17-halfword fall-through ending at 0x60.  A C.J at
+    0x60 trains BPU position 0 for the second block, while 0x5e remains a
+    16-bit C.NOP.  Replacing 0x5e..0x61 with one 32-bit RVI turns it into a
+    cross-block Non-CFI whose trained taken bit lands at position 15.
+    """
+
+    halfwords: list[int] = [_CNOP] * (_CROSS_TRAIN_SECOND_START_OFFSET // 2)
+    assert len(halfwords) * 2 == _CROSS_TRAIN_SECOND_START_OFFSET
+    halfwords.append(
+        _c_j(_CROSS_TRAIN_LONG_BLOCK_OFFSET - _CROSS_TRAIN_SECOND_START_OFFSET)
+    )
+    halfwords.extend(
+        [_CNOP] * ((_CROSS_TRAIN_LONG_BLOCK_OFFSET - len(halfwords) * 2) // 2)
+    )
+    assert len(halfwords) * 2 == _CROSS_TRAIN_LONG_BLOCK_OFFSET
+    halfwords.append(
+        _c_j(_CROSS_TRAIN_LOOP_OFFSET - _CROSS_TRAIN_LONG_BLOCK_OFFSET)
+    )
+    halfwords.extend([_CNOP] * 64)
+    return b"".join(int(halfword).to_bytes(2, "little") for halfword in halfwords)
+
+
 def _load_cross_block_not_taken_training_and_reset(env, *, stitch_rvi: bool = False) -> int:
     payload = _cross_block_not_taken_training_loop(stitch_rvi=stitch_rvi)
     LoadProgramSequence(
@@ -157,6 +182,25 @@ def _load_cross_block_not_taken_training_and_reset(env, *, stitch_rvi: bool = Fa
         miss_latency=8,
         miss_rate=0.0,
         seed=0x976,
+    )
+    loop_start = _BASE + _CROSS_TRAIN_LOOP_OFFSET
+    env.initialize(reset_vector=loop_start, bare_mode=True, reset_cycles=20)
+    env.monitor.clear()
+    env.monitor.set_expected_pc(loop_start)
+    return _BASE + _CROSS_TRAIN_RVI_OFFSET
+
+
+def _load_cross_block_second_start_taken_training_and_reset(env) -> int:
+    payload = _cross_block_second_start_taken_training_loop()
+    LoadProgramSequence(
+        image=ProgramImage(payload=payload, base_addr=_BASE),
+        step_cycles=0,
+    ).run(env)
+    env.icache_agent.configure(
+        hit_latency=1,
+        miss_latency=8,
+        miss_rate=0.0,
+        seed=0x985,
     )
     loop_start = _BASE + _CROSS_TRAIN_LOOP_OFFSET
     env.initialize(reset_vector=loop_start, bare_mode=True, reset_cycles=20)
@@ -213,6 +257,11 @@ def _s2_has_predicted_taken_at(recorder, target_pc: int) -> bool:
 
 
 def _s2_has_cross_training_window(recorder) -> bool:
+    if (
+        _read_required(recorder, _IFU_PREFIX + "s2_valid_valid") != 1
+        or _read_required(recorder, _IFU_PREFIX + "s2_flush") != 0
+    ):
+        return False
     block_prefixes = tuple(f"{_IFU_PREFIX}s2_fetchBlock_{index}_" for index in range(2))
     if any(_read_required(recorder, prefix + "valid") != 1 for prefix in block_prefixes):
         return False
@@ -225,14 +274,33 @@ def _s2_has_cross_training_window(recorder) -> bool:
         << 1
         for prefix in block_prefixes
     )
+    sizes = tuple(_read_required(recorder, prefix + "size") for prefix in block_prefixes)
     taken_valid = tuple(
         _read_required(recorder, prefix + "takenCfiOffset_valid")
         for prefix in block_prefixes
     )
-    return starts == (
-        _BASE + _CROSS_TRAIN_LOOP_OFFSET,
-        _BASE + _CROSS_TRAIN_SECOND_START_OFFSET,
-    ) and taken_valid == (0, 1)
+    taken_bits = tuple(
+        _read_required(recorder, prefix + "takenCfiOffset_bits")
+        for prefix in block_prefixes
+    )
+    ftq = tuple(
+        (
+            _read_required(recorder, prefix + "ftqIdx_flag"),
+            _read_required(recorder, prefix + "ftqIdx_value"),
+        )
+        for prefix in block_prefixes
+    )
+    return (
+        starts
+        == (
+            _BASE + _CROSS_TRAIN_LOOP_OFFSET,
+            _BASE + _CROSS_TRAIN_SECOND_START_OFFSET,
+        )
+        and sizes == (17, 11)
+        and taken_valid == (0, 1)
+        and taken_bits == (16, 10)
+        and ftq[0] != ftq[1]
+    )
 
 
 def _warm_until_prediction(env, branch_pc: int, max_cycles: int = 6000) -> None:
@@ -263,6 +331,99 @@ def _warm_until_cross_training_window(env, max_cycles: int = 4000) -> None:
     raise AssertionError(
         {
             "reason": "17+11 fixture did not reach its explicit two-fetch window",
+            "cycles": int(max_cycles),
+            "backend": env.backend_model.get_stats(),
+            "icache": env.icache_agent.get_stats(),
+        }
+    )
+
+
+def _s2_fetch_block_values(recorder, index: int) -> dict:
+    prefix = f"{_IFU_PREFIX}s2_fetchBlock_{index}_"
+    start_addr = _read_required(
+        recorder,
+        prefix + "startVAddr_addr",
+        prefix.replace(".__Vtogcov__", ".") + "startVAddr_addr",
+    )
+    return {
+        "valid": _read_required(recorder, prefix + "valid"),
+        "start": int(start_addr) << 1,
+        "size": _read_required(recorder, prefix + "size"),
+        "taken_valid": _read_required(recorder, prefix + "takenCfiOffset_valid"),
+        "taken_bits": _read_required(recorder, prefix + "takenCfiOffset_bits"),
+        "ftq": (
+            _read_required(recorder, prefix + "ftqIdx_flag"),
+            _read_required(recorder, prefix + "ftqIdx_value"),
+        ),
+    }
+
+
+def _s2_has_second_start_taken_training_prediction(recorder) -> bool:
+    """Observe BPU's trained 0x60@0 prediction before modifying 0x5e.
+
+    In the short 0x3e->0x60->0x100 loop the PNR gate can keep block1.valid=0
+    even after BPU trained 0x60 taken at offset 0.  This helper is only the
+    pre-patch training precondition; the actual owner witness must still be a
+    valid two-block S2 request with isCrossBlockInstr=1.
+    """
+
+    if (
+        _read_required(recorder, _IFU_PREFIX + "s2_valid_valid") != 1
+        or _read_required(recorder, _IFU_PREFIX + "s2_flush") != 0
+    ):
+        return False
+    block0 = _s2_fetch_block_values(recorder, 0)
+    block1 = _s2_fetch_block_values(recorder, 1)
+    return (
+        block0["valid"] == 1
+        and block0["start"] == _BASE + _CROSS_TRAIN_LOOP_OFFSET
+        and block0["size"] == 17
+        and block0["taken_valid"] == 0
+        and block0["taken_bits"] == 16
+        and block1["start"] == _BASE + _CROSS_TRAIN_SECOND_START_OFFSET
+        and block1["size"] == 1
+        and block1["taken_valid"] == 1
+        and block1["taken_bits"] == 0
+        and block0["ftq"] != block1["ftq"]
+    )
+
+
+def _s2_has_return_taken_training_prediction(recorder) -> bool:
+    if (
+        _read_required(recorder, _IFU_PREFIX + "s2_valid_valid") != 1
+        or _read_required(recorder, _IFU_PREFIX + "s2_flush") != 0
+    ):
+        return False
+    block0 = _s2_fetch_block_values(recorder, 0)
+    return (
+        block0["valid"] == 1
+        and block0["start"] == _BASE + _CROSS_TRAIN_LONG_BLOCK_OFFSET
+        and block0["size"] == 1
+        and block0["taken_valid"] == 1
+        and block0["taken_bits"] == 0
+    )
+
+
+def _warm_until_second_start_taken_training_prediction(
+    env, max_cycles: int = 4000
+) -> None:
+    recorder = env.functional_coverage
+    assert recorder is not None
+    saw_second_start = False
+    saw_return = False
+    for _ in range(int(max_cycles)):
+        env.step(1)
+        if _s2_has_second_start_taken_training_prediction(recorder):
+            saw_second_start = True
+        if _s2_has_return_taken_training_prediction(recorder):
+            saw_return = True
+        if saw_second_start and saw_return:
+            return
+    raise AssertionError(
+        {
+            "reason": "0x3e->0x60 training predictions did not stabilize",
+            "saw_second_start_taken": saw_second_start,
+            "saw_return_taken": saw_return,
             "cycles": int(max_cycles),
             "backend": env.backend_model.get_stats(),
             "icache": env.icache_agent.get_stats(),
@@ -469,6 +630,44 @@ def test_cross_block_not_taken_training_layout_is_contiguous() -> None:
     assert stitched[:_CROSS_TRAIN_RVI_OFFSET] == payload[:_CROSS_TRAIN_RVI_OFFSET]
     assert stitched[_CROSS_TRAIN_RVI_OFFSET:end] == _CROSS_TRAIN_ADDI_S1.to_bytes(4, "little")
     assert stitched[end:] == payload[end:]
+
+
+def test_cross_block_second_start_taken_training_layout_is_contiguous() -> None:
+    payload = _cross_block_second_start_taken_training_loop()
+    assert len(payload) > _CROSS_TRAIN_LONG_BLOCK_OFFSET + 64
+    assert payload[_CROSS_TRAIN_RVI_OFFSET:_CROSS_TRAIN_SECOND_START_OFFSET] == (
+        _CNOP.to_bytes(2, "little")
+    )
+    assert int.from_bytes(
+        payload[_CROSS_TRAIN_SECOND_START_OFFSET : _CROSS_TRAIN_SECOND_START_OFFSET + 2],
+        "little",
+    ) == _c_j(
+        _CROSS_TRAIN_LONG_BLOCK_OFFSET - _CROSS_TRAIN_SECOND_START_OFFSET
+    )
+    assert int.from_bytes(
+        payload[
+            _CROSS_TRAIN_LONG_BLOCK_OFFSET : _CROSS_TRAIN_LONG_BLOCK_OFFSET + 2
+        ],
+        "little",
+    ) == _c_j(
+        _CROSS_TRAIN_LOOP_OFFSET - _CROSS_TRAIN_LONG_BLOCK_OFFSET
+    )
+
+    patched = bytearray(payload)
+    patched[_CROSS_TRAIN_RVI_OFFSET : _CROSS_TRAIN_RVI_OFFSET + 4] = (
+        _ADDI_X0_X0_0.to_bytes(4, "little")
+    )
+    assert int.from_bytes(
+        patched[_CROSS_TRAIN_RVI_OFFSET : _CROSS_TRAIN_RVI_OFFSET + 4],
+        "little",
+    ) == _ADDI_X0_X0_0
+    assert patched[_CROSS_TRAIN_SECOND_START_OFFSET : _CROSS_TRAIN_SECOND_START_OFFSET + 2] == b"\0\0"
+    assert ((_BASE + _CROSS_TRAIN_RVI_OFFSET) >> 1) & 0xF == 15
+    assert (_ADDI_X0_X0_0 & 0x7F) == 0x13
+    static_jal = _jal_x0(_CROSS_TRAIN_LONG_BLOCK_OFFSET - _CROSS_TRAIN_RVI_OFFSET)
+    assert (static_jal & 0x7F) == 0x6F
+    assert (_JALR_X0_X0_0 & 0x7F) == 0x67
+    assert ((_JALR_X0_X0_0 >> 15) & 0x1F) == 0
 
 
 @pytest.mark.funcov_bins("BIN-849")
@@ -1100,24 +1299,15 @@ def test_fe_ifu_invalid_taken_fetch_exception_priority(env) -> None:
     "BIN-933",
     "BIN-886",
 )
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "current-DUT retargeting reaches the RVC JALR leaf but no longer "
-        "reconstructs the position-15 RVI Non-CFI two-fetch transaction; "
-        "keep running while the exact stimulus is redesigned"
-    ),
-)
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_fe_ifu_predchecker_cfi_width_and_position_faults(env) -> None:
     """Exercise real JALR/Non-CFI faults at compressed and block-tail positions.
 
-    The predictor is deliberately left cold for the JALR cases, so the DUT
-    reports a not-taken JALR fault.  For the tail Non-CFI case we first train a
-    taken RVI JAL and then replace its opcode while preserving the prediction.
-    Each redirect is driven back to the reset block after the checker event so
-    the backend scoreboard remains on the directed path.
+    The predictor is deliberately left cold for the RVC JALR case.  For the
+    position-15 Non-CFI case we train block1 taken at offset 0, replace 0x5e
+    with a 32-bit ADDI while fence.i is held, and redirect to 0x100.  The
+    post-fence ICache miss holds the following 0x3e request long enough for
+    the PNR gate to admit a real (17,1) two-fetch window.
     """
 
     _load_and_reset(env, branch_halfword=13)
@@ -1141,18 +1331,21 @@ def test_fe_ifu_predchecker_cfi_width_and_position_faults(env) -> None:
         "ifu_v3_boundary_owner_model", "owner_leaf_082"
     )
 
-    _load_and_reset(env, branch_halfword=14, rvi_jal=True)
-    rvi_tail_pc = _BASE + 28
-    _warm_until_prediction(env, rvi_tail_pc)
-    env.memory.write_u32(rvi_tail_pc, _ADDI_X0_X0_0)
-    env.monitor.clear()
-    _pulse_fencei(
+    rvi_tail_pc = _load_cross_block_second_start_taken_training_and_reset(env)
+    _warm_until_second_start_taken_training_prediction(env)
+    _replace_u32s_while_fencei_held(
         env,
-        target_pc=_BASE,
-        transaction_id="ifu_predchecker_v3_rvi_not_cfi_tail",
+        ((rvi_tail_pc, _ADDI_X0_X0_0),),
+        redirect_target=_BASE + _CROSS_TRAIN_LONG_BLOCK_OFFSET,
+        transaction_id="ifu_predchecker_v3_rvi_not_cfi_pos15",
     )
+    assert not env.monitor.get_errors()
     _run_until_bin(
-        env, "ifu_v3_boundary_owner_model", "owner_leaf_087", max_cycles=1024
+        env,
+        "ifu_v3_boundary_owner_model",
+        "owner_leaf_087",
+        max_cycles=2048,
+        debug_pc=rvi_tail_pc,
     )
     assert env.functional_coverage.key_hit(
         "ifu_v3_boundary_owner_model", "owner_leaf_087"
@@ -1233,28 +1426,30 @@ def test_fe_ifu_predchecker_fetch_exception_over_illegal_rvc(env) -> None:
 
 
 @pytest.mark.funcov_bins("BIN-976")
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "current-DUT fence/redirect retargeting preserves the trained taken "
-        "JAL prediction instead of producing an exact cross-block not-taken fault"
-    ),
-)
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_fe_ifu_predchecker_rvi_jal_cross_block_not_taken(env) -> None:
+    """A cross-block RVI JAL at 0x5e is predicted not taken.
+
+    Block0 (0x3e) is a 17-halfword fall-through and block1 (0x60) is trained
+    taken at offset 10.  The replacement at 0x5e occurs while fence.i is held;
+    the fence.i redirect targets the trained 0x100 return block.  Its
+    post-invalidate ICache miss stalls the next request until the PNR gate
+    admits a real (17,11) two-fetch window, so the cross-block JAL is seen
+    with isCrossBlockInstr=1 and isPredTaken=0.
+    """
+
     static_jal = _jal_x0(
         _CROSS_TRAIN_LONG_BLOCK_OFFSET - _CROSS_TRAIN_RVI_OFFSET
     )
     branch_pc = _load_cross_block_not_taken_training_and_reset(env)
     _warm_until_cross_training_window(env)
-    _replace_u32_after_redirect_flush(
+    _replace_u32s_while_fencei_held(
         env,
-        branch_pc,
-        static_jal,
-        redirect_target=_BASE + _CROSS_TRAIN_LOOP_OFFSET,
-        reason="ifu_predchecker_v3_rvi_jal_cross_block",
+        ((branch_pc, static_jal),),
+        redirect_target=_BASE + _CROSS_TRAIN_LONG_BLOCK_OFFSET,
+        transaction_id="ifu_predchecker_v3_rvi_jal_cross_block",
     )
+    assert not env.monitor.get_errors()
     _run_until_bin(
         env,
         "ifu_v3_boundary_owner_model",
@@ -1262,34 +1457,41 @@ def test_fe_ifu_predchecker_rvi_jal_cross_block_not_taken(env) -> None:
         max_cycles=2048,
         debug_pc=branch_pc,
     )
+    assert env.functional_coverage.key_hit(
+        "ifu_v3_boundary_owner_model", "owner_leaf_078"
+    )
     assert not env.monitor.get_errors()
 
 
 @pytest.mark.funcov_bins("BIN-982")
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "current-DUT retargeting observes a not-taken JALR only after the "
-        "two-fetch window collapses to a saved-half single-block transaction"
-    ),
-)
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_fe_ifu_predchecker_rvi_jalr_cross_block_not_taken(env) -> None:
+    """A cross-block non-return RVI JALR at 0x5e is predicted not taken.
+
+    The replacement uses x0 as rs1 so it is Indirect/None and not a return.
+    Block1's trained taken offset remains on the later C.J, leaving the
+    cross-block RVI JALR with isPredTaken=0.  The fence.i redirect targets the
+    trained 0x100 return block so the post-invalidate miss yields a real
+    (17,11) two-fetch window before any retraining.
+    """
+
     branch_pc = _load_cross_block_not_taken_training_and_reset(env)
     _warm_until_cross_training_window(env)
-    _replace_u32_after_redirect_flush(
+    _replace_u32s_while_fencei_held(
         env,
-        branch_pc,
-        _JALR_X0_X1_0,
-        redirect_target=_BASE + _CROSS_TRAIN_LOOP_OFFSET,
-        reason="ifu_predchecker_v3_rvi_jalr_cross_block",
+        ((branch_pc, _JALR_X0_X0_0),),
+        redirect_target=_BASE + _CROSS_TRAIN_LONG_BLOCK_OFFSET,
+        transaction_id="ifu_predchecker_v3_rvi_jalr_cross_block",
     )
+    assert not env.monitor.get_errors()
     _run_until_bin(
         env,
         "ifu_v3_boundary_owner_model",
         "owner_leaf_084",
         max_cycles=2048,
         debug_pc=branch_pc,
+    )
+    assert env.functional_coverage.key_hit(
+        "ifu_v3_boundary_owner_model", "owner_leaf_084"
     )
     assert not env.monitor.get_errors()
