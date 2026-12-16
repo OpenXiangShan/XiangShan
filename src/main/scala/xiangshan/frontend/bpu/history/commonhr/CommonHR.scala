@@ -144,15 +144,8 @@ class CommonHR(implicit p: Parameters) extends CommonHRModule with Helpers with 
     val currentBwTaken = s3_bwTakenCandidate(i)
     candidate.valid           := s3_fire
     candidate.predStartPc.get := s3_update.startPc
-    candidate.ghr             := getNewHR(commonHR.ghr, numLessCurrent, s3_numHit, s3_taken, isCond)(GhrHistoryLength)
-    candidate.bw := getNewHR(
-      commonHR.bw,
-      numLessCurrent,
-      s3_numHit,
-      s3_taken,
-      isCond,
-      Option(s3_taken && isCond && currentBwTaken)
-    )(BWHistoryLength)
+    candidate.ghr             := appendHistory(commonHR.ghr, numLessCurrent, isCond, true.B)
+    candidate.bw              := appendHistory(commonHR.bw, numLessCurrent, isCond, currentBwTaken)
   }
 
   s3_defaultCommonHR.valid           := s3_fire
@@ -188,27 +181,19 @@ class CommonHR(implicit p: Parameters) extends CommonHRModule with Helpers with 
   private val r1_metaGhr      = r1_redirect.meta.ghr
   private val r1_metaBW       = r1_redirect.meta.bw
   private val r1_oldPositions = r1_redirect.meta.position
-  private val r1_oldCondHits = VecInit(r1_redirect.meta.hitMask.zip(r1_redirect.meta.attribute).map {
-    case (hit, attr) => hit && attr.isConditional
-  })
-  // TODO:Need pipeline stage for redirect update CommonHR if dedup calc skipped?
-  private val r1_oldHits       = r1_redirect.meta.hitMask
-  private val r1_taken         = r1_redirect.taken
-  private val r1_isCond        = r1_redirect.attribute.isConditional
-  private val r1_bwTaken       = isBackwardBranch(r1_redirect.cfiPc, r1_redirect.target)
-  private val r1_takenPosition = getAlignedInstOffset(r1_redirect.cfiPc)
-  private val r1_lessThanPc = r1_oldPositions.zip(r1_oldHits).map {
-    case (pos, hit) => hit && (pos < r1_takenPosition)
-  } // positions less than redirect branch pc
+  // The saved mask already contains one hit per conditional position. A
+  // redirect can also name a branch that was absent from the prediction.
+  private val r1_lessThanPc = r1_oldPositions.zip(r1_redirect.meta.hitMask).map {
+    case (pos, hit) => hit && pos < r1_redirect.cfiPosition
+  }
   private val r1_numLess = PopCount(r1_lessThanPc)
-  private val r1_numHit  = PopCount(r1_oldHits)
+  private val r1_include = r1_redirect.attribute.isConditional && !r1_redirect.flushItself
+  private val r1_bwTaken = r1_redirect.taken && isBackwardBranch(r1_redirect.cfiPc, r1_redirect.target)
 
   r1_commonHR.valid           := false.B
   r1_commonHR.predStartPc.get := r1_s0StartPc
-  r1_commonHR.ghr             := getNewHR(r1_metaGhr, r1_numLess, r1_numHit, r1_taken, r1_isCond)(GhrHistoryLength)
-  r1_commonHR.bw := getNewHR(r1_metaBW, r1_numLess, r1_numHit, r1_taken, r1_isCond, Option(r1_bwTaken && r1_taken))(
-    BWHistoryLength
-  )
+  r1_commonHR.ghr             := appendHistory(r1_metaGhr, r1_numLess, r1_include, r1_redirect.taken)
+  r1_commonHR.bw              := appendHistory(r1_metaBW, r1_numLess, r1_include, r1_bwTaken)
 
   dontTouch(r1_valid)
   dontTouch(r1_commonHR)
@@ -222,32 +207,20 @@ class CommonHR(implicit p: Parameters) extends CommonHRModule with Helpers with 
   private val debug_oldCondHits = VecInit(io.redirect.meta.hitMask.zip(io.redirect.meta.attribute).map {
     case (hit, attr) => hit && attr.isConditional
   })
-  private val debug_oldHits       = dedupHitPositions(debug_oldCondHits, debug_oldPositions)
-  private val debug_taken         = io.redirect.taken
-  private val debug_isCond        = io.redirect.attribute.isConditional
-  private val debug_bwTaken       = isBackwardBranch(io.redirect.cfiPc, io.redirect.target)
-  private val debug_takenPosition = getAlignedInstOffset(io.redirect.cfiPc)
-  private val debug_lessThanPc = debug_oldPositions.zip(debug_oldHits).map {
-    case (pos, hit) => hit && (pos < debug_takenPosition)
-  } // positions less than redirect branch pc
-  private val debug_numLess  = PopCount(debug_lessThanPc)
-  private val debug_numHit   = PopCount(debug_oldHits)
+  // Independent reference: count the complete surviving prefix in one
+  // operation, then insert the final bit without using appendHistory.
+  private val debug_oldHits = dedupHitPositions(debug_oldCondHits, debug_oldPositions)
+  private val debug_earlier = debug_oldPositions.zip(debug_oldHits).map {
+    case (pos, hit) => hit && pos < io.redirect.cfiPosition
+  }
+  private val debug_include  = io.redirect.attribute.isConditional && !io.redirect.flushItself
+  private val debug_shift    = PopCount(debug_earlier :+ debug_include)
+  private val debug_taken    = debug_include && io.redirect.taken
+  private val debug_bwTaken  = debug_taken && isBackwardBranch(io.redirect.cfiPc, io.redirect.target)
   private val debug_commonHR = WireInit(0.U.asTypeOf(new CommonHREntry))
-  debug_commonHR.valid           := false.B
   debug_commonHR.predStartPc.get := io.s0_startPc.get
-  debug_commonHR.ghr := getNewHR(debug_metaGhr, debug_numLess, debug_numHit, debug_taken, debug_isCond)(
-    GhrHistoryLength
-  )
-  debug_commonHR.bw := getNewHR(
-    debug_metaBW,
-    debug_numLess,
-    debug_numHit,
-    debug_taken,
-    debug_isCond,
-    Option(debug_bwTaken && debug_taken)
-  )(
-    BWHistoryLength
-  )
+  debug_commonHR.ghr             := (debug_metaGhr << debug_shift) | debug_taken
+  debug_commonHR.bw              := (debug_metaBW << debug_shift) | debug_bwTaken
 
   /*
    * History register update and recovery logic
@@ -390,6 +363,12 @@ class CommonHR(implicit p: Parameters) extends CommonHRModule with Helpers with 
     "update history maybe mismatched!"
   )
 
+  // On R2 an S2 override can replace the block launched on R1. Its
+  // recovered history is now ready, but the original R1 lookup was skipped.
+  // Only the replacement lookup may use it.
+  private val s2_overrideCommonHR = WireInit(s1_commonHR)
+  s2_overrideCommonHR.valid := s1_commonHR.valid || RegNext(r1_valid, false.B)
+
   s0_commonHR := MuxCase(
     0.U.asTypeOf(new CommonHREntry),
     Seq(
@@ -399,7 +378,7 @@ class CommonHR(implicit p: Parameters) extends CommonHRModule with Helpers with 
       // S2 override replaces the younger S1 block.  Reuse the history that
       // this S1 block carried when it was predicted in S0, rather than the
       // S3 update produced in the same cycle.
-      s2_override                  -> s1_commonHR,
+      s2_override                  -> s2_overrideCommonHR,
       (s0_fire && s3_fire && sync) -> s3_newCommonHR, // bypass s3_newCommonHR
       s0_fire                      -> histQueue(predPtr.value)
     )
