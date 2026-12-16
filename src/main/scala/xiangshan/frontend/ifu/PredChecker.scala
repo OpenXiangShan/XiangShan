@@ -58,8 +58,10 @@ class PredChecker(implicit p: Parameters) extends IfuModule {
 
   val io: PredCheckerIO = IO(new PredCheckerIO)
 
-  private val instrVec     = io.req.bits.instrVec
-  private val endOffsetVec = VecInit(instrVec.map(_.endOffset))
+  private val instrVec = io.req.bits.instrVec
+  // On invalidTaken only the first half of this RVI belongs to the block.
+  // Its second half can lie beyond position 31 or wrap the FTQ offset to zero.
+  private val endOffsetVec = VecInit(instrVec.map(i => Mux(i.invalidTaken, i.startOffset, i.endOffset)))
   private val blockSel     = VecInit(instrVec.map(_.blockSel))
   private val instrValid   = VecInit(instrVec.map(_.valid))
   private val isPredTaken  = VecInit(instrVec.map(_.isPredTaken))
@@ -147,7 +149,6 @@ class PredChecker(implicit p: Parameters) extends IfuModule {
   private val fixedTaken             = fixedTakenVec(mispredIdx.bits)
   private val finalIsCrossBlockInstr = instrVec(mispredIdx.bits).isCrossBlockInstr
 
-  // The actual end of the prediction block is the instruction before invalidTaken.
   private val endOffset = endOffsetVec(mispredIdx.bits)
 
   private val mispredIdxNext             = RegEnable(mispredIdx, io.req.valid)
@@ -182,8 +183,7 @@ class PredChecker(implicit p: Parameters) extends IfuModule {
   io.resp.stage2Out.checkerRedirect.bits.invalidTaken      := invalidTakenNext
   io.resp.stage2Out.checkerRedirect.bits.notCfiTaken       := notCfiTakenNext
   io.resp.stage2Out.checkerRedirect.bits.mispredPc         := finalPcNext.unGuard
-  // FIXME: Not a reliable block-end marker; special cases may have only half a branch predicted.(invalidTaken)
-  io.resp.stage2Out.checkerRedirect.bits.endOffset := endOffsetNext
+  io.resp.stage2Out.checkerRedirect.bits.endOffset         := endOffsetNext
 
   // --------- These registers are only for performance debugging purposes ---------------------/
   private val jalFaultVecNext  = RegEnable(jalFaultVec, io.req.valid)
