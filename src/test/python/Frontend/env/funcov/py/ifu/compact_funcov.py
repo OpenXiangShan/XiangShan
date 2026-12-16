@@ -1691,7 +1691,7 @@ def _half_registered_jal(recorder, dut, previous, state, proof, source):
     lane = f"s2_alignedInstrVec_{req['slot']}_"
     expected = {
         "wbValid": 1, "wbEnable": 0, "s2_wbNotFlush": 1, "s0_flushFromBpu": 0,
-        "s1_fire": 0, "io_toIBuffer_ready": 0, "s2_prevIBufEnqPtr_value": req["prev_ptr"],
+        "s2_prevIBufEnqPtr_value": req["prev_ptr"],
         "s2_prevEndIsHalfRviInfo_valid": 0, "s2_firstEndHalfRvi_valid": 1,
         "s2_firstEndHalfRvi_bits_pc_addr": proof["half_pc"] >> 1,
         "s2_firstEndHalfRvi_bits_data": proof["low"],

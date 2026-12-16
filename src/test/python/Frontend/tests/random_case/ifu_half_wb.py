@@ -104,8 +104,10 @@ def _check_registration(case, saved, request, flush, old):
     _registered_block(flush, owner, BLOCK, ptr, count)
     for which in ("First", "Total"):
         _expect(flush, f"wb{which}EndHalfRvi_", valid=1, bits_pc_addr=SPLIT_PC >> 1, bits_data=old["low"])
+    # Flush blocks S2 validity and delivery even when S1 fires into a ready pipeline.
     _expect(flush, "", wbEnable=0, s2_wbNotFlush=1, checkFlushWb_select=0, s0_flushFromBpu=0,
-            s2_useUncacheFetch=0, s1_fire=0, io_toIBuffer_ready=0)
+            s2_useUncacheFetch=0, s0_flush=1, s1_flush=1, s2_flush=1,
+            s2_fire=0, io_toIBuffer_valid=0)
     _expect(flush, "predChecker.", wbValid=1, mispredIdxNext_valid=1, mispredIdxNext_bits=slot,
             fixedIsJumpNext=1)
     _expect(flush, PRED, valid=1, bits_invalidTaken=0, bits_notCfiTaken=0, bits_blockSel=0,

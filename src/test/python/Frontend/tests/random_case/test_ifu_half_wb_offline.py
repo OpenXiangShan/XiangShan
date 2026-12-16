@@ -81,7 +81,8 @@ def _collision_rows(case):
 
 
 @pytest.mark.parametrize("case", CASES, ids=lambda c: c.name)
-def test_checked_collision_once_after_queue_update(tmp_path, case):
+@pytest.mark.parametrize("flush_ready", (0, 1))
+def test_checked_collision_once_after_queue_update(tmp_path, case, flush_ready):
     assert make_collision(case.seed) == case
     digest, restored = {
         9512: ("d56e7a7c7900e9b815a4f4585b9e53c00beafc651d65817769a29e51766c2ec2", 44),
@@ -96,6 +97,8 @@ def test_checked_collision_once_after_queue_update(tmp_path, case):
     assert case.word(case.jal_target) == 0x00010001
     assert case.word(case.jal_target - 2) & 3 != 3
     rows = _collision_rows(case)
+    # With a valid cacheable S1, ready permits s1_fire even on the flush edge.
+    rows[5].update(io_toIBuffer_ready=flush_ready, s1_fire=flush_ready)
     proof = check_collision(case, rows)
     assert proof["writeback"]["wb_restore_ptr"] == restored
     sink = _replay(tmp_path, case, rows, repeat=True, paths=_paths(case))
