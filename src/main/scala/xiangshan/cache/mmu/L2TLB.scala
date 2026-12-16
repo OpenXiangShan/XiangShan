@@ -97,12 +97,11 @@ class L2TLBImp(outer: L2TLB)(implicit p: Parameters) extends PtwModule(outer) wi
   val satp   = csr_dup(0).satp
   val vsatp  = csr_dup(0).vsatp
   val hgatp  = csr_dup(0).hgatp
-  val priv   = csr_dup(0).priv
   val mPBMTE = csr_dup(0).mPBMTE
   val hPBMTE = csr_dup(0).hPBMTE
   val mmpt = csr_dup(0).mmpt
 
-  val flush  = sfence_dup(0).valid || satp.changed || vsatp.changed || hgatp.changed || priv.virtChanged || (if (HasMptCheck) (csr_dup(0).mmpt.changed) else false.B)
+  val flush = csr_dup(0).isMmuFlush(sfence_dup(0))
 
   val mptEn = Option.when(HasMptCheck) (mmpt.mode =/= 0.U)
 
@@ -1216,13 +1215,7 @@ class FakePTW()(implicit p: Parameters) extends XSModule with HasPtwConst {
   val io = IO(new L2TLBIO)
 
   val flush = VecInit(Seq.fill(PtwWidth)(false.B))
-  val flushCond = io.sfence.valid ||
-    io.csr.tlb.satp.changed ||
-    io.csr.tlb.vsatp.changed ||
-    io.csr.tlb.hgatp.changed ||
-    io.csr.tlb.priv.virtChanged ||
-    (if (HasMptCheck) io.csr.tlb.mmpt.changed else false.B)
-
+  val flushCond = io.csr.tlb.isMmuFlush(io.sfence)
   for (i <- 0 until PtwWidth) {
     val fenceDelay =
       if (i == 0) itlbParams.fenceDelay else ldtlbParams.fenceDelay
