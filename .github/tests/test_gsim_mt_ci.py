@@ -18,6 +18,7 @@ import gsim_ci_runtime as runtime
 import prepare_gsim_mt as prepare
 import generate_gsim_ci_build as build
 import run_looppoint_ci as roi
+import gsim_bolt_training as bolt_training
 
 
 def fake_topology(cpus):
@@ -85,6 +86,38 @@ class PlacementTests(unittest.TestCase):
     def test_single_thread_still_supported(self):
         with patch.object(roi, 'host_core_limit', return_value=16):
             self.assertEqual(roi.worker_capacity(-1, 20, 128 * 2**30, 1), 16)
+
+
+class BoltTrainingOutputTests(unittest.TestCase):
+    def test_new_training_refuses_symlinked_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / 'preserve-me'
+            target.mkdir()
+            (target / 'training.json').write_text('{"status":"passed"}')
+            output = root / 'bolt'
+            output.symlink_to(target, target_is_directory=True)
+
+            with self.assertRaisesRegex(ValueError, 'symlinked'):
+                with bolt_training.fresh_training_output(output):
+                    pass
+
+            self.assertTrue((target / 'training.json').exists())
+            self.assertTrue(output.is_symlink())
+
+    def test_new_training_clears_old_bolt_artifacts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / 'bolt'
+            (output / 'hart0').mkdir(parents=True)
+            (output / 'training.json').write_text('{"status":"passed"}')
+            (output / 'hart0/perf.data').write_bytes(b'old large profile')
+
+            output = bolt_training.fresh_training_output(output)
+            self.assertEqual(list(output.iterdir()), [])
+            (output / 'training.json').write_text('{"status":"running"}')
+
+            self.assertEqual(sorted(p.name for p in output.iterdir()), ['training.json'])
+            self.assertFalse((output / 'hart0/perf.data').exists())
 
 
 class IntegrationTests(unittest.TestCase):

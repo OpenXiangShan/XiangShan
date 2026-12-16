@@ -33,6 +33,16 @@ def save(path, data):
     pending.replace(path)
 
 
+def fresh_training_output(output):
+    output = Path(os.path.abspath(output))
+    if output.is_symlink():
+        raise ValueError(f'Refusing to clear symlinked BOLT output directory: {output}')
+    if output.exists():
+        shutil.rmtree(output)
+    output.mkdir(parents=True)
+    return output
+
+
 def boot(hart):
     if hart not in (0, 1):
         raise ValueError('Only validated one/two-hart training is supported')
@@ -256,6 +266,17 @@ def main():
     a = p.parse_args()
     if a.training_timeout <= 0:
         p.error("training-timeout must be positive")
+    if a.preflight:
+        return run(a)
+    try:
+        a.output_dir = fresh_training_output(a.output_dir)
+    except Exception as ex:
+        print('BOLT output preparation failed: ' + str(ex), file=sys.stderr)
+        return 1
+    return run(a)
+
+
+def run(a):
     a._abort_event = threading.Event()
     a._process_lock = threading.Lock()
     a._processes = set()
@@ -288,8 +309,6 @@ def main():
         model = root / 'build/gsim-compile'
         emu, profile = model / 'emu.pre-bolt', model / 'pgo'
         profile.mkdir(exist_ok=True)
-        if (output / 'training.json').exists():
-            raise ValueError('Existing BOLT training proof; preserve and use a fresh output directory')
         binding = {'emu': str(emu), 'emu_sha256': sha(emu),
                    'workload': str(a.workload.resolve()), 'workload_sha256': sha(a.workload)}
         if a.cst_file:
