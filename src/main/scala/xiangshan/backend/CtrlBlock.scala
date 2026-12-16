@@ -887,6 +887,7 @@ class CtrlBlockImp(
   rob.in.debugEnqLsq := io.debugEnqLsq
   rob.in.debugInstrAddrTransType := io.fromCSR.instrAddrTransType
   rob.in.topdownIQInfoVec.foreach(_ := io.robio.topdownIQInfoVec.get)
+  rob.in.wrsCtrlInfo := io.robio.wrsCtrlInfo
 
   io.robio.robDeqPtr := rob.out.robDeqPtr
 
@@ -1029,6 +1030,7 @@ class CtrlBlockIO()(implicit p: Parameters, params: BackendParams) extends XSBun
       val preCommit = Option.when(env.EnableDifftest)(Output(Bool()))
     })
     val topdownIQInfoVec = Option.when(backendParams.debugEn)(Input(Vec(backendParams.iqEntryNum, Flipped(ValidIO(new TopdownIQExtendedInfo())))))
+    val wrsCtrlInfo = Input(new WRSCtrlInfo)
   }
 
   val toDecode = new Bundle {
