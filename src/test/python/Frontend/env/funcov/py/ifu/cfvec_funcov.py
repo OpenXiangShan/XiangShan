@@ -7,12 +7,17 @@ from ..common.fetch_memory import _recover_unavailable_instr
 from .compact_funcov import (
     _sample_backend_checker_priority, _sample_instr_compact_coverage,
     _sample_invalid_taken_half_delivery, _sample_frontend_trigger,
+    _sample_redirect_lifecycle,
 )
 
 
 def initialize_ifu_coverage_state(recorder) -> None:
     recorder._ifu_last_cfvec = None
     recorder._ifu_redirect_skip_until_cycle = None
+    recorder._ifu_redirect_last_state = None
+    recorder._ifu_redirect_cleanup_pending = None
+    recorder._ifu_half_redirect = None
+    recorder._ifu_half_cfi = None
     recorder._ifu_cacheable_backend_blocked = False
     recorder._ifu_cacheable_pending_cfi = None
     recorder._ifu_cacheable_last_delivery_entry = None
@@ -293,8 +298,9 @@ def sample_cfvec_coverage(recorder, env, cycle: int) -> None:
         recorder._ifu_cacheable_pending_cfi = None
         recorder._ifu_ibuffer_alignment_pending = None
     if skip_until is not None and cycle <= int(skip_until):
-        # Trigger examines held S2/IBuffer identity and flush, not the
-        # temporarily masked backend cfVec. It must see the redirect cycle.
+        # Both observers need the redirect and registered IFU flush even
+        # while delivery is masked. Normally compact sampling calls them.
+        _sample_redirect_lifecycle(recorder, dut, cycle, half_only=True)
         _sample_frontend_trigger(recorder, dut, cycle)
         recorder._ifu_last_cfvec = None
         recorder._ifu_ibuffer_alignment_pending = None
@@ -386,6 +392,23 @@ def sample_cfvec_coverage(recorder, env, cycle: int) -> None:
         and unique_ftq_ptrs == [expected_tags[0], expected_tags[1]]
     )
     _sample_instr_compact_coverage(recorder, env, cycle)
+    # Bind the next control redirect to a previously accepted CFI. Read
+    # the identity without the ordinary cfVec display defaults.
+    if (cf_entries and recorder._try_read_dut_signal(dut, "Frontend_top.io_backend_toIBuf_decodeCanAccept") == 1
+            and recorder._try_read_dut_signal(dut, "Frontend_top.io_backend_toIBuf_resumingVType") == 0):
+        for entry in reversed(cf_entries):
+            if _classify_cfi_kind(entry["instr"], entry["is_rvc"]) == "non_cfi":
+                continue
+            prefix = f"io_backend_cfVec_{entry['slot']}_bits_"
+            recorder._ifu_half_cfi = {
+                "cycle": cycle, "pc": entry["pc"],
+                "owner": tuple(recorder._try_read_dut_signal(dut, prefix + "ftqPtr_" + field)
+                               for field in ("flag", "value")),
+                "offset": recorder._try_read_dut_signal(dut, prefix + "ftqOffset"),
+                "instr": recorder._try_read_dut_signal(dut, prefix + "instr"),
+                "foldpc": recorder._try_read_dut_signal(dut, prefix + "foldpc"),
+            }
+            break
     if exact_two_source_delivery:
         evidence = {
             "event": "backend_cfvec_exact_two_ftq_sources",

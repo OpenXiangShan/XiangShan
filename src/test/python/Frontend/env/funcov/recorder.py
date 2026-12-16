@@ -725,6 +725,10 @@ class FrontendFuncovSampleHub:
             self._uncache_page_tail_requests.clear()
 
     def _clear_transient_sampling_state(self) -> None:
+        self._ifu_redirect_last_state = None
+        self._ifu_redirect_cleanup_pending = None
+        self._ifu_half_redirect = None
+        self._ifu_half_cfi = None
         self._ifu_frontend_trigger_state = None
         self._ifu_invalid_taken_half_delivery = None
         self._ifu_backend_checker_pending = None

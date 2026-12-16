@@ -4,6 +4,7 @@ from typing import Any, Optional
 
 from ..common.dut import _read
 from ..common.fetch_memory import _read_expected_fetch_raw, _recover_unavailable_instr
+from ..common.utils import circular_distance
 from ....support.ifu_native_aliases import read_last_in_ftq
 from ....support.pc_utils import fold_pc
 from ....support.rvc_decoder import expand_rvc
@@ -1496,8 +1497,312 @@ def _sample_backend_checker_priority(recorder, dut, cycle: int) -> None:
         }
 
 
-def _sample_redirect_lifecycle(recorder, dut, cycle: int) -> None:
+def _half_fetch_block(recorder, dut, stage: str):
+    """Identify a single sequential block within one cache line."""
+    def read(field):
+        return _read_ifu_internal(recorder, dut, f"{stage}_fetchBlock_{field}")
+
+    if read("0_valid") != 1 or read("1_valid") != 0 or read("0_takenCfiOffset_valid") != 0:
+        return None
+    owner = (read("0_ftqIdx_flag"), read("0_ftqIdx_value"))
+    pc = _decode_pruned_pc(read("0_startVAddr_addr"))
+    size = read("0_size")
+    if None in (*owner, pc, size) or size <= 0 or (pc & 63) + 2 * size > 64:
+        return None
+    if stage == "s1" and any(_read_ifu_internal(recorder, dut, stem) != 0 for stem in (
+        "s1_icacheMetaIn_0_itlbPbmt", "s1_icacheMetaIn_0_pmpMmio", "s1_icacheMeta_0_exception_value",
+    )):
+        return None
+    return {"owner": owner, "pc": pc, "size": size}
+
+
+def _half_backend_source(recorder, dut):
+    def port(field):
+        return recorder._try_read_dut_signal(dut, "Frontend_top.io_backend_toFtq_redirect_bits_" + field)
+
+    if (port("debugIsCtrl"), port("taken"), port("level")) != (1, 1, 0):
+        return None
+    source = {
+        "owner": (port("ftqIdx_flag"), port("ftqIdx_value")),
+        "pc": port("pc"), "offset": port("ftqOffset"), "target": port("target"),
+    }
+    cfi = getattr(recorder, "_ifu_half_cfi", None)
+    if not cfi or None in (*source["owner"], source["pc"], source["offset"], source["target"]):
+        return None
+    if (any(source[key] != cfi[key] for key in ("owner", "pc", "offset"))
+            or cfi["instr"] is None or _decode_branch_type(cfi["instr"]) == 0
+            or cfi["foldpc"] != fold_pc(source["pc"])):
+        return None
+    source.update(cf_cycle=cfi["cycle"], instruction=cfi["instr"])
+    return source
+
+
+def _half_selected_redirect(recorder, dut, source):
+    # Prefer the connected wire: some pickers publish the FTQ target port
+    # itself as an unevaluable array expression. Only read live aliases.
+    def read(stem):
+        value = recorder._try_read_dut_signal(dut, "Frontend_top.Frontend._inner_ftq_" + stem)
+        if value is None:
+            value = recorder._try_read_dut_signal(dut, "Frontend_top.Frontend.inner_ftq." + stem)
+        return value
+
+    return (
+        read("aheadIdxMatch") == 0 and read("redirectReg_valid") == 1
+        and read("backendRedirect_valid") == read("redirect_1_valid") == 1
+        and (read("redirectReg_bits_debugIsCtrl"), read("redirectReg_bits_taken"),
+             read("redirectReg_bits_level")) == (1, 1, 0)
+        and (read("redirectReg_bits_ftqIdx_flag"), read("redirectReg_bits_ftqIdx_value")) == source["owner"]
+        and read("redirectReg_bits_ftqOffset") == source["offset"]
+        and read("redirectReg_bits_pc") == source["pc"]
+        and read("redirectReg_bits_target") == source["target"]
+        and (read("redirect_1_bits_ftqIdx_flag"), read("redirect_1_bits_ftqIdx_value")) == source["owner"]
+        and read("redirect_1_bits_ftqOffset") == source["offset"]
+        and _decode_pruned_pc(read("redirect_1_bits_pc")) == source["pc"]
+        and _decode_pruned_pc(read("io_toBpu_redirect_bits_target_addr")) == source["target"]
+    )
+
+
+def _half_recovery_packet(recorder, dut, block, data):
+    """Check the first post-flush packet against its own registered cache data."""
+    def read(stem):
+        return _read_ifu_internal(recorder, dut, stem)
+
+    mask = read("io_toIBuffer_bits_enqEnable")
+    if not mask or mask != read("io_toIBuffer_bits_valid") or mask & (mask + 1):
+        return None
+    if any(read(stem) != 0 for stem in (
+        "s2_prevEndIsHalfRviInfo_valid", "s2_useUncacheFetch",
+        "io_toIBuffer_bits_exceptionType_value", "io_toIBuffer_bits_exceptionMask",
+    )):
+        return None
+    pc = block["pc"]
+    limit = pc + 2 * block["size"]
+    packet = []
+    for slot in range(mask.bit_count()):
+        if pc >= limit:
+            return None
+        raw = (data >> (8 * (pc & 63))) & 0xFFFFFFFF
+        rvc = (raw & 3) != 3
+        try:
+            instruction = expand_rvc(raw & 0xFFFF) if rvc else raw
+        except ValueError:
+            return None
+        offset = (pc - block["pc"]) // 2 + int(not rvc)
+        owner = tuple(read(f"io_toIBuffer_bits_ftqPtr_{slot}_{field}") for field in ("flag", "value"))
+        if (owner != block["owner"] or _decode_pruned_pc(read(f"s2_alignedInstrPcVec_{slot}_addr")) != pc
+                or read(f"io_toIBuffer_bits_instrs_{slot}") != instruction
+                or read(f"io_toIBuffer_bits_isRvc_{slot}") != rvc
+                or read(f"io_toIBuffer_bits_instrEndOffset_{slot}_offset") != offset):
+            return None
+        packet.append((pc, instruction, int(rvc), offset))
+        pc += 2 if rvc else 4
+    return packet if pc == limit else None
+
+
+def _half_queue_update(recorder, dut, block, packet, count):
+    # A post-StepRis ready/valid pair only predicts a transfer. On the next
+    # rise the empty IBuffer must contain the packet less the bypassed slots.
+    def read(slot, field):
+        return recorder._try_read_dut_signal(dut, f"io_backend_cfVec_{slot}_" + field)
+
+    visible = min(len(packet), 8)
+    if count != len(packet) - visible:
+        return False
+    for slot in range(8):
+        if read(slot, "valid") != int(slot < visible):
+            return False
+        if slot < visible:
+            pc, instruction, rvc, offset = packet[slot]
+            if ((read(slot, "bits_ftqPtr_flag"), read(slot, "bits_ftqPtr_value")) != block["owner"]
+                    or read(slot, "bits_foldpc") != fold_pc(pc) or read(slot, "bits_instr") != instruction
+                    or read(slot, "bits_isRvc") != rvc or read(slot, "bits_ftqOffset") != offset):
+                return False
+    return True
+
+
+def _advance_half_recovery(recorder, dut, cycle, state, proof, ftq_size):
+    """Track the first recovery through S0, S1, S2 fire and actual queue update."""
+    def read(stem):
+        return _read_ifu_internal(recorder, dut, stem)
+
+    phase = proof["phase"]
+    count = recorder._try_read_dut_signal(dut, "Frontend_top.Frontend.inner_ibuffer.numValid")
+    if phase == "enqueue":
+        packet = proof["packet"]
+        if _half_queue_update(recorder, dut, proof["recovery"], packet, count):
+            evidence = {
+                **proof, "event": "cacheable_half_redirect_recovery", "check_cycle": cycle,
+                "lanes": len(packet), "queue_count": count,
+            }
+            for bin_id in ("BIN-920", "BIN-960"):
+                mark_owner_v3_checked(recorder, bin_id, cycle, evidence,
+                                      producer="ifu_redirect_cleanup_sampler")
+        return None
+
+    if count != 0 or any(
+        recorder._try_read_dut_signal(dut, f"io_backend_cfVec_{slot}_valid") != 0 for slot in range(8)
+    ):
+        return None
+    if phase != "s2" and (state["s2_valid"], read("io_toIBuffer_valid"), read("s2_fire")) != (0, 0, 0):
+        return None
+    if phase == "s0":
+        # Ifu.scala clears bits and s0_prevEndIsHalfRvi at redirect. Raw
+        # S1 valid is enabled by s0_fire only, including after a held stitch.
+        if (state["s1_valid"], state["s0_half"], state["s1_half_valid"], state["s1_half_pc"],
+                state["s1_half_data"], state["s1_ptr"]) != (0, 0, proof["raw_at_flush"], 0, 0, 0):
+            return None
+        if cycle == proof["flush_cycle"] + 1:
+            proof["cleanup"] = {key: state[key] for key in (
+                "cycle", "s0_half", "s1_valid", "s2_valid", "s1_half_valid",
+                "s1_half_pc", "s1_half_data", "s1_ptr",
+            )}
+        if state["s0_fire"] == 0:
+            return proof
+        block = state["accepted"]
+        source = proof["source"]
+        if (not block or block["pc"] != source["target"]
+                or circular_distance(*block["owner"], *source["owner"], ftq_size) != 1):
+            return None
+        proof.update(phase="s1", recovery=block, s0_cycle=cycle)
+    elif phase == "s1":
+        block = proof["recovery"]
+        if (state["s1_valid"], state["s1_half_valid"], state["s1_ptr"],
+                state["s1_half_pc"], state["s1_half_data"]) != (1, 0, 0, 0, 0):
+            return None
+        if _half_fetch_block(recorder, dut, "s1") != block:
+            return None
+        data = read("s1_firstICacheData")
+        pc = block["pc"]
+        raw = _read_raw_instruction(recorder.env, pc, False)
+        if (data is None or raw is None or (data >> (8 * (pc & 63))) & 0xFFFFFFFF != raw
+                or _decode_pruned_pc(read("s1_alignedInstrPcVec_0_addr")) != pc
+                or read("s1_alignedInstrVec_0_data") != raw or proof.get("data", data) != data):
+            return None
+        proof["data"] = data
+        if read("s1_fire") == 1:
+            proof.update(phase="s2", s1_cycle=cycle, recovery_half_valid=state["s1_half_valid"])
+        elif read("s1_fire") != 0:
+            return None
+    elif phase == "s2":
+        if (state["s2_valid"] != 1 or read("io_toIBuffer_valid") != 1
+                or _half_fetch_block(recorder, dut, "s2") != proof["recovery"]):
+            return None
+        packet = _half_recovery_packet(recorder, dut, proof["recovery"], proof["data"])
+        if not packet or packet != proof.get("packet", packet):
+            return None
+        proof["packet"] = packet
+        handshake = (read("s2_fire"), read("io_toIBuffer_ready"))
+        if handshake == (1, 1):
+            proof.update(phase="enqueue", offer_cycle=cycle)
+        elif handshake != (0, 0):
+            return None
+    return proof
+
+
+def _advance_half_redirect(recorder, dut, cycle, previous, state):
+    """Follow one cacheable tail from the accepted fetch to cancellation."""
+    def read(stem):
+        return _read_ifu_internal(recorder, dut, stem)
+
+    proof = getattr(recorder, "_ifu_half_redirect", None)
+    if proof is None and (state["s0_half"] != 1 or read("s1_totalEndIsHalfRvi") != 1
+                          or state["s1_valid"] != 1 or read("s1_fire") != 1):
+        return None
+    if (state["wb"], read("uncacheRedirect_valid"), read("io_toFtq_wbRedirect_valid")) != (0, 0, 0):
+        return None
+    config = getattr(getattr(recorder.env, "config", None), "backend", None)
+    ftq_size = int(getattr(config, "ftq_size", 64))
+    flush = state["ifu_redirect"]
+    ibuf_flush = recorder._try_read_dut_signal(dut, "Frontend_top.Frontend.inner_ibuffer.io_flush")
+    if flush not in (0, 1) or state["flushes"] != [flush] * 3 or ibuf_flush != flush:
+        return None
+    if proof is not None and proof["phase"] != "old":
+        if flush or state["backend"] != 0:
+            return None
+        return _advance_half_recovery(recorder, dut, cycle, state, proof, ftq_size)
+
+    if proof is None:
+        old = previous.get("accepted")
+        if (not old or flush or _half_fetch_block(recorder, dut, "s1") != old
+                or previous["s0_half"] not in (0, 1) or state["s1_half_valid"] != previous["s0_half"]):
+            return None
+        pc = old["pc"] + 2 * (old["size"] - 1)
+        low = read("s1_totalEndHalfRvi_bits_data")
+        line = read("s1_firstICacheData")
+        if (low is None or low & 3 != 3 or line is None or (line >> (8 * (pc & 63))) & 0xFFFF != low
+                or _decode_pruned_pc(read("s1_totalEndHalfRvi_bits_pc_addr")) != pc):
+            return None
+        proof = dict(phase="old", old=old, old_s0_cycle=previous["cycle"], save_cycle=cycle, half_pc=pc, low=low,
+                     incoming_half=previous["s0_half"], held_cycles=[], successor=None)
+    else:
+        old, pc, low = proof["old"], proof["half_pc"], proof["low"]
+        if (state["s0_half"] != 1 or state["s2_valid"] != 1 or read("s2_totalEndHalfRvi_valid") != 1
+                or _half_fetch_block(recorder, dut, "s2") != old or read("s2_useUncacheFetch") != 0
+                or read("io_toIBuffer_bits_exceptionType_value") != 0 or read("s2_fire") != 0
+                or _decode_pruned_pc(read("s2_totalEndHalfRvi_bits_pc_addr")) != pc
+                or read("s2_totalEndHalfRvi_bits_data") != low
+                or (state["s1_half_pc"], state["s1_half_data"]) != (pc >> 1, low)):
+            return None
+        successor = proof["successor"]
+        if state["s1_valid"] != int(successor is not None):
+            return None
+        if successor:
+            if (state["s1_half_valid"] != 1 or state["s1_ptr"] is None
+                    or _half_fetch_block(recorder, dut, "s1") != successor):
+                return None
+            lane = state["s1_ptr"] & 3
+            line = read("s1_firstICacheData")
+            stitched = read(f"s1_alignedInstrVec_{lane}_data")
+            if line is None:
+                return None
+            high = (line >> (8 * (successor["pc"] & 63))) & 0xFFFF
+            if (stitched != (high << 16 | low)
+                    or _decode_pruned_pc(read(f"s1_alignedInstrPcVec_{lane}_addr")) != pc
+                    or proof.get("stitched", stitched) != stitched or proof.get("lane", lane) != lane):
+                return None
+            proof.update(stitched=stitched, lane=lane)
+            if not flush:
+                proof.setdefault("stitch_cycle", cycle)
+        if flush:
+            source = previous.get("source")
+            if (not source or state["backend"] != 0 or state["s0_fire"] != 0
+                    or read("io_toIBuffer_valid") != 0 or not _half_selected_redirect(recorder, dut, source)
+                    or not 0 < circular_distance(*old["owner"], *source["owner"], ftq_size) < ftq_size
+                    or source["target"] in (pc, pc + 2)):
+                return None
+            if successor:
+                if proof.get("stitch_cycle") not in proof["held_cycles"]:
+                    return None
+            elif state["s1_half_valid"] != 0 or cycle != proof["save_cycle"] + 1:
+                return None
+            proof.update(phase="s0", shape="attached" if successor else "pending",
+                         source=source, backend_cycle=cycle - 1, flush_cycle=cycle,
+                         raw_at_flush=state["s1_half_valid"], flushes=state["flushes"])
+            return proof
+        if (read("io_toIBuffer_valid"), read("io_toIBuffer_ready"), read("s1_fire")) != (1, 0, 0):
+            return None
+        proof["held_cycles"].append(cycle)
+
+    if previous.get("backend") != 0 or state["backend"] not in (0, 1):
+        return None
+    if state["s0_fire"] != 0:
+        successor = state["accepted"]
+        if (not successor or proof["successor"] or successor["pc"] != pc + 2
+                or circular_distance(*successor["owner"], *old["owner"], ftq_size) != 1):
+            return None
+        proof.update(successor=successor, successor_cycle=cycle)
+    return proof
+
+
+def _sample_redirect_lifecycle(recorder, dut, cycle: int, *, half_only=False) -> None:
     previous = getattr(recorder, "_ifu_redirect_last_state", None)
+    if previous and previous["cycle"] == cycle:
+        return
+    if not previous or previous["cycle"] + 1 != cycle:
+        previous = {}
+        recorder._ifu_redirect_cleanup_pending = None
+        recorder._ifu_half_redirect = None
+        recorder._ifu_half_cfi = None
     backend_redirect = _read_ifu_internal(recorder, dut, "io_fromFtq_redirect_valid")
     wb_redirect = _read_ifu_internal(recorder, dut, "wbRedirect_valid")
     s0_flush = _read_ifu_internal(recorder, dut, "s0_flush")
@@ -1515,8 +1820,41 @@ def _sample_redirect_lifecycle(recorder, dut, cycle: int) -> None:
     s1_valid = _read_ifu_internal(recorder, dut, "s1_valid")
     s2_valid = _read_ifu_internal(recorder, dut, "s2_valid_valid")
 
+    # StepRis runs after the driver writes next cycle's XData.In. The
+    # qualified backing pin still describes what the FTQ actually sees.
+    backend = recorder._try_read_dut_signal(dut, "Frontend_top.io_backend_toFtq_redirect_valid")
+    s0_fire = _read_ifu_internal(recorder, dut, "s0_fire")
+    accepted = None
+    if (s0_fire == 1 and s0_flush == 0
+            and _read_ifu_internal(recorder, dut, "io_fromICache_req_valid") == 1
+            and _read_ifu_internal(recorder, dut, "io_fromICache_req_ready") == 1):
+        accepted = _half_fetch_block(recorder, dut, "s0")
+    state = {
+        "cycle": cycle, "s0_fire": s0_fire, "accepted": accepted,
+        "backend": backend, "source": _half_backend_source(recorder, dut) if backend == 1 else None,
+        "ifu_redirect": backend_redirect, "wb": wb_redirect,
+        "flushes": [s0_flush, s1_flush, s2_flush],
+        "s0_half": s0_half,
+        "s1_half_valid": s1_half_valid,
+        "s1_half_data": s1_half_data,
+        "s1_half_pc": s1_half_pc,
+        "s1_ptr": s1_ptr,
+        "s1_valid": s1_valid,
+        "s2_valid": s2_valid,
+        "pipeline_valid": s1_valid == 1 or s2_valid == 1,
+    }
+    recorder._ifu_half_redirect = _advance_half_redirect(recorder, dut, cycle, previous, state)
+    recorder._ifu_redirect_last_state = state
+    if backend != 0 or backend_redirect != 0 or wb_redirect != 0:
+        recorder._ifu_half_cfi = None
+    if half_only:
+        # The cfVec guard deliberately masks the independent pointer and
+        # writeback observers. Never extend their sampling window here.
+        recorder._ifu_redirect_cleanup_pending = None
+        return
+
     pending = getattr(recorder, "_ifu_redirect_cleanup_pending", None)
-    if pending is not None and int(cycle) > int(pending["cycle"]):
+    if pending is not None and int(cycle) == int(pending["cycle"]) + 1:
         cleared_valids = s1_valid == 0 and s2_valid == 0
         evidence = {
             **pending,
@@ -1531,22 +1869,6 @@ def _sample_redirect_lifecycle(recorder, dut, cycle: int) -> None:
         }
         if pending["kind"] == "backend":
             pre_redirect = pending.get("pre_redirect") or {}
-            if (
-                pre_redirect.get("s0_half") == 1
-                and cleared_valids
-                and s0_half == 0
-                and s1_half_valid == 0
-                and s1_half_data == 0
-                and s1_half_pc == 0
-            ):
-                for bin_id in ("BIN-920", "BIN-960"):
-                    mark_owner_v3_checked(
-                        recorder,
-                        bin_id,
-                        cycle,
-                        evidence,
-                        producer="ifu_redirect_cleanup_sampler",
-                    )
             if pre_redirect.get("s1_ptr") not in {None, 0} and cleared_valids and s1_ptr == 0:
                 mark_owner_v3_checked(
                     recorder,
@@ -1584,16 +1906,6 @@ def _sample_redirect_lifecycle(recorder, dut, cycle: int) -> None:
             "flushes": [int(s0_flush), int(s1_flush), int(s2_flush)],
             "pre_redirect": previous,
         }
-    recorder._ifu_redirect_last_state = {
-        "s0_half": s0_half,
-        "s1_half_valid": s1_half_valid,
-        "s1_half_data": s1_half_data,
-        "s1_half_pc": s1_half_pc,
-        "s1_ptr": s1_ptr,
-        "s1_valid": s1_valid,
-        "s2_valid": s2_valid,
-        "pipeline_valid": s1_valid == 1 or s2_valid == 1,
-    }
 
 
 def _sample_reset_release_state(recorder, dut, cycle: int) -> None:

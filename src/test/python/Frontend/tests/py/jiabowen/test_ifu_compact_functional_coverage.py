@@ -2146,7 +2146,7 @@ def test_ifu_backpressure_redirect_discards_held_payload(tmp_path):
     assert recorder.key_hit("ifu_v3_pipeline_owner_model", "owner_leaf_045")
 
 
-def test_ifu_backend_redirect_clears_live_half_state_and_pointer(tmp_path):
+def test_ifu_backend_redirect_pointer_cleanup_alone_cannot_prove_half_recovery(tmp_path):
     recorder, env, dut, _memory = _make_recorder(tmp_path)
     for name, value in {
         "io_fromFtq_redirect_valid": 0,
@@ -2188,7 +2188,7 @@ def test_ifu_backend_redirect_clears_live_half_state_and_pointer(tmp_path):
 
     for bin_id in ("BIN-920", "BIN-923", "BIN-960"):
         spec = recorder.definition_by_bin_id[bin_id]
-        assert recorder.key_hit(spec.coverage_group, spec.bin_name)
+        assert recorder.key_hit(spec.coverage_group, spec.bin_name) is (bin_id == "BIN-923")
 
 
 def test_ifu_redirect_priority_and_wb_cleanup_use_observed_dut_signals(tmp_path):
