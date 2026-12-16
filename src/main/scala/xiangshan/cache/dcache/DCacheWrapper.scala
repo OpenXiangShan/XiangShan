@@ -874,6 +874,7 @@ class QosLineEvents extends Bundle {
 }
 
 class DCacheQosIO(implicit p: Parameters) extends DCacheBundle {
+  val wayMasks = Input(Vec(16, UInt(nWays.W)))
   val prefetchTag = Input(new xiangshan.QosTag)
   val accesses = Output(Vec(LoadPipelineWidth + 1, Valid(new QosLookup)))
   val lines = Output(new QosLineEvents)
