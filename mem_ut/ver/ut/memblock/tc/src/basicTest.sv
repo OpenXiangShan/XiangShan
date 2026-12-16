@@ -198,6 +198,9 @@ class basicTest extends tcnt_test_base ;
             if (!$value$plusargs("VSEQ_MAIN=%s", main_vseq_name)) begin
                 void'(uvm_cmdline_proc.get_arg_value("+VSEQ_MAIN=", main_vseq_name));
             end
+            // 前端桥在独立场景中才需要 active agent；其他用例仍保持顶层输入 idle。
+            real_smoke_cfg.u_frontend_bridge_agent_cfg.enabled =
+                (main_vseq_name == "memblock_frontend_bridge_line_vseq");
             // 中文注释：basicTest 先解析 VSEQ_MAIN，再冻结 topology 并校验场景能力；
             // VSEQ 本身只读 snapshot，不拥有 mode 的设置或修正权限。
             seq_csr_common::initialize_control_worker_topology_from_plus(get_type_name());
@@ -218,9 +221,6 @@ class basicTest extends tcnt_test_base ;
                     "env.u_fence_agent_agent.sqr.main_phase",
                     "default_sequence",
                     tcnt_default_sequence_base#(fence_agent_agent_xaction)::type_id::get());
-            // 前端桥在独立场景中才需要 active agent；其他用例仍保持顶层输入 idle。
-            real_smoke_cfg.u_frontend_bridge_agent_cfg.enabled =
-                (main_vseq_name == "memblock_frontend_bridge_line_vseq");
             end
             `uvm_info(get_type_name(),$sformatf("usr_test_vseq_name:%0s",main_vseq_name),UVM_LOW)
             main_vseq_wrapper = uvm_factory::get().find_wrapper_by_name(main_vseq_name);
