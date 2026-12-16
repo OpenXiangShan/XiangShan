@@ -162,6 +162,7 @@ class MainPipeInfoToMQ(implicit p:Parameters) extends DCacheBundle {
 
 class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents with HasL1PrefetchSourceParameter {
   val io = IO(new Bundle() {
+    val prefetchTag = Input(new xiangshan.QosTag)
     // probe queue
     val probe_req = Flipped(DecoupledIO(new MainPipeReq))
     val probe_resp = Valid(new ProbeResp)
@@ -299,6 +300,7 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   // convert prefetch req to main pipe req
   val prefetch_req = Wire(DecoupledIO(new MainPipeReq))
   prefetch_req.bits := (new MainPipeReq).convertPrefetchReq(io.prefetch_req.bits)
+  prefetch_req.bits.qos := io.prefetchTag
   prefetch_req.valid := io.prefetch_req.valid
   io.prefetch_req.ready := prefetch_req.ready
 
@@ -1037,6 +1039,7 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   io.miss_req.valid := s2_valid && s2_can_go_to_mq
   val miss_req = io.miss_req.bits
   miss_req := DontCare
+  miss_req.qos := s2_req.qos
   miss_req.source := s2_req.source
   miss_req.pf_source := s2_req.pf_source
   miss_req.isNtl := s2_req.isStore && s2_req.isNtl
