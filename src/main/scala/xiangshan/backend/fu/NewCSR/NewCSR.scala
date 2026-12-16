@@ -1196,7 +1196,7 @@ class NewCSR(implicit val p: Parameters) extends Module
   io.status.wfiEvent := debugIntr || nmip.asUInt.orR ||
                         (mtopi.regOut.IID.asUInt =/= 0.U) ||
                         (stopi.regOut.IID.asUInt =/= 0.U) ||
-                        vstopi.regOut.asUInt.orR
+                        RegNext(vstopi.regOut.asUInt).orR
   io.status.debugMode := debugMode
   io.status.singleStepFlag := !debugMode && dcsr.regOut.STEP
   io.status.satp.valid  := satp.w.wen

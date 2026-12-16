@@ -243,12 +243,12 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
   csrMod.fromAIA.rdata.valid        := imsic.toCSR.rdata.valid
   csrMod.fromAIA.rdata.bits.data    := imsic.toCSR.rdata.bits
   csrMod.fromAIA.rdata.bits.illegal := imsic.toCSR.illegal
-  csrMod.fromAIA.meip    := imsic.toCSR.pendings(0)
-  csrMod.fromAIA.seip    := imsic.toCSR.pendings(1)
-  csrMod.fromAIA.vseip   := imsic.toCSR.pendings(soc.IMSICParams.intFilesNum - 1, 2)
-  csrMod.fromAIA.mtopei  := imsic.toCSR.topeis(0)
-  csrMod.fromAIA.stopei  := imsic.toCSR.topeis(1)
-  csrMod.fromAIA.vstopei := imsic.toCSR.topeis(2)
+  csrMod.fromAIA.meip    := RegNext(imsic.toCSR.pendings(0))
+  csrMod.fromAIA.seip    := RegNext(imsic.toCSR.pendings(1))
+  csrMod.fromAIA.vseip   := RegNext(imsic.toCSR.pendings(soc.IMSICParams.intFilesNum - 1, 2))
+  csrMod.fromAIA.mtopei  := RegNext(imsic.toCSR.topeis(0))
+  csrMod.fromAIA.stopei  := RegNext(imsic.toCSR.topeis(1))
+  csrMod.fromAIA.vstopei := RegNext(imsic.toCSR.topeis(2))
 
   imsic.msiio.vld_req := io.csrin.get.msiInfo.valid
   imsic.msiio.data := io.csrin.get.msiInfo.bits
