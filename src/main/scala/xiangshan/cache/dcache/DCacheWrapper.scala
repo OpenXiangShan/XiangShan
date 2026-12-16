@@ -1093,7 +1093,6 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
     io.lsu.forward_rob.foreach { forward =>
       forward.s2Resp.valid := false.B
       forward.s2Resp.bits := DontCare
-      forward.l1dbpTldForwarded := false.B
     }
   }
   missQueue.io.occupy_set.zip(ldu.map(_.io.occupy_set)).foreach { case (l, r) => l <> r }
