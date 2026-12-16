@@ -19,6 +19,7 @@ import xiangshan.backend.rename.RatReadPort
 import xiangshan.backend.vector.Decoder.Types.DecodeSelImm
 import xiangshan.backend.vector.LatDecoder
 import xiangshan.ExceptionNO._
+import xiangshan.tracertl.TraceRTLChoose
 
 class DecodeStage()(implicit p: Parameters) extends LazyModule {
   override def shouldBeInlined: Boolean = false
@@ -131,6 +132,7 @@ class DecodeStageImp(
         ctrl.vtype            := inMopBits.vtype
         ctrl.oldVType         := inMopBits.specvtype
         ctrl.rawInst          := inMopBits.instr
+        ctrl.tracertlInfo.foreach(_ := inMopBits.tracertlInfo.get)
         ctrl.debug.foreach(_  := inMopBits.debug.get)
     }
   }
@@ -164,6 +166,7 @@ class DecodeStageImp(
         bits.ftqOffset := mopInfo.ftqOffset
         bits.isLastInFtqEntry := mopInfo.isLastInFtqEntry
         bits.instr := mopInfo.rawInst
+        bits.tracertlInfo.foreach(_ := mopInfo.tracertlInfo.get)
         bits.commitType := uopInfo.commitType
         bits.srcType :=
           Seq(uopInfo.src1Ren, uopInfo.src2Ren, uopInfo.src3Ren)
@@ -186,8 +189,9 @@ class DecodeStageImp(
         bits.canRobCompress := uopInfo.canRobCompress
         // Simple instructions may share a high-density CROB segment. Complex
         // scalar instructions retain their own segment and observation slot.
+        // Software prefetches use the load pipeline without execution writeback or redirect.
         bits.simple := uopInfo.canRobCompress && in.fromCSR.custom.highDensityRobCompressionEnable &&
-          !FuType.isLoadStore(uopInfo.fuType) && !FuType.isBJU(uopInfo.fuType) &&
+          (!FuType.isLoadStore(uopInfo.fuType) || bits.isSoftPrefetch) && !FuType.isBJU(uopInfo.fuType) &&
           !FuType.isAMO(uopInfo.fuType) && !FuType.isFence(uopInfo.fuType) &&
           !FuType.isCsr(uopInfo.fuType) && !FuType.isVset(uopInfo.fuType) &&
           !uopInfo.vpWen && !uopInfo.dirtyVs
@@ -216,6 +220,11 @@ class DecodeStageImp(
           x.pc := mopInfo.debug.get.pc
           x.debug_seqNum.seqNum := mopInfo.debug.get.debug_seqNum.seqNum
           x.debug_seqNum.uopIdx := uopInfo.uopIdx
+        }
+        // TraceRTL raises every traced exception as an illegal instruction
+        bits.tracertlInfo.foreach { t =>
+          bits.exceptionVec := 0.U.asTypeOf(bits.exceptionVec)
+          bits.exceptionVec(illegalInstr) := t.hasException
         }
     }
   }

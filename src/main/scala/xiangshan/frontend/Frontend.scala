@@ -68,6 +68,7 @@ import xiangshan.frontend.icache.ICache
 import xiangshan.frontend.ifu.Ifu
 import xiangshan.frontend.instruncache.InstrUncache
 import xiangshan.frontend.simfrontend.SimFrontendInlinedImp
+import xiangshan.tracertl.TraceRTLChoose
 
 class FrontendIO(implicit p: Parameters) extends FrontendBundle {
   val hartId:       UInt             = Input(UInt(hartIdLen.W))
@@ -245,15 +246,16 @@ class FrontendInlinedImp(outer: FrontendInlined) extends FrontendInlinedImpBase(
 
   // IFU-Ibuffer
   ifu.io.toIBuffer <> ibuffer.io.in
-  ifu.io.ibufferEmpty := ibuffer.io.empty
 
   ftq.io.fromBackend <> io.backend.toFtq
   io.backend.fromFtq := ftq.io.toBackend
 
-  ifu.io.backendEmpty := io.backend.backendEmpty
-  io.backend.fromIfu  := ifu.io.toBackend
+  io.backend.fromIfu := ifu.io.toBackend
+  // backendEmpty is delayed for exact one cycle, so ibufferEmpty is also delayed for one cycle to align with
+  // backendEmpty.
+  ifu.io.pipelineEmpty := ibuffer.io.empty && RegNext(ibuffer.io.empty) && io.backend.backendEmpty
 
-  ibuffer.io.flush       := needFlush
+  ibuffer.io.flush       := needFlush || TraceRTLChoose(false.B, io.backend.toFtq.redirect.valid)
   ibuffer.io.fromBackend := io.backend.toIBuf
 
   // topdown: broadcast reason override

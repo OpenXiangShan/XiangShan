@@ -194,6 +194,12 @@ trait ChiselIOPMP extends ChiselModule {
 
 object ChiselIOPMP extends Cross[ChiselIOPMP](ivys.chiselKeys)
 
+trait YuQuan extends ChiselModule {
+  override def millSourcePath: Path = pwd / "YuQuan"
+}
+
+object YuQuan extends Cross[YuQuan](ivys.chiselKeys)
+
 object macros extends ScalaModule {
   def scalaVersion: T[String] = ivys.scala
 
@@ -342,7 +348,8 @@ trait XiangShan extends ChiselModule {
   }
 
   object test extends SbtTests with TestModule.ScalaTest {
-    def moduleDeps: Seq[JavaModule] = super.moduleDeps ++ Seq(xiangshan(crossValue), difftest(crossValue).test)
+    def moduleDeps: Seq[JavaModule] =
+      super.moduleDeps ++ Seq(xiangshan(crossValue), difftest(crossValue).test, YuQuan(crossValue))
 
     def forkArgs: T[Seq[String]] = xiangshan(crossValue).forkArgs
 

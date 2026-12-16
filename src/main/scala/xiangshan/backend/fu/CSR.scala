@@ -32,6 +32,7 @@ import xiangshan.backend.Bundles.{ExceptionInfo, TrapInstInfo}
 import xiangshan.backend.fu.NewCSR.{IcountEvent, IcountResponse}
 import xiangshan.backend.fu.NewCSR.CSREvents.TargetPCBundle
 import xiangshan.backend.fu.NewCSR.CSRNamedConstant.ContextStatus
+import xiangshan.backend.fu.NewCSR.CSRBundles.InterruptState
 import xiangshan.backend.rob.RobPtr
 import utils.MathUtils.{BigIntGenMask, BigIntNot}
 import xiangshan.backend.trace._
@@ -66,17 +67,6 @@ class PerfCounterIO(implicit p: Parameters) extends XSBundle {
   val perfEventsLsu       = Vec(numCSRPCntLsu, new PerfEvent)
   val perfEventsHc        = Vec(numPCntHc * coreParams.L2NBanks + 1, new PerfEvent)
   val retiredInstr = UInt(7.W)
-  val ctrlInfo = new Bundle {
-    val robFull   = Bool()
-    val intdqFull = Bool()
-    val fpdqFull  = Bool()
-    val lsdqFull  = Bool()
-  }
-  val memInfo = new Bundle {
-    val sqFull = Bool()
-    val lqFull = Bool()
-    val dcacheMSHRFull = Bool()
-  }
 }
 
 class CSRFileIO(implicit p: Parameters) extends XSBundle with HasSoCParameter {
@@ -99,7 +89,7 @@ class CSRFileIO(implicit p: Parameters) extends XSBundle with HasSoCParameter {
   val diffArchEvent = Option.when(env.EnableDifftest || env.AlwaysBasicDiff)(Output(Valid(Bool())))
   // to ROB
   val trapTarget = Output(new TargetPCBundle)
-  val interrupt = Output(Bool())
+  val interruptState = Output(new InterruptState)
   val wfiEvent = Output(Bool())
   //trace
   val traceCSR = Output(new TraceCSR)
@@ -1573,8 +1563,8 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
     difftest.interrupt   := Mux(hasIntr, causeNO, 0.U)
     difftest.exception   := Mux(hasException, causeNO, 0.U)
     difftest.exceptionPC := dexceptionPC
-    if (env.EnableDifftest || env.FullBasicDiff) {
-      difftest.exceptionInst := csrio.exception.bits.instr
+    csrio.exception.bits.instr.foreach { instr =>
+      difftest.exceptionInst := instr
     }
   }
 

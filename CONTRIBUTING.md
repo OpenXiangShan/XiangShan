@@ -23,7 +23,7 @@ English | [中文](CONTRIBUTING.zh-cn.md)
 First of all, thank you for your interest in and support for XiangShan. Before opening an issue or submitting a pull request, we recommend that you complete the following checks:
 
 - Read the relevant documents and manuals, such as the [XiangShan design documents](https://docs.xiangshan.cc/projects/design/en) and the [RISC-V ISA Manual](https://github.com/riscv/riscv-isa-manual).
-- For the maintenance and development status of XiangShan branches, please refer to the [README](README.md#branch-maintenance-status).
+- For the maintenance and development status of XiangShan branches, please refer to the [README](README.md#versions).
 - Search existing issues, especially the FAQ and example issues under the [`type: example`](https://github.com/OpenXiangShan/XiangShan/issues?q=sort%3Aupdated-desc%20state%3Aclosed%20label%3A%22type%3A%20example%22) label.
 - We accept reports in either Chinese or English; however, for broader international collaboration, English is recommended.
 - We accept content assisted by AI tools, but there are conditions. Please read the [AI Use](#ai-use) section carefully.

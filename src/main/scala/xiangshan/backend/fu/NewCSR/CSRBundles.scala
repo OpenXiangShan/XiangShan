@@ -219,4 +219,13 @@ object CSRBundles {
     val highDensityRobCompressionEnable = Output(Bool())
     val wfiEnable = Output(Bool())
   }
+
+  class InterruptState extends Bundle {
+    val interruptVec = ValidIO(UInt(CSRConfig.HIIDWidth.W))
+    val debug = Bool()
+    val nmi = Bool()
+    val irToHS = Bool()
+    val irToVS = Bool()
+    val virtualInterruptIsHvictlInject = Bool()
+  }
 }

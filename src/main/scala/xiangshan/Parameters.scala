@@ -103,7 +103,7 @@ case class XSCoreParameters
   LoadQueueRARSize: Int = 96,
   LoadQueueRAWSize: Int = 56, // NOTE: make sure that LoadQueueRAWSize is power of 2.
   RollbackGroupSize: Int = 8,
-  LoadQueueReplaySize: Int = 120,
+  LoadQueueReplaySize: Int = 36,
   LoadDependenceScoreBoardWidth: Int = 4,
   LoadUncacheBufferSize: Int = 16,
   LoadQueueNWriteBanks: Int = 8, // NOTE: make sure that LoadQueueRARSize/LoadQueueRAWSize is divided by LoadQueueNWriteBanks
@@ -113,6 +113,7 @@ case class XSCoreParameters
   SQUnalignQueueSize: Int = 2,
   VlsQueueSize: Int = 8,
   RobSize: Int = 160,
+  RedirectWriteBackDelay: Int = 1, // Zero bypasses the redirect writeback queue.
   RabSize: Int = 352,
   VTypeBufferSize: Int = 64, // used to reorder vtype
   IssueQueueSize: Int = 20,
@@ -610,11 +611,14 @@ case class DebugOptions
   EnableXMR: Boolean = true,
   SimMemSize: Long = 8190L * 1024 * 1024 * 1024, // same as PMA, (0x80000000L, 0x80000000000L)
   UseDRAMSim: Boolean = false,
+  UseMCSim: Boolean = false,
+  UseYuQuan: Boolean = false,
   EnableConstantin: Boolean = false,
   EnableChiselDB: Boolean = false,
   AlwaysBasicDB: Boolean = true,
   EnableRollingDB: Boolean = false,
-  EnableSimFrontend: Boolean = false
+  EnableSimFrontend: Boolean = false,
+  TraceRTLMode: Boolean = false
 )
 
 case object DFTOptionsKey extends Field[DFTOptions]
@@ -717,6 +721,7 @@ trait HasXSParameter {
   def CacheLineSize = coreParams.CacheLineSize
   def CacheLineHalfWord = CacheLineSize / 16
   def FtqSize = coreParams.frontendParameters.ftqParameters.FtqSize
+  def MaxPredictionNum = coreParams.frontendParameters.MaxPredictionNum
   def FetchBlockInstOffsetWidth: Int = log2Ceil(coreParams.frontendParameters.FetchBlockSize / instBytes)
   def backendParams: BackendParams = coreParams.backendParams
   def DecodeWidth = coreParams.DecodeWidth

@@ -79,6 +79,8 @@ case class L2TLBParameters
   missqueueExtendSize: Int = 0,
   // llptw
   llptwsize: Int = 6,
+  // number of L1TLB ports
+  ptwWidth: Int = 2,
   // way size
   blockBytes: Int = 64,
   // prefetch
@@ -91,7 +93,7 @@ case class L2TLBParameters
 
 trait MPTCacheParam extends HasTlbConst {
   val perms16Len = 48 // length of the perms
-  val mptSourceWidth = 4 // id len of the source
+  val mptSourceWidth = log2Ceil(mptClientIdBase + PtwWidth) // id len of the source
   val mptLevelLenOH = 4 // level number 4 length in OH
   val mptLevelLenUInt = 2 // level number 4 length in int
   val mptOff = 16 // mpt offset of PA
@@ -134,6 +136,13 @@ trait MPTCacheParam extends HasTlbConst {
   def switch0(switch: Bool, data: UInt, len: Int) = (Fill(len, switch) & data)
 }
 trait HasTlbConst extends HasXSParameter {
+  val PtwWidth = l2tlbParams.ptwWidth
+  // MPT source IDs: 
+  //   [0, llptwsize) for LLPTW,
+  //   llptwsize for PTW, llptwsize + 1 for HPTW,
+  //   [mptClientIdBase, mptClientIdBase + PtwWidth) for TLB clients.
+  val mptClientIdBase = l2tlbParams.llptwsize + 2
+
   val Level = if (EnableSv48) 3 else 2
 
   val mptLevelLEN = 4 // HasMptCheck param
@@ -259,7 +268,6 @@ trait HasTlbConst extends HasXSParameter {
 }
 
 trait HasPtwConst extends HasTlbConst with MemoryOpConstants{
-  val PtwWidth = 2
   val sourceWidth = { if (l2tlbParams.enablePrefetch) PtwWidth + 1 else PtwWidth}
   val prefetchID = PtwWidth
 

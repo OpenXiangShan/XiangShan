@@ -30,6 +30,7 @@ import freechips.rocketchip.tilelink._
 import xiangshan.backend.fu.{PMP, PMPChecker, PMPReqBundle, PMPRespBundle}
 import xiangshan.backend.fu.util.HasCSRConst
 import difftest._
+import xiangshan.tracertl.{TraceFakeDynPageTable, TraceFakeSatpPpn}
 
 class L2TLB()(implicit p: Parameters) extends LazyModule with HasPtwConst {
   override def shouldBeInlined: Boolean = false
@@ -83,6 +84,16 @@ class L2TLBImp(outer: L2TLB)(implicit p: Parameters) extends PtwModule(outer) wi
   val csr_num: Int = if (HasBitmapCheck) 10 else if (HasMptCheck) (8+PtwWidth) else 8
   val sfence_dup = Seq.fill(sfence_num) (RegNext(sfence_tmp))
   val csr_dup = Seq.fill(csr_num) (RegNext(csr_tmp)) // TODO: add csr_modified?
+  // TraceRTL walks the trace-generated page table from a fixed Sv39 root.
+  if (env.TraceRTLMode) {
+    val traceSatp = Module(new TraceFakeSatpPpn)
+    csr_dup.foreach { csr =>
+      csr.satp.mode := 8.U
+      csr.satp.asid := 0.U
+      csr.satp.ppn := traceSatp.io.ppn
+      csr.satp.changed := false.B
+    }
+  }
   val satp   = csr_dup(0).satp
   val vsatp  = csr_dup(0).vsatp
   val hgatp  = csr_dup(0).hgatp
@@ -151,10 +162,9 @@ class L2TLBImp(outer: L2TLB)(implicit p: Parameters) extends PtwModule(outer) wi
   val arb2 = Module(new Arbiter(new L2TlbWithHptwIdBundle, ((if (l2tlbParams.enablePrefetch) 4 else 3) + (if (HasHExtension) 1 else 0))))
 
   val mpt_arb = Option.when (HasMptCheck) (Module(new Arbiter(new MptReqBundle, 4+PtwWidth)))
-  val mptOnlyPort = 5
-  // req directly from l1tlb. in this situation, adress translation is disabled and the reqVPN is the actuall PA waiting to be mpt checked.
-  val lastMptPort2 = 4
   val lastMptPort = 3 // 3 -> 3+ptw width-1, last mpt check before send to l1ltb
+  // req directly from l1tlb. in this situation, adress translation is disabled and the reqVPN is the actuall PA waiting to be mpt checked.
+  val mptOnlyPort = lastMptPort + PtwWidth
   val llptwMptPort = 2
   val hptwMptPort = 1
   val ptwMptPort = 0
@@ -245,7 +255,7 @@ class L2TLBImp(outer: L2TLB)(implicit p: Parameters) extends PtwModule(outer) wi
   XSError(!(tlbCounter >= 0.U && tlbCounter <= MissQueueSize.U), s"l2tlb full!")
 
   if (HasMptCheck) { // assign arb1 out to mptc for mptOnly mode check
-    mpt_arb.get.io.in(mptOnlyPort).bits.id := arb1.io.chosen // b101 + bx //tlb id to mptc id
+    mpt_arb.get.io.in(mptOnlyPort).bits.id := mptClientIdBase.U +& arb1.io.chosen
     mpt_arb.get.io.in(mptOnlyPort).bits.mptOnly := true.B // used for l2tlb return control logic
     mpt_arb.get.io.in(mptOnlyPort).bits.reqPA := arb1.io.out.bits.vpn // for mpt only vpn is ppn
     mpt_arb.get.io.in(mptOnlyPort).valid := arb1.io.out.fire && arb1MptOnly // valid when mptOnly and
@@ -584,6 +594,27 @@ class L2TLBImp(outer: L2TLB)(implicit p: Parameters) extends PtwModule(outer) wi
   val refill_data_tmp = WireInit(refill_data)
   refill_data_tmp(refill_helper._4) := mem.d.bits.data
 
+  // TraceRTL keeps native PTW timing but sources PTE contents from the trace-generated page table.
+  // Bitmap and MPT traffic retains real memory data.
+  if (env.TraceRTLMode) {
+    val fakePageTable = Module(new TraceFakeDynPageTable)
+    val tracePageTableData = Reg(Vec(MemReqWidth, Vec(2, UInt(256.W))))
+    val memReqIsPtw = from_llptw(mem.a.bits.source) || from_ptw(mem.a.bits.source) || from_hptw(mem.a.bits.source)
+    fakePageTable.io.req.valid := mem.a.fire && memReqIsPtw
+    fakePageTable.io.req.bits.paddr := mem.a.bits.address
+    val tracePageTableSource = RegEnable(mem.a.bits.source, mem.a.fire && memReqIsPtw)
+    when (fakePageTable.io.resp.valid) {
+      tracePageTableData(tracePageTableSource) := fakePageTable.io.resp.bits.data
+    }
+    val traceBeat = tracePageTableData(mem.d.bits.source)(refill_helper._4)
+    when (mem_resp_from_llptw || mem_resp_from_ptw || mem_resp_from_hptw) {
+      when (mem.d.valid) {
+        refill_data(refill_helper._4) := traceBeat
+      }
+      refill_data_tmp(refill_helper._4) := traceBeat
+    }
+  }
+
   // save only one pte for each id
   // (miss queue may can't resp to tlb with low latency, it should have highest priority, but diffcult to design cache)
   val resp_pte = VecInit((0 until (if (HasBitmapCheck) MemReqWidth / 2 else MemReqWidth)).map(i =>
@@ -804,12 +835,11 @@ class L2TLBImp(outer: L2TLB)(implicit p: Parameters) extends PtwModule(outer) wi
           mergeArb(i).out.bits.s2.genPPNS2(mergeArb(i).out.bits.s2.entry.tag)
       ) // hpa tag or gpa? for better timing, use tag
       mpt_arb.get.io.in(lastMptPort+i).bits.mptOnly := false.B
-      mpt_arb.get.io.in(lastMptPort+i).bits.id := (8+i).U
+      mpt_arb.get.io.in(lastMptPort+i).bits.id := (mptClientIdBase + i).U
       MptSwitchBox.get(i).io.mptIn.ready := mpt_arb.get.io.in(lastMptPort+i).ready
 
       MptSwitchBox.get(i).io.mptOut.bits := mptc.get.io.resp.bits
-      MptSwitchBox.get(i).io.mptOut.valid := (mptc.get.io.resp.valid &&
-        (mptc.get.io.resp.bits.id === (8+i).U || (mptc.get.io.resp.bits.mptOnly && (mptc.get.io.resp.bits.id === i.U))))
+      MptSwitchBox.get(i).io.mptOut.valid := mptc.get.io.resp.valid && mptc.get.io.resp.bits.id === (mptClientIdBase + i).U
       // switch box also receives mpt only request
     }
   }
@@ -1190,9 +1220,14 @@ class FakePTW()(implicit p: Parameters) extends XSModule with HasPtwConst {
     io.csr.tlb.satp.changed ||
     io.csr.tlb.vsatp.changed ||
     io.csr.tlb.hgatp.changed ||
-    io.csr.tlb.priv.virtChanged
-  flush(0) := DelayN(flushCond, itlbParams.fenceDelay)
-  flush(1) := DelayN(flushCond, ldtlbParams.fenceDelay)
+    io.csr.tlb.priv.virtChanged ||
+    (if (HasMptCheck) io.csr.tlb.mmpt.changed else false.B)
+
+  for (i <- 0 until PtwWidth) {
+    val fenceDelay =
+      if (i == 0) itlbParams.fenceDelay else ldtlbParams.fenceDelay
+    flush(i) := DelayN(flushCond, fenceDelay)
+  }
 
   for (i <- 0 until PtwWidth) {
     val helper = Module(new PteHelper())

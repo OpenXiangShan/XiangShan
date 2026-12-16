@@ -36,21 +36,23 @@ import xiangshan.XSModule
  * @param numEntries The number of entries in the write buffer
  * @param numPorts The number of write ports
  * @param numWays The number of ways for each entry, used when hasWayMask is true
+ * @param hasCnt Whether the write request bundle has a counter field, used to update the entry's useful counter
  * @param hasWayMask Whether the write request bundle has wayMask and wayData fields,
  * used to update the entry's wayMask and wayData when hit the same entry
- * @param hasCnt Whether the write request bundle has a counter field, used to update the entry's useful counter
  * @param hasFlush Whether the write buffer has a flush signal, used to reset the write buffer
+ * @param hasInvalidate Whether external SRAM writes can invalidate clean shadows by set index
  * @param nameSuffix Suffix of name, used for clearer logging
 */
 class WriteBuffer[T <: WriteReqBundle](
-    gen:        T,
-    numEntries: Int = 1,
-    numPorts:   Int = 1,
-    numWays:    Int = 1,
-    hasCnt:     Boolean = false,
-    hasWayMask: Boolean = false,
-    hasFlush:   Boolean = false,
-    nameSuffix: String = ""
+    gen:           T,
+    numEntries:    Int = 1,
+    numPorts:      Int = 1,
+    numWays:       Int = 1,
+    hasCnt:        Boolean = false,
+    hasWayMask:    Boolean = false,
+    hasFlush:      Boolean = false,
+    hasInvalidate: Boolean = false,
+    nameSuffix:    String = ""
 )(implicit p: Parameters) extends XSModule {
   require(numEntries >= 0)
   require(numPorts >= 1)
@@ -60,9 +62,10 @@ class WriteBuffer[T <: WriteReqBundle](
     val read:  Vec[DecoupledIO[T]] = Vec(numPorts, DecoupledIO(gen))
     val full:  Vec[Bool]           = Output(Vec(numPorts, Bool()))
     // A full miss overwrites a pending dirty entry.
-    val overwrite: Vec[Bool]         = Output(Vec(numPorts, Bool()))
-    val takenMask: Option[Vec[Bool]] = Option.when(hasCnt)(Vec(numPorts, Input(Bool())))
-    val flush:     Option[Bool]      = Option.when(hasFlush)(Input(Bool()))
+    val overwrite:  Vec[Bool]             = Output(Vec(numPorts, Bool()))
+    val takenMask:  Option[Vec[Bool]]     = Option.when(hasCnt)(Vec(numPorts, Input(Bool())))
+    val flush:      Option[Bool]          = Option.when(hasFlush)(Input(Bool()))
+    val invalidate: Option[ValidIO[UInt]] = Option.when(hasInvalidate)(Flipped(Valid(UInt(gen.setIdx.getWidth.W))))
   }
   val io: WriteBufferIO = IO(new WriteBufferIO)
 
@@ -95,7 +98,7 @@ class WriteBuffer[T <: WriteReqBundle](
   private val writePortBits  = VecInit(Seq.fill(numPorts)(0.U.asTypeOf(gen.cloneType)))
   // Record the hitTouch situation for each row of all write requests
   private val hitTouchVec =
-    WireInit(VecInit.fill(numPorts)(VecInit.fill(numEntries)(0.U.asTypeOf(Valid(UInt(log2Ceil(numEntries).W))))))
+    WireInit(VecInit.fill(numPorts)(VecInit.fill(numPorts)(0.U.asTypeOf(Valid(UInt(log2Ceil(numEntries).W))))))
   private val writeTouchVec = WireInit(VecInit.fill(numPorts)(0.U.asTypeOf(Valid(UInt(log2Ceil(numEntries).W)))))
 
   private val replacerWay  = Wire(Vec(numPorts, UInt(log2Ceil(numEntries).W)))
@@ -115,6 +118,25 @@ class WriteBuffer[T <: WriteReqBundle](
     val drainIdx = PriorityEncoder(dirty(rowIdx))
     when(io.read(rowIdx).fire) {
       nextDirty(rowIdx)(drainIdx) := false.B
+    }
+  }
+
+  // External SRAM writes make matching clean shadows stale. Apply invalidation
+  // before incoming writes so a new request to a different set can reuse the slot.
+  // The caller must serialize external writes with pending/incoming writes to the same set.
+  io.invalidate.foreach { invalidate =>
+    when(invalidate.valid) {
+      assert(
+        !io.write.map(write => write.valid && write.bits.setIdx === invalidate.bits).reduce(_ || _),
+        "WriteBuffer shadow invalidation conflicts with an incoming write"
+      )
+      for (rowIdx <- 0 until numPorts; entryIdx <- 0 until numEntries) {
+        val hit = shadowValid(rowIdx)(entryIdx) && entries(rowIdx)(entryIdx).setIdx === invalidate.bits
+        assert(!(hit && dirty(rowIdx)(entryIdx)), "WriteBuffer shadow invalidation conflicts with a pending write")
+        when(hit && !dirty(rowIdx)(entryIdx)) {
+          nextShadowValid(rowIdx)(entryIdx) := false.B
+        }
+      }
     }
   }
 
@@ -173,6 +195,11 @@ class WriteBuffer[T <: WriteReqBundle](
     val hitRowsVec   = VecInit(hitMask.map(_.reduce(_ || _))) // Mark hit status of each row
     val hitRowIdxVec = VecInit(hitMask.map(OHToUInt(_)))      // if hit record which entry hit each line
 
+    for (row <- 0 until numPorts) {
+      hitTouchVec(row)(portIdx).valid := hitRowsVec(row)
+      hitTouchVec(row)(portIdx).bits  := hitRowIdxVec(row)
+    }
+
     val rowIdx        = OHToUInt(hitRowsVec) // hitRow's idx
     val hitIdx        = hitRowIdxVec(rowIdx) // hit entry's idx
     val hitNotWritten = (hitMaskUInt & dirtyUInt).orR
@@ -199,8 +226,6 @@ class WriteBuffer[T <: WriteReqBundle](
 
       // if hit need to update the entry
       when(hit) {
-        hitTouchVec(rowIdx)(hitIdx).valid := hit
-        hitTouchVec(rowIdx)(hitIdx).bits  := hitIdx
         val mergedEntry =
           if (hasWayMask) mergeSameWay(entries(rowIdx)(hitIdx), io.write(portIdx).bits) else io.write(portIdx).bits
         when(hitNotWritten) {
@@ -259,7 +284,15 @@ class WriteBuffer[T <: WriteReqBundle](
     io.read(nRows).valid := !emptyVec(nRows)
     io.read(nRows).bits  := entries(nRows)(readIdx)
 
-    val touchWays = Seq(writeTouchVec(nRows)) ++ hitTouchVec(nRows).filter(_.valid == true.B).take(numPorts)
+    val touchWays = if (numPorts == 1) {
+      val touch = WireInit(writeTouchVec(nRows))
+      when(hitTouchVec(nRows).head.valid) {
+        touch := hitTouchVec(nRows).head
+      }
+      Seq(touch)
+    } else {
+      Seq(writeTouchVec(nRows)) ++ hitTouchVec(nRows).toSeq
+    }
     replacerWay(nRows) := replacer.way
     replacer.access(touchWays)
     when(flush) {

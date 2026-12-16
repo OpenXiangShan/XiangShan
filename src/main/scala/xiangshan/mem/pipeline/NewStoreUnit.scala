@@ -34,6 +34,7 @@ import xiangshan.ExceptionNO._
 import xiangshan.mem.Bundles._
 import xiangshan.mem.StoreStage._
 import xiangshan.mem.prefetch._
+import xiangshan.tracertl.{TraceRTLChoose, TraceRTLDontCareValue}
 
 class StoreUnitS0(param: ExeUnitParams)(
   implicit p: Parameters,
@@ -83,8 +84,9 @@ class StoreUnitS0(param: ExeUnitParams)(
   // 1. scalar store requests issued from the issue queue
   val stin = io.stin.bits
   val stinUop = stin.toDynInst()
-  val stinVAddr = stin.src(0) + SignExt(stin.imm(11,0), VAddrBits)
-  val stinFullva = stin.src(0) + SignExt(stin.imm(11,0), XLEN)
+  def stinTraceVAddr = stinUop.tracertlInfo.get.memoryAddrVA
+  val stinVAddr = TraceRTLChoose(stin.src(0) + SignExt(stin.imm(11,0), VAddrBits), stinTraceVAddr(VAddrBits - 1, 0))
+  val stinFullva = TraceRTLChoose(stin.src(0) + SignExt(stin.imm(11,0), XLEN), SignExt(stinTraceVAddr, XLEN))
   val stinSize = Cat(0.U, LSUOpType.size(stinUop.fuOpType))
   scalarIssue.valid := io.stin.valid
   scalarIssue.bits.entrance := StoreEntrance.scalarIssue.U
@@ -336,8 +338,13 @@ class StoreUnitS1(param: ExeUnitParams)(
   val isHyper = tlbResp.bits.excp(0).isHyper
   val isForVSnonLeafPTE = tlbResp.bits.isForVSnonLeafPTE
   val pbmt = Mux(tlbHit, tlbResp.bits.pbmt.head, Pbmt.pma)
-  val paddr = tlbResp.bits.paddr(0)
-  val gpaddr = tlbResp.bits.gpaddr(0)
+  // The tail inherits the head's trace PA but issues its own TLB request.
+  def selectPAddr(translated: UInt): UInt = TraceRTLChoose(
+    translated,
+    Mux(isUnalignTail || isHwPrefetch, translated, SignExt(uop.tracertlInfo.get.memoryAddrPA, PAddrBits))
+  )
+  val paddr = selectPAddr(tlbResp.bits.paddr(0))
+  val gpaddr = selectPAddr(tlbResp.bits.gpaddr(0))
   val fullva = tlbResp.bits.fullva
   val tlbException = tlbResp.bits.excp.head
   // The reason for considering the ld case is because of CboNoZero
@@ -358,13 +365,14 @@ class StoreUnitS1(param: ExeUnitParams)(
   storeTrigger.io.fromCsrTrigger.tEnableVec := io.csrTrigger.tEnableVec
   storeTrigger.io.fromCsrTrigger.triggerCanRaiseBpExp := io.csrTrigger.triggerCanRaiseBpExp
   storeTrigger.io.fromCsrTrigger.debugMode := io.csrTrigger.debugMode
-  storeTrigger.io.fromLoadStore.vaddr := vaddr
+  storeTrigger.io.fromLoadStore.vaddr := fullva(VAddrBits - 1, 0)
   storeTrigger.io.fromLoadStore.mask := mask
   storeTrigger.io.fromLoadStore.isVectorUnitStride := isVectorUnitStride
   storeTrigger.io.isCbo.get := isCbo
+  storeTrigger.io.isPrf := isHwPrefetch
 
   val triggerAction = storeTrigger.io.toLoadStore.triggerAction
-  val isBreakPoint = TriggerAction.isBreakpoint(triggerAction)
+  val bp = TriggerAction.isBreakpoint(triggerAction)
 
   // Unalign tail inject to s0
   val unalignTailInjectValid = fire && isUnalignHead
@@ -476,12 +484,12 @@ class StoreUnitS1(param: ExeUnitParams)(
   // pointer-masked address from the TLB, reported in tval on a store fault
   stageInfo.fullva := fullva
   stageInfo.needRSReplay.get := needRSReplay
-  stageInfo.hasException.get := hasException || isBreakPoint
+  stageInfo.hasException.get := hasException || bp
   stageInfo.uop.trigger := triggerAction
-  stageInfo.uop.exceptionVec(breakPoint) := isBreakPoint
-  stageInfo.uop.exceptionVec(storePageFault) := pf
-  stageInfo.uop.exceptionVec(storeGuestPageFault) := gpf
-  stageInfo.uop.exceptionVec(storeAccessFault) := af
+  stageInfo.uop.exceptionVec(breakPoint) := TraceRTLDontCareValue(bp)
+  stageInfo.uop.exceptionVec(storePageFault) := TraceRTLDontCareValue(pf)
+  stageInfo.uop.exceptionVec(storeGuestPageFault) := TraceRTLDontCareValue(gpf)
+  stageInfo.uop.exceptionVec(storeAccessFault) := TraceRTLDontCareValue(af)
   stageInfo.uop.perfDebugInfo.tlbRespTime := Mux(
     tlbHit,
     GTimer(),
@@ -645,8 +653,8 @@ class StoreUnitS2(param: ExeUnitParams)(
 
   val stageInfo = Wire(chiselTypeOf(pipeOut.bits))
   connectSamePort(stageInfo, in)
-  stageInfo.uop.exceptionVec(storeAddrMisaligned) := am
-  stageInfo.uop.exceptionVec(storeAccessFault) := af
+  stageInfo.uop.exceptionVec(storeAddrMisaligned) := TraceRTLDontCareValue(am)
+  stageInfo.uop.exceptionVec(storeAccessFault) := TraceRTLDontCareValue(af)
   stageInfo.hasException.get := hasException
   stageInfo.nc.get := isNC
   stageInfo.mmio.get := isMMIO

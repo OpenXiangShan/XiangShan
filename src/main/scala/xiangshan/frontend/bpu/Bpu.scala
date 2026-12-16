@@ -545,12 +545,20 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
 
   /* *** bpu to ftq io *** */
   io.toFtq.prediction.valid := s1_valid && s2_ready || s2_override || s3_override
+
+  private val firstBlock = io.toFtq.prediction.bits.blocks.head
+  firstBlock.valid := true.B
   when(s3_override) {
-    io.toFtq.prediction.bits.fromStage(s3_startPc.get, s3_prediction)
+    firstBlock.bits.fromStage(s3_startPc.get, s3_prediction)
   }.elsewhen(s2_override) {
-    io.toFtq.prediction.bits.fromStage(s2_startPc.get, s2_prediction)
+    firstBlock.bits.fromStage(s2_startPc.get, s2_prediction)
   }.otherwise {
-    io.toFtq.prediction.bits.fromStage(s1_startPc.get, s1_prediction)
+    firstBlock.bits.fromStage(s1_startPc.get, s1_prediction)
+  }
+  // 2-taken prediction is not implemented yet, so we predict a single block per cycle
+  io.toFtq.prediction.bits.blocks.tail.foreach { block =>
+    block.valid := false.B
+    block.bits  := 0.U.asTypeOf(block.bits)
   }
   io.toFtq.prediction.bits.s2Override := s2_override
   io.toFtq.prediction.bits.s3Override := s3_override
@@ -560,6 +568,8 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   private val s3_ftqPtr = RegEnable(s2_ftqPtr, s2_fire)
   io.toFtq.s2FtqPtr := s2_ftqPtr
   io.toFtq.s3FtqPtr := s3_ftqPtr
+  // An override replaces the group with a single corrected block, so only a group that survives s3 keeps its width.
+  io.toFtq.s3NumBlocks := 1.U
 
   io.toFtq.meta.valid             := s3_valid
   io.toFtq.meta.bits.redirectMeta := s3_redirectMeta
@@ -722,6 +732,7 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   s3_perfMeta.bpSource.s3Source   := s3_predictionSource
   s3_perfMeta.bpSource.s2Override := s3_s2Override
   s3_perfMeta.bpSource.s3Override := s3_override
+  s3_perfMeta.rasEnable           := ras.io.enable
   s3_perfMeta.mbtbMeta            := RegEnable(mbtb.io.meta, s2_fire)
   s3_perfMeta.scUsed              := s3_scUsed.asUInt
 
@@ -801,17 +812,20 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   XSPerfAccumulate("s2Override_revertedToS1", perf_s2OverrideRevertedToS1)
   XSPerfAccumulate("s2Override_revertedToS1_by_fastTaken", perf_s2OverrideRevertedToS1 && perf_s2FastTakenWrong)
 
-  XSPerfHistogram(
-    "fetchBlockSize",
-    Mux(
-      io.toFtq.prediction.bits.taken,
-      getFtqOffset(io.toFtq.prediction.bits.startPc, io.toFtq.prediction.bits.endPosition),
-      FetchBlockInstNum.U
-    ),
-    toFtqFire,
-    0,
-    FetchBlockInstNum + 1
-  )
+  // one histogram per prediction block, as a histogram takes a single sample per cycle
+  io.toFtq.prediction.bits.blocks.zipWithIndex.foreach { case (block, i) =>
+    XSPerfHistogram(
+      if (i == 0) "fetchBlockSize" else s"fetchBlockSize_$i",
+      Mux(
+        block.bits.taken,
+        getFtqOffset(block.bits.startPc, block.bits.endPosition),
+        FetchBlockInstNum.U
+      ),
+      toFtqFire && block.valid,
+      0,
+      FetchBlockInstNum + 1
+    )
+  }
   XSPerfSeqAccumulate(
     "s1_use",
     s1PredictionFire,
@@ -969,7 +983,13 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
     io.fromFtq.train.valid,
     Seq(
       ("total", io.fromFtq.train.ready),
-      ("stall", !io.fromFtq.train.ready)
+      ("stall", !io.fromFtq.train.ready),
+      ("stall_tage", !tage.io.trainReady),
+      ("stall_sc", !sc.io.trainReady),
+      ("stall_ittage", !ittage.io.trainReady),
+      ("stall_tage_only", !tage.io.trainReady && sc.io.trainReady && ittage.io.trainReady),
+      ("stall_sc_only", tage.io.trainReady && !sc.io.trainReady && ittage.io.trainReady),
+      ("stall_ittage_only", tage.io.trainReady && sc.io.trainReady && !ittage.io.trainReady)
     )
   )
   XSPerfSeqAccumulate(

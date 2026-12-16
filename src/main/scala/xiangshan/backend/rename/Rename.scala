@@ -24,7 +24,7 @@ import utility._
 import utils._
 import xiangshan._
 import xiangshan.TopDownCounters._
-import xiangshan.backend.Bundles.{CompressedSlotUopNumWidth, DecodeOutUop, NormalUopNumWidth, RenameOutUop, connectSamePort}
+import xiangshan.backend.Bundles.{DecodeOutUop, MaxFormerNumWb, MaxLatterNumWb, RenameOutUop, connectSamePort}
 import xiangshan.backend.decode.{FusionDecodeInfo, ImmUnion, Imm_Z}
 import xiangshan.backend.decode.isa.CustomInstructions.SIM_TRIG
 import xiangshan.backend.fu.FuType
@@ -278,16 +278,13 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
     fl.io.walk := io.rabCommits.isWalk
   }
   vlFreeList.io.walk := io.vlCommits.isWalk
-  // only when all free list and dispatch1 has enough space can we do allocation
-  // when lsqEnqCtrl recover finish, it can allocate freelist.
-  // when isWalk, freelist can definitely allocate
-  intFreeList.io.doAllocate := fpFreeList.io.canAllocate && vecFreeList.io.canAllocate && vlFreeList.io.canAllocate && io.toLsqEnqCtrl.canAccept && dispatchCanAcc || io.rabCommits.isWalk
-  fpFreeList.io.doAllocate := intFreeList.io.canAllocate && vecFreeList.io.canAllocate && vlFreeList.io.canAllocate && io.toLsqEnqCtrl.canAccept && dispatchCanAcc || io.rabCommits.isWalk
-  vecFreeList.io.doAllocate := intFreeList.io.canAllocate && fpFreeList.io.canAllocate && vlFreeList.io.canAllocate && io.toLsqEnqCtrl.canAccept && dispatchCanAcc || io.rabCommits.isWalk
-  vlFreeList.io.doAllocate := intFreeList.io.canAllocate && fpFreeList.io.canAllocate && vecFreeList.io.canAllocate && io.toLsqEnqCtrl.canAccept && dispatchCanAcc || io.vlCommits.isWalk
-
-  //           dispatch1 ready ++ float point free list ready ++ int free list ready ++ vec free list ready     ++ not walk
   val canOut = dispatchCanAcc && fpFreeList.io.canAllocate && intFreeList.io.canAllocate && vecFreeList.io.canAllocate && vlFreeList.io.canAllocate && !io.rabCommits.isWalk && !io.vlCommits.isWalk && io.toLsqEnqCtrl.canAccept
+
+  // Each list can walk independently of normal rename.
+  intFreeList.io.doAllocate := canOut || io.rabCommits.isWalk
+  fpFreeList.io.doAllocate  := canOut || io.rabCommits.isWalk
+  vecFreeList.io.doAllocate := canOut || io.rabCommits.isWalk
+  vlFreeList.io.doAllocate  := canOut || io.vlCommits.isWalk
 
   val isFusionVec = io.isFusionVec
   // Decode clears the second uop of every fusion pair. CompressUnit sees the
@@ -325,11 +322,10 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
   val latterInstrCount = latterSlotMaskVec.map(PopCount(_))
   val entryPairType = compressUnit.io.out.entryPairType
   val slotIsFormer = formerSlotMaskVec.zipWithIndex.map { case (mask, lane) => mask(lane) }
-  val slotNeedFlushMask = compressUnit.io.out.slotNeedFlushMask
+  val slotNeedFlush = compressUnit.io.out.slotNeedFlush
   val interruptSafe = compressUnit.io.out.interruptSafe
   val slotHeadRvcMask = compressUnit.io.out.slotHeadRvcMask
   val complexSlotHasDest = compressUnit.io.out.complexSlotHasDest
-  val entryHasStore = compressUnit.io.out.entryHasStore
   val noCompressReason = compressUnit.io.out.noCompressReason
 
   // speculatively assign the instruction with an robIdx
@@ -337,9 +333,10 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
     in.valid && in.bits.lastUop && isEntryTail
   }) // number of physical ROB entries allocated by the emitted uops
   val robIdxHead = RegInit(RobPtr(false.B, 0.U))
+  val robIdxByCount = VecInit((0 to RenameWidth).map(n => robIdxHead.addEntries(n.U).asFormer))
   val robIdxHeadNext = Mux(io.redirect.valid,
       Mux(io.redirect.bits.robIdx.isFormer && io.redirect.bits.flushItself(), io.redirect.bits.robIdx.asFormer, io.redirect.bits.robIdx.addEntries(1.U).asFormer), // redirect: move ptr to given rob index
-           Mux(canOut, robIdxHead.addEntries(validCount).asFormer, // instructions successfully entered next stage: increase robIdx
+           Mux(canOut, robIdxByCount(validCount), // instructions successfully entered next stage: increase robIdx
                       /* default */  robIdxHead)) // no instructions passed by this cycle: stick to old value
   robIdxHead := robIdxHeadNext
 
@@ -422,12 +419,12 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
     case (prefetch, in) => prefetch := Mux(in.exceptionVec.orR, false.B, in.isSoftPrefetch)
   }
   // Move elimination and software prefetches do not produce a writeback.
-  // Keep them in the ROB, but exclude them from the packed writeback count.
+  // Keep them in the ROB without adding to the expected writeback counts.
   val noWriteback = VecInit(isMove.zip(isSoftPrefetch).map { case (move, prefetch) => move || prefetch })
   val noWritebackMask = Cat(noWriteback.reverse)
   val dropMask = noWritebackMask | Cat(fusionValidVec.reverse)
   val numWBIs2Mask = Cat(io.in.map(_.bits.numWB === 2.U).reverse)
-  def compactSlotNumWB(mask: UInt): UInt = {
+  def compactSlotNumWb(mask: UInt): UInt = {
     PopCount(mask & ~dropMask) +& PopCount(mask & numWBIs2Mask)
   }
 
@@ -469,12 +466,11 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
     uops(i).ftqPtr := io.in(i).bits.ftqPtr
     uops(i).ftqOffset := io.in(i).bits.ftqOffset
     uops(i).entryPairType := entryPairType(i)
-    uops(i).slotNeedFlushMask := slotNeedFlushMask(i)
+    uops(i).slotNeedFlush := slotNeedFlush(i)
     uops(i).interruptSafe := interruptSafe(i)
     uops(i).isRVC := io.in(i).bits.isRVC
     uops(i).slotHeadRvcMask := slotHeadRvcMask(i)
     uops(i).complexSlotHasDest := complexSlotHasDest(i)
-    uops(i).entryHasStore := entryHasStore(i)
     uops(i).noCompressReason := noCompressReason(i)
     // alloc a new phy reg
     needVlDest(i) := io.in(i).valid && needDestReg(Reg_Vl, io.in(i).bits)
@@ -501,9 +497,9 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
     // no valid instruction from decode stage || all resources (dispatch1 + both free lists) ready
     io.in(i).ready := !io.in(0).valid || canOut
 
-    uops(i).robIdx := robIdxHead.addEntries(PopCount(io.in.zip(isEntryTailLane).take(i).map { case (in, isEntryTail) =>
+    uops(i).robIdx := robIdxByCount(PopCount(io.in.zip(isEntryTailLane).take(i).map { case (in, isEntryTail) =>
       in.valid && in.bits.lastUop && isEntryTail
-    })).asFormer
+    }))
     uops(i).robIdx.isFormer := slotIsFormer(i)
     uops(i).chanelIdx := i.U
     uops(i).firstUop := io.in(i).bits.firstUop && isEntryHeadLane(i)
@@ -530,27 +526,22 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
       assert(CompressType.isNORMAL(entryPairType(i)))
     }
 
-    val compactFormerRaw = compactSlotNumWB(formerMask)
-    val compactLatterRaw = compactSlotNumWB(latterMask)
-    val compactFormerNumWB = compactFormerRaw.pad(NormalUopNumWidth)
-    val wideFormerNumWB = io.in(i).bits.numWB - dropMask(i)
-    val entryFormerNumWB = Mux(hasWideFormer, wideFormerNumWB, compactFormerNumWB)
-    val entryLatterNumWB = compactLatterRaw(CompressedSlotUopNumWidth - 1, 0)
+    val wideFormerNumWb = io.in(i).bits.numWB - dropMask(i)
+    val entryFormerNumWb = Mux(hasWideFormer, wideFormerNumWb, compactSlotNumWb(formerMask))
+    val entryLatterNumWb = compactSlotNumWb(latterMask)
 
-    assert(entryFormerNumWB <= (2 * MaxUopSize).U)
-    assert(compactLatterRaw <= (2 * (RenameWidth - 1)).U)
+    // Check the full counts before connecting them to the narrower ROB fields.
+    assert(entryFormerNumWb <= MaxFormerNumWb.U)
+    assert(entryLatterNumWb <= MaxLatterNumWb.U)
     when(CompressType.isNORMAL(entryPairType(i))) {
-      assert(entryLatterNumWB === 0.U)
-    }.otherwise {
-      assert(entryFormerNumWB <= (2 * (RenameWidth - 1)).U)
-      assert(entryLatterNumWB <= (2 * (RenameWidth - 1)).U)
+      assert(entryLatterNumWb === 0.U)
     }
-    uops(i).formerNumWB := entryFormerNumWB
-    uops(i).latterNumWB := entryLatterNumWB
+    uops(i).formerNumWb := entryFormerNumWb
+    uops(i).latterNumWb := entryLatterNumWb
     val hasExceptionExceptFlushPipe = uops(i).exceptionVec.orR
     when(hasExceptionExceptFlushPipe) {
-      uops(i).formerNumWB := 0.U
-      uops(i).latterNumWB := 0.U
+      uops(i).formerNumWb := 0.U
+      uops(i).latterNumWb := 0.U
     }
     // Keep slot metadata attached to the instruction that produced it.  ROB entry
     // aggregation is performed at the ROB enqueue boundary; doing it here would
@@ -645,29 +636,7 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
    */
   val inVec = io.in.map(_.bits)
   val isRVCVec = inVec.map(_.isRVC)
-  val nonRVCNumVec = (0 until RenameWidth).map{
-    i => compressMaskVec(i).asBools.zip(isRVCVec).map{
-      case (mask, isRVC) => (mask && !isRVC).asUInt
-    }
-  }
-  val formerNonRVCNumVec = (0 until RenameWidth).map{
-    i => formerSlotMaskVec(i).asBools.zip(isRVCVec).map{
-      case (mask, isRVC) => (mask && !isRVC).asUInt
-    }
-  }
-
-  /*
-  encode: instrNum, nonRVCNum => commitinfo.iretire
-  (instrNum((log2Ceil(RenameWidth + 1)).W), nonRVCNum(IretireWidthInPipe.W), encode(IretireWidthEncode.W))
-  val instrSizeTable = Seq(
-    (1, 0, 1), (1, 1, 2),
-    (2, 0, 3), (2, 1, 4), (2, 2, 5),
-    (3, 0, 6), (3, 1, 7), (3, 2, 8), (3, 3, 9),
-    (4, 0, 10), (4, 1, 11), (4, 2, 12), (4, 3, 13), (4, 4, 14),
-    (5, 0, 15), (5, 1, 16), (5, 2, 17), (5, 3, 18), (5, 4, 19), (5, 5, 20),
-    (6, 0, 21), (6, 1, 22), (6, 2, 23), (6, 3, 24), (6, 4, 25), (6, 5, 26), (6, 6, 27),
-  )
-   */
+  val nonRVCMask = ~VecInit(isRVCVec).asUInt
 
   val instrSizeTable = (1 to RenameWidth).map{ instrNum =>
     (0 to instrNum).map( nonRVCNum => (instrNum, nonRVCNum) )
@@ -693,30 +662,21 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
 
   for (i <- 0 until RenameWidth) {
     // iretire
-    val nonRVCNum = Wire(UInt((log2Ceil(RenameWidth + 1).W)))
-    nonRVCNum := nonRVCNumVec(i).reduce(_ +& _)
-    uops(i).traceBlockInPipe.iretire := chisel3.util.experimental.decode.decoder(
-      (entryInstrCount(i) ## nonRVCNum),
-      TruthTable(
-        instrSizeTable.zipWithIndex.map { case (table, encode) =>
-          (BitPat(((table._1 << log2Ceil(RenameWidth + 1)) + table._2).U((2 * log2Ceil(RenameWidth + 1)).W)),
-            BitPat((encode + 1).U(IretireWidthEncoded.W)))
-        },
-        BitPat.N(IretireWidthEncoded)
+    def traceIretire(mask: UInt, instrCount: UInt): UInt = {
+      val nonRVCNum = PopCount(mask & nonRVCMask)
+      chisel3.util.experimental.decode.decoder(
+        instrCount ## nonRVCNum,
+        TruthTable(
+          instrSizeTable.zipWithIndex.map { case (table, encode) =>
+            (BitPat(((table._1 << log2Ceil(RenameWidth + 1)) + table._2).U((2 * log2Ceil(RenameWidth + 1)).W)),
+              BitPat((encode + 1).U(IretireWidthEncoded.W)))
+          },
+          BitPat.N(IretireWidthEncoded)
+        )
       )
-    )
-    val formerNonRVCNum = Wire(UInt((log2Ceil(RenameWidth + 1).W)))
-    formerNonRVCNum := formerNonRVCNumVec(i).reduce(_ +& _)
-    uops(i).formerTraceIretire := chisel3.util.experimental.decode.decoder(
-      (formerInstrCount(i) ## formerNonRVCNum),
-      TruthTable(
-        instrSizeTable.zipWithIndex.map { case (table, encode) =>
-          (BitPat(((table._1 << log2Ceil(RenameWidth + 1)) + table._2).U((2 * log2Ceil(RenameWidth + 1)).W)),
-            BitPat((encode + 1).U(IretireWidthEncoded.W)))
-        },
-        BitPat.N(IretireWidthEncoded)
-      )
-    )
+    }
+    uops(i).traceBlockInPipe.iretire := traceIretire(compressMaskVec(i), entryInstrCount(i))
+    uops(i).formerTraceIretire := traceIretire(formerSlotMaskVec(i), formerInstrCount(i))
     // A fused follower has no emitted uop.  Carry each half's youngest
     // architectural classification on its emitted representative so ROB trace
     // state remains exact for both a full commit and a latter-half squash.
@@ -750,7 +710,6 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
     *                                                 rat_out(N))...)),
     *                           freelist_out(N))
     */
-  // a simple functional model for now
   io.out(0).bits.pdest := Mux(isMove(0), uops(0).psrc.head, uops(0).pdest)
 
   // psrc(n) + pdest(1)
@@ -763,6 +722,14 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
   require(io.in(0).bits.srcType.size == io.in(0).bits.numSrc)
   private val pdestLoc = io.in.head.bits.srcType.size // 2 vector src: v0, vl&vtype
   println(s"[Rename] idx of pdest in bypassCond $pdestLoc")
+  // Within each group, resolve chains of eliminated moves on the producer
+  // selects. A tag from an earlier group crosses only one data mux per group.
+  val moveGroupWidth = 4
+  val moveOrigin = Wire(Vec(RenameWidth, UInt(RenameWidth.W)))
+  val localPdest = Wire(Vec(RenameWidth, chiselTypeOf(io.out(0).bits.pdest)))
+  moveOrigin(0) := 1.U
+  localPdest(0) := io.out(0).bits.pdest
+
   for (i <- 1 until RenameWidth) {
     val vecCond = io.in(i).bits.srcType.map(_ === SrcType.vp)
     val fpCond  = io.in(i).bits.srcType.map(_ === SrcType.fp)
@@ -807,7 +774,17 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
       uops(i).psrcVl,
       (bypassCondVl(i-1).asBools zip io.out.take(i).map(_.bits.pdestVl)).reverse
     )
-    io.out(i).bits.pdest := Mux(isMove(i), io.out(i).bits.psrcIntForMove, uops(i).pdest)
+    val groupStart = i / moveGroupWidth * moveGroupWidth
+    val producer = Reverse(PriorityEncoderOH(Reverse(bypassCond(0)(i - 1))))
+    val forwardMove = isMove(i) && !io.out(i).bits.isLUI && producer.orR
+    val origins = (0 until i).map { k =>
+      if (k < groupStart) (BigInt(1) << k).U(RenameWidth.W) else moveOrigin(k)
+    }
+    moveOrigin(i) := Mux(forwardMove, Mux1H(producer.asBools, origins), (BigInt(1) << i).U)
+    localPdest(i) := Mux(isMove(i), Mux(io.out(i).bits.isLUI, 0.U, uops(i).psrcIntForMove), uops(i).pdest)
+    val tags = (0 to i).map(k => if (k < groupStart) io.out(k).bits.pdest else localPdest(k))
+    io.out(i).bits.pdest := Mux1H(moveOrigin(i)(i, 0).asBools, tags)
+
 
     // Todo: better implementation for fields reuse
     // For fused-lui-load, load.src(0) is replaced by the imm.
@@ -840,7 +817,11 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
   lastCycleCreateSnpt := genSnapshot && !io.snptIsFull
   val sameSnptDistance = (RobCommitWidth * 4).U
   // notInSameSnpt: 1.robidxHead - snapLastEnq >= sameSnptDistance 2.no snap
-  val notInSameSnpt = GatedValidRegNext(distanceBetween(robIdxHeadNext, io.snptLastEnq.bits) >= sameSnptDistance || !io.snptLastEnq.valid)
+  // robIdxHead already registers robIdxHeadNext. Register the other operand
+  // alongside it so the distance check does not extend the compression path.
+  val lastSnptEnq = RegNext(io.snptLastEnq)
+  val notInSameSnpt = RegNext(true.B, false.B) &&
+    (!lastSnptEnq.valid || distanceBetween(robIdxHead, lastSnptEnq.bits) >= sameSnptDistance)
   val allowSnpt = if (EnableRenameSnapshot) notInSameSnpt && !lastCycleCreateSnpt && io.in.head.bits.firstUop else false.B
   uops.zip(io.in).foreach{ case (uop, in) => uop.snapshot := allowSnpt && FuType.isJump(in.bits.fuType) && in.fire }
   uops.map{ x =>
@@ -869,7 +850,6 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
     */
   for (i <- 0 until RabCommitWidth) {
     val commitValid = io.rabCommits.isCommit && io.rabCommits.commitValid(i)
-    val walkValid = io.rabCommits.isWalk && io.rabCommits.walkValid(i)
 
     // I. RAT Update
     // When redirect happens (mis-prediction), don't update the rename table
@@ -974,7 +954,7 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
 
   // bad pseculation  (rabwalk)
   val debugRedirect = RegEnable(io.redirect.bits, io.redirect.valid)
-  val recStall      = io.rabCommits.isWalk
+  val recStall      = io.rabCommits.isWalk || io.vlCommits.isWalk
   val ctrlRecStall  = debugRedirect.debugIsCtrl
   val mvioRecStall  = debugRedirect.debugIsMemVio
   val otherRecStall = recStall && !(ctrlRecStall || mvioRecStall)
@@ -1096,7 +1076,7 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
   XSPerfAccumulate("stall_cycle_int",      stallForIntFL)
   XSPerfAccumulate("stall_cycle_fp",       stallForFpFL)
   XSPerfAccumulate("stall_cycle_vec",      stallForVecFL)
-  XSPerfAccumulate("stall_cycle_vec",      stallForVlFL)
+  XSPerfAccumulate("stall_cycle_vl",       stallForVlFL)
   XSPerfAccumulate("stall_cycle_lsq_recover", stallForlsq)
 
   XSPerfHistogram("in_valid_range",  PopCount(io.in.map(_.valid)),  true.B, 0, DecodeWidth + 1, 1)

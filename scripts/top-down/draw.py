@@ -4,7 +4,8 @@ import matplotlib.pyplot as plt
 import pandas as pd
 import configs as cf
 import argparse
-import os.path as osp
+import json
+import os
 
 
 ROBHEAD_COLUMN_ORDER = ['mul', 'ldu', 'stu', 'fma', 'fdivsqrt', 'other']
@@ -13,7 +14,7 @@ ROBHEAD_COLUMN_ORDER = ['mul', 'ldu', 'stu', 'fma', 'fdivsqrt', 'other']
 def run_intel_topdown_analyse(df, issue_width):
     analysed_df = df.copy(deep=True)
     original_columns = set(analysed_df.columns)
-    icount = 20 * 10 ** 6
+    icount = analysed_df['commitInstr']
     analysed_df['Base'] = icount
     analysed_df['FetchLatencyBound'] = analysed_df['if_fetch_bubble_eq_max'] * issue_width
     analysed_df['FetchBandwidthBound'] = analysed_df['if_fetch_bubble'] - analysed_df['FetchLatencyBound']
@@ -81,11 +82,16 @@ def run_robhead_analyse(df):
     return analysed_df[['cpi'] + ROBHEAD_COLUMN_ORDER]
 
 
-def draw(out_csv_paths=None, labels=None, issue_width=8):
+def draw(out_csv_paths=None, labels=None, issue_width=8, analyse_jobs=None):
 
     assert len(out_csv_paths) == len(labels)
     assert 1 <= len(out_csv_paths) <= 2
     issue_width = float(issue_width)
+    if analyse_jobs is None:
+        raise ValueError('Drawing requires rename maps from configs.build_rename_maps()')
+    if not analyse_jobs:
+        print('[INFO] No plots selected')
+        return
 
     results = {labels[i]: (out_csv_paths[i], labels[i]) for i in range(len(out_csv_paths))}
 
@@ -123,36 +129,7 @@ def draw(out_csv_paths=None, labels=None, issue_width=8):
 
 
 
-    total_analyse = cf.TOTAL_ANALYSE
-    backend_analyse = cf.BACKEND_ANALYSE
-    frontend_analyse = cf.FRONTEND_ANALYSE
-    mem_analyse = cf.MEM_ANALYSE
-    custom_analyse = cf.CUSTOM_ANALYSE
-    intel_topdown_analyse = getattr(cf, 'INTEL_TOPDOWN_ANALYSE', False)
-    robhead_analyse = getattr(cf, 'ROBHEAD_ANALYSE', False)
-    fine_grain_rename = False
-
-    analyse_jobs = []
-
-    if fine_grain_rename:
-        analyse_jobs.append(("fine", cf.xs_fine_grain_rename_map))
-    else:
-        if total_analyse:
-            analyse_jobs.append(("total", cf.xs_coarse_rename_map))
-        if backend_analyse:
-            analyse_jobs.append(("backend", cf.xs_backend_rename_map))
-        if frontend_analyse:
-            analyse_jobs.append(("frontend", cf.xs_frontend_rename_map))
-        if mem_analyse:
-            analyse_jobs.append(("mem", cf.xs_mem_rename_map))
-        if custom_analyse:
-            analyse_jobs.append(("custom", cf.xs_custom_rename_map))
-        if intel_topdown_analyse:
-            analyse_jobs.append(("intel_topdown", None))
-        if robhead_analyse:
-            analyse_jobs.append(("robhead", None))
-    if not analyse_jobs:
-        analyse_jobs.append(("default", cf.xs_coarse_rename_map))
+    os.makedirs('results', exist_ok=True)
 
     for tag, current_rename_map in analyse_jobs:
         # set figure size:
@@ -202,11 +179,6 @@ def draw(out_csv_paths=None, labels=None, issue_width=8):
                 df = run_robhead_analyse(df)
             elif rename and current_rename_map is not None:
                 rename_with_map(df, current_rename_map)
-                icount = 20 * 10 ** 6
-                if 'BadSpecInst' in df.columns:
-                    df['BadSpecInst'] += df['Base'] - icount
-                if 'Base' in df.columns:
-                    df['Base'] = icount
 
             df = df.astype(float)
             renamed_dfs.append(df)
@@ -287,7 +259,7 @@ def draw(out_csv_paths=None, labels=None, issue_width=8):
         ax.set_xticks(x - width * (n_conf + 1) / 2)
         ax.set_xticklabels(bmk_sort, rotation=90)
         ax.tick_params(left=False, bottom=False)
-        ax.set_ylabel('Ratio')
+        ax.set_ylabel('slots' if current_rename_map is not None else 'Ratio')
         ax.set_xlabel('SPECCPU 2006 Benchmarks')
         left_lim = -1.5 * width
         right_lim = (len(bmk_sort) - 1) + (n_conf - 0.5) * width + width
@@ -318,7 +290,7 @@ def draw(out_csv_paths=None, labels=None, issue_width=8):
 
         fig.subplots_adjust(top=0.78)
 
-        out_name = "result.png" if len(analyse_jobs) == 1 else f"result_{tag}.png"
+        out_name = f"result_{tag}.png"
         fig.savefig(osp.join('results', out_name),
                     bbox_inches='tight', pad_inches=0.05, dpi=200)
         plt.close(fig)
@@ -336,7 +308,17 @@ if __name__ == '__main__':
                         help=f'ref label (default: REF)')
     parser.add_argument('--issue-width', type=float, default=8,
                         help='issue width for intel topdown analyse (default: 8)')
+    parser.add_argument('-m', '--metadata', required=True,
+                        help='TopDown counter metadata JSON file matching the CSVs')
+    parser.add_argument('--draw', nargs='+', default=None, metavar='GROUP',
+                        help='plots: total, L1 names, custom (default: all hierarchical plots)')
     opt = parser.parse_args()
+    try:
+        with open(opt.metadata, encoding='utf-8') as f:
+            metadata = json.load(f)
+        analyse_jobs = cf.build_rename_maps(metadata, opt.draw)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
 
     base_csv = opt.base_weighted_csv
     ref_csv  = opt.ref_weighted_csv
@@ -348,8 +330,8 @@ if __name__ == '__main__':
         f'Neither base nor ref csv exists: base={base_csv}, ref={ref_csv}'
 
     if base_exists and ref_exists:
-        draw([base_csv, ref_csv], [opt.base_label, opt.ref_label], opt.issue_width)
+        draw([base_csv, ref_csv], [opt.base_label, opt.ref_label], opt.issue_width, analyse_jobs)
     elif base_exists:
-        draw([base_csv], [opt.base_label], opt.issue_width)
+        draw([base_csv], [opt.base_label], opt.issue_width, analyse_jobs)
     else:
-        draw([ref_csv], [opt.ref_label], opt.issue_width)
+        draw([ref_csv], [opt.ref_label], opt.issue_width, analyse_jobs)
