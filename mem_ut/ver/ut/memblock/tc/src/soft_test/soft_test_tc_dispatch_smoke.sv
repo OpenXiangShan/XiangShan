@@ -21,6 +21,22 @@ class soft_test_tc_dispatch_smoke extends tc_smoke;
             `uvm_fatal(get_type_name(), "software smoke got null env cfg")
         end
         super.configure_smoke_env_cfg(cfg);
+        // 软件序列只提交合成事件；真实 driver 在无 item 时维持安全空闲，
+        // 避免随机 valid 或 CSR 输入进入 DUT 与真实 monitor/RM 观测链。
+        cfg.u_backendToTopBypass_agent_agent_cfg.drv_mode = tcnt_dec_base::DRV_0;
+        cfg.u_fence_agent_agent_cfg.drv_mode = tcnt_dec_base::DRV_0;
+        cfg.u_csr_ctrl_agent_agent_cfg.drv_mode = tcnt_dec_base::DRV_0;
+        cfg.u_lsqcommit_agent_agent_cfg.drv_mode = tcnt_dec_base::DRV_0;
+        cfg.u_lsqenq_agent_agent_cfg.drv_mode = tcnt_dec_base::DRV_0;
+        cfg.u_lintsissue_agent_agent_cfg.drv_mode = tcnt_dec_base::DRV_0;
+        cfg.u_vecissue_agent_agent_cfg.drv_mode = tcnt_dec_base::DRV_0;
+        cfg.u_redirect_agent_agent_cfg.drv_mode = tcnt_dec_base::DRV_0;
+        cfg.u_sbuffer_agent_agent_cfg.drv_mode = tcnt_dec_base::DRV_0;
+        cfg.u_dcache_agent_agent_cfg.drv_mode = tcnt_dec_base::DRV_0;
+        cfg.u_int_sink_agent_agent_cfg.drv_mode = tcnt_dec_base::DRV_0;
+        cfg.u_L2tlb_agent_agent_cfg.drv_mode = tcnt_dec_base::DRV_0;
+        cfg.u_itlb_agent_agent_cfg.drv_mode = tcnt_dec_base::DRV_0;
+        cfg.u_other_ctrl_agent_agent_cfg.drv_mode = tcnt_dec_base::DRV_0;
         // Software smoke injects synthetic events directly and does not consume DUT output raw queues.
         cfg.u_io_mem_to_ooo_ctrl_agent_agent_cfg.mon_sw = tcnt_dec_base::OFF;
         cfg.u_io_mem_to_ooo_int_wb_agent_agent_cfg.mon_sw = tcnt_dec_base::OFF;
