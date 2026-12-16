@@ -552,6 +552,11 @@ class TlbCsrBundle(implicit p: Parameters) extends XSBundle {
   }
 }
 
+class WRSCtrlInfo extends Bundle {
+  val lrReqForWrsValid = Bool()
+  val wrsLineQuiet = Bool()
+}
+
 class SfenceBundle(implicit p: Parameters) extends XSBundle {
   val valid = Bool()
   val bits = new Bundle {

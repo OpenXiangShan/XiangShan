@@ -280,6 +280,7 @@ class BackendInlinedImp(override val wrapper: BackendInlined)(implicit p: Parame
   csr2rob.criticalErrorState := csrio.criticalErrorState
   ctrlBlock.io.icountResponse := csrio.icountResponse
   csrio.icountEvent <> ctrlBlock.io.icountEvent
+  ctrlBlock.io.robio.wrsCtrlInfo := io.mem.wrsCtrlInfo
   ctrlBlock.io.robio.lsTopdownInfo <> io.mem.lsTopdownInfo
   ctrlBlock.io.robio.debug_ls <> io.mem.debugLS
   ctrlBlock.io.debugEnqLsq.canAccept := io.mem.lsqEnqIO.canAccept
@@ -754,6 +755,7 @@ class BackendInlinedImp(override val wrapper: BackendInlined)(implicit p: Parame
 }
 
 class BackendMemIO(implicit p: Parameters, params: BackendParams) extends XSBundle {
+  val wrsCtrlInfo = Input(new WRSCtrlInfo)
   // Since fast load replay always use load unit 0, Backend flips two load port to avoid conflicts
   val flippedLda = true
   // params alias

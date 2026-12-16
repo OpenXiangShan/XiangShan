@@ -489,40 +489,59 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     hasWaitForward := true.B
   }
 
-  // The wait-for-interrupt (WFI) instruction waits in the ROB until an interrupt might need servicing.
-  // in.csr.wfiEvent will be asserted if the WFI can resume execution, and we change the state to s_wfi_idle.
-  // It does not affect how interrupts are serviced. Note that WFI is noSpecExec and it does not trigger interrupts.
-  val hasWFI = RegInit(false.B)
-  val wfiSafe = out.wfi.safeFromMem && out.wfi.safeFromFrontend
+  /**
+   * Below are control signals of 3 kinds of pipeline stall instructinos:
+   *   WFI, PAUSE (Zihintpause) and WRS.[N/S]TO (Zawrs).
+   *
+   * WFI: Wait For Interrupt, our implementation is to wait unitl an interrupt comes for maximux 1M cycles
+   *
+   * PAUSE: wait unitl an interrupt comes for maximux certain cycles (coreParams.PauseCycles) in our design
+   *
+   * WRS.NTO: Wait for Reservation Set for No Time-Out.
+   *          Our design is to wait for the LR tag in MainPipe.scala to be cleared or a probe request found in the hart
+   *          for a large maximux time (coreParams.WrsNtoCycles)
+   *
+   * WRS.STO: Wait for Reservation Set for a Short Time-Out.
+   *          Our design is to wait for the LR tag in MainPipe.scala to be cleared or a probe request found in the hart
+   *          for a short maximux time (coreParams.WrsStoCycles)
+   */
+
+  require(coreParams.PauseCycles > 0)
+  require(coreParams.WrsStoCycles > 0 && coreParams.WrsNtoCycles > 0)
+
+  val waitSlots = enqUopsWithFire.map { case (fire, req) => fire && !req.hasException && req.isWaitInst }
+  val waitIsWfi = Mux1H(waitSlots, in.enq.req.map(req => CSROpType.isWfi(req.bits.fuOpType)))
+  val waitIsPause = Mux1H(waitSlots, in.enq.req.map(req => CSROpType.isPause(req.bits.fuOpType)))
+  val waitIsWrsSto = Mux1H(waitSlots, in.enq.req.map(req => CSROpType.isWrsSto(req.bits.fuOpType)))
+  val waitIsWrsNto = Mux1H(waitSlots, in.enq.req.map(req => CSROpType.isWrsNto(req.bits.fuOpType)))
+  val waitIsWrs = waitIsWrsSto || waitIsWrsNto
+
+  val waitBudget = Mux1H(Seq(
+    waitIsWfi    -> coreParams.WfiCycles.U,
+    waitIsPause  -> coreParams.PauseCycles.U,
+    waitIsWrsSto -> coreParams.WrsStoCycles.U,
+    waitIsWrsNto -> coreParams.WrsNtoCycles.U,
+  ))
+
+  // The enqueue bus only identifies the instruction on its admission cycle.
+  val waitRemaining = RegInit(0.U(waitBudget.getWidth.W))
+  val hartWait = waitRemaining.orR
+  val reservationLost = !in.wrsCtrlInfo.lrReqForWrsValid || !in.wrsCtrlInfo.wrsLineQuiet
+  val wakeEvent = RegNext(RegNext(in.csr.wfiEvent))
+  val startWait = VecInit(waitSlots).asUInt.orR && !in.redirect.valid && !out.flushOut.valid &&
+    !wakeEvent && !(waitIsWrs && reservationLost) && (!waitIsWfi || in.wfiEnable)
+  val wrsWaiting = hartWait && RegEnable(waitIsWrs, startWait)
+  val pauseWaiting = hartWait && RegEnable(waitIsPause, startWait)
+  val hasWFI = hartWait && !wrsWaiting && !pauseWaiting
   out.wfi.wfiReq := hasWFI
-  out.cpuWfi := hasWFI && wfiSafe
+  out.cpuWfi := hasWFI && out.wfi.safeFromFrontend && out.wfi.safeFromMem
 
-  // WFI Timeout: 2^20 = 1M cycles
-  val wfiCycles = RegInit(0.U(20.W))
-  if (wfiResume) {
-    when(hasWFI) {
-      wfiCycles := wfiCycles + 1.U
-    }.elsewhen(!hasWFI && RegNext(hasWFI)) {
-      wfiCycles := 0.U
-    }
-  }
-
-  // When wfi time out, clear WFI
-  val wfiTimeout = wfiCycles.andR
-  when(RegNext(RegNext(in.csr.wfiEvent)) || out.flushOut.valid || wfiTimeout) {
-    hasWFI := false.B
-  }
-
-  // When enq has wfi ,set WFI.
-  val enqHasWFI = VecInit(enqUopsWithFire.map { case (fire, uop) =>
-    fire && uop.isWFI && !uop.exceptionVec.orR
-  }).asUInt.orR
-  when(enqHasWFI) {
-    hasWFI := true.B
-  }
-
-  when(!in.wfiEnable) {
-    hasWFI := false.B
+  when(out.flushOut.valid || wakeEvent || (wrsWaiting && reservationLost) || (hasWFI && !in.wfiEnable)) {
+    waitRemaining := 0.U
+  }.elsewhen(startWait) {
+    waitRemaining := waitBudget
+  }.elsewhen(hartWait && (!hasWFI || wfiResume.B)) {
+    waitRemaining := waitRemaining - 1.U
   }
 
   /**
@@ -750,7 +769,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   )).asUInt.orR || (commitHeadValid && commitHeadEntry.slotNeedFlush(1)) || intrBitSetReg
 
   // for instructions that may block others, we don't allow them to commit
-  val blockCommit = lastCycleFlush || hasWFI || in.redirect.valid ||
+  val blockCommit = lastCycleFlush || hartWait || in.redirect.valid ||
     (deqNeedFlush && !deqHasFlushed) ||
     in.csr.criticalErrorState || out.trace.blockCommit
 
@@ -1318,8 +1337,8 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   // Commit stuck critical error
   val mmioBusy = out.lsq.mmioBusy // lsq know uncache request is rob head
   val commitStuck = (!out.commits.commitValid.reduce(_ || _) || !out.commits.isCommit) &&
-    !mmioBusy && (wfiResume.B || !hasWFI)
-  val commitStuckOverflowEnabled = if (wfiResume) true.B else !hasWFI
+    !mmioBusy && (wfiResume.B || !hartWait)
+  val commitStuckOverflowEnabled = if (wfiResume) true.B else !hartWait
   commitStuckCounter.in.stuck := commitStuck
   commitStuckCounter.in.runtimeEnable := in.commitStuckCheckEnable
   commitStuckCounter.in.overflowEnabled := commitStuckOverflowEnabled
@@ -1922,6 +1941,13 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   }
   XSPerfAccumulate(s"redirect_use_snapshot", in.redirect.valid && in.snpt.useSnpt)
 
+  XSPerfAccumulate("wrs_nto_waits", startWait && waitIsWrsNto)
+  XSPerfAccumulate("wrs_sto_waits", startWait && waitIsWrsSto)
+  XSPerfAccumulate("wrs_wait_cycles", wrsWaiting)
+
+  XSPerfAccumulate("pause_admitted", startWait && waitIsPause)
+  XSPerfAccumulate("pause_wait_cycles", pauseWaiting)
+
   /**
    * Complex performance counters like TopDown
    */
@@ -2522,6 +2548,7 @@ object Rob {
     val fromVecExcpMod = Input(new RobFromVecExcpModIO)
 
     // WFI control.
+    val wrsCtrlInfo = Input(new WRSCtrlInfo)
     val wfiEnable = Input(Bool())
 
     // Difftest architectural events.
