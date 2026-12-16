@@ -2,6 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from Frontend_api import api_Frontend_inject_icache_ecc_sram
 from env.agents.icache_ecc_injection_agent import ICacheECCInjectionAgent, ICacheInjectionUnavailable
 
 
@@ -59,6 +60,20 @@ def test_data_injection_preserves_instruction_bits_and_replacement():
     word.value = 0x23456789 << 2  # A refill replaces the entire word.
     agent.restore_all()
     assert word.value == 0x23456789 << 2
+
+
+def test_public_sram_injection_flips_a_selected_data_bit_and_can_restore_it():
+    agent, _, _, base, _ = make_agent()
+    env = SimpleNamespace(icache_ecc_agent=agent)
+    original = agent.read_resident_bank(base, bank=3)
+    bit_mask = 1 << 65
+
+    mutation = api_Frontend_inject_icache_ecc_sram(env, base, target="data", bank=3, bit_mask=bit_mask)
+
+    assert mutation.mask == bit_mask
+    assert agent.read_resident_bank(base, bank=3) == original ^ bit_mask
+    agent.restore_all()
+    assert agent.read_resident_bank(base, bank=3) == original
 
 
 def test_multiway_clones_only_into_valid_resident_destination():

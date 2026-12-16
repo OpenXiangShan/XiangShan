@@ -4,6 +4,7 @@ import logging
 import os
 from typing import Sequence
 
+from ..agents.icache_ecc_injection_agent import SRAMMutation
 from ..nemu.trace_pipeline import generate_nemu_trace_from_bin
 from ..support.env_config import DEFAULT_ENV_CONFIG
 from ..support.logging_utils import configure_env_logging, parse_log_level
@@ -925,6 +926,44 @@ def api_Frontend_inject_redirect(env, target_pc, reason, max_cycles=1000) -> boo
     else:
         logger.warning("api inject redirect timeout: target=0x%x", txn.target_pc)
     return ok
+
+
+def api_Frontend_inject_icache_ecc_sram(
+    env, paddr: int, *, target: str, bank: int | None = None,
+    bit_mask: int | None = None, vaddr: int | None = None,
+) -> SRAMMutation:
+    """Modify a resident ICache entry by backdoor and return its SRAM mutation.
+
+    For DataArray, select a bank and optionally a raw 66-bit XOR mask. Bit 0
+    is padding, bit 1 is parity (the default), and bits 2 through 65 are data.
+    MetaArray injection flips the selected entry's parity bit. Pass vaddr
+    when the line's set index comes from a different virtual address.
+    """
+    if target == "meta":
+        if bank is not None or bit_mask is not None:
+            raise ValueError("bank and bit_mask apply only to DataArray injection")
+        return env.icache_ecc_agent.inject_meta_ecc(paddr, vaddr=vaddr)
+    if target == "data":
+        if bank is None:
+            raise ValueError("DataArray injection requires a bank")
+        return env.icache_ecc_agent.inject_data_ecc(
+            paddr, bank=bank, vaddr=vaddr, bit_mask=0x2 if bit_mask is None else bit_mask,
+        )
+    raise ValueError("target must be 'meta' or 'data'")
+
+
+def api_Frontend_inject_icache_ecc_ctrl(
+    env, paddr: int, *, target: str, max_cycles: int = 128,
+) -> int:
+    """Poison a resident line through ICacheCtrlUnit and return its terminal control word.
+
+    CtrlUnit uses paddr to select the set. Meta injection zeros maybeRvcMap.
+    Data injection zeros all banks of the line. The cycle budget includes all
+    TileLink requests and status reads. A hardware error raises RuntimeError
+    and exhausting the budget raises TimeoutError. An in-flight request
+    remains pending after a timeout and can complete on subsequent steps.
+    """
+    return env.icache_control_agent.inject_ecc(paddr, target=target, step=env.step, max_cycles=max_cycles)
 
 
 def api_Frontend_check_pc_sequence(env, expected_pcs: Sequence[int], max_cycles=5000) -> bool:

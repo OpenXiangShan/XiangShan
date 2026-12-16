@@ -29,6 +29,8 @@ def test_frontend_api_re_exports_env_api_and_fixtures():
     assert Frontend_api.api_Frontend_prepare_program_and_nemu_trace is env_api.api_Frontend_prepare_program_and_nemu_trace
     assert Frontend_api.api_Frontend_run_until_commit is env_api.api_Frontend_run_until_commit
     assert Frontend_api.api_Frontend_run_until_golden_complete is env_api.api_Frontend_run_until_golden_complete
+    assert Frontend_api.api_Frontend_inject_icache_ecc_ctrl is env_api.api_Frontend_inject_icache_ecc_ctrl
+    assert Frontend_api.api_Frontend_inject_icache_ecc_sram is env_api.api_Frontend_inject_icache_ecc_sram
     assert Frontend_api.api_Frontend_inject_redirect is env_api.api_Frontend_inject_redirect
     assert Frontend_api.api_Frontend_check_pc_sequence is env_api.api_Frontend_check_pc_sequence
     assert Frontend_api.api_Frontend_get_branch_stats is env_api.api_Frontend_get_branch_stats
@@ -42,6 +44,8 @@ def test_frontend_api_re_exports_env_api_and_fixtures():
         "api_Frontend_enable_fst_dump",
         "api_Frontend_flush_fst_dump",
         "api_Frontend_get_branch_stats",
+        "api_Frontend_inject_icache_ecc_ctrl",
+        "api_Frontend_inject_icache_ecc_sram",
         "api_Frontend_inject_redirect",
         "api_Frontend_load_golden_trace",
         "api_Frontend_load_program",

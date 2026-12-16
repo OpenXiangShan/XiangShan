@@ -173,6 +173,24 @@ env.icache_agent.configure(
 若衔接周期没有下一笔请求，本次选择失效，后续请求恢复正常延迟；当前笔不会等待下一笔。
 随机选择使用由 `seed` 初始化的独立随机源，保持原有 hit/miss 随机序列。
 
+## ICache ECC 注入 API
+
+从 `Frontend_api` 导入。先让目标 cacheline 驻留，再注入并安排下一次取指。
+
+```python
+from Frontend_api import (
+    api_Frontend_inject_icache_ecc_ctrl,
+    api_Frontend_inject_icache_ecc_sram,
+)
+
+# 直写 bank 3，默认翻转 parity 位。指定 bit_mask=1 << 2 可翻转最低数据位。
+mutation = api_Frontend_inject_icache_ecc_sram(env, paddr, target="data", bank=3)
+# 通过 TileLink 让 ICacheCtrlUnit 注入 Meta ECC，并等待硬件返回完成状态。
+control = api_Frontend_inject_icache_ecc_ctrl(env, paddr, target="meta")
+```
+
+两条路径都支持 `target="meta"` 和 `target="data"`。SRAM 路径立即返回写入记录，Data 的 `bit_mask` 对应原始 66 位 SRAM word，其中 bit 0 是 padding、bit 1 是 parity、bit 2–65 是数据。需要恢复时可调用 `env.icache_ecc_agent.restore_all()`。CtrlUnit 路径按行注入，`max_cycles` 包含 TileLink 握手和状态轮询，硬件拒绝时抛出 `RuntimeError`，超时抛出 `TimeoutError`。
+
 ## 阅读建议
 
 如果是首次接触当前环境，建议按以下顺序阅读：

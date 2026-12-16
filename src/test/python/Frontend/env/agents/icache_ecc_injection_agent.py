@@ -173,17 +173,21 @@ class ICacheECCInjectionAgent:
         return self._mutate(pin, path=path, row=row, mask=mask, new_bits=int(pin.value) ^ mask,
                             kind="meta_code", paddr=paddr, way=ways[0])
 
-    def inject_data_ecc(self, paddr: int, *, bank: int, vaddr: int | None = None) -> SRAMMutation:
+    def inject_data_ecc(
+        self, paddr: int, *, bank: int, vaddr: int | None = None, bit_mask: int = 0x2,
+    ) -> SRAMMutation:
         if not 0 <= int(bank) < 8:
             raise ValueError("data bank must be 0..7")
+        if not isinstance(bit_mask, int) or not 0 < bit_mask < (1 << self.DATA_BITS):
+            raise ValueError(f"bit_mask must be a nonzero {self.DATA_BITS}-bit integer")
         ways = self.resident_ways(paddr, vaddr=vaddr)
         if len(ways) != 1:
             raise AssertionError(f"Data ECC requires one resident way, got {ways}")
         path = self.ROOT + f"dataArray.banks_{int(bank)}.ways_{ways[0]}.array.array_ext.Memory"
         row = self._set(paddr, vaddr)
         pin = self._array(path, rows=256, width=self.DATA_BITS)[row]
-        return self._mutate(pin, path=path, row=row, mask=2, new_bits=int(pin.value) ^ 2,
-                            kind="data_code", paddr=paddr, way=ways[0])
+        return self._mutate(pin, path=path, row=row, mask=bit_mask, new_bits=int(pin.value) ^ bit_mask,
+                            kind="data_code" if bit_mask == 0x2 else "data_word", paddr=paddr, way=ways[0])
 
     def clone_meta_to_second_way(self, paddr: int, *, dest_way: int, vaddr: int | None = None) -> SRAMMutation:
         """Create a multi-hit using an already valid way; valid bits remain RTL-owned."""

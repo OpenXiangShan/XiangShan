@@ -1,5 +1,6 @@
 """Corrupt real SRAM parity; refetch through FTQ and require actual ECC coverage."""
 
+from Frontend_api import api_Frontend_inject_icache_ecc_sram
 from env.runtime.frontend_init import (
     FrontendInitConfig,
     LoadProgram,
@@ -112,9 +113,11 @@ def test_icache_sram_ecc_refetch(env, kind, bin_name):
             env.step(8)
             mutation = agent.clone_meta_to_second_way(target, dest_way=dest_way)
         elif kind == "meta":
-            mutation = agent.inject_meta_ecc(target)
+            mutation = api_Frontend_inject_icache_ecc_sram(env, target, target="meta")
         else:
-            mutation = agent.inject_data_ecc(fault_line, bank=1 if kind == "unselected" else 0)
+            mutation = api_Frontend_inject_icache_ecc_sram(
+                env, fault_line, target="data", bank=1 if kind == "unselected" else 0,
+            )
         env.step(2)
         agent.verify_persisted(mutation)
         injection_cycle = int(env.current_cycle)

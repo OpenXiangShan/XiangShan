@@ -16,6 +16,10 @@ _CONTROL_BASE = 0x38022080
 _CONTROL_END = 0x380220FF
 _BEAT_SIZE = 3
 _FULL_MASK = 0xFF
+_ECC_CONTROL = _CONTROL_BASE
+_ECC_INJECT_ADDRESS = _CONTROL_BASE + (1 << _BEAT_SIZE)
+_ECC_TARGET = {"meta": 0, "data": 2}
+_ECC_ERROR = {0: "NotEnabled", 1: "TargetInvalid", 2: "NotFound"}
 
 
 @dataclass
@@ -108,6 +112,48 @@ class ICacheControlAgent:
         }
         self._validate_request(**{key: values[key] for key in ("opcode", "address", "size", "source", "mask")})
         self.outstanding = _ControlRequest(**values)
+
+    def inject_ecc(
+        self, paddr: int, *, target: str, step: Callable[[int], int], max_cycles: int,
+    ) -> int:
+        """Inject through ICacheCtrlUnit and return the terminal ECC control word."""
+        if target not in _ECC_TARGET:
+            raise ValueError("target must be 'meta' or 'data'")
+        if not isinstance(paddr, int) or not 0 <= paddr < (1 << 48):
+            raise ValueError("ICache physical address must be a 48-bit unsigned integer")
+        if not isinstance(max_cycles, int) or max_cycles <= 0:
+            raise ValueError("max_cycles must be a positive integer")
+        remaining = max_cycles
+
+        def exchange(opcode: int, address: int, data: int = 0) -> int:
+            nonlocal remaining
+            if remaining:
+                previous_count = self.response_count
+                self.request(opcode=opcode, address=address, data=data)
+                while remaining:
+                    step(1)
+                    remaining -= 1
+                    if self.response_count > previous_count:
+                        return self.responses[-1]["data"]
+            raise TimeoutError(f"ICacheCtrlUnit {target} injection at 0x{paddr:x} exceeded {max_cycles} cycles")
+
+        # A control read clears any previous terminal status. Leave a working
+        # injection alone because even a write without the trigger can change its target.
+        status = (exchange(_GET, _ECC_CONTROL) >> 4) & 0x7
+        if status == 1:
+            raise RuntimeError("ICacheCtrlUnit is already injecting")
+
+        exchange(_PUT_FULL_DATA, _ECC_INJECT_ADDRESS, paddr)
+        exchange(_PUT_FULL_DATA, _ECC_CONTROL, (_ECC_TARGET[target] << 2) | 0x3)
+        while True:
+            control = exchange(_GET, _ECC_CONTROL)
+            status = (control >> 4) & 0x7
+            if status == 2:
+                return control
+            if status == 7:
+                error = (control >> 7) & 0x7
+                reason = _ECC_ERROR.get(error, f"error {error}")
+                raise RuntimeError(f"ICacheCtrlUnit {target} injection at 0x{paddr:x} failed: {reason}")
 
     def reset(self) -> None:
         self.outstanding = None
