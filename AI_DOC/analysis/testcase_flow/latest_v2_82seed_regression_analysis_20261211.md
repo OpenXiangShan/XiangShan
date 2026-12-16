@@ -3,7 +3,7 @@
 - 生成日期：2026-12-11。
 - 最终状态：`STOPPED_RTL_CONFIRMED`；全部 82 个原 seed 已完成终端分类，未发现环境或 RM 责任失败。
 - 权威 RTL：`/nfs/home/lixiangrui/work/memblock_ut/XiangShan_V2/RTL/XiangShan_latest_v2_20261210`，HEAD `f2145ad6dd8cd2568711123c28ea5859ef1a60f6`。
-- 验证 worktree：`/nfs/home/lixiangrui/work/memblock_ut/XiangShan_V2/.codex_coverage_all_20261209`，分支 `codex/coverage-all-20261209`，基线 `08e8cda5f167eb38e46f11a05fe855133f8baeb7`。
+- 验证 worktree：`/nfs/home/lixiangrui/work/memblock_ut/XiangShan_V2/.codex_coverage_all_20261209`，归档目录 `/nfs/home/lixiangrui/.tmp/v2dut.nrM0eWtp/archive/.codex_coverage_all_20261209`，分支 `codex/coverage-all-20261209`，基线 `08e8cda5f167eb38e46f11a05fe855133f8baeb7`。
 - 证据根目录：`/nfs/home/lixiangrui/.tmp/coverage_all_20261209/latest_v2_retest_20261210`。
 - 用户最新授权边界：取消环境修改和 RM coding 权限；本次最终回归未再修改环境/RM/RTL 源码。
 

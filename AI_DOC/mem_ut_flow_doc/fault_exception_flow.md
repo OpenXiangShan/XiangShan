@@ -204,7 +204,7 @@ if (memblock_sync_pkg::backend_cycle_mode) begin
 
 源码位置：`mem_ut/ver/ut/memblock/seq/base_seq_help/memblock_backend_cycle_scheduler.sv`。
 
-**抽象功能描述：** 该函数把原提交候选和获选redirect冻结为主帧，故障帧携带准确的异常地址选择类别。它也为rollback一次生成紧邻尾拍。
+**抽象功能描述：** 该函数把原提交候选和获选redirect冻结为主帧，故障帧携带准确的异常地址选择类别。它为回滚、普通提交及控制提交预装紧邻尾拍。
 
 真实逻辑摘要：
 
@@ -225,6 +225,7 @@ if (frame.has_fault) begin
 ```text
 先调用原build_lsqcommit_xaction获得候选、指针和pending值，再结合唯一reserved redirect。
 fault匹配prepared UID和ROB且不属于memoryViolation时，清空正常提交列表、scommit与pending，指针固定fault head，类别按fault_uid_is_store_exception派生。
+异常帧清空提交列表后，pendingPtrNext 保持真实队首，最终异常回收时将该位置存入 idle_rob_deq_ptr。
 随后保存ROB/dynamic/issue/replay/exception与issue CSR；普通标量设置LSQ地址必需，AMO独立来源保留范围外标记。
 rollback只保留仍合法且不在冲刷范围的older列表，tail复用主帧身份并清提交/pending/redirect，使用冻结后的真实next-head key。
 frame_id和reset建立运输身份，不代表该帧已经被DUT采样。
@@ -283,6 +284,8 @@ tail = main_driven && tr.backend_cycle.has_tail;
             projection = tail ? tr.backend_cycle.tail : tr.backend_cycle.head;
             pkt.io_ooo_to_mem_lsqio_pendingPtr_flag = projection.pending_flag;
             pkt.io_ooo_to_mem_lsqio_pendingPtr_value = projection.pending_value;
+            pkt.io_ooo_to_mem_lsqio_pendingPtrNext_flag = projection.pending_next_flag;
+            pkt.io_ooo_to_mem_lsqio_pendingPtrNext_value = projection.pending_next_value;
             pkt.io_ooo_to_mem_lsqio_pendingst = projection.pending_st;
             pkt.io_ooo_to_mem_lsqio_pendingMMIOld = projection.pending_mmio;
             pkt.io_ooo_to_mem_lsqio_scommit = projection.scommit;

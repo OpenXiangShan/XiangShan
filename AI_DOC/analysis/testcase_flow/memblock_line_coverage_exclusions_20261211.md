@@ -1,5 +1,7 @@
 # MemBlock V2 Line 覆盖率排除分析（2026-12-11）
 
+> 2026-12-16 归档说明　原工作目录 `/nfs/home/lixiangrui/work/memblock_ut/XiangShan_V2/.codex_coverage_all_20261209` 的源码和仿真证据已归档至 `/nfs/home/lixiangrui/.tmp/v2dut.nrM0eWtp/archive/.codex_coverage_all_20261209`。下文链接指向归档副本。
+
 本次统计的是 V2 MemBlock 标量访存单元验证范围。基线为 2026-12-09 回归中 1,533 条 PASS 的合并 VDB，RTL 提交为 `015cc225bb165353b4deab0673ba0fbfe4643587`。加入 I06、I08、I12 排除项后，用同一 VDB 复算的 Line 为 **159,949 / 167,060 = 95.7434%**，有 **7,111** 项未命中。本次没有新增仿真命中，变化来自调整统计范围。
 
 ## L2TLB、PTW 与 MBIST
@@ -19,7 +21,7 @@
 
 D7 合计从分母移除 527 项，其中 16 项未命中。I09 合计移除 143 项，其中 20 项未命中；包括三个专用实例和一条顶层语句。排除后仍统计一级 DTLB 和 `inner_dtlbRepeater`、DCache Data/Tag 正常访存逻辑、SMS 功能路径，以及 MemBlock 顶层其他逻辑。D7、I09、T6 属于当前 UT 范围外；在接通 MBIST 控制器或真实 PTW 的专用环境中，应重新纳入相应覆盖范围。
 
-证据：[L2TLB agent 上游接管](/nfs/home/lixiangrui/work/memblock_ut/XiangShan_V2/.codex_coverage_all_20261209/mem_ut/ver/ut/memblock/tb/L2tlb_agent_connect.sv#L154) · [PTW 下游 Tie-off](/nfs/home/lixiangrui/work/memblock_ut/XiangShan_V2/.codex_coverage_all_20261209/mem_ut/ver/ut/memblock/tb/dut_inst.sv#L1421) · [MemBlock MBIST 输入和输出连接](/nfs/home/lixiangrui/work/memblock_ut/XiangShan_V2/RTL/XiangShan/build/rtl/MemBlock.sv#L30990) · [原 VDB 实例统计](/nfs/home/lixiangrui/.tmp/coverage_all_20261209/urg_analysis.tEZhm9/memblock_line_scope_instances.csv)。
+证据：[L2TLB agent 上游接管](/nfs/home/lixiangrui/.tmp/v2dut.nrM0eWtp/archive/.codex_coverage_all_20261209/mem_ut/ver/ut/memblock/tb/L2tlb_agent_connect.sv#L154) · [PTW 下游 Tie-off](/nfs/home/lixiangrui/.tmp/v2dut.nrM0eWtp/archive/.codex_coverage_all_20261209/mem_ut/ver/ut/memblock/tb/dut_inst.sv#L1421) · [MemBlock MBIST 输入和输出连接](/nfs/home/lixiangrui/work/memblock_ut/XiangShan_V2/RTL/XiangShan/build/rtl/MemBlock.sv#L30990) · [原 VDB 实例统计](/nfs/home/lixiangrui/.tmp/coverage_all_20261209/urg_analysis.tEZhm9/memblock_line_scope_instances.csv)。
 
 ## 当前暂不支持的预取及整核旁带场景
 
@@ -31,7 +33,7 @@ D7 合计从分母移除 527 项，其中 16 项未命中。I09 合计移除 143
 
 本次合计移除 40 个 Line 项，其中 30 项未命中。I06 和 I08 只过滤共享顶层中的目标语句；保留 L1/L2 预取逻辑、Trace 其他顶层接线和中断旁路的其他成员。
 
-证据：[L3 预取地址流水](/nfs/home/lixiangrui/work/memblock_ut/XiangShan_V2/RTL/XiangShan/build/rtl/MemBlock.sv#L8090) · [Stream 的 valid 与 sink](/nfs/home/lixiangrui/work/memblock_ut/XiangShan_V2/RTL/XiangShan/build/rtl/StreamBitVectorArray.sv#L1456) · [Trace 输入接线](/nfs/home/lixiangrui/work/memblock_ut/XiangShan_V2/.codex_coverage_all_20261209/mem_ut/ver/ut/memblock/tb/dut_inst.sv#L2089) · [CLINTTime/MSI 输入接线](/nfs/home/lixiangrui/work/memblock_ut/XiangShan_V2/.codex_coverage_all_20261209/mem_ut/ver/ut/memblock/tb/dut_inst.sv#L2009)。
+证据：[L3 预取地址流水](/nfs/home/lixiangrui/work/memblock_ut/XiangShan_V2/RTL/XiangShan/build/rtl/MemBlock.sv#L8090) · [Stream 的 valid 与 sink](/nfs/home/lixiangrui/work/memblock_ut/XiangShan_V2/RTL/XiangShan/build/rtl/StreamBitVectorArray.sv#L1456) · [Trace 输入接线](/nfs/home/lixiangrui/.tmp/v2dut.nrM0eWtp/archive/.codex_coverage_all_20261209/mem_ut/ver/ut/memblock/tb/dut_inst.sv#L2089) · [CLINTTime/MSI 输入接线](/nfs/home/lixiangrui/.tmp/v2dut.nrM0eWtp/archive/.codex_coverage_all_20261209/mem_ut/ver/ut/memblock/tb/dut_inst.sv#L2009)。
 
 ## 此前已生效的其他 Line 排除
 

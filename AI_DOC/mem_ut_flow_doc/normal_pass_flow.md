@@ -230,6 +230,7 @@ if (!frame.approved) begin
                 data.release_atomic_barrier_after_terminal(uid);
         end
         if (frame.commit_uids.size() != 0) begin
+            idle_rob_deq_ptr = rob_order_util::rob_advance(frame.commit_keys[frame.commit_keys.size()-1], 1);
             committed_rob_watermark = frame.commit_keys[frame.commit_keys.size()-1];
             committed_rob_watermark_valid = 1;
             set_commit_cursor_uid(frame.commit_uids[frame.commit_uids.size()-1]+1, "backend_sample");
@@ -243,7 +244,7 @@ if (!frame.approved) begin
 未approved立即fatal；已经applied直接返回，避免重复应用。
 逐个批准UID置rob_commit和事件时间，只有当前没有LQ/SQ映射时才补lsq_deq，然后try_retire_committed_uid沿原条件尝试终态。
 原子若原终态已完成则释放原barrier；本项不改变其结果判断。
-列表非空时用冻结最后ROB key更新watermark，以最后UID之后推进commit cursor，再按权威active映射rebase。
+列表非空时保存末项的环形后继作为空闲队首，用冻结最后ROB key更新watermark，以最后UID之后推进commit cursor，再按权威active映射rebase。
 后续真实deq仍沿原路径完成资源回收；主RM原rob_commit门槛在此开放，准备、ready、driven和finish_item都不替代它。
 ```
 
@@ -251,7 +252,7 @@ if (!frame.approved) begin
 
 ## 8. 正常帧、违例与控制的边界
 
-正常帧的`pendingPtr/pendingst/pendingMMIOld`来自原建表与提交head逻辑，driver在无新item时保持这些level，只清单拍`scommit`。`isStoreException`保持最近已发布异常类别，不随正常提交或token清除撤销。`flushSb`继续由原请求服务独立合成。
+正常帧的 `pendingPtr` 表示本拍队首，`pendingPtrNext` 指向最终合法提交末项的环形后继。正常或控制提交的紧邻尾拍将两个指针置为该后继并清除 scommit、pendingst 和 pendingMMIOld。driver在无新item时保持这些level，只清单拍`scommit`。`isStoreException`保持最近已发布异常类别，不随正常提交或token清除撤销。`flushSb`继续由原请求服务独立合成。
 
 访存违例也有redirect。R拍可承接此前合法older决定；本实现只复用未消费、身份仍合法且不在冲刷范围的older预占，保守少提交允许，已发批次不能重复使用。R+1尾帧一次预装且清提交与pending，不能等待下一轮ready才补清。fault同步帧则明确零正常提交、正确fault head和类别，与rollback分开处理。
 

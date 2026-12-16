@@ -2,7 +2,7 @@
 
 本文档说明 mem_ut 测试框架中 MMU CSR runtime mirror 与专项 CSR 配置的真实同步链路。普通 CSR runtime 是 latest snapshot，不是 FIFO 事件：monitor 每拍采样 CSR interface，只有 payload 变化或软件 reset 要求 re-arm 时更新 `memblock_sync_pkg::latest_raw_csr`；service loop 或 L2TLB responder 通过 `drain_csr_events()` 把最新 snapshot 同步到 `common_data_transaction.mmu_csr_state`。V2 的 `hd_misalign_ld_enable`、`hd_misalign_st_enable` 和 `priv_debug` 也沿该链保存，它们不进入TLB key，也不单独推进翻译版本。RM在ROB提交时复制公共CSR，其中非对齐使能参与参考异常计算；monitor本身不生成异常或终态。
 
-专项 `memblock_csr_random_config_vseq` 另外启用一条完整 observation 链：monitor 每个有效 sample 发布 92 个 DUT CSR 输入组成的 587-bit full snapshot，并把 distributed CSR write 写入 PMP/PMA raw FIFO。启动期 sequence 只有在 full snapshot 与 PMP/PMA model 都匹配后才提交初始配置；运行期动态 child 先登记 candidate，control service 再按 owner、drive sample、full snapshot 和 PMP/PMA model 四项条件提升为 committed state。该链不替换普通 runtime mirror。完整四路 changed 的 legacy 动态 item 同样触发 driver 净化 level hold；两种配置路径都在 monitor 观察四个相邻 clean sample 后才完成传播确认。
+专项 `memblock_csr_random_config_vseq` 另外启用一条完整 observation 链：monitor 每个有效 sample 发布 93 个 DUT CSR 输入组成的 588-bit full snapshot，并把 distributed CSR write 写入 PMP/PMA raw FIFO。启动期 sequence 只有在 full snapshot 与 PMP/PMA model 都匹配后才提交初始配置；运行期动态 child 先登记 candidate，control service 再按 owner、drive sample、full snapshot 和 PMP/PMA model 四项条件提升为 committed state。该链不替换普通 runtime mirror。完整四路 changed 的 legacy 动态 item 同样触发 driver 净化 level hold；两种配置路径都在 monitor 观察四个相邻 clean sample 后才完成传播确认。
 
 ## 1. 函数调用 Flow 图
 
@@ -19,7 +19,7 @@
 | `payload baseline` | monitor 本地保存的上一份 CSR payload，用于去重比较 | `last_raw_csr`、`has_last_raw_csr` | re-arm 时清除 baseline，下一份相同 payload 也会发布 |
 | `X/Z diagnosis` | 对四态 interface 值的 error-only 诊断，不是 raw drop/fatal gate | `TCNT_CHECK_SIG_XZ` | 发现 X/Z 时报告 `uvm_error`，后续 raw 发布条件仍独立判断 |
 | `service loop` | 周期性消费 raw 事件并更新公共状态的软件循环 | `service_monitor_once()`、`drain_csr_events()` | 每轮先同步 CSR，再处理其它 runtime 事件 |
-| `full snapshot` | monitor 同拍采到的全部 92 个 DUT CSR 输入，不是窄 MMU runtime mirror | `memblock_csr_full_snapshot_t`，587-bit payload | 专项动态 target 只有完整 payload 匹配才允许提交 |
+| `full snapshot` | monitor 同拍采到的全部 93 个 DUT CSR 输入，不是窄 MMU runtime mirror | `memblock_csr_full_snapshot_t`，588-bit payload | 专项动态 target 只有完整 payload 匹配才允许提交 |
 | `committed state` | 已经通过 monitor 与 PMP/PMA model 确认、可作为下一次动态随机基线的净化 CSR level | `common_data_transaction::csr_committed_state` | dynamic action 从 committed 复制，关闭组保持原值 |
 | `candidate` | 已发送但尚未获得完整 observation 的动态目标，不能提前成为下一次随机基线 | `csr_dynamic_candidate_state` 及其 owner/sample/profile | full snapshot 尚未跨过 drive sample 时继续等待 |
 | `action owner` | 唯一绑定一次控制动作的 UID、动态代际、动作代际和类型组合 | `memblock_control_owner_t` | UID 8 的 generation 1 只能提交自己登记的 candidate |
@@ -29,7 +29,8 @@
 | `PMM` | 指针掩码模式的五组配置；本链运输，RM提交时读取公共值计算参考 | `pmm_mseccfg/menvcfg/henvcfg/hstatus/senvcfg` | PMM-only目标也需要四拍稳定 |
 | `maintenance step` | 同一CSR owner串行执行的目标写或实际fence | `maintenance_steps` | 旧VVMA→目标写→新VVMA→GVMA |
 | `C0/C4` | fence同拍monitor观察／原有失效生效边界 | `control_sfence_*_observation` | 以同event号完成再复用观察槽 |
-| `dvirt` | CSR输出的有效数据访问虚拟化状态 | `priv_virt` | dvirt=1时普通SFENCE解释为VS维护 |
+| `fenceVirt` | SFENCE 使用的当前虚拟化状态 | `priv_fence_virt` | 主动用例中与访存 V 同源，被动采样分别记录 |
+| `dvirt` | CSR输出的有效数据访问虚拟化状态 | `priv_virt` | 无 MPRV 场景与当前 V 一致 |
 
 ### 1.2 重点函数的抽象功能
 
@@ -191,6 +192,7 @@ if(this.vif.rst_n==1'b1 && memblock_sync_pkg::reset_backend_done==1'b1 &&
     raw_csr.hgatp_mode        = io_ooo_to_mem_tlbCsr_hgatp_mode;
     raw_csr.hgatp_vmid        = io_ooo_to_mem_tlbCsr_hgatp_vmid;
     raw_csr.priv_virt         = io_ooo_to_mem_tlbCsr_priv_virt;
+    raw_csr.priv_fence_virt   = io_ooo_to_mem_tlbCsr_priv_fenceVirt;
     raw_csr.priv_dmode        = io_ooo_to_mem_tlbCsr_priv_dmode;
     raw_csr.hd_misalign_ld_enable = io_ooo_to_mem_csrCtrl_hd_misalign_ld_enable;
     raw_csr.hd_misalign_st_enable = io_ooo_to_mem_csrCtrl_hd_misalign_st_enable;
@@ -263,6 +265,7 @@ function bit raw_csr_payload_changed(input dispatch_raw_csr_t prev,
         prev.hgatp_mode        != cur.hgatp_mode        ||
         prev.hgatp_vmid        != cur.hgatp_vmid        ||
         prev.priv_virt         != cur.priv_virt         ||
+        prev.priv_fence_virt   != cur.priv_fence_virt   ||
         prev.priv_spvp != cur.priv_spvp ||
         prev.pmm_mseccfg != cur.pmm_mseccfg ||
         prev.pmm_menvcfg != cur.pmm_menvcfg ||
@@ -650,7 +653,7 @@ data.mark_csr_initial_config_done();
 先等待主表与当前 control reset epoch 就绪；超出统一保护周期则 fatal，不允许在未知 baseline 上发包。
 读取 seq_csr_common 已冻结和校验的 CSR 参数，显式写完静态字段，再调用 randomizer 完成一次联合求解；无合法组合时在 start_item 前 fatal。
 根据公共 PADDR window 建立 normal/exception region 并记录审计日志。
-调用 customize_target 保留手工目标并检查合法PMM编码；记录drive前sample，先发送完整静态level和PMP/PMA write plan，再调用wait_for_full_snapshot等待92字段四个不同且相邻sample均匹配。
+调用 customize_target 保留手工目标并检查合法PMM编码；记录drive前sample，先发送完整静态level和PMP/PMA write plan，再调用wait_for_full_snapshot等待93字段四个不同且相邻sample均匹配。
 调用 drive_write_plan 按顺序发送 PMP/PMA CSR write，并让 model 消费 monitor raw FIFO 直到 region 匹配。
 最后发布净化 committed level/profile，置 csr_initial_config_done 并触发等待 producer；本 task 不消费动态 action queue。
 ```
@@ -785,7 +788,7 @@ if (data.get_control_sfence_c0_observation(action.owner, c0) &&
 
 源码位置：`mem_ut/ver/ut/memblock/agent/csr_ctrl_agent_agent/src/csr_ctrl_agent_agent_monitor.sv`，task：`mon_data()`
 
-抽象功能描述：monitor 在每个有效 CSR sample 同时发布完整 92 字段 snapshot，并把 distributed write 作为值型 raw fact 入队。它不解释 candidate、owner 或 region 语义。
+抽象功能描述：monitor 在每个有效 CSR sample 同时发布完整 93 字段 snapshot，并把 distributed write 作为值型 raw fact 入队。它不解释 candidate、owner 或 region 语义。
 
 真实逻辑摘要：
 
@@ -808,7 +811,7 @@ end
 
 ```text
 该逻辑为 sequence/service 提供只读 DUT observation。
-monitor 先把本拍 92 个字段按固定顺序拼成 587-bit payload，并发布 sample 序号和时间；发布动作只覆盖 latest full snapshot。
+monitor 先把本拍 93 个字段按固定顺序拼成 588-bit payload，并发布 sample 序号和时间；发布动作只覆盖 latest full snapshot。
 如果本拍 distributed CSR write valid 为 1，则保存地址、数据和同一 sample 序号，并写入 PMP/PMA raw FIFO。
 后续公共 model 按 sample 顺序消费该 FIFO；monitor 不直接修改 committed state、candidate 或 PMA/PMP model。
 ```
@@ -848,7 +851,7 @@ return 1'b1;
 先要求 pending candidate 存在且 owner 与当前 control status 完全相同；缺失或串 owner 都 fatal，而不是静默提交。
 调用 service_csr_pmp_pma_write_observations，把 monitor FIFO 中已经到 sample 边界的 CSR write 回放到公共 model。
 读取 latest full snapshot；没有 snapshot 或 sample 未跨过 target drive 下界时返回 false，status 保持等待。
-按与 monitor 相同的 92 字段顺序打包 candidate；payload 不同返回 false。
+按与 monitor 相同的 93 字段顺序打包 candidate；payload 不同返回 false。
 若本次要求 PMP/PMA 更新，再用 write plan 的 model_matches 检查四个 entry；尚未匹配仍返回 false。
 全部条件满足后发布净化 CSR level 和 region profile，清除 pending candidate 并返回 true；control service 据此进入 CONTROL_COMMIT_READY。
 ```
@@ -956,7 +959,7 @@ make_lookup_key：
 - `raw_sfence_q`：独立 FIFO，和 CSR latest snapshot 分开；只由
   `dispatch_monitor_event_adapter::service_l2tlb_sfence_events()` 内部的 `drain_l2tlb_sfence_events()` 消费，并在 C4
   通过 `apply_due_sfence_invalidate()` 删除 logical live entry。
-- `latest_csr_full_snapshot`：92 个 DUT CSR 输入的 587-bit latest observation；每个有效 sample 都更新，专项 initial/dynamic completion 按 `sample_seq` 与 payload 检查。
+- `latest_csr_full_snapshot`：93 个 DUT CSR 输入的 588-bit latest observation；每个有效 sample 都更新，专项 initial/dynamic completion 按 `sample_seq` 与 payload 检查。
 - `raw_pma_pmp_csr_write_q`：CSR monitor 写入的 distributed CSR write FIFO；公共 PMP/PMA model 按 sample 边界消费，sequence 不直接改 model。
 - `csr_committed_state` / `csr_committed_pmp_pma_profile`：最近一次已经完成 full snapshot 与 model 确认的净化基线；动态随机只从这里复制。
 - `csr_dynamic_candidate_*`：当前唯一尚未提交的 owner 化动态目标、profile 和 drive sample；重复登记或 owner 不匹配直接 fatal。

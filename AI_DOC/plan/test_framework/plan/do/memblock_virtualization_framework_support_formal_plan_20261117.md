@@ -929,3 +929,9 @@ RM 的 SPVP 权限解释、VS/G 两级 MXR、HLVX 执行权限、PMP R/X、结�
 ## 本项实现验收记录
 
 2026-11-17，源码、配置和flow同步完成，独立review发现的HS维护问题已修复并复查。virt4完整编译、六组框架helper专项、15个隔离CSR负例、默认基础/真实dispatch/动态CSR/legacy均通过；真实HINVAL两类控制链已在virt3通过。详细日志与范围限制见同名implementation review末章。本项可独立提交；第三项RM/check仍待实施，全部basicTest回归在三项完成后统一执行。
+
+## 2026-12-16 V2 接口补充
+
+主测试分支已同步 `f2145ad6` 的 17 个新增端口。普通或控制提交由最终合法列表推导 pendingPtrNext，紧邻尾拍将两个指针置为后继。最终 fault 保持原位置，非最终 fault 恢复仍按静态 UID 建模。原文关于 next 尚未导出及仅回滚需要尾拍的描述适用于早期版本。
+
+CSR 完整载荷扩为 93 字段共 588 位，fenceVirt 表示当前 V，在无 MPRV 场景中与访存 V 相同。白盒 DTLB 直接驱动也遵循此约束。LDA0 的 24 个异常位均接入原始写回记录。详见[适配方案](memblock_v2_latest_dut_adapt_plan_20261210.md)及[验证结果](../../review_doc/do/memblock_v2_latest_dut_adapt_implementation_review_20261210.md)。

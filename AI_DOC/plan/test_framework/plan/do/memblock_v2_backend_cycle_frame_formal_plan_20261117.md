@@ -1042,3 +1042,9 @@ service_frame_publish：
 2026-11-30最终同源专项结果：`/nfs/home/lixiangrui/.tmp/public_translation_plan_20261124/speed_018_cmo_lane_fix_original5_20261130`的summary为5PASS，其余FAIL/INFRA/INCOMPLETE/ABORTED/PENDING及remote_unknown_jobs均0；`/nfs/home/lixiangrui/.tmp/public_translation_plan_20261124/speed_018_cmo_lane_fix_validation_inputs/original5_controller.rc`真实为0。五个seed均EXIT_CONFIRMED、rc0、UVM_ERROR/FATAL0、完整TEST_PASS及$finish，各保持10000请求和原timeout100000000ns。原RAR seed318778389/935327340分别结束于1183418.500/1198657.600ns；Store seed291440404/1860705949/1566273407分别结束于1737618.200/1740252.800/1660480.300ns。原tc/ts/cfg和同source/simv合同由父端v3 runtime_gate完整核验，文档侧另核原summary/results/log，报告`/nfs/home/lixiangrui/.tmp/public_translation_plan_20261124/speed_018_original5_docs_final_evidence.json`。专项信用0，不代表剩余正式campaign已完成；原失败、controller143的联停现场、诊断FSDB及未覆盖交错均保留。
 
 soft6目录`/nfs/home/lixiangrui/.tmp/public_translation_plan_20261124/speed_018_cmo_lane_fix_soft6_20261130`真实fresh compile及6PASS，backend18边界完成、原IQ/retry/commit/exception完成标记保留。尚未穷举的运输/reset/真实晚到交错仍保留原边界，两个RAR seed通过不证明所有交错覆盖。
+
+## 2026-12-16 V2 接口补充
+
+主测试分支已同步 `f2145ad6` 的 17 个新增端口。普通或控制提交由最终合法列表推导 pendingPtrNext，紧邻尾拍将两个指针置为后继。最终 fault 保持原位置，非最终 fault 恢复仍按静态 UID 建模。原文关于 next 尚未导出及仅回滚需要尾拍的描述适用于早期版本。
+
+CSR 完整载荷扩为 93 字段共 588 位，fenceVirt 表示当前 V，在无 MPRV 场景中与访存 V 相同。白盒 DTLB 直接驱动也遵循此约束。LDA0 的 24 个异常位均接入原始写回记录。详见[适配方案](memblock_v2_latest_dut_adapt_plan_20261210.md)及[验证结果](../../review_doc/do/memblock_v2_latest_dut_adapt_implementation_review_20261210.md)。

@@ -3,7 +3,7 @@
 本文描述当前 mem_ut V2 flow 中两条并行链路：
 
 1. `memblock_lsqcommit_dispatch_base_sequence`周期驱动
-   `pendingPtr/pendingst/pendingMMIOld/scommit/isStoreException`，
+   `pendingPtr/pendingPtrNext/pendingst/pendingMMIOld/scommit/isStoreException`，
    并推进软件ROB commit状态。
 2. `io_mem_to_ooo_ctrl_agent_agent_monitor`采样DUT `lqDeq/sqDeq`，adapter在semantic batch
    仲裁后释放LQ/SQ mapping，并尝试形成normal或fault terminal。
@@ -31,9 +31,10 @@
 | 英文术语 | 当前 flow 中的中文含义 | 代码对象/状态落点 | 示例 |
 |---|---|---|---|
 | `commit cursor` | 软件ROB顺序提交窗口中第一个尚未越过的uid | `lsq_commit_handler::commit_cursor_uid` | normal batch只能从该uid开始连续选择 |
-| `modeled head` | 当前active ROB head的完整flag/value key | `modeled_rob_deq_ptr`、`modeled_head_valid`、`modeled_head_matches_active_uid()` | normal head可派生`pendingst/pendingMMIOld`；fault token只保留`pendingPtr` |
-| `committed watermark` | 最近一个成功normal commit batch的tail ROB key | `committed_rob_watermark` | 最后batch后继续发布`pendingPtr`，帮助StoreQueue看到已提交边界 |
-| `level sideband` | 在多个周期持续表达当前ROB状态的输入 | `pendingPtr`、`pendingst`、`pendingMMIOld`、`isStoreException` | driver active idle也必须保持 |
+| `modeled head` | 当前active ROB head的完整flag/value key | `modeled_rob_deq_ptr`、`modeled_head_valid`、`modeled_head_matches_active_uid()` | normal head可派生`pendingst/pendingMMIOld`；fault token 保持两个指针 |
+| `committed watermark` | 最近一个成功normal commit batch的tail ROB key | `committed_rob_watermark` | 记录成功提交位置，供提交历史查询 |
+| `pendingPtrNext`、`idle_rob_deq_ptr` | 提交决定后的队首、空闲时保存的队首 | `project_pending_ptr_next()`、`lsq_commit_handler` | 末项 0/159 提交后指向 1/0，最终异常保持原位置 |
+| `level sideband` | 在多个周期持续表达当前ROB状态的输入 | `pendingPtr`、`pendingPtrNext`、`pendingst`、`pendingMMIOld`、`isStoreException` | driver active idle也必须保持 |
 | `fault type latch` | 最近一次已发送ROB fault的load/store类型 | `latched_is_store_exception` | store fault置1，后续普通周期保持，新的load fault覆盖为0 |
 | `pulse sideband` | 只描述本拍动作的输入 | `scommit`、`flushSb` | idle周期清0，不继承上一拍 |
 | `normal commit batch` | 从modeled head开始、连续满足writeback/pass/required-target条件的uid集合 | `select_rob_commit_batch()` | 最多`MEMBLOCK_COMMIT_WIDTH`个 |
@@ -52,10 +53,8 @@
 
 ### 1.2 核心语义
 
-- `pendingPtr`不是“本拍commit数量”，也不是必须指向一个仍active的head。只要
-  `modeled_head_valid`就发布`modeled_rob_deq_ptr`；active-map通过
-  `modeled_head_matches_active_uid()`只用于确认当前head的类型sideband。最后normal batch结束后没有
-  modeled head时，它继续发布`committed_rob_watermark`。
+- `pendingPtr` 表示当前队首。标量 store 异常等待双写回且阻塞条件成立时，该端口临时发布前一位置。`pendingPtrNext` 从真实队首和最终合法提交列表推导，独立于此临时值。
+- 普通或控制提交取最后合法项的环形后继。回滚先过滤掉冲刷项，异常或无提交保持。普通提交、控制提交和回滚均预装紧邻尾拍，将两个指针置为主帧的 next 并清提交脉冲。空闲时沿用 `idle_rob_deq_ptr`。
 - watermark只是一条保守ROB提交边界，不会重新建立active head，不会产生`pendingst`、
   `pendingMMIOld`、commit candidate、pass/fail或terminal。
 - `scommit`表示本拍normal commit batch中`is_scalar_rob_store_commit()`分类的数量；该分类对应
@@ -92,7 +91,7 @@ flowchart TD
     O -->|normal| P[mark_rob_commit_batch]
     O -->|fault| Q[mark_fault_rob_commit_uid]
     O -->|idle| R[keep level sideband, clear pulses]
-    P --> P1[save committed_rob_watermark]
+    P --> P1[save committed_rob_watermark and idle_rob_deq_ptr]
     P1 --> P2[rebase_framework_head_from_commit_cursor]
     Q --> Q1[fault_head_waiting and latch fault type]
     Q1 --> Q2[wait deq then consume_fault_retire]
@@ -136,14 +135,14 @@ flowchart TD
 
 2. 每拍status构造：
    build_lsqcommit_xaction先同步可能刚完成的fault token，再从commit cursor读取权威status ROB key；
-   modeled head存在时无条件用该head驱动pendingPtr；只有active-map反查成功时才按操作类型派生pendingst/pendingMMIOld；fault head只保留pendingPtr；
+   按当前队首和异常阻塞条件驱动 pendingPtr，依据最终提交决定计算 pendingPtrNext；只有active-map反查成功时才按操作类型派生pendingst/pendingMMIOld；fault head 保持两个指针；
    select_rob_commit_batch只选连续normal uid；无normal batch时才尝试选择fault head；
    pendingst和scommit统一使用`is_scalar_rob_store_commit()`；普通scalar store与STU CBO计入，load/atomic不计入。
 
 3. drive后状态推进：
    transaction通过driver写到DUT后，normal batch调用mark_rob_commit_batch；
    handler先全批预检，再逐uid置rob_commit，保存batch tail到committed_rob_watermark，并把cursor推进到batch后；
-   若后续还有uid，以该uid status ROB key建立新modeled head；若已经是最后batch，只清active head，watermark继续发布；
+   若后续还有uid，以该uid status ROB key建立新modeled head；若已经是最后batch，清 active head 并发布 idle_rob_deq_ptr；
    fault head先调用fault_uid_is_store_exception从权威主表分类load/store，随transaction驱动0/1；
    transaction发送后调用mark_fault_rob_commit_uid建立fault token并提交同一分类到latch，等deq/terminal收敛后才推进cursor；
    real topology 的 token terminal 后先仲裁 pending monitor redirect 和 active redirect；无冲突时建立 level=1、flush_itself=1 payload 并送入既有 redirect drive FIFO；
@@ -151,8 +150,8 @@ flowchart TD
    token期间pendingst/pendingMMIOld保持0，isStoreException保持最近一次fault类型。
 
 4. idle和退出：
-   driver没有新item时保持pendingPtr/pendingst/pendingMMIOld/isStoreException，只清scommit/flushSb；
-   global stop后commit sequence仍发送一次terminal idle；该transaction可带watermark pendingPtr，
+   driver没有新item时保持pendingPtr/pendingPtrNext/pendingst/pendingMMIOld/isStoreException，只清scommit/flushSb；
+   global stop后commit sequence仍发送一次terminal idle；该 transaction 的两个指针均保持空闲边界，
    但必须没有active head、pendingst、pendingMMIOld、scommit、flushSb或未收敛cancel/raw状态；
    terminal idle发布后sequence才退出。
 
@@ -208,16 +207,19 @@ cursor到main_trans_num时表示没有active head，只清modeled head；
 真实逻辑摘要：
 
 ```systemverilog
-if (modeled_head_valid) begin
+if (modeled_head_valid && !head_pending_ptr_blocked(commit_cursor_uid)) begin
     tr.io_ooo_to_mem_lsqio_pendingPtr_flag  = modeled_rob_deq_ptr.flag;
     tr.io_ooo_to_mem_lsqio_pendingPtr_value = modeled_rob_deq_ptr.value;
-end else if (committed_watermark_publishable()) begin
-    tr.io_ooo_to_mem_lsqio_pendingPtr_flag  = committed_rob_watermark.flag;
-    tr.io_ooo_to_mem_lsqio_pendingPtr_value = committed_rob_watermark.value;
-end else begin
-    tr.io_ooo_to_mem_lsqio_pendingPtr_flag  = 1'b0;
-    tr.io_ooo_to_mem_lsqio_pendingPtr_value = '0;
+end else if (!modeled_head_valid) begin
+    tr.io_ooo_to_mem_lsqio_pendingPtr_flag  = idle_rob_deq_ptr.flag;
+    tr.io_ooo_to_mem_lsqio_pendingPtr_value = idle_rob_deq_ptr.value;
+end else if (modeled_head_valid) begin
+    // 标量 store 异常等待双写回时，pendingPtr 暂用前一位置。
+    // 具体环形减一见 clear_lsqcommit_xaction。
 end
+next_key = project_pending_ptr_next(commit_uids);
+tr.io_ooo_to_mem_lsqio_pendingPtrNext_flag = next_key.flag;
+tr.io_ooo_to_mem_lsqio_pendingPtrNext_value = next_key.value;
 tr.io_ooo_to_mem_lsqio_pendingst     = 1'b0;
 tr.io_ooo_to_mem_lsqio_pendingMMIOld = 1'b0;
 tr.io_ooo_to_mem_lsqio_scommit       = '0;
@@ -241,9 +243,9 @@ end
 文字伪代码：
 
 ```text
-只要modeled_head_valid，pendingPtr就发布modeled_rob_deq_ptr的完整flag/value，不依赖active-map命中；
-modeled head无效但已有normal commit历史时发布committed_rob_watermark；
-两者都没有时才发送零key；
+有效队首未阻塞时发布当前完整指针，阻塞期间 pendingPtr 取前一位置；
+无有效队首时，两个指针都以 idle_rob_deq_ptr 为基线；
+project_pending_ptr_next 根据最终提交列表取后继，控制提交单独取控制项的后继，否则保持；
 active-map反查只服务pendingst/pendingMMIOld：两者默认0，只有resolve_sideband_head_uid成功且当前不是fault head/token时才派生；
 pendingst表示当前normal active head的scalar ROB store分类，不依赖本拍是否能commit；
 `is_scalar_rob_store_commit()`只接受behavior中的普通STORE或CBO，且要求`commit_is_store=1`；
@@ -300,16 +302,15 @@ STORE不使用该overlap特例，只按普通active provenance解析。
 `mark_rob_commit_batch()`在全批成功后保存最后一个uid的权威ROB key：
 
 ```systemverilog
-committed_rob_watermark =
-    data.get_status(uids[uids.size() - 1]).get_rob_key();
+batch_tail_rob_key = data.get_status(uids[uids.size() - 1]).get_rob_key();
+idle_rob_deq_ptr = rob_order_util::rob_advance(batch_tail_rob_key, 1);
+committed_rob_watermark = batch_tail_rob_key;
 committed_rob_watermark_valid = 1'b1;
-commit_cursor_uid = uids[uids.size() - 1] + 1;
+set_commit_cursor_uid(uids[uids.size() - 1] + 1, "mark_rob_commit_batch");
 rebase_framework_head_from_commit_cursor();
 ```
 
-如果该batch是最后一批，rebase会得到`modeled_head_valid=0`。下一拍
-`clear_lsqcommit_xaction()`仍从`committed_rob_watermark`发布`pendingPtr`，避免最后store因pendingPtr清零
-而无法被StoreQueue标成committed。此时：
+最后一批提交后若没有有效队首，两个指针均保持该批最后一项的环形后继。最终异常回收时则保留异常位置。此时：
 
 - 不创建虚假的active head。
 - `pendingst=0`、`pendingMMIOld=0`。
@@ -389,6 +390,8 @@ sideband清0，直到fault实例deq/terminal收敛或被redirect杀掉。fault h
 // send_pkt
 cached_pending_ptr_flag = tr.io_ooo_to_mem_lsqio_pendingPtr_flag;
 cached_pending_ptr_value = tr.io_ooo_to_mem_lsqio_pendingPtr_value;
+cached_pending_ptr_next_flag = tr.io_ooo_to_mem_lsqio_pendingPtrNext_flag;
+cached_pending_ptr_next_value = tr.io_ooo_to_mem_lsqio_pendingPtrNext_value;
 cached_pending_st = tr.io_ooo_to_mem_lsqio_pendingst;
 cached_pending_mmio_ld = tr.io_ooo_to_mem_lsqio_pendingMMIOld;
 cached_is_store_exception = tr.io_ooo_to_mem_isStoreException;
@@ -398,6 +401,10 @@ vif.drv_mp.drv_cb.io_ooo_to_mem_lsqio_pendingPtr_flag <=
     cached_sideband_valid ? cached_pending_ptr_flag : 1'b0;
 vif.drv_mp.drv_cb.io_ooo_to_mem_lsqio_pendingPtr_value <=
     cached_sideband_valid ? cached_pending_ptr_value : '0;
+vif.drv_mp.drv_cb.io_ooo_to_mem_lsqio_pendingPtrNext_flag <=
+    cached_sideband_valid ? cached_pending_ptr_next_flag : 1'b0;
+vif.drv_mp.drv_cb.io_ooo_to_mem_lsqio_pendingPtrNext_value <=
+    cached_sideband_valid ? cached_pending_ptr_next_value : '0;
 vif.drv_mp.drv_cb.io_ooo_to_mem_lsqio_pendingst <=
     cached_sideband_valid ? cached_pending_st : 1'b0;
 vif.drv_mp.drv_cb.io_ooo_to_mem_lsqio_pendingMMIOld <=
@@ -422,7 +429,7 @@ commit loop不会在检测到global stop后立即break，而是先完成一次`s
 
 才置`terminal_idle_published=1`并退出。该terminal idle仍可发布有效
 `isStoreException`，其值可以继续保持最后一次fault类型；它不表示新增fault，也不参与terminal判定。
-`committed_rob_watermark`作为`pendingPtr`，但这不是active head，也不触发任何新的状态推进。
+两个指针发布 `idle_rob_deq_ptr`，保持空闲边界。
 
 ## 6. DUT LQ/SQ deq 采集与应用
 
@@ -598,14 +605,14 @@ fault head：
   -> 保存batch tail到committed_rob_watermark
   -> commit cursor到main_trans_num
   -> modeled_head_valid=0
-  -> 后续pendingPtr继续发布watermark
+  -> 后续两个指针发布 idle_rob_deq_ptr
   -> pendingst/pendingMMIOld/scommit保持0
   -> 不创建active head或新terminal
 
 sequence退出：
   all uid terminal + cancel/raw状态收敛
   -> global stop
-  -> 发布terminal idle和稳定watermark
+  -> 发布terminal idle和稳定空闲边界
   -> lsqcommit sequence退出
 ```
 
@@ -619,7 +626,6 @@ fault不混入normal batch。独立fault token把cursor钉在当前head，直到
 real topology 随后固定以保存的ROB anchor驱动level=1 redirect，terminal fault本身不会reissue，UID6及其后旧实例由已有cancel/re-admission恢复。
 已有active redirect覆盖fault anchor时只记录covered并等待其owner完成；redirect在terminal前杀掉旧实例时token失效，但cursor仍等待同uid重新执行。
 
-最后一批normal commit后不存在active head，但StoreQueue仍需要看到已提交边界，所以driver持续发布已知batch
-tail watermark。watermark不带pendingst/MMIO语义，也不会推进status。global stop收敛后再发布一次terminal
+最后一批normal commit后不存在active head，但StoreQueue仍需要看到已提交边界，所以driver持续发布最后一项的环形后继。空闲边界不带pendingst/MMIO语义，也不会推进status。global stop收敛后再发布一次terminal
 idle，保证level与pulse输入在sequence自然退出前处于稳定状态。
 ```
