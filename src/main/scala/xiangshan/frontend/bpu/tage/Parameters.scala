@@ -24,14 +24,14 @@ case class TageParameters(
     TableInfos: Seq[TageTableInfo] = Seq(
       // TageTableInfo(Size, NumWays, HistoryLength)
       // Size = NumSets * NumWays * NumBanks
-      new TageTableInfo(4096, 2, 4),
-      new TageTableInfo(4096, 2, 9),
-      new TageTableInfo(4096, 2, 17),
-      new TageTableInfo(4096, 2, 29),
-      new TageTableInfo(4096, 2, 56),
-      new TageTableInfo(4096, 2, 109),
-      new TageTableInfo(4096, 2, 211),
-      new TageTableInfo(4096, 2, 397)
+      new TageTableInfo(6144, 3, 4),
+      new TageTableInfo(5120, 5, 9),
+      new TageTableInfo(1536, 3, 17),
+      new TageTableInfo(3072, 6, 29),
+      new TageTableInfo(1536, 3, 56),
+      new TageTableInfo(1024, 2, 109),
+      new TageTableInfo(1024, 2, 211),
+      new TageTableInfo(1024, 2, 397)
     ),
     NumBanks:              Int = 4, // to alleviate read-write conflicts in single-port SRAM
     TagWidth:              Int = 13,
