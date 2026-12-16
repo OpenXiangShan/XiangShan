@@ -11,6 +11,7 @@ import time
 
 
 GIB = 1024**3
+# Guest RAM in the checkpoint maps to a larger host budget including DiffTest.
 HOST_GIB = {4: 10, 8: 16}
 MAX_PER_NODE = 4
 RETRY_SECONDS = 60
@@ -64,7 +65,7 @@ def reserve(budget):
         required = reserve_bytes + (active + budget) * GIB
         detail = (
             f"MemAvailable={available / GIB:.2f} GiB, reserve={reserve_bytes / GIB:.2f} GiB, "
-            f"active={active} GiB, job={budget} GiB"
+            f"active_budget={active} GiB, host_budget={budget} GiB"
         )
         if available <= required:
             return None, detail
@@ -101,7 +102,7 @@ def main():
     while True:
         slot, detail = reserve(HOST_GIB[ram])
         print(
-            f"{socket.gethostname()} GAP {workload}/{point} --ram-size={ram}GB {detail}",
+            f"{socket.gethostname()} GAP {workload}/{point} guest_ram={ram} GiB, {detail}",
             file=sys.stderr,
             flush=True,
         )

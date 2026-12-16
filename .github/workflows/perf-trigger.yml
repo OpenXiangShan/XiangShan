@@ -46,11 +46,12 @@ on:
           - spec17-rva23-novec-xscc-1.0c
           - spec26-gcc15-0.3c
           - spec26-gcc15-1.0c
+          - gap-smoke
           - gap-1.0c
           - custom
         default: spec06-rva23-novec-gcc16-1.0c
       benchmarks:
-        description: Comma-separated workload prefixes, leave empty to run all
+        description: 'Comma-separated workload prefixes. Leave empty for both gap-smoke checkpoints or the entire selected profile.'
         required: false
         type: string
       cst_file:
@@ -73,7 +74,7 @@ on:
         type: boolean
         default: false
       servers:
-        description: 'Leave empty to select servers automatically. GAP allows up to 4 emulators per node, subject to available memory.'
+        description: 'Leave empty for automatic selection. GAP runs up to 4 emulators per node and budgets 10/16 GiB of host memory for 4/8 GiB guests.'
         required: false
         type: string
       checkpoint_path:

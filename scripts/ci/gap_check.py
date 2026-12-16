@@ -8,6 +8,7 @@ import re
 
 
 NODES = tuple(f"node{i:03d}" for i in (*range(4, 10), *range(20, 29), *range(36, 41)))
+SMOKE_POINTS = {"bfs_youtube": "2", "sssp_orkut": "79"}
 
 
 def server_list(servers):
@@ -22,7 +23,17 @@ def server_list(servers):
 
 def plan(profile, selection):
     data = json.loads(profile.read_text())
-    if len(data) != 54 or sum(len(e["points"]) for e in data.values()) != 412:
+    smoke = profile.name == "checkpoints_smoke.json"
+    if smoke:
+        # Keep the original per-point weights, including partial coverage for Orkut.
+        full = json.loads(profile.with_name("checkpoints_all.json").read_text())
+        expected = {
+            name: {**full[name], "points": {point: full[name]["points"][point]}}
+            for name, point in SMOKE_POINTS.items()
+        }
+        if data != expected:
+            raise ValueError("GAP smoke checkpoints do not match the published GAP release")
+    elif len(data) != 54 or sum(len(e["points"]) for e in data.values()) != 412:
         raise ValueError("Expected the full GAP release with 54 workloads and 412 checkpoints")
 
     # Match perf_trigger's prefix semantics. A trailing comma would select everything.
@@ -40,7 +51,7 @@ def plan(profile, selection):
             raise ValueError(f"Invalid GAP RAM size for {name}: {ram}")
         points = entry["points"]
         weights = [float(value) for value in points.values()]
-        if not all(w >= 0 for w in weights) or abs(math.fsum(weights) - 1) > 1e-5:
+        if not all(0 <= w <= 1 for w in weights) or (not smoke and abs(math.fsum(weights) - 1) > 1e-5):
             raise ValueError(f"Invalid GAP coverage for {name}")
         for point, weight in points.items():
             suffix = f"_{point}_{float(weight):.6f}"
