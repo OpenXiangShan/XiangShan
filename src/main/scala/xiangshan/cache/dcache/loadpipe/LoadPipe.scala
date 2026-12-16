@@ -33,6 +33,7 @@ class LoadPfDbBundle(implicit p: Parameters) extends DCacheBundle {
 
 class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPerfEvents with HasL1PrefetchSourceParameter {
   val io = IO(new DCacheBundle {
+    val qosAccess = Output(Valid(new QosLookup))
     // incoming requests
     val lsu = Flipped(new DCacheLoadIO)
     val dwpu = Flipped(new DwpuBaseIO(nWays = nWays, nPorts = 1))
@@ -501,6 +502,9 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
 
   resp.bits.real_miss := real_miss
   resp.bits.qosLookup := s2_valid && !s2_nack_hit && !io.lsu.s2_kill && !s2_tag_error && !s2_is_prefetch
+  io.qosAccess.valid := resp.bits.qosLookup && !s2_req.qosCounted
+  io.qosAccess.bits.mcid := s2_req.qos.mcid
+  io.qosAccess.bits.miss := s2_can_send_miss_req
   resp.bits.miss := real_miss
   resp.bits.data := s2_resp_data
   io.lsu.s2_first_hit := s2_req.isFirstIssue && s2_hit

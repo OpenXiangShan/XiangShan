@@ -862,8 +862,21 @@ class DCacheTopDownIO(implicit p: Parameters) extends DCacheBundle {
   val robHeadOtherReplay = Input(Bool())
 }
 
+class QosLookup extends Bundle {
+  val mcid = UInt(6.W)
+  val miss = Bool()
+}
+
+class QosLineEvents extends Bundle {
+  val install = Valid(UInt(6.W))
+  val remove = Valid(UInt(6.W))
+  val eviction = Bool()
+}
+
 class DCacheQosIO(implicit p: Parameters) extends DCacheBundle {
   val prefetchTag = Input(new xiangshan.QosTag)
+  val accesses = Output(Vec(LoadPipelineWidth + 1, Valid(new QosLookup)))
+  val lines = Output(new QosLineEvents)
 }
 
 class DCacheIO(implicit p: Parameters) extends DCacheBundle {
@@ -1134,6 +1147,8 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
   val stu = Seq.tabulate(StorePipelineWidth)({ i => Module(new StorePipe(i))})
   val mainPipe     = Module(new MainPipe)
   mainPipe.io.prefetchTag := io.qos.prefetchTag
+  io.qos.accesses := VecInit(ldu.map(_.io.qosAccess) :+ mainPipe.io.qosAccess)
+  io.qos.lines := mainPipe.io.qosLines
   // val refillPipe   = Module(new RefillPipe)
   val missQueue    = Module(new MissQueue(edge, MissReqPortCount))
   val probeQueue   = Module(new ProbeQueue(edge))

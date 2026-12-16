@@ -160,6 +160,8 @@ class MainPipeInfoToMQ(implicit p:Parameters) extends DCacheBundle {
 class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents with HasL1PrefetchSourceParameter {
   val io = IO(new Bundle() {
     val prefetchTag = Input(new xiangshan.QosTag)
+    val qosAccess = Output(Valid(new QosLookup))
+    val qosLines = Output(new QosLineEvents)
     // probe queue
     val probe_req = Flipped(DecoupledIO(new MainPipeReq))
     val probe_resp = Valid(new ProbeResp)
@@ -602,6 +604,10 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   val s2_can_go = s2_can_go_to_s3 || s2_can_go_to_mq || s2_can_go_to_mq_replay || s2_store_hit_block
   val s2_fire = s2_valid && s2_can_go
   val s2_fire_to_s3 = s2_valid && s2_can_go_to_s3
+  io.qosAccess.valid := s2_fire && !s2_req.miss && !s2_req.probe && !s2_req.replace &&
+    (s2_req.isStore || s2_req.isAMO) && !s2_req.qosCounted
+  io.qosAccess.bits.mcid := s2_req.qos.mcid
+  io.qosAccess.bits.miss := !s2_hit
   when (s1_fire) {
     s2_valid := true.B
   }.elsewhen (s2_fire) {
@@ -1147,6 +1153,19 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   io.meta_write.bits.idx := s3_idx
   io.meta_write.bits.way_en := s3_way_en
   io.meta_write.bits.meta.coh := new_coh
+  val ownerMCID = Mem(nSets, Vec(nWays, UInt(6.W)))
+  val oldOwner = Mux1H(s3_way_en, ownerMCID(s3_idx))
+  val changedLine = io.meta_write.fire && s3_way_en.orR
+  val install = changedLine && s3_need_replacement && new_coh.isValid()
+  val remove = changedLine && s3_coh.isValid() && (s3_need_replacement || !new_coh.isValid())
+  when (install) {
+    ownerMCID.write(s3_idx, VecInit(Seq.fill(nWays)(s3_req.qos.mcid)), s3_way_en.asBools)
+  }
+  io.qosLines.install.valid := install
+  io.qosLines.install.bits := s3_req.qos.mcid
+  io.qosLines.remove.valid := remove
+  io.qosLines.remove.bits := oldOwner
+  io.qosLines.eviction := remove && install
 
   // A partial store re-encodes merged data, so preserve any observed UEC in meta.
   val store_data_error = s3_store_hit && s3_data_error_wb
