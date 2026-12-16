@@ -1628,7 +1628,9 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   }
 
   // amo's main pipe req out
-  arbiter(entries.map(_.io.main_pipe_req), io.main_pipe_req, Some("main_pipe_req"))
+  val refillArb = Module(new RRArbiter(new MainPipeReq, entries.size))
+  refillArb.io.in.zip(entries).foreach { case (port, entry) => port <> entry.io.main_pipe_req }
+  io.main_pipe_req <> refillArb.io.out
 
   io.probe.block := Cat(probe_block_vec).orR
   io.replace.block := Cat(
