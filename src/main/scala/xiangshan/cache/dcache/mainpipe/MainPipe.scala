@@ -31,6 +31,8 @@ import device.reri.{ErrorSource, RERIErrorInfo, SeverityLevel}
 import xiangshan.mem.{L1PrefetchReq, skidBuffer}
 
 class MainPipeReq(implicit p: Parameters) extends DCacheBundle {
+  val qos = new xiangshan.QosTag
+  val qosCounted = Bool()
   val miss = Bool() // only amo miss will refill in main pipe
   val miss_id = UInt(log2Up(cfg.nMissEntries).W)
   val miss_param = UInt(TLPermissions.bdWidth.W)
