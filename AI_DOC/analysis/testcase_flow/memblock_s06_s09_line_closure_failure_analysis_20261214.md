@@ -1,6 +1,6 @@
 # MemBlock S06、S09 未覆盖场景失败分析
 
-> 2026-12-15 补测更新：S09 原超时已定位到测试框架未重发队首 STA；对照运行未正常收尾，不记 PASS。S06 已修正首次发射时间，详见时序复核。详见[W51 责任记录](/nfs/home/lixiangrui/work/memblock_ut/XiangShan_V2/.codex_atomic_sta1_20261211/AI_DOC/buglist/rm/v2/rm_buglist_2026-W51_20261214.md)。下文保留 12 月 14 日初筛结论。
+> 2026-12-15 补测更新：S09 原超时已定位到测试框架未重发队首 STA；对照运行未正常收尾，不记 PASS。S06 已修正首次发射时间，详见时序复核。详见[W51 责任记录](../../buglist/rm/v2/rm_buglist_2026-W51_20261214.md)。下文保留 12 月 14 日初筛结论。
 
 **状态**：`PAUSED_ANALYSIS`（覆盖闭环继续推进；本记录不作为确认 Buglist）  
 **版本/分支**：V2 / `codex/atomic-sta1-20261211`  
@@ -17,11 +17,11 @@
 
 - testcase：`basicTest`
 - VSEQ：`memblock_load_misalign_flush_line_vseq`
-- cfg：`/nfs/home/lixiangrui/work/memblock_ut/XiangShan_V2/.codex_split_misalign_flush_frozen_20261212/mem_ut/ver/ut/memblock/seq/plus_cfg/cov_load_misalign_fault_flush.cfg`
+- cfg：`/nfs/home/lixiangrui/.tmp/mem_ut_cov_merge_20261216.5j9gw3fz/archive/.codex_split_misalign_flush_frozen_20261212/mem_ut/ver/ut/memblock/seq/plus_cfg/cov_load_misalign_fault_flush.cfg`
 - seed：`261212621`
-- 专项波形运行目录：`/nfs/home/lixiangrui/work/memblock_ut/XiangShan_V2/.codex_split_misalign_flush_frozen_20261212/mem_ut/ver/ut/memblock/sim/s06_flush_wave_20261214/`
-- FSDB：`/nfs/home/lixiangrui/work/memblock_ut/XiangShan_V2/.codex_split_misalign_flush_frozen_20261212/mem_ut/ver/ut/memblock/sim/s06_flush_wave_20261214/wave/tc=basicTest_ts=memblock_load_misalign_flush_line_vseq_cfg=cov_load_misalign_fault_flush_seed=261212621_rtl_eda_reg_20261214_103107_4091418_25855.fsdb`
-- 日志：`/nfs/home/lixiangrui/work/memblock_ut/XiangShan_V2/.codex_split_misalign_flush_frozen_20261212/mem_ut/ver/ut/memblock/sim/s06_flush_wave_20261214/log/tc=basicTest_ts=memblock_load_misalign_flush_line_vseq_cfg=cov_load_misalign_fault_flush_seed=261212621_rtl_eda_reg_20261214_103107_4091418_25855.log`
+- 专项波形运行目录：`/nfs/home/lixiangrui/.tmp/mem_ut_cov_merge_20261216.5j9gw3fz/archive/.codex_split_misalign_flush_frozen_20261212/mem_ut/ver/ut/memblock/sim/s06_flush_wave_20261214/`
+- FSDB：`/nfs/home/lixiangrui/.tmp/mem_ut_cov_merge_20261216.5j9gw3fz/archive/.codex_split_misalign_flush_frozen_20261212/mem_ut/ver/ut/memblock/sim/s06_flush_wave_20261214/wave/tc=basicTest_ts=memblock_load_misalign_flush_line_vseq_cfg=cov_load_misalign_fault_flush_seed=261212621_rtl_eda_reg_20261214_103107_4091418_25855.fsdb`
+- 日志：`/nfs/home/lixiangrui/.tmp/mem_ut_cov_merge_20261216.5j9gw3fz/archive/.codex_split_misalign_flush_frozen_20261212/mem_ut/ver/ut/memblock/sim/s06_flush_wave_20261214/log/tc=basicTest_ts=memblock_load_misalign_flush_line_vseq_cfg=cov_load_misalign_fault_flush_seed=261212621_rtl_eda_reg_20261214_103107_4091418_25855.log`
 - 仿真结果：PASS，`remote_unknown_jobs=0`。相同 seed 的 70/90 拍调整运行也 PASS，但目标行仍未命中；这些 PASS 不能记为覆盖。
 
 ### 已证实的请求流程
