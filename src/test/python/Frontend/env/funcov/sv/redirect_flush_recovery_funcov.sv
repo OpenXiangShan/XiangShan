@@ -276,39 +276,45 @@ module frontend_redirect_flush_recovery_funcov (
     option.per_instance = 1;
 
     RFR_control_flow_redirect_cp: coverpoint (backend_redirect_valid && backend_redirect_is_ctrl) iff (!reset) {
-      bins observed = {1'b1};
+      bins control_flow_redirect = {1'b1};
     }
     RFR_memory_violation_redirect_cp: coverpoint (backend_redirect_valid && backend_redirect_is_mem_vio) iff (!reset) {
-      bins observed = {1'b1};
+      bins memory_violation_redirect = {1'b1};
     }
     RFR_unclassified_redirect_cp: coverpoint (redirect_other) iff (!reset) {
-      bins observed = {1'b1};
+      bins unclassified_redirect = {1'b1};
     }
     RFR_unclassified_redirect_recovery_cp: coverpoint (recovery_pending && recovery_unclassified &&
           cfvec_target_seen) iff (!reset) {
       bins target_recovered = {1'b1};
     }
-    RFR_iaf_delivery_cp: coverpoint (recovery_pending && recovery_iaf && cfvec_iaf_seen) iff (!reset) { bins observed = {1'b1}; }
-    RFR_ipf_delivery_cp: coverpoint (recovery_pending && recovery_ipf && cfvec_ipf_seen) iff (!reset) { bins observed = {1'b1}; }
-    RFR_igpf_delivery_cp: coverpoint (recovery_pending && recovery_igpf && cfvec_igpf_seen) iff (!reset) { bins observed = {1'b1}; }
+    RFR_iaf_delivery_cp: coverpoint (recovery_pending && recovery_iaf && cfvec_iaf_seen) iff (!reset) {
+      bins delivers_instruction_access_fault_during_recovery = {1'b1};
+    }
+    RFR_ipf_delivery_cp: coverpoint (recovery_pending && recovery_ipf && cfvec_ipf_seen) iff (!reset) {
+      bins delivers_instruction_page_fault_during_recovery = {1'b1};
+    }
+    RFR_igpf_delivery_cp: coverpoint (recovery_pending && recovery_igpf && cfvec_igpf_seen) iff (!reset) {
+      bins delivers_instruction_guest_page_fault_during_recovery = {1'b1};
+    }
     RFR_backend_iaf_redirect_condition_cp:
       coverpoint (backend_redirect_valid && backend_redirect_iaf &&
         !backend_redirect_ipf && !backend_redirect_igpf) iff (!reset) {
-        bins observed = {1'b1};
+        bins backend_iaf_redirect_condition = {1'b1};
     }
     RFR_backend_ipf_redirect_condition_cp:
       coverpoint (backend_redirect_valid && backend_redirect_ipf &&
         !backend_redirect_iaf && !backend_redirect_igpf) iff (!reset) {
-        bins observed = {1'b1};
+        bins backend_ipf_redirect_condition = {1'b1};
     }
     RFR_backend_igpf_redirect_condition_cp:
       coverpoint (backend_redirect_valid && backend_redirect_igpf &&
         !backend_redirect_iaf && !backend_redirect_ipf) iff (!reset) {
-        bins observed = {1'b1};
+        bins backend_igpf_redirect_condition = {1'b1};
     }
     RFR_backend_exception_three_main_fetch_cp:
       coverpoint backend_exception_three_main_fetch_sample iff (!reset) {
-        bins observed = {1'b1};
+        bins backend_exception_three_main_fetch = {1'b1};
     }
 
     RFR_redirect_level_cp:
@@ -373,18 +379,18 @@ module frontend_redirect_flush_recovery_funcov (
     }
 
     RFR_ftq_idx_ahead_match_cp: coverpoint (backend_redirect_valid && ahead_idx_match && to_bpu_redirect_valid) iff (!reset) {
-      bins observed = {1'b1};
+      bins ftq_idx_ahead_match = {1'b1};
     }
     RFR_delayed_redirect_cp: coverpoint (recovery_pending && recovery_was_delayed && to_bpu_redirect_valid) iff (!reset) {
-      bins observed = {1'b1};
+      bins delayed_redirect = {1'b1};
     }
     RFR_ftq_idx_ahead_match_condition_cp:
       coverpoint (backend_redirect_valid && ahead_idx_match) iff (!reset) {
-        bins observed = {1'b1};
+        bins ftq_idx_ahead_match_condition = {1'b1};
     }
     RFR_ftq_idx_ahead_mismatch_condition_cp:
       coverpoint (backend_redirect_valid && !ahead_idx_match) iff (!reset) {
-        bins observed = {1'b1};
+        bins ftq_idx_ahead_mismatch_condition = {1'b1};
     }
 
     RFR_backend_redirect_to_bpu_cp: coverpoint (backend_redirect_valid && to_bpu_redirect_valid &&
@@ -402,28 +408,28 @@ module frontend_redirect_flush_recovery_funcov (
     }
     RFR_redirect_with_old_icache_request_cp:
       coverpoint (backend_redirect_valid && (main_fetch_valid || prefetch_valid)) iff (!reset) {
-        bins observed = {1'b1};
+        bins redirect_with_old_icache_request = {1'b1};
     }
     RFR_redirect_with_old_ifu_pipeline_cp:
       coverpoint (backend_redirect_valid && (ifu_s1_valid || ifu_s2_valid || ifu_to_ibuffer_valid)) iff (!reset) {
-        bins observed = {1'b1};
+        bins redirect_with_old_ifu_pipeline = {1'b1};
     }
     RFR_redirect_with_old_ibuffer_state_cp:
       coverpoint (backend_redirect_valid && (!ibuffer_empty || !backend_can_accept)) iff (!reset) {
-        bins observed = {1'b1};
+        bins redirect_with_old_ibuffer_state = {1'b1};
     }
     RFR_backend_redirect_without_ifu_redirect_cp:
       coverpoint (backend_redirect_valid && backend_redirect_meta_present &&
         !ifu_wb_redirect_valid) iff (!reset) {
-        bins observed = {1'b1};
+        bins backend_redirect_without_ifu_redirect = {1'b1};
     }
     RFR_backend_redirect_target_condition_cp:
       coverpoint backend_redirect_valid iff (!reset) {
-        bins observed = {1'b1};
+        bins backend_redirect_target_condition = {1'b1};
     }
     RFR_redirect_after_old_main_fetch_cp:
       coverpoint (backend_redirect_valid && main_fetch_pending_last_cycle) iff (!reset) {
-        bins observed = {1'b1};
+        bins redirect_after_old_main_fetch = {1'b1};
     }
     RFR_late_icache_response_recovery_cp: coverpoint (recovery_pending && recovery_age >= 4'd1 &&
       (old_icache_response || recovery_old_icache_seen) &&
@@ -436,13 +442,13 @@ module frontend_redirect_flush_recovery_funcov (
       bins target_recovered = {1'b1};
     }
     RFR_old_prefetch_response_after_redirect_cp: coverpoint old_prefetch_response_sample iff (!reset) {
-      bins observed = {1'b1};
+      bins old_prefetch_response_after_redirect = {1'b1};
     }
     RFR_old_icache_response_after_redirect_cp: coverpoint old_icache_response_sample iff (!reset) {
-      bins observed = {1'b1};
+      bins old_icache_response_after_redirect = {1'b1};
     }
     RFR_old_uncache_response_after_redirect_cp: coverpoint old_uncache_response_sample iff (!reset) {
-      bins observed = {1'b1};
+      bins old_uncache_response_after_redirect = {1'b1};
     }
     RFR_prefetch_recovery_cp: coverpoint (recovery_pending && icache_redirect_flush && itlb_flush_pipe) iff (!reset) {
       bins flushpipe_observed = {1'b1};
@@ -456,26 +462,27 @@ module frontend_redirect_flush_recovery_funcov (
 
     RFR_uncache_cross_page_redirect_cp: coverpoint (ifu_wb_redirect_valid && uncache_finish && completed_uncache_valid &&
       completed_uncache_need_resend && completed_uncache_addr[10:0] == 11'h7ff &&
-      !backend_redirect_valid) iff (!reset) { bins observed = {1'b1}; }
+      !backend_redirect_valid) iff (!reset) { bins page_tail_resend_redirect = {1'b1}; }
     RFR_uncache_sequential_redirect_cp: coverpoint (ifu_wb_redirect_valid && uncache_finish && completed_uncache_valid &&
-      !completed_uncache_need_resend && ibuffer_ready && !backend_redirect_valid) iff (!reset) { bins observed = {1'b1}; }
+      !completed_uncache_need_resend && ibuffer_ready && !backend_redirect_valid)
+      iff (!reset) { bins uncache_completion_redirects_without_resend = {1'b1}; }
     RFR_ifu_taken_target_redirect_cp: coverpoint (ifu_wb_redirect_valid && ifu_wb_redirect_taken &&
-      ifu_wb_redirect_target != '0 && !backend_redirect_valid) iff (!reset) { bins observed = {1'b1}; }
+      ifu_wb_redirect_target != '0 && !backend_redirect_valid) iff (!reset) { bins taken_redirect_with_target = {1'b1}; }
     RFR_ifu_not_cfi_redirect_cp: coverpoint (ifu_wb_redirect_valid && !ifu_wb_redirect_taken &&
-      !ifu_wb_redirect_is_rvc && !backend_redirect_valid) iff (!reset) { bins observed = {1'b1}; }
+      !ifu_wb_redirect_is_rvc && !backend_redirect_valid) iff (!reset) { bins not_taken_rvi_redirect = {1'b1}; }
     RFR_ifu_invalid_taken_rvc_redirect_cp: coverpoint (ifu_wb_redirect_valid && !ifu_wb_redirect_taken &&
-      ifu_wb_redirect_is_rvc && !backend_redirect_valid) iff (!reset) { bins observed = {1'b1}; }
+      ifu_wb_redirect_is_rvc && !backend_redirect_valid) iff (!reset) { bins not_taken_rvc_redirect = {1'b1}; }
     RFR_pred_checker_remask_fault_condition_cp:
       coverpoint (pred_checker_remask_fault && !backend_redirect_valid) iff (!reset) {
-        bins observed = {1'b1};
+        bins pred_checker_remask_fault_condition = {1'b1};
     }
     RFR_pred_checker_not_cfi_taken_condition_cp:
       coverpoint (pred_checker_not_cfi_taken && !backend_redirect_valid) iff (!reset) {
-        bins observed = {1'b1};
+        bins pred_checker_not_cfi_taken_condition = {1'b1};
     }
     RFR_pred_checker_invalid_taken_condition_cp:
       coverpoint (pred_checker_invalid_taken && !backend_redirect_valid) iff (!reset) {
-        bins observed = {1'b1};
+        bins pred_checker_invalid_taken_condition = {1'b1};
     }
 
     RFR_prefetch_flushpipe_cp: coverpoint (itlb_flush_pipe && (icache_redirect_flush || bpu_flush_valid)) iff (!reset) {
@@ -489,7 +496,7 @@ module frontend_redirect_flush_recovery_funcov (
     }
     RFR_fencei_with_cache_state_cp:
       coverpoint (fencei && (icache_cacheable_hit || |icache_outstanding_sources)) iff (!reset) {
-        bins observed = {1'b1};
+        bins fencei_with_cache_state = {1'b1};
       }
     RFR_sfence_cp: coverpoint (sfence_valid) iff (!reset) {
       bins sfence_observed = {1'b1};
@@ -500,9 +507,69 @@ module frontend_redirect_flush_recovery_funcov (
     RFR_prefetch_flushpipe_with_itlb_state_cp:
       coverpoint (itlb_flush_pipe && (icache_redirect_flush || bpu_flush_valid) &&
         prefetch_s1_valid && (prefetch_wait_itlb || prefetch_tlb_latch_valid)) iff (!reset) {
-        bins observed = {1'b1};
+        bins prefetch_flushpipe_with_itlb_state = {1'b1};
       }
   endgroup
 
   frontend_redirect_flush_recovery_cg cg = new();
+endmodule
+
+module frontend_ifu_redirect_priority_funcov (
+  input logic clock,
+  input logic reset,
+  input logic ifu_checker_redirect,
+  input logic backend_redirect,
+  input logic bypassed_backend_redirect,
+  input logic [61:0] backend_payload,
+  input logic selected_redirect,
+  input logic [61:0] selected_payload,
+  input logic [2:0] ifu_flush,
+  input logic pipeline_cleared,
+  input logic ifu_redirect_cleared,
+  input logic [1:0] finished_response_flush,
+  input logic main_window_cleared,
+  input logic held_old_ifu_payload,
+  input logic old_ifu_payload_enqueued
+);
+  logic contention;
+  logic backend_bypassed;
+  logic had_held_payload;
+  logic [1:0] canceled_main_response;
+
+  always_ff @(posedge clock) begin
+    if (reset) begin
+      contention <= 1'b0;
+      had_held_payload <= 1'b0;
+      canceled_main_response <= '0;
+    end else begin
+      contention <= ifu_checker_redirect && backend_redirect &&
+        selected_redirect && ifu_flush == 3'b111 &&
+        !$isunknown(backend_payload) && selected_payload == backend_payload;
+      if (backend_redirect) backend_bypassed <= bypassed_backend_redirect;
+      had_held_payload <= held_old_ifu_payload && !backend_redirect;
+      canceled_main_response <= finished_response_flush;
+    end
+  end
+
+  covergroup frontend_ifu_redirect_priority_cg @(posedge clock);
+    option.per_instance = 1;
+
+    backend_arbitration_cp: coverpoint backend_bypassed
+      iff (!reset && contention && ifu_redirect_cleared && pipeline_cleared) {
+      bins registered_backend_redirect_wins_over_checker = {1'b0};
+      bins ahead_matched_backend_redirect_wins_over_checker = {1'b1};
+    }
+    suppress_held_payload_cp: coverpoint
+      (had_held_payload && backend_redirect && ifu_flush[2] && !old_ifu_payload_enqueued)
+      iff (!reset) {
+      bins backend_redirect_blocks_previously_held_ifu_payload = {1'b1};
+    }
+    main_response_flush_cp: coverpoint canceled_main_response
+      iff (!reset && main_window_cleared && (canceled_main_response != 2'b01 || pipeline_cleared)) {
+      bins backend_redirect_suppresses_completed_mainpipe_return = {2'b01};
+      bins stage3_match_suppresses_completed_mainpipe_return = {2'b10};
+    }
+  endgroup
+
+  frontend_ifu_redirect_priority_cg redirect_priority_cov = new;
 endmodule

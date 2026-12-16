@@ -76,6 +76,7 @@ module frontend_atp_funcov #(
   input logic          backend_can_accept,
   input logic [47:0]   pmp_addr_0,
   input logic [47:0]   pmp_addr_1,
+  input logic [47:0]   adjacent_page_paddr,
   input logic [31:0]   pmp_cfg_l,
   input logic [63:0]   pmp_cfg_a,
   input logic [31:0]   pmp_cfg_x,
@@ -721,6 +722,14 @@ module frontend_atp_funcov #(
   logic [31:0] pmp_match_1;
   logic [31:0] pma_match_0;
   logic [31:0] pma_match_1;
+  logic [31:0] adjacent_pmp_match;
+  logic [31:0] adjacent_pma_match;
+
+  function automatic logic matches_protection_region(
+    input logic [47:0] address, lower, top, mask, input logic [1:0] mode);
+    return mode[1] ? ((address & ~mask) == (top & ~mask)) :
+      (mode == 2'b01 && address >= lower && address < top);
+  endfunction
 
   genvar entry;
   generate
@@ -742,22 +751,18 @@ module frontend_atp_funcov #(
         assign pma_prev_addr = {pma_addr[(entry - 1) * 46 + 10 +: 36], 12'h0};
       end
 
-      assign pmp_match_0[entry] = pmp_entry_a[1]
-        ? ((pmp_addr_0 & ~pmp_entry_mask) == (pmp_entry_addr & ~pmp_entry_mask))
-        : ((pmp_entry_a == 2'b01) &&
-           (pmp_addr_0 >= pmp_prev_addr) && (pmp_addr_0 < pmp_entry_addr));
-      assign pmp_match_1[entry] = pmp_entry_a[1]
-        ? ((pmp_addr_1 & ~pmp_entry_mask) == (pmp_entry_addr & ~pmp_entry_mask))
-        : ((pmp_entry_a == 2'b01) &&
-           (pmp_addr_1 >= pmp_prev_addr) && (pmp_addr_1 < pmp_entry_addr));
-      assign pma_match_0[entry] = pma_entry_a[1]
-        ? ((pmp_addr_0 & ~pma_entry_mask) == (pma_entry_addr & ~pma_entry_mask))
-        : ((pma_entry_a == 2'b01) &&
-           (pmp_addr_0 >= pma_prev_addr) && (pmp_addr_0 < pma_entry_addr));
-      assign pma_match_1[entry] = pma_entry_a[1]
-        ? ((pmp_addr_1 & ~pma_entry_mask) == (pma_entry_addr & ~pma_entry_mask))
-        : ((pma_entry_a == 2'b01) &&
-           (pmp_addr_1 >= pma_prev_addr) && (pmp_addr_1 < pma_entry_addr));
+      assign pmp_match_0[entry] =
+        matches_protection_region(pmp_addr_0, pmp_prev_addr, pmp_entry_addr, pmp_entry_mask, pmp_entry_a);
+      assign pmp_match_1[entry] =
+        matches_protection_region(pmp_addr_1, pmp_prev_addr, pmp_entry_addr, pmp_entry_mask, pmp_entry_a);
+      assign pma_match_0[entry] =
+        matches_protection_region(pmp_addr_0, pma_prev_addr, pma_entry_addr, pma_entry_mask, pma_entry_a);
+      assign pma_match_1[entry] =
+        matches_protection_region(pmp_addr_1, pma_prev_addr, pma_entry_addr, pma_entry_mask, pma_entry_a);
+      assign adjacent_pmp_match[entry] =
+        matches_protection_region(adjacent_page_paddr, pmp_prev_addr, pmp_entry_addr, pmp_entry_mask, pmp_entry_a);
+      assign adjacent_pma_match[entry] =
+        matches_protection_region(adjacent_page_paddr, pma_prev_addr, pma_entry_addr, pma_entry_mask, pma_entry_a);
     end
   endgenerate
 
@@ -1156,6 +1161,31 @@ module frontend_atp_funcov #(
     : io_tlbCsr_priv_imode == 2'd3;
   wire atp_pma0_allow = pma_sel_0_valid && pma_sel_0_x;
   wire atp_pma1_allow = pma_sel_1_valid && pma_sel_1_x;
+  // Track the effective execute/matching configuration used by the region selection.
+  wire [6273:0] instruction_protection_config = {io_tlbCsr_priv_imode,
+    pmp_cfg_l, pmp_cfg_a, pmp_cfg_x, pmp_addr, pmp_mask,
+    pma_cfg_c, pma_cfg_a, pma_cfg_x, pma_addr, pma_mask};
+  logic [6273:0] previous_instruction_protection_config;
+  logic [63:0] instruction_protection_generation;
+  wire instruction_protection_known = !$isunknown(instruction_protection_config);
+  wire [31:0] adjacent_first_pmp = adjacent_pmp_match & (~adjacent_pmp_match + 32'd1);
+  wire [31:0] adjacent_first_pma = adjacent_pma_match & (~adjacent_pma_match + 32'd1);
+  // This query is for a page-aligned instruction in U/S mode, with debug excluded by the caller.
+  wire adjacent_page_protection_allows_execute = instruction_protection_known &&
+    !$isunknown(adjacent_page_paddr) && adjacent_page_paddr[11:0] == 12'd0 &&
+    adjacent_page_paddr[47:12] != 36'h38020 &&
+    (|(adjacent_first_pmp & pmp_cfg_x)) && (|(adjacent_first_pma & pma_cfg_x));
+  // Use the generation of the inputs on this edge, including a coincident CSR change.
+  wire [63:0] current_instruction_protection_generation = instruction_protection_generation +
+    {63'd0, instruction_protection_config !== previous_instruction_protection_config};
+
+  always_ff @(posedge clock) begin
+    previous_instruction_protection_config <= instruction_protection_config;
+    if (reset) instruction_protection_generation <= '0;
+    else instruction_protection_generation <= current_instruction_protection_generation;
+  end
+
+  wire [5:0] fetch_pmp_region = pmp_sel_0_valid ? {1'b0, pmp_sel_0_idx} : 6'd32;
   wire atp_cacheable_request = fetch_sample && itlb_resp_pbmt == PBMT_PMA &&
     pma_sel_0_valid && pma_sel_0_c;
   wire atp_uncache_request = fetch_sample &&
@@ -1427,7 +1457,7 @@ module frontend_atp_funcov #(
       bins concurrent = {1'b1};
     }
     ATP_flushpipe_during_ptw_wait_cp: coverpoint (atp_timing_seen_flush_pipe && ptw_resp_valid) iff (!reset) {
-      bins observed = {1'b1};
+      bins flushpipe_during_ptw_wait = {1'b1};
     }
     ATP_sfence_with_ptw_req_cp: coverpoint (sfence_valid && atp_timing_ptw_req_fire) iff (!reset) {
       bins concurrent = {1'b1};
@@ -1436,7 +1466,7 @@ module frontend_atp_funcov #(
       bins concurrent = {1'b1};
     }
     ATP_sfence_during_ptw_wait_cp: coverpoint (atp_timing_seen_sfence && ptw_resp_valid) iff (!reset) {
-      bins observed = {1'b1};
+      bins sfence_during_ptw_wait = {1'b1};
     }
     ATP_sfence_scope_cp: coverpoint atp_timing_sfence_scope iff (!reset) {
       bins all_addr_all_id = {3'd1};
@@ -1467,83 +1497,83 @@ module frontend_atp_funcov #(
       bins all_stage_sv48_sv48x4 = {4'd12};
     }
     ATP_s1_leaf_executable_cp: coverpoint atp_s1_leaf_executable iff (!reset) {
-      bins observed = {1'b1};
+      bins s1_leaf_executable = {1'b1};
     }
     ATP_s1_leaf_not_executable_cp: coverpoint atp_s1_leaf_not_executable iff (!reset) {
-      bins observed = {1'b1};
+      bins s1_leaf_not_executable = {1'b1};
     }
     ATP_s1_leaf_accessed_clear_cp: coverpoint atp_s1_leaf_accessed_clear iff (!reset) {
-      bins observed = {1'b1};
+      bins s1_leaf_accessed_clear = {1'b1};
     }
     ATP_s1_privilege_denied_cp: coverpoint atp_s1_privilege_denied iff (!reset) {
-      bins observed = {1'b1};
+      bins s1_privilege_denied = {1'b1};
     }
     ATP_s1_write_without_read_cp: coverpoint atp_s1_write_without_read iff (!reset) {
-      bins observed = {1'b1};
+      bins s1_write_without_read = {1'b1};
     }
     ATP_s2_leaf_executable_cp: coverpoint atp_s2_leaf_executable iff (!reset) {
-      bins observed = {1'b1};
+      bins s2_leaf_executable = {1'b1};
     }
     ATP_s2_leaf_not_executable_cp: coverpoint atp_s2_leaf_not_executable iff (!reset) {
-      bins observed = {1'b1};
+      bins s2_leaf_not_executable = {1'b1};
     }
     ATP_s2_leaf_accessed_clear_cp: coverpoint atp_s2_leaf_accessed_clear iff (!reset) {
-      bins observed = {1'b1};
+      bins s2_leaf_accessed_clear = {1'b1};
     }
     ATP_only_stage2_gpf_cp: coverpoint atp_only_stage2_gpf iff (!reset) {
-      bins observed = {1'b1};
+      bins only_stage2_gpf = {1'b1};
     }
     ATP_only_stage2_gaf_cp: coverpoint atp_only_stage2_gaf iff (!reset) {
-      bins observed = {1'b1};
+      bins only_stage2_gaf = {1'b1};
     }
     ATP_all_stage_vs_leaf_gpf_cp: coverpoint atp_all_stage_vs_leaf_gpf iff (!reset) {
-      bins observed = {1'b1};
+      bins all_stage_vs_leaf_gpf = {1'b1};
     }
     ATP_all_stage_vs_leaf_gaf_cp: coverpoint atp_all_stage_vs_leaf_gaf iff (!reset) {
-      bins observed = {1'b1};
+      bins all_stage_vs_leaf_gaf = {1'b1};
     }
     ATP_all_stage_vs_fake_gpf_cp: coverpoint atp_all_stage_vs_fake_gpf iff (!reset) {
-      bins observed = {1'b1};
+      bins all_stage_vs_fake_gpf = {1'b1};
     }
     ATP_all_stage_vs_fake_gaf_cp: coverpoint atp_all_stage_vs_fake_gaf iff (!reset) {
-      bins observed = {1'b1};
+      bins all_stage_vs_fake_gaf = {1'b1};
     }
     ATP_all_stage_vs_nonleaf_gpf_cp: coverpoint atp_all_stage_vs_nonleaf_gpf iff (!reset) {
-      bins observed = {1'b1};
+      bins all_stage_vs_nonleaf_gpf = {1'b1};
     }
     ATP_all_stage_vs_nonleaf_gaf_cp: coverpoint atp_all_stage_vs_nonleaf_gaf iff (!reset) {
-      bins observed = {1'b1};
+      bins all_stage_vs_nonleaf_gaf = {1'b1};
     }
     ATP_all_stage_s1_pf_s2_leaf_cp: coverpoint atp_all_stage_s1_pf_s2_leaf iff (!reset) {
-      bins observed = {1'b1};
+      bins all_stage_s1_pf_s2_leaf = {1'b1};
     }
     ATP_all_stage_s1_af_s2_leaf_cp: coverpoint atp_all_stage_s1_af_s2_leaf iff (!reset) {
-      bins observed = {1'b1};
+      bins all_stage_s1_af_s2_leaf = {1'b1};
     }
     ATP_all_stage_s1_pf_s2_gpf_cp: coverpoint atp_all_stage_s1_pf_s2_gpf iff (!reset) {
-      bins observed = {1'b1};
+      bins all_stage_s1_pf_s2_gpf = {1'b1};
     }
     ATP_all_stage_s1_pf_s2_gaf_cp: coverpoint atp_all_stage_s1_pf_s2_gaf iff (!reset) {
-      bins observed = {1'b1};
+      bins all_stage_s1_pf_s2_gaf = {1'b1};
     }
     ATP_all_stage_s1_af_s2_gpf_cp: coverpoint atp_all_stage_s1_af_s2_gpf iff (!reset) {
-      bins observed = {1'b1};
+      bins all_stage_s1_af_s2_gpf = {1'b1};
     }
     ATP_all_stage_s1_af_s2_gaf_cp: coverpoint atp_all_stage_s1_af_s2_gaf iff (!reset) {
-      bins observed = {1'b1};
+      bins all_stage_s1_af_s2_gaf = {1'b1};
     }
 
     ATP_satp_asid_changed_cp: coverpoint (atp_satp_asid_changed_after_refill) iff (!reset) {
-      bins observed = {1'b1};
+      bins satp_asid_changed = {1'b1};
     }
     ATP_vsatp_asid_changed_cp: coverpoint (atp_vsatp_asid_changed_after_refill) iff (!reset) {
-      bins observed = {1'b1};
+      bins vsatp_asid_changed = {1'b1};
     }
     ATP_hgatp_vmid_changed_cp: coverpoint (atp_hgatp_vmid_changed_after_refill) iff (!reset) {
-      bins observed = {1'b1};
+      bins hgatp_vmid_changed = {1'b1};
     }
     ATP_priv_virt_changed_cp: coverpoint (atp_priv_virt_changed_after_refill) iff (!reset) {
-      bins observed = {1'b1};
+      bins priv_virt_changed = {1'b1};
     }
     ATP_unmatched_sfence_wait_cp: coverpoint (atp_unmatched_sfence_during_ptw_wait) iff (!reset) {
       bins unmatched = {1'b1};
@@ -1558,11 +1588,11 @@ module frontend_atp_funcov #(
     }
     ATP_sfence_translation_changed_cp:
       coverpoint atp_sfence_translation_changed iff (!reset) {
-        bins observed = {1'b1};
+        bins sfence_translation_changed = {1'b1};
       }
     ATP_tlb_csr_translation_changed_cp:
       coverpoint atp_tlb_csr_translation_changed iff (!reset) {
-        bins observed = {1'b1};
+        bins tlb_csr_translation_changed = {1'b1};
       }
     ATP_execute_permission_cp:
       coverpoint {
@@ -1573,22 +1603,22 @@ module frontend_atp_funcov #(
         bins deny = {2'b10};
     }
     ATP_cacheable_pmp_only_deny_cp: coverpoint atp_cacheable_pmp_only_deny iff (!reset) {
-      bins observed = {1'b1};
+      bins cacheable_pmp_only_deny = {1'b1};
     }
     ATP_cacheable_pma_only_deny_cp: coverpoint atp_cacheable_pma_only_deny iff (!reset) {
-      bins observed = {1'b1};
+      bins cacheable_pma_only_deny = {1'b1};
     }
     ATP_cacheable_pmp_pma_both_deny_cp: coverpoint atp_cacheable_both_deny iff (!reset) {
-      bins observed = {1'b1};
+      bins cacheable_pmp_pma_both_deny = {1'b1};
     }
     ATP_uncache_pmp_only_deny_cp: coverpoint atp_uncache_pmp_only_deny iff (!reset) {
-      bins observed = {1'b1};
+      bins uncache_pmp_only_deny = {1'b1};
     }
     ATP_uncache_pma_only_deny_cp: coverpoint atp_uncache_pma_only_deny iff (!reset) {
-      bins observed = {1'b1};
+      bins uncache_pma_only_deny = {1'b1};
     }
     ATP_uncache_pmp_pma_both_deny_cp: coverpoint atp_uncache_both_deny iff (!reset) {
-      bins observed = {1'b1};
+      bins uncache_pmp_pma_both_deny = {1'b1};
     }
     ATP_pmp_lock_mode_cp: coverpoint atp_pmp_lock_mode iff (!reset) {
       bins locked_m_allow = {3'd1};
@@ -1619,34 +1649,34 @@ module frontend_atp_funcov #(
         bins different = {2'b11};
     }
     ATP_nonvirtual_bare_cache_cp: coverpoint (atp_nonvirtual_bare_pma_cacheable) iff (!reset) {
-      bins observed = {1'b1};
+      bins nonvirtual_bare_cache = {1'b1};
     }
     ATP_nonvirtual_ptw_cache_cp: coverpoint (atp_nonvirtual_ptw_pma_cacheable) iff (!reset) {
-      bins observed = {1'b1};
+      bins nonvirtual_ptw_cache = {1'b1};
     }
     ATP_nonvirtual_bare_mmio_cp: coverpoint (atp_nonvirtual_bare_pma_mmio) iff (!reset) {
-      bins observed = {1'b1};
+      bins nonvirtual_bare_mmio = {1'b1};
     }
     ATP_nonvirtual_ptw_mmio_cp: coverpoint (atp_nonvirtual_ptw_pma_mmio) iff (!reset) {
-      bins observed = {1'b1};
+      bins nonvirtual_ptw_mmio = {1'b1};
     }
     ATP_nonvirtual_nc_or_io_cp: coverpoint (atp_nonvirtual_pbmt_nc_or_io) iff (!reset) {
-      bins observed = {1'b1};
+      bins nonvirtual_nc_or_io = {1'b1};
     }
     ATP_virtual_cache_cp: coverpoint (atp_virtual_all_pbmt_pma_cacheable) iff (!reset) {
-      bins observed = {1'b1};
+      bins virtual_cache = {1'b1};
     }
     ATP_virtual_mmio_cp: coverpoint (atp_virtual_all_pbmt_pma_mmio) iff (!reset) {
-      bins observed = {1'b1};
+      bins virtual_mmio = {1'b1};
     }
     ATP_virtual_single_stage_nc_or_io_cp: coverpoint (atp_virtual_single_stage_pbmt_nc_or_io) iff (!reset) {
-      bins observed = {1'b1};
+      bins virtual_single_stage_nc_or_io = {1'b1};
     }
     ATP_all_stage_g_nc_or_io_cp: coverpoint (atp_all_stage_g_pbmt_nc_or_io) iff (!reset) {
-      bins observed = {1'b1};
+      bins all_stage_g_nc_or_io = {1'b1};
     }
     ATP_all_stage_vs_nc_or_io_cp: coverpoint (atp_all_stage_vs_pbmt_nc_or_io) iff (!reset) {
-      bins observed = {1'b1};
+      bins all_stage_vs_nc_or_io = {1'b1};
     }
     ATP_redirect_attribute_transition_cp: coverpoint atp_redirect_attr_transition iff (!reset) {
       bins cache_to_mmio = {3'd1};
@@ -1657,73 +1687,73 @@ module frontend_atp_funcov #(
       bins nc_to_mmio = {3'd6};
     }
     ATP_pbmt_nc_at_pma_edge_cp: coverpoint (atp_pbmt_nc_at_pma_edge) iff (!reset) {
-      bins observed = {1'b1};
+      bins pbmt_nc_at_pma_edge = {1'b1};
     }
     ATP_pbmt_nc_after_pma_boundary_cp: coverpoint (atp_pbmt_nc_after_pma_boundary) iff (!reset) {
-      bins observed = {1'b1};
+      bins pbmt_nc_after_pma_boundary = {1'b1};
     }
     ATP_pbmt_nc_cross_pma_regions_cp: coverpoint (atp_pbmt_nc_cross_pma_regions) iff (!reset) {
-      bins observed = {1'b1};
+      bins pbmt_nc_cross_pma_regions = {1'b1};
     }
     ATP_reserved_pbmt_encoding_cp: coverpoint (atp_reserved_pbmt_encoding) iff (!reset) {
       bins reserved_encoding = {1'b1};
     }
     ATP_nonvirtual_sv39_legal_boundary_cp: coverpoint (atp_nonvirtual_sv39_legal_boundary) iff (!reset) {
-      bins observed = {1'b1};
+      bins nonvirtual_sv39_legal_boundary = {1'b1};
     }
     ATP_nonvirtual_sv48_legal_boundary_cp: coverpoint (atp_nonvirtual_sv48_legal_boundary) iff (!reset) {
-      bins observed = {1'b1};
+      bins nonvirtual_sv48_legal_boundary = {1'b1};
     }
     ATP_virtual_sv39_legal_boundary_cp: coverpoint (atp_virtual_sv39_legal_boundary) iff (!reset) {
-      bins observed = {1'b1};
+      bins virtual_sv39_legal_boundary = {1'b1};
     }
     ATP_virtual_sv48_legal_boundary_cp: coverpoint (atp_virtual_sv48_legal_boundary) iff (!reset) {
-      bins observed = {1'b1};
+      bins virtual_sv48_legal_boundary = {1'b1};
     }
     ATP_nonvirtual_sv39_noncanonical_cp: coverpoint (atp_nonvirtual_sv39_noncanonical) iff (!reset) {
-      bins observed = {1'b1};
+      bins nonvirtual_sv39_noncanonical = {1'b1};
     }
     ATP_nonvirtual_sv48_noncanonical_cp: coverpoint (atp_nonvirtual_sv48_noncanonical) iff (!reset) {
-      bins observed = {1'b1};
+      bins nonvirtual_sv48_noncanonical = {1'b1};
     }
     ATP_virtual_sv39_noncanonical_cp: coverpoint (atp_virtual_sv39_noncanonical) iff (!reset) {
-      bins observed = {1'b1};
+      bins virtual_sv39_noncanonical = {1'b1};
     }
     ATP_virtual_sv48_noncanonical_cp: coverpoint (atp_virtual_sv48_noncanonical) iff (!reset) {
-      bins observed = {1'b1};
+      bins virtual_sv48_noncanonical = {1'b1};
     }
     ATP_sv39x4_legal_high_gpa_cp: coverpoint (atp_sv39x4_legal_high_gpa) iff (!reset) {
-      bins observed = {1'b1};
+      bins sv39x4_legal_high_gpa = {1'b1};
     }
     ATP_sv48x4_legal_high_gpa_cp: coverpoint (atp_sv48x4_legal_high_gpa) iff (!reset) {
-      bins observed = {1'b1};
+      bins sv48x4_legal_high_gpa = {1'b1};
     }
     ATP_sv39x4_overflow_gpa_cp: coverpoint (atp_sv39x4_overflow_gpa) iff (!reset) {
-      bins observed = {1'b1};
+      bins sv39x4_overflow_gpa = {1'b1};
     }
     ATP_sv48x4_overflow_gpa_cp: coverpoint (atp_sv48x4_overflow_gpa) iff (!reset) {
-      bins observed = {1'b1};
+      bins sv48x4_overflow_gpa = {1'b1};
     }
     ATP_bare_legal_boundary_cp: coverpoint (atp_bare_legal_boundary) iff (!reset) {
-      bins observed = {1'b1};
+      bins bare_legal_boundary = {1'b1};
     }
     ATP_bare_address_overflow_cp: coverpoint (atp_bare_address_overflow) iff (!reset) {
-      bins observed = {1'b1};
+      bins bare_address_overflow = {1'b1};
     }
     ATP_high_gpa_backpressure_recovery_cp: coverpoint (atp_high_gpa_backpressure_recovery) iff (!reset) {
-      bins observed = {1'b1};
+      bins high_gpa_backpressure_recovery = {1'b1};
     }
     ATP_sv39_cross_boundary_rvi_cp: coverpoint (atp_sv39_cross_boundary_rvi) iff (!reset) {
-      bins observed = {1'b1};
+      bins sv39_cross_boundary_rvi = {1'b1};
     }
     ATP_sv48_cross_boundary_rvi_cp: coverpoint (atp_sv48_cross_boundary_rvi) iff (!reset) {
-      bins observed = {1'b1};
+      bins sv48_cross_boundary_rvi = {1'b1};
     }
     ATP_sv39x4_cross_boundary_rvi_cp: coverpoint (atp_sv39x4_cross_boundary_rvi) iff (!reset) {
-      bins observed = {1'b1};
+      bins sv39x4_cross_boundary_rvi = {1'b1};
     }
     ATP_sv48x4_cross_boundary_rvi_cp: coverpoint (atp_sv48x4_cross_boundary_rvi) iff (!reset) {
-      bins observed = {1'b1};
+      bins sv48x4_cross_boundary_rvi = {1'b1};
     }
   endgroup
 

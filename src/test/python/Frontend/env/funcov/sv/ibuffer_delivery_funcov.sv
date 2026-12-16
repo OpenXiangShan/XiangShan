@@ -5,6 +5,10 @@ module frontend_ibuffer_funcov (
   input logic             in_valid,
   input logic [35:0]      in_valid_lanes,
   input logic [35:0]      in_enq_enable,
+  input logic [35:0]      in_exception_mask,
+  input logic [5:0]       queued_exception_index,
+  input logic             first_exception_valid,
+  input logic             any_bypass_exception,
   input logic [35:0]      in_is_rvc,
   input logic [2:0]       in_exception_type,
   input logic             in_backend_exception,
@@ -30,6 +34,18 @@ module frontend_ibuffer_funcov (
   logic [6:0]  enqueued_since_flush;
   logic [49:0] ftq_start_pc [0:63];
   logic [63:0] ftq_start_pc_valid;
+  int unsigned exception_mask_checked_count;
+  int unsigned exception_mask_outside_enqueue_count;
+  int unsigned idle_exception_mask_checked_count;
+  int unsigned idle_exception_mask_outside_enqueue_count;
+  int unsigned accepted_exception_mask_outside_active_lanes_count;
+  int unsigned accepted_enqueue_without_valid_count;
+  int unsigned registered_exception_on_inactive_lane_count;
+  logic [35:0] last_accepted_invalid_exception_mask;
+  logic [35:0] last_accepted_invalid_enqueue_mask;
+  logic [5:0] last_registered_inactive_exception_index;
+  logic inactive_exception_pending;
+  logic [5:0] pending_inactive_exception_index;
 
   function automatic logic [9:0] fold_pc(input logic [49:0] pc);
     logic [48:0] half_pc;
@@ -41,7 +57,18 @@ module frontend_ibuffer_funcov (
   endfunction
 
   wire in_fire = in_valid && in_ready;
+  wire [35:0] exception_mask_outside_enqueue = in_exception_mask & ~in_enq_enable;
   wire [35:0] active_input_lanes = in_valid_lanes & in_enq_enable;
+  wire accepted_masks_known = flush === 1'b0 && in_fire === 1'b1 &&
+    !$isunknown({in_valid_lanes, in_enq_enable, in_exception_mask});
+  wire [35:0] invalid_accepted_exception_mask = in_exception_mask & ~active_input_lanes;
+  wire [35:0] invalid_accepted_enqueue_mask = in_enq_enable & ~in_valid_lanes;
+  // The queued path selects from the raw mask even though allocation is gated by enqEnable.
+  wire registers_inactive_exception = accepted_masks_known &&
+    first_exception_valid === 1'b0 && !$isunknown({queued_exception_index, in_exception_type, use_bypass}) &&
+    in_exception_type != 3'd0 && (|(in_exception_mask & in_enq_enable)) &&
+    (!use_bypass || any_bypass_exception === 1'b0) &&
+    queued_exception_index < 6'd36 && invalid_accepted_exception_mask[queued_exception_index];
   wire [5:0] input_count = $countones(active_input_lanes);
   wire [35:0] active_rvc = in_is_rvc & active_input_lanes;
   wire [3:0] tail_delivery_count = backend_can_accept && cfvec_valid != '0 ?
@@ -61,6 +88,17 @@ module frontend_ibuffer_funcov (
 
   always_ff @(posedge clock) begin
     if (reset) begin
+      exception_mask_checked_count <= '0;
+      exception_mask_outside_enqueue_count <= '0;
+      idle_exception_mask_checked_count <= '0;
+      idle_exception_mask_outside_enqueue_count <= '0;
+      accepted_exception_mask_outside_active_lanes_count <= '0;
+      accepted_enqueue_without_valid_count <= '0;
+      registered_exception_on_inactive_lane_count <= '0;
+      last_accepted_invalid_exception_mask <= '0;
+      last_accepted_invalid_enqueue_mask <= '0;
+      last_registered_inactive_exception_index <= '0;
+      inactive_exception_pending <= 1'b0;
       empty_last <= 1'b1;
       in_fire_last <= 1'b0;
       bypass_last <= 1'b0;
@@ -68,6 +106,32 @@ module frontend_ibuffer_funcov (
       enqueued_since_flush <= '0;
       ftq_start_pc_valid <= '0;
     end else begin
+      if (!flush && !$isunknown({in_valid, in_enq_enable, in_exception_mask})) begin
+        if (in_valid) begin
+          exception_mask_checked_count <= exception_mask_checked_count + 1'b1;
+          if (exception_mask_outside_enqueue != '0)
+            exception_mask_outside_enqueue_count <= exception_mask_outside_enqueue_count + 1'b1;
+        end else begin
+          idle_exception_mask_checked_count <= idle_exception_mask_checked_count + 1'b1;
+          if (exception_mask_outside_enqueue != '0)
+            idle_exception_mask_outside_enqueue_count <= idle_exception_mask_outside_enqueue_count + 1'b1;
+        end
+      end
+      if (accepted_masks_known && invalid_accepted_exception_mask != '0) begin
+        accepted_exception_mask_outside_active_lanes_count <= accepted_exception_mask_outside_active_lanes_count + 1'b1;
+        last_accepted_invalid_exception_mask <= invalid_accepted_exception_mask;
+      end
+      if (accepted_masks_known && invalid_accepted_enqueue_mask != '0) begin
+        accepted_enqueue_without_valid_count <= accepted_enqueue_without_valid_count + 1'b1;
+        last_accepted_invalid_enqueue_mask <= invalid_accepted_enqueue_mask;
+      end
+      inactive_exception_pending <= registers_inactive_exception;
+      if (registers_inactive_exception)
+        pending_inactive_exception_index <= queued_exception_index;
+      if (inactive_exception_pending && first_exception_valid === 1'b1) begin
+        registered_exception_on_inactive_lane_count <= registered_exception_on_inactive_lane_count + 1'b1;
+        last_registered_inactive_exception_index <= pending_inactive_exception_index;
+      end
       empty_last <= ibuffer_empty;
       in_fire_last <= in_fire;
       // Bypass writes outputEntries at this edge; cfVec is visible next cycle.
@@ -155,7 +219,7 @@ module frontend_ibuffer_funcov (
     }
     IBUF_backpressure_recovery_multi_delivery_cp: coverpoint (backend_can_accept &&
       backpressure_cycles >= 3'd1 && tail_delivery_count >= 4'd2) iff (!reset) {
-      bins observed = {1'b1};
+      bins backpressure_recovery_multi_delivery = {1'b1};
     }
     IBUF_backpressure_with_cfvec_cp: coverpoint (!backend_can_accept && cfvec_valid != '0) iff (!reset) {
       bins cfvec_present = {1'b1};
@@ -175,31 +239,31 @@ module frontend_ibuffer_funcov (
 
     IBUF_instruction_page_fault_cp: coverpoint (in_fire &&
       in_exception_type == 3'd1) iff (!reset) {
-      bins observed = {1'b1};
+      bins instruction_page_fault = {1'b1};
     }
     IBUF_instruction_guest_page_fault_cp: coverpoint (in_fire &&
       in_exception_type == 3'd2) iff (!reset) {
-      bins observed = {1'b1};
+      bins instruction_guest_page_fault = {1'b1};
     }
     IBUF_instruction_access_fault_cp: coverpoint (in_fire &&
       in_exception_type == 3'd3) iff (!reset) {
-      bins observed = {1'b1};
+      bins instruction_access_fault = {1'b1};
     }
     IBUF_illegal_instruction_cp: coverpoint (in_fire &&
       in_exception_type == 3'd4) iff (!reset) {
-      bins observed = {1'b1};
+      bins illegal_instruction = {1'b1};
     }
     IBUF_hardware_error_cp: coverpoint (in_fire &&
       in_exception_type == 3'd5) iff (!reset) {
-      bins observed = {1'b1};
+      bins hardware_error = {1'b1};
     }
     IBUF_backend_exception_cp: coverpoint (in_fire &&
       in_exception_type != 3'd0 && in_backend_exception) iff (!reset) {
-      bins observed = {1'b1};
+      bins backend_exception = {1'b1};
     }
     IBUF_cross_page_exception_cp: coverpoint (in_fire &&
       in_exception_type != 3'd0 && in_exception_cross_page) iff (!reset) {
-      bins observed = {1'b1};
+      bins cross_page_exception = {1'b1};
     }
   endgroup
 
@@ -207,7 +271,140 @@ module frontend_ibuffer_funcov (
 endmodule
 
 // VCS-side coverage for the 34 VType leaves in Frontend_testpoint_v1.0.csv.
-// Checkpoints are verified separately; these points observe scenario conditions.
+module frontend_ibuffer_invalid_taken_fault_funcov (
+  input logic clock,
+  input logic reset,
+  input logic flush,
+  input logic backend_can_accept,
+  input logic s1_case_accept,
+  input logic [49:0] s1_expected_pc,
+  input logic s2_flush,
+  input logic s2_output_fire,
+  input logic s2_case_delivery,
+  input logic [49:0] s2_delivered_pc,
+  input logic [16:0] delivered_pc_and_ftq,
+  input logic [6:0] enqueue_pointer,
+  input logic [6:0] fault_write_pointer,
+  input logic [6:0] dequeue_pointer,
+  input logic [5:0] occupancy,
+  input logic head_valid,
+  input logic [63:0] head_payload,
+  input logic [2:0] s2_exception,
+  input logic [10:0] first_exception,
+  input logic [7:0] fault_metadata,
+  input logic reference_matches,
+  input logic [5:0] reference_count,
+  input logic [7:0] decode_accepts,
+  input logic [7:0][7:0] decode_metadata
+);
+  localparam logic [5:0] ENTRIES = 6'd48;
+  logic tracked_s2;
+  logic [49:0] fault_pc;
+  logic [63:0] old_head;
+  logic [6:0] old_dequeue_pointer;
+  logic check_after_enqueue;
+  logic [63:0] pre_enqueue_head;
+  logic [6:0] pre_enqueue_dequeue_pointer;
+  logic [6:0] expected_enqueue_pointer;
+  logic [5:0] expected_occupancy;
+  logic [10:0] expected_exception;
+  logic [7:0] expected_fault_metadata, tracked_fault_metadata;
+  logic [5:0] old_prefix_count, old_prefix_remaining;
+  logic draining_fault;
+  logic older_lanes_clean, matching_fault_accepted;
+  wire [3:0] accepted_count = 4'($countones(decode_accepts));
+
+  wire [5:0] pointer_distance = enqueue_pointer[5:0] - dequeue_pointer[5:0] +
+    ((enqueue_pointer[6] ^ dequeue_pointer[6]) ? ENTRIES : 6'd0);
+  wire queue_held = !flush && !backend_can_accept && head_valid && occupancy != '0 &&
+    !$isunknown({enqueue_pointer, dequeue_pointer, occupancy, head_payload}) &&
+    enqueue_pointer[5:0] < ENTRIES && dequeue_pointer[5:0] < ENTRIES &&
+    occupancy == pointer_distance;
+  wire same_old_head = queue_held && head_payload == old_head &&
+    dequeue_pointer == old_dequeue_pointer;
+  wire [9:0] fault_foldpc = fault_pc[9:0] ^ fault_pc[19:10] ^ fault_pc[29:20] ^
+    fault_pc[39:30] ^ {1'b0, fault_pc[48:40]};
+  wire checked_fault_enqueue = tracked_s2 && same_old_head && !s2_flush &&
+    s2_case_delivery && s2_delivered_pc == fault_pc &&
+    delivered_pc_and_ftq[16:7] == fault_foldpc &&
+    occupancy < ENTRIES && delivered_pc_and_ftq != head_payload[63:47] &&
+    fault_write_pointer == enqueue_pointer && first_exception[10] === 1'b0 &&
+    s2_exception inside {3'd1, 3'd3, 3'd5} && !$isunknown(fault_metadata);
+  wire registered_fault_preserves_head = check_after_enqueue && queue_held &&
+    head_payload == pre_enqueue_head && dequeue_pointer == pre_enqueue_dequeue_pointer &&
+    enqueue_pointer == expected_enqueue_pointer && occupancy == expected_occupancy &&
+    first_exception === expected_exception;
+  wire verified_decode = reference_matches === 1'b1 && !$isunknown(decode_accepts);
+  wire fault_delivered_after_old_prefix = draining_fault && verified_decode &&
+    older_lanes_clean && matching_fault_accepted;
+
+  always_comb begin
+    older_lanes_clean = 1'b1;
+    matching_fault_accepted = 1'b0;
+    for (int lane = 0; lane < 8; lane++) begin
+      if (decode_accepts[lane] && lane < int'(old_prefix_remaining))
+        older_lanes_clean &= decode_metadata[lane][4:0] === 5'b0;
+      if (decode_accepts[lane] && lane == int'(old_prefix_remaining))
+        matching_fault_accepted = decode_metadata[lane] === tracked_fault_metadata;
+    end
+  end
+
+  always_ff @(posedge clock) begin
+    if (reset || flush) begin
+      tracked_s2 <= 1'b0;
+      check_after_enqueue <= 1'b0;
+      draining_fault <= 1'b0;
+      old_prefix_count <= '0;
+      old_prefix_remaining <= '0;
+    end else begin
+      if (s2_flush || s2_output_fire || (tracked_s2 && same_old_head !== 1'b1))
+        tracked_s2 <= 1'b0;
+      if (s1_case_accept && !s2_flush) begin
+        tracked_s2 <= queue_held && !$isunknown(s1_expected_pc);
+        fault_pc <= s1_expected_pc;
+        old_head <= head_payload;
+        old_dequeue_pointer <= dequeue_pointer;
+      end
+
+      check_after_enqueue <= checked_fault_enqueue;
+      if (checked_fault_enqueue) begin
+        pre_enqueue_head <= head_payload;
+        pre_enqueue_dequeue_pointer <= dequeue_pointer;
+        expected_enqueue_pointer <= enqueue_pointer[5:0] == ENTRIES - 6'd1 ?
+          {!enqueue_pointer[6], 6'd0} : {enqueue_pointer[6], enqueue_pointer[5:0] + 6'd1};
+        expected_occupancy <= occupancy + 6'd1;
+        expected_exception <= {1'b1, enqueue_pointer, s2_exception};
+        expected_fault_metadata <= fault_metadata;
+        old_prefix_count <= reference_matches === 1'b1 && decode_accepts === 8'b0 &&
+          !$isunknown(reference_count) ? reference_count : 6'd0;
+      end
+
+      if (!verified_decode) draining_fault <= 1'b0;
+      else if (draining_fault) begin
+        if (!older_lanes_clean || {2'b0, accepted_count} > old_prefix_remaining) draining_fault <= 1'b0;
+        else old_prefix_remaining <= old_prefix_remaining - {2'b0, accepted_count};
+      end else if (registered_fault_preserves_head && old_prefix_count != 6'd0 &&
+          reference_count == old_prefix_count + 6'd1) begin
+        draining_fault <= 1'b1;
+        old_prefix_remaining <= old_prefix_count;
+        tracked_fault_metadata <= expected_fault_metadata;
+      end
+    end
+  end
+
+  covergroup frontend_ibuffer_invalid_taken_fault_cg @(posedge clock);
+    option.per_instance = 1;
+    preserved_head_cp: coverpoint registered_fault_preserves_head iff (!reset && !flush) {
+      bins invalid_taken_fetch_fault_appends_one_entry_and_preserves_held_head = {1'b1};
+    }
+    delivered_after_prefix_cp: coverpoint fault_delivered_after_old_prefix iff (!reset && !flush) {
+      bins held_older_instructions_are_accepted_before_single_fetch_fault = {1'b1};
+    }
+  endgroup
+
+  frontend_ibuffer_invalid_taken_fault_cg fault_cov = new;
+endmodule
+
 module frontend_vtype_funcov (
   input logic clock, reset,
   input logic decode_can_accept, redirect, resuming_vtype,
