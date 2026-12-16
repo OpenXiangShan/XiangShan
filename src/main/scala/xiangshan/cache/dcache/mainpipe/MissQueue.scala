@@ -42,6 +42,7 @@ import freechips.rocketchip.util.UIntToAugmentedUInt
 import freechips.rocketchip.util.SeqToAugmentedSeq
 
 class MissReqWoStoreData(implicit p: Parameters) extends DCacheBundle {
+  val qos = new xiangshan.QosTag
   val source = UInt(sourceTypeWidth.W)
   val pf_source = UInt(L1PfSourceBits.W)
   val cmd = UInt(M_SZ.W)
@@ -447,7 +448,7 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   })
 
   val req = Reg(new MissReqWoStoreData)
-  val req_primary_fire = Reg(new MissReqWoStoreData) // for perf use
+  val req_primary_fire = Reg(new MissReqWoStoreData)
   val req_store_mask = Reg(UInt(cfg.blockBytes.W))
   val req_valid = RegInit(false.B)
   val evict_BtoT_way = RegInit(false.B)
@@ -619,7 +620,7 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
 
     when (miss_req_pipe_reg_bits.isFromStore) {
       req := miss_req_pipe_reg_bits
-      evict_BtoT_way := false.B
+      req.qos := req_primary_fire.qos
       req.addr := get_block_addr(miss_req_pipe_reg_bits.addr)
       req_store_mask := req_store_mask | miss_req_pipe_reg_bits.store_mask
       hasStore := true.B
@@ -854,6 +855,8 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   io.main_pipe_req.valid := !s_mainpipe_req && (w_l2hint || w_grantlast)
   io.main_pipe_req.bits := DontCare
   io.main_pipe_req.bits.miss := true.B
+  io.main_pipe_req.bits.replace := false.B
+  io.main_pipe_req.bits.qos := req_primary_fire.qos
   io.main_pipe_req.bits.miss_id := io.id
   io.main_pipe_req.bits.probe := false.B
   io.main_pipe_req.bits.local_evict := false.B

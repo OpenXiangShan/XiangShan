@@ -862,7 +862,12 @@ class DCacheTopDownIO(implicit p: Parameters) extends DCacheBundle {
   val robHeadOtherReplay = Input(Bool())
 }
 
+class DCacheQosIO(implicit p: Parameters) extends DCacheBundle {
+  val prefetchTag = Input(new xiangshan.QosTag)
+}
+
 class DCacheIO(implicit p: Parameters) extends DCacheBundle {
+  val qos = new DCacheQosIO
   val hartId = Input(UInt(hartIdLen.W))
   val l2_pf_store_only = Input(Bool())
   val lsu = new DCacheToLsuIO
@@ -1128,6 +1133,7 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
   val ldu = Seq.tabulate(LoadPipelineWidth)({ i => Module(new LoadPipe(i))})
   val stu = Seq.tabulate(StorePipelineWidth)({ i => Module(new StorePipe(i))})
   val mainPipe     = Module(new MainPipe)
+  mainPipe.io.prefetchTag := io.qos.prefetchTag
   // val refillPipe   = Module(new RefillPipe)
   val missQueue    = Module(new MissQueue(edge, MissReqPortCount))
   val probeQueue   = Module(new ProbeQueue(edge))
