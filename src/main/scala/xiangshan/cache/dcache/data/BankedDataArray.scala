@@ -757,9 +757,29 @@ class BankedDataArray(implicit p: Parameters) extends AbstractBankedDataArray {
   val load_req_bank_conflict_selcet = selcetOldestPort(load_req_with_bank_conflict, load_req_lqIdx, load_req_index)
   val load_req_bank_select_port  = UIntToOH(load_req_bank_conflict_selcet._2).asBools
 
-  val rr_bank_conflict_oldest = (0 until LoadPipelineWidth).map(i =>
-    !load_req_bank_select_port(i) && load_req_with_bank_conflict(i)
-  )
+  // With three readers the oldest contested port excludes at least one
+  // peer. The only remaining peer can run iff it does not conflict with it.
+  val rr_bank_conflict_oldest = if (LoadPipelineWidth == 3) {
+    // Preserve the existing tournament order: first (1,2), then 0 against its winner.
+    // One edge competes pairwise; two or more edges involve all three ports.
+    val (c01, c02, c12) = (rr_bank_conflict(0)(1), rr_bank_conflict(0)(2), rr_bank_conflict(1)(2))
+    val older10 = load_req_lqIdx(0) > load_req_lqIdx(1)
+    val older20 = load_req_lqIdx(0) > load_req_lqIdx(2)
+    val older21 = load_req_lqIdx(1) > load_req_lqIdx(2)
+    val win0 = Mux(older21, !older20, !older10)
+    val win1 = !older21 && older10
+    val win2 = older21 && older20
+    Seq(
+      (c01 && Mux(c02 || c12, win1, older10)) || (c02 && Mux(c01 || c12, win2, older20)),
+      (c01 && Mux(c02 || c12, win0, !older10)) || (c12 && Mux(c01 || c02, win2, older21)),
+      (c02 && Mux(c01 || c12, win0, !older20)) || (c12 && Mux(c01 || c02, win1, !older21))
+    )
+  } else {
+    (0 until LoadPipelineWidth).map(i => !load_req_bank_select_port(i) && load_req_with_bank_conflict(i))
+  }
+  for (i <- 0 until LoadPipelineWidth; j <- 0 until i) {
+    assert(!rr_bank_conflict(i)(j) || rr_bank_conflict_oldest(i) || rr_bank_conflict_oldest(j))
+  }
 
   val rrl_bank_conflict = Wire(Vec(LoadPipelineWidth, Bool()))
   val rrl_bank_conflict_intend = Wire(Vec(LoadPipelineWidth, Bool()))
@@ -793,6 +813,9 @@ class BankedDataArray(implicit p: Parameters) extends AbstractBankedDataArray {
   val perf_multi_read = PopCount(io.read.map(_.valid)) >= 2.U
   (0 until LoadPipelineWidth).foreach(i => {
     // remove fake rr_bank_conflict situation in s2
+    val recovered = load_req_with_bank_conflict(i) && !load_req_bank_select_port(i) &&
+      !rr_bank_conflict_oldest(i) && !wr_bank_conflict(i) && !rrl_bank_conflict(i)
+    XSPerfAccumulate(s"rr_recovered_read_$i", recovered)
     val real_wr_bank_conflict_reg = RegNext(wr_bank_conflict(i))
     val real_rrl_bank_conflict_reg = RegNext(rrl_bank_conflict(i))
     val real_rr_bank_conflict_reg = RegNext(rr_bank_conflict_oldest(i))
