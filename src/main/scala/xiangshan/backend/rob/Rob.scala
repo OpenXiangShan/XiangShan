@@ -2962,7 +2962,9 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
       state === s_idle && rabDbg.isIdle && !in.redirect.valid && !redirectValidReg &&
         !deqVlsExcpLock && !deqVlsExcpNeedCommit
     ) {
-      val robValidRealDestSum = robEntries.map(e => Mux(e.valid, e.realDestSize, 0.U)).reduce(_ +& _)
+      // Use a balanced adder tree so bitwidth grows by O(log2(RobSize)) instead of O(RobSize).
+      val robValidRealDestSum =
+        ParallelOperation(robEntries.map(e => Mux(e.valid, e.realDestSize, 0.U)), (a: UInt, b: UInt) => a +& b)
       assert(
         rabDbg.numValidEntries === robValidRealDestSum +& rabDbg.commitSize,
         "[A04] RAB occupancy mismatch against ROB valid realDestSize sum + RAB pending commitSize",
