@@ -76,9 +76,19 @@ else
 GOALS = $(MAKECMDGOALS)
 endif
 
-# GSIM reads CHIRRTL directly, so Verilog is not needed for these goals.
-# An explicit CHISEL_TARGET on the command line still takes precedence.
-ifneq ($(filter sim-chirrtl gsim,$(GOALS)),)
+# FIRRTL simulators read CHIRRTL directly.
+ifeq ($(GOALS),grhsim)
+GRHSIM := 1
+endif
+CHIRRTL_GOALS := sim-chirrtl gsim
+ifeq ($(GRHSIM),1)
+ifeq ($(GSIM),1)
+$(error GRHSIM and GSIM are mutually exclusive)
+endif
+export NOOP_HOME
+CHIRRTL_GOALS += grhsim emu emu-mk
+endif
+ifneq ($(filter $(CHIRRTL_GOALS),$(GOALS)),)
 CHISEL_TARGET ?= chirrtl
 endif
 CHISEL_TARGET ?= systemverilog
@@ -373,12 +383,21 @@ check-format:
 reformat:
 	mill xiangshan.reformat
 
-# verilator simulation
+# Emulator build
+ifeq ($(GRHSIM),1)
+# Use the regular DPI-C interface and let DiffTest consume FIRRTL and SV together.
+emu emu-mk: sim-chirrtl
+	$(MAKE) -C ./difftest $@ GRHSIM=1 DESIGN_DIR=$(NOOP_HOME) SIM_TOP=$(SIM_TOP) \
+		BUILD_DIR=$(abspath $(BUILD_DIR)) NUM_CORES=$(NUM_CORES) RTL_INCLUDE="$(abspath $(RTL_INCLUDE))"
+
+grhsim: emu
+else
 emu-mk: sim-verilog
 	$(MAKE) -C ./difftest emu-mk NUM_CORES=$(NUM_CORES) RTL_SUFFIX=$(RTL_SUFFIX) RTL_INCLUDE="$(RTL_INCLUDE)"
 
 emu: $(call docker-deps,emu-mk)
 	$(MAKE) -C ./difftest emu NUM_CORES=$(NUM_CORES) RTL_SUFFIX=$(RTL_SUFFIX)
+endif
 
 gsim: sim-chirrtl
 	$(MAKE) -C ./difftest emu GSIM=1 SIM_TOP=SimTop DESIGN_DIR=$(NOOP_HOME) NUM_CORES=$(NUM_CORES) RTL_SUFFIX=$(RTL_SUFFIX)
@@ -411,4 +430,4 @@ include Makefile.test
 
 include src/main/scala/device/standalone/standalone_device.mk
 
-.PHONY: FORCE verilog sim-verilog sim-chirrtl gsim emu clean help init init-force bump bsp $(REF_SO)
+.PHONY: FORCE verilog sim-verilog sim-chirrtl gsim grhsim emu emu-mk clean help init init-force bump bsp $(REF_SO)

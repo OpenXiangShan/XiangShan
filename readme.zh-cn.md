@@ -105,6 +105,7 @@ make idea
 
 * 安装开源 verilog 仿真器 [Verilator](https://verilator.org/guide/latest/)。
 * 运行 `make emu` 以利用 Verilator 构建 C++ 仿真器 `./build/emu`。
+* 将 `grhsim` 和支持宽位 `_BitInt` 的 Clang 加入 `PATH` 后，运行 `make emu GRHSIM=1 -j8` 或 `make grhsim -j8`，即可从 CHIRRTL 和 Verilog 构建仿真器。运行 `make test-grhsim -j8` 可使用 NEMU 对 MicroBench 做差分测试。
 * 运行 `./build/emu --help` 可以获得仿真器的各种运行时参数。
 * 更多细节详见 `Makefile` 与 `verilator.mk`。
 

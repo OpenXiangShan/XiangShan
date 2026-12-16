@@ -111,6 +111,7 @@ make idea
 
 * Install [Verilator](https://verilator.org/guide/latest/), the open-source Verilog simulator.
 * Run `make emu` to build the C++ simulator `./build/emu` with Verilator.
+* With `grhsim` and a Clang supporting wide `_BitInt` on `PATH`, run `make emu GRHSIM=1 -j8` or `make grhsim -j8` to build from CHIRRTL and Verilog. Run `make test-grhsim -j8` to check MicroBench against NEMU.
 * Refer to `./build/emu --help` for run-time arguments of the simulator.
 * Refer to `Makefile` and `verilator.mk` for more information.
 

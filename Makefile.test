@@ -10,3 +10,8 @@ test:
 # only run DecodeUnitTest
 test-DecodeUnit:
 	mill -i XiangShan.test.testOnly xiangshan.DecodeUnitTest
+
+.PHONY: test-grhsim
+test-grhsim:
+	$(MAKE) emu GRHSIM=1
+	$(BUILD_DIR)/emu -i ready-to-run/microbench.bin --diff ready-to-run/riscv64-nemu-interpreter-so
