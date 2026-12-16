@@ -3,17 +3,15 @@ package xiangshan.frontend.ifu
 import chisel3._
 import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.must.Matchers
 import top.DefaultConfig
 import utility.{LogUtilsOptions, LogUtilsOptionsKey}
-import xiangshan.{DebugOptionsKey, XSCoreParameters, XSCoreParamsKey}
-import xiangshan.frontend.PcInit
+import xiangshan.{DebugOptionsKey, TriggerAction, XSCoreParameters, XSCoreParamsKey}
+import xiangshan.backend.fu.NewCSR.TrigMatch
 
-
-class FrontendTriggerTest extends AnyFlatSpec with Matchers with ChiselSim {
+class FrontendTriggerTest extends AnyFlatSpec with ChiselSim {
   implicit val defaultConfig: org.chipsalliance.cde.config.Parameters = (new DefaultConfig).alterPartial {
     case XSCoreParamsKey => XSCoreParameters()
-  }.alter((site, here, up) => {
+  }.alter((_, here, _) => {
     case LogUtilsOptionsKey => LogUtilsOptions(
       here(DebugOptionsKey).EnableDebug,
       here(DebugOptionsKey).EnablePerfDebug,
@@ -25,25 +23,45 @@ class FrontendTriggerTest extends AnyFlatSpec with Matchers with ChiselSim {
   println("test start")
 
   behavior of "FrontendTrigger"
-  it should "run" in {
-    import chisel3.simulator.HasSimulator.simulators.verilator
-    simulate(new FrontendTrigger()(defaultConfig)) {
-      m: FrontendTrigger =>
-        m.io.frontendTrigger.debugMode.poke(false.B)
-        m.io.frontendTrigger.tEnableVec.map(_.poke(false.B))
-        m.io.frontendTrigger.tEnableVec(1).poke(true.B)
-        m.io.frontendTrigger.triggerCanRaiseBpExp.poke(true.B)
-        m.io.frontendTrigger.tUpdate.valid.poke(true.B)
-        m.io.frontendTrigger.tUpdate.bits.addr.poke(1.U)
-        m.io.frontendTrigger.tUpdate.bits.tdata.matchType.poke(3.U)
-        m.io.frontendTrigger.tUpdate.bits.tdata.tdata2.poke("h1234_567f".U)
-        m.io.pc.zipWithIndex.map { case (pc, i) =>
-          pc.poke(PcInit((0x1234_5676 + 2 * i).U(pc.length.W)))
-        }
-        for (_ <- 0 until 4) { m.clock.step() }
-        m.io.triggered.zipWithIndex.map { case (action, i) =>
-          println(s"out.triggerAction${i}: " + action.peek().litValue.toString(16) + "\n")
-        }
+  it should "trigger only for PCs below tdata2 across a cache line boundary" in {
+    val startPc = 0x1234_5676
+    val tdata2 = 0x1234_567f
+    simulate(new FrontendTrigger) { m =>
+      val trigger = m.io.frontendTrigger
+      val update = trigger.tUpdate
+      val tdata = update.bits.tdata
+      m.io.s1_fire.poke(false.B)
+      trigger.debugMode.poke(false.B)
+      trigger.tEnableVec.zipWithIndex.foreach { case (enable, i) => enable.poke((i == 1).B) }
+      trigger.triggerCanRaiseBpExp.poke(true.B)
+      update.valid.poke(true.B)
+      update.bits.addr.poke(1.U)
+      tdata.select.poke(false.B)
+      tdata.matchType.poke(TrigMatch.LT.asUInt)
+      tdata.tdata2.poke(tdata2.U)
+      tdata.action.poke(TriggerAction.FetchTrigger)
+      tdata.chain.poke(false.B)
+      tdata.timing.poke(false.B)
+      m.clock.step()
+
+      update.valid.poke(false.B)
+      val block = m.io.s1_fetchBlock(0)
+      block.startVAddr.addr.poke((startPc >> 1).U)
+      block.pcUpperBitsPlus1.poke(((startPc >> m.PcCutPoint) + 1).U)
+      // pcIndex counts halfwords and includes the carry into the next line.
+      val firstIndex = (startPc & ((1 << m.PcCutPoint) - 1)) >> 1
+      m.io.s1_instr.zipWithIndex.foreach { case (instr, i) =>
+        instr.pcIndex.poke((firstIndex + i).U)
+        instr.blockSel.poke(false.B)
+      }
+      m.io.s1_prevEndHalfRviInfo.valid.poke(false.B)
+      m.io.s1_shiftNum.poke(0.U)
+      m.io.s1_fire.poke(true.B)
+      m.clock.step()
+
+      m.io.triggered.zipWithIndex.foreach { case (action, i) =>
+        println(s"out.triggerAction${i}: " + action.peek().litValue.toString(16) + "\n")
+      }
     }
     println("test done")
   }
