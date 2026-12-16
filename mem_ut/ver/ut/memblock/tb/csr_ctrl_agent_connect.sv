@@ -36,6 +36,7 @@
         force RTL_PATH.io_ooo_to_mem_tlbCsr_priv_vmxr = U_IF_NAME.io_ooo_to_mem_tlbCsr_priv_vmxr; \
         force RTL_PATH.io_ooo_to_mem_tlbCsr_priv_vsum = U_IF_NAME.io_ooo_to_mem_tlbCsr_priv_vsum; \
         force RTL_PATH.io_ooo_to_mem_tlbCsr_priv_virt = U_IF_NAME.io_ooo_to_mem_tlbCsr_priv_virt; \
+        force RTL_PATH.io_ooo_to_mem_tlbCsr_priv_fenceVirt = U_IF_NAME.io_ooo_to_mem_tlbCsr_priv_fenceVirt; \
         force RTL_PATH.io_ooo_to_mem_tlbCsr_priv_virt_changed = U_IF_NAME.io_ooo_to_mem_tlbCsr_priv_virt_changed; \
         force RTL_PATH.io_ooo_to_mem_tlbCsr_priv_spvp = U_IF_NAME.io_ooo_to_mem_tlbCsr_priv_spvp; \
         force RTL_PATH.io_ooo_to_mem_tlbCsr_priv_imode = U_IF_NAME.io_ooo_to_mem_tlbCsr_priv_imode; \
@@ -132,6 +133,7 @@
         force U_IF_NAME.io_ooo_to_mem_tlbCsr_priv_vmxr = RTL_PATH.io_ooo_to_mem_tlbCsr_priv_vmxr; \
         force U_IF_NAME.io_ooo_to_mem_tlbCsr_priv_vsum = RTL_PATH.io_ooo_to_mem_tlbCsr_priv_vsum; \
         force U_IF_NAME.io_ooo_to_mem_tlbCsr_priv_virt = RTL_PATH.io_ooo_to_mem_tlbCsr_priv_virt; \
+        force U_IF_NAME.io_ooo_to_mem_tlbCsr_priv_fenceVirt = RTL_PATH.io_ooo_to_mem_tlbCsr_priv_fenceVirt; \
         force U_IF_NAME.io_ooo_to_mem_tlbCsr_priv_virt_changed = RTL_PATH.io_ooo_to_mem_tlbCsr_priv_virt_changed; \
         force U_IF_NAME.io_ooo_to_mem_tlbCsr_priv_spvp = RTL_PATH.io_ooo_to_mem_tlbCsr_priv_spvp; \
         force U_IF_NAME.io_ooo_to_mem_tlbCsr_priv_imode = RTL_PATH.io_ooo_to_mem_tlbCsr_priv_imode; \

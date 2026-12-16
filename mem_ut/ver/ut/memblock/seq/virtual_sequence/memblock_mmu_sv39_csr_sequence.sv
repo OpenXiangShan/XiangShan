@@ -157,6 +157,7 @@ function void memblock_mmu_sv39_csr_sequence::configure_static_sv39_xaction(
     tr.io_ooo_to_mem_tlbCsr_priv_vmxr = 1'b0;
     tr.io_ooo_to_mem_tlbCsr_priv_vsum = 1'b0;
     tr.io_ooo_to_mem_tlbCsr_priv_virt = 1'b0;
+    tr.io_ooo_to_mem_tlbCsr_priv_fenceVirt = 1'b0;
     tr.io_ooo_to_mem_tlbCsr_priv_virt_changed = 1'b0;
     tr.io_ooo_to_mem_tlbCsr_priv_spvp = 1'b0;
     // 中文注释：U 态使 NewCSR 不再以 M 态优先输出 Bare，satp.Sv39 才能成为当前

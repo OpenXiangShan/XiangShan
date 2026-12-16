@@ -18,7 +18,11 @@ class lsqcommit_agent_agent_xaction  extends tcnt_data_base;
     // 中文注释：pendingPtr来自ROB提交侧，当前由LSQ commit sequence按软件commit cursor驱动。
     // value宽度跟随DUT版本宏；V2默认8 bit/RobSize=160，V3可编译期覆盖。
     rand bit io_ooo_to_mem_lsqio_pendingPtr_flag;
+    // 中文注释：当前提交决定后的ROB head，helper/scheduler设置、driver驱动、monitor采集；
+    // 无提交/fault保持，合法normal/control提交取最后提交key后继，reset清零。
+    rand bit io_ooo_to_mem_lsqio_pendingPtrNext_flag;
     rand bit [`MEMBLOCK_DUT_ROB_VALUE_W-1:0] io_ooo_to_mem_lsqio_pendingPtr_value;
+    rand bit [`MEMBLOCK_DUT_ROB_VALUE_W-1:0] io_ooo_to_mem_lsqio_pendingPtrNext_value;
     rand bit io_ooo_to_mem_flushSb     ;
 
     rand bit io_ooo_to_mem_lsqio_pendingMMIOld;
@@ -26,7 +30,9 @@ class lsqcommit_agent_agent_xaction  extends tcnt_data_base;
     rand bit [3:0] io_ooo_to_mem_lsqio_scommit;
     bit io_ooo_to_mem_isStoreException;
     extern constraint default_io_ooo_to_mem_lsqio_pendingPtr_flag_cons;
+    extern constraint default_io_ooo_to_mem_lsqio_pendingPtrNext_flag_cons;
     extern constraint default_io_ooo_to_mem_lsqio_pendingPtr_value_cons;
+    extern constraint default_io_ooo_to_mem_lsqio_pendingPtrNext_value_cons;
     extern constraint default_io_ooo_to_mem_flushSb_cons;
 
     extern function new(string name="lsqcommit_agent_agent_xaction");
@@ -41,7 +47,9 @@ class lsqcommit_agent_agent_xaction  extends tcnt_data_base;
         `uvm_field_int(backend_sync, UVM_ALL_ON);
         `uvm_field_int(backend_cycle, UVM_ALL_ON);
         `uvm_field_int(io_ooo_to_mem_lsqio_pendingPtr_flag, UVM_ALL_ON);
+        `uvm_field_int(io_ooo_to_mem_lsqio_pendingPtrNext_flag, UVM_ALL_ON);
         `uvm_field_int(io_ooo_to_mem_lsqio_pendingPtr_value, UVM_ALL_ON);
+        `uvm_field_int(io_ooo_to_mem_lsqio_pendingPtrNext_value, UVM_ALL_ON);
         `uvm_field_int(io_ooo_to_mem_flushSb, UVM_ALL_ON);
 
         `uvm_field_int(io_ooo_to_mem_lsqio_pendingMMIOld, UVM_ALL_ON);
@@ -55,9 +63,15 @@ endclass:lsqcommit_agent_agent_xaction
 constraint lsqcommit_agent_agent_xaction::default_io_ooo_to_mem_lsqio_pendingPtr_flag_cons{
     io_ooo_to_mem_lsqio_pendingPtr_flag inside {1'b0, 1'b1};
 }
+constraint lsqcommit_agent_agent_xaction::default_io_ooo_to_mem_lsqio_pendingPtrNext_flag_cons{
+    io_ooo_to_mem_lsqio_pendingPtrNext_flag inside {1'b0, 1'b1};
+}
 
 constraint lsqcommit_agent_agent_xaction::default_io_ooo_to_mem_lsqio_pendingPtr_value_cons{
     io_ooo_to_mem_lsqio_pendingPtr_value inside {[0:`MEMBLOCK_DUT_ROB_SIZE-1]};
+}
+constraint lsqcommit_agent_agent_xaction::default_io_ooo_to_mem_lsqio_pendingPtrNext_value_cons{
+    io_ooo_to_mem_lsqio_pendingPtrNext_value inside {[0:`MEMBLOCK_DUT_ROB_SIZE-1]};
 }
 
 constraint lsqcommit_agent_agent_xaction::default_io_ooo_to_mem_flushSb_cons{
@@ -94,7 +108,9 @@ function string lsqcommit_agent_agent_xaction::psdisplay(string prefix = "");
     //    pkt_str = $sformatf("%spload_q[%0d]=0x%2h  ",pkt_str,i,this.pload_q[i]);
     //end
     pkt_str = $sformatf("%sio_ooo_to_mem_lsqio_pendingPtr_flag = 0x%0h ",pkt_str,this.io_ooo_to_mem_lsqio_pendingPtr_flag);
+    pkt_str = $sformatf("%sio_ooo_to_mem_lsqio_pendingPtrNext_flag = 0x%0h ",pkt_str,this.io_ooo_to_mem_lsqio_pendingPtrNext_flag);
     pkt_str = $sformatf("%sio_ooo_to_mem_lsqio_pendingPtr_value = 0x%0h ",pkt_str,this.io_ooo_to_mem_lsqio_pendingPtr_value);
+    pkt_str = $sformatf("%sio_ooo_to_mem_lsqio_pendingPtrNext_value = 0x%0h ",pkt_str,this.io_ooo_to_mem_lsqio_pendingPtrNext_value);
     pkt_str = $sformatf("%sio_ooo_to_mem_flushSb = 0x%0h ",pkt_str,this.io_ooo_to_mem_flushSb);
     pkt_str = $sformatf("%sio_ooo_to_mem_isStoreException = 0x%0h ",pkt_str,this.io_ooo_to_mem_isStoreException);
 
@@ -121,10 +137,18 @@ function bit lsqcommit_agent_agent_xaction::compare(uvm_object rhs, uvm_comparer
             super_result = 0;
             `uvm_info(get_type_name(),$sformatf("compare fail for this.io_ooo_to_mem_lsqio_pendingPtr_flag=0x%0h while the rhs_.io_ooo_to_mem_lsqio_pendingPtr_flag=0x%0h",this.io_ooo_to_mem_lsqio_pendingPtr_flag,rhs_.io_ooo_to_mem_lsqio_pendingPtr_flag),UVM_NONE)
         end
+        if(this.io_ooo_to_mem_lsqio_pendingPtrNext_flag!=rhs_.io_ooo_to_mem_lsqio_pendingPtrNext_flag) begin
+            super_result = 0;
+            `uvm_info(get_type_name(),$sformatf("compare fail for this.io_ooo_to_mem_lsqio_pendingPtrNext_flag=0x%0h while the rhs_.io_ooo_to_mem_lsqio_pendingPtrNext_flag=0x%0h",this.io_ooo_to_mem_lsqio_pendingPtrNext_flag,rhs_.io_ooo_to_mem_lsqio_pendingPtrNext_flag),UVM_NONE)
+        end
 
         if(this.io_ooo_to_mem_lsqio_pendingPtr_value!=rhs_.io_ooo_to_mem_lsqio_pendingPtr_value) begin
             super_result = 0;
             `uvm_info(get_type_name(),$sformatf("compare fail for this.io_ooo_to_mem_lsqio_pendingPtr_value=0x%0h while the rhs_.io_ooo_to_mem_lsqio_pendingPtr_value=0x%0h",this.io_ooo_to_mem_lsqio_pendingPtr_value,rhs_.io_ooo_to_mem_lsqio_pendingPtr_value),UVM_NONE)
+        end
+        if(this.io_ooo_to_mem_lsqio_pendingPtrNext_value!=rhs_.io_ooo_to_mem_lsqio_pendingPtrNext_value) begin
+            super_result = 0;
+            `uvm_info(get_type_name(),$sformatf("compare fail for this.io_ooo_to_mem_lsqio_pendingPtrNext_value=0x%0h while the rhs_.io_ooo_to_mem_lsqio_pendingPtrNext_value=0x%0h",this.io_ooo_to_mem_lsqio_pendingPtrNext_value,rhs_.io_ooo_to_mem_lsqio_pendingPtrNext_value),UVM_NONE)
         end
 
         if(this.io_ooo_to_mem_flushSb!=rhs_.io_ooo_to_mem_flushSb) begin

@@ -38,6 +38,9 @@ interface csr_ctrl_agent_agent_interface  (input bit clk,input bit rst_n);
     logic io_ooo_to_mem_tlbCsr_priv_vmxr;
     logic io_ooo_to_mem_tlbCsr_priv_vsum;
     logic io_ooo_to_mem_tlbCsr_priv_virt;
+    // 中文注释：CSR当前V用于fence；priv_virt为访存dvirt。当前不支持MPRV，
+    // sequence同源赋值并约束相等，driver持有/复位成对更新，monitor采集并核对。
+    logic io_ooo_to_mem_tlbCsr_priv_fenceVirt;
     logic io_ooo_to_mem_tlbCsr_priv_virt_changed;
     logic io_ooo_to_mem_tlbCsr_priv_spvp;
     logic [1:0] io_ooo_to_mem_tlbCsr_priv_imode;
@@ -137,6 +140,7 @@ interface csr_ctrl_agent_agent_interface  (input bit clk,input bit rst_n);
         output io_ooo_to_mem_tlbCsr_priv_vmxr;
         output io_ooo_to_mem_tlbCsr_priv_vsum;
         output io_ooo_to_mem_tlbCsr_priv_virt;
+        output io_ooo_to_mem_tlbCsr_priv_fenceVirt;
         output io_ooo_to_mem_tlbCsr_priv_virt_changed;
         output io_ooo_to_mem_tlbCsr_priv_spvp;
         output io_ooo_to_mem_tlbCsr_priv_imode;
@@ -237,6 +241,7 @@ interface csr_ctrl_agent_agent_interface  (input bit clk,input bit rst_n);
         input  io_ooo_to_mem_tlbCsr_priv_vmxr;
         input  io_ooo_to_mem_tlbCsr_priv_vsum;
         input  io_ooo_to_mem_tlbCsr_priv_virt;
+        input  io_ooo_to_mem_tlbCsr_priv_fenceVirt;
         input  io_ooo_to_mem_tlbCsr_priv_virt_changed;
         input  io_ooo_to_mem_tlbCsr_priv_spvp;
         input  io_ooo_to_mem_tlbCsr_priv_imode;

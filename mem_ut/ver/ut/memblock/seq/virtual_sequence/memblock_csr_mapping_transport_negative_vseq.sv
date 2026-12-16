@@ -174,6 +174,7 @@ class memblock_csr_mapping_transport_negative_vseq extends memblock_csr_random_c
         memblock_csr_config_state::configure_static_defaults(clean);
         memblock_csr_config_state::clear_protocol_metadata(clean);
         clean.io_ooo_to_mem_tlbCsr_priv_virt = 1'b0;
+        clean.io_ooo_to_mem_tlbCsr_priv_fenceVirt = 1'b0;
         drive_clean_target(clean, baseline_sample);
 
         // 0..5为稳定/缺C0C4/身份；6..9为fence等待身份；10..12为CSR写等待；13/14为两类noack。

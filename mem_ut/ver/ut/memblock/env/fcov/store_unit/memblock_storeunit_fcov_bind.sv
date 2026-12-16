@@ -979,7 +979,7 @@ bind MemBlock memblock_storeunit_integration_fcov u_storeunit_integration_hierar
     .m_io_splitStoreReq_valid_0(inner_storeMisalignBuffer.io_splitStoreReq_valid_0),
     .m_io_writeBack_valid_0(inner_storeMisalignBuffer.io_writeBack_valid_0),
     .m_io_vecWriteBack_0_valid_0(inner_storeMisalignBuffer.io_vecWriteBack_0_valid_0),
-    .m_io_vecWriteBack_1_bits_vaddr_0(inner_storeMisalignBuffer.io_vecWriteBack_1_bits_vaddr_0),
+    .m_io_vecWriteBack_1_bits_vaddr_0(inner_storeMisalignBuffer.io_vecWriteBack_1_bits_vaddr),
     .m_io_vecWriteBack_1_valid_0(inner_storeMisalignBuffer.io_vecWriteBack_1_valid_0),
     .m_s2_needRevoke(inner_storeMisalignBuffer.s2_needRevoke),
     .s0_io_stin_valid(inner_StoreUnit_0.io_stin_valid),

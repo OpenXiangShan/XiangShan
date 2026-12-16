@@ -141,6 +141,7 @@ class memblock_backend_cycle_scheduler extends uvm_object;
         memblock_uid_t uids[$];
         memblock_uid_t fault_uid, control_uid;
         bit has_commit, has_fault, has_control;
+        memblock_rob_key_t next_key;
         frame = new();
         commits.build_lsqcommit_xaction(tr, uids, has_commit, has_fault, fault_uid);
         has_control = !has_commit && !has_fault && commits.select_control_head_candidate(control_uid);
@@ -216,26 +217,26 @@ class memblock_backend_cycle_scheduler extends uvm_object;
                 frame.transport.head.pending_value = data.backend_prepared_fault_key.value;
                 frame.transport.head.store_exception = commits.fault_uid_is_store_exception(frame.uid);
             end
-            if (frame.rollback) begin
-                memblock_uid_t next_head;
-                frame.transport.has_tail = 1;
-                frame.transport.tail = frame.transport.head;
-                frame.transport.tail.scommit = 0;
-                frame.transport.tail.pending_st = 0;
-                frame.transport.tail.pending_mmio = 0;
-                frame.transport.tail.redirect_valid = 0;
-                next_head = commits.commit_cursor_uid;
-                if (frame.commit_uids.size() != 0) next_head = frame.commit_uids[frame.commit_uids.size()-1]+1;
-                if (next_head < data.main_trans_num && data.get_status(next_head).active) begin
-                    memblock_rob_key_t next_key;
-                    next_key = data.get_status(next_head).get_rob_key();
-                    frame.transport.tail.pending_flag = next_key.flag;
-                    frame.transport.tail.pending_value = next_key.value;
-                end
-            end
         end else if (has_fault) begin
             // 等待原handler仲裁本fault的intent；准备不能提前发布新类别。
             return null;
+        end
+        // 中文注释：必须在rollback过滤older列表、fault清空列表之后计算；
+        // 不采用已取消候选、不按redirect目标移动ROB head。
+        next_key = commits.project_pending_ptr_next(frame.commit_uids, frame.has_control, frame.uid);
+        frame.transport.head.pending_next_flag = next_key.flag;
+        frame.transport.head.pending_next_value = next_key.value;
+        if (frame.rollback || frame.commit_uids.size() != 0 || frame.has_control) begin
+            // 正常/控制提交后紧邻一拍让RegNext(deqPtr)追上RegNext(next_out)；
+            // 尾拍随主帧预装载，取消/reset整帧处理，无等待气泡保留旧head。
+            frame.transport.has_tail = 1;
+            frame.transport.tail = frame.transport.head;
+            frame.transport.tail.pending_flag = next_key.flag;
+            frame.transport.tail.pending_value = next_key.value;
+            frame.transport.tail.scommit = 0;
+            frame.transport.tail.pending_st = 0;
+            frame.transport.tail.pending_mmio = 0;
+            frame.transport.tail.redirect_valid = 0;
         end
         if (frame.has_fault || frame.has_control) begin
             status_transaction status;

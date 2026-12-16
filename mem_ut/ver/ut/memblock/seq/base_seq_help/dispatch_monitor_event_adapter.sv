@@ -1003,7 +1003,9 @@ class dispatch_monitor_event_adapter extends uvm_object;
                     `uvm_fatal("INT_WB_CAP", $sformatf("invalid SCALAR_LDA raw capability lane=%0d", raw.port_id))
                 end
                 if (raw.port_id == 0) begin
-                    allowed_exception_mask = 24'hA8A0F8;
+                    // 中文注释：f2145ad6的新V2 LDA0实际导出全部24位异常；
+                    // 仅更新物理端口能力，保留其余lane限制和下游异常正确性检查。
+                    allowed_exception_mask = 24'hFFFFFF;
                 end else begin
                     allowed_exception_mask = 24'h282038;
                 end

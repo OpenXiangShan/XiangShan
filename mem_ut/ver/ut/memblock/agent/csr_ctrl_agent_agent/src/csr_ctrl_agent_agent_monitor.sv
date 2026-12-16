@@ -54,6 +54,7 @@ task csr_ctrl_agent_agent_monitor::mon_data();
     logic io_ooo_to_mem_tlbCsr_priv_vmxr;
     logic io_ooo_to_mem_tlbCsr_priv_vsum;
     logic io_ooo_to_mem_tlbCsr_priv_virt;
+    logic io_ooo_to_mem_tlbCsr_priv_fenceVirt;
     logic io_ooo_to_mem_tlbCsr_priv_virt_changed;
     logic io_ooo_to_mem_tlbCsr_priv_spvp;
     logic [1:0] io_ooo_to_mem_tlbCsr_priv_imode;
@@ -171,6 +172,7 @@ task csr_ctrl_agent_agent_monitor::mon_data();
         io_ooo_to_mem_tlbCsr_priv_vmxr = this.vif.mon_mp.mon_cb.io_ooo_to_mem_tlbCsr_priv_vmxr;
         io_ooo_to_mem_tlbCsr_priv_vsum = this.vif.mon_mp.mon_cb.io_ooo_to_mem_tlbCsr_priv_vsum;
         io_ooo_to_mem_tlbCsr_priv_virt = this.vif.mon_mp.mon_cb.io_ooo_to_mem_tlbCsr_priv_virt;
+        io_ooo_to_mem_tlbCsr_priv_fenceVirt = this.vif.mon_mp.mon_cb.io_ooo_to_mem_tlbCsr_priv_fenceVirt;
         io_ooo_to_mem_tlbCsr_priv_virt_changed = this.vif.mon_mp.mon_cb.io_ooo_to_mem_tlbCsr_priv_virt_changed;
         io_ooo_to_mem_tlbCsr_priv_spvp = this.vif.mon_mp.mon_cb.io_ooo_to_mem_tlbCsr_priv_spvp;
         io_ooo_to_mem_tlbCsr_priv_imode = this.vif.mon_mp.mon_cb.io_ooo_to_mem_tlbCsr_priv_imode;
@@ -269,6 +271,7 @@ task csr_ctrl_agent_agent_monitor::mon_data();
             `TCNT_CHECK_SIG_XZ(io_ooo_to_mem_tlbCsr_priv_vmxr,io_ooo_to_mem_tlbCsr_priv_vmxr,1);
             `TCNT_CHECK_SIG_XZ(io_ooo_to_mem_tlbCsr_priv_vsum,io_ooo_to_mem_tlbCsr_priv_vsum,1);
             `TCNT_CHECK_SIG_XZ(io_ooo_to_mem_tlbCsr_priv_virt,io_ooo_to_mem_tlbCsr_priv_virt,1);
+            `TCNT_CHECK_SIG_XZ(io_ooo_to_mem_tlbCsr_priv_fenceVirt,io_ooo_to_mem_tlbCsr_priv_fenceVirt,1);
             `TCNT_CHECK_SIG_XZ(io_ooo_to_mem_tlbCsr_priv_virt_changed,io_ooo_to_mem_tlbCsr_priv_virt_changed,1);
             `TCNT_CHECK_SIG_XZ(io_ooo_to_mem_tlbCsr_priv_spvp,io_ooo_to_mem_tlbCsr_priv_spvp,1);
             `TCNT_CHECK_SIG_XZ(io_ooo_to_mem_tlbCsr_priv_imode,io_ooo_to_mem_tlbCsr_priv_imode,2);
@@ -388,7 +391,13 @@ task csr_ctrl_agent_agent_monitor::mon_data();
             raw_csr.priv_sum          = io_ooo_to_mem_tlbCsr_priv_sum;
             raw_csr.priv_vmxr         = io_ooo_to_mem_tlbCsr_priv_vmxr;
             raw_csr.priv_vsum         = io_ooo_to_mem_tlbCsr_priv_vsum;
+            `ifdef MEMBLOCK_UT
+            if (io_ooo_to_mem_tlbCsr_priv_fenceVirt !== io_ooo_to_mem_tlbCsr_priv_virt) begin
+                `uvm_fatal("CSR_CURRENT_V", "sampled fenceVirt/current V differs from dvirt in the no-MPRV framework")
+            end
+            `endif
             raw_csr.priv_virt         = io_ooo_to_mem_tlbCsr_priv_virt;
+            raw_csr.priv_fence_virt   = io_ooo_to_mem_tlbCsr_priv_fenceVirt;
             raw_csr.priv_virt_changed = io_ooo_to_mem_tlbCsr_priv_virt_changed;
             raw_csr.priv_spvp         = io_ooo_to_mem_tlbCsr_priv_spvp;
             raw_csr.pmm_mseccfg = io_ooo_to_mem_tlbCsr_pmm_mseccfg;
@@ -427,6 +436,7 @@ task csr_ctrl_agent_agent_monitor::mon_data();
                 io_ooo_to_mem_tlbCsr_priv_vmxr,
                 io_ooo_to_mem_tlbCsr_priv_vsum,
                 io_ooo_to_mem_tlbCsr_priv_virt,
+                io_ooo_to_mem_tlbCsr_priv_fenceVirt,
                 io_ooo_to_mem_tlbCsr_priv_virt_changed,
                 io_ooo_to_mem_tlbCsr_priv_spvp,
                 io_ooo_to_mem_tlbCsr_priv_imode,
@@ -577,6 +587,7 @@ task csr_ctrl_agent_agent_monitor::mon_data();
         //    mon_tr.io_ooo_to_mem_tlbCsr_priv_vmxr = io_ooo_to_mem_tlbCsr_priv_vmxr;
         //    mon_tr.io_ooo_to_mem_tlbCsr_priv_vsum = io_ooo_to_mem_tlbCsr_priv_vsum;
         //    mon_tr.io_ooo_to_mem_tlbCsr_priv_virt = io_ooo_to_mem_tlbCsr_priv_virt;
+        //    mon_tr.io_ooo_to_mem_tlbCsr_priv_fenceVirt = io_ooo_to_mem_tlbCsr_priv_fenceVirt;
         //    mon_tr.io_ooo_to_mem_tlbCsr_priv_virt_changed = io_ooo_to_mem_tlbCsr_priv_virt_changed;
         //    mon_tr.io_ooo_to_mem_tlbCsr_priv_spvp = io_ooo_to_mem_tlbCsr_priv_spvp;
         //    mon_tr.io_ooo_to_mem_tlbCsr_priv_imode = io_ooo_to_mem_tlbCsr_priv_imode;

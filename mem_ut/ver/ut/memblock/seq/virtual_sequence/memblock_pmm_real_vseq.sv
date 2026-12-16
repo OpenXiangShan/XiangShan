@@ -15,6 +15,7 @@ class memblock_pmm10_initial_sequence extends memblock_csr_initial_config_sequen
         target.io_ooo_to_mem_tlbCsr_vsatp_asid=0;
         target.io_ooo_to_mem_tlbCsr_hgatp_vmid=uses_stage2_reference()?16'd3:16'd0;
         target.io_ooo_to_mem_tlbCsr_priv_virt=0;
+        target.io_ooo_to_mem_tlbCsr_priv_fenceVirt=0;
         target.io_ooo_to_mem_tlbCsr_priv_imode=1;
         target.io_ooo_to_mem_tlbCsr_priv_dmode=1;
         target.io_ooo_to_mem_tlbCsr_priv_spvp=1;

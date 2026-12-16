@@ -391,6 +391,7 @@ class memblock_dynamic_csr_change_sequence extends uvm_sequence #(csr_ctrl_agent
         tr.io_ooo_to_mem_tlbCsr_pmm_hstatus = action.csr_baseline.pmm_hstatus;
         tr.io_ooo_to_mem_tlbCsr_pmm_senvcfg = action.csr_baseline.pmm_senvcfg;
         tr.io_ooo_to_mem_tlbCsr_priv_virt = action.csr_baseline.priv_virt;
+        tr.io_ooo_to_mem_tlbCsr_priv_fenceVirt = action.csr_baseline.priv_virt;
         tr.io_ooo_to_mem_tlbCsr_priv_imode = action.csr_baseline.priv_imode;
         tr.io_ooo_to_mem_tlbCsr_priv_dmode = action.csr_baseline.priv_dmode;
         tr.io_ooo_to_mem_tlbCsr_mPBMTE = action.csr_baseline.m_pbmt_en;

@@ -36,7 +36,9 @@ endtask:run_phase
 task lsqcommit_agent_agent_monitor::mon_data();
 
     logic io_ooo_to_mem_lsqio_pendingPtr_flag;
+    logic io_ooo_to_mem_lsqio_pendingPtrNext_flag;
     logic [`MEMBLOCK_DUT_ROB_VALUE_W-1:0] io_ooo_to_mem_lsqio_pendingPtr_value;
+    logic [`MEMBLOCK_DUT_ROB_VALUE_W-1:0] io_ooo_to_mem_lsqio_pendingPtrNext_value;
     logic io_ooo_to_mem_flushSb        ;
 
     logic io_ooo_to_mem_lsqio_pendingMMIOld;
@@ -48,7 +50,9 @@ task lsqcommit_agent_agent_monitor::mon_data();
     while(1) begin
         @this.vif.mon_mp.mon_cb;
         io_ooo_to_mem_lsqio_pendingPtr_flag = this.vif.mon_mp.mon_cb.io_ooo_to_mem_lsqio_pendingPtr_flag;
+        io_ooo_to_mem_lsqio_pendingPtrNext_flag = this.vif.mon_mp.mon_cb.io_ooo_to_mem_lsqio_pendingPtrNext_flag;
         io_ooo_to_mem_lsqio_pendingPtr_value = this.vif.mon_mp.mon_cb.io_ooo_to_mem_lsqio_pendingPtr_value;
+        io_ooo_to_mem_lsqio_pendingPtrNext_value = this.vif.mon_mp.mon_cb.io_ooo_to_mem_lsqio_pendingPtrNext_value;
         io_ooo_to_mem_flushSb = this.vif.mon_mp.mon_cb.io_ooo_to_mem_flushSb;
 
         io_ooo_to_mem_lsqio_pendingMMIOld = this.vif.mon_mp.mon_cb.io_ooo_to_mem_lsqio_pendingMMIOld;
@@ -58,7 +62,9 @@ task lsqcommit_agent_agent_monitor::mon_data();
 
         if(this.cfg.xz_sw==tcnt_dec_base::ON && this.vif.rst_n==1'b1 && memblock_sync_pkg::reset_backend_done==1'b1) begin
             `TCNT_CHECK_SIG_XZ(io_ooo_to_mem_lsqio_pendingPtr_flag,io_ooo_to_mem_lsqio_pendingPtr_flag,1);
+            `TCNT_CHECK_SIG_XZ(io_ooo_to_mem_lsqio_pendingPtrNext_flag,io_ooo_to_mem_lsqio_pendingPtrNext_flag,1);
             `TCNT_CHECK_SIG_XZ(io_ooo_to_mem_lsqio_pendingPtr_value,io_ooo_to_mem_lsqio_pendingPtr_value,`MEMBLOCK_DUT_ROB_VALUE_W);
+            `TCNT_CHECK_SIG_XZ(io_ooo_to_mem_lsqio_pendingPtrNext_value,io_ooo_to_mem_lsqio_pendingPtrNext_value,`MEMBLOCK_DUT_ROB_VALUE_W);
             `TCNT_CHECK_SIG_XZ(io_ooo_to_mem_flushSb,io_ooo_to_mem_flushSb,1);
             `ifdef MEMBLOCK_UT
                 `TCNT_CHECK_SIG_XZ(io_ooo_to_mem_isStoreException,io_ooo_to_mem_isStoreException,1);
@@ -73,7 +79,9 @@ task lsqcommit_agent_agent_monitor::mon_data();
             raw.reset_epoch = memblock_sync_pkg::get_l2tlb_current_reset_epoch();
             raw.sample_seq = sample_seq;
             raw.value.pending_flag = io_ooo_to_mem_lsqio_pendingPtr_flag;
+            raw.value.pending_next_flag = io_ooo_to_mem_lsqio_pendingPtrNext_flag;
             raw.value.pending_value = io_ooo_to_mem_lsqio_pendingPtr_value;
+            raw.value.pending_next_value = io_ooo_to_mem_lsqio_pendingPtrNext_value;
             raw.value.pending_st = io_ooo_to_mem_lsqio_pendingst;
             raw.value.pending_mmio = io_ooo_to_mem_lsqio_pendingMMIOld;
             raw.value.store_exception = io_ooo_to_mem_isStoreException;
@@ -84,7 +92,9 @@ task lsqcommit_agent_agent_monitor::mon_data();
         //if(xxxTODOxxx==1'b1) begin
         //    mon_tr = lsqcommit_agent_agent_xaction::type_id::create("mon_tr");
         //    mon_tr.io_ooo_to_mem_lsqio_pendingPtr_flag = io_ooo_to_mem_lsqio_pendingPtr_flag;
+        //    mon_tr.io_ooo_to_mem_lsqio_pendingPtrNext_flag = io_ooo_to_mem_lsqio_pendingPtrNext_flag;
         //    mon_tr.io_ooo_to_mem_lsqio_pendingPtr_value = io_ooo_to_mem_lsqio_pendingPtr_value;
+        //    mon_tr.io_ooo_to_mem_lsqio_pendingPtrNext_value = io_ooo_to_mem_lsqio_pendingPtrNext_value;
         //    mon_tr.io_ooo_to_mem_flushSb = io_ooo_to_mem_flushSb;
 
         //    mon_tr.channel_id = this.cfg.channel_id;

@@ -19,6 +19,10 @@ package memblock_sync_pkg;
     typedef struct packed {
         logic pending_flag;
         logic [`MEMBLOCK_DUT_ROB_VALUE_W-1:0] pending_value;
+        // 中文注释：提交决定后的ROB head（RegNext(next_out)），由唯一scheduler冻结；
+        // reset清零，主/尾帧运输并由LSQ monitor实际采样，不能由pendingPtr盲目别名。
+        logic pending_next_flag;
+        logic [`MEMBLOCK_DUT_ROB_VALUE_W-1:0] pending_next_value;
         logic pending_st, pending_mmio, store_exception;
         logic [3:0] scommit;
         logic redirect_valid, redirect_level, redirect_vls, redirect_flag;
@@ -1287,6 +1291,8 @@ package memblock_sync_pkg;
         bit               priv_vmxr;
         bit               priv_vsum;
         bit               priv_virt;
+        // 中文注释：当前V，CSR monitor逐拍采集；当前无MPRV框架要求等于priv_virt。
+        bit               priv_fence_virt;
         bit               priv_virt_changed;
         bit               priv_spvp;
         bit [1:0]         pmm_mseccfg;
@@ -1305,9 +1311,9 @@ package memblock_sync_pkg;
         longint unsigned  cycle;
     } dispatch_raw_csr_t;
 
-    // 中文注释：完整快照严格对应 DUT 的 92 个 CSR 输入，总位宽 587；transaction-only
+    // 中文注释：完整快照严格对应 DUT 的 93 个 CSR 输入，总位宽 588；transaction-only
     // TP 兼容字段不进入 payload。monitor 是唯一发布者，sequence/service 只读取。
-    localparam int unsigned MEMBLOCK_CSR_FULL_PAYLOAD_BITS = 587;
+    localparam int unsigned MEMBLOCK_CSR_FULL_PAYLOAD_BITS = 588; // 新增当前V/fenceVirt，producer与monitor同序。
     typedef struct {
         bit                                      valid;
         bit [MEMBLOCK_CSR_FULL_PAYLOAD_BITS-1:0] payload;
@@ -1718,6 +1724,7 @@ package memblock_sync_pkg;
         item.priv_vmxr         = 1'b0;
         item.priv_vsum         = 1'b0;
         item.priv_virt         = 1'b0;
+        item.priv_fence_virt   = 1'b0;
         item.priv_virt_changed = 1'b0;
         item.priv_spvp         = 1'b0;
         item.pmm_mseccfg = '0;
@@ -1859,6 +1866,7 @@ package memblock_sync_pkg;
             prev.priv_vmxr         != cur.priv_vmxr         ||
             prev.priv_vsum         != cur.priv_vsum         ||
             prev.priv_virt         != cur.priv_virt         ||
+            prev.priv_fence_virt   != cur.priv_fence_virt   ||
             prev.priv_spvp         != cur.priv_spvp         ||
             prev.pmm_mseccfg != cur.pmm_mseccfg ||
             prev.pmm_menvcfg != cur.pmm_menvcfg ||

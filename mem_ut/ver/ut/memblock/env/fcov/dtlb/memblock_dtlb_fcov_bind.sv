@@ -34,6 +34,7 @@
 
 // u_dtlb_ld_port0_fcov
 // 观测入口：TLBNonBlock -> u_dtlb_ld_port0_fcov；下方左侧为模型端口，右侧为真实RTL信号。
+// 当前RTL的fromHwPrefetch仅标识硬件预取；命中向量取portMultiHits中按req.fire锁存的同端口寄存器。
 // GROUP_ID：0=LD，1=ST，2=PF；PORT_INDEX为组内物理端口。
 bind TLBNonBlock memblock_dtlb_core_fcov #(
     .GROUP_ID      (0),
@@ -2901,7 +2902,7 @@ bind TLBFA_1 memblock_dtlb_storage_fcov #(
     .csr_asid           (io_csr_satp_asid),
     .csr_vasid          (io_csr_vsatp_asid),
     .csr_vmid           (io_csr_hgatp_vmid),
-    .csr_virt           (io_csr_priv_virt),
+    .csr_virt           (io_csr_priv_fenceVirt),
     .csr_bme            (io_csr_mbmc_BME),
     .csr_cmode          (io_csr_mbmc_CMODE),
     .fence_valid        (io_sfence_valid),
@@ -3886,7 +3887,7 @@ bind TLBFA_2 memblock_dtlb_storage_fcov #(
     .csr_asid           (io_csr_satp_asid),
     .csr_vasid          (io_csr_vsatp_asid),
     .csr_vmid           (io_csr_hgatp_vmid),
-    .csr_virt           (io_csr_priv_virt),
+    .csr_virt           (io_csr_priv_fenceVirt),
     .csr_bme            (io_csr_mbmc_BME),
     .csr_cmode          (io_csr_mbmc_CMODE),
     .fence_valid        (io_sfence_valid),
@@ -4830,7 +4831,7 @@ bind TLBFA_3 memblock_dtlb_storage_fcov #(
     .csr_asid           (io_csr_satp_asid),
     .csr_vasid          (io_csr_vsatp_asid),
     .csr_vmid           (io_csr_hgatp_vmid),
-    .csr_virt           (io_csr_priv_virt),
+    .csr_virt           (io_csr_priv_fenceVirt),
     .csr_bme            (io_csr_mbmc_BME),
     .csr_cmode          (io_csr_mbmc_CMODE),
     .fence_valid        (io_sfence_valid),

@@ -277,6 +277,7 @@ class memblock_csr_randomizer extends uvm_object;
         tr.io_ooo_to_mem_tlbCsr_priv_vsum = vsum;
         tr.io_ooo_to_mem_tlbCsr_priv_spvp = priv_spvp;
         tr.io_ooo_to_mem_tlbCsr_priv_virt = priv_virt;
+        tr.io_ooo_to_mem_tlbCsr_priv_fenceVirt = priv_virt;
         tr.io_ooo_to_mem_tlbCsr_priv_imode = priv_imode;
         tr.io_ooo_to_mem_tlbCsr_priv_dmode = priv_dmode;
         tr.io_ooo_to_mem_csrCtrl_pf_ctrl_l1D_pf_enable = l1d_pf;

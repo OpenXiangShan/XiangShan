@@ -243,6 +243,7 @@ reg io_ooo_to_mem_tlbCsr_priv_sum;
 reg io_ooo_to_mem_tlbCsr_priv_vmxr;
 reg io_ooo_to_mem_tlbCsr_priv_vsum;
 reg io_ooo_to_mem_tlbCsr_priv_virt;
+reg io_ooo_to_mem_tlbCsr_priv_fenceVirt;
 reg io_ooo_to_mem_tlbCsr_priv_virt_changed;
 reg io_ooo_to_mem_tlbCsr_priv_spvp;
 reg [1:0] io_ooo_to_mem_tlbCsr_priv_imode;
@@ -261,7 +262,9 @@ reg [3:0] io_ooo_to_mem_lsqio_scommit;
 reg io_ooo_to_mem_lsqio_pendingMMIOld;
 reg io_ooo_to_mem_lsqio_pendingst;
 reg io_ooo_to_mem_lsqio_pendingPtr_flag;
+reg io_ooo_to_mem_lsqio_pendingPtrNext_flag;
 reg [7:0] io_ooo_to_mem_lsqio_pendingPtr_value;
+reg [7:0] io_ooo_to_mem_lsqio_pendingPtrNext_value;
 reg io_ooo_to_mem_isStoreException;
 reg io_ooo_to_mem_csrCtrl_pf_ctrl_l1I_pf_enable;
 reg io_ooo_to_mem_csrCtrl_pf_ctrl_l2_pf_enable;
@@ -788,6 +791,20 @@ wire io_mem_to_ooo_lsqio_storeMmio;
 wire [7:0] io_mem_to_ooo_lsqio_storeMmioUop_robIdx_value;
 wire io_mem_to_ooo_writebackLda_0_valid;
 wire io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_3;
+wire io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_0;
+wire io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_1;
+wire io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_2;
+wire io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_8;
+wire io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_9;
+wire io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_10;
+wire io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_11;
+wire io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_12;
+wire io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_14;
+wire io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_16;
+wire io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_17;
+wire io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_18;
+wire io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_20;
+wire io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_22;
 wire io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_4;
 wire io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_5;
 wire io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_6;
@@ -1438,6 +1455,7 @@ initial begin
     io_ooo_to_mem_tlbCsr_priv_vmxr = '0;
     io_ooo_to_mem_tlbCsr_priv_vsum = '0;
     io_ooo_to_mem_tlbCsr_priv_virt = '0;
+    io_ooo_to_mem_tlbCsr_priv_fenceVirt = '0;
     io_ooo_to_mem_tlbCsr_priv_virt_changed = '0;
     io_ooo_to_mem_tlbCsr_priv_spvp = '0;
     io_ooo_to_mem_tlbCsr_priv_imode = '0;
@@ -1455,7 +1473,9 @@ initial begin
     io_ooo_to_mem_lsqio_pendingMMIOld = '0;
     io_ooo_to_mem_lsqio_pendingst = '0;
     io_ooo_to_mem_lsqio_pendingPtr_flag = '0;
+    io_ooo_to_mem_lsqio_pendingPtrNext_flag = '0;
     io_ooo_to_mem_lsqio_pendingPtr_value = '0;
+    io_ooo_to_mem_lsqio_pendingPtrNext_value = '0;
     io_ooo_to_mem_isStoreException = '0;
     io_ooo_to_mem_csrCtrl_pf_ctrl_l1I_pf_enable = '0;
     io_ooo_to_mem_csrCtrl_pf_ctrl_l2_pf_enable = '0;
@@ -2296,6 +2316,7 @@ MemBlock U_MEMBLOCK (
     .io_ooo_to_mem_tlbCsr_priv_vmxr ( io_ooo_to_mem_tlbCsr_priv_vmxr ),
     .io_ooo_to_mem_tlbCsr_priv_vsum ( io_ooo_to_mem_tlbCsr_priv_vsum ),
     .io_ooo_to_mem_tlbCsr_priv_virt ( io_ooo_to_mem_tlbCsr_priv_virt ),
+    .io_ooo_to_mem_tlbCsr_priv_fenceVirt ( io_ooo_to_mem_tlbCsr_priv_fenceVirt ),
     .io_ooo_to_mem_tlbCsr_priv_virt_changed ( io_ooo_to_mem_tlbCsr_priv_virt_changed ),
     .io_ooo_to_mem_tlbCsr_priv_spvp ( io_ooo_to_mem_tlbCsr_priv_spvp ),
     .io_ooo_to_mem_tlbCsr_priv_imode ( io_ooo_to_mem_tlbCsr_priv_imode ),
@@ -2313,7 +2334,9 @@ MemBlock U_MEMBLOCK (
     .io_ooo_to_mem_lsqio_pendingMMIOld ( io_ooo_to_mem_lsqio_pendingMMIOld ),
     .io_ooo_to_mem_lsqio_pendingst ( io_ooo_to_mem_lsqio_pendingst ),
     .io_ooo_to_mem_lsqio_pendingPtr_flag ( io_ooo_to_mem_lsqio_pendingPtr_flag ),
+    .io_ooo_to_mem_lsqio_pendingPtrNext_flag ( io_ooo_to_mem_lsqio_pendingPtrNext_flag ),
     .io_ooo_to_mem_lsqio_pendingPtr_value ( io_ooo_to_mem_lsqio_pendingPtr_value ),
+    .io_ooo_to_mem_lsqio_pendingPtrNext_value ( io_ooo_to_mem_lsqio_pendingPtrNext_value ),
     .io_ooo_to_mem_isStoreException ( io_ooo_to_mem_isStoreException ),
     .io_ooo_to_mem_csrCtrl_pf_ctrl_l1I_pf_enable ( io_ooo_to_mem_csrCtrl_pf_ctrl_l1I_pf_enable ),
     .io_ooo_to_mem_csrCtrl_pf_ctrl_l2_pf_enable ( io_ooo_to_mem_csrCtrl_pf_ctrl_l2_pf_enable ),
@@ -2839,6 +2862,20 @@ MemBlock U_MEMBLOCK (
     .io_mem_to_ooo_lsqio_storeMmioUop_robIdx_value ( io_mem_to_ooo_lsqio_storeMmioUop_robIdx_value ),
     .io_mem_to_ooo_writebackLda_0_valid ( io_mem_to_ooo_writebackLda_0_valid ),
     .io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_3 ( io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_3 ),
+    .io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_0 ( io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_0 ),
+    .io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_1 ( io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_1 ),
+    .io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_2 ( io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_2 ),
+    .io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_8 ( io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_8 ),
+    .io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_9 ( io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_9 ),
+    .io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_10 ( io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_10 ),
+    .io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_11 ( io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_11 ),
+    .io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_12 ( io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_12 ),
+    .io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_14 ( io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_14 ),
+    .io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_16 ( io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_16 ),
+    .io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_17 ( io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_17 ),
+    .io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_18 ( io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_18 ),
+    .io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_20 ( io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_20 ),
+    .io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_22 ( io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_22 ),
     .io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_4 ( io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_4 ),
     .io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_5 ( io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_5 ),
     .io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_6 ( io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_6 ),

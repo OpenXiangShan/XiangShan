@@ -29,9 +29,9 @@ task lsqcommit_agent_agent_default_sequence::pre_body();
 endtask:pre_body
 
 task lsqcommit_agent_agent_default_sequence::body();
-    repeat (10) begin
-        `uvm_do(req)
-    end
+    // 中文注释：默认入口仅空闲，不随机伪造后端出队决定；真实驱动由dispatch
+    // sequence/scheduler生成pendingPtrNext，driver在无item时保持最后合法投影。
+
 endtask:body
 
 task lsqcommit_agent_agent_default_sequence::post_body();

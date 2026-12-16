@@ -26,6 +26,8 @@ class memblock_dtlb_0301_0305_vseq extends memblock_dtlb_0201_0204_vseq;
     function logic [47:0] hit_vector(input int g,input int p);
         logic [47:0] value;string signal_path;
         for(int w=0;w<48;w++)begin
+            // 当前 RTL 将各端口锁存的原始命中向量展开为 portMultiHits_hitVecReg_*。
+            // port 0 只有 way 后缀，其余端口使用 <port>_<way> 后缀。
             signal_path=p==0?$sformatf("%s.portMultiHits_hitVecReg_%0d",array_path(g),w):
                 $sformatf("%s.portMultiHits_hitVecReg_%0d_%0d",array_path(g),p,w);
             value[w]=1'(read_hdl(signal_path));
@@ -41,7 +43,8 @@ class memblock_dtlb_0301_0305_vseq extends memblock_dtlb_0201_0204_vseq;
         drive({u,".io_csr_vsatp_mode"},stage==1||stage==3?9:0);
         drive({u,".io_csr_hgatp_mode"},stage==2||stage==3?9:0);
         drive({u,".io_csr_satp_asid"},asid);drive({u,".io_csr_vsatp_asid"},asid);
-        drive({u,".io_csr_hgatp_vmid"},vmid);drive({u,".io_csr_priv_virt"},stage!=0);
+        drive({u,".io_csr_hgatp_vmid"},vmid);
+        drive_priv_virt(u, stage!=0);
         drive({u,".io_csr_priv_dmode"},1);drive({u,".io_csr_priv_imode"},1);
         drive({u,".io_csr_priv_sum"},1);drive({u,".io_csr_priv_vsum"},1);
         active_stage[g]=stage;active_asid[g]=asid;active_vmid[g]=vmid;

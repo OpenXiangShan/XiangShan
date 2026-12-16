@@ -12,6 +12,22 @@
 class io_mem_to_ooo_int_wb_agent_agent_xaction  extends tcnt_data_base;
     rand bit io_mem_to_ooo_writebackLda_0_valid;
     rand bit io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_3;
+    // 中文注释：新增物理异常位由DUT产生，monitor在LDA0有效写回时完整采入raw 24位向量；
+    // 不做归零过滤，沿既有adapter/handler异常路径处理，复位/无效写回不创建raw事件。
+    rand bit io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_0;
+    rand bit io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_1;
+    rand bit io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_2;
+    rand bit io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_8;
+    rand bit io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_9;
+    rand bit io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_10;
+    rand bit io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_11;
+    rand bit io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_12;
+    rand bit io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_14;
+    rand bit io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_16;
+    rand bit io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_17;
+    rand bit io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_18;
+    rand bit io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_20;
+    rand bit io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_22;
     rand bit io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_4;
     rand bit io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_5;
     rand bit io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_6;
@@ -122,6 +138,20 @@ class io_mem_to_ooo_int_wb_agent_agent_xaction  extends tcnt_data_base;
 
     extern constraint default_io_mem_to_ooo_writebackLda_0_valid_cons;
     extern constraint default_io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_3_cons;
+    extern constraint default_io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_0_cons;
+    extern constraint default_io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_1_cons;
+    extern constraint default_io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_2_cons;
+    extern constraint default_io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_8_cons;
+    extern constraint default_io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_9_cons;
+    extern constraint default_io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_10_cons;
+    extern constraint default_io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_11_cons;
+    extern constraint default_io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_12_cons;
+    extern constraint default_io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_14_cons;
+    extern constraint default_io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_16_cons;
+    extern constraint default_io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_17_cons;
+    extern constraint default_io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_18_cons;
+    extern constraint default_io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_20_cons;
+    extern constraint default_io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_22_cons;
     extern constraint default_io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_4_cons;
     extern constraint default_io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_5_cons;
     extern constraint default_io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_6_cons;
@@ -241,6 +271,20 @@ class io_mem_to_ooo_int_wb_agent_agent_xaction  extends tcnt_data_base;
     `uvm_object_utils_begin(io_mem_to_ooo_int_wb_agent_agent_xaction)
         `uvm_field_int(io_mem_to_ooo_writebackLda_0_valid, UVM_ALL_ON);
         `uvm_field_int(io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_3, UVM_ALL_ON);
+        `uvm_field_int(io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_0, UVM_ALL_ON);
+        `uvm_field_int(io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_1, UVM_ALL_ON);
+        `uvm_field_int(io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_2, UVM_ALL_ON);
+        `uvm_field_int(io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_8, UVM_ALL_ON);
+        `uvm_field_int(io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_9, UVM_ALL_ON);
+        `uvm_field_int(io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_10, UVM_ALL_ON);
+        `uvm_field_int(io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_11, UVM_ALL_ON);
+        `uvm_field_int(io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_12, UVM_ALL_ON);
+        `uvm_field_int(io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_14, UVM_ALL_ON);
+        `uvm_field_int(io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_16, UVM_ALL_ON);
+        `uvm_field_int(io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_17, UVM_ALL_ON);
+        `uvm_field_int(io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_18, UVM_ALL_ON);
+        `uvm_field_int(io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_20, UVM_ALL_ON);
+        `uvm_field_int(io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_22, UVM_ALL_ON);
         `uvm_field_int(io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_4, UVM_ALL_ON);
         `uvm_field_int(io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_5, UVM_ALL_ON);
         `uvm_field_int(io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_6, UVM_ALL_ON);
@@ -373,6 +417,48 @@ constraint io_mem_to_ooo_int_wb_agent_agent_xaction::default_io_mem_to_ooo_write
 }
 
 constraint io_mem_to_ooo_int_wb_agent_agent_xaction::default_io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_3_cons{
+
+}
+constraint io_mem_to_ooo_int_wb_agent_agent_xaction::default_io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_0_cons{
+
+}
+constraint io_mem_to_ooo_int_wb_agent_agent_xaction::default_io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_1_cons{
+
+}
+constraint io_mem_to_ooo_int_wb_agent_agent_xaction::default_io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_2_cons{
+
+}
+constraint io_mem_to_ooo_int_wb_agent_agent_xaction::default_io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_8_cons{
+
+}
+constraint io_mem_to_ooo_int_wb_agent_agent_xaction::default_io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_9_cons{
+
+}
+constraint io_mem_to_ooo_int_wb_agent_agent_xaction::default_io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_10_cons{
+
+}
+constraint io_mem_to_ooo_int_wb_agent_agent_xaction::default_io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_11_cons{
+
+}
+constraint io_mem_to_ooo_int_wb_agent_agent_xaction::default_io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_12_cons{
+
+}
+constraint io_mem_to_ooo_int_wb_agent_agent_xaction::default_io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_14_cons{
+
+}
+constraint io_mem_to_ooo_int_wb_agent_agent_xaction::default_io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_16_cons{
+
+}
+constraint io_mem_to_ooo_int_wb_agent_agent_xaction::default_io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_17_cons{
+
+}
+constraint io_mem_to_ooo_int_wb_agent_agent_xaction::default_io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_18_cons{
+
+}
+constraint io_mem_to_ooo_int_wb_agent_agent_xaction::default_io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_20_cons{
+
+}
+constraint io_mem_to_ooo_int_wb_agent_agent_xaction::default_io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_22_cons{
 
 }
 
@@ -809,6 +895,20 @@ function string io_mem_to_ooo_int_wb_agent_agent_xaction::psdisplay(string prefi
     pkt_str = super.psdisplay(prefix);
     pkt_str = $sformatf("%sio_mem_to_ooo_writebackLda_0_valid = 0x%0h ",pkt_str,this.io_mem_to_ooo_writebackLda_0_valid);
     pkt_str = $sformatf("%sio_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_3 = 0x%0h ",pkt_str,this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_3);
+    pkt_str = $sformatf("%sio_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_0 = 0x%0h ",pkt_str,this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_0);
+    pkt_str = $sformatf("%sio_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_1 = 0x%0h ",pkt_str,this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_1);
+    pkt_str = $sformatf("%sio_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_2 = 0x%0h ",pkt_str,this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_2);
+    pkt_str = $sformatf("%sio_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_8 = 0x%0h ",pkt_str,this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_8);
+    pkt_str = $sformatf("%sio_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_9 = 0x%0h ",pkt_str,this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_9);
+    pkt_str = $sformatf("%sio_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_10 = 0x%0h ",pkt_str,this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_10);
+    pkt_str = $sformatf("%sio_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_11 = 0x%0h ",pkt_str,this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_11);
+    pkt_str = $sformatf("%sio_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_12 = 0x%0h ",pkt_str,this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_12);
+    pkt_str = $sformatf("%sio_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_14 = 0x%0h ",pkt_str,this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_14);
+    pkt_str = $sformatf("%sio_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_16 = 0x%0h ",pkt_str,this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_16);
+    pkt_str = $sformatf("%sio_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_17 = 0x%0h ",pkt_str,this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_17);
+    pkt_str = $sformatf("%sio_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_18 = 0x%0h ",pkt_str,this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_18);
+    pkt_str = $sformatf("%sio_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_20 = 0x%0h ",pkt_str,this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_20);
+    pkt_str = $sformatf("%sio_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_22 = 0x%0h ",pkt_str,this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_22);
     pkt_str = $sformatf("%sio_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_4 = 0x%0h ",pkt_str,this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_4);
     pkt_str = $sformatf("%sio_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_5 = 0x%0h ",pkt_str,this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_5);
     pkt_str = $sformatf("%sio_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_6 = 0x%0h ",pkt_str,this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_6);
@@ -937,6 +1037,62 @@ function bit io_mem_to_ooo_int_wb_agent_agent_xaction::compare(uvm_object rhs, u
         if(this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_3!=rhs_.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_3) begin
             super_result = 0;
             `uvm_info(get_type_name(),$sformatf("compare fail for this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_3=0x%0h while the rhs_.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_3=0x%0h",this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_3,rhs_.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_3),UVM_NONE)
+        end
+        if(this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_0!=rhs_.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_0) begin
+            super_result = 0;
+            `uvm_info(get_type_name(),$sformatf("compare fail for this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_0=0x%0h while the rhs_.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_0=0x%0h",this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_0,rhs_.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_0),UVM_NONE)
+        end
+        if(this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_1!=rhs_.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_1) begin
+            super_result = 0;
+            `uvm_info(get_type_name(),$sformatf("compare fail for this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_1=0x%0h while the rhs_.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_1=0x%0h",this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_1,rhs_.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_1),UVM_NONE)
+        end
+        if(this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_2!=rhs_.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_2) begin
+            super_result = 0;
+            `uvm_info(get_type_name(),$sformatf("compare fail for this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_2=0x%0h while the rhs_.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_2=0x%0h",this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_2,rhs_.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_2),UVM_NONE)
+        end
+        if(this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_8!=rhs_.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_8) begin
+            super_result = 0;
+            `uvm_info(get_type_name(),$sformatf("compare fail for this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_8=0x%0h while the rhs_.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_8=0x%0h",this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_8,rhs_.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_8),UVM_NONE)
+        end
+        if(this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_9!=rhs_.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_9) begin
+            super_result = 0;
+            `uvm_info(get_type_name(),$sformatf("compare fail for this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_9=0x%0h while the rhs_.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_9=0x%0h",this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_9,rhs_.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_9),UVM_NONE)
+        end
+        if(this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_10!=rhs_.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_10) begin
+            super_result = 0;
+            `uvm_info(get_type_name(),$sformatf("compare fail for this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_10=0x%0h while the rhs_.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_10=0x%0h",this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_10,rhs_.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_10),UVM_NONE)
+        end
+        if(this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_11!=rhs_.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_11) begin
+            super_result = 0;
+            `uvm_info(get_type_name(),$sformatf("compare fail for this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_11=0x%0h while the rhs_.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_11=0x%0h",this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_11,rhs_.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_11),UVM_NONE)
+        end
+        if(this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_12!=rhs_.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_12) begin
+            super_result = 0;
+            `uvm_info(get_type_name(),$sformatf("compare fail for this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_12=0x%0h while the rhs_.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_12=0x%0h",this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_12,rhs_.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_12),UVM_NONE)
+        end
+        if(this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_14!=rhs_.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_14) begin
+            super_result = 0;
+            `uvm_info(get_type_name(),$sformatf("compare fail for this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_14=0x%0h while the rhs_.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_14=0x%0h",this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_14,rhs_.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_14),UVM_NONE)
+        end
+        if(this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_16!=rhs_.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_16) begin
+            super_result = 0;
+            `uvm_info(get_type_name(),$sformatf("compare fail for this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_16=0x%0h while the rhs_.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_16=0x%0h",this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_16,rhs_.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_16),UVM_NONE)
+        end
+        if(this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_17!=rhs_.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_17) begin
+            super_result = 0;
+            `uvm_info(get_type_name(),$sformatf("compare fail for this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_17=0x%0h while the rhs_.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_17=0x%0h",this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_17,rhs_.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_17),UVM_NONE)
+        end
+        if(this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_18!=rhs_.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_18) begin
+            super_result = 0;
+            `uvm_info(get_type_name(),$sformatf("compare fail for this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_18=0x%0h while the rhs_.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_18=0x%0h",this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_18,rhs_.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_18),UVM_NONE)
+        end
+        if(this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_20!=rhs_.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_20) begin
+            super_result = 0;
+            `uvm_info(get_type_name(),$sformatf("compare fail for this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_20=0x%0h while the rhs_.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_20=0x%0h",this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_20,rhs_.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_20),UVM_NONE)
+        end
+        if(this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_22!=rhs_.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_22) begin
+            super_result = 0;
+            `uvm_info(get_type_name(),$sformatf("compare fail for this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_22=0x%0h while the rhs_.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_22=0x%0h",this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_22,rhs_.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_22),UVM_NONE)
         end
 
         if(this.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_4!=rhs_.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_4) begin

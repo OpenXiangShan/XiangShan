@@ -30,6 +30,9 @@ class csr_ctrl_agent_agent_xaction  extends tcnt_data_base;
     rand bit io_ooo_to_mem_tlbCsr_priv_vmxr;
     rand bit io_ooo_to_mem_tlbCsr_priv_vsum;
     rand bit io_ooo_to_mem_tlbCsr_priv_virt;
+    // 中文注释：CSR当前V用于fence；priv_virt为访存dvirt。当前不支持MPRV，
+    // sequence同源赋值并约束相等，driver持有/复位成对更新，monitor采集并核对。
+    rand bit io_ooo_to_mem_tlbCsr_priv_fenceVirt;
     rand bit io_ooo_to_mem_tlbCsr_priv_virt_changed;
     rand bit io_ooo_to_mem_tlbCsr_priv_spvp;
     rand bit [1:0] io_ooo_to_mem_tlbCsr_priv_imode;
@@ -118,6 +121,9 @@ class csr_ctrl_agent_agent_xaction  extends tcnt_data_base;
     int unsigned control_l2_flush_owner_action_generation;
     int unsigned control_l2_flush_owner_kind_code;
     int unsigned control_l2_flush_control_reset_epoch;
+    constraint current_v_without_mprv_cons {
+        io_ooo_to_mem_tlbCsr_priv_fenceVirt == io_ooo_to_mem_tlbCsr_priv_virt;
+    }
     extern constraint default_io_ooo_to_mem_csrCtrl_hd_misalign_ld_enable_cons;
     extern constraint default_io_ooo_to_mem_csrCtrl_hd_misalign_st_enable_cons;
     extern constraint default_io_ooo_to_mem_tlbCsr_priv_debug_cons;
@@ -142,6 +148,7 @@ class csr_ctrl_agent_agent_xaction  extends tcnt_data_base;
     extern constraint default_io_ooo_to_mem_tlbCsr_priv_vmxr_cons;
     extern constraint default_io_ooo_to_mem_tlbCsr_priv_vsum_cons;
     extern constraint default_io_ooo_to_mem_tlbCsr_priv_virt_cons;
+    extern constraint default_io_ooo_to_mem_tlbCsr_priv_fenceVirt_cons;
     extern constraint default_io_ooo_to_mem_tlbCsr_priv_virt_changed_cons;
     extern constraint default_io_ooo_to_mem_tlbCsr_priv_spvp_cons;
     extern constraint default_io_ooo_to_mem_tlbCsr_priv_imode_cons;
@@ -235,6 +242,7 @@ class csr_ctrl_agent_agent_xaction  extends tcnt_data_base;
         `uvm_field_int(io_ooo_to_mem_tlbCsr_priv_vmxr, UVM_ALL_ON);
         `uvm_field_int(io_ooo_to_mem_tlbCsr_priv_vsum, UVM_ALL_ON);
         `uvm_field_int(io_ooo_to_mem_tlbCsr_priv_virt, UVM_ALL_ON);
+        `uvm_field_int(io_ooo_to_mem_tlbCsr_priv_fenceVirt, UVM_ALL_ON);
         `uvm_field_int(io_ooo_to_mem_tlbCsr_priv_virt_changed, UVM_ALL_ON);
         `uvm_field_int(io_ooo_to_mem_tlbCsr_priv_spvp, UVM_ALL_ON);
         `uvm_field_int(io_ooo_to_mem_tlbCsr_priv_imode, UVM_ALL_ON);
@@ -401,6 +409,9 @@ constraint csr_ctrl_agent_agent_xaction::default_io_ooo_to_mem_tlbCsr_priv_vsum_
 }
 
 constraint csr_ctrl_agent_agent_xaction::default_io_ooo_to_mem_tlbCsr_priv_virt_cons{
+
+}
+constraint csr_ctrl_agent_agent_xaction::default_io_ooo_to_mem_tlbCsr_priv_fenceVirt_cons{
 
 }
 
@@ -724,6 +735,7 @@ function string csr_ctrl_agent_agent_xaction::psdisplay(string prefix = "");
     pkt_str = $sformatf("%sio_ooo_to_mem_tlbCsr_priv_vmxr = 0x%0h ",pkt_str,this.io_ooo_to_mem_tlbCsr_priv_vmxr);
     pkt_str = $sformatf("%sio_ooo_to_mem_tlbCsr_priv_vsum = 0x%0h ",pkt_str,this.io_ooo_to_mem_tlbCsr_priv_vsum);
     pkt_str = $sformatf("%sio_ooo_to_mem_tlbCsr_priv_virt = 0x%0h ",pkt_str,this.io_ooo_to_mem_tlbCsr_priv_virt);
+    pkt_str = $sformatf("%sio_ooo_to_mem_tlbCsr_priv_fenceVirt = 0x%0h ",pkt_str,this.io_ooo_to_mem_tlbCsr_priv_fenceVirt);
     pkt_str = $sformatf("%sio_ooo_to_mem_tlbCsr_priv_virt_changed = 0x%0h ",pkt_str,this.io_ooo_to_mem_tlbCsr_priv_virt_changed);
     pkt_str = $sformatf("%sio_ooo_to_mem_tlbCsr_priv_spvp = 0x%0h ",pkt_str,this.io_ooo_to_mem_tlbCsr_priv_spvp);
     pkt_str = $sformatf("%sio_ooo_to_mem_tlbCsr_priv_imode = 0x%0h ",pkt_str,this.io_ooo_to_mem_tlbCsr_priv_imode);
@@ -912,6 +924,10 @@ function bit csr_ctrl_agent_agent_xaction::compare(uvm_object rhs, uvm_comparer 
         if(this.io_ooo_to_mem_tlbCsr_priv_virt!=rhs_.io_ooo_to_mem_tlbCsr_priv_virt) begin
             super_result = 0;
             `uvm_info(get_type_name(),$sformatf("compare fail for this.io_ooo_to_mem_tlbCsr_priv_virt=0x%0h while the rhs_.io_ooo_to_mem_tlbCsr_priv_virt=0x%0h",this.io_ooo_to_mem_tlbCsr_priv_virt,rhs_.io_ooo_to_mem_tlbCsr_priv_virt),UVM_NONE)
+        end
+        if(this.io_ooo_to_mem_tlbCsr_priv_fenceVirt!=rhs_.io_ooo_to_mem_tlbCsr_priv_fenceVirt) begin
+            super_result = 0;
+            `uvm_info(get_type_name(),$sformatf("compare fail for this.io_ooo_to_mem_tlbCsr_priv_fenceVirt=0x%0h while the rhs_.io_ooo_to_mem_tlbCsr_priv_fenceVirt=0x%0h",this.io_ooo_to_mem_tlbCsr_priv_fenceVirt,rhs_.io_ooo_to_mem_tlbCsr_priv_fenceVirt),UVM_NONE)
         end
 
         if(this.io_ooo_to_mem_tlbCsr_priv_virt_changed!=rhs_.io_ooo_to_mem_tlbCsr_priv_virt_changed) begin

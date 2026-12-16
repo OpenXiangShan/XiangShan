@@ -19,6 +19,11 @@ class memblock_dtlb_0201_0204_vseq extends memblock_dtlb_0101_source_vseq;
             default:begin `uvm_fatal("DTLB0204_GROUP","invalid group") return "";end
         endcase
     endfunction
+    // 白盒场景直接驱动 DTLB。未建模 MPRV 时，访存与 SFENCE 使用相同的虚拟化状态。
+    task drive_priv_virt(input string unit_path, input bit virt);
+        drive({unit_path,".io_csr_priv_virt"}, virt);
+        drive({unit_path,".io_csr_priv_fenceVirt"}, virt);
+    endtask
     function bit fullva_output(input int group,input int port_id);
         return group==1 || (group==0 && port_id<3);
     endfunction
@@ -111,7 +116,7 @@ class memblock_dtlb_0201_0204_vseq extends memblock_dtlb_0101_source_vseq;
         drive({unit_path,".io_csr_satp_mode"},satp);
         drive({unit_path,".io_csr_vsatp_mode"},vsatp);
         drive({unit_path,".io_csr_hgatp_mode"},hgatp);
-        drive({unit_path,".io_csr_priv_virt"},virt);
+        drive_priv_virt(unit_path, virt);
         drive({unit_path,".io_csr_priv_virt_changed"},0);
         drive({unit_path,".io_csr_priv_imode"},imode);
         drive({unit_path,".io_csr_priv_dmode"},dmode);
@@ -169,7 +174,8 @@ class memblock_dtlb_0201_0204_vseq extends memblock_dtlb_0101_source_vseq;
         @(negedge clock_vif.clk);drive({req,"_valid"},0);
         if(virt_flip) begin
             // 只改变模块声明raw输入；有效请求之后不再发请求，紧接reset清理。
-            drive({unit_path,".io_csr_priv_virt"},!virt);drive({unit_path,".io_csr_priv_virt_changed"},1);
+            drive_priv_virt(unit_path, !virt);
+            drive({unit_path,".io_csr_priv_virt_changed"},1);
         end
         @(posedge clock_vif.clk);
         if(read_hdl({rsp,"_valid"})!==uvm_hdl_data_t'(1) ||

@@ -72,7 +72,7 @@ module memblock_ldu_scalar_fcov (
     input wire io_tlb_req_bits_hyperinst,
     input wire io_tlb_req_bits_hlvx,
     input wire io_tlb_req_bits_kill,
-    input wire io_tlb_req_bits_isPrefetch,
+    input wire io_tlb_req_bits_fromHwPrefetch,
     input wire io_tlb_req_bits_no_translate,
     input wire io_tlb_resp_valid,
     input wire io_tlb_resp_bits_miss,
@@ -575,7 +575,7 @@ module memblock_ldu_scalar_fcov (
         }
         cp_req_flags : coverpoint {
             io_tlb_req_bits_checkfullva, io_tlb_req_bits_hyperinst,
-            io_tlb_req_bits_hlvx, io_tlb_req_bits_isPrefetch,
+            io_tlb_req_bits_hlvx, io_tlb_req_bits_fromHwPrefetch,
             io_tlb_req_bits_no_translate, io_tlb_req_bits_kill
         } iff (scalar_tlb_req_sample) {
             bins combinations[] = {[0:63]};

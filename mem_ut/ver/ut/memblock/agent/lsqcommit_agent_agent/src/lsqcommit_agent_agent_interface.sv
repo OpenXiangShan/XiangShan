@@ -20,7 +20,11 @@
 interface lsqcommit_agent_agent_interface  (input bit clk,input bit rst_n);
 
     logic io_ooo_to_mem_lsqio_pendingPtr_flag;
+    // 中文注释：当前提交决定后的ROB head，helper/scheduler设置、driver驱动、monitor采集；
+    // 无提交/fault保持，合法normal/control提交取最后提交key后继，reset清零。
+    logic io_ooo_to_mem_lsqio_pendingPtrNext_flag;
     logic [`MEMBLOCK_DUT_ROB_VALUE_W-1:0] io_ooo_to_mem_lsqio_pendingPtr_value;
+    logic [`MEMBLOCK_DUT_ROB_VALUE_W-1:0] io_ooo_to_mem_lsqio_pendingPtrNext_value;
     logic io_ooo_to_mem_flushSb        ;
 
     logic io_ooo_to_mem_lsqio_pendingMMIOld;
@@ -33,7 +37,9 @@ interface lsqcommit_agent_agent_interface  (input bit clk,input bit rst_n);
             default input #`DEF_SETUP_TIME output #`DEF_HOLD_TIME;
         `endif
         output io_ooo_to_mem_lsqio_pendingPtr_flag;
+        output io_ooo_to_mem_lsqio_pendingPtrNext_flag;
         output io_ooo_to_mem_lsqio_pendingPtr_value;
+        output io_ooo_to_mem_lsqio_pendingPtrNext_value;
         output io_ooo_to_mem_flushSb;
 
         output io_ooo_to_mem_lsqio_pendingMMIOld;
@@ -47,7 +53,9 @@ interface lsqcommit_agent_agent_interface  (input bit clk,input bit rst_n);
             default input #`DEF_SETUP_TIME output #`DEF_HOLD_TIME;
         `endif
         input  io_ooo_to_mem_lsqio_pendingPtr_flag;
+        input  io_ooo_to_mem_lsqio_pendingPtrNext_flag;
         input  io_ooo_to_mem_lsqio_pendingPtr_value;
+        input  io_ooo_to_mem_lsqio_pendingPtrNext_value;
         input  io_ooo_to_mem_flushSb;
 
         input  io_ooo_to_mem_lsqio_pendingMMIOld;

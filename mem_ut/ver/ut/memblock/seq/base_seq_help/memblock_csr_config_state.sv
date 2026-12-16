@@ -42,6 +42,7 @@ class memblock_csr_config_state extends uvm_object;
         tr.io_ooo_to_mem_tlbCsr_priv_vmxr = 1'b0;
         tr.io_ooo_to_mem_tlbCsr_priv_vsum = 1'b0;
         tr.io_ooo_to_mem_tlbCsr_priv_virt = 1'b0;
+        tr.io_ooo_to_mem_tlbCsr_priv_fenceVirt = 1'b0;
         tr.io_ooo_to_mem_tlbCsr_priv_virt_changed = 1'b0;
         tr.io_ooo_to_mem_tlbCsr_priv_spvp = 1'b0;
         tr.io_ooo_to_mem_tlbCsr_priv_imode = PRIV_U;
@@ -240,6 +241,7 @@ class memblock_csr_config_state extends uvm_object;
             tr.io_ooo_to_mem_tlbCsr_priv_vmxr,
             tr.io_ooo_to_mem_tlbCsr_priv_vsum,
             tr.io_ooo_to_mem_tlbCsr_priv_virt,
+            tr.io_ooo_to_mem_tlbCsr_priv_fenceVirt,
             tr.io_ooo_to_mem_tlbCsr_priv_virt_changed,
             tr.io_ooo_to_mem_tlbCsr_priv_spvp,
             tr.io_ooo_to_mem_tlbCsr_priv_imode,
@@ -338,6 +340,7 @@ class memblock_csr_config_state extends uvm_object;
         raw.priv_vmxr = tr.io_ooo_to_mem_tlbCsr_priv_vmxr;
         raw.priv_vsum = tr.io_ooo_to_mem_tlbCsr_priv_vsum;
         raw.priv_virt = tr.io_ooo_to_mem_tlbCsr_priv_virt;
+        raw.priv_fence_virt = tr.io_ooo_to_mem_tlbCsr_priv_fenceVirt;
         raw.priv_virt_changed = tr.io_ooo_to_mem_tlbCsr_priv_virt_changed;
         raw.priv_spvp = tr.io_ooo_to_mem_tlbCsr_priv_spvp;
         raw.priv_imode = tr.io_ooo_to_mem_tlbCsr_priv_imode;

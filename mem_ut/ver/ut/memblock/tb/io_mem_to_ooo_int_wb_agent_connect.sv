@@ -18,6 +18,20 @@
     initial begin \
         force U_IF_NAME.io_mem_to_ooo_writebackLda_0_valid = RTL_PATH.io_mem_to_ooo_writebackLda_0_valid; \
         force U_IF_NAME.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_3 = RTL_PATH.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_3; \
+        force U_IF_NAME.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_0 = RTL_PATH.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_0; \
+        force U_IF_NAME.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_1 = RTL_PATH.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_1; \
+        force U_IF_NAME.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_2 = RTL_PATH.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_2; \
+        force U_IF_NAME.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_8 = RTL_PATH.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_8; \
+        force U_IF_NAME.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_9 = RTL_PATH.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_9; \
+        force U_IF_NAME.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_10 = RTL_PATH.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_10; \
+        force U_IF_NAME.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_11 = RTL_PATH.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_11; \
+        force U_IF_NAME.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_12 = RTL_PATH.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_12; \
+        force U_IF_NAME.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_14 = RTL_PATH.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_14; \
+        force U_IF_NAME.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_16 = RTL_PATH.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_16; \
+        force U_IF_NAME.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_17 = RTL_PATH.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_17; \
+        force U_IF_NAME.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_18 = RTL_PATH.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_18; \
+        force U_IF_NAME.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_20 = RTL_PATH.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_20; \
+        force U_IF_NAME.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_22 = RTL_PATH.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_22; \
         force U_IF_NAME.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_4 = RTL_PATH.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_4; \
         force U_IF_NAME.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_5 = RTL_PATH.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_5; \
         force U_IF_NAME.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_6 = RTL_PATH.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_6; \
@@ -130,6 +144,20 @@
     initial begin \
         force U_IF_NAME.io_mem_to_ooo_writebackLda_0_valid = RTL_PATH.io_mem_to_ooo_writebackLda_0_valid; \
         force U_IF_NAME.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_3 = RTL_PATH.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_3; \
+        force U_IF_NAME.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_0 = RTL_PATH.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_0; \
+        force U_IF_NAME.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_1 = RTL_PATH.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_1; \
+        force U_IF_NAME.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_2 = RTL_PATH.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_2; \
+        force U_IF_NAME.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_8 = RTL_PATH.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_8; \
+        force U_IF_NAME.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_9 = RTL_PATH.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_9; \
+        force U_IF_NAME.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_10 = RTL_PATH.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_10; \
+        force U_IF_NAME.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_11 = RTL_PATH.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_11; \
+        force U_IF_NAME.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_12 = RTL_PATH.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_12; \
+        force U_IF_NAME.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_14 = RTL_PATH.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_14; \
+        force U_IF_NAME.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_16 = RTL_PATH.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_16; \
+        force U_IF_NAME.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_17 = RTL_PATH.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_17; \
+        force U_IF_NAME.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_18 = RTL_PATH.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_18; \
+        force U_IF_NAME.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_20 = RTL_PATH.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_20; \
+        force U_IF_NAME.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_22 = RTL_PATH.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_22; \
         force U_IF_NAME.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_4 = RTL_PATH.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_4; \
         force U_IF_NAME.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_5 = RTL_PATH.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_5; \
         force U_IF_NAME.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_6 = RTL_PATH.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_6; \

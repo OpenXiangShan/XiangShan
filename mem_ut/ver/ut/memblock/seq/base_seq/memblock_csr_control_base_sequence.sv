@@ -198,6 +198,7 @@ function void memblock_csr_control_base_sequence::initialize_csr_xaction_from_ru
     tr.io_ooo_to_mem_tlbCsr_priv_vmxr = runtime.priv_vmxr;
     tr.io_ooo_to_mem_tlbCsr_priv_vsum = runtime.priv_vsum;
     tr.io_ooo_to_mem_tlbCsr_priv_virt = runtime.priv_virt;
+    tr.io_ooo_to_mem_tlbCsr_priv_fenceVirt = runtime.priv_virt;
     tr.io_ooo_to_mem_tlbCsr_priv_virt_changed = 1'b0;
     tr.io_ooo_to_mem_tlbCsr_priv_spvp = runtime.priv_spvp;
     tr.io_ooo_to_mem_tlbCsr_priv_imode = runtime.priv_imode;

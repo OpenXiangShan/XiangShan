@@ -279,6 +279,9 @@ endtask:clear_csr_change_pulses
 // 抽象职责：在真实 item 边界处理 ASSERT/RELEASE 的 owner 生命周期，然后驱动完整
 // CSR payload。普通 item 不能与 high hold 并发，避免两条 producer 同时维护 level。
 task csr_ctrl_agent_agent_driver::send_pkt(csr_ctrl_agent_agent_xaction tr);
+    if (tr != null && tr.io_ooo_to_mem_tlbCsr_priv_fenceVirt != tr.io_ooo_to_mem_tlbCsr_priv_virt) begin
+        `uvm_fatal("CSR_CURRENT_V", "MPRV is unsupported: fenceVirt (current V) must equal priv_virt (dvirt)")
+    end
     if (tr == null) begin
         `uvm_fatal(get_type_name(), "cannot drive a null CSR item")
     end
@@ -362,6 +365,7 @@ task csr_ctrl_agent_agent_driver::drive_pkt_fields(csr_ctrl_agent_agent_xaction 
     vif.drv_mp.drv_cb.io_ooo_to_mem_tlbCsr_priv_vmxr <= tr.io_ooo_to_mem_tlbCsr_priv_vmxr;
     vif.drv_mp.drv_cb.io_ooo_to_mem_tlbCsr_priv_vsum <= tr.io_ooo_to_mem_tlbCsr_priv_vsum;
     vif.drv_mp.drv_cb.io_ooo_to_mem_tlbCsr_priv_virt <= tr.io_ooo_to_mem_tlbCsr_priv_virt;
+    vif.drv_mp.drv_cb.io_ooo_to_mem_tlbCsr_priv_fenceVirt <= tr.io_ooo_to_mem_tlbCsr_priv_fenceVirt;
     vif.drv_mp.drv_cb.io_ooo_to_mem_tlbCsr_priv_virt_changed <= tr.io_ooo_to_mem_tlbCsr_priv_virt_changed;
     vif.drv_mp.drv_cb.io_ooo_to_mem_tlbCsr_priv_spvp <= tr.io_ooo_to_mem_tlbCsr_priv_spvp;
     vif.drv_mp.drv_cb.io_ooo_to_mem_tlbCsr_priv_imode <= tr.io_ooo_to_mem_tlbCsr_priv_imode;
@@ -439,6 +443,7 @@ task csr_ctrl_agent_agent_driver::drive_pkt_fields(csr_ctrl_agent_agent_xaction 
 endtask:drive_pkt_fields
 
 task csr_ctrl_agent_agent_driver::drive_idle(tcnt_dec_base::drv_mode_e drv_mode);
+    bit idle_virt;
 
     if (l2_flush_level_hold_valid) begin
         drive_l2_flush_level_hold();
@@ -450,6 +455,8 @@ task csr_ctrl_agent_agent_driver::drive_idle(tcnt_dec_base::drv_mode_e drv_mode)
         return;
     end
 
+    idle_virt = 0;
+    if (drv_mode == tcnt_dec_base::DRV_RAND) idle_virt = $urandom_range(0, 1);
     if(drv_mode==tcnt_dec_base::DRV_0) begin
         vif.drv_mp.drv_cb.io_ooo_to_mem_csrCtrl_bp_ctrl_btb_enable <= '0;
         vif.drv_mp.drv_cb.io_ooo_to_mem_csrCtrl_bp_ctrl_ras_enable <= '0;
@@ -482,6 +489,7 @@ task csr_ctrl_agent_agent_driver::drive_idle(tcnt_dec_base::drv_mode_e drv_mode)
         vif.drv_mp.drv_cb.io_ooo_to_mem_tlbCsr_priv_vmxr <= '0;
         vif.drv_mp.drv_cb.io_ooo_to_mem_tlbCsr_priv_vsum <= '0;
         vif.drv_mp.drv_cb.io_ooo_to_mem_tlbCsr_priv_virt <= '0;
+        vif.drv_mp.drv_cb.io_ooo_to_mem_tlbCsr_priv_fenceVirt <= '0;
         vif.drv_mp.drv_cb.io_ooo_to_mem_tlbCsr_priv_virt_changed <= '0;
         vif.drv_mp.drv_cb.io_ooo_to_mem_tlbCsr_priv_spvp <= '0;
         vif.drv_mp.drv_cb.io_ooo_to_mem_tlbCsr_priv_imode <= memblock_sync_pkg::dispatch_real_smoke_active ? 2'd3 : '0;
@@ -571,6 +579,7 @@ task csr_ctrl_agent_agent_driver::drive_idle(tcnt_dec_base::drv_mode_e drv_mode)
         vif.drv_mp.drv_cb.io_ooo_to_mem_tlbCsr_priv_vmxr <= '1;
         vif.drv_mp.drv_cb.io_ooo_to_mem_tlbCsr_priv_vsum <= '1;
         vif.drv_mp.drv_cb.io_ooo_to_mem_tlbCsr_priv_virt <= '1;
+        vif.drv_mp.drv_cb.io_ooo_to_mem_tlbCsr_priv_fenceVirt <= '1;
         vif.drv_mp.drv_cb.io_ooo_to_mem_tlbCsr_priv_virt_changed <= '1;
         vif.drv_mp.drv_cb.io_ooo_to_mem_tlbCsr_priv_spvp <= '1;
         vif.drv_mp.drv_cb.io_ooo_to_mem_tlbCsr_priv_imode <= '1;
@@ -660,6 +669,7 @@ task csr_ctrl_agent_agent_driver::drive_idle(tcnt_dec_base::drv_mode_e drv_mode)
         vif.drv_mp.drv_cb.io_ooo_to_mem_tlbCsr_priv_vmxr <= 'x;
         vif.drv_mp.drv_cb.io_ooo_to_mem_tlbCsr_priv_vsum <= 'x;
         vif.drv_mp.drv_cb.io_ooo_to_mem_tlbCsr_priv_virt <= 'x;
+        vif.drv_mp.drv_cb.io_ooo_to_mem_tlbCsr_priv_fenceVirt <= 'x;
         vif.drv_mp.drv_cb.io_ooo_to_mem_tlbCsr_priv_virt_changed <= 'x;
         vif.drv_mp.drv_cb.io_ooo_to_mem_tlbCsr_priv_spvp <= 'x;
         vif.drv_mp.drv_cb.io_ooo_to_mem_tlbCsr_priv_imode <= 'x;
@@ -748,7 +758,8 @@ task csr_ctrl_agent_agent_driver::drive_idle(tcnt_dec_base::drv_mode_e drv_mode)
         vif.drv_mp.drv_cb.io_ooo_to_mem_tlbCsr_priv_sum <= $urandom;
         vif.drv_mp.drv_cb.io_ooo_to_mem_tlbCsr_priv_vmxr <= $urandom;
         vif.drv_mp.drv_cb.io_ooo_to_mem_tlbCsr_priv_vsum <= $urandom;
-        vif.drv_mp.drv_cb.io_ooo_to_mem_tlbCsr_priv_virt <= $urandom;
+        vif.drv_mp.drv_cb.io_ooo_to_mem_tlbCsr_priv_virt <= idle_virt;
+        vif.drv_mp.drv_cb.io_ooo_to_mem_tlbCsr_priv_fenceVirt <= idle_virt;
         vif.drv_mp.drv_cb.io_ooo_to_mem_tlbCsr_priv_virt_changed <= $urandom;
         vif.drv_mp.drv_cb.io_ooo_to_mem_tlbCsr_priv_spvp <= $urandom;
         vif.drv_mp.drv_cb.io_ooo_to_mem_tlbCsr_priv_imode <= $urandom;
@@ -838,6 +849,7 @@ task csr_ctrl_agent_agent_driver::drive_idle(tcnt_dec_base::drv_mode_e drv_mode)
         vif.drv_mp.drv_cb.io_ooo_to_mem_tlbCsr_priv_vmxr <= '0;
         vif.drv_mp.drv_cb.io_ooo_to_mem_tlbCsr_priv_vsum <= '0;
         vif.drv_mp.drv_cb.io_ooo_to_mem_tlbCsr_priv_virt <= '0;
+        vif.drv_mp.drv_cb.io_ooo_to_mem_tlbCsr_priv_fenceVirt <= '0;
         vif.drv_mp.drv_cb.io_ooo_to_mem_tlbCsr_priv_virt_changed <= '0;
         vif.drv_mp.drv_cb.io_ooo_to_mem_tlbCsr_priv_spvp <= '0;
         vif.drv_mp.drv_cb.io_ooo_to_mem_tlbCsr_priv_imode <= '0;

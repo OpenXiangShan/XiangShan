@@ -219,9 +219,11 @@ class memblock_virtualization_framework_selftest_vseq extends virtual_base_seque
         require_true(memblock_csr_config_state::differs_from(current,target),"root-only change lost");
         // Guest期间HS上下文不可达，返回Host时即使SATP未再次变化也必须维护。
         current.io_ooo_to_mem_tlbCsr_priv_virt = 0;
+        current.io_ooo_to_mem_tlbCsr_priv_fenceVirt = 0;
         current.io_ooo_to_mem_tlbCsr_satp_mode = 8;
         target.copy(current);
         target.io_ooo_to_mem_tlbCsr_priv_virt = 1;
+        target.io_ooo_to_mem_tlbCsr_priv_fenceVirt = 1;
         target.io_ooo_to_mem_tlbCsr_satp_ppn++;
         dynamic_child.build_mapping_maintenance_steps(current,target);
         foreach (dynamic_child.maintenance_steps[i])
@@ -229,6 +231,7 @@ class memblock_virtualization_framework_selftest_vseq extends virtual_base_seque
                          "Guest target attempted HS fence in VS context");
         current.copy(target);
         target.io_ooo_to_mem_tlbCsr_priv_virt = 0;
+        target.io_ooo_to_mem_tlbCsr_priv_fenceVirt = 0;
         dynamic_child.build_mapping_maintenance_steps(current,target);
         require_true(dynamic_child.maintenance_steps.size() == 5 &&
             dynamic_child.maintenance_steps[2] == memblock_dynamic_csr_change_sequence::FENCE_HS,

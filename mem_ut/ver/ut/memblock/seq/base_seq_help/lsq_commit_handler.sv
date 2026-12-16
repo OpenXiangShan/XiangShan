@@ -21,8 +21,11 @@ class lsq_commit_handler extends uvm_object;
     memblock_rob_key_t modeled_rob_deq_ptr;
     bit                modeled_rob_deq_ptr_initialized;
     bit                modeled_head_valid;
-    // 中文注释：最后一个已成功提交 batch 的 tail key 只作为 DUT 的保守
-    // pendingPtr watermark。它不是新的 ROB head，也不参与 pending* 判定。
+    // 中文注释：没有下一软件head时保持最后实际出队边界；reset清零，正常/控制
+    // 提交设置后继，fault终态保存异常head本身，避免token回收后退回旧watermark/零。
+    memblock_rob_key_t idle_rob_deq_ptr;
+    // 中文注释：最后一个已成功提交batch/control的key；只记录正常提交位置。
+    // 不表示fault终态，也不直接作为空闲ROB head；空闲边界由idle_rob_deq_ptr保存。
     memblock_rob_key_t committed_rob_watermark;
     bit                committed_rob_watermark_valid;
     bit                fault_head_waiting;
@@ -44,6 +47,7 @@ class lsq_commit_handler extends uvm_object;
         lsq_ctrl          = null;
         commit_cursor_uid = 0;
         modeled_rob_deq_ptr = '{default:'0};
+        idle_rob_deq_ptr = '{default:'0};
         modeled_rob_deq_ptr_initialized = 1'b0;
         modeled_head_valid = 1'b0;
         committed_rob_watermark = '{default:'0};
@@ -92,6 +96,7 @@ class lsq_commit_handler extends uvm_object;
         end
         commit_cursor_uid = 0;
         modeled_rob_deq_ptr = '{default:'0};
+        idle_rob_deq_ptr = '{default:'0};
         modeled_rob_deq_ptr_initialized = 1'b0;
         modeled_head_valid = 1'b0;
         committed_rob_watermark = '{default:'0};
@@ -237,6 +242,8 @@ class lsq_commit_handler extends uvm_object;
                                                  fault_head_dynamic_epoch)) begin
             data.complete_fault_redirect_resource(fault_head_uid);
         end
+        // 异常token的软件终态不是正常ROB提交；最终空闲保持fault key，不取后继。
+        idle_rob_deq_ptr = fault_head_rob_key;
         set_commit_cursor_uid(fault_head_uid + 1, "finish_fault_head_terminal");
         if (atomic_fault) begin
             data.release_atomic_barrier_after_terminal(fault_head_uid);
@@ -412,7 +419,7 @@ class lsq_commit_handler extends uvm_object;
         end
         if (commit_cursor_uid == data.main_trans_num) begin
             modeled_head_valid = 1'b0;
-            modeled_rob_deq_ptr = '{default:'0};
+            modeled_rob_deq_ptr = idle_rob_deq_ptr;
             return;
         end
         status = data.get_status(commit_cursor_uid);
@@ -619,6 +626,24 @@ class lsq_commit_handler extends uvm_object;
         return data.store_fault_blocks_pending_ptr(uid);
     endfunction:head_pending_ptr_blocked
 
+    // 抽象职责：从最终允许提交的列表计算RegNext(next_out)对应的ROB head；
+    // 普通/控制提交推进，fault与无提交保持。只读status，不修改提交游标/资格。
+    function memblock_rob_key_t project_pending_ptr_next(
+            input memblock_uid_t commit_uids[$],
+            input bit has_control = 0,
+            input memblock_uid_t control_uid = 0);
+        memblock_rob_key_t next_key;
+        ensure_modeled_rob_deq_ptr_initialized();
+        next_key = modeled_rob_deq_ptr;
+        if (!modeled_head_valid) next_key = idle_rob_deq_ptr;
+        if (commit_uids.size() != 0)
+            next_key = rob_order_util::rob_advance(
+                data.get_status(commit_uids[commit_uids.size()-1]).get_rob_key(), 1);
+        else if (has_control)
+            next_key = rob_order_util::rob_advance(data.get_status(control_uid).get_rob_key(), 1);
+        return next_key;
+    endfunction:project_pending_ptr_next
+
     function void clear_lsqcommit_xaction(input lsqcommit_agent_agent_xaction tr);
         if (tr == null) begin
             `uvm_fatal("LSQ_COMMIT", "clear_lsqcommit_xaction got null transaction")
@@ -626,13 +651,13 @@ class lsq_commit_handler extends uvm_object;
         ensure_modeled_rob_deq_ptr_initialized();
         // 中文注释：modeled head 有效时无条件发布其完整 key；active-map 命中只由
         // build_lsqcommit_xaction() 用于 pendingst/pendingMMIOld，不能反向决定 pendingPtr。
-        // modeled head 无效时才允许发布 final committed watermark。
+        // modeled head无效时发布idle_rob_deq_ptr；该边界区分正常提交后继与fault保持。
         if (modeled_head_valid && !head_pending_ptr_blocked(commit_cursor_uid)) begin
             tr.io_ooo_to_mem_lsqio_pendingPtr_flag  = modeled_rob_deq_ptr.flag;
             tr.io_ooo_to_mem_lsqio_pendingPtr_value = modeled_rob_deq_ptr.value;
-        end else if (committed_watermark_publishable()) begin
-            tr.io_ooo_to_mem_lsqio_pendingPtr_flag  = committed_rob_watermark.flag;
-            tr.io_ooo_to_mem_lsqio_pendingPtr_value = committed_rob_watermark.value;
+        end else if (!modeled_head_valid) begin
+            tr.io_ooo_to_mem_lsqio_pendingPtr_flag  = idle_rob_deq_ptr.flag;
+            tr.io_ooo_to_mem_lsqio_pendingPtr_value = idle_rob_deq_ptr.value;
         end else if (modeled_head_valid) begin
             // 中文注释：没有已提交 watermark 的初始 pending fault 使用当前 head 的
             // 前一 ROB key，确保 StoreQueue 的 isNotAfter 比较不会把 fault SQ entry
@@ -658,6 +683,15 @@ class lsq_commit_handler extends uvm_object;
             tr.io_ooo_to_mem_lsqio_pendingPtr_flag  = 1'b0;
             tr.io_ooo_to_mem_lsqio_pendingPtr_value = '0;
         end
+        // 中文注释：next使用真实modeled head；历史store-fault的pendingPtr阻塞替代值
+        // 不代表ROB已提交，不得传播到next。最终空闲使用区分正常后继与fault保持的idle_rob_deq_ptr。
+        if (modeled_head_valid) begin
+            tr.io_ooo_to_mem_lsqio_pendingPtrNext_flag = modeled_rob_deq_ptr.flag;
+            tr.io_ooo_to_mem_lsqio_pendingPtrNext_value = modeled_rob_deq_ptr.value;
+        end else begin
+            tr.io_ooo_to_mem_lsqio_pendingPtrNext_flag = idle_rob_deq_ptr.flag;
+            tr.io_ooo_to_mem_lsqio_pendingPtrNext_value = idle_rob_deq_ptr.value;
+        end
         tr.io_ooo_to_mem_lsqio_pendingst        = 1'b0;
         tr.io_ooo_to_mem_lsqio_pendingMMIOld    = 1'b0;
         tr.io_ooo_to_mem_lsqio_scommit          = '0;
@@ -671,6 +705,7 @@ class lsq_commit_handler extends uvm_object;
                                           output bit has_fault_head,
                                           output memblock_uid_t fault_uid);
         memblock_uid_t head_uid;
+        memblock_rob_key_t next_key;
         bit has_head;
 
         ensure_handles();
@@ -725,6 +760,9 @@ class lsq_commit_handler extends uvm_object;
                 tr.io_ooo_to_mem_lsqio_scommit++;
             end
         end
+        next_key = project_pending_ptr_next(commit_uids);
+        tr.io_ooo_to_mem_lsqio_pendingPtrNext_flag = next_key.flag;
+        tr.io_ooo_to_mem_lsqio_pendingPtrNext_value = next_key.value;
         // Diagnostic-only publication.  The uncache monitor consumes this
         // snapshot with the DUT sample token to distinguish a head allocation
         // failure from an already-owned younger entry.
@@ -875,8 +913,9 @@ class lsq_commit_handler extends uvm_object;
         end
         // 中文注释：保存已知的 batch tail，而不是算术推导下一个 ROB key。
         // 若后续仍有 active UID，rebase 会以权威 status key 覆盖它；若本批
-        // 是最后一批，则该 key 作为 pendingPtr watermark 继续发布。
+        // 是最后一批，则发布该key的环形后继作为空队列出队边界。
         batch_tail_rob_key = data.get_status(uids[uids.size() - 1]).get_rob_key();
+        idle_rob_deq_ptr = rob_order_util::rob_advance(batch_tail_rob_key, 1);
         committed_rob_watermark = batch_tail_rob_key;
         committed_rob_watermark_valid = 1'b1;
         set_commit_cursor_uid(uids[uids.size() - 1] + 1,
@@ -919,6 +958,7 @@ class lsq_commit_handler extends uvm_object;
             `uvm_fatal("CONTROL_COMMIT",
                        $sformatf("control uid=%0d failed to reach terminal_done after commit", uid))
         end
+        idle_rob_deq_ptr = rob_order_util::rob_advance(control_rob_key, 1);
         committed_rob_watermark = control_rob_key;
         committed_rob_watermark_valid = 1'b1;
         set_commit_cursor_uid(uid + 1, "mark_control_rob_commit_uid");
@@ -1170,6 +1210,7 @@ class lsq_commit_handler extends uvm_object;
                 data.release_atomic_barrier_after_terminal(uid);
         end
         if (frame.commit_uids.size() != 0) begin
+            idle_rob_deq_ptr = rob_order_util::rob_advance(frame.commit_keys[frame.commit_keys.size()-1], 1);
             committed_rob_watermark = frame.commit_keys[frame.commit_keys.size()-1];
             committed_rob_watermark_valid = 1;
             set_commit_cursor_uid(frame.commit_uids[frame.commit_uids.size()-1]+1, "backend_sample");
@@ -1182,6 +1223,7 @@ class lsq_commit_handler extends uvm_object;
             status.last_event_cycle = $time;
             data.publish_commit_event(frame.uid, MEMBLOCK_COMMIT_CONTROL);
             data.try_retire_control_committed_uid(frame.uid);
+            idle_rob_deq_ptr = rob_order_util::rob_advance(frame.rob_key, 1);
             committed_rob_watermark = frame.rob_key;
             committed_rob_watermark_valid = 1;
             set_commit_cursor_uid(frame.uid+1, "backend_control_sample");
