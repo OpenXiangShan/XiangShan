@@ -192,6 +192,7 @@ object CSRBundles {
   }
 
   class CSRCustomState(implicit p: Parameters) extends Bundle {
+    val qos = Output(new xiangshan.QosTag)
     // Prefetcher
     val pfCtrl = Output(new PrefetchCtrl)
     // Load violation predictor
