@@ -116,7 +116,6 @@ MODELED_RUNTIME_PRODUCER_GAP_BIN_IDS = frozenset(
     {
         "BIN-901",
         "BIN-909",
-        "BIN-951",
         "BIN-952",
         "BIN-955",
         "BIN-956",
