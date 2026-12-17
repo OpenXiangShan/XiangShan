@@ -8,7 +8,8 @@ import re
 
 
 NODES = tuple(f"node{i:03d}" for i in (*range(4, 10), *range(20, 29), *range(36, 41)))
-SMOKE_POINTS = {"bfs_youtube": "2", "sssp_orkut": "79"}
+# DefaultConfig emits .rob, while KunminghuV2Config includes the Chisel instance.
+ROB = r"\.rob(?:\.RobImp@[0-9a-fA-F]+)?: "
 
 
 def server_list(servers):
@@ -23,17 +24,7 @@ def server_list(servers):
 
 def plan(profile, selection):
     data = json.loads(profile.read_text())
-    smoke = profile.name == "checkpoints_smoke.json"
-    if smoke:
-        # Keep the original per-point weights, including partial coverage for Orkut.
-        full = json.loads(profile.with_name("checkpoints_all.json").read_text())
-        expected = {
-            name: {**full[name], "points": {point: full[name]["points"][point]}}
-            for name, point in SMOKE_POINTS.items()
-        }
-        if data != expected:
-            raise ValueError("GAP smoke checkpoints do not match the published GAP release")
-    elif len(data) != 54 or sum(len(e["points"]) for e in data.values()) != 412:
+    if len(data) != 54 or sum(len(e["points"]) for e in data.values()) != 412:
         raise ValueError("Expected the full GAP release with 54 workloads and 412 checkpoints")
 
     # Match perf_trigger's prefix semantics. A trailing comma would select everything.
@@ -42,7 +33,7 @@ def plan(profile, selection):
         if not prefix or not any(name.startswith(prefix) for name in data):
             raise ValueError(f"Empty or unknown GAP workload prefix: {prefix!r}")
 
-    checkpoints = []
+    checkpoints = {}
     for name, entry in data.items():
         if prefixes and not name.startswith(prefixes):
             continue
@@ -51,16 +42,18 @@ def plan(profile, selection):
             raise ValueError(f"Invalid GAP RAM size for {name}: {ram}")
         points = entry["points"]
         weights = [float(value) for value in points.values()]
-        if not all(0 <= w <= 1 for w in weights) or (not smoke and abs(math.fsum(weights) - 1) > 1e-5):
+        if not all(0 <= w <= 1 for w in weights) or abs(math.fsum(weights) - 1) > 1e-5:
             raise ValueError(f"Invalid GAP coverage for {name}")
         for point, weight in points.items():
             suffix = f"_{point}_{float(weight):.6f}"
             image = profile.parent.parent / "checkpoint" / name / point / f"{suffix}_memory_.zstd"
             if not image.is_file():
                 raise FileNotFoundError(image)
-            checkpoints.append(name + suffix)
-    if not checkpoints or len(set(checkpoints)) != len(checkpoints):
-        raise ValueError("Empty or duplicate GAP checkpoint selection")
+            if name + suffix in checkpoints:
+                raise ValueError(f"Duplicate GAP checkpoint: {name + suffix}")
+            checkpoints[name + suffix] = (name, float(weight), int(entry["insts"]))
+    if not checkpoints:
+        raise ValueError("Empty GAP checkpoint selection")
     return checkpoints
 
 
@@ -77,13 +70,16 @@ def check_replay(directory):
     def counters(pattern):
         return [int(v.replace(",", "")) for v in re.findall(pattern, log)]
 
-    insts = counters(r"\.rob: commitInstr,\s+([\d,]+)")
-    cycles = counters(r"\.rob: clock_cycle,\s+([\d,]+)")
+    insts = counters(ROB + r"commitInstr,\s+([\d,]+)")
+    cycles = counters(ROB + r"clock_cycle,\s+([\d,]+)")
     frontend = counters(r"\.core\.frontend\.inner: numCycles,\s+([\d,]+)")
     retired = counters(r"Core-0 instrCnt = ([\d,]+), cycleCnt =")
     # The shared scorer takes the last ROB counters. Require two complete phases.
     if len(insts) != 2 or len(cycles) != 2 or min(cycles) <= 0 or len(retired) != 1:
-        raise ValueError(f"{directory.name}: missing or ambiguous phase counters")
+        raise ValueError(
+            f"{directory.name}: expected two ROB phases and one retirement total, "
+            f"got commitInstr={insts}, clock_cycle={cycles}, instrCnt={retired}"
+        )
     if frontend and frontend != cycles:
         raise ValueError(f"{directory.name}: frontend and ROB cycles disagree")
     if (
@@ -93,6 +89,7 @@ def check_replay(directory):
         or abs(sum(insts) - retired[0]) > 64
     ):
         raise ValueError(f"{directory.name}: invalid GAP replay window {insts}, total {retired[0]}")
+    return cycles[1] / insts[1]
 
 
 def check_report(score, checkpoints):
@@ -100,9 +97,29 @@ def check_report(score, checkpoints):
     count = str(len(checkpoints))
     if matches != [(count, count)]:
         raise ValueError(f"Expected {count}/{count} GAP checkpoints, found {matches}")
-    for name in checkpoints:
-        check_replay(score.parent / name)
-    print(f"Verified {count}/{count} GAP checkpoints with DiffTest and both replay phases")
+
+    groups = {}
+    roi_insts = {}
+    for directory, (workload, weight, insts) in checkpoints.items():
+        cpi = check_replay(score.parent / directory)
+        groups.setdefault(workload, []).append((weight, cpi))
+        roi_insts[workload] = insts
+
+    # Match gem5's GAP report: normalize the weighted CPI before inverting it.
+    summary = {}
+    print("workload points coverage CPI IPC")
+    for workload, pairs in sorted(groups.items()):
+        coverage = math.fsum(weight for weight, _ in pairs)
+        cpi = math.fsum(weight * value for weight, value in pairs) / coverage
+        ipc = 1 / cpi
+        summary[workload] = dict(
+            points=len(pairs), coverage=coverage, cpi=cpi, ipc=ipc, roi_insts=roi_insts[workload]
+        )
+        print(workload, len(pairs), f"{coverage:.7f}", f"{cpi:.6f}", f"{ipc:.6f}")
+    print(f"Checkpoints     : {count}/{count}")
+    (score.parent / "metrics_summary.json").write_text(
+        json.dumps(summary, indent=2, allow_nan=False) + "\n"
+    )
 
 
 def main():

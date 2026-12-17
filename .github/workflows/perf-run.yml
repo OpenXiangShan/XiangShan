@@ -95,7 +95,7 @@ jobs:
       MAX_CYCLES: ${{ inputs.max_cycles }}
     steps:
       - name: Check out GAP helpers
-        if: startsWith(inputs.benchmark_type, 'gap-')
+        if: inputs.benchmark_type == 'gap-1.0c'
         uses: actions/checkout@v7
         with:
           ref: ${{ github.workflow_sha }}
@@ -113,12 +113,8 @@ jobs:
           SPEC_DIR="${{ inputs.spec_dir }}"
           echo "SPEC_DIR=${SPEC_DIR}" >> "$GITHUB_ENV"
           GAP_ROOT=/nfs/home/share/checkpoints_profiles/gap_pickle_20261214T111044Z
-          GAP_JSON=""
-          case "$BENCH" in
-            gap-smoke) GAP_JSON="$GAP_ROOT/json/checkpoints_smoke.json" ;;
-            gap-1.0c)  GAP_JSON="$GAP_ROOT/json/checkpoints_all.json" ;;
-          esac
-          if [[ -n "$GAP_JSON" ]]; then
+          if [[ "$BENCH" == gap-1.0c ]]; then
+            GAP_JSON="$GAP_ROOT/json/checkpoints_all.json"
             if [[ -n "$WARMUP$MAX_INSTR$MAX_CYCLES" || "$EMULATOR" != gsim || "${{ inputs.disable_diff }}" == true ]]; then
               echo 'GAP requires gsim, DiffTest and the fixed replay window' >&2
               exit 1
@@ -144,7 +140,7 @@ jobs:
 
           # set CKPT_HOME
           case "$BENCH" in
-            gap-smoke|gap-1.0c)
+            gap-1.0c)
               echo "CKPT_HOME=$GAP_ROOT/checkpoint" >> "$GITHUB_ENV"
               ;;
             spec06-rva23-novec-gcc16*)
@@ -169,7 +165,7 @@ jobs:
 
           # set CKPT_JSON_PATH
           case "$BENCH" in
-            gap-smoke|gap-1.0c)
+            gap-1.0c)
               echo "CKPT_JSON_PATH=$GAP_JSON" >> "$GITHUB_ENV"
               ;;
             spec06-rva23-novec-gcc16-0.3c)
@@ -221,7 +217,7 @@ jobs:
           esac
 
           RESULT_DIR="$SPEC_DIR"
-          if [[ -n "$GAP_JSON" ]]; then
+          if [[ "$BENCH" == gap-1.0c ]]; then
             RESULT_DIR="$SPEC_DIR/gap-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
             mkdir -- "$RESULT_DIR"
             install -m 755 "$GITHUB_WORKSPACE/.perf-workflow/scripts/ci/gap-emu.py" "$RESULT_DIR/emu-$EMULATOR"
@@ -244,7 +240,7 @@ jobs:
         run: |
           cd "$SCRIPTS_HOME/perf_trigger"
           EXTRA_OPTS=()
-          if [[ "$BENCH" == gap-* ]]; then
+          if [[ "$BENCH" == gap-1.0c ]]; then
             EXTRA_OPTS+=(--warmup 20001024 --max-instr 40001152)
           else
             if [[ -n "$WARMUP" ]]; then
@@ -275,15 +271,25 @@ jobs:
             "${EXTRA_OPTS[@]}"
 
       - name: Generate report
+        id: report
         run: |
           cd "$SCRIPTS_HOME/perf_trigger"
+          REPORT_FILE="$SCORE_FILE"
+          if [[ "$BENCH" == gap-1.0c ]]; then
+            REPORT_FILE="$RESULT_DIR/perf-trigger-report.txt"
+          fi
           python3 main.py \
             --gcpt-path "$CKPT_HOME" \
             --json-path "$CKPT_JSON_PATH" \
             --result-path "$RESULT_DIR" \
             --benchmarks "$FILTER" \
             --report \
-            > "$SCORE_FILE"
+            > "$REPORT_FILE"
+          if [[ "$BENCH" == gap-1.0c ]]; then
+            python3 "$GAP_CHECK" "$CKPT_JSON_PATH" "$FILTER" --score="$REPORT_FILE" > "$SCORE_FILE"
+            echo "RAW_REPORT=$REPORT_FILE" >> "$GITHUB_OUTPUT"
+            echo "METRICS=$RESULT_DIR/metrics_summary.json" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Generate GitHub summary
         shell: bash
@@ -295,8 +301,7 @@ jobs:
           echo '' >> $GITHUB_STEP_SUMMARY
           echo '```' >> $GITHUB_STEP_SUMMARY
 
-          if [[ "$BENCH" == gap-* ]]; then
-            python3 "$GAP_CHECK" "$CKPT_JSON_PATH" "$FILTER" --score="$SCORE_FILE"
+          if [[ "$BENCH" == gap-1.0c ]]; then
             exit 0
           fi
           # if is custom and checkpoint_path is empty, then the benchmark is a workload list, which does not have a score, so we don't show the key indicators
@@ -315,4 +320,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: ${{ inputs.artifact_name }}
-          path: ${{ steps.set_env.outputs.SCORE_FILE }}
+          path: |
+            ${{ steps.set_env.outputs.SCORE_FILE }}
+            ${{ steps.report.outputs.RAW_REPORT }}
+            ${{ steps.report.outputs.METRICS }}
