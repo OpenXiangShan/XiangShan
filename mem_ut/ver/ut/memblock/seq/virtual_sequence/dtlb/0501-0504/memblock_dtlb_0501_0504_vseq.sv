@@ -48,6 +48,7 @@ class memblock_dtlb_0501_0504_vseq extends memblock_dtlb_0401_0402_vseq;
     endtask
     task set_filter_request(input int g,input int p,input bit [37:0] vpn,input int stage=0,input bit gpa=0);
         string q;q=$sformatf("%s.io_tlb_req_%0d",filter_path(g),p);
+        drive({q,"_bits_fromHwPrefetch"},0);
         drive({q,"_bits_vpn"},vpn);drive({q,"_bits_s2xlate"},stage);drive({q,"_bits_getGpa"},gpa);drive({q,"_valid"},1);
     endtask
     // 抽象职责：采样当前真实enq和index，下一拍核对slot实际有效与内容；不读取模型聚合期望。

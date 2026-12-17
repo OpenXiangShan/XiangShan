@@ -6,9 +6,9 @@
 +incdir+./virtual_sequence
 +incdir+./virtual_sequence/store_unit/0102_20261104
 +incdir+./virtual_sequence/soft_test
-+incdir+./virtual_sequence/dtlb_0101
-+incdir+./virtual_sequence/dtlb_0102
-+incdir+./virtual_sequence/dtlb_0103_0105
++incdir+./virtual_sequence/dtlb/0101
++incdir+./virtual_sequence/dtlb/0102
++incdir+./virtual_sequence/dtlb/0103-0105
 +incdir+./virtual_sequence/dtlb/0201-0204
 +incdir+./virtual_sequence/dtlb/0301-0305
 +incdir+./virtual_sequence/dtlb/0306-0307

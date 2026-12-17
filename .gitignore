@@ -373,7 +373,8 @@ simulator_out.txt
 *.log
 *.err
 
-# Keep only the simulation Makefile under version control. All generated
+# Keep simulation build inputs under version control. All generated
 # simulator state, logs, waves, coverage data and local debug files stay local.
 /mem_ut/ver/ut/memblock/sim/*
 !/mem_ut/ver/ut/memblock/sim/Makefile
+!/mem_ut/ver/ut/memblock/sim/dtlb_report_sync.py

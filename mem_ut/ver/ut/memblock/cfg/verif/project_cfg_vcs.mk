@@ -114,6 +114,8 @@ SIMV_OPTIONS += +ntb_random_seed=$(seed_tmp)
 SIMV_OPTIONS += +UVM_TESTNAME=${tc}
 SIMV_OPTIONS += +UVM_VERBOSITY=${pl}
 SIMV_OPTIONS += +TEST_MODE=${mode}
+# 自动报告需要完整bin范围，以准确区分模型版本。
+SIMV_OPTIONS += -covg_dump_range
 SIMV_OPTIONS += ${udr}
 SIMV_OPTIONS += +UVM_TIMEOUT=${timeout_ns}
 SIMV_OPTIONS += +VSEQ_MAIN=${ts}
@@ -123,6 +125,12 @@ ifeq ($(ccov),on)
 SIMV_OPTIONS += ${COVER_OPTIONS}
 SIMV_OPTIONS += ${COVER_DIR}
 SIMV_OPTIONS += ${COV_CM_NAME}
+endif
+# 仅开功能覆盖时也必须为每个tc/seq/cfg/seed保存独立数据库。
+ifeq ($(fcov),on)
+ifneq ($(ccov),on)
+SIMV_OPTIONS += ${COVER_DIR} ${COV_CM_NAME}
+endif
 endif
 SIMV_OPTIONS += +fsdb+gate=off #close
 

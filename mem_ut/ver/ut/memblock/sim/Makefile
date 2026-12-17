@@ -7,8 +7,8 @@
 ##=========================================================
 
 #include ../../../../scr/verif/project_cfg.mk
-# RTL 源码根目录可由本地环境覆盖；未设置时沿用当前测试框架 worktree 的 RTL。
-MEMBLOCK_RTL_HOME ?= $(MEMBLOCK_XS_HOME)
+# RTL 源码根目录可由本地环境覆盖；未设置时使用外置 Xiangshan_rtl worktree 的 RTL。
+MEMBLOCK_RTL_HOME ?= /nfs/home/wangyan/Memblock_env_20260908/Xiangshan_rtl/XiangShan
 export MEMBLOCK_RTL_HOME
 EFFECTIVE_PLUSARGS = $(strip \
 	$(if $(strip $(plus_file)), \
@@ -26,7 +26,7 @@ USER_CFG_LOCAL ?= ../cfg/user_cfg.local.sv
 USER_CFG_LOCAL_TEMPLATE ?= ../cfg/user_cfg.local.default.sv
 
 USER_COMPILE_CFG_LOCAL := ../cfg/user_compile_cfg.local.svh
-USER_COMPILE_CFG_LOCAL_TEMPLATE := ../cfg/user_compile_cfg.local.default.svh
+USER_COMPILE_CFG_LOCAL_TEMPLATE := $(or $(wildcard ../cfg/user_compile_cfg.local.default.svh),/dev/null)
 
 REMOTE_HOST ?= eda01
 REMOTE_WORKDIR ?= $(CURR_DIR)
@@ -49,10 +49,10 @@ ensure_user_cfg_local:
 		echo "Created $(USER_CFG_LOCAL) from $(USER_CFG_LOCAL_TEMPLATE)"; \
 	fi
 
-# 编译宏与运行期 user_cfg 分开：缺少本地编译配置时生成全关闭模板。
+# 优先使用本地模板，缺少模板时生成空编译头，所有可选宏默认关闭。
 ensure_user_compile_cfg_local:
 	@if [ ! -f "$(USER_COMPILE_CFG_LOCAL)" ]; then \
-		cp "$(USER_COMPILE_CFG_LOCAL_TEMPLATE)" "$(USER_COMPILE_CFG_LOCAL)"; \
+		cp "$(USER_COMPILE_CFG_LOCAL_TEMPLATE)" "$(USER_COMPILE_CFG_LOCAL)" || exit 1; \
 		echo "Created $(USER_COMPILE_CFG_LOCAL) from $(USER_COMPILE_CFG_LOCAL_TEMPLATE)"; \
 	fi
 
@@ -73,6 +73,7 @@ eda_compile:
 	timeout_ns='$(timeout_ns)' simv_by_tc='$(simv_by_tc)' xprop='$(xprop)' \
 	partcmp_op='$(partcmp_op)' initreg='$(initreg)' regr_ini='$(regr_ini)' \
 	time_mem_chk='$(time_mem_chk)' gui_on='$(gui_on)' SIM_TOOLS='$(REMOTE_SIM_TOOLS)' \
+	DTLB_REPORT_DEFER='$(DTLB_REPORT_DEFER)' DTLB_REPORT_PYTHON='$(DTLB_REPORT_PYTHON)' \
 	'$(REMOTE_WRAPPER)' sync compile
 
 eda_batch_run:
@@ -86,6 +87,7 @@ eda_batch_run:
 	timeout_ns='$(timeout_ns)' simv_by_tc='$(simv_by_tc)' xprop='$(xprop)' \
 	partcmp_op='$(partcmp_op)' initreg='$(initreg)' regr_ini='$(regr_ini)' \
 	time_mem_chk='$(time_mem_chk)' gui_on='$(gui_on)' SIM_TOOLS='$(REMOTE_SIM_TOOLS)' \
+	DTLB_REPORT_DEFER='$(DTLB_REPORT_DEFER)' DTLB_REPORT_PYTHON='$(DTLB_REPORT_PYTHON)' \
 	'$(REMOTE_WRAPPER)' sync batch_run
 
 eda_run:
@@ -99,6 +101,7 @@ eda_run:
 	timeout_ns='$(timeout_ns)' simv_by_tc='$(simv_by_tc)' xprop='$(xprop)' \
 	partcmp_op='$(partcmp_op)' initreg='$(initreg)' regr_ini='$(regr_ini)' \
 	time_mem_chk='$(time_mem_chk)' gui_on='$(gui_on)' SIM_TOOLS='$(REMOTE_SIM_TOOLS)' \
+	DTLB_REPORT_DEFER='$(DTLB_REPORT_DEFER)' DTLB_REPORT_PYTHON='$(DTLB_REPORT_PYTHON)' \
 	'$(REMOTE_WRAPPER)' sync run
 
 eda_run_bg:
@@ -112,6 +115,7 @@ eda_run_bg:
 	timeout_ns='$(timeout_ns)' simv_by_tc='$(simv_by_tc)' xprop='$(xprop)' \
 	partcmp_op='$(partcmp_op)' initreg='$(initreg)' regr_ini='$(regr_ini)' \
 	time_mem_chk='$(time_mem_chk)' gui_on='$(gui_on)' SIM_TOOLS='$(REMOTE_SIM_TOOLS)' \
+	DTLB_REPORT_DEFER='$(DTLB_REPORT_DEFER)' DTLB_REPORT_PYTHON='$(DTLB_REPORT_PYTHON)' \
 	'$(REMOTE_WRAPPER)' async run
 
 eda_status:

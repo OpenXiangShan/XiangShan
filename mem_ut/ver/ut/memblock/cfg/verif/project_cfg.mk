@@ -150,11 +150,33 @@ run: compile batch_run
 sysc_comp:
 	$(SYSC_COMP_OPTS)
 
+# DTLB 报告发布只使用已完成仿真；编译阶段先固定来源指纹。
+DTLB_REPORT_PYTHON ?= /nfs/tools/anaconda3/bin/python
+DTLB_REPORT_DEFER ?= 0
+
 compile:test_dir sysc_comp
 	${SIM_TOOLS} ${CMP_OPTIONS} ${RTL_LIST} ${TB_LIST}
+	@if [ "$(SIM_TOOLS)" = "vcs" ]; then \
+	  $(DTLB_REPORT_PYTHON) ./dtlb_report_sync.py compile --mode "$(mode)" --fcov "$(fcov)" --executable "$(CMP_OUT_SIMV)"; \
+	fi
 
 batch_run:test_dir
-	${RUN_CMD}
+	@dtlb_started=$$(date +%s); \
+	dtlb_prepared=skipped; \
+	if [ "$(SIM_TOOLS)" = "vcs" ]; then \
+	  dtlb_prepared=$$($(DTLB_REPORT_PYTHON) ./dtlb_report_sync.py prepare --mode "$(mode)" --log "$(word 2,$(SIMV_LOG))" --coverage-name "$(COV_CM_NAME)" --fcov "$(fcov)" --defer "$(DTLB_REPORT_DEFER)") || exit $$?; \
+	fi; \
+	${RUN_CMD}; dtlb_sim_rc=$$?; \
+	dtlb_report_rc=0; \
+	if [ "$(SIM_TOOLS)" = "vcs" ]; then \
+	  $(DTLB_REPORT_PYTHON) ./dtlb_report_sync.py run \
+	    --prepared "$$dtlb_prepared" --mode "$(mode)" --fcov "$(fcov)" --log "$(word 2,$(SIMV_LOG))" \
+	    --coverage-name "$(COV_CM_NAME)" --tc "$(tc)" --ts "$(ts)" --cfg "$(cfg)" \
+	    --seed "$(seed_tmp)" --returncode "$$dtlb_sim_rc" --started-epoch "$$dtlb_started" \
+	    --defer "$(DTLB_REPORT_DEFER)" || dtlb_report_rc=$$?; \
+	fi; \
+	if [ $$dtlb_sim_rc -ne 0 ]; then exit $$dtlb_sim_rc; fi; \
+	exit $$dtlb_report_rc
 
 rtl:test_dir
 	${SIM_TOOLS} ${CMP_OPTIONS} ${RTL_LIST}

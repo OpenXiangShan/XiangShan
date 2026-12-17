@@ -5,14 +5,14 @@
 | 项目 | 内容 |
 |---|---|
 | RTL 版本 | V2 |
-| 分支 | `codex/pbmt-rm-l2tlb-20260902`（V2 基线：`mem_ut_uvm_v2`） |
-| 核验 commit | `afb16d65558c528cfb7b54c0015129753fa0de34` |
+| 分支 | 历史debug/no_translate：`codex/pbmt-rm-l2tlb-20260902`；本次配置链：`mem_ut_uvm_v2`（均为V2） |
+| 核验 commit | 历史debug/no_translate：`afb16d65558c528cfb7b54c0015129753fa0de34`；本次配置链与StoreUnit补充：`e5fa191370e29cb9f86c4867018a776d1541a20c` |
 | 权威源码 | `src/main/scala/xiangshan/backend/fu/PMP.scala`、`src/main/scala/xiangshan/backend/fu/PMA.scala`、`src/main/scala/xiangshan/mem/MemBlock.scala`、`src/main/scala/xiangshan/cache/mmu/TLB.scala`、`src/main/scala/xiangshan/cache/mmu/L2TLB.scala`、`src/main/scala/xiangshan/frontend/Frontend.scala`、`src/main/scala/xiangshan/backend/fu/NewCSR/NewCSR.scala` |
-| 最后核验日期 | `2026-09-02` |
+| 最后核验日期 | `2026-10-21`（本次新增配置链；历史no_translate证据保持原核验范围） |
 
 ## Flow 范围
 
-本文记录 V2 中进入 PMP/PMA 权限检查环境的两类行为：TLB CSR `priv.debug` 的权限作用范围，以及 DTLB `no_translate` 请求进入 PMP 路径时的 payload 生命周期。
+本文记录 V2 PMP/PMA配置、StoreUnit检查链，以及进入权限检查环境的两类历史行为：TLB CSR `priv.debug` 的权限作用范围，以及 DTLB `no_translate` 请求进入 PMP 路径时的 payload 生命周期。
 
 覆盖入口：
 
@@ -26,6 +26,60 @@
 - 页表 PTE 的 `U/R/W/X/A/D` 权限判定。
 - `mxr/sum/vmxr/vsum/spvp/imode/dmode/virt` 的页权限语义。
 - Debug trigger、DRET、Debug CSR 写权限等非 PMP/PMA flow。
+
+## 配置来源、初始化与StoreUnit S2（2026-10-21补充）
+
+本节基于V2 `mem_ut_uvm_v2`，commit `e5fa191370e29cb9f86c4867018a776d1541a20c`，不把本次静态核对扩大为后文历史load no_translate缺陷的修复/复测结论。
+
+### 职责与条目规则
+
+PMP按有效访问身份约束物理区R/W/X，PMA描述物理区支持的R/W/X、缓存和原子属性。PMA也会拒绝不支持的操作。`PMPRespBundle.ld/st/instr=1`是拒绝条件；`mmio/atomic`是属性，不能统一当作fault位。`PMPChecker`把PMP、PMA与可选keyID拒绝结果合并；StoreUnit输入端名字`pmp`并不表示只有PMP参与。
+
+`PMParameters`默认`NumPMP=64/NumPMPReal=32`、`NumPMA=64/NumPMAReal=32`、`PlatformGrain=12`即4KB；`SoCParameters.PAddrBits=48`。CSR预留编号空间不等于实际检查64项。粗粒度下NA4不支持，cfg和地址读写按粒度规整。PMP复位cfg/addr/mask均0，PMA从SoC表初始化。
+
+硬件条目低编号优先，匹配后还检查整次访问对齐/覆盖。S/U PMP无匹配默认拒绝；M态可绕过未锁定保护，锁定条目仍约束。PMA始终检查属性，不用M态保护绕过。L锁定还会限制锁定TOR前一条地址的改写。TOR下界是前一个硬件条目地址，即使前条OFF；NAPOT按base与2幂范围编码。
+
+### 默认PMA表的真实顺序
+
+`PMAConfigs`补足32条后反转。硬件0—18号OFF，19—30号TOR依次覆盖以下左闭右开范围：
+
+| 条目 | 下界 | 上界 | 属性 |
+|---|---|---|---|
+| 19 | 0 | `0x10000000` | RW，非缓存 |
+| 20 | `0x10000000` | `0x20000000` | RWX，非缓存 |
+| 21 | `0x20000000` | `0x30010000` | RW，非缓存 |
+| 22 | `0x30010000` | `0x30050000` | RW，非缓存 |
+| 23 | `0x30050000` | `0x38020000` | RW，非缓存 |
+| 24 | `0x38020000` | `0x38021000` | RWX，非缓存；debug窗口另有门控 |
+| 25 | `0x38021000` | `0x38022000` | RW，非缓存 |
+| 26 | `0x38022000` | `0x39000000` | RW，非缓存 |
+| 27 | `0x39000000` | `0x39002000` | RW，非缓存 |
+| 28 | `0x39002000` | `0x3a000000` | 无R/W/X |
+| 29 | `0x3a000000` | `0x80000000` | RW，非缓存 |
+| 30 | `0x80000000` | `0x80000000000` | RWX、cacheable、atomic |
+
+31号是覆盖48位地址空间的NAPOT无权限兜底，低编号已匹配范围优先。这是生成默认值，不是运行时CSR转储，也不证明每个允许区都接有设备。
+
+### 配置与每次请求的链路
+
+```text
+SoCParameters.PMAConfigs（可由YamlParser替换）
+  -> NewCSR/PMAEntry复位和CSR字段
+合法CSR写 -> wrapper.custom.distribute_csr.w(valid,addr,data)
+  -> MemBlock.PMP中的PMP/PMA寄存器副本
+DTLB pmp请求(PA,size,cmd) + 当前特权/debug + 副本条目
+  -> PMPChecker(leaveHitMux=true)
+  -> StoreUnit.io.pmp（S2）
+  -> 最终SAF、实际uncache分类、SQ replenish
+```
+
+`PmacfgBase=0x7c0`、`PmaaddrBase=0x7c8`是香山自定义PMA CSR地址，并非通用RISC-V统一PMA配置接口。`PmemRanges`与`PMAConfigs`是独立参数，checker直接使用PMA条目；不能用PmemRanges代替PMA匹配。
+
+PBMT=PMA时，区域缓存类型来自PMA；PBMT NC/IO另标页级类型，但不能绕过PMP/PMA拒绝。StoreUnit的`actually_*`先要求TLB hit且无翻译AF/PF/GPF，防止无效PA污染物理区域判断。`pmp.mmio=!PMA.cfg.c`不是完整设备地址译码结果；`memBackTypeMM=!pmp.mmio`与最终PBMT类型也不相同。
+
+源码证据：`PMParameters.scala:26-60`；`system/SoC.scala:56-76`；`top/YamlParser.scala:90-99`；`NewCSR/CSRPMP.scala:15-55,80-116`；`NewCSR/CSRPMA.scala:15-84`；`wrapper/CSR.scala:378-392`；`MemBlock.scala:796-813,1259-1274`；`PMP.scala:84-115,291-365,405-459,592-623`；`PMA.scala:147-219,222-264`；`StoreUnit.scala:462-501`。
+
+关联：[StoreUnit综合Flow](store_unit_feature_flow.md)。
 
 ## 主流程图
 
@@ -293,6 +347,8 @@ noTranslateReg_1=1 + req_out_1_cmd=X
 |---|---|---|---|---|---|
 | 2026-07-16 | `0ec33be518d75ba9cbcf28bcf51118b68e8a0d96` | 首次建立，无旧结论修订 | `priv.debug` 影响 debug 地址窗口的 PMP/PMA entry match，间接影响 access fault/MMIO/atomic 属性；不直接影响 PTE 页权限 | 用户询问 `tlbCsr_priv_debug/priv_debug` 会影响哪些权限判断 | V2 CSR/control runtime plan、后续 debug-mode PMP/PMA 建模 |
 | 2026-09-02 | `afb16d65558c528cfb7b54c0015129753fa0de34` | 本文只覆盖 `priv.debug` 对 PMP/PMA entry match 的影响 | DTLB no-translate 可独立发起 PMP request，但 `cmd/size/hlvx` 未与该事件同源冻结，造成 X 或陈旧 payload | PBMT dynamic real-DUT smoke 在 LoadUnit1 的 NC/no-translate 路径观测到 X；独立 RTL 复核确认 | V2 DTLB/PMP/LoadUnit NC 路径；PBMT/RM real-DUT 联调暂时阻塞 |
+
+| 2026-10-21 | `e5fa191370e29cb9f86c4867018a776d1541a20c` | 主要记录debug匹配与历史load no_translate缺陷，没有StoreUnit所需配置来源和默认区域说明。 | 增补PMP/PMA职责、实际条目/粒度、反转TOR区域、合法CSR写广播到MemBlock副本以及S2/PBMT检查链；保留历史缺陷原有证据范围。 | StoreUnit初学者逐行手册要求配置来源和规则。 | V2 PMP/PMA配置与StoreUnit直接消费。 |
 
 ## 待确认项
 

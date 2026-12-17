@@ -259,6 +259,12 @@ mem_ut/ver/ut/memblock/cfg/memblock_compile_params.svh
 
 新增、调整或评审局部模块 RM/check 宏时，必须优先阅读 [RM 分析与构建规则](mem_ut_rm_analysis_build_rule.md)。
 
+当前 DTLB 实现使用 `MEMBLOCK_RM_DTLB_EN`，默认未定义、关闭。它统一隔离
+`mem_ut/ver/ut/memblock/subenv/subenv_dtlb/dtlb_rm` 下的模型、monitor、bind、辅助类型，
+以及顶层 RM 的标量 Load/Store 异常证据、提交比较和写回 X/Z 检查。
+公共模板只提供注释示例；个人编译头保留未定义即可沿用原环境。
+该开关独立于功能覆盖率，不要求 `fcov=on`；定义为 `0` 仍表示开启，关闭时应删除或注释定义并重新编译。
+
 每个新建局部模块使用一个 `MEMBLOCK_RM_<MODULE>_EN` 存在性宏，默认未定义。它控制
 `mem_ut/ver/ut/memblock/sub_env/<module>_env` 下的整套专属模型、monitor、interface、白盒检查、断言、bind，
 以及对应的 package 依赖、主 env 声明、构建、配置引用和连接；关闭时不能残留 DUT 内部层次引用或组件依赖。

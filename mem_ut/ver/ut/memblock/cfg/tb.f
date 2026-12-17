@@ -34,4 +34,5 @@
 -F ../seq/seq.f
 -F ../env/memblock_env.f
 -F ../tc/tc.f
+-F ../subenv/sub_env.f
 ../tb/top_tb.sv

@@ -769,11 +769,12 @@ WAVE_VALUE="off"; CCOV_VALUE="off"; FCOV_VALUE="off"
 [[ "$WAVE_ON" -eq 0 ]] || WAVE_VALUE="on"
 [[ "$COVERAGE_ON" -eq 0 ]] || CCOV_VALUE="on"
 [[ "$FCOV_ON" -eq 0 ]] || FCOV_VALUE="on"
-# 固定本轮功能覆盖率选择；缺少 local 时按 Makefile 将复制的默认模板计算。
+# 与 Makefile 一致，按本地编译头、本地模板、空文件的优先级计算摘要。
 USER_COMPILE_CFG="$SIM_DIR/../cfg/user_compile_cfg.local.svh"
 user_compile_cfg_hash() {
     local source="$USER_COMPILE_CFG"
     [[ -f "$source" ]] || source="$SIM_DIR/../cfg/user_compile_cfg.local.default.svh"
+    [[ -f "$source" ]] || source=/dev/null
     sha256sum "$source" | awk '{print $1}'
 }
 USER_COMPILE_CFG_HASH="$(user_compile_cfg_hash)" || exit 2

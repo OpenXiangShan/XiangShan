@@ -4,3 +4,4 @@ user_cfg.local.*.sv
 user_ctrl.local.*
 
 user_compile_cfg.local.svh
+user_compile_cfg.local.default.svh
