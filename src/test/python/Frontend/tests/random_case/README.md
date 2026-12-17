@@ -44,11 +44,12 @@ does not generate programs, invoke NEMU or DUT, repair failed qualification,
 replace termination/checker/monitor/oracle/ProgramMap checks, or grant canonical
 HIT. Missing or inconsistent evidence remains ineligible.
 
-DUT execution is never part of the default offline gate. Do not use `--mode dut`
-or enable `TB_RUN_DUT` without coord's loader-valid manifest/compatibility ledger
-and serialized slot handoff. Random
-evidence goes to ctrl for canonical review; audit does not edit canonical
-coverage, registry, sampler, or ctrl contracts.
+The nightly suite uses `--mode nightly` for local DUT replay. It checks the
+NEMU trace, ProgramMap, DUT timeline and required events, and collects RTL
+coverage. It runs without a coord contract and makes no native HIT claims.
+
+For formal coverage admission, `--mode dut` uses the published runtime
+contract and its SHA256. Random evidence goes to ctrl for canonical review.
 
 `fixtures/historical/*.sh.txt` are nonexecutable, SHA256-pinned test fixtures.
 Tests inspect their command semantics as text.

@@ -182,7 +182,12 @@ echo "[asm-to-jsonl] trace_jsonl: ${TRACE_JSONL_PATH}"
 echo "[asm-to-jsonl] python: ${PYTHON_BIN}"
 echo "[asm-to-jsonl] riscv_march: ${RISCV_MARCH}"
 
-"${RISCV_GCC}" \
+gcc_cmd=("${RISCV_GCC}")
+if [[ -n "${TB_RANDOM_GENERATOR_MANIFEST:-}" ]]; then
+  # Match random_case/program_map.py. The random program loads .text without a GOT.
+  gcc_cmd+=(-fno-pic)
+fi
+"${gcc_cmd[@]}" \
   "-march=${RISCV_MARCH}" \
   -mabi=lp64 \
   -static \

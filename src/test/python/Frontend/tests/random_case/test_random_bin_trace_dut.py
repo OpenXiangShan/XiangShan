@@ -140,27 +140,30 @@ def test_random_bin_trace(env, frontend_init_config):
         program_map=program_map,
         maximum_timeline_events=_timeline_event_limit(len(golden_trace_entries)),
     )
-    native_contract_path = timeline_path.with_suffix(".native-contract.json")
-    native_pin = freeze_runtime_contract(
-        env, output=native_contract_path,
-        coord_contract=Path(_require_env("TB_RANDOM_COORD_CONTRACT")),
-        coord_sha256=_require_env("TB_RANDOM_COORD_CONTRACT_SHA256"),
-        run_id=_require_env("TB_RUN_ID"),
-        minimum_dynamic_instructions=scenario.minimum_dynamic_instructions,
-        input_paths={"asm": Path(_require_env("TB_ASM_PATH")), "bin": binary_path,
-                     "trace": trace_path,
-                     "generator": Path(_require_env("TB_RANDOM_GENERATOR_MANIFEST")),
-                     "scenario": scenario_path},
-    )
+    native_pin = None
+    if os.getenv("TB_RANDOM_CAMPAIGN_MODE") != "nightly":
+        native_contract_path = timeline_path.with_suffix(".native-contract.json")
+        native_pin = freeze_runtime_contract(
+            env, output=native_contract_path,
+            coord_contract=Path(_require_env("TB_RANDOM_COORD_CONTRACT")),
+            coord_sha256=_require_env("TB_RANDOM_COORD_CONTRACT_SHA256"),
+            run_id=_require_env("TB_RUN_ID"),
+            minimum_dynamic_instructions=scenario.minimum_dynamic_instructions,
+            input_paths={"asm": Path(_require_env("TB_ASM_PATH")), "bin": binary_path,
+                         "trace": trace_path,
+                         "generator": Path(_require_env("TB_RANDOM_GENERATOR_MANIFEST")),
+                         "scenario": scenario_path},
+        )
     coordinator.install(env)
 
     execution_status = "FAIL"
     timeline_details: dict[str, object] = {
         "scenario_spec_path": str(scenario_path.resolve()),
         "program_map_path": str(program_map_path.resolve()),
-        "native_runtime_contract": {"path": str(native_contract_path.resolve()), "sha256": native_pin},
-        "native_runtime_postcheck": False,
     }
+    if native_pin is not None:
+        timeline_details["native_runtime_contract"] = {"path": str(native_contract_path.resolve()), "sha256": native_pin}
+        timeline_details["native_runtime_postcheck"] = False
     try:
         translation_scenario = None
         if scenario.family == "translation_timing_cross":
@@ -283,8 +286,9 @@ def test_random_bin_trace(env, frontend_init_config):
             # oracle validates PTW context, translated fetches, and cfVec faults.
             env.assert_translation_scenario()
             _require_translation_coverage_mapping(coverage_mapping_applied)
-        verify_runtime_contract(native_contract_path, native_pin)
-        timeline_details["native_runtime_postcheck"] = True
+        if native_pin is not None:
+            verify_runtime_contract(native_contract_path, native_pin)
+            timeline_details["native_runtime_postcheck"] = True
         execution_status = "REALIZED"
         timeline_details.update(
             {

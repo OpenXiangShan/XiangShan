@@ -40,6 +40,9 @@ def test_reviewed_testpoint_move_requires_exact_semantics():
     catalog = build_catalog(DEFAULT_SOURCE)
     index = {item["testpoint_id"]: item for item in catalog["testpoints"]}
     old_id, new_id = "TP-9E9B3ECAF7B8", "TP-F0A234CD3E54"
+    if "TP-F993779EE43A" in index:
+        assert _resolve_testpoint_ids((old_id,), index) == ("TP-F993779EE43A",)
+        index.pop("TP-F993779EE43A")
     if new_id not in index:
         assert _resolve_testpoint_ids((old_id,), index) == (old_id,)
         return

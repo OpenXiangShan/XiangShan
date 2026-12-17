@@ -63,6 +63,29 @@ class _FailedTests:
             path.unlink()
 
 
+def pytest_addoption(parser):
+    parser.addoption(
+        "--frontend-dut-only", action="store_true",
+        help="Select tests using the Frontend runtime DUT fixture, including indirect users.",
+    )
+
+
+def pytest_collection_modifyitems(config, items):
+    if not config.getoption("frontend_dut_only", default=False):
+        return
+
+    selected, deselected = [], []
+    for item in items:
+        # A unit test can override dut with a fake fixture of the same name.
+        definitions = item._fixtureinfo.name2fixturedefs.get("dut") if isinstance(item, pytest.Function) else None
+        if definitions and definitions[-1].func.__module__ == "env.runtime.fixtures":
+            selected.append(item)
+        else:
+            deselected.append(item)
+    config.hook.pytest_deselected(items=deselected)
+    items[:] = selected
+
+
 def pytest_configure(config):
     if not hasattr(config, "workerinput"):
         if not os.getenv("TB_RUN_ID", "").strip():

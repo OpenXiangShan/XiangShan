@@ -290,6 +290,7 @@ def build_program_map(
             "-mabi=lp64",
             "-static",
             "-no-pie",
+            "-fno-pic",
             "-nostdlib",
             "-nostartfiles",
             "-Wl,--build-id=none",

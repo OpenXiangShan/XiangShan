@@ -63,7 +63,7 @@ except ImportError:
 
 
 FRONTEND_ROOT = Path(__file__).resolve().parents[2]
-REPO_ROOT = FRONTEND_ROOT.parents[3]
+REPO_ROOT = Path(os.getenv("NOOP_HOME") or FRONTEND_ROOT.parents[3]).resolve()
 RUN_CASE_SCRIPT = FRONTEND_ROOT / "scripts" / "run_baremode_asm_bin_trace.sh"
 COMPARE_SCRIPT = Path(__file__).resolve().parent / "funcov_compare.py"
 TRUSTED_FUNCOV_SCRIPT = Path(__file__).resolve().parent / "trusted_funcov.py"
@@ -659,12 +659,13 @@ def _case_record_after_run(
         "compatibility_contract": None,
     }
     native_admission = None
-    if mode == "dut":
+    if mode in {"nightly", "dut"}:
         timeline_payload, timeline_events, timeline_status, timeline_reasons = _load_dut_timeline(
             timeline_path,
             scenario_spec,
             program_map,
         )
+    if mode == "dut":
         try:
             try:
                 from .native_runtime_binding import bind_native_reports
@@ -697,16 +698,14 @@ def _case_record_after_run(
     all_realized_events = (*program_events, *timeline_events, *funcov_events)
 
     realization_execution_status = status
-    if exit_code == 0 and program_map_status != "valid":
-        realization_execution_status = "infra"
-    if mode == "dut" and exit_code == 0 and (
-        timeline_status != "valid" or funcov_evidence["status"] != "eligible"
-    ):
+    timeline_ok = mode not in {"nightly", "dut"} or timeline_status == "valid"
+    funcov_ok = mode != "dut" or funcov_evidence["status"] == "eligible"
+    if exit_code == 0 and not (program_map_status == "valid" and timeline_ok and funcov_ok):
         realization_execution_status = "infra"
     realization = evaluate_realization(
         scenario_spec,
         all_realized_events,
-        evidence_stage="dut_program_plus_funcov" if mode == "dut" else "nemu_program",
+        evidence_stage={"dut": "dut_program_plus_funcov", "nightly": "dut_program"}.get(mode, "nemu_program"),
         execution_status=realization_execution_status,
         exit_code=exit_code,
         observed_bin_ids=tuple(funcov_evidence["observed_bin_ids"]),
@@ -744,8 +743,8 @@ def _case_record_after_run(
         and instruction_requirement_met
         and program_map_status == "valid"
         and configuration["status"] in {"valid", "not_applicable"}
-        and (mode != "dut" or timeline_status == "valid")
-        and (mode != "dut" or funcov_evidence["status"] == "eligible")
+        and timeline_ok
+        and funcov_ok
         and realization.status == "REALIZED"
     )
     return {
@@ -871,7 +870,8 @@ def _parse_args() -> argparse.Namespace:
             "this many stable cycles before requiring release fire"
         ),
     )
-    parser.add_argument("--mode", choices=("generate", "nemu", "dut", "audit-native"), default="generate")
+    parser.add_argument("--mode", choices=("generate", "nemu", "nightly", "dut", "audit-native"), default="generate",
+                        help="nightly runs local DUT replay, dut also requires native coverage admission")
     parser.add_argument("--output-root", type=Path, required=True)
     parser.add_argument(
         "--resume",
@@ -1202,7 +1202,10 @@ def main() -> int:
                 + (f"--ras-return-mode {spec['ras_return_mode']} " if "ras_return_mode" in spec else "")
                 + f"--out-dir <replay-output-dir>"
             )
-        build_manifest = REPO_ROOT / "build-frontend" / "frontend_build_manifest.verilator.json"
+        simulator = os.environ.get("TB_FRONTEND_SIM", "verilator").strip().lower()
+        build_manifest = REPO_ROOT / "build-frontend" / f"frontend_build_manifest.{simulator}.json"
+        if os.getenv("TB_DUT_BUILD_MANIFEST"):
+            build_manifest = Path(os.environ["TB_DUT_BUILD_MANIFEST"]).resolve()
         campaign = {
         "schema_version": 1,
         "campaign_kind": "frontend_random_discovery",
@@ -1210,8 +1213,8 @@ def main() -> int:
         "created_at_utc": datetime.now(timezone.utc).isoformat(),
         "repo_root": str(REPO_ROOT),
         "repo_head": subprocess.run(
-            ["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, check=True, capture_output=True, text=True
-        ).stdout.strip(),
+            ["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, check=args.mode != "nightly", capture_output=True, text=True
+        ).stdout.strip() or "unavailable",
         "master_seed": args.master_seed,
         "timing_master_seed": timing_master_seed,
         "families": families,
@@ -1275,7 +1278,8 @@ def main() -> int:
     nemu_exec = _find_nemu(args.nemu_exec)
     if nemu_exec is None:
         raise SystemExit("NEMU executable not found; pass --nemu-exec")
-    if args.mode == "dut" and not (REPO_ROOT / "build-frontend").is_dir():
+    run_dut = args.mode in {"nightly", "dut"}
+    if run_dut and not (REPO_ROOT / "build-frontend").is_dir():
         raise SystemExit(
             "DUT mode requires a complete build-frontend directory in this isolated worktree; "
             "a read-only symlink to a compatible build is allowed"
@@ -1319,12 +1323,18 @@ def main() -> int:
         seed = int(record["spec"]["seed"])
         timing_seed = int(record["timing_seed"])
         env = os.environ.copy()
+        pytest_exit = None
+        if run_dut and env.get("TB_FRONTEND_SIM", "").lower() == "vcs":
+            # VCS $finish may return zero even when pytest failed during teardown.
+            pytest_exit = case_root / "pytest-exit"
+            env["TB_PYTEST_EXIT_STATUS_FILE"] = str(pytest_exit)
         env.update(
             {
                 "NEMU_EXEC": str(nemu_exec),
                 "TB_NEMU_EXEC": str(nemu_exec),
                 "PYTHON": sys.executable,
-                "TB_RUN_DUT": "1" if args.mode == "dut" else "0",
+                "TB_RUN_DUT": "1" if run_dut else "0",
+                "TB_RANDOM_CAMPAIGN_MODE": args.mode,
                 "TB_RUN_ID": case_name,
                 "TB_ARTIFACT_DIR": str(case_root),
                 "TB_COVERAGE_DIR": str(case_root / "coverage"),
@@ -1367,6 +1377,10 @@ def main() -> int:
             env,
             args.case_timeout_seconds,
         )
+        if pytest_exit is not None and exit_code == 0:
+            if not pytest_exit.is_file() or pytest_exit.read_text().strip() != "0":
+                print(f"[random-campaign] missing or failed pytest status: {pytest_exit}", flush=True)
+                exit_code = 1
         executed_record = _case_record_after_run(
             record,
             scenario_specs[case_name],
@@ -1408,7 +1422,7 @@ def main() -> int:
                 reasons.append(
                     f"scenario_realization={executed_record['scenario_realization_status']}"
                 )
-            if args.mode == "dut" and executed_record["scenario_timeline_status"] != "valid":
+            if run_dut and executed_record["scenario_timeline_status"] != "valid":
                 reasons.append(
                     "scenario_timeline="
                     + executed_record["scenario_timeline_status"]

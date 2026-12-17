@@ -174,6 +174,7 @@ def evaluate_realization(
                 counts[key] = counts.get(key, 0) + event.count
     stage_map = {
         "nemu_program": {"any", "program"},
+        "dut_program": {"any", "program", "dut"},
         "dut_program_plus_funcov": {"any", "program", "dut", "funcov"},
     }
     if evidence_stage not in stage_map:

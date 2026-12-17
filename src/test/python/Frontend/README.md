@@ -335,14 +335,28 @@ TB_ENABLE_DUT_TESTS=1 TB_INCLUDE_FUNCOV_CLOSURE_PENDING=1 \
   src/test/python/Frontend/scripts/run_pytest_with_log.sh
 ```
 
-- 随机回归入口：
+- 随机回归默认从整个 `tests/` 收集直接或间接使用 Frontend DUT fixture 的用例，
+  默认跑一轮，`nightly` 默认三轮，每轮在 DUT 用例后追加四类随机汇编程序，每类 4 个。
+  `smoke` 跑快速子集。各模式均可用 `--rounds N` 指定轮数。
 
 ```bash
+TB_SEED=100 src/test/python/Frontend/scripts/run_random_regression_suite.sh --rounds 5
 src/test/python/Frontend/scripts/run_random_regression_suite.sh smoke
-src/test/python/Frontend/scripts/run_random_regression_suite.sh nightly
+TB_FRONTEND_SIM=vcs src/test/python/Frontend/scripts/run_random_regression_suite.sh nightly
 ```
 
-完整参数和重放方法见脚本开头或 `--help`。
+示例的五轮 seed 依次为 100 到 104。每轮单独保存产物，某轮失败后继续执行剩余轮次，
+最终返回失败。标准回归的 pending 筛选和专项用例的输入条件同样适用。完整参数见 `--help`。
+
+`nightly` 从每轮 seed 派生程序和时序 seed，使用 RISC-V GCC/binutils、NEMU 和当前 DUT 逐个回放。
+每轮的 `random_campaign/campaign.json` 记录结果，`sources/` 保存汇编，`cases/` 保存各程序的
+bin、trace、时序和覆盖率。`--collect-only` 仅收集 pytest 用例。
+
+运行 VCS 前先加载仿真环境。可通过以下环境变量传入外部可执行文件的路径：
+
+- `TB_VCS_PYTEST_RUNNER` 接收 pytest 参数，默认使用仓库的 `run_pytest_with_log.sh`。
+- `TB_VCS_MERGE_VDB` 和 `TB_VCS_UPDATE_VDB` 配套使用。随机程序全部通过后，前者接收
+  `--no-report --output-vdb <输出路径> <输入 VDB 列表>`，后者接收合并后的 `random_campaign/Frontend.vdb` 路径。
 
 地址翻译随机回归保留两个独立入口：
 

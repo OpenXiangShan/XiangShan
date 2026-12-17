@@ -1,146 +1,180 @@
 #!/usr/bin/env bash
-# Frontend reproducible randomized DUT regression runner.
-#
-# Run from the repository root after activating the Frontend Python environment:
-#   source /nfs/home/zhaoxinran/.venv/mcpgateway/bin/activate
-#   src/test/python/Frontend/scripts/run_random_regression_suite.sh smoke
-#   src/test/python/Frontend/scripts/run_random_regression_suite.sh nightly
-#
-# With no positional argument, the runner uses smoke mode. Smoke runs one seed;
-# nightly runs the configured seed matrix. Both modes enable DUT tests and use
-# Verilator unless TB_FRONTEND_SIM selects another available DUT package.
-#
-# Reproduce or override a run:
-#   TB_SEED=0x20260910 \
-#     src/test/python/Frontend/scripts/run_random_regression_suite.sh smoke
-#   TB_RANDOM_NIGHTLY_SEEDS="0x20260910 0x20260911" \
-#     src/test/python/Frontend/scripts/run_random_regression_suite.sh nightly
-#
-# Environment:
-#   TB_FRONTEND_SIM                DUT package: verilator (default) or vcs.
-#   TB_SEED                        Smoke seed (default: 0x20260909).
-#   TB_TRANSLATION_RANDOM_COUNT    Translation ordinals per seed (default: 6).
-#   TB_RANDOM_NIGHTLY_SEEDS        Space-separated nightly seed matrix
-#                                  (default: 0x20260909 through 0x2026090b).
-#   TB_PYTEST_DISABLE_RERUNFAILURES
-#                                  Set to 0 only when reruns are intentional.
-#
-# The runner delegates logging and artifacts to run_pytest_with_log.sh, keeps
-# running the remaining nightly seeds after a failure, and returns nonzero when
-# any selected seed fails. Use --help to print the same command summary.
-set -u -o pipefail
+# Run each seed in a fresh pytest process with its own artifacts.
+set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FRONTEND_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
-REPO_DIR="$(cd "${FRONTEND_DIR}/../../../.." && pwd)"
+export NOOP_HOME="${NOOP_HOME:-$PWD}"
 
 usage() {
   cat <<'EOF'
-Usage:
-  src/test/python/Frontend/scripts/run_random_regression_suite.sh [smoke|nightly]
+Usage: run_random_regression_suite.sh [smoke|nightly] [--rounds N]
 
-The default mode is smoke. The runner enables DUT tests and selects Verilator
-unless TB_FRONTEND_SIM specifies another available DUT package.
+  Default    All Frontend DUT tests, one round.
+  nightly    All Frontend DUT tests plus 4 random programs per family (16 total)
+             in each round, three rounds by default.
+  smoke      Quick subset, one round by default.
+
+TB_SEED starts the sequence (default 0x20260909). Each round adds one.
+TB_TRANSLATION_RANDOM_SEED and TB_BACKEND_RANDOM_SEED optionally set
+independent starting seeds. Both default to the current round's seed.
+TB_TRANSLATION_RANDOM_COUNT defaults to 6. TB_FRONTEND_SIM defaults to verilator.
+For nightly, TB_RANDOM_NIGHTLY_SEEDS supplies an explicit list of distinct
+seeds instead of --rounds. Set TB_INCLUDE_FUNCOV_CLOSURE_PENDING=1 for pending tests.
+For VCS, TB_VCS_PYTEST_RUNNER can supply a pytest wrapper. Set TB_VCS_MERGE_VDB
+and TB_VCS_UPDATE_VDB together to merge and publish nightly coverage.
 
 Examples:
-  src/test/python/Frontend/scripts/run_random_regression_suite.sh smoke
-  src/test/python/Frontend/scripts/run_random_regression_suite.sh nightly
-  TB_SEED=0x20260910 \
-    src/test/python/Frontend/scripts/run_random_regression_suite.sh smoke
-  TB_RANDOM_NIGHTLY_SEEDS="0x20260910 0x20260911" \
-    src/test/python/Frontend/scripts/run_random_regression_suite.sh nightly
-
-Environment:
-  TB_FRONTEND_SIM                DUT package (default: verilator).
-  TB_SEED                        Smoke seed (default: 0x20260909).
-  TB_TRANSLATION_RANDOM_COUNT    Translation ordinals per seed (default: 6).
-  TB_RANDOM_NIGHTLY_SEEDS        Space-separated nightly seeds
-                                 (default: "0x20260909 0x2026090a 0x2026090b").
-  TB_PYTEST_DISABLE_RERUNFAILURES  Set to 0 only when reruns are intentional.
-
-Activate /nfs/home/zhaoxinran/.venv/mcpgateway/bin/activate before running.
-Logs and artifacts are produced by run_pytest_with_log.sh. Nightly continues
-after a failed seed and returns nonzero if any seed fails.
+  TB_SEED=100 run_random_regression_suite.sh --rounds 5
+  TB_RANDOM_NIGHTLY_SEEDS="0x21 0x42" run_random_regression_suite.sh nightly
 EOF
 }
 
-mode="${1:-smoke}"
-if [[ "${mode}" == "-h" || "${mode}" == "--help" ]]; then
-  usage
-  exit 0
-fi
-if [[ "${mode}" != "smoke" && "${mode}" != "nightly" ]]; then
-  echo "[frontend-random-suite][error] mode must be smoke or nightly: ${mode}" >&2
-  usage >&2
+fail() {
+  echo "[frontend-random-suite][error] $*" >&2
   exit 2
+}
+
+mode=full
+rounds=1
+case "${1:-}" in
+  smoke) mode=smoke; shift ;;
+  nightly) mode=nightly; rounds=3; shift ;;
+esac
+
+seed_list=()
+if [[ "${mode}" == nightly && -n "${TB_RANDOM_NIGHTLY_SEEDS:-}" ]]; then
+  read -r -a seed_list <<< "${TB_RANDOM_NIGHTLY_SEEDS}"
+  rounds=${#seed_list[@]}
+fi
+case "${1:-}" in
+  -h|--help) usage; exit 0 ;;
+  --rounds)
+    [[ $# -eq 2 ]] || fail "expected --rounds N"
+    [[ ${#seed_list[@]} -eq 0 ]] || fail "choose --rounds or TB_RANDOM_NIGHTLY_SEEDS"
+    rounds=$2
+    shift 2
+    ;;
+esac
+[[ $# -eq 0 ]] || fail "unexpected argument: $1"
+[[ "${rounds}" =~ ^[1-9][0-9]*$ && "${rounds}" -gt 0 && "$((rounds))" == "$rounds" ]] || fail "rounds must be a positive integer"
+
+base_seed="${TB_SEED:-0x20260909}"
+declare -A seen=()
+validate_seed() {
+  local seed=$1
+  [[ "$seed" =~ ^(0|[1-9][0-9]*|0[xX][0-9a-fA-F]+)$ ]] || fail "invalid seed: $seed"
+}
+validate_seed "$base_seed"
+validate_seed "${TB_BACKEND_RANDOM_SEED:-0}"
+validate_seed "${TB_TRANSLATION_RANDOM_SEED:-0}"
+for ((i = 0; i < ${#seed_list[@]}; i++)); do
+  seed=${seed_list[i]}
+  validate_seed "$seed"
+  value=$((seed))
+  [[ -z "${seen[$value]:-}" ]] || fail "duplicate seed: $seed"
+  seen[$value]=1
+done
+
+tests="${FRONTEND_DIR}/tests"
+pytest_args=("${tests}" --frontend-dut-only)
+if [[ "${mode}" == smoke ]]; then
+  smoke_filter='translation_constrained_random_stream_dut or multi_branch_random_positions or multi_cfi_per_ftq_entry or multi_branch_dense_loop or multi_segment_branch_loop or mmio_rvi_non_tail_8b_offsets_deliver_instruction or mmio_fetch_stream or nc_tl_a_backpressure_holds_payload_until_fire or nc_d_response_fault_reports_exception or nc_8b_tail_delivery_uses_correct_second_beat_policy or nc_cfi_instruction_is_delivered_with_control_flow_type or nc_mixed_beat_types_preserve_delivery_order_and_pc_progress or nc_page_tail_delivery_uses_correct_next_page_policy or vector_vtype_instruction_order or ibuffer_empty_bypass'
+  pytest_args=(
+    "${tests}/py/translation/test_translation_random_regression_dut.py"
+    "${tests}/py/bpu/test_multi_branch.py"
+    "${tests}/py/mmio/test_mmio_fetch_boundary.py"
+    "${tests}/py/uncache/test_nc_fetch_paths.py"
+    "${tests}/py/vtype/test_vector_vtype_dut.py"
+    "${tests}/py/ibuffer/test_ibuffer_delivery_paths.py"
+    -k "${smoke_filter}"
+  )
 fi
 
-translation_case="${FRONTEND_DIR}/tests/py/translation/test_translation_random_regression_dut.py"
-translation_normal_case="${FRONTEND_DIR}/tests/py/translation/test_address_translation_normal.py"
-translation_timing_case="${FRONTEND_DIR}/tests/py/translation/test_address_translation_ptw_timing.py"
-translation_fault_case="${FRONTEND_DIR}/tests/py/translation/test_address_translation_fault.py"
-translation_gstage_case="${FRONTEND_DIR}/tests/py/translation/test_gstage_faults.py"
-translation_permission_case="${FRONTEND_DIR}/tests/py/translation/test_instruction_fetch_permission_boundary.py"
-translation_context_case="${FRONTEND_DIR}/tests/py/translation/test_address_translation_context_switch.py"
-translation_pte_case="${FRONTEND_DIR}/tests/py/translation/test_address_translation_pte_permission.py"
-branch_case="${FRONTEND_DIR}/tests/py/bpu/test_multi_branch.py"
-mmio_case="${FRONTEND_DIR}/tests/py/mmio/test_mmio_fetch_boundary.py"
-mmio_flow_case="${FRONTEND_DIR}/tests/py/mmio/test_mmio_fetch_flow_control.py"
-mmio_flush_case="${FRONTEND_DIR}/tests/py/mmio/test_mmio_fetch_flush.py"
-mmio_handoff_case="${FRONTEND_DIR}/tests/py/mmio/test_mmio_fetch_response_handoff.py"
-mmio_translation_fault_case="${FRONTEND_DIR}/tests/py/mmio/test_mmio_fetch_translation_faults.py"
-exception_paths_case="${FRONTEND_DIR}/tests/py/ifu/test_frontend_exception_paths.py"
-rfr_case="${FRONTEND_DIR}/tests/py/frontend/test_redirect_flush_recovery_scenarios.py"
-nc_case="${FRONTEND_DIR}/tests/py/uncache/test_nc_fetch_paths.py"
-uncache_boundary_case="${FRONTEND_DIR}/tests/py/uncache/test_instr_uncache_port_boundaries.py"
-vtype_case="${FRONTEND_DIR}/tests/py/vtype/test_vector_vtype_dut.py"
-ibuffer_case="${FRONTEND_DIR}/tests/py/ibuffer/test_ibuffer_delivery_paths.py"
-
-smoke_filter='translation_constrained_random_stream_dut or multi_branch_random_positions or multi_cfi_per_ftq_entry or multi_branch_dense_loop or multi_segment_branch_loop or mmio_rvi_non_tail_8b_offsets_deliver_instruction or mmio_fetch_stream or nc_tl_a_backpressure_holds_payload_until_fire or nc_d_response_fault_reports_exception or nc_8b_tail_delivery_uses_correct_second_beat_policy or nc_cfi_instruction_is_delivered_with_control_flow_type or nc_mixed_beat_types_preserve_delivery_order_and_pc_progress or nc_page_tail_delivery_uses_correct_next_page_policy or vector_vtype_instruction_order or ibuffer_empty_bypass'
-nightly_filter="${smoke_filter} or address_translation_normal or ptw_timing_by_translation_stage or address_translation_fault or cacheable_cross_page_second_page_translation_fault or address_translation_gstage_provenance or address_translation_pte_permission or instruction_fetch_permission_boundary or pmp_lock_mode or satp_asid_switch or tlb_csr_change or satp_switch_records_late or all_stage_context_change or sfence_scope_after_refill or sfence_stage_after_refill or unmatched_sfence_during_ptw_wait or mmio_commit_gate_stream or mmio_send_req_ibuffer_stall or mmio_flush_cancels or mmio_backend_redirect_wins or mmio_cross_page_second_page_translation_fault or mmio_page_tail_first_page_pmp or mmio_cross_page_second_page_pmp or cacheable_cross64_refill_fault_delivery or cacheable_illegal_rvc or cacheable_execute_pc_trigger or uncache_wfi_blocks or uncache_flushed_fault_response or uncache_consecutive_redirects or uncache_redirect_to_mmio_while_icache_response_pending or uncache_mmio_and_icache_pending_redirects or sv39_same_page_sfence_retranslates_changed_attribute or sv39_redirect_transitions_to_changed_attribute or uncache_cacheable_non_mmio_uses_icache_path or uncache_sv39_revisit_uses_existing_translation_refill or uncache_sv39_sector_lane or uncache_translation_sequence_refills_after_sfence or uncache_sv39_all_stage_response_fault_priority or uncache_sv39_execute_denied or uncache_sv39_pmp_execute_denied or uncache_sv39_cross_page_rvi_uses_second_page_pma_path"
-nightly_filter+=" or mmio_page_tail_first_beat_fault"
-nightly_filter+=" or nc_page_tail_denied_response or nc_cross_page_second_page_translation_fault_has_exact_pc or nc_pmp_execute_denied or nc_pending_backend_can_accept or nc_response_and_redirect_same_cycle"
-nightly_filter+=" or uncache_csr_changed_before_ptw_response or uncache_resend_first_beat or uncache_non_crossing_rvi_offsets or uncache_cross_page_half_is_flushed or uncache_page_tail_rvc_does_not_fetch"
-nightly_filter+=" or uncache_pbmt_nc_non_mmio or uncache_pbmt_io_waits_commit or uncache_pbmt_nc_after_ibuffer_backpressure or uncache_pbmt_nc_mmio_pma_second_fetch or uncache_pbmt_nc_real_bin"
-nightly_filter+=" or uncache_pbmt_nc_pending_redirect_to_cacheable or uncache_cacheable_pending_redirect_to_pbmt_nc or uncache_page_tail_rvi_need_resend"
-nightly_filter+=" or jal_forward_jump_observes_target_pc or jal_resolve_drains_pending_queue"
-nightly_filter+=" or rfr_s01 or rfr_s02 or rfr_s03 or rfr_s04 or rfr_s07"
-nightly_filter+=" or vector_vtype_instruction_order or vector_vtype_special_configuration"
-nightly_filter+=" or vector_vtype_commit_with_new_vset or vector_vtype_random_stream"
-nightly_filter+=" or ibuffer_empty_bypass"
-
-if [[ "${mode}" == "smoke" ]]; then
-  seeds=("${TB_SEED:-0x20260909}")
-  pytest_filter="${smoke_filter}"
-else
-  read -r -a seeds <<< "${TB_RANDOM_NIGHTLY_SEEDS:-0x20260909 0x2026090a 0x2026090b}"
-  pytest_filter="${nightly_filter}"
+export TB_FRONTEND_SIM="${TB_FRONTEND_SIM:-verilator}"
+runner="${SCRIPT_DIR}/run_pytest_with_log.sh"
+merge_coverage=0
+if [[ "${TB_FRONTEND_SIM,,}" == vcs ]]; then
+  if [[ -n "${TB_VCS_PYTEST_RUNNER:-}" ]]; then
+    runner="${TB_VCS_PYTEST_RUNNER}"
+    [[ -x "${runner}" ]] || fail "invalid TB_VCS_PYTEST_RUNNER: ${runner}"
+    if [[ "${TB_INCLUDE_FUNCOV_CLOSURE_PENDING:-0}" != 1 ]]; then
+      pytest_args+=(-m "not funcov_closure_pending")
+    fi
+  fi
+  if [[ "${mode}" == nightly && "${TB_ENABLE_DUT_COVERAGE:-1}" != 0 && -n "${TB_VCS_MERGE_VDB:-}${TB_VCS_UPDATE_VDB:-}" ]]; then
+    [[ -x "${TB_VCS_MERGE_VDB:-}" && -x "${TB_VCS_UPDATE_VDB:-}" ]] ||
+      fail "set both TB_VCS_MERGE_VDB and TB_VCS_UPDATE_VDB to executable paths"
+    merge_coverage=1
+  fi
 fi
 
-translation_count="${TB_TRANSLATION_RANDOM_COUNT:-6}"
+run_campaign() {
+  local root="${TB_ARTIFACT_DIR:-${NOOP_HOME}/build-frontend/artifacts/${TB_RUN_ID}}/random_campaign"
+  local campaign=(bash "${tests}/random_case/run_random_campaign.sh" --mode nightly
+                  --master-seed "${TB_SEED}" --output-root "${root}")
+  if [[ "${TB_FRONTEND_SIM,,}" == vcs ]]; then
+    export TB_SKIP_DUT_FINISH=1
+    campaign=(flock -s "${NOOP_HOME}/build-frontend/.frontend-build.lock" "${campaign[@]}")
+  fi
+  echo "[frontend-random-suite] campaign=${root}"
+  "${campaign[@]}" || return 1
+  if (( merge_coverage )); then
+    local databases=("${root}"/cases/*/coverage/Frontend.vdb)
+    if (( ${#databases[@]} != 16 )); then
+      echo "[frontend-random-suite][error] expected 16 VDBs under ${root}/cases" >&2
+      return 1
+    fi
+    "${TB_VCS_MERGE_VDB}" --no-report --output-vdb "${root}/Frontend.vdb" \
+      "${databases[@]}" || return 1
+    "${TB_VCS_UPDATE_VDB}" "${root}/Frontend.vdb"
+  fi
+}
+
+export TB_ENABLE_DUT_TESTS=1
+export TB_TRANSLATION_RANDOM_COUNT="${TB_TRANSLATION_RANDOM_COUNT:-6}"
+suite_id="${TB_RUN_ID:-frontend_random_$(date +%Y%m%d_%H%M%S_%N)_$$}"
 failed=0
-for seed in "${seeds[@]}"; do
-  echo "[frontend-random-suite] mode=${mode} seed=${seed} translation_count=${translation_count}"
-  if ! TB_FRONTEND_SIM="${TB_FRONTEND_SIM:-verilator}" \
-    TB_ENABLE_DUT_TESTS=1 \
-    TB_SEED="${seed}" \
-    TB_TRANSLATION_RANDOM_COUNT="${translation_count}" \
-    "${SCRIPT_DIR}/run_pytest_with_log.sh" \
-    "${translation_case}" "${translation_normal_case}" "${translation_timing_case}" \
-    "${translation_fault_case}" "${translation_gstage_case}" "${translation_permission_case}" \
-    "${translation_context_case}" "${translation_pte_case}" \
-    "${branch_case}" "${mmio_case}" "${mmio_flow_case}" "${mmio_flush_case}" \
-    "${mmio_handoff_case}" "${mmio_translation_fault_case}" \
-    "${exception_paths_case}" "${rfr_case}" \
-    "${nc_case}" "${uncache_boundary_case}" "${vtype_case}" "${ibuffer_case}" \
-    -k "${pytest_filter}"; then
+for ((i = 0; i < rounds; i++)); do
+  seed="${seed_list[i]:-$((base_seed + i))}"
+  backend_seed=$seed
+  translation_seed=$seed
+  if [[ -n "${TB_BACKEND_RANDOM_SEED:-}" ]]; then
+    backend_seed=$((TB_BACKEND_RANDOM_SEED + i))
+  fi
+  if [[ -n "${TB_TRANSLATION_RANDOM_SEED:-}" ]]; then
+    translation_seed=$((TB_TRANSLATION_RANDOM_SEED + i))
+  fi
+  suffix="round_$((i + 1))_seed_${seed}"
+  echo "[frontend-random-suite] mode=${mode} round=$((i + 1))/${rounds} seed=${seed} backend=${backend_seed} translation=${translation_seed}"
+  if ! (
+    export TB_RUN_ID="${suite_id}_${suffix}"
+    export TB_SEED="${seed}" TB_BACKEND_RANDOM_SEED="${backend_seed}" TB_TRANSLATION_RANDOM_SEED="${translation_seed}"
+    if (( rounds > 1 )); then
+      for var in TB_ARTIFACT_DIR TB_COVERAGE_DIR TB_WAVEFORM_DIR TB_FUNCOV_DIR TB_CASE_LOG_DIR; do
+        if [[ -n "${!var:-}" ]]; then
+          export "${var}=${!var}/${suffix}"
+        fi
+      done
+      for var in TB_REG_LOG_FILE TB_FAILURE_LOG; do
+        if [[ -n "${!var:-}" ]]; then
+          export "${var}=${!var}.${suffix}"
+        fi
+      done
+    fi
+    round_status=0
+    "${runner}" "${pytest_args[@]}" || round_status=1
+    if [[ "${mode}" == nightly && ! " ${PYTEST_ADDOPTS:-} " =~ [[:space:]](--collect-only|--co)[[:space:]] ]]; then
+      run_campaign || round_status=1
+    fi
+    exit "${round_status}"
+  ); then
     failed=1
     echo "[frontend-random-suite][error] failed seed=${seed}" >&2
   fi
 done
 
-if [[ "${failed}" -ne 0 ]]; then
-  echo "[frontend-random-suite][error] regression failed" >&2
+if (( failed )); then
   exit 1
 fi
-echo "[frontend-random-suite] regression passed for ${#seeds[@]} seed(s)"
+echo "[frontend-random-suite] regression passed for ${rounds} round(s)"

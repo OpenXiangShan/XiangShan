@@ -65,12 +65,27 @@ REVIEWED_TESTPOINT_MOVES = {
     "TP-9E9B3ECAF7B8": ("TP-F0A234CD3E54", "4923135ad887c2b0992511dd7b75b995cabf3c4a5fa217efbc53245a82809bba"),
 }
 
+# The SV coverage migration changed the coverage text (part of the ID).
+# Resolve new intents against the current rows, retaining historical catalogs.
+SV_TESTPOINT_IDS = {
+    "TP-9E9B3ECAF7B8": "TP-F993779EE43A",
+    "TP-5E43742AE3A9": "TP-0388D9106D50",
+    "TP-E81830286280": "TP-634966E5073A",
+    "TP-7E0192010E33": "TP-E7B7580707F6",
+    "TP-D3534BCC613A": "TP-BA9B0B7CBFF0",
+    "TP-DABDD5BB59D1": "TP-A506B9EC8B5F",
+}
+
 
 def _resolve_testpoint_ids(testpoint_ids, index):
     result = []
     for testpoint_id in testpoint_ids:
         if testpoint_id in index:
             result.append(testpoint_id)
+            continue
+        current = SV_TESTPOINT_IDS.get(testpoint_id)
+        if current in index:
+            result.append(current)
             continue
         move = REVIEWED_TESTPOINT_MOVES.get(testpoint_id)
         if move is None or move[0] not in index:
