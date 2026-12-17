@@ -31,6 +31,7 @@ import xiangshan.frontend.bpu.history.phr.PhrMeta
 import xiangshan.frontend.bpu.ittage.IttageMeta
 import xiangshan.frontend.bpu.mbtb.MainBtbMeta
 import xiangshan.frontend.bpu.ptage.PtageMeta
+import xiangshan.frontend.bpu.ptage.PtagePairTag
 import xiangshan.frontend.bpu.ras.RasCommitMeta
 import xiangshan.frontend.bpu.ras.RasRedirectMeta
 import xiangshan.frontend.bpu.sc.ScMeta
@@ -156,6 +157,7 @@ class BpuPredictionSource extends Bundle {
 
   def s1Ubtb:        Bool = s1Source === BpuPredictionSource.Stage1.Ubtb
   def s1Abtb:        Bool = s1Source === BpuPredictionSource.Stage1.Abtb
+  def s1Ptage:       Bool = s1Source === BpuPredictionSource.Stage1.Ptage
   def s1Fallthrough: Bool = s1Source === BpuPredictionSource.Stage1.Fallthrough
   def s1UbtbUras:    Bool = s1Source === BpuPredictionSource.Stage1.UbtbUras
   def s1AbtbUras:    Bool = s1Source === BpuPredictionSource.Stage1.AbtbUras
@@ -171,7 +173,7 @@ class BpuPredictionSource extends Bundle {
 }
 
 object BpuPredictionSource {
-  object Stage1 extends EnumUInt(7) {
+  object Stage1 extends EnumUInt(8) {
     def Ubtb:        UInt = 0.U(width.W)
     def Abtb:        UInt = 1.U(width.W)
     def UbtbUtage:   UInt = 2.U(width.W) // now utage must work with abtb, so this is unused and reserved
@@ -180,6 +182,8 @@ object BpuPredictionSource {
     // The BTB supplies the branch; micro-RAS supplies its return target.
     def UbtbUras: UInt = 5.U(width.W)
     def AbtbUras: UInt = 6.U(width.W)
+    // pTAGE answers ahead of both btb paths, from an entry that holds the whole group
+    def Ptage: UInt = 7.U(width.W)
   }
   object Stage2 extends EnumUInt(3) {
     def Tage:        UInt = 0.U(width.W)
@@ -355,6 +359,9 @@ class BpuRedirectMeta(implicit p: Parameters) extends BpuBundle {
   val phr:          PhrMeta         = new PhrMeta
   val commonHRMeta: CommonHRMeta    = new CommonHRMeta
   val ras:          RasRedirectMeta = new RasRedirectMeta
+  // The pTAGE entry a later block was put out from. A later block has no lookup of its own, so this is all it can
+  // report: squashing it says the pair was wrong, and the entry loses the confidence that let it out.
+  val laterPair: Valid[PtagePairTag] = Valid(new PtagePairTag)
 }
 
 // metadata for resolve training (e.g. tage, mainBtb)

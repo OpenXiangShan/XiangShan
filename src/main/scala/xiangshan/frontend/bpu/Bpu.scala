@@ -149,9 +149,9 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   private val s3_firstBlock = Wire(new Prediction)
 
   Seq(s1_predictions -> s1_firstBlock, s2_predictions -> s2_firstBlock, s3_predictions -> s3_firstBlock).foreach {
-    case (predictions, firstBlock) =>
+    case (predictions, toFtqFirstBlock) =>
       predictions.head.valid := true.B
-      predictions.head.bits  := firstBlock
+      predictions.head.bits  := toFtqFirstBlock
       predictions.tail.foreach(_ := 0.U.asTypeOf(predictions.head))
   }
 
@@ -176,6 +176,18 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   private val s2_ptageMeta = RegEnable(ptage.io.meta, s1_fire)
   private val s3_ptageMeta = RegEnable(s2_ptageMeta, s2_fire)
 
+  // The second block, carried down so the later stages know how wide the group is. Where it starts needs no pipeline
+  // of its own: it is the first block's target, which already travels down as the s1 prediction.
+  private val s1_secondBlockIn = Wire(Valid(new Prediction))
+  private val s2_secondBlock   = RegEnable(s1_secondBlockIn, s1_fire)
+  private val s2_pairTag       = RegEnable(ptage.io.pairTag, s1_fire)
+  // An override at s2 replaces the group with a single corrected block, so the second block s1 proposed dies with the
+  // rest of that group and must not reach s3 still looking valid.
+  private val s2_secondBlockOut = WireInit(s2_secondBlock)
+  when(s2_override)(s2_secondBlockOut.valid := false.B)
+  private val s3_secondBlock = RegEnable(s2_secondBlockOut, s2_fire)
+  private val s3_pairTag     = RegEnable(s2_pairTag, s2_fire)
+
   private val s1_utageMeta     = Wire(new MicroTageMeta)
   private val s2_utageMeta     = RegEnable(s1_utageMeta, s1_fire)
   private val s2_realUtageMeta = Wire(new MicroTageMeta)
@@ -199,8 +211,7 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   fastTrain.bits.abtbMeta  := s3_abtbMeta
   fastTrain.bits.utageMeta := s3_utageMeta
   fastTrain.bits.ptageMeta := s3_ptageMeta
-  // the BPU does not put pTAGE's second block out, so no group carries one
-  fastTrain.bits.hasSecondBlock := false.B
+  // fastTrain.bits.hasSecondBlock is assigned with the second block below, since it follows the override
 
   predictors.foreach { p =>
     p.io.startPc   := s0_startPc.get
@@ -362,45 +373,119 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
     s1_ptageResult.target := uras.io.specOut.retTarget
   }
 
-  // The first block comes from the ahead btb with the micro tage behind it, not from pTAGE. pTAGE is keyed a group
-  // ahead and answers with a whole pair, which is what buys the second block, but it is the weaker predictor of the
-  // first block alone, and every s2 correction of s1 restarts the pipeline.
-  s1_firstBlock := Mux(
-    s1_abtbValid,
-    Mux(s1_abtbResult.taken, s1_abtbResult, fallThrough.io.prediction),
-    Mux(s1_ubtbPrediction.taken, s1_ubtbPrediction, fallThrough.io.prediction)
+  // pTAGE answers first. Its entry holds the whole group, so the block it names is the one the group's second block
+  // was paired with, and nothing else has to agree for that pair to hold. The ahead btb and the micro tage answer
+  // beneath it, for the blocks it has no entry for, and running the block out answers for the rest.
+  private val s1_ptageUsable = s1_ptageBlock.valid
+  s1_firstBlock := MuxCase(
+    Mux(s1_abtbValid, s1_abtbResult, s1_ubtbPrediction),
+    Seq(
+      (s1_ptageUsable && s1_ptageResult.taken)                 -> s1_ptageResult,
+      s1_ptageUsable                                           -> fallThrough.io.prediction,
+      (s1_abtbValid && !s1_abtbResult.taken)                   -> fallThrough.io.prediction,
+      (!s1_abtbValid && !s1_ubtbPrediction.taken)              -> fallThrough.io.prediction
+    )
   )
 
-  // Whether pTAGE's first block is the block the group actually takes. Only such a group could carry pTAGE's second
-  // block: its entry stores the pair as one thing, so a successor paired with a different first block begins at a pc
-  // this group never reaches.
-  private val s1_ptageAgrees =
-    s1_ptageBlock.valid && s1_ptageResult.taken && s1_firstBlock.taken &&
-      s1_ptageResult.cfiPosition === s1_firstBlock.cfiPosition &&
-      s1_ptageResult.target === s1_firstBlock.target
+  // The group s1 hands on. Everything that has to account for a whole group, the path history included, reads it from
+  // here.
+  //
+  // A second block only exists behind the block it was paired with, so it is put out only when the group's first
+  // block is the one pTAGE named. A group that fell through has no second block to speak of.
+  private val usePtage       = s1_ptageUsable && s1_ptageResult.taken
+  private val s1_secondBlock = ptage.io.prediction.blocks(1)
+  // A block that moves the return stack cannot carry a successor. Every entry of a group recovers from the one
+  // speculation state Ftq records for it, so a second block behind a call would read a return stack top its own
+  // predecessor has already pushed past, and a return inside that block would be redirected to a stale address.
+  private val s1_firstMovesRas = s1_firstBlock.attribute.hasPush || s1_firstBlock.attribute.hasPop
+  // Runtime switch for measurement: with it set, every part of group prediction still runs but no second block is
+  // ever offered, which separates what the machinery costs from what the second block costs.
+  private val secondBlockOff =
+    if (env.EnableConstantin && !env.FPGAPlatform) Constantin.createRecord("secondBlockOff")(0) else false.B
+  // The second block's own exit is left to the return stack and ittage in the ordinary phase, so a pair whose
+  // successor leaves by a return or an indirect call is not put out from here at all.
+  private val s1_secondExitDeferred = s1_secondBlock.bits.attribute.isReturn ||
+    (s1_secondBlock.bits.attribute.isIndirect && s1_secondBlock.bits.attribute.hasPush)
+  private val s1_secondBlockUsable =
+    !secondBlockOff && usePtage && s1_secondBlock.valid && !s1_firstMovesRas && !s1_secondExitDeferred
+  XSPerfAccumulate("secondBlockTypeFiltered", s1_fire && s1_secondBlock.valid && s1_secondExitDeferred)
+  // A second block buys a prediction cycle, which is only worth anything while fetch is close to running dry, and
+  // costs a redirect wherever it is put out. Hold it back once enough blocks are already waiting.
+  private val s1_emitSecond = s1_secondBlockUsable && io.fromFtq.secondBlockAllowed
+  XSPerfAccumulate(
+    "secondBlockHeldByRunAhead",
+    s1_fire && s1_secondBlockUsable && !io.fromFtq.secondBlockAllowed
+  )
+
+  /* *** the funnel a second block has to pass ***
+   * pTAGE holds a pair, but a pair is only offered when the first block of that pair is the block the top level chose
+   * anyway, the first block does not move the return stack, and the pair survived the filters inside pTAGE. Counting
+   * each refusal separately is what says whether a second block is rare because it is wrong or because it is refused.
+   */
+  XSPerfAccumulate("grp_s1_fire", s1_fire)
+  XSPerfAccumulate("grp_ptageHasPair", s1_fire && s1_secondBlock.valid)
+  XSPerfAccumulate("grp_ptageAgreesOnFirst", s1_fire && usePtage)
+  XSPerfAccumulate("grp_refusedByPtageFirst", s1_fire && s1_secondBlock.valid && !usePtage)
+  XSPerfAccumulate("grp_refusedByRas", s1_fire && s1_secondBlock.valid && usePtage && s1_firstMovesRas)
+  XSPerfAccumulate("grp_emitSecond", s1_fire && s1_emitSecond)
+  // the two blocks of an offered group must be adjacent: the second starts where the first said it was going
+  XSPerfAccumulate(
+    "grp_emitSecondTaken",
+    s1_fire && s1_emitSecond && s1_secondBlock.bits.taken
+  )
+  XSPerfAccumulate(
+    "grp_emitSecondNotTaken",
+    s1_fire && s1_emitSecond && !s1_secondBlock.bits.taken
+  )
+
+  // The group's second block, filling the slot the first-block wiring tied off.
+  s1_predictions(1).valid            := s1_emitSecond
+  s1_predictions(1).bits.taken       := s1_secondBlock.bits.taken
+  s1_predictions(1).bits.cfiPosition := s1_secondBlock.bits.cfiPosition
+  s1_predictions(1).bits.attribute   := s1_secondBlock.bits.attribute
+  s1_predictions(1).bits.target      := s1_secondBlock.bits.target
+  s1_secondBlockIn                   := s1_predictions(1)
+
+  // A group ends where its last valid block ends, so that is where the next one starts. Feeding back the first
+  // block's target instead would restart at a pc this group already covered, and the entry Ftq wrote for the second
+  // block would not be followed by one starting at that block's target, which is how Ftq encodes a target at all.
+  private val s1_groupTarget = Mux(s1_predictions(1).valid, s1_predictions(1).bits.target, s1_firstBlock.target)
+
+  // Where the ahead-indexed predictors pick up. They are keyed on the start of the group that follows this one, so
+  // they have to be told where the whole group ends, not where its first block jumped: a group that kept a second
+  // block covers past that target itself.
+  Seq(abtb.io, utage.io, ptage.io).foreach { predictorIo =>
+    predictorIo.redirect           := redirect.valid
+    predictorIo.bpuS2Override      := s2_override
+    predictorIo.bpuS3Override      := s3_override
+    predictorIo.newStartPc         := s1_groupTarget
+    predictorIo.overrideStartPc    := Mux(s3_override, s3_firstBlock.target, s2_firstBlock.target)
+  }
 
   private val s1_taken = s1_firstBlock.taken
   private val useAbtb  = s1_abtbValid && s1_abtbResult.taken
   // Only the selected conditional branch can use micro-TAGE's direction.
   private val s1_abtbUseUtage = s1_abtbFirstTakenBr.attribute.isConditional &&
     Mux1H(s1_abtbFirstTakenBrOH, s1_utageHitMask)
-  private val debug_s1UseUbtb      = s1_taken && !useAbtb
-  private val debug_s1UseAbtb      = s1_taken && useAbtb && !s1_abtbUseUtage
-  private val debug_s1UseAbtbUtage = s1_taken && useAbtb && s1_abtbUseUtage
+  private val debug_s1UsePtage     = s1_taken && usePtage
+  private val debug_s1UseUbtb      = s1_taken && !usePtage && !useAbtb
+  private val debug_s1UseAbtb      = s1_taken && !usePtage && useAbtb && !s1_abtbUseUtage
+  private val debug_s1UseAbtbUtage = s1_taken && !usePtage && useAbtb && s1_abtbUseUtage
   // Both BTB paths select the micro-RAS target for a return when it is available.
   // Check the selected S1 first block so an unused BTB return cannot claim the target.
   private val debug_s1UseUras = s1_taken && s1_firstBlock.attribute.isReturn && uras.io.specOut.isCanUse
 
-  // How the two ahead predictors line up. pTAGE only contributes width, and only for a block the selected prediction
-  // agrees about, so its disagreement rate is what bounds how often a second block is available at all.
-  private val ptageWouldTake = s1_ptageBlock.valid && s1_ptageResult.taken
-  XSPerfAccumulate("abtbWouldTake", s1_fire && useAbtb)
-  XSPerfAccumulate("ptageWouldTake", s1_fire && ptageWouldTake)
-  XSPerfAccumulate("ptageAgreesWithSelected", s1_fire && s1_ptageAgrees)
-  XSPerfAccumulate("ptageDisagreesWithSelected", s1_fire && ptageWouldTake && !s1_ptageAgrees)
+  // What answers s1, and what the btb paths beneath pTAGE would have said where it does answer. A block pTAGE names
+  // differently from the ahead btb is the interesting case: it is the one an s2 correction has to settle.
+  XSPerfAccumulate("ptageAnswered", s1_fire && s1_ptageUsable)
+  XSPerfAccumulate("ptageNoEntryFellBackToAbtb", s1_fire && !s1_ptageUsable && s1_abtbValid)
+  XSPerfAccumulate("ptageNoEntryFellBackToUbtb", s1_fire && !s1_ptageUsable && !s1_abtbValid)
+  XSPerfAccumulate("abtbWouldTake", useAbtb)
   XSPerfAccumulate(
-    "ptageHasPairButDisagrees",
-    s1_fire && ptageWouldTake && !s1_ptageAgrees && ptage.io.prediction.blocks(1).valid
+    "ptageDiffersFromAbtb",
+    s1_fire && s1_ptageUsable && s1_abtbValid &&
+      (s1_ptageResult.taken =/= s1_abtbResult.taken ||
+        (s1_ptageResult.taken && s1_ptageResult.target =/= s1_abtbResult.target))
   )
 
   s1_utageMeta := utage.io.meta.bits
@@ -512,8 +597,18 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   // used for mainBTB replacer
   mbtb.io.s3_takenMask := s3_takenMask
 
-  // the BPU does not put pTAGE's second block out, so none resolves
-  ptage.io.pairOutcome := 0.U.asTypeOf(ptage.io.pairOutcome)
+  /* *** a squashed second block clears its pair ***
+   * A later block has no lookup of its own, so nothing can check it before fetch and nothing trains the slow
+   * predictors from it. What it can report is that it was wrong: a redirect that lands on such a block says the pair
+   * it came from does not hold, and the entry loses the confidence that let it out. A pair that keeps being right is
+   * never raised from here; it keeps the count the pairing path gave it.
+   */
+  ptage.io.pairOutcome.valid        := redirect.valid && redirect.bits.meta.laterPair.valid
+  ptage.io.pairOutcome.bits.tag     := redirect.bits.meta.laterPair.bits
+  ptage.io.pairOutcome.bits.correct := false.B
+
+  XSPerfAccumulate("trainRefusedByMbtb", io.fromFtq.train.valid && !mbtb.io.trainReady)
+  XSPerfAccumulate("trainRefusedByTage", io.fromFtq.train.valid && !tage.io.trainReady)
 
   s3_firstBlock       := Mux(s3_taken, s3_firstTakenBranch.bits, s3_fallThroughPrediction)
   s3_firstBlock.taken := s3_taken
@@ -539,7 +634,7 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
     ras.io.topRetAddr =/= s3_s1FirstBlock.target
   )
 
-  s3_override := {
+  private val s3_firstBlockWrong = {
     // Precompute the override assuming each candidate is the first taken branch.
     val (targetDiffCandidates, overrideCandidates) = s3_mbtbResult.zipWithIndex.map { case (entry, i) =>
       // Also detects an S2 first block with no taken branch, whose one-hot mask is zero.
@@ -574,8 +669,13 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
     )
   }
 
-  private val s2_phrMeta = RegEnable(phr.io.phrMeta, s1_fire)
-  private val s3_phrMeta = RegEnable(s2_phrMeta, s2_fire)
+  s3_override := s3_firstBlockWrong
+
+  // A second block dropped with its group was never vindicated, so pTAGE must not reinforce the pair.
+  fastTrain.bits.hasSecondBlock := s3_secondBlock.valid && !s3_override
+
+  private val s2_phrMeta      = RegEnable(phr.io.phrMeta, s1_fire)
+  private val s3_phrMeta      = RegEnable(s2_phrMeta, s2_fire)
 
   private val s3_commonHRMeta = WireInit(0.U.asTypeOf(new CommonHRMeta))
   s3_commonHRMeta.ghr       := commonHR.io.s3ResolveMeta.ghr
@@ -620,11 +720,14 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   }.otherwise {
     toFtqFirstBlock.bits.fromStage(s1_startPc.get, s1_firstBlock)
   }
-  // only a group's first block is predicted, so the others are tied off
-  io.toFtq.prediction.bits.blocks.tail.foreach { block =>
-    block.valid := false.B
-    block.bits  := 0.U.asTypeOf(block.bits)
-  }
+  // The second block starts where the first jumped to, which is what lets Ftq keep reading a block's target off its
+  // successor. An override replaces the group with a single corrected block, so none follows it.
+  private val toFtqSecondBlock = io.toFtq.prediction.bits.blocks(1)
+  toFtqSecondBlock.valid := s1_predictions(1).valid && !s2_override && !s3_override
+  toFtqSecondBlock.bits.fromStage(s1_firstBlock.target, s1_predictions(1).bits)
+  // Ftq holds back only the space this group needs, so tell it whether a second block is coming. Read from the group
+  // rather than from the outgoing block, which an override has already collapsed.
+  io.toFtq.predictionIsGroup          := s1_predictions(1).valid
   io.toFtq.prediction.bits.s2Override := s2_override
   io.toFtq.prediction.bits.s3Override := s3_override
 
@@ -634,14 +737,18 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   io.toFtq.s2FtqPtr := s2_ftqPtr
   io.toFtq.s3FtqPtr := s3_ftqPtr
   // An override replaces the group with a single corrected block, so only a group that survives s3 keeps its width.
-  io.toFtq.s3NumBlocks := 1.U
+  // A group is its first block plus, where there was one, its second.
+  io.toFtq.s3NumBlocks := Mux(s3_override, 1.U, 1.U +& s3_secondBlock.valid.asUInt)
 
   io.toFtq.meta.valid := s3_valid
   // Each block carries the path history it starts from. The rest is the group's start state for every block: the
   // return stack by the rule on BpuPrediction, and CommonHR because it tracks only a group's first block.
   io.toFtq.meta.bits.redirectMeta.zipWithIndex.foreach { case (meta, i) =>
-    meta     := s3_redirectMeta
-    meta.phr := s3_phrMeta(i)
+    meta           := s3_redirectMeta
+    meta.phr       := s3_phrMeta(i)
+    // only a later block reports a pair; the first block of a group was looked up in its own right
+    meta.laterPair.valid := (i > 0).B && s3_secondBlock.valid
+    meta.laterPair.bits  := s3_pairTag
   }
   io.toFtq.meta.bits.resolveMeta := s3_resolveMeta
   io.toFtq.meta.bits.commitMeta  := s3_commitMeta
@@ -671,8 +778,19 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
       redirect.valid -> redirect.bits.target,
       s3_override    -> s3_firstBlock.target,
       s2_override    -> s2_firstBlock.target,
-      s1_valid       -> s1_firstBlock.target
+      s1_valid       -> s1_groupTarget
     )
+  )
+
+  // Ftq reads a block's target off its successor's startPc, so consecutive groups have to abut exactly. A redirect or
+  // an override restarts the stream somewhere else, so the check resumes only once a group has been issued since.
+  private val debug_lastGroupTarget = RegEnable(s1_groupTarget, s1_fire)
+  private val debug_streamAbuts     = RegInit(false.B)
+  when(s1_fire)(debug_streamAbuts                                      := true.B)
+  when(redirect.valid || s2_override || s3_override)(debug_streamAbuts := false.B)
+  XSError(
+    s1_fire && debug_streamAbuts && s1_startPc.get =/= debug_lastGroupTarget,
+    "a prediction group does not start where the previous group ended\n"
   )
 
   private val phrBits        = WireInit(0.U(PhrHistoryLength.W))
@@ -773,6 +891,7 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
     MuxCase(
       BpuPredictionSource.Stage1.Fallthrough,
       Seq(
+        debug_s1UsePtage -> BpuPredictionSource.Stage1.Ptage,
         debug_s1UseUbtb -> Mux(
           debug_s1UseUras,
           BpuPredictionSource.Stage1.UbtbUras,
@@ -914,10 +1033,40 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
       FetchBlockInstNum + 1
     )
   }
+  private def perf_blockSize(block: BpuPredictionBlock): UInt =
+    Mux(block.taken, getFtqOffset(block.startPc, block.endPosition), FetchBlockInstNum.U)
+
+  // The two blocks of a group together. A second block only widens the fetch window
+  // if the pair covers more than one block would have; if instead the first block is cut short to make room, the
+  // group holds the same instructions in two entries and the window has been split rather than widened.
+  XSPerfHistogram(
+    "fetchGroupSize",
+    perf_blockSize(toFtqFirstBlock.bits) +& Mux(toFtqSecondBlock.valid, perf_blockSize(toFtqSecondBlock.bits), 0.U),
+    io.toFtq.prediction.fire && toFtqFirstBlock.valid,
+    0,
+    2 * FetchBlockInstNum + 1
+  )
+  // A block that carries no instruction at all costs an entry and a prediction and returns nothing.
+  XSPerfAccumulate(
+    "blockFirstEmpty",
+    io.toFtq.prediction.fire && toFtqFirstBlock.valid && perf_blockSize(toFtqFirstBlock.bits) === 0.U
+  )
+  XSPerfAccumulate(
+    "blockSecondEmpty",
+    io.toFtq.prediction.fire && toFtqSecondBlock.valid && perf_blockSize(toFtqSecondBlock.bits) === 0.U
+  )
+  // Whether an empty first block is one that a group produced, which is what separates a group cutting its own first
+  // block short from a short block the predictor would have made anyway.
+  XSPerfAccumulate(
+    "blockFirstEmptyInGroup",
+    io.toFtq.prediction.fire && toFtqSecondBlock.valid && perf_blockSize(toFtqFirstBlock.bits) === 0.U
+  )
+  XSPerfAccumulate("blockGroupEmitted", io.toFtq.prediction.fire && toFtqSecondBlock.valid)
   XSPerfSeqAccumulate(
     "s1_use",
     s1PredictionFire,
     Seq(
+      ("ptage", debug_s1UsePtage),
       ("ubtb", debug_s1UseUbtb && !debug_s1UseUras),
       ("abtb", debug_s1UseAbtb && !debug_s1UseUras),
       ("abtb_utage", debug_s1UseAbtbUtage),

@@ -54,6 +54,9 @@ class BpuToFtqIO(implicit p: Parameters) extends FrontendBundle {
   val s3FtqPtr:   FtqPtr                     = Output(new FtqPtr)
   // how many entries the group now leaving s3 occupies, so Ftq knows how far the point of no return has moved
   val s3NumBlocks: UInt = Output(UInt(log2Ceil(MaxPredictionNum + 1).W))
+  // whether the group being offered this cycle carries a second block, so Ftq can hold back only the space that
+  // group actually needs rather than always reserving a whole group's worth
+  val predictionIsGroup: Bool = Output(Bool())
 
   // perfMeta uses the same valid signal as meta
   val perfMeta: BpuPerfMeta   = Output(new BpuPerfMeta)
@@ -66,6 +69,8 @@ class FtqToBpuIO(implicit p: Parameters) extends FrontendBundle {
   val commit:          Valid[BpuCommit]      = Valid(new BpuCommit)
   val bpuPtr:          FtqPtr                = Output(new FtqPtr)
   val redirectFromIFU: Bool                  = Output(Bool())
+  // fetch has few enough blocks waiting that a group's second block is worth putting out
+  val secondBlockAllowed: Bool = Output(Bool())
 }
 
 // TODO: unify FetchRequestBundle (Ftq->Ifu) with FtqFetchRequest (Ftq->ICache.MainPipe)
