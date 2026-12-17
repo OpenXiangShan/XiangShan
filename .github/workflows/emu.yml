@@ -22,13 +22,18 @@ jobs:
       pull-requests: read
     runs-on: ubuntu-latest
     outputs:
-      core: ${{ steps.filter.outputs.core }}
+      emu_misc: ${{ steps.filter.outputs.emu_misc }}
+      emu_misc_tracertl: ${{ steps.filter.outputs.emu_misc_tracertl }}
+      check_verilog: ${{ steps.filter.outputs.check_verilog }}
+      check_docker: ${{ steps.filter.outputs.check_docker }}
+      check_submodules: ${{ steps.filter.outputs.check_submodules }}
+      check_format: ${{ steps.filter.outputs.check_format }}
     steps:
       - uses: actions/checkout@v7
       - uses: dorny/paths-filter@v4
         id: filter
         with:
-          predicate-quantifier: 'every'
+          predicate-quantifier: 'some'
           filters: .github/filters.yaml
 
   ### Misc Tests
@@ -43,7 +48,7 @@ jobs:
   emu-gsim:
     name: EMU - GSIM
     needs: changes
-    if: ${{ needs.changes.outputs.core == 'true' }}
+    if: ${{ needs.changes.outputs.emu_misc == 'true' }}
     runs-on:
       - builder
       - node # Run on node servers for the moment, as gsim is having performance issue on open servers
@@ -92,7 +97,7 @@ jobs:
   emu-simfrontend:
     name: EMU - SimFrontend
     needs: changes
-    if: ${{ needs.changes.outputs.core == 'true' }}
+    if: ${{ needs.changes.outputs.emu_misc == 'true' }}
     runs-on: builder
     timeout-minutes: 900
     continue-on-error: false
@@ -182,7 +187,7 @@ jobs:
   emu-mc:
     name: EMU - MC
     needs: changes
-    if: ${{ needs.changes.outputs.core == 'true' }}
+    if: ${{ needs.changes.outputs.emu_misc == 'true' }}
     runs-on: builder
     timeout-minutes: 900
     continue-on-error: false
@@ -247,7 +252,7 @@ jobs:
   emu-zhujiang:
     name: EMU - ZhuJiang
     needs: changes
-    if: ${{ needs.changes.outputs.core == 'true' }}
+    if: ${{ needs.changes.outputs.emu_misc == 'true' }}
     runs-on: builder
     timeout-minutes: 900
     continue-on-error: false
@@ -310,7 +315,7 @@ jobs:
   emu-tracertl:
     name: EMU - TraceRTL
     needs: changes
-    if: ${{ needs.changes.outputs.core == 'true' }}
+    if: ${{ needs.changes.outputs.emu_misc_tracertl == 'true' }}
     runs-on:
       - builder
       - node # same as EMU - GSIM, as gsim is having performance issue on open servers
@@ -416,7 +421,7 @@ jobs:
   simv-basics:
     name: SIMV - Basics
     needs: changes
-    if: ${{ needs.changes.outputs.core == 'true' }}
+    if: ${{ needs.changes.outputs.emu_misc == 'true' }}
     runs-on: eda
     continue-on-error: false
     timeout-minutes: 900
@@ -466,7 +471,7 @@ jobs:
   check-docker:
     name: Check Docker
     needs: changes
-    if: ${{ needs.changes.outputs.core == 'true' }}
+    if: ${{ needs.changes.outputs.check_docker == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     continue-on-error: true
@@ -481,7 +486,7 @@ jobs:
   check-verilog:
     name: Check Verilog
     needs: changes
-    if: ${{ needs.changes.outputs.core == 'true' }}
+    if: ${{ needs.changes.outputs.check_verilog == 'true' }}
     runs-on: builder
     timeout-minutes: 900
     continue-on-error: false
@@ -565,7 +570,7 @@ jobs:
   check-submodules:
     name: Check Submodules
     needs: changes
-    if: ${{ needs.changes.outputs.core == 'true' }}
+    if: ${{ needs.changes.outputs.check_submodules == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     continue-on-error: false
@@ -593,7 +598,7 @@ jobs:
   check-format:
     name: Check Format
     needs: changes
-    if: ${{ needs.changes.outputs.core == 'true' }}
+    if: ${{ needs.changes.outputs.check_format == 'true' }}
     runs-on: ubuntu-latest
     container: ghcr.io/openxiangshan/xs-env:ubuntu-24.04
     env:
