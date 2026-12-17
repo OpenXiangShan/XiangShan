@@ -41,7 +41,7 @@ def adapt(text, tools, threads, blocks, spec, nodes='', wait_seconds=7200):
         # Keep the admission wrapper on the real Make training hook only.
         invocation = [sys.executable, str(helper)] if '--preflight' in command else prefix
         command = invocation + command[2:] + ['--model-threads', str(threads),
-                   '--runtime-instrumentation-lib', 'libbolt_rt_instr.a', '--training-timeout', '1800']
+                   '--runtime-instrumentation-lib', 'libbolt_rt_instr.a', '--training-timeout', 'inf']
         rendered = shlex.join(command)
         output.append('export PGO_BOLT_TRAIN_COMMAND=' + shlex.quote(rendered) if hook else rendered)
         changed += 1

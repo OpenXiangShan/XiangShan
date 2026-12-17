@@ -88,6 +88,23 @@ class PlacementTests(unittest.TestCase):
             self.assertEqual(roi.worker_capacity(-1, 20, 128 * 2**30, 1), 16)
 
 
+class BoltTrainingTimeoutTests(unittest.TestCase):
+    def test_generated_training_has_no_wall_clock_deadline(self):
+        import shlex
+        sample = "python3 /skills/bolt_pgo.py --merge-fdata /usr/bin/merge-fdata --preflight\nexport PGO_BOLT_TRAIN_COMMAND='python3 /skills/bolt_pgo.py --merge-fdata /usr/bin/merge-fdata'\n"
+        text = build.adapt(sample, '/tools', 32, 2, '/result')
+        hook = next(line for line in text.splitlines() if line.startswith('export PGO_BOLT_TRAIN_COMMAND='))
+        argv = shlex.split(shlex.split(hook.partition('=')[2])[0])
+        self.assertEqual(argv[argv.index('--training-timeout') + 1], 'inf')
+
+    def test_trainer_default_has_no_wall_clock_deadline(self):
+        import math
+        argv = ['trainer', '--xiangshan-dir', '/source', '--output-dir', '/result', '--cores', '2', '--preflight']
+        with patch.object(sys, 'argv', argv), patch.object(bolt_training, 'run', return_value=0) as run:
+            self.assertEqual(bolt_training.main(), 0)
+        self.assertTrue(math.isinf(run.call_args.args[0].training_timeout))
+
+
 class BoltTrainingOutputTests(unittest.TestCase):
     def test_new_training_refuses_symlinked_output(self):
         with tempfile.TemporaryDirectory() as tmp:

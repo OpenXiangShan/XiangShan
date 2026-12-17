@@ -260,7 +260,8 @@ def main():
     p.add_argument('--max-cycles', type=int, default=100000)
     p.add_argument('--training-jobs', type=int, choices=[1, 2], default=2)
     p.add_argument('--model-threads', type=int, default=1)
-    p.add_argument('--training-timeout', type=float, default=1800)
+    p.add_argument('--training-timeout', type=float, default=float('inf'),
+                   help='Training wall-clock limit in seconds; default: no limit.')
     p.add_argument('--ram-size', default='256MB')
     p.add_argument('--runtime-instrumentation-lib', default='llvm-19/lib/libbolt_rt_instr.a')
     a = p.parse_args()
