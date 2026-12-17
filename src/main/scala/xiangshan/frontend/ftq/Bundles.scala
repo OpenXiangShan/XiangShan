@@ -132,8 +132,8 @@ class FtqToPrefetchBundle(implicit p: Parameters) extends FtqBundle {
 }
 
 class FtqToMainPipeBundle(implicit p: Parameters) extends FtqBundle {
-  val req:     Vec[FtqFetchRequest]  = Vec(MaxFetchReqNum, new FtqFetchRequest)
-  val topdown: Option[TopdownBundle] = topDownOpt.map(_ => new TopdownBundle)
+  val req:     Vec[FtqFetchRequest] = Vec(MaxFetchReqNum, new FtqFetchRequest)
+  val topdown: TopdownBundle        = new TopdownBundle
 }
 
 class FtqPrefetchReq(implicit p: Parameters) extends FtqBundle with ICacheCacheLineHelper {

@@ -52,9 +52,8 @@ class IBuffer(implicit p: Parameters) extends IBufferModule with HasCircularQueu
     val fromBackend: BackendToIBufBundle = Input(new BackendToIBufBundle)
 
     // top-down
-    val topdownOverride: Option[Valid[TopdownOverrideBundle]] =
-      topDownOpt.map(_ => Flipped(Valid(new TopdownOverrideBundle)))
-    val stallReason: StallReasonIO = new StallReasonIO(DecodeWidth)
+    val topdownOverride: Valid[TopdownOverrideBundle] = Flipped(Valid(new TopdownOverrideBundle))
+    val stallReason:     StallReasonIO                = new StallReasonIO(DecodeWidth)
   }
 
   val io: IBufferIO = IO(new IBufferIO)
@@ -521,33 +520,26 @@ class IBuffer(implicit p: Parameters) extends IBufferModule with HasCircularQueu
   /////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
   // TopDown
   /////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-  private val topdownPipe = topDownOpt.map(_ => Module(new TopDownPipeline(1)))
-  topdownPipe.foreach { pipe =>
-    pipe.io.in := io.in.bits.topdown.get
-    pipe.setReason(
-      0,
-      Seq(
-        // waiting for vtype update
-        resumingVType -> TopDownCounters.VTypeResumeStall,
-        // using bypass entry (buf empty), but incoming is not full
-        (useBypass && io.in.fire) -> TopDownCounters.FetchFragBubble,
-        // using dequeue entry, and has available incoming, but Ibuf can use either deq or bypass (structural conflict)
-        (!useBypass && io.in.valid && numFromFetch =/= 0.U) -> TopDownCounters.IBufStructualConflict
-      )
+  private val topdownPipe = Module(new TopDownPipeline(1))
+  topdownPipe.io.in := io.in.bits.topdown
+  topdownPipe.setReason(
+    0,
+    Seq(
+      // waiting for vtype update
+      resumingVType -> TopDownCounters.VTypeResumeStall,
+      // using bypass entry (buf empty), but incoming is not full
+      (useBypass && io.in.fire) -> TopDownCounters.FetchFragBubble,
+      // using dequeue entry, and has available incoming, but Ibuf can use either deq or bypass (structural conflict)
+      (!useBypass && io.in.valid && numFromFetch =/= 0.U) -> TopDownCounters.IBufStructualConflict
     )
-    pipe.setReason(Seq(
-      (io.topdownOverride.get.valid && !io.topdownOverride.get.bits.isIfuRedirect)
-        -> io.topdownOverride.get.bits.reason
-    ))
-  }
+  )
+  topdownPipe.setReason(Seq(
+    (io.topdownOverride.valid && !io.topdownOverride.bits.isIfuRedirect) -> io.topdownOverride.bits.reason
+  ))
 
   // Expand the registered cause to absent lanes; valid instructions contribute NoStall.
   for (i <- 0 until DecodeWidth) {
-    io.stallReason.reason(i) := Mux(
-      io.out(i).valid,
-      TopDownCounters.NoStall.id.U,
-      topdownPipe.fold(TopDownCounters.NoStall.id.U)(_.io.out.reason)
-    )
+    io.stallReason.reason(i) := Mux(io.out(i).valid, TopDownCounters.NoStall.id.U, topdownPipe.io.out.reason)
   }
 
   // Debug info

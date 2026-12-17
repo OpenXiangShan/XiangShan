@@ -271,7 +271,7 @@ class MainPipeToIfuReq(implicit p: Parameters) extends ICacheBundle {
 
 class MainPipeToIfuIO(implicit p: Parameters) extends ICacheBundle {
   val req:     DecoupledIO[MainPipeToIfuReq] = DecoupledIO(new MainPipeToIfuReq)
-  val topdown: Option[TopdownBundle]         = topDownOpt.map(_ => new TopdownBundle)
+  val topdown: TopdownBundle                 = new TopdownBundle
   // for timing fix, sent 1 cycle after req is fired
   val corrupt: Vec[Vec[Bool]] = Vec(FetchPorts, Vec(PortNumber, Bool()))
 }

@@ -57,8 +57,8 @@ class BpuToFtqIO(implicit p: Parameters) extends FrontendBundle {
   val s3NumBlocks: UInt = Output(UInt(log2Ceil(MaxPredictionNum + 1).W))
 
   // perfMeta uses the same valid signal as meta
-  val perfMeta: BpuPerfMeta           = Output(new BpuPerfMeta)
-  val topdown:  Option[TopdownBundle] = topDownOpt.map(_ => Output(new TopdownBundle()))
+  val perfMeta: BpuPerfMeta   = Output(new BpuPerfMeta)
+  val topdown:  TopdownBundle = Output(new TopdownBundle())
 }
 
 class FtqToBpuIO(implicit p: Parameters) extends FrontendBundle {
@@ -113,7 +113,7 @@ class FtqToICacheIO(implicit p: Parameters) extends FrontendBundle {
 class ICacheToIfuIO(implicit p: Parameters) extends FrontendBundle with HasICacheParameters {
   val req:        DecoupledIO[MainPipeToIfuReq] = DecoupledIO(new MainPipeToIfuReq)
   val corrupt:    Vec[Vec[Bool]]                = Vec(FetchPorts, Vec(PortNumber, Bool()))
-  val topdown:    Option[TopdownBundle]         = topDownOpt.map(_ => Output(new TopdownBundle))
+  val topdown:    TopdownBundle                 = Output(new TopdownBundle)
   val perf:       ICachePerfInfo                = Output(new ICachePerfInfo)
   val fetchReady: Bool                          = Output(Bool())
 }
@@ -320,12 +320,12 @@ class FetchToIBuffer(implicit p: Parameters) extends FrontendBundle {
   val triggered:        Vec[UInt] = Vec(IBufferEnqueueWidth, TriggerAction())
   val isLastInFtqEntry: Vec[Bool] = Vec(IBufferEnqueueWidth, Bool())
 
-  val pc:             Vec[Pc]               = Vec(IBufferEnqueueWidth, Pc())
-  val prevIBufEnqPtr: IBufPtr               = new IBufPtr
-  val prevInstrCount: UInt                  = UInt(log2Ceil(IBufferEnqueueWidth).W)
-  val debug_seqNum:   Vec[InstSeqNum]       = Vec(IBufferEnqueueWidth, InstSeqNum())
-  val ftqPtr:         Vec[FtqPtr]           = Vec(IBufferEnqueueWidth, new FtqPtr)
-  val topdown:        Option[TopdownBundle] = topDownOpt.map(_ => new TopdownBundle)
+  val pc:             Vec[Pc]         = Vec(IBufferEnqueueWidth, Pc())
+  val prevIBufEnqPtr: IBufPtr         = new IBufPtr
+  val prevInstrCount: UInt            = UInt(log2Ceil(IBufferEnqueueWidth).W)
+  val debug_seqNum:   Vec[InstSeqNum] = Vec(IBufferEnqueueWidth, InstSeqNum())
+  val ftqPtr:         Vec[FtqPtr]     = Vec(IBufferEnqueueWidth, new FtqPtr)
+  val topdown:        TopdownBundle   = new TopdownBundle
 
   val tracertlInfo: Option[Vec[TracertlInstrBundle]] =
     Option.when(env.TraceRTLMode)(Vec(IBufferEnqueueWidth, new TracertlInstrBundle))

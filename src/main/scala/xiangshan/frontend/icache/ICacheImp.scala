@@ -60,8 +60,7 @@ class ICacheImp(outer: ICache) extends LazyModuleImp(outer) with HasICacheParame
     // wfi
     val wfi: WfiReqBundle = Flipped(new WfiReqBundle)
     // topdown
-    val topdownOverride: Option[Valid[TopdownOverrideBundle]] =
-      topDownOpt.map(_ => Flipped(Valid(new TopdownOverrideBundle)))
+    val topdownOverride: Valid[TopdownOverrideBundle] = Flipped(Valid(new TopdownOverrideBundle))
   }
 
   val io: ICacheIO = IO(new ICacheIO)
@@ -172,9 +171,9 @@ class ICacheImp(outer: ICache) extends LazyModuleImp(outer) with HasICacheParame
   mainPipe.io.fromWayLookup <> wayLookup.io.toMainPipe
   io.toFtq.fromMainPipe := mainPipe.io.toFtq
 
-  mainPipe.io.perf_prefetch  := prefetcher.io.perf
-  mainPipe.io.perf_waylookup := wayLookup.io.perf
-  mainPipe.io.topdownOverride.foreach(_ := io.topdownOverride.get)
+  mainPipe.io.perf_prefetch   := prefetcher.io.perf
+  mainPipe.io.perf_waylookup  := wayLookup.io.perf
+  mainPipe.io.topdownOverride := io.topdownOverride
 
   wayLookup.io.flush        := io.fromFtq.redirectFlush
   wayLookup.io.flushFromBpu := io.fromFtq.flushFromBpu
@@ -196,7 +195,7 @@ class ICacheImp(outer: ICache) extends LazyModuleImp(outer) with HasICacheParame
 
   // send final accepted fetch bundle
   io.toIfu.req <> mainPipe.io.toIfu.req
-  io.toIfu.topdown.foreach(_ := mainPipe.io.toIfu.topdown.get)
+  io.toIfu.topdown := mainPipe.io.toIfu.topdown
   io.toIfu.corrupt := mainPipe.io.toIfu.corrupt
 
   // perf

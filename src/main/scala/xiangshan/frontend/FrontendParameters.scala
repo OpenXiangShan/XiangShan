@@ -97,9 +97,8 @@ trait HasFrontendParameters extends HasXSParameter {
 
   def ResolveEntryBranchNumber: Int = frontendParameters.ResolveEntryBranchNumber
 
-  def MaxPrefetchReqNum: Int             = 2
-  def MaxFetchReqNum:    Int             = 2
-  def MaxAccessLineNum:  Int             = 2
-  def MaxFetchLineNum:   Int             = MaxFetchReqNum * MaxAccessLineNum
-  def topDownOpt:        Option[Boolean] = if (!env.FPGAPlatform) Some(true) else None
+  def MaxPrefetchReqNum: Int = 2
+  def MaxFetchReqNum:    Int = 2
+  def MaxAccessLineNum:  Int = 2
+  def MaxFetchLineNum:   Int = MaxFetchReqNum * MaxAccessLineNum
 }

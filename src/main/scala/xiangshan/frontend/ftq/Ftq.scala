@@ -88,8 +88,7 @@ class Ftq(implicit p: Parameters) extends FtqModule
       Vec(backendParams.LduCnt, Flipped(Valid(new SoftIPrefetchBundle)))
 
     // when a redirect happened, broadcast override to every stage
-    val topdownOverride: Option[Valid[TopdownOverrideBundle]] =
-      topDownOpt.map(_ => Valid(new TopdownOverrideBundle))
+    val topdownOverride: Valid[TopdownOverrideBundle] = Valid(new TopdownOverrideBundle)
   }
 
   val io: FtqIO = IO(new FtqIO)
@@ -614,59 +613,57 @@ class Ftq(implicit p: Parameters) extends FtqModule
   private val commitPerfMeta = perfQueue(commitPtr(0).value)
 
   // Topdown analysis
-  topDownOpt.foreach { _ =>
-    io.topdownOverride.get.valid := backendRedirect.valid || ifuRedirect.valid
-    io.topdownOverride.get.bits.reason := Mux(
-      backendRedirect.valid,
-      MuxCase( // backend redirect
-        TopDownCounters.OtherRedirectBubble.id.U,
-        Seq(
-          backendRedirect.bits.debugIsCtrl -> Mux1H(
-            Seq(
-              (BlameBpuSource.BlameType.BTB, TopDownCounters.BTBMissBubble.id.U),
-              (BlameBpuSource.BlameType.RAS, TopDownCounters.RASMissBubble.id.U),
-              (BlameBpuSource.BlameType.TAGE, TopDownCounters.TAGEMissBubble.id.U),
-              (BlameBpuSource.BlameType.ITTAGE, TopDownCounters.ITTAGEMissBubble.id.U),
-              (BlameBpuSource.BlameType.SC, TopDownCounters.SCMissBubble.id.U)
-            ).map { case (blameType, counterType) =>
-              (perf_backendRedirectBlame === blameType) -> counterType
-            }
-          ),
-          backendRedirect.bits.debugIsMemVio -> TopDownCounters.MemVioRedirectBubble.id.U
-        )
-      ),
-      Mux( // ifu redirect
-        ifuRedirect.bits.isMisPred,
-        // precheck redirect
-        Mux(
-          ifuRedirect.bits.attribute.isReturn,
-          TopDownCounters.RASMissBubble.id.U, // return mispred, FIXME: can be a BTBMiss?
-          TopDownCounters.BTBMissBubble.id.U  // notCfiTaken, invalidTaken, direct mispred
-        ),
-        // uncache redirect, attribute to OtherRedirect
-        TopDownCounters.OtherRedirectBubble.id.U
-      )
-    )
-    io.topdownOverride.get.bits.isIfuRedirect := ifuRedirect.valid && !backendRedirect.valid // prevent overriding ibuf
-
-    val topdownPipe = Module(new TopDownPipeline(1))
-    topdownPipe.io.in := io.fromBpu.topdown.get
-    topdownPipe.setReason(
-      0,
+  io.topdownOverride.valid := backendRedirect.valid || ifuRedirect.valid
+  io.topdownOverride.bits.reason := Mux(
+    backendRedirect.valid,
+    MuxCase( // backend redirect
+      TopDownCounters.OtherRedirectBubble.id.U,
       Seq(
-        (
-          flushFromBpu.shouldFlushByStage2(fetchPtr(0), true.B) ||
-            flushFromBpu.shouldFlushByStage3(fetchPtr(0), true.B)
-        )                                                                    -> TopDownCounters.OverrideBubble,
-        !ftqHasRoom                                                          -> TopDownCounters.FtqFullStall,
-        (pfPtr(0) === fetchPtr(0) && bpTrainStallCnt >= BpTrainStallLimit.U) -> TopDownCounters.FtqUpdateBubble
+        backendRedirect.bits.debugIsCtrl -> Mux1H(
+          Seq(
+            (BlameBpuSource.BlameType.BTB, TopDownCounters.BTBMissBubble.id.U),
+            (BlameBpuSource.BlameType.RAS, TopDownCounters.RASMissBubble.id.U),
+            (BlameBpuSource.BlameType.TAGE, TopDownCounters.TAGEMissBubble.id.U),
+            (BlameBpuSource.BlameType.ITTAGE, TopDownCounters.ITTAGEMissBubble.id.U),
+            (BlameBpuSource.BlameType.SC, TopDownCounters.SCMissBubble.id.U)
+          ).map { case (blameType, counterType) =>
+            (perf_backendRedirectBlame === blameType) -> counterType
+          }
+        ),
+        backendRedirect.bits.debugIsMemVio -> TopDownCounters.MemVioRedirectBubble.id.U
       )
+    ),
+    Mux( // ifu redirect
+      ifuRedirect.bits.isMisPred,
+      // precheck redirect
+      Mux(
+        ifuRedirect.bits.attribute.isReturn,
+        TopDownCounters.RASMissBubble.id.U, // return mispred, FIXME: can be a BTBMiss?
+        TopDownCounters.BTBMissBubble.id.U  // notCfiTaken, invalidTaken, direct mispred
+      ),
+      // uncache redirect, attribute to OtherRedirect
+      TopDownCounters.OtherRedirectBubble.id.U
     )
-    topdownPipe.setReason(Seq(
-      io.topdownOverride.get.valid -> io.topdownOverride.get.bits.reason
-    ))
-    io.toICache.toMainPipe.bits.topdown.get := topdownPipe.io.out
-  }
+  )
+  io.topdownOverride.bits.isIfuRedirect := ifuRedirect.valid && !backendRedirect.valid // prevent overriding ibuf
+
+  private val topdownPipe = Module(new TopDownPipeline(1))
+  topdownPipe.io.in := io.fromBpu.topdown
+  topdownPipe.setReason(
+    0,
+    Seq(
+      (
+        flushFromBpu.shouldFlushByStage2(fetchPtr(0), true.B) ||
+          flushFromBpu.shouldFlushByStage3(fetchPtr(0), true.B)
+      )                                                                    -> TopDownCounters.OverrideBubble,
+      !ftqHasRoom                                                          -> TopDownCounters.FtqFullStall,
+      (pfPtr(0) === fetchPtr(0) && bpTrainStallCnt >= BpTrainStallLimit.U) -> TopDownCounters.FtqUpdateBubble
+    )
+  )
+  topdownPipe.setReason(Seq(
+    io.topdownOverride.valid -> io.topdownOverride.bits.reason
+  ))
+  io.toICache.toMainPipe.bits.topdown := topdownPipe.io.out
 
   // Hardware performance monitors
   val perfEvents: Seq[(String, UInt)] = Seq()

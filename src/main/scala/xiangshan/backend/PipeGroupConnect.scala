@@ -2,9 +2,11 @@ package xiangshan.backend
 
 import chisel3._
 import chisel3.util._
+import org.chipsalliance.cde.config.Parameters
+import xiangshan.DebugOptionsKey
 import xiangshan.TopDownCounters._
 
-class StoreBubbleReason(reasonW: Int) extends Module {
+class StoreBubbleReason(reasonW: Int)(implicit p: Parameters) extends Module {
   val io = IO(new Bundle{
     val bubbleValid = Input(Bool())
     val bubbleReason = Input(UInt(reasonW.W))
@@ -39,8 +41,10 @@ class StoreBubbleReason(reasonW: Int) extends Module {
   bubbleValidReg := bubblevalidNext
   bubbleReasonReg := bubbleReasonNext
 
-  dontTouch(bubbleValidReg)
-  dontTouch(bubbleReasonReg)
+  if (!p(DebugOptionsKey).FPGAPlatform) {
+    dontTouch(bubbleValidReg)
+    dontTouch(bubbleReasonReg)
+  }
 
   io.outReason := Mux(io.bubbleValid && !bubbleValidReg, io.bubbleReason, bubbleReasonReg)
   io.outReasonValid := bubbleValidReg || io.bubbleValid
