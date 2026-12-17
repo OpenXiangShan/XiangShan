@@ -78,6 +78,11 @@ trait CSRAIA extends HasSoCParameter { self: NewCSR with HypervisorLevel =>
       value >= 0x30.U && value < 0x40.U && value(0) === 1.U ||
       value >= 0x40.U && value < 0x70.U ||
       value >= 0x100.U
+    when (this.w.wen && this.w.wdata <= MISelectField.maxValue.U) {
+      reg := this.w.wdata
+    }.otherwise {
+      reg := reg
+    }
   })
     .setAddr(CSRs.miselect)
 
@@ -105,6 +110,11 @@ trait CSRAIA extends HasSoCParameter { self: NewCSR with HypervisorLevel =>
       value >= 0x30.U && value < 0x40.U && value(0) === 1.U ||
       value >= 0x40.U && value < 0x70.U ||
       value >= 0x100.U
+    when (this.w.wen && this.w.wdata <= SISelectField.maxValue.U) {
+      reg := this.w.wdata
+    }.otherwise {
+      reg := reg
+    }
   })
     .setAddr(CSRs.siselect)
 
@@ -130,6 +140,11 @@ trait CSRAIA extends HasSoCParameter { self: NewCSR with HypervisorLevel =>
     isIllegal :=
       value < 0x70.U ||
       value >= 0x100.U
+    when (this.w.wen && this.w.wdata <= VSISelectField.maxValue.U) {
+      reg := this.w.wdata
+    }.otherwise {
+      reg := reg
+    }
   })
     .setAddr(CSRs.vsiselect)
 
@@ -270,17 +285,17 @@ object SISelectField extends ISelectField(
 )
 
 class VSISelectBundle extends CSRBundle {
-  val ALL = VSISelectField(log2Up(0xFFF), 0, null).withReset(0.U)
+  val ALL = VSISelectField(log2Up(0xFFF) - 1, 0, null).withReset(0.U)
     .withDescription("Virtual supervisor interrupt selector for indirect AIA CSR accesses.")
 }
 
 class MISelectBundle extends CSRBundle {
-  val ALL = MISelectField(log2Up(0xFF), 0, null).withReset(0.U)
+  val ALL = MISelectField(log2Up(0xFF) - 1, 0, null).withReset(0.U)
     .withDescription("Machine interrupt selector for indirect AIA CSR accesses.")
 }
 
 class SISelectBundle extends CSRBundle {
-  val ALL = SISelectField(log2Up(0xFFF), 0, null).withReset(0.U)
+  val ALL = SISelectField(log2Up(0xFFF) - 1, 0, null).withReset(0.U)
     .withDescription("Supervisor interrupt selector for indirect AIA CSR accesses.")
 }
 
