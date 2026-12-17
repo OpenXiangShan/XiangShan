@@ -7,7 +7,6 @@ import json
 import pytest
 
 from env.core.frontend_env import FrontendEnv
-from env.funcov.recorder import FrontendFuncovSampleHub
 from env.funcov.toffee_bridge import ToffeeCoverageSink
 from env.runtime.dut_factory import FakeDUTFrontend
 from env.sequences import TranslationScenarioBuilder
@@ -18,42 +17,10 @@ from .funcov_compare import build_report, load_artifact
 from .test_native_funcov_adapter import native
 from .test_random_bin_trace_dut import (
     _arm_strict_translation,
-    _configure_translation_coverage,
     _oracle_health,
-    _require_translation_coverage_mapping,
 )
 from .test_latest_environment_compatibility import mixed_pbmt_scenario
 from .trusted_funcov import build_trusted_report, SAMPLER_SOURCES
-
-
-@pytest.mark.parametrize(
-    "recorder",
-    [
-        None,
-        object(),
-        FrontendFuncovSampleHub.__new__(FrontendFuncovSampleHub),
-        NS(configure_program_address_mapping=None),
-    ],
-)
-def test_missing_translation_coverage_api_is_not_a_bound_mapping(recorder):
-    assert _configure_translation_coverage(recorder, ("page",)) is False
-
-
-def test_translation_coverage_forwards_exact_page_outcomes_and_propagates_errors():
-    pages = ({"va": 0x80000000, "pa": 0x80400000, "ok": True},)
-    calls = []
-    recorder = NS(configure_program_address_mapping=calls.append)
-
-    assert _configure_translation_coverage(recorder, pages) is True
-    assert calls == [pages]
-
-    def reject(_outcomes):
-        raise ValueError("invalid page mapping")
-
-    with pytest.raises(ValueError, match="invalid page mapping"):
-        _configure_translation_coverage(
-            NS(configure_program_address_mapping=reject), pages
-        )
 
 
 def test_toffee_sink_binds_successful_translation_page_mapping_once():
@@ -64,13 +31,13 @@ def test_toffee_sink_binds_successful_translation_page_mapping_once():
         {"va": 0x80002000, "pa": 0x80402000, "ok": False},
     )
 
-    assert _configure_translation_coverage(sink, pages) is True
+    sink.configure_program_address_mapping(pages)
     assert sink.program_address_mapping == {
         0x80000000: 0x80400000,
         0x80001000: 0x80401000,
     }
     with pytest.raises(RuntimeError, match="already configured"):
-        _configure_translation_coverage(sink, pages)
+        sink.configure_program_address_mapping(pages)
 
 
 @pytest.mark.parametrize(
@@ -92,18 +59,8 @@ def test_toffee_sink_rejects_incomplete_or_ambiguous_translation_mapping(
 ):
     sink = ToffeeCoverageSink({("group", "point"): ("bin",)})
     with pytest.raises(ValueError, match=match):
-        _configure_translation_coverage(sink, pages)
+        sink.configure_program_address_mapping(pages)
     assert sink.program_address_mapping is None
-
-
-@pytest.mark.parametrize("applied", [None, False, 0, 1, "true"])
-def test_translation_coverage_mapping_requires_exact_true(applied):
-    with pytest.raises(AssertionError, match="coverage mapping is unavailable"):
-        _require_translation_coverage_mapping(applied)
-
-
-def test_translation_coverage_mapping_accepts_only_bound_true():
-    assert _require_translation_coverage_mapping(True) is None
 
 
 def test_strict_random_translation_uses_public_api_and_keeps_missing_checks():
@@ -163,6 +120,15 @@ def runtime(native, monkeypatch):
     return NS(root=root, raw=raw, timeline=timeline, provenance=p, env=env,
               args=args, coord=coord_path, source=frontend_root,
               contract=contract_path, inputs=inputs)
+
+
+def test_replay_without_coverage_still_checks_inputs(runtime, monkeypatch):
+    monkeypatch.setattr(binding, "_replay_provenance", lambda: dict(runtime.provenance))
+    pin = binding.freeze_runtime_contract(NS(functional_coverage=None), **runtime.args)
+    assert binding.verify_runtime_contract(runtime.contract, pin)["definitions"] is None
+    runtime.inputs["trace"].write_text("changed")
+    with pytest.raises(ValueError, match="native input changed"):
+        binding.verify_runtime_contract(runtime.contract, pin)
 
 
 def complete(runtime):

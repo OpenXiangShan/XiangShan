@@ -65,19 +65,5 @@ def test_ifu_ftq_training_mask_same_entry_first_mispredict(env) -> None:
     ftq_flag, ftq_value = _wait_for_live_ftq_identity(env)
     _inject_same_entry_resolves(env, ftq_flag, ftq_value)
 
-    for _ in range(32):
-        if env.functional_coverage.key_hit(
-            "ifu_v3_pipeline_owner_model", "owner_leaf_060"
-        ):
-            break
-        env.step(1)
-
-    assert env.functional_coverage.key_hit(
-        "ifu_v3_pipeline_owner_model", "owner_leaf_060"
-    ), {
-        "backend": env.backend_model.get_stats(),
-        "branch_checker": env.branch_checker.get_stats(),
-        "injected_ftq": (ftq_flag, ftq_value),
-        "monitor_errors": env.monitor.get_errors(),
-    }
+    env.step(32)
     assert not env.monitor.get_errors()

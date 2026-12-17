@@ -5,7 +5,7 @@ import pytest
 from . import campaign_status as campaign_runner
 
 
-def test_campaign_aggregate_separates_case_failures_from_coverage_gates() -> None:
+def test_campaign_aggregate_separates_case_failures_from_post_run_gates() -> None:
     campaign: dict = {"post_run_gates": []}
     executed = [
         {"name": "qualified", "qualification_pass": True},
@@ -19,7 +19,7 @@ def test_campaign_aggregate_separates_case_failures_from_coverage_gates() -> Non
     )
     campaign_runner._record_post_run_gate(
         campaign,
-        gate_id="trusted_funcov",
+        gate_id="baseline_audit",
         exit_code=1,
     )
 
@@ -48,7 +48,7 @@ def test_campaign_aggregate_separates_case_failures_from_coverage_gates() -> Non
     )
     campaign_runner._record_post_run_gate(
         campaign,
-        gate_id="trusted_funcov",
+        gate_id="baseline_audit",
         exit_code=1,
     )
 

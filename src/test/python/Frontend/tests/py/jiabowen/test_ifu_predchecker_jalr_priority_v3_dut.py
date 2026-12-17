@@ -13,6 +13,7 @@ from env.funcov.py.ifu.compact_funcov import (
 from env.model.golden_trace import GoldenTrace, TraceEntry
 from env.support.pc_utils import fold_pc
 from env.support.rvc_decoder import expand_rvc
+from tests.py.support.dut_support import DutSignals
 from tests.py.jiabowen.test_ifu_predchecker_v3_dut import (
     _ADDI_X0_X0_0, _BASE, _BRANCH_SAME_TARGET, _CNOP, _c_j, _jal_x0,
     _load_and_reset, _replace_u32s_while_fencei_held, _warm_until_prediction,
@@ -65,7 +66,7 @@ def test_earlier_jalr_wins_later_prediction(env, later_invalid_taken, target_bin
     target_pc, checker_target = _BASE + 64, earlier_pc + 4
     later_instr = _BRANCH_SAME_TARGET if later_invalid_taken else _jal_x0(target_pc - later_pc)
     _warm_until_prediction(env, later_pc)
-    recorder = env.functional_coverage
+    recorder = DutSignals(env)
     paths, checkpoints = {}, []
     pending = None
     trace = _architectural_trace(branch_halfword)
@@ -229,6 +230,4 @@ def test_earlier_jalr_wins_later_prediction(env, later_invalid_taken, target_bin
         "backend_recovery": backend_redirects, "signal_paths": dict(paths),
         "post_recovery_pcs": [item.pc for item in recovered],
     })
-    spec = recorder.definition_by_bin_id[target_bin]
-    assert recorder.key_hit(spec.coverage_group, spec.bin_name, coverpoint=spec.coverpoint)
     assert not env.monitor.get_errors()

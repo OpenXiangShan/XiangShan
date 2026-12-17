@@ -160,13 +160,13 @@ def test_wait_last_commit_observer_requires_actual_prior_release_gate(first, bac
         "Frontend_top.io_backend_backendEmpty": backend,
     }
 
-    def lookup_signal(_dut, path):
+    def lookup_signal(path):
         return SimpleNamespace(value=values[path]) if path in values else None
 
     env = SimpleNamespace(
         dut=SimpleNamespace(reset=SimpleNamespace(value=0), StepFal=gate_callbacks.append,
+                            GetInternalSignal=lookup_signal,
                             io_backend_backendEmpty=SimpleNamespace(value=1-backend)),
-        functional_coverage=SimpleNamespace(_lookup_dut_signal=lookup_signal),
         register_cycle_observer=callbacks.append,
     )
     _deliveries, gates, observe_gate = case._capture_path_evidence(env, [])
@@ -208,7 +208,7 @@ class _StartupEnvironment(_Environment):
         self.ptw_agent = SimpleNamespace(configure=self.configure_ptw, get_stats=lambda: {
             "req_count": self.req_count, "resp_count": self.resp_count,
         })
-        self.functional_coverage = SimpleNamespace(_try_read_dut_signal=self.read_native)
+        self.dut.GetInternalSignal = lambda name: SimpleNamespace(value=self.read_native(self.dut, name))
 
     def configure_ptw(self, **settings):
         self.events.append(("ptw", settings))

@@ -17,6 +17,7 @@ from env.sequences import (
     TranslationScenario, TranslationScenarioBuilder, TranslationScenarioState,
 )
 from env.support import PmpPmaConfig
+from tests.py.support.dut_support import DutSignals
 from tests.py.jiabowen.test_two_fetch_directed_flow_dut import (
     _BASE, _CNOP, _c_j, _second_block_taken_loop,
 )
@@ -59,16 +60,6 @@ def _check_single_nc_response(request, response, *, pbmt=1, pmp_mmio=0):
     assert (response["flag"], response["index"]) == (
         request["first_ftq_flag"], request["first_ftq_value"])
     assert response["start"] == request["first_start"]
-
-
-def _check_target_delivery(recorder, response_checkpoints):
-    assert response_checkpoints, "BIN-904 has no checked single-response delivery"
-    target = recorder.hit_detail_by_bin_id("BIN-904")
-    assert target is not None and target["hits"] > 0, "BIN-904 has no runtime hit"
-    assert any(p["cycle"] == target["first_cycle"] for p in response_checkpoints), (
-        "BIN-904 first hit does not match a checked single-response delivery",
-        target["first_cycle"],
-    )
 
 
 def _arm_dual_suppression_phase(env, payload, *, pbmt, pma_cacheable, label):
@@ -144,7 +135,7 @@ def _run_dual_suppression_case(env, *, warm_cacheable, attribute_kind="pbmt"):
     uncache._configure_exec_pmp_4k(env, base_addr=pa)
     uncache._configure_exec_cacheable_pma_4k(env, base_addr=pa)
     env.uncache_agent.configure(latency=4, mmio_latency=4)
-    recorder = env.functional_coverage
+    recorder = DutSignals(env)
     warmup = None
     _arm_dual_suppression_phase(env, payload, pbmt=0 if warm_cacheable else 1,
                                 pma_cacheable=True,
@@ -153,7 +144,7 @@ def _run_dual_suppression_case(env, *, warm_cacheable, attribute_kind="pbmt"):
         source = None
         for _ in range(4096):
             env.step(1)
-            if trace.cursor >= 480 and recorder.key_hit("two_fetch_ftq_eligibility", "eligible_dual"):
+            if trace.cursor >= 480:
                 candidates = [e for e in env.backend_model._cfvec_queue
                               if e.pc == _BASE + 0x13E and e.path_state == "correct"
                               and e.golden_index is not None and e.is_cfi]
@@ -161,7 +152,6 @@ def _run_dual_suppression_case(env, *, warm_cacheable, attribute_kind="pbmt"):
                     source = candidates[-1]
                     break
         assert trace.cursor >= 480
-        assert recorder.key_hit("two_fetch_ftq_eligibility", "eligible_dual")
         assert source is not None
         assert trace.entries[source.golden_index].instr == _c_j(-0x100)
         assert trace.entries[source.golden_index + 1].pc == _BASE + 0x3E
@@ -315,7 +305,6 @@ def _run_dual_suppression_case(env, *, warm_cacheable, attribute_kind="pbmt"):
                            if not isinstance(v, (list, dict))},
                   backend={k: v for k, v in env.backend_model.get_stats().items()
                            if not isinstance(v, (list, dict))})
-    recorder.risk_observations.append(result)
     env._emit_event("ifu." + label + "_dual_suppression_summary", result)
     assert trace.cursor == len(trace.entries), result
     assert counts["mainpipe_fire"] > 0, result
@@ -327,7 +316,7 @@ def _run_dual_suppression_case(env, *, warm_cacheable, attribute_kind="pbmt"):
                                     "scenario_id": phase_oracle["active"]["scenario_id"],
                                     "epoch": phase_oracle["active"]["translation_epoch"]}
     if warm_cacheable:
-        _check_target_delivery(recorder, response_checkpoints)
+        assert response_checkpoints, "missing checked single-response delivery"
     env._emit_event("ifu." + label + "_dual_suppression_qualified", {
         "target_attributes": result["target_attributes"],
         "translation_oracle": result["translation_oracle"],

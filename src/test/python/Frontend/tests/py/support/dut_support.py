@@ -12,6 +12,27 @@ from collections.abc import Callable, Mapping, Sequence
 from env.support.signal_utils import read_first_signal
 
 
+class DutSignals:
+    """Live pin access for shared DUT probe helpers. Cache handles only."""
+
+    def __init__(self, env):
+        self.env = env
+        self._pins = {}
+
+    def _try_read_dut_signal(self, dut, name):
+        return read_first_signal(dut, (name,), cache=self._pins)
+
+    def _read_first_dut_signal(self, dut, names):
+        aliases = []
+        for name in names:
+            aliases.append(name)
+            for prefix in ("TOP.Frontend_top.Frontend.", "Frontend_top.Frontend."):
+                if name.startswith(prefix):
+                    aliases.append(name[len(prefix):])
+                    break
+        return read_first_signal(dut, aliases, cache=self._pins)
+
+
 def cycle_limit(name: str, default: int) -> int:
     raw = os.getenv(str(name), "").strip()
     if not raw:

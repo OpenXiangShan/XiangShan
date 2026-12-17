@@ -596,9 +596,9 @@ def env(dut, request, frontend_init_config):
     waveform = _waveform_path(request, data_dir, waveform_format=_waveform_format_from_dut(dut))
     coverage = _dut_coverage_path(request, data_dir)
     functional_coverage_enabled = _is_enabled(
-        "TB_ENABLE_FUNCTIONAL_COVERAGE", default="1"
+        "TB_ENABLE_FUNCTIONAL_COVERAGE", default="0"
     )
-    # Formal path is always SampleHub + Toffee when functional coverage is on.
+    # This switch controls legacy SampleHub + Toffee sampling only.
     runtime_context = None
     toffee_sink = None
     toffee_direct_models = []

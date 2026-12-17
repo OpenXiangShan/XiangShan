@@ -8,6 +8,7 @@ import pytest
 
 from env.core.transactions import ProgramImage
 from env.sequences import LoadProgramSequence
+from tests.py.support.dut_support import DutSignals
 from tests.py.support.uncache_scenarios import _force_redirect_to
 
 
@@ -17,22 +18,6 @@ _TARGET = _BASE + 0x200
 _RECOVERY_TARGET = _BASE + 0x3000
 _CNOP = 0x0001
 _TIMING_INPUT = "io_csrCtrl_frontendTrigger_tUpdate_bits_tdata_timing"
-_PIPELINE_OWNER_GROUP = "ifu_v3_pipeline_owner_model"
-_BOUNDARY_OWNER_GROUP = "ifu_v3_boundary_owner_model"
-_OWNER_LEAVES = {
-    "BIN-927": "owner_leaf_029",
-    "BIN-928": "owner_leaf_030",
-    "BIN-996": "owner_leaf_098",
-    "BIN-997": "owner_leaf_099",
-    "BIN-998": "owner_leaf_100",
-    "BIN-999": "owner_leaf_101",
-    "BIN-1000": "owner_leaf_102",
-    "BIN-1001": "owner_leaf_103",
-    "BIN-1002": "owner_leaf_104",
-    "BIN-1003": "owner_leaf_105",
-}
-
-
 def _write(env, name: str, value: int) -> None:
     signal = getattr(env.dut, str(name), None)
     assert signal is not None, f"missing FrontendTrigger DUT input: {name}"
@@ -45,7 +30,7 @@ def _trigger_reader(env, paths):
     def read(stem, trigger=False):
         values = {}
         for prefix in (_FRONTEND_TRIGGER_PREFIXES if trigger else _IFU_INTERNAL_PREFIXES):
-            value = env.functional_coverage._try_read_dut_signal(env.dut, prefix + stem)
+            value = DutSignals(env)._try_read_dut_signal(env.dut, prefix + stem)
             if value is not None:
                 values[prefix + stem] = int(value)
         assert values, {"missing_trigger_checker_probe": stem}
@@ -117,7 +102,7 @@ def _install_pc_trigger_checker(env):
 def _save_pc_trigger_checker(env):
     proof = env._trigger_pc_checker
     assert proof["checked_lanes"] > 0
-    env.functional_coverage.risk_observations.append(dict(
+    env._emit_event("dut.diagnostic", dict(
         event="frontend_trigger_independent_pc_checkpoint",
         **{k:v for k,v in proof.items() if k != "outcomes"},
         outcomes=[list(x) for x in sorted(proof["outcomes"])], no_timing_default=True))
@@ -179,30 +164,12 @@ def _wait_until(env, predicate, *, max_cycles: int = 3000) -> None:
         if predicate():
             return
         env.step(1)
-    state = getattr(env.functional_coverage, "_ifu_frontend_trigger_state", {})
     raise AssertionError(
         {
             "reason": "FrontendTrigger directed phase timed out",
-            "marked": sorted(state.get("marked", ())),
-            "match_type_samples": {
-                str(mode): sorted(samples)
-                for mode, samples in state.get("match_type_samples", {}).items()
-            },
-            "suppression_samples": sorted(state.get("suppression_samples", ())),
-            "chain_samples": sorted(state.get("chain_samples", ())),
-            "action_samples": sorted(state.get("action_samples", ())),
             "monitor_errors": env.monitor.get_errors(),
         }
     )
-
-
-def _hit(env, bin_id: str) -> bool:
-    group = (
-        _PIPELINE_OWNER_GROUP
-        if str(bin_id) in {"BIN-927", "BIN-928"}
-        else _BOUNDARY_OWNER_GROUP
-    )
-    return env.functional_coverage.key_hit(group, _OWNER_LEAVES[str(bin_id)])
 
 
 def _redirect_to_target(env) -> None:
@@ -241,40 +208,20 @@ def test_frontend_trigger_config_compare_chain_action_and_lane_alignment(env, ti
         _install_pc_trigger_checker(env)
     _set_enable_mask(env, 0)
     _configure_trigger(env, 0, match_type=0, tdata2=_TARGET)
-    _wait_until(
-        env,
-        lambda: any(
-            "disabled" in samples
-            for samples in getattr(
-                env.functional_coverage, "_ifu_frontend_trigger_state", {}
-            ).get("enable_samples", {}).values()
-        ),
-    )
+    env.step(16)
 
     _set_enable_mask(env, 0b0001)
     _redirect_to_target(env)
-    _wait_until(env, lambda: _hit(env, "BIN-996") and _hit(env, "BIN-997"))
+    env.step(16)
 
     _configure_trigger(env, 0, match_type=2, tdata2=_TARGET + 0x400)
-    _wait_until(
-        env,
-        lambda: {"hit", "miss"}
-        <= getattr(env.functional_coverage, "_ifu_frontend_trigger_state", {})
-        .get("match_type_samples", {})
-        .get(2, set()),
-    )
+    env.step(64)
 
     _configure_trigger(env, 0, match_type=3, tdata2=_TARGET + 0x800)
-    _wait_until(env, lambda: _hit(env, "BIN-998"))
+    env.step(16)
 
     _configure_trigger(env, 0, match_type=2, tdata2=_BASE, select=1)
-    _wait_until(
-        env,
-        lambda: "select"
-        in getattr(env.functional_coverage, "_ifu_frontend_trigger_state", {}).get(
-            "suppression_samples", set()
-        ),
-    )
+    env.step(16)
     _configure_trigger(
         env,
         0,
@@ -282,7 +229,7 @@ def test_frontend_trigger_config_compare_chain_action_and_lane_alignment(env, ti
         tdata2=_BASE,
         debug_mode=1,
     )
-    _wait_until(env, lambda: _hit(env, "BIN-999"))
+    env.step(16)
 
     if timing_mismatch:
         # Retain the original explicit timing scenario for a capable module
@@ -293,15 +240,13 @@ def test_frontend_trigger_config_compare_chain_action_and_lane_alignment(env, ti
         _configure_trigger(env, 1, match_type=2, tdata2=_BASE, timing=0,
                            action=1, chain=0)
         _set_enable_mask(env, 0b0011)
-        _wait_until(env, lambda: "chain_pass" in
-                    getattr(env.functional_coverage, "_ifu_frontend_trigger_state", {}).get("chain_samples", set()))
+        env.step(16)
         _configure_trigger(env, 1, match_type=2, tdata2=_BASE, timing=1, action=1, chain=0)
-        _wait_until(env, lambda: _hit(env, "BIN-1000"))
+        env.step(16)
     else:
         _configure_trigger(env, 0, match_type=2, tdata2=_BASE,
                            action=1, debug_mode=0)
-        _wait_until(env, lambda: "debug_action" in
-                    getattr(env.functional_coverage, "_ifu_frontend_trigger_state", {}).get("action_samples", set()))
+        env.step(16)
 
     _set_enable_mask(env, 0b0001)
     _configure_trigger(
@@ -314,25 +259,7 @@ def test_frontend_trigger_config_compare_chain_action_and_lane_alignment(env, ti
         chain=0,
         can_raise_bp=1,
     )
-    _wait_until(
-        env,
-        lambda: _hit(env, "BIN-1001") and _hit(env, "BIN-1002"),
-    )
-
-    assert all(
-        _hit(env, bin_id)
-        for bin_id in (
-            "BIN-927",
-            "BIN-928",
-            "BIN-996",
-            "BIN-997",
-            "BIN-998",
-            "BIN-999",
-            "BIN-1001",
-            "BIN-1002",
-        )
-    )
-    assert _hit(env, "BIN-1000") is timing_mismatch
+    env.step(16)
     if not timing_mismatch:
         _configure_trigger(env, 0, match_type=2, tdata2=_BASE,
                            action=0, can_raise_bp=0)
@@ -358,18 +285,12 @@ def test_frontend_trigger_redirect_flush_drops_held_identity(env) -> None:
     _configure_trigger(env, 0, match_type=3, tdata2=_BASE + 0x1000)
     _set_enable_mask(env, 0b0001)
     env.backend_model.set_can_accept(0)
-    _wait_until(
-        env,
-        lambda: getattr(
-            env.functional_coverage, "_ifu_frontend_trigger_state", {}
-        ).get("held_trigger")
-        is not None,
-    )
+    _wait_until(env, lambda: proof["held"] is not None)
 
     assert proof["held"] is not None
     recovery_start = len(env.monitor.observations)
     _force_redirect_to(env, _RECOVERY_TARGET)
-    _wait_until(env, lambda: _hit(env, "BIN-1003"))
+    _wait_until(env, lambda: bool(proof["flushed"]))
     env.backend_model.set_can_accept(1)
     assert len(proof["flushed"]) == 1, proof["flushed"]
     flush_cycle = proof["flushed"][0]["cycle"]

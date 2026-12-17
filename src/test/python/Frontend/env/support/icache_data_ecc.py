@@ -1,7 +1,7 @@
 """V3 SRAM geometry and Data ECC scenario names shared by stimulus/observers.
 
 These helpers describe address ranges and stimulus combinations, not DUT ECC
-outputs or coverage hit decisions. The canonical CSV owns Bin_ID allocation.
+outputs or coverage hit decisions. The pilot CSV maps scenarios to canonical TP_IDs.
 """
 
 from dataclasses import dataclass

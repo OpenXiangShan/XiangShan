@@ -225,29 +225,31 @@ for case_path in "${resolved_cases[@]}"; do
   fi
 done
 
-funcov_artifacts=()
-for case_path in "${resolved_cases[@]}"; do
-  stem="$(basename "${case_path}")"
-  stem="${stem%.*}"
-  funcov_path="${SUITE_ARTIFACT_DIR}/cases/${stem}/funcov/toffee.funcov.json"
-  if [[ -f "${funcov_path}" ]]; then
-    funcov_artifacts+=("${funcov_path}")
-  else
-    echo "[frontend-bin-suite][warn] missing native Toffee report: ${funcov_path}" >&2
-  fi
-done
-
-if [[ "${#funcov_artifacts[@]}" -gt 0 ]]; then
-  suite_funcov_dir="${SUITE_ARTIFACT_DIR}/report/funcov"
-  mkdir -p "${suite_funcov_dir}"
-  merge_args=()
-  for funcov_path in "${funcov_artifacts[@]}"; do
-    merge_args+=(--artifact "${funcov_path}")
+if [[ "${TB_ENABLE_FUNCTIONAL_COVERAGE:-0}" == "1" ]]; then
+  funcov_artifacts=()
+  for case_path in "${resolved_cases[@]}"; do
+    stem="$(basename "${case_path}")"
+    stem="${stem%.*}"
+    funcov_path="${SUITE_ARTIFACT_DIR}/cases/${stem}/funcov/toffee.funcov.json"
+    if [[ -f "${funcov_path}" ]]; then
+      funcov_artifacts+=("${funcov_path}")
+    else
+      echo "[frontend-bin-suite][warn] missing native Toffee report: ${funcov_path}" >&2
+    fi
   done
-  echo "[frontend-bin-suite] native Toffee functional coverage aggregate:"
-  "${PYTHON:-python3}" "${FRONTEND_DIR}/tools/merge_toffee_funcov.py" \
-    --output "${suite_funcov_dir}/${SUITE_ID}.toffee.funcov.json" \
-    "${merge_args[@]}"
+
+  if [[ "${#funcov_artifacts[@]}" -gt 0 ]]; then
+    suite_funcov_dir="${SUITE_ARTIFACT_DIR}/report/funcov"
+    mkdir -p "${suite_funcov_dir}"
+    merge_args=()
+    for funcov_path in "${funcov_artifacts[@]}"; do
+      merge_args+=(--artifact "${funcov_path}")
+    done
+    echo "[frontend-bin-suite] native Toffee functional coverage aggregate:"
+    "${PYTHON:-python3}" "${FRONTEND_DIR}/tools/merge_toffee_funcov.py" \
+      --output "${suite_funcov_dir}/${SUITE_ID}.toffee.funcov.json" \
+      "${merge_args[@]}"
+  fi
 fi
 
 if [[ "${#failed[@]}" -gt 0 ]]; then

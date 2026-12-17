@@ -3,6 +3,7 @@
 import os
 
 import pytest
+from tests.py.support.dut_support import DutSignals
 
 
 def _assert_no_old_actions(record, new_pc):
@@ -50,7 +51,7 @@ def test_backend_reset_starts_fresh_ftq_epoch_and_cancels_old_redirect(env):
         readable = {}
         for prefix in ("Frontend_top.Frontend.inner_ftq.", "Frontend_top.Frontend.inner_ftq.__Vtogcov__"):
             path = prefix + stem
-            value = env.functional_coverage._try_read_dut_signal(env.dut, path)
+            value = DutSignals(env)._try_read_dut_signal(env.dut, path)
             if value is not None:
                 readable[path] = int(value)
         assert readable, {"missing_reset_probe": stem}

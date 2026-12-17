@@ -13,6 +13,7 @@ from env.funcov.py.ifu.compact_funcov import _read_ifu_internal_with_path
 from env.model.golden_trace import GoldenTrace, TraceEntry
 from env.sequences import LoadProgramSequence
 from env.support.pc_utils import fold_pc
+from tests.py.support.dut_support import DutSignals
 from tests.py.jiabowen.test_ifu_predchecker_v3_dut import _BASE, _CNOP, _c_j, _jal_x0
 
 
@@ -58,7 +59,7 @@ def test_cross_taken_position_coordinate_canary(env):
     env.monitor.set_expected_pc(_BASE + 0x3E)
     trace = _cross_trace()
     env.backend_model.set_golden_trace(trace)
-    recorder = env.functional_coverage
+    recorder = DutSignals(env)
     checkpoints, paths, seen = [], {}, set()
 
     def read(stem):
@@ -130,10 +131,9 @@ def test_cross_taken_position_coordinate_canary(env):
         env.step(1)
         if trace.cursor == len(trace.entries):
             break
-    recorder.risk_observations.append(dict(event="bin978_position_canary_diagnostic",
+    env._emit_event("dut.diagnostic", dict(event="bin978_position_canary_diagnostic",
         checkpoints=checkpoints, trace_cursor=trace.cursor, trace_length=len(trace.entries),
         explicitly_not_bin978="no earlier unpredicted JAL in this window"))
     assert trace.cursor == len(trace.entries)
     assert len(checkpoints) >= 2, "no independently accepted cross-taken transactions"
-    assert not recorder.key_hit("ifu_v3_boundary_owner_model", "owner_leaf_080")
     assert not env.monitor.get_errors()

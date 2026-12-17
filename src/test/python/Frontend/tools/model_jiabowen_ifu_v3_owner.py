@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import csv
 import io
-import re
 import runpy
 from pathlib import Path
 
@@ -17,7 +16,6 @@ OWNER_V3_COVERPOINT = _OWNER_MODEL["OWNER_V3_COVERPOINT"]
 OWNER_V3_EVENT_TYPE = _OWNER_MODEL["OWNER_V3_EVENT_TYPE"]
 
 
-_BIN_RE = re.compile(r"BIN-\d+")
 _TESTPOINT_PATH = (
     _FRONTEND_ROOT
     / "docs"
@@ -38,44 +36,12 @@ def _read_csv(path: Path) -> tuple[list[str], list[dict[str, str]]]:
         return list(reader.fieldnames or []), list(reader)
 
 
-def _write_csv(path: Path, fields: list[str], rows: list[dict[str, str]]) -> None:
-    with path.open("w", encoding="utf-8-sig", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=fields, lineterminator="\n")
-        writer.writeheader()
-        writer.writerows(rows)
-
-
 def _append_pilot_rows(path: Path, fields: list[str], rows: list[dict[str, str]]) -> None:
     buffer = io.StringIO(newline="")
     writer = csv.DictWriter(buffer, fieldnames=fields, lineterminator="\n")
     writer.writerows(rows)
     with path.open("a", encoding="utf-8", newline="") as handle:
         handle.write(buffer.getvalue())
-
-
-def _owner_blocks(rows: list[dict[str, str]]) -> list[list[int]]:
-    level_fields = ["一级测试点", "二级测试点", "三级测试点", "四级测试点", "五级测试点"]
-    marker_indices = [
-        index
-        for index, row in enumerate(rows)
-        if "@加柏文" in "".join(str(row.get(field, "")) for field in level_fields)
-    ]
-    if len(marker_indices) != 4:
-        raise ValueError(f"expected four @加柏文 owner markers, found {len(marker_indices)}")
-
-    blocks: list[list[int]] = []
-    for marker_index in marker_indices:
-        marker = rows[marker_index]
-        marker_depth = next(
-            index for index, field in enumerate(level_fields) if marker[field].strip()
-        )
-        block_end = len(rows)
-        for index in range(marker_index + 1, len(rows)):
-            if any(rows[index][field].strip() for field in level_fields[: marker_depth + 1]):
-                block_end = index
-                break
-        blocks.append(list(range(marker_index, block_end)))
-    return blocks
 
 
 def _mapped_path(rows: list[dict[str, str]], row_index: int) -> str:
@@ -93,45 +59,35 @@ def _mapped_path(rows: list[dict[str, str]], row_index: int) -> str:
 
 
 def synchronize() -> dict[str, int]:
-    testpoint_fields, testpoint_rows = _read_csv(_TESTPOINT_PATH)
+    _, testpoint_rows = _read_csv(_TESTPOINT_PATH)
     pilot_fields, pilot_rows = _read_csv(_PILOT_PATH)
-    target_ids = {spec.bin_id for spec in OWNER_V3_BIN_SPECS}
-    blocks = _owner_blocks(testpoint_rows)
-
-    target_indices: list[int] = []
-    for block_number, block in enumerate(blocks, start=1):
-        if block_number == 2:
-            continue
-        for index in block:
-            row = testpoint_rows[index]
-            if not row["五级测试点"].strip():
-                continue
-            bin_ids = set(_BIN_RE.findall(row["coverage"]))
-            if row["status"].strip() == "UNMAPPED" or bin_ids & target_ids:
-                target_indices.append(index)
-
-    if len(target_indices) != len(OWNER_V3_BIN_SPECS):
-        raise ValueError(
-            f"owner model target count changed: rows={len(target_indices)} "
-            f"specs={len(OWNER_V3_BIN_SPECS)}"
-        )
-
-    pilot_by_id = {row["Bin_ID"].strip(): row for row in pilot_rows}
+    # Use the canonical coverage reference to bootstrap missing pilot rows.
+    targets = {}
+    for index, row in enumerate(testpoint_rows):
+        ref = row["coverage"].partition(";")[0].split(" (BIN-")[0].strip()
+        if ref and row["TP_ID"]:
+            targets.setdefault(ref, []).append(index)
+    pilot_by_key = {
+        (r["Coverage_Group"], r["Coverpoint"], r["Bin_Name"]): r for r in pilot_rows
+    }
     new_pilot_rows: list[dict[str, str]] = []
-    for row_index, spec in zip(target_indices, OWNER_V3_BIN_SPECS, strict=True):
+    for spec in OWNER_V3_BIN_SPECS:
+        key = (spec.coverage_group, OWNER_V3_COVERPOINT, spec.bin_name)
+        coverage = f"covergroup {key[0]}, coverpoint {key[1]}, bins {key[2]}"
+        matches = targets.get(coverage, []) + targets.get("Python point " + ".".join(key), [])
+        if len(matches) != 1:
+            raise ValueError(f"expected one canonical testpoint for {key}")
+        row_index = matches[0]
         row = testpoint_rows[row_index]
+        existing = pilot_by_key.get(key)
+        if existing is not None:
+            if existing["TP_ID"] != row["TP_ID"]:
+                raise ValueError(f"pilot TP_ID differs from canonical mapping for {key}")
+            continue
         path = _mapped_path(testpoint_rows, row_index)
-        coverage = (
-            f"covergroup {spec.coverage_group}, coverpoint {OWNER_V3_COVERPOINT}, "
-            f"bins {spec.bin_name} ({spec.bin_id})"
-        )
-        row["coverage"] = coverage
-        row["status"] = "MODELED"
-        row["testcase"] = spec.suggested_testcase
-        row["evidence"] = "MODEL:test_ifu_v3_owner_event_model"
-
         pilot_row = {
-            "Bin_ID": spec.bin_id,
+            "Legacy_Bin_ID": spec.bin_id,
+            "TP_ID": row["TP_ID"],
             "阶段": "L1",
             "覆盖类型": "语义事件覆盖",
             "Coverage_Group": spec.coverage_group,
@@ -148,22 +104,15 @@ def synchronize() -> dict[str, int]:
             ),
             "优先级": "P1",
             "建议试点用例": spec.suggested_testcase,
-            "Legacy_Bin_ID": "",
         }
-        existing = pilot_by_id.get(spec.bin_id)
-        if existing is None:
-            new_pilot_rows.append(pilot_row)
-            pilot_by_id[spec.bin_id] = pilot_row
-        elif any(existing.get(field, "") != value for field, value in pilot_row.items()):
-            raise ValueError(f"existing pilot row differs from owner model: {spec.bin_id}")
+        new_pilot_rows.append(pilot_row)
 
-    _write_csv(_TESTPOINT_PATH, testpoint_fields, testpoint_rows)
     if new_pilot_rows:
         if len(new_pilot_rows) != len(OWNER_V3_BIN_SPECS):
             raise ValueError("owner pilot registry is only partially populated")
         _append_pilot_rows(_PILOT_PATH, pilot_fields, new_pilot_rows)
     return {
-        "owner_leaves_modeled": len(target_indices),
+        "owner_leaves_modeled": len(OWNER_V3_BIN_SPECS),
         "pilot_rows": len(pilot_rows) + len(new_pilot_rows),
         "first_bin": OWNER_V3_BIN_SPECS[0].bin_id,
         "last_bin": OWNER_V3_BIN_SPECS[-1].bin_id,

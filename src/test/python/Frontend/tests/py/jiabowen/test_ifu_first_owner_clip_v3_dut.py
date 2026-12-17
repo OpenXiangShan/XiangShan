@@ -11,6 +11,7 @@ from env.funcov.py.ifu.compact_funcov import (
     _read_predchecker_with_path,
 )
 from env.support.pc_utils import fold_pc
+from tests.py.support.dut_support import DutSignals
 from tests.py.jiabowen.test_ifu_predchecker_v3_dut import (
     _ADDI_X0_X0_0,
     _BASE,
@@ -68,8 +69,7 @@ def _exercise_first_block_false_taken_clip(env):
     # Preserve earlier trained control flow so cold post-fence requests can
     # establish runahead before the altered first owner reaches the IFU.
     replacements = ((fault_pc, _ADDI_X0_X0_0),)
-    recorder = env.functional_coverage
-    assert recorder is not None
+    recorder = DutSignals(env)
     paths: dict[str, str] = {}
     candidates: list[dict] = []
     windows: list[dict] = []
@@ -316,7 +316,7 @@ def _exercise_first_block_false_taken_clip(env):
         env.step(1)
     actual = cfvec_transfers
     _assert_recovery_prefix(actual, expected)
-    recorder.risk_observations.append(
+    env._emit_event("dut.diagnostic",
         {
             "event": "bin874_first_owner_clip_checkpoint",
             "warm_starts": [int(first_start), int(second_start)],
@@ -328,11 +328,5 @@ def _exercise_first_block_false_taken_clip(env):
             "signal_paths": dict(paths),
         }
     )
-    assert recorder.key_hit("ifu_data_slice", "second_block_suppressed"), {
-        "warm_starts": [hex(int(first_start)), hex(int(second_start))],
-        "candidates": candidates,
-        "windows": windows,
-        "backend": env.backend_model.get_stats(),
-    }
     assert candidates
     assert not env.monitor.get_errors()

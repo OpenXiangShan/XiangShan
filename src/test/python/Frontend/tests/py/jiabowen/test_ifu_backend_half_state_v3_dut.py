@@ -10,6 +10,7 @@ from env.core.transactions import ProgramImage
 from env.funcov.py.ifu.compact_funcov import _read_ifu_internal_with_path
 from env.model.golden_trace import GoldenTrace, TraceEntry
 from env.sequences import LoadProgramSequence
+from tests.py.support.dut_support import DutSignals
 from tests.py.jiabowen.test_ifu_predchecker_v3_dut import _BASE, _CNOP
 
 
@@ -32,7 +33,7 @@ def test_backend_redirect_isolates_live_half_rvi_before_recovery(env):
     ])
     env.backend_model.set_golden_trace(trace)
     env.backend_model.redirect_min_delay = env.backend_model.redirect_max_delay = 16
-    recorder = env.functional_coverage
+    recorder = DutSignals(env)
     paths, history, redirects, source_entries = {}, [], [], []
 
     def read(stem):

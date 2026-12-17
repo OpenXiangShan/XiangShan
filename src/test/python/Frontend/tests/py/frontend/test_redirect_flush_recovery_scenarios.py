@@ -642,20 +642,18 @@ def _run_rfr_s07_case(env, stream: str) -> None:
         source_pc = base + 26
         _wait_for_monitor_taken_prediction(env, source_pc)
         env.memory.write_u32(source_pc, predchecker._ADDI_X0_X0_0)
-        group, name = "ifu_predchecker_v3_fault", "not_cfi_taken"
     else:
         predchecker._load_and_reset(env, base=base)
         source_pc = base + 30
         _wait_for_monitor_taken_prediction(env, source_pc)
         env.memory.write_u32(source_pc, predchecker._BRANCH_SAME_TARGET)
-        group, name = "ifu_predchecker_v3_fault", "invalid_taken"
     env.monitor.clear()
     predchecker._pulse_fencei(
         env,
         target_pc=base,
         transaction_id=f"rfr-s07-{stream}",
     )
-    predchecker._run_until_bin(env, group, name, max_cycles=2048, debug_pc=source_pc)
+    predchecker.run_until_redirect(env, max_cycles=2048)
     if stream == "invalid-taken":
         env.step(1)
     assert not env.monitor.get_errors()

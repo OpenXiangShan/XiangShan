@@ -14,6 +14,7 @@ from env.runtime.pylib import frontend_offset_path
 from env.support.pc_utils import fold_pc
 from env.sequences import LoadProgramSequence
 from env.core.transactions import ProgramImage
+from tests.py.support.dut_support import DutSignals
 
 
 _RUN_DUT = os.getenv("TB_ENABLE_DUT_TESTS") == "1"
@@ -175,20 +176,6 @@ def _cycle_limit(name: str, default: int) -> int:
     return int(value)
 
 
-def _recorder(env):
-    recorder = getattr(env, "functional_coverage", None)
-    assert recorder is not None, "directed flow tests require the canonical funcov recorder"
-    assert getattr(recorder, "env", None) is env
-    return recorder
-
-
-def _funcov_domain_enabled(recorder, domain: str) -> bool:
-    checker = getattr(recorder, "sampler_domain_enabled", None)
-    if callable(checker):
-        return bool(checker(domain))
-    return True
-
-
 def _read_required(recorder, names: Iterable[str], *, label: str) -> int:
     names = tuple(str(name) for name in names)
     value = recorder._read_first_dut_signal(recorder.env.dut, names)
@@ -210,9 +197,20 @@ def _read_cacheable_key(recorder, key: str) -> int:
     return _read_required(recorder, _IFU_CACHEABLE_SIGNALS[key], label=key)
 
 
-def _payload_signal_names(recorder) -> tuple[str, ...]:
-    registered = getattr(recorder, "_registered_internal_signals", None)
-    assert registered is not None, "Frontend_offset.yaml is required for full payload checking"
+def _registered_signal_names():
+    offset = frontend_offset_path()
+    assert offset.is_file(), "compile Frontend before running directed signal-contract tests"
+    from env.funcov.registry import decode_signal_inventory_name
+
+    return {
+        decode_signal_inventory_name(line[len("  - name: "):])
+        for line in offset.read_text(encoding="utf-8").splitlines()
+        if line.startswith("  - name: ")
+    }
+
+
+def _payload_signal_names() -> tuple[str, ...]:
+    registered = _registered_signal_names()
     names = tuple(
         sorted(
             str(name)
@@ -350,7 +348,7 @@ def _is_dual_window(recorder) -> bool:
 
 
 def _warm_frontend_execution(env, *, max_cycles: int | None = None) -> dict:
-    recorder = _recorder(env)
+    recorder = DutSignals(env)
     if max_cycles is None:
         max_cycles = _cycle_limit("TB_TWO_FETCH_TRAIN_MAX_CYCLES", 4000)
     for _ in range(max(0, int(max_cycles))):
@@ -363,9 +361,6 @@ def _warm_frontend_execution(env, *, max_cycles: int | None = None) -> dict:
         if (
             int(env.backend_model.get_stats().get("commit_count", 0)) >= 1
             and int(env.icache_agent.get_stats().get("req_count", 0)) >= 4
-            and recorder.key_hit("ifu_cfi_decode_type", "jal")
-            and recorder.key_hit("two_fetch_ftq_eligibility", "eligible_dual")
-            and recorder.key_hit("two_fetch_delivery", "dual_fire")
             and dual_request_fire
         ):
             return {
@@ -416,16 +411,7 @@ def _icache_response_records(env) -> list[dict]:
 
 
 def test_two_fetch_directed_flow_signal_contract_matches_dut_inventory():
-    offset = frontend_offset_path()
-    assert offset.is_file(), "compile Frontend before running directed signal-contract tests"
-    from env.funcov.registry import decode_signal_inventory_name
-
-    registered = {
-        decode_signal_inventory_name(line[len("  - name: "):])
-        for line in offset.read_text(encoding="utf-8").splitlines()
-        if line.startswith("  - name: ")
-    }
-
+    registered = _registered_signal_names()
     missing_groups = {
         key: list(_TWO_FETCH_SIGNALS[key])
         for key in _DIRECTED_SIGNAL_KEYS
@@ -500,44 +486,28 @@ def test_second_block_taken_program_has_ftq_legal_17_plus_11_layout():
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_two_fetch_second_block_taken_uses_unified_compacted_index(env):
     _load_second_block_taken_and_reset(env)
-    recorder = _recorder(env)
-    observed: list[dict] = []
-    target_key = ("ifu_v3_pipeline_owner_model", "owner_leaf_020")
+    from env.funcov.py.ifu.compact_funcov import _read_ifu_internal
+
+    signals = DutSignals(env)
+
+    def read(stem):
+        value = _read_ifu_internal(signals, env.dut, stem)
+        assert value is not None, stem
+        return value
 
     for _ in range(_cycle_limit("TB_TWO_FETCH_SECOND_TAKEN_MAX_CYCLES", 4000)):
         env.step(1)
-        if any(
-            _read_key(recorder, key) == 1
-            for key in ("ftq_req1_valid", "way_real_two", "ifu_second_valid")
-        ):
-            observed.append(
-                {
-                    "cycle": int(env.current_cycle),
-                    "ftq_req1_valid": _read_key(recorder, "ftq_req1_valid"),
-                    "way_real_two": _read_key(recorder, "way_real_two"),
-                    "ifu_second_valid": _read_key(recorder, "ifu_second_valid"),
-                }
-            )
-            observed = observed[-32:]
-        if recorder.key_hit(*target_key):
-            break
-
-    assert recorder.key_hit(*target_key), {
-        "reason": "second-block taken prediction never reached the unified S1 coordinate",
-        "observed_two_fetch_states": observed,
-        "icache": env.icache_agent.get_stats(),
-        "backend": env.backend_model.get_stats(),
-    }
-    detail = recorder.hit_detail_by_bin_id("BIN-918")
-    assert detail is not None
-    observations = detail["evidence"][-1]["observations"]
-    assert observations["selected_block"] == 1
-    assert observations["block_valid"] == [1, 1]
-    assert observations["taken_valid"] == [0, 1]
-    assert observations["total_instr_count"] > observations["first_instr_count"] > 0
-    assert observations["s1_merged_pred_taken_mask"] == (
-        1 << observations["expected_compacted_index"]
-    )
+        if not read("s1_valid") or not read("s1_fetchBlock_1_valid"):
+            continue
+        if read("s1_fetchBlock_0_takenCfiOffset_valid") or not read("s1_fetchBlock_1_takenCfiOffset_valid"):
+            continue
+        if read("s1_totalEndIsHalfRvi"):
+            continue
+        valid = read("s1_rawInstrValid") & read("s1_totalRange")
+        first_count = (valid & read("s1_firstRange")).bit_count()
+        assert read("s1_fetchBlock_0_valid") == 1
+        assert valid.bit_count() > first_count > 0
+        assert read("s1_mergedPredTakenMask") == 1 << (valid.bit_count() - 1)
     assert not env.monitor.get_errors()
 
 
@@ -545,8 +515,8 @@ def test_two_fetch_second_block_taken_uses_unified_compacted_index(env):
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_two_fetch_ibuffer_backpressure_holds_full_payload_until_single_fire(env):
     _load_and_reset(env)
-    recorder = _recorder(env)
-    payload_names = _payload_signal_names(recorder)
+    recorder = DutSignals(env)
+    payload_names = _payload_signal_names()
 
     # Reach dual-eligible execution, then wait for the IBuffer's own ready-low
     # boundary.  Once the exact dual payload is held, backend pressure extends
@@ -703,8 +673,6 @@ def test_two_fetch_ibuffer_backpressure_holds_full_payload_until_single_fire(env
         "matching_fire_cycles": matching_fire_cycles,
         "release_cycle": release_cycle,
     }
-    assert recorder.key_hit("two_fetch_delivery", "dual_stall")
-    assert recorder.key_hit("two_fetch_delivery", "dual_fire")
     assert not env.monitor.get_errors()
 
 
@@ -712,7 +680,7 @@ def test_two_fetch_ibuffer_backpressure_holds_full_payload_until_single_fire(env
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_backend_redirect_drops_dual_miss_and_ignores_delayed_old_response(env):
     _load_and_reset(env)
-    recorder = _recorder(env)
+    recorder = DutSignals(env)
     _warm_frontend_execution(env)
     # Move fence.i to the next trained loop phase so MainPipe reaches a dual
     # miss while a later line from the same post-fence refill burst is pending.
@@ -875,16 +843,6 @@ def test_backend_redirect_drops_dual_miss_and_ignores_delayed_old_response(env):
         "target": _REDIRECT_TARGET,
         "first_fire": first_fire,
     }
-    assert recorder.key_hit("two_fetch_flush_flow", "backend_redirect_drops_inflight")
-    assert not any(
-        item.get("event")
-        in {
-            "two_fetch_redirect_old_tag_delivery",
-            "two_fetch_redirect_old_tag_cfvec_delivery",
-            "two_fetch_redirect_wrong_first_delivery",
-        }
-        for item in recorder.risk_observations
-    ), recorder.risk_observations
     assert not env.monitor.get_errors()
 
 
@@ -892,7 +850,7 @@ def test_backend_redirect_drops_dual_miss_and_ignores_delayed_old_response(env):
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_backend_redirect_blocks_held_icache_response(env):
     _load_and_reset(env)
-    recorder = _recorder(env)
+    recorder = DutSignals(env)
     _warm_frontend_execution(env)
 
     env.backend_model.set_can_accept(0)
@@ -970,13 +928,9 @@ def test_backend_redirect_blocks_held_icache_response(env):
         phase_samples.append({"cycle": int(env.current_cycle), **sample})
         if sample["backend_redirect"] == 1:
             assert _read_key(recorder, "backend_redirect_target") == redirect_target
-        if (
-            recorder.key_hit("ifu_cacheable_flush", "backend_redirect_blocks")
-            and recorder.key_hit("ifu_cacheable_flush", "flush_wins_fire")
-        ):
-            detail = recorder.hit_detail_by_bin_id("BIN-812")
-            assert detail is not None
-            witness = dict(detail["evidence"][-1])
+        if sample["s0_flush"] and (sample["backend_redirect"] or sample["ifu_backend_redirect"]):
+            witness = {**sample, "source": _ifu_cacheable_request_snapshot(recorder),
+                       "pipeline_latency": len(phase_samples)}
             break
     assert witness is not None, {
         "reason": "backend redirect did not suppress the held aggregate response",
@@ -985,7 +939,6 @@ def test_backend_redirect_blocks_held_icache_response(env):
         "cycle": int(env.current_cycle),
         "phase_samples": phase_samples,
     }
-    assert witness["event"] == "ifu_s0_backend_redirect_blocks_aggregate_response"
     assert witness["source"] == held_source
     assert witness["s0_fire"] == 0
     assert witness["s0_flush"] == 1

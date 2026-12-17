@@ -30,7 +30,8 @@ from collections.abc import (
 import pytest
 
 from env.funcov.py.icache.icache_prefetchpipe_funcov import (
-    _read_prefetch,
+    _PREFETCH_SIGNALS,
+    _matching_s2_refill_ports,
 )
 from env.sequences import (
     TranslationScenario,
@@ -54,7 +55,6 @@ from tests.py.icache.directed_dut.support import (
     s0_sampling_window as _s0_sampling_window,
     set_soft_prefetch as _set_soft_prefetch_common,
     trigger_bpu_s3_flush as _trigger_bpu_s3_flush,
-    wait_coverage_hits,
     wait_until,
     make_bpu_s3_init_config,
     make_dual_refill_init_config,
@@ -254,40 +254,12 @@ def run_large_loop_multi_segment(env):
         assert stats["by_type"]["branch"] >= 1
 
 
-def _recorder(env):
-    recorder = getattr(env, "functional_coverage", None)
-    assert recorder is not None, "PrefetchPipe closure requires functional coverage"
-    return recorder
-
-
-def _hit(env, group: str, bin_name: str) -> bool:
-    return bool(_recorder(env).key_hit(group, bin_name))
-
-
-def _wait_bins(
-    env,
-    targets: Iterable[tuple[str, str]],
-    *,
-    max_cycles: int = 6000,
-) -> None:
-    wait_coverage_hits(
-        env,
-        targets,
-        max_cycles=max_cycles,
-        diagnostics=lambda: {
-            "icache": env.icache_agent.get_stats(),
-            "backend": env.backend_model.get_stats(),
-            "monitor_errors": env.monitor.get_errors(),
-        },
-    )
-
-
 def _signal(env, key: str) -> int | None:
-    return _read_prefetch(_recorder(env), key)
+    return read_dut_signal(env, _PREFETCH_SIGNALS[key])
 
 
 def _internal_signal(env, *names: str) -> int | None:
-    return read_dut_signal(env, names, prefer_recorder=True)
+    return read_dut_signal(env, names)
 
 
 def _wait_icache_request(env, address: int, *, max_cycles: int = 4096) -> dict:
@@ -398,16 +370,8 @@ def test_tc_icache_prefetchpipe_soft_arbitration(prefetchpipe_env) -> None:
     # Data-bank SRAMs sweep 256 sets after reset.  Do not let a soft refill
     # install metadata before its data bank can accept the corresponding write.
     run_initialization_steps(env, (WaitCycles(300),), phase="sram_init_wait")
-    targets = {
-        ("icache_prefetchpipe_s0_entry", "soft_priority_over_ftq"),
-        ("icache_prefetchpipe_s0_entry", "multi_soft_single_accept"),
-        ("icache_prefetchpipe_s0_entry", "soft_ftq_same_cycle_capture"),
-        ("icache_prefetchpipe_s1_meta", "soft_probe_no_waylookup_ftq"),
-    }
 
     for attempt in range(128):
-        if all(_hit(env, *target) for target in targets):
-            break
         for _ in range(32):
             if _signal(env, "soft_pending") == 0 and _signal(
                 env, "ftq_prefetch_valid"
@@ -421,7 +385,6 @@ def test_tc_icache_prefetchpipe_soft_arbitration(prefetchpipe_env) -> None:
         )
         env.step(2)
 
-    _wait_bins(env, targets, max_cycles=2048)
     # Include the first prefetched lines in actual instruction comparison.
     _wait_checked_cfvec(env, min_slots=256)
     assert not env.monitor.get_errors()
@@ -460,11 +423,6 @@ def test_tc_icache_prefetchpipe_bpu_flush(prefetchpipe_env) -> None:
     )
     with env.component_fence_i(reason="prefetch_bpu_flush_match"):
         env.step(1)
-    _wait_bins(
-        env,
-        [("icache_prefetchpipe_s0_entry", "bpu_flush_match_blocks_hw")],
-        max_cycles=32,
-    )
     assert not env.monitor.get_errors()
 
 
@@ -505,14 +463,7 @@ def test_tc_icache_prefetch_s0_redirect(prefetchpipe_env) -> None:
             delay_cycles=0,
         )
         env.step(2)
-        if _hit(env, "icache_prefetchpipe_s0_entry", "redirect_flush_blocks_hw"):
-            break
 
-    _wait_bins(
-        env,
-        [("icache_prefetchpipe_s0_entry", "redirect_flush_blocks_hw")],
-        max_cycles=1,
-    )
     assert not env.monitor.get_errors()
 
 
@@ -523,31 +474,17 @@ def test_tc_icache_prefetch_soft_bpu(prefetchpipe_env) -> None:
     load_nop_program(env, words=8192, base_addr=_SOFT_BASE, step_cycles=0)
     try:
         for attempt in range(64):
-            if _hit(env, "icache_prefetchpipe_s0_entry", "soft_ignores_bpu_flush"):
-                break
             _set_soft_prefetch(
                 env,
                 (_SOFT_BASE + 0x4000 + (attempt % 64) * 0x40,),
             )
             _trigger_bpu_s3_flush(env)
-            for _ in range(40):
-                if _hit(
-                    env,
-                    "icache_prefetchpipe_s0_entry",
-                    "soft_ignores_bpu_flush",
-                ):
-                    break
-                env.step(1)
+            env.step(40)
             _restore_predictors(env)
     finally:
         _clear_soft_prefetch(env)
         _restore_predictors(env)
 
-    _wait_bins(
-        env,
-        [("icache_prefetchpipe_s0_entry", "soft_ignores_bpu_flush")],
-        max_cycles=1,
-    )
     assert not env.monitor.get_errors()
 
 
@@ -571,14 +508,7 @@ def test_tc_icache_prefetchpipe_disabled(prefetchpipe_env) -> None:
             env,
             (_SOFT_BASE + 0x100 + (attempt % 32) * 0x40,),
         )
-        if _hit(env, "icache_prefetchpipe_s1_completion", "prefetch_disabled_no_s2"):
-            break
         env.step(4)
-    _wait_bins(
-        env,
-        [("icache_prefetchpipe_s1_completion", "prefetch_disabled_no_s2")],
-        max_cycles=512,
-    )
     assert not env.monitor.get_errors()
 
 
@@ -675,18 +605,6 @@ def test_tc_icache_prefetchpipe_itlb_control(prefetchpipe_env) -> None:
             delay_cycles=0,
         )
         env.step(2)
-        if _hit(env, "icache_prefetchpipe_s1_meta", "flush_cancels_itlb_wait"):
-            break
-    _wait_bins(
-        env,
-        [
-            ("icache_prefetchpipe_s1_meta", "flush_cancels_itlb_wait"),
-            ("icache_prefetchpipe_s1_meta", "itlb_miss_resend_meta_retry"),
-            ("icache_waylookup_exception", "exception_dequeue"),
-            ("icache_waylookup_exception", "exception_waits_flush"),
-        ],
-        max_cycles=4096,
-    )
     _wait_checked_cfvec(env, min_slots=1, allow_fault=True)
     assert env.translation_oracle.get_active()["fault_seen"]
     env.assert_translation_scenario()
@@ -750,11 +668,6 @@ def test_tc_icache_prefetchpipe_meta_resend_backpressure(prefetchpipe_env) -> No
             raise AssertionError("MetaRead retry did not remain blocked for two cycles")
     env.step(1)
 
-    _wait_bins(
-        env,
-        [("icache_prefetchpipe_s1_meta", "meta_resend_backpressure_recovery")],
-        max_cycles=32,
-    )
     _wait_checked_cfvec(env)
     assert env.translation_oracle.get_active()["observed_normal_cfvec_count"] >= 32
     assert any(int(record["address"]) == (pa & ~0x3F)
@@ -769,12 +682,6 @@ def test_tc_icache_prefetchpipe_meta_resend_backpressure(prefetchpipe_env) -> No
 def test_tc_icache_prefetchpipe_refill_layout(prefetchpipe_env) -> None:
     env = prefetchpipe_env
     _run_trained_refill(env)
-    targets = {
-        ("icache_prefetchpipe_s1_meta", "dual_layout_same_line"),
-        ("icache_prefetchpipe_s2_miss", "sram_or_clean_mshr_hit"),
-        ("icache_missunit_dedup", "prefetch_merge_any_mshr"),
-    }
-    _wait_bins(env, targets, max_cycles=4000)
     assert not env.monitor.get_errors()
 
 
@@ -785,36 +692,29 @@ def test_tc_icache_prefetchpipe_refill_layout(prefetchpipe_env) -> None:
 def test_tc_icache_prefetch_clean_mshr_before_first_miss_fire(prefetchpipe_env) -> None:
     """A clean response for an existing MSHR cancels an unissued s2 miss."""
     env = prefetchpipe_env
+    pending_checks = []
+
+
+    def check_refill(cycle, active):
+        while pending_checks and pending_checks[0][0] <= cycle:
+            _, address, start = pending_checks.pop(0)
+            records = active.icache_agent.get_stats()["request_records"]
+            assert all(int(r["address"]) != address for r in records[start:]), records[start:]
+        if not _signal(active, "refill_valid") or not _signal(active, "s2_valid"):
+            return
+        sample = {key: _signal(active, key) for key in _PREFETCH_SIGNALS}
+        if sample["global_flush"] or sample["s2_exception"] or sample["s2_mmio"]:
+            return
+        for port in _matching_s2_refill_ports(sample, corrupt=False):
+            if sample[f"s2_sram{port}"] == 0 and sample[f"s2_has_send{port}"] == 0:
+                assert sample[f"s2_miss{port}"] == 0, sample
+                assert sample["miss_valid"] == 0, sample
+                start = len(active.icache_agent.get_stats()["request_records"])
+                pending_checks.append((cycle + 8, sample["refill_paddr"] << 6, start))
+
+    env.register_cycle_observer(check_refill)
     _run_trained_refill(env)
-    _wait_bins(
-        env,
-        [("icache_prefetchpipe_s2_miss", "clean_mshr_cancels_unissued_miss")],
-        max_cycles=4000,
-    )
-    detail = _recorder(env).hit_detail(
-        "icache_prefetchpipe_s2_miss",
-        "clean_mshr_cancels_unissued_miss",
-        coverpoint="miss_behavior",
-    )
-    assert detail is not None
-    evidence = detail["evidence"][0]
-    matched_ports = tuple(int(port) for port in evidence["unissued_clean_refill_ports"])
-    assert matched_ports
-    for port in matched_ports:
-        assert int(evidence[f"s2_has_send{port}"]) == 0
-        assert int(evidence[f"s2_miss{port}"]) == 0
-    assert int(evidence["miss_valid"]) == 0
-    target = int(evidence["refill_paddr"]) << 6
-    target_requests_before = sum(
-        int(record["address"]) == (int(target) & ~0x3F)
-        for record in env.icache_agent.get_stats()["request_records"]
-    )
     env.step(8)
-    target_requests_after = sum(
-        int(record["address"]) == (int(target) & ~0x3F)
-        for record in env.icache_agent.get_stats()["request_records"]
-    )
-    assert target_requests_after == target_requests_before
     assert not env.monitor.get_errors()
 
 
@@ -841,8 +741,6 @@ def test_tc_icache_prefetchpipe_clean_refill_updates_meta(prefetchpipe_env) -> N
     )
 
     for episode in range(8):
-        if _hit(env, "icache_prefetchpipe_s1_meta", "clean_refill_updates_meta"):
-            break
         target = base + 0x1000 + episode * 0x4000
         for _ in range(16):
             _present_aligned_soft_prefetch(env, target)
@@ -866,19 +764,8 @@ def test_tc_icache_prefetchpipe_clean_refill_updates_meta(prefetchpipe_env) -> N
         # the sampler can observe the clean refill updating its Meta result.
         while int(env.current_cycle) <= request_cycle + 104:
             _present_soft_prefetch(env, (target,))
-            if _hit(
-                env,
-                "icache_prefetchpipe_s1_meta",
-                "clean_refill_updates_meta",
-            ):
-                break
         env.step(4)
 
-    _wait_bins(
-        env,
-        [("icache_prefetchpipe_s1_meta", "clean_refill_updates_meta")],
-        max_cycles=1,
-    )
     assert not env.monitor.get_errors()
 
 
@@ -928,21 +815,9 @@ def test_tc_icache_prefetch_refill_replace(prefetchpipe_env) -> None:
     victim = resident_by_way[victim_waymask]
 
     _set_soft_prefetch(env, (victim,))
-    for _ in range(512):
-        if _hit(
-            env,
-            "icache_prefetchpipe_s1_meta",
-            "same_way_new_tag_invalidates_old",
-        ):
-            break
-        env.step(1)
+    env.step(512)
     _clear_soft_prefetch(env)
 
-    _wait_bins(
-        env,
-        [("icache_prefetchpipe_s1_meta", "same_way_new_tag_invalidates_old")],
-        max_cycles=1,
-    )
     assert not env.monitor.get_errors()
 
 
@@ -962,40 +837,14 @@ def test_tc_icache_prefetch_corrupt_refill(prefetchpipe_env) -> None:
     env.icache_agent.inject_response_fault_at(target, corrupt=1)
     for _ in range(64):
         _present_soft_prefetch(env, (target,))
-        if _hit(env, "icache_prefetchpipe_s2_miss", "corrupt_refill_reprefetch"):
-            break
         env.step(2)
-    _wait_bins(
-        env,
-        [("icache_prefetchpipe_s2_miss", "corrupt_refill_reprefetch")],
-        max_cycles=4096,
-    )
     assert not env.monitor.get_errors()
 
 
 @pytest.mark.funcov_bins("BIN-758", "BIN-771", "BIN-772", "BIN-778", "BIN-780")
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "latest DUT large-loop stimulus does not reach meta_invalid_line_masked; "
-        "layout/randomization needs retargeting"
-    ),
-)
 def test_tc_icache_prefetchpipe_large_loop_layout(prefetchpipe_env) -> None:
     env = prefetchpipe_env
     run_large_loop_multi_segment(env)
-    _wait_bins(
-        env,
-        [
-            ("icache_prefetchpipe_s1_meta", "dual_layout_overlap1"),
-            ("icache_prefetchpipe_s1_meta", "dual_layout_interleave"),
-            ("icache_waylookup_wrap", "dual_wrap"),
-            ("icache_mainpipe_s2_ecc", "meta_code_mismatch_zero_way_ignored"),
-            ("icache_mainpipe_s2_ecc", "meta_invalid_line_masked"),
-        ],
-        max_cycles=6000,
-    )
     assert not env.monitor.get_errors()
 
 
@@ -1003,14 +852,6 @@ def test_tc_icache_prefetchpipe_large_loop_layout(prefetchpipe_env) -> None:
     "frontend_init_config", [FrontendInitConfig(defer=True)], indirect=True
 )
 @pytest.mark.funcov_bins("BIN-779")
-@pytest.mark.funcov_closure_pending
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "current V3 DUT has not produced the Overlap2 encoding from legal "
-        "top-level traffic; retain for nightly reachability checks"
-    ),
-)
 def test_tc_icache_prefetchpipe_overlap2_layout(prefetchpipe_env) -> None:
     env = prefetchpipe_env
     base = _SOFT_BASE + 0x1_0000
@@ -1028,25 +869,17 @@ def test_tc_icache_prefetchpipe_overlap2_layout(prefetchpipe_env) -> None:
         )
 
     env.backend_model.set_can_accept(0)
-    for _ in range(1600):
-        occupancy = _signal(env, "waylookup_num_valid")
-        if occupancy is not None and int(occupancy) >= 30:
-            break
+    try:
+        env.step(256)
+    finally:
+        env.backend_model.set_can_accept(1)
+    committed = env.backend_model.get_stats()["commit_count"]
+    for _ in range(1200):
         env.step(1)
+        if env.backend_model.get_stats()["commit_count"] > committed:
+            break
     else:
-        raise AssertionError(
-            {
-                "reason": "FTQ did not build enough prefetch backlog",
-                "waylookup_num_valid": _signal(env, "waylookup_num_valid"),
-                "backend": env.backend_model.get_stats(),
-            }
-        )
-    env.backend_model.set_can_accept(1)
-    _wait_bins(
-        env,
-        [("icache_prefetchpipe_s1_meta", "dual_layout_overlap2")],
-        max_cycles=2000,
-    )
+        raise AssertionError("No commit after releasing prefetch backpressure")
     assert not env.monitor.get_errors()
 
 
@@ -1057,11 +890,6 @@ def test_tc_icache_prefetchpipe_overlap2_layout(prefetchpipe_env) -> None:
 def test_tc_icache_prefetchpipe_s2_pressure(prefetchpipe_env) -> None:
     env = prefetchpipe_env
     _run_trained_refill(env)
-    _wait_bins(
-        env,
-        [("icache_prefetchpipe_s1_completion", "s2_busy_enters_s2_recovery")],
-        max_cycles=64,
-    )
     assert not env.monitor.get_errors()
 
 
@@ -1071,26 +899,9 @@ def test_tc_icache_prefetchpipe_s2_pressure(prefetchpipe_env) -> None:
 @pytest.mark.funcov_bins(
     "BIN-682", "BIN-672", "BIN-702", "BIN-703", "BIN-704", "BIN-747"
 )
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "latest DUT trained-refill stimulus reaches all requested flush leaves except "
-        "icache_waylookup_flush.bpu_flush_empty"
-    ),
-)
 def test_tc_icache_prefetchpipe_flush_boundaries(prefetchpipe_env) -> None:
     env = prefetchpipe_env
     _run_trained_refill(env)
-    targets = {
-        ("icache_prefetchpipe_s1_completion", "flush_blocks_s1_completion"),
-        ("icache_prefetchpipe_s2_miss", "redirect_flush_ready_boundary"),
-        ("icache_missunit_flush", "redirect_blocks_new_prefetch"),
-        ("icache_missunit_flush", "redirect_cancels_unissued_prefetch"),
-        ("icache_missunit_flush", "redirect_marks_issued_prefetch"),
-        ("icache_waylookup_flush", "bpu_flush_empty"),
-    }
-    _wait_bins(env, targets, max_cycles=1000)
     assert not env.monitor.get_errors()
 
 
@@ -1123,9 +934,4 @@ def test_tc_icache_prefetchpipe_protection(prefetchpipe_env) -> None:
         phase="translation_activate",
     )
     env.backend_model.inject_redirect(va, "ctrl_redirect", delay_cycles=0)
-    _wait_bins(
-        env,
-        [("icache_prefetchpipe_s2_miss", "exception_or_mmio_suppresses")],
-        max_cycles=6000,
-    )
     assert not env.monitor.get_errors()

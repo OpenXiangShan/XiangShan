@@ -58,7 +58,7 @@
 - `env/core/frontend_env.py` 是 `FrontendEnv` 的真实实现位置。
 - `env/runtime/dut_factory.py` 负责真实 DUT 构造。
 - `env/nemu/trace_pipeline.py` 负责从 bin 驱动 NEMU trace 生成。
-- `env/funcov/` 实现 SampleHub + Toffee 功能覆盖率主链；详细源码职责见
+- `env/funcov/sv/` 实现 SV 功能覆盖率，统计和 HIT 审计使用 VCS `Frontend.vdb` 中的 covergroup 结果；详细源码职责见
   `env/funcov/README.md`，建模和证据规则见 `docs/03_funcov_model/skills.md`。
 - `env/monitors/` 承担 monitor 侧数据结构和 DUT 观测逻辑。
 - `env/bundles/`、coverage 和启动控制里出现的信号名，必须以当前生成出来的 DUT 接口为准。
@@ -234,7 +234,8 @@ control = api_Frontend_inject_icache_ecc_ctrl(env, paddr, target="meta")
   - 当前只 waive 已评审的 MBIST/DFT wiring 行，包括 `io_dft`、`inner_bd`、`inner_childBd`、`childBd`、`boreChildrenBd`、`sigFromSrams`。
   - 可用 `TB_LINE_COVERAGE_OMIT=/path/to/file.omit` 覆盖默认 omit 文件。
   - 可用 `TB_ENABLE_TOFFEE_LINE_COVERAGE=0` 关闭 pytest teardown 阶段的 toffee line coverage 上报。
-  - `TB_ENABLE_FUNCTIONAL_COVERAGE=0` 可关闭正式 SampleHub + Toffee 功能覆盖率装配；默认 `1`。
+  - Toffee 功能采样和 HTML 报告默认均关闭。`TB_ENABLE_FUNCTIONAL_COVERAGE=1` 启用旧版采样和 JSON 输出，`TB_ENABLE_TOFFEE_HTML_REPORT=1` 启用 `run_pytest_with_log.sh` 的 HTML 报告。两者均不控制 SV covergroup。
+  - 新增 SV 覆盖点只需在测试点主表维护 `TP_ID` 和 SV 映射。旧试点表保留在原路径，供 Toffee、历史审计和固定文件哈希的回放使用。
 - `scripts/report_raw_code_coverage.py`
   - 用法: `python src/test/python/Frontend/scripts/report_raw_code_coverage.py --data-dir build-frontend/artifacts/<run_id>/coverage`
   - 合并指定同版本 run/suite 的 `.dat`，按 raw 覆盖点输出总 `line/branch/expr/toggle` 覆盖率
@@ -242,7 +243,7 @@ control = api_Frontend_inject_icache_ecc_ctrl(env, paddr, target="meta")
   - 同时给出 `ifu_strict`、`ifu_core`、`icache`、`bpu`、`tlb_pmp`、`fault_path` 的 raw line 覆盖率拆分
 - `scripts/run_baremode_asm_suite.sh`
   - 每次启动固定写入 `build-frontend/artifacts/suites/<YYYYMMDD>/<HHMMSS>_<suite_id>/`；其中 `cases/<case_stem>/` 是单个用例的独立目录，`report/` 是 suite 汇总。`TB_SUITE_DATE`、`TB_SUITE_TIME` 可用于受控复现，已存在的 suite 目录会直接拒绝，避免覆盖或混写证据。
-  - 汇总各子进程的原生 Toffee report；失败 case 的已采样 bin 也计入 aggregate。
+  - 脚本保留的 Toffee 汇总不参与功能覆盖率分析和验收。
   - raw code coverage summary 独立生成，不得视为 Frontend HIT 签核证据。
 - `scripts/asm_to_jsonl.sh`
   - 用法: `src/test/python/Frontend/scripts/asm_to_jsonl.sh <case.S> [bin_path] [trace_jsonl_path]`

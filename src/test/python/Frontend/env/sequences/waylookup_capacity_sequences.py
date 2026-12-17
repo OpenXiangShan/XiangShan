@@ -3,6 +3,7 @@
 from collections import deque
 from dataclasses import asdict
 
+from ..support.signal_utils import read_first_signal
 from ..support.bpu_v3_contract import sample_prefetch_depth_cycle
 
 
@@ -10,10 +11,11 @@ class WayLookupCapacitySequence:
     def __init__(self, env, *, reader=None):
         self.env = env
         if reader is None:
-            recorder = env.functional_coverage
-            if recorder is None:
-                raise ValueError("WayLookup sequence requires an explicit reader or DUT recorder")
-            reader = lambda name: recorder._try_read_dut_signal(env.dut, name)
+            pins = {}
+
+            def reader(name):
+                return read_first_signal(env.dut, (name,), cache=pins)
+
         self.reader = reader
         self.history = deque(maxlen=32)
         self.max_occupancy = 0

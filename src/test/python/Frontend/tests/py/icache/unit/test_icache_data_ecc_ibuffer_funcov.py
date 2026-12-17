@@ -198,7 +198,7 @@ def test_incorrect_results_do_not_erase_input_coverage_but_checker_rejects_them(
                 slots={0: dict(identity=IDENTITY, pc=read["start_pc"])})
 
 
-def test_native_groups_registry_mapping_and_parameter_targets_use_the_same_47_bins(tmp_path):
+def test_native_groups_match_the_47_legacy_ecc_bins(tmp_path):
     hub = FrontendFuncovSampleHub.from_pilot_csv(default_pilot_csv_path(), testcase_name="data_ecc_contract", artifact_tag="unit",
                                           output_dir=tmp_path)
     hub.attach(SimpleNamespace(dut=SimpleNamespace()))
@@ -213,17 +213,18 @@ def test_native_groups_registry_mapping_and_parameter_targets_use_the_same_47_bi
     assert len(definitions) == len(BIN_POINTS) == 47
     for d in definitions:
         assert d.coverpoint == BIN_POINTS[d.bin_name]
+
+
+def test_ecc_scenarios_target_canonical_testpoints():
     from tests.py.icache.directed_dut import test_icache_data_ecc_ibuffer_dut as directed
-    targets = []
-    for name in ("single_line", "cross_line0", "cross_line1", "cross_both"):
-        fn = getattr(directed, "test_icache_data_ecc_ibuffer_" + name)
-        params = next(m.args[1] for m in fn.pytestmark if m.name == "parametrize")
-        targets.extend(p.marks[0].args[0] for p in params)
-    assert set(targets) == {d.bin_id for d in definitions}
+
     tp = Path(__file__).resolve().parents[4] / "docs/02_testpoint/Frontend_testpoint_v1.0.csv"
     with tp.open(encoding="utf-8-sig", newline="") as handle:
-        mapped = [r[8] for r in csv.reader(handle) if len(r) > 8 and GROUP in r[8]]
-    assert set(mapped) == {f"covergroup {GROUP}, coverpoint {p}" for p in points}
+        mapped = {r["TP_ID"]: r["coverage"] for r in csv.DictReader(handle) if GROUP in r["coverage"]}
+    for name in ("single_line", "cross_line0", "cross_line1", "cross_both"):
+        fn = getattr(directed, "test_icache_data_ecc_ibuffer_" + name)
+        target, = (m.args[0] for m in fn.pytestmark if m.name == "funcov_tps")
+        assert mapped[target] == f"covergroup {GROUP}, coverpoint {name}"
 
 
 def test_native_cycle_model_uses_one_hub_state_and_samples_real_native_bins(tmp_path, monkeypatch):

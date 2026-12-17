@@ -187,7 +187,7 @@ def capture_mmio_snapshots(env, *, enabled=lambda: True) -> list[dict[str, int |
     def capture(cycle: int, active_env) -> None:
         if not enabled():
             return
-        sample = owner_funcov._snapshot(active_env.functional_coverage, active_env.dut)
+        sample = owner_funcov._snapshot(None, active_env.dut)
         sample["cycle"] = int(cycle)
         snapshots.append(sample)
 

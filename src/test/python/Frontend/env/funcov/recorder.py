@@ -35,6 +35,7 @@ from .registry import (
     CoverageBinDef,
     decode_signal_inventory_name,
     default_pilot_csv_path,
+    toffee_bin_id,
 )
 from .provenance import (
     current_funcov_sampler_sha256,
@@ -457,7 +458,7 @@ class FrontendFuncovSampleHub:
                     continue
                 defs.append(
                     CoverageBinDef(
-                        bin_id=str(row["Bin_ID"]).strip(),
+                        bin_id=toffee_bin_id(row),
                         stage=str(row["阶段"]).strip(),
                         coverage_type=str(row["覆盖类型"]).strip(),
                         coverage_group=str(row["Coverage_Group"]).strip(),

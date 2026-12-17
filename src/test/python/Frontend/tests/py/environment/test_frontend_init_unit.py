@@ -38,7 +38,7 @@ from env.support.pmp_pma import PmpPmaConfig
 @pytest.fixture(autouse=True)
 def _disable_dut_coverage(monkeypatch):
     # These tests exercise real Env behavior against pins, without compiled RTL.
-    monkeypatch.setenv("TB_ENABLE_FUNCTIONAL_COVERAGE", "0")
+    monkeypatch.delenv("TB_ENABLE_FUNCTIONAL_COVERAGE", raising=False)
     monkeypatch.setenv("TB_ENABLE_TOFFEE_LINE_COVERAGE", "0")
     monkeypatch.delenv("TB_RESET_VECTOR", raising=False)
     monkeypatch.delenv("TB_RESET_CYCLES", raising=False)
@@ -71,6 +71,7 @@ def _env(config=None):
     indirect=True,
 )
 def test_fixture_applies_custom_mode_program_mapping_and_agent_config(env):
+    assert env.functional_coverage is None
     assert env.dut.io_tlbCsr_satp_mode.value == 8
     assert env.dut.io_tlbCsr_priv_imode.value == 1
     assert env.dut.io_reset_vector_addr.value << 1 == 0x40000000

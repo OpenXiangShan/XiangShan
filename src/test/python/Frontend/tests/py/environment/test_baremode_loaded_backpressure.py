@@ -43,14 +43,23 @@ class _Backend:
         self.transitions.append((self.env.current_cycle, self.can_accept))
 
 
-class _Coverage:
+class _Pins:
     def __init__(self, env):
         self.env = env
-    def key_hit(self, group, bin_name):
-        self.env.checked_bins.append((group, bin_name))
-        return True
-    def _try_read_dut_signal(self, dut, path):
-        del dut
+
+    def __call__(self, path):
+        if self.read(path) is None:
+            return None
+        read = self.read
+
+        class Pin:
+            @property
+            def value(self):
+                return read(path)
+
+        return Pin()
+
+    def read(self, path):
         env = self.env
         if path == "Frontend_top.io_backend_toIBuf_decodeCanAccept":
             return 1 if env.bad_accept and env.current_cycle == 5 else env.native_accept
@@ -91,10 +100,9 @@ class _Env:
             io_backend_toIBuf_decodeCanAccept=SimpleNamespace(value=1)
         )
         self.backend_model = _Backend(self)
-        self.functional_coverage = _Coverage(self)
+        self.dut.GetInternalSignal = _Pins(self)
         self.monitor = SimpleNamespace(get_errors=lambda: [])
         self.events = []
-        self.checked_bins = []
         self.replayed = False
     def initialize(self, **kwargs):
         assert kwargs == {"reset_vector": actual._BASE, "bare_mode": True, "reset_cycles": 20}
@@ -138,7 +146,7 @@ def test_actual_pressure_waits_for_physical_payload_and_keeps_all_assertions(mon
     env = _Env(payload_cycle)
     _invoke(monkeypatch, env)
     assert env.backend_model.transitions == [(0, 0), (payload_cycle + 32, 1)]
-    assert env.replayed and len(env.checked_bins) == 7
+    assert env.replayed
     event, proof = env.events[-1]
     assert event == "ifu.cacheable_stream_loaded_backpressure"
     assert proof["source"]["cycle"] == payload_cycle

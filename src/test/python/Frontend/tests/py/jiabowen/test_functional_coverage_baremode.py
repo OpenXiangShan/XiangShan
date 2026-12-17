@@ -5,27 +5,17 @@ from typing import Iterable
 
 import pytest
 
+
 from env.model.ifu_reference_model import IFUFetchMonitorAdapter, SequentialIFUReferenceModel
 from env.sequences import BaremodeSequentialIFUScenario, CheckPcSequence, InjectRedirectSequence, LoadProgramSequence, RunUntilCommitSequence
 from env.core.transactions import CommitTarget, PcSequenceExpectation, ProgramImage, RedirectTxn
+from tests.py.support.dut_support import DutSignals
 
 
 _RUN_DUT = os.getenv("TB_ENABLE_DUT_TESTS") == "1"
 _BASE = 0x80000000
 _MMIO_BASE = 0x1000
 _NOP = 0x00000013
-
-
-def _funcov_domain_enabled(domain: str) -> bool:
-    raw = os.getenv("TB_FUNCOV_SAMPLER_DOMAINS", "").strip().lower()
-    if not raw:
-        return True
-    domains = {
-        token
-        for token in raw.replace(",", " ").replace(";", " ").split()
-        if token
-    }
-    return "all" in domains or str(domain).strip().lower() in domains
 
 
 def _instructions_to_bytes(instructions: Iterable[int]) -> bytes:
@@ -190,11 +180,6 @@ def test_baremode_seq_icache_basic_pilot(env):
 
     assert commits >= 4
     ifu_result.assert_passed()
-    if _funcov_domain_enabled("ifu"):
-        assert env.functional_coverage.key_hit("ifu_instr_size_type", "rvi_seen")
-        assert env.functional_coverage.key_hit("ifu_pc_step_type", "step_4b_rvi")
-        assert env.functional_coverage.key_hit("ifu_boundary_event", "rvi_start")
-        assert env.functional_coverage.key_hit("ifu_cfi_decode_type", "non_cfi")
     assert not env.monitor.get_errors()
 
 
@@ -272,9 +257,6 @@ def test_baremode_backend_iaf_redirect_pilot(env):
 
     assert commits >= 4
     assert CheckPcSequence(PcSequenceExpectation(expected_pcs=(_BASE + 0xE0,), max_cycles=400)).run(env)
-    assert env.functional_coverage.key_hit(
-        "icache_hit_path", "hit_itlb_exception"
-    )
     assert not env.monitor.get_errors()
 
 
@@ -339,7 +321,7 @@ def test_baremode_cacheable_stream_delivery_pilot(env):
 
     from env.funcov.py.ifu.compact_funcov import _read_ifu_internal_with_path
 
-    recorder = env.functional_coverage
+    recorder = DutSignals(env)
     commits_before_block = int(env.backend_model.get_stats()["commit_count"])
     env.backend_model.set_can_accept(0)
 
@@ -440,17 +422,6 @@ def test_baremode_cacheable_stream_delivery_pilot(env):
     commits = _warmup_commits(env, target_count=14, max_cycles=5000)
 
     assert commits >= 14
-    if _funcov_domain_enabled("ifu"):
-        for group, bin_name in (
-            ("ifu_cacheable_delivery", "backend_recovery_multi_instr"),
-            ("ifu_cacheable_delivery", "same_cacheline_multi_rvc"),
-            ("ifu_cacheable_delivery", "same_cacheline_multi_rvi"),
-            ("ifu_cacheable_delivery", "rvc_then_rvi"),
-            ("ifu_cacheable_delivery", "rvi_then_rvc"),
-            ("ifu_cacheable_cfi_flow", "branch_next_pc_matches_decode"),
-            ("ifu_cacheable_cfi_flow", "jal_target_without_stale_delivery"),
-        ):
-            assert env.functional_coverage.key_hit(group, bin_name)
     assert not env.monitor.get_errors()
 
 
@@ -466,8 +437,6 @@ def test_baremode_direct_jmp_coverage_pilot(env):
 
     assert commits >= 4
     assert env.branch_checker.get_stats()["by_type"]["jump"] >= 1
-    if _funcov_domain_enabled("ifu"):
-        assert env.functional_coverage.key_hit("ifu_cfi_decode_type", "jal")
     assert not env.monitor.get_errors()
 
 
@@ -483,6 +452,4 @@ def test_baremode_cond_nt_coverage_pilot(env):
 
     assert commits >= 4
     assert env.branch_checker.get_stats()["by_type"]["branch"] >= 1
-    if _funcov_domain_enabled("ifu"):
-        assert env.functional_coverage.key_hit("ifu_cfi_decode_type", "branch")
     assert not env.monitor.get_errors()

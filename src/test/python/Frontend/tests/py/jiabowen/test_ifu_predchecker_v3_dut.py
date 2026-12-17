@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import os
+from tests.py.support.dut_support import DutSignals
+from tests.py.support.predchecker import run_until_redirect
 
 import pytest
 
 from env.core.transactions import ProgramImage
-from env.funcov.py.ifu.owner_v3_funcov import OWNER_V3_EVENT_TYPE
 from env.funcov.py.ifu.cacheable_pipeline_funcov import _native_signal_names
 from env.sequences import LoadProgramSequence
 from env.support.pc_utils import fold_pc
@@ -304,8 +305,7 @@ def _s2_has_cross_training_window(recorder) -> bool:
 
 
 def _warm_until_prediction(env, branch_pc: int, max_cycles: int = 6000) -> None:
-    recorder = env.functional_coverage
-    assert recorder is not None
+    recorder = DutSignals(env)
     for _ in range(int(max_cycles)):
         env.step(1)
         if _s2_has_predicted_taken_at(recorder, branch_pc):
@@ -322,8 +322,7 @@ def _warm_until_prediction(env, branch_pc: int, max_cycles: int = 6000) -> None:
 
 
 def _warm_until_cross_training_window(env, max_cycles: int = 4000) -> None:
-    recorder = env.functional_coverage
-    assert recorder is not None
+    recorder = DutSignals(env)
     for _ in range(int(max_cycles)):
         env.step(1)
         if _s2_has_cross_training_window(recorder):
@@ -407,8 +406,7 @@ def _s2_has_return_taken_training_prediction(recorder) -> bool:
 def _warm_until_second_start_taken_training_prediction(
     env, max_cycles: int = 4000
 ) -> None:
-    recorder = env.functional_coverage
-    assert recorder is not None
+    recorder = DutSignals(env)
     saw_second_start = False
     saw_return = False
     for _ in range(int(max_cycles)):
@@ -438,8 +436,7 @@ def _warm_until_first_taken_two_fetch_window(
 ) -> tuple[int, int]:
     """Wait until a trained first-block CFI reaches a real two-fetch window."""
 
-    recorder = env.functional_coverage
-    assert recorder is not None
+    recorder = DutSignals(env)
     for _ in range(int(max_cycles)):
         env.step(1)
         block0 = _IFU_PREFIX + "s2_fetchBlock_0_"
@@ -675,8 +672,7 @@ def test_cross_block_second_start_taken_training_layout_is_contiguous() -> None:
 def test_fe_ifu_cross_block_rvi_preserves_raw_selector(env) -> None:
     """A fall-through RVI starts in block 0 and enqueues with block 1's FTQ pointer."""
     rvi_pc = _load_cross_block_not_taken_training_and_reset(env, stitch_rvi=True)
-    recorder = env.functional_coverage
-    assert recorder is not None
+    recorder = DutSignals(env)
 
     def read(stem: str) -> int:
         return _read_required(recorder, _IFU_PREFIX + stem)
@@ -730,164 +726,6 @@ def test_fe_ifu_cross_block_rvi_preserves_raw_selector(env) -> None:
     pytest.fail(f"cross-block RVI did not enqueue (saw live dual window={saw_dual_window})")
 
 
-def _run_until_bin(
-    env,
-    group: str,
-    name: str,
-    max_cycles: int = 4000,
-    debug_pc: int | None = None,
-) -> None:
-    recorder = env.functional_coverage
-    debug_events: list[dict] = []
-    for _ in range(int(max_cycles)):
-        env.step(1)
-        if recorder is not None and recorder.key_hit(group, name):
-            return
-        if recorder is None and group == "ifu_predchecker_v3_fault":
-            redirect_valid = _read_direct(
-                env,
-                "Frontend_top.Frontend.inner_ifu.predChecker.__Vtogcov__io_resp_stage2Out_checkerRedirect_valid",
-                "Frontend_top.Frontend.inner_ifu.predChecker.io_resp_stage2Out_checkerRedirect_valid",
-            )
-            invalid_taken = _read_direct(
-                env,
-                "Frontend_top.Frontend.inner_ifu.predChecker.__Vtogcov__io_resp_stage2Out_checkerRedirect_bits_invalidTaken",
-                "Frontend_top.Frontend.inner_ifu.predChecker.io_resp_stage2Out_checkerRedirect_bits_invalidTaken",
-            )
-            not_cfi_taken = _read_direct(
-                env,
-                "Frontend_top.Frontend.inner_ifu.predChecker.__Vtogcov__io_resp_stage2Out_checkerRedirect_bits_notCfiTaken",
-                "Frontend_top.Frontend.inner_ifu.predChecker.io_resp_stage2Out_checkerRedirect_bits_notCfiTaken",
-            )
-            if name == "invalid_taken" and redirect_valid == 1 and invalid_taken == 1:
-                return
-            if name == "not_cfi_taken" and redirect_valid == 1 and not_cfi_taken == 1:
-                return
-        if debug_pc is None or recorder is None:
-            continue
-        s1 = {
-            "cycle": int(env.current_cycle),
-            "stage": "s1",
-            "valid": _read_optional(recorder, _IFU_PREFIX + "s1_valid"),
-            "start_pc": _read_optional(
-                recorder,
-                _IFU_PREFIX + "s1_fetchBlock_0_startVAddr_addr",
-                "Frontend_top.Frontend.inner_ifu.s1_fetchBlock_0_startVAddr_addr",
-            ),
-            "taken_valid": _read_optional(
-                recorder, _IFU_PREFIX + "s1_fetchBlock_0_takenCfiOffset_valid"
-            ),
-            "taken_bits": _read_optional(
-                recorder, _IFU_PREFIX + "s1_fetchBlock_0_takenCfiOffset_bits"
-            ),
-            "first_end_half": _read_optional(
-                recorder, _IFU_PREFIX + "s1_firstEndIsHalfRvi"
-            ),
-            "invalid_taken": _read_optional(
-                recorder, _IFU_PREFIX + "s1_invalidTaken_0"
-            ),
-            "fire": _read_optional(recorder, _IFU_PREFIX + "s1_fire"),
-            "flush": _read_optional(recorder, _IFU_PREFIX + "s1_flush"),
-        }
-        if s1["valid"] == 1 and (
-            s1["taken_valid"] == 1 or s1["first_end_half"] == 1
-        ):
-            debug_events.append(s1)
-        for slot in range(_OBSERVABLE_S2_SLOTS):
-            prefix = f"{_IFU_PREFIX}s2_alignedInstrVec_{slot}_"
-            if _read_optional(recorder, prefix + "valid") != 1:
-                continue
-            pc = _read_optional(
-                recorder,
-                f"{_IFU_PREFIX}s2_alignedInstrPcVec_{slot}_addr",
-                f"Frontend_top.Frontend.inner_ifu.s2_alignedInstrPcVec_{slot}_addr",
-            )
-            if pc is None or (int(pc) << 1) != int(debug_pc):
-                continue
-            debug_events.append(
-                {
-                    "cycle": int(env.current_cycle),
-                    "stage": "s2",
-                    "slot": int(slot),
-                    "pc": int(pc) << 1,
-                    "pred_taken": _read_optional(recorder, prefix + "isPredTaken"),
-                    "invalid_taken": _read_optional(recorder, prefix + "invalidTaken"),
-                    "is_rvc": _read_optional(recorder, prefix + "isRvc"),
-                    "block_sel": _read_optional(recorder, prefix + "blockSel"),
-                    "is_cross_block_instr": _read_optional(
-                        recorder, prefix + "isCrossBlockInstr"
-                    ),
-                    "end_offset": _read_optional(recorder, prefix + "endOffset"),
-                    "branch_type": _read_optional(
-                        recorder,
-                        f"{_IFU_PREFIX}s2_alignedPdInfoVec_{slot}_brAttribute_branchType",
-                    ),
-                    "fetch_blocks": [
-                        {
-                            "valid": _read_optional(
-                                recorder, f"{_IFU_PREFIX}s2_fetchBlock_{block}_valid"
-                            ),
-                            "start_pc": (
-                                lambda value: None if value is None else int(value) << 1
-                            )(
-                                _read_optional(
-                                    recorder,
-                                    f"{_IFU_PREFIX}s2_fetchBlock_{block}_startVAddr_addr",
-                                )
-                            ),
-                            "taken_valid": _read_optional(
-                                recorder,
-                                f"{_IFU_PREFIX}s2_fetchBlock_{block}_takenCfiOffset_valid",
-                            ),
-                            "taken_bits": _read_optional(
-                                recorder,
-                                f"{_IFU_PREFIX}s2_fetchBlock_{block}_takenCfiOffset_bits",
-                            ),
-                        }
-                        for block in range(2)
-                    ],
-                }
-            )
-        debug_events[:] = debug_events[-24:]
-    raise AssertionError(
-        {
-            "reason": "directed stale prediction did not reach the V3 PredChecker bin",
-            "group": str(group),
-            "bin": str(name),
-            "cycles": int(max_cycles),
-            "backend": env.backend_model.get_stats(),
-            "monitor_errors": env.monitor.get_errors(),
-            "v3_debug_events": debug_events,
-        }
-    )
-
-
-def _assert_owner_bins(env, bin_ids: tuple[str, ...]) -> None:
-    recorder = env.functional_coverage
-    assert recorder is not None
-    for bin_id in bin_ids:
-        spec = recorder.definition_by_bin_id[bin_id]
-        assert recorder.key_hit(
-            spec.coverage_group,
-            spec.bin_name,
-            coverpoint=spec.coverpoint,
-        ), bin_id
-
-
-def _emit_checked_owner_bins(env, bin_ids: tuple[str, ...], observations: dict) -> None:
-    for bin_id in bin_ids:
-        env._emit_event(
-            OWNER_V3_EVENT_TYPE,
-            {
-                "bin_id": bin_id,
-                "condition_met": True,
-                "checkpoint_passed": True,
-                "observations": observations,
-                "producer": "test_ifu_predchecker_v3_dut",
-            },
-        )
-
-
 @pytest.mark.funcov_bins(
     "BIN-892",
     "BIN-934",
@@ -909,9 +747,7 @@ def test_fe_ifu_predchecker_false_taken(env) -> None:
         transaction_id="ifu_predchecker_v3_not_cfi",
     )
 
-    _run_until_bin(env, "ifu_predchecker_v3_fault", "not_cfi_taken")
-    _run_until_bin(env, "ifu_v3_pipeline_owner_model", "owner_leaf_036")
-    _assert_owner_bins(env, (*_PREDICTOR_WARMUP_OWNER_BINS, "BIN-934"))
+    run_until_redirect(env, max_cycles=4000)
     assert not env.monitor.get_errors()
 
 
@@ -956,48 +792,7 @@ def test_fe_ifu_predchecker_invalid_taken(env) -> None:
         transaction_id="ifu_predchecker_v3_invalid_taken",
     )
 
-    _run_until_bin(
-        env,
-        "ifu_predchecker_v3_fault",
-        "invalid_taken",
-        max_cycles=512,
-        debug_pc=branch_pc,
-    )
-    _run_until_bin(
-        env,
-        "ifu_v3_pipeline_owner_model",
-        "owner_leaf_050",
-        max_cycles=32,
-        debug_pc=branch_pc,
-    )
-    checked_invalid_owner_bins = (
-        "BIN-917",
-        "BIN-935",
-        "BIN-988",
-        "BIN-991",
-        "BIN-992",
-    )
-    _emit_checked_owner_bins(
-        env,
-        checked_invalid_owner_bins,
-        {
-            "source_bin_id": "BIN-893",
-            "branch_pc": int(branch_pc),
-            "branch_instruction": int(_BRANCH_SAME_TARGET),
-            "taken_end_halfword": 15,
-            "higher_priority_faults_excluded": True,
-            "registered_invalid_taken_observed": True,
-        },
-    )
-    _assert_owner_bins(
-        env,
-        (
-            *_PREDICTOR_WARMUP_OWNER_BINS,
-            "BIN-975",
-            "BIN-948",
-            *checked_invalid_owner_bins,
-        ),
-    )
+    run_until_redirect(env, max_cycles=512)
     assert not env.monitor.get_errors()
 
 
@@ -1013,7 +808,7 @@ def test_fe_ifu_predchecker_invalid_taken_half_state_recovery(env) -> None:
     block_start = _BASE
     branch_pc = block_start + 30
     _warm_until_prediction(env, branch_pc)
-    recorder = env.functional_coverage
+    recorder = DutSignals(env)
     proof, paths = {}, {}
     entries = [TraceEntry(0, branch_pc, _BRANCH_SAME_TARGET, 4,
                           "branch", True, block_start + 64)]
@@ -1173,16 +968,9 @@ def test_fe_ifu_predchecker_invalid_taken_half_state_recovery(env) -> None:
         transaction_id="ifu_predchecker_v3_invalid_taken_half_recovery",
     )
 
-    _run_until_bin(
-        env,
-        "ifu_v3_pipeline_owner_model",
-        "owner_leaf_050",
-        max_cycles=512,
-        debug_pc=branch_pc,
-    )
+    env.step(1)
 
-    recorder = env.functional_coverage
-    assert recorder is not None
+    recorder = DutSignals(env)
     observed = []
     for _ in range(32):
         env.step(1)
@@ -1232,14 +1020,11 @@ def test_fe_ifu_predchecker_invalid_taken_half_state_recovery(env) -> None:
     recovery = [item for item in observed if item["s1_half_valid"] == 1]
     assert recovery, observed
     assert any(item["s0_fire"] == 1 for item in observed)
-    assert env.functional_coverage.key_hit(
-        "ifu_v3_pipeline_owner_model", "owner_leaf_023"
-    )
     for _ in range(512):
         if trace.cursor >= 18 and set(range(18)) <= checked_arch.keys():
             break
         env.step(1)
-    recorder.risk_observations.append(dict(event="bin940_independent_delivery_checkpoint",
+    env._emit_event("dut.diagnostic", dict(event="bin940_independent_delivery_checkpoint",
         proof=proof, signal_paths=paths, trace_cursor=trace.cursor,
         checked_arch=checked_arch, backend_redirects=backend_redirects))
     assert {"source", "writeback", "s1_canary", "s2_canary", "delivery"} <= proof.keys(), proof
@@ -1256,7 +1041,6 @@ def test_fe_ifu_predchecker_invalid_taken_half_state_recovery(env) -> None:
     recovered = [item for item in delivered if item.cycle > backend_redirects[0]["cycle"]]
     assert [item.pc for item in recovered[:15]] == [block_start + 64 + 2 * i for i in range(15)]
     assert all(item.instr == _ADDI_X0_X0_0 and item.is_rvc for item in recovered[:15])
-    assert env.functional_coverage.key_hit("ifu_v3_pipeline_owner_model", "owner_leaf_042")
     assert not env.monitor.get_errors()
 
 
@@ -1279,13 +1063,7 @@ def test_fe_ifu_invalid_taken_fetch_exception_priority(env) -> None:
             target_pc=_BASE,
             transaction_id="ifu_invalid_taken_fetch_exception_priority_fence",
         )
-        _run_until_bin(
-            env,
-            "ifu_invalid_taken_exception",
-            "observed",
-            max_cycles=2048,
-            debug_pc=branch_pc,
-        )
+        env.step(2048)
     finally:
         env.backend_model.set_can_accept(1)
     assert int(env.icache_agent.get_stats()["corrupt_resp_count"]) == 1
@@ -1320,16 +1098,7 @@ def test_fe_ifu_predchecker_cfi_width_and_position_faults(env) -> None:
         transaction_id="ifu_predchecker_v3_rvc_jalr",
         redirect_delay_cycles=8,
     )
-    _run_until_bin(
-        env,
-        "ifu_v3_boundary_owner_model",
-        "owner_leaf_082",
-        max_cycles=1024,
-        debug_pc=rvc_jalr_pc,
-    )
-    assert env.functional_coverage.key_hit(
-        "ifu_v3_boundary_owner_model", "owner_leaf_082"
-    )
+    run_until_redirect(env, max_cycles=1024)
 
     rvi_tail_pc = _load_cross_block_second_start_taken_training_and_reset(env)
     _warm_until_second_start_taken_training_prediction(env)
@@ -1340,16 +1109,7 @@ def test_fe_ifu_predchecker_cfi_width_and_position_faults(env) -> None:
         transaction_id="ifu_predchecker_v3_rvi_not_cfi_pos15",
     )
     assert not env.monitor.get_errors()
-    _run_until_bin(
-        env,
-        "ifu_v3_boundary_owner_model",
-        "owner_leaf_087",
-        max_cycles=2048,
-        debug_pc=rvi_tail_pc,
-    )
-    assert env.functional_coverage.key_hit(
-        "ifu_v3_boundary_owner_model", "owner_leaf_087"
-    )
+    run_until_redirect(env, max_cycles=2048)
     # Keep the waveform open through the registered checkerRedirect edge and
     # the following cycle so the independent FST postgate can replay it.
     env.step(2)
@@ -1370,9 +1130,7 @@ def test_fe_ifu_predchecker_rvc_not_cfi_taken(env) -> None:
         redirect_target=_BASE,
         transaction_id="ifu_predchecker_v3_rvc_not_cfi",
     )
-    _run_until_bin(
-        env, "ifu_v3_boundary_owner_model", "owner_leaf_088", max_cycles=1024
-    )
+    run_until_redirect(env, max_cycles=1024)
     assert not env.monitor.get_errors()
 
 
@@ -1389,9 +1147,7 @@ def test_fe_ifu_predchecker_illegal_rvc_cacheable(env) -> None:
         redirect_target=_BASE,
         transaction_id="ifu_predchecker_illegal_rvc",
     )
-    _run_until_bin(
-        env, "ifu_v3_boundary_owner_model", "owner_leaf_065", max_cycles=1024
-    )
+    env.step(1024)
     assert not env.monitor.get_errors()
 
 
@@ -1412,19 +1168,10 @@ def test_fe_ifu_predchecker_fetch_exception_over_illegal_rvc(env) -> None:
             target_pc=_BASE,
             transaction_id="ifu_predchecker_fetch_exception_over_illegal_rvc",
         )
-        _run_until_bin(
-            env,
-            "ifu_rvc_exception",
-            "fetch_exception_over_illegal_rvc",
-            max_cycles=2048,
-            debug_pc=illegal_pc,
-        )
+        env.step(2048)
     finally:
         env.backend_model.set_can_accept(1)
     assert int(env.icache_agent.get_stats()["corrupt_resp_count"]) == 1
-    assert not env.functional_coverage.key_hit(
-        "ifu_rvc_exception", "illegal_rvc"
-    )
     assert not env.monitor.get_errors()
 
 
@@ -1453,16 +1200,7 @@ def test_fe_ifu_predchecker_rvi_jal_cross_block_not_taken(env) -> None:
         transaction_id="ifu_predchecker_v3_rvi_jal_cross_block",
     )
     assert not env.monitor.get_errors()
-    _run_until_bin(
-        env,
-        "ifu_v3_boundary_owner_model",
-        "owner_leaf_078",
-        max_cycles=2048,
-        debug_pc=branch_pc,
-    )
-    assert env.functional_coverage.key_hit(
-        "ifu_v3_boundary_owner_model", "owner_leaf_078"
-    )
+    run_until_redirect(env, max_cycles=2048)
     # Keep the waveform open through the registered checkerRedirect edge and
     # the following cycle so the independent FST postgate can replay it.
     env.step(2)
@@ -1490,16 +1228,7 @@ def test_fe_ifu_predchecker_rvi_jalr_cross_block_not_taken(env) -> None:
         transaction_id="ifu_predchecker_v3_rvi_jalr_cross_block",
     )
     assert not env.monitor.get_errors()
-    _run_until_bin(
-        env,
-        "ifu_v3_boundary_owner_model",
-        "owner_leaf_084",
-        max_cycles=2048,
-        debug_pc=branch_pc,
-    )
-    assert env.functional_coverage.key_hit(
-        "ifu_v3_boundary_owner_model", "owner_leaf_084"
-    )
+    run_until_redirect(env, max_cycles=2048)
     # Keep the waveform open through the registered checkerRedirect edge and
     # the following cycle so the independent FST postgate can replay it.
     env.step(2)

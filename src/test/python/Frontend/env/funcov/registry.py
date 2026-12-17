@@ -19,6 +19,11 @@ def default_pilot_csv_path() -> Path:
     )
 
 
+def toffee_bin_id(row: dict[str, str]) -> str:
+    """Resolve the legacy Toffee identifier without treating TP_ID as a unique bin."""
+    return row["Bin_ID" if "Bin_ID" in row else "Legacy_Bin_ID"].strip()
+
+
 def decode_signal_inventory_name(value: str) -> str:
     raw = str(value).strip()
     if len(raw) >= 2 and raw[0] == raw[-1] == '"':
@@ -59,4 +64,5 @@ __all__ = [
     "CoverageBinDef",
     "decode_signal_inventory_name",
     "default_pilot_csv_path",
+    "toffee_bin_id",
 ]

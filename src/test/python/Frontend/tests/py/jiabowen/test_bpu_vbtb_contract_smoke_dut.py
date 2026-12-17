@@ -20,6 +20,7 @@ from env.support.bpu_vbtb_contract import (
     check_vbtb_transition,
     sample_vbtb_cycle,
 )
+from tests.py.support.dut_support import DutSignals
 
 
 _RUN_DUT = os.getenv("TB_ENABLE_DUT_TESTS") == "1"
@@ -41,8 +42,7 @@ def test_bpu_vbtb_contract_smoke(env) -> None:
     env.monitor.clear()
     env.monitor.set_expected_pc(_BASE)
 
-    recorder = env.functional_coverage
-    assert recorder is not None and recorder.env is env
+    recorder = DutSignals(env)
     reader = lambda name: recorder._try_read_dut_signal(env.dut, name)
 
     samples = []
@@ -86,7 +86,6 @@ def test_bpu_vbtb_contract_smoke(env) -> None:
     artifact_root = Path(os.getenv("TB_ARTIFACT_DIR", str(build_root / "artifacts")))
     output = artifact_root / run_id / "bpu_vbtb_contract_smoke.json"
     output.parent.mkdir(parents=True, exist_ok=True)
-    provenance = dict(recorder.provenance)
     report = {
         "schema_version": 1,
         "kind": "migration_control_smoke",
@@ -100,7 +99,6 @@ def test_bpu_vbtb_contract_smoke(env) -> None:
         "testcase_sha256": file_sha256(Path(__file__)),
         "build_manifest": str(manifest),
         "build_manifest_sha256": file_sha256(manifest),
-        "runtime_provenance": provenance,
         "registry_sha256": file_sha256(default_pilot_csv_path()),
         "checker_errors": env.get_errors(),
         "monitor_errors": env.monitor.get_errors(),

@@ -11,6 +11,7 @@ from env.funcov.py.ifu.compact_funcov import (
     _read_predchecker_with_path,
 )
 from env.support.pc_utils import fold_pc
+from tests.py.support.dut_support import DutSignals
 from tests.py.jiabowen.test_ifu_predchecker_v3_dut import (
     _ADDI_X0_X0_0,
     _BASE,
@@ -34,7 +35,7 @@ def test_second_block_non_cfi_redirect_writes_second_ftq_entry(env):
         pytest.fail("the final trained pair never reached a dual-fetch window")
     fault_pc = second_start + 26
     target_pc = fault_pc + 4
-    recorder = env.functional_coverage
+    recorder = DutSignals(env)
     paths, windows, checkpoints, fired = {}, [], [], []
     pending = None
 
@@ -64,7 +65,7 @@ def test_second_block_non_cfi_redirect_writes_second_ftq_entry(env):
                 "pc": "bits_pc", "target": "bits_target", "offset": "bits_ftqOffset",
                 "is_rvc": "bits_isRVC", "can_train": "bits_canTrain",
             }.items()}
-            recorder.risk_observations.append(dict(event="bin947_wb_diagnostic",
+            env._emit_event("dut.diagnostic", dict(event="bin947_wb_diagnostic",
                 request=pending, checker=redirect, wb=wb, signal_paths=dict(paths)))
             assert wb == dict(valid=1, flag=pending["blocks"][1]["flag"],
                               index=pending["blocks"][1]["index"], pc=second_start,
@@ -139,7 +140,7 @@ def test_second_block_non_cfi_redirect_writes_second_ftq_entry(env):
         env.step(1)
         if checkpoints and fired:
             break
-    recorder.risk_observations.append({
+    env._emit_event("dut.diagnostic", {
         "event": "bin947_second_block_stale_prediction_diagnostic",
         "warm_starts": [first_start, second_start], "windows": windows,
         "signal_paths": dict(paths), "checkpoint_count": len(checkpoints),
@@ -162,7 +163,4 @@ def test_second_block_non_cfi_redirect_writes_second_ftq_entry(env):
     delivered = env.monitor.observations[start:]
     assert any(item.pc == fault_pc and item.instr == _ADDI_X0_X0_0 for item in delivered)
     assert any(item.pc == target_pc for item in delivered)
-    for bin_id in ("BIN-944", "BIN-947"):
-        spec = recorder.definition_by_bin_id[bin_id]
-        assert recorder.key_hit(spec.coverage_group, spec.bin_name, coverpoint=spec.coverpoint)
     assert not env.monitor.get_errors()

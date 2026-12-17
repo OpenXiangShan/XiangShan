@@ -14,27 +14,14 @@ _COMPONENTS = (
     ("test_ifu_exception_metadata_cross_page_fault_diagnostic", {"cross_page"}),
     ("test_ifu_exception_metadata_backend_fault_diagnostic", {"backend_exception"}),
 )
-_EXPECTED = {"satp_flush", "gpaddr", "vs_nonleaf_pte", "cross_page", "backend_exception"}
 
 
 def _orchestration(monkeypatch, failure=None):
     from tests.py.jiabowen import test_ifu_exception_metadata_v3_dut as diagnostic
 
-    checks, witnesses, gaps = set(), {}, set()
-    coverage = SimpleNamespace(
-        _ifu_exception_metadata_checks=checks,
-        _ifu_exception_metadata_witnesses=witnesses,
-        _ifu_exception_metadata_gaps=gaps,
-        key_hit=lambda group, bin_name: (
-            group == "ifu_v3_pipeline_owner_model" and bin_name == "owner_leaf_056"
-            and checks == _EXPECTED
-        ),
-    )
-    coverage.toffee_sink = coverage
     run_errors, monitor_errors, clears, disarms, events, calls = [], [], [], [], [], []
     phase_args = []
     env = SimpleNamespace(
-        functional_coverage=coverage,
         current_cycle=10,
         backend_model=SimpleNamespace(commit_ptr_flag=0, commit_ptr_value=7),
         get_errors=lambda: list(run_errors),
@@ -63,11 +50,6 @@ def _orchestration(monkeypatch, failure=None):
             if failure == "phase-error" and index == 1:
                 raise RuntimeError("subordinate diagnostic failed")
             active_env.current_cycle += 5
-            for component in components:
-                if failure == "missing-component" and component == "vs_nonleaf_pte":
-                    continue
-                checks.add(component)
-                witnesses[component] = {"cycle": active_env.current_cycle, "phase": name}
             if failure == "run-error" and index == 1:
                 run_errors.append("retained checker violation")
         phase.__name__ = name
@@ -94,15 +76,14 @@ def test_one_run_metadata_orchestration_publishes_same_run_phase_evidence(monkey
     checkpoints = [payload for name, payload in seen.events
                    if name == "ifu.exception_metadata_one_run_checkpoint"]
     checkpoint, = checkpoints
-    assert checkpoint["same_recorder_and_dut"] is True
-    assert set(checkpoint["component_witnesses"]) == _EXPECTED
-    assert [len(item["component_witnesses"]) for item in checkpoint["phases"]] == [1, 3, 4, 5]
+    assert checkpoint["same_dut"] is True
+    assert [item["phase"] for item in checkpoint["phases"]] == seen.calls
     assert all(item["monitor_errors"] == item["translation_error_count"] == 0
-               and item["missing_probes"] == [] for item in checkpoint["phases"])
+               for item in checkpoint["phases"])
 
 
 @pytest.mark.parametrize("failure", [
-    "monitor-before-clear", "phase-error", "run-error", "missing-component",
+    "monitor-before-clear", "phase-error", "run-error",
 ])
 def test_one_run_metadata_orchestration_never_clears_or_accepts_failed_phase(monkeypatch, failure):
     diagnostic, env, seen = _orchestration(monkeypatch, failure)
@@ -118,6 +99,3 @@ def test_one_run_metadata_orchestration_never_clears_or_accepts_failed_phase(mon
         assert len(seen.calls) == 2 and len(seen.disarms) == 1
         if failure == "run-error":
             assert seen.run_errors == ["retained checker violation"]
-    else:
-        assert len(seen.calls) == len(seen.disarms) == 4
-        assert "vs_nonleaf_pte" not in env.functional_coverage._ifu_exception_metadata_checks

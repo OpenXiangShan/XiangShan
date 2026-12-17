@@ -17,7 +17,7 @@ from tests.py.icache.directed_dut import (
     support,
     programs,
 )
-from tests.py.icache.unit.test_icache_directed_support import _BpuTrainingCoverage
+from tests.py.icache.unit.test_icache_directed_support import _BpuTrainingPins
 
 
 @pytest.mark.parametrize(
@@ -166,7 +166,10 @@ def test_bpu_warmup_failure_is_recorded_and_does_not_apply_later_configuration(
     env = FrontendEnv(FakeDUTFrontend())
     env.ready_cycle = 100
     env.missing = None
-    env.functional_coverage = _BpuTrainingCoverage(env)
+    pins = _BpuTrainingPins(env)
+    from tests.py.icache.directed_dut.support import _BPU_TRAINING_SIGNALS
+    for names in _BPU_TRAINING_SIGNALS.values():
+        monkeypatch.setattr(env.dut, names[0], getattr(pins, names[0]))
     monkeypatch.setenv("TB_TWO_FETCH_TRAIN_MAX_CYCLES", "2")
     with pytest.raises(AssertionError, match="short-block loop"):
         initialize_frontend(env, support.make_bpu_s3_init_config(env.config))

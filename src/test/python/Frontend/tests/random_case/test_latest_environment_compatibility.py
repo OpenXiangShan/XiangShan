@@ -82,7 +82,7 @@ def test_campaign_cli_help_imports_without_external_pythonpath(tmp_path):
     assert "--master-seed" in result.stdout
 
 
-def test_random_state_uses_the_same_native_read_once_snapshot():
+def test_random_state_reads_live_pins_independently_of_native_snapshot():
     env = _FakeCoordinatorEnv(None)
     env.dut = _fake_bin951_dut()
     recorder = FrontendFuncovSampleHub.__new__(FrontendFuncovSampleHub)
@@ -99,9 +99,9 @@ def test_random_state_uses_the_same_native_read_once_snapshot():
     getattr(env.dut, name).value = 0x63
     coordinator = ScenarioCoordinator(scenario_id="snapshot", timing_plan=TimingPlan.from_seed(7, "ibuffer_pressure_cross"), program_map=_coordinator_program_map())
     coordinator.observe_cycle(7, env)
-    assert coordinator._bin951_history[-1]["s1_half_data"] == 0x13
-    with pytest.raises(RuntimeError, match="current post-drive native snapshot"):
-        coordinator.observe_cycle(8, env)
+    assert coordinator._bin951_history[-1]["s1_half_data"] == 0x63
+    coordinator.observe_cycle(8, env)
+    assert coordinator._bin951_history[-1]["s1_half_data"] == 0x63
 
 
 def test_hardware_reset_discards_random_pending_proof_and_agent_responses():

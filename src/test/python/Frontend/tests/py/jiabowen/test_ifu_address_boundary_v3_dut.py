@@ -9,11 +9,11 @@ import pytest
 from env.core.transactions import ProgramImage
 from env.agents.backend_agent import BackendAgent
 from env.support.pc_utils import fold_pc
-from env.funcov.py.ifu.compact_funcov import _decode_pruned_pc, _read_ifu_internal_with_path
+from env.funcov.py.ifu.compact_funcov import _read_ifu_output_slot, _decode_pruned_pc, _read_ifu_internal_with_path
 from env.model.golden_trace import GoldenTrace, TraceEntry
 from env.sequences import LoadProgramSequence
 from env.support import PmpPmaConfig
-from tests.py.support import uncache_scenarios as uncache
+from tests.py.support.dut_support import DutSignals
 
 
 _RUN_DUT = os.getenv("TB_ENABLE_DUT_TESTS") == "1"
@@ -79,16 +79,39 @@ def _configure_exec_cacheable_4k(env, index: int, base_addr: int) -> None:
 
 
 def _wait_for_boundary_witness(env, region: str, *, max_cycles: int = 12000) -> dict:
-    recorder = env.functional_coverage
+    recorder = DutSignals(env)
 
     def read_ifu(stem: str) -> dict:
         value, path = _read_ifu_internal_with_path(recorder, env.dut, stem)
         return {"value": None if value is None else int(value), "path": path}
 
     for _ in range(int(max_cycles)):
-        witness = getattr(recorder, "_ifu_owner_address_boundary_witnesses", {}).get(region)
-        if witness is not None:
-            return witness
+        if read_ifu("io_toIBuffer_valid")["value"] and read_ifu("io_toIBuffer_ready")["value"]:
+            raw = read_ifu("s2_fetchBlock_0_startVAddr_addr")["value"]
+            pc = _decode_pruned_pc(raw)
+            if pc == (_LOW_BASE if region == "low" else _HIGH_BASE):
+                valid = read_ifu("io_toIBuffer_bits_valid")["value"]
+                enq = read_ifu("io_toIBuffer_bits_enqEnable")["value"]
+                assert enq and not enq & ~valid
+                assert not read_ifu("io_toIBuffer_bits_exceptionMask")["value"] & enq
+                for block in range(2):
+                    if read_ifu(f"s2_fetchBlock_{block}_valid")["value"]:
+                        assert read_ifu(f"s2_icacheMeta_{block}_exception_value")["value"] == 0
+                slots = []
+                for lane in range(enq.bit_length()):
+                    if not enq & (1 << lane):
+                        continue
+                    def field(name, suffix=""):
+                        return _read_ifu_output_slot(recorder, env.dut, name, lane, suffix)
+
+                    lane_pc = _decode_pruned_pc(read_ifu(f"s2_alignedInstrPcVec_{lane}_addr")["value"])
+                    assert lane_pc is not None and field("foldpc") == fold_pc(lane_pc)
+                    assert lane_pc // _BOUNDARY_BYTES == pc // _BOUNDARY_BYTES
+                    ftq = (field("ftqPtr", "_flag"), field("ftqPtr", "_value"))
+                    assert None not in ftq
+                    slots.append(dict(pc=lane_pc, foldpc=field("foldpc"), ftq_ptr=ftq,
+                                      instr=field("instrs"), is_rvc=field("isRvc")))
+                return dict(start_pc=pc, start_pc_pruned_addr=raw, start_pc_guarded=raw << 1, slots=slots)
         try:
             env.step(1)
         except AssertionError as exc:
@@ -201,7 +224,6 @@ def test_ifu_low_high_address_boundaries_preserve_pc_reconstruction(env) -> None
 
     low = _wait_for_boundary_witness(env, "low")
     assert low["start_pc"] < _BOUNDARY_BYTES
-    assert all(low["checks"].values())
     low_slots = low["slots"]
     assert low_slots[0]["pc"] == _LOW_BASE
     assert low_slots[0]["instr"] == _LUI_X6_HIGH_PAGE
@@ -212,21 +234,10 @@ def test_ifu_low_high_address_boundaries_preserve_pc_reconstruction(env) -> None
         and item["is_rvc"] == 0
         for item in low_slots[:8]
     )
-    assert not env.functional_coverage.key_hit(
-        "ifu_v3_pipeline_owner_model", "owner_leaf_002"
-    )
     assert not env.monitor.get_errors()
 
     high = _wait_for_boundary_witness(env, "high")
     assert high["start_pc"] >= (1 << _ADDRESS_BITS) - _BOUNDARY_BYTES
-    assert all(high["checks"].values())
-
-    definition = env.functional_coverage.definition_by_bin_id["BIN-900"]
-    assert env.functional_coverage.key_hit(
-        definition.coverage_group,
-        definition.bin_name,
-        coverpoint=definition.coverpoint,
-    )
     assert high["start_pc_pruned_addr"] == _HIGH_PRUNED_ADDR
     assert high["start_pc_guarded"] == _HIGH_GUARDED_PC
     assert high["start_pc"] == _HIGH_BASE

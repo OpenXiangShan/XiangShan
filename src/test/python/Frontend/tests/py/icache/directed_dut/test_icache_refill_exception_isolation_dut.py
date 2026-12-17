@@ -179,12 +179,6 @@ def _check_refill_pair(env, *, denied: int | None, beat: int | None) -> None:
     assert all(not sample["reset"] and not sample["fencei"] and not sample["flush"] for sample in window), window
     responses = [sample for sample in window if sample["resp_valid"]]
     assert len(responses) == 2, responses
-    if denied is not None and env.functional_coverage is not None:
-        location = "both" if beat is None else f"beat{beat}"
-        kind = "denied" if denied else "corrupt"
-        assert env.functional_coverage.key_hit(
-            "icache_missunit_refill", f"fault_then_clean_b2b_{kind}_{location}",
-        ), "back-to-back input scenario was not sampled by native Toffee coverage"
     env.logger.info(
         "refill exception isolation: denied=%s beat=%s requests=%s D=%s responses=%s",
         denied, beat, requests,

@@ -16,16 +16,7 @@ from tests.py.icache.directed_dut.support import (
     make_bpu_s3_init_config,
     _require_mainpipe_signal,
     read_dut_signal,
-    wait_coverage_hits,
 )
-
-
-class _Coverage:
-    def __init__(self, hits):
-        self.hits = set(hits)
-
-    def key_hit(self, group, bin_name):
-        return (group, bin_name) in self.hits
 
 
 def test_mainpipe_required_lookup_retries_late_signals_and_retains_diagnostics():
@@ -41,101 +32,14 @@ def test_mainpipe_required_lookup_retries_late_signals_and_retains_diagnostics()
     assert _require_mainpipe_signal(env, aliases) == 9
 
 
-def test_signal_lookup_keeps_recorder_snapshot_separate_from_live_pin():
+def test_signal_lookup_ignores_legacy_snapshot():
     env = SimpleNamespace(
         dut=SimpleNamespace(pin=SimpleNamespace(value=5)),
         functional_coverage=SimpleNamespace(
             _read_first_dut_signal=lambda dut, names: 9
         ),
     )
-    assert read_dut_signal(env, "pin", prefer_recorder=True) == 9
     assert read_dut_signal(env, "pin") == 5
-
-
-class _Env:
-    current_cycle = 0
-
-    def __init__(self, hits):
-        self.functional_coverage = _Coverage(hits)
-
-    def step(self, cycles):
-        self.current_cycle += int(cycles)
-
-
-def test_wait_coverage_hits_handles_multiple_already_hit_targets():
-    env = _Env({("group_a", "bin_a"), ("group_b", "bin_b")})
-
-    wait_coverage_hits(
-        env,
-        (("group_a", "bin_a"), ("group_b", "bin_b")),
-        max_cycles=1,
-    )
-    assert env.current_cycle == 0
-
-
-class _StepwiseCoverage:
-    def __init__(self, schedule):
-        self.schedule = schedule
-        self.cycle = 0
-
-    def key_hit(self, group, bin_name):
-        return self.cycle in self.schedule.get((group, bin_name), ())
-
-
-class _StepwiseEnv:
-    def __init__(self, schedule):
-        self.functional_coverage = _StepwiseCoverage(schedule)
-        self.current_cycle = 0
-
-    def step(self, cycles):
-        self.current_cycle += int(cycles)
-        self.functional_coverage.cycle = self.current_cycle
-
-
-def test_wait_coverage_hits_waits_until_each_target_is_sampled():
-    env = _StepwiseEnv({
-        ("group_a", "bin_a"): {1},
-        ("group_b", "bin_b"): {2},
-    })
-
-    wait_coverage_hits(
-        env,
-        (("group_a", "bin_a"), ("group_b", "bin_b")),
-        max_cycles=4,
-    )
-
-    assert env.current_cycle == 2
-
-
-def test_wait_coverage_hits_counts_a_hit_sampled_by_the_final_step():
-    env = _StepwiseEnv({("group_a", "bin_a"): {1}})
-
-    wait_coverage_hits(
-        env,
-        (("group_a", "bin_a"),),
-        max_cycles=1,
-    )
-
-    assert env.current_cycle == 1
-
-
-def test_wait_coverage_hits_reports_only_the_targets_still_missing():
-    env = _StepwiseEnv({("group_a", "bin_a"): {1}})
-
-    try:
-        wait_coverage_hits(
-            env,
-            (("group_a", "bin_a"), ("group_b", "bin_b")),
-            max_cycles=1,
-        )
-    except AssertionError as error:
-        detail = error.args[0]
-    else:
-        raise AssertionError("wait should have timed out")
-
-    assert detail["missing"] == ["group_b.bin_b"]
-    assert detail["max_cycles"] == 1
-    assert env.current_cycle == 1
 
 
 def test_bpu_training_program_preserves_the_original_instruction_bytes():
@@ -148,37 +52,27 @@ def test_bpu_training_program_preserves_the_original_instruction_bytes():
     )
 
 
-class _BpuTrainingCoverage:
+class _BpuTrainingPins:
     def __init__(self, env):
         self.env = env
 
-    def key_hit(self, group, bin_name):
-        assert (group, bin_name) in {
-            ("ifu_cfi_decode_type", "jal"),
-            ("two_fetch_ftq_eligibility", "eligible_dual"),
-            ("two_fetch_delivery", "dual_fire"),
-        }
-        return (
-            self.env.current_cycle >= self.env.ready_cycle
-            and bin_name != self.env.missing
-        )
-
-    def _read_first_dut_signal(self, dut, names):
-        assert dut is self.env.dut
+    def __getattr__(self, name):
         suffixes = {
             "ftq_valid": "io_fromFtq_toMainPipe_valid",
             "ftq_ready": "io_fromFtq_toMainPipe_ready",
             "ftq_req1_valid": "io_fromFtq_toMainPipe_bits_req_1_valid",
         }
         for key, suffix in suffixes.items():
-            if any(name.endswith(suffix) for name in names):
-                if self.env.missing == "unavailable_" + key:
-                    return None
-                return int(
-                    self.env.current_cycle >= self.env.ready_cycle
-                    and key != self.env.missing
-                )
-        raise AssertionError({"unexpected_signals": names})
+            if name.endswith(suffix) and self.env.missing != "unavailable_" + key:
+                env = self.env
+
+                class Pin:
+                    @property
+                    def value(self):
+                        return int(env.current_cycle >= env.ready_cycle and key != env.missing)
+
+                return Pin()
+        raise AttributeError(name)
 
 
 class _BpuTrainingEnv:
@@ -186,9 +80,8 @@ class _BpuTrainingEnv:
         self.current_cycle = 0
         self.ready_cycle = ready_cycle
         self.missing = missing
-        self.dut = object()
+        self.dut = _BpuTrainingPins(self)
         self.steps = []
-        self.functional_coverage = _BpuTrainingCoverage(self)
         self.backend_model = SimpleNamespace(
             get_stats=lambda: {
                 "commit_count": int(
@@ -228,7 +121,7 @@ def test_bpu_warmup_accepts_the_final_cycle_and_always_steps_before_sampling():
 @pytest.mark.parametrize(
     "missing",
     [
-        "commit", "requests", "jal", "eligible_dual", "dual_fire",
+        "commit", "requests",
         "ftq_valid", "ftq_ready", "ftq_req1_valid",
     ],
 )
@@ -276,7 +169,10 @@ def test_bpu_stream_loads_before_reset_and_configures_icache_after_warmup(monkey
     env = FrontendEnv(FakeDUTFrontend())
     env.ready_cycle = 24  # Twenty reset cycles, one release cycle, three warmup cycles.
     env.missing = None
-    env.functional_coverage = _BpuTrainingCoverage(env)
+    pins = _BpuTrainingPins(env)
+    from tests.py.icache.directed_dut.support import _BPU_TRAINING_SIGNALS
+    for names in _BPU_TRAINING_SIGNALS.values():
+        monkeypatch.setattr(env.dut, names[0], getattr(pins, names[0]))
     monkeypatch.setattr(
         env.backend_model, "get_stats",
         lambda: {"commit_count": int(env.current_cycle >= 24)},

@@ -11,6 +11,7 @@ from env.funcov.py.ifu.compact_funcov import (
     _read_predchecker_with_path,
 )
 from env.support.pc_utils import fold_pc
+from tests.py.support.dut_support import DutSignals
 from tests.py.jiabowen.test_ifu_predchecker_v3_dut import (
     _ADDI_X0_X0_0,
     _BASE,
@@ -49,7 +50,7 @@ def _check_earlier_jal_priority(env, *, later_invalid_taken):
     younger_instruction = _BRANCH_SAME_TARGET if later_invalid_taken else _ADDI_X0_X0_0
     target_bin = "BIN-989" if later_invalid_taken else "BIN-993"
     _warm_until_prediction(env, younger_pc)
-    recorder = env.functional_coverage
+    recorder = DutSignals(env)
     paths = {}
     pending = None
     checkpoints = []
@@ -197,6 +198,4 @@ def _check_earlier_jal_priority(env, *, later_invalid_taken):
         "winning_jal_delivered": True, "target_delivered": True,
         "younger_delivery_count": 0,
     })
-    spec = recorder.definition_by_bin_id[target_bin]
-    assert recorder.key_hit(spec.coverage_group, spec.bin_name, coverpoint=spec.coverpoint)
     assert not env.monitor.get_errors()

@@ -53,6 +53,20 @@ def test_nemu_pass_cannot_qualify_invalid_translation_configuration(tmp_path, mo
         assert "entry index out of range: 32" in config["reasons"][0]
     assert json.loads((inputs / f"{name}.configuration_preflight.json").read_text()) == config
 
+    if qualified:
+        monkeypatch.setattr(runner, "_load_dut_timeline", lambda *_: ({}, (), "valid", []))
+        legacy = case_root / "funcov" / "toffee.funcov.json"
+        legacy.parent.mkdir(exist_ok=True)
+        legacy.write_text("invalid legacy report")
+        replay = runner._case_record_after_run(
+            {"name": name, "source_path": str(tmp_path / "source.S"), "scenario_spec_path": str(scenario_path)},
+            spec, case_root, "completed", 0, 5000, "dut", 0x80000000, 0x80000000,
+        )
+        assert replay["qualification_pass"]
+        assert replay["functional_coverage_status"] == "not_applicable"
+        assert replay["eligible_functional_coverage_artifacts"] == []
+        assert replay["observed_bin_ids"] == []
+
     # Old manifests can claim true without containing the new gate. Resume
     # must recompute it, even when every recorded input hash is intact.
     retained = {"name": name, "qualification_pass": True}

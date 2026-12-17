@@ -8,6 +8,7 @@ from __future__ import annotations
 from dataclasses import asdict, is_dataclass
 import hashlib
 import json
+import os
 from pathlib import Path
 
 
@@ -67,6 +68,24 @@ def _load_build(contract: dict) -> dict:
                                        Path(p["build_manifest_path"]), simulator=p["simulator"])
 
 
+def _replay_provenance():
+    """Pin build and source inputs without constructing a coverage collector."""
+    from env.funcov.provenance import current_funcov_sampler_sha256, current_verification_environment_sha256
+    from env.funcov.registry import default_pilot_csv_path
+    from env.runtime.artifact_provenance import frontend_build_manifest_path, load_frontend_build_manifest
+    from env.runtime.pylib import frontend_build_root_path, frontend_pylib_path
+
+    root = frontend_build_root_path()
+    sim = os.getenv("TB_FRONTEND_SIM", "verilator")
+    manifest = Path(os.getenv("TB_DUT_BUILD_MANIFEST") or frontend_build_manifest_path(root, sim))
+    build = load_frontend_build_manifest(root, manifest, simulator=sim,
+                                         pylib_dir=frontend_pylib_path() / "Frontend")
+    return dict(build, build_manifest_path=str(manifest.resolve()),
+                verification_env_sha256=current_verification_environment_sha256(),
+                registry_sha256=sha(default_pilot_csv_path()),
+                sampler_sha256=current_funcov_sampler_sha256())
+
+
 def freeze_runtime_contract(env, *, output: Path, coord_contract: Path,
                             coord_sha256: str, run_id: str, input_paths: dict,
                             minimum_dynamic_instructions: int,
@@ -76,12 +95,14 @@ def freeze_runtime_contract(env, *, output: Path, coord_contract: Path,
     coord = validate_coord_pin(coord_contract, coord_sha256)
     hub = env.functional_coverage
     if hub is None:
-        raise ValueError("native sampler fixture unavailable")
-    definitions = [asdict(d) if is_dataclass(d) else dict(d) for d in hub.definitions]
-    provenance = dict(hub.provenance)
+        definitions = None
+        provenance = _replay_provenance()
+    else:
+        definitions = [asdict(d) if is_dataclass(d) else dict(d) for d in hub.definitions]
+        provenance = dict(hub.provenance)
     if provenance.get("build_manifest_status") != "valid":
         raise ValueError("real fixture build manifest is not valid")
-    if provenance.get("definitions_sha256") != json_sha(definitions):
+    if definitions is not None and provenance.get("definitions_sha256") != json_sha(definitions):
         raise ValueError("real fixture definitions hash mismatch")
     for field, source in COORD_FIELDS.items():
         if not coord.get(field) or coord[field] != provenance.get(source):
@@ -121,7 +142,7 @@ def verify_runtime_contract(path: Path, pin: str) -> dict:
     for field, source in COORD_FIELDS.items():
         if coord.get(field) != provenance.get(source):
             raise ValueError("coord/native provenance mismatch: " + field)
-    if json_sha(contract["definitions"]) != provenance["definitions_sha256"]:
+    if contract["definitions"] is not None and json_sha(contract["definitions"]) != provenance["definitions_sha256"]:
         raise ValueError("native definitions changed")
     if inventory(Path(contract["frontend_root"])) != contract["runtime_files_sha256"]:
         raise ValueError("runtime source changed during replay")
@@ -155,6 +176,8 @@ def bind_native_reports(paths: list[Path], *, timeline_path: Path,
     reference = details["native_runtime_contract"]
     contract_path = Path(reference["path"])
     contract = verify_runtime_contract(contract_path, reference["sha256"])
+    if contract["definitions"] is None:
+        raise ValueError("replay without a sampler cannot admit native reports")
     _runtime_timeline(timeline, contract)
     bindings = {}
     for index, path in enumerate(paths):

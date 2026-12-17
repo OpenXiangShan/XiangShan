@@ -22,7 +22,7 @@ class _Environment:
         self.dut = SimpleNamespace(
             reset=SimpleNamespace(value=0),
             io_backend_backendEmpty=SimpleNamespace(value=1),
-            StepFal=self.falling.append,
+            StepFal=self.falling.append, GetInternalSignal=lambda path: self.lookup(self.dut, path),
         )
         self.signals = {
             _STATE: 1, _FIRST: 0, _FLUSH: 0, _PIPELINE: 0,

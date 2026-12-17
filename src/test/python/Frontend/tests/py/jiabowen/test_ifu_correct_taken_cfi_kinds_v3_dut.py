@@ -11,6 +11,7 @@ from env.funcov.py.ifu.compact_funcov import _read_ifu_internal_with_path, _read
 from env.model.golden_trace import GoldenTrace, TraceEntry
 from env.sequences import LoadProgramSequence
 from env.support.pc_utils import fold_pc
+from tests.py.support.dut_support import DutSignals
 from tests.py.jiabowen.test_ifu_predchecker_v3_dut import _BASE, _CNOP, _jal_x0
 
 
@@ -95,7 +96,7 @@ def test_ifu_correct_taken_jal_jalr_ret_accumulate_in_one_run(env) -> None:
     env.initialize(reset_vector=_BASE, bare_mode=True, reset_cycles=20)
     env.monitor.clear()
     env.monitor.set_expected_pc(_BASE)
-    recorder = env.functional_coverage
+    recorder = DutSignals(env)
     trace = _architectural_trace()
     env.backend_model.set_golden_trace(trace)
     paths, checkpoints, checked_arch = {}, {}, set()
@@ -224,11 +225,9 @@ def test_ifu_correct_taken_jal_jalr_ret_accumulate_in_one_run(env) -> None:
     for index in range(int(os.getenv("IFU_BIN932_MAX_CYCLES", "3000"))):
         env.step(1)
         if index % 512 == 511:
-            env.logger.info("BIN-932 cycle=%d cursor=%d kinds=%s checked=%s", env.current_cycle,
-                trace.cursor, sorted(getattr(recorder, "_ifu_owner_correct_cfi_kinds", set())),
-                sorted(checkpoints))
-        if (set(checkpoints) == {"jal", "jalr", "ret"} and len(checked_arch) >= 103
-                and recorder.key_hit("ifu_v3_pipeline_owner_model", "owner_leaf_034")):
+            env.logger.info("BIN-932 cycle=%d cursor=%d checked=%s", env.current_cycle,
+                            trace.cursor, sorted(checkpoints))
+        if set(checkpoints) == {"jal", "jalr", "ret"} and len(checked_arch) >= 103:
             break
     evidence = {
         "event": "ifu_bin932_oracle_checkpoint", "cycle": env.current_cycle,
@@ -237,17 +236,9 @@ def test_ifu_correct_taken_jal_jalr_ret_accumulate_in_one_run(env) -> None:
         "indirect_resolves": indirect_resolves,
         "queued_indirect_resolves": queued_indirect_resolves,
         "jalr_requests": jalr_requests,
-        "correct_cfi_kinds": sorted(
-            getattr(recorder, "_ifu_owner_correct_cfi_kinds", set())
-        ),
-        "correct_jalr_forms": sorted(
-            getattr(recorder, "_ifu_owner_correct_jalr_forms", set())
-        ),
         "branch_stats": env.backend_model.get_stats(),
     }
-    recorder.risk_observations.append(evidence)
     env.logger.info("BIN-932 final checkpoint: %s", {k: v for k, v in evidence.items() if k != "signal_paths"})
-    assert recorder.key_hit("ifu_v3_pipeline_owner_model", "owner_leaf_034"), evidence
     assert set(checkpoints) == {"jal", "jalr", "ret"} and len(checked_arch) >= 103, evidence
     if env.reference_model_enabled:
         assert env.ras_checker is not None

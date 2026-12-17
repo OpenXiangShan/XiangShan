@@ -7,7 +7,7 @@ follow in this order when practical:
    explicit bin targets. Keep parameter-specific targets on `pytest.param`.
 2. Prepare the instruction stream, DUT state, and observers.
 3. Apply the scenario stimulus and advance the DUT with bounded waits.
-4. Check the hardware behavior, checker errors, and intended coverage evidence.
+4. Check the hardware behavior and checker errors. Review SV funcov separately.
 5. Restore changed test inputs in a fixture teardown or `finally` block.
 
 This directory has two helper modules:
@@ -17,7 +17,7 @@ This directory has two helper modules:
 | `support.py` | Startup plans, signal lookup, waits, MainPipe observations, transaction analysis, and runtime controls |
 | `programs.py` | Instruction encoders, program layouts, and address constants |
 
-`support.py` is ordered as signal lookup/coverage waits, MainPipe sampling and
+`support.py` is ordered as signal lookup and bounded waits, MainPipe sampling and
 transaction analysis, runtime controls/loading, then startup steps and plan
 factories. Import program builders and address constants directly from
 `programs.py`; avoid forwarding aliases and alternate startup entry points.
@@ -59,7 +59,7 @@ from tests.py.icache.directed_dut.support import make_bpu_s3_init_config
 def test_example(env):
     initialize_frontend(env, make_bpu_s3_init_config(env.config))
     # Register observers at the scenario's required sampling boundary.
-    # Apply stimulus, wait for behavior, and assert the coverage evidence.
+    # Apply stimulus, wait for transaction completion, and check the response.
 ```
 
 `make_cacheable_init_config`, `make_nop_init_config`, `make_dual_refill_init_config`,
@@ -152,7 +152,7 @@ retain build/probe provenance and clean/faulted stage evidence alongside the
 normal logs and waves. The canonical `icache_data_ecc_ibuffer` group has four
 points (`single_line`, `cross_line0`, `cross_line1`, `cross_both`) and 47
 distribution bins, BIN-1140 through BIN-1186. Each parameter declares its exact
-bin target; when functional coverage is enabled it also requires that sample.
+bin target as static metadata. An uncovered bin does not fail a test.
 
 The independent coverage sampler records clean real refill writes, SRAM
 readback and parity-only mutations, physical set/way/bank reads, returned
@@ -163,8 +163,7 @@ checker results and never gate a coverage hit. Its retained probe paths and
 transaction diagnostics are included in the per-case JSON checks.
 
 Each CSV leaf owns one whole point; a point sample and all its distribution
-bins being covered are distinct measures. Toffee reports native bin hints in
-`funcov/toffee.funcov.json`, including samples from failed cases. HIT review
+bins being covered are distinct measures. Use SV funcov for coverage review. HIT review
 requires valid same-run Condition and transaction evidence. A DUT Checkpoint
 failure is recorded separately. CLOSED requires correctness evidence and manual
 acceptance. The sampler leaves CSV status and evidence updates to review.

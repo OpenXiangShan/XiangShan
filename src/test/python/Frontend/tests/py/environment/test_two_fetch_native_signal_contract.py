@@ -4,12 +4,14 @@ import os
 
 import pytest
 
+
 from env.funcov.py.ftq.two_fetch_funcov import _TWO_FETCH_SIGNALS
+from tests.py.support.dut_support import DutSignals
 
 
 @pytest.mark.skipif(os.getenv("TB_ENABLE_DUT_TESTS") != "1", reason="requires compiled DUT")
 def test_two_fetch_current_native_aliases_are_readable(env):
-    recorder = env.functional_coverage
+    recorder = DutSignals(env)
     keys = (
         "bpu_s3_flush", "bpu_s3_flush_ptr_flag", "bpu_s3_flush_ptr_value",
         "prefetch_case", "ifu_valid", "ifu_ready", "ifu_req1_valid",
@@ -35,7 +37,7 @@ def test_two_fetch_current_native_aliases_are_readable(env):
 
 @pytest.mark.skipif(os.getenv("TB_ENABLE_DUT_TESTS") != "1", reason="requires compiled DUT")
 def test_ftq_ingress_native_aliases_match_live_sources(env):
-    recorder = env.functional_coverage
+    recorder = DutSignals(env)
     source_by_key = {
         'ftq_valid': 'Frontend_top.Frontend.inner_icache.mainPipe.io_fromFtq_valid',
         'ftq_ready': 'Frontend_top.Frontend.inner_icache.mainPipe.io_fromFtq_ready',
@@ -61,7 +63,7 @@ def test_ftq_ingress_native_aliases_match_live_sources(env):
 
 @pytest.mark.skipif(os.getenv("TB_ENABLE_DUT_TESTS") != "1", reason="requires compiled DUT")
 def test_prefetch_and_real_two_native_aliases_match_live_sources(env):
-    recorder = env.functional_coverage
+    recorder = DutSignals(env)
     sources = {
         "prefetch_valid": "Frontend_top.Frontend.inner_ftq.prefetchQueue.io_deq_valid_0",
         "prefetch_ready": "Frontend_top.Frontend.inner_icache.prefetcher.io_fromFtq_ready",

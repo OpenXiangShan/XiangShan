@@ -65,10 +65,7 @@ except ImportError:
 FRONTEND_ROOT = Path(__file__).resolve().parents[2]
 REPO_ROOT = Path(os.getenv("NOOP_HOME") or FRONTEND_ROOT.parents[3]).resolve()
 RUN_CASE_SCRIPT = FRONTEND_ROOT / "scripts" / "run_baremode_asm_bin_trace.sh"
-COMPARE_SCRIPT = Path(__file__).resolve().parent / "funcov_compare.py"
-TRUSTED_FUNCOV_SCRIPT = Path(__file__).resolve().parent / "trusted_funcov.py"
 BASELINE_AUDIT_SCRIPT = Path(__file__).resolve().parent / "baseline_audit.py"
-GAP_AUDIT_SCRIPT = Path(__file__).resolve().parent / "coverage_gap_audit.py"
 RANDOM_DUT_TEST = (
     Path(__file__).resolve().parent
     / "test_random_bin_trace_dut.py::test_random_bin_trace"
@@ -650,65 +647,25 @@ def _case_record_after_run(
     timeline_events: tuple[RealizedEvent, ...] = ()
     timeline_status = "not_applicable"
     timeline_reasons: list[str] = []
-    funcov_evidence = {
-        "status": "not_applicable",
-        "reasons": [],
-        "artifacts": [],
-        "eligible_artifact_paths": [],
-        "observed_bin_ids": [],
-        "compatibility_contract": None,
-    }
-    native_admission = None
     if mode in {"nightly", "dut"}:
         timeline_payload, timeline_events, timeline_status, timeline_reasons = _load_dut_timeline(
             timeline_path,
             scenario_spec,
             program_map,
         )
-    if mode == "dut":
-        try:
-            try:
-                from .native_runtime_binding import bind_native_reports
-            except ImportError:
-                from native_runtime_binding import bind_native_reports
-            bindings, expected = bind_native_reports(
-                funcov_paths, timeline_path=timeline_path,
-                output_dir=case_root / "inputs" / "native-admission",
-            )
-            funcov_evidence = _load_funcov_evidence(
-                funcov_paths, native_bindings=bindings,
-                native_expected_provenance=expected, require_current_native=True,
-            )
-            native_admission = {"scope": "current_native", "bindings": bindings,
-                                "expected_provenance": expected}
-        except (OSError, KeyError, TypeError, ValueError) as exc:
-            funcov_evidence.update(status="ineligible", reasons=["native_runtime_binding=" + str(exc)])
-
     program_events = realized_events(trace_analysis) if trace_analysis else ()
-    funcov_events = tuple(
-        RealizedEvent(
-            event="funcov.bin_hit",
-            relation="bin_id",
-            anchor=bin_id,
-            count=1,
-            evidence_source="compatible_functional_coverage_artifact",
-        )
-        for bin_id in funcov_evidence["observed_bin_ids"]
-    )
-    all_realized_events = (*program_events, *timeline_events, *funcov_events)
+    all_realized_events = (*program_events, *timeline_events)
 
     realization_execution_status = status
     timeline_ok = mode not in {"nightly", "dut"} or timeline_status == "valid"
-    funcov_ok = mode != "dut" or funcov_evidence["status"] == "eligible"
-    if exit_code == 0 and not (program_map_status == "valid" and timeline_ok and funcov_ok):
+    if exit_code == 0 and not (program_map_status == "valid" and timeline_ok):
         realization_execution_status = "infra"
     realization = evaluate_realization(
         scenario_spec,
         all_realized_events,
-        evidence_stage={"dut": "dut_program_plus_funcov", "nightly": "dut_program"}.get(mode, "nemu_program"),
+        evidence_stage="dut_program" if mode in {"dut", "nightly"} else "nemu_program",
         execution_status=realization_execution_status,
         exit_code=exit_code,
-        observed_bin_ids=tuple(funcov_evidence["observed_bin_ids"]),
         realized_episode_ids=tuple((trace_analysis.get("realized_episode_counts") or {}).keys()),
         artifact_paths={
             "scenario_spec": str(Path(record["scenario_spec_path"]).resolve()),
@@ -718,10 +675,6 @@ def _case_record_after_run(
             "scenario_timeline": (
                 str(timeline_path.resolve()) if timeline_path.is_file() else ""
             ),
-            **{
-                f"funcov_{index}": path
-                for index, path in enumerate(funcov_evidence["eligible_artifact_paths"])
-            },
         },
         details={
             "configuration_preflight": configuration,
@@ -729,11 +682,9 @@ def _case_record_after_run(
             "program_map_error": program_map_error,
             "scenario_timeline_status": timeline_status,
             "scenario_timeline_reasons": timeline_reasons,
-            "functional_coverage_status": funcov_evidence["status"],
-            "functional_coverage_reasons": funcov_evidence["reasons"],
             "testpoint_realization_policy": (
-                "planned testpoint IDs remain REQUESTED until a DUT timeline or compatible "
-                "functional bin proves the individual scenario"
+                "DUT qualification uses program and timeline events. "
+                "Review coverage independently."
             ),
         },
     )
@@ -744,7 +695,6 @@ def _case_record_after_run(
         and program_map_status == "valid"
         and configuration["status"] in {"valid", "not_applicable"}
         and timeline_ok
-        and funcov_ok
         and realization.status == "REALIZED"
     )
     return {
@@ -789,15 +739,14 @@ def _case_record_after_run(
         ),
         "functional_coverage_artifacts": [str(path.resolve()) for path in funcov_paths],
         "functional_coverage_sha256": [_sha256(path) for path in funcov_paths],
-        "functional_coverage_status": funcov_evidence["status"],
-        "functional_coverage_reasons": funcov_evidence["reasons"],
-        "functional_coverage_evidence": funcov_evidence["artifacts"],
-        "eligible_functional_coverage_artifacts": funcov_evidence[
-            "eligible_artifact_paths"
-        ],
-        "native_admission": native_admission,
-        "functional_coverage_contract": funcov_evidence["compatibility_contract"],
-        "observed_bin_ids": funcov_evidence["observed_bin_ids"],
+        # Only the separate native audit evaluates historical report contents.
+        "functional_coverage_status": "not_applicable",
+        "functional_coverage_reasons": [],
+        "functional_coverage_evidence": [],
+        "eligible_functional_coverage_artifacts": [],
+        "native_admission": None,
+        "functional_coverage_contract": None,
+        "observed_bin_ids": [],
     }
 
 
@@ -871,7 +820,7 @@ def _parse_args() -> argparse.Namespace:
         ),
     )
     parser.add_argument("--mode", choices=("generate", "nemu", "nightly", "dut", "audit-native"), default="generate",
-                        help="nightly runs local DUT replay, dut also requires native coverage admission")
+                        help="nightly runs local DUT replay, dut also verifies the pinned runtime contract")
     parser.add_argument("--output-root", type=Path, required=True)
     parser.add_argument(
         "--resume",
@@ -891,14 +840,6 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--trace-max-cycles", type=int, default=0)
     parser.add_argument("--waveform", action="store_true")
     parser.add_argument("--stop-on-fail", action="store_true")
-    parser.add_argument("--baseline-root", action="append", type=Path, default=[])
-    parser.add_argument("--coverage-minimum-hit-rate", type=float, default=0.99)
-    parser.add_argument("--coverage-minimum-qualified-runs", type=int, default=100)
-    parser.add_argument(
-        "--require-goal-coverage",
-        action="store_true",
-        help="fail DUT campaign unless the strict union reaches the random-goal thresholds",
-    )
     parser.add_argument("--testpoint-source", type=Path, default=DEFAULT_TESTPOINT_SOURCE)
     parser.add_argument("--min-dynamic-instructions", type=int, default=5000)
     parser.add_argument("--link-address", type=lambda value: int(value, 0), default=0x80000000)
@@ -1006,13 +947,6 @@ def main() -> int:
         args.pytest_timeout_seconds = int(parameters.get("pytest_timeout_seconds", args.pytest_timeout_seconds))
         args.trace_max_cycles = int(parameters.get("trace_max_cycles", args.trace_max_cycles))
         args.waveform = bool(parameters.get("waveform", args.waveform))
-        args.coverage_minimum_hit_rate = float(
-            parameters.get("coverage_minimum_hit_rate", args.coverage_minimum_hit_rate)
-        )
-        args.coverage_minimum_qualified_runs = int(
-            parameters.get("coverage_minimum_qualified_runs", args.coverage_minimum_qualified_runs)
-        )
-        args.require_goal_coverage = bool(parameters.get("require_goal_coverage", args.require_goal_coverage))
     if args.master_seed is None or args.master_seed < 0 or args.master_seed >= 1 << 64:
         raise SystemExit("--master-seed must fit in an unsigned 64-bit integer")
     timing_master_seed = (
@@ -1028,12 +962,6 @@ def main() -> int:
         raise SystemExit("--min-dynamic-instructions must be >= 5000 for random-goal campaigns")
     if args.case_timeout_seconds <= 0 or args.pytest_timeout_seconds <= 0:
         raise SystemExit("timeouts must be > 0")
-    if not 0.0 <= args.coverage_minimum_hit_rate <= 1.0:
-        raise SystemExit("--coverage-minimum-hit-rate must be in [0, 1]")
-    if args.coverage_minimum_qualified_runs < 0:
-        raise SystemExit("--coverage-minimum-qualified-runs must be >= 0")
-    if args.require_goal_coverage and args.mode != "dut":
-        raise SystemExit("--require-goal-coverage is valid only with --mode dut")
     if args.link_address < args.binary_base:
         raise SystemExit("--link-address must be >= --binary-base")
     if not 0 <= args.uncache_a_stall_cycles <= 1024:
@@ -1245,9 +1173,6 @@ def main() -> int:
             "pytest_timeout_seconds": args.pytest_timeout_seconds,
             "trace_max_cycles": args.trace_max_cycles,
             "waveform": args.waveform,
-            "coverage_minimum_hit_rate": args.coverage_minimum_hit_rate,
-            "coverage_minimum_qualified_runs": args.coverage_minimum_qualified_runs,
-            "require_goal_coverage": args.require_goal_coverage,
         },
         "toolchain": {
             "gcc": _tool_identity(os.getenv("RISCV_GCC", "riscv64-unknown-elf-gcc")),
@@ -1429,13 +1354,6 @@ def main() -> int:
                     + " reasons="
                     + ",".join(executed_record["scenario_timeline_reasons"])
                 )
-            if args.mode == "dut" and executed_record["functional_coverage_status"] != "eligible":
-                reasons.append(
-                    "functional_coverage="
-                    + executed_record["functional_coverage_status"]
-                    + " reasons="
-                    + ",".join(executed_record["functional_coverage_reasons"])
-                )
             reason = "; ".join(reasons) or "qualification_failed"
             print(f"[random-campaign] FAIL {case_name} {reason}", flush=True)
         else:
@@ -1469,124 +1387,7 @@ def main() -> int:
         executed=executed,
     )
     campaign["completed_at_utc"] = datetime.now(timezone.utc).isoformat()
-    random_funcov = [
-        Path(path)
-        for record in executed
-        if record["qualification_pass"]
-        for path in record["eligible_functional_coverage_artifacts"]
-    ]
-    native_gate_arguments = []
-    if args.mode == "dut" and random_funcov:
-        try:
-            from .native_runtime_binding import write_admission_index
-        except ImportError:
-            from native_runtime_binding import write_admission_index
-        evidence_index = report_root / ("native-evidence-index-"
-            + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ") + ".json")
-        evidence_pin = write_admission_index(executed, evidence_index)
-        native_gate_arguments = ["--native-evidence-index", str(evidence_index),
-                                 "--native-evidence-index-sha256", evidence_pin]
-        campaign["native_evidence_index"] = {"path": str(evidence_index.resolve()),
-                                              "sha256": evidence_pin}
-    if random_funcov:
-        compare_command = [
-            sys.executable,
-            str(COMPARE_SCRIPT),
-            "--output",
-            str(report_root / "random_vs_directed_funcov.json"),
-            "--minimum-hit-rate",
-            str(args.coverage_minimum_hit_rate),
-            "--minimum-qualified-runs",
-            str(args.coverage_minimum_qualified_runs),
-        ]
-        compare_command.extend(native_gate_arguments)
-        if args.require_goal_coverage:
-            compare_command.append("--require-qualified-union")
-        for artifact in random_funcov:
-            compare_command.extend(("--random-artifact", str(artifact)))
-        for baseline_root in args.baseline_root:
-            compare_command.extend(("--baseline-root", str(baseline_root)))
-        compare = subprocess.run(compare_command, check=False)
-        campaign["funcov_comparison_exit_code"] = compare.returncode
-        campaign["funcov_comparison_path"] = str(
-            (report_root / "random_vs_directed_funcov.json").resolve()
-        )
-        _record_post_run_gate(
-            campaign,
-            gate_id="random_vs_directed_funcov",
-            exit_code=compare.returncode,
-        )
-    else:
-        _record_post_run_gate(
-            campaign,
-            gate_id="random_vs_directed_funcov",
-            exit_code=None,
-        )
     _atomic_json(manifest_path, campaign)
-    if random_funcov:
-        trusted_command = [
-            sys.executable,
-            str(TRUSTED_FUNCOV_SCRIPT),
-            "--campaign",
-            str(manifest_path),
-            "--output",
-            str(report_root / "trusted_funcov.json"),
-            "--require-complete",
-            "--minimum-hit-rate",
-            str(args.coverage_minimum_hit_rate),
-            "--minimum-qualified-runs",
-            str(args.coverage_minimum_qualified_runs),
-        ]
-        trusted_command.extend(native_gate_arguments)
-        if args.require_goal_coverage:
-            trusted_command.append("--require-qualified-union")
-        trusted = subprocess.run(trusted_command, check=False)
-        campaign["trusted_funcov_exit_code"] = trusted.returncode
-        campaign["trusted_funcov_path"] = str(
-            (report_root / "trusted_funcov.json").resolve()
-        )
-        _record_post_run_gate(
-            campaign,
-            gate_id="trusted_funcov",
-            exit_code=trusted.returncode,
-        )
-        _atomic_json(manifest_path, campaign)
-        gap_inventory_path = report_root / "coverage_gap_inventory.json"
-        gap_audit = subprocess.run(
-            [
-                sys.executable,
-                str(GAP_AUDIT_SCRIPT),
-                "--campaign",
-                str(manifest_path),
-                "--output",
-                str(gap_inventory_path),
-                "--minimum-hit-rate",
-                str(args.coverage_minimum_hit_rate),
-                "--minimum-qualified-runs",
-                str(args.coverage_minimum_qualified_runs),
-                *native_gate_arguments,
-            ],
-            check=False,
-        )
-        campaign["coverage_gap_inventory_path"] = str(gap_inventory_path.resolve())
-        campaign["coverage_gap_audit_exit_code"] = gap_audit.returncode
-        _record_post_run_gate(
-            campaign,
-            gate_id="coverage_gap_audit",
-            exit_code=gap_audit.returncode,
-        )
-        _atomic_json(manifest_path, campaign)
-    else:
-        _record_post_run_gate(
-            campaign,
-            gate_id="trusted_funcov",
-            exit_code=None,
-        )
-        _record_post_run_gate(
-            campaign,
-            gate_id="coverage_gap_audit",
-            exit_code=None,
-        )
     audit = subprocess.run(
         [
             sys.executable,

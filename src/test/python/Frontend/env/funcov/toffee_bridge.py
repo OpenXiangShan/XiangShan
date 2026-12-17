@@ -8,6 +8,9 @@ from typing import Any, Iterable, Mapping
 
 from toffee.funcov import CovGroup
 
+from .registry import toffee_bin_id
+
+
 @dataclass
 class _PointPulse:
     active_bins: set[str] = field(default_factory=set)
@@ -230,12 +233,11 @@ class ToffeeCoverageSink:
                 group = str(row.get("Coverage_Group") or "").strip()
                 point = str(row.get("Coverpoint") or "").strip()
                 bin_name = str(row.get("Bin_Name") or "").strip()
-                bin_id = str(row.get("Bin_ID") or "").strip()
                 if not point:
                     continue
                 key = (group, point)
                 points.setdefault(key, []).append(bin_name)
-                bin_ids[(group, point, bin_name)] = bin_id
+                bin_ids[(group, point, bin_name)] = toffee_bin_id(row)
         return cls(points, bin_ids=bin_ids, native_only=native_only)
 
     def mark(

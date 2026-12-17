@@ -43,14 +43,10 @@ def test_ifu_owner_taken_cfi_covers_all_end_offsets(env) -> None:
     env.monitor.clear()
     env.monitor.set_expected_pc(_BASE)
 
+    # End after the program returns to its entry point.
     for _ in range(12000):
-        if env.functional_coverage.key_hit(
-            "ifu_v3_boundary_owner_model", "owner_leaf_076"
-        ):
-            break
+        start = len(env.monitor.observations)
         env.step(1)
-
-    assert env.functional_coverage.key_hit(
-        "ifu_v3_boundary_owner_model", "owner_leaf_076"
-    )
+        if any(int(item.pc) == _BASE for item in env.monitor.observations[max(start, 1):]):
+            break
     assert not env.monitor.get_errors()

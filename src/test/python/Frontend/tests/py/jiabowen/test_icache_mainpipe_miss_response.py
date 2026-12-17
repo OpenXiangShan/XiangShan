@@ -1030,14 +1030,6 @@ def test_icache_trained_two_fetch_asymmetric_line_refill(
     assert int(result["fire_cycle"]) >= max(
         cycle for cycle in result["registered_cycles"] if cycle is not None
     )
-    recorder = getattr(env, "functional_coverage", None)
-    assert recorder is not None
-    detail = recorder.hit_detail_by_bin_id("BIN-887")
-    assert detail is not None
-    evidence = detail["evidence"][-1]
-    assert tuple(evidence["source_valids"]) == (1, 1)
-    assert tuple(evidence["source_tags"]) == tuple(evidence["wb_tags"])
-    assert len(evidence["source_tags"]) == 2
     assert not env.monitor.get_errors()
 
 
@@ -1172,45 +1164,7 @@ def test_icache_denied_refill_stalls_in_ifu_and_delivers_one_owned_exception(env
     assert slot_observation["end_offset"] == slot_observation["s2_end_offset"]
     assert delivery["wb_redirect_valid"] == 0
 
-    recorder = env.functional_coverage
-    assert recorder is not None
-    assert _run_until(
-        env,
-        lambda: recorder.key_hit(
-            "ifu_v3_pipeline_owner_model", "owner_leaf_008"
-        ),
-        max_cycles=8,
-    ), {
-        "reason": "BIN-906 producer did not accept the independently checked witness",
-        "stalled_identity": stalled_identity,
-        "delivery": delivery,
-    }
-    detail = recorder.hit_detail_by_bin_id("BIN-906")
-    assert detail is not None
-    observations = detail["evidence"][-1]["observations"]
-    assert observations["fault_source"] == "tl_denied"
-    assert tuple(observations["ftq_identity"]) == stalled_identity
-    assert observations["s1_req_is_uncache"] == 0
-    assert _run_until(
-        env,
-        lambda: recorder.key_hit(
-            "ifu_v3_pipeline_owner_model", "owner_leaf_009"
-        ),
-        max_cycles=8,
-    ), {
-        "reason": "BIN-907 producer did not accept the independently checked witness",
-        "truncation": truncation,
-        "delivery": delivery,
-    }
-    bin907_detail = recorder.hit_detail_by_bin_id("BIN-907")
-    assert bin907_detail is not None
-    bin907_observations = bin907_detail["evidence"][-1]["observations"]
     _check_bin907_truncation(truncation, delivery, stalled_identity)
-    assert bin907_observations["raw_candidate_count"] > 1
-    assert bin907_observations["instr_count"] == 1
-    assert tuple(bin907_observations["ftq_identity"]) == stalled_identity
-    assert all(bin907_observations["checks"].values())
-    assert not recorder.contract_errors
     assert not env.monitor.get_errors()
 
 

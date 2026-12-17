@@ -7,6 +7,7 @@ import os
 import pytest
 
 from env.funcov.py.ifu.compact_funcov import _read_ifu_internal_with_path
+from tests.py.support.dut_support import DutSignals
 
 
 _RUN_DUT = os.getenv("TB_ENABLE_DUT_TESTS") == "1"
@@ -30,7 +31,7 @@ def _snapshot_reset_state(env) -> tuple[dict[str, int | None], dict[str, str], l
     missing: list[str] = []
     for field in _FIELDS:
         value, path = _read_ifu_internal_with_path(
-            env.functional_coverage, env.dut, field
+            DutSignals(env), env.dut, field
         )
         values[field] = value
         if value is None:
@@ -49,10 +50,4 @@ def test_ifu_reset_release_clears_pipeline_and_half_state(env) -> None:
     assert not missing, {"missing": missing, "paths": paths}
     assert all(value == 0 for value in values.values()), values
 
-    definition = env.functional_coverage.definition_by_bin_id[_BIN]
-    assert env.functional_coverage.key_hit(
-        definition.coverage_group,
-        definition.bin_name,
-        coverpoint=definition.coverpoint,
-    )
     assert not env.monitor.get_errors()

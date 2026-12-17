@@ -10,6 +10,7 @@ from env.core.transactions import ProgramImage
 from env.funcov.py.ifu.compact_funcov import _read_ifu_internal_with_path
 from env.sequences import LoadProgramSequence
 from env.support.pc_utils import fold_pc
+from tests.py.support.dut_support import DutSignals
 from tests.py.support import uncache_scenarios as uncache
 
 
@@ -37,7 +38,7 @@ def test_nc_half_rvi_backend_redirect_to_cacheable_isolates_old_state(env):
     history, paths = [], {}
 
     def read(stem):
-        value, path = _read_ifu_internal_with_path(env.functional_coverage, env.dut, stem)
+        value, path = _read_ifu_internal_with_path(DutSignals(env), env.dut, stem)
         assert value is not None, {"missing_ifu_probe": stem}
         paths[stem] = path
         if stem in {"uncacheRedirect_valid", "uncacheNeedResend", "uncachePc_addr",
@@ -132,4 +133,3 @@ def test_nc_half_rvi_backend_redirect_to_cacheable_isolates_old_state(env):
         "old_second_response_drained": True, "recovered_count": len(recovered),
     })
     assert not env.monitor.get_errors()
-    assert env.functional_coverage.key_hit("ifu_v3_pipeline_owner_model", "owner_leaf_024")

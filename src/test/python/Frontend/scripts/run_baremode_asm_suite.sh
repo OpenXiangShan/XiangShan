@@ -24,7 +24,7 @@ Usage:
 
 Purpose:
   Run the curated active functional-coverage assembly bin-trace suite:
-    .S -> bin -> NEMU golden trace -> DUT bin-trace -> funcov audit/merge
+    .S -> bin -> NEMU golden trace -> DUT bin-trace -> optional Toffee merge
     -> raw code-coverage summary
 
 Environment:
@@ -164,28 +164,30 @@ done
 echo
 if [[ "${TB_RUN_DUT}" != "0" ]]; then
   suite_report_dir="${SUITE_ARTIFACT_DIR}/report"
-  funcov_artifacts=()
-  for case_path in "${CASES[@]}"; do
-    stem="$(basename "${case_path}")"
-    stem="${stem%.*}"
-    funcov_path="${SUITE_ARTIFACT_DIR}/cases/${stem}/funcov/toffee.funcov.json"
-    if [[ -f "${funcov_path}" ]]; then
-      funcov_artifacts+=("${funcov_path}")
-    else
-      echo "[frontend-suite][warn] missing native Toffee report: ${funcov_path}" >&2
-    fi
-  done
-  mkdir -p "${suite_report_dir}/funcov"
-  merge_args=()
-  for funcov_path in "${funcov_artifacts[@]}"; do
-    merge_args+=(--artifact "${funcov_path}")
-  done
+  if [[ "${TB_ENABLE_FUNCTIONAL_COVERAGE:-0}" == "1" ]]; then
+    funcov_artifacts=()
+    for case_path in "${CASES[@]}"; do
+      stem="$(basename "${case_path}")"
+      stem="${stem%.*}"
+      funcov_path="${SUITE_ARTIFACT_DIR}/cases/${stem}/funcov/toffee.funcov.json"
+      if [[ -f "${funcov_path}" ]]; then
+        funcov_artifacts+=("${funcov_path}")
+      else
+        echo "[frontend-suite][warn] missing native Toffee report: ${funcov_path}" >&2
+      fi
+    done
+    mkdir -p "${suite_report_dir}/funcov"
+    merge_args=()
+    for funcov_path in "${funcov_artifacts[@]}"; do
+      merge_args+=(--artifact "${funcov_path}")
+    done
 
-  if [[ "${#funcov_artifacts[@]}" -gt 0 ]]; then
-    echo "[frontend-suite] native Toffee functional coverage aggregate:"
-    "${PYTHON:-python3}" "${FRONTEND_DIR}/tools/merge_toffee_funcov.py" \
-      --output "${suite_report_dir}/funcov/${SUITE_ID}.toffee.funcov.json" \
-      "${merge_args[@]}"
+    if [[ "${#funcov_artifacts[@]}" -gt 0 ]]; then
+      echo "[frontend-suite] native Toffee functional coverage aggregate:"
+      "${PYTHON:-python3}" "${FRONTEND_DIR}/tools/merge_toffee_funcov.py" \
+        --output "${suite_report_dir}/funcov/${SUITE_ID}.toffee.funcov.json" \
+        "${merge_args[@]}"
+    fi
   fi
 
   echo "[frontend-suite] raw coverage summary:"

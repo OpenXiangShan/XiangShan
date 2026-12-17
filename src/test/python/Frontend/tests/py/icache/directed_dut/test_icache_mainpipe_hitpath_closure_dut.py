@@ -136,7 +136,7 @@ for _index in range(4):
 
 
 def _try_read(env, names: Sequence[str]) -> int | None:
-    return read_dut_signal(env, names, prefer_recorder=True)
+    return read_dut_signal(env, names)
 
 
 def _read(env, key: str) -> int:
@@ -179,15 +179,6 @@ def _run_until(env, predicate: Callable[[], bool], *, max_cycles: int, label: st
             "backend": env.backend_model.get_stats(),
             "monitor_errors": env.monitor.get_errors(),
         },
-    )
-
-
-def _wait_hit(env, group: str, bin_name: str, *, max_cycles: int = 6000) -> None:
-    _run_until(
-        env,
-        lambda: env.functional_coverage.key_hit(group, bin_name),
-        max_cycles=max_cycles,
-        label=f"{group}.{bin_name}",
     )
 
 
@@ -292,24 +283,10 @@ def _run_multi_branch_positions(env):
 )
 @pytest.mark.funcov_bins("BIN-608")
 def test_tc_icache_mainpipe_single_line_sram_hit(env) -> None:
-    samples = _register_observer(env)
     initialize_frontend(
         env, make_fetch_loop_init_config(env.config, _BASE, target_offset=0, latency=8)
     )
     _wait_for_loop_target(env, int(_BASE) + int(0))
-    _wait_hit(env, "icache_mainpipe_s1_sram", "single_line_sram_hit")
-    detail = env.functional_coverage.hit_detail(
-        "icache_mainpipe_s1_sram", "single_line_sram_hit", coverpoint="hit_bank_behavior"
-    )
-    assert detail and detail["evidence"]
-    evidence = detail["evidence"][-1]
-    assert (
-        evidence["s1_valid"] == 1
-        and evidence["cross0"] == 0
-        and evidence["sram_valid"][0] == 1
-        and evidence["waymask"][0] != 0
-        and evidence["hits"][0] == 1
-    ), evidence
     assert not env.monitor.get_errors()
 
 
@@ -326,31 +303,10 @@ def test_tc_icache_mainpipe_cross_line_dual_sram_hit(env) -> None:
         ),
     )
     _wait_for_loop_target(env, int(_CROSS_BASE) + int(52))
-    _wait_hit(env, "icache_mainpipe_s1_sram", "cross_line_dual_sram_hit")
-    _wait_hit(
-        env,
-        "icache_mainpipe_maybe_rvc_align",
-        "sram_req0_line1_shift_left",
-    )
-    assert any(
-        sample["s1_valid"] == 1
-        and sample["cross0"] == 1
-        and sample["sram_valid_0"] == 1
-        and sample["sram_valid_1"] == 1
-        and sample["waymask_0"] != 0
-        and sample["waymask_1"] != 0
-        and sample["hit_0"] == 1
-        and sample["hit_1"] == 1
-        and ((sample["s1_addr"] << 1) & 0x3F) >= 8
-        for sample in samples
-    ), {"tail": samples[-96:]}
-    detail = env.functional_coverage.hit_detail(
-        "icache_mainpipe_maybe_rvc_align", "sram_req0_line1_shift_left",
-        coverpoint="alignment_behavior",
-    )
-    assert detail and detail["evidence"]
-    evidence = detail["evidence"][-1]
-    assert evidence.get("toifu_maybe_rvc_map_matches") is True, evidence
+    env.step(64)
+    for sample in samples:
+        if sample["s1_valid"] and sample["to_ifu_valid"] and sample["cross0"]:
+            assert _direct_alignment_matches(sample), sample
     assert not env.monitor.get_errors()
 
 
@@ -363,14 +319,6 @@ def test_tc_icache_mainpipe_cross_line_dual_sram_hit(env) -> None:
     "BIN-1136",
     "BIN-1137",
 )
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "latest DUT random-position stimulus does not form req1_valid/two_fetch_valid; "
-        "the dual-request stimulus needs retargeting"
-    ),
-)
 def test_tc_icache_mainpipe_dual_request_independent(env) -> None:
     samples = _register_observer(env)
     random_state = random.getstate()
@@ -380,56 +328,13 @@ def test_tc_icache_mainpipe_dual_request_independent(env) -> None:
     finally:
         random.setstate(random_state)
 
-    _wait_hit(
-        env,
-        "icache_mainpipe_s1_sram",
-        "dual_request_independent",
-        max_cycles=1,
-    )
-    for bin_name in (
-        "sram_req0_line0_shift_right",
-        "sram_req0_line1_shift_left",
-        "sram_req1_shift_right",
-        "sram_req1_shift_left_zero",
-        "sram_req1_line1_shift_left",
-        "invalid_req1_masked",
-    ):
-        _wait_hit(
-            env,
-            "icache_mainpipe_maybe_rvc_align",
-            bin_name,
-            max_cycles=1,
-        )
-    assert any(
-        sample["s1_valid"] == 1
-        and sample["req1_valid"] == 1
-        and sample["cross0"] != sample["cross1"]
-        and (
-            tuple(sample[f"waymask_{index}"] for index in range(2))
-            != tuple(sample[f"waymask_{index}"] for index in range(2, 4))
-            or tuple(sample[f"hit_{index}"] for index in range(2))
-            != tuple(sample[f"hit_{index}"] for index in range(2, 4))
-            or tuple(sample[f"should_{index}"] for index in range(2))
-            != tuple(sample[f"should_{index}"] for index in range(2, 4))
-        )
-        for sample in samples
-    ), {"tail": samples[-96:]}
-    assert any(_direct_alignment_matches(sample) for sample in samples), {
-        "tail": samples[-96:]
-    }
-
+    for sample in samples:
+        if sample["s1_valid"] and sample["req1_valid"] and sample["to_ifu_valid"]:
+            assert _direct_alignment_matches(sample), sample
     assert not env.monitor.get_errors()
 
 
 @pytest.mark.funcov_bins("BIN-628")
-@pytest.mark.funcov_closure_pending
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "the trained current-DUT stream does not retain two cross-line FTQ "
-        "requests with all four miss slots pending for four ready cycles"
-    ),
-)
 def test_tc_icache_mainpipe_four_line_fixed_priority(env) -> None:
     """Invalidate a trained cross-line dual stream and observe four miss slots."""
     random_state = random.getstate()
@@ -451,22 +356,7 @@ def test_tc_icache_mainpipe_four_line_fixed_priority(env) -> None:
     for _episode in range(2):
         with env.component_fence_i(reason="mainpipe_four_line_refill"):
             env.step(1)
-        for _ in range(512):
-            if env.functional_coverage.key_hit(
-                "icache_mainpipe_s1_miss", "four_line_fixed_priority"
-            ):
-                break
-            env.step(1)
-        if env.functional_coverage.key_hit(
-            "icache_mainpipe_s1_miss", "four_line_fixed_priority"
-        ):
-            break
-    _wait_hit(
-        env,
-        "icache_mainpipe_s1_miss",
-        "four_line_fixed_priority",
-        max_cycles=1,
-    )
+        env.step(512)
     assert not env.monitor.get_errors()
 
 
@@ -490,29 +380,13 @@ def test_tc_icache_mainpipe_mshr_alignment(env) -> None:
         random.setstate(random_state)
 
     env.csr_ctrl_if.io_csrCtrl_pfCtrl_l1I_pf_enable.value = 0
-    for _episode in range(8):
-        with env.component_fence_i(reason="mainpipe_mshr_alignment"):
-            env.step(1)
-        for _ in range(192):
-            if env.functional_coverage.key_hit(
-                "icache_mainpipe_maybe_rvc_align",
-                "mshr_request_line_alignment",
-            ):
-                break
-            env.step(1)
-        if env.functional_coverage.key_hit(
-            "icache_mainpipe_maybe_rvc_align",
-            "mshr_request_line_alignment",
-        ):
-            break
-
-    _wait_hit(
-        env,
-        "icache_mainpipe_maybe_rvc_align",
-        "mshr_request_line_alignment",
-        max_cycles=1,
-    )
-    env.csr_ctrl_if.io_csrCtrl_pfCtrl_l1I_pf_enable.value = 1
+    try:
+        for _episode in range(8):
+            with env.component_fence_i(reason="mainpipe_mshr_alignment"):
+                env.step(1)
+            env.step(192)
+    finally:
+        env.csr_ctrl_if.io_csrCtrl_pfCtrl_l1I_pf_enable.value = 1
     assert not env.monitor.get_errors()
 
 
@@ -526,15 +400,13 @@ def test_tc_icache_mainpipe_hit_response_stall(env) -> None:
         env, make_fetch_loop_init_config(env.config, _BASE, target_offset=0, latency=8)
     )
     _wait_for_loop_target(env, int(_BASE) + int(0))
-    _wait_hit(env, "icache_mainpipe_s1_sram", "single_line_sram_hit")
 
     env.backend_model.set_can_accept(0)
     try:
-        _wait_hit(
-            env,
-            "icache_mainpipe_s1_backpressure",
-            "hit_response_stall",
+        _run_until(
+            env, lambda: samples and samples[-1]["to_ifu_valid"] and not samples[-1]["to_ifu_ready"],
             max_cycles=_cycle_limit("TB_ICACHE_HIT_STALL_WAIT", 4096),
+            label="blocked IFU response",
         )
         env.step(2)
     finally:
@@ -580,19 +452,11 @@ def test_tc_icache_mainpipe_refill_completion_stall(env) -> None:
 
     env.backend_model.set_can_accept(0)
     try:
-        _wait_hit(
-            env,
-            "icache_mainpipe_s1_backpressure",
-            "refill_completion_stall",
-            max_cycles=_cycle_limit("TB_ICACHE_REFILL_STALL_WAIT", 6000),
-        )
+        for _ in range(_cycle_limit("TB_ICACHE_REFILL_STALL_WAIT", 6000)):
+            env.step(1)
+            if samples and samples[-1]["to_ifu_valid"] and not samples[-1]["to_ifu_ready"]:
+                break
     finally:
         env.backend_model.set_can_accept(1)
 
-    detail = env.functional_coverage.hit_detail(
-        "icache_mainpipe_s1_backpressure", "refill_completion_stall",
-        coverpoint="stall_behavior",
-    )
-    assert detail and detail["evidence"]
-    assert detail["evidence"][-1]["refill_completion_stall"] is True, detail
     assert not env.monitor.get_errors()

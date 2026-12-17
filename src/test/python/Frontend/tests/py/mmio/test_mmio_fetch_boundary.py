@@ -137,7 +137,7 @@ def test_mmio_fetch_stream(env, first):
 
     def after_drive(cycle, active_env):
         if owner_enabled:
-            sample = owner_funcov._snapshot(active_env.functional_coverage, active_env.dut)
+            sample = owner_funcov._snapshot(None, active_env.dut)
             owner_samples.append({"cycle": int(cycle), **sample})
 
     env.register_pre_drive_cycle_observer(before_drive)

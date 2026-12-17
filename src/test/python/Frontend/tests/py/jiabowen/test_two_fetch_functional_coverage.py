@@ -9,6 +9,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from env.funcov.registry import toffee_bin_id
+
 import env.runtime.fixtures as fixtures_module
 import env.funcov.recorder as functional_coverage_module
 from env.funcov import (
@@ -1133,7 +1135,7 @@ def test_two_fetch_backannotation_matches_registry_and_sampler():
         / "src/test/python/Frontend/docs/03_funcov_model/frontend_bt_functional_coverage_pilot.csv"
     )
     with pilot_path.open(encoding="utf-8-sig", newline="") as f:
-        pilot_rows = [row for row in csv.DictReader(f) if row["Bin_ID"].startswith("BIN-5")]
+        pilot_rows = [row for row in csv.DictReader(f) if row["Coverage_Group"] in TWO_FETCH_COVERPOINTS]
     assert len(pilot_rows) == 41
     assert all(row["Coverpoint"] for row in pilot_rows)
     assert all(
@@ -1156,12 +1158,17 @@ def test_two_fetch_backannotation_matches_registry_and_sampler():
         repo_root
         / "src/test/python/Frontend/docs/02_testpoint/Frontend_testpoint_v1.0.csv"
     )
-    mapping = validate_mapping(
-        testpoint_path,
-        load_pilot(pilot_path, bin_prefix="BIN-5"),
-        bin_prefix="BIN-5",
-    )
-    assert len(mapping) == 41
+    from tests.py.jiabowen.sv_mapping import check_sv_mapping
+
+    expected = {row["TP_ID"] for row in pilot_rows}
+    assert len(expected) == 41
+    mapped = []
+    with testpoint_path.open(encoding="utf-8-sig", newline="") as stream:
+        for row in csv.DictReader(stream):
+            if row["TP_ID"] in expected:
+                check_sv_mapping(row["coverage"])
+                mapped.append(row["TP_ID"])
+    assert sorted(mapped) == sorted(expected)
 
 
 def test_frontend_fixture_has_one_funcov_path_and_keeps_code_coverage(tmp_path):
@@ -1191,7 +1198,7 @@ def test_frontend_fixture_has_one_funcov_path_and_keeps_code_coverage(tmp_path):
     assert "s1_icacheMetaIn_0_pmpMmio" in recorder_source
     with default_pilot_csv_path().open(encoding="utf-8-sig", newline="") as handle:
         active_registry = [
-            (row["Bin_ID"].strip(), row["Coverage_Group"].strip(),
+            (toffee_bin_id(row), row["Coverage_Group"].strip(),
              row["Coverpoint"].strip(), row["Bin_Name"].strip())
             for row in csv.DictReader(handle) if row["Coverpoint"].strip()
         ]
@@ -1226,7 +1233,7 @@ def test_frontend_runners_keep_artifacts_scoped_to_one_run():
     assert 'TB_ARTIFACT_DIR="${TB_ARTIFACT_DIR:-${FRONTEND_ARTIFACTS_ROOT}/${TB_RUN_ID}}"' in wrapper_source
     assert 'TB_RUN_COMMAND="${TB_RUN_COMMAND% }"' in wrapper_source
     assert (
-        'TB_FUNCOV_TARGET_TESTCASES="${TB_FUNCOV_TARGET_TESTCASES}"'
+        'TB_FUNCOV_TARGET_TESTCASES="${TB_FUNCOV_TARGET_TESTCASES:-}"'
         in wrapper_source
     )
     assert '${ARTIFACT_ROOT}/inputs/${BIN_STEM}.trace.jsonl' in pipeline_source

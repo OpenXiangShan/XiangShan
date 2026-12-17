@@ -227,7 +227,7 @@ def test_mmio_request_selection_overlaps_natural_predchecker_writeback_redirect(
     setup_checker_redirect = False
     for _ in range(4000):
         env.step(1)
-        setup = owner_funcov._snapshot(env.functional_coverage, env.dut)
+        setup = owner_funcov._snapshot(None, env.dut)
         setup_branch_reached_s1 |= bool(
             setup["s1_valid"] == 1
             and setup["s1_pc"] == (cacheable_start >> 1)
@@ -246,7 +246,7 @@ def test_mmio_request_selection_overlaps_natural_predchecker_writeback_redirect(
     redirect_source = None
     for _ in range(8000):
         env.step(1)
-        setup = owner_funcov._snapshot(env.functional_coverage, env.dut)
+        setup = owner_funcov._snapshot(None, env.dut)
         setup_checker_redirect |= bool(
             setup["checker_redirect"] == 1
             and setup["wb_pc"] == (cacheable_start >> 1)
@@ -268,7 +268,6 @@ def test_mmio_request_selection_overlaps_natural_predchecker_writeback_redirect(
         "icache": env.icache_agent.get_stats(),
     }
 
-    owner_funcov.reset_mmio_nc_owner_coverage_state(env.functional_coverage)
     env.monitor.clear()
     env.monitor.set_expected_pc(cacheable_start)
     snapshots = capture_mmio_snapshots(env)

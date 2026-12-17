@@ -24,7 +24,7 @@ The harness-critical locations are:
 - `src/test/python/Frontend/scripts/run_bin_trace_pipeline.sh`: single-bin
   runner that creates the run identity and artifact root.
 - `src/test/python/Frontend/docs/03_funcov_model/skills.md`: the sole
-  functional-coverage modeling, native-report, and read-only HIT-audit
+  functional-coverage modeling, SV reporting, and read-only HIT-audit
   methodology.
 
 ## Source Of Truth
@@ -272,10 +272,10 @@ controls enabled during diagnosis before changing semantic logic.
   every case. Cases must not write into one shared live directory.
 - Non-bin tests use the run root directly; bin-trace runners separate coverage,
   waveforms, funcov, and logs into subdirectories.
-- When functional coverage is enabled, pytest writes one session-level native
-  `funcov/toffee.funcov.json`. It includes samples from failed cases and does
-  not carry per-case outcome/provenance, so it is not testcase-level HIT
-  evidence; follow the funcov methodology document for that boundary.
+- Use SV covergroup results from the run-local VCS `Frontend.vdb` for
+  functional coverage. Check the target, Condition and transaction identity
+  against the same run before attributing a HIT to a testcase. Exclude legacy
+  Toffee functional-coverage reports from analysis and sign-off.
 - Waveform and log names identify the testcase or binary. Verilator waveforms
   use `.fst` or `.vcd` and coverage uses `.dat`; VCS waveforms use `.fsdb` and
   coverage uses run-local `Frontend.vdb`.

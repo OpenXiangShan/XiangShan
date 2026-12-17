@@ -222,7 +222,21 @@ def synchronize() -> dict[str, int]:
     current_v3_contract_snapshot()
     testpoint_fields, testpoint_rows = _read_csv(_TESTPOINT_PATH)
     pilot_fields, pilot_rows = _read_csv(_PILOT_PATH)
-    pilot_by_id = {row["Bin_ID"].strip(): row for row in pilot_rows}
+    registered = [r for r in pilot_rows if r["Coverage_Group"] == _GROUP]
+    if registered:
+        # Reviewed leaves may be renamed. Never replay the bootstrap rewrites on them.
+        targets = {r["TP_ID"]: r["coverage"] for r in testpoint_rows if r["TP_ID"]}
+        expected = {f"instruncache_leaf_{i:03d}" for i in range(1, len(_LEAVES) + 1)}
+        if len(registered) != len(expected) or {r["Bin_Name"] for r in registered} != expected:
+            raise ValueError("InstrUncache pilot registry is incomplete or duplicated")
+        for r in registered:
+            ref = f"covergroup {_GROUP}, coverpoint {_COVERPOINT}, bins {r['Bin_Name']}"
+            actual = targets.get(r["TP_ID"], "").partition(";")[0].split(" (BIN-")[0]
+            if r["Coverpoint"] != _COVERPOINT or actual not in {
+                ref, f"Python point {_GROUP}.{r['Bin_Name']}", f"Python point {_GROUP}.{_COVERPOINT}.{r['Bin_Name']}"
+            }:
+                raise ValueError(f"InstrUncache mapping mismatch for {r['TP_ID']}")
+        return {"registered_leaves": len(registered), "new_pilot_rows": 0, "first_bin": 1094, "last_bin": 1131}
 
     row_by_leaf: dict[str, int] = {}
     for index, row in enumerate(testpoint_rows):
@@ -250,16 +264,15 @@ def synchronize() -> dict[str, int]:
         raise ValueError(f"missing InstrUncache leaves: {sorted(missing)}")
 
     new_pilot_rows: list[dict[str, str]] = []
-    pilot_changed = False
     for ordinal, leaf in enumerate(_LEAVES, start=1):
         row_index = row_by_leaf[leaf]
         row = testpoint_rows[row_index]
-        bin_id = f"BIN-{1093 + ordinal}"
+        tp_id = row["TP_ID"]
         bin_name = f"instruncache_leaf_{ordinal:03d}"
         python_mapping = (
-            f"covergroup {_GROUP}, coverpoint {_COVERPOINT}, bins {bin_name} ({bin_id})"
+            f"covergroup {_GROUP}, coverpoint {_COVERPOINT}, bins {bin_name}"
         )
-        if bin_id not in row["coverage"]:
+        if bin_name not in row["coverage"]:
             row["coverage"] = "; ".join(
                 part for part in (row["coverage"].strip(), python_mapping) if part
             )
@@ -284,7 +297,8 @@ def synchronize() -> dict[str, int]:
 
         paths = _mapped_paths(testpoint_rows)
         pilot_row = {
-            "Bin_ID": bin_id,
+            "Legacy_Bin_ID": f"BIN-{1093 + ordinal}",
+            "TP_ID": tp_id,
             "阶段": "L1",
             "覆盖类型": "协议叶子覆盖",
             "Coverage_Group": _GROUP,
@@ -296,26 +310,11 @@ def synchronize() -> dict[str, int]:
             "命中判据": row["Checkpoint"].strip(),
             "优先级": "P0" if leaf in _P0_LEAVES else "P1",
             "建议试点用例": "fe_instr_uncache_protocol_v3",
-            "Legacy_Bin_ID": "",
         }
-        existing = pilot_by_id.get(bin_id)
-        if existing is None:
-            new_pilot_rows.append(pilot_row)
-            pilot_by_id[bin_id] = pilot_row
-        elif existing != pilot_row:
-            identity_fields = ("Coverage_Group", "Coverpoint", "Bin_Name")
-            if any(existing[field] != pilot_row[field] for field in identity_fields):
-                raise ValueError(f"existing pilot identity differs: {bin_id}")
-            existing.update(pilot_row)
-            pilot_changed = True
+        new_pilot_rows.append(pilot_row)
 
     _write_csv(_TESTPOINT_PATH, testpoint_fields, testpoint_rows)
-    if new_pilot_rows:
-        if len(new_pilot_rows) != len(_LEAVES):
-            raise ValueError("InstrUncache pilot registry is partially populated")
-        _append_pilot_rows(pilot_fields, new_pilot_rows)
-    elif pilot_changed:
-        _write_csv(_PILOT_PATH, pilot_fields, pilot_rows)
+    _append_pilot_rows(pilot_fields, new_pilot_rows)
     return {
         "registered_leaves": len(_LEAVES),
         "new_pilot_rows": len(new_pilot_rows),

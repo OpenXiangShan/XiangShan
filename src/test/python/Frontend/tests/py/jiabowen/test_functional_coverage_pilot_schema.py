@@ -1,24 +1,20 @@
-import ast
 import csv
 import json
 import re
 import subprocess
+from functools import cache
 from pathlib import Path
 
 import pytest
+
+from env.funcov.registry import default_pilot_csv_path, toffee_bin_id
 
 from env.funcov.py.icache.icache_missunit_funcov import (
     ICACHE_REFILL_ISOLATION_BINS,
     ICACHE_REFILL_ISOLATION_POINT,
 )
-from env.funcov.py.ifu import cacheable_pipeline_funcov, compact_funcov
-from env.funcov.py.ifu import instr_uncache_owner_funcov as instr_uncache_sampler
-from env.funcov.py.ifu import mmio_nc_owner_funcov as mmio_nc_owner_sampler
-from env.funcov.py.ifu.owner_v3_funcov import (
-    OWNER_V3_BIN_SPECS,
-    OWNER_V3_BLOCKED_BIN_IDS,
-    OWNER_V3_SOURCE_RULES,
-)
+from env.funcov.py.ifu.owner_v3_funcov import OWNER_V3_BIN_SPECS
+from tests.py.jiabowen.sv_mapping import check_sv_mapping
 from env.funcov.py.ifu.mmio_nc_owner_funcov import (
     MMIO_NC_OWNER_COVERPOINT,
     MMIO_NC_OWNER_SAMPLER_BIN_KEYS,
@@ -112,88 +108,9 @@ IFU_V3_FORBIDDEN_OWNER_TERMS = {
     "f3/s3",
     "s3 payload",
 }
-MODELED_RUNTIME_PRODUCER_GAP_BIN_IDS = frozenset(
-    {
-        "BIN-901",
-        "BIN-909",
-        "BIN-952",
-        "BIN-955",
-        "BIN-956",
-        "BIN-979",
-        "BIN-984",
-        "BIN-987",
-        "BIN-1004",
-    }
-)
-
-_BIN_ID_PATTERN = re.compile(r"BIN-\d+")
-_COVERGROUP_MAPPING_PATTERN = re.compile(
-    r"covergroup\s+([^,;]+?)\s*,\s*coverpoint\s+([^,;]+?)\s*,\s*bins\s+([^;()\s]+)"
-)
-_PYTHON_POINT_MAPPING_PATTERN = re.compile(
-    r"Python point\s+([A-Za-z0-9_]+)\.([A-Za-z0-9_]+)\.([A-Za-z0-9_]+)"
-)
-_PYTHON_SHORT_POINT_PATTERN = re.compile(
-    r"Python point\s+([A-Za-z0-9_]+)\.([A-Za-z0-9_]+)\s*(?:;|$)"
-)
 
 
-def _load_pilot_rows(pilot_path):
-    with pilot_path.open(encoding="utf-8-sig", newline="") as handle:
-        return {row["Bin_ID"].strip(): row for row in csv.DictReader(handle)}
-
-
-def _pilot_mapping_indexes(pilot_by_id):
-    exact = {}
-    group_bin = {}
-    for bin_id, row in pilot_by_id.items():
-        triple = (
-            row["Coverage_Group"].strip(),
-            row["Coverpoint"].strip(),
-            row["Bin_Name"].strip(),
-        )
-        exact[triple] = bin_id
-        group_bin[(triple[0], triple[2])] = bin_id
-    return exact, group_bin
-
-
-def _coverage_bin_ids(coverage, pilot_by_id, exact_index, group_bin_index):
-    """Resolve both legacy BIN annotations and migrated SV-era coverage strings."""
-    found = set(_BIN_ID_PATTERN.findall(coverage))
-    for match in _COVERGROUP_MAPPING_PATTERN.finditer(coverage):
-        triple = tuple(part.strip() for part in match.groups())
-        bin_id = exact_index.get(triple)
-        if bin_id in pilot_by_id:
-            found.add(bin_id)
-    for match in _PYTHON_POINT_MAPPING_PATTERN.finditer(coverage):
-        triple = tuple(part.strip() for part in match.groups())
-        bin_id = exact_index.get(triple)
-        if bin_id in pilot_by_id:
-            found.add(bin_id)
-    for match in _PYTHON_SHORT_POINT_PATTERN.finditer(coverage):
-        bin_id = group_bin_index.get(
-            (match.group(1).strip(), match.group(2).strip())
-        )
-        if bin_id in pilot_by_id:
-            found.add(bin_id)
-    return found
-
-
-def _coverage_matches_pilot_mapping(coverage, pilot_row, bin_id):
-    group = pilot_row["Coverage_Group"].strip()
-    point = pilot_row["Coverpoint"].strip()
-    name = pilot_row["Bin_Name"].strip()
-    return any(
-        candidate in coverage
-        for candidate in (
-            f"covergroup {group}, coverpoint {point}, bins {name}",
-            f"Python point {group}.{point}.{name}",
-            f"Python point {group}.{name}",
-        )
-    ) or f"({bin_id})" in coverage
-
-
-def test_active_pilot_has_global_unique_identifiers_and_mappings():
+def test_pilot_maps_unique_bins_to_canonical_testpoints():
     repo_root = Path(__file__).resolve().parents[7]
     pilot_path = (
         repo_root
@@ -202,26 +119,48 @@ def test_active_pilot_has_global_unique_identifiers_and_mappings():
 
     summary = validate_pilot_schema(pilot_path)
 
-    assert summary == {"rows": 784, "bin_ids": 784, "mapping_keys": 784, "legacy_ids": 4}
+    assert summary == {"rows": 784, "tp_ids": 578, "mapping_keys": 784}
+    with pilot_path.open(encoding="utf-8-sig", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    assert "Bin_ID" not in rows[0]
+    assert len({row["Legacy_Bin_ID"] for row in rows}) == len(rows)
+    assert {toffee_bin_id(r): r["Previous_Bin_ID"] for r in rows if r["Previous_Bin_ID"]} == {
+        f"BIN-{244 + i}": f"BIN-{201 + i}" for i in range(4)
+    }
+
+
+@pytest.mark.parametrize("wrong_id", ["", "UNKNOWN", "CCH-IC-MAIN-051"])
+def test_pilot_rejects_missing_unknown_or_mismatched_tp_id(tmp_path, wrong_id):
+    path = tmp_path / "pilot.csv"
+    path.write_text(
+        "TP_ID,Coverage_Group,Coverpoint,Bin_Name,建议试点用例\n"
+        f"{wrong_id},icache_data_ecc_ibuffer,single_line,banks_0,case\n"
+    )
+    with pytest.raises(ValueError, match="TP_ID"):
+        validate_pilot_schema(path)
+
+
+@cache
+def _legacy_bins_by_tp():
+    """Join the historical Toffee scope fixtures to testpoints by TP_ID."""
+    bins = {}
+    with default_pilot_csv_path().open(encoding="utf-8-sig", newline="") as stream:
+        for row in csv.DictReader(stream):
+            if row["TP_ID"]:
+                bins.setdefault(row["TP_ID"], set()).add(toffee_bin_id(row))
+    return bins
 
 
 def _canonical_ifu_blocks(rows):
-    repo_root = Path(__file__).resolve().parents[7]
-    pilot_by_id = _load_pilot_rows(
-        repo_root
-        / "src/test/python/Frontend/docs/03_funcov_model/frontend_bt_functional_coverage_pilot.csv"
-    )
-    exact_index, group_bin_index = _pilot_mapping_indexes(pilot_by_id)
     scope = json.loads(Path(__file__).with_name("ifu343_scope.json").read_text())
     assert scope["scope_count"] == 343
     assert tuple(scope["section_counts"]) == IFU_V3_CANONICAL_BLOCK_LEAF_COUNTS
     expected = [bid for block in scope["blocks"] for bid in block]
     assert len(expected) == len(set(expected)) == 343
     by_id = {}
+    tp_column = rows[0].index("TP_ID")
     for row in rows[1:]:
-        ids = _coverage_bin_ids(
-            row[8], pilot_by_id, exact_index, group_bin_index
-        )
+        ids = _legacy_bins_by_tp().get(row[tp_column], set())
         for bid in ids & set(expected):
             assert ids == {bid}, ("ambiguous canonical mapping", bid)
             assert bid not in by_id, ("duplicate canonical mapping", bid)
@@ -328,15 +267,11 @@ def test_current_ifu_contract_rows_reject_obsolete_6220_signal_semantics():
     ]
     assert len(canonical_rows) == 343
 
-    pilot_by_id = _load_pilot_rows(pilot_path)
-    exact_index, group_bin_index = _pilot_mapping_indexes(pilot_by_id)
     mapped = {}
     for row in canonical_rows:
-        bin_ids = _coverage_bin_ids(
-            row["coverage"], pilot_by_id, exact_index, group_bin_index
-        )
+        bin_ids = _legacy_bins_by_tp().get(row["TP_ID"], set())
         assert len(bin_ids) == 1
-        bin_id = bin_ids.pop()
+        bin_id, = bin_ids
         assert bin_id not in mapped
         mapped[bin_id] = row
 
@@ -347,6 +282,8 @@ def test_current_ifu_contract_rows_reject_obsolete_6220_signal_semantics():
         )
         assert IFU_V3_OBSOLETE_6220_CONTRACT.search(active_contract) is None, bin_id
 
+    with pilot_path.open(encoding="utf-8-sig", newline="") as handle:
+        pilot_by_id = {toffee_bin_id(row): row for row in csv.DictReader(handle)}
     assert set(mapped) <= set(pilot_by_id)
     for bin_id in mapped:
         pilot = pilot_by_id[bin_id]
@@ -409,200 +346,34 @@ def test_current_ifu_contract_rows_reject_obsolete_6220_signal_semantics():
 
 def test_jiabowen_owner_event_bins_are_exactly_mapped_once():
     repo_root = Path(__file__).resolve().parents[7]
-    pilot_path = (
-        repo_root
-        / "src/test/python/Frontend/docs/03_funcov_model/frontend_bt_functional_coverage_pilot.csv"
-    )
     testpoint_path = (
         repo_root
         / "src/test/python/Frontend/docs/02_testpoint/Frontend_testpoint_v1.0.csv"
     )
-    pilot_by_id = _load_pilot_rows(pilot_path)
-    exact_index, group_bin_index = _pilot_mapping_indexes(pilot_by_id)
     owner_ids = {spec.bin_id for spec in OWNER_V3_BIN_SPECS}
     mapped = {}
     with testpoint_path.open(encoding="utf-8-sig", newline="") as handle:
         for row in csv.DictReader(handle):
-            bin_ids = _coverage_bin_ids(
-                row["coverage"], pilot_by_id, exact_index, group_bin_index
-            ) & owner_ids
+            bin_ids = _legacy_bins_by_tp().get(row["TP_ID"], set()) & owner_ids
             if not bin_ids:
                 continue
             assert len(bin_ids) == 1
-            bin_id = bin_ids.pop()
+            bin_id, = bin_ids
             assert bin_id not in mapped
             assert row["status"] in {"MODELED", "HIT", "PARTIAL", "BLOCKED"}
             assert row["evidence"] == ""
             mapped[bin_id] = row
 
     assert set(mapped) == owner_ids
-    assert all(
-        row["status"] in {"MODELED", "HIT", "PARTIAL", "BLOCKED"}
-        for row in mapped.values()
-    )
-    assert {
-        bin_id for bin_id, row in mapped.items() if row["status"] == "BLOCKED"
-    } <= OWNER_V3_BLOCKED_BIN_IDS
-    assert all(mapped[bin_id]["status"] != "HIT" for bin_id in OWNER_V3_BLOCKED_BIN_IDS)
 
 
-def _owner_runtime_producer_bin_ids() -> set[str]:
-    result = {rule.bin_id for rule in OWNER_V3_SOURCE_RULES}
-    for module in (
-        cacheable_pipeline_funcov,
-        compact_funcov,
-        mmio_nc_owner_sampler,
-    ):
-        tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
-        for function in (
-            node
-            for node in ast.walk(tree)
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-        ):
-            has_runtime_mark = any(
-                isinstance(node, ast.Call)
-                and (
-                    isinstance(node.func, ast.Name)
-                    and node.func.id == "mark_owner_v3_checked"
-                )
-                for node in ast.walk(function)
-            )
-            if not has_runtime_mark:
-                continue
-            result.update(
-                str(node.value)
-                for node in ast.walk(function)
-                if isinstance(node, ast.Constant)
-                and isinstance(node.value, str)
-                and re.fullmatch(r"BIN-\d+", node.value)
-            )
-    return result
-
-
-def _resolve_instr_uncache_mark_indices(tree: ast.AST) -> set[int]:
-    result: set[int] = set()
-
-    def integer_constants(node: ast.AST) -> set[int]:
-        if isinstance(node, ast.Constant) and isinstance(node.value, int):
-            return {int(node.value)}
-        if isinstance(node, ast.IfExp):
-            return integer_constants(node.body) | integer_constants(node.orelse)
-        return set()
-
-    for function in (
-        node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)
-    ):
-        assignments = {
-            target.id: node.value
-            for node in ast.walk(function)
-            if isinstance(node, ast.Assign)
-            for target in node.targets
-            if isinstance(target, ast.Name)
-        }
-        for call in (
-            node
-            for node in ast.walk(function)
-            if isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Name)
-            and node.func.id == "_mark"
-            and len(node.args) >= 2
-        ):
-            index_arg = call.args[1]
-            result.update(integer_constants(index_arg))
-            if not isinstance(index_arg, ast.Name):
-                continue
-            for loop in (
-                node
-                for node in ast.walk(function)
-                if isinstance(node, ast.For)
-                and isinstance(node.target, (ast.Tuple, ast.List))
-                and node.target.elts
-                and isinstance(node.target.elts[0], ast.Name)
-                and node.target.elts[0].id == index_arg.id
-                and isinstance(node.iter, ast.Name)
-            ):
-                values = assignments.get(loop.iter.id)
-                if not isinstance(values, (ast.Tuple, ast.List)):
-                    continue
-                result.update(
-                    int(item.elts[0].value)
-                    for item in values.elts
-                    if isinstance(item, (ast.Tuple, ast.List))
-                    and item.elts
-                    and isinstance(item.elts[0], ast.Constant)
-                    and isinstance(item.elts[0].value, int)
-                )
-    return result
-
-
-def _literal_recorder_mark_keys(repo_root: Path) -> set[tuple[str, str]]:
-    result: set[tuple[str, str]] = set()
-    sampler_root = repo_root / "src/test/python/Frontend/env/funcov"
-    for path in sampler_root.rglob("*.py"):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        result.update(
-            (str(node.args[0].value), str(node.args[1].value))
-            for node in ast.walk(tree)
-            if isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and node.func.attr == "mark"
-            and len(node.args) >= 2
-            and isinstance(node.args[0], ast.Constant)
-            and isinstance(node.args[0].value, str)
-            and isinstance(node.args[1], ast.Constant)
-            and isinstance(node.args[1].value, str)
-        )
-    return result
-
-
-def test_modeled_jiabowen_runtime_producer_gap_inventory_is_current():
-    repo_root = Path(__file__).resolve().parents[7]
-    pilot_path = (
-        repo_root
-        / "src/test/python/Frontend/docs/03_funcov_model/frontend_bt_functional_coverage_pilot.csv"
-    )
-    testpoint_path = (
-        repo_root
-        / "src/test/python/Frontend/docs/02_testpoint/Frontend_testpoint_v1.0.csv"
-    )
-    pilot_rows = _load_pilot_rows(pilot_path)
-    exact_index, group_bin_index = _pilot_mapping_indexes(pilot_rows)
-    with testpoint_path.open(encoding="utf-8-sig", newline="") as handle:
-        rows = list(csv.DictReader(handle))
-
-    owner_producers = _owner_runtime_producer_bin_ids()
-    instr_tree = ast.parse(
-        Path(instr_uncache_sampler.__file__).read_text(encoding="utf-8")
-    )
-    instr_indices = _resolve_instr_uncache_mark_indices(instr_tree)
-    direct_keys = _literal_recorder_mark_keys(repo_root)
-    missing = []
-    canonical_ids = {bid for block in json.loads(
-        Path(__file__).with_name("ifu343_scope.json").read_text()
-    )["blocks"] for bid in block}
-    for physical_line, row in enumerate(rows, start=2):
-        ids = _coverage_bin_ids(
-            row["coverage"], pilot_rows, exact_index, group_bin_index
-        )
-        if not (ids & canonical_ids):
-            continue
-        if not row["Checkpoint"].strip() or row["status"] != "MODELED":
-            continue
-        bin_ids = sorted(ids & canonical_ids)
-        assert len(bin_ids) == 1, (physical_line, bin_ids, row["coverage"])
-        bin_id = bin_ids[0]
-        pilot = pilot_rows[bin_id]
-        if bin_id in {spec.bin_id for spec in OWNER_V3_BIN_SPECS}:
-            produced = bin_id in owner_producers
-        elif pilot["Coverage_Group"] == INSTR_UNCACHE_OWNER_GROUP:
-            produced = int(pilot["Bin_Name"].rsplit("_", 1)[1]) in instr_indices
-        else:
-            produced = (pilot["Coverage_Group"], pilot["Bin_Name"]) in direct_keys
-        if not produced:
-            missing.append((physical_line, bin_id, pilot["Coverage_Group"], pilot["Bin_Name"]))
-
-    # A producer gap is a closure-work inventory, not a MODELED status gate.
-    assert {item[1] for item in missing} == MODELED_RUNTIME_PRODUCER_GAP_BIN_IDS
+def test_canonical_ifu_references_resolve_to_bound_sv_points():
+    path = Path(__file__).resolve().parents[3] / "docs/02_testpoint/Frontend_testpoint_v1.0.csv"
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        blocks = _canonical_ifu_blocks(list(csv.reader(stream)))
+    for block in blocks:
+        for row in block:
+            check_sv_mapping(row[8])
 
 
 def test_legacy_bpu_ftq_rows_are_unmapped_and_cannot_enter_runtime_model():
@@ -619,7 +390,7 @@ def test_legacy_bpu_ftq_rows_are_unmapped_and_cannot_enter_runtime_model():
     legacy_bpu_ftq = [row for row in rows if "旧BPU_FTQ" in row["映射测试点路径"]]
 
     assert len(active) == 626
-    assert {row["Bin_ID"] for row in active} == {
+    assert {toffee_bin_id(row) for row in active} == {
         *(f"BIN-{index:03d}" for index in range(401, 424)),
         *(f"BIN-{index:03d}" for index in range(424, 433)),
         *(f"BIN-{index:03d}" for index in range(501, 542)),
@@ -661,9 +432,9 @@ def test_mmio_nc_owner_leaves_are_single_bin_and_match_registry():
 
     with pilot_path.open(encoding="utf-8-sig", newline="") as handle:
         pilot_rows = {
-            row["Bin_ID"]: row
+            toffee_bin_id(row): row
             for row in csv.DictReader(handle)
-            if row["Bin_ID"] in MMIO_NC_OWNER_BIN_IDS
+            if toffee_bin_id(row) in MMIO_NC_OWNER_BIN_IDS
         }
     assert set(pilot_rows) == MMIO_NC_OWNER_BIN_IDS
     assert {
@@ -674,21 +445,17 @@ def test_mmio_nc_owner_leaves_are_single_bin_and_match_registry():
         row["Coverpoint"] == MMIO_NC_OWNER_COVERPOINT
         for row in pilot_rows.values()
     )
-    exact_index, group_bin_index = _pilot_mapping_indexes(pilot_rows)
 
     mapped_rows = {}
     with testpoint_path.open(encoding="utf-8-sig", newline="") as handle:
         for row in csv.DictReader(handle):
-            bin_ids = _coverage_bin_ids(
-                row["coverage"], pilot_rows, exact_index, group_bin_index
-            ) & MMIO_NC_OWNER_BIN_IDS
+            bin_ids = _legacy_bins_by_tp().get(row["TP_ID"], set()) & MMIO_NC_OWNER_BIN_IDS
             if not bin_ids:
                 continue
             assert len(bin_ids) == 1, row["coverage"]
-            bin_id = bin_ids.pop()
+            bin_id, = bin_ids
             assert bin_id not in mapped_rows
-            pilot = pilot_rows[bin_id]
-            assert _coverage_matches_pilot_mapping(row["coverage"], pilot, bin_id)
+            check_sv_mapping(row["coverage"])
             assert row["status"] in {"MODELED", "HIT", "PARTIAL", "BLOCKED"}
             assert row["evidence"] == ""
             mapped_rows[bin_id] = row
@@ -715,9 +482,9 @@ def test_instr_uncache_owner_leaves_are_complete_and_preserve_sv_models():
 
     with pilot_path.open(encoding="utf-8-sig", newline="") as handle:
         pilot_rows = {
-            row["Bin_ID"]: row
+            toffee_bin_id(row): row
             for row in csv.DictReader(handle)
-            if row["Bin_ID"] in INSTR_UNCACHE_OWNER_BIN_IDS
+            if toffee_bin_id(row) in INSTR_UNCACHE_OWNER_BIN_IDS
         }
     assert set(pilot_rows) == INSTR_UNCACHE_OWNER_BIN_IDS
     assert {
@@ -728,41 +495,25 @@ def test_instr_uncache_owner_leaves_are_complete_and_preserve_sv_models():
         and row["Coverpoint"] == INSTR_UNCACHE_OWNER_COVERPOINT
         for row in pilot_rows.values()
     )
-    exact_index, group_bin_index = _pilot_mapping_indexes(pilot_rows)
 
     mapped_rows = {}
     with testpoint_path.open(encoding="utf-8-sig", newline="") as handle:
         for row in csv.DictReader(handle):
             bin_ids = (
-                _coverage_bin_ids(
-                    row["coverage"], pilot_rows, exact_index, group_bin_index
-                )
+                _legacy_bins_by_tp().get(row["TP_ID"], set())
                 & INSTR_UNCACHE_OWNER_BIN_IDS
             )
             if not bin_ids:
                 continue
             assert len(bin_ids) == 1, row["coverage"]
-            bin_id = bin_ids.pop()
+            bin_id, = bin_ids
             assert bin_id not in mapped_rows
-            pilot = pilot_rows[bin_id]
-            assert _coverage_matches_pilot_mapping(row["coverage"], pilot, bin_id)
+            check_sv_mapping(row["coverage"])
             assert row["status"] in {"MODELED", "PARTIAL", "HIT"}
             assert row["evidence"] == ""
             mapped_rows[bin_id] = row
 
     assert set(mapped_rows) == INSTR_UNCACHE_OWNER_BIN_IDS
-    assert all("sv-point:" in row["coverage"] for row in mapped_rows.values())
-    assert {
-        row["coverage"].split("sv-point:", 1)[1].split(":", 1)[0].strip()
-        for row in mapped_rows.values()
-    } == {
-        "ifu_cfvec_funcov.sv",
-        "ifu_uncache_transaction_funcov.sv",
-        "instr_uncache_entry_protocol_funcov.sv",
-    }
-    assert sum(row["status"] == "HIT" for row in mapped_rows.values()) == 38
-    assert sum(row["status"] == "MODELED" for row in mapped_rows.values()) == 0
-    assert sum(row["status"] == "PARTIAL" for row in mapped_rows.values()) == 0
 
 
 def test_pilot_schema_rejects_duplicate_bin_id(tmp_path):
@@ -790,9 +541,9 @@ def test_icache_mainpipe_s2_ecc_leaves_are_single_bin_and_match_registry():
     )
     with pilot_path.open(encoding="utf-8-sig", newline="") as handle:
         pilot_rows = {
-            row["Bin_ID"]: row
+            toffee_bin_id(row): row
             for row in csv.DictReader(handle)
-            if row["Bin_ID"] in ICACHE_MAINPIPE_S2_ECC_BIN_IDS
+            if toffee_bin_id(row) in ICACHE_MAINPIPE_S2_ECC_BIN_IDS
         }
     assert set(pilot_rows) == ICACHE_MAINPIPE_S2_ECC_BIN_IDS
 
@@ -800,13 +551,13 @@ def test_icache_mainpipe_s2_ecc_leaves_are_single_bin_and_match_registry():
     with testpoint_path.open(encoding="utf-8-sig", newline="") as handle:
         for row in csv.DictReader(handle):
             bin_ids = (
-                set(re.findall(r"BIN-\d+", row["coverage"]))
+                _legacy_bins_by_tp().get(row["TP_ID"], set())
                 & ICACHE_MAINPIPE_S2_ECC_BIN_IDS
             )
             if not bin_ids:
                 continue
             assert len(bin_ids) == 1, row["coverage"]
-            bin_id = bin_ids.pop()
+            bin_id, = bin_ids
             assert bin_id not in mapped_rows, bin_id
             assert all(
                 row[column].strip()
@@ -836,9 +587,9 @@ def test_icache_mainpipe_alignment_leaves_are_single_bin_and_match_registry():
     )
     with pilot_path.open(encoding="utf-8-sig", newline="") as handle:
         pilot_rows = {
-            row["Bin_ID"]: row
+            toffee_bin_id(row): row
             for row in csv.DictReader(handle)
-            if row["Bin_ID"] in ICACHE_MAINPIPE_ALIGNMENT_BIN_IDS
+            if toffee_bin_id(row) in ICACHE_MAINPIPE_ALIGNMENT_BIN_IDS
         }
     assert set(pilot_rows) == ICACHE_MAINPIPE_ALIGNMENT_BIN_IDS
 
@@ -846,13 +597,13 @@ def test_icache_mainpipe_alignment_leaves_are_single_bin_and_match_registry():
     with testpoint_path.open(encoding="utf-8-sig", newline="") as handle:
         for row in csv.DictReader(handle):
             bin_ids = (
-                set(re.findall(r"BIN-\d+", row["coverage"]))
+                _legacy_bins_by_tp().get(row["TP_ID"], set())
                 & ICACHE_MAINPIPE_ALIGNMENT_BIN_IDS
             )
             if not bin_ids:
                 continue
             assert len(bin_ids) == 1, row["coverage"]
-            bin_id = bin_ids.pop()
+            bin_id, = bin_ids
             assert bin_id not in mapped_rows, bin_id
             assert all(
                 row[column].strip()
@@ -882,28 +633,24 @@ def test_ifu_predecode_and_two_fetch_leaves_are_single_bin_and_actionable():
     )
 
     with pilot_path.open(encoding="utf-8-sig", newline="") as handle:
-        pilot_rows = {row["Bin_ID"]: row for row in csv.DictReader(handle) if row["Bin_ID"] in IFU_FUNCOV_BIN_IDS}
+        pilot_rows = {toffee_bin_id(row): row for row in csv.DictReader(handle) if toffee_bin_id(row) in IFU_FUNCOV_BIN_IDS}
 
     assert set(pilot_rows) == IFU_FUNCOV_BIN_IDS
-    exact_index, group_bin_index = _pilot_mapping_indexes(pilot_rows)
 
     mapped_rows = {}
     with testpoint_path.open(encoding="utf-8-sig", newline="") as handle:
         for row in csv.DictReader(handle):
-            bin_ids = _coverage_bin_ids(
-                row["coverage"], pilot_rows, exact_index, group_bin_index
-            ) & IFU_FUNCOV_BIN_IDS
+            bin_ids = _legacy_bins_by_tp().get(row["TP_ID"], set()) & IFU_FUNCOV_BIN_IDS
             if not bin_ids:
                 continue
 
             assert len(bin_ids) == 1, row["coverage"]
-            bin_id = bin_ids.pop()
+            bin_id, = bin_ids
             assert bin_id not in mapped_rows, bin_id
             assert all(row[column].strip() for column in ("Condition", "Checkpoint", "Object"))
             assert "构造V3" not in row["Condition"] + row["Checkpoint"]
 
-            pilot = pilot_rows[bin_id]
-            assert _coverage_matches_pilot_mapping(row["coverage"], pilot, bin_id)
+            check_sv_mapping(row["coverage"])
             mapped_rows[bin_id] = row
 
     assert set(mapped_rows) == IFU_FUNCOV_BIN_IDS
@@ -922,34 +669,30 @@ def test_ifu_cacheable_pipeline_leaves_are_single_bin_and_match_registry():
 
     with pilot_path.open(encoding="utf-8-sig", newline="") as handle:
         pilot_rows = {
-            row["Bin_ID"]: row
+            toffee_bin_id(row): row
             for row in csv.DictReader(handle)
-            if row["Bin_ID"] in IFU_CACHEABLE_PIPELINE_BIN_IDS
+            if toffee_bin_id(row) in IFU_CACHEABLE_PIPELINE_BIN_IDS
         }
     assert set(pilot_rows) == IFU_CACHEABLE_PIPELINE_BIN_IDS
-    exact_index, group_bin_index = _pilot_mapping_indexes(pilot_rows)
 
     mapped_rows = {}
     with testpoint_path.open(encoding="utf-8-sig", newline="") as handle:
         for row in csv.DictReader(handle):
             bin_ids = (
-                _coverage_bin_ids(
-                    row["coverage"], pilot_rows, exact_index, group_bin_index
-                )
+                _legacy_bins_by_tp().get(row["TP_ID"], set())
                 & IFU_CACHEABLE_PIPELINE_BIN_IDS
             )
             if not bin_ids:
                 continue
             assert len(bin_ids) == 1, row["coverage"]
-            bin_id = bin_ids.pop()
+            bin_id, = bin_ids
             assert bin_id not in mapped_rows, bin_id
             assert all(
                 row[column].strip()
                 for column in ("Condition", "Checkpoint", "Object")
             )
 
-            pilot = pilot_rows[bin_id]
-            assert _coverage_matches_pilot_mapping(row["coverage"], pilot, bin_id)
+            check_sv_mapping(row["coverage"])
             assert row["status"] in ICACHE_MAPPED_STATUSES
             mapped_rows[bin_id] = row
 
@@ -969,9 +712,9 @@ def test_icache_prefetch_leaves_are_single_bin_and_match_registry():
 
     with pilot_path.open(encoding="utf-8-sig", newline="") as handle:
         pilot_rows = {
-            row["Bin_ID"]: row
+            toffee_bin_id(row): row
             for row in csv.DictReader(handle)
-            if row["Bin_ID"] in ICACHE_PREFETCH_FUNCOV_BIN_IDS
+            if toffee_bin_id(row) in ICACHE_PREFETCH_FUNCOV_BIN_IDS
         }
     assert set(pilot_rows) == ICACHE_PREFETCH_FUNCOV_BIN_IDS
 
@@ -985,7 +728,7 @@ def test_icache_prefetch_leaves_are_single_bin_and_match_registry():
             if not bin_ids:
                 continue
             assert len(bin_ids) == 1, row["coverage"]
-            bin_id = bin_ids.pop()
+            bin_id, = bin_ids
             assert bin_id not in mapped_rows, bin_id
             assert all(
                 row[column].strip()
@@ -1017,9 +760,9 @@ def test_icache_missunit_leaves_are_single_bin_and_match_registry():
 
     with pilot_path.open(encoding="utf-8-sig", newline="") as handle:
         pilot_rows = {
-            row["Bin_ID"]: row
+            toffee_bin_id(row): row
             for row in csv.DictReader(handle)
-            if row["Bin_ID"] in ICACHE_MISSUNIT_FUNCOV_BIN_IDS
+            if toffee_bin_id(row) in ICACHE_MISSUNIT_FUNCOV_BIN_IDS
         }
     assert set(pilot_rows) == ICACHE_MISSUNIT_FUNCOV_BIN_IDS
 
@@ -1030,7 +773,7 @@ def test_icache_missunit_leaves_are_single_bin_and_match_registry():
             if not bin_ids:
                 continue
             assert len(bin_ids) == 1, row["coverage"]
-            bin_id = bin_ids.pop()
+            bin_id, = bin_ids
             assert bin_id not in mapped_rows, bin_id
             assert all(row[column].strip() for column in ("Condition", "Checkpoint", "Object"))
             pilot = pilot_rows[bin_id]
@@ -1077,9 +820,9 @@ def test_icache_waylookup_leaves_are_single_bin_and_match_registry():
 
     with pilot_path.open(encoding="utf-8-sig", newline="") as handle:
         pilot_rows = {
-            row["Bin_ID"]: row
+            toffee_bin_id(row): row
             for row in csv.DictReader(handle)
-            if row["Bin_ID"] in ICACHE_WAYLOOKUP_FUNCOV_BIN_IDS
+            if toffee_bin_id(row) in ICACHE_WAYLOOKUP_FUNCOV_BIN_IDS
         }
     assert set(pilot_rows) == ICACHE_WAYLOOKUP_FUNCOV_BIN_IDS
 
@@ -1090,7 +833,7 @@ def test_icache_waylookup_leaves_are_single_bin_and_match_registry():
             if not bin_ids:
                 continue
             assert len(bin_ids) == 1, row["coverage"]
-            bin_id = bin_ids.pop()
+            bin_id, = bin_ids
             assert bin_id not in mapped_rows, bin_id
             assert all(row[column].strip() for column in ("Condition", "Checkpoint", "Object"))
             pilot = pilot_rows[bin_id]
@@ -1118,9 +861,9 @@ def test_icache_hitmiss_leaves_are_single_bin_and_match_registry():
 
     with pilot_path.open(encoding="utf-8-sig", newline="") as handle:
         pilot_rows = {
-            row["Bin_ID"]: row
+            toffee_bin_id(row): row
             for row in csv.DictReader(handle)
-            if row["Bin_ID"] in ICACHE_HITMISS_FUNCOV_BIN_IDS
+            if toffee_bin_id(row) in ICACHE_HITMISS_FUNCOV_BIN_IDS
         }
     assert set(pilot_rows) == ICACHE_HITMISS_FUNCOV_BIN_IDS
 
@@ -1131,7 +874,7 @@ def test_icache_hitmiss_leaves_are_single_bin_and_match_registry():
             if not bin_ids:
                 continue
             assert len(bin_ids) == 1, row["coverage"]
-            bin_id = bin_ids.pop()
+            bin_id, = bin_ids
             assert bin_id not in mapped_rows, bin_id
             assert all(row[column].strip() for column in ("Condition", "Checkpoint", "Object"))
             pilot = pilot_rows[bin_id]
@@ -1177,3 +920,20 @@ def test_canonical_scope_survives_row_movement_and_rejects_missing_or_duplicate(
         _canonical_ifu_blocks([*rows, target])
     with pytest.raises(AssertionError, match="missing canonical bins"):
         _canonical_ifu_blocks([row for row in rows if row is not target])
+
+
+def test_legacy_toffee_ids_remain_unique_for_shared_testpoints():
+    bins = _legacy_bins_by_tp()
+    assert bins["ATP-PMP-ATTR-006"] == {"BIN-422"}
+    assert bins["CCH-IC-MISS-035"] == {f"BIN-{i}" for i in range(1187, 1193)}
+    assert len(set().union(*bins.values())) == 626
+
+
+def test_sv_mapping_rejects_missing_or_invalid_references():
+    ref = "sv-point: mmio_fetch_funcov.sv:ifu_uncache_ordering_cg.pbmt_io_wait_cp.pbmt_io_wait_commit"
+    check_sv_mapping(ref)
+    with pytest.raises(AssertionError):
+        check_sv_mapping("BIN-422")
+    for token in ("ifu_uncache_ordering_cg", "pbmt_io_wait_cp", "pbmt_io_wait_commit"):
+        with pytest.raises(AssertionError):
+            check_sv_mapping(ref.replace(token, "unknown"))

@@ -11,6 +11,7 @@ from env.funcov.py.ifu.compact_funcov import _read_ifu_internal_with_path, _read
 from env.model.golden_trace import GoldenTrace, TraceEntry
 from env.sequences import LoadProgramSequence
 from env.support.pc_utils import fold_pc
+from tests.py.support.dut_support import DutSignals
 from tests.py.jiabowen.test_ifu_predchecker_v3_dut import _BASE, _CNOP, _jal_x0
 
 
@@ -42,7 +43,7 @@ def test_backend_redirect_wins_younger_checker_writeback(env):
     paths, timeline, collisions = {}, [], []
     source_entries, backend_redirects, checker_requests = [], [], []
     pending = None
-    recorder = env.functional_coverage
+    recorder = DutSignals(env)
 
     def ifu(stem):
         value, path = _read_ifu_internal_with_path(recorder, env.dut, stem)
@@ -245,7 +246,4 @@ def test_backend_redirect_wins_younger_checker_writeback(env):
         "trace_cursor": trace.cursor, "source": source_entries[0],
         "post_recovery_pcs": [item.pc for item in recovered], "signal_paths": dict(paths),
     })
-    for bin_id in ("BIN-949", "BIN-995"):
-        spec = recorder.definition_by_bin_id[bin_id]
-        assert recorder.key_hit(spec.coverage_group, spec.bin_name, coverpoint=spec.coverpoint)
     assert not env.monitor.get_errors()

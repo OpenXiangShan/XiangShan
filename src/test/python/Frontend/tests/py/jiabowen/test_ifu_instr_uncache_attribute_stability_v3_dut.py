@@ -61,7 +61,7 @@ def test_pma_mmio_tl_a_backpressure_holds_user_attributes(env) -> None:
     assert int(env.uncache_if.a_valid.value) == 1
     paddr = int(env.uncache_if.a_bits_address.value)
     env.backend_model.set_can_accept(0)
-    snapshot = owner._snapshot(env.functional_coverage, env.dut)
+    snapshot = owner._snapshot(None, env.dut)
     assert snapshot["s2_instr_pc"] is not None
     expected_pc = int(snapshot["s2_instr_pc"]) << 1
     before_observations = len(env.monitor.observations)
@@ -77,12 +77,12 @@ def test_pma_mmio_tl_a_backpressure_holds_user_attributes(env) -> None:
 def _check_stalled_user_attributes(env, *, paddr: int, expected: tuple[int, int]) -> None:
     before = dict(env.uncache_agent.get_stats())
 
-    first_snapshot = owner._snapshot(env.functional_coverage, env.dut)
+    first_snapshot = owner._snapshot(None, env.dut)
     if (
         first_snapshot["tl_a_mem_back_type_mm"] is None
         or first_snapshot["tl_a_mem_page_type_nc"] is None
     ):
-        env.functional_coverage.risk_observations.append(
+        env._emit_event("dut.diagnostic",
             {
                 "cycle": int(env.current_cycle),
                 "risk": "instruncache_tl_a_user_attributes_unavailable",
@@ -106,7 +106,7 @@ def _check_stalled_user_attributes(env, *, paddr: int, expected: tuple[int, int]
 
     samples = []
     for _ in range(8):
-        snapshot = owner._snapshot(env.functional_coverage, env.dut)
+        snapshot = owner._snapshot(None, env.dut)
         # Independent public-port canary: the sampler alias must resolve to
         # the actual TL payload in this same pre-step phase.
         for field, path in _USER_PORTS.items():
@@ -129,8 +129,6 @@ def _check_stalled_user_attributes(env, *, paddr: int, expected: tuple[int, int]
     assert {sample["mem_back_type_mm"] for sample in samples} == {expected[0]}, samples
     assert {sample["mem_page_type_nc"] for sample in samples} == {expected[1]}, samples
     assert int(env.uncache_agent.get_stats()["req_count"]) == int(before["req_count"])
-    for leaf in (2, 3, 36, 37):
-        assert env.functional_coverage.key_hit(_GROUP, f"instruncache_leaf_{leaf:03d}")
 
     env.uncache_agent.set_a_ready(None)
     assert uncache._wait_for_request_addr(

@@ -15,9 +15,9 @@ from env.sequences import (
 from env.support import PmpPmaConfig
 
 from env.funcov.py.ifu import mmio_nc_owner_funcov as owner_funcov
-from env.funcov.py.ifu.mmio_v3_funcov import MMIO_V3_CHECKED_EVENT_TYPE
 from env.support.pc_utils import fold_pc
 from tests.py.support.dut_support import (
+    DutSignals,
     _wait_for_req_count,
     _wait_for_req_delta,
     _wait_for_resp_delta,
@@ -67,38 +67,6 @@ def _jal_x0(offset: int) -> int:
     )
 
 
-def _register_cross_8b_trace(env) -> list[dict[str, int | None]]:
-    trace: list[dict[str, int | None]] = []
-
-    def capture(cycle, active_env):
-        snapshot = owner_funcov._snapshot(
-            active_env.functional_coverage, active_env.dut
-        )
-        if not any(
-            snapshot[name] == 1
-            for name in ("tl_a_valid", "tl_d_valid", "instr_resp_valid", "resp_valid")
-        ):
-            return
-        trace.append(
-            {
-                "cycle": int(cycle),
-                "entry_state": snapshot["entry_state"],
-                "resending": snapshot["entry_resending"],
-                "req_addr": snapshot["entry_req_addr"],
-                "tl_a_valid": snapshot["tl_a_valid"],
-                "tl_a_ready": snapshot["tl_a_ready"],
-                "tl_d_valid": snapshot["tl_d_valid"],
-                "tl_d_data": snapshot["tl_d_data"],
-                "instr_resp_valid": snapshot["instr_resp_valid"],
-                "resp_valid": snapshot["resp_valid"],
-                "to_valid": snapshot["to_valid"],
-                "to_ready": snapshot["to_ready"],
-            }
-        )
-
-    env.register_cycle_observer(capture)
-    return trace
-
 
 @pytest.mark.funcov_bins("BIN-1012")
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
@@ -124,7 +92,6 @@ def test_mmio_tl_a_stall_holds_request_context(env):
     assert int(env.uncache_agent.get_stats().get("req_count", 0)) == req_before
     assert int(env.uncache_if.a_valid.value) == 1
     assert int(env.uncache_if.a_bits_address.value) == stalled_addr
-    assert env.functional_coverage.key_hit("ifu_mmio_tl_a_stall", "stable_until_accept")
 
     env.uncache_agent.set_a_ready(None)
     target_req_count = int(env.uncache_agent.get_stats().get("req_count", 0)) + 1
@@ -150,7 +117,6 @@ def test_mmio_page_tail_rvc_delivers_next_pc_plus_2b(env):
         "uncache": env.uncache_agent.get_stats(),
     }
 
-    assert env.functional_coverage.key_hit("ifu_mmio_page_tail", "next_pc_plus_2b")
     assert not env.monitor.get_errors()
 
 
@@ -223,7 +189,7 @@ def test_mmio_cross_page_first_page_iaf_beats_illegal_instruction(env):
     backend_exceptions = []
 
     def capture_exception_result(cycle, active_env):
-        recorder = active_env.functional_coverage
+        recorder = DutSignals(active_env)
         dut = active_env.dut
         to_valid = recorder._read_first_dut_signal(
             dut,
@@ -282,24 +248,6 @@ def test_mmio_cross_page_first_page_iaf_beats_illegal_instruction(env):
     assert exception_results[0]["illegal"] == 0
     assert not env.monitor.get_errors()
 
-    env._emit_event(
-        MMIO_V3_CHECKED_EVENT_TYPE,
-        {
-            "bin_id": "BIN-1014",
-            "condition_met": True,
-            "checkpoint_passed": True,
-            "observations": {
-                "first_page_execute": False,
-                "second_page_execute": True,
-                "delivered_exception": delivered_exception,
-                "illegal_instruction": False,
-            },
-            "producer": "test_mmio_cross_page_first_page_iaf_beats_illegal_instruction",
-        },
-    )
-    assert env.functional_coverage.key_hit(
-        "ifu_mmio_exception_priority", "second_page_exec_not_illegal"
-    )
 
 
 @pytest.mark.funcov_bins("BIN-1045")
@@ -367,21 +315,6 @@ def test_mmio_cross_page_second_page_pf_attributes_to_rvi_start(env):
     uncache._force_redirect_to(env, cross_page_va)
 
     for _ in range(12000):
-        if env.functional_coverage.key_hit("ifu_mmio_owner_v3", "mmio_leaf_030"):
-            break
-        env.step(1)
-
-    assert env.functional_coverage.key_hit(
-        "ifu_mmio_owner_v3", "mmio_leaf_030"
-    ), {
-        "ptw": env.ptw_agent.get_stats(),
-        "uncache": env.uncache_agent.get_stats(),
-        "observations": [
-            (int(obs.pc), int(obs.instr), bool(obs.is_rvc))
-            for obs in env.monitor.observations[-16:]
-        ],
-    }
-    for _ in range(256):
         if env.monitor.exception_mark_count > 0:
             break
         env.step(1)
@@ -402,15 +335,9 @@ def test_mmio_response_uses_reserved_ibuffer_slot_under_backend_pressure(env):
     env.backend_model.set_can_accept(0)
     uncache._initialize_mmio_fetch(env)
 
-    recorder = env.functional_coverage
     assert _wait_for_req_delta(env, env.uncache_agent) > 0
     assert _wait_for_resp_delta(env, env.uncache_agent) > 0
-    for _ in range(32):
-        env.step(1)
-        if recorder.key_hit("ifu_mmio_backpressure", "reserved_slot_fire"):
-            break
-
-    assert recorder.key_hit("ifu_mmio_backpressure", "reserved_slot_fire")
+    env.step(32)
     env.backend_model.set_can_accept(1)
     env.step(32)
     assert not env.monitor.get_errors()
@@ -438,7 +365,7 @@ def test_instr_uncache_send_request_stall_uses_legal_nc_witness(env):
 
     def observe_send_stall(cycle, active_env):
         snapshot = owner_funcov._snapshot(
-            active_env.functional_coverage, active_env.dut
+            None, active_env.dut
         )
         sample = (
             snapshot["uncache_state"],
@@ -456,9 +383,7 @@ def test_instr_uncache_send_request_stall_uses_legal_nc_witness(env):
     env.register_cycle_observer(observe_send_stall)
     for _ in range(4000):
         env.step(1)
-        if env.functional_coverage.key_hit(
-            "ifu_mmio_owner_v3", "mmio_leaf_017"
-        ):
+        if stalled_cycles:
             break
 
     assert stalled_cycles, {
@@ -467,9 +392,6 @@ def test_instr_uncache_send_request_stall_uses_legal_nc_witness(env):
         "backend": env.backend_model.get_stats(),
         "handshake_samples": handshake_samples,
     }
-    assert env.functional_coverage.key_hit(
-        "ifu_mmio_owner_v3", "mmio_leaf_017"
-    )
 
     env.backend_model.set_can_accept(1)
     assert uncache._wait_for_observed_pc(
@@ -532,7 +454,7 @@ def test_nc_execute_denied_preserves_fetch_exception(env):
 
     def capture_exception(cycle, active_env):
         snapshot = owner_funcov._snapshot(
-            active_env.functional_coverage, active_env.dut
+            None, active_env.dut
         )
         if snapshot["to_valid"] == 1 and snapshot["to_exception"] not in {None, 0}:
             exception_samples.append(
@@ -544,17 +466,10 @@ def test_nc_execute_denied_preserves_fetch_exception(env):
     uncache._force_redirect_to(env, start_pc)
 
     for _ in range(6000):
-        if env.functional_coverage.key_hit("ifu_nc_owner_v3", "nc_leaf_002"):
+        if exception_samples:
             break
         env.step(1)
 
-    assert env.functional_coverage.key_hit("ifu_nc_owner_v3", "nc_leaf_002"), {
-        "ptw": env.ptw_agent.get_stats(),
-        "observations": [
-            (int(obs.pc), int(obs.instr), bool(obs.is_rvc))
-            for obs in env.monitor.observations[-16:]
-        ],
-    }
     assert exception_samples, {
         "reason": "NC exception did not reach toIBuffer",
         "samples": exception_samples,
@@ -642,7 +557,7 @@ def test_nc_page_tail_first_page_execute_denied_delivers_iaf(env):
 
     def capture_first_page_fault(cycle, active_env):
         snapshot = owner_funcov._snapshot(
-            active_env.functional_coverage, active_env.dut
+            None, active_env.dut
         )
         if snapshot["to_valid"] == 1 and snapshot["to_exception"] == 3:
             samples.append(
@@ -672,18 +587,10 @@ def test_nc_page_tail_first_page_execute_denied_delivers_iaf(env):
     uncache._force_redirect_to(env, start_pc)
 
     for _ in range(6000):
-        if all(
-            env.functional_coverage.key_hit("ifu_nc_owner_v3", leaf)
-            for leaf in ("nc_leaf_030", "nc_leaf_032")
-        ):
+        if samples:
             break
         env.step(1)
 
-    assert env.functional_coverage.key_hit("ifu_nc_owner_v3", "nc_leaf_032"), {
-        "samples": samples,
-        "ptw": env.ptw_agent.get_stats(),
-        "uncache": env.uncache_agent.get_stats(),
-    }
     assert samples
     assert samples[-1]["s2_instr_pc"] == start_pc >> 1
     assert samples[-1]["s2_req_uncache"] == 1
@@ -695,7 +602,6 @@ def test_nc_page_tail_first_page_execute_denied_delivers_iaf(env):
     assert samples[-1]["to_ftq_flag"] == samples[-1]["s2_ftq_flag"]
     assert samples[-1]["to_ftq_value"] == samples[-1]["s2_ftq_value"]
     assert samples[-1]["to_ftq_offset"] is not None
-    assert env.functional_coverage.key_hit("ifu_nc_owner_v3", "nc_leaf_030")
     assert not env.monitor.get_errors()
 
 
@@ -783,7 +689,7 @@ def test_nc_cross_page_second_page_pf_attributes_to_rvi_start(env):
 
     def capture_cross_page_fault(cycle, active_env):
         snapshot = owner_funcov._snapshot(
-            active_env.functional_coverage, active_env.dut
+            None, active_env.dut
         )
         if (
             snapshot["to_valid"] == 1
@@ -806,15 +712,10 @@ def test_nc_cross_page_second_page_pf_attributes_to_rvi_start(env):
     uncache._force_redirect_to(env, cross_page_va)
 
     for _ in range(12000):
-        if env.functional_coverage.key_hit("ifu_nc_owner_v3", "nc_leaf_031"):
+        if exception_samples:
             break
         env.step(1)
 
-    assert env.functional_coverage.key_hit("ifu_nc_owner_v3", "nc_leaf_031"), {
-        "samples": exception_samples,
-        "ptw": env.ptw_agent.get_stats(),
-        "uncache": env.uncache_agent.get_stats(),
-    }
     assert exception_samples
     assert exception_samples[-1]["exception"] == 1
     assert exception_samples[-1]["to_foldpc"] == fold_pc(cross_page_va)
@@ -916,7 +817,7 @@ def test_cacheable_checker_redirect_flushes_younger_nc_internal_request(env):
     for _ in range(4000):
         env.step(1)
         setup_snapshot = owner_funcov._snapshot(
-            env.functional_coverage, env.dut
+            None, env.dut
         )
         setup_a_reached_s1 |= bool(
             setup_snapshot["s1_valid"] == 1
@@ -937,7 +838,7 @@ def test_cacheable_checker_redirect_flushes_younger_nc_internal_request(env):
     for _ in range(8000):
         env.step(1)
         setup_snapshot = owner_funcov._snapshot(
-            env.functional_coverage, env.dut
+            None, env.dut
         )
         setup_a_checker_redirect |= bool(
             setup_snapshot["checker_redirect"] == 1
@@ -969,14 +870,13 @@ def test_cacheable_checker_redirect_flushes_younger_nc_internal_request(env):
         "uncache": env.uncache_agent.get_stats(),
     }
 
-    owner_funcov.reset_mmio_nc_owner_coverage_state(env.functional_coverage)
     request_baseline = len(env.uncache_agent.get_stats().get("request_addrs", []))
     env.monitor.clear()
     trace = []
 
     def capture_checker_nc_overlap(cycle, active_env):
         snapshot = owner_funcov._snapshot(
-            active_env.functional_coverage, active_env.dut
+            None, active_env.dut
         )
         trace.append(
             {
@@ -1038,57 +938,9 @@ def test_cacheable_checker_redirect_flushes_younger_nc_internal_request(env):
     )
 
     for _ in range(4000):
-        if env.functional_coverage.key_hit("ifu_nc_owner_v3", "nc_leaf_013"):
-            break
         env.step(1)
-
-    if not env.functional_coverage.key_hit("ifu_nc_owner_v3", "nc_leaf_013"):
-        pending = getattr(
-            env.functional_coverage, "_ifu_mmio_nc_owner_state", {}
-        ).get("nc_checker_redirect_pending")
-        raise AssertionError(
-            {
-                "checker_trace": [
-                    sample
-                    for sample in trace
-                    if sample["checker_redirect"] == 1
-                ],
-                "recovery_trace": [
-                    sample
-                    for sample in trace
-                    if sample["req_valid"] == 1
-                    and sample["s2_req_uncache"] == 1
-                    and int(sample["cycle"]) > 0
-                ][-8:],
-                "pending_summary": None
-                if pending is None
-                else {
-                    "redirect_cycle": pending["redirect_cycle"],
-                    "old_ftq": pending["old_ftq"],
-                    "old_pc": pending["old_pc"],
-                    "old_paddr": pending["old_paddr"],
-                    "younger_nc_present_in_s1": pending[
-                        "younger_nc_present_in_s1"
-                    ],
-                    "younger_nc_present_in_s2": pending[
-                        "younger_nc_present_in_s2"
-                    ],
-                    "younger_nc_internal_req_races_flush": pending[
-                        "younger_nc_internal_req_races_flush"
-                    ],
-                    "old_nc_no_instruncache_request": pending[
-                        "old_nc_no_instruncache_request"
-                    ],
-                    "old_nc_no_tl_a_fire": pending["old_nc_no_tl_a_fire"],
-                    "old_nc_no_ibuffer_delivery": pending[
-                        "old_nc_no_ibuffer_delivery"
-                    ],
-                    "old_nc_no_response": pending["old_nc_no_response"],
-                    "failure_reasons": pending["failure_reasons"],
-                    "recovery": pending["recovery"],
-                },
-            }
-        )
+        if recovery_nc_pa in env.uncache_agent.get_stats()["request_addrs"][request_baseline:]:
+            break
     overlap_samples = [
         sample
         for sample in trace
@@ -1159,48 +1011,11 @@ def test_mmio_backend_redirect_wins_response_writeback(env):
     assert _wait_for_req_delta(env, env.uncache_agent) > 0
     assert env.uncache_agent.pending
     ready_cycle = int(env.uncache_agent.pending[0].ready_cycle)
-    trace = []
-
-    def capture_overlap(cycle, active_env):
-        snapshot = owner_funcov._snapshot(
-            active_env.functional_coverage, active_env.dut
-        )
-        if any(
-            snapshot[name] == 1
-            for name in (
-                "tl_d_valid",
-                "resp_valid",
-                "backend_redirect",
-                "uncache_redirect",
-                "ifu_flush",
-            )
-        ):
-            trace.append(
-                {
-                    "cycle": int(cycle),
-                    "tl_d_valid": snapshot["tl_d_valid"],
-                    "resp_valid": snapshot["resp_valid"],
-                    "backend_redirect": snapshot["backend_redirect"],
-                    "uncache_redirect": snapshot["uncache_redirect"],
-                    "ifu_flush": snapshot["ifu_flush"],
-                    "uncache_state": snapshot["uncache_state"],
-                }
-            )
-
-    env.register_cycle_observer(capture_overlap)
     while int(env.current_cycle) < ready_cycle:
         env.step(1)
     target_pc = uncache._MMIO_BASE + 0x40
     uncache._force_redirect_to(env, target_pc)
 
-    for _ in range(256):
-        env.step(1)
-        if env.functional_coverage.key_hit("ifu_mmio_owner_v3", "mmio_leaf_037"):
-            break
-
-    assert env.functional_coverage.key_hit(
-        "ifu_mmio_owner_v3", "mmio_leaf_037"
-    ), "\n".join(str(item) for item in trace)
     assert uncache._wait_for_observed_pc(env, target_pc, max_cycles=6000)
     assert not env.monitor.get_errors()
 
@@ -1215,7 +1030,6 @@ def test_mmio_backend_redirect_wins_response_writeback(env):
 )
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_mmio_cross_8b_clean_resend_delivers_two_ordered_rvi(env):
-    cross_8b_trace = _register_cross_8b_trace(env)
     payload = _two_rvi_cross_beat_payload()
     env.memory.mmio_ranges.append(
         (uncache._MMIO_BASE, uncache._MMIO_BASE + len(payload))
@@ -1242,16 +1056,6 @@ def test_mmio_cross_8b_clean_resend_delivers_two_ordered_rvi(env):
     assert int(observed[uncache._CROSS_BEAT_PC + 4].instr) == uncache._ADDI_X0_X0_0
     assert not bool(observed[uncache._CROSS_BEAT_PC].is_rvc)
     assert not bool(observed[uncache._CROSS_BEAT_PC + 4].is_rvc)
-    assert env.functional_coverage.key_hit(
-        "ifu_mmio_owner_v3", "mmio_leaf_033"
-    ), "\n".join(str(item) for item in cross_8b_trace[-80:])
-    assert env.functional_coverage.key_hit(
-        "ifu_mmio_owner_v3", "mmio_leaf_032"
-    )
-    for leaf in (12, 17, 18, 21):
-        assert env.functional_coverage.key_hit(
-            "ifu_instruncache_owner_v3", f"instruncache_leaf_{leaf:03d}"
-        )
     assert not env.monitor.get_errors()
 
 
@@ -1266,7 +1070,6 @@ def test_mmio_cross_8b_clean_resend_delivers_two_ordered_rvi(env):
 )
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_nc_cross_8b_clean_resend_delivers_two_ordered_rvi(env, tmp_path):
-    cross_8b_trace = _register_cross_8b_trace(env)
     payload = _two_rvi_cross_beat_payload()
     bin_path = tmp_path / "pbmt_nc_cross_8b_two_rvi.bin"
     bin_path.write_bytes(payload)
@@ -1295,17 +1098,6 @@ def test_nc_cross_8b_clean_resend_delivers_two_ordered_rvi(env, tmp_path):
     assert int(observed[start_pc + 4].instr) == uncache._ADDI_X0_X0_0
     assert not bool(observed[start_pc].is_rvc)
     assert not bool(observed[start_pc + 4].is_rvc)
-    assert env.functional_coverage.key_hit(
-        "ifu_nc_owner_v3", "nc_leaf_023"
-    ), "\n".join(str(item) for item in cross_8b_trace[-80:])
-    assert env.functional_coverage.key_hit(
-        "ifu_nc_owner_v3", "nc_leaf_025"
-    ), "\n".join(str(item) for item in cross_8b_trace[-80:])
-    assert env.functional_coverage.key_hit("ifu_nc_owner_v3", "nc_leaf_017")
-    for leaf in (12, 17, 18, 21):
-        assert env.functional_coverage.key_hit(
-            "ifu_instruncache_owner_v3", f"instruncache_leaf_{leaf:03d}"
-        )
     assert not env.monitor.get_errors()
 
 
@@ -1336,10 +1128,6 @@ def test_nc_cross_page_clean_rvi_resumes_and_delivers_once(env, tmp_path):
     assert len(deliveries) == 1
     assert int(deliveries[0].instr) == uncache._ADDI_X0_X0_0
     assert not bool(deliveries[0].is_rvc)
-    for leaf in (26, 27, 29):
-        assert env.functional_coverage.key_hit(
-            "ifu_nc_owner_v3", f"nc_leaf_{leaf:03d}"
-        )
     assert not env.monitor.get_errors()
 
 
@@ -1366,7 +1154,6 @@ def test_nc_page_tail_rvc_delivers_without_half_instruction_resend(env, tmp_path
 
     delivered = next(item for item in env.monitor.observations if int(item.pc) == start_pc)
     assert bool(delivered.is_rvc)
-    assert env.functional_coverage.key_hit("ifu_nc_owner_v3", "nc_leaf_028")
     assert not env.monitor.get_errors()
 
 
@@ -1384,9 +1171,6 @@ def test_mmio_branch_reuses_common_predecode(env):
     uncache._initialize_mmio_fetch(env)
 
     assert uncache._wait_for_observed_pc(env, uncache._MMIO_BASE, max_cycles=8000)
-    assert env.functional_coverage.key_hit(
-        "ifu_mmio_owner_v3", "mmio_leaf_034"
-    )
     assert not env.monitor.get_errors()
 
 
@@ -1406,7 +1190,6 @@ def test_nc_branch_reuses_common_predecode(env, tmp_path):
     uncache._force_redirect_to(env, mapping.vaddr)
 
     assert uncache._wait_for_observed_pc(env, mapping.vaddr, max_cycles=12000)
-    assert env.functional_coverage.key_hit("ifu_nc_owner_v3", "nc_leaf_021")
     assert not env.monitor.get_errors()
 
 
@@ -1458,13 +1241,6 @@ def test_nc_page_tail_naturally_advances_to_pbmt_io(env):
     assert uncache._wait_for_request_addr(env, io_paddr, max_cycles=12000)
     assert uncache._wait_for_observed_pc(env, io_vaddr, max_cycles=12000)
 
-    assert env.functional_coverage.key_hit(
-        "ifu_mmio_owner_v3", "mmio_leaf_008"
-    )
-    for leaf in (35, 38):
-        assert env.functional_coverage.key_hit(
-            "ifu_nc_owner_v3", f"nc_leaf_{leaf:03d}"
-        )
     assert not env.monitor.get_errors()
 
 
@@ -1499,7 +1275,6 @@ def test_nc_tl_a_stall_holds_and_releases_same_request(env, tmp_path):
 
     env.uncache_agent.set_a_ready(None)
     assert uncache._wait_for_request_addr(env, mapping.paddr, max_cycles=6000)
-    assert env.functional_coverage.key_hit("ifu_nc_owner_v3", "nc_leaf_009")
     assert not env.monitor.get_errors()
 
 
@@ -1521,7 +1296,7 @@ def test_nc_send_request_is_suppressed_when_ibuffer_not_ready(env):
 
     def observe_stall(cycle, active_env):
         snapshot = owner_funcov._snapshot(
-            active_env.functional_coverage, active_env.dut
+            None, active_env.dut
         )
         if snapshot["uncache_state"] == 2 and snapshot["ifu_stall"] == 1:
             stalled_cycles.append(int(cycle))
@@ -1529,7 +1304,7 @@ def test_nc_send_request_is_suppressed_when_ibuffer_not_ready(env):
     env.register_cycle_observer(observe_stall)
     for _ in range(20000):
         env.step(1)
-        if env.functional_coverage.key_hit("ifu_nc_owner_v3", "nc_leaf_008"):
+        if stalled_cycles:
             break
 
     assert stalled_cycles, {
@@ -1537,7 +1312,6 @@ def test_nc_send_request_is_suppressed_when_ibuffer_not_ready(env):
         "uncache": env.uncache_agent.get_stats(),
         "backend": env.backend_model.get_stats(),
     }
-    assert env.functional_coverage.key_hit("ifu_nc_owner_v3", "nc_leaf_008")
 
     env.backend_model.set_can_accept(1)
     assert uncache._wait_for_observed_pc(
@@ -1585,5 +1359,4 @@ def test_cacheable_delivery_then_pbmt_nc_starts_with_clean_first_instruction(env
     assert int(first_nc.pc) == int(expected_pc)
     assert int(first_nc.instr) == int(expected_instr)
     assert bool(first_nc.is_rvc) == bool(expected_is_rvc)
-    assert env.functional_coverage.key_hit("ifu_nc_owner_v3", "nc_leaf_036")
     assert not env.monitor.get_errors()

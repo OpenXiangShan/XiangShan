@@ -11,6 +11,7 @@ from env.funcov.py.ifu.compact_funcov import (
     _gpf_metadata_delivery_scope,
     _read_ifu_internal_with_path,
 )
+from tests.py.support.dut_support import DutSignals
 from tests.py.support.ifu_exception_scope import assert_no_effective_ifu_exception
 from tests.py.translation import test_address_translation_context_switch as context
 from tests.py.support import gstage_provenance as gstage
@@ -62,7 +63,7 @@ def _capture_metadata(env):
         state = {"cycle": int(cycle)}
         for stem in stems:
             value, path = _read_ifu_internal_with_path(
-                active_env.functional_coverage, active_env.dut, stem
+                DutSignals(active_env), active_env.dut, stem
             )
             assert value is not None, {"missing_metadata_probe": stem}
             state[stem] = int(value)
@@ -79,7 +80,7 @@ def _capture_metadata(env):
                 "Frontend_top.Frontend.inner_ifu.__Vtogcov__",
             ):
                 path = prefix + stem
-                value = active_env.functional_coverage._try_read_dut_signal(active_env.dut, path)
+                value = DutSignals(active_env)._try_read_dut_signal(active_env.dut, path)
                 if value is not None:
                     readable[path] = int(value)
                     assert int(value) == state[stem], {"alias_disagreement": readable, "stem": stem}
@@ -101,7 +102,7 @@ def _capture_metadata(env):
                                f"io_toIBuffer_bits_foldpc_{lane}")
             for stem in lane_stems:
                 value, path = _read_ifu_internal_with_path(
-                    active_env.functional_coverage, active_env.dut, stem)
+                    DutSignals(active_env), active_env.dut, stem)
                 assert value is not None, {"missing_metadata_probe": stem}
                 state[stem] = int(value)
                 paths[stem] = path
@@ -124,20 +125,9 @@ def _save_review(env, records, component):
         r["io_toIBuffer_bits_exceptionType_value"]
         or r["io_toIBuffer_bits_hasSatpFlush"]
     )]
-    expected = {
-        "satp_without_fault": {"satp_flush"}, "vs_nonleaf_gpf": {"gpaddr", "vs_nonleaf_pte"},
-        "backend_fault": {"backend_exception"}, "cross_page": {"cross_page"},
-    }[component]
-    sink = env.functional_coverage.toffee_sink
-    assert expected <= set(getattr(sink, "_ifu_exception_metadata_checks", ()))
     env._emit_event("ifu.exception_metadata_component_review", {
         "component": component, "transactions": interesting,
-        "sampler_checks": sorted(getattr(sink, "_ifu_exception_metadata_checks", ())),
-        "component_witnesses": dict(getattr(sink, "_ifu_exception_metadata_witnesses", {})),
-        "missing_probes": sorted(getattr(sink, "_ifu_exception_metadata_gaps", ())),
-        "coverage_promotion": "none: partial BIN-954 diagnostic",
     })
-    assert not env.functional_coverage.contract_errors, env.functional_coverage.contract_errors
     assert not env.monitor.get_errors(), env.monitor.get_errors()
     assert not env.get_errors(), env.get_errors()
 
@@ -262,9 +252,7 @@ def test_ifu_exception_metadata_all_components_one_run(
     env, monkeypatch, frontend_init_config
 ):
     # The testpoint explicitly says to construct these components separately.
-    # Use real reset/re-entry between them, retaining the same DUT, recorder,
-    # waveform and artifact. Never combine independent pytest artifacts.
-    sink = env.functional_coverage.toffee_sink
+    # Reset between phases on the same DUT and retain one waveform.
     original_clear = env.monitor.clear
 
     def checked_clear():
@@ -290,18 +278,11 @@ def test_ifu_exception_metadata_all_components_one_run(
             "phase": phase.__name__, "end_cycle": int(env.current_cycle),
             "monitor_errors": len(env.monitor.get_errors()),
             "translation_error_count": env.translation_oracle.get_stats()["error_count"],
-            "sampler_checks": sorted(getattr(sink, "_ifu_exception_metadata_checks", ())),
-            "component_witnesses": dict(getattr(sink, "_ifu_exception_metadata_witnesses", {})),
-            "missing_probes": sorted(getattr(sink, "_ifu_exception_metadata_gaps", ())),
         })
         # A fully checked phase has ended; do not interpret reset cycles under
         # the prior phase's translation oracle. No errors/counters are erased.
         env.translation_oracle.disarm()
-    expected = {"backend_exception", "satp_flush", "cross_page", "gpaddr", "vs_nonleaf_pte"}
-    assert env.functional_coverage._ifu_exception_metadata_checks == expected
-    assert env.functional_coverage.key_hit("ifu_v3_pipeline_owner_model", "owner_leaf_056")
     env._emit_event("ifu.exception_metadata_one_run_checkpoint", {
         "phases": phase_reports,
-        "component_witnesses": env.functional_coverage._ifu_exception_metadata_witnesses,
-        "same_recorder_and_dut": True,
+        "same_dut": True,
     })

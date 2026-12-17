@@ -19,8 +19,8 @@
 #   TB_INCLUDE_FUNCOV_CLOSURE_PENDING=1
 #                                     Run strict-xfail closure reachability checks
 #                                     that the normal regression excludes.
-#   TB_ENABLE_TOFFEE_HTML_REPORT=0   Skip the native toffee-test HTML report.
-#                                     Default writes <run>/funcov/funcov.html.
+#   TB_ENABLE_TOFFEE_HTML_REPORT=1   Enable the optional toffee-test HTML report.
+#                                     Writes <run>/funcov/funcov.html.
 #                                     This report is a viewer, not HIT evidence.
 set -euo pipefail
 
@@ -52,7 +52,7 @@ fi
 CLI_LEVEL="${TB_LOG_CLI_LEVEL:-${TB_ENV_LOG_LEVEL:-WARNING}}"
 PYTEST_DISABLE_RERUNFAILURES="${TB_PYTEST_DISABLE_RERUNFAILURES:-1}"
 INCLUDE_FUNCOV_CLOSURE_PENDING="${TB_INCLUDE_FUNCOV_CLOSURE_PENDING:-0}"
-ENABLE_TOFFEE_HTML_REPORT="${TB_ENABLE_TOFFEE_HTML_REPORT:-1}"
+ENABLE_TOFFEE_HTML_REPORT="${TB_ENABLE_TOFFEE_HTML_REPORT:-0}"
 PENDING_ARGS=()
 if [[ "${INCLUDE_FUNCOV_CLOSURE_PENDING}" != "1" ]]; then
   PENDING_ARGS=(-m "not funcov_closure_pending")

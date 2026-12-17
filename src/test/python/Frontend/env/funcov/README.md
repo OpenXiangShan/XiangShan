@@ -1,8 +1,9 @@
 # Frontend Functional Coverage Code
 
-This directory implements the formal Frontend functional-coverage path:
-`FrontendFuncovSampleHub` + Toffee. It does not define a second coverage
-methodology or a parallel coverage registry.
+Use the SystemVerilog covergroups in `sv/` and their bindings in
+`sv/zz_frontend_funcov_bind.sv` for Frontend functional coverage. Use the
+corresponding VCS `Frontend.vdb` for coverage analysis and HIT audits.
+Exclude legacy Toffee results from reporting, merging and sign-off.
 
 ## SV coverpoint authoring rules
 
@@ -18,20 +19,6 @@ methodology or a parallel coverage registry.
 
 ## Implementation map
 
-- `recorder.py`: `FrontendFuncovSampleHub` loads the canonical registry,
-  coordinates event/cycle sampling, keeps shared snapshot/state, and forwards
-  hits to an attached Toffee sink.
-- `runtime_context.py`: stable public imports for `FrontendFuncovSampleHub`,
-  registry definitions and provenance helpers.
-- `toffee_bridge.py`: maps the active registry to Toffee `CovGroup`s and, when
-  functional coverage is enabled, writes one native `funcov/toffee.funcov.json`
-  at pytest session finish.
-- `__init__.py`: shared registration and common predicate entry points.
-- `py/`: Python predicate and native Toffee packages, organized by observation
-  domain.
-- `sv/`: SystemVerilog observation/bind sources used by simulator-specific
-  coverage flows; they do not create a second canonical registry.
-
 `sv/address_translation_permission_funcov.sv` extends the existing
 `frontend_atp_funcov_cg` with 19 address-boundary points. Its `boundary_*`
 inputs pass through the existing hub/bind in `zz_frontend_funcov_bind.sv`.
@@ -41,7 +28,7 @@ halfword uses C.NOP as a known legal RVC witness. Saved-half and backpressure
 scenarios retain transaction identity across cycles and cancel on flush or
 context invalidation. Fault classification and GPA correctness remain checker
 requirements. Coverage model status is maintained in the canonical testpoint
-table and registry.
+table.
 
 SV temporal sampling follows the generated DUT's transaction boundaries:
 
@@ -73,6 +60,20 @@ SV temporal sampling follows the generated DUT's transaction boundaries:
   `useBypass` input handshake; they do not require another input handshake in
   the output cycle. Flush cancels that pending bypass observation.
 
+## Retained Python and Toffee implementation
+
+- `recorder.py`: `FrontendFuncovSampleHub` loads the legacy Toffee registry,
+  coordinates event/cycle sampling, keeps shared snapshot/state, and forwards
+  hits to an attached Toffee sink.
+- `runtime_context.py`: stable public imports for `FrontendFuncovSampleHub`,
+  registry definitions and provenance helpers.
+- `toffee_bridge.py`: maps the legacy registry to Toffee `CovGroup`s and, when
+  `TB_ENABLE_FUNCTIONAL_COVERAGE=1` (off by default), writes one native `funcov/toffee.funcov.json`
+  at pytest session finish.
+- `__init__.py`: shared registration and common predicate entry points.
+- `py/`: Python predicate and native Toffee packages, organized by observation
+  domain.
+
 `py/icache/icache_data_ecc_ibuffer_funcov.py` observes the four Data-bank
 injection leaves as request-owned input scenarios. Their four point mappings
 own 47 bank-set distribution bins (BIN-1140–1186). Real refill and parity-only
@@ -90,8 +91,8 @@ beat 0, beat 1, or both, followed immediately by a clean refill on another
 source/address. Native A/D inputs, MSHR keys and reset/flush controls establish
 the condition in the shared post-drive snapshot. DUT exception isolation and
 SRAM writes remain testcase assertions. A DUT checkpoint failure does not
-invalidate a fully observed input condition: coverage may be HIT while the
-testcase remains FAIL. Such a testpoint is not CLOSED.
+invalidate a fully observed input condition: an independently verified SV HIT may coexist with a
+failed testcase. Such a testpoint is not CLOSED.
 
 Use
 `src/test/python/Frontend/docs/03_funcov_model/skills.md` for testpoint,
@@ -100,15 +101,27 @@ for setup, artifact layout and script entrypoints.
 
 ## IFU maintenance checks
 
-Keep the canonical mapping in
-[`frontend_bt_functional_coverage_pilot.csv`](../../docs/03_funcov_model/frontend_bt_functional_coverage_pilot.csv).
+Add new SV mappings to the [testpoint table](../../docs/02_testpoint/Frontend_testpoint_v1.0.csv).
+Run `test_canonical_sv_references_resolve_to_bound_covergroups` to check explicit
+`sv-point:` references against bound SV definitions. This static check does
+not establish a runtime HIT.
+
+Keep [the pilot CSV](../../docs/03_funcov_model/frontend_bt_functional_coverage_pilot.csv)
+at its original path for Toffee, historical audits and replay contracts that pin
+its hash. New SV points need no pilot row.
+The pilot uses the canonical testpoint table's `TP_ID`. Several bins can share
+one testpoint when it owns a whole coverpoint. Identify each bin by
+`(Coverage_Group, Coverpoint, Bin_Name)`. Historical rows without a coverpoint
+leave `TP_ID` empty. `Legacy_Bin_ID` preserves each Toffee identifier for old
+reports and markers. `Previous_Bin_ID` records four earlier aliases that were
+reassigned, so it is only for historical reference.
 Design constraints and unresolved testpoint premises live in section 2.3 of
 the [verification plan](../../docs/01_testplan/Frontend_BT_验证方案.md), not in a
 second status table or registry. Use the following implementation and executable checks for maintenance.
 
 | Concern | Implementation / executable check |
 | --- | --- |
-| Registry entries versus runtime producers | [pilot schema tests](../../tests/py/jiabowen/test_functional_coverage_pilot_schema.py), especially `test_modeled_jiabowen_runtime_producer_gap_inventory_is_current`; AST inventory is not runtime reachability proof. |
+| Legacy Toffee mappings | [pilot schema tests](../../tests/py/jiabowen/test_functional_coverage_pilot_schema.py) |
 | Aggregate response, S1 index/stitch, registered S2 payload | [cacheable pipeline sampler](py/ifu/cacheable_pipeline_funcov.py) and [tests](../../tests/py/jiabowen/test_ifu_cacheable_pipeline_functional_coverage.py); retain missing-index/predecode, transaction-mismatch and flush negatives. |
 | Raw selector versus effective cross-block owner | [two-fetch tests](../../tests/py/jiabowen/test_two_fetch_functional_coverage.py) and [compact sampler tests](../../tests/py/jiabowen/test_ifu_compact_functional_coverage.py); reject defaulted cross flags and ownerized raw selectors. |
 | BIN-874 first-owner clipping | [DUT checker](../../tests/py/jiabowen/test_ifu_first_owner_clip_v3_dut.py) preserves trained preceding blocks and changes only the first owner's JAL in a late dual-fetch pair. Require valid preclip raw block-one slots, complete first-owner output and zero second-owner enqueue bits, then check held payload, first FTQ redirect, PC/instruction/predecode/offset and sequential recovery. [Negative contracts](../../tests/py/jiabowen/test_ifu_first_owner_clip_contract.py) reject partial owner observability, second-slot enqueue leakage, invalid metadata and duplicate marks. The legacy PredChecker node calls the same scenario. Generic monitor observations are valid presentations, not accepted transfers under backpressure: the independent recovery checker samples physical pre-drive decodeCanAccept, requires resumingVType=0, and checks every accepted lane against the fixed program sequence. Resolve actual IBuffer consumption controls against the selected build contract. |

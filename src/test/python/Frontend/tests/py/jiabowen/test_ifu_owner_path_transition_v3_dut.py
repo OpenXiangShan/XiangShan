@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
 
 import os
 
@@ -13,6 +12,7 @@ from env.funcov.py.ifu.compact_funcov import _read_ifu_internal_with_path
 from env.model.golden_trace import GoldenTrace, TraceEntry
 from env.sequences import LoadProgramSequence, RunUntilGoldenTraceCompleteSequence
 from env.support import PmpPmaConfig, fold_pc
+from tests.py.support.dut_support import DutSignals
 from tests.py.support import uncache_scenarios as uncache
 
 
@@ -110,7 +110,7 @@ def _initialize_path_stream(env, trace):
     native_sources = {}
 
     def observe_permissions(_cycle, active_env):
-        recorder = active_env.functional_coverage
+        recorder = DutSignals(active_env)
         for kind in ("pmp", "pma"):
             # Read the actual packed CSR registers. Short io_pma names may
             # resolve to toggle-history storage in MEM_DIRECT; they are not
@@ -172,14 +172,7 @@ def _capture_path_evidence(env, phases):
     def read_gate(cycle, phase):
         if int(env.dut.reset.value):
             return None
-        recorder = env.functional_coverage
-
-        def read_live(dut, path):
-            signal = recorder._lookup_dut_signal(dut, path)
-            value = None if signal is None else getattr(signal, "value", None)
-            return None if value is None else int(value)
-
-        live = SimpleNamespace(_try_read_dut_signal=read_live)
+        live = DutSignals(env)
         paths = {}
 
         def read(stem):
@@ -203,7 +196,7 @@ def _capture_path_evidence(env, phases):
             ("ibuffer_empty_delayed", "Frontend_top.Frontend.inner_ifu_io_pipelineEmpty_REG"),
         ):
             paths[key] = path
-            components[key] = read_live(env.dut, path)
+            components[key] = live._try_read_dut_signal(env.dut, path)
         gate = {"cycle": int(cycle), "state": state, "first": first, "flush": flush,
                 "pipeline_empty": empty, **components, "sample_phase": phase,
                 "queued_backend_empty": int(env.dut.io_backend_backendEmpty.value),
@@ -241,7 +234,7 @@ def _capture_path_evidence(env, phases):
     def capture(cycle, active_env):
         if int(active_env.dut.reset.value):
             return
-        recorder = active_env.functional_coverage
+        recorder = DutSignals(active_env)
         def read(stem):
             value, _path = _read_ifu_internal_with_path(recorder, active_env.dut, stem)
             assert value is not None, {"missing_path_transition_probe": stem}
@@ -308,12 +301,6 @@ def test_ifu_owner_sequential_cacheable_nc_mmio_transitions(env) -> None:
     assert any(g.get("wait_last_commit_released") for g in gates), gates
     observed = {int(item.pc) for item in env.monitor.observations}
     assert {phase["pc"] for phase in phases} <= observed
-    owner_state = env.functional_coverage._ifu_mmio_nc_owner_state
-    assert env.functional_coverage.key_hit("ifu_v3_pipeline_owner_model", "owner_leaf_059"), {
-        "seen": sorted(owner_state.get("nc_seen", ())),
-        "path_transition_observations": owner_state.get("path_transition_observations"),
-        "deliveries": deliveries, "gates": gates,
-    }
     env._emit_event("ifu.path_transition_architectural_completion", {
         "phases": phases, "deliveries": list(deliveries.values()), "wait_last_commit": gates,
         "trace_cursor": result.cursor, "trace_entries": len(trace.entries),

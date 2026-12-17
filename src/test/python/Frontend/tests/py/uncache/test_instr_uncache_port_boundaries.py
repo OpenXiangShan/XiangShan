@@ -1279,7 +1279,6 @@ def test_sv39_redirect_transitions_to_changed_attribute(env, old_attr: str, new_
         pair = _bin1131_request_pair(
             env.uncache_agent.get_stats(), nc_pa=old_mapping.paddr, mmio_pa=target_mapping.paddr,
         )
-        assert env.functional_coverage.key_hit("ifu_instruncache_owner_v3", "instruncache_leaf_038"), pair
         env._emit_event("uncache.bin1131_completed_pair", {
             "requests": pair, "nc_delivery": old_block[0], "mmio_delivery": expected_block[0],
         })

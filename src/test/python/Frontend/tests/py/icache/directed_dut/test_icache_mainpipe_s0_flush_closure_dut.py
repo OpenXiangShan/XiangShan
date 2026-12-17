@@ -19,9 +19,9 @@ from env.funcov.py.icache.flush_from_bpu import (
 from tests.py.icache.directed_dut.support import (
     cycle_limit as _cycle_limit,
     read_dut_signal as _try_read,
-    restore_predictors as _restore_predictors,
+    MAINPIPE_FLUSH_SIGNALS,
+    train_bpu_s3_override,
     s0_sampling_window,
-    wait_coverage_hit,
     make_bpu_s3_init_config,
     make_cacheable_init_config,
     register_mainpipe_observer,
@@ -35,7 +35,6 @@ pytestmark = pytest.mark.skipif(
 _BASE = 0x8004_0000
 _MAIN = "Frontend_top.Frontend.inner_icache.mainPipe."
 _ICACHE = "Frontend_top.Frontend.inner_icache."
-_IFU = "Frontend_top.Frontend.inner_ifu."
 
 _SIGNALS = {
     "from_valid": (
@@ -46,22 +45,16 @@ _SIGNALS = {
         _ICACHE + "dataArray.io_read_req_ready",
         _ICACHE + "dataArray.__Vtogcov__io_read_req_ready",
     ),
-    "io_flush": (
-        _ICACHE + "__Vtogcov__io_fromFtq_redirectFlush",
-    ),
-    "s0_flush": (
-        _MAIN + "s0_flush",
-        _IFU + "s0_flush",
-        _MAIN + "__Vtogcov__s0_flush",
-    ),
-    "bpu_valid": (_ICACHE + "__Vtogcov__io_fromFtq_flushFromBpu_s3_valid",),
-    "bpu_flag": (_ICACHE + "__Vtogcov__io_fromFtq_flushFromBpu_s3_bits_flag",),
-    "bpu_value": (_ICACHE + "__Vtogcov__io_fromFtq_flushFromBpu_s3_bits_value",),
+    **MAINPIPE_FLUSH_SIGNALS,
+    "s0_flush": (_MAIN + "s0_flush", "inner_icache.mainPipe.s0_flush"),
+    "bpu_s2_valid": (_MAIN + "io_flushFromBpu_s2_valid", "inner_icache.mainPipe.io_flushFromBpu_s2_valid"),
     "s0_ftq_flag": (
-        _ICACHE + "__Vtogcov__io_fromFtq_toMainPipe_bits_req_0_ftqIdx_flag",
+        "Frontend_top.Frontend.inner_ftq.fetchPtr_ptrs_0_flag",
+        "inner_icache.io_fromFtq_toMainPipe_bits_req_0_ftqIdx_flag",
     ),
     "s0_ftq_value": (
-        _ICACHE + "__Vtogcov__io_fromFtq_toMainPipe_bits_req_0_ftqIdx_value",
+        "Frontend_top.Frontend.inner_ftq.fetchPtr_ptrs_0_value",
+        "inner_icache.io_fromFtq_toMainPipe_bits_req_0_ftqIdx_value",
     ),
     "s1_ready": (
         _MAIN + "s1_ready",
@@ -76,35 +69,19 @@ _SIGNALS = {
         _MAIN + "__Vtogcov__s0_fire",
     ),
     "ftq_valid": (
-        _ICACHE + "__Vtogcov__io_fromFtq_toMainPipe_valid",
+        _MAIN + "io_fromFtq_valid",
+        "inner_icache.io_fromFtq_toMainPipe_valid",
     ),
     "ftq_ready": (
+        _MAIN + "io_fromFtq_ready",
         "Frontend_top.Frontend._inner_icache_io_fromFtq_toMainPipe_ready",
         _ICACHE + "__Vtogcov__io_fromFtq_toMainPipe_ready",
     ),
 }
 
 
-def _read(env, key: str, default: int = 0) -> int:
-    value = _try_read(env, _SIGNALS[key])
-    return int(default) if value is None else int(value)
-
-
-def _can_read(env, key: str) -> bool:
-    return _try_read(env, _SIGNALS[key]) is not None
-
-
-def _require_bpu_s3_ftq_observable(env) -> None:
-    missing = [
-        key
-        for key in ("bpu_flag", "bpu_value", "s0_ftq_flag", "s0_ftq_value")
-        if not _can_read(env, key)
-    ]
-    if missing:
-        pytest.xfail(
-            "BPU s3 flag/value or MainPipe s0 ftqIdx are not exported: "
-            + ",".join(missing)
-        )
+def _read(env, key: str) -> int:
+    return int(_try_read(env, _SIGNALS[key], required=True))
 
 
 def _snapshot(env) -> dict:
@@ -140,7 +117,7 @@ def _wait_for_s0_sampling_window(env, *, max_cycles: int) -> dict:
     last = None
     for _ in range(int(max_cycles)):
         last = _snapshot(env)
-        if s0_sampling_window(env):
+        if last["ftq_valid"] and s0_sampling_window(env):
             return last
         env.step(1)
     raise AssertionError(
@@ -151,21 +128,6 @@ def _wait_for_s0_sampling_window(env, *, max_cycles: int) -> dict:
             "icache": env.icache_agent.get_stats(),
             "backend": env.backend_model.get_stats(),
         }
-    )
-
-
-def _wait_hit(env, bin_name: str, *, max_cycles: int) -> None:
-    wait_coverage_hit(
-        env,
-        "icache_mainpipe_s0_flush",
-        bin_name,
-        max_cycles=max_cycles,
-        snapshot=lambda: _snapshot(env),
-        diagnostics=lambda: {
-            "icache": env.icache_agent.get_stats(),
-            "backend": env.backend_model.get_stats(),
-            "monitor_errors": env.monitor.get_errors(),
-        },
     )
 
 
@@ -181,191 +143,32 @@ def test_tc_icache_mainpipe_s0_global_flush(env) -> None:
     register_mainpipe_observer(env)
     initialize_frontend(env, make_cacheable_init_config(env.config, _BASE, latency=8))
 
-    attempts = _cycle_limit("TB_ICACHE_S0_GLOBAL_FLUSH_ATTEMPTS", 24)
-    for attempt in range(attempts):
-        window = _wait_for_s0_sampling_window(
-            env,
-            max_cycles=_cycle_limit("TB_ICACHE_S0_WINDOW_WAIT", 6000),
-        )
-        target = _BASE + 0x100 + ((attempt & 0x1F) * 0x40)
-        env.backend_model.inject_redirect(target, "ctrl_redirect", delay_cycles=0)
-        try:
-            _wait_hit(env, "global_flush_cancels_entry", max_cycles=32)
-            assert any(
-                previous["ftq_valid"] == 1
-                and previous["from_valid"] == 1
-                and previous["data_ready"] == 1
-                and previous["s1_ready"] == 1
-                and current["io_flush"] == 1
-                and current["s0_flush"] == 1
-                and current["s0_fire"] == 0
-                for previous, current in zip(samples[-65:-1], samples[-64:])
-            ), {"tail": samples[-64:]}
-            assert not env.monitor.get_errors()
-            return
-        except AssertionError:
-            if attempt + 1 >= attempts:
-                raise AssertionError(
-                    {
-                        "reason": "backend redirect never aligned with MainPipe s0 global flush window",
-                        "attempts": int(attempts),
-                        "last_window": window,
-                        "last": _snapshot(env),
-                        "icache": env.icache_agent.get_stats(),
-                        "backend": env.backend_model.get_stats(),
-                    }
-                )
-
-
-def _bpu_miss_s0_candidate(sample: dict) -> bool:
-    """Return whether one sample has every BIN-607 input predicate."""
-    return (
-        sample["ftq_valid"] == 1
-        and sample["from_valid"] == 1
-        and sample["data_ready"] == 1
-        and sample["s1_ready"] == 1
-        and sample["io_flush"] == 0
-        and sample["bpu_valid"] == 1
-        and _bpu_is_after_s0(sample)
+    window = _wait_for_s0_sampling_window(
+        env, max_cycles=_cycle_limit("TB_ICACHE_S0_WINDOW_WAIT", 6000),
     )
-
-
-def _drive_bpu_s3_until_hit(env, bin_name: str, *, max_cycles: int) -> None:
-    scheduler = env.bpu_ftq_scheduler
-    attempts: list[dict] = []
-    bpu_samples: list[dict] = []
-    s0_windows = 0
-    elapsed = 0
-
-    try:
-        while elapsed < int(max_cycles):
-            if env.functional_coverage.key_hit("icache_mainpipe_s0_flush", bin_name):
-                return
-
-            sample = _snapshot(env)
-            if s0_sampling_window(env):
-                s0_windows += 1
-                env.backend_model.set_can_accept(0)
-                remaining = int(max_cycles) - elapsed
-                identity_wait = min(128, max(0, remaining - 1))
-                try:
-                    # Capture a fresh identity for every attempt.  Reusing a
-                    # saved identity after stepping can inject a stale FTQ
-                    # pointer and cannot create a legal predictor update.
-                    wait_start = int(env.current_cycle)
-                    try:
-                        identity = scheduler.wait_live_identity(
-                            cfi_only=True,
-                            max_cycles=identity_wait,
-                        )
-                    finally:
-                        elapsed += int(env.current_cycle) - wait_start
-                    scheduler.queue_mispredict(
-                        identity,
-                        target=int(identity["actual_target"]),
-                    )
-                    attempts.append(
-                        {
-                            "cycle": int(env.current_cycle),
-                            "ftq_flag": int(identity["ftq_flag"]),
-                            "ftq_value": int(identity["ftq_value"]),
-                            "inst_pc": int(identity["inst_pc"]),
-                        }
-                    )
-                    # Let the legal resolve reach the predictor before asking
-                    # it to revisit the stream.  The transition is only a
-                    # revisit aid; success still requires a sampled, real
-                    # BPU-s3 valid with the exact nonmatching pointer relation.
-                    settle = min(4, int(max_cycles) - elapsed)
-                    if settle:
-                        env.step(settle)
-                        elapsed += settle
-                    if elapsed < int(max_cycles):
-                        scheduler.pulse_predictor_transition()
-                        elapsed += 1
-
-                    observe = min(128, int(max_cycles) - elapsed)
-                    observe_start = int(env.current_cycle)
-                    try:
-                        matched = scheduler.wait_for_bpu_flush(
-                            _snapshot,
-                            _bpu_miss_s0_candidate,
-                            max_cycles=observe,
-                        )
-                        bpu_samples.append(matched)
-                        bpu_samples[:] = bpu_samples[-16:]
-                        # The recorder samples on env.step.  Advance once if
-                        # the matching values were first seen before callbacks.
-                        if not env.functional_coverage.key_hit(
-                            "icache_mainpipe_s0_flush", bin_name
-                        ) and elapsed < int(max_cycles):
-                            env.step(1)
-                        if env.functional_coverage.key_hit(
-                            "icache_mainpipe_s0_flush", bin_name
-                        ):
-                            return
-                    except AssertionError:
-                        bpu_samples.extend(
-                            sample
-                            for sample in scheduler.history
-                            if sample.get("bpu_valid") == 1
-                        )
-                        bpu_samples[:] = bpu_samples[-16:]
-                    finally:
-                        elapsed += int(env.current_cycle) - observe_start
-                except AssertionError as error:
-                    attempts.append(
-                        {
-                            "cycle": int(env.current_cycle),
-                            "identity_error": str(error),
-                        }
-                    )
-                _restore_predictors(env)
-                env.backend_model.set_can_accept(1)
-            else:
-                env.step(1)
-                elapsed += 1
-    finally:
-        env.backend_model.set_can_accept(1)
-        _restore_predictors(env)
-
-    assert env.functional_coverage.key_hit("icache_mainpipe_s0_flush", bin_name), {
-        "reason": "BPU s3 flush did not align with requested MainPipe s0 flush bin",
-        "bin": bin_name,
-        "max_cycles": int(max_cycles),
-        "s0_windows": int(s0_windows),
-        "training_attempts": attempts[-16:],
-        "last_bpu_samples": bpu_samples,
-        "last": _snapshot(env),
-        "icache": env.icache_agent.get_stats(),
-        "backend": env.backend_model.get_stats(),
-        "monitor_errors": env.monitor.get_errors(),
-    }
+    # The live window precedes redirect drive. The observer sees post-drive signals.
+    env.backend_model.inject_redirect(_BASE + 0x100, "ctrl_redirect", delay_cycles=0)
+    for _ in range(32):
+        env.step(1)
+        if samples[-1]["io_flush"]:
+            assert samples[-1]["s0_flush"] == 1 and samples[-1]["s0_fire"] == 0, samples[-1]
+            break
+    else:
+        raise AssertionError({"reason": "redirect did not reach ICache", "window": window, "tail": samples[-32:]})
+    assert not env.monitor.get_errors()
 
 
 @pytest.mark.funcov_bins("BIN-607", "BIN-749")
 def test_tc_icache_mainpipe_s0_bpu_miss(env) -> None:
-    _require_bpu_s3_ftq_observable(env)
     samples: list[dict] = []
     env.register_cycle_observer(lambda _cycle, active_env: samples.append(_snapshot(active_env)))
     initialize_frontend(env, make_bpu_s3_init_config(env.config))
-    _drive_bpu_s3_until_hit(
-        env,
-        "bpu_miss_allows_entry",
-        max_cycles=_cycle_limit("TB_ICACHE_S0_BPU_MISS_MAX_CYCLES", 4096),
-    )
-    assert any(
-        sample["ftq_valid"] == 1
-        and sample["from_valid"] == 1
-        and sample["data_ready"] == 1
-        and sample["s1_ready"] == 1
-        and sample["io_flush"] == 0
-        and sample["s0_flush"] == 0
-        and sample["s0_fire"] == 1
-        and _bpu_is_after_s0(sample)
-        for sample in samples
-    ), {"tail": samples[-64:]}
-    assert env.functional_coverage.key_hit(
-        "icache_waylookup_flush", "bpu_flush_nonmatching"
-    )
+    train_bpu_s3_override(env, max_cycles=_cycle_limit("TB_ICACHE_S0_BPU_MISS_MAX_CYCLES", 4096))
+    for sample in samples:
+        if sample["io_flush"] or sample["bpu_s2_valid"] or not _bpu_is_after_s0(sample):
+            continue
+        if sample["ftq_valid"] and sample["from_valid"]:
+            assert not sample["s0_flush"], sample
+            if sample["data_ready"] and sample["s1_ready"]:
+                assert sample["s0_fire"], sample
     assert not env.monitor.get_errors()

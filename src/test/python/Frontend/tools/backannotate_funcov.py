@@ -24,6 +24,7 @@ _IMPORT_ROOT = Path(__file__).resolve().parents[1]
 if str(_IMPORT_ROOT) not in sys.path:
     sys.path.insert(0, str(_IMPORT_ROOT))
 
+from env.funcov.registry import toffee_bin_id  # noqa: E402
 from env.runtime.artifact_provenance import load_frontend_build_manifest  # noqa: E402
 from env.funcov.runtime_context import (  # noqa: E402
     current_funcov_sampler_sha256,
@@ -193,13 +194,57 @@ def _write_csv(path: Path, fields: list[str], rows: Iterable[dict[str, str]]) ->
         writer.writerows(rows)
 
 
-def validate_pilot_schema(path: Path) -> dict[str, int]:
+def _validate_testpoint_mappings(rows, testpoint_path):
+    _, testpoints = _read_csv(testpoint_path)
+    references = {}
+    for row in testpoints:
+        tp = row["TP_ID"]
+        if not tp or not row["五级测试点"]:
+            continue
+        if tp in references:
+            raise ValueError(f"duplicate TP_ID {tp} in {testpoint_path}")
+        references[tp] = re.sub(r" \(BIN-\d+\)$", "", row["coverage"].partition(";")[0].strip())
+    mappings = set()
+    targets = set()
+    legacy_ids = set()
+    for line, row in enumerate(rows, start=2):
+        tp = row["TP_ID"]
+        group, point, name = (row[k] for k in ("Coverage_Group", "Coverpoint", "Bin_Name"))
+        key = (group, point, name)
+        if not group or not name or key in mappings:
+            raise ValueError(f"line {line}: incomplete or duplicate coverage mapping {key}")
+        mappings.add(key)
+        if "Legacy_Bin_ID" in row:
+            legacy_id = toffee_bin_id(row)
+            if not BIN_ID_RE.fullmatch(legacy_id) or legacy_id in legacy_ids:
+                raise ValueError(f"line {line}: invalid or duplicate Legacy_Bin_ID {legacy_id!r}")
+            legacy_ids.add(legacy_id)
+        if not point and not tp:
+            continue
+        if not point or not tp or references.get(tp) not in {
+            f"covergroup {group}, coverpoint {point}",
+            f"covergroup {group}, coverpoint {point}, bins {name}",
+            f"Python point {group}.{point}.{name}",
+            f"Python point {group}.{name}",
+        }:
+            raise ValueError(f"line {line}: TP_ID {tp!r} does not match {key}")
+        targets.add(tp)
+    return {"rows": len(rows), "tp_ids": len(targets), "mapping_keys": len(mappings)}
+
+
+def validate_pilot_schema(path: Path, *, testpoint_path: Path | None = None) -> dict[str, int]:
     """Validate global pilot identifiers independently of a module batch."""
     fields, rows = _read_csv(path)
-    required = {"Bin_ID", "Coverage_Group", "Coverpoint", "Bin_Name", "建议试点用例"}
+    id_field = "TP_ID" if "TP_ID" in fields else "Bin_ID"
+    required = {id_field, "Coverage_Group", "Coverpoint", "Bin_Name", "建议试点用例"}
     missing = required - set(fields)
     if missing:
         raise ValueError(f"pilot missing columns: {sorted(missing)}")
+
+    if id_field == "TP_ID":
+        return _validate_testpoint_mappings(
+            rows, testpoint_path or _FRONTEND_ROOT / "docs/02_testpoint/Frontend_testpoint_v1.0.csv"
+        )
 
     bin_ids: dict[str, int] = {}
     mapping_keys: dict[tuple[str, str, str], int] = {}
@@ -250,13 +295,14 @@ def validate_pilot_schema(path: Path) -> dict[str, int]:
 
 def load_pilot(path: Path, *, bin_prefix: str | None = None) -> dict[str, PilotBin]:
     fields, rows = _read_csv(path)
-    required = {"Bin_ID", "Coverage_Group", "Coverpoint", "Bin_Name", "建议试点用例"}
+    id_field = "TP_ID" if "TP_ID" in fields else "Bin_ID"
+    required = {id_field, "Coverage_Group", "Coverpoint", "Bin_Name", "建议试点用例"}
     missing = required - set(fields)
     if missing:
         raise ValueError(f"pilot missing columns: {sorted(missing)}")
     result = {}
     for row in rows:
-        bin_id = row["Bin_ID"].strip()
+        bin_id = toffee_bin_id(row)
         if bin_prefix is not None and not bin_id.startswith(bin_prefix):
             continue
         item = PilotBin(
@@ -1500,7 +1546,7 @@ def main() -> int:
     parser.add_argument(
         "--schema-check",
         action="store_true",
-        help="validate global pilot identifiers only",
+        help="check pilot identifiers and their canonical testpoint mappings",
     )
     parser.add_argument(
         "--artifact-gate-only",
@@ -1514,7 +1560,8 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    schema = validate_pilot_schema(args.pilot)
+    if args.schema_check or not args.artifact_gate_only:
+        schema = validate_pilot_schema(args.pilot, testpoint_path=args.testpoints)
     if args.schema_check:
         print(" ".join(f"{key}={value}" for key, value in sorted(schema.items())))
         return 0

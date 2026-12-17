@@ -20,6 +20,7 @@ _RUN_DUT = os.getenv("TB_ENABLE_DUT_TESTS") == "1"
 _BASE = 0x8000_0000
 _NOP = 0x0000_0013
 
+from tests.py.support.dut_support import DutSignals
 from tests.py.support.bpu_target_program import build_bpu_target_change_program
 from tests.py.support.mbtb_write_program import build_mbtb_write_compare_program
 from tests.py.support.mbtb_training_request import decoded_source_registration, sample_mbtb_write_launch
@@ -41,8 +42,7 @@ def test_bpu_all_not_taken_does_not_emit_s3_override(env) -> None:
     env.monitor.clear()
     env.monitor.set_expected_pc(_BASE)
 
-    recorder = env.functional_coverage
-    assert recorder is not None and recorder.env is env
+    recorder = DutSignals(env)
     reader = lambda name: recorder._try_read_dut_signal(env.dut, name)
 
     candidate_cycles: list[int] = []
@@ -57,7 +57,7 @@ def test_bpu_all_not_taken_does_not_emit_s3_override(env) -> None:
             continue
 
         actual_paths = dict(sample.signal_paths)
-        recorder.risk_observations.append(
+        env._emit_event("dut.diagnostic",
             {
                 "cycle": int(env.current_cycle),
                 "risk": "bpu_all_not_taken_no_s3_override",
@@ -96,8 +96,7 @@ def test_prefetch_depth_full_wrap_and_flush_recovery_canary(env) -> None:
     env.monitor.clear()
     env.monitor.set_expected_pc(_BASE)
 
-    recorder = env.functional_coverage
-    assert recorder is not None and recorder.env is env
+    recorder = DutSignals(env)
     reader = lambda name: recorder._try_read_dut_signal(env.dut, name)
 
     env.backend_model.set_can_accept(0)
@@ -154,7 +153,7 @@ def test_prefetch_depth_full_wrap_and_flush_recovery_canary(env) -> None:
         "dual_write_count": dual_write_count,
         "write_ptr": full_sample.write_ptr,
     }
-    recorder.risk_observations.append(
+    env._emit_event("dut.diagnostic",
         {
             "cycle": int(env.current_cycle),
             "risk": "prefetch_depth_full_raw_observation",
@@ -194,7 +193,7 @@ def test_prefetch_depth_full_wrap_and_flush_recovery_canary(env) -> None:
         "cleared_cycle": cleared_cycle,
         "max_occupancy": max_occupancy,
     }
-    recorder.risk_observations.append(
+    env._emit_event("dut.diagnostic",
         {
             "cycle": int(cleared_cycle),
             "risk": "prefetch_depth_flush_cleared",
@@ -219,7 +218,7 @@ def test_prefetch_depth_full_wrap_and_flush_recovery_canary(env) -> None:
         "flush_cycle": flush_cycle,
         "cleared_cycle": cleared_cycle,
     }
-    recorder.risk_observations.append(
+    env._emit_event("dut.diagnostic",
         {
             "cycle": int(env.current_cycle),
             "risk": "prefetch_depth_post_flush_recovery",
@@ -243,8 +242,7 @@ def test_mbtb_write_buffer_compare_bits_semantics_canary(env) -> None:
     env.set_bp_ctrl_enable(ubtb_enable=0, abtb_enable=0, mbtb_enable=1,
                            tage_enable=0, sc_enable=0, ittage_enable=0)
     env.backend_model.set_golden_trace(trace)
-    recorder = env.functional_coverage
-    assert recorder is not None and recorder.env is env
+    recorder = DutSignals(env)
     reader = lambda name: recorder._try_read_dut_signal(env.dut, name)
     source_identity = (program["set_idx"], program["tag"], program["position"])
     initial_bits = (3, 0, (program["initial_target"] >> 1) & ((1 << 20) - 1), 1)
@@ -356,7 +354,7 @@ def test_mbtb_write_buffer_compare_bits_semantics_canary(env) -> None:
         "exact_ftq_occurrence_match_proven": False,
     }
     env._emit_event("bpu.mbtb_write_compare_architectural_program", evidence)
-    recorder.risk_observations.append({"risk": "mbtb_write_buffer_compare_bits_semantics", **evidence})
+    env._emit_event("dut.diagnostic", {"risk": "mbtb_write_buffer_compare_bits_semantics", **evidence})
     assert trace.cursor == len(trace.entries), {"reason": "architectural far JALR program did not complete", "evidence": evidence, "backend": env.backend_model.get_stats()}
     assert equal_cycles, {"reason": "real same-source/same-target JALR did not reach clean semantic-equal hitWritten", "evidence": evidence}
     assert change_cycles, {"reason": "real same-source lower-target change did not reach compareBits update", "evidence": evidence}
@@ -374,8 +372,7 @@ def test_btb_lower_target_diff_semantics_canary(env) -> None:
     env.monitor.set_expected_pc(_BASE)
     env.set_bp_ctrl_enable(ittage_enable=0)
     env.backend_model.set_golden_trace(trace)
-    recorder = env.functional_coverage
-    assert recorder is not None and recorder.env is env
+    recorder = DutSignals(env)
     reader = lambda name: recorder._try_read_dut_signal(env.dut, name)
     equal_cycles, diff_cycles, high_only_cycles, suppressed_cycles, observations = [], [], [], [], []
     actual_paths = {}

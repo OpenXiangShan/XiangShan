@@ -48,8 +48,13 @@ The nightly suite uses `--mode nightly` for local DUT replay. It checks the
 NEMU trace, ProgramMap, DUT timeline and required events, and collects RTL
 coverage. It runs without a coord contract and makes no native HIT claims.
 
-For formal coverage admission, `--mode dut` uses the published runtime
-contract and its SHA256. Random evidence goes to ctrl for canonical review.
+`--mode dut` also verifies the published runtime contract and its SHA256.
+Individual cases qualify on execution, configuration, ProgramMap and timeline
+checks. They do not require a Toffee report or any bin hits. Review SV funcov
+separately. Use `--mode audit-native` to inspect existing legacy reports offline.
+Remove `--require-goal-coverage`, `--coverage-minimum-hit-rate`,
+`--coverage-minimum-qualified-runs` and `--baseline-root` from old campaign
+commands. The runner no longer accepts these options.
 
 `fixtures/historical/*.sh.txt` are nonexecutable, SHA256-pinned test fixtures.
 Tests inspect their command semantics as text.

@@ -1073,7 +1073,7 @@ class ScenarioCoordinator:
         )
 
     @staticmethod
-    def _read_required_dut_signal(env: Any, name: str, *, snapshot: bool = False) -> int | None:
+    def _read_required_dut_signal(env: Any, name: str) -> int | None:
         dut = getattr(env, "dut", None)
         if dut is None:
             return None
@@ -1083,16 +1083,6 @@ class ScenarioCoordinator:
             f"Frontend_top.Frontend._inner_ifu_{name}",
             f"inner_ifu.{name}",
         )
-        coverage = getattr(env, "functional_coverage", None)
-        snapshot_reader = getattr(coverage, "_try_read_dut_signal", None)
-        if snapshot and getattr(coverage, "native_toffee_runtime_enabled", False):
-            if not callable(snapshot_reader):
-                raise RuntimeError("native random sampling requires the recorder snapshot reader")
-            for candidate in candidates:
-                value = snapshot_reader(dut, candidate)
-                if value is not None:
-                    return int(value)
-            return None
         for candidate in candidates:
             signal = getattr(dut, candidate, None)
             value = _read_signal(signal, default=-1)
@@ -1121,12 +1111,8 @@ class ScenarioCoordinator:
         if dut is None:
             return
 
-        coverage = getattr(env, "functional_coverage", None)
-        if getattr(coverage, "native_toffee_runtime_enabled", False) and getattr(coverage, "_cycle_snapshot_cycle", None) != int(cycle):
-            raise RuntimeError("random sampling requires the current post-drive native snapshot")
-
         state = {
-            key: self._read_required_dut_signal(env, name, snapshot=True)
+            key: self._read_required_dut_signal(env, name)
             for key, name in {**BIN951_IFU_SIGNAL_NAMES, **BIN951_FTQ_SIGNAL_NAMES}.items()
         }
         state["cycle"] = int(cycle)

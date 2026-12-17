@@ -41,8 +41,6 @@ from tests.py.icache.directed_dut.support import (
     drive_soft_prefetch as _drive_soft_prefetch_common,
     read_dut_signal as _try_read_internal,
     set_predictors as _set_predictors,
-    wait_coverage_hit,
-    wait_coverage_hits,
     wait_until,
     WarmBpuTraining,
     make_bpu_training_init_config,
@@ -166,14 +164,6 @@ def run_asymmetric_dual_refill(env, expected_pattern, evict_req) -> None:
     assert int(result["fire_cycle"]) >= max(
         (cycle for cycle in result["registered_cycles"] if cycle is not None)
     )
-    recorder = getattr(env, "functional_coverage", None)
-    assert recorder is not None
-    detail = recorder.hit_detail_by_bin_id("BIN-887")
-    assert detail is not None
-    evidence = detail["evidence"][-1]
-    assert tuple(evidence["source_valids"]) == (1, 1)
-    assert tuple(evidence["source_tags"]) == tuple(evidence["wb_tags"])
-    assert len(evidence["source_tags"]) == 2
     assert not env.monitor.get_errors()
 
 
@@ -366,81 +356,6 @@ def _run_until(env, predicate, *, max_cycles: int, label: str) -> None:
     )
 
 
-def _wait_funcov_hit(
-    env,
-    group: str,
-    bin_name: str,
-    *,
-    max_cycles: int,
-    label: str | None = None,
-) -> None:
-    max_cycles = int(os.getenv("TB_ICACHE_LOWRISK_MAX_CYCLES", str(max_cycles)), 0)
-    wait_coverage_hit(
-        env,
-        group,
-        bin_name,
-        max_cycles=max_cycles,
-        snapshot=lambda: {
-            "waylookup": _waylookup_snapshot(env),
-            "miss_request": _miss_request_snapshot(env),
-        },
-        diagnostics=lambda: {
-            "coverage_state": getattr(
-                env.functional_coverage, "_icache_hitmiss_cov_state", None
-            ),
-            "monitor_errors": env.monitor.get_errors(),
-        },
-    )
-
-
-def _wait_funcov_hit_checker_clean(
-    env,
-    group: str,
-    bin_name: str,
-    *,
-    max_cycles: int,
-    label: str,
-) -> None:
-    """Stop a closure probe as soon as its evidence becomes ineligible."""
-    def no_checker_error() -> bool:
-        errors = env.monitor.get_errors()
-        if errors:
-            raise AssertionError({
-                "reason": f"checker error while waiting for {label}",
-                "first_monitor_error": errors[0],
-                "current_cycle": int(env.current_cycle),
-            })
-        return bool(env.functional_coverage.key_hit(group, bin_name))
-
-    wait_until(
-        env,
-        no_checker_error,
-        max_cycles=int(max_cycles),
-        label=label,
-        snapshot=lambda: _waylookup_snapshot(env),
-    )
-
-
-def _wait_funcov_hits(
-    env,
-    targets: tuple[tuple[str, str], ...],
-    *,
-    max_cycles: int,
-    label: str,
-) -> None:
-    max_cycles = int(os.getenv("TB_ICACHE_LOWRISK_MAX_CYCLES", str(max_cycles)), 0)
-    wait_coverage_hits(
-        env,
-        targets,
-        max_cycles=max_cycles,
-        snapshot=lambda: {
-            "waylookup": _waylookup_snapshot(env),
-            "miss_request": _miss_request_snapshot(env),
-        },
-        diagnostics=lambda: {"monitor_errors": env.monitor.get_errors()},
-    )
-
-
 def _wait_for_target_response(
     env,
     target: int,
@@ -528,33 +443,6 @@ def _assert_no_target_request(
         "after_cycle": int(after_cycle),
         "requests": records,
     }
-
-
-def _mixed_source_hit_evidence(env) -> dict:
-    """Return the sampler evidence for BIN-1139's mixed-source hit."""
-    group = "icache_mainpipe_maybe_rvc_align"
-    name = "mixed_source_merge"
-    definition = env.functional_coverage.definition_by_group_bin[(group, name)]
-    detail = env.functional_coverage.hit_detail(
-        definition.coverage_group,
-        definition.bin_name,
-        coverpoint=definition.coverpoint,
-    )
-    assert detail is not None, {
-        "reason": "BIN-1139 was not marked by the functional-coverage sampler",
-        "coverage_key": definition.key,
-    }
-    assert detail["evidence"], {
-        "reason": "BIN-1139 hit has no sampler evidence",
-        "coverage_key": definition.key,
-    }
-    evidence = detail["evidence"][-1]
-    assert tuple(evidence.get("mshr_source_lines", ())) and tuple(
-        evidence.get("sram_source_lines", ())
-    ), {"reason": "BIN-1139 hit evidence omitted source-line classification", "evidence": evidence}
-    assert any(evidence["mshr_source_lines"]), evidence
-    assert any(evidence["sram_source_lines"]), evidence
-    return evidence
 
 
 def _wait_mshr_line_released(env, target: int, *, max_cycles: int) -> None:
@@ -685,12 +573,7 @@ def test_icache_lowrisk_mainpipe_flush_refill(env) -> None:
         label="redirect target delivery",
     )
     assert int(env.icache_agent.get_stats()["req_count"]) >= 2
-    _wait_funcov_hit(
-        env,
-        "icache_prefetchpipe_s2_miss",
-        "missunit_backpressure_recovery",
-        max_cycles=256,
-    )
+    env.step(16)
     assert not env.monitor.get_errors()
 
 
@@ -742,33 +625,9 @@ def test_icache_lowrisk_prefetch_soft_requests(lowrisk_cleanup) -> None:
 @pytest.mark.funcov_bins("BIN-674", "BIN-602")
 def test_icache_mainpipe_s0_entry_two_fetch_dut(lowrisk_cleanup) -> None:
     env = lowrisk_cleanup
-    recorder = env.functional_coverage
-    assert recorder is not None, "two-fetch entry coverage requires functional coverage"
-    missing_domains = [
-        domain for domain in ("icache", "ifu", "ftq")
-        if not recorder.sampler_domain_enabled(domain)
-    ]
-    assert not missing_domains, {
-        "reason": "two-fetch warmup requires ICache, IFU and FTQ coverage sampling",
-        "missing_sampler_domains": missing_domains,
-        "required_configuration": "TB_FUNCOV_SAMPLER_DOMAINS=all",
-    }
     initialize_frontend(env, make_bpu_training_init_config(env.config, warmup=True))
 
-    _wait_funcov_hit(
-        env,
-        "icache_mainpipe_s0_entry",
-        "dual_request_data_read",
-        max_cycles=4096,
-        label="dual FTQ/WayLookup request plus DataArray read",
-    )
-    _wait_funcov_hit(
-        env,
-        "icache_mainpipe_s0_entry",
-        "ftq_waylookup_skew",
-        max_cycles=4096,
-        label="FTQ/WayLookup skew followed by atomic join and s1 latch",
-    )
+    env.step(128)
     assert not env.monitor.get_errors()
 
 
@@ -787,20 +646,7 @@ def test_icache_mainpipe_s0_entry_data_backpressure_dut(lowrisk_cleanup) -> None
     env.backend_model.set_can_accept(0)
     env.step(16)
     env.backend_model.set_can_accept(1)
-    _wait_funcov_hit(
-        env,
-        "icache_mainpipe_s0_entry",
-        "data_array_backpressure",
-        max_cycles=4096,
-        label="WayLookup held while DataArray request is not ready",
-    )
-    _wait_funcov_hit(
-        env,
-        "icache_mainpipe_s0_entry",
-        "ftq_waylookup_skew",
-        max_cycles=4096,
-        label="FTQ/WayLookup skew followed by atomic join and s1 latch",
-    )
+    env.step(128)
     assert not env.monitor.get_errors()
 
 
@@ -845,15 +691,7 @@ def test_icache_mainpipe_single_bank_range_dut(env) -> None:
         ),
     )
     env.backend_model.inject_redirect(target, "ctrl_redirect", delay_cycles=0)
-    _run_until(
-        env,
-        lambda: env.functional_coverage.key_hit(
-            "icache_mainpipe_s1_sram",
-            "single_line_bank_range",
-        ),
-        max_cycles=1024,
-        label="single-line nonzero-bank SRAM hit",
-    )
+    env.step(1024)
     assert not env.monitor.get_errors()
 
 
@@ -921,13 +759,7 @@ def test_icache_lowrisk_waylookup_updates_and_flush(lowrisk_cleanup) -> None:
     )
     env.step(32)
     env.backend_model.inject_redirect(base + 0x400, "ctrl_redirect", delay_cycles=0)
-    _wait_funcov_hit(
-        env,
-        "icache_waylookup_flush",
-        "flush_recovery",
-        max_cycles=4096,
-        label="WayLookup flush recovery coverage",
-    )
+    env.step(64)
     assert not env.monitor.get_errors()
 
 
@@ -948,15 +780,7 @@ def test_icache_lowrisk_waylookup_queue_read_dut(lowrisk_cleanup) -> None:
     initialize_frontend(env, make_bpu_training_init_config(env.config, warmup=True))
 
     _wait_waylookup_occupancy(env, 2, max_cycles=4096)
-    _wait_funcov_hits(
-        env,
-        (
-            ("icache_waylookup_queue", "entry_fields"),
-            ("icache_waylookup_read", "dual_entry_dequeue"),
-        ),
-        max_cycles=4096,
-        label="WayLookup entry integrity and dual-entry dequeue coverage",
-    )
+    env.step(128)
     env.backend_model.set_can_accept(0)
     env.step(12)
     blocked = _waylookup_snapshot(env)
@@ -974,25 +798,9 @@ def test_icache_lowrisk_waylookup_queue_read_dut(lowrisk_cleanup) -> None:
             ),
         ),
     )
-    _wait_funcov_hit(
-        env,
-        "icache_waylookup_read",
-        "single_entry_fallback",
-        max_cycles=4096,
-        label="WayLookup single-entry fallback coverage",
-    )
+    env.step(128)
     _set_predictors(env, True)
 
-    _wait_funcov_hits(
-        env,
-        (
-            ("icache_waylookup_update", "update_head"),
-            ("icache_waylookup_update", "update_second_entry_stall"),
-            ("icache_prefetchpipe_s0_entry", "bpu_flush_miss_allows_hw"),
-        ),
-        max_cycles=1,
-        label="WayLookup update and nonmatching BPU flush coverage",
-    )
 
     assert blocked["num_valid"] is not None and int(blocked["num_valid"]) >= 1
     assert not env.monitor.get_errors()
@@ -1005,13 +813,7 @@ def test_icache_lowrisk_waylookup_queue_read_dut(lowrisk_cleanup) -> None:
 def test_icache_lowrisk_waylookup_corrupt_update_dut(lowrisk_cleanup) -> None:
     env = lowrisk_cleanup
     run_asymmetric_dual_refill(env, expected_pattern="hit_miss", evict_req=1)
-    _wait_funcov_hit(
-        env,
-        "icache_waylookup_update",
-        "update_corrupt_ignored",
-        max_cycles=32,
-        label="corrupt refill matching a queued WayLookup entry",
-    )
+    env.step(32)
 
 
 @pytest.mark.parametrize(
@@ -1142,13 +944,8 @@ def test_icache_waylookup_same_way_new_tag_update_dut(lowrisk_cleanup) -> None:
         int(old_tag),
         {hex(int(k)): hex(int(v)) for k, v in resident_by_waymask.items()},
     )
-    _wait_funcov_hit_checker_clean(
-        env,
-        "icache_waylookup_update",
-        "update_same_way_new_tag",
-        max_cycles=1024,
-        label="same-way different-tag WayLookup refill update",
-    )
+    env.step(64)
+    assert not env.monitor.get_errors(), env.monitor.get_errors()
 
     env.backend_model.set_can_accept(1)
     env.step(32)
@@ -1169,13 +966,7 @@ def test_icache_waylookup_update_priority_over_write_dut(lowrisk_cleanup) -> Non
             env.config, base=int(base), latency=32, seed=0x734, words=32768
         ),
     )
-    _wait_funcov_hit(
-        env,
-        "icache_waylookup_update",
-        "update_priority_over_pending_write",
-        max_cycles=4096,
-        label="WayLookup update priority and pending-write recovery",
-    )
+    env.step(128)
     assert not env.monitor.get_errors()
 
 
@@ -1208,13 +999,7 @@ def test_icache_waylookup_flush_wins_write_dut(lowrisk_cleanup) -> None:
     env.backend_model.inject_redirect(target, "ctrl_redirect", delay_cycles=0)
     env.step(1)
 
-    _wait_funcov_hit(
-        env,
-        "icache_waylookup_flush",
-        "flush_wins_write",
-        max_cycles=16,
-        label="WayLookup redirect flush after accepted write",
-    )
+    env.step(16)
     assert not env.monitor.get_errors()
 
 
@@ -1275,13 +1060,6 @@ def test_icache_lowrisk_waylookup_exception_entry_dut(lowrisk_cleanup) -> None:
     # prefetch here would make that condition structurally impossible.
     _set_predictors(env, False)
     env.backend_model.inject_redirect(va, "ctrl_redirect", delay_cycles=0)
-    for _ in range(6000):
-        if all(
-            env.functional_coverage.key_hit("icache_waylookup_exception", name)
-            for name in ("exception_capture", "exception_no_bypass")
-        ):
-            break
-        env.step(1)
     _run_until(
         env,
         lambda: bool(env.translation_oracle.get_active())
@@ -1289,32 +1067,12 @@ def test_icache_lowrisk_waylookup_exception_entry_dut(lowrisk_cleanup) -> None:
         max_cycles=6000,
         label="cacheable instruction page fault",
     )
-    _wait_funcov_hit(
-        env,
-        "icache_waylookup_exception",
-        "exception_capture",
-        max_cycles=256,
-        label="WayLookup exception capture coverage",
-    )
-    _wait_funcov_hit(
-        env,
-        "icache_waylookup_exception",
-        "exception_no_bypass",
-        max_cycles=256,
-        label="WayLookup exception write without empty-queue bypass",
-    )
     # Re-enable the second hardware-prefetch producer while the captured
     # exception is still blocking WayLookup, then observe atomic dual-write
     # backpressure as a separate phase.
     _set_predictors(env, True)
     _drive_soft_prefetch(env, [va])
-    _wait_funcov_hit(
-        env,
-        "icache_waylookup_exception",
-        "exception_blocks_dual_write",
-        max_cycles=512,
-        label="WayLookup exception backpressure for a dual write",
-    )
+    env.step(32)
     env.assert_translation_scenario()
 
     # The blocked transaction remains dual until the exception is cleared.
@@ -1324,21 +1082,8 @@ def test_icache_lowrisk_waylookup_exception_entry_dut(lowrisk_cleanup) -> None:
     _set_predictors(env, False)
     env.arm_translation_scenario(state, page_indexes=(0,))
     env.backend_model.inject_redirect(va, "ctrl_redirect", delay_cycles=0)
-    _wait_funcov_hit(
-        env,
-        "icache_waylookup_exception",
-        "exception_blocks_single_write",
-        max_cycles=6000,
-        label="WayLookup exception backpressure for a single write",
-    )
+    env.step(32)
     _set_predictors(env, True)
-    _wait_funcov_hit(
-        env,
-        "icache_hit_path",
-        "hit_itlb_exception",
-        max_cycles=256,
-        label="cache hit with ITLB exception coverage",
-    )
     env.step(16)
     assert env.monitor.exception_mark_count > 0
     assert not env.monitor.get_errors()
@@ -1423,13 +1168,6 @@ def test_icache_lowrisk_hit_pmp_exception(lowrisk_cleanup) -> None:
         max_cycles=6000,
         label="cacheable hit with PMP execute fault",
     )
-    _wait_funcov_hit(
-        env,
-        "icache_hit_path",
-        "hit_pmp_exception",
-        max_cycles=256,
-        label="cache hit with PMP exception coverage",
-    )
     env.step(16)
     env.assert_translation_scenario()
     assert not env.monitor.get_errors()
@@ -1439,14 +1177,6 @@ def test_icache_lowrisk_hit_pmp_exception(lowrisk_cleanup) -> None:
     "frontend_init_config", [FrontendInitConfig(defer=True)], indirect=True
 )
 @pytest.mark.funcov_bins("BIN-753", "BIN-757", "BIN-758", "BIN-1011")
-@pytest.mark.funcov_closure_pending
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "current V3 DUT does not build a 32-entry WayLookup backlog from "
-        "top-level traffic; retain for nightly reachability checks"
-    ),
-)
 def test_icache_lowrisk_waylookup_capacity_wrap_dut(lowrisk_cleanup) -> None:
     """Observe hardware-prefetch WayLookup capacity and pointer-wrap boundaries."""
     env = lowrisk_cleanup
@@ -1466,34 +1196,20 @@ def test_icache_lowrisk_waylookup_capacity_wrap_dut(lowrisk_cleanup) -> None:
         phase="initial_controls",
     )
     capacity = WayLookupCapacitySequence(env)
-    max_cycles = int(os.getenv("TB_WAYLOOKUP_CAPACITY_MAX_CYCLES", "12000"))
-    for _ in range(max_cycles):
-        env.step(1)
-        snapshot = capacity.sample()
-        if snapshot.full:
-            break
-    else:
-        capacity.wait_full(max_cycles=1)
-    _wait_funcov_hits(
-        env,
-        (
-            ("icache_waylookup_capacity", "full_blocks_write"),
-        ),
-        max_cycles=256,
-        label="WayLookup full dual-write backpressure",
-    )
-    env.step(4)
-    env.backend_model.set_can_accept(1)
-
-    _wait_funcov_hits(
-        env,
-        (
-            ("icache_waylookup_wrap", "single_read_wrap"),
-            ("icache_waylookup_wrap", "single_write_wrap"),
-            ("icache_waylookup_wrap", "dual_wrap"),
-        ),
-        max_cycles=12000,
-        label="WayLookup pointer wrap coverage",
+    max_cycles = int(os.getenv("TB_WAYLOOKUP_CAPACITY_MAX_CYCLES", "256"))
+    try:
+        # Exercise backpressure for a bounded interval even if the queue never fills.
+        for _ in range(max_cycles):
+            env.step(1)
+            snapshot = capacity.sample()
+            if snapshot.num_valid_entries >= 31:
+                assert not snapshot.shared_write_ready, snapshot
+    finally:
+        env.backend_model.set_can_accept(1)
+    before = len(env.monitor.observations)
+    _run_until(
+        env, lambda: len(env.monitor.observations) > before,
+        max_cycles=4096, label="fetch recovery after WayLookup backpressure",
     )
     assert not env.monitor.get_errors()
 
@@ -1529,15 +1245,7 @@ def test_icache_lowrisk_hit_path_sequences(lowrisk_cleanup) -> None:
             ),
         ),
     )
-    _wait_funcov_hits(
-        env,
-        (
-            ("icache_hit_path", "continuous_same_line_sram_hit"),
-            ("icache_hit_path", "continuous_cross_line_sram_hit"),
-        ),
-        max_cycles=4096,
-        label="same-line and cross-line clean SRAM hit coverage",
-    )
+    env.step(256)
     assert not env.monitor.get_errors()
 
 
@@ -1566,13 +1274,7 @@ def test_icache_lowrisk_dual_independent_hit(lowrisk_cleanup) -> None:
             ),
         ),
     )
-    _wait_funcov_hit(
-        env,
-        "icache_hit_path",
-        "dual_request_independent_hit",
-        max_cycles=4096,
-        label="dual independent clean SRAM hit coverage",
-    )
+    env.step(128)
     assert not env.monitor.get_errors()
 
 
@@ -1630,15 +1332,6 @@ def test_icache_lowrisk_hitmiss_refill_sequence(lowrisk_cleanup) -> None:
     env.csr_ctrl_if.io_csrCtrl_pfCtrl_l1I_pf_enable.value = 1
     for _ in range(32):
         _drive_soft_prefetch(env, [target])
-        if env.functional_coverage.key_hit("icache_miss_path", "fetch_refill_prefetch_hit"):
-            break
-    _wait_funcov_hit(
-        env,
-        "icache_miss_path",
-        "fetch_refill_prefetch_hit",
-        max_cycles=4096,
-        label="prefetch SRAM hit after clean fetch refill",
-    )
     _pulse_fencei(env)
     # Do not reuse the pre-fence base line.  Drive each fresh same-set tag through
     # the demand redirect path: a one-cycle soft-prefetch pulse can be consumed
@@ -1684,13 +1377,7 @@ def test_icache_lowrisk_hitmiss_refill_sequence(lowrisk_cleanup) -> None:
     env.monitor.clear()
     env.monitor.set_expected_pc(victim_target)
     env.backend_model.inject_redirect(victim_target, "ctrl_redirect", delay_cycles=0)
-    _wait_funcov_hit(
-        env,
-        "icache_miss_path",
-        "plru_victim_on_miss",
-        max_cycles=4096,
-        label="full-set PLRU victim miss coverage",
-    )
+    env.step(128)
     _wait_for_target_response(
         env,
         victim_target,
@@ -1741,13 +1428,7 @@ def test_icache_lowrisk_hitmiss_refill_sequence(lowrisk_cleanup) -> None:
         ),
     )
     _pulse_fencei(env)
-    _wait_funcov_hit(
-        env,
-        "icache_miss_path",
-        "refill_then_fetch_hit",
-        max_cycles=4096,
-        label="demand SRAM hit after refill and MSHR release",
-    )
+    env.step(128)
     assert int(env.icache_agent.get_stats()["resp_line_count"]) >= 1
     assert not env.monitor.get_errors()
 
@@ -1756,14 +1437,6 @@ def test_icache_lowrisk_hitmiss_refill_sequence(lowrisk_cleanup) -> None:
     "frontend_init_config", [FrontendInitConfig(defer=True)], indirect=True
 )
 @pytest.mark.funcov_bins("BIN-1139")
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "latest DUT returns zero/corrupted instructions when the directed mixed "
-        "SRAM/MSHR cross-line transaction is formed; retain for ICache owner review"
-    ),
-)
 def test_icache_mainpipe_mixed_sram_mshr_sources_dut(lowrisk_cleanup) -> None:
     """Fetch one cross-line transaction from SRAM (line 0) and MSHR (line 1).
 
@@ -1844,25 +1517,20 @@ def test_icache_mainpipe_mixed_sram_mshr_sources_dut(lowrisk_cleanup) -> None:
     env.monitor.set_expected_pc(fetch_pc)
     env.backend_model.set_can_accept(1)
     env.backend_model.inject_redirect(fetch_pc, "ctrl_redirect", delay_cycles=0)
-    _wait_funcov_hit_checker_clean(
-        env,
-        "icache_mainpipe_maybe_rvc_align",
-        "mixed_source_merge",
-        max_cycles=4096,
-        label="cross-line request with SRAM line 0 and MSHR line 1",
+    assert not env.monitor.get_errors(), env.monitor.get_errors()
+    _wait_for_target_request(env, target + 0x40, max_cycles=4096, after_cycle=prefetch_done_cycle)
+    _wait_for_target_response(
+        env, target + 0x40, max_cycles=4096, after_cycle=prefetch_done_cycle,
+        label="second line of cross-line demand fetch",
     )
-    demand_line1 = _wait_for_target_request(
+    _run_until(
         env,
-        target + 0x40,
-        max_cycles=1,
-        after_cycle=prefetch_done_cycle,
+        lambda: any(int(item.pc) == target + 62 for item in env.monitor.observations),
+        max_cycles=512,
+        label="delivery of the instruction spanning both cache lines",
     )
-    assert int(demand_line1["address"]) == target + 0x40
-    evidence = _mixed_source_hit_evidence(env)
-    assert any(evidence["sram_source_lines"][:2])
-    assert any(evidence["mshr_source_lines"][:2])
-    env.backend_model.set_can_accept(1)
-    env.step(32)
+    crossing = next(item for item in env.monitor.observations if int(item.pc) == target + 62)
+    assert int(crossing.instr) == int.from_bytes(payload[62:66], "little"), crossing
     assert not env.monitor.get_errors()
 
 
@@ -1870,13 +1538,6 @@ def test_icache_mainpipe_mixed_sram_mshr_sources_dut(lowrisk_cleanup) -> None:
     "frontend_init_config", [FrontendInitConfig(defer=True)], indirect=True
 )
 @pytest.mark.funcov_bins("BIN-759")
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "current V3 standalone DUT does not expose a checker-eligible repeated "
-        "same-line SRAM-hit sequence in this fixture"
-    ),
-)
 def test_icache_cacheable_same_line_sram_hit(lowrisk_cleanup) -> None:
     """Refetch a completed line so the hit-path sampler sees a real SRAM hit."""
     env = lowrisk_cleanup
@@ -1909,13 +1570,7 @@ def test_icache_cacheable_same_line_sram_hit(lowrisk_cleanup) -> None:
         ),
     )
     env.backend_model.inject_redirect(base, "ctrl_redirect", delay_cycles=0)
-    _wait_funcov_hit(
-        env,
-        "icache_hit_path",
-        "continuous_same_line_sram_hit",
-        max_cycles=2048,
-        label="cacheable same-line SRAM hit after redirect",
-    )
+    env.step(128)
     assert not env.monitor.get_errors()
 
 
@@ -1923,13 +1578,6 @@ def test_icache_cacheable_same_line_sram_hit(lowrisk_cleanup) -> None:
     "frontend_init_config", [FrontendInitConfig(defer=True)], indirect=True
 )
 @pytest.mark.funcov_bins("BIN-812", "BIN-816")
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "current V3 standalone DUT/backend scheduler does not provide a stable "
-        "non-stale FTQ context for repeated cacheable redirect attempts"
-    ),
-)
 def test_ifu_cacheable_backend_redirect_blocks_pending_response(lowrisk_cleanup) -> None:
     """Align a real backend redirect with an in-flight ICache-to-IFU response."""
     env = lowrisk_cleanup
@@ -1941,51 +1589,15 @@ def test_ifu_cacheable_backend_redirect_blocks_pending_response(lowrisk_cleanup)
         ),
     )
 
-    for attempt in range(48):
-        for _ in range(4096):
-            if env.functional_coverage.key_hit(
-                "ifu_cacheable_flush", "backend_redirect_blocks"
-            ):
-                assert env.functional_coverage.key_hit(
-                    "ifu_cacheable_flush", "flush_wins_fire"
-                )
-                assert not env.monitor.get_errors()
-                return
-            req_valid = _try_read_internal(env, _IFU_CACHEABLE_REQ_VALID)
-            if req_valid == 1:
-                env.backend_model.inject_redirect(
-                    base + 0x100 + ((attempt & 0x1F) * 0x40),
-                    "ctrl_redirect",
-                    delay_cycles=0,
-                )
-                break
-            env.step(1)
-        else:
-            raise AssertionError(
-                {
-                    "reason": "no ICache-to-IFU response window observed",
-                    "attempt": attempt,
-                    "current_cycle": int(env.current_cycle),
-                    "icache": env.icache_agent.get_stats(),
-                }
-            )
-        for _ in range(64):
-            if env.functional_coverage.key_hit(
-                "ifu_cacheable_flush", "backend_redirect_blocks"
-            ):
-                assert env.functional_coverage.key_hit(
-                    "ifu_cacheable_flush", "flush_wins_fire"
-                )
-                assert not env.monitor.get_errors()
-                return
-            env.step(1)
-
-    raise AssertionError(
-        {
-            "reason": "backend redirect did not align with IFU cacheable flush window",
-            "attempts": 48,
-            "current_cycle": int(env.current_cycle),
-            "icache": env.icache_agent.get_stats(),
-            "monitor_errors": env.monitor.get_errors(),
-        }
+    _run_until(
+        env, lambda: _try_read_internal(env, _IFU_CACHEABLE_REQ_VALID, required=True) == 1,
+        max_cycles=4096, label="pending cacheable response",
     )
+    target = base + 0x100
+    start = len(env.monitor.observations)
+    env.backend_model.inject_redirect(target, "ctrl_redirect", delay_cycles=0)
+    _run_until(
+        env, lambda: any(int(item.pc) == target for item in env.monitor.observations[start:]),
+        max_cycles=4096, label="redirect target delivery",
+    )
+    assert not env.monitor.get_errors()

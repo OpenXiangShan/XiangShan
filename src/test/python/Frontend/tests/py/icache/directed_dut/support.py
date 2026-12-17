@@ -7,7 +7,9 @@ from dataclasses import dataclass, replace
 from random import Random
 
 from env.core.transactions import CommitTarget
-from env.funcov.py.icache.signal_contract import MAIN_EXCEPTIONS, TO_IFU_EXCEPTIONS
+from env.funcov.py.icache.signal_contract import (
+    MAIN_EXCEPTIONS, MISS_RESPONSE_ERROR_PATHS, TO_IFU_EXCEPTIONS, TO_IFU_VALID,
+)
 from env.runtime.frontend_init import (
     ClearMonitor,
     ConfigureAgent,
@@ -24,7 +26,7 @@ from env.support.env_config import EnvConfig
 from tests.py.support.dut_support import (
     cycle_limit,
     read_dut_signal as _read_generic_dut_signal,
-    wait_until,
+    wait_until as wait_until,
 )
 
 from .programs import (
@@ -42,7 +44,7 @@ from .programs import (
 )
 
 
-# Signal lookup and bounded coverage waits.
+# Signal lookup and bounded waits.
 
 
 def read_dut_signal(
@@ -51,123 +53,14 @@ def read_dut_signal(
     *,
     default: int | None = None,
     required: bool = False,
-    prefer_recorder: bool = False,
 ) -> int | None:
-    """Read the first available DUT signal from an ordered alias list.
-
-    ``prefer_recorder`` preserves the cycle-snapshot behavior used by tests
-    that sample through the functional-coverage recorder.  All other tests
-    use the same direct DUT lookup and cache below.
-    """
-    if isinstance(names, str):
-        names = (names,)
-    aliases = tuple(str(name) for name in names)
-
-    if prefer_recorder:
-        recorder = getattr(env, "functional_coverage", None)
-        reader = getattr(recorder, "_read_first_dut_signal", None)
-        if callable(reader):
-            value = reader(env.dut, aliases)
-            if value is not None:
-                return int(value)
-            if required:
-                raise AssertionError(
-                    {
-                        "reason": "required DUT signal is unavailable",
-                        "candidates": aliases,
-                    }
-                )
-            return default
-
+    """Read the first available live pin in alias order."""
     return _read_generic_dut_signal(
         env,
-        aliases,
+        names,
         default=default,
         required=required,
     )
-
-
-def wait_coverage_hit(
-    env,
-    group: str,
-    bin_name: str,
-    *,
-    max_cycles: int,
-    snapshot: Callable[[], object] | None = None,
-    diagnostics: Callable[[], Mapping[str, object]] | None = None,
-) -> None:
-    """Wait for one functional-coverage key using the common timeout format."""
-    wait_coverage_hits(
-        env,
-        ((group, bin_name),),
-        max_cycles=max_cycles,
-        snapshot=snapshot,
-        diagnostics=diagnostics,
-    )
-
-
-def wait_coverage_hits(
-    env,
-    targets: Iterable[tuple[str, str]],
-    *,
-    max_cycles: int,
-    snapshot: Callable[[], object] | None = None,
-    diagnostics: Callable[[], Mapping[str, object]] | None = None,
-) -> None:
-    """Wait until every requested functional-coverage key is hit."""
-    expected = tuple((str(group), str(name)) for group, name in targets)
-    remaining = set(expected)
-
-    def all_hit() -> bool:
-        # Evaluate the predicate against a stable snapshot before mutating the
-        # set of outstanding targets. Updating ``remaining`` while its own
-        # iterator is active raises ``RuntimeError`` for multi-target waits.
-        hit_targets = {
-            target
-            for target in tuple(remaining)
-            if env.functional_coverage.key_hit(*target)
-        }
-        remaining.difference_update(hit_targets)
-        return not remaining
-
-    if all_hit():
-        return
-    label = (
-        f"{expected[0][0]}.{expected[0][1]}"
-        if len(expected) == 1
-        else "functional coverage targets"
-    )
-
-    def timeout_diagnostics() -> dict[str, object]:
-        # Rebuild from the targets still outstanding after the last checked
-        # cycle. A hit produced by that final step is not visible to the
-        # predicate that just timed out.
-        detail = {
-            "missing": sorted(f"{group}.{name}" for group, name in remaining),
-        }
-        if diagnostics is not None:
-            detail.update(dict(diagnostics()))
-        return detail
-
-    try:
-        wait_until(
-            env,
-            all_hit,
-            max_cycles=max_cycles,
-            label=label,
-            snapshot=snapshot,
-            diagnostics=timeout_diagnostics,
-        )
-    except AssertionError as error:
-        # One target may be sampled by the last step itself. Re-check without
-        # advancing again so a hit on that cycle still counts. Refresh the
-        # reported remainder too: the timeout was built before this re-check.
-        if all_hit():
-            return
-        detail = error.args[0] if error.args else None
-        if isinstance(detail, dict):
-            detail["missing"] = sorted(f"{group}.{name}" for group, name in remaining)
-        raise
 
 
 # MainPipe cycle observations and dual-fetch transaction evidence.
@@ -185,12 +78,8 @@ _MAINPIPE_SIGNALS = {
     "miss_resp_valid": _aliases(
         "Frontend_top.Frontend.inner_icache.mainPipe.io_missResp_valid"
     ),
-    "miss_resp_corrupt": _aliases(
-        "inner_icache.mainPipe.io_missResp_bits_corrupt"
-    ),
-    "miss_resp_denied": _aliases(
-        "inner_icache.mainPipe.io_missResp_bits_denied"
-    ),
+    "miss_resp_corrupt": MISS_RESPONSE_ERROR_PATHS["corrupt"],
+    "miss_resp_denied": MISS_RESPONSE_ERROR_PATHS["denied"],
     "s1_valid": _aliases("Frontend_top.Frontend.inner_icache.mainPipe.s1_valid"),
     "s1_req1_valid": _aliases(
         "Frontend_top.Frontend.inner_icache.mainPipe.s1_req_1_valid"
@@ -221,7 +110,7 @@ _MAINPIPE_SIGNALS = {
     ),
     "s1_fire": _aliases("Frontend_top.Frontend.inner_icache.mainPipe.s1_fire"),
     "s1_flush": _aliases("Frontend_top.Frontend.inner_icache.mainPipe.s1_flush"),
-    "to_ifu_valid": (
+    "to_ifu_valid": TO_IFU_VALID + (
         "inner_icache.mainPipe.io_toIfu_req_valid",
         "Frontend_top.Frontend._inner_icache_io_toIfu_req_valid",
         "Frontend_top.Frontend.inner_icache.__Vtogcov__io_toIfu_req_valid",
@@ -380,6 +269,46 @@ def randomize_resolve_delays(rng: Random, env) -> tuple:
     return (min_d, max_d)
 
 
+MAINPIPE_FLUSH_SIGNALS = {
+    "io_flush": (
+        "Frontend_top.Frontend.inner_ftq.redirect_1_valid",
+        "inner_icache.io_fromFtq_redirectFlush",
+    ),
+    "bpu_valid": (
+        "Frontend_top.Frontend.inner_icache.mainPipe.io_flushFromBpu_s3_valid",
+        "inner_icache.io_fromFtq_flushFromBpu_s3_valid",
+    ),
+    "bpu_flag": (
+        "Frontend_top.Frontend.inner_bpu.s3_ftqPtr_flag",
+        "inner_icache.io_fromFtq_flushFromBpu_s3_bits_flag",
+    ),
+    "bpu_value": (
+        "Frontend_top.Frontend.inner_bpu.s3_ftqPtr_value",
+        "inner_icache.io_fromFtq_flushFromBpu_s3_bits_value",
+    ),
+}
+
+
+def train_bpu_s3_override(env, *, max_cycles: int) -> None:
+    """Train a live CFI, then let MainBTB override the fast predictors."""
+    scheduler = env.bpu_ftq_scheduler
+    identity = scheduler.wait_live_identity(cfi_only=True, max_cycles=min(512, max_cycles))
+    env.backend_model.set_can_accept(0)
+    try:
+        scheduler.queue_mispredict(identity, target=int(identity["actual_target"]))
+        env.step(8)
+    finally:
+        env.backend_model.set_can_accept(1)
+    try:
+        env.set_bp_ctrl_enable(
+            ubtb_enable=0, abtb_enable=0, mbtb_enable=1,
+            tage_enable=1, sc_enable=1, ittage_enable=1,
+        )
+        env.step(min(256, max_cycles))
+    finally:
+        restore_predictors(env)
+
+
 _BPU_S0_WINDOW_SIGNALS = {
     "from_valid": (
         "Frontend_top.Frontend.inner_icache.mainPipe.io_fromWayLookup_valid",
@@ -505,11 +434,7 @@ _BPU_TRAINING_SIGNALS = {
 
 def _read_bpu_training_signal(env, key: str) -> int:
     names = _BPU_TRAINING_SIGNALS[key]
-    recorder = getattr(env, "functional_coverage", None)
-    if recorder is not None:
-        value = recorder._read_first_dut_signal(env.dut, names)
-    else:
-        value = _read_generic_dut_signal(env, names)
+    value = _read_generic_dut_signal(env, names)
     assert value is not None, {
         "reason": "required directed-flow observation is unavailable",
         "label": str(key),
@@ -523,7 +448,6 @@ class WarmBpuTraining:
     max_cycles: int | None = None
 
     def run(self, env) -> dict:
-        recorder = getattr(env, "functional_coverage", None)
         max_cycles = self.max_cycles
         if max_cycles is None:
             max_cycles = cycle_limit("TB_TWO_FETCH_TRAIN_MAX_CYCLES", 4000)
@@ -537,14 +461,6 @@ class WarmBpuTraining:
             if (
                 int(env.backend_model.get_stats().get("commit_count", 0)) >= 1
                 and int(env.icache_agent.get_stats().get("req_count", 0)) >= 4
-                and (
-                    recorder is None
-                    or (
-                        recorder.key_hit("ifu_cfi_decode_type", "jal")
-                        and recorder.key_hit("two_fetch_ftq_eligibility", "eligible_dual")
-                        and recorder.key_hit("two_fetch_delivery", "dual_fire")
-                    )
-                )
                 and dual_request_fire
             ):
                 return {
