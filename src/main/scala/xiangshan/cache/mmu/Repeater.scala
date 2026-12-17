@@ -257,19 +257,21 @@ class PTWFilterEntry(Width: Int, Size: Int, hasHint: Boolean = false)(implicit p
     }
   }
 
-  val issuevec = v.zip(sent).map{ case (v, s) => v && !s}
-  val issueindex = firstValidIndex(issuevec, true.B)
-  val canissue = Cat(issuevec).orR
-  for (i <- 0 until Size) {
-    io.ptw.req(0).valid := canissue
-    io.ptw.req(0).bits.vpn := vpn(issueindex)
-    io.ptw.req(0).bits.s2xlate := s2xlate(issueindex)
-    if (HasMptCheck) {
-      io.ptw.req(0).bits.mptOnly.get := mptOnly.get(issueindex)
-    }
+  // Arbitrate within each group as well as between groups.
+  val issueArb = Module(new RRArbiterInit(new PtwReq, Size))
+  for ((in, idx) <- issueArb.io.in.zipWithIndex) {
+    in.valid := v(idx) && !sent(idx)
+    in.bits.vpn := vpn(idx)
+    in.bits.s2xlate := s2xlate(idx)
+    in.bits.mptOnly.foreach(_ := mptOnly.get(idx))
   }
+  // Keep group availability off the slot selection path.
+  io.ptw.req(0).valid := Cat(issueArb.io.in.map(_.valid)).orR
+  io.ptw.req(0).bits := issueArb.io.out.bits
+  issueArb.io.out.ready := io.ptw.req(0).ready
+  assert(io.ptw.req(0).fire === issueArb.io.out.fire)
   when (io.ptw.req(0).fire) {
-    sent(issueindex) := true.B
+    sent(issueArb.io.chosen) := true.B
   }
 
   when (io.ptw.resp.fire) {
