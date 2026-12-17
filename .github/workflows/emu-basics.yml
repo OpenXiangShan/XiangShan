@@ -20,19 +20,19 @@ jobs:
       pull-requests: read
     runs-on: ubuntu-latest
     outputs:
-      core: ${{ steps.filter.outputs.core }}
+      emu_basics: ${{ steps.filter.outputs.emu_basics }}
     steps:
       - uses: actions/checkout@v7
       - uses: dorny/paths-filter@v4
         id: filter
         with:
-          predicate-quantifier: 'every'
+          predicate-quantifier: 'some'
           filters: .github/filters.yaml
 
   build:
     name: EMU - Basics - Build
     needs: changes
-    if: ${{ needs.changes.outputs.core == 'true' }}
+    if: ${{ needs.changes.outputs.emu_basics == 'true' }}
     runs-on: builder
     outputs:
       cluster: ${{ steps.save.outputs.cluster }}

@@ -24,19 +24,25 @@ jobs:
       pull-requests: read
     runs-on: ubuntu-latest
     outputs:
-      core: ${{ steps.filter.outputs.core }}
+      release_docker: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.release_docker == 'true' }}
+      release_xspdb: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.release_xspdb == 'true' }}
+      release_artifacts: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.release_artifacts == 'true' }}
     steps:
+      # Reusable workflows inherit the caller's event. Manual release requests
+      # run all jobs regardless of which paths changed on the selected branch.
       - uses: actions/checkout@v7
+        if: github.event_name != 'workflow_dispatch'
       - uses: dorny/paths-filter@v4
+        if: github.event_name != 'workflow_dispatch'
         id: filter
         with:
-          predicate-quantifier: 'every'
+          predicate-quantifier: 'some'
           filters: .github/filters.yaml
 
   build-xsdev-image:
     name: Build XSDev Docker Image
     needs: changes
-    if: ${{ needs.changes.outputs.core == 'true' }}
+    if: ${{ needs.changes.outputs.release_docker == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -87,7 +93,7 @@ jobs:
   build-xspdb:
     name: Build XSPdb
     needs: changes
-    if: ${{ needs.changes.outputs.core == 'true' }}
+    if: ${{ needs.changes.outputs.release_xspdb == 'true' }}
     runs-on:
       - builder
       - open # use open servers only, keep node servers for emu jobs
@@ -142,7 +148,7 @@ jobs:
   artifacts-uploading:
     name: Upload Artifacts
     needs: changes
-    if: ${{ needs.changes.outputs.core == 'true' }}
+    if: ${{ needs.changes.outputs.release_artifacts == 'true' }}
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/openxiangshan/xs-env:ubuntu-24.04
