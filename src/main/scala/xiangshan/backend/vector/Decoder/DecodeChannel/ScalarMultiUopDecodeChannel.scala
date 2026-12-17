@@ -13,12 +13,11 @@ import xiangshan.backend.decode.ImmUnion
 import xiangshan.backend.decode.isa.Extensions.{ExtBase, Zicfiss}
 import xiangshan.backend.decode.isa.bitfield.XSInstBitFields
 import xiangshan.backend.vector.Decoder.DecodeFields.ScalarMultiUopDecodeChannel._
-import xiangshan.backend.vector.Decoder.DecodeFields.SimpleDecodeChannel.{
-  FuTypeField, NumUopField, OpcodeField, UopInfoField, UopInfoFieldSimple,
-}
+import xiangshan.backend.vector.Decoder.DecodeFields.SimpleDecodeChannel._
 import xiangshan.backend.vector.Decoder.InstPattern._
 import xiangshan.backend.vector.Decoder.NumUopOH
 import xiangshan.backend.vector.Decoder.Types.{DecodeSelImm, NumWB}
+import xiangshan.backend.vector.Decoder.Uop.ScalaUopTable.LogicalRegSel
 import xiangshan.backend.vector.Decoder.Uop.UopInfoRenameSimple
 import xiangshan.backend.vector.Decoder.util.DecodeTable
 import xiangshan._
@@ -26,20 +25,16 @@ import xiangshan.backend.vector.Decoder.DecodeChannelInput
 /**
  * Decodes scalar instruction families requiring per-uop operands, immediates and commit types.
  *
- * SSPUSH and SSPOPCHK split into five uops, and SSRDP into one. Each uop has its own
- * register selector, constant immediate and commit type, taken from ScalaUopTable.tableZicfiss.
- * SSRDP and SSAMOSWAP are kept here with the rest of Zicfiss even though they need only one uop.
- *
- * uopNum is the exact count as a 4-bit binary value, the encoding UopBufferCtrlDecoder matches
- * against. The one-hot NumUopOH only has slots for 1, 2, 4 and 8.
+ * SSPUSH and SSPOPCHK use eight uops with NOP padding before the final SSP write. SSRDP and SSAMOSWAP use one uop each.
  */
 @instantiable
 class ScalarMultiUopDecodeChannel(instSeq: Seq[InstPattern], extensions: Seq[ExtBase])
   (implicit val p: Parameters) extends Module with HasXSParameter {
   import ScalarMultiUopDecodeChannel._
 
-  private val maxSplit = splitCounts(instSeq, extensions).max
-  require(instSeq.nonEmpty && maxSplit > 0 && maxSplit <= 8)
+  private val uopCounts = instSeq.map(UopInfoFieldSimple.genUopSeq(_, extensions).length)
+  require(uopCounts.nonEmpty && uopCounts.forall(Set(1, 2, 4, 8)), "Scalar uop sequences must fill their one-hot count")
+  private val maxSplit = uopCounts.max
 
   @public val in = IO(Input(new DecodeChannelInput))
   @public val out = IO(Output(new ScalarMultiUopDecodeChannelOutput(maxSplit)))
@@ -50,18 +45,16 @@ class ScalarMultiUopDecodeChannel(instSeq: Seq[InstPattern], extensions: Seq[Ext
   private val uopInfoFields = Seq.tabulate(maxSplit)(i => new UopInfoField(i, extensions))
   private val opcodeFields = Seq.tabulate(maxSplit)(i => new OpcodeField(i, extensions))
   private val fuTypeFields = Seq.tabulate(maxSplit)(i => new FuTypeField(i, extensions))
-  private val lsrc1Fields = Seq.tabulate(maxSplit)(i => new LogicalRegField(i, 0, extensions))
-  private val lsrc2Fields = Seq.tabulate(maxSplit)(i => new LogicalRegField(i, 1, extensions))
-  private val lsrc3Fields = Seq.tabulate(maxSplit)(i => new LogicalRegField(i, 2, extensions))
-  private val ldestFields = Seq.tabulate(maxSplit)(i => new LogicalRegField(i, 3, extensions))
+  private val logicalRegFields = Seq.tabulate(maxSplit)(i => new LogicalRegField(i, extensions))
   private val immFields = Seq.tabulate(maxSplit)(i => new UopImmInfoField(i, extensions, XLEN))
   private val commitTypeFields = Seq.tabulate(maxSplit)(i => new UopCommitTypeField(i, extensions))
   private val numUopField = new NumUopField(extensions)
+  private val numUopOhField = new NumUopOhField(extensions)
+  private val numWbField = new ScalarNumWbField(extensions)
 
-  private val fields = uopInfoFields ++ opcodeFields ++ fuTypeFields ++
-    lsrc1Fields ++ lsrc2Fields ++ lsrc3Fields ++ ldestFields ++
+  private val fields = uopInfoFields ++ opcodeFields ++ fuTypeFields ++ logicalRegFields ++
     immFields ++ commitTypeFields ++ Seq(
-      numUopField, ScalarNumWbField, ScalarCanRobCompressField, IsSsamoswapField,
+      numUopField, numUopOhField, numWbField, ScalarCanRobCompressField, IsSsamoswapField,
     )
 
   private val table = new DecodeTable(instSeq, fields)
@@ -70,12 +63,12 @@ class ScalarMultiUopDecodeChannel(instSeq: Seq[InstPattern], extensions: Seq[Ext
   private val uopInfos = uopInfoFields.map(result(_))
   private val opcodes = opcodeFields.map(result(_))
   private val fuTypes = fuTypeFields.map(result(_))
-  private val lsrc1Specs = lsrc1Fields.map(result(_))
-  private val lsrc2Specs = lsrc2Fields.map(result(_))
-  private val lsrc3Specs = lsrc3Fields.map(result(_))
-  private val ldestSpecs = ldestFields.map(result(_))
   private val immInfos = immFields.map(result(_))
   private val commitTypes = commitTypeFields.map(result(_))
+
+  private val srcSelectModule = Module(new ScalarSrcSelectModule(maxSplit, IntLogicRegsWidth))
+  srcSelectModule.in.instFields := instFields
+  srcSelectModule.in.selectors := VecInit(logicalRegFields.map(result(_)))
 
   private val imms = immInfos.map { info =>
     val fromInst = LookupTree(info.selImm.bits, ImmUnion.immSelMap.map {
@@ -91,35 +84,57 @@ class ScalarMultiUopDecodeChannel(instSeq: Seq[InstPattern], extensions: Seq[Ext
       isSsamoswap && in.fromCSR.virtualInst.ssamoswap.getOrElse(false.B),
     )
   }
-  // The top-level selection only consumes this count when the first uop is valid.
-  out.uopNum := result(numUopField) +& 1.U
+  out.uopNumOH := result(numUopOhField)
 
   for (i <- 0 until maxSplit) {
-    val lsrc1 = LogicalRegField.decodeSelector(lsrc1Specs(i), instFields)
-    val lsrc2 = LogicalRegField.decodeSelector(lsrc2Specs(i), instFields)
-    val lsrc3 = LogicalRegField.decodeSelector(lsrc3Specs(i), instFields)
-    val ldest = LogicalRegField.decodeSelector(ldestSpecs(i), instFields)
 
     out.uop(i).valid := uopInfos(i).valid
     out.uop(i).bits := 0.U.asTypeOf(out.uop(i).bits)
     out.uop(i).bits.renameInfo := uopInfos(i).bits
-    out.uop(i).bits.renameInfo.gpWen := uopInfos(i).bits.gpWen && ldest =/= 0.U
+    out.uop(i).bits.renameInfo.gpWen := uopInfos(i).bits.gpWen && srcSelectModule.out(i).dest =/= 0.U
     out.uop(i).bits.fuType := fuTypes(i)
     out.uop(i).bits.opcode := opcodes(i)
-    out.uop(i).bits.lsrc1 := lsrc1
-    out.uop(i).bits.lsrc2 := lsrc2
-    out.uop(i).bits.lsrc3 := lsrc3
-    out.uop(i).bits.ldest := ldest
+    out.uop(i).bits.lsrc1 := srcSelectModule.out(i).src1
+    out.uop(i).bits.lsrc2 := srcSelectModule.out(i).src2
+    out.uop(i).bits.lsrc3 := srcSelectModule.out(i).src3
+    out.uop(i).bits.ldest := srcSelectModule.out(i).dest
     out.uop(i).bits.selImm := immInfos(i).selImm
     out.uop(i).bits.imm := imms(i)
     out.uop(i).bits.commitType := commitTypes(i)
     out.uop(i).bits.canRobCompress := result(ScalarCanRobCompressField)
-    out.uop(i).bits.numWb := result(ScalarNumWbField)
+    out.uop(i).bits.numWb := result(numWbField)
     out.uop(i).bits.uopIdx := i.U
     out.uop(i).bits.isFirstUop := (i == 0).B
     out.uop(i).bits.isLastUop := i.U === result(numUopField)
     out.uop(i).bits.exceptionII := privExceptionII
     out.uop(i).bits.exceptionVI := privExceptionVI
+  }
+}
+
+private class ScalarSrcSelectModule(maxSplit: Int, regWidth: Int) extends Module {
+  val in = IO(Input(new Bundle {
+    val instFields = new XSInstBitFields
+    val selectors = Vec(maxSplit, new ScalarUopRegs(LogicalRegSel.width))
+  }))
+  val out = IO(Output(Vec(maxSplit, new ScalarUopRegs(regWidth))))
+
+  private def select(spec: UInt): UInt = {
+    val index = spec(5, 0)
+    MuxLookup(spec(8, 6), index)(Seq(
+      1.U -> in.instFields.RS1,
+      2.U -> (in.instFields.RS2 + index),
+      3.U -> in.instFields.FS3,
+      4.U -> in.instFields.RD,
+      5.U -> (in.instFields.RD + index),
+    ))
+  }
+
+  for (i <- out.indices) {
+    val sel = in.selectors(i)
+    out(i).src1 := select(sel.src1)
+    out(i).src2 := select(sel.src2)
+    out(i).src3 := select(sel.src3)
+    out(i).dest := select(sel.dest)
   }
 }
 
@@ -129,9 +144,6 @@ object ScalarMultiUopDecodeChannel {
     val families = if (hasShadowStack) Seq(Zicfiss) else Seq.empty
     available.intersect(families)
   }
-
-  def splitCounts(insts: Seq[InstPattern], extensions: Seq[ExtBase]): Seq[Int] =
-    insts.map(UopInfoFieldSimple.genUopSeq(_, extensions).length).distinct.sorted
 
   class ScalarMultiUopDecodeChannelOutputUop(implicit p: Parameters) extends XSBundle {
     val fuType: UInt = FuType()
@@ -156,7 +168,6 @@ object ScalarMultiUopDecodeChannel {
 
   class ScalarMultiUopDecodeChannelOutput(val uopWidth: Int)(implicit p: Parameters) extends Bundle {
     val uop = Vec(uopWidth, ValidIO(new ScalarMultiUopDecodeChannelOutputUop))
-    // Exact uop count, binary encoded; meaningful only when uop.head.valid is true.
-    val uopNum = UInt(NumUopOH.width.W)
+    val uopNumOH = NumUopOH()
   }
 }

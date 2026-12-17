@@ -1,7 +1,7 @@
 package xiangshan.backend.vector.Decoder.Uop
 
 import chisel3._
-import chisel3.util.BitPat
+import chisel3.util.{BitPat, log2Ceil}
 import xiangshan.backend.decode.opcode.Opcode.Opcode
 import xiangshan.backend.decode.opcode.Opcode.AluOpcodes._
 import xiangshan.backend.decode.opcode.Opcode.AmoOpcodes._
@@ -773,6 +773,10 @@ object ScalaUopTable {
     val setGpWen = set.copy()
     setGpWen.setTraits((set.getTraits + GpWen).toSeq: _*)
 
+    // ADDI x0, x0, 0.
+    val nop = split(add.S2xRemove, src1 = Zero, src2 = Zero, src3 = Zero, dest = Zero,
+      imm = Some(zeroImm), commitType = Some(CommitType.NORMAL))
+
     val push = Seq(
       split(readSsp, src1 = Zero, src2 = Zero, src3 = Zero, dest = sspTmp,
         imm = Some(readImm), commitType = Some(CommitType.STORE)),
@@ -807,7 +811,12 @@ object ScalaUopTable {
         dest = Rd, imm = Some(readImm), commitType = Some(CommitType.NORMAL))),
       _.SSAMOSWAP_W -> Seq(ssamoswap_w),
       _.SSAMOSWAP_D -> Seq(ssamoswap_d),
-    )
+    ).map { case (inst, uops) =>
+      require(uops.nonEmpty && uops.size <= 8, s"Invalid Zicfiss uop count for ${inst.rawString}: ${uops.size}")
+      val paddedSize = 1 << log2Ceil(uops.size)
+      // Keep the dispatch-blocking SSP write last when rounding up to the next supported count.
+      inst -> (uops.init.padTo(paddedSize - 1, nop) :+ uops.last)
+    }
   }
 
   val tableSmmtt = {

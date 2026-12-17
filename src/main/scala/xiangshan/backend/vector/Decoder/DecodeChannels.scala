@@ -55,8 +55,6 @@ class DecodeChannels(
   require(extensions.distinct.size == extensions.size, "Duplicate extensions are not allowed")
   val scalarMultiUopExts = ScalarMultiUopDecodeChannel.channelExtensions(extensions, p(XSCoreParamsKey).HasShadowStack)
   val scalarMultiUopInsts = InstPattern.extensionInsts(scalarMultiUopExts: _*)
-  val scalarSplitCounts = ScalarMultiUopDecodeChannel.splitCounts(scalarMultiUopInsts, scalarMultiUopExts)
-    .filterNot(Seq(0, 1, 2, 4, 8).contains)
   val simpleExts: Seq[ExtBase] = extensions.diff(Seq(V, Zvbb, Zvknha, Zacas, ZacasZabha) ++ scalarMultiUopExts)
   val simpleInsts = InstPattern.extensionInsts(simpleExts: _*)
 
@@ -151,7 +149,7 @@ class DecodeChannels(
       }.getOrElse(makeValid(false.B, 0.U.asTypeOf(new DecodeChannelOutput)))
     }
   }
-  val scalarMultiUopNums = scalarMultiUopDecodeChannels.map(_.map(_.out.uopNum).getOrElse(NumUopOH.N0))
+  val scalarMultiUopNumOHs = scalarMultiUopDecodeChannels.map(_.map(_.out.uopNumOH).getOrElse(NumUopOH.N0))
   val psdChannelOut: Seq[ValidIO[DecodeChannelOutput]] =
     psdUopOuts.map(x => makeValid(x.valid, DecodeChannelOutput.fromPseudoChannelUop(x.bits, VLEN)))
 
@@ -183,7 +181,6 @@ class DecodeChannels(
     uopWidth = uopWidth,
     uopBufferLength = uopBufferSize,
     numM2M4M8Channel = numM2M4M8Channel,
-    scalarSplitCounts = scalarSplitCounts,
   ))
 
   val uopSelectMod = Module(new UopSelectModule(
@@ -260,7 +257,7 @@ class DecodeChannels(
               vecChannelOut(i).head.valid -> vecUopNumOHs(i),
               vsetChannelOut(i).valid -> NumUopOH.N1,
               simChannelOut(i).head.valid -> simpleUopNumOHs(i),
-              scalarMultiUopChannelOut(i).head.valid -> scalarMultiUopNums(i),
+              scalarMultiUopChannelOut(i).head.valid -> scalarMultiUopNumOHs(i),
             )),
           ),
         ),
