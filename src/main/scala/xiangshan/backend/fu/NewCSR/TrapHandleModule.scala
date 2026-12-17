@@ -51,21 +51,21 @@ class TrapHandleModule(implicit val p: Parameters) extends Module with HasXSPara
       excp := false.B
   }
 
-  private val highestPrioIR  = hasIRVec.asUInt
-  private val highestPrioEX  = highestPrioEXVec.asUInt
+  private val highestPrioIR = hasIRVec.asUInt
+  private val highestPrioEX = if (HasShadowStack) {
+    import ExceptionNO.{softwareCheck, zicfissSoftwareCheck}
+    // Only delegation uses the architectural software-check bit for a shadow stack fault.
+    val forDeleg = WireInit(highestPrioEXVec)
+    forDeleg(softwareCheck) := highestPrioEXVec(softwareCheck) || highestPrioEXVec(zicfissSoftwareCheck)
+    forDeleg(zicfissSoftwareCheck) := false.B
+    forDeleg.asUInt
+  } else {
+    highestPrioEXVec.asUInt
+  }
 
-  // Zicfiss: internally bit 17 distinguishes shadow-stack faults,
-  // but delegation must use architectural software-check cause 18.
-  private val highestPrioEXForDeleg = Cat(
-    highestPrioEX(63, 19),
-    highestPrioEX(18) || highestPrioEX(17), // architectural bit 18
-    false.B,                                // internal bit 17 disappears
-    highestPrioEX(16, 0)
-  )
-
-  private val mEXVec  = (if (HasShadowStack) highestPrioEXForDeleg else highestPrioEX)
-  private val hsEXVec = (if (HasShadowStack) highestPrioEXForDeleg else highestPrioEX) & medeleg
-  private val vsEXVec = (if (HasShadowStack) highestPrioEXForDeleg else highestPrioEX) & medeleg & hedeleg
+  private val mEXVec  = highestPrioEX
+  private val hsEXVec = highestPrioEX & medeleg
+  private val vsEXVec = highestPrioEX & medeleg & hedeleg
 
   // nmi handle in MMode only and default handler is mtvec
   private val  mHasIR = hasIR
@@ -85,7 +85,7 @@ class TrapHandleModule(implicit val p: Parameters) extends Module with HasXSPara
   private val handleTrapUnderM = !handleTrapUnderVS && !handleTrapUnderHS
 
   // Todo: support more interrupt and exception
-  private val exceptionRegular = OHToUInt(highestPrioEX)
+  private val exceptionRegular = OHToUInt(highestPrioEXVec.asUInt)
   private val interruptNO = highestPrioIR
   private val exceptionNO = exceptionRegular
 

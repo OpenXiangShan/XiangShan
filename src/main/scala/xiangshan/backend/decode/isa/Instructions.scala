@@ -2929,21 +2929,28 @@ object Instructions {
     def SSPUSH_X5          = outer.SSPUSH_X5
     def SSPOPCHK_X1        = outer.SSPOPCHK_X1
     def SSPOPCHK_X5        = outer.SSPOPCHK_X5
-    def SSRDP             = outer.SSRDP
-    def SSAMOSWAP_D       = outer.SSAMOSWAP_D
-    def SSAMOSWAP_W       = outer.SSAMOSWAP_W
+    def SSRDP              = outer.SSRDP
+    def SSAMOSWAP_D        = outer.SSAMOSWAP_D
+    def SSAMOSWAP_W        = outer.SSAMOSWAP_W
 
     val allWithNames = withNameSeq(
-      SSPUSH_X1, SSPUSH_X5, SSPOPCHK_X1, SSPOPCHK_X5, SSRDP,
-      SSAMOSWAP_D, SSAMOSWAP_W,
+      SSPUSH_X1,
+      SSPUSH_X5,
+      SSPOPCHK_X1,
+      SSPOPCHK_X5,
+      SSRDP,
+      SSAMOSWAP_D,
+      SSAMOSWAP_W,
     )
   }
 
   object C_ZICFISSType extends InstType {
-    def C_SSPUSH_X1          = outer.C_SSPUSH_X1
-    def C_SSPOPCHK_X5        = outer.C_SSPOPCHK_X5
+    def C_SSPUSH_X1        = outer.C_SSPUSH_X1
+    def C_SSPOPCHK_X5      = outer.C_SSPOPCHK_X5
+
     val allWithNames = withNameSeq(
-      C_SSPUSH_X1, C_SSPOPCHK_X5,
+      C_SSPUSH_X1,
+      C_SSPOPCHK_X5,
     )
   }
 

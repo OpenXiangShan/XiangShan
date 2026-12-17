@@ -686,7 +686,6 @@ package object xiangshan {
 
     def apply() = UInt(6.W)
     def needSplit(UopSplitType: UInt) = UopSplitType(4) || UopSplitType(5)
-    // Zicfiss: helper for shadow-stack split instructions.
     def isAMOCAS(UopSplitType: UInt): Bool = UopSplitType === AMO_CAS_BHWD || UopSplitType === AMO_CAS_Q
   }
 
@@ -734,6 +733,7 @@ package object xiangshan {
     def EX_LPF    = loadPageFault
     def EX_SPF    = storePageFault
     def EX_DT     = doubleTrap
+    def EX_SWC    = softwareCheck
     def EX_SWC1   = zicfissSoftwareCheck
     def EX_SWC2   = zicfilpSoftwareCheck
     def EX_HWE    = hardwareError

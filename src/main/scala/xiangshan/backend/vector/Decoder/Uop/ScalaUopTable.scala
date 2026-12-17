@@ -751,7 +751,6 @@ object ScalaUopTable {
   val tableZicfiss = {
     import xiangshan.backend.decode.isa.Instructions.ZICFISSType
     import LogicalRegSel._
-        /** Describe one split uop; omitted operands use the instruction's rs1/rs2/rs3/rd fields. */
 
     val sspTmp = Const(32)
     val sspRaTmp = Const(33)

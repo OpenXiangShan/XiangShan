@@ -343,7 +343,7 @@ class DecodeChannelInput(implicit p: Parameters) extends Bundle {
   def ta: Bool = vtype.vta
 }
 
-class DecodeChannelOutput extends Bundle {
+class DecodeChannelOutput(implicit p: Parameters) extends XSBundle {
   val fuType: UInt = FuType()
   val opcode: UInt = Opcode()
   val isVset: Bool = Bool()
@@ -354,9 +354,9 @@ class DecodeChannelOutput extends Bundle {
   val src2Type = DecodeSrcType()
   val src3Ren = Bool()
   val src3Type = DecodeSrcType()
-  val lsrc1 = UInt(6.W)
-  val lsrc2 = UInt(6.W)
-  val lsrc3 = UInt(6.W)
+  val lsrc1 = UInt(IntLogicRegsWidth.W)
+  val lsrc2 = UInt(IntLogicRegsWidth.W)
+  val lsrc3 = UInt(IntLogicRegsWidth.W)
   val vlRen = Bool()
   val v0Ren = Bool()
   val frmRen = Bool()
@@ -366,7 +366,7 @@ class DecodeChannelOutput extends Bundle {
   val gpWen = Bool()
   val fpWen = Bool()
   val vpWen = Bool()
-  val ldest = UInt(6.W)
+  val ldest = UInt(IntLogicRegsWidth.W)
 
   val vlWen = Bool()
   val vxsatWen = Bool()
@@ -404,7 +404,7 @@ class DecodeChannelOutput extends Bundle {
 }
 
 object DecodeChannelOutput {
-  def illegalUop(): DecodeChannelOutput = {
+  def illegalUop()(implicit p: Parameters): DecodeChannelOutput = {
     val uop = WireInit(0.U.asTypeOf(new DecodeChannelOutput))
 
     uop.commitType  := CommitType.NORMAL
@@ -415,7 +415,7 @@ object DecodeChannelOutput {
     uop
   }
 
-  def fromVecChannelUop(vuop: VecDecodeChannelOutputUop): DecodeChannelOutput = {
+  def fromVecChannelUop(vuop: VecDecodeChannelOutputUop)(implicit p: Parameters): DecodeChannelOutput = {
     val uop = Wire(new DecodeChannelOutput)
 
     uop.fuType := vuop.fuType
@@ -480,7 +480,7 @@ object DecodeChannelOutput {
     uop
   }
 
-  def fromVSetChannelUop(vuop: VsetDecoder.Out): DecodeChannelOutput = {
+  def fromVSetChannelUop(vuop: VsetDecoder.Out)(implicit p: Parameters): DecodeChannelOutput = {
     val uop = Wire(new DecodeChannelOutput)
 
     uop.fuType := vuop.fuType
@@ -546,7 +546,7 @@ object DecodeChannelOutput {
     uop
   }
 
-  def fromSimpleChannelUop(suop: SimpleDecodeChannelOutputUop): DecodeChannelOutput = {
+  def fromSimpleChannelUop(suop: SimpleDecodeChannelOutputUop)(implicit p: Parameters): DecodeChannelOutput = {
     val uop = Wire(new DecodeChannelOutput)
     uop.fuType := suop.fuType
     uop.opcode := suop.opcode
@@ -610,7 +610,8 @@ object DecodeChannelOutput {
     uop
   }
 
-  def fromScalarMultiUopChannelUop(suop: ScalarMultiUopDecodeChannelOutputUop): DecodeChannelOutput = {
+  def fromScalarMultiUopChannelUop(suop: ScalarMultiUopDecodeChannelOutputUop)
+                                  (implicit p: Parameters): DecodeChannelOutput = {
     val uop = Wire(new DecodeChannelOutput)
     uop.fuType := suop.fuType
     uop.opcode := suop.opcode
@@ -627,7 +628,7 @@ object DecodeChannelOutput {
     uop.lsrc3 := suop.lsrc3
     uop.vlRen := false.B
     uop.v0Ren := false.B
-    uop.frmRen := suop.frmRen
+    uop.frmRen := false.B
     uop.maskType := 0.U.asTypeOf(uop.maskType)
     uop.intRmRen := false.B
     uop.gpWen := suop.renameInfo.gpWen
@@ -636,13 +637,13 @@ object DecodeChannelOutput {
 
     uop.vlWen := false.B
     uop.vxsatWen := false.B
-    uop.fflagsWen := suop.fflagsWen
+    uop.fflagsWen := false.B
     uop.dirtyVs := false.B
 
     uop.ldest := suop.ldest
 
-    uop.frm := suop.frm
-    uop.frmIll := suop.frmIll
+    uop.frm := 0.U.asTypeOf(uop.frm)
+    uop.frmIll := false.B
 
     uop.vm := false.B
 
@@ -665,8 +666,8 @@ object DecodeChannelOutput {
 
     uop.isMove := suop.isMove
 
-    uop.isJ := suop.isJ
-    uop.isJr := suop.isJr
+    uop.isJ := false.B
+    uop.isJr := false.B
 
     uop.exceptionII := suop.exceptionII
     uop.exceptionVI := suop.exceptionVI
@@ -674,7 +675,7 @@ object DecodeChannelOutput {
     uop
   }
 
-  def fromPseudoChannelUop(puop: PseudoDecodeChannel.Out, VLEN: Int): DecodeChannelOutput = {
+  def fromPseudoChannelUop(puop: PseudoDecodeChannel.Out, VLEN: Int)(implicit p: Parameters): DecodeChannelOutput = {
     val uop = Wire(new DecodeChannelOutput)
 
     uop.fuType := puop.fuType
