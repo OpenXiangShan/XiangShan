@@ -195,11 +195,7 @@ object ExtCoreHelper {
   def elaborate(core: XSCoreImp, extFlushSbs: Seq[Bool])(implicit p: Parameters): Unit = {
     val extPlugins = p(CoreExtPluginsKey)
     if (extPlugins.nonEmpty) {
-      val extSfence = Wire(Bool())
-      extSfence := core.backend.io.mem.sfence.valid ||
-        core.backend.io.mem.tlbCsr.satp.changed ||
-        core.backend.io.mem.tlbCsr.vsatp.changed ||
-        core.backend.io.mem.tlbCsr.hgatp.changed
+      val extSfence = core.backend.io.mem.tlbCsr.isMmuFlush(core.backend.io.mem.sfence)
 
       require(
         extPlugins.count(_.enableExtExec) <= 1,
