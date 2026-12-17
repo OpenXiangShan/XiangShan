@@ -9,9 +9,11 @@ English | [中文](CONTRIBUTING.zh-cn.md)
   - [Before contributing](#before-contributing)
   - [Bug Report](#bug-report)
     - [Known issues](#known-issues)
+      - [Deprioritized issues](#deprioritized-issues)
+      - [Won't fix issues](#wont-fix-issues)
   - [Feature Request](#feature-request)
   - [Pull Request](#pull-request)
-    - [Before commit](#before-commit)
+    - [Before start](#before-start)
     - [Commit message](#commit-message)
     - [Review/CI Process](#reviewci-process)
   - [Build and Usage Problems](#build-and-usage-problems)
@@ -23,7 +25,10 @@ English | [中文](CONTRIBUTING.zh-cn.md)
 First of all, thank you for your interest in and support for XiangShan. Before opening an issue or submitting a pull request, we recommend that you complete the following checks:
 
 - Read the relevant documents and manuals, such as the [XiangShan design documents](https://docs.xiangshan.cc/projects/design/en) and the [RISC-V ISA Manual](https://github.com/riscv/riscv-isa-manual).
-- For the maintenance and development status of XiangShan branches, please refer to the [README](README.md#versions).
+- Read the [Versions](README.md#versions) section for the maintenance and development status of XiangShan branches.
+  - For `Support: basic` branches, we only address critical issues, such as failures to compile or run basic emulation. Other bug fixes and new features are outside the support scope.
+  - For `Support: ✅` branches, we will accept bug fixes.
+  - For `In dev: ✅` branches, we will accept both feature requests and bug fixes. Please also check the [Known issues](#known-issues) section for the current priorities of the branch.
 - Search existing issues, especially the FAQ and example issues under the [`type: example`](https://github.com/OpenXiangShan/XiangShan/issues?q=sort%3Aupdated-desc%20state%3Aclosed%20label%3A%22type%3A%20example%22) label.
 - We accept reports in either Chinese or English; however, for broader international collaboration, English is recommended.
 - We accept content assisted by AI tools, but there are conditions. Please read the [AI Use](#ai-use) section carefully.
@@ -43,17 +48,23 @@ We also welcome pull requests that fix bugs. Please refer to the [Pull Request](
 
 ### Known issues
 
-The `kunminghu-v3` main branch is under rapid development. At the moment, our primary focus is the functional correctness of RVA23 profile and performance. The following areas are currently not among our highest priorities. You are still welcome to report related issues, but we may not be able to address them immediately.
+#### Deprioritized issues
+
+The `kunminghu-v3` main branch is under rapid development. At the moment, our primary focus is functional correctness for the RVA23 profile and performance. The following areas are currently not among our highest priorities. You are still welcome to report related issues, but we may not be able to address them immediately.
 
 - Side-channel security issues, such as timing attacks. Please consider reporting them as a [Feature Request](#feature-request) rather than a bug report.
 - Configurability. We cannot guarantee stable compilation or execution for every parameter combination. Please use `DefaultConfig` whenever possible for testing.
 - Vector unit correctness. The vector unit in `kunminghu-v3` has been fully reworked, and our current focus is performance improvement. Functional issues may still exist in some corner cases. If you encounter one, please first confirm that it is still reproducible on the latest mainline and check whether there is already a pending PR that addresses it.
 
-In addition, for fuzz testing, please note that self-modifying programs may legitimately cause difftest failures. This is because the XiangShan RTL ICache uses software-managed coherence and requires explicit synchronization with the `fence.i` instruction, while NEMU does not implement a cache hierarchy and directly accesses memory for both stores and instruction fetches. Therefore, all automatically generated store-type instructions must satisfy at least one of the following conditions: 1) they do not modify the code section; or 2) they execute `fence.i` after modifying the code section. Otherwise, a difftest failure is expected and should not be reported as a bug.
+#### Won't fix issues
+
+- Compiler issues. We have observed occasional internal compiler errors (ICEs) with Clang 19 and 21, and cases where Clang 19 miscompiles code, causing unexpected program behavior. Try disabling optimizations with `-O0` or disabling SLP vectorization with `-fno-slp-vectorize`, or consider reporting the issue to the compiler community. See also [OpenXiangShan/difftest#968](https://github.com/OpenXiangShan/difftest/pull/968).
+- Self-modifying code without `fence.i` synchronization. Modifying code without the required synchronization may cause expected difftest failures. This is because the XiangShan RTL ICache uses software-managed coherence and requires explicit synchronization with the `fence.i` instruction, while NEMU does not implement a cache hierarchy and directly accesses memory for both stores and instruction fetches. Do not report such failures as bugs.
+  - Similarly, modifying the page-table entry for the current instruction page may cause difftest failures even when followed by `sfence.vma`. The RTL guarantees that subsequent instructions use the updated mapping. Instructions executed between the page-table change and completion of `sfence.vma`, including `sfence.vma` itself, may use either the updated mapping, as NEMU does, or the old mapping. A difftest failure caused by this difference is expected. Please do not report such failures as bugs.
 
 This section is time-sensitive. If you believe any of the information here is outdated, please let us know in an issue and we will update it as soon as possible.
 
-Last updated: 2026/06/30
+Last updated: 2026/12/16
 
 ## Feature Request
 
@@ -63,17 +74,22 @@ We also welcome pull requests that implement new features. Please refer to the [
 
 ## Pull Request
 
-### Before commit
+### Before start
 
-1. Before submitting a PR, please open an issue first to discuss it with us and the community to avoid duplicated work.
-   1. PR that fix bugs -> [Bug report issue](#bug-report)
-   2. PR that implement new features -> [Feature request issue](#feature-request)
-2. Similar with issues, please search existing PRs to see if the same problem has already been or is being addressed. If so, please add your information to the existing PR instead of opening a new one. Duplicate PRs will be closed without further explanation.
-   1. The exception is if you believe the existing PR does not solve the problem in a proper way, you can submit your own PR after discussing with the community, also make sure to add link to the existing one (`Supersede #123456` in a new line) and describe why it is better.
-3. Please run `make reformat` before committing to automatically format the code.
-4. Please keep each commit / PR focused on a single topic. Avoid mixing multiple unrelated changes in the same PR.
+1. Search existing PRs to see whether the same problem has already been or is being addressed.
+   1. If so, please add your information to the existing PR.
+   2. If you believe the existing PR does not solve the problem appropriately, you may submit your own PR after discussing it with the community. Link to the existing PR with `Supersede #123456` on a separate line and explain why your solution is better.
+2. Before starting work, discuss it with us and the community in a related issue to avoid duplicated work.
+   1. If an issue already exists and not assigned, comment on it to let us know you are working on it.
+   2. If the issue is assigned to someone else, discuss it with them and reach an agreement before submitting a PR.
+   3. Otherwise, open an issue and select the "I plan to submit a PR" option in the template.
+      1. For bug fixes, use a [Bug report issue](#bug-report).
+      2. For new features, use a [Feature request issue](#feature-request).
+3. Duplicate PRs that do not meet these criteria will be closed without further explanation. Repeated violations may lead to further action, including blocking the contributor.
+4. Please run `make reformat` before committing to automatically format the code.
+5. Please keep each commit / PR focused on a single topic. Avoid mixing multiple unrelated changes in the same PR.
    1. A PR may include the main functional change together with necessary preparatory refactoring (such as reorganizing port structures), but please split them into separate commits to make review easier.
-5. Please configure your git `user.name` and `user.email` to match your GitHub account (use GitHub anonymous email is ok).
+6. Please configure your Git `user.name` and `user.email` to match your GitHub account. A GitHub-provided anonymous email address is also acceptable.
    1. Please refer to the [official documentation](https://docs.github.com/en/account-and-profile/how-tos/email-preferences/setting-your-commit-email-address).
    2. Run `git config user.{name,email}` to check your current configuration.
    3. If you need to change your configuration, run `git config user.name "Your Name"` and `git config user.email "your.email@example.com"`.
@@ -129,6 +145,8 @@ PRs from external contributors may not be able to trigger CI automatically. In t
 
 Once the PR is marked ready, we will start the review process; until then, you can continue refining it.
 
+If other PRs are merged during review and cause conflicts, resolve them locally with `git rebase`, rerun the necessary tests, and update your PR with `git push --force-with-lease`. Avoid merge commits from `git merge` or GitHub’s web-based conflict resolver.
+
 ## Build and Usage Problems
 
 If you encounter **build failures, EMU runtime issues, environment setup problems, or usage workflow problems**, please use the [`Problem` template](https://github.com/OpenXiangShan/XiangShan/issues/new?template=3-problem.yaml).
@@ -160,6 +178,7 @@ In addition, please disclose the use and scope of AI in the following situations
   - `AGENT_NAME`: the AI tool, framework, or agent name, such as Claude or Copilot.
   - `MODEL_VERSION`: the model name and version, such as GPT-4 or GPT-3.5.
   - `[TOOL]`: extra tools used (e.g. MCP, skills), leave empty if not used.
-    - The `[]` symbol above indicates this is optional and should not need to be included in the commit message.
-    - Note this should not include built-in features/tools like `exec_command`, `apply_patch`、`web_search` etc., also should not include the build toolchain like `make`, `mill`, `clang` or `verilator` etc..
+    - The square brackets indicate optional values. Omit the brackets in the commit message.
+    - List only extra tools. Omit built-in agent tools such as `exec_command`, `apply_patch`, and `web_search`, and build tools such as `make`, `mill`, `clang`, and `verilator`.
   - Example: `Assisted-by: Codex:GPT-6.1-Sol-xhigh github-mcp-server`.
+- AI agents must not appear in `Co-authored-by` or `Signed-off-by` tags.
