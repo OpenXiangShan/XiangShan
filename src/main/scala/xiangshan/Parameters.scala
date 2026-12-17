@@ -394,7 +394,7 @@ case class XSCoreParameters
           v0WB = V0WB(4, 0),
           v0RD = V0RD(4, 0),
         ),
-      ), numEntries = (if (HasShadowStack) 16 else 20), numEnq = 2, numComp = 12),
+      ), numEntries = 20, numEnq = 2, numComp = 12),
       IssueBlockParams(Seq(
         ExeUnitParams(
           "LDU1",
@@ -584,7 +584,7 @@ case class XSCoreParameters
 
   val backendParams: BackendParams = backend.BackendParams(
     Map(
-      IntScheduler() -> (if (EnableBackendV2Config) backend.BackendV2SchdParams.intSchdParams(HasShadowStack) else intSchdParams),
+      IntScheduler() -> (if (EnableBackendV2Config) backend.BackendV2SchdParams.intSchdParams else intSchdParams),
       FpScheduler()  -> (if (EnableBackendV2Config) backend.BackendV2SchdParams.fpSchdParams else fpSchdParams),
       VecScheduler() -> (if (EnableBackendV2Config) backend.BackendV2SchdParams.vecSchdParams else vecSchdParams),
     ),
@@ -770,6 +770,7 @@ trait HasXSParameter {
   def RenameSnapshotNum = coreParams.RenameSnapshotNum
   def EnableLoadFastWakeUp = coreParams.EnableLoadFastWakeUp
   def IntLogicRegs = coreParams.IntLogicRegs
+  def IntLogicRegsWidth = log2Ceil(IntLogicRegs)
   def FpLogicRegs = coreParams.FpLogicRegs
   def VecLogicRegs = coreParams.VecLogicRegs
   def VecStdLogicRegs = coreParams.VecStdLogicRegs

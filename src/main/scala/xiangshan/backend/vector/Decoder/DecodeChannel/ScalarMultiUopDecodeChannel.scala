@@ -9,13 +9,13 @@ import xiangshan.CommitType
 import xiangshan.backend.Bundles.UopIdx
 import xiangshan.backend.decode.opcode.Opcode
 import xiangshan.backend.fu.FuType
-import xiangshan.backend.fu.wrapper.CSRToDecode
 import xiangshan.backend.decode.ImmUnion
 import xiangshan.backend.decode.isa.Extensions.{ExtBase, Zicfiss}
 import xiangshan.backend.decode.isa.bitfield.XSInstBitFields
 import xiangshan.backend.vector.Decoder.DecodeFields.ScalarMultiUopDecodeChannel._
-import xiangshan.backend.vector.Decoder.DecodeFields.SimpleDecodeChannel._
-import xiangshan.backend.vector.Decoder.DecodeFields.VecDecodeChannel.Frm
+import xiangshan.backend.vector.Decoder.DecodeFields.SimpleDecodeChannel.{
+  FuTypeField, NumUopField, OpcodeField, UopInfoField, UopInfoFieldSimple,
+}
 import xiangshan.backend.vector.Decoder.InstPattern._
 import xiangshan.backend.vector.Decoder.NumUopOH
 import xiangshan.backend.vector.Decoder.Types.{DecodeSelImm, NumWB}
@@ -55,14 +55,13 @@ class ScalarMultiUopDecodeChannel(instSeq: Seq[InstPattern], extensions: Seq[Ext
   private val lsrc3Fields = Seq.tabulate(maxSplit)(i => new LogicalRegField(i, 2, extensions))
   private val ldestFields = Seq.tabulate(maxSplit)(i => new LogicalRegField(i, 3, extensions))
   private val immFields = Seq.tabulate(maxSplit)(i => new UopImmInfoField(i, extensions, XLEN))
-  private val commitFields = Seq.tabulate(maxSplit)(i => new UopCommitTypeField(i, extensions))
+  private val commitTypeFields = Seq.tabulate(maxSplit)(i => new UopCommitTypeField(i, extensions))
   private val numUopField = new NumUopField(extensions)
 
   private val fields = uopInfoFields ++ opcodeFields ++ fuTypeFields ++
     lsrc1Fields ++ lsrc2Fields ++ lsrc3Fields ++ ldestFields ++
-    immFields ++ commitFields ++ Seq(
+    immFields ++ commitTypeFields ++ Seq(
       numUopField, ScalarNumWbField, ScalarCanRobCompressField, IsSsamoswapField,
-      PrivExceptionCauseField, FrmRenField, FFlagsWenField, NeedFsField,
     )
 
   private val table = new DecodeTable(instSeq, fields)
@@ -76,7 +75,7 @@ class ScalarMultiUopDecodeChannel(instSeq: Seq[InstPattern], extensions: Seq[Ext
   private val lsrc3Specs = lsrc3Fields.map(result(_))
   private val ldestSpecs = ldestFields.map(result(_))
   private val immInfos = immFields.map(result(_))
-  private val commitTypes = commitFields.map(result(_))
+  private val commitTypes = commitTypeFields.map(result(_))
 
   private val imms = immInfos.map { info =>
     val fromInst = LookupTree(info.selImm.bits, ImmUnion.immSelMap.map {
@@ -85,14 +84,13 @@ class ScalarMultiUopDecodeChannel(instSeq: Seq[InstPattern], extensions: Seq[Ext
     Mux(info.constant.valid, info.constant.bits, fromInst)
   }
 
-  private val (privExceptionII, privExceptionVI) =
-    privExceptions(result(PrivExceptionCauseField), in.fromCSR, HasCMO)
-  private val ssamoswapExceptionII = if (HasShadowStack) {
-    result(IsSsamoswapField) && in.fromCSR.illegalInst.ssamoswap.getOrElse(false.B)
-  } else false.B
-  private val ssamoswapExceptionVI = if (HasShadowStack) {
-    result(IsSsamoswapField) && in.fromCSR.virtualInst.ssamoswap.getOrElse(false.B)
-  } else false.B
+  private val (privExceptionII, privExceptionVI) = {
+    val isSsamoswap = result(IsSsamoswapField)
+    (
+      isSsamoswap && in.fromCSR.illegalInst.ssamoswap.getOrElse(false.B),
+      isSsamoswap && in.fromCSR.virtualInst.ssamoswap.getOrElse(false.B),
+    )
+  }
   // The top-level selection only consumes this count when the first uop is valid.
   out.uopNum := result(numUopField) +& 1.U
 
@@ -120,15 +118,8 @@ class ScalarMultiUopDecodeChannel(instSeq: Seq[InstPattern], extensions: Seq[Ext
     out.uop(i).bits.uopIdx := i.U
     out.uop(i).bits.isFirstUop := (i == 0).B
     out.uop(i).bits.isLastUop := i.U === result(numUopField)
-    out.uop(i).bits.frmRen := result(FrmRenField)
-    out.uop(i).bits.fflagsWen := result(FFlagsWenField)
-    out.uop(i).bits.frm := instFields.RM
-    out.uop(i).bits.frmIll := instFields.RM === 5.U || instFields.RM === 6.U
-    val frmExceptionII = out.uop(i).bits.frmRen &&
-      (out.uop(i).bits.frmIll || (out.uop(i).bits.frm === Frm.DYN && in.fromCSR.illegalInst.frm))
-    out.uop(i).bits.exceptionII := privExceptionII || ssamoswapExceptionII || frmExceptionII ||
-      (result(NeedFsField) && in.fromCSR.illegalInst.fsIsOff)
-    out.uop(i).bits.exceptionVI := privExceptionVI || ssamoswapExceptionVI
+    out.uop(i).bits.exceptionII := privExceptionII
+    out.uop(i).bits.exceptionVI := privExceptionVI
   }
 }
 
@@ -142,40 +133,14 @@ object ScalarMultiUopDecodeChannel {
   def splitCounts(insts: Seq[InstPattern], extensions: Seq[ExtBase]): Seq[Int] =
     insts.map(UopInfoFieldSimple.genUopSeq(_, extensions).length).distinct.sorted
 
-  private def privExceptions(cause: PrivExceptionCause.Type, fromCSR: CSRToDecode,
-    hasCMO: Boolean): (Bool, Bool) = {
-    val sources = Seq(
-      (PrivExceptionCause.sfenceVMA,  fromCSR.illegalInst.sfenceVMA,              fromCSR.virtualInst.sfenceVMA),
-      (PrivExceptionCause.sfencePart, fromCSR.illegalInst.sfencePart,             fromCSR.virtualInst.sfencePart),
-      (PrivExceptionCause.hfenceGVMA, fromCSR.illegalInst.hfenceGVMA,             fromCSR.virtualInst.hfence),
-      (PrivExceptionCause.hfenceVVMA, fromCSR.illegalInst.hfenceVVMA,             fromCSR.virtualInst.hfence),
-      (PrivExceptionCause.mfence,     fromCSR.illegalInst.mfence.getOrElse(false.B), false.B),
-      (PrivExceptionCause.hlsv,       fromCSR.illegalInst.hlsv,                   fromCSR.virtualInst.hlsv),
-      (PrivExceptionCause.wfi,        fromCSR.illegalInst.wfi,                    fromCSR.virtualInst.wfi),
-      (PrivExceptionCause.wrsNto,     fromCSR.illegalInst.wrsNto,                 fromCSR.virtualInst.wrsNto),
-      (PrivExceptionCause.cboZ,       !hasCMO.B || fromCSR.illegalInst.cboZ,      fromCSR.virtualInst.cboZ),
-      (PrivExceptionCause.cboCF,      !hasCMO.B || fromCSR.illegalInst.cboCF,     fromCSR.virtualInst.cboCF),
-      (PrivExceptionCause.cboI,       !hasCMO.B || fromCSR.illegalInst.cboI,      fromCSR.virtualInst.cboI),
-      (PrivExceptionCause.aes64ks1i,  true.B,                                     false.B),
-      (PrivExceptionCause.amocasQ,    true.B,                                     false.B),
-    )
-    val illegal = Mux1H(sources.map { case (c, ii, _) => (cause === c) -> ii })
-    val virtual = Mux1H(sources.map { case (c, _, vi) => (cause === c) -> vi })
-    (illegal, virtual)
-  }
-
-  class ScalarMultiUopDecodeChannelOutputUop extends Bundle {
+  class ScalarMultiUopDecodeChannelOutputUop(implicit p: Parameters) extends XSBundle {
     val fuType: UInt = FuType()
     val opcode: UInt = Opcode()
     val renameInfo = new UopInfoRenameSimple
-    val lsrc1 = UInt(6.W)
-    val lsrc2 = UInt(6.W)
-    val lsrc3 = UInt(6.W)
-    val frmRen = Bool()
-    val fflagsWen = Bool()
-    val ldest = UInt(6.W)
-    val frm = Frm()
-    val frmIll = Bool()
+    val lsrc1 = UInt(IntLogicRegsWidth.W)
+    val lsrc2 = UInt(IntLogicRegsWidth.W)
+    val lsrc3 = UInt(IntLogicRegsWidth.W)
+    val ldest = UInt(IntLogicRegsWidth.W)
     val selImm = ValidIO(DecodeSelImm())
     val imm = UInt(32.W)
     val commitType = CommitType()
@@ -184,14 +149,12 @@ object ScalarMultiUopDecodeChannel {
     val uopIdx = UopIdx()
     val isFirstUop = Bool()
     val isLastUop = Bool()
-    val isJ = Bool()
-    val isJr = Bool()
     val isMove = Bool()
     val exceptionII = Bool()
     val exceptionVI = Bool()
   }
 
-  class ScalarMultiUopDecodeChannelOutput(val uopWidth: Int) extends Bundle {
+  class ScalarMultiUopDecodeChannelOutput(val uopWidth: Int)(implicit p: Parameters) extends Bundle {
     val uop = Vec(uopWidth, ValidIO(new ScalarMultiUopDecodeChannelOutputUop))
     // Exact uop count, binary encoded; meaningful only when uop.head.valid is true.
     val uopNum = UInt(NumUopOH.width.W)
