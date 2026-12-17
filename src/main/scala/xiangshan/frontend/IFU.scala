@@ -78,6 +78,7 @@ class NewIFUIO(implicit p: Parameters) extends XSBundle {
   val frontendTrigger = Flipped(new FrontendTdataDistributeIO)
   val rob_commits     = Flipped(Vec(CommitWidth, Valid(new RobCommitInfo)))
   val iTLBInter       = new TlbRequestIO
+  val itlbFlushPipe   = Output(Bool())
   val pmp             = new ICachePMPBundle
   val mmioCommitRead  = new mmioCommitRead
   val csr_fsIsOff     = Input(Bool())
@@ -848,7 +849,8 @@ class NewIFU(implicit p: Parameters) extends XSModule
 
   // Exception or flush by older branch prediction
   // Condition is from RegNext(fromFtq.redirect), 1 cycle after backend rediect
-  when(f3_ftq_flush_self || f3_ftq_flush_by_older || mmioF3Flush && !f3_need_not_flush) {
+  private val f3_mmio_flush = f3_ftq_flush_self || f3_ftq_flush_by_older || mmioF3Flush && !f3_need_not_flush
+  when(f3_mmio_flush) {
     mmio_state                    := m_idle
     mmio_exception                := ExceptionType.none
     mmio_is_RVC                   := false.B
@@ -861,7 +863,7 @@ class NewIFU(implicit p: Parameters) extends XSModule
 
   toUncache.valid      := ((mmio_state === m_sendReq) || (mmio_state === m_resendReq)) && f3_req_is_mmio
   toUncache.bits.addr  := Mux(mmio_state === m_resendReq, mmio_resend_addr, f3_paddrs(0))
-  toUncache.bits.flush := f3_ftq_flush_self || f3_ftq_flush_by_older || mmioF3Flush && !f3_need_not_flush
+  toUncache.bits.flush := f3_mmio_flush
   // if !pmp_mmio, then we're actually sending a MMIO request to main memory, it must be pbmt.nc/io
   // we need to tell L2 Cache about this to make it work correctly
   toUncache.bits.memBackTypeMM := !f3_pmp_mmio
@@ -891,6 +893,7 @@ class NewIFU(implicit p: Parameters) extends XSModule
   io.iTLBInter.req_kill := false.B
   // wait for itlb response in m_tlbResp state
   io.iTLBInter.resp.ready := (mmio_state === m_tlbResp) && f3_req_is_mmio
+  io.itlbFlushPipe        := f3_mmio_flush
 
   io.pmp.req.valid     := (mmio_state === m_sendPMP) && f3_req_is_mmio
   io.pmp.req.bits.addr := mmio_resend_addr
