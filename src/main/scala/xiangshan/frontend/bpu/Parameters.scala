@@ -23,6 +23,7 @@ import xiangshan.frontend.bpu.history.commonhr.CommonHRParameters
 import xiangshan.frontend.bpu.history.phr.PhrParameters
 import xiangshan.frontend.bpu.ittage.IttageParameters
 import xiangshan.frontend.bpu.mbtb.MainBtbParameters
+import xiangshan.frontend.bpu.ptage.PtageParameters
 import xiangshan.frontend.bpu.ras.RasParameters
 import xiangshan.frontend.bpu.sc.ScParameters
 import xiangshan.frontend.bpu.tage.TageParameters
@@ -45,6 +46,7 @@ case class BpuParameters(
     ubtbParameters:   MicroBtbParameters = MicroBtbParameters(),
     abtbParameters:   AheadBtbParameters = AheadBtbParameters(),
     utageParameters:  MicroTageParameters = MicroTageParameters(),
+    ptageParameters:  PtageParameters = PtageParameters(),
     mbtbParameters:   MainBtbParameters = MainBtbParameters(),
     tageParameters:   TageParameters = TageParameters(),
     scParameters:     ScParameters = ScParameters(),
@@ -100,7 +102,9 @@ trait HasBpuParameters extends HasFrontendParameters {
       }.reduce(_ ++ _) ++
       bpuParameters.utageParameters.TableInfos.map {
         _.getFoldedHistoryInfoSet()
-      }.reduce(_ ++ _)
+      }.reduce(_ ++ _) ++
+      // pTAGE is ahead-indexed like the micro tage, and reads its folds from the same path history
+      bpuParameters.ptageParameters.FoldedHistoryInfos
 
   // sanity check
   // should do this check in `case class BpuParameters` constructor, but we don't have access to `FetchBlockSize` there
