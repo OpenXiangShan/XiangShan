@@ -52,6 +52,8 @@ class Ittage(implicit p: Parameters) extends BasePredictor with HasIttageParamet
 
     val prediction: IttagePrediction = Output(new IttagePrediction)
     val meta:       IttageMeta       = Output(new IttageMeta)
+
+    val targetUseSignExt: Bool = Input(Bool())
   }
 
   val io: IttageIO = IO(new IttageIO)
@@ -153,7 +155,7 @@ class Ittage(implicit p: Parameters) extends BasePredictor with HasIttageParamet
     regionTargets(i) := GuardedPcInit(Mux(
       rTable.io.respHit(i) && !regionReadTargetOffset(i).usePcRegion,
       Cat(
-        s2_startPc(GuardedVAddrBits - 1),
+        Mux(io.targetUseSignExt, rTable.io.respRegion(i)(RegionBits - 1), 0.U(1.W)),
         rTable.io.respRegion(i),
         regionReadTargetOffset(i).offset.toUInt
       ),
