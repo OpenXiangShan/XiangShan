@@ -98,6 +98,11 @@ CHISEL_TARGET ?= systemverilog
 ifeq ($(CHISEL_TARGET),chirrtl)
 SIM_TOP_OUT = $(RTL_DIR)/$(SIM_TOP).fir
 else
+ifeq ($(GRHSIM),1)
+ifneq ($(CHISEL_TARGET),systemverilog)
+$(error GRHSIM requires CHISEL_TARGET=chirrtl or CHISEL_TARGET=systemverilog)
+endif
+endif
 SIM_TOP_OUT = $(SIM_TOP_V)
 endif
 
@@ -385,9 +390,10 @@ reformat:
 
 # Emulator build
 ifeq ($(GRHSIM),1)
-# Use the regular DPI-C interface and let DiffTest consume FIRRTL and SV together.
-emu emu-mk: sim-chirrtl
+# Both input formats use the regular DPI-C interface.
+emu emu-mk: $(if $(filter systemverilog,$(CHISEL_TARGET)),sim-verilog,sim-chirrtl)
 	$(MAKE) -C ./difftest $@ GRHSIM=1 DESIGN_DIR=$(NOOP_HOME) SIM_TOP=$(SIM_TOP) \
+		CHISEL_TARGET=$(CHISEL_TARGET) RTL_SUFFIX=$(RTL_SUFFIX) \
 		BUILD_DIR=$(abspath $(BUILD_DIR)) NUM_CORES=$(NUM_CORES) RTL_INCLUDE="$(abspath $(RTL_INCLUDE))"
 
 grhsim: emu
