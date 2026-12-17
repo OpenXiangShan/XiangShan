@@ -92,7 +92,7 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
   private val s1_startPc    = RegEnable(s0_startPc, s0_fire)
   private val s1_foldedHist = RegEnable(s0_foldedHist, s0_fire)
 
-  private val s1_readResp = DataHoldBypass(VecInit(tables.map(_.io.readResp(0))), RegNext(s0_fire))
+  private val s1_readResp = DataHoldBypass(MixedVecInit(tables.map(_.io.readResp(0))), RegNext(s0_fire))
 
   private val s1_tags = VecInit(io.fromMainBtb.s1_positions.map { position =>
     VecInit(tables.zip(s1_foldedHist).map { case (table, hist) =>
@@ -101,7 +101,7 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
   })
 
   private val s1_hits = VecInit(s1_tags.map { branchTags =>
-    VecInit(s1_readResp.zip(branchTags).map { case (tableReadResp, tag) =>
+    MixedVecInit(s1_readResp.zip(branchTags).map { case (tableReadResp, tag) =>
       tableReadResp.entries.map(entry => entry.valid && entry.tag === tag).asUInt
     })
   })
@@ -324,7 +324,7 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
     table.getRawTag(t1_startPc, hist.forTag)
   })
 
-  private val t1_readResp = VecInit(tables.map(_.io.readResp(1)))
+  private val t1_readResp = MixedVecInit(tables.map(_.io.readResp(1)))
 
   /* --------------------------------------------------------------------------------------------------------------
     train pipeline stage 2
