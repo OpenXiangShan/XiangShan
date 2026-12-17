@@ -28,7 +28,7 @@ class VTypeBuffer(size: Int)(implicit p: Parameters) extends XSModule with HasCi
 
   // +1 read port to get walk initial state
   private val vtypeBuffer = Reg(Vec(size, new VTypeBufferEntry()))
-//  private val vtypeBuffer = Module(new SyncDataModuleTemplate(new VTypeBufferEntry(), size, numWrite = RenameWidth, numRead = CommitWidth))
+//  private val vtypeBuffer = Module(new SyncDataModuleTemplate(new VTypeBufferEntry(), size, numWrite = RenameWidth, numRead = RobCommitWidth))
 
   private val vtypeBufferReadAddrVec = Wire(Vec(RabCommitWidth, UInt(log2Ceil(size).W)))
   private val vtypeBufferReadDataVec = Wire(Vec(RabCommitWidth, new VTypeBufferEntry()))
@@ -393,7 +393,7 @@ object VTypeBuffer {
     val commits = Output(new VlCommitBundle(RabCommitWidth))
 
     // Difftest VL mappings.
-    val diffCommits = Option.when(backendParams.basicDebugEn)(Output(new DiffVlCommitBundle(CommitWidth)))
+    val diffCommits = Option.when(backendParams.basicDebugEn)(Output(new DiffVlCommitBundle(RobCommitWidth)))
 
     // Decode VTYPE interface.
     val toDecode = Output(new VTypeBufferToDecodeIO)
