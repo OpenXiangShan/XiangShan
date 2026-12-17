@@ -27,23 +27,25 @@ class RobDeqPtrWrapper(implicit p: Parameters, params: BackendParams) extends XS
   val in = IO(new In)
   val out = IO(new Out)
 
-  val ptrs = RegInit(VecInit((0 until CommitWidth).map(i => RobPtr(false.B, i.U))))
-  val candidates = ptrs.toSeq ++ ptrs.map(_.addEntries(CommitWidth.U))
-  for (i <- 0 until CommitWidth) {
-    out.nextPtrVec(i) := Mux1H(in.advanceOH, candidates.slice(i, i + CommitWidth + 1))
-  }
-  ptrs := out.nextPtrVec
-  out.ptrVec := ptrs
+  // Register the entire Select window so that writeback matching needs only an index comparison.
+  val deqPtrs = RegInit(VecInit((0 until 2 * RobCommitWidth).map(i => RobPtr(false.B, i.U))))
+  val deqPtrCandidates = deqPtrs.toSeq ++ deqPtrs.takeRight(RobCommitWidth).map(_.addEntries(RobCommitWidth.U))
+  val deqNextPtrs = VecInit(deqPtrs.indices.map { i =>
+    Mux1H(in.advanceOH, deqPtrCandidates.slice(i, i + RobCommitWidth + 1))
+  })
+  deqPtrs := deqNextPtrs
+  out.ptrVec := deqPtrs
+  out.nextPtrVec := VecInit(deqNextPtrs.take(RobCommitWidth))
 }
 
 object RobDeqPtrWrapper {
   class In(implicit p: Parameters, params: BackendParams) extends XSBundle {
     // Bit k advances the head by k retired entries.
-    val advanceOH = Input(UInt((CommitWidth + 1).W))
+    val advanceOH = Input(UInt((RobCommitWidth + 1).W))
   }
 
   class Out(implicit p: Parameters, params: BackendParams) extends XSBundle {
-    val ptrVec = Output(Vec(CommitWidth, new RobPtr))
-    val nextPtrVec = Output(Vec(CommitWidth, new RobPtr))
+    val ptrVec = Output(Vec(2 * RobCommitWidth, new RobPtr))
+    val nextPtrVec = Output(Vec(RobCommitWidth, new RobPtr))
   }
 }

@@ -80,8 +80,7 @@ case class XSCoreParameters
   CacheLineSize: Int = 512,
   DecodeWidth: Int = 8,
   RenameWidth: Int = 8,
-  CommitWidth: Int = 4,
-  RobCommitWidth: Int = 8,
+  RobCommitWidth: Int = 4,
   RabCommitWidth: Int = 8,
   MaxUopSize: Int = 8,
   EnableRobCompression: Boolean = true,
@@ -744,7 +743,6 @@ trait HasXSParameter {
   def backendParams: BackendParams = coreParams.backendParams
   def DecodeWidth = coreParams.DecodeWidth
   def RenameWidth = coreParams.RenameWidth
-  def CommitWidth = coreParams.CommitWidth
   def RobCommitWidth = coreParams.RobCommitWidth
   def RabCommitWidth = coreParams.RabCommitWidth
   def MaxUopSize = coreParams.MaxUopSize
@@ -946,7 +944,7 @@ trait HasXSParameter {
   def ItypeWidth             = coreParams.traceParams.ItypeWidth
   def IretireWidthEncoded    = ((2 + RenameWidth + 1) * RenameWidth / 2).U.getWidth // 2 + 3 + ... + (RenameWidth + 1)
   def IretireWidthCommited   = (RenameWidth * 2).U.getWidth
-  def IretireWidthCompressed = (RenameWidth * CommitWidth * 2).U.getWidth
+  def IretireWidthCompressed = (RenameWidth * RobCommitWidth * 2).U.getWidth
   def IlastsizeWidth         = coreParams.traceParams.IlastsizeWidth
 
   def wfiResume              = coreParams.wfiResume

@@ -91,14 +91,14 @@ class VirtualStoreQueue[PhysicalQueuePtrType <: MultiFlagCircularQueuePtr[Physic
   val ctrlEntries   = RegInit(VecInit(Seq.fill(Size)(0.U.asTypeOf(new VirtualStoreQueueCtrlEntry))))
   val snapshotQueue = Reg(Vec(Size / SnapshotInterval, new SnapshotEntry())) // first entry's end sqIdx in each snapshot group
   val enqPtrVec     = RegInit(VecInit((0 until EnqLength).map(_.U.asTypeOf(new VirtualStoreQueuePtr))))
-  val deqPtrVec     = RegInit(VecInit((0 until CommitWidth).map(_.U.asTypeOf(new VirtualStoreQueuePtr))))
+  val deqPtrVec     = RegInit(VecInit((0 until RobCommitWidth).map(_.U.asTypeOf(new VirtualStoreQueuePtr))))
   val preCommitPtr  = RegInit(0.U.asTypeOf(new VirtualStoreQueuePtr))
   val allowEnqueue  = RegInit(true.B)
   val state         = RegInit(WalkState.idle)
   val stateNext     = WireInit(state)
   val needCancel    = WireInit(VecInit(Seq.fill(Size)(false.B)))
-  val retireVec     = WireInit(VecInit(Seq.fill(CommitWidth)(false.B)))
-  val retireCarryVec = WireInit(VecInit(Seq.fill(CommitWidth)(false.B)))
+  val retireVec     = WireInit(VecInit(Seq.fill(RobCommitWidth)(false.B)))
+  val retireCarryVec = WireInit(VecInit(Seq.fill(RobCommitWidth)(false.B)))
   val physicalQueueEnqPtr = RegInit(0.U.asTypeOf(PhysicalQueuePtr.cloneType))
 
   // Reconstruct per-entry end sqIdx from the snapshot group's first-entry end sqIdx.
@@ -255,13 +255,13 @@ class VirtualStoreQueue[PhysicalQueuePtrType <: MultiFlagCircularQueuePtr[Physic
   val retireRobIdxVec = VecInit(deqPtrVec.map(ptr => dataEntries(ptr.value).robIdx))
   val retireAllocatedVec = VecInit(deqPtrVec.map(ptr => ctrlEntries(ptr.value).allocated))
   val deqReqNumVec = VecInit(deqPtrVec.map(ptr => dataEntries(ptr.value).reqNum.asUInt))
-  val retireBaseVec = VecInit((0 until CommitWidth).map(i => retireRobIdxVec(i).isBeforeSlot(robHeadPtr) && retireAllocatedVec(i)))
+  val retireBaseVec = VecInit((0 until RobCommitWidth).map(i => retireRobIdxVec(i).isBeforeSlot(robHeadPtr) && retireAllocatedVec(i)))
   val retireCount = PopCount(retireVec)
   val deqPtrVecNext = deqPtrVec.map(_ + retireCount)
-  val preCommitRelease = WireInit(VecInit(Seq.fill(CommitWidth)(false.B)))
+  val preCommitRelease = WireInit(VecInit(Seq.fill(EnsbufferWidth)(false.B)))
 
-  for (i <- 0 until CommitWidth) {
-    val releaseHit = preCommitRelease(i)
+  for (i <- 0 until RobCommitWidth) {
+    val releaseHit = if (i < EnsbufferWidth) preCommitRelease(i) else false.B
     if (i == 0) {
       retireCarryVec(i) := retireBaseVec(i) || releaseHit
     } else {
@@ -275,7 +275,7 @@ class VirtualStoreQueue[PhysicalQueuePtrType <: MultiFlagCircularQueuePtr[Physic
     RegEnable(reqNum, retire)
   })
   val retireValid = retireVec.reduce(_ || _)
-  val retiredReqNumVec = VecInit((0 until CommitWidth).map(i =>
+  val retiredReqNumVec = VecInit((0 until RobCommitWidth).map(i =>
     Mux(retireVec(i), retireReqNumVec(i), 0.U(reqNumSumWidth.W))
   ))
   val retireReqNumReg = RegEnable(sumBalanced(retiredReqNumVec), retireValid)
@@ -382,6 +382,7 @@ class VirtualStoreQueue[PhysicalQueuePtrType <: MultiFlagCircularQueuePtr[Physic
   io.sqRecoverStall := sqRecoverStall
 
   // Release completed precommit entries across the full retire window.
+  require(RobCommitWidth >= EnsbufferWidth)
   preCommitRelease.zipWithIndex.foreach{ case(sink, i) =>
     val ptr = deqPtrVec(i)
     sink := io.fromPhysicalQueue.deqPtr >= getEntryEndSqIdx(ptr) && ctrlEntries(ptr.value).allocated
