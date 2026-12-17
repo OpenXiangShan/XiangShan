@@ -7,6 +7,11 @@ on:
   pull_request:
     branches: [ kunminghu-v3 ]
 
+# Keep only the latest run for a PR. Other runs use unique groups so they don't block or cancel one another.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   # Set common environment variables for all jobs
   NOOP_HOME: ${{ github.workspace }}
