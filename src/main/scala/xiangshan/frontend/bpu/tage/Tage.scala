@@ -431,7 +431,7 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
     val providerNewUsefulCtr = provider.usefulCtr.getIncrease(en = incProviderUsefulCtr)
 
     // A longer history can help if TAGE still misses on re-read. Preserve a correct weak provider.
-    val allocationCandidate = (branch.bits.mispredict || ((NumTables == 8).B && t2_rawMiss(i))) &&
+    val allocationCandidate = (branch.bits.mispredict || t2_rawMiss(i)) &&
       (finalPred =/= actualTaken) &&
       !(hasProvider && providerTableOH(NumTables - 1)) &&
       !(hasProvider && !useProvider && providerPred === actualTaken && provider.takenCtr.isWeak)
@@ -508,14 +508,14 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
   // FTQ supplies at most one redirect. Give it the allocation slot before sampling a corrected raw miss.
   private val t2_redirectAlloc =
     t2_trainInfoVec.map(info => info.valid && info.needAllocate && info.mispredicted).asUInt
-  private val t2_allocBranchMask = if (NumTables == 8) {
+  private val t2_allocBranchMask = {
     val corrected         = t2_trainInfoVec.map(info => info.valid && info.needAllocate && !info.mispredicted).asUInt
     val sampleOpportunity = corrected.orR && !t2_redirectAlloc.orR
     val sample            = random.LFSR(10, t2_fire && sampleOpportunity)(4, 0).andR
     XSPerfAccumulate("allocate_corrected_opportunity", t2_fire && sampleOpportunity)
     XSPerfAccumulate("allocate_corrected_sampled", t2_fire && sampleOpportunity && sample)
     Mux(sampleOpportunity && sample, PriorityEncoderOH(corrected), t2_redirectAlloc)
-  } else t2_redirectAlloc
+  }
   private val t3_needAllocateBranchOH = RegEnable(t2_allocBranchMask, t2_fire).asBools
   when(t3_fire) {
     assert(PopCount(t3_needAllocateBranchOH) <= 1.U)
@@ -567,7 +567,7 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
     PriorityEncoderOH(Mux(preferred.orR, preferred, candidates))
   }
   private val t3_firstTableOH = selectTable(t3_canAllocateTableMask)
-  private val t3_allocateTableMask = if (NumTables == 8) {
+  private val t3_allocateTableMask = {
     val pressure      = RegInit(0.U(5.W))
     val allowSecond   = !pressure(4)
     val remaining     = t3_canAllocateTableMask & ~t3_firstTableOH
@@ -587,7 +587,7 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
     }
     XSPerfAccumulate("allocate_two_tables", t3_fire && t3_needAllocate && installSecond)
     t3_firstTableOH | secondTableOH
-  } else t3_firstTableOH
+  }
   private val t3_allocateWayOH = t3_allTableCanAllocateWayMask.map(mask => PriorityEncoderOH(mask))
 
   private val t3_usefulResetStart = t3_fire && usefulResetCtr.isSaturatePositive && !usefulResetInFlight
