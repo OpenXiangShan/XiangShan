@@ -1,4 +1,4 @@
-# Directed ICache DUT tests
+# ICache DUT test helpers
 
 Each `test_` function describes a hardware scenario. Keep its steps easy to
 follow in this order when practical:
@@ -7,7 +7,7 @@ follow in this order when practical:
    explicit bin targets. Keep parameter-specific targets on `pytest.param`.
 2. Prepare the instruction stream, DUT state, and observers.
 3. Apply the scenario stimulus and advance the DUT with bounded waits.
-4. Check the hardware behavior and checker errors. Review SV funcov separately.
+4. Check the hardware behavior, checker errors, and intended coverage evidence.
 5. Restore changed test inputs in a fixture teardown or `finally` block.
 
 This directory has two helper modules:
@@ -17,7 +17,7 @@ This directory has two helper modules:
 | `support.py` | Startup plans, signal lookup, waits, MainPipe observations, transaction analysis, and runtime controls |
 | `programs.py` | Instruction encoders, program layouts, and address constants |
 
-`support.py` is ordered as signal lookup and bounded waits, MainPipe sampling and
+`support.py` is ordered as signal lookup/coverage waits, MainPipe sampling and
 transaction analysis, runtime controls/loading, then startup steps and plan
 factories. Import program builders and address constants directly from
 `programs.py`; avoid forwarding aliases and alternate startup entry points.
@@ -59,7 +59,7 @@ from tests.py.icache.directed_dut.support import make_bpu_s3_init_config
 def test_example(env):
     initialize_frontend(env, make_bpu_s3_init_config(env.config))
     # Register observers at the scenario's required sampling boundary.
-    # Apply stimulus, wait for transaction completion, and check the response.
+    # Apply stimulus, wait for behavior, and assert the coverage evidence.
 ```
 
 `make_cacheable_init_config`, `make_nop_init_config`, `make_dual_refill_init_config`,
@@ -126,44 +126,3 @@ When editing a test, preserve its pytest node ID, parameter cases, markers,
 stimulus timing, and failure conditions unless the change explicitly intends
 to alter test behavior. `funcov_closure_pending` tests are excluded by the
 normal regression runner and exercised by its separate reachability mode.
-
-`test_icache_data_ecc_ibuffer_dut.py` implements the four Data-bank parity
-testpoints in the `icache_data_ecc_ibuffer` group. Its parameters cover the
-following request and fault placements.
-
-| Request | Fault placement | Parameters |
-| --- | --- | --- |
-| Single line | Each bank 0–7, multiple banks, all eight banks | 11 |
-| Cross line | Line 0: each selected bank 4–7, multiple banks, all four | 6 |
-| Cross line | Line 1: each selected bank 0–3, including independent bank 1/2 faults, multiple/all banks | 6 |
-| Cross line | Both lines: all 16 individual bank pairs and the remaining single/multiple/all combinations | 24 |
-
-Each parameter warms real SRAM through ordinary fetch/refill, parks in a
-separate loop, checks a clean SRAM refetch, then flips only parity bits and
-checks the faulted refetch. The request address/endPosition determine expected
-banks independently of S2 ECC selection. Live post-drive observations join
-physical reads, SRAM data/code, delayed corrupt and the IBuffer handshake by
-full FTQ pointer and PC. Hwe must belong to a valid, enabled target instruction;
-the clean baseline uses IBuffer's valid/enqEnable exception gates.
-
-Run with the standard runner and `TB_ENABLE_DUT_TESTS=1`; the module accepts
-`-n 4` for parallel pytest workers. Per-case `checks/*.data_ecc.json` files
-retain build/probe provenance and clean/faulted stage evidence alongside the
-normal logs and waves. The canonical `icache_data_ecc_ibuffer` group has four
-points (`single_line`, `cross_line0`, `cross_line1`, `cross_both`) and 47
-distribution bins, BIN-1140 through BIN-1186. Each parameter declares its exact
-bin target as static metadata. An uncovered bin does not fail a test.
-
-The independent coverage sampler records clean real refill writes, SRAM
-readback and parity-only mutations, physical set/way/bank reads, returned
-data/code, clean Meta and other-exception inputs, and continuous flush/half-RVI
-exclusion through the matching IBuffer handshake. It uses the shared post-drive
-snapshot and full FTQ flag/index plus PC. Corrupt, Hwe and exceptionMask are
-checker results and never gate a coverage hit. Its retained probe paths and
-transaction diagnostics are included in the per-case JSON checks.
-
-Each CSV leaf owns one whole point; a point sample and all its distribution
-bins being covered are distinct measures. Use SV funcov for coverage review. HIT review
-requires valid same-run Condition and transaction evidence. A DUT Checkpoint
-failure is recorded separately. CLOSED requires correctness evidence and manual
-acceptance. The sampler leaves CSV status and evidence updates to review.

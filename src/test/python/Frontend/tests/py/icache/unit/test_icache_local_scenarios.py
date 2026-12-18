@@ -1,4 +1,4 @@
-"""Behavioral contracts for locally owned directed ICache scenarios."""
+"""Behavioral contracts for shared ICache test helpers."""
 
 import hashlib
 import os
@@ -17,28 +17,12 @@ from env.runtime.frontend_init import (
     initialize_frontend,
     run_initialization_steps,
 )
-from env.support.env_config import EnvConfig
-from tests.py.icache.directed_dut import (
-    support,
-    programs,
-)
-
-from tests.py.icache.directed_dut import (
-    test_icache_mainpipe_hitpath_closure_dut as hitpath_cases,
-)
-from tests.py.icache.directed_dut import (
-    test_icache_mainpipe_partial_closure_dut as protection_cases,
-)
-from tests.py.icache.directed_dut import (
-    test_icache_prefetchpipe_closure_dut as prefetch_cases,
-)
+from tests.py.icache.directed_dut import programs, support
 
 
-def test_directed_modules_import_when_external_testcase_modules_are_unavailable():
+def test_helpers_import_when_external_testcase_modules_are_unavailable():
     frontend_root = Path(__file__).resolve().parents[4]
     script = """
-import importlib
-from pathlib import Path
 import sys
 
 class BlockExternalTestcases:
@@ -53,8 +37,7 @@ class BlockExternalTestcases:
         return None
 
 sys.meta_path.insert(0, BlockExternalTestcases())
-for path in sorted(Path('tests/py/icache/directed_dut').glob('*.py')):
-    importlib.import_module('tests.py.icache.directed_dut.' + path.stem)
+from tests.py.icache.directed_dut import programs, support
 """
     result = subprocess.run(
         [sys.executable, "-c", script],
@@ -79,13 +62,6 @@ def test_dual_fetch_program_preserves_the_original_bytes_and_differs_from_bpu():
 class _RecordingEnv:
     def __init__(self):
         self.current_cycle = 0
-        self.config = EnvConfig()
-        self.page_table = SimpleNamespace(mode="bare")
-        self.backend_model = SimpleNamespace()
-        self.branch_checker = SimpleNamespace(
-            get_stats=lambda: {"by_type": {"jump": 20, "branch": 20}}
-        )
-        self.monitor = SimpleNamespace(get_errors=lambda: [])
         self.trace = []
 
     def load_program(self, data, base_addr):
@@ -95,8 +71,6 @@ class _RecordingEnv:
         self.current_cycle += int(cycles)
         self.trace.append(("step", int(cycles)))
 
-    def _emit_event(self, name, payload, **kwargs):
-        self.trace.append(("event", name, payload))
 
 
 def test_nop_loaders_preserve_their_distinct_cycle_counts():
@@ -244,231 +218,3 @@ def test_mainpipe_wait_accepts_a_condition_produced_by_the_final_step():
     env = _RecordingEnv()
     assert support.run_until(env, lambda: env.current_cycle == 2, max_cycles=2)
     assert env.trace == [("step", 1), ("step", 1)]
-
-
-class _CommitWait:
-    def __init__(self, target):
-        self.target = target
-
-    def run(self, env):
-        env.trace.append(
-            ("commit_wait", self.target.target_count, self.target.max_cycles)
-        )
-        return self.target.target_count
-
-
-@pytest.mark.parametrize(
-    "seed,scenario,program_sha256,target_commits,max_cycles,resolve_delay,derived_seed",
-    [
-        (
-            0,
-            "run_multi_branch_random_positions",
-            "6512e1fe2bdae0c53f34aeba1edcc1937dc912c899f9ea0b668c52301cfdd104",
-            36,
-            5000,
-            (3, 11),
-            13344447699991678368,
-        ),
-        (
-            0,
-            "run_large_loop_multi_segment",
-            "1b6b447c349fe590414bbe76b34a30263dcecdb873d3e4b3452c68eb98147a47",
-            346,
-            30000,
-            (5, 15),
-            15433002872097945051,
-        ),
-        (
-            1,
-            "run_multi_branch_random_positions",
-            "71bc8938c6204c5fc7d57895ed1e97a2a883ef9277475fb70b454fe58d406412",
-            72,
-            5000,
-            (2, 12),
-            3935243721305612545,
-        ),
-        (
-            1,
-            "run_large_loop_multi_segment",
-            "3b58a6c33c071f4ea40ae3b6624f407c09dfaae723e0b4eb93ac5906a62e5c78",
-            431,
-            30000,
-            (2, 14),
-            9085518351311435618,
-        ),
-        (
-            0x6605,
-            "run_multi_branch_random_positions",
-            "ccaa8da6aca8930a1069ca8e6656e0ace222a0516223f5a9c2c58b55a5ff61d3",
-            96,
-            5000,
-            (4, 15),
-            12905915041167121755,
-        ),
-        (
-            0x6605,
-            "run_large_loop_multi_segment",
-            "cf66f780525df79e3548f35d71ee68d9a93e522d6ff310743673479f195f502b",
-            347,
-            30000,
-            (6, 9),
-            14012744901087565688,
-        ),
-    ],
-    ids=[
-        "seed0-multi-branch",
-        "seed0-large-loop",
-        "seed1-multi-branch",
-        "seed1-large-loop",
-        "seed26117-multi-branch",
-        "seed26117-large-loop",
-    ],
-)
-def test_random_branch_scenarios_preserve_programs_timing_and_replay(
-    monkeypatch,
-    seed,
-    scenario,
-    program_sha256,
-    target_commits,
-    max_cycles,
-    resolve_delay,
-    derived_seed,
-):
-    monkeypatch.setenv("TB_SEED", str(seed))
-    owner, run_scenario = {
-        "run_multi_branch_random_positions": (
-            hitpath_cases,
-            hitpath_cases._run_multi_branch_positions,
-        ),
-        "run_large_loop_multi_segment": (
-            prefetch_cases,
-            prefetch_cases.run_large_loop_multi_segment,
-        ),
-    }[scenario]
-    monkeypatch.setattr(owner, "RunUntilCommitSequence", _CommitWait)
-    env = _RecordingEnv()
-    run_scenario(env)
-
-    load = next(event for event in env.trace if event[0] == "load")
-    assert load[1] == 0x80000000
-    assert hashlib.sha256(load[2]).hexdigest() == program_sha256
-    assert ("commit_wait", target_commits, max_cycles) in env.trace
-    assert env.current_cycle == 1
-    assert (
-        env.backend_model.resolve_min_delay,
-        env.backend_model.resolve_max_delay,
-    ) == resolve_delay
-    record = env.random_scenario_records[0]
-    assert record["base_seed"] == seed
-    assert record["seed"] == derived_seed
-    assert record["parameters"]["program_sha256"] == program_sha256
-
-
-class _StopScenario(Exception):
-    pass
-
-
-def _stop_translation_preparation(step, env):
-    raise _StopScenario(step.scenario)
-
-
-@pytest.mark.parametrize(
-    "scenario_name", ["run_pmp_execute_denied", "run_cross_page_pma_path"]
-)
-def test_protection_scenarios_preserve_permissions_and_page_boundaries(
-    monkeypatch, scenario_name
-):
-    monkeypatch.setattr(
-        protection_cases, "initialize_frontend", lambda *args, **kwargs: None
-    )
-    monkeypatch.setattr(
-        protection_cases,
-        "_randomize_translation_timing",
-        lambda env, scenario: scenario,
-    )
-    monkeypatch.setattr(
-        protection_cases.PrepareTranslationScenario, "run", _stop_translation_preparation
-    )
-    with pytest.raises(_StopScenario) as raised:
-        getattr(protection_cases, scenario_name)(SimpleNamespace(config=EnvConfig()))
-    scenario = raised.value.args[0]
-    if scenario_name == "run_pmp_execute_denied":
-        assert (scenario.va, scenario.pa) == (0x80000000, 0x80001000)
-        assert scenario.expected_result == "access_fault"
-        assert not scenario.pmp_entries[0].config.execute
-        assert scenario.pma_entries[0].config.cacheable
-    else:
-        assert (scenario.va, scenario.pa) == (0x80000FFE, 0x80001FFE)
-        assert scenario.page_count == 2
-        assert [entry.addr for entry in scenario.pma_entries] == [
-            0x80001000,
-            0x80002000,
-        ]
-        assert [entry.config.cacheable for entry in scenario.pma_entries] == [
-            True,
-            False,
-        ]
-
-
-def test_sector_lane_scenario_preserves_reuse_without_another_ptw(monkeypatch):
-    monkeypatch.setattr(
-        protection_cases, "initialize_frontend", lambda *args, **kwargs: None
-    )
-    monkeypatch.setattr(
-        protection_cases,
-        "_randomize_translation_timing",
-        lambda env, scenario: scenario,
-    )
-
-    class SequenceProbe:
-        def __init__(self, actions):
-            self.actions = actions
-
-        def run(self, env):
-            raise _StopScenario(self.actions)
-
-    monkeypatch.setattr(protection_cases, "TranslationScenarioSequence", SequenceProbe)
-    with pytest.raises(_StopScenario) as raised:
-        protection_cases.run_sector_lane_refill(SimpleNamespace(config=EnvConfig()))
-    first, second = raised.value.args[0]
-    assert first.page_indexes == (0,)
-    assert first.scenario.page_count == 2
-    assert second.page_indexes == (1,)
-    assert second.reuse_previous is True and second.expect_ptw is False
-
-
-def test_pbmt_redirect_scenario_configures_agents_before_starting(monkeypatch):
-    calls = []
-    monkeypatch.setattr(
-        protection_cases,
-        "_prepare_sv39_dual_nc_cacheable_stream",
-        lambda env: ([(0x80000000, 1, True)], []),
-    )
-
-    def stop_at_startup(env, config):
-        for step in config.before_reset:
-            step.run(env)
-        calls.append(("startup", {"reset_vector": config.reset_vector}))
-        raise _StopScenario
-
-    monkeypatch.setattr(protection_cases, "initialize_frontend", stop_at_startup)
-    env = SimpleNamespace(
-        config=EnvConfig(),
-        current_cycle=0,
-        icache_agent=SimpleNamespace(
-            configure=lambda **kwargs: calls.append(("icache", kwargs))
-        ),
-        uncache_agent=SimpleNamespace(
-            configure=lambda **kwargs: calls.append(("uncache", kwargs))
-        ),
-    )
-    with pytest.raises(_StopScenario):
-        protection_cases.run_cacheable_pending_redirect_to_pbmt_nc(env)
-    assert calls == [
-        ("uncache", {"latency": 16, "mmio_latency": 16}),
-        (
-            "icache",
-            {"hit_latency": 64, "miss_latency": 64, "miss_rate": 0.0, "seed": 4},
-        ),
-        ("startup", {"reset_vector": 0x80002000}),
-    ]
