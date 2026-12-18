@@ -1284,6 +1284,15 @@ class NewCSR(implicit val p: Parameters) extends Module
     medeleg.regOut.EX_BP && privState.isModeHS && !mstatus.sstatus.SIE ||
     medeleg.regOut.EX_BP && hedeleg.regOut.EX_BP && privState.isModeVS && !vsstatus.regOut.SIE)
 
+  // Native triggers also obey reentrancy protection in the handler mode.
+  // Trap entry clears that mode's xIE, so action0 is allowed only when the
+  // breakpoint goes to a higher privilege. RNMI retains MIE unchanged.
+  val handlerCanRaiseBreakpoint = MuxCase(false.B, Seq(
+    trapEntryMNEvent.valid -> mstatus.regOut.MIE.asBool,
+    trapEntryHSEvent.valid -> !medeleg.regOut.EX_BP.asBool,
+    trapEntryVSEvent.valid -> !(medeleg.regOut.EX_BP.asBool && hedeleg.regOut.EX_BP.asBool),
+  ))
+
   // Match the trap while its source mode/context is still current. DecodeDebug
   // marks the handler's instructions before they split into uops.
   val trapTriggerMatcher = Module(new TrapTriggerMatcher)
@@ -1297,7 +1306,7 @@ class NewCSR(implicit val p: Parameters) extends Module
   trapTriggerMatcher.in.isNmi := isRnmiTrap
   trapTriggerMatcher.in.privState := privState
   trapTriggerMatcher.in.debugMode := debugMode
-  trapTriggerMatcher.in.canRaiseBreakpoint := triggerCanRaiseBpExp
+  trapTriggerMatcher.in.canRaiseBreakpoint := handlerCanRaiseBreakpoint
   trapTriggerMatcher.in.tdata1 := tdata1Vec
   trapTriggerMatcher.in.tdata2 := VecInit(tdata2RegVec.map(_.rdata))
   trapTriggerMatcher.in.tdata3 := tdata3Vec
@@ -1307,14 +1316,6 @@ class NewCSR(implicit val p: Parameters) extends Module
   trapTriggerMatcher.in.vsatpAsid := vsatp.regOut.ASID.asUInt
   trapTriggerMatcher.in.vmid := hgatp.regOut.VMID.asUInt
 
-  // Native triggers also obey reentrancy protection in the handler mode.
-  // Trap entry clears that mode's xIE, so action0 is allowed only when the
-  // breakpoint goes to a higher privilege. RNMI retains MIE unchanged.
-  val handlerCanRaiseBreakpoint = MuxCase(false.B, Seq(
-    trapEntryMNEvent.valid -> mstatus.regOut.MIE.asBool,
-    trapEntryHSEvent.valid -> !medeleg.regOut.EX_BP.asBool,
-    trapEntryVSEvent.valid -> !(medeleg.regOut.EX_BP.asBool && hedeleg.regOut.EX_BP.asBool),
-  ))
   val matchedTrapTriggerAction = trapTriggerMatcher.out.action
   io.toDecode.trapTrigger.valid := hasTrap
   // Convert architectural action0 to the pipeline's native-trigger BP code

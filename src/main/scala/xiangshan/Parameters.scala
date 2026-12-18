@@ -18,9 +18,9 @@ package xiangshan
 
 import chisel3._
 import chisel3.util._
+import device.reri.{ErrorRecordInfoParam, ErrorRecordInterfaceParam, ErrorRecordType}
 import xscache.coupledL2._
 import xscache.chi._
-import freechips.rocketchip.diplomacy.AddressSet
 import freechips.rocketchip.tile.MaxHartIdBits
 import org.chipsalliance.cde.config.{Field, Parameters}
 import system.{CVMParamsKey, SoCParamsKey}
@@ -270,8 +270,7 @@ case class XSCoreParameters
     nReleaseEntries = 18,
     nMaxPrefetchEntry = 6,
     enableTagEcc = true,
-    enableDataEcc = true,
-    cacheCtrlAddressOpt = Some(AddressSet(0x38022000, 0x7f))
+    enableDataEcc = true
   )),
   L2CacheParamsOpt: Option[L2Param] = Some(L2Param(
     name = "l2",
@@ -593,6 +592,25 @@ case class XSCoreParameters
     ItypeWidth     = 4,
     IlastsizeWidth = 1,
   )
+
+  val ErrorRecordInterfaceParam = new ErrorRecordInterfaceParam(
+    errorSource = Seq(
+      "dcache",
+      "icache",
+      "l2",
+      "uncache"
+    ),
+    recordParams = Seq(
+      ErrorRecordInfoParam("dcache-data", ErrorRecordType.CacheBlockDataError),
+      ErrorRecordInfoParam("dcache-tag", ErrorRecordType.CacheAddressOrStateError),
+      ErrorRecordInfoParam("icache-data", ErrorRecordType.CacheBlockDataError),
+      ErrorRecordInfoParam("icache-tag", ErrorRecordType.CacheAddressOrStateError),
+      ErrorRecordInfoParam("l2cache-data", ErrorRecordType.CacheBlockDataError),
+      ErrorRecordInfoParam("l2cache-tag", ErrorRecordType.CacheAddressOrStateError),
+      ErrorRecordInfoParam("uncache-denied", ErrorRecordType.InterconnectOther),
+      ErrorRecordInfoParam("uncache-corrupt", ErrorRecordType.InterconnectDataError)
+    )
+  )
 }
 
 case object DebugOptionsKey extends Field[DebugOptions]
@@ -831,7 +849,6 @@ trait HasXSParameter {
   def EnableLdVioCheckAfterReset = coreParams.EnableLdVioCheckAfterReset
   def EnableSoftPrefetchAfterReset = coreParams.EnableSoftPrefetchAfterReset
   def EnableCacheErrorAfterReset = coreParams.EnableCacheErrorAfterReset
-  def EnableAccurateLoadError = coreParams.EnableAccurateLoadError
   def EnableUncacheWriteOutstanding = coreParams.EnableUncacheWriteOutstanding
   def EnableHardwareStoreMisalign = coreParams.EnableHardwareStoreMisalign
   def EnableHardwareLoadMisalign = coreParams.EnableHardwareLoadMisalign
