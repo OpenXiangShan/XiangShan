@@ -380,11 +380,9 @@ class LoadUnit(implicit p: Parameters) extends XSModule
   io.canAcceptHighConfPrefetch := s0_src_ready_vec(high_pf_idx) && io.dcache.req.ready
 
   // query DTLB
+  val s0_tlb_write = s0_sel_src.prf && s0_sel_src.prf_wr
   io.tlb.req.valid                   := s0_tlb_valid
-  io.tlb.req.bits.cmd                := Mux(s0_sel_src.prf,
-                                         Mux(s0_sel_src.prf_wr, TlbCmd.write, TlbCmd.read),
-                                         TlbCmd.read
-                                       )
+  io.tlb.req.bits.cmd                := Mux(s0_tlb_write, TlbCmd.write, TlbCmd.read)
   io.tlb.req.bits.fromHwPrefetch     := s0_hw_prf_select
   io.tlb.req.bits.vaddr              := s0_tlb_vaddr
   io.tlb.req.bits.fullva             := s0_tlb_fullva
@@ -935,6 +933,7 @@ class LoadUnit(implicit p: Parameters) extends XSModule
   val s1_gpaddr_dup_lsu   = Wire(UInt())
   val s1_paddr_dup_dcache = Wire(UInt())
   val s1_exception        = ExceptionNO.selectByFu(s1_out.uop.exceptionVec, LduCfg).asUInt.orR   // af & pf exception were modified below.
+  val s1_tlb_write        = RegEnable(s0_tlb_write, s0_fire)
   val s1_tlb_miss         = io.tlb.resp.bits.miss && io.tlb.resp.valid && s1_valid
   val s1_tlb_fast_miss    = io.tlb.resp.bits.fastMiss && io.tlb.resp.valid && s1_valid
   val s1_tlb_hit          = !io.tlb.resp.bits.miss && io.tlb.resp.valid && s1_valid
@@ -1049,9 +1048,11 @@ class LoadUnit(implicit p: Parameters) extends XSModule
     // current ori test will cause the case of ldest == 0, below will be modifeid in the future.
     // af & pf exception were modified
     // if is tlbNoQuery request, don't trigger exception from tlb resp
-    s1_out.uop.exceptionVec(loadPageFault)   := io.tlb.resp.bits.excp(0).pf.ld && s1_vecActive && !s1_tlb_miss && !s1_in.tlbNoQuery
-    s1_out.uop.exceptionVec(loadGuestPageFault)   := io.tlb.resp.bits.excp(0).gpf.ld && !s1_tlb_miss && !s1_in.tlbNoQuery
-    s1_out.uop.exceptionVec(loadAccessFault) := io.tlb.resp.bits.excp(0).af.ld && s1_vecActive && !s1_tlb_miss && !s1_in.tlbNoQuery
+    val excp = io.tlb.resp.bits.excp(0)
+    val checkTlb = !s1_tlb_miss && !s1_in.tlbNoQuery
+    s1_out.uop.exceptionVec(loadPageFault)      := Mux(s1_tlb_write, excp.pf.st, excp.pf.ld) && s1_vecActive && checkTlb
+    s1_out.uop.exceptionVec(loadGuestPageFault) := Mux(s1_tlb_write, excp.gpf.st, excp.gpf.ld) && checkTlb
+    s1_out.uop.exceptionVec(loadAccessFault)    := Mux(s1_tlb_write, excp.af.st, excp.af.ld) && s1_vecActive && checkTlb
     when (RegNext(io.tlb.req.bits.checkfullva) &&
       (s1_out.uop.exceptionVec(loadPageFault) ||
         s1_out.uop.exceptionVec(loadGuestPageFault) ||
