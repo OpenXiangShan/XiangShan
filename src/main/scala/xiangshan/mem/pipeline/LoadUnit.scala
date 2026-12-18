@@ -448,6 +448,7 @@ class LoadUnit(implicit p: Parameters) extends XSModule
     out.isvec         := src.isvec
     out.is128bit      := src.is128bit
     out.vecActive     := true.B
+    out.vecBaseVaddr  := src.vecBaseVaddr
     out
   }
 
@@ -1026,6 +1027,7 @@ class LoadUnit(implicit p: Parameters) extends XSModule
     Mux(s1_in.isFrmMisAlignBuf, PointerMasking.clearTag16(s1_in.vaddr, io.tlb.resp.bits.pmTag16 && !s1_in.tlbNoQuery), io.tlb.resp.bits.fullva))
   s1_out.vaNeedExt         := io.tlb.resp.bits.excp(0).vaNeedExt
   s1_out.isHyper           := io.tlb.resp.bits.excp(0).isHyper
+  s1_out.pmTag16           := io.tlb.resp.bits.pmTag16 && !s1_in.tlbNoQuery
   s1_out.paddr             := s1_paddr_dup_lsu
   s1_out.gpaddr            := s1_gpaddr_dup_lsu
   s1_out.isForVSnonLeafPTE := io.tlb.resp.bits.isForVSnonLeafPTE
@@ -1444,6 +1446,10 @@ class LoadUnit(implicit p: Parameters) extends XSModule
   s2_out.isMisalign          := s2_isMisalign
   s2_out.uop.flushPipe       := false.B
   s2_out.uop.exceptionVec    := s2_real_exceptionVec
+  when (s2_in.isFrmMisAlignBuf && !s2_isvec && s2_real_exceptionVec(loadAddrMisaligned) &&
+        !s2_exception_vec(breakPoint) && !s2_trigger_debug_mode) {
+    s2_out.fullva := PointerMasking.clearTag16(s2_in.vecBaseVaddr, s2_in.pmTag16)
+  }
   s2_out.forwardMask         := s2_fwd_mask
   s2_out.forwardData         := s2_fwd_data
   s2_out.handledByMSHR       := s2_cache_handled

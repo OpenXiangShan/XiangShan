@@ -510,6 +510,7 @@ class LoadMisalignBuffer(implicit p: Parameters) extends XSModule
   io.splitLoadReq.valid := req_valid && (bufferState === s_req || bufferState === s_comb_wakeup_rep && needWakeUpReqsWire && !req.isvec)
   io.splitLoadReq.bits  := splitLoadReqs(curPtr)
   io.splitLoadReq.bits.isvec  := req.isvec
+  io.splitLoadReq.bits.vecBaseVaddr := Mux(req.isvec, req.vecBaseVaddr, req.vaddr)
   io.splitLoadReq.bits.misalignNeedWakeUp  := needWakeUpReqsWire
   io.splitLoadReq.bits.isFinalSplit        := curPtr(0) && !needWakeUpReqsWire
   // Restore the information of H extension load
