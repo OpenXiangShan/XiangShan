@@ -26,13 +26,11 @@ import org.chipsalliance.cde.config.Parameters
 import utility.DataHoldBypass
 import utility.HasCircularQueuePtrHelper
 import utility.HasPerfEvents
-import utility.UIntToMask
 import utility.XSError
 import utility.XSPerfAccumulate
 import utility.XSPerfHistogram
 import utility.XSPerfRolling
 import utility.XSPerfSeqAccumulate
-import utility.XSPerfSeqRolling
 import xiangshan.RedirectLevel
 import xiangshan.SoftIPrefetchBundle
 import xiangshan.TopDownCounters
@@ -54,7 +52,6 @@ import xiangshan.frontend.bpu.BpuPredictionSource
 import xiangshan.frontend.bpu.BpuRedirectMeta
 import xiangshan.frontend.bpu.BpuResolveMeta
 import xiangshan.frontend.bpu.BpuTrain
-import xiangshan.frontend.bpu.BranchAttribute
 import xiangshan.frontend.bpu.BranchInfo
 import xiangshan.frontend.bpu.CompareMatrix
 import xiangshan.frontend.bpu.HalfAlignHelper
@@ -134,9 +131,16 @@ class Ftq(implicit p: Parameters) extends FtqModule
   private val prefetchQueue = Module(new PrefetchQueue)
 
   // perfQueue stores information for performance monitoring. These queues should not exist in hardware
-  private val perfQueue = Reg(Vec(FtqSize, new PerfMeta))
+  private val perfQueue = Module(new PerfQueue)
 
   private val (backendRedirectFtqIdxInAdvance, backendRedirect) = receiveBackendRedirect(io.fromBackend)
+
+  perfQueue.io.prediction.valid       := io.fromBpu.meta.valid
+  perfQueue.io.prediction.bits.ftqPtr := io.fromBpu.s3FtqPtr
+  perfQueue.io.prediction.bits.meta   := io.fromBpu.perfMeta
+  perfQueue.io.resolve                := io.fromBackend.resolve
+  perfQueue.io.backendRedirect        := backendRedirect
+  perfQueue.io.trainReadPtr           := resolveQueue.io.bpuTrain.bits.ftqIdx
 
   private val specTopAddr = metaQueueRedirect(io.fromIfu.wbRedirect.bits.ftqIdx.value).ras.topRetAddr.toUInt
   private val (ifuRedirectFtqIdxInAdvance, ifuRedirect, ifuResolve) = receiveIfuRedirect(
@@ -256,13 +260,9 @@ class Ftq(implicit p: Parameters) extends FtqModule
     )
   }
 
-  private val s3PerfQueue = WireInit(perfQueue)
   when(io.fromBpu.meta.valid) {
     val s3BpuPtr = io.fromBpu.s3FtqPtr.value
-    // Recovery state belongs to every entry of a group, not just the one the lookup started from. A redirect can name
-    // any of them, and for a return it takes its target from the return stack top recorded here, so an entry left
-    // holding whatever the index last had would send that return to a stale address. The group shares one state
-    // because a block that moves the return stack is not allowed to carry a successor, see BpuPrediction.
+    // One lookup's recovery state is shared by every block in its prediction group.
     (0 until MaxPredictionNum).foreach { i =>
       when(i.U < io.fromBpu.s3NumBlocks) {
         metaQueueRedirect((io.fromBpu.s3FtqPtr + i.U).value) := io.fromBpu.meta.bits.redirectMeta
@@ -271,12 +271,6 @@ class Ftq(implicit p: Parameters) extends FtqModule
     metaQueueResolve(s3BpuPtr)      := io.fromBpu.meta.bits.resolveMeta
     metaQueueResolveValid(s3BpuPtr) := true.B
     metaQueueCommit(s3BpuPtr)       := io.fromBpu.meta.bits.commitMeta
-
-    s3PerfQueue(s3BpuPtr).bpuPerf := io.fromBpu.perfMeta
-    s3PerfQueue(s3BpuPtr).isCfi.foreach(_ := false.B)
-    s3PerfQueue(s3BpuPtr).mispredict             := false.B
-    s3PerfQueue(s3BpuPtr).nonCfiInfo.hasRedirect := false.B
-    s3PerfQueue(s3BpuPtr).nonCfiInfo.cfiPosition := 0.U
   }
 
   // The group sitting in s3 always leaves s3 in the next cycle, whether or not it overrides, and an override writes
@@ -497,7 +491,7 @@ class Ftq(implicit p: Parameters) extends FtqModule
         cachedBranch.bits  := branch.bits
         cachedBranch.valid := branch.valid && mask
     }
-    trainCache.bits.perfMeta     := perfQueue(resolveQueue.io.bpuTrain.bits.ftqIdx.value).bpuPerf
+    trainCache.bits.perfMeta     := perfQueue.io.trainMeta
     trainCache.bits.debug_source := resolveQueue.io.bpuTrain.bits.debug_source
     trainIndexCache              := resolveQueue.io.bpuTrain.bits.ftqIdx
   }.elsewhen(io.toBpu.train.fire) {
@@ -506,65 +500,6 @@ class Ftq(implicit p: Parameters) extends FtqModule
 
   io.toBpu.train.valid := trainCache.valid && !flushTrainCache
   io.toBpu.train.bits  := trainCache.bits
-
-  // default next state receives s3 prediction meta
-  perfQueue := s3PerfQueue
-
-  // resolve override next state
-  private val lastPerfMetas = Wire(Vec(backendParams.BrhCnt, new PerfMeta))
-  io.fromBackend.resolve.zipWithIndex.foreach { case (branch, i) =>
-    val ftqIdx = branch.bits.ftqIdx.value
-    val lastPerfMeta = WireInit(MuxCase(
-      s3PerfQueue(ftqIdx),
-      (0 until i).reverse.map { j =>
-        val prevBranch = io.fromBackend.resolve(j)
-        (prevBranch.valid && prevBranch.bits.ftqIdx.value === ftqIdx) -> lastPerfMetas(j)
-      }
-    ))
-    val curPerfMeta = WireInit(lastPerfMeta)
-
-    when(branch.valid) {
-      val newBranchInfo = Wire(new BranchInfo)
-      newBranchInfo.fromResolve(branch.bits)
-
-      val curOH     = UIntToOH(newBranchInfo.cfiPosition, FetchBlockInstNum)
-      val validMask = UIntToMask(newBranchInfo.cfiPosition +& 1.U, FetchBlockInstNum)
-      val beforeKnownMispredict =
-        Mux(
-          lastPerfMeta.mispredict,
-          newBranchInfo.cfiPosition < lastPerfMeta.mispredictBranchInfo.cfiPosition,
-          true.B
-        )
-
-      when(beforeKnownMispredict) {
-        curPerfMeta.isCfi := (lastPerfMeta.isCfi.asUInt | curOH).asBools
-        curPerfMeta.cfiAttr := VecInit(lastPerfMeta.cfiAttr.zipWithIndex.map { case (attr, idx) =>
-          Mux(curOH(idx), newBranchInfo.attribute, attr)
-        })
-        when(branch.bits.mispredict) {
-          curPerfMeta.mispredict           := true.B
-          curPerfMeta.mispredictBranchInfo := newBranchInfo
-          curPerfMeta.isCfi                := ((lastPerfMeta.isCfi.asUInt | curOH) & validMask).asBools
-        }
-      }
-      perfQueue(ftqIdx) := curPerfMeta
-    }
-    lastPerfMetas(i) := curPerfMeta
-  }
-
-  when(backendRedirect.valid && backendRedirect.bits.attribute.isNone) {
-    val redirectFtqIdx = backendRedirect.bits.ftqIdx.value
-    val newNonCfiInfo  = Wire(new NonCfiInfo)
-    newNonCfiInfo.hasRedirect := true.B
-    newNonCfiInfo.cfiPosition :=
-      getAlignedPosition(GuardedPcInit(backendRedirect.bits.pc), backendRedirect.bits.ftqOffset)._1
-    when(
-      !s3PerfQueue(redirectFtqIdx).nonCfiInfo.hasRedirect ||
-        newNonCfiInfo.cfiPosition < s3PerfQueue(redirectFtqIdx).nonCfiInfo.cfiPosition
-    ) {
-      perfQueue(redirectFtqIdx).nonCfiInfo := newNonCfiInfo
-    }
-  }
 
   // --------------------------------------------------------------------------------
   // Commit and train BPU
@@ -578,6 +513,9 @@ class Ftq(implicit p: Parameters) extends FtqModule
     io.fromBackend.commit.valid
   )
   private val commit = commitPtr <= robCommitPtr
+  perfQueue.io.commit.valid    := commit
+  perfQueue.io.commit.bits     := commitPtr(0)
+  perfQueue.io.commitMetaValid := metaQueueResolveValid(commitPtr(0).value)
   when(commit) {
     commitPtr := commitPtr + 1.U
   }
@@ -592,7 +530,7 @@ class Ftq(implicit p: Parameters) extends FtqModule
   // --------------------------------------------------------------------------------
   // Performance monitoring
   // --------------------------------------------------------------------------------
-  private val redirectPerfMeta = perfQueue(backendRedirect.bits.ftqIdx.value).bpuPerf
+  private val redirectPerfMeta = perfQueue.io.redirectMeta
   private val redirectCfiOffset = getAlignedPosition(
     GuardedPcInit(redirect.bits.pc),
     redirect.bits.ftqOffset
@@ -609,8 +547,6 @@ class Ftq(implicit p: Parameters) extends FtqModule
     redirectPerfMeta,
     perf_backendRedirectBranchInfo
   )
-
-  private val commitPerfMeta = perfQueue(commitPtr(0).value)
 
   // Topdown analysis
   io.topdownOverride.valid := backendRedirect.valid || ifuRedirect.valid
@@ -722,131 +658,6 @@ class Ftq(implicit p: Parameters) extends FtqModule
   XSPerfAccumulate("resolve_redirects", backendRedirect.valid)
   XSPerfAccumulate("resolve_branch_mispredicts", backendRedirect.valid && backendRedirect.bits.isMisPred)
   XSPerfAccumulate("resolve_other_redirects", backendRedirect.valid && !backendRedirect.bits.isMisPred)
-
-  // Commit-time statistics, should be correct-path only
-  XSPerfSeqAccumulate(
-    "commit_branch",
-    commit,
-    Seq(
-      ("num", true.B, PopCount(commitPerfMeta.isCfi)),
-      ("mispredicts", true.B, commitPerfMeta.mispredict)
-    )
-  )
-
-  private def PerfNumCfiWithAttr(
-      perfMeta: PerfMeta,
-      withAttr: BranchAttribute => Bool
-  ): UInt =
-    PopCount(perfMeta.isCfi zip perfMeta.cfiAttr map { case (v, attr) => v && withAttr(attr) })
-
-  XSPerfSeqAccumulate(
-    "commit_branch_type",
-    commit,
-    Seq(
-      ("conditional", true.B, PerfNumCfiWithAttr(commitPerfMeta, attr => attr.isConditional)),
-      ("direct", true.B, PerfNumCfiWithAttr(commitPerfMeta, attr => attr.isDirect)),
-      ("indirect", true.B, PerfNumCfiWithAttr(commitPerfMeta, attr => attr.isIndirect)),
-      (
-        "indirect_retcall",
-        true.B,
-        PerfNumCfiWithAttr(commitPerfMeta, attr => attr.isReturnAndCall && attr.isIndirect)
-      ),
-      ("call", true.B, PerfNumCfiWithAttr(commitPerfMeta, attr => attr.isCall)),
-      ("ret", true.B, PerfNumCfiWithAttr(commitPerfMeta, attr => attr.isReturn))
-    )
-  )
-
-  // A group's later blocks are enqueued without Bpu meta of their own, so their perf meta describes whichever block
-  // last held the index. Attributing a mispredict from one would blame a prediction that was never made.
-  private val perf_commitHasMispredict =
-    commit && commitPerfMeta.mispredict && metaQueueResolveValid(commitPtr(0).value)
-  private val perf_commitHasMispredictConditional =
-    perf_commitHasMispredict && commitPerfMeta.mispredictBranchInfo.attribute.isConditional
-  private val perf_commitHasEarlierNonCfiRedirect =
-    perf_commitHasMispredict &&
-      commitPerfMeta.nonCfiInfo.hasRedirect &&
-      commitPerfMeta.nonCfiInfo.cfiPosition < commitPerfMeta.mispredictBranchInfo.cfiPosition
-  private val perf_commitHasBpuMispredict =
-    perf_commitHasMispredict && !perf_commitHasEarlierNonCfiRedirect
-  XSPerfSeqAccumulate(
-    "commit_branch_mispredicts_s1_mispred_s1_source",
-    perf_commitHasMispredict &&
-      !commitPerfMeta.bpuPerf.bpSource.s2Override && !commitPerfMeta.bpuPerf.bpSource.s3Override,
-    BpuPredictionSource.Stage1.getValidSeq(commitPerfMeta.bpuPerf.bpSource.s1Source)
-  )
-  XSPerfSeqAccumulate(
-    "commit_branch_mispredicts_s2_mispred_s2_source",
-    perf_commitHasMispredict &&
-      commitPerfMeta.bpuPerf.bpSource.s2Override && !commitPerfMeta.bpuPerf.bpSource.s3Override,
-    BpuPredictionSource.Stage2.getValidSeq(commitPerfMeta.bpuPerf.bpSource.s2Source)
-  )
-  XSPerfSeqAccumulate(
-    "commit_branch_mispredicts_s1_source",
-    perf_commitHasMispredict,
-    BpuPredictionSource.Stage1.getValidSeq(commitPerfMeta.bpuPerf.bpSource.s1Source)
-  )
-  XSPerfSeqAccumulate(
-    "commit_branch_mispredicts_s2_source",
-    perf_commitHasMispredict,
-    BpuPredictionSource.Stage2.getValidSeq(commitPerfMeta.bpuPerf.bpSource.s2Source)
-  )
-  XSPerfSeqAccumulate(
-    "commit_branch_mispredicts_s3_source",
-    perf_commitHasMispredict,
-    BpuPredictionSource.Stage3.getValidSeq(commitPerfMeta.bpuPerf.bpSource.s3Source)
-  )
-  XSPerfSeqAccumulate(
-    "commit_branch_mispredicts_reason",
-    perf_commitHasBpuMispredict,
-    BlameBpuSource.BlameType.getValidSeq(BlameBpuSource(
-      perf_commitHasMispredict,
-      commitPerfMeta.bpuPerf,
-      commitPerfMeta.mispredictBranchInfo
-    ))
-  )
-  XSPerfAccumulate(
-    "commit_branch_mispredicts_reason_non_cfi_redirect",
-    perf_commitHasEarlierNonCfiRedirect
-  )
-  XSPerfSeqAccumulate(
-    "commit_conditional_branch_mispredicts_reason",
-    perf_commitHasMispredictConditional,
-    BlameBpuSource.BlameType.getValidSeq(BlameBpuSource(
-      perf_commitHasMispredictConditional,
-      commitPerfMeta.bpuPerf,
-      commitPerfMeta.mispredictBranchInfo
-    ))
-  )
-
-  private val mispredictAttr = commitPerfMeta.mispredictBranchInfo.attribute
-  XSPerfSeqAccumulate(
-    "commit_branch_mispredicts_type",
-    perf_commitHasMispredict,
-    Seq(
-      ("conditional", mispredictAttr.isConditional),
-      ("direct", mispredictAttr.isDirect),
-      ("indirect", mispredictAttr.isIndirect),
-      ("indirect_retcall", mispredictAttr.isReturnAndCall && mispredictAttr.isIndirect),
-      ("call", mispredictAttr.isCall),
-      ("ret", mispredictAttr.isReturn)
-    )
-  )
-
-  XSPerfSeqRolling(
-    "rolling_commit_mispredict",
-    perf_commitHasMispredict,
-    Seq(
-      ("conditional", mispredictAttr.isConditional),
-      ("direct", mispredictAttr.isDirect),
-      ("indirect", mispredictAttr.isIndirect),
-      ("indirect_retcall", mispredictAttr.isReturnAndCall && mispredictAttr.isIndirect),
-      ("call", mispredictAttr.isCall),
-      ("ret", mispredictAttr.isReturn)
-    ),
-    10000,
-    clock,
-    reset
-  )
 
   XSPerfRolling("rolling_ifu_redirect", io.fromIfu.wbRedirect.valid, 10000, clock, reset)
 
