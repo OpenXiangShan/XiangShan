@@ -362,7 +362,6 @@ case class L2CacheConfig
   enableDataECC: Boolean = true,
   dataECC: Option[String] = Some("secded"),
   enableDRRIPReleaseUpdate: Boolean = true,
-  enableDRRIPEntranceReleaseUpdate: Boolean = true,
   // TODO: Forward this parameter to L2Params once Oceanus L2 implements flush support.
   enableFlush: Boolean = false
 ) extends Config((site, here, up) => {
@@ -393,8 +392,7 @@ case class L2CacheConfig
         dataECC = dataECC,
         hasMbist = site(DFTOptionsKey).EnableMbist,
         hasSramCtl = site(DFTOptionsKey).EnableSramCtl,
-        enableDRRIPReleaseUpdate = enableDRRIPReleaseUpdate,
-        enableDRRIPEntranceReleaseUpdate = enableDRRIPEntranceReleaseUpdate
+        enableDRRIPReleaseUpdate = enableDRRIPReleaseUpdate
       )),
       L2NBanks = banks
     ))
