@@ -387,7 +387,12 @@ class RAS(implicit p: Parameters) extends BasePredictor with HasCircularQueuePtr
     XSPerfAccumulate("ras_top_mismatch", diffTop =/= timingTop.retAddr);
     // could diff when more pop than push and a commit stack is updated with inflight info
 
-    val realWriteEntry_next = RegEnable(writeEntry, io.s2_fire || io.redirect_isCall)
+    // The redirect push writes one cycle later; qualify the raw S3 missed-push
+    // payload with s3_fire so a retained inactive S3 stage cannot hijack the
+    // delayed write (entry, address and NOS) from the saved redirect entry.
+    val s3MissedPush        = io.s3_fire && io.s3_missed_push
+    val redirectPushDelayed = RegNext(io.redirect_valid && io.redirect_isCall, false.B)
+    val realWriteEntry_next = RegEnable(writeEntry, io.s2_fire || (io.redirect_valid && io.redirect_isCall))
     val s3_missPushEntry    = Wire(new RASEntry)
     val s3_missPushAddr     = Wire(new RASPtr)
     val s3_missPushNos      = Wire(new RASPtr)
@@ -402,27 +407,34 @@ class RAS(implicit p: Parameters) extends BasePredictor with HasCircularQueuePtr
     s3_missPushNos  := io.s3_meta.TOSR
 
     realWriteEntry := Mux(
-      io.redirect_isCall,
+      io.redirect_isCall || redirectPushDelayed,
       realWriteEntry_next,
-      Mux(io.s3_missed_push, s3_missPushEntry, realWriteEntry_next)
+      Mux(s3MissedPush, s3_missPushEntry, realWriteEntry_next)
     )
 
     val realWriteAddr_next = RegEnable(
       Mux(io.redirect_valid && io.redirect_isCall, io.redirect_meta_TOSW, TOSW),
       io.s2_fire || (io.redirect_valid && io.redirect_isCall)
     )
-    val realWriteAddr =
-      Mux(io.redirect_isCall, realWriteAddr_next, Mux(io.s3_missed_push, s3_missPushAddr, realWriteAddr_next))
+    val realWriteAddr = Mux(
+      io.redirect_isCall || redirectPushDelayed,
+      realWriteAddr_next,
+      Mux(s3MissedPush, s3_missPushAddr, realWriteAddr_next)
+    )
     val realNos_next = RegEnable(
       Mux(io.redirect_valid && io.redirect_isCall, io.redirect_meta_TOSR, TOSR),
       io.s2_fire || (io.redirect_valid && io.redirect_isCall)
     )
-    val realNos = Mux(io.redirect_isCall, realNos_next, Mux(io.s3_missed_push, s3_missPushNos, realNos_next))
+    val realNos = Mux(
+      io.redirect_isCall || redirectPushDelayed,
+      realNos_next,
+      Mux(s3MissedPush, s3_missPushNos, realNos_next)
+    )
 
-    realPush := (io.s3_fire && (!io.s3_cancel && RegEnable(
+    realPush := (io.s3_fire && ((!io.s3_cancel && RegEnable(
       io.spec_push_valid,
       io.s2_fire
-    ) || io.s3_missed_push)) || RegNext(io.redirect_valid && io.redirect_isCall)
+    )) || io.s3_missed_push)) || redirectPushDelayed
 
     when(realPush) {
       spec_queue(realWriteAddr.value) := realWriteEntry
