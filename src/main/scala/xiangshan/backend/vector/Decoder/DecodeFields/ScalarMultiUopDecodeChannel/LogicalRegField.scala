@@ -6,7 +6,7 @@ import xiangshan.backend.decode.isa.Extensions.ExtBase
 import xiangshan.backend.vector.Decoder.DecodeFields.SimpleDecodeChannel.UopInfoFieldSimple
 import xiangshan.backend.vector.Decoder.InstPattern.InstPattern
 import xiangshan.backend.vector.Decoder.Uop.ScalaUopTable
-import xiangshan.backend.vector.Decoder.Uop.ScalaUopTable.LogicalRegSel
+import xiangshan.backend.vector.Decoder.Uop.ScalaUopTable.{LogicalRegSel, MoveFromZero}
 import xiangshan.backend.vector.Decoder.util.DecodeField
 import xiangshan.backend.vector.util.ChiselTypeExt.UIntToUIntField
 
@@ -17,18 +17,25 @@ class ScalarUopRegs(regWidth: Int) extends Bundle {
   val dest = UInt(regWidth.W)
 }
 
-/** Per-uop logical register selectors used by split scalar instructions. */
+class ScalarRegInfo extends Bundle {
+  val selectors = new ScalarUopRegs(LogicalRegSel.width)
+  val isMove = Bool()
+}
+
+/** Per-uop register selectors and move elimination for split scalar instructions. */
 class LogicalRegField(uopIdx: Int, extensions: Seq[ExtBase])
-  extends DecodeField[InstPattern, ScalarUopRegs] {
+  extends DecodeField[InstPattern, ScalarRegInfo] {
 
   override def name: String = s"logicalReg$uopIdx"
 
-  override def chiselType: ScalarUopRegs = new ScalarUopRegs(LogicalRegSel.width)
+  override def chiselType: ScalarRegInfo = new ScalarRegInfo
 
   override def genTable(op: InstPattern): BitPat = {
     UopInfoFieldSimple.genUopSeq(op, extensions).lift(uopIdx).map { uop =>
       val m = ScalaUopTable.metadata(uop)
-      Seq(m.src1, m.src2, m.src3, m.dest).map(_.encode.U(LogicalRegSel.width.W).toBitPat).reduce(_ ## _)
+      val regs = Seq(m.src1, m.src2, m.src3, m.dest)
+      val isMove = if (uop.getTraits.contains(MoveFromZero)) BitPat.Y() else BitPat.N()
+      regs.map(_.encode.U(LogicalRegSel.width.W).toBitPat).reduce(_ ## _) ## isMove
     }.getOrElse(default)
   }
 }

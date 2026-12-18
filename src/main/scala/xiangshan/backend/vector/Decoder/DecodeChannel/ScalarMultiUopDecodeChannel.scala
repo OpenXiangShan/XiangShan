@@ -25,7 +25,7 @@ import xiangshan.backend.vector.Decoder.DecodeChannelInput
 /**
  * Decodes scalar instruction families requiring per-uop operands, immediates and commit types.
  *
- * SSPUSH and SSPOPCHK use eight uops with NOP padding before the final SSP write. SSRDP and SSAMOSWAP use one uop each.
+ * SSPUSH and SSPOPCHK use eight uops, including two moves that release the temporary registers after the SSP write.
  */
 @instantiable
 class ScalarMultiUopDecodeChannel(instSeq: Seq[InstPattern], extensions: Seq[ExtBase])
@@ -63,12 +63,13 @@ class ScalarMultiUopDecodeChannel(instSeq: Seq[InstPattern], extensions: Seq[Ext
   private val uopInfos = uopInfoFields.map(result(_))
   private val opcodes = opcodeFields.map(result(_))
   private val fuTypes = fuTypeFields.map(result(_))
+  private val regInfos = logicalRegFields.map(result(_))
   private val immInfos = immFields.map(result(_))
   private val commitTypes = commitTypeFields.map(result(_))
 
   private val srcSelectModule = Module(new ScalarSrcSelectModule(maxSplit, IntLogicRegsWidth))
   srcSelectModule.in.instFields := instFields
-  srcSelectModule.in.selectors := VecInit(logicalRegFields.map(result(_)))
+  srcSelectModule.in.selectors := VecInit(regInfos.map(_.selectors))
 
   private val imms = immInfos.map { info =>
     val fromInst = LookupTree(info.selImm.bits, ImmUnion.immSelMap.map {
@@ -98,6 +99,7 @@ class ScalarMultiUopDecodeChannel(instSeq: Seq[InstPattern], extensions: Seq[Ext
     out.uop(i).bits.lsrc2 := srcSelectModule.out(i).src2
     out.uop(i).bits.lsrc3 := srcSelectModule.out(i).src3
     out.uop(i).bits.ldest := srcSelectModule.out(i).dest
+    out.uop(i).bits.isMove := regInfos(i).isMove
     out.uop(i).bits.selImm := immInfos(i).selImm
     out.uop(i).bits.imm := imms(i)
     out.uop(i).bits.commitType := commitTypes(i)

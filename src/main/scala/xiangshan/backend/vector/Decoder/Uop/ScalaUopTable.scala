@@ -1,7 +1,7 @@
 package xiangshan.backend.vector.Decoder.Uop
 
 import chisel3._
-import chisel3.util.{BitPat, log2Ceil}
+import chisel3.util.BitPat
 import xiangshan.backend.decode.opcode.Opcode.Opcode
 import xiangshan.backend.decode.opcode.Opcode.AluOpcodes._
 import xiangshan.backend.decode.opcode.Opcode.AmoOpcodes._
@@ -45,6 +45,7 @@ object ScalaUopTable {
 
   // The value is the packed immediate consumed by ImmUnion, before extension.
   case class UopImmSpec(sel: UInt, value: Int => BigInt)
+  case object MoveFromZero extends OpcodeTrait
   case class UopMetadata(
     src1: LogicalRegSel = LogicalRegSel.Rs1,
     src2: LogicalRegSel = LogicalRegSel.Rs2(),
@@ -763,7 +764,7 @@ object ScalaUopTable {
     readSsp.setTraits((set.getTraits -- Seq(BlockBack) + GpWen).toSeq: _*)
 
     val writeSspOp = wrt.copy()
-    writeSspOp.setTraits((wrt.getTraits -- Seq(NoSpec, GpWen)).toSeq: _*)
+    writeSspOp.removeTraits(NoSpec, GpWen, BlockBack)
     val writeSsp = split(writeSspOp,
       src1 = sspTmp, src2 = Zero, src3 = Zero, dest = Zero,
       imm = Some(writeImm), commitType = Some(CommitType.NORMAL))
@@ -773,9 +774,17 @@ object ScalaUopTable {
     val setGpWen = set.copy()
     setGpWen.setTraits((set.getTraits + GpWen).toSeq: _*)
 
-    // ADDI x0, x0, 0.
-    val nop = split(add.S2xRemove, src1 = Zero, src2 = Zero, src3 = Zero, dest = Zero,
-      imm = Some(zeroImm), commitType = Some(CommitType.NORMAL))
+    def addiZero(dest: LogicalRegSel): Opcode = split(add.S2xRemove,
+      src1 = Zero, src2 = Zero, src3 = Zero, dest = dest, imm = Some(zeroImm), commitType = Some(CommitType.NORMAL))
+
+    // Capture the SSP source before remapping both temporaries to x0.
+    // Keep a real writeback on the last uop so the ROB waits for the entire split.
+    val finish = Seq(
+      writeSsp,
+      addiZero(sspTmp) + MoveFromZero,
+      addiZero(sspRaTmp) + MoveFromZero,
+      addiZero(Zero) + BlockBack,
+    )
 
     val push = Seq(
       split(readSsp, src1 = Zero, src2 = Zero, src3 = Zero, dest = sspTmp,
@@ -787,8 +796,7 @@ object ScalaUopTable {
         imm = Some(stepImm), commitType = Some(CommitType.LOAD)),
       split(add, src1 = sspTmp, src2 = sspRaTmp, src3 = Zero, dest = sspTmp,
         commitType = Some(CommitType.NORMAL)),
-      writeSsp,
-    )
+    ) ++ finish
     val pop = Seq(
       split(readSsp, src1 = Zero, src2 = Zero, src3 = Zero, dest = sspTmp,
         imm = Some(readImm), commitType = Some(CommitType.LOAD)),
@@ -800,8 +808,7 @@ object ScalaUopTable {
         commitType = Some(CommitType.NORMAL)),
       split(add, src1 = sspTmp, src2 = sspRaTmp, src3 = Zero, dest = sspTmp,
         commitType = Some(CommitType.NORMAL)),
-      writeSsp,
-    )
+    ) ++ finish
     ZICFISSType.mapUopcodes(
       _.SSPUSH_X1 -> push,
       _.SSPUSH_X5 -> push,
@@ -811,12 +818,7 @@ object ScalaUopTable {
         dest = Rd, imm = Some(readImm), commitType = Some(CommitType.NORMAL))),
       _.SSAMOSWAP_W -> Seq(ssamoswap_w),
       _.SSAMOSWAP_D -> Seq(ssamoswap_d),
-    ).map { case (inst, uops) =>
-      require(uops.nonEmpty && uops.size <= 8, s"Invalid Zicfiss uop count for ${inst.rawString}: ${uops.size}")
-      val paddedSize = 1 << log2Ceil(uops.size)
-      // Keep the dispatch-blocking SSP write last when rounding up to the next supported count.
-      inst -> (uops.init.padTo(paddedSize - 1, nop) :+ uops.last)
-    }
+    )
   }
 
   val tableSmmtt = {
