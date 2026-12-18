@@ -2,14 +2,15 @@ package xiangshan.backend.fu.NewCSR
 
 import chisel3._
 import chisel3.util._
+import org.chipsalliance.cde.config.Parameters
 import xiangshan.ExceptionNO
 import xiangshan.backend.fu.NewCSR.CSRBundles.{CauseBundle, PrivState, XtvecBundle}
 import xiangshan.backend.fu.NewCSR.CSRConfig.HIIDWidth
 import xiangshan.backend.fu.NewCSR.CSRDefines.XtvecMode
 import xiangshan.backend.fu.NewCSR.CSRBundleImplicitCast._
+import xiangshan.HasXSParameter
 
-
-class TrapHandleModule extends Module {
+class TrapHandleModule(implicit val p: Parameters) extends Module with HasXSParameter {
   val io = IO(new TrapHandleIO)
 
   private val trapInfo = io.in.trapInfo
@@ -50,8 +51,17 @@ class TrapHandleModule extends Module {
       excp := false.B
   }
 
-  private val highestPrioIR  = hasIRVec.asUInt
-  private val highestPrioEX  = highestPrioEXVec.asUInt
+  private val highestPrioIR = hasIRVec.asUInt
+  private val highestPrioEX = if (HasShadowStack) {
+    import ExceptionNO.{softwareCheck, zicfissSoftwareCheck}
+    // Only delegation uses the architectural software-check bit for a shadow stack fault.
+    val forDeleg = WireInit(highestPrioEXVec)
+    forDeleg(softwareCheck) := highestPrioEXVec(softwareCheck) || highestPrioEXVec(zicfissSoftwareCheck)
+    forDeleg(zicfissSoftwareCheck) := false.B
+    forDeleg.asUInt
+  } else {
+    highestPrioEXVec.asUInt
+  }
 
   private val mEXVec  = highestPrioEX
   private val hsEXVec = highestPrioEX & medeleg
@@ -75,7 +85,7 @@ class TrapHandleModule extends Module {
   private val handleTrapUnderM = !handleTrapUnderVS && !handleTrapUnderHS
 
   // Todo: support more interrupt and exception
-  private val exceptionRegular = OHToUInt(highestPrioEX)
+  private val exceptionRegular = OHToUInt(highestPrioEXVec.asUInt)
   private val interruptNO = highestPrioIR
   private val exceptionNO = exceptionRegular
 
