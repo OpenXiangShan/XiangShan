@@ -10,6 +10,7 @@ from ..model.backend_runtime import (
     CfVecCycleSnapshot,
     capture_cfvec_snapshot,
 )
+from ..support.signal_utils import read_first_signal
 
 
 @dataclass
@@ -90,6 +91,7 @@ class FrontendMonitor:
         self.icache_control_if = None
         self.ptw_get_gpa_provider = None
         self.ftq_write_flag_provider = None
+        self._ifu_signal_cache = {}
         self.cycle_snapshot: Optional[FrontendCycleSnapshot] = None
         self.icache_request_snapshot: Optional[ICacheRequestSnapshot] = None
         self.uncache_request_snapshot: Optional[UncacheRequestSnapshot] = None
@@ -304,7 +306,30 @@ class FrontendMonitor:
         )
         return self.ptw_agent_input_snapshot
 
-    def capture_cycle_observation(self, cycle: int) -> FrontendCycleSnapshot:
+    def capture_empty_uncache_ftq(self, dut) -> Optional[tuple[int, int]]:
+        def read(signal: str) -> Optional[int]:
+            name = f"inner_ifu.{signal}"
+            return read_first_signal(
+                dut, (f"Frontend_top.Frontend.{name}", name), cache=self._ifu_signal_cache,
+            )
+
+        # A cross-page uncache resend passes the low half to the next FTQ
+        # entry without delivering an instruction from this one.
+        if (
+            read("uncacheNeedResend") != 1
+            or read("uncacheRedirect_valid") != 1
+            or read("io_fromFtq_redirect_valid") != 0
+            or read("wbValid") != 0
+            or read("io_toIBuffer_valid") != 0
+        ):
+            return None
+        flag = read("s2_fetchBlock_0_ftqIdx_flag")
+        value = read("s2_fetchBlock_0_ftqIdx_value")
+        return (flag, value) if flag in (0, 1) and value is not None else None
+
+    def capture_cycle_observation(
+        self, cycle: int, *, empty_uncache_ftq: Optional[tuple[int, int]] = None,
+    ) -> FrontendCycleSnapshot:
         if (
             self.cfvec_if is None
             or self.backend_to_ftq_if is None
@@ -327,6 +352,7 @@ class FrontendMonitor:
             from_ftq_start_pc_addr=self._read(self.from_ftq_if.io_backend_fromFtq_startPc_addr),
             from_ftq_flag=flag,
             priv_imode=priv_imode,
+            empty_uncache_ftq=empty_uncache_ftq,
         )
         cfvec = self.capture_cfvec_snapshot(cycle)
         if sampled is not None and sampled.cycle == int(cycle):

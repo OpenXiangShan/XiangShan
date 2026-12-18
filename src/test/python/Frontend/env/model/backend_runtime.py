@@ -101,6 +101,7 @@ class BackendObservationSnapshot:
     from_ftq_flag: Optional[int] = None
     ibuf_full: int = 0
     priv_imode: int = 1
+    empty_uncache_ftq: Optional[tuple[int, int]] = None
 
 
 @dataclass(frozen=True)

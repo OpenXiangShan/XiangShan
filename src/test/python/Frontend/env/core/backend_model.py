@@ -145,6 +145,7 @@ class BackendModel:
         self._ftq_start_pc_cache: Dict[int, int] = {}
         self._ftq_start_pc_by_value: Dict[int, int] = {}
         self._ftq_write_proof_by_value: Dict[int, tuple[int, int, int]] = {}
+        self._empty_uncache_ftqs: set[tuple[int, int]] = set()
         self._ftq_previous_start_pc_cache: Dict[int, int] = {}
         self._ftq_previous_start_pc_by_value: Dict[int, int] = {}
         self._ftq_group_pc_history: Dict[tuple[int, int], list[tuple[int, bool]]] = {}
@@ -2732,9 +2733,31 @@ class BackendModel:
     def _find_next_commitable_entry(self) -> Optional[FtqEntry]:
         if self.golden_trace is not None and self._cfvec_queue:
             return None
-        candidate = self._sync_backend_state().find_next_commitable_entry(
+        state = self._sync_backend_state()
+        candidate = state.find_next_commitable_entry(
             golden_trace_attached=self.golden_trace is not None,
         )
+        # The hardware commit input is a frontier. Cross an empty resend
+        # slot only when its immediate successor is the oldest ready entry.
+        if (
+            candidate is None
+            and self.golden_trace is None
+            and self._empty_uncache_ftqs
+            and state.commit_count > 0
+            and not state.reuse_commit_ptr_once
+            and state.pending_level0_target_ftq is None
+            and state.ftq_entries
+        ):
+            gap = state.increment_ftq_ptr(state.commit_ptr_flag, state.commit_ptr_value)
+            oldest = state.ftq_entries[0]
+            if (
+                gap in self._empty_uncache_ftqs
+                and not state.has_seen_ftq_ptr(*gap)
+                and not any((entry.ftq_flag, entry.ftq_value) == gap for entry in state.pending_resolves)
+                and (oldest.ftq_flag, oldest.ftq_value) == state.increment_ftq_ptr(*gap)
+                and state.ftq_entry_is_ready_to_commit(oldest, golden_trace_attached=False)
+            ):
+                candidate = oldest
         self._apply_backend_state()
         return candidate
 
@@ -2980,6 +3003,14 @@ class BackendModel:
     def consume_backend_observation(self, observation: BackendObservationSnapshot) -> None:
         self._last_observation = observation
         self._update_ftq_start_pc_cache(observation)
+        if self._empty_uncache_ftqs and observation.from_ftq_wen:
+            index = int(observation.from_ftq_ftq_idx) % self.ftq_size
+            self._empty_uncache_ftqs.discard((0, index))
+            self._empty_uncache_ftqs.discard((1, index))
+        empty_ftq = observation.empty_uncache_ftq
+        if self.golden_trace is None and empty_ftq is not None:
+            if 0 < self._ftq_ptr_rank_after_commit(*empty_ftq) <= self.ftq_size:
+                self._empty_uncache_ftqs.add(empty_ftq)
 
     def current_frontend_observation(self) -> BackendObservationSnapshot:
         return self._last_observation
@@ -4418,6 +4449,11 @@ class BackendModel:
                 retained_entries.append(entry)
             state.ftq_entries = retained_entries
             commit_rank = state.ftq_ptr_rank_after_commit(int(head.ftq_flag), int(head.ftq_value))
+            if self._empty_uncache_ftqs:
+                self._empty_uncache_ftqs = {
+                    ptr for ptr in self._empty_uncache_ftqs
+                    if state.ftq_ptr_rank_after_commit(*ptr) > commit_rank
+                }
             if state.reuse_commit_ptr_once and self._ftq_entry_matches(head, state.commit_ptr_flag, state.commit_ptr_value):
                 state.reuse_commit_ptr_once = False
             state.commit_ptr_flag = int(head.ftq_flag)
@@ -4871,6 +4907,12 @@ class BackendModel:
             "satp_flush": satp_flush,
             "redirect_class": redirect_class,
         }
+        if self._empty_uncache_ftqs:
+            redirect_rank = self._ftq_ptr_rank_after_commit(drive_ftq_flag, drive_ftq_value)
+            self._empty_uncache_ftqs = {
+                ptr for ptr in self._empty_uncache_ftqs
+                if self._ftq_ptr_rank_after_commit(*ptr) < redirect_rank <= self.ftq_size
+            }
         if isinstance(payload.get("fence_i_transaction"), FenceITransaction):
             drive_payload["fence_i_transaction"] = payload["fence_i_transaction"]
         if payload.get("guarded_target") is not None:
@@ -5507,9 +5549,10 @@ class BackendModel:
         if cycle_monitor is None:
             raise AssertionError("BackendModel standalone cycle requires a FrontendMonitor")
         self.begin_cycle(cycle)
+        empty_uncache_ftq = cycle_monitor.capture_empty_uncache_ftq(self.dut)
         agent = self._bound_backend_agent()
         agent.start_cycle(self.can_accept, self.wfi_req, self.backend_empty_for_dut())
-        snapshot = cycle_monitor.capture_cycle_observation(cycle)
+        snapshot = cycle_monitor.capture_cycle_observation(cycle, empty_uncache_ftq=empty_uncache_ftq)
         self.consume_backend_observation(snapshot.backend)
         self.accept_cfvec_snapshot(snapshot.cfvec)
         actions = self.plan_cycle_actions()

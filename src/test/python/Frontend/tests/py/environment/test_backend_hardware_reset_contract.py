@@ -101,12 +101,41 @@ def test_reset_is_one_epoch_per_assertion_and_first_ftq_zero_is_not_stale():
     ("_cycle_start_golden_cursor", 200, None),
     ("_recovery_commit_block_cycle", 99, -1),
     ("_last_driven_redirect_cycle", 99, None),
+    ("_empty_uncache_ftqs", {(0, 22)}, set()),
 ])
 def test_reset_clears_auxiliary_epoch_state(name, dirty, clean):
     model = BackendModel()
     setattr(model, name, dirty)
     model.on_hardware_reset(100)
     assert getattr(model, name) == clean
+
+
+def test_fallback_commit_crosses_only_observed_empty_uncache_slot() -> None:
+    model = BackendModel(ftq_size=8)
+    model.commit_count = 7
+    model.commit_ptr_flag, model.commit_ptr_value = 0, 7
+    model.begin_cycle(30)
+    successor = FtqEntry(1, 1, dispatch_complete=True)
+    model.ftq_entries.append(successor)
+    assert model._plan_commit_entry_for_cycle(apply=False) is None
+
+    resend = BackendObservationSnapshot(empty_uncache_ftq=(1, 0))
+    model.consume_backend_observation(resend)
+    model._pending_level0_target_ftq = (1, 0)
+    assert model._plan_commit_entry_for_cycle(apply=False) is None
+    model._pending_level0_target_ftq = None
+    model.ftq_entries.appendleft(FtqEntry(1, 0, has_redirect=True))
+    assert model._plan_commit_entry_for_cycle(apply=False) is None
+    model.ftq_entries.popleft()
+
+    model.consume_backend_observation(BackendObservationSnapshot(from_ftq_wen=1, from_ftq_ftq_idx=0))
+    assert model._plan_commit_entry_for_cycle(apply=False) is None
+    model.consume_backend_observation(resend)
+    assert model._plan_commit_entry_for_cycle(apply=False) is successor
+    model.commit_entry_driven(successor)
+    assert (model.commit_ptr_flag, model.commit_ptr_value) == (1, 1)
+    assert model.commit_count == 8
+    assert not model._empty_uncache_ftqs
 
 
 def test_new_epoch_stale_context_check_remains_strict():

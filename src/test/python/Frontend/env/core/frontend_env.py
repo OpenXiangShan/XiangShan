@@ -648,6 +648,7 @@ class FrontendEnv:
             self.ptw_agent.reset()
             self.fence_i_checker.on_hardware_reset(cycle)
         else:
+            empty_uncache_ftq = self.monitor.capture_empty_uncache_ftq(self.dut)
             icache_request = self.monitor.capture_icache_request(cycle)
             self.icache_agent.on_clock_edge(cycle, icache_request)
             icache_control = self.monitor.capture_icache_control(cycle)
@@ -662,7 +663,7 @@ class FrontendEnv:
                 self.translation_checker.discard_pending_ptw_responses(
                     int(cycle), agent_dropped=ptw_flushes_after - ptw_flushes_before
                 )
-            self.monitor.capture_cycle_observation(cycle)
+            self.monitor.capture_cycle_observation(cycle, empty_uncache_ftq=empty_uncache_ftq)
             self.ptw_full_ppn_checker.on_clock_edge(cycle)
             self.ptw_resp_input_checker.on_clock_edge(cycle)
             self.fence_i_checker.on_clock_edge(cycle, self.monitor.cycle_snapshot)
