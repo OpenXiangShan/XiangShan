@@ -523,14 +523,13 @@ class LoadMisalignBuffer(implicit p: Parameters) extends XSModule
   when (io.splitLoadResp.valid && bufferState === s_resp && req.uop.robIdx === io.splitLoadResp.bits.uop.robIdx) {
     val resp = io.splitLoadResp.bits
     splitLoadResp(curPtr) := io.splitLoadResp.bits
-    when (isUncache) {
-      unSentLoads := 0.U
-      exceptionVec := ExceptionNO.selectByFu(0.U.asTypeOf(exceptionVec.cloneType), LduCfg)
-      // delegate to software
-      exceptionVec(loadAddrMisaligned) := true.B
-    } .elsewhen (hasException) {
+    when (hasException) {
       unSentLoads := 0.U
       LduCfg.exceptionOut.map(no => exceptionVec(no) := exceptionVec(no) || resp.uop.exceptionVec(no))
+    } .elsewhen (isUncache) {
+      unSentLoads := 0.U
+      exceptionVec := ExceptionNO.selectByFu(0.U.asTypeOf(exceptionVec.cloneType), LduCfg)
+      exceptionVec(loadAddrMisaligned) := true.B
     } .elsewhen (!io.splitLoadResp.bits.rep_info.need_rep) {
       unSentLoads := unSentLoads & ~UIntToOH(curPtr)
       curPtr := curPtr + 1.U
