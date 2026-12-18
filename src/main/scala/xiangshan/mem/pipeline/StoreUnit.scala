@@ -480,13 +480,15 @@ class StoreUnit(implicit p: Parameters) extends XSModule
   )
   // This real physical address is located in uncache space.
   val s2_actually_uncache = s2_tlb_hit && !s2_un_access_exception && (Pbmt.isPMA(s2_pbmt) && !s2_pmp.st && s2_pmp.mmio || s2_in.nc || s2_in.mmio)
-  val s2_actually_mmio = s2_tlb_hit && !s2_un_access_exception && Pbmt.isPMA(s2_pbmt) && !s2_pmp.st && s2_pmp.mmio
   val s2_actually_all_mmio = s2_tlb_hit && !s2_un_access_exception && (Pbmt.isPMA(s2_pbmt) && !s2_pmp.st && s2_pmp.mmio || s2_in.mmio)
   val s2_actually_pbmt_nc = s2_tlb_hit && !s2_un_access_exception && s2_in.nc
   val s2_is_actually_pbmt_mmio = s2_tlb_hit && !s2_un_access_exception && s2_in.mmio
 
   val s2_isCbo  = RegEnable(s1_isCbo, s1_fire) // all cbo instr
   val s2_isCbo_noZero = LSUOpType.isCbo(s2_in.uop.fuOpType)
+  // The SQ cannot issue management CBOs to physical MMIO, regardless of PBMT.
+  val s2_cbo_mmio_af = s2_tlb_hit && !s2_un_access_exception && s2_pmp.mmio &&
+    s2_isCbo && (s2_isCbo_noZero || Pbmt.isPMA(s2_pbmt))
 
   s2_kill := ((s2_mmio && !s2_exception) && !s2_in.isvec && !s2_frm_mabuf) || s2_in.uop.robIdx.needFlush(io.redirect)
 
@@ -499,7 +501,7 @@ class StoreUnit(implicit p: Parameters) extends XSModule
                                                 s2_pmp.ld && s2_isCbo_noZero || // cmo need read permission but produce store exception
                                                 (s2_in.isvec && s2_actually_uncache) ||
                                                 s2_actually_all_mmio && (s2_in.isMisalign || s2_in.isFrmMisAlignBuf) ||
-                                                s2_actually_mmio && s2_isCbo
+                                                s2_cbo_mmio_af
                                                 ) && s2_vecActive
   s2_out.uop.exceptionVec(storeAddrMisaligned) := s2_actually_pbmt_nc && !s2_in.isvec && (s2_in.isMisalign || s2_in.isFrmMisAlignBuf) && !s2_un_misalign_exception
   s2_out.uop.vpu.vstart     := s2_in.vecVaddrOffset >> s2_in.uop.vpu.veew
