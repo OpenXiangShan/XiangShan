@@ -360,6 +360,7 @@ class L2TopWrapperInlined()(implicit p: Parameters) extends LazyModule
         upstream = cchiUpstream
       )
       val oceanusL2 = Module(new L2Top(l2cfg))
+      oceanusL2.io.resetDft.zip(io.dft_reset).foreach({ case (a, b) => a := b })
 
       require(oceanusL2.io.t1p.size == io.dcache_cchi.size)
       oceanusL2.io.t1p.zip(io.dcache_cchi).foreach { case (t1, l1) => CCHIConnect.type1(t1, l1) }
