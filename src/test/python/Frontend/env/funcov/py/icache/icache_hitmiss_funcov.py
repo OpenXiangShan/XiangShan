@@ -14,6 +14,8 @@ _MISS = _ICACHE + "missUnit."
 _PREFETCH = _ICACHE + "prefetcher."
 _NUM_WAYS = 4
 _PAGE_CACHELINE_INDEX_BITS = 6
+# MainPipe's PrunedAddr carries a halfword address for a 64-byte line.
+_VADDR_CACHELINE_INDEX_BITS = 5
 
 _S1_CROSS = (
     (_MAIN + "s1_req_0_isCrossLine", _MAIN + "accessTrace_crossLine"),
@@ -76,6 +78,7 @@ _SIGNALS = {
     "req0_start": (_MAIN + "s1_req_0_vAddr_0_addr",),
     "req0_end_position": (_MAIN + "s1_req_0_endPosition",),
     "req1_start": (_MAIN + "s1_req_1_vAddr_0_addr",),
+    "req1_end_position": (_MAIN + "s1_req_1_endPosition",),
     "main_s1_ptag": (
         _MAIN + "s1_wayLookupEntry_0_pTag",
         _MAIN + "s1_pTag",
@@ -164,6 +167,8 @@ _SIGNALS = {
         _PREFETCH + "__Vtogcov__s1_valid",
     ),
     "prefetch_s1_soft": (
+        _PREFETCH + "s1_req_0_source_value",
+        _PREFETCH + "__Vtogcov__s1_req_0_source_value",
         _PREFETCH + "s1_isSoftPrefetch",
         _PREFETCH + "__Vtogcov__s1_isSoftPrefetch",
     ),
@@ -318,6 +323,18 @@ def _snapshot(recorder) -> dict[str, Any]:
     scalar = {key: _read(recorder, key) for key in _SIGNALS}
     if scalar["cross0"] is None:
         scalar["cross0"] = half_aligned_cross_line(scalar["req0_start"], scalar["req0_end_position"])
+    if scalar["cross1"] is None:
+        scalar["cross1"] = half_aligned_cross_line(scalar["req1_start"], scalar["req1_end_position"])
+    # The per-line valid wires may be folded into the SRAM response consumers.
+    for key, qualifiers in (
+        ("sram_valid_cross0", ("cross0",)),
+        ("sram_valid_req1", ("req1_valid",)),
+        ("sram_valid_req1_cross", ("req1_valid", "cross1")),
+    ):
+        if scalar[key] is None:
+            inputs = (scalar["sram_valid"], *(scalar[name] for name in qualifiers))
+            if all(value is not None for value in inputs):
+                scalar[key] = int(all(_on(value) for value in inputs))
     scalar["hits"] = _read_candidates(recorder, _S1_HITS)
     scalar["waymask"] = _read_names(
         recorder,
@@ -382,8 +399,8 @@ def _hit_identity(snapshot: dict[str, Any]) -> Optional[dict[str, Any]]:
         return None
     start = int(snapshot["req0_start"])
     return {
-        "line": start >> 6,
-        "offset": start & 0x3F,
+        "line": start >> _VADDR_CACHELINE_INDEX_BITS,
+        "offset": start & ((1 << _VADDR_CACHELINE_INDEX_BITS) - 1),
         "cross": _on(snapshot["cross0"]),
     }
 
@@ -564,7 +581,8 @@ def evaluate_icache_hitmiss_coverage(
         and all(hit == valid for hit, valid in zip(line_hits, line_valids))
         and snapshot["req0_start"] is not None
         and snapshot["req1_start"] is not None
-        and (int(snapshot["req0_start"]) >> 6) != (int(snapshot["req1_start"]) >> 6)
+        and (int(snapshot["req0_start"]) >> _VADDR_CACHELINE_INDEX_BITS)
+        != (int(snapshot["req1_start"]) >> _VADDR_CACHELINE_INDEX_BITS)
         and _off(snapshot["itlb_exception"])
         and _off(snapshot["pmp_instr"])
         and _off(snapshot["s1_flush"])

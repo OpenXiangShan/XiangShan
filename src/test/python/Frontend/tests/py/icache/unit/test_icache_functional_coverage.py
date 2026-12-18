@@ -3072,6 +3072,96 @@ def test_prefetch_soft_entry_bins_cover_their_complete_trigger_conditions():
     )
 
 
+@pytest.mark.parametrize("override, expected", [
+    ({}, True),
+    ({"fdip_candidate": 0}, False),
+    ({"fdip_distance": 2}, False),
+    ({"queue_deq_ready": 0}, False),
+    ({"queue_deq_num_fdip": 1}, False),
+    ({"queue_deq_source": 0}, False),
+    ({"queue_source_3": 0}, False),
+    ({"s0_fire": 0}, False),
+])
+def test_prefetch_queue_soft_priority_requires_competing_fdip(override, expected):
+    recorder = _Recorder()
+    values = {
+        "sw_queue_free": 5,
+        "queue_deq_ptr": 3,
+        "queue_source_3": 1,
+        "fdip_candidate": 1,
+        "fdip_distance": 3,
+        "queue_deq_valid": 1,
+        "queue_deq_ready": 1,
+        "queue_deq_source": 1,
+        "queue_deq_num_fdip": 0,
+        "from_valid": 1,
+        "from_soft": 1,
+        "s0_fire": 1,
+        **override,
+    }
+    for key, value in values.items():
+        recorder.set_prefetch_key(key, value)
+
+    sample_icache_prefetchpipe_coverage(recorder, recorder.env, 10)
+
+    assert _hit(recorder, "icache_prefetchpipe_s0_entry", "soft_priority_over_ftq") is expected
+
+
+@pytest.mark.parametrize("override, expected", [
+    ({}, True),
+    ({"sw_queue_free": 2}, False),
+    ({"sw0_fire": 0}, False),
+    ({"sw1_fire": 1}, False),
+    ({"soft1_valid": 0}, False),
+])
+def test_prefetch_queue_single_accept_requires_one_free_slot(override, expected):
+    recorder = _Recorder()
+    values = {
+        "sw_queue_free": 1,
+        "soft0_valid": 1,
+        "soft1_valid": 1,
+        "sw0_fire": 1,
+        "sw1_fire": 0,
+        "sw2_fire": 0,
+        **override,
+    }
+    for key, value in values.items():
+        recorder.set_prefetch_key(key, value)
+
+    sample_icache_prefetchpipe_coverage(recorder, recorder.env, 10)
+
+    assert _hit(recorder, "icache_prefetchpipe_s0_entry", "multi_soft_single_accept") is expected
+
+
+@pytest.mark.parametrize("override, expected", [
+    ({}, True),
+    ({"sw_queue_free": 6}, False),
+    ({"sw0_fire": 0}, False),
+    ({"fdip_candidate": 0}, False),
+    ({"queue_deq_ready": 0}, False),
+    ({"queue_deq_num_fdip": 0}, False),
+])
+def test_prefetch_queue_captures_software_while_fdip_dequeues(override, expected):
+    recorder = _Recorder()
+    values = {
+        "sw_queue_free": 7,
+        "sw0_fire": 1,
+        "sw1_fire": 0,
+        "sw2_fire": 0,
+        "fdip_candidate": 1,
+        "queue_deq_valid": 1,
+        "queue_deq_ready": 1,
+        "queue_deq_num_fdip": 1,
+        **override,
+    }
+    for key, value in values.items():
+        recorder.set_prefetch_key(key, value)
+
+    sample_icache_prefetchpipe_coverage(recorder, recorder.env, 10)
+
+    assert _hit(recorder, "icache_prefetchpipe_s0_entry", "soft_ftq_same_cycle_capture") is expected
+
+
 def test_prefetch_soft_ftq_same_cycle_requires_ready_unflushed_entry():
     recorder = _Recorder()
     _set_prefetch_entry_scenario(recorder)

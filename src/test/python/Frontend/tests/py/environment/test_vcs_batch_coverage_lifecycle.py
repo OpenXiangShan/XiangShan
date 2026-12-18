@@ -4,6 +4,8 @@ import sys
 import types
 from types import SimpleNamespace
 
+import pytest
+
 from env.runtime import fixtures
 from env.runtime import dut_factory
 
@@ -33,7 +35,8 @@ def _request(name: str):
     return SimpleNamespace(node=SimpleNamespace(name=name))
 
 
-def test_vcs_batch_reuses_dut_and_finalizes_one_run_coverage(monkeypatch, tmp_path):
+@pytest.mark.parametrize("enable_waveform", [False, True])
+def test_vcs_batch_reuses_dut_and_finalizes_one_run_coverage(monkeypatch, tmp_path, enable_waveform):
     dut = _FakeVcsDut()
     factory_kwargs = []
     monkeypatch.setattr(fixtures, "_VCS_BATCH_DUT", None)
@@ -48,6 +51,8 @@ def test_vcs_batch_reuses_dut_and_finalizes_one_run_coverage(monkeypatch, tmp_pa
     monkeypatch.setenv("TB_RUN_ID", "short_vcs_suite")
     monkeypatch.setenv("TB_ARTIFACT_DIR", str(tmp_path))
     monkeypatch.setenv("TB_ENABLE_CASE_LOG", "0")
+    monkeypatch.setenv("TB_ENABLE_FST_DUMP", str(int(enable_waveform)))
+    monkeypatch.setenv("TB_ENABLE_DUT_COVERAGE", "1")
     source_vdb = tmp_path / "pylib-vcs" / "Frontend" / "Frontend.vdb"
     source_vdb.mkdir(parents=True)
     monkeypatch.setattr(fixtures, "frontend_pylib_path", lambda: tmp_path / "pylib-vcs")
@@ -58,10 +63,11 @@ def test_vcs_batch_reuses_dut_and_finalizes_one_run_coverage(monkeypatch, tmp_pa
     assert first is dut
     assert second is dut
     assert dut.coverage_paths == [str(tmp_path / "short_vcs_suite_vcs_batch.dat")]
-    assert dut.waveforms == [
+    expected_waveforms = [
         str(tmp_path / "test_first.fsdb"),
         str(tmp_path / "test_second.fsdb"),
     ]
+    assert dut.waveforms == (expected_waveforms if enable_waveform else [])
     assert factory_kwargs[0]["vcs_coverage_vdb"] == str(tmp_path / "Frontend.vdb")
     assert factory_kwargs[0]["vcs_coverage_name"] == "short_vcs_suite"
 

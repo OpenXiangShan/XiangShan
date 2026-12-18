@@ -135,6 +135,11 @@ def test_bpu_warmup_requires_all_training_conditions(missing):
     assert raised.value.args[0] == {
         "reason": "short-block loop did not reach dual-eligible frontend execution",
         "max_cycles": 2,
+        "ftq_ingress_last": {
+            key: int(key != missing)
+            for key in ("ftq_valid", "ftq_ready", "ftq_req1_valid")
+        },
+        "dual_request_fires": 0 if missing.startswith("ftq_") else 2,
         "icache": env.icache_agent.get_stats(),
         "backend": env.backend_model.get_stats(),
         "monitor_errors": ["retained checker error"],

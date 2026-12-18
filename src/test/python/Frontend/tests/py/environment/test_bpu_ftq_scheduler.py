@@ -60,3 +60,24 @@ def test_training_captures_identity_at_the_window_not_before():
     resolve = scheduler.train_when(lambda e: e.current_cycle == 2, target=0x80000008, max_cycles=2)
     assert resolve.ftq_value == 3
     assert env.current_cycle == 2
+
+
+def test_predictor_transition_preserves_trained_late_predictors():
+    controls = []
+    steps = []
+    env = SimpleNamespace(
+        set_bp_ctrl_enable=lambda **values: controls.append(values),
+        step=lambda cycles: steps.append(cycles),
+    )
+
+    BpuFtqScheduler(env).pulse_predictor_transition()
+
+    assert controls == [{
+        "ubtb_enable": 0,
+        "abtb_enable": 0,
+        "mbtb_enable": 1,
+        "tage_enable": 1,
+        "sc_enable": 1,
+        "ittage_enable": 1,
+    }]
+    assert steps == [1]

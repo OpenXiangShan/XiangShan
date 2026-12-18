@@ -788,6 +788,9 @@ class FrontendFuncovSampleHub:
             if name.startswith(prefix):
                 candidates.append(name[len(prefix) :])
                 break
+        else:
+            if name.startswith("inner_"):
+                candidates.append(f"Frontend_top.Frontend.{name}")
         getter = getattr(dut, "GetInternalSignal", None)
         signal = None
         for candidate in dict.fromkeys(candidates):

@@ -22,6 +22,7 @@ def _off(value: Optional[int]) -> bool:
 
 
 _PREFETCH = "Frontend_top.Frontend.inner_icache.prefetcher."
+_PREFETCH_QUEUE = "Frontend_top.Frontend.inner_ftq.prefetchQueue."
 _TOP = "Frontend_top."
 
 ICACHE_PREFETCHPIPE_COVERPOINTS = {
@@ -82,6 +83,9 @@ _PREFETCH_SIGNALS = {
         _PREFETCH + "__Vtogcov__io_fromFtq_ready",
     ),
     "from_soft": (
+        # PrefetchSource encodes FDIP as 0 and software prefetch as 1.
+        _PREFETCH + "io_fromFtq_bits_req_0_source_value",
+        _PREFETCH + "__Vtogcov__io_fromFtq_bits_req_0_source_value",
         _PREFETCH + "io_fromFtq_bits_req_0_isSoftPrefetch",
         _PREFETCH + "__Vtogcov__io_fromFtq_bits_req_0_isSoftPrefetch",
     ),
@@ -90,6 +94,8 @@ _PREFETCH_SIGNALS = {
     "s2_ready": (_PREFETCH + "s2_ready", _PREFETCH + "__Vtogcov__s2_ready"),
     "s1_valid": (_PREFETCH + "s1_valid", _PREFETCH + "__Vtogcov__s1_valid"),
     "s1_soft": (
+        _PREFETCH + "s1_req_0_source_value",
+        _PREFETCH + "__Vtogcov__s1_req_0_source_value",
         _PREFETCH + "s1_isSoftPrefetch",
         _PREFETCH + "__Vtogcov__s1_isSoftPrefetch",
     ),
@@ -129,6 +135,7 @@ _PREFETCH_SIGNALS = {
         _PREFETCH + "__Vtogcov__io_wayLookupWrite_0_ready",
     ),
     "way0_valid": (
+        _WAYLOOKUP + "io_write_valid",
         _PREFETCH + "io_wayLookupWrite_0_valid",
         _PREFETCH + "__Vtogcov__io_wayLookupWrite_0_valid",
     ),
@@ -137,6 +144,7 @@ _PREFETCH_SIGNALS = {
         _PREFETCH + "__Vtogcov__io_wayLookupWrite_1_valid",
     ),
     "way1_ready": (
+        _WAYLOOKUP + "io_write_ready",
         # ICacheWayLookup intentionally drives both write ready signals together;
         # generated RTL may therefore retain only port 0.
         _PREFETCH + "io_wayLookupWrite_0_ready",
@@ -162,6 +170,24 @@ _PREFETCH_SIGNALS = {
         _ICACHE + "softPrefetchValid",
         _ICACHE + "__Vtogcov__softPrefetchValid",
     ),
+    "sw_queue_free": (_PREFETCH_QUEUE + "_numAvailable_T_8",),
+    "fdip_candidate": (_PREFETCH_QUEUE + "io_fdip_entries_0_valid",),
+    # The SW ready signals are folded into the generated enqueue fire nets.
+    "sw0_fire": (_PREFETCH_QUEUE + "_enqPtr_T",),
+    "sw1_fire": (_PREFETCH_QUEUE + "_enqPtr_T_1",),
+    "sw2_fire": (_PREFETCH_QUEUE + "_enqPtr_T_2",),
+    "fdip_distance": (_PREFETCH_QUEUE + "io_fdip_distance",),
+    "queue_deq_valid": (_PREFETCH_QUEUE + "io_deq_valid",),
+    "queue_deq_ready": (_PREFETCH_QUEUE + "io_deq_ready",),
+    "queue_deq_source": (_PREFETCH_QUEUE + "io_deq_bits_req_0_source_value",),
+    "queue_deq_num_fdip": (_PREFETCH_QUEUE + "io_deq_bits_numFdip",),
+    "queue_deq_ptr": (_PREFETCH_QUEUE + "deqPtr_value",),
+    **{
+        f"queue_source_{index}": (
+            _PREFETCH_QUEUE + f"mem_{index}_bits_source_value",
+        )
+        for index in range(8)
+    },
     "soft0_valid": (_TOP + "io_softPrefetch_0_valid",),
     "soft1_valid": (_TOP + "io_softPrefetch_1_valid",),
     "soft2_valid": (_TOP + "io_softPrefetch_2_valid",),
@@ -209,10 +235,12 @@ _PREFETCH_SIGNALS = {
         _PREFETCH + "__Vtogcov__s1_readMetaSetIdx_1",
     ),
     "s1_old_way0": (
+        _PREFETCH + "_newInfo_T_waymask",
         _PREFETCH + "s1_metaInfoReg_r_waymask",
         _PREFETCH + "__Vtogcov__s1_metaInfoReg_r_waymask",
     ),
     "s1_old_way1": (
+        _PREFETCH + "_newInfo_T_2_waymask",
         _PREFETCH + "s1_metaInfoReg_r_1_waymask",
         _PREFETCH + "__Vtogcov__s1_metaInfoReg_r_1_waymask",
     ),
@@ -461,6 +489,22 @@ def sample_icache_prefetchpipe_coverage(recorder, env, cycle: int) -> None:
     }
     hw_request = _on(s["from_valid"]) and _off(s["from_soft"])
     soft_request = _on(s["from_valid"]) and _on(s["from_soft"])
+    queue_free = s["sw_queue_free"]
+    sw_fires = (s["sw0_fire"], s["sw1_fire"], s["sw2_fire"])
+    sw_accepted = sum(_on(value) for value in sw_fires) if None not in sw_fires else None
+    queue_head_source = None
+    if s["queue_deq_ptr"] is not None:
+        head_index = int(s["queue_deq_ptr"]) % 8
+        queue_head_source = s[f"queue_source_{head_index}"]
+    queue_head_is_soft = queue_head_source == 1
+    fdip_precedes_fetch = (
+        _on(s["fdip_candidate"])
+        and s["fdip_distance"] is not None
+        and int(s["fdip_distance"]) > 2
+    )
+    soft_input_count = sum(
+        _on(s[key]) for key in ("soft0_valid", "soft1_valid", "soft2_valid")
+    )
     # This pipe uses a non-blocking ITLB port whose request ready is an RTL invariant.
     entry_resources_ready = _on(s["s1_ready"]) and _on(s["meta_ready"])
     previous_hw_entry_candidate = state["previous_hw_entry_candidate"]
@@ -470,6 +514,44 @@ def sample_icache_prefetchpipe_coverage(recorder, env, cycle: int) -> None:
         _off(s["bpu_valid"])
         or (bpu_s0_match is False and bpu_s1_match is False)
     )
+    if queue_free is None:
+        soft_ftq_capture = (
+            _off(s["soft_pending"])
+            and _on(s["ftq_prefetch_valid"])
+            and soft_input_count > 0
+            and hw_request
+            and entry_resources_ready
+            and _off(s["global_flush"])
+            and bpu_does_not_block_entry
+        )
+        soft_priority = (
+            _on(s["soft_pending"])
+            and _on(s["ftq_prefetch_valid"])
+            and soft_request
+            and _on(s["s0_fire"])
+        )
+        multi_soft_single_accept = soft_input_count >= 2 and _off(s["soft_pending"])
+    else:
+        queue_dequeue_fire = _on(s["queue_deq_valid"]) and _on(s["queue_deq_ready"])
+        soft_ftq_capture = (
+            queue_free == 7
+            and _on(sw_accepted)
+            and _on(s["fdip_candidate"])
+            and queue_dequeue_fire
+            and _on(s["queue_deq_num_fdip"])
+        )
+        soft_priority = (
+            queue_head_is_soft
+            and fdip_precedes_fetch
+            and queue_dequeue_fire
+            and s["queue_deq_source"] == 1
+            and _off(s["queue_deq_num_fdip"])
+            and soft_request
+            and _on(s["s0_fire"])
+        )
+        multi_soft_single_accept = (
+            soft_input_count >= 2 and queue_free == 1 and sw_accepted == 1
+        )
 
     _mark_prefetch(
         recorder,
@@ -484,13 +566,7 @@ def sample_icache_prefetchpipe_coverage(recorder, env, cycle: int) -> None:
         "icache_prefetchpipe_s0_entry",
         "soft_ftq_same_cycle_capture",
         cycle,
-        _off(s["soft_pending"])
-        and _on(s["ftq_prefetch_valid"])
-        and any(_on(s[key]) for key in ("soft0_valid", "soft1_valid", "soft2_valid"))
-        and hw_request
-        and entry_resources_ready
-        and _off(s["global_flush"])
-        and bpu_does_not_block_entry,
+        soft_ftq_capture,
         evidence,
     )
     _mark_prefetch(
@@ -823,21 +899,15 @@ def sample_icache_prefetchpipe_coverage(recorder, env, cycle: int) -> None:
         "icache_prefetchpipe_s0_entry",
         "soft_priority_over_ftq",
         cycle,
-        _on(s["soft_pending"])
-        and _on(s["ftq_prefetch_valid"])
-        and soft_request
-        and _on(s["s0_fire"]),
+        soft_priority,
         evidence,
-    )
-    soft_input_count = sum(
-        _on(s[key]) for key in ("soft0_valid", "soft1_valid", "soft2_valid")
     )
     _mark_prefetch(
         recorder,
         "icache_prefetchpipe_s0_entry",
         "multi_soft_single_accept",
         cycle,
-        soft_input_count >= 2 and _off(s["soft_pending"]),
+        multi_soft_single_accept,
         evidence,
     )
 

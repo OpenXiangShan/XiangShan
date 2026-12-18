@@ -67,6 +67,49 @@ def test_icache_internal_lookup_uses_relative_dut_hierarchy():
     assert requested == ["inner_icache.mainPipe.s1_valid"]
 
 
+def test_icache_internal_lookup_resolves_relative_name_in_full_vcs_inventory():
+    recorder = object.__new__(FrontendFuncovSampleHub)
+    recorder._dut_signal_cache = {}
+    recorder._missing_dut_signals = set()
+    name = "Frontend_top.Frontend.inner_icache.io_fromFtq_toMainPipe_valid"
+    recorder._registered_internal_signals = {name}
+    pin = SimpleNamespace(value=0)
+    requested = []
+
+    def get_internal(candidate):
+        requested.append(candidate)
+        return pin if candidate == name else None
+
+    dut = SimpleNamespace(GetInternalSignal=get_internal)
+    assert recorder._lookup_dut_signal(dut, "inner_icache.io_fromFtq_toMainPipe_valid") is pin
+    assert requested == [name]
+
+
+def test_waylookup_native_write_blocks_share_one_handshake_and_exception():
+    prefix = "Frontend_top.Frontend.inner_icache.wayLookup.io_write_"
+    pins = {
+        prefix + "valid": 0,
+        prefix + "ready": 1,
+        prefix + "bits_blocks_1_valid": 1,
+        prefix + "bits_exceptionEntry_itlbException_value": 3,
+    }
+
+    def read(names):
+        return next((pins[name] for name in names if name in pins), None)
+
+    assert waylookup.read_waylookup_write(read)["write1_valid"] == 0
+    pins[prefix + "valid"] = 1
+    assert waylookup.read_waylookup_write(read) == {
+        "write0_valid": 1,
+        "write1_valid": 1,
+        "write0_ready": 1,
+        "write1_ready": 1,
+        "write0_exception": 3,
+    }
+    del pins[prefix + "bits_blocks_1_valid"]
+    assert waylookup.read_waylookup_write(read)["write1_valid"] is None
+
+
 @pytest.mark.parametrize("top,registered,expected", [(1, 0, True), (0, 1, False), (0, None, False)])
 def test_icache_waylookup_uses_registered_fencei(top, registered, expected):
     recorder = _Recorder()

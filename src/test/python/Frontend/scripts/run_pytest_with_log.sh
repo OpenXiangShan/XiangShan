@@ -12,6 +12,10 @@
 #   TB_REG_LOG_DIR=<dir>             Explicit log directory (timestamped filename).
 #   TB_REG_LOG_FILE=<path>           Explicit log path; overrides the log directory.
 #                                     Default: <artifact_root>/pytest.log.
+#   TB_FAILURE_LOG=<path>            Write failed case tracebacks as they occur.
+#                                     Default: <artifact_root>/failures.log.
+#   TB_PYTEST_EXIT_STATUS_FILE=<path> Preserve pytest status before VCS exits.
+#                                     Default: <artifact_root>/pytest.status.
 #   TB_ENV_LOG_LEVEL=<level>         Environment log level (default: INFO).
 #   TB_LOG_CLI_LEVEL=<level>         Pytest CLI log level (default: TB_ENV_LOG_LEVEL, then WARNING).
 #   TB_PYTEST_DISABLE_RERUNFAILURES=0
@@ -34,6 +38,8 @@ cd "${REPO_DIR}"
 RUN_ID="${TB_RUN_ID:-frontend_pytest_$(date +%Y%m%d_%H%M%S_%N)_$$}"
 export TB_RUN_ID="${RUN_ID}"
 ARTIFACT_DIR="${TB_ARTIFACT_DIR:-$(frontend_artifacts_root_path "${REPO_DIR}")/${RUN_ID}}"
+export TB_FAILURE_LOG="${TB_FAILURE_LOG:-${ARTIFACT_DIR}/failures.log}"
+export TB_PYTEST_EXIT_STATUS_FILE="${TB_PYTEST_EXIT_STATUS_FILE:-${ARTIFACT_DIR}/pytest.status}"
 
 if [[ -n "${TB_REG_LOG_FILE:-}" ]]; then
   LOG_FILE="${TB_REG_LOG_FILE}"
@@ -43,7 +49,7 @@ else
   LOG_FILE="${ARTIFACT_DIR}/pytest.log"
 fi
 
-mkdir -p "$(dirname "${LOG_FILE}")"
+mkdir -p "${ARTIFACT_DIR}" "$(dirname "${LOG_FILE}")" "$(dirname "${TB_PYTEST_EXIT_STATUS_FILE}")"
 
 if [[ $# -eq 0 ]]; then
   set -- "${FRONTEND_DIR}/tests"
@@ -79,6 +85,33 @@ else
 fi
 
 export PYTHONPATH="${FRONTEND_DIR}:${FRONTEND_PYLIB}:${PYTHONPATH:-}"
+python3 - "${ARTIFACT_DIR}" "${FRONTEND_DIR}" "${FRONTEND_PYLIB}" <<'PY'
+import hashlib
+import json
+import locale
+from pathlib import Path
+import sys
+
+artifact_dir, frontend_dir, pylib = map(Path, sys.argv[1:])
+manifest = pylib.parent / f"frontend_build_manifest.{pylib.name.removeprefix('pylib-')}.json"
+testpoints = frontend_dir / "docs/02_testpoint/Frontend_testpoint_v1.0.csv"
+metadata = {
+    "locale": locale.setlocale(locale.LC_CTYPE),
+    "python_text_encoding": locale.getpreferredencoding(False),
+    "python_utf8_mode": sys.flags.utf8_mode,
+}
+for key, path in (("testpoint_csv", testpoints), ("dut_manifest", manifest)):
+    metadata[key] = {
+        "path": str(path),
+        "sha256": hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None,
+    }
+(artifact_dir / "run_metadata.json").write_text(
+    json.dumps(metadata, indent=2) + "\n", encoding="utf-8"
+)
+PY
+if [[ "${TB_ENABLE_DUT_TESTS:-0}" == "1" ]]; then
+  frontend_configure_vcs_preload "${REPO_DIR}"
+fi
 PYTEST_CMD=(pytest -q --capture=sys -o log_cli=true --log-cli-level="${CLI_LEVEL}")
 if [[ "${PYTEST_DISABLE_RERUNFAILURES}" != "0" ]]; then
   PYTEST_CMD+=(-p no:rerunfailures)
@@ -86,4 +119,16 @@ fi
 PYTEST_CMD+=("${REPORT_ARGS[@]}")
 PYTEST_CMD+=("${PENDING_ARGS[@]}")
 PYTEST_CMD+=("$@")
+# A run interrupted before sessionfinish must not reuse a previous status.
+: > "${TB_PYTEST_EXIT_STATUS_FILE}"
+set +e
 "${PYTEST_CMD[@]}" 2>&1 | tee "${LOG_FILE}"
+RUN_STATUS=$?
+set -e
+if [[ -f "${TB_PYTEST_EXIT_STATUS_FILE}" ]]; then
+  PYTEST_STATUS="$(<"${TB_PYTEST_EXIT_STATUS_FILE}")"
+  if [[ "${PYTEST_STATUS}" =~ ^[0-9]+$ ]] && (( PYTEST_STATUS != 0 )); then
+    exit "${PYTEST_STATUS}"
+  fi
+fi
+exit "${RUN_STATUS}"

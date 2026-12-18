@@ -433,7 +433,9 @@ _BPU_TRAINING_SIGNALS = {
 
 
 def _read_bpu_training_signal(env, key: str) -> int:
-    names = _BPU_TRAINING_SIGNALS[key]
+    from env.funcov.py.ftq.two_fetch_funcov import _TWO_FETCH_SIGNALS
+
+    names = _BPU_TRAINING_SIGNALS[key] + _TWO_FETCH_SIGNALS[key]
     value = _read_generic_dut_signal(env, names)
     assert value is not None, {
         "reason": "required directed-flow observation is unavailable",
@@ -451,13 +453,13 @@ class WarmBpuTraining:
         max_cycles = self.max_cycles
         if max_cycles is None:
             max_cycles = cycle_limit("TB_TWO_FETCH_TRAIN_MAX_CYCLES", 4000)
+        ingress = {}
+        dual_request_fires = 0
         for _ in range(max(0, int(max_cycles))):
             env.step(1)
-            dual_request_fire = (
-                _read_bpu_training_signal(env, "ftq_valid") == 1
-                and _read_bpu_training_signal(env, "ftq_ready") == 1
-                and _read_bpu_training_signal(env, "ftq_req1_valid") == 1
-            )
+            ingress = {key: _read_bpu_training_signal(env, key) for key in _BPU_TRAINING_SIGNALS}
+            dual_request_fire = all(value == 1 for value in ingress.values())
+            dual_request_fires += int(dual_request_fire)
             if (
                 int(env.backend_model.get_stats().get("commit_count", 0)) >= 1
                 and int(env.icache_agent.get_stats().get("req_count", 0)) >= 4
@@ -472,6 +474,8 @@ class WarmBpuTraining:
             {
                 "reason": "short-block loop did not reach dual-eligible frontend execution",
                 "max_cycles": int(max_cycles),
+                "ftq_ingress_last": ingress,
+                "dual_request_fires": dual_request_fires,
                 "icache": env.icache_agent.get_stats(),
                 "backend": env.backend_model.get_stats(),
                 "monitor_errors": env.monitor.get_errors(),

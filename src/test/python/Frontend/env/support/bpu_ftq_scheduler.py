@@ -52,15 +52,13 @@ class BpuFtqScheduler:
         raise AssertionError({"reason": "BPU flush did not align with live stage", "tail": list(self.history)})
 
     def pulse_predictor_transition(self) -> None:
-        """Existing fence.i/enable transition stimulus; this does not guarantee s3 flush."""
-        self.env.set_bp_ctrl_enable(ubtb_enable=0, abtb_enable=0, mbtb_enable=0,
-                                    tage_enable=0, sc_enable=0, ittage_enable=0)
-        pin = getattr(self.env.dut, "io_fencei", None)
-        if pin is None:
-            raise AssertionError("io_fencei is unavailable")
-        prior = int(pin.value)
-        try:
-            pin.value = 1
-            self.env.step(1)
-        finally:
-            pin.value = prior
+        """Expose trained late predictions by disabling the two early predictors."""
+        self.env.set_bp_ctrl_enable(
+            ubtb_enable=0,
+            abtb_enable=0,
+            mbtb_enable=1,
+            tage_enable=1,
+            sc_enable=1,
+            ittage_enable=1,
+        )
+        self.env.step(1)

@@ -144,6 +144,9 @@ _SIGNALS = {
         _PREFETCH + "__Vtogcov__s1_valid",
     ),
     "prefetch_s1_soft": (
+        # PrefetchSource encodes FDIP as 0 and software prefetch as 1.
+        _PREFETCH + "s1_req_0_source_value",
+        _PREFETCH + "__Vtogcov__s1_req_0_source_value",
         _PREFETCH + "s1_isSoftPrefetch",
         _PREFETCH + "__Vtogcov__s1_isSoftPrefetch",
     ),
@@ -197,10 +200,33 @@ _SIGNALS = {
 
 
 _SCALAR_WRITE_SIGNALS = (
-    _PREFETCH + "io_wayLookupWrite_valid",
-    _PREFETCH + "io_wayLookupWrite_bits_blocks_1_valid",
-    _PREFETCH + "io_wayLookupWrite_ready",
+    (_WL + "io_write_valid", _PREFETCH + "io_wayLookupWrite_valid"),
+    (_WL + "io_write_bits_blocks_1_valid", _PREFETCH + "io_wayLookupWrite_bits_blocks_1_valid"),
+    (_WL + "io_write_ready", _PREFETCH + "io_wayLookupWrite_ready"),
 )
+_SCALAR_WRITE_EXCEPTION = (
+    _WL + "io_write_bits_exceptionEntry_itlbException_value",
+    _PREFETCH + "io_wayLookupWrite_bits_exceptionEntry_itlbException_value",
+    _WL + "__Vtogcov__io_write_bits_exceptionEntry_itlbException_value",
+    _PREFETCH + "__Vtogcov__io_wayLookupWrite_bits_exceptionEntry_itlbException_value",
+)
+
+
+def read_waylookup_write(read_first) -> dict[str, Optional[int]]:
+    """Project the shared write handshake onto the two logical blocks."""
+    valid, second_valid, ready = (read_first(names) for names in _SCALAR_WRITE_SIGNALS)
+    if any(value is not None for value in (valid, second_valid, ready)):
+        return {
+            "write0_valid": valid,
+            "write1_valid": valid & second_valid if valid is not None and second_valid is not None else None,
+            "write0_ready": ready,
+            "write1_ready": ready,
+            "write0_exception": read_first(_SCALAR_WRITE_EXCEPTION),
+        }
+    return {
+        key: read_first(_SIGNALS[key])
+        for key in ("write0_valid", "write1_valid", "write0_ready", "write1_ready", "write0_exception")
+    }
 
 
 def _read(recorder, key: str) -> Optional[int]:
@@ -283,17 +309,9 @@ def reset_icache_waylookup_coverage_state(recorder) -> None:
 
 
 def _snapshot(recorder) -> dict[str, Any]:
-    scalar = {key: _read(recorder, key) for key in _SIGNALS}
-    valid, second_valid, ready = _read_names(recorder, _SCALAR_WRITE_SIGNALS)
-    if any(value is not None for value in (valid, second_valid, ready)):
-        # The scalar Decoupled request transfers one or two blocks together.
-        # A partial scalar interface cannot supply evidence from legacy operands.
-        if all(value in (0, 1) for value in (valid, second_valid, ready)):
-            scalar.update(write0_valid=valid, write1_valid=valid & second_valid,
-                          write0_ready=ready, write1_ready=ready)
-        else:
-            scalar.update(write0_valid=None, write1_valid=None,
-                          write0_ready=None, write1_ready=None)
+    dut = recorder.env.dut
+    scalar = read_waylookup_write(lambda names: recorder._read_first_dut_signal(dut, names))
+    scalar.update({key: _read(recorder, key) for key in _SIGNALS if key not in scalar})
     scalar["update_updated"] = _read_names(recorder, _SIGNALS["update_updated"])
     scalar["update_same_tag"] = _read_names(recorder, _SIGNALS["update_same_tag"])
     scalar["update_same_way"] = _read_names(recorder, _SIGNALS["update_same_way"])
