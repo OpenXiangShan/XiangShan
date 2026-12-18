@@ -1395,7 +1395,10 @@ class FrontendEnv:
             errors.extend({"checker": "vtype", **error} for error in vtype_checker.errors)
         return errors
 
-    def arm_translation_scenario(self, state, *, page_indexes=None, expect_ptw: bool = True) -> dict:
+    def arm_translation_scenario(
+        self, state, *, page_indexes=None, expect_ptw: bool = True,
+        optional_stage1_fault_vpn: Optional[int] = None,
+    ) -> dict:
         state_epoch = int(state.translation_epoch)
         if state_epoch != int(self.translation_epoch):
             raise ValueError(
@@ -1410,6 +1413,7 @@ class FrontendEnv:
             translation_epoch=state_epoch,
             page_indexes=page_indexes,
             expect_ptw=bool(expect_ptw),
+            optional_stage1_fault_vpn=optional_stage1_fault_vpn,
         )
 
     def assert_translation_scenario(self) -> dict:

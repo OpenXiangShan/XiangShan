@@ -86,7 +86,10 @@ class TranslationScenarioChecker:
             "guest_fault": "instruction_guest_page_fault",
         }.get(str(state.scenario.expected_result))
 
-    def arm(self, state, *, translation_epoch: int, page_indexes=None, expect_ptw: bool = True) -> dict:
+    def arm(
+        self, state, *, translation_epoch: int, page_indexes=None, expect_ptw: bool = True,
+        optional_stage1_fault_vpn: Optional[int] = None,
+    ) -> dict:
         all_page_outcomes = [dict(outcome) for outcome in getattr(state, "expected_page_outcomes", (state.expected_outcome,))]
         if page_indexes is None:
             selected_pages = tuple(range(len(all_page_outcomes)))
@@ -229,6 +232,7 @@ class TranslationScenarioChecker:
             "expected_ptw_request": dict(state.expected_ptw_request),
             "expected_ptw_requests": expected_ptw_requests,
             "required_ptw_request_keys": required_ptw_request_keys,
+            "optional_stage1_fault_vpn": optional_stage1_fault_vpn,
             "expected_outcome": dict(page_outcomes[0]),
             "selected_pages": list(selected_pages),
             "expected_page_outcomes": page_outcomes,
@@ -425,7 +429,7 @@ class TranslationScenarioChecker:
             for outcome in self.active.get("expected_page_outcomes", ())
         )
 
-    def _record_replay_speculative_exception(
+    def _record_speculative_exception(
         self,
         cycle: int,
         *,
@@ -494,7 +498,7 @@ class TranslationScenarioChecker:
                 and raw_cycle - redirect_cycle <= _MAX_REDIRECT_RESIDUAL_DELAY)
         )
 
-    def _validate_replay_speculative_exception(self, record: dict) -> Optional[str]:
+    def _validate_speculative_exception(self, record: dict) -> Optional[str]:
         if bool(record.get("cross_page")):
             return "cross_page_exception"
         if str(record.get("fault")) != "instruction_page_fault":
@@ -514,6 +518,10 @@ class TranslationScenarioChecker:
             return "ftq_folded_pc_mismatch"
         if self._selected_page_contains(int(derived_pc)):
             return "exception_pc_inside_selected_pages"
+        if self._replay_trace is None:
+            vpn = self.env.page_table.normalize_ptw_vpn(int(derived_pc) >> 12)
+            if vpn != self.active["optional_stage1_fault_vpn"]:
+                return "exception_pc_outside_optional_fault_page"
         for commit in self._commits:
             if (
                 int(commit["pointer"]) == int(write["pointer"])
@@ -530,12 +538,15 @@ class TranslationScenarioChecker:
             return "no_control_flow_redirect_proof"
         return None
 
-    def _validate_replay_speculative_exceptions(self) -> None:
+    def _validate_speculative_exceptions(self) -> None:
         failures = []
+        context = self._context()
         for record in self.records:
-            if record.get("kind") != "speculative_cfvec_exception":
+            if record.get("kind") != "speculative_cfvec_exception" or any(
+                record.get(key) != value for key, value in context.items()
+            ):
                 continue
-            reason = self._validate_replay_speculative_exception(record)
+            reason = self._validate_speculative_exception(record)
             if reason is None:
                 continue
             failures.append({
@@ -615,6 +626,14 @@ class TranslationScenarioChecker:
             ),
             None,
         )
+        if expected is None and actual["vpn"] == self.active["optional_stage1_fault_vpn"] and any(
+            (actual["s2xlate"], actual["get_gpa"]) == (item["s2xlate"], item["get_gpa"])
+            for item in self.active["expected_ptw_requests"]
+        ):
+            self._ptw_requests.append({**actual, "translation_epoch": self.active["translation_epoch"],
+                                       "optional_stage1_fault": True})
+            self._record(cycle, "optional_stage1_fault_ptw_request", actual=actual)
+            return
         if expected is None and self._replay_background_request(actual):
             # The top PTW port has no FTQ owner. Keep this traffic explicitly
             # unattributed; it neither satisfies scenario evidence nor proves a bug.
@@ -699,6 +718,7 @@ class TranslationScenarioChecker:
         if (
             expected is None
             and not pending_request_known
+            and actual["vpn"] != self.active["optional_stage1_fault_vpn"]
             and self.active["expected_ptw_requests"]
             and not self.active["request_seen"]
         ):
@@ -733,6 +753,14 @@ class TranslationScenarioChecker:
             return
         if request_epoch is not None and int(request_epoch) != int(self.active["translation_epoch"]):
             self._record(cycle, "stale_ptw_response", response_epoch=request_epoch, actual=actual)
+            return
+        if request_record is not None and request_record.get("optional_stage1_fault"):
+            if (response_record["s1_pf"] != 1 or int(response.get("s1_entry_v", 0)) != 0
+                    or any(response_record[key] for key in ("s1_af", "s2_gpf", "s2_gaf"))):
+                self._error(cycle, "optional_stage1_fault_ptw_response_mismatch",
+                            actual=actual, response={**response_record, "s1_entry_v": response.get("s1_entry_v")})
+            else:
+                self._record(cycle, "optional_stage1_fault_ptw_response", actual=actual, response=response_record)
             return
         if expected is None:
             self._error(
@@ -983,7 +1011,11 @@ class TranslationScenarioChecker:
                 cross_page=bool(cross_page),
             )
             return
-        if self.active["expected_ptw_requests"] and not self.active["request_seen"]:
+        if (
+            self.active["optional_stage1_fault_vpn"] is None
+            and self.active["expected_ptw_requests"]
+            and not self.active["request_seen"]
+        ):
             self._record(
                 cycle,
                 "pre_target_cfvec_exception",
@@ -999,8 +1031,8 @@ class TranslationScenarioChecker:
             "resolved_pc" if pc is not None else "unresolved_ftq_start_pc"
         )
         if pc is None or self._cfvec_pc_attribution(pc) == "outside_selected_translation_pages":
-            if self._replay_trace is not None:
-                self._record_replay_speculative_exception(
+            if self._replay_trace is not None or self.active["optional_stage1_fault_vpn"] is not None:
+                self._record_speculative_exception(
                     cycle,
                     raw_resolved_pc=raw_resolved_pc if raw_resolved_pc is not None else pc,
                     pc_attribution=attribution,
@@ -1165,7 +1197,8 @@ class TranslationScenarioChecker:
                     self._error(entry.cycle, "unresolved_cfvec_exception", pc=int(entry.pc),
                                 ftq_flag=int(entry.ftq_flag), ftq_value=int(entry.ftq_value),
                                 ftq_offset=int(entry.ftq_offset), exception_bits=int(entry.exception_bits))
-            self._validate_replay_speculative_exceptions()
+        if self._replay_trace is not None or self.active["optional_stage1_fault_vpn"] is not None:
+            self._validate_speculative_exceptions()
         expected_ptw_request_keys = set(self.active["required_ptw_request_keys"])
         if not expected_ptw_request_keys.issubset(self.active["requested_ptw_request_keys"]):
             missing.append("ptw_request")

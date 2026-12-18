@@ -194,7 +194,8 @@ def test_all_stage_context_change_after_refill(env, scenario_id, context_update,
     state = builder.build(scenario)
     env.monitor.clear()
     env.monitor.set_expected_pc(scenario.va)
-    env.arm_translation_scenario(state)
+    next_vpn = env.page_table.normalize_ptw_vpn((scenario.va >> 12) + scenario.page_count)
+    env.arm_translation_scenario(state, optional_stage1_fault_vpn=next_vpn)
     _wait_until(env, lambda: _translation_complete(env), description="all-stage translation refill")
     env.assert_translation_scenario()
     old_active = env.translation_oracle.get_active()
@@ -221,7 +222,7 @@ def test_all_stage_context_change_after_refill(env, scenario_id, context_update,
     assert change["changed"][changed_name]
     new_state = replace(new_state, translation_epoch=env.translation_epoch)
     env.monitor.set_expected_pc(new_scenario.va)
-    env.arm_translation_scenario(new_state)
+    env.arm_translation_scenario(new_state, optional_stage1_fault_vpn=next_vpn)
     env.translation_oracle.set_fetch_observation_ready(ready=False)
     redirect_count = int(env.monitor.redirect_count)
     redirect = InjectRedirectSequence(

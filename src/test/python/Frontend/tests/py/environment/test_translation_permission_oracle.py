@@ -266,6 +266,69 @@ def _observe_matching_ptw(env: FrontendEnv, state, cycle: int = 10) -> None:
     env.translation_oracle.observe_ptw_response(cycle + 1, **{key: request[key] for key in ("vpn", "s2xlate", "get_gpa")}, response=response)
 
 
+@pytest.mark.parametrize("s2xlate", (0, 3))
+@pytest.mark.parametrize(
+    "traffic, error",
+    [
+        ("none", None),
+        ("page_fault", None),
+        ("success", "optional_stage1_fault_ptw_response_mismatch"),
+        ("unpaired", "ptw_response_context_mismatch"),
+        ("wrong_context", "ptw_request_mismatch"),
+        ("missing_target", "ptw_response"),
+        ("squashed", None),
+        ("unflushed", "no_control_flow_redirect_proof"),
+        ("committed", "same_generation_commit"),
+    ],
+)
+def test_optional_third_page_fault_preserves_target_checks(traffic, error, s2xlate) -> None:
+    env = FrontendEnv(FakeDUTFrontend(), register_callbacks=False)
+    scenario = TranslationScenario(
+        scenario_id="optional-third-page", va=0x80200F00, pa=0x80400F00,
+        payload=b"\x13\x00\x00\x00" * 128, page_count=2,
+        s2xlate=s2xlate, gpa=0x80600F00 if s2xlate else None, priv_virt=int(bool(s2xlate)),
+    )
+    state = TranslationScenarioBuilder(env).build(scenario)
+    next_vpn = (scenario.va >> 12) + scenario.page_count
+    checker = env.translation_checker
+    active = env.arm_translation_scenario(state, optional_stage1_fault_vpn=next_vpn)
+    for expected in active["expected_ptw_requests"]:
+        request = {key: expected[key] for key in ("vpn", "s2xlate", "get_gpa")}
+        checker.observe_ptw_request(10, **request)
+        if traffic != "missing_target" or expected["vpn"] == next_vpn - 2:
+            checker.observe_ptw_response(11, **request, response=env.page_table.build_ptw_resp(**request))
+    for fetch in active["expected_fetches"]:
+        checker.observe_fetch_request(12, path=fetch["path"], pa=fetch["pa"])
+
+    if traffic != "none":
+        request = {"vpn": next_vpn, "s2xlate": s2xlate, "get_gpa": int(traffic == "wrong_context")}
+        response = env.page_table.build_ptw_resp(**request)
+        assert response["s1_pf"] == 1
+        if traffic != "unpaired":
+            checker.observe_ptw_request(20, **request)
+        if traffic == "success":
+            response.update(s1_pf=0, s1_entry_v=1)
+        checker.observe_ptw_response(21, **request, response=response)
+    if traffic in {"squashed", "unflushed", "committed"}:
+        pc = next_vpn << 12
+        checker.observe_backend_ftq_write(19, ftq_flag=0, ftq_value=7, start_pc=pc)
+        checker.observe_cfvec(22, pc=pc, folded_pc=fold_pc(pc), exception_bits={12: 1},
+                              ftq_flag=0, ftq_value=7, ftq_offset=1, is_rvc=False)
+        if traffic == "committed":
+            checker.observe_backend_commit(23, ftq_flag=0, ftq_value=7)
+        if traffic != "unflushed":
+            checker.observe_backend_redirect(24, dict(pc=scenario.va, target_pc=scenario.va + 4,
+                                                     ftq_flag=0, ftq_value=6, branch_type=3))
+
+    assert next_vpn not in active["requested_ptw_vpns"]
+    assert next_vpn not in active["responded_ptw_vpns"]
+    if error:
+        with pytest.raises(AssertionError, match=error):
+            env.assert_translation_scenario()
+    else:
+        assert env.assert_translation_scenario()["error_count"] == 0
+
+
 def test_oracle_accepts_cacheable_pa_from_icache_request() -> None:
     env, state = _state(
         scenario_id="oracle-cacheable",
