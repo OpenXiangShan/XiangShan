@@ -19,7 +19,7 @@ import scala.collection.immutable.SeqMap
 trait VirtualSupervisorLevel { self: NewCSR with SupervisorLevel with HypervisorLevel =>
 
   val vsstatus = Module(
-    new CSRModule("VSstatus", new SstatusBundle {
+    new CSRModule("VSstatus", new SstatusBundle(HasZicfilp) {
       if (p(DebugOptionsKey).TraceRTLMode) Seq(FS, VS).foreach(_.withReset(ContextStatus.Clean))
     })
       with SretEventSinkBundle
