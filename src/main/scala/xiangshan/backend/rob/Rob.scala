@@ -155,7 +155,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   private val deqLookaheadPtrs = deqPtrGenModule.out.ptrVec
   val deqPtrVec = VecInit(deqLookaheadPtrs.take(RobCommitWidth))
   // Dequeue pointers for the next cycle after the current commit decision.
-  val deqPtrVecNext = deqPtrGenModule.out.nextPtrVec
+  val deqPtrVecNext = VecInit(deqPtrGenModule.out.nextPtrVec.take(RobCommitWidth))
   val deqPtr = deqPtrVec.head
   out.robDeqPtr := deqPtr
 
@@ -273,13 +273,17 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   /**
    * Dequeue for commit and recovery walk
    *
-   * Commit and walk share a two-cycle lookahead read path.
+   * Commit and walk share a three-stage lookahead path.
    *
-   * 1. Select reads and registers 2 * RobCommitWidth consecutive ROB entries in deqCandidates.
-   * 2. Consume selects RobCommitWidth entries from deqCandidates to form deqEntries.
+   * 1. Address selects the next commit or walk pointers and registers their binary
+   *    indices. Using next pointers accounts for the current cycle's commit or walk
+   *    advance without adding a recovery bubble.
+   * 2. Select reads and registers 2 * RobCommitWidth consecutive ROB entries in deqCandidates.
+   * 3. Consume selects RobCommitWidth entries from deqCandidates to form deqEntries.
    *
    * Timing optimizations
-   * 1. Select rotates the one-hot deqSelectBaseOH for each array read.
+   * 1. Select uses registered binary indices for entry reads and writeback matching.
+   *    Address keeps pointer selection and offset calculation ahead of Select.
    *    Consume uses the one-hot deqWindowOffsetOH to align the lanes.
    * 2. Select registers writeback counts and taken hits alongside the array data.
    *    Consume uses them for commit, and walk can proceed with writebacks still pending.
@@ -292,17 +296,17 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
    * Select for walk and commit candidates
    *
    * Walk Timeline:
-   * T0: Redirect occurs, block consume, read snapshot update walkPtr
-   * T1: Select, and block consume.
-   * T2: Consume can proceed.
+   * T0: Redirect blocks Consume and selects the walk start for the registered indices.
+   * T1: Select reads the first walk window; delayedRedirect still blocks Consume.
+   * T2: Consume can use the first group while Address prepares the next read.
    */
+  // Selects walkPtr or the commit head (deqPtr) for this cycle's Select window.
+  private val deqSelectWalk = walkStateModule.out.deqSelectWalk
   private val walkHasNextGroup = walkStateModule.out.walkHasNextGroup
-  // Prime the walk window after a redirect. Read from deqPtr while consuming the last group.
-  private val deqSelectWalk = stateWalk && (delayedRedirect || walkHasNextGroup)
-  private val deqSelectBaseOH = RegInit(1.U(RobSize.W))
-  private val deqSelectIndices = deqLookaheadPtrs.zip(walkLookaheadPtrs).map { case (deq, walk) =>
-    Mux(deqSelectWalk, walk.value, deq.value)
-  }
+  // Registered binary indices select entries and match delayed-forward updates in Select.
+  private val deqSelectIndices = RegInit(VecInit((0 until 2 * RobCommitWidth).map(i =>
+    i.U(log2Ceil(RobSize).W)
+  )))
 
   /**
    * Delayed forward registers both slots' writeback counts and taken hits
@@ -315,9 +319,8 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   ))
 
   // Lookahead and select the entries for dequeue candidates
-  for ((candidate, i) <- deqCandidates.zipWithIndex) {
-    val deqSelectEntryOH = CircularShift(deqSelectBaseOH).left(i)
-    candidate.entry := Mux1H(deqSelectEntryOH, robEntries)
+  for ((candidate, entryIdx) <- deqCandidates.zip(deqSelectIndices)) {
+    candidate.entry := robEntries(entryIdx)
   }
 
   val excpWBs = in.writeback.filter(_.bits.params.needExceptionGen).toSeq
@@ -392,7 +395,9 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
    * Walk when trap, branch misprediction and memory violation occur.
    */
 
+  // when walkCanConsume, the walk is actually working
   val walkCanConsume = walkStateModule.out.walkCanConsume
+  // when walkFinished, this is the last cycle or already completed.
   val walkFinished = walkStateModule.out.walkFinished
 
   val commitWindowValid = stateNormal && deqWindowValid
@@ -785,16 +790,10 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
 
   val commitValidMask = out.commits.commitValid.asUInt
   val commitAdvanceOH = Cat(commitValidMask, true.B) ^ Cat(false.B, commitValidMask)
-  val deqOH = deqPtr.toOH
-  val deqAdvanceMasks = (0 to RobCommitWidth).map(k => CircularShift(deqOH).left(k))
-  // Keep the priming base if the next cycle needs another walk read.
-  when(in.redirect.valid) {
-    deqSelectBaseOH := Mux(in.snpt.useSnpt, walkSnapshotPtrs.head.toOH, deqOH)
-  }.elsewhen(walkCanConsume && walkRemaining > (2 * RobCommitWidth).U) {
-    deqSelectBaseOH := CircularShift(deqSelectBaseOH).left(RobCommitWidth)
-  }.elsewhen(!delayedRedirect || !walkHasNextGroup) {
-    deqSelectBaseOH := Mux1H(commitAdvanceOH, deqAdvanceMasks)
-  }
+  // Address registers the next Select window before entry reads and writeback matching.
+  deqSelectIndices := VecInit(deqPtrGenModule.out.nextPtrVec.zip(walkStateModule.out.nextPtrVec).map {
+    case (deq, walk) => Mux(walkStateModule.out.deqSelectWalkNext, walk.value, deq.value)
+  })
   deqWindowOffsetOH := Mux(walkCanConsume && walkHasNextGroup, (BigInt(1) << RobCommitWidth).U, commitAdvanceOH)
 
   val commitCnt = PopCount(out.commits.commitValid)
@@ -1140,7 +1139,6 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   }
 
   val deqSelectBase = Mux(deqSelectWalk, walkPtr, deqPtr)
-  XSError(deqSelectBaseOH =/= deqSelectBase.toOH, "ROB read mask and cursor are misaligned")
   for ((idx, i) <- deqSelectIndices.zipWithIndex) {
     XSError(idx =/= deqSelectBase.addEntries(i.U).value, s"ROB read index $i is misaligned")
   }

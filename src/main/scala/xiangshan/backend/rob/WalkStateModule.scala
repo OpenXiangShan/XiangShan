@@ -29,7 +29,8 @@ import xiangshan.backend.rob.WalkStateModule._
  *
  * Walk timing with redirect.valid in cycle 1
  * - Cycle 1 blocks Consume. At the clock edge, load the snapshot or deqPtrs
- *   start pointers, lookahead pointers, and recovery entry count.
+ *   start pointers, lookahead pointers, and recovery entry count. ROB registers
+ *   matching binary indices and a one-hot base for the following Select cycle.
  * - Cycle 2 enters stateWalk. delayedRedirect blocks Consume while ROB Select
  *   registers the first 2 * RobCommitWidth entries from the updated pointers.
  * - Cycle 3 starts Consume for a nonempty range, up to RobCommitWidth entries
@@ -59,6 +60,19 @@ class WalkStateModule(implicit p: Parameters) extends XSModule with HasCircularQ
   private val walkIsLastGroup = walkCanConsume && !walkHasNextGroup
   private val walkFinished = !walkRemaining.orR || walkIsLastGroup
 
+  // Prepare the next read mode with the next pointers for registered Select indices.
+  // The first read holds the count; later reads account for this cycle's Consume.
+  private val deqSelectWalkNext = Wire(Bool())
+  when(in.redirect.valid) {
+    deqSelectWalkNext := true.B
+  }.elsewhen(in.delayedRedirect) {
+    deqSelectWalkNext := walkHasNextGroup
+  }.otherwise {
+    deqSelectWalkNext := stateWalk && walkRemaining > (2 * RobCommitWidth).U
+  }
+  // Register the selected cursor mode so Address can prepare the next Select window.
+  private val deqSelectWalk = RegNext(deqSelectWalkNext, false.B)
+
   // Hold recovery through the redirect read, then wait for all three walkers to finish.
   stateNext := Mux(
     in.redirect.valid || in.delayedRedirect,
@@ -80,20 +94,23 @@ class WalkStateModule(implicit p: Parameters) extends XSModule with HasCircularQ
   }
 
   private val walkPtrs = Reg(Vec(2 * RobCommitWidth, new RobPtr))
+  private val walkPtrsNext = WireInit(walkPtrs)
   when(in.redirect.valid) {
     for ((startPtr, i) <- walkStartPtrs.zipWithIndex) {
-      walkPtrs(i) := startPtr.asFormer
-      walkPtrs(i + RobCommitWidth) := startPtr.addEntries(RobCommitWidth.U).asFormer
+      walkPtrsNext(i) := startPtr.asFormer
+      walkPtrsNext(i + RobCommitWidth) := startPtr.addEntries(RobCommitWidth.U).asFormer
     }
   }.elsewhen(walkCanConsume && walkHasNextGroup) {
     for (i <- 0 until RobCommitWidth) {
       val nextPtr = walkPtrs(i + RobCommitWidth)
-      walkPtrs(i) := nextPtr
-      walkPtrs(i + RobCommitWidth) := nextPtr.addEntries(RobCommitWidth.U)
+      walkPtrsNext(i) := nextPtr
+      walkPtrsNext(i + RobCommitWidth) := nextPtr.addEntries(RobCommitWidth.U)
     }
   }
+  walkPtrs := walkPtrsNext
 
   out.ptrVec := walkPtrs
+  out.nextPtrVec := walkPtrsNext
   out.stateNormal := stateNormal
   out.stateWalk := stateWalk
   out.normalStateNext := stateNext === s_idle
@@ -102,6 +119,8 @@ class WalkStateModule(implicit p: Parameters) extends XSModule with HasCircularQ
   out.walkCanConsume := walkCanConsume
   out.walkFinished := walkFinished
   out.walkValid := VecInit((0 until RobCommitWidth).map(i => walkCanConsume && i.U < walkRemaining))
+  out.deqSelectWalk := deqSelectWalk
+  out.deqSelectWalkNext := deqSelectWalkNext
 }
 
 object WalkStateModule {
@@ -120,6 +139,8 @@ object WalkStateModule {
   class Out(implicit p: Parameters) extends XSBundle {
     // Pointers for the current group followed by one lookahead group.
     val ptrVec = Output(Vec(2 * RobCommitWidth, new RobPtr))
+    // Address uses the next pointers before they are registered for Select.
+    val nextPtrVec = Output(Vec(2 * RobCommitWidth, new RobPtr))
     val stateNormal = Output(Bool())
     val stateWalk = Output(Bool())
     // Combinational next state for the ROB's transition performance counters.
@@ -129,5 +150,7 @@ object WalkStateModule {
     val walkCanConsume = Output(Bool())
     val walkFinished = Output(Bool())
     val walkValid = Output(Vec(RobCommitWidth, Bool()))
+    val deqSelectWalk = Output(Bool())
+    val deqSelectWalkNext = Output(Bool())
   }
 }

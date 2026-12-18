@@ -35,7 +35,7 @@ class RobDeqPtrWrapper(implicit p: Parameters, params: BackendParams) extends XS
   })
   deqPtrs := deqNextPtrs
   out.ptrVec := deqPtrs
-  out.nextPtrVec := VecInit(deqNextPtrs.take(RobCommitWidth))
+  out.nextPtrVec := deqNextPtrs
 }
 
 object RobDeqPtrWrapper {
@@ -46,6 +46,7 @@ object RobDeqPtrWrapper {
 
   class Out(implicit p: Parameters, params: BackendParams) extends XSBundle {
     val ptrVec = Output(Vec(2 * RobCommitWidth, new RobPtr))
-    val nextPtrVec = Output(Vec(RobCommitWidth, new RobPtr))
+    // Address uses the full next window to prepare registered Select indices.
+    val nextPtrVec = Output(Vec(2 * RobCommitWidth, new RobPtr))
   }
 }
