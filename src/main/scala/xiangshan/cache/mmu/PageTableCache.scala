@@ -650,7 +650,7 @@ class PtwCache()(implicit p: Parameters) extends XSModule with HasPtwConst with 
   val (spHit, spHitData, spPre, spValid, spJmpBitmapCheck) = {
     val hitVecT = sp.zipWithIndex.map { case (e, i) => e.hit(vpn_search, io.csr_dup(0).satp.asid, io.csr_dup(0).vsatp.asid, io.csr_dup(0).hgatp.vmid, allType = true, s2xlate = h_search) && spv(i) && (sph(i) === h_search) }
     val hitVec = hitVecT.map(RegEnable(_, stageReq.fire))
-    val hitData = ParallelPriorityMux(hitVec zip sp)
+    val hitData = DataHoldBypass(ParallelPriorityMux(hitVec zip sp), stageDelay_valid_1cycle)
     val ishptw = RegEnable(stageReq.bits.isHptwReq, stageReq.fire)
     val s2x_info = RegEnable(stageReq.bits.req_info.s2xlate, stageReq.fire)
     val jmp_bitmap_check  = WireInit(false.B)
