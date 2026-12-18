@@ -645,7 +645,7 @@ class LoadUnitS1(param: ExeUnitParams)(
   loadTrigger.io.fromCsrTrigger.tEnableVec := io.csrTrigger.tEnableVec
   loadTrigger.io.fromCsrTrigger.triggerCanRaiseBpExp := io.csrTrigger.triggerCanRaiseBpExp
   loadTrigger.io.fromCsrTrigger.debugMode := io.csrTrigger.debugMode
-  loadTrigger.io.fromLoadStore.vaddr := fullva(VAddrBits - 1, 0)
+  loadTrigger.io.fromLoadStore.vaddr := fullva
   loadTrigger.io.fromLoadStore.isVectorUnitStride := accessType.isVector() && VlduType.isUnitStride(fuOpType)
   loadTrigger.io.fromLoadStore.mask := mask
   loadTrigger.io.isPrf := accessType.isPrefetch()
