@@ -224,6 +224,7 @@ def test_all_stage_context_change_after_refill(env, scenario_id, context_update,
     env.monitor.set_expected_pc(new_scenario.va)
     env.arm_translation_scenario(new_state, optional_stage1_fault_vpn=next_vpn)
     env.translation_oracle.set_fetch_observation_ready(ready=False)
+    env.translation_oracle.set_early_ptw_context(context_update)
     redirect_count = int(env.monitor.redirect_count)
     redirect = InjectRedirectSequence(
         RedirectTxn(

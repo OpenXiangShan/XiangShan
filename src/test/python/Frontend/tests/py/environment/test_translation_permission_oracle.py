@@ -573,6 +573,18 @@ def test_oracle_does_not_attribute_transactions_before_redirect_recovery() -> No
         "pre_redirect_cfvec_exception",
     ]
 
+    fields = {key: request[key] for key in ("vpn", "s2xlate", "get_gpa")}
+    response = env.page_table.build_ptw_resp(**fields)
+    env.translation_oracle.set_early_ptw_context({"satp_asid": 9})
+    env.translation_oracle.observe_ptw_request(13, **fields, sequence_id=1, context={"satp_asid": 8})
+    env.translation_oracle.observe_ptw_response(14, **fields, sequence_id=1, response=response)
+    assert not env.translation_oracle.get_active()["response_seen"]
+    env.translation_oracle.observe_ptw_request(15, **fields, sequence_id=2, context={"satp_asid": 9})
+    env.translation_oracle.observe_ptw_response(16, **fields, sequence_id=2, response=response)
+    assert env.translation_oracle.get_active()["response_seen"]
+    assert not env.translation_oracle.get_active()["fault_seen"]
+    assert not env.translation_oracle.errors
+
 
 def test_oracle_does_not_attribute_old_vpn_before_the_target_request() -> None:
     env, state = _state(
@@ -950,7 +962,8 @@ def test_oracle_can_verify_a_selected_page_without_a_new_ptw_request() -> None:
     assert stats["active"]["fetched_pages"] == [1]
 
 
-def test_oracle_accepts_known_fetch_from_unselected_page() -> None:
+@pytest.mark.parametrize("first_page_exec", (True, False))
+def test_oracle_accepts_known_fetch_from_unselected_page(first_page_exec: bool) -> None:
     env = FrontendEnv(FakeDUTFrontend(), register_callbacks=False)
     state = TranslationScenarioBuilder(env).build(
         TranslationScenario(
@@ -959,10 +972,19 @@ def test_oracle_accepts_known_fetch_from_unselected_page() -> None:
             pa=0x8040_0F00,
             payload=b"\x13\x00\x00\x00" * 512,
             page_count=2,
+            pmp_entries=tuple(
+                TranslationPmpPmaEntry(
+                    "pmp", page,
+                    PmpPmaConfig(match="napot", read=True, execute=bool(page) or first_page_exec),
+                    0x8040_0000 + page * 0x1000, 0x1000,
+                )
+                for page in range(2)
+            ),
         )
     )
 
     active = env.arm_translation_scenario(state, page_indexes=(0,))
+    assert (active["expected_fault"] is None) == first_page_exec
     _observe_matching_ptw(env, state)
     second_page = state.expected_page_outcomes[1]
     second_page_line = int(second_page["pa"]) & ~0x3F
@@ -1055,6 +1077,7 @@ def test_oracle_uses_monitored_internal_itlb_get_gpa_when_the_top_level_ptw_fiel
     dut.io_ptw_req_0_bits_getGpa.value = 0
     dut._internal_signals[frontend_itlb_ptw_req_get_gpa_path()] = FakeSignal(1)
 
+    env.ptw_agent.on_clock_edge(12, env.monitor.capture_ptw_agent_inputs(12))
     env.monitor.capture_cycle_observation(12)
     env.translation_oracle.on_clock_edge(12)
 

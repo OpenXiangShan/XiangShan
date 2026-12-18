@@ -265,6 +265,7 @@ class TranslationScenarioChecker:
             "unattributed_cfvec_occurrences": [],
             "allow_speculative_before_response": False,
             "fetch_observation_ready": True,
+            "early_ptw_context": {},
             "fetch_observation_not_before": 0,
             "redirect_count_at_arm": int(getattr(getattr(self.env, "monitor", None), "redirect_count", 0)),
         }
@@ -602,20 +603,15 @@ class TranslationScenarioChecker:
         existing["count"] = int(existing["count"]) + 1
         existing["last_cycle"] = int(cycle)
 
-    def observe_ptw_request(self, cycle: int, *, vpn: int, s2xlate: int, get_gpa: int) -> None:
+    def observe_ptw_request(
+        self, cycle: int, *, vpn: int, s2xlate: int, get_gpa: int,
+        sequence_id: Optional[int] = None, context: Optional[dict] = None,
+    ) -> None:
         if self.active is None:
             return
         actual = {"vpn": int(vpn), "s2xlate": int(s2xlate), "get_gpa": int(get_gpa)}
-        if not self._observation_ready(cycle):
-            self._record(cycle, "pre_redirect_ptw_request", actual=actual)
-            self._ptw_requests.append(
-                {
-                    **actual,
-                    "translation_epoch": int(self.active["translation_epoch"]),
-                    "speculative": True,
-                }
-            )
-            return
+        epoch = int(getattr(self.env, "translation_epoch", self.active["translation_epoch"]))
+        record = {**actual, "translation_epoch": epoch, "sequence_id": sequence_id}
         expected = next(
             (
                 request
@@ -626,30 +622,35 @@ class TranslationScenarioChecker:
             ),
             None,
         )
-        if expected is None and actual["vpn"] == self.active["optional_stage1_fault_vpn"] and any(
+        optional_stage1_fault = expected is None and actual["vpn"] == self.active["optional_stage1_fault_vpn"] and any(
             (actual["s2xlate"], actual["get_gpa"]) == (item["s2xlate"], item["get_gpa"])
             for item in self.active["expected_ptw_requests"]
-        ):
-            self._ptw_requests.append({**actual, "translation_epoch": self.active["translation_epoch"],
-                                       "optional_stage1_fault": True})
+        )
+        if not self._observation_ready(cycle):
+            early_context = self.active["early_ptw_context"]
+            if (
+                not (expected is not None or optional_stage1_fault)
+                or not early_context
+                or context is None
+                or any(context.get(key) != value for key, value in early_context.items())
+            ):
+                self._record(cycle, "pre_redirect_ptw_request", actual=actual)
+                self._ptw_requests.append({**record, "speculative": True})
+                return
+            record["early_context_match"] = True
+        if optional_stage1_fault:
+            self._ptw_requests.append({**record, "optional_stage1_fault": True})
             self._record(cycle, "optional_stage1_fault_ptw_request", actual=actual)
             return
         if expected is None and self._replay_background_request(actual):
             # The top PTW port has no FTQ owner. Keep this traffic explicitly
             # unattributed; it neither satisfies scenario evidence nor proves a bug.
-            self._ptw_requests.append({**actual, "translation_epoch": int(self.active["translation_epoch"]),
-                                       "replay_background": True})
+            self._ptw_requests.append({**record, "replay_background": True})
             self._record(cycle, "background_ptw_request", actual=actual)
             return
         if expected is None and self.active["expected_ptw_requests"] and not self.active["request_seen"]:
             self._record(cycle, "pre_target_ptw_request", actual=actual)
-            self._ptw_requests.append(
-                {
-                    **actual,
-                    "translation_epoch": int(self.active["translation_epoch"]),
-                    "speculative": True,
-                }
-            )
+            self._ptw_requests.append({**record, "speculative": True})
             return
         if self.active["fault_seen"]:
             self._error(cycle, "unexpected_followup_ptw_request", actual=actual)
@@ -657,11 +658,10 @@ class TranslationScenarioChecker:
         if expected is None:
             if self.active["allow_speculative_before_response"] and not self.active["response_seen"]:
                 self._record(cycle, "pre_response_ptw_request", actual=actual)
-                self._ptw_requests.append({**actual, "translation_epoch": int(getattr(self.env, "translation_epoch", self.active["translation_epoch"])), "speculative": True})
+                self._ptw_requests.append({**record, "speculative": True})
                 return
             self._error(cycle, "ptw_request_mismatch", expected=self.active["expected_ptw_requests"], actual=actual)
             return
-        record = {**actual, "translation_epoch": int(getattr(self.env, "translation_epoch", self.active["translation_epoch"]))}
         self._ptw_requests.append(record)
         self.active["request_seen"] = True
         request_key = (int(actual["vpn"]), int(actual["s2xlate"]), int(actual["get_gpa"]))
@@ -692,12 +692,32 @@ class TranslationScenarioChecker:
             self.active["requested_ptw_vpns"].append(int(actual["vpn"]))
         self._record(cycle, "ptw_request", actual=actual)
 
-    def observe_ptw_response(self, cycle: int, *, vpn: int, s2xlate: int, get_gpa: int, response: dict) -> None:
+    def observe_ptw_response(
+        self, cycle: int, *, vpn: int, s2xlate: int, get_gpa: int, response: dict,
+        sequence_id: Optional[int] = None,
+    ) -> None:
         if self.active is None:
             return
         actual = {"vpn": int(vpn), "s2xlate": int(s2xlate), "get_gpa": int(get_gpa)}
-        if not self._observation_ready(cycle):
+        request_index = next(
+            (
+                index
+                for index, item in enumerate(self._ptw_requests)
+                if item["sequence_id"] == sequence_id
+                and all(item[key] == value for key, value in actual.items())
+            ),
+            None,
+        )
+        request_record = None if request_index is None else self._ptw_requests.pop(request_index)
+        request_epoch = None if request_record is None else request_record["translation_epoch"]
+        if request_epoch is not None and int(request_epoch) != int(self.active["translation_epoch"]):
+            self._record(cycle, "stale_ptw_response", response_epoch=request_epoch, actual=actual)
+            return
+        if not self._observation_ready(cycle) and not (request_record and request_record.get("early_context_match")):
             self._record(cycle, "pre_redirect_ptw_response", actual=actual)
+            return
+        if sequence_id is not None and request_record is None:
+            self._record(cycle, "unattributed_ptw_response", actual=actual)
             return
         expected = next(
             (
@@ -709,15 +729,9 @@ class TranslationScenarioChecker:
             ),
             None,
         )
-        pending_request_known = any(
-            item["vpn"] == int(vpn)
-            and item["s2xlate"] == int(s2xlate)
-            and item["get_gpa"] == int(get_gpa)
-            for item in self._ptw_requests
-        )
         if (
             expected is None
-            and not pending_request_known
+            and request_record is None
             and actual["vpn"] != self.active["optional_stage1_fault_vpn"]
             and self.active["expected_ptw_requests"]
             and not self.active["request_seen"]
@@ -735,24 +749,11 @@ class TranslationScenarioChecker:
             "s2_gaf": int(response.get("s2_gaf", 0)),
         }
         self._record(cycle, "ptw_response", actual=actual, response=response_record)
-        request_index = next(
-            (
-                index
-                for index, item in enumerate(self._ptw_requests)
-                if item["vpn"] == int(vpn) and item["s2xlate"] == int(s2xlate) and item["get_gpa"] == int(get_gpa)
-            ),
-            None,
-        )
-        request_record = None if request_index is None else self._ptw_requests.pop(request_index)
-        request_epoch = None if request_record is None else request_record["translation_epoch"]
         if request_record is not None and request_record.get("replay_background"):
             self._record(cycle, "background_ptw_response", actual=actual, response=response_record)
             return
         if request_record is not None and request_record.get("speculative"):
             self._record(cycle, "stale_speculative_ptw_response", actual=actual)
-            return
-        if request_epoch is not None and int(request_epoch) != int(self.active["translation_epoch"]):
-            self._record(cycle, "stale_ptw_response", response_epoch=request_epoch, actual=actual)
             return
         if request_record is not None and request_record.get("optional_stage1_fault"):
             if (response_record["s1_pf"] != 1 or int(response.get("s1_entry_v", 0)) != 0
@@ -895,14 +896,13 @@ class TranslationScenarioChecker:
                 self.active["observed_fetch_pas"].append(actual_pa)
             self.active["fetch_seen"] = True
             return
-        if self.active["expected_path"] == "fault":
-            self._record(cycle, "fetch_request", path=actual_path, pa=actual_pa)
-            self._error(cycle, "unexpected_fetch_after_fault", path=actual_path, pa=actual_pa)
-            return
+        # A fault on a selected page can coexist with speculative ICache
+        # requests to explicitly mapped, unselected pages.
         matching_out_of_scope_fetches = [
             item
             for item in self.active["allowed_out_of_scope_fetches"]
             if int(item["pa"]) == actual_pa
+            and (self.active["expected_path"] != "fault" or item["path"] == "icache")
         ]
         if matching_out_of_scope_fetches:
             expected = matching_out_of_scope_fetches[0]
@@ -1103,22 +1103,26 @@ class TranslationScenarioChecker:
             if redirect_count > int(self.active["redirect_count_at_arm"]):
                 self.active["fetch_observation_ready"] = True
                 self.active["fetch_observation_not_before"] = int(cycle) + 2
-        sampled_ptw = snapshot.ptw
-        if sampled_ptw["req_valid"] and sampled_ptw["req_ready"]:
+        agent = self.env.ptw_agent
+        request = agent.get_last_request_expectation()
+        if request is not None:
             self.observe_ptw_request(
                 cycle,
-                vpn=int(sampled_ptw["req_vpn"]),
-                s2xlate=int(sampled_ptw["req_s2xlate"]),
-                get_gpa=int(sampled_ptw["req_get_gpa"]),
+                vpn=request["vpn"],
+                s2xlate=request["s2xlate"],
+                get_gpa=request["get_gpa"],
+                sequence_id=request["sequence_id"],
+                context=self.env.monitor.ptw_agent_input_snapshot.context,
             )
-        expectation = getattr(self.env.ptw_agent, "get_last_drive_expectation", lambda: None)()
-        if sampled_ptw["resp_valid"] and sampled_ptw["resp_ready"] and expectation:
+        response = agent.last_accepted_response
+        if response is not None:
             self.observe_ptw_response(
                 cycle,
-                vpn=int(expectation["vpn"]),
-                s2xlate=int(expectation["s2xlate"]),
-                get_gpa=int(expectation.get("get_gpa", 0)),
-                response=dict(expectation["resp"]),
+                vpn=response["vpn"],
+                s2xlate=response["s2xlate"],
+                get_gpa=response["get_gpa"],
+                response=response["resp"],
+                sequence_id=response["sequence_id"],
             )
         gpaddr_if = self.env.backend_from_ifu_if
         if int(gpaddr_if.gpaddr_mem_wen.value):
@@ -1252,6 +1256,10 @@ class TranslationScenarioChecker:
     def set_fetch_observation_ready(self, *, ready: bool) -> None:
         if self.active is not None:
             self.active["fetch_observation_ready"] = bool(ready)
+
+    def set_early_ptw_context(self, context: dict[str, int]) -> None:
+        if self.active is not None:
+            self.active["early_ptw_context"] = dict(context)
 
     def discard_pending_ptw_responses(self, cycle: int, *, agent_dropped: int) -> None:
         if self.active is None or int(agent_dropped) <= 0:

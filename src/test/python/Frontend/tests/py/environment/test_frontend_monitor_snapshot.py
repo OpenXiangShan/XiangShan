@@ -44,6 +44,13 @@ def test_frontend_monitor_snapshot_is_shared_before_backend_drive(monkeypatch) -
         "vpn": 0x80001, "s2xlate": 0, "get_gpa": 0,
         "resp": {"s1_entry_ppn": 0x123},
     }
+    env.ptw_agent.last_request_expectation = {
+        "cycle": 7, "sequence_id": 2, "vpn": 0x80001, "s2xlate": 0, "get_gpa": 0,
+    }
+    env.ptw_agent.last_accepted_response = {
+        "sequence_id": 1, "vpn": 0x80000, "s2xlate": 0, "get_gpa": 0,
+        "resp": {"s1_entry_ppn": 0x122},
+    }
 
     env.monitor.capture_ptw_agent_inputs(7)
     snapshot = env.monitor.capture_cycle_observation(7)
@@ -74,8 +81,14 @@ def test_frontend_monitor_snapshot_is_shared_before_backend_drive(monkeypatch) -
     monkeypatch.setattr(oracle, "observe_ptw_response", lambda *_args, **kwargs: observed.append(("resp", kwargs)))
     monkeypatch.setattr(oracle, "observe_cfvec", lambda *_args, **kwargs: observed.append(("cfvec", kwargs)))
     oracle.on_clock_edge(7)
-    assert observed[0] == ("req", {"vpn": 0x80001, "s2xlate": 0, "get_gpa": 0})
-    assert observed[1][0] == "resp" and observed[1][1]["response"]["s1_entry_ppn"] == 0x123
+    assert observed[0] == ("req", {
+        "vpn": 0x80001, "s2xlate": 0, "get_gpa": 0, "sequence_id": 2,
+        "context": env.monitor.ptw_agent_input_snapshot.context,
+    })
+    assert observed[1] == ("resp", {
+        "vpn": 0x80000, "s2xlate": 0, "get_gpa": 0, "sequence_id": 1,
+        "response": {"s1_entry_ppn": 0x122},
+    })
     assert observed[2][0] == "cfvec"
     assert observed[2][1]["pc"] == pc
     assert observed[2][1]["cross_page"] is True

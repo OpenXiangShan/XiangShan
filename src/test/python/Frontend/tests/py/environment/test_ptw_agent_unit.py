@@ -167,6 +167,7 @@ def test_ptw_consecutive_responses_retire_only_after_acceptance(stall_cycles: in
     tick(10, 1, 0x80000, get_gpa=1)
     tick(11, 1, 0x80001)
     assert agent.req_count == 2 and agent.resp_count == 0
+    assert agent.last_accepted_response is None
     assert agent.active_resp.vpn == 0x80000
     assert agent.interface.resp_valid.value == 1
 
@@ -175,6 +176,8 @@ def test_ptw_consecutive_responses_retire_only_after_acceptance(stall_cycles: in
     assert agent.resp_count == 1 and agent.active_resp.vpn == 0x80001
     expected = agent.get_last_drive_expectation()
     assert (expected["sequence_id"], expected["get_gpa"]) == (2, 0)
+    accepted = agent.last_accepted_response
+    assert (accepted["sequence_id"], accepted["get_gpa"]) == (1, 1)
     assert agent.interface.resp_bits_s1_addr_low.value == 1
     writes = _write_count(agent.interface)
     for cycle in range(13, 13 + stall_cycles):
@@ -182,6 +185,7 @@ def test_ptw_consecutive_responses_retire_only_after_acceptance(stall_cycles: in
         assert agent.resp_count == 1 and agent.active_resp.vpn == 0x80001
         assert agent.interface.resp_valid.value == 1
         assert agent.get_last_drive_expectation() == expected
+        assert agent.last_accepted_response is None
         # Only request ready is driven again; response valid/payload stay held.
         assert _write_count(agent.interface) == writes + cycle - 12
 
@@ -190,7 +194,9 @@ def test_ptw_consecutive_responses_retire_only_after_acceptance(stall_cycles: in
     assert agent.active_resp is None and not agent.pending
     assert agent.interface.resp_valid.value == 0
     assert agent.get_last_drive_expectation() is None
+    assert agent.last_accepted_response == expected
     tick(14 + stall_cycles, 1)
+    assert agent.last_accepted_response is None
     responses = [event for event in events if event["type"] == "handshake.ptw_resp"]
     assert [(event["cycle"], event["payload"]["sequence_id"]) for event in responses] == [
         (12, 1), (13 + stall_cycles, 2),

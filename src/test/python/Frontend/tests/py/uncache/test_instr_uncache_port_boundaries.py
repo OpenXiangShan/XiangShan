@@ -2142,7 +2142,7 @@ def test_uncache_csr_changed_before_ptw_response_discards_stale_translation(env)
         ),
         description="old-context PTW response after CSR change",
     )
-    old_response = env.ptw_agent.get_last_drive_expectation()
+    old_response = env.ptw_agent.last_accepted_response
     assert old_response is not None
     assert int(old_response["vpn"]) == reentry_va >> 12
     assert int(old_response["resp"]["s1_entry_asid"]) == old_scenario.satp_asid

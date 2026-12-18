@@ -54,6 +54,7 @@ class PTWAgent:
         self._driven_response_payload = None
         self.last_drive_expectation: Optional[dict] = None
         self.last_request_expectation: Optional[dict] = None
+        self.last_accepted_response: Optional[dict] = None
         self.event_sink: Optional[Callable[[Dict], None]] = None
         self.req_count = 0
         self.resp_count = 0
@@ -505,6 +506,7 @@ class PTWAgent:
         self._driven_response_payload = None
         self.last_drive_expectation = None
         self.last_request_expectation = None
+        self.last_accepted_response = None
         if self.interface is not None:
             self.interface.drive_idle()
 
@@ -515,6 +517,7 @@ class PTWAgent:
             raise AssertionError("PTWAgent received a stale input snapshot")
 
         self.last_request_expectation = None
+        self.last_accepted_response = None
 
         if self.flush_pending_on_sfence and sampled.sfence_valid == 1:
             self._flush_pending(cycle)
@@ -583,6 +586,7 @@ class PTWAgent:
             self.req_count += 1
             self.last_request_expectation = {
                 "cycle": int(cycle),
+                "sequence_id": int(snapshot.sequence_id),
                 "vpn": int(vpn),
                 "s2xlate": int(s2xlate),
                 "get_gpa": int(get_gpa),
@@ -616,6 +620,7 @@ class PTWAgent:
         # the next payload. Sampled ready cannot accept a newly driven response.
         if self.active_resp is not None and self._resp_valid_driven and sampled.resp_ready == 1:
             item = self.active_resp
+            self.last_accepted_response = self.get_active_drive_expectation()
             self.active_resp = None
             self.resp_count += 1
             self._emit(
@@ -647,16 +652,7 @@ class PTWAgent:
             self._drive_response(None, 0)
             return
 
-        self.last_drive_expectation = {
-            "sequence_id": int(self.active_resp.snapshot.sequence_id),
-            "vpn": int(self.active_resp.vpn),
-            "s2xlate": int(self.active_resp.s2xlate),
-            "get_gpa": int(self.active_resp.get_gpa),
-            "cycle": int(self.active_resp.snapshot.cycle),
-            "ready_cycle": int(self.active_resp.ready_cycle),
-            "driven_source": str(self.active_resp.driven_source),
-            "resp": dict(self.active_resp.resp),
-        }
+        self.last_drive_expectation = self.get_active_drive_expectation()
         self._drive_response(self.active_resp.resp, 1)
 
     def get_stats(self) -> dict:

@@ -153,7 +153,7 @@ def test_ptw_agent_uses_monitored_request_and_context() -> None:
     env.ptw_agent.on_clock_edge(10, sampled)
 
     assert env.ptw_agent.get_last_request_expectation() == {
-        "cycle": 10, "vpn": 0x80001, "s2xlate": 0, "get_gpa": 1,
+        "cycle": 10, "sequence_id": 1, "vpn": 0x80001, "s2xlate": 0, "get_gpa": 1,
     }
     assert env.ptw_agent.pending[0].snapshot.priv_imode == 1
     assert env.ptw_if.req_0_ready.value == 0
