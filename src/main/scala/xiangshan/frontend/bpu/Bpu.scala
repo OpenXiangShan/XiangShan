@@ -133,9 +133,22 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   private val s2_override = WireDefault(false.B)
   private val s3_override = WireDefault(false.B)
 
-  private val s1_prediction = Wire(new Prediction)
-  private val s2_prediction = Wire(new Prediction)
-  private val s3_prediction = Wire(new Prediction)
+  // The group of blocks a stage predicts in one cycle. Everything that has to account for a whole group, the path
+  // history included, reads it from here. Only the first block is predicted; the others are tied off invalid.
+  private val s1_predictions = Wire(Vec(MaxPredictionNum, Valid(new Prediction)))
+  private val s2_predictions = Wire(Vec(MaxPredictionNum, Valid(new Prediction)))
+  private val s3_predictions = Wire(Vec(MaxPredictionNum, Valid(new Prediction)))
+
+  private val s1_firstBlock = Wire(new Prediction)
+  private val s2_firstBlock = Wire(new Prediction)
+  private val s3_firstBlock = Wire(new Prediction)
+
+  Seq(s1_predictions -> s1_firstBlock, s2_predictions -> s2_firstBlock, s3_predictions -> s3_firstBlock).foreach {
+    case (predictions, firstBlock) =>
+      predictions.head.valid := true.B
+      predictions.head.bits  := firstBlock
+      predictions.tail.foreach(_ := 0.U.asTypeOf(predictions.head))
+  }
 
   private val debug_bpId = RegInit(0.U(XLEN.W))
 
@@ -173,7 +186,7 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   private val fastTrain = Wire(Valid(new FastTrain))
   fastTrain.valid        := s3_valid
   fastTrain.bits.startPc := s3_startPc.get.unGuard
-  fastTrain.bits.branch.fromPrediction(s3_prediction, s3_override)
+  fastTrain.bits.branch.fromPrediction(s3_firstBlock, s3_override)
   fastTrain.bits.abtbMeta  := s3_abtbMeta
   fastTrain.bits.utageMeta := s3_utageMeta
 
@@ -195,8 +208,8 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
     io.redirect        := redirect.valid
     io.bpuS2Override   := s2_override
     io.bpuS3Override   := s3_override
-    io.newStartPc      := s1_prediction.target
-    io.overrideStartPc := Mux(s3_override, s3_prediction.target, s2_prediction.target)
+    io.newStartPc      := s1_firstBlock.target
+    io.overrideStartPc := Mux(s3_override, s3_firstBlock.target, s2_firstBlock.target)
   }
 
   io.fromFtq.train.ready := predictors.map(_.io.trainReady).reduce(_ && _)
@@ -212,25 +225,25 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   utage.io.overridePathHist := Mux(s3_override, phr.io.s3_foldedPhr, phr.io.s2_foldedPhr)
 
   uras.io.specIn.startPc                  := s1_startPc.get
-  uras.io.specIn.cfiPosition              := s1_prediction.cfiPosition
-  uras.io.specIn.attribute                := s1_prediction.attribute
+  uras.io.specIn.cfiPosition              := s1_firstBlock.cfiPosition
+  uras.io.specIn.attribute                := s1_firstBlock.attribute
   uras.io.hasRedirect                     := redirect.valid
   uras.io.s2OverrideData.valid            := s2_override
   uras.io.s2OverrideData.bits.startPc     := s2_startPc.get
-  uras.io.s2OverrideData.bits.attribute   := s2_prediction.attribute
-  uras.io.s2OverrideData.bits.cfiPosition := s2_prediction.cfiPosition
+  uras.io.s2OverrideData.bits.attribute   := s2_firstBlock.attribute
+  uras.io.s2OverrideData.bits.cfiPosition := s2_firstBlock.cfiPosition
   uras.io.s3OverrideData.valid            := s3_override
   uras.io.s3OverrideData.bits.startPc     := s3_startPc.get.toUInt
-  uras.io.s3OverrideData.bits.attribute   := s3_prediction.attribute
-  uras.io.s3OverrideData.bits.cfiPosition := s3_prediction.cfiPosition
+  uras.io.s3OverrideData.bits.attribute   := s3_firstBlock.attribute
+  uras.io.s3OverrideData.bits.cfiPosition := s3_firstBlock.cfiPosition
   uras.io.fullRetAddr                     := ras.io.topRetAddr
 
   ras.io.redirect                := redirect
   ras.io.commit                  := commit
   ras.io.specIn.valid            := s3_fire
   ras.io.specIn.bits.startPc     := s3_startPc.get.toUInt
-  ras.io.specIn.bits.attribute   := s3_prediction.attribute
-  ras.io.specIn.bits.cfiPosition := s3_prediction.cfiPosition
+  ras.io.specIn.bits.attribute   := s3_firstBlock.attribute
+  ras.io.specIn.bits.cfiPosition := s3_firstBlock.cfiPosition
 
   tage.io.fromMainBtb.result             := mbtb.io.result
   tage.io.fromMainBtb.s1_positions       := mbtb.io.s1_positions
@@ -326,13 +339,13 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
     uras.io.specOut.retTarget,
     s1_abtbFirstTakenBr.target
   )
-  s1_prediction := Mux(
+  s1_firstBlock := Mux(
     s1_abtbValid,
     Mux(s1_abtbResult.taken, s1_abtbResult, fallThrough.io.prediction),
     Mux(s1_ubtbPrediction.taken, s1_ubtbPrediction, fallThrough.io.prediction)
   )
 
-  private val s1_taken = s1_prediction.taken
+  private val s1_taken = s1_firstBlock.taken
   private val useAbtb  = s1_abtbValid && s1_abtbResult.taken
   // Only the selected conditional branch can use micro-TAGE's direction.
   private val s1_abtbUseUtage = s1_abtbFirstTakenBr.attribute.isConditional &&
@@ -341,17 +354,18 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   private val debug_s1UseAbtb      = s1_taken && useAbtb && !s1_abtbUseUtage
   private val debug_s1UseAbtbUtage = s1_taken && useAbtb && s1_abtbUseUtage
   // Both BTB paths select the micro-RAS target for a return when it is available.
-  // Check the selected S1 prediction so an unused BTB return cannot claim the target.
-  private val debug_s1UseUras = s1_taken && s1_prediction.attribute.isReturn && uras.io.specOut.isCanUse
+  // Check the selected S1 first block so an unused BTB return cannot claim the target.
+  private val debug_s1UseUras = s1_taken && s1_firstBlock.attribute.isReturn && uras.io.specOut.isCanUse
 
   s1_utageMeta := utage.io.meta.bits
 
-  private val s2_s1Prediction = RegEnable(s1_prediction, s1_fire)
+  private val s2_s1Predictions = RegEnable(s1_predictions, s1_fire)
+  private val s2_s1FirstBlock  = s2_s1Predictions.head.bits
 
   s2_realUtageMeta := s2_utageMeta
   s2_realUtageMeta.abtbResult.zipWithIndex.foreach { case (result, idx) =>
     result.valid :=
-      s2_utageMeta.abtbResult(idx).valid && (s2_utageMeta.abtbResult(idx).cfiPosition <= s2_s1Prediction.cfiPosition)
+      s2_utageMeta.abtbResult(idx).valid && (s2_utageMeta.abtbResult(idx).cfiPosition <= s2_s1FirstBlock.cfiPosition)
   }
 
   private val s2_compareMatrix = RegEnable(CompareMatrix(mbtb.io.s1_positions), s1_fire)
@@ -384,21 +398,21 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
 
   private val s2_fallThroughPrediction = RegEnable(fallThrough.io.prediction, s1_fire)
 
-  s2_prediction       := Mux(s2_taken, s2_firstTakenBranch.bits, s2_fallThroughPrediction)
-  s2_prediction.taken := s2_taken
+  s2_firstBlock       := Mux(s2_taken, s2_firstTakenBranch.bits, s2_fallThroughPrediction)
+  s2_firstBlock.taken := s2_taken
 
   // S2 does not compare targets to avoid incorrectly overriding the S1 uRAS target with the MBTB target.
   s2_override := {
     // Precompute the override assuming each candidate is the first taken branch.
     val overrideCandidates = mbtb.io.result.map { entry =>
-      val takenDiff     = !s2_s1Prediction.taken
-      val positionDiff  = entry.bits.cfiPosition =/= s2_s1Prediction.cfiPosition
-      val attributeDiff = entry.bits.attribute =/= s2_s1Prediction.attribute
+      val takenDiff     = !s2_s1FirstBlock.taken
+      val positionDiff  = entry.bits.cfiPosition =/= s2_s1FirstBlock.cfiPosition
+      val attributeDiff = entry.bits.attribute =/= s2_s1FirstBlock.attribute
 
       s2_valid && (takenDiff || positionDiff || attributeDiff)
     }
 
-    val notTakenOverride = s2_valid && s2_s1Prediction.taken
+    val notTakenOverride = s2_valid && s2_s1FirstBlock.taken
 
     Mux1H(
       s2_firstTakenBranchOH.toSeq :+ !s2_taken,
@@ -412,9 +426,11 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   private val s3_scUsed         = RegEnable(sc.io.scUsed, s2_fire)
   private val s3_scTakenMask    = RegEnable(sc.io.scTakenMask, s2_fire)
   private val s3_compareMatrix  = RegEnable(s2_compareMatrix, s2_fire)
-  private val s3_s1Prediction   = RegEnable(s2_s1Prediction, s2_fire)
+  private val s3_s1Predictions  = RegEnable(s2_s1Predictions, s2_fire)
+  private val s3_s1FirstBlock   = s3_s1Predictions.head.bits
   private val s3_s2Override     = RegEnable(s2_override, s2_fire)
-  private val s3_s2Prediction   = RegEnable(s2_prediction, s2_fire)
+  private val s3_s2Predictions  = RegEnable(s2_predictions, s2_fire)
+  private val s3_s2FirstBlock   = s3_s2Predictions.head.bits
   private val s3_isJumpVec      = RegEnable(s2_isJumpVec, s2_fire)
   private val s3_isCondVec      = RegEnable(s2_isCondVec, s2_fire)
 
@@ -450,9 +466,9 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   // used for mainBTB replacer
   mbtb.io.s3_takenMask := s3_takenMask
 
-  s3_prediction       := Mux(s3_taken, s3_firstTakenBranch.bits, s3_fallThroughPrediction)
-  s3_prediction.taken := s3_taken
-  s3_prediction.target :=
+  s3_firstBlock       := Mux(s3_taken, s3_firstTakenBranch.bits, s3_fallThroughPrediction)
+  s3_firstBlock.taken := s3_taken
+  s3_firstBlock.target :=
     MuxCase(
       s3_fallThroughPrediction.target,
       Seq(
@@ -465,26 +481,26 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   private val s3_targetDiff = Wire(Bool())
   private val s3_ittageTargetDiff = Mux(
     s3_s2Override,
-    ittage.io.prediction.target =/= s3_s2Prediction.target,
-    ittage.io.prediction.target =/= s3_s1Prediction.target
+    ittage.io.prediction.target =/= s3_s2FirstBlock.target,
+    ittage.io.prediction.target =/= s3_s1FirstBlock.target
   )
   private val s3_rasTargetDiff = Mux(
     s3_s2Override,
-    ras.io.topRetAddr =/= s3_s2Prediction.target,
-    ras.io.topRetAddr =/= s3_s1Prediction.target
+    ras.io.topRetAddr =/= s3_s2FirstBlock.target,
+    ras.io.topRetAddr =/= s3_s1FirstBlock.target
   )
 
   s3_override := {
     // Precompute the override assuming each candidate is the first taken branch.
     val (targetDiffCandidates, overrideCandidates) = s3_mbtbResult.zipWithIndex.map { case (entry, i) =>
-      // Also detects an S2 prediction with no taken branch, whose one-hot mask is zero.
+      // Also detects an S2 first block with no taken branch, whose one-hot mask is zero.
       val firstTakenBranchDiff = !s3_s2FirstTakenBranchOH(i)
 
       val useRas    = entry.bits.attribute.isReturn && ras.io.enable
       val useIttage = entry.bits.attribute.needIttage && ittage.io.prediction.hit
 
       // An S2 override already uses the MBTB target; changing candidates is detected above.
-      val mbtbTargetDiff = !s3_s2Override && (entry.bits.targetLower =/= s3_s1Prediction.targetLower)
+      val mbtbTargetDiff = !s3_s2Override && (entry.bits.targetLower =/= s3_s1FirstBlock.targetLower)
       val targetDiff = MuxCase(
         mbtbTargetDiff,
         Seq(
@@ -501,7 +517,7 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
       targetDiffCandidates :+ false.B
     )
 
-    val notTakenOverride = s3_valid && s3_s2Prediction.taken
+    val notTakenOverride = s3_valid && s3_s2FirstBlock.taken
 
     Mux1H(
       s3_firstTakenBranchOH.toSeq :+ !s3_taken,
@@ -521,7 +537,7 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   s3_commonHRMeta.position  := VecInit(s3_mbtbResult.map(_.bits.cfiPosition))
 
   private val s3_redirectMeta = Wire(new BpuRedirectMeta)
-  s3_redirectMeta.phr          := s3_phrMeta
+  s3_redirectMeta.phr          := s3_phrMeta.head
   s3_redirectMeta.commonHRMeta := s3_commonHRMeta
   s3_redirectMeta.ras          := ras.io.redirectMeta
 
@@ -531,13 +547,13 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   s3_resolveMeta.sc       := sc.io.meta
   s3_resolveMeta.commonHR := commonHR.io.s3ResolveMeta
   s3_resolveMeta.ittage   := ittage.io.meta
-  s3_resolveMeta.phr      := s3_phrMeta
+  s3_resolveMeta.phr      := s3_phrMeta.head
   // s3_resolveMeta.debug_utage.foreach(_ := s3_utageMeta)
   s3_resolveMeta.utage := s3_utageMeta
 
   private val s3_commitMeta = Wire(new BpuCommitMeta)
   s3_commitMeta.ras       := ras.io.commitMeta
-  s3_commitMeta.attribute := s3_prediction.attribute
+  s3_commitMeta.attribute := s3_firstBlock.attribute
 
   println(s"bpu redirect meta width: ${s3_redirectMeta.getWidth}")
   println(s"bpu resolve meta width: ${s3_resolveMeta.getWidth}")
@@ -546,16 +562,16 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   /* *** bpu to ftq io *** */
   io.toFtq.prediction.valid := s1_valid && s2_ready || s2_override || s3_override
 
-  private val firstBlock = io.toFtq.prediction.bits.blocks.head
-  firstBlock.valid := true.B
+  private val toFtqFirstBlock = io.toFtq.prediction.bits.blocks.head
+  toFtqFirstBlock.valid := true.B
   when(s3_override) {
-    firstBlock.bits.fromStage(s3_startPc.get, s3_prediction)
+    toFtqFirstBlock.bits.fromStage(s3_startPc.get, s3_firstBlock)
   }.elsewhen(s2_override) {
-    firstBlock.bits.fromStage(s2_startPc.get, s2_prediction)
+    toFtqFirstBlock.bits.fromStage(s2_startPc.get, s2_firstBlock)
   }.otherwise {
-    firstBlock.bits.fromStage(s1_startPc.get, s1_prediction)
+    toFtqFirstBlock.bits.fromStage(s1_startPc.get, s1_firstBlock)
   }
-  // 2-taken prediction is not implemented yet, so we predict a single block per cycle
+  // only a group's first block is predicted, so the others are tied off
   io.toFtq.prediction.bits.blocks.tail.foreach { block =>
     block.valid := false.B
     block.bits  := 0.U.asTypeOf(block.bits)
@@ -571,19 +587,24 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   // An override replaces the group with a single corrected block, so only a group that survives s3 keeps its width.
   io.toFtq.s3NumBlocks := 1.U
 
-  io.toFtq.meta.valid             := s3_valid
-  io.toFtq.meta.bits.redirectMeta := s3_redirectMeta
-  io.toFtq.meta.bits.resolveMeta  := s3_resolveMeta
-  io.toFtq.meta.bits.commitMeta   := s3_commitMeta
+  io.toFtq.meta.valid := s3_valid
+  // Each block carries the path history it starts from. The rest is the group's start state for every block: the
+  // return stack by the rule on BpuPrediction, and CommonHR because it tracks only a group's first block.
+  io.toFtq.meta.bits.redirectMeta.zipWithIndex.foreach { case (meta, i) =>
+    meta     := s3_redirectMeta
+    meta.phr := s3_phrMeta(i)
+  }
+  io.toFtq.meta.bits.resolveMeta := s3_resolveMeta
+  io.toFtq.meta.bits.commitMeta  := s3_commitMeta
 
   /* *** s0_startPc selection *** */
   s0_startPc := MuxCase(
     s0_startPcReg.get,
     Seq(
       redirect.valid -> redirect.bits.target,
-      s3_override    -> s3_prediction.target,
-      s2_override    -> s2_prediction.target,
-      s1_valid       -> s1_prediction.target
+      s3_override    -> s3_firstBlock.target,
+      s2_override    -> s2_firstBlock.target,
+      s1_valid       -> s1_firstBlock.target
     )
   )
 
@@ -610,16 +631,16 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   phr.io.train.stageCtrl        := stageCtrl
   phr.io.train.redirect         := redirect
   phr.io.train.s2.overrideValid := s2_override
-  phr.io.train.s2.phrMeta       := s2_phrMeta
-  phr.io.train.s2.prediction    := s2_prediction
+  phr.io.train.s2.phrMeta       := s2_phrMeta.head
+  phr.io.train.s2.prediction    := s2_firstBlock
   phr.io.train.s2.startPc       := s2_startPc.get.unGuard
   phr.io.train.s3.overrideValid := s3_override
-  phr.io.train.s3.phrMeta       := s3_phrMeta
-  phr.io.train.s3.prediction    := s3_prediction
+  phr.io.train.s3.phrMeta       := s3_phrMeta.head
+  phr.io.train.s3.prediction    := s3_firstBlock
   phr.io.train.s3.startPc       := s3_startPc.get.unGuard
   phr.io.s1Train.valid          := s1_fire
   phr.io.s1Train.startPc        := s1_startPc.get.unGuard
-  phr.io.s1Train.prediction     := s1_prediction
+  phr.io.s1Train.blocks         := s1_predictions
 
   phr.io.commit.valid := io.fromFtq.train.fire
   phr.io.commit.bits.fromBpuTrain(train)
@@ -634,23 +655,23 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   dontTouch(phrBits)
 
   // ghr update
-  private val s1_cfiPc = getCfiPcFromPosition(s1_startPc.get, s1_prediction.cfiPosition)
+  private val s1_cfiPc = getCfiPcFromPosition(s1_startPc.get, s1_firstBlock.cfiPosition)
   private val s1_imliTaken =
-    s1_prediction.taken && s1_prediction.attribute.isConditional &&
-      (s1_cfiPc.addr(CompareAddrLowWidth - 1, 0) > s1_prediction.target.addr(CompareAddrLowWidth - 1, 0))
+    s1_firstBlock.taken && s1_firstBlock.attribute.isConditional &&
+      (s1_cfiPc.addr(CompareAddrLowWidth - 1, 0) > s1_firstBlock.target.addr(CompareAddrLowWidth - 1, 0))
 
   commonHR.io.stageCtrl                   := stageCtrl
   commonHR.io.s0_startPc.get              := s0_startPc.get.unGuard
   commonHR.io.s1_imliTaken                := s1_imliTaken
   commonHR.io.s2Update.isOverride         := s2_override
   commonHR.io.s2Update.startPc            := s2_startPc.get.unGuard
-  commonHR.io.s2Update.prediction         := s2_prediction
+  commonHR.io.s2Update.prediction         := s2_firstBlock
   commonHR.io.s2Update.condHitMask        := s2_isCondVec
   commonHR.io.s2Update.positions          := VecInit(mbtb.io.result.map(_.bits.cfiPosition))
   commonHR.io.s2Update.targets            := VecInit(mbtb.io.result.map(_.bits.target.unGuard))
   commonHR.io.s3Update.isOverride         := s3_override
   commonHR.io.s3Update.startPc            := s3_startPc.get.unGuard
-  commonHR.io.s3Update.prediction         := s3_prediction
+  commonHR.io.s3Update.prediction         := s3_firstBlock
   commonHR.io.s3Update.firstTakenBranchOH := s3_firstTakenBranchOH
   commonHR.io.redirect.valid              := redirect.valid
   commonHR.io.redirect.cfiPc              := redirect.bits.cfiPc.unGuard
@@ -724,9 +745,9 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   private val s3_perfMeta = Wire(new BpuPerfMeta)
   s3_perfMeta.startPc             := s3_startPc.head.unGuard
   s3_perfMeta.bpId                := debug_bpId
-  s3_perfMeta.s1Prediction        := s3_s1Prediction
-  s3_perfMeta.s2Prediction        := s3_s2Prediction
-  s3_perfMeta.s3Prediction        := s3_prediction
+  s3_perfMeta.s1Prediction        := s3_s1FirstBlock
+  s3_perfMeta.s2Prediction        := s3_s2FirstBlock
+  s3_perfMeta.s3Prediction        := s3_firstBlock
   s3_perfMeta.bpSource.s1Source   := s3_s1PredictionSource
   s3_perfMeta.bpSource.s2Source   := s3_s2PredictionSource
   s3_perfMeta.bpSource.s3Source   := s3_predictionSource
@@ -803,12 +824,12 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   XSPerfAccumulate("s2Override", perf_s2Override)
   XSPerfAccumulate("s3Override", perf_s3Override)
 
-  // S3 agrees with the original S1 prediction after S2 overrode it.
+  // S3 agrees with the original S1 first block after S2 overrode it.
   private val perf_s2OverrideRevertedToS1 =
-    s3_fire && !s3_flush && s3_s2Override && s3_override && s3_prediction === s3_s1Prediction
+    s3_fire && !s3_flush && s3_s2Override && s3_override && s3_firstBlock === s3_s1FirstBlock
   private val perf_s2FastTakenWrong =
-    (s3_s2Prediction.taken ^ s3_prediction.taken) ||
-      (s3_s2Prediction.taken && s3_prediction.taken && s3_s2FirstTakenBranchOH.asUInt =/= s3_firstTakenBranchOH.asUInt)
+    (s3_s2FirstBlock.taken ^ s3_firstBlock.taken) ||
+      (s3_s2FirstBlock.taken && s3_firstBlock.taken && s3_s2FirstTakenBranchOH.asUInt =/= s3_firstTakenBranchOH.asUInt)
   XSPerfAccumulate("s2Override_revertedToS1", perf_s2OverrideRevertedToS1)
   XSPerfAccumulate("s2Override_revertedToS1_by_fastTaken", perf_s2OverrideRevertedToS1 && perf_s2FastTakenWrong)
 
@@ -840,7 +861,7 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   )
   XSPerfAccumulate("s3_use_ras", s3_fire && s3_taken && s3_useRas)
   XSPerfAccumulate("s3_use_ittage", s3_fire && s3_taken && !s3_useRas && s3_useIttage)
-  XSPerfAccumulate("s3_use_mbtb_tage", s3_fire && s3_prediction.attribute.isConditional)
+  XSPerfAccumulate("s3_use_mbtb_tage", s3_fire && s3_firstBlock.attribute.isConditional)
 
   XSPerfSeqAccumulate(
     "finalPred_s1",
@@ -886,40 +907,40 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
 
   XSPerfSeqAccumulate(
     "s2Override_takenMismatch_s1fall_s2taken",
-    perf_s2Override && s2_taken && !s2_s1Prediction.taken,
+    perf_s2Override && s2_taken && !s2_s1FirstBlock.taken,
     perf_s2TakenSourceVec
   )
 
   XSPerfSeqAccumulate(
     "s2Override_takenMismatch_s1taken_s2fall",
-    perf_s2Override && !s2_taken && s2_s1Prediction.taken,
+    perf_s2Override && !s2_taken && s2_s1FirstBlock.taken,
     perf_s2S1TakenSourceVec
   )
 
   XSPerfSeqAccumulate(
     "s2Override_positionMismatch",
-    perf_s2Override && s2_taken && s2_s1Prediction.taken &&
-      s2_prediction.cfiPosition =/= s2_s1Prediction.cfiPosition,
+    perf_s2Override && s2_taken && s2_s1FirstBlock.taken &&
+      s2_firstBlock.cfiPosition =/= s2_s1FirstBlock.cfiPosition,
     perf_s2S1TakenSourceVec
   )
 
   XSPerfSeqAccumulate(
     "s2Override_attributeMismatch",
-    perf_s2Override && s2_taken && s2_s1Prediction.taken &&
-      s2_prediction.cfiPosition === s2_s1Prediction.cfiPosition &&
-      !(s2_prediction.attribute === s2_s1Prediction.attribute),
+    perf_s2Override && s2_taken && s2_s1FirstBlock.taken &&
+      s2_firstBlock.cfiPosition === s2_s1FirstBlock.cfiPosition &&
+      !(s2_firstBlock.attribute === s2_s1FirstBlock.attribute),
     perf_s2S1TakenSourceVec
   )
 
   XSPerfSeqAccumulate(
     s"s3Override_takenMismatch_s2fall_s3taken",
-    perf_s3Override && !s3_s2Prediction.taken && s3_prediction.taken,
+    perf_s3Override && !s3_s2FirstBlock.taken && s3_firstBlock.taken,
     perf_s3TakenSourceVec
   )
 
   XSPerfSeqAccumulate(
     s"s3Override_takenMismatch_s2taken_s3fall",
-    perf_s3Override && !s3_prediction.taken && s3_s2Prediction.taken,
+    perf_s3Override && !s3_firstBlock.taken && s3_s2FirstBlock.taken,
     perf_s3S2TakenSourceVec
   )
 
@@ -927,8 +948,8 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   XSPerfSeqAccumulate(
     s"s3Override_positionMismatch",
     perf_s3Override &&
-      s3_prediction.taken && s3_s2Prediction.taken &&
-      s3_prediction.cfiPosition =/= s3_s2Prediction.cfiPosition,
+      s3_firstBlock.taken && s3_s2FirstBlock.taken &&
+      s3_firstBlock.cfiPosition =/= s3_s2FirstBlock.cfiPosition,
     perf_s3S2TakenSourceVec
   )
 
@@ -936,16 +957,16 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   XSPerfSeqAccumulate(
     s"s3Override_attributeMismatch",
     perf_s3Override &&
-      s3_prediction.taken && s3_s2Prediction.taken &&
-      s3_prediction.cfiPosition === s3_s2Prediction.cfiPosition &&
-      !(s3_prediction.attribute === s3_s2Prediction.attribute),
+      s3_firstBlock.taken && s3_s2FirstBlock.taken &&
+      s3_firstBlock.cfiPosition === s3_s2FirstBlock.cfiPosition &&
+      !(s3_firstBlock.attribute === s3_s2FirstBlock.attribute),
     perf_s3S2TakenSourceVec
   )
 
   // target mismatch
   // S2 leaves the S1 target in effect unless it overrides. Match both the
-  // comparison fields and source attribution to the prediction S3 replaces.
-  private val perf_s3PreviousPrediction = Mux(s3_s2Override, s3_s2Prediction, s3_s1Prediction)
+  // comparison fields and source attribution to the first block S3 replaces.
+  private val perf_s3PreviousFirstBlock = Mux(s3_s2Override, s3_s2FirstBlock, s3_s1FirstBlock)
   private val perf_s3PreviousTakenSourceVec = BpuPredictionSource.Stage1.getValidSeq(
     s3_perfMeta.bpSource.s1Source,
     exclude = Set("Fallthrough"),
@@ -965,9 +986,9 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   XSPerfSeqAccumulate(
     s"s3Override_targetMismatch",
     perf_s3Override &&
-      s3_prediction.taken && perf_s3PreviousPrediction.taken &&
-      s3_prediction.cfiPosition === perf_s3PreviousPrediction.cfiPosition &&
-      s3_prediction.attribute === perf_s3PreviousPrediction.attribute &&
+      s3_firstBlock.taken && perf_s3PreviousFirstBlock.taken &&
+      s3_firstBlock.cfiPosition === perf_s3PreviousFirstBlock.cfiPosition &&
+      s3_firstBlock.attribute === perf_s3PreviousFirstBlock.attribute &&
       s3_targetDiff,
     perf_fullTakenSourceVec
   )
