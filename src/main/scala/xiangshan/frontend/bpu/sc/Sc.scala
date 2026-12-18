@@ -21,9 +21,15 @@ import org.chipsalliance.cde.config.Parameters
 import scala.math.min
 import utility.ChiselDB
 import utility.ParallelSingedExpandingAdd
+import utility.ParallelXOR
 import utility.PerfCounterOptionsKey
 import utility.XSError
 import utility.XSPerfAccumulate
+import utility.XSPerfMax
+import utility.XSPerfMin
+import utility.XSPerfReference
+import utility.XSPerfRolling
+import utility.XSPerfSeqRolling
 import xiangshan.frontend.bpu.BasePredictor
 import xiangshan.frontend.bpu.BasePredictorIO
 import xiangshan.frontend.bpu.FoldedHistoryInfo
@@ -292,14 +298,11 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   )
 
   private val s2_scPred        = VecInit(s2_totalPercsum.map(_ >= 0.S))
-  private val s2_thresholds    = VecInit(scThreshold.map(_.value >> 3))
   private val s2_useScPred     = WireInit(VecInit.fill(NumBtbResultEntries)(false.B))
   private val s2_sumAboveThres = WireInit(VecInit.fill(NumBtbResultEntries)(false.B))
 
   for (i <- 0 until NumBtbResultEntries) {
     val predValid    = s2_hitMask(i) && s2_providerValid(i)
-    val sum          = s2_totalPercsum(i)
-    val thres        = s2_thresholds(s2_wayIdx(i))
     val tageConfHigh = s2_providerCtr(i).isSaturatePositive || s2_providerCtr(i).isSaturateNegative
     val tageConfMid  = s2_providerCtr(i).isMid
     val tageConfLow  = s2_providerCtr(i).isWeak
@@ -370,6 +373,17 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   private val t0_biasIdx     = biasTable.getBiasTableIdx(io.train.startPc)
   private val t0_branches    = io.train.branches
   private val t0_mbtbEntries = io.train.meta.mbtb.entries.flatten
+  // Reconstruct the S3 direction without SC from prediction-time metadata.
+  private val t0_baselineTaken = VecInit(io.train.meta.tage.entries.zip(t0_mbtbEntries).map { case (tage, mbtb) =>
+    MuxCase(
+      mbtb.counter.isPositive,
+      Seq(
+        tage.useProvider -> tage.providerTakenCtr.isPositive,
+        tage.hasAlt      -> tage.altTakenCtr.isPositive
+      )
+    )
+  })
+
   // if the branch cfi not in mbtbResult, do not train
   // During training, find the predicted scPred and lowBits values in the order of the predicted mbtbResult
   // MBTB may invalidate entry with larger idx during multihit, and the order needs to be reversed
@@ -386,6 +400,7 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   }
   private val t0_writeTakenVec =
     VecInit(t0_branches.map(b => b.valid && b.bits.taken && b.bits.attribute.isConditional))
+  // Only entry training needs an SRAM read. Threshold training uses prediction metadata in t1.
   private val t0_writeValidVec =
     VecInit(t0_branches.zip(t0_branchesScIdxHitVec).zip(t0_branchesScIdxVec).zip(t0_writeTakenVec).map {
       case (((b, hit), predIdx), taken) =>
@@ -429,6 +444,9 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   private val t1_tagePred = VecInit(t1_tageCtr.map(_.isPositive))
   private val t1_commonHR = RegEnable(t0_commonHR, t0_fire)
   private val t1_startPc  = RegEnable(io.train.startPc, t0_fire)
+
+  private val t1_baselineTaken   = RegEnable(t0_baselineTaken, t0_fire)
+  private val t1_mbtbConditional = RegEnable(VecInit(t0_mbtbEntries.map(_.attribute.isConditional)), t0_fire)
 
   private val t1_bankMask     = RegEnable(t0_bankMask, t0_fire)
   private val t1_pathSetIdx   = RegEnable(VecInit(t0_pathIdx), t0_fire)
@@ -486,21 +504,45 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   /************ get new threshold************/
   private val t1_thresholdOverflowVec  = WireInit(VecInit.fill(NumWays)(false.B))
   private val t1_thresholdUnderflowVec = WireInit(VecInit.fill(NumWays)(false.B))
+  private val t1_thresholdUpdateIncVec = WireInit(VecInit.fill(NumWays)(false.B))
+  private val t1_thresholdUpdateDecVec = WireInit(VecInit.fill(NumWays)(false.B))
   private val t1_writeThresVec         = VecInit.tabulate(NumWays)(_ => ThresholdCounter.Init)
 
-  // For each reslove branch, record its update direction, whether it has been updated, and which way it has been updated to
+  // Bias trains on all SC errors and scores at/below the prediction-time gate.
+  private val t1_scWrong = VecInit(t1_branchesScIdxVec.zip(t1_writeTakenVec).map { case (lane, taken) =>
+    t1_meta.scPred(lane) =/= taken
+  })
+  private val t1_updateCandidate = VecInit(t1_branchesScIdxVec.zipWithIndex.map { case (lane, i) =>
+    t1_writeValidVec(i) && t1_meta.tagePredValid(lane) && (t1_scWrong(i) || !t1_meta.sumAboveThres(lane))
+  })
+
+  // SC4-C: pair below-gate, jointly correct predictions only for high-confidence providers.
+  // Each set bit carries one unpaired sample across resolve batches and rolling windows.
+  private val thresholdDecPending = RegInit(0.U(NumWays.W))
+  private val t1_halfDec = VecInit(t1_branchesScIdxVec.zipWithIndex.map { case (lane, i) =>
+    t1_updateCandidate(i) && !t1_scWrong(i) && t1_tageCtr(lane).isSaturate && t1_mbtbConditional(lane) &&
+    t1_baselineTaken(lane) === t1_writeTakenVec(i)
+  })
+  private val t1_halfDecMasks = t1_branchesWayIdxVec.zip(t1_halfDec).map { case (way, halfDec) =>
+    Mux(halfDec, UIntToOH(way, NumWays), 0.U(NumWays.W))
+  }
+  private val thresholdDecPendingNext = thresholdDecPending ^ ParallelXOR(t1_halfDecMasks)
+  thresholdDecPending := thresholdDecPendingNext
+
+  // The second high-confidence sample in the same way issues the decrement.
+  private val t1_needThresholdUpdate = VecInit(t1_branchesWayIdxVec.zipWithIndex.map { case (way, i) =>
+    val pendingBefore = ParallelXOR(thresholdDecPending +: t1_halfDecMasks.take(i))
+    t1_updateCandidate(i) && (!t1_halfDec(i) || pendingBefore(way))
+  })
   private val thresholdWayMask =
     VecInit(Seq.fill(ResolveEntryBranchNumber)(VecInit(Seq.fill(NumWays)(false.B))))
   private val thresholdDirMask =
     VecInit(Seq.fill(ResolveEntryBranchNumber)(VecInit(Seq.fill(NumWays)(false.B))))
-  t1_writeValidVec.zip(t1_writeTakenVec).zip(t1_branchesWayIdxVec).zip(t1_branchesScIdxVec).zipWithIndex.foreach {
-    case ((((valid, taken), writeIdx), oldIdx), i) =>
-      val scWrong = taken =/= t1_meta.scPred(oldIdx)
-      val needUpdate = valid && t1_meta.tagePredValid(oldIdx) &&
-        (scWrong || !t1_meta.sumAboveThres(oldIdx))
-      thresholdWayMask(i)(writeIdx) := needUpdate
-      thresholdDirMask(i)(writeIdx) := scWrong
+  t1_branchesWayIdxVec.zipWithIndex.foreach { case (way, i) =>
+    thresholdWayMask(i)(way) := t1_needThresholdUpdate(i)
+    thresholdDirMask(i)(way) := t1_scWrong(i)
   }
+  private val t1_thresholdValid = t1_needThresholdUpdate.asUInt.orR
   scThreshold.zip(t1_writeThresVec).zipWithIndex.foreach { case ((oldEntry, newEntry), i) =>
     val writeHit = thresholdWayMask.map(_(i))
     val writeDir = thresholdDirMask.map(_(i))
@@ -514,6 +556,8 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
       updated,
       scThreshold(i)
     )
+    t1_thresholdUpdateIncVec(i) := t1_thresholdValid && newEntry.value > oldEntry.value
+    t1_thresholdUpdateDecVec(i) := t1_thresholdValid && newEntry.value < oldEntry.value
   }
   dontTouch(t1_writeThresVec)
 
@@ -523,14 +567,7 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   )
   t1_oldPathEntries.zip(t1_writePathEntryVec).foreach {
     case (oldEntries: Vec[ScEntry], writeEntries: Vec[ScEntry]) =>
-      writeEntries := updateEntry(
-        oldEntries,
-        t1_writeValidVec,
-        t1_writeTakenVec,
-        t1_branchesWayIdxVec,
-        t1_branchesScIdxVec,
-        t1_meta
-      )
+      writeEntries := updateEntry(oldEntries, t1_writeValidVec, t1_writeTakenVec, t1_branchesWayIdxVec)
   }
   dontTouch(t1_writePathEntryVec)
 
@@ -540,14 +577,7 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   )
   t1_oldGlobalEntries.zip(t1_writeGlobalEntryVec).foreach {
     case (oldEntries: Vec[ScEntry], writeEntries: Vec[ScEntry]) =>
-      writeEntries := updateEntry(
-        oldEntries,
-        t1_writeValidVec,
-        t1_writeTakenVec,
-        t1_branchesWayIdxVec,
-        t1_branchesScIdxVec,
-        t1_meta
-      )
+      writeEntries := updateEntry(oldEntries, t1_writeValidVec, t1_writeTakenVec, t1_branchesWayIdxVec)
   }
 
   private val t1_writeBWEntryVec = WireInit(
@@ -555,23 +585,14 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   )
   t1_oldBWEntries.zip(t1_writeBWEntryVec).foreach {
     case (oldEntries: Vec[ScEntry], writeEntries: Vec[ScEntry]) =>
-      writeEntries := updateEntry(
-        oldEntries,
-        t1_writeValidVec,
-        t1_writeTakenVec,
-        t1_branchesWayIdxVec,
-        t1_branchesScIdxVec,
-        t1_meta
-      )
+      writeEntries := updateEntry(oldEntries, t1_writeValidVec, t1_writeTakenVec, t1_branchesWayIdxVec)
   }
 
   private val t1_writeImliEntryVec = updateEntry(
     t1_oldImliEntries,
     t1_writeValidVec,
     t1_writeTakenVec,
-    t1_branchesWayIdxVec,
-    t1_branchesScIdxVec,
-    t1_meta
+    t1_branchesWayIdxVec
   )
 
   // calculate bias table new entries and wayMask
@@ -582,12 +603,11 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
     VecInit(Seq.fill(t1_writeValidVec.length)(VecInit(Seq.fill(t1_oldBiasEntries.length)(false.B))))
   private val writeBiasDirMask =
     VecInit(Seq.fill(t1_writeValidVec.length)(VecInit(Seq.fill(t1_oldBiasEntries.length)(false.B))))
-  t1_writeValidVec.zip(t1_writeTakenVec).zip(t1_branchesWayIdxVec).zip(t1_branchesScIdxVec).zipWithIndex.foreach {
-    case ((((valid, taken), writeIdx), oldIdx), i) =>
+  t1_writeTakenVec.zip(t1_branchesWayIdxVec).zip(t1_branchesScIdxVec).zipWithIndex.foreach {
+    case (((taken, writeIdx), oldIdx), i) =>
       val biasWayIdx = Cat(writeIdx, t1_oldBiasLowBits(oldIdx))
-      val needUpdate = valid && t1_meta.tagePredValid(oldIdx) &&
-        (t1_meta.scPred(oldIdx) =/= taken || !t1_meta.sumAboveThres(oldIdx))
-      writeBiasWayMask(i)(biasWayIdx) := needUpdate
+      // Only history tables reinforce a correct SC override above the threshold.
+      writeBiasWayMask(i)(biasWayIdx) := t1_updateCandidate(i)
       writeBiasDirMask(i)(biasWayIdx) := taken
   }
   t1_oldBiasEntries.zip(t1_writeBiasEntryVec).zipWithIndex.foreach { case ((oldEntry, newEntry), i) =>
@@ -604,7 +624,7 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   dontTouch(writeBiasDirMask)
   dontTouch(t1_writeBiasEntryVec)
 
-  when(t1_writeValid) {
+  when(t1_thresholdValid) {
     scThreshold := t1_writeThresVec
   }
 
@@ -695,7 +715,8 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
    */
 
   // Performance sampling assumes SC stays enabled from prediction through resolve.
-  if (p(PerfCounterOptionsKey).enablePerfPrint) {
+  private val thresholdRollingPeriod = 10000
+  if (p(PerfCounterOptionsKey).enablePerfPrint || p(PerfCounterOptionsKey).enablePerfDB) {
     val s3_fire = io.stageCtrl.s3_fire && io.enable
     val s3_providerCount = RegEnable(
       PopCount(s2_hitMask.zip(s2_providerValid).map { case (hit, provider) => hit && provider }),
@@ -707,6 +728,7 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
 
     case class ResolvedBranch(
         lane:        UInt,
+        way:         UInt,
         conditional: Bool,
         hit:         Bool,
         provider:    Bool,
@@ -716,25 +738,15 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
         tageCorrect: Bool
     )
 
-    // Reconstruct the S3 direction without SC from prediction-time metadata.
-    val t0_baselineTaken = VecInit(io.train.meta.tage.entries.zip(t0_mbtbEntries).map { case (tage, mbtb) =>
-      MuxCase(
-        mbtb.counter.isPositive,
-        Seq(
-          tage.useProvider -> tage.providerTakenCtr.isPositive,
-          tage.hasAlt      -> tage.altTakenCtr.isPositive
-        )
-      )
-    })
-    val t1_baselineTaken   = RegEnable(t0_baselineTaken, t0_fire)
-    val t1_mbtbConditional = RegEnable(VecInit(t0_mbtbEntries.map(_.attribute.isConditional)), t0_fire)
     // Use the same MBTB lane as SC training, including branches it skips for updates.
     val resolved = t1_branches.zipWithIndex.map { case (branch, i) =>
       val lane        = t1_branchesScIdxVec(i)
+      val way         = t1_branchesWayIdxVec(i)
       val conditional = t1_fire && branch.valid && branch.bits.attribute.isConditional
       val hit         = conditional && t1_branchesScIdxHitVec(i) && t1_mbtbConditional(lane)
       ResolvedBranch(
         lane,
+        way,
         conditional,
         hit,
         hit && t1_meta.tagePredValid(lane),
@@ -753,6 +765,11 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
         countResolved(s"$name${lane}")(branch => branch.lane === lane.U && event(branch))
       }
 
+    def countByWay(name: String)(event: ResolvedBranch => Bool): Unit =
+      for (way <- 0 until NumWays) {
+        countResolved(s"$name${way}")(branch => branch.way === way.U && event(branch))
+      }
+
     val used   = (branch: ResolvedBranch) => branch.provider && branch.useSc
     val unused = (branch: ResolvedBranch) => branch.provider && !branch.useSc
 
@@ -764,6 +781,45 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
     countResolved("total_resolved_not_use_sc")(unused)
     countByLane("t1_use_sc")(used)
     countByLane("t1_not_use_sc")(unused)
+    countByWay("threshold_use_sc")(used)
+    countByWay("threshold_not_use_sc")(unused)
+
+    // Use prediction-time provider confidence and count each request before same-way aggregation.
+    def countByConfidence(name: String)(matches: SaturateCounter => Bool): Unit = {
+      val inClass  = resolved.map(branch => matches(t1_tageCtr(branch.lane)))
+      val provider = resolved.indices.map(i => inClass(i) && resolved(i).provider)
+      val inc = PopCount(resolved.indices.map(i => inClass(i) && t1_needThresholdUpdate(i) && t1_scWrong(i)))
+      val dec = PopCount(resolved.indices.map(i => inClass(i) && t1_needThresholdUpdate(i) && !t1_scWrong(i)))
+      XSPerfAccumulate(s"total_resolved_provider_$name", PopCount(provider))
+      XSPerfAccumulate(s"threshold_attempt_inc_$name", inc)
+      XSPerfAccumulate(s"threshold_attempt_dec_$name", dec)
+      if (p(PerfCounterOptionsKey).enablePerfPrint) {
+        def countOutcome(event: String)(matchesEvent: ResolvedBranch => Bool): Unit = {
+          val hits = resolved.indices.map(i => inClass(i) && matchesEvent(resolved(i)))
+          XSPerfAccumulate(s"${event}_$name", PopCount(hits))
+        }
+
+        countOutcome("total_resolved_use_sc")(used)
+        countOutcome("total_sc_correct_tage_wrong")(b => used(b) && b.scCorrect && !b.tageCorrect)
+        countOutcome("total_sc_wrong_tage_correct")(b => used(b) && !b.scCorrect && b.tageCorrect)
+        countOutcome("total_not_use_sc_correct_tage_wrong")(b => unused(b) && b.scCorrect && !b.tageCorrect)
+        countOutcome("total_not_use_sc_wrong_tage_correct")(b => unused(b) && !b.scCorrect && b.tageCorrect)
+
+        // Attribute requests to the physical threshold way before same-cycle cancellation.
+        for (way <- 0 until NumWays) {
+          val hit    = resolved.indices.map(i => inClass(i) && thresholdWayMask(i)(way))
+          val wayInc = PopCount(hit.indices.map(i => hit(i) && t1_scWrong(i)))
+          val wayDec = PopCount(hit.indices.map(i => hit(i) && !t1_scWrong(i)))
+          XSPerfAccumulate(s"threshold_attempt_inc_${name}_way$way", wayInc)
+          XSPerfAccumulate(s"threshold_attempt_dec_${name}_way$way", wayDec)
+        }
+      }
+      XSPerfRolling(s"rolling_sc_threshold_attempt_inc_$name", inc, thresholdRollingPeriod, clock, reset)
+      XSPerfRolling(s"rolling_sc_threshold_attempt_dec_$name", dec, thresholdRollingPeriod, clock, reset)
+    }
+    countByConfidence("high")(_.isSaturate)
+    countByConfidence("mid")(_.isMid)
+    countByConfidence("low")(_.isWeak)
 
     for {
       scCorrect   <- Seq(true, false)
@@ -776,7 +832,17 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
         (branch.scCorrect === scCorrect.B) &&
           (branch.tageCorrect === tageCorrect.B)
       countByLane(name)(branch => used(branch) && outcome(branch))
-      countResolved(s"total_$name")(branch => used(branch) && outcome(branch))
+      val usedCount   = PopCount(resolved.map(branch => used(branch) && outcome(branch)))
+      val unusedCount = PopCount(resolved.map(branch => unused(branch) && outcome(branch)))
+      XSPerfAccumulate(s"total_$name", usedCount)
+      XSPerfAccumulate(s"total_not_use_$name", unusedCount)
+      if (scCorrect != tageCorrect) {
+        XSPerfRolling(s"rolling_$name", usedCount, thresholdRollingPeriod, clock, reset)
+      }
+      // Count both sources of raw decrement candidates before high-confidence pairing.
+      if (scCorrect) {
+        XSPerfRolling(s"rolling_not_use_$name", unusedCount, thresholdRollingPeriod, clock, reset)
+      }
     }
 
     countResolved("total_sc_correct")(branch => used(branch) && branch.scCorrect)
@@ -839,8 +905,70 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   }
   XSPerfAccumulate("total_sc_train", changedScWays.reduce(_ || _))
 
-  XSPerfAccumulate("threshold_try_overflow", Mux(t1_writeValid, PopCount(t1_thresholdOverflowVec), 0.U))
-  XSPerfAccumulate("threshold_try_underflow", Mux(t1_writeValid, PopCount(t1_thresholdUnderflowVec), 0.U))
+  private val thresholdWindowEnd = if (p(PerfCounterOptionsKey).enablePerfDB) {
+    chisel3.util.Counter(true.B, thresholdRollingPeriod)._2
+  } else false.B
+
+  if (p(PerfCounterOptionsKey).enablePerfPrint) {
+    // A training bundle shares a read across its branches. Count it once, even after a stall.
+    val readForUsed = t0_writeValidVec.zip(t0_branchesScIdxVec).map { case (valid, lane) =>
+      valid && t0_meta.useScPred(lane)
+    }.reduce(_ || _)
+    XSPerfAccumulate("train_read_bundles", t0_fire && t0_needWrite)
+    XSPerfAccumulate("train_read_only_unused_sc", t0_fire && t0_needWrite && !readForUsed)
+
+    XSPerfAccumulate("threshold_sample_cycles", io.enable)
+    // Dump the state after this cycle's requests, including the one carried across warmup.
+    XSPerfReference("threshold_half_dec_pending_mask", thresholdDecPendingNext)
+    for (way <- 0 until NumWays) {
+      val samples = t1_halfDecMasks.map(_(way))
+      val pairs   = samples.indices.map(i => samples(i) && t1_needThresholdUpdate(i))
+      XSPerfAccumulate(s"threshold_half_dec_samples_way$way", PopCount(samples))
+      XSPerfAccumulate(s"threshold_half_dec_pairs_way$way", PopCount(pairs))
+
+      // Match the existing minimum by sampling the register each enabled cycle.
+      val value = scThreshold(way).value
+      XSPerfMax(s"threshold_way$way", value, io.enable)
+      XSPerfAccumulate(s"threshold_way${way}_sum", Mux(io.enable, value, 0.U))
+      XSPerfAccumulate(s"threshold_way${way}_at_floor_cycles", io.enable && value === MinThreshold.U)
+      XSPerfAccumulate(s"threshold_way${way}_above_init_cycles", io.enable && value > ThresholdInit.U)
+      XSPerfReference(s"threshold_way${way}_end", t1_writeThresVec(way).value)
+    }
+  }
+
+  for (way <- 0 until NumWays) {
+    val writeHit = thresholdWayMask.map(_(way))
+    val writeDir = thresholdDirMask.map(_(way))
+    val thresholdAttemptInc = PopCount(writeHit.zip(writeDir).map { case (hit, dir) => hit && dir })
+    val thresholdAttemptDec = PopCount(writeHit.zip(writeDir).map { case (hit, dir) => hit && !dir })
+    XSPerfAccumulate(s"threshold_attempt_inc_way$way", thresholdAttemptInc)
+    XSPerfAccumulate(s"threshold_attempt_dec_way$way", thresholdAttemptDec)
+    XSPerfAccumulate(s"threshold_update_inc_way$way", t1_thresholdUpdateIncVec(way))
+    XSPerfAccumulate(s"threshold_update_dec_way$way", t1_thresholdUpdateDecVec(way))
+    val underflow = t1_thresholdValid && t1_thresholdUnderflowVec(way)
+    val overflow  = t1_thresholdValid && t1_thresholdOverflowVec(way)
+    XSPerfAccumulate(s"threshold_underflow_way$way", underflow)
+    XSPerfAccumulate(s"threshold_overflow_way$way", overflow)
+    XSPerfMin(s"threshold_way$way", scThreshold(way).value, io.enable)
+
+    // Rolling sums its inputs. Sample the post-update threshold only on the last cycle of each window.
+    XSPerfSeqRolling(
+      "rolling_sc_threshold",
+      true.B,
+      Seq(
+        (s"value_way$way", thresholdWindowEnd, t1_writeThresVec(way).value),
+        (s"attempt_inc_way$way", true.B, thresholdAttemptInc),
+        (s"attempt_dec_way$way", true.B, thresholdAttemptDec),
+        (s"underflow_way$way", underflow),
+        (s"overflow_way$way", overflow)
+      ),
+      thresholdRollingPeriod,
+      clock,
+      reset
+    )
+  }
+  XSPerfAccumulate("threshold_try_overflow", Mux(t1_thresholdValid, PopCount(t1_thresholdOverflowVec), 0.U))
+  XSPerfAccumulate("threshold_try_underflow", Mux(t1_thresholdValid, PopCount(t1_thresholdUnderflowVec), 0.U))
 
   dontTouch(s2_sumPercsum)
   dontTouch(s2_totalPercsum)
