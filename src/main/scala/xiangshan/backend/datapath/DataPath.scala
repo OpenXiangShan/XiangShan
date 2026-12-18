@@ -111,8 +111,6 @@ class DataPath(implicit p: Parameters, params: BackendParams, param: SchdBlockPa
           arbInSeq(srcIdx).valid := intRFBankRen(iqIdx)(exuIdx).get(srcIdx).asUInt.orR
           arbInSeq(srcIdx).bits.bankValidVec.foreach(_ := intRFBankRen(iqIdx)(exuIdx).get(srcIdx))
           arbInSeq(srcIdx).bits.addr := fromIQDeqOg1Payload(iqIdx)(exuIdx).psrc(srcIdx)
-          arbInSeq(srcIdx).bits.robIdx := fromIQ(iqIdx)(exuIdx).bits.robIdx
-          arbInSeq(srcIdx).bits.chanelIdx := fromIQ(iqIdx)(exuIdx).bits.chanelIdx
           arbInSeq(srcIdx).bits.issueValid := fromIQ(iqIdx)(exuIdx).valid
         } else {
           arbInSeq(srcIdx).valid := false.B
@@ -128,8 +126,6 @@ class DataPath(implicit p: Parameters, params: BackendParams, param: SchdBlockPa
         if (srcIndices.contains(srcIdx)) {
           arbInSeq(srcIdx).valid := fpRFRen(iqIdx)(exuIdx).get(srcIdx)
           arbInSeq(srcIdx).bits.addr := fromIQDeqOg1Payload(iqIdx)(exuIdx).psrc(srcIdx)
-          arbInSeq(srcIdx).bits.robIdx := fromIQ(iqIdx)(exuIdx).bits.robIdx
-          arbInSeq(srcIdx).bits.chanelIdx := fromIQ(iqIdx)(exuIdx).bits.chanelIdx
           arbInSeq(srcIdx).bits.issueValid := fromIQ(iqIdx)(exuIdx).valid
         } else {
           arbInSeq(srcIdx).valid := false.B
@@ -146,8 +142,6 @@ class DataPath(implicit p: Parameters, params: BackendParams, param: SchdBlockPa
         if (srcIndices.contains(srcIdx)) {
           arbInSeq(srcIdx).valid := vecRFRen(iqIdx)(exuIdx).get(srcIdx)
           arbInSeq(srcIdx).bits.addr := fromIQDeqOg1Payload(iqIdx)(exuIdx).psrc(srcIdx)
-          arbInSeq(srcIdx).bits.robIdx := fromIQ(iqIdx)(exuIdx).bits.robIdx
-          arbInSeq(srcIdx).bits.chanelIdx := fromIQ(iqIdx)(exuIdx).bits.chanelIdx
           arbInSeq(srcIdx).bits.issueValid := fromIQ(iqIdx)(exuIdx).valid
         } else {
           arbInSeq(srcIdx).valid := false.B
@@ -161,8 +155,6 @@ class DataPath(implicit p: Parameters, params: BackendParams, param: SchdBlockPa
     arbInSeq2.zipWithIndex.foreach { case (arbInSeq, exuIdx) =>
       arbInSeq.headOption.foreach(_.valid := v0RFRen(iqIdx)(exuIdx).get)
       arbInSeq.headOption.foreach(_.bits.addr := fromIQDeqOg1Payload(iqIdx)(exuIdx).psrcV0.get)
-      arbInSeq.headOption.foreach(_.bits.robIdx := fromIQ(iqIdx)(exuIdx).bits.robIdx)
-      arbInSeq.headOption.foreach(_.bits.chanelIdx := fromIQ(iqIdx)(exuIdx).bits.chanelIdx)
       arbInSeq.headOption.foreach(_.bits.issueValid := fromIQ(iqIdx)(exuIdx).valid)
     }
   }
@@ -171,8 +163,6 @@ class DataPath(implicit p: Parameters, params: BackendParams, param: SchdBlockPa
     arbInSeq2.zipWithIndex.foreach { case (arbInSeq, exuIdx) =>
       arbInSeq.headOption.foreach(_.valid := vlRFRen(iqIdx)(exuIdx).get)
       arbInSeq.headOption.foreach(_.bits.addr := fromIQDeqOg1Payload(iqIdx)(exuIdx).psrcVl.get)
-      arbInSeq.headOption.foreach(_.bits.robIdx := fromIQ(iqIdx)(exuIdx).bits.robIdx)
-      arbInSeq.headOption.foreach(_.bits.chanelIdx := fromIQ(iqIdx)(exuIdx).bits.chanelIdx)
       arbInSeq.headOption.foreach(_.bits.issueValid := fromIQ(iqIdx)(exuIdx).valid)
     }
   }
@@ -610,8 +600,12 @@ class DataPath(implicit p: Parameters, params: BackendParams, param: SchdBlockPa
       s0.bits.debug_seqNum.foreach(x => PerfCCT.updateInstPos(x, PerfCCT.InstPos.AtIssueArb.id.U, s0.valid, clock, reset))
       s1_data.debug_seqNum.foreach(x => PerfCCT.updateInstPos(x, PerfCCT.InstPos.AtIssueReadReg.id.U, s1_valid, clock, reset))
 
+      val physicalFpReadReady = if (param.isIntSchd && i < fromIntIQ.size && s0.bits.exuParams.readFpRf) {
+        io.physicalFpReadReady.get(i)(j)
+      } else true.B
       for (k <- s0.bits.dataSources.indices) {
-        rdSrcsNotBlock(i)(j)(k) := intRdArbWinner(i)(j)(k) && fpRdArbWinner(i)(j)(k) && vfRdArbWinner(i)(j)(k)
+        val localFpReadReady = if (param.isIntSchd && i < fromIntIQ.size) true.B else fpRdArbWinner(i)(j)(k)
+        rdSrcsNotBlock(i)(j)(k) := intRdArbWinner(i)(j)(k) && localFpReadReady && vfRdArbWinner(i)(j)(k)
       }
       rdNotBlock(i)(j) := (s0.bits.dataSources zip rdSrcsNotBlock(i)(j)).map {
         case (source, srcNotBlock) =>
@@ -641,7 +635,8 @@ class DataPath(implicit p: Parameters, params: BackendParams, param: SchdBlockPa
       // same name, need shift logic, not simple connection
       s1_data.loadDependency.foreach(_ := s0.bits.loadDependency.get.map(_ << 1))
       // timing Optimize, clock gate can use RegNext(s0.valid)
-      s0.ready := notBlock && !s0_cancel
+      // The FP data consumed at S1 comes from FltRegion's shared read port.
+      s0.ready := notBlock && !s0_cancel && physicalFpReadReady
       // IQ(s0) --[Ctrl]--> s1Reg ---------- end
     }
   }
@@ -861,6 +856,10 @@ class DataPathIO()(implicit p: Parameters, params: BackendParams, param: SchdBlo
   val toVfIQ = MixedVec(vecSchdParams.issueBlockParams.map(_.genOGRespBundle))
 
   val toVecExcpMod = Option.when(param.isVecSchd)(Output(new VprfToExcpMod(maxMergeNumPerCycle * 2)))
+
+  val physicalFpReadReady = Option.when(param.isIntSchd)(Input(MixedVec(
+    intSchdParams.issueBlockParams.map(iq => Vec(iq.exuBlockParams.size, Bool()))
+  )))
 
   val fpRfRdataIn = Option.when(param.isIntSchd)(Input(Vec(params.numPregRd(FpData()), UInt(fpSchdParams.rfDataWidth.W))))
 

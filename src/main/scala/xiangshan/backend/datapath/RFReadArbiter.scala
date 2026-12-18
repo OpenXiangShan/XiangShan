@@ -10,9 +10,6 @@ import xiangshan.backend.datapath.DataConfig._
 import xiangshan.backend.datapath.RdConfig._
 import xiangshan.backend.regfile.PregParams
 import utility._
-import xiangshan.XSCoreParamsKey
-import xiangshan.backend.rob.RobPtr
-import yunsuan.vector.LZD
 
 case class RFRdArbParams(
   inRdCfgs: Seq3[RdConfig],
@@ -32,8 +29,6 @@ case class RFRdArbParams(
 class RFArbiterBundle(var rdCfg: Option[RdConfig], pregWidth: Int, numBank: Int = 1)(implicit p: Parameters) extends Bundle {
   val bankValidVec = Option.when(numBank > 1)(Vec(numBank, Bool()))
   val addr       = UInt(pregWidth.W)
-  val robIdx     = new RobPtr
-  val chanelIdx  = UInt(log2Up(p(XSCoreParamsKey).RenameWidth).W)
   val issueValid = Bool()
 
   def this(rdCfg_ : RdConfig, pregWidth_ : Int, numBank_ : Int)(implicit p: Parameters) = this(Some(rdCfg_), pregWidth_,  numBank_)
@@ -41,62 +36,26 @@ class RFArbiterBundle(var rdCfg: Option[RdConfig], pregWidth: Int, numBank: Int 
   def this(pregWidth_ :Int)(implicit p: Parameters) = this(None, pregWidth_)
 }
 
-class OldestArbiterIO(pregWidth: Int, n: Int)(implicit p: Parameters) extends Bundle {
+class RFPortArbiterIO(pregWidth: Int, n: Int)(implicit p: Parameters) extends Bundle {
   val in  = Flipped(Vec(n, Decoupled(new RFArbiterBundle(pregWidth))))
   val out = Valid(new RFArbiterBundle(pregWidth))
 }
-// use robIdx to check age in T0, and adjustment priority in T2
-class OldestArbiter(pregWidth: Int, n: Int)(implicit p: Parameters) extends Module {
-  val io = IO(new OldestArbiterIO(pregWidth, n))
+/** Inputs are sorted by configured priority. An idle input must not block its other banks. */
+class RFPortArbiter(pregWidth: Int, n: Int)(implicit p: Parameters) extends Module {
+  val io = IO(new RFPortArbiterIO(pregWidth, n))
   if (n == 1) {
     io.out.valid := io.in.head.valid
     io.out.bits := io.in.head.bits
     io.in.head.ready := true.B
   }
   else {
-    val validVec = io.in.map(_.valid)
-    val validVecReg = RegNext(VecInit(io.in.map(x => x.valid)), VecInit.tabulate(n)(i => false.B))
-    val robIdxVecReg = RegNext(VecInit(io.in.map(x => x.bits.robIdx)))
-    val chanelIdxVecReg = RegNext(VecInit(io.in.map(x => x.bits.chanelIdx)))
-    val priorityVecReg = RegInit(VecInit((0 until n).map(i => (1 << i).U(n.W))))
-    val mergePriority = validVec.zip(priorityVecReg).map(x => Mux(x._1, x._2, 0.U)).reduce(_ | _)
-    val lzdMergePriority = LZD(Reverse(mergePriority))
-    val lzdHit = Wire(Vec(n, Bool()))
-    for (i <- 0 until n) {
-      // count valid and older than other num
-      val otherValidVec = validVecReg.zipWithIndex.filter(_._2 != i).map(_._1)
-      val otherRobIdxVec = robIdxVecReg.zipWithIndex.filter(_._2 != i).map(_._1)
-      val otherChanelIdxVec = chanelIdxVecReg.zipWithIndex.filter(_._2 != i).map(_._1)
-      val indexLowerInvalidVec = validVecReg.zipWithIndex.filter(_._2 < i).map(!_._1)
-      val olderThanOtherNum = PopCount(otherRobIdxVec.zip(otherChanelIdxVec).map {
-        case (thatRobidx, thatChanelIdx) =>
-          robIdxVecReg(i).isBeforeWithChannel(thatRobidx, chanelIdxVecReg(i), thatChanelIdx)
-      }.zip(otherValidVec).map(x => x._1 || !x._2))
-      val otherValidNum = PopCount(otherValidVec)
-      dontTouch(olderThanOtherNum)
-      dontTouch(otherValidNum)
-      val indexLowerInvalidNum = if (i == 0) 0.U else PopCount(indexLowerInvalidVec)
-//      when(validVecReg(i)){
-//        val minPriority = (1.U << (n-1))
-//        priorityVecReg(i) := minPriority >> olderThanOtherNum
-//      }.otherwise{
-//        priorityVecReg(i) := 1.U << (otherValidNum + indexLowerInvalidNum)
-//      }
-      when(validVecReg(i) && (otherValidNum > 0.U)){
-        val minPriority = (1.U << (n - 1))
-        priorityVecReg(i) := minPriority >> olderThanOtherNum
-      }.otherwise{
-        priorityVecReg(i) := 1.U << Mux(otherValidNum > 1.U, otherValidNum + indexLowerInvalidNum, i.U)
-      }
-      assert(PopCount(priorityVecReg(i)) === 1.U, s"priorityRegVec_$i must be one hot")
-      assert(PopCount(priorityVecReg.map(x => x === priorityVecReg(i))) === 1.U, s"priorityVecReg must be different")
-
-      val lzdPriority = LZD(Reverse(priorityVecReg(i)))
-      lzdHit(i) := lzdPriority === lzdMergePriority
-      io.in(i).ready := !io.in(i).valid || lzdHit(i)
+    val valid = VecInit(io.in.map(_.valid)).asUInt
+    val grant = PriorityEncoderOH(valid)
+    for ((in, i) <- io.in.zipWithIndex) {
+      in.ready := !in.valid || grant(i)
     }
-    io.out.valid := validVec.reduce(_ | _)
-    io.out.bits := Mux1H(lzdHit, io.in.map(_.bits))
+    io.out.valid := valid.orR
+    io.out.bits := Mux1H(grant.asBools, io.in.map(_.bits))
   }
 }
 
@@ -125,9 +84,9 @@ abstract class RFReadArbiterBase(val params: RFRdArbParams)(implicit p: Paramete
     .flatten.flatten
     .groupBy(_.bits.rdCfg.get.port)
     .map(x => (x._1, x._2.sortBy(_.bits.rdCfg.get.priority).toSeq))
-  protected val arbiters: Seq[Option[OldestArbiter]] = portRange.map { portIdx =>
+  protected val arbiters: Seq[Option[RFPortArbiter]] = portRange.map { portIdx =>
     Option.when(inGroup.isDefinedAt(portIdx))(
-      Module(new OldestArbiter(pregWidth, inGroup(portIdx).size))
+      Module(new RFPortArbiter(pregWidth, inGroup(portIdx).size))
     )
   }
 
@@ -202,9 +161,9 @@ abstract class RFBankReadArbiterBase(val params: RFRdArbParams)(implicit p: Para
     .flatten.flatten
     .groupBy(_.bits.rdCfg.get.port)
     .map(x => (x._1, x._2.sortBy(_.bits.rdCfg.get.priority).toSeq))
-  protected val arbiters: Seq[Option[Seq[OldestArbiter]]] = portRange.map { portIdx =>
+  protected val arbiters: Seq[Option[Seq[RFPortArbiter]]] = portRange.map { portIdx =>
     Option.when(inGroup.isDefinedAt(portIdx))(
-      Seq.fill(params.pregParams.numBank)(Module(new OldestArbiter(pregWidth - bankAddrWidth, inGroup(portIdx).size)))
+      Seq.fill(params.pregParams.numBank)(Module(new RFPortArbiter(pregWidth - bankAddrWidth, inGroup(portIdx).size)))
     )
   }
 
@@ -214,8 +173,6 @@ abstract class RFBankReadArbiterBase(val params: RFRdArbParams)(implicit p: Para
           arbiter.io.in.zip(inGroup(portIdx)).zipWithIndex.foreach { case ((arbiterIn, ioIn), idx) =>
             arbiterIn.valid := (if(params.pregParams.numBank == 1) ioIn.valid else ioIn.bits.bankValidVec.get(i))
             arbiterIn.bits.addr := pregParams.bankAddr(ioIn.bits.addr)
-            arbiterIn.bits.robIdx := ioIn.bits.robIdx
-            arbiterIn.bits.chanelIdx := ioIn.bits.chanelIdx
             arbiterIn.bits.issueValid := ioIn.bits.issueValid
             ioIn.ready := arbiters.get.map(x => x.io.in(idx).ready).reduce(_ && _)
           }
