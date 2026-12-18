@@ -120,6 +120,14 @@ class StoreAddrIO(implicit p: Parameters) extends MemBlockBundle {
   * means this write request need to write whole cacheline.
   * */
   val wlineflag          = Bool() // store write the whole cache line.
+  // For cbo.*, vaddr is aligned to the 16B word for SQ internal use; this keeps
+  // the original effective-address offset so xtval can report rs1 exactly.
+  val cboOffset          = UInt(log2Up(VLEN / 8).W)
+  // Pointer masking only changes effective-address bits above bit 47
+  // (PMLEN16 sign-extends bit 47, PMLEN7 bit 56), so the masked tag bits
+  // above bit 47 are enough, with cboOffset, to rebuild the exact cbo.*
+  // effective address for xtval while vaddr stays raw for load forwarding.
+  val cboVaTag           = UInt(math.max(VAddrBits - 48, 1).W)
 
   // misalign
   val isUnalign   = Bool()

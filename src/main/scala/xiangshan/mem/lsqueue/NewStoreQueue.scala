@@ -127,6 +127,11 @@ class SQDataEntryBundle(implicit p: Parameters) extends MemBlockBundle {
 
   val memoryType               = MemoryType()
   val cboType                  = CboType()
+  // Original cbo.* effective-address offset within the 16B word; vaddr itself is
+  // stored 16B-aligned for cbo.*, so xtval reconstruction needs this.
+  val cboOffset                = UInt(log2Up(VLEN / 8).W)
+  // Pointer-masked effective-address bits above bit 47 (see StoreAddrIO).
+  val cboVaTag                 = UInt(math.max(VAddrBits - 48, 1).W)
   val prefetch                 = Bool() //TODO: need it ?
   val isHyper                  = Bool()
 
@@ -1142,7 +1147,21 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
     io.exceptionInfo.bits.robIdx       := io.fromVirtualStoreQueue.headRobIdx
     io.exceptionInfo.bits.exceptionVec extendFrom writeBackToRob.exceptionVec
     // TODO: why not fullVaddr and why don't have gpaddr ?
-    io.exceptionInfo.bits.vaddr        := dataEntries.head.vaddr
+    // cbo.* entries keep the raw 16B-aligned vaddr so the virtual CAM stays
+    // consistent with raw load query addresses; rebuild the exact
+    // pointer-masked effective address for xtval from the sideband tag bits
+    // above bit 47 plus the aligned-out offset. Bits [47:offset] of the raw
+    // and masked addresses are identical under every PMLEN setting.
+    val cboXtval = if (VAddrBits > 48) {
+      Cat(
+        dataEntries.head.cboVaTag,
+        dataEntries.head.vaddr(47, DCacheVWordOffset),
+        dataEntries.head.cboOffset
+      )
+    } else {
+      Cat(dataEntries.head.vaddr(VAddrBits - 1, DCacheVWordOffset), dataEntries.head.cboOffset)
+    }
+    io.exceptionInfo.bits.vaddr        := Mux(headCtrlEntry.isCbo, cboXtval, dataEntries.head.vaddr)
     io.exceptionInfo.bits.gpaddr       := 0.U.asTypeOf(io.exceptionInfo.bits.gpaddr)
     io.exceptionInfo.bits.isForVSnonLeafPTE := false.B
     io.exceptionInfo.bits.vaNeedExt    := true.B
@@ -2010,6 +2029,8 @@ class PhysicalStoreQueue(implicit p: Parameters) extends PhysicalStoreQueueBase 
     when(storeAddrIn.fire && (!storeAddrIn.bits.isLastRequest || !storeAddrIn.bits.cross16Byte)){
       // the second paddr of cross16Byte request will be write to unalign queue
       dataEntries(stWbIdx).vaddr     := storeAddrIn.bits.vaddr
+      dataEntries(stWbIdx).cboOffset := storeAddrIn.bits.cboOffset
+      dataEntries(stWbIdx).cboVaTag  := storeAddrIn.bits.cboVaTag
       dataEntries(stWbIdx).paddrHigh := storeAddrIn.bits.paddr(PAddrBits - 1, PageOffsetWidth)
       // StoreQueue later rotates byteMask by address offset, so vector continuous stores keep it offset-free here.
       dataEntries(stWbIdx).byteMask  := Mux(
