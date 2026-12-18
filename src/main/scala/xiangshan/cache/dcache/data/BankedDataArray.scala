@@ -307,13 +307,14 @@ abstract class AbstractBankedDataArray(implicit p: Parameters) extends DCacheMod
   // context and register one correctable/uncorrectable result for S3.
   protected def registerLoadDataEcc(
     bank_correctable: Vec[Vec[Vec[Bool]]],
-    bank_uncorrectable: Vec[Vec[Vec[Bool]]]
+    bank_uncorrectable: Vec[Vec[Vec[Bool]]],
+    readBankMasks: Seq[UInt]
   ): Unit = {
     for (i <- 0 until LoadPipelineWidth) {
       val read = io.read(i)
       val readAccepted = RegNext(read.fire) && !io.bank_conflict_slow(i)
       val divIndex = RegEnable(addr_to_dcache_div(read.bits.addr), read.fire)
-      val bankMask = RegEnable(read.bits.bankMask, read.fire)
+      val bankMask = RegEnable(readBankMasks(i), read.fire)
       val wayMask = RegEnable(read.bits.way_en, read.fire)
 
       val correctable = selectedLoadDataError(bank_correctable, divIndex, bankMask, wayMask)
@@ -603,7 +604,7 @@ class SramedDataArray(implicit p: Parameters) extends AbstractBankedDataArray {
 
   // read result: expose banked read result
   // TODO: clock gate
-  registerLoadDataEcc(bank_correctable, bank_uncorrectable)
+  registerLoadDataEcc(bank_correctable, bank_uncorrectable, io.read.map(_.bits.bankMask))
   (0 until LoadPipelineWidth).map(i => {
     // io.read_resp(i) := read_result(RegNext(bank_addrs(i)))(RegNext(OHToUInt(way_en(i))))
     val r_div_addr  = RegEnable(div_addrs(i), io.read(i).fire)
@@ -692,6 +693,28 @@ class BankedDataArray(implicit p: Parameters) extends AbstractBankedDataArray {
   // Keep precise readline bank conflicts enabled for the 32x2B path.
   val ReduceReadlineConflict = true
 
+  // Fold the six set bits within a 4 KiB page into a permutation of the four
+  // 16-byte groups. The same XOR restores line order on the response path.
+  private def groupHash(addr: UInt): UInt = {
+    if (cacheParams.enableBankSwizzle) {
+      require(DCacheBanks == 32 && DCacheVWordBankCount == 8 && DCacheSetBits >= 6)
+      val set = addr_to_dcache_set(addr)
+      set(1, 0) ^ set(3, 2) ^ set(5, 4)
+    } else 0.U(2.W)
+  }
+
+  private def swizzle[T <: Data](banks: Vec[T], hash: UInt): Vec[T] = {
+    if (cacheParams.enableBankSwizzle) {
+      (0 until 2).foldLeft(banks) { (prev, bit) =>
+        val flip = DCacheVWordBankCount << bit
+        VecInit((0 until DCacheBanks).map(i => Mux(hash(bit), prev(i ^ flip), prev(i))))
+      }
+    } else banks
+  }
+
+  private def physicalMask(mask: UInt, hash: UInt): UInt =
+    swizzle(VecInit(mask.asBools), hash).asUInt
+
   io.write.ready := true.B
   io.write_dup.foreach(_.ready := true.B)
 
@@ -710,7 +733,6 @@ class BankedDataArray(implicit p: Parameters) extends AbstractBankedDataArray {
   val div_addrs = Wire(Vec(LoadPipelineWidth, UInt()))
   val div_addrs_dup = Wire(Vec(LoadPipelineWidth, UInt()))
   val bank_addrs = Wire(Vec(LoadPipelineWidth, Vec(DCacheVWordBankCount, UInt(log2Up(DCacheBanks).W))))
-  val bank_addrs_dup = Wire(Vec(LoadPipelineWidth, Vec(DCacheVWordBankCount, UInt(log2Up(DCacheBanks).W))))
   val way_en_reg = Wire(Vec(LoadPipelineWidth, io.read(0).bits.way_en.cloneType))
   val set_addrs_reg = Wire(Vec(LoadPipelineWidth, UInt()))
   val set_addrs_dup_reg = Wire(Vec(LoadPipelineWidth, UInt()))
@@ -719,8 +741,14 @@ class BankedDataArray(implicit p: Parameters) extends AbstractBankedDataArray {
   val line_div_addr = addr_to_dcache_div(io.readline.bits.addr)
   val line_way_en = io.readline.bits.way_en
 
-  val write_bank_mask_reg = RegEnable(io.write.bits.wmask, io.write.valid)
-  val write_data_reg = RegEnable(io.write.bits.data, io.write.valid)
+  private val loadHash = io.read.map(r => groupHash(r.bits.addr))
+  private val loadMasks = io.read.zip(loadHash).map { case (r, hash) => physicalMask(r.bits.bankMask, hash) }
+  private val lineHash = groupHash(io.readline.bits.addr)
+  private val lineMask = physicalMask(io.readline.bits.rmask, lineHash)
+  private val writeHash = groupHash(io.write.bits.addr)
+  private val writeData = swizzle(io.write.bits.data, writeHash)
+  val write_bank_mask_reg = RegEnable(physicalMask(io.write.bits.wmask, writeHash), io.write.valid)
+  val write_data_reg = RegEnable(writeData, io.write.valid)
   val write_valid_reg = RegNext(io.write.valid)
   val write_valid_dup_reg = io.write_dup.map(x => RegNext(x.valid))
   val write_wayen_dup_reg = io.write_dup.map(x => RegEnable(x.bits.way_en, x.valid))
@@ -734,13 +762,11 @@ class BankedDataArray(implicit p: Parameters) extends AbstractBankedDataArray {
   (0 until LoadPipelineWidth).map(rport_index => {
     div_addrs(rport_index) := addr_to_dcache_div(io.read(rport_index).bits.addr)
     div_addrs_dup(rport_index) := addr_to_dcache_div(io.read(rport_index).bits.addr_dup)
-    val bankAddrVWordBase = addrToVWordBankBase(io.read(rport_index).bits.addr)
-    val bankAddrDupVWordBase = addrToVWordBankBase(io.read(rport_index).bits.addr_dup)
+    val bankXorMask = loadHash(rport_index) << log2Ceil(DCacheVWordBankCount)
+    val bankAddrVWordBase = addrToVWordBankBase(io.read(rport_index).bits.addr) ^ bankXorMask
     (0 until DCacheVWordBankCount).foreach { bankOffset =>
       bank_addrs(rport_index)(bankOffset) :=
         (bankAddrVWordBase + bankOffset.U)(log2Up(DCacheBanks) - 1, 0)
-      bank_addrs_dup(rport_index)(bankOffset) :=
-        (bankAddrDupVWordBase + bankOffset.U)(log2Up(DCacheBanks) - 1, 0)
     }
     set_addrs(rport_index) := addr_to_dcache_div_set(io.read(rport_index).bits.addr)
     set_addrs_dup(rport_index) := addr_to_dcache_div_set(io.read(rport_index).bits.addr_dup)
@@ -760,7 +786,7 @@ class BankedDataArray(implicit p: Parameters) extends AbstractBankedDataArray {
     } else {
       io.read(x).valid && io.read(y).valid &&
       div_addrs(x) === div_addrs(y) &&
-      (io.read(x).bits.bankMask & io.read(y).bits.bankMask) =/= 0.U &&
+      (loadMasks(x) & loadMasks(y)) =/= 0.U &&
       set_addrs(x) =/= set_addrs(y)
     }
   }
@@ -783,7 +809,7 @@ class BankedDataArray(implicit p: Parameters) extends AbstractBankedDataArray {
   (0 until LoadPipelineWidth).foreach { i =>
     val judge = if (ReduceReadlineConflict) {
       io.read(i).valid &&
-      (io.readline.bits.rmask & io.read(i).bits.bankMask) =/= 0.U &&
+      (lineMask & loadMasks(i)) =/= 0.U &&
       div_addrs(i) === line_div_addr &&
       set_addrs(i) =/= line_set_addr
     } else {
@@ -798,11 +824,11 @@ class BankedDataArray(implicit p: Parameters) extends AbstractBankedDataArray {
     io.read(x).valid &&
     write_valid_reg &&
     div_addrs(x) === write_div_addr_dup_reg.head &&
-    (write_bank_mask_reg & io.read(x).bits.bankMask) =/= 0.U
+    (write_bank_mask_reg & loadMasks(x)) =/= 0.U
   )
   val wrl_bank_conflict = io.readline.valid && write_valid_reg &&
     line_div_addr === write_div_addr_dup_reg.head &&
-    (write_bank_mask_reg & io.readline.bits.rmask) =/= 0.U
+    (write_bank_mask_reg & lineMask) =/= 0.U
   // ready
   io.readline.ready := !(wrl_bank_conflict)
   io.read.zipWithIndex.map{case(x, i) => x.ready := !(wr_bank_conflict(i) || rrhazard)}
@@ -859,15 +885,15 @@ class BankedDataArray(implicit p: Parameters) extends AbstractBankedDataArray {
       //     +-----------------+
       val bank_addr_matchs = WireInit(VecInit(List.tabulate(LoadPipelineWidth)(i => {
         io.read(i).valid && div_addrs(i) === div_index.U &&
-          io.read(i).bits.bankMask(bank_index) && !rr_bank_conflict_oldest(i)
+          loadMasks(i)(bank_index) && !rr_bank_conflict_oldest(i)
       })))
       val bank_addr_matchs_dup = WireInit(VecInit(List.tabulate(LoadPipelineWidth)(i => {
         io.read(i).valid && div_addrs_dup(i) === div_index.U &&
-          io.read(i).bits.bankMask(bank_index) && !rr_bank_conflict_oldest(i)
+          loadMasks(i)(bank_index) && !rr_bank_conflict_oldest(i)
       })))
       val readline_match = Wire(Bool())
       if (ReduceReadlineConflict) {
-        readline_match := io.readline.valid && io.readline.bits.rmask(bank_index) && line_div_addr === div_index.U
+        readline_match := io.readline.valid && lineMask(bank_index) && line_div_addr === div_index.U
       } else {
         readline_match := io.readline.valid && line_div_addr === div_index.U
       }
@@ -920,7 +946,7 @@ class BankedDataArray(implicit p: Parameters) extends AbstractBankedDataArray {
   }
   XSPerfAccumulate("data_read_counter", data_read_oh.foldLeft(0.U)(_ + _))
 
-  registerLoadDataEcc(bank_correctable, bank_uncorrectable)
+  registerLoadDataEcc(bank_correctable, bank_uncorrectable, loadMasks)
   (0 until LoadPipelineWidth).map(i => {
     // 1 cycle after read fire(load s2)
     val r_div_addr = RegEnable(div_addrs(i), io.read(i).fire)
@@ -956,13 +982,11 @@ class BankedDataArray(implicit p: Parameters) extends AbstractBankedDataArray {
       )
     }
   }
-  (0 until DCacheBanks).foreach(i => {
-    readline_resp(i) := Mux(
-      io.readline_can_go,
-      bank_result(readline_r_div_addr)(i)(readline_r_way_addr),
-      RegEnable(readline_resp(i), io.readline_stall)
-    )
-  })
+  // Restore line order before holding the response. While S2 stalls, S1 can
+  // issue a read for a different set, changing the registered permutation.
+  private val lineBanks = VecInit(bank_result(readline_r_div_addr).map(_(readline_r_way_addr)))
+  private val lineData = swizzle(lineBanks, RegEnable(lineHash, io.readline.fire))
+  readline_resp := Mux(io.readline_can_go, lineData, RegEnable(readline_resp, io.readline_stall))
   registerReadlineResponse(readline_resp)
 
   // write data_banks & ecc_banks
@@ -972,7 +996,7 @@ class BankedDataArray(implicit p: Parameters) extends AbstractBankedDataArray {
       val wen_reg = write_bank_mask_reg(bank_index) &&
         write_valid_dup_reg(bank_index) &&
         write_div_addr_dup_reg(bank_index) === div_index.U && RegNext(io.write.valid, false.B)
-      val write_ecc_reg = RegEnable(getECCFromEncWord(cacheParams.dataCode.encode(io.write.bits.data(bank_index))), io.write.valid)
+      val write_ecc_reg = RegEnable(getECCFromEncWord(cacheParams.dataCode.encode(writeData(bank_index))), io.write.valid)
       val data_bank = data_banks(div_index)(bank_index)
       data_bank.io.w.en := wen_reg
       data_bank.io.w.way_en := write_wayen_dup_reg(bank_index)
