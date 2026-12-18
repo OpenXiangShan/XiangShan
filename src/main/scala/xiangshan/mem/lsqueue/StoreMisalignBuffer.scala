@@ -532,6 +532,7 @@ class StoreMisalignBuffer(implicit p: Parameters) extends XSModule
   io.splitStoreReq.valid := req_valid && (bufferState === s_req)
   io.splitStoreReq.bits  := splitStoreReqs(curPtr)
   io.splitStoreReq.bits.isvec  := req.isvec
+  io.splitStoreReq.bits.vecBaseVaddr := Mux(req.isvec, req.vecBaseVaddr, req.vaddr)
   // Restore the information of H extension store
   // bit encoding: | hsv 1 | store 00 | size(2bit) |
   val reqIsHsv  = LSUOpType.isHsv(req.uop.fuOpType)

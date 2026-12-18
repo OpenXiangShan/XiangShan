@@ -133,7 +133,7 @@ class StoreUnit(implicit p: Parameters) extends XSModule
   val s0_elemIdx      = s0_vecstin.elemIdx
   val s0_alignedType  = s0_vecstin.alignedType
   val s0_mBIndex      = s0_vecstin.mBIndex
-  val s0_vecBaseVaddr = s0_vecstin.basevaddr
+  val s0_vecBaseVaddr = Mux(s0_use_flow_ma, io.misalign_stin.bits.vecBaseVaddr, s0_vecstin.basevaddr)
   val s0_vecSplitIdex = s0_vecstin.splitIndex
   val s0_isFinalSplit = io.misalign_stin.valid && io.misalign_stin.bits.isFinalSplit
   val s0_vecIsFirstActiveElement = s0_vecstin.vecIsFirstActiveElement
@@ -502,6 +502,9 @@ class StoreUnit(implicit p: Parameters) extends XSModule
                                                 s2_actually_mmio && s2_isCbo
                                                 ) && s2_vecActive
   s2_out.uop.exceptionVec(storeAddrMisaligned) := s2_actually_pbmt_nc && !s2_in.isvec && (s2_in.isMisalign || s2_in.isFrmMisAlignBuf) && !s2_un_misalign_exception
+  when (s2_in.isFrmMisAlignBuf && !s2_in.isvec && s2_out.uop.exceptionVec(storeAddrMisaligned)) {
+    s2_out.fullva := PointerMasking.clearTag16(s2_in.vecBaseVaddr, s2_in.pmTag16)
+  }
   s2_out.uop.vpu.vstart     := s2_in.vecVaddrOffset >> s2_in.uop.vpu.veew
 
   // kill dcache write intent request when mmio or exception
