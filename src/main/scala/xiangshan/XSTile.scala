@@ -126,6 +126,8 @@ class XSTile()(implicit p: Parameters) extends LazyModule
       }
       val l3Miss = Input(Bool())
       val chi = Option.when(isOpenLLC)(new PortIO)
+      val prism = Option.when(enablePrism)(Flipped(new xscache.openLLC.PrismLlcPort(
+        p(xscache.prism.PrismDiagnosticKey).nonEmpty)))
       val decoupledCHI = Option.when(isZhuJiang)(new DecoupledPortIO)
       val nodeID = Some(Input(UInt(NodeIDWidth.W)))
       val clintTime = Input(ValidIO(UInt(64.W)))
@@ -230,6 +232,8 @@ class XSTile()(implicit p: Parameters) extends LazyModule
     core.module.io.topDownInfo.l3Miss := l2top.module.io.l3Miss.toCore
 
     io.chi.foreach(_ <> l2top.module.io.chi.get)
+    io.prism.zip(l2top.module.io.prism).foreach { case (out, in) => out <> in }
+    core.module.io.prismProtection.zip(l2top.module.io.prismProtection).foreach { case (core, cache) => core <> cache }
     io.decoupledCHI.foreach(_ <> l2top.module.io.decoupledCHI.get)
     l2top.module.io.nodeID.foreach(_ := io.nodeID.get)
 

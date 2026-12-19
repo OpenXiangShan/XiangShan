@@ -395,6 +395,7 @@ class WayLookupWriteBundle(implicit p: Parameters) extends ICacheBundle {
 class MissReqBundle(implicit p: Parameters) extends ICacheBundle {
   val blkPAddr: UInt = UInt((PAddrBits - blockOffBits).W)
   val vSetIdx:  UInt = UInt(idxBits.W)
+  val prismPc = Option.when(enablePrism)(UInt(64.W))
 }
 // MissUnit -> ICacheMainPipe / ICachePrefetchPipe / ICacheWayLookup
 class MissRespBundle(implicit p: Parameters) extends ICacheBundle {

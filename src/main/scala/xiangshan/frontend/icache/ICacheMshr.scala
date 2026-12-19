@@ -66,6 +66,7 @@ class ICacheMshr(edge: TLEdgeOut, val id: Int)(implicit p: Parameters) extends I
 
   private val blkPAddr = RegInit(0.U((PAddrBits - blockOffBits).W))
   private val vSetIdx  = RegInit(0.U(idxBits.W))
+  private val prismPc  = Option.when(enablePrism)(Reg(UInt(64.W)))
   private val way      = RegInit(0.U(wayBits.W))
   // resolve aliasing, refer to comments on AliasTagBits in trait HasICacheParameters
   // vSetIdx is vAddr(untagBits, blockOffBits), aliasTag should be vAddr(untagBits, pgIdxBits)
@@ -103,6 +104,7 @@ class ICacheMshr(edge: TLEdgeOut, val id: Int)(implicit p: Parameters) extends I
     fencei   := false.B
     blkPAddr := io.req.bits.blkPAddr
     vSetIdx  := io.req.bits.vSetIdx
+    prismPc.zip(io.req.bits.prismPc).foreach { case (out, in) => out := in }
   }
 
   // send request to L2
@@ -116,6 +118,12 @@ class ICacheMshr(edge: TLEdgeOut, val id: Int)(implicit p: Parameters) extends I
   io.acquire.bits.acquire.user.lift(ReqSourceKey).foreach(_ := MemReqSource.CPUInst.id.U)
   io.acquire.bits.acquire.user.lift(MemBackTypeMM).foreach(_ := true.B) // icache is always requesting main memory
   io.acquire.bits.acquire.user.lift(AliasKey).foreach(_ := aliasTag.get)
+  io.acquire.bits.acquire.user.lift(xscache.prism.PrismOriginKey).foreach { origin =>
+    origin.pc      := Mux(isFetch.B, prismPc.get, 0.U)
+    origin.pcValid := isFetch.B
+    origin.isLoad  := isFetch.B
+    origin.isFetch := isFetch.B
+  }
   io.acquire.bits.vSetIdx := vSetIdx
 
   // get victim way when acquire fire

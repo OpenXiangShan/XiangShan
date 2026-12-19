@@ -43,6 +43,7 @@ class ICacheMainPipe(implicit p: Parameters) extends ICacheModule
     with HalfAlignHelper {
 
   class ICacheMainPipeIO(implicit p: Parameters) extends ICacheBundle {
+    val prismCsr = Option.when(enablePrism)(Input(new xiangshan.TlbCsrBundle))
     val hartId: UInt = Input(UInt(hartIdLen.W))
 
     /* *** internal interface *** */
@@ -214,8 +215,16 @@ class ICacheMainPipe(implicit p: Parameters) extends ICacheModule
    * - send request to Mshr if ICache miss
    * - response to Ifu
    */
-  private val s1_valid          = ValidHold(s0_fire, s1_fire, s1_flush)
-  private val s1_req            = RegEnable(s0_req, s0_fire)
+  private val s1_valid = ValidHold(s0_fire, s1_fire, s1_flush)
+  private val s1_req   = RegEnable(s0_req, s0_fire)
+  private val prismPc = io.prismCsr.map { csr =>
+    RegEnable(
+      VecInit(s0_req.map(req =>
+        xiangshan.mem.prefetch.prism.PrismPc.expand(req.startVAddr.toUInt, csr)
+      )),
+      s0_fire
+    )
+  }
   private val s1_wayLookupEntry = RegEnable(s0_wayLookupEntry, s0_fire)
   private val s1_exceptionInfo  = RegEnable(s0_exceptionInfo, s0_fire)
   private val s1_twoFetchValid  = RegEnable(s0_req(1).valid, s0_fire)
@@ -420,6 +429,7 @@ class ICacheMainPipe(implicit p: Parameters) extends ICacheModule
     toMissArbiter.io.in(i).valid         := s1_valid && s1_shouldFetch(i) && !s1_hasSend(i) && !s1_flush
     toMissArbiter.io.in(i).bits.blkPAddr := getBlkAddrFromPTag(s1_vAddr(i), s1_pTag)
     toMissArbiter.io.in(i).bits.vSetIdx  := s1_vSetIdx(i)
+    toMissArbiter.io.in(i).bits.prismPc.zip(prismPc).foreach { case (pc, pcs) => pc := pcs(i / 2) }
   }
   toMiss <> toMissArbiter.io.out
 

@@ -690,6 +690,7 @@ class DCacheLoadIO(implicit p: Parameters) extends DCacheWordIO
   val s0_pc             = Output(UInt(VAddrBits.W))
   val s1_pc             = Output(UInt(VAddrBits.W))
   val s2_pc             = Output(UInt(VAddrBits.W))
+  val prismPc = Option.when(enablePrism)(Output(Vec(3, UInt(64.W))))
   // cycle 0: load has updated replacement before
   val replacementUpdated = Output(Bool())
   val is128Req = Bool()
@@ -950,6 +951,9 @@ class DCacheSpecMissQueryIOBundle(implicit p: Parameters) extends DCacheBundle {
 
 class DCacheSpecMissReq(implicit p: Parameters) extends MissTrackLine {
   val pc = UInt(VAddrBits.W)
+  val prismPc = Option.when(enablePrism)(UInt(64.W))
+  val prismOrigin = Option.when(enablePrism)(new xscache.prism.PrismOrigin)
+  val prismReqSource = Option.when(enablePrism)(UInt(MemReqSource.reqSourceBits.W))
   val grow = UInt(TLPermissions.aWidth.W)
 }
 
@@ -1006,7 +1010,8 @@ class DCache()(implicit p: Parameters) extends LazyModule with HasDCacheParamete
     MemBackTypeMMField(),
     MemPageTypeNCField()
   //  IsKeywordField()
-  ) ++ l2ClientPcBitsOpt.map(PCField(_)).toSeq ++ cacheParams.aliasBitsOpt.map(AliasField)
+  ) ++ l2ClientPcBitsOpt.map(PCField(_)).toSeq ++ cacheParams.aliasBitsOpt.map(AliasField) ++
+    Option.when(enablePrism)(xscache.prism.PrismOriginField()).toSeq
   val echoFields: Seq[BundleFieldBase] = Seq(
     IsKeywordField()
   )

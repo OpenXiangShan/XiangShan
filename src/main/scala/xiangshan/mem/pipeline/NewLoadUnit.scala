@@ -87,6 +87,7 @@ class LoadUnitS0(param: ExeUnitParams)(
     // Debug info
     val debugInfo = Output(new Bundle() {
       val pc = Output(UInt(VAddrBits.W))
+      val prismStartPc = Option.when(enablePrism)(UInt(VAddrBits.W))
     })
   })
 
@@ -456,6 +457,7 @@ class LoadUnitS0(param: ExeUnitParams)(
   io.wakeup.bits := wakeup
 
   io.debugInfo.pc := uop.pc
+  io.debugInfo.prismStartPc.foreach(_ := xiangshan.mem.prefetch.prism.PrismPc.instructionStart(uop.pc, uop.isRVC))
 
   /**
     *  Perf counters
@@ -559,6 +561,7 @@ class LoadUnitS1(param: ExeUnitParams)(
       val hasROBEntry = Bool()
       val vaddr = ValidIO(UInt(VAddrBits.W))
       val pc = Output(UInt(VAddrBits.W))
+      val prismStartPc = Option.when(enablePrism)(UInt(VAddrBits.W))
     })
   })
 
@@ -779,6 +782,7 @@ class LoadUnitS1(param: ExeUnitParams)(
   io.debugInfo.vaddr.valid := pipeIn.valid && !kill
   io.debugInfo.vaddr.bits := vaddr
   io.debugInfo.pc := uop.pc
+  io.debugInfo.prismStartPc.foreach(_ := xiangshan.mem.prefetch.prism.PrismPc.instructionStart(uop.pc, uop.isRVC))
 
   assert(!(pipeIn.valid && in.isUncacheReplay()) || kill || io.uncacheBypassResp.valid,
     "uncache bypass should always success")
@@ -870,6 +874,7 @@ class LoadUnitS2(param: ExeUnitParams)(
       val hasROBEntry = Bool()
       val paddr = ValidIO(UInt(PAddrBits.W))
       val pc = Output(UInt(VAddrBits.W))
+      val prismStartPc = Option.when(enablePrism)(UInt(VAddrBits.W))
     })
   })
 
@@ -1244,6 +1249,7 @@ class LoadUnitS2(param: ExeUnitParams)(
   io.debugInfo.paddr.valid := pipeIn.valid && !kill
   io.debugInfo.paddr.bits := paddr
   io.debugInfo.pc := uop.pc
+  io.debugInfo.prismStartPc.foreach(_ := xiangshan.mem.prefetch.prism.PrismPc.instructionStart(uop.pc, uop.isRVC))
 
   /**
    *  Perf counters
@@ -1998,6 +2004,7 @@ class LoadUnitDataPath(val param: ExeUnitParams)(implicit p: Parameters) extends
 }
 
 class LoadUnitIO(val param: ExeUnitParams)(implicit p: Parameters) extends XSBundle {
+  val prismCsr = Option.when(enablePrism)(Input(new TlbCsrBundle))
   private val numMemChannels = p(XSCoreParamsKey).dcacheParametersOpt.get.numMemChannels
   val redirect = Flipped(ValidIO(new Redirect))
   val specialMode = Input(Bool())
@@ -2242,6 +2249,14 @@ class NewLoadUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSMo
   io.dcache.s0_pc := s0.io.debugInfo.pc
   io.dcache.s1_pc := s1.io.debugInfo.pc
   io.dcache.s2_pc := s2.io.debugInfo.pc
+  io.dcache.prismPc.foreach { pcs =>
+    Seq(s0.io.debugInfo.prismStartPc.get, s1.io.debugInfo.prismStartPc.get, s2.io.debugInfo.prismStartPc.get).zip(pcs).foreach {
+      case (pc, full) => full := xiangshan.mem.prefetch.prism.PrismPc.expand(pc, io.prismCsr.get)
+    }
+    val diagnostic = new xscache.prism.PrismTrace(coreParams.L2CacheParamsOpt.get.prism.get.trace)
+    diagnostic("load_pc", io.dcache.req.fire, "pc" -> pcs(0), "lastpc" -> s0.io.debugInfo.pc,
+      "vaddr" -> io.dcache.req.bits.vaddr)
+  }
 
   val perfEvents = stages.collect { case stage if stage.isInstanceOf[HasPerfEvents] =>
     stage.asInstanceOf[HasPerfEvents]

@@ -198,6 +198,7 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   io.spec_query.req.bits.vaddr := s1_vaddr
   io.spec_query.req.bits.paddr := s1_paddr_dup_dcache
   io.spec_query.req.bits.pc := io.lsu.s1_pc
+  io.spec_query.req.bits.prismPc.zip(io.lsu.prismPc).foreach { case (pc, pcs) => pc := pcs(1) }
   s1_ready := !s1_valid || s1_fire
 
   when (s0_fire) { s1_valid := true.B }
@@ -315,6 +316,24 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   // permissions therefore start at Nothing, independently of the late SRAM
   // response. Keep the command decode: a write prefetch needs NtoT, not NtoB.
   io.spec_query.req.bits.grow := ClientMetadata.onReset.onAccess(s1_req.cmd)._2
+  io.spec_query.req.bits.prismOrigin.foreach { origin =>
+    val load = s1_req.cmd === MemoryOpConstants.M_XRD && s1_req.instrtype === LOAD_SOURCE.U &&
+      io.spec_query.req.bits.grow === TLPermissions.NtoB
+    origin.pc := io.lsu.prismPc.get(1)
+    origin.pcValid := load
+    origin.isLoad := load
+    origin.isFetch := false.B
+  }
+  io.spec_query.req.bits.prismReqSource.foreach { source =>
+    source := Mux(s1_req.instrtype === LOAD_SOURCE.U,
+      MemReqSource.CPULoadData.id.U, MemReqSource.L1DataPrefetch.id.U)
+  }
+  if (enablePrism) {
+    val diagnostic = new xscache.prism.PrismTrace(coreParams.L2CacheParamsOpt.get.prism.get.trace)
+    diagnostic("load_s1", io.spec_query.req.valid, "pc" -> io.lsu.prismPc.get(1),
+      "address" -> s1_paddr_dup_dcache, "cmd" -> s1_req.cmd, "source" -> s1_req.instrtype,
+      "grow" -> io.spec_query.req.bits.grow, "load" -> io.spec_query.req.bits.prismOrigin.get.isLoad)
+  }
   val s1_hit = s1_tag_match_dup_dc && s1_has_permission && s1_hit_coh === s1_new_hit_coh
   val s1_will_send_miss_req = s1_valid && !s1_nack && !s1_hit
 
@@ -470,6 +489,13 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   io.miss_req.bits.isSpecMiss := s2_specmiss_confirm
   io.miss_req.bits.id := s2_spec_id
   io.miss_req.bits.pc := io.lsu.s2_pc
+  io.miss_req.bits.prismPc.zip(io.lsu.prismPc).foreach { case (pc, pcs) => pc := pcs(2) }
+  if (enablePrism) {
+    val diagnostic = new xscache.prism.PrismTrace(coreParams.L2CacheParamsOpt.get.prism.get.trace)
+    diagnostic("load_s2", io.miss_req.fire, "pc" -> io.lsu.prismPc.get(2),
+      "address" -> io.miss_req.bits.addr, "cmd" -> s2_req.cmd, "source" -> s2_instrtype,
+      "speculative" -> io.miss_req.bits.isSpecMiss, "cancelled" -> s2_request_cancel)
+  }
   io.miss_req.bits.lqIdx := s2_req.lqIdx
   io.miss_req.bits.isBtoT := s2_grow_perm_btot
   io.miss_req.bits.occupy_way := s2_tag_match_way

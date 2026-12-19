@@ -106,6 +106,7 @@ class XSCoreImp(outer: XSCoreBase) extends LazyModuleImp(outer)
     val l2_hint = Input(Vec(numMemChannelsFromDcache, Valid(new L2ToL1Hint())))
     val l2_tlb_req = Flipped(new TlbRequestIO(nRespDups = 2))
     val l2_pmp_resp = new PMPRespBundle
+    val prismProtection = Option.when(enablePrism)(Flipped(new xscache.prism.PrismProtectionPort))
     val l2PfqBusy = Input(Bool())
     val debugTopDown = new Bundle {
       val robTrueCommit = Output(UInt(64.W))
@@ -224,6 +225,7 @@ class XSCoreImp(outer: XSCoreBase) extends LazyModuleImp(outer)
   memBlock.io.l2_hint <> io.l2_hint
   memBlock.io.l2_tlb_req <> io.l2_tlb_req
   memBlock.io.l2_pmp_resp <> io.l2_pmp_resp
+  memBlock.io.prismProtection.zip(io.prismProtection).foreach { case (out, in) => out <> in }
   memBlock.io.l2_fdbk_pf_ctrl <> io.l2_fdbk_pf_ctrl
   memBlock.io.l2PfqBusy := io.l2PfqBusy
 

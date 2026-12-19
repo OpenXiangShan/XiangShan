@@ -96,6 +96,17 @@ class CustomL1L2Fabric(
 
   lazy val module = new LazyModuleImp(this) {
     require(node.out.nonEmpty, "CustomL1L2Fabric requires at least one downstream connection")
+    val prismTraceEnabled = p(XSTileKey).head.L2CacheParamsOpt.flatMap(_.prism).exists(_.trace)
+    val prismDiagnostic = new xscache.prism.PrismTrace(prismTraceEnabled)
+    node.out.zipWithIndex.foreach { case ((downstream, _), bank) =>
+      downstream.a.bits.user.lift(xscache.prism.PrismOriginKey).foreach { origin =>
+        prismDiagnostic("l1_a", downstream.a.fire, "bank" -> bank.U,
+          "id" -> downstream.a.bits.source, "address" -> downstream.a.bits.address,
+          "opcode" -> downstream.a.bits.opcode, "grow" -> downstream.a.bits.param,
+          "pc" -> origin.pc, "pcvalid" -> origin.pcValid, "load" -> origin.isLoad,
+          "fetch" -> origin.isFetch)
+      }
+    }
 
     val arbitrationOutputs = node.out.map { case (downstream, downstreamEdge) =>
       (Wire(TLBundle(downstream.params)), downstreamEdge)
@@ -147,8 +158,12 @@ class CustomL1L2Fabric(
             candidate.bits.user.lift(AliasKey).foreach(_ := request.bits.alias)
             candidate.bits.user.lift(VaddrKey).foreach(_ := request.bits.vaddr >> log2Ceil(specBlockBytes))
             candidate.bits.user.lift(PCKey).foreach(_ := request.bits.pc)
+            candidate.bits.user.lift(xscache.prism.PrismOriginKey).foreach { origin =>
+              origin := request.bits.prismOrigin.get
+            }
             candidate.bits.user.lift(PrefetchKey).foreach(_ := request.bits.prefetch)
-            candidate.bits.user.lift(ReqSourceKey).foreach(_ := MemReqSource.CPULoadData.id.U)
+            candidate.bits.user.lift(ReqSourceKey).foreach(_ :=
+              request.bits.prismReqSource.getOrElse(MemReqSource.CPULoadData.id.U))
             candidate.bits.user.lift(MemBackTypeMM).foreach(_ := true.B)
             candidate.bits.user.lift(MemPageTypeNC).foreach(_ := false.B)
             candidate.bits.echo.lift(IsKeywordKey).foreach(_ := false.B)

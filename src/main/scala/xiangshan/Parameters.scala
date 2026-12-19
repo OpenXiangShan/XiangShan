@@ -636,6 +636,7 @@ trait HasXSParameter {
   def NodeIDWidth = p(SoCParamsKey).NodeIDWidthList(p(CHIIssue)) // NodeID width among NoC
 
   def coreParams = p(XSCoreParamsKey)
+  def enablePrism = coreParams.L2CacheParamsOpt.exists(_.prism.nonEmpty)
   def env = p(DebugOptionsKey)
 
   def ISABase = coreParams.ISABase

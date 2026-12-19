@@ -59,6 +59,7 @@ class PrefetchCtrl(implicit p: Parameters) extends XSBundle {
 
   def toL2PrefetchCtrl(): PrefetchCtrlFromCore = {
     val res = Wire(new PrefetchCtrlFromCore)
+    res.l2_pf_control_valid := true.B
     res.l2_pf_master_en := l2_pf_enable
     res.l2_pf_recv_en := l2_pf_recv_enable
     res.l2_pbop_en := l2_pf_pbop_enable

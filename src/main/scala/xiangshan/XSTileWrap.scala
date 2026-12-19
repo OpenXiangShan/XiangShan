@@ -38,6 +38,7 @@ class XSTileWrap()(implicit p: Parameters) extends LazyModule
   with HasXSParameter
   with HasSoCParameter
 {
+  require(!enablePrism, "PRISM requires the direct single-clock XSTop tile and internal OpenLLC")
   override def shouldBeInlined: Boolean = false
 
   val tile = LazyModule(new XSTile())

@@ -479,6 +479,8 @@ class XSNoCTop()(implicit p: Parameters) extends BaseXSSoc
   with HasSeperatedBusOpt
   with HasIMSIC
 {
+  require(!tiles.exists(_.L2CacheParamsOpt.exists(_.prism.nonEmpty)) &&
+    !soc.OpenLLCParamsOpt.exists(_.prism.nonEmpty), "PRISM requires the synchronous single-tile XSTop")
   override lazy val desiredName: String = "XSTop"
 
   class XSNoCTopImp(wrapper: XSNoCTop) extends BaseXSSocImp(wrapper)

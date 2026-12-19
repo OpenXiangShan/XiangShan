@@ -141,7 +141,8 @@ class FrontendInlinedImp(outer: FrontendInlined) extends FrontendInlinedImpBase(
 
   private val needFlush = RegNext(io.backend.toFtq.redirect.valid)
 
-  private val tlbCsr  = DelayN(io.tlbCsr, TlbCsrPortDelay)
+  private val tlbCsr = DelayN(io.tlbCsr, TlbCsrPortDelay)
+  icache.io.prismCsr.foreach(_ := tlbCsr)
   private val csrCtrl = DelayN(io.csrCtrl, CsrCtrlPortDelay)
   private val sfence  = DelayN(io.sfence, SfencePortDelay)
 

@@ -494,7 +494,8 @@ class ICachePrefetchPipe(implicit p: Parameters) extends ICacheModule
   (0 until PortNumber).foreach { i =>
     toMissArbiter.io.in(i).valid         := s2_valid && s2_miss(i) && !s2_hasSend(i)
     toMissArbiter.io.in(i).bits.blkPAddr := getBlkAddrFromPTag(s2_readMetaVAddr(i), s2_pTag)
-    toMissArbiter.io.in(i).bits.vSetIdx  := s2_readMetaSetIdx(i)
+    toMissArbiter.io.in(i).bits.prismPc.foreach(_ := 0.U)
+    toMissArbiter.io.in(i).bits.vSetIdx := s2_readMetaSetIdx(i)
   }
 
   toMiss <> toMissArbiter.io.out

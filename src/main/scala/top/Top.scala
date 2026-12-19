@@ -39,7 +39,7 @@ import system._
 import device._
 import chisel3.stage.ChiselGeneratorAnnotation
 import org.chipsalliance.cde.config._
-import freechips.rocketchip.devices.debug.DebugModuleKey
+import freechips.rocketchip.devices.debug.{DebugModuleKey, ExportDebug, JTAG}
 import freechips.rocketchip.diplomacy._
 import freechips.rocketchip.tile._
 import freechips.rocketchip.tilelink._
@@ -94,6 +94,23 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
 {
   private val useExternalLLC = p(UseExternalLLCKey)
   require(!useExternalLLC || isOpenLLC, "External LLC requires LLC=OpenLLC")
+  private val l2Prism = tiles.map(_.L2CacheParamsOpt.flatMap(_.prism))
+  private val llcPrism = soc.OpenLLCParamsOpt.flatMap(_.prism)
+  if (l2Prism.exists(_.nonEmpty) || llcPrism.nonEmpty) {
+    require(NumCores == 1 && tiles.size == 1 && isOpenLLC && !useExternalLLC && !soc.UseXSNoCTop,
+      "PRISM requires a single tile connected to the internal OpenLLC and OpenNCB")
+    require(l2Prism.head.nonEmpty && llcPrism.nonEmpty && l2Prism.head == llcPrism,
+      "PRISM parameters must match at L2 and LLC")
+    require(!llcPrism.get.moduleTestGeometry, "PRISM production Top requires production cache geometry")
+    require(soc.EnableCHIAsyncBridge.isEmpty && soc.PAddrBits == 48,
+      "PRISM requires synchronous CHI and 48-bit physical addresses")
+    require(p(DebugModuleKey).exists(dm => !dm.hasHartResets),
+      "PRISM requires a Debug Module with hasHartResets=false")
+    require(p(ExportDebug).protocols == Set(JTAG), "PRISM requires the JTAG Debug Module wrapper")
+    require(tiles.head.L2NBanks == 4, "PRISM requires four L2 banks")
+    xscache.prism.PrismGeometry.l2(tiles.head.L2CacheParamsOpt.get, 4, soc.PAddrBits, 32)
+    xscache.prism.PrismGeometry.llc(soc.OpenLLCParamsOpt.get)
+  }
 
   val nocMisc = Some(LazyModule(new MemMisc()))
   val misc: MemMisc = nocMisc.get
@@ -342,6 +359,11 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
         })))
       }
     }
+    if (tiles.exists(_.L2CacheParamsOpt.exists(_.prism.nonEmpty))) {
+      require(NumCores == 1 && isOpenLLC && !useExternalLLC,
+        "PRISM requires one hart and the internal OpenLLC")
+      chi_openllc_opt.get.io.prism.get <> core_with_l2.head.module.io.prism.get
+    }
     chi_extllc_opt.foreach { externalLLC =>
       externalLLC.module.io.clock := io.clock
       externalLLC.module.io.reset := io.reset.asBool
@@ -514,8 +536,14 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
             Seq(lowAddressRange -> mmioRouteId) ++
             AddressSet(0x0L, 0xffffffffffffL).subtract(lowAddressRange).map(_ -> llcRouteId)
           dontTouch(coreCHI)
+          val routedOrigins = Map.empty[Int, ValidIO[xscache.prism.PrismLinkRecord]]
+          core.module.io.prism.foreach { _ =>
+            val record = Wire(Valid(new xscache.prism.PrismLinkRecord))
+            routedOrigins += llcRouteId -> record
+            chi_openllc_opt.get.io.prism.get.origin := record
+          }
           bind(
-            route(coreCHI, chiRouteMap),
+            route(coreCHI, chiRouteMap, core.module.io.prism.map(_.origin), routedOrigins),
             Map(mmioRouteId -> mmioLogger.io.up, llcRouteId -> llcLogger.io.up)
           )
           chi_mmioBridge_opt(i).get.module.io.chi.connect(mmioLogger.io.down)
@@ -622,6 +650,10 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
       // reset ----> SYNC --> {SoCMisc, Cores}
       val resetChain = Seq(Seq(misc.module))
       ResetGen(resetChain, reset_sync, !debugOpts.ResetGen)
+      if (llcPrism.nonEmpty) {
+        require(misc.module.debug_module_io.resetCtrl.hartResetReq.isEmpty,
+          "PRISM Debug Module must omit the hartResetReq port")
+      }
       // Ensure that cores could be reset when DM disable `hartReset`.
       val dmResetReqVec = misc.module.debug_module_io.resetCtrl.hartResetReq.getOrElse(0.U.asTypeOf(Vec(core_with_l2.map(_.module).length, Bool())))
       val syncResetCores = misc.module.reset.asBool

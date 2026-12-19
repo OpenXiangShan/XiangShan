@@ -139,6 +139,7 @@ class L2TopInlined()(implicit p: Parameters) extends LazyModule
       case MaxHartIdBits => p(MaxHartIdBits)
       case LogUtilsOptionsKey => p(LogUtilsOptionsKey)
       case PerfCounterOptionsKey => p(PerfCounterOptionsKey)
+      case xscache.prism.PrismDiagnosticKey => p(xscache.prism.PrismDiagnosticKey)
     })
     Some(LazyModule(new CoupledL2()(new Config(config))))
   } else None
@@ -240,6 +241,9 @@ class L2TopInlined()(implicit p: Parameters) extends LazyModule
         val toCore = Output(ValidIO(UInt(64.W)))
       }
       val chi = Option.when(isOpenLLC)(new PortIO)
+      val prism = Option.when(enablePrism)(Flipped(new xscache.openLLC.PrismLlcPort(
+        p(xscache.prism.PrismDiagnosticKey).nonEmpty)))
+      val prismProtection = Option.when(enablePrism)(new xscache.prism.PrismProtectionPort)
       val decoupledCHI = Option.when(isZhuJiang)(new DecoupledPortIO)
       val nodeID = Some(Input(UInt(NodeIDWidth.W)))
       val pfCtrlFromCore = Input(new PrefetchCtrlFromCore)
@@ -375,6 +379,8 @@ class L2TopInlined()(implicit p: Parameters) extends LazyModule
       l2cache.get match {
         case l2cache: CoupledL2 =>
           val l2 = l2cache.module
+          io.prism.zip(l2.io.prism).foreach { case (out, in) => out <> in }
+          io.prismProtection.zip(l2.io.prismProtection).foreach { case (out, in) => out <> in }
           l2.io.nodeID := io.nodeID.get
           if (isOpenLLC) {
             io.chi.get <> l2.io.lcreditCHI.get

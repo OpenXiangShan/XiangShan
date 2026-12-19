@@ -399,6 +399,7 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     val l2PfqBusy = Input(Bool())
     val l2_tlb_req = Flipped(new TlbRequestIO(nRespDups = 2))
     val l2_pmp_resp = new PMPRespBundle
+    val prismProtection = Option.when(enablePrism)(Flipped(new xscache.prism.PrismProtectionPort))
     val l2_flush_done = Input(Bool())
 
     val debugTopDown = new Bundle {
@@ -616,6 +617,7 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   // ptw
   val sfence = RegNext(RegNext(io.ooo_to_mem.sfence))
   val tlbcsr = RegNext(io.ooo_to_mem.tlbCsr)
+  newLoadUnits.foreach(_.io.prismCsr.foreach(_ := tlbcsr))
   private val ptw = outer.ptw.module
   private val ptw_to_l2_buffer = if (!coreParams.softPTW) outer.ptw_to_l2_buffer.module else null
   ptw.io.hartId := io.hartId
@@ -763,6 +765,26 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   // pmp
   val pmp = Module(new PMP())
   pmp.io.distributeCsr <> csrCtrl.distributeCsr
+  io.prismProtection.foreach { port =>
+    val checker = Module(new PMPChecker(lgMaxSize = 6, sameCycle = true))
+    checker.io.check_env(tlbcsr.mbmc.KEYIDEN.asBool, tlbcsr.mbmc.CMODE.asBool,
+      tlbcsr.priv.dmode, tlbcsr.priv.debug, pmp.io.pmp, pmp.io.pma)
+    checker.io.req.valid := port.request.fire
+    checker.io.req.bits.addr := port.request.bits
+    checker.io.req.bits.size := 6.U
+    checker.io.req.bits.cmd := TlbCmd.read
+    val responses = Module(new Queue(Bool(), 1, pipe = true))
+    port.request.ready := responses.io.enq.ready
+    responses.io.enq.valid := port.request.valid
+    val inMemory = PmemRanges.map(range => range.cover(port.request.bits) &&
+      range.cover(port.request.bits | 63.U)).reduce(_ || _)
+    responses.io.enq.bits := inMemory && !checker.io.resp.ld && !checker.io.resp.mmio
+    port.response <> responses.io.deq
+    val environment = Cat(checker.io.check_env.asUInt, tlbcsr.priv.fenceVirt,
+      tlbcsr.satp.asUInt, tlbcsr.vsatp.asUInt, tlbcsr.hgatp.asUInt)
+    val previous = RegNext(environment)
+    port.changed := environment =/= previous
+  }
 
   val pmp_checkers = Seq.fill(DTlbSize)(Module(new PMPChecker(4, leaveHitMux = true)))
   val pmp_check = pmp_checkers.map(_.io)
@@ -1315,6 +1337,7 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   io.outer_beu_errors_icache := RegNext(io.inner_beu_errors_icache)
   io.inner_hc_perfEvents <> RegNext(io.outer_hc_perfEvents)
   io.outer_l2PfCtrl := DelayN(io.ooo_to_mem.csrCtrl.pfCtrl.toL2PrefetchCtrl(), 2)
+  io.outer_l2PfCtrl.l2_pf_control_valid := RegNext(RegNext(true.B, false.B), false.B)
 
   // reset tree of MemBlock
   if (p(DebugOptionsKey).ResetGen) {

@@ -38,6 +38,7 @@ import xiangshan.frontend.ICacheToIfuIO
 
 class ICacheImp(outer: ICache) extends LazyModuleImp(outer) with HasICacheParameters with HasPerfEvents {
   class ICacheIO(implicit p: Parameters) extends ICacheBundle {
+    val prismCsr = Option.when(enablePrism)(Input(new xiangshan.TlbCsrBundle))
     val hartId: UInt = Input(UInt(hartIdLen.W))
     // FTQ
     val fromFtq: FtqToICacheIO = Flipped(new FtqToICacheIO)
@@ -154,6 +155,7 @@ class ICacheImp(outer: ICache) extends LazyModuleImp(outer) with HasICacheParame
   missUnit.io.flush  := io.fromFtq.redirectFlush
   missUnit.io.wfi <> io.wfi
   missUnit.io.fetchReq <> mainPipe.io.missReq
+  mainPipe.io.prismCsr.zip(io.prismCsr).foreach { case (out, in) => out := in }
   missUnit.io.prefetchReq <> prefetcher.io.missReq
   missUnit.io.memGrant.valid := false.B
   missUnit.io.memGrant.bits  := DontCare

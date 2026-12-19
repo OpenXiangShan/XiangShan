@@ -586,6 +586,39 @@ class NoRobCompressionConfig(n: Int = 1) extends Config(
   })
 )
 
+class PrismDefaultConfig(n: Int = 1) extends Config(
+  new DefaultConfig(n).alter((site, here, up) => {
+    case DebugModuleKey => up(DebugModuleKey).map(_.copy(hasHartResets = false))
+    case XSTileKey => up(XSTileKey).map { tile =>
+      tile.copy(L2CacheParamsOpt = tile.L2CacheParamsOpt.map { cache =>
+        cache.copy(prism = Some(xscache.prism.PrismParams()),
+          reqKey = cache.reqKey :+ xscache.prism.PrismOriginKey)
+      })
+    }
+    case SoCParamsKey => up(SoCParamsKey).copy(
+      EnableCHIAsyncBridge = None,
+      OpenLLCParamsOpt = up(SoCParamsKey).OpenLLCParamsOpt.map(_.copy(prism = Some(xscache.prism.PrismParams())))
+    )
+  })
+) {
+  require(n == 1, "PRISM requires one hart and the internal OpenLLC")
+}
+
+class PrismTraceConfig(n: Int = 1) extends Config(
+  new PrismDefaultConfig(n).alter((site, here, up) => {
+    case XSTileKey => up(XSTileKey).map { tile =>
+      tile.copy(L2CacheParamsOpt = tile.L2CacheParamsOpt.map { cache =>
+        cache.copy(prism = cache.prism.map(_.copy(trace = true)))
+      })
+    }
+    case SoCParamsKey => up(SoCParamsKey).copy(
+      OpenLLCParamsOpt = up(SoCParamsKey).OpenLLCParamsOpt.map { cache =>
+        cache.copy(prism = cache.prism.map(_.copy(trace = true)))
+      }
+    )
+  })
+)
+
 class CVMConfig(n: Int = 1) extends Config(
   new CVMCompile
     ++ new DefaultConfig(n)

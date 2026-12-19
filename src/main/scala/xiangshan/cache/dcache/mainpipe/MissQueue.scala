@@ -51,6 +51,7 @@ class MissReqWoStoreData(implicit p: Parameters) extends DCacheBundle {
   val vaddrAlias = UInt(math.max(1, blockOffBits + idxBits - pgIdxBits).W)
   val vaddrSet = UInt((DCacheAboveIndexOffset - DCacheSetOffset).W)
   val pc = UInt(VAddrBits.W)
+  val prismPc = Option.when(enablePrism)(UInt(64.W))
 
   val lqIdx = new LqPtr
   // store
@@ -321,6 +322,14 @@ class MissReqPipeRegBundle(edge: TLEdgeOut)(implicit p: Parameters) extends DCac
     acquire.user.lift(VaddrKey).foreach(_ := req.vaddr(VAddrBits - 1, blockOffBits))
     // pass pc to l2
     acquire.user.lift(PCKey).foreach(_ := req.pc) 
+    acquire.user.lift(xscache.prism.PrismOriginKey).foreach { origin =>
+      val load = req.isFromLoad && req.cmd === MemoryOpConstants.M_XRD && !req.full_overwrite &&
+        grow_param === TLPermissions.NtoB
+      origin.pc := Mux(load, req.prismPc.get, 0.U)
+      origin.pcValid := load
+      origin.isLoad := load
+      origin.isFetch := false.B
+    }
 
     // miss req pipe reg pass keyword to L2, is priority
     // acquire.echo.lift(IsKeywordKey).foreach(_ := isKeyword())
@@ -1013,6 +1022,14 @@ for(i <- 0 until reqNum) {
   io.mem_acquire.bits.user.lift(VaddrKey).foreach( _ := req.vaddr(VAddrBits-1, blockOffBits))
   // pass pc to l2
   io.mem_acquire.bits.user.lift(PCKey).foreach(_ := req.pc)
+  io.mem_acquire.bits.user.lift(xscache.prism.PrismOriginKey).foreach { origin =>
+    val load = req.isFromLoad && req.cmd === MemoryOpConstants.M_XRD && !full_overwrite &&
+      grow_param === TLPermissions.NtoB && !(prefetch && !secondary_fired)
+    origin.pc := Mux(load, req.prismPc.get, 0.U)
+    origin.pcValid := load
+    origin.isLoad := load
+    origin.isFetch := false.B
+  }
   // pass keyword to L2
   // io.mem_acquire.bits.echo.lift(IsKeywordKey).foreach(_ := isKeyword)
   io.mem_acquire.bits.echo.lift(IsKeywordKey).foreach(_ := false.B)
@@ -1343,6 +1360,16 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   val reserve_valid = VecInit(spec_grant_register.io.grant.map(_.valid))
   val reserve_id = VecInit(spec_grant_register.io.grant.map(_.bits))
   val reserve_line = spec_grant_register.io.line
+  val reservePrismOrigin = Option.when(enablePrism)(Reg(Vec(LoadPipelineWidth, new xscache.prism.PrismOrigin)))
+  val reservePrismSource = Option.when(enablePrism)(Reg(Vec(LoadPipelineWidth, UInt(MemReqSource.reqSourceBits.W))))
+  if (enablePrism) {
+    for (w <- 0 until LoadPipelineWidth) {
+      when(spec_candidate_fire(w)) {
+        reservePrismOrigin.get(w) := io.spec_query(w).req.bits.prismOrigin.get
+        reservePrismSource.get(w) := io.spec_query(w).req.bits.prismReqSource.get
+      }
+    }
+  }
   for (w <- 0 until LoadPipelineWidth; other <- 0 until w) {
     assert(!(reserve_valid(w) && reserve_valid(other) && reserve_id(w) === reserve_id(other)),
       "SpecMiss reservations must own distinct MSHR IDs")
@@ -1675,7 +1702,24 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     io.spec_fabric.resolve(w).bits.commit := reserved_commit
     assert(reserved_commit === reference_commit,
       "SpecMiss reserved commit must equal the generic allocation/ready result")
+    if (enablePrism) {
+      val diagnostic = new xscache.prism.PrismTrace(coreParams.L2CacheParamsOpt.get.prism.get.trace)
+      diagnostic("spec_commit", reserved_commit, "owner" -> w.U, "id" -> reserve_id(w),
+        "pc" -> reservePrismOrigin.get(w).pc, "address" -> io.queryMQ(i).req.bits.addr,
+        "cmd" -> io.queryMQ(i).req.bits.cmd, "source" -> io.queryMQ(i).req.bits.source,
+        "load" -> reservePrismOrigin.get(w).isLoad)
+    }
     when(io.spec_fabric.resolve(w).bits.commit) {
+      if (enablePrism) {
+        val confirmed = io.queryMQ(i).req.bits
+        val actual = reservePrismOrigin.get(w)
+        val load = confirmed.isFromLoad && confirmed.cmd === MemoryOpConstants.M_XRD &&
+          !confirmed.full_overwrite && confirmed.req_coh.onAccess(confirmed.cmd)._2 === TLPermissions.NtoB
+        assert(actual.isLoad === load && actual.pcValid === load && !actual.isFetch)
+        assert(actual.pc === confirmed.prismPc.get)
+        assert(reservePrismSource.get(w) === Mux(confirmed.isFromLoad,
+          MemReqSource.CPULoadData.id.U, MemReqSource.L1DataPrefetch.id.U))
+      }
       assert(io.spec_fabric.resolve(w).valid && io.queryMQ(i).req.bits.isSpecMiss &&
         query_fire(i) && reserved_for_req(i) && (analysis.strategy(i) & 1.U) =/= 0.U &&
         analysis.compress_group(i) === i.U,
@@ -1719,6 +1763,9 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     io.spec_fabric.candidate(w).bits.vaddr := request.bits.vaddr
     io.spec_fabric.candidate(w).bits.paddr := get_block_addr(request.bits.paddr)
     io.spec_fabric.candidate(w).bits.pc := request.bits.pc
+    io.spec_fabric.candidate(w).bits.prismPc.zip(request.bits.prismPc).foreach { case (out, in) => out := in }
+    io.spec_fabric.candidate(w).bits.prismOrigin.zip(request.bits.prismOrigin).foreach { case (out, in) => out := in }
+    io.spec_fabric.candidate(w).bits.prismReqSource.zip(request.bits.prismReqSource).foreach { case (out, in) => out := in }
     io.spec_fabric.candidate(w).bits.grow := request.bits.grow
     io.spec_fabric.candidate(w).bits.id := choice.id
     io.spec_fabric.candidate(w).bits.alias := get_alias(request.bits.vaddr)

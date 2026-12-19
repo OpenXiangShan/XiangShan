@@ -46,7 +46,7 @@ class ICache()(implicit p: Parameters) extends LazyModule with HasICacheParamete
       ReqSourceField(),
       // tell L2 back type is main memory
       MemBackTypeMMField()
-    ) ++
+    ) ++ Option.when(enablePrism)(xscache.prism.PrismOriginField()).toSeq ++
       // resolve aliasing, refer to comments on AliasTagBits in trait HasICacheParameters
       AliasTagBits.map(AliasField).toSeq
   )
