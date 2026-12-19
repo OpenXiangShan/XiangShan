@@ -64,9 +64,11 @@ class IcountController(implicit p: Parameters) extends Module {
   }
   // Only an instruction admitted under serial (and hence eligible) sends an
   // event. RET/context/xIE writes must retain that source qualification.
-  val matched = completeRetirement || completeTrap && !in.trap.bits.toDebug
   val fired = completeTrap && selected && !in.trap.bits.isInterrupt &&
     in.trap.bits.breakpoint && in.trap.bits.trigger === out.response.status.action
+  // The pending-fire trap itself is not a match event: the target instruction
+  // has not executed, so COUNT must not decrement and PENDING must stay cleared.
+  val matched = (completeRetirement || completeTrap && !in.trap.bits.toDebug) && !fired
 
   val eligible = modeMatch && !in.debugMode && in.contextMatch &&
     (count.ACTION.asUInt =/= TrigAction.BreakpointExp.asUInt || in.canRaiseBreakpoint)
