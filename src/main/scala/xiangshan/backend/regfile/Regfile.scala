@@ -75,12 +75,15 @@ class Regfile
   width: Int,
   bankNum: Int = 1,
   isVlRegfile: Boolean = false,
+  debugRdPort: Boolean = false,
+  debugRdPortSize: Int = 1,
+  debugAllRdata: Boolean = false,
 ) extends Module {
   val io = IO(new Bundle() {
     val readPorts = Vec(numReadPorts, new RfReadPort(len, width))
     val writePorts = Vec(numWritePorts, new RfWritePort(len, width))
-    val debug_rports = Vec(65, new RfReadPort(len, width))
-    val debug_all_rdata = Vec(numPregs, UInt(len.W))
+    val debug_rports = Option.when(debugRdPort)(Vec(debugRdPortSize, new RfReadPort(len, width)))
+    val debug_all_rdata = Option.when(debugAllRdata)(Vec(numPregs, UInt(len.W)))
   })
   override def desiredName = name
   println(name + ": size:" + numPregs + " read: " + numReadPorts + " write: " + numWritePorts)
@@ -131,18 +134,118 @@ class Regfile
     }
   }
 
-  for (rport <- io.debug_rports) {
-    rport.data := memForRead(rport.addr)
+  if (io.debug_rports.nonEmpty) {
+    io.debug_rports.get.foreach { rport =>
+      rport.data := memForRead(rport.addr)
+    }
   }
-  io.debug_all_rdata.zipWithIndex.foreach { case (rdata, idx) =>
-    if (idx == 0)
-      rdata := mem_0
-    else
-      rdata := mem(idx)
+
+  if (io.debug_all_rdata.nonEmpty) {
+    io.debug_all_rdata.get.zipWithIndex.foreach { case (rdata, idx) =>
+      if (idx == 0)
+        rdata := mem_0
+      else
+        rdata := mem(idx)
+    }
   }
 }
 
-class RegfileBank
+class RegfileGroup(
+  numEntries: Int,
+  numReadPorts: Int,
+  numWritePorts: Int,
+  len: Int,
+  hasZero: Boolean,
+  debugReadData: Boolean,
+  isVlRegfile: Boolean,
+) extends Module {
+  val io = IO(new Bundle {
+    val readOH = Input(Vec(numReadPorts, UInt(numEntries.W)))
+    val readData = Output(Vec(numReadPorts, UInt(len.W)))
+    val writeOH = Input(Vec(numWritePorts, UInt(numEntries.W)))
+    val writeData = Input(Vec(numWritePorts, UInt(len.W)))
+    val entries = Option.when(debugReadData)(Output(Vec(numEntries, UInt(len.W))))
+  })
+
+  val entries = Wire(Vec(numEntries, UInt(len.W)))
+
+  for (i <- 0 until numEntries) {
+    if (hasZero && i == 0) {
+      entries(i) := 0.U
+    } else {
+      val entry = if (isVlRegfile && i == 0) RegInit(0.U(len.W)) else Reg(UInt(len.W))
+      val writeHits = io.writeOH.map(_(i))
+      when(writeHits.reduce(_ || _)) {
+        entry := Mux1H(writeHits, io.writeData)
+      }
+      entries(i) := entry
+    }
+  }
+
+  for (port <- io.readOH.indices) {
+    // An unselected group must contribute zero, even for a single-entry tail.
+    io.readData(port) := entries.zipWithIndex.map { case (data, i) =>
+      Fill(len, io.readOH(port)(i)) & data
+    }.reduce(_ | _)
+  }
+
+  if (debugReadData) {
+    io.entries.get := entries
+  }
+}
+
+class RegfileBank(
+  numEntries: Int,
+  numReadPorts: Int,
+  numWritePorts: Int,
+  len: Int,
+  addrWidth: Int,
+  hasZero: Boolean,
+  debugReadData: Boolean,
+  isVlRegfile: Boolean,
+) extends Module {
+  val io = IO(new Bundle {
+    val readPorts = Vec(numReadPorts, new RfReadPort(len, addrWidth))
+    val writePorts = Vec(numWritePorts, new RfWritePort(len, addrWidth))
+    val entries = Option.when(debugReadData)(Output(Vec(numEntries, UInt(len.W))))
+  })
+
+  val readOH = io.readPorts.map { port =>
+    VecInit((0 until numEntries).map(i => port.addr === i.U)).asUInt
+  }
+  val writeOH = io.writePorts.map { port =>
+    VecInit((0 until numEntries).map(i => port.wen && port.addr === i.U)).asUInt
+  }
+
+  val groupSize = 16 // power of 2
+  val groups = (0 until numEntries by groupSize).map { base =>
+    val size = math.min(groupSize, numEntries - base)
+    val group = Module(new RegfileGroup(
+      size, numReadPorts, numWritePorts, len, hasZero && base == 0, debugReadData, isVlRegfile && base == 0
+    )).suggestName(s"group_${base / groupSize}")
+    for (port <- readOH.indices) {
+      group.io.readOH(port) := readOH(port)(base + size - 1, base)
+    }
+    for (port <- writeOH.indices) {
+      group.io.writeOH(port) := writeOH(port)(base + size - 1, base)
+      group.io.writeData(port) := io.writePorts(port).data
+    }
+
+    if (debugReadData) {
+      for (i <- 0 until size) {
+        io.entries.get(base + i) := group.io.entries.get(i)
+      }
+    }
+
+    group
+  }
+
+  for (port <- io.readPorts.indices) {
+    io.readPorts(port).data := groups.map(_.io.readData(port)).reduce(_ | _)
+  }
+}
+
+class RegfileByBank
 (
   name: String,
   numPregs: Int,
@@ -153,64 +256,70 @@ class RegfileBank
   len: Int,
   width: Int,
   isVlRegfile: Boolean = false,
+  debugRdPort: Boolean = false,
+  debugRdPortSize: Int = 1,
+  debugAllRdata: Boolean = false,
 ) extends Module {
   val io = IO(new Bundle() {
     val readPorts = Vec(numReadPorts, new RfReadPortBank(len, width, numBank))
     val writePorts = Vec(numWritePorts, new RfWritePort(len, width))
-    val debug_rports = Vec(65, new RfReadPort(len, width))
-    val debug_all_rdata = Vec(numPregs, UInt(len.W))
+    val debug_rports = Option.when(debugRdPort)(Vec(debugRdPortSize, new RfReadPort(len, width)))
+    val debug_all_rdata = Option.when(debugAllRdata)(Vec(numPregs, UInt(len.W)))
   })
+
   override def desiredName = name
   println(name + ": size: " + numPregs + " read: " + numReadPorts + " write: " + numWritePorts + " numBank: " + numBank)
   require(isPow2(numBank), s"numBank must be a power of two, but got $numBank")
   require(numPregs >= numBank, s"numPregs ($numPregs) must be no less than numBank ($numBank)")
   require(width == log2Up(numPregs), s"address width ($width) does not match numPregs ($numPregs)")
 
-  val mem_0 = if (isVlRegfile) RegInit(0.U(len.W)) else Reg(UInt(len.W))
-  val mem = Reg(Vec(numPregs, UInt(len.W)))
-  val memForRead = Wire(Vec(numPregs, UInt(len.W)))
-  memForRead.zipWithIndex.map{ case(m, i) =>
-    if (i == 0) m := mem_0
-    else m := mem(i)
+  val debugAllData = Option.when(debugRdPort || debugAllRdata)(Wire(Vec(numPregs, UInt(len.W))))
+
+  val bankIdxWidth = log2Ceil(numBank)
+  val addrWidth = width - bankIdxWidth
+
+  val readPorts_s1 = Wire(Vec(numReadPorts, new RfReadPortBank(len, width, numBank)))
+
+  readPorts_s1.zip(io.readPorts).foreach { case (port_s1, port) =>
+    port_s1.addr := RegNext(port.addr)
+    port.data := port_s1.data
   }
-  val banks = (0 until numBank).map { bank =>
-    memForRead.zipWithIndex.filter { case (_, index) => index % numBank == bank }.map(_._1)
-  }
-  for (r <- io.readPorts) {
-    for (i <- 0 until numBank) {
-      val thisBank = VecInit(banks(i))
-      r.data(i) := thisBank(RegNext(r.addr(i)))
+
+  Seq.tabulate(numBank) { bankIdx =>
+    val indices = bankIdx until numPregs by numBank // indices is for valid register address in this bank
+    val bank = Module(new RegfileBank(indices.size, numReadPorts, numWritePorts, len, addrWidth, hasZero && bankIdx == 0, debugRdPort || debugAllRdata, isVlRegfile && bankIdx == 0)).suggestName(s"bank_$bankIdx")
+
+    // Local row i in this bank holds physical register i * numBank + bankIdx.
+    bank.io.readPorts.zip(readPorts_s1).foreach { case (local, port) =>
+      local.addr := port.addr(bankIdx)
+      port.data(bankIdx) := local.data
     }
-  }
-  val writePorts = io.writePorts
-  for (i <- writePorts.indices) {
-    if (i < writePorts.size-1) {
-      val hasSameWrite = writePorts.drop(i + 1).map(w => w.wen && w.addr === writePorts(i).addr && writePorts(i).wen).reduce(_ || _)
-      assert(!hasSameWrite, "RegFile two or more writePorts write same addr")
+    bank.io.writePorts.zip(io.writePorts).foreach { case (local, port) =>
+      val bankHit = if (numBank == 1) true.B else port.addr(bankIdxWidth - 1, 0) === bankIdx.U
+      local.wen := port.wen && bankHit
+      local.addr := port.addr(width - 1, bankIdxWidth)
+      local.data := port.data
     }
-  }
-  for (i <- mem.indices) {
-    if (hasZero && i == 0) {
-      mem_0 := 0.U
-    }
-    else {
-      val wenOH = VecInit(io.writePorts.map(w => w.wen && w.addr === i.U))
-      val wData = Mux1H(wenOH, io.writePorts.map(_.data))
-      when(wenOH.asUInt.orR) {
-        if (i == 0) mem_0 := wData
-        else mem(i) := wData
+
+    if (debugRdPort || debugAllRdata) {
+      for ((index, row) <- indices.zipWithIndex) {
+        debugAllData.get(index) := bank.io.entries.get(row)
       }
     }
   }
 
-  for (rport <- io.debug_rports) {
-    rport.data := memForRead(rport.addr)
+  if (io.debug_rports.nonEmpty) {
+    io.debug_rports.get.foreach { rport =>
+      rport.data := debugAllData.get(rport.addr)
+    }
   }
-  io.debug_all_rdata.zipWithIndex.foreach { case (rdata, idx) =>
-    if (idx == 0)
-      rdata := mem_0
-    else
-      rdata := mem(idx)
+  if (io.debug_all_rdata.nonEmpty) {
+    io.debug_all_rdata.get := debugAllData.get
+  }
+
+  for (i <- 0 until io.writePorts.size - 1) {
+    val hasSameWrite = io.writePorts.drop(i + 1).map(w => w.wen && w.addr === io.writePorts(i).addr && io.writePorts(i).wen).reduce(_ || _)
+    assert(!hasSameWrite, "RegFile two or more writePorts write same addr")
   }
 }
 
@@ -243,7 +352,11 @@ object Regfile {
 
     val instanceName = name(0).toLower.toString() + name.drop(1)
     require(instanceName != name, "Regfile Instance Name can't be same as Module name")
-    val regfile = Module(new Regfile(name, numEntries, numReadPorts, numWritePorts, hasZero, dataBits, addrBits, bankNum, isVlRegfile)).suggestName(instanceName)
+
+    val debugRdPort = debugReadAddr.nonEmpty
+    val debugRdPortSize = if (debugReadAddr.nonEmpty) debugReadAddr.get.length else 1
+    val debugAllRdata = debugAllRData.nonEmpty
+    val regfile = Module(new Regfile(name, numEntries, numReadPorts, numWritePorts, hasZero, dataBits, addrBits, bankNum, isVlRegfile, debugRdPort, debugRdPortSize, debugAllRdata)).suggestName(instanceName)
     rdata := regfile.io.readPorts.zip(raddr).map { case (rport, addr) =>
       rport.addr := addr
       rport.data
@@ -274,20 +387,20 @@ object Regfile {
     }
 
     require(debugReadAddr.nonEmpty == debugReadData.nonEmpty, "Both debug addr and data bundles should be empty or not")
-    regfile.io.debug_rports := DontCare
     if (debugReadAddr.nonEmpty && debugReadData.nonEmpty) {
-      debugReadData.get := VecInit(regfile.io.debug_rports.zip(debugReadAddr.get).map { case (rport, addr) =>
+      require(debugReadAddr.get.size == debugReadData.get.size, "Both debug addr and data bundles should be empty or not")
+      debugReadData.get := VecInit(regfile.io.debug_rports.get.zip(debugReadAddr.get).map { case (rport, addr) =>
         rport.addr := addr
         rport.data
       })
     }
     if (debugAllRData.nonEmpty) {
-      debugAllRData.get := regfile.io.debug_all_rdata
+      debugAllRData.get := regfile.io.debug_all_rdata.get
     }
   }
 }
 
-object RegfileBank {
+object RegfileByBank {
   // non-return version
   def apply(
              name         : String,
@@ -316,17 +429,23 @@ object RegfileBank {
 
     val instanceName = name(0).toLower.toString() + name.drop(1)
     require(instanceName != name, "Regfile Instance Name can't be same as Module name")
-    val regfile = Module(new RegfileBank(name, numEntries, numBank, numReadPorts, numWritePorts, hasZero, dataBits, addrBits, isVlRegfile)).suggestName(instanceName)
+
+    val debugRdPort = debugReadAddr.nonEmpty
+    val debugRdPortSize = if (debugReadAddr.nonEmpty) debugReadAddr.get.length else 1
+    val debugAllRdata = debugAllRData.nonEmpty
+    val regfile = Module(new RegfileByBank(name, numEntries, numBank, numReadPorts, numWritePorts, hasZero, dataBits, addrBits, isVlRegfile, debugRdPort, debugRdPortSize, debugAllRdata)).suggestName(instanceName)
+
     rdata := regfile.io.readPorts.zip(raddr).map { case (rport, addr) =>
       rport.addr := VecInit(addr)
       rport.data
     }
 
-    regfile.io.writePorts.zip(wen).zip(waddr).zip(wdata).foreach{ case (((wport, en), addr), data) =>
+    (regfile.io.writePorts lazyZip wen lazyZip waddr lazyZip wdata).foreach{ case (wport, en, addr, data) =>
       wport.wen := en
       wport.addr := addr
       wport.data := data
     }
+
     if (withReset) {
       val numResetCycles = math.ceil(numEntries / numWritePorts).toInt
       val resetCounter = RegInit(numResetCycles.U)
@@ -347,15 +466,15 @@ object RegfileBank {
     }
 
     require(debugReadAddr.nonEmpty == debugReadData.nonEmpty, "Both debug addr and data bundles should be empty or not")
-    regfile.io.debug_rports := DontCare
     if (debugReadAddr.nonEmpty && debugReadData.nonEmpty) {
-      debugReadData.get := VecInit(regfile.io.debug_rports.zip(debugReadAddr.get).map { case (rport, addr) =>
+      require(debugReadAddr.get.size == debugReadData.get.size, "Both debug addr and data bundles should be empty or not")
+      debugReadData.get := VecInit(regfile.io.debug_rports.get.zip(debugReadAddr.get).map { case (rport, addr) =>
         rport.addr := addr
         rport.data
       })
     }
     if (debugAllRData.nonEmpty) {
-      debugAllRData.get := regfile.io.debug_all_rdata
+      debugAllRData.get := regfile.io.debug_all_rdata.get
     }
   }
 }
@@ -382,54 +501,54 @@ object IntRegFile {
   }
 }
 
-object IntRegFileSplit {
-  // non-return version
-  def apply(
-    name         : String,
-    numEntries   : Int,
-    splitNum     : Int,
-    raddr        : Seq[UInt],
-    rdata        : Vec[UInt],
-    wen          : Seq[Bool],
-    waddr        : Seq[UInt],
-    wdata        : Seq[UInt],
-    debugReadAddr: Option[Seq[UInt]] = None,
-    debugReadData: Option[Vec[UInt]] = None,
-    debugAllRData: Option[Vec[UInt]] = None,
-    withReset    : Boolean = false,
-    bankNum      : Int,
- )(implicit p: Parameters): Unit = {
-    require(Seq(1, 2, 4, 8).contains(splitNum))
-    val rdataVec = Wire(Vec(splitNum, Vec(rdata.length, UInt((rdata.head.getWidth / splitNum).W))))
-    rdata.zipWithIndex.map{ case (r, i) =>
-      r := Cat((0 until splitNum).map(x => rdataVec(x)(i)).reverse)
-    }
-    val debugReadDataVec = OptionWrapper(debugReadData.nonEmpty, Wire(Vec(splitNum, Vec(debugReadData.get.length, UInt((debugReadData.get.head.getWidth / splitNum).W)))))
-    if (debugReadData.nonEmpty) {
-      debugReadData.get.zipWithIndex.map { case (r, i) =>
-        r := Cat((0 until splitNum).map(x => debugReadDataVec.get(x)(i)).reverse)
-      }
-    }
-    val debugAllRDataVec = OptionWrapper(debugAllRData.nonEmpty, Wire(Vec(splitNum, Vec(debugAllRData.get.length, UInt((debugAllRData.get.head.getWidth / splitNum).W)))))
-    if (debugAllRData.nonEmpty) {
-      debugAllRData.get.zipWithIndex.map { case (r, i) =>
-        r := Cat((0 until splitNum).map(x => debugAllRDataVec.get(x)(i)).reverse)
-      }
-    }
-    for (i <- 0 until splitNum){
-      val wdataThisPart = wdata.map { case x =>
-        val widthThisPart = x.getWidth / splitNum
-        x((i + 1) * widthThisPart - 1, i * widthThisPart)
-      }
-      val nameSuffix = if (splitNum > 1) s"Part${i}" else ""
-      Regfile(
-        name + nameSuffix, numEntries, raddr, rdataVec(i), wen, waddr, wdataThisPart,
-        hasZero = true, withReset, bankNum, debugReadAddr, OptionWrapper(debugReadData.nonEmpty, debugReadDataVec.get(i)),
-        OptionWrapper(debugAllRData.nonEmpty, debugAllRDataVec.get(i))
-      )
-    }
-  }
-}
+// object IntRegFileSplit {
+//   // non-return version
+//   def apply(
+//     name         : String,
+//     numEntries   : Int,
+//     splitNum     : Int,
+//     raddr        : Seq[UInt],
+//     rdata        : Vec[UInt],
+//     wen          : Seq[Bool],
+//     waddr        : Seq[UInt],
+//     wdata        : Seq[UInt],
+//     debugReadAddr: Option[Seq[UInt]] = None,
+//     debugReadData: Option[Vec[UInt]] = None,
+//     debugAllRData: Option[Vec[UInt]] = None,
+//     withReset    : Boolean = false,
+//     bankNum      : Int,
+//  )(implicit p: Parameters): Unit = {
+//     require(Seq(1, 2, 4, 8).contains(splitNum))
+//     val rdataVec = Wire(Vec(splitNum, Vec(rdata.length, UInt((rdata.head.getWidth / splitNum).W))))
+//     rdata.zipWithIndex.map{ case (r, i) =>
+//       r := Cat((0 until splitNum).map(x => rdataVec(x)(i)).reverse)
+//     }
+//     val debugReadDataVec = OptionWrapper(debugReadData.nonEmpty, Wire(Vec(splitNum, Vec(debugReadData.get.length, UInt((debugReadData.get.head.getWidth / splitNum).W)))))
+//     if (debugReadData.nonEmpty) {
+//       debugReadData.get.zipWithIndex.map { case (r, i) =>
+//         r := Cat((0 until splitNum).map(x => debugReadDataVec.get(x)(i)).reverse)
+//       }
+//     }
+//     val debugAllRDataVec = OptionWrapper(debugAllRData.nonEmpty, Wire(Vec(splitNum, Vec(debugAllRData.get.length, UInt((debugAllRData.get.head.getWidth / splitNum).W)))))
+//     if (debugAllRData.nonEmpty) {
+//       debugAllRData.get.zipWithIndex.map { case (r, i) =>
+//         r := Cat((0 until splitNum).map(x => debugAllRDataVec.get(x)(i)).reverse)
+//       }
+//     }
+//     for (i <- 0 until splitNum){
+//       val wdataThisPart = wdata.map { case x =>
+//         val widthThisPart = x.getWidth / splitNum
+//         x((i + 1) * widthThisPart - 1, i * widthThisPart)
+//       }
+//       val nameSuffix = if (splitNum > 1) s"Part${i}" else ""
+//       Regfile(
+//         name + nameSuffix, numEntries, raddr, rdataVec(i), wen, waddr, wdataThisPart,
+//         hasZero = true, withReset, bankNum, debugReadAddr, OptionWrapper(debugReadData.nonEmpty, debugReadDataVec.get(i)),
+//         OptionWrapper(debugAllRData.nonEmpty, debugAllRDataVec.get(i))
+//       )
+//     }
+//   }
+// }
 
 object IntRegFileBank {
   // non-return version
@@ -448,7 +567,7 @@ object IntRegFileBank {
              withReset    : Boolean = false,
            )(implicit p: Parameters): Unit = {
     require(Seq(1, 2, 4).contains(numBank), "bankNum must be 1 or 2 or 4")
-    RegfileBank(
+    RegfileByBank(
       name, numEntries, numBank, raddr, rdata, wen, waddr, wdata,
       hasZero = true, withReset, debugReadAddr, debugReadData, debugAllRData
     )
