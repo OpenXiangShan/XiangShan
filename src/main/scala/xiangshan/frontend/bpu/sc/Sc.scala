@@ -43,6 +43,7 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
     val mbtbResult: Vec[Valid[Prediction]] = Input(Vec(NumBtbResultEntries, Valid(new Prediction)))
     val providerTakenCtrs: Vec[Valid[SaturateCounter]] =
       Input(Vec(NumBtbResultEntries, Valid(TageTakenCounter()))) // s2 stage tage info
+    val tageEnabled:         Bool                  = Input(Bool())
     val foldedPathHist:      PhrAllFoldedHistories = Input(new PhrAllFoldedHistories(AllFoldedHistoryInfo))
     val imli:                UInt                  = Input(UInt(ImliHistoryLength.W))
     val commonHR:            CommonHREntry         = Input(new CommonHREntry())
@@ -58,7 +59,10 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
    */
   private val s0_fire = io.stageCtrl.s0_fire && io.enable
   private val s1_fire = io.stageCtrl.s1_fire && io.enable
-  private val s2_fire = io.stageCtrl.s2_fire && io.enable
+  private val s2_fire = io.stageCtrl.s2_fire
+  // Only groups whose S0 read reached S2 have usable SC prediction metadata.
+  private val s1_readValid = RegEnable(io.enable, false.B, io.stageCtrl.s0_fire)
+  private val s2_readValid = RegEnable(s1_readValid && io.enable, false.B, io.stageCtrl.s1_fire)
 
   /*
    *  instantiate tables
@@ -236,14 +240,16 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   private val s2_mbtbResult    = io.mbtbResult
   private val s2_providerValid = VecInit(io.providerTakenCtrs.map(_.valid))
   private val s2_providerCtr   = VecInit(io.providerTakenCtrs.map(_.bits))
+  private val s2_tageEnabled   = io.tageEnabled
 
   private val s2_hitMask = VecInit(s2_mbtbResult.map { mbtbResult =>
     mbtbResult.valid && mbtbResult.bits.attribute.isConditional
   })
 
   private val s2_wayIdx = s2_mbtbResult.map(mbtbResult => getWayIdx(mbtbResult.bits.cfiPosition))
-  private val s2_biasIdxLowBits = VecInit(s2_providerCtr.zip(s2_providerValid).map { case (ctr, valid) =>
-    getBiasIdxLowBits(ctr, valid)
+  private val s2_biasIdxLowBits = VecInit(s2_providerCtr.zip(s2_providerValid).zip(s2_mbtbResult).map {
+    case ((ctr, valid), entry) =>
+      Mux(valid, getBiasIdxLowBits(ctr, true.B), Cat(true.B, entry.bits.taken))
   })
   private val s2_biasWayIdx = s2_wayIdx.zipWithIndex.map {
     case (wayIdx, i) =>
@@ -291,46 +297,54 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
     s"NumBtbResultEntries $NumBtbResultEntries != s2_mbtbResult.length ${s2_mbtbResult.length}"
   )
 
-  private val s2_scPred        = VecInit(s2_totalPercsum.map(_ >= 0.S))
-  private val s2_thresholds    = VecInit(scThreshold.map(_.value >> 3))
-  private val s2_useScPred     = WireInit(VecInit.fill(NumBtbResultEntries)(false.B))
-  private val s2_sumAboveThres = WireInit(VecInit.fill(NumBtbResultEntries)(false.B))
+  private val s2_scPred      = VecInit(s2_totalPercsum.map(_ >= 0.S))
+  private val s2_useScPred   = WireInit(VecInit.fill(NumBtbResultEntries)(false.B))
+  private val s2_needTrain   = WireInit(VecInit.fill(NumBtbResultEntries)(false.B))
+  private val s2_eligible    = WireInit(VecInit.fill(NumBtbResultEntries)(false.B))
+  private val s2_aboveAtPred = Wire(Vec(NumBtbResultEntries, Bool()))
 
   for (i <- 0 until NumBtbResultEntries) {
-    val predValid    = s2_hitMask(i) && s2_providerValid(i)
+    val allowBase    = EnableNoProvider.B && s2_tageEnabled && !s2_providerValid(i)
+    val eligible     = s2_readValid && s2_hitMask(i) && s2_tageEnabled && (s2_providerValid(i) || allowBase)
     val sum          = s2_totalPercsum(i)
-    val thres        = s2_thresholds(s2_wayIdx(i))
+    val trainThres   = (scThreshold(s2_wayIdx(i)).value >> 4).zext
     val tageConfHigh = s2_providerCtr(i).isSaturatePositive || s2_providerCtr(i).isSaturateNegative
     val tageConfMid  = s2_providerCtr(i).isMid
     val tageConfLow  = s2_providerCtr(i).isWeak
-
-    val conf = MuxCase(
+    val originalConf = MuxCase(
       false.B,
       Seq(
-        (predValid && tageConfHigh) -> s2_sumAboveThresholdShift1(i),
-        (predValid && tageConfMid)  -> s2_sumAboveThresholdShift2(i),
-        (predValid && tageConfLow)  -> s2_sumAboveThresholdShift3(i)
+        tageConfHigh -> s2_sumAboveThresholdShift1(i),
+        tageConfMid  -> s2_sumAboveThresholdShift2(i),
+        tageConfLow  -> s2_sumAboveThresholdShift3(i)
       )
     )
-    s2_useScPred(i)     := conf && io.enable
-    s2_sumAboveThres(i) := Mux(predValid, conf, true.B)
+    val above = Mux(s2_providerValid(i), originalConf, s2_sumAboveThresholdShift3(i))
+    s2_eligible(i)    := eligible
+    s2_useScPred(i)   := io.enable && eligible && above
+    s2_needTrain(i)   := eligible && sum > -trainThres && sum < trainThres
+    s2_aboveAtPred(i) := above
+    XSError(
+      s2_fire && s2_useScPred(i) && !s2_providerValid(i) &&
+        (!allowBase || s2_biasIdxLowBits(i) =/= Cat(true.B, s2_mbtbResult(i).bits.taken)),
+      "SC override on a TAGE miss requires the weak base-direction Bias entry"
+    )
     dontTouch(tageConfHigh)
     dontTouch(tageConfMid)
     dontTouch(tageConfLow)
-    dontTouch(conf)
+    dontTouch(originalConf)
   }
 
   io.scTakenMask := s2_scPred
   io.scUsed      := s2_useScPred
 
-  s2_useScPred.zip(s2_providerValid).foreach { case (use, valid) =>
-    XSError(s2_fire && use && !valid, "SC useScPred is true but tage provider is invalid!\n")
-  }
-
   io.meta.scPred        := RegEnable(s2_scPred, s2_fire)
   io.meta.tagePredValid := RegEnable(s2_providerValid, s2_fire)
+  io.meta.eligible      := RegEnable(s2_eligible, s2_fire)
+  io.meta.aboveAtPred   := RegEnable(s2_aboveAtPred, s2_fire)
+  io.meta.baseTaken     := RegEnable(VecInit(s2_mbtbResult.map(_.bits.taken)), s2_fire)
   io.meta.useScPred     := RegEnable(s2_useScPred, s2_fire)
-  io.meta.sumAboveThres := RegEnable(s2_sumAboveThres, s2_fire)
+  io.meta.needTrain     := RegEnable(s2_needTrain, s2_fire)
 
   io.meta.debug_scPathTakenVec.get   := VecInit(s2_pathPred.map(RegEnable(_, s2_fire))) // for performance counter
   io.meta.debug_scGlobalTakenVec.get := VecInit(s2_globalPred.map(RegEnable(_, s2_fire)))
@@ -350,7 +364,6 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   private val t0_fire     = io.stageCtrl.t0_fire && io.enable
   private val t0_meta     = io.train.meta.sc
   private val t0_tageCtr  = VecInit(io.train.meta.tage.entries.map(_.providerTakenCtr))
-  private val t0_tagePred = VecInit(t0_tageCtr.map(_.isPositive))
   private val t0_commonHR = io.train.meta.commonHR
   private val t0_bankMask = getBankMask(io.train.startPc)
   private val t0_pathIdx = PathTableInfos.zip(pathTable).map { case (info, table) =>
@@ -386,36 +399,41 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   }
   private val t0_writeTakenVec =
     VecInit(t0_branches.map(b => b.valid && b.bits.taken && b.bits.attribute.isConditional))
-  private val t0_writeValidVec =
-    VecInit(t0_branches.zip(t0_branchesScIdxHitVec).zip(t0_branchesScIdxVec).zip(t0_writeTakenVec).map {
-      case (((b, hit), predIdx), taken) =>
-        b.valid && b.bits.attribute.isConditional && hit && t0_meta.tagePredValid(predIdx) &&
-        (!(t0_meta.useScPred(predIdx) && t0_meta.scPred(predIdx) === taken) || !(t0_meta.useScPred(predIdx) &&
-          t0_meta.tagePredValid(predIdx) && t0_meta.scPred(predIdx) === t0_tagePred(predIdx)))
-    })
-  private val t0_needWrite    = t0_writeValidVec.reduce(_ || _)
-  private val t0_bankConflict = t0_needWrite && s0_fire && t0_bankMask === s0_bankMask
+  private val t0_trainUVec   = Wire(Vec(ResolveEntryBranchNumber, Bool()))
+  private val t0_trainCtrVec = Wire(Vec(ResolveEntryBranchNumber, Bool()))
+  for ((branch, i) <- t0_branches.zipWithIndex) {
+    val idx = t0_branchesScIdxVec(i)
+    val ok  = branch.valid && branch.bits.attribute.isConditional && t0_branchesScIdxHitVec(i) && t0_meta.eligible(idx)
+    val wrong = t0_meta.scPred(idx) =/= branch.bits.taken
+    t0_trainUVec(i)   := ok && (wrong || !t0_meta.aboveAtPred(idx))
+    t0_trainCtrVec(i) := (if (WideTableTrain) ok && (wrong || t0_meta.needTrain(idx)) else t0_trainUVec(i))
+  }
+  // U lives in registers. A threshold-only group advances without a table read.
+  private val t0_needRead = t0_trainCtrVec.asUInt.orR
+  private val t0_sharedTable = (PathEnable || ImliEnable || BiasEnable).B ||
+    ((GlobalEnable || BWEnable).B && t0_commonHR.valid && s0_commonHR.valid)
+  private val t0_bankConflict = t0_needRead && t0_sharedTable && s0_fire && t0_bankMask === s0_bankMask
   io.trainReady := !t0_bankConflict
   pathTable.zip(t0_pathIdx).foreach { case (table, idx) =>
-    table.io.trainReadReq.valid         := t0_fire && t0_needWrite && PathEnable.B
+    table.io.trainReadReq.valid         := t0_fire && t0_needRead && PathEnable.B
     table.io.trainReadReq.bits.setIdx   := idx
     table.io.trainReadReq.bits.bankMask := t0_bankMask
   }
   globalTable.zip(t0_globalIdx).foreach { case (table, idx) =>
-    table.io.trainReadReq.valid         := t0_fire && t0_needWrite && t0_commonHR.valid && GlobalEnable.B
+    table.io.trainReadReq.valid         := t0_fire && t0_needRead && t0_commonHR.valid && GlobalEnable.B
     table.io.trainReadReq.bits.setIdx   := idx
     table.io.trainReadReq.bits.bankMask := t0_bankMask
   }
   bwTable.zip(t0_bwIdx).foreach { case (table, idx) =>
-    table.io.trainReadReq.valid         := t0_fire && t0_needWrite && t0_commonHR.valid && BWEnable.B
+    table.io.trainReadReq.valid         := t0_fire && t0_needRead && t0_commonHR.valid && BWEnable.B
     table.io.trainReadReq.bits.setIdx   := idx
     table.io.trainReadReq.bits.bankMask := t0_bankMask
   }
-  imliTable.io.trainReadReq.valid         := t0_fire && t0_needWrite && ImliEnable.B
+  imliTable.io.trainReadReq.valid         := t0_fire && t0_needRead && ImliEnable.B
   imliTable.io.trainReadReq.bits.setIdx   := t0_imliIdx
   imliTable.io.trainReadReq.bits.bankMask := t0_bankMask
 
-  biasTable.io.trainReadReq.valid         := t0_fire && t0_needWrite && BiasEnable.B
+  biasTable.io.trainReadReq.valid         := t0_fire && t0_needRead && BiasEnable.B
   biasTable.io.trainReadReq.bits.setIdx   := t0_biasIdx
   biasTable.io.trainReadReq.bits.bankMask := t0_bankMask
 
@@ -429,9 +447,12 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   private val t1_branches = RegEnable(io.train.branches, t0_fire)
   private val t1_meta     = RegEnable(t0_meta, 0.U.asTypeOf(t0_meta), t0_fire)
   private val t1_tageCtr  = RegEnable(t0_tageCtr, t0_fire)
-  private val t1_tagePred = VecInit(t1_tageCtr.map(_.isPositive))
-  private val t1_commonHR = RegEnable(t0_commonHR, t0_fire)
-  private val t1_startPc  = RegEnable(io.train.startPc, t0_fire)
+  private val t0_preScTaken = VecInit(io.train.meta.tage.entries.zip(t0_meta.baseTaken).map { case (tage, base) =>
+    Mux(tage.useProvider, tage.providerTakenCtr.isPositive, Mux(tage.hasAlt, tage.altTakenCtr.isPositive, base))
+  })
+  private val t1_preScTaken = RegEnable(t0_preScTaken, t0_fire)
+  private val t1_commonHR   = RegEnable(t0_commonHR, t0_fire)
+  private val t1_startPc    = RegEnable(io.train.startPc, t0_fire)
 
   private val t1_bankMask     = RegEnable(t0_bankMask, t0_fire)
   private val t1_pathSetIdx   = RegEnable(VecInit(t0_pathIdx), t0_fire)
@@ -467,8 +488,9 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
     VecInit.fill(BiasTableNumWays)(0.U.asTypeOf(new ScEntry()))
   )
   private val t1_oldBiasLowBits = Wire(Vec(NumBtbResultEntries, UInt(BiasUseTageBitWidth.W)))
-  t1_oldBiasLowBits := VecInit(t1_tageCtr.zip(t1_meta.tagePredValid).map { case (ctr, valid) =>
-    getBiasIdxLowBits(ctr, valid)
+  t1_oldBiasLowBits := VecInit(t1_tageCtr.zip(t1_meta.tagePredValid).zip(t1_meta.baseTaken).map {
+    case ((ctr, valid), baseTaken) =>
+      Mux(valid, getBiasIdxLowBits(ctr, true.B), Cat(true.B, baseTaken))
   })
 
   private val t1_branchesWayIdxVec   = VecInit(t1_branches.map(b => getWayIdx(b.bits.cfiPosition)))
@@ -476,8 +498,10 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   private val t1_branchesScIdxVec    = RegEnable(t0_branchesScIdxVec, t0_fire)
 
   private val t1_writeTakenVec    = RegEnable(t0_writeTakenVec, t0_fire)
-  private val t1_writeValidVecReg = RegEnable(t0_writeValidVec, t0_fire)
+  private val t1_writeValidVecReg = RegEnable(t0_trainCtrVec, t0_fire)
+  private val t1_trainUVecReg     = RegEnable(t0_trainUVec, t0_fire)
   private val t1_writeValidVec    = VecInit(t1_writeValidVecReg.map(_ && t1_fire))
+  private val t1_trainUVec        = VecInit(t1_trainUVecReg.map(_ && t1_fire))
   private val t1_writeValid       = t1_writeValidVec.reduce(_ || _)
 
   require(
@@ -496,12 +520,10 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
     VecInit(Seq.fill(ResolveEntryBranchNumber)(VecInit(Seq.fill(NumWays)(false.B))))
   private val thresholdDirMask =
     VecInit(Seq.fill(ResolveEntryBranchNumber)(VecInit(Seq.fill(NumWays)(false.B))))
-  t1_writeValidVec.zip(t1_writeTakenVec).zip(t1_branchesWayIdxVec).zip(t1_branchesScIdxVec).zipWithIndex.foreach {
+  t1_trainUVec.zip(t1_writeTakenVec).zip(t1_branchesWayIdxVec).zip(t1_branchesScIdxVec).zipWithIndex.foreach {
     case ((((valid, taken), writeIdx), oldIdx), i) =>
       val scWrong = taken =/= t1_meta.scPred(oldIdx)
-      val needUpdate = valid && t1_meta.tagePredValid(oldIdx) &&
-        (scWrong || !t1_meta.sumAboveThres(oldIdx))
-      thresholdWayMask(i)(writeIdx) := needUpdate
+      thresholdWayMask(i)(writeIdx) := valid
       thresholdDirMask(i)(writeIdx) := scWrong
   }
   scThreshold.zip(t1_writeThresVec).zipWithIndex.foreach { case ((oldEntry, newEntry), i) =>
@@ -530,9 +552,7 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
         oldEntries,
         t1_writeValidVec,
         t1_writeTakenVec,
-        t1_branchesWayIdxVec,
-        t1_branchesScIdxVec,
-        t1_meta
+        t1_branchesWayIdxVec
       )
   }
   dontTouch(t1_writePathEntryVec)
@@ -547,9 +567,7 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
         oldEntries,
         t1_writeValidVec,
         t1_writeTakenVec,
-        t1_branchesWayIdxVec,
-        t1_branchesScIdxVec,
-        t1_meta
+        t1_branchesWayIdxVec
       )
   }
 
@@ -562,9 +580,7 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
         oldEntries,
         t1_writeValidVec,
         t1_writeTakenVec,
-        t1_branchesWayIdxVec,
-        t1_branchesScIdxVec,
-        t1_meta
+        t1_branchesWayIdxVec
       )
   }
 
@@ -572,9 +588,7 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
     t1_oldImliEntries,
     t1_writeValidVec,
     t1_writeTakenVec,
-    t1_branchesWayIdxVec,
-    t1_branchesScIdxVec,
-    t1_meta
+    t1_branchesWayIdxVec
   )
 
   // calculate bias table new entries and wayMask
@@ -588,9 +602,7 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   t1_writeValidVec.zip(t1_writeTakenVec).zip(t1_branchesWayIdxVec).zip(t1_branchesScIdxVec).zipWithIndex.foreach {
     case ((((valid, taken), writeIdx), oldIdx), i) =>
       val biasWayIdx = Cat(writeIdx, t1_oldBiasLowBits(oldIdx))
-      val needUpdate = valid && t1_meta.tagePredValid(oldIdx) &&
-        (t1_meta.scPred(oldIdx) =/= taken || !t1_meta.sumAboveThres(oldIdx))
-      writeBiasWayMask(i)(biasWayIdx) := needUpdate
+      writeBiasWayMask(i)(biasWayIdx) := valid
       writeBiasDirMask(i)(biasWayIdx) := taken
   }
   t1_oldBiasEntries.zip(t1_writeBiasEntryVec).zipWithIndex.foreach { case ((oldEntry, newEntry), i) =>
@@ -607,7 +619,7 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   dontTouch(writeBiasDirMask)
   dontTouch(t1_writeBiasEntryVec)
 
-  when(t1_writeValid) {
+  when(t1_trainUVec.asUInt.orR) {
     scThreshold := t1_writeThresVec
   }
 
@@ -697,6 +709,15 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
    *  PerfAccumulate
    */
 
+  // Keep the original statistics sample even when a correct SC override no longer needs a table read.
+  private val t1_perfValidVec = VecInit(t1_branches.indices.map { i =>
+    val idx         = t1_branchesScIdxVec(i)
+    val taken       = t1_writeTakenVec(i)
+    val bothCorrect = t1_meta.scPred(idx) === taken && t1_preScTaken(idx) === taken
+    t1_fire && t1_branchesScIdxHitVec(i) && t1_branches(i).bits.attribute.isConditional &&
+    t1_meta.eligible(idx) && !(t1_meta.useScPred(idx) && bothCorrect)
+  })
+
   private val scCorrectVec   = WireInit(VecInit.fill(NumBtbResultEntries)(false.B))
   private val scWrongVec     = WireInit(VecInit.fill(NumBtbResultEntries)(false.B))
   private val tageCorrectVec = WireInit(VecInit.fill(NumBtbResultEntries)(false.B))
@@ -720,9 +741,9 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   // foreach train branches
   for (i <- 0 until ResolveEntryBranchNumber) {
     val branchWayIdx = t1_branchesScIdxVec(i)
-    when(t1_meta.useScPred(branchWayIdx) && t1_writeValidVec(i)) {
-      tageCorrectVec(branchWayIdx) := t1_writeTakenVec(i) === t1_tagePred(branchWayIdx)
-      tageWrongVec(branchWayIdx)   := t1_writeTakenVec(i) =/= t1_tagePred(branchWayIdx)
+    when(t1_meta.useScPred(branchWayIdx) && t1_perfValidVec(i)) {
+      tageCorrectVec(branchWayIdx) := t1_writeTakenVec(i) === t1_preScTaken(branchWayIdx)
+      tageWrongVec(branchWayIdx)   := t1_writeTakenVec(i) =/= t1_preScTaken(branchWayIdx)
       scCorrectVec(branchWayIdx)   := t1_writeTakenVec(i) === t1_meta.scPred(branchWayIdx)
       scWrongVec(branchWayIdx)     := t1_writeTakenVec(i) =/= t1_meta.scPred(branchWayIdx)
       trainUseScVec(branchWayIdx)  := true.B
@@ -745,9 +766,36 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
 
       scUsedVec(branchWayIdx) := true.B
     }.otherwise {
-      scNotUsedVec(branchWayIdx) := !t1_meta.useScPred(branchWayIdx) && t1_writeValidVec(i)
+      scNotUsedVec(branchWayIdx) := !t1_meta.useScPred(branchWayIdx) && t1_perfValidVec(i)
     }
   }
+  private val overrides = t1_branchesScIdxVec.zipWithIndex.map { case (idx, i) =>
+    t1_perfValidVec(i) && t1_meta.useScPred(idx) && t1_meta.scPred(idx) =/= t1_preScTaken(idx)
+  }
+  XSPerfAccumulate(
+    "sc_override_correct",
+    PopCount(overrides.zipWithIndex.map { case (used, i) =>
+      used && t1_meta.scPred(t1_branchesScIdxVec(i)) === t1_writeTakenVec(i)
+    })
+  )
+  XSPerfAccumulate(
+    "sc_override_wrong",
+    PopCount(overrides.zipWithIndex.map { case (used, i) =>
+      used && t1_meta.scPred(t1_branchesScIdxVec(i)) =/= t1_writeTakenVec(i)
+    })
+  )
+  XSPerfAccumulate(
+    "sc_no_provider_override",
+    PopCount(overrides.zip(t1_branchesScIdxVec).map { case (used, idx) =>
+      used && !t1_meta.tagePredValid(idx)
+    })
+  )
+  XSPerfAccumulate(
+    "sc_wide_only_train",
+    PopCount(t1_writeValidVec.zip(t1_trainUVec).map {
+      case (ctr, u) => ctr && !u
+    })
+  )
   // foreach prediction result lane
   for (i <- 0 until NumBtbResultEntries) {
     XSPerfAccumulate(s"sc_correct_tage_wrong${i}", scCorrectVec(i) && tageWrongVec(i))
@@ -792,11 +840,11 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
 
   XSPerfSeqAccumulate(
     "total",
-    t1_writeValid,
+    t1_fire,
     Seq(
-      ("sc_train", changeVec.reduce(_ || _)),
+      ("sc_train", t1_writeValid && changeVec.reduce(_ || _)),
       ("train_use_sc", trainUseScVec.reduce(_ || _)),
-      ("pred_use_sc", t1_meta.useScPred.reduce(_ || _))
+      ("pred_use_sc", t1_perfValidVec.reduce(_ || _) && t1_meta.useScPred.reduce(_ || _))
     )
   )
 
@@ -832,8 +880,8 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   XSPerfAccumulate(s"total_sc_bias_correct", scBiasCorrectVec.reduce(_ || _))
   XSPerfAccumulate(s"total_sc_bias_wrong", scBiasWrongVec.reduce(_ || _))
 
-  XSPerfAccumulate(s"threshold_try_overflow", t1_writeValid && t1_thresholdOverflowVec.reduce(_ || _))
-  XSPerfAccumulate(s"threshold_try_underflow", t1_writeValid && t1_thresholdUnderflowVec.reduce(_ || _))
+  XSPerfAccumulate(s"threshold_try_overflow", t1_trainUVec.asUInt.orR && t1_thresholdOverflowVec.reduce(_ || _))
+  XSPerfAccumulate(s"threshold_try_underflow", t1_trainUVec.asUInt.orR && t1_thresholdUnderflowVec.reduce(_ || _))
 
   dontTouch(s2_sumPercsum)
   dontTouch(s2_totalPercsum)
@@ -849,11 +897,14 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   private val sc_path_predIdx_diff_trainIdx = t1_writeValid && (t1_meta.debug_predPathIdx.get.zip(t1_pathSetIdx).map {
     case (predIdx, trainIdx) => predIdx =/= trainIdx
   }.reduce(_ || _))
-  private val sc_global_predIdx_diff_trainIdx =
+  private val globalIdxDiff =
     t1_writeValid && (t1_meta.debug_predGlobalIdx.get.zip(t1_globalSetIdx).map {
       case (predIdx, trainIdx) => predIdx =/= trainIdx
     }.reduce(_ || _))
-  private val sc_bias_predIdx_diff_trainIdx = t1_writeValid && (t1_meta.debug_predBiasIdx.get =/= t1_biasSetIdx)
+  // R0 issues no global/BW read. R1 repairs its history for future
+  // redirects, so its placeholder index may differ without a table access.
+  private val sc_global_predIdx_diff_trainIdx = GlobalEnable.B && t1_commonHR.valid && globalIdxDiff
+  private val sc_bias_predIdx_diff_trainIdx   = t1_writeValid && (t1_meta.debug_predBiasIdx.get =/= t1_biasSetIdx)
 
   dontTouch(sc_path_predIdx_diff_trainIdx)
   dontTouch(sc_global_predIdx_diff_trainIdx)
@@ -862,6 +913,7 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   XSPerfAccumulate("sc_global_table_invalid", s0_fire && !s0_commonHR.valid)
   XSPerfAccumulate("sc_global_table_valid", s0_fire && s0_commonHR.valid)
   XSPerfAccumulate("sc_path_predIdx_diff_trainIdx", sc_path_predIdx_diff_trainIdx)
+  XSPerfAccumulate("sc_global_skipped_idx_diff", !t1_commonHR.valid && globalIdxDiff)
   XSPerfAccumulate("sc_global_predIdx_diff_trainIdx", sc_global_predIdx_diff_trainIdx)
   XSPerfAccumulate("sc_bias_predIdx_diff_trainIdx", sc_bias_predIdx_diff_trainIdx)
 
@@ -875,7 +927,7 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
     trace.bits.cfiPc   := t1_branches(i).bits.debug_realCfiPc.getOrElse(0.U(VAddrBits.W))
 
     trace.bits.providerValid := t1_meta.tagePredValid(predWayIdx)
-    trace.bits.providerTaken := t1_tagePred(predWayIdx)
+    trace.bits.providerTaken := t1_tageCtr(predWayIdx).isPositive
     trace.bits.providerCtr   := t1_tageCtr(predWayIdx).value
 
     trace.bits.pathResp   := VecInit(t1_oldPathEntries.map(v => v(tableWayIdx).asUInt))
@@ -883,7 +935,7 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
     val biasWayIdx = Cat(tableWayIdx, t1_oldBiasLowBits(predWayIdx))
     trace.bits.biasResp := t1_oldBiasEntries(biasWayIdx).asUInt
 
-    trace.bits.sumAboveThres := t1_meta.sumAboveThres(predWayIdx)
+    trace.bits.sumAboveThres := t1_meta.aboveAtPred(predWayIdx)
     trace.bits.scPred        := t1_meta.scPred(predWayIdx)
     trace.bits.useSc         := t1_meta.useScPred(predWayIdx)
 

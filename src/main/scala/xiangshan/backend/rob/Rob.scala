@@ -609,6 +609,8 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
 
   out.flushOut.valid := normalState && commitHeadValid && (intrEnable || deqCanExcp || deqCanFlushPipe) && !lastCycleFlush
   out.flushOut.bits := DontCare
+  // A ROB flush-after is not a resolved conditional branch.
+  out.flushOut.bits.attribute := xiangshan.frontend.bpu.BranchAttribute.None
   val flushIsFormer = intrEnable || commitHeadEntry.slotNeedFlush(0)
   val flushBaseIsRVC = Mux(flushIsFormer, commitHeadEntry.slotHeadRvcMask(0), Mux(commitHeadEntry.predTaken, commitHeadEntry.slotHeadRvcMask(1), commitHeadEntry.slotHeadRvcMask(0)))
   out.flushOut.bits.isRVC := flushBaseIsRVC

@@ -146,13 +146,13 @@ class MinimalConfig(n: Int = 1) extends Config(
               ),
               scParameters = ScParameters(
                 PathTableInfos = Seq(
-                  new ScTableInfo(128, 8)
+                  new ScTableInfo(64, 8)
                 ),
                 GlobalTableInfos = Seq(
-                  new ScTableInfo(128, 8)
+                  new ScTableInfo(64, 8)
                 ),
                 BackwardTableInfos = Seq(
-                  new ScTableInfo(128, 4)
+                  new ScTableInfo(64, 4)
                 )
               ),
               ittageParameters = IttageParameters(
