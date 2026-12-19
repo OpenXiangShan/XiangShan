@@ -280,6 +280,11 @@ ifeq ($(ENABLE_SIMFRONTEND),1)
 override SIM_ARGS += --enable-simfrontend
 endif
 
+# Layer-local DiffTest events require software architectural state updates (U).
+ifeq ($(VERIFICATION_LAYERS),1)
+override SIM_ARGS += --verification-layers --difftest-config U
+endif
+
 ifneq ($(filter gsim,$(GOALS))$(filter 1,$(GSIM)),)
 override SIM_ARGS += --difftest-config G
 endif

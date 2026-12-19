@@ -47,6 +47,7 @@ object ArgParser {
       |--fpga-platform
       |--reset-gen
       |--enable-difftest
+      |--verification-layers      group DiffTest and ChiselDB in simulation (requires --difftest-config U or GU)
       |--full-basicdiff
       |--enable-log
       |--with-chiseldb
@@ -128,6 +129,10 @@ object ArgParser {
         case "--with-iommu" :: tail =>
           nextOption(config.alter((site, here, up) => {
             case EnableIommuKey => true
+          }), tail)
+        case "--verification-layers" :: tail =>
+          nextOption(config.alter((site, here, up) => {
+            case DebugOptionsKey => up(DebugOptionsKey).copy(EnableVerificationLayers = true)
           }), tail)
         case "--with-chiseldb" :: tail =>
           nextOption(config.alter((site, here, up) => {

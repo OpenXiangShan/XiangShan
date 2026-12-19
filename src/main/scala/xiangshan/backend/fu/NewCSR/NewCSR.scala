@@ -160,9 +160,7 @@ class NewCSR(implicit val p: Parameters) extends Module
     val diffArchEvent = Option.when(env.EnableDifftest || env.AlwaysBasicDiff)(Output(Valid(Bool())))
     val icountEvent = Input(Valid(new IcountEvent))
 
-    val fromRename = Input(new Bundle {
-      val diffVl = Option.when(backendParams.basicDebugEn)(Vl())
-    })
+    val diffVecCSR = Option.when(env.AlwaysBasicDiff || env.EnableDifftest)(Output(new DiffVecCSRState))
 
     val fromVecExcpMod = Input(new Bundle {
       val busy = Bool()
@@ -1780,6 +1778,18 @@ class NewCSR(implicit val p: Parameters) extends Module
     io.diffArchEvent.get.valid := trapValid
     io.diffArchEvent.get.bits := pendingLatter
 
+    val diffVecCSRState = io.diffVecCSR.get
+    diffVecCSRState.coreid := io.fromTop.hartId
+    diffVecCSRState.vstart := vstart.rdata.asUInt
+    diffVecCSRState.vxsat := vcsr.vxsat.asUInt
+    diffVecCSRState.vxrm := vcsr.vxrm.asUInt
+    diffVecCSRState.vcsr := vcsr.rdata.asUInt
+    diffVecCSRState.vl := 0.U // supplied from the shadow RAT in Backend
+    diffVecCSRState.vtype := vtype.rdata.asUInt
+    diffVecCSRState.vlenb := vlenb.rdata.asUInt
+  }
+
+  if (env.AlwaysBasicDiff || env.EnableDifftest) utility.VerificationLayers.diff {
     val hartId = io.fromTop.hartId
     val interrupt = trapHandleMod.io.out.causeNO.Interrupt.asBool
     val trapNO = trapHandleMod.io.out.causeNO.ExceptionCode.asUInt
@@ -1804,8 +1814,8 @@ class NewCSR(implicit val p: Parameters) extends Module
 
     val diffArchEvent = DifftestModule(new DiffArchEvent, delay = 3, dontCare = true)
     diffArchEvent.coreid := hartId
-    diffArchEvent.valid := trapValid
-    diffArchEvent.isLatter := pendingLatter
+    diffArchEvent.valid := io.diffArchEvent.get.valid
+    diffArchEvent.isLatter := io.diffArchEvent.get.bits
     diffArchEvent.interrupt := RegEnable(interruptNO, hasTrap)
     diffArchEvent.exception := RegEnable(exceptionNO, hasTrap)
     diffArchEvent.exceptionPC := RegEnable(exceptionPC, hasTrap)
@@ -1818,7 +1828,7 @@ class NewCSR(implicit val p: Parameters) extends Module
     }
 
     val diffCriticalErrorEvent = DifftestModule(new DiffCriticalErrorEvent, delay = 4, dontCare = true)
-    diffCriticalErrorEvent.valid := io.status.criticalErrorState && trapValid
+    diffCriticalErrorEvent.valid := io.status.criticalErrorState && io.diffArchEvent.get.valid
     diffCriticalErrorEvent.coreid := hartId
     diffCriticalErrorEvent.criticalError := io.status.criticalErrorState
 
@@ -1856,16 +1866,6 @@ class NewCSR(implicit val p: Parameters) extends Module
     diffTriggerCSRState.tselect   := tselect.rdata
     diffTriggerCSRState.tdata1    := tdata1.rdata
     diffTriggerCSRState.tinfo     := tinfo.rdata
-
-    val diffVecCSRState = DifftestModule(new DiffVecCSRState)
-    diffVecCSRState.coreid := hartId
-    diffVecCSRState.vstart := vstart.rdata.asUInt
-    diffVecCSRState.vxsat := vcsr.vxsat.asUInt
-    diffVecCSRState.vxrm := vcsr.vxrm.asUInt
-    diffVecCSRState.vcsr := vcsr.rdata.asUInt
-    diffVecCSRState.vl := DelayN(io.fromRename.diffVl.get, 2)
-    diffVecCSRState.vtype := vtype.rdata.asUInt
-    diffVecCSRState.vlenb := vlenb.rdata.asUInt
 
     val diffFpCSRState = DifftestModule(new DiffFpCSRState)
     diffFpCSRState.coreid := hartId

@@ -506,7 +506,6 @@ class BackendInlinedImp(override val wrapper: BackendInlined)(implicit p: Parame
 
   vecRegion.in.fromMem.vldS3WakeUp := io.mem.vldS3WakeUp
 
-  vecRegion.in.diff.foreach(_.diffVlRat := ctrlBlock.io.diff_vl_rat.get)
   vecRegion.in.fromVecExcpMod.r := vecExcpMod.o.toVPRF.r
   vecRegion.in.fromVecExcpMod.w := vecExcpMod.o.toVPRF.w
 
@@ -558,9 +557,37 @@ class BackendInlinedImp(override val wrapper: BackendInlined)(implicit p: Parame
   //Todo here need change design
   csrio.vpu.setVtype.valid := commitVType.valid
   csrio.vpu.setVtype.bits := ZeroExt(vtype, XLEN)
-  csrio.vpu.diffVl.zip(vecRegion.out.diff).foreach { case (sink, source) =>
-    sink := source.diffVl
+
+  // Keep the shadow RAT and its consumers together: a layer cannot drive VL back into the design.
+  if (params.basicDebugEn) utility.VerificationLayers.diff {
+    import difftest._
+    val rat = utility.VerificationLayers.elideNestedLayers { Module(new rob.DiffRatStateBuffer) }
+    rat.in := ctrlBlock.io.diffRatIn.get
+    val state = rat.out.diffRat
+    if (env.AlwaysBasicDiff || env.EnableDifftest) {
+      // Match the two-cycle delay of the physical register files.
+      val intRat = DifftestModule(new DiffArchIntRenameTable(IntPhyRegs), delay = 2)
+      intRat.coreid := io.fromTop.hartId
+      intRat.value := state.intRat
+      val fpRat = DifftestModule(new DiffArchFpRenameTable(FpPhyRegs), delay = 2)
+      fpRat.coreid := io.fromTop.hartId
+      fpRat.value := state.fpRat
+      // Each 128-bit physical vector register maps to two 64-bit DiffTest entries.
+      val vecRat = DifftestModule(new DiffArchVecRenameTable(VLEN / 64 * VfPhyRegs), delay = 2)
+      vecRat.coreid := io.fromTop.hartId
+      vecRat.value := VecInit(state.vecRat.flatMap { r =>
+        val lo = (r << 1).asUInt
+        Seq(lo, lo + 1.U)
+      })
+
+      // Delay only VL; the other CSR fields are already aligned.
+      val vl = vecRegion.out.diff.get.vlValues(state.vlRat.head(VlPhyRegIdxWidth - 1, 0))
+      val vecCSR = DifftestModule(new DiffVecCSRState)
+      vecCSR := csrio.vpu.diffVecCSR.get
+      vecCSR.vl := DelayN(vl, 2)
+    }
   }
+
   csrio.vpu.dirtyVs := rob2csr.dirtyVs
   csrio.exception := ctrlBlock.io.robio.exception
   csrio.diffCommitForTrap.zip(ctrlBlock.io.robio.diffCommitForTrap).foreach { case (sink, source) => sink := source }
