@@ -13,47 +13,58 @@ on:
         type: string
         default: kunminghu-v3
 
+# Keep only the latest run for a PR. Other runs use unique groups so they don't block or cancel one another.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   NOOP_HOME: ${{ github.workspace }}
   UNITYCHIP_ENV: /nfs/home/share/ci-workloads/unitychip
 
 jobs:
-  changes:
-    name: Changes Detection
+  precheck:
+    name: Pre-check
     permissions:
       pull-requests: read
     runs-on: ubuntu-latest
     outputs:
-      core: ${{ steps.filter.outputs.core }}
+      release_docker: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.release_docker == 'true' }}
+      release_xspdb: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.release_xspdb == 'true' }}
+      release_artifacts: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.release_artifacts == 'true' }}
+      ref: ${{ steps.set_ref.outputs.ref }}
     steps:
+      # Reusable workflows inherit the caller's event. Manual release requests
+      # run all jobs regardless of which paths changed on the selected branch.
       - uses: actions/checkout@v7
+        if: github.event_name != 'workflow_dispatch'
       - uses: dorny/paths-filter@v4
+        if: github.event_name != 'workflow_dispatch'
         id: filter
         with:
-          predicate-quantifier: 'every'
+          predicate-quantifier: 'some'
           filters: .github/filters.yaml
+      - name: Set test branch or commit
+        id: set_ref
+        run: |
+          REF="${{ inputs.test_branch || github.ref }}"
+          echo "Using checkout ref: ${REF}"
+          echo "ref=${REF}" >> $GITHUB_OUTPUT
 
   build-xsdev-image:
     name: Build XSDev Docker Image
-    needs: changes
-    if: ${{ needs.changes.outputs.core == 'true' }}
+    needs: precheck
+    if: ${{ needs.precheck.outputs.release_docker == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
 
     steps:
-      - name: Set test branch or commit
-        id: set_test
-        run: |
-          REF="${{ inputs.test_branch || github.ref }}"
-          echo "Using checkout ref: ${REF}"
-          echo "commit_sha=${REF}" >> $GITHUB_OUTPUT
-
       - name: Checkout code
         uses: actions/checkout@v7
         with:
-          ref: ${{ steps.set_test.outputs.commit_sha }}
+          ref: ${{ needs.precheck.outputs.ref }}
 
       - name: Initialize submodules 
         run: make init-force
@@ -86,23 +97,16 @@ jobs:
 
   build-xspdb:
     name: Build XSPdb
-    needs: changes
-    if: ${{ needs.changes.outputs.core == 'true' }}
+    needs: precheck
+    if: ${{ needs.precheck.outputs.release_xspdb == 'true' }}
     runs-on:
       - builder
       - open # use open servers only, keep node servers for emu jobs
     steps:
-      - name: Set test branch or commit
-        id: set_test
-        run: |
-          REF="${{ inputs.test_branch || github.ref }}"
-          echo "Using checkout ref: ${REF}"
-          echo "commit_sha=${REF}" >> $GITHUB_OUTPUT
-
       - name: Checkout code
         uses: actions/checkout@v7
         with:
-          ref: ${{ steps.set_test.outputs.commit_sha }}
+          ref: ${{ needs.precheck.outputs.ref }}
           fetch-depth: 0
           submodules: true
       - name: set env
@@ -139,33 +143,89 @@ jobs:
           name: ${{ env.FILE_NAME }}
           path: build/xspdb/${{ env.FILE_NAME }}
 
-  artifacts-uploading:
-    name: Upload Artifacts
-    needs: changes
-    if: ${{ needs.changes.outputs.core == 'true' }}
+  build-standalone-devices:
+    name: Build Standalone Devices
+    needs: precheck
+    if: ${{ needs.precheck.outputs.release_artifacts == 'true' }}
     runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/openxiangshan/xs-env:ubuntu-24.04
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.precheck.outputs.ref }}
+      - name: Cache Coursier dependencies
+        uses: actions/cache@v6
+        with:
+          path: /github/home/.cache/coursier/v1
+          key: artifacts-uploading-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.mill-version', 'build.mill') }}
+          restore-keys: |
+            artifacts-uploading-deps-${{ runner.os }}-${{ runner.arch }}-
+      - name: Init submodules
+        run: |
+          git config --global --add safe.directory ${GITHUB_WORKSPACE}
+          make init-force
+          # also override NOOP_HOME to the current workspace (in container)
+          echo NOOP_HOME=${GITHUB_WORKSPACE} >> $GITHUB_ENV
+      - name: Generate standalone devices for AXI4
+        run: |
+          make StandAloneCLINT DEVICE_BASE_ADDR=0x38000000 DEVICE_ADDR_WIDTH=32 DEVICE_DATA_WIDTH=64 DEVICE_TL=0 DEVICE_PREFIX=CLINT_
+          make StandAloneSYSCNT DEVICE_BASE_ADDR=0x38040000 DEVICE_ADDR_WIDTH=32 DEVICE_DATA_WIDTH=64 DEVICE_TL=0 DEVICE_PREFIX=CLINT_
+          make StandAloneDebugModule DEVICE_BASE_ADDR=0x38020000 DEVICE_ADDR_WIDTH=32 DEVICE_DATA_WIDTH=64 DEVICE_TL=0 DEVICE_PREFIX=DM_
+          make StandAlonePLIC DEVICE_BASE_ADDR=0x3C000000 DEVICE_ADDR_WIDTH=32 DEVICE_DATA_WIDTH=64 DEVICE_TL=0 DEVICE_PREFIX=PLIC_
+      - name: Remove standalone FIRRTL intermediates
+        run: find "$GITHUB_WORKSPACE/build/rtl" -type f -name '*.fir' -delete
+      - name: Archive standalone devices
+        uses: actions/upload-artifact@v7
+        with:
+          name: xs-standalone-devices
+          path: |
+            build/rtl/StandAloneCLINT/**
+            build/rtl/StandAloneSYSCNT/**
+            build/rtl/StandAloneDebugModule/**
+            build/rtl/StandAlonePLIC/**
+          if-no-files-found: error
+
+  build-verilog:
+    name: Build Verilog - ${{ matrix.name }}
+    needs:
+      - precheck
+      - build-standalone-devices
+    if: ${{ needs.precheck.outputs.release_artifacts == 'true' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: CHI Issue B
+            issue: B
+            yaml_config: ''
+            artifact_name: xs-issue-b-difftest-verilog
+          - name: CHI Issue E.b
+            issue: E.b
+            yaml_config: ''
+            artifact_name: xs-issue-e-b-difftest-verilog
+          - name: CHI Issue E.b lowpower
+            issue: E.b
+            yaml_config: src/main/resources/config/Poweroff.yml
+            artifact_name: xs-issue-e-b-lowpower-difftest-verilog
+    env:
+      LOW_MEM: '1'
     container:
       image: ghcr.io/openxiangshan/xs-env:ubuntu-24.04
       volumes:
         - /mnt:/mnt
       options: --privileged # for swapon
-    env:
-      COURSIER_CACHE: /github/home/.cache/coursier/v1
     steps:
-      - name: Set test branch or commit
-        id: set_test
-        run: |
-          REF="${{ inputs.test_branch || github.ref }}"
-          echo "Using checkout ref: ${REF}"
-          echo "commit_sha=${REF}" >> $GITHUB_OUTPUT
       - name: Checkout code
         uses: actions/checkout@v7
         with:
-          ref: ${{ steps.set_test.outputs.commit_sha }}
+          ref: ${{ needs.precheck.outputs.ref }}
       - name: Cache Coursier dependencies
         uses: actions/cache@v6
         with:
-          path: ${{ env.COURSIER_CACHE }}
+          path: /github/home/.cache/coursier/v1
           key: artifacts-uploading-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.mill-version', 'build.mill') }}
           restore-keys: |
             artifacts-uploading-deps-${{ runner.os }}-${{ runner.arch }}-
@@ -185,65 +245,53 @@ jobs:
           sudo chmod 600 /mnt/xs-swapfile
           sudo mkswap /mnt/xs-swapfile
           sudo swapon /mnt/xs-swapfile
-      - name: Clean up
-        run: python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --clean
-      - name: Generate standalone devices for AXI4
+      - name: Download standalone devices
+        uses: actions/download-artifact@v7
+        with:
+          name: xs-standalone-devices
+          path: build/rtl
+      - name: Generate XSNoCTop verilog with difftest and filelist
+        env:
+          ISSUE: ${{ matrix.issue }}
+          YAML_CONFIG: ${{ matrix.yaml_config }}
         run: |
-          make StandAloneCLINT DEVICE_BASE_ADDR=0x38000000 DEVICE_ADDR_WIDTH=32 DEVICE_DATA_WIDTH=64 DEVICE_TL=0 DEVICE_PREFIX=CLINT_
-          make StandAloneSYSCNT DEVICE_BASE_ADDR=0x38040000 DEVICE_ADDR_WIDTH=32 DEVICE_DATA_WIDTH=64 DEVICE_TL=0 DEVICE_PREFIX=CLINT_
-          make StandAloneDebugModule DEVICE_BASE_ADDR=0x38020000 DEVICE_ADDR_WIDTH=32 DEVICE_DATA_WIDTH=64 DEVICE_TL=0 DEVICE_PREFIX=DM_
-          make StandAlonePLIC DEVICE_BASE_ADDR=0x3C000000 DEVICE_ADDR_WIDTH=32 DEVICE_DATA_WIDTH=64 DEVICE_TL=0 DEVICE_PREFIX=PLIC_
-      - name: Generate CHI Issue B XSNoCTop verilog with difftest and filelist
-        run: |
-          make verilog WITH_CONSTANTIN=0 WITH_CHISELDB=0 CONFIG='XSNoCTopConfig --enable-difftest' ISSUE=B XSTOP_PREFIX=bosc_ JVM_XMX=10g
-          rm `find $GITHUB_WORKSPACE/build -name "*.fir"`
-          cd $GITHUB_WORKSPACE/build/rtl && find . -name "*.*v" > filelist.f
-      - name: Archive issue B verilog artifacts
+          make verilog WITH_CONSTANTIN=0 WITH_CHISELDB=0 CONFIG='XSNoCTopConfig --enable-difftest' ISSUE="$ISSUE" XSTOP_PREFIX=bosc_ YAML_CONFIG="$YAML_CONFIG"
+          find "$GITHUB_WORKSPACE/build" -type f -name '*.fir' -delete
+          cd "$GITHUB_WORKSPACE/build/rtl" && find . -name '*.*v' > filelist.f
+      - name: Archive Verilog artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: xs-issue-b-difftest-verilog
+          name: ${{ matrix.artifact_name }}
           path: build
-      - name: Clean up
-        run: python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --clean
-      - name: Generate standalone devices for AXI4
-        run: |
-          make StandAloneCLINT DEVICE_BASE_ADDR=0x38000000 DEVICE_ADDR_WIDTH=32 DEVICE_DATA_WIDTH=64 DEVICE_TL=0 DEVICE_PREFIX=CLINT_
-          make StandAloneSYSCNT DEVICE_BASE_ADDR=0x38040000 DEVICE_ADDR_WIDTH=32 DEVICE_DATA_WIDTH=64 DEVICE_TL=0 DEVICE_PREFIX=CLINT_
-          make StandAloneDebugModule DEVICE_BASE_ADDR=0x38020000 DEVICE_ADDR_WIDTH=32 DEVICE_DATA_WIDTH=64 DEVICE_TL=0 DEVICE_PREFIX=DM_
-          make StandAlonePLIC DEVICE_BASE_ADDR=0x3C000000 DEVICE_ADDR_WIDTH=32 DEVICE_DATA_WIDTH=64 DEVICE_TL=0 DEVICE_PREFIX=PLIC_
-      - name: Generate CHI Issue E.b XSNoCTop verilog with difftest and filelist
-        run: |
-          make verilog WITH_CONSTANTIN=0 WITH_CHISELDB=0 CONFIG='XSNoCTopConfig --enable-difftest' ISSUE=E.b XSTOP_PREFIX=bosc_ JVM_XMX=10g
-          rm `find $GITHUB_WORKSPACE/build -name "*.fir"`
-          cd $GITHUB_WORKSPACE/build/rtl && find . -name "*.*v" > filelist.f
-      - name: Archive issue E.b verilog artifacts
-        uses: actions/upload-artifact@v7
+
+  build-jar:
+    name: Build Test JAR
+    needs: precheck
+    if: ${{ needs.precheck.outputs.release_artifacts == 'true' }}
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/openxiangshan/xs-env:ubuntu-24.04
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
         with:
-          name: xs-issue-e-b-difftest-verilog
-          path: build
-      - name: Clean up
-        run: python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --clean
-      - name: Generate standalone devices for AXI4
-        run: |
-          make StandAloneCLINT DEVICE_BASE_ADDR=0x38000000 DEVICE_ADDR_WIDTH=32 DEVICE_DATA_WIDTH=64 DEVICE_TL=0 DEVICE_PREFIX=CLINT_
-          make StandAloneSYSCNT DEVICE_BASE_ADDR=0x38040000 DEVICE_ADDR_WIDTH=32 DEVICE_DATA_WIDTH=64 DEVICE_TL=0 DEVICE_PREFIX=CLINT_
-          make StandAloneDebugModule DEVICE_BASE_ADDR=0x38020000 DEVICE_ADDR_WIDTH=32 DEVICE_DATA_WIDTH=64 DEVICE_TL=0 DEVICE_PREFIX=DM_
-          make StandAlonePLIC DEVICE_BASE_ADDR=0x3C000000 DEVICE_ADDR_WIDTH=32 DEVICE_DATA_WIDTH=64 DEVICE_TL=0 DEVICE_PREFIX=PLIC_
-      - name: Generate CHI Issue E.b lowpower XSNoCTop verilog with difftest and filelist
-        run: |
-          make verilog WITH_CONSTANTIN=0 WITH_CHISELDB=0 CONFIG='XSNoCTopConfig --enable-difftest' ISSUE=E.b XSTOP_PREFIX=bosc_ JVM_XMX=10g YAML_CONFIG=$NOOP_HOME/src/main/resources/config/Poweroff.yml
-          rm `find $GITHUB_WORKSPACE/build -name "*.fir"`
-          cd $GITHUB_WORKSPACE/build/rtl && find . -name "*.*v" > filelist.f
-      - name: Archive issue E.b lowpower verilog artifacts
-        uses: actions/upload-artifact@v7
+          ref: ${{ needs.precheck.outputs.ref }}
+      - name: Cache Coursier dependencies
+        uses: actions/cache@v6
         with:
-          name: xs-issue-e-b-lowpower-difftest-verilog
-          path: build
+          path: /github/home/.cache/coursier/v1
+          key: artifacts-uploading-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.mill-version', 'build.mill') }}
+          restore-keys: |
+            artifacts-uploading-deps-${{ runner.os }}-${{ runner.arch }}-
+      - name: Init submodules
+        run: |
+          git config --global --add safe.directory ${GITHUB_WORKSPACE}
+          make init-force
+          # also override NOOP_HOME to the current workspace (in container)
+          echo NOOP_HOME=${GITHUB_WORKSPACE} >> $GITHUB_ENV
       - name: Generate test-jar
-        run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --clean
-          make test-jar
-      - name: Archive test jar artifacts
+        run: make test-jar
+      - name: Archive test jar
         uses: actions/upload-artifact@v7
         with:
           name: xsgen

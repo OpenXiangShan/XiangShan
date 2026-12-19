@@ -8,6 +8,11 @@ on:
   pull_request:
     branches: [ kunminghu-v3 ]
 
+# Keep only the latest run for a PR. Other runs use unique groups so they don't block or cancel one another.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   # Set common environment variables for all jobs
   NEMU_HOME: /nfs/home/share/ci-workloads/NEMU
@@ -29,19 +34,19 @@ jobs:
       pull-requests: read
     runs-on: ubuntu-latest
     outputs:
-      core: ${{ steps.filter.outputs.core }}
+      emu_performance: ${{ steps.filter.outputs.emu_performance }}
     steps:
       - uses: actions/checkout@v7
       - uses: dorny/paths-filter@v4
         id: filter
         with:
-          predicate-quantifier: 'every'
+          predicate-quantifier: 'some'
           filters: .github/filters.yaml
 
   build:
     name: EMU - Performance - Build
     needs: changes
-    if: ${{ needs.changes.outputs.core == 'true' }}
+    if: ${{ needs.changes.outputs.emu_performance == 'true' }}
     runs-on:
       - node # Run on node servers for the moment, as gsim is having performance issue on open servers
       - builder
