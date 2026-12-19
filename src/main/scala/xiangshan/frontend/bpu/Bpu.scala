@@ -55,6 +55,8 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
     val fromFtq:     FtqToBpuIO = Flipped(new FtqToBpuIO)
     val toFtq:       BpuToFtqIO = new BpuToFtqIO
 
+    val targetUseSignExt: Bool = Input(Bool())
+
     val topdownOverride: Valid[TopdownOverrideBundle] = Flipped(Valid(new TopdownOverrideBundle))
   }
 
@@ -241,6 +243,8 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
 
   ittage.io.s1_foldedPhr   := phr.io.s1_foldedPhr
   ittage.io.trainFoldedPhr := phr.io.trainFoldedPhr
+
+  ittage.io.targetUseSignExt := io.targetUseSignExt
 
   sc.io.mbtbResult          := mbtb.io.result
   sc.io.providerTakenCtrs   := tage.io.toSc.providerTakenCtrVec

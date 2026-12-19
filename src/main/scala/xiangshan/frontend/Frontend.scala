@@ -155,6 +155,11 @@ class FrontendInlinedImp(outer: FrontendInlined) extends FrontendInlinedImpBase(
   // bpu ctrl
   bpu.io.ctrl        := csrCtrl.bpCtrl
   bpu.io.resetVector := io.reset_vector
+  bpu.io.targetUseSignExt := Mux(
+    tlbCsr.priv.virt,
+    tlbCsr.vsatp.mode === 8.U || tlbCsr.vsatp.mode === 9.U,
+    tlbCsr.priv.imode =/= 3.U && (tlbCsr.satp.mode === 8.U || tlbCsr.satp.mode === 9.U)
+  )
 
   // pmp
   private val pmp = Module(new PMP)
