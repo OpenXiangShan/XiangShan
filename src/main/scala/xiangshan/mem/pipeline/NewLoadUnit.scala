@@ -629,7 +629,7 @@ class LoadUnitS1(param: ExeUnitParams)(
   val paddr = Mux(noQuery, noQueryPAddr, selectPAddr(tlbResp.bits.paddr(0)))
   val paddrDCache = Mux(noQuery, noQueryPAddr, selectPAddr(tlbResp.bits.paddr(1)))
   val gpaddr = selectPAddr(tlbResp.bits.gpaddr(0))
-  val fullva = tlbResp.bits.fullva
+  val fullva = Mux(LoadEntrance.isFastReplay(entrance), in.fullva, tlbResp.bits.fullva)
 
   val pf = tlbHit && tlbResp.bits.excp.head.pf.ld
   val af = tlbHit && tlbResp.bits.excp.head.af.ld
@@ -727,7 +727,7 @@ class LoadUnitS1(param: ExeUnitParams)(
     Mux(pipeIn.valid && tlbMiss, uop.perfDebugInfo.tlbFirstReqTime, uop.perfDebugInfo.tlbRespTime)
   )
   // update tlb response
-  stageInfo.fullva := tlbResp.bits.fullva
+  stageInfo.fullva := fullva
   stageInfo.paddr.get := paddr
   stageInfo.tlbAccessResult.get := Mux(
     noQuery,
