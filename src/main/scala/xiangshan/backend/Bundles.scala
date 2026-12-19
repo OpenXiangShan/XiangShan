@@ -330,6 +330,10 @@ object Bundles {
     def isLUI: Bool = this.fuType === FuType.alu.U && (this.selImm === SelImm.IMM_U || this.selImm === SelImm.IMM_LUI32)
     def needWriteRf: Bool = rfWen || fpWen || vecWen || v0Wen || vlWen
     def isAMOCAS: Bool = FuType.isAMO(fuType) && LSUOpType.isAMOCAS(fuOpType)
+    def isWfi: Bool = FuType.isCsr(fuType) && CSROpType.isWfi(fuOpType)
+    def isPause: Bool = FuType.isCsr(fuType) && CSROpType.isPause(fuOpType) // pred=W, succ=0, fm=0, rd=x0, and rs1=x0.
+    def isWrs: Bool = FuType.isCsr(fuType) && CSROpType.isWrs(fuOpType)
+    def isWaitInst: Bool = FuType.isCsr(fuType) && CSROpType.isWaitInst(fuOpType)
   }
   class RenameOutUopDebug(implicit p: Parameters) extends XSBundle {
     val pc = UInt(VAddrBits.W)
@@ -353,7 +357,8 @@ object Bundles {
     def connectEnqRobUop(source: RenameOutUop): Unit = {
       connectSamePort(this, source)
       this.hasException := this.exceptionVec.orR
-      this.formerNumWb  := source.formerNumWb
+      // WRS completes in the ROB and sends no execution-unit writeback.
+      this.formerNumWb  := Mux(source.isWaitInst, 0.U, source.formerNumWb)
       this.latterNumWb  := source.latterNumWb
       this.isXSTrap     := FuType.isAlu(source.fuType) && (source.fuOpType === ALUOpType.xstrap)
       this.replayInst   := false.B

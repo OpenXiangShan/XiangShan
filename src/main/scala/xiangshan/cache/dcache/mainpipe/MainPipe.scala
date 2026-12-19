@@ -247,6 +247,7 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
     val invalid_resv_set = Input(Bool())
     val update_resv_set = Output(Bool())
     val block_lr = Output(Bool())
+    val lrReqForWrsValid = Output(Bool())
 
     // ecc error
     val error = Output(Valid(new RERIErrorInfo))
@@ -779,6 +780,10 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   val lrsc_valid = lrsc_count > LRSCBackOff.U
   val lrsc_addr = Reg(UInt())
 
+  require(coreParams.WrsNtoCycles < coreParams.LRWRSCycles)
+  val lr_wrs_count = RegInit(0.U(log2Ceil(LRWRSCycles).W))
+  val lr_wrs_valid = lr_wrs_count.orR
+
   val s3_s_amoalu = RegInit(false.B)
   val s3_lr = !s3_req.probe && s3_req.isAMO && s3_req.cmd === M_XLR
   val s3_sc = !s3_req.probe && s3_req.isAMO && s3_req.cmd === M_XSC
@@ -795,22 +800,31 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   when (s3_valid && (s3_lr || s3_sc)) {
     when (s3_can_do_amo && s3_lr) {
       lrsc_count := (LRSCCycles - 1).U
+      lr_wrs_count := (LRWRSCycles - 1).U
       lrsc_addr := get_block_addr(s3_req.addr)
     } .otherwise {
       lrsc_count := 0.U
+      lr_wrs_count := 0.U
     }
   }.elsewhen (io.invalid_resv_set) {
     // when we release this block,
     // we invalidate this reservation set
     lrsc_count := 0.U
-  }.elsewhen (lrsc_count > 0.U) {
-    lrsc_count := lrsc_count - 1.U
+    lr_wrs_count := 0.U
+  }.otherwise {
+    when (lrsc_count > 0.U) {
+      lrsc_count := lrsc_count - 1.U
+    }
+    when (lr_wrs_count > 0.U) {
+      lr_wrs_count := lr_wrs_count - 1.U
+    }
   }
 
 
   io.lrsc_locked_block.valid := lrsc_valid
   io.lrsc_locked_block.bits  := lrsc_addr
   io.block_lr := GatedValidRegNext(lrsc_count > 0.U)
+  io.lrReqForWrsValid := lr_wrs_valid
 
   // When we update update_resv_set, block all probe req in the next cycle
   // It should give Probe reservation set addr compare an independent cycle,

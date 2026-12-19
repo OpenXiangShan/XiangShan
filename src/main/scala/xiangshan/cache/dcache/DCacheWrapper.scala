@@ -875,6 +875,7 @@ class DCacheIO(implicit p: Parameters) extends DCacheBundle {
   val l1Miss = Output(Bool())
   val wfi = Flipped(new WfiReqBundle)
   val prefetch_req = Flipped(DecoupledIO(new L1PrefetchReq))
+  val wrsCtrlInfo = Output(new WRSCtrlInfo)
 }
 
 private object ArbiterCtrl {
@@ -1699,8 +1700,10 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
   mainPipe.io.invalid_resv_set := RegNext(
     wb.io.req.fire &&
     wb.io.req.bits.addr === mainPipe.io.lrsc_locked_block.bits &&
-    mainPipe.io.lrsc_locked_block.valid
+    (mainPipe.io.lrsc_locked_block.valid || mainPipe.io.lrReqForWrsValid)
   )
+  io.wrsCtrlInfo.lrReqForWrsValid := RegNext(mainPipe.io.lrReqForWrsValid)
+  io.wrsCtrlInfo.wrsLineQuiet := RegNext(!probeQueue.io.blockedReservationProbe)
 
   //----------------------------------------
   // replace (main pipe)

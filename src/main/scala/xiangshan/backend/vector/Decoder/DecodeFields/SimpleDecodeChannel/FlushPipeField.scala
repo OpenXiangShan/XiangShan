@@ -1,7 +1,6 @@
 package xiangshan.backend.vector.Decoder.DecodeFields.SimpleDecodeChannel
 
 import chisel3.util.BitPat
-import xiangshan.backend.decode.isa.PseudoInstructions.PAUSE
 import xiangshan.backend.vector.Decoder.InstPattern.InstPattern
 import xiangshan.backend.vector.Decoder.util.BoolDecodeField
 import xiangshan.backend.vector.util.ScalaTypeExt.BooleanToExt
@@ -20,7 +19,6 @@ object FlushPipeField extends BoolDecodeField[InstPattern] {
     SFENCE_VMA,
     FENCE_I,
     FENCE,
-    PAUSE,
     SFENCE_INVAL_IR,
     HFENCE_GVMA,
     HFENCE_VVMA,

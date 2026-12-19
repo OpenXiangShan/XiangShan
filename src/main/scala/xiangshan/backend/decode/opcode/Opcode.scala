@@ -875,8 +875,9 @@ object Opcode {
     //                        | func3|
     val jmp     = IntIType(bb"010_000") - Src1Gp + BlockBack + NoSpec
     val wfi     = IntIType(bb"100_000") - Src1Gp + BlockBack + NoSpec
-    val wrs_nto = IntIType(bb"100_010") - Src1Gp + BlockBack + NoSpec
-    val wrs_sto = IntIType(bb"100_011") - Src1Gp + BlockBack + NoSpec
+    val pause   =    Value(bb"100_001")          + BlockBack + NoSpec + CannotRobCompress
+    val wrs_nto =    Value(bb"100_010")          + BlockBack + NoSpec + CannotRobCompress
+    val wrs_sto =    Value(bb"100_011")          + BlockBack + NoSpec + CannotRobCompress
     val wrt     = IntIType(bb"001_001")          + BlockBack + NoSpec
     val set     = IntIType(bb"001_010")          + BlockBack + NoSpec
     val clr     = IntIType(bb"001_011")          + BlockBack + NoSpec
@@ -885,9 +886,12 @@ object Opcode {
     val clri    = IntIType(bb"001_111")          + BlockBack + NoSpec
 
     def isSystemOp (op: UInt): Bool = op(4)
-    def isWfi      (op: UInt): Bool = op(5) && !op(1)
+    def isWfi      (op: UInt): Bool = op(5) && op(1, 0) === "b00".U
+    def isPause    (op: UInt): Bool = op(5) && op(1, 0) === "b01".U
     def isWrsNto   (op: UInt): Bool = op(5) && op(1, 0) === "b10".U
     def isWrsSto   (op: UInt): Bool = op(5) && op(1, 0) === "b11".U
+    def isWrs      (op: UInt): Bool = op(5) && op(1) === 1.U
+    def isWaitInst (op: UInt): Bool = op(5)
     def isCsrAccess(op: UInt): Bool = op(3)
     def isReadOnly (op: UInt): Bool = op(3) && op(2, 0) === 0.U
     def notReadOnly(op: UInt): Bool = op(3) && op(2, 0) =/= 0.U
