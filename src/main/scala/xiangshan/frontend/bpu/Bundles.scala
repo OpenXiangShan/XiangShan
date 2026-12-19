@@ -30,6 +30,7 @@ import xiangshan.frontend.bpu.history.commonhr.CommonHRResolveMeta
 import xiangshan.frontend.bpu.history.phr.PhrMeta
 import xiangshan.frontend.bpu.ittage.IttageMeta
 import xiangshan.frontend.bpu.mbtb.MainBtbMeta
+import xiangshan.frontend.bpu.ptage.PtageMeta
 import xiangshan.frontend.bpu.ras.RasCommitMeta
 import xiangshan.frontend.bpu.ras.RasRedirectMeta
 import xiangshan.frontend.bpu.sc.ScMeta
@@ -235,8 +236,8 @@ class BpuPredictionBlock(implicit p: Parameters) extends BpuBundle {
 // Blocks of one enqueue are written to consecutive Ftq entries, and blocks(i+1) starts at blocks(i)'s target,
 // so Ftq keeps deriving a block's target from its successor's startPc.
 // The blocks are enqueued atomically: either all valid blocks are accepted, or none of them is.
-// Ftq records one redirect meta per enqueue and gives it to every block, so a block whose cfi pushes or pops the
-// return stack must be the last valid block.
+// Every block carries the return stack state of the group's start, so a block whose cfi pushes or pops the return
+// stack must be the last valid block.
 class BpuPrediction(implicit p: Parameters) extends BpuBundle {
   val blocks: Vec[Valid[BpuPredictionBlock]] = Vec(MaxPredictionNum, Valid(new BpuPredictionBlock))
   // override valid
@@ -333,6 +334,10 @@ class FastTrain(implicit p: Parameters) extends BpuBundle {
   val branch:    BranchInfo    = new BranchInfo
   val abtbMeta:  AheadBtbMeta  = new AheadBtbMeta
   val utageMeta: MicroTageMeta = new MicroTageMeta
+  val ptageMeta: PtageMeta     = new PtageMeta
+  // the group kept a second block of its own, so its successor was consumed inside the group rather than arriving as
+  // the next training event
+  val hasSecondBlock: Bool = Bool()
 }
 
 // metadata for commit training (e.g. ras)
@@ -386,9 +391,10 @@ class BpuPerfMeta(implicit p: Parameters) extends BpuBundle {
 }
 
 class BpuMeta(implicit p: Parameters) extends BpuBundle {
-  val redirectMeta: BpuRedirectMeta = new BpuRedirectMeta
-  val resolveMeta:  BpuResolveMeta  = new BpuResolveMeta
-  val commitMeta:   BpuCommitMeta   = new BpuCommitMeta
+  // one per prediction block, as a redirect inside a later block recovers to the state that block started from
+  val redirectMeta: Vec[BpuRedirectMeta] = Vec(MaxPredictionNum, new BpuRedirectMeta)
+  val resolveMeta:  BpuResolveMeta       = new BpuResolveMeta
+  val commitMeta:   BpuCommitMeta        = new BpuCommitMeta
 }
 
 /* *** internal const & type *** */
