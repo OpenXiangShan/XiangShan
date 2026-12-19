@@ -42,6 +42,7 @@ import freechips.rocketchip.util.UIntToAugmentedUInt
 import freechips.rocketchip.util.SeqToAugmentedSeq
 
 class MissReqWoStoreData(implicit p: Parameters) extends DCacheBundle {
+  val qos = new xiangshan.QosTag
   val source = UInt(sourceTypeWidth.W)
   val pf_source = UInt(L1PfSourceBits.W)
   val cmd = UInt(M_SZ.W)
@@ -385,6 +386,7 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     val main_pipe_resp = Input(Bool())
     val main_pipe_refill_resp = Input(Bool())
     val main_pipe_replay = Input(Bool())
+    val main_pipe_way_mask = Input(UInt(nWays.W))
     val main_pipe_evict_BtoT_way = Input(Bool())
     val main_pipe_next_evict_way = Input(UInt(nWays.W))
 
@@ -447,10 +449,12 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   })
 
   val req = Reg(new MissReqWoStoreData)
-  val req_primary_fire = Reg(new MissReqWoStoreData) // for perf use
+  val req_primary_fire = Reg(new MissReqWoStoreData)
   val req_store_mask = Reg(UInt(cfg.blockBytes.W))
   val req_valid = RegInit(false.B)
   val evict_BtoT_way = RegInit(false.B)
+  val retryMask = Reg(UInt(nWays.W))
+  val retryWay = Reg(UInt(nWays.W))
   val alloc_is_store = RegInit(false.B)  // The alloc (first) req is a store req
   val hasStore = RegInit(false.B)
   // initial keyword
@@ -619,7 +623,7 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
 
     when (miss_req_pipe_reg_bits.isFromStore) {
       req := miss_req_pipe_reg_bits
-      evict_BtoT_way := false.B
+      req.qos := req_primary_fire.qos
       req.addr := get_block_addr(miss_req_pipe_reg_bits.addr)
       req_store_mask := req_store_mask | miss_req_pipe_reg_bits.store_mask
       hasStore := true.B
@@ -712,12 +716,9 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
 
   when (io.main_pipe_replay || io.main_pipe_evict_BtoT_way) {
     s_mainpipe_req := false.B
-  }
-  when (io.main_pipe_replay) {
-    evict_BtoT_way := false.B
-  } .elsewhen (io.main_pipe_evict_BtoT_way) {
     evict_BtoT_way := true.B
-    req.occupy_way := io.main_pipe_next_evict_way
+    retryMask := io.main_pipe_way_mask
+    retryWay := io.main_pipe_next_evict_way
   }
 
   when (io.main_pipe_resp) {
@@ -854,6 +855,9 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   io.main_pipe_req.valid := !s_mainpipe_req && (w_l2hint || w_grantlast)
   io.main_pipe_req.bits := DontCare
   io.main_pipe_req.bits.miss := true.B
+  io.main_pipe_req.bits.replace := false.B
+  io.main_pipe_req.bits.qos := req_primary_fire.qos
+  io.main_pipe_req.bits.retryMask := retryMask
   io.main_pipe_req.bits.miss_id := io.id
   io.main_pipe_req.bits.probe := false.B
   io.main_pipe_req.bits.local_evict := false.B
@@ -871,7 +875,7 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   io.main_pipe_req.bits.id := req.id
   io.main_pipe_req.bits.pf_source := req.pf_source
   io.main_pipe_req.bits.access := access
-  io.main_pipe_req.bits.occupy_way := req.occupy_way
+  io.main_pipe_req.bits.occupy_way := retryWay
   io.main_pipe_req.bits.miss_fail_cause_evict_btot := evict_BtoT_way
 
   io.probe.block := req_valid && w_grantfirst &&
@@ -1545,11 +1549,15 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
       }
 
       e.io.main_pipe_resp := io.main_pipe_resp.valid && io.main_pipe_resp.bits.ack_miss_queue && io.main_pipe_resp.bits.miss_id === i.U
+      val s3Replay = io.mainpipe_info.s3_valid && io.mainpipe_info.s3_replay_to_mq &&
+        io.mainpipe_info.s3_miss_id === i.U
       e.io.main_pipe_replay :=
         io.mainpipe_info.s2_valid && io.mainpipe_info.s2_replay_to_mq && io.mainpipe_info.s2_miss_id === i.U ||
-        io.mainpipe_info.s3_valid && io.mainpipe_info.s3_replay_to_mq && io.mainpipe_info.s3_miss_id === i.U
+        s3Replay
       e.io.main_pipe_evict_BtoT_way := io.mainpipe_info.s2_valid && io.mainpipe_info.s2_evict_BtoT_way && io.mainpipe_info.s2_miss_id === i.U
-      e.io.main_pipe_next_evict_way := io.mainpipe_info.s2_next_evict_way
+      e.io.main_pipe_next_evict_way := Mux(s3Replay,
+        io.mainpipe_info.s3_next_evict_way, io.mainpipe_info.s2_next_evict_way)
+      e.io.main_pipe_way_mask := Mux(s3Replay, io.mainpipe_info.s3_way_mask, io.mainpipe_info.s2_way_mask)
       e.io.main_pipe_refill_resp := io.mainpipe_info.s3_valid && io.mainpipe_info.s3_refill_resp && io.mainpipe_info.s3_miss_id === i.U
 
       for (j <- 0 until reqNum) {
@@ -1625,7 +1633,9 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   }
 
   // amo's main pipe req out
-  arbiter(entries.map(_.io.main_pipe_req), io.main_pipe_req, Some("main_pipe_req"))
+  val refillArb = Module(new RRArbiter(new MainPipeReq, entries.size))
+  refillArb.io.in.zip(entries).foreach { case (port, entry) => port <> entry.io.main_pipe_req }
+  io.main_pipe_req <> refillArb.io.out
 
   io.probe.block := Cat(probe_block_vec).orR
   io.replace.block := Cat(

@@ -26,6 +26,8 @@ class FakeDCache()(implicit p: Parameters) extends XSModule with HasDCacheParame
   val io = IO(new DCacheIO)
 
   io := DontCare
+  io.qos.accesses := 0.U.asTypeOf(io.qos.accesses)
+  io.qos.lines := 0.U.asTypeOf(io.qos.lines)
   // to LoadUnit
   for (i <- 0 until LoadPipelineWidth) {
     val ram = DifftestMem(64L * 1024 * 1024 * 1024, 8)

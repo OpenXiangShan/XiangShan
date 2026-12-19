@@ -47,6 +47,7 @@ class StoreUnitS0(param: ExeUnitParams)(
       */
     val unalignTail = Flipped(DecoupledIO(new StoreStageIO))
     val stin = Flipped(Decoupled(new ExuInput(param)))
+    val qos = Input(new xiangshan.QosTag)
     val prefetchReq = Flipped(DecoupledIO(new StorePrefetchReq))
 
     // Tlb request
@@ -94,6 +95,7 @@ class StoreUnitS0(param: ExeUnitParams)(
   scalarIssue.bits.accessType.isCbo := LSUOpType.isCboAll(stinUop.fuOpType)
   scalarIssue.bits.accessType.isCboNoZero := LSUOpType.isCboNotZero(stinUop.fuOpType)
   scalarIssue.bits.uop := stinUop
+  scalarIssue.bits.qos := io.qos
   scalarIssue.bits.vaddr := stinVAddr
   scalarIssue.bits.fullva := stinFullva
   scalarIssue.bits.size := stinSize
@@ -111,6 +113,7 @@ class StoreUnitS0(param: ExeUnitParams)(
   // 2. hardware prefetch requests
   prefetchReq.valid := io.prefetchReq.valid && io.dcacheReq.ready
   prefetchReq.bits.entrance := StoreEntrance.prefetch.U
+  prefetchReq.bits.qos := io.qos
   prefetchReq.bits.accessType.instrType := InstrType.prefetch.U
   prefetchReq.bits.accessType.isCbo := false.B
   prefetchReq.bits.accessType.isCboNoZero := false.B
@@ -234,6 +237,7 @@ class StoreUnitS0(param: ExeUnitParams)(
   io.tlbReqKill := false.B // will be assigned in S1
 
   io.dcacheReq.valid := pipeIn.fire
+  io.dcacheReq.bits.qos := sink.bits.qos
   io.dcacheReq.bits.cmd := MemoryOpConstants.M_PFW
   io.dcacheReq.bits.vaddr := sink.bits.vaddr
   io.dcacheReq.bits.instrtype := Mux(isHwPrefetch, DCACHE_PREFETCH_SOURCE.U, STORE_SOURCE.U)
@@ -440,6 +444,7 @@ class StoreUnitS1(param: ExeUnitParams)(
     Cat(addr(addr.getWidth - 1, DCacheVWordOffset), 0.U(DCacheVWordOffset.W))
   }
   toSqAddr.paddr := Mux(isCbo, alignVWordAddr(paddr), paddr)
+  toSqAddr.qos := in.qos
   toSqAddr.vaddr := Mux(isCbo, alignVWordAddr(vaddr), vaddr)
   toSqAddr.tlbMiss := !feedBackHit
   toSqAddr.mask := mask
@@ -696,6 +701,7 @@ class StoreUnitS2(param: ExeUnitParams)(
   io.toSqAddrRe.mask := DontCare
   io.toSqAddrRe.size := DontCare
   io.toSqAddrRe.uop := DontCare
+  io.toSqAddrRe.qos := in.qos
   io.toSqAddrRe.isHyper := DontCare
 
   if(debugEn) {
@@ -868,6 +874,7 @@ class StoreUnitS4(param: ExeUnitParams)(
 }
 
 class StoreUnitIO(val param: ExeUnitParams)(implicit p: Parameters) extends XSBundle {
+  val qos = Input(new xiangshan.QosTag)
   val redirect = Flipped(ValidIO(new Redirect))
   val csrTrigger = Input(new CsrTriggerBundle)
   // Request sources
@@ -928,6 +935,7 @@ class NewStoreUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSM
   // S0
   s0.io.redirect := io.redirect
   s0.io.stin <> io.stin
+  s0.io.qos := io.qos
   s0.io.prefetchReq <> io.prefetchReq
   s0.io.sqDeqPtr := io.sqDeqPtr
   s0.io.sqAddrReadyPtr := io.sqAddrReadyPtr

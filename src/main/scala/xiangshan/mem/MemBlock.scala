@@ -328,6 +328,7 @@ class MemBlockInlined()(implicit p: Parameters) extends LazyModule
   override def shouldBeInlined: Boolean = true
 
   val dcache = LazyModule(new DCacheWrapper())
+  val capacity = LazyModule(new CapacityController)
   val uncache = LazyModule(new Uncache())
   val uncache_port = TLTempNode()
   val uncache_xbar = TLXbar()
@@ -492,6 +493,10 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   //val delayedDcacheRefill = RegNext(dcache.io.lsu.lsq)
 
   val csrCtrl = DelayN(io.ooo_to_mem.csrCtrl, 2)
+  dcache.io.qos.prefetchTag := csrCtrl.qos
+  dcache.io.qos.wayMasks := outer.capacity.module.wayMasks
+  outer.capacity.module.accesses := dcache.io.qos.accesses
+  outer.capacity.module.lines := dcache.io.qos.lines
   dcache.io.l2_pf_store_only := RegNext(io.ooo_to_mem.csrCtrl.pfCtrl.l2_pf_store_only, false.B)
   io.dcacheError := DelayN(dcache.io.error, 2)
   io.uncacheError := DelayN(uncache.io.reriError, 2)
@@ -1009,6 +1014,7 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     stu.io.dcache        <> dcache.io.lsu.sta(i)
     stu.io.feedBackSlow  <> io.mem_to_ooo.staIqFeedback(i).feedbackSlow
     stu.io.stin          <> issueSta(i)
+    stu.io.qos           <> csrCtrl.qos
     stu.io.toSqAddr      <> lsq.io.sta.storeAddrIn(i)
     stu.io.toSqAddrRe    <> lsq.io.sta.storeAddrInRe(i)
     stu.io.toUnalignQueue <> lsq.io.sta.unalignQueueReq(i)

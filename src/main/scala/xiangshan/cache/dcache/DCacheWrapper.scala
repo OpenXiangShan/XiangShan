@@ -406,6 +406,25 @@ class ReplacementAccessBundle(implicit p: Parameters) extends DCacheBundle {
   val way = UInt(log2Up(nWays).W)
 }
 
+class MaskedPLRU(nWays: Int) extends RawModule {
+  require(isPow2(nWays) && nWays >= 2)
+  val state = IO(Input(UInt((nWays - 1).W)))
+  val wayMask = IO(Input(UInt(nWays.W)))
+  val way = IO(Output(UInt(log2Ceil(nWays).W)))
+
+  private def walk(mask: UInt, offset: Int): UInt = {
+    val width = mask.getWidth
+    val half = width / 2
+    val low = mask(half - 1, 0)
+    val high = mask(width - 1, half)
+    val chooseHigh = high.orR && (!low.orR || state(offset + width - 2))
+    if (half == 1) chooseHigh.asUInt
+    else Cat(chooseHigh, Mux(chooseHigh, walk(high, offset + half - 1), walk(low, offset)))
+  }
+
+  way := walk(wayMask, 0)
+}
+
 class ReplacementWayReqIO(implicit p: Parameters) extends DCacheBundle {
   val set = ValidIO(UInt(log2Up(nSets).W))
   val dmWay = Output(UInt(log2Up(nWays).W))
@@ -425,6 +444,7 @@ class DCacheExtraMeta(implicit p: Parameters) extends DCacheBundle
 // memory request in word granularity(load, mmio, lr/sc, atomics)
 class DCacheWordReq(implicit p: Parameters) extends DCacheBundle
 {
+  val qos = new xiangshan.QosTag
   /**
     * TODO:
     * remove data, mask, id, either cmd or instrtype
@@ -437,6 +457,7 @@ class DCacheWordReq(implicit p: Parameters) extends DCacheBundle
   val id     = UInt(reqIdWidth.W)
   val instrtype   = UInt(sourceTypeWidth.W)
   val isFirstIssue = Bool()
+  val qosCounted = Bool()
   val replayCarry = new ReplayCarry(nWays)
   val lqIdx = new LqPtr
 
@@ -450,6 +471,8 @@ class DCacheWordReq(implicit p: Parameters) extends DCacheBundle
 // memory request in word granularity(store)
 class DCacheLineReq(implicit p: Parameters) extends DCacheBundle
 {
+  val qosCounted = Bool()
+  val qos = new xiangshan.QosTag
   val cmd    = UInt(M_SZ.W)
   val vaddr  = UInt(VAddrBits.W)
   val addr   = UInt(PAddrBits.W)
@@ -475,6 +498,8 @@ class DCacheWordReqWithVaddrAndPfFlag(implicit p: Parameters) extends DCacheWord
 
   def toDCacheWordReqWithVaddr() = {
     val res = Wire(new DCacheWordReqWithVaddr)
+    res.qos := qos
+    res.qosCounted := qosCounted
     res.vaddr := vaddr
     res.wline := wline
     res.cmd := cmd
@@ -514,6 +539,7 @@ class BaseDCacheWordResp(implicit p: Parameters) extends DCacheBundle
 
 class DCacheWordResp(implicit p: Parameters) extends BaseDCacheWordResp
 {
+  val qosLookup = Bool()
   // TODO: Signals from different stages should not be in the same bundle
   val meta_prefetch = UInt(L1PfSourceBits.W)
   val meta_access = Bool()
@@ -855,7 +881,26 @@ class DCacheTopDownIO(implicit p: Parameters) extends DCacheBundle {
   val robHeadOtherReplay = Input(Bool())
 }
 
+class QosLookup extends Bundle {
+  val mcid = UInt(6.W)
+  val miss = Bool()
+}
+
+class QosLineEvents extends Bundle {
+  val install = Valid(UInt(6.W))
+  val remove = Valid(UInt(6.W))
+  val eviction = Bool()
+}
+
+class DCacheQosIO(implicit p: Parameters) extends DCacheBundle {
+  val wayMasks = Input(Vec(16, UInt(nWays.W)))
+  val prefetchTag = Input(new xiangshan.QosTag)
+  val accesses = Output(Vec(LoadPipelineWidth + 1, Valid(new QosLookup)))
+  val lines = Output(new QosLineEvents)
+}
+
 class DCacheIO(implicit p: Parameters) extends DCacheBundle {
+  val qos = new DCacheQosIO
   val hartId = Input(UInt(hartIdLen.W))
   val l2_pf_store_only = Input(Bool())
   val lsu = new DCacheToLsuIO
@@ -1121,6 +1166,10 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
   val ldu = Seq.tabulate(LoadPipelineWidth)({ i => Module(new LoadPipe(i))})
   val stu = Seq.tabulate(StorePipelineWidth)({ i => Module(new StorePipe(i))})
   val mainPipe     = Module(new MainPipe)
+  mainPipe.io.wayMasks := io.qos.wayMasks
+  mainPipe.io.prefetchTag := io.qos.prefetchTag
+  io.qos.accesses := VecInit(ldu.map(_.io.qosAccess) :+ mainPipe.io.qosAccess)
+  io.qos.lines := mainPipe.io.qosLines
   // val refillPipe   = Module(new RefillPipe)
   val missQueue    = Module(new MissQueue(edge, MissReqPortCount))
   val probeQueue   = Module(new ProbeQueue(edge))
@@ -1769,30 +1818,37 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
   //----------------------------------------
   // replacement algorithm
   val replacer = ReplacementPolicy.fromString(cacheParams.replacer, nWays, nSets)
-  val replWayReqs = ldu.map(_.io.replace_way) ++ Seq(mainPipe.io.replace_way) ++ stu.map(_.io.replace_way)
+  val victimList = Option.when(dwpuParam.enCfPred)(VictimList(nSets))
 
-  if (dwpuParam.enCfPred) {
-    val victimList = VictimList(nSets)
-    replWayReqs.foreach {
-      case req =>
-        req.way := DontCare
-        when(req.set.valid) {
-          when(victimList.whether_sa(req.set.bits)) {
-            req.way := replacer.way(req.set.bits)
-          }.otherwise {
-            req.way := req.dmWay
-          }
+  def selectWay(req: ReplacementWayReqIO, policyWay: UInt, allowDM: Bool): Unit = {
+    req.way := DontCare
+    when(req.set.valid) {
+      req.way := policyWay
+      victimList.foreach { victims =>
+        when(!victims.whether_sa(req.set.bits) && allowDM) {
+          req.way := req.dmWay
         }
-    }
-  } else {
-    replWayReqs.foreach {
-      case req =>
-        req.way := DontCare
-        when(req.set.valid) {
-          req.way := replacer.way(req.set.bits)
-        }
+      }
     }
   }
+
+  (ldu.map(_.io.replace_way) ++ stu.map(_.io.replace_way)).foreach { req =>
+    selectWay(req, replacer.way(req.set.bits), true.B)
+  }
+  val mainReq = mainPipe.io.replace_way
+  val mainMask = mainPipe.io.replaceWayMask
+  val mainPolicyWay = replacer match {
+    case plru: freechips.rocketchip.util.SetAssocLRU
+        if cacheParams.replacer.exists(_.equalsIgnoreCase("setplru")) && nWays > 1 =>
+      val selector = Module(new MaskedPLRU(nWays))
+      selector.state := plru.state_vec(mainReq.set.bits)
+      selector.wayMask := mainMask
+      selector.way
+    case _ =>
+      val candidate = replacer.way(mainReq.set.bits)
+      Mux((UIntToOH(candidate, nWays) & mainMask).orR, candidate, PriorityEncoder(mainMask))
+  }
+  selectWay(mainReq, mainPolicyWay, (UIntToOH(mainReq.dmWay, nWays) & mainMask).orR)
 
   val replAccessReqs = ldu.map(_.io.replace_access) ++ Seq(
     mainPipe.io.replace_access

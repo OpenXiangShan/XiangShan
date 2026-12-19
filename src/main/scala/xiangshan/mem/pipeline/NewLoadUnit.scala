@@ -67,6 +67,7 @@ class LoadUnitS0(param: ExeUnitParams)(
     // DCache request
     // TODO: move pf_source, is128Req, debug info like s*_pc into req
     // TODO: remove replacement updated
+    val qos = Input(new xiangshan.QosTag)
     val dcacheReq = DecoupledIO(new DCacheWordReq)
     val is128Req = Bool()
     val replacementUpdated = Bool()
@@ -164,6 +165,8 @@ class LoadUnitS0(param: ExeUnitParams)(
   prefetch.accessType.pftType := PrefetchType.hwData
   prefetch.accessType.pftCoh := Mux(io.prefetchReq.bits.is_store, PrefetchCoh.write, PrefetchCoh.read)
   prefetch.uop := DontCare
+  prefetch.qos := io.qos
+  prefetch.qosCounted := 0.U
   prefetch.vaddr := io.prefetchReq.bits.vaddr
   prefetch.fullva := io.prefetchReq.bits.vaddr
   prefetch.size := DontCare
@@ -204,6 +207,8 @@ class LoadUnitS0(param: ExeUnitParams)(
     PrefetchCoh.read
   )
   scalarIssue.bits.uop := ldin.toDynInst()
+  scalarIssue.bits.qos := io.qos
+  scalarIssue.bits.qosCounted := 0.U
   scalarIssue.bits.vaddr := ldinVAddr
   scalarIssue.bits.fullva := ldinFullva
   scalarIssue.bits.size := ldinSize
@@ -432,6 +437,8 @@ class LoadUnitS0(param: ExeUnitParams)(
   io.tlbReq.bits.debug.isFirstIssue := firstIssue
 
   io.dcacheReq.valid := dcacheReqValid && !noDCacheAccess
+  io.dcacheReq.bits.qos := sink.bits.qos
+  io.dcacheReq.bits.qosCounted := sink.bits.qosCounted(LoadEntrance.isUnalignTail(sink.bits.entrance))
   io.dcacheReq.bits.cmd := Mux(isPrefetch, Mux(isWritePrefetch, MemoryOpConstants.M_PFW, MemoryOpConstants.M_PFR), MemoryOpConstants.M_XRD)
   io.dcacheReq.bits.vaddr := dcacheVAddr
   io.dcacheReq.bits.vaddr_dup := dcacheVAddr
@@ -1181,6 +1188,8 @@ class LoadUnitS2(param: ExeUnitParams)(
   stageInfo.nc.get := isNC
   stageInfo.mmio.get := isMMIO
   stageInfo.mshrId.get := io.dcacheResp.bits.mshr_id
+  stageInfo.qosCounted := in.qosCounted | Mux(io.dcacheResp.valid && io.dcacheResp.bits.qosLookup,
+    UIntToOH(isUnalignTail, 2), 0.U)
   stageInfo.cause.get := cause
   stageInfo.handledByMSHR.get := io.dcacheResp.bits.handled
   stageInfo.dataInvalidSqIdx.get := sqDataInvalidSqIdx
@@ -1622,6 +1631,8 @@ class LoadUnitS3(param: ExeUnitParams)(
   lqWrite.isHyper := in.tlbException.get.isHyper
   lqWrite.isForVSnonLeafPTE := exceptionIsForVSnonLeafPTE
   lqWrite.specialModeRequest := Mux(useS4HeadReplay, s4Head.specialModeReplay, in.specialModeReplay)
+  lqWrite.qos := Mux(useS4HeadReplay, s4Head.qos, in.qos)
+  lqWrite.qosCounted := in.qosCounted | Mux(s4HeadValid, s4Head.qosCounted, 0.U)
   lqWrite.isvec := isVector
   lqWrite.isLastElem := DontCare // TODO: remove this
   lqWrite.is128bit := MemorySize.sizeIs(_.Q)(in.size)
@@ -2138,6 +2149,7 @@ class NewLoadUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSMo
   s0.io.replay <> io.replay
   s0.io.prefetchReq <> io.prefetchReq
   s0.io.ldin <> io.ldin
+  s0.io.qos := io.csrCtrl.qos
   s0.io.lrqAllocIndex := io.lrqAllocIndex
   io.lrqAlloc := s0.io.lrqAlloc
   io.tlb.req <> s0.io.tlbReq

@@ -24,6 +24,7 @@ import utility.{XSDebug, XSPerfAccumulate, HasPerfEvents}
 import device.reri.RERIErrorInfo
 
 class DcacheStoreRequestIO(implicit p: Parameters) extends DCacheBundle {
+  val qos = new xiangshan.QosTag
   val cmd = UInt(M_SZ.W)
   val vaddr = UInt(VAddrBits.W)
   val instrtype   = UInt(sourceTypeWidth.W)
@@ -176,6 +177,9 @@ class StorePipe(id: Int)(implicit p: Parameters) extends DCacheModule{
     io.miss_req.valid := s2_valid && !s2_hit && s2_is_prefetch
   }
   io.miss_req.bits := DontCare
+  io.miss_req.bits.qos := s2_req.qos
+  io.miss_req.bits.isBtoT := s2_hit_coh.state === freechips.rocketchip.tilelink.ClientStates.Branch
+  io.miss_req.bits.occupy_way := RegEnable(s1_tag_match, s1_valid)
   // only send out a prefetch write to Dcache
   io.miss_req.bits.source := DCACHE_PREFETCH_SOURCE.U
   io.miss_req.bits.pf_source := L1_HW_PREFETCH_STORE

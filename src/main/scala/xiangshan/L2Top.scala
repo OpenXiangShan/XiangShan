@@ -72,6 +72,7 @@ class L2TopInlined()(implicit p: Parameters) extends LazyModule
 
   val i_mmio_port = TLTempNode()
   val d_mmio_port = TLTempNode()
+  val capacityPort = TLTempNode()
   val icachectrl_port_opt = Option.when(icacheCtrlEnabled)(TLTempNode())
   val sep_tl_port_opt = Option.when(SeperateBus != top.SeperatedBusType.NONE)(TLTempNode())
 
@@ -139,11 +140,13 @@ class L2TopInlined()(implicit p: Parameters) extends LazyModule
   mmio_xbar := TLBuffer.chainNode(2) := i_mmio_port
   mmio_xbar := TLBuffer.chainNode(2) := d_mmio_port
   reri.node := TLBuffer.chainNode(1) := mmio_xbar
+  capacityPort := TLBuffer() := mmio_xbar
   if (icacheCtrlEnabled) {
     icachectrl_port_opt.get := TLBuffer.chainNode(1) := mmio_xbar
   }
   if (SeperateBus != top.SeperatedBusType.NONE) {
-    sep_tl_port_opt.get := TLBuffer.chainNode(1) := mmio_xbar
+    sep_tl_port_opt.get := TLFilter(TLFilter.mSubtract(cache.CapacityController.address)) :=
+      TLBuffer.chainNode(1) := mmio_xbar
   }
 
   // filter out in-core addresses before sent to mmio_port
@@ -152,7 +155,7 @@ class L2TopInlined()(implicit p: Parameters) extends LazyModule
   private def cacheAddressSet: Seq[AddressSet] = icacheCtrlAddressOpt.toSeq
   private def mmioFilters = (if(SeperateBus != top.SeperatedBusType.NONE) (SeperateBusRanges ++ cacheAddressSet) else cacheAddressSet) :+ soc.RERIRange
   mmio_port :=
-    TLFilter(TLFilter.mSubtract(mmioFilters)) :=
+    TLFilter(TLFilter.mSubtract(mmioFilters :+ cache.CapacityController.address)) :=
     TLBuffer() :=
     mmio_xbar
 

@@ -33,6 +33,7 @@ class LoadPfDbBundle(implicit p: Parameters) extends DCacheBundle {
 
 class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPerfEvents with HasL1PrefetchSourceParameter {
   val io = IO(new DCacheBundle {
+    val qosAccess = Output(Valid(new QosLookup))
     // incoming requests
     val lsu = Flipped(new DCacheLoadIO)
     val dwpu = Flipped(new DwpuBaseIO(nWays = nWays, nPorts = 1))
@@ -455,6 +456,7 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   // send load miss to miss queue
   io.miss_req.valid := s2_miss_req_valid
   io.miss_req.bits := DontCare
+  io.miss_req.bits.qos := s2_req.qos
   io.miss_req.bits.source := s2_instrtype
   io.miss_req.bits.pf_source := RegNext(RegNext(io.lsu.pf_source))  // TODO: clock gate
   io.miss_req.bits.cmd := s2_req.cmd
@@ -499,6 +501,10 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   val real_miss = !s2_real_way_en.orR
 
   resp.bits.real_miss := real_miss
+  resp.bits.qosLookup := s2_valid && !s2_nack_hit && !io.lsu.s2_kill && !s2_tag_error && !s2_is_prefetch
+  io.qosAccess.valid := resp.bits.qosLookup && !s2_req.qosCounted
+  io.qosAccess.bits.mcid := s2_req.qos.mcid
+  io.qosAccess.bits.miss := s2_can_send_miss_req
   resp.bits.miss := real_miss
   resp.bits.data := s2_resp_data
   io.lsu.s2_first_hit := s2_req.isFirstIssue && s2_hit
