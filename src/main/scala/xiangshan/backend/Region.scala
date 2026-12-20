@@ -27,6 +27,7 @@ import xiangshan.backend.fu.{CSRFileIO, FenceIO, FuType}
 import xiangshan.backend.regfile.RfWritePortBundle
 import xiangshan.backend.exu.ExuBlock
 import xiangshan.mem._
+import xiangshan.mem.prefetch.icp._
 import utility._
 import utils.BundleUtils.makeValid
 import xiangshan.backend.fu.vector.Bundles.{VType, Vstart}
@@ -57,6 +58,32 @@ class Region(val params: SchdBlockParams)(implicit p: Parameters) extends XSModu
   val wbDataPath = Module(new WbDataPath(backendParams, params)).suggestName(prefix + "WBDataPath")
   val og2ForVector = Option.when(params.isVecSchd)(Module(new Og2ForVector(backendParams)).suggestName(prefix + "OG2ForVector"))
   val wbFuBusyTable = Module(new WbFuBusyTable()(p, backendParams)).suggestName(prefix + "WBFuBusyTable")
+
+  if (EnableIcp && params.isIntSchd) {
+    issueQueues.foreach(iq => iq.io.icpProbe.foreach(_ := io.icpProbe.get))
+    dataPath.io.icpProbe.get := io.icpProbe.get
+    val launches = issueQueues.flatMap(_.io.deqDelay).filter(_.bits.icpJid.nonEmpty)
+    require(launches.size == icpJournalParameters.executePorts)
+    val begin = io.icpBegin.get
+    for ((port, launch) <- begin.zip(launches)) {
+      port.valid := launch.valid && launch.bits.icpJid.get.valid && !launch.bits.robIdx.needFlush(io.flush)
+      port.bits := launch.bits.icpJid.get.bits
+    }
+    val previousBegin = RegNext(begin, 0.U.asTypeOf(begin))
+    val aluInputs = exuBlock.io.in.flatten.filter(_.bits.ctrl.icpJid.nonEmpty)
+    val observations = exuBlock.io.icpExecute.get
+    for (((port, source), input) <- io.icpExecute.get.zip(observations).zip(aluInputs)) {
+      val newerBegin = (begin ++ previousBegin).map(event => event.valid &&
+        event.bits.asUInt === source.bits.identity.asUInt).reduce(_ || _)
+      port := source
+      port.valid := source.valid && !input.bits.robIdx.needFlush(io.flush) && !newerBegin
+    }
+    val identities = launches.map(launch => (launch.valid && launch.bits.icpJid.get.valid, launch.bits.icpJid.get.bits)) ++
+      aluInputs.map(input => (input.valid && input.bits.ctrl.icpJid.get.valid, input.bits.ctrl.icpJid.get.bits)) ++
+      previousBegin.map(event => (event.valid, event.bits))
+    io.icpCollision.get := issueQueues.flatMap(_.io.icpCollision).foldLeft(dataPath.io.icpCollision.get)(_ | _) |
+      IcpJournalCollision.mask(io.icpProbe.get, identities)
+  }
 
   wbFuBusyTable.io.in.intSchdBusyTable := io.intSchdBusyTable
   wbFuBusyTable.io.in.fpSchdBusyTable := io.fpSchdBusyTable
@@ -318,6 +345,7 @@ class Region(val params: SchdBlockParams)(implicit p: Parameters) extends XSModu
     vstdEnq.bits.uopIdx.foreach(_ := staEnq.bits.uopIdx.get)
     vstdEnq.bits.lastUop.foreach(_ := staEnq.bits.lastUop.get)
     vstdEnq.bits.sqIdx.get := staEnq.bits.sqIdx.get
+    vstdEnq.bits.icpLoadPc.foreach(_ := staEnq.bits.icpLoadPc.get)
 
     vstdEnq.bits.debug.foreach(_ := staEnq.bits.debug.get)
     val vstdSrcIdx = 2 // vector store data is vs3
@@ -962,6 +990,12 @@ class Region(val params: SchdBlockParams)(implicit p: Parameters) extends XSModu
 }
 
 class RegionIO(val params: SchdBlockParams)(implicit p: Parameters) extends XSBundle {
+  val icpProbe = Option.when(EnableIcp && params.isIntSchd)(Input(new IcpJournalProbe(icpJournalParameters)))
+  val icpCollision = Option.when(EnableIcp && params.isIntSchd)(Output(UInt(8.W)))
+  val icpBegin = Option.when(EnableIcp && params.isIntSchd)(Output(Vec(icpJournalParameters.executePorts,
+    Valid(new IcpJournalIdentity(icpJournalParameters)))))
+  val icpExecute = Option.when(EnableIcp && params.isIntSchd)(Output(Vec(icpJournalParameters.executePorts,
+    Valid(new IcpJournalExecute(icpJournalParameters)))))
   val intSchdParam = backendParams.intSchdParams.get
   val fpSchdParam = backendParams.fpSchdParams.get
   val vecSchdParam = backendParams.vecSchdParams.get

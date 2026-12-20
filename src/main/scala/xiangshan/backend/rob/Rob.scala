@@ -309,6 +309,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     }
   }
   val commitInstrCntByEntry = instrSizeCommit.toSeq
+  out.icpCommitCount.foreach(_ := instrSizeCommit)
   for (i <- 0 until CommitWidth) {
     commitInfo(i).ftqOffset := 0.U
     commitInfo(i).ftqIdx := rawInfo(i).ftqIdx - 1.U
@@ -2524,6 +2525,7 @@ object Rob {
 
     // ROB commit notifications.
     val commits = Output(new RobCommitIO)
+    val icpCommitCount = Option.when(EnableIcp)(Output(Vec(CommitWidth, UInt(4.W))))
 
     // Register mapping notifications.
     val rabCommits = Output(new RabCommitIO)

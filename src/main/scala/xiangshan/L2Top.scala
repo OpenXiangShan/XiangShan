@@ -246,6 +246,8 @@ class L2TopInlined()(implicit p: Parameters) extends LazyModule
       val l2_tlb_req = new TlbRequestIO(nRespDups = 2)
       val l2_pmp_resp = Flipped(new PMPRespBundle)
       val l2_hint = Vec(numMemChannelsFromDcache, ValidIO(new L2ToL1Hint()))
+      val icp = Option.when(EnableIcp)(Vec(coreParams.L2NBanks, new xscache.icp.IcpCachePort(2, 7)))
+      val icpLink = Option.when(EnableIcp)(Output(Valid(new xscache.icp.IcpLinkRecord)))
       val l2_fdbk_pf_ctrl = Output(new L2ToL1PfCtrl)
       val perfEvents = Output(Vec(numPCntHc * coreParams.L2NBanks + 1, new PerfEvent))
       val l2_flush_en = Option.when(EnablePowerDown) (Input(Bool()))
@@ -329,6 +331,8 @@ class L2TopInlined()(implicit p: Parameters) extends LazyModule
       l2.io.dft.zip(io.dft).foreach({ case(a, b) => a := b })
       l2.io.dft_reset.zip(io.dft_reset).foreach({ case(a, b) => a := b })
       io.l2_hint := l2.io.l2_hint
+      io.icp.foreach(_ <> l2.io.icp.get)
+      io.icpLink.foreach(_ := l2.io.icpLink.get)
       io.l2_fdbk_pf_ctrl := l2.io.l2_fdbk_pf_ctrl
       l2.io.debugTopDown.robHeadPaddr := DontCare
       l2.io.hartId := io.hartId.fromTile

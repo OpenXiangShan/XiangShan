@@ -1,0 +1,168 @@
+package icp
+
+import chisel3._
+import chisel3.simulator.scalatest.ChiselSim
+import org.scalatest.flatspec.AnyFlatSpec
+import xiangshan.mem.prefetch.icp._
+
+class IcpFillCoordinatorTest extends AnyFlatSpec with ChiselSim {
+  behavior of "IcpFillCoordinator"
+
+  it should "retain eight snapshots and drain unmatched, offset-selected and cancelled targets" in {
+    simulate(new IcpFillCoordinator) { dut =>
+      def zero(data: Data): Unit = data match {
+        case value: Bool => value.poke(false.B)
+        case value: UInt => value.poke(0.U)
+        case value: Aggregate => value.getElements.foreach(zero)
+      }
+      zero(dut.io.descriptor.bits)
+      zero(dut.io.graphResult.bits)
+      zero(dut.io.offsetResult.bits)
+      zero(dut.io.value.bits)
+      dut.io.descriptor.valid.poke(false.B)
+      dut.io.graph.ready.poke(false.B)
+      dut.io.graphResult.valid.poke(false.B)
+      dut.io.offset.ready.poke(false.B)
+      dut.io.offsetResult.valid.poke(false.B)
+      dut.io.extract.ready.poke(false.B)
+      dut.io.value.valid.poke(false.B)
+      dut.io.seed.ready.poke(false.B)
+      dut.io.context.poke(7.U)
+      dut.io.transaction.poke(9.U)
+      dut.io.flush.poke(false.B)
+      dut.clock.step()
+
+      val generations = Array.fill[BigInt](8)(0)
+      def prepare(index: Int, demand: Boolean = true, hit: Boolean = true,
+                  friendly: Boolean = true, source: Int = 0, size: Int = 2): Unit = {
+        zero(dut.io.descriptor.bits)
+        val descriptor = dut.io.descriptor.bits
+        descriptor.valid.poke(true.B)
+        descriptor.pcTag.poke((100 + index).U)
+        descriptor.offset.poke(4.U)
+        descriptor.lgSize.poke(size.U)
+        descriptor.sizeValid.poke(true.B)
+        descriptor.demand.poke(demand.B)
+        descriptor.token.source.poke(source.U)
+        descriptor.token.slot.poke((index % 4).U)
+        descriptor.token.generation.poke((30 + index).U)
+        descriptor.token.target.poke((index / 4).U)
+        descriptor.token.context.poke(7.U)
+        descriptor.token.transaction.poke(9.U)
+        dut.io.descriptor.valid.poke(true.B)
+        dut.io.descriptor.ready.expect(true.B)
+        dut.clock.step()
+        dut.io.descriptor.valid.poke(false.B)
+        dut.io.graph.valid.expect(true.B)
+        dut.io.graph.bits.requestId.expect(index.U)
+        dut.io.graph.bits.level.expect((source != 0).B)
+        dut.clock.step(2)
+        dut.io.graph.bits.tag.expect((100 + index).U)
+        dut.io.graph.ready.poke(true.B)
+        dut.clock.step()
+        dut.io.graph.ready.poke(false.B)
+        zero(dut.io.graphResult.bits)
+        val result = dut.io.graphResult.bits
+        result.context.poke(7.U)
+        result.transaction.poke(9.U)
+        result.requestId.poke(index.U)
+        result.hit.poke(hit.B)
+        result.alias.poke((!hit).B)
+        result.row.pc.poke((0x1000 + index * 4).U)
+        result.row.root(if (source == 0) 0 else 1).poke(true.B)
+        result.row.friendly(if (source == 0) 0 else 1).poke(friendly.B)
+        result.row.load.op.poke(IcpOp.load)
+        result.row.load.lgSize.poke(2.U)
+        result.row.load.signedLoad.poke(true.B)
+        result.row.edges(0).valid.poke(true.B)
+        result.row.edges(0).pc.poke((0x2000 + index * 4).U)
+        result.row.edges(0).level.poke((source != 0).B)
+        dut.io.graphResult.valid.poke(true.B)
+        dut.clock.step()
+        dut.io.graphResult.valid.poke(false.B)
+        if (!demand && hit && friendly) {
+          dut.io.offset.valid.expect(true.B)
+          dut.io.offset.bits.pc.expect((0x1000 + index * 4).U)
+          dut.io.offset.ready.poke(true.B)
+          dut.clock.step()
+          dut.io.offset.ready.poke(false.B)
+          dut.io.offsetResult.bits.context.poke(7.U)
+          dut.io.offsetResult.bits.requestId.poke(index.U)
+          dut.io.offsetResult.bits.hit.poke(true.B)
+          dut.io.offsetResult.bits.mask.poke(0x1010.U)
+          dut.io.offsetResult.bits.cancelled.poke(false.B)
+          dut.io.offsetResult.valid.poke(true.B)
+          dut.clock.step()
+          dut.io.offsetResult.valid.poke(false.B)
+        }
+        dut.io.extract.valid.expect(true.B)
+        val mask = if (!hit || (demand && size != 2) || (!demand && !friendly)) 0 else if (demand) 16 else 0x1010
+        dut.io.extract.bits.mask.expect(mask.U)
+        dut.io.extract.bits.contextId.expect(index.U)
+        generations(index) = dut.io.extract.bits.contextGeneration.peek().litValue
+        dut.clock.step(2)
+        dut.io.extract.bits.mask.expect(mask.U)
+        dut.io.extract.ready.poke(true.B)
+        dut.clock.step()
+        dut.io.extract.ready.poke(false.B)
+      }
+      prepare(0)
+      prepare(1, demand = false, source = 3)
+      prepare(2, hit = false)
+      prepare(3, size = 3)
+      prepare(4, demand = false, friendly = false)
+      prepare(5)
+      prepare(6)
+      prepare(7)
+      dut.io.active.expect(8.U)
+      dut.io.descriptor.ready.expect(false.B)
+      dut.io.aliases.expect(1.U)
+
+      def value(index: Int, source: Int = 0, hasValue: Boolean = true,
+                last: Boolean = true, generation: Option[BigInt] = None): Unit = {
+        zero(dut.io.value.bits)
+        val result = dut.io.value.bits
+        result.token.source.poke(source.U)
+        result.token.slot.poke((index % 4).U)
+        result.token.target.poke((index / 4).U)
+        result.token.generation.poke((30 + index).U)
+        result.token.context.poke(7.U)
+        result.token.transaction.poke(9.U)
+        result.contextId.poke(index.U)
+        result.contextGeneration.poke(generation.getOrElse(generations(index)).U)
+        result.value.poke((90 + index).U)
+        result.valueValid.poke(hasValue.B)
+        result.last.poke(last.B)
+        dut.io.value.valid.poke(true.B)
+        dut.io.value.ready.expect(true.B)
+        dut.clock.step()
+        dut.io.value.valid.poke(false.B)
+      }
+      value(1, source = 3, last = false)
+      dut.io.seed.valid.expect(true.B)
+      dut.io.seed.bits.edges(0).pc.expect(0x2004.U)
+      dut.io.seed.bits.origin.level.expect(true.B)
+      dut.io.seed.bits.origin.demand.expect(false.B)
+      dut.clock.step(3)
+      dut.io.seed.bits.value.expect(91.U)
+      dut.io.seed.ready.poke(true.B)
+      dut.clock.step()
+      value(1, source = 3)
+      dut.io.active.expect(7.U)
+      dut.clock.step()
+      value(2, hasValue = false)
+      value(3, hasValue = false)
+      value(4, hasValue = false)
+      value(0, generation = Some(generations(0) + 1))
+      dut.io.active.expect(4.U)
+      dut.io.rejectedValues.expect(1.U)
+      dut.io.flush.poke(true.B)
+      dut.clock.step()
+      dut.io.flush.poke(false.B)
+      for (index <- Seq(0, 5, 6, 7)) value(index)
+      dut.clock.step(3)
+      dut.io.active.expect(0.U)
+      dut.io.seed.valid.expect(false.B)
+    }
+  }
+}

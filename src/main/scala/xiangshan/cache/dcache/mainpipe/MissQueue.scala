@@ -41,6 +41,7 @@ import freechips.rocketchip.util.UIntToAugmentedUInt
 import freechips.rocketchip.util.SeqToAugmentedSeq
 
 class MissReqWoStoreData(implicit p: Parameters) extends DCacheBundle {
+  val icpOrigin = Option.when(EnableIcp)(new xscache.icp.IcpOrigin)
   val source = UInt(sourceTypeWidth.W)
   val pf_source = UInt(L1PfSourceBits.W)
   val cmd = UInt(M_SZ.W)
@@ -321,6 +322,7 @@ class MissReqPipeRegBundle(edge: TLEdgeOut)(implicit p: Parameters) extends DCac
     acquire.user.lift(VaddrKey).foreach(_ := req.vaddr(VAddrBits - 1, blockOffBits))
     // pass pc to l2
     acquire.user.lift(PCKey).foreach(_ := req.pc) 
+    acquire.user.lift(xscache.icp.IcpOriginKey).foreach(_ := req.icpOrigin.get)
 
     // miss req pipe reg pass keyword to L2, is priority
     // acquire.echo.lift(IsKeywordKey).foreach(_ := isKeyword())
@@ -556,7 +558,7 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   })
 
   val req = Reg(new MissReqWoStoreData)
-  val req_primary_fire = Reg(new MissReqWoStoreData) // for perf use
+  val req_primary_fire = Reg(new MissReqWoStoreData) // Original allocation owner survives later request merges.
   val req_store_mask = Reg(UInt(cfg.blockBytes.W))
   val req_valid = RegInit(false.B)
   val set = req.vaddrSet
@@ -1013,6 +1015,7 @@ for(i <- 0 until reqNum) {
   io.mem_acquire.bits.user.lift(VaddrKey).foreach( _ := req.vaddr(VAddrBits-1, blockOffBits))
   // pass pc to l2
   io.mem_acquire.bits.user.lift(PCKey).foreach(_ := req.pc)
+  io.mem_acquire.bits.user.lift(xscache.icp.IcpOriginKey).foreach(_ := req_primary_fire.icpOrigin.get)
   // pass keyword to L2
   // io.mem_acquire.bits.echo.lift(IsKeywordKey).foreach(_ := isKeyword)
   io.mem_acquire.bits.echo.lift(IsKeywordKey).foreach(_ := false.B)
@@ -1061,6 +1064,7 @@ for(i <- 0 until reqNum) {
   io.main_pipe_req.bits.amo_cmp  := req.amo_cmp
   io.main_pipe_req.bits.id := req.id
   io.main_pipe_req.bits.pf_source := req.pf_source
+  io.main_pipe_req.bits.icpOrigin.foreach(_ := req_primary_fire.icpOrigin.get)
   io.main_pipe_req.bits.access := access
   io.main_pipe_req.bits.occupy_way := req.occupy_way
   io.main_pipe_req.bits.miss_fail_cause_evict_btot := evict_BtoT_way
@@ -1098,6 +1102,7 @@ for(i <- 0 until reqNum) {
 
   io.refill_train.valid := req_valid && w_grantlast
   io.refill_train.bits.pc := req.pc
+  io.refill_train.bits.icpOrigin.foreach(_ := req_primary_fire.icpOrigin.get)
   io.refill_train.bits.paddr := req.addr
   io.refill_train.bits.vaddr := req.vaddr
   io.refill_train.bits.miss := true.B
@@ -1198,6 +1203,8 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   {
   val io = IO(new Bundle {
     val hartId = Input(UInt(hartIdLen.W))
+    val icp = Option.when(EnableIcp)(new xscache.icp.IcpCachePort(0))
+    val icpReallocate = Option.when(EnableIcp)(Input(UInt(VirtualLoadQueueSize.W)))
     val resp = Vec(reqNum, Output(new MissResp))
 
     // All accepted allocations stay distinct. Owners validate PENDING lifetime.
@@ -1719,6 +1726,7 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     io.spec_fabric.candidate(w).bits.vaddr := request.bits.vaddr
     io.spec_fabric.candidate(w).bits.paddr := get_block_addr(request.bits.paddr)
     io.spec_fabric.candidate(w).bits.pc := request.bits.pc
+    io.spec_fabric.candidate(w).bits.icpOrigin.foreach(_ := request.bits.icpOrigin.get)
     io.spec_fabric.candidate(w).bits.grow := request.bits.grow
     io.spec_fabric.candidate(w).bits.id := choice.id
     io.spec_fabric.candidate(w).bits.alias := get_alias(request.bits.vaddr)
@@ -1844,6 +1852,76 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   io.memSetPattenDetected := memSetPattenDetected
 
   val forwardInfo_vec = VecInit(entries.map(_.io.forwardInfo))
+  io.icp.foreach { port =>
+    val tracker = Module(new xscache.icp.IcpFillTracker(cfg.nMissEntries, reqNum, numMemChannels, 4, 0))
+    tracker.io.flush := port.control.flush || !port.control.enable
+    port.descriptor <> tracker.io.descriptor
+    tracker.io.extract <> port.extract
+    port.value <> tracker.io.value
+    val generations = RegInit(VecInit(Seq.fill(cfg.nMissEntries)(0.U(8.W))))
+    val allocating = VecInit((0 until cfg.nMissEntries).map { index =>
+      io.resp.map(resp => resp.allocated && resp.id === index.U).reduce(_ || _)
+    })
+    for (index <- 0 until cfg.nMissEntries) {
+      when(allocating(index)) { generations(index) := generations(index) + 1.U }
+    }
+    val seen = RegInit(VecInit(Seq.fill(VirtualLoadQueueSize)(false.B)))
+    val seenFlags = Reg(Vec(VirtualLoadQueueSize, Bool()))
+    var previousSeen = seen
+    var previousFlags = seenFlags
+    for (index <- 0 until reqNum) {
+      val req = io.queryMQ(index).req.bits
+      val origin = req.icpOrigin.get
+      val active = query_fire(index) && !req.cancel && !io.wbq_block_miss_req(index) &&
+        (io.resp(index).allocated || io.resp(index).merged || io.resp(index).handled)
+      val prior = previousSeen(req.lqIdx.value) && previousFlags(req.lqIdx.value) === req.lqIdx.flag
+      val nextSeen = WireInit(previousSeen)
+      val nextFlags = WireInit(previousFlags)
+      val eligible = active && origin.pcValid && (origin.demand || origin.basic) &&
+        origin.context === port.control.context && origin.transaction === port.control.transaction
+      val capture = tracker.io.capture(index)
+      capture.valid := active
+      capture.bits.mshr := io.resp(index).id
+      capture.bits.generation := generations(io.resp(index).id) + allocating(io.resp(index).id)
+      capture.bits.allocate := io.resp(index).allocated
+      capture.bits.line := req.addr(PAddrBits - 1, 6)
+      capture.bits.context := origin.context
+      capture.bits.transaction := origin.transaction
+      capture.bits.target := origin.target
+      capture.bits.target.valid := eligible && (!origin.demand || !prior)
+      when(eligible && origin.demand) {
+        nextSeen(req.lqIdx.value) := true.B
+        nextFlags(req.lqIdx.value) := req.lqIdx.flag
+      }
+      previousSeen = nextSeen
+      previousFlags = nextFlags
+    }
+    seen := previousSeen
+    seenFlags := previousFlags
+    for (index <- 0 until VirtualLoadQueueSize) {
+      when(io.icpReallocate.get(index) || port.control.flush) { seen(index) := false.B }
+    }
+    val complete = VecInit(entries.map(entry => entry.io.refill_to_ldq.valid &&
+      entry.io.refill_to_ldq.bits.refill_done))
+    assert(PopCount(complete) <= numMemChannels.U)
+    var remaining = complete.asUInt
+    for (channel <- 0 until numMemChannels) {
+      val selected = PriorityEncoderOH(remaining)
+      val refill = Mux1H(selected, entries.map(_.io.refill_to_ldq.bits))
+      val fill = tracker.io.fill(channel)
+      val index = OHToUInt(selected)
+      fill.valid := remaining.orR
+      fill.bits.mshr := index
+      fill.bits.generation := generations(index)
+      fill.bits.line := refill.addr(PAddrBits - 1, 6)
+      fill.bits.data := refill.data_raw
+      fill.bits.usable := refill.hasdata && !refill.error &&
+        !Mux1H(selected, entries.map(_.io.refill_info.bits.error.asUInt.orR))
+      remaining = remaining & ~selected
+    }
+    dontTouch(tracker.io.droppedTargets)
+    dontTouch(tracker.io.droppedFills)
+  }
   // Forwarding paddr CAM, shared by io.forward and io.forward_stData
   val paddrFwd = Wire(Vec(LoadPipelineWidth, UInt(PAddrBits.W)))
   val s1PaddrMatchVec = Wire(Vec(LoadPipelineWidth, Vec(cfg.nMissEntries, Bool())))

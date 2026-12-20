@@ -23,6 +23,8 @@
 
 package xiangshan.backend
 
+import xiangshan.mem.prefetch.icp._
+
 import org.chipsalliance.cde.config.Parameters
 import chisel3._
 import chisel3.util._
@@ -195,6 +197,34 @@ class BackendInlinedImp(override val wrapper: BackendInlined)(implicit p: Parame
   private val intRegion = Module(new Region(params.intSchdParams.get))
   private val fpRegion: FltRegionImp = wrapper.fpRegion.module
   private val vecRegion: VecRegionImp = wrapper.vecRegion.module
+
+  io.mem.icp.foreach { port =>
+    val journal = ctrlBlock.io.icp.get
+    intRegion.io.icpProbe.get := journal.probe
+    journal.collisionMask := intRegion.io.icpCollision.get
+    journal.begin := intRegion.io.icpBegin.get
+    journal.execute := intRegion.io.icpExecute.get
+    journal.enable := port.enable
+    journal.context := port.context
+    journal.contextFlush := port.learningFlush
+    port.learningReady := journal.learningReady
+    val trees = Module(new IcpTreeBuilder)
+    val sources = Module(new IcpSourceTable)
+    trees.io.context := port.context
+    trees.io.flush := port.learningFlush || !port.enable
+    trees.io.retire <> journal.retire
+    trees.io.candidates <> Queue(port.candidates, 2)
+    port.install <> Queue(trees.io.install, 2)
+    trees.io.installed <> Queue(port.installed, 2)
+    sources.io.context := port.context
+    sources.io.flush := port.learningFlush || !port.enable
+    sources.io.observe := trees.io.sources
+    sources.io.allocate <> Queue(port.sourceAllocate, 2, flush = Some(port.learningFlush || !port.enable))
+    sources.io.query <> Queue(port.source, 2)
+    port.sourceResult <> Queue(sources.io.result, 2)
+    dontTouch(trees.io.trees)
+    dontTouch(trees.io.droppedWhileInstalling)
+  }
 
   private val vecExcpMod = Module(new VecExcpDataMergeModule)
   private val topDownMod = Module(new TopDownGen)
@@ -751,6 +781,7 @@ class BackendInlinedImp(override val wrapper: BackendInlined)(implicit p: Parame
 }
 
 class BackendMemIO(implicit p: Parameters, params: BackendParams) extends XSBundle {
+  val icp = Option.when(EnableIcp)(new IcpBackendPort)
   // Since fast load replay always use load unit 0, Backend flips two load port to avoid conflicts
   val flippedLda = true
   // params alias

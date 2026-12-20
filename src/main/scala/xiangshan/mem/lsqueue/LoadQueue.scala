@@ -171,6 +171,7 @@ class LoadQueue(implicit p: Parameters) extends XSModule
 {
   val io = IO(new Bundle() {
     val redirect = Flipped(Valid(new Redirect))
+    val icpReallocate = Option.when(EnableIcp)(Output(UInt(VirtualLoadQueueSize.W)))
     val enq = new LqEnqIO
     val ldu = new Bundle() {
       val rawNukeQuery = Vec(LoadPipelineWidth, Flipped(new LoadRAWNukeQuery()))
@@ -230,6 +231,7 @@ class LoadQueue(implicit p: Parameters) extends XSModule
   val loadQueueRAW = Module(new LoadQueueRAW)  //  read-after-write violation
   val loadQueueReplay = Module(new LoadQueueReplay)  //  enqueue if need replay
   val virtualLoadQueue = Module(new VirtualLoadQueue)  //  control state
+  io.icpReallocate.foreach(_ := virtualLoadQueue.io.icpReallocate.get)
   val uncacheBuffer = Module(new LoadQueueUncache) // uncache
   /**
    * LoadQueueRAR

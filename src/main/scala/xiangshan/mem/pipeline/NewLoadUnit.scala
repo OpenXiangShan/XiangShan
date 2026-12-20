@@ -56,6 +56,7 @@ class LoadUnitS0(param: ExeUnitParams)(
     val fastReplayCanAccept = Output(Bool())
     // TODO: canAcceptHigh/LowConfPrefetch
     val prefetchReq = Flipped(DecoupledIO(new L1PrefetchReq))
+    val icpControl = Option.when(EnableIcp)(Input(new xscache.icp.IcpCacheControl))
     val ldin = Flipped(DecoupledIO(new ExuInput(param)))
 
     // Tlb request
@@ -126,6 +127,7 @@ class LoadUnitS0(param: ExeUnitParams)(
   // 1. high-priority replay from LRQ, including NC / MMIO replay
   val replay = Wire(new LoadStageIO)
   connectSamePort(replay, io.replay.bits)
+  replay.icpOrigin.foreach(origin => origin := 0.U.asTypeOf(origin))
   replay.noQuery.get := io.replay.bits.uncacheReplay.get
   replay.DontCarePAddr()
   replay.DontCareUnalign() // assign later in sink
@@ -155,6 +157,7 @@ class LoadUnitS0(param: ExeUnitParams)(
 
   // 4. high-confidence prefetch
   val prefetch = Wire(new LoadStageIO)
+  prefetch.icpOrigin.foreach(origin => origin := 0.U.asTypeOf(origin))
   val prefetchIsHiConf = io.prefetchReq.bits.confidence > 0.U
   prefetch.entrance := 0.U // assign later
   prefetch.accessType.instrType := InstrType.prefetch.U
@@ -430,6 +433,25 @@ class LoadUnitS0(param: ExeUnitParams)(
   io.dcacheReq.bits.mask := sink.bits.mask
   io.dcacheReq.bits.id := DontCare
   io.dcacheReq.bits.instrtype := Mux(isPrefetch, DCACHE_PREFETCH_SOURCE.U, LOAD_SOURCE.U)
+  io.dcacheReq.bits.icpOrigin.foreach { origin =>
+    val control = io.icpControl.get
+    origin := 0.U.asTypeOf(origin)
+    origin.pc := uop.icpLoadPc.get
+    origin.pcValid := !isPrefetch && sink.bits.hasROBEntry && control.enable
+    origin.offset := dcacheVAddr(5, 0)
+    origin.lgSize := sink.bits.size(1, 0)
+    origin.sizeValid := sink.bits.size <= 3.U && !sink.bits.accessType.isVector() && !alwaysUnalign
+    origin.demand := !isPrefetch
+    origin.context := control.context
+    origin.transaction := control.transaction
+    origin.virtualAddress := SignExt(dcacheVAddr, 64)
+    when(isHwPrefetch) {
+      origin := io.prefetchReq.bits.icpOrigin.get
+      origin.offset := dcacheVAddr(5, 0)
+      origin.demand := false.B
+      origin.basic := io.prefetchReq.bits.pf_source.value =/= L1_HW_PREFETCH_ICP
+    }
+  }
   io.dcacheReq.bits.isFirstIssue := firstIssue
   io.dcacheReq.bits.replayCarry := DontCare
   io.dcacheReq.bits.lqIdx := uop.lqIdx
@@ -437,6 +459,10 @@ class LoadUnitS0(param: ExeUnitParams)(
   io.is128Req := readWholeBank
   io.replacementUpdated := DontCare
   io.pfSource := Mux(isHwPrefetch, io.prefetchReq.bits.pf_source.value, L1_HW_PREFETCH_NULL)
+  if(EnableIcp) {
+    sources.foreach(_.bits.icpOrigin.get := 0.U.asTypeOf(new xscache.icp.IcpOrigin))
+    io_pipeOut.get.bits.icpOrigin.get := RegEnable(io.dcacheReq.bits.icpOrigin.get, pipeIn.fire)
+  }
 
   io.sqSbForwardReq.valid := sink.valid
   io.sqSbForwardReq.bits := storeForwardReq
@@ -807,6 +833,7 @@ class LoadUnitS2(param: ExeUnitParams)(
   with HasNukePAddrMatch
   with HasPerfEvents {
   val io = IO(new Bundle() {
+    val icpObserve = Option.when(EnableIcp)(Output(Bool()))
     val redirect = Flipped(ValidIO(new Redirect))
     val kill = Input(Bool())
     val specialMode = Input(Bool())
@@ -1006,6 +1033,8 @@ class LoadUnitS2(param: ExeUnitParams)(
   val fullForward = storeFullForward || dcacheFullForward
   val needDCacheAccess = !fullForward && !isUncache && !isUncacheReplay
   val specialRequest = in.specialModeRequest
+  io.icpObserve.foreach(_ := pipeIn.fire && needDCacheAccess && !kill && !exception &&
+    !tlbMiss && !specialRequest && !isPrefetch)
 
   // Uncache bypass
   afBypassDenied := io.uncacheBypassResp.valid && io.uncacheBypassResp.bits.nderr
@@ -1232,6 +1261,7 @@ class LoadUnitS2(param: ExeUnitParams)(
   io.prefetchTrain.bits.metaSource := io.dcacheResp.bits.meta_prefetch
   io.prefetchTrain.bits.isHwPrefetch := accessType.isHwPrefetch()
   io.prefetchTrain.bits.refillLatency := io.dcacheResp.bits.refill_latency
+  io.prefetchTrain.bits.icpOrigin.foreach(_ := in.icpOrigin.get)
 
   io.debugInfo.isBankConflict := pipeIn.valid && !kill && cause(C_BC)
   io.debugInfo.isDCacheMiss := pipeIn.valid && !kill && cause(C_DM)
@@ -1998,6 +2028,7 @@ class LoadUnitDataPath(val param: ExeUnitParams)(implicit p: Parameters) extends
 }
 
 class LoadUnitIO(val param: ExeUnitParams)(implicit p: Parameters) extends XSBundle {
+  val icpControl = Option.when(EnableIcp)(Input(new xscache.icp.IcpCacheControl))
   private val numMemChannels = p(XSCoreParamsKey).dcacheParametersOpt.get.numMemChannels
   val redirect = Flipped(ValidIO(new Redirect))
   val specialMode = Input(Bool())
@@ -2096,6 +2127,7 @@ class NewLoadUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSMo
   // S0
   s0.io.replay <> io.replay
   s0.io.prefetchReq <> io.prefetchReq
+  s0.io.icpControl.foreach(_ := io.icpControl.get)
   s0.io.ldin <> io.ldin
   io.tlb.req <> s0.io.tlbReq
   io.dcache.req <> s0.io.dcacheReq
@@ -2146,6 +2178,7 @@ class NewLoadUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSMo
   s2.io.pmp := io.pmp
   s2.io.tlbHint := io.tlbHint
   io.dcache.s2_kill := s2.io.dcacheKill
+  io.dcache.icpObserveS2.foreach(_ := s2.io.icpObserve.get)
   s2.io.dcacheResp <> io.dcache.resp
   s2.io.dcacheBankConflict := io.dcache.s2_bank_conflict
   s2.io.dcacheRRBankConflict := io.dcache.s2_rr_bank_conflict

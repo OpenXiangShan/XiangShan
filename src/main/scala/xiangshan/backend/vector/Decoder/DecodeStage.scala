@@ -116,6 +116,8 @@ class DecodeStageImp(
     }
     decodeChannels.in.mops(i).bits.ctrl match {
       case ctrl =>
+        ctrl.icpPc.foreach(_ := inMopBits.icpPc.get)
+        ctrl.icpRaw16.foreach(_ := inMopBits.icpRaw16.get)
         ctrl.foldpc           := inMopBits.foldpc
         ctrl.exceptionVec     := inMopBits.exceptionVec
         ctrl.satpFlushFirstFetchFault := inMopBits.satpFlushFirstFetchFault
@@ -148,6 +150,8 @@ class DecodeStageImp(
     uop.valid := coUop.valid
     uop.bits match {
       case bits =>
+        bits.icpPc.foreach(_ := mopInfo.icpPc.get)
+        bits.icpRaw16.foreach(_ := mopInfo.icpRaw16.get)
         bits.foldpc := mopInfo.foldpc
         bits.exceptionVec extendFrom mopInfo.exceptionVec
         bits.exceptionVec(illegalInstr) := mopInfo.exceptionVec(illegalInstr) || uopInfo.exceptionII

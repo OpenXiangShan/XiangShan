@@ -216,6 +216,7 @@ class TrainFilter(size: Int, name: String, hasLoadTrain: Boolean=true, hasStoreT
 }
 
 class MLPReqFilterBundle(implicit p: Parameters) extends XSBundle with HasL1PrefetchHelper {
+  val icpOrigins = Option.when(EnableIcp)(Vec(BIT_VEC_WITDH, new xscache.icp.IcpOrigin))
   val tag = UInt(HASH_TAG_WIDTH.W)
   val region = UInt(REGION_TAG_BITS.W)
   val bit_vec = UInt(BIT_VEC_WITDH.W)
@@ -234,6 +235,7 @@ class MLPReqFilterBundle(implicit p: Parameters) extends XSBundle with HasL1Pref
     source.value := L1_HW_PREFETCH_NULL
     debug_va_region := 0.U
     confidence := 0.U
+    icpOrigins.foreach(origins => origins.foreach(_ := 0.U.asTypeOf(new xscache.icp.IcpOrigin)))
   }
 
   def tag_match(valid1: Bool, valid2: Bool, new_tag: UInt): Bool = {
@@ -241,8 +243,13 @@ class MLPReqFilterBundle(implicit p: Parameters) extends XSBundle with HasL1Pref
     (tag === new_tag) && valid1 && valid2
   }
 
-  def update(update_bit_vec: UInt) = {
+  def update(update_bit_vec: UInt, origins: Option[Vec[xscache.icp.IcpOrigin]]) = {
     bit_vec := bit_vec | update_bit_vec
+    icpOrigins.foreach { saved =>
+      for (index <- 0 until BIT_VEC_WITDH) {
+        when(update_bit_vec(index) && !bit_vec(index)) { saved(index) := origins.get(index) }
+      }
+    }
     assert(PopCount(update_bit_vec) >= 1.U, "valid bits in update vector should greater than one")
   }
 
@@ -272,6 +279,17 @@ class MLPReqFilterBundle(implicit p: Parameters) extends XSBundle with HasL1Pref
     Cat(debug_va_region, candidate, 0.U(BLOCK_OFFSET.W))
   }
 
+  def getIcpOrigin(forwardSent: UInt): xscache.icp.IcpOrigin = {
+    val candidate = PriorityEncoder(bit_vec & ~forwardSent)
+    val origin = WireInit(icpOrigins.get(candidate))
+    origin.demand := false.B
+    origin.basic := true.B
+    origin.offset := 0.U
+    origin.sizeValid := false.B
+    origin.virtualAddress := SignExt(get_pf_vaddr(forwardSent), 64)
+    origin
+  }
+
   def get_tlb_va(): UInt = {
     require((region.getWidth + REGION_TAG_OFFSET) == VAddrBits)
     Cat(region, 0.U(REGION_TAG_OFFSET.W))
@@ -288,6 +306,7 @@ class MLPReqFilterBundle(implicit p: Parameters) extends XSBundle with HasL1Pref
     res.source := x.source
     res.debug_va_region := x.region
     res.confidence := x.confidence
+    res.icpOrigins.foreach(origins => origins.foreach(_ := x.icpOrigin.get))
 
     res
   }
@@ -344,7 +363,7 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
       valid := true.B
       entry := req
     }.elsewhen(update) {
-      entry.update(update_bit_vec = req.bit_vec)
+      entry.update(update_bit_vec = req.bit_vec, origins = req.icpOrigins)
     }
   }
 
@@ -801,6 +820,7 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
     l1_pf_req_arb.io.in(i).bits.req.confidence := l1_array(i).confidence
     l1_pf_req_arb.io.in(i).bits.req.is_store := false.B
     l1_pf_req_arb.io.in(i).bits.req.pf_source := l1_array(i).source
+    l1_pf_req_arb.io.in(i).bits.req.icpOrigin.foreach(_ := l1_array(i).getIcpOrigin(forward_sent_vec))
     l1_pf_req_arb.io.in(i).bits.debug_vaddr := l1_array(i).get_pf_vaddr(forward_sent_vec)
   }
 
@@ -862,6 +882,7 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
     val forward_sent_vec = l2_array(i).sent_vec | issue_forward_sent_vec
     l2_pf_req_arb.io.in(i).valid := l2_array(i).can_send_pf(l2_valids(i), forward_sent_vec) && !evict
     l2_pf_req_arb.io.in(i).bits.req.addr := l2_array(i).get_pf_paddr(forward_sent_vec)
+    l2_pf_req_arb.io.in(i).bits.req.icpOrigin.foreach(_ := l2_array(i).getIcpOrigin(forward_sent_vec))
     l2_pf_req_arb.io.in(i).bits.req.source := MuxLookup(l2_array(i).source.value, MemReqSource.Prefetch2L2Unknown.id.U)(Seq(
       L1_HW_PREFETCH_STRIDE -> MemReqSource.Prefetch2L2Stride.id.U,
       L1_HW_PREFETCH_STREAM -> MemReqSource.Prefetch2L2Stream.id.U
@@ -921,6 +942,7 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
     val forward_sent_vec = l3_array(i).sent_vec | issue_forward_sent_vec
     l3_pf_req_arb.io.in(i).valid := l3_array(i).can_send_pf(l3_valids(i), forward_sent_vec) && !evict
     l3_pf_req_arb.io.in(i).bits.addr := l3_array(i).get_pf_paddr(forward_sent_vec)
+    l3_pf_req_arb.io.in(i).bits.icpOrigin.foreach(_ := l3_array(i).getIcpOrigin(forward_sent_vec))
     l3_pf_req_arb.io.in(i).bits.source := MuxLookup(l3_array(i).source.value, MemReqSource.Prefetch2L3Unknown.id.U)(Seq(
       L1_HW_PREFETCH_STRIDE -> MemReqSource.Prefetch2L3Stride.id.U,
       L1_HW_PREFETCH_STREAM -> MemReqSource.Prefetch2L3Stream.id.U

@@ -94,6 +94,9 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
 {
   private val useExternalLLC = p(UseExternalLLCKey)
   require(!useExternalLLC || isOpenLLC, "External LLC requires LLC=OpenLLC")
+  private val icpEnabled = tiles.exists(_.EnableIcp)
+  require(!icpEnabled || (NumCores == 1 && isOpenLLC && !useExternalLLC),
+    "ICP migration requires one hart with the built-in OpenLLC")
 
   val nocMisc = Some(LazyModule(new MemMisc()))
   val misc: MemMisc = nocMisc.get
@@ -504,6 +507,10 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
         }
       } else if (isOpenLLC) {
         val llcRouteId = NumCores * 2
+        if (icpEnabled) {
+          chi_openllc_opt.get.io.icpControl.get := core_with_l2.head.module.io.icpControl.get
+          core_with_l2.head.module.io.icpLlcCompleted.get := chi_openllc_opt.get.io.icpCompleted.get
+        }
         for ((core, i) <- core_with_l2.zipWithIndex) {
           val coreCHI = core.module.io.chi.get
           val mmioLogger = CHILogger(s"L2[${i}]_MMIO", true)
@@ -514,8 +521,14 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
             Seq(lowAddressRange -> mmioRouteId) ++
             AddressSet(0x0L, 0xffffffffffffL).subtract(lowAddressRange).map(_ -> llcRouteId)
           dontTouch(coreCHI)
+          val routedIcp = Map.empty[Int, ValidIO[xscache.icp.IcpLinkRecord]]
+          core.module.io.icpLink.foreach { _ =>
+            val record = Wire(Valid(new xscache.icp.IcpLinkRecord))
+            routedIcp += llcRouteId -> record
+            chi_openllc_opt.get.io.icpLink.get(i) := record
+          }
           bind(
-            route(coreCHI, chiRouteMap),
+            route(coreCHI, chiRouteMap, core.module.io.icpLink, routedIcp),
             Map(mmioRouteId -> mmioLogger.io.up, llcRouteId -> llcLogger.io.up)
           )
           chi_mmioBridge_opt(i).get.module.io.chi.connect(mmioLogger.io.down)

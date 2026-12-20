@@ -33,6 +33,7 @@ class LoadPfDbBundle(implicit p: Parameters) extends DCacheBundle {
 
 class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPerfEvents with HasL1PrefetchSourceParameter {
   val io = IO(new DCacheBundle {
+    val icpAccess = Option.when(EnableIcp)(Valid(new IcpL1Access))
     // incoming requests
     val lsu = Flipped(new DCacheLoadIO)
     val dwpu = Flipped(new DwpuBaseIO(nWays = nWays, nPorts = 1))
@@ -198,6 +199,7 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   io.spec_query.req.bits.vaddr := s1_vaddr
   io.spec_query.req.bits.paddr := s1_paddr_dup_dcache
   io.spec_query.req.bits.pc := io.lsu.s1_pc
+  io.spec_query.req.bits.icpOrigin.foreach(_ := s1_req.icpOrigin.get)
   s1_ready := !s1_valid || s1_fire
 
   when (s0_fire) { s1_valid := true.B }
@@ -470,6 +472,7 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   io.miss_req.bits.isSpecMiss := s2_specmiss_confirm
   io.miss_req.bits.id := s2_spec_id
   io.miss_req.bits.pc := io.lsu.s2_pc
+  io.miss_req.bits.icpOrigin.foreach(_ := s2_req.icpOrigin.get)
   io.miss_req.bits.lqIdx := s2_req.lqIdx
   io.miss_req.bits.isBtoT := s2_grow_perm_btot
   io.miss_req.bits.occupy_way := s2_tag_match_way
@@ -607,6 +610,26 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   // hit-side replacement/access-flag metadata updates in S3 can be suppressed
   // for loads that are architecturally killed by an exception.
   val s3_kill = RegEnable(io.lsu.s2_kill, s2_fire)
+  io.icpAccess.foreach { event =>
+    val origin = s2_req.icpOrigin.get
+    val eligible = s2_fire && io.lsu.icpObserveS2.get && origin.pcValid && origin.demand &&
+      !s2_nack && !s2_request_cancel && (s2_hit || io.miss_resp.handled)
+    event.valid := RegNext(eligible, false.B) && !s3_error && !s3_kill
+    event.bits.pc := RegEnable(origin.pc, s2_fire)
+    event.bits.level := false.B
+    event.bits.offset := RegEnable(origin.offset, s2_fire)
+    event.bits.lgSize := RegEnable(origin.lgSize, s2_fire)
+    event.bits.miss := RegEnable(!s2_hit, s2_fire)
+    event.bits.firstBasicHit := RegEnable(s2_hit && !s2_hit_access &&
+      isFromL1Prefetch(s2_hit_prefetch) && s2_hit_prefetch =/= L1_HW_PREFETCH_ICP, s2_fire)
+    event.bits.context := RegEnable(origin.context, s2_fire)
+    event.bits.transaction := RegEnable(origin.transaction, s2_fire)
+    event.bits.timestamp := RegEnable(GTimer()(31, 0), s2_fire)
+    event.bits.load := RegEnable(s2_req.lqIdx, s2_fire)
+    event.bits.line := RegEnable(s2_paddr(PAddrBits - 1, 6), s2_fire)
+    event.bits.set := RegEnable(get_dcache_idx(s2_req.vaddr), s2_fire)
+    event.bits.wayOH := RegEnable(s2_tag_match_way, s2_fire)
+  }
 
   // error_delayed signal will be used to update uop.exception 1 cycle after load writeback
   resp.bits.error_delayed := s3_error && (s3_hit || s3_tag_error) && s3_valid

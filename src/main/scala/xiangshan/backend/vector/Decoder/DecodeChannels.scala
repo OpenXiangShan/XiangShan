@@ -651,6 +651,8 @@ object DecodeChannelOutput {
 }
 
 class MopCtrlBundle(implicit p: Parameters) extends XSBundle {
+  val icpPc = Option.when(EnableIcp)(UInt(VAddrBits.W))
+  val icpRaw16 = Option.when(EnableIcp)(UInt(16.W))
   val debugSerial      = Bool()
   val foldpc           = UInt(MemPredPCWidth.W)
   val exceptionVec     = ExceptSparseVec(ExceptionNO.fromFrontendSet)

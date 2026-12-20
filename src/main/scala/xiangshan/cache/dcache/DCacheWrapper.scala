@@ -428,6 +428,7 @@ class DCacheExtraMeta(implicit p: Parameters) extends DCacheBundle
 // memory request in word granularity(load, mmio, lr/sc, atomics)
 class DCacheWordReq(implicit p: Parameters) extends DCacheBundle
 {
+  val icpOrigin = Option.when(EnableIcp)(new xscache.icp.IcpOrigin)
   /**
     * TODO:
     * remove data, mask, id, either cmd or instrtype
@@ -684,6 +685,7 @@ class CMOResp(implicit p: Parameters) extends Bundle {
 // used by load unit
 class DCacheLoadIO(implicit p: Parameters) extends DCacheWordIO
 {
+  val icpObserveS2 = Option.when(EnableIcp)(Output(Bool()))
   // kill previous cycle's req
   val s1_kill           = Output(Bool()) // kill loadpipe req at s1
   val s2_kill           = Output(Bool())
@@ -859,7 +861,16 @@ class DCacheTopDownIO(implicit p: Parameters) extends DCacheBundle {
   val robHeadOtherReplay = Input(Bool())
 }
 
+class IcpL1Access(implicit p: Parameters) extends xscache.icp.IcpCacheAccess {
+  val load = new LqPtr
+  val line = UInt((p(system.SoCParamsKey).PAddrBits - 6).W)
+  val set = UInt(log2Ceil(p(XSCoreParamsKey).dcacheParametersOpt.get.nSets).W)
+  val wayOH = UInt(p(XSCoreParamsKey).dcacheParametersOpt.get.nWays.W)
+}
+
 class DCacheIO(implicit p: Parameters) extends DCacheBundle {
+  val icp = Option.when(EnableIcp)(new xscache.icp.IcpCachePort(LoadPipelineWidth, 3))
+  val icpReallocate = Option.when(EnableIcp)(Input(UInt(VirtualLoadQueueSize.W)))
   val hartId = Input(UInt(hartIdLen.W))
   val l2_pf_store_only = Input(Bool())
   val lsu = new DCacheToLsuIO
@@ -949,6 +960,7 @@ class DCacheSpecMissQueryIOBundle(implicit p: Parameters) extends DCacheBundle {
 }
 
 class DCacheSpecMissReq(implicit p: Parameters) extends MissTrackLine {
+  val icpOrigin = Option.when(EnableIcp)(new xscache.icp.IcpOrigin)
   val pc = UInt(VAddrBits.W)
   val grow = UInt(TLPermissions.aWidth.W)
 }
@@ -1006,7 +1018,8 @@ class DCache()(implicit p: Parameters) extends LazyModule with HasDCacheParamete
     MemBackTypeMMField(),
     MemPageTypeNCField()
   //  IsKeywordField()
-  ) ++ l2ClientPcBitsOpt.map(PCField(_)).toSeq ++ cacheParams.aliasBitsOpt.map(AliasField)
+  ) ++ l2ClientPcBitsOpt.map(PCField(_)).toSeq ++ cacheParams.aliasBitsOpt.map(AliasField) ++
+    Option.when(EnableIcp)(xscache.icp.IcpOriginField()).toSeq
   val echoFields: Seq[BundleFieldBase] = Seq(
     IsKeywordField()
   )
@@ -1132,6 +1145,71 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
   val mainPipe     = Module(new MainPipe)
   // val refillPipe   = Module(new RefillPipe)
   val missQueue    = Module(new MissQueue(edge, MissReqPortCount))
+  io.icp.foreach { port =>
+    mainPipe.io.icpControl.get := port.control
+    port.completed := mainPipe.io.icpCompleted.get
+    val local = missQueue.io.icp.get
+    local.control := port.control
+    local.extract <> port.extract
+    port.descriptor <> local.descriptor
+    port.value <> local.value
+    missQueue.io.icpReallocate.get := io.icpReallocate.get
+    val owners = RegInit(VecInit(Seq.fill(nSets)(0.U(nWays.W))))
+    var pendingOwners = owners
+    val seen = RegInit(VecInit(Seq.fill(VirtualLoadQueueSize)(false.B)))
+    val flags = Reg(Vec(VirtualLoadQueueSize, Bool()))
+    var priorSeen = seen
+    var priorFlags = flags
+    for ((pipe, index) <- ldu.zipWithIndex) {
+      val event = pipe.io.icpAccess.get
+      val nextSeen = WireInit(priorSeen)
+      val nextFlags = WireInit(priorFlags)
+      val observed = priorSeen(event.bits.load.value) && priorFlags(event.bits.load.value) === event.bits.load.flag
+      val current = event.bits.context === port.control.context && event.bits.transaction === port.control.transaction
+      val valid = event.valid && current && port.control.enable && !port.control.flush && !observed
+      val ownerHit = valid && !event.bits.miss && (pendingOwners(event.bits.set) & event.bits.wayOH).orR
+      val nextOwners = WireInit(pendingOwners)
+      when(ownerHit) { nextOwners(event.bits.set) := pendingOwners(event.bits.set) & ~event.bits.wayOH }
+      pendingOwners = nextOwners
+      XSPerfAccumulate(s"icp_l1_useful_$index", ownerHit)
+      port.access(index).valid := valid
+      port.access(index).bits.elements.foreach { case (name, value) => value := event.bits.elements(name) }
+      val sameLineEarlier = ldu.take(index).map(other => other.io.icpAccess.get.valid &&
+        other.io.icpAccess.get.bits.line === event.bits.line && other.io.icpAccess.get.bits.firstBasicHit)
+        .foldLeft(false.B)(_ || _)
+      port.access(index).bits.firstBasicHit := event.bits.firstBasicHit && !sameLineEarlier
+      when(valid) {
+        nextSeen(event.bits.load.value) := true.B
+        nextFlags(event.bits.load.value) := event.bits.load.flag
+      }
+      priorSeen = nextSeen
+      priorFlags = nextFlags
+    }
+    seen := priorSeen
+    flags := priorFlags
+    val metadata = mainPipe.io.meta_write
+    val refill = mainPipe.io.prefetch_flag_write
+    val fillOrigin = mainPipe.io.icpRefillOrigin.get
+    val fillOwned = refill.valid && fillOrigin.icp && fillOrigin.destination === 0.U &&
+      !fillOrigin.stale(port.control) && !mainPipe.io.icpRefillAccessed.get &&
+      metadata.valid && metadata.bits.meta.coh.isValid()
+    val priorOwner = (pendingOwners(metadata.bits.idx) & metadata.bits.way_en).orR
+    val replace = metadata.valid && (refill.valid || !metadata.bits.meta.coh.isValid())
+    owners := pendingOwners
+    when(replace) {
+      owners(metadata.bits.idx) := (pendingOwners(metadata.bits.idx) & ~metadata.bits.way_en) |
+        (Fill(nWays, fillOwned) & metadata.bits.way_en)
+    }
+    when(port.control.flush || !port.control.enable) { owners.foreach(_ := 0.U) }
+    XSPerfAccumulate("icp_l1_insert", fillOwned)
+    XSPerfAccumulate("icp_l1_late", refill.valid && fillOrigin.icp && !fillOrigin.stale(port.control) &&
+      mainPipe.io.icpRefillAccessed.get)
+    XSPerfAccumulate("icp_l1_unused_evict", replace && refill.valid && priorOwner)
+    XSPerfAccumulate("icp_l1_unused_invalidate", replace && !refill.valid && priorOwner)
+    for (index <- 0 until VirtualLoadQueueSize) {
+      when(io.icpReallocate.get(index) || port.control.flush) { seen(index) := false.B }
+    }
+  }
   val probeQueue   = Module(new ProbeQueue(edge))
   val wb           = Module(new WritebackQueue(edge))
 

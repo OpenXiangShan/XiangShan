@@ -126,6 +126,10 @@ class XSTile()(implicit p: Parameters) extends LazyModule
       }
       val l3Miss = Input(Bool())
       val chi = Option.when(isOpenLLC)(new PortIO)
+      val icpLink = Option.when(EnableIcp)(Output(Valid(new xscache.icp.IcpLinkRecord)))
+      val icpControl = Option.when(EnableIcp)(Output(new xscache.icp.IcpCacheControl))
+      val icpLlcCompleted = Option.when(EnableIcp)(Input(Vec(p(system.SoCParamsKey).L3NBanks,
+        Valid(new xscache.icp.IcpCompletion))))
       val decoupledCHI = Option.when(isZhuJiang)(new DecoupledPortIO)
       val nodeID = Some(Input(UInt(NodeIDWidth.W)))
       val clintTime = Input(ValidIO(UInt(64.W)))
@@ -197,6 +201,9 @@ class XSTile()(implicit p: Parameters) extends LazyModule
 
       l2top.module.io.beu_errors.l2 <> 0.U.asTypeOf(l2top.module.io.beu_errors.l2)
       core.module.io.l2_hint <> l2top.module.io.l2_hint
+      core.module.io.icpL2.foreach(_ <> l2top.module.io.icp.get)
+      core.module.io.icpLlcCompleted.foreach(_ := io.icpLlcCompleted.get)
+      io.icpControl.foreach(_ := l2top.module.io.icp.get.head.control)
 
       core.module.io.l2PfqBusy := false.B
       core.module.io.debugTopDown.l2MissMatch := l2top.module.io.debugTopDown.l2MissMatch
@@ -230,6 +237,7 @@ class XSTile()(implicit p: Parameters) extends LazyModule
     core.module.io.topDownInfo.l3Miss := l2top.module.io.l3Miss.toCore
 
     io.chi.foreach(_ <> l2top.module.io.chi.get)
+    io.icpLink.foreach(_ := l2top.module.io.icpLink.get)
     io.decoupledCHI.foreach(_ <> l2top.module.io.decoupledCHI.get)
     l2top.module.io.nodeID.foreach(_ := io.nodeID.get)
 

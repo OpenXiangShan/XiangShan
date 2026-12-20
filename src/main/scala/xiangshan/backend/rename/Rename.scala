@@ -81,6 +81,8 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
     val vlReadPorts  = Vec(RenameWidth, new RatReadPort(log2Ceil(VlLogicRegs)))
     // to dispatch1
     val out = Vec(RenameWidth, DecoupledIO(new RenameOutUop))
+    val icpFormerMask = Option.when(EnableIcp)(Output(Vec(RenameWidth, UInt(RenameWidth.W))))
+    val icpLatterMask = Option.when(EnableIcp)(Output(Vec(RenameWidth, UInt(RenameWidth.W))))
     // for snapshots
     val snpt = Input(new SnapshotPort)
     val snptLastEnq = Flipped(ValidIO(new RobPtr))
@@ -319,6 +321,8 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
     }
   }
   val latterSlotMaskVec = compressUnit.io.out.latterSlotMask
+  io.icpFormerMask.foreach(_ := formerSlotMaskVec)
+  io.icpLatterMask.foreach(_ := latterSlotMaskVec)
   val compressMaskVec = formerSlotMaskVec.zip(latterSlotMaskVec).map { case (former, latter) => former | latter }
   val entryInstrCount = compressMaskVec.map(PopCount(_))
   val formerInstrCount = formerSlotMaskVec.map(PopCount(_))
@@ -472,6 +476,8 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
     uops(i).slotNeedFlushMask := slotNeedFlushMask(i)
     uops(i).interruptSafe := interruptSafe(i)
     uops(i).isRVC := io.in(i).bits.isRVC
+    uops(i).icpLoadPc.foreach(_ := 0.U)
+    uops(i).icpJid.foreach(_ := 0.U.asTypeOf(uops(i).icpJid.get))
     uops(i).slotHeadRvcMask := slotHeadRvcMask(i)
     uops(i).complexSlotHasDest := complexSlotHasDest(i)
     uops(i).entryHasStore := entryHasStore(i)

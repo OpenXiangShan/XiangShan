@@ -580,6 +580,24 @@ class DefaultConfig(n: Int = 1) extends Config(
     ++ new BaseConfig(n)
 )
 
+class IcpDefaultConfig(n: Int = 1) extends Config(
+  new DefaultConfig(n).alter((site, here, up) => {
+    case SoCParamsKey => up(SoCParamsKey).copy(
+      OpenLLCParamsOpt = up(SoCParamsKey).OpenLLCParamsOpt.map(_.copy(icp = true))
+    )
+    case XSTileKey => up(XSTileKey).map(core => core.copy(
+      EnableIcp = true,
+      L2CacheParamsOpt = core.L2CacheParamsOpt.map(cache => cache.copy(
+        icp = true,
+        reqKey = cache.reqKey :+ xscache.icp.IcpOriginKey,
+        clientCaches = cache.clientCaches.map(client => client.copy(pcBitOpt = Some(core.GPAddrBitsSv48x4)))
+      ))
+    ))
+  })
+) {
+  require(n == 1, "ICP migration currently supports one hart")
+}
+
 class NoRobCompressionConfig(n: Int = 1) extends Config(
   new DefaultConfig(n).alter((site, here, up) => {
     case XSTileKey => up(XSTileKey).map(_.copy(EnableRobCompression = false))

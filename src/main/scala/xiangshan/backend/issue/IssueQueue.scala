@@ -13,8 +13,11 @@ import xiangshan.backend.fu.FuConfig._
 import xiangshan.mem.{LqPtr, SqPtr}
 import utility.PerfCCT
 import xiangshan.backend.rob.RobPtr
+import xiangshan.mem.prefetch.icp._
 
 class IssueQueueIO()(implicit p: Parameters, params: IssueBlockParams) extends XSBundle {
+  val icpProbe = Option.when(EnableIcp && params.exuBlockParams.exists(_.hasAluFu))(Input(new IcpJournalProbe(icpJournalParameters)))
+  val icpCollision = Option.when(EnableIcp && params.exuBlockParams.exists(_.hasAluFu))(Output(UInt(8.W)))
   // Inputs
   val flush = Flipped(ValidIO(new Redirect))
   val enq = Vec(params.numEnq, Flipped(DecoupledIO(new RegionInUop(params))))
@@ -101,6 +104,8 @@ class IssueQueueImp(implicit p: Parameters, params: IssueBlockParams) extends XS
 
   // Modules
   val entries = Module(new Entries)
+  entries.io.icpProbe.foreach(_ := io.icpProbe.get)
+  io.icpCollision.foreach(_ := entries.io.icpCollision.get)
   val fuBusyTableWrite = params.exuBlockParams.map { case x => Option.when(x.latencyValMax > 0)(Module(new FuBusyTableWrite(x.fuLatencyMap()))) }
   val fuBusyTableRead = params.exuBlockParams.map { case x => Option.when(x.latencyValMax > 0)(Module(new FuBusyTableRead(x.fuLatencyMap()))) }
   val intWbBusyTableWrite = params.exuBlockParams.map { case x => Option.when(x.intLatencyCertain)(Module(new FuBusyTableWrite(x.intFuLatencyMap))) }
@@ -871,6 +876,8 @@ class IssueQueueImp(implicit p: Parameters, params: IssueBlockParams) extends XS
     deq.bits.pdestV0.foreach(_ := deqEntryVec(i).bits.payload.pdestV0.get)
     deq.bits.pdestVl.foreach(_ := deqEntryVec(i).bits.payload.pdestVl.get)
     deq.bits.robIdx := deqEntryVec(i).bits.status.robIdx
+    deq.bits.icpLoadPc.foreach(_ := deqEntryVec(i).bits.payload.icpLoadPc.get)
+    deq.bits.icpJid.foreach(_ := deqEntryVec(i).bits.payload.icpJid.get)
     deq.bits.chanelIdx := deqEntryVec(i).bits.status.chanelIdx
 
     val deqDataSources = deqEntryVec.map(_.bits.status.srcStatus.map(_.dataSources))

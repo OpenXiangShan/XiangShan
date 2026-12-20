@@ -238,7 +238,9 @@ class VectorLoadIn(implicit p: Parameters)
   extends LoadPipeBundle(VectorLoadInParam())
 
 class LoadStageIO(implicit p: Parameters, implicit val s: LoadStage)
-  extends LoadPipeBundle(LoadStageIOParam())
+  extends LoadPipeBundle(LoadStageIOParam()) {
+  val icpOrigin = Option.when(EnableIcp)(new xscache.icp.IcpOrigin)
+}
 
 class StdDataWriteWindow(numStdPorts: Int)(implicit p: Parameters) extends XSBundle {
   val current = Vec(numStdPorts, Valid(new SqPtr))

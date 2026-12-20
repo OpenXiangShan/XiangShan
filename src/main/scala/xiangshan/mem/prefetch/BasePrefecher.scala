@@ -71,6 +71,7 @@ class PrefetchCtrl(implicit p: Parameters) extends XSBundle {
 }
 
 class L2PrefetchReq(implicit p: Parameters) extends XSBundle {
+  val icpOrigin = Option.when(EnableIcp)(new xscache.icp.IcpOrigin)
   val addr = UInt(PAddrBits.W)
   val source = UInt(MemReqSource.reqSourceBits.W)
 }
@@ -78,6 +79,7 @@ class L2PrefetchReq(implicit p: Parameters) extends XSBundle {
 class L3PrefetchReq(implicit p: Parameters) extends L2PrefetchReq
 
 class TrainReqBundle()(implicit p: Parameters) extends DCacheBundle {
+  val icpOrigin = Option.when(EnableIcp)(new xscache.icp.IcpOrigin)
   val robIdx = new RobPtr
   val vaddr = UInt(VAddrBits.W)
   val paddr = UInt(PAddrBits.W)
@@ -90,6 +92,7 @@ class TrainReqBundle()(implicit p: Parameters) extends DCacheBundle {
 }
 
 class SourcePrefetchReq()(implicit p: Parameters) extends DCacheBundle {
+  val icpOrigin = Option.when(EnableIcp)(new xscache.icp.IcpOrigin)
   val triggerPC = UInt(VAddrBits.W)
   val triggerVA = UInt(VAddrBits.W)
   val prefetchVA = UInt(VAddrBits.W)
@@ -128,4 +131,7 @@ abstract class BasePrefecher()(implicit p: Parameters) extends XSModule
   io.l2_req.bits  := DontCare
   io.l3_req.valid := false.B
   io.l3_req.bits  := DontCare
+  io.l1_req.bits.icpOrigin.foreach(_ := 0.U.asTypeOf(new xscache.icp.IcpOrigin))
+  io.l2_req.bits.icpOrigin.foreach(_ := 0.U.asTypeOf(new xscache.icp.IcpOrigin))
+  io.l3_req.bits.icpOrigin.foreach(_ := 0.U.asTypeOf(new xscache.icp.IcpOrigin))
 }

@@ -16,6 +16,9 @@
 
 package xiangshan.backend
 
+import xiangshan.mem.prefetch.icp._
+import xiangshan.backend.rename.CompressType
+
 import org.chipsalliance.cde.config.Parameters
 import chisel3._
 import chisel3.util._
@@ -793,6 +796,74 @@ class CtrlBlockImp(
   )
   rename.io.toLsqEnqCtrl <> lsqEnqCtrl.io.fromRename
 
+  io.icp.foreach { port =>
+    val journal = Module(new IcpJournal(icpJournalParameters))
+    journal.io.enable := port.enable
+    journal.io.context := port.context
+    journal.io.contextFlush := port.contextFlush
+    port.learningReady := journal.io.learningReady
+    journal.io.begin := port.begin
+    journal.io.execute := port.execute
+    port.probe.tail := journal.io.tail
+    port.probe.generation := journal.io.nextGeneration
+    val dispatched = dispatch.io.fromRename.map(uop => (uop.valid && uop.bits.icpJid.get.valid, uop.bits.icpJid.get.bits))
+    journal.io.collisionMask := port.collisionMask | IcpJournalCollision.mask(port.probe, dispatched.toSeq)
+    journal.io.redirect.valid := s1_s3_redirect.valid
+    journal.io.redirect.bits.position.entry := s1_s3_redirect.bits.robIdx.value
+    journal.io.redirect.bits.position.flag := s1_s3_redirect.bits.robIdx.flag
+    journal.io.redirect.bits.position.former := s1_s3_redirect.bits.robIdx.isFormer
+    journal.io.redirect.bits.flushSelf := s1_s3_redirect.bits.flushItself()
+    for (lane <- 0 until RenameWidth) {
+      val source = rename.io.out(lane)
+      val original = rename.io.in(lane).bits
+      val event = journal.io.rename(lane)
+      val decoder = Module(new IcpDecode)
+      decoder.io.instruction := Mux(original.isRVC, Cat(0.U(16.W), original.icpRaw16.get), original.instr)
+      decoder.io.compressedEnabled := true.B
+      event.valid := source.fire && !s1_s3_redirect.valid
+      event.bits.position.entry := source.bits.robIdx.value
+      event.bits.position.flag := source.bits.robIdx.flag
+      event.bits.position.former := source.bits.robIdx.isFormer
+      event.bits.slotMask := Mux(source.bits.robIdx.isFormer, rename.io.icpFormerMask.get(lane), rename.io.icpLatterMask.get(lane))
+      event.bits.first := original.firstUop
+      event.bits.last := original.lastUop
+      event.bits.fusionHead := rename.io.isFusionVec(lane)
+      val descriptor = event.bits.descriptor
+      descriptor.pc := io.fromCSR.instrAddrTransType.extend(original.icpPc.get, 64)
+      descriptor.instruction := decoder.io.decoded
+      descriptor.source := VecInit(source.bits.psrc.take(2).map(_.pad(8)))
+      descriptor.sourceValid := VecInit((0 until 2).map(index =>
+        SrcType.isXp(source.bits.srcType(index)) && source.bits.psrc(index).orR))
+      descriptor.logicalDestination := source.bits.ldest
+      descriptor.destination := source.bits.pdest
+      descriptor.destinationWrite := source.bits.rfWen
+      descriptor.move := source.bits.isMove
+      descriptor.compressed := original.isRVC
+      descriptor.needPair := decoder.io.decoded.op =/= IcpOp.unsupported &&
+        decoder.io.decoded.op =/= IcpOp.load && !decoder.io.decoded.usesImmediate && !source.bits.isMove
+      renameOut(lane).bits.icpLoadPc.get := descriptor.pc
+      renameOut(lane).bits.icpJid.get := journal.io.assigned(lane)
+      renameOut(lane).bits.icpJid.get.valid := journal.io.assigned(lane).valid && descriptor.needPair
+    }
+    for (lane <- 0 until CommitWidth) {
+      val source = rob.out.commits
+      val event = journal.io.commit(lane)
+      event.valid := source.isCommit && source.commitValid(lane)
+      event.bits.position.entry := source.robIdx(lane).value
+      event.bits.position.flag := source.robIdx(lane).flag
+      event.bits.position.former := source.robIdx(lane).isFormer
+      event.bits.paired := CompressType.isNotNORMAL(source.info(lane).entryPairType)
+      event.bits.architecturalCount := rob.out.icpCommitCount.get(lane)
+    }
+    port.retire <> journal.io.retire
+    XSPerfAccumulate("icp_journal_allocate", PopCount(journal.io.assigned.map(_.valid)))
+    XSPerfAccumulate("icp_journal_deliver", Mux(journal.io.retire.fire, PopCount(journal.io.retire.bits.records.map(_.valid)), 0.U))
+    XSPerfAccumulate("icp_journal_queued", journal.io.queued)
+    dontTouch(journal.io.droppedInstructions)
+    dontTouch(journal.io.droppedValues)
+    dontTouch(journal.io.lateExecutions)
+  }
+
   // pipeline between rename and dispatch
   PipeGroupConnect(renameOut, dispatch.io.fromRename, s1_s3_redirect.valid, dispatch.io.toRenameAllFire, "renamePipeDispatch")
 
@@ -966,6 +1037,7 @@ class CtrlBlockImp(
 }
 
 class CtrlBlockIO()(implicit p: Parameters, params: BackendParams) extends XSBundle {
+  val icp = Option.when(EnableIcp)(new IcpJournalCoreIO(icpJournalParameters))
   val icountResponse = Input(new IcountResponse)
   val icountEvent = Valid(new IcountEvent)
   val fromTop = new Bundle {

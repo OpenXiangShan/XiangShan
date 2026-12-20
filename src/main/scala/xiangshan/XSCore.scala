@@ -104,6 +104,9 @@ class XSCoreImp(outer: XSCoreBase) extends LazyModuleImp(outer)
     val perfEvents = Input(Vec(numPCntHc * coreParams.L2NBanks + 1, new PerfEvent))
     val beu_errors = Output(new XSL1BusErrors())
     val l2_hint = Input(Vec(numMemChannelsFromDcache, Valid(new L2ToL1Hint())))
+    val icpL2 = Option.when(EnableIcp)(Flipped(Vec(coreParams.L2NBanks, new xscache.icp.IcpCachePort(2, 7))))
+    val icpLlcCompleted = Option.when(EnableIcp)(Input(Vec(p(system.SoCParamsKey).L3NBanks,
+      Valid(new xscache.icp.IcpCompletion))))
     val l2_tlb_req = Flipped(new TlbRequestIO(nRespDups = 2))
     val l2_pmp_resp = new PMPRespBundle
     val l2PfqBusy = Input(Bool())
@@ -147,6 +150,7 @@ class XSCoreImp(outer: XSCoreBase) extends LazyModuleImp(outer)
     sink := source
   }
   backend.io.mem.memoryViolation := memBlock.io.mem_to_ooo.memoryViolation
+  backend.io.mem.icp.foreach(_ <> memBlock.io.icpBackend.get)
   backend.io.mem.mdpTrain := memBlock.io.mem_to_ooo.mdpTrain
   backend.io.mem.lsqEnqIO <> memBlock.io.ooo_to_mem.enqLsq
   backend.io.mem.toLsqEnqCtrl := memBlock.io.mem_to_ooo.lsqio.toLsqEnqCtrl
@@ -222,6 +226,8 @@ class XSCoreImp(outer: XSCoreBase) extends LazyModuleImp(outer)
 
   memBlock.io.fetch_to_mem.itlb <> frontend.io.ptw
   memBlock.io.l2_hint <> io.l2_hint
+  memBlock.io.icpL2.foreach(_ <> io.icpL2.get)
+  memBlock.io.icpLlcCompleted.foreach(_ := io.icpLlcCompleted.get)
   memBlock.io.l2_tlb_req <> io.l2_tlb_req
   memBlock.io.l2_pmp_resp <> io.l2_pmp_resp
   memBlock.io.l2_fdbk_pf_ctrl <> io.l2_fdbk_pf_ctrl

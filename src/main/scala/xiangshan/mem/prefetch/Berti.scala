@@ -690,6 +690,7 @@ class DeltaTable()(implicit p: Parameters) extends BertiModule {
   val p1_pfReq = WireInit(0.U.asTypeOf(new SourcePrefetchReq))
   val p1_l2PfVA = WireInit(0.U(VAddrBits.W))
   p1_pfReq.triggerPC := p1_train.pc
+  p1_pfReq.icpOrigin.foreach(_ := p1_train.icpOrigin.get)
   p1_pfReq.triggerVA := p1_train.vaddr
   p1_pfReq.prefetchVA := getPrefetchVAddr(p1_train.vaddr, p1_info.delta)
   p1_pfReq.prefetchTarget := PrefetchTarget.L3.id.U
@@ -772,6 +773,7 @@ extends DCacheModule {
 
   /*** built-in class */
   class Entry()(implicit p: Parameters) extends DCacheBundle {
+    val icpOrigin = Option.when(EnableIcp)(new xscache.icp.IcpOrigin)
     val vline = UInt(VLineWidth.W)
     val pline = UInt(PLineWidth.W)
     val pvalid = Bool()
@@ -782,15 +784,17 @@ extends DCacheModule {
     def getPrefetchPA: UInt = Cat(pline, 0.U(DCacheLineOffset.W))
     def getPrefetchAlias: UInt = get_alias(getPrefetchVA)
     def fromSourcePrefetchReq(src: SourcePrefetchReq): Unit = {
+      this.icpOrigin.foreach(_ := src.icpOrigin.get)
       this.vline := getLine(src.prefetchVA)
       this.pline := 0.U
       this.pvalid := false.B
       this.target := src.prefetchTarget
       this.tlbPending := false.B
     }
-    def updateEntryMerge(target: UInt): Unit = {
-      when(target < this.target) {
-        this.target := target
+    def updateEntryMerge(src: SourcePrefetchReq): Unit = {
+      when(src.prefetchTarget < this.target) {
+        this.target := src.prefetchTarget
+        this.icpOrigin.foreach(_ := src.icpOrigin.get)
       }
     }
     def updateTlbReq(): Unit = {
@@ -871,7 +875,7 @@ extends DCacheModule {
     val e1_alloc = RegNext(e0_fire && !e0_update, false.B)
     val e1_selGlobal = (e1_selLocal + start.U(IndexWidth(TotalSize).W))(IndexWidth(TotalSize)-1, 0)
     when(e1_update) {
-      entries(e1_selGlobal).updateEntryMerge(e1_src.prefetchTarget)
+      entries(e1_selGlobal).updateEntryMerge(e1_src)
     }.elsewhen(e1_alloc) {
       entries(e1_selGlobal).fromSourcePrefetchReq(e1_src)
       valids(e1_selGlobal) := true.B
@@ -989,6 +993,12 @@ extends DCacheModule {
   io.l1_req.bits.confidence := 1.U
   io.l1_req.bits.is_store := false.B
   io.l1_req.bits.pf_source.value := L1_HW_PREFETCH_BERTI
+  io.l1_req.bits.icpOrigin.foreach { origin =>
+    origin := entries(l1PfIdxGlobal).icpOrigin.get
+    origin.basic := true.B
+    origin.demand := false.B
+    origin.virtualAddress := entries(l1PfIdxGlobal).getPrefetchVA
+  }
   when(l1PfIdxArb.io.out.fire) {
     valids(l1PfIdxGlobal) := false.B
   }
@@ -1003,6 +1013,12 @@ extends DCacheModule {
   io.l2_req.valid := l2PfIdxArb.io.out.valid && entries(l2PfIdxGlobal).target === PrefetchTarget.L2.id.U
   io.l2_req.bits.addr := entries(l2PfIdxGlobal).getPrefetchPA
   io.l2_req.bits.source := MemReqSource.Prefetch2L2Berti.id.U
+  io.l2_req.bits.icpOrigin.foreach { origin =>
+    origin := entries(l2PfIdxGlobal).icpOrigin.get
+    origin.basic := true.B
+    origin.demand := false.B
+    origin.virtualAddress := entries(l2PfIdxGlobal).getPrefetchVA
+  }
   when(l2PfIdxArb.io.out.fire) {
     valids(l2PfIdxGlobal) := false.B
   }

@@ -17,6 +17,7 @@ import xiangshan.backend.rob.RobPtr
 import xiangshan.backend.issue.EntryBundles._
 import xiangshan.mem.{LqPtr, SqPtr}
 import xiangshan.mem.Bundles.MemWaitUpdateReqBundle
+import xiangshan.mem.prefetch.icp._
 
 class Entries(implicit p: Parameters, params: IssueBlockParams) extends XSModule {
   override def desiredName: String = params.getEntryName
@@ -56,6 +57,11 @@ class Entries(implicit p: Parameters, params: IssueBlockParams) extends XSModule
   val entries             = Wire(Vec(params.numEntries, ValidIO(new EntryBundle(isDeq = true))))
   val robIdxVec           = Wire(Vec(params.numEntries, new RobPtr))
   val validVec            = Wire(Vec(params.numEntries, Bool()))
+  io.icpCollision.foreach { collision =>
+    collision := IcpJournalCollision.mask(io.icpProbe.get, entries.zip(validVec).map { case (entry, valid) =>
+      (valid && entry.bits.payload.icpJid.get.valid, entry.bits.payload.icpJid.get.bits)
+    }.toSeq)
+  }
   val issuedVec           = Wire(Vec(params.numEntries, Bool()))
   val validForTrans       = VecInit(validVec.zip(issuedVec).map(x => x._1 && !x._2))
   val canIssueVec         = Wire(Vec(params.numEntries, Bool()))
@@ -509,6 +515,8 @@ class Entries(implicit p: Parameters, params: IssueBlockParams) extends XSModule
 }
 
 class EntriesIO(implicit p: Parameters, params: IssueBlockParams) extends XSBundle {
+  val icpProbe = Option.when(EnableIcp && params.exuBlockParams.exists(_.hasAluFu))(Input(new IcpJournalProbe(icpJournalParameters)))
+  val icpCollision = Option.when(EnableIcp && params.exuBlockParams.exists(_.hasAluFu))(Output(UInt(8.W)))
   val flush               = Flipped(ValidIO(new Redirect))
   //enq
   val enq                 = Vec(params.numEnq, Flipped(ValidIO(new EntryBundle)))

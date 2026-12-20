@@ -31,8 +31,10 @@ import xiangshan.backend.fu.fpu.Bundles.Frm
 import xiangshan.backend.fu.wrapper.{CSRInput, CSRToDecode}
 import xiangshan.backend.fu.FuConfig.{AluCfg, I2fCfg, needUncertainWakeupFuConfigs}
 import xiangshan._
+import xiangshan.mem.prefetch.icp._
 
 class ExeUnitIO(params: ExeUnitParams)(implicit p: Parameters) extends XSBundle {
+  val icpExecute = Option.when(EnableIcp && params.hasAluFu)(Output(Valid(new IcpJournalExecute(icpJournalParameters))))
   val flush = Flipped(ValidIO(new Redirect()))
   val in = Flipped(DecoupledIO(new NewExuInput(params)))
   val out = DecoupledIO(new NewExuOutput(params))
@@ -249,6 +251,16 @@ class ExeUnitImp(implicit p: Parameters, val exuParams: ExeUnitParams) extends X
     (fu.io.in.bits.data.src).zip(io.in.bits.data.src).foreach { case(fuSrc, exuSrc) => fuSrc := exuSrc }
     fu.io.in.bits.data.v0.foreach(_ := io.in.bits.data.v0.get)
     fu.io.in.bits.data.vl.foreach(_ := io.in.bits.data.vl.get)
+  }
+
+  io.icpExecute.foreach { event =>
+    val aluIndex = fuCfgs.indexOf(AluCfg)
+    require(aluIndex >= 0)
+    val alu = funcUnits(aluIndex)
+    val identity = in1ToN.io.out(aluIndex).bits.ctrl.icpJid.get
+    event.valid := alu.io.in.fire && identity.valid && !alu.io.in.bits.ctrl.robIdx.needFlush(io.flush)
+    event.bits.identity := identity.bits
+    event.bits.value := VecInit(alu.io.in.bits.data.src.take(2).map(_(63, 0)))
   }
 
   private val OutresVecs = funcUnits.map { fu =>

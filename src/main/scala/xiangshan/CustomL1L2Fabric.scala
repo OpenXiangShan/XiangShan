@@ -147,6 +147,7 @@ class CustomL1L2Fabric(
             candidate.bits.user.lift(AliasKey).foreach(_ := request.bits.alias)
             candidate.bits.user.lift(VaddrKey).foreach(_ := request.bits.vaddr >> log2Ceil(specBlockBytes))
             candidate.bits.user.lift(PCKey).foreach(_ := request.bits.pc)
+            candidate.bits.user.lift(xscache.icp.IcpOriginKey).foreach(_ := request.bits.icpOrigin.get)
             candidate.bits.user.lift(PrefetchKey).foreach(_ := request.bits.prefetch)
             candidate.bits.user.lift(ReqSourceKey).foreach(_ := MemReqSource.CPULoadData.id.U)
             candidate.bits.user.lift(MemBackTypeMM).foreach(_ := true.B)

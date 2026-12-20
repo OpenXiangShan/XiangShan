@@ -30,6 +30,7 @@ import xiangshan.{L1CacheErrorInfo, XSCoreParamsKey}
 import xiangshan.mem.{L1PrefetchReq, skidBuffer}
 
 class MainPipeReq(implicit p: Parameters) extends DCacheBundle {
+  val icpOrigin = Option.when(EnableIcp)(new xscache.icp.IcpOrigin)
   val miss = Bool() // only amo miss will refill in main pipe
   val miss_id = UInt(log2Up(cfg.nMissEntries).W)
   val miss_param = UInt(TLPermissions.bdWidth.W)
@@ -117,6 +118,7 @@ class MainPipeReq(implicit p: Parameters) extends DCacheBundle {
     req.error := false.B
     req.miss_fail_cause_evict_btot := false.B
     req.pf_source := prefetch.pf_source.value
+    req.icpOrigin.foreach(_ := prefetch.icpOrigin.get)
     req.access := false.B
     req.id := 0.U
     req
@@ -141,6 +143,10 @@ class MainPipeInfoToMQ(implicit p:Parameters) extends DCacheBundle {
 
 class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents with HasL1PrefetchSourceParameter {
   val io = IO(new Bundle() {
+    val icpControl = Option.when(EnableIcp)(Input(new xscache.icp.IcpCacheControl))
+    val icpCompleted = Option.when(EnableIcp)(Output(Vec(3, Valid(new xscache.icp.IcpCompletion))))
+    val icpRefillOrigin = Option.when(EnableIcp)(Output(new xscache.icp.IcpOrigin))
+    val icpRefillAccessed = Option.when(EnableIcp)(Output(Bool()))
     // probe queue
     val probe_req = Flipped(DecoupledIO(new MainPipeReq))
     // store miss go to miss queue
@@ -273,9 +279,10 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
 
   // convert prefetch req to main pipe req
   val prefetch_req = Wire(DecoupledIO(new MainPipeReq))
+  val stalePrefetch = io.icpControl.map(control => io.prefetch_req.bits.icpOrigin.get.stale(control)).getOrElse(false.B)
   prefetch_req.bits := (new MainPipeReq).convertPrefetchReq(io.prefetch_req.bits)
-  prefetch_req.valid := io.prefetch_req.valid
-  io.prefetch_req.ready := prefetch_req.ready
+  prefetch_req.valid := io.prefetch_req.valid && !stalePrefetch
+  io.prefetch_req.ready := prefetch_req.ready || stalePrefetch
 
   // s0: read meta and tag
   val req = Wire(DecoupledIO(new MainPipeReq))
@@ -906,7 +913,13 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   io.data_readline.bits.way := s1_way
   io.data_readline.bits.addr := s1_req.vaddr
 
-  io.miss_req.valid := s2_valid && s2_can_go_to_mq
+  val staleS2Prefetch = s2_req.isPrefetch &&
+    io.icpControl.map(control => s2_req.icpOrigin.get.stale(control)).getOrElse(false.B)
+  io.miss_req.valid := s2_valid && s2_can_go_to_mq && !staleS2Prefetch
+  if (EnableIcp) {
+    XSPerfAccumulate("icp_cancel_before_l1", io.prefetch_req.fire && stalePrefetch)
+    XSPerfAccumulate("icp_cancel_in_l1", s2_fire && staleS2Prefetch)
+  }
   val miss_req = io.miss_req.bits
   miss_req := DontCare
   miss_req.source := s2_req.source
@@ -927,9 +940,28 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   miss_req.cancel := s2_grow_perm_fail
   miss_req.isSpecMiss := false.B
   miss_req.pc := 0.U // MainPipe requests (Store Buffer writeback) don't have a single corresponding PC
+  miss_req.icpOrigin.foreach { origin =>
+    origin := 0.U.asTypeOf(origin)
+    when(s2_req.isPrefetch) { origin := s2_req.icpOrigin.get }
+  }
   miss_req.full_overwrite := s2_req.isStore && s2_req.store_mask.andR
   miss_req.isBtoT := s2_grow_perm
   miss_req.occupy_way := s2_tag_ecc_match_way
+
+  io.icpCompleted.foreach { completed =>
+    import xscache.icp.{IcpCompletion, IcpCompletionEvent}
+    val inputOrigin = io.prefetch_req.bits.icpOrigin.get
+    completed(0).valid := io.prefetch_req.fire && stalePrefetch
+    completed(0).bits := IcpCompletion(inputOrigin, IcpCompletionEvent.cancelled)
+    val origin = s2_req.icpOrigin.get
+    val allocated = io.miss_req.fire && !miss_req.cancel && !io.wbq_block_miss_req && io.miss_resp.allocated
+    completed(1).valid := s2_fire && s2_isPrefetch && origin.icp && !allocated
+    completed(1).bits := IcpCompletion(origin, Mux(staleS2Prefetch,
+      IcpCompletionEvent.cancelled, Mux(s2_hit, IcpCompletionEvent.present, IcpCompletionEvent.dropped)))
+    val refillOrigin = s3_req.icpOrigin.get
+    completed(2).valid := s3_fire && s3_req.miss && refillOrigin.icp && refillOrigin.destination === 0.U
+    completed(2).bits := IcpCompletion(refillOrigin, IcpCompletionEvent.filled)
+  }
 
   io.wbq_conflict_check.valid := s2_valid && s2_can_go_to_mq
   io.wbq_conflict_check.bits := s2_req.addr
@@ -1018,6 +1050,8 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   io.prefetch_flag_write.bits.idx := s3_idx
   io.prefetch_flag_write.bits.way_en := s3_way_en
   io.prefetch_flag_write.bits.source := s3_req.pf_source
+  io.icpRefillOrigin.foreach(_ := s3_req.icpOrigin.get)
+  io.icpRefillAccessed.foreach(_ := s3_req.access)
 
   io.latency_flag_write.valid := s3_fire && s3_req.miss
   io.latency_flag_write.bits.idx := s3_idx

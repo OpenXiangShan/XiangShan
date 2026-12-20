@@ -527,8 +527,9 @@ class Ifu(implicit p: Parameters) extends IfuModule
   private val s2_alignTriggered = frontendTrigger.io.triggered
 
   /* ** send to IBuffer ** */
-  io.toIBuffer.valid          := s2_toIBufferValid
-  io.toIBuffer.bits.instrs    := s2_expandedInstrDataVec
+  io.toIBuffer.valid       := s2_toIBufferValid
+  io.toIBuffer.bits.instrs := s2_expandedInstrDataVec
+  io.toIBuffer.bits.icpRaw16.foreach(_ := s2_alignedInstrVec.map(_.data(15, 0)))
   io.toIBuffer.bits.valid     := s2_alignedInstrValid
   io.toIBuffer.bits.enqEnable := s2_fixedInstrValid
   io.toIBuffer.bits.isRvc     := s2_expandedInstrVec.map(_.isRvc)
@@ -670,6 +671,7 @@ class Ifu(implicit p: Parameters) extends IfuModule
   uncacheFlushWb.bits.target    := uncacheTarget.toUInt
 
   when(s2_useUncacheFetch) {
+    io.toIBuffer.bits.icpRaw16.foreach(_(s2_alignShiftNum) := s2_uncacheData(15, 0))
     val inst        = s2_uncacheData
     val brAttribute = BranchAttribute.decode(inst)
 

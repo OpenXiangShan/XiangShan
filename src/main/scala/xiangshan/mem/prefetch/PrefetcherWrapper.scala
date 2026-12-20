@@ -88,6 +88,10 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
     val pfCtrlFromTile = Input(new PrefetchCtrlFromTile)
     val pfCtrlFromCSR = Flipped(new PrefetchCtrl)
     val pfCtrlFromDCache = Input(Vec(L1PrefetcherNum, new PrefetchControlBundle))
+    val icpPrediction = Option.when(EnableIcp)(Flipped(Decoupled(new icp.IcpPrediction)))
+    val icpControl = Option.when(EnableIcp)(Input(new xscache.icp.IcpCacheControl))
+    val icpCompleted = Option.when(EnableIcp)(Input(Vec(3 + 7 * coreParams.L2NBanks +
+      p(system.SoCParamsKey).L3NBanks, Valid(new xscache.icp.IcpCompletion))))
     // replenish information
     val fromDCache = Flipped(new DCacheToPrefetchIO)
     val fromOOO = Flipped(new OOOToPrefetchIO)
@@ -98,8 +102,8 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
     val pmp_resp = Vec(prefetcherNum, Flipped(new PMPRespBundle()))
     // prefetch req sender
     val l1_pf_to_l1 = DecoupledIO(new L1PrefetchReq())
-    val l1_pf_to_l2 = Output(new xscache.coupledL2.PrefetchRecv())
-    val l1_pf_to_l3 = Output(new xscache.coupledL2.PrefetchRecv())
+    val l1_pf_to_l2 = Output(new xscache.coupledL2.PrefetchRecv(EnableIcp))
+    val l1_pf_to_l3 = Output(new xscache.coupledL2.PrefetchRecv(EnableIcp))
     val l2_fdbk_pf_ctrl = Input(new xscache.coupledL2.L2ToL1PfCtrl)
     // TODO: l2_pf degree control internally
   })
@@ -120,11 +124,14 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
     RegEnable(s2_storePcVec(i), io.trainSource.s2_storeFireHint(i))
   }
   /* prefetch arbiter */
-  val l1_pf_arb = Module(new Arbiter(new L1PrefetchReq, prefetcherNum))
+  val l1_pf_arb = if (EnableIcp) Module(new RRArbiter(new L1PrefetchReq, prefetcherNum)).io
+    else Module(new Arbiter(new L1PrefetchReq, prefetcherNum)).io
   val l2_pf_req = Wire(Decoupled(new L2PrefetchReq()))
-  val l2_pf_arb = Module(new Arbiter(new L2PrefetchReq, prefetcherNum))
+  val l2_pf_arb = if (EnableIcp) Module(new RRArbiter(new L2PrefetchReq, prefetcherNum)).io
+    else Module(new Arbiter(new L2PrefetchReq, prefetcherNum)).io
   val l3_pf_req = Wire(Decoupled(new L3PrefetchReq()))
-  val l3_pf_arb = Module(new Arbiter(new L3PrefetchReq, prefetcherNum))
+  val l3_pf_arb = if (EnableIcp) Module(new RRArbiter(new L3PrefetchReq, prefetcherNum)).io
+    else Module(new Arbiter(new L3PrefetchReq, prefetcherNum)).io
 
   // init
   io.tlb_req.foreach{ x =>
@@ -133,15 +140,15 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
     x.req.bits := DontCare
     x.resp.ready := true.B
   }
-  l1_pf_arb.io.in.foreach{ x =>
+  l1_pf_arb.in.foreach{ x =>
     x.valid := false.B
     x.bits := DontCare
   }
-  l2_pf_arb.io.in.foreach{ x =>
+  l2_pf_arb.in.foreach{ x =>
     x.valid := false.B
     x.bits := DontCare
   }
-  l3_pf_arb.io.in.foreach{ x =>
+  l3_pf_arb.in.foreach{ x =>
     x.valid := false.B
     x.bits := DontCare
   }
@@ -211,7 +218,7 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
     io.tlb_req(IdxSMS) <> pf.io.tlb_req
     pf.io.pmp_resp := io.pmp_resp(IdxSMS)
 
-    l2_pf_arb.io.in(IdxSMS) <> pf.io.l2_req
+    l2_pf_arb.in(IdxSMS) <> pf.io.l2_req
     pf.io.l1_req.ready := false.B
     pf.io.l3_req.ready := false.B
   })
@@ -260,9 +267,9 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
     io.tlb_req(IdxStreamStride) <> pf.io.tlb_req
     pf.io.pmp_resp := io.pmp_resp(IdxStreamStride)
 
-    l1_pf_arb.io.in(IdxStreamStride) <> pf.io.l1_req
-    l2_pf_arb.io.in(IdxStreamStride) <> pf.io.l2_req
-    l3_pf_arb.io.in(IdxStreamStride) <> pf.io.l3_req
+    l1_pf_arb.in(IdxStreamStride) <> pf.io.l1_req
+    l2_pf_arb.in(IdxStreamStride) <> pf.io.l2_req
+    l3_pf_arb.in(IdxStreamStride) <> pf.io.l3_req
   })
 
   val bertiOpt: Option[BertiPrefetcher] = if(HasBerti) Some(Module(new BertiPrefetcher())) else None
@@ -303,39 +310,99 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
     io.tlb_req(IdxBerti) <> pf.io.tlb_req
     pf.io.pmp_resp := io.pmp_resp(IdxBerti)
 
-    l1_pf_arb.io.in(IdxBerti) <> pf.io.l1_req
-    l2_pf_arb.io.in(IdxBerti) <> pf.io.l2_req
-    l3_pf_arb.io.in(IdxBerti) <> pf.io.l3_req
+    l1_pf_arb.in(IdxBerti) <> pf.io.l1_req
+    l2_pf_arb.in(IdxBerti) <> pf.io.l2_req
+    l3_pf_arb.in(IdxBerti) <> pf.io.l3_req
 
   })
+
+  val icpIssue = Option.when(EnableIcp)(Module(new icp.IcpPrefetchIssue(
+    completionPorts = 5 + 7 * coreParams.L2NBanks + p(system.SoCParamsKey).L3NBanks)))
+  io.icpPrediction.foreach { prediction =>
+    val issue = icpIssue.get
+    val control = io.icpControl.get
+    issue.io.prediction <> prediction
+    issue.io.control := control
+    io.tlb_req(prefetcherSeq.size - 1) <> issue.io.tlb
+    issue.io.pmp := io.pmp_resp(prefetcherSeq.size - 1)
+    val outputs = Seq.fill(3)(Module(new Queue(new icp.IcpPrefetchRequest, 2)))
+    val origin = issue.io.request.bits.origin
+    val current = control.enable && !control.flush && origin.context === control.context &&
+      origin.transaction === control.transaction
+    for ((output, index) <- outputs.zipWithIndex) {
+      output.io.enq.valid := issue.io.request.valid && current && issue.io.request.bits.destination === index.U
+      output.io.enq.bits := issue.io.request.bits
+    }
+    issue.io.request.ready := !current || Mux1H(
+      (0 until 3).map(index => (issue.io.request.bits.destination === index.U, outputs(index).io.enq.ready)))
+    val l1 = l1_pf_arb.in(prefetcherSeq.size - 1)
+    l1.valid := outputs(0).io.deq.valid
+    l1.bits := 0.U.asTypeOf(l1.bits)
+    l1.bits.paddr := outputs(0).io.deq.bits.address
+    l1.bits.vaddr := outputs(0).io.deq.bits.origin.virtualAddress
+    l1.bits.confidence := 1.U
+    l1.bits.pf_source.value := L1_HW_PREFETCH_ICP
+    l1.bits.icpOrigin.get := outputs(0).io.deq.bits.origin
+    outputs(0).io.deq.ready := l1.ready
+    val lower = Seq(l2_pf_arb.in(prefetcherSeq.size - 1), l3_pf_arb.in(prefetcherSeq.size - 1))
+    for ((port, index) <- lower.zipWithIndex) {
+      val output = outputs(index + 1).io.deq
+      port.valid := output.valid
+      port.bits := 0.U.asTypeOf(port.bits)
+      port.bits.addr := output.bits.address
+      port.bits.source := (if(index == 0) MemReqSource.Prefetch2L2Unknown else MemReqSource.Prefetch2L3Unknown).id.U
+      port.bits.icpOrigin.get := output.bits.origin
+      output.ready := port.ready
+    }
+  }
 
   /**
    * load prefetch to l1 Dcache
    * stride
    */
-  io.l1_pf_to_l1 <> Pipeline(in = l1_pf_arb.io.out, depth = L1_PF_REG_CNT, name = Some("pf_to_ldu_reg"))
+  io.l1_pf_to_l1 <> Pipeline(in = l1_pf_arb.out, depth = L1_PF_REG_CNT, name = Some("pf_to_ldu_reg"))
 
   /** load/store prefetch to l2 cache
    *  stride, sms
    */
-  l2_pf_req <> Pipeline(in = l2_pf_arb.io.out, depth = L2_PF_REG_CNT, name = Some("pf_to_l2cache_reg"))
+  l2_pf_req <> Pipeline(in = l2_pf_arb.out, depth = L2_PF_REG_CNT, name = Some("pf_to_l2cache_reg"))
   l2_pf_req.ready := true.B
 
   // load/store prefetch to l3 cache
-  l3_pf_req <> Pipeline(in = l3_pf_arb.io.out, depth = L3_PF_REG_CNT, name = Some("pf_to_l3cache_reg"))
+  l3_pf_req <> Pipeline(in = l3_pf_arb.out, depth = L3_PF_REG_CNT, name = Some("pf_to_l3cache_reg"))
   l3_pf_req.ready := true.B
 
   io.fromDCache.sms_agt_evict_req.ready := false.B
 
-  io.l1_pf_to_l2.addr_valid := l2_pf_req.valid
+  val staleL2 = io.icpControl.map(control => l2_pf_req.bits.icpOrigin.get.stale(control)).getOrElse(false.B)
+  val staleL3 = io.icpControl.map(control => l3_pf_req.bits.icpOrigin.get.stale(control)).getOrElse(false.B)
+  val disabledIcpL2 = l2_pf_req.bits.icpOrigin.map(_.icp && !io.l1_pf_to_l2.pf_en).getOrElse(false.B)
+  val disabledIcpL3 = l3_pf_req.bits.icpOrigin.map(_.icp && !io.l1_pf_to_l3.pf_en).getOrElse(false.B)
+  io.l1_pf_to_l2.addr_valid := l2_pf_req.valid && !staleL2 && !disabledIcpL2
   io.l1_pf_to_l2.addr := l2_pf_req.bits.addr
   io.l1_pf_to_l2.pf_source := l2_pf_req.bits.source
   io.l1_pf_to_l2.pf_en := RegNextN(io.pfCtrlFromCSR.l2_pf_enable, L2_PF_REG_CNT, Some(true.B))
+  io.l1_pf_to_l2.icpOrigin.foreach(_ := l2_pf_req.bits.icpOrigin.get)
 
-  io.l1_pf_to_l3.addr_valid := l3_pf_req.valid
+  io.l1_pf_to_l3.addr_valid := l3_pf_req.valid && !staleL3 && !disabledIcpL3
   io.l1_pf_to_l3.addr := l3_pf_req.bits.addr
   io.l1_pf_to_l3.pf_source := l3_pf_req.bits.source
   io.l1_pf_to_l3.pf_en := RegNextN(io.pfCtrlFromCSR.l2_pf_enable, L3_PF_REG_CNT, Some(true.B))
+  io.l1_pf_to_l3.icpOrigin.foreach(_ := l3_pf_req.bits.icpOrigin.get)
+
+  if (EnableIcp) {
+    val issue = icpIssue.get
+    io.icpCompleted.get.zip(issue.io.completed).foreach { case (source, sink) => sink := source }
+    val local = issue.io.completed.takeRight(2)
+    local(0).valid := l2_pf_req.fire && (staleL2 || disabledIcpL2)
+    local(0).bits := xscache.icp.IcpCompletion(l2_pf_req.bits.icpOrigin.get,
+      xscache.icp.IcpCompletionEvent.cancelled)
+    local(1).valid := l3_pf_req.fire && (staleL3 || disabledIcpL3)
+    local(1).bits := xscache.icp.IcpCompletion(l3_pf_req.bits.icpOrigin.get,
+      xscache.icp.IcpCompletionEvent.cancelled)
+    XSPerfAccumulate("icp_cancel_l2_pipeline", l2_pf_req.fire && staleL2)
+    XSPerfAccumulate("icp_cancel_l3_pipeline", l3_pf_req.fire && staleL3)
+  }
 
   val l2_trace = Wire(new LoadPfDbBundle)
   l2_trace.paddr := l2_pf_req.bits.addr
@@ -351,8 +418,8 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
   val arb_seq = Seq(l1_pf_arb, l2_pf_arb, l3_pf_arb)
   arb_seq.zipWithIndex.foreach { case (arb, level) =>
     prefetcherSeq.zipWithIndex.foreach { case (pf, idx) =>
-      XSPerfAccumulate(s"${pf.name}_fire_l${level+1}", arb.io.in(idx).fire)
-      XSPerfAccumulate(s"${pf.name}_block_l${level+1}", arb.io.in(idx).valid && !arb.io.in(idx).ready)
+      XSPerfAccumulate(s"${pf.name}_fire_l${level+1}", arb.in(idx).fire)
+      XSPerfAccumulate(s"${pf.name}_block_l${level+1}", arb.in(idx).valid && !arb.in(idx).ready)
     }
   }
 

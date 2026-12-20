@@ -22,6 +22,7 @@ import xiangshan.backend.fu.FuConfig
 import xiangshan.backend.fu.FuType.is0latency
 import xiangshan.backend.fu.FuType.isUncertain
 import xiangshan.mem.{LqPtr, SqPtr}
+import xiangshan.mem.prefetch.icp._
 
 class DataPath(implicit p: Parameters, params: BackendParams, param: SchdBlockParams)
   extends XSModule with HasXSParameter {
@@ -521,6 +522,12 @@ class DataPath(implicit p: Parameters, params: BackendParams, param: SchdBlockPa
     toExu.map(x => MixedVec(x.map(_.valid.cloneType).toSeq)).toSeq
   ))
   val s1_toExuData: MixedVec[MixedVec[Og1InUop]] = Reg(MixedVec(toExu.map(x => MixedVec(x.map(_.bits.cloneType).toSeq)).toSeq))
+  io.icpCollision.foreach { collision =>
+    val identities = s1_toExuValid.flatten.zip(s1_toExuData.flatten).filter(_._2.icpJid.nonEmpty)
+    collision := IcpJournalCollision.mask(io.icpProbe.get, identities.map { case (valid, data) =>
+      (valid && data.icpJid.get.valid, data.icpJid.get.bits)
+    }.toSeq)
+  }
   val s1_toExuDataWire: MixedVec[MixedVec[Og1InUop]] = Wire(MixedVec(toExu.map(x => MixedVec(x.map(_.bits.cloneType).toSeq)).toSeq))
   s1_toExuData := s1_toExuDataWire
   val s1_toExuReady = Wire(MixedVec(toExu.map(x => MixedVec(x.map(_.ready.cloneType).toSeq))))
@@ -823,6 +830,8 @@ class DataPath(implicit p: Parameters, params: BackendParams, param: SchdBlockPa
 }
 
 class DataPathIO()(implicit p: Parameters, params: BackendParams, param: SchdBlockParams) extends XSBundle {
+  val icpProbe = Option.when(EnableIcp && param.isIntSchd)(Input(new IcpJournalProbe(icpJournalParameters)))
+  val icpCollision = Option.when(EnableIcp && param.isIntSchd)(Output(UInt(8.W)))
   // params
   private val intSchdParams = params.schdParams(IntScheduler())
   private val fpSchdParams = params.schdParams(FpScheduler())

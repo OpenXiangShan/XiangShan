@@ -48,7 +48,8 @@ class IBufBankPtr(implicit p: Parameters) extends CircularQueuePtr[IBufBankPtr](
     ) {}
 
 class IBufEntry(implicit p: Parameters) extends IBufferBundle {
-  val inst:             UInt   = UInt(32.W)
+  val inst: UInt = UInt(32.W)
+  val icpRaw16 = Option.when(EnableIcp)(UInt(16.W))
   val pc:               Pc     = Pc()
   val foldpc:           UInt   = UInt(MemPredPCWidth.W)
   val isRvc:            Bool   = Bool()
@@ -61,7 +62,8 @@ class IBufEntry(implicit p: Parameters) extends IBufferBundle {
   val debug_seqNum: InstSeqNum = InstSeqNum()
 
   def fromFetch(fetch: FetchToIBuffer, i: Int): IBufEntry = {
-    inst             := fetch.instrs(i)
+    inst := fetch.instrs(i)
+    icpRaw16.foreach(_ := fetch.icpRaw16.get(i))
     pc               := fetch.pc(i)
     foldpc           := fetch.foldpc(i)
     isRvc            := fetch.isRvc(i)
@@ -78,7 +80,8 @@ class IBufEntry(implicit p: Parameters) extends IBufferBundle {
       exception: IBufExceptionEntry
   ): IBufOutEntry = {
     val result = Wire(new IBufOutEntry)
-    result.inst               := inst
+    result.inst := inst
+    result.icpRaw16.foreach(_ := icpRaw16.get)
     result.pc                 := pc
     result.foldpc             := foldpc
     result.isRvc              := isRvc
@@ -117,7 +120,8 @@ class IBufExceptionEntry(implicit p: Parameters) extends IBufferBundle {
 // In the future, the backend will perform certain computations
 // in the IBuffer, which will be differentiated from IBufEntry.
 class IBufOutEntry(implicit p: Parameters) extends IBufferBundle {
-  val inst:               UInt          = UInt(32.W)
+  val inst: UInt = UInt(32.W)
+  val icpRaw16 = Option.when(EnableIcp)(UInt(16.W))
   val pc:                 Pc            = Pc()
   val foldpc:             UInt          = UInt(MemPredPCWidth.W)
   val isRvc:              Bool          = Bool()
@@ -138,7 +142,8 @@ class IBufOutEntry(implicit p: Parameters) extends IBufferBundle {
   def toCtrlFlow: CtrlFlow = {
     val cf = Wire(new CtrlFlow)
     cf.exceptionVec.zeroInit()
-    cf.instr                                         := inst
+    cf.instr := inst
+    cf.icpRaw16.foreach(_ := icpRaw16.get)
     cf.pc                                            := pc.toUInt
     cf.foldpc                                        := foldpc
     cf.exceptionVec(ExceptionNO.instrPageFault)      := exceptionType.isPf

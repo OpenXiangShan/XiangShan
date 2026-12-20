@@ -36,6 +36,7 @@ trait HasL1PrefetchSourceParameter {
   def L1_HW_PREFETCH_STREAM = 3.U
   def L1_HW_PREFETCH_STORE  = 4.U
   def L1_HW_PREFETCH_BERTI = 5.U
+  def L1_HW_PREFETCH_ICP = 6.U
   
   // ------------------------------------------------------------------------------------------------------------------------
   // timeline: L1_HW_PREFETCH_NULL  --(pf by stream)--> L1_HW_PREFETCH_STREAM --(pf hit by load)--> L1_HW_PREFETCH_CLEAR
@@ -57,6 +58,7 @@ class L1PrefetchSource(implicit p: Parameters) extends XSBundle with HasL1Prefet
 }
 
 class L1PrefetchReq(implicit p: Parameters) extends XSBundle with HasDCacheParameters {
+  val icpOrigin = Option.when(EnableIcp)(new xscache.icp.IcpOrigin)
   val paddr = UInt(PAddrBits.W)
   val vaddr = UInt(VAddrBits.W)
   val confidence = UInt(1.W)

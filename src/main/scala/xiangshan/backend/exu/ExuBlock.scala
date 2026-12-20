@@ -14,6 +14,7 @@ import xiangshan.backend.fu.vector.Bundles.{VType, Vxrm}
 import xiangshan.backend.fu.fpu.Bundles.Frm
 import xiangshan.backend.fu.wrapper.{CSRInput, CSRToDecode}
 import xiangshan.XSModule
+import xiangshan.mem.prefetch.icp._
 
 class ExuBlock(implicit p: Parameters, params: SchdBlockParams) extends XSModule with HasCriticalErrors {
   val io = IO(new ExuBlockIO)
@@ -24,6 +25,9 @@ class ExuBlock(implicit p: Parameters, params: SchdBlockParams) extends XSModule
   params.issueBlockParams.filter(x => !x.isMemBlockIQ).flatMap(_.exuBlockParams.map(xx => println(s"[ExuBlock] ${xx.name}")))
   private val ins: collection.IndexedSeq[DecoupledIO[NewExuInput]] = io.in.flatten
   private val outs: collection.IndexedSeq[DecoupledIO[NewExuOutput]] = io.out.flatten
+  io.icpExecute.foreach { events =>
+    events := VecInit(exus.flatMap(_.io.icpExecute))
+  }
   println(s"[ExuBlock] ins.size = ${ins.size}")
   println(s"[ExuBlock] exus.size = ${exus.size}")
   println(s"[ExuBlock] outs.size = ${outs.size}")
@@ -94,6 +98,8 @@ class ExuBlock(implicit p: Parameters, params: SchdBlockParams) extends XSModule
 }
 
 class ExuBlockIO(implicit p: Parameters, params: SchdBlockParams) extends XSBundle {
+  val icpExecute = Option.when(EnableIcp && params.isIntSchd)(Output(Vec(icpJournalParameters.executePorts,
+    Valid(new IcpJournalExecute(icpJournalParameters)))))
   val flush = Flipped(ValidIO(new Redirect))
   // in(i)(j): issueblock(i), exu(j)
   val in: MixedVec[MixedVec[DecoupledIO[NewExuInput]]] = Flipped(params.genNewExuInputCopySrcBundleNoMemBlock)

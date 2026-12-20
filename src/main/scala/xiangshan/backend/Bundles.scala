@@ -110,6 +110,8 @@ object Bundles {
 
   // Frontend --[CtrlBlock]--> DecodeInUop
   class DecodeInUop(implicit p: Parameters) extends XSBundle {
+    val icpPc = Option.when(EnableIcp)(UInt(VAddrBits.W))
+    val icpRaw16 = Option.when(EnableIcp)(UInt(16.W))
     val foldpc = UInt(MemPredPCWidth.W) // for mdp
     val exceptionVec = ExceptSparseVec(ExceptionNO.fromFrontendSet)
     val satpFlushFirstFetchFault = Bool()
@@ -129,6 +131,7 @@ object Bundles {
     def connectCtrlFlow(source: CtrlFlow): Unit = {
       connectSamePort(this, source)
       this.isRVC := source.isRvc
+      this.icpPc.foreach(_ := source.pc)
       this.isFetchMalAddr := source.backendException
       this.vtype            := source.vtype
       this.specvtype        := source.specvtype
@@ -143,6 +146,8 @@ object Bundles {
 
   // DecodeInUop --[Decode]--> DecodeOutUop
   class DecodeOutUop(implicit p: Parameters) extends XSBundle {
+    val icpPc = Option.when(EnableIcp)(UInt(VAddrBits.W))
+    val icpRaw16 = Option.when(EnableIcp)(UInt(16.W))
     val debugSerial = Bool()
     val foldpc = UInt(MemPredPCWidth.W) // for mdp
     val exceptionVec = ExceptSparseVec(ExceptionNO.decodeSet)
@@ -237,6 +242,8 @@ object Bundles {
   }
 
   class RenameOutUop(implicit p: Parameters) extends XSBundle {
+    val icpLoadPc = Option.when(EnableIcp)(UInt(64.W))
+    val icpJid = Option.when(EnableIcp)(Valid(new xiangshan.mem.prefetch.icp.IcpJournalIdentity(icpJournalParameters)))
     val debugSerial = Bool()
     def numSrc = backendParams.numSrc
     val exceptionVec = ExceptSparseVec(ExceptionNO.decodeSet)
@@ -387,6 +394,8 @@ object Bundles {
   }
 
   class DispatchOutBaseUop(implicit p: Parameters) extends XSBundle {
+    val icpLoadPc = Option.when(EnableIcp)(UInt(64.W))
+    val icpJid = Option.when(EnableIcp)(Valid(new xiangshan.mem.prefetch.icp.IcpJournalIdentity(icpJournalParameters)))
     def numSrc = backendParams.numSrc
     // from frontend
     val slotHeadRvcMask = UInt(2.W)
@@ -453,6 +462,8 @@ object Bundles {
   }
   class DispatchUpdateUop(implicit p: Parameters) extends DispatchOutUop
   class RegionInUop(val params: IssueBlockParams)(implicit p: Parameters) extends XSBundle {
+    val icpLoadPc = Option.when(EnableIcp)(UInt(64.W))
+    val icpJid = Option.when(EnableIcp && params.exuBlockParams.exists(_.hasAluFu))(Valid(new xiangshan.mem.prefetch.icp.IcpJournalIdentity(icpJournalParameters)))
     def numSrc = params.numSrc
     // from frontend
     val isRVC      = Option.when(params.needIsRVC)(Bool())
@@ -572,6 +583,8 @@ object Bundles {
   }
 
   class IssueQueuePayload(val params: IssueBlockParams)(implicit p: Parameters) extends XSBundle {
+    val icpLoadPc = Option.when(EnableIcp)(UInt(64.W))
+    val icpJid = Option.when(EnableIcp && params.exuBlockParams.exists(_.hasAluFu))(Valid(new xiangshan.mem.prefetch.icp.IcpJournalIdentity(icpJournalParameters)))
     def numSrc = params.numSrc
     val og1Payload = new EntryOg1Payload(params)
     // from frontend
@@ -610,6 +623,7 @@ object Bundles {
   }
   // DecodeOutUop --[Rename]--> DynInst
   class DynInst(implicit p: Parameters) extends XSBundle {
+    val icpLoadPc = Option.when(EnableIcp)(UInt(64.W))
     def numSrc          = backendParams.numSrc
     // passed from StaticInst
     val instr           = UInt(32.W)
@@ -906,6 +920,8 @@ object Bundles {
                                   val iqParams: IssueBlockParams,
                                   val exuParams: ExeUnitParams,
                                 )(implicit p: Parameters) extends XSBundle {
+    val icpLoadPc = Option.when(EnableIcp)(UInt(64.W))
+    val icpJid = Option.when(EnableIcp && exuParams.hasAluFu)(Valid(new xiangshan.mem.prefetch.icp.IcpJournalIdentity(icpJournalParameters)))
     val rcIdx          = Option.when(exuParams.needReadRegCache)(Vec(exuParams.numRegSrc, UInt(RegCacheIdxWidth.W))) // used to select regcache data
     val fuType         = FuType()
     val robIdx         = new RobPtr
@@ -941,6 +957,8 @@ object Bundles {
                   val iqParams: IssueBlockParams,
                   val exuParams: ExeUnitParams,
                 )(implicit p: Parameters) extends XSBundle {
+    val icpLoadPc = Option.when(EnableIcp)(UInt(64.W))
+    val icpJid = Option.when(EnableIcp && exuParams.hasAluFu)(Valid(new xiangshan.mem.prefetch.icp.IcpJournalIdentity(icpJournalParameters)))
     val fuType         = FuType()
     val robIdx         = new RobPtr
     val iqIdx          = UInt(log2Up(iqParams.numEntries).W)
@@ -995,6 +1013,8 @@ object Bundles {
     val debug_seqNum  = OptionWrapper(backendParams.debugEn, InstSeqNum())
 
     def fromIssueBundle(source: Og0InUop): Unit = {
+      this.icpLoadPc.foreach(_ := source.icpLoadPc.get)
+      this.icpJid.foreach(_ := source.icpJid.get)
       // common fields from s0.bits
       this.fuType       := source.fuType
       this.robIdx       := source.robIdx
@@ -1153,6 +1173,8 @@ object Bundles {
 
   // DataPath --[ExuInput]--> Exu
   class ExuInput(val params: ExeUnitParams, copyWakeupOut:Boolean = false, copyNum:Int = 0, hasCopySrc: Boolean = false)(implicit p: Parameters) extends XSBundle {
+    val icpLoadPc = Option.when(EnableIcp)(UInt(64.W))
+    val icpJid = Option.when(EnableIcp && params.hasAluFu)(Valid(new xiangshan.mem.prefetch.icp.IcpJournalIdentity(icpJournalParameters)))
     val fuType        = FuType()
     val fuOpType      = Opcode()
     val src           = Vec(params.numRegSrc, UInt(params.srcDataBitsMax.W))
@@ -1250,6 +1272,7 @@ object Bundles {
     def toDynInst(): DynInst = {
       val uop = Wire(new DynInst)
       uop := 0.U.asTypeOf(uop)
+      uop.icpLoadPc.foreach(_ := this.icpLoadPc.get)
       uop.fuType         := this.fuType
       uop.fuOpType       := this.fuOpType
       uop.latency        := 0.U
@@ -1290,6 +1313,8 @@ object Bundles {
   }
 
   class ExuInputCtrlBundle(val params: ExeUnitParams)(implicit p: Parameters) extends XSBundle {
+    val icpLoadPc = Option.when(EnableIcp)(UInt(64.W))
+    val icpJid = Option.when(EnableIcp && params.hasAluFu)(Valid(new xiangshan.mem.prefetch.icp.IcpJournalIdentity(icpJournalParameters)))
     val fuType         = FuType()
     val fuOpType       = FuOpType()
     val is0Lat         = Option.when(params.fuConfigs.map(x => x.latency.latencyVal.getOrElse(1) == 0 && !x.hasNoDataWB).reduce(_ || _))(Bool())

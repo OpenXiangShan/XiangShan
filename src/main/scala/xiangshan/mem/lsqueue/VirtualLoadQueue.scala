@@ -38,7 +38,9 @@ class VirtualLoadQueue(implicit p: Parameters) extends XSModule
   with HasLoadHelper
   with HasPerfEvents
   with HasVLSUParameters {
+  val icpReallocations = Option.when(EnableIcp)(Wire(Vec(VirtualLoadQueueSize, Bool())))
   val io = IO(new Bundle() {
+    val icpReallocate = Option.when(EnableIcp)(Output(UInt(VirtualLoadQueueSize.W)))
     // control
     val redirect    = Flipped(Valid(new Redirect))
     // from dispatch
@@ -73,6 +75,7 @@ class VirtualLoadQueue(implicit p: Parameters) extends XSModule
   /**
    * used for debug
    */
+  io.icpReallocate.foreach(_ := icpReallocations.get.asUInt)
   val debug_mmio = Reg(Vec(VirtualLoadQueueSize, Bool())) // mmio: inst is an mmio inst
   val debug_paddr = Reg(Vec(VirtualLoadQueueSize, UInt(PAddrBits.W))) // mmio: inst's paddr
 
@@ -181,6 +184,7 @@ class VirtualLoadQueue(implicit p: Parameters) extends XSModule
       canEnqueue(j) && !enqCancel(j) && entryHitBound
     }
     val entryCanEnq = entryCanEnqSeq.reduce(_ || _)
+    icpReallocations.foreach(_(i) := entryCanEnq)
     val selectBits = ParallelPriorityMux(entryCanEnqSeq, io.enq.req.map(_.bits))
     when (entryCanEnq) {
       allocated(i) := true.B

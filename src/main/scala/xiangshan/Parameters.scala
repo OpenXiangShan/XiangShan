@@ -48,6 +48,7 @@ case object XSCoreParamsKey extends Field[XSCoreParameters]
 case class XSCoreParameters
 (
   HasPrefetch: Boolean = false,
+  EnableIcp: Boolean = false,
   HartId: Int = 0,
   XLEN: Int = 64,
   VLEN: Int = 128,
@@ -636,6 +637,10 @@ trait HasXSParameter {
   def NodeIDWidth = p(SoCParamsKey).NodeIDWidthList(p(CHIIssue)) // NodeID width among NoC
 
   def coreParams = p(XSCoreParamsKey)
+  def EnableIcp = coreParams.EnableIcp
+  def icpJournalParameters = xiangshan.mem.prefetch.icp.IcpJournalParameters(
+    robEntries = RobSize, executePorts = backendParams.allExuParams.count(_.hasAluFu)
+  )
   def env = p(DebugOptionsKey)
 
   def ISABase = coreParams.ISABase
@@ -657,7 +662,7 @@ trait HasXSParameter {
   def HasBitmapCheck = coreParams.HasBitmapCheck
 
   /** prefetch config */
-  def prefetcherSeq = coreParams.prefetcher
+  def prefetcherSeq = coreParams.prefetcher ++ Option.when(EnableIcp)(xiangshan.mem.prefetch.icp.IcpPrefetchParams())
   def prefetcherNum = max(prefetcherSeq.size, 1) //TODO lyq: 1 for simpler code generation, but it's also ugly
   def PfNumInDtlbLD = prefetcherSeq.count(_.tlbPlace == TLBPlace.dtlb_ld)
   def PfNumInDtlbPF = prefetcherSeq.count(_.tlbPlace == TLBPlace.dtlb_pf) + 1 // 1 for l2 prefetch

@@ -696,6 +696,7 @@ class StoreUnitS2(param: ExeUnitParams)(
   io.prefetchTrain.bits.metaSource := L1_HW_PREFETCH_NULL
   io.prefetchTrain.bits.isHwPrefetch := isHwPrefetch
   io.prefetchTrain.bits.refillLatency := 0.U // TODO: store not for berti, so there is no refillLatency
+  io.prefetchTrain.bits.icpOrigin.foreach(_ := 0.U.asTypeOf(new xscache.icp.IcpOrigin))
 
   io.unalignHeadTlbHit := fire && isUnalignHead && tlbHit
 

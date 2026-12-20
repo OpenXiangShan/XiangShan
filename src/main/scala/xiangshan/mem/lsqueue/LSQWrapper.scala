@@ -91,6 +91,7 @@ class LsqWrapper(implicit p: Parameters) extends XSModule
   val io = IO(new Bundle() {
     val hartId = Input(UInt(hartIdLen.W))
     val brqRedirect = Flipped(ValidIO(new Redirect))
+    val icpReallocate = Option.when(EnableIcp)(Output(UInt(VirtualLoadQueueSize.W)))
     val enq = new LsqEnqIO
     val ldu = new Bundle() {
       val rawNukeQuery = Vec(LoadPipelineWidth, Flipped(new LoadRAWNukeQuery()))
@@ -157,6 +158,7 @@ class LsqWrapper(implicit p: Parameters) extends XSModule
   })
 
   val loadQueue = Module(new LoadQueue)
+  io.icpReallocate.foreach(_ := loadQueue.io.icpReallocate.get)
   val storeQueue = Module(new StoreQueue)
 
   storeQueue.io.hartId := io.hartId

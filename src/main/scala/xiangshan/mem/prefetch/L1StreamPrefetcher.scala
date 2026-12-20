@@ -123,6 +123,7 @@ class StreamBitVectorBundle(implicit p: Parameters) extends XSBundle with HasStr
 }
 
 class StreamPrefetchReqBundle(implicit p: Parameters) extends XSBundle with HasStreamPrefetchHelper {
+  val icpOrigin = Option.when(EnableIcp)(new xscache.icp.IcpOrigin)
   val region = UInt(REGION_TAG_BITS.W)
   val bit_vec = UInt(BIT_VEC_WITDH.W)
   val source = new L1PrefetchSource()
@@ -132,7 +133,9 @@ class StreamPrefetchReqBundle(implicit p: Parameters) extends XSBundle with HasS
   val trigger_va = UInt(VAddrBits.W)
 
   // align prefetch vaddr and width to region
-  def getStreamPrefetchReqBundle(valid: Bool, vaddr: UInt, width: UInt, decr_mode: Bool, source: UInt, confidence: UInt, t_pc: UInt, t_va: UInt): StreamPrefetchReqBundle = {
+  def getStreamPrefetchReqBundle(valid: Bool, vaddr: UInt, width: UInt, decr_mode: Bool, source: UInt,
+      confidence: UInt, t_pc: UInt, t_va: UInt,
+      origin: Option[xscache.icp.IcpOrigin] = None): StreamPrefetchReqBundle = {
     val res = Wire(new StreamPrefetchReqBundle)
     res.region := get_region_tag(vaddr)
     res.source.value := source
@@ -140,6 +143,7 @@ class StreamPrefetchReqBundle(implicit p: Parameters) extends XSBundle with HasS
 
     res.trigger_pc := t_pc
     res.trigger_va := t_va
+    res.icpOrigin.foreach(_ := origin.getOrElse(0.U.asTypeOf(new xscache.icp.IcpOrigin)))
 
     val region_bits = get_region_bits(vaddr)
     val region_bit_vec = UIntToOH(region_bits)
@@ -302,6 +306,7 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
   val s1_valid = GatedValidRegNext(s0_valid)
   val s1_index = RegEnable(s0_index, s0_valid)
   val s1_pc    = RegEnable(s0_pc, s0_valid)
+  val s1_icpOrigin = io.train_req.bits.icpOrigin.map(origin => RegEnable(origin, s0_valid))
   val s1_vaddr = RegEnable(s0_vaddr, s0_valid)
   val s1_miss  = RegEnable(s0_miss, s0_valid)
   val s1_pfHit = RegEnable(s0_pfHit, s0_valid)
@@ -372,6 +377,7 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
   val s2_valid = GatedValidRegNext(s1_valid)
   val s2_index = RegEnable(s1_index, s1_valid)
   val s2_pc    = RegEnable(s1_pc, s1_valid)
+  val s2_icpOrigin = s1_icpOrigin.map(origin => RegEnable(origin, s1_valid))
   val s2_vaddr = RegEnable(s1_vaddr, s1_valid)
   val s2_region_bits = RegEnable(s1_region_bits, s1_valid)
   val s2_region_tag = RegEnable(s1_region_tag, s1_valid)
@@ -397,7 +403,8 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
     source = L1_HW_PREFETCH_STREAM,
     confidence = io.confidence,
     t_pc = s2_pc,
-    t_va = s2_vaddr
+    t_va = s2_vaddr,
+    origin = s2_icpOrigin
     )
   val s2_pf_l2_req_bits = (new StreamPrefetchReqBundle).getStreamPrefetchReqBundle(
     valid = s2_valid && io.fdbkDegree > 0.U,
@@ -407,7 +414,8 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
     source = L1_HW_PREFETCH_STREAM,
     confidence = io.confidence,
     t_pc = s2_pc,
-    t_va = s2_vaddr
+    t_va = s2_vaddr,
+    origin = s2_icpOrigin
     )
   val s2_pf_l3_req_bits = (new StreamPrefetchReqBundle).getStreamPrefetchReqBundle(
     valid = s2_valid && io.fdbkDegree > 0.U,
@@ -417,7 +425,8 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
     source = L1_HW_PREFETCH_STREAM,
     confidence = io.confidence,
     t_pc = s2_pc,
-    t_va = s2_vaddr
+    t_va = s2_vaddr,
+    origin = s2_icpOrigin
     )
 
   XSPerfAccumulate("s2_valid", s2_valid)

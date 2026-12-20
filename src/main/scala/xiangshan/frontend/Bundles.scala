@@ -304,7 +304,8 @@ class InstrEndOffset(implicit p: Parameters) extends FrontendBundle {
 }
 
 class FetchToIBuffer(implicit p: Parameters) extends FrontendBundle {
-  val instrs:         Vec[UInt]           = Vec(IBufferEnqueueWidth, UInt(32.W))
+  val instrs: Vec[UInt] = Vec(IBufferEnqueueWidth, UInt(32.W))
+  val icpRaw16 = Option.when(EnableIcp)(Vec(IBufferEnqueueWidth, UInt(16.W)))
   val valid:          UInt                = UInt(IBufferEnqueueWidth.W)
   val enqEnable:      UInt                = UInt(IBufferEnqueueWidth.W)
   val isRvc:          Vec[Bool]           = Vec(IBufferEnqueueWidth, Bool())

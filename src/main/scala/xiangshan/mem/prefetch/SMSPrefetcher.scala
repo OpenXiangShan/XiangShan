@@ -146,6 +146,7 @@ class StridePF()(implicit p: Parameters) extends XSModule with HasSMSModuleHelpe
   val io = IO(new Bundle() {
     val stride_en = Input(Bool())
     val s0_lookup = Flipped(new ValidIO(new Bundle() {
+      val icpOrigin = Option.when(EnableIcp)(new xscache.icp.IcpOrigin)
       val pc = UInt(STRIDE_PC_BITS.W)
       val vaddr = UInt(VAddrBits.W)
       val paddr = UInt(PAddrBits.W)
@@ -182,6 +183,7 @@ class StridePF()(implicit p: Parameters) extends XSModule with HasSMSModuleHelpe
   val s1_hit = GatedValidRegNext(s0_hit) && io.s1_valid
   val s1_alloc = GatedValidRegNext(s0_miss) && io.s1_valid
   val s1_vaddr = RegEnable(io.s0_lookup.bits.vaddr, s0_valid)
+  val s1_icpOrigin = io.s0_lookup.bits.icpOrigin.map(RegEnable(_, s0_valid))
   val s1_paddr = RegEnable(io.s0_lookup.bits.paddr, s0_valid)
   val s1_conf = RegEnable(s0_matched_conf, s0_valid)
   val s1_last_addr = RegEnable(s0_matched_last_addr, s0_valid)
@@ -259,6 +261,10 @@ class StridePF()(implicit p: Parameters) extends XSModule with HasSMSModuleHelpe
   io.s2_gen_req.bits.paddr_valid := s2_pf_gen_paddr_valid
   io.s2_gen_req.bits.decr_mode := false.B
   io.s2_gen_req.bits.debug_source_type := HW_PREFETCH_STRIDE.U
+  io.s2_gen_req.bits.icpOrigin.foreach { origin =>
+    origin := RegEnable(s1_icpOrigin.get, s1_hit && s1_stride_match)
+    origin.virtualAddress := SignExt(s2_full_vaddr, 64)
+  }
 
 }
 
@@ -276,6 +282,7 @@ class AGTEntry()(implicit p: Parameters) extends XSBundle with HasSMSModuleHelpe
 }
 
 class PfGenReq()(implicit p: Parameters) extends XSBundle with HasSMSModuleHelper {
+  val icpOrigin = Option.when(EnableIcp)(new xscache.icp.IcpOrigin)
   val region_tag = UInt(REGION_TAG_WIDTH.W)
   val region_addr = UInt(REGION_ADDR_BITS.W)
   val region_bits = UInt(REGION_BLKS.W)
@@ -293,6 +300,7 @@ class ActiveGenerationTable()(implicit p: Parameters) extends XSModule with HasS
   val io = IO(new Bundle() {
     val agt_en = Input(Bool())
     val s0_lookup = Flipped(ValidIO(new Bundle() {
+      val icpOrigin = Option.when(EnableIcp)(new xscache.icp.IcpOrigin)
       val region_tag = UInt(REGION_TAG_WIDTH.W)
       val region_p1_tag = UInt(REGION_TAG_WIDTH.W)
       val region_m1_tag = UInt(REGION_TAG_WIDTH.W)
@@ -421,6 +429,7 @@ class ActiveGenerationTable()(implicit p: Parameters) extends XSModule with HasS
   val s1_pf_gen_match_vec = RegEnable(VecInit(s0_pf_gen_match_vec), s0_lookup_valid)
   val s1_region_paddr = RegEnable(s0_lookup.region_paddr, s0_lookup_valid)
   val s1_region_vaddr = RegEnable(s0_lookup.region_vaddr, s0_lookup_valid)
+  val s1_icpOrigin = s0_lookup.icpOrigin.map(RegEnable(_, s0_lookup_valid))
   val s1_region_offset = RegEnable(s0_lookup.region_offset, s0_lookup_valid)
   val s1_bit_region_signal = RegEnable(region_offset_to_bits(s0_lookup.region_offset), s0_lookup_valid)
 
@@ -514,6 +523,7 @@ class ActiveGenerationTable()(implicit p: Parameters) extends XSModule with HasS
   s1_pht_lookup.region_paddr := s1_region_paddr
   s1_pht_lookup.region_offset := s1_region_offset
   s1_pht_lookup.region_bit_single := s1_bit_region_signal
+  s1_pht_lookup.icpOrigin.foreach(_ := s1_icpOrigin.get)
 
   io.s1_sel_stride := prev_lookup_valid && (s1_alloc && s1_cross_region_match || s1_update) && !s1_in_active_page
 
@@ -547,6 +557,11 @@ class ActiveGenerationTable()(implicit p: Parameters) extends XSModule with HasS
   io.s2_pf_gen_req.bits.decr_mode := s2_pf_gen_decr_mode
   io.s2_pf_gen_req.valid := false.B
   io.s2_pf_gen_req.bits.debug_source_type := HW_PREFETCH_AGT.U
+  io.s2_pf_gen_req.bits.icpOrigin.foreach { origin =>
+    origin := RegEnable(s1_icpOrigin.get, s1_pf_gen_valid)
+    origin.virtualAddress := RegEnable(SignExt(Cat(s1_pf_gen_vaddr, 0.U(log2Up(REGION_SIZE).W)), 64),
+      s1_pf_gen_valid)
+  }
 
   io.s2_pht_lookup.valid := s2_pht_lookup_valid
   io.s2_pht_lookup.bits := s2_pht_lookup
@@ -573,6 +588,7 @@ class ActiveGenerationTable()(implicit p: Parameters) extends XSModule with HasS
 }
 
 class PhtLookup()(implicit p: Parameters) extends XSBundle with HasSMSModuleHelper {
+  val icpOrigin = Option.when(EnableIcp)(new xscache.icp.IcpOrigin)
   val pht_index = UInt(PHT_INDEX_BITS.W)
   val pht_tag = UInt(PHT_TAG_BITS.W)
   val region_paddr = UInt(REGION_ADDR_BITS.W)
@@ -671,6 +687,7 @@ class PatternHistoryTable()(implicit p: Parameters) extends XSModule with HasSMS
   val s1_decr_mode = RegEnable(s0_decr_mode, s1_reg_en)
   val s1_region_paddr = RegEnable(s0_region_paddr, s1_reg_en)
   val s1_region_vaddr = RegEnable(s0_region_vaddr, s1_reg_en)
+  val s1_icpOrigin = lookup.bits.icpOrigin.map(RegEnable(_, s1_reg_en))
   val s1_region_offset = RegEnable(s0_region_offset, s1_reg_en)
   val s1_single_update = RegEnable(s0_single_update, s1_reg_en)
   val s1_has_been_single_update = RegEnable(s0_has_been_single_update, s1_reg_en)
@@ -713,6 +730,7 @@ class PatternHistoryTable()(implicit p: Parameters) extends XSModule with HasSMS
   val s2_decr_mode = RegEnable(s1_decr_mode, s2_reg_en)
   val s2_region_paddr = RegEnable(s1_region_paddr, s2_reg_en)
   val s2_region_vaddr = RegEnable(s1_region_vaddr, s2_reg_en)
+  val s2_icpOrigin = s1_icpOrigin.map(RegEnable(_, s2_reg_en))
   val s2_region_offset = RegEnable(s1_region_offset, s2_reg_en)
   val s2_region_offset_mask = region_offset_to_bits(s2_region_offset)
   val s2_evict = RegEnable(s1_evict, s2_reg_en)
@@ -767,6 +785,7 @@ class PatternHistoryTable()(implicit p: Parameters) extends XSModule with HasSMS
   val s3_decr_mode = RegEnable(s2_decr_mode, s2_valid)
   val s3_region_paddr = RegEnable(s2_region_paddr, s2_valid)
   val s3_region_vaddr = RegEnable(s2_region_vaddr, s2_valid)
+  val s3_icpOrigin = s2_icpOrigin.map(RegEnable(_, s2_valid))
   val s3_pht_tag = RegEnable(s2_tag, s2_valid)
   val s3_hit_vec = s2_hit_vec.map(h => RegEnable(h, s2_valid))
   val s3_hit = Cat(s3_hit_vec).orR
@@ -859,6 +878,10 @@ class PatternHistoryTable()(implicit p: Parameters) extends XSModule with HasSMS
 
   s4_pf_gen_cur_region_valid := s3_cur_region_valid
   when(s3_cur_region_valid){
+    s4_pf_gen_cur_region.icpOrigin.foreach { origin =>
+      origin := s3_icpOrigin.get
+      origin.virtualAddress := SignExt(Cat(s3_region_vaddr, 0.U(log2Up(REGION_SIZE).W)), 64)
+    }
     s4_pf_gen_cur_region.region_addr := s3_region_paddr
     s4_pf_gen_cur_region.alias_bits := get_alias_bits(s3_region_vaddr)
     s4_pf_gen_cur_region.region_tag := s3_cur_region_tag
@@ -869,6 +892,10 @@ class PatternHistoryTable()(implicit p: Parameters) extends XSModule with HasSMS
   s4_pf_gen_incr_region_valid := s3_incr_region_valid ||
     (!pf_gen_req_arb.io.in(1).ready && s4_pf_gen_incr_region_valid)
   when(s3_incr_region_valid){
+    s4_pf_gen_incr_region.icpOrigin.foreach { origin =>
+      origin := s3_icpOrigin.get
+      origin.virtualAddress := SignExt(Cat(s3_incr_region_vaddr, 0.U(log2Up(REGION_SIZE).W)), 64)
+    }
     s4_pf_gen_incr_region.region_addr := Mux(s3_incr_crosspage, s3_incr_region_vaddr, s3_incr_region_paddr)
     s4_pf_gen_incr_region.alias_bits := s3_incr_alias_bits
     s4_pf_gen_incr_region.region_tag := s3_incr_region_tag
@@ -879,6 +906,10 @@ class PatternHistoryTable()(implicit p: Parameters) extends XSModule with HasSMS
   s4_pf_gen_decr_region_valid := s3_decr_region_valid ||
     (!pf_gen_req_arb.io.in(2).ready && s4_pf_gen_decr_region_valid)
   when(s3_decr_region_valid){
+    s4_pf_gen_decr_region.icpOrigin.foreach { origin =>
+      origin := s3_icpOrigin.get
+      origin.virtualAddress := SignExt(Cat(s3_decr_region_vaddr, 0.U(log2Up(REGION_SIZE).W)), 64)
+    }
     s4_pf_gen_decr_region.region_addr := Mux(s3_decr_crosspage, s3_decr_region_vaddr, s3_decr_region_paddr)
     s4_pf_gen_decr_region.alias_bits := s3_decr_alias_bits
     s4_pf_gen_decr_region.region_tag := s3_decr_region_tag
@@ -915,6 +946,7 @@ class PatternHistoryTable()(implicit p: Parameters) extends XSModule with HasSMS
 }
 
 class PrefetchFilterEntry()(implicit p: Parameters) extends XSBundle with HasSMSModuleHelper {
+  val icpOrigins = Option.when(EnableIcp)(Vec(REGION_BLKS, new xscache.icp.IcpOrigin))
   val region_tag = UInt(REGION_TAG_WIDTH.W)
   val region_addr = UInt(REGION_ADDR_BITS.W)
   val region_bits = UInt(REGION_BLKS.W)
@@ -931,6 +963,7 @@ class PrefetchFilter()(implicit p: Parameters) extends XSModule with HasSMSModul
     val tlb_req = new TlbRequestIO(2)
     val pmp_resp = Flipped(new PMPRespBundle())
     val l2_pf_addr = DecoupledIO(UInt(PAddrBits.W))
+    val icpOrigin = Option.when(EnableIcp)(Output(new xscache.icp.IcpOrigin))
     val pf_alias_bits = Output(UInt(2.W))
     val debug_source_type = Output(UInt(log2Up(nSourceType).W))
   })
@@ -943,6 +976,7 @@ class PrefetchFilter()(implicit p: Parameters) extends XSModule with HasSMSModul
 
   val tlb_req_arb = Module(new TwoLevelRRArbiter(new TlbReq, smsParams.pf_filter_size))
   val pf_req_arb = Module(new TwoLevelRRArbiter(UInt(PAddrBits.W), smsParams.pf_filter_size))
+  val selectedOrigins = Option.when(EnableIcp)(Wire(Vec(smsParams.pf_filter_size, new xscache.icp.IcpOrigin)))
 
   io.l2_pf_addr <> pf_req_arb.io.out
   io.pf_alias_bits := Mux1H(entries.zipWithIndex.map({
@@ -950,6 +984,7 @@ class PrefetchFilter()(implicit p: Parameters) extends XSModule with HasSMSModul
   }))
 
   io.debug_source_type := VecInit(entries.map(_.debug_source_type))(pf_req_arb.io.chosen)
+  io.icpOrigin.foreach(_ := selectedOrigins.get(pf_req_arb.io.chosen))
 
   val s1_valid = Wire(Bool())
   val s1_hit = Wire(Bool())
@@ -1006,6 +1041,14 @@ class PrefetchFilter()(implicit p: Parameters) extends XSModule with HasSMSModul
     )
     pf_req_arb.io.in(i).valid := v && Cat(pending_req_vec).orR && ent.paddr_valid && !is_evicted
     pf_req_arb.io.in(i).bits := pf_addr
+    selectedOrigins.foreach { origins =>
+      origins(i) := ent.icpOrigins.get(Mux(ent.decr_mode, last_one_offset, first_one_offset))
+      origins(i).demand := false.B
+      origins(i).basic := true.B
+      origins(i).icp := false.B
+      origins(i).offset := 0.U
+      origins(i).sizeValid := false.B
+    }
   }
 
   val s0_tlb_fire_vec = VecInit(tlb_req_arb.io.in.map(_.fire))
@@ -1041,6 +1084,13 @@ class PrefetchFilter()(implicit p: Parameters) extends XSModule with HasSMSModul
   s1_alloc_entry.filter_bits := 0.U
   s1_alloc_entry.alias_bits := s1_gen_req.alias_bits
   s1_alloc_entry.debug_source_type := s1_gen_req.debug_source_type
+  s1_alloc_entry.icpOrigins.foreach { origins =>
+    for ((origin, index) <- origins.zipWithIndex) {
+      origin := s1_gen_req.icpOrigin.get
+      origin.virtualAddress := Cat(s1_gen_req.icpOrigin.get.virtualAddress(63, log2Up(REGION_SIZE)),
+        index.U(REGION_OFFSET.W), 0.U(log2Up(dcacheParameters.blockBytes).W))
+    }
+  }
   io.tlb_req.req.valid := s1_tlb_req_valid && !((s1_tlb_fire_vec & s1_replace_vec).orR && s1_valid && !s1_hit)
   io.tlb_req.req.bits := s1_tlb_req_bits
   io.tlb_req.resp.ready := true.B
@@ -1085,6 +1135,13 @@ class PrefetchFilter()(implicit p: Parameters) extends XSModule with HasSMSModul
     }
     when(update){
       ent.region_bits := ent.region_bits | s1_gen_req.region_bits
+      ent.icpOrigins.foreach { origins =>
+        for ((origin, index) <- origins.zipWithIndex) {
+          when(s1_gen_req.region_bits(index) && !ent.region_bits(index)) {
+            origin := s1_alloc_entry.icpOrigins.get(index)
+          }
+        }
+      }
     }
     when(pf_fired){
       val curr_bit = UIntToOH(block_addr(pf_req_arb.io.in(i).bits)(REGION_OFFSET - 1, 0))
@@ -1199,6 +1256,7 @@ class SMSPrefetcher()(implicit p: Parameters) extends BasePrefecher with HasSMSM
   active_gen_table.io.s0_lookup.bits.region_m1_cross_page := train_region_m1_cross_page_s0
   active_gen_table.io.s0_lookup.bits.region_paddr := train_region_paddr_s0
   active_gen_table.io.s0_lookup.bits.region_vaddr := train_region_vaddr_s0
+  active_gen_table.io.s0_lookup.bits.icpOrigin.foreach(_ := train_s0.icpOrigin.get)
   active_gen_table.io.s2_stride_hit := stride.io.s2_gen_req.valid
   active_gen_table.io.s0_dcache_evict <> io_dcache_evict
 
@@ -1211,6 +1269,7 @@ class SMSPrefetcher()(implicit p: Parameters) extends BasePrefecher with HasSMSM
   stride.io.s0_lookup.bits.paddr := Cat(
     train_region_paddr_s0, train_region_offset_s0, 0.U(log2Up(dcacheParameters.blockBytes).W)
   )
+  stride.io.s0_lookup.bits.icpOrigin.foreach(_ := train_s0.icpOrigin.get)
   stride.io.s1_valid := active_gen_table.io.s1_sel_stride
 
   pht.io.s2_agt_lookup := active_gen_table.io.s2_pht_lookup
@@ -1236,6 +1295,7 @@ class SMSPrefetcher()(implicit p: Parameters) extends BasePrefecher with HasSMSM
   io.l2_req.valid := pf_filter.io.l2_pf_addr.valid && io.enable
   io.l2_req.bits.addr := pf_filter.io.l2_pf_addr.bits
   io.l2_req.bits.source := MemReqSource.Prefetch2L2SMS.id.U
+  io.l2_req.bits.icpOrigin.foreach(_ := pf_filter.io.icpOrigin.get)
   pf_filter.io.l2_pf_addr.ready := io.l2_req.ready
 
   // for now, sms will not send l1 prefetch requests

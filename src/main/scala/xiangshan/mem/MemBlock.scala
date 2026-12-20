@@ -341,9 +341,9 @@ class MemBlockInlined()(implicit p: Parameters) extends LazyModule
 
   // NOTE: we currently only use one output port to L2 and L3 prefetch sender respectively
   val l2_pf_sender_opt = if (coreParams.prefetcher.nonEmpty)
-    Some(BundleBridgeSource(() => new PrefetchRecv)) else None
+    Some(BundleBridgeSource(() => new PrefetchRecv(EnableIcp))) else None
   val l3_pf_sender_opt = if (coreParams.prefetcher.nonEmpty)
-    Some(BundleBridgeSource(() => new PrefetchRecv)) else None
+    Some(BundleBridgeSource(() => new PrefetchRecv(EnableIcp))) else None
   val frontendBridge = LazyModule(new FrontendBridge)
   // interrupt sinks
   val clint_int_sink = IntSinkNode(IntSinkPortSimple(1, 2))
@@ -377,6 +377,10 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
 {
   val io = IO(new Bundle {
     val hartId = Input(UInt(hartIdLen.W))
+    val icpBackend = Option.when(EnableIcp)(Flipped(new xiangshan.mem.prefetch.icp.IcpBackendPort))
+    val icpL2 = Option.when(EnableIcp)(Flipped(Vec(coreParams.L2NBanks, new xscache.icp.IcpCachePort(2, 7))))
+    val icpLlcCompleted = Option.when(EnableIcp)(Input(Vec(p(system.SoCParamsKey).L3NBanks,
+      Valid(new xscache.icp.IcpCompletion))))
     val redirect = Flipped(ValidIO(new Redirect))
 
     val ooo_to_mem = new ooo_to_mem
@@ -501,6 +505,7 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   //val delayedDcacheRefill = RegNext(dcache.io.lsu.lsq)
 
   val csrCtrl = DelayN(io.ooo_to_mem.csrCtrl, 2)
+  val icpControl = Option.when(EnableIcp)(Wire(new xscache.icp.IcpCacheControl))
   dcache.io.l2_pf_store_only := RegNext(io.ooo_to_mem.csrCtrl.pfCtrl.l2_pf_store_only, false.B)
   val dcacheError = DelayNWithValid(dcache.io.error, 2)
   io.dcacheError <> dcacheError.bits.toL1BusErrorUnitInfo(dcacheError.valid)
@@ -616,6 +621,43 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   // ptw
   val sfence = RegNext(RegNext(io.ooo_to_mem.sfence))
   val tlbcsr = RegNext(io.ooo_to_mem.tlbCsr)
+  io.icpBackend.foreach { backend =>
+    val requested = Constantin.createRecord(s"pf_enableICP$hartId", initValue = true) &&
+      csrCtrl.pfCtrl.l1D_pf_enable
+    val previousEnable = RegNext(requested, false.B)
+    val addressSpace = Cat(tlbcsr.satp.mode, tlbcsr.satp.asid, tlbcsr.satp.ppn,
+      tlbcsr.vsatp.mode, tlbcsr.vsatp.asid, tlbcsr.vsatp.ppn,
+      tlbcsr.hgatp.mode, tlbcsr.hgatp.vmid, tlbcsr.hgatp.ppn, tlbcsr.priv.virt)
+    val previousAddressSpace = RegNext(addressSpace, 0.U(addressSpace.getWidth.W))
+    val permissions = Cat(tlbcsr.priv.asUInt, tlbcsr.pmm.asUInt, tlbcsr.mbmc.asUInt,
+      tlbcsr.mmpt.asUInt, tlbcsr.mPBMTE, tlbcsr.hPBMTE)
+    val previousPermissions = RegNext(permissions, 0.U(permissions.getWidth.W))
+    val learningFlush = addressSpace =/= previousAddressSpace || previousEnable && !requested
+    val requestFlush = learningFlush || sfence.valid || permissions =/= previousPermissions ||
+      csrCtrl.distributeCsr.w.valid
+    val context = RegInit(0.U(8.W))
+    val transaction = RegInit(0.U(8.W))
+    val exhausted = RegInit(false.B)
+    val wouldWrap = requestFlush && transaction.andR || learningFlush && context.andR
+    when(learningFlush && !context.andR) { context := context + 1.U }
+    when(requestFlush && !transaction.andR) { transaction := transaction + 1.U }
+    when(wouldWrap) { exhausted := true.B }
+    backend.enable := requested && !exhausted && !wouldWrap
+    backend.context := context
+    backend.learningFlush := learningFlush || wouldWrap
+    val control = icpControl.get
+    control.enable := backend.enable && backend.learningReady && !learningFlush
+    control.context := context
+    control.transaction := transaction
+    control.flush := requestFlush || !control.enable
+    control.timestamp := GTimer()(31, 0)
+    dcache.io.icp.get.control := control
+    io.icpL2.get.foreach(_.control := control)
+    XSPerfAccumulate("icp_learning_flush", learningFlush)
+    XSPerfAccumulate("icp_request_flush", requestFlush)
+    XSPerfAccumulate("icp_epoch_exhausted", wouldWrap && !exhausted)
+    dontTouch(exhausted)
+  }
   private val ptw = outer.ptw.module
   private val ptw_to_l2_buffer = if (!coreParams.softPTW) outer.ptw_to_l2_buffer.module else null
   ptw.io.hartId := io.hartId
@@ -764,7 +806,10 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   val pmp = Module(new PMP())
   pmp.io.distributeCsr <> csrCtrl.distributeCsr
 
-  val pmp_checkers = Seq.fill(DTlbSize)(Module(new PMPChecker(4, leaveHitMux = true)))
+  val pmp_checkers = Seq.tabulate(DTlbSize) { index =>
+    val fullLine = EnableIcp && index == pf2tlbIndexMap.last
+    Module(new PMPChecker(if(fullLine) 6 else 4, leaveHitMux = true))
+  }
   val pmp_check = pmp_checkers.map(_.io)
   for (((p, d), pmpMode) <- pmp_check.zip(dtlb_pmps).zip(dtlb_pmp_modes)) {
     if (HasBitmapCheck) {
@@ -791,6 +836,55 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   /** prefetcher site in L1 */
   val l1_pf_req = Wire(Decoupled(new L1PrefetchReq()))
   val prefetcher = Module(new PrefetcherWrapper)
+  prefetcher.io.icpControl.foreach(_ := icpControl.get)
+  prefetcher.io.icpCompleted.foreach { completed =>
+    completed := VecInit(dcache.io.icp.get.completed.toSeq ++
+      io.icpL2.get.flatMap(_.completed.toSeq) ++ io.icpLlcCompleted.get.toSeq)
+  }
+  io.icpBackend.foreach { backend =>
+    val engine = Module(new xiangshan.mem.prefetch.icp.IcpEngine)
+    val control = icpControl.get
+    engine.io.context := control.context
+    engine.io.transaction := control.transaction
+    engine.io.learningFlush := backend.learningFlush || !backend.enable
+    engine.io.requestFlush := control.flush
+    backend.candidates <> engine.io.candidates
+    engine.io.install <> backend.install
+    backend.installed <> engine.io.installed
+    backend.sourceAllocate <> engine.io.sourceAllocate
+    backend.source <> engine.io.source
+    engine.io.sourceResult <> backend.sourceResult
+    prefetcher.io.icpPrediction.get <> engine.io.prediction
+    val ports = Seq(dcache.io.icp.get) ++ io.icpL2.get.toSeq
+    val observations = Module(new xiangshan.mem.prefetch.icp.IcpAccessQueue(
+      Seq.fill(LoadPipelineWidth)(1) ++ Seq.fill(coreParams.L2NBanks)(2)))
+    for (index <- 0 until LoadPipelineWidth) {
+      observations.io.in(index)(0) := ports.head.access(index)
+    }
+    for (bank <- 0 until coreParams.L2NBanks) {
+      observations.io.in(LoadPipelineWidth + bank) := ports(bank + 1).access
+    }
+    engine.io.access <> observations.io.out
+    val descriptors = Module(new RRArbiter(new xscache.icp.IcpFillDescriptor, ports.length))
+    val values = Module(new RRArbiter(new xscache.icp.IcpExtractedValue, ports.length))
+    val extractionReady = Wire(Vec(ports.length, Bool()))
+    for ((port, index) <- ports.zipWithIndex) {
+      descriptors.io.in(index) <> port.descriptor
+      values.io.in(index) <> port.value
+      val extraction = Wire(Decoupled(new xscache.icp.IcpExtract))
+      extraction.valid := engine.io.extract.valid && engine.io.extract.bits.token.source === index.U
+      extraction.bits := engine.io.extract.bits
+      port.extract <> Queue(extraction, 2)
+      extractionReady(index) := extraction.ready
+    }
+    engine.io.descriptor <> Queue(descriptors.io.out, 2)
+    engine.io.value <> Queue(values.io.out, 2)
+    engine.io.extract.ready := MuxLookup(engine.io.extract.bits.token.source, false.B)(
+      ports.indices.map(index => index.U -> extractionReady(index)))
+    dontTouch(observations.io.dropped)
+    XSPerfAccumulate("icp_installed_edges", engine.io.installed.fire && !engine.io.installed.bits.cancelled)
+    XSPerfAccumulate("icp_prediction_produced", engine.io.prediction.fire)
+  }
   prefetcher.io.pfCtrlFromTile.l2PfqBusy := io.l2PfqBusy
   prefetcher.io.l2_fdbk_pf_ctrl := io.l2_fdbk_pf_ctrl
   prefetcher.io.pfCtrlFromCSR := io.ooo_to_mem.csrCtrl.pfCtrl
@@ -821,10 +915,12 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   outer.l2_pf_sender_opt.foreach(_.out.head._1.addr := prefetcher.io.l1_pf_to_l2.addr)
   outer.l2_pf_sender_opt.foreach(_.out.head._1.pf_source :=  prefetcher.io.l1_pf_to_l2.pf_source)
   outer.l2_pf_sender_opt.foreach(_.out.head._1.pf_en := prefetcher.io.l1_pf_to_l2.pf_en)
+  outer.l2_pf_sender_opt.foreach(_.out.head._1.icpOrigin.foreach(_ := prefetcher.io.l1_pf_to_l2.icpOrigin.get))
   outer.l3_pf_sender_opt.foreach(_.out.head._1.addr_valid := prefetcher.io.l1_pf_to_l3.addr_valid)
   outer.l3_pf_sender_opt.foreach(_.out.head._1.addr := prefetcher.io.l1_pf_to_l3.addr)
   outer.l3_pf_sender_opt.foreach(_.out.head._1.pf_source :=  prefetcher.io.l1_pf_to_l3.pf_source)
   outer.l3_pf_sender_opt.foreach(_.out.head._1.pf_en := prefetcher.io.l1_pf_to_l3.pf_en)
+  outer.l3_pf_sender_opt.foreach(_.out.head._1.icpOrigin.foreach(_ := prefetcher.io.l1_pf_to_l3.icpOrigin.get))
   XSPerfAccumulate("prefetch_fire_l1", l1_pf_req.fire)
   XSPerfAccumulate("prefetch_fire_l2", outer.l2_pf_sender_opt.map(_.out.head._1.addr_valid).getOrElse(false.B))
   XSPerfAccumulate("prefetch_fire_l3", outer.l3_pf_sender_opt.map(_.out.head._1.addr_valid).getOrElse(false.B))
@@ -952,6 +1048,7 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     lsq.io.ldu.rarNukeQuery(i) <> newLoadUnits(i).io.rarNukeQuery
     // CSR control signals
     newLoadUnits(i).io.csrCtrl <> csrCtrl
+    newLoadUnits(i).io.icpControl.foreach(_ := icpControl.get)
     // dtlb
     newLoadUnits(i).io.tlb <> dtlb_reqs.take(LduCnt)(i)
     // pmp
@@ -1070,6 +1167,7 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
 
   //  lsq.io.rob            <> io.lsqio.rob
   lsq.io.enq            <> io.ooo_to_mem.enqLsq
+  dcache.io.icpReallocate.foreach(_ := lsq.io.icpReallocate.get)
   lsq.io.wakeupToLRQ <> io.ooo_to_mem.wakeupToLRQ
   lsq.io.wakeupToLRQCancel := wakeupToLRQCancel
   lsq.io.brqRedirect    <> redirect
