@@ -74,7 +74,8 @@ case class DCacheParameters
   // ========== MissTrack / SpecMiss ==========
   enMissTrack: Boolean = true,
   missTrackEntries: Int = 16,
-  missTrackHashBits: Int = 5
+  missTrackHashBits: Int = 5,
+  splitDataBanks: Boolean = false
 ) extends L1CacheParameters {
   require(missTrackEntries >= 2, "MissTrack needs at least two entries")
   require(missTrackHashBits > 0, "MissTrack hash must be nonempty")
@@ -166,7 +167,7 @@ trait HasDCacheParameters
     s"channelSelByAddr requires numMemChannels to be a power of 2, got $numMemChannels")
 
   // banked dcache support
-  val DCacheSetDiv = 1
+  val DCacheSetDiv = if (cacheParams.splitDataBanks) 2 else 1
   val DCacheSets = cacheParams.nSets
   val DCacheWayDiv = 2
   val DCacheWays = cacheParams.nWays
