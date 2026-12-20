@@ -14,7 +14,7 @@ ROB = r"\.rob(?:\.RobImp@[0-9a-fA-F]+)?: "
 
 def server_list(servers):
     # Let perf_trigger probe the whole approved pool, not its random node subset.
-    if servers.strip() in ("", "default", "node"):
+    if servers.strip() in ("", "all", "default", "node"):
         return ",".join(NODES)
     names = [s.strip() for s in servers.split(",")]
     if not set(names).issubset(NODES) or len(set(names)) != len(names):
