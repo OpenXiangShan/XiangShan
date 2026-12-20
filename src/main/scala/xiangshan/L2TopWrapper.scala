@@ -307,9 +307,8 @@ class L2TopWrapperInlined()(implicit p: Parameters) extends LazyModule
     beu.module.io.errors.l2 := 0.U.asTypeOf(beu.module.io.errors.l2)
     io.decoupledCHI.foreach(_ := DontCare)
 
-    // Reserved L2 prefetch / L1-hint ports (CoupledL2 mapping).
-    // Oceanus L2 has no prefetcher yet; keep the L1-facing mapping and do not
-    // connect these wires to oceanusL2.
+    // CoupledL2-compatible prefetch mapping. Oceanus L2 has no prefetcher yet;
+    // its L1 hint is connected below.
     val l2Pf = Wire(new Bundle {
       val pfCtrlFromCore = new PrefetchCtrlFromCore
       val l2_hint = chiselTypeOf(io.l2_hint)
@@ -338,7 +337,6 @@ class L2TopWrapperInlined()(implicit p: Parameters) extends LazyModule
     l2Pf.l2_pmp_resp := io.l2_pmp_resp
 
     // Idle L2-side drivers until oceanus prefetch is implemented.
-    l2Pf.l2_hint := 0.U.asTypeOf(l2Pf.l2_hint)
     l2Pf.l2_fdbk_pf_ctrl := L2ToL1PfCtrl.default()
     l2Pf.l2_tlb_req.req.valid := false.B
     l2Pf.l2_tlb_req.req.bits := DontCare
@@ -348,6 +346,10 @@ class L2TopWrapperInlined()(implicit p: Parameters) extends LazyModule
 
     pf_recv_node.foreach { n => dontTouch(n.in.head._1) }
     l3_pf_recv_node.foreach { n => dontTouch(n.in.head._1) }
+
+    if (!enableL2) {
+      l2Pf.l2_hint := 0.U.asTypeOf(l2Pf.l2_hint)
+    }
 
     if (enableL2) {
       require(cchiUpstream.type1.size == nCCHIChannelsFromDcache)
@@ -361,6 +363,31 @@ class L2TopWrapperInlined()(implicit p: Parameters) extends LazyModule
       )
       val oceanusL2 = Module(new L2Top(l2cfg))
       oceanusL2.io.resetDft.zip(io.dft_reset).foreach({ case (a, b) => a := b })
+
+      require(oceanusL2.io.l1Hint.size == l2Pf.l2_hint.size)
+      oceanusL2.io.l1Hint.zip(l2Pf.l2_hint).zipWithIndex.foreach { case ((from, to), ch) =>
+        to.valid := from.valid
+        to.bits.sourceId := from.bits.txnId(to.bits.sourceId.getWidth - 1, 0)
+        to.bits.isKeyword := false.B
+        when (from.valid) {
+          assert(from.bits.txnId < coreParams.dcacheParametersOpt.get.nMissEntries.U,
+            "Oceanus L1 hint TxnID must identify an L1 MissQueue entry")
+        }
+
+        val due = ShiftRegister(from.valid, 3, false.B, true.B)
+        val dueTxnId = ShiftRegister(from.bits.txnId, 3)
+        val secondBeatDue = RegNext(due, false.B)
+        val secondBeatTxnId = RegEnable(dueTxnId, due)
+        val dnDat = io.dcache_cchi(ch).dnDAT
+        when (due) {
+          assert(dnDat.fire && dnDat.bits.DataID === 0.U && dnDat.bits.TxnID === dueTxnId,
+            "Oceanus L1 hint must precede lower CompData by three cycles")
+        }
+        when (secondBeatDue) {
+          assert(dnDat.fire && dnDat.bits.DataID === 1.U && dnDat.bits.TxnID === secondBeatTxnId,
+            "Oceanus L1 hint must be followed by consecutive paired CompData")
+        }
+      }
 
       require(oceanusL2.io.t1p.size == io.dcache_cchi.size)
       oceanusL2.io.t1p.zip(io.dcache_cchi).foreach { case (t1, l1) => CCHIConnect.type1(t1, l1) }
