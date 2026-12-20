@@ -29,6 +29,7 @@ on:
         type: choice
         options:
           - DefaultConfig
+          - IcpDefaultConfig
           - PrismDefaultConfig
           - BackendV2Config
           - KunminghuV2Config
