@@ -30,27 +30,32 @@ import xiangshan.backend.fu.{FuConfig, FuncUnit}
 class ExtProxyFu(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg) {
   private val exec = io.extExec.get
 
-  // 4-state FSM with 3-cycle ahead wakeup handshake:
-  // s_idle -> s_wait_ext -> s_wakeup (outValidAhead3Cycle) -> s_resp_hold (countdown -> out.valid)
+  // 5-state FSM with 1-entry request buffer and 3-cycle ahead wakeup handshake:
+  // s_idle -> s_send_req -> s_wait_ext -> s_wakeup (outValidAhead3Cycle) -> s_resp_hold (countdown -> out.valid)
   private val WakeupAheadCycles = 3
-  private val s_idle :: s_wait_ext :: s_wakeup :: s_resp_hold :: Nil = Enum(4)
+  private val s_idle :: s_send_req :: s_wait_ext :: s_wakeup :: s_resp_hold :: Nil = Enum(5)
   private val state       = RegInit(s_idle)
   private val wakeupDelay = RegInit(0.U(log2Ceil(WakeupAheadCycles).W))
   private val seqId       = RegInit(0.U(2.W))
   private val uopCtrl     = Reg(chiselTypeOf(io.in.bits.ctrl))
+  private val reqRs1      = Reg(UInt(XLEN.W))
+  private val reqRs2      = Reg(UInt(XLEN.W))
+  private val reqRaw25    = Reg(UInt(25.W))
   private val respReg     = Reg(new ExtExecResp)
 
   private val inFlush   = io.in.bits.ctrl.robIdx.needFlush(io.flush)
   private val holdFlush = uopCtrl.robIdx.needFlush(io.flush)
 
-  // Request and abort channels
-  io.in.ready            := (state === s_idle) && exec.req.ready
-  exec.req.valid         := (state === s_idle) && io.in.valid && !inFlush
-  exec.req.bits.fuOpType := io.in.bits.ctrl.fuOpType
-  exec.req.bits.rs1Data  := io.in.bits.data.src(0)
-  exec.req.bits.rs2Data  := io.in.bits.data.src(1)
-  exec.req.bits.raw25    := io.in.bits.data.imm(24, 0)
-  exec.req.bits.robIdx   := io.in.bits.ctrl.robIdx
+  // Request and abort channels.
+  // io.in.ready depends only on local FSM state so an instruction accepted at OG1 is always
+  // captured at EXU and buffered until the external plugin accepts it or a flush cancels it.
+  io.in.ready            := (state === s_idle)
+  exec.req.valid         := (state === s_send_req) && !holdFlush
+  exec.req.bits.fuOpType := uopCtrl.fuOpType
+  exec.req.bits.rs1Data  := reqRs1
+  exec.req.bits.rs2Data  := reqRs2
+  exec.req.bits.raw25    := reqRaw25
+  exec.req.bits.robIdx   := uopCtrl.robIdx
   exec.req.bits.seqId    := seqId
 
   exec.abort := (state === s_wait_ext) && holdFlush
@@ -61,7 +66,17 @@ class ExtProxyFu(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg) {
   switch(state) {
     is(s_idle) {
       when(io.in.fire && !inFlush) {
-        uopCtrl := io.in.bits.ctrl
+        uopCtrl  := io.in.bits.ctrl
+        reqRs1   := io.in.bits.data.src(0)
+        reqRs2   := io.in.bits.data.src(1)
+        reqRaw25 := io.in.bits.data.imm(24, 0)
+        state    := s_send_req
+      }
+    }
+    is(s_send_req) {
+      when(holdFlush) {
+        state := s_idle
+      }.elsewhen(exec.req.fire) {
         when(exec.resp.valid && exec.resp.bits.seqId === seqId) {
           // Capture same-cycle combinational response from the extension unit
           respReg := exec.resp.bits
