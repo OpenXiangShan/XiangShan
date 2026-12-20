@@ -269,63 +269,72 @@ class DataPath(implicit p: Parameters, params: BackendParams, param: SchdBlockPa
   io.toWakeupQueueRCIdx := 0.U.asTypeOf(io.toWakeupQueueRCIdx)
   io.toBypassNetworkRCData := 0.U.asTypeOf(io.toBypassNetworkRCData)
   val splitNum = if (backendParams.debugEn) 1 else 4
+  private def connectRfReadPorts(arb: RFReadArbiterIO, addr: Vec[UInt], ren: Vec[Bool]): Unit = {
+    for (port <- addr.indices) {
+      if (arb.out.isDefinedAt(port)) {
+        addr(port) := arb.out(port).bits.addr
+        ren(port) := arb.out(port).valid
+      } else {
+        addr(port) := 0.U
+        ren(port) := false.B
+      }
+    }
+  }
+
   if (param.isIntSchd) {
     val intRfRaddr = Wire(Vec(params.numPregRd(IntData()), Vec(intPregNumBank, UInt(intArbiterAddrWidth.W))))
+    val intRfRen = Wire(Vec(intRfRaddr.length, Vec(intPregNumBank, Bool())))
     val intRfWen = Wire(Vec(io.fromIntWb.get.length, Bool()))
     val intRfWaddr = Wire(Vec(io.fromIntWb.get.length, UInt(intSchdParams.pregIdxWidth.W)))
     val intRfWdata = Wire(Vec(io.fromIntWb.get.length, UInt(intSchdParams.rfDataWidth.W)))
     val vlRfRaddr = Wire(Vec(params.numPregRd(VlData()), UInt(log2Up(VlPhyRegs).W)))
+    val vlRfRen = Wire(Vec(vlRfRaddr.length, Bool()))
     val vlRfWen = Wire(Vec(io.fromVlWb.get.length, Bool()))
     val vlRfWaddr = Wire(Vec(io.fromVlWb.get.length, UInt(log2Up(VlPhyRegs).W)))
     val vlRfWdata = Wire(Vec(io.fromVlWb.get.length, UInt(VlData().dataWidth.W)))
     val v0RfSplitNum = VLEN / XLEN
     val v0RfRaddr = Wire(Vec(params.numPregRd(V0Data()), UInt(log2Up(V0PhyRegs).W)))
+    val v0RfRen = Wire(Vec(v0RfRaddr.length, Bool()))
     val v0RfWen = Wire(Vec(v0RfSplitNum, Vec(io.fromV0Wb.get.length, Bool())))
     val v0RfWaddr = Wire(Vec(io.fromV0Wb.get.length, UInt(log2Up(V0PhyRegs).W)))
     val v0RfWdata = Wire(Vec(io.fromV0Wb.get.length, UInt(V0Data().dataWidth.W)))
 
     IntRegFileBank(
       "IntRegFile", intSchdParams.numPregs, intPregNumBank,
-      intRfRaddr, intRfRdata.get, intRfWen, intRfWaddr, intRfWdata,
+      intRfRaddr, intRfRen, intRfRdata.get, intRfWen, intRfWaddr, intRfWdata,
       debugAllRData = intDiffReadData
     )
-    FpRegFile("VlRegFile", VlPhyRegs, vlRfRaddr, vlRfRdata.get, vlRfWen, vlRfWaddr, vlRfWdata,
+    FpRegFile("VlRegFile", VlPhyRegs, vlRfRaddr, vlRfRen, vlRfRdata.get, vlRfWen, vlRfWaddr, vlRfWdata,
       bankNum = 1,
       isVlRegfile = true,
       debugReadAddr = vlDiffRead.map(_._1),
       debugReadData = vlDiffRead.map(_._2)
     )
-    VfRegFile("V0RegFile", V0PhyRegs, v0RfSplitNum, v0RfRaddr, v0RfRdata.get, v0RfWen, v0RfWaddr, v0RfWdata,
+    VfRegFile("V0RegFile", V0PhyRegs, v0RfSplitNum, v0RfRaddr, v0RfRen, v0RfRdata.get, v0RfWen, v0RfWaddr, v0RfWdata,
       debugAllRData = None
     )
     intRfWaddr := io.fromIntWb.get.map(x => RegEnable(x.pdest, x.wen)).toSeq
     intRfWdata := io.fromIntWb.get.map(x => RegEnable(x.data, x.wen)).toSeq
     intRfWen := RegNext(VecInit(io.fromIntWb.get.map(_.wen).toSeq))
-    for (portIdx <- intRfRaddr.indices) {
-      if (intRFReadArbiter.io.out.isDefinedAt(portIdx))
-        intRfRaddr(portIdx) := VecInit(intRFReadArbiter.io.out(portIdx).map(_.bits.addr))
-      else
-        intRfRaddr(portIdx) := 0.U
+    for (port <- intRfRaddr.indices; bank <- 0 until intPregNumBank) {
+      if (intRFReadArbiter.io.out.isDefinedAt(port)) {
+        val req = intRFReadArbiter.io.out(port)(bank)
+        intRfRaddr(port)(bank) := req.bits.addr
+        intRfRen(port)(bank) := req.valid
+      } else {
+        intRfRaddr(port)(bank) := 0.U
+        intRfRen(port)(bank) := false.B
+      }
     }
     vlRfWaddr := io.fromVlWb.get.map(x => RegEnable(x.pdest, x.wen)).toSeq
     vlRfWdata := io.fromVlWb.get.map(x => RegEnable(x.data, x.wen)).toSeq
     vlRfWen := io.fromVlWb.get.map(x => RegNext(x.wen)).toSeq
-    for (portIdx <- vlRfRaddr.indices) {
-      if (vlRFReadArbiter.io.out.isDefinedAt(portIdx))
-        vlRfRaddr(portIdx) := vlRFReadArbiter.io.out(portIdx).bits.addr
-      else
-        vlRfRaddr(portIdx) := 0.U
-    }
+    connectRfReadPorts(vlRFReadArbiter.io, vlRfRaddr, vlRfRen)
 
     v0RfWaddr := io.fromV0Wb.get.map(x => RegEnable(x.pdest, x.wen))
     v0RfWdata := io.fromV0Wb.get.map(x => RegEnable(x.data, x.wen))
     v0RfWen.foreach(_.foreach(_ := false.B))
-    for (portIdx <- v0RfRaddr.indices) {
-      if (v0RFReadArbiter.io.out.isDefinedAt(portIdx))
-        v0RfRaddr(portIdx) := v0RFReadArbiter.io.out(portIdx).bits.addr
-      else
-        v0RfRaddr(portIdx) := 0.U
-    }
+    connectRfReadPorts(v0RFReadArbiter.io, v0RfRaddr, v0RfRen)
 
     // regcache
     val regCache = Module(new RegCache())
@@ -378,22 +387,18 @@ class DataPath(implicit p: Parameters, params: BackendParams, param: SchdBlockPa
   }
   else if (param.isFpSchd) {
     val fpRfRaddr = Wire(Vec(params.numPregRd(FpData()), UInt(fpSchdParams.pregIdxWidth.W)))
+    val fpRfRen = Wire(Vec(fpRfRaddr.length, Bool()))
     val fpRfWen = Wire(Vec(io.fromFpWb.get.length, Bool()))
     val fpRfWaddr = Wire(Vec(io.fromFpWb.get.length, UInt(fpSchdParams.pregIdxWidth.W)))
     val fpRfWdata = Wire(Vec(io.fromFpWb.get.length, UInt(fpSchdParams.rfDataWidth.W)))
-    FpRegFileSplit("FpRegFile", fpSchdParams.numPregs, splitNum, fpRfRaddr, fpRfRdata.get, fpRfWen, fpRfWaddr, fpRfWdata,
+    FpRegFileSplit("FpRegFile", fpSchdParams.numPregs, splitNum, fpRfRaddr, fpRfRen, fpRfRdata.get, fpRfWen, fpRfWaddr, fpRfWdata,
       bankNum = 1,
       debugAllRData = fpDiffReadData
     )
     fpRfWaddr := io.fromFpWb.get.map(x => RegEnable(x.pdest, x.wen)).toSeq
     fpRfWdata := io.fromFpWb.get.map(x => RegEnable(x.data, x.wen)).toSeq
     fpRfWen := RegNext(VecInit(io.fromFpWb.get.map(_.wen).toSeq))
-    for (portIdx <- fpRfRaddr.indices) {
-      if (fpRFReadArbiter.io.out.isDefinedAt(portIdx))
-        fpRfRaddr(portIdx) := fpRFReadArbiter.io.out(portIdx).bits.addr
-      else
-        fpRfRaddr(portIdx) := 0.U
-    }
+    connectRfReadPorts(fpRFReadArbiter.io, fpRfRaddr, fpRfRen)
     if (env.AlwaysBasicDiff || env.EnableDifftest) {
       val difftest = DifftestModule(new DiffPhyFpRegState(fpSchdParams.numPregs), delay = 2)
       difftest.coreid := io.hartId
@@ -402,25 +407,28 @@ class DataPath(implicit p: Parameters, params: BackendParams, param: SchdBlockPa
   }
   else {
     val vfRfRaddr = Wire(Vec(params.numPregRd(VecData()), UInt(vecSchdParams.pregIdxWidth.W)))
+    val vfRfRen = Wire(Vec(vfRfRaddr.length, Bool()))
     val vfRfWen = Wire(Vec(splitNum, Vec(io.fromVfWb.get.length, Bool())))
     val vfRfWaddr = Wire(Vec(io.fromVfWb.get.length, UInt(vecSchdParams.pregIdxWidth.W)))
     val vfRfWdata = Wire(Vec(io.fromVfWb.get.length, UInt(vecSchdParams.rfDataWidth.W)))
     val v0RfSplitNum = VLEN / XLEN
     val v0RfRaddr = Wire(Vec(params.numPregRd(V0Data()), UInt(log2Up(V0PhyRegs).W)))
+    val v0RfRen = Wire(Vec(v0RfRaddr.length, Bool()))
     val v0RfWen = Wire(Vec(v0RfSplitNum, Vec(io.fromV0Wb.get.length, Bool())))
     val v0RfWaddr = Wire(Vec(io.fromV0Wb.get.length, UInt(log2Up(V0PhyRegs).W)))
     val v0RfWdata = Wire(Vec(io.fromV0Wb.get.length, UInt(V0Data().dataWidth.W)))
     val vlRfRaddr = Wire(Vec(params.numPregRd(VlData()), UInt(log2Up(VlPhyRegs).W)))
+    val vlRfRen = Wire(Vec(vlRfRaddr.length, Bool()))
     val vlRfWen = Wire(Vec(io.fromVlWb.get.length, Bool()))
     val vlRfWaddr = Wire(Vec(io.fromVlWb.get.length, UInt(log2Up(VlPhyRegs).W)))
     val vlRfWdata = Wire(Vec(io.fromVlWb.get.length, UInt(VlData().dataWidth.W)))
-    VfRegFile("VfRegFile", vecSchdParams.numPregs, splitNum, vfRfRaddr, vfRfRdata.get, vfRfWen, vfRfWaddr, vfRfWdata,
+    VfRegFile("VfRegFile", vecSchdParams.numPregs, splitNum, vfRfRaddr, vfRfRen, vfRfRdata.get, vfRfWen, vfRfWaddr, vfRfWdata,
       debugAllRData = vfDiffReadData
     )
-    VfRegFile("V0RegFile", V0PhyRegs, v0RfSplitNum, v0RfRaddr, v0RfRdata.get, v0RfWen, v0RfWaddr, v0RfWdata,
+    VfRegFile("V0RegFile", V0PhyRegs, v0RfSplitNum, v0RfRaddr, v0RfRen, v0RfRdata.get, v0RfWen, v0RfWaddr, v0RfWdata,
       debugAllRData = None
     )
-    FpRegFile("VlRegFile", VlPhyRegs, vlRfRaddr, vlRfRdata.get, vlRfWen, vlRfWaddr, vlRfWdata,
+    FpRegFile("VlRegFile", VlPhyRegs, vlRfRaddr, vlRfRen, vlRfRdata.get, vlRfWen, vlRfWaddr, vlRfWdata,
       bankNum = 1,
       isVlRegfile = true,
       debugReadAddr = vlDiffRead.map(_._1),
@@ -429,30 +437,15 @@ class DataPath(implicit p: Parameters, params: BackendParams, param: SchdBlockPa
     vfRfWaddr := io.fromVfWb.get.map(x => RegEnable(x.pdest, x.wen)).toSeq
     vfRfWdata := io.fromVfWb.get.map(x => RegEnable(x.data, x.wen)).toSeq
     vfRfWen.foreach(_.zip(io.fromVfWb.get.map(x => RegNext(x.wen))).foreach { case (wenSink, wenSource) => wenSink := wenSource })
-    for (portIdx <- vfRfRaddr.indices) {
-      if (vfRFReadArbiter.io.out.isDefinedAt(portIdx))
-        vfRfRaddr(portIdx) := vfRFReadArbiter.io.out(portIdx).bits.addr
-      else
-        vfRfRaddr(portIdx) := 0.U
-    }
+    connectRfReadPorts(vfRFReadArbiter.io, vfRfRaddr, vfRfRen)
     v0RfWaddr := io.fromV0Wb.get.map(x => RegEnable(x.pdest, x.wen)).toSeq
     v0RfWdata := io.fromV0Wb.get.map(x => RegEnable(x.data, x.wen)).toSeq
     v0RfWen.foreach(_.foreach(_ := false.B))
-    for (portIdx <- v0RfRaddr.indices) {
-      if (v0RFReadArbiter.io.out.isDefinedAt(portIdx))
-        v0RfRaddr(portIdx) := v0RFReadArbiter.io.out(portIdx).bits.addr
-      else
-        v0RfRaddr(portIdx) := 0.U
-    }
+    connectRfReadPorts(v0RFReadArbiter.io, v0RfRaddr, v0RfRen)
     vlRfWaddr := io.fromVlWb.get.map(x => RegEnable(x.pdest, x.wen)).toSeq
     vlRfWdata := io.fromVlWb.get.map(x => RegEnable(x.data, x.wen)).toSeq
     vlRfWen := io.fromVlWb.get.map(x => RegNext(x.wen)).toSeq
-    for (portIdx <- vlRfRaddr.indices) {
-      if (vlRFReadArbiter.io.out.isDefinedAt(portIdx))
-        vlRfRaddr(portIdx) := vlRFReadArbiter.io.out(portIdx).bits.addr
-      else
-        vlRfRaddr(portIdx) := 0.U
-    }
+    connectRfReadPorts(vlRFReadArbiter.io, vlRfRaddr, vlRfRen)
 
     val vecExcpUseVecRdPorts = Seq(6, 7, 8, 9, 10, 11, 0, 1)
     val vecExcpUseVecWrPorts = Seq(0, 1, 2, 3)
@@ -464,11 +457,13 @@ class DataPath(implicit p: Parameters, params: BackendParams, param: SchdBlockPa
     for (i <- fromVecExcp.r.indices) {
       when(fromVecExcp.r(i).valid && !fromVecExcp.r(i).bits.isV0) {
         vfRfRaddr(vecExcpUseVecRdPorts(i)) := fromVecExcp.r(i).bits.addr
+        vfRfRen(vecExcpUseVecRdPorts(i)) := true.B
       }
       if (i % maxMergeNumPerCycle == 0) {
         val v0RdPort = v0RdPortsIter.next()
         when(fromVecExcp.r(i).valid && fromVecExcp.r(i).bits.isV0) {
           v0RfRaddr(v0RdPort) := fromVecExcp.r(i).bits.addr
+          v0RfRen(v0RdPort) := true.B
         }
       }
     }

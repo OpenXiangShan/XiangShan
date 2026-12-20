@@ -86,6 +86,7 @@ class VecRegionImp(
   val v0WbDataPath = Module(new WbDataPath(backendParams.v0PregParams))
 
   val vpRaddr = Wire(Vec(numVpReadPort, UInt(VfPhyRegIdxWidth.W)))
+  val vpRen = Wire(Vec(vpRaddr.length, Bool()))
   val vpRdata = Wire(Vec(numVpReadPort, UInt(VLEN.W)))
   val vpWen   = Wire(Vec(numVpWritePort, Bool()))
   val vpWaddr = Wire(Vec(numVpWritePort, UInt(VfPhyRegIdxWidth.W)))
@@ -93,6 +94,7 @@ class VecRegionImp(
   val vpDiffReadData: Option[Vec[UInt]] = Option.when(basicDebugEn)(Wire(Vec(numVp, UInt(VLEN.W))))
 
   val vlRaddr = Wire(Vec(numVlReadPort, UInt(VlPhyRegIdxWidth.W)))
+  val vlRen = Wire(Vec(vlRaddr.length, Bool()))
   val vlRdata = Wire(Vec(numVlReadPort, UInt(vlWidth.W)))
   val vlWen   = Wire(Vec(numVlWritePort, Bool()))
   val vlWaddr = Wire(Vec(numVlWritePort, UInt(VlPhyRegIdxWidth.W)))
@@ -100,11 +102,11 @@ class VecRegionImp(
   val vlDiffReadAddr: Option[Vec[UInt]] = Option.when(basicDebugEn)(Wire(Vec(1, UInt(VlPhyRegIdxWidth.W))))
   val vlDiffReadData: Option[Vec[UInt]] = Option.when(basicDebugEn)(Wire(Vec(1, UInt(vlWidth.W))))
 
-  VfRegFile("VfRegFile", VfPhyRegs, 1, vpRaddr, vpRdata, Seq(vpWen), vpWaddr, vpWdata,
+  VfRegFile("VfRegFile", VfPhyRegs, 1, vpRaddr, vpRen, vpRdata, Seq(vpWen), vpWaddr, vpWdata,
     debugAllRData = vpDiffReadData
   )
 
-  FpRegFile("VlRegFile", VlPhyRegs, vlRaddr, vlRdata, vlWen, vlWaddr, vlWdata,
+  FpRegFile("VlRegFile", VlPhyRegs, vlRaddr, vlRen, vlRdata, vlWen, vlWaddr, vlWdata,
     bankNum = 1,
     isVlRegfile = true,
     debugReadAddr = vlDiffReadAddr,
@@ -337,22 +339,26 @@ class VecRegionImp(
   vpWen := vpWbDataPath.out.wb0.map(_.wen)
   vpWaddr := vpWbDataPath.out.wb0.map(_.pdest)
   vpWdata := vpWbDataPath.out.wb0.map(_.data)
-  vpRaddr := issuePipes
+  private val vpReadReqs = issuePipes
     .flatMap(_.flatMap(_.out.is1VpRdAddrNext))
     .groupBy(_.rdConfig.port)
     .toSeq
     .sortBy { case (port, raddr) => port }
-    .map { case (port, raddrSeq) => raddrSeq.ensuring(_.size == 1).head.addr }
+    .map { case (_, requests) => requests.ensuring(_.size == 1).head }
+  vpRaddr := vpReadReqs.map(_.addr)
+  vpRen := vpReadReqs.map(_.ren)
 
   vlWen := in.fromIntRegion.vlWb0Next.map(_.wen)
   vlWaddr := in.fromIntRegion.vlWb0Next.map(_.pdest)
   vlWdata := in.fromIntRegion.vlWb0Next.map(_.data)
-  vlRaddr := issuePipes
+  private val vlReadReqs = issuePipes
     .flatMap(_.flatMap(_.out.is1VlRdAddrNext))
     .groupBy(_.rdConfig.port)
     .toSeq
     .sortBy { case (port, raddr) => port }
-    .map { case (port, raddrSeq) => raddrSeq.ensuring(_.size == 1).head.addr }
+    .map { case (_, requests) => requests.ensuring(_.size == 1).head }
+  vlRaddr := vlReadReqs.map(_.addr)
+  vlRen := vlReadReqs.map(_.ren)
 
   out.toDispatch.IQValidNumVec := issueQueues.filterNot(_.param.hasVStd).map(_.out.validNum)
   out.toDispatch.topdownIQInfoVec.foreach(x => x := 0.U.asTypeOf(x))

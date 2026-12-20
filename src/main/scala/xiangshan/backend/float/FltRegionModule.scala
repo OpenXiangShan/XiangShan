@@ -80,6 +80,7 @@ class FltRegionImp(
   val fpWbDataPath = Module(new FltWbDataPath(backendParams.fpPregParams))
 
   val fpRaddr = Wire(Vec(numFpReadPort, UInt(FpPhyRegIdxWidth.W)))
+  val fpRen = Wire(Vec(fpRaddr.length, Bool()))
   val fpRdata = Wire(Vec(numFpReadPort, UInt(XLEN.W)))
   val fpWen   = Wire(Vec(numFpWritePort, Bool()))
   val fpWaddr = Wire(Vec(numFpWritePort, UInt(FpPhyRegIdxWidth.W)))
@@ -87,7 +88,7 @@ class FltRegionImp(
   val fpDiffReadData: Option[Vec[UInt]] = Option.when(basicDebugEn)(Wire(Vec(numFp, UInt(XLEN.W))))
 
 
-  FpRegFile("FpRegFile", FpPhyRegs, fpRaddr, fpRdata, fpWen, fpWaddr, fpWdata,
+  FpRegFile("FpRegFile", FpPhyRegs, fpRaddr, fpRen, fpRdata, fpWen, fpWaddr, fpWdata,
     bankNum = 1,
     debugAllRData = fpDiffReadData,
   )
@@ -317,6 +318,7 @@ class FltRegionImp(
     }
   }
   fpRaddr := fltRFReadArbiter.io.out.map(_.bits.addr)
+  fpRen := fltRFReadArbiter.io.out.map(_.valid)
 
   out.toDispatch.IQValidNumVec := issueQueues.filterNot(_.param.hasVStd).map(_.out.validNum)
   out.toDispatch.debug.foreach(_.IQValidNumVec := issueQueues.filterNot(_.param.hasVStd).map(_.out.validNum))
