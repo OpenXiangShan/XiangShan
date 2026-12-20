@@ -237,14 +237,18 @@ private[prefetch] class LldpTpCooperation(implicit p: Parameters) extends Prefet
   private val hi = hash(hRow, hKind, hReverse)(1, 0)
   private val prior = history(hi)
   private val retained = prior.matches(hRow, hKind, hReverse) && (!learnShortcut || prior.code === t.field)
-  private val old = Mux(retained, prior, 0.U.asTypeOf(prior))
+  private val retainedHistory = Mux(retained, prior, 0.U.asTypeOf(prior))
   private val origin = Mux(learnShortcut, t.origin, last.line)
   private val target = Mux(learnShortcut, t.target.line, q.line)
   private val delta = target.zext - origin.zext
   private val small = delta =/= 0.S && delta > (-65536).S && delta < 65536.S
-  private val stable = old.distance.orR && old.delta === delta
-  private val exact = Mux(old.exact.orR && old.origin === origin && old.target.line === target, inc(old.exact), 1.U)
-  private val distance = Mux(!small, 0.U, Mux(stable, inc(old.distance), 1.U))
+  private val stable = retainedHistory.distance.orR && retainedHistory.delta === delta
+  private val exact = Mux(
+    retainedHistory.exact.orR && retainedHistory.origin === origin && retainedHistory.target.line === target,
+    inc(retainedHistory.exact),
+    1.U
+  )
+  private val distance = Mux(!small, 0.U, Mux(stable, inc(retainedHistory.distance), 1.U))
   private val admit = (exact >= 2.U || distance >= 3.U) && count >= 3.U && PopCount(gaps) >= 2.U &&
     edgeScore >= (-1).S
   when(learnShortcut || learnEdge) {
@@ -259,9 +263,9 @@ private[prefetch] class LldpTpCooperation(implicit p: Parameters) extends Prefet
     h.target.alias := Mux(learnShortcut, t.target.alias, q.alias)
     h.exact := exact
     h.distance := distance
-    h.diverse := small && stable && (old.diverse || old.origin =/= origin)
-    h.admitted := !learnShortcut && (admit || old.probe.andR)
-    h.probe := Mux(learnShortcut || admit, old.probe, old.probe + 1.U)
+    h.diverse := small && stable && (retainedHistory.diverse || retainedHistory.origin =/= origin)
+    h.admitted := !learnShortcut && (admit || retainedHistory.probe.andR)
+    h.probe := Mux(learnShortcut || admit, retainedHistory.probe, retainedHistory.probe + 1.U)
   }
 
   private val hintFirst = q.targets(7)
@@ -429,7 +433,7 @@ private[prefetch] class LldpTpCooperation(implicit p: Parameters) extends Prefet
   XSPerfAccumulate("coop_edge_sent", events.edgeSent)
   XSPerfAccumulate("coop_field_train", trainedField)
   XSPerfAccumulate("coop_field_deferred", push && fieldEligible)
-  XSPerfAccumulate("coop_edge_train", learnEdge && !learnShortcut && (admit || old.probe.andR))
+  XSPerfAccumulate("coop_edge_train", learnEdge && !learnShortcut && (admit || retainedHistory.probe.andR))
   XSPerfAccumulate("coop_edge_sample_window", nextWindow && sampleNow)
   XSPerfAccumulate("coop_edge_wrong_reader", events.feedback.valid && !correct)
   XSPerfAccumulate("coop_shortcut_train", learnShortcut)
