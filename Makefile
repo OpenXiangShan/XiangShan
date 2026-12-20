@@ -397,6 +397,12 @@ emu emu-mk: $(if $(filter systemverilog,$(CHISEL_TARGET)),sim-verilog,sim-chirrt
 		BUILD_DIR=$(abspath $(BUILD_DIR)) NUM_CORES=$(NUM_CORES) RTL_INCLUDE="$(abspath $(RTL_INCLUDE))"
 
 grhsim: emu
+
+.PHONY: coverage
+coverage:
+	$(MAKE) -C ./difftest coverage GRHSIM=1 DESIGN_DIR=$(NOOP_HOME) BUILD_DIR=$(abspath $(BUILD_DIR)) \
+		$(if $(COVERAGE_DATA),COVERAGE_DATA="$(abspath $(COVERAGE_DATA))") \
+		$(if $(COVERAGE_DIR),COVERAGE_DIR="$(abspath $(COVERAGE_DIR))")
 else
 emu-mk: sim-verilog
 	$(MAKE) -C ./difftest emu-mk NUM_CORES=$(NUM_CORES) RTL_SUFFIX=$(RTL_SUFFIX) RTL_INCLUDE="$(RTL_INCLUDE)"
