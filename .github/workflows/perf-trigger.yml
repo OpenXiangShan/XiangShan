@@ -75,7 +75,7 @@ on:
         type: boolean
         default: false
       servers:
-        description: 'Leave empty for automatic selection. GAP runs up to 4 emulators per node and budgets 10/16 GiB of host memory for 4/8 GiB guests.'
+        description: 'Leave empty for automatic selection. GAP runs up to 20 emulators per node and budgets 10/16 GiB of host memory for 4/8 GiB guests.'
         required: false
         type: string
       checkpoint_path:

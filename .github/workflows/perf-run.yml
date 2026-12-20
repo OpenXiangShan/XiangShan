@@ -240,9 +240,7 @@ jobs:
         run: |
           cd "$SCRIPTS_HOME/perf_trigger"
           EXTRA_OPTS=()
-          if [[ "$BENCH" == gap-1.0c ]]; then
-            EXTRA_OPTS+=(--warmup 20001024 --max-instr 40001152)
-          else
+          if [[ "$BENCH" != gap-1.0c ]]; then
             if [[ -n "$WARMUP" ]]; then
               EXTRA_OPTS+=(--warmup "$WARMUP")
             fi
@@ -255,6 +253,19 @@ jobs:
           fi
           if [[ -n "${CST_FILE:-}" ]]; then
             EXTRA_OPTS+=(--cst-file "$CST_FILE")
+          fi
+          if [[ "$BENCH" == gap-1.0c ]]; then
+            PYTHONPATH="$PWD" exec python3 -B "$GITHUB_WORKSPACE/.perf-workflow/scripts/ci/gap_run.py" \
+              --gcpt-path "$CKPT_HOME" \
+              --json-path "$CKPT_JSON_PATH" \
+              --result-path "$RESULT_DIR" \
+              --benchmarks "$FILTER" \
+              --emu-path "$EMU_PATH" \
+              --server-list "$SERVER_LIST" \
+              --nemu-so-path "$SPEC_DIR/riscv64-nemu-interpreter-so" \
+              --log-level ${{ runner.debug && 'DEBUG' || 'INFO' }} \
+              ${{ ( inputs.enable_db || inputs.enable_rolling ) && '--dump-db' || '' }} \
+              "${EXTRA_OPTS[@]}"
           fi
           python3 main.py \
             --gcpt-path "$CKPT_HOME" \
