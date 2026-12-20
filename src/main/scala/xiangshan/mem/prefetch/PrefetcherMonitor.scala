@@ -122,6 +122,51 @@ class PrefetcherMonitor()(implicit p: Parameters) extends XSModule with HasStrea
   XSPerfAccumulate("mshr_count_CPU", load_miss_to_mshr)
   XSPerfAccumulate("cache_pollution", pollution)
 
+  // Keep the existing aggregate counters above unchanged. These counters use
+  // the same events, with source attribution, so one perf dump can be compared
+  // across prefetcher implementations.
+  val matrixSources = Seq(
+    ("stream", L1_HW_PREFETCH_STREAM),
+    ("stride", L1_HW_PREFETCH_STRIDE),
+    ("store", L1_HW_PREFETCH_STORE),
+    ("berti", L1_HW_PREFETCH_BERTI),
+    // ICP uses source ID 6 in this branch. It does not overlap with the
+    // Stream, Stride, Store, or Berti source IDs measured above.
+    ("icp", L1_HW_PREFETCH_ICP)
+  )
+
+  for ((name, source) <- matrixSources) {
+    val requests = PopCount(io.loadinfo.map(t =>
+      t.total_prefetch && t.pf_source === source
+    ) :+ (io.maininfo.total_prefetch && io.maininfo.pf_source === source))
+    val lateInCache = PopCount(io.loadinfo.map(t =>
+      t.pf_late_in_cache && t.pf_source === source
+    ) :+ (io.maininfo.pf_late_in_cache && io.maininfo.pf_source === source))
+    val lateInMshr = io.missinfo.pf_late_in_mshr && io.missinfo.pf_source === source
+    val allocatedMshr = io.missinfo.prefetch_miss && io.missinfo.pf_source === source
+    val usefulInCache = PopCount(prefetch_info.loadinfo.map(t =>
+      t.hit_pf_in_cache && t.hit_source === source
+    ) :+ (io.replinfo.hit_pf_in_cache && io.replinfo.hit_pf_source_in_cache === source))
+    val usefulInMshr = PopCount((0 until MissReqPortCount).map(i =>
+      io.missinfo.hit_pf_in_mshr(i) && io.missinfo.hit_pf_in_mshr_source(i) === source
+    ))
+    val unusedEviction = io.replinfo.pf_useless && io.replinfo.pf_source_useless === source
+    val nackPrefetchRaw = PopCount(io.loadinfo.map(t =>
+      t.nack_prefetch && t.pf_source === source
+    ) :+ (io.maininfo.nack_prefetch && io.maininfo.pf_source === source))
+    val droppedByNack = Mux(io.missinfo.pf_late_in_mshr, 0.U, nackPrefetchRaw)
+
+    XSPerfAccumulate(s"l1pfMatrix_${name}_requests", requests)
+    XSPerfAccumulate(s"l1pfMatrix_${name}_lateInCache", lateInCache)
+    XSPerfAccumulate(s"l1pfMatrix_${name}_lateInMshr", lateInMshr)
+    XSPerfAccumulate(s"l1pfMatrix_${name}_allocatedMshr", allocatedMshr)
+    XSPerfAccumulate(s"l1pfMatrix_${name}_usefulInCache", usefulInCache)
+    XSPerfAccumulate(s"l1pfMatrix_${name}_usefulInMshr", usefulInMshr)
+    XSPerfAccumulate(s"l1pfMatrix_${name}_unusedEviction", unusedEviction)
+    XSPerfAccumulate(s"l1pfMatrix_${name}_droppedByNack", droppedByNack)
+  }
+  // The pre-existing Bloom-filter event has no prefetch-source tag. Retain it
+  // as a cache-wide pollution proxy instead of assigning it to a source.
   // rolling by instr
   XSPerfRolling(
     "L1PrefetchAccuracyIns",
