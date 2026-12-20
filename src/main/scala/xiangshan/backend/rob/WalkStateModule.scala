@@ -39,7 +39,7 @@ import xiangshan.backend.rob.WalkStateModule._
  *   the count and holds the pointers.
  *
  * walkFinished asserts for an empty range or in the final Consume cycle.
- * Once rabWalkEnd and vtypeWalkEnd are also true, stateNormal starts in the
+ * Once rabWalkEnd and vtypeWalkEnd are also true, stateCommit starts in the
  * following cycle. Otherwise, stateWalk holds with zero valid lanes after the
  * final group. redirect.valid and delayedRedirect hold stateWalk, and a new
  * redirect reloads the range and restarts this sequence.
@@ -51,7 +51,7 @@ class WalkStateModule(implicit p: Parameters) extends XSModule with HasCircularQ
   private val s_idle :: s_walk :: Nil = Enum(2)
   private val state = RegInit(s_idle)
   private val stateNext = Wire(chiselTypeOf(state))
-  private val stateNormal = state === s_idle
+  private val stateCommit = state === s_idle
   private val stateWalk = state === s_walk
 
   private val walkRemaining = RegInit(0.U(log2Ceil(RobSize + 1).W))
@@ -111,7 +111,7 @@ class WalkStateModule(implicit p: Parameters) extends XSModule with HasCircularQ
 
   out.ptrVec := walkPtrs
   out.nextPtrVec := walkPtrsNext
-  out.stateNormal := stateNormal
+  out.stateCommit := stateCommit
   out.stateWalk := stateWalk
   out.normalStateNext := stateNext === s_idle
   out.walkRemaining := walkRemaining
@@ -141,7 +141,7 @@ object WalkStateModule {
     val ptrVec = Output(Vec(2 * RobCommitWidth, new RobPtr))
     // Address uses the next pointers before they are registered for Select.
     val nextPtrVec = Output(Vec(2 * RobCommitWidth, new RobPtr))
-    val stateNormal = Output(Bool())
+    val stateCommit = Output(Bool())
     val stateWalk = Output(Bool())
     // Combinational next state for the ROB's transition performance counters.
     val normalStateNext = Output(Bool())

@@ -179,7 +179,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   // The delayed redirect clears younger entries and invalidates the sampled window.
   private val delayedRedirect = RegNext(in.redirect.valid, false.B)
 
-  val stateNormal = walkStateModule.out.stateNormal
+  val stateCommit = walkStateModule.out.stateCommit
   val stateWalk = walkStateModule.out.stateWalk
 
   /**
@@ -400,7 +400,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   // when walkFinished, this is the last cycle or already completed.
   val walkFinished = walkStateModule.out.walkFinished
 
-  val commitWindowValid = stateNormal && deqWindowValid
+  val commitWindowValid = stateCommit && deqWindowValid
   val commitHeadValid = commitWindowValid && commitHeadEntry.valid
 
   /**
@@ -529,7 +529,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
 
   // lock at assertion of deqVlsExcpNeedCommit until condition not assert
   val deqVlsExcpLock = RegInit(false.B)
-  val handleVlsExcp = deqIsVlsExcp && deqVlsCanCommit && !deqVlsExcpLock && stateNormal
+  val handleVlsExcp = deqIsVlsExcp && deqVlsCanCommit && !deqVlsExcpLock && stateCommit
   when(handleVlsExcp) {
     deqVlsExcpLock := true.B
   }.elsewhen(deqPtrVec.head =/= deqPtrVecNext.head) {
@@ -555,7 +555,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   val deqCanFlushPipe = deqHasFlushPipe && (!deqIsVlsFlushPipe || deqVlsCanCommit)
   val lastCycleFlush = RegNext(out.flushOut.valid)
 
-  out.flushOut.valid := stateNormal && commitHeadValid && (intrEnable || deqCanExcp || deqCanFlushPipe) && !lastCycleFlush
+  out.flushOut.valid := stateCommit && commitHeadValid && (intrEnable || deqCanExcp || deqCanFlushPipe) && !lastCycleFlush
   out.flushOut.bits := DontCare
   val flushIsFormer = intrEnable || commitHeadEntry.slotNeedFlush(0)
   val flushBaseIsRVC = Mux(flushIsFormer, commitHeadEntry.slotHeadRvcMask(0), Mux(commitHeadEntry.predTaken, commitHeadEntry.slotHeadRvcMask(1), commitHeadEntry.slotHeadRvcMask(0)))
@@ -600,7 +600,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
    * Exception report to csr
    * Collect exception information like gpaddr, pc, exception Num and other details.
    */
-  val excpHappen = stateNormal && commitHeadValid && (intrEnable || deqCanExcp) && !lastCycleFlush
+  val excpHappen = stateCommit && commitHeadValid && (intrEnable || deqCanExcp) && !lastCycleFlush
   val excpIsFormer = deqExcpIsFormer
   val trapInterrupt = Mux(intrEnable, intrState, 0.U.asTypeOf(new InterruptState))
   out.exception.valid := RegNext(excpHappen)
@@ -701,7 +701,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     in.csr.criticalErrorState || out.trace.blockCommit
 
   // Commit state
-  out.commits.isCommit := stateNormal && !blockCommit
+  out.commits.isCommit := stateCommit && !blockCommit
   val commitEligible = deqEntries.zip(deqPtrVec).map { case (entry, ptr) =>
     // A continuation can add mappings to an existing entry while its old image is cached.
     val addingDest = in.enq.req.zip(enqFireVec).map { case (req, fire) =>
@@ -1586,8 +1586,8 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   XSPerfAccumulate("replay_inst_num", out.flushOut.valid && isFlushPipe && deqHasReplayInst)
 
   private val normalStateNext = walkStateModule.out.normalStateNext
-  XSPerfAccumulate("s_idle_to_idle", stateNormal && normalStateNext)
-  XSPerfAccumulate("s_idle_to_walk", stateNormal && !normalStateNext)
+  XSPerfAccumulate("s_idle_to_idle", stateCommit && normalStateNext)
+  XSPerfAccumulate("s_idle_to_walk", stateCommit && !normalStateNext)
   XSPerfAccumulate("s_walk_to_idle", stateWalk && normalStateNext)
   XSPerfAccumulate("s_walk_to_walk", stateWalk && !normalStateNext)
 
