@@ -75,7 +75,7 @@ case class DCacheParameters
   enMissTrack: Boolean = true,
   missTrackEntries: Int = 16,
   missTrackHashBits: Int = 5,
-  splitDataBanks: Boolean = false
+  splitDataBanks: Boolean = true
 ) extends L1CacheParameters {
   require(missTrackEntries >= 2, "MissTrack needs at least two entries")
   require(missTrackHashBits > 0, "MissTrack hash must be nonempty")
