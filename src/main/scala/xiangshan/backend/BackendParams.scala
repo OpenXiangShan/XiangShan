@@ -695,7 +695,14 @@ object BackendV2SchdParams {
     implicit val schdType: SchedulerType = IntScheduler()
     SchdBlockParams(Seq(
       IssueBlockParams(Seq(
-        ExeUnitParams("ALU0", Seq(AluCfg, CsrCfg, FenceCfg, LinkCfg), Seq(IntWB(port = 0, 0)), Seq(Seq(IntRD(0, 0)), Seq(IntRD(4, 0))), true, 2),
+        ExeUnitParams(
+          "ALU0",
+          Seq(AluCfg, CsrCfg, FenceCfg, LinkCfg),
+          Seq(IntWB(port = 0, 0)),
+          Seq(Seq(IntRD(0, 0)), Seq(IntRD(4, 0))),
+          true,
+          2,
+        ),
         ExeUnitParams("BJU0", Seq(BrhCfg, NJmpCfg), Seq(), Seq(Seq(IntRD(0, 1)), Seq(IntRD(4, 1))))
       ), numEntries = IssueQueueSize, numEnq = 2, numComp = IssueQueueCompEntrySize),
       IssueBlockParams(Seq(
