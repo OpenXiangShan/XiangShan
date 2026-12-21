@@ -8,9 +8,10 @@ import xiangshan.XSModule
 import xiangshan.mem.HasL1PrefetchSourceParameter
 import xiangshan.mem.prefetch.{L1PrefetchStatisticBundle, PrefetcherMonitorParam}
 
-/** Share Stream's validity window, disable threshold and backoff interval. */
+/** Share Stream's window and backoff interval, with a TP-specific unused limit. */
 private[prefetch] class TPMonitorParam extends PrefetcherMonitorParam with HasL1PrefetchSourceParameter {
   override val name = "TP"
+  override val DISABLE_THRESHOLD = 800
   override def isMyType(value: UInt): Bool = value === L1_HW_PREFETCH_TEMPORAL
 }
 

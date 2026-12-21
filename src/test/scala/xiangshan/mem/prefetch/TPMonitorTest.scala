@@ -41,7 +41,7 @@ class TPMonitorTest extends AnyFlatSpec with ChiselSim {
     base.alterPartial { case XSCoreParamsKey => base(XSTileKey).head }
   }
 
-  it should "ignore stale ways on idle lanes and back off at the Stream defaults" in {
+  it should "ignore stale ways on idle lanes and back off at 800 unused TP lines per 1000 outcomes" in {
     implicit val config: Parameters = testParams
     simulate(new TPHitHarness) { dut =>
       val io = dut.io
@@ -64,14 +64,22 @@ class TPMonitorTest extends AnyFlatSpec with ChiselSim {
       io.hits.expect(2.U)
       a.valid.poke(false.B)
       a.bits.way_en.poke(1.U)
-      dut.clock.step(100)
+      // 201 hits and 799 unused lines must finish a healthy window.
+      dut.clock.step(201)
       b.valid.poke(false.B)
       io.unused.poke(true.B)
-      dut.clock.step(899)
+      dut.clock.step(799)
+      io.enable.expect(true.B)
+      // Even 800 unused lines cannot pause TP before the window closes.
+      dut.clock.step(800)
+      io.enable.expect(true.B)
+      io.unused.poke(false.B)
+      b.valid.poke(true.B)
+      dut.clock.step(199)
       io.enable.expect(true.B)
       dut.clock.step()
       io.enable.expect(false.B)
-      io.unused.poke(false.B)
+      b.valid.poke(false.B)
       dut.clock.step(99999)
       io.enable.expect(false.B)
       dut.clock.step()
