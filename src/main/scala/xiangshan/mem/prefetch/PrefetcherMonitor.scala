@@ -45,9 +45,19 @@ class MissPrefetchStatBundle()(implicit p: Parameters) extends XSBundle with Has
   val prefetch_miss = Bool() // from missqueue, pf req allocate a new mshr
   val pf_source = UInt(L1PfSourceBits.W)
 
-  val hit_pf_in_mshr = UInt(MissReqPortCount.W) // from missqueue, demand miss match a existing pf mshr, then clear pf flag
+  val hit_pf_in_mshr = UInt(MissReqPortCount.W) // count of demand ports matching an existing prefetch
+  val hit_pf_in_mshr_valid = Vec(MissReqPortCount, Bool())
   val hit_pf_in_mshr_source = Vec(MissReqPortCount, UInt(L1PfSourceBits.W)) // from missqueue, the pf source of demand miss matched
   val load_miss = UInt(MissReqPortCount.W) // from missqueue, load demand miss allocate a new mshr
+
+  def setUsefulHits(matchesByPort: Seq[Seq[(Bool, UInt)]]): Unit = {
+    require(matchesByPort.size == MissReqPortCount)
+    for ((matches, port) <- matchesByPort.zipWithIndex) {
+      hit_pf_in_mshr_valid(port) := VecInit(matches.map(_._1)).asUInt.orR
+      hit_pf_in_mshr_source(port) := ParallelMux(matches)
+    }
+    hit_pf_in_mshr := PopCount(hit_pf_in_mshr_valid)
+  }
 }
 
 class PrefetcherMonitorBundle()(implicit p: Parameters) extends XSBundle with HasL1PrefetchSourceParameter {
@@ -148,7 +158,7 @@ class PrefetcherMonitor()(implicit p: Parameters) extends XSModule with HasStrea
       t.hit_pf_in_cache && t.hit_source === source
     ) :+ (io.replinfo.hit_pf_in_cache && io.replinfo.hit_pf_source_in_cache === source))
     val usefulInMshr = PopCount((0 until MissReqPortCount).map(i =>
-      io.missinfo.hit_pf_in_mshr(i) && io.missinfo.hit_pf_in_mshr_source(i) === source
+      io.missinfo.hit_pf_in_mshr_valid(i) && io.missinfo.hit_pf_in_mshr_source(i) === source
     ))
     val unusedEviction = io.replinfo.pf_useless && io.replinfo.pf_source_useless === source
     val nackPrefetchRaw = PopCount(io.loadinfo.map(t =>
@@ -249,7 +259,10 @@ class L1PrefetchMonitor(param : PrefetcherMonitorParam)(implicit p: Parameters) 
   val hit_pf_in_cache = PopCount(io.prefetch_info.loadinfo.map(t => t.hit_pf_in_cache && param.isMyType(t.hit_source)) ++ Seq(io.prefetch_info.maininfo.hit_pf_in_cache && param.isMyType(io.prefetch_info.replinfo.hit_pf_source_in_cache)))
   val pf_useless = io.prefetch_info.replinfo.pf_useless && param.isMyType(io.prefetch_info.replinfo.pf_source_useless)
   val prefetch_miss = io.prefetch_info.missinfo.prefetch_miss && param.isMyType(io.prefetch_info.missinfo.pf_source)
-  val hit_pf_in_mshr = PopCount((0 until MissReqPortCount).map(i => io.prefetch_info.missinfo.hit_pf_in_mshr(i) && param.isMyType(io.prefetch_info.missinfo.hit_pf_in_mshr_source(i))))
+  val hit_pf_in_mshr = PopCount((0 until MissReqPortCount).map(i =>
+    io.prefetch_info.missinfo.hit_pf_in_mshr_valid(i) &&
+      param.isMyType(io.prefetch_info.missinfo.hit_pf_in_mshr_source(i))
+  ))
   val hit_pf = hit_pf_in_cache + hit_pf_in_mshr
   val pf_late = pf_late_in_cache.asUInt + pf_late_in_mshr
 
