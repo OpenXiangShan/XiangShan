@@ -93,6 +93,8 @@ object IntRTypePattern {
   def apply()(implicit rawInst: BitPat): IntRTypePattern = new IntRTypePattern
 }
 
+case class CoreExtPattern()(implicit rawInst: BitPat) extends IntRTypePattern
+
 case class MopInstPattern()(implicit rawInst: BitPat) extends IntRTypePattern
 
 sealed class IntITypePattern(implicit rawInst: BitPat) extends IntInstPattern
@@ -371,7 +373,7 @@ object InstPattern {
           case "001" | "010" | "011" => FpITypeLoadInstPattern()
           case _ => null
         }
-      case CUSTOM_0 => null
+      case CUSTOM_0 | CUSTOM_1 | CUSTOM_2 | CUSTOM_3 => CoreExtPattern()
       case MSIC_MEM =>
         func3.rawString match {
           case "000" => FenceInstPattern() // FENCE
@@ -399,7 +401,6 @@ object InstPattern {
           case "001" | "010" | "011" => FpSTypeInstPattern()
           case _ => null
         }
-      case CUSTOM_1 => null
       case AMO =>
         funct5.rawString match {
           case "00010" => AmoLrInstPattern()
@@ -436,7 +437,6 @@ object InstPattern {
           case "111" => VecConfigInstPattern()
           case _ => VecArithInstPattern()
         }
-      case CUSTOM_2 => null
       case INST48b_1 => null
 
       // inst[6:5] == b"11"
@@ -478,7 +478,6 @@ object InstPattern {
           case _ => CSRInstPattern()
         }
       case OP_VE => VecCryptoVVVVPattern()
-      case CUSTOM_3 => null
       case INSTge80b => null
       case _ => throw new IllegalArgumentException(s"The opcode7(${opcode5.rawString}) of inst${rawInst.rawString} is unknown")
     }

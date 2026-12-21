@@ -17,10 +17,10 @@
 package xiangshan.ext
 
 import chisel3._
-import chisel3.util.{BitPat, DecoupledIO, ValidIO}
+import chisel3.util.{DecoupledIO, ValidIO}
 import org.chipsalliance.cde.config.{Config, Field, Parameters}
 import xiangshan.{FuOpType, Redirect, TlbCsrBundle, XSBundle, XSCoreBase, XSCoreImp, XSTile, XSTileKey}
-import xiangshan.backend.fu.FuType
+import xiangshan.backend.decode.isa.Extensions.CustomExt
 import xiangshan.backend.rob.RobPtr
 import xiangshan.cache.mmu.TlbPtwIO
 
@@ -97,19 +97,6 @@ class CoreExtIO(
   }
 }
 
-/** Strongly-typed decode row injected by a CoreExtPlugin into DecodeChannels. */
-case class ExtDecodeRow(
-  pat:           BitPat,
-  fuType:        FuType.OHType,
-  fuOpType:      Int,
-  src1Ren:       Boolean,
-  src2Ren:       Boolean,
-  rfWen:         Boolean,
-  waitForward:   Boolean,
-  blockBackward: Boolean,
-  flushPipe:     Boolean,
-)
-
 trait CoreExtPlugin {
   def name: String
 
@@ -119,8 +106,8 @@ trait CoreExtPlugin {
   /** Whether to enable an additional L2TLB/PTW client port for this plugin */
   def enableL2TlbPort: Boolean = false
 
-  /** Inject instruction decode truth table rows into DecodeChannels. */
-  def decodeTable(implicit p: Parameters): Seq[ExtDecodeRow] = Nil
+  /** Register custom instructions for SimpleDecodeChannel. */
+  def isaExtensions(implicit p: Parameters): Seq[CustomExt] = Nil
 
   /** Lifecycle hook 1: called at the end of XSCoreBase LazyModule body (e.g., creating BundleBridge nodes). */
   def onCoreLazyElaborated(core: XSCoreBase)(implicit p: Parameters): Unit = {}
@@ -149,46 +136,6 @@ class WithCoreExtPlugin(plugin: CoreExtPlugin) extends Config((_, _, up) => {
     )
   }
 })
-
-object ExtDecodeHelper {
-  import chisel3.util._
-  import xiangshan.backend.vector.Decoder.DecodeChannelOutput
-  import xiangshan.backend.vector.Decoder.Types.{DecodeSelImm, DecodeSrcType}
-
-  def decode(raw: UInt, rows: Seq[ExtDecodeRow]): ValidIO[DecodeChannelOutput] = {
-    val out = Wire(ValidIO(new DecodeChannelOutput))
-    if (rows.isEmpty) {
-      out.valid := false.B
-      out.bits  := 0.U.asTypeOf(new DecodeChannelOutput)
-    } else {
-      val hits = rows.map(r => raw === r.pat)
-      val uop  = WireInit(0.U.asTypeOf(new DecodeChannelOutput))
-      uop.fuType         := Mux1H(hits.zip(rows.map(_.fuType.U)))
-      uop.opcode         := Mux1H(hits.zip(rows.map(_.fuOpType.U(9.W))))
-      uop.src1Ren        := Mux1H(hits.zip(rows.map(_.src1Ren.B)))
-      uop.src1Type.value := DecodeSrcType.GP
-      uop.src2Ren        := Mux1H(hits.zip(rows.map(_.src2Ren.B)))
-      uop.src2Type.value := DecodeSrcType.GP
-      uop.lsrc1          := raw(19, 15)
-      uop.lsrc2          := raw(24, 20)
-      uop.ldest          := raw(11, 7)
-      uop.gpWen          := Mux1H(hits.zip(rows.map(_.rfWen.B))) && (raw(11, 7) =/= 0.U)
-      uop.noSpec         := Mux1H(hits.zip(rows.map(_.waitForward.B)))
-      uop.blockBack      := Mux1H(hits.zip(rows.map(_.blockBackward.B)))
-      uop.flushPipe      := Mux1H(hits.zip(rows.map(_.flushPipe.B)))
-      uop.selImm.valid   := true.B
-      // Reuse existing 32-bit pass-through Imm_LUI32 to carry raw inst[31:7] (upper 7 bits stay 0)
-      uop.selImm.bits    := DecodeSelImm.LUI32
-      uop.imm            := raw(31, 7)
-      uop.canRobCompress := false.B
-      uop.isFirstUop     := true.B
-      uop.isLastUop      := true.B
-      out.valid          := VecInit(hits).asUInt.orR
-      out.bits           := uop
-    }
-    out
-  }
-}
 
 /** Encapsulates XSCoreImp-level CoreExtIO aggregation and per-plugin dispatch. */
 object ExtCoreHelper {

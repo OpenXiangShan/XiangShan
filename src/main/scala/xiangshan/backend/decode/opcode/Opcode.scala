@@ -85,6 +85,8 @@ object Opcode {
 
   implicit def castToBitPat(op: Opcode): BitPat = op.encode
 
+  abstract class ExtProxyOpcodes extends Opcodes
+
   object AluOpcodes extends Opcodes {
     // slliuw: ZEXT(src1[31:0]) << shamt
     // sll:     src1 << src2

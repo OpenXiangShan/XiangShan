@@ -6,6 +6,7 @@ import xiangshan.backend.decode.isa.CustomInstructions.XSTrapType
 import xiangshan.backend.decode.isa.Instructions._
 import xiangshan.backend.decode.opcode.Opcode.Opcode
 import xiangshan.backend.vector.Decoder.Uop.ScalaUopTable._
+import xiangshan.ext.CoreExtPluginsKey
 import xiangshan.XSCoreParamsKey
 
 object Extensions {
@@ -159,6 +160,8 @@ object Extensions {
 
   case object XSTrap extends UnprivExt(Seq(XSTrapType), tableXSTrap)
 
+  class CustomExt(types: Seq[InstType], table: Map[BitPat, Seq[Opcode]]) extends UnprivExt(types, table)
+
   def extensions(implicit p: Parameters): Seq[ExtBase] = Seq(
     I, M, A, F, D, Zicsr,
     Sdext, Smrnmi, System, S, Svinval,
@@ -173,7 +176,8 @@ object Extensions {
     Zifencei, Zimop, Zknd, Zkne, Zknh, Zksed, Zksh,
     // Zcb, Zcmop,
     ZfaF, ZfaD, ZfaZfh, Zfh, Zfhmin, ZfhminD,
-  ) ++ Option.when(p(XSCoreParamsKey).HasMptCheck && !p(XSCoreParamsKey).HasBitmapCheck)(Smmtt).toSeq
+  ) ++ Option.when(p(XSCoreParamsKey).HasMptCheck && !p(XSCoreParamsKey).HasBitmapCheck)(Smmtt).toSeq ++
+    (if (p(XSCoreParamsKey).HasExtExec) p(CoreExtPluginsKey).flatMap(_.isaExtensions) else Nil)
 
   trait HasInst { self: ExtBase =>
     val types: Seq[InstType]
