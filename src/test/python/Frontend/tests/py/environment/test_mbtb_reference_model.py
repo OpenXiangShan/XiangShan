@@ -163,3 +163,17 @@ def test_mbtb_direction_is_certain_after_three_same_outcomes():
     model.train(pc, target=0x80000080, branch_type=1, ras_action=0, taken=False)
     assert model.predict(pc)[0].direction_known is True
     assert model.predict(pc)[0].taken is False
+
+
+def test_mbtb_indirect_jump_to_sequential_pc_updates_target():
+    model = MbtbReferenceModel()
+    pc = 0x800007DC
+    for target in (0x800007E8, 0x800007F2, 0x800007FC, 0x80000806):
+        model.train(pc, target=target, branch_type=3, ras_action=0)
+        model.observe_metadata(pc, 0x800007C6, (target, 3, 0))
+
+    # CoreMark c.jr a5 targets PC + 2 with taken clear on the training bus.
+    model.train(pc, target=pc + 2, branch_type=3, ras_action=0, taken=False)
+    assert model.predict(0x800007A0)[0].target == pc + 2
+    model.observe_metadata(pc, 0x800007A0, (pc + 2, 3, 0))
+    assert model.allowed_metadata(pc, 0x800007A0) == ((pc + 2, 3, 0),)

@@ -95,6 +95,8 @@ class MbtbReferenceModel:
     ) -> None:
         if branch_type not in (1, 2, 3):
             return
+        # Only conditional branches use taken=False to suppress target writes.
+        taken = branch_type != 1 or taken
         set_index = self.set_index(cfi_pc)
         way = self._find_way(cfi_pc)
         previous = self.entries.get((set_index, way)) if way is not None else None

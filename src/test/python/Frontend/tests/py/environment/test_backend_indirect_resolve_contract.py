@@ -125,3 +125,17 @@ def test_direct_resolve_does_not_acquire_indirect_successor_wait():
     model, resolve = _fixture(instruction=0x1C00006F)
     resolve.branch_type = 2
     assert len(model._ready_resolves_for_cycle()) == 1
+
+
+@pytest.mark.parametrize("instruction,is_rvc", [(0x30067, False), (0x8782, True)])
+def test_indirect_redirect_to_sequential_pc_stays_taken(instruction, is_rvc):
+    target = 0x80000140 + (2 if is_rvc else 4)
+    model, resolve = _fixture(instruction=instruction, is_rvc=is_rvc, target=target)
+    _successor(model, 0x80000806, correct=False)
+    model._begin_active_wrong_path_episode(
+        origin_index=1, target_pc=target,
+        redirect_context=model._build_redirect_context_from_queue_entry(0, model._cfvec_queue[0]),
+    )
+
+    assert resolve.mispredict and resolve.taken
+    assert model.pending_events[0].payload["taken"] == 1

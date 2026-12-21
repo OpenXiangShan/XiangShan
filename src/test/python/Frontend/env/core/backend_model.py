@@ -550,22 +550,24 @@ class BackendModel:
             == driven_signature
         )
 
+    def _redirect_taken(self, target_pc: int, redirect_context: dict) -> bool:
+        # JAL and JALR are taken even when they land on the sequential PC.
+        return int(redirect_context["branch_type"]) in (2, 3) or int(target_pc) != self._sequential_next_pc(
+            redirect_context["pc"], redirect_context["is_rvc"]
+        )
+
     def _expected_recovery_ftq_from_context(
         self,
         target_pc: int,
         redirect_context: dict,
     ) -> tuple[int, int]:
-        redirect_pc = int(redirect_context["pc"])
         redirect_is_rvc = bool(redirect_context["is_rvc"])
-        redirect_taken = int(target_pc) != int(
-            self._sequential_next_pc(int(redirect_pc), bool(redirect_is_rvc))
-        )
         return self._expected_recovery_ftq_for_redirect(
             ftq_flag=int(redirect_context["ftq_flag"]),
             ftq_value=int(redirect_context["ftq_value"]),
             ftq_offset=int(redirect_context["ftq_offset"]),
             is_rvc=bool(redirect_is_rvc),
-            taken=bool(redirect_taken),
+            taken=self._redirect_taken(target_pc, redirect_context),
             flush_itself=False,
         )
 
@@ -1711,11 +1713,7 @@ class BackendModel:
         if self._has_pending_redirect_for_target(int(redirect_target_pc)):
             return False
         redirect_pc = int(redirect_context["pc"])
-        redirect_is_rvc = bool(redirect_context["is_rvc"])
-        redirect_taken = int(
-            int(redirect_target_pc)
-            != int(self._sequential_next_pc(int(redirect_pc), bool(redirect_is_rvc)))
-        )
+        redirect_taken = self._redirect_taken(redirect_target_pc, redirect_context)
         redirect_context_queue_index = redirect_context.get("queue_index")
         if redirect_context_queue_index is not None:
             for resolve_entry in self._pending_resolves:
