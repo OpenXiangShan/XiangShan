@@ -1025,7 +1025,7 @@ class LoadUnit(implicit p: Parameters) extends XSModule
   s1_out.rep_info.debug    := s1_in.uop.debugInfo
   s1_out.rep_info.nuke     := s1_nuke && !s1_sw_prf
   s1_out.delayedLoadError  := s1_dly_err
-  s1_out.nc := (s1_nc || Pbmt.isNC(s1_pbmt)) && !s1_prf
+  s1_out.nc := s1_nc || Pbmt.isNC(s1_pbmt)
   s1_out.mmio := Pbmt.isIO(s1_pbmt)
 
   when (s1_nc_with_data) {
@@ -1371,7 +1371,7 @@ class LoadUnit(implicit p: Parameters) extends XSModule
 
   val s2_fwd_vp_match_invalid = io.lsq.forward.matchInvalid || io.sbuffer.matchInvalid || io.ubuffer.matchInvalid
   val s2_vp_match_fail = s2_fwd_vp_match_invalid && s2_troublem
-  val s2_safe_wakeup = !s2_out.rep_info.need_rep && !s2_mmio && (!s2_in.nc || s2_nc_with_data) && !s2_mis_align && !s2_real_exception // don't need to replay and is not a mmio\misalign no data
+  val s2_safe_wakeup = !s2_out.rep_info.need_rep && !s2_mmio && (!s2_in.nc || s2_nc_with_data || s2_prf) && !s2_mis_align && !s2_real_exception // don't need to replay and is not a mmio\misalign no data
   val s2_safe_writeback = s2_real_exception || s2_safe_wakeup || s2_vp_match_fail
 
   // ld-ld violation require
@@ -1423,7 +1423,7 @@ class LoadUnit(implicit p: Parameters) extends XSModule
   //
   s2_out                     := s2_in
   s2_out.uop.fpWen           := s2_in.uop.fpWen
-  s2_out.nc                  := s2_in.nc
+  s2_out.nc                  := s2_in.nc && !s2_prf
   s2_out.mmio                := s2_mmio
   s2_out.memBackTypeMM       := s2_memBackTypeMM
   s2_out.isMisalign          := s2_isMisalign
