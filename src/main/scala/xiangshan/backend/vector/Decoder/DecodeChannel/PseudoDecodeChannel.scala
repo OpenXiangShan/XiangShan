@@ -27,7 +27,6 @@ import xiangshan.backend.vector.util.Select.Mux1HLookUp
 import xiangshan.backend.vector.util.Verilog
 import xiangshan.backend.vector.HasVectorSettings
 import xiangshan.backend.decode.ImmUnion
-import xiangshan.ext.{CoreExtPluginsKey, ExtDecodeHelper}
 
 import scala.collection.SeqMap
 import scala.language.implicitConversions
@@ -45,9 +44,7 @@ class PseudoDecodeChannel(
 
   val instBitFields: XSInstBitFields = in.rawInst.asTypeOf(new XSInstBitFields)
 
-  private val hasExtExec = p(XSCoreParamsKey).HasExtExec
-  private val extRows = Option.when(hasExtExec)(p(CoreExtPluginsKey).flatMap(_.decodeTable)).getOrElse(Nil)
-  val patterns = instSeq ++ extRows.map(r => PseudoInstPattern(r.pat))
+  val patterns = instSeq
 
   val fields = Seq(
     legalField,
@@ -68,7 +65,7 @@ class PseudoDecodeChannel(
     isJrField,
   )
 
-  val table = new DecodeTable(patterns, ExtDecodeHelper.mergePseudoFields(fields, extRows))
+  val table = new DecodeTable(patterns, fields)
 
   val bundle = table.decode(in.rawInst)
 
@@ -84,8 +81,6 @@ class PseudoDecodeChannel(
       DecodeSelImm.CSRRVLENB -> (VLEN / 8).U,
       DecodeSelImm.S         -> ImmUnion.S.minBitsFromInstr(in.rawInst).ensuring(_.getWidth == ImmUnion.S.len),
       DecodeSelImm.Z         -> ImmUnion.Z.minBitsFromInstr(in.rawInst).ensuring(_.getWidth == ImmUnion.Z.len),
-    ) ++ Option.when(hasExtExec)(
-      DecodeSelImm.LUI32     -> in.rawInst(31, 7),
     )
   )
 
