@@ -508,7 +508,7 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   private val t1_thresholdUpdateDecVec = WireInit(VecInit.fill(NumWays)(false.B))
   private val t1_writeThresVec         = VecInit.tabulate(NumWays)(_ => ThresholdCounter.Init)
 
-  // Bias trains on all SC errors and scores at/below the prediction-time gate.
+  // All tables train on SC errors and scores at/below the prediction-time gate.
   private val t1_scWrong = VecInit(t1_branchesScIdxVec.zip(t1_writeTakenVec).map { case (lane, taken) =>
     t1_meta.scPred(lane) =/= taken
   })
@@ -516,20 +516,20 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
     t1_writeValidVec(i) && t1_meta.tagePredValid(lane) && (t1_scWrong(i) || !t1_meta.sumAboveThres(lane))
   })
 
-  // SC4-C: pair below-gate, jointly correct predictions only for high-confidence providers.
-  // Each set bit carries one unpaired sample across resolve batches and rolling windows.
+  // In DefaultConfig the even SC sum gives the same effective gates throughout [832, 863].
+  // All slots in a resolve batch use the way's pre-update threshold.
+  private def nearFloor(value: UInt): Bool = value < (MinThreshold + 32).U
+  private val t1_nearFloor = VecInit(scThreshold.map(entry => nearFloor(entry.value)))
   private val thresholdDecPending = RegInit(0.U(NumWays.W))
   private val t1_halfDec = VecInit(t1_branchesScIdxVec.zipWithIndex.map { case (lane, i) =>
-    t1_updateCandidate(i) && !t1_scWrong(i) && t1_tageCtr(lane).isSaturate && t1_mbtbConditional(lane) &&
-    t1_baselineTaken(lane) === t1_writeTakenVec(i)
+    t1_nearFloor(t1_branchesWayIdxVec(i)) && t1_updateCandidate(i) && !t1_scWrong(i) &&
+    t1_tageCtr(lane).isSaturate && t1_mbtbConditional(lane) && t1_baselineTaken(lane) === t1_writeTakenVec(i)
   })
   private val t1_halfDecMasks = t1_branchesWayIdxVec.zip(t1_halfDec).map { case (way, halfDec) =>
     Mux(halfDec, UIntToOH(way, NumWays), 0.U(NumWays.W))
   }
-  private val thresholdDecPendingNext = thresholdDecPending ^ ParallelXOR(t1_halfDecMasks)
-  thresholdDecPending := thresholdDecPendingNext
 
-  // The second high-confidence sample in the same way issues the decrement.
+  // Every second eligible sample in the same way issues a decrement, in slot order.
   private val t1_needThresholdUpdate = VecInit(t1_branchesWayIdxVec.zipWithIndex.map { case (way, i) =>
     val pendingBefore = ParallelXOR(thresholdDecPending +: t1_halfDecMasks.take(i))
     t1_updateCandidate(i) && (!t1_halfDec(i) || pendingBefore(way))
@@ -561,13 +561,18 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   }
   dontTouch(t1_writeThresVec)
 
+  // Discard an unpaired sample when its way leaves the floor interval.
+  private val nextNearFloor = VecInit(t1_writeThresVec.map(entry => nearFloor(entry.value))).asUInt
+  private val thresholdDecPendingNext = (thresholdDecPending ^ ParallelXOR(t1_halfDecMasks)) & nextNearFloor
+  thresholdDecPending := thresholdDecPendingNext
+
   // calculate new path table entries
   private val t1_writePathEntryVec = WireInit(
     VecInit.fill(NumPathTables)(VecInit.fill(NumWays)(0.U.asTypeOf(new ScEntry())))
   )
   t1_oldPathEntries.zip(t1_writePathEntryVec).foreach {
     case (oldEntries: Vec[ScEntry], writeEntries: Vec[ScEntry]) =>
-      writeEntries := updateEntry(oldEntries, t1_writeValidVec, t1_writeTakenVec, t1_branchesWayIdxVec)
+      writeEntries := updateEntry(oldEntries, t1_updateCandidate, t1_writeTakenVec, t1_branchesWayIdxVec)
   }
   dontTouch(t1_writePathEntryVec)
 
@@ -577,7 +582,7 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   )
   t1_oldGlobalEntries.zip(t1_writeGlobalEntryVec).foreach {
     case (oldEntries: Vec[ScEntry], writeEntries: Vec[ScEntry]) =>
-      writeEntries := updateEntry(oldEntries, t1_writeValidVec, t1_writeTakenVec, t1_branchesWayIdxVec)
+      writeEntries := updateEntry(oldEntries, t1_updateCandidate, t1_writeTakenVec, t1_branchesWayIdxVec)
   }
 
   private val t1_writeBWEntryVec = WireInit(
@@ -585,12 +590,12 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   )
   t1_oldBWEntries.zip(t1_writeBWEntryVec).foreach {
     case (oldEntries: Vec[ScEntry], writeEntries: Vec[ScEntry]) =>
-      writeEntries := updateEntry(oldEntries, t1_writeValidVec, t1_writeTakenVec, t1_branchesWayIdxVec)
+      writeEntries := updateEntry(oldEntries, t1_updateCandidate, t1_writeTakenVec, t1_branchesWayIdxVec)
   }
 
   private val t1_writeImliEntryVec = updateEntry(
     t1_oldImliEntries,
-    t1_writeValidVec,
+    t1_updateCandidate,
     t1_writeTakenVec,
     t1_branchesWayIdxVec
   )
@@ -606,7 +611,6 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   t1_writeTakenVec.zip(t1_branchesWayIdxVec).zip(t1_branchesScIdxVec).zipWithIndex.foreach {
     case (((taken, writeIdx), oldIdx), i) =>
       val biasWayIdx = Cat(writeIdx, t1_oldBiasLowBits(oldIdx))
-      // Only history tables reinforce a correct SC override above the threshold.
       writeBiasWayMask(i)(biasWayIdx) := t1_updateCandidate(i)
       writeBiasDirMask(i)(biasWayIdx) := taken
   }

@@ -83,12 +83,11 @@ trait HasScParameters extends HasBpuParameters {
   def BackwardTableInfos: Seq[ScTableInfo] = scParameters.BackwardTableInfos
   def NumBWTables:        Int              = BackwardTableInfos.length
 
-  // SC4-A lowers the minimum LowConf gate to NumTables (8 in DefaultConfig).
-  // The value of ctr saturation is 63.
-  // If all ctrs are saturated, the corresponding Threshold should be (NumTables * 63) << 4(threshold >> 3 + highConf threshold >> 1)
+  // The minimum LowConf gate is NumTables + 5 (13 in DefaultConfig).
+  // Cap the HighConf gate (Threshold >> 4) at half the maximum score (252 in DefaultConfig).
   def NumTables:     Int = NumPathTables + NumGlobalTables + NumBiasTable + NumBWTables + NumImliTable
-  def MinThreshold:  Int = NumTables << 6
-  def MaxThreshold:  Int = min((NumTables * 63) << 4, (1 << ThresholdWidth) - 1)
+  def MinThreshold:  Int = (NumTables + 5) << 6
+  def MaxThreshold:  Int = min((NumTables * 63) << 3, (1 << ThresholdWidth) - 1)
   def ThresholdInit: Int = scParameters.ThresholdInit
   require(
     ThresholdInit >= MinThreshold && ThresholdInit <= MaxThreshold,

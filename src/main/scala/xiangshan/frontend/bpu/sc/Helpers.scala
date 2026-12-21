@@ -63,7 +63,7 @@ trait Helpers extends HasScParameters with PhrHelper {
   def aboveThreshold(scSum: SInt, threshold: UInt): Bool =
     ((scSum > threshold.zext) && pos(scSum)) || ((scSum < -threshold.zext) && neg(scSum))
 
-  // t0 selects all table training requests, including correct SC overrides of the provider.
+  // The caller supplies the per-branch training mask after the prediction-time gate check.
   def updateEntry(
       oldEntries:    Vec[ScEntry],
       writeValidVec: Vec[Bool],
