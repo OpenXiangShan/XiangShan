@@ -180,7 +180,7 @@ class TLB(Width: Int, nRespDups: Int = 1, q: TLBParameters)(implicit p: Paramete
   entries.io.pfClear := pfClear
   entries.io.w_apply(refill, ptw.resp.bits)
   for (i <- 0 until Width) {
-    entries.io.r.req(i).valid := io.requestor(i).req.valid
+    entries.io.r.req(i).valid := io.requestor(i).req.valid && !(preCheck(i).preFault.pf || preCheck(i).preFault.gpf || preCheck(i).preFault.af)
     entries.io.r.req(i).bits := preCheck(i).query
     // TODO: RegNext enable:req.valid
     resp(i).bits.debug.isFirstIssue := RegEnable(req(i).bits.debug.isFirstIssue, req(i).valid)
@@ -302,11 +302,12 @@ class TLB(Width: Int, nRespDups: Int = 1, q: TLBParameters)(implicit p: Paramete
     }
 
     val result = Wire(new TlbReadResult(nRespDups))
-    result.hit := storage.hit || bypass.hit
-    result.miss := (!result.hit && enable) || hasGpf(i) && !bypass.hit &&
+    val preFault = RegNext(preCheck(i).preFault.pf || preCheck(i).preFault.gpf || preCheck(i).preFault.af)
+    result.hit := (storage.hit || bypass.hit) && !preFault
+    result.miss := ((!result.hit && enable) || hasGpf(i) && !bypass.hit &&
       !(resp_gpa_refill && need_gpa_req_match) && !isOnlys2xlate &&
       !fromHwPrefetch && !lastCycleRedirect ||
-      (if (HasMptCheck) mptOnlyEnable.get && !result.hit else false.B) // for mpt only either hit or miss
+      (if (HasMptCheck) mptOnlyEnable.get && !result.hit else false.B)) && !preFault // for mpt only either hit or miss
     result.hit.suggestName(s"hit_read_${i}")
     result.miss.suggestName(s"miss_read_${i}")
 
@@ -352,7 +353,7 @@ class TLB(Width: Int, nRespDups: Int = 1, q: TLBParameters)(implicit p: Paramete
     resp(i).bits.miss := result.miss
     resp(i).bits.ptwBack := ptw.resp.fire
     resp(i).bits.memidx := RegEnable(req_in(i).bits.memidx, req_in(i).valid)
-    resp(i).bits.fastMiss := !result.hit && enable
+    resp(i).bits.fastMiss := !result.hit && enable && !preFault
 
     XSDebug(req_out_v(i), p"(${i.U}) hit:${result.hit} miss:${result.miss} ppn:${Hexadecimal(ppn(0))} perm:${result.perm(0)}\n")
     result
