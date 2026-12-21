@@ -133,6 +133,7 @@ class CompressUnit(implicit p: Parameters) extends XSModule{
       FuType.isFence(x.bits.fuType) ||
       FuType.isAMO(x.bits.fuType) ||
       isCbo ||
+      x.bits.isSoftPrefetch ||
       cannotCompress ||
       slotNeedsFlush
     )

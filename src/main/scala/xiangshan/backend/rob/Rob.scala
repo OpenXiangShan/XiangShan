@@ -1027,7 +1027,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     val realDestEnqNum = PopCount(enqNeedWriteRFSeq.zip(uopCanEnqSeq).map { case (writeFlag, valid) => writeFlag && valid })
     when(!deqBankRdataUpdate(i).valid && instCanEnqFlag) {
       deqBankRdataUpdate(i).realDestSize := realDestEnqNum
-    }.elsewhen(deqBankRdataUpdate(i).valid && instCanEnqFlag) {
+    }.elsewhen(deqBankRdataUpdate(i).valid && Cat(uopCanEnqSeq).orR) {
       deqBankRdataUpdate(i).realDestSize := deqBankRdata(i).realDestSize + realDestEnqNum
     }
     val enqFormerNumWb = Mux1H(enqHeadOH, enqFormerNumWbVec)
