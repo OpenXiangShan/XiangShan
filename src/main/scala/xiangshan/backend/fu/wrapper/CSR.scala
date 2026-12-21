@@ -325,6 +325,9 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
   tlb.mPBMTE := csrMod.io.tlb.mPBMTE
   tlb.hPBMTE := csrMod.io.tlb.hPBMTE
 
+  // custom TLB behavior controls
+  tlb.pfRefresh.enable := csrMod.io.tlb.pfRefreshEnable
+
   // pointer masking extension
   tlb.pmm := csrMod.io.tlb.pmm
 
@@ -365,7 +368,7 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
   /** initialize NewCSR's io_out_ready from wrapper's io */
   csrMod.io.out.ready := io.out.ready
 
-  io.out.bits.res.redirect.get.valid := io.out.valid && isXRetReg
+  io.out.bits.res.redirect.get.valid := io.out.valid && isXRetReg && !csrMod.io.out.bits.EX_II && !csrMod.io.out.bits.EX_VI
   val redirect = io.out.bits.res.redirect.get.bits
   redirect := 0.U.asTypeOf(redirect)
   redirect.level := RedirectLevel.flushAfter

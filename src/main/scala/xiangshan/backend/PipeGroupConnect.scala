@@ -39,9 +39,6 @@ class StoreBubbleReason(reasonW: Int) extends Module {
   bubbleValidReg := bubblevalidNext
   bubbleReasonReg := bubbleReasonNext
 
-  dontTouch(bubbleValidReg)
-  dontTouch(bubbleReasonReg)
-
   io.outReason := Mux(io.bubbleValid && !bubbleValidReg, io.bubbleReason, bubbleReasonReg)
   io.outReasonValid := bubbleValidReg || io.bubbleValid
 }

@@ -169,17 +169,18 @@ class ICachePrefetchPipe(implicit p: Parameters) extends ICacheModule
   private val itlbVAddr  = Mux(s1_needItlb, s1_req(0).startVAddr, s0_req(0).startVAddr)
   private val itlbFullVa = itlbVAddr.signExt(XLEN).toUInt
 
-  toItlb.valid             := s1_needItlb || s0_valid
-  toItlb.bits              := DontCare
-  toItlb.bits.size         := 1.U
-  toItlb.bits.vaddr        := itlbVAddr.toUInt(VAddrBits - 1, 0)
-  toItlb.bits.debug.pc     := itlbFullVa
-  toItlb.bits.cmd          := TlbCmd.exec
-  toItlb.bits.no_translate := false.B
-  toItlb.bits.fullva       := itlbFullVa
-  toItlb.bits.checkfullva  := true.B
-  fromItlb.ready           := true.B
-  io.itlb.req_kill         := false.B
+  toItlb.valid               := s1_needItlb || s0_valid
+  toItlb.bits                := DontCare
+  toItlb.bits.size           := 1.U
+  toItlb.bits.vaddr          := itlbVAddr.toUInt(VAddrBits - 1, 0)
+  toItlb.bits.debug.pc       := itlbFullVa
+  toItlb.bits.cmd            := TlbCmd.exec
+  toItlb.bits.fromHwPrefetch := false.B
+  toItlb.bits.no_translate   := false.B
+  toItlb.bits.fullva         := itlbFullVa
+  toItlb.bits.checkfullva    := true.B
+  fromItlb.ready             := true.B
+  io.itlb.req_kill           := false.B
 
   /**
     ******************************************************************************
@@ -317,8 +318,9 @@ class ICachePrefetchPipe(implicit p: Parameters) extends ICacheModule
 
   toWayLookup.bits.blocks.zipWithIndex.foreach { case (block, i) =>
     // first block is always valid, the second block is valid only if we can do 2-prefetch
+    // also drop the second block when exception detected, the first block will redirect anyway
     block.valid :=
-      (if (i == 0) true.B else s1_req(i).source.inStream && s1_twoPrefetchCase.valid)
+      (if (i == 0) true.B else s1_req(i).source.inStream && s1_twoPrefetchCase.valid && !s1_itlbException.hasException)
 
     block.bits.ftqIdx            := s1_req(i).ftqIdx
     block.bits.entry.vSetIdx     := VecInit(get_idx(s1_req(i).startVAddr), get_idx(s1_req(i).nextLineVAddr))
