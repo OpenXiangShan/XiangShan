@@ -721,6 +721,9 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   // The outstanding Acquire still completes even if the Probe invalidated its line.
   when (req_valid) {
     req.releaseProbedWay(req, io.probe_toN)
+    when (req.isBtoT || evict_BtoT_way) {
+      assert(PopCount(req.occupy_way) === 1.U, "Reserved or redirected way must be one-hot")
+    }
   }
   XSError(req_valid && req.isBtoT && io.main_pipe_evict_BtoT_way, "BtoT request will never evict a way")
 
