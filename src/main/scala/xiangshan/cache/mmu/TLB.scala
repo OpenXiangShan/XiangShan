@@ -336,7 +336,7 @@ class TLB(Width: Int, nRespDups: Int = 1, Block: Seq[Boolean], q: TLBParameters)
 
     when (
       (!isitlb && need_gpa_robidx_valid && need_gpa_robidx.needFlush(redirect)) ||
-      (isitlb && flush_pipe(i)) || need_clear_need_gpa || need_gpa_count_full || entries.io.multiHit
+      (isitlb && flush_pipe(i)) || need_clear_need_gpa || need_gpa_count_full || entries.io.multiHit || flush_mmu
     ) {
       need_gpa := false.B
       need_gpa_state_clear_vec(i) := true.B
