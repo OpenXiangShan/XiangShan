@@ -39,6 +39,8 @@ class LldpTpPipelineTest extends AnyFlatSpec with ChiselSim {
       var sampled = 0
       var skipped = 0
       for (_ <- 0 until 144) {
+        // Demand training and metadata queries continue during TP backoff.
+        io.pause.poke((loads < 4).B)
         io.load.valid.poke((loads < 16).B)
         io.load.bits.target.line.poke((loads + 100).U)
         demand.tpData.bits.poke((loads + 200).U)

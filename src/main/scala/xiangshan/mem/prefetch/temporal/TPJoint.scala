@@ -38,12 +38,16 @@ private[prefetch] class TPJointCandidate(lineBits: Int, aliasBits: Int) extends 
   val id = UInt(12.W)
 }
 
-private[prefetch] class TPJointIO(lineBits: Int, aliasBits: Int, pcBits: Int) extends Bundle {
+private[prefetch] class TPJointSendIO(lineBits: Int, aliasBits: Int) extends Bundle {
+  val candidate = Flipped(Decoupled(new TPJointCandidate(lineBits, aliasBits)))
+  val drop = Vec(3, Valid(UInt(12.W)))
+}
+
+private[prefetch] class TPJointIO(lineBits: Int, aliasBits: Int, pcBits: Int)
+    extends TPJointSendIO(lineBits, aliasBits) {
   val enable = Input(Bool())
   val peek = Flipped(Decoupled(new TPPeek(lineBits, pcBits)))
   val result = Valid(new TPJointResult(lineBits, aliasBits, pcBits))
-  val candidate = Flipped(Decoupled(new TPJointCandidate(lineBits, aliasBits)))
-  val drop = Vec(3, Valid(UInt(12.W)))
 }
 
 private[prefetch] class TPRolelessStats extends Bundle {

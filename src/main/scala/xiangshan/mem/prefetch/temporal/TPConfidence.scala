@@ -35,6 +35,12 @@ private[prefetch] object TPConfidence {
   val numSets = 64
   val lookupPorts = 2
   val updatePorts = 6
+  val confIndexBits = log2Ceil(numSets)
+
+  // hashPC already folds the low halfword PC bits into bits 13 and up.
+  // Folding them back here would map every load in a 64-byte block to one set.
+  // The XOR mask is wholly in the tag, so (tag, set) still identifies the hashed PC.
+  def confSet(pc: UInt): UInt = (pc ^ (pc >> 7))(confIndexBits - 1, 0)
 }
 
 private[prefetch] class TPConfidence(ways: Int) extends Module {
@@ -42,7 +48,6 @@ private[prefetch] class TPConfidence(ways: Int) extends Module {
   import TPConfOp._
   import TPConfidence._
 
-  private val confIndexBits = log2Ceil(numSets)
   private val roleIndexBits = log2Ceil(roleTableSets)
 
   val io = IO(new Bundle {
@@ -71,7 +76,6 @@ private[prefetch] class TPConfidence(ways: Int) extends Module {
   private val replacement = RegInit(VecInit.fill(numSets)(0.U((policy.nBits max 1).W)))
   private val roles = RegInit(VecInit.fill(roleTableSets)(0.U.asTypeOf(new RoleEntry)))
 
-  private def confSet(pc: UInt): UInt = placementPC(pc)(confIndexBits - 1, 0)
   private def roleSet(pc: UInt): UInt = pc(roleIndexBits - 1, 0)
   private def roleTag(pc: UInt): UInt = pc(hashedPCBits - 1, roleIndexBits)
   private def confTag(pc: UInt): UInt = pc(hashedPCBits - 1, confIndexBits)

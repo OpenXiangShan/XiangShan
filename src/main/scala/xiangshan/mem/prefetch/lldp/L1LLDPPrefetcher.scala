@@ -174,7 +174,9 @@ private[prefetch] class L1LLDPPrefetcher(implicit p: Parameters) extends Prefetc
   private val killed = RegInit(false.B)
   private val idle :: translate :: waitTLB :: waitPmp :: retry :: send :: Nil = Enum(6)
   private val state = RegInit(idle)
-  private val cancel = killed || !active
+  table.io.pendingBase := pending.baseOwner
+  private val staleBase = state =/= idle && table.io.staleBase
+  private val cancel = killed || !active || staleBase
   private val inMemory = PmemRanges.map(_.cover(paddr)).reduce(_ || _)
 
   candidate.ready := state === idle
@@ -184,7 +186,7 @@ private[prefetch] class L1LLDPPrefetcher(implicit p: Parameters) extends Prefetc
     killed := false.B
     state := translate
   }
-  when(state =/= idle && !active) {
+  when(state =/= idle && (!active || staleBase)) {
     killed := true.B
   }
 
@@ -231,7 +233,7 @@ private[prefetch] class L1LLDPPrefetcher(implicit p: Parameters) extends Prefetc
   io.cooperation.foreach { joint =>
     val tag = pending.coopOwner.get
     val tlbDrop = state === waitTLB && io.tlb.resp.fire && Mux(response.miss, retries.andR, badPage)
-    joint.drop.valid := tag.valid && !cancel && (tlbDrop || (state === waitPmp && denied))
+    joint.drop.valid := tag.valid && active && !killed && (staleBase || tlbDrop || (state === waitPmp && denied))
     joint.drop.bits := tag.bits
     io.request.bits.coopOwner.get := tag
   }
@@ -254,6 +256,10 @@ private[prefetch] class L1LLDPPrefetcher(implicit p: Parameters) extends Prefetc
   }
 
   XSPerfAccumulate("lldp_dependence", table.io.train.fire)
+  XSPerfAccumulate("lldp_shadd_sample", table.io.train.fire && train.bits.descriptor.needsBase && train.bits.base.valid)
+  XSPerfAccumulate("lldp_shadd_unpaired", table.io.train.fire && train.bits.descriptor.needsBase && !train.bits.base.valid)
+  XSPerfAccumulate("lldp_shadd_stale", active && !killed && staleBase)
+  XSPerfAccumulate("lldp_shadd_fire", io.request.fire && pending.baseOwner.valid)
   XSPerfAccumulate("lldp_hint", table.io.hint.valid)
   XSPerfAccumulate("lldp_refill_return", refillReturnQueue.io.enq.fire)
   XSPerfAccumulate("lldp_chain_hit_return", chainHitReturnQueue.io.enq.fire)

@@ -1050,6 +1050,16 @@ class DCache()(implicit p: Parameters) extends LazyModule with HasDCacheParamete
   lazy val module = new DCacheImp(this)
 }
 
+private[xiangshan] object PrefetchHitFilter {
+  // An idle or killed load pipe can retain its previous set and way.
+  // Suppress a hit only if an earlier pipe is actually clearing the same line.
+  def duplicates(writes: Seq[DecoupledIO[SourceMetaWriteReq]]): Vec[Bool] =
+    VecInit(writes.zipWithIndex.map { case (w, i) =>
+      writes.take(i).map { earlier =>
+        earlier.valid && earlier.bits.idx === w.bits.idx && earlier.bits.way_en === w.bits.way_en
+      }.foldLeft(false.B)(_ || _)
+    })
+}
 
 class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParameters with HasPerfEvents with
   HasL1PrefetchSourceParameter {
@@ -1541,23 +1551,13 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
       bankedDataArray.io.disable_ld_fast_wakeup(w) // load pipe fast wake up should be disabled when bank conflict
   }
 
-  val clear_flag = Wire(Vec(LoadPipelineWidth, Bool()))
-  clear_flag(0) := false.B
-  for (i <- 1 until LoadPipelineWidth) {
-    val conflictWithEarlier = (0 until i).map { j =>
-      (ldu(i).io.prefetch_flag_write.bits.idx === ldu(j).io.prefetch_flag_write.bits.idx) &&
-      (ldu(i).io.prefetch_flag_write.bits.way_en === ldu(j).io.prefetch_flag_write.bits.way_en)
-    }.reduce(_ || _)
-    clear_flag(i) := conflictWithEarlier
-  }
-
   for (w <- 0 until LoadPipelineWidth) {
     prefetcherMonitor.io.loadinfo(w) := ldu(w).io.prefetch_stat
   }
   prefetcherMonitor.io.maininfo := mainPipe.io.prefetch_stat
   prefetcherMonitor.io.missinfo := missQueue.io.prefetch_stat
   prefetcherMonitor.io.debugRolling := io.debugRolling
-  prefetcherMonitor.io.clear_flag := clear_flag
+  prefetcherMonitor.io.clear_flag := PrefetchHitFilter.duplicates(ldu.map(_.io.prefetch_flag_write))
   io.pf_ctrl <> prefetcherMonitor.io.pf_ctrl
 
   /** LoadMissDB: record load miss state */

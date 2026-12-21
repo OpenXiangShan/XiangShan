@@ -9,6 +9,7 @@ import xiangshan._
 import xiangshan.backend.rob.Rob.RobDebugRollingIO
 import xiangshan.mem.L1PrefetchReq
 import xiangshan.mem.HasL1PrefetchSourceParameter
+import xiangshan.mem.prefetch.temporal.{TPMonitor, TPMonitorParam}
 
 class PrefetchControlBundle()(implicit p: Parameters) extends XSBundle with HasStreamPrefetchHelper {
   val dynamic_depth = UInt(DEPTH_BITS.W)
@@ -86,9 +87,18 @@ class PrefetcherMonitor()(implicit p: Parameters) extends XSModule with HasStrea
   StrideMonitor.io.prefetch_info := RegNext(prefetch_info)
   BertiMonitor.io.prefetch_info := RegNext(prefetch_info)
   
-  // stream 0, stride 1
+  // TP controls only its sender. Flush and depth remain local to the spatial prefetchers.
   io.pf_ctrl(0) := StreamMonitor.io.pf_ctrl
   io.pf_ctrl(1) := StrideMonitor.io.pf_ctrl
+  val tpCtrl = io.pf_ctrl(L1TemporalCtrl)
+  tpCtrl := 0.U.asTypeOf(tpCtrl)
+  if (hasL1TP) {
+    val tpMonitor = Module(new TPMonitor(new TPMonitorParam))
+    tpMonitor.io.info := RegNext(prefetch_info, 0.U.asTypeOf(prefetch_info))
+    tpMonitor.io.dynamic := Constantin.createRecord(
+      s"TP_enableDynamicPrefetcher${p(XSCoreParamsKey).HartId}", initValue = true)
+    tpCtrl.enable := tpMonitor.io.enable
+  }
 
   // ldu 0, 1, 2 can only have one prefetch request at a time
   val total_prefetch = io.loadinfo.map(t => t.total_prefetch).reduce(_ || _) || io.maininfo.total_prefetch

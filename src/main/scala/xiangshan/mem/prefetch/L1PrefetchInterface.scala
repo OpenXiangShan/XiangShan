@@ -30,8 +30,9 @@ import xiangshan.mem.prefetch.temporal.TPOwner
 trait HasL1PrefetchSourceParameter {
   // l1 prefetch source related
   def L1PfSourceBits = 3
-  // Stream 0, Stride 1
-  def L1PrefetcherNum = 2
+  // Stream 0, Stride 1, Temporal 2
+  def L1TemporalCtrl = 2
+  def L1PrefetcherNum = 3
   def L1_HW_PREFETCH_NULL = 0.U
   def L1_HW_PREFETCH_CLEAR = 1.U // used to be a prefetch, clear by demand request
   def L1_HW_PREFETCH_STRIDE = 2.U

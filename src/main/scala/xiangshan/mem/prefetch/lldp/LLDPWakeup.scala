@@ -13,6 +13,8 @@ import xiangshan.mem.prefetch.lldp.LLDPPolicy._
 private[xiangshan] class LLDPWakeup(implicit p: Parameters) extends XSBundle {
   val valid = Bool()
   val producerPC = UInt(VAddrBits.W)
+  val producerLq = new LqPtr
+  val producerRob = new RobPtr
   val length = UInt(descriptorLengthBits.W)
   val steps = Vec(maxReplayOperations, new LLDPReplayStep)
 }
@@ -40,6 +42,8 @@ private[xiangshan] object LLDPWakeup {
     val out = WireDefault(0.U.asTypeOf(new LLDPWakeup))
     out.valid := LLDPLoadInfo.isScalarLoad(fuType, opcode) && scalar && (integer || floating)
     out.producerPC := pc
+    out.producerLq := lqIdx
+    out.producerRob := robIdx
     out.length := (out.valid && integer && !floating).asUInt
     out
   }
@@ -65,13 +69,26 @@ private[xiangshan] object LLDPWakeup {
     (ALUOpType.xor, LLDPReplayOp.Xor, false)
   )
 
-  def decodeStep(singleImmediate: Bool, opcode: UInt, immediate: UInt): ValidIO[LLDPReplayStep] = {
+  def decodeStep(singleImmediate: Bool, twoRegisters: Bool, opcode: UInt, immediate: UInt): ValidIO[LLDPReplayStep] = {
     val matches = replayOps.map { case (op, _, _) => opcode === op.encode }
+    // Native Zba and fused SLLI + ADD use the same opcode. Exclude .uw and
+    // all other ALU functions sharing the shift-select bits.
+    val scaled = Seq(ALUOpType.sh1add, ALUOpType.sh2add, ALUOpType.sh3add).zipWithIndex.map {
+      case (op, i) => (opcode === op.encode) -> (i + 1).S(immediateBits.W)
+    }
+    val shift = MuxCase(0.S(immediateBits.W), scaled)
     val out = Wire(Valid(new LLDPReplayStep))
     out.valid := singleImmediate && matches.reduce(_ || _)
     out.bits.op := MuxCase(LLDPReplayOp.Add, matches.zip(replayOps.map(_._2)))
     out.bits.immediate := immediate(immediateBits - 1, 0).asSInt
     out.bits.word := MuxCase(false.B, matches.zip(replayOps.map(_._3.B)))
+    when(twoRegisters) {
+      // A zero shift is an ADD marker, only accepted after a matching SLLI.
+      out.valid := shift =/= 0.S || (opcode === ALUOpType.add.encode)
+      out.bits.op := LLDPReplayOp.ShAdd
+      out.bits.immediate := shift
+      out.bits.word := false.B
+    }
     out
   }
 
@@ -79,14 +96,31 @@ private[xiangshan] object LLDPWakeup {
     (implicit p: Parameters): LLDPWakeup = {
     val selected = PriorityMux(sources.map(_.valid) :+ true.B,
       sources :+ 0.U.asTypeOf(new LLDPWakeup))
-    val append = eligible && step.map(_.valid).getOrElse(false.B) && sources.head.valid &&
-      selected.length.orR && selected.length <= maxReplayOperations.U
     val out = WireInit(selected)
     out.valid := selected.valid && eligible
-    out.length := Mux(append, selected.length + 1.U, 0.U)
+    out.length := 0.U
     step.foreach { decoded =>
+      val first = sources.head
+      val useBase = decoded.bits.op === LLDPReplayOp.ShAdd
+      val append = eligible && decoded.valid && first.valid && first.length.orR &&
+        first.length <= maxReplayOperations.U && first.steps.head.op =/= LLDPReplayOp.ShAdd &&
+        (!useBase || (first.length === 1.U && decoded.bits.immediate =/= 0.S))
+      when(append) { out.length := first.length + 1.U }
       for (i <- 0 until maxReplayOperations) {
-        when(append && selected.length === (i + 1).U) { out.steps(i) := decoded.bits }
+        when(append && first.length === (i + 1).U) { out.steps(i) := decoded.bits }
+      }
+      // Canonicalize the unfused sequence, including ADD base, index. Reject
+      // ambiguous pairs, word shifts and arbitrary register-register ADDs.
+      if (sources.size >= 2) {
+        val indices = sources.take(2).map { src =>
+          val s = src.steps.head
+          src.valid && src.length === 2.U && s.op === LLDPReplayOp.Shl && !s.word &&
+            s.immediate >= 1.S && s.immediate <= 3.S
+        }
+        when(eligible && decoded.valid && useBase && decoded.bits.immediate === 0.S && (indices.head ^ indices(1))) {
+          out := Mux(indices.head, first, sources(1))
+          out.steps.head.op := LLDPReplayOp.ShAdd
+        }
       }
     }
     out
@@ -100,6 +134,7 @@ private[xiangshan] object LLDPWakeup {
     out.descriptor.length := chain.length
     out.descriptor.steps := chain.steps
     out.descriptor.displacement := immediate(immediateBits - 1, 0).asSInt
+    out.base := 0.U.asTypeOf(out.base)
     out
   }
 }

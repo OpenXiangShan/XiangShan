@@ -8,6 +8,7 @@ private[xiangshan] object LLDPPolicy {
   val confidenceBits = 3
   val producerThreshold = 2
   val consumerThreshold = 3
+  val baseThreshold = 3
   val initialProducerConfidence = 2
 
   val dependenceQueueDepth = 16

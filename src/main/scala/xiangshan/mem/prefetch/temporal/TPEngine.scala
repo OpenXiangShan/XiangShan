@@ -64,6 +64,7 @@ private[prefetch] class TPEngine(
     val feedbackFromL1 = Flipped(Decoupled(new TPFeedback))
     val candidate = Decoupled(new TPCandidate(lineBits, aliasBits, cooperation))
     val flush = Input(Bool())
+    val pause = Input(Bool())
     val generationWrap = Decoupled(UInt(directorySlotBits.W))
     val trainPair = Output(Bool())
     val metaHit = Output(Bool())
@@ -145,6 +146,9 @@ private[prefetch] class TPEngine(
   assert(pendingQueries <= maxPendingQueries.U + 1.U)
   private val draining = RegInit(false.B)
   private val cancelReplay = io.flush || draining
+  // Accuracy backoff cancels only sending. Keep accepting loads, training,
+  // updating confidence and returning demand metadata for LLDP field replay.
+  private val cancelSend = cancelReplay || io.pause
   private val drainOutstanding = pendingQueries.orR || pendingQueryQueue.io.deq.valid ||
     metaReqSeqRespQueue.io.count.orR || potentialPrefetchQueue.io.count.orR ||
     qualifiedPrefetchQueue.io.count.orR
@@ -344,8 +348,8 @@ private[prefetch] class TPEngine(
   request.bits.ref := command.bits.ref
   request.bits.priority := command.bits.priority
   request.bits.installConfidence := command.bits.installConfidence
-  private val allowReplay = !cancelReplay && (!command.bits.lowIssue || issueProbe.andR)
-  request.bits.allowReplay := allowReplay || (!cancelReplay && command.bits.readForShortcut)
+  private val allowReplay = !cancelSend && (!command.bits.lowIssue || issueProbe.andR)
+  request.bits.allowReplay := allowReplay || (!cancelSend && command.bits.readForShortcut)
   metaReqSeqRespQueue.io.enq.valid := request.fire
   metaReqSeqRespQueue.io.enq.bits.op := command.bits.op
   metaReqSeqRespQueue.io.enq.bits.pc := command.bits.record.pc
@@ -361,7 +365,7 @@ private[prefetch] class TPEngine(
   reply.ready := pending.valid && canFinish
   pending.ready := reply.valid && canFinish
   queryResponse := reply.fire && TPMetaOp.isRead(pending.bits.op)
-  private val nativeReplay = loadReply && reply.bits.success && pending.bits.allowReplay
+  private val nativeReplay = loadReply && reply.bits.success && pending.bits.allowReplay && !cancelSend
   io.result.foreach { result =>
     val ctx = contexts.get
     result.valid := queryResponse && !cancelReplay && jointEnable
@@ -403,7 +407,7 @@ private[prefetch] class TPEngine(
   // Touch every hit. A replayed hit also starts the sender, which charges
   // the number of candidates accepted at its output.
   private val hit = potentialPrefetchQueue.io.deq
-  private val sendHit = hit.bits.replay && !cancelReplay
+  private val sendHit = hit.bits.replay && !cancelSend
   hit.ready := !sendHit || qualifiedPrefetchQueue.io.enq.ready
   qualifiedPrefetchQueue.io.enq.valid := hit.valid && sendHit
   qualifiedPrefetchQueue.io.enq.bits := hit.bits.snapshot
@@ -413,8 +417,8 @@ private[prefetch] class TPEngine(
   private val index = RegInit(0.U(log2Ceil(maxRecordLength).W))
   private val record = replay.bits.record
   private val target = record.targets(index)
-  private val skip = cancelReplay || target.line === record.trigger
-  private val last = cancelReplay || (index +& 1.U) === record.length
+  private val skip = cancelSend || target.line === record.trigger
+  private val last = cancelSend || (index +& 1.U) === record.length
   private val advanceSender = replay.valid && (skip || io.candidate.ready)
   private val accepted = sent + io.candidate.fire
   io.candidate.valid := replay.valid && !skip

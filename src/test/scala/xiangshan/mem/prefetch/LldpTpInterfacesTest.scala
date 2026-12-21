@@ -79,6 +79,7 @@ class LldpTpInterfacesTest extends AnyFlatSpec with ChiselSim {
       val io = dut.io
       val joint = io.cooperation.get
       io.flush.poke(false.B)
+      io.pendingBase.valid.poke(false.B)
       io.dependenceToTP.ready.poke(true.B)
       io.candidate.ready.poke(true.B)
       io.lookup.valid.poke(false.B)
@@ -86,6 +87,7 @@ class LldpTpInterfacesTest extends AnyFlatSpec with ChiselSim {
       joint.grant.valid.poke(true.B)
       joint.grant.bits.poke(43.U)
       val dep = io.train.bits.dependence
+      dep.base.valid.poke(false.B)
       dep.producer.poke(16.U)
       dep.consumer.poke(32.U)
       dep.consumerType.floating.poke(false.B)

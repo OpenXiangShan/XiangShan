@@ -40,10 +40,10 @@ class L1TPPrefetcher(params: L1TPParams)(implicit p: Parameters) extends Prefetc
 
   private val lineBits = PAddrBits - blockOffBits
   private val aliasBits = cacheParams.aliasBitsOpt.getOrElse(1)
-  private val candidateType = new TPCandidate(lineBits, aliasBits, hasL1Cooperation)
 
   val io = IO(new Bundle {
     val enable = Input(Bool())
+    val pause = Input(Bool())
     val translationFlush = Input(Bool())
     val redirect = Flipped(Valid(new Redirect))
     val allocate = Flipped(Vec(LSQEnqWidth, Valid(new LqPtr)))
@@ -141,27 +141,78 @@ class L1TPPrefetcher(params: L1TPParams)(implicit p: Parameters) extends Prefetc
   }
 
   engine.io.flush := io.translationFlush || !io.enable
+  private val sender = Module(new TPSender)
+  sender.io.flush := engine.io.flush
+  sender.io.pause := io.pause
+  engine.io.pause := sender.io.paused
+  sender.io.native <> engine.io.candidate
+  io.joint.foreach { joint =>
+    sender.io.joint.get.candidate <> joint.candidate
+    joint.drop := sender.io.joint.get.drop
+  }
+  io.tlb <> sender.io.tlb
+  sender.io.pmp := io.pmp
+  io.request <> sender.io.request
+
+  XSPerfAccumulate("tp_query_space_blocked", engine.io.querySpaceBlocked)
+  XSPerfAccumulate("tp_issued_conf_miss", engine.io.issuedMiss)
+  XSPerfAccumulate("tp_dependence", engine.io.dependenceFromLLDP.fire)
+  XSPerfAccumulate("tp_observe", engine.io.load.fire)
+  XSPerfAccumulate("tp_pair", engine.io.trainPair)
+  XSPerfAccumulate("tp_install", engine.io.install)
+  XSPerfAccumulate("tp_meta_hit", engine.io.metaHit)
+  XSPerfAccumulate("tp_bypass", engine.io.bypass)
+  XSPerfAccumulate("tp_candidate", engine.io.candidate.fire)
+  XSPerfAccumulate("tp_l1_fire", io.request.fire)
+}
+
+/** Shared physical request path for native and cooperative TP candidates. */
+private[prefetch] class TPSender(implicit p: Parameters) extends PrefetchModule {
+  private val lineBits = PAddrBits - blockOffBits
+  private val aliasBits = cacheParams.aliasBitsOpt.getOrElse(1)
+  private def candidateType = new TPCandidate(lineBits, aliasBits, hasL1Cooperation)
+  val io = IO(new Bundle {
+    val flush = Input(Bool())
+    val pause = Input(Bool())
+    val paused = Output(Bool())
+    val native = Flipped(Decoupled(candidateType))
+    val joint = Option.when(hasL1Cooperation)(new TPJointSendIO(lineBits, aliasBits))
+    val tlb = new TlbRequestIO(nRespDups = 2)
+    val pmp = Flipped(new PMPRespBundle)
+    val request = Decoupled(new L1PrefetchReq)
+  })
+
   private val candidateQueue = Module(new Queue(candidateType, candidateQueueDepth, hasFlush = true))
-  candidateQueue.io.flush.get := engine.io.flush
-  if (hasL1Cooperation) {
-    // Both kinds of physical request take the same range, DTLB and PMP checks.
+  private val sendQueue = Module(new Queue(candidateType, resultQueueDepth, pipe = true, hasFlush = true))
+  candidateQueue.io.flush.get := io.flush
+  sendQueue.io.flush.get := io.flush
+  private val candidate = candidateQueue.io.deq
+  private val outgoing = sendQueue.io.deq
+  // Drain on backoff so every cooperative candidate returns its owner
+  // exactly once, even if the monitor is overridden.
+  private val draining = RegInit(false.B)
+  private val paused = io.pause || draining
+  io.paused := paused
+  draining := paused && !io.flush && (candidate.valid || outgoing.valid)
+  private val active = !io.flush
+  private val sending = active && !paused
+  private val selected = if (hasL1Cooperation) {
     val arb = Module(new RRArbiter(candidateType, 2))
     val joint = io.joint.get.candidate
-    arb.io.in(0) <> engine.io.candidate
+    arb.io.in(0) <> io.native
     arb.io.in(1).valid := joint.valid
     arb.io.in(1).bits.target := joint.bits.target
     arb.io.in(1).bits.owner := 0.U.asTypeOf(new TPOwner)
     arb.io.in(1).bits.coopOwner.get.valid := true.B
     arb.io.in(1).bits.coopOwner.get.bits := joint.bits.id
     joint.ready := arb.io.in(1).ready
-    candidateQueue.io.enq <> arb.io.out
+    arb.io.out
   } else {
-    candidateQueue.io.enq <> engine.io.candidate
+    io.native
   }
-  private val candidate = candidateQueue.io.deq
-  private val active = io.enable && !io.translationFlush
-  private val sendQueue = Module(new Queue(candidateType, resultQueueDepth, pipe = true, hasFlush = true))
-  sendQueue.io.flush.get := !active
+  candidateQueue.io.enq.valid := selected.valid && sending
+  candidateQueue.io.enq.bits := selected.bits
+  selected.ready := candidateQueue.io.enq.ready && sending
   private val s1_nextValid = Wire(Bool())
   private val s1_valid = RegNext(s1_nextValid, false.B)
   private val s1_candidate = RegEnable(candidate.bits, io.tlb.req.fire)
@@ -170,7 +221,7 @@ class L1TPPrefetcher(params: L1TPParams)(implicit p: Parameters) extends Prefetc
   private val reservedSlots = sendQueue.io.count +& s1_valid +& s2_valid
   private val candidatePaddr = Cat(candidate.bits.target.line, 0.U(blockOffBits.W))
   private val inMemory = PmemRanges.map(_.cover(candidatePaddr)).reduce(_ || _)
-  private val discard = !active || !inMemory
+  private val discard = !sending || !inMemory
 
   // Reserve a send slot before issuing the sole outstanding permission request.
   // The request payload remains stable through the DTLB and its following PMP cycle.
@@ -183,30 +234,31 @@ class L1TPPrefetcher(params: L1TPParams)(implicit p: Parameters) extends Prefetc
   io.tlb.req.bits.pmp_addr := Cat(s1_candidate.target.line, 0.U(blockOffBits.W))
   io.tlb.req_kill := false.B
   io.tlb.resp.ready := true.B
-  candidate.ready := discard || io.tlb.req.fire
+  // Drain the send queue first, sharing one drop port with the candidate queue.
+  private val dropOutgoing = paused && outgoing.valid
+  candidate.ready := (discard && !dropOutgoing) || io.tlb.req.fire
   private val s1_response = s1_valid && io.tlb.resp.fire
   private val s1_exception = io.tlb.resp.bits.excp.head
   private val s1_denied = io.tlb.resp.bits.miss || s1_exception.pf.ld || s1_exception.af.ld || s1_exception.gpf.ld
   s1_nextValid := io.tlb.req.fire || (s1_valid && !s1_response)
-  when(s1_valid && !active) { s1_canceled := true.B }
+  when(s1_valid && !sending) { s1_canceled := true.B }
   when(io.tlb.req.fire) { s1_canceled := false.B }
 
-  s2_valid := RegNext(s1_response && !s1_denied && !s1_canceled && active, false.B)
+  s2_valid := RegNext(s1_response && !s1_denied && !s1_canceled && sending, false.B)
   private val s2_candidate = RegEnable(s1_candidate, s1_response)
   private val s2_denied = io.pmp.ld || io.pmp.mmio
-  sendQueue.io.enq.valid := s2_valid && active && !s2_denied
+  sendQueue.io.enq.valid := s2_valid && sending && !s2_denied
   sendQueue.io.enq.bits := s2_candidate
   when(sendQueue.io.enq.valid) { assert(sendQueue.io.enq.ready) }
 
-  private val outgoing = sendQueue.io.deq
   private val paddr = Cat(outgoing.bits.target.line, 0.U(blockOffBits.W))
   private val vaddr = if (cacheParams.aliasBitsOpt.isDefined) {
     Cat(0.U((VAddrBits - pgIdxBits - aliasBits).W), outgoing.bits.target.alias, paddr(pgIdxBits - 1, 0))
   } else {
     paddr.pad(VAddrBits)
   }
-  io.request.valid := outgoing.valid && active
-  outgoing.ready := io.request.ready && active
+  io.request.valid := outgoing.valid && sending
+  outgoing.ready := active && (paused || io.request.ready)
   io.request.bits.paddr := paddr
   io.request.bits.vaddr := vaddr
   io.request.bits.confidence := 0.U
@@ -216,9 +268,9 @@ class L1TPPrefetcher(params: L1TPParams)(implicit p: Parameters) extends Prefetc
   io.joint.foreach { joint =>
     io.request.bits.coopOwner.get := outgoing.bits.coopOwner.get
     val rejected = Seq(
-      (candidate.fire && discard, candidate.bits),
-      (s1_response && s1_denied && !s1_canceled, s1_candidate),
-      (s2_valid && s2_denied, s2_candidate)
+      (dropOutgoing || (candidate.fire && discard), Mux(dropOutgoing, outgoing.bits, candidate.bits)),
+      (s1_valid && !s1_canceled && (paused || (s1_response && s1_denied)), s1_candidate),
+      (s2_valid && (paused || s2_denied), s2_candidate)
     )
     for ((drop, (denied, owner)) <- joint.drop.zip(rejected)) {
       drop.valid := active && denied && owner.coopOwner.get.valid
@@ -227,16 +279,8 @@ class L1TPPrefetcher(params: L1TPParams)(implicit p: Parameters) extends Prefetc
   }
   io.request.bits.triggerForLLDP.foreach(trigger => trigger := 0.U.asTypeOf(trigger))
 
-  XSPerfAccumulate("tp_query_space_blocked", engine.io.querySpaceBlocked)
-  XSPerfAccumulate("tp_issued_conf_miss", engine.io.issuedMiss)
-  XSPerfAccumulate("tp_dependence", engine.io.dependenceFromLLDP.fire)
-  XSPerfAccumulate("tp_observe", engine.io.load.fire)
-  XSPerfAccumulate("tp_pair", engine.io.trainPair)
-  XSPerfAccumulate("tp_install", engine.io.install)
-  XSPerfAccumulate("tp_meta_hit", engine.io.metaHit)
-  XSPerfAccumulate("tp_bypass", engine.io.bypass)
-  XSPerfAccumulate("tp_candidate", engine.io.candidate.fire)
   XSPerfAccumulate("tp_candidate_drop", candidate.fire && discard)
   XSPerfAccumulate("tp_pmp_drop", s2_valid && s2_denied)
-  XSPerfAccumulate("tp_l1_fire", io.request.fire)
+  XSPerfAccumulate("tp_backoff_drop", PopCount(Seq(dropOutgoing, paused && candidate.fire,
+    paused && s1_valid && !s1_canceled, paused && s2_valid)))
 }

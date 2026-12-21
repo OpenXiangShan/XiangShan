@@ -351,9 +351,11 @@ class IssueQueueImp(implicit p: Parameters, params: IssueBlockParams) extends XS
       connectSamePort(enq.bits.payload, s0_enqBits(enqIdx))
       enq.bits.payload.lldpStep.foreach { step =>
         val uop = s0_enqBits(enqIdx)
-        val singleImmediate = SrcType.isXp(uop.srcType.head) && SrcType.isImm(uop.srcType(1)) &&
-          uop.selImm.get === SelImm.IMM_I && FuType.isAlu(uop.fuType)
-        step := LLDPWakeup.decodeStep(singleImmediate, uop.fuOpType, uop.imm.get.pad(LLDPPolicy.immediateBits))
+        val integerAlu = FuType.isAlu(uop.fuType) && SrcType.isXp(uop.srcType.head)
+        val singleImmediate = integerAlu && SrcType.isImm(uop.srcType(1)) && uop.selImm.get === SelImm.IMM_I
+        val twoRegisters = integerAlu && SrcType.isXp(uop.srcType(1))
+        step := LLDPWakeup.decodeStep(singleImmediate, twoRegisters, uop.fuOpType,
+          uop.imm.get.pad(LLDPPolicy.immediateBits))
       }
       // for IssueQueueSta imm width is not 32
       enq.bits.payload.og1Payload.imm.foreach(_                 := s0_enqBits(enqIdx).imm.get)

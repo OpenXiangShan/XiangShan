@@ -5,13 +5,15 @@ import chisel3._
 import chisel3.util._
 
 private[xiangshan] object LLDPReplayOp extends ChiselEnum {
-  val Add, Shl, Shr, Sar, And, Or, Xor = Value
+  val Add, Shl, Shr, Sar, And, Or, Xor, ShAdd = Value
 }
 
 private[xiangshan] class LLDPReplayStep extends Bundle {
   val op = LLDPReplayOp()
   val immediate = SInt(immediateBits.W)
   val word = Bool()
+
+  def scale(value: UInt): UInt = (value << immediate.asUInt(1, 0))(63, 0)
 }
 
 private[xiangshan] class LLDPReplayDescriptor extends Bundle {
@@ -19,6 +21,9 @@ private[xiangshan] class LLDPReplayDescriptor extends Bundle {
   val length = UInt(descriptorLengthBits.W)
   val steps = Vec(maxReplayOperations, new LLDPReplayStep)
   val displacement = SInt(immediateBits.W)
+
+  // The inferred register is only identifiable for a single scaled index.
+  def needsBase: Bool = length === 2.U && steps.head.op === LLDPReplayOp.ShAdd
 }
 
 /** Performs LLDP value replay after the producer bytes have been selected from the returned data. */
@@ -32,6 +37,7 @@ private[prefetch] class LLDPReplay(sourceBits: Int) extends Module {
       val floating = Bool()
       val source = UInt(sourceBits.W)
       val descriptor = new LLDPReplayDescriptor
+      val base = UInt(64.W)
     }))
     val output = Decoupled(new Bundle {
       val vaddr = UInt(64.W)
@@ -61,7 +67,8 @@ private[prefetch] class LLDPReplay(sourceBits: Int) extends Module {
         LLDPReplayOp.Sar.asUInt -> (signedOperand >> shift).asUInt,
         LLDPReplayOp.And.asUInt -> (operand & immediate),
         LLDPReplayOp.Or.asUInt -> (operand | immediate),
-        LLDPReplayOp.Xor.asUInt -> (operand ^ immediate)
+        LLDPReplayOp.Xor.asUInt -> (operand ^ immediate),
+        LLDPReplayOp.ShAdd.asUInt -> step.scale(value)
       )
     )
     Mux(step.word, extend(result, 32, true.B), result)
@@ -86,15 +93,18 @@ private[prefetch] class LLDPReplay(sourceBits: Int) extends Module {
 
   private val s1_value = RegEnable(loaded, accept)
   private val s1_descriptor = RegEnable(io.input.bits.descriptor, accept)
+  private val s1_base = RegEnable(io.input.bits.base, accept && io.input.bits.descriptor.needsBase)
   private val s1_source = RegEnable(io.input.bits.source, accept)
   private val s1_fire = s1_valid && s2_ready
   private val s2_value = RegEnable(Mux(s1_descriptor.length >= 2.U,
     execute(s1_value, s1_descriptor.steps(0)), s1_value), s1_fire)
   private val s2_descriptor = RegEnable(s1_descriptor, s1_fire)
+  private val s2_base = RegEnable(s1_base, s1_fire && s1_descriptor.needsBase)
   private val s2_source = RegEnable(s1_source, s1_fire)
   private val s2_fire = s2_valid && s3_ready
-  private val s3_value = RegEnable(Mux(s2_descriptor.length >= 3.U,
-    execute(s2_value, s2_descriptor.steps(1)), s2_value), s2_fire)
+  // SHxADD uses the first stage for the shift and the second for rs2.
+  private val s3_value = RegEnable(Mux(s2_descriptor.needsBase, s2_value + s2_base,
+    Mux(s2_descriptor.length >= 3.U, execute(s2_value, s2_descriptor.steps(1)), s2_value)), s2_fire)
   private val s3_displacement = RegEnable(s2_descriptor.displacement, s2_fire)
   io.output.valid := s3_valid && !io.flush
   io.output.bits.vaddr := s3_value + s3_displacement.pad(64).asUInt

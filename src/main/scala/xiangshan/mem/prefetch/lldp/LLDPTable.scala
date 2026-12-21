@@ -16,6 +16,7 @@ private[xiangshan] class LLDPDependence(inputPCBits: Int) extends Bundle {
   val consumer = UInt(inputPCBits.W)
   val descriptor = new LLDPReplayDescriptor
   val consumerType = new LLDPDataType
+  val base = Valid(UInt(64.W))
 }
 
 private[prefetch] class LLDPDependencePCs(inputPCBits: Int) extends Bundle {
@@ -33,6 +34,12 @@ private[prefetch] class LLDPValueHint(rowBits: Int, generationBits: Int, offsetB
   val dataType = new LLDPDataType
   val offset = UInt(offsetBits.W)
   val source = LLDPValueSource()
+}
+
+/** Scaled candidates may outlive a change of base while stalled in translation. */
+private[prefetch] class LLDPBaseOwner(rowBits: Int) extends Bundle {
+  val row = UInt(rowBits.W)
+  val generation = UInt(ownerGenerationBits.W)
 }
 
 private[prefetch] class LLDPTable(
@@ -66,11 +73,14 @@ private[prefetch] class LLDPTable(
       val fieldLane = Option.when(cooperate)(Valid(Bool()))
     }))
     val cooperation = Option.when(cooperate)(new LLDPTableCooperation(inputPCBits, cooperationLineBits))
+    val pendingBase = Flipped(Valid(new LLDPBaseOwner(rowBits)))
+    val staleBase = Output(Bool())
     val candidate = Decoupled(new Bundle {
       val vaddr = UInt(64.W)
       val consumer = UInt(inputPCBits.W)
       val dataType = new LLDPDataType
       val source = LLDPValueSource()
+      val baseOwner = Valid(new LLDPBaseOwner(rowBits))
       val coopOwner = Option.when(cooperate)(Valid(UInt(12.W)))
     })
   })
@@ -86,6 +96,7 @@ private[prefetch] class LLDPTable(
   private class Confidence extends Bundle {
     val consumerConf = UInt(confidenceBits.W)
     val offsetConf = UInt(confidenceBits.W)
+    val baseConf = UInt(log2Ceil(baseThreshold + 1).W)
   }
 
   private val rowsValid = RegInit(0.U(rows.W))
@@ -93,16 +104,17 @@ private[prefetch] class LLDPTable(
   private val confidence = Reg(Vec(rows, new Confidence))
   private val generation = RegInit(0.U(generationBits.W))
   private val replace = ReplacementPolicy.fromString("plru", rows)
-  private val dependenceTrainQueue = Module(new Queue(chiselTypeOf(io.train.bits), dependenceQueueDepth))
+  private val dependenceTrainQueue = Module(new Queue(chiselTypeOf(io.train.bits), dependenceQueueDepth, hasFlush = true))
+  dependenceTrainQueue.io.flush.get := io.flush
   dependenceTrainQueue.io.enq <> io.train
 
   // One role handshake covers both PCs and commits the corresponding rule.
   // The training queue absorbs bursts at the only producer of notifications.
   private val dependenceTrain = dependenceTrainQueue.io.deq
-  io.dependenceToTP.valid := dependenceTrain.valid
+  io.dependenceToTP.valid := dependenceTrain.valid && !io.flush
   io.dependenceToTP.bits.producerPC := dependenceTrain.bits.dependence.producer
   io.dependenceToTP.bits.consumerPC := dependenceTrain.bits.dependence.consumer
-  dependenceTrain.ready := io.dependenceToTP.ready
+  dependenceTrain.ready := io.dependenceToTP.ready && !io.flush
 
   private def matches(pc: UInt): UInt = VecInit(entries.zipWithIndex.map { case (entry, index) =>
     rowsValid(index) && entry.dependence.producer === pc
@@ -119,16 +131,26 @@ private[prefetch] class LLDPTable(
   private val trainConfidence = confidence(trainRow)
   private val sameConsumer = trainHit && trainOld.dependence.consumer === sample.dependence.consumer
   private val sameOffset = trainOld.dependence.descriptor.displacement === sample.dependence.descriptor.displacement
+  private val dep = sample.dependence
+  private val old = trainOld.dependence
+  private val sameRule = sameConsumer && old.descriptor.asUInt === dep.descriptor.asUInt &&
+    old.consumerType.asUInt === dep.consumerType.asUInt
+  private val scaled = dep.descriptor.needsBase
+  private val changedBase = scaled && dep.base.valid && old.base.valid && old.base.bits =/= dep.base.bits
+  private val changed = !sameRule || changedBase
+  private val newGeneration = !sameConsumer || (changed && (scaled || old.descriptor.needsBase))
+  private def replacing(row: UInt): Bool = dependenceTrain.fire && newGeneration && trainRow === row
 
   private def qualified(entry: Entry, conf: Confidence): Bool =
     conf.consumerConf >= consumerThreshold.U && conf.offsetConf >= consumerThreshold.U &&
-      entry.dependence.descriptor.length.orR
+      entry.dependence.descriptor.length.orR &&
+      (!entry.dependence.descriptor.needsBase || (entry.dependence.base.valid && conf.baseConf >= baseThreshold.U))
+
+  private val pending = io.pendingBase.bits
+  io.staleBase := io.pendingBase.valid && (replacing(pending.row) || !rowsValid(pending.row) ||
+    entries(pending.row).generation =/= pending.generation)
 
   io.cooperation.foreach { joint =>
-    // A new operation, displacement or load type also breaks address history,
-    // even if the two PCs (and therefore the native generation) stay the same.
-    val changed = !sameConsumer || trainOld.dependence.descriptor.asUInt =/= sample.dependence.descriptor.asUInt ||
-      trainOld.dependence.consumerType.asUInt =/= sample.dependence.consumerType.asUInt
     joint.invalidate.valid := dependenceTrain.fire && rowsValid(trainRow) && changed
     joint.invalidate.bits := trainRow
     for ((relation, i) <- joint.relations.zipWithIndex) {
@@ -146,7 +168,16 @@ private[prefetch] class LLDPTable(
     trainConfidence.consumerConf := Mux(sameConsumer, increase(trainConfidence.consumerConf), 1.U)
     trainConfidence.offsetConf := Mux(!sameConsumer, 1.U,
       Mux(sameOffset, increase(trainConfidence.offsetConf), trainConfidence.offsetConf - trainConfidence.offsetConf.orR))
-    when(!sameConsumer) {
+    // A missing writeback provides no evidence either way. Still train PC roles.
+    when(scaled && dep.base.valid) {
+      trainConfidence.baseConf := Mux(changed || !old.base.valid, 1.U, increase(trainConfidence.baseConf))
+    }.elsewhen(scaled && sameRule) {
+      entry.dependence.base := old.base
+    }.otherwise {
+      entry.dependence.base.valid := false.B
+      trainConfidence.baseConf := 0.U
+    }
+    when(newGeneration) {
       generation := generation + 1.U
       entry.generation := generation + 1.U
     }
@@ -155,14 +186,18 @@ private[prefetch] class LLDPTable(
     }
   }
 
+  when(io.flush) {
+    // Never reuse a learned virtual base across address spaces.
+    rowsValid := rowsValid & ~VecInit(entries.map(_.dependence.descriptor.needsBase)).asUInt
+  }
+
   private val lookup = io.lookup.bits
   private val lookupHits = matches(lookup.pc)
   private val lookupRow = OHToUInt(lookupHits)
   private val lookupEntry = entries(lookupRow)
-  private val lookupConfidence = confidence(lookupRow)
   private val dataFits = (lookup.offset +& (1.U(8.W) << lookup.dataType.size)) <= (1 << offsetBits).U
   private val depthFits = lookup.source =/= LLDPValueSource.Chain || !lookup.depth
-  io.hint.valid := io.lookup.valid && lookupHits.orR &&
+  io.hint.valid := io.lookup.valid && lookupHits.orR && !io.flush && !replacing(lookupRow) &&
     dataFits && depthFits && !lookup.dataType.floating
   io.hint.bits.row := lookupRow
   io.hint.bits.generation := lookupEntry.generation
@@ -179,6 +214,7 @@ private[prefetch] class LLDPTable(
     val consumer = UInt(inputPCBits.W)
     val dataType = new LLDPDataType
     val source = LLDPValueSource()
+    val baseOwner = Valid(new LLDPBaseOwner(rowBits))
     val coopOwner = Option.when(cooperate)(Valid(UInt(12.W)))
   }
   private val replay = Module(new LLDPReplay((new ReplayOwner).getWidth))
@@ -186,13 +222,12 @@ private[prefetch] class LLDPTable(
   private val hint = io.returned.bits.hint
   private val returnedEntry = entries(hint.row)
   private val returnedConfidence = confidence(hint.row)
-  private val isReplacing = dependenceTrain.fire && !sameConsumer && trainRow === hint.row
   private val field = io.returned.bits.fieldLane.map(_.valid).getOrElse(false.B)
   private val invalidating = io.cooperation.map(j => j.invalidate.valid && j.invalidate.bits === hint.row)
     .getOrElse(false.B)
   // Field replays come directly from the shared pending slots. An invalidation
   // kills a slot before it can be accepted, including on this very cycle.
-  private val current = rowsValid(hint.row) && !isReplacing &&
+  private val current = rowsValid(hint.row) && !replacing(hint.row) && !io.flush &&
     Mux(field, !invalidating, returnedEntry.generation === hint.generation)
   private val replayable = current && qualified(returnedEntry, returnedConfidence) && !hint.dataType.floating
   io.returned.ready := !replayable || replay.io.input.ready
@@ -206,6 +241,9 @@ private[prefetch] class LLDPTable(
   owner.consumer := returnedEntry.dependence.consumer
   owner.dataType := returnedEntry.dependence.consumerType
   owner.source := hint.source
+  owner.baseOwner.valid := returnedEntry.dependence.descriptor.needsBase
+  owner.baseOwner.bits.row := hint.row
+  owner.baseOwner.bits.generation := returnedEntry.generation
   io.cooperation.foreach { joint =>
     // Only demand-derived LLDP sends can teach a field. When all owners are
     // busy keep the native request, but drop an untrackable cooperative one.
@@ -221,6 +259,7 @@ private[prefetch] class LLDPTable(
   }
   replay.io.input.bits.source := owner.asUInt
   replay.io.input.bits.descriptor := returnedEntry.dependence.descriptor
+  replay.io.input.bits.base := returnedEntry.dependence.base.bits
 
   private val replayOwner = replay.io.output.bits.source.asTypeOf(new ReplayOwner)
   io.candidate.valid := replay.io.output.valid
@@ -228,6 +267,7 @@ private[prefetch] class LLDPTable(
   io.candidate.bits.consumer := replayOwner.consumer
   io.candidate.bits.dataType := replayOwner.dataType
   io.candidate.bits.source := replayOwner.source
+  io.candidate.bits.baseOwner := replayOwner.baseOwner
   io.candidate.bits.coopOwner.foreach(_ := replayOwner.coopOwner.get)
   replay.io.output.ready := io.candidate.ready
 }

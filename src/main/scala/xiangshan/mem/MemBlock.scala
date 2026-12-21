@@ -47,7 +47,7 @@ import xiangshan.cache._
 import xiangshan.cache.mmu._
 import xiangshan.frontend.instruncache.HasInstrUncacheConst
 import xiangshan.mem.prefetch.{PrefetcherWrapper, TLBPlace}
-import xiangshan.mem.prefetch.lldp.{LLDPLoadInfo, LLDPValueSource, LLDPWakeup}
+import xiangshan.mem.prefetch.lldp.{LLDPTraining, LLDPValueSource}
 
 trait HasMemBlockParameters extends HasXSParameter {
   val intSchdParams = backendParams.intSchdParams.get
@@ -822,48 +822,55 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     }
   }
   prefetcher.io.lldp.foreach { lldp =>
-    val valid = RegInit(VecInit.fill(VirtualLoadQueueSize)(false.B))
-    val issued = RegInit(VecInit.fill(VirtualLoadQueueSize)(false.B))
-    val owner = Reg(Vec(VirtualLoadQueueSize, new RobPtr))
-    val lqFlag = Reg(Vec(VirtualLoadQueueSize, Bool()))
-    val info = Reg(Vec(VirtualLoadQueueSize, new LLDPLoadInfo))
-    val flush = prefetcher.io.translationFlush.get
+    val training = Module(new LLDPTraining(issueLda.size))
+    training.io.flush := prefetcher.io.translationFlush.get
+    training.io.redirect := redirect
+    lldp.train := training.io.train
     val enq = io.ooo_to_mem.enqLsq
-    def owns(lqIdx: LqPtr, robIdx: RobPtr): Bool = {
-      val slot = lqIdx.value
-      valid(slot) && lqFlag(slot) === lqIdx.flag && owner(slot).isSameSlot(robIdx)
+    for ((alloc, i) <- training.io.allocate.zipWithIndex) {
+      val req = enq.req(i)
+      alloc.valid := req.valid && enq.needAlloc(i)(0)
+      alloc.bits.id.lqIdx := req.bits.reqStartPtr.lqIdx
+      alloc.bits.id.robIdx := req.bits.uop.robIdx
+      alloc.bits.load := req.bits.uop.loadForLLDP.get
     }
     for (i <- issueLda.indices) {
       val issue = issueLda(i)
-      val lqIdx = issue.bits.lqIdx.get
-      val slot = lqIdx.value
-      val chain = issue.bits.lldp.get
-      val first = issue.fire && !flush && owns(lqIdx, issue.bits.robIdx) && !issued(slot)
-      when(first) {
-        issued(slot) := true.B
-      }
-      lldp.train(i).valid := first && chain.valid
-      lldp.train(i).bits := LLDPWakeup.dependence(chain, info(slot), issue.bits.imm)
+      val consumer = training.io.issue(i)
+      consumer.valid := issue.fire
+      consumer.bits.id.lqIdx := issue.bits.lqIdx.get
+      consumer.bits.id.robIdx := issue.bits.robIdx
+      consumer.bits.chain := issue.bits.lldp.get
+      consumer.bits.src := issue.bits.src.head
+      consumer.bits.imm := issue.bits.imm(11, 0)
 
-      val load = newLoadUnits(i).io.temporalLoad.get
-      val loadSlot = load.bits.lqIdx.value
-      val present = owns(load.bits.lqIdx, load.bits.robIdx)
-      val acceptedLoad = load.valid && present && !flush
+      val ldu = newLoadUnits(i).io
+      val wb = training.io.writeback(i)
+      val rob = ldu.ldout.toRob
+      val rf = ldu.ldout.toIntRf.get
+      wb.valid := rob.valid && rf.valid && !ldu.cancel && !ldu.rollback.valid && !rob.bits.exceptionVec.orR
+      wb.bits.id.lqIdx := rob.bits.lqIdx.get
+      wb.bits.id.robIdx := rob.bits.robIdx
+      wb.bits.data := rf.bits.data
+
+      val load = ldu.temporalLoad.get
+      training.io.lookup(i).lqIdx := load.bits.lqIdx
+      training.io.lookup(i).robIdx := load.bits.robIdx
+      val info = training.io.info(i)
+      val acceptedLoad = load.valid && info.valid
       lldp.demand(i).valid := acceptedLoad
       lldp.demand(i).bits.load := load.bits
-      lldp.demand(i).bits.info := info(loadSlot)
+      lldp.demand(i).bits.info := info.bits
       val spatialTrigger = prefetcher.io.trainSource.s3_load(i).bits.triggerForLLDP.get
-      spatialTrigger.valid := load.valid && present &&
-        newLoadUnits(i).io.prefetchTrain.bits.robIdx.isSameSlot(load.bits.robIdx) &&
-        !prefetcher.io.translationFlush.get
-      spatialTrigger.bits.pc := info(loadSlot).pc
+      spatialTrigger.valid := acceptedLoad && ldu.prefetchTrain.bits.robIdx.isSameSlot(load.bits.robIdx)
+      spatialTrigger.bits.pc := info.bits.pc
       spatialTrigger.bits.offset := load.bits.paddr(spatialTrigger.bits.offset.getWidth - 1, 0)
-      spatialTrigger.bits.dataType := info(loadSlot).dataType
+      spatialTrigger.bits.dataType := info.bits.dataType
       spatialTrigger.bits.source := LLDPValueSource.Spatial.asUInt
       spatialTrigger.bits.depth := false.B
       prefetcher.io.temporal.foreach { temporal =>
-        val dataType = info(loadSlot).dataType
-        temporal.load(i).bits.kind := Mux(present, dataType.floating.asUInt, 2.U)
+        val dataType = info.bits.dataType
+        temporal.load(i).bits.kind := Mux(info.valid, dataType.floating.asUInt, 2.U)
         temporal.load(i).bits.field.foreach { field =>
           val offset = load.bits.paddr(5, 0)
           val fits = (offset +& (1.U(8.W) << dataType.size)) <= 64.U
@@ -871,23 +878,6 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
           field.bits := Cat(dataType.sext, dataType.size, offset)
         }
       }
-    }
-    for (i <- enq.req.indices) {
-      val allocation = enq.req(i)
-      val uop = allocation.bits.uop
-      val lqIdx = allocation.bits.reqStartPtr.lqIdx
-      val slot = lqIdx.value
-      when(allocation.valid && enq.needAlloc(i)(0) && !uop.robIdx.needFlush(redirect)) {
-        valid(slot) := uop.loadForLLDP.get.valid
-        issued(slot) := false.B
-        lqFlag(slot) := lqIdx.flag
-        owner(slot) := uop.robIdx
-        info(slot) := uop.loadForLLDP.get.bits
-      }
-    }
-    when(flush) {
-      valid.foreach(_ := false.B)
-      issued.foreach(_ := false.B)
     }
     lldp.refill := dcache.io.refillForLLDP.get
     lldp.prefetch := dcache.io.prefetchForLLDP.get

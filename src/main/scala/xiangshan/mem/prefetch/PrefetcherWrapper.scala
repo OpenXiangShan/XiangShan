@@ -366,6 +366,7 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
     val module = Module(new L1TPPrefetcher(params))
     val source = io.temporal.get
     module.io.enable := l1D_pf_enable && Constantin.createRecord(s"pf_enableL1Temporal$hartId", initValue = true)
+    module.io.pause := !io.pfCtrlFromDCache(L1TemporalCtrl).enable
     module.io.translationFlush := io.translationFlush.get
     module.io.redirect := source.redirect
     module.io.allocate := source.allocate
