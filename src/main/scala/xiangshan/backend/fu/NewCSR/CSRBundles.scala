@@ -64,7 +64,7 @@ object CSRBundles {
     val ALL = RO(width - 1, 0).withReset(0.U).withDescription(description)
   }
 
-  abstract class EnvCfg extends CSRBundle {
+  abstract class EnvCfg(hasZicfilp: Boolean = false) extends CSRBundle {
     // Set all fields not supported as RO in base class
     val STCE  =      RO(    63)           .withReset(0.U).withDescription("Enable supervisor and virtual-supervisor timer compare CSRs from the Sstc extension.")
     val PBMTE =      RO(    62)           .withReset(0.U).withDescription("Enable page-based memory types during address translation from the Svpbmt extension.")
@@ -76,7 +76,10 @@ object CSRBundles {
     val CBCFE =      RW(     6)           .withReset(1.U).withDescription("Enable cache-block clean-and-flush operations from the Zicbom extension.")
     val CBIE  = EnvCBIE( 5,  4, wNoFilter).withReset(EnvCBIE.Inval).withDescription("Enable cache-block invalidate operations from the Zicbom extension.")
     val SSE   =      RO(     3)           .withReset(0.U).withDescription("Enable the Zicfiss shadow-stack extension below M-mode.")
-    val LPE   =      RO(     2)           .withReset(0.U).withDescription("Enable the Zicfilp landing-pad extension.")
+    val LPE = (
+      if (hasZicfilp) RW(2)
+      else RO(2)
+    ).withReset(0.U).withDescription("Enable the Zicfilp landing-pad extension.")
     val FIOM  =      RO(     0)           .withReset(0.U).withDescription("Fence of I/O implies memory ordering.")
   }
 
