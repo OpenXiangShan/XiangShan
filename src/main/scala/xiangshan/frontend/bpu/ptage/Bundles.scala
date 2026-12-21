@@ -59,35 +59,35 @@ class PtageBlock(implicit p: Parameters) extends PtageBundle {
   *   PtageEntry       bits  set by
   *   valid               1
   *   tag                 8  TagWidth
-  *   p1                 22  PtageBlock
-  *   p2                 22  PtageBlock
+  *   p1                 26  PtageBlock
+  *   p2                 26  PtageBlock
   *   p2Valid             1
   *   ---------------------
-  *   total              54  held in the table's sram
+  *   total              62  held in the table's sram
   *
   *   PtageBlock       bits  set by
   *   cfiPosition         5  CfiPositionWidth: 32 two-byte slots in a 64-byte fetch block
   *   attribute           4  BranchAttribute: branch type 2, return-stack action 2
   *   counter             2  CounterWidth
-  *   nextPcLow          11  NextPcLowWidth
+  *   nextPcLow          15  NextPcLowWidth
   *   ---------------------
-  *   total              22
+  *   total              26
   * }}}
   *
   * Two more fields per entry are kept in flops next to the tables, since they are written from places the entry's
   * own write port does not reach: the useful mark (1 bit) and the pair confidence (PairConfWidth, 4 bits to count up
-  * to a PairConfThreshold of 10). An entry is therefore 59 bits of state, 54 of them in sram.
+  * to a PairConfThreshold of 10). An entry is therefore 67 bits of state, 62 of them in sram.
   *
   * Capacity: one table per history span (8, 20, 40), each split into 4 banks of 256 direct-mapped sets, gives
   * 3 x 4 x 256 = 3072 entries.
   * {{{
-  *   sram    12 macros of 256 x 54   3072 x 54 = 165,888 bits   20.25 KiB
+  *   sram    12 macros of 256 x 62   3072 x 62 = 190,464 bits   23.25 KiB
   *   flops                           3072 x  5 =  15,360 bits    1.88 KiB
-  *   total                                       181,248 bits   22.13 KiB
+  *   total                                       205,824 bits   25.13 KiB
   * }}}
   *
-  * The second block occupies its 22 bits whether or not p2Valid is set, so an entry that holds a single block leaves
-  * 23 of its 54 sram bits unused.
+  * The second block occupies its 26 bits whether or not p2Valid is set, so an entry that holds a single block leaves
+  * 27 of its 62 sram bits unused.
   */
 class PtageEntry(implicit p: Parameters) extends PtageBundle {
   val valid: Bool = Bool()
