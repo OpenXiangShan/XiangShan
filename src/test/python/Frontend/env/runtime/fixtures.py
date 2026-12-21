@@ -222,7 +222,8 @@ def _funcov_run_metadata(request, env) -> dict:
     node_path = getattr(node, "path", None)
     testcase_path = Path(str(node_path)).resolve() if node_path is not None else None
     seed = _test_seed()
-    config = getattr(env, "config", DEFAULT_ENV_CONFIG)
+    config = getattr(env, "config", None) or DEFAULT_ENV_CONFIG.with_agent_seeds()
+    backend = getattr(config, "backend", None) or DEFAULT_ENV_CONFIG.with_agent_seeds().backend
     run_id = _effective_run_id()
     artifact_root = Path(os.getenv("TB_ARTIFACT_DIR", "") or (_data_dir() / _safe_path_component(run_id))).resolve()
     case_log = str(getattr(getattr(env, "dut", None), "_frontend_case_log_path", "") or "").strip()
@@ -238,7 +239,7 @@ def _funcov_run_metadata(request, env) -> dict:
         "seed": seed,
         "seeds": {
             "test": seed,
-            "backend": _read_int_env("TB_BACKEND_RANDOM_SEED", str(seed)),
+            "backend": int(backend.seed),
             "icache": int(config.icache.seed),
             "ptw": int(config.ptw.seed),
         },
@@ -624,6 +625,10 @@ def env(dut, request, frontend_init_config):
         ),
         config=frontend_init_config.env_config,
     )
+    if _is_enabled("TB_BIN_TRACE_PIPELINE", default="0"):
+        print(f"[frontend] backend_random_seed: {tb.config.backend.seed}", flush=True)
+        print(f"[frontend] icache_random_seed: {tb.config.icache.seed}", flush=True)
+        print(f"[frontend] ptw_random_seed: {tb.config.ptw.seed}", flush=True)
     if not vars(dut).get("_frontend_clock_initialized", False):
         dut.InitClock("clock")
         setattr(dut, "_frontend_clock_initialized", True)

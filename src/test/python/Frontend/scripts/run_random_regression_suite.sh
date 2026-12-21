@@ -17,7 +17,8 @@ Usage: run_random_regression_suite.sh [smoke|nightly] [--rounds N]
 
 TB_SEED starts the sequence (default 0x20260909). Each round adds one.
 TB_TRANSLATION_RANDOM_SEED and TB_BACKEND_RANDOM_SEED optionally set
-independent starting seeds. Both default to the current round's seed.
+independent starting seeds. Translation defaults to the round seed.
+Backend derives its default from the round seed.
 TB_TRANSLATION_RANDOM_COUNT defaults to 6. TB_FRONTEND_SIM defaults to verilator.
 For nightly, TB_RANDOM_NIGHTLY_SEEDS supplies an explicit list of distinct
 seeds instead of --rounds. Set TB_INCLUDE_FUNCOV_CLOSURE_PENDING=1 for pending tests.
@@ -137,7 +138,7 @@ suite_id="${TB_RUN_ID:-frontend_random_$(date +%Y%m%d_%H%M%S_%N)_$$}"
 failed=0
 for ((i = 0; i < rounds; i++)); do
   seed="${seed_list[i]:-$((base_seed + i))}"
-  backend_seed=$seed
+  backend_seed=derived
   translation_seed=$seed
   if [[ -n "${TB_BACKEND_RANDOM_SEED:-}" ]]; then
     backend_seed=$((TB_BACKEND_RANDOM_SEED + i))
@@ -149,7 +150,10 @@ for ((i = 0; i < rounds; i++)); do
   echo "[frontend-random-suite] mode=${mode} round=$((i + 1))/${rounds} seed=${seed} backend=${backend_seed} translation=${translation_seed}"
   if ! (
     export TB_RUN_ID="${suite_id}_${suffix}"
-    export TB_SEED="${seed}" TB_BACKEND_RANDOM_SEED="${backend_seed}" TB_TRANSLATION_RANDOM_SEED="${translation_seed}"
+    export TB_SEED="${seed}" TB_TRANSLATION_RANDOM_SEED="${translation_seed}"
+    if [[ "${backend_seed}" != derived ]]; then
+      export TB_BACKEND_RANDOM_SEED="${backend_seed}"
+    fi
     if (( rounds > 1 )); then
       for var in TB_ARTIFACT_DIR TB_COVERAGE_DIR TB_WAVEFORM_DIR TB_FUNCOV_DIR TB_CASE_LOG_DIR; do
         if [[ -n "${!var:-}" ]]; then

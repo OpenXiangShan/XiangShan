@@ -46,8 +46,10 @@ bin 回放使用 `scripts/run_bin_trace_pipeline.sh` 或 `scripts/run_bin_trace_
 - `TB_SEED` 为基础 seed。pytest 自动提供测试文件、函数和参数组合身份，
   `scenario_rng()` 使用默认标签，独立随机流只传 `pc`、`timing` 等局部标签；禁止个人目录前缀。
 - 翻译随机流单独使用 `TB_TRANSLATION_RANDOM_SEED`、`TB_TRANSLATION_RANDOM_COUNT`
-  和 `TB_TRANSLATION_RANDOM_START_ORDINAL`。随机回归脚本默认让翻译和 backend 跟随本轮
-  `TB_SEED`，显式设置的 `TB_TRANSLATION_RANDOM_SEED` 和 `TB_BACKEND_RANDOM_SEED` 各自逐轮加一。
+  和 `TB_TRANSLATION_RANDOM_START_ORDINAL`。翻译默认使用本轮 `TB_SEED`。
+  Backend、ICache 和 PTW 默认从本轮 `TB_SEED` 分别派生 32 位 seed，可用
+  `TB_BACKEND_RANDOM_SEED`、`TB_ICACHE_RANDOM_SEED`、`TB_PTW_RANDOM_SEED` 覆盖。
+  随机回归脚本对显式设置的 `TB_TRANSLATION_RANDOM_SEED` 和 `TB_BACKEND_RANDOM_SEED` 各自逐轮加一。
 - `record_scenario()` 与生成时使用相同标签和 ordinal，保存身份、seed 和激励参数。
   波形旁的 `.scenarios.jsonl` 保存计划，`.run.json` 保存结果及检查摘要，不依赖功能覆盖率。
 - 测试改名、参数 ID 或标签变更会改变随机序列；历史记录需用对应版本重放。

@@ -50,8 +50,8 @@ Environment variables:
   TB_RUN_ID           Run identifier used in provenance and default artifact layout
   TB_RUN_COMMAND      Reproduction command stored in the funcov artifact
   TB_SEED             Test/global random seed (default: 1)
-  TB_BACKEND_RANDOM_SEED
-                      Backend timing seed (default: TB_SEED)
+  TB_BACKEND_RANDOM_SEED, TB_ICACHE_RANDOM_SEED, TB_PTW_RANDOM_SEED
+                      Override individual 32-bit agent seeds derived from TB_SEED
   TB_ARTIFACT_DIR     Root directory for this run's artifacts
   TB_COVERAGE_DIR     Coverage output directory; defaults under TB_ARTIFACT_DIR
   TB_WAVEFORM_DIR     Waveform output directory; defaults under TB_ARTIFACT_DIR
@@ -144,7 +144,6 @@ PYTHON_BIN="${PYTHON:-python3}"
 PYTEST_DISABLE_RERUNFAILURES="${TB_PYTEST_DISABLE_RERUNFAILURES:-1}"
 LOG_LEVEL="${TB_LOG_LEVEL:-INFO}"
 SEED="${TB_SEED:-1}"
-BACKEND_RANDOM_SEED="${TB_BACKEND_RANDOM_SEED:-${SEED}}"
 ENV_LOG_LEVEL="${TB_ENV_LOG_LEVEL:-${LOG_LEVEL}}"
 CLI_LOG_LEVEL="${TB_LOG_CLI_LEVEL:-${LOG_LEVEL}}"
 export TB_ENV_LOG_LEVEL="${ENV_LOG_LEVEL}"
@@ -188,7 +187,6 @@ echo "[frontend] bin: ${BIN_PATH}"
 echo "[frontend] run_id: ${TB_RUN_ID}"
 echo "[frontend] run_command: ${TB_RUN_COMMAND}"
 echo "[frontend] seed: ${SEED}"
-echo "[frontend] backend_random_seed: ${BACKEND_RANDOM_SEED}"
 echo "[frontend] artifact_root: ${TB_ARTIFACT_DIR}"
 echo "[frontend] coverage_dir: ${TB_COVERAGE_DIR}"
 echo "[frontend] waveform_dir: ${TB_WAVEFORM_DIR}"
@@ -273,6 +271,8 @@ if [[ "${SKIP_NEMU}" == "0" ]]; then
 fi
 export PYTHONPATH="${FRONTEND_DIR}:${FRONTEND_PYLIB}:${PYTHONPATH:-}"
 
+# Parse through exit before long runs so edits cannot shift Bash's read offset.
+{
 if [[ "${SKIP_NEMU}" == "0" ]]; then
   PIPELINE_STAGE="trace_generation"
   PIPELINE_REASON="trace_generation_failed"
@@ -319,7 +319,6 @@ if [[ "${RUN_DUT}" != "0" ]]; then
     TB_ASM_PATH="${TB_ASM_PATH:-}" \
     TB_RUN_COMMAND="${TB_RUN_COMMAND}" \
     TB_SEED="${SEED}" \
-    TB_BACKEND_RANDOM_SEED="${BACKEND_RANDOM_SEED}" \
     TB_RUN_ID="${TB_RUN_ID}" \
     TB_ARTIFACT_DIR="${TB_ARTIFACT_DIR}" \
     TB_COVERAGE_DIR="${TB_COVERAGE_DIR}" \
@@ -360,3 +359,5 @@ fi
 PIPELINE_STAGE="done"
 PIPELINE_REASON="completed"
 echo "[frontend] done"
+exit 0
+}

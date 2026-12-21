@@ -1,6 +1,9 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import os
+from dataclasses import dataclass, field, replace
+
+from .random_regression import derive_seed, read_seed
 
 
 @dataclass(frozen=True)
@@ -8,7 +11,7 @@ class ICacheConfig:
     hit_latency: int = 1
     miss_latency: int = 20
     miss_rate: float = 0.0
-    seed: int = 1
+    seed: int | None = None
     back_to_back_rate: float = 0.2
 
 
@@ -41,7 +44,7 @@ class PTWConfig:
     req_ready_probability: float = 1.0
     req_ready_high_cycles: int = 1
     req_ready_low_cycles: int = 0
-    seed: int = 1
+    seed: int | None = None
     flush_pending_on_sfence: bool = True
     strict_bare_mode: bool = False
 
@@ -60,6 +63,7 @@ class BackendConfig:
     commit_max_delay: int = 10
     auto_redirect_on_golden_mispredict: bool = True
     backend_mode: str = "auto_python"
+    seed: int | None = None
 
 
 @dataclass(frozen=True)
@@ -84,6 +88,24 @@ class EnvConfig:
     backend: BackendConfig = field(default_factory=BackendConfig)
     trace: TraceConfig = field(default_factory=TraceConfig)
     sequence: SequenceConfig = field(default_factory=SequenceConfig)
+
+    def with_agent_seeds(self) -> EnvConfig:
+        base = read_seed()
+
+        def agent_seed(name: str, configured: int | None) -> int:
+            if configured is not None:
+                return configured
+            variable = f"TB_{name.upper()}_RANDOM_SEED"
+            if os.getenv(variable):
+                return read_seed(variable)
+            return derive_seed(base, name) & 0xFFFFFFFF
+
+        return replace(
+            self,
+            backend=replace(self.backend, seed=agent_seed("backend", self.backend.seed)),
+            icache=replace(self.icache, seed=agent_seed("icache", self.icache.seed)),
+            ptw=replace(self.ptw, seed=agent_seed("ptw", self.ptw.seed)),
+        )
 
 
 BAREMODE_ENV_CONFIG = EnvConfig()

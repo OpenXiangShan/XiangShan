@@ -90,7 +90,7 @@ class FrontendEnv:
         self.line_coverage_path: Optional[str] = None
         self.functional_coverage = None
         self.event_sink = event_sink
-        self.config = config or DEFAULT_ENV_CONFIG
+        self.config = (config or DEFAULT_ENV_CONFIG).with_agent_seeds()
         self.itlb_ptw_req_get_gpa_path = frontend_itlb_ptw_req_get_gpa_path()
         self._nemu_sync_module: Optional[Any] = None
         self._nemu_sync_adapter_spec: Optional[str] = None
@@ -165,9 +165,6 @@ class FrontendEnv:
         self._pre_drive_cycle_observers.append(observer)
 
     def _create_collaborators(self) -> Dict[str, object]:
-        backend_random_seed = os.getenv(
-            "TB_BACKEND_RANDOM_SEED", os.getenv("TB_SEED", "1")
-        ).strip()
         branch_checker = BranchChecker()
         return {
             "branch_checker": branch_checker,
@@ -199,7 +196,7 @@ class FrontendEnv:
                 commit_max_delay=self.config.backend.commit_max_delay,
                 auto_redirect_on_golden_mispredict=self.config.backend.auto_redirect_on_golden_mispredict,
                 backend_mode=self.config.backend.backend_mode,
-                random_seed=int(backend_random_seed or "1", 0),
+                random_seed=self.config.backend.seed,
             ),
         }
 

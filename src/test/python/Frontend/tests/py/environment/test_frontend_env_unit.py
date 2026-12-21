@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import random
+from dataclasses import replace
+
 import pytest
 
+from env.support.random_regression import derive_seed
 from env.support.env_config import DEFAULT_ENV_CONFIG, SV39_ENV_CONFIG
 from env.runtime.dut_factory import FakeDUTFrontend, StrictFakeDUTFrontend
 from env.core.frontend_env import FrontendEnv
@@ -162,3 +166,48 @@ def test_reference_model_mismatches_are_non_fatal_by_default_and_strict_on_reque
     assert strict.mbtb_checker.strict is True
     assert strict.ubtb_checker.strict is True
     assert strict.ras_checker.strict is True
+
+
+def test_agent_seeds_follow_global_seed(monkeypatch) -> None:
+    for name in ("TB_ICACHE_RANDOM_SEED", "TB_PTW_RANDOM_SEED", "TB_BACKEND_RANDOM_SEED"):
+        monkeypatch.delenv(name, raising=False)
+
+    def sample(seed):
+        monkeypatch.setenv("TB_SEED", str(seed))
+        env = FrontendEnv(FakeDUTFrontend(), register_callbacks=False)
+        assert env.config.backend.seed == derive_seed(seed, "backend") & 0xFFFFFFFF
+        assert env.backend_model._rng.random() == random.Random(env.config.backend.seed).random()
+        assert env.icache_agent.rng.random() == random.Random(env.config.icache.seed).random()
+        assert env.ptw_agent._rng.random() == random.Random(env.config.ptw.seed).random()
+        return env.config.backend.seed, env.config.icache.seed, env.config.ptw.seed
+
+    first = sample(100)
+    assert all(0 <= seed < 2**32 for seed in first)
+    assert first == sample(100)
+    assert len(set(first)) == 3
+    assert all(a != b for a, b in zip(first, sample(101)))
+
+
+def test_agent_seed_overrides(monkeypatch) -> None:
+    monkeypatch.setenv("TB_BACKEND_RANDOM_SEED", "0x100000034")
+    monkeypatch.setenv("TB_ICACHE_RANDOM_SEED", "0x100000012")
+    monkeypatch.setenv("TB_PTW_RANDOM_SEED", "0")
+    env = FrontendEnv(FakeDUTFrontend(), register_callbacks=False, config=SV39_ENV_CONFIG)
+    assert env.backend_model._rng.random() == random.Random(0x100000034).random()
+    assert (env.config.icache.seed, env.config.ptw.seed) == (0x100000012, 0)
+    config = replace(SV39_ENV_CONFIG, icache=replace(SV39_ENV_CONFIG.icache, seed=1))
+    directed = FrontendEnv(FakeDUTFrontend(), register_callbacks=False, config=config)
+    assert (directed.config.icache.seed, directed.config.ptw.seed) == (1, 0)
+
+
+@pytest.mark.parametrize("agent", ["backend", "icache", "ptw"])
+def test_empty_agent_seed_uses_derived_default(monkeypatch, agent) -> None:
+    monkeypatch.setenv("TB_SEED", "100")
+    name = f"TB_{agent.upper()}_RANDOM_SEED"
+    monkeypatch.setenv(name, "")
+    config = DEFAULT_ENV_CONFIG.with_agent_seeds()
+    assert getattr(config, agent).seed == derive_seed(100, agent) & 0xFFFFFFFF
+
+    monkeypatch.setenv(name, "invalid")
+    with pytest.raises(AssertionError, match=name):
+        DEFAULT_ENV_CONFIG.with_agent_seeds()
