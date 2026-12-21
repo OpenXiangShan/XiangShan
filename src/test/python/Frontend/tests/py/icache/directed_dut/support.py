@@ -63,6 +63,62 @@ def read_dut_signal(
     )
 
 
+# PrefetchPipe cycle observations.
+
+
+_PREFETCHPIPE_PREFIX = "Frontend_top.Frontend.inner_icache.prefetcher."
+
+
+def _prefetchpipe_aliases(*names: str) -> tuple[str, ...]:
+    aliases = []
+    for name in names:
+        path = f"{_PREFETCHPIPE_PREFIX}{name}"
+        aliases.extend((path, f"TOP.{path}"))
+    return tuple(aliases)
+
+
+_PREFETCHPIPE_SIGNALS = {
+    "ftq_valid": _prefetchpipe_aliases("io_fromFtq_valid"),
+    "ftq_ready": _prefetchpipe_aliases("io_fromFtq_ready"),
+    "pf_enable": _prefetchpipe_aliases("io_csrPfEnable"),
+    "req0_addr": _prefetchpipe_aliases(
+        "io_fromFtq_bits_req_0_startVAddr_addr",
+        "io_fromFtq_bits_req_0_startVAddr_0_addr",
+    ),
+    "req0_source": _prefetchpipe_aliases("io_fromFtq_bits_req_0_source_value"),
+    "req0_cross_line": _prefetchpipe_aliases("io_fromFtq_bits_req_0_isCrossLine"),
+    "two_prefetch": _prefetchpipe_aliases("io_fromFtq_bits_twoPrefetchCase_valid"),
+    "way_valid": _prefetchpipe_aliases(
+        "io_wayLookupWrite_0_valid", "io_wayLookupWrite_valid"
+    ),
+    "way_ready": _prefetchpipe_aliases(
+        "io_wayLookupWrite_0_ready", "io_wayLookupWrite_ready"
+    ),
+    "block0_valid": _prefetchpipe_aliases(
+        "io_wayLookupWrite_0_bits_blocks_0_valid",
+        "io_wayLookupWrite_bits_blocks_0_valid",
+    ),
+    "block1_valid": _prefetchpipe_aliases(
+        "io_wayLookupWrite_0_bits_blocks_1_valid",
+        "io_wayLookupWrite_bits_blocks_1_valid",
+    ),
+    "s1_sram_hit0": _prefetchpipe_aliases("s1_sramHits_0"),
+    "s2_valid": _prefetchpipe_aliases("s2_valid"),
+    "s2_miss0": _prefetchpipe_aliases("s2_miss_0"),
+    "miss_valid": _prefetchpipe_aliases("io_missReq_valid", "io_missReq_0_valid"),
+    "miss_ready": _prefetchpipe_aliases("io_missReq_ready", "io_missReq_0_ready"),
+}
+
+
+def sample_prefetchpipe_cycle(cycle: int, env) -> dict[str, int]:
+    sample = {"cycle": int(cycle)}
+    for name, aliases in _PREFETCHPIPE_SIGNALS.items():
+        value = read_dut_signal(env, aliases, required=True)
+        assert value is not None
+        sample[name] = int(value)
+    return sample
+
+
 # MainPipe cycle observations and dual-fetch transaction evidence.
 
 

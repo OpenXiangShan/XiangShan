@@ -10,11 +10,18 @@ follow in this order when practical:
 4. Check the hardware behavior, checker errors, and intended coverage evidence.
 5. Restore changed test inputs in a fixture teardown or `finally` block.
 
-This directory has two helper modules:
+Every directed DUT test module uses `DirectedDutCase` from `case_framework.py`
+for initialization, cycle capture, bounded waits, and final error checking. The
+scenario module supplies its own stimulus and assertions. A unit contract test
+checks that each `test_*.py` module in this directory constructs the shared
+framework.
+
+This directory has three helper modules:
 
 | Module | Responsibility |
 | --- | --- |
-| `support.py` | Startup plans, signal lookup, waits, MainPipe observations, transaction analysis, and runtime controls |
+| `case_framework.py` | Shared directed-test initialization, capture lifecycle, bounded waits, and clean-state checking |
+| `support.py` | Startup plans, signal lookup, waits, MainPipe and PrefetchPipe observations, transaction analysis, and runtime controls |
 | `programs.py` | Instruction encoders, program layouts, and address constants |
 
 `support.py` is ordered as signal lookup/coverage waits, MainPipe sampling and
