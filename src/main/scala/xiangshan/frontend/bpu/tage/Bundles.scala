@@ -50,6 +50,11 @@ object UseAltOnNaCounter extends SaturateCounterFactory {
     p(XSCoreParamsKey).frontendParameters.bpuParameters.tageParameters.UseAltOnNaWidth
 }
 
+object AllocPressureCounter extends SaturateCounterFactory {
+  def width(implicit p: Parameters): Int =
+    p(XSCoreParamsKey).frontendParameters.bpuParameters.tageParameters.AllocPressureCtrWidth
+}
+
 class TageEntry(implicit p: Parameters) extends TageBundle {
   val valid:    Bool            = Bool()
   val tag:      UInt            = UInt(TagWidth.W)

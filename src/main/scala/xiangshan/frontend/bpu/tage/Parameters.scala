@@ -33,16 +33,19 @@ case class TageParameters(
       new TageTableInfo(4096, 2, 211),
       new TageTableInfo(4096, 2, 397)
     ),
-    NumBanks:              Int = 4, // to alleviate read-write conflicts in single-port SRAM
-    TagWidth:              Int = 13,
-    TakenCtrWidth:         Int = 3,
-    UsefulCtrWidth:        Int = 2,
-    UsefulCtrInitValue:    Int = 0,
-    NumUsefulCtrSramFolds: Int = 8,
-    WriteBufferSize:       Int = 4,
-    UsefulResetCtrWidth:   Int = 8,
-    UseAltOnNaWidth:       Int = 5,
-    EnableTageTrace:       Boolean = false
+    NumBanks:                    Int = 4, // to alleviate read-write conflicts in single-port SRAM
+    TagWidth:                    Int = 13,
+    TakenCtrWidth:               Int = 3,
+    UsefulCtrWidth:              Int = 2,
+    UsefulCtrInitValue:          Int = 0,
+    NumUsefulCtrSramFolds:       Int = 8,
+    WriteBufferSize:             Int = 4,
+    UsefulResetCtrWidth:         Int = 8,
+    UseAltOnNaWidth:             Int = 5,
+    AllocPressureCtrWidth:       Int = 5,
+    AllocPressureCreditPerEntry: Int = 2,
+    TageOnlyAllocSampleBits:     Int = 5, // sample ~1 / 2^5 of TAGE-only mispredictions (no pipeline mispredict)
+    EnableTageTrace:             Boolean = false
 ) {}
 
 trait HasTageParameters extends HasBpuParameters {
@@ -56,10 +59,13 @@ trait HasTageParameters extends HasBpuParameters {
   def UsefulCtrInitValue: Int = tageParameters.UsefulCtrInitValue
   def WriteBufferSize:    Int = tageParameters.WriteBufferSize
 
-  def UsefulResetCtrWidth: Int = tageParameters.UsefulResetCtrWidth
-  def UseAltOnNaWidth:     Int = tageParameters.UseAltOnNaWidth
-  def NumUseAltOnNa:       Int = 2 * NumTables // each table corresponds to two counters
-  def UseAltOnNaIdxWidth:  Int = log2Ceil(NumUseAltOnNa)
+  def UsefulResetCtrWidth:         Int = tageParameters.UsefulResetCtrWidth
+  def UseAltOnNaWidth:             Int = tageParameters.UseAltOnNaWidth
+  def AllocPressureCtrWidth:       Int = tageParameters.AllocPressureCtrWidth
+  def AllocPressureCreditPerEntry: Int = tageParameters.AllocPressureCreditPerEntry
+  def TageOnlyAllocSampleBits:     Int = tageParameters.TageOnlyAllocSampleBits
+  def NumUseAltOnNa:               Int = 2 * NumTables // each table corresponds to two counters
+  def UseAltOnNaIdxWidth:          Int = log2Ceil(NumUseAltOnNa)
 
   def TableInfos: Seq[TageTableInfo] = tageParameters.TableInfos
 
