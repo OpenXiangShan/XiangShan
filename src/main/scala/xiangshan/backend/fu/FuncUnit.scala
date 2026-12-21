@@ -64,7 +64,7 @@ class FuncUnitCtrlInput(cfg: FuConfig)(implicit p: Parameters) extends XSBundle 
   val ftqIdx      = OptionWrapper(cfg.needPc || cfg.replayInst || cfg.isSta || cfg.isCsr, new FtqPtr)
   val ftqOffset   = OptionWrapper(cfg.needPc || cfg.replayInst || cfg.isSta || cfg.isCsr, UInt(FetchBlockInstOffsetWidth.W))
   val predictInfo = OptionWrapper(cfg.needPdInfo, new Bundle {
-    val target     = UInt(VAddrData().dataWidth.W)
+    val target     = UInt(GuardedVAddrBits.W)
     val predTaken  = Bool()
   })
   val frm         = Option.when(cfg.needInstFrm)(Frm())

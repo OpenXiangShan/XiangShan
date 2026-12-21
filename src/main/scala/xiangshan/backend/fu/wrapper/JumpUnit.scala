@@ -29,7 +29,7 @@ class JumpUnit(cfg: FuConfig)(implicit p: Parameters) extends PipedFuncUnit(cfg)
 
   private val predTaken = io.in.bits.ctrl.predictInfo.get.predTaken
   private val jmpPredictTarget = io.in.bits.ctrl.predictInfo.get.target
-  private val jumpRealTarget = jumpTarget(VAddrData().dataWidth - 1, 0)
+  private val jumpRealTarget = jumpTarget(GuardedVAddrBits - 1, 0)
 
   private val targetWrong = jumpRealTarget =/= jmpPredictTarget
   private val needRedirect = !predTaken || targetWrong

@@ -997,7 +997,7 @@ object Bundles {
     val v0  = Option.when(exuParams.readV0Rf)(V0())
     val vl  = Option.when(exuParams.readVlRf)(Vl())
     val pc  = Option.when(exuParams.needPc)(UInt(VAddrData().dataWidth.W))
-    val predTarget = Option.when(exuParams.needTarget)(UInt(VAddrData().dataWidth.W))
+    val predTarget = Option.when(exuParams.needTarget)(UInt(GuardedVAddrBits.W))
 
     val perfDebugInfo = OptionWrapper(backendParams.debugEn, new PerfDebugInfo())
     val debug_seqNum  = OptionWrapper(backendParams.debugEn, InstSeqNum())
@@ -1296,7 +1296,7 @@ object Bundles {
   }
 
   class PredictInfo(implicit p: Parameters) extends XSBundle {
-    val target = UInt(VAddrData().dataWidth.W)
+    val target = UInt(GuardedVAddrBits.W)
     val predTaken = Bool()
   }
 
