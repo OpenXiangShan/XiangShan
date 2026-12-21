@@ -103,15 +103,15 @@ class CoreExtIO(
 
 /** Strongly-typed decode row injected by a CoreExtPlugin into PseudoDecodeChannel. */
 case class ExtDecodeRow(
-  pat:       BitPat,
-  fuType:    FuType.OHType,
-  fuOpType:  Int,
-  src1Ren:   Boolean,
-  src2Ren:   Boolean,
-  rfWen:     Boolean,
-  noSpec:    Boolean,
-  blockBack: Boolean,
-  flushPipe: Boolean,
+  pat:           BitPat,
+  fuType:        FuType.OHType,
+  fuOpType:      Int,
+  src1Ren:       Boolean,
+  src2Ren:       Boolean,
+  rfWen:         Boolean,
+  waitForward:   Boolean,
+  blockBackward: Boolean,
+  flushPipe:     Boolean,
 )
 
 trait CoreExtPlugin {
@@ -166,8 +166,8 @@ object ExtDecodeHelper {
     PSD.opcodeField         -> (r => BitPat(r.fuOpType.U(FuOpType.getWidth.W))),
     PSD.gpWenField          -> (r => boolPat(r.rfWen)),
     PSD.fpWenField          -> (_ => BitPat.N()),
-    PSD.noSpecField         -> (r => boolPat(r.noSpec)),
-    PSD.blockBackField      -> (r => boolPat(r.blockBack)),
+    PSD.noSpecField         -> (r => boolPat(r.waitForward)),
+    PSD.blockBackField      -> (r => boolPat(r.blockBackward)),
     PSD.flushPipeField      -> (r => boolPat(r.flushPipe)),
     PSD.selImmField         -> (_ => BitPat.Y() ## BitPat(DecodeSelImm.LUI32)),
     PSD.src1Field           -> (r => srcGpPat(r.src1Ren)),
