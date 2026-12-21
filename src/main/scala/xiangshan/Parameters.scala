@@ -114,7 +114,7 @@ case class XSCoreParameters
   VlsQueueSize: Int = 8,
   RobSize: Int = 160,
   RedirectWriteBackDelay: Int = 1, // Zero bypasses the redirect writeback queue.
-  RabSize: Int = 352,
+  RabSize: Int = 256,
   VTypeBufferSize: Int = 64, // used to reorder vtype
   IssueQueueSize: Int = 20,
   IssueQueueCompEntrySize: Int = 12,
