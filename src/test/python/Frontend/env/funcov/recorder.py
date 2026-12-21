@@ -51,23 +51,15 @@ from .py.ftq.sampler import (
     initialize_ftq_coverage_state,
     reset_ftq_coverage_state,
 )
-from .py.ifu.owner_v3_funcov import derive_owner_v3_from_source
-from .py.icache.icache_data_ecc_ibuffer_funcov import (
-    ICACHE_DATA_ECC_IBUFFER_SAMPLER_BIN_KEYS,
-    reset_icache_data_ecc_ibuffer_state,
-)
 from .py.icache import (
-    ICACHE_MISSUNIT_SAMPLER_BIN_KEYS,
+    ICACHE_DATA_ECC_IBUFFER_SAMPLER_BIN_KEYS,
+    ICACHE_HITMISS_SAMPLER_BIN_KEYS,
     ICACHE_MAINPIPE_SAMPLER_BIN_KEYS,
+    ICACHE_MISSUNIT_SAMPLER_BIN_KEYS,
     ICACHE_PREFETCHPIPE_SAMPLER_BIN_KEYS,
     ICACHE_WAYLOOKUP_SAMPLER_BIN_KEYS,
-    ICACHE_HITMISS_SAMPLER_BIN_KEYS,
-    reset_icache_missunit_coverage_state,
-    reset_icache_mainpipe_coverage_state,
-    reset_icache_prefetchpipe_coverage_state,
-    reset_icache_waylookup_coverage_state,
-    reset_icache_hitmiss_coverage_state,
 )
+from .py.ifu.owner_v3_funcov import derive_owner_v3_from_source
 from ..runtime.pylib import frontend_build_root_path, frontend_pylib_path
 from ..support.rvc_decoder import expand_rvc
 
@@ -754,12 +746,6 @@ class FrontendFuncovSampleHub:
         reset_ifu_cacheable_pipeline_state(self)
         reset_mmio_v3_coverage_state(self)
         reset_mmio_nc_owner_coverage_state(self)
-        reset_icache_mainpipe_coverage_state(self)
-        reset_icache_prefetchpipe_coverage_state(self)
-        reset_icache_missunit_coverage_state(self)
-        reset_icache_waylookup_coverage_state(self)
-        reset_icache_hitmiss_coverage_state(self)
-        reset_icache_data_ecc_ibuffer_state(self)
 
     def on_cycle(self, cycle: int, env) -> None:
         dut = env.dut

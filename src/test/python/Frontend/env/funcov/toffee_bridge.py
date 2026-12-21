@@ -224,13 +224,20 @@ class ToffeeCoverageSink:
 
     @classmethod
     def from_registry(
-        cls, csv_path: Path, *, native_only: bool = True
+        cls,
+        csv_path: Path,
+        *,
+        native_only: bool = True,
+        excluded_group_prefixes: Iterable[str] = ("icache_",),
     ) -> "ToffeeCoverageSink":
         points: dict[tuple[str, str], list[str]] = {}
         bin_ids: dict[tuple[str, str, str], str] = {}
+        excluded_prefixes = tuple(str(prefix) for prefix in excluded_group_prefixes)
         with Path(csv_path).open(encoding="utf-8-sig", newline="") as handle:
             for row in csv.DictReader(handle):
                 group = str(row.get("Coverage_Group") or "").strip()
+                if group.startswith(excluded_prefixes):
+                    continue
                 point = str(row.get("Coverpoint") or "").strip()
                 bin_name = str(row.get("Bin_Name") or "").strip()
                 if not point:

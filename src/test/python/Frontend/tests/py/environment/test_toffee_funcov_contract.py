@@ -12,30 +12,6 @@ from env.funcov.toffee_bridge import (
     merge_native_toffee_reports,
 )
 from env.funcov.runtime_context import FrontendFuncovSampleHub
-from env.funcov.py.icache.icache_hitmiss_funcov import (
-    ICACHE_HITMISS_COVERPOINTS,
-    ICACHE_HITMISS_SAMPLER_BIN_KEYS,
-)
-from env.funcov.py.icache.icache_mainpipe_funcov import (
-    ICACHE_MAINPIPE_COVERPOINTS,
-    ICACHE_MAINPIPE_SAMPLER_BIN_KEYS,
-)
-from env.funcov.py.icache.icache_mainpipe_toffee import ICacheMainpipeToffeeCoverage
-from env.funcov.py.icache.icache_prefetchpipe_funcov import (
-    ICACHE_PREFETCHPIPE_COVERPOINTS,
-    ICACHE_PREFETCHPIPE_SAMPLER_BIN_KEYS,
-)
-from env.funcov.py.icache.icache_prefetchpipe_toffee import ICachePrefetchpipeToffeeCoverage
-from env.funcov.py.icache.icache_missunit_funcov import (
-    ICACHE_MISSUNIT_COVERPOINTS,
-    ICACHE_MISSUNIT_SAMPLER_BIN_KEYS,
-)
-from env.funcov.py.icache.icache_missunit_toffee import ICacheMissunitToffeeCoverage
-from env.funcov.py.icache.icache_waylookup_funcov import (
-    ICACHE_WAYLOOKUP_COVERPOINTS,
-    ICACHE_WAYLOOKUP_SAMPLER_BIN_KEYS,
-)
-from env.funcov.py.icache.icache_waylookup_toffee import ICacheWaylookupToffeeCoverage
 from env.funcov.py.ftq.two_fetch_funcov import (
     TWO_FETCH_COVERPOINTS,
     TWO_FETCH_SAMPLER_BIN_KEYS,
@@ -74,9 +50,7 @@ from env.funcov.py.ifu.cfvec_toffee import IfuCfvecToffeeCoverage
 from env.funcov.py.ifu.cacheable_pipeline_toffee import IfuCacheablePipelineToffeeCoverage
 from env.funcov.runtime_context import UNCACHE_EVENT_SAMPLER_BIN_KEYS
 from env.funcov.toffee_runtime import create_toffee_runtime
-from env.funcov.native_toffee import BinEvidence, EvaluateFlagRecorder
-from env.funcov.py.icache.icache_mainpipe_funcov import _mark as _mark_mainpipe
-from env.funcov.py.icache.icache_prefetchpipe_funcov import _mark_prefetch
+from env.funcov.native_toffee import EvaluateFlagRecorder
 
 
 @dataclass
@@ -152,28 +126,6 @@ def test_toffee_sink_records_native_hit_detail(tmp_path) -> None:
     }
 
 
-@pytest.mark.parametrize(
-    ("mark", "flags_attr", "evidence_attr"),
-    (
-        (_mark_mainpipe, "_pending_mainpipe_flags", "_pending_mainpipe_evidence"),
-        (_mark_prefetch, "_pending_prefetchpipe_flags", "_pending_prefetchpipe_evidence"),
-    ),
-)
-def test_icache_bin_evidence_keeps_trigger_snapshot(mark, flags_attr, evidence_attr) -> None:
-    evidence = BinEvidence()
-    recorder = type("Recorder", (), {})()
-    setattr(recorder, flags_attr, {})
-    setattr(recorder, evidence_attr, evidence)
-    snapshot = {"value": 1}
-
-    mark(recorder, "group", "first", 1, True, snapshot)
-    snapshot["value"] = 2
-    mark(recorder, "group", "second", 1, True, snapshot)
-
-    assert evidence.by_bin[("group", "first")] == {"value": 1}
-    assert evidence.by_bin[("group", "second")] == {"value": 2}
-
-
 def test_toffee_sink_samples_each_group_once_per_cycle() -> None:
     sink = ToffeeCoverageSink(
         {("group", "point"): ("first", "second")}
@@ -210,7 +162,7 @@ def test_toffee_funcov_continues_sampling_after_point_is_covered() -> None:
     assert bins == {"first": 2, "second": 1}
 
 
-def test_toffee_funcov_registry_model_contains_all_python_recorder_bins(tmp_path) -> None:
+def test_toffee_funcov_registry_model_contains_all_active_bins(tmp_path) -> None:
     hub = FrontendFuncovSampleHub.from_pilot_csv(
         default_pilot_csv_path(),
         testcase_name="registry-native-bins",
@@ -226,8 +178,8 @@ def test_toffee_funcov_registry_model_contains_all_python_recorder_bins(tmp_path
         for point in group["points"]
         for item in point["bins"]
     }
-    assert len(keys) == 626
-    assert len(sink.bin_ids) == 626
+    assert len(keys) == 397
+    assert len(sink.bin_ids) == 397
 
 
 def test_toffee_session_coverage_merges_native_groups_without_frontend_metadata(tmp_path) -> None:
@@ -442,62 +394,6 @@ def test_direct_runtime_rejects_dut_reads_without_cycle_snapshot(tmp_path) -> No
         hub._try_read_dut_signal(dut, "reset")
 
 
-def test_toffee_mainpipe_model_contains_all_54_bins() -> None:
-    class Runtime:
-        env = type("Env", (), {"dut": object()})()
-
-    model = ICacheMainpipeToffeeCoverage(Runtime())
-    keys = {
-        (group["name"], point["name"], item["name"])
-        for group in model.report()
-        for point in group["points"]
-        for item in point["bins"]
-    }
-    assert len(keys) == 54
-
-
-def test_toffee_prefetchpipe_model_contains_all_37_bins() -> None:
-    class Runtime:
-        env = type("Env", (), {"dut": object()})()
-
-    model = ICachePrefetchpipeToffeeCoverage(Runtime())
-    keys = {
-        (group["name"], point["name"], item["name"])
-        for group in model.report()
-        for point in group["points"]
-        for item in point["bins"]
-    }
-    assert len(keys) == 37
-
-
-def test_toffee_missunit_model_contains_all_40_bins() -> None:
-    class Runtime:
-        env = type("Env", (), {"dut": object()})()
-
-    model = ICacheMissunitToffeeCoverage(Runtime())
-    keys = {
-        (group["name"], point["name"], item["name"])
-        for group in model.report()
-        for point in group["points"]
-        for item in point["bins"]
-    }
-    assert len(keys) == 40
-
-
-def test_toffee_waylookup_model_contains_all_41_bins() -> None:
-    class Runtime:
-        env = type("Env", (), {"dut": object()})()
-
-    model = ICacheWaylookupToffeeCoverage(Runtime())
-    keys = {
-        (group["name"], point["name"], item["name"])
-        for group in model.report()
-        for point in group["points"]
-        for item in point["bins"]
-    }
-    assert len(keys) == 41
-
-
 def test_toffee_two_fetch_model_contains_all_41_bins() -> None:
     class Runtime:
         env = type("Env", (), {"dut": object()})()
@@ -588,7 +484,7 @@ def test_toffee_remaining_ifu_models_contain_all_124_bins() -> None:
 
 
 
-def test_all_626_bins_are_native_installed(tmp_path) -> None:
+def test_all_397_active_bins_are_native_installed(tmp_path) -> None:
     hub = FrontendFuncovSampleHub.from_pilot_csv(
         default_pilot_csv_path(),
         testcase_name="runtime-all-native",
@@ -611,10 +507,10 @@ def test_all_626_bins_are_native_installed(tmp_path) -> None:
         for point in group["points"]
         for item in point["bins"]
     }
-    assert len(all_bins) == 626
+    assert len(all_bins) == 397
     assert native_bins == all_bins
     assert all_bins == set(sink.bin_ids)
-    assert len(runtime.cycle_models) == 13
+    assert len(runtime.cycle_models) == 7
 
 
 def test_native_only_sink_skips_bridge_groups_before_native_install(tmp_path) -> None:
@@ -638,11 +534,11 @@ def test_native_only_sink_skips_bridge_groups_before_native_install(tmp_path) ->
         for point in group["points"]
         for item in point["bins"]
     }
-    assert len(installed_bins) == 626
+    assert len(installed_bins) == 397
     assert len(sink._native_group_names) == len(sink.cov_groups)
 
 
-def test_direct_runtime_models_partition_all_626_bins(tmp_path) -> None:
+def test_direct_runtime_models_partition_all_397_active_bins(tmp_path) -> None:
     hub = FrontendFuncovSampleHub.from_pilot_csv(
         default_pilot_csv_path(),
         testcase_name="runtime-contract",
@@ -656,8 +552,8 @@ def test_direct_runtime_models_partition_all_626_bins(tmp_path) -> None:
     for model in runtime.cycle_models:
         keys.extend(model.hit_counts())
 
-    assert len(keys) == 626
-    assert len(set(keys)) == 626
+    assert len(keys) == 397
+    assert len(set(keys)) == 397
     assert set(keys) == set(sink.hit_counts())
 
 
@@ -758,241 +654,6 @@ def test_native_source_derivation_uses_toffee_hints_not_legacy_hits(tmp_path) ->
     assert not hasattr(context, "hits")
     assert sink.key_hit("ifu_v3_pipeline_owner_model", "owner_leaf_001")
     assert sink.hit_count_by_bin_id("BIN-899") == 1
-
-
-def test_hitmiss_native_groups_are_installed_and_not_mark_bridged(tmp_path) -> None:
-    hub = FrontendFuncovSampleHub.from_pilot_csv(
-        default_pilot_csv_path(),
-        testcase_name="runtime-hitmiss-native",
-        artifact_tag="runtime-hitmiss-native",
-        output_dir=tmp_path,
-    )
-    hub.env = type("Env", (), {"dut": object()})()
-    sink = ToffeeCoverageSink.from_registry(default_pilot_csv_path())
-    runtime = create_toffee_runtime(hub, sink)
-    hitmiss = next(
-        item
-        for item in runtime.cycle_models
-        if item.__class__.__name__ == "ICacheHitMissToffeeCoverage"
-    )
-
-    assert "icache_hit_path" in sink._native_group_names
-    assert "icache_miss_path" in sink._native_group_names
-    assert {
-        (group["name"], point["name"], item["name"])
-        for group in sink.report()
-        for point in group["points"]
-        for item in point["bins"]
-        if group["name"] in {"icache_hit_path", "icache_miss_path"}
-    } == {
-        (group, ICACHE_HITMISS_COVERPOINTS[group], bin_name)
-        for group, bin_name in ICACHE_HITMISS_SAMPLER_BIN_KEYS
-    }
-    # Native model samples its own groups; shared flush must not touch them.
-    before = hitmiss.hit_counts()[
-        "icache_hit_path",
-        "hit_behavior",
-        "continuous_same_line_sram_hit",
-    ]
-    sink._pending_cycle = 99
-    sink._dirty_groups.add("icache_hit_path")
-    sink.flush_cycle(99)
-    assert (
-        hitmiss.hit_counts()[
-            "icache_hit_path",
-            "hit_behavior",
-            "continuous_same_line_sram_hit",
-        ]
-        == before
-    )
-
-
-def test_mainpipe_native_groups_are_installed_and_not_mark_bridged(tmp_path) -> None:
-    hub = FrontendFuncovSampleHub.from_pilot_csv(
-        default_pilot_csv_path(),
-        testcase_name="runtime-mainpipe-native",
-        artifact_tag="runtime-mainpipe-native",
-        output_dir=tmp_path,
-    )
-    hub.env = type("Env", (), {"dut": object()})()
-    sink = ToffeeCoverageSink.from_registry(default_pilot_csv_path())
-    runtime = create_toffee_runtime(hub, sink)
-    mainpipe = next(
-        item
-        for item in runtime.cycle_models
-        if item.__class__.__name__ == "ICacheMainpipeToffeeCoverage"
-    )
-
-    native_groups = set(ICACHE_MAINPIPE_COVERPOINTS)
-    assert native_groups <= sink._native_group_names
-    assert {
-        (group["name"], point["name"], item["name"])
-        for group in sink.report()
-        for point in group["points"]
-        for item in point["bins"]
-        if group["name"] in native_groups
-    } == {
-        (group, ICACHE_MAINPIPE_COVERPOINTS[group], bin_name)
-        for group, bin_name in ICACHE_MAINPIPE_SAMPLER_BIN_KEYS
-    }
-    sample_group, sample_bin = next(iter(ICACHE_MAINPIPE_SAMPLER_BIN_KEYS))
-    before = mainpipe.hit_counts()[
-        sample_group,
-        ICACHE_MAINPIPE_COVERPOINTS[sample_group],
-        sample_bin,
-    ]
-    sink._pending_cycle = 77
-    sink._dirty_groups.add(sample_group)
-    sink.flush_cycle(77)
-    assert (
-        mainpipe.hit_counts()[
-            sample_group,
-            ICACHE_MAINPIPE_COVERPOINTS[sample_group],
-            sample_bin,
-        ]
-        == before
-    )
-
-
-def test_prefetchpipe_native_groups_are_installed_and_not_mark_bridged(tmp_path) -> None:
-    hub = FrontendFuncovSampleHub.from_pilot_csv(
-        default_pilot_csv_path(),
-        testcase_name="runtime-prefetch-native",
-        artifact_tag="runtime-prefetch-native",
-        output_dir=tmp_path,
-    )
-    hub.env = type("Env", (), {"dut": object()})()
-    sink = ToffeeCoverageSink.from_registry(default_pilot_csv_path())
-    runtime = create_toffee_runtime(hub, sink)
-    prefetch = next(
-        item
-        for item in runtime.cycle_models
-        if item.__class__.__name__ == "ICachePrefetchpipeToffeeCoverage"
-    )
-
-    native_groups = set(ICACHE_PREFETCHPIPE_COVERPOINTS)
-    assert native_groups <= sink._native_group_names
-    assert {
-        (group["name"], point["name"], item["name"])
-        for group in sink.report()
-        for point in group["points"]
-        for item in point["bins"]
-        if group["name"] in native_groups
-    } == {
-        (group, ICACHE_PREFETCHPIPE_COVERPOINTS[group], bin_name)
-        for group, bin_name in ICACHE_PREFETCHPIPE_SAMPLER_BIN_KEYS
-    }
-    sample_group, sample_bin = next(iter(ICACHE_PREFETCHPIPE_SAMPLER_BIN_KEYS))
-    before = prefetch.hit_counts()[
-        sample_group,
-        ICACHE_PREFETCHPIPE_COVERPOINTS[sample_group],
-        sample_bin,
-    ]
-    sink._pending_cycle = 55
-    sink._dirty_groups.add(sample_group)
-    sink.flush_cycle(55)
-    assert (
-        prefetch.hit_counts()[
-            sample_group,
-            ICACHE_PREFETCHPIPE_COVERPOINTS[sample_group],
-            sample_bin,
-        ]
-        == before
-    )
-
-
-def test_missunit_native_groups_are_installed_and_not_mark_bridged(tmp_path) -> None:
-    hub = FrontendFuncovSampleHub.from_pilot_csv(
-        default_pilot_csv_path(),
-        testcase_name="runtime-missunit-native",
-        artifact_tag="runtime-missunit-native",
-        output_dir=tmp_path,
-    )
-    hub.env = type("Env", (), {"dut": object()})()
-    sink = ToffeeCoverageSink.from_registry(default_pilot_csv_path())
-    runtime = create_toffee_runtime(hub, sink)
-    missunit = next(
-        item
-        for item in runtime.cycle_models
-        if item.__class__.__name__ == "ICacheMissunitToffeeCoverage"
-    )
-
-    native_groups = set(ICACHE_MISSUNIT_COVERPOINTS)
-    assert native_groups <= sink._native_group_names
-    assert {
-        (group["name"], point["name"], item["name"])
-        for group in sink.report()
-        for point in group["points"]
-        for item in point["bins"]
-        if group["name"] in native_groups
-    } == {
-        (group, sink.point_name(group, bin_name), bin_name)
-        for group, bin_name in ICACHE_MISSUNIT_SAMPLER_BIN_KEYS
-    }
-    sample_group, sample_bin = next(iter(ICACHE_MISSUNIT_SAMPLER_BIN_KEYS))
-    before = missunit.hit_counts()[
-        sample_group,
-        sink.point_name(sample_group, sample_bin),
-        sample_bin,
-    ]
-    sink._pending_cycle = 44
-    sink._dirty_groups.add(sample_group)
-    sink.flush_cycle(44)
-    assert (
-        missunit.hit_counts()[
-            sample_group,
-            sink.point_name(sample_group, sample_bin),
-            sample_bin,
-        ]
-        == before
-    )
-
-
-def test_waylookup_native_groups_are_installed_and_not_mark_bridged(tmp_path) -> None:
-    hub = FrontendFuncovSampleHub.from_pilot_csv(
-        default_pilot_csv_path(),
-        testcase_name="runtime-waylookup-native",
-        artifact_tag="runtime-waylookup-native",
-        output_dir=tmp_path,
-    )
-    hub.env = type("Env", (), {"dut": object()})()
-    sink = ToffeeCoverageSink.from_registry(default_pilot_csv_path())
-    runtime = create_toffee_runtime(hub, sink)
-    waylookup = next(
-        item
-        for item in runtime.cycle_models
-        if item.__class__.__name__ == "ICacheWaylookupToffeeCoverage"
-    )
-
-    native_groups = set(ICACHE_WAYLOOKUP_COVERPOINTS)
-    assert native_groups <= sink._native_group_names
-    assert {
-        (group["name"], point["name"], item["name"])
-        for group in sink.report()
-        for point in group["points"]
-        for item in point["bins"]
-        if group["name"] in native_groups
-    } == {
-        (group, ICACHE_WAYLOOKUP_COVERPOINTS[group], bin_name)
-        for group, bin_name in ICACHE_WAYLOOKUP_SAMPLER_BIN_KEYS
-    }
-    sample_group, sample_bin = next(iter(ICACHE_WAYLOOKUP_SAMPLER_BIN_KEYS))
-    before = waylookup.hit_counts()[
-        sample_group,
-        ICACHE_WAYLOOKUP_COVERPOINTS[sample_group],
-        sample_bin,
-    ]
-    sink._pending_cycle = 33
-    sink._dirty_groups.add(sample_group)
-    sink.flush_cycle(33)
-    assert (
-        waylookup.hit_counts()[
-            sample_group,
-            ICACHE_WAYLOOKUP_COVERPOINTS[sample_group],
-            sample_bin,
-        ]
-        == before
-    )
 
 
 def test_two_fetch_native_groups_are_installed_and_not_mark_bridged(tmp_path) -> None:

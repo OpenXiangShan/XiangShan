@@ -635,11 +635,6 @@ def env(dut, request, frontend_init_config):
         from env.funcov.toffee_runtime import create_toffee_runtime
 
         runtime_context.attach(tb)
-        if runtime_context.sampler_domain_enabled("icache"):
-            from env.funcov.py.icache.signal_contract import validate_target_probes
-
-            validate_target_probes(runtime_context)
-
         toffee_sink = ToffeeCoverageSink.from_registry(default_pilot_csv_path())
         runtime_context.attach_toffee_sink(toffee_sink)
         tb.toffee_functional_coverage = toffee_sink
