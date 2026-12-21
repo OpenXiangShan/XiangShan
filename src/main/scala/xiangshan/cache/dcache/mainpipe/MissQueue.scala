@@ -2110,23 +2110,16 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   io.prefetch_stat.load_miss := PopCount((0 until reqNum).map(j => query_fire(j) && io.queryMQ(j).req.bits.isFromLoad))
 
   // compute all miss_req hit prefetch_req or not
-  val prefetch_hit_in_reg_vec = Wire(Vec(reqNum, Bool()))
-  val prefetch_hit_in_mshr_vec = Wire(Vec(reqNum, Bool()))
-  for(i <- 0 until reqNum) {
+  val prefetch_hits_by_port = (0 until reqNum).map { i =>
     val signals_ = (0 until reqNum).map(j => computeMatchSignals(parallel_pipe_regs(j).req, io.queryMQ(i).req.bits))
     val hit_in_reg = (0 until reqNum).map(j => parallel_pipe_regs(j).prefetch_late_en(signals_(j), io.queryMQ(i).req.bits.toMissReqWoStoreData(), io.queryMQ(i).req.valid))
-    
-    prefetch_hit_in_reg_vec(i) := hit_in_reg.asUInt.orR
-    prefetch_hit_in_mshr_vec(i) := io.queryMQ(i).req.valid && !io.queryMQ(i).req.bits.isFromPrefetch && Cat(entries.map(_.io.prefetch_info.hit_prefetch(i))).orR
+
+    // Attribute the hit to the matching register, which may belong to another port.
+    hit_in_reg.zip(parallel_pipe_regs.map(_.req.pf_source)) ++ entries.map { entry =>
+      entry.io.prefetch_info.hit_prefetch(i) -> entry.io.prefetch_info.hit_pf_source
+    }
   }
-  io.prefetch_stat.hit_pf_in_mshr := PopCount((0 until reqNum).map(i => prefetch_hit_in_reg_vec(i) || prefetch_hit_in_mshr_vec(i)))
-  for(i <- 0 until reqNum) {
-    io.prefetch_stat.hit_pf_in_mshr_source(i) := ParallelMux(
-      Seq(prefetch_hit_in_reg_vec(i)) ++ entries.map(_.io.prefetch_info.hit_prefetch(i))
-      zip
-      Seq(parallel_pipe_regs(i).req.pf_source) ++ entries.map(_.io.prefetch_info.hit_pf_source)
-    )
-  }
+  io.prefetch_stat.setUsefulHits(prefetch_hits_by_port)
 
   // L1MissTrace Chisel DB - support multiple enqueue ports
   val debug_miss_trace_vec = Wire(Vec(reqNum, new L1MissTrace))
