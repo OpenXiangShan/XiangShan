@@ -637,7 +637,12 @@ class TLB(Width: Int, nRespDups: Int = 1, Block: Seq[Boolean], q: TLBParameters)
       (csr.hgatp.mode === 0.U) -> onlyStage1
     ))
     val miss_req_s2xlate_reg = RegEnable(miss_req_s2xlate, io.ptw.req(idx).fire)
-    val hit = io.ptw.resp.bits.hit(miss_req_vpn, csr.satp.asid, csr.vsatp.asid, csr.hgatp.vmid, allType = true, ignoreAsid = false) && io.ptw.resp.valid && miss_req_s2xlate_reg === io.ptw.resp.bits.s2xlate
+    val ptw_sent = BoolStopWatch(io.ptw.req(idx).fire,
+      resp(idx).fire || flush_pipe(idx) || flush_mmu)
+    val resp_s2xlate = Mux(ptw_sent, miss_req_s2xlate_reg, miss_req_s2xlate)
+    val hit = io.ptw.resp.valid && resp_s2xlate === io.ptw.resp.bits.s2xlate &&
+      io.ptw.resp.bits.hit(miss_req_vpn, csr.satp.asid, csr.vsatp.asid,
+        csr.hgatp.vmid, allType = true, ignoreAsid = false)
 
     val new_coming_valid = WireInit(false.B)
     new_coming_valid := req_in(idx).fire && !req_in(idx).bits.kill && !flush_pipe(idx)
