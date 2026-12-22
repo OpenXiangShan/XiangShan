@@ -35,7 +35,7 @@ import freechips.rocketchip.diplomacy.{AddressSet, IdRange, InModuleBody, LazyMo
 import freechips.rocketchip.interrupts.{IntSourceNode, IntSourcePortSimple}
 import freechips.rocketchip.regmapper.{RegField, RegFieldDesc, RegFieldGroup}
 import freechips.rocketchip.tilelink._
-import freechips.rocketchip.util.{AsyncQueueParams, AsyncQueueSource, AsyncBundle}
+import freechips.rocketchip.util.{AsyncQueueParams, AsyncQueueSink, AsyncQueueSource, AsyncBundle}
 import top.BusPerfMonitor
 import xiangshan.backend.fu.{MemoryRange, PMAConfigEntry, PMAConst}
 import xiangshan.{DebugOptionsKey, PMParameKey, XSTileKey}
@@ -590,7 +590,14 @@ class MemMisc()(implicit p: Parameters) extends BaseSoC
 
   // instance timer
   val timer = LazyModule(new TIMER(TIMERParams(IsSelfTest = true, soc.TIMERRange.base), 8))
-  val debugModule = LazyModule(new DebugModule(NumCores)(p))
+  // Disable per-hart debug reset in async-SoC mode so DMCONTROL.hartreset
+  // accurately reports unsupported rather than silently discarding requests
+  // across an active CHI async bridge.
+  val debugModule = LazyModule(new DebugModule(NumCores)(p.alter((site, here, up) => {
+    case DebugModuleKey => up(DebugModuleKey).map { dm =>
+      if (site(top.XSTopAsyncSoCKey)) dm.copy(hasHartResets = false) else dm
+    }
+  })))
   private val hasSeperateBus = SeperateBus != top.SeperatedBusType.NONE
   val SepTLXbarOpt = Option.when(hasSeperateBus)(TLXbar())
   if (enableCHI) {
@@ -647,10 +654,11 @@ class MemMisc()(implicit p: Parameters) extends BaseSoC
     val pll0_lock = IO(Input(Bool()))
     val pll0_ctrl = IO(Output(Vec(6, UInt(32.W))))
     val cacheable_check = IO(new TLPMAIO)
-    val clintTime = IO(EnableClintAsyncBridge match {
+    val clintTime = Option.when(!p(top.XSTopAsyncSoCKey))(IO(EnableClintAsyncBridge match {
       case Some(param) => new AsyncBundle(UInt(64.W), param)
-      case None => (ValidIO(UInt(64.W)))
-    })
+      case None => ValidIO(UInt(64.W))
+    }))
+    val socClintTime = Option.when(p(top.XSTopAsyncSoCKey))(IO(ValidIO(UInt(64.W))))
     val scntIO = IO(new Bundle {
       val update_en = Input(Bool())
       val update_value = Input(UInt(timeWidth.W))
@@ -686,18 +694,36 @@ class MemMisc()(implicit p: Parameters) extends BaseSoC
     val pll_lock = RegNext(next = pll0_lock, init = false.B)
 
     // timer instance
-    EnableClintAsyncBridge match {
-      case Some(param) =>
-        withClockAndReset(rtc_clock, rtc_reset) {
-          val time_source = Module(new AsyncQueueSource(UInt(64.W), param))
-          time_source.io.enq.valid := syscnt.module.io.time.valid
-          time_source.io.enq.bits := syscnt.module.io.time.bits
-          clintTime <> time_source.io.async
-        }
-      case None =>
-        clintTime <> syscnt.module.io.time
+    def mkTimeAsyncSource(param: AsyncQueueParams, name: String): AsyncQueueSource[UInt] =
+      withClockAndReset(rtc_clock, rtc_reset) {
+        val source = Module(new AsyncQueueSource(UInt(64.W), param)).suggestName(name)
+        source.io.enq.valid := syscnt.module.io.time.valid
+        source.io.enq.bits := syscnt.module.io.time.bits
+        source
+      }
+
+    if (p(top.XSTopAsyncSoCKey)) {
+      val param = EnableClintAsyncBridge.getOrElse(AsyncQueueParams(depth = 8, sync = 3, safe = true))
+      val timer_time_source = mkTimeAsyncSource(param, "timer_time_source")
+      val timer_time_sink = Module(new AsyncQueueSink(UInt(64.W), param))
+      timer_time_sink.io.async <> timer_time_source.io.async
+      timer_time_sink.io.deq.ready := true.B
+      timer.module.io.time.valid := timer_time_sink.io.deq.valid
+      timer.module.io.time.bits := timer_time_sink.io.deq.bits
+      // Export the SoC-domain time stream to XSTop so the SoC->core AsyncQueue
+      // stays colocated with the tiles rather than spanning FPGA boundaries.
+      socClintTime.get.valid := timer_time_sink.io.deq.valid
+      socClintTime.get.bits := timer_time_sink.io.deq.bits
+    } else {
+      EnableClintAsyncBridge match {
+        case Some(param) =>
+          val time_source = mkTimeAsyncSource(param, "time_source")
+          clintTime.get <> time_source.io.async
+        case None =>
+          clintTime.get <> syscnt.module.io.time
+      }
+      timer.module.io.time <> syscnt.module.io.time
     }
-    timer.module.io.time <> syscnt.module.io.time
     timer.module.io.hartId := 0.U
 
     // instance syscnt
