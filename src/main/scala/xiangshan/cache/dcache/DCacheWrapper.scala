@@ -1010,6 +1010,7 @@ class DCache()(implicit p: Parameters) extends LazyModule with HasDCacheParamete
   val reqFields: Seq[BundleFieldBase] = Seq(
     PrefetchField(),
     ReqSourceField(),
+    xscache.common.SsqosidField(),
     VaddrField(VAddrBits - blockOffBits),
     MemBackTypeMMField(),
     MemPageTypeNCField()
