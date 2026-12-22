@@ -204,8 +204,9 @@ object BpuPredictionSource {
 // Csr -> Bpu
 class BpuCtrl extends Bundle {
   // s1 predictor enable
-  val ubtbEnable: Bool = Bool()
-  val abtbEnable: Bool = Bool()
+  val ubtbEnable:  Bool = Bool()
+  val abtbEnable:  Bool = Bool()
+  val ptageEnable: Bool = Bool()
   // val utageEnable: Bool = Bool()
   // s3 predictor enable
   val mbtbEnable:   Bool = Bool()
@@ -360,7 +361,7 @@ class BpuRedirectMeta(implicit p: Parameters) extends BpuBundle {
   val commonHRMeta: CommonHRMeta    = new CommonHRMeta
   val ras:          RasRedirectMeta = new RasRedirectMeta
   // The pTAGE entry a later block was put out from. A later block has no lookup of its own, so this is all it can
-  // report: squashing it says the pair was wrong, and the entry loses the confidence that let it out.
+  // report: a redirect on it takes away the confidence that let the pair out.
   val laterPair: Valid[PtagePairTag] = Valid(new PtagePairTag)
 }
 

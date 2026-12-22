@@ -27,10 +27,10 @@ import xiangshan.frontend.ifu.IfuParameters
 case class FrontendParameters(
     FetchBlockSize: Int = 64, // bytes
     FetchPorts:     Int = 2,  // 2-fetch
-    // Bpu enqueues at most this many prediction blocks (i.e. Ftq entries) per cycle. A block ends at a taken cfi, so
-    // enqueueing more than one means predicting more than one taken branch per cycle. Blocks of one enqueue go to
-    // consecutive Ftq entries, and block i+1 starts at block i's target.
-    MaxPredictionNum:         Int = 2,
+    // Bpu enqueues up to this many prediction blocks (i.e. Ftq entries) per cycle; only 2 is supported. A block ends
+    // at a taken cfi, so enqueueing more than one means predicting more than one taken branch per cycle. Blocks of one
+    // enqueue go to consecutive Ftq entries, and block i+1 starts at block i's target.
+    MaxPredictionNum: Int = 2,
     // A group's second block is only put out while fewer than this many blocks wait for fetch; 0 removes the limit.
     // A second block saves a prediction cycle, which only matters when fetch is about to run dry, and a wrong one
     // costs a backend redirect wherever it is put out.
@@ -68,6 +68,7 @@ case class FrontendParameters(
   // sanity check
   require(isPow2(FetchBlockSize))
   require(FetchPorts == 1 || FetchPorts == 2, "Only 1 or 2-fetch is supported")
+  require(MaxPredictionNum == 2, "Bpu predicts a group of exactly one first and one second block")
 }
 
 trait HasFrontendParameters extends HasXSParameter {

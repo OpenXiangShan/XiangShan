@@ -194,6 +194,8 @@ class Ftq(implicit p: Parameters) extends FtqModule
   // limiter, so that stall costs a prediction group outright.
   private val ftqHasRoomForOne = distanceBetween(bpuPtr(0), commitPtr(0)) <= (FtqSize - 1).U
 
+  private val ftqHasRoomForGroup = Mux(io.fromBpu.predictionIsGroup, ftqHasRoom, ftqHasRoomForOne)
+
   // We limit the distance between BP and IF and stall counts of BP train so that branch update can be written back to
   // BPU
   private val bpNotRunTooFar = distanceBetween(bpuPtr(0), fetchPtr(0)) < PrefetchDepth.U &&
@@ -201,7 +203,7 @@ class Ftq(implicit p: Parameters) extends FtqModule
 
   // which level applies is decided by Bpu, whose group width does not depend on ready
   io.fromBpu.prediction.ready :=
-    Mux(io.fromBpu.predictionIsGroup, ftqHasRoom, ftqHasRoomForOne) && bpNotRunTooFar
+    ftqHasRoomForGroup && bpNotRunTooFar
   io.fromBpu.meta.ready := true.B
 
   private val prediction       = io.fromBpu.prediction
@@ -257,7 +259,8 @@ class Ftq(implicit p: Parameters) extends FtqModule
     }
   }
 
-  // Frontend bandwidth at the two interfaces Ftq sits between: fetch blocks accepted from Bpu, and fetch blocks
+  // Frontend bandwidth at the two interfaces Ftq sits between: fetch blocks accepted from Bpu, the ones an s2 or s3
+  // override rewrites included, and fetch blocks
   // handed on to ICache. A 2-taken group raises the first directly; the second is what that is worth.
   XSPerfAccumulate("bandwidth_blocksEnqueued", Mux(entryEnqueue, prediction.bits.numBlocks, 0.U))
   XSPerfAccumulate(
@@ -523,11 +526,8 @@ class Ftq(implicit p: Parameters) extends FtqModule
     val needFlush = backendRedirect.valid && resolveQueue.io.bpuTrain.bits.ftqIdx > backendRedirect.bits.ftqIdx ||
       RegNext(backendRedirect.valid) && resolveQueue.io.bpuTrain.bits.ftqIdx > RegNext(backendRedirect.bits.ftqIdx)
 
-    // An entry Bpu never wrote a resolve meta for has nothing to train the predictors with. With a single block per
-    // enqueue every entry starts a lookup of its own, so there is no such entry to filter out.
-    val trainHasMeta =
-      if (MaxPredictionNum == 1) true.B
-      else metaQueueResolveValid(resolveQueue.io.bpuTrain.bits.ftqIdx.value)
+    // An entry Bpu never wrote a resolve meta for has nothing to train the predictors with.
+    val trainHasMeta = metaQueueResolveValid(resolveQueue.io.bpuTrain.bits.ftqIdx.value)
 
     trainCache.valid     := !needFlush && trainHasMeta
     trainCache.bits.meta := metaQueueResolve(resolveQueue.io.bpuTrain.bits.ftqIdx.value)
@@ -654,7 +654,7 @@ class Ftq(implicit p: Parameters) extends FtqModule
   // A later block's entry carries the prediction meta of the block its group started from, so a position resolved in
   // this block and a position predicted for that one are offsets into different fetch blocks and cannot be compared.
   // Blaming a predictor from that comparison is meaningless, and the comparison itself reads as an execution flow
-  // error, so the event is left to the catch-all rather than attributed.
+  // error, so the event is counted as a BTB miss, the default blame.
   private val redirectIsLaterBlock = entryIsLaterBlock(backendRedirect.bits.ftqIdx.value)
   private val perf_backendRedirectBlame = Mux(
     redirectIsLaterBlock,
@@ -781,9 +781,8 @@ class Ftq(implicit p: Parameters) extends FtqModule
 
   /* *** a group's blocks, told apart ***
    * Everything below is split by whether the entry holds the first block of a group or one that followed it. A later
-   * block is predicted from a pair held in one pTAGE entry rather than from a lookup of its own address, and it is
-   * checked by a duplicate of the main predictors rather than by them, so nothing about it can be assumed to behave
-   * like a first block until it is counted separately.
+   * block comes from a pTAGE pair and has no lookup of its own. Its perf meta describes the group's first block, so
+   * counters that read the prediction cover first blocks only.
    */
   private val commitIsLater      = entryIsLaterBlock(commitPtr(0).value)
   private val commitPred         = commitPerfMeta.bpuPerf.bpPred
@@ -798,40 +797,35 @@ class Ftq(implicit p: Parameters) extends FtqModule
   XSPerfAccumulate("grp_commit_mispred_first", commitMispredicted && !commitIsLater)
   XSPerfAccumulate("grp_commit_mispred_later", commitMispredicted && commitIsLater)
   XSPerfAccumulate("grp_commit_taken_first", commit && !commitIsLater && commitPred.taken)
-  XSPerfAccumulate("grp_commit_taken_later", commit && commitIsLater && commitPred.taken)
 
   // why a block that committed had been mispredicted, in the order a predictor would have had to get them right
   private val commitWrongTaken  = commitMispredInfo.taken =/= commitPred.taken
   private val commitWrongPos    = commitMispredInfo.cfiPosition =/= commitPred.cfiPosition
   private val commitWrongAttr   = commitMispredInfo.attribute =/= commitPred.attribute
   private val commitWrongTarget = commitMispredInfo.target.toUInt =/= commitPred.target.toUInt
-  Seq("first" -> !commitIsLater, "later" -> commitIsLater).foreach { case (role, isRole) =>
-    XSPerfSeqAccumulate(
-      s"grp_commit_mispred_reason_$role",
-      commitMispredicted && isRole,
-      Seq(
-        ("wrong_taken", commitWrongTaken),
-        ("wrong_position", commitWrongPos),
-        ("wrong_attribute", commitWrongAttr),
-        ("wrong_target", commitWrongTarget)
-      ),
-      withPriority = true
-    )
-  }
+  XSPerfSeqAccumulate(
+    "grp_commit_mispred_reason_first",
+    commitMispredicted && !commitIsLater,
+    Seq(
+      ("wrong_taken", commitWrongTaken),
+      ("wrong_position", commitWrongPos),
+      ("wrong_attribute", commitWrongAttr),
+      ("wrong_target", commitWrongTarget)
+    ),
+    withPriority = true
+  )
 
   // which stage of the predictor the committed block's answer came from
-  Seq("first" -> !commitIsLater, "later" -> commitIsLater).foreach { case (role, isRole) =>
-    XSPerfSeqAccumulate(
-      s"grp_commit_source_$role",
-      commit && isRole,
-      Seq(
-        ("s3Override", commitPerfMeta.bpuPerf.bpSource.s3Override),
-        ("s2Override", commitPerfMeta.bpuPerf.bpSource.s2Override),
-        ("s1", true.B)
-      ),
-      withPriority = true
-    )
-  }
+  XSPerfSeqAccumulate(
+    "grp_commit_source_first",
+    commit && !commitIsLater,
+    Seq(
+      ("s3Override", commitPerfMeta.bpuPerf.bpSource.s3Override),
+      ("s2Override", commitPerfMeta.bpuPerf.bpSource.s2Override),
+      ("s1", true.B)
+    ),
+    withPriority = true
+  )
 
   // a redirect names one entry; whether that entry is a later block says whose prediction cost the flush
   XSPerfAccumulate("grp_redirect_on_first", backendRedirect.valid && !redirectIsLaterBlock)
@@ -848,10 +842,10 @@ class Ftq(implicit p: Parameters) extends FtqModule
   // the shape the predictor actually offered, as opposed to what it was able to propose
   XSPerfAccumulate("grp_enqueue_size1", entryEnqueue && prediction.bits.numBlocks === 1.U)
   XSPerfAccumulate("grp_enqueue_size2", entryEnqueue && prediction.bits.numBlocks === 2.U)
-  XSPerfAccumulate("grp_enqueue_blocked_no_room", prediction.valid && !prediction.ready && !ftqHasRoom)
+  XSPerfAccumulate("grp_enqueue_blocked_no_room", prediction.valid && !ftqHasRoomForGroup)
   XSPerfAccumulate(
     "grp_enqueue_blocked_room_for_one_only",
-    prediction.valid && !prediction.ready && ftqHasRoomForOne && !ftqHasRoom
+    prediction.valid && !ftqHasRoomForGroup && ftqHasRoomForOne
   )
 
   // Commit-time statistics, should be correct-path only
@@ -887,8 +881,7 @@ class Ftq(implicit p: Parameters) extends FtqModule
     )
   )
 
-  // A group's later blocks are enqueued without Bpu meta of their own, so their perf meta describes whichever block
-  // last held the index. Attributing a mispredict from one would blame a prediction that was never made.
+  // A later block's perf meta describes its group's first block, so a mispredict there cannot be attributed from it.
   private val perf_commitHasMispredict =
     commit && commitPerfMeta.mispredict && metaQueueResolveValid(commitPtr(0).value) && !commitIsLater
   private val perf_commitHasMispredictConditional =

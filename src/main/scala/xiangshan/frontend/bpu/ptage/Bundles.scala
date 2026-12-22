@@ -52,7 +52,7 @@ class PtageBlock(implicit p: Parameters) extends PtageBundle {
   * Keyed by the previous group's start pc together with the folded path history, an entry answers "what comes after
   * that", which is what lets a single read produce both blocks. The second block's start is not stored, because it is
   * by construction the first block's next pc; training is what keeps that true, and any entry reached through a tag
-  * alias is caught by the high-level predictor rather than by a check here.
+  * alias is caught by the high-level predictor for its first block and by a redirect for its second.
   *
   * Size at the default parameters (compressed instructions on, 64-byte fetch block):
   * {{{
@@ -87,7 +87,7 @@ class PtageBlock(implicit p: Parameters) extends PtageBundle {
   * }}}
   *
   * The second block occupies its 26 bits whether or not p2Valid is set, so an entry that holds a single block leaves
-  * 27 of its 62 sram bits unused.
+  * 26 of its 62 sram bits unused.
   */
 class PtageEntry(implicit p: Parameters) extends PtageBundle {
   val valid: Bool = Bool()
@@ -150,21 +150,15 @@ class PtagePendingGroup(implicit p: Parameters) extends PtageBundle {
   val hasSecondBlock: Bool = Bool()
 }
 
-/** Which entry put out a group's second block and how sure it was, carried with the block until it resolves.
+/** Which entry put out a group's second block, carried with the block until it resolves.
   *
   * The backend is the only place that learns whether an unverified second block was right, so this is what lets the
-  * entry's confidence be updated from there, and what lets the outcome be counted by the confidence it was put out at.
+  * entry's confidence be cleared from there.
   */
 class PtagePairTag(implicit p: Parameters) extends PtageBundle {
   val table:   UInt = UInt(log2Ceil(NumTables).W)
   val bankIdx: UInt = UInt(BankIdxWidth.W)
   val setIdx:  UInt = UInt(SetIdxWidth.W)
-  val conf:    UInt = UInt(PairConfWidth.W)
-}
-
-class PtagePairOutcome(implicit p: Parameters) extends PtageBundle {
-  val tag:     PtagePairTag = new PtagePairTag
-  val correct: Bool         = Bool()
 }
 
 /** A pending write to one table's bank, registered so the decision and the write land in different cycles. */

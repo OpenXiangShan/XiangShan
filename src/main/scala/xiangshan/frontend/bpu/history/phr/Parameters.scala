@@ -18,9 +18,8 @@ package xiangshan.frontend.bpu.history.phr
 import xiangshan.frontend.bpu.HasBpuParameters
 
 case class PhrParameters(
-    Shamt:          Int = 2,         // shift amount for Phr
-    EnableTwoTaken: Boolean = false, // enable two-taken support in Phr
-    PathHashWidth:  Int = 15,
+    Shamt:         Int = 2, // shift amount for Phr
+    PathHashWidth: Int = 15,
     // ensure history length is a multiple of this value
     // default is 4, when history value is displayed in hexadecimal, it has better readability
     HistoryAlign: Int = 4
@@ -37,11 +36,10 @@ trait HasPhrParameters extends HasBpuParameters {
   // Width of a group hash: a group's whole contribution to the path history, XORed over the shifted window. A taken
   // block's shift bits and hash-high overlay are the two halves of one path hash, and each block's hash sits Shamt
   // above the next block's.
-  def GroupHashWidth:    Int     = PathHashWidth + (MaxPredictionNum - 1) * Shamt
-  def EnableTwoTaken:    Boolean = phrParameters.EnableTwoTaken
-  def PathHashWidth:     Int     = phrParameters.PathHashWidth
-  def PathHashHighWidth: Int     = PathHashWidth - Shamt
-  def MaxHistLens:       Int     = bpuParameters.tageParameters.TableInfos.map(_.HistoryLength).max
+  def GroupHashWidth:    Int = PathHashWidth + (MaxPredictionNum - 1) * Shamt
+  def PathHashWidth:     Int = phrParameters.PathHashWidth
+  def PathHashHighWidth: Int = PathHashWidth - Shamt
+  def MaxHistLens:       Int = bpuParameters.tageParameters.TableInfos.map(_.HistoryLength).max
 
   // inherited from HasBpuParameters
   // def PhrHistoryLength: Int = PhrHistoryLength

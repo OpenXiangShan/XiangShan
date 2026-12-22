@@ -54,8 +54,8 @@ class Ptage(implicit p: Parameters) extends BasePredictor with HasPtageParameter
 
     // the entry behind blocks(1), valid with it
     val pairTag: PtagePairTag = Output(new PtagePairTag)
-    // how a second block this predictor put out resolved
-    val pairOutcome: Valid[PtagePairOutcome] = Input(Valid(new PtagePairOutcome))
+    // the entry behind a second block that a redirect landed on
+    val pairSquashed: Valid[PtagePairTag] = Input(Valid(new PtagePairTag))
 
     // the start pc of the group that precedes the one in the BPU's s1, invalid when that group is unknown
     val debug_bpuS1PredecessorPc: Option[Valid[GuardedPc]] =
@@ -229,7 +229,6 @@ class Ptage(implicit p: Parameters) extends BasePredictor with HasPtageParameter
   io.pairTag.table   := s1_provider.bits
   io.pairTag.bankIdx := s1_bankIdx
   io.pairTag.setIdx  := Mux1H(s1_providerOH, s1_setIdx)
-  io.pairTag.conf    := s1_providerConf
 
   private def decode(block: PtageBlock, target: PrunedAddr): Prediction = {
     val prediction = Wire(new Prediction)
@@ -365,8 +364,8 @@ class Ptage(implicit p: Parameters) extends BasePredictor with HasPtageParameter
   t0_entry.p1.counter := Mux(t0_writeFresh, weakCounter(t0_held.taken), t0_heldMeta.p1.counter.getUpdate(t0_held.taken))
 
   // A group that kept a second block consumed its own successor, so the next training event is the group after it and
-  // no continuation can form. The entry's stored second block is what produced that block and s3 accepted it, so it is
-  // put back and reinforced instead of dropped.
+  // no continuation can form. s3 kept the first block, so the stored pair is put back and reinforced instead of
+  // dropped; only the backend can judge the second block.
   private val t0_heldPairConfirmed = t0_strengthen && t0_held.hasSecondBlock && t0_heldMeta.p2Valid
 
   // the next group is exactly the second block the provider stores
@@ -429,12 +428,9 @@ class Ptage(implicit p: Parameters) extends BasePredictor with HasPtageParameter
 
   private val t1_conf = pairConf(t1_write.bits.table)(t1_write.bits.bank)(t1_write.bits.setIdx)
   when(t1_write.valid && t1_write.bits.conf.valid)(t1_conf := t1_write.bits.conf.bits)
-  // the backend's verdict wins over a pairing update to the same entry in the same cycle
-  private val outcome     = io.pairOutcome.bits
-  private val outcomeConf = pairConf(outcome.tag.table)(outcome.tag.bankIdx)(outcome.tag.setIdx)
-  when(io.pairOutcome.valid) {
-    outcomeConf := Mux(outcome.correct, confInc(outcomeConf), 0.U)
-  }
+  // a squash wins over a pairing update to the same entry in the same cycle
+  private val squashed = io.pairSquashed.bits
+  when(io.pairSquashed.valid)(pairConf(squashed.table)(squashed.bankIdx)(squashed.setIdx) := 0.U)
 
   /* *** letting the marks go ***
    * Count sustained allocation pressure rather than a run of bad luck: up when an allocation found nowhere to go,
@@ -489,6 +485,5 @@ class Ptage(implicit p: Parameters) extends BasePredictor with HasPtageParameter
 
   XSPerfAccumulate("pair_conf_raise", t1_write.valid && t1_write.bits.conf.valid && t1_write.bits.conf.bits =/= 0.U)
   XSPerfAccumulate("pair_conf_clear", t1_write.valid && t1_write.bits.conf.valid && t1_write.bits.conf.bits === 0.U)
-  XSPerfAccumulate("pair_conf_backend_raise", io.pairOutcome.valid && outcome.correct)
-  XSPerfAccumulate("pair_conf_backend_clear", io.pairOutcome.valid && !outcome.correct)
+  XSPerfAccumulate("pair_conf_backend_clear", io.pairSquashed.valid)
 }
