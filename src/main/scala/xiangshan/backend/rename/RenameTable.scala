@@ -19,14 +19,12 @@ package xiangshan.backend.rename
 import org.chipsalliance.cde.config.Parameters
 import chisel3._
 import chisel3.util._
-import difftest._
 import utility.HasCircularQueuePtrHelper
 import utility.ParallelPriorityMux
 import utility.GatedValidRegNext
 import utility.XSError
 import xiangshan._
-import xiangshan.backend.rob.{DiffRatStateBuffer, DiffRatStateParams, RobPtr}
-import xiangshan.backend.rob.DiffRatStateBuffer.DiffRatRenameUpdate
+import xiangshan.backend.rob.DiffRatStateParams
 
 abstract class RegType
 case object Reg_I extends RegType
@@ -85,7 +83,6 @@ class RenameTable(reg_t: RegType, numDiffWritePorts: Int)(implicit p: Parameters
     val old_pdest = Vec(RabCommitWidth, Output(UInt(PhyRegIdxWidth.W)))
     val need_free = Vec(RabCommitWidth, Output(Bool()))
     val snpt = Input(new SnapshotPort)
-    val diffRatBase = if (backendParams.basicDebugEn) Some(Vec(rdataNums, Output(UInt(PhyRegIdxWidth.W)))) else None
     val debug_rdata = if (backendParams.debugEn) Some(Vec(rdataNums, Output(UInt(PhyRegIdxWidth.W)))) else None
     val debug_vl = if (backendParams.debugEn) reg_t match {
       case Reg_Vl => Some(Output(UInt(PhyRegIdxWidth.W)))
@@ -167,13 +164,6 @@ class RenameTable(reg_t: RegType, numDiffWritePorts: Int)(implicit p: Parameters
   io.need_free := need_free
   io.debug_rdata.foreach(_ := arch_table.take(io.debug_rdata.get.size))
   io.debug_vl.foreach(_ := arch_table(0))
-  // spec_table_next is the recovered speculative base before this cycle's rename updates.
-  // Reusing it keeps Difftest aligned with the functional checkpoint, redirect, and walk recovery path.
-  io.diffRatBase.foreach { base =>
-    reg_t match {
-      case _ => base := VecInit(spec_table_next.take(rdataNums))
-    }
-  }
 }
 
 class RenameTableWrapper(implicit p: Parameters) extends XSModule {
@@ -181,20 +171,11 @@ class RenameTableWrapper(implicit p: Parameters) extends XSModule {
   // params alias
   private val numVecRegSrc = backendParams.numVecRegSrc
   private val numVecRatPorts = numVecRegSrc
-  private val diffRatParams = DiffRatStateParams()
 
   val io = IO(new Bundle() {
-    val hartId = Input(UInt(8.W))
     val redirect = Input(Bool())
     val rabCommits = Input(new RabCommitIO)
     val vlCommits = Input(new VlCommitBundle(RabCommitWidth))
-    val renameUpdates =
-      if (backendParams.basicDebugEn) Some(Input(Vec(diffRatParams.renameWidth, Valid(new DiffRatRenameUpdate)))) else None
-    val snapshotEnds =
-      if (backendParams.basicDebugEn) Some(Input(Vec(diffRatParams.renameWidth, Valid(new RobPtr)))) else None
-    val diffRatCommitRobIdx = if (backendParams.basicDebugEn) Some(Input(Valid(new RobPtr))) else None
-    val diffRatCommitRobIdxVec =
-      if (backendParams.basicDebugEn) Some(Input(Vec(diffRatParams.commitWidth, Valid(new RobPtr)))) else None
     val intReadPorts = Vec(RenameWidth, Vec(2, new RatReadPort(log2Ceil(IntLogicRegs))))
     val intRenamePorts = Vec(RenameWidth, Input(new RatWritePort(log2Ceil(IntLogicRegs))))
     val fpReadPorts = Vec(RenameWidth, Vec(3, new RatReadPort(log2Ceil(FpLogicRegs))))
@@ -216,35 +197,14 @@ class RenameTableWrapper(implicit p: Parameters) extends XSModule {
     val debug_fp_rat  = Option.when(backendParams.debugEn)(Vec(FpLogicRegs, Output(UInt(PhyRegIdxWidth.W))))
     val debug_vec_rat = Option.when(backendParams.debugEn)(Vec(VecStdLogicRegs, Output(UInt(PhyRegIdxWidth.W))))
     val debug_vl_rat  = Option.when(backendParams.debugEn)(Vec(VlLogicRegs, Output(UInt(PhyRegIdxWidth.W))))
-
-    // for difftest
-    val diff_vl_rat  = Option.when(backendParams.basicDebugEn)(Vec(VlLogicRegs,Output(UInt(PhyRegIdxWidth.W))))
   })
 
   val intRat = Module(new RenameTable(Reg_I, 0))
   val fpRat  = Module(new RenameTable(Reg_F, 0))
   val vecRat = Module(new RenameTable(Reg_V, 0))
   val vlRat  = Module(new RenameTable(Reg_Vl, 0))
-  val diffRatBuffer = if (backendParams.basicDebugEn) Some(Module(new DiffRatStateBuffer)) else None
-
-  diffRatBuffer.foreach { rat =>
-    rat.in.diffRatBase.intRat := intRat.io.diffRatBase.get
-    rat.in.diffRatBase.fpRat := fpRat.io.diffRatBase.get
-    rat.in.diffRatBase.vecRat := vecRat.io.diffRatBase.get
-    rat.in.diffRatBase.vlRat := vlRat.io.diffRatBase.get
-    rat.in.renameUpdates := io.renameUpdates.get
-    rat.in.snapshotEnds := io.snapshotEnds.get
-    rat.in.commitRobIdx := io.diffRatCommitRobIdx.get
-    rat.in.commitRobIdxVec := io.diffRatCommitRobIdxVec.get
-  }
 
   io.debug_int_rat .foreach(_ := intRat.io.debug_rdata.get)
-  if (env.AlwaysBasicDiff || env.EnableDifftest) {
-    // Delay of RenameTable should be same as PhyRegFile
-    val difftest = DifftestModule(new DiffArchIntRenameTable(IntPhyRegs), delay = 2)
-    difftest.coreid := io.hartId
-    difftest.value := diffRatBuffer.get.out.diffRat.intRat
-  }
   intRat.io.readPorts <> io.intReadPorts.flatten
   intRat.io.redirect := io.redirect
   intRat.io.snpt := io.snpt
@@ -272,11 +232,6 @@ class RenameTableWrapper(implicit p: Parameters) extends XSModule {
   }
   // debug read ports for difftest
   io.debug_fp_rat.foreach(_ := fpRat.io.debug_rdata.get)
-  if (env.AlwaysBasicDiff || env.EnableDifftest) {
-    val difftest = DifftestModule(new DiffArchFpRenameTable(FpPhyRegs), delay = 2)
-    difftest.coreid := io.hartId
-    difftest.value := diffRatBuffer.get.out.diffRat.fpRat
-  }
   fpRat.io.readPorts <> io.fpReadPorts.flatten
   fpRat.io.redirect := io.redirect
   fpRat.io.snpt := io.snpt
@@ -298,18 +253,6 @@ class RenameTableWrapper(implicit p: Parameters) extends XSModule {
       spec.addr := rename.addr
       spec.data := rename.data
     }
-  }
-  if (env.AlwaysBasicDiff || env.EnableDifftest) {
-    // Split each 128-bit vector reg into two 64-bit regs (lo, hi), so convert index to (2*index, 2*index+1)
-    val splitVecPregs = VLEN / 64 * VfPhyRegs
-    val difftest = DifftestModule(new DiffArchVecRenameTable(splitVecPregs), delay = 2)
-    difftest.coreid := io.hartId
-    // When merge v0Rat and vecRat, the index of vecRats should starts from V0PhyRegs
-    val vecRats = diffRatBuffer.get.out.diffRat.vecRat
-    difftest.value := VecInit(vecRats.flatMap { r =>
-      val splitDest = (r << 1).asUInt
-      Seq(splitDest, splitDest + 1.U)
-    })
   }
   // debug read ports for difftest
   io.debug_vec_rat    .foreach(_ := vecRat.io.debug_rdata.get)
@@ -342,7 +285,6 @@ class RenameTableWrapper(implicit p: Parameters) extends XSModule {
 
   // debug read ports for difftest
   io.debug_vl_rat.foreach(_ := vlRat.io.debug_rdata.get)
-  io.diff_vl_rat.foreach(_ := diffRatBuffer.get.out.diffRat.vlRat)
   vlRat.io.readPorts <> io.vlReadPorts
   vlRat.io.redirect := io.redirect
   vlRat.io.snpt := io.snpt

@@ -22,6 +22,10 @@ class ExuBlock(implicit p: Parameters, params: SchdBlockParams) extends XSModule
     Module(xx.genExuModule).suggestName("exu" + xx.name + "_" + xx.fuConfigs.map(_.name).distinct.map(_.capitalize).reduce(_ ++ _))
   ))
   params.issueBlockParams.filter(x => !x.isMemBlockIQ).flatMap(_.exuBlockParams.map(xx => println(s"[ExuBlock] ${xx.name}")))
+  private[backend] def diffCsr = exus.flatMap(_.funcUnits).collect {
+    case csr: xiangshan.backend.fu.wrapper.CSR => csr.csrMod
+  }.ensuring(_.size == 1).head
+
   private val ins: collection.IndexedSeq[DecoupledIO[NewExuInput]] = io.in.flatten
   private val outs: collection.IndexedSeq[DecoupledIO[NewExuOutput]] = io.out.flatten
   println(s"[ExuBlock] ins.size = ${ins.size}")

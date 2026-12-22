@@ -30,7 +30,7 @@ import xiangshan.backend.decode.isa.CustomInstructions.SIM_TRIG
 import xiangshan.backend.fu.FuType
 import xiangshan.backend.{StoreBubbleReason, PipelineStallReason}
 import xiangshan.backend.rename.freelist._
-import xiangshan.backend.rob.RobPtr
+import xiangshan.backend.rob.{DiffRatStateBuffer, RobPtr}
 import xiangshan.backend.rob.Rob.RobEnqIO
 import xiangshan.mem.mdp._
 import xiangshan.backend.fu.FuType._
@@ -86,12 +86,7 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
     val snptLastEnq = Flipped(ValidIO(new RobPtr))
     val snptIsFull= Input(Bool())
     // for rat
-    val hartId        = Input(UInt(8.W))
     val ratOldPdest      = Output(new RatToVecExcpMod)
-    val diffRatCommitRobIdx = Option.when(backendParams.basicDebugEn)(Input(Valid(new RobPtr)))
-    val diffRatCommitRobIdxVec =
-      Option.when(backendParams.basicDebugEn)(Input(Vec(CommitWidth, Valid(new RobPtr))))
-    val diff_vl_rat      = Option.when(backendParams.basicDebugEn)(Output(Vec(VlLogicRegs, UInt(PhyRegIdxWidth.W))))
     val ratSnpt = Input(new SnapshotPort)
     // perf only
     val debugDispatchAllFire = OptionWrapper(backendParams.debugEn, Input(Bool()))
@@ -196,22 +191,21 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
   rat.io.vecRenamePorts := vecRenamePorts
   rat.io.vlRenamePorts  := vlRenamePorts
 
-  rat.io.hartId := io.hartId
   rat.io.redirect := io.redirect.valid
   rat.io.rabCommits := io.rabCommits
   rat.io.vlCommits := io.vlCommits
-  rat.io.diffRatCommitRobIdx.foreach(_ := io.diffRatCommitRobIdx.get)
-  rat.io.diffRatCommitRobIdxVec.foreach(_ := io.diffRatCommitRobIdxVec.get)
-  rat.io.renameUpdates.foreach { updates =>
-    updates.zip(io.out).foreach { case (update, renameOut) =>
-      update.valid := renameOut.fire && !io.redirect.valid
-      update.bits.ldest := renameOut.bits.ldest
-      update.bits.pdest := renameOut.bits.pdest
-      update.bits.pdestVl := renameOut.bits.pdestVl
-      update.bits.rfWen := renameOut.bits.rfWen
-      update.bits.fpWen := renameOut.bits.fpWen
-      update.bits.vecWen := renameOut.bits.vecWen
-      update.bits.vlWen := renameOut.bits.vlWen
+  val diffUpdates = Option.when(backendParams.basicDebugEn) {
+    VerificationLayers.expose(Vec(RenameWidth, Valid(new DiffRatStateBuffer.DiffRatRenameUpdate))) { updates =>
+      updates.zip(io.out).foreach { case (update, renameOut) =>
+        update.valid := renameOut.fire && !io.redirect.valid
+        update.bits.ldest := renameOut.bits.ldest
+        update.bits.pdest := renameOut.bits.pdest
+        update.bits.pdestVl := renameOut.bits.pdestVl
+        update.bits.rfWen := renameOut.bits.rfWen
+        update.bits.fpWen := renameOut.bits.fpWen
+        update.bits.vecWen := renameOut.bits.vecWen
+        update.bits.vlWen := renameOut.bits.vlWen
+      }
     }
   }
 
@@ -225,8 +219,6 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
   debug_fp_rat.foreach (_ := rat.io.debug_fp_rat.get)
   debug_vec_rat.foreach(_ := rat.io.debug_vec_rat.get)
   debug_vl_rat.foreach (_ := rat.io.debug_vl_rat.get)
-
-  io.diff_vl_rat.foreach(_ := rat.io.diff_vl_rat.get)
 
   // T  : rat receive rabCommit
   // T+1: rat return oldPdest
@@ -345,22 +337,24 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
     */
   val uops = Wire(Vec(RenameWidth, new RenameOutUop))
 
-  rat.io.snapshotEnds.foreach { snapshotEnds =>
-    snapshotEnds.zipWithIndex.foreach { case (snapshotEnd, i) =>
-      val slotMask = Mux(slotIsFormer(i), formerSlotMaskVec(i), latterSlotMaskVec(i))
-      val actualSlotMask = slotMask & Cat(io.in.map(_.valid).reverse)
-      val isSlotTail = if (i == RenameWidth - 1) true.B else !actualSlotMask(RenameWidth - 1, i + 1).orR
-      snapshotEnd.valid := canOut && io.in(i).valid && io.in(i).bits.lastUop &&
-        isSlotTail && !io.redirect.valid
-      snapshotEnd.bits := uops(i).robIdx
-    }
-    when(canOut && !io.redirect.valid) {
-      val latterSlotCount = PopCount(io.in.zip(isEntryTailLane).zip(entryPairType).map {
-        case ((in, isEntryTail), pairType) =>
-          in.valid && in.bits.lastUop && isEntryTail && CompressType.isNotNORMAL(pairType)
-      })
-      assert(PopCount(snapshotEnds.map(_.valid)) === validCount +& latterSlotCount,
-        "diff RAT snapshots do not match allocated ROB segments")
+  val diffSnapshots = Option.when(backendParams.basicDebugEn) {
+    VerificationLayers.expose(Vec(RenameWidth, Valid(new RobPtr))) { snapshotEnds =>
+      snapshotEnds.zipWithIndex.foreach { case (snapshotEnd, i) =>
+        val slotMask = Mux(slotIsFormer(i), formerSlotMaskVec(i), latterSlotMaskVec(i))
+        val actualSlotMask = slotMask & Cat(io.in.map(_.valid).reverse)
+        val isSlotTail = if (i == RenameWidth - 1) true.B else !actualSlotMask(RenameWidth - 1, i + 1).orR
+        snapshotEnd.valid := canOut && io.in(i).valid && io.in(i).bits.lastUop &&
+          isSlotTail && !io.redirect.valid
+        snapshotEnd.bits := uops(i).robIdx
+      }
+      when(canOut && !io.redirect.valid) {
+        val latterSlotCount = PopCount(io.in.zip(isEntryTailLane).zip(entryPairType).map {
+          case ((in, isEntryTail), pairType) =>
+            in.valid && in.bits.lastUop && isEntryTail && CompressType.isNotNORMAL(pairType)
+        })
+        assert(PopCount(snapshotEnds.map(_.valid)) === validCount +& latterSlotCount,
+          "diff RAT snapshots do not match allocated ROB segments")
+      }
     }
   }
 

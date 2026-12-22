@@ -593,7 +593,7 @@ class AtomicsUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSMo
   pipe_req.amo_cmp  := genWdataAMO(rd, amoSize)
   pipe_req.miss_fail_cause_evict_btot := false.B
 
-  if (env.EnableDifftest) {
+  if (env.EnableDifftest) utility.VerificationLayers.diff {
     val difftest = DifftestModule(new DiffAtomicEvent)
     val en = io.dcache.req.fire
     val difftestFuOp = LSUOpType.formDifftestOpcode(uop.fuOpType)
@@ -608,7 +608,7 @@ class AtomicsUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSMo
     difftest.out    := resp_data_wire.asTypeOf(difftest.out)
   }
 
-  if (env.EnableDifftest || env.AlwaysBasicDiff) {
+  if (env.EnableDifftest || env.AlwaysBasicDiff) utility.VerificationLayers.diff {
     val difftest = DifftestModule(new DiffLrScEvent)
     difftest.coreid := io.hartId
     difftest.valid := io.out.toRob.fire && state === s_finish && isSc

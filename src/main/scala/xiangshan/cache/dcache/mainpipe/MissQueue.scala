@@ -1728,7 +1728,7 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   }
 
   // Difftest
-  if (env.EnableDifftest) {
+  if (env.EnableDifftest) utility.VerificationLayers.diff {
     val refillDiffValidVec = VecInit(entries.map(e =>
       e.io.refill_to_ldq.valid && e.io.refill_to_ldq.bits.hasdata && e.io.refill_to_ldq.bits.refill_done
     ))
@@ -1751,7 +1751,7 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     }
   }
 
-  if (env.EnableDifftest) {
+  if (env.EnableDifftest) utility.VerificationLayers.diff {
     // Store-miss refill completed in MainPipe S3: update difftest (DiffSbufferEvent).
     val mq_s3_sel_info = Mux1H(
       entries.map(e => (io.mainpipe_info.s3_miss_id === e.io.id) -> e.io.forwardInfo)

@@ -34,7 +34,7 @@ import xiangshan.backend.fu.NewCSR.{IcountEvent, IcountResponse}
 import xiangshan.backend.fu.vector.Bundles.{VType, Vl}
 import xiangshan.backend.fu.wrapper.CSRToDecode
 import xiangshan.backend.rename.{RatReadPort, Rename, RenameTableWrapper, SnapshotGenerator}
-import xiangshan.backend.rob.{Rob, RobPtr}
+import xiangshan.backend.rob.{DiffRatStateBuffer, Rob, RobPtr}
 import xiangshan.backend.rob.Rob.{RobCSRIO, RobCoreTopDownIO, RobDebugRollingIO, RobLsqIO}
 import xiangshan.frontend.ftq.{FtqPtr, FtqRead, HasFtqParameters}
 import xiangshan.frontend.GuardedPc
@@ -125,6 +125,25 @@ class CtrlBlockImp(
   // TODO: implement banking to support consecutive write painlessly
   private val pcMem = Module(new SyncDataModuleTemplate(GuardedPc(), FtqSize, numPcMemRead, numPcMemWrite, "BackendPC", hasRen = hasRen))
   private val rob = wrapper.rob.module
+  private[backend] def diffRetirement = rob.diffRetirement.get
+
+  // Called only in Backend's DiffTest block. Sample the same recovered RAT base as the legacy ports.
+  private[backend] def connectDiffRat(in: DiffRatStateBuffer.In): Unit = {
+    import utility.VerificationLayers.{sample => observe}
+    val tables = rename.rat
+    def readBase(table: xiangshan.backend.rename.RenameTable, dest: Vec[UInt]): Unit = {
+      dest := VecInit(observe(table.spec_table_next).take(dest.size))
+    }
+    readBase(tables.intRat, in.diffRatBase.intRat)
+    readBase(tables.fpRat, in.diffRatBase.fpRat)
+    readBase(tables.vecRat, in.diffRatBase.vecRat)
+    readBase(tables.vlRat, in.diffRatBase.vlRat)
+    in.renameUpdates := observe(rename.diffUpdates.get)
+    in.snapshotEnds := observe(rename.diffSnapshots.get)
+    val commit = observe(rob.diffCommit.get)
+    in.commitRobIdx := commit.newest
+    in.commitRobIdxVec := commit.slots
+  }
   private val memCtrl = Module(new MemCtrl(params))
 
   private val disableFusion = decode.in.fromCSR.singlestep || !decode.in.fromCSR.custom.fusionEnable
@@ -707,10 +726,6 @@ class CtrlBlockImp(
   memCtrl.io.mdpFlodPcVec := mdpFlodPcVec
   memCtrl.io.dispatchLFSTio <> dispatch.io.lfst
 
-  rename.io.hartId := io.fromTop.hartId
-  rename.io.diffRatCommitRobIdx.foreach(_ := rob.out.diffRatCommitRobIdx.get)
-  rename.io.diffRatCommitRobIdxVec.foreach(_ := rob.out.diffRatCommitRobIdxVec.get)
-
   rename.io.redirect := s1_s3_redirect
   rename.io.rabCommits := rob.out.rabCommits
   rename.io.vlCommits := rob.out.vlCommits
@@ -865,8 +880,6 @@ class CtrlBlockImp(
   io.toTop.cpuWfi := DelayN(rob.out.cpuWfi, 5)
 
   io.robio.exception := rob.out.exception
-  io.robio.diffCommitForTrap.zip(rob.out.diffCommitForTrap).foreach { case (sink, source) => sink := source }
-  rob.in.diffArchEvent.zip(io.robio.diffArchEvent).foreach { case (sink, source) => sink := source }
   io.robio.exception.bits.pc := s1_robFlushPcAdjusted
   // bju resolve
   io.frontend.toFtq.resolve := io.fromBJUResolve
@@ -878,8 +891,6 @@ class CtrlBlockImp(
 
   // rob to mem block
   io.robio.lsq <> rob.out.lsq
-
-  io.diff_vl_rat .foreach(_ := rename.io.diff_vl_rat.get)
 
   rob.in.debug_ls := io.robio.debug_ls
   rob.in.debugHeadLsIssue := io.robio.robHeadLsIssue
@@ -1004,8 +1015,6 @@ class CtrlBlockIO()(implicit p: Parameters, params: BackendParams) extends XSBun
   val robio = new Bundle {
     val csr = new RobCSRIO
     val exception = ValidIO(new ExceptionInfo)
-    val diffCommitForTrap = Option.when(env.EnableDifftest || env.AlwaysBasicDiff)(Output(Bool()))
-    val diffArchEvent = Option.when(env.EnableDifftest || env.AlwaysBasicDiff)(Input(Valid(Bool())))
     val lsq = new RobLsqIO
     val lsTopdownInfo = Vec(params.LduCnt + params.HyuCnt, Input(new LsTopdownInfo))
     val debug_ls = Input(new DebugLSIO())
@@ -1041,8 +1050,6 @@ class CtrlBlockIO()(implicit p: Parameters, params: BackendParams) extends XSBun
   })
 
   val traceCoreInterface = new TraceCoreInterface(hasOffset = true)
-
-  val diff_vl_rat  = if (params.basicDebugEn) Some(Vec(1, Output(UInt(PhyRegIdxWidth.W)))) else None
 
   val sqCanAccept = Input(Bool())
   val lqCanAccept = Input(Bool())

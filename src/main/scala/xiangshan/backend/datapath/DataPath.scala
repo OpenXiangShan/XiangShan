@@ -268,6 +268,7 @@ class DataPath(implicit p: Parameters, params: BackendParams, param: SchdBlockPa
 
   io.toWakeupQueueRCIdx := 0.U.asTypeOf(io.toWakeupQueueRCIdx)
   io.toBypassNetworkRCData := 0.U.asTypeOf(io.toBypassNetworkRCData)
+  private[backend] val regCache = Option.when(param.isIntSchd)(Module(new RegCache()))
   val splitNum = if (backendParams.debugEn) 1 else 4
   if (param.isIntSchd) {
     val intRfRaddr = Wire(Vec(params.numPregRd(IntData()), Vec(intPregNumBank, UInt(intArbiterAddrWidth.W))))
@@ -328,7 +329,6 @@ class DataPath(implicit p: Parameters, params: BackendParams, param: SchdBlockPa
     }
 
     // regcache
-    val regCache = Module(new RegCache())
     def IssueBundle2RCReadPort(issue: DecoupledIO[Og0InUop]): Vec[RCReadPort] = {
       val readPorts = Wire(Vec(issue.bits.exuParams.numIntSrc, new RCReadPort(params.intSchdParams.get.rfDataWidth, RegCacheIdxWidth)))
       if (backendParams.regCacheEn)
@@ -342,10 +342,11 @@ class DataPath(implicit p: Parameters, params: BackendParams, param: SchdBlockPa
       readPorts
     }
     val regCacheReadReq = fromIntIQ.flatten.filter(_.bits.exuParams.numIntSrc > 0).flatMap(IssueBundle2RCReadPort(_))
-    val regCacheReadData = regCache.io.readPorts.map(_.data)
-    println(s"[${param.getName}DataPath] regCache readPorts size: ${regCache.io.readPorts.size}, regCacheReadReq size: ${regCacheReadReq.size}")
-    require(regCache.io.readPorts.size == regCacheReadReq.size, "reg cache's readPorts size should be equal to regCacheReadReq")
-    regCache.io.readPorts.zip(regCacheReadReq).foreach { case (r, req) =>
+    val regCacheMod = regCache.get
+    val regCacheReadData = regCacheMod.io.readPorts.map(_.data)
+    println(s"[${param.getName}DataPath] regCache readPorts size: ${regCacheMod.io.readPorts.size}, regCacheReadReq size: ${regCacheReadReq.size}")
+    require(regCacheMod.io.readPorts.size == regCacheReadReq.size, "reg cache's readPorts size should be equal to regCacheReadReq")
+    regCacheMod.io.readPorts.zip(regCacheReadReq).foreach { case (r, req) =>
       r.ren := req.ren
       r.addr := req.addr
     }
@@ -361,19 +362,15 @@ class DataPath(implicit p: Parameters, params: BackendParams, param: SchdBlockPa
     }
     println(s"[${param.getName}DataPath] s1_RCReadData.int.size: ${s1_RCReadData.zip(toExu).filter(_._2.map(_.bits.exuParams.isIntExeUnit).reduce(_ || _)).flatMap(_._1).flatten.size}, RCRdata.int.size: ${params.getIntExuRCReadSize}")
     println(s"[${param.getName}DataPath] s1_RCReadData.mem.size: ${s1_RCReadData.zip(toExu).filter(_._2.map(x => x.bits.exuParams.isMemExeUnit && x.bits.exuParams.readIntRf).reduce(_ || _)).flatMap(_._1).flatten.size}, RCRdata.mem.size: ${params.getMemExuRCReadSize}")
-    io.toWakeupQueueRCIdx := regCache.io.toWakeupQueueRCIdx
+    io.toWakeupQueueRCIdx := regCacheMod.io.toWakeupQueueRCIdx
     io.toBypassNetworkRCData := s1_RCReadData
-    regCache.io.writePorts := io.fromBypassNetwork
+    regCacheMod.io.writePorts := io.fromBypassNetwork
 
-    if (env.AlwaysBasicDiff || env.EnableDifftest) {
+    if (env.AlwaysBasicDiff || env.EnableDifftest) utility.VerificationLayers.diff {
       // Delay of PhyRegFile should be same as RenameTable
       val difftest = DifftestModule(new DiffPhyIntRegState(intSchdParams.numPregs), delay = 2)
       difftest.coreid := io.hartId
       difftest.value := intDiffReadData.get
-
-      regCache.io.diffRcIdx.get.zip(io.diffRcIdx.get).foreach { case (sink, source) =>
-        sink <> source
-      }
     }
   }
   else if (param.isFpSchd) {
@@ -906,8 +903,6 @@ class DataPathIO()(implicit p: Parameters, params: BackendParams, param: SchdBlo
 
   val diffVlRat = Option.when(params.basicDebugEn && param.isVecSchd)(Input(Vec(1, UInt(log2Up(VlPhyRegs).W))))
   val diffVl = Option.when(params.basicDebugEn && param.isVecSchd)(Output(UInt(VlData().dataWidth.W)))
-
-  val diffRcIdx = Option.when(params.basicDebugEn && param.needWriteRegCache)(Input(Vec(params.getExuRCWriteSize, new DiffRCIdx)))
 
   val uopTopDown = new UopTopDown
 }

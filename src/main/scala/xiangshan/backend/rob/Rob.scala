@@ -2231,78 +2231,64 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
    * Difftest
    */
   val hasCommit = out.commits.isCommit && out.commits.commitValid.asUInt.orR
-  val retiredSlotPtrs = out.commits.robIdx.zip(out.commits.info).map { case (ptr, info) =>
-    val retired = WireDefault(ptr)
-    retired.isFormer := CompressType.isNORMAL(info.entryPairType)
-    retired
-  }
-  val newestCommit = PriorityMuxDefault(
-    out.commits.commitValid.zip(retiredSlotPtrs).reverse,
-    deqPtr
-  )
-  out.diffRatCommitRobIdx.foreach { commitRobIdx =>
-    commitRobIdx.valid := hasCommit || deqVlsExcpNeedCommit
-    commitRobIdx.bits := Mux(deqVlsExcpNeedCommit, deqPtr.asFormer, newestCommit)
-  }
-  out.diffRatCommitRobIdxVec.foreach { commitRobIdxVec =>
-    assert(!(deqVlsExcpNeedCommit && hasCommit), "VLS and normal commits overlap")
-    for (i <- 0 until CommitWidth) {
-      commitRobIdxVec(i).valid := out.commits.isCommit && out.commits.commitValid(i) &&
-        !deqVlsExcpNeedCommit
-      commitRobIdxVec(i).bits := retiredSlotPtrs(i)
-    }
-    when(deqVlsExcpNeedCommit) {
-      commitRobIdxVec.head.valid := true.B
-      commitRobIdxVec.head.bits := deqPtr.asFormer
+  val diffCommit = Option.when(backendParams.basicDebugEn) {
+    utility.VerificationLayers.expose(new DiffRatStateBuffer.Commits) { commit =>
+      val commitRobIdx = commit.newest
+      val commitRobIdxVec = commit.slots
+      val retiredSlotPtrs = out.commits.robIdx.zip(out.commits.info).map { case (ptr, info) =>
+        val retired = WireDefault(ptr)
+        retired.isFormer := CompressType.isNORMAL(info.entryPairType)
+        retired
+      }
+      val newestCommit = PriorityMuxDefault(
+        out.commits.commitValid.zip(retiredSlotPtrs).reverse,
+        deqPtr
+      )
+      commitRobIdx.valid := hasCommit || deqVlsExcpNeedCommit
+      commitRobIdx.bits := Mux(deqVlsExcpNeedCommit, deqPtr.asFormer, newestCommit)
+      assert(!(deqVlsExcpNeedCommit && hasCommit), "VLS and normal commits overlap")
+      for (i <- 0 until CommitWidth) {
+        commitRobIdxVec(i).valid := out.commits.isCommit && out.commits.commitValid(i) &&
+          !deqVlsExcpNeedCommit
+        commitRobIdxVec(i).bits := retiredSlotPtrs(i)
+      }
+      when(deqVlsExcpNeedCommit) {
+        commitRobIdxVec.head.valid := true.B
+        commitRobIdxVec.head.bits := deqPtr.asFormer
+      }
     }
   }
 
   // A latter exception flushes itself but preserves its older former slot.
   // Hold only the difftest observation until that slot really retires after walk.
-  if (env.EnableDifftest || env.AlwaysBasicDiff) {
-    val pending = RegInit(false.B)
-    val pendingPtr = Reg(new RobPtr)
-    val release = pending && out.commits.isCommit && out.commits.commitValid.head &&
-      deqPtr.isSameEntry(pendingPtr)
-    when(excpHappen && !excpIsFormer) {
-      assert(!pending, "A latter exception observation is already pending")
-      assert(!excpUopInfo.isVectorMemory, "Vector memory instructions must not be compressed")
-      pending := true.B
-      pendingPtr := deqPtr
-    }.elsewhen(release) {
-      pending := false.B
+  val diffRetirement = Option.when(env.EnableDifftest || env.AlwaysBasicDiff) {
+    utility.VerificationLayers.expose(new xiangshan.backend.DiffRetirement) { retirement =>
+      val pending = RegInit(false.B)
+      val pendingPtr = Reg(new RobPtr)
+      val release = pending && out.commits.isCommit && out.commits.commitValid.head &&
+        deqPtr.isSameEntry(pendingPtr)
+      when(excpHappen && !excpIsFormer) {
+        assert(!pending, "A latter exception observation is already pending")
+        assert(!excpUopInfo.isVectorMemory, "Vector memory instructions must not be compressed")
+        pending := true.B
+        pendingPtr := deqPtr
+      }.elsewhen(release) {
+        pending := false.B
+      }
+      when(release) {
+        assert(CompressType.isNORMAL(out.commits.info.head.entryPairType))
+        assert(commitHeadEntry.slotNeedFlush(1), "Downgraded entry must retain slotNeedFlush(1) to retire alone")
+        assert(PopCount(out.commits.commitValid) === 1.U)
+        assert(deqPtrVecNext.head.isSameEntry(deqPtr.addEntries(1.U)),
+          "Dequeue pointer must advance by exactly one entry on latter-exception release")
+      }
+      retirement.release := release
+      retirement.hasCommit := hasCommit
+      retirement.headCommit := out.commits.isCommit && out.commits.commitValid.head
     }
-    when(release) {
-      assert(CompressType.isNORMAL(out.commits.info.head.entryPairType))
-      assert(commitHeadEntry.slotNeedFlush(1), "Downgraded entry must retain slotNeedFlush(1) to retire alone")
-      assert(PopCount(out.commits.commitValid) === 1.U)
-      assert(deqPtrVecNext.head.isSameEntry(deqPtr.addEntries(1.U)),
-        "Dequeue pointer must advance by exactly one entry on latter-exception release")
-      assert(in.diffArchEvent.get.valid && in.diffArchEvent.get.bits,
-        "The surviving former and its latter exception must be observed together")
-    }
-    out.diffCommitForTrap.get := release
   }
+  if (env.EnableDifftest || env.AlwaysBasicDiff) utility.VerificationLayers.diff {
 
-  val instrCntReg = RegInit(0.U(64.W))
-  val instrCnt = instrCntReg + retireCounter
-  when(isCommitReg){
-    instrCntReg := instrCnt
-  }
-
-  val firstValidCommit = deqPtr.addEntries(PriorityMux(out.commits.commitValid, VecInit(List.tabulate(CommitWidth)(_.U(log2Up(CommitWidth).W))))).value
-
-  val wdata = Wire(Vec(2 * CommitWidth, UInt(XLEN.W)))
-  val wpc = Wire(Vec(2 * CommitWidth, UInt(XLEN.W)))
-
-  for (i <- 0 until CommitWidth; j <- 0 until 2) {
-    val idx = deqPtrVec(i).value
-    wdata(2 * i + j) := debug_exuData(idx)(j)
-    wpc(2 * i + j) := SignExt(debugMeta(commitDebugUop(2 * i + j)).pc, XLEN)
-  }
-
-  if (env.EnableDifftest || env.AlwaysBasicDiff) {
-    // Keep the mainline debug payload, independently sampled at each slot head.
     val fullBasicDiff = env.EnableDifftest || env.FullBasicDiff
     val dt_basicDebug = Reg(Vec(RobSize, Vec(2, new BasicDebugInfo)))
     val dt_pcTransType = Option.when(fullBasicDiff)(Reg(Vec(RobSize, Vec(2, new AddrTransType))))
@@ -2342,14 +2328,6 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
       }
     }
 
-    val event = in.diffArchEvent.get
-    when(event.valid) {
-      when(event.bits) {
-        assert(out.diffCommitForTrap.get && out.commits.isCommit && out.commits.commitValid.head)
-      }.otherwise {
-        assert(!hasCommit, "An event at the former slot must not overlap ordinary retirement")
-      }
-    }
     for (i <- 0 until CommitWidth; j <- 0 until 2) {
       val index = 2 * i + j
       val ptr = deqPtrVec(i).value
@@ -2415,7 +2393,22 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     }
   }
 
-  if (env.EnableDifftest || env.AlwaysBasicDiff) {
+  if (env.EnableDifftest || env.AlwaysBasicDiff) utility.VerificationLayers.diff {
+    val instrCntReg = RegInit(0.U(64.W))
+    val instrCnt = instrCntReg + retireCounter
+    when(isCommitReg){
+      instrCntReg := instrCnt
+    }
+
+    val wdata = Wire(Vec(2 * CommitWidth, UInt(XLEN.W)))
+    val wpc = Wire(Vec(2 * CommitWidth, UInt(XLEN.W)))
+
+    for (i <- 0 until CommitWidth; j <- 0 until 2) {
+      val idx = deqPtrVec(i).value
+      wdata(2 * i + j) := debug_exuData(idx)(j)
+      wpc(2 * i + j) := SignExt(debugMeta(commitDebugUop(2 * i + j)).pc, XLEN)
+    }
+
     val trapVec = commitSlotValid.zip(commitDebugUop).map { case (valid, uop) =>
       out.commits.isCommit && valid && uop.isXSTrap
     }
@@ -2524,9 +2517,6 @@ object Rob {
     // WFI control.
     val wfiEnable = Input(Bool())
 
-    // Difftest architectural events.
-    val diffArchEvent = Option.when(env.EnableDifftest || env.AlwaysBasicDiff)(Input(Valid(Bool())))
-
     // Store debug queries and responses.
     val storeDebugInfo = Vec(EnsbufferWidth, new RobStoreDebugIO)
 
@@ -2596,14 +2586,6 @@ object Rob {
 
     // Instruction trace and backpressure.
     val trace = new RobTraceIO
-
-    // Difftest trap notifications.
-    val diffCommitForTrap = Option.when(env.EnableDifftest || env.AlwaysBasicDiff)(Output(Bool()))
-
-    // Difftest RAT selection.
-    val diffRatCommitRobIdx = if (backendParams.basicDebugEn) Some(Output(Valid(new RobPtr))) else None
-    val diffRatCommitRobIdxVec =
-      if (backendParams.basicDebugEn) Some(Output(Vec(CommitWidth, Valid(new RobPtr)))) else None
 
     // Serialization debug state.
     val debugBlockBackward = Option.when(backendParams.debugEn)(Output(Bool()))
