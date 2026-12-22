@@ -155,26 +155,28 @@ class MainBtb(implicit p: Parameters) extends BasePredictor with HasMainBtbParam
   /* --------------------------------------------------------------------------------------------------------------
      MainBTB Trace
      -------------------------------------------------------------------------------------------------------------- */
-  private val alignBankTraceVec = alignBanks.map(_.io.trace)
-  private val finalTrace        = Mux1H(t1_writeAlignBankMask, alignBankTraceVec)
-  private val finalTraceStartPc = Mux1H(t1_writeAlignBankMask, t1_startPcVec)
-  private val mbtbTrace         = Wire(new MainBtbTrace)
+  utility.VerificationLayers.db {
+    val alignBankTraceVec = alignBanks.map(_.io.trace)
+    val finalTrace        = Mux1H(t1_writeAlignBankMask, alignBankTraceVec)
+    val finalTraceStartPc = Mux1H(t1_writeAlignBankMask, t1_startPcVec)
+    val mbtbTrace         = Wire(new MainBtbTrace)
 
-  mbtbTrace.startPc      := finalTraceStartPc
-  mbtbTrace.setIdx       := finalTrace.setIdx
-  mbtbTrace.internalIdx  := finalTrace.bankIdx
-  mbtbTrace.alignBankIdx := PriorityEncoder(t1_writeAlignBankMask)
-  mbtbTrace.wayIdx       := finalTrace.wayIdx
-  mbtbTrace.attribute    := finalTrace.entry.attribute
-  mbtbTrace.cfiPosition  := finalTrace.entry.position
+    mbtbTrace.startPc      := finalTraceStartPc
+    mbtbTrace.setIdx       := finalTrace.setIdx
+    mbtbTrace.internalIdx  := finalTrace.bankIdx
+    mbtbTrace.alignBankIdx := PriorityEncoder(t1_writeAlignBankMask)
+    mbtbTrace.wayIdx       := finalTrace.wayIdx
+    mbtbTrace.attribute    := finalTrace.entry.attribute
+    mbtbTrace.cfiPosition  := finalTrace.entry.position
 
-  private val mbtbTraceDBTable = ChiselDB.createTable("MBTBTrace", new MainBtbTrace(), EnableMainbtbTrace)
-  mbtbTraceDBTable.log(
-    data = mbtbTrace,
-    en = t1_fire && finalTrace.needWrite,
-    clock = clock,
-    reset = reset
-  )
+    val mbtbTraceDBTable = ChiselDB.createTable("MBTBTrace", new MainBtbTrace(), EnableMainbtbTrace)
+    mbtbTraceDBTable.log(
+      data = mbtbTrace,
+      en = t1_fire && finalTrace.needWrite,
+      clock = clock,
+      reset = reset
+    )
+  }
 
   /* *** statistics *** */
   private val s2_fire                    = io.stageCtrl.s2_fire && io.enable

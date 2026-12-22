@@ -1713,18 +1713,20 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   }
 
   // L1MissTrace Chisel DB - support multiple enqueue ports
-  val debug_miss_trace_vec = Wire(Vec(reqNum, new L1MissTrace))
-  for (i <- 0 until reqNum) {
-    debug_miss_trace_vec(i).vaddr := io.queryMQ(i).req.bits.vaddr
-    debug_miss_trace_vec(i).paddr := io.queryMQ(i).req.bits.addr
-    debug_miss_trace_vec(i).source := io.queryMQ(i).req.bits.source
-    debug_miss_trace_vec(i).pc := io.queryMQ(i).req.bits.pc
-  }
-
   val isWriteL1MissQMissTable = Constantin.createRecord(s"isWriteL1MissQMissTable${p(XSCoreParamsKey).HartId}")
-  val table = ChiselDB.createTable(s"L1MissQMissTrace_hart${p(XSCoreParamsKey).HartId}", new L1MissTrace)
-  for (i <- 0 until reqNum) {
-    table.log(debug_miss_trace_vec(i), isWriteL1MissQMissTable.orR && query_fire(i) && allocValid(i), s"MissQueue_$i", clock, reset)
+  utility.VerificationLayers.db {
+    val debug_miss_trace_vec = Wire(Vec(reqNum, new L1MissTrace))
+    for (i <- 0 until reqNum) {
+      debug_miss_trace_vec(i).vaddr := io.queryMQ(i).req.bits.vaddr
+      debug_miss_trace_vec(i).paddr := io.queryMQ(i).req.bits.addr
+      debug_miss_trace_vec(i).source := io.queryMQ(i).req.bits.source
+      debug_miss_trace_vec(i).pc := io.queryMQ(i).req.bits.pc
+    }
+
+    val table = ChiselDB.createTable(s"L1MissQMissTrace_hart${p(XSCoreParamsKey).HartId}", new L1MissTrace)
+    for (i <- 0 until reqNum) {
+      table.log(debug_miss_trace_vec(i), isWriteL1MissQMissTable.orR && query_fire(i) && allocValid(i), s"MissQueue_$i", clock, reset)
+    }
   }
 
   // Difftest

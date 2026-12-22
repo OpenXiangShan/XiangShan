@@ -337,15 +337,17 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
   io.l1_pf_to_l3.pf_source := l3_pf_req.bits.source
   io.l1_pf_to_l3.pf_en := RegNextN(io.pfCtrlFromCSR.l2_pf_enable, L3_PF_REG_CNT, Some(true.B))
 
-  val l2_trace = Wire(new LoadPfDbBundle)
-  l2_trace.paddr := l2_pf_req.bits.addr
-  val l2_trace_table = ChiselDB.createTable(s"L2PrefetchTrace$hartId", new LoadPfDbBundle, basicDB = false)
-  when(l2_pf_req.bits.source === MemReqSource.Prefetch2L2Stream.id.U || l2_pf_req.bits.source === MemReqSource.Prefetch2L2Stride.id.U) {
-    l2_trace_table.log(l2_trace, l2_pf_req.valid, "L2StreamStride", clock, reset) 
-  }.elsewhen(l2_pf_req.bits.source === MemReqSource.Prefetch2L2SMS.id.U) {
-    l2_trace_table.log(l2_trace, l2_pf_req.valid, "L2SMS", clock, reset)
-  }.otherwise {
-    l2_trace_table.log(l2_trace, l2_pf_req.valid, "L2Unknown", clock, reset)
+  utility.VerificationLayers.db {
+    val l2_trace = Wire(new LoadPfDbBundle)
+    l2_trace.paddr := l2_pf_req.bits.addr
+    val l2_trace_table = ChiselDB.createTable(s"L2PrefetchTrace$hartId", new LoadPfDbBundle, basicDB = false)
+    when(l2_pf_req.bits.source === MemReqSource.Prefetch2L2Stream.id.U || l2_pf_req.bits.source === MemReqSource.Prefetch2L2Stride.id.U) {
+      l2_trace_table.log(l2_trace, l2_pf_req.valid, "L2StreamStride", clock, reset)
+    }.elsewhen(l2_pf_req.bits.source === MemReqSource.Prefetch2L2SMS.id.U) {
+      l2_trace_table.log(l2_trace, l2_pf_req.valid, "L2SMS", clock, reset)
+    }.otherwise {
+      l2_trace_table.log(l2_trace, l2_pf_req.valid, "L2Unknown", clock, reset)
+    }
   }
 
   val arb_seq = Seq(l1_pf_arb, l2_pf_arb, l3_pf_arb)

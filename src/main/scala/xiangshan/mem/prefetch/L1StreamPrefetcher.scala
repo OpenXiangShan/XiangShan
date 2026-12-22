@@ -233,30 +233,32 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
     replacement.access(s0_index)
   }
 
-  val stream_pf_train_debug_table = ChiselDB.createTable("StreamTrainTraceTable" + p(XSCoreParamsKey).HartId.toString, new StreamTrainTraceEntry, basicDB = false)
+  utility.VerificationLayers.db {
+    val stream_pf_train_debug_table = ChiselDB.createTable("StreamTrainTraceTable" + p(XSCoreParamsKey).HartId.toString, new StreamTrainTraceEntry, basicDB = false)
 
-  val spf_log_enable = s0_valid
-  val spf_log_data = Wire(new StreamTrainTraceEntry)
+    val spf_log_enable = s0_valid
+    val spf_log_data = Wire(new StreamTrainTraceEntry)
 
-  // WARNING: the type here only indicates trigger by stream, not saying it's sink
-  spf_log_data.Type := MemReqSource.Prefetch2L2Stream.id.U
-  spf_log_data.OldAddr := Mux(
-    !s0_hit,
-    s0_vaddr,
-    array(s0_index).trigger_full_va
-  )
-  spf_log_data.CurAddr := s0_vaddr
-  spf_log_data.Offset := DontCare
-  spf_log_data.Score := DontCare
-  spf_log_data.Miss := io.train_req.bits.miss
+    // WARNING: the type here only indicates trigger by stream, not saying it's sink
+    spf_log_data.Type := MemReqSource.Prefetch2L2Stream.id.U
+    spf_log_data.OldAddr := Mux(
+      !s0_hit,
+      s0_vaddr,
+      array(s0_index).trigger_full_va
+    )
+    spf_log_data.CurAddr := s0_vaddr
+    spf_log_data.Offset := DontCare
+    spf_log_data.Score := DontCare
+    spf_log_data.Miss := io.train_req.bits.miss
 
-  stream_pf_train_debug_table.log(
-    data = spf_log_data,
-    en = spf_log_enable,
-    site = "StreamTrainTraceTable",
-    clock = clock,
-    reset = reset
-  )
+    stream_pf_train_debug_table.log(
+      data = spf_log_data,
+      en = spf_log_enable,
+      site = "StreamTrainTraceTable",
+      clock = clock,
+      reset = reset
+    )
+  }
 
   assert(!s0_valid || PopCount(VecInit(s0_region_tag_match_vec)) <= 1.U, "req region should match no more than 1 entry")
   assert(!s0_valid || PopCount(VecInit(s0_region_tag_plus_one_match_vec)) <= 1.U, "req region plus 1 should match no more than 1 entry")
@@ -359,14 +361,16 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
   XSPerfAccumulate("s1_active_plus_one_hit", s1_valid && s1_plus_one_hit)
   XSPerfAccumulate("s1_active_minus_one_hit", s1_valid && s1_minus_one_hit)
 
-  val stream_array_table = ChiselDB.createTable("StreamArrayTable" + p(XSCoreParamsKey).HartId.toString, new StreamBitVectorBundle, basicDB = false)
-  stream_array_table.log(
-    data = array(s1_index),
-    en = s1_alloc && valids(s1_index),
-    site = "StreamArrayTable",
-    clock = clock,
-    reset = reset
-  )
+  utility.VerificationLayers.db {
+    val stream_array_table = ChiselDB.createTable("StreamArrayTable" + p(XSCoreParamsKey).HartId.toString, new StreamBitVectorBundle, basicDB = false)
+    stream_array_table.log(
+      data = array(s1_index),
+      en = s1_alloc && valids(s1_index),
+      site = "StreamArrayTable",
+      clock = clock,
+      reset = reset
+    )
+  }
 
   // s2: trigger prefetch if hit active bit vector, compute meta of prefetch req
   val s2_valid = GatedValidRegNext(s1_valid)
