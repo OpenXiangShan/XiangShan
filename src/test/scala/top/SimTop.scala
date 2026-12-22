@@ -28,7 +28,7 @@ import difftest.gateway.Gateway
 import freechips.rocketchip.amba.axi4._
 import freechips.rocketchip.diplomacy._
 import freechips.rocketchip.util.HeterogeneousBag
-import utility.{ChiselDB, ClockGate, Constantin, FileRegisters, GTimer, XSLog}
+import utility.{ChiselDB, ClockGate, Constantin, FileRegisters, GTimer, VerificationLayers, XSLog}
 import xiangshan.DebugOptionsKey
 import system._
 import device._
@@ -217,11 +217,16 @@ object XiangShanSim extends App {
   Constantin.init(enableConstantin && !envInFPGA)
   ChiselDB.init(enableChiselDB && !envInFPGA, gsim = Gateway.isGSIM)
 
-  Generator.execute(
-    firrtlOpts,
-    DisableMonitors(p => DifftestModule.top(new XiangShanSim()(p)))(config),
-    firtoolOpts
-  )
+  val useLayers = !envInFPGA && config(DebugOptionsKey).EnableXMR && Gateway.supportsLayer
+  VerificationLayers.withEnabled(useLayers) {
+    Generator.execute(
+      firrtlOpts,
+      DisableMonitors(p => DifftestModule.top(
+        new XiangShanSim()(p), None, Option.when(useLayers)(VerificationLayers.DiffTest)
+      ))(config),
+      firtoolOpts
+    )
+  }
 
   // tools: write cpp files
   ChiselDB.addToFileRegisters
