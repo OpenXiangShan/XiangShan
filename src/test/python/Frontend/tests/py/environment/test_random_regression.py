@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import subprocess
 from contextvars import Context
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -15,6 +18,39 @@ from env.support.random_regression import (
     scenario_rng,
     scenario_test_context,
 )
+
+
+@pytest.mark.parametrize(
+    "args, overrides, expected",
+    [
+        (["nightly"], {}, ["700", "701", "702"]),
+        (["nightly", "--rounds", "2"], {"TB_SEED": "0x20"}, ["32", "33"]),
+        (["nightly"], {"TB_RANDOM_NIGHTLY_SEEDS": "9 2"}, ["9", "2"]),
+        (["smoke"], {}, ["42"]),
+        (["smoke"], {"TB_SEED": "0"}, ["0"]),
+        ([], {}, ["700"]),
+        (["--rounds", "2"], {}, ["700", "701"]),
+        (["--rounds", "2"], {"TB_SEED": "42"}, ["42", "43"]),
+    ],
+)
+def test_regression_suite_seeds(tmp_path, args, overrides, expected) -> None:
+    suite = Path(__file__).resolve().parents[3] / "scripts/run_random_regression_suite.sh"
+    # Supply a deterministic draw without running pytest or the assembly campaign.
+    od = tmp_path / "od"
+    od.write_text("#!/bin/sh\necho '   700'\n")
+    od.chmod(0o755)
+    result = subprocess.run(
+        ["bash", str(suite), *args],
+        env={
+            "PATH": f"{tmp_path}:{os.environ['PATH']}",
+            "TB_FRONTEND_SIM": "vcs",
+            "TB_VCS_PYTEST_RUNNER": "/bin/true",
+            "PYTEST_ADDOPTS": "--collect-only",
+            **overrides,
+        },
+        check=True, capture_output=True, text=True,
+    )
+    assert [word.removeprefix("seed=") for word in result.stdout.split() if word.startswith("seed=")] == expected
 
 
 def test_scenario_rng_replays_independently_of_call_order() -> None:

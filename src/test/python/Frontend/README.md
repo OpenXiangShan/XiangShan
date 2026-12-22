@@ -353,6 +353,11 @@ TB_FRONTEND_SIM=vcs src/test/python/Frontend/scripts/run_random_regression_suite
 示例的五轮 seed 依次为 100 到 104。每轮单独保存产物，某轮失败后继续执行剩余轮次，
 最终返回失败。标准回归的 pending 筛选和专项用例的输入条件同样适用。完整参数见 `--help`。
 
+默认模式（不传模式参数）和 `nightly` 每次启动时随机选择一个起始 seed，`smoke` 默认从
+`42` 开始。各模式每轮加一。设置 `TB_SEED` 可指定起始值，也可用 `TB_RANDOM_NIGHTLY_SEEDS="9 2"`
+指定 nightly 的各轮 seed。列表优先于 `TB_SEED`，不能与 `--rounds` 同用。
+失败时，按日志中的 `replay` 命令可在相同环境下单独重跑该轮。
+
 `nightly` 从每轮 seed 派生程序和时序 seed，使用 RISC-V GCC/binutils、NEMU 和当前 DUT 逐个回放。
 每轮的 `random_campaign/campaign.json` 记录结果，`sources/` 保存汇编，`cases/` 保存各程序的
 bin、trace、时序和覆盖率。`--collect-only` 仅收集 pytest 用例。

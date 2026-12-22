@@ -15,7 +15,8 @@ Usage: run_random_regression_suite.sh [smoke|nightly] [--rounds N]
              in each round, three rounds by default.
   smoke      Quick subset, one round by default.
 
-TB_SEED starts the sequence (default 0x20260909). Each round adds one.
+TB_SEED starts the sequence. Each round adds one. Without an explicit seed,
+default and nightly draw a new starting seed per invocation. Smoke starts at 42.
 TB_TRANSLATION_RANDOM_SEED and TB_BACKEND_RANDOM_SEED optionally set
 independent starting seeds. Translation defaults to the round seed.
 Backend derives its default from the round seed.
@@ -60,7 +61,10 @@ esac
 [[ $# -eq 0 ]] || fail "unexpected argument: $1"
 [[ "${rounds}" =~ ^[1-9][0-9]*$ && "${rounds}" -gt 0 && "$((rounds))" == "$rounds" ]] || fail "rounds must be a positive integer"
 
-base_seed="${TB_SEED:-0x20260909}"
+base_seed="${TB_SEED:-42}"
+if [[ "$mode" != smoke && -z "${TB_SEED:-}" && ${#seed_list[@]} -eq 0 ]]; then
+  base_seed=$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')
+fi
 declare -A seen=()
 validate_seed() {
   local seed=$1
@@ -175,6 +179,27 @@ for ((i = 0; i < rounds; i++)); do
   ); then
     failed=1
     echo "[frontend-random-suite][error] failed seed=${seed}" >&2
+    replay=("TB_FRONTEND_SIM=$TB_FRONTEND_SIM")
+    if [[ "$mode" == nightly ]]; then
+      replay+=("TB_RANDOM_NIGHTLY_SEEDS=$seed")
+    else
+      replay+=("TB_SEED=$seed")
+    fi
+    if [[ "$backend_seed" != derived ]]; then
+      replay+=("TB_BACKEND_RANDOM_SEED=$backend_seed")
+    fi
+    if [[ -n "${TB_TRANSLATION_RANDOM_SEED:-}" ]]; then
+      replay+=("TB_TRANSLATION_RANDOM_SEED=$translation_seed")
+    fi
+    replay+=("${TB_REGRESSION_ENTRY:-$0}")
+    if [[ "$mode" != full ]]; then
+      replay+=("$mode")
+    fi
+    printf -v command '%q ' "${replay[@]}"
+    echo "[frontend-random-suite] replay: ${command% }" >&2
+    if [[ -n "${TB_VCS_SUMMARY:-}" ]]; then
+      echo "replay=${command% }" >> "$TB_VCS_SUMMARY"
+    fi
   fi
 done
 
