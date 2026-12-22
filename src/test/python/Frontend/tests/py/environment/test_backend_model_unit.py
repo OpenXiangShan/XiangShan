@@ -17,6 +17,7 @@ from env.model.backend_state import PATH_STATE_WRONG
 from env.model.backend_state import QueueInstr
 from env.model.backend_state import ResolveEntry
 from env.model.backend_state import GOLDEN_MATCH_STATE_UNKNOWN
+from env.model.backend_state import GOLDEN_MATCH_STATE_MATCHED
 from env.model.backend_state import RESOLVE_STATE_NOT_NEEDED
 from env.model.backend_state import RESOLVE_STATE_PENDING
 from env.model.backend_runtime import BackendObservationSnapshot
@@ -92,6 +93,100 @@ def test_backend_model_requires_current_monitor_snapshot_for_cfvec() -> None:
         model._sample_cfvec()
     with pytest.raises(AssertionError, match="active cfVec snapshot"):
         model.observed_cfvec_pc(0)
+
+
+@pytest.mark.parametrize("backend_mode", ["auto_bin", "auto_python", "manual_python"])
+def test_fencei_automatically_pulses_and_redirects_to_sequential_pc(backend_mode: str) -> None:
+    fencei_pc = 0x80001000
+    next_pc = fencei_pc + 4
+    model = BackendModel(backend_mode=backend_mode, random_seed=7)
+    model.golden_trace = GoldenTrace([
+        TraceEntry(index=0, pc=fencei_pc, instr=0x0000100F, size=4),
+        TraceEntry(index=1, pc=next_pc, instr=0x00000013, size=4),
+    ])
+    model.golden_trace.cursor = 1
+    model._cfvec_queue.append(
+        QueueInstr(
+            cycle=1,
+            slot=0,
+            pc=fencei_pc,
+            instr=0x0000100F,
+            is_rvc=False,
+            pred_taken=False,
+            ftq_flag=0,
+            ftq_value=1,
+            ftq_offset=0,
+            is_last_in_entry=True,
+            path_state=PATH_STATE_CORRECT,
+            golden_match_state=GOLDEN_MATCH_STATE_MATCHED,
+            golden_index=0,
+        )
+    )
+
+    model.begin_cycle(10)
+    actions = model.plan_cycle_actions()
+    assert actions.fencei_valid is True
+    assert actions.commit_entry is None
+    assert len(model.pending_events) == 1
+    redirect = model.pending_events[0]
+    redirect_delay = redirect.ready_cycle - model.current_cycle
+    assert redirect.payload["reason"] == "fencei_sequential_redirect"
+    assert redirect.payload["target_pc"] == next_pc
+    assert 1 <= redirect_delay <= 3
+
+    model.begin_cycle(11)
+    next_actions = model.plan_cycle_actions()
+    assert next_actions.fencei_valid is False
+    model.commit_entry_driven(next_actions.commit_entry)
+
+    assert redirect in model.pending_events
+    assert redirect.ready_cycle > model.current_cycle
+
+
+@pytest.mark.parametrize("backend_mode", ["auto_bin", "auto_python", "manual_python"])
+def test_sfence_vma_automatically_pulses_and_redirects_to_sequential_pc(backend_mode: str) -> None:
+    sfence_pc = 0x80002000
+    next_pc = sfence_pc + 4
+    model = BackendModel(backend_mode=backend_mode, random_seed=7)
+    model.ftq_entries = deque([FtqEntry(ftq_flag=0, ftq_value=1, dispatch_complete=True, observed_last_in_entry=True)])
+    model._cfvec_queue.append(
+        QueueInstr(
+            cycle=1,
+            slot=0,
+            pc=sfence_pc,
+            instr=0x12000073,
+            is_rvc=False,
+            pred_taken=False,
+            ftq_flag=0,
+            ftq_value=1,
+            ftq_offset=0,
+            is_last_in_entry=True,
+            path_state=PATH_STATE_CORRECT,
+            rob_commit_state=ROB_COMMIT_STATE_COMMITTED,
+        )
+    )
+
+    model.begin_cycle(20)
+    actions = model.plan_cycle_actions()
+    assert actions.sfence_payload == {
+        "valid": 1,
+        "addr": 0,
+        "rs1": 1,
+        "rs2": 1,
+        "id": 0,
+        "hv": 0,
+        "hg": 0,
+    }
+    assert actions.commit_entry is None
+    assert len(model.pending_events) == 1
+    redirect = model.pending_events[0]
+    assert redirect.payload["reason"] == "sfence_sequential_redirect"
+    assert redirect.payload["target_pc"] == next_pc
+    assert 1 <= redirect.ready_cycle - model.current_cycle <= 3
+
+    model.begin_cycle(21)
+    next_actions = model.plan_cycle_actions()
+    assert next_actions.sfence_payload == {"valid": 0}
 
 
 def test_cfvec_backpressure_holds_cross_ftq_packet_until_accepted() -> None:
