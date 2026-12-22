@@ -1,72 +1,49 @@
-from __future__ import annotations
+import json
+from unittest.mock import Mock
 
-import ast
-from pathlib import Path
+import pytest
 
+from env.sequences import TranslationScenarioBuilder
 
-def _test_random_bin_trace_function() -> tuple[ast.Module, ast.FunctionDef]:
-    path = Path(__file__).with_name("test_random_bin_trace_dut.py")
-    tree = ast.parse(path.read_text(encoding="utf-8"))
-    function = next(
-        node
-        for node in tree.body
-        if isinstance(node, ast.FunctionDef) and node.name == "test_random_bin_trace"
-    )
-    return tree, function
+from . import test_random_bin_trace_dut as replay
+from .generate_random_asm import CaseSpec, generate_case
+from .random_case_test_support import _FakeCoordinatorEnv, _coordinator_program_map
+from .scenario_profiles import build_scenario_spec
+from .testpoint_catalog import DEFAULT_SOURCE, build_catalog
 
 
-def test_random_bin_trace_defers_fixture_initialization_for_explicit_sv39_boot():
-    tree, function = _test_random_bin_trace_function()
-    calls = [
-        node
-        for node in ast.walk(function)
-        if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Attribute)
-        and isinstance(node.func.value, ast.Name)
-        and node.func.value.id == "env"
-        and node.func.attr == "initialize"
-    ]
-    assert [arg.arg for arg in function.args.args] == ["env", "frontend_init_config"]
-    assert len(calls) == 2
-    assert any(
-        any(
-            keyword.arg == "bare_mode"
-            and not (isinstance(keyword.value, ast.Constant) and keyword.value.value is True)
-            for keyword in call.keywords
-        )
-        for call in calls
-    )
+def test_random_bin_trace_defers_fixture_initialization_for_explicit_sv39_boot(tmp_path, monkeypatch):
+    reset_vector = 0x81000000
+    _, record = generate_case(CaseSpec(family="translation_timing_cross", seed=12, blocks=48))
+    scenario = build_scenario_spec(record, timing_seed=81, testpoint_catalog=build_catalog(DEFAULT_SOURCE))
+    binary = tmp_path / "sample.bin"
+    binary.write_bytes(b"\x13\x00\x00\x00")
+    trace = tmp_path / "sample.jsonl"
+    trace.write_text(json.dumps({"pc": reset_vector, "instr": 0x13}) + "\n")
+    spec = tmp_path / "scenario.json"
+    spec.write_text(json.dumps(scenario.to_dict()))
+    monkeypatch.setenv("TB_BIN_PATH", str(binary))
+    monkeypatch.setenv("TB_TRACE_PATH", str(trace))
+    monkeypatch.setenv("TB_RANDOM_SCENARIO_SPEC", str(spec))
+    monkeypatch.setenv("TB_RANDOM_TIMELINE_PATH", str(tmp_path / "timeline.json"))
+    monkeypatch.setenv("TB_RANDOM_CAMPAIGN_MODE", "nightly")
+    monkeypatch.setenv("TB_BASE_ADDR", "0x80000000")
+    monkeypatch.setenv("TB_RESET_VECTOR", hex(reset_vector))
+    monkeypatch.setattr(replay, "_build_verified_program_map",
+                        lambda: (_coordinator_program_map(), tmp_path / "map.json"))
 
-    defer_marks = []
-    for decorator in function.decorator_list:
-        if not isinstance(decorator, ast.Call):
-            continue
-        if not isinstance(decorator.func, ast.Attribute) or decorator.func.attr != "parametrize":
-            continue
-        if not decorator.args or not isinstance(decorator.args[0], ast.Constant):
-            continue
-        if decorator.args[0].value != "frontend_init_config" or len(decorator.args) != 2:
-            continue
-        items = decorator.args[1]
-        if not isinstance(items, (ast.List, ast.Tuple)) or len(items.elts) != 1:
-            continue
-        config = items.elts[0]
-        if not isinstance(config, ast.Call) or len(config.args) or len(config.keywords) != 1:
-            continue
-        keyword = config.keywords[0]
-        if keyword.arg != "defer" or not isinstance(keyword.value, ast.Constant):
-            continue
-        indirect = next(
-            (item.value for item in decorator.keywords if item.arg == "indirect"), None
-        )
-        if isinstance(indirect, ast.Constant) and indirect.value is True and keyword.value.value is True:
-            defer_marks.append(decorator)
-    assert len(defer_marks) == 1
+    # Stop at page-table setup, before any DUT execution.
+    class BootComplete(Exception):
+        pass
 
-    imports_frontend_init = any(
-        isinstance(node, ast.ImportFrom)
-        and node.module == "env.runtime.frontend_init"
-        and any(alias.name == "FrontendInitConfig" for alias in node.names)
-        for node in tree.body
-    )
-    assert imports_frontend_init
+    env = _FakeCoordinatorEnv(None)
+    env.initialize = Mock()
+    monkeypatch.setattr(TranslationScenarioBuilder, "build", Mock(side_effect=BootComplete))
+    mark = next(m for m in replay.test_random_bin_trace.pytestmark
+                if m.name == "parametrize" and m.args[0] == "frontend_init_config")
+    assert mark.kwargs.get("indirect")
+    config, = mark.args[1]
+    assert config.defer
+    with pytest.raises(BootComplete):
+        replay.test_random_bin_trace(env, config)
+    env.initialize.assert_called_once_with(reset_vector=reset_vector, bare_mode=False, reset_cycles=20)

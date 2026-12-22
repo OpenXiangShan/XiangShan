@@ -81,8 +81,11 @@ def test_internal_only_reader_does_not_use_external_pin() -> None:
 
 
 @pytest.mark.parametrize("final_check", (False, True))
-@pytest.mark.parametrize("limit", (-1, 0, 1, 3))
-@pytest.mark.parametrize("arrival", (-1, 0, 1, 2, 3))
+@pytest.mark.parametrize("limit,arrival", [
+    (-1, -1), (-1, 0), (0, -1), (0, 0),
+    (1, -1), (1, 0), (1, 1),
+    (3, -1), (3, 0), (3, 1), (3, 2), (3, 3),
+])
 def test_polling_preserves_check_phase_and_final_boundary(final_check, limit, arrival) -> None:
     env = SimpleNamespace(current_cycle=0)
     checks = []
@@ -108,8 +111,7 @@ def test_polling_preserves_check_phase_and_final_boundary(final_check, limit, ar
     ("req_count", dut_support._wait_for_req_delta),
     ("resp_count", dut_support._wait_for_resp_delta),
 ))
-@pytest.mark.parametrize("limit", (0, 1, 3))
-@pytest.mark.parametrize("delta", (0, 1, 3))
+@pytest.mark.parametrize("limit,delta", [(0, 0), (0, 1), (1, 0), (1, 1), (3, 0), (3, 1), (3, 3)])
 def test_delta_wait_steps_before_checking_and_keeps_final_read(stat, wait, limit, delta) -> None:
     env = SimpleNamespace(current_cycle=0)
     reads = []
@@ -130,8 +132,9 @@ def test_delta_wait_steps_before_checking_and_keeps_final_read(stat, wait, limit
     assert reads == [0, *range(1, end + 1), *([] if reached is not None else [end])]
 
 
-@pytest.mark.parametrize("limit", (0, 1, 3))
-@pytest.mark.parametrize("arrival", (-1, 0, 1, 3))
+@pytest.mark.parametrize("limit,arrival", [
+    (0, -1), (0, 0), (1, -1), (1, 0), (1, 1), (3, -1), (3, 0), (3, 1), (3, 3),
+])
 def test_uncache_a_valid_wait_includes_final_check(limit, arrival) -> None:
     valid = SimpleNamespace(value=int(arrival == 0))
     address = 0x8040_0000

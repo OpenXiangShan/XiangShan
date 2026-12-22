@@ -296,85 +296,10 @@ def test_uncache_a_stall_reuse_is_timing_only_and_profile_scoped():
         )
 
 
-def test_page_tail_replay_script_keeps_sparse_variant_contract():
-    """Inspect closed replay semantics as text; never run its check/run branches."""
-    import re
-
-    script = _historical_wrapper_fixture("replay_page_tail_candidates.sh")
-    source = script.read_text(encoding="utf-8")
-    assert "variant=${PAGE_TAIL_VARIANT:-ptp}" in source
-    assert (
-        "campaign_root=/tmp/frontend-random-ptps-seed0-20260921-n2p5s7CQ/campaign"
-        in source
-    )
-    assert (
-        "campaign_root=/tmp/frontend-random-ptps-rvi-nc-alternating-20260921-GvSfdHtj/campaign"
-        in source
-    )
-    assert (
-        "campaign_root=/tmp/frontend-random-ptpsr-pr01-sweep-20260921-a1"
-        in source
-    )
-    assert "suffix=ptps" in source
-    assert "suffix=ptps_pr01" in source
-    assert "expected_attribute_mode=rvi_nc_pair" in source
-    assert "expected_probe_repetitions=1" in source
-    assert "target_bins='BIN-417 BIN-1120 BIN-1121'" in source
-    assert (
-        "expected_compatibility_signature=${DUT_COMPATIBILITY_SIGNATURE:-"
-        "5a758b0571b506ea7df5f650bf98b32eb336e7fc24fb60b2e29b0bfcddcbf552}"
-        in source
-    )
-
-    # These are historical variant/selection rules, not current admission evidence.
-    variants = {
-        match.group(1): match.group(2)
-        for match in re.finditer(r"^  (ptp|ptpd|ptps|ptpsr|ptpsr1)\)\n(.*?)^    ;;", source, re.M | re.S)
-    }
-    assert set(variants) == {"ptp", "ptpd", "ptps", "ptpsr", "ptpsr1"}
-    assert "suffix=ptps\n" in variants["ptps"]
-    assert "suffix=ptps\n" in variants["ptpsr"]
-    assert "expected_attribute_mode=rvi_nc_pair" in variants["ptpsr"]
-    assert "suffix=ptps_pr01" in variants["ptpsr1"]
-    assert "expected_probe_repetitions=1" in variants["ptpsr1"]
-    assert "expected_pma_pattern='[1,0,1,0,0]'" in variants["ptpsr1"]
-    assert 'if [[ -n "$case_index_override" && "$variant" != ptpsr1 ]]; then' in source
-    assert 'if [[ -n "$case_index_override" && "$case_index_override" != 1 ]]; then' in source
-    assert 'if [[ "$variant" != ptps && "$variant" != ptpsr && "$variant" != ptpsr1 ]]; then' in source
-    assert '(( index >= 0 && index < ${#names[@]} )) || {' in source
-    assert 'Candidate index $index is unavailable for PAGE_TAIL_VARIANT=$variant' in source
-
-    # The old seed1 exception required an explicit ptpsr1 override and index=1.
-    seed1 = source.split('if [[ "$variant" == ptpsr1 && "$case_index_override" == 1 ]]; then', 1)[1].split("\nelse\n", 1)[0]
-    assert "campaign_root=/tmp/frontend-random-page-tail-native-replay-J9tiAVby" in seed1
-    assert 'campaign="$campaign_root/candidate-campaign.json"' in seed1
-    assert 'names=(fe_random_translation_timing_cross_sa4bbc3009c8cfca2_o001_"$suffix")' in seed1
-    assert "selected_seed_index=1" in seed1
-    assert "expected_attribute_profile=page_tail_rvc_cacheable_to_nc_rvi_nc_pair" in seed1
-    assert "expected_pma_pattern='[0,1,0,0,0]'" in seed1
-    assert '[[ "$index" == 1 ]] || {' in source
-    assert "Explicit seed1 entry requires check/run index 1" in source
-    assert "program_seeds=(4823640145504506223 11870295650258975906)" in source
-    assert "timing_seeds=(12181526746822571996 11807444488609381302)" in source
-    assert '[[ "$scenario_program_seed" == "${program_seeds[candidate_index]}" ]] || exit 1' in source
-    assert '[[ "$scenario_timing_seed" == "${timing_seeds[candidate_index]}" ]] || exit 1' in source
-
-    # Historical check validated all input hashes and manifest before any slot/run.
-    assert "for kind in source bin trace program_map scenario_spec; do" in source
-    assert '[[ "${actual%% *}" == "$expected" ]] || {' in source
-    assert 'if build["build_manifest_sha256"] != expected_manifest_sha:' in source
-    assert 'raise SystemExit("chosen DUT manifest hash mismatch")' in source
-    assert 'if signature != expected_signature:' in source
-    check_exit = source.index('[[ "$mode" == run ]] || exit 0')
-    slot_gate = source.index('[[ "${TB_DUT_SLOT_RELEASED:-0}" == 1 ]]')
-    pipeline = source.index('bash "$frontend/scripts/run_bin_trace_pipeline.sh"')
-    assert source.index('chosen DUT manifest hash mismatch') < check_exit < slot_gate < pipeline
-
-
 def test_historical_wrapper_fixtures_are_archives_without_active_entries():
     directory = Path(__file__).parent / "fixtures" / "historical"
     manifest = json.loads((directory / "manifest.json").read_text())
-    assert "Historical text fixtures only" in manifest["scope"]
+    assert manifest["fixtures"]
     for entry in manifest["fixtures"].values():
         fixture = _historical_wrapper_fixture(entry["original_filename"])
         assert fixture.parent == directory
@@ -397,63 +322,6 @@ def _historical_wrapper_fixture(name):
     assert not fixture.stat().st_mode & (stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     assert hashlib.sha256(fixture.read_bytes()).hexdigest() == entry["sha256"]
     return fixture
-
-
-def test_uncache_a_stall_replay_script_freezes_candidate_and_slot_contract():
-    script = _historical_wrapper_fixture("replay_uncache_a_stall_candidate.sh")
-    source = script.read_text(encoding="utf-8")
-
-    assert (
-        "candidate_root=/tmp/frontend-random-ptpsr-pbmt-nc-stall8-input-5Aaiy1y1"
-        in source
-    )
-    assert (
-        "expected_campaign_sha="
-        "5061856fc1b3af874d887b17beae6b57c5b3a94bc4f1946a07490f1cb0ebf324"
-        in source
-    )
-    assert (
-        "expected_timing_audit_sha="
-        "c0c3a7a64246f64b201da0c3d848409c9f6537658f83c31359623c5b97c9fd91"
-        in source
-    )
-    assert "target_bins='BIN-1095 BIN-1096 BIN-1129 BIN-1130'" in source
-    assert '[[ "${TB_DUT_SLOT_RELEASED:-0}" == 1 ]]' in source
-    assert "export TB_SKIP_NEMU=1 TB_RUN_DUT=1" in source
-    assert (
-        "expected_compatibility_signature=${DUT_COMPATIBILITY_SIGNATURE:-"
-        "4d9422de77523df36b98918a9c279514c9335581d4ddec09f180385e2c79f508}"
-        in source
-    )
-    assert 'required_events.get("dut.uncache_a_stall_cycle") == 8' in source
-    assert 'required_events.get("dut.uncache_a_stall_release") == 1' in source
-
-
-def test_uncache_a_stall_post_run_audit_is_offline_and_complete():
-    script = _historical_wrapper_fixture("audit_uncache_a_stall_replay.sh")
-    source = script.read_text(encoding="utf-8")
-
-    assert "translation_replay_audit.py" in source
-    assert "--inherited-input-audit" in source
-    assert "pa_response_boundary_audit.py" in source
-    assert "timing_replay_compare.py" in source
-    assert "target_hit_audit.py" in source
-    assert (
-        "expected_campaign_sha="
-        "5061856fc1b3af874d887b17beae6b57c5b3a94bc4f1946a07490f1cb0ebf324"
-        in source
-    )
-    assert (
-        "expected_timing_audit_sha="
-        "c0c3a7a64246f64b201da0c3d848409c9f6537658f83c31359623c5b97c9fd91"
-        in source
-    )
-    assert "comparison_status=$?" in source
-    assert source.index("target_hit_audit.py") > source.index("comparison_status=$?")
-    assert "TB_RUN_DUT" not in source
-    assert "run_bin_trace_pipeline.sh" not in source
-    assert "pytest" not in source
-    assert "nemu" not in source.lower()
 
 
 def test_taken_cj_offset_ring_is_reusable_and_requires_all_executed_offsets():

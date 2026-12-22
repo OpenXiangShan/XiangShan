@@ -3349,30 +3349,8 @@ def test_ifu_compact_sampler_signals_are_present_in_generated_contract():
     assert not missing, {"missing_native_signals": sorted(missing)}
 
 
-def test_frontend_trigger_timing_contract_is_hardwired_false():
-    """Bind timing's constant source to the integration route and emitted ABI.
-
-    This is a design/capability contract, never a BIN-1000 runtime witness.
-    """
+def test_frontend_trigger_timing_is_absent_from_signal_inventory():
     repo_root = Path(__file__).resolve().parents[7]
-    scala = repo_root / "src/main/scala/xiangshan"
-    source = (scala / "Bundle.scala").read_text()
-    match_class = source.split("class MatchTriggerIO(", 1)[1].split("\nclass ", 1)[0]
-    method = match_class.split("def GenTdataDistribute(", 1)[1].split("\n  }", 1)[0]
-    assert "this.timing    := false.B" in method
-    route = {
-        "backend/fu/NewCSR/Debug.scala": "io.out.frontendTrigger.tUpdate.bits.tdata.GenTdataDistribute(tdata1Selected, tdata2Selected)",
-        "backend/fu/NewCSR/NewCSR.scala": "io.status.frontendTrigger := debugMod.io.out.frontendTrigger",
-        "backend/fu/wrapper/CSR.scala": "custom.frontendTrigger := csrMod.io.status.frontendTrigger",
-        "backend/Backend.scala": "io.frontendCsrCtrl := csrio.customCtrl",
-        "XSCore.scala": "frontend.io.csrCtrl <> backend.io.frontendCsrCtrl",
-        "frontend/Frontend.scala": "ifu.io.frontendTrigger := csrCtrl.frontendTrigger",
-    }
-    for file, connection in route.items():
-        assert connection in (scala / file).read_text(), file
-    trigger = (repo_root / "build-frontend/rtl/FrontendTrigger.sv").read_text()
-    assert "tdataVec_0_chain" in trigger and "triggerCanFireVec_1 =" in trigger
-    assert "timing" not in trigger
     names = {line[len("  - name: "):].strip() for line in
              (repo_root / "build-frontend/pylib-verilator/Frontend/Frontend_offset.yaml").read_text().splitlines()
              if line.startswith("  - name: ")}

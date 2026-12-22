@@ -43,16 +43,19 @@ def test_effective_errors_and_unaccepted_windows_fail(changes, reason):
         assert_no_effective_ifu_exception(record)
 
 
-@pytest.mark.parametrize("field", _SCOPE_FIELDS)
-@pytest.mark.parametrize("invalid", ["absent", None, "x", -1])
+@pytest.mark.parametrize("field,invalid", [
+    *((field, "absent") for field in _SCOPE_FIELDS),
+    *(("io_toIBuffer_bits_valid", value) for value in (None, "x", -1)),
+])
 def test_missing_or_unreadable_scope_probe_fails(field, invalid):
     record = _window()
     if invalid == "absent":
         del record[field]
     else:
         record[field] = invalid
-    with pytest.raises(AssertionError, match="missing_or_invalid_scope_probe"):
+    with pytest.raises(AssertionError) as error:
         assert_no_effective_ifu_exception(record)
+    assert error.value.args[0]["missing_or_invalid_scope_probe"] == field
 
 
 def test_no_exception_type_does_not_interpret_exception_mask_payload():

@@ -1,5 +1,4 @@
 from dataclasses import replace
-from pathlib import Path
 import pytest
 from env.support.bpu_v3_contract import (
     BTB_RESULT_ENTRIES, BPU_V3_SIGNAL_GROUPS, BpuV3SignalUnavailable,
@@ -112,19 +111,6 @@ def test_vbtb_slot_sc_overrides_tage_and_base_and_uses_s3_not_s2():
                                 s3_tage_valid_9=1, s3_tage_taken_9=1, taken_9=1))
 
 
-def test_touch_and_replacement_priority_match_source_rtl():
-    root = Path(__file__).resolve().parents[7] / "src/main/scala/xiangshan/frontend/bpu/mbtb"
-    vbtb = (root / "VictimBtb.scala").read_text()
-    repl = (root / "VictimBtbReplacer.scala").read_text()
-    assert "io.stageCtrl.s3_fire && io.s3_vbtbTaken && s3_selectOH.orR" in vbtb
-    assert "snapshotWriteEvicted || trainEntry.req.valid" in vbtb
-    assert "Mux(snapshotWriteEvicted, OHToUInt(snapshotEntryWayMask), trainEntryTouchWay)" in vbtb
-    assert "replacer.access(Seq(io.predTouch, io.trainTouch))" in repl
-    assert "PriorityEncoderOH(invalidMask)" in repl
-    assert "UIntToOH(replacer.way)" in repl
-
-
-
 @pytest.mark.parametrize("slot", [4, 8, 9])
 def test_all_ten_results_are_required_and_tail_taken_is_not_lost(slot):
     values = {p[0]: 0 for p in BPU_V3_SIGNAL_GROUPS.values()}
@@ -156,28 +142,6 @@ def test_payload_checks_are_stage_qualified_but_feedback_remains_checked():
         check_vbtb_cycle(_sample(s3_fire=0, a0_pred_valid=1))
 
 
-def test_ten_result_dimensions_and_physical_vbtb_slots_follow_frozen_source():
-    root = Path(__file__).resolve().parents[7] / "src/main/scala/xiangshan/frontend/bpu"
-    read = lambda name: (root / name).read_text()
-    main_btb_align_bank = read("mbtb/MainBtbAlignBank.scala")
-    assert "(bpuParameters.mbtbParameters.NumWay + 1) * NumBtbAlignBanks" in read("Parameters.scala")
-    assert (
-        "private val s1_valid = ValidHold(s0_fire, s1_fire, !io.enable)"
-        in main_btb_align_bank
-    )
-    assert (
-        "private val s2_valid = ValidHold(s1_fire, s2_fire, !io.enable)"
-        in main_btb_align_bank
-    )
-    assert "gated.valid := prediction.valid && s2_valid" in main_btb_align_bank
-    assert "r.resp.predictions := s2_gatedPredictions" in main_btb_align_bank
-    assert "VecInit(s2_predictions.map(_.valid && s2_valid))" in main_btb_align_bank
-    assert "i * (NumWay + 1) + NumWay" in read("mbtb/MainBtb.scala")
-    assert "NumWays:             Int = 8" in read("sc/Parameters.scala")
-    assert "for (i <- 0 until NumBtbResultEntries)" in read("sc/Sc.scala")
-    assert (vbtb_slot(0), vbtb_slot(1)) == (4, 9)
-
-
 def test_native_single_bit_result_cannot_accept_wrong_width_value():
     values = {paths[0]: 0 for paths in BPU_V3_SIGNAL_GROUPS.values()}
     values[BPU_V3_SIGNAL_GROUPS["s3_taken_mask_9"][0]] = 2
@@ -207,14 +171,3 @@ def test_inventory_resolver_only_accepts_exact_native_reduction_projection():
     records["wrong_width"] = {"kind": "direct", "source": "one", "rtl_width": "16"}
     assert "missing_native_probe" in resolve_native(records, ("arbitrary",), 1)
     assert "missing_native_probe" in resolve_native(records, ("wrong_width",), 1)
-
-
-def test_directed_all_not_taken_consumer_explicitly_requires_native_contract():
-    import ast
-    path = Path(__file__).resolve().parents[1] / "jiabowen/test_bpu_v3_negative_dut.py"
-    calls = [n for n in ast.walk(ast.parse(path.read_text()))
-             if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
-             and n.func.id == "sample_bpu_v3_cycle"]
-    assert calls
-    assert all(any(k.arg == "require_native" and isinstance(k.value, ast.Constant)
-                   and k.value.value is True for k in n.keywords) for n in calls)

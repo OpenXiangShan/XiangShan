@@ -1,6 +1,7 @@
 import csv
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -106,23 +107,24 @@ class _FakeDut:
 
 
 
-@pytest.mark.parametrize("key", [
-    "ftq_valid", "ftq_ready", "ftq_req1_valid", "ftq_req0_start",
-    "ftq_req1_start", "ftq_req0_ftq_flag", "ftq_req0_ftq_value",
-    "ftq_req1_ftq_flag", "ftq_req1_ftq_value", "ftq_req0_end",
-    "ftq_req1_end", "ftq_req0_exception", "way_req1_valid", "way_out_valid",
-    "way_out_ready",
-])
 @pytest.mark.parametrize("native,shadow", [(0, 1), (1, 0), (None, 1)])
-def test_ftq_ingress_reads_live_signal_not_toggle(tmp_path, key, native, shadow):
+def test_ftq_ingress_reads_live_signal_not_toggle(tmp_path, native, shadow):
     recorder, _env, dut = _make_recorder(tmp_path)
-    name = _TWO_FETCH_SIGNALS[key][0]
-    assert name.startswith("inner_icache.io_fromFtq_toMainPipe_")
-    shadow_name = "Frontend_top.Frontend.inner_icache.__Vtogcov__" + name.removeprefix("inner_icache.")
-    dut.set(shadow_name, shadow)
-    if native is not None:
-        dut.set(name, native)
-    assert _tf_read(recorder, key) == native
+    mainpipe_keys = (
+        "ftq_valid", "ftq_ready", "ftq_req1_valid", "ftq_req0_start",
+        "ftq_req1_start", "ftq_req0_ftq_flag", "ftq_req0_ftq_value",
+        "ftq_req1_ftq_flag", "ftq_req1_ftq_value", "ftq_req0_end",
+        "ftq_req1_end", "ftq_req0_exception", "way_req1_valid", "way_out_valid",
+        "way_out_ready",
+    )
+    for key in mainpipe_keys:
+        name = _TWO_FETCH_SIGNALS[key][0]
+        assert name.startswith("inner_icache.io_fromFtq_toMainPipe_"), key
+        shadow_name = "Frontend_top.Frontend.inner_icache.__Vtogcov__" + name.removeprefix("inner_icache.")
+        dut.set(shadow_name, shadow)
+        if native is not None:
+            dut.set(name, native)
+        assert _tf_read(recorder, key) == native, key
 
 
 @pytest.mark.parametrize("key,shadow", [
@@ -1210,46 +1212,37 @@ def test_frontend_fixture_has_one_funcov_path_and_keeps_code_coverage(tmp_path):
     assert not (frontend_root / "docs/frontend_bt_functional_coverage_pilot.csv").exists()
 
 
-def test_frontend_runners_keep_artifacts_scoped_to_one_run():
-    frontend_root = _frontend_root()
-    pipeline_source = (frontend_root / "scripts/run_bin_trace_pipeline.sh").read_text(
-        encoding="utf-8"
-    )
-    wrapper_source = (frontend_root / "scripts/run_baremode_asm_bin_trace.sh").read_text(
-        encoding="utf-8"
-    )
-    asm_source = (frontend_root / "scripts/asm_to_jsonl.sh").read_text(encoding="utf-8")
-    raw_coverage_source = (frontend_root / "scripts/report_raw_code_coverage.py").read_text(
-        encoding="utf-8"
-    )
-    html_coverage_source = (frontend_root / "scripts/gen_coverage_html.sh").read_text(
-        encoding="utf-8"
-    )
+def test_frontend_runners_keep_artifacts_scoped_to_one_run(tmp_path):
+    scripts = _frontend_root() / "scripts"
+    run = tmp_path / "run"
+    binary = tmp_path / "sample.bin"
+    asm = tmp_path / "sample.S"
+    binary.touch()
+    asm.touch()
+    trace = run / "inputs/sample.trace.jsonl"
+    trace.parent.mkdir(parents=True)
+    trace.write_text("{}\n")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("TB_")}
+    env.update(TB_ARTIFACT_DIR=str(run), TB_SKIP_NEMU="1", TB_RUN_DUT="0")
 
-    assert 'FRONTEND_ARTIFACTS_ROOT="$(frontend_artifacts_root_path "${REPO_DIR}")"' in pipeline_source
-    assert 'ARTIFACT_ROOT="${TB_ARTIFACT_DIR:-${FRONTEND_ARTIFACTS_ROOT}/${RUN_ID}}"' in pipeline_source
-    assert "TB_RUN_ID must contain only" in pipeline_source
-    assert 'FRONTEND_ARTIFACTS_ROOT="$(frontend_artifacts_root_path "${REPO_DIR}")"' in wrapper_source
-    assert 'TB_ARTIFACT_DIR="${TB_ARTIFACT_DIR:-${FRONTEND_ARTIFACTS_ROOT}/${TB_RUN_ID}}"' in wrapper_source
-    assert 'TB_RUN_COMMAND="${TB_RUN_COMMAND% }"' in wrapper_source
-    assert (
-        'TB_FUNCOV_TARGET_TESTCASES="${TB_FUNCOV_TARGET_TESTCASES:-}"'
-        in wrapper_source
-    )
-    assert '${ARTIFACT_ROOT}/inputs/${BIN_STEM}.trace.jsonl' in pipeline_source
-    assert '${ARTIFACT_ROOT}/inputs/${BIN_STEM}.nemu.log' in pipeline_source
-    assert 'PIPELINE_REASON="artifact_output_not_empty"' in pipeline_source
-    assert 'NEMU_LOG_PATH="${NEMU_LOG_PATH}"' in wrapper_source
-    assert "refusing to overwrite non-empty run root" in wrapper_source
-    assert "refusing to overwrite non-empty run root" in asm_source
-    assert "fe_baremode_python_pilot_mix" not in wrapper_source
-    assert not (frontend_root / "tests/asm_cases/fe_baremode_python_pilot_mix.S").exists()
-    for source in (pipeline_source, wrapper_source, asm_source):
-        assert "/NEMU/logs/" not in source
-    assert 'required=True' in raw_coverage_source
-    assert '"--json-output"' in raw_coverage_source
-    assert 'coverage input is required' in html_coverage_source
-    assert 'DEFAULT_DATA_DIR' not in html_coverage_source
+    pipeline = ["bash", scripts / "run_bin_trace_pipeline.sh", binary]
+    result = subprocess.run(pipeline, env=env, text=True, capture_output=True, check=True)
+    assert str(trace) in result.stdout
+    assert str(run / "inputs/sample.nemu.log") in result.stdout
+
+    existing = run / "coverage/previous.dat"
+    existing.parent.mkdir(exist_ok=True)
+    existing.write_text("previous")
+    for command in (pipeline, ["bash", scripts / "run_baremode_asm_bin_trace.sh", asm],
+                    ["bash", scripts / "asm_to_jsonl.sh", asm]):
+        result = subprocess.run(command, env=env, text=True, capture_output=True)
+        assert result.returncode == 2 and "refusing to overwrite" in result.stderr, result.stderr
+        assert existing.read_text() == "previous"
+
+    for command, required in (([sys.executable, scripts / "report_raw_code_coverage.py"], "--data-dir"),
+                              (["bash", scripts / "gen_coverage_html.sh"], "coverage input")):
+        result = subprocess.run(command, env=env, text=True, capture_output=True)
+        assert result.returncode == 2 and required in result.stderr, result.stderr
 
 
 def test_raw_code_coverage_report_writes_run_scoped_json(tmp_path):

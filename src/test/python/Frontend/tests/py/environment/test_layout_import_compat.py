@@ -1,7 +1,5 @@
 # coding=utf-8
 
-from pathlib import Path
-
 import Frontend_api
 import Frontend_env
 import pytest
@@ -12,12 +10,6 @@ from env.monitors.frontend_monitor import FrontendMonitor as CanonicalFrontendMo
 from env.runtime import fixtures
 from env.core.frontend_env import FrontendEnv
 from env.runtime.pylib import frontend_build_root_path, frontend_offset_path, frontend_pylib_path
-
-
-def test_env_root_contains_only_package_init():
-    env_root = Path(__file__).resolve().parents[3] / "env"
-
-    assert sorted(path.name for path in env_root.glob("*.py")) == ["__init__.py"]
 
 
 def test_frontend_api_re_exports_env_api_and_fixtures():

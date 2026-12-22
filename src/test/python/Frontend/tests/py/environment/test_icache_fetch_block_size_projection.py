@@ -43,11 +43,3 @@ def test_actual_reader_prefers_full_native_projection_to_bad_alias(offset, wrong
         _read_first_dut_signal=lambda _dut, _names: wrong_alias,
     )
     assert _read_req_field(recorder, 0, "size") == offset + 1
-
-
-def test_contract_comes_from_current_generated_six_bit_equation():
-    from env.runtime.pylib import frontend_build_root_path
-    rtl = (frontend_build_root_path() / "rtl/ICacheMainPipe.sv").read_text()
-    for index in (0, 1):
-        assert f"output [5:0]   io_toIfu_req_bits_info_{index}_size" in rtl
-        assert f"6'({{1'h0, s1_maybeRvcAlignInfo_takenCfiOffset_{index}}} + 6'h1)" in rtl

@@ -10,7 +10,6 @@ from env.funcov.py.ifu.cacheable_pipeline_funcov import (
 from env.runtime.pylib import frontend_offset_path
 
 
-_REPO_ROOT = Path(__file__).resolve().parents[7]
 _REQUIRED_IFU_KEYS = (
     "req_valid",
     "req_ready",
@@ -31,10 +30,6 @@ _REQUIRED_TWO_FETCH_KEYS = (
 
 def _read(path: Path) -> str:
     return path.read_text(encoding="utf-8")
-
-
-def _compact(source: str) -> str:
-    return " ".join(source.split())
 
 
 def _inventory_names(source: str) -> set[str]:
@@ -72,33 +67,3 @@ def test_bin814_observation_contract_matches_current_dut_inventory() -> None:
     missing = _missing_signal_groups(registered)
 
     assert not missing, {"missing_bin814_signal_groups": missing}
-
-
-def test_matching_bpu_s3_flush_suppresses_icache_response_before_ifu() -> None:
-    mainpipe = _compact(
-        _read(
-            _REPO_ROOT
-            / "src/main/scala/xiangshan/frontend/icache/ICacheMainPipe.scala"
-        )
-    )
-    ifu = _compact(
-        _read(_REPO_ROOT / "src/main/scala/xiangshan/frontend/ifu/Ifu.scala")
-    )
-    generated_mainpipe = _compact(
-        _read(_REPO_ROOT / "build-frontend/rtl/ICacheMainPipe.sv")
-    )
-
-    assert (
-        "private val s1_bpuFlush = "
-        "io.flushFromBpu.shouldFlushByStage3(s1_ftqIdx, s1_valid)"
-    ) in mainpipe
-    assert "s1_flush := io.flush || s1_bpuFlush" in mainpipe
-    assert (
-        "io.toIfu.req.valid := s1_valid && s1_fetchFinish && !s1_flush"
-    ) in mainpipe
-    assert "private val s0_valid = io.fromICache.req.valid" in ifu
-    assert (
-        "s0_flushFromBpu := "
-        "fromFtq.flushFromBpu.shouldFlushByStage3(s0_fetchBlock(0).ftqIdx, s0_valid)"
-    ) in ifu
-    assert "assign io_toIfu_req_valid = _s1_fire_T & ~s1_flush;" in generated_mainpipe

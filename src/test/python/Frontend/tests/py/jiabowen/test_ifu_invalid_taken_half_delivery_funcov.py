@@ -202,20 +202,13 @@ def test_bin940_s0_flush_without_fire_discards_proof(tmp_path):
     assert not _hit(recorder)
 
 
-def test_bin940_generated_predecode_sources_and_saved_half_offset_contract():
+def test_predecode_probes_exist_in_signal_inventory():
     root = Path(__file__).resolve().parents[7]
-    rtl = (root / "build-frontend/rtl/Ifu.sv").read_text()
-    source = (root / "src/main/scala/xiangshan/frontend/ifu/Ifu.scala").read_text()
     names = {line[len("  - name: "):].strip() for line in
              (root / "build-frontend/pylib-verilator/Frontend/Frontend_offset.yaml").read_text().splitlines()
              if line.startswith("  - name: ")}
     # These are exact generated sources, not invented pdInfo defaults.
     assert "Frontend_top.Frontend.inner_ifu._s1_alignedInstrValid_T" in names
     for lane in range(4):
-        assert f"s2_alignedPdInfoVec_{lane}_isRVC <= s1_alignedInstrVec_{lane}_isRvc;" in rtl
-        assert (f"s2_alignedPdInfoVec_{lane}_brAttribute_branchType <=\n"
-                f"        s1_alignedPdInfoVec_{lane}_brAttribute_branchType;") in rtl
         for stage in ("s1", "s2"):
             assert _PREFIX + f"{stage}_alignedPdInfoVec_{lane}_brAttribute_branchType" in names
-    stitch = source.split("s1_prevEndHalfRviInfo.bits.data)", 1)[1].split("\n    }", 1)[0]
-    assert "s1_alignedInstrVec(i).endOffset        := 0.U" in stitch

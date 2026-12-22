@@ -10,23 +10,6 @@ def values():
 def put(v, key, value):
     v[groups[key][0]] = value
 
-@pytest.mark.parametrize('port', range(4))
-@pytest.mark.parametrize('bit', range(16))
-def test_each_port_and_row_entry(port, bit):
-    v = values()
-    prefix = f'mbtb_a0_i0_p{port}_'
-    row, entry = divmod(bit, 4)
-    put(v, prefix + 'write_valid', 1)
-    put(v, prefix + 'hit_mask', 1 << bit)
-    fields = ('setIdx', 'entry_tag', 'entry_attribute_branchType', 'entry_attribute_rasAction',
-              'entry_position', 'entry_targetCarry_value', 'entry_targetLowerBits')
-    for field in fields:
-        put(v, prefix + 'input_' + field, 0)
-        put(v, f'mbtb_a0_i0_r{row}_e{entry}_' + field, 0)
-    put(v, f'mbtb_a0_i0_r{row}_e{entry}_dirty', 0)
-    (event,) = sample_mbtb_write_buffer_events(v.get)
-    assert (event.port, event.row, event.entry) == (port, row, entry)
-
 @pytest.mark.parametrize('valid,hit,dirty', [(2, 0, 0), (0, 1, 0), (1, 3, 0), (1, 1 << 16, 0), (1, 0, -1)])
 def test_invalid_masks_fail_closed(valid, hit, dirty):
     v = values()

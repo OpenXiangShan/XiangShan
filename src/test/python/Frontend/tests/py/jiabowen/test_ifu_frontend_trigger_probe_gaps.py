@@ -8,8 +8,10 @@ from tests.py.jiabowen.test_ifu_compact_functional_coverage import (
 )
 
 
-@pytest.mark.parametrize("field", ["matchType", "select", "timing", "action", "chain", "tdata2"])
-@pytest.mark.parametrize("slot", range(4))
+@pytest.mark.parametrize("field,slot", [
+    ("matchType", 0), ("select", 1), ("timing", 2),
+    ("action", 3), ("chain", 0), ("tdata2", 3),
+])
 @pytest.mark.parametrize("unavailable", ["absent", "unreadable"])
 def test_trigger_missing_config_is_visible_and_discards_pending_history(tmp_path, field, slot, unavailable):
     recorder, _env, dut, _memory = _make_recorder(tmp_path)

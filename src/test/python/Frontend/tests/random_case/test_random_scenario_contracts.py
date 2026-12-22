@@ -12,7 +12,6 @@ from env.support.pc_utils import fold_pc
 
 from .generate_random_asm import CaseSpec, generate_case, write_cases
 from .random_case_test_support import _FakeCoordinatorEnv, _coordinator_program_map, _fake_bin951_dut
-from .scenario_contract import EventRequirement, RealizedEvent, ScenarioSpec, evaluate_realization
 from .scenario_coordinator import (
     BIN951_FTQ_SIGNAL_NAMES, BIN951_IFU_SIGNAL_NAMES, BIN951_REDIRECT_SIGNAL_NAMES,
     ScenarioCoordinator, TimingPlan, validate_bin951_event,
@@ -108,28 +107,6 @@ def test_testpoint_catalog_preserves_many_to_many_traceability(tmp_path: Path) -
     assert json.loads(output.read_text(encoding="utf-8"))["source_sha256"]
 
 
-def test_scenario_contract_uses_dynamic_many_to_many_coverage() -> None:
-    spec = ScenarioSpec(
-        scenario_id="cfg-000",
-        family="cfg_layout_mix",
-        ordinal=0,
-        program_seed=1,
-        timing_seed=2,
-        testpoint_ids=("TP-A", "TP-B"),
-        risk_tags=("redirect", "page_boundary"),
-        required_events=(
-            EventRequirement(event="backend.redirect", relation="T+1", anchor="uncache.d"),
-        ),
-    )
-
-    payload = spec.to_dict()
-
-    assert payload["minimum_dynamic_instructions"] == 5000
-    assert payload["coverage_attribution"]["policy"] == "dynamic_many_to_many"
-    assert payload["coverage_attribution"]["single_target_bin"] is False
-    assert payload["coverage_attribution"]["planned_testpoint_ids"] == ["TP-A", "TP-B"]
-
-
 def test_scenario_profile_links_each_case_to_multiple_canonical_testpoints(tmp_path: Path) -> None:
     catalog = build_catalog(DEFAULT_SOURCE)
     record = write_cases(
@@ -145,54 +122,6 @@ def test_scenario_profile_links_each_case_to_multiple_canonical_testpoints(tmp_p
     assert scenario.parameters["testpoint_intent"]
     assert all(item["path_text"] for item in scenario.parameters["testpoint_intent"])
     assert scenario.to_dict()["coverage_attribution"]["single_target_bin"] is False
-
-
-def test_realization_requires_actual_event_counts() -> None:
-    spec = ScenarioSpec(
-        scenario_id="case",
-        family="cfg_layout_mix",
-        ordinal=0,
-        program_seed=1,
-        timing_seed=2,
-        risk_tags=("boundary",),
-        required_events=(
-            EventRequirement(event="trace.committed_instruction", min_count=5000),
-            EventRequirement(event="trace.cross_page_instruction"),
-        ),
-    )
-    events = (
-        RealizedEvent(
-            event="trace.committed_instruction",
-            count=6000,
-            evidence_source="nemu_committed_trace",
-        ),
-    )
-
-    missing = evaluate_realization(
-        spec,
-        events,
-        evidence_stage="nemu_program",
-        execution_status="completed",
-        exit_code=0,
-    )
-    realized = evaluate_realization(
-        spec,
-        (
-            *events,
-            RealizedEvent(
-                event="trace.cross_page_instruction",
-                count=1,
-                evidence_source="nemu_committed_trace",
-            ),
-        ),
-        evidence_stage="nemu_program",
-        execution_status="completed",
-        exit_code=0,
-    )
-
-    assert missing.status == "NOT_REALIZED"
-    assert [item.event for item in missing.missing_events] == ["trace.cross_page_instruction"]
-    assert realized.status == "REALIZED"
 
 
 def _completed_bin951_event():

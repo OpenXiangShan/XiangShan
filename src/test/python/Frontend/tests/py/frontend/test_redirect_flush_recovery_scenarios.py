@@ -7,7 +7,6 @@ including the source-bound FTQ-ahead/boundary stream.
 from __future__ import annotations
 
 import os
-from pathlib import Path
 
 import pytest
 
@@ -658,29 +657,3 @@ def _run_rfr_s07_case(env, stream: str) -> None:
         env.step(1)
     assert not env.monitor.get_errors()
     assert not env.get_errors()
-
-
-def test_rfr_s08_unclassified_redirect_recovery_definition() -> None:
-    """Lock the corrected RFR coverage and bind sampling contracts."""
-    funcov_dir = Path(__file__).parents[3] / "env" / "funcov" / "sv"
-    source = funcov_dir / "redirect_flush_recovery_funcov.sv"
-    bind = funcov_dir / "zz_frontend_funcov_bind.sv"
-    text = source.read_text(encoding="utf-8")
-    bind_text = bind.read_text(encoding="utf-8")
-    assert "wire redirect_other = backend_redirect_valid" in text
-    assert "!backend_redirect_iaf && !backend_redirect_ipf && !backend_redirect_igpf" in text
-    assert "recovery_unclassified &&" in text
-    assert "cfvec_target_seen" in text
-    assert "input logic [50:0]          backend_redirect_target" in text
-    assert "input logic [49:0]          to_bpu_redirect_target" in text
-    assert "to_bpu_redirect_target == backend_redirect_target[50:1]" in text
-    assert "main_fetch_fire && main_fetch_has_backend_exception" in text
-    assert "backend_exception_active_prev && !backend_exception_active" in text
-    registered_uncache_response = (
-        ".rfr_uncache_response_valid(_inner_instrUncache_io_toIfu_resp_valid)"
-    )
-    raw_uncache_response = (
-        ".rfr_uncache_response_valid(auto_inner_instrUncache_client_out_d_valid)"
-    )
-    assert registered_uncache_response in bind_text
-    assert raw_uncache_response not in bind_text

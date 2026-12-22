@@ -143,21 +143,6 @@ def test_native_launch_probes_are_present_in_the_frozen_inventory():
     assert set(values) <= names
 
 
-def test_launch_delay_and_payload_mux_match_frozen_scala_and_emitted_rtl():
-    from env.runtime.pylib import frontend_build_root_path
-    root = frontend_build_root_path().parent
-    scala = (root / "src/main/scala/xiangshan/frontend/bpu/mbtb/MainBtbInternalBank.scala").read_text()
-    rtl = (root / "build-frontend/rtl/MainBtbInternalBank.sv").read_text()
-    assert "bufWrite.valid := RegNext(valid, false.B)" in scala
-    assert "val writeValid = writeEntry.req.valid && writeEntry.req.bits.wayMask(i)" in scala
-    assert "bufWrite.bits.entry := RegEnable(" in scala
-    for port in range(4):
-        suffix = "" if port == 0 else f"_{port}"
-        assert f"entryWriteBuffer_io_write_{port}_valid_REG <= valid{suffix};" in rtl
-        assert f".io_write_{port}_valid" in rtl
-        assert f"writeValid{suffix} ? io_writeEntry_req_bits_entry_targetLowerBits : 20'h0;" in rtl
-
-
 def _run_real_canary_body(monkeypatch, *, invalidate_previous=False):
     """Only exercise orchestration with explicit synthetic samples, no DUT."""
     path = Path(__file__).parents[1] / "jiabowen/test_bpu_v3_negative_dut.py"

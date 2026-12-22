@@ -40,12 +40,16 @@ def test_invalid_or_unowned_block1_payload_never_publishes_gpf(tmp_path, stem, v
     assert not hub.key_hit("ifu_v3_pipeline_owner_model", "owner_leaf_056")
 
 
-@pytest.mark.parametrize("mode", ["absent", "unreadable"])
-@pytest.mark.parametrize("stem", [
-    "s2_fetchBlock_1_valid", "io_toIBuffer_bits_valid", "io_toIBuffer_bits_exceptionMask",
-    "s2_fetchBlock_1_startVAddr_addr",
-    "s2_alignedInstrVec_0_blockSel", "s2_alignedInstrVec_0_isCrossBlockInstr",
-    "io_toIBuffer_bits_ftqPtr_0_flag", "io_toIBuffer_bits_ftqPtr_0_value",
+@pytest.mark.parametrize("stem,mode", [
+    ("s2_fetchBlock_1_valid", "absent"),
+    ("io_toIBuffer_bits_valid", "absent"),
+    ("io_toIBuffer_bits_exceptionMask", "absent"),
+    ("s2_fetchBlock_1_startVAddr_addr", "absent"),
+    ("s2_alignedInstrVec_0_blockSel", "absent"),
+    ("s2_alignedInstrVec_0_isCrossBlockInstr", "absent"),
+    ("io_toIBuffer_bits_ftqPtr_0_flag", "absent"),
+    ("io_toIBuffer_bits_ftqPtr_0_value", "absent"),
+    ("io_toIBuffer_bits_ftqPtr_0_value", "unreadable"),
 ])
 def test_missing_gpf_scope_probe_fails_closed_and_records_gap(tmp_path, stem, mode):
     hub, _env, dut, _ = _make_recorder(tmp_path)

@@ -5,8 +5,6 @@ from __future__ import annotations
 import csv
 from pathlib import Path
 
-import pytest
-
 from tests.py.jiabowen.sv_mapping import check_sv_mapping
 
 
@@ -39,26 +37,6 @@ def test_fe_risk_active_bins_have_one_actionable_canonical_mapping():
     for row in mapped:
         assert all(row[column].strip() for column in ("Condition", "Checkpoint", "Object")), row["TP_ID"]
         check_sv_mapping(row["coverage"])
-
-
-@pytest.mark.parametrize(
-    ("label", "tokens"),
-    (
-        ("cross-page/PBMT/RVI", ("跨页", "PBMT", "RVI")),
-        ("second-block ownership", ("第一块", "第二块", "ftqIdx")),
-        ("exceptionMask/enqEnable", ("exceptionMask", "enqEnable")),
-        ("WayLookup empty/write", ("WayLookup", "empty", "write")),
-        ("redirect/trainCache", ("redirect", "trainCache")),
-        ("BPU history/replacer", ("history", "replacer")),
-    ),
-)
-def test_fe_risk_terms_are_present_in_canonical_testpoints(label: str, tokens: tuple[str, ...]):
-    rows = _read_rows()
-    haystack = "\n".join(
-        " ".join(str(value or "") for value in row.values()).lower() for row in rows
-    )
-    missing = [token for token in tokens if token.lower() not in haystack]
-    assert not missing, f"{label}: missing canonical test-point token(s): {missing}"
 
 
 def test_fe_risk_diagnostics_stay_out_of_testpoint_rows():

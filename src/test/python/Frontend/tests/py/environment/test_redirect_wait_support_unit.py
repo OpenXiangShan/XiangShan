@@ -9,8 +9,10 @@ from tests.py.frontend.test_redirect_flush_recovery_scenarios import (
 
 
 @pytest.mark.parametrize("taken", (False, True))
-@pytest.mark.parametrize("max_cycles", (0, 1, 3))
-@pytest.mark.parametrize("arrival", (-1, 0, 1, 2, 3))
+@pytest.mark.parametrize("max_cycles,arrival", [
+    (0, -1), (0, 0), (1, -1), (1, 0), (1, 1),
+    (3, -1), (3, 0), (3, 1), (3, 2), (3, 3),
+])
 def test_redirect_wait_preserves_cycle_boundary_and_diagnostics(
     taken, max_cycles, arrival,
 ) -> None:

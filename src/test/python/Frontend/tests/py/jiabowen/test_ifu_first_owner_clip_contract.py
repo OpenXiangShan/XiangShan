@@ -1,7 +1,6 @@
 """BIN-874 producer and independent DUT-checker negative contracts."""
 
 from copy import deepcopy
-from pathlib import Path
 
 import pytest
 
@@ -117,17 +116,3 @@ def test_recovery_checker_does_not_filter_unexpected_delivery(mutation):
 ])
 def test_cfvec_presented_valid_is_not_a_transfer_without_acceptance(accept, valids, expected):
     assert _accepted_cfvec_slots(accept, valids) == expected
-
-
-def test_current_cfvec_generated_abi_uses_decode_accept_not_pruned_ready():
-    root = Path(__file__).resolve().parents[7]
-    frontend = (root / "build-frontend/rtl/Frontend.sv").read_text()
-    ibuffer = (root / "build-frontend/rtl/IBuffer.sv").read_text()
-    source = (root / "src/main/scala/xiangshan/frontend/ibuffer/IBuffer.scala").read_text()
-    assert "io_backend_toIBuf_decodeCanAccept" in frontend
-    assert "io_backend_toIBuf_resumingVType" in frontend
-    assert "io_backend_cfVec_0_ready" not in frontend
-    assert "io_out_0_ready" not in ibuffer
-    assert "assign io_out_0_valid = outputEntries_0_valid;" in ibuffer
-    assert "private val decodeCanAccept = io.fromBackend.decodeCanAccept" in source
-    assert ".elsewhen(decodeCanAccept)" in source

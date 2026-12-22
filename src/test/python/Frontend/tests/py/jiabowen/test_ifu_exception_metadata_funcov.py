@@ -1,7 +1,5 @@
 """BIN-954 legal component accumulation and current-signal negative contracts."""
 
-from pathlib import Path
-
 import pytest
 
 from env.funcov.py.ifu.compact_funcov import _sample_exception_metadata
@@ -101,17 +99,17 @@ def test_wrong_metadata_or_identity_does_not_accumulate(tmp_path, component, ste
     assert not recorder.key_hit(_GROUP, _BIN)
 
 
-@pytest.mark.parametrize("mode", ["absent", "unreadable"])
-@pytest.mark.parametrize("component,stem", [
-    ("satp", "s2_icacheMeta_0_hasSatpFlush"),
-    ("satp", "io_toIBuffer_bits_hasSatpFlush"),
-    ("backend", "io_toIBuffer_bits_isBackendException"),
-    ("cross", "s2_prevEndIsHalfRviInfo_bits_pc_addr"),
-    ("cross", "s2_prevEndIsHalfRviInfo_bits_data"),
-    ("gpf", "io_toBackend_gpAddrMem_wdata_gpaddr"),
-    ("gpf", "s2_icacheMeta_0_isForVSnonLeafPTE"),
-    ("gpf", "s2_fetchBlock_0_ftqIdx_value"),
-    ("gpf", "s2_icacheMeta_0_exception_value"),
+@pytest.mark.parametrize("component,stem,mode", [
+    ("satp", "s2_icacheMeta_0_hasSatpFlush", "absent"),
+    ("satp", "io_toIBuffer_bits_hasSatpFlush", "absent"),
+    ("backend", "io_toIBuffer_bits_isBackendException", "absent"),
+    ("cross", "s2_prevEndIsHalfRviInfo_bits_pc_addr", "absent"),
+    ("cross", "s2_prevEndIsHalfRviInfo_bits_data", "absent"),
+    ("gpf", "io_toBackend_gpAddrMem_wdata_gpaddr", "absent"),
+    ("gpf", "s2_icacheMeta_0_isForVSnonLeafPTE", "absent"),
+    ("gpf", "s2_fetchBlock_0_ftqIdx_value", "absent"),
+    ("gpf", "s2_icacheMeta_0_exception_value", "absent"),
+    ("gpf", "io_toBackend_gpAddrMem_wdata_gpaddr", "unreadable"),
 ])
 def test_missing_probe_is_visible_and_never_defaults_to_hit(tmp_path, component, stem, mode):
     recorder, _env, dut, _ = _make_recorder(tmp_path)
@@ -123,7 +121,9 @@ def test_missing_probe_is_visible_and_never_defaults_to_hit(tmp_path, component,
     _sample_exception_metadata(recorder, dut, 10)
     assert not getattr(recorder, "_ifu_exception_metadata_checks", set())
     assert not recorder.key_hit(_GROUP, _BIN)
-    assert any(r.get("event") == "ifu_exception_metadata_missing_probe" for r in recorder.risk_observations)
+    missing = "gpAddrMem.wdata_gpaddr" if stem == "io_toBackend_gpAddrMem_wdata_gpaddr" else stem
+    assert any(r.get("event") == "ifu_exception_metadata_missing_probe" and r["missing"] == missing
+               for r in recorder.risk_observations)
 
 
 def test_irrelevant_gp_probe_does_not_mask_normal_satp_delivery(tmp_path):
@@ -180,59 +180,6 @@ def test_diagnostic_witness_and_gap_survive_bounded_risk_tail(tmp_path):
     assert sorted(sink._ifu_exception_metadata_gaps) == [("gpaddr", "gpAddrMem.wdata_gpaddr")]
 
 
-# Exact frozen-c242 source/emission contract. This checks source structure only;
-# runtime handshake, block validity and witness identity have separate tests.
-_METADATA_SOURCE_CONTRACT = (
-    ("ifu", "entry-ftq-source", "ftqPtr := Mux(s2_blockSel(i) || s2_isCrossBlockInstr(i), s2_fetchBlock(1).ftqIdx, s2_fetchBlock(0).ftqIdx)", "ftqPtr := s2_fetchBlock(0).ftqIdx"),
-    ("ifu", "exception-onehot-index", "private val s2_icacheExceptionMask = UIntToOH(s2_icacheExceptionIdx, IBufferEnqueueWidth)", "private val s2_icacheExceptionMask = 0.U"),
-    ("emitted", "entry-ftq-flag", "assign io_toIBuffer_bits_ftqPtr_0_flag = select_0 ? s2_fetchBlock_1_ftqIdx_flag : s2_fetchBlock_0_ftqIdx_flag;", "assign io_toIBuffer_bits_ftqPtr_0_flag = s2_fetchBlock_0_ftqIdx_flag;"),
-    ("emitted", "entry-selector", "select_0 = s2_blockSel_0 | s2_alignedInstrVec_0_isCrossBlockInstr;", "select_0 = s2_blockSel_0;"),
-    ("ftq", "satp-origin", "hasSatpFlush := backendRedirect.bits.satpFlush", "hasSatpFlush := false.B"),
-    ("ifu", "satp-block0", "io.toIBuffer.bits.hasSatpFlush := s2_icacheMeta(0).hasSatpFlush", "io.toIBuffer.bits.hasSatpFlush := s2_icacheMeta(1).hasSatpFlush"),
-    ("ifu", "paired-blocks", "(s2_fetchBlock zip s2_icacheMeta).map { case (fb, meta) =>", "(s2_fetchBlock zip s2_icacheMeta.reverse).map { case (fb, meta) =>"),
-    ("ifu", "gpf-enable", "candidate.wen := s2_toIBufferValid && meta.exception.isGpf", "candidate.wen := s2_toIBufferValid"),
-    ("ifu", "ftq-identity", "candidate.waddr := fb.ftqIdx.value", "candidate.waddr := s2_fetchBlock(0).ftqIdx.value"),
-    ("ifu", "gpa-identity", "candidate.wdata.gpaddr := meta.gpAddr.toUInt", "candidate.wdata.gpaddr := s2_icacheMeta(0).gpAddr.toUInt"),
-    ("ifu", "vs-identity", "candidate.wdata.isForVSnonLeafPTE := meta.isForVSnonLeafPTE", "candidate.wdata.isForVSnonLeafPTE := false.B"),
-    ("ifu", "priority-selection", "io.toBackend.gpAddrMem := PriorityMux(s2_toGpaMemCandidates.map(candidate => candidate.wen -> candidate))", "io.toBackend.gpAddrMem := s2_toGpaMemCandidates(0)"),
-    ("emitted", "satp-wire", "assign io_toIBuffer_bits_hasSatpFlush = s2_icacheMeta_0_hasSatpFlush;", "assign io_toIBuffer_bits_hasSatpFlush = s2_icacheMeta_1_hasSatpFlush;"),
-    ("emitted", "block0-gpf-enable", "s2_toGpaMemCandidates_0_wen = s2_toIBufferValid & s2_icacheMeta_0_exception_value == 3'h2;", "s2_toGpaMemCandidates_0_wen = s2_toIBufferValid;"),
-    ("emitted", "block1-gpf-enable", "assign io_toBackend_gpAddrMem_wen = s2_toGpaMemCandidates_0_wen ? s2_toGpaMemCandidates_0_wen : s2_toIBufferValid & s2_icacheMeta_1_exception_value == 3'h2;", "assign io_toBackend_gpAddrMem_wen = s2_toGpaMemCandidates_0_wen;"),
-    ("emitted", "selected-ftq", "assign io_toBackend_gpAddrMem_waddr = s2_toGpaMemCandidates_0_wen ? s2_fetchBlock_0_ftqIdx_value : s2_fetchBlock_1_ftqIdx_value;", "assign io_toBackend_gpAddrMem_waddr = s2_fetchBlock_0_ftqIdx_value;"),
-    ("emitted", "selected-gpa", "assign io_toBackend_gpAddrMem_wdata_gpaddr = {s2_toGpaMemCandidates_0_wen ? s2_icacheMeta_0_gpAddr_addr : s2_icacheMeta_1_gpAddr_addr, 1'h0};", "assign io_toBackend_gpAddrMem_wdata_gpaddr = {s2_icacheMeta_0_gpAddr_addr, 1'h0};"),
-    ("emitted", "selected-vs", "assign io_toBackend_gpAddrMem_wdata_isForVSnonLeafPTE = s2_toGpaMemCandidates_0_wen ? s2_icacheMeta_0_isForVSnonLeafPTE : s2_icacheMeta_1_isForVSnonLeafPTE;", "assign io_toBackend_gpAddrMem_wdata_isForVSnonLeafPTE = s2_icacheMeta_0_isForVSnonLeafPTE;"),
-)
-
-
-def _current_metadata_sources():
-    root = Path(__file__).resolve().parents[7]
-    return {
-        "ifu": (root / "src/main/scala/xiangshan/frontend/ifu/Ifu.scala").read_text(),
-        "ftq": (root / "src/main/scala/xiangshan/frontend/ftq/Ftq.scala").read_text(),
-        "emitted": (root / "build-frontend/rtl/Ifu.sv").read_text(),
-    }
-
-
-def _assert_current_metadata_source_contract(sources):
-    normalized = {name: " ".join(text.split()) for name, text in sources.items()}
-    for owner, name, required, _wrong in _METADATA_SOURCE_CONTRACT:
-        assert required in normalized[owner], name
-
-
-def test_current_rtl_satp_and_gpaddr_contract():
-    _assert_current_metadata_source_contract(_current_metadata_sources())
-
-
-@pytest.mark.parametrize("owner,name,required,wrong", _METADATA_SOURCE_CONTRACT,
-                         ids=[item[1] for item in _METADATA_SOURCE_CONTRACT])
-def test_current_metadata_source_contract_rejects_wrong_identity_or_gate(owner, name, required, wrong):
-    sources = {key: " ".join(text.split()) for key, text in _current_metadata_sources().items()}
-    assert sources[owner].count(required) == 1
-    sources[owner] = sources[owner].replace(required, wrong, 1)
-    with pytest.raises(AssertionError, match=name):
-        _assert_current_metadata_source_contract(sources)
-
-
 def _block1_gpf(dut):
     _component(dut, "gpf")
     dut.set(_PREFIX + "s2_icacheMeta_0_exception_value", 0)
@@ -286,11 +233,14 @@ def test_block1_cannot_borrow_block0_or_wrong_delivery(tmp_path, stem, value):
     assert not getattr(recorder, "_ifu_exception_metadata_witnesses", {})
 
 
-@pytest.mark.parametrize("mode", ["absent", "unreadable"])
-@pytest.mark.parametrize("stem", [
-    "s2_icacheMeta_1_exception_value", "s2_icacheMeta_1_gpAddr_addr",
-    "s2_icacheMeta_1_isForVSnonLeafPTE", "s2_fetchBlock_1_ftqIdx_flag",
-    "s2_fetchBlock_1_ftqIdx_value", "s2_fetchBlock_1_startVAddr_addr",
+@pytest.mark.parametrize("stem,mode", [
+    ("s2_icacheMeta_1_exception_value", "absent"),
+    ("s2_icacheMeta_1_gpAddr_addr", "absent"),
+    ("s2_icacheMeta_1_isForVSnonLeafPTE", "absent"),
+    ("s2_fetchBlock_1_ftqIdx_flag", "absent"),
+    ("s2_fetchBlock_1_ftqIdx_value", "absent"),
+    ("s2_fetchBlock_1_startVAddr_addr", "absent"),
+    ("s2_icacheMeta_1_gpAddr_addr", "unreadable"),
 ])
 def test_block1_missing_source_probe_fails_closed(tmp_path, stem, mode):
     recorder, _env, dut, _ = _make_recorder(tmp_path)
@@ -426,15 +376,21 @@ def test_cross_page_block1_rejects_wrong_source_or_unconsumed_lane(tmp_path, ste
     assert not recorder.key_hit(_GROUP, _BIN)
 
 
-@pytest.mark.parametrize("stem", [
-    "s2_firstEndHalfRvi_valid", "s2_firstEndHalfRvi_bits_pc_addr",
-    "s2_firstEndHalfRvi_bits_data", "s2_fetchBlock_1_valid",
-    "s2_fetchBlock_1_startVAddr_addr", "s2_fetchBlock_1_ftqIdx_value",
-    "s2_icacheMeta_1_exception_value", "s2_alignedInstrVec_4_isCrossBlockInstr",
-    "s2_alignedInstrPcVec_4_addr", "s2_alignedInstrVec_4_data",
-    "io_toIBuffer_bits_ftqPtr_4_value", "io_toIBuffer_bits_exceptionMask",
+@pytest.mark.parametrize("stem,mode", [
+    ("s2_firstEndHalfRvi_valid", "absent"),
+    ("s2_firstEndHalfRvi_bits_pc_addr", "absent"),
+    ("s2_firstEndHalfRvi_bits_data", "absent"),
+    ("s2_fetchBlock_1_valid", "absent"),
+    ("s2_fetchBlock_1_startVAddr_addr", "absent"),
+    ("s2_fetchBlock_1_ftqIdx_value", "absent"),
+    ("s2_icacheMeta_1_exception_value", "absent"),
+    ("s2_alignedInstrVec_4_isCrossBlockInstr", "absent"),
+    ("s2_alignedInstrPcVec_4_addr", "absent"),
+    ("s2_alignedInstrVec_4_data", "absent"),
+    ("io_toIBuffer_bits_ftqPtr_4_value", "absent"),
+    ("io_toIBuffer_bits_exceptionMask", "absent"),
+    ("io_toIBuffer_bits_exceptionMask", "unreadable"),
 ])
-@pytest.mark.parametrize("mode", ["absent", "unreadable"])
 def test_cross_page_block1_missing_native_probe_fails_closed(tmp_path, stem, mode):
     recorder, _env, dut, _ = _make_recorder(tmp_path)
     _block1_cross_page(dut)

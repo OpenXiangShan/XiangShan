@@ -1,6 +1,5 @@
 """Offline native MBTB projections and registered S3 target contracts."""
 from dataclasses import replace
-from pathlib import Path
 import json
 
 import pytest
@@ -38,14 +37,15 @@ def _mbtb_values(port=0, row=2, entry=1):
 
 
 @pytest.mark.parametrize("port", range(4))
-@pytest.mark.parametrize("row,entry", [(0, 0), (1, 3), (2, 1), (3, 2)])
-def test_native_parent_projection_keeps_row_entry_and_evidence(port, row, entry):
+@pytest.mark.parametrize("bit", range(16))
+def test_native_parent_projection_keeps_row_entry_and_evidence(port, bit):
+    row, entry = divmod(bit, 4)
     values = _mbtb_values(port, row, entry)
     event, = sample_mbtb_write_buffer_events(values.get)
     assert (event.port, event.row, event.entry) == (port, row, entry)
     assert event.identity_matches and not event.semantic_changed and event.dirty == 0
     hit_path = _BASE + "hitMaskUInt" + ("" if port == 0 else f"_{port}")
-    assert event.source_values[hit_path] == 1 << (row * 4 + entry)
+    assert event.source_values[hit_path] == 1 << bit
     assert event.source_values[_BASE + "dirtyUInt"] == 0
     assert all("__Vtogcov__" not in path for path in event.signal_paths.values())
 
@@ -179,25 +179,3 @@ def test_real_jalr_program_oracle_follows_instruction_execution_without_observed
     trace.entries[index] = replace(trace.entries[index], target_pc=program["initial_target"])
     with pytest.raises(AssertionError):
         _execute_trace(payload, trace, 0x80000000)
-
-
-def test_projection_and_target_equations_match_frozen_source_and_emitted_rtl():
-    from env.runtime.pylib import frontend_build_root_path
-    root = frontend_build_root_path().parent
-    buffer = (root / "src/main/scala/xiangshan/frontend/bpu/WriteBuffer.scala").read_text()
-    assert "val hitMaskUInt  = VecInit(hitMask.flatten).asUInt" in buffer
-    assert "val hitNotWritten = (hitMaskUInt & dirtyUInt).orR" in buffer
-    assert "val hitWritten    = (hitMaskUInt & ~dirtyUInt).orR" in buffer
-    assert "val hitRowIdxVec = VecInit(hitMask.map(OHToUInt(_)))" in buffer
-    emitted = (root / "build-frontend/rtl/WriteBuffer_4.sv").read_text()
-    assert "wire [15:0]      hitMaskUInt =" in emitted
-    assert "wire [15:0]      dirtyUInt =" in emitted
-    assert "_hitWritten_T_1 = hitMaskUInt & ~dirtyUInt" in emitted
-    bpu = (root / "src/main/scala/xiangshan/frontend/bpu/Bpu.scala").read_text()
-    assert "private val s3_s1Predictions  = RegEnable(s2_s1Predictions, s2_fire)" in bpu
-    assert "private val s3_s2Override     = RegEnable(s2_override, s2_fire)" in bpu
-    assert "val mbtbTargetDiff = !s3_s2Override && (entry.bits.targetLower =/= s3_s1FirstBlock.targetLower)" in bpu
-    assert "val takenDiff     = !s2_s1FirstBlock.taken" in bpu
-    assert "val firstTakenBranchDiff = !s3_s2FirstTakenBranchOH(i)" in bpu
-    bpu_rtl = (root / "build-frontend/rtl/Bpu.sv").read_text()
-    assert "s3_mbtbResult_0_bits_target_addr[21:0] != s3_s1Predictions_0_bits_target_addr[21:0]" in bpu_rtl

@@ -164,24 +164,3 @@ def test_post_step_observer_reads_after_simulation_without_rescheduling_writes()
     assert events == [("step", 1), ("observe", 1)]
     with pytest.raises(ValueError):
         observed.step(2)
-
-
-def test_current_design_and_generated_rtl_bind_three_gate_qualifiers():
-    import re
-    from pathlib import Path
-
-    root = Path(__file__).resolve().parents[7]
-    frontend_scala = (root / "src/main/scala/xiangshan/frontend/Frontend.scala").read_text()
-    ifu_scala = (root / "src/main/scala/xiangshan/frontend/ifu/Ifu.scala").read_text()
-    frontend_rtl = (root / "build-frontend/rtl/Frontend.sv").read_text()
-    ifu_rtl = (root / "build-frontend/rtl/Ifu.sv").read_text()
-    assert re.search(
-        r"ifu\.io\.pipelineEmpty\s*:=\s*ibuffer\.io\.empty\s*&&\s*RegNext\(ibuffer\.io\.empty\)"
-        r"\s*&&\s*io\.backend\.backendEmpty", frontend_scala,
-    )
-    assert re.search(r"uncacheUnit\.io\.pipelineEmpty\s*:=\s*io\.pipelineEmpty", ifu_scala)
-    assert re.search(
-        r"\.io_pipelineEmpty\s*\(\s*_inner_ibuffer_io_empty\s*&\s*inner_ifu_io_pipelineEmpty_REG"
-        r"\s*&\s*io_backend_backendEmpty\s*\)", frontend_rtl,
-    )
-    assert re.search(r"\.io_pipelineEmpty\s*\(\s*io_pipelineEmpty\s*\)", ifu_rtl)

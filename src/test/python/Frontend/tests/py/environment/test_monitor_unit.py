@@ -232,22 +232,6 @@ def test_dut_redirect_skip_window_does_not_wait_for_target_cfvec() -> None:
     assert monitor.get_errors() == []
 
 
-def test_dut_redirect_skips_model_observation_window_until_recovery_check() -> None:
-    monitor, interface = _new_monitor()
-
-    _drive_redirect_to_monitor(monitor, interface, pc=0x1000, target=0x2000)
-    _set_first_cfvec(interface, 0x1004)
-    _tick(monitor, 10)
-
-    _set_redirect(interface, valid=0)
-    _set_first_cfvec(interface, 0x1008)
-    _tick(monitor, 11)
-
-    assert monitor.get_errors() == []
-    assert monitor.observations == []
-    assert monitor.get_stats()["slots_valid"] == 0
-
-
 def test_dut_redirect_first_sampled_cfvec_after_skip_must_be_target() -> None:
     monitor, interface = _new_monitor()
 

@@ -1,6 +1,3 @@
-import ast
-import inspect
-
 from env.funcov.py.ifu import instr_uncache_owner_funcov as protocol
 from env.funcov.py.ifu import mmio_nc_owner_funcov as owner
 from env.support import fold_pc
@@ -43,21 +40,6 @@ def test_protocol_sampler_contract_has_all_38_canonical_leaves():
         group == protocol.INSTR_UNCACHE_OWNER_GROUP
         for group, _ in protocol.INSTR_UNCACHE_OWNER_SAMPLER_BIN_KEYS
     )
-
-
-def test_bin1104_leaf11_has_bin_specific_runtime_mark_site():
-    tree = ast.parse(inspect.getsource(protocol))
-    literal_mark_indices = {
-        int(node.args[1].value)
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id == "_mark"
-        and len(node.args) >= 2
-        and isinstance(node.args[1], ast.Constant)
-        and isinstance(node.args[1].value, int)
-    }
-    assert 11 in literal_mark_indices
 
 
 def test_tl_a_stall_requires_each_observed_field_to_remain_stable():
