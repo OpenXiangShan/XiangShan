@@ -281,6 +281,12 @@ ifeq ($(WITH_ROLLINGDB),1)
 override SIM_ARGS += --with-rollingdb
 endif
 
+# Compile the simulation with core-side Trace Difftest enabled.
+WITH_TRACE_EXT_DIFFTEST ?= 0
+ifeq ($(WITH_TRACE_EXT_DIFFTEST),1)
+override SIM_ARGS += --trace-ext-difftest
+endif
+
 # enable ResetGen
 ifeq ($(WITH_RESETGEN),1)
 override SIM_ARGS += --reset-gen

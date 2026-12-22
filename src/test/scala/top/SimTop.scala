@@ -163,6 +163,9 @@ class XiangShanSim(implicit p: Parameters) extends Module with HasDiffTestInterf
   l_soc.nmi.foreach(_.foreach(intr => { intr := false.B; dontTouch(intr) }))
   soc.io.traceCoreInterface.foreach(_.fromEncoder.enable := false.B)
   soc.io.traceCoreInterface.foreach(_.fromEncoder.stall  := false.B)
+  if (debugOpts.TraceExtDifftest) {
+    TraceExtDifftestProbe.connect(l_soc)
+  }
 
   // soc.io.rtc_clock is a div100 of soc.io.clock
   val rtcClockDiv = 100
