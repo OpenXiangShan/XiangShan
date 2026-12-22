@@ -150,7 +150,8 @@ def _configure_trigger(
     _write(env, "io_csrCtrl_frontendTrigger_tUpdate_valid", 1)
     env.step(1)
     _write(env, "io_csrCtrl_frontendTrigger_tUpdate_valid", 0)
-    env.step(2)
+    # Two CSR delay stages followed by the trigger register update.
+    env.step(3)
     after = [[read(f"tdataVec_{i}_{f}", True) for f in fields] for i in range(4)]
     assert after[slot] == [values[f] for f in fields]
     assert all(after[i] == before[i] for i in range(4) if i != slot)

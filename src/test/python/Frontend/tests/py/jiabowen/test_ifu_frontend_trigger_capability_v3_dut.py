@@ -68,7 +68,8 @@ def test_frontend_trigger_exported_config_and_pc_compare_canary(env):
         _write(env, "io_csrCtrl_frontendTrigger_tUpdate_valid", 1)
         env.step(1)
         _write(env, "io_csrCtrl_frontendTrigger_tUpdate_valid", 0)
-        env.step(2)
+        # Two CSR delay stages followed by the trigger register update.
+        env.step(3)
         after = [[read(f"tdataVec_{slot}_{field}", trigger=True) for field in _FIELDS]
                  for slot in range(4)]
         assert after[0] == [config[field] for field in _FIELDS]
