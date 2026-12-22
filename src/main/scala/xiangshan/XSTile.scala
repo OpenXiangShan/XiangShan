@@ -104,7 +104,6 @@ class XSTile()(implicit p: Parameters) extends LazyModule
     memBlock.frontendBridge.icachectrl_node := l2top.inner.icachectrl_port_opt.get
   }
   l2top.inner.d_mmio_port := memBlock.uncache_port
-  memBlock.capacity.node := l2top.inner.capacityPort
   p(xiangshan.ext.CoreExtPluginsKey).foreach(_.onTileLazyElaborated(this))
 
   // =========== IO Connection ============
