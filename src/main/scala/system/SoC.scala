@@ -264,6 +264,12 @@ trait HasPeripheralRanges {
     "DEBUG" -> dm.get.address,
     "MMPMA" -> AddressSet(mmpma.address, mmpma.mask)
   ) ++ imsicRanges ++ (
+    if (p(DebugOptionsKey).OpenTraceDemo) {
+      (0 until 5).map(i => s"TRACE_$i" -> AddressSet(0x20000000L + 0x10000L * i, 0xffff)).toMap
+    } else {
+      Map.empty[String, AddressSet]
+    }
+  ) ++ (
     if (cvm.HasMEMencryption)
       Map("MEMENC"  -> cvm.MEMENCRange)
     else

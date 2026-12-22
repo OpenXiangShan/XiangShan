@@ -1,0 +1,204 @@
+diff --git a/src/main/scala/trace/Bus2Control.scala b/src/main/scala/trace/Bus2Control.scala
+index 4d05f92..a381c82 100644
+--- a/src/main/scala/trace/Bus2Control.scala
++++ b/src/main/scala/trace/Bus2Control.scala
+@@ -9,7 +9,7 @@ import freechips.rocketchip.diplomacy._
+ import freechips.rocketchip.tilelink._
+ import freechips.rocketchip.util._
+ import org.chipsalliance.cde.config.Parameters
+-import utils._
++import opentrace.utils._
+
+ class Bus2ControlBundle extends Bundle with TraceParameters {
+   val address   = UInt(ctrlAddrWidthInner.W)
+diff --git a/src/main/scala/trace/Config.scala b/src/main/scala/trace/Config.scala
+index a314797..61a061a 100644
+--- a/src/main/scala/trace/Config.scala
++++ b/src/main/scala/trace/Config.scala
+@@ -1,7 +1,7 @@
+ package trace
+
+ import chisel3._
+-import utils._
++import opentrace.utils._
+
+ /**
+  * Optional and run-time configurable mode, 1h:
+diff --git a/src/main/scala/trace/Parameters.scala b/src/main/scala/trace/Parameters.scala
+index f5b2956..51fd53a 100644
+--- a/src/main/scala/trace/Parameters.scala
++++ b/src/main/scala/trace/Parameters.scala
+@@ -60,7 +60,7 @@ trait TraceParameters {
+   /**
+    * Core's Parameters (from XS)
+    */
+-  def RenameWidth = 6
++  def RenameWidth = 8
+   def CommitWidth = 8
+   def Xlen        = 64
+
+diff --git a/src/main/scala/trace/Trace.scala b/src/main/scala/trace/Trace.scala
+index 730035d..dae424a 100644
+--- a/src/main/scala/trace/Trace.scala
++++ b/src/main/scala/trace/Trace.scala
+@@ -15,7 +15,7 @@ import trace.component._
+ import trace.component.ComponentBase
+ import trace.control._
+ import trace.interface._
+-import utils._
++import opentrace.utils._
+
+ class TraceTopIO(
+     numHarts:              Int = 1,
+@@ -95,7 +95,14 @@ class Trace(
+    *             \---- [bus read resp] <----------- [read data] <-------/
+    */
+   val tlXbar = LazyModule(new TLXbar())
+-  ctrlSinks.zip(ctrlSources).map { case (sink, source) => sink.sinkNode := source.sourceNode := tlXbar.node }
++  ctrlSinks.zip(ctrlSources).foreach { case (sink, source) =>
++    if (xs_socmisc) {
++      // Fragment within each component's FIFO domain before the 32-bit CSR endpoint.
++      sink.sinkNode := source.sourceNode := TLFragmenter(4, 8) := tlXbar.node
++    } else {
++      sink.sinkNode := source.sourceNode := tlXbar.node
++    }
++  }
+
+   /**
+    * tilelink ctrl
+diff --git a/src/main/scala/trace/component/encoder/BlockBuffer.scala b/src/main/scala/trace/component/encoder/BlockBuffer.scala
+index c205bb0..c7a5335 100644
+--- a/src/main/scala/trace/component/encoder/BlockBuffer.scala
++++ b/src/main/scala/trace/component/encoder/BlockBuffer.scala
+@@ -9,8 +9,8 @@ import trace.control._
+ import trace.interface._
+ import utility.CircularQueuePtr
+ import utility.HasCircularQueuePtrHelper
+-import utils.Compress
+-import utils.Lzc
++import opentrace.utils.Compress
++import opentrace.utils.Lzc
+
+ class BlockBuffer(stallResponseCycles: Int = 1, entries: Int = 16, captureStopEvents: Boolean = false)
+     extends Module with TraceParameters with HasCircularQueuePtrHelper {
+diff --git a/src/main/scala/trace/interface/IngressPort.scala b/src/main/scala/trace/interface/IngressPort.scala
+index 7aaaf30..560cd2f 100644
+--- a/src/main/scala/trace/interface/IngressPort.scala
++++ b/src/main/scala/trace/interface/IngressPort.scala
+@@ -3,7 +3,7 @@ package trace.interface
+ import chisel3._
+ import chisel3.util._
+ import trace.TraceParameters
+-import utils._
++import opentrace.utils._
+
+ class FromCore extends Bundle with TraceParameters {
+   val priv        = Priv()
+diff --git a/src/main/scala/trace/interface/Message.scala b/src/main/scala/trace/interface/Message.scala
+index 30470a7..90cc5b6 100644
+--- a/src/main/scala/trace/interface/Message.scala
++++ b/src/main/scala/trace/interface/Message.scala
+@@ -2,7 +2,7 @@ package trace.interface
+
+ import chisel3._
+ import chisel3.util._
+-import utils.NamedUInt
++import opentrace.utils.NamedUInt
+
+ /**
+  * N-trace
+diff --git a/src/main/scala/trace/interface/Mictor38.scala b/src/main/scala/trace/interface/Mictor38.scala
+index b10179e..cd0131b 100644
+--- a/src/main/scala/trace/interface/Mictor38.scala
++++ b/src/main/scala/trace/interface/Mictor38.scala
+@@ -3,7 +3,7 @@ package trace.interface
+ import chisel3._
+ import chisel3.util._
+ import trace.TraceParameters
+-import utils._
++import opentrace.utils._
+
+ class Mictor38Bundle extends Bundle {
+   val NC1     = Output(Bool()) // pin  01
+diff --git a/src/main/scala/trace/interface/Payload.scala b/src/main/scala/trace/interface/Payload.scala
+index 9abb52f..87c200b 100644
+--- a/src/main/scala/trace/interface/Payload.scala
++++ b/src/main/scala/trace/interface/Payload.scala
+@@ -3,7 +3,7 @@ package trace.interface
+ import chisel3._
+ import chisel3.util._
+ import trace.TraceParameters
+-import utils.NamedUInt
++import opentrace.utils.NamedUInt
+
+ /**
+  * Format3 Payload
+diff --git a/src/main/scala/utils/AXI4Lite.scala b/src/main/scala/utils/AXI4Lite.scala
+index 6076fd6..875bdcd 100644
+--- a/src/main/scala/utils/AXI4Lite.scala
++++ b/src/main/scala/utils/AXI4Lite.scala
+@@ -14,7 +14,7 @@
+ * See the Mulan PSL v2 for more details.
+ ***************************************************************************************/
+
+-package utils
++package opentrace.utils
+
+ import chisel3._
+ import chisel3.util._
+diff --git a/src/main/scala/utils/CLZ.scala b/src/main/scala/utils/CLZ.scala
+index d6b128e..a4d128d 100644
+--- a/src/main/scala/utils/CLZ.scala
++++ b/src/main/scala/utils/CLZ.scala
+@@ -1,4 +1,4 @@
+-package utils
++package opentrace.utils
+
+ import chisel3._
+ import chisel3.util._
+diff --git a/src/main/scala/utils/Compress.scala b/src/main/scala/utils/Compress.scala
+index 5b8d264..daa843f 100644
+--- a/src/main/scala/utils/Compress.scala
++++ b/src/main/scala/utils/Compress.scala
+@@ -1,4 +1,4 @@
+-package utils
++package opentrace.utils
+
+ import chisel3._
+ import chisel3.util._
+diff --git a/src/main/scala/utils/NamedUInt.scala b/src/main/scala/utils/NamedUInt.scala
+index 15ddcb9..5abe6b2 100644
+--- a/src/main/scala/utils/NamedUInt.scala
++++ b/src/main/scala/utils/NamedUInt.scala
+@@ -1,4 +1,4 @@
+-package utils
++package opentrace.utils
+
+ import chisel3._
+
+diff --git a/src/main/scala/utils/VerilogAXI4LiteRecord.scala b/src/main/scala/utils/VerilogAXI4LiteRecord.scala
+index 53c3735..bd6e82f 100644
+--- a/src/main/scala/utils/VerilogAXI4LiteRecord.scala
++++ b/src/main/scala/utils/VerilogAXI4LiteRecord.scala
+@@ -14,7 +14,7 @@
+ * See the Mulan PSL v2 for more details.
+ ***************************************************************************************/
+
+-package utils
++package opentrace.utils
+
+ import chisel3._
+ import chisel3.experimental.dataview._
+diff --git a/src/main/scala/utils/VerilogAXI4Record.scala b/src/main/scala/utils/VerilogAXI4Record.scala
+index 4a72ae5..73a31db 100644
+--- a/src/main/scala/utils/VerilogAXI4Record.scala
++++ b/src/main/scala/utils/VerilogAXI4Record.scala
+@@ -14,7 +14,7 @@
+ * See the Mulan PSL v2 for more details.
+ ***************************************************************************************/
+
+-package utils
++package opentrace.utils
+
+ import chisel3._
+ import chisel3.experimental.dataview._

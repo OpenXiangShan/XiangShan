@@ -149,6 +149,13 @@ object macros extends ScalaModule {
   def ivyDeps: T[Agg[Dep]] = Agg(mvn"org.scala-lang:scala-reflect:$defaultScalaVersion")
 }
 
+// Use the OpenTrace source checkout alongside this worktree with the same Chisel toolchain.
+object openTrace extends ChiselModule {
+  def millSourcePath = pwd / os.up / "traceext-source" / "OpenTrace"
+
+  def moduleDeps = Seq(`rocket-chip`, utility, macros)
+}
+
 // compile TopDownCounters.scala only, avoid full Chisel elaboration
 object topdownMeta extends ScalaModule {
   def scalaVersion: T[String] = defaultScalaVersion
@@ -208,6 +215,7 @@ object xiangshan extends ChiselModule {
     utility,
     ChiselAIA,
     ChiselIOPMP,
+    openTrace,
     macros
   )
 

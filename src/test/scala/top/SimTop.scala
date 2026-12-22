@@ -163,6 +163,16 @@ class XiangShanSim(implicit p: Parameters) extends Module with HasDiffTestInterf
   l_soc.nmi.foreach(_.foreach(intr => { intr := false.B; dontTouch(intr) }))
   soc.io.traceCoreInterface.foreach(_.fromEncoder.enable := false.B)
   soc.io.traceCoreInterface.foreach(_.fromEncoder.stall  := false.B)
+  soc.io.traceAtb.foreach { atb =>
+    atb.atclken := true.B
+    atb.at.ready := true.B
+    atb.af.valid := false.B
+    atb.af.bits := 0.U.asTypeOf(atb.af.bits)
+    atb.syncReq := false.B
+    when(atb.at.fire) {
+      printf(p"[opentrace-atb] id=${atb.at.bits.id} bytes=${atb.at.bits.bytes} data=0x${Hexadecimal(atb.at.bits.data)}\n")
+    }
+  }
 
   // soc.io.rtc_clock is a div100 of soc.io.clock
   val rtcClockDiv = 100
@@ -179,7 +189,7 @@ class XiangShanSim(implicit p: Parameters) extends Module with HasDiffTestInterf
   soc.io.rtc_clock := ClockGate(false.B, rtcCounter === 0.U && !rtcClock, clock)
 
   val success = Wire(Bool())
-  val jtag = Module(new SimJTAG(tickDelay = 3)(p))
+  val jtag = Module(new SimJTAG(tickDelay = if (debugOpts.OpenTraceDemo) 1 else 3)(p))
   jtag.connect(soc.io.systemjtag.jtag, clock, reset.asBool, !reset.asBool, success)
   soc.io.systemjtag.reset := reset.asAsyncReset
   soc.io.systemjtag.mfr_id := 0.U(11.W)

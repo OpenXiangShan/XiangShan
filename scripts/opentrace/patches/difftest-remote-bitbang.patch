@@ -1,0 +1,47 @@
+diff --git a/src/test/csrc/common/remote_bitbang.cpp b/src/test/csrc/common/remote_bitbang.cpp
+index 83076d25..e8aff5d5 100644
+--- a/src/test/csrc/common/remote_bitbang.cpp
++++ b/src/test/csrc/common/remote_bitbang.cpp
+@@ -8,6 +8,7 @@
+ #include <cstdlib>
+ #include <errno.h>
+ #include <fcntl.h>
++#include <netinet/tcp.h>
+ #include <stdlib.h>
+ #include <string.h>
+ #include <unistd.h>
+@@ -76,6 +77,13 @@ void remote_bitbang_t::accept() {
+       }
+     } else {
+       fcntl(client_fd, F_SETFL, O_NONBLOCK);
++      // TDO samples are single-byte replies. Nagle buffering can defer them
++      // until a delayed TCP ACK, making a JTAG scan wait on network timers.
++      int nodelay = 1;
++      if (setsockopt(client_fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay)) == -1) {
++        fprintf(stderr, "remote_bitbang failed to disable Nagle: %s (%d)\n", strerror(errno), errno);
++        abort();
++      }
+       fprintf(stderr, "Accepted successfully.");
+       again = 0;
+     }
+@@ -108,14 +116,18 @@ void remote_bitbang_t::set_pins(char _tck, char _tms, char _tdi) {
+ }
+
+ void remote_bitbang_t::execute_command() {
++  static const bool run_while_idle = std::getenv("XS_JTAG_RUN_WHILE_IDLE") != nullptr;
+   char command;
+   int again = 1;
+   while (again) {
+     ssize_t num_read = read(client_fd, &command, sizeof(command));
+     if (num_read == -1) {
+       if (errno == EAGAIN) {
+-        // We'll try again the next call.
+-        //fprintf(stderr, "Received no command. Will try again on the next call\n");
++        // A TRACE workload must advance even while OpenOCD has no pins to update.
++        // Preserve the default lockstep behavior for existing debug sessions.
++        if (run_while_idle) {
++          return;
++        }
+       } else {
+         fprintf(stderr, "remote_bitbang failed to read on socket: %s (%d)\n", strerror(errno), errno);
+         again = 0;

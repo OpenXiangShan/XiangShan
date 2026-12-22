@@ -618,7 +618,8 @@ case class DebugOptions
   AlwaysBasicDB: Boolean = true,
   EnableRollingDB: Boolean = false,
   EnableSimFrontend: Boolean = false,
-  TraceRTLMode: Boolean = false
+  TraceRTLMode: Boolean = false,
+  OpenTraceDemo: Boolean = false
 )
 
 case object DFTOptionsKey extends Field[DFTOptions]

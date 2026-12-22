@@ -2359,6 +2359,11 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
       } else {
         latterInstrCntCommit(i)
       }
+      if (env.OpenTraceDemo) {
+        when(ordinaryValid) {
+          printf(p"[opentrace-commit] hart=${in.hartId} cycle=${timer} slot=${index.U} pc=0x${Hexadecimal(wpc(index))} count=${slotInstrCount} instr=0x${Hexadecimal(uopDebug.instr)} entry_type=${commitEntries(i).traceBlockInPipe.itype} entry_halfwords=${iretireCommit(i)} entry_lastsize=${commitEntries(i).traceBlockInPipe.ilastsize}\n")
+        }
+      }
       val skip = !basicDebug.eliminatedMove && exuOut.isSkipDiff
       val isVLoad = uop.isVectorMemory && FuType.isLoad(uop.fuType)
       val diffMaxPhyRegs = Seq(MaxPhyRegs, 2 * (V0PhyRegs + VfPhyRegs)).max

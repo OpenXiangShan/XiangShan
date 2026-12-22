@@ -59,6 +59,7 @@ object ArgParser {
       |--imsic-bus-type <NONE|TL|AXI>
       |--dump-csr
       |--trace-rtl
+      |--open-trace-demo
       |""".stripMargin
 
   def getConfigByName(confString: String): Parameters = {
@@ -184,6 +185,10 @@ object ArgParser {
         case "--enable-simfrontend" :: tail =>
           nextOption(config.alter((site, here, up) => {
             case DebugOptionsKey => up(DebugOptionsKey).copy(EnableSimFrontend = true)
+          }), tail)
+        case "--open-trace-demo" :: tail =>
+          nextOption(config.alter((site, here, up) => {
+            case DebugOptionsKey => up(DebugOptionsKey).copy(OpenTraceDemo = true)
           }), tail)
         case "--trace-rtl" :: tail =>
           nextOption(config.alter((site, here, up) => {

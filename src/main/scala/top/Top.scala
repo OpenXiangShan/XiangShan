@@ -98,6 +98,18 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
   val nocMisc = Some(LazyModule(new MemMisc()))
   val misc: MemMisc = nocMisc.get
 
+  private val openTrace = Option.when(debugOpts.OpenTraceDemo) {
+    require(NumCores == 1, "OpenTrace demo uses one hart")
+    val traceIP = LazyModule(new trace.Trace(
+      xs_socmisc = true,
+      numHarts = NumCores,
+      useAtbSink = true,
+      ingress = trace.TraceIngressConfig(bufferEntries = 64, stallResponseCycles = 16)
+    ))
+    traceIP.ctrlnode.get := TLWidthWidget(8) := misc.device_xbar.get
+    traceIP
+  }
+
   override lazy val tlManagers = List(
     misc.l3_xbar.map(_.asInstanceOf[TLNexusNode]),
     misc.peripheralXbar.map(_.asInstanceOf[TLNexusNode])
@@ -311,6 +323,7 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
       val riscv_critical_error = Output(Vec(NumCores, Bool()))
       val riscv_rst_vec = Input(Vec(NumCores, UInt(soc.PAddrBits.W)))
       val riscv_rst_mtvec = Option.when(tiles.exists(_.enableResetMtvec))(Input(Vec(NumCores, UInt(soc.PAddrBits.W))))
+      val traceAtb = Option.when(debugOpts.OpenTraceDemo)(new trace.interface.ATBMaster(4))
       val traceCoreInterface = Vec(NumCores, new Bundle {
         val fromEncoder = Input(new Bundle {
           val enable = Bool()
@@ -457,6 +470,19 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
        clintTime := misc.module.clintTime
     }
 
+    openTrace.foreach { traceIP =>
+      val traceIO = traceIP.module.io
+      traceIO.clock_core := io.clock
+      traceIO.reset_core := reset_sync
+      traceIO.clock_ctrl := io.clock
+      traceIO.reset_ctrl := reset_sync
+      traceIO.clock_trace := io.clock
+      traceIO.reset_trace := reset_sync
+      traceIO.clock_atb.get := io.clock
+      traceIO.reset_atb_n.get := !reset_sync.asBool
+      io.traceAtb.get <> traceIO.atbm.get
+    }
+
     for ((core, i) <- core_with_l2.zipWithIndex) {
       core.module.io.hartId := i.U
       core.module.io.msiInfo.valid := imsic_bus_tops(i).module.msiio.vld_req
@@ -474,7 +500,35 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
       io.riscv_critical_error(i) := core.module.io.cpu_crtical_error
       // trace Interface
       val traceInterface = core.module.io.traceCoreInterface
-      traceInterface.fromEncoder := io.traceCoreInterface(i).fromEncoder
+      if (openTrace.isDefined) {
+        val traceIO = openTrace.get.module.io
+        traceInterface.fromEncoder.enable := traceIO.toCore(i).enable
+        traceInterface.fromEncoder.stall := traceIO.toCore(i).stall
+        val source = traceIO.fromCore(i)
+        val groups = traceInterface.toEncoder.groups
+        require(source.blocks.length == groups.length)
+        require(source.blocks.head.bits.iretire.getWidth == groups.head.bits.iretire.getWidth)
+        require(source.blocks.head.bits.iaddr.getWidth == groups.head.bits.iaddr.getWidth)
+        source := 0.U.asTypeOf(source)
+        source.priv := traceInterface.toEncoder.priv
+        source.cause := traceInterface.toEncoder.trap.cause(7, 0)
+        source.tval := traceInterface.toEncoder.trap.tval
+        source.hartIsReset := reset_sync.asBool
+        groups.zip(source.blocks).zipWithIndex.foreach { case ((group, block), index) =>
+          block.valid := group.valid
+          block.bits.iaddr := group.bits.iaddr
+          block.bits.itype := group.bits.itype
+          block.bits.iretire := group.bits.iretire
+          block.bits.ilastsize := group.bits.ilastsize
+          withClockAndReset(io.clock, reset_sync) {
+            when(group.valid && traceIO.toCore(i).enable) {
+              printf(p"[opentrace-group] hart=${i.U} group=${index.U} priv=${source.priv} pc=0x${Hexadecimal(group.bits.iaddr)} type=${group.bits.itype} halfwords=${group.bits.iretire} lastsize=${group.bits.ilastsize}\n")
+            }
+          }
+        }
+      } else {
+        traceInterface.fromEncoder := io.traceCoreInterface(i).fromEncoder
+      }
       io.traceCoreInterface(i).toEncoder.priv := traceInterface.toEncoder.priv
       io.traceCoreInterface(i).toEncoder.cause := traceInterface.toEncoder.trap.cause
       io.traceCoreInterface(i).toEncoder.tval := traceInterface.toEncoder.trap.tval
