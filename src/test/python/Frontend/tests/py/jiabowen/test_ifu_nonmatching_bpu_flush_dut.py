@@ -90,9 +90,16 @@ def _qualified(sample: dict) -> bool:
     )
 
 
+@pytest.fixture(autouse=True)
+def _enable_flush_sampler(monkeypatch):
+    # The native hit count is part of this test's assertions.
+    if "TB_ENABLE_FUNCTIONAL_COVERAGE" not in os.environ:
+        monkeypatch.setenv("TB_ENABLE_FUNCTIONAL_COVERAGE", "1")
+
+
 @pytest.mark.skipif(not _RUN_DUT, reason="requires a serialized DUT slot")
 @pytest.mark.funcov_bins("BIN-815")
-def test_bin815_bpu_s3_miss_allows_accepted_request(env) -> None:
+def test_ifu_accepts_request_on_nonmatching_bpu_flush(env) -> None:
     payload, trace, program = build_bpu_target_change_program(_BASE)
     env.load_program(payload, _BASE)
     env.initialize(reset_vector=_BASE, bare_mode=True, reset_cycles=20)
