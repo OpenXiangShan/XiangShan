@@ -453,7 +453,7 @@ class FltRegionImp(
     out.fpWbNext(i) := issuePipes(i).map(_.out.fpWbNext).filter(_.nonEmpty).map(_.get)
   }
 
-  if (env.AlwaysBasicDiff || env.EnableDifftest) {
+  if (env.AlwaysBasicDiff || env.EnableDifftest) utility.VerificationLayers.diff {
     val difftest = DifftestModule(new DiffPhyFpRegState(numFp), delay = 2)
     difftest.coreid := in.fromTop.hartId
     difftest.value := fpDiffReadData.get

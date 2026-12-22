@@ -345,15 +345,17 @@ class Region(val params: SchdBlockParams)(implicit p: Parameters) extends XSModu
     }
 
     if (backendParams.basicDebugEn && params.isIntSchd) {
-      val delayedWakeupQueueRcIdx = issueQueues.flatMap(_.io.wakeupToIQ).map { case x =>
-        val delayed = Wire(new DiffRCIdx)
-        delayed.wen   := RegNextN(x.bits.rfWen, 3)
-        delayed.rcIdx := RegNextN(x.bits.rcDest.get, 3)
-        delayed
-      }.toSeq
-      dataPath.io.diffRcIdx.get.zipWithIndex.foreach { case (x, i) =>
-        x.wen   := delayedWakeupQueueRcIdx(i).wen
-        x.rcIdx := delayedWakeupQueueRcIdx(i).rcIdx
+      utility.VerificationLayers.check {
+        val expected = utility.VerificationLayers.sample(dataPath.regCache.get.delayToWakeupQueueRCIdx)
+        val wakeups = issueQueues.flatMap(_.io.wakeupToIQ)
+        for ((idx, i) <- expected.zipWithIndex) {
+          val wakeup = wakeups(i).bits
+          val wen = RegNextN(wakeup.rfWen, 3)
+          val actual = RegNextN(wakeup.rcDest.get, 3)
+          when(wen) {
+            assert(actual === idx, "The wakeup RC index must match the RegCache write address after three cycles.")
+          }
+        }
       }
     }
     println(s"[Region] numWriteRegCache: ${params.numWriteRegCache}")

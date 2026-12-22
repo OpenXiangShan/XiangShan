@@ -704,7 +704,7 @@ class L2TLBImp(outer: L2TLB)(implicit p: Parameters) extends PtwModule(outer) wi
   cache.io.refill.bits.levelOH(refill_level, refill_valid)
   cache.io.refill.bits.sel_pte_dup.map(_ := RegEnable(sel_data(refill_data_tmp.asUInt, req_addr_low(mem.d.bits.source)), refill_valid))
 
-  if (env.EnableDifftest) {
+  if (env.EnableDifftest) utility.VerificationLayers.diff {
     val difftest_ptw_addr = RegInit(VecInit(Seq.fill(MemReqWidth)(0.U(PAddrBits.W))))
     when (mem.a.valid) {
       difftest_ptw_addr(mem.a.bits.source) := mem.a.bits.address
@@ -719,7 +719,7 @@ class L2TLBImp(outer: L2TLB)(implicit p: Parameters) extends PtwModule(outer) wi
     difftest.mask := VecInit.fill(difftest.mask.getWidth)(true.B).asUInt
   }
 
-  if (env.EnableDifftest) {
+  if (env.EnableDifftest) utility.VerificationLayers.diff {
     for (i <- 0 until PtwWidth) {
       val difftest = DifftestModule(new DiffL2TLBEvent)
       difftest.coreid := io.hartId
