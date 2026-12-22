@@ -621,6 +621,7 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   ptw.io.hartId := io.hartId
   ptw.io.sfence <> sfence
   ptw.io.csr.tlb <> tlbcsr
+  ptw.io.qos := csrCtrl.qos
   ptw.io.csr.distributeCsr <> csrCtrl.distributeCsr
   ptw.io.wfi.wfiReq := io.wfi.wfiReq
 
