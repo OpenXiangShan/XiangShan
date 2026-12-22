@@ -409,13 +409,8 @@ bin、trace、时序和覆盖率。`--collect-only` 仅收集 pytest 用例。
 - `TB_VCS_MERGE_VDB` 和 `TB_VCS_UPDATE_VDB` 配套使用。随机程序全部通过后，前者接收
   `--no-report --output-vdb <输出路径> <输入 VDB 列表>`，后者接收合并后的 `random_campaign/Frontend.vdb` 路径。
 
-地址翻译随机回归保留两个独立入口：
-
-- `tests/py/translation/test_translation_random_regression_dut.py` 保留原始的
-  fault-inclusive 随机流。
-- `tests/py/icache/random_dut/test_translation_random_regression_filtered_dut.py` 默认过滤
-  已知会产生 translation fault 的场景；设置
-  `TB_TRANSLATION_RANDOM_ALLOW_FAULTS=1` 可显式包含这些场景。
+地址翻译随机回归入口为 `tests/py/translation/test_translation_random_regression_dut.py`，
+包含预期产生 translation fault 的场景。
 
 DUT 批量回归必须看到 pytest final summary 和预期用例数量，不能只看退出码。
 
