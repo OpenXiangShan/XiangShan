@@ -1385,6 +1385,7 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     io.spec_fabric.candidate(w).valid := request.valid && choice_valid && !address_busy
     io.spec_fabric.candidate(w).bits.vaddr := request.bits.vaddr
     io.spec_fabric.candidate(w).bits.paddr := get_block_addr(request.bits.paddr)
+    io.spec_fabric.candidate(w).bits.qos := request.bits.qos
     io.spec_fabric.candidate(w).bits.pc := request.bits.pc
     io.spec_fabric.candidate(w).bits.grow := request.bits.grow
     io.spec_fabric.candidate(w).bits.id := choice_id

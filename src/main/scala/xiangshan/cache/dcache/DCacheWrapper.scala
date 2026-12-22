@@ -957,6 +957,7 @@ class DCacheSpecMissQueryIOBundle(implicit p: Parameters) extends DCacheBundle {
 }
 
 class DCacheSpecMissReq(implicit p: Parameters) extends MissTrackLine {
+  val qos = new xiangshan.QosTag
   val pc = UInt(VAddrBits.W)
   val grow = UInt(TLPermissions.aWidth.W)
 }

@@ -193,6 +193,7 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   io.spec_query.req.valid := s1_spec_candidate
   io.spec_query.req.bits.vaddr := s1_vaddr
   io.spec_query.req.bits.paddr := s1_paddr_dup_dcache
+  io.spec_query.req.bits.qos := s1_req.qos
   io.spec_query.req.bits.pc := io.lsu.s1_pc
   s1_ready := !s1_valid || s1_fire
 
