@@ -88,6 +88,15 @@ jobs:
     outputs:
       SCORE_FILE: ${{ steps.set_env.outputs.SCORE_FILE }}
     steps:
+      - name: Check out SPEC26 dispatch profile
+        if: startsWith(inputs.benchmark_type, 'spec26-gcc15-')
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          sparse-checkout: scripts/ci/spec26
+          path: .perf-workflow
+          persist-credentials: false
+
       - name: Set env
         id: set_env
         run: |
@@ -211,7 +220,18 @@ jobs:
           if [[ -n "${CST_FILE:-}" ]]; then
             EXTRA_OPTS+=(--cst-file "$CST_FILE")
           fi
-          python3 main.py \
+          DISPATCHER=main.py
+          if [[ "${{ startsWith(inputs.benchmark_type, 'spec26-gcc15-') }}" == true ]]; then
+            # perf_trigger looks for profile/data beside main.py. Keep the shared tree read-only.
+            LOCAL_TRIGGER="$GITHUB_WORKSPACE/.perf-workflow/scripts/ci/spec26"
+            RELEASE=$(basename "$(dirname "$CKPT_HOME")")
+            test -s "$LOCAL_TRIGGER/profile/data/$RELEASE.json"
+            DISPATCHER="$LOCAL_TRIGGER/main.py"
+            cp -- main.py "$DISPATCHER"
+            trap 'rm -f -- "$DISPATCHER"' EXIT
+            export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"
+          fi
+          python3 "$DISPATCHER" \
             --gcpt-path "$CKPT_HOME" \
             --json-path "$CKPT_JSON_PATH" \
             --result-path "$SPEC_DIR" \
