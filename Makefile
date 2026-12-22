@@ -393,6 +393,8 @@ FRONTEND_PICKER ?= picker
 FRONTEND_TOOL_PATH ?=
 FRONTEND_SWIG_LIB ?=
 FRONTEND_VCS_XSPCOMM_PYTHON ?=
+FRONTEND_VCS_XSPCOMM_LIB ?=
+FRONTEND_VCS_PICKER_LIB ?=
 ifeq ($(FRONTEND_SIM),vcs)
 ifneq ($(FRONTEND_LOCAL_CONFIG),)
 -include $(FRONTEND_LOCAL_CONFIG)
@@ -449,7 +451,7 @@ $(FRONTEND_CONFIG_FILE): FORCE
 	@mkdir -p $(dir $@)
 	@desired_config="sim=$(FRONTEND_SIM) access=$(FRONTEND_ACCESS_MODE) picker=$(FRONTEND_PICKER) picker_args=$(FRONTEND_PICKER_SIM_ARGS)"; \
 	if [ "$(FRONTEND_SIM)" = "vcs" ]; then \
-		desired_config="$$desired_config vcs_home=$(FRONTEND_VCS_HOME) verdi_home=$(FRONTEND_VERDI_HOME)"; \
+		desired_config="$$desired_config vcs_home=$(FRONTEND_VCS_HOME) verdi_home=$(FRONTEND_VERDI_HOME) picker_lib=$(FRONTEND_VCS_PICKER_LIB) xspcomm_lib=$(FRONTEND_VCS_XSPCOMM_LIB)"; \
 	fi; \
 	if [ ! -f "$@" ] || [ "$$(cat "$@")" != "$$desired_config" ]; then \
 		printf '%s\n' "$$desired_config" > "$@"; \
@@ -557,9 +559,17 @@ endif
 	@if [ "$(FRONTEND_SIM)" = "vcs" ]; then \
 		smoke_makefile="$(FRONTEND_FULL_RTL_PICKER_PYLIB_DIR)/python/Makefile"; \
 		xspcomm_python="$(FRONTEND_VCS_XSPCOMM_PYTHON)"; \
+		xspcomm_lib="$(FRONTEND_VCS_XSPCOMM_LIB)"; \
+		picker_lib="$(FRONTEND_VCS_PICKER_LIB)"; \
 		test -f "$$xspcomm_python/xspcomm/_pyxspcomm.so" || { \
 			echo "VCS build requires a compatible FRONTEND_VCS_XSPCOMM_PYTHON"; exit 2; \
 		}; \
+		if [ -n "$$xspcomm_lib" ] && [ -n "$$picker_lib" ]; then \
+			test -f "$$xspcomm_lib/libxspcomm.so" || { \
+				echo "VCS build requires a compatible FRONTEND_VCS_XSPCOMM_LIB"; exit 2; \
+			}; \
+			sed -i "s|$$picker_lib|$$xspcomm_lib|g" "$(FRONTEND_FULL_RTL_PICKER_PYLIB_DIR)/python/cmake/vcs.cmake"; \
+		fi; \
 		sed -i "/@cp -r .*\/xspcomm xspcomm/c\\\t@cp -r $$xspcomm_python/xspcomm xspcomm" "$$smoke_makefile"; \
 		sed -i "/python3 example.py/s|PYTHONPATH=|LD_PRELOAD=$(abspath $(FRONTEND_FULL_RTL_PICKER_PYLIB_DIR))/UT_Frontend/libUTFrontend.so PYTHONPATH=$$xspcomm_python:|" "$$smoke_makefile"; \
 	fi
