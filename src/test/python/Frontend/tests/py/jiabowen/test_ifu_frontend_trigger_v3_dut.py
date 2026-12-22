@@ -148,7 +148,7 @@ def _configure_trigger(
     for field, value in values.items():
         _write(env, f"io_csrCtrl_frontendTrigger_tUpdate_bits_tdata_{field}", value)
     _write(env, "io_csrCtrl_frontendTrigger_tUpdate_valid", 1)
-    env.step(2)
+    env.step(1)
     _write(env, "io_csrCtrl_frontendTrigger_tUpdate_valid", 0)
     env.step(2)
     after = [[read(f"tdataVec_{i}_{f}", True) for f in fields] for i in range(4)]
@@ -306,4 +306,47 @@ def test_frontend_trigger_redirect_flush_drops_held_identity(env) -> None:
     proof["recovery_delivery"] = [dict(cycle=item.cycle, pc=item.pc, instr=item.instr)
                                   for item in delivered]
     _save_pc_trigger_checker(env)
+    assert not env.monitor.get_errors()
+
+
+@pytest.mark.skipif(not _RUN_DUT, reason="requires real Frontend DUT")
+@pytest.mark.parametrize("chain", [0, 1], ids=["debug-priority", "chain-terminal"])
+def test_frontend_trigger_adjacent_pc_slots(env, chain):
+    """Check two PC comparators and their actions without assuming a timing field."""
+    payload = _CNOP.to_bytes(2, "little") * 8192
+    LoadProgramSequence(image=ProgramImage(payload=payload, base_addr=_BASE), step_cycles=0).run(env)
+    env.initialize(reset_vector=_BASE, bare_mode=True, reset_cycles=20)
+    env.monitor.clear()
+    env.monitor.set_expected_pc(_BASE)
+    _set_enable_mask(env, 0)
+    _configure_trigger(env, 0, match_type=2, tdata2=_BASE, action=0, chain=chain)
+    _configure_trigger(env, 1, match_type=0, tdata2=_TARGET, action=1)
+    _set_enable_mask(env, 0b0011)
+    _redirect_to_target(env)
+
+    read = _trigger_reader(env, {})
+    seen = set()
+    for _ in range(1500):
+        env.step(1)
+        if not read("s2_valid_valid") or read("s2_flush"):
+            continue
+        if not (read("io_toIBuffer_valid") and read("io_toIBuffer_ready")):
+            continue
+        mask = read("io_toIBuffer_bits_enqEnable") & read("io_toIBuffer_bits_valid")
+        for lane in range(35):
+            if not (mask >> lane) & 1:
+                continue
+            pc = read(f"s2_alignedInstrPcVec_{lane}_addr") << 1
+            if pc not in (_TARGET, _TARGET + 2):
+                continue
+            hit = int(pc == _TARGET)
+            fire = "triggerCanFireVec" if lane == 0 else f"triggerCanFireVec_{lane}"
+            assert [read(f"triggerHitVec_{lane}_{i}", True) for i in range(2)] == [1, hit]
+            assert [read(f"{fire}_{i}", True) for i in range(2)] == [1 - chain, hit]
+            expected_action = 1 if hit else (15 if chain else 0)
+            assert read(f"io_toIBuffer_bits_triggered_{lane}") == expected_action
+            seen.add(pc)
+        if len(seen) == 2:
+            break
+    assert seen == {_TARGET, _TARGET + 2}
     assert not env.monitor.get_errors()

@@ -1131,6 +1131,46 @@ def test_nc_cross_page_clean_rvi_resumes_and_delivers_once(env, tmp_path):
     assert not env.monitor.get_errors()
 
 
+@pytest.mark.parametrize(
+    "first_pbmt,second_pbmt",
+    [
+        pytest.param(uncache._PBMT_IO, uncache._PBMT_NC, id="io-to-nc"),
+        pytest.param(uncache._PBMT_IO, uncache._PBMT_PMA, id="io-to-cacheable"),
+        pytest.param(uncache._PBMT_NC, uncache._PBMT_PMA, id="nc-to-cacheable"),
+    ],
+)
+@pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
+def test_uncache_cross_page_rvi_changes_memory_type(env, first_pbmt, second_pbmt):
+    page = uncache._SV39_PAGE_SIZE
+    pc = uncache._NORMAL_BASE + page - 2
+    first, second = uncache._NORMAL_PHYS_BASE, uncache._NORMAL_ALT_PHYS_BASE
+    payload = _cross_page_payload(rvi_tail=True)
+    env.page_table.clear()
+    for index, (pa, pbmt) in enumerate(((first, first_pbmt), (second, second_pbmt))):
+        va = uncache._NORMAL_BASE + index * page
+        env.page_table.map_page(va >> 12, pa >> 12, v=1, r=1, x=1, pbmt=pbmt)
+        image = ProgramImage(payload=payload[index * page:(index + 1) * page], base_addr=pa)
+        LoadProgramSequence(image=image, step_cycles=0).run(env)
+    env.ptw_agent.configure(mode="sv39", response_source="model", compare_drive_source="model")
+    uncache._initialize_sv39_fetch(env, reset_vector=pc)
+    uncache._configure_exec_attrs_16k(env, base_addr=uncache._NORMAL_BASE)
+    uncache._force_redirect_to(env, pc)
+
+    assert uncache._wait_for_request_addr(env, first + page - 8, max_cycles=12000)
+    assert uncache._wait_for_observed_pc_sequence(env, [pc, pc + 4], max_cycles=12000)
+    delivered = [obs for obs in env.monitor.observations if pc <= int(obs.pc) <= pc + 4]
+    assert [int(obs.pc) for obs in delivered] == [pc, pc + 4]
+    assert not delivered[0].is_rvc
+    assert int(delivered[0].instr) == uncache._ADDI_X0_X0_0
+    requests = env.uncache_agent.get_stats()["request_addrs"]
+    if second_pbmt == uncache._PBMT_NC:
+        assert second in requests
+    else:
+        assert second not in requests
+        assert any(record["address"] == second for record in env.icache_agent.get_stats()["request_records"])
+    assert not env.monitor.get_errors()
+
+
 @pytest.mark.funcov_bins("BIN-1082")
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_nc_page_tail_rvc_delivers_without_half_instruction_resend(env, tmp_path):
@@ -1154,6 +1194,71 @@ def test_nc_page_tail_rvc_delivers_without_half_instruction_resend(env, tmp_path
 
     delivered = next(item for item in env.monitor.observations if int(item.pc) == start_pc)
     assert bool(delivered.is_rvc)
+    assert not env.monitor.get_errors()
+
+
+@pytest.mark.parametrize(
+    "path,instruction,ras_action,fs_off",
+    [
+        pytest.param("nc", 0x000300E7, 2, 0, id="nc-jalr-push"),
+        pytest.param("nc", 0x000280E7, 3, 0, id="nc-jalr-pop-push"),
+        pytest.param("mmio", 0x000300E7, 2, 0, id="mmio-jalr-push"),
+        pytest.param("mmio", 0x000280E7, 3, 0, id="mmio-jalr-pop-push"),
+        pytest.param("mmio", 0x2000, 0, 0, id="mmio-c-fld"),
+        pytest.param("mmio", 0x2000, 0, 1, id="mmio-c-fld-fs-off"),
+    ],
+)
+@pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
+def test_uncache_jalr_and_fp_rvc_writeback(env, tmp_path, path, instruction, ras_action, fs_off):
+    # JALR x1,0(x6) pushes, JALR x1,0(x5) pops then pushes. C.FLD f8,0(x8) needs FS.
+    compressed = instruction == 0x2000
+    payload = instruction.to_bytes(2 if compressed else 4, "little") + uncache._CNOP.to_bytes(2, "little") * 128
+    if path == "nc":
+        binary = tmp_path / "nc_jalr.bin"
+        binary.write_bytes(payload)
+        _, mapping = uncache._prepare_sv39_mapped_pbmt_nc_cfi_stream(env, bin_path=binary)
+        pc = mapping.vaddr
+        uncache._initialize_sv39_fetch(env, reset_vector=pc)
+        uncache._configure_exec_attrs_for_mapping(env, mapping)
+        uncache._force_redirect_to(env, pc)
+    else:
+        pc = uncache._MMIO_BASE
+        env.memory.mmio_ranges.append((pc, pc + len(payload)))
+        LoadProgramSequence(image=ProgramImage(payload=payload, base_addr=pc), step_cycles=0).run(env)
+        uncache._initialize_mmio_fetch(env)
+    env.dut.io_csrCtrl_fsIsOff.value = fs_off
+
+    def read(stem):
+        return uncache._require_first_dut_signal(env, ("Frontend_top.Frontend.inner_ifu." + stem,))
+
+    for _ in range(12000):
+        env.step(1)
+        if not read("io_toFtq_wbRedirect_valid") or read("io_toFtq_wbRedirect_bits_pc") != pc:
+            continue
+        assert read("s2_useUncacheFetch") and not read("wbValid")
+        assert read("s2_icacheMeta_0_pmpMmio") == int(path == "mmio")
+        if path == "nc":
+            assert read("s2_icacheMeta_0_itlbPbmt") == uncache._PBMT_NC
+        assert read("io_toIBuffer_valid") and read("io_toIBuffer_ready")
+        assert read("io_toFtq_wbRedirect_bits_attribute_branchType") == (0 if compressed else 3)
+        assert read("io_toFtq_wbRedirect_bits_attribute_rasAction") == ras_action
+        assert read("io_toFtq_wbRedirect_bits_isRVC") == compressed
+        assert read("io_csrFsIsOff") == fs_off
+        assert read("_uncacheRvcExpander_io_ill") == fs_off
+        assert read("io_toIBuffer_bits_exceptionType_value") == (4 if fs_off else 0)
+        lane = read("s2_alignShiftNum")
+        assert read("io_toIBuffer_bits_enqEnable") == 1 << lane
+        assert read("io_toIBuffer_bits_valid") == 1 << lane
+        assert read(f"io_toIBuffer_bits_isRvc_{lane}") == compressed
+        delivered = read(f"io_toIBuffer_bits_instrs_{lane}")
+        if fs_off:
+            assert delivered & 0xFFFF == instruction
+        else:
+            assert delivered == (0x00043407 if compressed else instruction)
+        env.step(1)
+        break
+    else:
+        pytest.fail(f"no uncache writeback for {path} at {pc:#x}")
     assert not env.monitor.get_errors()
 
 

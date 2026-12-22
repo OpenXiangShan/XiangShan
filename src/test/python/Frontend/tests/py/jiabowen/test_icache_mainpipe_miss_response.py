@@ -1285,3 +1285,141 @@ def test_icache_flush_drops_outstanding_fault_response(env, fault) -> None:
     assert not any(int(obs.pc) == _BASE for obs in env.monitor.observations)
     assert int(env.monitor.exception_mark_count) == 0
     assert not env.monitor.get_errors()
+
+
+def _ifu_read(env, signal: str) -> int:
+    return _require_read(env, _aliases(f"Frontend_top.Frontend.inner_ifu.{signal}"))
+
+
+@pytest.mark.parametrize("fs_off", [0, 1], ids=["fs-enabled", "fs-disabled"])
+@pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
+def test_cacheable_compact_fp_rvc(env, fs_off):
+    # Leave two lines for the CSR update to propagate before C.FLD f8,0(x8).
+    pc = _BASE + 128
+    env.load_program(_NOP.to_bytes(4, "little") * 32 + b"\x00\x20" + b"\x01\x00" * 256, _BASE)
+    env.initialize(reset_vector=_BASE, bare_mode=True, reset_cycles=20)
+    env.monitor.clear()
+    env.monitor.set_expected_pc(_BASE)
+    env.dut.io_csrCtrl_fsIsOff.value = fs_off
+    for _ in range(2000):
+        env.step(1)
+        if not (_ifu_read(env, "io_toIBuffer_valid") and _ifu_read(env, "io_toIBuffer_ready")):
+            continue
+        lanes = _ifu_read(env, "io_toIBuffer_bits_valid") & _ifu_read(env, "io_toIBuffer_bits_enqEnable")
+        for lane in range(35):
+            if not lanes & (1 << lane) or _ifu_read(env, f"s2_alignedInstrPcVec_{lane}_addr") != pc >> 1:
+                continue
+            assert not _ifu_read(env, "s2_useUncacheFetch")
+            assert _ifu_read(env, "io_csrFsIsOff") == fs_off
+            assert _ifu_read(env, f"io_toIBuffer_bits_isRvc_{lane}")
+            assert _ifu_read(env, f"s2_alignedInstrVec_{lane}_data") & 0xFFFF == 0x2000
+            assert _ifu_read(env, "io_toIBuffer_bits_exceptionType_value") == 4 * fs_off
+            assert _ifu_read(env, "io_toIBuffer_bits_exceptionMask") == fs_off << lane
+            data = _ifu_read(env, f"io_toIBuffer_bits_instrs_{lane}")
+            if fs_off:
+                assert data & 0xFFFF == 0x2000
+            else:
+                assert data == 0x00043407
+            env.step(1)
+            assert not env.monitor.get_errors()
+            return
+    pytest.fail(f"no cacheable C.FLD delivery at {pc:#x}")
+
+
+def _second_line_miss(sample):
+    # The trained loop has 16 compressed instructions per block.
+    return (
+        sample["s1_valid"] and sample["s1_req1_valid"] and not sample["s1_flush"]
+        and not sample["s1_mmio"] and not sample["s1_exception"]
+        and sample["should_fetch_2"] and sample["s1_req0_addr"] % 32 == 16
+        and sample["s1_req1_addr"] == sample["s1_req0_addr"] + 16
+        and sample["s1_req0_addr"] >> 11 == sample["s1_req1_addr"] >> 11
+    )
+
+
+def test_second_line_miss_requires_a_live_disjoint_dual():
+    sample = dict(s1_valid=1, s1_req1_valid=1, s1_mmio=0, s1_exception=0, s1_flush=0,
+                  should_fetch_2=1, s1_req0_addr=16, s1_req1_addr=32)
+    assert _second_line_miss(sample)
+    for change in (
+        {"s1_req1_valid": 0}, {"s1_flush": 1}, {"should_fetch_2": 0},
+        {"s1_req0_addr": 0, "s1_req1_addr": 16},
+        {"s1_req0_addr": 2032, "s1_req1_addr": 2048},
+    ):
+        assert not _second_line_miss({**sample, **change})
+
+
+@pytest.mark.parametrize("denied,exception", [(1, 3), (0, 5)], ids=["denied", "corrupt"])
+@pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
+def test_icache_dual_second_line_fault_keeps_first_prefix(env, denied, exception):
+    samples = _register_mainpipe_observer(env)
+    _load_two_fetch_loop(env, _DUAL_BASE)
+    env.icache_agent.configure(hit_latency=8, miss_latency=8, miss_rate=1.0, seed=0x2524)
+    env.initialize(reset_vector=_DUAL_BASE, bare_mode=True, reset_cycles=20)
+    env.monitor.clear()
+    env.monitor.set_expected_pc(_DUAL_BASE)
+    assert _run_until(env, lambda: any(
+        item["pattern"] == "hit_hit" and item["req1_addr"] == item["req0_addr"] + 32
+        and item["req0_addr"] % 64 == 32 for item in _completed_dual_transactions(samples)
+    ), max_cycles=2000), "no trained cross-line dual fetch"
+
+    # Hold A until the actual missing second line is known. Allow earlier
+    # misses to progress one request at a time if they block this window.
+    env.icache_agent.set_a_ready(0)
+    try:
+        with env.component_fence_i(reason="dual_second_line_fault"):
+            env.step(1)
+        for cycle in range(512):
+            env.step(1)
+            candidate = samples[-1]
+            if _second_line_miss(candidate):
+                break
+            if cycle % 16 == 15 and candidate["s1_valid"] and not candidate["s1_fire"]:
+                env.icache_agent.set_a_ready(None)
+                env.step(1)
+                env.icache_agent.set_a_ready(0)
+        else:
+            pytest.fail("no trained dual with a second-line miss after fence.i")
+        tag = _dual_tag(candidate)
+        pcs = (candidate["s1_req0_addr"], candidate["s1_req1_addr"])
+        env.icache_agent.inject_response_fault_at(pcs[1] << 1, denied=denied, corrupt=1)
+    finally:
+        env.icache_agent.set_a_ready(None)
+
+    refill_seen = False
+    for _ in range(1000):
+        env.step(1)
+        sample = samples[-1]
+        if sample["miss_resp_valid"] and sample["miss_resp_block_addr"] == pcs[1] >> 5:
+            assert sample["miss_resp_denied"] == denied and sample["miss_resp_corrupt"]
+            assert sample["s1_valid"] and sample["s1_req1_valid"] and not sample["s1_flush"]
+            assert _dual_tag(sample) == tag and (sample["s1_req0_addr"], sample["s1_req1_addr"]) == pcs
+            assert [sample[f"mshr_valid_{i}"] for i in range(4)] == [0, 0, 1, 0]
+            refill_seen = True
+        if not refill_seen or not _ifu_read(env, "s2_valid_valid") or not _ifu_read(env, "s2_fetchBlock_1_valid"):
+            continue
+        if not (_ifu_read(env, "io_toIBuffer_valid") and _ifu_read(env, "io_toIBuffer_ready")):
+            continue
+        owners = tuple(
+            (_ifu_read(env, f"s2_fetchBlock_{i}_ftqIdx_flag"), _ifu_read(env, f"s2_fetchBlock_{i}_ftqIdx_value"))
+            for i in range(2)
+        )
+        if owners != tag:
+            continue
+        assert tuple(_ifu_read(env, f"s2_fetchBlock_{i}_startVAddr_addr") for i in range(2)) == pcs
+        assert not _ifu_read(env, "s2_icacheMeta_0_exception_value")
+        assert _ifu_read(env, "s2_icacheMeta_1_exception_value") == exception
+        assert _ifu_read(env, "io_toIBuffer_bits_exceptionType_value") == exception
+        shift = _ifu_read(env, "s2_alignShiftNum")
+        lanes = _ifu_read(env, "io_toIBuffer_bits_valid") & _ifu_read(env, "io_toIBuffer_bits_enqEnable")
+        assert lanes == ((1 << 17) - 1) << shift
+        assert _ifu_read(env, "io_toIBuffer_bits_exceptionMask") == 1 << (shift + 16)
+        for offset in range(17):
+            lane = shift + offset
+            assert _ifu_read(env, f"s2_alignedInstrPcVec_{lane}_addr") == pcs[0] + offset
+            assert tuple(_ifu_read(env, f"io_toIBuffer_bits_ftqPtr_{lane}_{part}")
+                         for part in ("flag", "value")) == tag[int(offset == 16)]
+        env.step(1)
+        assert not env.monitor.get_errors()
+        return
+    pytest.fail(f"missing second-owner delivery for {tag}, {pcs}, refill_seen={refill_seen}")

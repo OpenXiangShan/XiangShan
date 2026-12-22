@@ -66,7 +66,7 @@ def test_frontend_trigger_exported_config_and_pc_compare_canary(env):
         for field, value in config.items():
             _write(env, "io_csrCtrl_frontendTrigger_tUpdate_bits_tdata_" + field, value)
         _write(env, "io_csrCtrl_frontendTrigger_tUpdate_valid", 1)
-        env.step(2)
+        env.step(1)
         _write(env, "io_csrCtrl_frontendTrigger_tUpdate_valid", 0)
         env.step(2)
         after = [[read(f"tdataVec_{slot}_{field}", trigger=True) for field in _FIELDS]
