@@ -112,15 +112,15 @@ def test_ras_coroutine_swap(env, rd, rs1, compressed):
         if not read(_BPU + "s3_valid") or not read(_BPU + "s3_taken"):
             return
         start = read(_BPU + "s3_startPc_dup_2_addr") << 1
-        end = (start & ~0x1F) + (read(_BPU + "s3_prediction_cfiPosition") << 1)
+        end = (start & ~0x1F) + (read(_BPU + "s3_firstBlock_cfiPosition") << 1)
         location = end_to_instruction.get(end)
         if location is None:
             return
         pc, instruction, size = location
         prediction = {
             **sample, "pc": pc, "instruction": instruction, "width": size,
-            "action": read(_BPU + "s3_prediction_attribute_rasAction"),
-            "target": read(_BPU + "s3_prediction_target_addr") << 1,
+            "action": read(_BPU + "s3_firstBlock_attribute_rasAction"),
+            "target": read(_BPU + "s3_firstBlock_target_addr") << 1,
             "ftq": [read(_BPU + "s3_ftqPtr_flag"), read(_BPU + "s3_ftqPtr_value")],
             "cursor": trace.cursor,
         }

@@ -212,9 +212,9 @@ def test_ifu_correct_taken_jal_jalr_ret_accumulate_in_one_run(env) -> None:
         def probe(name):
             return int(env.dut.GetInternalSignal("Frontend_top.Frontend.inner_bpu." + name).value)
 
-        if probe("s3_valid") and probe("s3_prediction_attribute_rasAction") == 2:
+        if probe("s3_valid") and probe("s3_firstBlock_attribute_rasAction") == 2:
             start = probe("s3_startPc_dup_2_addr") << 1
-            position = probe("s3_prediction_cfiPosition")
+            position = probe("s3_firstBlock_cfiPosition")
             pc = (start & ~0x1F) + (position << 1)
             if len(ras_call_end_positions) < 12:
                 ras_call_end_positions.append(pc)

@@ -52,9 +52,9 @@ def _s3(env, flag, value, pc, action, top=0, width=4):
         _BPU + "s3_valid": 1,
         _BPU + "s3_ftqPtr_flag": flag,
         _BPU + "s3_ftqPtr_value": value,
-        _BPU + "s3_prediction_attribute_rasAction": action,
+        _BPU + "s3_firstBlock_attribute_rasAction": action,
         _BPU + "s3_startPc_dup_2_addr": pc >> 1,
-        _BPU + "s3_prediction_cfiPosition": ((pc + width - 2) & 0x1F) >> 1,
+        _BPU + "s3_firstBlock_cfiPosition": ((pc + width - 2) & 0x1F) >> 1,
         _RAS + "RasStack.timingTop_retAddr_addr": top >> 1,
     })
 

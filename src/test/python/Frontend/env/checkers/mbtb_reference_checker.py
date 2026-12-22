@@ -80,7 +80,7 @@ class MbtbReferenceChecker:
             dut, _BPU + "s3_taken"
         ):
             start_pc = require_sig(dut, _BPU + "s3_startPc_dup_0_addr") << 1
-            position = require_sig(dut, _BPU + "s3_prediction_cfiPosition")
+            position = require_sig(dut, _BPU + "s3_firstBlock_cfiPosition")
             self.model.touch((start_pc & ~0x1F) + (position << 1))
 
         if not require_sig(dut, _MBTB + "io_stageCtrl_t0_fire"):

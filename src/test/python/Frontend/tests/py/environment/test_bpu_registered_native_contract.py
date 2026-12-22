@@ -82,7 +82,7 @@ def _target(**overrides):
     fields.update(overrides)
     values = {BPU_TARGET_DIFF_SIGNAL_GROUPS[key][0]: value for key, value in fields.items()}
     # A live S2 transaction is unrelated to the registered transaction in S3.
-    values["Frontend_top.Frontend.inner_bpu.s2_s1Prediction_target_addr"] = 0xdead
+    values["Frontend_top.Frontend.inner_bpu.s2_s1Predictions_0_bits_target_addr"] = 0xdead
     return sample_bpu_target_diff_cycle(values.get)
 
 
@@ -194,10 +194,10 @@ def test_projection_and_target_equations_match_frozen_source_and_emitted_rtl():
     assert "wire [15:0]      dirtyUInt =" in emitted
     assert "_hitWritten_T_1 = hitMaskUInt & ~dirtyUInt" in emitted
     bpu = (root / "src/main/scala/xiangshan/frontend/bpu/Bpu.scala").read_text()
-    assert "private val s3_s1Prediction   = RegEnable(s2_s1Prediction, s2_fire)" in bpu
+    assert "private val s3_s1Predictions  = RegEnable(s2_s1Predictions, s2_fire)" in bpu
     assert "private val s3_s2Override     = RegEnable(s2_override, s2_fire)" in bpu
-    assert "val mbtbTargetDiff = !s3_s2Override && (entry.bits.targetLower =/= s3_s1Prediction.targetLower)" in bpu
-    assert "val takenDiff     = !s2_s1Prediction.taken" in bpu
+    assert "val mbtbTargetDiff = !s3_s2Override && (entry.bits.targetLower =/= s3_s1FirstBlock.targetLower)" in bpu
+    assert "val takenDiff     = !s2_s1FirstBlock.taken" in bpu
     assert "val firstTakenBranchDiff = !s3_s2FirstTakenBranchOH(i)" in bpu
     bpu_rtl = (root / "build-frontend/rtl/Bpu.sv").read_text()
-    assert "s3_mbtbResult_0_bits_target_addr[21:0] != s3_s1Prediction_target_addr[21:0]" in bpu_rtl
+    assert "s3_mbtbResult_0_bits_target_addr[21:0] != s3_s1Predictions_0_bits_target_addr[21:0]" in bpu_rtl

@@ -95,11 +95,11 @@ class RasReferenceChecker:
                 require_sig(dut, _BPU + "s3_ftqPtr_flag"),
                 require_sig(dut, _BPU + "s3_ftqPtr_value"),
             )
-            action = require_sig(dut, _BPU + "s3_prediction_attribute_rasAction")
+            action = require_sig(dut, _BPU + "s3_firstBlock_attribute_rasAction")
             self.call_count += action in (2, 3)
             self.return_count += action in (1, 3)
             start_pc = require_sig(dut, _BPU + "s3_startPc_dup_2_addr") << 1
-            position = require_sig(dut, _BPU + "s3_prediction_cfiPosition")
+            position = require_sig(dut, _BPU + "s3_firstBlock_cfiPosition")
             location = self._cfi_location(env, start_pc, position, action)
             if location is None:
                 self._unknown()
