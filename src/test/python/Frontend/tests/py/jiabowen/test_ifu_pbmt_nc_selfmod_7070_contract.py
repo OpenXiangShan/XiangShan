@@ -9,11 +9,13 @@ interpreter check of every generated program/trace pair.
 from __future__ import annotations
 
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
 from env.support.rvc_decoder import expand_rvc
 from tests.py.jiabowen.test_ifu_pbmt_nc_selfmod_7070_dut import (  # noqa: F401
+    _ChainRecorder,
     _direct_final_trace,
     _direct_position_program,
     _direct_training_trace,
@@ -84,6 +86,28 @@ def _perf(
         s3_override=s3_override,
         mbtb_entries=tuple(padded[:MBTB_META_COUNT]),
     )
+
+
+def test_resolve_queue_checks_generation_and_reads_live_metadata():
+    chain = _ChainRecorder(SimpleNamespace(dut=SimpleNamespace()), watched_starts=set())
+    entries = [MbtbMetaEntry(0, 0, BranchAttribute(0)) for _ in range(MBTB_META_COUNT)]
+    entries[4] = MbtbMetaEntry(1, 3, BranchAttribute(BRANCH_INDIRECT, RAS_POP))
+    perf = _perf(s3_source=S3_RAS, pred_position=3, entries=entries)
+    chain._ftq_predictions[5] = (1, perf)
+    with pytest.raises(AssertionError, match="missing_s3_generation"):
+        chain._read_perf_queue(0, 5)
+
+    def read(path):
+        assert "metaQueueResolve_5_mbtb_entries_" in path
+        assert "_4_attribute_" not in path
+        if path.endswith("_0_4_position"):
+            return 7
+        return int(path.endswith("_0_4_rawHit"))
+
+    chain.read = read
+    queued = chain._read_perf_queue(1, 5)
+    assert queued.mbtb_entries[4] == replace(entries[4], position=7)
+    assert queued != perf
 
 
 def _direct_attr() -> BranchAttribute:

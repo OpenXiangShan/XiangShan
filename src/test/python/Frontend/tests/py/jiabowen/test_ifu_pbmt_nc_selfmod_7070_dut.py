@@ -17,7 +17,7 @@ design source or shared environment helper is modified by these tests.
 
 from __future__ import annotations
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import os
 
 import pytest
@@ -47,8 +47,12 @@ from tests.py.support.pbmt_nc_selfmod_7070 import (
     RETURN_CALL_T1_VA,
     RETURN_TRAINING_LAPS,
     RVI_NOP,
+    S3_FALLTHROUGH,
+    S3_ITTAGE,
     S3_MBTB,
     S3_RAS,
+    S3_SC,
+    S3_TAGE,
     SCENARIOS,
     BpuPerfMeta,
     BranchAttribute,
@@ -253,6 +257,12 @@ class _ChainRecorder:
     def __init__(self, env, *, watched_starts: set[int], max_events: int = _MAX_CHAIN_EVENTS):
         self.env = env
         self.reader = _ProbeReader(env)
+        self._native_perf = any(
+            self.reader._fallback_read(path) is not None
+            for path in _probe_alias_candidates(_FTQ + "io_fromBpu_perfMeta_scUsed")
+        )
+        self._s2_predictions = None
+        self._ftq_predictions: dict[int, tuple[int, BpuPerfMeta]] = {}
         self.watched_starts = {int(pc) for pc in watched_starts}
         self.max_events = int(max_events)
         self.s3_events: list[dict] = []
@@ -291,22 +301,34 @@ class _ChainRecorder:
         if len(items) < self.max_events:
             items.append(item)
 
+    def _read_mbtb(self, prefix: str, saved: BpuPerfMeta | None = None) -> tuple[MbtbMetaEntry, ...]:
+        entries = []
+        for index in range(MBTB_META_COUNT):
+            bank, way = divmod(index, 5)
+            base = prefix + f"{bank}_{way}_"
+            # The VBTB way carries hit and position but no attribute through FTQ.
+            attr = None
+            attr_base = base + "attribute_"
+            if not self._native_perf and way == 4:
+                if saved is not None:
+                    attr = saved.mbtb_entries[index].attribute
+                else:
+                    attr_base = _BPU + f"s3_mbtbResult_{index}_bits_attribute_"
+            entries.append(MbtbMetaEntry(
+                raw_hit=self.read(base + "rawHit"),
+                position=self.read(base + "position"),
+                attribute=attr or BranchAttribute(
+                    branch_type=self.read(attr_base + "branchType"),
+                    ras_action=self.read(attr_base + "rasAction"),
+                ),
+            ))
+        return tuple(entries)
+
     def _read_perf(self, prefix: str) -> BpuPerfMeta:
         def r(stem: str) -> int:
             return self.read(prefix + stem)
 
-        entries = tuple(
-            MbtbMetaEntry(
-                raw_hit=r(f"mbtbMeta_entries_{bank}_{way}_rawHit"),
-                position=r(f"mbtbMeta_entries_{bank}_{way}_position"),
-                attribute=BranchAttribute(
-                    branch_type=r(f"mbtbMeta_entries_{bank}_{way}_attribute_branchType"),
-                    ras_action=r(f"mbtbMeta_entries_{bank}_{way}_attribute_rasAction"),
-                ),
-            )
-            for bank in range(2)
-            for way in range(5)
-        )
+        entries = self._read_mbtb(prefix + "mbtbMeta_entries_")
         return BpuPerfMeta(
             sc_used=r("scUsed"),
             s1_prediction_position=r("s1Prediction_cfiPosition"),
@@ -321,11 +343,55 @@ class _ChainRecorder:
             mbtb_entries=entries,
         )
 
-    def _read_s3_perf_meta(self) -> BpuPerfMeta:
-        return self._read_perf(_FTQ + "io_fromBpu_perfMeta_")
+    def _read_s3_perf_meta(self, cycle: int) -> BpuPerfMeta:
+        if self._native_perf:
+            return self._read_perf(_FTQ + "io_fromBpu_perfMeta_")
 
-    def _read_perf_queue(self, ftq_value: int) -> BpuPerfMeta:
-        return self._read_perf(_FTQ + f"perfQueue_{int(ftq_value)}_bpuPerf_")
+        # S3 retains only part of the earlier predictions in synthesis RTL.
+        assert self._s2_predictions is not None and self._s2_predictions[0] == cycle - 1
+        _, s1_position, s1_taken, s2_position = self._s2_predictions
+        taken = self.read(_BPU + "s3_taken")
+        attr = BranchAttribute(
+            self.read(_BPU + "s3_firstBlock_attribute_branchType"),
+            self.read(_BPU + "s3_firstBlock_attribute_rasAction"),
+        )
+        sc_used = sum(self.read(_BPU + f"s3_scUsed_{i}") << i for i in range(MBTB_META_COUNT))
+        # Bpu.scala s3_predictionSource priority encoder.
+        if not taken:
+            source = S3_FALLTHROUGH
+        elif attr.is_return and self.read(_BPU + "ras.io_enable"):
+            source = S3_RAS
+        elif attr.is_indirect and not (attr.ras_action & RAS_POP) and self.read(_BPU + "ittage.io_prediction_hit"):
+            source = S3_ITTAGE
+        elif attr.is_conditional:
+            first = sum(self.read(_BPU + f"s3_firstTakenBranchOH_{i}") << i for i in range(MBTB_META_COUNT))
+            source = S3_SC if first & sc_used else S3_TAGE
+        else:
+            source = S3_MBTB
+        return BpuPerfMeta(
+            sc_used=sc_used,
+            s1_prediction_position=s1_position,
+            s1_prediction_taken=s1_taken,
+            s2_prediction_position=s2_position,
+            s2_prediction_taken=self.read(_BPU + "s3_s2Predictions_0_bits_taken"),
+            s3_prediction_position=self.read(_BPU + "s3_firstBlock_cfiPosition"),
+            s3_prediction_taken=taken,
+            s3_source=source,
+            s2_override=self.read(_BPU + "s3_s2Override"),
+            s3_override=self.read(_BPU + "s3_override"),
+            mbtb_entries=self._read_mbtb(_FTQ + "io_fromBpu_meta_bits_resolveMeta_mbtb_entries_"),
+        )
+
+    def _read_perf_queue(self, flag: int, value: int) -> BpuPerfMeta:
+        if self._native_perf:
+            return self._read_perf(_FTQ + f"perfQueue_{value}_bpuPerf_")
+        # Check the physical FTQ entry independently of the S3 input snapshot.
+        saved = self._ftq_predictions.get(value)
+        assert saved is not None and saved[0] == flag, {
+            "reason": "missing_s3_generation", "ftq": (flag, value),
+        }
+        entries = self._read_mbtb(_FTQ + f"metaQueueResolve_{value}_mbtb_entries_", saved[1])
+        return replace(saved[1], mbtb_entries=entries)
 
     def _find_s3_chain(
         self,
@@ -348,7 +414,9 @@ class _ChainRecorder:
         start_pc = self.read(_BPU + "s3_startPc_dup_0_addr") << 1
         ftq_flag = self.read(_FTQ + "io_fromBpu_s3FtqPtr_flag")
         ftq_value = self.read(_FTQ + "io_fromBpu_s3FtqPtr_value")
-        perf = self._read_s3_perf_meta()
+        perf = self._read_s3_perf_meta(cycle)
+        if not self._native_perf:
+            self._ftq_predictions[ftq_value] = (ftq_flag, perf)
         perf_dict = _perf_dict(perf)
         summary = {
             "cycle": int(cycle),
@@ -357,9 +425,9 @@ class _ChainRecorder:
             "start_pc": int(start_pc),
             "ftq_flag": int(ftq_flag),
             "ftq_value": int(ftq_value),
-            "predicted_position": self.read(_BPU + "s3_prediction_cfiPosition"),
-            "predicted_branch_type": self.read(_BPU + "s3_prediction_attribute_branchType"),
-            "predicted_ras_action": self.read(_BPU + "s3_prediction_attribute_rasAction"),
+            "predicted_position": self.read(_BPU + "s3_firstBlock_cfiPosition"),
+            "predicted_branch_type": self.read(_BPU + "s3_firstBlock_attribute_branchType"),
+            "predicted_ras_action": self.read(_BPU + "s3_firstBlock_attribute_rasAction"),
             "predicted_taken": self.read(_BPU + "s3_taken"),
             "ras_enable": self.read(_BPU + "ras.io_enable"),
             "taken_mask": sum(
@@ -530,7 +598,11 @@ class _ChainRecorder:
     def _capture_redirect(self, cycle: int) -> None:
         if self.read(_FTQ + "redirect_1_valid") != 1:
             raise AssertionError("backendRedirect_valid high with redirect_1_valid low")
-        pc_hw = self.read(_FTQ + "redirect_1_bits_pc")
+        if self._native_perf:
+            pc_hw = self.read(_FTQ + "redirect_1_bits_pc")
+        else:
+            ahead = self.read(_FTQ + "aheadIdxMatch")
+            pc_hw = self.read(_FTQ + ("io_fromBackend_redirect_bits_pc" if ahead else "redirectReg_bits_pc")) >> 1
         ftq_offset = self.read(_FTQ + "redirect_1_bits_ftqOffset")
         ftq_flag = self.read(_FTQ + "redirect_1_bits_ftqIdx_flag")
         ftq_value = self.read(_FTQ + "redirect_1_bits_ftqIdx_value")
@@ -539,9 +611,13 @@ class _ChainRecorder:
         taken = self.read(_FTQ + "io_toBpu_redirect_bits_taken")
         target_halfword = self.read(_FTQ + "io_toBpu_redirect_bits_target_addr")
         actual_position = cfi_position_from_halfword_pc(pc_hw, ftq_offset)
-        rtl_cfi_position = self.read(_FTQ + "redirectCfiOffset_fullPosition")
+        if self._native_perf:
+            rtl_cfi_position = self.read(_FTQ + "redirectCfiOffset_fullPosition")
+        else:
+            cfi_pc = self.read(_FTQ + "io_toBpu_redirect_bits_cfiPc_addr")
+            rtl_cfi_position = (cfi_pc - (pc_hw & ~0xF)) & 0x1F
 
-        perf = self._read_perf_queue(ftq_value)
+        perf = self._read_perf_queue(ftq_flag, ftq_value)
         perf_dict = _perf_dict(perf)
         s3 = self._find_s3_chain(ftq_flag, ftq_value, perf, before_cycle=int(cycle))
         ras_enable = (
@@ -556,18 +632,6 @@ class _ChainRecorder:
         )
         decision = evaluate_blame(perf, branch, ras_enable=ras_enable, en=1)
 
-        rtl_mask = tuple(
-            self.read(_FTQ + f"perf_backendRedirectBlame_isMatchMask_{index}")
-            for index in range(MBTB_META_COUNT)
-        )
-        rtl_pred = self.read(_FTQ + "perf_backendRedirectBlame_pred_cfiPosition")
-        rtl_oh = self.read(_FTQ + "perf_backendRedirectBlame_matchBranchOH_enc")
-        rtl_use_sc = self.read(_FTQ + "perf_backendRedirectBlame_matchBranchUseSc")
-        rtl_blame = self.read(_FTQ + "perf_backendRedirectBlame")
-        expected_oh = (
-            0 if decision.match_branch_index is None
-            else (1 << int(decision.match_branch_index))
-        )
         consistency_errors = []
         if int(actual_position) != int(rtl_cfi_position):
             consistency_errors.append({
@@ -575,36 +639,27 @@ class _ChainRecorder:
                 "model": int(actual_position),
                 "rtl": int(rtl_cfi_position),
             })
-        if decision.match_mask != rtl_mask:
-            consistency_errors.append({
-                "field": "match_mask",
-                "model": list(decision.match_mask),
-                "rtl": list(rtl_mask),
-            })
-        if decision.bp_pred_position != int(rtl_pred):
-            consistency_errors.append({
-                "field": "pred_position",
-                "model": int(decision.bp_pred_position),
-                "rtl": int(rtl_pred),
-            })
-        if expected_oh != int(rtl_oh):
-            consistency_errors.append({
-                "field": "match_branch_oh",
-                "model": int(expected_oh),
-                "rtl": int(rtl_oh),
-            })
-        if decision.match_branch_use_sc != int(rtl_use_sc):
-            consistency_errors.append({
-                "field": "match_branch_use_sc",
-                "model": int(decision.match_branch_use_sc),
-                "rtl": int(rtl_use_sc),
-            })
-        if decision.blame != int(rtl_blame):
-            consistency_errors.append({
-                "field": "blame",
-                "model": int(decision.blame),
-                "rtl": int(rtl_blame),
-            })
+        # Synthesis builds remove the performance-only blame circuit.
+        rtl_evidence = None
+        if self._native_perf:
+            base = _FTQ + "perf_backendRedirectBlame"
+            rtl_evidence = {
+                "pred_cfi_position": self.read(base + "_pred_cfiPosition"),
+                "match_mask": [self.read(base + f"_isMatchMask_{i}") for i in range(MBTB_META_COUNT)],
+                "match_branch_oh": self.read(base + "_matchBranchOH_enc"),
+                "match_branch_use_sc": self.read(base + "_matchBranchUseSc"),
+                "blame": self.read(base),
+            }
+            expected = {
+                "pred_cfi_position": decision.bp_pred_position,
+                "match_mask": list(decision.match_mask),
+                "match_branch_oh": 0 if decision.match_branch_index is None else 1 << decision.match_branch_index,
+                "match_branch_use_sc": decision.match_branch_use_sc,
+                "blame": decision.blame,
+            }
+            for field, value in expected.items():
+                if value != rtl_evidence[field]:
+                    consistency_errors.append({"field": field, "model": value, "rtl": rtl_evidence[field]})
 
         self._append(self.redirect_events, {
             "cycle": int(cycle),
@@ -622,6 +677,7 @@ class _ChainRecorder:
             "target": int(target_halfword) << 1,
             "ras_enable": int(ras_enable),
             "perf_dict": perf_dict,
+            "metadata_source": "perfQueue" if self._native_perf else "S3 + metaQueueResolve",
             "perf_queue": {
                 **perf_dict,
                 "bp_pred_position": int(perf.bp_pred_position),
@@ -634,13 +690,7 @@ class _ChainRecorder:
                 "asserted_ret_error": decision.asserted_ret_error,
                 "asserted_legacy_pos_error": decision.asserted_legacy_pos_error,
             },
-            "rtl_blame": {
-                "pred_cfi_position": int(rtl_pred),
-                "match_mask": list(rtl_mask),
-                "match_branch_oh": int(rtl_oh),
-                "match_branch_use_sc": int(rtl_use_sc),
-                "blame": int(rtl_blame),
-            },
+            "rtl_blame": rtl_evidence,
             "rtl_consistency_errors": consistency_errors,
         })
 
@@ -694,7 +744,7 @@ class _ChainRecorder:
         )
         if not commit:
             return
-        perf = self._read_perf_queue(commit_value)
+        perf = self._read_perf_queue(commit_flag, commit_value)
         perf_dict = _perf_dict(perf)
         self._append(self.commit_events, {
             "cycle": int(cycle),
@@ -707,6 +757,7 @@ class _ChainRecorder:
             "rob_commit_flag": int(rob_flag),
             "rob_commit_value": int(rob_value),
             "perf_dict": perf_dict,
+            "metadata_source": "perfQueue" if self._native_perf else "S3 + metaQueueResolve",
             "perf_queue": {
                 **perf_dict,
                 "bp_pred_position": int(perf.bp_pred_position),
@@ -808,6 +859,8 @@ class _ChainRecorder:
             name="reset", full="Frontend_top.reset"
         ) == 1
         if self._reset_active:
+            self._ftq_predictions.clear()
+            self._s2_predictions = None
             self._s1_prev_half_after_edge = None
             self._s2_after_edge = None
             return
@@ -848,6 +901,13 @@ class _ChainRecorder:
         self._capture_train(cycle)
         if self.read(_FTQ + "io_fromBpu_meta_valid") == 1:
             self._capture_s3(cycle)
+        if not self._native_perf and self.read(_BPU + "s2_valid"):
+            self._s2_predictions = (
+                cycle,
+                self.read(_BPU + "s2_s1Predictions_0_bits_cfiPosition"),
+                self.read(_BPU + "s2_s1Predictions_0_bits_taken"),
+                self.read(_BPU + "s2_firstBlock_cfiPosition"),
+            )
         if self.read(_IFU + "s2_valid_valid") == 1:
             self._s2_after_edge = (cycle, {
                 "use_uncache": self.read(_IFU + "s2_useUncacheFetch"),
@@ -1168,7 +1228,8 @@ def _prepare_mapped_page(
     uncache._configure_exec_pmp_4k(env, base_addr=int(pa))
     uncache._configure_exec_cacheable_pma_4k(env, base_addr=int(pa))
     env.set_bp_ctrl_enable(
-        ubtb_enable=0,
+        # S1 consumes MicroBtb prediction bits even when its valid output is gated.
+        ubtb_enable=1,
         abtb_enable=0,
         mbtb_enable=1,
         tage_enable=0,
@@ -1965,6 +2026,9 @@ def _train_direct_loop(
     env.register_cycle_observer(chain.observe)
 
     def trained() -> bool:
+        # Let a training redirect recover before fence.i freezes backend commits.
+        if pbmt == uncache._PBMT_PMA and env.backend_model._has_active_wrong_path_episode():
+            return False
         return (
             any(
                 _has_raw_hit(
