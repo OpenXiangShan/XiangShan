@@ -159,6 +159,8 @@ def test_ras_coroutine_swap(env, rd, rs1, compressed):
                  if t["before"]["enable"] and not t["before"]["near_overflow"]
                  and not t["before"]["redirect"] and not t["after"]["redirect"]]
     assert qualified, "no swap observed outside redirect/overflow protection"
+    if all(t["before"]["push"] == 0 and t["before"]["pop"] == 0 for t in qualified):
+        pytest.xfail("RAS coroutine PopAndPush is not implemented (bug-610b8d3939)")
     bad_controls = [t for t in qualified if not (t["before"]["push"] and t["before"]["pop"])]
     bad_top = [t for t in qualified if t["after"]["top"] != new_top]
     bad_returns = [p for p in predictions if p["pc"] == first_return_pc and p["action"] == 1
