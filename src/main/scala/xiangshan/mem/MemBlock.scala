@@ -917,6 +917,8 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     newLoadUnits(i).io.ldin <> issueLda(i)
     io.mem_to_ooo.ldCancel(i).ld1Cancel := false.B
     io.mem_to_ooo.ldCancel(i).ld2Cancel := newLoadUnits(i).io.cancel
+    io.mem_to_ooo.ldCancel(i).ldLowConfS2 := newLoadUnits(i).io.lowConfS2
+    io.mem_to_ooo.ldCancel(i).ldLowConfS3 := newLoadUnits(i).io.lowConfS3
     io.mem_to_ooo.wakeup(i) := newLoadUnits(i).io.wakeup
     io.mem_to_ooo.vldS3WakeUp(i) := newLoadUnits(i).io.vldS3WakeUp
 

@@ -88,6 +88,7 @@ class LoadUnitS0(param: ExeUnitParams)(
     // Debug info
     val debugInfo = Output(new Bundle() {
       val pc = Output(UInt(VAddrBits.W))
+      val isFirstScalar = Output(Bool())
     })
   })
 
@@ -460,6 +461,7 @@ class LoadUnitS0(param: ExeUnitParams)(
   io.wakeup.bits := wakeup
 
   io.debugInfo.pc := uop.pc
+  io.debugInfo.isFirstScalar := scalarIssue.fire && scalarIssue.bits.accessType.isScalar() && !sink.bits.unalignHead.get
 
   /**
     *  Perf counters
@@ -1364,6 +1366,8 @@ class LoadUnitS3(param: ExeUnitParams)(
       val replayCause = Vec(LoadReplayCauses.allCauses, Bool())
       val replayCnt = UInt(XLEN.W)
       val robIdx = UInt(log2Ceil(RobSize).W)
+      val s3FirstScalarValid = Bool()
+      val s3FirstScalarPc = UInt(VAddrBits.W)
     })
   })
 
@@ -1778,6 +1782,8 @@ class LoadUnitS3(param: ExeUnitParams)(
   io.perfMdpAddr := perfMdpAddr
 
   io.debugInfo.isReplayFast := pipeIn.valid && !kill && doFastReplay
+  io.debugInfo.s3FirstScalarValid := pipeIn.valid && isScalar && endPipe && !perfIsReplayExec
+  io.debugInfo.s3FirstScalarPc := uop.pc
   io.debugInfo.isReplaySlow := lqWriteValid && cause.asUInt.orR
   io.debugInfo.isReplayRS := false.B // load never replays from RS
   io.debugInfo.isReplay := pipeIn.valid && !kill && cause.asUInt.orR
@@ -1881,6 +1887,33 @@ class LoadUnitS3(param: ExeUnitParams)(
   PerfCCT.updateInstMeta(uop.debug_seqNum, PerfCCT.InstDetail.LastReplay.id.U, timer, perfCCTReplayEn, clock, reset)
   PerfCCT.updateInstMeta(uop.debug_seqNum, PerfCCT.InstDetail.VAddress.id.U, vaddr, perfCCTRecordAddrEn, clock, reset)
   PerfCCT.updateInstMeta(uop.debug_seqNum, PerfCCT.InstDetail.PAddress.id.U, paddr, perfCCTRecordAddrEn, clock, reset)
+
+  // Plan A Stage 1 diagnostic counters: Load S3 cancel causes + PC-based 2-bit hit-confidence predictability
+  {
+    val s3ScalarValid = pipeIn.valid && isScalar && endPipe
+    val s3ActualCancel = cancel
+    val predTable = RegInit(VecInit(Seq.fill(1024)(2.U(2.W))))
+    val predIdx = uop.pc(11, 2)
+    val predCnt = predTable(predIdx)
+    val predHit = predCnt(1)
+    when(s3ScalarValid) {
+      predTable(predIdx) := Mux(s3ActualCancel,
+        Mux(predCnt === 0.U, 0.U, predCnt - 1.U),
+        Mux(predCnt === 3.U, 3.U, predCnt + 1.U)
+      )
+    }
+    XSPerfAccumulate("planA_ld_s3_total", s3ScalarValid)
+    XSPerfAccumulate("planA_ld_s3_cancel", s3ScalarValid && s3ActualCancel)
+    XSPerfAccumulate("planA_ld_s3_cancel_dm", s3ScalarValid && s3ActualCancel && cause(C_DM))
+    XSPerfAccumulate("planA_ld_s3_cancel_tm", s3ScalarValid && s3ActualCancel && cause(C_TM))
+    XSPerfAccumulate("planA_ld_s3_cancel_bc", s3ScalarValid && s3ActualCancel && cause(C_BC))
+    XSPerfAccumulate("planA_ld_s3_cancel_ff", s3ScalarValid && s3ActualCancel && cause(C_FF))
+    XSPerfAccumulate("planA_ld_s3_cancel_other", s3ScalarValid && s3ActualCancel && !(cause(C_DM) || cause(C_TM) || cause(C_BC) || cause(C_FF)))
+    XSPerfAccumulate("planA_ld_pred_true_miss", s3ScalarValid && !predHit && s3ActualCancel)
+    XSPerfAccumulate("planA_ld_pred_false_miss", s3ScalarValid && !predHit && !s3ActualCancel)
+    XSPerfAccumulate("planA_ld_pred_true_hit", s3ScalarValid && predHit && !s3ActualCancel)
+    XSPerfAccumulate("planA_ld_pred_false_hit", s3ScalarValid && predHit && s3ActualCancel)
+  }
 }
 
 class LoadUnitS4(param: ExeUnitParams)(
@@ -2034,6 +2067,8 @@ class LoadUnitIO(val param: ExeUnitParams)(implicit p: Parameters) extends XSBun
   // vector load wakeup
   val vldS3WakeUp = new VecIssueQueue.WakeUpBundle(backendParams.vpPregParams)
   val cancel = Output(Bool())
+  val lowConfS2 = Output(Bool())
+  val lowConfS3 = Output(Bool())
   val perfRobHeadPtr = Input(new RobPtr)
   val perfLqHeadPtr = Input(new LqPtr)
   val perfLqFull = Input(Bool())
@@ -2191,6 +2226,33 @@ class NewLoadUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSMo
   io.rawNukeQuery.revokeLastLastCycle := s3.io.revokeLastLastCycle
   io.rollback := s3.io.rollback
   io.cancel := s3.io.cancel
+  // Plan A3: First-Issue PC Hit-Confidence Predictor (1024-entry 2-bit saturating)
+  locally {
+    val predTable = RegInit(VecInit(Seq.fill(1024)(2.U(2.W))))
+    val s0Idx = s0.io.debugInfo.pc(11, 2)
+    val s0LowConf = s0.io.debugInfo.isFirstScalar && !predTable(s0Idx)(1)
+    val s1LowConf = RegNext(s0LowConf, false.B)
+    val s2LowConf = RegNext(s1LowConf, false.B)
+    val s3LowConf = RegNext(s2LowConf, false.B)
+    io.lowConfS2 := s2LowConf
+    io.lowConfS3 := s3LowConf
+
+    val s3FiValid = s3.io.debugInfo.s3FirstScalarValid
+    val s3FiIdx = s3.io.debugInfo.s3FirstScalarPc(11, 2)
+    val s3FiCnt = predTable(s3FiIdx)
+    val s3FiPredHit = s3FiCnt(1)
+    val s3FiCancel = s3.io.cancel
+    when(s3FiValid) {
+      predTable(s3FiIdx) := Mux(s3FiCancel,
+        Mux(s3FiCnt === 0.U, 0.U, s3FiCnt - 1.U),
+        Mux(s3FiCnt === 3.U, 3.U, s3FiCnt + 1.U)
+      )
+    }
+    XSPerfAccumulate("planA3_fi_true_miss", s3FiValid && !s3FiPredHit && s3FiCancel)
+    XSPerfAccumulate("planA3_fi_false_miss", s3FiValid && !s3FiPredHit && !s3FiCancel)
+    XSPerfAccumulate("planA3_fi_true_hit", s3FiValid && s3FiPredHit && !s3FiCancel)
+    XSPerfAccumulate("planA3_fi_false_hit", s3FiValid && s3FiPredHit && s3FiCancel)
+  }
   s3.io.perfRobHeadPtr := io.perfRobHeadPtr
   s3.io.perfLqHeadPtr := io.perfLqHeadPtr
   s3.io.perfLqFull := io.perfLqFull

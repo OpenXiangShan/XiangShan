@@ -417,6 +417,8 @@ class MemRSFeedbackIO(isVector: Boolean = false)(implicit p: Parameters) extends
 class LoadCancelIO(implicit p: Parameters) extends XSBundle {
   val ld1Cancel = Bool()
   val ld2Cancel = Bool()
+  val ldLowConfS2 = Bool()
+  val ldLowConfS3 = Bool()
 }
 
 class WfiReqBundle extends Bundle {

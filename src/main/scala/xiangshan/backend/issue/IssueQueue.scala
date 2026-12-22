@@ -467,6 +467,15 @@ class IssueQueueImp(implicit p: Parameters, params: IssueBlockParams) extends XS
     require(params.deqFuSame || params.deqFuDiff, "The 2 deq ports need to be identical or completely different")
   }
 
+  // Plan A3: First-Issue PC Hit-Confidence Selective Speculative Issue
+  val planA3AllowMask = VecInit(loadDependency.map { deps =>
+    !deps.zip(io.ldCancel).map { case (dep, lc) =>
+      (dep(0) && lc.ldLowConfS2) || (dep(1) && lc.ldLowConfS3)
+    }.reduce(_ || _)
+  }).asUInt
+  val planA3CanIssue = canIssueVec.asUInt & planA3AllowMask
+  val planA3DeqCanIssue = VecInit(deqCanIssue.map(_ & planA3AllowMask))
+
   if (params.numDeq == 2 && params.deqFuSame) {
     val subDeqPolicy = Module(new DeqPolicy())
 
@@ -475,7 +484,7 @@ class IssueQueueImp(implicit p: Parameters, params: IssueBlockParams) extends XS
     if (params.isAllComp || params.isAllSimp) {
       othersEntryOldestSel(0) := AgeDetector(numEntries = params.numEntries - params.numEnq,
         enq = othersEntryEnqSelVec.get,
-        canIssue = canIssueVec.asUInt(params.numEntries-1, params.numEnq)
+        canIssue = planA3CanIssue(params.numEntries-1, params.numEnq)
       )
       othersEntryOldestSel(1) := DontCare
 
@@ -484,7 +493,7 @@ class IssueQueueImp(implicit p: Parameters, params: IssueBlockParams) extends XS
       subDeqSelOHVec.get := subDeqPolicy.io.deqSelOHVec.map(oh => oh.bits)
     }
     else {
-      simpAgeDetectRequest.get(0) := canIssueVec.asUInt(params.numEnq + params.numSimp - 1, params.numEnq)
+      simpAgeDetectRequest.get(0) := planA3CanIssue(params.numEnq + params.numSimp - 1, params.numEnq)
       simpAgeDetectRequest.get(1) := DontCare
       simpAgeDetectRequest.get(params.numDeq) := VecInit(requestForTrans.drop(params.numEnq).take(params.numSimp)).asUInt
       if (params.numEnq == 2) {
@@ -498,7 +507,7 @@ class IssueQueueImp(implicit p: Parameters, params: IssueBlockParams) extends XS
 
       compEntryOldestSel.get(0) := AgeDetector(numEntries = params.numComp,
         enq = compEntryEnqSelVec.get,
-        canIssue = canIssueVec.asUInt(params.numEntries - 1, params.numEnq + params.numSimp)
+        canIssue = planA3CanIssue(params.numEntries - 1, params.numEnq + params.numSimp)
       )
       compEntryOldestSel.get(1) := DontCare
 
@@ -514,7 +523,7 @@ class IssueQueueImp(implicit p: Parameters, params: IssueBlockParams) extends XS
       subDeqSelOHVec.get := subDeqPolicy.io.deqSelOHVec.map(oh => Reverse(oh.bits))
     }
 
-    subDeqRequest.get := canIssueVec.asUInt & (~Cat(othersEntryOldestSel(0).bits, 0.U((params.numEnq).W))).asUInt
+    subDeqRequest.get := planA3CanIssue & (~Cat(othersEntryOldestSel(0).bits, 0.U((params.numEnq).W))).asUInt
 
     deqSelValidVec(0) := othersEntryOldestSel(0).valid || subDeqSelValidVec.get(1)
     deqSelValidVec(1) := subDeqSelValidVec.get(0)
@@ -531,13 +540,13 @@ class IssueQueueImp(implicit p: Parameters, params: IssueBlockParams) extends XS
   else {
     enqEntryOldestSel := NewAgeDetector(numEntries = params.numEnq,
       enq = VecInit(s0_doEnqSelValidVec),
-      canIssue = VecInit(deqCanIssue.map(_(params.numEnq - 1, 0)))
+      canIssue = VecInit(planA3DeqCanIssue.map(_(params.numEnq - 1, 0)))
     )
 
     if (params.isAllComp || params.isAllSimp) {
       othersEntryOldestSel := AgeDetector(numEntries = params.numEntries - params.numEnq,
         enq = othersEntryEnqSelVec.get,
-        canIssue = VecInit(deqCanIssue.map(_(params.numEntries - 1, params.numEnq)))
+        canIssue = VecInit(planA3DeqCanIssue.map(_(params.numEntries - 1, params.numEnq)))
       )
 
       deqSelValidVec.zip(deqSelOHVec).zipWithIndex.foreach { case ((selValid, selOH), i) =>
@@ -553,7 +562,7 @@ class IssueQueueImp(implicit p: Parameters, params: IssueBlockParams) extends XS
     else {
       othersEntryOldestSel := DontCare
 
-      deqCanIssue.zipWithIndex.foreach { case (req, i) =>
+      planA3DeqCanIssue.zipWithIndex.foreach { case (req, i) =>
         simpAgeDetectRequest.get(i) := req(params.numEnq + params.numSimp - 1, params.numEnq)
       }
       simpAgeDetectRequest.get(params.numDeq) := VecInit(requestForTrans.drop(params.numEnq).take(params.numSimp)).asUInt
@@ -568,7 +577,7 @@ class IssueQueueImp(implicit p: Parameters, params: IssueBlockParams) extends XS
 
       compEntryOldestSel.get := AgeDetector(numEntries = params.numComp,
         enq = compEntryEnqSelVec.get,
-        canIssue = VecInit(deqCanIssue.map(_(params.numEntries - 1, params.numEnq + params.numSimp)))
+        canIssue = VecInit(planA3DeqCanIssue.map(_(params.numEntries - 1, params.numEnq + params.numSimp)))
       )
 
       deqSelValidVec.zip(deqSelOHVec).zipWithIndex.foreach { case ((selValid, selOH), i) =>
@@ -1162,6 +1171,59 @@ class IssueQueueImp(implicit p: Parameters, params: IssueBlockParams) extends XS
       XSPerfHistogram(s"issue_datasource_noreg_hist_futype_${fuName}", deqBeforeDly.map { deq =>
         PopCount(deq.bits.dataSources.zipWithIndex.map { case (ds, j) => deq.valid && (ds.value =/= DataSource.imm) && deq.bits.fuType === t.U })
       }.reduce(_ +& _), true.B, 0, params.numDeq * params.numRegSrc + 1, 1)
+    }
+  }
+
+  // Plan A Stage 1 diagnostic counters (zero functional change)
+  {
+    val planANonSpecMask = VecInit(loadDependency.map(deps => !deps.map(_.orR).reduce(_ || _))).asUInt
+    val allExuParams = p(XSCoreParamsKey).backendParams.allExuParams
+    val portStats = (0 until params.numDeq).map { i =>
+      val deqValid = deqBeforeDly(i).valid
+      val deqDep = finalLoadDependency(i)
+      val deqSpec = deqDep.map(_.orR).reduce(_ || _)
+      val nonSpecWaiting = (deqCanIssue(i) & (~finalDeqSelOHVec(i)).asUInt & planANonSpecMask).orR
+      val deqDirectLd = finalExuSources match {
+        case Some(exuSrcs) =>
+          exuSrcs(i).map { es =>
+            es.toExuOH(params).zip(allExuParams).map { case (oh, e) =>
+              if (e.hasLoadExu) oh else false.B
+            }.fold(false.B)(_ || _)
+          }.fold(false.B)(_ || _)
+        case None => true.B
+      }
+      val c0 = deqValid && deqSpec && LoadShouldCancel(Some(deqDep), io.ldCancel)
+      val s1Valid = RegNext(deqValid && deqSpec && !c0, false.B)
+      val s1Dep = RegNext(VecInit(deqDep.map(_ << 1)), VecInit(Seq.fill(LoadPipelineWidth)(0.U(LoadDependencyWidth.W))))
+      val s1Stole = RegNext(nonSpecWaiting, false.B)
+      val s1Cascade = RegNext(!deqDirectLd, false.B)
+      val c1 = s1Valid && LoadShouldCancel(Some(s1Dep), io.ldCancel)
+      val s2Valid = RegNext(s1Valid && !c1, false.B)
+      val s2Dep = RegNext(VecInit(s1Dep.map(_ << 1)), VecInit(Seq.fill(LoadPipelineWidth)(0.U(LoadDependencyWidth.W))))
+      val s2Stole = RegNext(s1Stole, false.B)
+      val s2Cascade = RegNext(s1Cascade, false.B)
+      val c2 = s2Valid && LoadShouldCancel(Some(s2Dep), io.ldCancel)
+
+      val anyCanceled = c0 || c1 || c2
+      val stoleCanceled = (c0 && nonSpecWaiting) || (c1 && s1Stole) || (c2 && s2Stole)
+      val cascadeCanceled = (c0 && !deqDirectLd) || (c1 && s1Cascade) || (c2 && s2Cascade)
+      val directCanceled = anyCanceled && !cascadeCanceled
+      (deqValid, deqValid && !deqSpec, deqValid && deqSpec, deqValid && deqSpec && nonSpecWaiting,
+        anyCanceled, stoleCanceled, directCanceled, cascadeCanceled)
+    }
+    XSPerfAccumulate("planA_issue_total", PopCount(portStats.map(_._1)))
+    XSPerfAccumulate("planA_issue_nonspec", PopCount(portStats.map(_._2)))
+    XSPerfAccumulate("planA_issue_spec", PopCount(portStats.map(_._3)))
+    XSPerfAccumulate("planA_issue_spec_contended", PopCount(portStats.map(_._4)))
+    XSPerfAccumulate("planA_issue_spec_canceled", PopCount(portStats.map(_._5)))
+    XSPerfAccumulate("planA_port_steal_canceled", PopCount(portStats.map(_._6)))
+    XSPerfAccumulate("planA_issue_spec_canceled_direct", PopCount(portStats.map(_._7)))
+    XSPerfAccumulate("planA_issue_spec_canceled_cascade", PopCount(portStats.map(_._8)))
+    XSPerfAccumulate("planA_iq_valid_cycles", PopCount(validVec))
+    XSPerfAccumulate("planA_iq_spec_ready_cycles", PopCount(canIssueVec.asUInt & (~planANonSpecMask).asUInt))
+    XSPerfAccumulate("planA_iq_nonspec_ready_cycles", PopCount(canIssueVec.asUInt & planANonSpecMask))
+    entries.io.debugCancelSourceVec.foreach { cVec =>
+      XSPerfAccumulate("planA_iq_ldcanceled_entry_cycles", PopCount(cVec.zip(validVec).map { case (c, v) => v && c === IQCancelSource.ld }))
     }
   }
 }
