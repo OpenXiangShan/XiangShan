@@ -150,6 +150,7 @@ def run_cross_page_fault_after_wrong_path_second_page_refill(env) -> None:
     phase = ["train"]
     cfvec = []
     resolves = []
+    redirects = []
     ptw_requests = []
     ptw_responses = []
 
@@ -169,6 +170,11 @@ def run_cross_page_fault_after_wrong_path_second_page_refill(env) -> None:
                                  int(redirect.resolve_bits_mispredict[slot].value)))
 
     def capture_ptw(cycle, active_env) -> None:
+        redirect = active_env.backend_to_ftq_if
+        if int(redirect.redirect_valid.value) and phase[0] == "recovery":
+            redirects.append((cycle, int(redirect.redirect_bits_pc.value),
+                              int(redirect.redirect_bits_target.value),
+                              int(redirect.redirect_bits_backend_ipf.value)))
         ptw = active_env.ptw_if
         if int(ptw.req_0_valid.value) and int(ptw.req_0_ready.value):
             ptw_requests.append((phase[0], cycle, int(ptw.req_0_bits_vpn.value)))
@@ -214,22 +220,33 @@ def run_cross_page_fault_after_wrong_path_second_page_refill(env) -> None:
     wrong_path = [record for record in cfvec if record[0] == "recovery" and record[2] == branch_pc]
     faults = [record for record in cfvec if record[0] == "recovery" and record[2] == cross_page_pc]
     second_vpn = second_page >> 12
+    second_page_requests = [cycle for kind, cycle, vpn in ptw_requests
+                            if kind == "recovery" and vpn == second_vpn]
     pf_responses = [record for record in ptw_responses if record[0] == "recovery" and record[2:] == (second_vpn, 1, 0)]
     corrections = [record for record in resolves if record[0] == "recovery" and record[2:] == (branch_pc + 4, 0, 1)]
     assert any(record[3] == 1 for record in wrong_path), {"branch": wrong_path, "resolves": resolves[-12:]}
     assert pf_responses, {"requests": ptw_requests[-12:], "responses": ptw_responses[-12:]}
     assert corrections, {"resolves": resolves[-12:], "branch": wrong_path}
-    assert pf_responses[0][1] <= corrections[0][1], {"pf": pf_responses, "corrections": corrections}
-    assert [vpn for kind, _, vpn in ptw_requests if kind == "recovery" and vpn == second_vpn] == [second_vpn]
-    assert any(kind == "recovery" and pc == branch_pc + 4 and not pf and cycle > corrections[0][1]
+    recovery_redirects = [cycle for cycle, pc, target, ipf in redirects
+                          if pc == branch_pc and target == branch_pc + 4 and not ipf]
+    assert recovery_redirects, redirects
+    recovery_cycle = recovery_redirects[0]
+    assert not any(ipf and second_page <= pc < second_page + _PAGE_SIZE
+                   for _, pc, _, ipf in redirects), redirects
+    # The second-page request must come from the old path. Its reply can
+    # follow resolve, but the recovered instruction must reuse it.
+    assert len(second_page_requests) == 1, {"requests": ptw_requests[-12:], "redirects": redirects}
+    assert second_page_requests[0] <= recovery_cycle, {"requests": second_page_requests, "redirects": redirects}
+    assert any(kind == "recovery" and pc == branch_pc + 4 and not pf and cycle > recovery_cycle
                for kind, cycle, pc, _, pf, _ in cfvec), cfvec[-24:]
-    assert any(record[4:] == (1, 1) and record[1] > corrections[0][1] for record in faults), faults
+    assert any(record[4:] == (1, 1) and record[1] > max(recovery_cycle, pf_responses[0][1])
+               for record in faults), {"faults": faults, "pf": pf_responses, "redirects": redirects}
     assert not [
         error for error in env.get_errors()
         if not (
             error.get("kind") == "INSTR_TRANSLATION_FAULT"
             and second_page <= int(error["pc"]) < second_page + _PAGE_SIZE
-            and int(error["cycle"]) < corrections[0][1]
+            and int(error["cycle"]) <= recovery_cycle
         )
     ], env.get_errors()[:16]
 
