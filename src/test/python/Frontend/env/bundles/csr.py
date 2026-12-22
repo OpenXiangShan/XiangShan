@@ -4,7 +4,8 @@ from toffee import Bundle, Signal
 
 
 class TlbCsrBundle(Bundle):
-    OPTIONAL_SIGNAL_GROUPS = (("io_tlbCsr_priv_fenceVirt",),)
+    OPTIONAL_SIGNAL_GROUPS = (("io_tlbCsr_priv_fenceVirt",), ("io_tlbCsr_pfRefresh_enable",))
+    io_tlbCsr_pfRefresh_enable = Signal()
     io_tlbCsr_satp_mode = Signal()
     io_tlbCsr_satp_asid = Signal()
     io_tlbCsr_satp_ppn = Signal()
@@ -42,6 +43,7 @@ class TlbCsrBundle(Bundle):
 
     def drive_idle(self) -> None:
         for attr_name in (
+            "io_tlbCsr_pfRefresh_enable",
             "io_tlbCsr_satp_mode", "io_tlbCsr_satp_asid", "io_tlbCsr_satp_ppn",
             "io_tlbCsr_satp_changed", "io_tlbCsr_vsatp_mode", "io_tlbCsr_vsatp_asid",
             "io_tlbCsr_vsatp_ppn", "io_tlbCsr_vsatp_changed", "io_tlbCsr_hgatp_mode",

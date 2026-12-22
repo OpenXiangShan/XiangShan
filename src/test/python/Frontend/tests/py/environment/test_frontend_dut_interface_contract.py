@@ -260,7 +260,13 @@ def test_full_frontend_top_level_signals_match_environment_bundles() -> None:
     )
     wrapper_signals = _wrapper_logic_signal_names()
     missing_from_bundles = sorted(wrapper_signals - modelled)
-    absent_optional_names = {"io_tlbCsr_priv_fenceVirt"} - wrapper_signals
+    optional_groups = [
+        {"io_tlbCsr_priv_fenceVirt"},
+        {"io_tlbCsr_pfRefresh_enable"},
+        {f"io_backend_stallReason_reason_{i}" for i in range(8)},
+        {"io_backend_toFtq_redirect_bits_debugIsCtrl", "io_backend_toFtq_redirect_bits_debugIsMemVio"},
+    ]
+    absent_optional_names = set().union(*(group for group in optional_groups if not group & wrapper_signals))
     stale_in_bundles = sorted(modelled - wrapper_signals - absent_optional_names)
     mismatches = {}
     if missing_from_bundles:

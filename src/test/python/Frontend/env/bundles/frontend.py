@@ -37,10 +37,19 @@ class SoftPrefetchBundle(Bundle):
 
 
 class EccErrorBundle(Bundle):
+    SIGNAL_CANDIDATES = {
+        "error_valid": ("io_error_valid", "io_error_ecc_error_valid"),
+        "error_bits": ("io_error_bits_errorPaddr", "io_error_ecc_error_bits"),
+    }
+    OPTIONAL_SIGNAL_GROUPS = (("severity", "error_source"),)
     SIGNAL_BINDINGS = {
-        "error_valid": "io_error_ecc_error_valid",
-        "error_bits": "io_error_ecc_error_bits",
+        "error_valid": "io_error_valid",
+        "error_bits": "io_error_bits_errorPaddr",
+        "severity": "io_error_bits_severity",
+        "error_source": "io_error_bits_errorSource",
     }
 
     error_valid = Signal()
     error_bits = Signal()
+    severity = Signal()
+    error_source = Signal()

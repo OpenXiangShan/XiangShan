@@ -831,6 +831,18 @@ module frontend_funcov_hub #(
   );
 endmodule
 
+// FPGA builds prune the topdown pipeline. Unknown sidebands must not
+// classify a redirect or qualify a full-payload stability observation.
+`ifdef FRONTEND_FUNCOV_HAS_TOPDOWN
+  `define FRONTEND_FUNCOV_CTRL_DEBUG io_backend_toFtq_redirect_bits_debugIsCtrl
+  `define FRONTEND_FUNCOV_MEM_DEBUG io_backend_toFtq_redirect_bits_debugIsMemVio
+  `define FRONTEND_FUNCOV_TOPDOWN_REASON io_toIBuffer_bits_topdown_reason
+`else
+  `define FRONTEND_FUNCOV_CTRL_DEBUG 1'bx
+  `define FRONTEND_FUNCOV_MEM_DEBUG 1'bx
+  `define FRONTEND_FUNCOV_TOPDOWN_REASON 7'bx
+`endif
+
 bind Frontend frontend_funcov_hub #(
   .BOUNDARY_PC_BITS($bits(_inner_icache_io_itlb_req_bits_vaddr) + 1),
   .BOUNDARY_PADDR_BITS($bits(_inner_itlb_io_requestor_0_resp_bits_paddr_0)),
@@ -1090,28 +1102,28 @@ bind Frontend frontend_funcov_hub #(
   .ifed_ptw_req_ready(io_ptw_req_0_ready),
   .ifed_ptw_req_vpn(io_ptw_req_0_bits_vpn),
   .ifed_ptw_req_s2xlate(io_ptw_req_0_bits_s2xlate),
-  .ifed_ptw_filter_resp_valid(_inner_itlbRepeater2_io_tlb_resp_valid),
+  .ifed_ptw_filter_resp_valid(inner_itlbRepeater1.ptwRespValid),
   .ifed_ptw_filter_match_vec({
-    inner_itlbRepeater1.ptwResp_OldMatchVec_7,
-    inner_itlbRepeater1.ptwResp_OldMatchVec_6,
-    inner_itlbRepeater1.ptwResp_OldMatchVec_5,
-    inner_itlbRepeater1.ptwResp_OldMatchVec_4,
-    inner_itlbRepeater1.ptwResp_OldMatchVec_3,
-    inner_itlbRepeater1.ptwResp_OldMatchVec_2,
-    inner_itlbRepeater1.ptwResp_OldMatchVec_1,
-    inner_itlbRepeater1.ptwResp_OldMatchVec_0
+    inner_itlbRepeater1.PTWFilterEntry.ptwResp_EntryMatchVec_7,
+    inner_itlbRepeater1.PTWFilterEntry.ptwResp_EntryMatchVec_6,
+    inner_itlbRepeater1.PTWFilterEntry.ptwResp_EntryMatchVec_5,
+    inner_itlbRepeater1.PTWFilterEntry.ptwResp_EntryMatchVec_4,
+    inner_itlbRepeater1.PTWFilterEntry.ptwResp_EntryMatchVec_3,
+    inner_itlbRepeater1.PTWFilterEntry.ptwResp_EntryMatchVec_2,
+    inner_itlbRepeater1.PTWFilterEntry.ptwResp_EntryMatchVec_1,
+    inner_itlbRepeater1.PTWFilterEntry.ptwResp_EntryMatchVec_0
   }),
   .ifed_ptw_filter_match_vpn({
-    inner_itlbRepeater1.vpn_7, inner_itlbRepeater1.vpn_6,
-    inner_itlbRepeater1.vpn_5, inner_itlbRepeater1.vpn_4,
-    inner_itlbRepeater1.vpn_3, inner_itlbRepeater1.vpn_2,
-    inner_itlbRepeater1.vpn_1, inner_itlbRepeater1.vpn_0
+    inner_itlbRepeater1.PTWFilterEntry.vpn_7, inner_itlbRepeater1.PTWFilterEntry.vpn_6,
+    inner_itlbRepeater1.PTWFilterEntry.vpn_5, inner_itlbRepeater1.PTWFilterEntry.vpn_4,
+    inner_itlbRepeater1.PTWFilterEntry.vpn_3, inner_itlbRepeater1.PTWFilterEntry.vpn_2,
+    inner_itlbRepeater1.PTWFilterEntry.vpn_1, inner_itlbRepeater1.PTWFilterEntry.vpn_0
   }),
-  .ifed_ptw_filter_resp_s2xlate(_inner_itlbRepeater2_io_tlb_resp_bits_s2xlate),
-  .ifed_ptw_filter_resp_s1_pf(_inner_itlbRepeater2_io_tlb_resp_bits_s1_pf),
-  .ifed_ptw_filter_resp_s1_af(_inner_itlbRepeater2_io_tlb_resp_bits_s1_af),
-  .ifed_ptw_filter_resp_s2_gpf(_inner_itlbRepeater2_io_tlb_resp_bits_s2_gpf),
-  .ifed_ptw_filter_resp_s2_gaf(_inner_itlbRepeater2_io_tlb_resp_bits_s2_gaf),
+  .ifed_ptw_filter_resp_s2xlate(inner_itlbRepeater1.ptwResp_s2xlate),
+  .ifed_ptw_filter_resp_s1_pf(inner_itlbRepeater1.ptwResp_s1_pf),
+  .ifed_ptw_filter_resp_s1_af(inner_itlbRepeater1.ptwResp_s1_af),
+  .ifed_ptw_filter_resp_s2_gpf(inner_itlbRepeater1.ptwResp_s2_gpf),
+  .ifed_ptw_filter_resp_s2_gaf(inner_itlbRepeater1.ptwResp_s2_gaf),
   .ifed_ptw_filter_flush(inner_itlbRepeater1._flush_delay_io_out),
   .ifed_icache_d_valid(auto_inner_icache_client_out_d_valid),
   .ifed_icache_d_denied(auto_inner_icache_client_out_d_bits_denied),
@@ -1341,8 +1353,8 @@ bind Frontend frontend_funcov_hub #(
   .rfr_backend_redirect_iaf(io_backend_toFtq_redirect_bits_backendIAF),
   .rfr_backend_redirect_ipf(io_backend_toFtq_redirect_bits_backendIPF),
   .rfr_backend_redirect_igpf(io_backend_toFtq_redirect_bits_backendIGPF),
-  .rfr_backend_redirect_is_ctrl(io_backend_toFtq_redirect_bits_debugIsCtrl),
-  .rfr_backend_redirect_is_mem_vio(io_backend_toFtq_redirect_bits_debugIsMemVio),
+  .rfr_backend_redirect_is_ctrl(`FRONTEND_FUNCOV_CTRL_DEBUG),
+  .rfr_backend_redirect_is_mem_vio(`FRONTEND_FUNCOV_MEM_DEBUG),
   .rfr_ftq_idx_ahead_valid(io_backend_toFtq_ftqIdxAhead_valid),
   .rfr_ftq_idx_ahead_flag(io_backend_toFtq_ftqIdxAhead_bits_flag),
   .rfr_ftq_idx_ahead_value(io_backend_toFtq_ftqIdxAhead_bits_value),
@@ -1781,7 +1793,7 @@ bind Frontend frontend_ifu_redirect_priority_funcov u_ifu_redirect_priority_func
     inner_ifu.s1_prevIBufEnqPtrDup_dup_0_value == 6'd0),
   .ifu_redirect_cleared(!inner_ftq.ifuRedirect_valid && !inner_ftq.ifuResolve_valid),
   .finished_response_flush({
-    inner_icache.mainPipe.s1_bpuFlush && !inner_icache.mainPipe.io_flush,
+    inner_icache.mainPipe.s1_flush && !inner_icache.mainPipe.io_flush,
     inner_icache.mainPipe.io_flush && inner_ftq.backendRedirect_valid
   } & {2{inner_icache.mainPipe._s1_fire_T && !inner_icache.mainPipe.s1_isMmio &&
     inner_ifu.io_fromICache_req_bits_info_0_icacheMeta_exception_value == 3'd0 &&
@@ -2041,7 +2053,7 @@ bind Frontend frontend_ifu_cfvec_funcov u_ifu_cfvec_funcov (
   .backend_redirect_offset(io_backend_toFtq_redirect_bits_ftqOffset),
   .backend_redirect_pc(io_backend_toFtq_redirect_bits_pc[50:1]),
   .backend_redirect_target(io_backend_toFtq_redirect_bits_target[50:1]),
-  .backend_redirect_cfi({io_backend_toFtq_redirect_bits_debugIsCtrl,
+  .backend_redirect_cfi({`FRONTEND_FUNCOV_CTRL_DEBUG,
     io_backend_toFtq_redirect_bits_attribute_branchType, io_backend_toFtq_redirect_bits_attribute_rasAction}),
   .ftq_backend_redirect({inner_ftq.backendRedirect_valid,
     inner_ftq.resolveQueue_io_backendRedirectPtr_flag, inner_ftq.resolveQueue_io_backendRedirectPtr_value,
@@ -2281,19 +2293,18 @@ bind Frontend frontend_fetch_path_funcov u_fetch_path_funcov (
     inner_icache.prefetcher.s1_ftqIdx_value, inner_icache.prefetcher.s1_req_0_startVAddr_addr}),
   .target_translation_ppn(inner_icache.prefetcher.io_wayLookupWrite_bits_blocks_0_bits_entry_pTag),
   .target_walk_request(inner_icache.prefetcher.s1_valid && !inner_icache.prefetcher.s1_flush &&
-    inner_itlb.io_ptw_req_0_valid && inner_itlb.io_ptw_req_0_ready && inner_itlb.io_ptw_req_0_bits_s2xlate == 2'd0 &&
+    inner_itlb.io_ptw_req_0_valid && inner_itlb.io_ptw_req_0_bits_s2xlate == 2'd0 &&
     inner_itlb.io_ptw_req_0_bits_vpn == inner_icache.prefetcher.s1_req_0_startVAddr_addr[48:11]),
   .target_prefetch_flushed(inner_icache.prefetcher.s1_valid && inner_icache.prefetcher.s1_flush),
   .walk_pipeline_flush(inner_itlbRepeater1._flush_delay_io_out || inner_itlbRepeater2._delay_io_out),
-  .filter_enqueue(inner_itlbRepeater1.do_enq),
-  .filter_enqueue_stage_one(!inner_itlbRepeater1.tlb_req_flushed_0 &&
-    inner_itlbRepeater1.tlb_req_0_bits_r_s2xlate == 2'd0),
-  .filter_enqueue_slot(inner_itlbRepeater1.enqPtr),
-  .filter_enqueue_vpn(inner_itlbRepeater1.tlb_req_0_bits_r_vpn),
-  .filter_advance_issue(inner_itlbRepeater1.do_iss),
+  .filter_enqueue(inner_itlbRepeater1.PTWFilterEntry.enqvalid_0),
+  .filter_enqueue_stage_one(inner_itlbRepeater1.io_tlb_req_0_bits_s2xlate == 2'd0),
+  .filter_enqueue_slot(inner_itlbRepeater1.PTWFilterEntry.enqidx_0),
+  .filter_enqueue_vpn(inner_itlbRepeater1.io_tlb_req_0_bits_vpn),
+  .filter_advance_issue(inner_itlbRepeater1.io_ptw_req_0_valid && inner_itlbRepeater1.io_ptw_req_0_ready),
   .filter_issue(inner_itlbRepeater1.io_ptw_req_0_valid && inner_itlbRepeater1.io_ptw_req_0_ready &&
     inner_itlbRepeater1.io_ptw_req_0_bits_s2xlate == 2'd0),
-  .filter_issue_slot(inner_itlbRepeater1.issPtr),
+  .filter_issue_slot(inner_itlbRepeater1.PTWFilterEntry.issueindex),
   .filter_issue_vpn(inner_itlbRepeater1.io_ptw_req_0_bits_vpn),
   .external_walk_request(io_ptw_req_0_valid && io_ptw_req_0_ready),
   .external_walk_vpn(io_ptw_req_0_bits_vpn),
@@ -2314,11 +2325,11 @@ bind Frontend frontend_fetch_path_funcov u_fetch_path_funcov (
     io_ptw_resp_bits_s1_ppn_low_4, io_ptw_resp_bits_s1_ppn_low_3,
     io_ptw_resp_bits_s1_ppn_low_2, io_ptw_resp_bits_s1_ppn_low_1,
     io_ptw_resp_bits_s1_ppn_low_0}),
-  .filter_response_slots(inner_itlbRepeater1.io_ptw_resp_valid ? {
-    inner_itlbRepeater1.ptwResp_OldMatchVec_7, inner_itlbRepeater1.ptwResp_OldMatchVec_6,
-    inner_itlbRepeater1.ptwResp_OldMatchVec_5, inner_itlbRepeater1.ptwResp_OldMatchVec_4,
-    inner_itlbRepeater1.ptwResp_OldMatchVec_3, inner_itlbRepeater1.ptwResp_OldMatchVec_2,
-    inner_itlbRepeater1.ptwResp_OldMatchVec_1, inner_itlbRepeater1.ptwResp_OldMatchVec_0} : 8'b0),
+  .filter_response_slots(inner_itlbRepeater1.ptwRespValid ? {
+    inner_itlbRepeater1.PTWFilterEntry.ptwResp_EntryMatchVec_7, inner_itlbRepeater1.PTWFilterEntry.ptwResp_EntryMatchVec_6,
+    inner_itlbRepeater1.PTWFilterEntry.ptwResp_EntryMatchVec_5, inner_itlbRepeater1.PTWFilterEntry.ptwResp_EntryMatchVec_4,
+    inner_itlbRepeater1.PTWFilterEntry.ptwResp_EntryMatchVec_3, inner_itlbRepeater1.PTWFilterEntry.ptwResp_EntryMatchVec_2,
+    inner_itlbRepeater1.PTWFilterEntry.ptwResp_EntryMatchVec_1, inner_itlbRepeater1.PTWFilterEntry.ptwResp_EntryMatchVec_0} : 8'b0),
   .itlb_refill(`FRONTEND_FUNCOV_ITLB_PAGE.io_w_valid),
   .itlb_refill_way(`FRONTEND_FUNCOV_ITLB_PAGE.io_w_bits_wayIdx),
   .itlb_refill_mapping({`FRONTEND_FUNCOV_ITLB_PAGE.io_w_bits_data_s1_entry_v, `FRONTEND_FUNCOV_ITLB_PAGE.io_w_bits_data_s2xlate,
@@ -2606,7 +2617,7 @@ bind Frontend frontend_ftq_two_fetch_funcov u_ftq_two_fetch_funcov (
   .backend_redirect(io_backend_toFtq_redirect_valid),
   .backend_redirect_half_pc(io_backend_toFtq_redirect_bits_target[50:1]),
   .main_s0_fire(inner_icache.mainPipe.s0_fire),
-  .main_s0_bpu_flush(inner_icache.mainPipe.s0_bpuFlush),
+  .main_s0_bpu_flush(inner_icache.mainPipe.s0_flush && !inner_icache.mainPipe.io_flush),
   .main_real_two(inner_icache.mainPipe.s0_realTwoFetchValid),
   .data_read_fire(inner_icache.mainPipe.io_dataRead_req_valid && inner_icache.mainPipe.io_dataRead_req_ready),
   .data_read_second(inner_icache.mainPipe.io_dataRead_req_bits_1_valid),
@@ -2629,7 +2640,8 @@ bind Frontend frontend_ftq_two_fetch_funcov u_ftq_two_fetch_funcov (
   .way_itlb_exception({
     |inner_icache.mainPipe.io_fromWayLookup_bits_wayLookupInfo_1_bits_exceptionEntry_itlbException_value,
     |inner_icache.mainPipe.io_fromWayLookup_bits_wayLookupInfo_0_bits_exceptionEntry_itlbException_value}),
-  .way_empty(inner_icache.wayLookup.io_perf_empty),
+  .way_empty(inner_icache.wayLookup.readPtr_flag == inner_icache.wayLookup.writePtr_flag &&
+    inner_icache.wayLookup.readPtr_value == inner_icache.wayLookup.writePtr_value),
   .way_write_fire(inner_icache.wayLookup.io_write_valid && inner_icache.wayLookup.io_write_ready),
   .way_write_pair(inner_icache.wayLookup.io_write_bits_blocks_1_valid),
   .way_write_ptr({inner_icache.wayLookup.writePtr_flag, inner_icache.wayLookup.writePtr_value}),
@@ -2879,8 +2891,8 @@ bind Frontend frontend_ifu_cacheable_cfi_funcov u_ifu_cacheable_cfi_funcov (
   .ftq_pc_write(io_backend_fromFtq_wen_0),
   .ftq_pc_write_index(io_backend_fromFtq_ftqIdx_0),
   .backend_redirect(io_backend_toFtq_redirect_valid),
-  .backend_control_redirect(io_backend_toFtq_redirect_bits_debugIsCtrl &&
-    !io_backend_toFtq_redirect_bits_debugIsMemVio && !u_ifu_cfvec_funcov.backend_redirect_flushes_source &&
+  .backend_control_redirect(`FRONTEND_FUNCOV_CTRL_DEBUG &&
+    !`FRONTEND_FUNCOV_MEM_DEBUG && !u_ifu_cfvec_funcov.backend_redirect_flushes_source &&
     !u_ifu_cfvec_funcov.backend_redirect_has_fetch_fault),
   .backend_branch_type(io_backend_toFtq_redirect_bits_attribute_branchType),
   .backend_taken(u_ifu_cfvec_funcov.backend_redirect_taken),
@@ -4458,7 +4470,7 @@ bind Ifu frontend_ifu_compact_funcov u_ifu_compact_funcov (
   .output_exception_mask(io_toIBuffer_bits_exceptionMask),
   .output_exception(io_toIBuffer_bits_exceptionType_value),
   .output_capacity_hint(io_toIBuffer_bits_prevInstrCount),
-  .output_topdown_reason(io_toIBuffer_bits_topdown_reason),
+  .output_topdown_reason(`FRONTEND_FUNCOV_TOPDOWN_REASON),
   .wb_valid(wbValid),
   .wb_enable(wbEnable),
   .wb_redirect(wbRedirect_valid),
@@ -5157,3 +5169,7 @@ bind Frontend frontend_mmio_v3_direct_funcov u_mmio_v3_direct_funcov (
   .second_page_exec_not_illegal(
     u_ifu_cfvec_funcov.delivered_first_page_iaf_with_executable_successor)
 );
+
+`undef FRONTEND_FUNCOV_CTRL_DEBUG
+`undef FRONTEND_FUNCOV_MEM_DEBUG
+`undef FRONTEND_FUNCOV_TOPDOWN_REASON

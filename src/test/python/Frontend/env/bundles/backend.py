@@ -36,6 +36,7 @@ class BackendCfVecBundle(Bundle):
 
 
 class BackendStatusBundle(Bundle):
+    OPTIONAL_SIGNAL_GROUPS = (("stall_reason",),)
     SIGNAL_BINDINGS = {
         "backend_empty": "io_backend_backendEmpty",
     }
@@ -96,6 +97,8 @@ class BackendFromIfuBundle(Bundle):
 
 
 class BackendToFtqBundle(Bundle):
+    # FPGA builds prune the topdown debug inputs together.
+    OPTIONAL_SIGNAL_GROUPS = (("redirect_bits_debug_is_ctrl", "redirect_bits_debug_is_mem_vio"),)
     SIGNAL_BINDINGS = {
         "redirect_valid": "io_backend_toFtq_redirect_valid",
         "redirect_bits_ftq_idx_flag": "io_backend_toFtq_redirect_bits_ftqIdx_flag",

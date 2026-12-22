@@ -163,10 +163,9 @@ module frontend_fetch_path_funcov (
   logic target_translation_matches_s0;
   typedef enum logic [3:0] {
     WALK_IDLE, FILTER_QUEUED, REPEATER_QUEUED, EXTERNAL_PENDING,
-    WAIT_FILTER_RESPONSE, WAIT_REFILL, WAIT_ITLB_READ, WAIT_WAY_LOOKUP, WALK_TRANSLATION_USED
+    WAIT_REPEATER_RESPONSE, WAIT_REFILL, WAIT_ITLB_READ, WAIT_WAY_LOOKUP, WALK_TRANSLATION_USED
   } walk_state_t;
   walk_state_t walk_state;
-  logic preceding_target_walk;
   logic [2:0] target_filter_slot;
   logic [15:0] external_walks_pending;
   logic external_walk_count_valid;
@@ -403,7 +402,9 @@ module frontend_fetch_path_funcov (
     (source_fenced || fence_cleared_owner) && !fence_valid && !icache_flush && !walk_pipeline_flush &&
     !(target_prefetch_flushed && walk_owner_current && walk_state != WALK_TRANSLATION_USED) &&
     !checker_redirect && recovery_failed === 1'b0;
-  wire target_filter_enqueue = preceding_target_walk && filter_enqueue && filter_enqueue_stage_one &&
+  // PTWFilterEntry allocates directly from the always-ready ITLB request.
+  wire target_filter_enqueue = target_walk_request && walk_owner_current && !target_accepted_by_ifu &&
+    filter_enqueue && filter_enqueue_stage_one &&
     filter_enqueue_vpn == target_vpn;
   wire target_filter_issue = filter_issue && filter_issue_vpn == target_vpn &&
     filter_issue_slot == target_filter_slot;
@@ -426,7 +427,7 @@ module frontend_fetch_path_funcov (
   wire target_external_response = external_host_response &&
     response_mapping.pbmt == 2'd1 && (response_mapping.global_mapping || response_mapping.asid == host_asid) &&
     covers_vpn(response_vpn_range, target_vpn);
-  wire matching_target_refill = itlb_refill && itlb_refill_way < 6'd48 &&
+  wire matching_target_refill = filter_response_slots[target_filter_slot] && itlb_refill && itlb_refill_way < 6'd48 &&
     itlb_refill_mapping == target_walk_mapping;
   wire itlb_slot_t refill_mapping = target_walk_mapping;
   wire [35:0] refill_ppn = translated_ppn(refill_mapping, target_vpn);
@@ -687,11 +688,9 @@ module frontend_fetch_path_funcov (
   always_ff @(posedge clock) begin
     if (reset || follow_target_walk !== 1'b1) begin
       walk_state <= WALK_IDLE;
-      preceding_target_walk <= 1'b0;
       preceding_target_refill <= 1'b0;
       target_walk_overlapped <= 1'b0;
     end else begin
-      preceding_target_walk <= target_walk_request && walk_owner_current && !target_accepted_by_ifu;
       preceding_target_refill <= walk_state == WAIT_REFILL && matching_target_refill;
       case (walk_state)
         WALK_IDLE: if (target_filter_enqueue) begin
@@ -714,7 +713,7 @@ module frontend_fetch_path_funcov (
               walk_state <= EXTERNAL_PENDING;
             end else if (target_external_response) begin
               target_walk_mapping <= external_walk_mapping;
-              walk_state <= WAIT_FILTER_RESPONSE;
+              walk_state <= WAIT_REPEATER_RESPONSE;
             end else walk_state <= WALK_IDLE;
           end
         end
@@ -724,12 +723,13 @@ module frontend_fetch_path_funcov (
           else if (external_response_owned && external_pending_response_matches[target_external_slot]) begin
             if (target_external_response) begin
               target_walk_mapping <= external_walk_mapping;
-              walk_state <= WAIT_FILTER_RESPONSE;
+              walk_state <= WAIT_REPEATER_RESPONSE;
             end else walk_state <= WALK_IDLE;
           end
         end
-        WAIT_FILTER_RESPONSE:
-          walk_state <= filter_response_slots[target_filter_slot] === 1'b1 ? WAIT_REFILL : WALK_IDLE;
+        // PTWRepeaterNB and PTWFilter each register the response. Entry match
+        // and the ITLB storage write occur together on the second cycle.
+        WAIT_REPEATER_RESPONSE: walk_state <= target_filter_slot_reused ? WALK_IDLE : WAIT_REFILL;
         WAIT_REFILL: begin
           if (matching_target_refill) begin
             target_refill_way <= itlb_refill_way;
