@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+from toffee.bundle import DummySignal
+
 from env.core.transactions import BackendRedirectClass, RedirectTxn
 from env.runtime.frontend_init import FrontendInitConfig, InitCallback, initialize_frontend
 from env.sequences import (
@@ -87,8 +89,14 @@ def _capture_backend_fault_recovery(env) -> dict[str, list[dict]]:
                     "backend_iaf": int(ctrl.redirect_bits_backend_iaf.value),
                     "backend_ipf": int(ctrl.redirect_bits_backend_ipf.value),
                     "backend_igpf": int(ctrl.redirect_bits_backend_igpf.value),
-                    "debug_is_ctrl": int(ctrl.redirect_bits_debug_is_ctrl.value),
-                    "debug_is_mem_vio": int(ctrl.redirect_bits_debug_is_mem_vio.value),
+                    **{
+                        name: int(pin.value)
+                        for name, pin in (
+                            ("debug_is_ctrl", ctrl.redirect_bits_debug_is_ctrl),
+                            ("debug_is_mem_vio", ctrl.redirect_bits_debug_is_mem_vio),
+                        )
+                        if not isinstance(pin, DummySignal)
+                    },
                 }
             )
 
@@ -272,8 +280,7 @@ def _run_backend_fault_redirect_recovery(
         "ftq_offset": source["ftq_offset"],
         "level": 1,
         **expected_fault_encoding,
-        "debug_is_ctrl": 0,
-        "debug_is_mem_vio": 0,
+        **{name: 0 for name in ("debug_is_ctrl", "debug_is_mem_vio") if name in redirect},
     }
 
     if reuses_source_ftq:

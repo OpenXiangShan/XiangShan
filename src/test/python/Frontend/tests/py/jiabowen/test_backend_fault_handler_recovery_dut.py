@@ -132,7 +132,7 @@ def test_backend_fault_handler_redirect_recovers_main_fetch(
         "ftq_flag": source["ftq_flag"], "ftq_value": source["ftq_value"],
         "ftq_offset": source["ftq_offset"], "level": 1,
         "backend_iaf": 0, "backend_ipf": 0, "backend_igpf": 0,
-        "debug_is_ctrl": 0, "debug_is_mem_vio": 0,
+        **{name: 0 for name in ("debug_is_ctrl", "debug_is_mem_vio") if name in redirect},
     }
     rfr._wait_for_main_fetch_recovery_after_redirect(env, fetches)
     faults._wait_until(

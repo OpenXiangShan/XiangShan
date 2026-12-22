@@ -5,6 +5,7 @@ from __future__ import annotations
 import random
 from typing import Sequence
 
+from env.core.transactions import BackendRedirectClass
 from env.support import PcMapping, RandomPc, random_pc
 from env.support.rvc_decoder import expand_rvc
 from tests.py.support.dut_support import _assert_observed_instrs, _wait_for_resp_delta
@@ -260,7 +261,17 @@ def _run_uncache_page_tail_rvi_need_resend_rechecks_next_page(
     # half cannot leak into the redirected path.
     observations_before_redirect = len(env.monitor.observations)
     redirect_queued_cycle = int(env.current_cycle)
-    _force_redirect_to(env, redirect_target)
+    # Bind the redirect to the delivered non-CFI so the MMIO commit can retire.
+    env.backend_model.inject_redirect_from_cfvec(
+        source_pc=pc,
+        source_ftq_flag=None,
+        source_ftq_value=None,
+        source_ftq_offset=None,
+        target_pc=redirect_target,
+        reason="uncache_page_tail_recovery",
+        redirect_class=BackendRedirectClass.MEMORY_VIOLATION,
+        delay_cycles=0,
+    )
     assert _wait_for_observed_pc(env, redirect_target, max_cycles=5000)
     redirect_samples = [
         sample for sample in prev_half_samples if int(sample["cycle"]) >= redirect_queued_cycle

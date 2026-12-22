@@ -1353,11 +1353,13 @@ def test_second_line_miss_requires_a_live_disjoint_dual():
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_icache_dual_second_line_fault_keeps_first_prefix(env, denied, exception):
     samples = _register_mainpipe_observer(env)
-    _load_two_fetch_loop(env, _DUAL_BASE)
+    # Place the first block of each trained pair in the upper half of a line.
+    base = _DUAL_BASE + 32
+    _load_two_fetch_loop(env, base)
     env.icache_agent.configure(hit_latency=8, miss_latency=8, miss_rate=1.0, seed=0x2524)
-    env.initialize(reset_vector=_DUAL_BASE, bare_mode=True, reset_cycles=20)
+    env.initialize(reset_vector=base, bare_mode=True, reset_cycles=20)
     env.monitor.clear()
-    env.monitor.set_expected_pc(_DUAL_BASE)
+    env.monitor.set_expected_pc(base)
     assert _run_until(env, lambda: any(
         item["pattern"] == "hit_hit" and item["req1_addr"] == item["req0_addr"] + 32
         and item["req0_addr"] % 64 == 32 for item in _completed_dual_transactions(samples)
