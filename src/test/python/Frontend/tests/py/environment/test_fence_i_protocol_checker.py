@@ -2,6 +2,9 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+from toffee.bundle import DummySignal
+
 from env.checkers.fence_i_protocol_checker import FenceIProtocolChecker
 from env.core.backend_model import BackendModel
 from env.runtime.dut_factory import FakeDUTFrontend
@@ -154,6 +157,23 @@ def test_fence_i_checker_rejects_auto_marker_without_fence_redirect() -> None:
     checker.on_clock_edge(11, SimpleNamespace(redirect={"valid": 0}))
 
     assert [error["reason"] for error in checker.get_errors()] == ["orphan_fencei"]
+
+
+@pytest.mark.parametrize("exported", [True, False])
+def test_fence_i_checks_redirect_class_only_on_exported_debug_pin(exported):
+    env, checker = _driver_env(require_internal_probes=False)
+    env.backend_to_ftq_if.redirect_bits_debug_is_ctrl = Signal() if exported else DummySignal()
+    _, payload = _queue_and_drive(env, checker)
+    env.clock_reset.io_fencei.value = 1
+    checker.on_clock_edge(12, _snapshot(payload, valid=0))
+    env.clock_reset.io_fencei.value = 0
+    snapshot = _snapshot(payload)
+    snapshot.redirect["debug_is_ctrl"] = 0
+    checker.on_clock_edge(13, snapshot)
+    if exported:
+        assert checker.get_errors()[0]["reasons"] == ["redirect_class_mismatch"]
+    else:
+        assert checker.get_errors() == []
 
 
 def test_fence_i_checker_rejects_transaction_without_backend_redirect() -> None:

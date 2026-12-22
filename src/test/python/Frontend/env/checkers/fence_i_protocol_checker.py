@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import asdict
 from typing import Callable, Dict, Optional
 
+from toffee.bundle import DummySignal
+
 from ..core.transactions import BackendRedirectClass, FenceITransaction
 from ..support.signal_utils import read_first_signal
 
@@ -216,7 +218,9 @@ class FenceIProtocolChecker:
         if level != int(transaction.redirect_level):
             reasons.append("redirect_level_mismatch")
         expected_is_ctrl = int(transaction.redirect_class is BackendRedirectClass.CONTROL_FLOW)
-        if debug_is_ctrl != expected_is_ctrl:
+        # The drive payload is checked even when RTL omits the optional debug pins.
+        ctrl_pin = getattr(self.env.backend_to_ftq_if, "redirect_bits_debug_is_ctrl", None)
+        if not isinstance(ctrl_pin, DummySignal) and debug_is_ctrl != expected_is_ctrl:
             reasons.append("redirect_class_mismatch")
         if transaction.source_pc is not None and int(top_pc) != int(transaction.source_pc):
             reasons.append("source_pc_mismatch")
