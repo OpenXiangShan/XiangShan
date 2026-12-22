@@ -45,7 +45,7 @@ class ICache()(implicit p: Parameters) extends LazyModule with HasICacheParamete
       // distinguish between i/d cache
       ReqSourceField(),
       // tell L2 back type is main memory
-      MemBackTypeMMField()
+      MemBackTypeMMField(),
       SsqosidField(),
     ) ++
       // resolve aliasing, refer to comments on AliasTagBits in trait HasICacheParameters
