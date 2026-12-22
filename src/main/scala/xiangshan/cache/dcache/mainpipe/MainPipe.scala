@@ -32,7 +32,6 @@ import xiangshan.mem.{L1PrefetchReq, skidBuffer}
 
 class MainPipeReq(implicit p: Parameters) extends DCacheBundle {
   val qos = new xiangshan.QosTag
-  val qosCounted = Bool()
   val miss = Bool() // only amo miss will refill in main pipe
   val miss_id = UInt(log2Up(cfg.nMissEntries).W)
   val miss_param = UInt(TLPermissions.bdWidth.W)
@@ -104,7 +103,6 @@ class MainPipeReq(implicit p: Parameters) extends DCacheBundle {
     req.source := STORE_SOURCE.U
     req.cmd := store.cmd
     req.qos := store.qos
-    req.qosCounted := store.qosCounted
     req.addr := store.addr
     req.vaddr := store.vaddr
     req.store_data := store.data

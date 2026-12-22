@@ -452,7 +452,6 @@ class DCacheWordReq(implicit p: Parameters) extends DCacheBundle
 // memory request in word granularity(store)
 class DCacheLineReq(implicit p: Parameters) extends DCacheBundle
 {
-  val qosCounted = Bool()
   val qos = new xiangshan.QosTag
   val cmd    = UInt(M_SZ.W)
   val vaddr  = UInt(VAddrBits.W)

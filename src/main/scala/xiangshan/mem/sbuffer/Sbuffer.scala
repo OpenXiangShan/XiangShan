@@ -845,7 +845,6 @@ class Sbuffer(
   io.dcache.req.bits.id := sbuffer_out_s1_evictionIdx
   io.dcache.req.bits.ntl := ntl(sbuffer_out_s1_evictionIdx)
   io.dcache.req.bits.qos := qos(sbuffer_out_s1_evictionIdx)
-  io.dcache.req.bits.qosCounted := RegEnable(stateVec(sbuffer_out_s0_evictionIdx).w_timeout, sbuffer_out_s0_fire)
 
   XSDebug(sbuffer_out_s1_fire,
     p"send buf [$sbuffer_out_s1_evictionIdx] to Dcache, req fire\n"
