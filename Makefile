@@ -382,7 +382,6 @@ FRONTEND_WAVEFORM_FORMAT_DEFAULT := $(if $(filter vcs,$(FRONTEND_SIM)),fsdb,fst)
 FRONTEND_WAVEFORM_FORMAT_FILE = $(FRONTEND_BUILD_DIR)/.waveform_format.$(FRONTEND_SIM)
 FRONTEND_CONFIG_FILE = $(FRONTEND_BUILD_DIR)/.frontend_config.$(FRONTEND_SIM)
 FRONTEND_FUNCOV_SV_DIR = src/test/python/Frontend/env/funcov/sv
-FRONTEND_FUNCOV_FILELIST = $(FRONTEND_BUILD_DIR)/full-rtl-picker.funcov.f
 FRONTEND_CCACHE_DIR ?= $(abspath $(FRONTEND_BUILD_DIR)/.ccache)
 FRONTEND_CCACHE_TMP ?= $(abspath $(FRONTEND_BUILD_DIR)/.ccache-tmp)
 FRONTEND_BUILD_JOBS ?= 32
@@ -405,7 +404,9 @@ ifeq ($(FRONTEND_SIM),verilator)
 FRONTEND_ACCESS_MODE ?= MEM_DIRECT
 else ifeq ($(FRONTEND_SIM),vcs)
 FRONTEND_ACCESS_MODE ?= dpi
-FRONTEND_PICKER_SIM_ARGS = --vpi
+FRONTEND_FUNCOV_FILELIST = $(FRONTEND_BUILD_DIR)/frontend-funcov.f
+FRONTEND_CM_HIER = $(FRONTEND_BUILD_DIR)/frontend-cm-hier.cfg
+FRONTEND_PICKER_SIM_ARGS = --vpi --vflag '-f $(abspath $(FRONTEND_FUNCOV_FILELIST)) -cm_hier $(abspath $(FRONTEND_CM_HIER))'
 FRONTEND_SIM_ENV = VCS_HOME=$(FRONTEND_VCS_HOME) VERDI_HOME=$(FRONTEND_VERDI_HOME)
 FRONTEND_FUNCOV_SV_FILES = $(shell find $(FRONTEND_FUNCOV_SV_DIR) -type f -name '*.sv' -print 2>/dev/null | sort)
 else
@@ -476,8 +477,7 @@ frontend-vcs:
 FRONTEND_FULL_RTL_PICKER_BUILD_DIR = $(FRONTEND_BUILD_DIR)
 FRONTEND_FULL_RTL_PICKER_RTL_DIR = $(FRONTEND_FULL_RTL_PICKER_BUILD_DIR)/rtl
 FRONTEND_FULL_RTL_PICKER_TOP_V = $(FRONTEND_FULL_RTL_PICKER_RTL_DIR)/$(TOP).$(RTL_SUFFIX)
-FRONTEND_FULL_RTL_PICKER_BASE_FILELIST = $(FRONTEND_BUILD_DIR)/full-rtl-picker.f
-FRONTEND_FULL_RTL_PICKER_FILELIST = $(if $(filter vcs,$(FRONTEND_SIM)),$(FRONTEND_FUNCOV_FILELIST),$(FRONTEND_FULL_RTL_PICKER_BASE_FILELIST))
+FRONTEND_FULL_RTL_PICKER_FILELIST = $(FRONTEND_BUILD_DIR)/full-rtl-picker.f
 FRONTEND_FULL_RTL_PICKER_PYLIB_ROOT = $(FRONTEND_PYLIB_ROOT)
 FRONTEND_FULL_RTL_PICKER_PYLIB_DIR = $(FRONTEND_PYLIB_DIR)
 FRONTEND_FULL_RTL_PICKER_PYLIB = $(FRONTEND_PYLIB)
@@ -492,22 +492,28 @@ FRONTEND_FULL_RTL_PICKER_CACHE = $(abspath $(FRONTEND_FULL_RTL_PICKER_BUILD_DIR)
 FRONTEND_FULL_RTL_PICKER_WAVEFORM_ARG = $(if $(filter vcs,$(FRONTEND_SIM)),,-w $(abspath $(FRONTEND_FULL_RTL_PICKER_BUILD_DIR))/frontend.$$frontend_waveform_format)
 FRONTEND_FULL_RTL_PICKER_BUILD_ENV = CCACHE_DIR=$(FRONTEND_FULL_RTL_PICKER_CCACHE_DIR) CCACHE_TEMPDIR=$(FRONTEND_FULL_RTL_PICKER_CCACHE_TMP) TMPDIR=$(FRONTEND_FULL_RTL_PICKER_TMP) XDG_CACHE_HOME=$(FRONTEND_FULL_RTL_PICKER_CACHE) NPROC=$(FRONTEND_BUILD_JOBS) MAKEFLAGS=-e $(if $(FRONTEND_TOOL_PATH),PATH=$(FRONTEND_TOOL_PATH)$$PATH) $(if $(FRONTEND_SWIG_LIB),SWIG_LIB=$(FRONTEND_SWIG_LIB)) $(FRONTEND_SIM_ENV)
 
-$(FRONTEND_FULL_RTL_PICKER_BASE_FILELIST): Makefile $(FRONTEND_FULL_RTL_PICKER_TOP_V) $(FRONTEND_FULL_RTL_PICKER_RTL_DIR)/Frontend.sv $(FRONTEND_FULL_RTL_PICKER_RTL_DIR)/filelist.f
+$(FRONTEND_FULL_RTL_PICKER_FILELIST): Makefile $(FRONTEND_FULL_RTL_PICKER_TOP_V) $(FRONTEND_FULL_RTL_PICKER_RTL_DIR)/Frontend.sv $(FRONTEND_FULL_RTL_PICKER_RTL_DIR)/filelist.f
 	@sed 's|^|rtl/|' $(FRONTEND_FULL_RTL_PICKER_RTL_DIR)/filelist.f > $@
 
 ifeq ($(FRONTEND_SIM),vcs)
-$(FRONTEND_FUNCOV_FILELIST): FORCE $(FRONTEND_FULL_RTL_PICKER_BASE_FILELIST) $(FRONTEND_FUNCOV_SV_FILES)
+$(FRONTEND_FUNCOV_FILELIST): FORCE $(FRONTEND_FUNCOV_SV_FILES)
+	@test -n "$(strip $(FRONTEND_FUNCOV_SV_FILES))" || { echo "No Frontend funcov sources in $(FRONTEND_FUNCOV_SV_DIR)" >&2; exit 1; }
+	@mkdir -p "$(dir $@)"
 	@tmp="$@.tmp"; \
-	{ \
-		cat "$(FRONTEND_FULL_RTL_PICKER_BASE_FILELIST)"; \
-		for frontend_funcov_sv in $(FRONTEND_FUNCOV_SV_FILES); do \
-			printf '%s\n' "$(abspath .)/$$frontend_funcov_sv"; \
-		done; \
-	} > "$$tmp"; \
+	printf '%s\n' $(abspath $(FRONTEND_FUNCOV_SV_FILES)) > "$$tmp"; \
 	if ! cmp -s "$$tmp" "$@"; then mv "$$tmp" "$@"; else rm -f "$$tmp"; fi
+
+# Scope exclusions to code metrics so bind modules still collect covergroups.
+# The late fault checker also instantiates an RTL RvcExpander. Exclude only its checker subtree.
+$(FRONTEND_CM_HIER): $(FRONTEND_FUNCOV_FILELIST) $(FRONTEND_FUNCOV_SV_FILES) Makefile
+	@awk 'BEGIN { print "begin line+cond+fsm+tgl+branch" } \
+		$$1 == "module" { sub(/[#(;].*/, "", $$2); print "-module", $$2; modules++ } \
+		END { if (!modules) { print "No Frontend funcov modules to exclude" > "/dev/stderr"; exit 1 } \
+			print "-tree Frontend_top.Frontend.u_ifu_late_cacheline_fault_funcov 0"; print "end" }' \
+		$(FRONTEND_FUNCOV_SV_FILES) > "$@.tmp" && mv "$@.tmp" "$@"
 endif
 
-$(FRONTEND_FULL_RTL_PICKER_PYLIB): $(FRONTEND_FULL_RTL_PICKER_FILELIST) $(FRONTEND_WAVEFORM_FORMAT_FILE) $(FRONTEND_CONFIG_FILE) $(FRONTEND_FUNCOV_SV_FILES)
+$(FRONTEND_FULL_RTL_PICKER_PYLIB): $(FRONTEND_FULL_RTL_PICKER_FILELIST) $(FRONTEND_WAVEFORM_FORMAT_FILE) $(FRONTEND_CONFIG_FILE) $(FRONTEND_CM_HIER)
 	@if [ "$(FRONTEND_SIM)" = "vcs" ] && [ -n "$(FRONTEND_VCS_HOST)" ] && [ "$$(hostname -s)" != "$(FRONTEND_VCS_HOST)" ]; then \
 		echo "frontend VCS build must run on $(FRONTEND_VCS_HOST)"; \
 		echo "run this target on $(FRONTEND_VCS_HOST), or unset FRONTEND_VCS_HOST for an unrestricted build host"; \
@@ -524,6 +530,14 @@ $(FRONTEND_FULL_RTL_PICKER_PYLIB): $(FRONTEND_FULL_RTL_PICKER_FILELIST) $(FRONTE
 		echo "FRONTEND_VERDI_HOME=$(FRONTEND_VERDI_HOME)"; \
 		exit 2; \
 	fi
+ifeq ($(FRONTEND_SIM),vcs)
+	@vdb="$(FRONTEND_FULL_RTL_PICKER_PYLIB_DIR)/Frontend.vdb"; \
+	if [ -d "$$vdb" ]; then \
+		backup=$$(mktemp -d "$(FRONTEND_BUILD_DIR)/frontend-vdb-backup.XXXXXXXX") || exit 1; \
+		cp -a "$$vdb" "$$backup/" || exit 1; \
+		echo "Saved previous Frontend coverage in $$backup/Frontend.vdb"; \
+	fi
+endif
 	rm -rf $(FRONTEND_FULL_RTL_PICKER_PYLIB_DIR)
 	mkdir -p $(FRONTEND_FULL_RTL_PICKER_CCACHE_DIR) \
 		$(FRONTEND_FULL_RTL_PICKER_CCACHE_TMP) \
@@ -561,6 +575,12 @@ FRONTEND_FULL_RTL_PICKER_EXTRA_TARGETS += $(FRONTEND_SIGNAL_INVENTORY)
 endif
 
 frontend-full-rtl-picker: $(FRONTEND_FULL_RTL_PICKER_PYLIB) $(FRONTEND_FULL_RTL_PICKER_FILELIST) $(FRONTEND_FULL_RTL_PICKER_EXTRA_TARGETS)
+ifeq ($(FRONTEND_SIM),vcs)
+	@rebuild="$(FRONTEND_FULL_RTL_PICKER_PYLIB_DIR)/libDPIFrontend.so.daidir/vcs_rebuild"; \
+		grep -Fq -- '-cm_hier' "$$rebuild" && grep -Fq -- "$(abspath $(FRONTEND_CM_HIER))" "$$rebuild" || { \
+			echo "VCS did not receive the Frontend funcov exclusions in $(FRONTEND_CM_HIER)" >&2; exit 1; \
+		}
+endif
 	@frontend_waveform_format="$$(cat "$(FRONTEND_WAVEFORM_FORMAT_FILE)")"; \
 	python3 src/test/python/Frontend/tools/write_frontend_build_manifest.py \
 		--repo-root . \

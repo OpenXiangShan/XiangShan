@@ -1884,12 +1884,18 @@ def test_build_manifest_binds_source_sha_to_compiled_artifacts(tmp_path):
     assert "build_hash_mismatch:dut_build_sha256" in invalid["build_manifest_reasons"]
 
 
-def test_build_manifests_are_isolated_by_simulator(tmp_path):
+def test_build_manifests_are_isolated_by_simulator(tmp_path, monkeypatch):
+    funcov = tmp_path / "funcov"
+    funcov.mkdir()
+    monkeypatch.setattr("env.runtime.artifact_provenance._FUNCOV_SV_DIR", funcov)
+    (funcov / "bind.sv").write_text("module monitor; endmodule\n")
     build_root = tmp_path / "build-frontend"
     rtl = build_root / "rtl"
     rtl.mkdir(parents=True)
     (rtl / "Frontend.sv").write_text("module Frontend; endmodule\n", encoding="utf-8")
 
+    hierarchy = build_root / "frontend-cm-hier.cfg"
+    hierarchy.write_text("-module monitor\n")
     for simulator in ("verilator", "vcs"):
         pylib = build_root / f"pylib-{simulator}" / "Frontend"
         pylib.mkdir(parents=True)
@@ -1909,6 +1915,12 @@ def test_build_manifests_are_isolated_by_simulator(tmp_path):
     assert load_frontend_build_manifest(build_root, simulator="verilator")["build_manifest_status"] == "valid"
     assert load_frontend_build_manifest(build_root, simulator="vcs")["build_manifest_status"] == "valid"
 
+    (funcov / "bind.sv").write_text("module changed; endmodule\n")
+    hierarchy.write_text("-module changed\n")
+    stale = load_frontend_build_manifest(build_root, simulator="vcs")
+    assert set(stale["build_manifest_reasons"]) == {
+        "build_hash_mismatch:funcov_sv_sha256", "build_hash_mismatch:cm_hier_sha256",
+    }
     (build_root / "pylib-vcs" / "Frontend" / "libUTFrontend.so").write_bytes(b"changed-vcs-dut")
 
     assert load_frontend_build_manifest(build_root, simulator="verilator")["build_manifest_status"] == "valid"

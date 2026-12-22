@@ -296,9 +296,13 @@ make frontend-vcs \
 
 两个目标都会先使用 `BUILD_DIR=build-frontend` 调用 `verilog`，按需将 RTL
 直接生成到 `build-frontend/rtl/`，且不修改其中的 `Frontend.sv`。Picker 均以
-`Frontend` 为 source top；VCS 额外使用
-`build-frontend/full-rtl-picker.funcov.f`，在完整 RTL filelist 后追加
-funcov SystemVerilog 文件。
+`Frontend` 为 source top，使用只包含 DUT RTL 的 `build-frontend/full-rtl-picker.f`。
+VCS 通过 `-f build-frontend/frontend-funcov.f` 额外加载功能覆盖率模块和 bind 文件。
+Makefile 根据这些 SV 文件中的模块声明生成 `build-frontend/frontend-cm-hier.cfg`，
+通过 `-cm_hier` 将这些模块排除在 line、cond、fsm、tgl、branch 统计之外，
+保留 covergroup 采样和原有 assertion 配置。新配置在重新构建 VCS DUT 后生效。
+重建前会将已有的 Frontend.vdb 复制到 `build-frontend/frontend-vdb-backup.XXXXXXXX/`，
+备份失败会中止清理。VCS 构建清单同时记录 funcov SV 和排除配置的哈希。
 
 ### Backend model 模式
 

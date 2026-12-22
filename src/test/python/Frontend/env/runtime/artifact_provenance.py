@@ -12,12 +12,7 @@ from typing import Any
 
 BUILD_MANIFEST_SCHEMA_VERSION = 2
 SUPPORTED_FRONTEND_SIMS = ("verilator", "vcs")
-BUILD_HASH_FIELDS = (
-    "dut_build_sha256",
-    "dut_python_extension_sha256",
-    "generated_rtl_sha256",
-    "signal_contract_sha256",
-)
+_FUNCOV_SV_DIR = Path(__file__).resolve().parents[1] / "funcov" / "sv"
 
 _GIT_OBJECT_ID_RE = re.compile(r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})\Z")
 _SHA256_RE = re.compile(r"[0-9a-fA-F]{64}\Z")
@@ -48,9 +43,9 @@ def file_sha256(path: Path) -> str:
     return _file_sha256_version(str(path.resolve()), stat.st_mtime_ns, stat.st_size)
 
 
-def rtl_tree_sha256(rtl_dir: Path) -> str:
+def rtl_tree_sha256(rtl_dir: Path, *, pattern: str = "*.sv") -> str:
     rtl_dir = Path(rtl_dir)
-    paths = sorted(path for path in rtl_dir.glob("*.sv") if path.is_file())
+    paths = sorted(path for path in rtl_dir.glob(pattern) if path.is_file())
     if not paths:
         return "unavailable"
     digest = hashlib.sha256()
@@ -83,12 +78,16 @@ def current_frontend_build_hashes(
     build_root = Path(build_root)
     sim = frontend_simulator(simulator)
     pylib = Path(pylib_dir) if pylib_dir is not None else build_root / f"pylib-{sim}" / "Frontend"
-    return {
+    hashes = {
         "dut_build_sha256": file_sha256(pylib / "libUTFrontend.so"),
         "dut_python_extension_sha256": file_sha256(pylib / "_UT_Frontend.so"),
         "generated_rtl_sha256": rtl_tree_sha256(build_root / "rtl"),
         "signal_contract_sha256": file_sha256(pylib / "Frontend_offset.yaml"),
     }
+    if sim == "vcs":
+        hashes["funcov_sv_sha256"] = rtl_tree_sha256(_FUNCOV_SV_DIR, pattern="**/*.sv")
+        hashes["cm_hier_sha256"] = file_sha256(build_root / "frontend-cm-hier.cfg")
+    return hashes
 
 
 def _git_output(repo_root: Path, *args: str) -> bytes:
@@ -304,8 +303,7 @@ def load_frontend_build_manifest(
     if not isinstance(recorded_hashes, dict):
         reasons.append("manifest_artifacts_not_object")
         recorded_hashes = {}
-    for field in BUILD_HASH_FIELDS:
-        actual = current_hashes[field]
+    for field, actual in current_hashes.items():
         recorded = str(recorded_hashes.get(field) or "").strip()
         if actual == "unavailable":
             reasons.append(f"missing_build_artifact:{field}")

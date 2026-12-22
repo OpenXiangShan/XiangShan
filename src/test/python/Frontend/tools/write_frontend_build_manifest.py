@@ -111,15 +111,17 @@ def _git_bytes(repo_root: Path, *args: str) -> bytes:
     return bytes(result.stdout)
 
 
-def _is_dut_input_path(path: str) -> bool:
+def _is_dut_input_path(path: str, simulator: str = "verilator") -> bool:
     normalized = path.strip().lstrip("./")
+    if simulator == "vcs" and normalized.startswith("src/test/python/Frontend/env/funcov/sv/"):
+        return normalized.endswith(".sv")
     return any(
         normalized == prefix or normalized.startswith(prefix)
         for prefix in _DUT_INPUT_PATHS
     )
 
 
-def _source_tree_dirty(repo_root: Path, implementation_sha: str) -> bool:
+def _source_tree_dirty(repo_root: Path, implementation_sha: str, simulator: str = "verilator") -> bool:
     # The common Git directory has the main worktree's HEAD, so compare the
     # linked index and worktree against their own commit instead of using status.
     changed = _git_bytes(
@@ -128,7 +130,7 @@ def _source_tree_dirty(repo_root: Path, implementation_sha: str) -> bool:
     )
     untracked = _git_bytes(repo_root, "ls-files", "--others", "--exclude-standard", "-z")
     return any(
-        _is_dut_input_path(os.fsdecode(path))
+        _is_dut_input_path(os.fsdecode(path), simulator)
         for path in (changed + untracked).split(b"\0")
         if path
     )
@@ -220,7 +222,7 @@ def main() -> int:
         "--",
         *delta_files,
     ) if delta_files else b""
-    source_tree_dirty = _source_tree_dirty(repo_root, implementation_sha)
+    source_tree_dirty = _source_tree_dirty(repo_root, implementation_sha, args.sim)
     manifest = write_frontend_build_manifest(
         args.output,
         build_root=args.build_root,

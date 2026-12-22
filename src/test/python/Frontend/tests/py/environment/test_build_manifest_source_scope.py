@@ -76,6 +76,13 @@ def test_verification_inputs_do_not_require_dut_rebuild(path):
     assert not _is_dut_input_path(path)
 
 
+def test_funcov_sv_is_a_vcs_only_build_input():
+    path = "src/test/python/Frontend/env/funcov/sv/ifu_trigger_funcov.sv"
+    assert _is_dut_input_path(path, "vcs")
+    assert not _is_dut_input_path(path, "verilator")
+    assert not _is_dut_input_path(path + ".bak", "vcs")
+
+
 def test_design_baseline_tracks_latest_v3_merge_parent(monkeypatch):
     frontend_parent = "1" * 40
     design_parent = "2" * 40
