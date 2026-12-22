@@ -275,6 +275,8 @@ class MinimalConfig(n: Int = 1) extends Config(
       case SoCParamsKey =>
         up(SoCParamsKey).copy(
           OpenLLCParamsOpt = Some(OpenLLCParam(
+            enableCapacity = true,
+            enableBandwidth = true,
             name = "LLC",
             ways = 8,
             sets = 2048,
@@ -378,6 +380,8 @@ case class OpenLLCConfig(size: String, ways: Int = 8, banks: Int = 1) extends Co
     up(SoCParamsKey).copy(
       L3NBanks = banks,
       OpenLLCParamsOpt = Some(OpenLLCParam(
+        enableCapacity = true,
+        enableBandwidth = true,
         name = "LLC",
         ways = ways,
         sets = sets,
