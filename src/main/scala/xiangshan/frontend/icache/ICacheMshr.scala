@@ -22,7 +22,7 @@ import org.chipsalliance.cde.config.Parameters
 import utility.MemReqSource
 import utility.ReqSourceKey
 import xiangshan.WfiReqBundle
-import xscache.common.AliasKey
+import xscache.common.{AliasKey, SsqosidKey}
 import xscache.coupledL2.MemBackTypeMM
 
 class ICacheMshr(edge: TLEdgeOut, val id: Int)(implicit p: Parameters) extends ICacheModule {
@@ -48,6 +48,8 @@ class ICacheMshr(edge: TLEdgeOut, val id: Int)(implicit p: Parameters) extends I
     val finish: Bool = Input(Bool())
 
     val perf_latency: UInt = Output(UInt(16.W)) // magic number: latency should less than 65536 cycles
+
+    val qos = Input(new xiangshan.QosTag)
   }
 
   val io: ICacheMshrIO = IO(new ICacheMshrIO(edge))
@@ -113,6 +115,8 @@ class ICacheMshr(edge: TLEdgeOut, val id: Int)(implicit p: Parameters) extends I
     lgSize = log2Up(blockBytes).U
   )._2
   io.acquire.bits.acquire := getBlock
+  private val ssqosid = RegEnable(io.qos.ssqosid, io.req.fire)
+  io.acquire.bits.acquire.user.lift(SsqosidKey).foreach(_ := ssqosid)
   io.acquire.bits.acquire.user.lift(ReqSourceKey).foreach(_ := MemReqSource.CPUInst.id.U)
   io.acquire.bits.acquire.user.lift(MemBackTypeMM).foreach(_ := true.B) // icache is always requesting main memory
   io.acquire.bits.acquire.user.lift(AliasKey).foreach(_ := aliasTag.get)
