@@ -71,7 +71,7 @@ jobs:
       - name: Build EMU
         run: |
           python3 ${GITHUB_WORKSPACE}/scripts/xiangshan.py --build \
-            --emulator gsim \
+            --emulator grhsim \
             --yaml-config ${GITHUB_WORKSPACE}/src/main/resources/config/Default.yml \
             --with-dramsim3 --dramsim3 /nfs/home/share/ci-workloads/DRAMsim3 \
             --pgo ${GITHUB_WORKSPACE}/ready-to-run/coremark-2-iteration.bin --llvm-profdata llvm-profdata \
@@ -138,6 +138,7 @@ jobs:
           python3 ${GITHUB_WORKSPACE}/scripts/xiangshan.py \
             --wave-dump ${PERF_HOME} \
             --numa --threads 1 \
+            --disable-fork \
             --max-instr 5000000 \
             "${{ matrix.path }}" \
             2> stderr.log | tee stdout.log
