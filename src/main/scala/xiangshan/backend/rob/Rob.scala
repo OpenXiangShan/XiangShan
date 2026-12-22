@@ -1360,7 +1360,6 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   val debug_lqIdx = Reg(Vec(RobSize, Vec(2, new LqPtr)))
   val debug_sqIdx = Reg(Vec(RobSize, Vec(2, new SqPtr)))
   val debug_exuData = Reg(Vec(RobSize, Vec(2, UInt(XLEN.W))))
-  val debug_lsInfo = RegInit(VecInit(Seq.fill(RobSize)(DebugLsInfo.init)))
   val debug_lsTopdownInfo = RegInit(VecInit(Seq.fill(RobSize)(LsTopdownInfo.init)))
   val debug_lqIdxValid = RegInit(VecInit.fill(RobSize)(VecInit(Seq.fill(2)(false.B))))
   val debug_lsIssued = RegInit(VecInit.fill(RobSize)(false.B))
@@ -1426,7 +1425,6 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
         enqHalfWritten(enqIndex)(subIndex) := true.B
       }
       when(enqUop.firstUop && !hasEarlierEntryReset) {
-        debug_lsInfo(enqIndex) := DebugLsInfo.init
         debug_lsTopdownInfo(enqIndex) := LsTopdownInfo.init
         debug_lsIssued(enqIndex) := false.B
       }
@@ -2128,104 +2126,112 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   // connect rolling outside
   out.debugRolling.robTrueCommit := ifCommitReg(trueCommitCnt)
 
-  // log when writeback
-  if (!env.FPGAPlatform) {
-    val instTableName = "InstTable" + p(XSCoreParamsKey).HartId.toString
-    val instSiteName = "Rob" + p(XSCoreParamsKey).HartId.toString
-    val debug_instTable = ChiselDB.createTable(instTableName, new InstInfoEntry, basicDB = true)
-
-    // Load/store pipeline observations.
-    for (i <- 0 until (LduCnt + StaCnt)) {
-      debug_lsInfo(in.debug_ls.debugLsInfo(i).s1_robIdx).s1SignalEnable(in.debug_ls.debugLsInfo(i))
-      debug_lsInfo(in.debug_ls.debugLsInfo(i).s2_robIdx).s2SignalEnable(in.debug_ls.debugLsInfo(i))
-      debug_lsInfo(in.debug_ls.debugLsInfo(i).s3_robIdx).s3SignalEnable(in.debug_ls.debugLsInfo(i))
+  utility.VerificationLayers.db {
+    val debug_lsInfo = RegInit(VecInit(Seq.fill(RobSize)(DebugLsInfo.init)))
+    // All first uops targeting the same entry clear it to the same value.
+    for ((fire, req) <- enqFirstUopFireVec.zip(in.enq.req)) {
+      when(fire) { debug_lsInfo(req.bits.robIdx.value) := DebugLsInfo.init }
     }
 
-    for (wb <- in.writeback) {
-      when(wb.valid) {
-        val debug_instData = Wire(new InstInfoEntry)
-        val idx = wb.bits.robIdx.value
-        debug_instData.robIdx := idx
-        debug_instData.dvaddr := wb.bits.debug.vaddr
-        debug_instData.dpaddr := wb.bits.debug.paddr
-        debug_instData.issueTime := wb.bits.perfDebugInfo.get.issueTime
-        debug_instData.writebackTime := wb.bits.perfDebugInfo.get.writebackTime
-        debug_instData.dispatchLatency := wb.bits.perfDebugInfo.get.dispatchTime - wb.bits.perfDebugInfo.get.renameTime
-        debug_instData.enqRsLatency := wb.bits.perfDebugInfo.get.enqRsTime - wb.bits.perfDebugInfo.get.dispatchTime
-        debug_instData.selectLatency := wb.bits.perfDebugInfo.get.selectTime - wb.bits.perfDebugInfo.get.enqRsTime
-        debug_instData.issueLatency := wb.bits.perfDebugInfo.get.issueTime - wb.bits.perfDebugInfo.get.selectTime
-        debug_instData.executeLatency := wb.bits.perfDebugInfo.get.writebackTime - wb.bits.perfDebugInfo.get.issueTime
-        debug_instData.rsFuLatency := wb.bits.perfDebugInfo.get.writebackTime - wb.bits.perfDebugInfo.get.enqRsTime
-        debug_instData.tlbLatency := wb.bits.perfDebugInfo.get.tlbRespTime - wb.bits.perfDebugInfo.get.tlbFirstReqTime
-        debug_instData.exceptType := wb.bits.exceptionVec.asUInt
-        debug_instData.lsInfo := debug_lsInfo(idx)
-        // debug_instData.globalID := wb.bits.uop.ctrl.debug_globalID
-        // debug_instData.instType := wb.bits.uop.ctrl.fuType
-        // debug_instData.ivaddr := wb.bits.uop.cf.pc
-        // debug_instData.mdpInfo.ssid := wb.bits.uop.cf.ssid
-        // debug_instData.mdpInfo.waitAllStore := wb.bits.uop.cf.loadWaitStrict && wb.bits.uop.cf.loadWaitBit
-        debug_instTable.log(
-          data = debug_instData,
-          en = wb.valid,
-          site = instSiteName,
+    // log when writeback
+    if (!env.FPGAPlatform) {
+      val instTableName = "InstTable" + p(XSCoreParamsKey).HartId.toString
+      val instSiteName = "Rob" + p(XSCoreParamsKey).HartId.toString
+      val debug_instTable = ChiselDB.createTable(instTableName, new InstInfoEntry, basicDB = true)
+
+      // Load/store pipeline observations.
+      for (i <- 0 until (LduCnt + StaCnt)) {
+        debug_lsInfo(in.debug_ls.debugLsInfo(i).s1_robIdx).s1SignalEnable(in.debug_ls.debugLsInfo(i))
+        debug_lsInfo(in.debug_ls.debugLsInfo(i).s2_robIdx).s2SignalEnable(in.debug_ls.debugLsInfo(i))
+        debug_lsInfo(in.debug_ls.debugLsInfo(i).s3_robIdx).s3SignalEnable(in.debug_ls.debugLsInfo(i))
+      }
+
+      for (wb <- in.writeback) {
+        when(wb.valid) {
+          val debug_instData = Wire(new InstInfoEntry)
+          val idx = wb.bits.robIdx.value
+          debug_instData.robIdx := idx
+          debug_instData.dvaddr := wb.bits.debug.vaddr
+          debug_instData.dpaddr := wb.bits.debug.paddr
+          debug_instData.issueTime := wb.bits.perfDebugInfo.get.issueTime
+          debug_instData.writebackTime := wb.bits.perfDebugInfo.get.writebackTime
+          debug_instData.dispatchLatency := wb.bits.perfDebugInfo.get.dispatchTime - wb.bits.perfDebugInfo.get.renameTime
+          debug_instData.enqRsLatency := wb.bits.perfDebugInfo.get.enqRsTime - wb.bits.perfDebugInfo.get.dispatchTime
+          debug_instData.selectLatency := wb.bits.perfDebugInfo.get.selectTime - wb.bits.perfDebugInfo.get.enqRsTime
+          debug_instData.issueLatency := wb.bits.perfDebugInfo.get.issueTime - wb.bits.perfDebugInfo.get.selectTime
+          debug_instData.executeLatency := wb.bits.perfDebugInfo.get.writebackTime - wb.bits.perfDebugInfo.get.issueTime
+          debug_instData.rsFuLatency := wb.bits.perfDebugInfo.get.writebackTime - wb.bits.perfDebugInfo.get.enqRsTime
+          debug_instData.tlbLatency := wb.bits.perfDebugInfo.get.tlbRespTime - wb.bits.perfDebugInfo.get.tlbFirstReqTime
+          debug_instData.exceptType := wb.bits.exceptionVec.asUInt
+          debug_instData.lsInfo := debug_lsInfo(idx)
+          // debug_instData.globalID := wb.bits.uop.ctrl.debug_globalID
+          // debug_instData.instType := wb.bits.uop.ctrl.fuType
+          // debug_instData.ivaddr := wb.bits.uop.cf.pc
+          // debug_instData.mdpInfo.ssid := wb.bits.uop.cf.ssid
+          // debug_instData.mdpInfo.waitAllStore := wb.bits.uop.cf.loadWaitStrict && wb.bits.uop.cf.loadWaitBit
+          debug_instTable.log(
+            data = debug_instData,
+            en = wb.valid,
+            site = instSiteName,
+            clock = clock,
+            reset = reset
+          )
+        }
+      }
+    }
+
+    // log when committing
+    val load_debug_table = ChiselDB.createTable("LoadDebugTable" + p(XSCoreParamsKey).HartId.toString, new LoadInfoEntry, basicDB = true)
+    for (i <- 0 until CommitWidth) {
+      val commit_index = out.commits.robIdx(i).value
+      for (j <- 0 until 2) {
+        val slot = 2 * i + j
+        val uop = commitDebugUop(slot)
+        val log_enable = out.commits.isCommit && commitSlotValid(slot) && uop.commitType === CommitType.LOAD
+        val load_debug_data = Wire(new LoadInfoEntry)
+
+        load_debug_data.pc := debugMeta(uop).pc
+        load_debug_data.vaddr := debug_lsTopdownInfo(commit_index).s1.vaddr_bits
+        load_debug_data.paddr := debug_lsTopdownInfo(commit_index).s2.paddr_bits
+        load_debug_data.cacheMiss := debug_lsTopdownInfo(commit_index).s2.first_real_miss
+        load_debug_data.tlbQueryLatency := tlbLatency(slot)
+        load_debug_data.exeLatency := executeLatency(slot)
+
+        load_debug_table.log(
+          data = load_debug_data,
+          en = log_enable,
+          site = "LoadDebugTable",
           clock = clock,
           reset = reset
         )
       }
     }
-  }
 
-  // log when committing
-  val load_debug_table = ChiselDB.createTable("LoadDebugTable" + p(XSCoreParamsKey).HartId.toString, new LoadInfoEntry, basicDB = true)
-  for (i <- 0 until CommitWidth) {
-    val commit_index = out.commits.robIdx(i).value
-    for (j <- 0 until 2) {
-      val slot = 2 * i + j
-      val uop = commitDebugUop(slot)
-      val log_enable = out.commits.isCommit && commitSlotValid(slot) && uop.commitType === CommitType.LOAD
-      val load_debug_data = Wire(new LoadInfoEntry)
-
-      load_debug_data.pc := debugMeta(uop).pc
-      load_debug_data.vaddr := debug_lsTopdownInfo(commit_index).s1.vaddr_bits
-      load_debug_data.paddr := debug_lsTopdownInfo(commit_index).s2.paddr_bits
-      load_debug_data.cacheMiss := debug_lsTopdownInfo(commit_index).s2.first_real_miss
-      load_debug_data.tlbQueryLatency := tlbLatency(slot)
-      load_debug_data.exeLatency := executeLatency(slot)
-
-      load_debug_table.log(
-        data = load_debug_data,
-        en = log_enable,
-        site = "LoadDebugTable",
-        clock = clock,
-        reset = reset
-      )
-    }
-  }
-
-  /**
-   * TIP simulation statistics
-   */
-  val tip_computing :: tip_stalled :: tip_walk :: tip_drained :: Nil = Enum(4)
-  val tip_state = WireInit(0.U(4.W))
-  when(!isEmpty) {  // One or more inst in ROB
-    when(walkState || in.redirect.valid) {
-      tip_state := tip_walk
-    }.elsewhen(out.commits.isCommit && PopCount(out.commits.commitValid) =/= 0.U) {
-      tip_state := tip_computing
+    /**
+     * TIP simulation statistics
+     */
+    val tip_computing :: tip_stalled :: tip_walk :: tip_drained :: Nil = Enum(4)
+    val tip_state = WireInit(0.U(4.W))
+    when(!isEmpty) {  // One or more inst in ROB
+      when(walkState || in.redirect.valid) {
+        tip_state := tip_walk
+      }.elsewhen(out.commits.isCommit && PopCount(out.commits.commitValid) =/= 0.U) {
+        tip_state := tip_computing
+      }.otherwise {
+        tip_state := tip_stalled
+      }
     }.otherwise {
-      tip_state := tip_stalled
+      tip_state := tip_drained
     }
-  }.otherwise {
-    tip_state := tip_drained
+    val tip_table = ChiselDB.createTable("Tip_" + p(XSCoreParamsKey).HartId.toString, new TipEntry)
+    val tip_data = Wire(new TipEntry())
+    tip_data.state := tip_state
+    tip_data.commits := out.commits
+    tip_data.redirect := in.redirect
+    tip_data.redirect_pc := debugMeta(debug_microOp(in.redirect.bits.robIdx.value)(slotIndex(in.redirect.bits.robIdx))).pc
+    tip_data.debugLsInfo := debug_lsInfo(out.commits.robIdx(0).value)
+    tip_table.log(tip_data, true.B, "", clock, reset)
   }
-  val tip_table = ChiselDB.createTable("Tip_" + p(XSCoreParamsKey).HartId.toString, new TipEntry)
-  val tip_data = Wire(new TipEntry())
-  tip_data.state := tip_state
-  tip_data.commits := out.commits
-  tip_data.redirect := in.redirect
-  tip_data.redirect_pc := debugMeta(debug_microOp(in.redirect.bits.robIdx.value)(slotIndex(in.redirect.bits.robIdx))).pc
-  tip_data.debugLsInfo := debug_lsInfo(out.commits.robIdx(0).value)
-  tip_table.log(tip_data, true.B, "", clock, reset)
 
   /**
    * Difftest

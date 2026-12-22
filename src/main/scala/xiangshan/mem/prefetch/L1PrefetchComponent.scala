@@ -566,75 +566,77 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
   // if a PfGen comes, new added request can be new_req = PfGen.region_bits & ~(pending)
   // Alloc:
   // new_req = PfGen.region_bits
-  val stream_pf_trace_debug_table = ChiselDB.createTable("StreamPFTrace" + p(XSCoreParamsKey).HartId.toString, new StreamPFTraceInEntry, basicDB = false)
-  for (i <- 0 until BIT_VEC_WITDH) {
-    // l1 enq log
-    val hit_entry = l1_array(s0_l1_index)
-    val new_req = Mux(
-      s0_l1_hit,
-      io.l1_prefetch_req.bits.bit_vec & ~(hit_entry.bit_vec),
-      io.l1_prefetch_req.bits.bit_vec
-    )
-    val log_enable = s0_l1_valid && new_req(i) && isFromStream(io.l1_prefetch_req.bits.source.value)
-    val log_data = Wire(new StreamPFTraceInEntry)
+  utility.VerificationLayers.db {
+    val stream_pf_trace_debug_table = ChiselDB.createTable("StreamPFTrace" + p(XSCoreParamsKey).HartId.toString, new StreamPFTraceInEntry, basicDB = false)
+    for (i <- 0 until BIT_VEC_WITDH) {
+      // l1 enq log
+      val hit_entry = l1_array(s0_l1_index)
+      val new_req = Mux(
+        s0_l1_hit,
+        io.l1_prefetch_req.bits.bit_vec & ~(hit_entry.bit_vec),
+        io.l1_prefetch_req.bits.bit_vec
+      )
+      val log_enable = s0_l1_valid && new_req(i) && isFromStream(io.l1_prefetch_req.bits.source.value)
+      val log_data = Wire(new StreamPFTraceInEntry)
 
-    log_data.TriggerPC := io.l1_prefetch_req.bits.trigger_pc
-    log_data.TriggerVaddr := io.l1_prefetch_req.bits.trigger_va
-    log_data.PFVaddr := Cat(s0_l1_region, i.U(REGION_BITS.W), 0.U(log2Up(dcacheParameters.blockBytes).W))
+      log_data.TriggerPC := io.l1_prefetch_req.bits.trigger_pc
+      log_data.TriggerVaddr := io.l1_prefetch_req.bits.trigger_va
+      log_data.PFVaddr := Cat(s0_l1_region, i.U(REGION_BITS.W), 0.U(log2Up(dcacheParameters.blockBytes).W))
 
-    stream_pf_trace_debug_table.log(
-      data = log_data,
-      en = log_enable,
-      site = "StreamPFTrace",
-      clock = clock,
-      reset = reset
-    )
-  }
-  for (i <- 0 until BIT_VEC_WITDH) {
-    // l2 enq log
-    val hit_entry = l2_array(s0_l2_index)
-    val new_req = Mux(
-      s0_l2_hit,
-      io.l2_prefetch_req.bits.bit_vec & ~(hit_entry.bit_vec),
-      io.l2_prefetch_req.bits.bit_vec
-    )
-    val log_enable = s0_l2_valid && new_req(i) && isFromStream(io.l2_prefetch_req.bits.source.value)
-    val log_data = Wire(new StreamPFTraceInEntry)
+      stream_pf_trace_debug_table.log(
+        data = log_data,
+        en = log_enable,
+        site = "StreamPFTrace",
+        clock = clock,
+        reset = reset
+      )
+    }
+    for (i <- 0 until BIT_VEC_WITDH) {
+      // l2 enq log
+      val hit_entry = l2_array(s0_l2_index)
+      val new_req = Mux(
+        s0_l2_hit,
+        io.l2_prefetch_req.bits.bit_vec & ~(hit_entry.bit_vec),
+        io.l2_prefetch_req.bits.bit_vec
+      )
+      val log_enable = s0_l2_valid && new_req(i) && isFromStream(io.l2_prefetch_req.bits.source.value)
+      val log_data = Wire(new StreamPFTraceInEntry)
 
-    log_data.TriggerPC := io.l2_prefetch_req.bits.trigger_pc
-    log_data.TriggerVaddr := io.l2_prefetch_req.bits.trigger_va
-    log_data.PFVaddr := Cat(s0_l2_region, i.U(REGION_BITS.W), 0.U(log2Up(dcacheParameters.blockBytes).W))
+      log_data.TriggerPC := io.l2_prefetch_req.bits.trigger_pc
+      log_data.TriggerVaddr := io.l2_prefetch_req.bits.trigger_va
+      log_data.PFVaddr := Cat(s0_l2_region, i.U(REGION_BITS.W), 0.U(log2Up(dcacheParameters.blockBytes).W))
 
-    stream_pf_trace_debug_table.log(
-      data = log_data,
-      en = log_enable,
-      site = "StreamPFTrace",
-      clock = clock,
-      reset = reset
-    )
-  }
-  for (i <- 0 until BIT_VEC_WITDH) {
-    // l3 enq log
-    val hit_entry = l3_array(s0_l3_index)
-    val new_req = Mux(
-      s0_l3_hit,
-      io.l3_prefetch_req.bits.bit_vec & ~(hit_entry.bit_vec),
-      io.l3_prefetch_req.bits.bit_vec
-    )
-    val log_enable = s0_l3_valid && new_req(i) && isFromStream(io.l3_prefetch_req.bits.source.value)
-    val log_data = Wire(new StreamPFTraceInEntry)
+      stream_pf_trace_debug_table.log(
+        data = log_data,
+        en = log_enable,
+        site = "StreamPFTrace",
+        clock = clock,
+        reset = reset
+      )
+    }
+    for (i <- 0 until BIT_VEC_WITDH) {
+      // l3 enq log
+      val hit_entry = l3_array(s0_l3_index)
+      val new_req = Mux(
+        s0_l3_hit,
+        io.l3_prefetch_req.bits.bit_vec & ~(hit_entry.bit_vec),
+        io.l3_prefetch_req.bits.bit_vec
+      )
+      val log_enable = s0_l3_valid && new_req(i) && isFromStream(io.l3_prefetch_req.bits.source.value)
+      val log_data = Wire(new StreamPFTraceInEntry)
 
-    log_data.TriggerPC := io.l3_prefetch_req.bits.trigger_pc
-    log_data.TriggerVaddr := io.l3_prefetch_req.bits.trigger_va
-    log_data.PFVaddr := Cat(s0_l3_region, i.U(REGION_BITS.W), 0.U(log2Up(dcacheParameters.blockBytes).W))
+      log_data.TriggerPC := io.l3_prefetch_req.bits.trigger_pc
+      log_data.TriggerVaddr := io.l3_prefetch_req.bits.trigger_va
+      log_data.PFVaddr := Cat(s0_l3_region, i.U(REGION_BITS.W), 0.U(log2Up(dcacheParameters.blockBytes).W))
 
-    stream_pf_trace_debug_table.log(
-      data = log_data,
-      en = log_enable,
-      site = "StreamPFTrace",
-      clock = clock,
-      reset = reset
-    )
+      stream_pf_trace_debug_table.log(
+        data = log_data,
+        en = log_enable,
+        site = "StreamPFTrace",
+        clock = clock,
+        reset = reset
+      )
+    }
   }
 
   // tlb req
@@ -885,26 +887,28 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
     }
   }
 
-  val stream_out_debug_table = ChiselDB.createTable("StreamPFTraceOut" + p(XSCoreParamsKey).HartId.toString, new StreamPFTraceOutEntry, basicDB = false)
-  val l1_debug_data = Wire(new StreamPFTraceOutEntry)
-  val l2_debug_data = Wire(new StreamPFTraceOutEntry)
-  l1_debug_data.PFVaddr := l1_pf_req_arb.io.out.bits.debug_vaddr
-  l2_debug_data.PFVaddr := l2_pf_req_arb.io.out.bits.debug_vaddr
+  utility.VerificationLayers.db {
+    val stream_out_debug_table = ChiselDB.createTable("StreamPFTraceOut" + p(XSCoreParamsKey).HartId.toString, new StreamPFTraceOutEntry, basicDB = false)
+    val l1_debug_data = Wire(new StreamPFTraceOutEntry)
+    val l2_debug_data = Wire(new StreamPFTraceOutEntry)
+    l1_debug_data.PFVaddr := l1_pf_req_arb.io.out.bits.debug_vaddr
+    l2_debug_data.PFVaddr := l2_pf_req_arb.io.out.bits.debug_vaddr
 
-  stream_out_debug_table.log(
-    data = l1_debug_data,
-    en = l1_pf_req_arb.io.out.fire && isFromStream(l1_pf_req_arb.io.out.bits.req.pf_source.value),
-    site = "StreamPFTraceOut",
-    clock = clock,
-    reset = reset
-  )
-  stream_out_debug_table.log(
-    data = l2_debug_data,
-    en = l2_pf_req_arb.io.out.fire && (l2_pf_req_arb.io.out.bits.req.source === MemReqSource.Prefetch2L2Stream.id.U),
-    site = "StreamPFTraceOut",
-    clock = clock,
-    reset = reset
-  )
+    stream_out_debug_table.log(
+      data = l1_debug_data,
+      en = l1_pf_req_arb.io.out.fire && isFromStream(l1_pf_req_arb.io.out.bits.req.pf_source.value),
+      site = "StreamPFTraceOut",
+      clock = clock,
+      reset = reset
+    )
+    stream_out_debug_table.log(
+      data = l2_debug_data,
+      en = l2_pf_req_arb.io.out.fire && (l2_pf_req_arb.io.out.bits.req.source === MemReqSource.Prefetch2L2Stream.id.U),
+      site = "StreamPFTraceOut",
+      clock = clock,
+      reset = reset
+    )
+  }
 
   // last level cache pf
   val s1_l3_pf_valid = RegNext(l3_pf_req_arb.io.out.valid)

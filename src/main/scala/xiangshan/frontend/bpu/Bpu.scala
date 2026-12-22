@@ -765,29 +765,31 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
     val train = new BpuTrain
   }
 
-  private val predictionTable = ChiselDB.createTable("BpuPredictionTrace", new PredictionTrace, EnableBpTrace)
-  private val trainTable      = ChiselDB.createTable("BpuTrainTrace", new TrainTrace, EnableBpTrace)
+  utility.VerificationLayers.db {
+    val predictionTable = ChiselDB.createTable("BpuPredictionTrace", new PredictionTrace, EnableBpTrace)
+    val trainTable      = ChiselDB.createTable("BpuTrainTrace", new TrainTrace, EnableBpTrace)
 
-  private val predictionTrace = Wire(new PredictionTrace)
-  predictionTrace.meta     := io.toFtq.meta.bits
-  predictionTrace.perfMeta := s3_perfMeta
+    val predictionTrace = Wire(new PredictionTrace)
+    predictionTrace.meta     := io.toFtq.meta.bits
+    predictionTrace.perfMeta := s3_perfMeta
 
-  private val trainTrace = Wire(new TrainTrace)
-  trainTrace.train := train
+    val trainTrace = Wire(new TrainTrace)
+    trainTrace.train := train
 
-  predictionTable.log(
-    data = predictionTrace,
-    en = io.toFtq.meta.fire,
-    clock = clock,
-    reset = reset
-  )
+    predictionTable.log(
+      data = predictionTrace,
+      en = io.toFtq.meta.fire,
+      clock = clock,
+      reset = reset
+    )
 
-  trainTable.log(
-    data = trainTrace,
-    en = io.fromFtq.train.fire,
-    clock = clock,
-    reset = reset
-  )
+    trainTable.log(
+      data = trainTrace,
+      en = io.fromFtq.train.fire,
+      clock = clock,
+      reset = reset
+    )
+  }
 
   /* *** perf pred *** */
 

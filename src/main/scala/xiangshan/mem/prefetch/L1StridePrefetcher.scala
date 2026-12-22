@@ -319,10 +319,12 @@ class StrideMetaArray(implicit p: Parameters) extends XSModule with HasStridePre
     val stat = new StatStrideBundle()
     val pc = UInt(VAddrBits.W)
   }
-  val strideLearn = Wire(new StrideLearn())
-  strideLearn.stat := s1_stat
-  strideLearn.pc := RegEnable(s0_pc, s0_valid)
-  val strideLearnDb = ChiselDB.createTable(s"StrideLearnTable${p(XSCoreParamsKey).HartId}", new StrideLearn, basicDB = true)
-  strideLearnDb.log(data = strideLearn, en = s1_update, clock = clock, reset = reset)
+  utility.VerificationLayers.db {
+    val strideLearn = Wire(new StrideLearn())
+    strideLearn.stat := s1_stat
+    strideLearn.pc := RegEnable(s0_pc, s0_valid)
+    val strideLearnDb = ChiselDB.createTable(s"StrideLearnTable${p(XSCoreParamsKey).HartId}", new StrideLearn, basicDB = true)
+    strideLearnDb.log(data = strideLearn, en = s1_update, clock = clock, reset = reset)
+  }
 
 }

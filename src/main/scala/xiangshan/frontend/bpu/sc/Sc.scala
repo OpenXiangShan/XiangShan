@@ -866,48 +866,50 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   XSPerfAccumulate("sc_bias_predIdx_diff_trainIdx", sc_bias_predIdx_diff_trainIdx)
 
   /* *** Sc Trace *** */
-  private val scTraceVec = Wire(Vec(ResolveEntryBranchNumber, Valid(new ScConditionalBranchTrace)))
-  scTraceVec.zipWithIndex.foreach { case (trace, i) =>
-    val predWayIdx  = t1_branchesScIdxVec(i)
-    val tableWayIdx = t1_branchesWayIdxVec(i)
-    trace.valid        := t1_writeValidVec(i)
-    trace.bits.startPc := t1_startPc
-    trace.bits.cfiPc   := t1_branches(i).bits.debug_realCfiPc.getOrElse(0.U(VAddrBits.W))
+  utility.VerificationLayers.db {
+    val scTraceVec = Wire(Vec(ResolveEntryBranchNumber, Valid(new ScConditionalBranchTrace)))
+    scTraceVec.zipWithIndex.foreach { case (trace, i) =>
+      val predWayIdx  = t1_branchesScIdxVec(i)
+      val tableWayIdx = t1_branchesWayIdxVec(i)
+      trace.valid        := t1_writeValidVec(i)
+      trace.bits.startPc := t1_startPc
+      trace.bits.cfiPc   := t1_branches(i).bits.debug_realCfiPc.getOrElse(0.U(VAddrBits.W))
 
-    trace.bits.providerValid := t1_meta.tagePredValid(predWayIdx)
-    trace.bits.providerTaken := t1_tagePred(predWayIdx)
-    trace.bits.providerCtr   := t1_tageCtr(predWayIdx).value
+      trace.bits.providerValid := t1_meta.tagePredValid(predWayIdx)
+      trace.bits.providerTaken := t1_tagePred(predWayIdx)
+      trace.bits.providerCtr   := t1_tageCtr(predWayIdx).value
 
-    trace.bits.pathResp   := VecInit(t1_oldPathEntries.map(v => v(tableWayIdx).asUInt))
-    trace.bits.globalResp := VecInit(t1_oldGlobalEntries.map(v => v(tableWayIdx).asUInt))
-    val biasWayIdx = Cat(tableWayIdx, t1_oldBiasLowBits(predWayIdx))
-    trace.bits.biasResp := t1_oldBiasEntries(biasWayIdx).asUInt
+      trace.bits.pathResp   := VecInit(t1_oldPathEntries.map(v => v(tableWayIdx).asUInt))
+      trace.bits.globalResp := VecInit(t1_oldGlobalEntries.map(v => v(tableWayIdx).asUInt))
+      val biasWayIdx = Cat(tableWayIdx, t1_oldBiasLowBits(predWayIdx))
+      trace.bits.biasResp := t1_oldBiasEntries(biasWayIdx).asUInt
 
-    trace.bits.sumAboveThres := t1_meta.sumAboveThres(predWayIdx)
-    trace.bits.scPred        := t1_meta.scPred(predWayIdx)
-    trace.bits.useSc         := t1_meta.useScPred(predWayIdx)
+      trace.bits.sumAboveThres := t1_meta.sumAboveThres(predWayIdx)
+      trace.bits.scPred        := t1_meta.scPred(predWayIdx)
+      trace.bits.useSc         := t1_meta.useScPred(predWayIdx)
 
-    trace.bits.actualTaken := t1_writeTakenVec(i)
-    trace.bits.mispredict  := t1_branches(i).bits.mispredict
+      trace.bits.actualTaken := t1_writeTakenVec(i)
+      trace.bits.mispredict  := t1_branches(i).bits.mispredict
 
-    trace.bits.scCorrectTageWrong   := scCorrectVec(predWayIdx) && tageWrongVec(predWayIdx)
-    trace.bits.scWrongTageCorrect   := scWrongVec(predWayIdx) && tageCorrectVec(predWayIdx)
-    trace.bits.scCorrectTageCorrect := scCorrectVec(predWayIdx) && tageCorrectVec(predWayIdx)
-    trace.bits.scWrongTageWrong     := scWrongVec(predWayIdx) && tageWrongVec(predWayIdx)
-    trace.bits.scWrong              := scWrongVec(predWayIdx)
-    trace.bits.scCorrect            := scCorrectVec(predWayIdx)
+      trace.bits.scCorrectTageWrong   := scCorrectVec(predWayIdx) && tageWrongVec(predWayIdx)
+      trace.bits.scWrongTageCorrect   := scWrongVec(predWayIdx) && tageCorrectVec(predWayIdx)
+      trace.bits.scCorrectTageCorrect := scCorrectVec(predWayIdx) && tageCorrectVec(predWayIdx)
+      trace.bits.scWrongTageWrong     := scWrongVec(predWayIdx) && tageWrongVec(predWayIdx)
+      trace.bits.scWrong              := scWrongVec(predWayIdx)
+      trace.bits.scCorrect            := scCorrectVec(predWayIdx)
 
-  }
+    }
 
-  private val scTraceDBTables = (0 until ResolveEntryBranchNumber).map { i =>
-    ChiselDB.createTable(s"scCondTrace_${i}", new ScConditionalBranchTrace, EnableScTrace)
-  }
-  scTraceDBTables.zip(scTraceVec).foreach { case (dbTable, condTrace) =>
-    dbTable.log(
-      data = condTrace.bits,
-      en = condTrace.valid,
-      clock = clock,
-      reset = reset
-    )
+    val scTraceDBTables = (0 until ResolveEntryBranchNumber).map { i =>
+      ChiselDB.createTable(s"scCondTrace_${i}", new ScConditionalBranchTrace, EnableScTrace)
+    }
+    scTraceDBTables.zip(scTraceVec).foreach { case (dbTable, condTrace) =>
+      dbTable.log(
+        data = condTrace.bits,
+        en = condTrace.valid,
+        clock = clock,
+        reset = reset
+      )
+    }
   }
 }

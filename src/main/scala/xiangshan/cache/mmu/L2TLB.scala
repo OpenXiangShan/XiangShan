@@ -308,10 +308,12 @@ class L2TLBImp(outer: L2TLB)(implicit p: Parameters) extends PtwModule(outer) wi
     arb2.io.in(InArbPrefetchPort) <> prefetch.io.out
 
     val isWriteL2TlbPrefetchTable = Constantin.createRecord(s"isWriteL2TlbPrefetchTable$hartId")
-    val L2TlbPrefetchTable = ChiselDB.createTable(s"L2TlbPrefetch_hart$hartId", new L2TlbPrefetchDB)
-    val L2TlbPrefetchDB = Wire(new L2TlbPrefetchDB)
-    L2TlbPrefetchDB.vpn := prefetch.io.out.bits.req_info.vpn
-    L2TlbPrefetchTable.log(L2TlbPrefetchDB, isWriteL2TlbPrefetchTable.orR && prefetch.io.out.fire, "L2TlbPrefetch", clock, reset)
+    utility.VerificationLayers.db {
+      val L2TlbPrefetchTable = ChiselDB.createTable(s"L2TlbPrefetch_hart$hartId", new L2TlbPrefetchDB)
+      val L2TlbPrefetchDB = Wire(new L2TlbPrefetchDB)
+      L2TlbPrefetchDB.vpn := prefetch.io.out.bits.req_info.vpn
+      L2TlbPrefetchTable.log(L2TlbPrefetchDB, isWriteL2TlbPrefetchTable.orR && prefetch.io.out.fire, "L2TlbPrefetch", clock, reset)
+    }
   }
 
   if (HasMptCheck) {
@@ -1087,54 +1089,62 @@ class L2TLBImp(outer: L2TLB)(implicit p: Parameters) extends PtwModule(outer) wi
   generatePerfEvent()
 
   val isWriteL1TlbTable = Constantin.createRecord(s"isWriteL1TlbTable$hartId")
-  val L1TlbTable = ChiselDB.createTable(s"L1Tlb_hart$hartId", new L1TlbDB)
-  val ITlbReqDB, DTlbReqDB, ITlbRespDB, DTlbRespDB = Wire(new L1TlbDB)
-  ITlbReqDB.vpn := io.tlb(0).req(0).bits.vpn
-  DTlbReqDB.vpn := io.tlb(1).req(0).bits.vpn
-  ITlbRespDB.vpn := Cat(io.tlb(0).resp.bits.s1.entry.tag, OHToUInt(io.tlb(0).resp.bits.s1.pteidx))
-  DTlbRespDB.vpn := Cat(io.tlb(1).resp.bits.s1.entry.tag, OHToUInt(io.tlb(1).resp.bits.s1.pteidx))
-  L1TlbTable.log(ITlbReqDB, isWriteL1TlbTable.orR && io.tlb(0).req(0).fire, "ITlbReq", clock, reset)
-  L1TlbTable.log(DTlbReqDB, isWriteL1TlbTable.orR && io.tlb(1).req(0).fire, "DTlbReq", clock, reset)
-  L1TlbTable.log(ITlbRespDB, isWriteL1TlbTable.orR && io.tlb(0).resp.fire, "ITlbResp", clock, reset)
-  L1TlbTable.log(DTlbRespDB, isWriteL1TlbTable.orR && io.tlb(1).resp.fire, "DTlbResp", clock, reset)
+  utility.VerificationLayers.db {
+    val L1TlbTable = ChiselDB.createTable(s"L1Tlb_hart$hartId", new L1TlbDB)
+    val ITlbReqDB, DTlbReqDB, ITlbRespDB, DTlbRespDB = Wire(new L1TlbDB)
+    ITlbReqDB.vpn := io.tlb(0).req(0).bits.vpn
+    DTlbReqDB.vpn := io.tlb(1).req(0).bits.vpn
+    ITlbRespDB.vpn := Cat(io.tlb(0).resp.bits.s1.entry.tag, OHToUInt(io.tlb(0).resp.bits.s1.pteidx))
+    DTlbRespDB.vpn := Cat(io.tlb(1).resp.bits.s1.entry.tag, OHToUInt(io.tlb(1).resp.bits.s1.pteidx))
+    L1TlbTable.log(ITlbReqDB, isWriteL1TlbTable.orR && io.tlb(0).req(0).fire, "ITlbReq", clock, reset)
+    L1TlbTable.log(DTlbReqDB, isWriteL1TlbTable.orR && io.tlb(1).req(0).fire, "DTlbReq", clock, reset)
+    L1TlbTable.log(ITlbRespDB, isWriteL1TlbTable.orR && io.tlb(0).resp.fire, "ITlbResp", clock, reset)
+    L1TlbTable.log(DTlbRespDB, isWriteL1TlbTable.orR && io.tlb(1).resp.fire, "DTlbResp", clock, reset)
+  }
 
   val isWritePageCacheTable = Constantin.createRecord(s"isWritePageCacheTable$hartId")
-  val PageCacheTable = ChiselDB.createTable(s"PageCache_hart$hartId", new PageCacheDB)
-  val PageCacheDB = Wire(new PageCacheDB)
-  PageCacheDB.vpn := Cat(cache.io.resp.bits.stage1.entry(0).tag, OHToUInt(cache.io.resp.bits.stage1.pteidx))
-  PageCacheDB.source := cache.io.resp.bits.req_info.source
-  PageCacheDB.bypassed := cache.io.resp.bits.bypassed
-  PageCacheDB.is_first := cache.io.resp.bits.isFirst
-  PageCacheDB.prefetched := cache.io.resp.bits.stage1.entry(0).prefetch
-  PageCacheDB.prefetch := cache.io.resp.bits.prefetch
-  PageCacheDB.l2Hit := cache.io.resp.bits.toFsm.l2Hit
-  PageCacheDB.l1Hit := cache.io.resp.bits.toFsm.l1Hit
-  PageCacheDB.hit := cache.io.resp.bits.hit
-  PageCacheTable.log(PageCacheDB, isWritePageCacheTable.orR && cache.io.resp.fire, "PageCache", clock, reset)
+  utility.VerificationLayers.db {
+    val PageCacheTable = ChiselDB.createTable(s"PageCache_hart$hartId", new PageCacheDB)
+    val PageCacheDB = Wire(new PageCacheDB)
+    PageCacheDB.vpn := Cat(cache.io.resp.bits.stage1.entry(0).tag, OHToUInt(cache.io.resp.bits.stage1.pteidx))
+    PageCacheDB.source := cache.io.resp.bits.req_info.source
+    PageCacheDB.bypassed := cache.io.resp.bits.bypassed
+    PageCacheDB.is_first := cache.io.resp.bits.isFirst
+    PageCacheDB.prefetched := cache.io.resp.bits.stage1.entry(0).prefetch
+    PageCacheDB.prefetch := cache.io.resp.bits.prefetch
+    PageCacheDB.l2Hit := cache.io.resp.bits.toFsm.l2Hit
+    PageCacheDB.l1Hit := cache.io.resp.bits.toFsm.l1Hit
+    PageCacheDB.hit := cache.io.resp.bits.hit
+    PageCacheTable.log(PageCacheDB, isWritePageCacheTable.orR && cache.io.resp.fire, "PageCache", clock, reset)
+  }
 
   val isWritePTWTable = Constantin.createRecord(s"isWritePTWTable$hartId")
-  val PTWTable = ChiselDB.createTable(s"PTW_hart$hartId", new PTWDB)
-  val PTWReqDB, PTWRespDB, LLPTWReqDB, LLPTWRespDB = Wire(new PTWDB)
-  PTWReqDB.vpn := ptw.io.req.bits.req_info.vpn
-  PTWReqDB.source := ptw.io.req.bits.req_info.source
-  PTWRespDB.vpn := ptw.io.refill.req_info.vpn
-  PTWRespDB.source := ptw.io.refill.req_info.source
-  LLPTWReqDB.vpn := llptw.io.in.bits.req_info.vpn
-  LLPTWReqDB.source := llptw.io.in.bits.req_info.source
-  LLPTWRespDB.vpn := llptw.io.mem.refill.vpn
-  LLPTWRespDB.source := llptw.io.mem.refill.source
-  PTWTable.log(PTWReqDB, isWritePTWTable.orR && ptw.io.req.fire, "PTWReq", clock, reset)
-  PTWTable.log(PTWRespDB, isWritePTWTable.orR && ptw.io.mem.resp.fire, "PTWResp", clock, reset)
-  PTWTable.log(LLPTWReqDB, isWritePTWTable.orR && llptw.io.in.fire, "LLPTWReq", clock, reset)
-  PTWTable.log(LLPTWRespDB, isWritePTWTable.orR && llptw.io.mem.resp.fire, "LLPTWResp", clock, reset)
+  utility.VerificationLayers.db {
+    val PTWTable = ChiselDB.createTable(s"PTW_hart$hartId", new PTWDB)
+    val PTWReqDB, PTWRespDB, LLPTWReqDB, LLPTWRespDB = Wire(new PTWDB)
+    PTWReqDB.vpn := ptw.io.req.bits.req_info.vpn
+    PTWReqDB.source := ptw.io.req.bits.req_info.source
+    PTWRespDB.vpn := ptw.io.refill.req_info.vpn
+    PTWRespDB.source := ptw.io.refill.req_info.source
+    LLPTWReqDB.vpn := llptw.io.in.bits.req_info.vpn
+    LLPTWReqDB.source := llptw.io.in.bits.req_info.source
+    LLPTWRespDB.vpn := llptw.io.mem.refill.vpn
+    LLPTWRespDB.source := llptw.io.mem.refill.source
+    PTWTable.log(PTWReqDB, isWritePTWTable.orR && ptw.io.req.fire, "PTWReq", clock, reset)
+    PTWTable.log(PTWRespDB, isWritePTWTable.orR && ptw.io.mem.resp.fire, "PTWResp", clock, reset)
+    PTWTable.log(LLPTWReqDB, isWritePTWTable.orR && llptw.io.in.fire, "LLPTWReq", clock, reset)
+    PTWTable.log(LLPTWRespDB, isWritePTWTable.orR && llptw.io.mem.resp.fire, "LLPTWResp", clock, reset)
+  }
 
   val isWriteL2TlbMissQueueTable = Constantin.createRecord(s"isWriteL2TlbMissQueueTable$hartId")
-  val L2TlbMissQueueTable = ChiselDB.createTable(s"L2TlbMissQueue_hart$hartId", new L2TlbMissQueueDB)
-  val L2TlbMissQueueInDB, L2TlbMissQueueOutDB = Wire(new L2TlbMissQueueDB)
-  L2TlbMissQueueInDB.vpn := missQueue.io.in.bits.req_info.vpn
-  L2TlbMissQueueOutDB.vpn := missQueue.io.out.bits.req_info.vpn
-  L2TlbMissQueueTable.log(L2TlbMissQueueInDB, isWriteL2TlbMissQueueTable.orR && missQueue.io.in.fire, "L2TlbMissQueueIn", clock, reset)
-  L2TlbMissQueueTable.log(L2TlbMissQueueOutDB, isWriteL2TlbMissQueueTable.orR && missQueue.io.out.fire, "L2TlbMissQueueOut", clock, reset)
+  utility.VerificationLayers.db {
+    val L2TlbMissQueueTable = ChiselDB.createTable(s"L2TlbMissQueue_hart$hartId", new L2TlbMissQueueDB)
+    val L2TlbMissQueueInDB, L2TlbMissQueueOutDB = Wire(new L2TlbMissQueueDB)
+    L2TlbMissQueueInDB.vpn := missQueue.io.in.bits.req_info.vpn
+    L2TlbMissQueueOutDB.vpn := missQueue.io.out.bits.req_info.vpn
+    L2TlbMissQueueTable.log(L2TlbMissQueueInDB, isWriteL2TlbMissQueueTable.orR && missQueue.io.in.fire, "L2TlbMissQueueIn", clock, reset)
+    L2TlbMissQueueTable.log(L2TlbMissQueueOutDB, isWriteL2TlbMissQueueTable.orR && missQueue.io.out.fire, "L2TlbMissQueueOut", clock, reset)
+  }
 }
 
 /** BlockHelper, block missqueue, not to send too many req to cache

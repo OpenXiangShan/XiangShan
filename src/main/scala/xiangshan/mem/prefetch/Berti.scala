@@ -418,15 +418,17 @@ class HistoryTable()(implicit p: Parameters) extends BertiModule {
     val lastVA = UInt(HtLineVAddrWidth.W)
     val pc = UInt(VAddrBits.W)
   }
-  val accessLog = Wire(new AccessLogDb())
-  accessLog.pcHysteresis := a1_stat_access_pcHysteresis
-  accessLog.isReplace := a1_stat_access_replace
-  accessLog.isUpdate := a1_stat_access_update
-  accessLog.currVA := a1_stat_access_currVA
-  accessLog.lastVA := a1_stat_access_lastVA
-  accessLog.pc := a1_pc
-  val accessLogDb = ChiselDB.createTable(s"${_name}_accessLog${p(XSCoreParamsKey).HartId}", new AccessLogDb, basicDB = true)
-  accessLogDb.log(data = accessLog, en = a1_valid, clock = clock, reset = reset)
+  utility.VerificationLayers.db {
+    val accessLog = Wire(new AccessLogDb())
+    accessLog.pcHysteresis := a1_stat_access_pcHysteresis
+    accessLog.isReplace := a1_stat_access_replace
+    accessLog.isUpdate := a1_stat_access_update
+    accessLog.currVA := a1_stat_access_currVA
+    accessLog.lastVA := a1_stat_access_lastVA
+    accessLog.pc := a1_pc
+    val accessLogDb = ChiselDB.createTable(s"${_name}_accessLog${p(XSCoreParamsKey).HartId}", new AccessLogDb, basicDB = true)
+    accessLogDb.log(data = accessLog, en = a1_valid, clock = clock, reset = reset)
+  }
 
   class SearchLogDb extends Bundle {
     val histLineVA = UInt(HtLineVAddrWidth.W)
@@ -434,13 +436,15 @@ class HistoryTable()(implicit p: Parameters) extends BertiModule {
     val pc = UInt(VAddrBits.W)
     val calDelta = UInt(DeltaWidth.W)
   }
-  val searchLog = Wire(new SearchLogDb())
-  searchLog.histLineVA := s2_stat_histLineVA
-  searchLog.currLineVA := s2_stat_currLineVA
-  searchLog.calDelta := s2_result.delta.asUInt
-  searchLog.pc := s2_result.pc
-  val searchLogDb = ChiselDB.createTable(s"${_name}_searchLog${p(XSCoreParamsKey).HartId}", new SearchLogDb, basicDB = false)
-  searchLogDb.log(data = searchLog, en = s2_result.valid, clock = clock, reset = reset)
+  utility.VerificationLayers.db {
+    val searchLog = Wire(new SearchLogDb())
+    searchLog.histLineVA := s2_stat_histLineVA
+    searchLog.currLineVA := s2_stat_currLineVA
+    searchLog.calDelta := s2_result.delta.asUInt
+    searchLog.pc := s2_result.pc
+    val searchLogDb = ChiselDB.createTable(s"${_name}_searchLog${p(XSCoreParamsKey).HartId}", new SearchLogDb, basicDB = false)
+    searchLogDb.log(data = searchLog, en = s2_result.valid, clock = clock, reset = reset)
+  }
 }
 
 class DeltaTable()(implicit p: Parameters) extends BertiModule {
@@ -721,12 +725,14 @@ class DeltaTable()(implicit p: Parameters) extends BertiModule {
     val coverageCnt = UInt(DtCntWidth.W)
     val status = UInt(2.W)
   }
-  val deltaInfo2Db = Wire(new DeltaInfo2Db())
-  deltaInfo2Db.delta := p1_info.delta.asUInt
-  deltaInfo2Db.coverageCnt := p1_info.coverageCnt
-  deltaInfo2Db.status := p1_info.status.asUInt
-  val prefetchDeltaTable = ChiselDB.createTable(s"${_name}_prefetchDeltaTable${p(XSCoreParamsKey).HartId}", new DeltaInfo2Db, basicDB = false)
-  prefetchDeltaTable.log(data = deltaInfo2Db, en = p1_pfValid, clock = clock, reset = reset)
+  utility.VerificationLayers.db {
+    val deltaInfo2Db = Wire(new DeltaInfo2Db())
+    deltaInfo2Db.delta := p1_info.delta.asUInt
+    deltaInfo2Db.coverageCnt := p1_info.coverageCnt
+    deltaInfo2Db.status := p1_info.status.asUInt
+    val prefetchDeltaTable = ChiselDB.createTable(s"${_name}_prefetchDeltaTable${p(XSCoreParamsKey).HartId}", new DeltaInfo2Db, basicDB = false)
+    prefetchDeltaTable.log(data = deltaInfo2Db, en = p1_pfValid, clock = clock, reset = reset)
+  }
   
   XSPerfAccumulate("learn_req", io.learn.valid)
   XSPerfAccumulate("learn_req_0", io.learn.valid && io.learn.delta === 0.S)
@@ -882,8 +888,10 @@ extends DCacheModule {
     XSPerfAccumulate(s"src_req_fire_${partName}_alloc", e0_fire && !e0_update)
 
     // Debug DB logging per part
-    val srcTable = ChiselDB.createTable(s"${name}_${partName}SourcePrefetch${p(XSCoreParamsKey).HartId}", new SourcePrefetchReq, basicDB = true)
-    srcTable.log(data = e0_src, en = e0_fire, clock = clock, reset = reset)
+    utility.VerificationLayers.db {
+      val srcTable = ChiselDB.createTable(s"${name}_${partName}SourcePrefetch${p(XSCoreParamsKey).HartId}", new SourcePrefetchReq, basicDB = true)
+      srcTable.log(data = e0_src, en = e0_fire, clock = clock, reset = reset)
+    }
   }
   
   enqueuePart("l1", 0, L1Size, io.l1_srcReq.valid, io.l1_srcReq.bits)
@@ -1015,11 +1023,13 @@ extends DCacheModule {
   XSPerfAccumulate("pf_l3_req", io.l3_req.fire)
 
   /*** performance counter and debug */
-  val sendTableL1 = ChiselDB.createTable(s"${name}_l1SendPrefetch${p(XSCoreParamsKey).HartId}", new Entry, basicDB = false)
-  sendTableL1.log(data = entries(l1PfIdxGlobal), en = l1PfIdxArb.io.out.valid, clock = clock, reset = reset)
+  utility.VerificationLayers.db {
+    val sendTableL1 = ChiselDB.createTable(s"${name}_l1SendPrefetch${p(XSCoreParamsKey).HartId}", new Entry, basicDB = false)
+    sendTableL1.log(data = entries(l1PfIdxGlobal), en = l1PfIdxArb.io.out.valid, clock = clock, reset = reset)
 
-  val sendTableL2 = ChiselDB.createTable(s"${name}_l2SendPrefetch${p(XSCoreParamsKey).HartId}", new Entry, basicDB = false)
-  sendTableL2.log(data = entries(l2PfIdxGlobal), en = l2PfIdxArb.io.out.valid, clock = clock, reset = reset)
+    val sendTableL2 = ChiselDB.createTable(s"${name}_l2SendPrefetch${p(XSCoreParamsKey).HartId}", new Entry, basicDB = false)
+    sendTableL2.log(data = entries(l2PfIdxGlobal), en = l2PfIdxArb.io.out.valid, clock = clock, reset = reset)
+  }
 }
 
 class BertiPrefetcher()(implicit p: Parameters) extends BasePrefecher with HasBertiHelper {
