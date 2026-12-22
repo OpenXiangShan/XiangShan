@@ -319,6 +319,7 @@ class Region(val params: SchdBlockParams)(implicit p: Parameters) extends XSModu
     vstdEnq.bits.tracertlInfo.foreach(_ := staEnq.bits.tracertlInfo.get)
     vstdEnq.bits.uopIdx.foreach(_ := staEnq.bits.uopIdx.get)
     vstdEnq.bits.lastUop.foreach(_ := staEnq.bits.lastUop.get)
+    vstdEnq.bits.ntl.foreach(_ := false.B)
     vstdEnq.bits.sqIdx.get := staEnq.bits.sqIdx.get
 
     vstdEnq.bits.debug.foreach(_ := staEnq.bits.debug.get)

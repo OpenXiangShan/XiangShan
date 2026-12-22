@@ -8,8 +8,7 @@ import org.chipsalliance.cde.config.Parameters
 import xiangshan.backend.decode.opcode.OpcodeTraits._
 import sourcecode.{Name => SourceName}
 import top.ArgParser
-import xiangshan.{XSCoreParameters, XSCoreParamsKey}
-import xiangshan.CommitType
+import xiangshan.{CommitType, NtlType, XSCoreParameters, XSCoreParamsKey}
 import xiangshan.backend.decode.isa.PseudoInstructions
 import xiangshan.backend.decode.isa.bitfield.XSInstBitFields
 import xiangshan.backend.decode.opcode.Opcode
@@ -63,6 +62,7 @@ class PseudoDecodeChannel(
     canRobCompressField,
     isJField,
     isJrField,
+    ntlField,
   )
 
   val table = new DecodeTable(patterns, fields)
@@ -103,6 +103,8 @@ class PseudoDecodeChannel(
   out.bits.canRobCompress := bundle(canRobCompressField)
   out.bits.isJ := bundle(isJField)
   out.bits.isJr := bundle(isJrField)
+  out.bits.ntl := bundle(ntlField)
+  out.bits.ntl.valid := bundle(ntlField).valid && !in.fromCSR.singlestep
   out.bits.exceptionII := bundle(needVecEnableField) && in.fromCSR.illegalInst.vsIsOff
 }
 
@@ -149,6 +151,7 @@ object PseudoDecodeChannel {
     val canRobCompress = Bool()
     val isJ = Bool()
     val isJr = Bool()
+    val ntl = ValidIO(NtlType())
     val exceptionII = Bool()
   }
 
@@ -176,6 +179,11 @@ object PseudoDecodeChannel {
     val PREFETCH_I   = PseudoInstPattern(PseudoInstructions.PREFETCH_I)
     val PREFETCH_R   = PseudoInstPattern(PseudoInstructions.PREFETCH_R)
     val PREFETCH_W   = PseudoInstPattern(PseudoInstructions.PREFETCH_W)
+
+    val NTL_P1       = PseudoInstPattern(PseudoInstructions.NTL_P1)
+    val NTL_PALL     = PseudoInstPattern(PseudoInstructions.NTL_PALL)
+    val NTL_S1       = PseudoInstPattern(PseudoInstructions.NTL_S1)
+    val NTL_ALL      = PseudoInstPattern(PseudoInstructions.NTL_ALL)
 
     val J            = PseudoInstPattern(PseudoInstructions.J)
     val JALR_RD_ZERO = PseudoInstPattern(PseudoInstructions.JALR_RD_ZERO)
@@ -209,6 +217,10 @@ object PseudoDecodeChannel {
     PREFETCH_I    -> (LduOpcodes.prefetch_i + Src1Gp + Src2Imm(DecodeSelImm.S)),
     PREFETCH_R    -> (LduOpcodes.prefetch_r + Src1Gp + Src2Imm(DecodeSelImm.S)),
     PREFETCH_W    -> (LduOpcodes.prefetch_w + Src1Gp + Src2Imm(DecodeSelImm.S)),
+    NTL_P1        -> (AluOpcodes.add.copy() - GpWen - Src1Gp - Src2Gp),
+    NTL_PALL      -> (AluOpcodes.add.copy() - GpWen - Src1Gp - Src2Gp),
+    NTL_S1        -> (AluOpcodes.add.copy() - GpWen - Src1Gp - Src2Gp),
+    NTL_ALL       -> (AluOpcodes.add.copy() - GpWen - Src1Gp - Src2Gp),
     J             -> (JmpOpcodes.j),
     JALR_RD_ZERO  -> (JmpOpcodes.jr),
   ) ++
@@ -358,6 +370,18 @@ object PseudoDecodeChannel {
   val isJrField = new DecodeFieldGen(
     Bool(),
     (op: InstPattern) => (op == JALR_RD_ZERO).toBitPat
+  )
+
+  val ntlField = new DecodeFieldGen(
+    ValidIO(NtlType()),
+    (op: InstPattern) => op match {
+      case NTL_P1   => BitPat.Y() ## NtlType.p1.toFixWidthBitPat(NtlType().getWidth)
+      case NTL_PALL => BitPat.Y() ## NtlType.pall.toFixWidthBitPat(NtlType().getWidth)
+      case NTL_S1   => BitPat.Y() ## NtlType.s1.toFixWidthBitPat(NtlType().getWidth)
+      case NTL_ALL  => BitPat.Y() ## NtlType.all.toFixWidthBitPat(NtlType().getWidth)
+      case _        => BitPat.N() ## BitPat.dontCare(NtlType().getWidth)
+    },
+    defaultFunc = Option(BitPat.N() ## BitPat.dontCare(NtlType().getWidth)),
   )
 
   def makeCSRRallBitPat(csrno: Int): BitPat = {
