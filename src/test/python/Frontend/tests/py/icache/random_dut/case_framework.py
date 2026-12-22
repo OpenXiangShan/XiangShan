@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, ContextManager
+from collections.abc import Callable
+from typing import ContextManager
 from typing import Any, TypeVar
 
 from env.runtime.frontend_init import FrontendInitConfig

@@ -5,8 +5,10 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+import pytest
+
 from env.support.random_regression import scenario_test_context
-from tests.py.icache.directed_dut.programs import CACHEABLE_BASE
+from tests.py.icache.directed_dut.support import CACHEABLE_BASE
 from tests.py.icache.random_dut.case_framework import RandomDutCase
 from tests.py.icache.random_dut.test_prefetchpipe_p01_single_block_single_line_random import (
     _random_p01_parameters,
@@ -85,25 +87,26 @@ def test_random_case_reuses_bounded_capture_and_clean_checks() -> None:
     assert samples == [0, 1]
 
 
-def test_random_p01_generator_keeps_the_single_block_single_line_shape() -> None:
+@pytest.mark.parametrize("expected_hit", [True, False])
+def test_random_p01_generator_keeps_the_single_block_single_line_shape(expected_hit: bool) -> None:
     observed_banks = set()
     observed_set_parities = set()
     with scenario_test_context("random-framework::p01-shape"):
         for ordinal in range(256):
             case = _make_case(_CaseEnv(), ordinal=ordinal)
-            parameters = _random_p01_parameters(case, expected_hit=False)
+            parameters = _random_p01_parameters(case, expected_hit=expected_hit)
             target_addr = int(parameters["target_addr"])
             line_offset = int(parameters["line_offset"])
 
-            assert 0 <= line_offset <= 60 and line_offset % 2 == 0
+            assert 0 <= line_offset <= (60 if expected_hit else 30) and line_offset % 2 == 0
             assert target_addr // 64 == int(parameters["line_index"]) + CACHEABLE_BASE // 64
             assert int(parameters["start_bank"]) == (target_addr >> 3) & 0x7
             assert int(parameters["vset"]) == (target_addr >> 6) & 0xFF
-            assert parameters["expected_hit"] is False
+            assert parameters["expected_hit"] is expected_hit
             observed_banks.add(int(parameters["start_bank"]))
             observed_set_parities.add(int(parameters["set_parity"]))
 
-    assert observed_banks == set(range(8))
+    assert observed_banks == set(range(8 if expected_hit else 4))
     assert observed_set_parities == {0, 1}
 
 

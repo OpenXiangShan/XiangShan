@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import ast
 from pathlib import Path
+import subprocess
+import sys
 
 import pytest
 
+from env.core.frontend_env import FrontendEnv
+from env.runtime.dut_factory import FakeDUTFrontend
 from env.runtime.frontend_init import FrontendInitConfig
-from tests.py.icache.directed_dut import case_framework
+from tests.py.icache.directed_dut import case_framework, support
 from tests.py.icache.directed_dut.case_framework import DirectedDutCase
 
 
@@ -45,6 +49,27 @@ def test_initialize_delegates_to_frontend_initializer(monkeypatch) -> None:
 
     assert DirectedDutCase(env).initialize(config) is result
     assert calls == [(env, config)]
+
+
+def test_cacheable_startup_loads_and_configures_before_reset() -> None:
+    env = FrontendEnv(FakeDUTFrontend())
+    base = support.CACHEABLE_BASE
+    samples = []
+    env.register_cycle_observer(
+        lambda _, active: samples.append(
+            (int(active.dut.reset.value), active.memory.read_u32(base), active.icache_agent.miss_latency)
+        )
+    )
+    original_memory = env.memory.read_block(base, 256)
+    config = support.make_cacheable_init_config(env.config, base, latency=7)
+    assert env.current_cycle == 0
+    assert env.memory.read_block(base, 256) == original_memory
+
+    result = DirectedDutCase(env).initialize(config)
+
+    assert samples == [(1, 0x13, 7)] * 20 + [(0, 0x13, 7)]
+    assert env.monitor.expected_pc == base
+    assert result.completed and result.end_cycle == 21
 
 
 def test_capture_records_samples_and_stops_after_context_exit() -> None:
@@ -94,6 +119,35 @@ def test_assert_clean_preserves_environment_errors() -> None:
         DirectedDutCase(env).assert_clean()
 
     assert raised.value.args[0] == ["checker failure"]
+
+
+def test_directed_support_imports_without_other_testcase_modules() -> None:
+    frontend_root = Path(__file__).resolve().parents[4]
+    script = """
+import sys
+
+class BlockExternalTestcases:
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname.startswith((
+            'tests.py.jiabowen', 'tests.py.bpu', 'tests.py.ifu',
+            'tests.py.ibuffer', 'tests.py.vtype', 'tests.py.frontend',
+            'tests.py.translation', 'tests.py.mmio', 'tests.py.uncache',
+            'tests.py.bin_trace',
+        )):
+            raise ImportError('external testcase dependency: ' + fullname)
+        return None
+
+sys.meta_path.insert(0, BlockExternalTestcases())
+from tests.py.icache.directed_dut import support
+"""
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", script],
+        cwd=frontend_root,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_directed_dut_modules_use_the_shared_case_framework() -> None:
