@@ -84,7 +84,12 @@ MMIO_NC_OWNER_BIN_IDS = {f"BIN-{index}" for index in range(1016, 1094)}
 INSTR_UNCACHE_OWNER_BIN_IDS = {f"BIN-{index}" for index in range(1094, 1132)}
 
 IFU_V3_OWNER_MARKER_BLOCK_LEAF_COUNTS = (139, 43, 42, 81)
-IFU_V3_PENDING_CACHEABLE_TP_ID = "CCH-IFU-S1IN-017"
+IFU_V3_PENDING_BY_BLOCK = (
+    {"CCH-IFU-S1IN-017"},
+    {"MMIO-IFU-ATTR-009", "MMIO-IFU-CROSS-012"},
+    {"NC-IFU-ATTR-007", "NC-IFU-CROSS-011"},
+    set(),
+)
 IFU_V3_CANONICAL_BLOCK_RANGES = ((595, 770), (1034, 1150), (1192, 1251), (1253, 1357))
 IFU_V3_CANONICAL_BLOCK_LEAF_COUNTS = (139, 81, 42, 81)
 IFU_V3_OBSOLETE_6220_CONTRACT = re.compile(
@@ -184,12 +189,6 @@ def test_jiabowen_ifu_owner_blocks_follow_v3_rtl_baseline():
 
 def _assert_ifu_v3_owner_blocks(rows):
     tp_id = rows[0].index("TP_ID")
-    pending = [row for row in rows[1:] if row[tp_id].strip() == IFU_V3_PENDING_CACHEABLE_TP_ID]
-    assert len(pending) == 1, ("expected one pending IFU cacheable testpoint", pending)
-    pending_row = pending[0]
-    assert pending_row[4].strip() and pending_row[9].strip() == "UNMAPPED", pending_row
-    assert all(not pending_row[rows[0].index(field)].strip()
-               for field in ("coverage", "testcase", "evidence")), pending_row
 
     marker_indices = [
         index for index, row in enumerate(rows)
@@ -208,11 +207,15 @@ def _assert_ifu_v3_owner_blocks(rows):
                 break
         owner_blocks.append(rows[marker_index:block_end])
 
-    assert pending_row in owner_blocks[0], ("pending IFU testpoint outside cacheable block", pending_row)
-    mapped_marker_blocks = [
-        [row for row in block if row[4].strip() and row is not pending_row]
-        for block in owner_blocks
-    ]
+    mapped_marker_blocks = []
+    for block, expected in zip(owner_blocks, IFU_V3_PENDING_BY_BLOCK):
+        leaves = [row for row in block if row[4].strip()]
+        pending = [row for row in leaves if row[9].strip() == "UNMAPPED"]
+        assert sorted(row[tp_id].strip() for row in pending) == sorted(expected)
+        for row in pending:
+            assert all(not row[rows[0].index(field)].strip()
+                       for field in ("coverage", "testcase", "evidence")), row
+        mapped_marker_blocks.append([row for row in leaves if row[9].strip() != "UNMAPPED"])
     assert tuple(map(len, mapped_marker_blocks)) == IFU_V3_OWNER_MARKER_BLOCK_LEAF_COUNTS
 
     for block in owner_blocks:
@@ -228,7 +231,7 @@ def _assert_ifu_v3_owner_blocks(rows):
             if not row[4].strip():
                 continue
             assert all(row[column].strip() for column in (5, 6, 7))
-            if row is not pending_row:
+            if row[9].strip() != "UNMAPPED":
                 assert row[9].strip() in {"MODELED", "PARTIAL", "HIT", "BLOCKED"}, row
 
     canonical_blocks = _canonical_ifu_blocks(rows)

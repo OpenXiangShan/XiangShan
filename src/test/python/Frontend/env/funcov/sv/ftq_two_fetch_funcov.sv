@@ -272,15 +272,13 @@ module frontend_ftq_two_fetch_funcov (
   wire bpu_drop_before_issue = bpu_pending_dual && bpu_s3_flush &&
     !main_s0_fire && ptr_at_or_after(bpu_pending_ptr, bpu_s3_ptr);
   wire waylookup_dual = main_s0_fire && req_second_valid && main_real_two;
-  wire waylookup_vsets_equal =
-    vsets[0] == vsets[1] &&
-    vsets[0] == vsets[2] &&
-    vsets[0] == vsets[3];
+  // Match TwoFetchFailReason priority using all four same-cycle line pairs.
   wire waylookup_insufficient_meta = waylookup_fallback && !second_waylookup_valid;
+  wire waylookup_conflict = waylookup_fallback && second_waylookup_valid && data_bank_conflict;
   wire waylookup_mmio = waylookup_fallback && second_waylookup_valid &&
-    waylookup_vsets_equal && (|way_mmio);
+    !data_bank_conflict && (|way_mmio);
   wire waylookup_itlb = waylookup_fallback && second_waylookup_valid &&
-    waylookup_vsets_equal && !(|way_mmio) && (|way_itlb_exception);
+    !data_bank_conflict && !(|way_mmio) && (|way_itlb_exception);
 
   wire dual_delivery_window = ifu_s2_valid && ifu_s2_dual && ibuffer_valid &&
     !backend_redirect && !bpu_s3_flush && !main_s1_flush && !ifu_s2_flush;
@@ -799,11 +797,8 @@ module frontend_ftq_two_fetch_funcov (
         second_waylookup_valid && !observed_fallback_cause;
       accepted_single_causes <= accepted_s0 && !req_second_valid && !main_real_two ?
         {blocked_backend, blocked_page, blocked_size, pnr_blocks_dual} : '0;
-      accepted_fallback_causes <= fallback ? {
-        (|way_itlb_exception) && way_mmio == '0 && !data_bank_conflict && second_waylookup_valid,
-        (|way_mmio) && way_itlb_exception == '0 && !data_bank_conflict && second_waylookup_valid,
-        data_bank_conflict && way_mmio == '0 && way_itlb_exception == '0 && second_waylookup_valid,
-        !second_waylookup_valid} : '0;
+      accepted_fallback_causes <= fallback ?
+        {waylookup_itlb, waylookup_mmio, waylookup_conflict, waylookup_insufficient_meta} : '0;
       if (accepted_s0) begin
         accepted_candidates <= ftq_candidates;
         accepted_way_ptr <= way_read_ptr;

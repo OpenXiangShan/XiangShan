@@ -113,6 +113,7 @@ _TWO_FETCH_SIGNALS = {
     ),
     "way_req1_valid": (
         'inner_icache.io_fromFtq_toMainPipe_bits_req_1_valid',
+        f"{_MAINPIPE_PREFIX}io_fromFtq_bits_req_1_valid",
     ),
     "way_out_valid": (
         'inner_icache.io_fromFtq_toMainPipe_valid',
@@ -122,6 +123,7 @@ _TWO_FETCH_SIGNALS = {
     ),
     "way_real_two": (
         "inner_icache.io_toFtq_fromMainPipe_realTwoFetchValid",
+        f"{_MAINPIPE_PREFIX}s0_realTwoFetchValid",
     ),
     "main_s0_fire": (
         f"{_MAINPIPE_PREFIX}s0_fire",
@@ -164,40 +166,7 @@ _TWO_FETCH_SIGNALS = {
         "Frontend_top.Frontend.inner_icache.wayLookup.writePtr_value",
         "Frontend_top.Frontend.inner_icache.wayLookup.__Vtogcov__writePtr_value",
     ),
-    "main_wli1_valid": (
-        f"{_MAINPIPE_PREFIX}io_fromWayLookup_bits_wayLookupInfo_1_valid",
-        f"{_MAINPIPE_PREFIX}__Vtogcov__io_fromWayLookup_bits_wayLookupInfo_1_valid",
-    ),
-    "main_wli0_is_mmio": (
-        f"{_MAINPIPE_PREFIX}io_fromWayLookup_bits_wayLookupInfo_0_bits_entry_isMmio",
-        f"{_MAINPIPE_PREFIX}__Vtogcov__io_fromWayLookup_bits_wayLookupInfo_0_bits_entry_isMmio",
-    ),
-    "main_wli1_is_mmio": (
-        f"{_MAINPIPE_PREFIX}io_fromWayLookup_bits_wayLookupInfo_1_bits_entry_isMmio",
-        f"{_MAINPIPE_PREFIX}__Vtogcov__io_fromWayLookup_bits_wayLookupInfo_1_bits_entry_isMmio",
-    ),
-    "main_wli0_itlb_exception": (
-        f"{_MAINPIPE_PREFIX}__Vtogcov__io_fromWayLookup_bits_wayLookupInfo_0_bits_exceptionEntry_itlbException_value",
-    ),
-    "main_wli1_itlb_exception": (
-        f"{_MAINPIPE_PREFIX}__Vtogcov__io_fromWayLookup_bits_wayLookupInfo_1_bits_exceptionEntry_itlbException_value",
-    ),
-    "main_wli0_vset0": (
-        f"{_MAINPIPE_PREFIX}io_fromWayLookup_bits_wayLookupInfo_0_bits_entry_vSetIdx_0",
-        f"{_MAINPIPE_PREFIX}__Vtogcov__io_fromWayLookup_bits_wayLookupInfo_0_bits_entry_vSetIdx_0",
-    ),
-    "main_wli0_vset1": (
-        f"{_MAINPIPE_PREFIX}io_fromWayLookup_bits_wayLookupInfo_0_bits_entry_vSetIdx_1",
-        f"{_MAINPIPE_PREFIX}__Vtogcov__io_fromWayLookup_bits_wayLookupInfo_0_bits_entry_vSetIdx_1",
-    ),
-    "main_wli1_vset0": (
-        f"{_MAINPIPE_PREFIX}io_fromWayLookup_bits_wayLookupInfo_1_bits_entry_vSetIdx_0",
-        f"{_MAINPIPE_PREFIX}__Vtogcov__io_fromWayLookup_bits_wayLookupInfo_1_bits_entry_vSetIdx_0",
-    ),
-    "main_wli1_vset1": (
-        f"{_MAINPIPE_PREFIX}io_fromWayLookup_bits_wayLookupInfo_1_bits_entry_vSetIdx_1",
-        f"{_MAINPIPE_PREFIX}__Vtogcov__io_fromWayLookup_bits_wayLookupInfo_1_bits_entry_vSetIdx_1",
-    ),
+    "main_wli1_valid": (f"{_MAINPIPE_PREFIX}io_fromWayLookup_bits_wayLookupInfo_1_valid",),
     "main_s1_valid": (
         "Frontend_top.Frontend.inner_icache.mainPipe.s1_valid",
     ),
@@ -326,6 +295,27 @@ _TWO_FETCH_SIGNALS = {
         "Frontend_top.__Vtogcov__io_backend_toFtq_redirect_bits_target",
     ),
 }
+
+
+for _req in range(2):
+    _info = f"io_fromWayLookup_bits_wayLookupInfo_{_req}_bits"
+    _TWO_FETCH_SIGNALS[f"main_wli{_req}_is_mmio"] = (f"{_MAINPIPE_PREFIX}{_info}_entry_isMmio",)
+    _TWO_FETCH_SIGNALS[f"main_wli{_req}_itlb_exception"] = (
+        f"{_MAINPIPE_PREFIX}{_info}_exceptionEntry_itlbException_value",
+        f"mainPipe.{_info}_exceptionEntry_itlbException_value",
+    )
+    for _line in range(2):
+        _TWO_FETCH_SIGNALS[f"main_wli{_req}_vset{_line}"] = (
+            f"{_MAINPIPE_PREFIX}{_info}_entry_vSetIdx_{_line}",
+        )
+        _TWO_FETCH_SIGNALS[f"main_bank{_req}_{_line}"] = (
+            f"{_MAINPIPE_PREFIX}io_fromFtq_bits_req_{_req}_bankSel_{_line}",
+            f"mainPipe.io_fromFtq_bits_req_{_req}_bankSel_{_line}",
+        )
+        _TWO_FETCH_SIGNALS[f"main_way{_req}_{_line}"] = (
+            f"{_MAINPIPE_PREFIX}{_info}_entry_waymask_{_line}",
+            f"mainPipe.{_info}_entry_waymask_{_line}",
+        )
 
 
 # Single source of truth for the 2-fetch coverpoint names used by the registry,
@@ -482,56 +472,41 @@ def _tf_ptr_at_or_after(left: tuple[int, int], right: tuple[int, int]) -> bool:
 
 
 def _tf_mainpipe_fail_reason(recorder) -> dict[str, bool] | None:
-    """Reconstruct observable MainPipe s0 two-fetch fallback reasons.
-
-    The current signal inventory does not expose ``perf_twoFetchFailReason``
-    directly.  Do not guess it.  Only mark a reason when the same-transaction
-    WayLookupInfo inputs prove the priority-encoded reason.  Data-bank conflict
-    needs bankSel and waymask from the s0 transaction, which are not currently
-    present in the inventory, so this helper never fabricates that bin.
-    """
-    waylookup1_valid = _tf_read(recorder, "main_wli1_valid")
-    if waylookup1_valid is None:
+    """Mirror TwoFetchFailReason priority using only the accepted S0 inputs."""
+    valid = _tf_read(recorder, "main_wli1_valid")
+    if valid is None:
         return None
-    if int(waylookup1_valid) == 0:
-        return {
-            "insufficient_meta": True,
-            "data_bank_conflict": False,
-            "mmio": False,
-            "itlb_exception": False,
-        }
+    reasons = dict(insufficient_meta=False, data_bank_conflict=False, mmio=False, itlb_exception=False)
+    if not valid:
+        reasons["insufficient_meta"] = True
+        return reasons
 
-    # A sufficient proof that dataConflict is false: all cross-request line
-    # pairs have identical vSetIdx, making the RTL differentSet term false
-    # regardless of the unobservable bankSel/waymask inputs.
-    vsets = [
-        _tf_read(recorder, "main_wli0_vset0"),
-        _tf_read(recorder, "main_wli0_vset1"),
-        _tf_read(recorder, "main_wli1_vset0"),
-        _tf_read(recorder, "main_wli1_vset1"),
+    lines = [
+        (_tf_read(recorder, f"main_wli{req}_vset{line}"),
+         _tf_read(recorder, f"main_bank{req}_{line}"),
+         _tf_read(recorder, f"main_way{req}_{line}"))
+        for req in range(2) for line in range(2)
     ]
-    if any(value is None for value in vsets) or len({int(value) for value in vsets}) != 1:
+    unknown = False
+    for set0, bank0, way0 in lines[:2]:
+        for set1, bank1, way1 in lines[2:]:
+            if set0 is not None and set0 == set1:
+                continue
+            if None in (set0, set1, bank0, bank1, way0, way1):
+                unknown = True
+            elif bank0 & bank1 and way0 == way1:
+                reasons["data_bank_conflict"] = True
+                return reasons
+    if unknown:
         return None
-
-    mmio_values = [
-        _tf_read(recorder, "main_wli0_is_mmio"),
-        _tf_read(recorder, "main_wli1_is_mmio"),
-    ]
-    itlb_values = [
-        _tf_read(recorder, "main_wli0_itlb_exception"),
-        _tf_read(recorder, "main_wli1_itlb_exception"),
-    ]
-    if any(value is None for value in [*mmio_values, *itlb_values]):
-        return None
-
-    has_mmio = any(int(value) != 0 for value in mmio_values)
-    has_itlb_exception = any(int(value) != 0 for value in itlb_values)
-    return {
-        "insufficient_meta": False,
-        "data_bank_conflict": False,
-        "mmio": has_mmio,
-        "itlb_exception": (not has_mmio) and has_itlb_exception,
-    }
+    for field, reason in (("is_mmio", "mmio"), ("itlb_exception", "itlb_exception")):
+        values = [_tf_read(recorder, f"main_wli{req}_{field}") for req in range(2)]
+        if any(values):
+            reasons[reason] = True
+            return reasons
+        if None in values:
+            return None
+    return reasons
 
 
 def _tf_tag(recorder, prefix: str) -> tuple[int, int] | None:

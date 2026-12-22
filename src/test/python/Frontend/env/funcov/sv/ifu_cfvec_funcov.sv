@@ -874,8 +874,13 @@ module frontend_ifu_cfvec_funcov (
           current.half_pc = ftq_half_pc[ftq_slot] + {45'b0, lane_offset[lane]} - {49'd0, !current.rvc};
           current.valid = ftq_pc_valid[ftq_slot] && current.ftq[6] == ftq_flag[ftq_slot] &&
             lane_foldpc[lane] == fold_half_pc(current.half_pc);
-          if (current.valid) begin
-            if (current.verified_path && current.path == CACHEABLE_PATH) begin
+          current.instruction = lane_instruction[lane];
+          current.path = ftq_path[ftq_slot];
+          current.verified_path = ftq_verified_path[ftq_slot] === 1'b1 &&
+            lane_fault[lane] === 1'b0 && !$isunknown({current.path, current.instruction});
+          // Only consecutive accepted lanes can form a successor pair.
+          if (decode_ready && !flush) begin
+            if (current.valid && current.verified_path && current.path == CACHEABLE_PATH) begin
               if (next_cacheable_cfi_pending_valid) begin
                 if (next_cacheable_cfi_pending_entry.instruction[6:0] == 7'h63)
                   cacheable_branch_successor_matches |=
@@ -885,13 +890,17 @@ module frontend_ifu_cfvec_funcov (
                 else if (next_cacheable_cfi_pending_entry.instruction[6:0] == 7'h6f)
                   cacheable_jal_successor_matches |=
                     current.half_pc == jal_half_target(next_cacheable_cfi_pending_entry);
-                next_cacheable_cfi_pending_valid = 1'b0;
               end
+              next_cacheable_cfi_pending_valid = 1'b0;
               if (current.instruction[6:0] inside {7'h63, 7'h6f}) begin
                 next_cacheable_cfi_pending_entry = current;
                 next_cacheable_cfi_pending_valid = 1'b1;
               end
+            end else begin
+              next_cacheable_cfi_pending_valid = 1'b0;
             end
+          end
+          if (current.valid) begin
             if (current.half_pc[4:0] <= 5'd1) head_seen = 1'b1;
             else if (current.half_pc[4:0] <= 5'd29) mid_seen = 1'b1;
             else tail_seen = 1'b1;
@@ -919,13 +928,14 @@ module frontend_ifu_cfvec_funcov (
           next_observed_cfvec = current.valid ? current : '0;
         end else begin
           next_observed_cfvec = '0;
+          if (decode_ready) next_cacheable_cfi_pending_valid = 1'b0;
         end
       end
     end
   end
 
   always_ff @(posedge clock) begin
-    if (reset || backend_redirect || previous_backend_redirect) begin
+    if (reset || flush || backend_redirect || previous_backend_redirect) begin
       cacheable_cfi_pending_entry <= '0;
       cacheable_cfi_pending_valid <= 1'b0;
     end else if (observe_cfvec) begin

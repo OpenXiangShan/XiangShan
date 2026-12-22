@@ -826,7 +826,8 @@ module frontend_ifu_compact_funcov (
             default: begin end
           endcase
         end
-        fp_rvc_lane[slot] = output_rvc[slot] &&
+        fp_rvc_lane[slot] = coherent_output[slot] && output_rvc[slot] &&
+          s2_fetch_exception[0] == 3'd0 && s2_fetch_exception[effective_owner] == 3'd0 &&
           {aligned_data[slot][1:0], aligned_data[slot][15:13]} inside {5'h01, 5'h05, 5'h11, 5'h15} &&
           expansion_illegal[slot] == fs_is_off;
         call_or_return[slot] = predecode_match[slot] && |ras_action[slot] &&
@@ -2744,10 +2745,11 @@ module frontend_ifu_compact_funcov (
                          aligned_rvc[lane], branch_type[lane], s2_saved_half,
                          s2_dual, crosses_cacheline}) &&
             (canceled_cacheable_window || !$isunknown(output_ready))) begin
-          if (stitch_pending && s2_saved_half && !aligned_rvc[lane] &&
-              lane == int'(s2_shift) && s2_first_block_pc == stitched_pc + 50'd1 &&
-              aligned_pc[lane] == stitched_pc && aligned_data[lane] == stitched_instruction &&
-              (canceled_cacheable_window || stitch_lanes[lane])) begin
+          if (s2_saved_half && lane == int'(s2_shift)) begin
+            // A failed stitch check must not credit an ordinary instruction start.
+            if ((stitch_pending && !aligned_rvc[lane] && s2_first_block_pc == stitched_pc + 50'd1 &&
+                 aligned_pc[lane] == stitched_pc && aligned_data[lane] == stitched_instruction &&
+                 (canceled_cacheable_window || stitch_lanes[lane])) !== 1'b1) continue;
             shape = (&stitched_pc[10:0]) ? COMPLETES_PREVIOUS_PAGE_HALF : COMPLETES_SAVED_HALF;
             width = STITCHED_RVI;
           end else begin

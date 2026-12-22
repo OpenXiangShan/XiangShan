@@ -250,6 +250,7 @@ module frontend_ifu_uncache_transaction_funcov (
   logic nc_saw_upstream_blocked;
   logic preceding_nc_serialized;
   logic ibuffer_reservation_active;
+  logic send_was_stalled;
   logic [5:0] previous_ibuffer_occupancy;
   int unsigned page_tail_response_without_ibuffer_ready_count;
   logic recovery_resend;
@@ -281,7 +282,7 @@ module frontend_ifu_uncache_transaction_funcov (
   logic [6:0] race_old_ftq;
   logic [49:0] race_old_pc;
   logic [46:0] race_old_paddr;
-  logic [1:0] race_canceled_stage;
+  logic race_canceled_at_issue;
   logic [46:0] race_new_paddr;
   typedef enum logic [1:0] {NO_A_STALL, FIRST_A_STALL, REPEATED_A_STALL, INVALID_A_STALL} a_stall_e;
   a_stall_e a_stall_state;
@@ -768,6 +769,8 @@ module frontend_ifu_uncache_transaction_funcov (
     !flush && !ibuffer_flush && !backend_redirect_requested && ibuffer_occupancy <= previous_ibuffer_occupancy;
   wire mmio_reserved_slot_delivery = reservation_matches_owner && ifu_owner.mmio &&
     (uncache_result_present || ordered_tl_fault_delivery) && ibuffer_ready && output_fire;
+  wire nc_reserved_slot_delivery = reservation_matches_owner && nc_ordering &&
+    uncache_result_present && ibuffer_ready && output_fire;
   wire response_without_ibuffer_ready = accepts_owned_late_response && s2_use_uncache &&
     !ibuffer_flush && !backend_redirect_requested && !ibuffer_ready;
   wire mmio_response_without_ibuffer_ready = response_without_ibuffer_ready && ifu_owner.mmio;
@@ -963,7 +966,8 @@ module frontend_ifu_uncache_transaction_funcov (
     ((ordered_send_target_delivered && (!send_recovery_needs_drain || ordered_send_drain_done)) ||
      (send_recovery_state == WAIT_SEND_DRAIN && ordered_send_drain_done));
   wire canceled_result_sample = canceled_clean_result && result_redirects != '0 &&
-    !$isunknown({result_redirects, device_ordering, deliver_shape, result_is_rvc});
+    (nc_ordering || device_ordering) && assembled_data == expected_assembled_data &&
+    !$isunknown({result_redirects, device_ordering, deliver_shape, result_is_rvc, s2_predicted_taken});
   wire external_uncache_activity = entry_accept || a_fire || entry_response || unit_resp;
   wire s2_live_nc = s2_valid && s2_use_uncache && !s2_mmio && s2_pbmt == PBMT_NC &&
     s2_fetch_exception == 3'd0;
@@ -978,7 +982,8 @@ module frontend_ifu_uncache_transaction_funcov (
   wire [103:0] checker_canceled_nc = checker_cancels_s2_nc ? {s2_ftq, s2_pc, s2_half_paddr} :
     {s1_ftq, s1_pc, s1_half_paddr};
   wire checker_cancels_nc = checker_redirect && !bpu_redirect_valid &&
-    (checker_cancels_s2_nc || (checker_cancels_s1_nc && !unit_accept)) &&
+    // A fresh S2 NC request fires immediately when the unit is idle.
+    !unit_busy && (checker_cancels_s2_nc ? nc_unit_accept : (checker_cancels_s1_nc && !unit_accept)) &&
     unit_state == UNIT_IDLE && entry_state == ENTRY_IDLE && !external_uncache_activity &&
     !entry_req_valid && !a_valid && (!checker_cancels_s2_nc || !output_fire) &&
     !$isunknown({checker_ftq, checker_expected_target, checker_canceled_nc});
@@ -1132,6 +1137,16 @@ module frontend_ifu_uncache_transaction_funcov (
         nc_send_before_empty, nc_blocks_upstream, owned_entry_wait && device_ordering, owned_entry_wait && nc_ordering,
         owned_a_enters_wait_d && device_ordering, owned_a_enters_wait_d && nc_ordering, ordered_wait_without_d,
         owned_a_stall, stable_owned_a_stall, stable_owned_a_accept && nc_ordering, nc_serializes_next_request);
+  end
+
+  // IBuffer backpressure gates SEND before the entry accepts the request.
+  // Carry that stall through the registered response of this owner only.
+  always_ff @(posedge clock) begin
+    if (reset || flush || ibuffer_flush || backend_redirect_requested ||
+        unit_accept || unit_resp || !owner_matches_s2)
+      send_was_stalled <= 1'b0;
+    else if (send_with_stall)
+      send_was_stalled <= 1'b1;
   end
 
   always_ff @(posedge clock) begin
@@ -1404,7 +1419,7 @@ module frontend_ifu_uncache_transaction_funcov (
       race_checker_ftq <= checker_ftq;
       race_target <= checker_expected_target;
       {race_old_ftq, race_old_pc, race_old_paddr} <= checker_canceled_nc;
-      race_canceled_stage <= !checker_cancels_s2_nc ? 2'd0 : nc_unit_accept ? 2'd2 : 2'd1;
+      race_canceled_at_issue <= checker_cancels_s2_nc;
     end else if (checker_redirect || old_nc_delivery || flush) begin
       checker_race <= RACE_IDLE;
     end else if (checker_race == RACE_WAIT_FTQ) begin
@@ -2001,8 +2016,10 @@ module frontend_ifu_uncache_transaction_funcov (
       coverpoint (owned_uncache_wait_d[0] && !entry_d_valid && !output_valid && !output_fire) iff (!reset) {
         bins nc_issued_beat_waits_without_accepting_another_request = {1'b1};
       }
-    recovery_cp: coverpoint recovery_is_checker
-      iff (!reset && recovered_owner && old_d_completed) {
+    // Checker WB cancels the younger NC before an external A/D exchange.
+    // Only backend recovery must prove that the canceled entry drained.
+    recovery_cp: coverpoint checker_race_recovers
+      iff (!reset && (checker_race_recovers || (!recovery_is_checker && recovered_owner && old_d_completed))) {
         bins backend_redirect_recovers_to_new_uncache_owner = {1'b0};
         bins checker_redirect_recovers_to_new_uncache_owner = {1'b1};
       }
@@ -2010,19 +2027,17 @@ module frontend_ifu_uncache_transaction_funcov (
       old_d_completed) iff (!reset) {
       bins backend_redirect_drains_old_first_d_before_new_owner_delivery = {1'b1};
     }
-    old_resend_recovery_cp: coverpoint recovery_is_checker
-      iff (!reset && recovery_resend && old_resend_drained && old_d_completed && recovered_owner) {
-      bins backend_redirect_drains_old_second_beat_before_new_owner_delivery = {1'b0};
-      bins checker_redirect_drains_old_second_beat_before_new_owner_delivery = {1'b1};
+    old_resend_recovery_cp: coverpoint (!recovery_is_checker && recovery_resend &&
+        old_resend_drained && old_d_completed && recovered_owner) iff (!reset) {
+      bins backend_redirect_drains_old_second_beat_before_new_owner_delivery = {1'b1};
     }
     recovery_from_nc_cp: coverpoint (recovered_owner && !canceled_owner.mmio &&
       canceled_owner.pbmt == PBMT_NC) iff (!reset) {
       bins canceled_nc_owner_is_replaced_by_redirect_target = {1'b1};
     }
-    nc_checker_request_race_cp: coverpoint race_canceled_stage iff (!reset && checker_race_recovers) {
-      bins checker_discards_younger_nc_in_s1_and_recovery_delivers = {2'd0};
-      bins checker_discards_younger_nc_in_s2_before_request_and_recovery_delivers = {2'd1};
-      bins checker_flush_wins_over_younger_nc_request_and_recovery_delivers = {2'd2};
+    nc_checker_request_race_cp: coverpoint race_canceled_at_issue iff (!reset && checker_race_recovers) {
+      bins checker_discards_younger_nc_in_s1_and_recovery_delivers = {1'b0};
+      bins checker_flush_wins_over_younger_nc_request_and_recovery_delivers = {1'b1};
     }
     ordered_checker_flush_cp: coverpoint ordered_checker_clears_s2 iff (!reset) {
       bins checker_redirect_clears_younger_ordered_s2_and_unit = {1'b1};
@@ -2225,10 +2240,10 @@ module frontend_ifu_uncache_transaction_funcov (
       bins uncache_full_width_instruction = {1'b0};
       bins uncache_compressed_instruction = {1'b1};
     }
-    uncache_acceptance_cp: coverpoint {output_fire, sequential_wb && uncache_pc == instruction_pc}
-      iff (!reset && uncache_result_present) {
-      bins uncache_enqueue_accepted_with_sequential_writeback = {2'b11};
-      bins uncache_result_waits_for_enqueue = {2'b00};
+    uncache_acceptance_cp: coverpoint send_was_stalled
+      iff (!reset && sequential_wb && uncache_pc == instruction_pc) {
+      bins uncache_enqueue_accepted_with_sequential_writeback = {1'b0};
+      bins uncache_enqueue_after_ibuffer_stalled_send = {1'b1};
     }
     result_prediction_cp: coverpoint s2_predicted_taken iff (!reset && uncache_result_present) {
       bins predicted_taken = {1'b1};
@@ -2255,10 +2270,16 @@ module frontend_ifu_uncache_transaction_funcov (
       bins canceled_rvi_result = {1'b0};
       bins canceled_rvc_result = {1'b1};
     }
+    // Checker WB can cancel a younger request at issue, before SEND and WAIT_RESP.
+    issue_redirect_cp: coverpoint result_redirects
+      iff (!reset && flush && unit_accept && unit_state == UNIT_IDLE &&
+           s2_valid && s2_use_uncache && s2_fetch_exception == 3'd0 &&
+           (s2_checker_distance inside {[7'd1:7'd63]}) && !output_valid && !entry_req_valid) {
+      bins checker_redirect_cancels_uncache_issue = {2'b01};
+      bins backend_and_checker_redirect_compete_on_uncache_issue = {2'b11};
+    }
     canceled_redirect_cp: coverpoint result_redirects iff (!reset && canceled_result_sample) {
-      bins checker_redirect_blocks_uncache_result = {2'b01};
       bins backend_redirect_blocks_uncache_result = {2'b10};
-      bins backend_and_checker_redirect_compete_on_uncache_result = {2'b11};
     }
     canceled_prediction_cp: coverpoint s2_predicted_taken iff (!reset && canceled_result_sample) {
       bins predicted_taken = {1'b1};

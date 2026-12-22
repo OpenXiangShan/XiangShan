@@ -20,8 +20,7 @@ module frontend_nc_fetch_funcov (
   input logic         uncache_resp_valid,
   input logic         response_retires,
   input logic         response_suppressed,
-  input logic         to_ibuffer_valid,
-  input logic         to_ibuffer_ready,
+  input logic         nc_reserved_slot_delivery,
   input logic         backend_redirect,
   input logic         ifu_flush,
   input logic         wb_redirect,
@@ -163,9 +162,9 @@ module frontend_nc_fetch_funcov (
                   !backend_can_accept) iff (!reset) {
         bins backend_can_accept_fall = {1'b1};
       }
-    NC_result_held_by_ibuffer_cp:
-      coverpoint (nc_active && to_ibuffer_valid && !to_ibuffer_ready) iff (!reset) {
-        bins result_held_by_ibuffer = {1'b1};
+    NC_reserved_slot_cp:
+      coverpoint (nc_active && nc_reserved_slot_delivery) iff (!reset) {
+        bins nc_result_uses_reserved_ibuffer_slot = {1'b1};
       }
   endgroup
 

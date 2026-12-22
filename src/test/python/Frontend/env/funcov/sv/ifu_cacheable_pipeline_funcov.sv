@@ -1,6 +1,9 @@
 module frontend_ifu_cacheable_pipeline_funcov (
   input logic clock,
   input logic reset,
+  input logic main_response_complete,
+  input logic main_bpu_flush,
+  input logic main_redirect_flush,
   input logic req_valid,
   input logic req_ready,
   input logic s0_fire,
@@ -225,6 +228,11 @@ module frontend_ifu_cacheable_pipeline_funcov (
   wire accepts_icache = icache_response_fire && !$isunknown(request_payload);
   wire icache_stalled = req_valid && !req_ready && !s0_flush;
   wire s1_held = s1_valid && !s1_ready && !s1_flush;
+  // MainPipe suppresses req_valid before a canceled response reaches IFU.
+  wire main_suppressed = main_response_complete && !req_valid && !s0_fire;
+  wire bpu_blocked = main_suppressed && main_bpu_flush && !main_redirect_flush;
+  wire backend_blocked = main_suppressed && main_redirect_flush && backend_redirect;
+  wire ingress_canceled = bpu_blocked || backend_blocked;
   wire flush_blocks_response = req_valid && req_ready && s0_flush && !s0_fire;
   wire metadata_transferred = previous_accept && s1_valid && !s1_flush &&
     stage1_meta == accepted_meta;
@@ -298,7 +306,7 @@ module frontend_ifu_cacheable_pipeline_funcov (
   wire [1:0] input_widths = {input_has_rvc, input_has_rvi | s0_saved_half};
   wire input_widths_known = !$isunknown({raw_starts, boundary_raw_rvc & raw_starts, s0_saved_half});
   wire [2:0] redirects = {backend_redirect, wb_redirect, uncache_redirect};
-  wire [3:0] ingress_redirects = {s0_bpu_flush, redirects};
+  wire [3:0] ingress_redirects = {bpu_blocked, redirects};
   wire [31:0] ingress_starts = boundary_raw_valid & req_ranges[31:0];
   wire [31:0] ingress_first_starts = boundary_raw_valid & req_ranges[63:32];
   wire ingress_bytes_known = req_cacheable &&
@@ -319,9 +327,9 @@ module frontend_ifu_cacheable_pipeline_funcov (
       {1'b0, request_second.pc[4:0]} + request_second.size > 6'd32));
   wire early_shape_t ingress_shape = cacheline_crossing ? CROSSES_LINE :
     request_second.valid ? DUAL_BLOCK : SINGLE_BLOCK;
-  wire ingress_control_window = req_valid && ingress_bytes_known &&
+  wire ingress_control_window = (req_valid || ingress_canceled) && ingress_bytes_known &&
     !$isunknown({s0_flush, req_ready, ingress_redirects}) &&
-    (s0_flush ? (!s0_fire && (|ingress_redirects)) :
+    ((s0_flush || ingress_canceled) ? (!s0_fire && (|ingress_redirects)) :
       (request_stalled && request_payload == stalled_request_payload && (!req_ready || accepts_icache)));
   wire ingress_matches_s1 = ingress_s1_valid && cacheable_s1 &&
     (!stage1_second.valid || s1_second_exception == 3'd0) &&
@@ -585,7 +593,7 @@ module frontend_ifu_cacheable_pipeline_funcov (
     saved_lane = 1'b0;
     next_half_available = 1'b0;
     low_half = '0;
-    if (req_valid && ingress_bytes_known) begin
+    if ((req_valid || ingress_canceled) && ingress_bytes_known) begin
       for (int raw = 0; raw < 32; ++raw) begin
         if (ingress_starts[raw]) begin
           first_taken = request_first.taken && ingress_first_starts[raw] &&
@@ -694,8 +702,8 @@ module frontend_ifu_cacheable_pipeline_funcov (
         witnessed_ras_actions <= witnessed_ras_actions | delivered_ras_actions;
       end
       previous_accept <= accepts_icache;
-      canceled_dual_pending <= req_valid && request_first.valid && request_second.valid &&
-        bpu_flush && bpu_matches_first && s0_bpu_flush && !s1_flush && !s0_fire;
+      canceled_dual_pending <= bpu_blocked && request_first.valid && request_second.valid &&
+        bpu_flush && bpu_matches_first && !s1_flush;
       retain_older_s1 <= s1_valid && !s1_fire;
       older_s1_meta <= stage1_meta;
       accepted_outside_bpu_flush <= accepts_icache && bpu_flush &&
@@ -908,9 +916,9 @@ module frontend_ifu_cacheable_pipeline_funcov (
     }
     flush_cp: coverpoint {
       flush_blocks,
-      flush_blocks && backend_redirect,
+      backend_blocked,
       flush_blocks && wb_redirect,
-      flush_blocks && bpu_flush && s0_bpu_flush,
+      bpu_blocked,
       req_accept && bpu_flush && !s0_bpu_flush
     } iff (!reset) {
       wildcard bins flush_wins_fire = {5'b1????};
@@ -965,9 +973,9 @@ module frontend_ifu_cacheable_pipeline_funcov (
       bins cross_cacheline_dual_block = {1'b1};
     }
     flush_shape_cp: coverpoint {
-      flush_blocks && backend_redirect,
+      backend_blocked,
       flush_blocks && wb_redirect,
-      flush_blocks && bpu_flush && s0_bpu_flush,
+      bpu_blocked,
       req_accept && bpu_flush && !s0_bpu_flush
     } iff (!reset) {
       bins backend_redirect_blocks = {4'b1000, 4'b1100, 4'b1010, 4'b1110};
@@ -1234,7 +1242,7 @@ module frontend_ifu_cacheable_pipeline_funcov (
       wildcard bins rvc_link_register_pop_matches_encoding = {6'b1?????};
     }
 
-    backend_redirect_cp: coverpoint (flush_blocks_response && backend_redirect) iff (!reset) {
+    backend_redirect_cp: coverpoint backend_blocked iff (!reset) {
       bins backend_redirect_blocks_icache_response = {1'b1};
     }
 
@@ -1242,7 +1250,7 @@ module frontend_ifu_cacheable_pipeline_funcov (
       bins writeback_redirect_blocks_icache_response = {1'b1};
     }
 
-    bpu_flush_match_cp: coverpoint (flush_blocks_response && bpu_flush && s0_bpu_flush) iff (!reset) {
+    bpu_flush_match_cp: coverpoint bpu_blocked iff (!reset) {
       bins bpu_flush_matches_and_blocks_icache_response = {1'b1};
     }
 
@@ -1324,7 +1332,7 @@ module frontend_ifu_cacheable_pipeline_funcov (
   always @(posedge clock) begin
     logic [3:0] active_redirects;
     if (!reset && ingress_control_window) begin
-      active_redirects = s0_flush ? ingress_redirects : '0;
+      active_redirects = (s0_flush || ingress_canceled) ? ingress_redirects : '0;
       for (int lane = 0; lane < 32; ++lane) begin
         if (ingress_lanes[lane].valid)
           early_control_cov.sample(1'b0, ingress_lanes[lane].shape, ingress_lanes[lane].width,
@@ -1373,6 +1381,11 @@ module frontend_ifu_cacheable_pipeline_funcov (
       bins backend_and_checker_redirect_compete = {3'b110};
     }
     owners_width_prediction_control: cross owners_cp, widths_cp, prediction_cp, readiness_cp, redirects_cp {
+      // FallThroughPredictor advances to the next 64 B window aligned to 32 B,
+      // clipping at 4 KiB. Two consecutive same-page fall-through blocks need
+      // at least 33 halfwords, exceeding Ftq.rawTwoFetchValid's 32-halfword limit.
+      ignore_bins dual_requires_a_taken_owner =
+        binsof(owners_cp.two_fetch_blocks) && binsof(prediction_cp.no_owner_predicted_taken);
       ignore_bins ready_without_control_event =
         binsof(readiness_cp.downstream_ready) && binsof(redirects_cp.hold_without_redirect);
     }
@@ -2105,6 +2118,7 @@ module frontend_ifu_dual_line_fault_funcov (
   input logic [5:0] s1_first_instr_count,
   input logic s1_first_ends_with_rvi_low_half,
   input logic s2_valid,
+  input logic s2_output_stalled,
   input logic s2_flush,
   input logic [1:0][56:0] s2_window,
   input logic [2:0] s2_first_exception,
@@ -2167,7 +2181,7 @@ module frontend_ifu_dual_line_fault_funcov (
           s2_cross_block_lanes[lane] == crosses_from_first;
   end
 
-  wire second_owner_fault_delivered = matching_s2 && s2_had_stall && !s2_flush && output_fire &&
+  wire second_owner_fault_delivered = matching_s2 && !s2_flush && output_fire &&
     s2_exception_matches &&
     (first_instr_count != 0 || crosses_from_first) &&
     (!crosses_from_first || s2_first_end_half_pc == expected_fault_pc) &&
@@ -2186,6 +2200,7 @@ module frontend_ifu_dual_line_fault_funcov (
       s1_tl_exception <= 3'd0;
       s1_stalled <= 1'b0;
       s2_fault <= NO_FAULT;
+      s2_had_stall <= 1'b0;
     end else begin
       if (!main_two_line_window || main_flush || main_first_line_fault || source_accept ||
           (pending_tl_exception != 3'd0 &&
@@ -2210,10 +2225,12 @@ module frontend_ifu_dual_line_fault_funcov (
       else if (s1_fault != NO_FAULT && !s1_ready) s1_stalled <= 1'b1;
 
       if (s2_flush || output_fire) s2_fault <= NO_FAULT;
+      if (matching_s2 && s2_exception_matches && !s2_flush && s2_output_stalled)
+        s2_had_stall <= 1'b1;
       if (s1_accept && !s1_flush && !s2_flush) begin
         s2_fault <= s1_first_invalid_taken ? NO_FAULT : s1_fault;
         s2_owned_window <= s1_window;
-        s2_had_stall <= s1_stalled;
+        s2_had_stall <= 1'b0;
         s2_shared_first_line <= s1_shared_first_line;
         first_instr_count <= s1_first_instr_count;
         crosses_from_first <= s1_first_ends_with_rvi_low_half;

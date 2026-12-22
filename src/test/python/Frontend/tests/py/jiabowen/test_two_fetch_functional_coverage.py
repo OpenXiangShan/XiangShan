@@ -2841,3 +2841,33 @@ def test_backannotation_rejects_legacy_group_bin_hit_key(tmp_path):
         row = next(csv.DictReader(handle))
     assert row["status"] == "PARTIAL"
     assert "DUT_REJECTED:case_a_test_bin_trace:legacy_hit_key" in row["evidence"]
+
+
+@pytest.mark.parametrize(
+    "meta,bank,way,mmio,expected",
+    [
+        (0, 1, 2, 1, "insufficient_meta"),
+        (1, 1, 2, 1, "data_bank_conflict"),
+        (1, 4, 2, 1, "mmio"),
+        (1, 1, 4, 0, "itlb_exception"),
+        (1, None, 2, 1, None),
+    ],
+)
+def test_waylookup_fallback_priority_across_sets(tmp_path, meta, bank, way, mmio, expected):
+    recorder, env, dut = _make_recorder(tmp_path)
+    dut.set_key("main_s0_fire", 1)
+    dut.set_key("way_req1_valid", 1)
+    dut.set_key("way_real_two", 0)
+    dut.set_key("main_wli1_valid", meta)
+    for req in range(2):
+        dut.set_key(f"main_wli{req}_is_mmio", mmio * req)
+        dut.set_key(f"main_wli{req}_itlb_exception", req)
+        for line in range(2):
+            dut.set_key(f"main_wli{req}_vset{line}", req * 2 + line)
+            dut.set_key(f"main_way{req}_{line}", 2 if not req else way)
+            mask = (1 if not req else bank) if line else 0
+            if mask is not None:
+                dut.set_key(f"main_bank{req}_{line}", mask)
+    sample_two_fetch_coverage(recorder, env, 1)
+    for reason in ("insufficient_meta", "data_bank_conflict", "mmio", "itlb_exception"):
+        assert recorder.key_hit("two_fetch_waylookup_block_reason", reason) == (reason == expected)

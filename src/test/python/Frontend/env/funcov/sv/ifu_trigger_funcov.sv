@@ -491,10 +491,13 @@ module frontend_ifu_trigger_funcov (
       bins different_branch_attributes_keep_pc_match_and_action = {1'b1};
       bins different_branch_attributes_keep_pc_miss_and_no_action = {1'b0};
     }
+    // Trimmed RTL has no Trigger data or predecode ports to compare.
+`ifdef FRONTEND_FUNCOV_KEEP_TRIGGER_INPUTS
     trigger_input_invariance_cp: coverpoint matched iff (unchanged && checked_inputs) {
       bins pc_match_and_action_ignore_changing_pds_with_zero_data = {1'b1};
       bins pc_miss_and_no_action_ignore_changing_pds_with_zero_data = {1'b0};
     }
+`endif
   endgroup
 
   frontend_ifu_trigger_predecode_invariance_cg trigger_predecode_cov = new;
