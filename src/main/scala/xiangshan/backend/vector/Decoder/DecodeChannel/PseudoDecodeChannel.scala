@@ -173,6 +173,7 @@ object PseudoDecodeChannel {
     val CSRR_SR_NO_BLOCK_WAIT  = noBlockAndWaitList.map(csr => PseudoInstPattern(makeCSRRSBitPat(csr)))
     val CSRR_SI_NO_BLOCK_WAIT  = noBlockAndWaitList.map(csr => PseudoInstPattern(makeCSRRSIBitPat(csr)))
 
+    val PAUSE        = PseudoInstPattern(PseudoInstructions.PAUSE)
     val PREFETCH_I   = PseudoInstPattern(PseudoInstructions.PREFETCH_I)
     val PREFETCH_R   = PseudoInstPattern(PseudoInstructions.PREFETCH_R)
     val PREFETCH_W   = PseudoInstPattern(PseudoInstructions.PREFETCH_W)
@@ -206,6 +207,7 @@ object PseudoDecodeChannel {
   val uopTable: SeqMap[InstPattern, Opcode] = SeqMap[InstPattern, Opcode](
     CSRRVL        -> (VSetOpcodes.readvl + NeedVecEnable),
     CSRRVLENB     -> (AluOpcodes.add.copy() - Src1Gp - Src2En - Src2Gp + Src2Imm(DecodeSelImm.CSRRVLENB) + NeedVecEnable),
+    PAUSE         -> CsrOpcodes.pause,
     PREFETCH_I    -> (LduOpcodes.prefetch_i + Src1Gp + Src2Imm(DecodeSelImm.S)),
     PREFETCH_R    -> (LduOpcodes.prefetch_r + Src1Gp + Src2Imm(DecodeSelImm.S)),
     PREFETCH_W    -> (LduOpcodes.prefetch_w + Src1Gp + Src2Imm(DecodeSelImm.S)),

@@ -207,6 +207,7 @@ class ooo_to_mem(implicit p: Parameters) extends MemBlockBundle {
 
 class mem_to_ooo(implicit p: Parameters) extends MemBlockBundle {
   val lrqCreditUpdate = Output(new Bundles.LrqCreditUpdate)
+  val wrsCtrlInfo = Output(new WRSCtrlInfo)
   val topToBackendBypass = new TopToBackendBundle
 
   // used by VLSU issue queue, the vector store would wait all store before it, and the vector load would wait all load
@@ -615,6 +616,7 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   ptw.io.csr.distributeCsr <> csrCtrl.distributeCsr
   ptw.io.wfi.wfiReq := io.wfi.wfiReq
 
+  io.mem_to_ooo.wrsCtrlInfo := RegNext(dcache.io.wrsCtrlInfo)
   io.wfi.wfiSafe := dcache.io.wfi.wfiSafe && uncache.io.wfi.wfiSafe && lsq.io.wfi.wfiSafe && ptw.io.wfi.wfiSafe
 
   val perfEventsPTW = if (!coreParams.softPTW) {

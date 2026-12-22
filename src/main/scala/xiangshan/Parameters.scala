@@ -114,6 +114,11 @@ case class XSCoreParameters
   VlsQueueSize: Int = 8,
   RobSize: Int = 160,
   RedirectWriteBackDelay: Int = 1, // Zero bypasses the redirect writeback queue.
+  WfiCycles: Int = 0xFFFFF,
+  WrsStoCycles: Int = 1024,
+  WrsNtoCycles: Int = 0x0F0000,
+  LRWRSCycles: Int = 0x0FFF00,
+  PauseCycles: Int = 64, // cycles from ROB admission to expiry of a Zihintpause hint
   RabSize: Int = 352,
   VTypeBufferSize: Int = 64, // used to reorder vtype
   IssueQueueSize: Int = 20,
@@ -895,6 +900,7 @@ trait HasXSParameter {
   // dcache block cacheline when lr for LRSCCycles - LRSCBackOff cycles
   // for constrained LR/SC loop
   def LRSCCycles = 64
+  def LRWRSCycles = coreParams.LRWRSCycles
   // for lr storm
   def LRSCBackOff = 8
 
