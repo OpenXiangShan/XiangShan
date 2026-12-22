@@ -26,7 +26,7 @@ import utils._
 import utility._
 import utility.sram.SramBroadcastBundle
 import xscache.chi.{CHIDataCheckKey, CHILogger, CHIPoisonKey}
-import xscache.openLLC.{OpenLLC, OpenLLCParamKey, OpenNCB}
+import xscache.openLLC.{OpenLLC, OpenLLCBandwidthController, OpenLLCCapacityController, OpenLLCParamKey, OpenNCB}
 import xscache.openLLC.TargetBinder._
 import xs.utils.debug.{HardwareAssertionKey, HwaParams}
 import xs.utils.perf.{DebugOptions => ZJDebugOptions, DebugOptionsKey => ZJDebugOptionsKey}
@@ -97,6 +97,24 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
 
   val nocMisc = Some(LazyModule(new MemMisc()))
   val misc: MemMisc = nocMisc.get
+
+  private val openLLCParams = p.alterPartial {
+    case OpenLLCParamKey => soc.OpenLLCParamsOpt.get.copy(
+      enableBandwidth = misc.llcBandwidthRange.isDefined,
+      hartIds = tiles.map(_.HartId),
+      FPGAPlatform = debugOpts.FPGAPlatform
+    )
+  }
+  val llcCapacity = misc.llcCapacityRange.map { address =>
+    val controller = LazyModule(new OpenLLCCapacityController(address)(openLLCParams))
+    controller.node := TLBuffer() := misc.device_xbar.get
+    controller
+  }
+  val llcBandwidth = misc.llcBandwidthRange.map { address =>
+    val controller = LazyModule(new OpenLLCBandwidthController(address)(openLLCParams))
+    controller.node := TLBuffer() := misc.device_xbar.get
+    controller
+  }
 
   override lazy val tlManagers = List(
     misc.l3_xbar.map(_.asInstanceOf[TLNexusNode]),
@@ -334,12 +352,13 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
     val jtag_reset_sync = withClockAndReset(io.systemjtag.jtag.TCK, io.systemjtag.reset) { ResetGen() }
     val chi_openllc_opt = Option.when(isOpenLLC && !useExternalLLC) {
       withClockAndReset(io.clock, io.reset) {
-        Module(new OpenLLC()(p.alter((site, here, up) => {
-          case OpenLLCParamKey => soc.OpenLLCParamsOpt.get.copy(
-            hartIds = tiles.map(_.HartId),
-            FPGAPlatform = debugOpts.FPGAPlatform
-          )
-        })))
+        val llc = Module(new OpenLLC()(openLLCParams))
+        llcCapacity.foreach(_.module.capacity <> llc.io.capacity.get)
+        llcBandwidth.foreach { controller =>
+          controller.module.events := llc.io.bandwidth.get
+          controller.module.control <> llc.io.readLimit.get
+        }
+        llc
       }
     }
     chi_extllc_opt.foreach { externalLLC =>
