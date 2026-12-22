@@ -251,6 +251,15 @@ trait HasPeripheralRanges {
     Seq(s"IMSIC_${i}_M" -> imsicMRange(i), s"IMSIC_${i}_SG" -> imsicSGRange(i))
   }.toMap
 
+  def llcCapacityRange: Option[AddressSet] = Option.when(
+    soc.LLC == LLCType.OpenLLC && !p(top.UseExternalLLCKey) && soc.OpenLLCParamsOpt.exists(_.enableCapacity)
+  )(AddressSet(0x38060000L, 0xffff))
+
+  def llcBandwidthRange: Option[AddressSet] = Option.when(
+    soc.LLC == LLCType.OpenLLC && !p(top.UseExternalLLCKey) && p(CHIIssue) == xscache.chi.Issue.Eb &&
+      soc.OpenLLCParamsOpt.exists(_.enableBandwidth)
+  )(AddressSet(0x38070000L, 0xffff))
+
   def onChipPeripheralRanges: Map[String, AddressSet] = Map(
     "TIMER" -> soc.TIMERRange,
     "SYSCNT" -> soc.SYSCNTRange,
@@ -262,7 +271,7 @@ trait HasPeripheralRanges {
     "UART16550" -> soc.UART16550Range,
     "DEBUG" -> dm.get.address,
     "MMPMA" -> AddressSet(mmpma.address, mmpma.mask)
-  ) ++ imsicRanges ++ (
+  ) ++ imsicRanges ++ llcCapacityRange.map("LLC_QOS" -> _) ++ llcBandwidthRange.map("LLC_BW" -> _) ++ (
     if (cvm.HasMEMencryption)
       Map("MEMENC"  -> cvm.MEMENCRange)
     else
