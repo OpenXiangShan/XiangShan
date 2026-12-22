@@ -817,7 +817,7 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   )._2
   io.mem_acquire.bits := Mux(full_overwrite, acquirePerm, acquireBlock)
   // resolve cache alias by L2
-  io.mem_acquire.bits.user.lift(sqosidKey).foreach(_ := req_primary_fire.qos.ssqosid)
+  io.mem_acquire.bits.user.lift(SsqosidKey).foreach(_ := req_primary_fire.qos.ssqosid)
   io.mem_acquire.bits.user.lift(AliasKey).foreach(_ := req.vaddrAlias)
   // pass vaddr to l2
   io.mem_acquire.bits.user.lift(VaddrKey).foreach( _ := req.vaddr(VAddrBits-1, blockOffBits))
