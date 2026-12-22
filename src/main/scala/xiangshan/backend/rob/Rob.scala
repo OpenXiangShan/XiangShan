@@ -262,23 +262,6 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
 
     when(allocatingByEntry(i)) {
       robEntries(i).connectEnq(enqBankSelectUops(i))
-
-      // uop belong to this rob entry
-      val uopsBelongEntry = enqUopHitsByEntry.zip(in.enq.req.map(_.bits))
-      // Select the youngest uop that hits this rob entry to update the traceBlockInPipe fields.
-      val lastUop = ParallelPosteriorityMux(uopsBelongEntry)
-      robEntries(i).traceBlockInPipe.itype := lastUop.traceBlockInPipe.itype
-      robEntries(i).traceBlockInPipe.ilastsize := lastUop.traceBlockInPipe.ilastsize
-
-      // Update the formerTraceBlockInPipe fields for the uop that is marked as former.
-      robEntries(i).formerTraceBlockInPipe.iretire := enqBankSelectUops(i).formerTraceIretire
-      // The allocating uop is in the former slot, so the selection is never empty here.
-      val formerUopsBelongEntry = uopsBelongEntry.map { case (hit, uop) =>
-        (hit && uop.robIdx.isFormer, uop)
-      }
-      val lastFormerUop = ParallelPosteriorityMux(formerUopsBelongEntry)
-      robEntries(i).formerTraceBlockInPipe.itype := lastFormerUop.traceBlockInPipe.itype
-      robEntries(i).formerTraceBlockInPipe.ilastsize := lastFormerUop.traceBlockInPipe.ilastsize
     }
   }
 
@@ -607,7 +590,11 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   val deqCanFlushPipe = deqHasFlushPipe && (!deqIsVlsFlushPipe || deqVlsCanCommit)
   val lastCycleFlush = RegNext(out.flushOut.valid)
 
-  out.flushOut.valid := normalState && commitHeadValid && (intrEnable || deqCanExcp || deqCanFlushPipe) && !lastCycleFlush
+  // Do not accept a second architectural event while older trace records
+  // or an already accepted trap are waiting for the encoder.
+  val traceCanAcceptTrap = !out.trace.blockCommit
+  out.flushOut.valid := normalState && commitHeadValid && (intrEnable || deqCanExcp || deqCanFlushPipe) &&
+    !lastCycleFlush && traceCanAcceptTrap
   out.flushOut.bits := DontCare
   val flushIsFormer = intrEnable || commitHeadEntry.slotNeedFlush(0)
   val flushBaseIsRVC = Mux(flushIsFormer, commitHeadEntry.slotHeadRvcMask(0), Mux(commitHeadEntry.predTaken, commitHeadEntry.slotHeadRvcMask(1), commitHeadEntry.slotHeadRvcMask(0)))
@@ -652,7 +639,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
    * Exception report to csr
    * Collect exception information like gpaddr, pc, exception Num and other details.
    */
-  val excpHappen = normalState && commitHeadValid && (intrEnable || deqCanExcp) && !lastCycleFlush
+  val excpHappen = normalState && commitHeadValid && (intrEnable || deqCanExcp) && !lastCycleFlush && traceCanAcceptTrap
   val excpIsFormer = deqExcpIsFormer
   val trapInterrupt = Mux(intrEnable, intrState, 0.U.asTypeOf(new InterruptState))
   out.exception.valid := RegNext(excpHappen)
@@ -1590,9 +1577,17 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   val traceBlocks = out.trace.traceCommitInfo.blocks
   val traceBlockInPipe = out.trace.traceCommitInfo.blocks.map(_.bits.tracePipe)
 
+  // The trap PC is reconstructed by the existing ROB flush PC read port.
+  val traceTrapIsRVC = RegEnable(out.flushPcInfo.flushIsRVC, excpHappen)
+
   for (i <- 0 until CommitWidth) {
     traceBlocks(i).bits.ftqIdx.foreach(_ := commitEntries(i).ftqIdx)
-    traceBlocks(i).bits.ftqOffset.foreach(_ := commitEntries(i).ftqOffset)
+    // The frontend ftqOffset denotes the final halfword of an instruction.
+    // Trace reports the first instruction's address, even for a mixed-size
+    // compressed ROB entry or an instruction starting in the previous block.
+    val endOffset = commitEntries(i).ftqOffset << instOffsetBits
+    val startOffset = (endOffset -& Mux(commitEntries(i).slotHeadRvcMask(0), 0.U, 2.U)).asSInt
+    traceBlocks(i).bits.pcOffset.foreach(_ := startOffset)
     traceBlockInPipe(i).itype := commitEntries(i).traceBlockInPipe.itype
     traceBlockInPipe(i).iretire := iretireCommit(i)
     traceBlockInPipe(i).ilastsize := commitEntries(i).traceBlockInPipe.ilastsize
@@ -1606,6 +1601,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
         )
         traceValids(i) := true.B
         traceBlockInPipe(i).iretire := 0.U
+        traceBlockInPipe(i).ilastsize := Mux(traceTrapIsRVC, Ilastsize.HalfWord, Ilastsize.Word)
       }
     }
   }

@@ -660,31 +660,36 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
     )
   })
 
-  for (i <- 0 until RenameWidth) {
-    // iretire
-    def traceIretire(mask: UInt, instrCount: UInt): UInt = {
-      val nonRVCNum = PopCount(mask & nonRVCMask)
-      chisel3.util.experimental.decode.decoder(
-        instrCount ## nonRVCNum,
-        TruthTable(
-          instrSizeTable.zipWithIndex.map { case (table, encode) =>
-            (BitPat(((table._1 << log2Ceil(RenameWidth + 1)) + table._2).U((2 * log2Ceil(RenameWidth + 1)).W)),
-              BitPat((encode + 1).U(IretireWidthEncoded.W)))
-          },
-          BitPat.N(IretireWidthEncoded)
-        )
+  // Both halves of a compressed entry need not reach ROB in the same cycle.
+  // Derive the complete entry and surviving former-slot metadata at Rename,
+  // including fused followers that do not emit their own uop.
+  def traceMetadata(mask: UInt, instrCount: UInt): TracePipe = {
+    val metadata = Wire(new TracePipe(IretireWidthEncoded))
+    val nonRVCNum = PopCount(mask & nonRVCMask)
+    metadata.iretire := chisel3.util.experimental.decode.decoder(
+      instrCount ## nonRVCNum,
+      TruthTable(
+        instrSizeTable.zipWithIndex.map { case (table, encode) =>
+          (BitPat(((table._1 << log2Ceil(RenameWidth + 1)) + table._2).U((2 * log2Ceil(RenameWidth + 1)).W)),
+            BitPat((encode + 1).U(IretireWidthEncoded.W)))
+        },
+        BitPat.N(IretireWidthEncoded)
       )
-    }
-    uops(i).traceBlockInPipe.iretire := traceIretire(compressMaskVec(i), entryInstrCount(i))
-    uops(i).formerTraceIretire := traceIretire(formerSlotMaskVec(i), formerInstrCount(i))
-    // A fused follower has no emitted uop.  Carry each half's youngest
-    // architectural classification on its emitted representative so ROB trace
-    // state remains exact for both a full commit and a latter-half squash.
-    val traceSlotMask = Mux(slotIsFormer(i), formerSlotMaskVec(i), latterSlotMaskVec(i))
-    val traceLastMask = Reverse(PriorityEncoderOH(Reverse(traceSlotMask)))
+    )
+    val traceLastMask = Reverse(PriorityEncoderOH(Reverse(mask)))
     val traceLastIsRVC = (traceLastMask & Cat(isRVCVec.reverse)).orR
-    uops(i).traceBlockInPipe.ilastsize := Mux(traceLastIsRVC, Ilastsize.HalfWord, Ilastsize.Word)
-    uops(i).traceBlockInPipe.itype := Mux1H(traceLastMask.asBools, traceItypeVec)
+    metadata.ilastsize := Mux(traceLastIsRVC, Ilastsize.HalfWord, Ilastsize.Word)
+    metadata.itype := Mux1H(traceLastMask.asBools, traceItypeVec)
+    metadata
+  }
+
+  for (i <- 0 until RenameWidth) {
+    val entryTrace = traceMetadata(compressMaskVec(i), entryInstrCount(i))
+    val formerTrace = traceMetadata(formerSlotMaskVec(i), formerInstrCount(i))
+    uops(i).traceBlockInPipe := entryTrace
+    uops(i).formerTraceBlockInPipe := formerTrace
+    // Dispatch still needs the individual slot's RAS action.
+    uops(i).slotTraceItype := Mux(slotIsFormer(i), formerTrace.itype, entryTrace.itype)
   }
   /**
    * trace end

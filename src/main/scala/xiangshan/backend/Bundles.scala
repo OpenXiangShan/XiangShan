@@ -310,7 +310,8 @@ object Bundles {
     val dirtyFs = Bool()
     val dirtyVs = Bool()
     val traceBlockInPipe = new TracePipe(IretireWidthEncoded)
-    val formerTraceIretire = UInt(IretireWidthEncoded.W)
+    val formerTraceBlockInPipe = new TracePipe(IretireWidthEncoded)
+    val slotTraceItype = Itype()
     // Take snapshot at this CFI inst
     val snapshot = Bool()
     val storeSetHit = Bool() // inst has been allocated an store set

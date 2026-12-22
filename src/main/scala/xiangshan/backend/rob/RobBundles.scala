@@ -72,6 +72,7 @@ class RobEntryBundle(implicit p: Parameters) extends XSBundle {
     this.predTaken := robEnq.predTaken
     this.needVTB := robEnq.isVset
     this.traceBlockInPipe := robEnq.traceBlockInPipe
+    this.formerTraceBlockInPipe := robEnq.formerTraceBlockInPipe
     this.slotNeedFlush := robEnq.slotNeedFlush
   }
 }

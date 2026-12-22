@@ -102,7 +102,7 @@ class CtrlBlockImp(
     "load"      -> params.LduCnt,
     "hybrid"    -> params.HyuCnt,
     "store"     -> (if(EnableStorePrefetchSMS) params.StaCnt else 0),
-    "trace"     -> TraceGroupNum
+    "trace"     -> CommitWidth
   ))
 
   private val numPcMemRead = pcMemRdIndexes.maxIdx
@@ -316,28 +316,46 @@ class CtrlBlockImp(
   trace.io.in.fromEncoder.enable := io.traceCoreInterface.fromEncoder.enable
   trace.io.in.fromRob            := rob.out.trace.traceCommitInfo
   rob.out.trace.blockCommit       := trace.io.out.blockRobCommit
-  val tracePcStart = Wire(Vec(TraceGroupNum, UInt(IaddrWidth.W)))
+  // Read at retirement, before the frontend can recycle the FTQ entry.
   for ((pcMemIdx, i) <- pcMemRdIndexes("trace").zipWithIndex) {
     println(s"[CtrlBlock] pcMem read port for \"trace\" index $i: $pcMemIdx.")
-    val traceValid = trace.toPcMem.blocks(i).valid
-    pcMem.io.ren.get(pcMemIdx) := traceValid
-    pcMem.io.raddr(pcMemIdx) := trace.toPcMem.blocks(i).bits.ftqIdx.get.value
-    tracePcStart(i) := pcMem.io.rdata(pcMemIdx).unGuard.toUInt
+    val block = rob.out.trace.traceCommitInfo.blocks(i)
+    pcMem.io.ren.get(pcMemIdx) := block.valid && !Itype.isTrap(block.bits.tracePipe.itype)
+    pcMem.io.raddr(pcMemIdx) := block.bits.ftqIdx.get.value
+    trace.io.in.pcMemData(i) := pcMem.io.rdata(pcMemIdx).unGuard.toUInt
   }
+  trace.io.in.trapPc := s1_robFlushPcAdjusted(VAddrBits - 1, 0)
 
   // Trap/Xret only occur in block(0).
-  val tracePriv = Mux(Itype.isTrapOrXret(trace.toEncoder.blocks(0).bits.tracePipe.itype),
-    io.fromCSR.traceCSR.lastPriv,
-    io.fromCSR.traceCSR.currentPriv
-  )
+  val traceHead = trace.toEncoder.blocks(0)
+  val traceHeadType = traceHead.bits.tracePipe.itype
+  val traceCSR = io.fromCSR.traceCSR
+  val tracePriv = WireDefault(Mux(Itype.isTrapOrXret(traceHeadType), traceCSR.lastPriv, traceCSR.currentPriv))
+  // A debug entry terminates instruction tracing but is not an architectural
+  // exception. Track the ordered entry and DRET at the trace output, since
+  // the CSR's live debug state can change while older groups are in flight.
+  val traceInDebug = RegInit(false.B)
+  val traceDebugEntry = traceHead.valid && Itype.isTrap(traceHeadType) && traceCSR.currentPriv === Priv.D
+  val traceDebugResume = traceHead.valid && traceHeadType === Itype.ExpIntReturn && traceCSR.lastPriv === Priv.D
+  when(!io.traceCoreInterface.fromEncoder.enable) {
+    traceInDebug := traceCSR.currentPriv === Priv.D
+  }.elsewhen(traceDebugEntry) {
+    traceInDebug := true.B
+  }.elsewhen(traceDebugResume) {
+    traceInDebug := false.B
+  }
+  when(traceInDebug || traceDebugEntry || traceDebugResume) {
+    tracePriv := Priv.D
+  }.elsewhen(traceCSR.currentPriv === Priv.D) {
+    tracePriv := traceCSR.lastPriv
+  }
   io.traceCoreInterface.toEncoder.trap.cause := io.fromCSR.traceCSR.cause
   io.traceCoreInterface.toEncoder.trap.tval  := io.fromCSR.traceCSR.tval
   io.traceCoreInterface.toEncoder.priv       := tracePriv
   io.traceCoreInterface.toEncoder.mstatus    := io.fromCSR.traceCSR.mstatus
   (0 until TraceGroupNum).foreach(i => {
     io.traceCoreInterface.toEncoder.groups(i).valid := trace.io.out.toEncoder.blocks(i).valid
-    io.traceCoreInterface.toEncoder.groups(i).bits.iaddr := tracePcStart(i)
-    io.traceCoreInterface.toEncoder.groups(i).bits.ftqOffset.foreach(_ := trace.io.out.toEncoder.blocks(i).bits.ftqOffset.getOrElse(0.U))
+    io.traceCoreInterface.toEncoder.groups(i).bits.iaddr := trace.io.out.toEncoder.blocks(i).bits.iaddr.get
     io.traceCoreInterface.toEncoder.groups(i).bits.itype := trace.io.out.toEncoder.blocks(i).bits.tracePipe.itype
     io.traceCoreInterface.toEncoder.groups(i).bits.iretire := trace.io.out.toEncoder.blocks(i).bits.tracePipe.iretire
     io.traceCoreInterface.toEncoder.groups(i).bits.ilastsize := trace.io.out.toEncoder.blocks(i).bits.tracePipe.ilastsize
@@ -1040,7 +1058,7 @@ class CtrlBlockIO()(implicit p: Parameters, params: BackendParams) extends XSBun
     val ratOldPest = new RatToVecExcpMod
   })
 
-  val traceCoreInterface = new TraceCoreInterface(hasOffset = true)
+  val traceCoreInterface = new TraceCoreInterface
 
   val diff_vl_rat  = if (params.basicDebugEn) Some(Vec(1, Output(UInt(PhyRegIdxWidth.W)))) else None
 

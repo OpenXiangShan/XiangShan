@@ -128,7 +128,11 @@ class CompressUnit(implicit p: Parameters) extends XSModule{
   // TODO: move it to decode
   val isCboVec = VecInit(io.in.map(x => x.valid && FuType.isStore(x.bits.fuType) && LSUOpType.isCboAll(x.bits.fuOpType)))
   val rawNoCompressTypeVec = VecInit(io.in.zip(isCboVec).zip(cannotCompressVec).zip(slotNeedsFlushVec).map { case (((x, isCbo), cannotCompress), slotNeedsFlush) =>
+    // The core trace port describes only the final control-flow event of each ROB entry.
+    // Preserve every branch and jump boundary for instruction trace.
+    val traceBoundary = FuType.isBJU(x.bits.fuType)
     x.valid && (io.forceNoCompress ||
+      traceBoundary ||
       FuType.isCsr(x.bits.fuType) ||
       FuType.isFence(x.bits.fuType) ||
       FuType.isAMO(x.bits.fuType) ||
