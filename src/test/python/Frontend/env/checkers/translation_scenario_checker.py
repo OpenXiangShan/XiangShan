@@ -219,6 +219,19 @@ class TranslationScenarioChecker:
             ]
             target_fetches = expected_fetches if page in selected_page_set else allowed_out_of_scope_fetches
             target_fetches.extend(fetches)
+        # A sequential walk can overlap the last ICache line of the final page.
+        if (
+            optional_stage1_fault_vpn is None
+            and expected_ptw_requests and expected_fault is None
+            and s2xlate != 2 and not state.scenario.s1_sector_lanes
+            and expected_fetches and expected_fetches[-1]["path"] == "icache"
+            and expected_fetches[-1]["page"] == state.scenario.page_count - 1
+            and expected_fetches[-1]["pa"] & 0xFFF == 0xFC0
+        ):
+            next_vpn = self.env.page_table.normalize_ptw_vpn(expected_fetches[-1]["vpn"] + 1)
+            response = self.env.page_table.build_ptw_resp(next_vpn, s2xlate=s2xlate)
+            if response["s1_pf"] and not response["s1_entry_v"] and not response["s1_af"]:
+                optional_stage1_fault_vpn = next_vpn
         self._replay_trace = None
         self._replay_faults.clear()
         self._ftq_writes.clear()
@@ -930,7 +943,11 @@ class TranslationScenarioChecker:
             self._record(cycle, "fetch_request", path=actual_path, pa=actual_pa)
             self._error(cycle, "unexpected_fetch_after_fault", path=actual_path, pa=actual_pa)
             return
-        if self.active["fetch_seen"]:
+        if self.active["fetch_seen"] and (
+            self.active["optional_stage1_fault_vpn"] is None
+            or any(item["pa"] >> 12 == actual_pa >> 12 and item["path"] == actual_path
+                   for item in self.active["expected_fetches"])
+        ):
             return
         expected = self.active["expected_fetches"][0]
         self._record(cycle, "fetch_request", page=expected["page"], path=actual_path, pa=actual_pa)

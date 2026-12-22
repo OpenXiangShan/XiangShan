@@ -266,6 +266,53 @@ def _observe_matching_ptw(env: FrontendEnv, state, cycle: int = 10) -> None:
     env.translation_oracle.observe_ptw_response(cycle + 1, **{key: request[key] for key in ("vpn", "s2xlate", "get_gpa")}, response=response)
 
 
+@pytest.mark.parametrize("offset, executable", [(0x800, 1), (0xFFC, 0)])
+def test_next_page_walk_requires_a_normal_page_tail(offset, executable):
+    env, state = _state(
+        scenario_id="strict-next-page", va=0x80200000 + offset, pa=0x80400000 + offset,
+        pte=TranslationPte(x=executable),
+    )
+    _observe_matching_ptw(env, state)
+    env.translation_checker.observe_ptw_request(12, vpn=0x80201, s2xlate=0, get_gpa=0)
+    with pytest.raises(AssertionError, match="ptw_request_mismatch"):
+        env.assert_translation_scenario()
+
+
+@pytest.mark.parametrize("traffic, error", [
+    ("next", None),
+    ("mapped", "ptw_request_mismatch"),
+    ("far", "ptw_request_mismatch"),
+    ("wrong_context", "ptw_request_mismatch"),
+    ("success", "optional_stage1_fault_ptw_response_mismatch"),
+    ("physical_fetch", "translated_pa_or_path_mismatch"),
+])
+def test_page_tail_speculation_only_allows_unmapped_neighbor(traffic, error):
+    env, state = _state(
+        scenario_id="page-tail", va=0x80200FFC, pa=0x80400FFC, pte=TranslationPte(),
+    )
+    next_vpn = (state.scenario.va >> 12) + 1
+    if traffic == "mapped":
+        env.page_table.map_page(next_vpn, 0x80401)
+        env.arm_translation_scenario(state)
+    checker = env.translation_checker
+    _observe_matching_ptw(env, state)
+    checker.observe_fetch_request(12, path="icache", pa=0x80400FC0)
+    request = dict(vpn=next_vpn + int(traffic == "far"), s2xlate=0, get_gpa=int(traffic == "wrong_context"))
+    checker.observe_ptw_request(13, **request)
+    if traffic in {"next", "success", "physical_fetch"}:
+        response = env.page_table.build_ptw_resp(**request)
+        if traffic == "success":
+            response.update(s1_pf=0, s1_entry_v=1)
+        checker.observe_ptw_response(14, **request, response=response)
+    if traffic == "physical_fetch":
+        checker.observe_fetch_request(15, path="icache", pa=0x80401000)
+    if error:
+        with pytest.raises(AssertionError, match=error):
+            env.assert_translation_scenario()
+    else:
+        assert env.assert_translation_scenario()["error_count"] == 0
+
+
 @pytest.mark.parametrize("s2xlate", (0, 3))
 @pytest.mark.parametrize(
     "traffic, error",
