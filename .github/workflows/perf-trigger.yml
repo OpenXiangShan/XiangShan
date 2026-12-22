@@ -52,7 +52,7 @@ on:
           - custom
         default: spec06-rva23-novec-gcc16-1.0c
       benchmarks:
-        description: 'Comma-separated workload prefixes. Leave empty for the entire selected profile.'
+        description: 'Comma-separated workload prefixes. Leave empty for all. GAP automatically reuses validated results from matching runs unless a database is requested.'
         required: false
         type: string
       cst_file:
@@ -103,6 +103,7 @@ jobs:
   build:
     uses: ./.github/workflows/perf-build.yml
     with:
+        isolate_cst: ${{ inputs.benchmark_type == 'gap-1.0c' }}
         test_branch: ${{ github.event.inputs.test_branch }}
         emulator: ${{ github.event.inputs.emulator }}
         xs_config: ${{ github.event.inputs.xs_config }}

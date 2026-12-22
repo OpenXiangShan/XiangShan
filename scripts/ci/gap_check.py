@@ -60,12 +60,16 @@ def plan(profile, selection):
 def check_replay(directory):
     stdout = (directory / "simulator_out.txt").read_text(errors="replace")
     stderr = (directory / "simulator_err.txt").read_text(errors="replace")
+    return replay_cpi(directory.name, stdout, stderr)
+
+
+def replay_cpi(name, stdout, stderr):
     log = stdout + "\n" + stderr
     for marker in ("Difftest enabled.", "Warmup finished.", "EXCEEDING CYCLE/INSTR LIMIT"):
         if marker not in log:
-            raise ValueError(f"{directory.name}: missing {marker}")
+            raise ValueError(f"{name}: missing {marker}")
     if any(m in log for m in ("GOOD TRAP", "BAD TRAP", "ABORT at pc", "FATAL:")):
-        raise ValueError(f"{directory.name}: unexpected simulator termination")
+        raise ValueError(f"{name}: unexpected simulator termination")
 
     def counters(pattern):
         return [int(v.replace(",", "")) for v in re.findall(pattern, log)]
@@ -77,18 +81,18 @@ def check_replay(directory):
     # The shared scorer takes the last ROB counters. Require two complete phases.
     if len(insts) != 2 or len(cycles) != 2 or min(cycles) <= 0 or len(retired) != 1:
         raise ValueError(
-            f"{directory.name}: expected two ROB phases and one retirement total, "
+            f"{name}: expected two ROB phases and one retirement total, "
             f"got commitInstr={insts}, clock_cycle={cycles}, instrCnt={retired}"
         )
     if frontend and frontend != cycles:
-        raise ValueError(f"{directory.name}: frontend and ROB cycles disagree")
+        raise ValueError(f"{name}: frontend and ROB cycles disagree")
     if (
         insts[0] < 20_001_024
         or insts[1] < 20_000_000
         or abs(sum(insts) - 40_001_152) > 64
         or abs(sum(insts) - retired[0]) > 64
     ):
-        raise ValueError(f"{directory.name}: invalid GAP replay window {insts}, total {retired[0]}")
+        raise ValueError(f"{name}: invalid GAP replay window {insts}, total {retired[0]}")
     return cycles[1] / insts[1]
 
 

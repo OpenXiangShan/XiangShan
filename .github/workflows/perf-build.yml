@@ -21,6 +21,10 @@ on:
         description: Constantin file path (empty for default init setting)
         required: false
         type: string
+      isolate_cst:
+        description: Stage a separate Constantin file for this build attempt
+        type: boolean
+        default: false
       disable_diff:
         description: Mark no-diff runs separately in the report directory
         required: false
@@ -132,7 +136,12 @@ jobs:
           fi
 
           if [[ -n "${{ inputs.cst_file }}" ]]; then
-            CST_FILE="$SPEC_DIR/constantin-$(basename "${{ inputs.cst_file }}")"
+            CST_DIR="$SPEC_DIR"
+            if [[ "${{ inputs.isolate_cst }}" == true ]]; then
+              CST_DIR="$SPEC_DIR/.constantin/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+              mkdir -p -- "$CST_DIR"
+            fi
+            CST_FILE="$CST_DIR/constantin-$(basename "${{ inputs.cst_file }}")"
             cp -- "${{ inputs.cst_file }}" "$CST_FILE"
             echo "CST_FILE=$CST_FILE" >> "$GITHUB_OUTPUT"
           fi

@@ -14,6 +14,7 @@ import subprocess
 import time
 
 from gap_check import server_list
+from gap_reuse import reuse_checkpoints
 from main import RETRY_LIMIT, XiangShan
 from modules.gcpt import GCPT
 from modules.lock import Heartbeat
@@ -146,22 +147,12 @@ def retry_or_fail(checkpoint, queue, tracker, detail, *, dispatched=False):
 
 
 def run_checkpoints(checkpoints, servers, config, tracker):
-    queue = deque()
+    queue = deque(checkpoints)
     retry_at = {}
     tracker.info(
         "Start running %d checkpoints on %d servers", len(checkpoints), len(servers)
     )
     tracker.debug("Server list: %s", ", ".join(server.hostname for server in servers))
-    for checkpoint in checkpoints:
-        state = checkpoint.refresh_state()
-        if state in (GCPT.State.FINISHED, GCPT.State.ABORTED):
-            tracker.step("assigned")
-            tracker.step("completed")
-            tracker.step("failed", int(state == GCPT.State.ABORTED))
-            tracker.info("%s has an existing %s result", checkpoint, state.name)
-        else:
-            queue.append(checkpoint)
-
     try:
         while queue or any(server.pending_task for server in servers):
             for server in servers:
@@ -257,22 +248,36 @@ def main():
     if not run.checkpoints:
         parser.error("no GAP checkpoints match --benchmarks")
     tracker = Tracker(len(run.checkpoints), ["assigned", "completed", "failed"], with_keys=False)
-    servers = [
-        GapServer(node, args.emu_path, tracker, args.nemu_so_path)
-        for node in nodes
-    ]
     config = EmuConfig(
         warmup=20_001_024, max_instr=40_001_152, threads=1,
         cst_file=args.cst_file, dump_db=args.dump_db,
     )
     lock_id = hashlib.sha256(os.fsencode(args.gcpt_path)).hexdigest()[:8]
-    lock = Heartbeat(f"trigger_{lock_id}", args.result_path, RETRY_SECONDS)
+    # Serialize matching GAP runs across attempts, independently of SPEC jobs.
+    build = args.result_path.parent
+    lock = Heartbeat(f"gap_trigger_{lock_id}", build, RETRY_SECONDS)
     while not lock.try_acquire():
         tracker.info("Waiting for the result directory lock")
         time.sleep(RETRY_SECONDS)
     try:
-        # Keep the report step responsible for checking the final replay logs.
-        run_checkpoints(run.checkpoints, servers, config, tracker)
+        pending = run.checkpoints
+        if config.dump_db:
+            tracker.info("GAP database requested, running all selected checkpoints afresh")
+        else:
+            pending = reuse_checkpoints(
+                run.checkpoints, args.result_path, args.json_path,
+                build / args.emu_path.name, args.nemu_so_path, args.cst_file,
+            )
+        reused = len(run.checkpoints) - len(pending)
+        tracker.step("assigned", reused)
+        tracker.step("completed", reused)
+        tracker.info("Reused %d/%d GAP checkpoints, %d to run", reused, len(run.checkpoints), len(pending))
+        if pending:
+            servers = [
+                GapServer(node, args.emu_path, tracker, args.nemu_so_path)
+                for node in nodes
+            ]
+            run_checkpoints(pending, servers, config, tracker)
     finally:
         lock.release()
 
