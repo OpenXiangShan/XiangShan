@@ -356,7 +356,6 @@ class LoadQueueReplay(implicit p: Parameters) extends XSModule
   val replacementUpdated = RegInit(VecInit(List.fill(LoadQueueReplaySize)(false.B)))
   val missDbUpdated = RegInit(VecInit(List.fill(LoadQueueReplaySize)(false.B)))
   val qos = Reg(Vec(LoadQueueReplaySize, new xiangshan.QosTag))
-  val qosCounted = Reg(Vec(LoadQueueReplaySize, UInt(2.W)))
   val trueCacheMissReplay = WireInit(VecInit(cause.map(_(LoadReplayCauses.C_DM))))
   val replayCarryReg = RegInit(VecInit(List.fill(LoadQueueReplaySize)(ReplayCarry(nWays, 0.U, false.B))))
   val dataInLastBeatReg = RegInit(VecInit(List.fill(LoadQueueReplaySize)(false.B)))
@@ -870,10 +869,6 @@ class LoadQueueReplay(implicit p: Parameters) extends XSModule
       s1_replayIdxOH(i),
       (0 until LoadQueueReplaySize / LoadPipelineWidth).map(j => qos(j * LoadPipelineWidth + i))
     )
-    replay_req(i).bits.qosCounted := Mux1H(
-      s1_replayIdxOH(i),
-      (0 until LoadQueueReplaySize / LoadPipelineWidth).map(j => qosCounted(j * LoadPipelineWidth + i))
-    )
     replay_req(i).bits.specialModeReplay := false.B
 
     XSError(replay_req(i).fire && !allocated(s1_replayIdx(i)), p"LoadQueueReplay: why replay an invalid entry ${s1_replayIdx(i)} ?")
@@ -1025,7 +1020,6 @@ class LoadQueueReplay(implicit p: Parameters) extends XSModule
       replacementUpdated(enqIndex) := enq.bits.replacementUpdated
       missDbUpdated(enqIndex) := enq.bits.missDbUpdated
       qos(enqIndex) := enq.bits.qos
-      qosCounted(enqIndex) := enq.bits.qosCounted
       // update mshr_id only when the load has already been handled by mshr
       when(enq.bits.handledByMSHR) {
         missMSHRId(enqIndex) := replayInfo.mshr_id

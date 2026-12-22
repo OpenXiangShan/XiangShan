@@ -168,7 +168,6 @@ class LoadUnitS0(param: ExeUnitParams)(
   prefetch.uop := DontCare
   prefetch.uop.ntl := false.B
   prefetch.qos := io.qos
-  prefetch.qosCounted := 0.U
   prefetch.vaddr := io.prefetchReq.bits.vaddr
   prefetch.fullva := io.prefetchReq.bits.vaddr
   prefetch.size := DontCare
@@ -210,7 +209,6 @@ class LoadUnitS0(param: ExeUnitParams)(
   )
   scalarIssue.bits.uop := ldin.toDynInst()
   scalarIssue.bits.qos := io.qos
-  scalarIssue.bits.qosCounted := 0.U
   scalarIssue.bits.vaddr := ldinVAddr
   scalarIssue.bits.fullva := ldinFullva
   scalarIssue.bits.size := ldinSize
@@ -437,7 +435,6 @@ class LoadUnitS0(param: ExeUnitParams)(
 
   io.dcacheReq.valid := dcacheReqValid && !noDCacheAccess
   io.dcacheReq.bits.qos := sink.bits.qos
-  io.dcacheReq.bits.qosCounted := sink.bits.qosCounted(LoadEntrance.isUnalignTail(sink.bits.entrance))
   io.dcacheReq.bits.cmd := Mux(isPrefetch, Mux(isWritePrefetch, MemoryOpConstants.M_PFW, MemoryOpConstants.M_PFR), MemoryOpConstants.M_XRD)
   io.dcacheReq.bits.vaddr := dcacheVAddr
   io.dcacheReq.bits.vaddr_dup := dcacheVAddr
@@ -1188,8 +1185,6 @@ class LoadUnitS2(param: ExeUnitParams)(
   stageInfo.nc.get := isNC
   stageInfo.mmio.get := isMMIO
   stageInfo.mshrId.get := io.dcacheResp.bits.mshr_id
-  stageInfo.qosCounted := in.qosCounted | Mux(io.dcacheResp.valid && io.dcacheResp.bits.qosLookup,
-    UIntToOH(isUnalignTail, 2), 0.U)
   stageInfo.cause.get := cause
   stageInfo.handledByMSHR.get := io.dcacheResp.bits.handled
   stageInfo.dataInvalidSqIdx.get := sqDataInvalidSqIdx
@@ -1632,7 +1627,6 @@ class LoadUnitS3(param: ExeUnitParams)(
   lqWrite.isForVSnonLeafPTE := exceptionIsForVSnonLeafPTE
   lqWrite.specialModeRequest := Mux(useS4HeadReplay, s4Head.specialModeReplay, in.specialModeReplay)
   lqWrite.qos := Mux(useS4HeadReplay, s4Head.qos, in.qos)
-  lqWrite.qosCounted := in.qosCounted | Mux(s4HeadValid, s4Head.qosCounted, 0.U)
   lqWrite.isvec := isVector
   lqWrite.isLastElem := DontCare // TODO: remove this
   lqWrite.is128bit := MemorySize.sizeIs(_.Q)(in.size)
