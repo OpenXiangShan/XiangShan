@@ -272,8 +272,11 @@ class DecodeUnitComp()(implicit p : Parameters) extends XSModule with DecodeUnit
       csBundle(3).uopIdx := 3.U
       csBundle(3).fuOpType := Cat(2.U(3.W), LSUOpType.amocas_q)
       csBundle(3).lsrc(0) := 0.U
-      csBundle(3).lsrc(1) := Mux(dest === 0.U, 0.U, dest + 1.U)
-      csBundle(3).ldest := Mux(dest === 0.U, 0.U, dest + 1.U)
+      // rd = x31 is a reserved encoding (odd rd): dest + 1 would wrap to x0
+      // in the rename table, so do not write a destination for this uop.
+      csBundle(3).lsrc(1) := Mux(dest === 0.U || dest === 31.U, 0.U, dest + 1.U)
+      csBundle(3).ldest := Mux(dest === 0.U || dest === 31.U, 0.U, dest + 1.U)
+      csBundle(3).rfWen := dest =/= 0.U && dest =/= 31.U
       csBundle(3).waitForward := false.B
       csBundle(3).blockBackward := true.B
     }
