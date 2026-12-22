@@ -13,16 +13,16 @@ class TraceBuffer(implicit val p: Parameters) extends Module
   val io = IO(new Bundle {
     val in = new Bundle{
       val fromEncoder = Input(new FromEncoder)
-      val fromRob     = Flipped(new TraceBundle(hasIaddr = false, CommitWidth, IretireWidthCompressed))
+      val fromRob     = Flipped(new TraceBundle(hasIaddr = true, CommitWidth, IretireWidthCompressed))
     }
-    val out = new Bundle { // output groups to pcMem
+    val out = new Bundle { // output groups to the encoder
       val blockCommit = Output(Bool())
-      val groups = new TraceBundle(hasIaddr = false, TraceGroupNum, IretireWidthCompressed)
+      val groups = new TraceBundle(hasIaddr = true, TraceGroupNum, IretireWidthCompressed)
     }
   })
 
   // buffer: compress info from robCommit
-  val traceEntries = Reg(Vec(CommitWidth, ValidIO(new TraceBlock(false, IretireWidthCompressed))))
+  val traceEntries = Reg(Vec(CommitWidth, ValidIO(new TraceBlock(true, IretireWidthCompressed))))
   val blockCommit = RegInit(false.B) // to rob
 
   /**
@@ -40,8 +40,7 @@ class TraceBuffer(implicit val p: Parameters) extends Module
   for(i <- 1 until CommitWidth){
     when(!needPcVec(i-1)){
       blocksUpdate(i).bits.tracePipe.iretire := blocksUpdate(i - 1).bits.tracePipe.iretire + io.in.fromRob.blocks(i).bits.tracePipe.iretire
-      blocksUpdate(i).bits.ftqOffset.get := blocksUpdate(i - 1).bits.ftqOffset.get
-      blocksUpdate(i).bits.ftqIdx.get := blocksUpdate(i - 1).bits.ftqIdx.get
+      blocksUpdate(i).bits.iaddr.get := blocksUpdate(i - 1).bits.iaddr.get
      }
   }
 

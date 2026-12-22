@@ -178,7 +178,7 @@ class Dispatch(implicit p: Parameters) extends XSModule with HasPerfEvents {
     fromRenameUpdate(i).bits.ftqPtr := fromRename(i).bits.ftqPtr
     fromRenameUpdate(i).bits.isRVC := fromRename(i).bits.lastIsRVC
     fromRenameUpdate(i).bits.rasAction :=
-      Itype.isPush(fromRename(i).bits.traceBlockInPipe.itype) ## Itype.isPop(fromRename(i).bits.traceBlockInPipe.itype)
+      Itype.isPush(fromRename(i).bits.slotTraceItype) ## Itype.isPop(fromRename(i).bits.slotTraceItype)
   }
 
   val renameWidth = io.fromRename.size
