@@ -20,7 +20,7 @@ import chisel3.util._
 import xiangshan.frontend.PrunedAddr
 import xiangshan.frontend.bpu.HalfAlignHelper
 
-trait Helpers extends HasCommonHRParameters with HalfAlignHelper {
+trait Helpers extends HalfAlignHelper {
 
   // Earlier conditional branches fell through. Append the current outcome only
   // if this conditional instruction survives the redirect.

@@ -513,12 +513,11 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   private val s3_phrMeta = RegEnable(s2_phrMeta, s2_fire)
 
   private val s3_commonHRMeta = WireInit(0.U.asTypeOf(new CommonHRMeta))
-  s3_commonHRMeta.ghr       := commonHR.io.s3ResolveMeta.ghr
-  s3_commonHRMeta.bw        := commonHR.io.s3ResolveMeta.bw
-  s3_commonHRMeta.imli      := commonHR.io.s3ResolveMeta.imli
-  s3_commonHRMeta.hitMask   := commonHR.io.s3DedupHitMask
-  s3_commonHRMeta.attribute := VecInit(s3_mbtbResult.map(_.bits.attribute))
-  s3_commonHRMeta.position  := VecInit(s3_mbtbResult.map(_.bits.cfiPosition))
+  s3_commonHRMeta.ghr      := commonHR.io.s3ResolveMeta.ghr
+  s3_commonHRMeta.bw       := commonHR.io.s3ResolveMeta.bw
+  s3_commonHRMeta.imli     := commonHR.io.s3ResolveMeta.imli
+  s3_commonHRMeta.hitMask  := commonHR.io.s3DedupHitMask
+  s3_commonHRMeta.position := VecInit(s3_mbtbResult.map(_.bits.cfiPosition))
 
   private val s3_redirectMeta = Wire(new BpuRedirectMeta)
   s3_redirectMeta.phr          := s3_phrMeta
@@ -633,33 +632,30 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
 
   dontTouch(phrBits)
 
-  // ghr update
-  private val s1_cfiPc = getCfiPcFromPosition(s1_startPc.get, s1_prediction.cfiPosition)
-  private val s1_imliTaken =
-    s1_prediction.taken && s1_prediction.attribute.isConditional &&
-      (s1_cfiPc.addr(CompareAddrLowWidth - 1, 0) > s1_prediction.target.addr(CompareAddrLowWidth - 1, 0))
-
-  commonHR.io.stageCtrl                   := stageCtrl
-  commonHR.io.s0_startPc.get              := s0_startPc.get.unGuard
-  commonHR.io.s1_imliTaken                := s1_imliTaken
-  commonHR.io.s2Update.isOverride         := s2_override
-  commonHR.io.s2Update.startPc            := s2_startPc.get.unGuard
-  commonHR.io.s2Update.prediction         := s2_prediction
-  commonHR.io.s2Update.condHitMask        := s2_isCondVec
-  commonHR.io.s2Update.positions          := VecInit(mbtb.io.result.map(_.bits.cfiPosition))
-  commonHR.io.s2Update.targets            := VecInit(mbtb.io.result.map(_.bits.target.unGuard))
-  commonHR.io.s3Update.isOverride         := s3_override
-  commonHR.io.s3Update.startPc            := s3_startPc.get.unGuard
-  commonHR.io.s3Update.prediction         := s3_prediction
-  commonHR.io.s3Update.firstTakenBranchOH := s3_firstTakenBranchOH
-  commonHR.io.redirect.valid              := redirect.valid
-  commonHR.io.redirect.cfiPosition        := redirect.bits.cfiPosition
-  commonHR.io.redirect.flushItself        := redirect.bits.flushItself
-  commonHR.io.redirect.cfiPc              := redirect.bits.cfiPc.unGuard
-  commonHR.io.redirect.target             := redirect.bits.target.unGuard
-  commonHR.io.redirect.taken              := redirect.bits.taken
-  commonHR.io.redirect.attribute          := redirect.bits.attribute
-  commonHR.io.redirect.meta               := redirect.bits.meta.commonHRMeta
+  // S1 supplies the block boundary. Count conditional hits from the same
+  // MainBtb/VictimBtb entries S2 will use, even when all branches fall through.
+  commonHR.io.stageCtrl            := stageCtrl
+  commonHR.io.s1Update.startPc     := s1_startPc.get.unGuard
+  commonHR.io.s1Update.prediction  := s1_prediction
+  commonHR.io.s1Update.condHitMask := mbtb.io.s1_condHitMask
+  commonHR.io.s1Update.positions   := mbtb.io.s1_positions
+  commonHR.io.s2Override           := s2_override
+  commonHR.io.s2Update.startPc     := s2_startPc.get.unGuard
+  commonHR.io.s2Update.prediction  := s2_prediction
+  commonHR.io.s2Update.condHitMask := s2_isCondVec
+  commonHR.io.s2Update.positions   := VecInit(mbtb.io.result.map(_.bits.cfiPosition))
+  commonHR.io.s3Override           := s3_override
+  commonHR.io.s3Update.startPc     := s3_startPc.get.unGuard
+  commonHR.io.s3Update.prediction  := s3_prediction
+  XSError(s3_fire && s3_taken && !s3_firstTakenBranchOH.asUInt.orR, "taken but no firstTakenBranchOH")
+  commonHR.io.redirect.valid       := redirect.valid
+  commonHR.io.redirect.cfiPosition := redirect.bits.cfiPosition
+  commonHR.io.redirect.flushItself := redirect.bits.flushItself
+  commonHR.io.redirect.cfiPc       := redirect.bits.cfiPc.unGuard
+  commonHR.io.redirect.target      := redirect.bits.target.unGuard
+  commonHR.io.redirect.taken       := redirect.bits.taken
+  commonHR.io.redirect.attribute   := redirect.bits.attribute
+  commonHR.io.redirect.meta        := redirect.bits.meta.commonHRMeta
 
   // Power-on reset
   private val powerOnResetState = RegInit(true.B)

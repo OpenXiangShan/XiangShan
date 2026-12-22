@@ -16,10 +16,7 @@
 package xiangshan.frontend.bpu.history.commonhr
 
 import chisel3._
-import chisel3.util._
 import org.chipsalliance.cde.config.Parameters
-import utility.CircularQueuePtr
-import xiangshan.XSCoreParamsKey
 import xiangshan.frontend.Pc
 import xiangshan.frontend.bpu.BranchAttribute
 import xiangshan.frontend.bpu.Prediction
@@ -28,24 +25,16 @@ class CommonHREntry(implicit p: Parameters) extends CommonHRBundle {
   val valid: Bool = Bool()
   val ghr:   UInt = UInt(GhrHistoryLength.W)
   val bw:    UInt = UInt(BWHistoryLength.W)
-
-  val predStartPc: Option[Pc] = Some(Pc()) // for debug
 }
 
-class Update(implicit p: Parameters) extends CommonHRBundle {
-  val isOverride: Bool       = Bool()
+class PredictionUpdate(implicit p: Parameters) extends CommonHRBundle {
   val startPc:    Pc         = Pc()
   val prediction: Prediction = new Prediction()
 }
 
-class S2Update(implicit p: Parameters) extends Update {
+class BlockUpdate(implicit p: Parameters) extends PredictionUpdate {
   val condHitMask: Vec[Bool] = Vec(NumBtbResultEntries, Bool())
   val positions:   Vec[UInt] = Vec(NumBtbResultEntries, UInt(CfiPositionWidth.W))
-  val targets:     Vec[Pc]   = Vec(NumBtbResultEntries, Pc())
-}
-
-class S3Update(implicit p: Parameters) extends Update {
-  val firstTakenBranchOH: Vec[Bool] = Vec(NumBtbResultEntries, Bool())
 }
 
 class CommonHRResolveMeta(implicit p: Parameters) extends CommonHRBundle {
@@ -56,12 +45,11 @@ class CommonHRResolveMeta(implicit p: Parameters) extends CommonHRBundle {
   val imli: UInt = UInt(ImliHistoryLength.W)
 }
 class CommonHRMeta(implicit p: Parameters) extends CommonHRBundle {
-  val ghr:       UInt                 = UInt(GhrHistoryLength.W)
-  val bw:        UInt                 = UInt(BWHistoryLength.W)
-  val imli:      UInt                 = UInt(ImliHistoryLength.W)
-  val hitMask:   Vec[Bool]            = Vec(NumBtbResultEntries, Bool())
-  val attribute: Vec[BranchAttribute] = Vec(NumBtbResultEntries, new BranchAttribute)
-  val position:  Vec[UInt]            = Vec(NumBtbResultEntries, UInt(CfiPositionWidth.W))
+  val ghr:      UInt      = UInt(GhrHistoryLength.W)
+  val bw:       UInt      = UInt(BWHistoryLength.W)
+  val imli:     UInt      = UInt(ImliHistoryLength.W)
+  val hitMask:  Vec[Bool] = Vec(NumBtbResultEntries, Bool())
+  val position: Vec[UInt] = Vec(NumBtbResultEntries, UInt(CfiPositionWidth.W))
 }
 
 class CommonHRRedirect(implicit p: Parameters) extends CommonHRBundle {
@@ -73,21 +61,4 @@ class CommonHRRedirect(implicit p: Parameters) extends CommonHRBundle {
   val attribute:   BranchAttribute = new BranchAttribute
   val target:      Pc              = Pc()
   val meta:        CommonHRMeta    = new CommonHRMeta
-}
-
-class HistPtr(entries: Int) extends CircularQueuePtr[HistPtr](entries) {
-  def this()(implicit p: Parameters) =
-    this(p(XSCoreParamsKey).frontendParameters.bpuParameters.commonHRParameters.HistQueueSize)
-}
-
-object HistPtr {
-  def apply(f: Bool, v: UInt)(implicit p: Parameters): HistPtr = {
-    val ptr = Wire(new HistPtr)
-    ptr.flag  := f
-    ptr.value := v
-    ptr
-  }
-
-  def width(implicit p: Parameters): Int =
-    log2Up(p(XSCoreParamsKey).frontendParameters.bpuParameters.commonHRParameters.HistQueueSize)
 }

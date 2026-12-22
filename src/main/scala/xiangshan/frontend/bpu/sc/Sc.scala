@@ -853,8 +853,11 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
     t1_writeValid && (t1_meta.debug_predGlobalIdx.get.zip(t1_globalSetIdx).map {
       case (predIdx, trainIdx) => predIdx =/= trainIdx
     }.reduce(_ || _))
-  // R0 issues no global/BW read. R1 repairs its history for future
-  // redirects, so its placeholder index may differ without a table access.
+  private val bwIdxDiff =
+    t1_writeValid && (t1_meta.debug_predBWIdx.get.zip(t1_bwSetIdx).map {
+      case (predIdx, trainIdx) => predIdx =/= trainIdx
+    }.reduce(_ || _))
+  private val sc_bw_predIdx_diff_trainIdx     = BWEnable.B && t1_commonHR.valid && bwIdxDiff
   private val sc_global_predIdx_diff_trainIdx = GlobalEnable.B && t1_commonHR.valid && globalIdxDiff
   private val sc_bias_predIdx_diff_trainIdx   = t1_writeValid && (t1_meta.debug_predBiasIdx.get =/= t1_biasSetIdx)
 
@@ -862,6 +865,7 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   dontTouch(sc_global_predIdx_diff_trainIdx)
   dontTouch(sc_bias_predIdx_diff_trainIdx)
 
+  XSPerfAccumulate("sc_bw_predIdx_diff_trainIdx", sc_bw_predIdx_diff_trainIdx)
   XSPerfAccumulate("sc_global_table_invalid", s0_fire && !s0_commonHR.valid)
   XSPerfAccumulate("sc_global_table_valid", s0_fire && s0_commonHR.valid)
   XSPerfAccumulate("sc_path_predIdx_diff_trainIdx", sc_path_predIdx_diff_trainIdx)
