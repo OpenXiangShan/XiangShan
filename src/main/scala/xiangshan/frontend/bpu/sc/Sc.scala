@@ -312,8 +312,9 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
         (predValid && tageConfLow)  -> s2_sumAboveThresholdShift3(i)
       )
     )
+    // Use the high-confidence TAGE margin for table training at all confidence levels.
     s2_useScPred(i)     := conf && io.enable
-    s2_sumAboveThres(i) := Mux(predValid, conf, true.B)
+    s2_sumAboveThres(i) := Mux(predValid, s2_sumAboveThresholdShift1(i), true.B)
     dontTouch(tageConfHigh)
     dontTouch(tageConfMid)
     dontTouch(tageConfLow)
@@ -499,8 +500,9 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   t1_writeValidVec.zip(t1_writeTakenVec).zip(t1_branchesWayIdxVec).zip(t1_branchesScIdxVec).zipWithIndex.foreach {
     case ((((valid, taken), writeIdx), oldIdx), i) =>
       val scWrong = taken =/= t1_meta.scPred(oldIdx)
+      // Adapt the threshold using the TAGE-dependent margin used for prediction.
       val needUpdate = valid && t1_meta.tagePredValid(oldIdx) &&
-        (scWrong || !t1_meta.sumAboveThres(oldIdx))
+        (scWrong || !t1_meta.useScPred(oldIdx))
       thresholdWayMask(i)(writeIdx) := needUpdate
       thresholdDirMask(i)(writeIdx) := scWrong
   }
