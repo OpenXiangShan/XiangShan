@@ -160,20 +160,7 @@ class TlbSectorEntry(pageNormal: Boolean, pageSuper: Boolean)(implicit p: Parame
     val isPageSuper = !(level.getOrElse(0.U) === 0.U)
     val pteidx_hit = Mux(hasS2xlate && !isPageSuper && !onlyS1 && n === 0.U, pteidx(vpn(2, 0)), true.B)
 
-    val tmp_level = level.get
-    val tag_matchs = Wire(Vec(Level + 1, Bool()))
-    tag_matchs(0) := Mux(n === 0.U, tag(vpnnLen - sectortlbwidth - 1, 0) === vpn(vpnnLen - 1, sectortlbwidth), tag(vpnnLen - sectortlbwidth - 1, pteNapotBits - sectortlbwidth) === vpn(vpnnLen - 1, pteNapotBits))
-    for (i <- 1 until Level) {
-      tag_matchs(i) := tag(vpnnLen * (i + 1) - sectortlbwidth - 1, vpnnLen * i - sectortlbwidth) === vpn(vpnnLen * (i + 1) - 1, vpnnLen * i)
-    }
-    tag_matchs(Level) := tag(sectorvpnLen - 1, vpnnLen * Level - sectortlbwidth) === vpn(vpnLen - 1, vpnnLen * Level)
-    val level_matchs = Wire(Vec(Level + 1, Bool()))
-    for (i <- 0 until Level) {
-      level_matchs(i) := tag_matchs(i) || tmp_level >= (i + 1).U
-    }
-    level_matchs(Level) := tag_matchs(Level)
-
-    asid_hit && level_matchs.asUInt.andR && addr_low_hit && vmid_hit && pteidx_hit
+    asid_hit && vpnMatch(vpn, tag, level.get, n =/= 0.U, isSector = true) && addr_low_hit && vmid_hit && pteidx_hit
   }
 
   def wbhit(data: PtwRespS2, asid: UInt, vmid: UInt, nSets: Int = 1, ignoreAsid: Boolean = false, s2xlate: UInt): Bool = {
@@ -185,7 +172,6 @@ class TlbSectorEntry(pageNormal: Boolean, pageSuper: Boolean)(implicit p: Parame
     val onlyS1 = this.s2xlate === onlyStage1
     val onlyS2 = this.s2xlate === onlyStage2
     val asid_hit = Mux(hasS2xlate && onlyS2, true.B, if (ignoreAsid) true.B else (this.asid === asid || data.s1.entry.perm.get.g))
-    val vpn_hit = Wire(Bool())
     val index_hit = Wire(Vec(tlbcontiguous, Bool()))
     val wb_valididx = Wire(Vec(tlbcontiguous, Bool()))
     val vmid_hit = Mux(hasS2xlate, this.vmid === vmid, true.B)
@@ -198,19 +184,7 @@ class TlbSectorEntry(pageNormal: Boolean, pageSuper: Boolean)(implicit p: Parame
       Mux(data.s1.entry.n.getOrElse(0.U) === 0.U, data.s1.valididx,  VecInit(Fill(wb_valididx.getWidth, true.B).asBools)))
     val s2xlate_hit = s2xlate === this.s2xlate
 
-    val tmp_level = level.get
-    val tag_matchs = Wire(Vec(Level + 1, Bool()))
-    tag_matchs(0) := Mux(n === 0.U, tag(vpnnLen - sectortlbwidth - 1, 0) === vpn(vpnnLen - 1, sectortlbwidth), tag(vpnnLen - sectortlbwidth - 1, pteNapotBits - sectortlbwidth) === vpn(vpnnLen - 1, pteNapotBits))
-    for (i <- 1 until Level) {
-      tag_matchs(i) := tag(vpnnLen * (i + 1) - sectortlbwidth - 1, vpnnLen * i - sectortlbwidth) === vpn(vpnnLen * (i + 1) - 1, vpnnLen * i)
-    }
-    tag_matchs(Level) := tag(sectorvpnLen - 1, vpnnLen * Level - sectortlbwidth) === vpn(vpnLen - 1, vpnnLen * Level)
-    val level_matchs = Wire(Vec(Level + 1, Bool()))
-    for (i <- 0 until Level) {
-      level_matchs(i) := tag_matchs(i) || tmp_level >= (i + 1).U
-    }
-    level_matchs(Level) := tag_matchs(Level)
-    vpn_hit := asid_hit && vmid_hit && level_matchs.asUInt.andR
+    val vpn_hit = asid_hit && vmid_hit && vpnMatch(vpn, tag, level.get, n =/= 0.U, isSector = true)
 
     for (i <- 0 until tlbcontiguous) {
       index_hit(i) := wb_valididx(i) && valididx(i)
