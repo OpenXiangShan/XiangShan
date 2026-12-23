@@ -255,6 +255,21 @@ trait HasTlbConst extends HasXSParameter {
     levelMatches.asUInt.andR
   }
 
+  // Expand a superpage or NAPOT PPN to 4 KiB granularity using low bits from vpn
+  // When both inputs omit the low sector bits, set isSector = true
+  def gen4kPPN(ppn: UInt, vpn: UInt, level: UInt, napot: Bool, isSector: Boolean = false): UInt = {
+    val dropBits = if (isSector) sectortlbwidth else 0
+    def replaceLowBits(bits: Int): UInt = {
+      val lowBits = bits - dropBits
+      require(lowBits < ppn.getWidth && lowBits <= vpn.getWidth)
+      Cat(ppn(ppn.getWidth - 1, lowBits), vpn(lowBits - 1, 0))
+    }
+
+    val superpages = (1 until Level).reverse.map(i => i.U -> replaceLowBits(vpnnLen * i))
+    val basePage = Mux(napot, replaceLowBits(pteNapotBits), ppn)
+    MuxLookup(level, replaceLowBits(vpnnLen * Level))(superpages :+ (0.U -> basePage))
+  }
+
   def getVpnn(vpn: UInt, idx: UInt): UInt = {
     MuxLookup(idx, 0.U)(Seq(
       0.U -> vpn(vpnnLen - 1, 0),

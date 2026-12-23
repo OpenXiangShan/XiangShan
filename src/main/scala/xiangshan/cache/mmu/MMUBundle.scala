@@ -242,15 +242,11 @@ class TlbSectorEntry(pageNormal: Boolean, pageSuper: Boolean)(implicit p: Parame
     val s2tag = item.s2.entry.tag(gvpnLen - 1, sectortlbwidth)
     this.tag := Mux(item.s2xlate === onlyStage2, s2tag, s1tag)
     // if stage2 page is larger than stage1 page, need to merge s2tag and s2ppn to get a new s2ppn.
-    val s1ppn = if (!HasMptCheck) (item.s1.entry.ppn(sectorppnLen - 1, 0))
-      else(MuxLookup(item.s1.entry.level.getOrElse(0.U),item.s1.entry.ppn(sectorppnLen - 1, 0)) (Seq(
-        3.U -> Cat(item.s1.entry.ppn(sectorppnLen - 1, vpnnLen * 3 - sectortlbwidth), item.s1.entry.tag(vpnnLen * 3 - 1- sectortlbwidth, 0)),
-        2.U -> Cat(item.s1.entry.ppn(sectorppnLen - 1, vpnnLen * 2 - sectortlbwidth), item.s1.entry.tag(vpnnLen * 2 - 1 -sectortlbwidth, 0)),
-        1.U -> Cat(item.s1.entry.ppn(sectorppnLen - 1, vpnnLen - sectortlbwidth), item.s1.entry.tag(vpnnLen - 1 - sectortlbwidth, 0)),
-        0.U -> Mux(item.s1.entry.n.getOrElse(0.U) === 0.U, item.s1.entry.ppn(sectorppnLen - 1, 0), 
-          Cat(item.s1.entry.ppn(sectorppnLen - 1, pteNapotBits- sectortlbwidth), item.s1.entry.tag(pteNapotBits - 1 - sectortlbwidth, 0)))
-        ))
-      )
+    val rawS1Ppn = item.s1.entry.ppn(sectorppnLen - 1, 0)
+    val s1ppn = if (HasMptCheck) {
+      gen4kPPN(rawS1Ppn, item.s1.entry.tag,
+        item.s1.entry.level.get, item.s1.entry.n.get.asBool, isSector = true)
+    } else rawS1Ppn
     val s1ppn_low = if (HasMptCheck) {
       // MPT can limit a superpage or NAPOT mapping to 4 KiB pages
       val isS1LargePage = item.s1.entry.level.get =/= 0.U || item.s1.entry.n.get.asBool
@@ -1081,12 +1077,7 @@ class HptwResp(implicit p: Parameters) extends PtwBundle {
   }
 
   def genPPNS2(vpn: UInt): UInt = {
-    MuxLookup(entry.level.get, 0.U)(Seq(
-      3.U -> Cat(entry.ppn(entry.ppn.getWidth - 1, vpnnLen * 3), vpn(vpnnLen * 3 - 1, 0)),
-      2.U -> Cat(entry.ppn(entry.ppn.getWidth - 1, vpnnLen * 2), vpn(vpnnLen * 2 - 1, 0)),
-      1.U -> Cat(entry.ppn(entry.ppn.getWidth - 1, vpnnLen), vpn(vpnnLen - 1, 0)),
-      0.U -> Mux(entry.n.getOrElse(0.U) === 0.U, entry.ppn(entry.ppn.getWidth - 1, 0), Cat(entry.ppn(entry.ppn.getWidth - 1, pteNapotBits), vpn(pteNapotBits - 1, 0)))
-    ))
+    gen4kPPN(entry.ppn, vpn, entry.level.get, entry.n.getOrElse(0.U) =/= 0.U)
   }
 }
 
@@ -1128,12 +1119,8 @@ class PtwSectorResp(implicit p: Parameters) extends PtwBundle {
   }
 
   def genPPN(vpn: UInt): UInt = {
-    MuxLookup(entry.level.get, 0.U)(Seq(
-      3.U -> Cat(entry.ppn(entry.ppn.getWidth - 1, vpnnLen * 3 - sectortlbwidth), vpn(vpnnLen * 3 - 1, 0)),
-      2.U -> Cat(entry.ppn(entry.ppn.getWidth - 1, vpnnLen * 2 - sectortlbwidth), vpn(vpnnLen * 2 - 1, 0)),
-      1.U -> Cat(entry.ppn(entry.ppn.getWidth - 1, vpnnLen - sectortlbwidth), vpn(vpnnLen - 1, 0)),
-      0.U -> Mux(entry.n.getOrElse(0.U) === 0.U, Cat(entry.ppn(entry.ppn.getWidth - 1, 0), ppn_low(vpn(sectortlbwidth - 1, 0))), Cat(entry.ppn(entry.ppn.getWidth - 1, pteNapotBits - sectortlbwidth), vpn(pteNapotBits - 1, 0))))
-    )
+    val ptePpn = Cat(entry.ppn, ppn_low(vpn(sectortlbwidth - 1, 0)))
+    gen4kPPN(ptePpn, vpn, entry.level.get, entry.n.get.asBool)
   }
 
    def genGVPN(vpn: UInt): UInt = {
@@ -1185,15 +1172,10 @@ class PtwMergeResp(implicit p: Parameters) extends PtwBundle {
 
   def genPPN(): UInt = {
     val idx = OHToUInt(pteidx)
-    val tag = Cat(entry(idx).tag, idx(sectortlbwidth - 1, 0))
-    MuxLookup(entry(idx).level.get, 0.U)(Seq(
-      3.U -> Cat(entry(idx).ppn(entry(idx).ppn.getWidth - 1, vpnnLen * 3 - sectortlbwidth), tag(vpnnLen * 3 - 1, 0)),
-      2.U -> Cat(entry(idx).ppn(entry(idx).ppn.getWidth - 1, vpnnLen * 2 - sectortlbwidth), tag(vpnnLen * 2 - 1, 0)),
-      1.U -> Cat(entry(idx).ppn(entry(idx).ppn.getWidth - 1, vpnnLen - sectortlbwidth), tag(vpnnLen - 1, 0)),
-      0.U -> Mux(entry(idx).n.getOrElse(0.U) === 0.U,
-        Cat(entry(idx).ppn(entry(idx).ppn.getWidth - 1, 0), entry(idx).ppn_low),
-        Cat(entry(idx).ppn(entry(idx).ppn.getWidth - 1, pteNapotBits - sectortlbwidth), tag(pteNapotBits - 1, 0))))
-    )
+    val selected = entry(idx)
+    val tag = Cat(selected.tag, idx(sectortlbwidth - 1, 0))
+    val ppn = Cat(selected.ppn, selected.ppn_low)
+    gen4kPPN(ppn, tag, selected.level.get, selected.n.getOrElse(0.U) =/= 0.U)
   }
 }
 
