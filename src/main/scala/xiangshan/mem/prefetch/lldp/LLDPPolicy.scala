@@ -16,6 +16,7 @@ private[xiangshan] object LLDPPolicy {
   val laneQueueDepth = 2
   val candidateQueueDepth = 16
   val eventQueueDepth = 4
+  val scanQueueDepth = 4
   val maxReplayOperations = 2
   val descriptorLengthBits = log2Ceil(maxReplayOperations + 2)
   val immediateBits = 12

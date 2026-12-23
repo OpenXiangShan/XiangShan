@@ -25,7 +25,7 @@ private[prefetch] class LLDPDependencePCs(inputPCBits: Int) extends Bundle {
 }
 
 private[xiangshan] object LLDPValueSource extends ChiselEnum {
-  val Demand, Spatial, Chain = Value
+  val Demand, Spatial, Chain, Scan = Value
 }
 
 private[prefetch] class LLDPValueHint(rowBits: Int, generationBits: Int, offsetBits: Int) extends Bundle {
@@ -43,7 +43,8 @@ private[prefetch] class LLDPBaseOwner(rowBits: Int) extends Bundle {
 }
 
 private[prefetch] class LLDPTable(
-  inputPCBits: Int, offsetBits: Int = 6, rows: Int = dependenceRows, cooperationLineBits: Int = 0
+  inputPCBits: Int, offsetBits: Int = 6, rows: Int = dependenceRows, cooperationLineBits: Int = 0,
+  scanDegree: Int = 0
 )
     extends Module {
   require(rows >= 2 && isPow2(rows))
@@ -51,6 +52,8 @@ private[prefetch] class LLDPTable(
   require(!cooperate || (rows == dependenceRows && offsetBits == 6))
   private val rowBits = log2Ceil(rows)
   private val generationBits = ownerGenerationBits
+  private val scanEnabled = scanDegree > 0
+  private val windowBits = math.min(64 * (scanDegree + 1), 8 << offsetBits)
 
   val io = IO(new Bundle {
     val flush = Input(Bool())
@@ -68,13 +71,20 @@ private[prefetch] class LLDPTable(
     val hint = Valid(new LLDPValueHint(rowBits, generationBits, offsetBits))
     val returned = Flipped(Decoupled(new Bundle {
       val hint = new LLDPValueHint(rowBits, generationBits, offsetBits)
-      val bytes = UInt(64.W)
+      val bytes = UInt(windowBits.W)
+      val refill = Option.when(scanEnabled)(Bool())
       val origin = Option.when(cooperate)(UInt(cooperationLineBits.W))
       val fieldLane = Option.when(cooperate)(Valid(Bool()))
     }))
     val cooperation = Option.when(cooperate)(new LLDPTableCooperation(inputPCBits, cooperationLineBits))
     val pendingBase = Flipped(Valid(new LLDPBaseOwner(rowBits)))
     val staleBase = Output(Bool())
+    val scan = Option.when(scanEnabled)(Output(new Bundle {
+      val start = Bool()
+      val full = Bool()
+      val field = Bool()
+      val duplicate = Bool()
+    }))
     val candidate = Decoupled(new Bundle {
       val vaddr = UInt(64.W)
       val consumer = UInt(inputPCBits.W)
@@ -216,6 +226,8 @@ private[prefetch] class LLDPTable(
     val source = LLDPValueSource()
     val baseOwner = Valid(new LLDPBaseOwner(rowBits))
     val coopOwner = Option.when(cooperate)(Valid(UInt(12.W)))
+    // On the primary this marks a new batch, on a scan it marks its last field.
+    val boundary = Bool()
   }
   private val replay = Module(new LLDPReplay((new ReplayOwner).getWidth))
   replay.io.flush := io.flush
@@ -232,12 +244,14 @@ private[prefetch] class LLDPTable(
   private val replayable = current && qualified(returnedEntry, returnedConfidence) && !hint.dataType.floating
   io.returned.ready := !replayable || replay.io.input.ready
   private val granted = io.cooperation.map(_.grant.valid).getOrElse(false.B)
-  replay.io.input.valid := io.returned.valid && replayable && (!field || granted)
-  replay.io.input.bits.bytes := io.returned.bits.bytes
-  replay.io.input.bits.size := hint.dataType.size
-  replay.io.input.bits.sext := hint.dataType.sext
-  replay.io.input.bits.floating := hint.dataType.floating
+  private val native = Wire(chiselTypeOf(replay.io.input.bits))
+  private val nativeValid = io.returned.valid && replayable && (!field || granted)
+  native.bytes := io.returned.bits.bytes(63, 0)
+  native.size := hint.dataType.size
+  native.sext := hint.dataType.sext
+  native.floating := hint.dataType.floating
   private val owner = Wire(new ReplayOwner)
+  owner.boundary := false.B
   owner.consumer := returnedEntry.dependence.consumer
   owner.dataType := returnedEntry.dependence.consumerType
   owner.source := hint.source
@@ -257,17 +271,97 @@ private[prefetch] class LLDPTable(
     owner.coopOwner.get.valid := joint.bind.valid && joint.grant.valid
     owner.coopOwner.get.bits := joint.grant.bits
   }
-  replay.io.input.bits.source := owner.asUInt
-  replay.io.input.bits.descriptor := returnedEntry.dependence.descriptor
-  replay.io.input.bits.base := returnedEntry.dependence.base.bits
+  native.source := owner.asUInt
+  native.descriptor := returnedEntry.dependence.descriptor
+  native.base := returnedEntry.dependence.base.bits
+  replay.io.input.valid := nativeValid
+  replay.io.input.bits := native
 
   private val replayOwner = replay.io.output.bits.source.asTypeOf(new ReplayOwner)
-  io.candidate.valid := replay.io.output.valid
+  private val duplicate = WireDefault(false.B)
+  io.scan.foreach { stats =>
+    // Snapshot the rule once. Only full refills with a qualified native
+    // replay may supply adjacent fields. A full FIFO never stalls the primary.
+    val jobs = Module(new Queue(new Bundle {
+      val input = chiselTypeOf(native)
+      val upper = UInt((windowBits - 64).W)
+      val count = UInt(log2Ceil(scanDegree + 1).W)
+    }, scanQueueDepth, hasFlush = true))
+    val primaries = Module(new Queue(UInt((64 - offsetBits).W), scanQueueDepth, hasFlush = true))
+    jobs.io.flush.get := io.flush
+    primaries.io.flush.get := io.flush
+    val outstanding = RegInit(0.U(log2Ceil(scanQueueDepth + 1).W))
+    val fields = ((1 << offsetBits).U - hint.offset) >> hint.dataType.size
+    val eligible = io.returned.fire && nativeValid && io.returned.bits.refill.get && !field && fields > 1.U
+    jobs.io.enq.valid := eligible && outstanding < scanQueueDepth.U
+    jobs.io.enq.bits.input := native
+    jobs.io.enq.bits.upper := io.returned.bits.bytes(windowBits - 1, 64)
+    jobs.io.enq.bits.count := Mux(fields > scanDegree.U, scanDegree.U, fields - 1.U)
+    owner.boundary := jobs.io.enq.fire
+    stats.start := jobs.io.enq.fire
+    stats.full := eligible && !jobs.io.enq.fire
+
+    // Use idle replay slots for the oldest batch. The stride is the
+    // producer width and the degree counts fields, including duplicates.
+    val job = jobs.io.deq.bits
+    val step = RegInit(1.U(log2Ceil(scanDegree + 1).W))
+    val last = step === job.count
+    val scanOwner = WireDefault(job.input.source.asTypeOf(new ReplayOwner))
+    scanOwner.source := LLDPValueSource.Scan
+    scanOwner.boundary := last
+    // A batch may wait behind native work long enough for its row to be reused.
+    scanOwner.baseOwner.valid := true.B
+    scanOwner.coopOwner.foreach(_.valid := false.B)
+    jobs.io.deq.ready := !nativeValid && replay.io.input.ready && last && !io.flush
+    val scanFire = !nativeValid && jobs.io.deq.valid && replay.io.input.ready && !io.flush
+    when(!nativeValid && jobs.io.deq.valid && !io.flush) {
+      val shift = Cat(step << job.input.size, 0.U(3.W))
+      replay.io.input.valid := true.B
+      replay.io.input.bits := job.input
+      replay.io.input.bits.bytes := (Cat(job.upper, job.input.bytes) >> shift)(63, 0)
+      replay.io.input.bits.source := scanOwner.asUInt
+    }
+    when(io.flush || jobs.io.deq.fire) {
+      step := 1.U
+    }.elsewhen(scanFire) {
+      step := step + 1.U
+    }
+    stats.field := scanFire
+
+    // The elastic pipeline preserves order. Reserve one primary line per
+    // batch until its last result retires, even with interleaved native hits.
+    val out = replay.io.output
+    val line = out.bits.vaddr(63, offsetBits)
+    val isScan = replayOwner.source === LLDPValueSource.Scan
+    primaries.io.enq.valid := out.fire && !isScan && replayOwner.boundary
+    primaries.io.enq.bits := line
+    primaries.io.deq.ready := out.fire && isScan && replayOwner.boundary
+    assert(!primaries.io.enq.valid || primaries.io.enq.ready)
+    assert(!out.valid || !isScan || primaries.io.deq.valid)
+    when(io.flush) {
+      outstanding := 0.U
+    }.otherwise {
+      outstanding := outstanding + jobs.io.enq.fire - primaries.io.deq.fire
+    }
+    val seen = Reg(Vec(scanDegree, chiselTypeOf(line)))
+    val used = RegInit(0.U(scanDegree.W))
+    duplicate := isScan && (line === primaries.io.deq.bits ||
+      VecInit(seen.zipWithIndex.map { case (addr, i) => used(i) && addr === line }).asUInt.orR)
+    when(io.flush || primaries.io.deq.fire) {
+      used := 0.U
+    }.elsewhen(out.fire && isScan && !duplicate) {
+      seen.head := line
+      for (i <- 1 until scanDegree) seen(i) := seen(i - 1)
+      used := (used << 1) | 1.U
+    }
+    stats.duplicate := out.fire && duplicate
+  }
+  io.candidate.valid := replay.io.output.valid && !duplicate
   io.candidate.bits.vaddr := replay.io.output.bits.vaddr
   io.candidate.bits.consumer := replayOwner.consumer
   io.candidate.bits.dataType := replayOwner.dataType
   io.candidate.bits.source := replayOwner.source
   io.candidate.bits.baseOwner := replayOwner.baseOwner
   io.candidate.bits.coopOwner.foreach(_ := replayOwner.coopOwner.get)
-  replay.io.output.ready := io.candidate.ready
+  replay.io.output.ready := io.candidate.ready || duplicate
 }

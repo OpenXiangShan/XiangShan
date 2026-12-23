@@ -132,6 +132,7 @@ private class ShAddHarness(implicit p: Parameters) extends PrefetchModule {
   io.tlb.valid := pf.tlb.req.valid
   io.tlb.bits := pf.tlb.req.bits.fullva
   pf.request.ready := io.ready
+  pf.l2Request.ready := true.B
   io.request.valid := pf.request.valid
   io.request.bits := pf.request.bits.paddr
   private val joint = pf.cooperation.get

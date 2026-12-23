@@ -4,11 +4,11 @@ import xiangshan.mem.prefetch.lldp.LLDPPolicy._
 import chisel3._
 import chisel3.util._
 import org.chipsalliance.cde.config.Parameters
-import utility.XSPerfAccumulate
+import utility.{MemReqSource, XSPerfAccumulate}
 import xiangshan.backend.fu.PMPRespBundle
 import xiangshan.cache.mmu.{Pbmt, TlbCmd, TlbRequestIO}
 import xiangshan.mem.L1PrefetchReq
-import xiangshan.mem.prefetch.PrefetchModule
+import xiangshan.mem.prefetch.{L2PrefetchReq, PrefetchModule}
 import xiangshan.mem.prefetch.temporal.L1TPLoad
 
 private[prefetch] class L1LLDPPrefetcher(implicit p: Parameters) extends PrefetchModule {
@@ -28,11 +28,13 @@ private[prefetch] class L1LLDPPrefetcher(implicit p: Parameters) extends Prefetc
     val tlb = new TlbRequestIO(nRespDups = 2)
     val pmp = Flipped(new PMPRespBundle)
     val request = Decoupled(new L1PrefetchReq)
+    val l2Request = Decoupled(new L2PrefetchReq)
   })
 
   private val active = io.enable && !io.translationFlush
+  private val scanDegree = prefetcherSeq.collectFirst { case params: L1LLDPParams => params.scanDegree }.get
   private val table = Module(new LLDPTable(VAddrBits, blockOffBits,
-    cooperationLineBits = if (hasL1Cooperation) PAddrBits - blockOffBits else 0))
+    cooperationLineBits = if (hasL1Cooperation) PAddrBits - blockOffBits else 0, scanDegree = scanDegree))
   table.io.flush := !active
 
   // Core-side training events cannot be retried. Buffer simultaneous lanes
@@ -84,7 +86,26 @@ private[prefetch] class L1LLDPPrefetcher(implicit p: Parameters) extends Prefetc
   private val virtualCandidateQueue = Module(new Queue(
     chiselTypeOf(table.io.candidate.bits), candidateQueueDepth, hasFlush = true))
   virtualCandidateQueue.io.flush.get := !active
-  virtualCandidateQueue.io.enq <> table.io.candidate
+  // Scans use spare translation bandwidth and cannot fill the L1 candidate FIFO.
+  private val candidate = if (scanDegree > 0) {
+    val extra = Module(new Queue(chiselTypeOf(table.io.candidate.bits), candidateQueueDepth, hasFlush = true))
+    extra.io.flush.get := !active
+    val scan = table.io.candidate.bits.source === LLDPValueSource.Scan
+    virtualCandidateQueue.io.enq.valid := table.io.candidate.valid && !scan
+    virtualCandidateQueue.io.enq.bits := table.io.candidate.bits
+    extra.io.enq.valid := table.io.candidate.valid && scan
+    extra.io.enq.bits := table.io.candidate.bits
+    table.io.candidate.ready := scan || virtualCandidateQueue.io.enq.ready
+    XSPerfAccumulate("lldp_scan_candidate_drop", extra.io.enq.valid && !extra.io.enq.ready)
+    XSPerfAccumulate("lldp_scan_queued", extra.io.enq.fire)
+    val arb = Module(new Arbiter(chiselTypeOf(table.io.candidate.bits), 2))
+    arb.io.in(0) <> virtualCandidateQueue.io.deq
+    arb.io.in(1) <> extra.io.deq
+    arb.io.out
+  } else {
+    virtualCandidateQueue.io.enq <> table.io.candidate
+    virtualCandidateQueue.io.deq
+  }
 
   // One triggering demand per MSHR. The block check prevents a recycled MSHR
   // from consuming a hint that belongs to a different refill.
@@ -104,7 +125,9 @@ private[prefetch] class L1LLDPPrefetcher(implicit p: Parameters) extends Prefetc
   refillReturnQueue.io.flush.get := !active
   refillReturnQueue.io.enq.valid := active && fillValid && refill.readable && refillMatches
   refillReturnQueue.io.enq.bits.hint := hint
-  refillReturnQueue.io.enq.bits.bytes := (refill.data >> Cat(hint.offset, 0.U(3.W)))(63, 0)
+  private val windowBits = refillReturnQueue.io.enq.bits.bytes.getWidth
+  refillReturnQueue.io.enq.bits.bytes := (refill.data >> Cat(hint.offset, 0.U(3.W)))(windowBits - 1, 0)
+  refillReturnQueue.io.enq.bits.refill.foreach(_ := true.B)
   refillReturnQueue.io.enq.bits.origin.foreach(_ := refill.paddr >> blockOffBits)
   refillReturnQueue.io.enq.bits.fieldLane.foreach(lane => lane := 0.U.asTypeOf(lane))
   private val hitLookup = table.io.hint.valid && chainHit
@@ -116,6 +139,7 @@ private[prefetch] class L1LLDPPrefetcher(implicit p: Parameters) extends Prefetc
   chainHitReturnQueue.io.enq.valid := active && s1_hitValid
   chainHitReturnQueue.io.enq.bits.hint := s1_hitHint
   chainHitReturnQueue.io.enq.bits.bytes := s1_hitBytes
+  chainHitReturnQueue.io.enq.bits.refill.foreach(_ := false.B)
   chainHitReturnQueue.io.enq.bits.origin.foreach(_ := 0.U)
   chainHitReturnQueue.io.enq.bits.fieldLane.foreach(lane => lane := 0.U.asTypeOf(lane))
 
@@ -146,6 +170,7 @@ private[prefetch] class L1LLDPPrefetcher(implicit p: Parameters) extends Prefetc
     port.bits.hint.offset := code(5, 0)
     port.bits.hint.source := LLDPValueSource.Chain
     port.bits.bytes := field.bits.bytes
+    port.bits.refill.foreach(_ := false.B)
     port.bits.origin.get := 0.U
     port.bits.fieldLane.get.valid := true.B
     port.bits.fieldLane.get.bits := field.bits.lane
@@ -167,7 +192,6 @@ private[prefetch] class L1LLDPPrefetcher(implicit p: Parameters) extends Prefetc
     valid.foreach(_ := false.B)
   }
 
-  private val candidate = virtualCandidateQueue.io.deq
   private val pending = Reg(chiselTypeOf(candidate.bits))
   private val paddr = Reg(UInt(PAddrBits.W))
   private val retries = RegInit(0.U(translationRetryBits.W))
@@ -237,7 +261,11 @@ private[prefetch] class L1LLDPPrefetcher(implicit p: Parameters) extends Prefetc
     joint.drop.bits := tag.bits
     io.request.bits.coopOwner.get := tag
   }
-  io.request.valid := state === send && !cancel
+  private val scan = pending.source === LLDPValueSource.Scan
+  io.l2Request.valid := state === send && !cancel && scan
+  io.l2Request.bits.addr := get_block_addr(paddr)
+  io.l2Request.bits.source := MemReqSource.Prefetch2L2LLDPScan.id.U
+  io.request.valid := state === send && !cancel && !scan
   io.request.bits.paddr := get_block_addr(paddr)
   io.request.bits.vaddr := get_block_addr(pending.vaddr(VAddrBits - 1, 0))
   io.request.bits.confidence := 0.U
@@ -251,14 +279,14 @@ private[prefetch] class L1LLDPPrefetcher(implicit p: Parameters) extends Prefetc
   nextTrigger.bits.dataType := pending.dataType
   nextTrigger.bits.source := pending.source.asUInt
   nextTrigger.bits.depth := pending.source === LLDPValueSource.Chain
-  when(state === send && (io.request.fire || cancel)) {
+  when(state === send && (io.request.fire || io.l2Request.fire || cancel)) {
     state := idle
   }
 
   XSPerfAccumulate("lldp_dependence", table.io.train.fire)
   XSPerfAccumulate("lldp_shadd_sample", table.io.train.fire && train.bits.descriptor.needsBase && train.bits.base.valid)
   XSPerfAccumulate("lldp_shadd_unpaired", table.io.train.fire && train.bits.descriptor.needsBase && !train.bits.base.valid)
-  XSPerfAccumulate("lldp_shadd_stale", active && !killed && staleBase)
+  XSPerfAccumulate("lldp_shadd_stale", !scan && active && !killed && staleBase)
   XSPerfAccumulate("lldp_shadd_fire", io.request.fire && pending.baseOwner.valid)
   XSPerfAccumulate("lldp_hint", table.io.hint.valid)
   XSPerfAccumulate("lldp_refill_return", refillReturnQueue.io.enq.fire)
@@ -267,6 +295,17 @@ private[prefetch] class L1LLDPPrefetcher(implicit p: Parameters) extends Prefetc
   XSPerfAccumulate("lldp_refill_drop", refillReturnQueue.io.enq.valid && !refillReturnQueue.io.enq.ready)
   XSPerfAccumulate("lldp_tlb_retry", state === waitTLB && io.tlb.resp.fire && io.tlb.resp.bits.miss)
   XSPerfAccumulate("lldp_l1_fire", io.request.fire)
+  table.io.scan.foreach { stats =>
+    XSPerfAccumulate("lldp_scan_batches", stats.start)
+    XSPerfAccumulate("lldp_scan_full", stats.full)
+    XSPerfAccumulate("lldp_scan_fields", stats.field)
+    XSPerfAccumulate("lldp_scan_duplicates", stats.duplicate)
+    XSPerfAccumulate("lldp_scan_stale", scan && active && !killed && staleBase)
+    XSPerfAccumulate("lldp_scan_tlb_drop", scan && state === waitTLB && io.tlb.resp.fire && !cancel &&
+      Mux(response.miss, retries.andR, badPage))
+    XSPerfAccumulate("lldp_scan_pmp_drop", scan && state === waitPmp && !cancel && denied)
+    XSPerfAccumulate("lldp_scan_l2_fire", io.l2Request.fire)
+  }
   XSPerfAccumulate("lldp_lookup_contention", demandLookup && prefetchLookup)
   for ((source, name) <- Seq(
     LLDPValueSource.Demand -> "demand",

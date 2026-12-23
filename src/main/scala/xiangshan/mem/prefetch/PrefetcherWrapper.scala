@@ -360,6 +360,7 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
     module.io.dependenceToTP.ready := true.B
     io.tlb_req(indexForLLDP) <> module.io.tlb
     module.io.pmp := io.pmp_resp(indexForLLDP)
+    l2_pf_arb.io.in(indexForLLDP) <> module.io.l2Request
     module
   }
   val temporal = temporalParams.map { params =>
@@ -459,6 +460,8 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
     l2_trace_table.log(l2_trace, l2_pf_req.valid, "L2StreamStride", clock, reset) 
   }.elsewhen(l2_pf_req.bits.source === MemReqSource.Prefetch2L2SMS.id.U) {
     l2_trace_table.log(l2_trace, l2_pf_req.valid, "L2SMS", clock, reset)
+  }.elsewhen(l2_pf_req.bits.source === MemReqSource.Prefetch2L2LLDPScan.id.U) {
+    l2_trace_table.log(l2_trace, l2_pf_req.valid, "L2LLDPScan", clock, reset)
   }.otherwise {
     l2_trace_table.log(l2_trace, l2_pf_req.valid, "L2Unknown", clock, reset)
   }
