@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import fcntl
 import json
 import logging
 import os
@@ -324,13 +325,17 @@ def _prepare_vcs_coverage_vdb(request, default_dir: Path) -> Path | None:
         return None
     if not _is_enabled("TB_ENABLE_DUT_COVERAGE", default="1"):
         return None
-    source = frontend_pylib_path() / "Frontend" / "Frontend.vdb"
     target = _vcs_coverage_vdb_path(request, default_dir)
     if target.exists():
         return target
-    if not source.is_dir():
-        raise RuntimeError(f"compiled VCS coverage template not found: {source}")
-    shutil.copytree(source, target)
+    pylib = frontend_pylib_path()
+    source = pylib / "Frontend" / "Frontend.vdb"
+    # The merger replaces the template directory. Only the snapshot needs its lock.
+    with (pylib.parent / ".frontend-vdb.lock").open("a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_SH)
+        if not source.is_dir():
+            raise RuntimeError(f"compiled VCS coverage template not found: {source}")
+        shutil.copytree(source, target)
     testdata = target / "snps" / "coverage" / "db" / "testdata"
     if testdata.is_dir():
         for child in testdata.iterdir():

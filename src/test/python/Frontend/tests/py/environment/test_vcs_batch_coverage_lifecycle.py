@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import fcntl
 import sys
 import types
 from types import SimpleNamespace
@@ -33,6 +34,27 @@ class _FakeVcsDut:
 
 def _request(name: str):
     return SimpleNamespace(node=SimpleNamespace(name=name))
+
+
+def test_vcs_template_holds_shared_lock_only_during_copy(monkeypatch, tmp_path):
+    pylib = tmp_path / "pylib-vcs"
+    (pylib / "Frontend" / "Frontend.vdb").mkdir(parents=True)
+    monkeypatch.setattr(fixtures, "frontend_pylib_path", lambda: pylib)
+    monkeypatch.setenv("TB_FRONTEND_SIM", "vcs")
+    monkeypatch.setenv("TB_ENABLE_DUT_COVERAGE", "1")
+    monkeypatch.setenv("TB_COVERAGE_DIR", str(tmp_path))
+    copytree = fixtures.shutil.copytree
+    with (tmp_path / ".frontend-vdb.lock").open("a+") as probe:
+        def check_copy(source, target):
+            fcntl.flock(probe, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            fcntl.flock(probe, fcntl.LOCK_UN)
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return copytree(source, target)
+
+        monkeypatch.setattr(fixtures.shutil, "copytree", check_copy)
+        fixtures._prepare_vcs_coverage_vdb(_request("test_copy"), tmp_path)
+        fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
 @pytest.mark.parametrize("enable_waveform", [False, True])
