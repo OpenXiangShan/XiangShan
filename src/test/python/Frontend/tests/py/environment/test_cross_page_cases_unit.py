@@ -36,12 +36,18 @@ def _assert_wrong_path_program_and_traces(monkeypatch, base_seed: int) -> None:
 
     assert (va + 4) % 32 == 0
     assert _decode_rv32(va + 4, branch) == ("branch", False, wrong_target)
-    assert scenario.payload[:4] == b"\x13\x00\x00\x00"
-    assert scenario.payload[cross_offset:cross_offset + 8] == b"\x13\x00\x00\x00" * 2
-    assert training.entries[1].pc == va + 4
+    assert scenario.payload[cross_offset:cross_offset + 4] == b"\x13\x00\x00\x00"
+    jump = int.from_bytes(scenario.payload[cross_offset + 4:cross_offset + 8], "little")
+    assert _decode_rv32(wrong_target, jump) == ("jump", True, va)
+    sfence = int.from_bytes(scenario.payload[:4], "little")
+    assert sfence == 0x12000073
+    assert [(e.pc, e.instr, e.target_pc) for e in training.entries] == [
+        (va + 4, branch, wrong_target), (wrong_target, jump, va), (va, sfence, None),
+    ]
     assert scenario.s1_page_pbmt == (0, 0)
     assert scenario.pma_entries[0].config.cacheable
-    assert training.entries[1].target_pc == wrong_target
+    assert recovery.entries[0].pc == va + 4
+    assert not recovery.entries[0].taken
     assert recovery.entries[-1].pc == cross_pc
     assert recovery.entries[-1].exception == 12
     assert recovery.entries[-2].pc == cross_pc - 2

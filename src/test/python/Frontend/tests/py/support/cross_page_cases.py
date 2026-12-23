@@ -12,6 +12,8 @@ from env.sequences import (
     TranslationScenarioSequence,
 )
 from env.support import PcBoundary, PmpPmaConfig, RandomPc, random_pc, record_scenario, scenario_rng
+from tests.py.support.dut_support import wait_until
+from tests.py.support.instructions import encode_jal_x0
 from tests.py.support.translation_faults import _capture_cfvec_deliveries
 
 
@@ -121,13 +123,19 @@ def _wrong_path_scenario(env) -> tuple[TranslationScenario, GoldenTrace, GoldenT
     wrong_target = second_page + 2
     cross_page_pc = second_page - 2
     branch = _beq_x0_x1(wrong_target - branch_pc)
-    payload, nops = _cross_page_program(va, branch)
-    scenario = _mapped_scenario(scenario_id, placement, payload)
+    # Enter at the branch. Its taken path jumps back to SFENCE.VMA x0,x0
+    # immediately before the branch, so the backend redirects to branch_pc.
+    sfence = 0x12000073
+    jump = encode_jal_x0(va - wrong_target)
+    program, nops = _cross_page_program(va, branch)
+    payload = bytearray(program)
+    payload[:4] = sfence.to_bytes(4, "little")
+    payload[wrong_target - va:wrong_target - va + 4] = jump.to_bytes(4, "little")
+    scenario = _mapped_scenario(scenario_id, placement, bytes(payload))
     training = GoldenTrace([
-        TraceEntry(0, va, 0x13, 4),
-        TraceEntry(1, branch_pc, branch, 4, kind="branch", taken=True, target_pc=wrong_target),
-        TraceEntry(2, wrong_target, 0x13, 4),
-        *(TraceEntry(i + 3, wrong_target + 4 + 4 * i, 0x13, 4) for i in range(64)),
+        TraceEntry(0, branch_pc, branch, 4, kind="branch", taken=True, target_pc=wrong_target),
+        TraceEntry(1, wrong_target, jump, 4, kind="jump", taken=True, target_pc=va),
+        TraceEntry(2, va, sfence, 4),
     ])
     recovery = GoldenTrace([
         TraceEntry(0, branch_pc, branch, 4, kind="branch", taken=False, target_pc=branch_pc + 4),
@@ -144,13 +152,14 @@ def run_cross_page_fault_after_wrong_path_second_page_refill(env) -> None:
     second_page = (va & ~(_PAGE_SIZE - 1)) + _PAGE_SIZE
     wrong_target = second_page + 2
     cross_page_pc = second_page - 2
-    initialize_frontend(env, FrontendInitConfig(reset_vector=va, bare_mode=False, reset_cycles=20))
+    initialize_frontend(env, FrontendInitConfig(reset_vector=branch_pc, bare_mode=False, reset_cycles=20))
     TranslationScenarioBuilder(env).build(scenario)
     # Frontend-only DUT does not execute x1; the backend trace supplies branch outcomes.
     phase = ["train"]
     cfvec = []
     resolves = []
     redirects = []
+    sfences = []
     ptw_requests = []
     ptw_responses = []
 
@@ -171,11 +180,13 @@ def run_cross_page_fault_after_wrong_path_second_page_refill(env) -> None:
 
     def capture_ptw(cycle, active_env) -> None:
         redirect = active_env.backend_to_ftq_if
-        if int(redirect.redirect_valid.value) and phase[0] == "recovery":
+        if int(redirect.redirect_valid.value):
             redirects.append((cycle, int(redirect.redirect_bits_pc.value),
                               int(redirect.redirect_bits_target.value),
                               int(redirect.redirect_bits_backend_ipf.value)))
         ptw = active_env.ptw_if
+        if int(ptw.sfence_valid.value):
+            sfences.append(cycle)
         if int(ptw.req_0_valid.value) and int(ptw.req_0_ready.value):
             ptw_requests.append((phase[0], cycle, int(ptw.req_0_bits_vpn.value)))
         if int(ptw.resp_valid.value) and int(ptw.resp_ready.value):
@@ -185,30 +196,34 @@ def run_cross_page_fault_after_wrong_path_second_page_refill(env) -> None:
 
     env.register_cycle_observer(capture)
     env.register_pre_drive_cycle_observer(capture_ptw)
-    env.backend_model.inject_redirect(va, "start-branch-training", delay_cycles=0)
+    env.backend_model.inject_redirect(branch_pc, "start-branch-training", delay_cycles=0)
     env.backend_model.set_golden_trace(training)
     for _ in range(750):
-        if (any(kind == "train" and target == wrong_target and taken for kind, _, target, taken, _ in resolves)
+        if (training.peek() is None
+                and any(kind == "train" and target == wrong_target and taken for kind, _, target, taken, _ in resolves)
                 and any(kind == "train" and pc == wrong_target for kind, _, pc, _, _, _ in cfvec)):
             break
         env.step(1)
     else:
         pytest.fail(
-            f"branch training did not reach the second page: "
+            f"branch training did not return through SFENCE.VMA: "
             f"resolves={resolves[-8:]} cfvec={cfvec[:16]} "
             f"ptw_requests={ptw_requests[:16]} ptw_responses={ptw_responses[:16]} "
             f"icache={env.icache_agent.get_stats().get('request_records', [])[:16]} "
             f"errors={env.get_errors()[:16]}"
         )
 
-    env.backend_model.set_golden_trace(None)
-    env.backend_model.set_backend_mode("auto_python")
-    env.backend_model.inject_redirect(branch_pc, "revisit-trained-branch", delay_cycles=0)
-    env.step(2)
+    # Invalidate the PTE before the fence commits. Only start matching the
+    # second branch outcome after the fence's sequential redirect reaches FTQ.
     env.page_table.map_page(second_page >> 12, (pa >> 12) + 1, v=0)
-    env.pulse_sfence(addr=second_page, rs1=1, rs2=0)
-    env.monitor.clear()
-    env.monitor.set_expected_pc(branch_pc)
+    remap_cycle = env.current_cycle
+    wait_until(
+        env, lambda: bool(redirects) and redirects[-1][1:] == (va, branch_pc, 0),
+        description="SFENCE.VMA sequential redirect",
+        diagnostics=lambda: {"sfences": sfences, "redirects": redirects[-8:]},
+    )
+    fence_redirect_cycle = redirects[-1][0]
+    assert len(sfences) == 1 and remap_cycle < sfences[0] < fence_redirect_cycle, (remap_cycle, sfences, redirects)
     phase[0] = "recovery"
     env.backend_model.set_golden_trace(recovery)
     for _ in range(6000):
@@ -236,19 +251,14 @@ def run_cross_page_fault_after_wrong_path_second_page_refill(env) -> None:
     # The second-page request must come from the old path. Its reply can
     # follow resolve, but the recovered instruction must reuse it.
     assert len(second_page_requests) == 1, {"requests": ptw_requests[-12:], "redirects": redirects}
-    assert second_page_requests[0] <= recovery_cycle, {"requests": second_page_requests, "redirects": redirects}
+    assert fence_redirect_cycle < second_page_requests[0] <= recovery_cycle, {
+        "requests": second_page_requests, "redirects": redirects,
+    }
     assert any(kind == "recovery" and pc == branch_pc + 4 and not pf and cycle > recovery_cycle
                for kind, cycle, pc, _, pf, _ in cfvec), cfvec[-24:]
     assert any(record[4:] == (1, 1) and record[1] > max(recovery_cycle, pf_responses[0][1])
                for record in faults), {"faults": faults, "pf": pf_responses, "redirects": redirects}
-    assert not [
-        error for error in env.get_errors()
-        if not (
-            error.get("kind") == "INSTR_TRANSLATION_FAULT"
-            and second_page <= int(error["pc"]) < second_page + _PAGE_SIZE
-            and int(error["cycle"]) <= recovery_cycle
-        )
-    ], env.get_errors()[:16]
+    assert not env.get_errors(), env.get_errors()[:16]
 
 
 def run_address_boundary_cross_rvi(env, witness, context: str, target: int) -> None:
