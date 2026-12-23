@@ -3,6 +3,7 @@
 import argparse
 from collections import deque
 import hashlib
+import json
 import logging
 import os
 from pathlib import Path
@@ -26,6 +27,27 @@ from modules.types import EmuConfig, FreeCoreInfo, PendingTask
 RETRY_SECONDS = 60
 START_TIMEOUT = 30
 CORE_CACHE_SECONDS = 30
+
+
+def order_by_eta(checkpoints, release, tracker):
+    # GAP owns its dispatch queue, so perf_trigger's SPEC ordering never runs.
+    path = Path(__file__).parent / "profile" / "data" / f"{release}.json"
+    if not path.is_file():
+        tracker.warning("No GAP ETA profile for %s, using checkpoint order", release)
+        return checkpoints
+    profile = json.loads(path.read_text())
+
+    def eta(point):
+        return profile.get(point.benchmark, {}).get(point.checkpoint, 0)
+
+    ordered = sorted(checkpoints, key=eta, reverse=True)
+    tracker.info(
+        "Profile found for %s, sorting checkpoints by ETA (%d/%d pending points matched)",
+        release, sum(eta(point) > 0 for point in ordered), len(ordered),
+    )
+    preview = ", ".join(f"{point} ({eta(point)}s)" for point in ordered[:5])
+    tracker.info("GAP first 5 by ETA: %s", preview)
+    return ordered
 
 
 def read_launch_reply(stream):
@@ -139,7 +161,8 @@ def retry_or_fail(checkpoint, queue, tracker, detail, *, dispatched=False):
         if dispatched:
             tracker.step("assigned", -1)
         tracker.warning("%s will be retried: %s", checkpoint, detail)
-        queue.append(checkpoint)
+        # Match perf_trigger's immediate retries so a long replay cannot fall to the tail.
+        queue.appendleft(checkpoint)
     else:
         tracker.error("%s failed after retries: %s", checkpoint, detail)
         tracker.step("completed")
@@ -273,6 +296,7 @@ def main():
         tracker.step("completed", reused)
         tracker.info("Reused %d/%d GAP checkpoints, %d to run", reused, len(run.checkpoints), len(pending))
         if pending:
+            pending = order_by_eta(pending, run.ckpt_version, tracker)
             servers = [
                 GapServer(node, args.emu_path, tracker, args.nemu_so_path)
                 for node in nodes
