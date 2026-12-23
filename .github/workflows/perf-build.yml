@@ -55,7 +55,9 @@ on:
 
 jobs:
   build:
-    runs-on: perf
+    runs-on:
+      - node
+      - builder
     timeout-minutes: 7200
     name: Build EMU for Performance Regression
     outputs:
