@@ -714,11 +714,15 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
 
   if (backendParams.debugEn){ dontTouch(tlbreplay) }
 
+  private def ptwRespHit(req: PtwReq): Bool = {
+    ptw_resp_next.data.hit(req.vpn, requestStage = req.s2xlate,
+      asid = tlbcsr.satp.asid, vasid = tlbcsr.vsatp.asid, vmid = tlbcsr.hgatp.vmid,
+      ignoreAsid = true) // Maybe need not ignoreAsid here, however not a functional bug
+  }
+
   for (i <- 0 until LdExuCnt) {
-    tlbreplay(i) := dtlb_ld(0).ptw.req(i).valid && ptw_resp_next.vector(0) && ptw_resp_v &&
-      dtlb_ld(0).ptw.req(i).bits.s2xlate === ptw_resp_next.data.s2xlate &&
-      ptw_resp_next.data.hit(dtlb_ld(0).ptw.req(i).bits.vpn, tlbcsr.satp.asid, tlbcsr.vsatp.asid, tlbcsr.hgatp.vmid,
-        allType = true, ignoreAsid = true) // Maybe need not ignoreAsid here, however not a functional bug
+    val req = dtlb_ld(0).ptw.req(i)
+    tlbreplay(i) := req.valid && ptw_resp_next.vector(0) && ptw_resp_v && ptwRespHit(req.bits)
   }
 
   dtlb.flatMap(a => a.ptw.req)
@@ -730,11 +734,7 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
       else if (i < TlbEndVec(dtlb_ld_idx)) Cat(ptw_resp_next.vector.slice(TlbStartVec(dtlb_ld_idx), TlbEndVec(dtlb_ld_idx))).orR
       else if (i < TlbEndVec(dtlb_st_idx)) Cat(ptw_resp_next.vector.slice(TlbStartVec(dtlb_st_idx), TlbEndVec(dtlb_st_idx))).orR
       else                                 Cat(ptw_resp_next.vector.slice(TlbStartVec(dtlb_pf_idx), TlbEndVec(dtlb_pf_idx))).orR
-      ptwio.req(i).valid := tlb.valid &&
-        !(ptw_resp_v && vector_hit &&
-          tlb.bits.s2xlate === ptw_resp_next.data.s2xlate &&
-          ptw_resp_next.data.hit(tlb.bits.vpn, tlbcsr.satp.asid, tlbcsr.vsatp.asid, tlbcsr.hgatp.vmid,
-            allType = true, ignoreAsid = true)) // // Maybe need not ignoreAsid here, however not a functional bug
+      ptwio.req(i).valid := tlb.valid && !(ptw_resp_v && vector_hit && ptwRespHit(tlb.bits))
     }
   dtlb.foreach(_.ptw.resp.bits := ptw_resp_next.data)
   if (refillBothTlb) {

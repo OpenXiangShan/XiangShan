@@ -1239,10 +1239,12 @@ class PtwRespS2(implicit p: Parameters) extends PtwBundle {
     Mux(s2xlate === onlyStage2, s2_vpn, s1_vpn)
   }
 
-  def hit(vpn: UInt, asid: UInt, vasid: UInt, vmid: UInt, allType: Boolean = false, ignoreAsid: Boolean = false): Bool = {
+  def hit(vpn: UInt, requestStage: UInt, asid: UInt, vasid: UInt, vmid: UInt,
+    ignoreAsid: Boolean = false): Bool = {
     require(vpn.getWidth == vpnLen)
-    require(allType)
+    require(requestStage.getWidth == s2xlate.getWidth)
 
+    val stageHit = requestStage === s2xlate
     val isNoS2 = s2xlate === noS2xlate
     val isOnlyS2 = s2xlate === onlyStage2
     val isAllStage = s2xlate === allStage
@@ -1274,7 +1276,7 @@ class PtwRespS2(implicit p: Parameters) extends PtwBundle {
       isAllStage  -> (s1.addr_low === vpnLow)
     ))
 
-    asidHit && vmidHit && tagHit && vpnLowHit
+    stageHit && asidHit && vmidHit && tagHit && vpnLowHit
   }
 }
 
