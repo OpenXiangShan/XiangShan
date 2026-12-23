@@ -980,73 +980,53 @@ class L2TLBImp(outer: L2TLB)(implicit p: Parameters) extends PtwModule(outer) wi
   }
 
   def merge_ptwResp_to_sector_ptwResp(pte: PtwMergeResp) : PtwSectorResp = {
-    assert(tlbcontiguous == 8, "Only support tlbcontiguous = 8!")
-    val ptw_sector_resp = Wire(new PtwSectorResp)
-    ptw_sector_resp.entry.tag := pte.entry(OHToUInt(pte.pteidx)).tag
-    ptw_sector_resp.entry.asid := pte.entry(OHToUInt(pte.pteidx)).asid
-    ptw_sector_resp.entry.vmid.map(_ := pte.entry(OHToUInt(pte.pteidx)).vmid.getOrElse(0.U))
-    ptw_sector_resp.entry.ppn := pte.entry(OHToUInt(pte.pteidx)).ppn
-    ptw_sector_resp.entry.pbmt := pte.entry(OHToUInt(pte.pteidx)).pbmt
-    ptw_sector_resp.entry.n.map(_ := pte.entry(OHToUInt(pte.pteidx)).n.getOrElse(0.U))
-    ptw_sector_resp.entry.perm.map(_ := pte.entry(OHToUInt(pte.pteidx)).perm.getOrElse(0.U.asTypeOf(new PtePermBundle)))
-    ptw_sector_resp.entry.level.map(_ := pte.entry(OHToUInt(pte.pteidx)).level.getOrElse(0.U(log2Up(Level + 1).W)))
-    ptw_sector_resp.entry.prefetch := pte.entry(OHToUInt(pte.pteidx)).prefetch
-    ptw_sector_resp.entry.v := pte.entry(OHToUInt(pte.pteidx)).v
-    ptw_sector_resp.af := pte.entry(OHToUInt(pte.pteidx)).af
-    ptw_sector_resp.pf := pte.entry(OHToUInt(pte.pteidx)).pf
-    ptw_sector_resp.addr_low := OHToUInt(pte.pteidx)
-    ptw_sector_resp.pteidx := pte.pteidx
-    for (i <- 0 until tlbcontiguous) {
-      val ppn_equal = pte.entry(i).ppn === pte.entry(OHToUInt(pte.pteidx)).ppn
-      val pbmt_equal = pte.entry(i).pbmt === pte.entry(OHToUInt(pte.pteidx)).pbmt
-      val perm_equal = pte.entry(i).perm.getOrElse(0.U.asTypeOf(new PtePermBundle)).asUInt === pte.entry(OHToUInt(pte.pteidx)).perm.getOrElse(0.U.asTypeOf(new PtePermBundle)).asUInt
-      val v_equal = pte.entry(i).v === pte.entry(OHToUInt(pte.pteidx)).v
-      val af_equal = pte.entry(i).af === pte.entry(OHToUInt(pte.pteidx)).af
-      val pf_equal = pte.entry(i).pf === pte.entry(OHToUInt(pte.pteidx)).pf
-      val cf_equal = if (HasBitmapCheck) pte.entry(i).cf === pte.entry(OHToUInt(pte.pteidx)).cf else true.B
-      ptw_sector_resp.valididx(i) := ((ppn_equal && pbmt_equal && perm_equal && v_equal && af_equal && pf_equal && cf_equal) || !pte.not_super) && !pte.not_merge
-      ptw_sector_resp.ppn_low(i) := pte.entry(i).ppn_low
-    }
-    ptw_sector_resp.valididx(OHToUInt(pte.pteidx)) := true.B
-    ptw_sector_resp
+    toSectorResp(pte, force4K = false.B)
   }
 
   def ptwResp_to_sector_4kptwResp(pte: PtwMergeResp) : PtwSectorResp = {
+    toSectorResp(pte, force4K = true.B)
+  }
+
+  private def toSectorResp(pte: PtwMergeResp, force4K: Bool): PtwSectorResp = {
     assert(tlbcontiguous == 8, "Only support tlbcontiguous = 8!")
-    val ptw_sector_resp = Wire(new PtwSectorResp)
-    ptw_sector_resp.entry.tag := pte.entry(OHToUInt(pte.pteidx)).tag
-    ptw_sector_resp.entry.asid := pte.entry(OHToUInt(pte.pteidx)).asid
-    ptw_sector_resp.entry.vmid.map(_ := pte.entry(OHToUInt(pte.pteidx)).vmid.getOrElse(0.U))
-    ptw_sector_resp.entry.ppn := get_4kppn_up(pte.entry(OHToUInt(pte.pteidx)).ppn, pte.entry(OHToUInt(pte.pteidx)).tag, pte.entry(OHToUInt(pte.pteidx)).level.getOrElse(0.U(log2Up(Level + 1).W)), pte.entry(OHToUInt(pte.pteidx)).n.getOrElse(0.U).asBool)
-    ptw_sector_resp.entry.pbmt := pte.entry(OHToUInt(pte.pteidx)).pbmt
-    ptw_sector_resp.entry.n.map(_ := false.B)
-    ptw_sector_resp.entry.perm.map(_ := pte.entry(OHToUInt(pte.pteidx)).perm.getOrElse(0.U.asTypeOf(new PtePermBundle)))
-    ptw_sector_resp.entry.level.map(_ := (0.U(log2Up(Level + 1).W)))
-    ptw_sector_resp.entry.prefetch := pte.entry(OHToUInt(pte.pteidx)).prefetch
-    ptw_sector_resp.entry.v := pte.entry(OHToUInt(pte.pteidx)).v
-    ptw_sector_resp.af := pte.entry(OHToUInt(pte.pteidx)).af
-    ptw_sector_resp.pf := pte.entry(OHToUInt(pte.pteidx)).pf
-    ptw_sector_resp.addr_low := OHToUInt(pte.pteidx)
-    ptw_sector_resp.pteidx := pte.pteidx
+    val resp = Wire(new PtwSectorResp)
+    val idx = OHToUInt(pte.pteidx)
+    val selected = pte.entry(idx)
+    resp.entry.tag := selected.tag
+    resp.entry.asid := selected.asid
+    resp.entry.vmid.foreach(_ := selected.vmid.get)
+    resp.entry.pbmt := selected.pbmt
+    resp.entry.perm.get := selected.perm.get
+    resp.entry.prefetch := selected.prefetch
+    resp.entry.v := selected.v
+    resp.af := selected.af
+    resp.pf := selected.pf
+    resp.addr_low := idx
+    resp.pteidx := pte.pteidx
+
+    val ppn4K = get_4kppn_up(selected.ppn, selected.tag, selected.level.get, selected.n.get.asBool)
+    resp.entry.ppn := Mux(force4K, ppn4K, selected.ppn)
+    resp.entry.n.get := Mux(force4K, false.B, selected.n.get)
+    resp.entry.level.get := Mux(force4K, 0.U, selected.level.get)
+
+    val splitSuperpage = force4K && !pte.not_super
     for (i <- 0 until tlbcontiguous) {
-      val ppn_equal = pte.entry(i).ppn === pte.entry(OHToUInt(pte.pteidx)).ppn
-      val pbmt_equal = pte.entry(i).pbmt === pte.entry(OHToUInt(pte.pteidx)).pbmt
-      val perm_equal = pte.entry(i).perm.getOrElse(0.U.asTypeOf(new PtePermBundle)).asUInt === pte.entry(OHToUInt(pte.pteidx)).perm.getOrElse(0.U.asTypeOf(new PtePermBundle)).asUInt
-      val v_equal = pte.entry(i).v === pte.entry(OHToUInt(pte.pteidx)).v
-      val af_equal = pte.entry(i).af === pte.entry(OHToUInt(pte.pteidx)).af
-      val pf_equal = pte.entry(i).pf === pte.entry(OHToUInt(pte.pteidx)).pf
-      val cf_equal = pte.entry(i).cf === pte.entry(OHToUInt(pte.pteidx)).cf
-      ptw_sector_resp.valididx(i) := (ppn_equal && pbmt_equal && perm_equal && v_equal && af_equal && pf_equal && cf_equal) && !pte.not_merge
-      ptw_sector_resp.ppn_low(i) := pte.entry(i).ppn_low
+      val entry = pte.entry(i)
+      val sameCf = if (HasBitmapCheck) entry.cf === selected.cf else true.B
+      val samePage = entry.ppn === selected.ppn && entry.pbmt === selected.pbmt &&
+        entry.perm.get.asUInt === selected.perm.get.asUInt && entry.v === selected.v &&
+        entry.af === selected.af && entry.pf === selected.pf && sameCf
+      resp.valididx(i) := Mux(force4K, samePage, samePage || !pte.not_super) && !pte.not_merge
+      resp.ppn_low(i) := entry.ppn_low
     }
-    when (!pte.not_super) {
+    when (splitSuperpage) {
       for (i <- 0 until tlbcontiguous) {
-        ptw_sector_resp.valididx(i) := false.B
-        ptw_sector_resp.ppn_low(i) := OHToUInt(pte.pteidx)
+        resp.valididx(i) := false.B
+        resp.ppn_low(i) := idx
       }
     }
-    ptw_sector_resp.valididx(OHToUInt(pte.pteidx)) := true.B
-    ptw_sector_resp
+    resp.valididx(idx) := true.B
+    resp
   }
 
   def outReady(source: UInt, port: Int): Bool = {
