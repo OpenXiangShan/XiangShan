@@ -919,15 +919,6 @@ class L2TLBImp(outer: L2TLB)(implicit p: Parameters) extends PtwModule(outer) wi
     ))
   }
 
-  def get_4kppn_up(ppn_up: UInt, vpn_up: UInt, level: UInt, n: Bool): UInt = {
-    MuxLookup(level, 0.U)(Seq(
-      3.U -> Cat(ppn_up(ppn_up.getWidth - 1, vpnnLen * 3 - sectortlbwidth), vpn_up(vpnnLen * 3 - 1 - sectortlbwidth, 0)),
-      2.U -> Cat(ppn_up(ppn_up.getWidth - 1, vpnnLen * 2 - sectortlbwidth), vpn_up(vpnnLen * 2 - 1 - sectortlbwidth, 0)),
-      1.U -> Cat(ppn_up(ppn_up.getWidth - 1, vpnnLen - sectortlbwidth), vpn_up(vpnnLen - 1 - sectortlbwidth, 0)),
-      0.U -> Mux(n === 0.U, ppn_up(ppn_up.getWidth - 1, 0), Cat(ppn_up(ppn_up.getWidth - 1, pteNapotBits - sectortlbwidth), vpn_up(pteNapotBits - 1 - sectortlbwidth, 0)))
-    ))
-  }
-
   def block_decoupled[T <: Data](source: DecoupledIO[T], sink: DecoupledIO[T], block_signal: Bool) = {
     sink.valid   := source.valid && !block_signal
     source.ready := sink.ready   && !block_signal
@@ -1004,7 +995,8 @@ class L2TLBImp(outer: L2TLB)(implicit p: Parameters) extends PtwModule(outer) wi
     resp.addr_low := idx
     resp.pteidx := pte.pteidx
 
-    val ppn4K = get_4kppn_up(selected.ppn, selected.tag, selected.level.get, selected.n.get.asBool)
+    val ppn4K = gen4kPPN(selected.ppn, selected.tag,
+      selected.level.get, selected.n.get.asBool, isSector = true)
     resp.entry.ppn := Mux(force4K, ppn4K, selected.ppn)
     resp.entry.n.get := Mux(force4K, false.B, selected.n.get)
     resp.entry.level.get := Mux(force4K, 0.U, selected.level.get)
