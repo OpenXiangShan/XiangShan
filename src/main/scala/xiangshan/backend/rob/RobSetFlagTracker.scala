@@ -66,6 +66,32 @@ class RobSetFlagTracker(
     })
   }
 
+  // Compare each pair of writeback pointers once, before the per-bit valid masks arrive.
+  private val updateBefore = {
+    val pairs = for {
+      ports <- candidatesByFlag if !orderedUpdatePorts
+      i <- ports
+      j <- ports if i < j
+    } yield (i, j)
+    pairs.distinct.map { case (i, j) =>
+      val before = in.update(i).bits.robIdx.isBeforeSlot(in.update(j).bits.robIdx)
+      (i, j) -> before.suggestName(s"wb${i}Before${j}")
+    }.toMap
+  }
+
+  // A valid port wins iff it beats every other valid port in the ROB window.
+  // Use complementary decisions so that equal slots select only the higher-numbered port.
+  private def oldestUpdateOH(ports: Seq[Int], valids: Seq[Bool]): Seq[Bool] = {
+    val candidates = ports.zip(valids)
+    candidates.map { case (i, valid) =>
+      val wins = candidates.collect { case (j, otherValid) if i != j =>
+        val winsPair = if (i < j) updateBefore((i, j)) else !updateBefore((j, i))
+        !otherValid || winsPair
+      }
+      ParallelANDR(valid +: wins)
+    }
+  }
+
   // Enqueue lanes are already ordered by ROB age. Keep this reduction balanced,
   // but select the left (older) valid lane without another RobPtr comparison.
   private def selectFirstValid(candidates: Seq[(Bool, RobPtr)]): (Bool, RobPtr) = {
@@ -78,12 +104,25 @@ class RobSetFlagTracker(
   private val pendingRobIdx = RegInit(VecInit(Seq.fill(width)(RobPtr(false.B, 0.U))))
 
   private val updateNeedsFlush = in.update.map(_.bits.robIdx.needFlush(in.redirect))
-  private val updateCommits = in.update.map { update =>
-    in.commit.map(commit => commit.valid && commit.bits.isSameEntry(update.bits.robIdx)).reduce(_ || _)
+  //TODO is "updateCommits" necessary?
+  private val commitValidMask = VecInit(in.commit.map(_.valid)).asUInt
+  private def commitHit(ptr: RobPtr): Bool = {
+    val matches = VecInit(in.commit.map(_.bits.isSameEntry(ptr))).asUInt
+    (matches & commitValidMask).orR
   }
+  //private val updateCommits = in.update.map(u => commitHit(u.bits.robIdx))
+
+  // A new flag setter must not belong to an entry retiring this cycle.
+  // Keep this as a verification check, outside the candidate selection logic.
+  for ((update, i) <- in.update.zipWithIndex) {
+    when(!in.redirect.valid && update.valid) {
+      assert(!commitHit(update.bits.robIdx), s"RobSetFlagTracker update port $i hits a retiring entry")
+    }
+  }
+
   private val commonUpdateValid = in.update.zipWithIndex.map { case (update, index) =>
-    update.valid && !updateNeedsFlush(index) &&
-      !(!in.redirect.valid && updateCommits(index))
+    update.valid && !updateNeedsFlush(index) 
+    //&& !(!in.redirect.valid && updateCommits(index))
   }
 
   if (orderedUpdatePorts) {
@@ -102,33 +141,35 @@ class RobSetFlagTracker(
 
   out.commitSetMask := VecInit((0 until width).map { bit =>
     val pendingNeedsFlush = pendingRobIdx(bit).needFlush(in.redirect)
-    val pendingCommits = pendingValid(bit) && !in.redirect.valid && in.commit.map { commit =>
-      commit.valid && commit.bits.isSameEntry(pendingRobIdx(bit))
-    }.reduce(_ || _) && !pendingNeedsFlush
+    val pendingRetire = !in.redirect.valid && commitHit(pendingRobIdx(bit))
+    val pendingCommits = pendingValid(bit) && pendingRetire
+    val keepPending = pendingValid(bit) && !pendingNeedsFlush && !pendingRetire
 
-    val updateCandidates = candidatesByFlag(bit).map { index =>
-      val update = in.update(index)
-      val valid = commonUpdateValid(index) && update.bits.setMask(bit)
-      (valid, update.bits.robIdx)
-    }
-    val pendingCandidate = (
-      pendingValid(bit) && !pendingCommits && !pendingNeedsFlush,
-      pendingRobIdx(bit)
-    )
-    val updateWinner = if (orderedUpdatePorts) {
-      selectFirstValid(updateCandidates)
-    } else {
-      selectOldest(updateCandidates)
-    }
-    val next = if (orderedUpdatePorts) {
-      selectOldest(Seq(pendingCandidate, updateWinner))
-    } else {
-      selectOldest(pendingCandidate +: updateCandidates)
-    }
+    val ports = candidatesByFlag(bit)
+    val valids = ports.map(i => commonUpdateValid(i) && in.update(i).bits.setMask(bit))
+    val ptrs = ports.map(i => in.update(i).bits.robIdx)
 
-    pendingValid(bit) := next._1
-    when(next._1) {
-      pendingRobIdx(bit) := next._2
+    if (orderedUpdatePorts) {
+      val updateWinner = selectFirstValid(valids.zip(ptrs))
+      val next = selectOldest(Seq((keepPending, pendingRobIdx(bit)), updateWinner))
+      pendingValid(bit) := next._1
+      when(next._1) {
+        pendingRobIdx(bit) := next._2
+      }
+    } else {
+      val hasUpdate = ParallelORR(valids)
+      val pick = oldestUpdateOH(ports, valids)
+      val updatePtr = ParallelMux(pick, ptrs)
+
+      // Decide the write enable in parallel with selection of the oldest writeback.
+      val replacePending = ParallelORR(valids.zip(ptrs).map { case (valid, ptr) =>
+        valid && !pendingRobIdx(bit).isBeforeSlot(ptr)
+      })
+      val takeUpdate = (!keepPending && hasUpdate) || replacePending
+      pendingValid(bit) := keepPending || hasUpdate
+      when(takeUpdate) {
+        pendingRobIdx(bit) := updatePtr
+      }
     }
 
     pendingCommits

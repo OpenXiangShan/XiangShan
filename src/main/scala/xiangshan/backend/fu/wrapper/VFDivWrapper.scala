@@ -31,7 +31,7 @@ class VFDivWrapper(cfg: VecFuConfig)(implicit p: Parameters) extends VecNonFixed
 
   private val divReady = vfdivs.map(_.io.start_ready_o).reduce(_ && _)
   private val divInFire = ex(0).valid && divReady
-  private val divFlush = nonFixedLatOutCtrl.robIdx.needFlush(in.flush)
+  private val divFlush = Mux(divInFire, ex0ctrl.robIdx, nonFixedLatOutCtrl.robIdx).needFlush(in.flush)
   private val divResultValid = vfdivs.map(_.io.finish_valid_o).reduce(_ && _)
   private val divFflags = vfdivs.flatMap(_.io.fflags_o.asTypeOf(Vec(4, Fflags())).toSeq)
   private val divFflagsE8 = Wire(Vec(dataWidth / 8, Fflags()))
