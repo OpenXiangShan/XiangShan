@@ -12,6 +12,11 @@ on:
         required: false
         type: string
         default: gsim
+      memory_controller:
+        description: Memory controller to build
+        required: false
+        type: string
+        default: dramsim3
       xs_config:
         description: Config for XiangShan core
         required: false
@@ -58,6 +63,8 @@ jobs:
     runs-on: perf
     timeout-minutes: 7200
     name: Build EMU for Performance Regression
+    env:
+      MEMORY_CONTROLLER: ${{ inputs.memory_controller }}
     outputs:
       COMMIT_SHA: ${{ steps.set_env.outputs.COMMIT_SHA }}
       SHORT_SHA: ${{ steps.set_env.outputs.SHORT_SHA }}
@@ -83,6 +90,11 @@ jobs:
           echo "DATE=${DATE}" >> "$GITHUB_OUTPUT"
 
           SPEC_TAG="-${{ inputs.xs_config }}"
+          case "$MEMORY_CONTROLLER" in
+            dramsim3) ;;
+            yuquan) SPEC_TAG="${SPEC_TAG}-yuquan" ;;
+            *) echo "Error: Invalid memory_controller: $MEMORY_CONTROLLER"; exit 1 ;;
+          esac
           if [[ -n "${{ inputs.cst_file }}" ]]; then
             if [[ ! -f "${{ inputs.cst_file }}" ]]; then
               echo "Error: cst_file does not exist: ${{ inputs.cst_file }}"
@@ -113,9 +125,16 @@ jobs:
         id: build
         run: |
           if [ ! -e "$SPEC_DIR/emu-${{ inputs.emulator }}" ]; then
+            if [[ "$MEMORY_CONTROLLER" == "yuquan" ]]; then
+              MEMORY_OPTS=(--with-yuquan)
+              # Use the built-in dual-rank MAP3 mapping so the emulator can run on other servers.
+              export YUQUAN_ADDRESS_MAPPING=
+            else
+              MEMORY_OPTS=(--dramsim3 /nfs/home/share/ci-workloads/DRAMsim3 --with-dramsim3)
+            fi
             python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --build \
               --config "${{ inputs.xs_config }}" \
-              --dramsim3 /nfs/home/share/ci-workloads/DRAMsim3 --with-dramsim3 \
+              "${MEMORY_OPTS[@]}" \
               --threads $([ "${{ inputs.emulator }}" = "gsim" ] && echo 1 || echo 8) \
               --pgo $GITHUB_WORKSPACE/ready-to-run/coremark-2-iteration.bin \
               --llvm-profdata llvm-profdata --trace-fst \
