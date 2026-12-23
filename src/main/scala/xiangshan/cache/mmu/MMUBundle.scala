@@ -268,10 +268,10 @@ class TlbSectorEntry(pageNormal: Boolean, pageSuper: Boolean)(implicit p: Parame
 
     val entryLevel = if (HasMptCheck) mpt_level.get else inner_level
     val isSuperPage = entryLevel =/= 0.U || entryNapot
+    val s2PteIdx = VecInit(UIntToOH(item.s2.entry.tag(sectortlbwidth - 1, 0)).asBools)
     this.valididx := Mux(isSuperPage, VecInit(Seq.fill(tlbcontiguous)(true.B)),
-      Mux(item.s2xlate === onlyStage2, VecInit(UIntToOH(item.s2.entry.tag(sectortlbwidth - 1, 0)).asBools), Mux((if (HasMptCheck) item.mpt.get.contigousPerm else true.B),
-      Mux(if (HasMptCheck) (inner_level === 0.U) else true.B, item.s1.valididx,VecInit(Seq.fill(tlbcontiguous)(true.B))),item.s1.pteidx)))
-    this.pteidx := Mux(item.s2xlate === onlyStage2, VecInit(UIntToOH(item.s2.entry.tag(sectortlbwidth - 1, 0)).asBools), item.s1.pteidx)
+      Mux(item.s2xlate === onlyStage2, s2PteIdx, item.s1ValidIdx(inner_level)))
+    this.pteidx := Mux(item.s2xlate === onlyStage2, s2PteIdx, item.s1.pteidx)
     this.vmid := Mux(item.s2xlate === onlyStage2, item.s2.entry.vmid.getOrElse(0.U), item.s1.entry.vmid.getOrElse(0.U))
     this.g_pbmt := item.s2.entry.pbmt
     this.g_perm.applyS2(item.s2)
@@ -1228,6 +1228,16 @@ class PtwRespS2(implicit p: Parameters) extends PtwBundle {
     ))
   }
 
+  // Effective S1 4 KiB sector validIdx mask after MPT contiguous-permission check
+  def s1ValidIdx(preMptLevel: UInt = pageLevel): Vec[Bool] = {
+    mpt match {
+      case Some(resp) =>
+        val validIdx = Mux(preMptLevel === 0.U, s1.valididx, VecInit(Seq.fill(tlbcontiguous)(true.B)))
+        Mux(resp.contigousPerm, validIdx, s1.pteidx)
+      case None => s1.valididx
+    }
+  }
+
   def getVpn(vpn: UInt): UInt = {
     val level = pageLevel
     val inner_n = pageNapot
@@ -1276,11 +1286,7 @@ class PtwRespS2(implicit p: Parameters) extends PtwBundle {
 
     // 4 KiB low-3-bit check: onlyStage2/allStage match one page; host/VS-only use the S1 sector mask
     val vpnLow = vpn(sectortlbwidth - 1, 0)
-    val validIdx = if (HasMptCheck) {
-      val sectorValidIdx = Mux(preMptLevel === 0.U, s1.valididx, VecInit(Seq.fill(tlbcontiguous)(true.B)))
-      Mux(mpt.get.contigousPerm, sectorValidIdx, s1.pteidx)
-    } else s1.valididx
-    val vpnLowHit = MuxCase(validIdx(vpnLow), Seq(
+    val vpnLowHit = MuxCase(s1ValidIdx()(vpnLow), Seq(
       isSuperPage -> true.B,
       isOnlyS2    -> (s2.entry.tag(sectortlbwidth - 1, 0) === vpnLow),
       isAllStage  -> (s1.addr_low === vpnLow)
