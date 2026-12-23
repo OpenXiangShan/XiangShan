@@ -193,12 +193,7 @@ class TlbSectorEntry(pageNormal: Boolean, pageSuper: Boolean)(implicit p: Parame
 
   def apply(item: PtwRespS2WithGpa): TlbSectorEntry = {
     this.asid := item.s1.entry.asid
-    val merge_level = MuxLookup(item.s2xlate, 2.U)(Seq(
-      onlyStage1 -> item.s1.entry.level.getOrElse(0.U),
-      onlyStage2 -> item.s2.entry.level.getOrElse(0.U),
-      allStage -> (item.s1.entry.level.getOrElse(0.U) min item.s2.entry.level.getOrElse(0.U)),
-      noS2xlate -> item.s1.entry.level.getOrElse(0.U)
-    ))
+    val merge_level = item.pageLevel
     /* In previous design, the smaller value between the stage1 and stage2 levels was always written back into
     the TLB entry. However, this approach caused issues when exceptions occurred: a larger page could mistakenly
     be treated as a smaller one. During TLB lookups this would only result in performance bugs, for example:
@@ -267,21 +262,7 @@ class TlbSectorEntry(pageNormal: Boolean, pageSuper: Boolean)(implicit p: Parame
     val s2ppn_low = VecInit(Seq.fill(tlbcontiguous)(s2ppn(sectortlbwidth - 1, 0)))
     this.ppn := Mux(item.s2xlate === noS2xlate || item.s2xlate === onlyStage1, s1ppn, s2ppn(ppnLen - 1, sectortlbwidth))
     this.ppn_low := Mux(item.s2xlate === noS2xlate || item.s2xlate === onlyStage1, s1ppn_low, s2ppn_low)
-    // When all stage, the size of the TLB entry is the smaller one of two-stage translation result
-    // n is valid (represents a 64KB page) when:
-    // 1. s1 is napot(64KB) and s2 is superpage(greater than or equal to 2MB)
-    // 2. s2 is napot(64KB) and s1 is superpage(greater than or equal to 2MB)
-    // 3. s1 is napot(64KB) and s2 is also napot(64KB)
-    val allStage_n = (item.s1.entry.n.getOrElse(0.U) =/= 0.U && item.s2.entry.level.getOrElse(0.U) =/= 0.U) ||
-      (item.s2.entry.n.getOrElse(0.U) =/= 0.U && item.s1.entry.level.getOrElse(0.U) =/= 0.U) ||
-      (item.s1.entry.n.getOrElse(0.U) =/= 0.U && item.s2.entry.n.getOrElse(0.U) =/= 0.U)
-    val inner_n = MuxLookup(item.s2xlate, 2.U)(Seq(
-      onlyStage1 -> item.s1.entry.n.getOrElse(0.U),
-      onlyStage2 -> item.s2.entry.n.getOrElse(0.U),
-      allStage -> allStage_n,
-      noS2xlate -> item.s1.entry.n.getOrElse(0.U)
-    ))
-    
+    val inner_n = item.pageNapot
     val inner_n_mpt = Option.when(HasMptCheck)(mpt_merge_n(inner_level,inner_n,item.mpt.get.mptLevel,item.mpt.get.permIsNAPOT)) 
  
     if (HasMptCheck) {this.n :=  inner_n_mpt.get} else {this.n :=  inner_n}
@@ -1260,23 +1241,38 @@ class PtwRespS2(implicit p: Parameters) extends PtwBundle {
   val s2 = new HptwResp()
   val mpt = Option.when(HasMptCheck) (new MptTlbRespBundle())
 
-  def getVpn(vpn: UInt): UInt = {
-    val level = MuxLookup(s2xlate, 0.U)(Seq(
-      onlyStage1 -> s1.entry.level.getOrElse(0.U),
-      onlyStage2 -> s2.entry.level.getOrElse(0.U),
-      allStage -> (s1.entry.level.getOrElse(0.U) min s2.entry.level.getOrElse(0.U)),
-      noS2xlate -> s1.entry.level.getOrElse(0.U)
-    ))
-    val allStage_n = (s1.entry.n.getOrElse(0.U) =/= 0.U && s2.entry.level.getOrElse(0.U) =/= 0.U) ||
-      (s2.entry.n.getOrElse(0.U) =/= 0.U && s1.entry.level.getOrElse(0.U) =/= 0.U) ||
-      (s1.entry.n.getOrElse(0.U) =/= 0.U && s2.entry.n.getOrElse(0.U) =/= 0.U)
-    val inner_n = MuxLookup(s2xlate, 2.U)(Seq(
-      onlyStage1 -> s1.entry.n.getOrElse(0.U),
-      onlyStage2 -> s2.entry.n.getOrElse(0.U),
-      allStage -> allStage_n,
-      noS2xlate -> s1.entry.n.getOrElse(0.U)
-    ))
+  private def allStageLevel: UInt = s1.entry.level.get min s2.entry.level.get
 
+  // When all stage, the size of the TLB entry is the smaller one of two-stage translation result
+  // n is valid (represents a 64KB page) when:
+  // 1. s1 is napot(64KB) and s2 is superpage(greater than or equal to 2MB)
+  // 2. s2 is napot(64KB) and s1 is superpage(greater than or equal to 2MB)
+  // 3. s1 is napot(64KB) and s2 is also napot(64KB)
+  private def allStageNapot: Bool = {
+    val s1Napot = s1.entry.n.get.asBool
+    val s2Napot = s2.entry.n.get.asBool
+    (s1Napot && s2.entry.level.get =/= 0.U) ||
+      (s2Napot && s1.entry.level.get =/= 0.U) ||
+      (s1Napot && s2Napot)
+  }
+
+  def pageLevel: UInt = {
+    MuxLookup(s2xlate, s1.entry.level.get)(Seq(
+      onlyStage2 -> s2.entry.level.get,
+      allStage -> allStageLevel
+    ))
+  }
+
+  def pageNapot: Bool = {
+    MuxLookup(s2xlate, s1.entry.n.get.asBool)(Seq(
+      onlyStage2 -> s2.entry.n.get.asBool,
+      allStage -> allStageNapot
+    ))
+  }
+
+  def getVpn(vpn: UInt): UInt = {
+    val level = pageLevel
+    val inner_n = pageNapot
     val s1tag = Cat(s1.entry.tag, OHToUInt(s1.pteidx))
     val s1_vpn = MuxLookup(level, s1tag)(Seq(
       3.U -> Cat(s1.entry.tag(sectorvpnLen - 1, vpnnLen * 3 - sectortlbwidth), vpn(vpnnLen * 3 - 1, 0)),
@@ -1303,27 +1299,10 @@ class PtwRespS2(implicit p: Parameters) extends PtwBundle {
     val onlyS2_hit = s2.hit(vpn.pad(gvpnLen), vmid, HasMptCheck, mptResp)
 
     val s1vpn = Cat(s1.entry.tag, s1.addr_low)
-    val level = Mux(this.s2xlate === onlyStage1,
-                  s1.entry.level.getOrElse(0.U),
-                  // when allStage, level is the smaller one of stage1 and stage2
-                  // e.g. stage1 is 1GB page, stage2 is 2MB page，then level is 2MB
-                  s1.entry.level.getOrElse(0.U) min s2.entry.level.getOrElse(0.U))
-    // When all stage, the size of the TLB entry is the smaller one of two-stage translation result
-    // n is valid (represents a 64KB page) when:
-    // 1. s1 is napot(64KB) and s2 is superpage(greater than or equal to 2MB)
-    // 2. s2 is napot(64KB) and s1 is superpage(greater than or equal to 2MB)
-    // 3. s1 is napot(64KB) and s2 is also napot(64KB)
-    val allStage_n = (s1.entry.n.getOrElse(0.U) =/= 0.U && s2.entry.level.getOrElse(0.U) =/= 0.U) ||
-      (s2.entry.n.getOrElse(0.U) =/= 0.U && s1.entry.level.getOrElse(0.U) =/= 0.U) ||
-      (s1.entry.n.getOrElse(0.U) =/= 0.U && s2.entry.n.getOrElse(0.U) =/= 0.U)
-    
-    val mptNapot = Option.when(HasMptCheck) (mpt_merge_n(level, allStage_n, mpt.get.mptLevel, mpt.get.permIsNAPOT))
-    val mptNapot_onlys1 = Option.when(HasMptCheck) (
-      mpt_merge_n(s1.entry.level.getOrElse(0.U), s1.entry.n.getOrElse(0.U), mpt.get.mptLevel, mpt.get.permIsNAPOT)
-    )
-    val mpt_level = Option.when(HasMptCheck) (level min mpt.get.mptLevel)  
-    val n = if (HasMptCheck) (Mux(this.s2xlate === onlyStage1, mptNapot_onlys1.get,mptNapot.get)) else
-      (Mux(this.s2xlate === onlyStage1, s1.entry.n.getOrElse(0.U), allStage_n))
+    val level = allStageLevel
+    val mptNapot = Option.when(HasMptCheck)(mpt_merge_n(level, allStageNapot, mptResp.mptLevel, mptResp.permIsNAPOT))
+    val mpt_level = Option.when(HasMptCheck)(level min mptResp.mptLevel)
+    val n = if (HasMptCheck) mptNapot.get else allStageNapot
 
     val vpn_hit = vpnMatch(vpn, s1vpn, if (HasMptCheck) mpt_level.getOrElse(0.U) else level, n =/= 0.U)
     val vmid_hit = s1.entry.vmid.getOrElse(0.U) === vmid
