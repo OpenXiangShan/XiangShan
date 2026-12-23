@@ -819,14 +819,18 @@ class L2TLBImp(outer: L2TLB)(implicit p: Parameters) extends PtwModule(outer) wi
     // mptfin and outarb.ready,outArb(i).in(0).fire，ready only high for 1 clk
   }
 
+  // mbmc:bitmap csr
+  val bitmapEnabled = if (HasBitmapCheck) {
+    val mbmc = csr_dup(0).mbmc
+    mbmc.BME === 1.U && mbmc.CMODE === 0.U
+  } else false.B
+
   // connect to the switch box
-   if (HasMptCheck) {
+  if (HasMptCheck) {
     for (i <- 0 until PtwWidth) {
       // connect to the switch box
       MptSwitchBox.get(i).io.mergeArb.valid := mergeArb(i).out.valid
       mergeArb(i).out.ready := MptSwitchBox.get(i).io.mergeArb.ready
-      MptSwitchBox.get(i).io.mergeArb.bits.fault := merge_ptwResp_to_sector_ptwResp(mergeArb(i).out.bits.s1).af || merge_ptwResp_to_sector_ptwResp(mergeArb(i).out.bits.s1).pf ||
-        mergeArb(i).out.bits.s2.gpf || mergeArb(i).out.bits.s2.gaf
 
       mpt_arb.get.io.in(lastMptPort+i).valid := MptSwitchBox.get(i).io.mptIn.valid
       mpt_arb.get.io.in(lastMptPort+i).bits.reqPA := Mux(mergeArb(i).out.bits.s2xlate === onlyStage1 || mergeArb(i).out.bits.s2xlate === noS2xlate,
@@ -845,32 +849,23 @@ class L2TLBImp(outer: L2TLB)(implicit p: Parameters) extends PtwModule(outer) wi
 
   for (i <- 0 until PtwWidth) {
     outArb(i).in(0).valid := mergeArb(i).out.valid
-    outArb(i).in(0).bits.s2xlate := mergeArb(i).out.bits.s2xlate
+    val merged = mergeArb(i).out.bits
+    val resp = outArb(i).in(0).bits
+    val hasS2 = merged.s2xlate === onlyStage2 || merged.s2xlate === allStage
+    val sector = toSectorResp(merged.s1, force4K = bitmapEnabled && !hasS2)
+    resp.s2xlate := merged.s2xlate
+    resp.s1 := sector
+    resp.s2 := merged.s2
     if (HasBitmapCheck) {
-      // mbmc:bitmap csr
-      val mbmc = csr_dup(0).mbmc
-      val bitmap_enable = mbmc.BME === 1.U && mbmc.CMODE === 0.U
-      when (!bitmap_enable) {
-        outArb(i).in(0).bits.s1 := merge_ptwResp_to_sector_ptwResp(mergeArb(i).out.bits.s1)
-        outArb(i).in(0).bits.s2 := mergeArb(i).out.bits.s2
-      } .otherwise {
-        when (mergeArb(i).out.bits.s2xlate === noS2xlate || mergeArb(i).out.bits.s2xlate === onlyStage1) {
-          outArb(i).in(0).bits.s1 := ptwResp_to_sector_4kptwResp(mergeArb(i).out.bits.s1)
-          outArb(i).in(0).bits.s2 := mergeArb(i).out.bits.s2
-        } .otherwise {
-          outArb(i).in(0).bits.s1 := merge_ptwResp_to_sector_ptwResp(mergeArb(i).out.bits.s1)
-          outArb(i).in(0).bits.s2 := mergeArb(i).out.bits.s2
-          outArb(i).in(0).bits.s2.entry.level.map(_ := 0.U(2.W))
-          outArb(i).in(0).bits.s2.entry.ppn := get_4kppn(mergeArb(i).out.bits.s2.entry.ppn, mergeArb(i).out.bits.s2.entry.tag, mergeArb(i).out.bits.s2.entry.level.get, mergeArb(i).out.bits.s2.entry.n.get.asBool)
-          outArb(i).in(0).bits.s2.entry.n.map(_ := false.B)
-        }
+      when (bitmapEnabled && hasS2) {
+        resp.s2.entry.level.get := 0.U
+        resp.s2.entry.ppn := merged.s2.genPPNS2(merged.s2.entry.tag)
+        resp.s2.entry.n.get := false.B
       }
-    } else {
-      outArb(i).in(0).bits.s1 := merge_ptwResp_to_sector_ptwResp(mergeArb(i).out.bits.s1)
-      outArb(i).in(0).bits.s2 := mergeArb(i).out.bits.s2
     }
 
     if (HasMptCheck) {
+      MptSwitchBox.get(i).io.mergeArb.bits.fault := sector.af || sector.pf || merged.s2.gpf || merged.s2.gaf
       MptSwitchBox.get(i).io.l1TLB.ready := outArb(i).in(0).ready
       outArb(i).in(0).valid := MptSwitchBox.get(i).io.l1TLB.valid
       outArb(i).in(0).bits.mpt.get := MptSwitchBox.get(i).io.l1TLB.bits.outData
@@ -908,15 +903,6 @@ class L2TLBImp(outer: L2TLB)(implicit p: Parameters) extends PtwModule(outer) wi
   when (mem_resp_done) {
     waiting_resp(mem.d.bits.source) := false.B
     flush_latch(mem.d.bits.source) := false.B
-  }
-
-  def get_4kppn(ppn: UInt, vpn: UInt, level: UInt, n: Bool): UInt = {
-    MuxLookup(level, 0.U)(Seq(
-      3.U -> Cat(ppn(ppn.getWidth - 1, vpnnLen * 3), vpn(vpnnLen * 3 - 1, 0)),
-      2.U -> Cat(ppn(ppn.getWidth - 1, vpnnLen * 2), vpn(vpnnLen * 2 - 1, 0)),
-      1.U -> Cat(ppn(ppn.getWidth - 1, vpnnLen), vpn(vpnnLen - 1, 0)),
-      0.U -> Mux(n === 0.U, ppn(ppn.getWidth - 1, 0), Cat(ppn(ppn.getWidth - 1, pteNapotBits), vpn(pteNapotBits - 1, 0)))
-    ))
   }
 
   def block_decoupled[T <: Data](source: DecoupledIO[T], sink: DecoupledIO[T], block_signal: Bool) = {
@@ -968,14 +954,6 @@ class L2TLBImp(outer: L2TLB)(implicit p: Parameters) extends PtwModule(outer) wi
     ptw_merge_resp.not_super := not_super.B && !napot
     ptw_merge_resp.not_merge := hasS2xlate
     ptw_merge_resp
-  }
-
-  def merge_ptwResp_to_sector_ptwResp(pte: PtwMergeResp) : PtwSectorResp = {
-    toSectorResp(pte, force4K = false.B)
-  }
-
-  def ptwResp_to_sector_4kptwResp(pte: PtwMergeResp) : PtwSectorResp = {
-    toSectorResp(pte, force4K = true.B)
   }
 
   private def toSectorResp(pte: PtwMergeResp, force4K: Bool): PtwSectorResp = {
