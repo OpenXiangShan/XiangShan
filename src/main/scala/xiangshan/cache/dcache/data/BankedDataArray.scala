@@ -48,14 +48,15 @@ class BankConflictDB(implicit p: Parameters) extends DCacheBundle{
 class L1BankedDataReadReq(implicit p: Parameters) extends DCacheBundle
 {
   val way_en = Bits(DCacheWays.W)
-  val addr = Bits(PAddrBits.W)
+  // Full set index from the same S0 lookup as the tag and meta arrays.
+  val idx = UInt(idxBits.W)
 }
 
-class L1BankedDataReadReqWithMask(implicit p: Parameters) extends DCacheBundle
+class L1BankedDataReadReqWithMask(implicit p: Parameters) extends L1BankedDataReadReq
 {
-  val way_en = Bits(DCacheWays.W)
+  val idx_dup = UInt(idxBits.W)
+  // Keep the original address for the return bank selection and debug traces.
   val addr = Bits(PAddrBits.W)
-  val addr_dup = Bits(PAddrBits.W)
   val bankMask = Bits(DCacheBanks.W)
   val lqIdx = new LqPtr
 }
@@ -306,7 +307,7 @@ abstract class AbstractBankedDataArray(implicit p: Parameters) extends DCacheMod
     for (i <- 0 until LoadPipelineWidth) {
       val read = io.read(i)
       val readAccepted = RegNext(read.fire) && !io.bank_conflict_slow(i)
-      val divIndex = RegEnable(addr_to_dcache_div(read.bits.addr), read.fire)
+      val divIndex = RegEnable(set_to_dcache_div(read.bits.idx), read.fire)
       val bankMask = RegEnable(read.bits.bankMask, read.fire)
       val wayMask = RegEnable(read.bits.way_en, read.fire)
 
@@ -317,7 +318,7 @@ abstract class AbstractBankedDataArray(implicit p: Parameters) extends DCacheMod
     }
   }
 
-  // Half of the data banks use the duplicate address path to reduce fanout.
+  // Half of the data banks use the duplicate set index to reduce fanout.
   def DuplicatedQueryBankSeq = 0 until DCacheBanks / 2
 
   def pipeMap[T <: Data](f: Int => T) = VecInit((0 until LoadPipelineWidth).map(f))
@@ -350,14 +351,14 @@ abstract class AbstractBankedDataArray(implicit p: Parameters) extends DCacheMod
         io.read(w).bits.way_en, io.read(w).bits.addr)
     }
     XSDebug(io.readline.valid,
-      s"DataArray Read Line, valid way_en: %x addr: %x rmask %x\n",
-      io.readline.bits.way_en, io.readline.bits.addr, io.readline.bits.rmask)
+      s"DataArray Read Line, valid way_en: %x idx: %x rmask %x\n",
+      io.readline.bits.way_en, io.readline.bits.idx, io.readline.bits.rmask)
   }
 
   def dumpWrite = {
     XSDebug(io.write.valid,
-      s"DataArray Write valid way_en: %x addr: %x\n",
-      io.write.bits.way_en, io.write.bits.addr)
+      s"DataArray Write valid way_en: %x idx: %x\n",
+      io.write.bits.way_en, io.write.bits.idx)
 
     (0 until DCacheBanks) map { r =>
       XSDebug(io.write.valid,
@@ -427,8 +428,8 @@ class SramedDataArray(implicit p: Parameters) extends AbstractBankedDataArray {
   val div_addrs = Wire(Vec(LoadPipelineWidth, UInt()))
   val bank_addrs = Wire(Vec(LoadPipelineWidth, Vec(VLEN/DCacheSRAMRowBits, UInt())))
 
-  val line_set_addr = addr_to_dcache_div_set(io.readline.bits.addr)
-  val line_div_addr = addr_to_dcache_div(io.readline.bits.addr)
+  val line_set_addr = set_to_dcache_div_set(io.readline.bits.idx)
+  val line_div_addr = set_to_dcache_div(io.readline.bits.idx)
   // when WPU is enabled, line_way_en is all enabled when read data
   val line_way_en = Fill(DCacheWays, 1.U) // val line_way_en = io.readline.bits.way_en
   val write_bank_mask_reg = RegEnable(io.write.bits.wmask, 0.U(DCacheBanks.W), io.write.valid)
@@ -436,15 +437,15 @@ class SramedDataArray(implicit p: Parameters) extends AbstractBankedDataArray {
   val write_valid_reg = RegNext(io.write.valid)
   val write_valid_dup_reg = io.write_dup.map(x => RegNext(x.valid))
   val write_wayen_dup_reg = io.write_dup.map(x => RegEnable(x.bits.way_en, 0.U(DCacheWays.W), x.valid))
-  val write_set_addr_dup_reg = io.write_dup.map(x => RegEnable(addr_to_dcache_div_set(x.bits.addr), x.valid))
-  val write_div_addr_dup_reg = io.write_dup.map(x => RegEnable(addr_to_dcache_div(x.bits.addr), x.valid))
+  val write_set_addr_dup_reg = io.write_dup.map(x => RegEnable(set_to_dcache_div_set(x.bits.idx), x.valid))
+  val write_div_addr_dup_reg = io.write_dup.map(x => RegEnable(set_to_dcache_div(x.bits.idx), x.valid))
 
   // read data_banks and ecc_banks
   // for single port SRAM, do not allow read and write in the same cycle
   val rrhazard = false.B // io.readline.valid
   (0 until LoadPipelineWidth).map(rport_index => {
-    div_addrs(rport_index) := addr_to_dcache_div(io.read(rport_index).bits.addr)
-    set_addrs(rport_index) := addr_to_dcache_div_set(io.read(rport_index).bits.addr)
+    div_addrs(rport_index) := set_to_dcache_div(io.read(rport_index).bits.idx)
+    set_addrs(rport_index) := set_to_dcache_div_set(io.read(rport_index).bits.idx)
     bank_addrs(rport_index)(0) := addr_to_dcache_bank(io.read(rport_index).bits.addr)
     bank_addrs(rport_index)(1) := bank_addrs(rport_index)(0) + 1.U
 
@@ -557,7 +558,7 @@ class SramedDataArray(implicit p: Parameters) extends AbstractBankedDataArray {
           readline_en := io.readline.valid && line_way_en(way_index) && div_index.U === line_div_addr
         }
         val sram_set_addr = Mux(readline_en,
-          addr_to_dcache_div_set(io.readline.bits.addr),
+          line_set_addr,
           PriorityMux(Seq.tabulate(LoadPipelineWidth)(i => loadpipe_en(i) -> set_addrs(i)))
         )
         val read_en = loadpipe_en.asUInt.orR || readline_en
@@ -642,7 +643,7 @@ class SramedDataArray(implicit p: Parameters) extends AbstractBankedDataArray {
   val bankConflictTable = ChiselDB.createTable(tableName, new BankConflictDB)
   val bankConflictData = Wire(new BankConflictDB)
   for (i <- 0 until LoadPipelineWidth) {
-    bankConflictData.set_index(i) := addr_to_dcache_set(io.read(i).bits.addr)
+    bankConflictData.set_index(i) := io.read(i).bits.idx
     bankConflictData.addr(i) := io.read(i).bits.addr
   }
 
@@ -704,13 +705,10 @@ class BankedDataArray(implicit p: Parameters) extends AbstractBankedDataArray {
   val div_addrs = Wire(Vec(LoadPipelineWidth, UInt()))
   val div_addrs_dup = Wire(Vec(LoadPipelineWidth, UInt()))
   val bank_addrs = Wire(Vec(LoadPipelineWidth, Vec(DCacheVWordBankCount, UInt(log2Up(DCacheBanks).W))))
-  val bank_addrs_dup = Wire(Vec(LoadPipelineWidth, Vec(DCacheVWordBankCount, UInt(log2Up(DCacheBanks).W))))
   val way_en_reg = Wire(Vec(LoadPipelineWidth, io.read(0).bits.way_en.cloneType))
-  val set_addrs_reg = Wire(Vec(LoadPipelineWidth, UInt()))
-  val set_addrs_dup_reg = Wire(Vec(LoadPipelineWidth, UInt()))
 
-  val line_set_addr = addr_to_dcache_div_set(io.readline.bits.addr)
-  val line_div_addr = addr_to_dcache_div(io.readline.bits.addr)
+  val line_set_addr = set_to_dcache_div_set(io.readline.bits.idx)
+  val line_div_addr = set_to_dcache_div(io.readline.bits.idx)
   val line_way_en = io.readline.bits.way_en
 
   val write_bank_mask_reg = RegEnable(io.write.bits.wmask, io.write.valid)
@@ -718,28 +716,24 @@ class BankedDataArray(implicit p: Parameters) extends AbstractBankedDataArray {
   val write_valid_reg = RegNext(io.write.valid)
   val write_valid_dup_reg = io.write_dup.map(x => RegNext(x.valid))
   val write_wayen_dup_reg = io.write_dup.map(x => RegEnable(x.bits.way_en, x.valid))
-  val write_set_addr_dup_reg = io.write_dup.map(x => RegEnable(addr_to_dcache_div_set(x.bits.addr), x.valid))
-  val write_div_addr_dup_reg = io.write_dup.map(x => RegEnable(addr_to_dcache_div(x.bits.addr), x.valid))
+  val write_set_addr_dup_reg = io.write_dup.map(x => RegEnable(set_to_dcache_div_set(x.bits.idx), x.valid))
+  val write_div_addr_dup_reg = io.write_dup.map(x => RegEnable(set_to_dcache_div(x.bits.idx), x.valid))
 
   // read data_banks and ecc_banks
   // for single port SRAM, do not allow read and write in the same cycle
   val rwhazard = RegNext(io.write.valid)
   val rrhazard = false.B // io.readline.valid
   (0 until LoadPipelineWidth).map(rport_index => {
-    div_addrs(rport_index) := addr_to_dcache_div(io.read(rport_index).bits.addr)
-    div_addrs_dup(rport_index) := addr_to_dcache_div(io.read(rport_index).bits.addr_dup)
-    val bankAddrVWordBase = addrToVWordBankBase(io.read(rport_index).bits.addr)
-    val bankAddrDupVWordBase = addrToVWordBankBase(io.read(rport_index).bits.addr_dup)
+    val req = io.read(rport_index).bits
+    div_addrs(rport_index) := set_to_dcache_div(req.idx)
+    div_addrs_dup(rport_index) := set_to_dcache_div(req.idx_dup)
+    set_addrs(rport_index) := set_to_dcache_div_set(req.idx)
+    set_addrs_dup(rport_index) := set_to_dcache_div_set(req.idx_dup)
+    val bankAddrVWordBase = addrToVWordBankBase(req.addr)
     (0 until DCacheVWordBankCount).foreach { bankOffset =>
       bank_addrs(rport_index)(bankOffset) :=
         (bankAddrVWordBase + bankOffset.U)(log2Up(DCacheBanks) - 1, 0)
-      bank_addrs_dup(rport_index)(bankOffset) :=
-        (bankAddrDupVWordBase + bankOffset.U)(log2Up(DCacheBanks) - 1, 0)
     }
-    set_addrs(rport_index) := addr_to_dcache_div_set(io.read(rport_index).bits.addr)
-    set_addrs_dup(rport_index) := addr_to_dcache_div_set(io.read(rport_index).bits.addr_dup)
-    set_addrs_reg(rport_index) := RegEnable(addr_to_dcache_div_set(io.read(rport_index).bits.addr), io.read(rport_index).valid)
-    set_addrs_dup_reg(rport_index) := RegEnable(addr_to_dcache_div_set(io.read(rport_index).bits.addr_dup), io.read(rport_index).valid)
 
     // use way_en to select a way after data read out
     assert(!(RegNext(io.read(rport_index).fire && PopCount(io.read(rport_index).bits.way_en) > 1.U)))
@@ -980,7 +974,7 @@ class BankedDataArray(implicit p: Parameters) extends AbstractBankedDataArray {
   val bankConflictTable = ChiselDB.createTable(tableName, new BankConflictDB)
   val bankConflictData = Wire(new BankConflictDB)
   for (i <- 0 until LoadPipelineWidth) {
-    bankConflictData.set_index(i) := addr_to_dcache_set(io.read(i).bits.addr)
+    bankConflictData.set_index(i) := io.read(i).bits.idx
     bankConflictData.addr(i) := io.read(i).bits.addr
   }
 

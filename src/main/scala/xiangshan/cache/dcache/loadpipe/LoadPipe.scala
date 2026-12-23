@@ -81,7 +81,7 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
     val replace_way = new ReplacementWayReqIO
 
     // BtoT grow check
-    val occupy_set = Output(UInt())
+    val occupy_set = Output(UInt(idxBits.W))
     val occupy_fail = Input(Bool())
 
     // load fast wakeup should be disabled when data read is not ready
@@ -123,12 +123,14 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   val s0_valid = io.lsu.req.fire
   val s0_req = WireInit(io.lsu.req.bits)
   val s0_pf_source = io.lsu.pf_source
+  // Set selection is independent of the 16-byte alignment below.
+  val s0_idx = get_dcache_idx(io.lsu.req.bits.vaddr)
+  val s0_idx_dup = get_dcache_idx(io.lsu.req.bits.vaddr_dup)
   val s0_load128Req = io.load128Req
   def alignVWordAddr(addr: UInt): UInt =
     Cat(addr(addr.getWidth - 1, DCacheVWordOffset), 0.U(DCacheVWordOffset.W))
   when (s0_load128Req) {
     s0_req.vaddr := alignVWordAddr(io.lsu.req.bits.vaddr)
-    s0_req.vaddr_dup := alignVWordAddr(io.lsu.req.bits.vaddr_dup)
   }
   val s0_fire = s0_valid && s1_ready
   val s0_vaddr = s0_req.vaddr
@@ -163,11 +165,11 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   val tag_read = io.tag_read.bits
 
   // Tag read for new requests
-  meta_read.idx := get_dcache_idx(io.lsu.req.bits.vaddr)
+  meta_read.idx := s0_idx
   meta_read.way_en := ~0.U(nWays.W)
   // meta_read.tag := DontCare
 
-  tag_read.idx := get_dcache_idx(io.lsu.req.bits.vaddr)
+  tag_read.idx := s0_idx
   tag_read.way_en := ~0.U(nWays.W)
 
   // --------------------------------------------------------------------------------
@@ -184,7 +186,8 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   val s1_load128Req = RegEnable(s0_load128Req, s0_fire)
   val s1_is_prefetch = s1_req.instrtype === DCACHE_PREFETCH_SOURCE.U
   val s1_vaddr = s1_req.vaddr
-  val s1_vaddr_dup = s1_req.vaddr_dup
+  val s1_idx = RegEnable(s0_idx, s0_fire)
+  val s1_idx_dup = RegEnable(s0_idx_dup, s0_fire)
   val s1_bank_oh = RegEnable(s0_bank_oh, s0_fire)
   val s1_nack = RegNext(io.nack)
   val s1_fire = s1_valid && s2_ready
@@ -287,7 +290,7 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
 
   // io.replace_way.set.valid := RegNext(s0_fire)
   io.replace_way.set.valid := false.B
-  io.replace_way.set.bits := get_dcache_idx(s1_vaddr)
+  io.replace_way.set.bits := s1_idx
   io.replace_way.dmWay := get_direct_map_way(s1_vaddr)
   val s1_invalid_vec = wayMap(w => !meta_resp(w).coh.isValid())
   val s1_have_invalid_way = s1_invalid_vec.asUInt.orR
@@ -313,7 +316,8 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   // data read
   io.banked_data_read.valid := s1_fire && !s1_nack && !s1_is_prefetch
   io.banked_data_read.bits.addr := s1_vaddr
-  io.banked_data_read.bits.addr_dup := s1_vaddr_dup
+  io.banked_data_read.bits.idx := s1_idx
+  io.banked_data_read.bits.idx_dup := s1_idx_dup
   io.banked_data_read.bits.way_en := s1_pred_tag_match_way_dup_dc
   io.banked_data_read.bits.bankMask := s1_bank_oh
   io.banked_data_read.bits.lqIdx := s1_req.lqIdx
@@ -335,8 +339,7 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   val s2_load128Req = RegEnable(s1_load128Req, s1_fire)
   val s2_paddr = RegEnable(s1_paddr_dup_dcache, s1_fire)
   val s2_vaddr = RegEnable(s1_vaddr, s1_fire)
-  val s2_vaddr_alias = RegEnable(get_alias(s1_vaddr), s1_fire)
-  val s2_vaddr_set = RegEnable(addr_to_dcache_set(s1_vaddr), s1_fire)
+  val s2_idx = RegEnable(s1_idx, s1_fire)
   val s2_bank_oh_dup_0 = RegEnable(s1_bank_oh, s1_fire)
   val s2_wpu_pred_fail = RegEnable(s1_wpu_pred_fail, s1_fire)
   val s2_real_way_en = RegEnable(s1_tag_match_way_dup_dc, s1_fire)
@@ -349,7 +352,7 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   val s2_spec_grow = RegEnable(io.spec_query.req.bits.grow, s1_fire)
 
   // occupy set check, it will fail if the number of BtoT at same set great equal nWays - 1
-  io.occupy_set := addr_to_dcache_set(s2_vaddr)
+  io.occupy_set := s2_idx
 
   s2_ready := true.B
 
@@ -462,8 +465,8 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   io.miss_req.bits.cmd := s2_req.cmd
   io.miss_req.bits.addr := get_block_addr(s2_paddr)
   io.miss_req.bits.vaddr := s2_vaddr
-  io.miss_req.bits.vaddrAlias := s2_vaddr_alias
-  io.miss_req.bits.vaddrSet := s2_vaddr_set
+  io.miss_req.bits.vaddrAlias := set_to_dcache_alias(s2_idx)
+  io.miss_req.bits.vaddrSet := s2_idx
   io.miss_req.bits.req_coh := s2_hit_coh
   io.miss_req.bits.cancel := s2_request_cancel
   io.miss_req.bits.isSpecMiss := s2_specmiss_confirm
@@ -579,6 +582,7 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
 
   val s3_valid = RegNext(s2_valid)
   val s3_vaddr = RegEnable(s2_vaddr, s2_fire)
+  val s3_idx = RegEnable(s2_idx, s2_fire)
   val s3_paddr = RegEnable(s2_paddr, s2_fire)
   val s3_hit = RegEnable(s2_hit, s2_fire)
   // Keep data ECC off these request-level permission paths.  The qualifying
@@ -636,12 +640,12 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   resp.bits.replacementUpdated := io.replace_access.valid
 
   io.replace_access.valid := s3_valid && s3_hit && !s3_kill
-  io.replace_access.bits.set := RegNext(RegNext(get_dcache_idx(s1_req.vaddr)))
+  io.replace_access.bits.set := s3_idx
   io.replace_access.bits.way := RegNext(RegNext(OHToUInt(s1_tag_match_way_dup_dc)))
 
   // update access bit
   io.access_flag_write.valid := s3_valid && s3_hit && !s3_is_prefetch && !s3_kill
-  io.access_flag_write.bits.idx := get_dcache_idx(s3_vaddr)
+  io.access_flag_write.bits.idx := s3_idx
   io.access_flag_write.bits.way_en := s3_tag_match_way
   io.access_flag_write.bits.flag := true.B
 
@@ -650,22 +654,22 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   // A prefetch block will only be counted once
   val s3_clear_pf_flag_en = s3_valid && s3_hit && !s3_is_prefetch && !s3_kill && isFromL1Prefetch(s3_hit_prefetch)
   io.prefetch_flag_write.valid := s3_clear_pf_flag_en && !io.counter_filter_query.resp
-  io.prefetch_flag_write.bits.idx := get_dcache_idx(s3_vaddr)
+  io.prefetch_flag_write.bits.idx := s3_idx
   io.prefetch_flag_write.bits.way_en := s3_tag_match_way
   io.prefetch_flag_write.bits.source := L1_HW_PREFETCH_CLEAR
 
   // when demand request hit prefetch data, the latency is reset to 0.
   io.latency_flag_write.valid := s3_clear_pf_flag_en && !io.counter_filter_query.resp
-  io.latency_flag_write.bits.idx := get_dcache_idx(s3_vaddr)
+  io.latency_flag_write.bits.idx := s3_idx
   io.latency_flag_write.bits.way_en := s3_tag_match_way
   io.latency_flag_write.bits.latency := 0.U
 
   io.counter_filter_query.req.valid := s3_clear_pf_flag_en
-  io.counter_filter_query.req.bits.idx := get_dcache_idx(s3_vaddr)
+  io.counter_filter_query.req.bits.idx := s3_idx
   io.counter_filter_query.req.bits.way := OHToUInt(s3_tag_match_way)
 
   io.counter_filter_enq.valid := io.prefetch_flag_write.valid
-  io.counter_filter_enq.bits.idx := get_dcache_idx(s3_vaddr)
+  io.counter_filter_enq.bits.idx := s3_idx
   io.counter_filter_enq.bits.way := OHToUInt(s3_tag_match_way)
 
   hit_pf_in_cache := s3_clear_pf_flag_en && !io.counter_filter_query.resp

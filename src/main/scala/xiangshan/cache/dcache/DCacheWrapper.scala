@@ -250,26 +250,14 @@ trait HasDCacheParameters
     set(DCacheSetBits - 1, DCacheSetDivBits)
   }
 
+  // Both index modes place the alias above the page-offset bits of the set.
+  def set_to_dcache_alias(set: UInt): UInt = {
+    if (untagBits > pgIdxBits) set(idxBits - 1, pgIdxBits - blockOffBits) else 0.U
+  }
+
   def addr_to_dcache_bank(addr: UInt) = {
     require(addr.getWidth >= DCacheSetOffset)
     addr(DCacheSetOffset-1, DCacheBankOffset)
-  }
-
-  def addr_to_dcache_div(addr: UInt) = {
-    require(addr.getWidth >= DCacheAboveIndexOffset)
-    if(DCacheSetDivBits == 0) 0.U else addr(DCacheSetOffset + DCacheSetDivBits - 1, DCacheSetOffset)
-  }
-
-  def addr_to_dcache_div_set(addr: UInt, modeId: Int = modeId) = {
-    require(addr.getWidth >= DCacheAboveIndexOffset)
-    modeId match {
-      case 1 => Cat(
-                 hashBitPairs(addr, PAddrBits - 1, pgIdxBits),
-                 addr(DCacheAboveIndexOffset- 1 - (untagBits-pgUntagBits), DCacheSetOffset + DCacheSetDivBits)
-                )(idxBits - DCacheSetDivBits - 1, 0)
-      case 2 => addr(DCacheAboveIndexOffset - 1, DCacheSetOffset + DCacheSetDivBits)
-      case _ => throw new IllegalArgumentException(s"Invalid L1DCache index modeId: $modeId")
-    }
   }
 
   def addr_to_dcache_set(addr: UInt, modeId: Int = modeId) = {

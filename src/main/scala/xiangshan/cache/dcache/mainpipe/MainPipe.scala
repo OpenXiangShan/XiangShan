@@ -224,7 +224,7 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
     // find the way to be replaced
     val replace_way = new ReplacementWayReqIO
 
-    val evict_set = Output(UInt())
+    val evict_set = Output(UInt(idxBits.W))
     val btot_ways_for_set = Input(UInt(nWays.W))
 
     // writeback addr to be replaced
@@ -386,7 +386,7 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   val s1_need_tag = RegEnable(s0_need_tag, s0_fire)
   val s1_can_go = s2_ready && (io.data_readline.ready || !s1_need_data)
   val s1_fire = s1_valid && s1_can_go
-  val s1_idx = get_dcache_idx(s1_req.vaddr)
+  val s1_idx = RegEnable(s0_idx, s0_fire)
   val s1_dmWay = RegEnable(get_direct_map_way(s0_req.vaddr), s0_fire)
   val s1_isPrefetch = !s1_req.replace && !s1_req.probe && !s1_req.miss && s1_req.isPrefetch
 
@@ -490,8 +490,7 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   // s2: select data, return resp if this is a store miss
   val s2_valid = RegInit(false.B)
   val s2_req = RegEnable(s1_req, s1_fire)
-  val s2_vaddr_alias = RegEnable(get_alias(s1_req.vaddr), s1_fire)
-  val s2_vaddr_set = RegEnable(addr_to_dcache_set(s1_req.vaddr), s1_fire)
+  val s2_idx = RegEnable(s1_idx, s1_fire)
   val s2_local_evict_tag = ParallelMux(s2_req.local_evict_way_en.asBools, eccCorrector.io.correctedTag)
   val s2_tag_match = RegEnable(s1_tag_match, s1_fire)
   val s2_tag_match_way = RegEnable(s1_tag_match_way, s1_fire)
@@ -509,7 +508,6 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   val s2_need_eviction = RegEnable(s1_need_eviction, s1_fire)
   val s2_need_data = RegEnable(s1_need_data, s1_fire)
   val s2_need_tag = RegEnable(s1_need_tag, s1_fire)
-  val s2_idx = get_dcache_idx(s2_req.vaddr)
 
   val s2_way_en = RegEnable(s1_way_en, s1_fire)
   val s2_tag = Mux(s2_req.local_evict,
@@ -1005,7 +1003,7 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   for (i <- 0 until DCacheBanks) {
     io.data_write_dup(i).valid := s3_valid && s3_update_data_cango && update_data
     io.data_write_dup(i).bits.way_en := s3_way_en
-    io.data_write_dup(i).bits.addr := s3_req.vaddr
+    io.data_write_dup(i).bits.idx := s3_idx
   }
 
   s3_ready := !s3_valid || s3_normal_fire
@@ -1013,11 +1011,11 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   //assert(RegNext(!s3_valid || !(s3_req.source === STORE_SOURCE.U && !s3_req.probe) || s3_hit)) // miss store should never come to s3 ,fixed(reserve)
 
   io.meta_read.valid := req.valid
-  io.meta_read.bits.idx := get_dcache_idx(s0_req.vaddr)
+  io.meta_read.bits.idx := s0_idx
   io.meta_read.bits.way_en := Mux(s0_req.replace, s0_req.replace_way_en, ~0.U(nWays.W))
 
   io.tag_read.valid := req.valid && !s0_req.replace
-  io.tag_read.bits.idx := get_dcache_idx(s0_req.vaddr)
+  io.tag_read.bits.idx := s0_idx
   io.tag_read.bits.way_en := ~0.U(nWays.W)
 
   io.data_read_intend := s1_valid && s1_need_data
@@ -1025,7 +1023,7 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   io.data_readline.bits.rmask := s1_banked_rmask
   io.data_readline.bits.way_en := s1_way_en
   io.data_readline.bits.way := s1_way
-  io.data_readline.bits.addr := s1_req.vaddr
+  io.data_readline.bits.idx := s1_idx
 
   io.miss_req.valid := s2_valid && s2_can_go_to_mq
   val miss_req = io.miss_req.bits
@@ -1035,8 +1033,8 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   miss_req.cmd := s2_req.cmd
   miss_req.addr := s2_req.addr
   miss_req.vaddr := s2_req.vaddr
-  miss_req.vaddrAlias := s2_vaddr_alias
-  miss_req.vaddrSet := s2_vaddr_set
+  miss_req.vaddrAlias := set_to_dcache_alias(s2_idx)
+  miss_req.vaddrSet := s2_idx
   miss_req.store_data := s2_req.store_data
   miss_req.store_mask := s2_req.store_mask
   miss_req.word_idx := s2_req.word_idx
@@ -1220,13 +1218,13 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   io.store_block.req.bits.addr := get_block_addr(s2_req.addr)
   io.store_block.req.bits.vaddr := s2_req.vaddr
 
-  io.evict_set := addr_to_dcache_set(s2_req.vaddr) // only use set index
+  io.evict_set := s2_idx
 
   assert(!RegNext(io.tag_write.valid && !io.tag_write_intend))
 
   io.data_write.valid := s3_valid && s3_update_data_cango && update_data
   io.data_write.bits.way_en := s3_way_en
-  io.data_write.bits.addr := s3_req.vaddr
+  io.data_write.bits.idx := s3_idx
   io.data_write.bits.wmask := banked_wmask
   io.data_write.bits.data := Mux(
     amo_wait_amoalu,
@@ -1292,7 +1290,7 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
 
   // TODO: consider block policy of a finer granularity
   io.status.s0_set.valid := req.valid
-  io.status.s0_set.bits := get_dcache_idx(s0_req.vaddr)
+  io.status.s0_set.bits := s0_idx
   io.status.s1.valid := s1_valid
   io.status.s1.bits.set := s1_idx
   io.status.s1.bits.way_en := s1_way_en
@@ -1305,13 +1303,13 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
 
   for ((s, i) <- io.status_dup.zipWithIndex) {
     s.s1.valid := s1_valid
-    s.s1.bits.set := RegEnable(get_dcache_idx(s0_req.vaddr), s0_fire)
+    s.s1.bits.set := RegEnable(s0_idx, s0_fire)
     s.s1.bits.way_en := s1_way_en
     s.s2.valid := s2_valid && !RegEnable(s1_req.replace, s1_fire)
-    s.s2.bits.set := RegEnable(get_dcache_idx(s1_req.vaddr), s1_fire)
+    s.s2.bits.set := RegEnable(s.s1.bits.set, s1_fire)
     s.s2.bits.way_en := s2_way_en
     s.s3.valid := s3_valid && !RegEnable(s2_req.replace, s2_fire_to_s3)
-    s.s3.bits.set := RegEnable(get_dcache_idx(s2_req.vaddr), s2_fire_to_s3)
+    s.s3.bits.set := RegEnable(s.s2.bits.set, s2_fire_to_s3)
     s.s3.bits.way_en := RegEnable(s2_way_en, s2_fire_to_s3)
   }
   dontTouch(io.status_dup)

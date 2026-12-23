@@ -50,7 +50,7 @@ class MissReqWoStoreData(implicit p: Parameters) extends DCacheBundle {
   // Computed before the producer's request register and carried with vaddr.
   // MissQueue comparisons must not re-hash a registered address on the A path.
   val vaddrAlias = UInt(math.max(1, blockOffBits + idxBits - pgIdxBits).W)
-  val vaddrSet = UInt((DCacheAboveIndexOffset - DCacheSetOffset).W)
+  val vaddrSet = UInt(idxBits.W)
   val pc = UInt(VAddrBits.W)
 
   val lqIdx = new LqPtr
@@ -401,8 +401,7 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     val replace = Flipped(new MissQueueBlockIO)
 
     val req_addr = ValidIO(UInt(PAddrBits.W))
-    val req_vaddr = ValidIO(UInt(VAddrBits.W))
-    val req_isBtoT = Output(Bool())
+    val btot_set = ValidIO(UInt(idxBits.W))
 
     val req_hasStore = Output(Bool())
 
@@ -884,9 +883,8 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
 
   io.req_addr.valid := req_valid
   io.req_addr.bits:= req.addr
-  io.req_vaddr.valid := req_valid
-  io.req_vaddr.bits := req.vaddr
-  io.req_isBtoT := req.isBtoT
+  io.btot_set.valid := req_valid && req.isBtoT
+  io.btot_set.bits := req.vaddrSet
 
   io.req_hasStore := hasStore && req_valid
 
@@ -1036,11 +1034,11 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     val store_block = Flipped(new MissQueueBlockIO)
 
     // block all way for set to BtoT
-    val evict_set = Input(UInt())
+    val evict_set = Input(UInt(idxBits.W))
     val btot_ways_for_set = Output(UInt(nWays.W))
 
     // occupy set check
-    val occupy_set = Input(Vec(LoadPipelineWidth, UInt()))
+    val occupy_set = Input(Vec(LoadPipelineWidth, UInt(idxBits.W)))
     val occupy_fail = Output(Vec(LoadPipelineWidth, Bool()))
 
     // req blocked by wbq
@@ -1642,22 +1640,17 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     parallel_pipe_regs.map(preg => preg.reg_valid() && get_block(preg.req.addr) === store_block_addr)
   ).orR
 
-  val btot_evict_set_hit = entries.map(e => e.io.req_isBtoT && e.io.req_vaddr.valid && addr_to_dcache_set(e.io.req_vaddr.bits) === io.evict_set) ++
-    parallel_pipe_regs.map(_.evict_set_match(io.evict_set))
   val btot_occupy_ways = entries.map(e => e.io.occupy_way) ++ parallel_pipe_regs.map(_.req.occupy_way)
-  io.btot_ways_for_set := btot_evict_set_hit.zip(btot_occupy_ways).map {
-    case (hit, way) => Fill(nWays, hit) & way
-  }.reduce(_|_)
+  def btotWaysForSet(set: UInt): UInt = {
+    val hits = entries.map(e => e.io.btot_set.valid && e.io.btot_set.bits === set) ++
+      parallel_pipe_regs.map(_.evict_set_match(set))
+    hits.zip(btot_occupy_ways).map { case (hit, way) => Fill(nWays, hit) & way }.reduce(_ | _)
+  }
 
+  io.btot_ways_for_set := btotWaysForSet(io.evict_set)
   // LoadPipe occupy check
   for (i <- 0 until LoadPipelineWidth) {
-    val occupy_set_hits = entries.map(
-      e => e.io.req_isBtoT && e.io.req_vaddr.valid && addr_to_dcache_set(e.io.req_vaddr.bits) === io.occupy_set(i)
-    ) ++ parallel_pipe_regs.map(_.evict_set_match(io.occupy_set(i)))
-    val occupy_ways = occupy_set_hits.zip(btot_occupy_ways).map {
-      case (hit, way) => Fill(nWays, hit) & way
-    }.reduce(_|_)
-    io.occupy_fail(i) := PopCount(occupy_ways) > (nWays-2).U
+    io.occupy_fail(i) := PopCount(btotWaysForSet(io.occupy_set(i))) > (nWays-2).U
   }
 
   io.full := !initial_free.asUInt.orR
