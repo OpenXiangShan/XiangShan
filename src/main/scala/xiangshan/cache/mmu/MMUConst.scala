@@ -231,6 +231,32 @@ trait HasTlbConst extends HasXSParameter {
     addr(offLen-1, 0)
   }
 
+  // Match vpn against tag at the given page level and NAPOT flag
+  // Sector tags omit the low sectortlbwidth bits
+  def vpnMatch(vpn: UInt, tag: UInt, level: UInt, napot: Bool, isSector: Boolean = false): Bool = {
+    val dropBits = if (isSector) sectortlbwidth else 0
+    val top = vpnnLen * Level
+    require(vpn.getWidth > top && tag.getWidth + dropBits == vpn.getWidth)
+    val matches = Wire(Vec(Level + 1, Bool()))
+    matches(0) := Mux(napot,
+      tag(vpnnLen - dropBits - 1, pteNapotBits - dropBits) === vpn(vpnnLen - 1, pteNapotBits),
+      tag(vpnnLen - dropBits - 1, 0) === vpn(vpnnLen - 1, dropBits)
+    )
+    for (i <- 1 until Level) {
+      val low = vpnnLen * i
+      val high = low + vpnnLen - 1
+      matches(i) := tag(high - dropBits, low - dropBits) === vpn(high, low)
+    }
+    matches(Level) := tag(tag.getWidth - 1, top - dropBits) === vpn(vpn.getWidth - 1, top)
+
+    val levelMatches = Wire(Vec(Level + 1, Bool()))
+    for (i <- 0 until Level) {
+      levelMatches(i) := matches(i) || level >= (i + 1).U
+    }
+    levelMatches(Level) := matches(Level)
+    levelMatches.asUInt.andR
+  }
+
   def getVpnn(vpn: UInt, idx: UInt): UInt = {
     MuxLookup(idx, 0.U)(Seq(
       0.U -> vpn(vpnnLen - 1, 0),
