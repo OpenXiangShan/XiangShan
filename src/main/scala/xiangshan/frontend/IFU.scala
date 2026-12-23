@@ -1074,7 +1074,11 @@ class NewIFU(implicit p: Parameters) extends XSModule
     io.toIbuffer.bits.crossPageIPFFix(0) := mmio_has_resend && ExceptionType.hasException(mmio_exception)
     io.toIbuffer.bits.illegalInstr(0)    := mmioRVCExpander.io.ill
 
-    io.toIbuffer.bits.enqEnable := f3_mmio_range.asUInt
+    // f3_req_is_mmio && f3_lastHalf.valid only occurs when a fetch block crosses cacheable-uncacheable region,
+    // which is forbidden in kungminghu-v2, and an IAF will be raised. So we shouldn't be needing this Mux here.
+    // However, FTQ states can be corrupted before redirect (either caused by the IAF or a preceding one) (#7374).
+    // So we still do a Mux() here to prevent Ibuf calculates the wrong `numFromFetch` and corrupts FTQ.
+    io.toIbuffer.bits.enqEnable := Mux(f3_lastHalf.valid, 0.U(PredictWidth.W), f3_mmio_range.asUInt)
 
     mmioFlushWb.bits.pd(0).valid  := true.B
     mmioFlushWb.bits.pd(0).isRVC  := mmio_is_RVC
