@@ -193,7 +193,18 @@ object XiangShanSim extends App {
   val envInFPGA = config(DebugOptionsKey).FPGAPlatform
   val enableChiselDB = config(DebugOptionsKey).EnableChiselDB
   val enableConstantin = config(DebugOptionsKey).EnableConstantin
-  Constantin.init(enableConstantin && !envInFPGA)
+  // GSIM needs a C++ implementation for each runtime reader. Keep unrelated controls constant.
+  val runtimeNames = if (envInFPGA) Set.empty[String] else Set("bop_delayPolicy")
+  Constantin.init(enableConstantin && !envInFPGA, runtimeNames)
+  DifftestModule.createCppExtModule(
+    "bop_delayPolicy_constantinReader",
+    """
+      |extern "C" uint64_t bop_delayPolicy_constantin_read();
+      |void bop_delayPolicy_constantinReader(uint64_t& value) {
+      |  value = bop_delayPolicy_constantin_read();
+      |}
+      |""".stripMargin
+  )
   ChiselDB.init(enableChiselDB && !envInFPGA)
 
   Generator.execute(
