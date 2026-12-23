@@ -159,7 +159,7 @@ class DataSRAM(bankIdx: Int, wayIdx: Int)(implicit p: Parameters) extends DCache
   }
 }
 
-// wrap data rows of 8 ways
+// Pack every way's data and ECC into one row of a single-port SRAM.
 class DataSRAMBank(index: Int)(implicit p: Parameters) extends DCacheModule {
   val io = IO(new Bundle() {
     val w = Input(new DataSRAMBankWriteReq)
@@ -236,14 +236,8 @@ class DataSRAMBank(index: Int)(implicit p: Parameters) extends DCacheModule {
 
 case object HasDataEccParam
 
-//                     Banked DCache Data
-// -----------------------------------------------------------------
-// | Bank0 | Bank1 | Bank2 | Bank3 | Bank4 | Bank5 | Bank6 | Bank7 |
-// -----------------------------------------------------------------
-// | Way0  | Way0  | Way0  | Way0  | Way0  | Way0  | Way0  | Way0  |
-// | Way1  | Way1  | Way1  | Way1  | Way1  | Way1  | Way1  | Way1  |
-// | ....  | ....  | ....  | ....  | ....  | ....  | ....  | ....  |
-// -----------------------------------------------------------------
+// Bank masks are local to a division. In DefaultConfig, addr[6] selects
+// the division and addr[5:2] selects one of the 16 banks in that division.
 abstract class AbstractBankedDataArray(implicit p: Parameters) extends DCacheModule
 {
   val DataEccParam = if(EnableDataEcc) Some(HasDataEccParam) else None
@@ -648,7 +642,7 @@ class SramedDataArray(implicit p: Parameters) extends AbstractBankedDataArray {
   val bankConflictTable = ChiselDB.createTable(tableName, new BankConflictDB)
   val bankConflictData = Wire(new BankConflictDB)
   for (i <- 0 until LoadPipelineWidth) {
-    bankConflictData.set_index(i) := set_addrs(i)
+    bankConflictData.set_index(i) := addr_to_dcache_set(io.read(i).bits.addr)
     bankConflictData.addr(i) := io.read(i).bits.addr
   }
 
@@ -689,7 +683,7 @@ class SramedDataArray(implicit p: Parameters) extends AbstractBankedDataArray {
 // the smallest access unit is bank
 class BankedDataArray(implicit p: Parameters) extends AbstractBankedDataArray {
   println("  DCacheType: BankedDataArray")
-  // Keep precise readline bank conflicts enabled for the 32x2B path.
+  // Only banks selected by the MainPipe read mask can conflict with loads.
   val ReduceReadlineConflict = true
 
   io.write.ready := true.B
@@ -986,7 +980,7 @@ class BankedDataArray(implicit p: Parameters) extends AbstractBankedDataArray {
   val bankConflictTable = ChiselDB.createTable(tableName, new BankConflictDB)
   val bankConflictData = Wire(new BankConflictDB)
   for (i <- 0 until LoadPipelineWidth) {
-    bankConflictData.set_index(i) := set_addrs(i)
+    bankConflictData.set_index(i) := addr_to_dcache_set(io.read(i).bits.addr)
     bankConflictData.addr(i) := io.read(i).bits.addr
   }
 

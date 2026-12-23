@@ -43,7 +43,7 @@ case class DCacheParameters
 (
   nSets: Int = 128,
   nWays: Int = 8,
-  rowBits: Int = 16,
+  rowBits: Int = 32,
   tagECC: Option[String] = None,
   dataECC: Option[String] = None,
   replacer: Option[String] = Some("setplru"),
@@ -106,7 +106,7 @@ case class DCacheParameters
 //                |     DCacheSetOffset
 //                DCacheAboveIndexOffset
 
-// Default DCache size = 64 sets * 8 ways * 8 banks * 8 Byte = 32K Byte
+// DefaultConfig: 2 divisions * 128 sets * 4 ways * 16 banks * 4 bytes = 64 KiB.
 
 
 // TODO: do we really need so many traits?
@@ -165,15 +165,15 @@ trait HasDCacheParameters
   require(!channelSelByAddr || isPow2(numMemChannels),
     s"channelSelByAddr requires numMemChannels to be a power of 2, got $numMemChannels")
 
-  // banked dcache support
-  val DCacheSetDiv = 1
+  // Even and odd sets have separate SRAMs. Each line uses only one division.
+  val DCacheSetDiv = 2
   val DCacheSets = cacheParams.nSets
   val DCacheWayDiv = 2
   val DCacheWays = cacheParams.nWays
-  val DCacheBanks = 32
+  val DCacheSRAMRowBits = rowBits // one independently ECC-protected word per way
+  val DCacheBanks = blockRows // banks per division
   val DCacheDupNum = 16
-  val DCacheSRAMRealRowBits = DCacheSRAMRowBits * DCacheWays // 1 real Bank = vitural_bank * way_nums
-  val DCacheSRAMRowBits = 16 
+  val DCacheSRAMRealRowBits = DCacheSRAMRowBits * DCacheWays
   val DCacheWordBits = 64 // hardcoded
   val DCacheWordBytes = DCacheWordBits / 8
   val MaxPrefetchEntry = cacheParams.nMaxPrefetchEntry
@@ -219,14 +219,14 @@ trait HasDCacheParameters
 
   // parameters about duplicating regs to solve fanout
   // In Main Pipe:
-    // tag_write.ready -> data_write.valid * 8 banks
+    // tag_write.ready -> data_write.valid for each bank
     // tag_write.ready -> meta_write.valid
     // tag_write.ready -> tag_write.valid
     // tag_write.ready -> err_write.valid
     // tag_write.ready -> wb.valid
   val nDupTagWriteReady = DCacheBanks + 4
   // In Main Pipe:
-    // data_write.ready -> data_write.valid * 8 banks
+    // data_write.ready -> data_write.valid for each bank
     // data_write.ready -> meta_write.valid
     // data_write.ready -> tag_write.valid
     // data_write.ready -> err_write.valid
@@ -392,6 +392,7 @@ trait HasDCacheParameters
 
   require(isPow2(nSets), s"nSets($nSets) must be pow2")
   require(isPow2(nWays), s"nWays($nWays) must be pow2")
+  require(DCacheBanks * DCacheSRAMRowBits == blockBits)
   require(full_divide(beatBits, rowBits), s"beatBits($beatBits) must be multiple of rowBits($rowBits)")
 }
 
