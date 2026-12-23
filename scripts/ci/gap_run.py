@@ -19,7 +19,7 @@ from gap_reuse import reuse_checkpoints
 from main import RETRY_LIMIT, XiangShan
 from modules.gcpt import GCPT
 from modules.lock import Heartbeat
-from modules.server import SSH_STOP_TIMEOUT, Server
+from modules.server import MIN_ALLOC_CORES, SSH_STOP_TIMEOUT, Server
 from modules.tracker import Tracker
 from modules.types import EmuConfig, FreeCoreInfo, PendingTask
 
@@ -72,21 +72,25 @@ def read_launch_reply(stream):
 
 
 class GapServer(Server):
-    core_cache_until = 0.0
+    def __init__(self, hostname, emu_path, tracker, nemu_so_path):
+        super().__init__(hostname, emu_path, tracker, nemu_so_path)
+        self.reserved_cores = FreeCoreInfo.none()
+        self.core_cache_until = 0.0
 
     def has_current_free_core(self, threads):
         return (
             time.monotonic() < self.core_cache_until
-            and self.has_cached_free_core(threads)
+            and self.reserved_cores.free
+            and self.reserved_cores.num() >= threads
         )
 
     def acquire_core(self, threads):
-        if self.has_current_free_core(threads):
-            return self.get_cached_free_cores(threads)
-        self.free_info = FreeCoreInfo.none()
-        # Allow time for SSH startup within perf_trigger's 60-second reservation.
-        self.core_cache_until = time.monotonic() + CORE_CACHE_SECONDS
-        return self.get_free_cores(threads)
+        if not self.has_current_free_core(threads):
+            # Request the whole reserved batch and keep its unused CPUs here.
+            # Leave time for SSH startup within the 60-second remote reservation.
+            self.core_cache_until = time.monotonic() + CORE_CACHE_SECONDS
+            self.reserved_cores = self.get_free_cores(max(threads, MIN_ALLOC_CORES))
+        return self.reserved_cores.split(threads)
 
     def launch(self, checkpoint, config, core):
         command = [
@@ -152,7 +156,7 @@ class GapServer(Server):
                 proc.kill()
                 proc.wait()
             self.pending_task.remove(task)
-            self.free_info = FreeCoreInfo.none()
+            self.reserved_cores = FreeCoreInfo.none()
         return status, detail
 
 
