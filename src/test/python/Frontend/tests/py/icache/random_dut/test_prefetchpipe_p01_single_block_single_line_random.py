@@ -6,14 +6,17 @@ import os
 
 import pytest
 
-from env.core.transactions import ProgramImage
 from env.runtime.frontend_init import FrontendInitConfig
 from env.support.random_regression import read_seed
-from tests.py.icache.directed_dut.programs import build_idle_loop_program
-from tests.py.icache.directed_dut.support import (
-    SetIcachePrefetch,
-    make_program_init_config,
+from tests.py.icache.common.prefetchpipe import (
+    P01_TP_IDS,
+    check_single_block,
+    completed_single_block,
     sample_prefetchpipe_cycle,
+)
+from tests.py.icache.directed_dut.support import (
+    resident_masks,
+    single_block_init_config,
 )
 from tests.py.icache.random_dut.case_framework import RandomDutCase
 
@@ -22,8 +25,6 @@ _RUN_DUT = os.getenv("TB_ENABLE_DUT_TESTS") == "1"
 _CACHEABLE_BASE = 0x80040000
 _CACHELINE_BYTES = 64
 _RANDOM_TARGET_LINE_COUNT = 47
-_MAX_REQUEST_CYCLES = 1024
-_PIPELINE_DRAIN_CYCLES = 8
 _DEFAULT_RANDOM_COUNT = 1
 
 
@@ -50,6 +51,10 @@ def _random_p01_parameters(case: RandomDutCase, *, expected_hit: bool) -> dict[s
     # Keep the 1 KiB loop image within the same 4 KiB page for every target.
     line_index = case.rng.randrange(_RANDOM_TARGET_LINE_COUNT)
     line_offset = case.rng.randrange(0, _CACHELINE_BYTES - 2, 2)
+    if not expected_hit:
+        # The cold, untrained fall-through fetch spans two lines from the
+        # upper half. Pick a lower-half entry to exercise P01 before refill.
+        line_offset %= _CACHELINE_BYTES // 2
     target_addr = _CACHEABLE_BASE + line_index * _CACHELINE_BYTES + line_offset
     miss_latency = case.rng.choice((64, 80, 96, 128))
 
@@ -66,204 +71,48 @@ def _random_p01_parameters(case: RandomDutCase, *, expected_hit: bool) -> dict[s
     }
 
 
-def _is_single_line_fdip_request(sample: dict[str, int], *, target_addr: int) -> bool:
-    return (
-        sample["ftq_valid"] == 1
-        and sample["ftq_ready"] == 1
-        and sample["pf_enable"] == 1
-        and sample["req0_source"] == 0
-        and sample["req0_addr"] == int(target_addr)
-        and sample["req0_cross_line"] == 0
-        and sample["two_prefetch"] == 0
-    )
 
-
-def _initialize_random_p01_case(
-    env,
-    case: RandomDutCase,
-    parameters: dict[str, int | bool],
-) -> None:
-    target_addr = int(parameters["target_addr"])
-    case.record(dict(parameters))
-    init_config = make_program_init_config(
-        env.config,
-        reset_vector=target_addr,
-        images=(ProgramImage(build_idle_loop_program(), target_addr),),
-        icache_parameters={
-            "hit_latency": int(parameters["hit_latency"]),
-            "miss_latency": int(parameters["miss_latency"]),
-            "miss_rate": 1.0,
-            "seed": int(case.seed),
-        },
-        before_release=(SetIcachePrefetch(True),),
-    )
-    case.initialize(init_config)
-
-
-def _run_random_hit_case(env, *, ordinal: int) -> None:
+def _run_random_p01(env, *, ordinal: int, hit: bool, record_property) -> None:
     base_seed = read_seed("TB_ICACHE_RANDOM_SEED", 0x5A1C0001)
     case = RandomDutCase(
         env,
-        scenario_label="prefetchpipe-p01-h-single-block-single-line",
+        scenario_label=f"prefetchpipe-p01-{'h' if hit else 'm'}-single-block-single-line",
         ordinal=ordinal,
         base_seed=base_seed,
     )
-    parameters = _random_p01_parameters(case, expected_hit=True)
-    _initialize_random_p01_case(env, case, parameters)
-
-    target_addr = int(parameters["target_addr"])
-    env.icache_ecc_agent.wait_resident(target_addr, max_cycles=4096)
-    env.step(_PIPELINE_DRAIN_CYCLES)
-    misses_before = int(env.icache_agent.get_stats()["req_count"])
-
+    parameters = _random_p01_parameters(case, expected_hit=hit)
+    pc = int(parameters["target_addr"])
+    tp_id = P01_TP_IDS[hit]
+    run = case.record({**parameters, "tp_id": tp_id})
+    case.initialize(single_block_init_config(
+        env.config, pc=pc, seed=case.seed,
+        hit_latency=int(parameters["hit_latency"]), miss_latency=int(parameters["miss_latency"]),
+    ))
+    if hit:
+        env.icache_ecc_agent.wait_resident(pc, max_cycles=4096)
+        env.step(8)
+    masks = resident_masks(env, pc, 1)
+    assert bool(masks[0]) == hit, {"scenario": run, "waymasks": masks}
     with case.capture(sample_prefetchpipe_cycle) as samples:
         case.wait_until(
             samples,
-            lambda current: any(
-                _is_single_line_fdip_request(sample, target_addr=target_addr)
-                for sample in current
-            ),
-            max_cycles=_MAX_REQUEST_CYCLES,
-            label="randomized P01 H FDIP request",
+            lambda current: completed_single_block(current, pc=pc, cross_line=False) is not None,
+            max_cycles=1024,
+            label=f"{tp_id} seed {case.seed:#x} completed single-line FDIP transaction",
         )
-        request = next(
-            sample
-            for sample in samples
-            if _is_single_line_fdip_request(sample, target_addr=target_addr)
+        evidence = check_single_block(
+            samples, pc=pc, masks=masks, tp_id=tp_id,
+            response_records=env.icache_agent.get_stats()["response_records"],
         )
-
-        case.wait_until(
-            samples,
-            lambda current: any(
-                sample["cycle"] > request["cycle"]
-                and sample["way_valid"] == 1
-                and sample["way_ready"] == 1
-                and sample["block0_valid"] == 1
-                and sample["block1_valid"] == 0
-                and sample["s1_sram_hit0"] == 1
-                for sample in current
-            ),
-            max_cycles=64,
-            label="randomized P01 H single-block WayLookup write",
-        )
-
-        env.step(_PIPELINE_DRAIN_CYCLES)
-        assert not any(
-            sample["cycle"] > request["cycle"]
-            and sample["miss_valid"] == 1
-            and sample["miss_ready"] == 1
-            for sample in samples
-        ), {"parameters": parameters, "last_samples": samples[-16:]}
-        assert int(env.icache_agent.get_stats()["req_count"]) == misses_before, {
-            "parameters": parameters,
-            "misses_before": misses_before,
-            "misses_after": int(env.icache_agent.get_stats()["req_count"]),
-            "last_samples": samples[-16:],
-        }
-        assert any(
-            sample["cycle"] > request["cycle"]
-            and sample["s2_valid"] == 1
-            and sample["s2_miss0"] == 0
-            for sample in samples
-        ), {"parameters": parameters, "last_samples": samples[-16:]}
-
-    case.assert_clean()
-
-
-def _run_random_miss_case(env, *, ordinal: int) -> None:
-    base_seed = read_seed("TB_ICACHE_RANDOM_SEED", 0x5A1C0001)
-    case = RandomDutCase(
-        env,
-        scenario_label="prefetchpipe-p01-m-single-block-single-line",
-        ordinal=ordinal,
-        base_seed=base_seed,
-    )
-    parameters = _random_p01_parameters(case, expected_hit=False)
-    _initialize_random_p01_case(env, case, parameters)
-
-    target_addr = int(parameters["target_addr"])
-    resident_ways = env.icache_ecc_agent.resident_ways(target_addr)
-    pending_refills = int(env.icache_agent.get_stats()["pending"])
-    assert not resident_ways and pending_refills == 0, {
-        "reason": "randomized P01 M must start with a cold line and no pending refill",
-        "parameters": parameters,
-        "resident_ways": resident_ways,
-        "pending_refills": pending_refills,
-    }
-
-    with case.capture(sample_prefetchpipe_cycle) as samples:
-        case.wait_until(
-            samples,
-            lambda current: any(
-                _is_single_line_fdip_request(sample, target_addr=target_addr)
-                for sample in current
-            ),
-            max_cycles=_MAX_REQUEST_CYCLES,
-            label="randomized P01 M FDIP request",
-        )
-        request = next(
-            sample
-            for sample in samples
-            if _is_single_line_fdip_request(sample, target_addr=target_addr)
-        )
-
-        case.wait_until(
-            samples,
-            lambda current: any(
-                sample["cycle"] > request["cycle"]
-                and sample["way_valid"] == 1
-                and sample["way_ready"] == 1
-                and sample["block0_valid"] == 1
-                and sample["block1_valid"] == 0
-                and sample["s1_sram_hit0"] == 0
-                for sample in current
-            ),
-            max_cycles=64,
-            label="randomized P01 M single-block WayLookup write",
-        )
-        case.wait_until(
-            samples,
-            lambda current: any(
-                sample["cycle"] > request["cycle"]
-                and sample["s2_valid"] == 1
-                and sample["s2_miss0"] == 1
-                for sample in current
-            ),
-            max_cycles=64,
-            label="randomized P01 M S2 miss decision",
-        )
-        case.wait_until(
-            samples,
-            lambda current: any(
-                sample["cycle"] > request["cycle"]
-                and sample["miss_valid"] == 1
-                and sample["miss_ready"] == 1
-                for sample in current
-            ),
-            max_cycles=64,
-            label="randomized P01 M PrefetchPipe miss handshake",
-        )
-
-        env.step(_PIPELINE_DRAIN_CYCLES)
-        miss_handshakes = sum(
-            sample["miss_valid"] == 1 and sample["miss_ready"] == 1
-            for sample in samples
-            if sample["cycle"] > request["cycle"]
-        )
-        assert miss_handshakes == 1, {
-            "parameters": parameters,
-            "miss_handshakes": miss_handshakes,
-            "last_samples": samples[-16:],
-        }
-
+    record_property("icache_prefetchpipe", {**evidence, "seed": case.seed})
     case.assert_clean()
 
 
 @pytest.mark.parametrize("case_ordinal", _RANDOM_CASE_ORDINALS, ids=lambda value: f"n{value}")
-def test_prefetchpipe_p01_h_single_block_single_line_cache_hit_random(env, case_ordinal: int) -> None:
-    _run_random_hit_case(env, ordinal=int(case_ordinal))
+def test_prefetchpipe_p01_h_single_block_single_line_cache_hit_random(env, case_ordinal: int, record_property) -> None:
+    _run_random_p01(env, ordinal=case_ordinal, hit=True, record_property=record_property)
 
 
 @pytest.mark.parametrize("case_ordinal", _RANDOM_CASE_ORDINALS, ids=lambda value: f"n{value}")
-def test_prefetchpipe_p01_m_single_block_single_line_cache_miss_random(env, case_ordinal: int) -> None:
-    _run_random_miss_case(env, ordinal=int(case_ordinal))
+def test_prefetchpipe_p01_m_single_block_single_line_cache_miss_random(env, case_ordinal: int, record_property) -> None:
+    _run_random_p01(env, ordinal=case_ordinal, hit=False, record_property=record_property)
