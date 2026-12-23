@@ -219,7 +219,9 @@ endif
 MCSIM_CPU_FREQ_MHZ ?= 3000
 MCSIM_CXX ?= clang++
 override SIM_ARGS += --with-mcsim
+ifndef MCSIM_LIB
 EMU_BACKEND_DEPS += mcsim-verilator-lib
+endif
 EMU_BACKEND_ARGS += WITH_MCSIM=1 MCSIM_HOME=$(MCSIM_HOME) MCSIM_CPU_FREQ_MHZ=$(MCSIM_CPU_FREQ_MHZ)
 endif
 
