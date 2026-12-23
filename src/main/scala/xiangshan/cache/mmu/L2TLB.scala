@@ -979,23 +979,19 @@ class L2TLBImp(outer: L2TLB)(implicit p: Parameters) extends PtwModule(outer) wi
     resp.entry.n.get := Mux(force4K, false.B, selected.n.get)
     resp.entry.level.get := Mux(force4K, 0.U, selected.level.get)
 
-    val splitSuperpage = force4K && !pte.not_super
+    val isSuperpage = !pte.not_super
+    val splitSuperpage = force4K && isSuperpage
     for (i <- 0 until tlbcontiguous) {
       val entry = pte.entry(i)
       val sameCf = if (HasBitmapCheck) entry.cf === selected.cf else true.B
       val samePage = entry.ppn === selected.ppn && entry.pbmt === selected.pbmt &&
         entry.perm.get.asUInt === selected.perm.get.asUInt && entry.v === selected.v &&
         entry.af === selected.af && entry.pf === selected.pf && sameCf
-      resp.valididx(i) := Mux(force4K, samePage, samePage || !pte.not_super) && !pte.not_merge
-      resp.ppn_low(i) := entry.ppn_low
+      // A split superpage covers only the requested 4 KiB page
+      val canMerge = Mux(isSuperpage, !force4K, samePage)
+      resp.valididx(i) := idx === i.U || (canMerge && !pte.not_merge)
+      resp.ppn_low(i) := Mux(splitSuperpage, idx, entry.ppn_low)
     }
-    when (splitSuperpage) {
-      for (i <- 0 until tlbcontiguous) {
-        resp.valididx(i) := false.B
-        resp.ppn_low(i) := idx
-      }
-    }
-    resp.valididx(idx) := true.B
     resp
   }
 
