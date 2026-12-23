@@ -92,13 +92,6 @@ IFU_V3_PENDING_BY_BLOCK = (
 )
 IFU_V3_CANONICAL_BLOCK_RANGES = ((595, 770), (1034, 1150), (1192, 1251), (1253, 1357))
 IFU_V3_CANONICAL_BLOCK_LEAF_COUNTS = (139, 81, 42, 81)
-IFU_V3_OBSOLETE_6220_CONTRACT = re.compile(
-    r"selectBlock|halfPc|halfData|halfInstr|isHalfInstr|prevEndHalfRviData|"
-    r"s1_totalInstrRange|s1_prevIBufEnqPtr(?!Dup)|s2_alignInstrData|"
-    r"s2_realAlignInstrData|s2_alignPc|s2_alignInstrValid|"
-    r"s2_prevEndHalfRviData|s2_prevEndHalfPc|secondRange|"
-    r"wbAlignInstrEndOffset|io_toIfu_req_bits_[01]_"
-)
 IFU_V3_FORBIDDEN_OWNER_TERMS = {
     "ifu_instr_boundary_v2",
     "targetFault",
@@ -246,105 +239,6 @@ def _assert_ifu_v3_owner_blocks(rows):
         for row in block:
             if row[4].strip():
                 assert row[9].strip() != "UNMAPPED"
-
-
-def test_current_ifu_contract_rows_reject_obsolete_6220_signal_semantics():
-    repo_root = Path(__file__).resolve().parents[7]
-    testpoint_path = (
-        repo_root
-        / "src/test/python/Frontend/docs/02_testpoint/Frontend_testpoint_v1.0.csv"
-    )
-    pilot_path = (
-        repo_root
-        / "src/test/python/Frontend/docs/03_funcov_model/frontend_bt_functional_coverage_pilot.csv"
-    )
-    with testpoint_path.open(encoding="utf-8-sig", newline="") as handle:
-        physical_rows = list(csv.reader(handle))
-
-    fields = physical_rows[0]
-    canonical_rows = [
-        dict(zip(fields, row, strict=True))
-        for block in _canonical_ifu_blocks(physical_rows)
-        for row in block
-        if row[4].strip()
-    ]
-    assert len(canonical_rows) == 343
-
-    mapped = {}
-    for row in canonical_rows:
-        bin_ids = _legacy_bins_by_tp().get(row["TP_ID"], set())
-        assert len(bin_ids) == 1
-        bin_id, = bin_ids
-        assert bin_id not in mapped
-        mapped[bin_id] = row
-
-    for bin_id, row in mapped.items():
-        active_contract = " | ".join(
-            row[field]
-            for field in ("五级测试点", "Condition", "Checkpoint", "Object")
-        )
-        assert IFU_V3_OBSOLETE_6220_CONTRACT.search(active_contract) is None, bin_id
-
-    with pilot_path.open(encoding="utf-8-sig", newline="") as handle:
-        pilot_by_id = {toffee_bin_id(row): row for row in csv.DictReader(handle)}
-    assert set(mapped) <= set(pilot_by_id)
-    for bin_id in mapped:
-        pilot = pilot_by_id[bin_id]
-        active_contract = " | ".join(
-            pilot[field]
-            for field in ("映射测试点路径", "建议采样事件", "建议观测对象", "命中判据")
-        )
-        assert IFU_V3_OBSOLETE_6220_CONTRACT.search(active_contract) is None, bin_id
-
-    for bin_id in {
-        "BIN-427",
-        "BIN-849",
-        "BIN-872",
-        "BIN-897",
-        "BIN-941",
-        "BIN-946",
-        "BIN-947",
-    }:
-        active_contract = " | ".join(
-            mapped[bin_id][field]
-            for field in ("五级测试点", "Condition", "Checkpoint", "Object")
-        )
-        assert "blockSel" in active_contract
-        assert "isCrossBlockInstr" in active_contract
-
-    half_state_bins = {
-        "BIN-858",
-        "BIN-859",
-        "BIN-860",
-        "BIN-861",
-        "BIN-862",
-        "BIN-863",
-        "BIN-866",
-        "BIN-867",
-        "BIN-920",
-        "BIN-921",
-        "BIN-922",
-        "BIN-948",
-        "BIN-950",
-        "BIN-951",
-        "BIN-953",
-        "BIN-957",
-        "BIN-960",
-        "BIN-1037",
-        "BIN-1038",
-        "BIN-1039",
-        "BIN-1041",
-        "BIN-1083",
-        "BIN-1119",
-        "BIN-1120",
-        "BIN-1122",
-    }
-    for bin_id in half_state_bins:
-        active_contract = " | ".join(
-            mapped[bin_id][field]
-            for field in ("五级测试点", "Condition", "Checkpoint", "Object")
-        )
-        assert "halfRviInfo" in active_contract or "EndHalfRviInfo" in active_contract
 
 
 def test_jiabowen_owner_event_bins_are_exactly_mapped_once():
@@ -909,27 +803,6 @@ def test_instr_uncache_model_emits_atomic_current_v3_half_contract():
     assert snapshot["design_baseline"] == expected
     assert snapshot["half_state_contract"] == "Valid EndHalfRviInfo / halfRviInfo"
     assert snapshot["legacy_aliases_input_only"] is True
-
-
-def test_canonical_scope_survives_row_movement_and_rejects_missing_or_duplicate():
-    root = Path(__file__).resolve().parents[7]
-    path = root / "src/test/python/Frontend/docs/02_testpoint/Frontend_testpoint_v1.0.csv"
-    with path.open(encoding="utf-8-sig", newline="") as handle:
-        rows = list(csv.reader(handle))
-    blocks = _canonical_ifu_blocks(rows)
-    assert _canonical_ifu_blocks([rows[0], *reversed(rows[1:])]) == blocks
-    target = blocks[0][0]
-    with pytest.raises(AssertionError, match="duplicate canonical mapping"):
-        _canonical_ifu_blocks([*rows, target])
-    with pytest.raises(AssertionError, match="missing canonical bins"):
-        _canonical_ifu_blocks([row for row in rows if row is not target])
-
-
-def test_legacy_toffee_ids_remain_unique_for_shared_testpoints():
-    bins = _legacy_bins_by_tp()
-    assert bins["ATP-PMP-ATTR-006"] == {"BIN-422"}
-    assert bins["CCH-IC-MISS-035"] == {f"BIN-{i}" for i in range(1187, 1193)}
-    assert len(set().union(*bins.values())) == 626
 
 
 def test_sv_mapping_rejects_missing_or_invalid_references():

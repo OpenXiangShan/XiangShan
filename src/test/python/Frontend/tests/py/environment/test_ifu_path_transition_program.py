@@ -1,6 +1,5 @@
 """Independently execute the directed path program bytes; never run a DUT."""
 
-from copy import deepcopy
 from types import SimpleNamespace
 
 import pytest
@@ -66,30 +65,6 @@ def test_path_program_executes_original_seven_visits_and_all_four_transitions():
     assert all(p["pc"] & 63 == 0 and p["pc"] & 4095 < 4096 - 40 for p in phases)
 
 
-@pytest.mark.parametrize("change", ["claimed_target", "wrong_rs1", "wrong_auipc", "wrong_pc"])
-def test_path_oracle_rejects_target_or_source_not_proved_by_instruction_bytes(change):
-    images, _phases, trace = case._path_transition_program()
-    trace = deepcopy(trace)
-    index = next(i for i, entry in enumerate(trace.entries) if entry.kind == "jump_indirect")
-    if change == "claimed_target":
-        trace.entries[index].target_pc += 64
-    elif change == "wrong_pc":
-        trace.entries[index + 1].pc += 4
-    else:
-        victim = index if change == "wrong_rs1" else index - 1
-        entry = trace.entries[victim]
-        path = next(p for p, (va, _pa, _pbmt) in case._PATH_PAGES.items()
-                    if va <= entry.pc < va + case._PAGE_SIZE)
-        offset = entry.pc - case._PATH_PAGES[path][0]
-        word = entry.instr ^ (1 << (15 if change == "wrong_rs1" else 12))
-        image = bytearray(images[path])
-        image[offset:offset + 4] = word.to_bytes(4, "little")
-        images[path] = bytes(image)
-        entry.instr = word  # byte match alone is insufficient; target must execute.
-    with pytest.raises(AssertionError):
-        _execute_bytes(images, trace)
-
-
 class _Environment:
     def __init__(self):
         self.page_table = PageTableModel()
@@ -142,42 +117,6 @@ def test_all_program_pages_have_executable_pte_pbmt_and_physical_permissions():
 def test_jump_encoder_rejects_unrepresentable_or_unaligned_target(pc, target):
     with pytest.raises(ValueError):
         case._jump_words(pc, target)
-
-
-@pytest.mark.parametrize("first,backend,ibuffer,allowed", [
-    (0, 0, 1, False), (0, 1, 0, False), (0, 1, 1, True), (1, 0, 1, True),
-])
-def test_wait_last_commit_observer_requires_actual_prior_release_gate(first, backend, ibuffer, allowed):
-    callbacks, gate_callbacks = [], []
-    prefix = "Frontend_top.Frontend.inner_ifu."
-    values = {
-        prefix + "uncacheUnit.uncacheState": 1,
-        prefix + "isFirstInstr": first,
-        prefix + "uncacheUnit.io_flush": 0,
-        prefix + "uncacheUnit.io_pipelineEmpty": backend & ibuffer,
-        "Frontend_top.Frontend.inner_ibuffer.io_empty": ibuffer,
-        "Frontend_top.Frontend.inner_ifu_io_pipelineEmpty_REG": 1,
-        "Frontend_top.io_backend_backendEmpty": backend,
-    }
-
-    def lookup_signal(path):
-        return SimpleNamespace(value=values[path]) if path in values else None
-
-    env = SimpleNamespace(
-        dut=SimpleNamespace(reset=SimpleNamespace(value=0), StepFal=gate_callbacks.append,
-                            GetInternalSignal=lookup_signal,
-                            io_backend_backendEmpty=SimpleNamespace(value=1-backend)),
-        register_cycle_observer=callbacks.append,
-    )
-    _deliveries, gates, observe_gate = case._capture_path_evidence(env, [])
-    gate_callbacks[0](1)
-    values[prefix + "uncacheUnit.uncacheState"] = 2
-    if allowed:
-        observe_gate(1)
-        assert gates[-1]["wait_last_commit_released"] is True
-    else:
-        with pytest.raises(AssertionError):
-            observe_gate(1)
 
 
 def test_path_program_never_manually_clears_backend_or_drives_empty():

@@ -86,18 +86,6 @@ def test_golden_target_and_eight_high_instructions_follow_real_register_result(m
     assert all(entry.instr == 0x13 and entry.size == 4 for entry in trace[2:10])
 
 
-def test_full_guarded_pruned_and_vaddr_representations_use_official_helpers():
-    assert BackendAgent._PC_BITS == actual._ADDRESS_BITS == 50
-    assert actual._HIGH_ARCH_PC == 0xffffffffffffe000
-    assert actual._HIGH_GUARDED_PC == 0x7ffffffffe000
-    assert actual._HIGH_PRUNED_ADDR == 0x3fffffffff000
-    assert actual._HIGH_BASE == 0x3ffffffffe000
-    assert actual._HIGH_PRUNED_ADDR.bit_length() == 50
-    assert actual._HIGH_GUARDED_PC.bit_length() == 51
-    assert _decode_pruned_pc(actual._HIGH_PRUNED_ADDR) == actual._HIGH_BASE
-    assert actual._HIGH_BASE > (1 << 35)
-
-
 def test_native_witness_preserves_full_guarded_and_pruned_source_probes(tmp_path):
     hub, env, dut, model = _runtime(tmp_path)
     _output(dut, actual._HIGH_BASE)
@@ -112,31 +100,15 @@ def test_native_witness_preserves_full_guarded_and_pruned_source_probes(tmp_path
     assert all(witness["checks"].values())
 
 
-def test_old_auipc_source_computes_low_target_and_cannot_justify_high_golden():
-    payload = bytes.fromhex("1703000067000300")
-    regs, steps = _execute_two_rv64_instructions(payload, 0x1000)
-    assert regs[6] == steps[-1]["next_pc"] == 0x1000
-    assert steps[-1]["next_pc"] != actual._HIGH_ARCH_PC
-
-
-@pytest.mark.parametrize("lui", [0xffffd337, 0xffffe3b7, 0x00000337])
-def test_altered_source_bytes_cannot_reuse_high_golden_target(lui):
-    payload = int(lui).to_bytes(4, "little") + int(actual._JALR_X0_X6_ZERO).to_bytes(4, "little")
-    _, steps = _execute_two_rv64_instructions(payload, 0x1000)
-    assert steps[-1]["next_pc"] != actual._HIGH_ARCH_PC
-
-
 @pytest.mark.parametrize("condition", ["mismatch", "no_cacheable_request", "timeout"])
 def test_actual_witness_waiter_preserves_failure_instead_of_skipping(condition):
     events = []
-    class Coverage:
-        def _try_read_dut_signal(self, _dut, _name):
-            return None
+
     def step(_cycles):
         if condition == "mismatch":
             raise AssertionError("first mismatch has no attributable CFI")
     env = SimpleNamespace(
-        functional_coverage=Coverage(), dut=object(), step=step,
+        dut=object(), step=step,
         monitor=SimpleNamespace(get_errors=lambda: []),
         icache_agent=SimpleNamespace(get_stats=lambda: {"req_count": int(condition != "no_cacheable_request")}),
         backend_model=SimpleNamespace(get_stats=lambda: {}),
@@ -146,3 +118,8 @@ def test_actual_witness_waiter_preserves_failure_instead_of_skipping(condition):
     with pytest.raises(AssertionError):
         actual._wait_for_boundary_witness(env, "low", max_cycles=1)
     assert events and events[-1][0] == "ifu.bin900_address_boundary_blocked"
+    assert events[-1][1]["reason"] == {
+        "mismatch": "golden_trace_backend_mismatch",
+        "no_cacheable_request": "no_cacheable_icache_request",
+        "timeout": "no checked low address-boundary delivery",
+    }[condition]

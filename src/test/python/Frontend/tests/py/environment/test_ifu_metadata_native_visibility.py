@@ -2,7 +2,6 @@
 
 import pytest
 
-from env.funcov.native_toffee import EvaluateFlagRecorder
 from env.funcov.toffee_bridge import ToffeeCoverageSink
 from env.funcov.toffee_runtime import create_toffee_runtime
 from env.funcov.runtime_context import default_pilot_csv_path
@@ -26,18 +25,12 @@ def _cycle(hub, dut, model, cycle):
     model.on_cycle(cycle)
 
 
-def test_existing_attribute_collection_and_unattached_sink_semantics(tmp_path):
-    hub, _env, _dut, model = _runtime(tmp_path)
-    sink = hub.toffee_sink
-    wrapped = EvaluateFlagRecorder(model, {}, {})
-    wrapped._unrelated_native_state = "native-only"
-    assert model._unrelated_native_state == "native-only"
-    assert not hasattr(hub, "_unrelated_native_state")
-    assert not hasattr(sink, "_unrelated_native_state")
-    assert not hasattr(hub, "_raw_dict")  # Not a collection API in this tree.
-    unattached = ToffeeCoverageSink.from_registry(default_pilot_csv_path())
+def test_unattached_sink_rejects_native_state_reads():
+    sink = ToffeeCoverageSink.from_registry(default_pilot_csv_path())
     with pytest.raises(AttributeError):
-        _ = unattached._ifu_exception_metadata_witnesses
+        _ = sink._ifu_exception_metadata_witnesses
+    with pytest.raises(AttributeError):
+        _ = sink._ifu_instr_uncache_owner_state
 
 
 def test_native_satp_witness_is_visible_without_cfvec_or_phase_delay(tmp_path):

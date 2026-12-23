@@ -6,7 +6,6 @@ import json
 import pytest
 
 from . import program_exploration_audit as audit
-from .generate_random_asm import FAMILIES
 
 
 def _write(path, payload):
@@ -119,21 +118,6 @@ def input_set(tmp_path):
     return tmp_path,index
 
 
-@pytest.mark.parametrize('family',FAMILIES)
-def test_all_four_families_preserve_inputs_and_scope(input_set,family):
-    root,index=input_set
-    index['family']=family
-    scenario=json.loads((root/'scenario_spec').read_text());scenario['family']=family
-    index['inputs']['scenario_spec']['sha256']=_write(root/'scenario_spec',scenario)
-    _write(root/'index.json',index)
-    before={p:p.read_bytes() for p in root.iterdir()}
-    r=audit.build_program_report(root/'index.json',audit._sha(root/'index.json'),instruction_budgets=[4,12])
-    assert r['family']==family and r['program_seed']==2**64-1
-    assert r['analysis']['total_committed_instructions']==12
-    assert not r['canonical_hit_eligible'] and not r['case_qualification_upgraded']
-    assert all(p.read_bytes()==b for p,b in before.items())
-
-
 @pytest.mark.parametrize('change',['missing_pin','stale_input','wrong_family','wrong_seed','scenario','map_hash','binary_text','instruction_encoding'])
 def test_index_and_binary_bindings_are_required(input_set,change):
     root,index=input_set
@@ -155,10 +139,17 @@ def test_index_and_binary_bindings_are_required(input_set,change):
 
 
 def test_cli_creates_only_new_report_and_never_replays(input_set):
-    root,_=input_set;output=root/'report.json'
+    root, index = input_set
+    before = {p: p.read_bytes() for p in root.iterdir()}
+    output = root/'report.json'
     args=['--input-index',str(root/'index.json'),'--input-index-sha256',audit._sha(root/'index.json'),'--output',str(output)]
     assert audit.main(args)==0
-    original=output.read_bytes()
+    original = output.read_bytes()
+    report = json.loads(original)
+    assert report['family'] == index['family'] and report['program_seed'] == 2**64-1
+    assert report['analysis']['total_committed_instructions'] == 12
+    assert not report['canonical_hit_eligible'] and not report['case_qualification_upgraded']
+    assert all(p.read_bytes() == data for p, data in before.items())
     with pytest.raises(FileExistsError):audit.main(args)
     assert output.read_bytes()==original
 
@@ -208,25 +199,27 @@ def test_program_call_depth_is_not_hardware_ras_occupancy(tmp_path):
     assert r['hardware_ras_state']=='unmeasured'
 
 
-@pytest.mark.parametrize('ordinal',range(6))
-def test_translation_family_actual_builder_keeps_narrow_executable_domain(ordinal):
+@pytest.mark.parametrize('ordinal,pbmt,cacheable', [
+    (0, 0, (True, True)),
+    (1, 0, (False, False)),
+    (2, 1, (True, True)),
+    (3, 2, (True, True)),
+    (4, 0, (True, False)),
+    (5, 0, (False, True)),
+])
+def test_translation_family_actual_builder_keeps_narrow_executable_domain(ordinal, pbmt, cacheable):
     from types import SimpleNamespace
     from .translation_timing import build_translation_scenario
     scenario=SimpleNamespace(scenario_id=f'offline-{ordinal}',ordinal=ordinal,
-      parameters={'translation':{'schema_version':1,'randomizer_seed':7,'ordinal':ordinal}})
+      parameters={'translation':{'schema_version':1,'randomizer_seed':7,'ordinal':0}})
     result=build_translation_scenario(scenario,bytes(8192))
+    assert result.s1_pte.pbmt == pbmt
+    assert tuple(entry.config.cacheable for entry in result.pma_entries) == cacheable
     assert result.mode=='sv39' and result.stage2_mode is None
     assert result.priv_virt==0 and result.s2xlate==0 and result.s1_pte.level==0
     assert result.s1_pf==result.s1_af==result.s2_gpf==result.s2_gaf==0
     assert result.s1_sector_lanes==() and result.permission_probes==()
     assert result.expected_result=='normal'
-
-
-@pytest.mark.parametrize('family',['ras_indirect_history','ibuffer_pressure_cross'])
-def test_history4_is_not_silently_available_to_other_families(family):
-    from .generate_random_asm import CaseSpec
-    with pytest.raises(ValueError,match='history4 indirect targets require'):
-        CaseSpec(family=family,seed=12,indirect_target_mode='history4').validate()
 
 
 def test_computed_x5_target_does_not_pop_a_real_matching_return_context(tmp_path):

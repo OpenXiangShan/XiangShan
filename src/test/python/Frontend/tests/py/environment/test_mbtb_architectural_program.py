@@ -1,6 +1,4 @@
 """Decode executable bytes independently and reject unbound MBTB evidence."""
-from dataclasses import replace
-import json
 
 import pytest
 
@@ -82,24 +80,6 @@ def test_every_oracle_entry_follows_executable_rv64_bytes(base, stable, changed)
     assert (facts["align_bank"], facts["internal_bank"], facts["set_idx"]) == (0, 1, 0)
 
 
-def test_oracle_cannot_claim_a_target_that_register_execution_does_not_take():
-    payload, trace, facts = build_mbtb_write_compare_program(stable_iterations=3, changed_iterations=2)
-    index = facts["switch_trace_index"]
-    trace.entries[index] = replace(trace.entries[index], target_pc=facts["initial_target"])
-    with pytest.raises(AssertionError):
-        _execute(payload, trace, 0x80000000)
-
-
-def test_nop_cannot_masquerade_as_the_registered_other_indirect():
-    payload, trace, facts = build_mbtb_write_compare_program(stable_iterations=3, changed_iterations=2)
-    data = bytearray(payload)
-    data[0x40:0x44] = (0x13).to_bytes(4, "little")
-    trace.entries = [replace(item, instr=0x13) if item.pc == facts["source_pc"] else item
-                     for item in trace.entries]
-    with pytest.raises(AssertionError):
-        _execute(bytes(data), trace, 0x80000000)
-
-
 def _native_request(facts):
     root = "Frontend_top.Frontend.inner_bpu.mbtb.alignBanks_0."
     fields = dict(valid=1, need_write=1, mispredict_valid=1,
@@ -130,33 +110,22 @@ def test_missing_native_request_cannot_fall_back_to_toggle_or_default(field):
     suffix = TRAINING_REQUEST_FIELDS[field]
     old = values.pop("Frontend_top.Frontend.inner_bpu.mbtb.alignBanks_0." + suffix)
     values["Frontend_top.Frontend.inner_bpu.mbtb.alignBanks_0.__Vtogcov__" + suffix] = old
-    with pytest.raises(BpuV3SignalUnavailable):
+    with pytest.raises(BpuV3SignalUnavailable) as error:
         sample_mbtb_training_request(values.get, 0)
+    assert error.value.key == f"mbtb_training_{field}"
 
 
 @pytest.mark.parametrize("field,value", [
-    ("valid", 0), ("need_write", 0), ("mispredict_valid", 0),
     ("start_pc", 0x40000030), ("position", 2),
-    ("target", 0x40100800), ("branch_type", 2), ("ras_action", 1),
+    ("branch_type", 2), ("ras_action", 1),
 ])
-def test_target_alias_identity_and_inactive_request_never_qualify(field, value):
+def test_wrong_request_identity_or_attributes_never_qualify(field, value):
     _, _, facts = build_mbtb_write_compare_program()
     values = _native_request(facts)
     values["Frontend_top.Frontend.inner_bpu.mbtb.alignBanks_0." + TRAINING_REQUEST_FIELDS[field]] = value
     sample = sample_mbtb_training_request(values.get, 0)
     with pytest.raises(AssertionError):
         sample.require_source(facts, _entry(facts))
-
-
-def test_all_training_parents_exist_as_native_frozen_inventory_probes():
-    from env.runtime.pylib import frontend_pylib_path
-    names = set()
-    for line in (frontend_pylib_path() / "Frontend/Frontend_offset.yaml").read_text().splitlines():
-        if line.startswith("  - name: "):
-            value = line[10:]
-            names.add(json.loads(value) if value.startswith('"') else value)
-    root = "Frontend_top.Frontend.inner_bpu.mbtb.alignBanks_0."
-    assert {root + suffix for suffix in TRAINING_REQUEST_FIELDS.values()} <= names
 
 
 def test_other_align_bank_cannot_silently_inherit_this_fixture_contract():

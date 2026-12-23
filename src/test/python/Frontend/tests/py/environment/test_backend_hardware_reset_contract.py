@@ -49,6 +49,15 @@ def _dirty_model():
 
 def test_reset_clears_all_transaction_state_preserving_bindings_config_and_statistics():
     model = _dirty_model()
+    model._reuse_commit_ptr_once = True
+    model.ibuf_full_streak = 30
+    model._current_ftq_max_offset = 31
+    model._current_ftq_observed_pending_target_pc = True
+    model._cycle_start_golden_pc = 0x80001234
+    model._cycle_start_golden_cursor = 200
+    model._recovery_commit_block_cycle = 99
+    model._last_driven_redirect_cycle = 99
+    model._empty_uncache_ftqs.add((0, 22))
     marker = object()
     model.dut = model.env = model.monitor = marker
     rng_state = model._rng.getstate()
@@ -59,6 +68,12 @@ def test_reset_clears_all_transaction_state_preserving_bindings_config_and_stati
     assert model.get_stats()["hardware_reset_count"] == 1
     assert model.pending_work_count() == 0
     assert model.backend_empty_for_dut() == 1
+    assert model._reuse_commit_ptr_once is False
+    assert model.ibuf_full_streak == 0
+    assert model._current_ftq_max_offset == -1
+    assert model._current_ftq_observed_pending_target_pc is False
+    assert model._recovery_commit_block_cycle == -1
+    assert model._empty_uncache_ftqs == set()
     for name in ("_ftq_start_pc_by_value", "_ftq_start_pc_cache", "_ftq_group_pc_history",
                  "_pc_group_occurrences", "_cfvec_queue",
                  "_current_ftq_seen_packets", "_pending_queue_resolve_indices"):
@@ -66,7 +81,8 @@ def test_reset_clears_all_transaction_state_preserving_bindings_config_and_stati
     for name in ("_pending_level0_target_pc", "_last_correct_cfi_context",
                  "_last_committed_correct_cfi_context", "_planned_commit_apply",
                  "_recovery_commit_block_ftq", "_last_driven_redirect_signature",
-                 "_skip_cfvec_until_cycle"):
+                 "_cycle_start_golden_pc", "_cycle_start_golden_cursor",
+                 "_last_driven_redirect_cycle", "_skip_cfvec_until_cycle"):
         assert getattr(model, name) is None, name
     assert model.current_frontend_observation() == BackendObservationSnapshot()
     assert model.dut is model.env is model.monitor is marker
@@ -90,24 +106,6 @@ def test_reset_is_one_epoch_per_assertion_and_first_ftq_zero_is_not_stale():
     model.on_hardware_reset(103)
     assert model.get_stats()["commit_count"] == 22
     assert model.get_stats()["hardware_reset_count"] == 2
-
-
-@pytest.mark.parametrize("name,dirty,clean", [
-    ("_reuse_commit_ptr_once", True, False),
-    ("ibuf_full_streak", 30, 0),
-    ("_current_ftq_max_offset", 31, -1),
-    ("_current_ftq_observed_pending_target_pc", True, False),
-    ("_cycle_start_golden_pc", 0x80001234, None),
-    ("_cycle_start_golden_cursor", 200, None),
-    ("_recovery_commit_block_cycle", 99, -1),
-    ("_last_driven_redirect_cycle", 99, None),
-    ("_empty_uncache_ftqs", {(0, 22)}, set()),
-])
-def test_reset_clears_auxiliary_epoch_state(name, dirty, clean):
-    model = BackendModel()
-    setattr(model, name, dirty)
-    model.on_hardware_reset(100)
-    assert getattr(model, name) == clean
 
 
 def test_fallback_commit_crosses_only_observed_empty_uncache_slot() -> None:

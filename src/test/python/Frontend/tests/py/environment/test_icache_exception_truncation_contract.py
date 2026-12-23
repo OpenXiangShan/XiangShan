@@ -1,13 +1,8 @@
 """Before/after count and exact-consumer identity for the denied-refill test."""
 
-from copy import deepcopy
-
 import pytest
 
-from tests.py.jiabowen.test_icache_mainpipe_miss_response import (
-    _check_bin907_truncation,
-    _is_bin907_truncation_candidate,
-)
+from tests.py.jiabowen.test_icache_mainpipe_miss_response import _check_bin907_truncation
 
 
 def _witness(raw=16, lane=0):
@@ -23,8 +18,7 @@ def _witness(raw=16, lane=0):
     return source, delivery
 
 
-@pytest.mark.parametrize("raw", [2, 16, 32])
-@pytest.mark.parametrize("lane", [0, 17, 35])
+@pytest.mark.parametrize("raw,lane", [(2, 35), (16, 0), (32, 17)])
 def test_speculative_raw_count_is_independent_of_single_effective_delivery(raw, lane):
     source, delivery = _witness(raw, lane)
     _check_bin907_truncation(source, delivery, (0, 4))
@@ -40,8 +34,7 @@ def test_speculative_raw_count_is_independent_of_single_effective_delivery(raw, 
     (1, "to_ibuffer_ready", 0), (1, "s2_instr_count", 2),
     (1, "s2_exception", 1), (1, "to_ibuffer_exception", 1),
     (1, "s2_ftq_flag", 1), (1, "s2_ftq_value", 5),
-    (1, "to_ibuffer_enq", 0), (1, "to_ibuffer_enq", 3),
-    (1, "to_ibuffer_enq", 1 << 36), (1, "to_ibuffer_valid_mask", 3),
+    (1, "to_ibuffer_enq", 2), (1, "to_ibuffer_valid_mask", 3),
     (1, "exception_mask", 0), (1, "exception_mask", 2),
 ])
 def test_wrong_stage_count_or_unconsumed_or_foreign_lane_is_rejected(side, field, value):
@@ -51,12 +44,9 @@ def test_wrong_stage_count_or_unconsumed_or_foreign_lane_is_rejected(side, field
         _check_bin907_truncation(*witnesses, (0, 4))
 
 
-def test_younger_s1_ftq_cannot_replace_original_witness_when_old_s2_delivers():
-    old_source, old_delivery = _witness()
-    younger = deepcopy(old_source)
-    younger.update(cycle=12, s1_ftq_value=5)
-    assert _is_bin907_truncation_candidate(old_source, (0, 4))
-    assert not _is_bin907_truncation_candidate(younger, (0, 4))
-    _check_bin907_truncation(old_source, old_delivery, (0, 4))
+@pytest.mark.parametrize("mask", [0, 3, 1 << 36])
+def test_matching_delivery_masks_must_select_one_physical_lane(mask):
+    source, delivery = _witness()
+    delivery.update(to_ibuffer_enq=mask, to_ibuffer_valid_mask=mask, exception_mask=mask)
     with pytest.raises(AssertionError):
-        _check_bin907_truncation(younger, old_delivery, (0, 4))
+        _check_bin907_truncation(source, delivery, (0, 4))

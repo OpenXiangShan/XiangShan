@@ -80,13 +80,17 @@ def test_internal_only_reader_does_not_use_external_pin() -> None:
     assert read_first_signal(dut, ("pin",)) == 1
 
 
-@pytest.mark.parametrize("final_check", (False, True))
-@pytest.mark.parametrize("limit,arrival", [
-    (-1, -1), (-1, 0), (0, -1), (0, 0),
-    (1, -1), (1, 0), (1, 1),
-    (3, -1), (3, 0), (3, 1), (3, 2), (3, 3),
+@pytest.mark.parametrize("limit,arrival,final_check,success", [
+    (0, 0, False, False),
+    (0, 0, True, True),
+    (1, 0, False, True),
+    (3, -1, True, False),
+    (3, 2, False, True),
+    (3, 2, True, True),
+    (3, 3, False, False),
+    (3, 3, True, True),
 ])
-def test_polling_preserves_check_phase_and_final_boundary(final_check, limit, arrival) -> None:
+def test_polling_preserves_check_phase_and_final_boundary(final_check, limit, arrival, success) -> None:
     env = SimpleNamespace(current_cycle=0)
     checks = []
 
@@ -100,19 +104,21 @@ def test_polling_preserves_check_phase_and_final_boundary(final_check, limit, ar
 
     env.step = step
     wait = dut_support.run_until if final_check else dut_support.poll_until
-    end = max(limit, 0)
-    success = 0 <= arrival < end or final_check and arrival == end
     assert wait(env, reached, max_cycles=limit) is success
-    assert env.current_cycle == (arrival if success else end)
+    assert env.current_cycle == (arrival if success else limit)
     assert checks == list(range(env.current_cycle + int(success or final_check)))
 
 
-@pytest.mark.parametrize("stat,wait", (
-    ("req_count", dut_support._wait_for_req_delta),
-    ("resp_count", dut_support._wait_for_resp_delta),
-))
-@pytest.mark.parametrize("limit,delta", [(0, 0), (0, 1), (1, 0), (1, 1), (3, 0), (3, 1), (3, 3)])
-def test_delta_wait_steps_before_checking_and_keeps_final_read(stat, wait, limit, delta) -> None:
+@pytest.mark.parametrize("limit,delta,stat,wait,expected_reads,expected_count", [
+    (0, 1, "req_count", dut_support._wait_for_req_delta, [0, 0], 3),
+    (1, 0, "req_count", dut_support._wait_for_req_delta, [0, 1], 3),
+    (3, 1, "req_count", dut_support._wait_for_req_delta, [0, 1, 2], 4),
+    (3, 1, "resp_count", dut_support._wait_for_resp_delta, [0, 1, 2], 4),
+    (3, 3, "resp_count", dut_support._wait_for_resp_delta, [0, 1, 2, 3, 3], 4),
+])
+def test_delta_wait_steps_before_checking_and_keeps_final_read(
+    limit, delta, stat, wait, expected_reads, expected_count,
+) -> None:
     env = SimpleNamespace(current_cycle=0)
     reads = []
 
@@ -125,18 +131,14 @@ def test_delta_wait_steps_before_checking_and_keeps_final_read(stat, wait, limit
 
     env.step = step
     result = wait(env, SimpleNamespace(get_stats=stats), delta=delta, max_cycles=limit)
-    reached = next((cycle for cycle in range(1, limit + 1) if cycle // 2 >= delta), None)
-    end = reached if reached is not None else limit
-    assert env.current_cycle == end
-    assert result == 3 + end // 2
-    assert reads == [0, *range(1, end + 1), *([] if reached is not None else [end])]
+    assert env.current_cycle == expected_reads[-1]
+    assert result == expected_count
+    assert reads == expected_reads
 
 
-@pytest.mark.parametrize("limit,arrival", [
-    (0, -1), (0, 0), (1, -1), (1, 0), (1, 1), (3, -1), (3, 0), (3, 1), (3, 3),
-])
+@pytest.mark.parametrize("limit,arrival", [(3, -1), (3, 3)])
 def test_uncache_a_valid_wait_includes_final_check(limit, arrival) -> None:
-    valid = SimpleNamespace(value=int(arrival == 0))
+    valid = SimpleNamespace(value=0)
     address = 0x8040_0000
     env = SimpleNamespace(
         current_cycle=0,
@@ -146,8 +148,9 @@ def test_uncache_a_valid_wait_includes_final_check(limit, arrival) -> None:
 
     def step(cycles):
         env.current_cycle += cycles
-        valid.value = int(arrival >= 0 and env.current_cycle >= arrival)
+        valid.value = 1
+        env.uncache_if.a_bits_address.value = address if env.current_cycle == arrival else address + 8
 
     env.step = step
-    assert uncache_scenarios._wait_for_uncache_a_valid_addr(env, address, max_cycles=limit) is (0 <= arrival <= limit)
-    assert env.current_cycle == (arrival if 0 <= arrival <= limit else limit)
+    assert uncache_scenarios._wait_for_uncache_a_valid_addr(env, address, max_cycles=limit) is (arrival == limit)
+    assert env.current_cycle == limit

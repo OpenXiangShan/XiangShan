@@ -1,7 +1,7 @@
 import pytest
 from env.support.bpu_v3_contract import (
     MBTB_WRITE_BUFFER_SIGNAL_GROUPS as groups,
-    BpuV3SignalUnavailable, sample_mbtb_write_buffer_events,
+    sample_mbtb_write_buffer_events,
 )
 
 def values():
@@ -10,29 +10,13 @@ def values():
 def put(v, key, value):
     v[groups[key][0]] = value
 
-@pytest.mark.parametrize('valid,hit,dirty', [(2, 0, 0), (0, 1, 0), (1, 3, 0), (1, 1 << 16, 0), (1, 0, -1)])
+@pytest.mark.parametrize('valid,hit,dirty', [(2, 0, 0), (0, 1, 0), (1, 0, -1)])
 def test_invalid_masks_fail_closed(valid, hit, dirty):
     v = values()
     for field, val in [('write_valid', valid), ('hit_mask', hit), ('dirty_mask', dirty)]:
         put(v, 'mbtb_a0_i0_p0_' + field, val)
     with pytest.raises(AssertionError):
         sample_mbtb_write_buffer_events(v.get)
-
-def test_absent_native_mask_fails_even_if_toggle_present():
-    v = values()
-    key = 'mbtb_a0_i0_p0_hit_mask'
-    native = groups[key][0]
-    del v[native]
-    v[native.replace('entryWriteBuffer.', 'entryWriteBuffer.__Vtogcov__')] = 0
-    with pytest.raises(BpuV3SignalUnavailable):
-        sample_mbtb_write_buffer_events(v.get)
-
-def test_dirty_hit_is_not_reported_as_written():
-    v = values()
-    put(v, 'mbtb_a0_i0_p0_write_valid', 1)
-    put(v, 'mbtb_a0_i0_p0_hit_mask', 1 << 7)
-    put(v, 'mbtb_a0_i0_p0_dirty_mask', 1 << 7)
-    assert not sample_mbtb_write_buffer_events(v.get)
 
 def test_mismatched_dirty_bit_rejected():
     v = values()

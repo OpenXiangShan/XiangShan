@@ -49,11 +49,16 @@ def test_optins_deterministic_fully_serialized_and_named(family,kwargs):
     assert expected in {r.event for r in scenario.required_events}
 
 
-def test_site_patterns_are_per_site_and_layout_rng_independent():
-    assert 0<site8_pattern(0xA55A,0,0)<255
-    assert len({site8_pattern(0xA55A,0,i) for i in range(16)})>1
-    # This proves deterministic different values in this fixed test, not statistical independence.
-    assert site8_pattern(0xA55A,0,0)==site8_pattern(0xA55A,0,0)
+def test_site_patterns_vary_by_seed_ordinal_and_site():
+    def patterns(seed, ordinal):
+        return [site8_pattern(seed, ordinal, i) for i in range(16)]
+
+    baseline = patterns(0xA55A, 0)
+    assert all(0 < value < 255 for value in baseline)
+    assert len(set(baseline)) > 1
+    assert patterns(0xA55B, 0) != baseline
+    assert patterns(0xA55A, 1) != baseline
+    assert patterns(0xA55A, 0) == baseline
 
 
 TOOLS=('riscv64-unknown-elf-gcc','riscv64-unknown-elf-objcopy','riscv64-unknown-elf-objdump')

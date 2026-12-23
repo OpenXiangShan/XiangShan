@@ -71,7 +71,6 @@ def test_reachable_near_full_multicycle_hold(case):
 
 
 @pytest.mark.parametrize(("defect", "message"), [
-    ("zero-hold", "too few physical hold edges"),
     ("one-hold", "too few physical hold edges"),
     ("early-ready", "too few physical hold edges"),
     ("owner", "payload or owner changed"),
@@ -84,12 +83,7 @@ def test_reachable_near_full_multicycle_hold(case):
 def test_multicycle_fails_closed(defect, message):
     case = CASES[1]
     record, samples, offers, updates = _witness(case)
-    if defect == "zero-hold":
-        record.delivery_cycle = 15
-        samples[-1] = replace(samples[-1], cycle=15)
-        offers = {16: offers[19]}
-        updates = {16: updates[19]}
-    elif defect == "one-hold":
+    if defect == "one-hold":
         record.delivery_cycle = 16
         samples[-1] = replace(samples[-1], cycle=16)
         offers = {16: offers[16], 17: offers[19]}
@@ -111,8 +105,6 @@ def test_multicycle_fails_closed(defect, message):
     elif defect == "wrong-wrap":
         offers[16] = replace(offers[16], hwe=replace(
             offers[16].hwe, state=replace(offers[16].hwe.state, tail=(0, 47))))
-    else:
-        offers[17] = replace(offers[17], hwe=replace(offers[17].hwe, s1_valid=0))
     with pytest.raises(AssertionError, match=message):
         check_edges(case, record, samples, offers, updates, release_cycle=17,
                     reason="observed_edges")

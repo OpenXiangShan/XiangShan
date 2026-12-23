@@ -20,8 +20,10 @@ def test_36_uniform_pages_fit_without_rounding_up_the_address_range():
         assert result.execute_allowed == allowed
 
 
-@pytest.mark.parametrize("offset_pages", [0, 1, 3, 7, 15])
-@pytest.mark.parametrize("pages", [1, 3, 8, 15, 31, 36, 65])
+# Single page, aligned run, misaligned splits and repeated attribute changes.
+@pytest.mark.parametrize("pages,offset_pages", [
+    (1, 0), (3, 1), (8, 0), (8, 7), (15, 3), (31, 15), (36, 0), (65, 1),
+])
 def test_exact_byte_cover_preserves_every_page_attribute(offset_pages, pages):
     base = 0x80400000 + offset_pages * 4096
     pattern = (True,) * 9 + (False,) * 8

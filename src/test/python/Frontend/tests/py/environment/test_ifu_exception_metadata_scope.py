@@ -104,10 +104,8 @@ def test_satp_diagnostic_uses_scope_and_preserves_context_checks(monkeypatch):
 
 
 @pytest.mark.parametrize("stem", [
-    "io_toIBuffer_bits_valid", "io_toIBuffer_bits_exceptionMask",
-    "s2_fetchBlock_0_valid", "s2_fetchBlock_1_valid", "s2_icacheMeta_1_exception_value",
-    "s2_alignedInstrVec_0_blockSel", "s2_alignedInstrVec_0_isCrossBlockInstr",
-    "io_toIBuffer_bits_ftqPtr_0_flag", "io_toIBuffer_bits_ftqPtr_0_value",
+    "io_toIBuffer_bits_exceptionMask", "s2_icacheMeta_1_exception_value",
+    "io_toIBuffer_bits_ftqPtr_0_value",
 ])
 def test_capture_requires_new_scope_probes_before_interpreting_payload(stem):
     from types import SimpleNamespace
@@ -115,19 +113,15 @@ def test_capture_requires_new_scope_probes_before_interpreting_payload(stem):
 
     observers = []
 
-    class Coverage:
-        def _try_read_dut_signal(self, dut, path):
-            if path.endswith(stem):
-                return None
-            return 1
+    def get_internal_signal(path):
+        # Make lane 0 effective and hide every alias of the requested probe.
+        return None if path.endswith(stem) else SimpleNamespace(value=1)
 
     env = SimpleNamespace(
-        dut=SimpleNamespace(reset=SimpleNamespace(value=0)),
-        functional_coverage=Coverage(), register_cycle_observer=observers.append,
+        dut=SimpleNamespace(reset=SimpleNamespace(value=0), GetInternalSignal=get_internal_signal),
+        register_cycle_observer=observers.append,
     )
-    # The collector must fail if every native alias returns unreadable.
-    # _read_ifu_internal_with_path must not synthesize a default zero.
     records = diagnostic._capture_metadata(env)
-    with pytest.raises(AssertionError, match="missing_metadata_probe"):
+    with pytest.raises(AssertionError, match=f"'missing_metadata_probe': '{stem}'"):
         observers[0](10, env)
     assert records == []

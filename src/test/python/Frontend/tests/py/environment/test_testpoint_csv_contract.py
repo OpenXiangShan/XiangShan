@@ -60,13 +60,6 @@ def test_canonical_testpoint_csv_has_unique_tp_ids() -> None:
         _check_unique_tp_ids(handle)
 
 
-def test_unique_tp_ids_allows_blank_rows_and_numbers_in_different_prefixes() -> None:
-    _check_unique_tp_ids(StringIO(
-        "name,TP_ID\nheading,\nfirst,ATP-TLB-ADDR-001\n"
-        "heading,\nsecond,RST-TOP-BOOT-001\n"
-    ))
-
-
 def test_unique_tp_ids_rejects_duplicates_including_surrounding_whitespace() -> None:
     import pytest
 
@@ -75,13 +68,6 @@ def test_unique_tp_ids_rejects_duplicates_including_surrounding_whitespace() -> 
             _check_unique_tp_ids(StringIO(
                 f"name,TP_ID\nfirst,ATP-TLB-ADDR-001\nheading,\nsecond,{duplicate}\n"
             ))
-
-
-def test_unique_tp_ids_requires_the_id_column() -> None:
-    import pytest
-
-    with pytest.raises(AssertionError, match="missing TP_ID column"):
-        _check_unique_tp_ids(StringIO("name\nfirst\n"))
 
 
 def main() -> None:

@@ -34,9 +34,11 @@ def test_vbtb_feedback_uses_physical_bank_last_slot_and_selected_way():
     valid = _sample(s3_fire=1, taken_9=1, s3_jump_9=1, a1_selected=1 << 13,
                     a1_pred_valid=1, a1_pred_way=13)
     check_vbtb_cycle(valid)
-    wrong = replace(valid, values={**valid.values, "taken_9": 0, "taken_8": 1})
-    with pytest.raises(AssertionError, match="taken"):
-        check_vbtb_cycle(wrong)
+    with pytest.raises(AssertionError, match="final taken feedback"):
+        check_vbtb_cycle(_sample(taken_8=1, s3_jump_8=1, a1_selected=1 << 13,
+                                a1_pred_valid=1, a1_pred_way=13))
+    with pytest.raises(AssertionError, match="predTouch selected way"):
+        check_vbtb_cycle(replace(valid, values={**valid.values, "a1_pred_way": 12}))
 
 
 def test_vbtb_meta_must_follow_same_selected_s2_prediction():
@@ -117,7 +119,8 @@ def test_all_ten_results_are_required_and_tail_taken_is_not_lost(slot):
     values[BPU_V3_SIGNAL_GROUPS["s3_valid"][0]] = 1
     values[BPU_V3_SIGNAL_GROUPS[f"s3_taken_mask_{slot}"][0]] = 1
     sample = sample_bpu_v3_cycle(values.get, require_native=True)
-    assert len(sample.s3_taken_mask) == BTB_RESULT_ENTRIES == 10
+    assert BTB_RESULT_ENTRIES == 10
+    assert sample.s3_taken_mask == tuple(int(index == slot) for index in range(10))
     assert not sample.is_all_not_taken_candidate
 
 

@@ -4,11 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from env.funcov.py.ifu.cacheable_pipeline_funcov import _native_signal_names
-from tests.py.jiabowen.test_ifu_nc_dual_suppression_v3_dut import (
-    _candidate_paths,
-    _read_native_paths,
-)
+from tests.py.jiabowen.test_ifu_nc_dual_suppression_v3_dut import _read_native_paths
 
 
 class Recorder:
@@ -30,10 +26,7 @@ _CASES = {
     ),
     "s0_fire": (
         "Frontend_top.Frontend.inner_icache.mainPipe.s0_fire",
-        (
-            "Frontend_top.Frontend.inner_icache.mainPipe.s0_fire",
-            "inner_icache.mainPipe.s0_fire",
-        ),
+        "inner_icache.mainPipe.s0_fire",
     ),
     "s0_valid": (
         "Frontend_top.Frontend.inner_ifu.__Vtogcov__s0_fetchBlock_0_valid",
@@ -42,47 +35,31 @@ _CASES = {
 }
 
 
+def _shadow_path(original):
+    return original if "__Vtogcov__" in original else original.replace(".mainPipe.", ".mainPipe.__Vtogcov__")
+
+
 @pytest.mark.parametrize("case", _CASES)
 def test_trained_nc_consumer_uses_2958_native_when_shadow_disagrees(case):
     original, native = _CASES[case]
-    native_paths = native if isinstance(native, tuple) else (native,)
-    values = {path: 1 for path in native_paths}
-    values.setdefault(original, 0)
-    recorder = Recorder(values)
+    recorder = Recorder({native: 1, _shadow_path(original): 0})
 
     value, paths = _read_native_paths(recorder, (original,))
     assert value == 1
-    assert set(paths) == set(native_paths)
+    assert paths == {native: 1}
     assert all("__Vtogcov__" not in path for path in recorder.read_paths)
 
 
 @pytest.mark.parametrize("case", ("req_ready", "s0_fire"))
 def test_trained_nc_consumer_never_accepts_shadow_only(case):
     original, _ = _CASES[case]
-    shadow = original.replace(
-        ".inner_icache.", ".inner_icache.__Vtogcov__", 1
-    )
-    if shadow == original:
-        shadow = original.replace(
-            ".inner_ifu.", ".inner_ifu.__Vtogcov__", 1
-        )
-
     with pytest.raises(AssertionError, match="missing_native_probe"):
-        _read_native_paths(Recorder({shadow: 1}), (original,))
+        _read_native_paths(Recorder({_shadow_path(original): 1}), (original,))
 
 
 def test_trained_nc_consumer_rejects_semantic_alias_disagreement():
-    original = "Frontend_top.Frontend.inner_icache.mainPipe.s0_fire"
-    paths = _candidate_paths((original,))
-    assert len(paths) == 2
-
+    original, alias = _CASES["s0_fire"]
+    values = {original: 1, alias: 1}
+    assert _read_native_paths(Recorder(values), (original,)) == (1, values)
     with pytest.raises(AssertionError, match="native_alias_disagreement"):
-        _read_native_paths(Recorder({paths[0]: 1, paths[1]: 0}), (original,))
-
-
-def test_trained_nc_candidates_do_not_include_toggle_storage():
-    for original, _ in _CASES.values():
-        assert all(
-            "__Vtogcov__" not in path
-            for path in _native_signal_names((original,))
-        )
+        _read_native_paths(Recorder({original: 1, alias: 0}), (original,))

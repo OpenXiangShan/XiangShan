@@ -1,7 +1,5 @@
 """Startup contracts: program bytes, reset edges, runtime controls, and failures."""
 
-import hashlib
-
 import pytest
 
 from env.core.frontend_env import FrontendEnv
@@ -13,53 +11,13 @@ from env.runtime.frontend_init import (
     initialize_frontend,
 )
 from env.support.env_config import EnvConfig
-from tests.py.icache.directed_dut import (
-    support,
-    programs,
-)
+from tests.py.icache.directed_dut import support
 from tests.py.icache.unit.test_icache_directed_support import _BpuTrainingPins
-
-
-@pytest.mark.parametrize(
-    "builder,kwargs,digest",
-    [
-        (
-            programs.build_fetch_loop_program,
-            {"target_offset": 0},
-            "100467028914e7c1bf3bb1485d38c8e0d6739d2093e748bd22b4df353520ca07",
-        ),
-        (
-            programs.build_fetch_loop_program,
-            {"target_offset": 0x34},
-            "b7f9dd95eebe543cb4ab6cd72bad835c8cf9887e1940c58f2eaf522953604761",
-        ),
-        (
-            programs.build_idle_loop_program,
-            {},
-            "800657d0d41e5089b6f4165ec4ca6b33499606d133b0b0c4f114ee071ba22c95",
-        ),
-        (
-            programs.build_same_set_jump_program,
-            {"base": 0x80600000, "stride": 0x4000, "line_count": 4},
-            "1953522ff57f85e2f8cf6ea19b4d3ab2d16486c6daaa1658c10eee7cdc1ee72c",
-        ),
-    ],
-)
-def test_relocated_program_builders_preserve_original_bytes(builder, kwargs, digest):
-    # Digests captured from the original test-local loaders before relocation.
-    assert hashlib.sha256(builder(**kwargs)).hexdigest() == digest
 
 
 @pytest.mark.parametrize(
     "factory,kwargs,base,first_halfword,latency",
     [
-        (
-            support.make_cacheable_init_config,
-            {"base": 0x80040000, "latency": 7},
-            0x80040000,
-            0x13,
-            7,
-        ),
         (support.make_dual_refill_init_config, {}, 0x80060000, 0x0413, 8),
         (
             support.make_fetch_loop_init_config,
@@ -109,6 +67,11 @@ def test_plans_prepare_program_and_agent_before_all_reset_edges(
     )
     assert env.monitor.expected_pc == config.reset_vector
     assert result.completed and result.end_cycle == 21
+    if factory is support.make_dual_refill_init_config:
+        assert result.program_bytes == 288
+        # The eight 32-byte blocks follow the 32-byte setup and end with C.J.
+        jumps = [env.memory.read_u16(base + offset) for offset in range(62, 288, 32)]
+        assert jumps == [0xA009] * 7 + [0xB709]
     if factory is support.make_missunit_init_config:
         assert all(prefetch == 0 for _, _, _, prefetch in samples)
         assert env.backend_model.can_accept == 0

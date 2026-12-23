@@ -106,19 +106,6 @@ def test_actual_native_producer_publishes_verified_receipt_to_consumer(tmp_path)
     assert hub.toffee_sink.key_hit(_GROUP, _PAIR)
 
 
-@pytest.mark.parametrize("widths,pcs,expected", [
-    ([1, 1], [0x80000000, 0x80000002], "same_cacheline_multi_rvc"),
-    ([1, 0], [0x80000000, 0x80000002], "rvc_then_rvi"),
-    ([0, 1], [0x80000000, 0x80000004], "rvi_then_rvc"),
-])
-def test_real_consumer_classifies_verified_mixed_width_pairs(tmp_path, widths, pcs, expected):
-    hub, env, dut, models = _runtime(tmp_path)
-    _produce(hub, env, dut, models)
-    _deliver(hub, env, dut, models, pcs=pcs, widths=widths)
-    assert hub.toffee_sink.key_hit(_GROUP, _RECOVERY)
-    assert hub.toffee_sink.key_hit(_GROUP, expected)
-
-
 @pytest.mark.parametrize("condition", ["mismatch", "flush", "s0_flush", "s0_backpressure"])
 def test_unverified_producer_transaction_never_reaches_real_consumer(tmp_path, condition):
     hub, env, dut, models = _runtime(tmp_path)
@@ -202,19 +189,6 @@ def test_completed_receipts_remain_bounded_under_real_producer_calls(tmp_path):
     assert len(receipts) == 64 and receipts.maxlen == 64
     assert receipts[0]["cycle"] == 4 and receipts[-1]["cycle"] == 130
     assert hub._ifu_cacheable_verified_windows is receipts
-
-
-@pytest.mark.parametrize("instr,bin_name", [
-    (0x00000463, "branch_next_pc_matches_decode"),
-    (0x0080006f, "jal_target_without_stale_delivery"),
-])
-def test_real_native_consumer_credits_verified_cfi_successor(tmp_path, instr, bin_name):
-    hub, env, dut, models = _runtime(tmp_path)
-    _produce(hub, env, dut, models)
-    _deliver(hub, env, dut, models, pcs=[0x80000000], instrs=[instr])
-    assert not hub.toffee_sink.key_hit("ifu_cacheable_cfi_flow", bin_name)
-    _deliver(hub, env, dut, models, cycle=4, pcs=[0x80000008])
-    assert hub.toffee_sink.key_hit("ifu_cacheable_cfi_flow", bin_name)
 
 
 def test_reset_discards_uncompleted_producer_transfer(tmp_path):

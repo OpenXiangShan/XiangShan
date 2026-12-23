@@ -4,10 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from env.funcov.native_toffee import EvaluateFlagRecorder
-from env.funcov.toffee_bridge import ToffeeCoverageSink
 from env.funcov.toffee_runtime import create_toffee_runtime
-from env.funcov.runtime_context import default_pilot_csv_path
 from env.support import fold_pc
 from tests.py.jiabowen.test_ifu_compact_functional_coverage import _make_recorder
 
@@ -146,18 +143,6 @@ def test_native_hub_then_model_reset_replaces_shared_pending_state(tmp_path):
            to_valid=1, to_ready=1, to_enq=1, to_ftq_value=8,
            to_foldpc=fold_pc(0x8080))
     assert not hub.toffee_sink.key_hit("ifu_instruncache_owner_v3", "instruncache_leaf_011")
-
-
-def test_only_explicit_owner_fields_are_shared_and_unattached_sink_stays_strict(tmp_path):
-    hub, _env, _dut, model = _runtime(tmp_path)
-    wrapped = EvaluateFlagRecorder(model, {}, {})
-    wrapped._unrelated_native_state = "model-only"
-    assert model._unrelated_native_state == "model-only"
-    assert not hasattr(hub, "_unrelated_native_state")
-    assert not hasattr(hub.toffee_sink, "_unrelated_native_state")
-    sink = ToffeeCoverageSink.from_registry(default_pilot_csv_path())
-    with pytest.raises(AttributeError):
-        _ = sink._ifu_instr_uncache_owner_state
 
 
 @pytest.mark.parametrize("mode", ["absent", "unreadable"])

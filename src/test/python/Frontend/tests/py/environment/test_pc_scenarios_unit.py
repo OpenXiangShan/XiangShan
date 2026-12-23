@@ -671,7 +671,21 @@ def test_exception_entry_preserves_instruction_boundary(kind: str, offset: int) 
             assert (entry.pc + 2) & 0x3F == 0
 
 
-@pytest.mark.parametrize("original,expected_fault", (*_FAULT_CASES, *_PTE_PERMISSION_CASES))
+def _relocation_cases(cases):
+    # Translation faults and permissions with the same layout exercise the same address updates.
+    layouts = {}
+    for case in cases:
+        scenario = case.values[0]
+        layout = (
+            scenario.va % 0x8000, scenario.pa - scenario.va, scenario.page_count,
+            scenario.gpa is not None, scenario.ptw_req_ready_strategy,
+            len(scenario.pmp_entries), len(scenario.pma_entries), len(scenario.s1_sector_lanes),
+        )
+        layouts.setdefault(layout, case)
+    return tuple(layouts.values())
+
+
+@pytest.mark.parametrize("original,expected_fault", _relocation_cases((*_FAULT_CASES, *_PTE_PERMISSION_CASES)))
 def test_translation_fault_entry_keeps_fault_and_mapping(original, expected_fault, monkeypatch) -> None:
     entries = set()
     group = "pte-permission" if original.scenario_id.startswith("translation-pte-") else "fault"
@@ -779,7 +793,7 @@ def test_sfence_stage_entry_tracks_translation_and_permissions(monkeypatch) -> N
         assert len(entries) > 1
 
 
-@pytest.mark.parametrize("original,expected_fault", _TIMING_CASES)
+@pytest.mark.parametrize("original,expected_fault", _relocation_cases(_TIMING_CASES))
 def test_ptw_timing_entry_relocates_mapping_and_sector_lanes(monkeypatch, original, expected_fault) -> None:
     entries = set()
     for seed in range(1, 5):
@@ -804,7 +818,7 @@ def test_ptw_timing_entry_relocates_mapping_and_sector_lanes(monkeypatch, origin
     assert len(entries) > 1
 
 
-@pytest.mark.parametrize("original,expected_paths", _NORMAL_CASES)
+@pytest.mark.parametrize("original,expected_paths", _relocation_cases(_NORMAL_CASES))
 def test_normal_entry_preserves_page_offset_permissions_and_lanes(monkeypatch, original, expected_paths) -> None:
     entries = set()
     for seed in range(1, 5):

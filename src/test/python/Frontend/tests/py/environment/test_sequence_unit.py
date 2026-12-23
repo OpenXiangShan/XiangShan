@@ -62,15 +62,15 @@ class _InjectRedirectBackendModel:
 
 
 class _InjectRedirectEnv:
-    def __init__(self) -> None:
+    def __init__(self, pcs: list[int]) -> None:
+        self._pcs = iter(pcs)
         self.monitor = _RedirectMonitor()
         self.backend_model = _InjectRedirectBackendModel()
         self.dut = _NoRawDutAccess()
 
     def step(self, cycles: int) -> int:
         assert int(cycles) == 1
-        if self.backend_model.target_pc is not None:
-            self.monitor._pcs.append(int(self.backend_model.target_pc))
+        self.monitor._pcs.append(next(self._pcs))
         return 1
 
 
@@ -114,6 +114,7 @@ def test_golden_trace_reset_rejects_out_of_range_cursor() -> None:
 
 class _StagnantGoldenTraceEnv:
     def __init__(self) -> None:
+        self.steps = 0
         self.dut = _NoRawDutAccess()
         self.monitor = SimpleNamespace(get_errors=lambda: [])
         self.backend_model = SimpleNamespace(
@@ -124,6 +125,7 @@ class _StagnantGoldenTraceEnv:
 
     def step(self, cycles: int) -> int:
         assert int(cycles) == 1
+        self.steps += 1
         return 1
 
 
@@ -167,31 +169,33 @@ class _GoldenTraceTargetCursorEnv:
 
 
 def test_check_pc_sequence_uses_monitor_observations_without_raw_dut_peeks():
-    env = _CheckPcEnv([0x80000000, 0x80000004])
+    first, second, other = 0x80000000, 0x80000004, 0x80000008
+    sequence = CheckPcSequence(
+        expectation=PcSequenceExpectation(expected_pcs=(first, second), max_cycles=3)
+    )
 
-    matched = CheckPcSequence(
-        expectation=PcSequenceExpectation(expected_pcs=(0x80000000, 0x80000004), max_cycles=4)
-    ).run(env)
-
-    assert matched is True
+    assert sequence.run(_CheckPcEnv([first, other, second])) is True
+    assert sequence.run(_CheckPcEnv([second, first])) is False
+    assert sequence.run(_CheckPcEnv([first])) is False
+    assert sequence.run(_CheckPcEnv([first, other, other, second])) is False
 
 
 def test_inject_redirect_sequence_uses_monitor_recent_pcs_without_raw_dut_peeks():
-    env = _InjectRedirectEnv()
-
-    observed = InjectRedirectSequence(
+    env = _InjectRedirectEnv([0x80000000, 0x80000080])
+    sequence = InjectRedirectSequence(
         txn=RedirectTxn(target_pc=0x80000080, reason="unit-test", max_cycles=2),
-    ).run(env)
+    )
 
-    assert observed is True
-    assert env.monitor.recent_pcs()[-1] == 0x80000080
+    assert sequence.run(env) is True
+    assert env.monitor.recent_pcs() == [0x80000000, 0x80000080]
+    assert env.backend_model.target_pc == 0x80000080
     assert env.backend_model.delay_cycles is None
+    assert sequence.run(_InjectRedirectEnv([0x80000000, 0x80000004, 0x80000080])) is False
 
 
 def test_inject_redirect_sequence_uses_source_bound_redirect_when_requested():
-    env = _InjectRedirectEnv()
-
-    observed = InjectRedirectSequence(
+    env = _InjectRedirectEnv([0x80000020, 0x80000100])
+    sequence = InjectRedirectSequence(
         txn=RedirectTxn(
             target_pc=0x80000100,
             reason="instruction-page-fault-trap",
@@ -207,9 +211,10 @@ def test_inject_redirect_sequence_uses_source_bound_redirect_when_requested():
             ftq_idx_ahead_value=10,
             max_cycles=2,
         ),
-    ).run(env)
+    )
 
-    assert observed is True
+    assert sequence.run(env) is True
+    assert env.monitor.recent_pcs() == [0x80000020, 0x80000100]
     assert env.backend_model.source_kwargs == {
         "source_pc": 0x80000020,
         "source_ftq_flag": 1,
@@ -227,14 +232,7 @@ def test_inject_redirect_sequence_uses_source_bound_redirect_when_requested():
         "ftq_idx_ahead_flag": 0,
         "ftq_idx_ahead_value": 10,
     }
-
-
-def test_run_until_golden_trace_complete_uses_monitor_and_backend_model_contracts_only():
-    env = _GoldenTraceEnv()
-
-    result = RunUntilGoldenTraceCompleteSequence(max_cycles=2).run(env)
-
-    assert result.completed is True
+    assert sequence.run(_InjectRedirectEnv([0x80000020, 0x80000024])) is False
 
 
 def test_run_until_golden_trace_complete_prints_cycle_progress_checkpoint(capsys):
@@ -251,7 +249,11 @@ def test_run_until_golden_trace_complete_stops_on_stagnant_cursor_limit():
 
     result = RunUntilGoldenTraceCompleteSequence(max_cycles=100, stagnant_cycles_limit=3).run(env)
 
+    assert result.ok is False
     assert result.completed is False
+    assert result.status == "stagnant_limit"
+    assert result.cursor == 0
+    assert env.steps == result.cycles_run == 3
 
 
 def test_run_until_golden_trace_complete_ignores_post_trace_tail_work():
@@ -271,7 +273,8 @@ def test_run_until_golden_trace_complete_stops_at_target_cursor_without_completi
     assert result.ok is True
     assert result.completed is False
     assert result.status == "cursor_target"
-    assert result.cursor >= 2
+    assert result.cursor == 2
+    assert env.steps == result.cycles_run == 2
 
 
 def test_load_golden_trace_sequence_passes_start_index_through() -> None:

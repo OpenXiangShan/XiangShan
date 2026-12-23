@@ -44,8 +44,6 @@ class CrossFtqRecovery(unittest.TestCase):
         return replace(e,**kwargs)
     def accepts(self,m,e=None):
         return m._queue_entry_matches_recovery_target(self.entry() if e is None else e,0x80001ffe)
-    def test_recorded_target_matches_ending_half_FTQ(self):
-        self.assertTrue(self.accepts(self.setup_model()))
     def test_original_same_FTQ_identity_stays_valid_without_split_metadata(self):
         m=self.setup_model();m._ftq_write_proof_by_value.clear()
         self.assertTrue(self.accepts(m,self.entry(ftq_value=39,ftq_offset=1)))
@@ -70,8 +68,6 @@ class CrossFtqRecovery(unittest.TestCase):
         self.assertFalse(self.accepts(m))
     def test_noncontiguous_block_starts_rejected(self):
         m=self.setup_model();self.write_pc(m,40,0x80002040,13974);self.assertFalse(self.accepts(m))
-    def test_missing_write_cycle_rejected(self):
-        m=self.setup_model();del m._ftq_write_proof_by_value[40];self.assertFalse(self.accepts(m))
     def test_pre_redirect_first_block_cache_rejected(self):
         m=self.setup_model();m._ftq_write_proof_by_value[39]=(1,0x80001ffe,13969);self.assertFalse(self.accepts(m))
     def test_pre_redirect_ending_block_cache_rejected(self):

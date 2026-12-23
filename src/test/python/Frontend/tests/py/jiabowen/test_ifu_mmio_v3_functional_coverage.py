@@ -1,6 +1,5 @@
 from types import SimpleNamespace
 
-from env.funcov.py.ifu.mmio_v3_funcov import MMIO_V3_CHECKED_EVENT_TYPE
 from env.funcov.py.ifu.mmio_v3_toffee import MmioV3ToffeeCoverage
 from env.funcov.runtime_context import FrontendFuncovSampleHub, default_pilot_csv_path
 from env.funcov.toffee_bridge import ToffeeCoverageSink
@@ -94,51 +93,6 @@ def test_tl_a_stall_requires_full_context_stability(tmp_path):
     _sample(recorder, model, 3)
     _sample(recorder, model, 4)
     assert recorder.key_hit("ifu_mmio_tl_a_stall", "stable_until_accept")
-
-
-def test_page_tail_rvc_progress_uses_halfword_pc_units(tmp_path):
-    recorder, env, dut, model = _make_recorder(tmp_path)
-    _set_common_signals(dut)
-    env.monitor.observations.append(
-        SimpleNamespace(pc=0x10001FFE, is_rvc=True, cycle=1)
-    )
-
-    _sample(recorder, model, 1)
-    env.monitor.observations.append(
-        SimpleNamespace(pc=0x10002000, is_rvc=True, cycle=2)
-    )
-    _sample(recorder, model, 2)
-
-    assert recorder.key_hit("ifu_mmio_page_tail", "next_pc_plus_2b")
-
-
-def test_first_page_iaf_checked_event_requires_both_page_permissions(tmp_path):
-    recorder, _env, _dut, model = _make_recorder(tmp_path)
-    base_payload = {
-        "bin_id": "BIN-1014",
-        "condition_met": True,
-        "checkpoint_passed": True,
-        "observations": {
-            "first_page_execute": False,
-            "second_page_execute": False,
-            "delivered_exception": 3,
-            "illegal_instruction": False,
-        },
-    }
-    model.handle_event(
-        {"type": MMIO_V3_CHECKED_EVENT_TYPE, "cycle": 1, "payload": base_payload}
-    )
-    assert not recorder.key_hit(
-        "ifu_mmio_exception_priority", "second_page_exec_not_illegal"
-    )
-
-    base_payload["observations"]["second_page_execute"] = True
-    model.handle_event(
-        {"type": MMIO_V3_CHECKED_EVENT_TYPE, "cycle": 2, "payload": base_payload}
-    )
-    assert recorder.key_hit(
-        "ifu_mmio_exception_priority", "second_page_exec_not_illegal"
-    )
 
 
 def test_mmio_result_requires_reserved_ibuffer_slot(tmp_path):

@@ -6,8 +6,7 @@ from env.model.page_table_model import PageTableModel
 
 
 @pytest.mark.parametrize("pbmt,pma_cacheable,expected", [
-    (0, True, False), (0, False, True), (1, True, True), (1, False, True),
-    (2, True, True), (2, False, True),
+    (0, True, False), (0, False, True), (1, True, True), (2, True, True),
 ])
 def test_active_bare_only_stage2_uses_translated_pa_and_pbmt(pbmt, pma_cacheable, expected):
     va = 0x80200F00

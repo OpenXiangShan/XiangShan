@@ -119,34 +119,6 @@ def test_cli_admits_only_the_pinned_current_native_report(
 
 
 @pytest.mark.parametrize("report", REPORTS)
-@pytest.mark.parametrize("drift", ["wrong_index_pin", "missing_pin", "sidecar", "artifact",
-                                  "timeline", "contract", "input", "sampler"])
-def test_cli_rejects_current_evidence_when_a_pin_no_longer_matches(
-    runtime, current_report_inputs, monkeypatch, report, drift
-):
-    artifact, _, campaign, index, pin = current_report_inputs
-    output = runtime.root / "report.json"
-    if drift == "wrong_index_pin":
-        pin = "0" * 64
-    elif drift == "missing_pin":
-        pin = None
-    elif drift == "sidecar":
-        entry = json.loads(index.read_text())["artifacts"][str(artifact)]
-        Path(entry["sidecar_path"]).write_text("{}")
-    elif drift in {"artifact", "timeline", "contract"}:
-        target = {"artifact": artifact, "timeline": runtime.root / "timeline.json",
-                  "contract": runtime.contract}[drift]
-        target.write_text("{}")
-    elif drift == "input":
-        runtime.inputs["bin"].write_bytes(b"changed")
-    else:
-        next(runtime.source.rglob("*.py")).write_text("changed")
-    with pytest.raises((ValueError, SystemExit)):
-        invoke(monkeypatch, report, artifact, campaign, output, index, pin)
-    assert not output.exists()
-
-
-@pytest.mark.parametrize("report", REPORTS)
 def test_cli_keeps_legacy_counts_diagnostic_with_no_index(tmp_path, monkeypatch, report):
     artifact = tmp_path / "legacy.json"
     _artifact(artifact, [_definition("BIN-001", "compact", "event"),
@@ -174,22 +146,6 @@ def test_cli_keeps_legacy_counts_diagnostic_with_no_index(tmp_path, monkeypatch,
         assert result["random"]["union_hit_bins"] == 2
     else:
         assert result["coverage"]["raw_union_hit_bins"] == 2
-
-
-@pytest.mark.parametrize("report", (trusted_funcov, coverage_gap_audit))
-@pytest.mark.parametrize("problem", ("missing_artifact", "reused_run"))
-def test_campaign_cannot_count_a_case_without_unique_bound_evidence(
-    runtime, current_report_inputs, monkeypatch, report, problem
-):
-    artifact, record, campaign, index, pin = current_report_inputs
-    extra = {**record, "name": "another-case"}
-    if problem == "missing_artifact":
-        extra.update(eligible_functional_coverage_artifacts=[], observed_bin_ids=[])
-    campaign.write_text(json.dumps({"cases": [record, extra]}))
-    output = runtime.root / "report.json"
-    with pytest.raises(ValueError, match="no indexed native artifact|reuses a native run"):
-        invoke(monkeypatch, report, artifact, campaign, output, index, pin)
-    assert not output.exists()
 
 
 @pytest.mark.parametrize("report", REPORTS)

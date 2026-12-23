@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import subprocess
@@ -9,8 +10,6 @@ import pytest
 
 from .generate_random_asm import CaseSpec, generate_case, write_cases
 from .program_map import build_program_map, parse_disassembly
-
-FRONTEND_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_generator_is_deterministic_and_seed_sensitive() -> None:
@@ -65,9 +64,10 @@ def test_history4_indirect_targets_are_opt_in_and_have_distinct_artifact_names()
     assert metadata["spec"]["indirect_target_mode"] == "history4"
 
 
-def test_history4_rejects_families_that_do_not_implement_it() -> None:
+@pytest.mark.parametrize("family", ["ras_indirect_history", "ibuffer_pressure_cross"])
+def test_history4_rejects_families_that_do_not_implement_it(family: str) -> None:
     with pytest.raises(ValueError, match="require a CFG or translation family"):
-        generate_case(CaseSpec(family="ras_indirect_history", seed=1, indirect_target_mode="history4"))
+        generate_case(CaseSpec(family=family, seed=1, indirect_target_mode="history4"))
 
 
 def test_ras_family_contains_nested_and_indirect_control_flow() -> None:
@@ -119,8 +119,7 @@ def test_write_cases_records_replay_metadata(tmp_path: Path) -> None:
     record = records[0]
     source_path = Path(record["source_path"])
     sidecar_path = Path(record["generator_manifest_path"])
-    assert source_path.is_file()
-    assert sidecar_path.is_file()
+    assert record["source_sha256"] == hashlib.sha256(source_path.read_bytes()).hexdigest()
     assert json.loads(sidecar_path.read_text(encoding="ascii"))["source_sha256"] == record[
         "source_sha256"
     ]
@@ -290,17 +289,3 @@ def test_program_map_is_verified_against_actual_binary(tmp_path: Path) -> None:
     assert program_map["summary"]["episode_region_count"] >= 17
     assert program_map["summary"]["feature_counts"]["crosses_page"] == 1
     assert any(item["episode_id"] == "cfg-page-tail-probe" for item in program_map["instructions"])
-
-
-def test_random_sources_are_not_discovered_by_directed_asm_suite() -> None:
-    suite_script = FRONTEND_ROOT / "scripts" / "run_baremode_asm_suite.sh"
-    listed = subprocess.run(
-        ["bash", str(suite_script), "--list"],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.splitlines()
-
-    assert listed
-    assert all("/tests/asm_cases/" in path for path in listed)
-    assert all("/tests/random_case/" not in path for path in listed)

@@ -1,10 +1,8 @@
 """Preserve the actual six-bit size; a wrap or toggle alias is not evidence."""
-from types import SimpleNamespace
 
 import pytest
 
 from env.support.ifu_native_aliases import read_icache_fetch_block_size
-from env.funcov.py.ifu.cacheable_pipeline_funcov import _read_req_field
 
 
 _PREFIX = "Frontend_top.Frontend.inner_icache.mainPipe."
@@ -32,14 +30,3 @@ def test_shadow_offset_alone_is_unavailable():
 def test_nonexistent_fetch_block_is_rejected(index):
     with pytest.raises(ValueError):
         read_icache_fetch_block_size(lambda _: 0, index)
-
-
-@pytest.mark.parametrize("offset,wrong_alias", [(14, 3), (31, 0)])
-def test_actual_reader_prefers_full_native_projection_to_bad_alias(offset, wrong_alias):
-    path = _PREFIX + "s1_maybeRvcAlignInfo_takenCfiOffset_0"
-    recorder = SimpleNamespace(
-        env=SimpleNamespace(dut=object()),
-        _try_read_dut_signal=lambda _dut, name: offset if name == path else None,
-        _read_first_dut_signal=lambda _dut, _names: wrong_alias,
-    )
-    assert _read_req_field(recorder, 0, "size") == offset + 1

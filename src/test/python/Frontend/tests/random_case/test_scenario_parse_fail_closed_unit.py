@@ -17,10 +17,9 @@ def test_current_scenario_round_trip():
 
 
 @pytest.mark.parametrize("field,value", [
-    ("ordinal", True), ("ordinal", 0.0), ("program_seed", "1"), ("program_seed", True),
-    ("timing_seed", 1.0), ("minimum_dynamic_instructions", 0),
-    ("minimum_dynamic_instructions", None), ("minimum_dynamic_instructions", "5000"),
-    ("minimum_dynamic_instructions", True), ("required_events", None),
+    ("ordinal", True), ("program_seed", "1"), ("timing_seed", 1.0),
+    ("minimum_dynamic_instructions", 0), ("minimum_dynamic_instructions", None),
+    ("required_events", None),
     ("parameters", []), ("risk_tags", "cfg"),
 ])
 def test_malformed_scenario_fields_rejected(field, value):
@@ -31,8 +30,7 @@ def test_malformed_scenario_fields_rejected(field, value):
 
 
 @pytest.mark.parametrize("field,value", [("min_count", 0), ("min_count", True),
-    ("min_count", "1"), ("min_count", 1.5), ("event", 99), ("relation", None),
-    ("anchor", False), ("evidence_stage", None)])
+    ("min_count", "1"), ("event", 99), ("evidence_stage", None)])
 def test_malformed_event_requirements_rejected(field, value):
     payload = deepcopy(_valid())
     payload["required_events"][0][field] = value

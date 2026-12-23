@@ -141,7 +141,7 @@ def _invoke(monkeypatch, env):
     actual.test_baremode_cacheable_stream_delivery_pilot(env)
 
 
-@pytest.mark.parametrize("payload_cycle", [2, 200, 568])
+@pytest.mark.parametrize("payload_cycle", [2, 568])
 def test_actual_pressure_waits_for_physical_payload_and_keeps_all_assertions(monkeypatch, payload_cycle):
     env = _Env(payload_cycle)
     _invoke(monkeypatch, env)

@@ -5,44 +5,46 @@ import json
 import pytest
 
 from env.support.bpu_v3_contract import (
-    BPU_TARGET_DIFF_SIGNAL_GROUPS, MBTB_WRITE_BUFFER_SIGNAL_GROUPS,
+    BPU_TARGET_DIFF_SIGNAL_GROUPS, MbtbWriteEntry,
     BpuV3SignalUnavailable, sample_bpu_target_diff_cycle, sample_mbtb_write_buffer_events,
 )
 from tests.py.support.bpu_target_program import build_bpu_target_change_program
 
 
-_BASE = "Frontend_top.Frontend.inner_bpu.mbtb.alignBanks_0.internalBanks_0.entryWriteBuffer."
+_BANK = "Frontend_top.Frontend.inner_bpu.mbtb.alignBanks_0.internalBanks_0."
+_BASE = _BANK + "entryWriteBuffer."
 
 
 def _mbtb_values(port=0, row=2, entry=1):
-    groups = MBTB_WRITE_BUFFER_SIGNAL_GROUPS
+    # Drive the native pins independently of the sampler's signal table.
     values = {}
     for bank in range(2):
         for internal in range(4):
-            prefix = f"Frontend_top.Frontend.inner_bpu.mbtb.alignBanks_{bank}.internalBanks_{internal}.entryWriteBuffer."
-            values[prefix + "dirtyUInt"] = 0
+            prefix = f"Frontend_top.Frontend.inner_bpu.mbtb.alignBanks_{bank}.internalBanks_{internal}."
+            values[prefix + "entryWriteBuffer.dirtyUInt"] = 0
             for p in range(4):
-                values[groups[f"mbtb_a{bank}_i{internal}_p{p}_write_valid"][0]] = 0
-                values[prefix + "hitMaskUInt" + ("" if p == 0 else f"_{p}")] = 0
-    values[groups[f"mbtb_a0_i0_p{port}_write_valid"][0]] = 1
+                values[prefix + f"entryWriteBuffer_io_write_{p}_valid_REG"] = 0
+                values[prefix + "entryWriteBuffer.hitMaskUInt" + ("" if p == 0 else f"_{p}")] = 0
+    write = _BANK + f"entryWriteBuffer_io_write_{port}_"
+    values[write + "valid_REG"] = 1
     values[_BASE + "hitMaskUInt" + ("" if port == 0 else f"_{port}")] = 1 << (row * 4 + entry)
-    fields = {"setIdx": 17, "entry_tag": 0x8123, "entry_attribute_branchType": 3,
-              "entry_attribute_rasAction": 0, "entry_position": 5,
-              "entry_targetCarry_value": 1, "entry_targetLowerBits": 0x76123}
-    for field, value in fields.items():
-        values[groups[f"mbtb_a0_i0_p{port}_input_{field}"][0]] = value
-        values[groups[f"mbtb_a0_i0_r{row}_e{entry}_{field}"][0]] = value
-    values[groups[f"mbtb_a0_i0_r{row}_e{entry}_dirty"][0]] = 0
+    stored = _BASE + f"entries_{row}_{entry}_"
+    values[write + "bits_setIdx_r"] = values[stored + "setIdx"] = 17
+    for field, value in (("tag", 0x8123), ("attribute_branchType", 3), ("attribute_rasAction", 0),
+                         ("position", 5), ("targetCarry_value", 1), ("targetLowerBits", 0x76123)):
+        values[write + "bits_entry_r_" + field] = values[stored + "entry_" + field] = value
+    values[_BASE + f"dirty_{row}_{entry}"] = 0
     return values
 
 
-@pytest.mark.parametrize("port", range(4))
 @pytest.mark.parametrize("bit", range(16))
-def test_native_parent_projection_keeps_row_entry_and_evidence(port, bit):
+def test_native_parent_projection_keeps_row_entry_and_evidence(bit):
     row, entry = divmod(bit, 4)
+    port = (row + entry) % 4  # Each port sees every row and every entry index.
     values = _mbtb_values(port, row, entry)
     event, = sample_mbtb_write_buffer_events(values.get)
     assert (event.port, event.row, event.entry) == (port, row, entry)
+    assert event.incoming == event.stored == MbtbWriteEntry(17, 0x8123, 3, 0, 5, 1, 0x76123)
     assert event.identity_matches and not event.semantic_changed and event.dirty == 0
     hit_path = _BASE + "hitMaskUInt" + ("" if port == 0 else f"_{port}")
     assert event.source_values[hit_path] == 1 << bit
@@ -56,15 +58,16 @@ def test_missing_native_projection_parent_cannot_use_toggle_or_default(missing):
     del values[_BASE + missing]
     values[_BASE + "__Vtogcov__" + missing] = 0
     values[_BASE + "__Vtogcov__hitWritten"] = 1
-    with pytest.raises(BpuV3SignalUnavailable):
+    with pytest.raises(BpuV3SignalUnavailable) as error:
         sample_mbtb_write_buffer_events(values.get)
+    assert _BASE + missing in error.value.candidates
 
 
 @pytest.mark.parametrize("hit", [3, (1 << 3) | (1 << 13), 1 << 16, -1])
 def test_multihit_or_wrong_width_never_invents_a_selected_entry(hit):
     values = _mbtb_values()
     values[_BASE + "hitMaskUInt"] = hit
-    with pytest.raises(AssertionError):
+    with pytest.raises(AssertionError, match="invalid MBTB .*mask"):
         sample_mbtb_write_buffer_events(values.get)
 
 
@@ -110,8 +113,9 @@ def test_target_contract_requires_every_registered_native_parent(missing):
     path = BPU_TARGET_DIFF_SIGNAL_GROUPS[missing][0]
     del fields[path]
     fields[path.replace("inner_bpu.", "inner_bpu.__Vtogcov__")] = 0
-    with pytest.raises(BpuV3SignalUnavailable):
+    with pytest.raises(BpuV3SignalUnavailable) as error:
         sample_bpu_target_diff_cycle(fields.get)
+    assert error.value.key == missing
 
 
 def test_first_taken_multihot_cannot_qualify_target_only_evidence():

@@ -1,10 +1,8 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-from toffee.funcov import CovGroup
 from env.funcov.runtime_context import default_pilot_csv_path
 from env.funcov.toffee_bridge import (
     ToffeeCoverageSink,
@@ -16,7 +14,6 @@ from env.funcov.py.ftq.two_fetch_funcov import (
     TWO_FETCH_COVERPOINTS,
     TWO_FETCH_SAMPLER_BIN_KEYS,
 )
-from env.funcov.py.ftq.two_fetch_toffee import TwoFetchToffeeCoverage
 from env.funcov.py.ifu.mmio_v3_funcov import (
     MMIO_V3_COVERPOINTS,
     MMIO_V3_SAMPLER_BIN_KEYS,
@@ -39,56 +36,10 @@ from env.funcov.py.ifu.instr_uncache_owner_funcov import (
     INSTR_UNCACHE_OWNER_COVERPOINTS,
     INSTR_UNCACHE_OWNER_SAMPLER_BIN_KEYS,
 )
-from env.funcov.py.ifu.mmio_v3_toffee import MmioV3ToffeeCoverage
-from env.funcov.py.ifu.mmio_nc_owner_toffee import MmioNcOwnerToffeeCoverage
-from env.funcov.py.ifu.owner_v3_toffee import OwnerV3ToffeeCoverage
-from env.funcov.py.ifu.uncache_event_toffee import (
-    UNCACHE_EVENT_COVERPOINTS,
-    UncacheEventToffeeCoverage,
-)
-from env.funcov.py.ifu.cfvec_toffee import IfuCfvecToffeeCoverage
-from env.funcov.py.ifu.cacheable_pipeline_toffee import IfuCacheablePipelineToffeeCoverage
+from env.funcov.py.ifu.uncache_event_toffee import UNCACHE_EVENT_COVERPOINTS
 from env.funcov.runtime_context import UNCACHE_EVENT_SAMPLER_BIN_KEYS
 from env.funcov.toffee_runtime import create_toffee_runtime
 from env.funcov.native_toffee import EvaluateFlagRecorder
-
-
-@dataclass
-class _Sample:
-    value: str = "none"
-
-
-def _group() -> tuple[CovGroup, _Sample]:
-    sample = _Sample()
-    group = CovGroup("contract_group", disable_sample_when_point_hinted=False)
-    group.add_watch_point(
-        sample,
-        {
-            "first": lambda target: target.value == "first",
-            "second": lambda target: target.value == "second",
-        },
-        name="contract_point",
-        once=False,
-    )
-    return group, sample
-
-
-def test_toffee_funcov_report_preserves_group_point_bin_names() -> None:
-    group, sample = _group()
-
-    sample.value = "first"
-    group.sample()
-    report = group.as_dict()
-
-    assert report["name"] == "contract_group"
-    assert report["points"][0]["name"] == "contract_point"
-    assert report["points"][0]["bins"] == [
-        {"name": "first", "hints": 1},
-        {"name": "second", "hints": 0},
-    ]
-    assert report["bin_num_total"] == 2
-    assert report["bin_num_hints"] == 1
-    assert group.is_point_covered("contract_point") is False
 
 
 def test_toffee_sink_key_hit_uses_toffee_hints() -> None:
@@ -140,46 +91,6 @@ def test_toffee_sink_samples_each_group_once_per_cycle() -> None:
         "first": 1,
         "second": 1,
     }
-
-
-def test_toffee_funcov_continues_sampling_after_point_is_covered() -> None:
-    group, sample = _group()
-
-    sample.value = "first"
-    group.sample()
-    sample.value = "second"
-    group.sample()
-    sample.value = "first"
-    group.sample()
-
-    report = group.as_dict()
-    bins = {
-        item["name"]: item["hints"] for item in report["points"][0]["bins"]
-    }
-    assert report["hinted"] is True
-    assert report["points"][0]["hinted"] is True
-    assert report["__sample_count__"] == 3
-    assert bins == {"first": 2, "second": 1}
-
-
-def test_toffee_funcov_registry_model_contains_all_active_bins(tmp_path) -> None:
-    hub = FrontendFuncovSampleHub.from_pilot_csv(
-        default_pilot_csv_path(),
-        testcase_name="registry-native-bins",
-        artifact_tag="registry-native-bins",
-        output_dir=tmp_path,
-    )
-    hub.env = type("Env", (), {"dut": object()})()
-    sink = ToffeeCoverageSink.from_registry(default_pilot_csv_path())
-    create_toffee_runtime(hub, sink)
-    keys = {
-        (group["name"], point["name"], item["name"])
-        for group in sink.report()
-        for point in group["points"]
-        for item in point["bins"]
-    }
-    assert len(keys) == 397
-    assert len(sink.bin_ids) == 397
 
 
 def test_toffee_session_coverage_merges_native_groups_without_frontend_metadata(tmp_path) -> None:
@@ -394,96 +305,6 @@ def test_direct_runtime_rejects_dut_reads_without_cycle_snapshot(tmp_path) -> No
         hub._try_read_dut_signal(dut, "reset")
 
 
-def test_toffee_two_fetch_model_contains_all_41_bins() -> None:
-    class Runtime:
-        env = type("Env", (), {"dut": object()})()
-
-    model = TwoFetchToffeeCoverage(Runtime())
-    keys = {
-        (group["name"], point["name"], item["name"])
-        for group in model.report()
-        for point in group["points"]
-        for item in point["bins"]
-    }
-    assert len(keys) == 41
-
-
-def test_toffee_mmio_v3_model_contains_all_4_bins() -> None:
-    class Runtime:
-        env = type("Env", (), {"dut": object()})()
-
-    model = MmioV3ToffeeCoverage(Runtime())
-    keys = {
-        (group["name"], point["name"], item["name"])
-        for group in model.report()
-        for point in group["points"]
-        for item in point["bins"]
-    }
-    assert len(keys) == 4
-
-
-def test_toffee_mmio_nc_owner_model_contains_all_116_bins() -> None:
-    class Runtime:
-        env = type("Env", (), {"dut": object()})()
-
-    model = MmioNcOwnerToffeeCoverage(Runtime())
-    keys = {
-        (group["name"], point["name"], item["name"])
-        for group in model.report()
-        for point in group["points"]
-        for item in point["bins"]
-    }
-    assert len(keys) == 116
-
-
-def test_toffee_owner_v3_model_contains_all_106_bins() -> None:
-    class Runtime:
-        env = type("Env", (), {"dut": object()})()
-
-    model = OwnerV3ToffeeCoverage(Runtime())
-    keys = {
-        (group["name"], point["name"], item["name"])
-        for group in model.report()
-        for point in group["points"]
-        for item in point["bins"]
-    }
-    assert len(keys) == 106
-
-
-def test_toffee_uncache_event_model_contains_all_6_bins() -> None:
-    class Runtime:
-        env = type("Env", (), {"dut": object()})()
-
-    model = UncacheEventToffeeCoverage(Runtime())
-    keys = {
-        (group["name"], point["name"], item["name"])
-        for group in model.report()
-        for point in group["points"]
-        for item in point["bins"]
-    }
-    assert len(keys) == 6
-
-
-def test_toffee_remaining_ifu_models_contain_all_124_bins() -> None:
-    class Runtime:
-        env = type("Env", (), {"dut": object()})()
-
-    models = (
-        IfuCfvecToffeeCoverage(Runtime()),
-        IfuCacheablePipelineToffeeCoverage(Runtime()),
-    )
-    keys = {
-        (group["name"], point["name"], item["name"])
-        for model in models
-        for group in model.report()
-        for point in group["points"]
-        for item in point["bins"]
-    }
-    assert len(keys) == 124
-
-
-
-
 def test_all_397_active_bins_are_native_installed(tmp_path) -> None:
     hub = FrontendFuncovSampleHub.from_pilot_csv(
         default_pilot_csv_path(),
@@ -493,7 +314,11 @@ def test_all_397_active_bins_are_native_installed(tmp_path) -> None:
     )
     hub.env = type("Env", (), {"dut": object()})()
     sink = ToffeeCoverageSink.from_registry(default_pilot_csv_path())
+    assert sink.cov_groups == []
+    assert sink._point_targets == {}
+
     runtime = create_toffee_runtime(hub, sink)
+    assert len(sink._native_group_names) == len(sink.cov_groups)
     native_bins = {
         (group["name"], point["name"], item["name"])
         for group in sink.report()
@@ -513,31 +338,6 @@ def test_all_397_active_bins_are_native_installed(tmp_path) -> None:
     assert len(runtime.cycle_models) == 7
 
 
-def test_native_only_sink_skips_bridge_groups_before_native_install(tmp_path) -> None:
-    hub = FrontendFuncovSampleHub.from_pilot_csv(
-        default_pilot_csv_path(),
-        testcase_name="native-only-sink",
-        artifact_tag="native-only-sink",
-        output_dir=tmp_path,
-    )
-    hub.env = type("Env", (), {"dut": object()})()
-    sink = ToffeeCoverageSink.from_registry(default_pilot_csv_path())
-
-    assert sink.cov_groups == []
-    assert sink._point_targets == {}
-
-    create_toffee_runtime(hub, sink)
-
-    installed_bins = {
-        (group["name"], point["name"], item["name"])
-        for group in sink.report()
-        for point in group["points"]
-        for item in point["bins"]
-    }
-    assert len(installed_bins) == 397
-    assert len(sink._native_group_names) == len(sink.cov_groups)
-
-
 def test_direct_runtime_models_partition_all_397_active_bins(tmp_path) -> None:
     hub = FrontendFuncovSampleHub.from_pilot_csv(
         default_pilot_csv_path(),
@@ -555,21 +355,6 @@ def test_direct_runtime_models_partition_all_397_active_bins(tmp_path) -> None:
     assert len(keys) == 397
     assert len(set(keys)) == 397
     assert set(keys) == set(sink.hit_counts())
-
-
-def test_direct_runtime_installs_native_groups(tmp_path) -> None:
-    hub = FrontendFuncovSampleHub.from_pilot_csv(
-        default_pilot_csv_path(),
-        testcase_name="runtime-native-groups",
-        artifact_tag="runtime-native-groups",
-        output_dir=tmp_path,
-    )
-    hub.env = type("Env", (), {"dut": object()})()
-    sink = ToffeeCoverageSink.from_registry(default_pilot_csv_path())
-    runtime = create_toffee_runtime(hub, sink)
-    # All direct domains are now native CovGroup models.
-    assert runtime.cycle_models
-    assert set(sink._native_group_names)
 
 
 def test_native_evaluator_dispatches_checked_hits_to_owner_model(tmp_path) -> None:

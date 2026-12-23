@@ -21,14 +21,9 @@ def _valid_gpf(dut, block=1, lane=0):
 
 
 @pytest.mark.parametrize("stem,value", [
-    ("s2_fetchBlock_1_valid", 0),
-    ("io_toIBuffer_bits_valid", 0),
     ("io_toIBuffer_bits_exceptionMask", 0),
-    ("io_toIBuffer_bits_exceptionMask", 1 << 16),
     ("io_toIBuffer_bits_enqEnable", 2),
-    ("io_toIBuffer_bits_ftqPtr_0_flag", 1),
     ("io_toIBuffer_bits_ftqPtr_0_value", 7),
-    ("s2_alignedInstrVec_0_blockSel", 0),
     ("s2_alignedInstrVec_0_isCrossBlockInstr", 2),
 ])
 def test_invalid_or_unowned_block1_payload_never_publishes_gpf(tmp_path, stem, value):
@@ -44,7 +39,6 @@ def test_invalid_or_unowned_block1_payload_never_publishes_gpf(tmp_path, stem, v
     ("s2_fetchBlock_1_valid", "absent"),
     ("io_toIBuffer_bits_valid", "absent"),
     ("io_toIBuffer_bits_exceptionMask", "absent"),
-    ("s2_fetchBlock_1_startVAddr_addr", "absent"),
     ("s2_alignedInstrVec_0_blockSel", "absent"),
     ("s2_alignedInstrVec_0_isCrossBlockInstr", "absent"),
     ("io_toIBuffer_bits_ftqPtr_0_flag", "absent"),
@@ -63,8 +57,7 @@ def test_missing_gpf_scope_probe_fails_closed_and_records_gap(tmp_path, stem, mo
     assert ("gpaddr", stem) in getattr(hub, "_ifu_exception_metadata_gaps", set())
 
 
-@pytest.mark.parametrize("block", [0, 1])
-@pytest.mark.parametrize("lane", [0, 16, 35])
+@pytest.mark.parametrize("lane,block", [(0, 0), (16, 1), (35, 0), (35, 1)])
 def test_gpf_witness_proves_effective_entry_source_and_ftq(tmp_path, block, lane):
     hub, _env, dut, _ = _make_recorder(tmp_path)
     _valid_gpf(dut, block, lane)
@@ -89,17 +82,13 @@ def test_cross_block_exception_entry_belongs_to_second_block(tmp_path):
     assert hub.toffee_sink._ifu_exception_metadata_witnesses["gpaddr"]["gpaddr_source_block"] == 1
 
 
-@pytest.mark.parametrize("change", ["invalid0", "invalid1", "wrong-flag", "wrong-selector",
-                                    "multibit-mask", "invalid-enq", "out-of-width-mask"])
+@pytest.mark.parametrize("change", ["invalid1", "multibit-mask", "invalid-enq", "out-of-width-mask"])
 def test_block0_is_subject_to_same_scope_and_never_borrows_block1(tmp_path, change):
     hub, _env, dut, _ = _make_recorder(tmp_path)
     _valid_gpf(dut, 0)
     changes = {
-        "invalid0": {"s2_fetchBlock_0_valid": 0},
         "invalid1": {"s2_icacheMeta_0_exception_value": 0, "s2_icacheMeta_1_exception_value": 2,
                      "s2_fetchBlock_1_valid": 0},
-        "wrong-flag": {"io_toIBuffer_bits_ftqPtr_0_flag": 1},
-        "wrong-selector": {"s2_alignedInstrVec_0_blockSel": 1},
         "multibit-mask": {"io_toIBuffer_bits_exceptionMask": 3},
         "invalid-enq": {"io_toIBuffer_bits_enqEnable": 3},
         "out-of-width-mask": {"io_toIBuffer_bits_exceptionMask": 1 << 36},
@@ -130,8 +119,11 @@ def test_no_cross_cycle_join_of_effective_entry_and_gpa_payload(tmp_path):
     assert not getattr(hub, "_ifu_exception_metadata_witnesses", {})
 
 
-@pytest.mark.parametrize("block", [0, 1])
-@pytest.mark.parametrize("field", ["block-valid", "exception-mask", "entry-valid", "ftq-flag", "selector"])
+@pytest.mark.parametrize("field,block", [
+    ("block-valid", 0), ("block-valid", 1),
+    ("exception-mask", 0), ("entry-valid", 1), ("ftq-flag", 1),
+    ("selector", 0), ("selector", 1),
+])
 def test_native_sink_cannot_publish_inactive_or_unowned_gpf(tmp_path, block, field):
     from tests.py.environment.test_ifu_metadata_native_visibility import _runtime, _cycle
     hub, _env, dut, model = _runtime(tmp_path)

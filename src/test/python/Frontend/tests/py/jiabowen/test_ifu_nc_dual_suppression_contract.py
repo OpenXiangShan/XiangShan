@@ -27,13 +27,19 @@ def test_nc_canary_signal_paths_do_not_invent_defaults():
     assert _candidate_paths(()) == ()
 
 
-@pytest.mark.parametrize("missing", [None, "mainpipe_fire", "second_requested", "second_waylookup_valid",
-                                    "first_mmio", "second_mmio"])
-@pytest.mark.parametrize("value", [None, 0])
+_DUAL_NC_FIELDS = ("mainpipe_fire", "second_requested", "second_waylookup_valid", "first_mmio", "second_mmio")
+
+
+@pytest.mark.parametrize("missing,value", [
+    (None, None),
+    ("second_requested", None),
+    *((field, 0) for field in _DUAL_NC_FIELDS),
+])
 def test_dual_nc_requires_actual_ftq_second_request(missing, value):
-    snapshot = dict.fromkeys(("mainpipe_fire", "second_requested", "second_waylookup_valid",
-                              "first_mmio", "second_mmio"), 1)
-    if missing:
+    snapshot = dict.fromkeys(_DUAL_NC_FIELDS, 1)
+    if missing and value is None:
+        del snapshot[missing]
+    elif missing:
         snapshot[missing] = value
     assert _dual_nc_candidate(snapshot) == (missing is None)
 

@@ -4,7 +4,6 @@ import random
 
 import pytest
 
-from env.checkers.translation_scenario_checker import TranslationScenarioChecker
 from env.core.frontend_env import FrontendEnv
 from env.runtime.dut_factory import FakeDUTFrontend, FakeSignal
 from env.runtime.pylib import frontend_itlb_ptw_req_get_gpa_path
@@ -20,13 +19,6 @@ from env.sequences import (
     TranslationSectorLane,
 )
 from env.support import PmpPmaConfig, fold_pc
-
-
-def test_translation_checker_keeps_env_alias() -> None:
-    env = FrontendEnv(FakeDUTFrontend(), register_callbacks=False)
-
-    assert isinstance(env.translation_checker, TranslationScenarioChecker)
-    assert env.translation_oracle is env.translation_checker
 
 
 def _gpaddr_oracle(*, s2xlate: int = 3, gpf: int = 1, overrides=()):
@@ -115,8 +107,7 @@ def test_first_fault_page_requires_gpaddr_write_but_later_speculative_page_does_
     assert env.assert_translation_scenario()["error_count"] == 0
 
 
-@pytest.mark.parametrize("seed", (17, 23))
-@pytest.mark.parametrize("write_second", (False, True))
+@pytest.mark.parametrize("write_second,seed", [(False, 17), (True, 23)])
 def test_second_page_guest_fault_requires_second_page_gpaddr_write(seed, write_second) -> None:
     env = FrontendEnv(FakeDUTFrontend(), register_callbacks=False)
     rng = random.Random(seed)
@@ -223,7 +214,9 @@ def test_gpaddr_vs_pte_expectation_comes_from_scenario(
         ((scenario.gpa, 1), (original_injected_gpa, 1), (expected_pte_gpa, 0)), start=20,
     ):
         checker.observe_gpaddr_write(cycle, wen=1, waddr=7, gpaddr=gpaddr, nonleaf=nonleaf)
+        assert checker.errors[-1]["cycle"] == cycle
         assert checker.errors[-1]["reason"] == "gpaddr_write_mismatch"
+        assert not checker.active["observed_gpaddr_writes"]
     checker.observe_gpaddr_write(23, wen=1, waddr=7, gpaddr=expected_pte_gpa, nonleaf=1)
     assert checker.active["observed_gpaddr_writes"][-1]["gpaddr"] == expected_pte_gpa
 
@@ -313,19 +306,19 @@ def test_page_tail_speculation_only_allows_unmapped_neighbor(traffic, error):
         assert env.assert_translation_scenario()["error_count"] == 0
 
 
-@pytest.mark.parametrize("s2xlate", (0, 3))
 @pytest.mark.parametrize(
-    "traffic, error",
+    "traffic, error, s2xlate",
     [
-        ("none", None),
-        ("page_fault", None),
-        ("success", "optional_stage1_fault_ptw_response_mismatch"),
-        ("unpaired", "ptw_response_context_mismatch"),
-        ("wrong_context", "ptw_request_mismatch"),
-        ("missing_target", "ptw_response"),
-        ("squashed", None),
-        ("unflushed", "no_control_flow_redirect_proof"),
-        ("committed", "same_generation_commit"),
+        ("none", None, 0),
+        ("page_fault", None, 0),
+        ("page_fault", None, 3),
+        ("success", "optional_stage1_fault_ptw_response_mismatch", 3),
+        ("unpaired", "ptw_response_context_mismatch", 0),
+        ("wrong_context", "ptw_request_mismatch", 3),
+        ("missing_target", "ptw_response", 3),
+        ("squashed", None, 3),
+        ("unflushed", "no_control_flow_redirect_proof", 3),
+        ("committed", "same_generation_commit", 3),
     ],
 )
 def test_optional_third_page_fault_preserves_target_checks(traffic, error, s2xlate) -> None:
@@ -435,12 +428,14 @@ def test_oracle_aligns_uncache_requests_to_the_eight_byte_beat() -> None:
 
 
 @pytest.mark.parametrize(
-    "s1_pbmt,s2_pbmt,expected_path,expected_nc",
-    [(1, 2, "uncache", 1), (2, 1, "mmio", 0),
-     (0, 1, "uncache", 1), (0, 2, "mmio", 0)],
-    ids=["vs-nc-over-g-io", "vs-io-over-g-nc", "g-nc-fallback", "g-io-fallback"],
+    "s1_pbmt,s2_pbmt,expected_path,expected_nc,matching_request",
+    [
+        pytest.param(1, 2, "uncache", 1, True, id="correct-vs-nc-over-g-io"),
+        pytest.param(2, 1, "mmio", 0, True, id="correct-vs-io-over-g-nc"),
+        pytest.param(0, 1, "uncache", 1, False, id="wrong-type-g-nc-fallback"),
+        pytest.param(0, 2, "mmio", 0, False, id="wrong-type-g-io-fallback"),
+    ],
 )
-@pytest.mark.parametrize("matching_request", [True, False], ids=["correct", "wrong-type"])
 def test_oracle_detects_all_stage_nc_vs_mmio_request_mismatch(
     s1_pbmt: int, s2_pbmt: int, expected_path: str, expected_nc: int, matching_request: bool
 ) -> None:

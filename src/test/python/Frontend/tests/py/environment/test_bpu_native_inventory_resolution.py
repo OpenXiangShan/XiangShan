@@ -57,13 +57,16 @@ def test_invalid_candidate_does_not_hide_later_exact_native_probe():
     assert resolve_native(records, ("bad", "good"), 1)["path"] == "good"
 
 
-@pytest.mark.parametrize("leaf_patch", [
-    {"kind": "unknown"}, {"offset": "-1"}, {"offset": "unavailable"},
-])
-def test_native_reduction_requires_a_valid_native_sixteen_bit_leaf(leaf_patch):
+def test_native_reduction_requires_a_valid_native_sixteen_bit_leaf():
     records = {
         "reduction": {"kind": "projection", "source": "state", "rtl_width": "1",
                       "expr": "0U != (IData)(state)"},
-        "state": {"offset": "10", "rtl_width": "16", **leaf_patch},
+        "state": {"offset": "10", "rtl_width": "16"},
     }
-    assert "missing_native_probe" in resolve_native(records, ("reduction",), 1)
+    result = resolve_native(records, ("reduction",), 1)
+    assert (result["projection"], result["source"], result["source_width"], result["offset"]) == (
+        "nonzero", "state", 16, "10",
+    )
+    for patch in ({"rtl_width": "1"}, {"kind": "unknown"}, {"offset": "-1"}, {"offset": "unavailable"}):
+        invalid = {**records, "state": {**records["state"], **patch}}
+        assert "missing_native_probe" in resolve_native(invalid, ("reduction",), 1), patch

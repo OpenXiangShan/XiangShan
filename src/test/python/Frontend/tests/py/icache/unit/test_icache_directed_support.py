@@ -1,6 +1,5 @@
 """Unit tests for shared directed ICache test helpers."""
 
-import hashlib
 from types import SimpleNamespace
 
 import pytest
@@ -8,9 +7,6 @@ import pytest
 from env.core.frontend_env import FrontendEnv
 from env.runtime.dut_factory import FakeDUTFrontend
 from env.runtime.frontend_init import initialize_frontend
-from tests.py.icache.directed_dut.programs import (
-    build_bpu_training_program,
-)
 from tests.py.icache.directed_dut.support import (
     WarmBpuTraining,
     make_bpu_s3_init_config,
@@ -40,16 +36,6 @@ def test_signal_lookup_ignores_legacy_snapshot():
         ),
     )
     assert read_dut_signal(env, "pin") == 5
-
-
-def test_bpu_training_program_preserves_the_original_instruction_bytes():
-    payload = build_bpu_training_program()
-
-    assert len(payload) == 512
-    # Golden digest of the original eight-block RVC stream, before relocation.
-    assert hashlib.sha256(payload).hexdigest() == (
-        "11913abef48b491a5e95ecc87adb40c82ea6d0dc73f9750ac50a6fd4ed140961"
-    )
 
 
 class _BpuTrainingPins:
@@ -205,6 +191,9 @@ def test_bpu_stream_loads_before_reset_and_configures_icache_after_warmup(monkey
     # Initialization now includes the warmup, so its record covers all 24 cycles.
     assert env.init_result.completed and env.init_result.end_cycle == 24
     assert env.init_result.program_bytes == 512
+    # C.J at byte 30 of each 64-byte block skips to the next block, then wraps.
+    jumps = [env.memory.read_u16(0x80000000 + offset) for offset in range(30, 512, 64)]
+    assert jumps == [0xA00D] * 7 + [0xB50D]
     training = next(
         step for step in env.init_result.steps if step.operation == "WarmBpuTraining"
     )

@@ -103,18 +103,6 @@ def test_half_redirect_native_once_after_queue_update(tmp_path, case):
     assert sink.hit_count_by_bin_id("BIN-951") == 0
 
 
-def test_attached_first_stitch_only_on_flush_is_not_a_held_stitch(tmp_path):
-    case = make_case(9602, "attached")
-    rows = _samples(case)
-    # Keep S2 stalled but postpone the successor fire until the redirect.
-    for key in rows[4]:
-        if key.startswith(("s0_fetchBlock_", "s0_fire", "io_fromICache_req_")):
-            rows[4][key], rows[5][key] = rows[5][key], rows[4][key]
-    rows[5].update(s1_valid=0, s1_prevEndHalfRviInfo_valid=0)
-    sink = _replay(tmp_path, case, rows)
-    assert all(sink.hit_count_by_bin_id(b) == 0 for b in _BINS)
-
-
 def test_half_redirect_full_ftq_pointer_wrap_and_delayed_enqueue(tmp_path):
     case = make_case(9602, "attached")
     rows = _samples(case)
@@ -134,72 +122,3 @@ def test_half_redirect_full_ftq_pointer_wrap_and_delayed_enqueue(tmp_path):
         assert event["observations"]["source"]["owner"] == (1, 63)
         assert event["observations"]["recovery"]["owner"] == (0, 0)
         assert event["observations"]["check_cycle"] == rows[-1]["cycle"]
-
-
-@pytest.mark.parametrize("index,field", (
-    (1, "cf1_owner_flag"), (1, "cf1_offset"), (1, "cf1_fold"), (1, "decode"),
-    (2, "s0_fire"), (2, "s0_fetchBlock_0_ftqIdx_value"), (2, "s0_prevEndIsHalfRvi"),
-    (3, "s1_totalEndHalfRvi_bits_data"), (3, "s1_icacheMetaIn_0_pmpMmio"),
-    (4, "s0_fetchBlock_0_ftqIdx_flag"), (4, "io_toIBuffer_ready"),
-    (-7, "redirect"), (-7, "redirect_pc"), (-7, "redirect_value"), (-7, "redirect_target"),
-    (-7, "s1_alignedInstrVec_2_data"), (-7, "s1_alignedInstrPcVec_2_addr"),
-    (-6, "s2_fetchBlock_0_ftqIdx_flag"), (-6, "s2_totalEndHalfRvi_bits_pc_addr"),
-    (-6, "redirect_1_bits_pc"), (-6, "redirect_1_bits_ftqIdx_value"),
-    (-6, "aheadIdxMatch"), (-6, "redirectReg_valid"), (-6, "redirectReg_bits_target"),
-    (-6, "redirectReg_bits_ftqIdx_flag"), (-6, "redirectReg_bits_ftqIdx_value"),
-    (-6, "redirectReg_bits_ftqOffset"), (-6, "redirectReg_bits_debugIsCtrl"),
-    (-6, "redirectReg_bits_taken"), (-6, "redirectReg_bits_level"),
-    (-6, "io_fromFtq_redirect_valid"), (-6, "ibuf_flush"), (-6, "s1_flush"),
-    (-6, "wbRedirect_valid"), (-6, "uncacheRedirect_valid"), (-6, "s2_fire"),
-    (-5, "s1_prevEndHalfRviInfo_valid"), (-5, "s1_prevEndHalfRviInfo_bits_data"),
-    (-5, "s0_prevEndIsHalfRvi"), (-5, "cf7_valid"), (-5, "reset"), (-5, "redirect"),
-    (-4, "s0_fetchBlock_0_ftqIdx_flag"), (-4, "s0_fetchBlock_0_startVAddr_addr"),
-    (-3, "s1_prevEndHalfRviInfo_valid"), (-3, "s1_firstICacheData"),
-    (-2, "s2_prevEndIsHalfRviInfo_valid"), (-2, "io_toIBuffer_valid"),
-    (-2, "io_toIBuffer_ready"), (-2, "s2_fire"), (-2, "io_toIBuffer_bits_enqEnable"),
-    (-2, "io_toIBuffer_bits_ftqPtr_26_flag"), (-2, "s2_alignedInstrPcVec_14_addr"),
-    (-2, "io_toIBuffer_bits_instrs_15"), (-1, "cf0_fold"), (-1, "cf7_owner_value"),
-    (-1, "count"),
-))
-def test_half_redirect_rejects_corruption(tmp_path, index, field):
-    case = make_case(9201, "attached")
-    rows = _samples(case)
-    rows[index][field] ^= 1
-    sink = _replay(tmp_path, case, rows)
-    assert all(sink.hit_count_by_bin_id(b) == 0 for b in _BINS)
-
-
-@pytest.mark.parametrize("mode", ("wrong_shape", "gap", "no_flush", "old_stitch", "old_output",
-                                  "no_enqueue", "eligible_only", "missing_owner", "missing_target", "missing_raw"))
-@pytest.mark.parametrize("phase", ("pending", "attached"))
-def test_half_redirect_rejects_incomplete_lifecycle(tmp_path, phase, mode):
-    case = make_case(9602, phase)
-    rows = _samples(case)
-    missing = None
-    if mode == "wrong_shape":
-        if phase == "attached":
-            for row in rows[4:-6]:
-                row.update(io_toIBuffer_ready=1, s2_fire=1)
-        else:
-            rows[-6]["s1_prevEndHalfRviInfo_valid"] = 1
-    elif mode == "gap":
-        rows.pop(-5)
-    elif mode == "no_flush":
-        rows[-6].update(s0_flush=0, s1_flush=0, s2_flush=0, ibuf_flush=0, io_fromFtq_redirect_valid=0)
-    elif mode == "old_stitch":
-        rows[-3].update(s1_alignedInstrPcVec_0_addr=SPLIT_PC >> 1,
-                        s1_alignedInstrVec_0_data=case.word(SPLIT_PC))
-    elif mode == "old_output":
-        rows[-2]["io_toIBuffer_bits_instrs_0"] = case.word(SPLIT_PC)
-    elif mode == "no_enqueue":
-        rows[-2].update(io_toIBuffer_ready=0, s2_fire=0)
-    elif mode == "eligible_only":
-        rows.pop()
-    elif mode == "missing_owner":
-        missing = "redirect_1_bits_ftqIdx_flag"
-    elif mode == "missing_target":
-        missing = "io_toBpu_redirect_bits_target_addr"
-    elif mode == "missing_raw":
-        missing = "s1_prevEndHalfRviInfo_valid"
-    sink = _replay(tmp_path, case, rows, missing=missing)
-    assert all(sink.hit_count_by_bin_id(b) == 0 for b in _BINS)

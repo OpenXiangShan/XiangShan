@@ -5,7 +5,6 @@ from types import SimpleNamespace
 import pytest
 
 from env.agents.ptw_agent import PTWAgent
-from env.core.backend_model import BackendModel
 from env.model.page_table_model import PageTableModel
 from env.monitors.frontend_monitor import PTWAgentInputSnapshot
 from env.sequences import TranslationScenarioBuilder
@@ -51,17 +50,25 @@ def _agent(keep=False):
     return a,events
 
 
-@pytest.mark.parametrize('mode',['stage1','only_stage1','only_stage2','all_stage'])
-@pytest.mark.parametrize('pbmt',[0,1,2])
-def test_explicit_model_modes_pbmt_and_context_remain_model_only(mode,pbmt):
+@pytest.mark.parametrize('mode,s1_pbmt,s2_pbmt,s2xlate,context,path', [
+    ('stage1',      1, 0, 0, (3, 0, 0), 'uncache'),
+    ('only_stage1', 2, 0, 1, (0, 3, 0), 'uncache'),
+    ('only_stage2', 0, 1, 2, (0, 0, 2), 'uncache'),
+    ('all_stage',   0, 2, 3, (0, 3, 2), 'uncache'),
+    ('all_stage',   1, 2, 3, (0, 3, 2), 'uncache'),
+    ('all_stage',   0, 0, 3, (0, 3, 2), 'cacheable'),
+])
+def test_explicit_model_modes_pbmt_and_context_remain_model_only(mode,s1_pbmt,s2_pbmt,s2xlate,context,path):
     plan=TranslationExplorationPlan(12,34,mode=mode,asid=3,asid_bits=16,vmid=0 if mode=='stage1' else 2,
-        vmid_bits=4,s1_pbmt=pbmt if mode=='only_stage1' or mode=='stage1' else 0,
-        s2_pbmt=pbmt if mode in ('only_stage2','all_stage') else 0,
+        vmid_bits=4,s1_pbmt=s1_pbmt,s2_pbmt=s2_pbmt,
         ptw_ready_high=2,ptw_ready_low=3)
     scenario=plan.model_scenario(b'\x13\x00\x00\x00')
     validator=TranslationScenarioBuilder(SimpleNamespace(ptw_agent=PTWAgent(PageTableModel())))
     validator.validate(scenario)
-    assert scenario.s2xlate=={'stage1':0,'only_stage1':1,'only_stage2':2,'all_stage':3}[mode]
+    assert scenario.s2xlate == s2xlate
+    assert (scenario.s1_pte.pbmt, scenario.s2_pte.pbmt) == (s1_pbmt, s2_pbmt)
+    assert (scenario.satp_asid, scenario.vsatp_asid, scenario.hgatp_vmid) == context
+    assert scenario.expected_path == path
     assert scenario.ptw_req_ready_strategy=='periodic'
     assert plan.admission()['long_golden_trace_admitted'] is False
     assert plan.admission()['runtime_reachability']=='UNCONFIRMED'
@@ -132,26 +139,6 @@ def test_normal_response_override_never_changes_request_identity(field):
     agent,_=_agent()
     with pytest.raises(ValueError,match='cannot change request identity'):
         agent.set_response_overrides([{'vpn':0x80000,'s2xlate':1,'get_gpa':1,'patch':{field:2}}])
-
-
-@pytest.mark.parametrize('pbmt,cacheable,expected',[(0,True,False),(0,False,True),(1,True,True),(2,True,True)])
-def test_new_backend_onlystage2_active_context_uses_stage2_pa_pbmt(pbmt,cacheable,expected):
-    table=PageTableModel('bare');va=0x80000000;pa=0x80400000
-    table.map_stage2_page(va>>12,pa>>12,pbmt=pbmt)
-    model=BackendModel();lookups=[]
-    model.env=SimpleNamespace(page_table=table,
-        translation_oracle=SimpleNamespace(get_active=lambda:{'expected_ptw_request':{'s2xlate':2}}),
-        pma_cacheable_for_addr=lambda address:lookups.append(address) or cacheable)
-    assert model._cfvec_uses_uncache_fetch(va) is expected
-    if pbmt==0:assert lookups==[pa]
-    else:assert lookups==[]
-
-
-def test_onlystage2_model_context_is_not_inferred_from_bare_mode_alone():
-    table=PageTableModel('bare');table.map_stage2_page(0x80000,0x80400,pbmt=1)
-    model=BackendModel();model.env=SimpleNamespace(page_table=table,
-        translation_oracle=SimpleNamespace(get_active=lambda:None),pma_cacheable_for_addr=lambda address:True)
-    assert model._cfvec_uses_uncache_fetch(0x80000000) is False
 
 
 @pytest.mark.parametrize('fault',['gpf','gaf'])

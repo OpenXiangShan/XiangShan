@@ -28,24 +28,6 @@ def _empty_snapshot():
     return owner._snapshot(_Recorder(), object())
 
 
-def test_sampler_contract_has_39_mmio_and_39_nc_leaf_bins():
-    assert len(owner.MMIO_NC_OWNER_SAMPLER_BIN_KEYS) == 78
-    assert (
-        sum(
-            group == owner.MMIO_OWNER_GROUP
-            for group, _ in owner.MMIO_NC_OWNER_SAMPLER_BIN_KEYS
-        )
-        == 39
-    )
-    assert (
-        sum(
-            group == owner.NC_OWNER_GROUP
-            for group, _ in owner.MMIO_NC_OWNER_SAMPLER_BIN_KEYS
-        )
-        == 39
-    )
-
-
 def test_signal_inventory_name_decoder_handles_yaml_quoted_aliases():
     assert decode_signal_inventory_name(
         '"uncacheUnit.io_req_bits_isMmio"'

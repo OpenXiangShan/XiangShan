@@ -1,6 +1,5 @@
 """Behavioral contracts for shared ICache test helpers."""
 
-import hashlib
 import os
 from pathlib import Path
 import subprocess
@@ -11,12 +10,7 @@ import pytest
 
 from env.core.frontend_env import FrontendEnv
 from env.runtime.dut_factory import FakeDUTFrontend
-from env.runtime.frontend_init import (
-    LoadProgram,
-    ProgramImage,
-    initialize_frontend,
-    run_initialization_steps,
-)
+from env.runtime.frontend_init import initialize_frontend
 from tests.py.icache.directed_dut import programs, support
 
 
@@ -50,15 +44,6 @@ from tests.py.icache.directed_dut import programs, support
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_dual_fetch_program_preserves_the_original_bytes_and_differs_from_bpu():
-    payload = programs.build_dual_fetch_program()
-    assert len(payload) == 288
-    assert hashlib.sha256(payload).hexdigest() == (
-        "a915b19e1a8e6170a95220adbf5dd9d12fa819603f727879c6358e2922f8094d"
-    )
-    assert payload != programs.build_bpu_training_program()
-
-
 class _RecordingEnv:
     def __init__(self):
         self.current_cycle = 0
@@ -87,22 +72,6 @@ def test_nop_loaders_preserve_their_distinct_cycle_counts():
     assert env.current_cycle == 1
 
 
-def test_dual_fetch_loader_does_not_advance_or_reset_the_stream():
-    env = _RecordingEnv()
-    run_initialization_steps(
-        env,
-        (
-            LoadProgram(
-                ProgramImage(
-                    programs.build_dual_fetch_program(), programs.DUAL_FETCH_BASE
-                )
-            ),
-        ),
-    )
-    assert env.trace == [("load", 0x80060000, programs.build_dual_fetch_program())]
-    assert env.current_cycle == 0
-
-
 def test_cacheable_startup_loads_and_configures_before_reset():
     env = FrontendEnv(FakeDUTFrontend())
     for aliases in support._MAINPIPE_SIGNALS.values():
@@ -110,20 +79,25 @@ def test_cacheable_startup_loads_and_configures_before_reset():
     observed = []
     env.register_cycle_observer(
         lambda _, active: observed.append(
-            (active.memory.read_u32(0x80040000), active.icache_agent.miss_latency)
+            (
+                int(active.dut.reset.value),
+                active.memory.read_u32(0x80040000),
+                active.icache_agent.miss_latency,
+            )
         )
     )
 
     samples = support.register_mainpipe_observer(env)
-    initialize_frontend(
-        env,
-        support.make_cacheable_init_config(
-            env.config, programs.CACHEABLE_BASE, latency=7
-        ),
+    original_memory = env.memory.read_block(programs.CACHEABLE_BASE, 256)
+    config = support.make_cacheable_init_config(
+        env.config, programs.CACHEABLE_BASE, latency=7
     )
+    assert env.current_cycle == 0
+    assert env.memory.read_block(programs.CACHEABLE_BASE, 256) == original_memory
+    initialize_frontend(env, config)
 
     assert env.current_cycle == 21
-    assert observed == [(0x13, 7)] * 21
+    assert observed == [(1, 0x13, 7)] * 20 + [(0, 0x13, 7)]
     assert len(samples) == 21
     assert env.monitor.expected_pc == 0x80040000
     assert env.init_result.completed

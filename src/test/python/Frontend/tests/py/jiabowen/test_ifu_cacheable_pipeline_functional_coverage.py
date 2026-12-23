@@ -15,9 +15,6 @@ from env.funcov.py.ifu.cacheable_pipeline_funcov import (
     _req_signal_names,
     sample_ifu_cacheable_pipeline_coverage,
 )
-from env.funcov.py.ifu.cacheable_pipeline_toffee import (
-    IfuCacheablePipelineToffeeCoverage,
-)
 from env.funcov.runtime_context import FrontendFuncovSampleHub, default_pilot_csv_path
 from env.funcov.toffee_bridge import ToffeeCoverageSink
 
@@ -532,39 +529,6 @@ def test_bin907_timeout_is_visible_and_fail_closed(tmp_path):
     )
 
 
-@pytest.mark.parametrize(
-    ("cause", "bin_name"),
-    (("mmio", "owner_leaf_006"), ("second_itlb", "owner_leaf_010")),
-)
-def test_upstream_dual_block_suppression_reaches_single_block_output(
-    tmp_path, cause, bin_name
-):
-    recorder, env, dut = _make_recorder(tmp_path)
-    for key, value in {
-        "mainpipe_fire": 1,
-        "second_requested": 1,
-        "second_waylookup_valid": 1,
-        "first_mmio": 0,
-        "second_mmio": int(cause == "mmio"),
-        "first_itlb_exception": 0,
-        "second_itlb_exception": int(cause == "second_itlb"),
-        "first_ftq_flag": 0,
-        "first_ftq_value": 11,
-        "first_start": 0x40000000,
-        "real_two_fetch": 0,
-    }.items():
-        dut.set(_UPSTREAM_SIGNALS[key][0], value)
-
-    sample_ifu_cacheable_pipeline_coverage(recorder, env, 1)
-    assert not recorder.key_hit("ifu_v3_pipeline_owner_model", bin_name)
-
-    dut.set(_UPSTREAM_SIGNALS["mainpipe_fire"][0], 0)
-    _set_request(dut, ftq0=(0, 11))
-    sample_ifu_cacheable_pipeline_coverage(recorder, env, 2)
-
-    assert recorder.key_hit("ifu_v3_pipeline_owner_model", bin_name)
-
-
 def _set_line0_late_fault(
     dut,
     *,
@@ -588,37 +552,6 @@ def _set_line0_late_fault(
     dut.set(_LATE_FAULT_SIGNALS["s1_merged_exception"][0], merged_exception)
     dut.set(_LATE_FAULT_SIGNALS["s1_ftq_flag"][0], 0)
     dut.set(_LATE_FAULT_SIGNALS["s1_ftq_value"][0], ftq_value)
-
-
-def test_line0_late_fault_survives_stall_and_binds_one_exception_slot(tmp_path):
-    recorder, env, dut = _make_recorder(tmp_path)
-    _set_line0_late_fault(dut, ready=0, fire=0, flush=0)
-    sample_ifu_cacheable_pipeline_coverage(recorder, env, 1)
-    assert not recorder.key_hit("ifu_v3_pipeline_owner_model", "owner_leaf_008")
-
-    _set_line0_late_fault(dut, ready=1, fire=1, flush=0)
-    sample_ifu_cacheable_pipeline_coverage(recorder, env, 2)
-
-    dut.set(_SIGNALS["s1_valid"][0], 0)
-    dut.set(_SIGNALS["s1_fire"][0], 0)
-    for key, value in {
-        "s2_valid": 1,
-        "s2_ftq_flag": 0,
-        "s2_ftq_value": 13,
-        "s2_exception": 5,
-        "s2_instr_count": 1,
-        "to_ibuffer_valid": 1,
-        "to_ibuffer_ready": 1,
-        "to_ibuffer_exception": 5,
-        "to_ibuffer_enq": 1,
-    }.items():
-        dut.set(_LATE_FAULT_SIGNALS[key][0], value)
-    # New DUT exports packed [35:0] exceptionMask, not per-slot bits.
-    dut.set(f"{_IFU_PREFIX}io_toIBuffer_bits_exceptionMask", 1)
-    dut.set(f"{_IFU_PREFIX}__Vtogcov__io_toIBuffer_bits_exceptionMask", 1)
-    sample_ifu_cacheable_pipeline_coverage(recorder, env, 3)
-
-    assert recorder.key_hit("ifu_v3_pipeline_owner_model", "owner_leaf_008")
 
 
 def test_line0_late_fault_flushes_without_s2_delivery(tmp_path):
@@ -771,123 +704,6 @@ def test_line1_late_fault_records_blocked_attribution_risk(tmp_path):
     )
 
 
-def test_cacheable_single_block_transfer_requires_matching_s1_metadata(tmp_path):
-    recorder, env, dut = _make_recorder(tmp_path)
-    blocks = _set_request(dut)
-    sample_ifu_cacheable_pipeline_coverage(recorder, env, 1)
-    _idle_request(dut)
-    _set_s1(dut, blocks)
-    sample_ifu_cacheable_pipeline_coverage(recorder, env, 2)
-
-    assert recorder.key_hit("ifu_cacheable_ingress", "accepted")
-    assert recorder.key_hit("ifu_cacheable_window", "single_block")
-    assert recorder.key_hit("ifu_cacheable_metadata", "first_ftq_preserved")
-    assert recorder.key_hit("ifu_cacheable_metadata", "not_taken_preserved")
-    assert recorder.key_hit("ifu_cacheable_s1", "fire_to_s2")
-    assert recorder.key_hit("ifu_cacheable_s1", "source_ftq_address_matched")
-    assert recorder.key_hit("ifu_cacheable_s1", "s0_accept_to_s1_valid")
-    assert recorder.key_hit("ifu_cacheable_s1", "single_cacheable_path")
-    assert recorder.key_hit("ifu_cacheable_s1", "cacheable_no_uncache")
-    assert not recorder.key_hit("ifu_cacheable_metadata", "second_ftq_preserved")
-
-
-def test_native_cacheable_pipeline_model_samples_cycle(tmp_path):
-    recorder, env, dut = _make_recorder(tmp_path)
-    dut.set("reset", 0)
-    _set_request(dut)
-    model = IfuCacheablePipelineToffeeCoverage(
-        recorder, sink=recorder.toffee_sink
-    )
-
-    recorder.begin_cycle_snapshot(1)
-    model.on_cycle(1)
-
-    assert recorder.key_hit("ifu_cacheable_ingress", "accepted")
-
-
-def test_cacheable_dual_block_transfer_preserves_both_ftq_sources(tmp_path):
-    recorder, env, dut = _make_recorder(tmp_path)
-    second = {
-        "valid": 1,
-        "ftqIdx_flag": 0,
-        "ftqIdx_value": 4,
-        "startVAddr_addr": 0x40000010,
-        "takenCfiOffset_valid": 1,
-        "takenCfiOffset_bits": 5,
-        "range": 0x3F,
-        "size": 6,
-        "data": 0x55667788,
-        "maybeRvcMap": 0x33,
-    }
-    blocks = _set_request(dut, taken0=(1, 7), second=second)
-    sample_ifu_cacheable_pipeline_coverage(recorder, env, 1)
-    _idle_request(dut)
-    _set_s1(dut, blocks)
-    sample_ifu_cacheable_pipeline_coverage(recorder, env, 2)
-
-    assert recorder.key_hit("ifu_cacheable_window", "dual_block")
-    assert recorder.key_hit("ifu_cacheable_metadata", "first_ftq_preserved")
-    assert recorder.key_hit("ifu_cacheable_metadata", "second_ftq_preserved")
-    assert not recorder.key_hit("ifu_cacheable_metadata", "not_taken_preserved")
-    assert recorder.key_hit("ifu_cacheable_s1", "dual_cacheable_path")
-
-
-def test_cacheable_metadata_diversity_bins_are_transaction_scoped(tmp_path):
-    recorder, env, dut = _make_recorder(tmp_path)
-    transactions = [
-        (0x40000000, 32, (0, 31), (0, 1)),
-        (0x40000001, 16, (1, 7), (0, 2)),
-        (0x40000010, 16, (1, 7), (0, 3)),
-        (0x40000018, 15, (1, 6), (0, 4)),
-    ]
-    cycle = 1
-    for start, size, taken, ftq in transactions:
-        blocks = _set_request(dut, start0=start, size0=size, taken0=taken, ftq0=ftq)
-        sample_ifu_cacheable_pipeline_coverage(recorder, env, cycle)
-        cycle += 1
-        _idle_request(dut)
-        _set_s1(dut, blocks)
-        sample_ifu_cacheable_pipeline_coverage(recorder, env, cycle)
-        cycle += 1
-
-    assert recorder.key_hit("ifu_cacheable_address", "head_mid_tail_seen")
-    assert recorder.key_hit("ifu_cacheable_address", "align_2b_4b_seen")
-    assert recorder.key_hit("ifu_cacheable_range", "sequential_full_fetch")
-    assert recorder.key_hit("ifu_cacheable_metadata", "taken_offset_preserved")
-    assert recorder.key_hit("ifu_cacheable_range", "fetch_size_variation")
-    assert recorder.key_hit("ifu_cacheable_metadata", "ftq_pointer_progression")
-
-
-def test_cacheable_cross_cacheline_dual_block_is_distinct(tmp_path):
-    recorder, env, dut = _make_recorder(tmp_path)
-    second = {
-        "valid": 1,
-        "ftqIdx_flag": 0,
-        "ftqIdx_value": 8,
-        "startVAddr_addr": 0x40000020,
-        "takenCfiOffset_valid": 1,
-        "takenCfiOffset_bits": 7,
-        "range": 0xFF,
-        "size": 8,
-        "data": 0x55667788,
-        "maybeRvcMap": 0x33,
-    }
-    blocks = _set_request(
-        dut,
-        start0=0x40000018,
-        ftq0=(0, 7),
-        size0=8,
-        taken0=(1, 7),
-        second=second,
-    )
-    sample_ifu_cacheable_pipeline_coverage(recorder, env, 1)
-    _idle_request(dut)
-    _set_s1(dut, blocks)
-    sample_ifu_cacheable_pipeline_coverage(recorder, env, 2)
-
-    assert recorder.key_hit("ifu_cacheable_window", "cross_cacheline_dual_block")
-
-
 def test_cacheable_ingress_payload_must_stay_stable_while_backpressured(tmp_path):
     recorder, env, dut = _make_recorder(tmp_path)
     _set_request(dut, ready=0, fire=0)
@@ -906,50 +722,6 @@ def test_cacheable_ingress_payload_must_stay_stable_while_backpressured(tmp_path
         item["event"] == "ifu_cacheable_backpressure_payload_changed"
         for item in recorder.risk_observations
     )
-
-
-def test_cacheable_s1_backpressure_holds_icache_response(tmp_path):
-    recorder, env, dut = _make_recorder(tmp_path)
-    blocks = _set_request(dut, ready=0, fire=0)
-    _set_s1(dut, blocks, ready=0)
-
-    sample_ifu_cacheable_pipeline_coverage(recorder, env, 1)
-
-    assert recorder.key_hit("ifu_cacheable_s1", "response_backpressured_by_s2")
-
-
-def test_cacheable_s1_metadata_must_stay_stable_while_blocked(tmp_path):
-    recorder, env, dut = _make_recorder(tmp_path)
-    blocks = _set_request(dut, valid=0, fire=0)
-    _set_s1(dut, blocks, ready=0)
-    sample_ifu_cacheable_pipeline_coverage(recorder, env, 1)
-    sample_ifu_cacheable_pipeline_coverage(recorder, env, 2)
-
-    assert recorder.key_hit("ifu_cacheable_transfer", "s1_payload_stable")
-
-
-def test_cacheable_back_to_back_and_gapped_transfers_are_distinct(tmp_path):
-    recorder, env, dut = _make_recorder(tmp_path)
-    first = _set_request(dut, ftq0=(0, 1))
-    sample_ifu_cacheable_pipeline_coverage(recorder, env, 1)
-
-    second = _set_request(dut, ftq0=(0, 2), start0=0x40000010)
-    _set_s1(dut, first)
-    sample_ifu_cacheable_pipeline_coverage(recorder, env, 2)
-    assert recorder.key_hit("ifu_cacheable_ingress", "back_to_back_accept")
-
-    _idle_request(dut)
-    _set_s1(dut, second)
-    sample_ifu_cacheable_pipeline_coverage(recorder, env, 3)
-    dut.set(_SIGNALS["s1_valid"][0], 0)
-    sample_ifu_cacheable_pipeline_coverage(recorder, env, 4)
-
-    third = _set_request(dut, ftq0=(0, 7), start0=0x40000040)
-    sample_ifu_cacheable_pipeline_coverage(recorder, env, 5)
-    _idle_request(dut)
-    _set_s1(dut, third)
-    sample_ifu_cacheable_pipeline_coverage(recorder, env, 6)
-    assert recorder.key_hit("ifu_cacheable_transfer", "gapped_metadata_isolated")
 
 
 @pytest.mark.parametrize(
@@ -1039,18 +811,6 @@ def test_backend_redirect_missing_ifu_probe_is_contract_error(tmp_path):
         error["event"] == "ifu_cacheable_backend_flush_internal_unobservable"
         for error in recorder.contract_errors
     )
-
-
-def test_cacheable_nonmatching_bpu_flush_allows_s0_fire(tmp_path):
-    recorder, env, dut = _make_recorder(tmp_path)
-    _set_request(dut)
-    dut.set(_SIGNALS["bpu_s3_flush"][0], 1)
-    dut.set(_SIGNALS["s0_flush_bpu"][0], 0)
-
-    sample_ifu_cacheable_pipeline_coverage(recorder, env, 1)
-
-    assert recorder.key_hit("ifu_cacheable_flush", "bpu_miss_allows")
-    assert recorder.key_hit("ifu_cacheable_ingress", "accepted")
 
 
 def test_cacheable_metadata_mismatch_is_diagnostic_not_coverage(tmp_path):

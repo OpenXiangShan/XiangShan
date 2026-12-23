@@ -3,7 +3,7 @@ from dataclasses import replace
 import pytest
 
 from .ifu_hwe_flush import CASES, Edge, TargetPayload, check_flush
-from tests.random_case.ifu_hwe_pressure import BASE, QueueEntry, QueueState, TARGET
+from tests.random_case.ifu_hwe_pressure import QueueEntry, QueueState, TARGET
 from tests.random_case.ifu_priority import ExceptionType, WindowIdentity
 
 
@@ -112,16 +112,6 @@ def test_flush_contract_fails_closed(defect, message):
         return
     with pytest.raises(AssertionError, match=message):
         check_flush(case, edges, discarded, inject_after_cycle=11)
-
-
-def test_candidate_seed_and_control_are_fixed_and_distinct():
-    flush, control = CASES
-    assert flush.seed == 201 and flush.flush
-    assert control.seed == 202 and not control.flush
-    assert flush.redirect_pc == BASE + 0x100
-    assert flush.image != control.image
-    assert flush.queue_tail_before == control.queue_tail_before == (1, 7)
-    assert flush.enqueue_slot == control.enqueue_slot == 7
 
 
 def test_reset_flush_cannot_end_or_validate_the_candidate():

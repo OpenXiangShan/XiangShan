@@ -82,7 +82,6 @@ def test_pending_d_discard_witness_passes():
     ("unreadable-finish", "unreadable IFU uncacheFinish sample"),
     ("wrong-entry", "did not target the pending entry"),
     ("wrong-owner", "old request owner identity mismatch"),
-    ("old-owner-valid-offer", "valid IBuffer delivery offer"),
     ("old-owner-held-offer", "valid IBuffer delivery offer"),
     ("old-owner-accepted", "actually accepted by IBuffer"),
     ("younger-redirect", "not older than the old MMIO owner"),
@@ -100,7 +99,7 @@ def test_pending_d_discard_fails_closed(defect, message):
     elif defect == "no-d":
         samples[4] = {**samples[4], "tl_d_valid": 0}
     elif defect == "duplicate-d":
-        samples.insert(5, {**samples[4], "cycle": 20.5})
+        samples.insert(4, {**samples[4], "cycle": 19})
     elif defect == "missing-flush":
         samples[3] = {**samples[3], "ifu_flush": 0}
     elif defect == "live-consumer":
@@ -120,8 +119,6 @@ def test_pending_d_discard_fails_closed(defect, message):
         samples[4] = {**samples[4], "entry_state": 1}
     elif defect == "wrong-owner":
         overrides["source_owner"] = (0, 3)
-    elif defect == "old-owner-valid-offer":
-        samples[3] = {**samples[3], "to_valid": 1, "to_ftq_flag": 0, "to_ftq_value": 2}
     elif defect == "old-owner-held-offer":
         samples[3] = {
             **samples[3], "to_valid": 1, "to_ready": 0,

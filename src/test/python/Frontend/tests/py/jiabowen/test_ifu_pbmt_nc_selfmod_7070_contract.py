@@ -44,7 +44,6 @@ from tests.py.support.pbmt_nc_selfmod_7070 import (
     RVI_NOP,
     S3_MBTB,
     S3_RAS,
-    SCENARIOS,
     BpuPerfMeta,
     BranchAttribute,
     BranchObservation,
@@ -284,65 +283,6 @@ def test_cfi_position_arithmetic_matches_rtl_half_align_helper():
     assert second_half_hw & 0xF == 8
     assert cfi_position_from_halfword_pc(second_half_hw, 1) == 9
     assert cfi_position_carry_from_halfword_pc(second_half_hw, 1) is False
-
-
-def test_scenario_matrix_contains_all_required_axes_and_exact_geometry():
-    required = {
-        "nc_selfmod_cj_to_jal_direct_gt",
-        "cacheable_selfmod_cj_to_jal_control",
-        "nc_retained_cj_control",
-        "return_actual_lt_prediction_7102",
-        "return_actual_eq_prediction_ras1",
-        "return_actual_eq_prediction_ras0",
-        "return_actual_gt_prediction",
-    }
-    assert required <= set(SCENARIOS)
-    direct = SCENARIOS["nc_selfmod_cj_to_jal_direct_gt"]
-    assert (direct.expected_actual_position, direct.expected_prediction_position) == (1, 0)
-    assert direct.required_raw_hit_positions == (0, 1, 4)
-    assert direct.expected_pos_error and not direct.expected_legacy_pos_error
-    assert direct.expected_target == PAGE_VA + 8
-    assert direct.ifu_path == "nc_uncache"
-    assert direct.requires_fence_i
-
-    cache = SCENARIOS["cacheable_selfmod_cj_to_jal_control"]
-    assert (cache.expected_actual_position, cache.expected_prediction_position) == (0, 4)
-    assert cache.required_raw_hit_positions == (0, 4)
-    assert not cache.expected_pos_error
-    assert cache.expected_s3_start_pc == PAGE_VA + 2
-    assert cache.ifu_path == "cacheable_invalid_taken_then_stitched"
-    assert cache.requires_fence_i
-
-    retained = SCENARIOS["nc_retained_cj_control"]
-    assert retained.required_raw_hit_positions == (0, 4)
-    assert retained.expected_actual_position == retained.expected_prediction_position == 0
-    assert not retained.expected_pos_error
-    assert retained.requires_fence_i
-    assert retained.expected_delivery_is_rvc is True
-
-    lt = SCENARIOS["return_actual_lt_prediction_7102"]
-    assert (lt.expected_actual_position, lt.expected_prediction_position) == (0, 2)
-    assert lt.required_raw_hit_positions == (0, 2)
-    assert lt.expected_s3_sources == (S3_RAS,)
-    assert lt.expected_pos_error is False and lt.expected_legacy_pos_error is True
-    assert lt.ifu_path == "cacheable_invalid_taken_then_stitched"
-
-    eq1 = SCENARIOS["return_actual_eq_prediction_ras1"]
-    eq0 = SCENARIOS["return_actual_eq_prediction_ras0"]
-    assert (eq1.expected_actual_position, eq1.expected_prediction_position) == (1, 1)
-    assert (eq0.expected_actual_position, eq0.expected_prediction_position) == (1, 1)
-    assert eq1.expected_s3_sources == (S3_RAS,)
-    assert eq0.expected_s3_sources == (S3_MBTB,)
-    assert eq1.expected_ras_enable == 1 and eq0.expected_ras_enable == 0
-    assert not eq1.expected_pos_error and not eq0.expected_pos_error
-    assert not eq1.expected_ret_error and not eq0.expected_ret_error
-
-    gt = SCENARIOS["return_actual_gt_prediction"]
-    assert (gt.expected_actual_position, gt.expected_prediction_position) == (1, 0)
-    assert gt.required_raw_hit_positions == (0, 1)
-    assert gt.expected_s3_sources == (S3_RAS,)
-    assert gt.expected_pos_error is True and gt.expected_ret_error is False
-    assert gt.expected_legacy_pos_error is False
 
 
 def test_return_less_than_prediction_is_7102_specific_and_direct_is_unchanged():

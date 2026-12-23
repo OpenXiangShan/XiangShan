@@ -223,11 +223,14 @@ def test_timeline_valid_flag_cannot_hide_malformed_or_missing_pages(tmp_path, pa
     assert "scenario_timeline_translation_program_pages_invalid" in reasons
 
 
-@pytest.mark.parametrize("ordinal", [0, 1])
-def test_real_translation_builder_supplies_mapping_for_both_attribute_directions(ordinal):
+@pytest.mark.parametrize("ordinal,paths", [
+    (0, ("cacheable", "uncache")),
+    (1, ("uncache", "cacheable")),
+])
+def test_real_translation_builder_supplies_mapping_for_both_attribute_directions(ordinal, paths):
     from env.core.frontend_env import FrontendEnv
     from env.runtime.dut_factory import FakeDUTFrontend
-    from env.sequences import TranslationScenarioBuilder
+    from env.sequences import TranslationScenarioBuilder, TranslationScenarioRandomizer
     from .generate_random_asm import CaseSpec, generate_case
     from .scenario_profiles import build_scenario_spec
     from .testpoint_catalog import DEFAULT_SOURCE, build_catalog
@@ -238,11 +241,18 @@ def test_real_translation_builder_supplies_mapping_for_both_attribute_directions
     spec = build_scenario_spec(record, timing_seed=31, testpoint_catalog=build_catalog(DEFAULT_SOURCE))
     coordinator, _ = setup()
     fake_env = FrontendEnv(FakeDUTFrontend(), register_callbacks=False)
-    state = TranslationScenarioBuilder(fake_env).build(build_translation_scenario(spec, bytes(5 * 4096)))
+    scenario = build_translation_scenario(spec, bytes(5 * 4096))
+    # Page attributes are explicit here. The ordinal still selects the PTW timing.
+    timing = TranslationScenarioRandomizer(spec.parameters["translation"]["randomizer_seed"])
+    expected = timing.next(ordinal + 1).scenario
+    assert scenario.ptw_response_seed == expected.ptw_response_seed
+    assert scenario.ptw_response_latency == expected.ptw_response_latency
+    state = TranslationScenarioBuilder(fake_env).build(scenario)
     coordinator.configure_translation_pages(state.expected_page_outcomes)
     assert coordinator.translation_mapping_valid
     assert len(state.expected_page_outcomes) == 5
     for index, page in enumerate(state.expected_page_outcomes):
+        assert page["expected_path"] == paths[index % 2]
         assert page["va"] == VA + index * 4096
         assert page["pa"] == PA + index * 4096
         context = coordinator._event_line_context(event(page["pa"] + 4088))

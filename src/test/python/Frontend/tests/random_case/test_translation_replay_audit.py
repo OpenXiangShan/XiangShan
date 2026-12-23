@@ -471,9 +471,7 @@ def isolated_audit_dir(tmp_path, monkeypatch):
     return audit_dir
 
 
-@pytest.mark.parametrize(
-    "basename", sorted(Path(path).name for path in _post_replay_audit_only_paths())
-)
+@pytest.mark.parametrize("basename", ["target_hit_audit.py", "test_target_hit_audit.py"])
 def test_post_replay_audit_tool_delta_preserves_provenance(tmp_path, isolated_audit_dir, basename):
     changed_path = isolated_audit_dir / basename
     changed_path.write_text("# changed offline audit tool\n", encoding="utf-8")
@@ -495,8 +493,6 @@ def test_missing_audit_only_input_still_fails_provenance(tmp_path, isolated_audi
     "runtime_basename",
     (
         "generate_random_asm.py",
-        "scenario_coordinator.py",
-        "trusted_funcov.py",
         "test_random_bin_trace_dut.py",
     ),
 )

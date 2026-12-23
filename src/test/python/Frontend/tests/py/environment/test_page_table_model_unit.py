@@ -53,6 +53,7 @@ def test_translate_applies_stage2_after_stage1_leaf() -> None:
 
     assert ok is True
     assert pa == host_pa + 4
+    assert meta["s2xlate"] == 3
     assert meta["stage2"] is True
     assert meta["stage1_pa"] == guest_pa
     assert meta["stage2_pa"] == host_pa
@@ -72,9 +73,8 @@ def test_translate_applies_stage2_after_stage1_leaf() -> None:
         (2, 2, "mmio"),
     ],
 )
-@pytest.mark.parametrize("s2xlate", [None, 3], ids=["inferred", "all-stage"])
 def test_translate_all_stage_uses_nonzero_stage1_pbmt_before_stage2(
-    stage1_pbmt: int, stage2_pbmt: int, expected_path: str, s2xlate: int | None
+    stage1_pbmt: int, stage2_pbmt: int, expected_path: str
 ) -> None:
     pt = PageTableModel(mode="sv39")
     va = 0x80200004
@@ -83,7 +83,7 @@ def test_translate_all_stage_uses_nonzero_stage1_pbmt_before_stage2(
     pt.map_page(va >> 12, gpa >> 12, pbmt=stage1_pbmt)
     pt.map_stage2_page(gpa >> 12, host_pa >> 12, pbmt=stage2_pbmt)
 
-    pa, ok, metadata = pt.translate(va, s2xlate=s2xlate)
+    pa, ok, metadata = pt.translate(va, s2xlate=3)
 
     assert ok is True
     assert pa == host_pa

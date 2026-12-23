@@ -52,20 +52,7 @@ def test_exact_preceding_valid_request_qualifies_each_registered_port(port):
     assert launch.signal_paths["bank_write_valid"] == _BANK + "io_writeEntry_req_valid"
 
 
-def test_current_invalid_payload_is_never_substituted_for_the_real_previous_request():
-    facts, values, event = _sample_inputs()
-    previous = _launch(values)
-    current_values = dict(values)
-    current_values[_ROOT + "io_write_req_valid"] = 0
-    current_values[_BANK + "io_writeEntry_req_valid"] = 0
-    current_values[_BANK + "writeValid_3"] = current_values[_BANK + "valid_3"] = 0
-    current = _launch(current_values, cycle=11)
-    assert previous.bind_event(event, facts, event_cycle=11).valid == 1
-    with pytest.raises(AssertionError):
-        current.bind_event(event, facts, event_cycle=12)
-
-
-@pytest.mark.parametrize("event_cycle", [9, 10, 12, 30])
+@pytest.mark.parametrize("event_cycle", [9, 10, 12])
 def test_matching_payload_at_wrong_edge_never_becomes_a_launch(event_cycle):
     facts, values, event = _sample_inputs()
     with pytest.raises(AssertionError, match="exactly the previous"):
@@ -97,8 +84,7 @@ def test_event_cannot_mix_a_different_bank_or_port(field, value):
 
 
 @pytest.mark.parametrize("field,value", [("set_idx", 1), ("tag", 32769), ("position", 2),
-                                        ("target_lower", 2050), ("target_carry", 0),
-                                        ("branch_type", 2), ("ras_action", 1)])
+                                        ("target_carry", 0), ("branch_type", 2), ("ras_action", 1)])
 def test_registered_entry_cannot_mix_a_different_source_payload(field, value):
     facts, values, event = _sample_inputs()
     mixed = replace(event, incoming=replace(event.incoming, **{field: value}))

@@ -132,17 +132,17 @@ def test_random_pc_rejects_invalid_or_unsatisfiable_constraints(options) -> None
         random_pc(random.Random(1), **{"va_range": _VA, "pa_range": _PA, **options})
 
 
-@pytest.mark.parametrize("options", [
-    {"mappings": ()},
-    {"mappings": (PcMapping(0, 0, 16),)},
-    {"mappings": (PcMapping(-1, 0, 16),)},
-    {"mappings": (PcMapping(0, 1, 16),)},
-    {"mappings": (PcMapping(0, 2, 16),)},
-    {"mappings": (PcMapping(0, 0, 16),), "entry_offsets": (20,)},
-    {"mappings": (PcMapping(0, 0, 16),), "loaded_pa_range": (16, 32)},
-    {"mappings": (PcMapping(0, 0, 16),), "offsets": (0,)},
-    {"mappings": (PcMapping(0, 0x1000, 16),), "same_address": True},
+@pytest.mark.parametrize("options,reason", [
+    ({"mappings": ()}, "mapped sampling requires"),
+    ({"entry_offsets": None}, "mapped sampling requires"),
+    ({"offsets": (0,)}, "mapped sampling requires"),
+    ({"mappings": (PcMapping(-0x1000, 0, 16),)}, "nonempty and non-negative"),
+    ({"mappings": (PcMapping(0, 2, 16),)}, "share their 4 KiB page offset"),
+    ({"entry_offsets": (16,)}, "no PC satisfies"),
+    ({"loaded_pa_range": (16, 32)}, "no PC satisfies"),
+    ({"mappings": (PcMapping(0, 0x1000, 16),), "same_address": True}, "no PC satisfies"),
 ])
-def test_random_pc_rejects_invalid_mapped_entry_constraints(options) -> None:
-    with pytest.raises(ValueError):
-        random_pc(random.Random(1), **options)
+def test_random_pc_rejects_invalid_mapped_entry_constraints(options, reason) -> None:
+    valid = {"mappings": (PcMapping(0, 0, 16),), "entry_offsets": (0,)}
+    with pytest.raises(ValueError, match=reason):
+        random_pc(random.Random(1), **{**valid, **options})

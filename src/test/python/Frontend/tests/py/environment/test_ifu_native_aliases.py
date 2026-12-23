@@ -33,6 +33,7 @@ def test_tl_projection_uses_registered_line_zero_not_live_or_merged_fault(encode
 @pytest.mark.parametrize("bad", [None, 1, 2, 4, 6, -1])
 def test_tl_missing_or_invalid_encoded_probe_cannot_use_any_other_signal(bad):
     values = {
+        LINE0_PRIOR_EXCEPTION_PATHS[0]: 0,
         _MAIN + "s1_tlCorrupt_r": 1,
         _MAIN + "s1_tlDenied_r": 1,
         _MAIN + "s1_tlException_reg_1_value": 3,
@@ -66,11 +67,10 @@ def test_tl_source_capture_binds_native_cause_to_accepted_ftq_transaction(tmp_pa
     assert pending["source_projection"]["normalized_cause_only"] is True
 
 
-@pytest.mark.parametrize("enq,left,right,expected", [
-    (0b01, 0, 0, 1), (0b11, 0, 0, 0), (0b11, 0, 1, 1),
-    (0b11, 1, 0, 1), (0b11, 1, 1, 0), (0, 0, 0, 0),
+@pytest.mark.parametrize("slot,enq,left,right,expected", [
+    (0, 0b01, 0, 0, 1), (0, 0b11, 0, 0, 0), (0, 0b11, 0, 1, 1), (0, 0, 0, 0, 0),
+    (34, 0b01, 0, 0, 1), (34, 0b11, 1, 0, 1), (34, 0b11, 1, 1, 0),
 ])
-@pytest.mark.parametrize("slot", [0, 34])
 def test_last_entry_projects_current_window_boundary_not_just_enqueue(enq, left, right, expected, slot):
     values = {
         IFU_ENQUEUE_PATHS[2]: enq << slot,
@@ -118,7 +118,7 @@ def test_projection_uses_recorder_snapshot_once_per_cycle_and_refreshes_next(tmp
     assert _read_ifu_output_slot(recorder, dut, "isLastInFtqEntry", 0) == 0
 
 
-@pytest.mark.parametrize("prior", [None, 1, 2, 3, 4, 5])
+@pytest.mark.parametrize("prior", [None, 1, 3])
 def test_same_merged_code_cannot_attribute_tl_fault_if_priority_selector_missing_or_nonzero(prior):
     values = {LINE0_TL_EXCEPTION_PATHS[0]: 3,
               _MAIN + "io_toIfu_req_bits_info_0_icacheMeta_exception_value": 3}

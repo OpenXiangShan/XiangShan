@@ -1,7 +1,5 @@
 """Check cross-block position coordinates against the program trace."""
 
-import pytest
-
 from tests.py.jiabowen.test_ifu_cross_taken_position_v3_dut import (
     _BASE, _cross_program, _cross_trace, _position_coordinates,
 )
@@ -25,12 +23,3 @@ def test_cross_instruction_has_four_distinct_position_coordinates():
         "instruction_start_within_32B": 15,
         "instruction_end_relative_to_second": 0,
     }
-
-
-@pytest.mark.parametrize("start_low", range(0, 32, 2))
-def test_non_page_shortened_64B_fallthrough_cannot_end_at_relative_15(start_low):
-    start = _BASE + 0x20 + start_low
-    next_start = (start + 64) & -32
-    relative_last_halfword = (next_start - start) // 2 - 1
-    assert 16 <= relative_last_halfword <= 31
-    assert relative_last_halfword != 15

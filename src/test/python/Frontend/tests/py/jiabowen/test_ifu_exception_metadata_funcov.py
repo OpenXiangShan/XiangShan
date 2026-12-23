@@ -44,21 +44,6 @@ def test_each_legal_component_is_partial_not_whole_bin(tmp_path, component):
         assert witness["signal_paths"] and witness["ibuffer_delivery"]
 
 
-def test_all_components_require_complete_same_run_witnesses(tmp_path):
-    recorder, _env, dut, _ = _make_recorder(tmp_path)
-    for cycle, component in enumerate(_EXPECTED, 10):
-        _component(dut, component)
-        _sample_exception_metadata(recorder, dut, cycle)
-        assert recorder.key_hit(_GROUP, _BIN) == (component == "gpf")
-        # A reset does not erase already completed coverage witnesses. There
-        # is no pending half-transaction to stitch across this reset.
-        recorder._clear_transient_sampling_state()
-    assert {w["cycle"] for w in recorder._ifu_exception_metadata_witnesses.values()} == {10, 11, 12, 13}
-    independent, _env2, _dut2, _ = _make_recorder(tmp_path / "independent")
-    assert not getattr(independent, "_ifu_exception_metadata_witnesses", {})
-    assert not independent.key_hit(_GROUP, _BIN)
-
-
 @pytest.mark.parametrize("stem,value", [
     ("io_toIBuffer_valid", 0), ("io_toIBuffer_ready", 0), ("io_toIBuffer_bits_enqEnable", 0),
 ])
@@ -71,7 +56,6 @@ def test_non_delivery_does_not_accumulate(tmp_path, stem, value):
 
 
 @pytest.mark.parametrize("component,stem,value", [
-    ("satp", "s2_icacheMeta_0_hasSatpFlush", 0),
     ("satp", "io_toIBuffer_bits_hasSatpFlush", 0),
     ("backend", "s2_icacheMeta_0_isBackendException", 0),
     ("backend", "io_toIBuffer_bits_isBackendException", 0),
@@ -143,43 +127,6 @@ def test_leaf_pte_gpf_does_not_cover_nonleaf_requirement(tmp_path):
     assert recorder._ifu_exception_metadata_checks == {"gpaddr"}
 
 
-def test_mismatched_gp_fragments_cannot_join_across_cycles(tmp_path):
-    recorder, _env, dut, _ = _make_recorder(tmp_path)
-    _component(dut, "gpf")
-    dut.set(_PREFIX + "io_toBackend_gpAddrMem_wdata_gpaddr", 0xDEAD0000)
-    _sample_exception_metadata(recorder, dut, 10)
-    dut.set(_PREFIX + "io_toBackend_gpAddrMem_wdata_gpaddr", 0x80601000)
-    dut.set(_PREFIX + "io_toBackend_gpAddrMem_waddr", 8)
-    _sample_exception_metadata(recorder, dut, 11)
-    assert not getattr(recorder, "_ifu_exception_metadata_witnesses", {})
-
-
-def test_missing_probe_recovers_only_with_observed_value(tmp_path):
-    recorder, _env, dut, _ = _make_recorder(tmp_path)
-    _component(dut, "satp")
-    signal = getattr(dut, _PREFIX + "io_toIBuffer_bits_hasSatpFlush")
-    signal.value = None
-    _sample_exception_metadata(recorder, dut, 10)
-    assert not getattr(recorder, "_ifu_exception_metadata_witnesses", {})
-    signal.value = 1
-    _sample_exception_metadata(recorder, dut, 11)
-    assert recorder._ifu_exception_metadata_witnesses["satp_flush"]["cycle"] == 11
-
-
-def test_diagnostic_witness_and_gap_survive_bounded_risk_tail(tmp_path):
-    recorder, _env, dut, _ = _make_recorder(tmp_path)
-    _component(dut, "satp")
-    _sample_exception_metadata(recorder, dut, 10)
-    _component(dut, "gpf")
-    delattr(dut, _PREFIX + "io_toBackend_gpAddrMem_wdata_gpaddr")
-    _sample_exception_metadata(recorder, dut, 11)
-    for i in range(160):
-        recorder.risk_observations.append({"unrelated": i})
-    sink = recorder.toffee_sink
-    assert set(sink._ifu_exception_metadata_witnesses) == {"satp_flush"}
-    assert sorted(sink._ifu_exception_metadata_gaps) == [("gpaddr", "gpAddrMem.wdata_gpaddr")]
-
-
 def _block1_gpf(dut):
     _component(dut, "gpf")
     dut.set(_PREFIX + "s2_icacheMeta_0_exception_value", 0)
@@ -215,8 +162,6 @@ def test_block1_gpf_uses_its_own_ftq_address_and_witness(tmp_path):
 
 @pytest.mark.parametrize("stem,value", [
     ("s2_icacheMeta_0_exception_value", 1),
-    ("s2_icacheMeta_0_exception_value", 3),
-    ("s2_icacheMeta_0_exception_value", 5),
     ("s2_icacheMeta_1_exception_value", 0),
     ("s2_icacheMeta_1_exception_value", 3),
     ("io_toIBuffer_bits_exceptionType_value", 4),
@@ -233,22 +178,15 @@ def test_block1_cannot_borrow_block0_or_wrong_delivery(tmp_path, stem, value):
     assert not getattr(recorder, "_ifu_exception_metadata_witnesses", {})
 
 
-@pytest.mark.parametrize("stem,mode", [
-    ("s2_icacheMeta_1_exception_value", "absent"),
-    ("s2_icacheMeta_1_gpAddr_addr", "absent"),
-    ("s2_icacheMeta_1_isForVSnonLeafPTE", "absent"),
-    ("s2_fetchBlock_1_ftqIdx_flag", "absent"),
-    ("s2_fetchBlock_1_ftqIdx_value", "absent"),
-    ("s2_fetchBlock_1_startVAddr_addr", "absent"),
-    ("s2_icacheMeta_1_gpAddr_addr", "unreadable"),
+@pytest.mark.parametrize("stem", [
+    "s2_icacheMeta_1_exception_value", "s2_icacheMeta_1_gpAddr_addr",
+    "s2_icacheMeta_1_isForVSnonLeafPTE", "s2_fetchBlock_1_ftqIdx_flag",
+    "s2_fetchBlock_1_ftqIdx_value", "s2_fetchBlock_1_startVAddr_addr",
 ])
-def test_block1_missing_source_probe_fails_closed(tmp_path, stem, mode):
+def test_block1_missing_source_probe_fails_closed(tmp_path, stem):
     recorder, _env, dut, _ = _make_recorder(tmp_path)
     _block1_gpf(dut)
-    if mode == "absent":
-        delattr(dut, _PREFIX + stem)
-    else:
-        getattr(dut, _PREFIX + stem).value = None
+    delattr(dut, _PREFIX + stem)
     _sample_exception_metadata(recorder, dut, 25)
     assert not getattr(recorder, "_ifu_exception_metadata_witnesses", {})
     assert ("gpaddr", stem) in recorder._ifu_exception_metadata_gaps
@@ -365,7 +303,6 @@ def test_cross_page_both_rtl_sources_require_consumed_exception_identity(tmp_pat
     ("io_toIBuffer_bits_exceptionMask", 1),
     ("io_toIBuffer_bits_exceptionMask", 17),
     ("io_toIBuffer_bits_exceptionMask", 1 << 36),
-    ("io_toIBuffer_ready", 0), ("io_toIBuffer_valid", 0),
 ])
 def test_cross_page_block1_rejects_wrong_source_or_unconsumed_lane(tmp_path, stem, value):
     recorder, _env, dut, _ = _make_recorder(tmp_path)

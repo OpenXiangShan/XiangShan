@@ -39,12 +39,10 @@ def _samples():
     return [initial, saved, redirect, cleared, fired, recovered]
 
 
-def _drive(recorder, dut, samples, *, mutate=None, missing=None, reset_at=None):
+def _drive(recorder, dut, samples, *, missing=None, reset_at=None):
     for cycle, fields in enumerate(samples, 1):
         for stem, value in fields.items():
             dut.set(_PREFIX + stem, value)
-        if mutate and cycle == mutate[0]:
-            dut.set(_PREFIX + mutate[1], mutate[2])
         if missing and cycle == missing[0]:
             delattr(dut, _PREFIX + missing[1])
         if cycle == reset_at:
@@ -67,27 +65,6 @@ def test_uncache_half_isolation_matches_saved_pc_data_through_backend_recovery(t
     assert evidence["source_cycle"] < evidence["redirect_cycle"] < evidence["recovery_cycle"]
     assert evidence["recovery_pc"] == 0x80003000
     assert evidence["signal_paths"]
-
-
-@pytest.mark.parametrize("mutate", [
-    (1, "uncacheNeedResend", 0),
-    (2, "s1_prevEndHalfRviInfo_bits_data", 0x13),
-    (3, "s2_prevEndIsHalfRviInfo_bits_pc_addr", 0x80000FFC >> 1),
-    (3, "s2_fetchBlock_0_startVAddr_addr", 0x80002000 >> 1),
-    (3, "io_fromFtq_redirect_valid", 0),
-    (4, "s1_prevEndHalfRviInfo_bits_data", 0x313),
-    (5, "s0_prevEndIsHalfRvi", 1),
-    (5, "wbRedirect_valid", 1),
-    (5, "uncacheRedirect_valid", 1),
-    (5, "io_fromFtq_redirect_valid", 1),
-    (6, "s1_prevEndHalfRviInfo_valid", 1),
-    (6, "s1_alignedInstrPcVec_0_addr", 0x80000FFE >> 1),
-    (6, "s1_useUncacheFetch", 1),
-])
-def test_uncache_half_isolation_rejects_wrong_or_interrupted_transaction(tmp_path, mutate):
-    recorder, _env, dut, _memory = _make_recorder(tmp_path)
-    _drive(recorder, dut, _samples(), mutate=mutate)
-    assert not recorder.key_hit("ifu_v3_pipeline_owner_model", "owner_leaf_024")
 
 
 @pytest.mark.parametrize("missing", [

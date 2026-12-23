@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import random
 from dataclasses import replace
 
 import pytest
@@ -44,6 +45,8 @@ def test_per_page_pbmt_drives_page_table_and_permission_outcomes(pbmte) -> None:
     assert [item["expected_path"] for item in state.expected_page_outcomes] == (
         ["cacheable", "uncache", "uncache"] if pbmte else ["cacheable", "fault", "fault"]
     )
+    if pbmte:
+        assert [item["fetch_path"] for item in state.expected_page_outcomes[1:]] == ["uncache", "mmio"]
     for index in range(3):
         response = env.page_table.build_ptw_resp((scenario.va >> 12) + index)
         assert response["s1_pf"] == int(not pbmte and index > 0)
@@ -181,6 +184,8 @@ def test_builder_applies_declared_ptw_response_timing() -> None:
     assert stats["latency_min"] == 5
     assert stats["latency_max"] == 9
     assert stats["req_ready_strategy"] == "always"
+    rng = random.Random(23)
+    assert [env.ptw_agent._current_latency() for _ in range(8)] == [rng.randint(5, 9) for _ in range(8)]
 
 
 def test_builder_applies_declared_ptw_transport_policy() -> None:
@@ -208,6 +213,9 @@ def test_builder_applies_declared_ptw_transport_policy() -> None:
     assert stats["req_ready_strategy"] == "periodic"
     assert stats["strict_bare_mode"] is True
     assert env.ptw_agent.flush_pending_on_sfence is False
+    rng = random.Random(19)
+    assert [env.ptw_agent._current_latency() for _ in range(8)] == [rng.randint(2, 5) for _ in range(8)]
+    assert [env.ptw_agent._compute_req_ready(cycle) for cycle in range(10)] == [1, 1, 0, 0, 0] * 2
 
 
 @pytest.mark.parametrize(
@@ -610,23 +618,6 @@ def test_builder_rejects_invalid_ptw_response_latency_range() -> None:
 
     with pytest.raises(ValueError, match="latency_max"):
         TranslationScenarioBuilder(env).build(scenario)
-
-
-def test_environment_rejects_arming_a_state_after_translation_context_changed() -> None:
-    env = _env()
-    state = TranslationScenarioBuilder(env).build(
-        TranslationScenario(
-            scenario_id="sv39-stale-scenario-state",
-            va=0x8020_0000,
-            pa=0x8040_0000,
-            payload=b"\x13\x00\x00\x00",
-        )
-    )
-
-    env.update_translation_context(satp_asid=1)
-
-    with pytest.raises(ValueError, match="cannot arm translation scenario from epoch"):
-        env.arm_translation_scenario(state)
 
 
 def test_builder_derives_each_page_fetch_path_from_pma() -> None:

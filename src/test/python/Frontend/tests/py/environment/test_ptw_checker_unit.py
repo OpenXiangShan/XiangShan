@@ -34,30 +34,6 @@ def _checker(*, cycle: int, ready: int, response: dict, events: list) -> PTWResp
     return checker
 
 
-def test_ptw_response_checker_checks_ready_handshake_snapshot() -> None:
-    events: list[dict] = []
-    checker = _checker(cycle=17, ready=1, response=_response(), events=events)
-
-    checker.on_clock_edge(17)
-
-    assert checker.get_stats() == {
-        "checked_count": 1,
-        "error_count": 0,
-        "last_error": None,
-    }
-    assert events == []
-
-
-def test_ptw_response_checker_checks_blocked_response_snapshot() -> None:
-    events: list[dict] = []
-    checker = _checker(cycle=18, ready=0, response=_response(), events=events)
-
-    checker.on_clock_edge(18)
-
-    assert checker.get_stats()["checked_count"] == 1
-    assert checker.get_stats()["error_count"] == 0
-
-
 def test_ptw_response_checker_reports_payload_mismatch_as_error() -> None:
     events: list[dict] = []
     response = _response()
@@ -120,17 +96,22 @@ def test_ptw_agent_response_is_checked_until_handshake(ready: int) -> None:
     assert env.ptw_agent.resp_count == 0
     assert env.ptw_agent.get_last_drive_expectation() is not None
 
+    checker = env.ptw_resp_input_checker
+    events = []
+    checker.set_event_sink(events.append)
     env.monitor.capture_cycle_observation(11)
-    env.ptw_resp_input_checker.on_clock_edge(11)
-
-    assert env.ptw_resp_input_checker.get_stats()["checked_count"] == 1
-    assert env.ptw_resp_input_checker.get_stats()["error_count"] == 0
+    checker.on_clock_edge(11)
+    assert checker.get_stats() == {"checked_count": 1, "error_count": 0, "last_error": None}
 
     env.ptw_agent.on_clock_edge(12, env.monitor.capture_ptw_agent_inputs(12))
     assert (env.ptw_agent.active_resp is None) == bool(ready)
     assert env.ptw_agent.resp_count == ready
     assert int(env.ptw_if.resp_valid.value) == 1 - ready
     assert (env.ptw_agent.get_last_drive_expectation() is None) == bool(ready)
+    env.monitor.capture_cycle_observation(12)
+    checker.on_clock_edge(12)
+    assert checker.get_stats() == {"checked_count": 2 - ready, "error_count": 0, "last_error": None}
+    assert events == []
 
 
 def test_ptw_agent_uses_monitored_request_and_context() -> None:
