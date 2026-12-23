@@ -18,6 +18,11 @@ import xiangshan.mem.prefetch.lldp._
   */
 private class ShAddHarness(implicit p: Parameters) extends PrefetchModule {
   val io = IO(new Bundle {
+    val prefix = Flipped(Valid(FuOpType()))
+    val prefixImm = Input(UInt(12.W))
+    val prefixReg = Input(Bool())
+    val tailImm = Input(Bool())
+    val length = Output(UInt(LLDPPolicy.descriptorLengthBits.W))
     val opcode = Input(FuOpType())
     val shift = Input(UInt(6.W))
     val swap = Input(Bool())
@@ -81,13 +86,16 @@ private class ShAddHarness(implicit p: Parameters) extends PrefetchModule {
   inst.robIdx.isFormer := io.former
   private val root = LLDPWakeup.fromLoad(inst)
   private val empty = 0.U.asTypeOf(root)
+  private val first = LLDPWakeup.decodeStep(!io.prefixReg, io.prefixReg, io.prefix.bits, io.prefixImm)
+  private val beforeShift = Mux(io.prefix.valid, LLDPWakeup.extend(Seq(root, empty), true.B, Some(first)), root)
   private val slli = LLDPWakeup.decodeStep(true.B, false.B, ALUOpType.sll.encode.value.U(FuOpType.getWidth.W),
     io.shift.pad(12))
-  private val shifted = LLDPWakeup.extend(Seq(root, empty), true.B, Some(slli))
-  private val index = Mux(io.shift.orR, shifted, root)
-  private val decoded = LLDPWakeup.decodeStep(false.B, true.B, io.opcode, 0.U(12.W))
+  private val shifted = LLDPWakeup.extend(Seq(beforeShift, empty), true.B, Some(slli))
+  private val index = Mux(io.shift.orR, shifted, beforeShift)
+  private val decoded = LLDPWakeup.decodeStep(io.tailImm, !io.tailImm, io.opcode, 0.U(12.W))
   private val chain = LLDPWakeup.extend(Seq(Mux(io.swap, empty, index), Mux(io.swap, index, empty)),
     true.B, Some(decoded))
+  io.length := chain.length
   private val consumer = t.issue.last
   consumer.valid := io.issue
   consumer.bits.id := t.allocate(1).bits.id
@@ -145,6 +153,11 @@ class LLDPShAddTest extends AnyFlatSpec with ChiselSim {
       val io = dut.io
       val mask = (BigInt(1) << 64) - 1
       val address = BigInt("ffffffff80000400", 16)
+      io.prefix.valid.poke(false.B)
+      io.prefix.bits.poke(0.U)
+      io.prefixImm.poke(0.U)
+      io.prefixReg.poke(false.B)
+      io.tailImm.poke(false.B)
       io.flush.poke(false.B)
       io.squash.poke(false.B)
       io.wrap.poke(false.B)
@@ -162,14 +175,16 @@ class LLDPShAddTest extends AnyFlatSpec with ChiselSim {
       io.respond.poke(false.B)
       io.ready.poke(false.B)
       def sample(k: Int, idx: Int, rs2: BigInt = address, paired: Boolean = true, scaled: Boolean = true,
-        reuse: Boolean = false, write: Boolean = true, squash: Boolean = false, expectDrop: Boolean = false): Unit = {
+        reuse: Boolean = false, write: Boolean = true, squash: Boolean = false, expectDrop: Boolean = false,
+        prefix: Option[Int => Long] = None): Unit = {
         io.alloc.poke((!reuse).B)
         io.reuse.poke(reuse.B)
         dut.clock.step()
         io.alloc.poke(false.B)
         io.reuse.poke(false.B)
         io.value.poke((BigInt(idx) & mask).U)
-        io.src.poke(((rs2 + (BigInt(idx) << k)) & mask).U)
+        val index = prefix.fold(idx.toLong)(f => f(idx))
+        io.src.poke(((rs2 + (BigInt(index) << k)) & mask).U)
         io.issue.poke(true.B)
         io.write.poke(write.B)
         dut.clock.step()
@@ -181,11 +196,12 @@ class LLDPShAddTest extends AnyFlatSpec with ChiselSim {
           d.producer.expect(16.U)
           d.consumer.expect(32.U)
           d.descriptor.displacement.expect((-12).S)
-          d.descriptor.length.expect((if (scaled) 2 else 0).U)
+          val tail = if (prefix.isDefined) 1 else 0
+          d.descriptor.length.expect((if (scaled) 2 + tail else 0).U)
           d.base.valid.expect((paired && scaled).B)
           if (scaled) {
-            d.descriptor.steps.head.op.expect(LLDPReplayOp.ShAdd)
-            d.descriptor.steps.head.immediate.expect(k.S)
+            d.descriptor.steps(tail).op.expect(LLDPReplayOp.ShAdd)
+            d.descriptor.steps(tail).immediate.expect(k.S)
             if (paired) d.base.bits.expect(rs2.U)
           }
         }
@@ -298,6 +314,56 @@ class LLDPShAddTest extends AnyFlatSpec with ChiselSim {
       io.flush.poke(false.B)
       io.current.expect(false.B)
       replay(None)
+
+      val prefixes = Seq[(BigInt, Int, Int => Long)](
+        (ALUOpType.add.encode.value, -9, x => x.toLong - 9),
+        (ALUOpType.addw.encode.value, -9, x => (x - 9).toLong),
+        (ALUOpType.sll.encode.value, 2, x => x.toLong << 2),
+        (ALUOpType.sllw.encode.value, 2, x => (x << 2).toLong),
+        (ALUOpType.srl.encode.value, 6, x => x.toLong >>> 6),
+        (ALUOpType.srlw.encode.value, 6, x => (x >>> 6).toLong),
+        (ALUOpType.sra.encode.value, 6, x => x.toLong >> 6),
+        (ALUOpType.sraw.encode.value, 6, x => (x >> 6).toLong),
+        (ALUOpType.and.encode.value, -64, x => x.toLong & -64L),
+        (ALUOpType.or.encode.value, 8, x => x.toLong | 8L),
+        (ALUOpType.xor.encode.value, -8, x => x.toLong ^ -8L)
+      )
+      val tails = Seq(ALUOpType.sh1add, ALUOpType.sh2add, ALUOpType.sh3add).map(_.encode.value)
+      val ops = prefixes.map(_._1 -> false) ++ tails.map(_ -> true)
+      io.prefix.valid.poke(true.B)
+      for ((first, firstReg) <- ops; (last, lastReg) <- ops) {
+        io.prefix.bits.poke(first.U)
+        io.prefixReg.poke(firstReg.B)
+        io.opcode.poke(last.U)
+        io.tailImm.poke((!lastReg).B)
+        io.length.expect((if (firstReg) 0 else 3).U)
+      }
+
+      // Each pair gets one native and two unfused samples in opposite ADD
+      // orders. They must share a rule, then replay a different signed load.
+      io.prefixReg.poke(false.B)
+      io.tailImm.poke(false.B)
+      io.bytes.poke("hffffff7e".U)
+      for ((tail, k) <- tails.zip(1 to 3); (op, imm, f) <- prefixes) {
+        io.prefix.bits.poke(op.U)
+        io.prefixImm.poke((imm & 4095).U)
+        io.opcode.poke(tail.U)
+        io.shift.poke(0.U)
+        io.swap.poke(false.B)
+        sample(k, Int.MinValue + 5, prefix = Some(f))
+        io.current.expect(false.B)
+        io.shift.poke(k.U)
+        io.opcode.poke(ALUOpType.add.encode.value.U)
+        sample(k, 130, prefix = Some(f))
+        io.current.expect(false.B)
+        io.swap.poke(true.B)
+        sample(k, -4, prefix = Some(f))
+        io.current.expect(true.B)
+        replay(Some(address + (BigInt(f(-130)) << k) - 12))
+        io.ready.poke(true.B)
+        dut.clock.step()
+        io.ready.poke(false.B)
+      }
     }
   }
 }

@@ -83,7 +83,7 @@ private[mem] class LLDPTraining(lanes: Int)(implicit p: Parameters) extends XSMo
       owns(chain.producerLq, chain.producerRob)
     // The consumer's src(0) is the SHxADD result *before* adding the signed
     // load displacement. Producer data already has the architectural extension.
-    dep.base.bits := s1.src - dep.descriptor.steps.head.scale(values(producer))
+    dep.base.bits := dep.descriptor.inferBase(values(producer), s1.src)
     io.train(i).valid := RegNext(capture, false.B) && !io.flush && !s1.id.robIdx.needFlush(io.redirect)
     io.train(i).bits := dep
   }

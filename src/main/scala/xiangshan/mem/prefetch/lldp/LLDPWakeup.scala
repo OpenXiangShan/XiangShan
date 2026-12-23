@@ -104,22 +104,27 @@ private[xiangshan] object LLDPWakeup {
       val useBase = decoded.bits.op === LLDPReplayOp.ShAdd
       val append = eligible && decoded.valid && first.valid && first.length.orR &&
         first.length <= maxReplayOperations.U && first.steps.head.op =/= LLDPReplayOp.ShAdd &&
-        (!useBase || (first.length === 1.U && decoded.bits.immediate =/= 0.S))
+        (!useBase || decoded.bits.immediate =/= 0.S)
       when(append) { out.length := first.length + 1.U }
       for (i <- 0 until maxReplayOperations) {
         when(append && first.length === (i + 1).U) { out.steps(i) := decoded.bits }
       }
-      // Canonicalize the unfused sequence, including ADD base, index. Reject
-      // ambiguous pairs, word shifts and arbitrary register-register ADDs.
+      // Collapse only the trailing SLLI + ADD, preserving an optional prefix.
+      // An ADD may use either operand order, but must have a unique index.
       if (sources.size >= 2) {
         val indices = sources.take(2).map { src =>
-          val s = src.steps.head
-          src.valid && src.length === 2.U && s.op === LLDPReplayOp.Shl && !s.word &&
+          val s = Mux(src.length === 3.U, src.steps.last, src.steps.head)
+          src.valid && src.length >= 2.U && s.op === LLDPReplayOp.Shl && !s.word &&
             s.immediate >= 1.S && s.immediate <= 3.S
         }
         when(eligible && decoded.valid && useBase && decoded.bits.immediate === 0.S && (indices.head ^ indices(1))) {
-          out := Mux(indices.head, first, sources(1))
-          out.steps.head.op := LLDPReplayOp.ShAdd
+          val index = Mux(indices.head, first, sources(1))
+          out := index
+          when(index.length === 3.U) {
+            out.steps.last.op := LLDPReplayOp.ShAdd
+          }.otherwise {
+            out.steps.head.op := LLDPReplayOp.ShAdd
+          }
         }
       }
     }

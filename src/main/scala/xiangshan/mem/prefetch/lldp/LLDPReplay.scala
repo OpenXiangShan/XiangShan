@@ -14,6 +14,27 @@ private[xiangshan] class LLDPReplayStep extends Bundle {
   val word = Bool()
 
   def scale(value: UInt): UInt = (value << immediate.asUInt(1, 0))(63, 0)
+
+  // Evaluate the known contribution. Only the final step may use a base.
+  def execute(value: UInt): UInt = {
+    val operand = Mux(word, value(31, 0).pad(64), value)
+    val signedOperand = Mux(word, value(31, 0).asSInt.pad(64), value.asSInt)
+    val imm = immediate.pad(64).asUInt
+    val shift = Cat(!word && imm(5), imm(4, 0))
+    val result = MuxLookup(op.asUInt, operand)(
+      Seq(
+        LLDPReplayOp.Add.asUInt -> (operand + imm),
+        LLDPReplayOp.Shl.asUInt -> (operand << shift)(63, 0),
+        LLDPReplayOp.Shr.asUInt -> (operand >> shift),
+        LLDPReplayOp.Sar.asUInt -> (signedOperand >> shift).asUInt,
+        LLDPReplayOp.And.asUInt -> (operand & imm),
+        LLDPReplayOp.Or.asUInt -> (operand | imm),
+        LLDPReplayOp.Xor.asUInt -> (operand ^ imm),
+        LLDPReplayOp.ShAdd.asUInt -> scale(value)
+      )
+    )
+    Mux(word, result(31, 0).asSInt.pad(64).asUInt, result)
+  }
 }
 
 private[xiangshan] class LLDPReplayDescriptor extends Bundle {
@@ -22,8 +43,17 @@ private[xiangshan] class LLDPReplayDescriptor extends Bundle {
   val steps = Vec(maxReplayOperations, new LLDPReplayStep)
   val displacement = SInt(immediateBits.W)
 
-  // The inferred register is only identifiable for a single scaled index.
-  def needsBase: Bool = length === 2.U && steps.head.op === LLDPReplayOp.ShAdd
+  def needsBase: Bool =
+    (length === 2.U && steps.head.op === LLDPReplayOp.ShAdd) ||
+      (length === 3.U && steps.head.op =/= LLDPReplayOp.ShAdd && steps.last.op === LLDPReplayOp.ShAdd)
+
+  // Evaluate the optional immediate op forward, even when it discards bits.
+  def inferBase(loaded: UInt, src: UInt): UInt = {
+    val prefix = length === 3.U
+    val index = Mux(prefix, steps.head.execute(loaded), loaded)
+    val tail = Mux(prefix, steps.last, steps.head)
+    src - tail.scale(index)
+  }
 }
 
 /** Performs LLDP value replay after the producer bytes have been selected from the returned data. */
@@ -54,26 +84,6 @@ private[prefetch] class LLDPReplay(sourceBits: Int) extends Module {
     }
   )
 
-  private def execute(value: UInt, step: LLDPReplayStep): UInt = {
-    val operand = Mux(step.word, value(31, 0).pad(64), value)
-    val signedOperand = Mux(step.word, value(31, 0).asSInt.pad(64), value.asSInt)
-    val immediate = step.immediate.pad(64).asUInt
-    val shift = Cat(!step.word && immediate(5), immediate(4, 0))
-    val result = MuxLookup(step.op.asUInt, operand)(
-      Seq(
-        LLDPReplayOp.Add.asUInt -> (operand + immediate),
-        LLDPReplayOp.Shl.asUInt -> (operand << shift)(63, 0),
-        LLDPReplayOp.Shr.asUInt -> (operand >> shift),
-        LLDPReplayOp.Sar.asUInt -> (signedOperand >> shift).asUInt,
-        LLDPReplayOp.And.asUInt -> (operand & immediate),
-        LLDPReplayOp.Or.asUInt -> (operand | immediate),
-        LLDPReplayOp.Xor.asUInt -> (operand ^ immediate),
-        LLDPReplayOp.ShAdd.asUInt -> step.scale(value)
-      )
-    )
-    Mux(step.word, extend(result, 32, true.B), result)
-  }
-
   // Each optional arithmetic operation has its own elastic stage. Keep its
   // descriptor and owner with the value through bubbles and output stalls.
   private val s1_nextValid = Wire(Bool())
@@ -97,16 +107,18 @@ private[prefetch] class LLDPReplay(sourceBits: Int) extends Module {
   private val s1_source = RegEnable(io.input.bits.source, accept)
   private val s1_fire = s1_valid && s2_ready
   private val s2_value = RegEnable(Mux(s1_descriptor.length >= 2.U,
-    execute(s1_value, s1_descriptor.steps(0)), s1_value), s1_fire)
+    s1_descriptor.steps.head.execute(s1_value), s1_value), s1_fire)
   private val s2_descriptor = RegEnable(s1_descriptor, s1_fire)
-  private val s2_base = RegEnable(s1_base, s1_fire && s1_descriptor.needsBase)
+  // Form the final addend alongside step 0. Step 1 can then use the full
+  // second stage without putting two serial additions on the output path.
+  private val s2_addend = RegEnable(
+    Mux(s1_descriptor.needsBase, s1_base, 0.U) + s1_descriptor.displacement.pad(64).asUInt, s1_fire)
   private val s2_source = RegEnable(s1_source, s1_fire)
   private val s2_fire = s2_valid && s3_ready
-  // SHxADD uses the first stage for the shift and the second for rs2.
-  private val s3_value = RegEnable(Mux(s2_descriptor.needsBase, s2_value + s2_base,
-    Mux(s2_descriptor.length >= 3.U, execute(s2_value, s2_descriptor.steps(1)), s2_value)), s2_fire)
-  private val s3_displacement = RegEnable(s2_descriptor.displacement, s2_fire)
+  private val s3_value = RegEnable(Mux(s2_descriptor.length === 3.U,
+    s2_descriptor.steps.last.execute(s2_value), s2_value), s2_fire)
+  private val s3_addend = RegEnable(s2_addend, s2_fire)
   io.output.valid := s3_valid && !io.flush
-  io.output.bits.vaddr := s3_value + s3_displacement.pad(64).asUInt
+  io.output.bits.vaddr := s3_value + s3_addend
   io.output.bits.source := RegEnable(s2_source, s2_fire)
 }
