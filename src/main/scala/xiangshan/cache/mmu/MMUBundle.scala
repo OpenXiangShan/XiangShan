@@ -1313,7 +1313,11 @@ class PtwSectorResp(implicit p: Parameters) extends PtwBundle {
     )
 
     val isSuperPage = if (mergeMptLevel) (mpt_level.get=/= 0.U || mptNapot.get=/= 0.U) else (entry.level.getOrElse(0.U) =/= 0.U || entry.n.getOrElse(0.U) =/= 0.U)
-    val addr_low_hit = Mux(isSuperPage, true.B, valididx(vpn(sectortlbwidth - 1, 0)))
+    val validIdx = if (mergeMptLevel) {
+      val sectorValidIdx = Mux(entry.level.get === 0.U, valididx, VecInit(Seq.fill(tlbcontiguous)(true.B)))
+      Mux(mptTlbResp.contigousPerm, sectorValidIdx, pteidx)
+    } else valididx
+    val addr_low_hit = Mux(isSuperPage, true.B, validIdx(vpn(sectortlbwidth - 1, 0)))
 
     asid_hit && level_match && addr_low_hit
   }
