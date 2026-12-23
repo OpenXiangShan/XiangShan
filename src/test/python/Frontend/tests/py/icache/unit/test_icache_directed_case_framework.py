@@ -10,6 +10,7 @@ import sys
 import pytest
 
 from env.core.frontend_env import FrontendEnv
+from env.core.transactions import ProgramImage
 from env.runtime.dut_factory import FakeDUTFrontend
 from env.runtime.frontend_init import FrontendInitConfig
 from tests.py.icache.directed_dut import case_framework, support
@@ -61,7 +62,12 @@ def test_cacheable_startup_loads_and_configures_before_reset() -> None:
         )
     )
     original_memory = env.memory.read_block(base, 256)
-    config = support.make_cacheable_init_config(env.config, base, latency=7)
+    config = support.make_program_init_config(
+        env.config,
+        reset_vector=base,
+        images=(ProgramImage(support.build_nop_program(256), base),),
+        icache_parameters={"hit_latency": 7, "miss_latency": 7, "miss_rate": 1.0, "seed": 0x6219},
+    )
     assert env.current_cycle == 0
     assert env.memory.read_block(base, 256) == original_memory
 

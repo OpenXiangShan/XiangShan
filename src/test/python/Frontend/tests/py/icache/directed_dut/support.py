@@ -1,7 +1,8 @@
-"""ICache startup plans, observations, and runtime test helpers."""
+"""ICache startup, runtime controls, and shared PrefetchPipe observations."""
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -16,37 +17,18 @@ from env.runtime.frontend_init import (
     SetExpectedPc,
 )
 from env.support.env_config import EnvConfig
-from tests.py.icache.common.prefetchpipe import (
-    LINE_BYTES,
-    P03_TP_IDS,
-    SameLinePairs,
-    Sample,
-    Transaction,
-    check_same_line_pair,
-    completed_same_line_pair,
-    same_line_pair_start,
-)
-from tests.py.support.dut_support import read_dut_signal as _read_generic_dut_signal
-from tests.py.support.instructions import encode_c_j, encode_jal_x0
+from tests.py.support.dut_support import read_dut_signal
+from tests.py.support.instructions import encode_jal_x0
 
 
-# Signal lookup.
+LINE_BYTES = 64
+CACHEABLE_BASE = 0x80040000
+PARK_PC = 0x80042000
+NOP = 0x00000013
+CNOP = 0x0001
 
-
-def read_dut_signal(
-    env,
-    names: Sequence[str] | str,
-    *,
-    default: int | None = None,
-    required: bool = False,
-) -> int | None:
-    """Read the first available live pin in alias order."""
-    return _read_generic_dut_signal(
-        env,
-        names,
-        default=default,
-        required=required,
-    )
+Sample = dict[str, int]
+Transaction = tuple[Sample, list[Sample], list[Sample]]
 
 
 # Runtime controls.
@@ -95,144 +77,9 @@ def resident_masks(env, pc: int, line_count: int) -> tuple[int, ...]:
     return tuple(masks)
 
 
-def prepare_cross_line_residency(env, pc: int, pattern: str) -> tuple[int, int]:
-    """Populate H rows through the software prefetch port while executing the park loop."""
-    # Wait for reset, the cache valid sweep and redirect processing to settle.
-    env.icache_ecc_agent.wait_resident(PARK_PC, max_cycles=4096)
-    env.step(8)
-    first_line = pc & -LINE_BYTES
-    masks = []
-    # Bound demand traffic from the park loop while software requests compete
-    # for the FTQ prefetch queue. Restore normal uptake before the redirect.
-    env.backend_model.set_can_accept(0)
-    try:
-        env.step(32)
-        for index, state in enumerate(pattern):
-            line = first_line + index * LINE_BYTES
-            if state == "H":
-                drive_soft_prefetch(env, (line,))
-                way = env.icache_ecc_agent.wait_resident(line, max_cycles=1024)
-                masks.append(1 << way)
-            else:
-                masks.append(0)
-        env.step(8)
-        assert tuple(masks) == resident_masks(env, pc, len(pattern))
-    finally:
-        env.backend_model.set_can_accept(1)
-    assert not any(
-        pending.addr in (first_line, first_line + LINE_BYTES)
-        for pending in env.icache_agent.pending
-    ), {"pattern": pattern, "pc": hex(pc), "agent_stats": env.icache_agent.get_stats()}
-    return tuple(masks)
-
-
-# Program layouts.
-
-CACHEABLE_BASE = 0x80040000
-PARK_PC = 0x80042000
-NOP = 0x00000013
-CNOP = 0x0001
-
-
-def build_nop_program(words: int = 256) -> bytes:
-    return NOP.to_bytes(4, "little") * int(words)
-
-
-def build_idle_loop_program() -> bytes:
-    return encode_jal_x0(0).to_bytes(4, "little") + build_nop_program(255)
-
-
-def build_cross_line_probe_program() -> bytes:
-    payload = bytearray(CNOP.to_bytes(2, "little") * 128)
-    # A 32-bit NOP at byte 62 makes the fetch at +0x20 span two cachelines.
-    payload[62:66] = NOP.to_bytes(4, "little")
-    return bytes(payload)
-
-
-@dataclass(frozen=True)
-class SameLineLoop:
-    """A loop with three short taken blocks per line to exercise both pair phases."""
-
-    base: int
-    offsets: tuple[int, int] = (8, 32)
-    ends: tuple[int, int] = (20, 44)
-    lines: int = 12
-
-    def __post_init__(self) -> None:
-        start0, start1 = self.offsets
-        end0, end1 = self.ends
-        assert self.base % LINE_BYTES == 0 and 2 <= self.lines <= 16
-        assert self.base % 4096 + self.lines * LINE_BYTES <= 4096
-        assert all(offset % 2 == 0 for offset in (*self.offsets, *self.ends))
-        assert 0 <= start0 <= end0 < start1 - 2 and start1 <= end1 <= 58
-
-    def blocks(self) -> tuple[tuple[int, int], ...]:
-        return tuple(
-            (line + start, line + end)
-            for line in range(self.base, self.base + self.lines * LINE_BYTES, LINE_BYTES)
-            for start, end in zip((*self.offsets, 62), (*self.ends, 62))
-        )
-
-    def pairs(self, *, exclude_last_line: bool = False) -> SameLinePairs:
-        blocks = self.blocks()
-        if exclude_last_line:
-            blocks = blocks[:-3]
-        return {
-            (pc0, pc1): (end0, end1)
-            for (pc0, end0), (pc1, end1) in zip(blocks, blocks[1:])
-            if pc0 // LINE_BYTES == pc1 // LINE_BYTES
-        }
-
-    @property
-    def last_line(self) -> int:
-        return self.base + (self.lines - 1) * LINE_BYTES
-
-    def image(self) -> ProgramImage:
-        payload = bytearray(CNOP.to_bytes(2, "little") * (self.lines * LINE_BYTES // 2))
-        blocks = self.blocks()
-        for index, (_, end) in enumerate(blocks):
-            target = blocks[(index + 1) % len(blocks)][0]
-            offset = end - self.base
-            payload[offset : offset + 2] = encode_c_j(target - end).to_bytes(2, "little")
-        return ProgramImage(bytes(payload), self.base)
-
-
-def same_line_init_config(env_config: EnvConfig, loop: SameLineLoop, seed: int) -> FrontendInitConfig:
-    return make_program_init_config(
-        env_config,
-        reset_vector=loop.base + loop.offsets[0],
-        images=(loop.image(), ProgramImage(build_idle_loop_program(), PARK_PC)),
-        icache_parameters={
-            "hit_latency": 8,
-            "miss_latency": 8,
-            "miss_rate": 1.0,
-            "seed": seed,
-            "back_to_back_rate": 0.0,
-        },
-        before_release=(SetIcachePrefetch(True),),
-    )
-
-
-def trained_same_line_loop(env, loop: SameLineLoop, samples: Sequence[Sample]) -> bool:
-    # A warm, unstalled PrefetchPipe may keep pace with the BPU one block at
-    # a time. Check the predictions before building a backlog for the pair.
-    expected_ends = dict(loop.blocks())
-    observed_ends = {
-        sample["req0_addr"] << 1: ((sample["req0_addr"] << 1) & -32) + 2 * sample["end_position"]
-        for sample in samples[-64:]
-        if sample["ftq_valid"] and sample["ftq_ready"] and sample["pf_enable"]
-        and sample["req0_source"] == 0 and not sample["req0_cross_line"] and "end_position" in sample
-    }
-    return (
-        expected_ends.items() <= observed_ends.items()
-        and not env.icache_agent.pending
-        and all(resident_masks(env, loop.base, loop.lines))
-    )
-
-
 @contextmanager
-def queue_same_line_predictions(env, *, cycles: int = 96):
-    """Build FDIP lookahead through ordinary backend backpressure."""
+def stall_backend(env, *, cycles: int):
+    """Pause backend intake, wait for in-flight traffic to settle, and restore intake."""
     original_can_accept = env.backend_model.get_stats()["can_accept"]
     env.backend_model.set_can_accept(0)
     try:
@@ -242,81 +89,16 @@ def queue_same_line_predictions(env, *, cycles: int = 96):
         env.backend_model.set_can_accept(original_can_accept)
 
 
-def prepare_same_line_pattern(
-    env, loop: SameLineLoop, *, pattern: str, seed: int, miss_latency: int,
-) -> tuple[int, ...]:
-    if pattern == "HH":
-        # A delayed fetch of the last line lets the BPU accumulate predictions
-        # for the resident target blocks while the cache waits for that line.
-        env.backend_model.inject_redirect(PARK_PC, "prefetchpipe-p03-park", delay_cycles=0)
-        env.icache_ecc_agent.wait_resident(PARK_PC, max_cycles=1024)
-        with env.component_fence_i(reason="prefetchpipe-p03-prepare-warm-lines"):
-            env.step(1)
-        env.step(4)
-        env.icache_ecc_agent.wait_resident(PARK_PC, max_cycles=1024)
-        with queue_same_line_predictions(env, cycles=32):
-            for line in range(loop.base, loop.last_line, LINE_BYTES):
-                drive_soft_prefetch(env, (line,))
-                env.icache_ecc_agent.wait_resident(line, max_cycles=1024)
-            env.step(8)
-        masks = resident_masks(env, loop.base, loop.lines)
-        assert all(masks[:-1]) and not masks[-1], {"pattern": pattern, "waymasks": masks}
-        env.icache_agent.configure(
-            hit_latency=8, miss_latency=miss_latency, miss_rate=1.0, seed=seed, back_to_back_rate=0.0,
-        )
-        env.backend_model.inject_redirect(loop.last_line + loop.offsets[0], "prefetchpipe-p03-gate", delay_cycles=0)
-        return masks
-
-    with queue_same_line_predictions(env):
-        assert not env.icache_agent.pending
-        env.icache_agent.configure(
-            hit_latency=8, miss_latency=miss_latency, miss_rate=1.0, seed=seed, back_to_back_rate=0.0,
-        )
-        # Preserve trained predictions and fence before the target acceptance.
-        with env.component_fence_i(reason="prefetchpipe-p03-cold"):
-            env.step(1)
-        env.step(2)
-        masks = resident_masks(env, loop.base, loop.lines)
-        assert not any(masks), {"pattern": pattern, "waymasks": masks}
-    return masks
+# Program images and declarative initialization plans.
 
 
-def same_line_transaction(
-    samples: Sequence[Sample], pairs: SameLinePairs, *, first_sample: int,
-) -> Transaction | None:
-    index = same_line_pair_start(samples, pairs, start=first_sample)
-    if index is None:
-        return None
-    return completed_same_line_pair(samples, index)
+def build_nop_program(words: int = 256) -> bytes:
+    return NOP.to_bytes(4, "little") * int(words)
 
 
-def check_same_line_run(
-    env, samples: Sequence[Sample], *, first_sample: int, loop: SameLineLoop,
-    pairs: SameLinePairs, masks: tuple[int, ...], pattern: str,
-) -> dict:
-    transaction = same_line_transaction(samples, pairs, first_sample=first_sample)
-    assert transaction is not None
-    request, _, _ = transaction
-    pcs = request["req0_addr"] << 1, request["req1_addr"] << 1
-    line = pcs[0] & -LINE_BYTES
-    evidence = check_same_line_pair(
-        transaction, ends=pairs[pcs], mask=masks[(line - loop.base) // LINE_BYTES], tp_id=P03_TP_IDS[pattern],
-    )
-    if pattern == "MM":
-        stats = env.icache_agent.get_stats()
-        assert not any(
-            loop.base <= beat["address"] < loop.base + loop.lines * LINE_BYTES
-            and samples[0]["cycle"] <= beat["cycle"] <= evidence["complete_cycle"]
-            for beat in stats["response_records"]
-        ), {"reason": "refill before completion of the cold pair", **evidence}
-        assert not any(
-            request["address"] == line and samples[0]["cycle"] <= request["cycle"] < evidence["accept_cycle"]
-            for request in stats["request_records"]
-        ), {"reason": "older target refill request at SameLine acceptance", **evidence}
-    return evidence
+def build_idle_loop_program() -> bytes:
+    return encode_jal_x0(0).to_bytes(4, "little") + build_nop_program(255)
 
-
-# Startup steps and declarative initialization plans.
 
 @dataclass(frozen=True)
 class SetIcachePrefetch:
@@ -362,38 +144,6 @@ def make_program_init_config(
     )
 
 
-def single_block_init_config(
-    env_config: EnvConfig,
-    *,
-    pc: int,
-    seed: int,
-    miss_latency: int,
-    hit_latency: int = 8,
-    cross_line: bool = False,
-) -> FrontendInitConfig:
-    line = pc & -LINE_BYTES
-    if cross_line:
-        images = (
-            ProgramImage(build_idle_loop_program(), PARK_PC),
-            ProgramImage(build_cross_line_probe_program(), line),
-        )
-    else:
-        images = (ProgramImage(build_idle_loop_program(), pc),)
-    return make_program_init_config(
-        env_config,
-        reset_vector=PARK_PC if cross_line else pc,
-        images=images,
-        icache_parameters={
-            "hit_latency": hit_latency,
-            "miss_latency": miss_latency,
-            "miss_rate": 1.0,
-            "seed": seed,
-            "back_to_back_rate": 0.0,
-        },
-        before_release=(SetIcachePrefetch(True),),
-    )
-
-
 def make_nop_init_config(
     env_config: EnvConfig,
     base: int,
@@ -428,3 +178,230 @@ def make_cacheable_init_config(
     return make_nop_init_config(
         env_config, base, latency=latency, hit_latency=latency, seed=0x6219
     )
+
+
+# PrefetchPipe cycle observations.
+
+
+_PREFETCHPIPE_PREFIX = "Frontend_top.Frontend.inner_icache.prefetcher."
+
+
+def _prefetchpipe_aliases(*names: str) -> tuple[str, ...]:
+    aliases = []
+    for name in names:
+        path = f"{_PREFETCHPIPE_PREFIX}{name}"
+        aliases.extend((path, f"TOP.{path}"))
+    return tuple(aliases)
+
+
+_PREFETCHPIPE_SIGNALS = {
+    "ftq_valid": _prefetchpipe_aliases("io_fromFtq_valid"),
+    "ftq_ready": _prefetchpipe_aliases("io_fromFtq_ready"),
+    "pf_enable": _prefetchpipe_aliases("io_csrPfEnable"),
+    "req0_addr": _prefetchpipe_aliases(
+        "io_fromFtq_bits_req_0_startVAddr_addr",
+        "io_fromFtq_bits_req_0_startVAddr_0_addr",
+    ),
+    "req0_source": _prefetchpipe_aliases("io_fromFtq_bits_req_0_source_value"),
+    "req0_cross_line": _prefetchpipe_aliases("io_fromFtq_bits_req_0_isCrossLine"),
+    "req0_ftq_flag": _prefetchpipe_aliases("io_fromFtq_bits_req_0_ftqIdx_flag"),
+    "req0_ftq_value": _prefetchpipe_aliases("io_fromFtq_bits_req_0_ftqIdx_value"),
+    "two_prefetch": _prefetchpipe_aliases("io_fromFtq_bits_twoPrefetchCase_value"),
+    "meta_valid": _prefetchpipe_aliases("io_metaRead_req_valid"),
+    "meta_ready": _prefetchpipe_aliases("io_metaRead_req_ready"),
+    "meta_double": _prefetchpipe_aliases("io_metaRead_req_bits_isDoubleLine"),
+    "meta_set0": _prefetchpipe_aliases("io_metaRead_req_bits_vSetIdx_0"),
+    "meta_set1": _prefetchpipe_aliases("io_metaRead_req_bits_vSetIdx_1"),
+    "way_valid": _prefetchpipe_aliases(
+        "io_wayLookupWrite_0_valid", "io_wayLookupWrite_valid"
+    ),
+    "way_ready": _prefetchpipe_aliases(
+        "io_wayLookupWrite_0_ready", "io_wayLookupWrite_ready"
+    ),
+    "block1_valid": _prefetchpipe_aliases(
+        "io_wayLookupWrite_0_bits_blocks_1_valid",
+        "io_wayLookupWrite_bits_blocks_1_valid",
+    ),
+    "way_ftq_flag": _prefetchpipe_aliases("io_wayLookupWrite_bits_blocks_0_bits_ftqIdx_flag"),
+    "way_ftq_value": _prefetchpipe_aliases("io_wayLookupWrite_bits_blocks_0_bits_ftqIdx_value"),
+    "way_set0": _prefetchpipe_aliases("io_wayLookupWrite_bits_blocks_0_bits_entry_vSetIdx_0"),
+    "way_set1": _prefetchpipe_aliases("io_wayLookupWrite_bits_blocks_0_bits_entry_vSetIdx_1"),
+    "way_mask0": _prefetchpipe_aliases("io_wayLookupWrite_bits_blocks_0_bits_entry_waymask_0"),
+    "way_mask1": _prefetchpipe_aliases("io_wayLookupWrite_bits_blocks_0_bits_entry_waymask_1"),
+    "way_ptag": _prefetchpipe_aliases("io_wayLookupWrite_bits_blocks_0_bits_entry_pTag"),
+    "way_exception": _prefetchpipe_aliases("io_wayLookupWrite_bits_exceptionEntry_itlbException_value"),
+    "way_pbmt": _prefetchpipe_aliases("io_wayLookupWrite_bits_blocks_0_bits_entry_itlbPbmt"),
+    "way_mmio": _prefetchpipe_aliases("io_wayLookupWrite_bits_blocks_0_bits_entry_isMmio"),
+    "s1_to_s2": _prefetchpipe_aliases("s1_realFire"),
+    "s1_ftq_flag": _prefetchpipe_aliases("s1_ftqIdx_flag", "s1_req_0_ftqIdx_flag"),
+    "s1_ftq_value": _prefetchpipe_aliases("s1_ftqIdx_value", "s1_req_0_ftqIdx_value"),
+    "s2_valid": _prefetchpipe_aliases("s2_valid"),
+    "s2_fire": _prefetchpipe_aliases("s2_fire"),
+    "flush": _prefetchpipe_aliases("io_flush"),
+    "miss_valid": _prefetchpipe_aliases("io_missReq_valid", "io_missReq_0_valid"),
+    "miss_ready": _prefetchpipe_aliases("io_missReq_ready", "io_missReq_0_ready"),
+    "miss_block": _prefetchpipe_aliases("io_missReq_bits_blkPAddr", "io_missReq_0_bits_blkPAddr"),
+    "miss_set": _prefetchpipe_aliases("io_missReq_bits_vSetIdx", "io_missReq_0_bits_vSetIdx"),
+}
+
+
+def _read_signals(env, signals) -> dict[str, int]:
+    sample = {}
+    for name, aliases in signals.items():
+        value = read_dut_signal(env, aliases, required=True)
+        assert value is not None
+        sample[name] = int(value)
+    return sample
+
+
+def _read_end_position(env, ftq_value: int) -> int | None:
+    path = f"Frontend_top.Frontend.inner_ftq.entryQueue_{ftq_value}_endPosition"
+    return read_dut_signal(env, (path, f"TOP.{path}"))
+
+
+def sample_prefetchpipe_cycle(cycle: int, env) -> dict[str, int]:
+    sample = {"cycle": int(cycle), **_read_signals(env, _PREFETCHPIPE_SIGNALS)}
+    if sample["ftq_valid"] and sample["ftq_ready"] and sample["req0_source"] == 0:
+        end_position = _read_end_position(env, sample["req0_ftq_value"])
+        if end_position is not None:
+            sample["end_position"] = end_position
+    return sample
+
+
+def ftq_id(sample: dict[str, int], prefix: str) -> tuple[int, int]:
+    return sample[f"{prefix}_ftq_flag"], sample[f"{prefix}_ftq_value"]
+
+
+def completed_single_block(samples: Sequence[dict[str, int]], *, pc: int, cross_line: bool):
+    """Identify S0, S1 delivery and the completed S2 interval for the first target."""
+    request_index = next((
+        index for index, sample in enumerate(samples)
+        if sample["ftq_valid"] and sample["ftq_ready"] and sample["pf_enable"]
+        and sample["req0_source"] == 0 and sample["req0_addr"] == (pc >> 1)
+        and sample["req0_cross_line"] == cross_line and sample["two_prefetch"] == 0
+    ), None)
+    if request_index is None:
+        return None
+    return _completed_transaction(samples, request_index)
+
+
+def _completed_transaction(samples: Sequence[Sample], request_index: int, *, dual: bool = False) -> Transaction | None:
+    request = samples[request_index]
+    identity = ftq_id(request, "req0")
+    s1_samples = []
+    for index in range(request_index + 1, len(samples)):
+        sample = samples[index]
+        if sample["flush"] or sample.get("s1_flush", 0):
+            break
+        s1_samples.append(sample)
+        if sample["s1_to_s2"] and ftq_id(sample, "s1") == identity:
+            if dual and ftq_id(sample, "s1_req1") != ftq_id(request, "req1"):
+                break
+            s2_samples = []
+            for later in samples[index + 1:]:
+                if later["flush"] or not later["s2_valid"]:
+                    break
+                s2_samples.append(later)
+                if later["s2_fire"]:
+                    return request, s1_samples, s2_samples
+            break
+    return None
+
+
+def check_single_block(samples: Sequence[dict[str, int]], *, pc: int, masks: tuple[int, ...],
+                       tp_id: str, response_records: Sequence[dict] = ()) -> dict:
+    """Check the target request against expected residency and address mapping."""
+    cross_line = len(masks) == 2
+    txn = completed_single_block(samples, pc=pc, cross_line=cross_line)
+    assert txn is not None, {"tp_id": tp_id, "pc": hex(pc), "last_samples": samples[-16:]}
+    req, s1, s2 = txn
+    identity = ftq_id(req, "req0")
+    context = {"tp_id": tp_id, "pc": hex(pc), "ftq": identity, "waymasks": masks}
+    rows = tuple((pc & -LINE_BYTES) + i * LINE_BYTES for i in range(len(masks)))
+    sets = tuple((row >> 6) & 0xFF for row in rows)
+    assert req["meta_valid"] and req["meta_ready"] and req["meta_double"] == cross_line, context
+    assert tuple(req[f"meta_set{i}"] for i in range(len(rows))) == sets, context
+
+    writes = [sample for sample in s1 if sample["way_valid"] and sample["way_ready"]
+              and ftq_id(sample, "way") == identity]
+    assert len(writes) == 1, {**context, "writes": writes}
+    way = writes[0]
+    # The RTL ties block 0 valid high. Its write handshake qualifies the entry.
+    assert not way["block1_valid"], {**context, "way": way}
+    assert tuple(way[f"way_set{i}"] for i in range(len(rows))) == sets, {**context, "way": way}
+    assert tuple(way[f"way_mask{i}"] for i in range(len(rows))) == masks, {**context, "way": way}
+    assert way["way_ptag"] == pc >> 12, {**context, "way": way}
+    assert not (way["way_exception"] or way["way_pbmt"] or way["way_mmio"]), {**context, "way": way}
+
+    expected_misses = Counter((row, vset) for row, vset, mask in zip(rows, sets, masks) if not mask)
+    miss_fires = [(sample["cycle"], sample["miss_block"] << 6, sample["miss_set"])
+                  for sample in s2 if sample["miss_valid"] and sample["miss_ready"]]
+    assert Counter((addr, vset) for _, addr, vset in miss_fires) == expected_misses, {
+        **context, "miss_fires": miss_fires, "expected_misses": expected_misses,
+    }
+    if miss_fires:
+        early_responses = [beat for beat in response_records
+                           if beat["address"] in rows
+                           and req["cycle"] <= beat["cycle"] <= miss_fires[-1][0]]
+        assert not early_responses, {**context, "early_responses": early_responses}
+    assert "end_position" in req, {**context, "missing_probe": "FTQ entry endPosition"}
+    end_pc = (pc & -32) + 2 * req["end_position"]
+    assert pc <= end_pc and (end_pc & -LINE_BYTES) == rows[-1], {
+        **context, "end_pc": hex(end_pc),
+    }
+    return {
+        **context,
+        "accept_cycle": req["cycle"],
+        "waylookup_cycle": way["cycle"],
+        "miss_fires": miss_fires,
+        "start_bank": (pc >> 3) & 7,
+        "end_bank": (end_pc >> 3) & 7,
+        "set_parity": sets[0] & 1,
+    }
+
+
+_DUAL_PREFETCHPIPE_SIGNALS = {
+    "req1_addr": _prefetchpipe_aliases(
+        "io_fromFtq_bits_req_1_startVAddr_addr", "io_fromFtq_bits_req_1_startVAddr_0_addr"
+    ),
+    "req1_source": _prefetchpipe_aliases("io_fromFtq_bits_req_1_source_value"),
+    "req1_cross_line": _prefetchpipe_aliases("io_fromFtq_bits_req_1_isCrossLine"),
+    "req1_ftq_flag": _prefetchpipe_aliases("io_fromFtq_bits_req_1_ftqIdx_flag"),
+    "req1_ftq_value": _prefetchpipe_aliases("io_fromFtq_bits_req_1_ftqIdx_value"),
+    "s1_flush": _prefetchpipe_aliases("s1_flush"),
+    "s1_req1_ftq_flag": _prefetchpipe_aliases("s1_req_1_ftqIdx_flag"),
+    "s1_req1_ftq_value": _prefetchpipe_aliases("s1_req_1_ftqIdx_value"),
+    "way1_ftq_flag": _prefetchpipe_aliases("io_wayLookupWrite_bits_blocks_1_bits_ftqIdx_flag"),
+    "way1_ftq_value": _prefetchpipe_aliases("io_wayLookupWrite_bits_blocks_1_bits_ftqIdx_value"),
+    "way1_set0": _prefetchpipe_aliases("io_wayLookupWrite_bits_blocks_1_bits_entry_vSetIdx_0"),
+    "way1_mask0": _prefetchpipe_aliases("io_wayLookupWrite_bits_blocks_1_bits_entry_waymask_0"),
+    "way1_ptag": _prefetchpipe_aliases("io_wayLookupWrite_bits_blocks_1_bits_entry_pTag"),
+    "way1_pbmt": _prefetchpipe_aliases("io_wayLookupWrite_bits_blocks_1_bits_entry_itlbPbmt"),
+    "way1_mmio": _prefetchpipe_aliases("io_wayLookupWrite_bits_blocks_1_bits_entry_isMmio"),
+}
+
+
+def sample_dual_prefetchpipe_cycle(cycle: int, env) -> dict[str, int]:
+    sample = sample_prefetchpipe_cycle(cycle, env)
+    sample.update(_read_signals(env, _DUAL_PREFETCHPIPE_SIGNALS))
+    if sample["ftq_valid"] and sample["ftq_ready"] and sample["two_prefetch"] and sample["req1_source"] == 0:
+        end_position = _read_end_position(env, sample["req1_ftq_value"])
+        if end_position is not None:
+            sample["req1_end_position"] = end_position
+    return sample
+
+
+def completed_dual_block(samples: Sequence[Sample], request_index: int) -> Transaction | None:
+    return _completed_transaction(samples, request_index, dual=True)
+
+
+_SECOND_TAIL = {
+    "way1_set1": _prefetchpipe_aliases("io_wayLookupWrite_bits_blocks_1_bits_entry_vSetIdx_1"),
+    "way1_mask1": _prefetchpipe_aliases("io_wayLookupWrite_bits_blocks_1_bits_entry_waymask_1"),
+}
+
+
+def sample_dual_fdip(cycle, env):
+    sample = sample_dual_prefetchpipe_cycle(cycle, env)
+    sample.update(_read_signals(env, _SECOND_TAIL))
+    return sample

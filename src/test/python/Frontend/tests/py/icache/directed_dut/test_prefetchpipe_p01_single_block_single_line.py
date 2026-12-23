@@ -6,22 +6,48 @@ import os
 
 import pytest
 
-from env.runtime.frontend_init import FrontendInitConfig
-from tests.py.icache.common.prefetchpipe import (
-    P01_TP_IDS,
-    check_single_block,
-    completed_single_block,
-    sample_prefetchpipe_cycle,
-)
+from env.runtime.frontend_init import FrontendInitConfig, ProgramImage
+from env.support.env_config import EnvConfig
 from tests.py.icache.directed_dut.case_framework import DirectedDutCase
 from tests.py.icache.directed_dut.support import (
     CACHEABLE_BASE,
+    SetIcachePrefetch,
+    build_idle_loop_program,
+    check_single_block,
+    completed_single_block,
+    make_program_init_config,
     resident_masks,
-    single_block_init_config,
+    sample_prefetchpipe_cycle,
 )
 
 
 _RUN_DUT = os.getenv("TB_ENABLE_DUT_TESTS") == "1"
+
+P01_TP_IDS = {True: "CCH-IC-FLOW-001", False: "CCH-IC-FLOW-002"}
+
+
+def _single_line_init_config(
+    env_config: EnvConfig,
+    *,
+    pc: int,
+    seed: int,
+    miss_latency: int,
+    hit_latency: int = 8,
+) -> FrontendInitConfig:
+    return make_program_init_config(
+        env_config,
+        reset_vector=pc,
+        images=(ProgramImage(build_idle_loop_program(), pc),),
+        icache_parameters={
+            "hit_latency": hit_latency,
+            "miss_latency": miss_latency,
+            "miss_rate": 1.0,
+            "seed": seed,
+            "back_to_back_rate": 0.0,
+        },
+        before_release=(SetIcachePrefetch(True),),
+    )
+
 
 pytestmark = [
     pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration"),
@@ -33,7 +59,7 @@ def _run_p01(env, *, hit: bool, seed: int, record_property) -> None:
     case = DirectedDutCase(env)
     pc = CACHEABLE_BASE
     tp_id = P01_TP_IDS[hit]
-    case.initialize(single_block_init_config(env.config, pc=pc, seed=seed, miss_latency=8 if hit else 64))
+    case.initialize(_single_line_init_config(env.config, pc=pc, seed=seed, miss_latency=8 if hit else 64))
     if hit:
         env.icache_ecc_agent.wait_resident(pc, max_cycles=4096)
         env.step(8)

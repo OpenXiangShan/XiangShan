@@ -6,17 +6,17 @@ import os
 
 import pytest
 
-from env.runtime.frontend_init import FrontendInitConfig
+from env.runtime.frontend_init import FrontendInitConfig, ProgramImage
+from env.support.env_config import EnvConfig
 from env.support.random_regression import read_seed
-from tests.py.icache.common.prefetchpipe import (
-    P01_TP_IDS,
+from tests.py.icache.directed_dut.support import (
+    SetIcachePrefetch,
+    build_idle_loop_program,
     check_single_block,
     completed_single_block,
-    sample_prefetchpipe_cycle,
-)
-from tests.py.icache.directed_dut.support import (
+    make_program_init_config,
     resident_masks,
-    single_block_init_config,
+    sample_prefetchpipe_cycle,
 )
 from tests.py.icache.random_dut.case_framework import RandomDutCase
 
@@ -40,6 +40,32 @@ def _random_case_ordinals() -> tuple[int, ...]:
 
 
 _RANDOM_CASE_ORDINALS = _random_case_ordinals()
+
+P01_TP_IDS = {True: "CCH-IC-FLOW-001", False: "CCH-IC-FLOW-002"}
+
+
+def _single_line_init_config(
+    env_config: EnvConfig,
+    *,
+    pc: int,
+    seed: int,
+    miss_latency: int,
+    hit_latency: int = 8,
+) -> FrontendInitConfig:
+    return make_program_init_config(
+        env_config,
+        reset_vector=pc,
+        images=(ProgramImage(build_idle_loop_program(), pc),),
+        icache_parameters={
+            "hit_latency": hit_latency,
+            "miss_latency": miss_latency,
+            "miss_rate": 1.0,
+            "seed": seed,
+            "back_to_back_rate": 0.0,
+        },
+        before_release=(SetIcachePrefetch(True),),
+    )
+
 
 pytestmark = [
     pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration"),
@@ -71,7 +97,6 @@ def _random_p01_parameters(case: RandomDutCase, *, expected_hit: bool) -> dict[s
     }
 
 
-
 def _run_random_p01(env, *, ordinal: int, hit: bool, record_property) -> None:
     base_seed = read_seed("TB_ICACHE_RANDOM_SEED", 0x5A1C0001)
     case = RandomDutCase(
@@ -84,7 +109,7 @@ def _run_random_p01(env, *, ordinal: int, hit: bool, record_property) -> None:
     pc = int(parameters["target_addr"])
     tp_id = P01_TP_IDS[hit]
     run = case.record({**parameters, "tp_id": tp_id})
-    case.initialize(single_block_init_config(
+    case.initialize(_single_line_init_config(
         env.config, pc=pc, seed=case.seed,
         hit_latency=int(parameters["hit_latency"]), miss_latency=int(parameters["miss_latency"]),
     ))
