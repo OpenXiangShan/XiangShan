@@ -729,13 +729,6 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   /**
    * Retirement eligibility
    */
-  val deqHasCommitted = out.commits.isCommit && out.commits.commitValid(0)
-  when(deqHasCommitted){
-    deqHasFlushed := false.B
-  }.elsewhen(deqNeedFlush && out.flushOut.valid && !out.flushOut.bits.flushItself()){
-    deqHasFlushed := true.B
-  }
-
   // TODO:  Bad timing: directly read rob entry with walking pointer and use.
   val walk_v = VecInit(walkingPtrVec.map(ptr => robEntries(ptr.value).valid))
   val deqValidBankOrder = VecInit(deqEntriesBankOrder.map(_.valid))
@@ -754,11 +747,33 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     (deqNeedFlush && !deqHasFlushed) ||
     in.csr.criticalErrorState || out.trace.blockCommit
 
-  // Commit state
+  // Align bank candidates in parallel with the head interrupt/flush check.
+  val isBlocked = intrEnable || (deqNeedFlush && !deqHasFlushed)
+  val commitCandidate = VecInit((0 until CommitWidth).map { i =>
+    val isBlockedByOlder = if (i == 0) false.B else {
+      commit_block.asUInt(i, 0).orR || (allowOnlyOneCommit && !hasCommitted.asUInt(i - 1, 0).andR)
+    }
+    deqValidBankOrder(i) && deqAllWritebackedBankOrder(i) && !isBlockedByOlder && !hasCommitted(i)
+  })
+  val commitCandidateBits = commitCandidate.asUInt
+  val alignedCommitCandidate = PriorityMux(commitCandidate, (0 until CommitWidth).map { i =>
+    (commitCandidateBits >> i).pad(CommitWidth)
+  })
+
+  // The first valid candidate always shifts into slot 0.
+  val headCommitValid = commitCandidateBits.orR && !isBlocked
   out.commits.isCommit := normalState && !blockCommit
-  out.commits.commitValid := PriorityMux(commitValidThisLine, (0 until CommitWidth).map(i =>
-    (commitValidThisLine.asUInt >> i).asUInt.asTypeOf(out.commits.commitValid))
-  )
+  out.commits.commitValid(0) := headCommitValid
+  for (i <- 1 until CommitWidth) {
+    out.commits.commitValid(i) := alignedCommitCandidate(i) && !isBlocked
+  }
+
+  val deqHasCommitted = out.commits.isCommit && headCommitValid
+  when(deqHasCommitted) {
+    deqHasFlushed := false.B
+  }.elsewhen(deqNeedFlush && out.flushOut.valid && !out.flushOut.bits.flushItself()) {
+    deqHasFlushed := true.B
+  }
 
   // Walk state
   // After a redirect at T, read the walk row at T+1 and use it from T+2.
@@ -770,12 +785,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
 
   // Per-entry commit eligibility and metadata.
   for (i <- 0 until CommitWidth) {
-    // defaults: state === s_idle and instructions commit
-    // when intrBitSetReg, allow only one instruction to commit at each clock cycle
-    val isBlocked = intrEnable || (deqNeedFlush && !deqHasFlushed)
-    val isBlockedByOlder = if (i != 0) commit_block.asUInt(i, 0).orR || allowOnlyOneCommit && !hasCommitted.asUInt(i - 1, 0).andR else false.B
-    commitValidThisLine(i) :=
-      deqValidBankOrder(i) && deqAllWritebackedBankOrder(i) && !isBlocked && !isBlockedByOlder && !hasCommitted(i)
+    commitValidThisLine(i) := commitCandidate(i) && !isBlocked
 
     val entry = commitEntries(i)
     out.commits.info(i) := entry
@@ -807,10 +817,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   // An uncached access in the latter slot may wait for the LSQ pending pointer
   // before it can finish. Advance the pointer when the former slot finishes.
   val pendingPtrIsFormer = RegInit(true.B)
-  when (
-    resetsPendingSlot || resetsPendingSlotReg ||
-      out.commits.isCommit && out.commits.commitValid.asUInt.orR
-  ) {
+  when(resetsPendingSlot || resetsPendingSlotReg || deqHasCommitted) {
     pendingPtrIsFormer := true.B
   }.elsewhen(
     !pendingBackPtr.needFlush(in.redirect) &&
@@ -1299,6 +1306,10 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
 
   writebackFlagTracker.in.update.zip(in.writeback).foreach { case (update, wb) =>
     val wbInRobWindow = wb.bits.robIdx.isNotBeforeSlot(deqPtr.asFormer) && wb.bits.robIdx.isBeforeSlot(enqPtr.asFormer)
+    when(wb.valid && !wb.bits.robIdx.needFlush(in.redirect)) {
+    assert(wbInRobWindow)
+    assert(wbSlotStillValid(wb.bits.robIdx))
+    }
     update.valid := wb.valid && wbInRobWindow && wbSlotStillValid(wb.bits.robIdx)
     update.bits.robIdx := wb.bits.robIdx
     update.bits.setMask := Cat(
@@ -1308,6 +1319,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
         .getOrElse(0.U(fflagsWidth.W))
     )
   }
+
   writebackFlagTracker.in.redirect := in.redirect
   writebackFlagTracker.in.commit.zip(out.commits.commitValid).zip(out.commits.robIdx).foreach {
     case ((commit, valid), robIdx) =>
@@ -1317,7 +1329,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
 
   // Commit stuck critical error
   val mmioBusy = out.lsq.mmioBusy // lsq know uncache request is rob head
-  val commitStuck = (!out.commits.commitValid.reduce(_ || _) || !out.commits.isCommit) &&
+  val commitStuck = !deqHasCommitted &&
     !mmioBusy && (wfiResume.B || !hasWFI)
   val commitStuckOverflowEnabled = if (wfiResume) true.B else !hasWFI
   commitStuckCounter.in.stuck := commitStuck
@@ -2210,7 +2222,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   when(!isEmpty) {  // One or more inst in ROB
     when(walkState || in.redirect.valid) {
       tip_state := tip_walk
-    }.elsewhen(out.commits.isCommit && PopCount(out.commits.commitValid) =/= 0.U) {
+    }.elsewhen(deqHasCommitted) {
       tip_state := tip_computing
     }.otherwise {
       tip_state := tip_stalled
@@ -2230,7 +2242,6 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   /**
    * Difftest
    */
-  val hasCommit = out.commits.isCommit && out.commits.commitValid.asUInt.orR
   val retiredSlotPtrs = out.commits.robIdx.zip(out.commits.info).map { case (ptr, info) =>
     val retired = WireDefault(ptr)
     retired.isFormer := CompressType.isNORMAL(info.entryPairType)
@@ -2241,11 +2252,11 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     deqPtr
   )
   out.diffRatCommitRobIdx.foreach { commitRobIdx =>
-    commitRobIdx.valid := hasCommit || deqVlsExcpNeedCommit
+    commitRobIdx.valid := deqHasCommitted || deqVlsExcpNeedCommit
     commitRobIdx.bits := Mux(deqVlsExcpNeedCommit, deqPtr.asFormer, newestCommit)
   }
   out.diffRatCommitRobIdxVec.foreach { commitRobIdxVec =>
-    assert(!(deqVlsExcpNeedCommit && hasCommit), "VLS and normal commits overlap")
+    assert(!(deqVlsExcpNeedCommit && deqHasCommitted), "VLS and normal commits overlap")
     for (i <- 0 until CommitWidth) {
       commitRobIdxVec(i).valid := out.commits.isCommit && out.commits.commitValid(i) &&
         !deqVlsExcpNeedCommit
@@ -2347,7 +2358,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
       when(event.bits) {
         assert(out.diffCommitForTrap.get && out.commits.isCommit && out.commits.commitValid.head)
       }.otherwise {
-        assert(!hasCommit, "An event at the former slot must not overlap ordinary retirement")
+        assert(!deqHasCommitted, "An event at the former slot must not overlap ordinary retirement")
       }
     }
     for (i <- 0 until CommitWidth; j <- 0 until 2) {
