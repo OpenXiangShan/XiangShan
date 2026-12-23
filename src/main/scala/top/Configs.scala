@@ -632,8 +632,7 @@ case class WithL2SDBP(params: SDBPParams = SDBPParams()) extends Config((site, h
   case XSTileKey => up(XSTileKey).map(core => core.copy(
     L2CacheParamsOpt = core.L2CacheParamsOpt.map(_.copy(
       replacement = "sdbp", sdbp = params,
-      icacheCopy = Some(L1ICopyParams(core.frontendParameters.icacheParameters.nSets,
-        core.frontendParameters.icacheParameters.nWays, core.frontendParameters.icacheParameters.blockBytes))
+      icacheCopy = None
     ))
   ))
 })

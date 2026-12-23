@@ -18,7 +18,7 @@ class SDBPIntegrationTest extends AnyFlatSpec {
     assert(core.L2NBanks == 4 && l2.sets == 512 && l2.ways == 8)
     assert(core.L2NBanks * l2.toCacheParams.capacity == 1024 * 1024)
     assert(l2.replacement == "sdbp" && l2.sdbp.samplerSets == 128 && l2.sdbp.ways(l2.ways) == 6)
-    assert(l2.clientCaches.head.pcBitOpt.nonEmpty && l2.icacheCopy.nonEmpty)
+    assert(l2.clientCaches.head.pcBitOpt.nonEmpty && l2.icacheCopy.isEmpty)
     assert(!core.EnableCachePrefetch)
     assert(core.prefetcher.nonEmpty && l2.prefetch.nonEmpty)
     assert((new SDBPLRUConfig(1))(XSTileKey).head.L2CacheParamsOpt.get.replacement == "lru")
