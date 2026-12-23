@@ -19,9 +19,9 @@ package xiangshan.cache
 import org.chipsalliance.cde.config.Parameters
 import chisel3._
 import chisel3.util._
-import utility.{XSPerfAccumulate, ClockGate}
+import utility.XSPerfAccumulate
 import utility.mbist.MbistPipeline
-import utility.sram.SRAMTemplate
+import utility.sram.SplittedSRAMTemplate
 
 class TagReadReq(implicit p: Parameters) extends DCacheBundle {
   val idx = UInt(idxBits.W)
@@ -61,36 +61,25 @@ class TagSRAMBank(index: Int)(implicit p: Parameters) extends AbstractTagArray {
     val write = Flipped(DecoupledIO(new TagWriteReq {
       override val way_en = UInt(DCacheWayDiv.W)
     }))
+    val resetDone = Output(Bool())
   })
-  // TODO: reset is unnecessary?
-  val rst_cnt = RegInit(0.U(log2Up(nSets + 1).W))
-  val rst = rst_cnt < nSets.U
-  val rstVal = 0.U
-  val waddr = Mux(rst, rst_cnt, io.write.bits.idx)
-  val wdata = Mux(rst, rstVal, io.write.bits.asECCTag())
-  val wmask = Mux(rst || (DCacheWayDiv == 1).B, (-1).asSInt, io.write.bits.way_en.asSInt).asBools
-  val rmask = Mux(rst || (DCacheWayDiv == 1).B, (-1).asSInt, io.read.bits.way_en.asSInt).asBools
-  when (rst) {
-    rst_cnt := rst_cnt + 1.U
-  }
+  // Use the same low set bit as the data array and reset both groups in parallel.
+  val tag_array = Module(new SplittedSRAMTemplate(UInt(encTagBits.W), set = nSets, way = DCacheWayDiv,
+    setSplit = DCacheSetDiv, shouldReset = true, holdRead = false, singlePort = true, withClockGate = true,
+    hasMbist = hasMbist, hasSramCtl = hasSramCtl, suffix = Some("dcsh_tag")))
 
-  val tag_array = Module(new SRAMTemplate(UInt(encTagBits.W), set = nSets, way = DCacheWayDiv,
-    shouldReset = false, holdRead = false, singlePort = true, withClockGate = true,
-    hasMbist = hasMbist,  hasSramCtl = hasSramCtl, suffix = Some("dcsh_tag")))
-
-  val wen = rst || io.write.valid
-  io.write.ready := !rst
-  tag_array.io.w.req.valid := wen
+  io.resetDone := tag_array.io.resetDone
+  io.write.ready := tag_array.io.w.req.ready
+  tag_array.io.w.req.valid := io.write.valid
   tag_array.io.w.req.bits.apply(
-    setIdx = waddr,
-    data = wdata,
-    waymask = VecInit(wmask).asUInt
+    setIdx = io.write.bits.idx,
+    data = io.write.bits.asECCTag(),
+    waymask = io.write.bits.way_en
   )
 
-  // tag read
-  val ren = io.read.fire
-  io.read.ready := !wen
-  tag_array.io.r.req.valid := ren
+  // The template captures the response group on valid, so pass only accepted reads.
+  io.read.ready := tag_array.io.r.req.ready
+  tag_array.io.r.req.valid := io.read.fire
   tag_array.io.r.req.bits.apply(setIdx = io.read.bits.idx)
   io.resp := tag_array.io.r.resp.data
 
@@ -102,6 +91,7 @@ class TagArray(implicit p: Parameters) extends AbstractTagArray {
     val read = Flipped(DecoupledIO(new TagReadReq))
     val resp = Output(Vec(nWays, UInt(encTagBits.W)))
     val write = Flipped(DecoupledIO(new TagWriteReq))
+    val resetDone = Output(Bool())
   })
 
   val tag_arrays = List.tabulate(nWays / DCacheWayDiv)(i => Module(new TagSRAMBank(i)))
@@ -115,6 +105,7 @@ class TagArray(implicit p: Parameters) extends AbstractTagArray {
     case (resp, bank_resp) =>
       resp := bank_resp
   }
+  io.resetDone := tag_arrays.map(_.io.resetDone).reduce(_ && _)
 }
 
 class DuplicatedTagArray(readPorts: Int)(implicit p: Parameters) extends AbstractTagArray {
@@ -122,10 +113,14 @@ class DuplicatedTagArray(readPorts: Int)(implicit p: Parameters) extends Abstrac
     val read = Vec(readPorts, Flipped(DecoupledIO(new TagReadReq)))
     val resp = Output(Vec(readPorts, Vec(nWays, UInt(encTagBits.W))))
     val write = Flipped(DecoupledIO(new TagWriteReq))
+    val resetDone = Output(Bool())
   })
 
   val array = Seq.fill(readPorts) { Module(new TagArray) }
   val mbistPl = MbistPipeline.PlaceMbistPipeline(1, s"MbistPipeDcacheTag", hasMbist)
+  io.resetDone := array.map(_.io.resetDone).reduce(_ && _)
+  // Broadcast each write only after every replica has finished clearing its groups.
+  io.write.ready := io.resetDone
 
   def getECCFromEncTag(encTag: UInt) = {
     if (EnableTagEcc) {
@@ -139,13 +134,12 @@ class DuplicatedTagArray(readPorts: Int)(implicit p: Parameters) extends Abstrac
   val tag_read_oh = WireInit(VecInit(Seq.fill(readPorts)(0.U(XLEN.W))))
   for (i <- 0 until readPorts) {
     // normal read / write
-    array(i).io.write.valid := io.write.valid
+    array(i).io.write.valid := io.write.fire
     array(i).io.write.bits.idx := io.write.bits.idx
     array(i).io.write.bits.way_en := io.write.bits.way_en
     array(i).io.write.bits.vaddr := io.write.bits.vaddr
     array(i).io.write.bits.tag := io.write.bits.tag
     array(i).io.write.bits.ecc := getECCFromEncTag(cacheParams.tagCode.encode(io.write.bits.tag))
-    io.write.ready := true.B
 
     array(i).io.read <> io.read(i)
     io.read(i).ready := array(i).io.read.ready

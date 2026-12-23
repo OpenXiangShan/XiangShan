@@ -1081,7 +1081,7 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
   //----------------------------------------
   // core data structures
   val bankedDataArray = if(dwpuParam.enWPU) Module(new SramedDataArray) else Module(new BankedDataArray)
-  val metaArray = Module(new L1CohMetaArray(readPorts = LoadPipelineWidth + 1, writePorts = 1))
+  val metaArray = Module(new L1CohMetaArray(readPorts = MetaReadPort, writePorts = 1))
   val errorArray = Module(new L1ErrorMetaArray(readPorts = LoadPipelineWidth + 1, writePorts = 1, enableBypass = true))
   val prefetchArray = Module(new L1PrefetchSourceArray(
     readPorts = PrefetchArrayReadPort, writePorts = 1 + LoadPipelineWidth
@@ -1150,11 +1150,11 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
   // read / write coh meta
   val meta_read_ports = ldu.map(_.io.meta_read).take(LoadPipelineWidth) ++
     Seq(mainPipe.io.meta_read) ++
-    stu.map(_.io.meta_read).take(LoadPipelineWidth)
+    stu.map(_.io.meta_read)
 
   val meta_resp_ports = ldu.map(_.io.meta_resp).take(LoadPipelineWidth) ++
     Seq(mainPipe.io.meta_resp) ++
-    stu.map(_.io.meta_resp).take(LoadPipelineWidth)
+    stu.map(_.io.meta_resp)
 
   val meta_write_ports = Seq(
     mainPipe.io.meta_write
@@ -1167,8 +1167,8 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
     (meta_read_ports.take(LoadPipelineWidth + 1)).zip(metaArray.io.read).foreach { case (p, r) => r <> p }
     (meta_resp_ports.take(LoadPipelineWidth + 1)).zip(metaArray.io.resp).foreach { case (p, r) => p := r }
 
-    meta_read_ports.drop(LoadPipelineWidth + 1).take(LoadPipelineWidth).foreach { case p => p.ready := false.B }
-    meta_resp_ports.drop(LoadPipelineWidth + 1).take(LoadPipelineWidth).foreach { case p => p := 0.U.asTypeOf(p) }
+    meta_read_ports.drop(LoadPipelineWidth + 1).foreach { p => p.ready := false.B }
+    meta_resp_ports.drop(LoadPipelineWidth + 1).foreach { p => p := 0.U.asTypeOf(p) }
   }
   meta_write_ports.zip(metaArray.io.write).foreach { case (p, w) => w <> p }
 
@@ -1272,21 +1272,28 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
   }else {
     require(tagArray.io.read.size == (LoadPipelineWidth + 1))
   }
-  // val tag_write_intend = missQueue.io.refill_pipe_req.valid || mainPipe.io.tag_write_intend
-  val tag_write_intend = mainPipe.io.tag_write_intend
-  assert(!RegNext(!tag_write_intend && tagArray.io.write.valid))
+  val tagWriteIntend = mainPipe.io.tag_write_intend
+  val tagWriteDiv = set_to_dcache_div(mainPipe.io.tag_write.bits.idx)
+  assert(!RegNext(!tagWriteIntend && tagArray.io.write.valid))
+
+  def connectTagReadWithWriteIntent(read: DecoupledIO[TagReadReq], port: Int): Unit = {
+    val readDiv = set_to_dcache_div(read.bits.idx)
+    // Reserve the target group without waiting for the S3 write to fire.
+    read.ready := tagArray.io.resetDone && !(tagWriteIntend && (readDiv === tagWriteDiv))
+    tagArray.io.read(port).valid := read.fire
+    tagArray.io.read(port).bits := read.bits
+  }
+
   ldu.take(LoadPipelineWidth).zipWithIndex.foreach {
     case (ld, i) =>
-      tagArray.io.read(i) <> ld.io.tag_read
+      connectTagReadWithWriteIntent(ld.io.tag_read, i)
       ld.io.tag_resp := tagArray.io.resp(i)
-      ld.io.tag_read.ready := !tag_write_intend
   }
   if(StorePrefetchL1Enabled) {
-    stu.take(LoadPipelineWidth).zipWithIndex.foreach {
+    stu.zipWithIndex.foreach {
       case (st, i) =>
-        tagArray.io.read(LoadPipelineWidth + i) <> st.io.tag_read
+        connectTagReadWithWriteIntent(st.io.tag_read, LoadPipelineWidth + i)
         st.io.tag_resp := tagArray.io.resp(LoadPipelineWidth + i)
-        st.io.tag_read.ready := !tag_write_intend
     }
   }else {
     stu.foreach {
