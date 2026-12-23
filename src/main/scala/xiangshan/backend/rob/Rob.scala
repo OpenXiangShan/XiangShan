@@ -695,7 +695,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     (excpState.bits.robIdx.isFormer || CompressType.isNotNORMAL(commitHeadEntry.entryPairType))
 
   // for instructions that may block others, we don't allow them to commit
-  val blockCommit = lastCycleFlush || hasWFI || in.redirect.valid || in.loadReplayPending ||
+  val blockCommit = lastCycleFlush || hasWFI || in.redirect.valid ||
     intrEnable || headException ||
     (deqNeedFlush && !deqHasFlushed) ||
     in.csr.criticalErrorState || out.trace.blockCommit
@@ -2346,10 +2346,6 @@ object Rob {
 
     // ROB writeback reports with redirect filtering.
     val writeback: MixedVec[ValidIO[WriteBackRobBundle]] = Flipped(params.genWrite2RobBundles)
-
-    // A memory rollback has arrived or is in redirect arbitration.
-    // Block retirement before the replay can be delivered as a redirect.
-    val loadReplayPending = Input(Bool())
 
     // Accepted redirect.
     val redirect = Input(Valid(new Redirect))
