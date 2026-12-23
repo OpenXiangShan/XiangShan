@@ -108,7 +108,8 @@ class RunUntilGoldenTraceCompleteSequence:
         cycles_run = 0
         last_cursor = int(trace.cursor)
         stagnant_cycles = 0
-        next_cursor_report = ((last_cursor // 1000) + 1) * 1000 if last_cursor >= 0 else 1000
+        cursor_interval = 50_000
+        next_cursor_report = (max(last_cursor, 0) // cursor_interval + 1) * cursor_interval
         waveform_start_cursor = _read_nonnegative_int_env("TB_WAVEFORM_START_CURSOR")
         waveform_resumed = waveform_start_cursor <= 0 or int(trace.cursor) >= waveform_start_cursor
         if not waveform_resumed and hasattr(env, "pause_waveform_dump"):
@@ -132,7 +133,7 @@ class RunUntilGoldenTraceCompleteSequence:
                 stagnant_cycles = 0
                 last_cursor = current_cursor
 
-            while current_cursor >= next_cursor_report > 0:
+            if current_cursor >= next_cursor_report:
                 print(
                     "[frontend] golden progress: "
                     f"cursor={current_cursor}/{total_entries} "
@@ -141,7 +142,7 @@ class RunUntilGoldenTraceCompleteSequence:
                     f"pending_work={_pending_work_count(env.backend_model)}",
                     flush=True,
                 )
-                next_cursor_report += 5000
+                next_cursor_report = (current_cursor // cursor_interval + 1) * cursor_interval
 
             monitor_errors = env.monitor.get_errors()
             if progress_interval > 0 and (cycles_run % progress_interval) == 0:

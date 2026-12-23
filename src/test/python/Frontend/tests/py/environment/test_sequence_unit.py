@@ -235,6 +235,21 @@ def test_inject_redirect_sequence_uses_source_bound_redirect_when_requested():
     assert sequence.run(_InjectRedirectEnv([0x80000020, 0x80000024])) is False
 
 
+def test_golden_progress_reports_every_50000_entries(capsys):
+    env = _GoldenTraceEnv()
+    trace = env.backend_model.golden_trace
+    trace.entries *= 100_000
+    cursors = iter([1_000, 5_000, 49_999, 50_000, 55_000, 99_999, 100_000])
+    env.step = lambda _: setattr(trace, "cursor", next(cursors))
+
+    RunUntilGoldenTraceCompleteSequence(max_cycles=7).run(env)
+
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 2
+    assert lines[0].startswith("[frontend] golden progress: cursor=50000/")
+    assert lines[1].startswith("[frontend] golden progress: cursor=100000/")
+
+
 def test_run_until_golden_trace_complete_prints_cycle_progress_checkpoint(capsys):
     env = _GoldenTraceEnv()
 
