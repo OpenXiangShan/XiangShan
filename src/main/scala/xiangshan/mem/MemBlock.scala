@@ -716,8 +716,7 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
 
   private def ptwRespHit(req: PtwReq): Bool = {
     ptw_resp_next.data.hit(req.vpn, requestStage = req.s2xlate,
-      asid = tlbcsr.satp.asid, vasid = tlbcsr.vsatp.asid, vmid = tlbcsr.hgatp.vmid,
-      ignoreAsid = true) // Maybe need not ignoreAsid here, however not a functional bug
+      asid = tlbcsr.satp.asid, vasid = tlbcsr.vsatp.asid, vmid = tlbcsr.hgatp.vmid)
   }
 
   for (i <- 0 until LdExuCnt) {

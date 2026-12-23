@@ -1239,8 +1239,7 @@ class PtwRespS2(implicit p: Parameters) extends PtwBundle {
     Mux(s2xlate === onlyStage2, s2_vpn, s1_vpn)
   }
 
-  def hit(vpn: UInt, requestStage: UInt, asid: UInt, vasid: UInt, vmid: UInt,
-    ignoreAsid: Boolean = false): Bool = {
+  def hit(vpn: UInt, requestStage: UInt, asid: UInt, vasid: UInt, vmid: UInt): Bool = {
     require(vpn.getWidth == vpnLen)
     require(requestStage.getWidth == s2xlate.getWidth)
 
@@ -1257,9 +1256,7 @@ class PtwRespS2(implicit p: Parameters) extends PtwBundle {
 
     val reqAsid = Mux(isNoS2, asid, vasid)
     val mptIgnoreAsid = if (HasMptCheck) isNoS2 && mpt.get.mptOnly else false.B
-    val asidHit = if (ignoreAsid) true.B else {
-      isOnlyS2 || mptIgnoreAsid || s1.entry.asid === reqAsid || s1.entry.perm.get.g
-    }
+    val asidHit = isOnlyS2 || mptIgnoreAsid || s1.entry.asid === reqAsid || s1.entry.perm.get.g
 
     val entryVmid = Mux(isOnlyS2, s2.entry.vmid.getOrElse(0.U), s1.entry.vmid.getOrElse(0.U))
     val vmidHit = isNoS2 || entryVmid === vmid
