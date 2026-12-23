@@ -193,7 +193,9 @@ jobs:
     name: EMU - MC
     needs: changes
     if: ${{ needs.changes.outputs.emu_misc == 'true' }}
-    runs-on: builder
+    runs-on:
+      - builder
+      - node # mc is too slow (~9h) on open servers (3h on node)
     timeout-minutes: 900
     continue-on-error: false
     steps:
