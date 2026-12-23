@@ -273,7 +273,8 @@ class CtrlBlockImp(
     val raddr = io.toDataPath.pcToDataPathIO.fromDataPathFtqPtr(pcPortIdx).value + 1.U
     pcMem.io.ren.get(pcMemIdx) := ren
     pcMem.io.raddr(pcMemIdx) := raddr
-    io.toDataPath.pcToDataPathIO.toDataPathTargetPC(i) := pcMem.io.rdata(pcMemIdx).unGuard.toUInt
+    // Keep the guard bit: JumpUnit/BranchUnit must catch a stale-guard predicted target (e.g. RAS pop across translation modes)
+    io.toDataPath.pcToDataPathIO.toDataPathTargetPC(i) := pcMem.io.rdata(pcMemIdx).toUInt
   }
 
   val baseIdx = params.aluBjuPcPortNum
