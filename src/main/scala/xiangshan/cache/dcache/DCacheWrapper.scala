@@ -1356,17 +1356,16 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
     val s1ReqValid = RegNext(s0ReqValid)
     val s1Req = RegEnable(s0Req, s0ReqValid)
     val mshrId = s1Req.mshrId
-    val paddr = forward.s1Req.paddr
-
     val (_, _, done, _) = edge.count(bus.d)
     val mshrMatch = mshrId === bus.d.bits.source
-    val beatMatch = (bus.d.bits.echo.lift(IsKeywordKey).getOrElse(false.B) ^ done) === paddr(log2Up(refillBytes))
+    val beatMatch = (bus.d.bits.echo.lift(IsKeywordKey).getOrElse(false.B) ^ done) ===
+      s1Req.vaddr(log2Up(refillBytes))
     val paddrMatch = missQueue.io.forwardS1PAddrMatch(i)
     val s1RespValid = s1ReqValid && bus.d.valid && bus.d.bits.opcode === TLMessages.GrantData &&
       mshrMatch && beatMatch && paddrMatch
     val s1RespForwardData = VecInit.tabulate(l1BusDataWidth / VLEN) { i =>
       bus.d.bits.data((i + 1) * VLEN - 1, i * VLEN)
-    }(paddr(log2Up(VLEN / 8)))
+    }(s1Req.vaddr(log2Up(VLEN / 8)))
 
     val s2Resp = forward.s2Resp
     s2Resp.valid := RegNext(s1RespValid)

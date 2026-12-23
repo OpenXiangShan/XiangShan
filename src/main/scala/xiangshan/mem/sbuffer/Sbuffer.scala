@@ -257,8 +257,8 @@ class Sbuffer(implicit p: Parameters)
   def getWordOffset(pa: UInt): UInt =
     pa(OffsetWidth-1, 3)
 
-  def getVWordOffset(pa: UInt): UInt =
-    pa(OffsetWidth-1, 4)
+  def getVWordOffset(addr: UInt): UInt =
+    addr(OffsetWidth-1, 4)
 
   def getAddr(ptag: UInt): UInt =
     Cat(ptag, 0.U((PAddrBits - PTagWidth).W))
@@ -816,16 +816,17 @@ class Sbuffer(implicit p: Parameters)
     )
     val valid_tag_matches = widthMap(w => tag_matches(w) && activeMask(w))
     val inflight_tag_matches = widthMap(w => tag_matches(w) && inflightMask(w))
-    val line_offset_mask = UIntToOH(getVWordOffset(s1Paddr))
+    val s1VWordOffset = getVWordOffset(s1Req.vaddr)
+    val line_offset_mask = UIntToOH(s1VWordOffset)
 
     val valid_tag_match_reg = valid_tag_matches.map(RegEnable(_, false.B, s1ReqValid))
     val inflight_tag_match_reg = inflight_tag_matches.map(RegEnable(_, false.B, s1ReqValid))
     val forward_mask_candidate_reg = RegEnable(
-      VecInit(mask.map(entry => entry(getVWordOffset(s1Paddr)))),
+      VecInit(mask.map(entry => entry(s1VWordOffset))),
       s1ReqValid
     )
     val forward_data_candidate_reg = RegEnable(
-      VecInit(data.map(entry => entry(getVWordOffset(s1Paddr)))),
+      VecInit(data.map(entry => entry(s1VWordOffset))),
       s1ReqValid
     )
 
