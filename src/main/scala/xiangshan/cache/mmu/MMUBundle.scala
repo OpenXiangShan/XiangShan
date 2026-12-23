@@ -922,25 +922,7 @@ class PtwEntry(tagLen: Int, hasPerm: Boolean = false, hasLevel: Boolean = false,
     if (allType) {
       require(hasLevel)
       require(hasPerm)
-      val tag_match = Wire(Vec(4, Bool())) // 512GB, 1GB, 2MB or 4KB(including SVNapot), not parameterized here
-      when (n.getOrElse(0.U) =/= 0.U) {
-        tag_match(0) := tag(vpnnLen - 1, pteNapotBits) === vpn(vpnnLen - 1, pteNapotBits)
-      } .otherwise {
-        tag_match(0) := tag(vpnnLen - 1, 0) === vpn(vpnnLen - 1, 0)
-      }
-      for (i <- 1 until 3) {
-        tag_match(i) := tag(vpnnLen * (i + 1) - 1, vpnnLen * i) === vpn(vpnnLen * (i + 1) - 1, vpnnLen * i)
-      }
-      tag_match(3) := tag(tagLen - 1, vpnnLen * 3) === vpn(tagLen - 1, vpnnLen * 3)
-
-      val level_match = MuxLookup(level.getOrElse(0.U), false.B)(Seq(
-        3.U -> tag_match(3),
-        2.U -> (tag_match(3) && tag_match(2)),
-        1.U -> (tag_match(3) && tag_match(2) && tag_match(1)),
-        0.U -> (tag_match(3) && tag_match(2) && tag_match(1) && tag_match(0)))
-      )
-
-      asid_hit && vmid_hit && level_match
+      asid_hit && vmid_hit && vpnMatch(vpn, tag, level.getOrElse(0.U), n.getOrElse(0.U) =/= 0.U)
     } else {
       asid_hit && vmid_hit && tag === vpn(vpnLen - 1, vpnLen - tagLen)
     }
@@ -1180,23 +1162,9 @@ class HptwResp(implicit p: Parameters) extends PtwBundle {
     val mptNapot = Option.when(mergeMptLevel) (mpt_merge_n(this.entry.level.get, this.entry.n.getOrElse(0.U), mptTlbResp.mptLevel, mptTlbResp.permIsNAPOT))
     val mpt_level = Option.when(mergeMptLevel) (mptTlbResp.mptLevel min this.entry.level.get)
 
-    val tag_match = Wire(Vec(Level + 1, Bool()))
-    tag_match(0) := Mux((if (mergeMptLevel) mptNapot.get else entry.n.getOrElse(0.U)) === 0.U,
-      entry.tag(vpnnLen - 1, 0) === gvpn(vpnnLen - 1, 0),
-      entry.tag(vpnnLen - 1, pteNapotBits) === gvpn(vpnnLen - 1, pteNapotBits))
-    for (i <- 1 until Level) {
-      tag_match(i) := entry.tag(vpnnLen * (i + 1)  - 1, vpnnLen * i) === gvpn(vpnnLen * (i + 1)  - 1, vpnnLen * i)
-    }
-    tag_match(Level) := entry.tag(gvpnLen - 1, vpnnLen * Level) === gvpn(gvpnLen - 1, vpnnLen * Level)
-
-    val level_match = MuxLookup(if(mergeMptLevel) (mpt_level.get) else (entry.level.getOrElse(0.U)), false.B) (Seq(
-      3.U -> tag_match(3),
-      2.U -> (tag_match(3) && tag_match(2)),
-      1.U -> (tag_match(3) && tag_match(2) && tag_match(1)),
-      0.U -> (tag_match(3) && tag_match(2) && tag_match(1) && tag_match(0)))
-    )
-
-    vmid_hit && level_match
+    val napot = if (mergeMptLevel) mptNapot.get else entry.n.getOrElse(0.U)
+    val level = if (mergeMptLevel) mpt_level.get else entry.level.getOrElse(0.U)
+    vmid_hit && vpnMatch(gvpn, entry.tag, level, napot =/= 0.U)
   }
 }
 
@@ -1270,30 +1238,17 @@ class PtwSectorResp(implicit p: Parameters) extends PtwBundle {
     val mptNapot = Option.when(mergeMptLevel) (mpt_merge_n(this.entry.level.get, this.entry.n.getOrElse(0.U), mptTlbResp.mptLevel, mptTlbResp.permIsNAPOT))
     val mpt_level = Option.when(mergeMptLevel) (mptTlbResp.mptLevel min this.entry.level.get)
 
-    val tag_match = Wire(Vec(Level + 1, Bool()))
-    tag_match(0) := Mux((if(mergeMptLevel) mptNapot.get else entry.n.getOrElse(0.U)) === 0.U,
-      entry.tag(vpnnLen - sectortlbwidth - 1, 0) === vpn(vpnnLen - 1, sectortlbwidth),
-      entry.tag(vpnnLen - sectortlbwidth - 1, pteNapotBits - sectortlbwidth) === vpn(vpnnLen - 1, pteNapotBits))
-    for (i <- 1 until Level) {
-      tag_match(i) := entry.tag(vpnnLen * (i + 1) - sectortlbwidth - 1, vpnnLen * i - sectortlbwidth) === vpn(vpnnLen * (i + 1) - 1, vpnnLen * i)
-    }
-    tag_match(Level) := entry.tag(sectorvpnLen - 1, vpnnLen * Level - sectortlbwidth) === vpn(vpnLen - 1, vpnnLen * Level)
-
-    val level_match = MuxLookup(if(mergeMptLevel) (mpt_level.get) else (entry.level.getOrElse(0.U)), false.B) (Seq(
-      3.U -> tag_match(3),
-      2.U -> (tag_match(3) && tag_match(2)),
-      1.U -> (tag_match(3) && tag_match(2) && tag_match(1)),
-      0.U -> (tag_match(3) && tag_match(2) && tag_match(1) && tag_match(0)))
-    )
-
-    val isSuperPage = if (mergeMptLevel) (mpt_level.get=/= 0.U || mptNapot.get=/= 0.U) else (entry.level.getOrElse(0.U) =/= 0.U || entry.n.getOrElse(0.U) =/= 0.U)
+    val napot = if (mergeMptLevel) mptNapot.get else entry.n.getOrElse(0.U)
+    val level = if (mergeMptLevel) mpt_level.get else entry.level.getOrElse(0.U)
+    val tagHit = vpnMatch(vpn, entry.tag, level, napot =/= 0.U, isSector = true)
+    val isSuperPage = level =/= 0.U || napot =/= 0.U
     val validIdx = if (mergeMptLevel) {
       val sectorValidIdx = Mux(entry.level.get === 0.U, valididx, VecInit(Seq.fill(tlbcontiguous)(true.B)))
       Mux(mptTlbResp.contigousPerm, sectorValidIdx, pteidx)
     } else valididx
     val addr_low_hit = Mux(isSuperPage, true.B, validIdx(vpn(sectortlbwidth - 1, 0)))
 
-    asid_hit && level_match && addr_low_hit
+    asid_hit && tagHit && addr_low_hit
   }
 }
 
@@ -1390,7 +1345,7 @@ class PtwRespS2(implicit p: Parameters) extends PtwBundle {
     val sectorHit = s1.hit(vpn, s1Asid, vmid, allType, ignoreAsid,
       mptIgnoreAsid = s2xlate === noS2xlate && mptResp.mptOnly,
       mergeMptLevel = HasMptCheck, mptTlbResp = mptResp)
-    val onlyS2_hit = s2.hit(vpn, vmid, HasMptCheck, mptResp)
+    val onlyS2_hit = s2.hit(vpn.pad(gvpnLen), vmid, HasMptCheck, mptResp)
 
     val s1vpn = Cat(s1.entry.tag, s1.addr_low)
     val level = Mux(this.s2xlate === onlyStage1,
@@ -1415,23 +1370,7 @@ class PtwRespS2(implicit p: Parameters) extends PtwBundle {
     val n = if (HasMptCheck) (Mux(this.s2xlate === onlyStage1, mptNapot_onlys1.get,mptNapot.get)) else
       (Mux(this.s2xlate === onlyStage1, s1.entry.n.getOrElse(0.U), allStage_n))
 
-    val tag_match = Wire(Vec(Level + 1, Bool()))
-    tag_match(0) := Mux(n === 0.U,
-      vpn(vpnnLen - 1, 0) === s1vpn(vpnnLen - 1, 0),
-      vpn(vpnnLen - 1, pteNapotBits) === s1vpn(vpnnLen - 1, pteNapotBits))
-    for (i <- 1 until Level) {
-      tag_match(i) := vpn(vpnnLen * (i + 1) - 1, vpnnLen * i) === s1vpn(vpnnLen * (i + 1) - 1, vpnnLen * i)
-    }
-    tag_match(Level) := vpn(vpnLen - 1, vpnnLen * Level) === s1vpn(vpnLen - 1, vpnnLen * Level)
-
-    val level_match = MuxLookup(if (HasMptCheck) mpt_level.getOrElse(0.U) else level, false.B) (Seq(
-      3.U -> tag_match(3),
-      2.U -> (tag_match(3) && tag_match(2)),
-      1.U -> (tag_match(3) && tag_match(2) && tag_match(1)),
-      0.U -> (tag_match(3) && tag_match(2) && tag_match(1) && tag_match(0)))
-    )
-
-    val vpn_hit = level_match
+    val vpn_hit = vpnMatch(vpn, s1vpn, if (HasMptCheck) mpt_level.getOrElse(0.U) else level, n =/= 0.U)
     val vmid_hit = s1.entry.vmid.getOrElse(0.U) === vmid
     val vasid_hit = if (ignoreAsid) true.B else (s1.entry.asid === vasid || s1.entry.perm.get.g)
     val all_hit = vpn_hit && vmid_hit && vasid_hit
