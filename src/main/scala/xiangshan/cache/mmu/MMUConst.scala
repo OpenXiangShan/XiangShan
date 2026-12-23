@@ -215,11 +215,9 @@ trait HasTlbConst extends HasXSParameter {
   def PMLEN16 = "b11".U
   def MaxMaskedWidth = 16
 
-  def mpt_merge_n(in1_level: UInt, in1_n: UInt, in2_level: UInt, in2_n: Bool): UInt = {
-    val in1_level_0 = (in1_level === 0.U)
-    val in2_level_0 = (in2_level === 0.U)
-    val merge = (in1_n.asBool && !in2_level_0) || (in2_n && !in1_level_0) || (in2_n && in1_n.asBool)
-    merge.asUInt
+  // TODO: unify NAPOT (64 KiB) into page level encoding to remove separate napot merging
+  def mergeNapot(level1: UInt, napot1: Bool, level2: UInt, napot2: Bool): Bool = {
+    (napot1 && level2 =/= 0.U) || (napot2 && level1 =/= 0.U) || (napot1 && napot2)
   }
 
   def get_pn(addr: UInt) = {

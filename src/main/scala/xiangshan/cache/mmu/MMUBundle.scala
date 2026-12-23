@@ -263,11 +263,11 @@ class TlbSectorEntry(pageNormal: Boolean, pageSuper: Boolean)(implicit p: Parame
     this.ppn := Mux(item.s2xlate === noS2xlate || item.s2xlate === onlyStage1, s1ppn, s2ppn(ppnLen - 1, sectortlbwidth))
     this.ppn_low := Mux(item.s2xlate === noS2xlate || item.s2xlate === onlyStage1, s1ppn_low, s2ppn_low)
     val inner_n = item.pageNapot
-    val inner_n_mpt = Option.when(HasMptCheck)(mpt_merge_n(inner_level,inner_n,item.mpt.get.mptLevel,item.mpt.get.permIsNAPOT)) 
- 
-    if (HasMptCheck) {this.n :=  inner_n_mpt.get} else {this.n :=  inner_n}
+    val entryNapot = if (HasMptCheck) mergeNapot(inner_level, inner_n, item.mpt.get.mptLevel, item.mpt.get.permIsNAPOT) else inner_n
+    this.n := entryNapot
 
-    val isSuperPage = if (HasMptCheck) (inner_n_mpt.get =/= 0.U || mpt_level.get =/= 0.U) else (inner_level =/= 0.U || inner_n =/= 0.U)
+    val entryLevel = if (HasMptCheck) mpt_level.get else inner_level
+    val isSuperPage = entryLevel =/= 0.U || entryNapot
     this.valididx := Mux(isSuperPage, VecInit(Seq.fill(tlbcontiguous)(true.B)),
       Mux(item.s2xlate === onlyStage2, VecInit(UIntToOH(item.s2.entry.tag(sectortlbwidth - 1, 0)).asBools), Mux((if (HasMptCheck) item.mpt.get.contigousPerm else true.B),
       Mux(if (HasMptCheck) (inner_level === 0.U) else true.B, item.s1.valididx,VecInit(Seq.fill(tlbcontiguous)(true.B))),item.s1.pteidx)))
@@ -1211,11 +1211,7 @@ class PtwRespS2(implicit p: Parameters) extends PtwBundle {
   // 2. s2 is napot(64KB) and s1 is superpage(greater than or equal to 2MB)
   // 3. s1 is napot(64KB) and s2 is also napot(64KB)
   private def allStageNapot: Bool = {
-    val s1Napot = s1.entry.n.get.asBool
-    val s2Napot = s2.entry.n.get.asBool
-    (s1Napot && s2.entry.level.get =/= 0.U) ||
-      (s2Napot && s1.entry.level.get =/= 0.U) ||
-      (s1Napot && s2Napot)
+    mergeNapot(s1.entry.level.get, s1.entry.n.get.asBool, s2.entry.level.get, s2.entry.n.get.asBool)
   }
 
   def pageLevel: UInt = {
@@ -1262,7 +1258,7 @@ class PtwRespS2(implicit p: Parameters) extends PtwBundle {
     val preMptLevel = pageLevel
     val preMptNapot = pageNapot
     val level = if (HasMptCheck) preMptLevel min mpt.get.mptLevel else preMptLevel
-    val napot = if (HasMptCheck) mpt_merge_n(preMptLevel, preMptNapot, mpt.get.mptLevel, mpt.get.permIsNAPOT).asBool else preMptNapot
+    val napot = if (HasMptCheck) mergeNapot(preMptLevel, preMptNapot, mpt.get.mptLevel, mpt.get.permIsNAPOT) else preMptNapot
     val isSuperPage = level =/= 0.U || napot
 
     val reqAsid = Mux(isNoS2, asid, vasid)
