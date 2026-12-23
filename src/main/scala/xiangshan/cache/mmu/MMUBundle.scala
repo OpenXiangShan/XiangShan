@@ -359,10 +359,6 @@ class TlbSectorEntry(pageNormal: Boolean, pageSuper: Boolean)(implicit p: Parame
       ppn_res
   }
 
-  def hasS2xlate(): Bool = {
-    this.s2xlate =/= noS2xlate
-  }
-
   override def toPrintable: Printable = {
     val inner_level = level.getOrElse(2.U)
     p"asid: ${asid} level:${inner_level} vpn:${Hexadecimal(tag)} ppn:${Hexadecimal(ppn)} perm:${perm}"
@@ -1134,9 +1130,6 @@ class PtwReq(implicit p: Parameters) extends PtwBundle {
   def hasS2xlate(): Bool = {
     this.s2xlate =/= noS2xlate
   }
-  def isOnlyStage2: Bool = {
-    this.s2xlate === onlyStage2
-  }
   override def toPrintable: Printable = {
     p"vpn:0x${Hexadecimal(vpn)}"
   }
@@ -1146,29 +1139,6 @@ class PtwReqWithGpa(implicit p: Parameters) extends PtwReq {
   val getGpa = Bool() // this req is to get gpa when having guest page fault
   // True only when this PTW request is sourced solely from hardware prefetch
   val fromHwPrefetch = Bool()
-}
-
-class PtwResp(implicit p: Parameters) extends PtwBundle {
-  val entry = new PtwEntry(tagLen = vpnLen, hasPerm = true, hasLevel = true)
-  val pf = Bool()
-  val af = Bool()
-
-  def apply(pf: Bool, af: Bool, level: UInt, pte: PteBundle, vpn: UInt, asid: UInt) = {
-    this.entry.level.map(_ := level)
-    this.entry.tag := vpn
-    this.entry.perm.map(_ := pte.getPerm())
-    this.entry.ppn := pte.ppn
-    this.entry.pbmt := pte.pbmt
-    this.entry.prefetch := DontCare
-    this.entry.asid := asid
-    this.entry.v := !pf
-    this.pf := pf
-    this.af := af
-  }
-
-  override def toPrintable: Printable = {
-    p"entry:${entry} pf:${pf} af:${af}"
-  }
 }
 
 class HptwResp(implicit p: Parameters) extends PtwBundle {
@@ -1379,14 +1349,6 @@ class PtwRespS2(implicit p: Parameters) extends PtwBundle {
   val s1 = new PtwSectorResp()
   val s2 = new HptwResp()
   val mpt = Option.when(HasMptCheck) (new MptTlbRespBundle())
-
-  def hasS2xlate: Bool = {
-    this.s2xlate =/= noS2xlate
-  }
-
-  def isOnlyStage2: Bool = {
-    this.s2xlate === onlyStage2
-  }
 
   def getVpn(vpn: UInt): UInt = {
     val level = MuxLookup(s2xlate, 0.U)(Seq(
