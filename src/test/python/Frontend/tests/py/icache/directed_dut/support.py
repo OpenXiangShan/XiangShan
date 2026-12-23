@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 from env.runtime.frontend_init import (
@@ -15,9 +16,18 @@ from env.runtime.frontend_init import (
     SetExpectedPc,
 )
 from env.support.env_config import EnvConfig
-from tests.py.icache.common.prefetchpipe import LINE_BYTES
+from tests.py.icache.common.prefetchpipe import (
+    LINE_BYTES,
+    P03_TP_IDS,
+    SameLinePairs,
+    Sample,
+    Transaction,
+    check_same_line_pair,
+    completed_same_line_pair,
+    same_line_pair_start,
+)
 from tests.py.support.dut_support import read_dut_signal as _read_generic_dut_signal
-from tests.py.support.instructions import encode_jal_x0
+from tests.py.support.instructions import encode_c_j, encode_jal_x0
 
 
 # Signal lookup.
@@ -137,6 +147,173 @@ def build_cross_line_probe_program() -> bytes:
     # A 32-bit NOP at byte 62 makes the fetch at +0x20 span two cachelines.
     payload[62:66] = NOP.to_bytes(4, "little")
     return bytes(payload)
+
+
+@dataclass(frozen=True)
+class SameLineLoop:
+    """A loop with three short taken blocks per line to exercise both pair phases."""
+
+    base: int
+    offsets: tuple[int, int] = (8, 32)
+    ends: tuple[int, int] = (20, 44)
+    lines: int = 12
+
+    def __post_init__(self) -> None:
+        start0, start1 = self.offsets
+        end0, end1 = self.ends
+        assert self.base % LINE_BYTES == 0 and 2 <= self.lines <= 16
+        assert self.base % 4096 + self.lines * LINE_BYTES <= 4096
+        assert all(offset % 2 == 0 for offset in (*self.offsets, *self.ends))
+        assert 0 <= start0 <= end0 < start1 - 2 and start1 <= end1 <= 58
+
+    def blocks(self) -> tuple[tuple[int, int], ...]:
+        return tuple(
+            (line + start, line + end)
+            for line in range(self.base, self.base + self.lines * LINE_BYTES, LINE_BYTES)
+            for start, end in zip((*self.offsets, 62), (*self.ends, 62))
+        )
+
+    def pairs(self, *, exclude_last_line: bool = False) -> SameLinePairs:
+        blocks = self.blocks()
+        if exclude_last_line:
+            blocks = blocks[:-3]
+        return {
+            (pc0, pc1): (end0, end1)
+            for (pc0, end0), (pc1, end1) in zip(blocks, blocks[1:])
+            if pc0 // LINE_BYTES == pc1 // LINE_BYTES
+        }
+
+    @property
+    def last_line(self) -> int:
+        return self.base + (self.lines - 1) * LINE_BYTES
+
+    def image(self) -> ProgramImage:
+        payload = bytearray(CNOP.to_bytes(2, "little") * (self.lines * LINE_BYTES // 2))
+        blocks = self.blocks()
+        for index, (_, end) in enumerate(blocks):
+            target = blocks[(index + 1) % len(blocks)][0]
+            offset = end - self.base
+            payload[offset : offset + 2] = encode_c_j(target - end).to_bytes(2, "little")
+        return ProgramImage(bytes(payload), self.base)
+
+
+def same_line_init_config(env_config: EnvConfig, loop: SameLineLoop, seed: int) -> FrontendInitConfig:
+    return make_program_init_config(
+        env_config,
+        reset_vector=loop.base + loop.offsets[0],
+        images=(loop.image(), ProgramImage(build_idle_loop_program(), PARK_PC)),
+        icache_parameters={
+            "hit_latency": 8,
+            "miss_latency": 8,
+            "miss_rate": 1.0,
+            "seed": seed,
+            "back_to_back_rate": 0.0,
+        },
+        before_release=(SetIcachePrefetch(True),),
+    )
+
+
+def trained_same_line_loop(env, loop: SameLineLoop, samples: Sequence[Sample]) -> bool:
+    # A warm, unstalled PrefetchPipe may keep pace with the BPU one block at
+    # a time. Check the predictions before building a backlog for the pair.
+    expected_ends = dict(loop.blocks())
+    observed_ends = {
+        sample["req0_addr"] << 1: ((sample["req0_addr"] << 1) & -32) + 2 * sample["end_position"]
+        for sample in samples[-64:]
+        if sample["ftq_valid"] and sample["ftq_ready"] and sample["pf_enable"]
+        and sample["req0_source"] == 0 and not sample["req0_cross_line"] and "end_position" in sample
+    }
+    return (
+        expected_ends.items() <= observed_ends.items()
+        and not env.icache_agent.pending
+        and all(resident_masks(env, loop.base, loop.lines))
+    )
+
+
+@contextmanager
+def queue_same_line_predictions(env, *, cycles: int = 96):
+    """Build FDIP lookahead through ordinary backend backpressure."""
+    original_can_accept = env.backend_model.get_stats()["can_accept"]
+    env.backend_model.set_can_accept(0)
+    try:
+        env.step(cycles)
+        yield
+    finally:
+        env.backend_model.set_can_accept(original_can_accept)
+
+
+def prepare_same_line_pattern(
+    env, loop: SameLineLoop, *, pattern: str, seed: int, miss_latency: int,
+) -> tuple[int, ...]:
+    if pattern == "HH":
+        # A delayed fetch of the last line lets the BPU accumulate predictions
+        # for the resident target blocks while the cache waits for that line.
+        env.backend_model.inject_redirect(PARK_PC, "prefetchpipe-p03-park", delay_cycles=0)
+        env.icache_ecc_agent.wait_resident(PARK_PC, max_cycles=1024)
+        with env.component_fence_i(reason="prefetchpipe-p03-prepare-warm-lines"):
+            env.step(1)
+        env.step(4)
+        env.icache_ecc_agent.wait_resident(PARK_PC, max_cycles=1024)
+        with queue_same_line_predictions(env, cycles=32):
+            for line in range(loop.base, loop.last_line, LINE_BYTES):
+                drive_soft_prefetch(env, (line,))
+                env.icache_ecc_agent.wait_resident(line, max_cycles=1024)
+            env.step(8)
+        masks = resident_masks(env, loop.base, loop.lines)
+        assert all(masks[:-1]) and not masks[-1], {"pattern": pattern, "waymasks": masks}
+        env.icache_agent.configure(
+            hit_latency=8, miss_latency=miss_latency, miss_rate=1.0, seed=seed, back_to_back_rate=0.0,
+        )
+        env.backend_model.inject_redirect(loop.last_line + loop.offsets[0], "prefetchpipe-p03-gate", delay_cycles=0)
+        return masks
+
+    with queue_same_line_predictions(env):
+        assert not env.icache_agent.pending
+        env.icache_agent.configure(
+            hit_latency=8, miss_latency=miss_latency, miss_rate=1.0, seed=seed, back_to_back_rate=0.0,
+        )
+        # Preserve trained predictions and fence before the target acceptance.
+        with env.component_fence_i(reason="prefetchpipe-p03-cold"):
+            env.step(1)
+        env.step(2)
+        masks = resident_masks(env, loop.base, loop.lines)
+        assert not any(masks), {"pattern": pattern, "waymasks": masks}
+    return masks
+
+
+def same_line_transaction(
+    samples: Sequence[Sample], pairs: SameLinePairs, *, first_sample: int,
+) -> Transaction | None:
+    index = same_line_pair_start(samples, pairs, start=first_sample)
+    if index is None:
+        return None
+    return completed_same_line_pair(samples, index)
+
+
+def check_same_line_run(
+    env, samples: Sequence[Sample], *, first_sample: int, loop: SameLineLoop,
+    pairs: SameLinePairs, masks: tuple[int, ...], pattern: str,
+) -> dict:
+    transaction = same_line_transaction(samples, pairs, first_sample=first_sample)
+    assert transaction is not None
+    request, _, _ = transaction
+    pcs = request["req0_addr"] << 1, request["req1_addr"] << 1
+    line = pcs[0] & -LINE_BYTES
+    evidence = check_same_line_pair(
+        transaction, ends=pairs[pcs], mask=masks[(line - loop.base) // LINE_BYTES], tp_id=P03_TP_IDS[pattern],
+    )
+    if pattern == "MM":
+        stats = env.icache_agent.get_stats()
+        assert not any(
+            loop.base <= beat["address"] < loop.base + loop.lines * LINE_BYTES
+            and samples[0]["cycle"] <= beat["cycle"] <= evidence["complete_cycle"]
+            for beat in stats["response_records"]
+        ), {"reason": "refill before completion of the cold pair", **evidence}
+        assert not any(
+            request["address"] == line and samples[0]["cycle"] <= request["cycle"] < evidence["accept_cycle"]
+            for request in stats["request_records"]
+        ), {"reason": "older target refill request at SameLine acceptance", **evidence}
+    return evidence
 
 
 # Startup steps and declarative initialization plans.

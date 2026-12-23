@@ -13,6 +13,13 @@ P01_TP_IDS = {True: "CCH-IC-FLOW-001", False: "CCH-IC-FLOW-002"}
 P02_TP_IDS = dict(zip(("HH", "HM", "MH", "MM"), (
     "CCH-IC-FLOW-003", "CCH-IC-FLOW-004", "CCH-IC-FLOW-005", "CCH-IC-FLOW-006",
 )))
+P03_TP_IDS = {"HH": "CCH-IC-FLOW-007", "MM": "CCH-IC-FLOW-008"}
+_SAME_LINE = 1
+_FDIP = 0
+
+Sample = dict[str, int]
+Transaction = tuple[Sample, list[Sample], list[Sample]]
+SameLinePairs = dict[tuple[int, int], tuple[int, int]]
 
 
 # PrefetchPipe cycle observations.
@@ -80,15 +87,24 @@ _PREFETCHPIPE_SIGNALS = {
 }
 
 
-def sample_prefetchpipe_cycle(cycle: int, env) -> dict[str, int]:
-    sample = {"cycle": int(cycle)}
-    for name, aliases in _PREFETCHPIPE_SIGNALS.items():
+def _read_signals(env, signals) -> dict[str, int]:
+    sample = {}
+    for name, aliases in signals.items():
         value = read_dut_signal(env, aliases, required=True)
         assert value is not None
         sample[name] = int(value)
+    return sample
+
+
+def _read_end_position(env, ftq_value: int) -> int | None:
+    path = f"Frontend_top.Frontend.inner_ftq.entryQueue_{ftq_value}_endPosition"
+    return read_dut_signal(env, (path, f"TOP.{path}"))
+
+
+def sample_prefetchpipe_cycle(cycle: int, env) -> dict[str, int]:
+    sample = {"cycle": int(cycle), **_read_signals(env, _PREFETCHPIPE_SIGNALS)}
     if sample["ftq_valid"] and sample["ftq_ready"] and sample["req0_source"] == 0:
-        path = f"Frontend_top.Frontend.inner_ftq.entryQueue_{sample['req0_ftq_value']}_endPosition"
-        end_position = read_dut_signal(env, (path, f"TOP.{path}"))
+        end_position = _read_end_position(env, sample["req0_ftq_value"])
         if end_position is not None:
             sample["end_position"] = end_position
     return sample
@@ -108,15 +124,21 @@ def completed_single_block(samples: Sequence[dict[str, int]], *, pc: int, cross_
     ), None)
     if request_index is None:
         return None
+    return _completed_transaction(samples, request_index)
+
+
+def _completed_transaction(samples: Sequence[Sample], request_index: int, *, dual: bool = False) -> Transaction | None:
     request = samples[request_index]
     identity = _ftq_id(request, "req0")
     s1_samples = []
     for index in range(request_index + 1, len(samples)):
         sample = samples[index]
-        if sample["flush"]:
+        if sample["flush"] or sample.get("s1_flush", 0):
             break
         s1_samples.append(sample)
         if sample["s1_to_s2"] and _ftq_id(sample, "s1") == identity:
+            if dual and _ftq_id(sample, "s1_req1") != _ftq_id(request, "req1"):
+                break
             s2_samples = []
             for later in samples[index + 1:]:
                 if later["flush"] or not later["s2_valid"]:
@@ -177,4 +199,106 @@ def check_single_block(samples: Sequence[dict[str, int]], *, pc: int, masks: tup
         "start_bank": (pc >> 3) & 7,
         "end_bank": (end_pc >> 3) & 7,
         "set_parity": sets[0] & 1,
+    }
+
+
+_DUAL_PREFETCHPIPE_SIGNALS = {
+    "req1_addr": _prefetchpipe_aliases(
+        "io_fromFtq_bits_req_1_startVAddr_addr", "io_fromFtq_bits_req_1_startVAddr_0_addr"
+    ),
+    "req1_source": _prefetchpipe_aliases("io_fromFtq_bits_req_1_source_value"),
+    "req1_cross_line": _prefetchpipe_aliases("io_fromFtq_bits_req_1_isCrossLine"),
+    "req1_ftq_flag": _prefetchpipe_aliases("io_fromFtq_bits_req_1_ftqIdx_flag"),
+    "req1_ftq_value": _prefetchpipe_aliases("io_fromFtq_bits_req_1_ftqIdx_value"),
+    "s1_flush": _prefetchpipe_aliases("s1_flush"),
+    "s1_req1_ftq_flag": _prefetchpipe_aliases("s1_req_1_ftqIdx_flag"),
+    "s1_req1_ftq_value": _prefetchpipe_aliases("s1_req_1_ftqIdx_value"),
+    "way1_ftq_flag": _prefetchpipe_aliases("io_wayLookupWrite_bits_blocks_1_bits_ftqIdx_flag"),
+    "way1_ftq_value": _prefetchpipe_aliases("io_wayLookupWrite_bits_blocks_1_bits_ftqIdx_value"),
+    "way1_set0": _prefetchpipe_aliases("io_wayLookupWrite_bits_blocks_1_bits_entry_vSetIdx_0"),
+    "way1_mask0": _prefetchpipe_aliases("io_wayLookupWrite_bits_blocks_1_bits_entry_waymask_0"),
+    "way1_ptag": _prefetchpipe_aliases("io_wayLookupWrite_bits_blocks_1_bits_entry_pTag"),
+    "way1_pbmt": _prefetchpipe_aliases("io_wayLookupWrite_bits_blocks_1_bits_entry_itlbPbmt"),
+    "way1_mmio": _prefetchpipe_aliases("io_wayLookupWrite_bits_blocks_1_bits_entry_isMmio"),
+}
+
+
+def sample_dual_prefetchpipe_cycle(cycle: int, env) -> dict[str, int]:
+    sample = sample_prefetchpipe_cycle(cycle, env)
+    sample.update(_read_signals(env, _DUAL_PREFETCHPIPE_SIGNALS))
+    if sample["ftq_valid"] and sample["ftq_ready"] and sample["two_prefetch"] and sample["req1_source"] == 0:
+        end_position = _read_end_position(env, sample["req1_ftq_value"])
+        if end_position is not None:
+            sample["req1_end_position"] = end_position
+    return sample
+
+
+def same_line_pair_start(samples: Sequence[Sample], pairs: SameLinePairs, *, start: int = 0) -> int | None:
+    """Find the first accepted pair from the supplied program, regardless of its H/M result."""
+    for index in range(start, len(samples)):
+        sample = samples[index]
+        if (
+            sample["ftq_valid"] and sample["ftq_ready"] and sample["pf_enable"]
+            and sample["two_prefetch"] == _SAME_LINE
+            and sample["req0_source"] == sample["req1_source"] == _FDIP
+            and not (sample["req0_cross_line"] or sample["req1_cross_line"])
+            and (sample["req0_addr"] << 1, sample["req1_addr"] << 1) in pairs
+        ):
+            return index
+    return None
+
+
+def completed_same_line_pair(samples: Sequence[Sample], request_index: int) -> Transaction | None:
+    return _completed_transaction(samples, request_index, dual=True)
+
+
+def check_same_line_pair(transaction: Transaction, *, ends: tuple[int, int], mask: int, tp_id: str) -> dict:
+    req, s1, s2 = transaction
+    pcs = req["req0_addr"] << 1, req["req1_addr"] << 1
+    identities = _ftq_id(req, "req0"), _ftq_id(req, "req1")
+    line = pcs[0] & -LINE_BYTES
+    vset = (line >> 6) & 0xFF
+    context = {"tp_id": tp_id, "pcs": pcs, "ftq": identities, "line": line, "waymask": mask}
+    assert all((pc & -LINE_BYTES) == line for pc in (*pcs, *ends)), context
+    assert identities[0] != identities[1], context
+    assert req["meta_valid"] and req["meta_ready"] and not req["meta_double"], context
+    assert req["meta_set0"] == vset, context
+
+    writes = [sample for sample in s1 if sample["way_valid"] and sample["way_ready"]]
+    assert len(writes) == 1, {**context, "writes": writes}
+    way = writes[0]
+    assert way["block1_valid"], {**context, "way": way}
+    assert (_ftq_id(way, "way"), _ftq_id(way, "way1")) == identities, {**context, "way": way}
+    assert (way["way_set0"], way["way1_set0"]) == (vset, vset), {**context, "way": way}
+    assert (way["way_mask0"], way["way1_mask0"]) == (mask, mask), {**context, "way": way}
+    assert (way["way_ptag"], way["way1_ptag"]) == (line >> 12,) * 2, {**context, "way": way}
+    assert not any(way[key] for key in ("way_exception", "way_pbmt", "way_mmio", "way1_pbmt", "way1_mmio")), {
+        **context, "way": way,
+    }
+
+    miss_fires = [
+        (sample["cycle"], sample["miss_block"] << 6, sample["miss_set"])
+        for sample in s2 if sample["miss_valid"] and sample["miss_ready"]
+    ]
+    expected_misses = [] if mask else [(line, vset)]
+    assert [(addr, index) for _, addr, index in miss_fires] == expected_misses, {
+        **context, "miss_fires": miss_fires, "expected_misses": expected_misses,
+    }
+    assert "end_position" in req and "req1_end_position" in req, {**context, "request": req}
+    positions = req["end_position"], req["req1_end_position"]
+    actual_ends = tuple((pc & -32) + 2 * position for pc, position in zip(pcs, positions))
+    assert actual_ends == ends, {**context, "end_pcs": actual_ends, "expected_ends": ends}
+    banks = tuple(((pc - line) // 8, (end - line) // 8) for pc, end in zip(pcs, actual_ends))
+    (first_start, first_end), (second_start, second_end) = banks
+    return {
+        **context,
+        "end_pcs": actual_ends,
+        "banks": banks,
+        "bank_ranges_overlap": max(first_start, second_start) <= min(first_end, second_end),
+        "vset": vset,
+        "set_parity": vset & 1,
+        "accept_cycle": req["cycle"],
+        "waylookup_cycle": way["cycle"],
+        "complete_cycle": s2[-1]["cycle"],
+        "miss_fires": miss_fires,
     }

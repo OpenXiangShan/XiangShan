@@ -22,12 +22,20 @@ The directed and randomized DUT tests share the following helpers.
 | --- | --- |
 | `case_framework.py` | Shared directed-test initialization, capture lifecycle, bounded waits, and clean-state checking |
 | `support.py` | Startup plans, program builders, software prefetch controls, and cache residency preparation |
-| [`common/prefetchpipe.py`](../common/prefetchpipe.py) | PrefetchPipe signal sampling, transaction matching, and P01/P02 checks |
+| [`common/prefetchpipe.py`](../common/prefetchpipe.py) | PrefetchPipe signal sampling, transaction matching, and P01–P03 checks |
 
 Shared instruction encoders live in `tests.py.support.instructions`. Keep
 scenario-specific stimulus, timeout evidence, and assertions in their owning
-test modules. The P01 and P02 tests use the same preparation and checks in both
-directed and randomized runs.
+test modules. P01–P03 use the same preparation and checks in their directed
+and randomized runs.
+
+P03 trains a loop of short taken blocks. For HH, software prefetch warms the
+target lines, and a delayed demand refill gives the BPU time to build a
+prediction backlog. For MM, a component fence clears the trained loop's
+cache lines before the target request. Both cases check the two FTQ identities
+in one WayLookup write and count PrefetchPipe-to-MissUnit handshakes for the
+shared line. The case evidence records the actual bank ranges and set parity
+from the accepted pair.
 
 The generic DUT layer at `tests/py/support/dut_support.py` owns cycle-limit
 parsing, cached DUT signal lookup, and bounded polling/waits. It has no
