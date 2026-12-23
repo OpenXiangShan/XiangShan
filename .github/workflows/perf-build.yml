@@ -58,11 +58,13 @@ jobs:
     runs-on: perf
     timeout-minutes: 7200
     name: Build EMU for Performance Regression
+    env:
+      CST_SOURCE: ${{ inputs.cst_file }}
     outputs:
-      COMMIT_SHA: ${{ steps.set_env.outputs.COMMIT_SHA }}
-      SHORT_SHA: ${{ steps.set_env.outputs.SHORT_SHA }}
-      DATE: ${{ steps.set_env.outputs.DATE }}
-      SPEC_DIR: ${{ steps.set_env.outputs.SPEC_DIR }}
+      COMMIT_SHA: ${{ steps.metadata.outputs.COMMIT_SHA }}
+      SHORT_SHA: ${{ steps.metadata.outputs.SHORT_SHA }}
+      DATE: ${{ steps.metadata.outputs.DATE }}
+      SPEC_DIR: ${{ steps.metadata.outputs.SPEC_DIR }}
       CST_FILE: ${{ steps.build.outputs.CST_FILE }}
     steps:
       - name: Checkout code
@@ -72,8 +74,10 @@ jobs:
           fetch-depth: 0
           submodules: true
 
-      - name: Set env
-        id: set_env
+      - name: Resolve build metadata
+        id: metadata
+        env:
+          XS_CONFIG: ${{ inputs.xs_config }}
         run: |
           COMMIT_SHA=$(git rev-parse HEAD)
           SHORT_SHA=$(git rev-parse --short=9 HEAD)
@@ -82,24 +86,20 @@ jobs:
           echo "SHORT_SHA=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
           echo "DATE=${DATE}" >> "$GITHUB_OUTPUT"
 
-          SPEC_TAG="-${{ inputs.xs_config }}"
-          if [[ -n "${{ inputs.cst_file }}" ]]; then
-            if [[ ! -f "${{ inputs.cst_file }}" ]]; then
-              echo "Error: cst_file does not exist: ${{ inputs.cst_file }}"
+          SPEC_TAG="-${XS_CONFIG}"
+          if [[ -n "$CST_SOURCE" ]]; then
+            if [[ ! -f "$CST_SOURCE" ]]; then
+              echo "Error: cst_file does not exist: $CST_SOURCE"
               exit 1
             fi
-            CONST_BASENAME=$(basename "${{ inputs.cst_file }}")
+            CONST_BASENAME=$(basename -- "$CST_SOURCE")
             CONST_TAG=${CONST_BASENAME%.*}
             SPEC_TAG="${SPEC_TAG}-${CONST_TAG}"
-            echo "CST_COMPILE_OPT=--with-constantin" >> "$GITHUB_ENV"
-          else
-            echo "CST_COMPILE_OPT=" >> "$GITHUB_ENV"
           fi
           if [[ "${{ inputs.disable_diff }}" == "true" ]]; then
             SPEC_TAG="${SPEC_TAG}-nodiff"
           fi
           SPEC_DIR="/nfs/home/cirunner/perf-report/cr${DATE}-${SHORT_SHA}${SPEC_TAG}"
-          echo "SPEC_DIR=${SPEC_DIR}" >> "$GITHUB_ENV"
           echo "SPEC_DIR=${SPEC_DIR}" >> "$GITHUB_OUTPUT"
 
       - name: Initialize submodules
@@ -111,6 +111,9 @@ jobs:
 
       - name: Build EMU & stage files
         id: build
+        env:
+          SPEC_DIR: ${{ steps.metadata.outputs.SPEC_DIR }}
+          CST_COMPILE_OPT: ${{ inputs.cst_file && '--with-constantin' || '' }}
         run: |
           if [ ! -e "$SPEC_DIR/emu-${{ inputs.emulator }}" ]; then
             python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --build \
@@ -123,16 +126,16 @@ jobs:
               ${{ inputs.enable_db && '--enable-db' || '' }} \
               ${{ inputs.enable_rolling && '--enable-rolling' || '' }} \
               $CST_COMPILE_OPT
-            mkdir -p $SPEC_DIR
+            mkdir -p "$SPEC_DIR"
             cp $GITHUB_WORKSPACE/build/emu "$SPEC_DIR/emu-${{ inputs.emulator }}"
           fi
 
           if [ ! -e "$SPEC_DIR/riscv64-nemu-interpreter-so" ]; then
-            cp $GITHUB_WORKSPACE/ready-to-run/riscv64-nemu-interpreter-so $SPEC_DIR/riscv64-nemu-interpreter-so
+            cp $GITHUB_WORKSPACE/ready-to-run/riscv64-nemu-interpreter-so "$SPEC_DIR/riscv64-nemu-interpreter-so"
           fi
 
-          if [[ -n "${{ inputs.cst_file }}" ]]; then
-            CST_FILE="$SPEC_DIR/constantin-$(basename "${{ inputs.cst_file }}")"
-            cp -- "${{ inputs.cst_file }}" "$CST_FILE"
+          if [[ -n "$CST_SOURCE" ]]; then
+            CST_FILE="$SPEC_DIR/constantin-$(basename -- "$CST_SOURCE")"
+            cp -- "$CST_SOURCE" "$CST_FILE"
             echo "CST_FILE=$CST_FILE" >> "$GITHUB_OUTPUT"
           fi
