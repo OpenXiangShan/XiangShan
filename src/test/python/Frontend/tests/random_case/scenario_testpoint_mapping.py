@@ -74,6 +74,8 @@ SV_TESTPOINT_IDS = {
     "TP-7E0192010E33": "TP-E7B7580707F6",
     "TP-D3534BCC613A": "TP-BA9B0B7CBFF0",
     "TP-DABDD5BB59D1": "TP-A506B9EC8B5F",
+    # 4b380d0fd revised only the coverage notes for the path/control cross.
+    "TP-A506B9EC8B5F": "TP-856B45BD7906",
 }
 
 
