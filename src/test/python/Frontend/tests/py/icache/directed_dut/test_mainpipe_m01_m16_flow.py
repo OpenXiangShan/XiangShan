@@ -169,18 +169,19 @@ def _state_map(point, blocks):
     return dict(zip(rows, point.pattern))
 
 
-def _observe_training(case, loop):
+def _observe_training(case, loop, *, initialized=False):
     env = case.env
-    case.initialize(make_program_init_config(
-        env.config,
-        reset_vector=loop.gate,
-        images=(loop.image, ProgramImage(build_idle_loop_program(), PARK_PC)),
-        icache_parameters={
-            "hit_latency": 8, "miss_latency": 8, "miss_rate": 1.0,
-            "seed": 0x6C11, "back_to_back_rate": 0.0,
-        },
-        before_release=(SetIcachePrefetch(True),),
-    ))
+    if not initialized:
+        case.initialize(make_program_init_config(
+            env.config,
+            reset_vector=loop.gate,
+            images=(loop.image, ProgramImage(build_idle_loop_program(), PARK_PC)),
+            icache_parameters={
+                "hit_latency": 8, "miss_latency": 8, "miss_rate": 1.0,
+                "seed": 0x6C11, "back_to_back_rate": 0.0,
+            },
+            before_release=(SetIcachePrefetch(True),),
+        ))
     with case.capture(sample_dual_fdip) as samples:
         case.wait_until(
             samples,
