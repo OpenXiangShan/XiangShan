@@ -46,7 +46,8 @@ class BankWriteReq(implicit p: Parameters) extends WriteReqBundle with HasAheadB
   val wayIdx:       UInt          = UInt(WayIdxWidth.W)
   val entry:        AheadBtbEntry = new AheadBtbEntry
 
-  override def tag: Option[UInt] = Some(entry.tag)
+  override def tag:         Option[UInt] = Some(entry.tag)
+  override def writeWayIdx: Option[UInt] = Some(wayIdx)
 }
 
 class BankWriteResp(implicit p: Parameters) extends AheadBtbBundle {
