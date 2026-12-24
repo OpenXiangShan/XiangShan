@@ -37,39 +37,36 @@ def test_realization_requires_actual_event_counts() -> None:
             EventRequirement(event="trace.cross_page_instruction"),
         ),
     )
-    events = (
-        RealizedEvent(
-            event="trace.committed_instruction",
-            count=6000,
-            evidence_source="nemu_committed_trace",
-        ),
-    )
+    cross = RealizedEvent("trace.cross_page_instruction", 1, "nemu_committed_trace")
+    for count, extra, expected_missing in (
+        (5000, (), ["trace.cross_page_instruction"]),
+        (4999, (cross,), ["trace.committed_instruction"]),
+        (5000, (cross,), []),
+    ):
+        result = evaluate_realization(
+            spec,
+            (RealizedEvent("trace.committed_instruction", count, "nemu_committed_trace"), *extra),
+            evidence_stage="nemu_program", execution_status="completed", exit_code=0,
+        )
+        assert [item.event for item in result.missing_events] == expected_missing
+        assert result.status == ("NOT_REALIZED" if expected_missing else "REALIZED")
 
-    missing = evaluate_realization(
-        spec,
-        events,
-        evidence_stage="nemu_program",
-        execution_status="completed",
-        exit_code=0,
-    )
-    realized = evaluate_realization(
-        spec,
-        (
-            *events,
-            RealizedEvent(
-                event="trace.cross_page_instruction",
-                count=1,
-                evidence_source="nemu_committed_trace",
-            ),
-        ),
-        evidence_stage="nemu_program",
-        execution_status="completed",
-        exit_code=0,
-    )
 
-    assert missing.status == "NOT_REALIZED"
-    assert [item.event for item in missing.missing_events] == ["trace.cross_page_instruction"]
-    assert realized.status == "REALIZED"
+def test_redirect_must_match_the_required_relation_and_anchor():
+    requirement = EventRequirement("backend.redirect", "T+1", "uncache.d", evidence_stage="dut")
+    spec = ScenarioSpec(
+        "case", "cfg_layout_mix", 0, 1, 2, risk_tags=("redirect",), required_events=(requirement,),
+    )
+    for relation, anchor, expected in (
+        ("T+1", "uncache.a", "NOT_REALIZED"),
+        ("T+2", "uncache.d", "NOT_REALIZED"),
+        ("T+1", "uncache.d", "REALIZED"),
+    ):
+        event = RealizedEvent("backend.redirect", 1, "dut_top_level_timeline", relation, anchor)
+        result = evaluate_realization(
+            spec, (event,), evidence_stage="dut_program", execution_status="completed", exit_code=0,
+        )
+        assert result.status == expected, (relation, anchor)
 
 
 def test_event_from_other_evidence_stage_cannot_realize_dut_requirement():

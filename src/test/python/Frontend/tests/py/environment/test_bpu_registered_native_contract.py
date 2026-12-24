@@ -15,7 +15,7 @@ _BANK = "Frontend_top.Frontend.inner_bpu.mbtb.alignBanks_0.internalBanks_0."
 _BASE = _BANK + "entryWriteBuffer."
 
 
-def _mbtb_values(port=0, row=2, entry=1):
+def _mbtb_values(bits=(9,)):
     # Drive the native pins independently of the sampler's signal table.
     values = {}
     for bank in range(2):
@@ -25,31 +25,38 @@ def _mbtb_values(port=0, row=2, entry=1):
             for p in range(4):
                 values[prefix + f"entryWriteBuffer_io_write_{p}_valid_REG"] = 0
                 values[prefix + "entryWriteBuffer.hitMaskUInt" + ("" if p == 0 else f"_{p}")] = 0
-    write = _BANK + f"entryWriteBuffer_io_write_{port}_"
-    values[write + "valid_REG"] = 1
-    values[_BASE + "hitMaskUInt" + ("" if port == 0 else f"_{port}")] = 1 << (row * 4 + entry)
-    stored = _BASE + f"entries_{row}_{entry}_"
-    values[write + "bits_setIdx_r"] = values[stored + "setIdx"] = 17
-    for field, value in (("tag", 0x8123), ("attribute_branchType", 3), ("attribute_rasAction", 0),
-                         ("position", 5), ("targetCarry_value", 1), ("targetLowerBits", 0x76123)):
-        values[write + "bits_entry_r_" + field] = values[stored + "entry_" + field] = value
-    values[_BASE + f"dirty_{row}_{entry}"] = 0
+    for port, bit in enumerate(bits):
+        row, entry = divmod(bit, 4)
+        write = _BANK + f"entryWriteBuffer_io_write_{port}_"
+        values[write + "valid_REG"] = 1
+        values[_BASE + "hitMaskUInt" + ("" if port == 0 else f"_{port}")] = 1 << bit
+        stored = _BASE + f"entries_{row}_{entry}_"
+        values[write + "bits_setIdx_r"] = values[stored + "setIdx"] = 17
+        for field, value in (("tag", 0x8123 + port), ("attribute_branchType", 3), ("attribute_rasAction", 0),
+                             ("position", 5), ("targetCarry_value", 1), ("targetLowerBits", 0x76123)):
+            values[write + "bits_entry_r_" + field] = values[stored + "entry_" + field] = value
+        values[_BASE + f"dirty_{row}_{entry}"] = 0
     return values
 
 
-@pytest.mark.parametrize("bit", range(16))
-def test_native_parent_projection_keeps_row_entry_and_evidence(bit):
-    row, entry = divmod(bit, 4)
-    port = (row + entry) % 4  # Each port sees every row and every entry index.
-    values = _mbtb_values(port, row, entry)
-    event, = sample_mbtb_write_buffer_events(values.get)
-    assert (event.port, event.row, event.entry) == (port, row, entry)
-    assert event.incoming == event.stored == MbtbWriteEntry(17, 0x8123, 3, 0, 5, 1, 0x76123)
-    assert event.identity_matches and not event.semantic_changed and event.dirty == 0
-    hit_path = _BASE + "hitMaskUInt" + ("" if port == 0 else f"_{port}")
-    assert event.source_values[hit_path] == 1 << bit
-    assert event.source_values[_BASE + "dirtyUInt"] == 0
-    assert all("__Vtogcov__" not in path for path in event.signal_paths.values())
+@pytest.mark.parametrize("bits", [
+    (9,),  # Idle ports must not emit events.
+    (0, 4, 8, 12), (13, 1, 5, 9), (10, 14, 2, 6), (7, 11, 15, 3),
+])
+def test_native_parent_projection_keeps_row_entry_and_evidence(bits):
+    values = _mbtb_values(bits)
+    events = sample_mbtb_write_buffer_events(values.get)
+    assert sorted(event.port for event in events) == list(range(len(bits)))
+    for event in events:
+        port = event.port
+        bit = bits[port]
+        assert (event.row, event.entry) == divmod(bit, 4)
+        assert event.incoming == event.stored == MbtbWriteEntry(17, 0x8123 + port, 3, 0, 5, 1, 0x76123)
+        assert event.identity_matches and not event.semantic_changed and event.dirty == 0
+        hit_path = _BASE + "hitMaskUInt" + ("" if port == 0 else f"_{port}")
+        assert event.source_values[hit_path] == 1 << bit
+        assert event.source_values[_BASE + "dirtyUInt"] == 0
+        assert all("__Vtogcov__" not in path for path in event.signal_paths.values())
 
 
 @pytest.mark.parametrize("missing", ["hitMaskUInt", "dirtyUInt"])

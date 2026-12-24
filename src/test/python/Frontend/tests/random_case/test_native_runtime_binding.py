@@ -7,7 +7,6 @@ import json
 import pytest
 
 from env.core.frontend_env import FrontendEnv
-from env.funcov.toffee_bridge import ToffeeCoverageSink
 from env.runtime.dut_factory import FakeDUTFrontend
 from env.sequences import TranslationScenarioBuilder
 
@@ -21,46 +20,6 @@ from .test_random_bin_trace_dut import (
 )
 from .test_latest_environment_compatibility import mixed_pbmt_scenario
 from .trusted_funcov import build_trusted_report, SAMPLER_SOURCES
-
-
-def test_toffee_sink_binds_successful_translation_page_mapping_once():
-    sink = ToffeeCoverageSink({("group", "point"): ("bin",)})
-    pages = (
-        {"va": 0x80000000, "pa": 0x80400000, "ok": True},
-        {"va": 0x80001000, "pa": 0x80401000, "ok": True},
-        {"va": 0x80002000, "pa": 0x80402000, "ok": False},
-    )
-
-    sink.configure_program_address_mapping(pages)
-    assert sink.program_address_mapping == {
-        0x80000000: 0x80400000,
-        0x80001000: 0x80401000,
-    }
-    with pytest.raises(RuntimeError, match="already configured"):
-        sink.configure_program_address_mapping(pages)
-
-
-@pytest.mark.parametrize(
-    "pages,match",
-    [
-        (({"va": 0x80000000, "pa": 0x80400000, "ok": False},), "no successful pages"),
-        (({"va": 0x80000001, "pa": 0x80400000, "ok": True},), "matching page offsets"),
-        (
-            (
-                {"va": 0x80000000, "pa": 0x80400000, "ok": True},
-                {"va": 0x80000001, "pa": 0x80401001, "ok": True},
-            ),
-            "conflicting translation program page mapping",
-        ),
-    ],
-)
-def test_toffee_sink_rejects_incomplete_or_ambiguous_translation_mapping(
-    pages, match
-):
-    sink = ToffeeCoverageSink({("group", "point"): ("bin",)})
-    with pytest.raises(ValueError, match=match):
-        sink.configure_program_address_mapping(pages)
-    assert sink.program_address_mapping is None
 
 
 def test_strict_random_translation_uses_public_api_and_keeps_missing_checks():

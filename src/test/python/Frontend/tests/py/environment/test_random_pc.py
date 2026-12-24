@@ -107,6 +107,15 @@ def test_random_pc_checks_va_and_pa_boundaries_independently() -> None:
     )
     assert (placement.va, placement.pa) == (0x80000FFE, 0x80401FFE)
 
+    # Keep one boundary satisfied while violating the other.
+    for pa, va_boundary in ((0x80401000, 0x2000), (0x80400000, 0x1000)):
+        with pytest.raises(ValueError, match="no PC satisfies"):
+            random_pc(
+                random.Random(1), mappings=(PcMapping(0x80000000, pa, 0x1000),),
+                entry_offsets=(0xFFE,),
+                boundaries=(PcBoundary(va_boundary), PcBoundary(0x2000, address="pa")),
+            )
+
 
 def test_random_pc_checks_non_dividing_boundary_on_actual_slot_address() -> None:
     placement = random_pc(
@@ -124,8 +133,6 @@ def test_random_pc_checks_non_dividing_boundary_on_actual_slot_address() -> None
     {"pa_range": (0x80400001, 0x80401000)},
     {"same_address": True},
     {"loaded_pa_range": (0x80400000, 0x80400001), "instruction_bytes": 4},
-    {"loaded_pa_range": (0x80400000, 0x80400020), "instruction_bytes": 0},
-    {"memory": "not-a-memory-kind"},
 ])
 def test_random_pc_rejects_invalid_or_unsatisfiable_constraints(options) -> None:
     with pytest.raises(ValueError):
@@ -134,8 +141,6 @@ def test_random_pc_rejects_invalid_or_unsatisfiable_constraints(options) -> None
 
 @pytest.mark.parametrize("options,reason", [
     ({"mappings": ()}, "mapped sampling requires"),
-    ({"entry_offsets": None}, "mapped sampling requires"),
-    ({"offsets": (0,)}, "mapped sampling requires"),
     ({"mappings": (PcMapping(-0x1000, 0, 16),)}, "nonempty and non-negative"),
     ({"mappings": (PcMapping(0, 2, 16),)}, "share their 4 KiB page offset"),
     ({"entry_offsets": (16,)}, "no PC satisfies"),

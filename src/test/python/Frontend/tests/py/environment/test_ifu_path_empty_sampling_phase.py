@@ -109,8 +109,10 @@ def test_flush_blocks_wait_release_even_when_all_empty():
 @pytest.mark.parametrize("field", [_BACKEND, _PIPELINE, _DELAYED])
 def test_missing_native_probe_fails_after_step(field):
     env = _Environment()
-    del env.signals[field]
+    value = env.signals.pop(field)
     env.fall(7)
+    # Restoring the probe before the rising edge must not hide a bad falling sample.
+    env.signals[field] = value
     with pytest.raises(AssertionError):
         env.after(7)
 

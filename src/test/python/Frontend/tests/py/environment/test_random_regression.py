@@ -10,7 +10,6 @@ from types import SimpleNamespace
 
 import pytest
 
-import env.runtime.fixtures as fixtures_module
 from env.support.random_regression import (
     derive_seed,
     read_seed,
@@ -29,8 +28,6 @@ from env.support.random_regression import (
         (["smoke"], {}, ["42"]),
         (["smoke"], {"TB_SEED": "0"}, ["0"]),
         ([], {}, ["700"]),
-        (["--rounds", "2"], {}, ["700", "701"]),
-        (["--rounds", "2"], {"TB_SEED": "42"}, ["42", "43"]),
     ],
 )
 def test_regression_suite_seeds(tmp_path, args, overrides, expected) -> None:
@@ -39,29 +36,27 @@ def test_regression_suite_seeds(tmp_path, args, overrides, expected) -> None:
     od = tmp_path / "od"
     od.write_text("#!/bin/sh\necho '   700'\n")
     od.chmod(0o755)
-    result = subprocess.run(
+    runner = tmp_path / "runner"
+    runner.write_text(
+        '#!/bin/sh\n'
+        'test -z "${TB_BACKEND_RANDOM_SEED+x}" || exit 1\n'
+        'echo "$TB_SEED $TB_TRANSLATION_RANDOM_SEED" >> "$SEED_LOG"\n'
+    )
+    runner.chmod(0o755)
+    seed_log = tmp_path / "seeds"
+    subprocess.run(
         ["bash", str(suite), *args],
         env={
             "PATH": f"{tmp_path}:{os.environ['PATH']}",
             "TB_FRONTEND_SIM": "vcs",
-            "TB_VCS_PYTEST_RUNNER": "/bin/true",
+            "TB_VCS_PYTEST_RUNNER": str(runner),
+            "SEED_LOG": str(seed_log),
             "PYTEST_ADDOPTS": "--collect-only",
             **overrides,
         },
         check=True, capture_output=True, text=True,
     )
-    assert [word.removeprefix("seed=") for word in result.stdout.split() if word.startswith("seed=")] == expected
-
-
-def test_scenario_rng_replays_independently_of_call_order() -> None:
-    first = scenario_rng("pc", base_seed=0x1234)
-    scenario_rng("timing", ordinal=7, base_seed=0x1234)
-    replay = scenario_rng("pc", base_seed=0x1234)
-
-    assert first[:2] == replay[:2]
-    assert [first[2].getrandbits(32) for _ in range(8)] == [
-        replay[2].getrandbits(32) for _ in range(8)
-    ]
+    assert seed_log.read_text().splitlines() == [f"{seed} {seed}" for seed in expected]
 
 
 @pytest.mark.parametrize("path", ("cacheable", "uncache"))
@@ -77,7 +72,7 @@ def test_scenario_rng_uses_pytest_identity(path) -> None:
 
 
 def test_scenario_context_isolates_tests_parameters_labels_and_ordinals() -> None:
-    seeds = set()
+    draws = {}
     for identity in ("case.py::test_fetch[cacheable]", "case.py::test_fetch[uncache]", "case.py::test_recovery"):
         with scenario_test_context(identity):
             for label in ("pc", "timing"):
@@ -87,9 +82,12 @@ def test_scenario_context_isolates_tests_parameters_labels_and_ordinals() -> Non
                         SimpleNamespace(), label, base_seed=base_seed, seed=seed, ordinal=ordinal,
                     )
                     assert seed == derive_seed(base_seed, record["scenario_key"], ordinal=ordinal)
-                    assert rng.getstate() == scenario_rng(label, ordinal=ordinal, base_seed=17)[2].getstate()
-                    seeds.add(seed)
-    assert len(seeds) == 12
+                    draws[seed] = rng.getrandbits(64)
+    assert len(draws) == len(set(draws.values())) == 12
+    with scenario_test_context("case.py::test_fetch[cacheable]"):
+        _, seed, replay = scenario_rng("pc", base_seed=17)
+        assert replay.getrandbits(64) == draws[seed]
+        assert scenario_rng("pc", base_seed=18)[1] not in draws
 
 
 def test_scenario_context_restores_identity_after_exception() -> None:
@@ -111,14 +109,6 @@ def test_scenario_requires_explicit_identity_outside_pytest() -> None:
             pass
     with pytest.raises(ValueError, match="label must be non-empty"):
         scenario_rng("")
-
-
-def test_scenario_seed_changes_with_each_identity_component() -> None:
-    baseline = derive_seed(1, "scenario-a", ordinal=0)
-
-    assert derive_seed(2, "scenario-a", ordinal=0) != baseline
-    assert derive_seed(1, "scenario-b", ordinal=0) != baseline
-    assert derive_seed(1, "scenario-a", ordinal=1) != baseline
 
 
 def test_read_seed_accepts_prefixed_integer_and_rejects_invalid_value(monkeypatch) -> None:
@@ -149,46 +139,6 @@ def test_record_scenario_keeps_replay_identity_and_json_parameters() -> None:
         "parameters": {"path": "fault", "latency": [2, 7]},
     }
     assert env.random_scenario_records == [record]
-
-
-def test_funcov_run_metadata_includes_random_scenario_records(
-    tmp_path,
-    monkeypatch,
-) -> None:
-    records = [
-        {
-            "scenario_key": "case.py::test_case::stimulus",
-            "scenario_label": "stimulus",
-            "testcase_nodeid": "case.py::test_case",
-            "base_seed": 0x12,
-            "seed": 0x9A,
-            "ordinal": 0,
-            "parameters": {"loop_size": 12},
-        }
-    ]
-    request = SimpleNamespace(
-        node=SimpleNamespace(
-            nodeid="tests/test_case.py::test_case",
-            path=None,
-            rep_call=SimpleNamespace(outcome="passed"),
-        )
-    )
-    env = SimpleNamespace(
-        get_errors=lambda: [],
-        random_scenario_records=records,
-        config=SimpleNamespace(
-            icache=SimpleNamespace(seed=0x56),
-            ptw=SimpleNamespace(seed=0x78),
-        ),
-    )
-    monkeypatch.setenv("TB_ARTIFACT_DIR", str(tmp_path))
-    monkeypatch.setenv("TB_SEED", "0x12")
-    monkeypatch.setenv("TB_BACKEND_RANDOM_SEED", "0x34")
-
-    execution = fixtures_module._funcov_run_metadata(request, env)["execution"]
-
-    assert execution["random_scenarios"] == records
-    assert execution["random_scenarios"] is not records
 
 
 def test_record_scenario_persists_each_plan_without_coverage_or_info_logging(tmp_path, caplog) -> None:

@@ -48,7 +48,9 @@ class CrossFtqRecovery(unittest.TestCase):
         m=self.setup_model();m._ftq_write_proof_by_value.clear()
         self.assertTrue(self.accepts(m,self.entry(ftq_value=39,ftq_offset=1)))
     def test_different_actual_PC_not_backfilled_from_target(self):
-        self.assertFalse(self.accepts(self.setup_model(),self.entry(pc=0)))
+        for ftq_value,pc in ((39,0x80002002),(40,0)):
+            with self.subTest(ftq_value=ftq_value,pc=pc):
+                self.assertFalse(self.accepts(self.setup_model(),self.entry(ftq_value=ftq_value,pc=pc)))
     def test_arbitrary_next_next_FTQ_rejected(self):
         self.assertFalse(self.accepts(self.setup_model(),self.entry(ftq_value=41)))
     def test_wrong_FTQ_flag_rejected(self):
@@ -67,7 +69,11 @@ class CrossFtqRecovery(unittest.TestCase):
         m=self.setup_model();m._ftq_previous_start_pc_by_value[40]=0x80002000;m._ftq_write_proof_by_value[40]=(1,0,13973)
         self.assertFalse(self.accepts(m))
     def test_noncontiguous_block_starts_rejected(self):
-        m=self.setup_model();self.write_pc(m,40,0x80002040,13974);self.assertFalse(self.accepts(m))
+        for value,pc,cycle in ((39,0x80001ffa,13972),(40,0x80002040,13974)):
+            with self.subTest(value=value):
+                m=self.setup_model()
+                self.write_pc(m,value,pc,cycle)
+                self.assertFalse(self.accepts(m))
     def test_pre_redirect_first_block_cache_rejected(self):
         m=self.setup_model();m._ftq_write_proof_by_value[39]=(1,0x80001ffe,13969);self.assertFalse(self.accepts(m))
     def test_pre_redirect_ending_block_cache_rejected(self):
@@ -75,7 +81,9 @@ class CrossFtqRecovery(unittest.TestCase):
     def test_future_cache_write_not_used_for_earlier_packet(self):
         m=self.setup_model();m._ftq_write_proof_by_value[40]=(1,0x80002000,13988);self.assertFalse(self.accepts(m))
     def test_packet_from_redirect_cycle_rejected(self):
-        self.assertFalse(self.accepts(self.setup_model(),self.entry(cycle=13969)))
+        for ftq_value in (39, 40):
+            with self.subTest(ftq_value=ftq_value):
+                self.assertFalse(self.accepts(self.setup_model(),self.entry(ftq_value=ftq_value,cycle=13969)))
     def test_missing_expected_FTQ_rejected(self):
         m=self.setup_model();m._active_wrong_path_episode_state.expected_recovery_ftq=None;self.assertFalse(self.accepts(m))
     def test_missing_redirect_cycle_rejected_for_split(self):

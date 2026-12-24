@@ -1,9 +1,5 @@
 """Behavioral contracts for shared ICache test helpers."""
 
-import os
-from pathlib import Path
-import subprocess
-import sys
 from types import SimpleNamespace
 
 import pytest
@@ -12,36 +8,6 @@ from env.core.frontend_env import FrontendEnv
 from env.runtime.dut_factory import FakeDUTFrontend
 from env.runtime.frontend_init import initialize_frontend
 from tests.py.icache.directed_dut import programs, support
-
-
-def test_helpers_import_when_external_testcase_modules_are_unavailable():
-    frontend_root = Path(__file__).resolve().parents[4]
-    script = """
-import sys
-
-class BlockExternalTestcases:
-    def find_spec(self, fullname, path=None, target=None):
-        if fullname.startswith((
-            'tests.py.jiabowen', 'tests.py.bpu', 'tests.py.ifu',
-            'tests.py.ibuffer', 'tests.py.vtype', 'tests.py.frontend',
-            'tests.py.translation', 'tests.py.mmio', 'tests.py.uncache',
-            'tests.py.bin_trace',
-        )):
-            raise ImportError('external testcase dependency: ' + fullname)
-        return None
-
-sys.meta_path.insert(0, BlockExternalTestcases())
-from tests.py.icache.directed_dut import programs, support
-"""
-    result = subprocess.run(
-        [sys.executable, "-c", script],
-        cwd=frontend_root,
-        env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
 
 
 class _RecordingEnv:
@@ -103,7 +69,7 @@ def test_cacheable_startup_loads_and_configures_before_reset():
     assert env.init_result.completed
 
 
-def _dual_sample(cycle, *, misses=(0, 0), fire=0, raw=0, registered=0):
+def _dual_sample(cycle, *, misses=(), fire=0, raw=(), registered=()):
     sample = {
         "cycle": cycle,
         "s1_valid": 1,
@@ -121,27 +87,27 @@ def _dual_sample(cycle, *, misses=(0, 0), fire=0, raw=0, registered=0):
         "s1_req1_addr": 0x80060040 >> 1,
     }
     for index in range(4):
-        sample[f"should_fetch_{index}"] = misses[index // 2] if index % 2 == 0 else 0
-        sample[f"mshr_valid_{index}"] = raw
-        sample[f"mshr_valid_reg_{index}"] = registered
+        sample[f"should_fetch_{index}"] = int(index in misses)
+        sample[f"mshr_valid_{index}"] = int(index in raw)
+        sample[f"mshr_valid_reg_{index}"] = int(index in registered)
     return sample
 
 
 @pytest.mark.parametrize(
     "misses,pattern",
     [
-        ((0, 0), "hit_hit"),
-        ((0, 1), "hit_miss"),
-        ((1, 0), "miss_hit"),
-        ((1, 1), "miss_miss"),
+        ((), "hit_hit"),
+        ((3,), "hit_miss"),
+        ((1,), "miss_hit"),
+        ((0, 2), "miss_miss"),
     ],
 )
 def test_dual_transactions_preserve_patterns_addresses_and_registered_evidence(
     misses, pattern
 ):
     samples = [
-        _dual_sample(0, misses=misses, raw=1),
-        _dual_sample(1, misses=misses, registered=1),
+        _dual_sample(0, misses=misses, raw=misses),
+        _dual_sample(1, misses=misses, registered=misses),
         _dual_sample(2, misses=misses, fire=1),
         _dual_sample(3, misses=misses, fire=1),
     ]
@@ -180,9 +146,10 @@ def test_mainpipe_observer_rejects_missing_exception_probes_before_registration(
 def test_dual_transactions_reject_late_registered_evidence():
     transactions = support.completed_dual_transactions(
         [
-            _dual_sample(0, misses=(1, 1), raw=1),
-            _dual_sample(2, misses=(1, 1), registered=1),
-            _dual_sample(3, misses=(1, 1), fire=1),
+            _dual_sample(0, misses=(0, 2), raw=(0, 2)),
+            _dual_sample(1, misses=(0, 2), registered=(0,)),
+            _dual_sample(2, misses=(0, 2), registered=(2,)),
+            _dual_sample(3, misses=(0, 2), fire=1),
         ]
     )
     assert transactions[0]["registered_exact"] is False

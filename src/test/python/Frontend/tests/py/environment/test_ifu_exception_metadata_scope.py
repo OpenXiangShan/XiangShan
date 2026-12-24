@@ -2,7 +2,7 @@
 
 import pytest
 
-from tests.py.support.ifu_exception_scope import _SCOPE_FIELDS, assert_no_effective_ifu_exception
+from tests.py.support.ifu_exception_scope import assert_no_effective_ifu_exception
 
 
 def _window():
@@ -44,8 +44,11 @@ def test_effective_errors_and_unaccepted_windows_fail(changes, reason):
 
 
 @pytest.mark.parametrize("field,invalid", [
-    *((field, "absent") for field in _SCOPE_FIELDS),
-    *(("io_toIBuffer_bits_valid", value) for value in (None, "x", -1)),
+    ("io_toIBuffer_bits_exceptionMask", "absent"),
+    ("s2_icacheMeta_1_exception_value", "absent"),
+    ("io_toIBuffer_bits_valid", None),
+    ("io_toIBuffer_bits_enqEnable", "x"),
+    ("io_toIBuffer_bits_exceptionType_value", -1),
 ])
 def test_missing_or_unreadable_scope_probe_fails(field, invalid):
     record = _window()

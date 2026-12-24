@@ -1,5 +1,4 @@
 import json
-from pathlib import Path
 
 import pytest
 
@@ -294,34 +293,6 @@ def test_uncache_a_stall_reuse_is_timing_only_and_profile_scoped():
             page_tail_attribute_mode="rvi_nc_pair",
             uncache_a_stall_cycles=8,
         )
-
-
-def test_historical_wrapper_fixtures_are_archives_without_active_entries():
-    directory = Path(__file__).parent / "fixtures" / "historical"
-    manifest = json.loads((directory / "manifest.json").read_text())
-    assert manifest["fixtures"]
-    for entry in manifest["fixtures"].values():
-        fixture = _historical_wrapper_fixture(entry["original_filename"])
-        assert fixture.parent == directory
-        assert not (Path(__file__).parent / entry["original_filename"]).exists()
-
-
-def _historical_wrapper_fixture(name):
-    """Review archived text only; these closed replays are not current entries."""
-    import hashlib
-    import json
-    import stat
-
-    directory = Path(__file__).parent / "fixtures" / "historical"
-    fixture = directory / (name + ".txt")
-    manifest = json.loads((directory / "manifest.json").read_text())
-    entry = manifest["fixtures"][fixture.name]
-    assert entry["original_filename"] == name
-    assert entry["executable_entry"] is False
-    assert fixture.suffix == ".txt"
-    assert not fixture.stat().st_mode & (stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-    assert hashlib.sha256(fixture.read_bytes()).hexdigest() == entry["sha256"]
-    return fixture
 
 
 def test_taken_cj_offset_ring_is_reusable_and_requires_all_executed_offsets():

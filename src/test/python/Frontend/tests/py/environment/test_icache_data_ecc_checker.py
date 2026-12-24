@@ -5,7 +5,7 @@ from dataclasses import replace
 import pytest
 
 from env.checkers.icache_data_ecc_checker import (
-    BankRead, DataEccRequestChecker, parity, request_bank_masks,
+    BankRead, DataEccRequestChecker, request_bank_masks,
 )
 
 
@@ -24,8 +24,10 @@ def _fixture(faults=((1, 2),)):
             continue
         line = lines[0]
         data = 0x1300000013 + 2 * bank
-        words[line, bank] = (data << 2) | ((parity(data) ^ int((line, bank) in faults)) << 1)
-        banks.append(BankRead(1, 1, 1 << line, (line, line, line, line)))
+        # Generate SRAM codes independently of the checker's parity helper.
+        code = bin(data).count("1") % 2
+        words[line, bank] = (data << 2) | ((code ^ int((line, bank) in faults)) << 1)
+        banks.append(BankRead(1, 1, 1 << line, (0, 1, 2, 3)))
     checker = DataEccRequestChecker(_PC, masks, (0, 1), words, faults)
     read = dict(cycle=10, start_pc=_PC, end_position=26, identity=_ID,
                 req1_valid=0, ecc_enable=1, flush=0, request_masks=masks, banks=banks)
@@ -98,16 +100,6 @@ def test_clean_baseline_rejects_an_exception_on_an_active_lane():
         checker.check_delivery(**delivery)
 
 
-def test_bank2_omitted_from_physical_reads_is_a_failure_before_hwe_check():
-    checker, read = _fixture()
-    read["banks"][2] = replace(read["banks"][2], valid=0)
-    with pytest.raises(AssertionError, match="required bank not read"):
-        checker.check_read(**read)
-    assert checker.expected_hwe is None
-    with pytest.raises(AssertionError, match="read never occurred"):
-        checker.assert_complete()
-
-
 def test_bank2_omitted_from_request_bank_sel_does_not_shrink_the_oracle():
     checker, read = _fixture()
     read["request_masks"] = (0xC0, 1)
@@ -117,7 +109,8 @@ def test_bank2_omitted_from_request_bank_sel_does_not_shrink_the_oracle():
 
 @pytest.mark.parametrize("change,error", [
     ({"waymask": 1}, "wrong SRAM way"),
-    ({"sets": (0, 0, 0, 0)}, "wrong SRAM set"),
+    ({"sets": (0, 0, 2, 3)}, "wrong SRAM set"),
+    ({"valid": 0}, "required bank not read"),
     ({"ready": 0}, "required bank not read"),
 ])
 def test_bank2_read_must_use_the_injected_set_way_and_handshake(change, error):
@@ -125,6 +118,18 @@ def test_bank2_read_must_use_the_injected_set_way_and_handshake(change, error):
     read["banks"][2] = replace(read["banks"][2], **change)
     with pytest.raises(AssertionError, match=error):
         checker.check_read(**read)
+    assert checker.expected_hwe is None
+    with pytest.raises(AssertionError, match="read never occurred"):
+        checker.assert_complete()
+
+
+def test_hwe_rejects_a_later_instruction_in_the_same_ftq_entry():
+    checker = _ready()
+    delivery = _delivery(checker)
+    delivery["slots"][4] = {"identity": _ID, "pc": _PC + 4}
+    delivery.update(valid_mask=0b11000, enq_mask=0b11000, exception_mask=0b10000)
+    with pytest.raises(AssertionError, match="Hwe assigned to wrong PC"):
+        checker.check_delivery(**delivery)
 
 
 def test_bank2_read_with_missing_hwe_is_detected_without_corrupt_or_beu_inputs():

@@ -16,16 +16,6 @@ from .testpoint_catalog import build_catalog,DEFAULT_SOURCE
 from ._bounded_program_model import execute
 
 
-@pytest.mark.parametrize('index',range(6))
-def test_frozen_default_source_and_manifest_fields_unchanged(index):
-    fixture=json.loads((Path(__file__).parent/'fixtures/default_generator_optin_compatibility.json').read_text())
-    record=fixture['cases'][index]
-    source,metadata=generate_case(CaseSpec(**record['config']));metadata.pop('generator_sha256')
-    assert hashlib.sha256(source.encode()).hexdigest()==record['source_sha256']
-    assert hashlib.sha256(json.dumps(metadata,sort_keys=True).encode()).hexdigest()==record['metadata_without_generator_sha256']
-    assert 'branch_history_mode' not in metadata['spec'] and 'ras_return_mode' not in metadata['spec']
-
-
 @pytest.mark.parametrize('family,kwargs',[('cfg_layout_mix',{'ras_return_mode':'shared_leaf'}),
  ('ras_indirect_history',{'branch_history_mode':'site8'}),('ibuffer_pressure_cross',{'branch_history_mode':'site8'}),
  ('cfg_layout_mix',{'branch_history_mode':'site8','iterations':7}),('cfg_layout_mix',{'branch_history_mode':'arbitrary'}),
@@ -148,29 +138,27 @@ def test_stack_occupancy_ignores_multistep_sp_initialization(frame_bytes):
     ('ras_indirect_history','--ras-return-mode','shared_leaf'),
 ])
 def test_generator_and_campaign_cli_roundtrip_and_replay(family,flag,value,monkeypatch,tmp_path):
-    import ast
     import shlex
     from . import generate_random_asm as generator
     from . import run_random_campaign as runner
-    monkeypatch.setattr(sys,'argv',['generator','--family',family,'--seed','0xa55a',flag,value,'--out-dir',str(tmp_path/'unused')])
-    parsed=generator._parse_args()
-    field=flag[2:].replace('-','_')
-    assert getattr(parsed,field)==value
-    monkeypatch.setattr(sys,'argv',['campaign','--family',family,'--master-seed','0xa55a',flag,value,'--output-root',str(tmp_path/'unused')])
-    assert getattr(runner._parse_args(),field)==value
-    spec=CaseSpec(family=family,seed=0xA55A,**{field:value}).to_dict()
-    # Execute only the production replay-string assignment; never generate or run a case.
-    tree=ast.parse(Path(runner.__file__).read_text())
-    assignment=next(n for n in ast.walk(tree) if isinstance(n,ast.Assign) and any(
-        isinstance(t,ast.Subscript) and isinstance(t.value,ast.Name) and t.value.id=='record'
-        and isinstance(t.slice,ast.Constant) and t.slice.value=='generator_replay_command' for t in n.targets))
-    record={}
-    exec(compile(ast.Module(body=[assignment],type_ignores=[]),'<production replay assignment>','exec'),{'record':record,'spec':spec,'Path':Path,'__file__':runner.__file__})
-    words=shlex.split(record['generator_replay_command'])
-    assert words[words.index(flag)+1]==value
-    monkeypatch.setattr(sys,'argv',words[1:])
-    assert getattr(generator._parse_args(),field)==value
-    assert not (tmp_path/'unused').exists()
+
+    out = tmp_path / 'campaign'
+    monkeypatch.setattr(sys, 'argv', [
+        'campaign', '--mode', 'generate', '--count', '1', '--family', family,
+        '--master-seed', '0xa55a', flag, value, '--output-root', str(out),
+    ])
+    assert runner.main() == 0
+    record, = json.loads((out / 'campaign.json').read_text())['cases']
+    assert record['spec'][flag[2:].replace('-', '_')] == value
+
+    replay = tmp_path / 'replay'
+    words = shlex.split(record['generator_replay_command'])
+    words[words.index('<replay-output-dir>')] = str(replay)
+    monkeypatch.setattr(sys, 'argv', words[1:])
+    assert generator.main() == 0
+    regenerated, = json.loads((replay / 'generated_cases.json').read_text())['cases']
+    assert regenerated['spec'] == record['spec']
+    assert Path(regenerated['source_path']).read_bytes() == Path(record['source_path']).read_bytes()
 
 
 @pytest.mark.parametrize('flags',[

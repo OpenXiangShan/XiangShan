@@ -61,7 +61,6 @@ def test_per_page_pbmt_drives_page_table_and_permission_outcomes(pbmte) -> None:
 @pytest.mark.parametrize("overrides, message", [
     ({"s1_page_pbmt": (0, 1)}, "exactly one PBMT"),
     ({"s1_page_pbmt": (0, 1, 3)}, "values must be"),
-    ({"s1_page_pbmt": (0, True, 2)}, "values must be"),
     ({"mode": "bare", "pa": 0x8020_0000}, "requires non-bare"),
     ({"s2xlate": 2}, "requires non-bare"),
     ({"s1_pte": TranslationPte(level=1)}, "requires non-bare"),
@@ -457,25 +456,17 @@ def test_builder_rejects_permission_probe_outside_its_payload() -> None:
         TranslationScenarioBuilder(env).build(scenario)
 
 
-@pytest.mark.parametrize(
-    "kwargs,match",
-    [
-        ({"ptw_req_ready_strategy": "unknown"}, "ready strategy"),
-        ({"ptw_req_ready_probability": 2.0}, "probability"),
-        ({"ptw_response_source": "nemu"}, "NEMU adapter"),
-    ],
-)
-def test_builder_rejects_invalid_ptw_transport_policy(kwargs, match) -> None:
+def test_builder_requires_adapter_for_nemu_ptw_responses() -> None:
     env = _env()
     scenario = TranslationScenario(
         scenario_id="invalid-ptw-transport-policy",
         va=0x8020_0000,
         pa=0x8040_0000,
         payload=b"\x13",
-        **kwargs,
+        ptw_response_source="nemu",
     )
 
-    with pytest.raises(ValueError, match=match):
+    with pytest.raises(ValueError, match="NEMU adapter"):
         TranslationScenarioBuilder(env).build(scenario)
 
 

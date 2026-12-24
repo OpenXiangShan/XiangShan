@@ -2,7 +2,7 @@
 
 import pytest
 
-from tests.py.jiabowen.test_icache_mainpipe_miss_response import _check_bin907_truncation
+from tests.py.jiabowen import test_icache_mainpipe_miss_response as case
 
 
 def _witness(raw=16, lane=0):
@@ -21,11 +21,18 @@ def _witness(raw=16, lane=0):
 @pytest.mark.parametrize("raw,lane", [(2, 35), (16, 0), (32, 17)])
 def test_speculative_raw_count_is_independent_of_single_effective_delivery(raw, lane):
     source, delivery = _witness(raw, lane)
-    _check_bin907_truncation(source, delivery, (0, 4))
+    case._check_bin907_truncation(source, delivery, (0, 4))
+
+
+def test_single_raw_candidate_is_not_truncation():
+    source, delivery = _witness(raw=1)
+    assert not case._is_bin907_truncation_candidate(source, (0, 4))
+    with pytest.raises(AssertionError):
+        case._check_bin907_truncation(source, delivery, (0, 4))
 
 
 @pytest.mark.parametrize("side,field,value", [
-    (0, "s1_spec_instr_count", 1), (0, "s1_spec_instr_count", 15),
+    (0, "s1_spec_instr_count", 15),
     (0, "s1_raw_candidate_count", 1), (0, "s1_instr_count", 2),
     (0, "s1_ftq_flag", 1), (0, "s1_ftq_value", 5),
     (0, "s1_valid", 0), (0, "s1_fire", 0), (0, "s1_flush", 1),
@@ -41,7 +48,7 @@ def test_wrong_stage_count_or_unconsumed_or_foreign_lane_is_rejected(side, field
     witnesses = list(_witness())
     witnesses[side][field] = value
     with pytest.raises(AssertionError):
-        _check_bin907_truncation(*witnesses, (0, 4))
+        case._check_bin907_truncation(*witnesses, (0, 4))
 
 
 @pytest.mark.parametrize("mask", [0, 3, 1 << 36])
@@ -49,4 +56,4 @@ def test_matching_delivery_masks_must_select_one_physical_lane(mask):
     source, delivery = _witness()
     delivery.update(to_ibuffer_enq=mask, to_ibuffer_valid_mask=mask, exception_mask=mask)
     with pytest.raises(AssertionError):
-        _check_bin907_truncation(source, delivery, (0, 4))
+        case._check_bin907_truncation(source, delivery, (0, 4))

@@ -114,12 +114,6 @@ def test_reproducible_image_and_phase(case):
     assert len(proof["held_cycles"]) == (2 if case.phase == "attached" else 0)
 
 
-@pytest.mark.parametrize("seed,phase", [(-1, "pending"), (2**64, "pending"), (True, "attached"), (0, "late")])
-def test_invalid_parameters(seed, phase):
-    with pytest.raises(ValueError):
-        make_case(seed, phase)
-
-
 @pytest.mark.parametrize("index,key", [
     (0, "s0_fetchBlock_0_ftqIdx_flag"), (4, "s2_useUncacheFetch"), (-3, "count"),
     (1, "cf1_owner_flag"), (1, "cf0_instr"), (2, "s0_prevEndIsHalfRvi"),

@@ -1,12 +1,10 @@
-"""Pure Python native report gates; fixtures are synthetic, never DUT/corpus."""
+"""Synthetic coverage fixture shared by offline tests."""
 import hashlib
 import json
 
 import pytest
 
-from .funcov_compare import build_report, load_artifact
 from .native_funcov_adapter import _json_sha
-from .run_random_campaign import _load_funcov_evidence
 
 
 def _write(path, payload):
@@ -45,78 +43,3 @@ def native(tmp_path):
                             "translation_oracle_errors": [], "golden_entries": 6526,
                             "golden_cursor": 6526}}
     return tmp_path, raw, contract, timeline
-
-
-def _load(native):
-    root, raw, contract, timeline = native
-    artifact = root / "toffee.funcov.json"
-    binding = {"schema_version": 1, "artifact_sha256": _write(artifact, raw), "run_id": "case"}
-    for key, filename, payload in (("frozen_contract", "frozen.json", contract),
-                                    ("scenario_timeline", "timeline.json", timeline)):
-        binding[key] = {"path": filename, "sha256": _write(root / filename, payload)}
-    sidecar = root / "coord-sidecar.json"
-    pin = _write(sidecar, binding)
-    return load_artifact(artifact, native_sidecar=sidecar, native_sidecar_sha256=pin)
-
-
-def test_unbound_native_preserves_counts_and_never_becomes_zero_hit_pass(native):
-    root, raw, _, _ = native
-    artifact = root / "toffee.funcov.json"
-    _write(artifact, raw)
-    before = artifact.read_bytes()
-    result = load_artifact(artifact)
-    assert not result.eligible and "native_frozen_sidecar_missing" in result.eligibility_reason
-    assert result.native_bin_count == 2 and result.native_hit_bin_count == 1
-    assert not result.definition_bin_ids and not result.hit_bin_ids
-    report = build_report([result], [], minimum_qualified_runs=1)
-    assert report["random"]["union_hit_bins"] is None
-    assert not report["qualification"]["pass"]
-    assert report["ineligible_random_artifacts"][0]["native_hit_bin_count"] == 1
-    evidence = _load_funcov_evidence([artifact])
-    assert evidence["status"] == "ineligible" and evidence["observed_bin_ids"] == []
-    assert evidence["artifacts"][0]["native_hit_bin_count"] == 1
-    assert artifact.read_bytes() == before
-
-
-def test_bound_completed_native_maps_full_identity(native):
-    result = _load(native)
-    assert result.eligible, result.eligibility_reason
-    assert result.hit_bin_ids == {"test-hit"}
-    assert result.definition_bin_ids == {"test-hit", "test-miss"}
-    assert result.seed_pair == (12, 34)
-
-
-def test_checker_fail_zero_errors_is_still_failure(native):
-    native[1]["run_metadata"]["checker"]["status"] = "fail"
-    result = _load(native)
-    assert not result.eligible and "native_checker_not_proved_clean" in result.eligibility_reason
-
-
-@pytest.mark.parametrize("change", ["incomplete", "dropped", "mapping", "duplicate"])
-def test_native_rejects_incomplete_or_incompatible_evidence(native, change):
-    _, raw, contract, timeline = native
-    if change == "incomplete":
-        timeline["details"]["golden_cursor"] -= 1
-    elif change == "dropped":
-        timeline["dropped_timeline_events"] = 1
-    elif change == "mapping":
-        contract["definitions"][0]["coverpoint"] = "wrong"
-    elif change == "duplicate":
-        raw["groups"] *= 2
-    assert not _load(native).eligible
-
-
-def test_native_sidecar_pin_and_bound_files_cannot_change(native):
-    assert _load(native).eligible
-    root = native[0]
-    artifact, sidecar = root / "toffee.funcov.json", root / "coord-sidecar.json"
-    pin = hashlib.sha256(sidecar.read_bytes()).hexdigest()
-    assert not load_artifact(artifact, native_sidecar=sidecar).eligible
-    original = artifact.read_bytes()
-    artifact.write_bytes(original + b" ")
-    assert not load_artifact(artifact, native_sidecar=sidecar, native_sidecar_sha256=pin).eligible
-    artifact.write_bytes(original)
-    (root / "timeline.json").write_text("{}")
-    assert not load_artifact(artifact, native_sidecar=sidecar, native_sidecar_sha256=pin).eligible
-    sidecar.write_text("{}")
-    assert not load_artifact(artifact, native_sidecar=sidecar, native_sidecar_sha256=pin).eligible

@@ -55,6 +55,7 @@ def _record_outer_page_fault(
     folded_pc=0,
     ftq_offset=1,
     is_rvc=False,
+    cross_page=False,
 ):
     env.translation_checker.observe_cfvec(
         cycle,
@@ -66,6 +67,7 @@ def _record_outer_page_fault(
         ftq_value=7,
         ftq_offset=ftq_offset,
         is_rvc=is_rvc,
+        cross_page=cross_page,
         pc_attribution="outside_selected_translation_pages",
     )
 
@@ -195,13 +197,13 @@ def test_outer_page_fault_accepts_native_one_edge_redirect_residual():
 
 @pytest.mark.parametrize(
     "mutation",
-    ["missing_write", "late_redirect", "same_pointer", "outside_target", "same_generation_commit"],
+    ["missing_write", "late_redirect", "same_pointer", "outside_target", "same_generation_commit", "cross_page"],
 )
 def test_outer_page_fault_proof_fails_closed(mutation):
     env, checker, _ = _replay()
     if mutation != "missing_write":
         checker.observe_backend_ftq_write(10, ftq_flag=0, ftq_value=7, start_pc=0)
-    _record_outer_page_fault(env)
+    _record_outer_page_fault(env, cross_page=mutation == "cross_page")
     redirect = _control_redirect(31 if mutation == "late_redirect" else 22)
     if mutation == "same_pointer":
         redirect["ftq_value"] = 7
@@ -211,7 +213,8 @@ def test_outer_page_fault_proof_fails_closed(mutation):
         checker.observe_backend_commit(21, ftq_flag=0, ftq_value=7)
     checker.observe_backend_redirect(redirect.pop("cycle"), redirect)
 
-    with pytest.raises(AssertionError, match="unattributed_cfvec_exception"):
+    reason = "cross_page_exception" if mutation == "cross_page" else "unattributed_cfvec_exception"
+    with pytest.raises(AssertionError, match=reason):
         env.assert_translation_scenario()
 
 

@@ -6,6 +6,9 @@ from env.core.frontend_env import FrontendEnv
 from env.core.transactions import RedirectTxn
 from env.runtime.dut_factory import FakeDUTFrontend
 from env.sequences import (
+    TranslationContextAction,
+    TranslationPmpPmaWriteAction,
+    TranslationSfenceAction,
     TranslationScenarioBuilder,
     TranslationScenarioPhase,
     TranslationScenarioRandomizer,
@@ -71,15 +74,25 @@ def test_translation_random_control_stream_replays_and_runs_through_the_public_s
     actions = TranslationScenarioSequence.randomized_control_actions(0xACE, 20)
 
     assert actions == TranslationScenarioSequence.randomized_control_actions(0xACE, 20)
-    assert {type(action).__name__ for action in actions} == {
-        "TranslationSfenceAction",
-        "TranslationContextAction",
-        "TranslationPmpPmaWriteAction",
-    }
 
     env = FrontendEnv(FakeDUTFrontend(), register_callbacks=False)
     records = TranslationScenarioSequence(actions=actions).run(env)
     assert len(records) == len(actions)
+    assert {result["kind"] for result in records} == {
+        "sfence", "translation_context", "pmp_write", "pma_write",
+    }
+    for action, result in zip(actions, records):
+        record = result["record"]
+        if isinstance(action, TranslationSfenceAction):
+            assert result["kind"] == "sfence"
+            assert (record["addr"], record["id"]) == (action.addr, action.ident)
+        elif isinstance(action, TranslationContextAction):
+            assert result["kind"] == "translation_context"
+            assert record["cycles"] == action.cycles
+        else:
+            assert isinstance(action, TranslationPmpPmaWriteAction)
+            assert result["kind"] == f"{action.entry.kind}_write"
+            assert record["index"] == action.entry.index
 
 
 def test_translation_randomizer_requires_reset_reentry_between_random_phases() -> None:

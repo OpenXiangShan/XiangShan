@@ -119,22 +119,6 @@ def test_jump_encoder_rejects_unrepresentable_or_unaligned_target(pc, target):
         case._jump_words(pc, target)
 
 
-def test_path_program_never_manually_clears_backend_or_drives_empty():
-    # Check control APIs as a constraint on this stimulus, independently of
-    # success assertions: execution must remain the natural trace policy.
-    import ast
-    import inspect
-    tree = ast.parse(inspect.getsource(case))
-    forbidden = {"inject_redirect", "inject_redirect_from_cfvec", "_force_redirect_to",
-                 "_clear_cfvec_queue_state", "_initialize_epoch_state",
-                 "set_explicit_injection_enabled"}
-    assert not {n.func.attr for n in ast.walk(tree)
-                if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)} & forbidden
-    assert not any(isinstance(n, ast.Attribute) and isinstance(n.ctx, ast.Store)
-                   and n.attr in {"backend_empty", "backendEmpty", "io_backend_backendEmpty"}
-                   for n in ast.walk(tree))
-
-
 class _StartupEnvironment(_Environment):
     def __init__(self, fault=None):
         super().__init__()

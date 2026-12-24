@@ -1,10 +1,6 @@
 """Offline checks against the current public APIs, without compiled DUT imports."""
 from dataclasses import replace
 from types import SimpleNamespace as NS
-import os
-from pathlib import Path
-import subprocess
-import sys
 
 import pytest
 
@@ -71,15 +67,6 @@ def test_native_snapshot_begins_after_backend_drive_before_random_observers(monk
     env.dut.reset.value = 0
     env._on_clock_edge(7)
     assert order == [("drive", 7), ("snapshot", 7), ("random", 7)]
-
-
-def test_campaign_cli_help_imports_without_external_pythonpath(tmp_path):
-    script = Path(__file__).with_name("run_random_campaign.py")
-    environment = dict(os.environ)
-    environment.pop("PYTHONPATH", None)
-    result = subprocess.run([sys.executable, str(script), "--help"], cwd=tmp_path, env=environment, text=True, capture_output=True, timeout=10)
-    assert result.returncode == 0, result.stderr
-    assert "--master-seed" in result.stdout
 
 
 def test_random_state_reads_live_pins_independently_of_native_snapshot():

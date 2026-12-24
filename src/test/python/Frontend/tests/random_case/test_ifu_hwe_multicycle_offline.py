@@ -73,6 +73,7 @@ def test_reachable_near_full_multicycle_hold(case):
 @pytest.mark.parametrize(("defect", "message"), [
     ("one-hold", "too few physical hold edges"),
     ("early-ready", "too few physical hold edges"),
+    ("early-commit", "Hwe committed while held"),
     ("owner", "payload or owner changed"),
     ("truncated", "missing physical Hwe enqueue"),
     ("no-decode-recovery", "decode effect was not a contiguous final recovery window"),
@@ -90,6 +91,8 @@ def test_multicycle_fails_closed(defect, message):
         updates = {16: updates[16], 17: updates[19]}
     elif defect == "early-ready":
         offers[17] = replace(offers[17], hwe=replace(offers[17].hwe, ready=1))
+    elif defect == "early-commit":
+        updates[16] = replace(updates[16], first_exception_valid=1)
     elif defect == "owner":
         offers[16] = replace(offers[16], hwe=replace(
             offers[16].hwe, entry=replace(offers[16].hwe.entry, ftq=(0, 1))))

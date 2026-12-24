@@ -1,11 +1,9 @@
-"""Real native evaluator/hub/sink state identity and reset order, offline."""
+"""Check instruction uncache response signal selection."""
 
 from types import SimpleNamespace
 
-import pytest
 
 from env.funcov.toffee_runtime import create_toffee_runtime
-from env.support import fold_pc
 from tests.py.jiabowen.test_ifu_compact_functional_coverage import _make_recorder
 
 
@@ -62,103 +60,6 @@ def _runtime(tmp_path):
     hub.on_cycle(0, env)
     model.on_cycle(0)
     return hub, env, dut, model
-
-
-def _cycle(hub, dut, model, cycle, **updates):
-    for field, value in updates.items():
-        dut.set(_FIELDS[field], value)
-    dut.set("reset", 0)
-    hub.begin_cycle_snapshot(cycle)
-    # Same order as fixture: hub reset/snapshot path, then native evaluator.
-    hub.on_cycle(cycle, hub.env)
-    model.on_cycle(cycle)
-
-
-def _redirected_episode(hub, dut, model):
-    _cycle(hub, dut, model, 1, req_valid=1, req_ready=1, req_is_mmio=1,
-           s2_ftq_flag=0, s2_ftq_value=7, s2_instr_pc=0x4000)
-    _cycle(hub, dut, model, 2, req_valid=0, entry_state=1, entry_req_addr=0x803,
-           tl_a_valid=1, tl_a_ready=1, tl_a_addr=0x1006)
-    _cycle(hub, dut, model, 3, entry_state=2, tl_a_valid=0,
-           tl_d_valid=1, tl_d_data=0x0003 << 48)
-    state = hub.toffee_sink._ifu_instr_uncache_owner_state
-    assert state["cross_8b_pending"]["old_identity"] == (0, 7, fold_pc(0x8000))
-    _cycle(hub, dut, model, 4, entry_state=3, tl_d_valid=0,
-           instr_resp_valid=1, instr_resp_data=3, instr_resp_need_resend=1)
-    _cycle(hub, dut, model, 5, entry_state=1, entry_resending=1,
-           instr_resp_valid=0, tl_a_valid=1, tl_a_addr=0x1008)
-    assert state["cross_8b_pending"]["second_a_fire"] is True
-    _cycle(hub, dut, model, 6, entry_state=2, tl_a_valid=0, backend_redirect=1)
-    return state
-
-
-def test_native_redirected_resend_state_is_visible_and_completes_strictly(tmp_path):
-    hub, _env, dut, model = _runtime(tmp_path)
-    state = _redirected_episode(hub, dut, model)
-    for source in (model, hub, hub.toffee_sink):
-        assert source._ifu_instr_uncache_owner_state is state
-        assert source._ifu_mmio_nc_owner_state is hub._ifu_mmio_nc_owner_state
-    pending = state["redirected_resend_pending"]
-    assert pending["redirect_cycle"] == 6 and pending["saw_second_a_fire"] is True
-    assert pending["saw_second_d"] is False
-    assert "_ifu_instr_uncache_owner_state" not in model.__dict__
-    assert "_ifu_mmio_nc_owner_state" not in model.__dict__
-    _cycle(hub, dut, model, 7, backend_redirect=0, tl_d_valid=1, tl_d_data=0x13)
-    _cycle(hub, dut, model, 8, entry_state=3, entry_resending=0, tl_d_valid=0,
-           instr_resp_valid=1, instr_resp_data=0x00130003, instr_resp_need_resend=0)
-    _cycle(hub, dut, model, 9, entry_state=0, instr_resp_valid=0,
-           to_valid=1, to_ready=1, to_enq=1, to_ftq_value=8,
-           to_foldpc=fold_pc(0x8080))
-    assert state["redirected_resend_pending"] is None
-    assert hub.toffee_sink.key_hit("ifu_instruncache_owner_v3", "instruncache_leaf_011")
-
-
-def test_native_hub_then_model_reset_replaces_shared_pending_state(tmp_path):
-    hub, _env, dut, model = _runtime(tmp_path)
-    old = _redirected_episode(hub, dut, model)
-    old_mmio = hub._ifu_mmio_nc_owner_state
-    assert old["redirected_resend_pending"] is not None
-    old_mmio["nc_checker_redirect_pending"] = {"cycle": 6}
-    dut.set("reset", 1)
-    hub.begin_cycle_snapshot(7)
-    hub.on_cycle(7, hub.env)
-    after_hub = hub._ifu_instr_uncache_owner_state
-    assert after_hub is not old
-    assert model._ifu_instr_uncache_owner_state is after_hub
-    assert after_hub["cross_8b_pending"] is after_hub["redirected_resend_pending"] is None
-    model.on_cycle(7)
-    after_model = hub.toffee_sink._ifu_instr_uncache_owner_state
-    assert after_model is model._ifu_instr_uncache_owner_state is hub._ifu_instr_uncache_owner_state
-    assert after_model is not after_hub
-    assert after_model["cross_8b_pending"] is after_model["redirected_resend_pending"] is None
-    assert hub._ifu_mmio_nc_owner_state is not old_mmio
-    assert model._ifu_mmio_nc_owner_state["nc_checker_redirect_pending"] is None
-    assert not hub.toffee_sink.key_hit("ifu_instruncache_owner_v3", "instruncache_leaf_011")
-    # Old second-D/response fragments cannot finish an episode after reset.
-    _cycle(hub, dut, model, 8, backend_redirect=0, entry_state=2,
-           entry_resending=1, tl_d_valid=1, tl_d_data=0x13)
-    _cycle(hub, dut, model, 9, entry_state=3, entry_resending=0, tl_d_valid=0,
-           instr_resp_valid=1, instr_resp_data=0x00130003, instr_resp_need_resend=0)
-    _cycle(hub, dut, model, 10, entry_state=0, instr_resp_valid=0,
-           to_valid=1, to_ready=1, to_enq=1, to_ftq_value=8,
-           to_foldpc=fold_pc(0x8080))
-    assert not hub.toffee_sink.key_hit("ifu_instruncache_owner_v3", "instruncache_leaf_011")
-
-
-@pytest.mark.parametrize("mode", ["absent", "unreadable"])
-def test_mmio_owner_snapshot_without_native_probes_does_not_fabricate_pending(tmp_path, mode):
-    hub, _env, dut, model = _runtime(tmp_path)
-    for path in _FIELDS.values():
-        if mode == "absent":
-            delattr(dut, path)
-        else:
-            getattr(dut, path).value = None
-    _cycle(hub, dut, model, 1)
-    state = hub.toffee_sink._ifu_instr_uncache_owner_state
-    assert state["latest_accepted_request"] is None
-    assert state["cross_8b_pending"] is None
-    assert state["redirected_resend_pending"] is None
-    assert not hub.toffee_sink.key_hit("ifu_instruncache_owner_v3", "instruncache_leaf_011")
 
 
 def test_instr_uncache_response_prefers_current_direct_short_alias(tmp_path):

@@ -41,8 +41,10 @@ def test_simultaneous_ports_preserve_independent_events():
         put(v, prefix + 'hit_mask', 1 << 9)
         for field in fields:
             put(v, prefix + 'input_' + field, 0)
+    put(v, 'mbtb_a0_i0_p2_input_entry_tag', 17)
     for field in fields:
         put(v, 'mbtb_a0_i0_r2_e1_' + field, 0)
     put(v, 'mbtb_a0_i0_r2_e1_dirty', 0)
     events = sample_mbtb_write_buffer_events(v.get)
     assert [(event.port, event.row, event.entry) for event in events] == [(0, 2, 1), (2, 2, 1)]
+    assert [event.incoming.tag for event in events] == [0, 17]

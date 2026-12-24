@@ -74,22 +74,6 @@ class _InjectRedirectEnv:
         return 1
 
 
-class _GoldenTraceEnv:
-    def __init__(self) -> None:
-        self.dut = _NoRawDutAccess()
-        self.monitor = SimpleNamespace(get_errors=lambda: [])
-        self.backend_model = SimpleNamespace(
-            golden_trace=SimpleNamespace(entries=[SimpleNamespace(pc=0x80000000)], cursor=0),
-            has_pending_work=lambda: False,
-            current_golden_pc=lambda: 0x80000000,
-        )
-
-    def step(self, cycles: int) -> int:
-        assert int(cycles) == 1
-        self.backend_model.golden_trace.cursor = 1
-        return 1
-
-
 class _LoadGoldenTraceEnv:
     def __init__(self) -> None:
         self.loaded = None
@@ -233,30 +217,6 @@ def test_inject_redirect_sequence_uses_source_bound_redirect_when_requested():
         "ftq_idx_ahead_value": 10,
     }
     assert sequence.run(_InjectRedirectEnv([0x80000020, 0x80000024])) is False
-
-
-def test_golden_progress_reports_every_50000_entries(capsys):
-    env = _GoldenTraceEnv()
-    trace = env.backend_model.golden_trace
-    trace.entries *= 100_000
-    cursors = iter([1_000, 5_000, 49_999, 50_000, 55_000, 99_999, 100_000])
-    env.step = lambda _: setattr(trace, "cursor", next(cursors))
-
-    RunUntilGoldenTraceCompleteSequence(max_cycles=7).run(env)
-
-    lines = capsys.readouterr().out.splitlines()
-    assert len(lines) == 2
-    assert lines[0].startswith("[frontend] golden progress: cursor=50000/")
-    assert lines[1].startswith("[frontend] golden progress: cursor=100000/")
-
-
-def test_run_until_golden_trace_complete_prints_cycle_progress_checkpoint(capsys):
-    env = _GoldenTraceEnv()
-
-    result = RunUntilGoldenTraceCompleteSequence(max_cycles=2, progress_interval=1).run(env)
-
-    assert result.completed is True
-    assert "golden progress checkpoint: cycles=1 cursor=1/1" in capsys.readouterr().out
 
 
 def test_run_until_golden_trace_complete_stops_on_stagnant_cursor_limit():

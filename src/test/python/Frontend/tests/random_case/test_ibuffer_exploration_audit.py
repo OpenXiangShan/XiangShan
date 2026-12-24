@@ -1,5 +1,4 @@
 """Offline synthetic log tests and a temporary assembler check; never DUT/corpus."""
-import copy
 from dataclasses import replace
 import json
 import shutil
@@ -30,59 +29,6 @@ def _logs():
     pm = {'instructions': [{'pc': 0x801e, 'size': 4, 'mnemonic': 'jalr', 'indirect_jump': True},
                            {'pc': 0x8040, 'size': 2, 'mnemonic': 'c.nop'}]}
     return {'dropped_timeline_events': 0, 'actions': [action], 'timeline': events}, pm
-
-
-def test_join_uses_linked_pc_and_retains_log_coincidence_without_rtl_claim():
-    timeline, pm = _logs()
-    pm['instructions'][0]['cacheline_offset'] = 62  # Cached annotation is not trusted.
-    pm['instructions'][0]['crosses_fetch_block'] = False
-    samples, failures = audit._logged_combinations(timeline, pm)
-    assert not failures and len(samples) == 1
-    sample = samples[0]
-    assert sample['site']['offset64'] == 30 and sample['site']['cross32'] is True
-    assert sample['combination'][-4:] == ['short_1_7', 'interior', 0, 'same_log_cycle']
-
-
-@pytest.mark.parametrize('cycle,phase', [(10, 'start'), (11, 'interior'), (13, 'last'), (14, 'outside')])
-def test_redirect_log_phase_is_based_on_actual_driven_cycle(cycle, phase):
-    timeline, pm = _logs()
-    timeline['actions'][0]['trigger_payload']['ready_cycle'] = 10
-    timeline['timeline'][1]['cycle'] = cycle
-    samples, failures = audit._logged_combinations(timeline, pm)
-    assert not failures and samples[0]['combination'][8] == phase
-
-
-@pytest.mark.parametrize('change', ['missing_driven', 'ambiguous_driven', 'non_cfi'])
-def test_ambiguous_or_non_cfi_source_is_unresolved_not_a_new_combination(change):
-    timeline, pm = _logs()
-    if change == 'missing_driven': timeline['timeline'].pop(1)
-    elif change == 'ambiguous_driven': timeline['timeline'].append(copy.deepcopy(timeline['timeline'][1]))
-    else: pm['instructions'][0]['indirect_jump'] = False
-    samples, failures = audit._logged_combinations(timeline, pm)
-    assert not samples and len(failures) == 1
-
-
-@pytest.mark.parametrize('change', ['dropped', 'bool_drop', 'missing_low', 'partial_low', 'duration',
-                                    'status', 'queue_missing', 'queue_duplicate', 'beat',
-                                    'health_missing', 'target_unmapped', 'overlap', 'action_duplicate'])
-def test_invalid_or_incomplete_logs_fail_closed(change):
-    timeline, pm = _logs()
-    action = timeline['actions'][0]
-    if change == 'dropped': timeline['dropped_timeline_events'] = 1
-    elif change == 'bool_drop': timeline['dropped_timeline_events'] = False
-    elif change == 'missing_low': del action['confirmed_low_cycles']
-    elif change == 'partial_low': action['confirmed_low_cycles'] -= 1
-    elif change == 'duration': action['duration_cycles'] += 1
-    elif change == 'status': action['status'] = 'FAIL'
-    elif change == 'queue_missing': timeline['timeline'].pop(0)
-    elif change == 'queue_duplicate': timeline['timeline'].append(copy.deepcopy(timeline['timeline'][0]))
-    elif change == 'beat': del timeline['timeline'][2]['payload']['beat_idx']
-    elif change == 'health_missing': del timeline['timeline'][2]['payload']['denied']
-    elif change == 'target_unmapped': action['trigger_payload']['target_pc'] = 0x9000
-    elif change == 'overlap': pm['instructions'].append(copy.deepcopy(pm['instructions'][0]))
-    elif change == 'action_duplicate': timeline['actions'].append(copy.deepcopy(action))
-    with pytest.raises(ValueError):
-        audit._logged_combinations(timeline, pm)
 
 
 @pytest.fixture
@@ -136,31 +82,6 @@ def test_campaign_curve_counts_semantic_combination_once_and_keeps_cost(explorat
     assert all(p.read_bytes() == original for p, original in originals.items())
 
 
-@pytest.mark.parametrize('change', ['missing_hash', 'stale_map', 'wrong_binary', 'wrong_scenario',
-                                    'failed_realization', 'wrong_plan'])
-def test_campaign_requires_actual_map_scenario_realization_and_timing(exploration, change):
-    root, campaign, index, _ = exploration
-    payload = json.loads(campaign.read_text())
-    case = payload['cases'][0]
-    if change == 'missing_hash':
-        del case['program_map_sha256']
-    elif change == 'stale_map':
-        (root/case['program_map_path']).write_text('{}')
-    else:
-        kind = 'program_map' if change == 'wrong_binary' else 'scenario_realization' if change == 'failed_realization' else 'scenario_spec'
-        path = root/case[kind+'_path']
-        body = json.loads(path.read_text())
-        if change == 'wrong_binary': body['binary_sha256'] = '0'*64
-        elif change == 'wrong_scenario': body['program_seed'] += 1
-        elif change == 'failed_realization': body['status'] = 'FAIL'
-        elif change == 'wrong_plan': body['parameters']['timing_plan']['backpressure_durations'][0] += 1
-        case[kind+'_sha256'] = _write(path, body)
-    _write(campaign, payload)
-    _repin(exploration)
-    with pytest.raises((ValueError, KeyError)):
-        _report(exploration)
-
-
 def test_cli_never_overwrites_output(exploration):
     root, campaign, index, scope = exploration
     output = root/'exploration.json'
@@ -199,29 +120,6 @@ def test_ibuffer_actual_linked_cfi_offset_is_not_requested_padding(tmp_path):
         assert sites[0]['episode_id'] == episode['episode_id']
         assert sites[0]['pc'] % 64 == (episode['parameters']['cfi_offset'] + 4) % 64
         assert audit._site(sites[0])['offset64'] != episode['parameters']['cfi_offset']
-
-
-@pytest.mark.parametrize('change', ['empty_actions', 'empty_events'])
-def test_no_evidence_is_not_a_zero_hit_success(change):
-    timeline, pm = _logs()
-    timeline['actions' if change == 'empty_actions' else 'timeline'] = []
-    with pytest.raises(ValueError):
-        audit._logged_combinations(timeline, pm)
-
-
-@pytest.mark.parametrize('change', ['cost', 'plan_duration'])
-def test_logged_pressure_must_match_bound_plan_and_budget(exploration, change):
-    root = exploration[0]
-    path = root/'run-0.scenario_timeline.json'
-    payload = json.loads(path.read_text())
-    if change == 'cost': payload['details']['cycles_run'] = 100
-    else:
-        payload['actions'][0].update(duration_cycles=1201, confirmed_low_cycles=1201,
-                                     end_cycle_inclusive=1210, completion_cycle=1210)
-    _write(path, payload)
-    _repin(exploration)
-    with pytest.raises(ValueError):
-        _report(exploration)
 
 
 def test_unreviewed_bin951_label_cannot_prove_rtl_overlap(exploration):

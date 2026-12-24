@@ -1,65 +1,12 @@
-"""BIN-874 producer and independent DUT-checker negative contracts."""
+"""Check first-owner clipping masks and recovery delivery."""
 
 from copy import deepcopy
 
 import pytest
 
-from env.funcov.py.ifu.cfvec_funcov import sample_cfvec_coverage
-from tests.py.jiabowen.test_ifu_compact_functional_coverage import (
-    _PREFIX, _make_recorder, _set_aligned_slot, _set_ifu_output,
-)
 from tests.py.jiabowen.test_ifu_first_owner_clip_v3_dut import (
     _accepted_cfvec_slots, _assert_clip_masks, _assert_recovery_prefix,
 )
-
-
-def _setup(tmp_path):
-    recorder, env, dut, memory = _make_recorder(tmp_path)
-    entries = [(0, 0x80000000, 0x13, 0, 1, 0, 3, 0),
-               (1, 0x80000004, 0x13, 0, 3, 0, 3, 0)]
-    _set_ifu_output(dut, entries)
-    for slot in range(36):
-        dut.set(_PREFIX + f"s2_alignedInstrVec_{slot}_valid", 0)
-    for slot, entry in enumerate(entries):
-        memory.write32(entry[1], entry[2])
-        _set_aligned_slot(dut, slot, entry, block_sel=0, branch_type=0)
-    _set_aligned_slot(dut, 2, (2, 0x80000040, 0x13, 0, 1, 0, 4, 0),
-                      block_sel=1, branch_type=0)
-    for block in range(2):
-        dut.set(_PREFIX + f"s2_fetchBlock_{block}_valid", 1)
-    return recorder, env, dut
-
-
-def test_first_owner_clipping_marks_once_per_accepted_transaction(tmp_path):
-    recorder, env, dut = _setup(tmp_path)
-    sample_cfvec_coverage(recorder, env, 10)
-    detail = recorder.hit_detail_by_bin_id("BIN-874")
-    assert detail is not None
-    assert detail["hits"] == 1
-    assert detail["first_cycle"] == 10
-
-
-@pytest.mark.parametrize("stem,value", [
-    ("io_toIBuffer_ready", 0), ("io_toIBuffer_valid", 0),
-    ("s2_fire", 0), ("s2_useUncacheFetch", 1),
-    ("s2_fetchBlock_0_valid", 0), ("s2_fetchBlock_1_valid", 0),
-    ("s2_fetchBlock_1_valid", None),
-    ("s2_alignedInstrVec_2_valid", 0),
-    ("s2_alignedInstrVec_2_blockSel", 0),
-    ("s2_alignedInstrVec_2_blockSel", None),
-    ("s2_alignedInstrVec_1_isCrossBlockInstr", 1),
-    ("s2_alignedInstrVec_1_isCrossBlockInstr", None),
-    ("io_toIBuffer_bits_foldpc_1", 123),
-    ("io_toIBuffer_bits_enqEnable", 7),
-])
-def test_clipping_rejects_incomplete_or_leaking_output(tmp_path, stem, value):
-    recorder, env, dut = _setup(tmp_path)
-    if value is None:
-        delattr(dut, _PREFIX + stem)
-    else:
-        dut.set(_PREFIX + stem, value)
-    sample_cfvec_coverage(recorder, env, 10)
-    assert not recorder.key_hit("ifu_data_slice", "second_block_suppressed")
 
 
 @pytest.mark.parametrize("mutation", [

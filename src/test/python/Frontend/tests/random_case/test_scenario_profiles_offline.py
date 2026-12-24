@@ -3,6 +3,7 @@ import pytest
 from .generate_random_asm import CaseSpec, FAMILIES, generate_case
 from .scenario_coordinator import TimingPlan as ReplayTimingPlan
 from .scenario_profiles import build_scenario_spec
+from .scenario_testpoint_mapping import FAMILY_TESTPOINT_IDS, SV_TESTPOINT_IDS
 from .testpoint_catalog import DEFAULT_SOURCE, build_catalog
 
 
@@ -18,7 +19,12 @@ def test_profile_uses_a_seeded_timing_plan_and_reviewed_catalog(family):
     assert replay == ReplayTimingPlan.from_seed(seed, profile)
     assert replay.to_dict() == payload
     known = {entry["testpoint_id"] for entry in catalog["testpoints"]}
-    assert scenario.testpoint_ids and set(scenario.testpoint_ids) <= known
+    expected = tuple(
+        tp if tp in known else SV_TESTPOINT_IDS[tp] for tp in FAMILY_TESTPOINT_IDS[family]
+    )
+    assert scenario.testpoint_ids == expected
+    assert set(expected) <= known
+    assert [item["testpoint_id"] for item in scenario.parameters["testpoint_intent"]] == list(expected)
     assert any(event.evidence_stage == "dut" for event in scenario.required_events)
 
     with pytest.raises(ValueError, match="no longer contains the reviewed"):

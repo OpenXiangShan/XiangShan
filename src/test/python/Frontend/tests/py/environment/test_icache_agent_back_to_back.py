@@ -135,23 +135,28 @@ def test_reset_discards_selected_successor() -> None:
 
 def test_seed_replays_mixed_choices_without_changing_miss_draws() -> None:
     requests = {cycle: index for index, cycle in enumerate(range(0, 160, 8))}
-    agents = []
-    for rate, seed in ((0.5, 7), (0.5, 7), (0.5, 8), (0.0, 7)):
-        agent = _agent(rate, seed)
-        agent.configure(
-            hit_latency=8, miss_latency=24, miss_rate=0.3,
-            seed=seed, back_to_back_rate=rate,
-        )
-        agents.append(agent)
-    outputs = [_run(agent, requests, stop=200) for agent in agents]
-
-    assert outputs[0] == outputs[1]
-    assert [item[0] for item in outputs[0]] != [item[0] for item in outputs[2]]
-    assert agents[0].request_records == agents[3].request_records
-    starts = [item[0] for item in outputs[0][::2]]
+    # With misses disabled, only back-to-back choices can move response cycles.
+    outputs = _run(_agent(0.5, 7), requests, stop=200)
+    assert outputs == _run(_agent(0.5, 7), requests, stop=200)
+    other = _run(_agent(0.5, 8), requests, stop=200)
+    starts = [item[0] for item in outputs[::2]]
+    assert starts != [item[0] for item in other[::2]]
     gaps = [following - current for current, following in zip(starts, starts[1:])]
     assert 2 in gaps
     assert any(gap > 2 for gap in gaps)
+
+    def miss_draws(rate):
+        agent = _agent(rate, 7)
+        agent.configure(
+            hit_latency=8, miss_latency=24, miss_rate=0.3,
+            seed=7, back_to_back_rate=rate,
+        )
+        _run(agent, requests, stop=200)
+        return agent.request_records
+
+    mixed = miss_draws(0.5)
+    assert {record["miss"] for record in mixed} == {False, True}
+    assert mixed == miss_draws(0.0)
 
 
 def test_env_config_applies_back_to_back_probability() -> None:

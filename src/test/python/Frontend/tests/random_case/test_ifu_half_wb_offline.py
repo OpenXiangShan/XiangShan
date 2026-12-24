@@ -116,11 +116,11 @@ def test_checked_collision_once_after_queue_update(tmp_path, case, flush_ready):
     assert all(sink.hit_count_by_bin_id(b) == 0 for b in ("BIN-920", "BIN-960"))
 
 
+# Shared redirect and recovery checks are exercised in test_ifu_half_redirect_offline.
 @pytest.mark.parametrize("index,key", [
-    (1, "cf1_owner_flag"), (2, "s0_fetchBlock_0_ftqIdx_value"),
-    (3, "s1_totalEndHalfRvi_bits_data"), (3, "s1_prevIBufEnqPtrDup_dup_0_value"),
+    (2, "s0_fetchBlock_0_ftqIdx_value"), (3, "s1_prevIBufEnqPtrDup_dup_0_value"),
     (3, "s1_firstEndIsHalfRvi"), (3, "s1_prevIBufEnqPtrDup_dup_1_value"),
-    (4, "redirect"), (4, "redirect_pc"), (4, "redirect_target"), (4, "wbEnable"),
+    (4, "redirect"), (4, "redirect_pc"), (4, "wbEnable"),
     (4, "backendRedirect_valid"), (4, "ifuResolve_valid"), (4, "s2_wbNotFlush"),
     (4, "s2_prevIBufEnqPtr_value"), (4, "predChecker.mispredIdx_bits"),
     (4, "s2_alignedInstrVec_9_data"), (4, "s2_alignedInstrPcVec_9_addr"),
@@ -144,30 +144,26 @@ def test_checked_collision_once_after_queue_update(tmp_path, case, flush_ready):
     (5, "s2_firstEndHalfRvi_bits_data"), (5, "s2_fixedInstrValid"),
     (5, "ifuRedirect_valid"), (5, "ifuResolve_valid"),
     (5, "wbTotalEndHalfRvi_bits_pc_addr"), (5, "s1_alignedInstrVec_1_data"),
-    (5, "io_fromFtq_redirect_valid"), (5, "backendRedirect_valid"), (5, "redirectReg_valid"),
+    (5, "backendRedirect_valid"), (5, "redirectReg_valid"),
     (5, "resolveQueue_io_backendRedirectPtr_flag"), (5, "resolveQueue_io_backendRedirectPtr_value"),
     (5, "backendRedirect_bits_ftqOffset"),
     (5, "redirect_1_bits_ftqIdx_flag"), (5, "redirect_1_bits_pc"), (5, "io_toBpu_redirect_bits_target_addr"),
     (5, "s2_wbNotFlush"), (5, "s0_flush"), (5, "s1_flush"), (5, "s2_flush"),
-    (5, "ibuf_flush"), (5, "s2_fire"), (5, "io_toIBuffer_valid"),
+    (5, "s2_fire"), (5, "io_toIBuffer_valid"),
     (6, "io_fromICache_req_valid"), (6, "s1_valid"), (6, "s2_valid_valid"), (6, "wbValid"),
-    (6, "wbEnable"), (6, "s1_prevEndHalfRviInfo_valid"),
-    (6, "ifuRedirect_valid"), (6, "ifuResolve_valid"), (6, "s0_prevEndIsHalfRvi"),
-    (6, "s1_prevEndHalfRviInfo_bits_pc_addr"), (6, "s1_prevEndHalfRviInfo_bits_data"),
-    (6, "s1_prevIBufEnqPtrDup_dup_1_value"), (6, "s1_prevIBufEnqPtrDup_dup_0_value"),
-    (7, "s0_fetchBlock_0_ftqIdx_flag"), (7, "s0_fetchBlock_0_startVAddr_addr"),
-    (8, "s1_prevEndHalfRviInfo_valid"), (8, "cf7_valid"), (9, "s2_prevEndIsHalfRviInfo_valid"),
-    (9, "io_toIBuffer_ready"), (9, "s2_prevIBufEnqPtr_value"), (9, "io_toIBuffer_bits_instrs_0"),
-    (9, "io_toIBuffer_bits_ftqPtr_26_flag"), (10, "count"), (10, "cf7_fold"),
-    (10, "wbAlignFetchBlock_0_ftqIdx_value"), (10, "decode"), (10, "resuming"),
+    (6, "wbEnable"), (6, "ifuRedirect_valid"), (6, "ifuResolve_valid"),
+    (6, "s1_prevEndHalfRviInfo_bits_data"), (6, "s1_prevIBufEnqPtrDup_dup_1_value"),
+    (9, "s2_prevIBufEnqPtr_value"), (9, "io_toIBuffer_bits_instrs_0"),
+    (10, "cf7_fold"), (10, "wbAlignFetchBlock_0_ftqIdx_value"), (10, "resuming"),
 ])
-def test_checker_and_native_reject_mutation(tmp_path, index, key):
+def test_collision_checker_rejects_corruption(index, key):
     case = make_collision(9511)
     rows = _collision_rows(case)
     rows[index][key] ^= 1
-    with pytest.raises(AssertionError):
+    expected = NoTargetWindow if (index, key) == (4, "redirect") else AssertionError
+    with pytest.raises(expected) as exc:
         check_collision(case, rows)
-    assert _replay(tmp_path, case, rows, paths=_paths(case)).hit_count_by_bin_id("BIN-951") == 0
+    assert type(exc.value) is expected
 
 
 @pytest.mark.parametrize("mode", [
@@ -211,9 +207,12 @@ def test_incomplete_or_coherently_wrong_proof(tmp_path, mode):
         missing = dict(missing_owner=OUT + "ftqIdx_flag", missing_half="wbFirstEndHalfRvi_valid",
                        missing_priority="s2_wbNotFlush")[mode]
         del kill[missing]
-    with pytest.raises((AssertionError, KeyError)) as exc:
+    expected = KeyError if missing else NoTargetWindow if mode == "no_wb" else AssertionError
+    with pytest.raises(expected) as exc:
         check_collision(case, rows)
-    assert isinstance(exc.value, NoTargetWindow) == (mode == "no_wb")
+    assert type(exc.value) is expected
+    if missing:
+        assert exc.value.args == (missing,)
     sink = _replay(tmp_path, case, rows, paths=_paths(case), missing=missing)
     assert sink.hit_count_by_bin_id("BIN-951") == 0
 

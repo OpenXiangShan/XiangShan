@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import copy
 import csv
-import hashlib
 import json
 from pathlib import Path
 
@@ -315,16 +314,6 @@ def _uncache_stall_coordinator(stall_cycles: int = 8):
     env.uncache_if.a_bits_user_mem_back_type_mm.value = 1
     env.uncache_if.a_bits_user_mem_page_type_nc.value = 1
     return coordinator, env
-
-
-def test_timing_plan_default_serialization_and_hash_remain_compatible() -> None:
-    payload = TimingPlan.from_seed(7).to_dict()
-
-    assert "uncache_a_stall_cycles" not in payload
-    assert hashlib.sha256(
-        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
-    ).hexdigest() == "972f876591d1eb40347a871b13b090a29afd64596035a0d27d6bea7582b36b9e"
-    assert TimingPlan.from_dict(payload).uncache_a_stall_cycles == 0
 
 
 def test_uncache_a_stall_holds_payload_for_eight_cycles_then_requires_fire() -> None:

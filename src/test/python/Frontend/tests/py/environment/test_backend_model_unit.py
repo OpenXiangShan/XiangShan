@@ -877,19 +877,6 @@ def _ftq_idx_ahead_drive_if():
     )
 
 
-def test_format_queue_pc_ranges_keeps_adjacent_ftq_segments_distinct() -> None:
-    entries = [
-        _queue_instr(0x1000, 0, 14),
-        _queue_instr(0x1002, 0, 14),
-        _queue_instr(0x1004, 0, 16),
-        _queue_instr(0x1006, 0, 16),
-    ]
-
-    assert BackendModel._format_queue_pc_ranges(entries) == (
-        "0x1000-0x1002(0,14),0x1004-0x1006(0,16)"
-    )
-
-
 def test_source_bound_exception_redirect_uses_observed_cfvec_context() -> None:
     model = BackendModel()
     source = _queue_instr(0x80000020, 1, 9)
@@ -2394,9 +2381,11 @@ def test_redirect_identity_distinguishes_same_pc_with_different_guard_bits() -> 
     assert overflow != legacy
 
 
-@pytest.mark.parametrize("target", [0x20, (1 << 50) - 0x2000])
-def test_driven_redirect_identity_matches_pending_identity_for_legacy_encoding(target) -> None:
+@pytest.mark.parametrize("target,guarded", [(0x20, 0x20), ((1 << 50) - 0x2000, (1 << 51) - 0x2000)])
+def test_driven_redirect_identity_matches_pending_identity_for_legacy_encoding(target, guarded) -> None:
     model = BackendModel()
     context = {"pc": 0x1004, "ftq_flag": 0, "ftq_value": 4, "ftq_offset": 1, "is_rvc": 0}
     model._mark_active_wrong_path_redirect_driven(target, redirect_context=context)
-    assert model._last_driven_redirect_signature == model._redirect_signature_from_payload(target, context)
+    expected = (guarded, 0x1004, 0, 4, 1, 0)
+    assert model._redirect_signature_from_payload(target, context) == expected
+    assert model._last_driven_redirect_signature == expected

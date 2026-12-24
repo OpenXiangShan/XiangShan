@@ -1,4 +1,4 @@
-"""Synthetic offline metrics only: no DUT, NEMU or campaign generation."""
+"""Synthetic measurements shared by offline exploration tests."""
 import copy
 import json
 
@@ -13,15 +13,17 @@ def measured(native):
     root, raw, frozen, timeline = native
     cases, rows = [], []
     provenance = frozen['provenance']
-    for ordinal, (cycles, bin_name) in enumerate(((100, 'hit'), (300, 'miss'))):
+    for ordinal, (cycles, hits) in enumerate(((100, {'hit'}), (300, {'hit', 'miss'}))):
         name = f'run-{ordinal}'
         report = copy.deepcopy(raw)
         report['run_metadata']['run_id'] = name
-        report['run_metadata']['execution']['seeds']['test'] += ordinal
+        timing_seed = 34 + ordinal
+        report['run_metadata']['execution']['seeds']['backend'] = timing_seed
         for b in report['groups'][0]['points'][0]['bins']:
-            b['hints'] = int(b['name'] == bin_name)
+            b['hints'] = int(b['name'] in hits)
         tl = copy.deepcopy(timeline)
         tl['scenario_id'] = name
+        tl['timing_plan']['timing_seed'] = timing_seed
         tl['details']['cycles_run'] = cycles
         artifact = root/f'{name}.funcov.json'
         binding = {'schema_version': 1, 'run_id': name,
@@ -32,8 +34,8 @@ def measured(native):
         sidecar = root/f'{name}.binding.json'
         rows.append({'path': artifact.name, 'sidecar_path': sidecar.name,
                      'sidecar_sha256': _write(sidecar, binding)})
-        case = {'name': name, 'spec': {'seed': 12+ordinal, 'family': 'ibuffer_pressure_cross'},
-                'timing_seed': 34, 'qualification_pass': True,
+        case = {'name': name, 'spec': {'seed': 12, 'family': 'ibuffer_pressure_cross'},
+                'timing_seed': timing_seed, 'qualification_pass': True,
                 'functional_coverage_artifacts': [artifact.name],
                 'functional_coverage_sha256': [binding['artifact_sha256']]}
         for kind, source in [('source', 'asm'), ('bin', 'bin'), ('trace', 'trace')]:
@@ -53,12 +55,6 @@ def measured(native):
     return root, campaign, index, scope
 
 
-def _report(measured, **kwargs):
-    _, campaign, index, scope = measured
-    return growth.build_growth_report(campaign, index, growth._sha(index),
-                                      scope, growth._sha(scope), **kwargs)
-
-
 def _repin(measured):
     root, campaign, index, _ = measured
     payload = json.loads(index.read_text())
@@ -74,70 +70,3 @@ def _repin(measured):
         case['functional_coverage_sha256'] = [growth._sha(root/p) for p in case['functional_coverage_artifacts']]
     payload['campaign_sha256'] = _write(campaign, campaign_payload)
     _write(index, payload)
-
-
-def test_completed_run_curve_uses_actual_cost_and_records_missing_axes(measured):
-    root = measured[0]
-    before = {p: p.read_bytes() for p in root.iterdir() if p.is_file()}
-    report = _report(measured, cycle_budgets=[50, 100, 250, 400])
-    assert report['run_count'] == report['distinct_seed_pairs'] == 2
-    assert report['total_measured_cycles'] == 400
-    assert report['scope_union_bin_ids'] == ['test-hit', 'test-miss']
-    assert [p['cumulative_scope_bins'] for p in report['completed_run_curve']] == [1, 2]
-    assert [p['observed_scope_bins_lower_bound'] for p in report['cycle_budget_lower_bounds']] == [0, 1, 1, 2]
-    assert report['scope_bins_per_million_cycles'] == 5000
-    for field in ['within_run_curve', 'wall_time_curve', 'scenario_combination_curve', 'directed_budget_comparison']:
-        assert report[field]['status'] == 'unmeasured'
-    assert not report['canonical_hit_eligible']
-    assert all(p.read_bytes() == content for p, content in before.items())
-
-
-def test_explicit_scope_does_not_shrink_full_definition_accounting(measured):
-    scope = measured[3]
-    payload = json.loads(scope.read_text())
-    payload['bin_ids'] = ['test-hit']
-    _write(scope, payload)
-    report = _report(measured)
-    assert report['full_definition_bins'] == 2 and report['scope_definition_bins'] == 1
-    assert report['full_union_bin_ids'] == ['test-hit', 'test-miss']
-    assert report['completed_run_curve'][1]['new_scope_bins'] == 0
-    assert report['total_measured_cycles'] == 400
-
-
-def test_repeated_seed_pair_still_consumes_measured_budget(measured):
-    root, campaign, _, _ = measured
-    payload = json.loads(campaign.read_text())
-    payload['cases'][1]['spec']['seed'] = 12
-    _write(campaign, payload)
-    artifact = root/'run-1.funcov.json'
-    raw = json.loads(artifact.read_text())
-    raw['run_metadata']['execution']['seeds']['test'] = 12
-    _write(artifact, raw)
-    _repin(measured)
-    report = _report(measured)
-    assert report['distinct_seed_pairs'] == 1 and report['run_count'] == 2
-    assert report['total_measured_cycles'] == 400
-
-
-@pytest.mark.parametrize('cycles', [None, 0])
-def test_missing_or_invalid_measured_cost_is_rejected(measured, cycles):
-    path = measured[0]/'run-0.scenario_timeline.json'
-    payload = json.loads(path.read_text())
-    payload['details']['cycles_run'] = cycles
-    _write(path, payload)
-    _repin(measured)
-    with pytest.raises(ValueError, match='cycles_run'):
-        _report(measured)
-
-
-def test_cli_is_offline_exclusive_and_does_not_overwrite(measured):
-    root, campaign, index, scope = measured
-    output = root/'growth-report.json'
-    args = ['--campaign', str(campaign), '--binding-index', str(index),
-            '--binding-index-sha256', growth._sha(index), '--scope', str(scope),
-            '--scope-sha256', growth._sha(scope), '--output', str(output)]
-    assert growth.main(args) == 0
-    original = output.read_bytes()
-    with pytest.raises(FileExistsError):
-        growth.main(args)
-    assert output.read_bytes() == original

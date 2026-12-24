@@ -705,6 +705,11 @@ def test_translation_fault_entry_keeps_fault_and_mapping(original, expected_faul
             scenario_label=scenario_label,
             expected_fault=expected_fault,
         )
+        assert scenario.expected_path == original.expected_path == "fault"
+        assert scenario.expected_result == original.expected_result
+        assert (scenario.s1_pf, scenario.s2_gpf, scenario.s1_pte.pbmt) == (
+            original.s1_pf, original.s2_gpf, original.s1_pte.pbmt,
+        )
         assert scenario.payload == FAULT_NOP_PAYLOAD
         assert scenario.page_count == 2
         assert (scenario.va & 0xFFF) == 0xF00

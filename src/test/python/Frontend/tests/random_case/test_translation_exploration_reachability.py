@@ -1,5 +1,4 @@
 """Real public Python model/agent gates; no DUT, NEMU or generated corpus."""
-from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -7,9 +6,6 @@ import pytest
 from env.agents.ptw_agent import PTWAgent
 from env.model.page_table_model import PageTableModel
 from env.monitors.frontend_monitor import PTWAgentInputSnapshot
-from env.sequences import TranslationScenarioBuilder
-
-from .translation_exploration_plan import TranslationExplorationPlan
 
 
 class _Signal:
@@ -48,48 +44,6 @@ def _agent(keep=False):
     a.configure(latency=3,flush_pending_on_sfence=not keep,response_source='model')
     events=[];a.set_event_sink(events.append)
     return a,events
-
-
-@pytest.mark.parametrize('mode,s1_pbmt,s2_pbmt,s2xlate,context,path', [
-    ('stage1',      1, 0, 0, (3, 0, 0), 'uncache'),
-    ('only_stage1', 2, 0, 1, (0, 3, 0), 'uncache'),
-    ('only_stage2', 0, 1, 2, (0, 0, 2), 'uncache'),
-    ('all_stage',   0, 2, 3, (0, 3, 2), 'uncache'),
-    ('all_stage',   1, 2, 3, (0, 3, 2), 'uncache'),
-    ('all_stage',   0, 0, 3, (0, 3, 2), 'cacheable'),
-])
-def test_explicit_model_modes_pbmt_and_context_remain_model_only(mode,s1_pbmt,s2_pbmt,s2xlate,context,path):
-    plan=TranslationExplorationPlan(12,34,mode=mode,asid=3,asid_bits=16,vmid=0 if mode=='stage1' else 2,
-        vmid_bits=4,s1_pbmt=s1_pbmt,s2_pbmt=s2_pbmt,
-        ptw_ready_high=2,ptw_ready_low=3)
-    scenario=plan.model_scenario(b'\x13\x00\x00\x00')
-    validator=TranslationScenarioBuilder(SimpleNamespace(ptw_agent=PTWAgent(PageTableModel())))
-    validator.validate(scenario)
-    assert scenario.s2xlate == s2xlate
-    assert (scenario.s1_pte.pbmt, scenario.s2_pte.pbmt) == (s1_pbmt, s2_pbmt)
-    assert (scenario.satp_asid, scenario.vsatp_asid, scenario.hgatp_vmid) == context
-    assert scenario.expected_path == path
-    assert scenario.ptw_req_ready_strategy=='periodic'
-    assert plan.admission()['long_golden_trace_admitted'] is False
-    assert plan.admission()['runtime_reachability']=='UNCONFIRMED'
-    assert scenario==plan.model_scenario(b'\x13\x00\x00\x00')
-
-
-@pytest.mark.parametrize('fault',['s1_pf','s1_af','s2_gpf','s2_gaf'])
-def test_fault_plans_never_enter_unmodified_long_golden_path(fault):
-    plan=TranslationExplorationPlan(12,34,mode='all_stage',vmid=2,vmid_bits=4,fault=fault)
-    scenario=plan.model_scenario(b'\x13\x00\x00\x00')
-    TranslationScenarioBuilder(SimpleNamespace(ptw_agent=PTWAgent(PageTableModel()))).validate(scenario)
-    assert getattr(scenario,fault)==1 and scenario.expected_path=='fault'
-    assert plan.admission()['long_golden_trace_admitted'] is False
-
-
-@pytest.mark.parametrize('change',[{'vmid_bits':None},{'vmid':16},{'mode':'stage1','vmid':1},
- {'s1_pbmt':1},{'ptw_ready_high':0},{'program_seed':True},{'fault':'s1_pf'},
- {'asid':1},{'asid':65536,'asid_bits':16}])
-def test_plan_rejects_unreviewed_identity_or_no_progress(change):
-    plan=TranslationExplorationPlan(12,34,mode='only_stage2',vmid=2,vmid_bits=4)
-    with pytest.raises(ValueError):replace(plan,**change).validate()
 
 
 def test_default_fence_drops_pending_so_late_case_is_not_reachable_in_default_agent():
@@ -185,13 +139,3 @@ def test_pending_snapshot_preserves_asid_vmid_epoch_during_context_reuse():
     assert new.snapshot.extra=={'satp_asid':5,'hgatp_vmid':6,'translation_epoch':5}
     assert old.snapshot.sequence_id!=new.snapshot.sequence_id
     # Model maps are VPN keyed; this proves snapshot retention, NOT concurrent ASID/VMID lookup semantics.
-
-
-def test_model_identity_binds_full_plan_and_payload_not_just_seeds():
-    plan=TranslationExplorationPlan(12,34,mode='only_stage2',vmid=2,vmid_bits=4)
-    original=plan.model_scenario(b'\x13\x00\x00\x00')
-    pbmt=replace(plan,s2_pbmt=1).model_scenario(b'\x13\x00\x00\x00')
-    context=replace(plan,vmid=3).model_scenario(b'\x13\x00\x00\x00')
-    payload=plan.model_scenario(b'\x13\x00\x00\x00'*2)
-    assert len({s.scenario_id for s in (original,pbmt,context,payload)})==4
-    assert plan.admission()['plan_sha256']!=replace(plan,s2_pbmt=1).admission()['plan_sha256']

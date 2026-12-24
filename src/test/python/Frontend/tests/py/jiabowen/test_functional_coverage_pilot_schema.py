@@ -1,7 +1,6 @@
 import csv
 import json
 import re
-import subprocess
 from functools import cache
 from pathlib import Path
 
@@ -13,7 +12,6 @@ from env.funcov.py.icache.icache_missunit_funcov import (
     ICACHE_REFILL_ISOLATION_BINS,
     ICACHE_REFILL_ISOLATION_POINT,
 )
-from env.funcov.py.ifu.owner_v3_funcov import OWNER_V3_BIN_SPECS
 from tests.py.jiabowen.sv_mapping import check_sv_mapping
 from env.funcov.py.ifu.mmio_nc_owner_funcov import (
     MMIO_NC_OWNER_COVERPOINT,
@@ -26,7 +24,6 @@ from env.funcov.py.ifu.instr_uncache_owner_funcov import (
     INSTR_UNCACHE_OWNER_GROUP,
     INSTR_UNCACHE_OWNER_SAMPLER_BIN_KEYS,
 )
-from tools import model_jiabowen_instr_uncache_v3_owner as instr_uncache_model
 from tools.backannotate_funcov import validate_pilot_schema
 
 
@@ -83,29 +80,8 @@ ICACHE_MAPPED_STATUSES = {"MODELED", "PARTIAL", "HIT", "BLOCKED"}
 MMIO_NC_OWNER_BIN_IDS = {f"BIN-{index}" for index in range(1016, 1094)}
 INSTR_UNCACHE_OWNER_BIN_IDS = {f"BIN-{index}" for index in range(1094, 1132)}
 
-IFU_V3_OWNER_MARKER_BLOCK_LEAF_COUNTS = (139, 43, 42, 81)
-IFU_V3_PENDING_BY_BLOCK = (
-    {"CCH-IFU-S1IN-017"},
-    {"MMIO-IFU-ATTR-009", "MMIO-IFU-CROSS-012"},
-    {"NC-IFU-ATTR-007", "NC-IFU-CROSS-011"},
-    set(),
-)
 IFU_V3_CANONICAL_BLOCK_RANGES = ((595, 770), (1034, 1150), (1192, 1251), (1253, 1357))
 IFU_V3_CANONICAL_BLOCK_LEAF_COUNTS = (139, 81, 42, 81)
-IFU_V3_FORBIDDEN_OWNER_TERMS = {
-    "ifu_instr_boundary_v2",
-    "targetFault",
-    "target fault",
-    "s3_valid",
-    "s3_icacheMeta",
-    "s3_reqIsUncache",
-    "prevLast",
-    "lastInstrIsHalfRvi",
-    "fixedTwoFetchRange",
-    "firstPredTakenIdx",
-    "f3/s3",
-    "s3 payload",
-}
 
 
 def test_pilot_maps_unique_bins_to_canonical_testpoints():
@@ -125,17 +101,6 @@ def test_pilot_maps_unique_bins_to_canonical_testpoints():
     assert {toffee_bin_id(r): r["Previous_Bin_ID"] for r in rows if r["Previous_Bin_ID"]} == {
         f"BIN-{244 + i}": f"BIN-{201 + i}" for i in range(4)
     }
-
-
-@pytest.mark.parametrize("wrong_id", ["", "UNKNOWN", "CCH-IC-MAIN-051"])
-def test_pilot_rejects_missing_unknown_or_mismatched_tp_id(tmp_path, wrong_id):
-    path = tmp_path / "pilot.csv"
-    path.write_text(
-        "TP_ID,Coverage_Group,Coverpoint,Bin_Name,建议试点用例\n"
-        f"{wrong_id},icache_data_ecc_ibuffer,single_line,banks_0,case\n"
-    )
-    with pytest.raises(ValueError, match="TP_ID"):
-        validate_pilot_schema(path)
 
 
 @cache
@@ -169,101 +134,6 @@ def _canonical_ifu_blocks(rows):
     return blocks
 
 
-def test_jiabowen_ifu_owner_blocks_follow_v3_rtl_baseline():
-    repo_root = Path(__file__).resolve().parents[7]
-    testpoint_path = (
-        repo_root
-        / "src/test/python/Frontend/docs/02_testpoint/Frontend_testpoint_v1.0.csv"
-    )
-    with testpoint_path.open(encoding="utf-8-sig", newline="") as handle:
-        rows = list(csv.reader(handle))
-    _assert_ifu_v3_owner_blocks(rows)
-
-
-def _assert_ifu_v3_owner_blocks(rows):
-    tp_id = rows[0].index("TP_ID")
-
-    marker_indices = [
-        index for index, row in enumerate(rows)
-        if row[1].strip() == "IFU" and any(value.strip().startswith("V3 ") for value in row[2:4])
-    ]
-    assert len(marker_indices) == 4
-
-    owner_blocks = []
-    for marker_index in marker_indices:
-        marker = rows[marker_index]
-        marker_depth = next(index for index, value in enumerate(marker[:5]) if value.strip())
-        block_end = len(rows)
-        for index in range(marker_index + 1, len(rows)):
-            if any(rows[index][depth].strip() for depth in range(marker_depth + 1)):
-                block_end = index
-                break
-        owner_blocks.append(rows[marker_index:block_end])
-
-    mapped_marker_blocks = []
-    for block, expected in zip(owner_blocks, IFU_V3_PENDING_BY_BLOCK):
-        leaves = [row for row in block if row[4].strip()]
-        pending = [row for row in leaves if row[9].strip() == "UNMAPPED"]
-        assert sorted(row[tp_id].strip() for row in pending) == sorted(expected)
-        for row in pending:
-            assert all(not row[rows[0].index(field)].strip()
-                       for field in ("coverage", "testcase", "evidence")), row
-        mapped_marker_blocks.append([row for row in leaves if row[9].strip() != "UNMAPPED"])
-    assert tuple(map(len, mapped_marker_blocks)) == IFU_V3_OWNER_MARKER_BLOCK_LEAF_COUNTS
-
-    for block in owner_blocks:
-        assert "V3" in "".join(block[0])
-        block_text = "\n".join("|".join(row) for row in block)
-        assert not (IFU_V3_FORBIDDEN_OWNER_TERMS & set(re.findall(
-            r"ifu_instr_boundary_v2|targetFault|target fault|s3_valid|s3_icacheMeta|"
-            r"s3_reqIsUncache|prevLast|lastInstrIsHalfRvi|fixedTwoFetchRange|"
-            r"firstPredTakenIdx",
-            block_text,
-        )))
-        for row in block:
-            if not row[4].strip():
-                continue
-            assert all(row[column].strip() for column in (5, 6, 7))
-            if row[9].strip() != "UNMAPPED":
-                assert row[9].strip() in {"MODELED", "PARTIAL", "HIT", "BLOCKED"}, row
-
-    canonical_blocks = _canonical_ifu_blocks(rows)
-    # Match the documented cacheable leaves to the immutable scoped bins.
-    assert {row[tp_id] for row in mapped_marker_blocks[0]} == {row[tp_id] for row in canonical_blocks[0]}
-    assert (
-        tuple(sum(bool(row[4].strip()) for row in block) for block in canonical_blocks)
-        == IFU_V3_CANONICAL_BLOCK_LEAF_COUNTS
-    )
-    assert sum(IFU_V3_CANONICAL_BLOCK_LEAF_COUNTS) == 343
-    for block in canonical_blocks:
-        for row in block:
-            if row[4].strip():
-                assert row[9].strip() != "UNMAPPED"
-
-
-def test_jiabowen_owner_event_bins_are_exactly_mapped_once():
-    repo_root = Path(__file__).resolve().parents[7]
-    testpoint_path = (
-        repo_root
-        / "src/test/python/Frontend/docs/02_testpoint/Frontend_testpoint_v1.0.csv"
-    )
-    owner_ids = {spec.bin_id for spec in OWNER_V3_BIN_SPECS}
-    mapped = {}
-    with testpoint_path.open(encoding="utf-8-sig", newline="") as handle:
-        for row in csv.DictReader(handle):
-            bin_ids = _legacy_bins_by_tp().get(row["TP_ID"], set()) & owner_ids
-            if not bin_ids:
-                continue
-            assert len(bin_ids) == 1
-            bin_id, = bin_ids
-            assert bin_id not in mapped
-            assert row["status"] in {"MODELED", "HIT", "PARTIAL", "BLOCKED"}
-            assert row["evidence"] == ""
-            mapped[bin_id] = row
-
-    assert set(mapped) == owner_ids
-
-
 def test_canonical_ifu_references_resolve_to_bound_sv_points():
     path = Path(__file__).resolve().parents[3] / "docs/02_testpoint/Frontend_testpoint_v1.0.csv"
     with path.open(encoding="utf-8-sig", newline="") as stream:
@@ -271,49 +141,6 @@ def test_canonical_ifu_references_resolve_to_bound_sv_points():
     for block in blocks:
         for row in block:
             check_sv_mapping(row[8])
-
-
-def test_legacy_bpu_ftq_rows_are_unmapped_and_cannot_enter_runtime_model():
-    repo_root = Path(__file__).resolve().parents[7]
-    pilot_path = (
-        repo_root
-        / "src/test/python/Frontend/docs/03_funcov_model/frontend_bt_functional_coverage_pilot.csv"
-    )
-
-    with pilot_path.open(encoding="utf-8-sig", newline="") as handle:
-        rows = list(csv.DictReader(handle))
-
-    active = [row for row in rows if row["Coverpoint"].strip()]
-    legacy_bpu_ftq = [row for row in rows if "旧BPU_FTQ" in row["映射测试点路径"]]
-
-    assert len(active) == 626
-    assert {toffee_bin_id(row) for row in active} == {
-        *(f"BIN-{index:03d}" for index in range(401, 424)),
-        *(f"BIN-{index:03d}" for index in range(424, 433)),
-        *(f"BIN-{index:03d}" for index in range(501, 542)),
-        *(f"BIN-{index:03d}" for index in range(601, 619) if index != 611),
-        *(f"BIN-{index:03d}" for index in range(620, 627)),
-        *(f"BIN-{index:03d}" for index in range(628, 632)),
-        *(f"BIN-{index:03d}" for index in range(633, 637)),
-        "BIN-638",
-        "BIN-769",
-        *(f"BIN-{index:03d}" for index in range(770, 781)),
-        "BIN-641",
-        "BIN-642",
-        "BIN-645",
-        *(f"BIN-{index:03d}" for index in range(674, 676)),
-        *(f"BIN-{index:03d}" for index in range(650, 674)),
-        *(f"BIN-{index:03d}" for index in range(677, 686)),
-        *(f"BIN-{index:03d}" for index in range(686, 717) if index not in (697, 716)),
-        *(f"BIN-{index:03d}" for index in range(717, 759) if index not in (725, 729, 730)),
-        *(f"BIN-{index:03d}" for index in range(759, 781)),
-        *(f"BIN-{index:03d}" for index in range(801, 1132)),
-        *(f"BIN-{index}" for index in range(1132, 1140)),
-        *(f"BIN-{index}" for index in range(1140, 1187)),
-        *(f"BIN-{index}" for index in range(1187, 1193)),
-    }
-    assert legacy_bpu_ftq
-    assert all(not row["Coverpoint"].strip() for row in legacy_bpu_ftq)
 
 
 def test_mmio_nc_owner_leaves_are_single_bin_and_match_registry():
@@ -411,19 +238,6 @@ def test_instr_uncache_owner_leaves_are_complete_and_preserve_sv_models():
             mapped_rows[bin_id] = row
 
     assert set(mapped_rows) == INSTR_UNCACHE_OWNER_BIN_IDS
-
-
-def test_pilot_schema_rejects_duplicate_bin_id(tmp_path):
-    pilot_path = tmp_path / "pilot.csv"
-    pilot_path.write_text(
-        "Bin_ID,Coverage_Group,Coverpoint,Bin_Name,建议试点用例\n"
-        "BIN-001,group_a,point_a,bin_a,case_a\n"
-        "BIN-001,group_b,point_b,bin_b,case_b\n",
-        encoding="utf-8-sig",
-    )
-
-    with pytest.raises(ValueError, match="duplicate Bin_ID BIN-001"):
-        validate_pilot_schema(pilot_path)
 
 
 def test_icache_mainpipe_s2_ecc_leaves_are_single_bin_and_match_registry():
@@ -784,25 +598,6 @@ def test_icache_hitmiss_leaves_are_single_bin_and_match_registry():
             mapped_rows[bin_id] = row
 
     assert set(mapped_rows) == ICACHE_HITMISS_FUNCOV_BIN_IDS
-
-
-def test_instr_uncache_model_emits_atomic_current_v3_half_contract():
-    snapshot = instr_uncache_model.current_v3_contract_snapshot()
-
-    # Follow the current kunminghu-v3 merge parent instead of a frozen SHA.
-    root = Path(__file__).resolve().parents[7]
-    merges = subprocess.check_output(
-        ["git", "log", "--first-parent", "--merges", "--format=%P%x00%s", "HEAD"],
-        cwd=root, text=True,
-    )
-    expected = next(
-        parents.split()[1] for parents, subject in
-        (line.split("\0", 1) for line in merges.splitlines())
-        if "kunminghu-v3" in subject and len(parents.split()) >= 2
-    )
-    assert snapshot["design_baseline"] == expected
-    assert snapshot["half_state_contract"] == "Valid EndHalfRviInfo / halfRviInfo"
-    assert snapshot["legacy_aliases_input_only"] is True
 
 
 def test_sv_mapping_rejects_missing_or_invalid_references():

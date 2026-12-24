@@ -6,7 +6,7 @@ from env.support.ftq_write_identity import _POINTER_INPUTS, ftq_write_flag, read
 
 @pytest.mark.parametrize('s3,s2,expected',[(0,0,(0,11)),(0,1,(1,22)),(1,0,(1,33)),(1,1,(1,33))])
 def test_prediction_pointer_priority(s3,s2,expected):
-    values=dict(s3_override=s3,s2_override=s2,bpu_flag=0,bpu_value=11,s2_flag=1,s2_value=22,s3_flag=1,s3_value=33)
+    values=dict(s3_override=s3,s2_override=s2,bpu_flag=0,bpu_value=11,s2_flag=1-s3,s2_value=22,s3_flag=1,s3_value=33)
     source={_POINTER_INPUTS[k]:v for k,v in values.items()}
     assert ftq_write_flag(source.get, expected[1])==expected[0]
 

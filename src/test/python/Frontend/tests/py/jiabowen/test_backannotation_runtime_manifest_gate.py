@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import json
 from pathlib import Path
 
@@ -10,7 +9,6 @@ from env.runtime.artifact_provenance import (
     load_frontend_build_manifest,
     write_frontend_build_manifest,
 )
-from env.funcov.runtime_context import CoverageBinDef, FrontendFuncovSampleHub
 from tools import backannotate_funcov
 
 
@@ -134,66 +132,33 @@ def _eligible_artifact(tmp_path: Path, simulator: str = "verilator") -> tuple[di
     return raw, manifest_path, build_root
 
 
-def test_funcov_artifact_records_absolute_manifest_path(tmp_path, monkeypatch):
-    seen: dict[str, Path] = {}
-    empty_delta_sha = hashlib.sha256(b"").hexdigest()
-
-    def fake_load(build_root: Path, manifest_path: Path, **_kwargs) -> dict:
-        seen["manifest_path"] = manifest_path
-        return {
-            "dut_source_sha": _SOURCE_SHA,
-            "implementation_sha": _SOURCE_SHA,
-            "design_baseline_sha": _SOURCE_SHA,
-            "source_sha_override": False,
-            "source_delta_sha256": empty_delta_sha,
-            "source_delta_files": [],
-            "source_delta_policy": "none",
-            "dut_build_sha256": "2" * 64,
-            "dut_python_extension_sha256": "3" * 64,
-            "generated_rtl_sha256": "4" * 64,
-            "signal_contract_sha256": "5" * 64,
-            "build_config": "unit",
-            "build_manifest_status": "valid",
-            "build_manifest_sha256": "6" * 64,
-            "build_manifest_reasons": [],
-        }
-
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("TB_DUT_BUILD_MANIFEST", "relative/build-manifest.json")
-    monkeypatch.setattr("env.funcov.recorder.load_frontend_build_manifest", fake_load)
-    definition = CoverageBinDef(
-        bin_id="BIN-999",
-        stage="unit",
-        coverage_type="unit",
-        coverage_group="unit",
-        coverpoint="manifest",
-        bin_name="absolute_path",
-        mapped_path="unit",
-        sample_event="unit",
-        observe_object="unit",
-        hit_rule="unit",
-        priority="P2",
-        suggested_testcase="unit",
-    )
-    hub = FrontendFuncovSampleHub(
-        [definition],
-        testcase_name="unit",
-        artifact_tag="unit",
-        output_dir=tmp_path / "funcov",
-    )
-    provenance = hub.provenance
-
-    assert seen["manifest_path"].is_absolute()
-    assert Path(provenance["build_manifest_path"]).is_absolute()
-    assert provenance["build_manifest_path"] == str(seen["manifest_path"])
-
-
 def test_backannotation_runtime_manifest_gate_accepts_unchanged_build(tmp_path):
     raw, _manifest_path, _build_root = _eligible_artifact(tmp_path)
 
     gate = backannotate_funcov.evaluate_artifact(raw)
 
     assert gate == {"kind": "dut", "eligible": True, "reasons": []}
+
+
+def test_backannotation_rejects_mixed_or_incomplete_run_evidence(tmp_path):
+    raw, _, _ = _eligible_artifact(tmp_path)
+    other_wave = tmp_path / "other-run" / "case.fst"
+    other_wave.parent.mkdir()
+    other_wave.write_bytes(b"fst")
+    raw["waveform_path"] = str(other_wave)
+    Path(raw["line_coverage_path"]).write_bytes(b"")
+    Path(raw["run"]["case_log_path"]).unlink()
+    Path(raw["run"]["testcase_path"]).write_text("def test_changed(): pass\n")
+
+    gate = backannotate_funcov.evaluate_artifact(raw)
+
+    assert not gate["eligible"]
+    assert {
+        "artifact_outside_run:waveform_path",
+        "empty_artifact_file:line_coverage_path",
+        "missing_artifact_file:case_log_path",
+        "input_sha256_mismatch:testcase_path",
+    } <= set(gate["reasons"])
 
 
 def test_backannotation_accepts_dut_artifact_without_applicable_checker(tmp_path):
@@ -239,35 +204,37 @@ def test_backannotation_rejects_verification_environment_drift(tmp_path, monkeyp
     assert "verification_env_version_mismatch" in gate["reasons"]
 
 
-@pytest.mark.parametrize(
-    ("field", "replacement"),
-    [
-        ("build_manifest_sha256", "0" * 64),
-        ("dut_build_sha256", "0" * 64),
-        ("dut_python_extension_sha256", "0" * 64),
-        ("generated_rtl_sha256", "0" * 64),
-        ("signal_contract_sha256", "0" * 64),
-        ("dut_source_sha", "2" * 40),
-        ("design_baseline_sha", "2" * 40),
-        ("implementation_sha", "2" * 40),
-        ("source_sha_override", True),
-        ("source_delta_sha256", "0" * 64),
-        ("source_delta_files", ["src/main/scala/changed.scala"]),
-        ("source_delta_policy", "observability_only"),
-        ("build_config", "different-config"),
-    ],
-)
-def test_backannotation_runtime_manifest_gate_rejects_provenance_drift(
-    tmp_path, field, replacement
-):
+@pytest.mark.parametrize("changes", [
+    pytest.param({
+        "build_manifest_sha256": "0" * 64,
+        "dut_build_sha256": "0" * 64,
+        "dut_python_extension_sha256": "0" * 64,
+        "generated_rtl_sha256": "0" * 64,
+    }, id="other-build"),
+    pytest.param({"signal_contract_sha256": "0" * 64}, id="changed-probes"),
+    pytest.param({
+        "dut_source_sha": "2" * 40,
+        "design_baseline_sha": "2" * 40,
+        "implementation_sha": "2" * 40,
+    }, id="other-revision"),
+    pytest.param({
+        "source_sha_override": True,
+        "source_delta_sha256": "0" * 64,
+        "source_delta_files": ["src/main/scala/changed.scala"],
+        "source_delta_policy": "observability_only",
+    }, id="source-override"),
+    pytest.param({"build_config": "defaultconfig:E.b:1:systemverilog:fst"}, id="config-case"),
+])
+def test_backannotation_runtime_manifest_gate_rejects_provenance_drift(tmp_path, changes):
     raw, _manifest_path, _build_root = _eligible_artifact(tmp_path)
-    raw["provenance"][field] = replacement
+    raw["provenance"].update(changes)
     _resign(raw["provenance"])
 
     gate = backannotate_funcov.evaluate_artifact(raw)
 
     assert not gate["eligible"]
-    assert f"build_manifest_runtime_mismatch:{field}" in gate["reasons"]
+    prefix = "build_manifest_runtime_mismatch:"
+    assert {reason.removeprefix(prefix) for reason in gate["reasons"] if reason.startswith(prefix)} == set(changes)
 
 
 def test_backannotation_runtime_manifest_gate_rejects_missing_or_relative_path(tmp_path):

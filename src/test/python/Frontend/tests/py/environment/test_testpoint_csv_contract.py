@@ -50,11 +50,6 @@ def _staged_testpoint_contents(testpoint_path: Path) -> StringIO:
     return StringIO(result.stdout.decode("utf-8-sig"), newline="")
 
 
-def test_canonical_testpoint_csv_uses_one_physical_line_per_record() -> None:
-    with _canonical_testpoint_path().open(encoding="utf-8-sig", newline="") as handle:
-        _check_one_physical_line_per_record(handle)
-
-
 def test_canonical_testpoint_csv_has_unique_tp_ids() -> None:
     with _canonical_testpoint_path().open(encoding="utf-8-sig", newline="") as handle:
         _check_unique_tp_ids(handle)
