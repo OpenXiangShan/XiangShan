@@ -92,6 +92,29 @@ SIM_TOP_OUT = $(SIM_TOP_V)
 endif
 
 # JVM memory configurations
+# LOW_MEM=1: aggressive preset targeting hosts with <16 GiB RAM.
+#            8G for elaboration, 4G for mill etc..
+# LOW_MEM=2: moderate preset targeting hosts with <32 GiB RAM.
+#            12G for elaboration, 6G for mill etc..
+# NOTE: these options does not affect verilator/gsim compilation, it doesn't even have a noticeable effect on JVM performance.
+# More memory or swap space might be still necessary.
+LOW_MEM ?= 0
+ifeq ($(LOW_MEM),1)
+JVM_XMX ?= 8G
+LOW_MEM_JAVA_OPTIONS = -Xmx4g -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=20
+else ifeq ($(LOW_MEM),2)
+JVM_XMX ?= 12G
+LOW_MEM_JAVA_OPTIONS = -Xmx6g -XX:MinHeapFreeRatio=20 -XX:MaxHeapFreeRatio=40
+else ifneq ($(strip $(filter-out 0,$(LOW_MEM))),)
+$(error Unsupported LOW_MEM '$(LOW_MEM)': use 0 (default), 1 (aggressive), or 2 (moderate))
+endif
+
+ifneq ($(filter 1 2,$(LOW_MEM)),)
+override JAVA_TOOL_OPTIONS := $(strip $(JAVA_TOOL_OPTIONS) $(LOW_MEM_JAVA_OPTIONS)) \
+                             -XX:+UseSerialGC -XX:NewRatio=4 -XX:-ShrinkHeapInSteps
+export JAVA_TOOL_OPTIONS
+endif
+
 JVM_XMX ?= 40G
 JVM_XSS ?= 256m
 
