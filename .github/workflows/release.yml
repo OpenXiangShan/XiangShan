@@ -6,12 +6,35 @@ on:
   pull_request:
     branches: [ kunminghu-v2 ]
 
+# Keep only the latest run for a PR; push runs remain independent.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   NOOP_HOME: ${{ github.workspace }}
   UNITYCHIP_ENV: /nfs/home/share/ci-workloads/unitychip
 
 jobs:
+  changes:
+    name: Changes Detection
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    outputs:
+      release_docker: ${{ steps.filter.outputs.release_docker }}
+      release_xspdb: ${{ steps.filter.outputs.release_xspdb }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dorny/paths-filter@v4
+        id: filter
+        with:
+          predicate-quantifier: 'some'
+          filters: .github/filters.yaml
+
   build-xsdev-image:
+    needs: changes
+    if: ${{ needs.changes.outputs.release_docker == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -50,6 +73,8 @@ jobs:
           labels: ${{ steps.metadata.outputs.labels }}
 
   build-xspdb:
+    needs: changes
+    if: ${{ needs.changes.outputs.release_xspdb == 'true' }}
     runs-on:
       - builder
       - open # use open servers only, keep node servers for emu jobs

@@ -1,13 +1,94 @@
-core:
-  - "!.github/ISSUE_TEMPLATE/**"
-  - "!.github/CODEOWNERS"
-  - "!.github/filters.yaml"
-  - "!.github/workflows/nightly.yml"
-  - "!.github/workflows/perf-template.yml"
-  - "!.github/workflows/perf-v2.yml"
-  - "!.github/workflows/perf-v3.yml"
-  - "!.github/workflows/format.yml"
-  - "!.gitignore"
-  - "!**/*.md"
-  - "!LICENSE"
-  - "!images/**"
+# Build definitions shared by the v2 CI jobs.
+build: &build
+  - ".github/filters.yaml"
+  - ".gitmodules"
+  - ".mill-version"
+  - "build.sc"
+  - "build.sbt"
+  - "project/**"
+  - "Makefile"
+  - "Makefile.test"
+  - "scripts/Makefile.docker"
+  - "scripts/Makefile.pdb"
+  - "scripts/vlsi_mem_gen"
+  - "scripts/gen_sep_mem.sh"
+  - "src/main/scala/device/standalone/standalone_device.mk"
+
+sources: &sources
+  - *build
+  - "src/**"
+  - "macros/**"
+  - "rocket-chip"
+  - "difftest"
+  - "huancun"
+  - "fudian"
+  - "utility"
+  - "yunsuan"
+  - "coupledL2"
+  - "openLLC"
+  - "ChiselAIA"
+  - "ChiselIOPMP"
+  - "ready-to-run"
+
+simulation: &simulation
+  - *sources
+  - "scripts/xiangshan.py"
+  - "scripts/requirements.txt"
+
+docker: &docker
+  - *build
+  - "Dockerfile"
+  - ".dockerignore"
+
+# Basics, performance, CHI, MC and SIMV remain in emu.yml.
+emu: &emu
+  - *simulation
+  - ".github/workflows/emu.yml"
+
+check_verilog:
+  - *emu
+  - ".github/workflows/check_verilog.py"
+  - ".github/workflows/check-usage.sh"
+
+check_docker:
+  - *sources
+  - *docker
+  - ".github/workflows/emu.yml"
+
+check_submodules:
+  - ".github/filters.yaml"
+  - ".github/workflows/emu.yml"
+  - ".gitmodules"
+  - "rocket-chip"
+  - "difftest"
+  - "ready-to-run"
+  - "huancun"
+  - "fudian"
+  - "utility"
+  - "yunsuan"
+  - "coupledL2"
+  - "openLLC"
+  - "ChiselAIA"
+  - "ChiselIOPMP"
+
+check_format:
+  - *build
+  - "src/**/*.scala"
+  - "macros/**/*.scala"
+  - ".scalafmt.conf"
+  - ".github/workflows/emu.yml"
+
+upload_artifacts:
+  - *sources
+  - ".github/workflows/emu.yml"
+
+release_docker:
+  - *docker
+  - ".github/workflows/release.yml"
+
+release_xspdb:
+  - *sources
+  - "scripts/xspdb/**"
+  - "scripts/pdb-run.py"
+  - "scripts/Makefile.pdb-package"
+  - ".github/workflows/release.yml"
