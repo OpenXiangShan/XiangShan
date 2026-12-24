@@ -28,6 +28,7 @@ import freechips.rocketchip.tilelink._
 import xscache.coupledL2.{EnableL2DecoupledDownstreamCHI, L2ParamKey, L2ToL1PfCtrl, PrefetchCtrlFromCore}
 import xscache.chi.{CHIDataCheckKey, CHIIssue, CHIAddrWidthKey, CHIPoisonKey, DecoupledPortIO, NonSecureKey, PortIO}
 import xscache.coupledL2.CoupledL2
+import xscache.coupledL2.prefetch.PrefetchReceiverParams
 import xscache.common.BankBitsKey
 import system.HasSoCParameter
 import top.BusPerfMonitor
@@ -95,6 +96,14 @@ class L2TopInlined()(implicit p: Parameters) extends LazyModule
   val reri_extern_interrupt_source = IntSourceNode(IntSourcePortSimple(resources = reri.device.int))
 
   val l2cache = if (enableL2) {
+    val l2Params = coreParams.L2CacheParamsOpt.get
+    val defaultPrefetchers = l2Params.prefetch
+    // The L2 prefetch receiver is part of the general L1->L2 prefetch path, so
+    // provide it whenever an L1D exists, even without a hardware prefetcher.
+    val prefetchers = if (coreParams.dcacheParametersOpt.isDefined &&
+      !defaultPrefetchers.exists(_.isInstanceOf[PrefetchReceiverParams])) {
+      defaultPrefetchers :+ PrefetchReceiverParams()
+    } else defaultPrefetchers
     val sliceCoherentClientMap =
       if (coreParams.dcacheParametersOpt.exists(p => p.numMemChannels == 2 && p.channelSelByAddr) &&
           coreParams.L2NBanks % 2 == 0) {
@@ -103,10 +112,11 @@ class L2TopInlined()(implicit p: Parameters) extends LazyModule
         None
       }
     val config = new Config((_, _, _) => {
-      case L2ParamKey => coreParams.L2CacheParamsOpt.get.copy(
+      case L2ParamKey => l2Params.copy(
         hartId = p(XSCoreParamsKey).HartId,
         FPGAPlatform = debugOpts.FPGAPlatform,
         hasMbist = hasMbist,
+        prefetch = prefetchers,
         PrivateClintRange = if(UsePrivateClint) Some(TIMERRange) else None,
         sliceCoherentClientMap = sliceCoherentClientMap
       )
@@ -121,7 +131,7 @@ class L2TopInlined()(implicit p: Parameters) extends LazyModule
       case LogUtilsOptionsKey => p(LogUtilsOptionsKey)
       case PerfCounterOptionsKey => p(PerfCounterOptionsKey)
     })
-    Some(LazyModule(new CoupledL2()(new Config(config))))
+    Some(LazyModule(new CoupledL2(enableL3Prefetch = coreParams.prefetcher.nonEmpty)(new Config(config))))
   } else None
   val l2_binder = coreParams.L2CacheParamsOpt.map(_ => BankBinder(coreParams.L2NBanks, 64))
 
