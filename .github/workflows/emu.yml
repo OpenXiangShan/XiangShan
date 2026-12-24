@@ -508,8 +508,17 @@ jobs:
     continue-on-error: false
     timeout-minutes: 60
     name: Upload Artifacts
+    env:
+      COURSIER_CACHE: /github/home/.cache/coursier/v1
     steps:
       - uses: actions/checkout@v7
+      - name: Cache Coursier dependencies
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.COURSIER_CACHE }}
+          key: artifacts-uploading-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.mill-version', 'build.sc') }}
+          restore-keys: |
+            artifacts-uploading-deps-${{ runner.os }}-${{ runner.arch }}-
       - name: Initialize submodules
         run: |
           git config --global --add safe.directory ${GITHUB_WORKSPACE}
@@ -633,9 +642,18 @@ jobs:
     continue-on-error: true
     timeout-minutes: 900
     name: Check Format
+    env:
+      COURSIER_CACHE: /github/home/.cache/coursier/v1
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           submodules: 'recursive'
+      - name: Cache Coursier dependencies
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.COURSIER_CACHE }}
+          key: check-format-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.mill-version', 'build.sc', '.scalafmt.conf') }}
+          restore-keys: |
+            check-format-deps-${{ runner.os }}-${{ runner.arch }}-
       - run: make check-format
