@@ -34,6 +34,7 @@ import xiangshan.frontend.PrunedAddr
 import xiangshan.frontend.TopdownOverrideBundle
 import xiangshan.frontend.TopDownPipeline
 import xiangshan.frontend.bpu.abtb.AheadBtb
+import xiangshan.frontend.bpu.history.CallStackHistory
 import xiangshan.frontend.bpu.history.commonhr.CommonHR
 import xiangshan.frontend.bpu.history.commonhr.CommonHRMeta
 import xiangshan.frontend.bpu.history.phr.Phr
@@ -660,6 +661,22 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   commonHR.io.redirect.taken              := redirect.bits.taken
   commonHR.io.redirect.attribute          := redirect.bits.attribute
   commonHR.io.redirect.meta               := redirect.bits.meta.commonHRMeta
+
+  if (bpuParameters.scParameters.CshEnable) {
+    val csh = Module(new CallStackHistory)
+    csh.io.stageCtrl        := stageCtrl
+    csh.io.s1Prediction     := s1_prediction
+    csh.io.s2Prediction     := s2_prediction
+    csh.io.s3Prediction     := s3_prediction
+    csh.io.s1CondHits       := mbtb.io.s1_condHitMask
+    csh.io.s1Positions      := mbtb.io.s1_positions
+    csh.io.s2Override       := s2_override
+    csh.io.s3Override       := s3_override
+    csh.io.redirect         := commonHR.io.redirect
+    csh.io.redirectSnapshot := redirect.bits.meta.csh.get
+    sc.io.cshHistory.get    := csh.io.s0History
+    s3_redirectMeta.csh.get := csh.io.s3Snapshot
+  }
 
   // Power-on reset
   private val powerOnResetState = RegInit(true.B)
