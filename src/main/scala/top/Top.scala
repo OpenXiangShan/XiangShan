@@ -673,12 +673,14 @@ object TopMain extends App {
       Gateway.setConfig("U")
     }
 
-    val soc = if (config(SoCParamsKey).UseXSNoCTop)
-      DisableMonitors(p => LazyModule(new XSNoCTop()(p)))(config)
-    else
-      DisableMonitors(p => LazyModule(new XSTop()(p)))(config)
+    VerificationLayers.withEnabled(config(DebugOptionsKey).EnableXMR) {
+      val soc = if (config(SoCParamsKey).UseXSNoCTop)
+        DisableMonitors(p => LazyModule(new XSNoCTop()(p)))(config)
+      else
+        DisableMonitors(p => LazyModule(new XSTop()(p)))(config)
 
-    Generator.execute(firrtlOpts, soc.module, firtoolOpts)
+      Generator.execute(firrtlOpts, soc.module, firtoolOpts)
+    }
 
     // generate difftest bundles (w/o DifftestTopIO)
     if (enableDifftest) {

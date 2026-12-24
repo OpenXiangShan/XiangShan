@@ -1514,53 +1514,57 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
   val isFirstHitWrite = Constantin.createRecord(s"isFirstHitWrite$hartId")
   val tableName = s"LoadMissDB$hartId"
   val siteName = s"DcacheWrapper$hartId"
-  val loadMissTable = ChiselDB.createTable(tableName, new LoadMissEntry)
-  for( i <- 0 until LoadPipelineWidth){
-    val loadMissEntry = Wire(new LoadMissEntry)
-    val loadMissWriteEn =
-      (!ldu(i).io.lsu.resp.bits.replay && ldu(i).io.miss_req.fire) ||
-      (ldu(i).io.lsu.s2_first_hit && ldu(i).io.lsu.resp.valid && isFirstHitWrite.orR)
-    loadMissEntry.timeCnt := GTimer()
-    loadMissEntry.robIdx := ldu(i).io.lsu.resp.bits.debug_robIdx
-    loadMissEntry.paddr := ldu(i).io.miss_req.bits.addr
-    loadMissEntry.vaddr := ldu(i).io.miss_req.bits.vaddr
-    loadMissEntry.missState := OHToUInt(Cat(Seq(
-      ldu(i).io.miss_req.fire & ldu(i).io.miss_resp.merged,
-      ldu(i).io.miss_req.fire & !ldu(i).io.miss_resp.merged,
-      ldu(i).io.lsu.s2_first_hit && ldu(i).io.lsu.resp.valid
-    )))
-    loadMissTable.log(
-      data = loadMissEntry,
-      en = isWriteLoadMissTable.orR && loadMissWriteEn,
-      site = siteName,
-      clock = clock,
-      reset = reset
-    )
+  utility.VerificationLayers.db {
+    val loadMissTable = ChiselDB.createTable(tableName, new LoadMissEntry)
+    for( i <- 0 until LoadPipelineWidth){
+      val loadMissEntry = Wire(new LoadMissEntry)
+      val loadMissWriteEn =
+        (!ldu(i).io.lsu.resp.bits.replay && ldu(i).io.miss_req.fire) ||
+        (ldu(i).io.lsu.s2_first_hit && ldu(i).io.lsu.resp.valid && isFirstHitWrite.orR)
+      loadMissEntry.timeCnt := GTimer()
+      loadMissEntry.robIdx := ldu(i).io.lsu.resp.bits.debug_robIdx
+      loadMissEntry.paddr := ldu(i).io.miss_req.bits.addr
+      loadMissEntry.vaddr := ldu(i).io.miss_req.bits.vaddr
+      loadMissEntry.missState := OHToUInt(Cat(Seq(
+        ldu(i).io.miss_req.fire & ldu(i).io.miss_resp.merged,
+        ldu(i).io.miss_req.fire & !ldu(i).io.miss_resp.merged,
+        ldu(i).io.lsu.s2_first_hit && ldu(i).io.lsu.resp.valid
+      )))
+      loadMissTable.log(
+        data = loadMissEntry,
+        en = isWriteLoadMissTable.orR && loadMissWriteEn,
+        site = siteName,
+        clock = clock,
+        reset = reset
+      )
+    }
   }
 
   val isWriteLoadAccessTable = Constantin.createRecord(s"isWriteLoadAccessTable$hartId")
-  val loadAccessTable = ChiselDB.createTable(s"LoadAccessDB$hartId", new LoadAccessEntry)
-  for (i <- 0 until LoadPipelineWidth) {
-    val loadAccessEntry = Wire(new LoadAccessEntry)
-    loadAccessEntry.timeCnt := GTimer()
-    loadAccessEntry.robIdx := ldu(i).io.lsu.resp.bits.debug_robIdx
-    loadAccessEntry.paddr := ldu(i).io.miss_req.bits.addr
-    loadAccessEntry.vaddr := ldu(i).io.miss_req.bits.vaddr
-    loadAccessEntry.missState := OHToUInt(Cat(Seq(
-      ldu(i).io.miss_req.fire & ldu(i).io.miss_resp.merged,
-      ldu(i).io.miss_req.fire & !ldu(i).io.miss_resp.merged,
-      ldu(i).io.lsu.s2_first_hit && ldu(i).io.lsu.resp.valid
-    )))
-    loadAccessEntry.pred_way_num := ldu(i).io.lsu.debug_s2_pred_way_num
-    loadAccessEntry.real_way_num := ldu(i).io.lsu.debug_s2_real_way_num
-    loadAccessEntry.dm_way_num := ldu(i).io.lsu.debug_s2_dm_way_num
-    loadAccessTable.log(
-      data = loadAccessEntry,
-      en = isWriteLoadAccessTable.orR && ldu(i).io.lsu.resp.valid,
-      site = siteName + "_loadpipe" + i.toString,
-      clock = clock,
-      reset = reset
-    )
+  utility.VerificationLayers.db {
+    val loadAccessTable = ChiselDB.createTable(s"LoadAccessDB$hartId", new LoadAccessEntry)
+    for (i <- 0 until LoadPipelineWidth) {
+      val loadAccessEntry = Wire(new LoadAccessEntry)
+      loadAccessEntry.timeCnt := GTimer()
+      loadAccessEntry.robIdx := ldu(i).io.lsu.resp.bits.debug_robIdx
+      loadAccessEntry.paddr := ldu(i).io.miss_req.bits.addr
+      loadAccessEntry.vaddr := ldu(i).io.miss_req.bits.vaddr
+      loadAccessEntry.missState := OHToUInt(Cat(Seq(
+        ldu(i).io.miss_req.fire & ldu(i).io.miss_resp.merged,
+        ldu(i).io.miss_req.fire & !ldu(i).io.miss_resp.merged,
+        ldu(i).io.lsu.s2_first_hit && ldu(i).io.lsu.resp.valid
+      )))
+      loadAccessEntry.pred_way_num := ldu(i).io.lsu.debug_s2_pred_way_num
+      loadAccessEntry.real_way_num := ldu(i).io.lsu.debug_s2_real_way_num
+      loadAccessEntry.dm_way_num := ldu(i).io.lsu.debug_s2_dm_way_num
+      loadAccessTable.log(
+        data = loadAccessEntry,
+        en = isWriteLoadAccessTable.orR && ldu(i).io.lsu.resp.valid,
+        site = siteName + "_loadpipe" + i.toString,
+        clock = clock,
+        reset = reset
+      )
+    }
   }
 
   //----------------------------------------

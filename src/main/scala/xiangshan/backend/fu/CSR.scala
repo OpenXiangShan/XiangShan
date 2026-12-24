@@ -51,8 +51,6 @@ class VpuCsrIO(implicit p: Parameters) extends XSBundle {
   val vstart = Input(Vstart())
   val vxrm = Input(UInt(2.W))
 
-  val diffVl = Option.when(backendParams.basicDebugEn)(Output(Vl()))
-
   val setVstart = Output(Valid(UInt(XLEN.W)))
   val setVtype = Output(Valid(UInt(XLEN.W)))
   val setVxsat = Output(Bool())
@@ -84,9 +82,6 @@ class CSRFileIO(implicit p: Parameters) extends XSBundle with HasSoCParameter {
   val robDeqPtr = Input(new RobPtr)
   val icountEvent = Input(Valid(new IcountEvent))
   val icountResponse = Output(new IcountResponse)
-  // Observation-only handshake: publish a latter trap after the former retires.
-  val diffCommitForTrap = Option.when(env.EnableDifftest || env.AlwaysBasicDiff)(Input(Bool()))
-  val diffArchEvent = Option.when(env.EnableDifftest || env.AlwaysBasicDiff)(Output(Valid(Bool())))
   // to ROB
   val trapTarget = Output(new TargetPCBundle)
   val interruptState = Output(new InterruptState)

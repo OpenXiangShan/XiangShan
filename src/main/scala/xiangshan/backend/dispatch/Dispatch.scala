@@ -781,30 +781,32 @@ class Dispatch(implicit p: Parameters) extends XSModule with HasPerfEvents {
   }
 
   // StoreSet ChiselDB trace
-  val storeSetPredHartId = p(XSCoreParamsKey).HartId
-  val storeSetPredTable = ChiselDB.createTable(s"StoreSetPredDB$storeSetPredHartId", new StoreSetPredDBEntry, basicDB = false)
-  for (i <- 0 until RenameWidth) {
-    val storeSetPredEntry = Wire(new StoreSetPredDBEntry)
-    storeSetPredEntry.timeCnt := GTimer()
-    storeSetPredEntry.robIdx := updatedUop(i).robIdx.value
-    storeSetPredEntry.foldPc := updatedUop(i).debug
-      .map(debug => XORFold(debug.pc(VAddrBits - 1, 1), MemPredPCWidth))
-      .getOrElse(0.U(MemPredPCWidth.W))
-    storeSetPredEntry.isStore := isStore(i)
-    storeSetPredEntry.ssid := updatedUop(i).ssid
-    storeSetPredEntry.ssitStrict := fromRename(i).bits.loadWaitStrict
-    storeSetPredEntry.lfstShouldWait := io.lfst.resp(i).bits.shouldWait
-    storeSetPredEntry.lfstNotIssuedStoreGt1 := io.lfst.resp(i).bits.perfNotIssuedStoreGt1
-    storeSetPredEntry.finalLoadWaitBit := fromRenameUpdate(i).bits.loadWaitBit
-    storeSetPredEntry.finalLoadWaitStrict := fromRenameUpdate(i).bits.loadWaitStrict
+  utility.VerificationLayers.db {
+    val storeSetPredHartId = p(XSCoreParamsKey).HartId
+    val storeSetPredTable = ChiselDB.createTable(s"StoreSetPredDB$storeSetPredHartId", new StoreSetPredDBEntry, basicDB = false)
+    for (i <- 0 until RenameWidth) {
+      val storeSetPredEntry = Wire(new StoreSetPredDBEntry)
+      storeSetPredEntry.timeCnt := GTimer()
+      storeSetPredEntry.robIdx := updatedUop(i).robIdx.value
+      storeSetPredEntry.foldPc := updatedUop(i).debug
+        .map(debug => XORFold(debug.pc(VAddrBits - 1, 1), MemPredPCWidth))
+        .getOrElse(0.U(MemPredPCWidth.W))
+      storeSetPredEntry.isStore := isStore(i)
+      storeSetPredEntry.ssid := updatedUop(i).ssid
+      storeSetPredEntry.ssitStrict := fromRename(i).bits.loadWaitStrict
+      storeSetPredEntry.lfstShouldWait := io.lfst.resp(i).bits.shouldWait
+      storeSetPredEntry.lfstNotIssuedStoreGt1 := io.lfst.resp(i).bits.perfNotIssuedStoreGt1
+      storeSetPredEntry.finalLoadWaitBit := fromRenameUpdate(i).bits.loadWaitBit
+      storeSetPredEntry.finalLoadWaitStrict := fromRenameUpdate(i).bits.loadWaitStrict
 
-    storeSetPredTable.log(
-      data = storeSetPredEntry,
-      en = fromRename(i).fire && updatedUop(i).storeSetHit,
-      site = s"Dispatch$storeSetPredHartId",
-      clock = clock,
-      reset = reset
-    )
+      storeSetPredTable.log(
+        data = storeSetPredEntry,
+        en = fromRename(i).fire && updatedUop(i).storeSetHit,
+        site = s"Dispatch$storeSetPredHartId",
+        clock = clock,
+        reset = reset
+      )
+    }
   }
 
   // store set perf count

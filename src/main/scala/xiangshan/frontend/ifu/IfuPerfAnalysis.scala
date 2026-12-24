@@ -133,42 +133,44 @@ class IfuPerfAnalysis(implicit p: Parameters) extends IfuModule {
   private val hartId                     = p(XSCoreParamsKey).HartId
   private val isWriteFetchToIBufferTable = Constantin.createRecord(s"isWriteFetchToIBufferTable$hartId")
   private val isWriteIfuWbToFtqTable     = Constantin.createRecord(s"isWriteIfuWbToFtqTable$hartId")
-  private val fetchToIBufferTable        = ChiselDB.createTable(s"FetchToIBuffer$hartId", new FetchToIBufferDB)
-  private val ifuWbToFtqTable            = ChiselDB.createTable(s"IfuWbToFtq$hartId", new IfuWbToFtqDB)
+  utility.VerificationLayers.db {
+    val fetchToIBufferTable = ChiselDB.createTable(s"FetchToIBuffer$hartId", new FetchToIBufferDB)
+    val ifuWbToFtqTable     = ChiselDB.createTable(s"IfuWbToFtq$hartId", new IfuWbToFtqDB)
 
-  private val fetchIBufferDumpData = Wire(new FetchToIBufferDB)
-  fetchIBufferDumpData.startAddr(0) := toIBufferInfo.startVAddr(0)
-  fetchIBufferDumpData.startAddr(1) := toIBufferInfo.startVAddr(1)
-  fetchIBufferDumpData.instrCount   := PopCount(toIBufferInfo.enqEnable)
-  fetchIBufferDumpData.exception    := ibufferFire && s3_icachePerfInfo.except
-  fetchIBufferDumpData.isCacheHit   := ibufferFire && s3_icachePerfInfo.hit
+    val fetchIBufferDumpData = Wire(new FetchToIBufferDB)
+    fetchIBufferDumpData.startAddr(0) := toIBufferInfo.startVAddr(0)
+    fetchIBufferDumpData.startAddr(1) := toIBufferInfo.startVAddr(1)
+    fetchIBufferDumpData.instrCount   := PopCount(toIBufferInfo.enqEnable)
+    fetchIBufferDumpData.exception    := ibufferFire && s3_icachePerfInfo.except
+    fetchIBufferDumpData.isCacheHit   := ibufferFire && s3_icachePerfInfo.hit
 
-  private val ifuWbToFtqDumpData = Wire(new IfuWbToFtqDB)
-  for (i <- 0 until FetchPorts) {
-    ifuWbToFtqDumpData.startAddr(i) := checkPerfInfo.startVAddr(i)
+    val ifuWbToFtqDumpData = Wire(new IfuWbToFtqDB)
+    for (i <- 0 until FetchPorts) {
+      ifuWbToFtqDumpData.startAddr(i) := checkPerfInfo.startVAddr(i)
+    }
+    ifuWbToFtqDumpData.isMispred         := checkPerfInfo.misPred
+    ifuWbToFtqDumpData.misId             := checkPerfInfo.selectBlock
+    ifuWbToFtqDumpData.misPredOffset     := checkPerfInfo.misEndOffset
+    ifuWbToFtqDumpData.checkJalFault     := checkJalFault(0) | checkJalFault(1)
+    ifuWbToFtqDumpData.checkJalrFault    := checkJalrFault(0) | checkJalrFault(1)
+    ifuWbToFtqDumpData.checkRetFault     := checkRetFault(0) | checkRetFault(1)
+    ifuWbToFtqDumpData.checkNotCFIFault  := checkNotCFIFault(0) | checkNotCFIFault(1)
+    ifuWbToFtqDumpData.checkInvalidTaken := checkInvalidTaken(0) | checkInvalidTaken(1)
+    ifuWbToFtqDumpData.checkTargetFault  := false.B
+
+    fetchToIBufferTable.log(
+      data = fetchIBufferDumpData,
+      en = isWriteFetchToIBufferTable.orR && ibufferFire,
+      site = "IFU" + p(XSCoreParamsKey).HartId.toString,
+      clock = clock,
+      reset = reset
+    )
+    ifuWbToFtqTable.log(
+      data = ifuWbToFtqDumpData,
+      en = isWriteIfuWbToFtqTable.orR && checkFetchValid(0) | checkFetchValid(1),
+      site = "IFU" + p(XSCoreParamsKey).HartId.toString,
+      clock = clock,
+      reset = reset
+    )
   }
-  ifuWbToFtqDumpData.isMispred         := checkPerfInfo.misPred
-  ifuWbToFtqDumpData.misId             := checkPerfInfo.selectBlock
-  ifuWbToFtqDumpData.misPredOffset     := checkPerfInfo.misEndOffset
-  ifuWbToFtqDumpData.checkJalFault     := checkJalFault(0) | checkJalFault(1)
-  ifuWbToFtqDumpData.checkJalrFault    := checkJalrFault(0) | checkJalrFault(1)
-  ifuWbToFtqDumpData.checkRetFault     := checkRetFault(0) | checkRetFault(1)
-  ifuWbToFtqDumpData.checkNotCFIFault  := checkNotCFIFault(0) | checkNotCFIFault(1)
-  ifuWbToFtqDumpData.checkInvalidTaken := checkInvalidTaken(0) | checkInvalidTaken(1)
-  ifuWbToFtqDumpData.checkTargetFault  := false.B
-
-  fetchToIBufferTable.log(
-    data = fetchIBufferDumpData,
-    en = isWriteFetchToIBufferTable.orR && ibufferFire,
-    site = "IFU" + p(XSCoreParamsKey).HartId.toString,
-    clock = clock,
-    reset = reset
-  )
-  ifuWbToFtqTable.log(
-    data = ifuWbToFtqDumpData,
-    en = isWriteIfuWbToFtqTable.orR && checkFetchValid(0) | checkFetchValid(1),
-    site = "IFU" + p(XSCoreParamsKey).HartId.toString,
-    clock = clock,
-    reset = reset
-  )
 }

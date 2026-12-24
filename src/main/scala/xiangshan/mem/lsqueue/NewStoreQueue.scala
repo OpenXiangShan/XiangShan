@@ -1422,15 +1422,17 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
     if(debugEn) {
       val deqCanDoCbo = deqCtrlEntries.head.allValid && !deqCtrlEntries.head.hasException && deqCtrlEntries.head.isCbo
       val diffStore = io.diffStore.get
-      // commit cbo.inval to difftest
-      val cmoInvalEvent = DifftestModule(new DiffCMOInvalEvent)
-      cmoInvalEvent.coreid := io.hartId
-      cmoInvalEvent.valid  := io.writeBack.fire && deqCanDoCbo && isCboInval(deqDataEntries.head.cboType)
-      // Use the cache-block base address as the refill checker lookup key.
-      cmoInvalEvent.addr   := Cat(
-        deqDataEntries.head.paddr(PAddrBits - 1, DCacheLineOffset),
-        0.U(DCacheLineOffset.W)
-      )
+      utility.VerificationLayers.diff {
+        // commit cbo.inval to difftest
+        val cmoInvalEvent = DifftestModule(new DiffCMOInvalEvent)
+        cmoInvalEvent.coreid := io.hartId
+        cmoInvalEvent.valid  := io.writeBack.fire && deqCanDoCbo && isCboInval(deqDataEntries.head.cboType)
+        // Use the cache-block base address as the refill checker lookup key.
+        cmoInvalEvent.addr   := Cat(
+          deqDataEntries.head.paddr(PAddrBits - 1, DCacheLineOffset),
+          0.U(DCacheLineOffset.W)
+        )
+      }
 
       // DiffStoreEvent happens when rdataPtr moves.
       // That is, pmsStore enter dataBuffer or ncStore enter Ubuffer

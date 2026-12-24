@@ -430,21 +430,23 @@ class MicroTage(implicit p: Parameters) extends BasePredictor with HasMicroTageP
     )
   )
 
-  private val utageTrace = Wire(Valid(new MicroTageTrace))
-  utageTrace.valid                 := t1_fire && t1_useMicroTage
-  utageTrace.bits.startVAddr       := t1_trainStartPc.toUInt
-  utageTrace.bits.hasHitMisPred    := (t1_hasHitMisPredVec.asUInt.orR)
-  utageTrace.bits.missHitMisPred   := (t1_missHitMisPredVec.asUInt.orR)
-  utageTrace.bits.hasHitMisPredBr  := t1_hasHitMisPredEntry
-  utageTrace.bits.missHitMisPredBr := t1_missHitMisPredEntry
-  utageTrace.bits.setIdx           := t1_trainIdx
-  utageTrace.bits.branches         := t1_trainResult
+  utility.VerificationLayers.db {
+    val utageTrace = Wire(Valid(new MicroTageTrace))
+    utageTrace.valid                 := t1_fire && t1_useMicroTage
+    utageTrace.bits.startVAddr       := t1_trainStartPc.toUInt
+    utageTrace.bits.hasHitMisPred    := (t1_hasHitMisPredVec.asUInt.orR)
+    utageTrace.bits.missHitMisPred   := (t1_missHitMisPredVec.asUInt.orR)
+    utageTrace.bits.hasHitMisPredBr  := t1_hasHitMisPredEntry
+    utageTrace.bits.missHitMisPredBr := t1_missHitMisPredEntry
+    utageTrace.bits.setIdx           := t1_trainIdx
+    utageTrace.bits.branches         := t1_trainResult
 
-  private val utageTraceDBTables = ChiselDB.createTable(s"microTageTrace", new MicroTageTrace, EnableTraceAndDebug)
-  utageTraceDBTables.log(
-    data = utageTrace.bits,
-    en = t1_fire && utageTrace.valid,
-    clock = clock,
-    reset = reset
-  )
+    val utageTraceDBTables = ChiselDB.createTable(s"microTageTrace", new MicroTageTrace, EnableTraceAndDebug)
+    utageTraceDBTables.log(
+      data = utageTrace.bits,
+      en = t1_fire && utageTrace.valid,
+      clock = clock,
+      reset = reset
+    )
+  }
 }

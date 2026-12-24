@@ -160,6 +160,11 @@ class DiffRatStateBuffer(implicit p: Parameters) extends XSModule {
 }
 
 object DiffRatStateBuffer {
+  class Commits(implicit p: Parameters) extends XSBundle {
+    val newest = Valid(new RobPtr)
+    val slots = Vec(CommitWidth, Valid(new RobPtr))
+  }
+
   class In(params: DiffRatStateParams)(implicit p: Parameters) extends XSBundle {
     // Rename RAT base state.
     val diffRatBase = Input(new DiffRatState(params))

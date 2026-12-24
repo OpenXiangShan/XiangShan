@@ -643,38 +643,40 @@ class SramedDataArray(implicit p: Parameters) extends AbstractBankedDataArray {
     }
   }
 
-  val tableName =  "BankConflict" + p(XSCoreParamsKey).HartId.toString
-  val siteName = "BankedDataArray" + p(XSCoreParamsKey).HartId.toString
-  val bankConflictTable = ChiselDB.createTable(tableName, new BankConflictDB)
-  val bankConflictData = Wire(new BankConflictDB)
-  for (i <- 0 until LoadPipelineWidth) {
-    bankConflictData.set_index(i) := set_addrs(i)
-    bankConflictData.addr(i) := io.read(i).bits.addr
-  }
-
-  // FIXME: rr_bank_conflict(0)(1) no generalization
-  when(rr_bank_conflict(0)(1)) {
-    (0 until (VLEN/DCacheSRAMRowBits)).map(i => {
-      bankConflictData.bank_index(i) := bank_addrs(0)(i)
-    })
-    bankConflictData.way_index  := OHToUInt(way_en(0))
-    bankConflictData.fake_rr_bank_conflict := set_addrs(0) === set_addrs(1) && div_addrs(0) === div_addrs(1)
-  }.otherwise {
-    (0 until (VLEN/DCacheSRAMRowBits)).map(i => {
-      bankConflictData.bank_index(i) := 0.U
-    })
-    bankConflictData.way_index := 0.U
-    bankConflictData.fake_rr_bank_conflict := false.B
-  }
-
   val isWriteBankConflictTable = Constantin.createRecord(s"isWriteBankConflictTable${p(XSCoreParamsKey).HartId}")
-  bankConflictTable.log(
-    data = bankConflictData,
-    en = isWriteBankConflictTable.orR && rr_bank_conflict(0)(1),
-    site = siteName,
-    clock = clock,
-    reset = reset
-  )
+  utility.VerificationLayers.db {
+    val tableName =  "BankConflict" + p(XSCoreParamsKey).HartId.toString
+    val siteName = "BankedDataArray" + p(XSCoreParamsKey).HartId.toString
+    val bankConflictTable = ChiselDB.createTable(tableName, new BankConflictDB)
+    val bankConflictData = Wire(new BankConflictDB)
+    for (i <- 0 until LoadPipelineWidth) {
+      bankConflictData.set_index(i) := set_addrs(i)
+      bankConflictData.addr(i) := io.read(i).bits.addr
+    }
+
+    // FIXME: rr_bank_conflict(0)(1) no generalization
+    when(rr_bank_conflict(0)(1)) {
+      (0 until (VLEN/DCacheSRAMRowBits)).map(i => {
+        bankConflictData.bank_index(i) := bank_addrs(0)(i)
+      })
+      bankConflictData.way_index  := OHToUInt(way_en(0))
+      bankConflictData.fake_rr_bank_conflict := set_addrs(0) === set_addrs(1) && div_addrs(0) === div_addrs(1)
+    }.otherwise {
+      (0 until (VLEN/DCacheSRAMRowBits)).map(i => {
+        bankConflictData.bank_index(i) := 0.U
+      })
+      bankConflictData.way_index := 0.U
+      bankConflictData.fake_rr_bank_conflict := false.B
+    }
+
+    bankConflictTable.log(
+      data = bankConflictData,
+      en = isWriteBankConflictTable.orR && rr_bank_conflict(0)(1),
+      site = siteName,
+      clock = clock,
+      reset = reset
+    )
+  }
 
   (1 until LoadPipelineWidth).foreach(y => (0 until y).foreach(x =>
     XSPerfAccumulate(s"data_array_fake_rr_bank_conflict_${x}_${y}", rr_bank_conflict(x)(y) && set_addrs(x)===set_addrs(y) && div_addrs(x) === div_addrs(y))
@@ -981,38 +983,40 @@ class BankedDataArray(implicit p: Parameters) extends AbstractBankedDataArray {
     }
   }
 
-  val tableName = "BankConflict" + p(XSCoreParamsKey).HartId.toString
-  val siteName = "BankedDataArray" + p(XSCoreParamsKey).HartId.toString
-  val bankConflictTable = ChiselDB.createTable(tableName, new BankConflictDB)
-  val bankConflictData = Wire(new BankConflictDB)
-  for (i <- 0 until LoadPipelineWidth) {
-    bankConflictData.set_index(i) := set_addrs(i)
-    bankConflictData.addr(i) := io.read(i).bits.addr
-  }
-
-  // FIXME: rr_bank_conflict(0)(1) no generalization
-  when(rr_bank_conflict(0)(1)) {
-    (0 until (VLEN/DCacheSRAMRowBits)).map(i => {
-      bankConflictData.bank_index(i) := bank_addrs(0)(i)
-    })
-    bankConflictData.way_index := OHToUInt(way_en(0))
-    bankConflictData.fake_rr_bank_conflict := set_addrs(0) === set_addrs(1) && div_addrs(0) === div_addrs(1)
-  }.otherwise {
-    (0 until (VLEN/DCacheSRAMRowBits)).map(i => {
-      bankConflictData.bank_index(i) := 0.U
-    })
-    bankConflictData.way_index := 0.U
-    bankConflictData.fake_rr_bank_conflict := false.B
-  }
-
   val isWriteBankConflictTable = Constantin.createRecord(s"isWriteBankConflictTable${p(XSCoreParamsKey).HartId}")
-  bankConflictTable.log(
-    data = bankConflictData,
-    en = isWriteBankConflictTable.orR && rr_bank_conflict(0)(1),
-    site = siteName,
-    clock = clock,
-    reset = reset
-  )
+  utility.VerificationLayers.db {
+    val tableName = "BankConflict" + p(XSCoreParamsKey).HartId.toString
+    val siteName = "BankedDataArray" + p(XSCoreParamsKey).HartId.toString
+    val bankConflictTable = ChiselDB.createTable(tableName, new BankConflictDB)
+    val bankConflictData = Wire(new BankConflictDB)
+    for (i <- 0 until LoadPipelineWidth) {
+      bankConflictData.set_index(i) := set_addrs(i)
+      bankConflictData.addr(i) := io.read(i).bits.addr
+    }
+
+    // FIXME: rr_bank_conflict(0)(1) no generalization
+    when(rr_bank_conflict(0)(1)) {
+      (0 until (VLEN/DCacheSRAMRowBits)).map(i => {
+        bankConflictData.bank_index(i) := bank_addrs(0)(i)
+      })
+      bankConflictData.way_index := OHToUInt(way_en(0))
+      bankConflictData.fake_rr_bank_conflict := set_addrs(0) === set_addrs(1) && div_addrs(0) === div_addrs(1)
+    }.otherwise {
+      (0 until (VLEN/DCacheSRAMRowBits)).map(i => {
+        bankConflictData.bank_index(i) := 0.U
+      })
+      bankConflictData.way_index := 0.U
+      bankConflictData.fake_rr_bank_conflict := false.B
+    }
+
+    bankConflictTable.log(
+      data = bankConflictData,
+      en = isWriteBankConflictTable.orR && rr_bank_conflict(0)(1),
+      site = siteName,
+      clock = clock,
+      reset = reset
+    )
+  }
 
   (1 until LoadPipelineWidth).foreach(y => (0 until y).foreach(x =>
     XSPerfAccumulate(s"data_array_fake_rr_bank_conflict_${x}_${y}", rr_bank_conflict(x)(y) && set_addrs(x) === set_addrs(y) && div_addrs(x) === div_addrs(y))

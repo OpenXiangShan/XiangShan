@@ -1360,7 +1360,6 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   val debug_lqIdx = Reg(Vec(RobSize, Vec(2, new LqPtr)))
   val debug_sqIdx = Reg(Vec(RobSize, Vec(2, new SqPtr)))
   val debug_exuData = Reg(Vec(RobSize, Vec(2, UInt(XLEN.W))))
-  val debug_lsInfo = RegInit(VecInit(Seq.fill(RobSize)(DebugLsInfo.init)))
   val debug_lsTopdownInfo = RegInit(VecInit(Seq.fill(RobSize)(LsTopdownInfo.init)))
   val debug_lqIdxValid = RegInit(VecInit.fill(RobSize)(VecInit(Seq.fill(2)(false.B))))
   val debug_lsIssued = RegInit(VecInit.fill(RobSize)(false.B))
@@ -1426,7 +1425,6 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
         enqHalfWritten(enqIndex)(subIndex) := true.B
       }
       when(enqUop.firstUop && !hasEarlierEntryReset) {
-        debug_lsInfo(enqIndex) := DebugLsInfo.init
         debug_lsTopdownInfo(enqIndex) := LsTopdownInfo.init
         debug_lsIssued(enqIndex) := false.B
       }
@@ -2128,181 +2126,175 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   // connect rolling outside
   out.debugRolling.robTrueCommit := ifCommitReg(trueCommitCnt)
 
-  // log when writeback
-  if (!env.FPGAPlatform) {
-    val instTableName = "InstTable" + p(XSCoreParamsKey).HartId.toString
-    val instSiteName = "Rob" + p(XSCoreParamsKey).HartId.toString
-    val debug_instTable = ChiselDB.createTable(instTableName, new InstInfoEntry, basicDB = true)
-
-    // Load/store pipeline observations.
-    for (i <- 0 until (LduCnt + StaCnt)) {
-      debug_lsInfo(in.debug_ls.debugLsInfo(i).s1_robIdx).s1SignalEnable(in.debug_ls.debugLsInfo(i))
-      debug_lsInfo(in.debug_ls.debugLsInfo(i).s2_robIdx).s2SignalEnable(in.debug_ls.debugLsInfo(i))
-      debug_lsInfo(in.debug_ls.debugLsInfo(i).s3_robIdx).s3SignalEnable(in.debug_ls.debugLsInfo(i))
+  utility.VerificationLayers.db {
+    val debug_lsInfo = RegInit(VecInit(Seq.fill(RobSize)(DebugLsInfo.init)))
+    // All first uops targeting the same entry clear it to the same value.
+    for ((fire, req) <- enqFirstUopFireVec.zip(in.enq.req)) {
+      when(fire) { debug_lsInfo(req.bits.robIdx.value) := DebugLsInfo.init }
     }
 
-    for (wb <- in.writeback) {
-      when(wb.valid) {
-        val debug_instData = Wire(new InstInfoEntry)
-        val idx = wb.bits.robIdx.value
-        debug_instData.robIdx := idx
-        debug_instData.dvaddr := wb.bits.debug.vaddr
-        debug_instData.dpaddr := wb.bits.debug.paddr
-        debug_instData.issueTime := wb.bits.perfDebugInfo.get.issueTime
-        debug_instData.writebackTime := wb.bits.perfDebugInfo.get.writebackTime
-        debug_instData.dispatchLatency := wb.bits.perfDebugInfo.get.dispatchTime - wb.bits.perfDebugInfo.get.renameTime
-        debug_instData.enqRsLatency := wb.bits.perfDebugInfo.get.enqRsTime - wb.bits.perfDebugInfo.get.dispatchTime
-        debug_instData.selectLatency := wb.bits.perfDebugInfo.get.selectTime - wb.bits.perfDebugInfo.get.enqRsTime
-        debug_instData.issueLatency := wb.bits.perfDebugInfo.get.issueTime - wb.bits.perfDebugInfo.get.selectTime
-        debug_instData.executeLatency := wb.bits.perfDebugInfo.get.writebackTime - wb.bits.perfDebugInfo.get.issueTime
-        debug_instData.rsFuLatency := wb.bits.perfDebugInfo.get.writebackTime - wb.bits.perfDebugInfo.get.enqRsTime
-        debug_instData.tlbLatency := wb.bits.perfDebugInfo.get.tlbRespTime - wb.bits.perfDebugInfo.get.tlbFirstReqTime
-        debug_instData.exceptType := wb.bits.exceptionVec.asUInt
-        debug_instData.lsInfo := debug_lsInfo(idx)
-        // debug_instData.globalID := wb.bits.uop.ctrl.debug_globalID
-        // debug_instData.instType := wb.bits.uop.ctrl.fuType
-        // debug_instData.ivaddr := wb.bits.uop.cf.pc
-        // debug_instData.mdpInfo.ssid := wb.bits.uop.cf.ssid
-        // debug_instData.mdpInfo.waitAllStore := wb.bits.uop.cf.loadWaitStrict && wb.bits.uop.cf.loadWaitBit
-        debug_instTable.log(
-          data = debug_instData,
-          en = wb.valid,
-          site = instSiteName,
+    // log when writeback
+    if (!env.FPGAPlatform) {
+      val instTableName = "InstTable" + p(XSCoreParamsKey).HartId.toString
+      val instSiteName = "Rob" + p(XSCoreParamsKey).HartId.toString
+      val debug_instTable = ChiselDB.createTable(instTableName, new InstInfoEntry, basicDB = true)
+
+      // Load/store pipeline observations.
+      for (i <- 0 until (LduCnt + StaCnt)) {
+        debug_lsInfo(in.debug_ls.debugLsInfo(i).s1_robIdx).s1SignalEnable(in.debug_ls.debugLsInfo(i))
+        debug_lsInfo(in.debug_ls.debugLsInfo(i).s2_robIdx).s2SignalEnable(in.debug_ls.debugLsInfo(i))
+        debug_lsInfo(in.debug_ls.debugLsInfo(i).s3_robIdx).s3SignalEnable(in.debug_ls.debugLsInfo(i))
+      }
+
+      for (wb <- in.writeback) {
+        when(wb.valid) {
+          val debug_instData = Wire(new InstInfoEntry)
+          val idx = wb.bits.robIdx.value
+          debug_instData.robIdx := idx
+          debug_instData.dvaddr := wb.bits.debug.vaddr
+          debug_instData.dpaddr := wb.bits.debug.paddr
+          debug_instData.issueTime := wb.bits.perfDebugInfo.get.issueTime
+          debug_instData.writebackTime := wb.bits.perfDebugInfo.get.writebackTime
+          debug_instData.dispatchLatency := wb.bits.perfDebugInfo.get.dispatchTime - wb.bits.perfDebugInfo.get.renameTime
+          debug_instData.enqRsLatency := wb.bits.perfDebugInfo.get.enqRsTime - wb.bits.perfDebugInfo.get.dispatchTime
+          debug_instData.selectLatency := wb.bits.perfDebugInfo.get.selectTime - wb.bits.perfDebugInfo.get.enqRsTime
+          debug_instData.issueLatency := wb.bits.perfDebugInfo.get.issueTime - wb.bits.perfDebugInfo.get.selectTime
+          debug_instData.executeLatency := wb.bits.perfDebugInfo.get.writebackTime - wb.bits.perfDebugInfo.get.issueTime
+          debug_instData.rsFuLatency := wb.bits.perfDebugInfo.get.writebackTime - wb.bits.perfDebugInfo.get.enqRsTime
+          debug_instData.tlbLatency := wb.bits.perfDebugInfo.get.tlbRespTime - wb.bits.perfDebugInfo.get.tlbFirstReqTime
+          debug_instData.exceptType := wb.bits.exceptionVec.asUInt
+          debug_instData.lsInfo := debug_lsInfo(idx)
+          // debug_instData.globalID := wb.bits.uop.ctrl.debug_globalID
+          // debug_instData.instType := wb.bits.uop.ctrl.fuType
+          // debug_instData.ivaddr := wb.bits.uop.cf.pc
+          // debug_instData.mdpInfo.ssid := wb.bits.uop.cf.ssid
+          // debug_instData.mdpInfo.waitAllStore := wb.bits.uop.cf.loadWaitStrict && wb.bits.uop.cf.loadWaitBit
+          debug_instTable.log(
+            data = debug_instData,
+            en = wb.valid,
+            site = instSiteName,
+            clock = clock,
+            reset = reset
+          )
+        }
+      }
+    }
+
+    // log when committing
+    val load_debug_table = ChiselDB.createTable("LoadDebugTable" + p(XSCoreParamsKey).HartId.toString, new LoadInfoEntry, basicDB = true)
+    for (i <- 0 until CommitWidth) {
+      val commit_index = out.commits.robIdx(i).value
+      for (j <- 0 until 2) {
+        val slot = 2 * i + j
+        val uop = commitDebugUop(slot)
+        val log_enable = out.commits.isCommit && commitSlotValid(slot) && uop.commitType === CommitType.LOAD
+        val load_debug_data = Wire(new LoadInfoEntry)
+
+        load_debug_data.pc := debugMeta(uop).pc
+        load_debug_data.vaddr := debug_lsTopdownInfo(commit_index).s1.vaddr_bits
+        load_debug_data.paddr := debug_lsTopdownInfo(commit_index).s2.paddr_bits
+        load_debug_data.cacheMiss := debug_lsTopdownInfo(commit_index).s2.first_real_miss
+        load_debug_data.tlbQueryLatency := tlbLatency(slot)
+        load_debug_data.exeLatency := executeLatency(slot)
+
+        load_debug_table.log(
+          data = load_debug_data,
+          en = log_enable,
+          site = "LoadDebugTable",
           clock = clock,
           reset = reset
         )
       }
     }
-  }
 
-  // log when committing
-  val load_debug_table = ChiselDB.createTable("LoadDebugTable" + p(XSCoreParamsKey).HartId.toString, new LoadInfoEntry, basicDB = true)
-  for (i <- 0 until CommitWidth) {
-    val commit_index = out.commits.robIdx(i).value
-    for (j <- 0 until 2) {
-      val slot = 2 * i + j
-      val uop = commitDebugUop(slot)
-      val log_enable = out.commits.isCommit && commitSlotValid(slot) && uop.commitType === CommitType.LOAD
-      val load_debug_data = Wire(new LoadInfoEntry)
-
-      load_debug_data.pc := debugMeta(uop).pc
-      load_debug_data.vaddr := debug_lsTopdownInfo(commit_index).s1.vaddr_bits
-      load_debug_data.paddr := debug_lsTopdownInfo(commit_index).s2.paddr_bits
-      load_debug_data.cacheMiss := debug_lsTopdownInfo(commit_index).s2.first_real_miss
-      load_debug_data.tlbQueryLatency := tlbLatency(slot)
-      load_debug_data.exeLatency := executeLatency(slot)
-
-      load_debug_table.log(
-        data = load_debug_data,
-        en = log_enable,
-        site = "LoadDebugTable",
-        clock = clock,
-        reset = reset
-      )
-    }
-  }
-
-  /**
-   * TIP simulation statistics
-   */
-  val tip_computing :: tip_stalled :: tip_walk :: tip_drained :: Nil = Enum(4)
-  val tip_state = WireInit(0.U(4.W))
-  when(!isEmpty) {  // One or more inst in ROB
-    when(walkState || in.redirect.valid) {
-      tip_state := tip_walk
-    }.elsewhen(out.commits.isCommit && PopCount(out.commits.commitValid) =/= 0.U) {
-      tip_state := tip_computing
+    /**
+     * TIP simulation statistics
+     */
+    val tip_computing :: tip_stalled :: tip_walk :: tip_drained :: Nil = Enum(4)
+    val tip_state = WireInit(0.U(4.W))
+    when(!isEmpty) {  // One or more inst in ROB
+      when(walkState || in.redirect.valid) {
+        tip_state := tip_walk
+      }.elsewhen(out.commits.isCommit && PopCount(out.commits.commitValid) =/= 0.U) {
+        tip_state := tip_computing
+      }.otherwise {
+        tip_state := tip_stalled
+      }
     }.otherwise {
-      tip_state := tip_stalled
+      tip_state := tip_drained
     }
-  }.otherwise {
-    tip_state := tip_drained
+    val tip_table = ChiselDB.createTable("Tip_" + p(XSCoreParamsKey).HartId.toString, new TipEntry)
+    val tip_data = Wire(new TipEntry())
+    tip_data.state := tip_state
+    tip_data.commits := out.commits
+    tip_data.redirect := in.redirect
+    tip_data.redirect_pc := debugMeta(debug_microOp(in.redirect.bits.robIdx.value)(slotIndex(in.redirect.bits.robIdx))).pc
+    tip_data.debugLsInfo := debug_lsInfo(out.commits.robIdx(0).value)
+    tip_table.log(tip_data, true.B, "", clock, reset)
   }
-  val tip_table = ChiselDB.createTable("Tip_" + p(XSCoreParamsKey).HartId.toString, new TipEntry)
-  val tip_data = Wire(new TipEntry())
-  tip_data.state := tip_state
-  tip_data.commits := out.commits
-  tip_data.redirect := in.redirect
-  tip_data.redirect_pc := debugMeta(debug_microOp(in.redirect.bits.robIdx.value)(slotIndex(in.redirect.bits.robIdx))).pc
-  tip_data.debugLsInfo := debug_lsInfo(out.commits.robIdx(0).value)
-  tip_table.log(tip_data, true.B, "", clock, reset)
 
   /**
    * Difftest
    */
   val hasCommit = out.commits.isCommit && out.commits.commitValid.asUInt.orR
-  val retiredSlotPtrs = out.commits.robIdx.zip(out.commits.info).map { case (ptr, info) =>
-    val retired = WireDefault(ptr)
-    retired.isFormer := CompressType.isNORMAL(info.entryPairType)
-    retired
-  }
-  val newestCommit = PriorityMuxDefault(
-    out.commits.commitValid.zip(retiredSlotPtrs).reverse,
-    deqPtr
-  )
-  out.diffRatCommitRobIdx.foreach { commitRobIdx =>
-    commitRobIdx.valid := hasCommit || deqVlsExcpNeedCommit
-    commitRobIdx.bits := Mux(deqVlsExcpNeedCommit, deqPtr.asFormer, newestCommit)
-  }
-  out.diffRatCommitRobIdxVec.foreach { commitRobIdxVec =>
-    assert(!(deqVlsExcpNeedCommit && hasCommit), "VLS and normal commits overlap")
-    for (i <- 0 until CommitWidth) {
-      commitRobIdxVec(i).valid := out.commits.isCommit && out.commits.commitValid(i) &&
-        !deqVlsExcpNeedCommit
-      commitRobIdxVec(i).bits := retiredSlotPtrs(i)
-    }
-    when(deqVlsExcpNeedCommit) {
-      commitRobIdxVec.head.valid := true.B
-      commitRobIdxVec.head.bits := deqPtr.asFormer
+  val diffCommit = Option.when(backendParams.basicDebugEn) {
+    utility.VerificationLayers.expose(new DiffRatStateBuffer.Commits) { commit =>
+      val commitRobIdx = commit.newest
+      val commitRobIdxVec = commit.slots
+      val retiredSlotPtrs = out.commits.robIdx.zip(out.commits.info).map { case (ptr, info) =>
+        val retired = WireDefault(ptr)
+        retired.isFormer := CompressType.isNORMAL(info.entryPairType)
+        retired
+      }
+      val newestCommit = PriorityMuxDefault(
+        out.commits.commitValid.zip(retiredSlotPtrs).reverse,
+        deqPtr
+      )
+      commitRobIdx.valid := hasCommit || deqVlsExcpNeedCommit
+      commitRobIdx.bits := Mux(deqVlsExcpNeedCommit, deqPtr.asFormer, newestCommit)
+      assert(!(deqVlsExcpNeedCommit && hasCommit), "VLS and normal commits overlap")
+      for (i <- 0 until CommitWidth) {
+        commitRobIdxVec(i).valid := out.commits.isCommit && out.commits.commitValid(i) &&
+          !deqVlsExcpNeedCommit
+        commitRobIdxVec(i).bits := retiredSlotPtrs(i)
+      }
+      when(deqVlsExcpNeedCommit) {
+        commitRobIdxVec.head.valid := true.B
+        commitRobIdxVec.head.bits := deqPtr.asFormer
+      }
     }
   }
 
   // A latter exception flushes itself but preserves its older former slot.
   // Hold only the difftest observation until that slot really retires after walk.
-  if (env.EnableDifftest || env.AlwaysBasicDiff) {
-    val pending = RegInit(false.B)
-    val pendingPtr = Reg(new RobPtr)
-    val release = pending && out.commits.isCommit && out.commits.commitValid.head &&
-      deqPtr.isSameEntry(pendingPtr)
-    when(excpHappen && !excpIsFormer) {
-      assert(!pending, "A latter exception observation is already pending")
-      assert(!excpUopInfo.isVectorMemory, "Vector memory instructions must not be compressed")
-      pending := true.B
-      pendingPtr := deqPtr
-    }.elsewhen(release) {
-      pending := false.B
+  val diffRetirement = Option.when(env.EnableDifftest || env.AlwaysBasicDiff) {
+    utility.VerificationLayers.expose(new xiangshan.backend.DiffRetirement) { retirement =>
+      val pending = RegInit(false.B)
+      val pendingPtr = Reg(new RobPtr)
+      val release = pending && out.commits.isCommit && out.commits.commitValid.head &&
+        deqPtr.isSameEntry(pendingPtr)
+      when(excpHappen && !excpIsFormer) {
+        assert(!pending, "A latter exception observation is already pending")
+        assert(!excpUopInfo.isVectorMemory, "Vector memory instructions must not be compressed")
+        pending := true.B
+        pendingPtr := deqPtr
+      }.elsewhen(release) {
+        pending := false.B
+      }
+      when(release) {
+        assert(CompressType.isNORMAL(out.commits.info.head.entryPairType))
+        assert(commitHeadEntry.slotNeedFlush(1), "Downgraded entry must retain slotNeedFlush(1) to retire alone")
+        assert(PopCount(out.commits.commitValid) === 1.U)
+        assert(deqPtrVecNext.head.isSameEntry(deqPtr.addEntries(1.U)),
+          "Dequeue pointer must advance by exactly one entry on latter-exception release")
+      }
+      retirement.release := release
+      retirement.hasCommit := hasCommit
+      retirement.headCommit := out.commits.isCommit && out.commits.commitValid.head
     }
-    when(release) {
-      assert(CompressType.isNORMAL(out.commits.info.head.entryPairType))
-      assert(commitHeadEntry.slotNeedFlush(1), "Downgraded entry must retain slotNeedFlush(1) to retire alone")
-      assert(PopCount(out.commits.commitValid) === 1.U)
-      assert(deqPtrVecNext.head.isSameEntry(deqPtr.addEntries(1.U)),
-        "Dequeue pointer must advance by exactly one entry on latter-exception release")
-      assert(in.diffArchEvent.get.valid && in.diffArchEvent.get.bits,
-        "The surviving former and its latter exception must be observed together")
-    }
-    out.diffCommitForTrap.get := release
   }
+  if (env.EnableDifftest || env.AlwaysBasicDiff) utility.VerificationLayers.diff {
 
-  val instrCntReg = RegInit(0.U(64.W))
-  val instrCnt = instrCntReg + retireCounter
-  when(isCommitReg){
-    instrCntReg := instrCnt
-  }
-
-  val firstValidCommit = deqPtr.addEntries(PriorityMux(out.commits.commitValid, VecInit(List.tabulate(CommitWidth)(_.U(log2Up(CommitWidth).W))))).value
-
-  val wdata = Wire(Vec(2 * CommitWidth, UInt(XLEN.W)))
-  val wpc = Wire(Vec(2 * CommitWidth, UInt(XLEN.W)))
-
-  for (i <- 0 until CommitWidth; j <- 0 until 2) {
-    val idx = deqPtrVec(i).value
-    wdata(2 * i + j) := debug_exuData(idx)(j)
-    wpc(2 * i + j) := SignExt(debugMeta(commitDebugUop(2 * i + j)).pc, XLEN)
-  }
-
-  if (env.EnableDifftest || env.AlwaysBasicDiff) {
-    // Keep the mainline debug payload, independently sampled at each slot head.
     val fullBasicDiff = env.EnableDifftest || env.FullBasicDiff
     val dt_basicDebug = Reg(Vec(RobSize, Vec(2, new BasicDebugInfo)))
     val dt_pcTransType = Option.when(fullBasicDiff)(Reg(Vec(RobSize, Vec(2, new AddrTransType))))
@@ -2342,14 +2334,6 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
       }
     }
 
-    val event = in.diffArchEvent.get
-    when(event.valid) {
-      when(event.bits) {
-        assert(out.diffCommitForTrap.get && out.commits.isCommit && out.commits.commitValid.head)
-      }.otherwise {
-        assert(!hasCommit, "An event at the former slot must not overlap ordinary retirement")
-      }
-    }
     for (i <- 0 until CommitWidth; j <- 0 until 2) {
       val index = 2 * i + j
       val ptr = deqPtrVec(i).value
@@ -2415,7 +2399,22 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     }
   }
 
-  if (env.EnableDifftest || env.AlwaysBasicDiff) {
+  if (env.EnableDifftest || env.AlwaysBasicDiff) utility.VerificationLayers.diff {
+    val instrCntReg = RegInit(0.U(64.W))
+    val instrCnt = instrCntReg + retireCounter
+    when(isCommitReg){
+      instrCntReg := instrCnt
+    }
+
+    val wdata = Wire(Vec(2 * CommitWidth, UInt(XLEN.W)))
+    val wpc = Wire(Vec(2 * CommitWidth, UInt(XLEN.W)))
+
+    for (i <- 0 until CommitWidth; j <- 0 until 2) {
+      val idx = deqPtrVec(i).value
+      wdata(2 * i + j) := debug_exuData(idx)(j)
+      wpc(2 * i + j) := SignExt(debugMeta(commitDebugUop(2 * i + j)).pc, XLEN)
+    }
+
     val trapVec = commitSlotValid.zip(commitDebugUop).map { case (valid, uop) =>
       out.commits.isCommit && valid && uop.isXSTrap
     }
@@ -2524,9 +2523,6 @@ object Rob {
     // WFI control.
     val wfiEnable = Input(Bool())
 
-    // Difftest architectural events.
-    val diffArchEvent = Option.when(env.EnableDifftest || env.AlwaysBasicDiff)(Input(Valid(Bool())))
-
     // Store debug queries and responses.
     val storeDebugInfo = Vec(EnsbufferWidth, new RobStoreDebugIO)
 
@@ -2596,14 +2592,6 @@ object Rob {
 
     // Instruction trace and backpressure.
     val trace = new RobTraceIO
-
-    // Difftest trap notifications.
-    val diffCommitForTrap = Option.when(env.EnableDifftest || env.AlwaysBasicDiff)(Output(Bool()))
-
-    // Difftest RAT selection.
-    val diffRatCommitRobIdx = if (backendParams.basicDebugEn) Some(Output(Valid(new RobPtr))) else None
-    val diffRatCommitRobIdxVec =
-      if (backendParams.basicDebugEn) Some(Output(Vec(CommitWidth, Valid(new RobPtr)))) else None
 
     // Serialization debug state.
     val debugBlockBackward = Option.when(backendParams.debugEn)(Output(Bool()))

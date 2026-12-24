@@ -776,7 +776,7 @@ class Sbuffer(implicit p: Parameters)
     }
   })
 
-  if (env.EnableDifftest) {
+  if (env.EnableDifftest) utility.VerificationLayers.diff {
     // hit resp
     io.dcache.hit_resps.zipWithIndex.map{case (resp, index) => {
       val difftest = DifftestModule(new DiffSbufferEvent, delay = 1)
@@ -903,7 +903,7 @@ class Sbuffer(implicit p: Parameters)
   */
 
   io.diffStore := DontCare
-  if (env.EnableDifftest) {
+  if (env.EnableDifftest) utility.VerificationLayers.diff {
     var diffStoreEventCount: Int = 0
     val VecMemFLOWMaxNumber = 16
     val WlineMaxNumber = blockWords
