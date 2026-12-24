@@ -12,6 +12,11 @@ on:
         required: false
         type: string
         default: gsim
+      gsim_threads:
+        description: GSIM host worker count; 1 preserves serial builds
+        required: false
+        type: number
+        default: 1
       xs_config:
         description: Config for XiangShan core
         required: false
@@ -52,6 +57,9 @@ on:
         type: boolean
         default: false
     outputs:
+      GSIM_THREADS:
+        description: Validated host worker count, not simulated harts
+        value: ${{ jobs.build.outputs.GSIM_THREADS }}
       COMMIT_SHA:
         description: Full git commit SHA used for the build
         value: ${{ jobs.build.outputs.COMMIT_SHA }}
@@ -82,6 +90,7 @@ jobs:
     timeout-minutes: 7200
     name: Build EMU for Performance Regression
     outputs:
+      GSIM_THREADS: ${{ steps.set_env.outputs.GSIM_THREADS }}
       COMMIT_SHA: ${{ steps.set_env.outputs.COMMIT_SHA }}
       SHORT_SHA: ${{ steps.set_env.outputs.SHORT_SHA }}
       DATE: ${{ steps.set_env.outputs.DATE }}
@@ -108,6 +117,17 @@ jobs:
           echo "DATE=${DATE}" >> "$GITHUB_OUTPUT"
 
           set -euo pipefail
+          GSIM_THREADS="${{ inputs.gsim_threads }}"
+          if ! [[ "$GSIM_THREADS" =~ ^[1-9][0-9]*$ ]]; then
+            echo "gsim_threads must be a positive integer" >&2
+            exit 1
+          fi
+          if [[ "${{ inputs.emulator }}" != gsim && "$GSIM_THREADS" != 1 ]]; then
+            echo "gsim_threads applies only to the GSIM backend" >&2
+            exit 1
+          fi
+          echo "GSIM_THREADS=$GSIM_THREADS" >> "$GITHUB_ENV"
+          echo "GSIM_THREADS=$GSIM_THREADS" >> "$GITHUB_OUTPUT"
           NUM_CORES="${{ inputs.num_cores }}"
           case "$NUM_CORES" in
             1|2) ;;
@@ -129,7 +149,7 @@ jobs:
           echo "LLC=$LLC" >> "$GITHUB_ENV"
           echo "LLC=$LLC" >> "$GITHUB_OUTPUT"
           SPEC_TAG="-${{ inputs.xs_config }}-${NUM_CORES}c-${LLC}"
-          if [ "${{ inputs.emulator }}" = "gsim" ] && [ "$NUM_CORES" = 2 ]; then
+          if [ "${{ inputs.emulator }}" = "gsim" ] && { [ "$NUM_CORES" = 2 ] || [ "$GSIM_THREADS" != 1 ]; }; then
             SPEC_TAG="${SPEC_TAG}-gsim-bolt"
           fi
           case "${{ inputs.benchmark_type }}" in
@@ -155,6 +175,9 @@ jobs:
           fi
           if [[ "${{ inputs.disable_diff }}" == "true" ]]; then
             SPEC_TAG="${SPEC_TAG}-nodiff"
+          fi
+          if [[ "${{ inputs.emulator }}" == gsim && "$GSIM_THREADS" != 1 ]]; then
+            SPEC_TAG="${SPEC_TAG}-mt${GSIM_THREADS}"
           fi
           SPEC_DIR="/nfs/home/cirunner/perf-report/cr${DATE}-${SHORT_SHA}${SPEC_TAG}"
           echo "SPEC_DIR=${SPEC_DIR}" >> "$GITHUB_ENV"
@@ -184,7 +207,7 @@ jobs:
           python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --clean
 
       - name: Prepare per-hart PGO compatibility
-        if: inputs.emulator == 'gsim' && inputs.num_cores == 2
+        if: inputs.emulator == 'gsim' && (inputs.num_cores == 2 || inputs.gsim_threads > 1)
         env:
           WORKFLOW_SHA: ${{ github.workflow_sha }}
         run: |
@@ -209,10 +232,15 @@ jobs:
           WITH_ROLLINGDB: ${{ inputs.enable_rolling && '1' || '0' }}
         run: |
           set -euo pipefail
-          if [ "${{ inputs.emulator }}" = "gsim" ] && [ "$NUM_CORES" = 2 ]; then
+          if [ "${{ inputs.emulator }}" = "gsim" ] && { [ "$NUM_CORES" = 2 ] || [ "$GSIM_THREADS" != 1 ]; }; then
             GSIM_BUILD_EMU_SCRIPT="${GSIM_BUILD_EMU_SCRIPT:-/nfs/home/zhengzhongqiang/.codex/skills/xiangshan/xiangshan-run/xiangshan-build-emu/scripts/generate_build_emu_shell.py}"
             test -r "$GSIM_BUILD_EMU_SCRIPT"
-            GSIM_BIN="${GSIM_BIN:-/nfs/home/zhengzhongqiang/WorkL3Prefetch/xs-env_v3_zj/spec-results/gsim-reset-perf-full-dual-20261123/tool/bin/gsim}"
+            if [ "$GSIM_THREADS" != 1 ]; then
+              GSIM_MT_BIN="${GSIM_MT_BIN:-/nfs/home/zhengzhongqiang/WorkMemblockTiming/tools/gsim-cptopdown-dirty-chunk/build/gsim/gsim}"
+              GSIM_BIN="${GSIM_BIN:-$GSIM_MT_BIN}"
+            else
+              GSIM_BIN="${GSIM_BIN:-/nfs/home/zhengzhongqiang/WorkL3Prefetch/xs-env_v3_zj/spec-results/gsim-reset-perf-full-dual-20261123/tool/bin/gsim}"
+            fi
             if [ ! -x "$GSIM_BIN" ]; then
               echo "Required optimized GSIM is not executable: $GSIM_BIN" >&2
               exit 1
@@ -239,18 +267,15 @@ jobs:
               --llc "$LLC"
               --make-var "NUM_CORES=$NUM_CORES"
               --make-var PGO_MAX_CYCLE=400000
-              --threads 1
+              --threads "$GSIM_THREADS"
               --make-threads 200
               --dramsim3 /nfs/home/share/ci-workloads/DRAMsim3
               --with-dramsim3
               --defer-dramsim3-runtime-validation
               --pgo "$GITHUB_WORKSPACE/ready-to-run/coremark-2-iteration.bin"
               --pgo-method bolt
-              --pgo-training-jobs "$NUM_CORES"
-              --gsim-reset-chunk 4096
               --gsim-printf-chunk 64
               --no-trace-fst
-              --run
             )
             if [ -n "$CST_COMPILE_OPT" ]; then
               BUILD_ARGS+=(--with-constantin --pgo-training-cst "${{ inputs.cst_file }}")
@@ -261,6 +286,28 @@ jobs:
               BUILD_ARGS+=(--with-chiseldb)
             else
               BUILD_ARGS+=(--without-chiseldb)
+            fi
+            if [ "$GSIM_THREADS" != 1 ]; then
+              # External switches are inherited by model generation and BOLT.
+              export GSIM_MT_MODE=on
+              export GSIM_MT_EXECUTOR=dense
+              export GSIM_THREADS
+              export GSIM_MT_CPU_AFFINITY=auto
+              if ! python3 "$GITHUB_WORKSPACE/scripts/xiangshan.py" --help | grep -q -- --gsim-mt-mode; then
+                echo "The selected test_branch lacks native --gsim-mt-mode support" >&2
+                exit 1
+              fi
+              TOOL_DIR=$(dirname "$GSIM_BUILD_EMU_SCRIPT")
+              if ! python3 "$TOOL_DIR/bolt_pgo.py" --help | grep -q -- --model-threads; then
+                echo "The native BOLT tool must support --model-threads" >&2
+                exit 1
+              fi
+              # Each guest hart trains sequentially on one full worker group.
+              BUILD_ARGS+=(--pgo-training-jobs 1 --run)
+            else
+              export GSIM_MT_MODE=off
+              unset GSIM_MT_EXECUTOR GSIM_MT_CPU_AFFINITY
+              BUILD_ARGS+=(--pgo-training-jobs "$NUM_CORES" --gsim-reset-chunk 4096 --run)
             fi
             python3 "$GSIM_BUILD_EMU_SCRIPT" "${BUILD_ARGS[@]}"
           else

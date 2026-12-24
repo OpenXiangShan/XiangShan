@@ -23,6 +23,11 @@ on:
         required: false
         type: string
         default: gsim
+      gsim_threads:
+        description: GSIM host workers returned by the build
+        required: false
+        type: number
+        default: 1
       benchmark_type:
         description: Benchmark type
         required: false
@@ -100,11 +105,35 @@ jobs:
     outputs:
       SCORE_FILE: ${{ steps.set_env.outputs.SCORE_FILE }}
     steps:
+      - name: Checkout scheduler with remote environment support
+        if: inputs.emulator == 'gsim' && inputs.gsim_threads > 1
+        uses: actions/checkout@v7
+        with:
+          repository: OpenXiangShan/env-scripts
+          ref: 2f053e515be5ae15b9fbf304a765782c60aebee7
+          path: perf-env
+          persist-credentials: false
+
       - name: Set env
         id: set_env
         run: |
-          echo "SCRIPTS_HOME=/nfs/home/share/ci-workloads/env-scripts" >> "$GITHUB_ENV"
+          if [[ "${{ inputs.emulator }}" == gsim && "${{ inputs.gsim_threads }}" != 1 ]]; then
+            echo "SCRIPTS_HOME=$GITHUB_WORKSPACE/perf-env" >> "$GITHUB_ENV"
+          else
+            echo "SCRIPTS_HOME=/nfs/home/share/ci-workloads/env-scripts" >> "$GITHUB_ENV"
+          fi
           SPEC_DIR="${{ inputs.spec_dir }}"
+          EMU_RUN_PATH="$SPEC_DIR/emu-${{ inputs.emulator }}"
+          EMU_RUN_THREADS=8
+          if [[ "${{ inputs.emulator }}" == gsim ]]; then
+            EMU_RUN_THREADS="${{ inputs.gsim_threads }}"
+            if ! [[ "$EMU_RUN_THREADS" =~ ^[1-9][0-9]*$ ]]; then
+              echo "gsim_threads must be a positive integer" >&2
+              exit 1
+            fi
+          fi
+          echo "EMU_RUN_PATH=$EMU_RUN_PATH" >> "$GITHUB_ENV"
+          echo "EMU_RUN_THREADS=$EMU_RUN_THREADS" >> "$GITHUB_ENV"
           echo "SPEC_DIR=${SPEC_DIR}" >> "$GITHUB_ENV"
           if [[ -z "${{ inputs.servers }}" ]]; then
             if [[ "${{ inputs.emulator }}" == "gsim" ]]; then
@@ -219,29 +248,31 @@ jobs:
             exit 1
           fi
 
-      - name: Validate dual-core GSIM artifacts
-        if: inputs.emulator == 'gsim' && inputs.num_cores == 2
+      - name: Validate GSIM artifacts and host worker contract
+        if: inputs.emulator == 'gsim' && (inputs.num_cores == 2 || inputs.gsim_threads > 1)
         run: |
           set -euo pipefail
-          python3 - "$SPEC_DIR" "${{ inputs.llc }}" <<'PYCODE'
+          python3 - "$SPEC_DIR" "${{ inputs.llc }}" "${{ inputs.num_cores }}" "$EMU_RUN_THREADS" <<'PYCODE'
           import hashlib
           import json
           from pathlib import Path
           import sys
           spec = Path(sys.argv[1])
+          cores, threads = int(sys.argv[3]), int(sys.argv[4])
           report = json.loads((spec / "build-validation.json").read_text())
           if (report.get("status") != "static_validated" or
-                  report.get("emulator") != "gsim" or report.get("num_cores") != 2):
-              raise SystemExit("Missing passing dual-core GSIM build validation")
+                  report.get("emulator") != "gsim" or report.get("num_cores") != cores or
+                  report.get("emu_threads") != threads):
+              raise SystemExit("Missing passing GSIM build validation")
           if report.get("llc") != sys.argv[2]:
               raise SystemExit("Validated L3 implementation does not match the run request")
           pgo = report.get("pgo_validation", {})
           if (pgo.get("status") != "passed" or pgo.get("method") != "BOLT" or
                   pgo.get("emu_sha256") != report.get("emu_sha256") or
-                  pgo.get("active_harts") != [0, 1]):
+                  pgo.get("active_harts") != list(range(cores))):
               raise SystemExit("Missing passing per-hart BOLT validation")
           nemu = report.get("nemu", {})
-          if nemu.get("capability") != "multi-core":
+          if nemu.get("capability") != ("multi-core" if cores > 1 else "single-core"):
               raise SystemExit("Missing multi-core NEMU validation")
           for filename, expected in (("emu-gsim", report.get("emu_sha256")),
                                      ("riscv64-nemu-interpreter-so", nemu.get("sha256"))):
@@ -251,7 +282,11 @@ jobs:
                       digest.update(block)
               if digest.hexdigest() != expected:
                   raise SystemExit(f"Published artifact changed after validation: {filename}")
-          print("PASS: validated dual-core GSIM and NEMU artifacts")
+          if threads > 1:
+              contract = report.get("gsim_evidence", {}).get("model_threading", {})
+              if contract.get("worker_count") != threads or contract.get("mode") != "on":
+                  raise SystemExit("Missing matching generated/compiled MT worker proof")
+          print("PASS: GSIM/NEMU hashes, guest cores and host worker contract")
           PYCODE
 
       - name: Check dual-hart checkpoint run contract
@@ -274,6 +309,11 @@ jobs:
         run: |
           cd $SCRIPTS_HOME/perf_trigger
           EXTRA_OPTS=()
+          if [[ "${{ inputs.emulator }}" == gsim && "$EMU_RUN_THREADS" != 1 ]]; then
+            EXTRA_OPTS+=(--emu-env GSIM_MT_EXECUTOR=dense
+                         --emu-env "GSIM_THREADS=$EMU_RUN_THREADS"
+                         --emu-env GSIM_MT_CPU_AFFINITY=auto)
+          fi
           if [[ -n "${{ inputs.warmup }}" ]]; then
             EXTRA_OPTS+=(--warmup "${{ inputs.warmup }}")
           fi
@@ -291,8 +331,8 @@ jobs:
             --json-path "$CKPT_JSON_PATH" \
             --result-path "$SPEC_DIR" \
             --benchmarks "${{ inputs.benchmarks }}" \
-            --emu-path "$SPEC_DIR/emu-${{ inputs.emulator }}" \
-            --threads $([ "${{ inputs.emulator }}" = "gsim" ] && echo 1 || echo 8) \
+            --emu-path "$EMU_RUN_PATH" \
+            --threads "$EMU_RUN_THREADS" \
             --server-list "$SERVER_LIST" \
             ${{ !inputs.disable_diff && '--nemu-so-path $SPEC_DIR/riscv64-nemu-interpreter-so' || '' }} \
             --log-level ${{ runner.debug && 'DEBUG' || 'INFO' }} \

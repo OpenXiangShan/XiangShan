@@ -1,6 +1,6 @@
 name: Performance Regression Trigger
 
-run-name: "${{ github.event.inputs.note }} - ${{ github.event.inputs.test_branch }} - ${{ github.event.inputs.benchmark_type }} - ${{ github.event.inputs.xs_config }} - ${{ github.event.inputs.num_cores }}c - ${{ github.event.inputs.llc }}"
+run-name: "${{ github.event.inputs.note }} - ${{ github.event.inputs.test_branch }} - ${{ github.event.inputs.benchmark_type }} - ${{ github.event.inputs.xs_config }} - ${{ github.event.inputs.num_cores }}c - ${{ github.event.inputs.llc }} - ${{ github.event.inputs.gsim_threads }}T"
 
 on:
   workflow_dispatch:
@@ -23,6 +23,17 @@ on:
           - gsim
           - verilator
         default: gsim
+      gsim_threads:
+        description: Host workers per GSIM EMU (independent of simulated cores)
+        required: false
+        type: choice
+        options:
+          - "1"
+          - "4"
+          - "8"
+          - "16"
+          - "32"
+        default: "1"
       xs_config:
         description: Config for XiangShan core
         required: false
@@ -120,6 +131,7 @@ jobs:
     with:
         test_branch: ${{ github.event.inputs.test_branch }}
         emulator: ${{ github.event.inputs.emulator }}
+        gsim_threads: ${{ fromJSON(github.event.inputs.gsim_threads) }}
         xs_config: ${{ github.event.inputs.xs_config }}
         num_cores: ${{ fromJSON(github.event.inputs.num_cores) }}
         llc: ${{ github.event.inputs.llc }}
@@ -133,6 +145,7 @@ jobs:
     needs: build
     uses: ./.github/workflows/perf-run.yml
     with:
+        gsim_threads: ${{ fromJSON(needs.build.outputs.GSIM_THREADS) }}
         spec_dir: ${{ needs.build.outputs.SPEC_DIR }}
         num_cores: ${{ fromJSON(needs.build.outputs.NUM_CORES) }}
         llc: ${{ needs.build.outputs.LLC }}

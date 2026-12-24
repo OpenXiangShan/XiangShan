@@ -107,6 +107,7 @@ class XSArgs(object):
         self.pgo_emu_args = args.pgo_emu_args
         self.llvm_profdata = args.llvm_profdata
         self.emulator = args.emulator
+        self.gsim_mt_mode = getattr(args, "gsim_mt_mode", "off")
         self.emu_trace_all = 1 if args.trace_all else None
         self.flash = args.flash
         # wave dump path
@@ -160,6 +161,17 @@ class XSArgs(object):
             (self.simfrontend,   "ENABLE_SIMFRONTEND"),
             (self.emu_trace_all, "EMU_TRACE_ALL"),
         ]
+        if self.gsim_mt_mode == "on":
+            if self.emulator != "gsim" or self.threads is None or self.threads < 1:
+                raise ValueError("GSIM MT requires --emulator gsim and a positive explicit --threads")
+            # Command-line Make overrides reach recursive DiffTest Makefiles;
+            # no recipe or C++ runtime source needs to be rewritten.
+            makefile_args.extend([
+                ("--mt-mode=on --mt-target-tasks=1200 --mt-scheduler=heft "
+                 "--mt-lookahead-window=64 --cpp-max-size-KB=4096 "
+                 "--sep-mod=__DOT__ --sep-aggr=__DOT__", "GSIM_FLAGS"),
+                (self.threads, "GSIM_THREADS"),
+            ])
         args = filter(lambda arg: arg[0] is not None, makefile_args)
         args = [(shlex.quote(str(arg[0])), arg[1]) for arg in args] # shell escape
         return args
@@ -865,6 +877,9 @@ if __name__ == "__main__":
     parser.add_argument('--pgo-emu-args', nargs='?', default='--no-diff', type=str, help='emu arguments for pgo')
     parser.add_argument('--llvm-profdata', nargs='?', type=str, help='corresponding llvm-profdata command of clang to compile emu, do not set with GCC')
     parser.add_argument('--emulator', choices=['verilator', 'gsim'], default='verilator', type=str, help='use verilator or gsim to compile emu')
+    parser.add_argument('--gsim-mt-mode', choices=['off', 'on'],
+                        default=os.environ.get('GSIM_MT_MODE', 'off'),
+                        help='GSIM emitter mode; defaults to external GSIM_MT_MODE or off')
 
     args = parser.parse_args()
 
