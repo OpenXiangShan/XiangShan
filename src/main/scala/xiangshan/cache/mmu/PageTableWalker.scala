@@ -749,10 +749,16 @@ class LLPTW(implicit p: Parameters) extends XSModule with HasPtwConst with HasPe
   }
 
   // process hptw requests in serial
+  // Let the memory request merge duplicates before starting another initial G-stage walk
+  val block_first_hptw = Cat(state.indices.map { i =>
+    entries(i).req_info.s2xlate === allStage &&
+      (state(i) === state_addr_check || is_mems(i))
+  }).orR
   val hyper_arb1 = Module(new RRArbiterInit(new LLPTWEntry(), l2tlbParams.llptwsize))
   for (i <- 0 until l2tlbParams.llptwsize) {
     hyper_arb1.io.in(i).bits := entries(i)
-    hyper_arb1.io.in(i).valid := is_hptw_req(i) && !(Cat(is_hptw_resp).orR) && !(Cat(is_last_hptw_resp).orR)
+    hyper_arb1.io.in(i).valid := is_hptw_req(i) && !block_first_hptw &&
+      !Cat(is_hptw_resp).orR && !Cat(is_last_hptw_resp).orR
   }
   val hyper_arb2 = Module(new RRArbiterInit(new LLPTWEntry(), l2tlbParams.llptwsize))
   for(i <- 0 until l2tlbParams.llptwsize) {
@@ -882,9 +888,14 @@ class LLPTW(implicit p: Parameters) extends XSModule with HasPtwConst with HasPe
   val enq_ptr_reg = RegNext(enq_ptr)
   val need_addr_check = GatedValidRegNext(enq_state === state_addr_check && io.in.fire && !flush && (if (HasBitmapCheck) !io.in.bits.bitmapCheck.get.jmp_bitmap_check else true.B))
 
-  val hasHptwResp = ParallelOR(state.map(_ === state_hptw_resp)).asBool
-  val hptw_resp_ptr_reg = RegNext(io.hptw.resp.bits.id)
-  val hptw_need_addr_check = RegNext(hasHptwResp && io.hptw.resp.fire && !flush) && state(hptw_resp_ptr_reg) === state_addr_check
+  val hptw_resp_id = io.hptw.resp.bits.id
+  val hptw_resp_match = io.hptw.resp.fire && !flush &&
+    state(hptw_resp_id) === state_hptw_resp &&
+    entries(hptw_resp_id).wait_id === hptw_resp_id &&
+    entries(hptw_resp_id).ppn === io.hptw.resp.bits.h_resp.entry.tag
+  val hptw_resp_ptr_reg = RegNext(hptw_resp_id)
+  val hptw_need_addr_check = GatedValidRegNext(hptw_resp_match) &&
+    state(hptw_resp_ptr_reg) === state_addr_check
 
   val ptes = io.mem.resp.bits.value.asTypeOf(Vec(blockBits / XLEN, new PteBundle()))
   val gpaddr = MakeGPAddr(entries(io.hptw.resp.bits.id).ppn, getVpnn(entries(io.hptw.resp.bits.id).req_info.vpn, 0))
