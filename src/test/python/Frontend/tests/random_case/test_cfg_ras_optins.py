@@ -16,6 +16,20 @@ from .testpoint_catalog import build_catalog,DEFAULT_SOURCE
 from ._bounded_program_model import execute
 
 
+@pytest.mark.parametrize('index', range(6))
+def test_frozen_default_source_and_manifest_fields_unchanged(index):
+    fixture = Path(__file__).parent / 'fixtures/default_generator_optin_compatibility.json'
+    record = json.loads(fixture.read_text(encoding='utf-8'))['cases'][index]
+    source, metadata = generate_case(CaseSpec(**record['config']))
+    # Generator edits may change its own hash without changing the replay inputs.
+    metadata.pop('generator_sha256')
+    assert hashlib.sha256(source.encode()).hexdigest() == record['source_sha256']
+    manifest = json.dumps(metadata, sort_keys=True).encode()
+    assert hashlib.sha256(manifest).hexdigest() == record['metadata_without_generator_sha256']
+    assert 'branch_history_mode' not in metadata['spec']
+    assert 'ras_return_mode' not in metadata['spec']
+
+
 @pytest.mark.parametrize('family,kwargs',[('cfg_layout_mix',{'ras_return_mode':'shared_leaf'}),
  ('ras_indirect_history',{'branch_history_mode':'site8'}),('ibuffer_pressure_cross',{'branch_history_mode':'site8'}),
  ('cfg_layout_mix',{'branch_history_mode':'site8','iterations':7}),('cfg_layout_mix',{'branch_history_mode':'arbitrary'}),
