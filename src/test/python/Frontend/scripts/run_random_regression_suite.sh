@@ -11,8 +11,9 @@ usage() {
 Usage: run_random_regression_suite.sh [smoke|nightly] [--rounds N]
 
   Default    All Frontend DUT tests, one round.
-  nightly    All Frontend DUT tests plus 4 random programs per family (16 total)
-             in each round, three rounds by default.
+  nightly    All Frontend DUT tests plus random programs in each round.
+             TB_RANDOM_NIGHTLY_ROUNDS defaults to 3; --rounds overrides it.
+             TB_RANDOM_PROGRAMS_PER_FAMILY defaults to 4 (16 programs per round).
   smoke      Quick subset, one round by default.
 
 TB_SEED starts the sequence. Each round adds one. Without an explicit seed,
@@ -41,13 +42,22 @@ mode=full
 rounds=1
 case "${1:-}" in
   smoke) mode=smoke; shift ;;
-  nightly) mode=nightly; rounds=3; shift ;;
+  nightly) mode=nightly; shift ;;
 esac
 
+source "${SCRIPT_DIR}/frontend_pylib.sh"
+frontend_load_config "$mode"
+
 seed_list=()
-if [[ "${mode}" == nightly && -n "${TB_RANDOM_NIGHTLY_SEEDS:-}" ]]; then
-  read -r -a seed_list <<< "${TB_RANDOM_NIGHTLY_SEEDS}"
-  rounds=${#seed_list[@]}
+if [[ "$mode" == nightly ]]; then
+  rounds="${TB_RANDOM_NIGHTLY_ROUNDS:-3}"
+  if [[ -n "${TB_RANDOM_NIGHTLY_SEEDS:-}" ]]; then
+    read -r -a seed_list <<< "${TB_RANDOM_NIGHTLY_SEEDS}"
+    rounds=${#seed_list[@]}
+  fi
+  export TB_RANDOM_PROGRAMS_PER_FAMILY="${TB_RANDOM_PROGRAMS_PER_FAMILY:-4}"
+  [[ "$TB_RANDOM_PROGRAMS_PER_FAMILY" =~ ^[1-9][0-9]*$ ]] ||
+    fail "TB_RANDOM_PROGRAMS_PER_FAMILY must be a positive integer"
 fi
 case "${1:-}" in
   -h|--help) usage; exit 0 ;;
@@ -96,7 +106,6 @@ if [[ "${mode}" == smoke ]]; then
   )
 fi
 
-export TB_FRONTEND_SIM="${TB_FRONTEND_SIM:-verilator}"
 runner="${SCRIPT_DIR}/run_pytest_with_log.sh"
 merge_coverage=0
 if [[ "${TB_FRONTEND_SIM,,}" == vcs ]]; then
@@ -107,7 +116,7 @@ if [[ "${TB_FRONTEND_SIM,,}" == vcs ]]; then
       pytest_args+=(-m "not funcov_closure_pending")
     fi
   fi
-  if [[ "${mode}" == nightly && "${TB_ENABLE_DUT_COVERAGE:-1}" != 0 && -n "${TB_VCS_MERGE_VDB:-}${TB_VCS_UPDATE_VDB:-}" ]]; then
+  if [[ "${mode}" == nightly && "${TB_ENABLE_DUT_COVERAGE}" != 0 && -n "${TB_VCS_MERGE_VDB:-}${TB_VCS_UPDATE_VDB:-}" ]]; then
     [[ -x "${TB_VCS_MERGE_VDB:-}" && -x "${TB_VCS_UPDATE_VDB:-}" ]] ||
       fail "set both TB_VCS_MERGE_VDB and TB_VCS_UPDATE_VDB to executable paths"
     merge_coverage=1
@@ -117,6 +126,7 @@ fi
 run_campaign() {
   local root="${TB_ARTIFACT_DIR:-${NOOP_HOME}/build-frontend/artifacts/${TB_RUN_ID}}/random_campaign"
   local campaign=(bash "${tests}/random_case/run_random_campaign.sh" --mode nightly
+                  --count "${TB_RANDOM_PROGRAMS_PER_FAMILY}"
                   --master-seed "${TB_SEED}" --output-root "${root}")
   if [[ "${TB_FRONTEND_SIM,,}" == vcs ]]; then
     export TB_SKIP_DUT_FINISH=1
@@ -125,9 +135,12 @@ run_campaign() {
   echo "[frontend-random-suite] campaign=${root}"
   "${campaign[@]}" || return 1
   if (( merge_coverage )); then
+    local expected
+    expected="$("${PYTHON:-python3}" -c 'import json, sys; print(json.load(sys.stdin)["planned_case_count"])' \
+      < "${root}/campaign.json")" || return 1
     local databases=("${root}"/cases/*/coverage/Frontend.vdb)
-    if (( ${#databases[@]} != 16 )); then
-      echo "[frontend-random-suite][error] expected 16 VDBs under ${root}/cases" >&2
+    if [[ ! -d "${databases[0]}" || "${#databases[@]}" != "${expected}" ]]; then
+      echo "[frontend-random-suite][error] expected ${expected} VDBs under ${root}/cases" >&2
       return 1
     fi
     "${TB_VCS_MERGE_VDB}" --no-report --output-vdb "${root}/Frontend.vdb" \
@@ -137,7 +150,7 @@ run_campaign() {
 }
 
 export TB_ENABLE_DUT_TESTS=1
-export TB_TRANSLATION_RANDOM_COUNT="${TB_TRANSLATION_RANDOM_COUNT:-6}"
+[[ -n "${TB_TRANSLATION_RANDOM_COUNT:-}" ]] || unset TB_TRANSLATION_RANDOM_COUNT
 suite_id="${TB_RUN_ID:-frontend_random_$(date +%Y%m%d_%H%M%S_%N)_$$}"
 failed=0
 for ((i = 0; i < rounds; i++)); do
@@ -181,7 +194,7 @@ for ((i = 0; i < rounds; i++)); do
     echo "[frontend-random-suite][error] failed seed=${seed}" >&2
     replay=("TB_FRONTEND_SIM=$TB_FRONTEND_SIM")
     if [[ "$mode" == nightly ]]; then
-      replay+=("TB_RANDOM_NIGHTLY_SEEDS=$seed")
+      replay+=("TB_RANDOM_NIGHTLY_SEEDS=$seed" "TB_RANDOM_PROGRAMS_PER_FAMILY=$TB_RANDOM_PROGRAMS_PER_FAMILY")
     else
       replay+=("TB_SEED=$seed")
     fi

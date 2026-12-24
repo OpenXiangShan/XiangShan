@@ -5,6 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FRONTEND_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 REPO_DIR="$(cd "${FRONTEND_DIR}/../../../.." && pwd)"
 source "${SCRIPT_DIR}/frontend_pylib.sh"
+frontend_load_config trace
 FRONTEND_ARTIFACTS_ROOT="$(frontend_artifacts_root_path "${REPO_DIR}")"
 
 usage() {
@@ -133,10 +134,8 @@ SUITE_ID="${TB_RUN_ID:-${SUITE_ID_DEFAULT}}"
 SUITE_ARTIFACTS_ROOT="${TB_SUITE_ARTIFACT_DIR:-${FRONTEND_ARTIFACTS_ROOT}}"
 SUITE_DATE="${TB_SUITE_DATE:-$(date +%Y%m%d)}"
 SUITE_TIME="${TB_SUITE_TIME:-$(date +%H%M%S)}"
-TB_LOG_LEVEL="${TB_LOG_LEVEL:-INFO}"
 TB_PYTEST_TIMEOUT_SECS="${TB_PYTEST_TIMEOUT_SECS:-1200}"
 TB_RUN_DUT="${TB_RUN_DUT:-1}"
-TB_BIN_TRACE_SUITE_CONTINUE_ON_FAIL="${TB_BIN_TRACE_SUITE_CONTINUE_ON_FAIL:-0}"
 
 if ! [[ "${SUITE_ID}" =~ ^[A-Za-z0-9_.=-]+$ ]]; then
   echo "[frontend-bin-suite][error] TB_RUN_ID suite prefix contains unsupported characters: ${SUITE_ID}" >&2
@@ -198,7 +197,6 @@ for case_entry in "${CASES[@]}"; do
     TB_CASE_LOG_DIR="${case_artifact_dir}/logs" \
     TB_RUN_COMMAND="${case_run_command}" \
     TB_RUN_DUT="${TB_RUN_DUT}" \
-    TB_LOG_LEVEL="${TB_LOG_LEVEL}" \
     TB_PYTEST_TIMEOUT_SECS="${TB_PYTEST_TIMEOUT_SECS}" \
     "${SCRIPT_DIR}/run_bin_trace_pipeline.sh" "${case_path}"; then
     echo "[frontend-bin-suite] PASS ${case_entry}"

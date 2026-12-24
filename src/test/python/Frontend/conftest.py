@@ -20,6 +20,11 @@ _TEST_ROOT = os.path.dirname(os.path.abspath(__file__))
 if _TEST_ROOT not in sys.path:
     sys.path.insert(0, _TEST_ROOT)
 
+from frontend_config import load_settings, write_run_config
+
+if not os.getenv("FRONTEND_CONFIG_MODE"):
+    os.environ.update(load_settings("pytest", os.environ))
+
 from env.runtime.pylib import (
     frontend_build_root_path,
     frontend_pylib_path,
@@ -94,6 +99,10 @@ def pytest_configure(config):
             )
         # The controller also receives reports from xdist workers.
         config.pluginmanager.register(_FailedTests(), "frontend-failed-tests")
+        if not config.getoption("collectonly"):
+            from env.runtime.fixtures import run_artifact_path
+
+            write_run_config(run_artifact_path(Path(_DATA_DIR)))
     config.addinivalue_line(
         "markers",
         "funcov_bins(*bin_ids): declare the functional coverage Bin_ID targets for this DUT test",

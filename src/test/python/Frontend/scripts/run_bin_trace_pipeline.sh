@@ -25,6 +25,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FRONTEND_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 REPO_DIR="$(cd "${FRONTEND_DIR}/../../../.." && pwd)"
 source "${SCRIPT_DIR}/frontend_pylib.sh"
+frontend_load_config trace
 FRONTEND_PYLIB="$(frontend_pylib_path "${REPO_DIR}")"
 FRONTEND_ARTIFACTS_ROOT="$(frontend_artifacts_root_path "${REPO_DIR}")"
 PIPELINE_STAGE="init"
@@ -142,12 +143,8 @@ TRACE_MAX_CYCLES="${TB_TRACE_MAX_CYCLES:-0}"
 PYTEST_TIMEOUT_SECS="${TB_PYTEST_TIMEOUT_SECS:-6400}"
 PYTHON_BIN="${PYTHON:-python3}"
 PYTEST_DISABLE_RERUNFAILURES="${TB_PYTEST_DISABLE_RERUNFAILURES:-1}"
-LOG_LEVEL="${TB_LOG_LEVEL:-INFO}"
 SEED="${TB_SEED:-1}"
-ENV_LOG_LEVEL="${TB_ENV_LOG_LEVEL:-${LOG_LEVEL}}"
-CLI_LOG_LEVEL="${TB_LOG_CLI_LEVEL:-${LOG_LEVEL}}"
-export TB_ENV_LOG_LEVEL="${ENV_LOG_LEVEL}"
-export PYTEST_ADDOPTS="${PYTEST_ADDOPTS:--s -o log_cli=true --log-cli-level=${CLI_LOG_LEVEL}}"
+export PYTEST_ADDOPTS="${PYTEST_ADDOPTS:--s -o log_cli=true --log-cli-level=${TB_LOG_CLI_LEVEL}}"
 
 if ! [[ "${RUN_ID}" =~ ^[A-Za-z0-9_.=-]+$ ]]; then
   PIPELINE_STAGE="validate_inputs"
@@ -209,7 +206,7 @@ echo "[frontend] skip_nemu: ${SKIP_NEMU}"
 echo "[frontend] pytest_timeout_secs: ${PYTEST_TIMEOUT_SECS}"
 echo "[frontend] pytest_disable_rerunfailures: ${PYTEST_DISABLE_RERUNFAILURES}"
 echo "[frontend] env_log_level: ${TB_ENV_LOG_LEVEL}"
-echo "[frontend] cli_log_level: ${CLI_LOG_LEVEL}"
+echo "[frontend] cli_log_level: ${TB_LOG_CLI_LEVEL}"
 echo "[frontend] pytest_addopts: ${PYTEST_ADDOPTS}"
 
 cd "${REPO_DIR}"
@@ -319,6 +316,10 @@ if [[ "${RUN_DUT}" != "0" ]]; then
     TB_ASM_PATH="${TB_ASM_PATH:-}" \
     TB_RUN_COMMAND="${TB_RUN_COMMAND}" \
     TB_SEED="${SEED}" \
+    TB_PYTEST_TIMEOUT_SECS="${PYTEST_TIMEOUT_SECS}" \
+    TB_SKIP_NEMU="${SKIP_NEMU}" \
+    TB_TRACE_LIMIT="${TRACE_LIMIT}" \
+    TB_NEMU_MAX_INSTR="${NEMU_MAX_INSTR}" \
     TB_RUN_ID="${TB_RUN_ID}" \
     TB_ARTIFACT_DIR="${TB_ARTIFACT_DIR}" \
     TB_COVERAGE_DIR="${TB_COVERAGE_DIR}" \

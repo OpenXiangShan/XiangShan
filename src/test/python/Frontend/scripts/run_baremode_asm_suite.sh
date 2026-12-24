@@ -5,6 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FRONTEND_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 REPO_DIR="$(cd "${FRONTEND_DIR}/../../../.." && pwd)"
 source "${SCRIPT_DIR}/frontend_pylib.sh"
+frontend_load_config trace
 FRONTEND_ARTIFACTS_ROOT="$(frontend_artifacts_root_path "${REPO_DIR}")"
 
 mapfile -d '' -t DEFAULT_CASES < <(
@@ -65,7 +66,6 @@ SUITE_ID="${TB_RUN_ID:-${SUITE_ID_DEFAULT}}"
 SUITE_ARTIFACTS_ROOT="${TB_SUITE_ARTIFACT_DIR:-${FRONTEND_ARTIFACTS_ROOT}}"
 SUITE_DATE="${TB_SUITE_DATE:-$(date +%Y%m%d)}"
 SUITE_TIME="${TB_SUITE_TIME:-$(date +%H%M%S)}"
-TB_LOG_LEVEL="${TB_LOG_LEVEL:-INFO}"
 TB_PYTEST_TIMEOUT_SECS="${TB_PYTEST_TIMEOUT_SECS:-1200}"
 TB_RUN_DUT="${TB_RUN_DUT:-1}"
 ASM_SUITE_CONTINUE_ON_FAIL="${ASM_SUITE_CONTINUE_ON_FAIL:-0}"
@@ -134,7 +134,6 @@ for case_path in "${CASES[@]}"; do
     TB_RUN_COMMAND="${case_run_command}" \
     TB_RUN_DUT="${TB_RUN_DUT}" \
     RISCV_MARCH="${RISCV_MARCH:-rv64gc_zicsr_zifencei}" \
-    TB_LOG_LEVEL="${TB_LOG_LEVEL}" \
     TB_PYTEST_TIMEOUT_SECS="${TB_PYTEST_TIMEOUT_SECS}" \
     "${SCRIPT_DIR}/run_baremode_asm_bin_trace.sh" "${case_path}"; then
     echo "[frontend-suite] PASS ${case_path}"

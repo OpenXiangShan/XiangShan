@@ -32,6 +32,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FRONTEND_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 REPO_DIR="$(cd "${FRONTEND_DIR}/../../../.." && pwd)"
 source "${SCRIPT_DIR}/frontend_pylib.sh"
+frontend_load_config "${FRONTEND_CONFIG_MODE:-pytest}"
 FRONTEND_PYLIB="$(frontend_pylib_path "${REPO_DIR}")"
 
 cd "${REPO_DIR}"
@@ -55,7 +56,7 @@ if [[ $# -eq 0 ]]; then
   set -- "${FRONTEND_DIR}/tests"
 fi
 
-CLI_LEVEL="${TB_LOG_CLI_LEVEL:-${TB_ENV_LOG_LEVEL:-WARNING}}"
+CLI_LEVEL="${TB_LOG_CLI_LEVEL}"
 PYTEST_DISABLE_RERUNFAILURES="${TB_PYTEST_DISABLE_RERUNFAILURES:-1}"
 INCLUDE_FUNCOV_CLOSURE_PENDING="${TB_INCLUDE_FUNCOV_CLOSURE_PENDING:-0}"
 ENABLE_TOFFEE_HTML_REPORT="${TB_ENABLE_TOFFEE_HTML_REPORT:-0}"
@@ -65,7 +66,7 @@ if [[ "${INCLUDE_FUNCOV_CLOSURE_PENDING}" != "1" ]]; then
 fi
 
 echo "[frontend] saving regression log to: ${LOG_FILE}"
-echo "[frontend] TB_ENV_LOG_LEVEL=${TB_ENV_LOG_LEVEL:-INFO}"
+echo "[frontend] TB_ENV_LOG_LEVEL=${TB_ENV_LOG_LEVEL}"
 if [[ "${INCLUDE_FUNCOV_CLOSURE_PENDING}" == "1" ]]; then
   echo "[frontend] including funcov closure pending reachability checks"
 else

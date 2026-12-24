@@ -319,6 +319,46 @@ Backend 行为模式由 testcase/environment 的 `BackendConfig.backend_mode` �
 Python testcase 需要非默认模式时，通过 `EnvConfig(backend=BackendConfig(...))` 配置，或在
 场景 setup 中调用 `env.backend_model.set_backend_mode(...)`。
 
+### TB 运行参数
+
+公共配置是 [config/frontend.ini](config/frontend.ini)。同名参数的优先级为
+**非空环境变量（包括 `0`） > 专项 INI > 公共 INI > 程序默认值**。
+每份文件内，`[common]` 只放通用环境设置，当前模式优先级最高。公共脚本不依赖本地配置。
+只写单行字面量，不加引号，不做 Shell 展开。开关用 `0` / `1`，注释单独占一行。
+未设置的选项继续自动选择，例如 VCS 波形开关、bin 超时、随机起始 seed。
+
+- `[common]`：所有入口的通用设置，Web 控制台只读取这一段。
+- `[pytest]`：直接运行 pytest 或独立 pytest wrapper。
+- `[regression]`：三种回归模式共用的策略，覆盖 `[common]`，可被具体回归模式覆盖。
+- `[full]`、`[smoke]`、`[nightly]`：随机回归的三种模式，不再套用 `[pytest]`。
+- `[trace]`：bin 和汇编回放。nightly 的随机程序先继承本轮设置，生成器指定的程序 seed、地址等优先。
+
+本地 `.local/run-vcs-bin.sh` 自动选用同目录的 `run-vcs-bin.ini`；
+`.local/frontend-vcs-pytest.sh` 和 `.local/run-vcs-regression.sh` 自动选用
+`frontend-vcs-pytest.ini`。显式指定 `TB_CONFIG=/path/to/local.ini` 会替换自动选择的专项文件，
+仍继承公共配置。公共 INI 中启用的仿真器、日志、DUT 覆盖率及 bin 套件失败策略由脚本直接读取，
+调整时修改值，不要删除对应配置项。
+
+公共 pytest 的环境日志默认 `INFO`、终端日志默认 `WARNING`，公共回放两者均为 `INFO`。
+本地 VCS 回归和 bin 回放在各自的专项 INI 中用 `TB_LOG_LEVEL=WARNING` 同时覆盖两项。
+同层单独设置 `TB_ENV_LOG_LEVEL` 或 `TB_LOG_CLI_LEVEL` 时以单项为准；非 trace 模式下，
+显式设置环境日志级别而未指定终端级别时，终端跟随环境级别。
+
+用例专属参数不放在运行模板中，默认值由用例提供，按需用环境变量覆盖。
+例如，翻译随机流和 PMP/PMA 混合用例默认各跑 6 笔，下面将请求数改为 12：
+
+```bash
+TB_TRANSLATION_RANDOM_COUNT=12 src/test/python/Frontend/scripts/run_random_regression_suite.sh smoke
+```
+
+每次实际运行 pytest 时，主进程在本轮产物目录写 `run_config.ini`，记录运行参数和
+本轮 seed（包括默认派生的 backend、icache、ptw seed），不保存整组 nightly seed 列表。
+nightly 快照保留每类程序数，轮数设为 1。可用 `TB_CONFIG=/path/to/run_config.ini`
+配合原模式重跑一轮（旧版 nightly 快照需加 `--rounds 1`）。
+运行目录、外部工具、许可证和构建身份不进 INI，仍由环境或脚本指定。
+
+### 测试入口
+
 - non-DUT 默认回归入口：
 
 ```bash
@@ -341,7 +381,8 @@ TB_ENABLE_DUT_TESTS=1 TB_INCLUDE_FUNCOV_CLOSURE_PENDING=1 \
 ```
 
 - 随机回归默认从整个 `tests/` 收集直接或间接使用 Frontend DUT fixture 的用例，
-  默认跑一轮，`nightly` 默认三轮，每轮在 DUT 用例后追加四类随机汇编程序，每类 4 个。
+  默认跑一轮，`nightly` 的 `TB_RANDOM_NIGHTLY_ROUNDS` 默认 3 轮，每轮在 DUT 用例后追加
+  四类随机汇编程序，`TB_RANDOM_PROGRAMS_PER_FAMILY` 默认每类 4 个。两项均为正整数。
   `smoke` 跑快速子集。各模式均可用 `--rounds N` 指定轮数。
 
 ```bash
