@@ -292,6 +292,8 @@ class Tdata2Bundle extends CSRBundle {
 class TinfoBundle extends CSRBundle{
   val VERSION     = TriggerVer(31, 24).withReset(TriggerVer.Spec_1dot0)
     .withDescription("Trigger-information format version field. XiangShan reports version 1, matching the ratified Debug Spec 1.0 trigger encoding.")
+  val DISABLEDEN  = RO(15).withReset(1.U)
+    .withDescription("Indicates that the disabled trigger type (type 15) is supported.")
   val MCONTROL6EN = RO(6).withReset(1.U)
     .withDescription("Indicates that the mcontrol6 trigger format is supported.")
 }
