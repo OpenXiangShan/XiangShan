@@ -218,6 +218,8 @@ object CSRBundles {
     val fusionEnable = Output(Bool())
     val highDensityRobCompressionEnable = Output(Bool())
     val wfiEnable = Output(Bool())
+    // Sbuffer
+    val tsoEnable = Output(Bool())
   }
 
   class InterruptState extends Bundle {

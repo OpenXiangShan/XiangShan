@@ -1601,6 +1601,8 @@ class NewCSR(implicit val p: Parameters) extends Module
 
   io.status.custom.flushL2Enable := mflushpwr.regOut.FLUSH_L2_ENABLE.asBool
 
+  io.status.custom.tsoEnable := stsoctl.regOut.TSO_ENABLE.asBool
+
   io.status.instrAddrTransType.bare := privState.isModeM ||
     (!privState.isVirtual && satp.regOut.MODE === SatpMode.Bare) ||
     (privState.isVirtual && vsatp.regOut.MODE === SatpMode.Bare && hgatp.regOut.MODE === HgatpMode.Bare)

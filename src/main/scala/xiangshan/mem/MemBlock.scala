@@ -1154,6 +1154,7 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   io.mem_to_ooo.sqDeqPtr := lsq.io.sqDeqPtr
   io.mem_to_ooo.lqDeqPtr := lsq.io.lqDeqPtr
   lsq.io.loadWakeup := dcache.io.lsu.loadWakeup
+  lsq.io.csrCtrl      <> csrCtrl
 
   // LSQ to store buffer
   lsq.io.sbuffer        <> sbuffer.io.in

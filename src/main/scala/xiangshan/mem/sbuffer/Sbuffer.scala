@@ -217,6 +217,7 @@ class Sbuffer(implicit p: Parameters)
   val prefetcher = Module(new StorePfWrapper())
   val writeReq = dataModule.io.writeReq
 
+  // Actuall store buffer metadata
   val ptag = Reg(Vec(StoreBufferSize, UInt(PTagWidth.W)))
   val vtag = Reg(Vec(StoreBufferSize, UInt(VTagWidth.W)))
   val ntl = Reg(Vec(StoreBufferSize, Bool()))
@@ -319,9 +320,31 @@ class Sbuffer(implicit p: Parameters)
   // * use cacheline level buffer to update sbuffer data and mask
   // * remove dcache write block (if there is)
 
+  // When TSO active, behaves as a queue, where no duplicated ptags are allowed, and merge only happens at tail
+  val tsoActive = RegInit(false.B)
+  // If we're transitioning to TSO. During the time, block all enqueuing, and drain the buffer
+  val tsoTransitioning = RegInit(false.B)
+  val tsoTail = RegInit(0.U(log2Up(StoreBufferSize).W))
+  val tsoLast = tsoTail -% 1.U
+
   val activeMask = VecInit(stateVec.map(s => s.isActive()))
-  val validMask  = VecInit(stateVec.map(s => s.isValid()))
-  val drainIdx = PriorityEncoder(activeMask)
+  val validMask  = VecInit(stateVec.map(s => s.isValid())).asUInt
+  val validBeforeTail = WireDefault((UIntToOH(tsoTail, StoreBufferSize) - 1.U) & validMask)
+  val validAfterTail = WireDefault((~(UIntToOH(tsoTail, StoreBufferSize) - 1.U)).asUInt & validMask)
+
+  val drainIdx: UInt = WireDefault(Mux(tsoActive,
+    PriorityEncoder(Mux(validAfterTail.orR, validAfterTail(StoreBufferSize-1, 0), validBeforeTail(StoreBufferSize-1, 0))),
+    PriorityEncoder(activeMask)
+  ))
+
+  // Transition in & out of tsoTransitioning
+  when(tsoTransitioning && !validMask.orR) {
+    tsoTransitioning := false.B
+    tsoActive := !tsoActive
+  }
+  when(!tsoTransitioning && tsoActive =/= io.csrCtrl.tsoEnable) {
+    tsoTransitioning := true.B
+  }
 
   val inflightMask = VecInit(stateVec.map(s => s.isInflight()))
 
@@ -343,11 +366,12 @@ class Sbuffer(implicit p: Parameters)
     assert(!(PopCount(mergeMask(i).asUInt) > 1.U && io.in.req(i).fire && io.in.req(i).bits.vecValid))
   }
 
-  // insert (enqueue) scenario:
-  // -- if even bank is more empty, the first req inserted into even bank, the second inserted into odd bank
-  // -- if the first or second req can be merged into an existing line, it is merged
-  // -- if the first and second req are in the same line, they can be inserted or merged into the same entry
+  val tsoMergeLast = mergeIdx.map(_ === tsoLast)
+
+  // Normally, uses an adaptive even/odd bank layout. TSO uses a FIFO ring so stores drain in program order.
   val invalidMask = VecInit(stateVec.map(s => s.isInvalid()))
+  val tsoInsertFirstMask = UIntToOH(tsoTail) & invalidMask.asUInt
+  val tsoInsertSecondMask = UIntToOH(tsoTail + 1.U) & invalidMask.asUInt
   val evenInvalidMask = GetEvenBits(invalidMask.asUInt)
   val oddInvalidMask = GetOddBits(invalidMask.asUInt)
 
@@ -371,29 +395,70 @@ class Sbuffer(implicit p: Parameters)
 
   val firstInsertEven = PopCount(evenInvalidMask) >= PopCount(oddInvalidMask)
   val secondInsertEven = !firstInsertEven
-  val firstInsertVec = Mux(firstInsertEven, evenInsertVec, oddInsertVec)
-  val secondInsertVec = Mux(sameTag, firstInsertVec, Mux(secondInsertEven, evenInsertVec, oddInsertVec))
-  val firstCanInsert = Mux(firstInsertEven, evenCanInsert, oddCanInsert)
-  val secondCanInsert = Mux(sameTag, firstCanInsert, Mux(secondInsertEven, evenCanInsert, oddCanInsert)) &&
+  val normalFirstInsertVec = Mux(firstInsertEven, evenInsertVec, oddInsertVec)
+  val normalSecondInsertVec = Mux(sameTag, normalFirstInsertVec, Mux(secondInsertEven, evenInsertVec, oddInsertVec))
+  val normalFirstCanInsert = Mux(firstInsertEven, evenCanInsert, oddCanInsert)
+  val normalSecondCanInsert = Mux(sameTag, normalFirstCanInsert, Mux(secondInsertEven, evenCanInsert, oddCanInsert)) &&
                        (EnsbufferWidth >= 2).B
 
   val enqAllowed = sbuffer_state =/= x_drain_sbuffer
-  io.in.req(0).ready := (firstCanInsert || canMerge(0)) && enqAllowed
-  io.in.req(1).ready := (secondCanInsert || canMerge(1)) && io.in.req(0).ready
-
-  // this group of signals are only for debug or assert
   val evenRawInsertIdx = PriorityEncoderWithFlag(evenInvalidMask)._1
   val oddRawInsertIdx = PriorityEncoderWithFlag(oddInvalidMask)._1
   val evenInsertIdx = Cat(evenRawInsertIdx, 0.U(1.W))
   val oddInsertIdx = Cat(oddRawInsertIdx, 1.U(1.W))
-  val firstInsertIdx = Mux(firstInsertEven, evenInsertIdx, oddInsertIdx)
-  val secondInsertIdx = Mux(sameTag, firstInsertIdx, Mux(secondInsertEven, evenInsertIdx, oddInsertIdx))
-
+  val normalFirstInsertIdx = Mux(firstInsertEven, evenInsertIdx, oddInsertIdx)
+  val normalSecondInsertIdx = Mux(sameTag, normalFirstInsertIdx, Mux(secondInsertEven, evenInsertIdx, oddInsertIdx))
+  val firstInsertIdx = Mux(tsoActive, tsoTail, normalFirstInsertIdx)
+  val tsoSecondInsertVec = Mux(canMerge(0) || !io.in.req(0).bits.vecValid,
+    tsoInsertFirstMask, tsoInsertSecondMask)
+  val secondInsertIdx = Mux(sameTag,
+    firstInsertIdx,
+    Mux(
+      tsoActive,
+      Mux(canMerge(0) || !io.in.req(0).bits.vecValid, tsoTail, tsoTail + 1.U),
+      normalSecondInsertIdx
+    )
+  ) // slow to generate, for debug only
+  val firstInsertVec = Mux(tsoActive, tsoInsertFirstMask, normalFirstInsertVec)
+  val secondInsertVec = Mux(sameTag,
+    firstInsertVec,
+    Mux(tsoActive, tsoSecondInsertVec, normalSecondInsertVec)
+  ) // slow to generate, for debug only
+  // Flows with vecValid=false must not use their invalid address to block dequeue.
+  val tsoFirstCanInsert = tsoInsertFirstMask.orR &&
+    !(io.in.req(0).bits.vecValid && canMerge(0) && !tsoMergeLast(0))
+  val tsoSecondCanInsert = tsoSecondInsertVec.orR &&
+    !(io.in.req(1).bits.vecValid && canMerge(1) && !(tsoMergeLast(1) && sameTag))
+  val firstCanInsert = Mux(tsoActive, tsoFirstCanInsert, normalFirstCanInsert || canMerge(0)) && enqAllowed
+  val secondCanInsert = Mux(tsoActive, tsoSecondCanInsert, normalSecondCanInsert || canMerge(1)) &&
+    (EnsbufferWidth >= 2).B
   val forward_need_uarch_drain = WireInit(false.B)
   val merge_need_uarch_drain = WireInit(false.B)
   val do_uarch_drain = GatedValidRegNext(forward_need_uarch_drain) || GatedValidRegNext(GatedValidRegNext(merge_need_uarch_drain))
   XSPerfAccumulate("do_uarch_drain", do_uarch_drain)
 
+  io.in.req(0).ready := !tsoTransitioning && firstCanInsert
+  io.in.req(1).ready := !tsoTransitioning && secondCanInsert && io.in.req(0).ready
+  assert(io.in.req(0).valid || !io.in.req(1).valid) // 1 valid implies 0 valid
+
+  val tsoTailInc = (
+    Mux(io.in.req(0).fire && io.in.req(0).bits.vecValid && !canMerge(0), 1.U, 0.U)
+    +& Mux(io.in.req(1).fire && io.in.req(1).bits.vecValid && !canMerge(1) && !sameTag, 1.U, 0.U)
+  )
+  assert(!tsoActive || !(io.in.req(1).fire && io.in.req(1).bits.vecValid && canMerge(1)) || sameTag)
+  assert(!tsoActive || !(io.in.req(1).fire && io.in.req(1).bits.vecValid && canMerge(1)) || canMerge(0))
+  assert(!tsoActive || !(io.in.req(1).fire && io.in.req(1).bits.vecValid && canMerge(1)) || tsoMergeLast(0))
+  tsoTail := tsoTail + tsoTailInc
+
+  // Some TSO assertions
+  // Valid is always continous
+  def hasContinousOnes(i: UInt): Bool = {
+    val leastSigBit = i & (-i)
+    PopCount(i +& leastSigBit) === 1.U
+  }
+  assert(!tsoActive || (hasContinousOnes(validMask) || hasContinousOnes(~validMask)))
+  // Only at most one inflight
+  assert(!tsoActive || (PopCount(inflightMask) <= 1.U))
   for (i <- 0 until EnsbufferWidth) {
     // train
     if (EnableStorePrefetchSPB) {
@@ -491,9 +556,12 @@ class Sbuffer(implicit p: Parameters)
     val accessValid = in.fire && in.bits.vecValid
     accessIdx(i).valid := RegNext(accessValid)
     accessIdx(i).bits := RegEnable(Mux(canMerge(i), mergeIdx(i), insertIdx), accessValid)
-
     XSDebug(accessValid && canMerge(i), p"merge req $i to line [${mergeIdx(i)}]\n")
     XSDebug(accessValid && !canMerge(i), p"insert req $i to line[$insertIdx]\n")
+
+    // tsoActive && accessValid && canMerge(i) -> mergeIdx(i) == tsoLast
+    assert(!(tsoActive && accessValid && canMerge(i)) || mergeIdx(i) === tsoLast)
+
     when(accessValid){
       when(canMerge(i)){
         writeReq(i).bits.wvec := mergeVec(i)
@@ -637,7 +705,7 @@ class Sbuffer(implicit p: Parameters)
   // sbuffer_out_s0
   // ---------------------------------------------------------------------------
 
-  val need_drain = needDrain(sbuffer_state)
+  val need_drain = needDrain(sbuffer_state) || tsoActive || tsoTransitioning
   val need_replace = do_eviction || (sbuffer_state === x_replace)
   val sbuffer_out_s0_evictionIdx = Mux(missqReplayHasTimeOut,
     missqReplayTimeOutIdx,
@@ -1012,6 +1080,17 @@ class Sbuffer(implicit p: Parameters)
   XSPerfAccumulate("replay_resp_valid", io.dcache.replay_resp.fire)
   XSPerfAccumulate("coh_timeout", cohHasTimeOut)
   XSPerfAccumulate("sbuffer_imbalanced_stall", io.in.req.head.valid && !firstCanInsert && secondCanInsert && io.physicalStoreQueueFull)
+  XSPerfAccumulate("tso_merge_0", tsoActive && io.in.req(0).fire && tsoMergeLast(0))
+  XSPerfAccumulate("tso_merge_1", tsoActive && io.in.req(1).fire && tsoMergeLast(1))
+  XSPerfAccumulate("tso_append_0", tsoActive && io.in.req(0).fire && !canMerge(0))
+  XSPerfAccumulate("tso_append_1", tsoActive && io.in.req(1).fire && !canMerge(1))
+  XSPerfAccumulate("tso_blocked_0", tsoActive && io.in.req(0).valid && !io.in.req(0).ready)
+  XSPerfAccumulate("tso_blocked_1", tsoActive && io.in.req(1).valid && !io.in.req(1).ready)
+  XSPerfAccumulate("tso_blocked_dup_0", tsoActive && io.in.req(0).valid && !io.in.req(0).ready &&
+    io.in.req(0).bits.vecValid && canMerge(0) && !tsoMergeLast(0))
+  XSPerfAccumulate("tso_blocked_dup_1", tsoActive && io.in.req(1).valid && !io.in.req(1).ready &&
+    io.in.req(1).bits.vecValid && canMerge(1) && !tsoMergeLast(1))
+  XSPerfAccumulate("tso_blocked_seq_1", tsoActive && io.in.req(1).valid && !io.in.req(1).ready && !io.in.req(0).ready)
 
   // val (store_latency_sample, store_latency) = TransactionLatencyCounter(io.lsu.req.fire, io.lsu.resp.fire)
   // XSPerfHistogram("store_latency", store_latency, store_latency_sample, 0, 100, 10)

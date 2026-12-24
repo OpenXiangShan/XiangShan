@@ -49,6 +49,7 @@ class LoadQueueRAR(implicit p: Parameters) extends XSModule
     val lqFull = Output(Bool())
 
     val validCount = Output(UInt())
+    val csrCtrl = Flipped(new CustomCSRCtrlIO)
   })
 
   private val PartialPAddrStride: Int = 6
@@ -219,7 +220,7 @@ class LoadQueueRAR(implicit p: Parameters) extends XSModule
 
   // LoadQueueRAR Query
   // Load-to-Load violation check condition:
-  // 1. Physical address match by CAM port.
+  // 1. Physical address match by CAM port, or we're in TSO mode
   // 2. release or nc_with_data is set.
   // 3. Younger than current load instruction.
   //val allocatedUInt = RegNext(allocated.asUInt)
@@ -232,7 +233,7 @@ class LoadQueueRAR(implicit p: Parameters) extends XSModule
     val matchMaskReg = Wire(Vec(LoadQueueRARSize, Bool()))
     for(i <- 0 until LoadQueueRARSize) {
       matchMaskReg(i) := (allocated(i) &
-                         paddrModule.io.releaseViolationMmask(w)(i) &
+                         (io.csrCtrl.tsoEnable || paddrModule.io.releaseViolationMmask(w)(i)) &
                          robIdxMask(i) &&
                          released(i))
       }

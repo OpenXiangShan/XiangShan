@@ -227,6 +227,7 @@ class LoadQueue(implicit p: Parameters) extends XSModule
     val debugTopDown = new LoadQueueTopDownIO
     val replayAllocate = Output(Bool())
     val specialMode = Output(Bool())
+    val csrCtrl = Flipped(new CustomCSRCtrlIO)
   })
 
   val loadQueueRAR = Module(new LoadQueueRAR)  //  read-after-read violation
@@ -242,6 +243,7 @@ class LoadQueue(implicit p: Parameters) extends XSModule
   loadQueueRAR.io.ldWbPtr   <> virtualLoadQueue.io.ldWbPtr
   loadQueueRAR.io.validCount<> io.rarValidCount
   loadQueueRAR.io.query     <> io.ldu.rarNukeQuery
+  loadQueueRAR.io.csrCtrl   <> io.csrCtrl
 
   /**
    * LoadQueueRAW
