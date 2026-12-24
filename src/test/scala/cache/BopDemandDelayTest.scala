@@ -158,15 +158,15 @@ class BopDemandDelayTest extends AnyFlatSpec with ChiselSim {
       clearSamples()
       phase(1, 2, Seq.empty)
       // The closed phase seeded 100. An early refill of 140 updates it to
-      // 102.5, rounded to 103. K = 5 gives a reduction of 123 cycles.
-      io.delay.expect(177.U)
+      // 102.5, rounded to 103. K = 3 gives a reduction of 74 cycles.
+      io.delay.expect(226.U)
       resetPolicy()
       phase(1, 2, Seq(80, 240, 250)) // 80 -> 90 -> 100 in bank order
       io.dynamic.expect(true.B)
-      io.delay.expect(175.U)
-      for (m <- 32 to 48) {
+      io.delay.expect(225.U)
+      for (m <- 32 to 64) {
         phase(m, 128 - m)
-        val k = math.round(8 * (8.0 * m / 128 - 2))
+        val k = math.round(8 * (4.0 * m / 128 - 1))
         io.dynamic.expect(true.B)
         io.delay.expect((300 - 25 * k).U)
       }
@@ -180,14 +180,14 @@ class BopDemandDelayTest extends AnyFlatSpec with ChiselSim {
       io.delay.expect(300.U)
       io.dynamic.expect(false.B)
       phase(3, 7)
-      io.delay.expect(225.U)
+      io.delay.expect(250.U)
       phase(1, 0, Seq.empty)
       io.delay.expect(300.U)
       io.dynamic.expect(false.B)
       phase(1, 0, Seq(84))
       io.delay.expect(99.U)
       phase(1, 2, Seq(99))
-      io.delay.expect(174.U) // round 5 * (300 - 99) / 8 to 126
+      io.delay.expect(225.U) // round 3 * (300 - 99) / 8 to 75
       io.csr.poke(657.U)
       for (mode <- 0 to 3) {
         io.mode.poke(mode.U)
@@ -195,7 +195,7 @@ class BopDemandDelayTest extends AnyFlatSpec with ChiselSim {
         io.delay.expect(657.U)
       }
       io.csr.poke(0.U)
-      io.delay.expect(174.U)
+      io.delay.expect(225.U)
       resetPolicy()
       phase(1, 0, Seq(1))
       io.delay.expect(64.U)
