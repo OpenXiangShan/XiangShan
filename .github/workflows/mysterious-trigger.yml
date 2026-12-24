@@ -69,7 +69,6 @@ jobs:
           MYSTERIOUS_NUMBER: ${{ inputs.misterious_number }}
           MAX_CORES: ${{ inputs.max_cores }}
         run: |
-          exec >/dev/null 2>&1
           short_sha=$(git -C "$GITHUB_WORKSPACE" rev-parse --short=9 HEAD)
           commit_date=$(git -C "$GITHUB_WORKSPACE" show -s --format=%cd --date=format:%y%m%d HEAD)
           result_dir="$REPORT_ROOT/cr${commit_date}-${short_sha}"
@@ -83,7 +82,7 @@ jobs:
             --result-dir "$result_dir" \
             "--mysterious-number=$MYSTERIOUS_NUMBER" \
             "--max-cores=$MAX_CORES" \
-            --slient
+            --silent
 
       - name: Publish result
         if: ${{ always() }}
