@@ -19,6 +19,7 @@ from tests.py.icache.directed_dut.support import (
     build_idle_loop_program,
     drive_soft_prefetch,
     make_program_init_config,
+    redirect_from_live_cfi,
     resident_masks,
     sample_dual_fdip,
     sample_mainpipe_cycle,
@@ -188,7 +189,7 @@ def _observe_training(case, loop):
             max_cycles=4096,
             label=f"{loop.gate:#x} trained MainPipe instruction stream",
         )
-    env.backend_model.inject_redirect(PARK_PC, "mainpipe-flow-park", delay_cycles=0)
+    redirect_from_live_cfi(env, PARK_PC, "mainpipe-flow-park")
     env.icache_ecc_agent.wait_resident(PARK_PC, max_cycles=1024)
     with env.component_fence_i(reason="mainpipe-flow-clear-residency"):
         env.step(1)
@@ -405,7 +406,7 @@ def _run_case(point, case, env):
     with case.capture(sample_mainpipe_cycle) as samples:
         start_cycle = env.current_cycle
         entry = blocks[0].pc if len(blocks) == 1 else loop.gate
-        env.backend_model.inject_redirect(entry, f"{point.tp_id}-measure", delay_cycles=0)
+        redirect_from_live_cfi(env, entry, f"{point.tp_id}-measure", source_pc=PARK_PC)
         try:
             case.wait_until(
                 samples, lambda current: _find_accept(current, blocks) is not None,

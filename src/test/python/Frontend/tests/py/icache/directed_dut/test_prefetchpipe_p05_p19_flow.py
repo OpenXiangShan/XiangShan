@@ -20,6 +20,7 @@ from tests.py.icache.directed_dut.support import (
     drive_soft_prefetch,
     ftq_id,
     make_program_init_config,
+    redirect_from_live_cfi,
     resident_masks,
     sample_dual_fdip,
     sample_mixed_prefetchpipe_flow,
@@ -108,12 +109,20 @@ def _layout(case: _Case, *, base: int, shift: int = 0) -> _Loop:
         block = _Block(base + start + shift, base + end + shift)
         # Two successive iterations of the same cross-line block can share
         # both cachelines while carrying independent FTQ identities.
-        gate = base + 6 * LINE_BYTES
-        payload = bytearray(CNOP.to_bytes(2, "little") * (7 * LINE_BYTES // 2))
-        for source, target in ((block.end, block.pc), (gate, block.pc)):
-            offset = source - base
-            payload[offset:offset + 2] = encode_c_j(target - source).to_bytes(2, "little")
-        return _Loop(ProgramImage(bytes(payload), base), ((block, block),), gate)
+        # Cold cross-line entry blocks occupy the prefetch pipeline while
+        # the predictor queues two iterations of the measured block.
+        entry_blocks = tuple(
+            _Block(base + line * LINE_BYTES + 56, base + (line + 1) * LINE_BYTES + 4)
+            for line in range(2, 10, 2)
+        )
+        payload_size = entry_blocks[-1].lines[-1] + LINE_BYTES - base
+        assert base % 4096 + payload_size <= 4096
+        payload = bytearray(CNOP.to_bytes(2, "little") * (payload_size // 2))
+        path = (*entry_blocks, block)
+        for entry, successor in zip(path, (*path[1:], block)):
+            offset = entry.end - base
+            payload[offset:offset + 2] = encode_c_j(successor.pc - entry.end).to_bytes(2, "little")
+        return _Loop(ProgramImage(bytes(payload), base), ((block, block),), entry_blocks[0].pc)
     groups = tuple(
         tuple(_Block(base + tile * _TILE_BYTES + start + shift, base + tile * _TILE_BYTES + end + shift)
               for start, end in offsets)
@@ -171,7 +180,7 @@ def _init(env, *, seed, loop=None, miss_latency=8, reset_vector=None):
     )
 
 
-def _train(case: DirectedDutCase, loop: _Loop, *, label: str, seed: int):
+def _train(case: DirectedDutCase, loop: _Loop, *, label: str, seed: int, bind_redirects: bool = False):
     env = case.env
     # Hardware-pair loops re-enter through a cold bridge. The mixed loop
     # enters directly at its measured FDIP PC.
@@ -184,7 +193,10 @@ def _train(case: DirectedDutCase, loop: _Loop, *, label: str, seed: int):
             max_cycles=4096,
             label=f"{label} trained FDIP sequence",
         )
-    env.backend_model.inject_redirect(PARK_PC, f"{label}-park", delay_cycles=0)
+    if bind_redirects:
+        redirect_from_live_cfi(env, PARK_PC, f"{label}-park")
+    else:
+        env.backend_model.inject_redirect(PARK_PC, f"{label}-park", delay_cycles=0)
     env.icache_ecc_agent.wait_resident(PARK_PC, max_cycles=1024)
     with env.component_fence_i(reason=f"{label}-clear-target-lines"):
         env.step(1)
@@ -356,13 +368,16 @@ def _check_transaction(point, case, transaction, masks, sources, layout, start_c
 def _hardware_case(point, case, env, *, base, shift, seed, latency):
     _, layout = _HARDWARE_SHAPES[point.group]
     loop = _layout(point, base=base, shift=shift)
-    _train(case, loop, label=point.tp_id, seed=seed)
+    _train(case, loop, label=point.tp_id, seed=seed, bind_redirects=point.group == "P06")
     masks = _prepare_residency(env, loop.groups, point.pattern)
     env.icache_agent.configure(hit_latency=8, miss_latency=latency, miss_rate=1.0,
                                seed=seed, back_to_back_rate=0.0)
     with case.capture(sample_prefetchpipe_flow) as samples:
         start_cycle = env.current_cycle
-        env.backend_model.inject_redirect(loop.gate, f"{point.tp_id}-gate", delay_cycles=0)
+        if point.group == "P06":
+            redirect_from_live_cfi(env, loop.gate, f"{point.tp_id}-gate", source_pc=PARK_PC)
+        else:
+            env.backend_model.inject_redirect(loop.gate, f"{point.tp_id}-gate", delay_cycles=0)
         case.wait_until(
             samples,
             lambda current: _find_transaction(current, loop.groups, layout, (0, 0)) is not None,

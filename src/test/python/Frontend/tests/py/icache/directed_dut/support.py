@@ -7,6 +7,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 
+from env.model.backend_state import PATH_STATE_CORRECT
 from env.runtime.frontend_init import (
     ClearMonitor,
     ConfigureAgent,
@@ -17,7 +18,7 @@ from env.runtime.frontend_init import (
     SetExpectedPc,
 )
 from env.support.env_config import EnvConfig
-from tests.py.support.dut_support import read_dut_signal
+from tests.py.support.dut_support import read_dut_signal, run_until
 from tests.py.support.instructions import encode_jal_x0
 
 
@@ -87,6 +88,44 @@ def stall_backend(env, *, cycles: int):
         yield
     finally:
         env.backend_model.set_can_accept(original_can_accept)
+
+
+def redirect_from_live_cfi(env, target: int, reason: str, *, source_pc: int | None = None) -> None:
+    """Anchor a test redirect to an unretired instruction delivered by the DUT."""
+    model = env.backend_model
+    source = None
+
+    def find_source() -> bool:
+        nonlocal source
+        source = next(
+            (
+                entry
+                for entry in model._cfvec_queue
+                if entry.is_cfi
+                and not entry.exception_marked
+                and entry.path_state == PATH_STATE_CORRECT
+                and (source_pc is None or entry.pc == source_pc)
+                and not model._ftq_ptr_is_stale_relative_to_commit(entry.ftq_flag, entry.ftq_value)
+            ),
+            None,
+        )
+        return source is not None
+
+    assert run_until(env, find_source, max_cycles=128), {
+        "reason": "no live CFI for redirect",
+        "label": reason,
+        "source_pc": source_pc,
+        "target": target,
+    }
+    model.inject_redirect_from_cfvec(
+        source_pc=source.pc,
+        source_ftq_flag=source.ftq_flag,
+        source_ftq_value=source.ftq_value,
+        source_ftq_offset=source.ftq_offset,
+        target_pc=target,
+        reason=reason,
+        delay_cycles=0,
+    )
 
 
 # Program images and declarative initialization plans.
