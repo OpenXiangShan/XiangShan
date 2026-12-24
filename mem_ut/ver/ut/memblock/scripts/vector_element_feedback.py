@@ -262,8 +262,54 @@ class ElementTrace(Trace):
         self.effects = defaultdict(set)
         self.ports = {}
         self.fires = {}
+        self.pending_stale = defaultdict(list)
+        self.accepted_data = set()
         self.std = defaultdict(list)
         self.fault_returns = defaultdict(list)
+
+    def parse(self, lines):
+        super().parse(lines)
+        require(not self.pending_stale, "unresolved stale fire")
+        return self
+
+    def hardware(self, tick, ev, a):
+        if ev != "E":
+            return super().hardware(tick, ev, a)
+        rob, idx, _, alloc, _, _ = map(hexval, a)
+        queue = "S" if alloc == 2 else "L"
+        key = self.enq[rob, idx, queue][0]
+        super().hardware(tick, ev, a)
+        self.accepted_data.add((key, idx, queue))
+
+    def macro(self, ev, a):
+        if ev not in ("VISSUE", "CANCEL", "COMMIT"):
+            return super().macro(ev, a)
+        key = uid, epoch = tuple(map(int, a[:2]))
+        if ev == "VISSUE" and int(a[7]) == 2:
+            kind, data, replay, lane, tick, _ = map(int, a[2:])
+            require(self.active.get(uid) == key and key in self.accepted, "stale owner")
+            rob, op, _ = self.ids[key]
+            require(kind == 0 and op in (10, 11) and lane in (0, 1)
+                    and tick == self.sample and data >= 0 and replay >= 0, "stale identity")
+            require(self.ports.get((tick, lane), ())[:2] == (rob, data), "stale port")
+            require((key, data, "S" if op == 11 else "L") in self.accepted_data,
+                    "stale DATA missing allocation/handshake")
+            attempt = (key, ev, kind, data, replay)
+            require(attempt not in self.attempts, "duplicate attempt")
+            self.attempts.add(attempt)
+            self.pending_stale[key].append(tick)
+            return
+        if key in self.pending_stale:
+            require(ev == "CANCEL" and self.redirect is not None, "stale fire without cancellation")
+            sample, target, level = self.redirect
+            require(level in (0, 1) and sample + 1 == self.sample
+                    and all(t + 1 == sample for t in self.pending_stale[key]), "stale redirect timing")
+            age = (self.ordinal(self.ids[key][0]) - self.ordinal(target)) % (2*self.rob)
+            require(0 < age < self.rob or (age == 0 and level == 1), "stale redirect scope")
+            super().macro(ev, a)
+            self.outcomes["stale_canceled_fire"] += len(self.pending_stale.pop(key))
+            return
+        return super().macro(ev, a)
 
     def event(self, ev, a):
         if ev in ("VPORT","VSTD","VFAULT","ALLOC","VISSUE"):
