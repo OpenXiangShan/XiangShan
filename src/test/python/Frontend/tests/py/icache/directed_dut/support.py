@@ -592,3 +592,274 @@ def sample_mainpipe_cycle(cycle, env):
         for name, aliases in _MAINPIPE_SIGNALS.items()
     }
     return {"cycle": int(cycle), **{name: int(value) for name, value in values.items()}}
+
+
+# Prefetch enable and MissUnit observations. Capture at the pre-drive boundary.
+_PFEN_PROBES = {
+    **{key: _prefetchpipe_aliases(signal) for key, signal in (
+        ("s1_done", "s1_fire"), ("s1_pc", "s1_req_0_startVAddr_addr"),
+        ("s1_source", "s1_req_0_source_value"), ("s1_ptag", "s1_pTag"),
+        ("s1_exception", "io_wayLookupWrite_bits_exceptionEntry_itlbException_value"),
+        ("s1_mmio", "s1_isMmio"), ("itlb_req", "io_itlb_req_valid"),
+        ("itlb_addr", "io_itlb_req_bits_vaddr"),
+        ("s1_req1_pc", "s1_req_1_startVAddr_addr"),
+        ("s1_req1_source", "s1_req_1_source_value"),
+        ("s1_req1_mask", "s1_reqMetaInfo_1_0_waymask"),
+    )},
+}
+_ICACHE_ROOT = "Frontend_top.Frontend.inner_icache."
+
+
+def _icache_probe(env, signal, *, wide=False):
+    path = _ICACHE_ROOT + signal
+    return read_dut_signal(env, (path, f"TOP.{path}"), required=True, wide=wide)
+
+
+_PFEN_MISS_FIELDS = {
+    "dedup": "fetchHit",
+    "beat_counter": "readBeatCnt",
+    "last_beat": "lastFireNext",
+    "d_source": "idNext",
+    "response": "io_resp_valid",
+    "response_block": "io_resp_bits_blkPAddr",
+    "response_set": "io_resp_bits_vSetIdx",
+    "response_way": "io_resp_bits_waymask",
+    "response_corrupt": "io_resp_bits_corrupt",
+    "response_denied": "io_resp_bits_denied",
+    "meta_write": "io_metaWrite_req_valid",
+    "meta_tag": "io_metaWrite_req_bits_entry_meta_phyTag",
+    "meta_set": "io_metaWrite_req_bits_vSetIdx",
+    "meta_way": "io_metaWrite_req_bits_waymask",
+    "data_write": "io_dataWrite_req_valid",
+    "data_set": "io_dataWrite_req_bits_vSetIdx",
+    "data_way": "io_dataWrite_req_bits_waymask",
+}
+
+
+def sample_pfen_cycle(cycle, env, *, line, miss_unit):
+    if env.clock_reset.reset.value:
+        return None
+    pf = sample_prefetchpipe_flow(cycle, env)
+    pf.update(_read_signals(env, _PFEN_PROBES))
+    sample = {"cycle": int(cycle), "pf": pf, "main": sample_mainpipe_cycle(cycle, env)}
+    if miss_unit:
+        miss = {key: _icache_probe(env, "missUnit." + name) for key, name in _PFEN_MISS_FIELDS.items()}
+        # Read only the data beats of the selected response.
+        if miss["response"] and miss["response_block"] == line >> 6:
+            miss["data"] = tuple(
+                _icache_probe(env, f"missUnit.io_dataWrite_req_bits_entries_{bank}_data", wide=True)
+                for bank in range(8)
+            )
+        owners = {}
+        # DefaultConfig has four Fetch and ten Prefetch MSHRs.
+        for index in range(14):
+            prefix = f"missUnit.allMshr_{index}."
+            if _icache_probe(env, prefix + "valid") and _icache_probe(env, prefix + "blkPAddr") == line >> 6:
+                owners[index] = tuple(
+                    _icache_probe(env, prefix + name) for name in ("issue", "vSetIdx", "way", "io_finish")
+                )
+        sample["miss"] = miss
+        sample["owners"] = owners
+    return sample
+
+
+def make_pfen_init_config(env, pc, *, seed, latency, enabled, lead_lines=1):
+    line = pc & -LINE_BYTES
+    # Use legal C.LI instructions with distinguishable halfwords for data checking.
+    data = b"".join((0x4281 | ((i % 32) << 2)).to_bytes(2, "little") for i in range(32))
+    image = ProgramImage(data * (64 + lead_lines), line - lead_lines * LINE_BYTES)
+    return make_program_init_config(
+        env.config,
+        reset_vector=PARK_PC,
+        images=(image, ProgramImage(build_idle_loop_program(), PARK_PC)),
+        icache_parameters={
+            "hit_latency": latency, "miss_latency": latency, "miss_rate": 1.0,
+            "seed": seed, "back_to_back_rate": 0.0,
+        },
+        before_release=(SetIcachePrefetch(enabled),),
+    )
+
+
+def pfen_matching(samples, stage, predicate):
+    return [s for s in samples if s is not None and predicate(s[stage])]
+
+
+def pfen_wait(case, samples, predicate, label, *, max_cycles=512):
+    def matching():
+        return next((sample for sample in samples if sample is not None and predicate(sample)), None)
+
+    case.wait_until(samples, lambda _: matching() is not None, max_cycles=max_cycles, label=label)
+    return matching()
+
+
+def pfen_queries(samples, pc, source):
+    return pfen_matching(samples, "pf", lambda p: (
+        p["ftq_valid"] and p["ftq_ready"] and p["req0_addr"] << 1 == pc and p["req0_source"] == source
+    ))
+
+
+def pfen_check_query(case, samples, pc, source, mask, *, start, request=None):
+    candidates = [s for s in pfen_queries(samples, pc, source) if s["cycle"] >= start]
+    if request is None:
+        assert candidates, {"pc": hex(pc), "source": source, "start": start}
+        request = candidates[0]
+    cycle = request["cycle"]
+    p = request["pf"]
+    vset = (pc >> 6) & 0xFF
+    assert p["two_prefetch"] == p["req0_cross_line"] == 0, p
+    assert p["meta_valid"] and p["meta_ready"] and p["meta_set0"] == vset and not p["meta_double"], p
+    assert p["itlb_req"] and p["itlb_addr"] == pc, p
+    identity = ftq_id(p, "req0")
+    done = pfen_wait(
+        case, samples, lambda s: s["cycle"] > cycle and s["pf"]["s1_done"]
+        and s["pf"]["s1_pc"] << 1 == pc and s["pf"]["s1_source"] == source
+        and (source == 1 or ftq_id(s["pf"], "s1") == identity),
+        f"query completion for {pc:#x}",
+    )
+    end = done["cycle"]
+    pf = done["pf"]
+    assert pf["s1_ptag"] == pc >> 12 and pf["meta_mask0"] == mask, pf
+    assert not (pf["s1_exception"] or pf["itlb_pbmt"] or pf["s1_mmio"]), pf
+    assert not (p["pf_enable"] or pf["s1_to_s2"]), pf
+    window = [s["pf"] for s in samples if s is not None and cycle < s["cycle"] <= end]
+    assert not any(s["s1_flush"] or s["flush"] or s["s2_valid"] for s in window)
+    writes = [s for s in window if s["way_valid"] and s["way_ready"]]
+    if source == 0:
+        assert len(writes) == 1, writes
+        way = writes[0]
+        assert ftq_id(way, "way") == identity and not way["block1_valid"], way
+        assert (way["way_set0"], way["way_mask0"], way["way_ptag"]) == (vset, mask, pc >> 12), way
+        assert not (way["way_exception"] or way["way_pbmt"] or way["way_mmio"]), way
+    else:
+        assert not any(s["s1_pc"] << 1 == pc and s["s1_source"] == source for s in writes)
+    return cycle, end, identity
+
+
+def pfen_target_records(case, pc, kind):
+    line = pc & -LINE_BYTES
+    return [r for r in getattr(case.env.icache_agent, kind) if r["address"] == line]
+
+
+def pfen_no_prefetch_miss(samples, pc, start, end):
+    line = pc >> 6
+    assert not any(
+        start <= s["cycle"] <= end and s["pf"]["miss_valid"] and s["pf"]["miss_ready"]
+        and s["pf"]["miss_block"] == line
+        for s in samples if s is not None
+    )
+
+
+def pfen_check_fetch(case, samples, pc, data, mask, *, start):
+    req = pfen_wait(case, samples, lambda s: s["cycle"] >= start
+                     and s["main"]["ftq_valid"] and s["main"]["ftq_ready"]
+                     and s["main"]["req0_pc"] << 1 == pc, f"MainPipe acceptance for {pc:#x}")
+    m = req["main"]
+    req_cycle = req["cycle"]
+    identity = (m["req0_flag"], m["req0_value"])
+    matching = [s for s in pfen_queries(samples, pc, 0)
+                if start <= s["cycle"] < req_cycle and ftq_id(s["pf"], "req0") == identity]
+    assert len(matching) == 1, (identity, matching)
+    pfen_check_query(case, samples, pc, 0, mask, start=start, request=matching[0])
+    assert m["way_valid"] and m["way_ready"] and m["data_read_valid"] and m["data_read_ready"], m
+    assert not (m["real_two"] or m["way_real_two"] or m["data1_valid"]), m
+    vset = (pc >> 6) & 0xFF
+    assert (m["way0_set0"], m["way0_mask0"], m["way0_ptag"]) == (vset, mask, pc >> 12), m
+    assert (m["data0_set0"], m["data0_mask0"], m["data0_bank1"]) == (vset, mask, 0), m
+    delivery = pfen_wait(case, samples, lambda s: s["cycle"] > req_cycle
+                          and s["main"]["toifu_valid"] and s["main"]["toifu_ready"]
+                          and s["main"]["toifu_req0_pc"] << 1 == pc
+                          and (s["main"]["toifu_req0_flag"], s["main"]["toifu_req0_value"]) == identity, f"IFU delivery for {pc:#x}")
+    out = delivery["main"]
+    end_pc = (pc & -32) + 2 * m["req0_end"]
+    size = (end_pc - pc) // 2 + 1
+    assert 0 < size <= 32 and (end_pc & -LINE_BYTES) == (pc & -LINE_BYTES), m
+    assert out["s1_fire"] and not out["s1_flush"] and (out["s1_req0_flag"], out["s1_req0_value"]) == identity, out
+    assert out["out0_size"] == size and out["first_range"] == out["total_range"] == (1 << size) - 1, out
+    assert not (out["toifu_req1_valid"] or out["out0_cross_line"] or out["out0_exception"]
+                or out["out0_mmio"] or out["out0_pbmt"]), out
+    assert out["out0_paddr"] << 1 == pc, out
+    offset = pc % LINE_BYTES
+    observed = out["out0_data"].to_bytes(2 * LINE_BYTES, "little")[offset:offset + 2 * size]
+    assert observed == data[offset:offset + 2 * size], (pc, observed.hex())
+    case.env.step(3)
+    following = [s for s in samples if s is not None and s["cycle"] >= req_cycle]
+    corrupt = next(s for s in following if s["cycle"] == delivery["cycle"] + 1)["main"]
+    assert not corrupt["corrupt0_0"], corrupt
+    deliveries = [s for s in following if s["main"]["toifu_valid"] and s["main"]["toifu_ready"]
+                  and (s["main"]["toifu_req0_flag"], s["main"]["toifu_req0_value"]) == identity and s["main"]["toifu_req0_pc"] << 1 == pc]
+    assert len(deliveries) == 1, deliveries
+    assert all(not s["pf"]["pf_enable"] for s in following)
+    pfen_no_prefetch_miss(samples, pc, start, following[-1]["cycle"])
+    misses = [s for s in following if s["main"]["miss_valid"] and s["main"]["miss_ready"]
+              and (s["main"]["miss_block"], s["main"]["miss_set"]) == (pc >> 6, vset)]
+    assert len(misses) == int(not mask), misses
+    return {"ftq": identity, "query": matching[0]["cycle"], "accept": req_cycle,
+            "delivery": delivery["cycle"], "misses": [s["cycle"] for s in misses]}, misses
+
+
+def _pfen_grants(samples, pc, source, start):
+    rows = []
+    previous = 0
+    for sample in samples:
+        if sample is None:
+            continue
+        miss = sample["miss"]
+        counter = miss["beat_counter"]
+        if counter != previous and sample["cycle"] > start and miss["d_source"] == source:
+            # Beat counter transitions and lastFireNext prove the rising edge
+            # consumed the previous drive. Source alone can be stale.
+            assert counter in (0, 1) and miss["last_beat"] == previous, miss
+            assert source in sample["owners"] and sample["owners"][source][:2] == (1, (pc >> 6) & 0xFF)
+            rows.append((sample["cycle"], previous))
+        previous = counter
+    return rows
+
+
+def pfen_check_refill(case, samples, pc, data, acquire, *, start):
+    env = case.env
+    source = acquire["source"]
+    vset = (pc >> 6) & 0xFF
+    response = pfen_wait(
+        case, samples,
+        lambda s: s["cycle"] > acquire["cycle"] and s["miss"]["response"]
+        and s["miss"]["response_block"] == pc >> 6 and s["miss"]["d_source"] == source,
+        "target MissUnit response and SRAM write",
+    )
+    miss = response["miss"]
+    cycle = response["cycle"]
+    assert miss["last_beat"] and miss["response_set"] == vset, miss
+    assert not (miss["response_denied"] or miss["response_corrupt"]), miss
+    issue, owner_set, way, finish = response["owners"][source]
+    assert (issue, owner_set, finish) == (1, vset, 1)
+    assert miss["meta_write"] and miss["data_write"], miss
+    assert (miss["meta_tag"], miss["meta_set"], miss["meta_way"]) == (pc >> 12, vset, 1 << way), miss
+    assert (miss["data_set"], miss["data_way"], miss["response_way"]) == (vset, 1 << way, 1 << way), miss
+    assert b"".join(word.to_bytes(8, "little") for word in miss["data"]) == data, miss
+    case.env.step(3)
+    grants = _pfen_grants(samples, pc, source, acquire["cycle"])
+    assert [beat for _, beat in grants] == [0, 1] and grants[-1][0] == cycle, grants
+    beats = pfen_target_records(case, pc, "response_records")
+    beats = [beat for beat in beats if beat["cycle"] >= acquire["cycle"]]
+    assert [(r["beat_idx"], r["source"]) for r in beats] == [(index, source) for _, index in grants]
+    assert all(r["cycle"] < at for r, (at, _) in zip(beats, grants)), (beats, grants)
+    assert all(not (r["corrupt"] or r["denied"]) for r in beats)
+    assert source not in next(s for s in samples if s is not None and s["cycle"] == cycle + 1)["owners"]
+    assert [s["cycle"] for s in pfen_matching(samples, "miss", lambda m: (
+        m["response"] and m["response_block"] == pc >> 6
+    )) if s["cycle"] >= start] == [cycle]
+    assert [r for r in pfen_target_records(case, pc, "request_records") if r["cycle"] >= start] == [acquire]
+    assert env.icache_ecc_agent.resident_ways(pc) == (way,)
+    assert env.icache_ecc_agent.read_resident_line(pc) == data
+    generation = len([r for r in pfen_target_records(case, pc, "request_records")
+                      if r["cycle"] <= acquire["cycle"]])
+    return {"source": source, "mshr": source, "generation": generation, "block": pc >> 6,
+            "set": vset, "a": acquire["cycle"], "beats": grants, "response": cycle, "write": cycle + 1, "way": way}
+
+
+def pfen_wait_acquire(case, samples, pc, *, start):
+    def records():
+        return [r for r in pfen_target_records(case, pc, "request_records") if r["cycle"] >= start]
+
+    case.wait_until(samples, lambda _: bool(records()), max_cycles=512, label=f"TileLink A for {pc:#x}")
+    acquire, = records()
+    return acquire
