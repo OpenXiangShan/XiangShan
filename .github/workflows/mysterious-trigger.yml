@@ -1,0 +1,103 @@
+name: Mysterious Trigger
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: XiangShan commit, branch, or tag to evaluate
+        required: true
+        type: string
+      target:
+        description: RTL hierarchy to evaluate
+        type: choice
+        options:
+          - frontend
+          - backend
+          - memblock
+          - l2
+        default: frontend
+      xs_config:
+        description: Config for XiangShan core
+        required: false
+        type: choice
+        options:
+          - DefaultConfig
+        default: DefaultConfig
+      misterious_number:
+        description: A misterious number
+        type: number
+        default: 2.7
+      max_cores:
+        description: Maximum number of cores
+        type: number
+        default: 8
+
+permissions:
+  contents: read
+
+jobs:
+  evaluation:
+    name: Mysterious evaluation
+    runs-on: mystery
+    timeout-minutes: 1440
+    env:
+      SCRIPTS_HOME: /nfs/home/share/ci-workloads/env-scripts-internal
+      REPORT_ROOT: /nfs/home/cirunner/mysterious-report
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.commit }}
+          clean: true
+          persist-credentials: false
+
+      - name: Build RTL
+        shell: bash
+        env:
+          XS_CONFIG: ${{ inputs.xs_config }}
+        run: |
+          cd -- "$GITHUB_WORKSPACE"
+          export NOOP_HOME="$PWD"
+          make init
+          verilog_args=("CONFIG=$XS_CONFIG")
+          make verilog "${verilog_args[@]}"
+
+      - name: Run evaluation
+        shell: bash
+        env:
+          TARGET: ${{ inputs.target }}
+          MYSTERIOUS_NUMBER: ${{ inputs.misterious_number }}
+          MAX_CORES: ${{ inputs.max_cores }}
+        run: |
+          exec >/dev/null 2>&1
+          short_sha=$(git -C "$GITHUB_WORKSPACE" rev-parse --short=9 HEAD)
+          commit_date=$(git -C "$GITHUB_WORKSPACE" show -s --format=%cd --date=format:%y%m%d HEAD)
+          result_dir="$REPORT_ROOT/cr${commit_date}-${short_sha}"
+          mkdir -p -- "$result_dir"
+          printf 'RESULT_DIR=%s\n' "$result_dir" >> "$GITHUB_ENV"
+
+          cd -- "${SCRIPTS_HOME:?}"
+          python3 -B trigger/main.py \
+            --rtl "$GITHUB_WORKSPACE/build/rtl" \
+            --target "$TARGET" \
+            --result-dir "$result_dir" \
+            "--mysterious-number=$MYSTERIOUS_NUMBER" \
+            "--max-cores=$MAX_CORES" \
+            --slient
+
+      - name: Publish result
+        if: ${{ always() }}
+        shell: bash
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          {
+            if [[ "$JOB_STATUS" == success ]]; then
+              printf '**Evaluation succeeded**\n'
+            else
+              printf '**Evaluation failed**\n'
+            fi
+            if [[ -n "${RESULT_DIR:-}" ]]; then
+              printf '\nReport directory: `%s`\n' "$RESULT_DIR"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
