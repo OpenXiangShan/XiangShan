@@ -487,14 +487,15 @@ class PTWFilter(Width: Int, Size: Int, FenceDelay: Int)(implicit p: Parameters) 
     v && ptwResp_hit(vpn, s2xlate, io.ptw.resp.bits)
   }
   }
-  val ptwResp_valid = GatedValidRegNext(io.ptw.resp.fire && Cat(ptwResp_OldMatchVec).orR, init = false.B)
+  val ptwResp_valid = GatedValidRegNext(
+    io.ptw.resp.fire && !flush && Cat(ptwResp_OldMatchVec).orR, init = false.B)
   // May send repeated requests to L2 tlb with same vpn(26, 3) when sector tlb
   val oldMatchVec_early = io.tlb.req.map(a => vpn.zip(v).zip(s2xlate).map{ case ((pi, vi), s2xlate) => vi && pi === a.bits.vpn && s2xlate === a.bits.s2xlate })
   val lastReqMatchVec_early = io.tlb.req.map(a => tlb_req.map{ b => b.valid && b.bits.vpn === a.bits.vpn && canEnqueue && b.bits.s2xlate === a.bits.s2xlate})
   val newMatchVec_early = io.tlb.req.map(a => io.tlb.req.map(b => a.bits.vpn === b.bits.vpn && a.bits.s2xlate === b.bits.s2xlate))
 
   (0 until Width) foreach { i =>
-    tlb_req(i).valid := GatedValidRegNext(io.tlb.req(i).valid &&
+    tlb_req(i).valid := GatedValidRegNext(io.tlb.req(i).valid && !flush &&
       !(ptwResp_valid && ptwResp_hit(io.tlb.req(i).bits.vpn, io.tlb.req(i).bits.s2xlate, ptwResp)) &&
       !Cat(lastReqMatchVec_early(i)).orR,
       init = false.B)
@@ -547,7 +548,7 @@ class PTWFilter(Width: Int, Size: Int, FenceDelay: Int)(implicit p: Parameters) 
   // the req may recv false ready, but actually received. Filter and TLB will handle it.
   val enqNum_fake = PopCount(io.tlb.req.map(_.valid))
   val canEnqueue_fake = counter +& enqNum_fake <= Size.U
-  io.tlb.req.map(_.ready := canEnqueue_fake) // NOTE: just drop un-fire reqs
+  io.tlb.req.map(_.ready := canEnqueue_fake && !flush) // NOTE: just drop un-fire reqs
 
   // tlb req flushed by ptw resp: last ptw resp && current ptw resp
   // the flushed tlb req will fakely enq, with a false valid
