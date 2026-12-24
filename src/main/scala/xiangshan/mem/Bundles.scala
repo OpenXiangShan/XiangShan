@@ -159,8 +159,6 @@ object Bundles {
     val perfLqFull = Bool()
   }
 
-  class UncacheForwardResp(implicit p: Parameters) extends SbufferForwardResp // ?
-
   class SbufferForward(implicit p: Parameters) extends XSBundle {
     val s0Req = ValidIO(new StoreForwardReqS0)
     val s1Req = Output(new StoreForwardReqS1)
@@ -179,13 +177,6 @@ object Bundles {
     val s1Kill = Output(Bool())
     val s1Resp = Flipped(ValidIO(new SQForwardRespS1))
     val s2Resp = Flipped(ValidIO(new SQForwardRespS2))
-  }
-
-  class UncacheForward(implicit p: Parameters) extends XSBundle {
-    val s0Req = ValidIO(new StoreForwardReqS0)
-    val s1Req = Output(new StoreForwardReqS1)
-    val s1Kill = Output(Bool())
-    val s2Resp = Flipped(ValidIO(new UncacheForwardResp))
   }
 
   class UncacheBypassReqS0(implicit p: Parameters) extends XSBundle {

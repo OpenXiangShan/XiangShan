@@ -33,7 +33,7 @@ import difftest._
 trait HasUncacheBufferParameters extends HasXSParameter with HasDCacheParameters {
 
   def doMerge(oldData: UInt, oldMask: UInt, newData:UInt, newMask: UInt):(UInt, UInt) = {
-    val resData = VecInit((0 until DataBytes).map(j =>
+    val resData = VecInit((0 until CacheLineSize/16).map(j =>
       Mux(newMask(j), newData(8*(j+1)-1, 8*j), oldData(8*(j+1)-1, 8*j))
     )).asUInt
     val resMask = newMask | oldMask
@@ -41,7 +41,7 @@ trait HasUncacheBufferParameters extends HasXSParameter with HasDCacheParameters
   }
 
   def INDEX_WIDTH = log2Up(UncacheBufferSize)
-  def BLOCK_OFFSET = log2Up(XLEN / 8)
+  def BLOCK_OFFSET = log2Up(CacheLineSize / 16)
   def getBlockAddr(x: UInt) = x >> BLOCK_OFFSET
 }
 
@@ -59,8 +59,8 @@ class UncacheEntry(implicit p: Parameters) extends UncacheBundle {
   val cmd = UInt(M_SZ.W)
   val addr = UInt(PAddrBits.W)
   val vaddr = UInt(VAddrBits.W)
-  val data = UInt(XLEN.W)
-  val mask = UInt(DataBytes.W)
+  val data = UInt((CacheLineSize / 2).W)
+  val mask = UInt((CacheLineSize / 16).W)
   val nc = Bool()
   val memBackTypeMM = Bool()
 
@@ -71,7 +71,7 @@ class UncacheEntry(implicit p: Parameters) extends UncacheBundle {
   // val fwd_data = UInt(XLEN.W)
   // val fwd_mask = UInt(DataBytes.W)
 
-  def set(x: UncacheWordReq): Unit = {
+  def set(x: UncacheBufferReq): Unit = {
     cmd := x.cmd
     addr := x.addr
     vaddr := x.vaddr
@@ -85,7 +85,7 @@ class UncacheEntry(implicit p: Parameters) extends UncacheBundle {
     // fwd_mask := 0.U
   }
 
-  def update(x: UncacheWordReq): Unit = {
+  def update(x: UncacheBufferReq): Unit = {
     val (resData, resMask) = doMerge(data, mask, x.data, x.mask)
     // mask -> get the first position as 1 -> for address align
     val (resOffset, resFlag) = PriorityEncoderWithFlag(resMask)
@@ -114,10 +114,9 @@ class UncacheEntry(implicit p: Parameters) extends UncacheBundle {
     // val resp_fwd_data = VecInit((0 until DataBytes).map(j =>
     //   Mux(fwd_mask(j), fwd_data(8*(j+1)-1, 8*j), data(8*(j+1)-1, 8*j))
     // )).asUInt
-    val resp_fwd_data = data
     val r = Wire(new UncacheWordResp)
     r := DontCare
-    r.data := resp_fwd_data
+    r.data := data
     r.id := eid
     r.nderr := resp_nderr
     r.nc := nc
@@ -151,8 +150,6 @@ class UncacheEntryState(implicit p: Parameters) extends DCacheBundle {
   def can2Bus(): Bool = valid && !inflight && !waitSame && !waitReturn
   def can2Lsq(): Bool = valid && waitReturn
   def canMerge(): Bool = valid && !inflight
-  def isFwdOld(): Bool = valid && (inflight || waitReturn)
-  def isFwdNew(): Bool = valid && !inflight && !waitReturn && waitSame
 
   def setValid(x: Bool): Unit = { valid := x}
   def setInflight(x: Bool): Unit = { inflight := x}
@@ -176,8 +173,7 @@ class UncacheIO(implicit p: Parameters) extends DCacheBundle {
   val hartId = Input(UInt())
   val enableOutstanding = Input(Bool())
   val flush = Flipped(new UncacheFlushBundle)
-  val lsq = Flipped(new UncacheWordIO)
-  val forward = Vec(LoadPipelineWidth, Flipped(new UncacheForward))
+  val lsq = Flipped(new UncacheBufferIO)
   val wfi = Flipped(new WfiReqBundle)
   val reriError = Output(Valid(new RERIErrorInfo()))
 }
@@ -213,7 +209,7 @@ class UncacheImp(outer: Uncache)extends LazyModuleImp(outer)
 
   val (bus, edge) = outer.clientNode.out.head
 
-  val req  = Wire(Decoupled(new UncacheWordReq))
+  val req  = Wire(Decoupled(new UncacheBufferReq))
   val resp = io.lsq.resp
   val mem_acquire = bus.a
   val mem_grant   = bus.d
@@ -243,9 +239,8 @@ class UncacheImp(outer: Uncache)extends LazyModuleImp(outer)
   // drain buffer
   val entriesEmpty = Wire(Bool())
   val empty = Wire(Bool())
-  val f1_needDrain = Wire(Bool())
   val do_uarch_drain = RegInit(false.B)
-  when((f1_needDrain || io.flush.valid) && !empty){
+  when(io.flush.valid && !empty){
     do_uarch_drain := true.B
   }.elsewhen(empty){
     do_uarch_drain := false.B
@@ -275,30 +270,16 @@ class UncacheImp(outer: Uncache)extends LazyModuleImp(outer)
   def sizeForeach[T <: Data](f: Int => Unit) = (0 until UncacheBufferSize).map(f)
   def isStore(e: UncacheEntry): Bool = e.cmd === MemoryOpConstants.M_XWR
   def isStore(x: UInt): Bool = x === MemoryOpConstants.M_XWR
-  def addrMatch(x: UncacheEntry, y: UncacheWordReq) : Bool = getBlockAddr(x.addr) === getBlockAddr(y.addr)
-  def addrMatch(x: UncacheWordReq, y: UncacheEntry) : Bool = getBlockAddr(x.addr) === getBlockAddr(y.addr)
+  def addrMatch(x: UncacheEntry, y: UncacheBufferReq) : Bool = getBlockAddr(x.addr) === getBlockAddr(y.addr)
+  def addrMatch(x: UncacheBufferReq, y: UncacheEntry) : Bool = getBlockAddr(x.addr) === getBlockAddr(y.addr)
   def addrMatch(x: UncacheEntry, y: UncacheEntry) : Bool = getBlockAddr(x.addr) === getBlockAddr(y.addr)
   def addrMatch(x: UInt, y: UInt) : Bool = getBlockAddr(x) === getBlockAddr(y)
 
-  def continueAndAlign(mask: UInt): Bool = {
-    val res =
-      PopCount(mask) === 1.U ||
-      mask === 0b00000011.U ||
-      mask === 0b00001100.U ||
-      mask === 0b00110000.U ||
-      mask === 0b11000000.U ||
-      mask === 0b00001111.U ||
-      mask === 0b11110000.U ||
-      mask === 0b11111111.U
-    res
-  }
-
-  def canMergePrimary(x: UncacheWordReq, e: UncacheEntry, eid: UInt): Bool = {
+  def canMergePrimary(x: UncacheBufferReq, e: UncacheEntry, eid: UInt): Bool = {
     // vaddr same, properties same
     getBlockAddr(x.vaddr) === getBlockAddr(e.vaddr) &&
       x.cmd === e.cmd && x.nc && e.nc &&
       x.memBackTypeMM === e.memBackTypeMM &&
-      continueAndAlign(x.mask | e.mask) &&
     // not receiving uncache response, not waitReturn -> no wake-up signal in these cases
       !(mem_grant.fire && mem_grant.bits.source === eid || states(eid).isWaitReturn())
   }
@@ -408,24 +389,27 @@ class UncacheImp(outer: Uncache)extends LazyModuleImp(outer)
   q0_canSent := q0_res._2 && (io.enableOutstanding || uState === s_idle)
   q0_entry := entries(q0_canSentIdx)
 
-  val size = PopCount(q0_entry.mask)
+  val size = Mux(q0_entry.nc, (1 << BLOCK_OFFSET).U, PopCount(q0_entry.mask))
   val (lgSize, legal) = PriorityMuxWithFlag(Seq(
     1.U -> 0.U,
     2.U -> 1.U,
     4.U -> 2.U,
-    8.U -> 3.U
+    8.U -> 3.U,
+    16.U -> 4.U,
+    32.U -> 5.U
   ).map(m => (size===m._1) -> m._2))
   assert(!(q0_canSent && !legal))
+  val tlAddr = Mux(q0_entry.nc, getBlockAddr(q0_entry.addr) << BLOCK_OFFSET, q0_entry.addr)
 
   val q0_load = edge.Get(
     fromSource      = q0_canSentIdx,
-    toAddress       = q0_entry.addr,
+    toAddress       = tlAddr,
     lgSize          = lgSize
   )._2
 
   val q0_store = edge.Put(
     fromSource      = q0_canSentIdx,
-    toAddress       = q0_entry.addr,
+    toAddress       = tlAddr,
     lgSize          = lgSize,
     data            = q0_entry.data,
     mask            = q0_entry.mask
@@ -451,13 +435,27 @@ class UncacheImp(outer: Uncache)extends LazyModuleImp(outer)
 
   // uncache store but memBackTypeMM should update the golden memory
   if (env.EnableDifftest) {
-    val difftest = DifftestModule(new DiffUncacheMMStoreEvent, delay = 1)
-    difftest.coreid := io.hartId
-    difftest.index  := 0.U
-    difftest.valid  := mem_acquire.fire && isStore(entries(q0_canSentIdx)) && entries(q0_canSentIdx).memBackTypeMM
-    difftest.addr   := entries(q0_canSentIdx).addr
-    difftest.data   := entries(q0_canSentIdx).data.asTypeOf(Vec(DataBytes, UInt(8.W)))
-    difftest.mask   := entries(q0_canSentIdx).mask
+    val entryBytes = CacheLineSize / 16
+    val diffBytes = 8
+    val diffNum = entryBytes / diffBytes
+
+    require(entryBytes % diffBytes == 0)
+
+    val diffValid = mem_acquire.fire && q0_isStore && q0_entry.memBackTypeMM
+    val diffBaseAddr = getBlockAddr(q0_entry.addr) << BLOCK_OFFSET
+
+    for(i <- 0 until diffNum) {
+      val difftest = DifftestModule(new DiffUncacheMMStoreEvent, delay = 1)
+      val diffData = q0_entry.data((i + 1) * diffBytes * 8 - 1, i * diffBytes * 8)
+      val diffMask = q0_entry.mask((i + 1) * diffBytes - 1, i * diffBytes)
+
+      difftest.coreid := io.hartId
+      difftest.index  := i.U
+      difftest.valid  := diffValid && diffMask.orR
+      difftest.addr   := diffBaseAddr + (i * diffBytes).U
+      difftest.data   := diffData.asTypeOf(Vec(diffBytes, UInt(8.W)))
+      difftest.mask   := diffMask
+    }
   }
 
   /******************************************************************
@@ -511,87 +509,6 @@ class UncacheImp(outer: Uncache)extends LazyModuleImp(outer)
   empty := entriesEmpty && !skidOccupied
   io.flush.empty := empty
 
-
-  /******************************************************************
-   * Load Data Forward to loadunit
-   *  f0: vaddr match, fast resp
-   *  f1: mask & data select, merge; paddr match; resp
-   *      NOTE: forward.paddr from dtlb, which is far from uncache f0
-   ******************************************************************/
-
-  val f0_validMask = sizeMap(i => isStore(entries(i)) && states(i).isValid())
-  val f0_fwdMaskCandidates = VecInit(entries.map(e => e.mask))
-  val f0_fwdDataCandidates = VecInit(entries.map(e => e.data))
-  val f1_fwdMaskCandidates = sizeMap(i => RegEnable(entries(i).mask, f0_validMask(i)))
-  val f1_fwdDataCandidates = sizeMap(i => RegEnable(entries(i).data, f0_validMask(i)))
-  val f1_tagMismatchVec = Wire(Vec(LoadPipelineWidth, Bool()))
-  f1_needDrain := f1_tagMismatchVec.asUInt.orR && !empty
-
-  for ((forward, i) <- io.forward.zipWithIndex) {
-    val fn1_fwdValid = forward.s0Req.valid
-    val fn1_req = forward.s0Req.bits
-    val f0_fwdValid = RegNext(fn1_fwdValid)
-    val f0_req = RegEnable(fn1_req, fn1_fwdValid)
-    val f0_paddr = forward.s1Req.paddr
-    val f0_kill = forward.s1Kill
-    val f1_fwdValid = RegNext(f0_fwdValid)
-
-    /* f0 */
-    // vaddr match
-    val f0_vtagMatches = sizeMap(w => addrMatch(entries(w).vaddr, f0_req.vaddr))
-    val f0_flyTagMatches = sizeMap(w => f0_vtagMatches(w) && f0_validMask(w) && f0_fwdValid && states(w).isFwdOld())
-    val f0_idleTagMatches = sizeMap(w => f0_vtagMatches(w) && f0_validMask(w) && f0_fwdValid && states(w).isFwdNew())
-    // ONLY for fast use to get better timing
-    val f0_flyMaskFast = shiftMaskToHigh(
-      f0_req.vaddr,
-      Mux1H(f0_flyTagMatches, f0_fwdMaskCandidates)
-    ).asTypeOf(Vec(VDataBytes, Bool()))
-    val f0_idleMaskFast = shiftMaskToHigh(
-      f0_req.vaddr,
-      Mux1H(f0_idleTagMatches, f0_fwdMaskCandidates)
-    ).asTypeOf(Vec(VDataBytes, Bool()))
-
-    /* f1 */
-    val f1_flyTagMatches = RegEnable(f0_flyTagMatches, f0_fwdValid)
-    val f1_idleTagMatches = RegEnable(f0_idleTagMatches, f0_fwdValid)
-    val f1_fwdPAddr = RegEnable(f0_paddr, f0_fwdValid)
-    val f1_kill = RegEnable(f0_kill, f0_fwdValid)
-    // select
-    val f1_flyMask = Mux1H(f1_flyTagMatches, f1_fwdMaskCandidates)
-    val f1_flyData = Mux1H(f1_flyTagMatches, f1_fwdDataCandidates)
-    val f1_idleMask = Mux1H(f1_idleTagMatches, f1_fwdMaskCandidates)
-    val f1_idleData = Mux1H(f1_idleTagMatches, f1_fwdDataCandidates)
-    // merge old(inflight) and new(idle)
-    val (f1_fwdDataTmp, f1_fwdMaskTmp) = doMerge(f1_flyData, f1_flyMask, f1_idleData, f1_idleMask)
-    val f1_fwdMask = shiftMaskToHigh(f1_fwdPAddr, f1_fwdMaskTmp).asTypeOf(Vec(VDataBytes, Bool()))
-    val f1_fwdData = shiftDataToHigh(f1_fwdPAddr, f1_fwdDataTmp).asTypeOf(Vec(VDataBytes, UInt(8.W)))
-    // paddr match and mismatch judge
-    val f1_ptagMatches = sizeMap(w => addrMatch(RegEnable(entries(w).addr, f0_fwdValid), f1_fwdPAddr))
-    f1_tagMismatchVec(i) := sizeMap(w =>
-      RegEnable(f0_vtagMatches(w), f0_fwdValid) =/= f1_ptagMatches(w) && RegEnable(f0_validMask(w), f0_fwdValid) && f1_fwdValid
-    ).asUInt.orR && !f1_kill
-    XSDebug(
-      f1_tagMismatchVec(i),
-      "forward tag mismatch: pmatch %x vmatch %x vaddr %x paddr %x\n",
-      f1_ptagMatches.asUInt,
-      RegEnable(f0_vtagMatches.asUInt, f0_fwdValid),
-      RegEnable(f0_req.vaddr, f0_fwdValid),
-      RegEnable(f0_paddr, f0_fwdValid)
-    )
-    // response
-    forward.s2Resp.bits.matchInvalid := f1_tagMismatchVec(i) // paddr / vaddr cam result does not match
-    for (j <- 0 until VDataBytes) {
-      forward.s2Resp.bits.forwardData(j) := f1_fwdData(j)
-      forward.s2Resp.bits.forwardMask(j) := false.B
-      when(f1_fwdMask(j) && f1_fwdValid) {
-        forward.s2Resp.bits.forwardMask(j) := true.B
-      }
-    }
-    forward.s2Resp.valid := f1_fwdValid
-
-  }
-
-
   /******************************************************************
    * Debug / Performance
    ******************************************************************/
@@ -625,17 +542,13 @@ class UncacheImp(outer: Uncache)extends LazyModuleImp(outer)
   XSPerfAccumulate("uncache_nc_store", e0_fire && isStore(e0_req.cmd) && e0_req.nc)
   XSPerfAccumulate("uncache_nc_load", e0_fire && !isStore(e0_req.cmd) && e0_req.nc)
   XSPerfAccumulate("uncache_outstanding", uState =/= s_idle && mem_acquire.fire)
-  XSPerfAccumulate("forward_count", PopCount(io.forward.map(_.s2Resp.bits.forwardMask.asUInt.orR)))
-  XSPerfAccumulate("forward_vaddr_match_failed", PopCount(f1_tagMismatchVec))
 
   val perfEvents = Seq(
     ("uncache_mmio_store", e0_fire && isStore(e0_req.cmd) && !e0_req.nc),
     ("uncache_mmio_load", e0_fire && !isStore(e0_req.cmd) && !e0_req.nc),
     ("uncache_nc_store", e0_fire && isStore(e0_req.cmd) && e0_req.nc),
     ("uncache_nc_load", e0_fire && !isStore(e0_req.cmd) && e0_req.nc),
-    ("uncache_outstanding", uState =/= s_idle && mem_acquire.fire),
-    ("forward_count", PopCount(io.forward.map(_.s2Resp.bits.forwardMask.asUInt.orR))),
-    ("forward_vaddr_match_failed", PopCount(f1_tagMismatchVec))
+    ("uncache_outstanding", uState =/= s_idle && mem_acquire.fire)
   )
 
   generatePerfEvent()

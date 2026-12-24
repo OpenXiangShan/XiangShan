@@ -71,7 +71,11 @@ class UncacheEntry(entryIndex: Int)(implicit p: Parameters) extends XSModule
 
   val s_idle :: s_req :: s_resp :: s_wakeup :: s_wait :: Nil = Enum(5)
   val uncacheState = RegInit(s_idle)
-  val uncacheData = Reg(io.uncache.resp.bits.data.cloneType)
+  val uncacheData = Reg(UInt(XLEN.W))
+  val respData = io.uncache.resp.bits.data
+  val respWords = VecInit((0 until 4).map { i =>
+    respData(64 * (i + 1) - 1, 64 * i)
+  })
   val nderr = RegInit(false.B)
   val derr = RegInit(false.B)
   val respAccept = RegInit(false.B)
@@ -195,7 +199,7 @@ class UncacheEntry(entryIndex: Int)(implicit p: Parameters) extends XSModule
 
   /* uncache resp */
   when (io.uncache.resp.fire && !respAccept) {
-    uncacheData := io.uncache.resp.bits.data
+    uncacheData := respWords(req.paddr(4,3))
     nderr := io.uncache.resp.bits.nderr
     derr := io.uncache.resp.bits.error
   }

@@ -186,6 +186,8 @@ class WriteToSbufferReqEntry(implicit p: Parameters) extends MemBlockBundle {
   val mask         = UInt((VLEN/8).W)
   val ntl          = Bool()
   val deqPtrMove   = Bool()
+  val nc           = Bool()
+  val memBackTypeMM = Bool()
 }
 
 abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule {
@@ -766,6 +768,8 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
       sink.addr     := source.addr
       sink.vecValid := source.vecValid
       sink.prefetch := source.prefetch
+      sink.nc       := source.nc
+      sink.memBackTypeMM := source.memBackTypeMM
       sink.ntl      := source.ntl
       sink
     }
@@ -909,7 +913,6 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
     private object UncacheState extends ChiselEnum {
       val idle      = Value
       val sendReq   = Value
-      val waitReqAck = Value // wait for idResp to make sure Uncache receives req
       val waitResp  = Value
       val writeback = Value
     }
@@ -1050,25 +1053,18 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
     private val isNC             = isPbmtNC(headDataEntry.memoryType)
     private val isPBMTIO         = isPbmtIO(headDataEntry.memoryType)
     private val isMemoryRegion   = isMemory(headDataEntry.memoryType)
-    private val uncacheCanHandle = !isCacheable(headDataEntry.memoryType) && !headCtrlEntry.isCbo &&
+    private val mmioCanHandle = !(isCacheable(headDataEntry.memoryType) || isNC) && !headCtrlEntry.isCbo &&
       headCtrlEntry.allValid && !headCtrlEntry.hasException && headCtrlEntry.committed
 
     switch(uncacheState) {
       is(UncacheState.idle) {
-        when(uncacheCanHandle) {
+        when(mmioCanHandle) {
           uncacheStateNext := UncacheState.sendReq
         }
       }
       is(UncacheState.sendReq) {
         when(io.toUncacheBuffer.req.fire) {
-          uncacheStateNext := Mux(isNC, UncacheState.waitReqAck, UncacheState.waitResp)
-        }
-      }
-      is(UncacheState.waitReqAck) {
-        when(io.toUncacheBuffer.idResp.valid && !io.toUncacheBuffer.idResp.bits.is2lq) {
-          assert(isNC && io.toUncacheBuffer.idResp.bits.nc, "only NC store enters `waitReqAck` state")
-          assert(io.toUncacheBuffer.idResp.bits.mid === headrdataPtr.value, "rdataPtr mismatch with idResp")
-          uncacheStateNext := UncacheState.idle
+          uncacheStateNext := UncacheState.waitResp
         }
       }
       is(UncacheState.waitResp) {
@@ -1099,7 +1095,7 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
     io.toUncacheBuffer.req.bits.mask          := Mux(headDataEntry.vaddr(3), outMask.head(VLENB - 1 , 8), outMask.head(7,0))
     io.toUncacheBuffer.req.bits.robIdx        := io.fromVirtualStoreQueue.headRobIdx
     io.toUncacheBuffer.req.bits.memBackTypeMM := isMemoryRegion
-    io.toUncacheBuffer.req.bits.nc            := isNC //TODO: remove it, why not use memBackTypeMM ?!
+    io.toUncacheBuffer.req.bits.nc            := false.B //TODO: remove it, why not use memBackTypeMM ?!
     io.toUncacheBuffer.req.bits.id            := brodenId
 
     // resp
@@ -1231,18 +1227,18 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
     // cross16B will occupy two write port, so only need to use port 0 fire.
     private val cross16BDeqReg   = RegEnable(headCross16B, writeSbufferWire(0).fire)
 
-    // when deq is MMIO/NC/CMO request, don't need to write sbuffer.
+    // when deq is MMIO/CMO request, don't need to write sbuffer.
     for (i <- 0 until EnsbufferWidth) {
       val ctrlEntry = ctrlEntries(i)
       val dataEntry = dataEntries(i)
 
       if(i == 0) {
-        uncacheStall(i) := !isCacheable(dataEntry.memoryType)
+        uncacheStall(i) := !(isCacheable(dataEntry.memoryType) || isPbmtNC(dataEntry.memoryType))
         // sq need to write zero to sbuffer && dataQueue is empty => write zero
         cboStall(i)     := ctrlEntry.isCbo && !(cboState === CboState.writeZero && dataQueue.io.empty)
       }
       else {
-        uncacheStall(i) := !isCacheable(dataEntry.memoryType) || uncacheStall(i - 1)
+        uncacheStall(i) := !(isCacheable(dataEntry.memoryType) || isPbmtNC(dataEntry.memoryType)) || uncacheStall(i - 1)
         cboStall(i)     := ctrlEntry.isCbo || ctrlEntries(i - 1).isCbo || cboStall(i - 1)
       }
     }
@@ -1301,6 +1297,9 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
       port.bits.prefetch := !headCross16B && dataEntry.prefetch
       port.bits.ntl      := Mux(headCross16B, headDataEntry.ntl, dataEntry.ntl)
       port.bits.vecValid := true.B
+      val memoryType = if(i == 1) Mux(headCross16B, dataEntries.head.memoryType, dataEntry.memoryType) else dataEntry.memoryType
+      port.bits.nc       := isPbmtNC(memoryType)
+      port.bits.memBackTypeMM := isMemory(memoryType)
       if (i == 0) {
         // if cross16B, only port 1 deqPtr move, else both port 0 and port 1 deqPtr move.
         // if is cbo.zero, shouldn't move Ptr when enter sbuffer.
@@ -1346,7 +1345,7 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
     private val sbufferCreditCount = RegInit(0.U(log2Ceil(StoreQueuePhysicalSize + 1).W))
     private val sbufferCreditIn = PopCount(dataQueue.io.deqPtrMove)
     private val deqUsesSbufferCredit = VecInit(deqCtrlEntries.zip(deqDataEntries).map { case (ctrl, data) =>
-      isCacheable(data.memoryType) && !ctrl.isCbo && !ctrl.vecInactive
+      (isCacheable(data.memoryType) || isPbmtNC(data.memoryType)) && !ctrl.isCbo && !ctrl.vecInactive
     })
 
     // deqCreditNeeded(i) counts ordinary Stores in slots [0, i], assuming the entire prefix dequeues.
@@ -1395,10 +1394,8 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
       Mux(headCross16B,
         Cat(writeSbufferWire.head.fire, 0.U),
         Cat(writeSbufferWire.map(_.fire))))
-    // nc/mmio/cbo deq
-    val ncMove = uncacheState === UncacheState.waitReqAck &&
-      io.toUncacheBuffer.idResp.valid && !io.toUncacheBuffer.idResp.bits.is2lq
-    private val otherMove = ncMove || io.writeBack.fire
+    // mmio/cbo deq
+    private val otherMove = io.writeBack.fire
 
     // [NOTE]: when point a inactive entry, move pointer.
     private val rdataPtrVectorInactiveValid = WireInit(VecInit(Seq.fill(EnsbufferWidth)(false.B)))
@@ -1464,7 +1461,7 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
             ))
           }
 
-          diffStore.cacheableStore(i).valid               := writeSbufferWire(i).fire
+          diffStore.cacheableStore(i).valid               := writeSbufferWire(i).fire && (!writeSbufferWire(i).bits.nc || writeSbufferWire(i).bits.memBackTypeMM)
           diffStore.cacheableStore(i).bits.addr           := writeSbufferWire(i).bits.addr
           diffStore.cacheableStore(i).bits.data           := writeSbufferWire(i).bits.data
           diffStore.cacheableStore(i).bits.mask           := writeSbufferWire(i).bits.mask
@@ -1732,8 +1729,7 @@ class PhysicalStoreQueue(implicit p: Parameters) extends PhysicalStoreQueueBase 
     )
     needCancel(i) := redirectNeedClean && !entryInRedirectKeepRange
 
-    val ncFinish = io.toUncacheBuffer.idResp.valid && !io.toUncacheBuffer.idResp.bits.is2lq && isPbmtNC(dataEntries(i).memoryType)
-    val handleFinishSet = rdataPtrExt.head.value === i.U && (io.writeBack.fire || ncFinish)
+    val handleFinishSet = rdataPtrExt.head.value === i.U && io.writeBack.fire
 
     /*================================================================================================================*/
     /*=============================================== sta ctrl =======================================================*/

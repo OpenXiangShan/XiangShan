@@ -119,7 +119,7 @@ class SbufferEntryState (implicit p: Parameters) extends SbufferBundle {
   def isValid(): Bool = state_valid
   def isActive(): Bool = state_valid && !state_inflight
   def isInflight(): Bool = state_inflight
-  def isDcacheReqCandidate(): Bool = state_valid && !state_inflight && !w_sameblock_inflight
+  def isReqCandidate(): Bool = state_valid && !state_inflight && !w_sameblock_inflight
 }
 
 class SbufferBundle(implicit p: Parameters) extends XSBundle with HasSbufferConst
@@ -238,6 +238,7 @@ class Sbuffer(
 )(implicit p: Parameters)
   extends DCacheModule
     with HasSbufferConst
+    with HasUncacheBufferParameters
     with HasPerfEvents {
   // The early-hint margin lives in the mem subsystem; an override is only used
   // by the directed unit test, which instantiates Sbuffer directly.
@@ -251,6 +252,7 @@ class Sbuffer(
     val in = Flipped(new SbufferWriteIO)  //Todo: store logic only support Width == 2 now
     val dcache = Flipped(new DCacheToSbufferIO)
     val earlyHint = Option.when(hintMargin > 0)(Decoupled(new SbufferEarlyHint))
+    val toUncacheBuffer = new UncacheBufferIO
     val forward = Vec(LoadPipelineWidth, Flipped(new SbufferForward))
     val sqempty = Input(Bool())
     val physicalStoreQueueFull = Input(Bool())
@@ -274,6 +276,8 @@ class Sbuffer(
 
   val ptag = Reg(Vec(StoreBufferSize, UInt(PTagWidth.W)))
   val vtag = Reg(Vec(StoreBufferSize, UInt(VTagWidth.W)))
+  val entryNc = Reg(Vec(StoreBufferSize, Bool()))
+  val entryMemBackTypeMM = Reg(Vec(StoreBufferSize, Bool()))
   val ntl = Reg(Vec(StoreBufferSize, Bool()))
   val debug_mask = Reg(Vec(StoreBufferSize, Vec(CacheLineWords, Vec(DataBytes, Bool()))))
   val waitInflightMask = Reg(Vec(StoreBufferSize, UInt(StoreBufferSize.W)))
@@ -283,7 +287,8 @@ class Sbuffer(
   val cohCount = RegInit(VecInit(Seq.fill(StoreBufferSize)(0.U(EvictCountBits.W))))
   val missqReplayCount = RegInit(VecInit(Seq.fill(StoreBufferSize)(0.U(MissqReplayCountBits.W))))
 
-  val sbuffer_out_s0_fire = Wire(Bool())
+  val sbuffer_out_dc_s0_fire = Wire(Bool())
+  val sbuffer_out_nc_s0_fire = Wire(Bool())
 
   /*
        idle --[flush]   --> drain   --[buf empty]--> idle
@@ -330,16 +335,16 @@ class Sbuffer(
   // sbuffer entry count
 
   val plru = new ValidPseudoLRU(StoreBufferSize)
-  val accessIdx = Wire(Vec(EnsbufferWidth + 1, Valid(UInt(SbufferIndexWidth.W))))
+  val accessIdx = Wire(Vec(EnsbufferWidth + 2, Valid(UInt(SbufferIndexWidth.W))))
 
-  val candidateVec = VecInit(stateVec.map(s => s.isDcacheReqCandidate()))
+  val dcCandidateVec = VecInit(widthMap(i => stateVec(i).isReqCandidate() && !entryNc(i)))
+  val ncCandidateVec = VecInit(widthMap(i => stateVec(i).isReqCandidate() && entryNc(i)))
 
-  val replaceAlgoIdx = plru.way(candidateVec.reverse)._2
-  val replaceAlgoNotDcacheCandidate = !stateVec(replaceAlgoIdx).isDcacheReqCandidate()
+  val dcReplaceIdx = plru.way(dcCandidateVec.reverse)._2
+  val ncReplaceIdx = plru.way(ncCandidateVec.reverse)._2
 
-  assert(!(candidateVec.asUInt.orR && replaceAlgoNotDcacheCandidate), "we have way to select, but replace algo selects invalid way")
-
-  val replaceIdx = replaceAlgoIdx
+  assert(!dcCandidateVec.asUInt.orR || dcCandidateVec(dcReplaceIdx), "we have way to select, but replace algo selects invalid way")
+  assert(!ncCandidateVec.asUInt.orR || ncCandidateVec(ncReplaceIdx), "we have nc store way to select, but replace algo selects invalid way")
   plru.access(accessIdx)
 
   //-------------------------cohCount-----------------------------
@@ -349,11 +354,12 @@ class Sbuffer(
   val cohTimeOutMask_wire = VecInit(widthMap(i => cohCount(i) >= io.csrCtrl.sbufferTimeout && stateVec(i).isActive()))
   val cohTimeOutMask = RegInit(VecInit(Seq.fill(StoreBufferSize)(false.B)))
   cohTimeOutMask := cohTimeOutMask_wire
-  val (cohTimeOutIdx, cohHasTimeOut) = PriorityEncoderWithFlag(cohTimeOutMask)
-  val cohTimeOutOH = PriorityEncoderOH(cohTimeOutMask)
+  val (dcCohTimeOutIdx, dcCohHasTimeOut) = PriorityEncoderWithFlag(widthMap(i => cohTimeOutMask(i) && !entryNc(i)))
+  val (ncCohTimeOutIdx, ncCohHasTimeOut) = PriorityEncoderWithFlag(widthMap(i => cohTimeOutMask(i) && entryNc(i)))
+  val cohHasTimeOut = cohTimeOutMask.asUInt.orR
   val missqReplayTimeOutMask = VecInit(widthMap(i => missqReplayCount(i)(MissqReplayCountBits - 1) && stateVec(i).w_timeout))
   val (missqReplayTimeOutIdxGen, missqReplayHasTimeOutGen) = PriorityEncoderWithFlag(missqReplayTimeOutMask)
-  val missqReplayHasTimeOut = GatedValidRegNext(missqReplayHasTimeOutGen) && !GatedValidRegNext(sbuffer_out_s0_fire)
+  val missqReplayHasTimeOut = GatedValidRegNext(missqReplayHasTimeOutGen) && !GatedValidRegNext(sbuffer_out_dc_s0_fire)
   val missqReplayTimeOutIdx = RegEnable(missqReplayTimeOutIdxGen, missqReplayHasTimeOutGen)
 
   //-------------------------sbuffer enqueue-----------------------------
@@ -376,13 +382,17 @@ class Sbuffer(
 
   val activeMask = VecInit(stateVec.map(s => s.isActive()))
   val validMask  = VecInit(stateVec.map(s => s.isValid()))
-  val drainIdx = PriorityEncoder(activeMask)
+  val dcDrainIdx = PriorityEncoder(widthMap(i => (activeMask(i) && !entryNc(i))))
+  val ncDrainIdx = PriorityEncoder(widthMap(i => (activeMask(i) && entryNc(i))))
 
   val inflightMask = VecInit(stateVec.map(s => s.isInflight()))
 
   val inptags = io.in.req.map(in => getPTag(in.bits.addr))
   val invtags = io.in.req.map(in => getVTag(in.bits.vaddr))
-  val sameTag = inptags(0) === inptags(1) && io.in.req(0).valid && io.in.req(1).valid && io.in.req(0).bits.vecValid && io.in.req(1).bits.vecValid
+  val sameTag = inptags(0) === inptags(1) && io.in.req(0).valid && io.in.req(1).valid &&
+               io.in.req(0).bits.vecValid && io.in.req(1).bits.vecValid &&
+               io.in.req(0).bits.nc === io.in.req(1).bits.nc &&
+               io.in.req(0).bits.memBackTypeMM === io.in.req(1).bits.memBackTypeMM
   val firstWord = getVWord(io.in.req(0).bits.addr)
   val secondWord = getVWord(io.in.req(1).bits.addr)
   // merge condition
@@ -393,7 +403,9 @@ class Sbuffer(
 
   for(i <- 0 until EnsbufferWidth){
     mergeMask(i) := widthMap(j =>
-      inptags(i) === ptag(j) && activeMask(j)
+      inptags(i) === ptag(j) && activeMask(j) &&
+      io.in.req(i).bits.nc === entryNc(j) &&
+      io.in.req(i).bits.memBackTypeMM === entryMemBackTypeMM(j)
     )
     assert(!(PopCount(mergeMask(i).asUInt) > 1.U && io.in.req(i).fire && io.in.req(i).bits.vecValid))
   }
@@ -448,8 +460,16 @@ class Sbuffer(
                        (EnsbufferWidth >= 2).B
 
   val enqAllowed = sbuffer_state =/= x_drain_sbuffer
-  io.in.req(0).ready := (firstCanInsert || canMerge(0)) && enqAllowed
-  io.in.req(1).ready := (secondCanInsert || canMerge(1)) && io.in.req(0).ready
+  // A mixed attribute alias must not create two active entries with the same physical tag.
+  val aliasConflict = io.in.req.zipWithIndex.map { case (in, i) =>
+    VecInit(widthMap(j => validMask(j) && ptag(j) === inptags(i) &&
+      (entryNc(j) =/= in.bits.nc || entryMemBackTypeMM(j) =/= in.bits.memBackTypeMM))).asUInt.orR
+  }
+  val pairConflict = io.in.req(0).valid && io.in.req(1).valid &&
+    io.in.req(0).bits.vecValid && io.in.req(1).bits.vecValid && inptags(0) === inptags(1) && !sameTag
+  io.in.req(0).ready := (firstCanInsert || canMerge(0)) && enqAllowed && !aliasConflict(0)
+  io.in.req(1).ready := (secondCanInsert || canMerge(1)) && io.in.req(0).ready &&
+    !aliasConflict(1) && !pairConflict
 
   // this group of signals are only for debug or assert
   val evenRawInsertIdx = PriorityEncoderWithFlag(evenInvalidMask)._1
@@ -463,11 +483,14 @@ class Sbuffer(
   val merge_need_uarch_drain = WireInit(false.B)
   val do_uarch_drain = GatedValidRegNext(forward_need_uarch_drain) || GatedValidRegNext(GatedValidRegNext(merge_need_uarch_drain))
   XSPerfAccumulate("do_uarch_drain", do_uarch_drain)
+  when (io.in.req.zip(aliasConflict).map { case (in, conflict) => in.valid && conflict }.reduce(_ || _)) {
+    merge_need_uarch_drain := true.B
+  }
 
   for (i <- 0 until EnsbufferWidth) {
     // train
     if (EnableStorePrefetchSPB) {
-      prefetcher.io.sbuffer_enq(i).valid := io.in.req(i).fire && io.in.req(i).bits.vecValid
+      prefetcher.io.sbuffer_enq(i).valid := io.in.req(i).fire && io.in.req(i).bits.vecValid && !io.in.req(i).bits.nc
       prefetcher.io.sbuffer_enq(i).bits := DontCare
       prefetcher.io.sbuffer_enq(i).bits.vaddr := io.in.req(i).bits.vaddr
     } else {
@@ -478,9 +501,9 @@ class Sbuffer(
     // prefetch req
     if (EnableStorePrefetchAtCommit) {
       if (EnableAtCommitMissTrigger) {
-        io.store_prefetch(i).valid := prefetcher.io.prefetch_req(i).valid || (io.in.req(i).fire && io.in.req(i).bits.vecValid && io.in.req(i).bits.prefetch)
+        io.store_prefetch(i).valid := prefetcher.io.prefetch_req(i).valid || (io.in.req(i).fire && io.in.req(i).bits.vecValid && io.in.req(i).bits.prefetch && !io.in.req(i).bits.nc)
       } else {
-        io.store_prefetch(i).valid := prefetcher.io.prefetch_req(i).valid || (io.in.req(i).fire && io.in.req(i).bits.vecValid)
+        io.store_prefetch(i).valid := prefetcher.io.prefetch_req(i).valid || (io.in.req(i).fire && io.in.req(i).bits.vecValid && !io.in.req(i).bits.nc)
       }
       io.store_prefetch(i).bits.paddr := DontCare
       io.store_prefetch(i).bits.vaddr := Mux(prefetcher.io.prefetch_req(i).valid, prefetcher.io.prefetch_req(i).bits.vaddr, io.in.req(i).bits.vaddr)
@@ -498,7 +521,7 @@ class Sbuffer(
   prefetcher.io.memSetPattenDetected := io.memSetPattenDetected
 
   def wordReqToBufLine( // allocate a new line in sbuffer
-    req: DCacheWordReq,
+    req: DCacheWordReqWithVaddrAndPfFlag,
     reqNtl: Bool,
     reqptag: UInt,
     reqvtag: UInt,
@@ -528,6 +551,8 @@ class Sbuffer(
         }
         cohCount(entryIdx) := 0.U
         // missqReplayCount(insertIdx) := 0.U
+        entryNc(entryIdx) := req.nc
+        entryMemBackTypeMM(entryIdx) := req.memBackTypeMM
         ptag(entryIdx) := reqptag
         vtag(entryIdx) := reqvtag // update vtag if a new sbuffer line is allocated
         ntl(entryIdx) := reqNtl
@@ -695,7 +720,7 @@ class Sbuffer(
   }
 
   // ---------------------------------------------------------------------------
-  // sbuffer to dcache pipeline
+  // sbuffer to dcache/uncache pipeline
   // ---------------------------------------------------------------------------
 
   // Now sbuffer deq logic is divided into 2 stages:
@@ -706,39 +731,40 @@ class Sbuffer(
   // * set line state to inflight
 
   // sbuffer_out_s1:
-  // * send write req to dcache
+  // * send write req to dcache/uncache
 
   // sbuffer_out_extra:
-  // * receive write result from dcache
+  // * receive write result from dcache/uncache
   // * update line state
 
-  val sbuffer_out_s1_ready = Wire(Bool())
+  val sbuffer_out_dc_s1_ready = Wire(Bool())
+  val sbuffer_out_nc_s1_ready = Wire(Bool())
 
   // ---------------------------------------------------------------------------
-  // sbuffer_out_s0
+  // DCache: sbuffer_out_s0
   // ---------------------------------------------------------------------------
 
   val need_drain = needDrain(sbuffer_state)
   val need_replace = do_eviction || (sbuffer_state === x_replace)
-  val sbuffer_out_s0_evictionIdx = Mux(missqReplayHasTimeOut,
+  val sbuffer_out_dc_s0_evictionIdx = Mux(missqReplayHasTimeOut,
     missqReplayTimeOutIdx,
     Mux(need_drain,
-      drainIdx,
-      Mux(cohHasTimeOut, cohTimeOutIdx, replaceIdx)
+      dcDrainIdx,
+      Mux(dcCohHasTimeOut, dcCohTimeOutIdx, dcReplaceIdx)
     )
   )
 
-  // If there is a inflight dcache req which has same ptag with sbuffer_out_s0_evictionIdx's ptag,
+  // If there is a inflight dcache req which has same ptag with sbuffer_out_dc_s0_evictionIdx's ptag,
   // current eviction should be blocked.
-  val sbuffer_out_s0_valid = missqReplayHasTimeOut ||
-    stateVec(sbuffer_out_s0_evictionIdx).isDcacheReqCandidate() &&
-    (need_drain || cohHasTimeOut || need_replace)
+  val sbuffer_out_dc_s0_valid = missqReplayHasTimeOut ||
+    dcCandidateVec(sbuffer_out_dc_s0_evictionIdx) &&
+    (need_drain || dcCohHasTimeOut || need_replace)
   assert(!(
-    stateVec(sbuffer_out_s0_evictionIdx).isDcacheReqCandidate() &&
-    !noSameBlockInflight(sbuffer_out_s0_evictionIdx)
+    stateVec(sbuffer_out_dc_s0_evictionIdx).isReqCandidate() &&
+    !noSameBlockInflight(sbuffer_out_dc_s0_evictionIdx)
   ))
-  val sbuffer_out_s0_cango = sbuffer_out_s1_ready
-  sbuffer_out_s0_fire := sbuffer_out_s0_valid && sbuffer_out_s0_cango
+  val sbuffer_out_dc_s0_cango = sbuffer_out_dc_s1_ready
+  sbuffer_out_dc_s0_fire := sbuffer_out_dc_s0_valid && sbuffer_out_dc_s0_cango
 
   io.earlyHint.zip(earlyHinted).foreach { case (hint, (hinted, hintHistory)) =>
     // The margin comes from the mem-local SbufferEarlyHintConfig (or the
@@ -752,16 +778,16 @@ class Sbuffer(
     val earlyThreshold = Mux(replaceThreshold > margin, replaceThreshold - margin, 1.U)
     val underPressure = ActiveCount >= earlyThreshold || ValidCount === StoreBufferSize.U
 
-    val unhinted = VecInit(widthMap(idx => candidateVec(idx) && !hinted(idx)))
+    val unhinted = VecInit(widthMap(idx => dcCandidateVec(idx) && !hinted(idx)))
     val hasData = VecInit(mask.map(_.asUInt.orR))
     val fullLine = VecInit(mask.map(_.asUInt.andR))
     val fullCandidates = VecInit(widthMap(idx => unhinted(idx) && fullLine(idx)))
-    val newEviction = sbuffer_out_s0_valid && !missqReplayHasTimeOut
-    val victim = sbuffer_out_s0_evictionIdx
+    val newEviction = sbuffer_out_dc_s0_valid && !missqReplayHasTimeOut
+    val victim = sbuffer_out_dc_s0_evictionIdx
     val hintVictim = newEviction && unhinted(victim) && hasData(victim)
-    val hintReplacement = unhinted(replaceIdx) && hasData(replaceIdx)
+    val hintReplacement = unhinted(dcReplaceIdx) && hasData(dcReplaceIdx)
     val speculate = !need_drain && !io.flush.valid && !do_uarch_drain
-    val hintIdx = Mux(hintVictim, victim, Mux(hintReplacement, replaceIdx, PriorityEncoder(fullCandidates)))
+    val hintIdx = Mux(hintVictim, victim, Mux(hintReplacement, dcReplaceIdx, PriorityEncoder(fullCandidates)))
     hint.valid := margin.orR && underPressure && (hintVictim || speculate && (hintReplacement || fullCandidates.asUInt.orR))
     hint.bits.paddr := getAddr(ptag(hintIdx))
     // A block is hinted at most once per sbuffer record lifetime: the target is
@@ -778,7 +804,7 @@ class Sbuffer(
       "full_line" -> fullLine(hintIdx),
       "partial_line" -> !fullLine(hintIdx)
     ))
-    val evictingNew = sbuffer_out_s0_fire && newEviction
+    val evictingNew = sbuffer_out_dc_s0_fire && newEviction
     XSPerfSeqAccumulate("early_hint", evictingNew, Seq(
       "evictions" -> true.B,
       "evictions_hinted" -> (hinted(victim) || hint.fire && hintIdx === victim)
@@ -786,101 +812,212 @@ class Sbuffer(
   }
 
   // ---------------------------------------------------------------------------
-  // sbuffer_out_s1
+  // DCache: sbuffer_out_s1
   // ---------------------------------------------------------------------------
 
-  // TODO: use EnsbufferWidth
-  val shouldWaitWriteFinish = GatedValidRegNext(VecInit((0 until EnsbufferWidth).map{i =>
-    (writeReq(i).bits.wvec.asUInt & UIntToOH(sbuffer_out_s0_evictionIdx).asUInt).orR &&
+  val blockDcacheWrite = GatedValidRegNext(VecInit((0 until EnsbufferWidth).map{i =>
+    (writeReq(i).bits.wvec.asUInt & UIntToOH(sbuffer_out_dc_s0_evictionIdx).asUInt).orR &&
     writeReq(i).valid
   }).asUInt.orR)
-  // block dcache write if read / write hazard
-  val blockDcacheWrite = shouldWaitWriteFinish
 
-  val sbuffer_out_s1_valid = RegInit(false.B)
-  sbuffer_out_s1_ready := io.dcache.req.ready && !blockDcacheWrite || !sbuffer_out_s1_valid
-  val sbuffer_out_s1_fire = io.dcache.req.fire
+  val sbuffer_out_dc_s1_valid = RegInit(false.B)
+  val sbuffer_out_dc_s1_fire = io.dcache.req.fire
+  sbuffer_out_dc_s1_ready := !sbuffer_out_dc_s1_valid || sbuffer_out_dc_s1_fire
 
-  // when sbuffer_out_s1_fire, send dcache req stored in pipeline reg to dcache
-  when(sbuffer_out_s1_fire){
-    sbuffer_out_s1_valid := false.B
-  }
+  // when sbuffer_out_dc_s1_fire, send dcache req stored in pipeline reg to dcache
+  when(sbuffer_out_dc_s1_fire){
+    sbuffer_out_dc_s1_valid := false.B
+   }
   // when sbuffer_out_s0_fire, read dcache req data and store them in a pipeline reg
-  when(sbuffer_out_s0_cango){
-    sbuffer_out_s1_valid := sbuffer_out_s0_valid
+  when(sbuffer_out_dc_s0_cango){
+    sbuffer_out_dc_s1_valid := sbuffer_out_dc_s0_valid
   }
-  when(sbuffer_out_s0_fire){
-    stateVec(sbuffer_out_s0_evictionIdx).state_inflight := true.B
-    stateVec(sbuffer_out_s0_evictionIdx).w_timeout := false.B
-    // stateVec(sbuffer_out_s0_evictionIdx).s_pipe_req := true.B
+  when(sbuffer_out_dc_s0_fire){
+    stateVec(sbuffer_out_dc_s0_evictionIdx).state_inflight := true.B
+    stateVec(sbuffer_out_dc_s0_evictionIdx).w_timeout := false.B
   }
-  XSDebug(sbuffer_out_s0_fire, p"$sbuffer_out_s0_evictionIdx will be sent to Dcache\n")
+  XSDebug(sbuffer_out_dc_s0_fire, p"$sbuffer_out_dc_s0_evictionIdx will be sent to Dcache\n")
 
-  XSDebug(p"need drain:$need_drain cohHasTimeOut: $cohHasTimeOut need replace:$need_replace\n")
-  XSDebug(p"drainIdx:$drainIdx tIdx:$cohTimeOutIdx replIdx:$replaceIdx " +
-    p"blocked:${!noSameBlockInflight(sbuffer_out_s0_evictionIdx)} v:${activeMask(sbuffer_out_s0_evictionIdx)}\n")
-  XSDebug(p"sbuffer_out_s0_valid:$sbuffer_out_s0_valid evictIdx:$sbuffer_out_s0_evictionIdx dcache ready:${io.dcache.req.ready}\n")
+  XSDebug(p"need drain:$need_drain dc cohHasTimeOut: $dcCohHasTimeOut need replace:$need_replace\n")
+  XSDebug(p"dcDrainIdx:$dcDrainIdx dcTIdx:$dcCohTimeOutIdx dcReplIdx:$dcReplaceIdx " +
+    p"dc blocked:${!noSameBlockInflight(sbuffer_out_dc_s0_evictionIdx)} v:${activeMask(sbuffer_out_dc_s0_evictionIdx)}\n")
+  XSDebug(p"sbuffer_out_dc_s0_valid:$sbuffer_out_dc_s0_valid dc evictIdx:$sbuffer_out_dc_s0_evictionIdx dcache ready:${io.dcache.req.ready}\n")
   // Note: if other dcache req in the same block are inflight,
   // the lru update may not accurate
   accessIdx(EnsbufferWidth).valid :=
-    need_replace && !need_drain && !cohHasTimeOut && !missqReplayHasTimeOut && sbuffer_out_s0_cango && activeMask(replaceIdx)
-  accessIdx(EnsbufferWidth).bits := replaceIdx
-  val sbuffer_out_s1_evictionIdx = RegEnable(sbuffer_out_s0_evictionIdx, sbuffer_out_s0_fire)
-  val sbuffer_out_s1_evictionPTag = RegEnable(ptag(sbuffer_out_s0_evictionIdx), sbuffer_out_s0_fire)
-  val sbuffer_out_s1_evictionVTag = RegEnable(vtag(sbuffer_out_s0_evictionIdx), sbuffer_out_s0_fire)
+    need_replace && !need_drain && !dcCohHasTimeOut && !missqReplayHasTimeOut && sbuffer_out_dc_s0_cango && activeMask(dcReplaceIdx)
+  accessIdx(EnsbufferWidth).bits := dcReplaceIdx
+  val sbuffer_out_dc_s1_evictionIdx = RegEnable(sbuffer_out_dc_s0_evictionIdx, sbuffer_out_dc_s0_fire)
+  val sbuffer_out_dc_s1_evictionPTag = RegEnable(ptag(sbuffer_out_dc_s0_evictionIdx), sbuffer_out_dc_s0_fire)
+  val sbuffer_out_dc_s1_evictionVTag = RegEnable(vtag(sbuffer_out_dc_s0_evictionIdx), sbuffer_out_dc_s0_fire)
 
-  io.dcache.req.valid := sbuffer_out_s1_valid && !blockDcacheWrite
+  io.dcache.req.valid := sbuffer_out_dc_s1_valid && !blockDcacheWrite
   io.dcache.req.bits := DontCare
   io.dcache.req.bits.cmd   := MemoryOpConstants.M_XWR
-  io.dcache.req.bits.addr  := getAddr(sbuffer_out_s1_evictionPTag)
-  io.dcache.req.bits.vaddr := getAddr(sbuffer_out_s1_evictionVTag)
-  io.dcache.req.bits.data  := data(sbuffer_out_s1_evictionIdx).asUInt
-  io.dcache.req.bits.mask  := mask(sbuffer_out_s1_evictionIdx).asUInt
-  io.dcache.req.bits.id := sbuffer_out_s1_evictionIdx
-  io.dcache.req.bits.ntl := ntl(sbuffer_out_s1_evictionIdx)
+  io.dcache.req.bits.addr  := getAddr(sbuffer_out_dc_s1_evictionPTag)
+  io.dcache.req.bits.vaddr := getAddr(sbuffer_out_dc_s1_evictionVTag)
+  io.dcache.req.bits.data  := data(sbuffer_out_dc_s1_evictionIdx).asUInt
+  io.dcache.req.bits.mask  := mask(sbuffer_out_dc_s1_evictionIdx).asUInt
+  io.dcache.req.bits.id := sbuffer_out_dc_s1_evictionIdx
+  io.dcache.req.bits.ntl := ntl(sbuffer_out_dc_s1_evictionIdx)
 
-  XSDebug(sbuffer_out_s1_fire,
-    p"send buf [$sbuffer_out_s1_evictionIdx] to Dcache, req fire\n"
+  XSDebug(sbuffer_out_dc_s1_fire,
+    p"send buf [$sbuffer_out_dc_s1_evictionIdx] to Dcache, req fire\n"
   )
 
-  // update sbuffer status according to dcache resp source
+  // ---------------------------------------------------------------------------
+  // NC store: sbuffer_out_s0
+  // ---------------------------------------------------------------------------
+  val sbuffer_out_nc_s0_evictionIdx = Mux(need_drain,
+      ncDrainIdx,
+      Mux(ncCohHasTimeOut, ncCohTimeOutIdx, ncReplaceIdx)
+    )
 
-  def id_to_sbuffer_id(id: UInt): UInt = {
-    require(id.getWidth >= log2Up(StoreBufferSize))
-    id(log2Up(StoreBufferSize)-1, 0)
+  val sbuffer_out_nc_s0_valid = ncCandidateVec(sbuffer_out_nc_s0_evictionIdx) &&
+    (need_drain || ncCohHasTimeOut || need_replace)
+  assert(!(
+    stateVec(sbuffer_out_nc_s0_evictionIdx).isReqCandidate() &&
+    !noSameBlockInflight(sbuffer_out_nc_s0_evictionIdx)
+  ))
+  val sbuffer_out_nc_s0_cango = sbuffer_out_nc_s1_ready
+  sbuffer_out_nc_s0_fire := sbuffer_out_nc_s0_valid && sbuffer_out_nc_s0_cango
+
+  // ---------------------------------------------------------------------------
+  // NC store: sbuffer_out_s1
+  // ---------------------------------------------------------------------------
+  val sbuffer_out_nc_s1_evictionIdx = RegEnable(sbuffer_out_nc_s0_evictionIdx, sbuffer_out_nc_s0_fire)
+  val sbuffer_out_nc_s1_evictionPTag = RegEnable(ptag(sbuffer_out_nc_s0_evictionIdx), sbuffer_out_nc_s0_fire)
+  val sbuffer_out_nc_s1_evictionVTag = RegEnable(vtag(sbuffer_out_nc_s0_evictionIdx), sbuffer_out_nc_s0_fire)
+
+  val ncLowSent = RegInit(false.B)
+  val ncData = data(sbuffer_out_nc_s1_evictionIdx).asUInt
+  val ncMask = mask(sbuffer_out_nc_s1_evictionIdx).asUInt
+  val ncCanSendId = sbuffer_out_nc_s1_evictionIdx
+  val ncLowMask = ncMask(CacheLineBytes / 2 - 1, 0)
+  val ncHighMask = ncMask(CacheLineBytes - 1, CacheLineBytes / 2)
+  val ncLowValid = ncLowMask.orR
+  val ncHighValid = ncHighMask.orR
+  val ncSendHigh = ncLowSent || !ncLowValid
+  val ncLastHalf = ncSendHigh || !ncHighValid
+  val ncOffset = Mux(ncSendHigh, (CacheLineBytes / 2).U, 0.U)
+
+  val ncRespNum = RegInit(VecInit(Seq.fill(StoreBufferSize)(0.U(2.W))))
+
+  val blockNcWrite = GatedValidRegNext(VecInit((0 until EnsbufferWidth).map{i =>
+    (writeReq(i).bits.wvec.asUInt & UIntToOH(sbuffer_out_nc_s0_evictionIdx).asUInt).orR &&
+    writeReq(i).valid
+  }).asUInt.orR)
+
+  val sbuffer_out_nc_s1_valid = RegInit(false.B)
+  val sbuffer_out_nc_s1_fire = io.toUncacheBuffer.req.fire && ncLastHalf
+  sbuffer_out_nc_s1_ready := !sbuffer_out_nc_s1_valid || sbuffer_out_nc_s1_fire
+
+  // when sbuffer_out_nc_s1_fire, send nc store req in pipeline reg to uncache
+  when(sbuffer_out_nc_s1_fire){
+    sbuffer_out_nc_s1_valid := false.B
+   }
+  when(sbuffer_out_nc_s1_fire){
+    ncLowSent := false.B
+  }.elsewhen(io.toUncacheBuffer.req.fire) {
+    ncLowSent := true.B
+  }
+  // when sbuffer_out_nc_s0_fire, read nc store req data and store them in a pipeline reg
+  when(sbuffer_out_nc_s0_cango){
+    sbuffer_out_nc_s1_valid := sbuffer_out_nc_s0_valid
+  }
+  when(sbuffer_out_nc_s0_fire){
+    stateVec(sbuffer_out_nc_s0_evictionIdx).state_inflight := true.B
+    stateVec(sbuffer_out_nc_s0_evictionIdx).w_timeout := false.B
+  }
+  XSDebug(sbuffer_out_nc_s0_fire, p"$sbuffer_out_nc_s0_evictionIdx will be sent to Uncache\n")
+
+  XSDebug(p"need drain:$need_drain nc cohHasTimeOut: $ncCohHasTimeOut need replace:$need_replace\n")
+  XSDebug(p"ncDrainIdx:$ncDrainIdx ncTIdx:$ncCohTimeOutIdx ncReplIdx:$ncReplaceIdx " +
+    p"nc blocked:${!noSameBlockInflight(sbuffer_out_nc_s0_evictionIdx)} v:${activeMask(sbuffer_out_nc_s0_evictionIdx)}\n")
+  XSDebug(p"sbuffer_out_nc_s0_valid:$sbuffer_out_nc_s0_valid nc evictIdx:$sbuffer_out_nc_s0_evictionIdx uncache ready:${io.toUncacheBuffer.req.ready}\n")
+
+  accessIdx(EnsbufferWidth + 1).valid :=
+    need_replace && !need_drain && !ncCohHasTimeOut && sbuffer_out_nc_s0_cango && activeMask(ncReplaceIdx)
+  accessIdx(EnsbufferWidth + 1).bits := ncReplaceIdx
+
+  when(io.toUncacheBuffer.req.fire && !ncLowSent) {
+    ncRespNum(ncCanSendId) := PopCount(Cat(ncHighValid, ncLowValid))
   }
 
-  // hit resp
-  io.dcache.hit_resps.map(resp => {
-    val dcache_resp_id = resp.bits.id
-    when (resp.fire) {
-      stateVec(dcache_resp_id).state_inflight := false.B
-      stateVec(dcache_resp_id).state_valid := false.B
-      assert(!resp.bits.replay)
-      assert(stateVec(dcache_resp_id).state_inflight === true.B)
+  io.toUncacheBuffer.req.valid              := sbuffer_out_nc_s1_valid && !blockNcWrite && Mux(ncSendHigh, ncHighValid, ncLowValid)
+  io.toUncacheBuffer.req.bits.cmd           := MemoryOpConstants.M_XWR
+  io.toUncacheBuffer.req.bits.vaddr         := getAddr(sbuffer_out_nc_s1_evictionVTag) + ncOffset
+  io.toUncacheBuffer.req.bits.addr          := getAddr(sbuffer_out_nc_s1_evictionPTag) + ncOffset
+  io.toUncacheBuffer.req.bits.data          := Mux(ncSendHigh, ncData(CacheLineSize - 1, CacheLineSize / 2), ncData(CacheLineSize / 2 - 1, 0))
+  io.toUncacheBuffer.req.bits.mask          := Mux(ncSendHigh, ncHighMask, ncLowMask)
+  io.toUncacheBuffer.req.bits.robIdx        := DontCare
+  io.toUncacheBuffer.req.bits.memBackTypeMM := entryMemBackTypeMM(ncCanSendId)
+  io.toUncacheBuffer.req.bits.nc            := entryNc(ncCanSendId)
+  io.toUncacheBuffer.req.bits.id            := ncCanSendId
+
+  val ncIdResp = io.toUncacheBuffer.idResp
+  val ncSidToSbId = Reg(Vec(UncacheBufferSize, UInt(SbufferIndexWidth.W)))
+  val ncSidValid = RegInit(VecInit(Seq.fill(UncacheBufferSize)(false.B)))
+  val ncResp = io.toUncacheBuffer.resp
+  val ncRespOH = WireInit(0.U(StoreBufferSize.W))
+  ncResp.ready := true.B
+
+  val respSid = ncResp.bits.id
+  val respSbId = ncSidToSbId(respSid)
+  val respNum = ncRespNum(respSbId)
+
+  when(ncResp.fire) {
+    assert(respSid < UncacheBufferSize.U && ncSidValid(respSid) && respNum =/= 0.U, "Unexpected Uncache completion for Sbuffer")
+    ncSidValid(respSid) := false.B
+    ncRespNum(respSbId) := respNum - 1.U
+    when(respNum === 1.U) {
+      ncRespOH := UIntToOH(respSbId, StoreBufferSize)
     }
+  }
 
-    // Update w_sameblock_inflight flag is delayed for 1 cycle
-    //
-    // When a new req allocate a new line in sbuffer, sameblock_inflight check will ignore
-    // current dcache.hit_resps. Then, in the next cycle, we have plenty of time to check
-    // if the same block is still inflight
-    (0 until StoreBufferSize).map(i => {
-      when(
-        stateVec(i).w_sameblock_inflight &&
-        stateVec(i).state_valid &&
-        GatedValidRegNext(resp.fire) &&
-        waitInflightMask(i) === UIntToOH(RegEnable(id_to_sbuffer_id(dcache_resp_id), resp.fire))
-      ){
-        stateVec(i).w_sameblock_inflight := false.B
-      }
-    })
-  })
+  when(ncIdResp.valid) {
+    val sid = ncIdResp.bits.sid
+    val mid = ncIdResp.bits.mid
+    val sidAvailable = !ncSidValid(sid) || (ncResp.fire && respSid === sid)
+    assert(sid < UncacheBufferSize.U && mid < StoreBufferSize.U && sidAvailable, "Invalid or duplicate Uncache sid mapping for Sbuffer")
+    ncSidToSbId(sid) := mid
+    ncSidValid(sid) := true.B
+  }
 
-  io.dcache.hit_resps.zip(dataModule.io.maskFlushReq).map{case (resp, maskFlush) => {
-    maskFlush.valid := resp.fire
-    maskFlush.bits.wvec := UIntToOH(resp.bits.id)
-  }}
+  XSDebug(sbuffer_out_nc_s1_fire,
+    p"send buf [$sbuffer_out_nc_s1_evictionIdx] to Uncache, req fire\n"
+  )
+
+ // ---------------------------------------------------------------------------
+ //  Collect completed entry IDs from DCache and Uncache.
+ // ---------------------------------------------------------------------------
+  val dcRespOH = io.dcache.hit_resps.map { resp =>
+    val id = resp.bits.id
+    when (resp.fire) {
+      assert(id < StoreBufferSize.U)
+      assert(!resp.bits.replay && stateVec(id).isInflight() && !entryNc(id))
+    }
+    Mux(resp.fire, UIntToOH(id, StoreBufferSize), 0.U(StoreBufferSize.W))
+  }.reduce(_ | _)
+
+  val respOH = dcRespOH | ncRespOH
+  val respOH_d1 = RegNext(respOH, 0.U(StoreBufferSize.W))
+  // update sbuffer status according to dcache resp or uncache resp source
+  for (i <- 0 until StoreBufferSize) {
+    when (respOH(i)) {
+      stateVec(i).state_valid := false.B
+      stateVec(i).state_inflight := false.B
+    }
+    // Keep the original one-cycle delay when waking a same-block entry.
+    when (stateVec(i).isValid() && stateVec(i).w_sameblock_inflight &&
+        (waitInflightMask(i) & respOH_d1).orR) {
+      stateVec(i).w_sameblock_inflight := false.B
+    }
+  }
+
+  require(NumDcacheWriteResp == 1)
+  dataModule.io.maskFlushReq(0).valid := respOH.orR
+  dataModule.io.maskFlushReq(0).bits.wvec := respOH
 
   // replay resp
   val replay_resp_id = io.dcache.replay_resp.bits.id

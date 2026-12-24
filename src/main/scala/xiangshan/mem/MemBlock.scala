@@ -960,7 +960,6 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     lsq.io.forward(i) <> newLoadUnits(i).io.sqForward
     sbuffer.io.forward(i) <> newLoadUnits(i).io.sbufferForward
     connectSamePort(dcache.io.lsu.forward_mshrStData(i), newLoadUnits(i).io.sbufferForward)
-    uncache.io.forward(i) <> newLoadUnits(i).io.uncacheForward
     dcache.io.lsu.forward_D(i) <> newLoadUnits(i).io.tldForward
     dcache.io.lsu.forward_mshr(i) <> newLoadUnits(i).io.mshrForward
     lsq.io.bypass(i) <> newLoadUnits(i).io.uncacheBypass
@@ -1107,7 +1106,7 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
 
   val s_idle :: s_scalar_uncache :: s_vector_uncache :: Nil = Enum(3)
   val uncacheState = RegInit(s_idle)
-  val uncacheReq = Wire(Decoupled(new UncacheWordReq))
+  val uncacheReq = Wire(Decoupled(new UncacheBufferReq))
   val uncacheIdResp = uncache.io.lsq.idResp
   val uncacheResp = Wire(Decoupled(new UncacheWordResp))
 
@@ -1122,12 +1121,35 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   lsq.io.uncache.idResp.bits := DontCare
   lsq.io.uncache.resp.valid := false.B
   lsq.io.uncache.resp.bits := DontCare
+  sbuffer.io.toUncacheBuffer.idResp.valid := false.B
+  sbuffer.io.toUncacheBuffer.idResp.bits := DontCare
+  sbuffer.io.toUncacheBuffer.resp.valid := false.B
+  sbuffer.io.toUncacheBuffer.resp.bits := DontCare
+
+  val lsqReq = lsq.io.uncache.req
+  val lsq32BReq = Wire(Decoupled(new UncacheBufferReq))
+  val wordLane = lsqReq.bits.addr(4, 3)
+  val dataShift = Cat(wordLane, 0.U(6.W)) // wordLane * 64 bit
+  val maskShift = Cat(wordLane, 0.U(3.W)) // wordLane * 8 bit
+
+  lsq32BReq.valid := lsqReq.valid
+  lsqReq.ready := lsq32BReq.ready
+
+  lsq32BReq.bits := lsqReq.bits
+  lsq32BReq.bits.data := lsqReq.bits.data.pad(CacheLineSize / 2) << dataShift
+  lsq32BReq.bits.mask := lsqReq.bits.mask.pad(CacheLineSize / 16) << maskShift
+
+  val uncacheReqArb = Module(new RRArbiter(new UncacheBufferReq, 2))
+  uncacheReqArb.io.in(0) <> lsq32BReq
+  uncacheReqArb.io.in(1) <> sbuffer.io.toUncacheBuffer.req
+  uncacheReqArb.io.out.ready := false.B
+
 
   switch (uncacheState) {
     is (s_idle) {
       when (uncacheReq.fire) {
-        when (lsq.io.uncache.req.valid) {
-          when (!lsq.io.uncache.req.bits.nc || !io.ooo_to_mem.csrCtrl.uncacheWriteOutstandingEnable) {
+        when (uncacheReqArb.io.out.valid) {
+          when (!uncacheReqArb.io.out.bits.nc || !io.ooo_to_mem.csrCtrl.uncacheWriteOutstandingEnable) {
             uncacheState := s_scalar_uncache
           }
         }.otherwise {
@@ -1152,15 +1174,18 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     }
   }
 
-  when (lsq.io.uncache.req.valid) {
-    uncacheReq <> lsq.io.uncache.req
+  when (uncacheReqArb.io.out.valid && uncacheState === s_idle) {
+    uncacheReq <> uncacheReqArb.io.out
   }
-  when (io.ooo_to_mem.csrCtrl.uncacheWriteOutstandingEnable) {
-    lsq.io.uncache.resp <> uncacheResp
-    lsq.io.uncache.idResp <> uncacheIdResp
-  }.otherwise {
-    when (uncacheState === s_scalar_uncache) {
+  when (io.ooo_to_mem.csrCtrl.uncacheWriteOutstandingEnable || uncacheState === s_scalar_uncache) {
+    when (uncacheResp.valid && uncacheResp.bits.nc && !uncacheResp.bits.is2lq) {
+      sbuffer.io.toUncacheBuffer.resp <> uncacheResp
+    }.otherwise {
       lsq.io.uncache.resp <> uncacheResp
+    }
+    when (uncacheIdResp.valid && uncacheIdResp.bits.nc && !uncacheIdResp.bits.is2lq) {
+      sbuffer.io.toUncacheBuffer.idResp <> uncacheIdResp
+    }.otherwise {
       lsq.io.uncache.idResp <> uncacheIdResp
     }
   }

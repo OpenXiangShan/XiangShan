@@ -474,6 +474,8 @@ class DCacheWordReqWithVaddrAndPfFlag(implicit p: Parameters) extends DCacheWord
   val prefetch = Bool()
   val vecValid = Bool()
   val sqNeedDeq = Bool()
+  val nc = Bool()
+  val memBackTypeMM = Bool()
   val ntl = Bool()
 
   def toDCacheWordReqWithVaddr() = {
@@ -592,7 +594,7 @@ class UncacheWordReq(implicit p: Parameters) extends DCacheBundle
   val robIdx = new RobPtr
   val cmd  = UInt(M_SZ.W)
   val addr = UInt(PAddrBits.W)
-  val vaddr = UInt(VAddrBits.W) // for uncache buffer forwarding
+  val vaddr = UInt(VAddrBits.W)
   val data = UInt(XLEN.W)
   val mask = UInt((XLEN/8).W)
   val id   = UInt(uncacheIdxBits.W)
@@ -601,6 +603,24 @@ class UncacheWordReq(implicit p: Parameters) extends DCacheBundle
 
   def dump(cond: Bool) = {
     XSDebug(cond, "UncacheWordReq: cmd: %x addr: %x data: %x mask: %x id: %d\n",
+      cmd, addr, data, mask, id)
+  }
+}
+
+class UncacheBufferReq(implicit p: Parameters) extends DCacheBundle
+{
+  val robIdx = new RobPtr
+  val cmd  = UInt(M_SZ.W)
+  val addr = UInt(PAddrBits.W)
+  val vaddr = UInt(VAddrBits.W)
+  val data = UInt((CacheLineSize / 2).W)
+  val mask = UInt((CacheLineSize / 16).W)
+  val id   = UInt(uncacheIdxBits.W)
+  val nc = Bool()
+  val memBackTypeMM = Bool()
+
+  def dump(cond: Bool) = {
+    XSDebug(cond, "UncacheBufferReq: cmd: %x addr: %x data: %x mask: %x id: %d\n",
       cmd, addr, data, mask, id)
   }
 }
@@ -614,8 +634,8 @@ class UncacheIdResp(implicit p: Parameters) extends DCacheBundle {
 
 class UncacheWordResp(implicit p: Parameters) extends DCacheBundle
 {
-  val data      = UInt(XLEN.W)
-  val data_delayed = UInt(XLEN.W)
+  val data      = UInt((CacheLineSize / 2).W)
+  val data_delayed = UInt((CacheLineSize / 2).W)
   val id        = UInt(UncacheBufferIndexWidth.W) // resp identified signals
   val nc        = Bool() // resp identified signals
   val is2lq     = Bool() // resp identified signals
@@ -639,6 +659,13 @@ class UncacheWordResp(implicit p: Parameters) extends DCacheBundle
 class UncacheWordIO(implicit p: Parameters) extends DCacheBundle
 {
   val req  = DecoupledIO(new UncacheWordReq)
+  val idResp = Flipped(ValidIO(new UncacheIdResp))
+  val resp = Flipped(DecoupledIO(new UncacheWordResp))
+}
+
+class UncacheBufferIO(implicit p: Parameters) extends DCacheBundle
+{
+  val req = DecoupledIO(new UncacheBufferReq)
   val idResp = Flipped(ValidIO(new UncacheIdResp))
   val resp = Flipped(DecoupledIO(new UncacheWordResp))
 }

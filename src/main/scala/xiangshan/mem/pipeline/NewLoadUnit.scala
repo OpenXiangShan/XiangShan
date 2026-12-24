@@ -76,11 +76,9 @@ class LoadUnitS0(param: ExeUnitParams)(
     /**
       * Data forward request, including:
       * 1. LSQ / Sbuffer STLF
-      * 2. UncacheBuffer
-      * 3. MSHR and TileLink-D channel
+      * 2. MSHR and TileLink-D channel
       */
     val sqSbForwardReq = ValidIO(new StoreForwardReqS0)
-    val uncacheForwardReq = ValidIO(new StoreForwardReqS0)
     val mshrForwardReq = ValidIO(new DCacheForwardReqS0)
     val tldForwardReq = ValidIO(new DCacheForwardReqS0)
     val uncacheBypassReq = ValidIO(new UncacheBypassReqS0)
@@ -357,15 +355,13 @@ class LoadUnitS0(param: ExeUnitParams)(
     storeForwardReq.debug_robIdx.get := uop.robIdx
   }
 
-  val uncacheForwardReqValid = replayHiPrio.fire && replayHiPrio.bits.isUncacheReplay()
-
   val dcacheForwardReqValid = replayHiPrio.fire && replayHiPrio.bits.forwardDChannel.get
   val dcacheForwardReq = Wire(new DCacheForwardReqS0)
   dcacheForwardReq.vaddr := sink.bits.vaddr
   dcacheForwardReq.size := sink.bits.size
   dcacheForwardReq.mshrId := sink.bits.mshrId.get
 
-  val uncacheBypassReqValid = uncacheForwardReqValid
+  val uncacheBypassReqValid = replayHiPrio.fire && replayHiPrio.bits.isUncacheReplay()
   val uncacheBypassReq = Wire(new UncacheBypassReqS0)
   uncacheBypassReq.lqIdx := replayHiPrio.bits.uop.lqIdx
   uncacheBypassReq.isNCReplay := replayHiPrio.bits.isNCReplay()
@@ -450,9 +446,6 @@ class LoadUnitS0(param: ExeUnitParams)(
   io.sqSbForwardReq.valid := sink.valid
   io.sqSbForwardReq.bits := storeForwardReq
 
-  io.uncacheForwardReq.valid := uncacheForwardReqValid
-  io.uncacheForwardReq.bits := storeForwardReq
-
   io.mshrForwardReq.valid := dcacheForwardReqValid
   io.mshrForwardReq.bits := dcacheForwardReq
   io.tldForwardReq.valid := dcacheForwardReqValid
@@ -529,12 +522,11 @@ class LoadUnitS1(param: ExeUnitParams)(
     /**
       * Data forward request and kill
       */
-    val storeForwardReq = Output(new StoreForwardReqS1) // including SQ, Sbuffer and Uncache
+    val storeForwardReq = Output(new StoreForwardReqS1) // including SQ, Sbuffer
     val mshrForwardReq = Output(new DCacheForwardReqS1)
     val tldForwardReq = Output(new DCacheForwardReqS1)
     val sqForwardKill = Output(Bool())
     val sbufferForwardKill = Output(Bool())
-    val uncacheForwardKill = Output(Bool())
     val mshrForwardKill = Output(Bool())
     val tldForwardKill = Output(Bool())
     // early reponse from SQ, unused for now
@@ -770,7 +762,6 @@ class LoadUnitS1(param: ExeUnitParams)(
   io.tldForwardReq.paddr := paddr
   io.sqForwardKill := killDCache
   io.sbufferForwardKill := killDCache
-  io.uncacheForwardKill := kill
   io.mshrForwardKill := killDCache
   io.tldForwardKill := killDCache
 
@@ -854,7 +845,6 @@ class LoadUnitS2(param: ExeUnitParams)(
       */
     val sqForwardResp = Flipped(ValidIO(new SQForwardRespS2))
     val sbufferForwardResp = Flipped(ValidIO(new SbufferForwardResp))
-    val uncacheForwardResp = Flipped(ValidIO(new UncacheForwardResp))
     val mshrForwardResp = Flipped(ValidIO(new DCacheForwardResp))
     val tldForwardResp = Flipped(ValidIO(new DCacheForwardResp))
 
@@ -970,10 +960,9 @@ class LoadUnitS2(param: ExeUnitParams)(
   /**
     * Data forward response
     */
-  // SQ / Sbuffer / Uncache forward
+  // SQ / Sbuffer forward
   val storeForwardMask = io.sqForwardResp.bits.forwardMask.asUInt |
-    io.sbufferForwardResp.bits.forwardMask.asUInt |
-    io.uncacheForwardResp.bits.forwardMask.asUInt
+    io.sbufferForwardResp.bits.forwardMask.asUInt
 
   val sqAddrInvalid = io.sqForwardResp.valid && io.sqForwardResp.bits.addrInvalid.valid
   val sqAddrInvalidSqIdx = io.sqForwardResp.bits.addrInvalid.bits
@@ -981,8 +970,7 @@ class LoadUnitS2(param: ExeUnitParams)(
   val sqDataInvalidSqIdx = io.sqForwardResp.bits.dataInvalid.bits
 
   val matchInvalid = io.sqForwardResp.valid && io.sqForwardResp.bits.matchInvalid ||
-    io.sbufferForwardResp.valid && io.sbufferForwardResp.bits.matchInvalid ||
-    io.uncacheForwardResp.valid && io.uncacheForwardResp.bits.matchInvalid
+    io.sbufferForwardResp.valid && io.sbufferForwardResp.bits.matchInvalid
 
   val forwardInvalid = io.sqForwardResp.valid && io.sqForwardResp.bits.forwardInvalid
 
@@ -997,15 +985,13 @@ class LoadUnitS2(param: ExeUnitParams)(
     io.sbufferForwardResp.bits.forwardMask.asUInt,
     0.U((VLEN / 8).W)
   )
-  val sqSbufferMatchInvalid = io.sqForwardResp.valid && io.sqForwardResp.bits.matchInvalid ||
-    io.sbufferForwardResp.valid && io.sbufferForwardResp.bits.matchInvalid
-  val sqSbufferForwardValid = !sqDataInvalid && !forwardInvalid && !sqSbufferMatchInvalid
+  val sqSbufferForwardValid = !sqDataInvalid && !forwardInvalid && !matchInvalid
   val sqRequestedForwardedMask = requestedMask & sqForwardMask
   val sbufferRequestedForwardedMask = requestedMask & sbufferForwardMask
   val sqSbufferForwardedMask = sqRequestedForwardedMask | sbufferRequestedForwardedMask
-  val sqForwarded = sqRequestedForwardedMask.orR
-  val sqSbufferForwarded = sqSbufferForwardValid && sqForwarded
+  val sqSbufferForwarded = sqSbufferForwardValid && sqSbufferForwardedMask.orR
   val sqSbufferFullForwarded = sqSbufferForwarded && sqSbufferForwardedMask === requestedMask
+  val ncFullForward = isNC && !isNCReplay && sqSbufferFullForwarded
 
   // MSHR / TileLink-D channel
   val mshrForwardDenied = io.mshrForwardResp.valid && io.mshrForwardResp.bits.denied
@@ -1017,7 +1003,6 @@ class LoadUnitS2(param: ExeUnitParams)(
 
   val dcacheFullForward = (~(io.mshrForwardResp.bits.forwardMask.asUInt) & in.mask) === 0.U ||
                           io.tldForwardResp.valid
-  val uncacheFullForward = (~io.uncacheForwardResp.bits.forwardMask.asUInt & in.mask) === 0.U && !sqDataInvalid
   val storeFullForward = (~storeForwardMask & in.mask) === 0.U && !sqDataInvalid
   val fullForward = storeFullForward || dcacheFullForward
   val needDCacheAccess = !fullForward && !isUncache && !isUncacheReplay
@@ -1111,7 +1096,7 @@ class LoadUnitS2(param: ExeUnitParams)(
   nukeQueryReq.lqIdx := uop.lqIdx
   nukeQueryReq.sqIdx := uop.sqIdx
   nukeQueryReq.dataValid := fullForward || isNCReplay || needDCacheAccess && !dcacheMiss && !bankConflict
-  nukeQueryReq.nc := isNCReplay
+  nukeQueryReq.nc := isNCReplay || ncFullForward
   nukeQueryReq.mask := in.mask
   nukeQueryReq.isRVC := uop.isRVC
   nukeQueryReq.ftqPtr := uop.ftqPtr
@@ -1129,7 +1114,7 @@ class LoadUnitS2(param: ExeUnitParams)(
   cause(C_UNCACHE) := troubleMaker && Mux(
     isUncacheReplay,
     isNCReplay && (sqDataInvalid || rarNack || rawNack || nuke || forwardInvalid),
-    isUncache
+    isUncache && !ncFullForward
   )
   cause(C_MA) := troubleMaker && uop.storeSetHit && sqAddrInvalid
   cause(C_TM) := (troubleMaker && tlbMiss || specialModeReplay)
@@ -1160,7 +1145,7 @@ class LoadUnitS2(param: ExeUnitParams)(
     * 1. `wakeup` should not asserted when exception occurs
     * 2. `wakeup` should not asserted in case of a vaddr / paddr mismatch (debatable yet)
     */
-  val shouldWakeup = !shouldReplay && !isUncache && !exception && !isPrefetch
+  val shouldWakeup = !shouldReplay && (!isUncache || ncFullForward) && !exception && !isPrefetch
   val shouldWriteback = shouldWakeup || exception || matchInvalid
 
   /**
@@ -1275,7 +1260,7 @@ class LoadUnitS2(param: ExeUnitParams)(
   XSPerfAccumulate("dcache_miss", fire && io.dcacheResp.bits.miss)
   XSPerfAccumulate("dcache_miss_first_issue", fire && io.dcacheResp.bits.miss && in.isFirstIssue())
   XSPerfAccumulate("store_full_forward", fire && storeFullForward)
-  XSPerfAccumulate("nc_store_full_forward", fire && uncacheFullForward)
+  XSPerfAccumulate("nc_store_full_forward", fire && ncFullForward)
   XSPerfAccumulate("mshr_full_forward", fire && io.mshrForwardResp.valid)
   XSPerfAccumulate("tld_full_forward", fire && io.tldForwardResp.valid)
   XSPerfAccumulate("full_forward", fire && fullForward)
@@ -1492,6 +1477,7 @@ class LoadUnitS3(param: ExeUnitParams)(
     s4HeadAlwaysWriteback || s4HeadWritebackDependOnTail && s3ShouldWriteback,
     s3ShouldWriteback
   )
+  val ncFullFwdWriteback = in.nc.get && !in.isNCReplay() && in.sqSbufferFullForwarded.get && in.shouldWakeup.get
 
   s3ExceptionVec(loadAccessFault) := TraceRTLDontCareValue(uop.exceptionVec(loadAccessFault) || dcacheDenied)
   s3ExceptionVec(hardwareError) := TraceRTLDontCareValue(
@@ -1573,7 +1559,7 @@ class LoadUnitS3(param: ExeUnitParams)(
   ldout.toRob.bits.trigger.get := triggerAction
   ldout.toRob.bits.isRVC.get := uop.isRVC
   ldout.toRob.bits.debugInfo.isMMIO.foreach(_ := in.isMMIOReplay())
-  ldout.toRob.bits.debugInfo.isNCIO.foreach(_ := in.isNCReplay() && in.pmp.get.mmio)
+  ldout.toRob.bits.debugInfo.isNCIO.foreach(_ := (in.isNCReplay() || ncFullFwdWriteback) && in.pmp.get.mmio)
   ldout.toRob.bits.debugInfo.isPerfCnt.foreach(_ := false.B)
   ldout.toRob.bits.debugInfo.paddr.foreach(_ := paddr)
   ldout.toRob.bits.debugInfo.vaddr.foreach(_ := vaddr)
@@ -1935,7 +1921,6 @@ class LoadUnitDataPath(val param: ExeUnitParams)(implicit p: Parameters) extends
     val s1Meta = Flipped(ValidIO(new LoadUnitDataPathMeta))
     val s2SqForwardResp = Flipped(ValidIO(new SQForwardRespS2))
     val s2SbufferForwardResp = Flipped(ValidIO(new SbufferForwardResp))
-    val s2UncacheForwardResp = Flipped(ValidIO(new UncacheForwardResp))
     val s2MSHRForwardResp = Flipped(ValidIO(new DCacheForwardResp))
     val s2TLDForwardResp = Flipped(ValidIO(new DCacheForwardResp))
     val s2UncacheBypassResp = Flipped(ValidIO(new UncacheBypassRespS2))
@@ -1967,8 +1952,6 @@ class LoadUnitDataPath(val param: ExeUnitParams)(implicit p: Parameters) extends
 
   val sqForwardMask = io.s2SqForwardResp.bits.forwardMask.asUInt
   val sqForwardData = io.s2SqForwardResp.bits.forwardData.asUInt
-  val ncForwardMask = io.s2UncacheForwardResp.bits.forwardMask.asUInt & Fill(VLEN / 8, isNCReplay)
-  val ncForwardData = io.s2UncacheForwardResp.bits.forwardData.asUInt
   val sbufferForwardMask = io.s2SbufferForwardResp.bits.forwardMask.asUInt
   val sbufferForwardData = io.s2SbufferForwardResp.bits.forwardData.asUInt
   val tldMask = Fill(VLEN / 8, io.s2TLDForwardResp.valid)
@@ -1978,7 +1961,6 @@ class LoadUnitDataPath(val param: ExeUnitParams)(implicit p: Parameters) extends
   val (masks, datas) = Seq(
     // DO NOT change the priority here
     (sqForwardMask, sqForwardData),
-    (ncForwardMask, ncForwardData),
     (sbufferForwardMask, sbufferForwardData),
     (mshrMask, mshrData),
     (tldMask, tldData)
@@ -2072,7 +2054,6 @@ class LoadUnitIO(val param: ExeUnitParams)(implicit p: Parameters) extends XSBun
   // Data forwarding and bypass
   val sqForward = new SQForward
   val sbufferForward = new SbufferForward
-  val uncacheForward = new UncacheForward
   val mshrForward = new DCacheForward
   val tldForward = Vec(numMemChannels, new DCacheForward)
   val uncacheBypass = new UncacheBypass
@@ -2148,7 +2129,6 @@ class NewLoadUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSMo
   io.dcache.ntl := s0.io.ntlSource
   io.sqForward.s0Req := s0.io.sqSbForwardReq
   io.sbufferForward.s0Req := s0.io.sqSbForwardReq
-  io.uncacheForward.s0Req := s0.io.uncacheForwardReq
   io.mshrForward.s0Req := s0.io.mshrForwardReq
   io.tldForward.foreach(_.s0Req := s0.io.tldForwardReq)
   io.uncacheBypass.s0Req := s0.io.uncacheBypassReq
@@ -2169,8 +2149,6 @@ class NewLoadUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSMo
   s1.io.sqForwardResp := io.sqForward.s1Resp
   io.sbufferForward.s1Req := s1.io.storeForwardReq
   io.sbufferForward.s1Kill := s1.io.sbufferForwardKill
-  io.uncacheForward.s1Req := s1.io.storeForwardReq
-  io.uncacheForward.s1Kill := s1.io.uncacheForwardKill
   io.mshrForward.s1Req := s1.io.mshrForwardReq
   io.mshrForward.s1Kill := s1.io.mshrForwardKill
   io.tldForward.foreach { forward =>
@@ -2196,7 +2174,6 @@ class NewLoadUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSMo
   s2.io.dcacheMSHRNack := io.dcache.s2_mq_nack
   s2.io.sqForwardResp := io.sqForward.s2Resp
   s2.io.sbufferForwardResp := io.sbufferForward.s2Resp
-  s2.io.uncacheForwardResp := io.uncacheForward.s2Resp
   s2.io.mshrForwardResp := io.mshrForward.s2Resp
   s2.io.tldForwardResp := tldForwardRespMerged
   s2.io.uncacheBypassResp := io.uncacheBypass.s2Resp
@@ -2237,7 +2214,6 @@ class NewLoadUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSMo
   // Data path
   dataPath.io.s2SqForwardResp := io.sqForward.s2Resp
   dataPath.io.s2SbufferForwardResp := io.sbufferForward.s2Resp
-  dataPath.io.s2UncacheForwardResp := io.uncacheForward.s2Resp
   dataPath.io.s2MSHRForwardResp := io.mshrForward.s2Resp
   dataPath.io.s2TLDForwardResp := tldForwardRespMerged
   dataPath.io.s2UncacheBypassResp := io.uncacheBypass.s2Resp
