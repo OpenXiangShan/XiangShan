@@ -34,8 +34,9 @@ trait CSRCustom { self: NewCSR =>
   val srnctl = Module(new CSRModule("Srnctl", new SrnctlBundle))
     .setAddr(0x5C4)
 
+  // stsoctl: tso Enable.
   val stsoctl = Module(new CSRModule("Stsoctl", new StsoctlBundle))
-    .setAddr(0x5C5)
+    .setAddr(0x5E6)
 
   // Machine Level Custom Read/Write
 
@@ -129,7 +130,7 @@ class SrnctlBundle extends CSRBundle {
 }
 
 class StsoctlBundle extends CSRBundle {
-  val TSO_ENABLE    = RW(0).withReset(true.B)
+  val TSO_ENABLE = RW(0).withReset(false.B).withDescription("Enable total-store-order mode.")
 }
 
 class McorepwrBundle extends CSRBundle {
