@@ -7,7 +7,9 @@ from pathlib import Path
 import re
 
 
-NODES = tuple(f"node{i:03d}" for i in (*range(4, 10), *range(20, 29), *range(36, 41)))
+NODES = tuple(
+    f"node{i:03d}" for i in (*range(4, 10), *range(20, 29), 34, *range(36, 43), 64)
+)
 # DefaultConfig emits .rob, while KunminghuV2Config includes the Chisel instance.
 ROB = r"\.rob(?:\.RobImp@[0-9a-fA-F]+)?: "
 
