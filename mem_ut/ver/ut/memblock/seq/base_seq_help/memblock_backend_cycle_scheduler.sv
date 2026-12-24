@@ -114,6 +114,8 @@ class memblock_backend_cycle_scheduler extends uvm_object;
         redirect.rob_key = data.backend_prepared_fault_key;
         redirect.flush_itself = 1;
         redirect.level = 1;
+        // 向量异常沿既有VLS恢复边界处理多range owner。
+        redirect.is_vls_exception = commits.uid_is_vector(uid);
         if (!data.submit_redirect_intent(uid, redirect, auto_fault_intent_id)) begin
             `uvm_fatal("BACKEND_FRAME", "fault head could not prepare its redirect intent")
         end
@@ -141,7 +143,7 @@ class memblock_backend_cycle_scheduler extends uvm_object;
         memblock_uid_t uids[$];
         memblock_uid_t fault_uid, control_uid;
         bit has_commit, has_fault, has_control;
-        memblock_rob_key_t next_key;
+        memblock_rob_key_t next_head_key;
         frame = new();
         commits.build_lsqcommit_xaction(tr, uids, has_commit, has_fault, fault_uid);
         has_control = !has_commit && !has_fault && commits.select_control_head_candidate(control_uid);
@@ -191,7 +193,8 @@ class memblock_backend_cycle_scheduler extends uvm_object;
                     frame.commit_epochs.push_back(reserved_older_decision.commit_epochs[idx]);
                     frame.commit_instances.push_back(reserved_older_decision.commit_instances[idx]);
                     behavior = lsq_ctrl_model::derive_op_behavior(data.get_main_transaction(older_uid));
-                    if (memblock_op_behavior_util::is_scalar_rob_store_commit(behavior))
+                    if (!commits.uid_is_vector(older_uid) &&
+                        memblock_op_behavior_util::is_scalar_rob_store_commit(behavior))
                         frame.transport.head.scommit++;
                 end
                 // 被覆盖的队首不能继续发布pending，合法older仍保持原冻结指针。
@@ -217,26 +220,17 @@ class memblock_backend_cycle_scheduler extends uvm_object;
                 frame.transport.head.pending_value = data.backend_prepared_fault_key.value;
                 frame.transport.head.store_exception = commits.fault_uid_is_store_exception(frame.uid);
             end
+            if (frame.rollback) begin
+                frame.transport.has_tail = 1;
+                frame.transport.tail = frame.transport.head;
+                frame.transport.tail.scommit = 0;
+                frame.transport.tail.pending_st = 0;
+                frame.transport.tail.pending_mmio = 0;
+                frame.transport.tail.redirect_valid = 0;
+            end
         end else if (has_fault) begin
             // 等待原handler仲裁本fault的intent；准备不能提前发布新类别。
             return null;
-        end
-        // 中文注释：必须在rollback过滤older列表、fault清空列表之后计算；
-        // 不采用已取消候选、不按redirect目标移动ROB head。
-        next_key = commits.project_pending_ptr_next(frame.commit_uids, frame.has_control, frame.uid);
-        frame.transport.head.pending_next_flag = next_key.flag;
-        frame.transport.head.pending_next_value = next_key.value;
-        if (frame.rollback || frame.commit_uids.size() != 0 || frame.has_control) begin
-            // 正常/控制提交后紧邻一拍让RegNext(deqPtr)追上RegNext(next_out)；
-            // 尾拍随主帧预装载，取消/reset整帧处理，无等待气泡保留旧head。
-            frame.transport.has_tail = 1;
-            frame.transport.tail = frame.transport.head;
-            frame.transport.tail.pending_flag = next_key.flag;
-            frame.transport.tail.pending_value = next_key.value;
-            frame.transport.tail.scommit = 0;
-            frame.transport.tail.pending_st = 0;
-            frame.transport.tail.pending_mmio = 0;
-            frame.transport.tail.redirect_valid = 0;
         end
         if (frame.has_fault || frame.has_control) begin
             status_transaction status;
@@ -257,7 +251,9 @@ class memblock_backend_cycle_scheduler extends uvm_object;
                 (data.is_atomic_uid(frame.uid) ? memblock_backend_cycle_frame_t::ADDRESS_ATOMIC :
                  memblock_backend_cycle_frame_t::ADDRESS_UNKNOWN);
             if (frame.address_required) frame.address_status = memblock_backend_cycle_frame_t::WAITING;
-            if (!frame.address_required && !data.is_atomic_uid(frame.uid)) begin
+            // 向量仍沿既有VLS异常记录恢复；不伪装成标量LSQ异常地址采集。
+            if (!frame.address_required && !data.is_atomic_uid(frame.uid) &&
+                !commits.uid_is_vector(frame.uid)) begin
                 `uvm_fatal("BACKEND_ADDRESS", "fault route has no defined address source")
             end
             if (data.uid_tlb_record_by_uid.exists(frame.uid) &&
@@ -274,6 +270,18 @@ class memblock_backend_cycle_scheduler extends uvm_object;
                 sta_issue:data.get_status(frame.commit_uids[idx]).sta_issue_epoch,
                 std_issue:data.get_status(frame.commit_uids[idx]).std_issue_epoch,
                 replay_seq:data.get_status(frame.commit_uids[idx]).replay_seq});
+        end
+        // 先完成回滚前缀过滤及异常仲裁，再为两路 worker 冻结同一对指针。
+        // 只有实际 release 的主帧推进，回滚尾拍保持该结果。
+        next_head_key = commits.projected_next_head(
+            frame.commit_uids, frame.has_control, frame.uid);
+        frame.transport.head.pending_next_flag = next_head_key.flag;
+        frame.transport.head.pending_next_value = next_head_key.value;
+        if (frame.transport.has_tail) begin
+            frame.transport.tail.pending_flag = next_head_key.flag;
+            frame.transport.tail.pending_value = next_head_key.value;
+            frame.transport.tail.pending_next_flag = next_head_key.flag;
+            frame.transport.tail.pending_next_value = next_head_key.value;
         end
         if (!frame.has_redirect && !frame.has_control && frame.commit_uids.size() == 0 &&
             last_published_valid && frame.transport.head == last_published) return null;

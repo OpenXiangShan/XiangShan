@@ -18,6 +18,9 @@ class io_mem_to_ooo_ctrl_agent_agent_monitor  extends tcnt_monitor_base#(virtual
     extern virtual function void build_phase(uvm_phase phase);
     extern task run_phase(uvm_phase phase);
     extern task mon_data();
+    // 只观察真实SQ dequeue的累计位置；reset归零，取消只退enq不退deq，不是资源账本。
+    bit sq_capture_flag;
+    int unsigned sq_capture_value;
     extern function bit read_rollback_hdl(input string path,
                                           output uvm_hdl_data_t value);
     extern function bit probe_rollback_hdl(input string path,
@@ -529,6 +532,7 @@ task io_mem_to_ooo_ctrl_agent_agent_monitor::mon_data();
     longint unsigned sample_seq;
     while(1) begin
         @this.vif.mon_mp.mon_cb;
+        if(this.vif.rst_n!==1'b1) begin sq_capture_flag=0; sq_capture_value=0; end
         io_mem_to_ooo_topToBackendBypass_hartId = this.vif.mon_mp.mon_cb.io_mem_to_ooo_topToBackendBypass_hartId;
         io_mem_to_ooo_topToBackendBypass_externalInterrupt_mtip = this.vif.mon_mp.mon_cb.io_mem_to_ooo_topToBackendBypass_externalInterrupt_mtip;
         io_mem_to_ooo_topToBackendBypass_externalInterrupt_msip = this.vif.mon_mp.mon_cb.io_mem_to_ooo_topToBackendBypass_externalInterrupt_msip;
@@ -716,6 +720,17 @@ task io_mem_to_ooo_ctrl_agent_agent_monitor::mon_data();
                 any_mmio_valid) begin
                 raw_ctrl = memblock_sync_pkg::make_empty_raw_ctrl();
                 raw_ctrl.valid = 1'b1;
+                raw_ctrl.deq_sample_seq=sample_seq;
+                if(io_mem_to_ooo_sqDeq!=0 && !`MEMBLOCK_DUT_HAS_SQ_DEQ_PTR) begin
+                    raw_ctrl.sq_capture_start_valid=1;
+                    raw_ctrl.sq_capture_start_flag=sq_capture_flag;
+                    raw_ctrl.sq_capture_start_value=`MEMBLOCK_DUT_SQ_VALUE_W'(sq_capture_value);
+                    repeat(int'(io_mem_to_ooo_sqDeq)) begin
+                        if(sq_capture_value==`MEMBLOCK_DUT_SQ_SIZE-1) begin
+                            sq_capture_value=0; sq_capture_flag=~sq_capture_flag;
+                        end else sq_capture_value++;
+                    end
+                end
                 raw_ctrl.lq_deq = io_mem_to_ooo_lqDeq;
                 raw_ctrl.sq_deq = io_mem_to_ooo_sqDeq;
                 raw_ctrl.lq_deq_ptr_flag = io_mem_to_ooo_lqDeqPtr_flag;

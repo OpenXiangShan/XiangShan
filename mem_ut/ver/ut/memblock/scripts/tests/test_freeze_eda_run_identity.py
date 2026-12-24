@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """运行身份冻结的软件边界测试，不连接EDA或修改真实产物。"""
+import errno
 import hashlib
 import importlib.util
 import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 spec = importlib.util.spec_from_file_location('freeze_identity', Path(__file__).resolve().parents[1]/'freeze_eda_run_identity.py')
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
@@ -49,6 +51,30 @@ class FreezeIdentityTest(unittest.TestCase):
         fields = value.strip().split(':'); fields[0] = str(int(fields[0])+123)
         self.fingerprint.write_text(prefix+'identity='+':'.join(fields)+'\n')
         self.freeze()
+
+    def test_nfs_staging_cleanup_retries(self):
+        remove = Path.rmdir
+        attempts = 0
+
+        def retry_once(path):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise OSError(errno.ENOTEMPTY, "NFS staging directory busy")
+            return remove(path)
+
+        with mock.patch.object(Path, "rmdir", retry_once):
+            self.freeze()
+        self.assertEqual(attempts, 2)
+        self.assertEqual((self.output/'run_identity.json').stat().st_nlink, 1)
+
+    def test_failed_staging_cleanup_rolls_back_identity(self):
+        with mock.patch.object(Path, "rmdir", side_effect=OSError(errno.ENOTEMPTY, "NFS staging directory busy")), \
+             mock.patch.object(m.time, "monotonic", side_effect=[1, 7]):
+            with self.assertRaises(OSError):
+                self.freeze()
+        self.assertFalse((self.output/'run_identity.json').exists())
+        self.assertFalse((self.output/'run_source_manifest.json').exists())
 
     def test_wrong_inode_rejected(self):
         text = self.fingerprint.read_text()

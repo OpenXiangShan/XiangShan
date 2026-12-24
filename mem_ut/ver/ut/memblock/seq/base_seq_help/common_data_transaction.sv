@@ -145,6 +145,24 @@ class common_data_transaction extends uvm_object;
     int unsigned   main_trans_num;
     memblock_uid_t next_uid;
     bit            main_table_ready;
+    // 中文注释：仅供向量RM区分主表重建；不参与标量调度、资源结算或执行实例epoch。
+    local static longint unsigned next_vector_rm_table_generation = 0;
+    longint unsigned vector_rm_table_generation = 0;
+    // 向量RM在build注册唯一观察者；同步通知只保存值，不等待计算或参与回收资格。
+    static memblock_vector_rm_observer vector_rm_observer;
+    // 仅在同步向量提交回调内开放历史读取；回调退出立即撤销，不改变执行资格。
+    bit vector_rm_commit_capture_active;
+    memblock_commit_event_t vector_rm_commit_capture_event;
+
+    function void notify_vector_rm(input memblock_vector_rm_notice_e kind,
+        input memblock_uid_t uid = 0);
+        if (vector_rm_observer == null) return;
+        if (kind inside {VECTOR_RM_TABLE_RESET, VECTOR_RM_RESET})
+            vector_rm_observer.observe(kind, vector_rm_table_generation, uid, 0, '0);
+        else if (vec_runtime_table.exists(uid) && vec_runtime_table[uid] != null)
+            vector_rm_observer.observe(kind, vector_rm_table_generation, uid,
+                vec_runtime_table[uid].dynamic_epoch, vec_runtime_table[uid].rob_key);
+    endfunction
     // global_stop_requested 只在 stop-prepare 静默窗口完成后由顶层 orchestration 置位。
     // 子sequence只读该标志进入收尾退出阶段，避免各自重复维护 completion 退出条件。
     bit            global_stop_requested;
@@ -160,10 +178,85 @@ class common_data_transaction extends uvm_object;
     time           global_stop_prepare_dcache_last_sample_time;
     time           global_stop_prepare_sbuffer_last_sample_time;
     // dispatch公共进度：所有admission/route/redirect扫描共享同一组边界，避免10万笔场景全表扫描。
+    // 向量专用末尾意图：成功激活后锁存required，runtime删除不清除；新test才重置。
+    bit vector_terminal_required,vector_terminal_started,vector_terminal_invalid;
+    bit vector_terminal_flush_enqueued,vector_terminal_flush_done,vector_terminal_sendover_valid;
+    int unsigned vector_terminal_flush_req_id;
+    time vector_terminal_sendover_time;
+    longint unsigned vector_terminal_completion_observation;
+    memblock_vector_terminal_identity_t vector_terminal_identity,vector_terminal_snapshot_identity;
+    bit vector_terminal_snapshot_valid,vector_terminal_snapshot_ready;
+    longint unsigned vector_terminal_snapshot_sample;
+    memblock_vector_terminal_memory_reader vector_terminal_memory_reader;
+    // 仅has_vector创建，DCache发布且向量诊断读取；整次reset释放，纯标量保持null。
+    memblock_vector_external_provider vector_external_provider;
+    // 仅诊断的一次MISS消费身份；成功资格设置、整次reset清理，不能续领同sample或清零年龄。
+    bit scalar_mab_consumed_valid;
+    memblock_uid_t scalar_mab_consumed_uid;
+    int unsigned scalar_mab_consumed_epoch,scalar_mab_consumed_count;
+    longint unsigned scalar_mab_consumed_sample,scalar_mab_consumed_raw_version;
+    // 按物理LQ位置保存首次完整响应；双producer同sample设置，原reset清空。
+    // poisoned同一次MISS不可恢复，只有新真实incarnation才允许封存另一响应。
+    typedef struct packed {
+        bit valid,poisoned;
+        longint unsigned incarnation,raw_version;
+        memblock_sync_pkg::vector_scalar_cache_owner_t owner;
+        memblock_vector_external_response_t response;
+    } vector_scalar_replay_binding_t;
+    vector_scalar_replay_binding_t scalar_replay_binding[`MEMBLOCK_DUT_LQ_SIZE];
+    // 双producer维护一条首运输身份；同占用失效锁拒绝，新admission或全表reset清。
+    // last_joint_sample仅审计连续发布，不清watchdog年龄，不拥有标量资源。
+    typedef struct packed {
+        bit valid,poisoned,cur_ptr;
+        longint unsigned incarnation,raw_version,last_joint_sample;
+        memblock_sync_pkg::vector_scalar_cache_owner_t owner;
+        memblock_vector_external_response_t response;
+    } vector_scalar_mab_binding_t;
+    vector_scalar_mab_binding_t scalar_mab_binding;
     memblock_dispatch_progress_t dispatch_progress;
 
     main_control_transaction main_table_by_uid[];
     status_transaction       status_by_uid[];
+    // 中文注释：按需在向量 activation 创建，公共 reset 清空；不包含标量 UID。
+    // 宏指令共享公共 status/ROB 身份，成员状态只保存在独立运行项中。
+    memblock_vector_runtime vec_runtime_table[memblock_uid_t];
+    // 中文注释：key={uid,dynamic_epoch}，首次DATA fire创建；取消保留历史，显式释放或reset删除。
+    // 不进入标量WAITING索引，不要求每个向量VPN都产生L2TLB请求。
+    memblock_vector_access_context vector_access_context_by_instance[bit [63:0]];
+    // 向量逐 entry 反查：launch 插入，已核实释放时删除，reset 清空；不拥有容量。
+    // offset 是成员 F-entry range 内的位置，供释放事实更新 released_mask。
+    memblock_vec_entry_owner_t vec_range_owner_by_lq[memblock_lq_map_key_t];
+    memblock_vec_entry_owner_t vec_range_owner_by_sq[memblock_sq_map_key_t];
+    // 向量store DATA反馈仍携带分配起点，即使该flow的SQ entry已经真实出队。
+    // launch按完整base键建立；逐flow释放/replay保留，该DATA收齐最终WB与hit后删除。
+    // 普通取消交接旧保护或宏退役清理剩余身份；已结束旧成员不能误删同键重绑定的新成员。
+    // offset固定0，不拥有容量；reset清空，反馈转换读取，drain检查不得残留。
+    memblock_vec_entry_owner_t vector_store_feedback_owner_by_sq[memblock_sq_map_key_t];
+    // 中文注释：sample后按调度属性分池；不绑定物理lane。真实fire消费、旧实例取消/reset删除。
+    memblock_vec_issue_item_t vector_ordered_issue_q[$], vector_unordered_issue_q[$];
+    // 中文注释：唯一vector worker提交批次前置位，逐路fire/取消结算后清零；非零阻止drain。
+    bit [1:0] vector_driver_pending_mask;
+    // 中文注释：pending mask 的独立身份真源；runtime cancel 会立即清 reservation，
+    // 而 driver 要到下一次采样才结算 lane；owner 在取消中间态及 runtime 删除后保留身份，
+    // 并通过 cancel_record_id/redirect_epoch 绑定到具体旧恢复记录。
+    typedef struct {
+        bit valid;
+        bit fixture_only;
+        memblock_uid_t uid;
+        int unsigned dynamic_epoch;
+        memblock_vec_issue_kind_e kind;
+        int unsigned vuopIdx;
+        int unsigned replay_seq;
+        memblock_rob_key_t rob_key;
+        int unsigned cancel_record_id;
+        int unsigned redirect_epoch;
+    } memblock_vector_driver_pending_owner_t;
+    memblock_vector_driver_pending_owner_t vector_driver_pending_owner[2];
+    // 中文注释：FOF首发保留及活动归属，身份均带epoch；tail写回或按键取消释放。
+    // TODO(VEC_MULTI_FOF_COORDINATION)：首版只允许一个活动宏，后续并行协调集中在此入口扩展。
+    bit vector_fof_owner_valid, vector_fof_reservation_valid;
+    memblock_uid_t vector_fof_uid;
+    int unsigned vector_fof_epoch;
     memblock_tlb_entry       tlb_entry_by_key[memblock_tlb_lookup_key_t];
     // 中文注释：secondary index 只将一个 raw range shape 映射到有限个
     // canonical anchor key。payload 仍只保存在 tlb_entry_by_key，查询时必须
@@ -325,6 +418,10 @@ class common_data_transaction extends uvm_object;
     localparam int unsigned MEMBLOCK_REDIRECT_DELETED_OWNER_HOLD_SAMPLES = 4;
     memblock_redirect_deleted_owner_t redirect_deleted_lq_owner_by_key[memblock_lq_map_key_t];
     memblock_redirect_deleted_owner_t redirect_deleted_sq_owner_by_key[memblock_sq_map_key_t];
+    // 完整ROB旧实例保护，普通redirect时建立；真实取消、producer排空和资源结算后删除。
+    memblock_redirect_deleted_owner_t vector_protected_rob[memblock_rob_map_key_t];
+    // 旧SQ执行反馈身份独立于剩余资源owner；即使deq先结算，也保留到同一排空保护结束。
+    memblock_redirect_deleted_owner_t vector_protected_sq[memblock_sq_map_key_t];
     bit              redirect_deleted_owner_window_active;
     int unsigned     redirect_deleted_owner_epoch;
     int unsigned     redirect_deleted_owner_record_id;
@@ -410,6 +507,8 @@ class common_data_transaction extends uvm_object;
         split_observed_reset_epoch = 0;
         split_observed_sample_seq = 0;
         global_stop_requested = 1'b0;
+        reset_vector_terminal_drain();
+        reset_vector_scalar_diagnostic();
         global_stop_prepare_requested = 1'b0;
         global_stop_prepare_last_activity_time = 0;
         global_stop_prepare_dcache_last_sample_time = 0;
@@ -425,6 +524,9 @@ class common_data_transaction extends uvm_object;
         redirect_freeze_cycle = 0;
         global_issue_epoch  = 0;
         issue_freeze_ack    = 1'b0;
+        vector_driver_pending_mask = '0;
+        vector_driver_pending_owner[0] = '{default:'0};
+        vector_driver_pending_owner[1] = '{default:'0};
         redirect_deleted_lq_owner_by_key.delete();
         redirect_deleted_sq_owner_by_key.delete();
         std_late_raw_tombstone_by_rob.delete();
@@ -565,6 +667,11 @@ class common_data_transaction extends uvm_object;
             return;
         end
 
+        if (next_vector_rm_table_generation == '1)
+            `uvm_fatal("COMMON_DATA", "vector RM main table generation overflow")
+        next_vector_rm_table_generation++;
+        vector_rm_table_generation = next_vector_rm_table_generation;
+        notify_vector_rm(VECTOR_RM_TABLE_RESET);
         backend_frame = null;
         backend_fault_address_by_uid.delete();
         backend_address_wait_q.delete();
@@ -578,6 +685,8 @@ class common_data_transaction extends uvm_object;
         next_uid            = 0;
         main_table_ready    = 1'b0;
         global_stop_requested = 1'b0;
+        reset_vector_terminal_drain();
+        reset_vector_scalar_diagnostic();
         global_stop_prepare_requested = 1'b0;
         global_stop_prepare_last_activity_time = 0;
         global_stop_prepare_dcache_last_sample_time = 0;
@@ -655,6 +764,17 @@ class common_data_transaction extends uvm_object;
         rob_admission_blocked_frontier_uid = 0;
         main_table_by_uid = new[main_trans_num_i];
         status_by_uid     = new[main_trans_num_i];
+        vec_runtime_table.delete();
+        vector_access_context_by_instance.delete();
+        vec_range_owner_by_lq.delete(); vec_range_owner_by_sq.delete();
+        vector_store_feedback_owner_by_sq.delete();
+        vector_ordered_issue_q.delete(); vector_unordered_issue_q.delete();
+        vector_protected_rob.delete(); vector_protected_sq.delete();
+        vector_driver_pending_mask='0;
+        vector_driver_pending_owner[0]='{default:'0};
+        vector_driver_pending_owner[1]='{default:'0};
+        vector_fof_owner_valid=0; vector_fof_reservation_valid=0;
+        vector_fof_uid=0; vector_fof_epoch=0;
         cancel_waiting_uid_tlb_records("reset_all_tables");
         routed_ppn_intent_by_vpn.delete();
         tlb_entry_by_key.delete();
@@ -737,6 +857,10 @@ class common_data_transaction extends uvm_object;
         for (uid = 0; uid < main_trans_num_i; uid++) begin
             status_by_uid[uid] = status_transaction::type_id::create($sformatf("status_uid_%0d", uid));
             status_by_uid[uid].reset(uid);
+        end
+        if (memblock_sync_pkg::common_enabled) begin
+            memblock_sync_pkg::common_table++;
+            memblock_sync_pkg::common_emit($sformatf("TABLE %0d",main_trans_num_i));
         end
     endfunction:reset_all_tables
 
@@ -1141,6 +1265,43 @@ class common_data_transaction extends uvm_object;
         return status;
     endfunction:init_status_for_uid
 
+    // 抽象职责：在responder发布pre-A root前，同时间步有界等待observer发布当前sample硬件快照；
+    // 不推进物理时间、不修改状态；等待期间时间或全局sample变化立即fatal。
+    virtual task wait_vector_pre_a_hardware(input longint unsigned sample_seq);
+        time saved_time;
+        realtime saved_realtime;
+        longint unsigned saved_sample;
+        if(!memblock_sync_pkg::dispatch_monitor_capture_en ||
+           !memblock_sync_pkg::reset_backend_done || memblock_sync_pkg::l2tlb_reset_active() ||
+           is_global_stop_requested() || is_global_stop_prepare_requested() ||
+           flush_in_progress || active_redirect.valid || has_pending_redirect_drive()) return;
+        saved_time=$time;saved_realtime=$realtime;
+        saved_sample=memblock_sync_pkg::peek_current_dut_global_sample();
+        if(saved_sample!=sample_seq)
+            `uvm_fatal("VEC_PRE_A_SYNC",$sformatf("hardware wait entered at sample=%0d expected=%0d",
+                saved_sample,sample_seq))
+        for(int unsigned delta=0;delta<32;delta++) begin
+            if(memblock_sync_pkg::vector_pre_a_hardware.sample_seq==sample_seq) return;
+            uvm_wait_for_nba_region();#0;
+            if($time!=saved_time || $realtime!=saved_realtime ||
+               memblock_sync_pkg::peek_current_dut_global_sample()!=saved_sample)
+                `uvm_fatal("VEC_PRE_A_SYNC",$sformatf("hardware wait crossed time/sample expected=%0d current=%0d time=%0t/%0t",
+                    saved_sample,memblock_sync_pkg::peek_current_dut_global_sample(),saved_time,$time))
+        end
+        if($time!=saved_time || $realtime!=saved_realtime ||
+           memblock_sync_pkg::peek_current_dut_global_sample()!=saved_sample)
+            `uvm_fatal("VEC_PRE_A_SYNC",$sformatf("hardware wait timeout crossed time/sample expected=%0d current=%0d",
+                saved_sample,memblock_sync_pkg::peek_current_dut_global_sample()))
+    endtask
+    `include "memblock_vector_access_api.svh"
+    `include "memblock_vector_runtime_api.svh"
+    `include "memblock_vector_lsq_api.svh"
+    `include "memblock_vector_issue_api.svh"
+    `include "memblock_vector_recovery_api.svh"
+    `include "memblock_vector_terminal_drain_api.svh"
+    `include "memblock_vector_external_wait_api.svh"
+    `include "memblock_vector_scalar_mab_wait_api.svh"
+
     function status_transaction get_status(input memblock_uid_t uid);
         check_uid(uid, "get_status");
         if (status_by_uid[uid] == null) begin
@@ -1419,6 +1580,12 @@ class common_data_transaction extends uvm_object;
             if (main_tr.robIdx_value != rob_value) begin
                 continue;
             end
+            // 本入口只证明/诊断标量MMIO归属；同裸ROB value的静态向量记录不是候选。
+            // 在标量behavior派生前分域，避免大主表中的后续向量触发标量专用入口fatal。
+            // 标量仍完整执行原有kind、epoch、redirect及deleted-owner唯一性检查。
+            if (memblock_op_behavior_util::is_vector_ls_futype(main_tr.fuType)) begin
+                continue;
+            end
             behavior = memblock_op_behavior_util::derive_op_behavior(main_tr);
             kind_match = (expected_kind == MEMBLOCK_MMIO_KIND_LOAD &&
                           behavior.kind == MEMBLOCK_OP_BEHAVIOR_LOAD &&
@@ -1550,6 +1717,12 @@ class common_data_transaction extends uvm_object;
             status = status_by_uid[candidate_uid];
             if (main_tr.robIdx_value != rob_value ||
                 status.robIdx_value != rob_value) begin
+                continue;
+            end
+            // 本入口只证明/诊断标量MMIO归属；同裸ROB value的静态向量记录不是候选。
+            // 在标量behavior派生前分域，避免大主表中的后续向量触发标量专用入口fatal。
+            // 标量仍完整执行原有kind、epoch、redirect及deleted-owner唯一性检查。
+            if (memblock_op_behavior_util::is_vector_ls_futype(main_tr.fuType)) begin
                 continue;
             end
             behavior = memblock_op_behavior_util::derive_op_behavior(main_tr);
@@ -2305,6 +2478,14 @@ class common_data_transaction extends uvm_object;
                uid_by_active_rob.num() == 0 &&
                uid_by_lq.num() == 0 &&
                uid_by_sq.num() == 0 &&
+               vec_range_owner_by_lq.num() == 0 && vec_range_owner_by_sq.num() == 0 &&
+               vector_store_feedback_owner_by_sq.num() == 0 &&
+               vec_runtime_table.num() == 0 && vector_access_context_by_instance.num() == 0 &&
+               vector_ordered_issue_q.size() == 0 && vector_unordered_issue_q.size() == 0 &&
+               vector_protected_rob.num()==0 && vector_protected_sq.num()==0 &&
+               vector_driver_pending_mask == 0 &&
+               !vector_driver_pending_owner[0].valid && !vector_driver_pending_owner[1].valid &&
+               !vector_fof_owner_valid && !vector_fof_reservation_valid &&
                !redirect_deleted_owner_window_active &&
                redirect_deleted_lq_owner_by_key.num() == 0 &&
                redirect_deleted_sq_owner_by_key.num() == 0 &&
@@ -2486,6 +2667,12 @@ class common_data_transaction extends uvm_object;
             return;
         end
 
+        // 仅向量真实拓扑增加一次尾部flush；普通标量路径无新请求或时序变化。
+        if (!begin_vector_terminal_drain_if_needed()) begin
+            reset_global_stop_prepare();
+            return;
+        end
+
         // 软件定向 sequence 不启动 memory-facing responder；对该拓扑保留原先在
         // transaction/runtime drain 同拍提交 global stop 的行为，避免把无消费者的
         // 1us settle 窗口变成永久等待。
@@ -2522,7 +2709,8 @@ class common_data_transaction extends uvm_object;
 
         if (($time - global_stop_prepare_last_activity_time) >=
                 MEMBLOCK_GLOBAL_STOP_PREPARE_QUIET_TIME &&
-            global_stop_prepare_responder_samples_settled()) begin
+            global_stop_prepare_responder_samples_settled() &&
+            vector_terminal_can_commit_stop()) begin
             global_stop_requested = 1'b1;
             `uvm_info("COMMON_DATA",
                       $sformatf("global stop committed after %0t quiet memory-responder window",
@@ -2540,10 +2728,12 @@ class common_data_transaction extends uvm_object;
     endfunction:get_active_scan_begin_uid
 
     function memblock_uid_t get_active_scan_end_uid();
-        if (!dispatch_progress.max_enqueued_uid_valid) begin
-            return dispatch_progress.terminal_done_uid;
-        end
-        return dispatch_progress.max_enqueued_uid + 1;
+        memblock_uid_t scan_end;
+        scan_end=get_next_new_admit_uid();
+        if (!dispatch_progress.max_enqueued_uid_valid) scan_end=dispatch_progress.terminal_done_uid;
+        // 首版按 UID admission，仅可能多出当前这一条部分入队宏；不扫描历史表。
+        if (vector_partial_active(get_next_new_admit_uid())) scan_end=get_next_new_admit_uid()+1;
+        return scan_end;
     endfunction:get_active_scan_end_uid
 
     function memblock_uid_t get_next_new_admit_uid();
@@ -2578,6 +2768,7 @@ class common_data_transaction extends uvm_object;
         status.atomic_required_std_mask = '0;
         status.atomic_sta_fired_mask = '0;
         status.atomic_std_fired_mask = '0;
+        status.atomic_std_canceled_mask = '0;
         status.atomic_sta_issue_epoch_valid = '0;
         status.atomic_std_issue_epoch_valid = '0;
         foreach (status.atomic_sta_issue_epoch_by_slot[idx]) begin
@@ -2686,7 +2877,8 @@ class common_data_transaction extends uvm_object;
         end
         memblock_sync_pkg::publish_atomic_issue_owner_snapshot(
             uid, status.dynamic_epoch, status.active_instance_flush_epoch,
-            status.atomic_required_sta_mask, status.atomic_required_std_mask);
+            status.atomic_required_sta_mask, status.atomic_required_std_mask,
+            status.robIdx_flag, status.robIdx_value);
     endfunction:establish_atomic_barrier
 
     function bit is_atomic_uid(input memblock_uid_t uid);
@@ -2695,6 +2887,8 @@ class common_data_transaction extends uvm_object;
         if (!is_valid_uid(uid) || status_by_uid[uid] == null) begin
             return 1'b0;
         end
+        if (get_main_transaction(uid).op_class inside {MEMBLOCK_OP_CLASS_V_LOAD, MEMBLOCK_OP_CLASS_V_STORE})
+            return 1'b0;
         behavior = memblock_op_behavior_util::derive_op_behavior(
             get_main_transaction(uid));
         return behavior.is_atomic;
@@ -2710,6 +2904,65 @@ class common_data_transaction extends uvm_object;
         return status.atomic_sta_fired_mask == status.atomic_required_sta_mask &&
                status.atomic_std_fired_mask == status.atomic_required_std_mask;
     endfunction:atomic_all_required_pieces_fired
+
+    // 抽象职责：故障宏要求真实STA齐，STD真实fire与依法取消分别结算；不提前生成异常。
+    function bit atomic_fault_pieces_resolved(input memblock_uid_t uid);
+        status_transaction status;
+        if (!is_atomic_uid(uid)) return 1'b0;
+        status = get_status(uid);
+        return status.atomic_pending_fault &&
+               status.atomic_required_sta_mask != '0 &&
+               status.atomic_required_std_mask != '0 &&
+               status.atomic_sta_fired_mask == status.atomic_required_sta_mask &&
+               (status.atomic_std_fired_mask & status.atomic_std_canceled_mask) == '0 &&
+               (status.atomic_std_fired_mask | status.atomic_std_canceled_mask) ==
+                   status.atomic_required_std_mask;
+    endfunction:atomic_fault_pieces_resolved
+
+    // 抽象职责：串行driver明确返回从未assert后，冻结身份下结算其余未发STD；STA不动。
+    function void cancel_atomic_unasserted_std(input memblock_issue_q_item_t item,
+                                               input int unsigned activation_epoch,
+                                               input bit never_asserted,
+                                               input longint unsigned cycle);
+        status_transaction status;
+        status = get_status(item.uid);
+        if (!never_asserted || !is_atomic_uid(item.uid) ||
+            item.target != MEMBLOCK_ISSUE_TARGET_STD || item.uop_index >= 4 ||
+            !active_atomic_barrier_valid || active_atomic_barrier_uid != item.uid ||
+            !status.active || status.terminal_done || status.flushed ||
+            status.issue_killed || status.redirect_pending ||
+            status.dynamic_epoch != item.dynamic_epoch ||
+            status.get_rob_key() != item.rob_key ||
+            !status.active_instance_flush_epoch_valid ||
+            status.active_instance_flush_epoch != activation_epoch ||
+            issue_blocked_by_global_flush() ||
+            !atomic_held_piece_matches(item) ||
+            !memblock_sync_pkg::atomic_std_fault_observed ||
+            !memblock_sync_pkg::atomic_std_identity_matches(
+                item.uid, item.dynamic_epoch, activation_epoch, item.uop_index,
+                item.rob_key.flag, item.rob_key.value) ||
+            !status.atomic_required_std_mask[item.uop_index] ||
+            status.atomic_std_fired_mask[item.uop_index] ||
+            status.atomic_std_canceled_mask[item.uop_index] ||
+            status.atomic_std_issue_epoch_valid != status.atomic_std_fired_mask ||
+            (status.atomic_std_fired_mask & ~status.atomic_required_std_mask) != '0) begin
+            `uvm_fatal("ATOMIC_STD_CANCEL", "invalid never-asserted STD cancellation proof or frozen owner")
+            return;
+        end
+        status.atomic_std_canceled_mask |=
+            status.atomic_required_std_mask & ~status.atomic_std_fired_mask;
+        atomic_held_piece_valid = 1'b0;
+        atomic_held_piece = '{default:'0};
+        delete_issue_queue_entry(MEMBLOCK_ISSUE_TARGET_STD, item.uid,
+                                 item.replay_seq, 1'b0);
+        status.queued_std = 1'b0;
+        status.last_event_cycle = cycle;
+        `uvm_info("ATOMIC_STD_CANCEL", $sformatf("uid=%0d dynamic=%0d fired=0x%0h canceled=0x%0h STA=0x%0h WB=%0d/%0d",
+                  item.uid, item.dynamic_epoch, status.atomic_std_fired_mask,
+                  status.atomic_std_canceled_mask, status.atomic_sta_fired_mask,
+                  status.atomic_final_wb_seen_count, status.atomic_final_wb_expected_count), UVM_LOW)
+        void'(try_finalize_atomic_owner(item.uid, cycle));
+    endfunction:cancel_atomic_unasserted_std
 
     function bit peek_next_atomic_feedback(input memblock_uid_t uid,
                                            output int unsigned slot,
@@ -2790,8 +3043,9 @@ class common_data_transaction extends uvm_object;
             status.redirect_pending ||
             status.atomic_final_wb_seen_count !=
                 status.atomic_final_wb_expected_count ||
-            !atomic_feedback_complete(uid) ||
-            !atomic_all_required_pieces_fired(uid)) begin
+            (!status.atomic_pending_fault && !atomic_feedback_complete(uid)) ||
+            (status.atomic_pending_fault ? !atomic_fault_pieces_resolved(uid) :
+                                           !atomic_all_required_pieces_fired(uid))) begin
             return 1'b0;
         end
         status.atomic_finalized = 1'b1;
@@ -2850,15 +3104,43 @@ class common_data_transaction extends uvm_object;
         return !active_atomic_barrier_valid || uid == active_atomic_barrier_uid;
     endfunction:atomic_barrier_allows_issue
 
-    function void release_atomic_barrier_after_terminal(input memblock_uid_t uid);
+    // 抽象职责：确认本次原子故障已经被真实自身redirect扫描并完成恢复。
+    // 取消epoch只由真实scan提交，不能用全局idle或intent接受代替本实例覆盖。
+    function bit atomic_fault_redirect_recovered(input memblock_uid_t uid);
         status_transaction status;
+
+        if (!is_atomic_uid(uid) ||
+            !memblock_sync_pkg::dispatch_real_smoke_active) return 1'b0;
+        status = get_status(uid);
+        return active_atomic_barrier_valid && active_atomic_barrier_uid == uid &&
+               status.rob_commit && status.fault && status.atomic_pending_fault &&
+               status.atomic_finalized &&
+               status.atomic_final_wb_expected_count != 0 &&
+               status.atomic_final_wb_seen_count == status.atomic_final_wb_expected_count &&
+               atomic_fault_pieces_resolved(uid) &&
+               !status.active_lq_mapped && !status.active_sq_mapped &&
+               status.active_instance_flush_epoch_valid &&
+               status.lsq_reservation_state == MEMBLOCK_LSQ_RESERVATION_CANCEL_ACCOUNTED &&
+               status.lsq_cancel_accounted_epoch > status.active_instance_flush_epoch &&
+               status.lsq_cancel_accounted_epoch <= memblock_sync_pkg::dispatch_flush_epoch &&
+               redirect_recovery_complete();
+    endfunction:atomic_fault_redirect_recovered
+
+    function void release_atomic_barrier_after_terminal(
+        input memblock_uid_t uid,
+        input bit fault_redirect_covered = 1'b0);
+        status_transaction status;
+        bit recovered_fault;
 
         check_uid(uid, "release_atomic_barrier_after_terminal");
         status = get_status(uid);
+        recovered_fault = fault_redirect_covered && atomic_fault_redirect_recovered(uid);
         if (!active_atomic_barrier_valid || active_atomic_barrier_uid != uid ||
             !status.terminal_done || status.active ||
-            !atomic_feedback_complete(uid) ||
-            (status.fault && !redirect_recovery_complete())) begin
+            (!atomic_feedback_complete(uid) && !recovered_fault) ||
+            (status.fault && (!redirect_recovery_complete() ||
+             (memblock_sync_pkg::dispatch_real_smoke_active && !recovered_fault))) ||
+            (recovered_fault && memblock_sync_pkg::raw_monitor_queue_size() != 0)) begin
             `uvm_fatal("ATOMIC_BARRIER",
                        $sformatf("invalid release uid=%0d barrier=%0d/%0d terminal/active=%0d/%0d feedback=%0d/%0d fault/recovery=%0d/%0d",
                                  uid, active_atomic_barrier_valid,
@@ -2867,6 +3149,14 @@ class common_data_transaction extends uvm_object;
                                  status.atomic_feedback_seen_count,
                                  status.atomic_feedback_expected_count,
                                  status.fault, redirect_recovery_complete()))
+        end
+        if (!atomic_feedback_complete(uid)) begin
+            `uvm_warning("ATOMIC_FAULT_FEEDBACK_CANCEL",
+                         $sformatf("fault recovery cancels outstanding IQ wait uid=%0d epoch=%0d rob=%0d/%0d feedback=%0d/%0d redirect_epoch=%0d; RTL feedback risk remains open",
+                                   uid, status.dynamic_epoch, status.robIdx_flag,
+                                   status.robIdx_value, status.atomic_feedback_seen_count,
+                                   status.atomic_feedback_expected_count,
+                                   status.lsq_cancel_accounted_epoch))
         end
         active_atomic_barrier_valid = 1'b0;
         active_atomic_barrier_uid = 0;
@@ -3712,6 +4002,7 @@ class common_data_transaction extends uvm_object;
               status.atomic_sta_issue_epoch_valid[slot])) ||
             (issue_target == MEMBLOCK_ISSUE_TARGET_STD &&
              (!status.atomic_required_std_mask[slot] ||
+              status.atomic_std_canceled_mask[slot] ||
               status.atomic_std_issue_epoch_valid[slot]))) begin
             `uvm_fatal("ATOMIC_ISSUE",
                        $sformatf("unexpected or duplicate atomic slot uid=%0d target=%0d slot=%0d required_sta=0x%0h required_std=0x%0h",
@@ -4053,7 +4344,8 @@ class common_data_transaction extends uvm_object;
         end
         if (main_tr.fuType == MEMBLOCK_FUTYPE_STU || main_tr.fuType == MEMBLOCK_FUTYPE_MOU) begin
             if (main_tr.fuType == MEMBLOCK_FUTYPE_MOU) begin
-                return atomic_all_required_pieces_fired(uid);
+                return status.atomic_pending_fault ? atomic_fault_pieces_resolved(uid) :
+                                                     atomic_all_required_pieces_fired(uid);
             end
             return target_entry_done(status, MEMBLOCK_ISSUE_TARGET_STA) &&
                    target_entry_done(status, MEMBLOCK_ISSUE_TARGET_STD);
@@ -5032,6 +5324,8 @@ class common_data_transaction extends uvm_object;
         int record_idx;
 
         check_uid(uid, "fault_cbo_applied_redirect_covers_owner");
+        if (get_main_transaction(uid).op_class inside {MEMBLOCK_OP_CLASS_V_LOAD, MEMBLOCK_OP_CLASS_V_STORE})
+            return 1'b0;
         status = get_status(uid);
         behavior = memblock_op_behavior_util::derive_op_behavior(
             get_main_transaction(uid));
@@ -5677,7 +5971,8 @@ class common_data_transaction extends uvm_object;
             !cancel_record_q[record_idx].redirect_anchor_valid) begin
             return 1'b0;
         end
-        return memblock_sync_pkg::peek_current_dut_global_sample() >=
+        return vector_redirect_scan_ready(redirect) &&
+               memblock_sync_pkg::peek_current_dut_global_sample() >=
                    cancel_record_q[record_idx].redirect_lsq_sample_seq &&
                latest_drained_cancel_sample_seq >=
                    cancel_record_q[record_idx].redirect_lsq_sample_seq;
@@ -5715,6 +6010,7 @@ class common_data_transaction extends uvm_object;
             cancel_record_q[record_idx].software_applied) begin
             `uvm_fatal("LSQ_CANCEL", $sformatf("cancel epoch=%0d is not ready or already applied", redirect_epoch))
         end
+        settle_vector_cancel_record(cancel_record_q[record_idx].cancel_record_id);
         cancel_record_q[record_idx].software_applied = 1'b1;
         if (fault_redirect_resource.valid &&
             fault_redirect_resource.cancel_record_id == cancel_record_q[record_idx].cancel_record_id &&
@@ -5995,6 +6291,7 @@ class common_data_transaction extends uvm_object;
         pending_sq_cancel_count -= deleted_sq_count;
         foreach (lq_items[idx]) begin
             if (lq_items[idx].owner_kind == MEMBLOCK_DEQ_OWNER_REDIRECT_DELETED) begin
+                settle_protected_vector_entry(redirect_deleted_lq_owner_by_key[rob_order_util::lq_to_map_key(lq_items[idx].key)]);
                 redirect_deleted_lq_owner_by_key.delete(
                     rob_order_util::lq_to_map_key(lq_items[idx].key));
                 if (fault_redirect_resource.valid && fault_redirect_resource.is_lq &&
@@ -6008,6 +6305,7 @@ class common_data_transaction extends uvm_object;
         end
         foreach (sq_items[idx]) begin
             if (sq_items[idx].owner_kind == MEMBLOCK_DEQ_OWNER_REDIRECT_DELETED) begin
+                settle_protected_vector_entry(redirect_deleted_sq_owner_by_key[rob_order_util::sq_to_map_key(sq_items[idx].key)]);
                 redirect_deleted_sq_owner_by_key.delete(
                     rob_order_util::sq_to_map_key(sq_items[idx].key));
             end
@@ -6037,7 +6335,9 @@ class common_data_transaction extends uvm_object;
             // 最后一个 D.fire 后继续覆盖 StoreQueue completion 的吸收保护期，
             // 严格跨过保护边界后才允许收口。
             // 两类依赖均由唯一 owner 的 O(1) 公共状态只读推导。
-            if (deferred_deq_blocks ||
+            if ((vector_protected_rob.num()!=0 &&
+                 !vector_protection_producers_drained(record_idx)) ||
+                deferred_deq_blocks ||
                 memblock_sync_pkg::sbuffer_uncache_redirect_guard_active(
                     current_sample,
                     MEMBLOCK_REDIRECT_DELETED_OWNER_HOLD_SAMPLES)) begin
@@ -6049,6 +6349,23 @@ class common_data_transaction extends uvm_object;
         if (!cancel_record_q[record_idx].software_count_finalized ||
             !cancel_record_q[record_idx].software_applied) begin
             return;
+        end
+        if(vector_protected_rob.num()!=0 &&
+           (!cancel_record_q[record_idx].observed_valid || !vector_protection_producers_drained(record_idx))) return;
+        foreach(vector_protected_rob[key]) begin
+            // VLS异常当前宏的SQ可能仍在drain；保留保护窗口，不把自然等待当作已释放。
+            if(!vec_runtime_table[vector_protected_rob[key].uid].resources_released()) return;
+        end
+        begin
+            memblock_uid_t finished_uids[$];
+            foreach(vector_protected_rob[key]) finished_uids.push_back(vector_protected_rob[key].uid);
+            vector_protected_rob.delete(); vector_protected_sq.delete();
+            foreach(finished_uids[i]) begin
+                if (get_status(finished_uids[i]).active)
+                    try_retire_committed_uid(finished_uids[i]);
+                else if (vec_runtime_table.exists(finished_uids[i]))
+                    void'(release_vector_access_context(finished_uids[i],vec_runtime_table[finished_uids[i]].dynamic_epoch));
+            end
         end
         redirect_deleted_lq_owner_by_key.delete();
         redirect_deleted_sq_owner_by_key.delete();
@@ -6164,6 +6481,9 @@ class common_data_transaction extends uvm_object;
         end
         issue_freeze_ack  = 1'b1;
         active_redirect   = redirect;
+        bind_vector_driver_pending_lanes_to_cancel_record(active_cancel_record_id);
+        // 只扩展向量发送权限清理；标量范围判断及后续公共资源恢复流程保持原状。
+        cancel_vector_sends_by_redirect(redirect);
         redirect_phase    = MEMBLOCK_REDIRECT_PHASE_FREEZE_REQUESTED;
         redirect_freeze_cycle = memblock_sync_pkg::get_dispatch_service_cycle();
     endfunction:request_redirect_flush
@@ -6436,6 +6756,14 @@ class common_data_transaction extends uvm_object;
                     return 1'b0;
                 end
                 fault_head_uids.push_back(uid);
+                if (vec_runtime_table.exists(uid)) begin
+                    int unsigned lq_count, sq_count;
+                    if (!precheck_vector_redirect_range(uid, redirect, 1, lq_count, sq_count)) return 0;
+                    planned_cancel_lq_count += lq_count;
+                    planned_cancel_sq_count += sq_count;
+                    planned_deleted_lq_owner_count += lq_count;
+                    planned_deleted_sq_owner_count += sq_count;
+                end
                 if (status.active_lq_mapped) begin
                     planned_cancel_lq_count += main_table_by_uid[uid].numLsElem;
                     planned_deleted_lq_owner_count++;
@@ -6447,7 +6775,8 @@ class common_data_transaction extends uvm_object;
                 continue;
             end
             rob_key = status.get_rob_key();
-            if (rob_order_util::rob_need_flush(rob_key, redirect)) begin
+            if ((vec_runtime_table.exists(uid) ? rob_order_util::vector_need_flush(rob_key,redirect) :
+                 rob_order_util::rob_need_flush(rob_key,redirect))) begin
                 if (uid_is_control_marker(uid)) begin
                     if (status.control_state ==
                         MEMBLOCK_CONTROL_STATE_WAIT_OLDER_ROB_COMMIT) begin
@@ -6478,6 +6807,14 @@ class common_data_transaction extends uvm_object;
                     return 1'b0;
                 end
                 reissue_uids.push_back(uid);
+                if (vec_runtime_table.exists(uid)) begin
+                    int unsigned lq_count, sq_count;
+                    if (!precheck_vector_redirect_range(uid, redirect, 0, lq_count, sq_count)) return 0;
+                    planned_cancel_lq_count += lq_count;
+                    planned_cancel_sq_count += sq_count;
+                    planned_deleted_lq_owner_count += lq_count;
+                    planned_deleted_sq_owner_count += sq_count;
+                end
                 if (status.active_lq_mapped) begin
                     planned_cancel_lq_count += main_table_by_uid[uid].numLsElem;
                     planned_deleted_lq_owner_count++;
@@ -6604,6 +6941,11 @@ class common_data_transaction extends uvm_object;
             memblock_sync_pkg::get_dispatch_service_cycle();
         if (start_deleted_owner_window) begin
             commit_start_redirect_deleted_owner_window(record_idx);
+        end else if (vector_protected_rob.num()!=0) begin
+            redirect_deleted_owner_window_active=1;
+            redirect_deleted_owner_epoch=cancel_record_q[record_idx].redirect_epoch;
+            redirect_deleted_owner_record_id=cancel_record_q[record_idx].cancel_record_id;
+            redirect_deleted_owner_expire_sample=cancel_record_q[record_idx].compare_snapshot_sample_seq;
         end else begin
             cancel_record_q[record_idx].software_count_finalized = 1'b1;
         end
@@ -6674,6 +7016,10 @@ class common_data_transaction extends uvm_object;
         wb_event.control_reset_epoch = 0;
         wb_event.redirect_intent_id = 0;
         wb_event.ptw_back_replay   = 1'b0;
+        wb_event.has_dynamic_epoch = 1'b0;
+        wb_event.dynamic_epoch     = 0;
+        wb_event.vector_wb         = '{default:'0};
+        wb_event.vector_feedback   = '{default:'0};
         wb_event.vector_ls         = 1'b0;
         wb_event.uop_index         = 0;
         wb_event.cycle             = 0;
@@ -7148,6 +7494,9 @@ class common_data_transaction extends uvm_object;
         status.active = 1'b1;
         status.active_instance_flush_epoch_valid = 1'b1;
         status.active_instance_flush_epoch = memblock_sync_pkg::dispatch_flush_epoch;
+        if (memblock_sync_pkg::common_enabled)
+            memblock_sync_pkg::common_emit($sformatf("ACTIVE %0d %0d %0d %0d %0d %0h",
+                uid, status.dynamic_epoch, rob_key.flag, rob_key.value, main_tr.op_class, main_tr.src_0));
     endfunction:activate_uid
 
     function void activate_uid_by_behavior(input memblock_uid_t uid,
@@ -7236,6 +7585,9 @@ class common_data_transaction extends uvm_object;
         end
         status = get_status(uid);
         main_tr = get_main_transaction(uid);
+        // 仅标量RM记录共享MABUF的首段来源；向量使用已有向量访问上下文。
+        // 活动ROB、sample和reset仍须先通过原检查，不改变真实请求/响应处理。
+        if (main_tr.op_class == MEMBLOCK_OP_CLASS_V_LOAD) return;
         if (main_tr.fuType != MEMBLOCK_FUTYPE_LDU ||
             !memblock_op_behavior_util::is_load_fuoptype(main_tr.fuOpType)) begin
             `uvm_fatal("FIRST_SPLIT_ACCESS", "split request is not a scalar Load")
@@ -7398,7 +7750,9 @@ class common_data_transaction extends uvm_object;
             end
             status = get_status(uid);
             main_tr = get_main_transaction(uid);
+            // 向量元素地址不按标量宏base VA建后页账；只跳过本阶段，继续处理同拍LU1/PTW。
             split_is_later_page =
+                main_tr.op_class != MEMBLOCK_OP_CLASS_V_LOAD &&
                 split_fullva[49:12] != main_tr.vaddr[49:12];
             if (split_is_later_page) begin
                 active_load_later_split_valid=1;
@@ -7498,7 +7852,9 @@ class common_data_transaction extends uvm_object;
         if (lu1_tlb_valid && lu1_frm_mabuf && !lu1_kill) begin
             if (lookup_active_uid_by_rob(lu1_rob_key, uid)) begin
                 main_tr = get_main_transaction(uid);
+                // LU1事件独立按自身活动owner分域，不能沿用上一阶段的请求身份。
                 lu1_is_later_page =
+                    main_tr.op_class != MEMBLOCK_OP_CLASS_V_LOAD &&
                     lu1_fullva[49:12] != main_tr.vaddr[49:12];
                 if (lu1_is_later_page) begin
                     if (!later_split_tlb_record_by_uid.exists(uid) ||
@@ -7692,6 +8048,8 @@ class common_data_transaction extends uvm_object;
         end
         status = get_status(uid);
         main_tr = get_main_transaction(uid);
+        // 与请求侧对称：合法向量响应不消费标量后页来源记录；保留原sample/owner检查。
+        if (main_tr.op_class == MEMBLOCK_OP_CLASS_V_LOAD) return;
         if (response_vaddr[63:12] == main_tr.vaddr[63:12]) begin
             return;
         end
@@ -8121,6 +8479,8 @@ class common_data_transaction extends uvm_object;
                             status.active_sq_mapped),
                   UVM_LOW)
         status.active = 1'b0;
+        if (vector_access_context_by_instance.num()!=0)
+            close_vector_access_context(uid,status.dynamic_epoch);
     endfunction:retire_active_uid
 
     function void consume_fault_retire(input memblock_uid_t uid);
@@ -8130,6 +8490,12 @@ class common_data_transaction extends uvm_object;
         if (!status.fault && !status.exception_pending &&
             !status.load_fault && !status.sta_fault && !status.std_fault) begin
             `uvm_fatal("COMMON_DATA", $sformatf("consume_fault_retire called for non-fault uid=%0d", uid))
+        end
+        if (is_atomic_uid(uid) && memblock_sync_pkg::dispatch_real_smoke_active &&
+            !atomic_fault_redirect_recovered(uid)) begin
+            `uvm_fatal("ATOMIC_REDIRECT",
+                       $sformatf("cannot retire atomic fault before sampled self redirect recovery uid=%0d epoch=%0d", uid, status.dynamic_epoch))
+            return;
         end
         quiesce_fault_uid_pending_work(uid);
         status.exception_pending = 1'b0;
@@ -8239,6 +8605,12 @@ class common_data_transaction extends uvm_object;
     function void try_retire_committed_uid(input memblock_uid_t uid);
         status_transaction status;
 
+        // 仅向量分派；以下既有标量pass/target和单entry映射判断保持原语义。
+        if (get_main_transaction(uid).op_class inside {MEMBLOCK_OP_CLASS_V_LOAD,MEMBLOCK_OP_CLASS_V_STORE}) begin
+            try_retire_vector_uid(uid);
+            return;
+        end
+
         if (uid_is_control_marker(uid)) begin
             `uvm_fatal("CONTROL_COMMIT",
                        $sformatf("control uid=%0d must use try_retire_control_committed_uid", uid))
@@ -8267,6 +8639,10 @@ class common_data_transaction extends uvm_object;
                 return;
             end
             if (fault_redirect_resource_blocks_retire(uid)) begin
+                return;
+            end
+            if (is_atomic_uid(uid) && memblock_sync_pkg::dispatch_real_smoke_active &&
+                !atomic_fault_redirect_recovered(uid)) begin
                 return;
             end
             consume_fault_retire(uid);
@@ -10673,6 +11049,27 @@ class common_data_transaction extends uvm_object;
                record.csr_snapshot.update_seq == csr_snapshot.update_seq;
     endfunction:uid_tlb_waiting_context_matches
 
+    // 按首发拍选取已生效的历史表。回放服务将外部写入拍转换为生效拍（+2）。
+    // 使用值副本，重复发射和延迟提交共用同一代配置。
+    function bit freeze_rm_permission_issue(
+        input memblock_uid_t uid, input int unsigned epoch,
+        input longint unsigned issue_sample, input bit [1:0] priv_mode,
+        input mmu_csr_runtime_state csr, output pma_pmp_rm_issue_t binding);
+        binding = '0;
+        if (csr == null || pma_pmp_model == null ||
+            !pma_pmp_model.get_generations_before_sample(issue_sample,
+                binding.request.pmp_generation, binding.request.pma_generation)) return 0;
+        binding.uid = uid;
+        binding.dynamic_epoch = epoch;
+        binding.reset_epoch = pma_pmp_csr_replay_reset_epoch;
+        binding.request.capture_sample = issue_sample;
+        binding.request.csr_update_seq = csr.update_seq;
+        binding.request.priv_mode = priv_mode;
+        binding.request.debug = csr.priv_debug;
+        binding.request.valid = 1;
+        return 1;
+    endfunction:freeze_rm_permission_issue
+
     function bit register_uid_tlb_record_on_issue(input memblock_uid_t uid);
         main_control_transaction main_tr;
         status_transaction       status;
@@ -10765,6 +11162,22 @@ class common_data_transaction extends uvm_object;
                                      uid, status.dynamic_epoch, current_sample))
                 return 1'b0;
             end
+        end else if (!seq_csr_common::get_pma_pmp_model_en() &&
+                     main_tr.op_class inside {MEMBLOCK_OP_CLASS_INT_LOAD,
+                         MEMBLOCK_OP_CLASS_FP_LOAD, MEMBLOCK_OP_CLASS_STORE,
+                         MEMBLOCK_OP_CLASS_AMO, MEMBLOCK_OP_CLASS_CBO} &&
+                     (!status.rm_permission_issue.request.valid ||
+                      status.rm_permission_issue.dynamic_epoch != status.dynamic_epoch ||
+                      status.rm_permission_issue.reset_epoch != pma_pmp_csr_replay_reset_epoch)) begin
+            pma_pmp_rm_issue_t binding;
+            if (!apply_pma_pmp_csr_writes_before_request(current_sample) ||
+                !freeze_rm_permission_issue(uid, status.dynamic_epoch, current_sample,
+                    effective_data_privilege(main_tr, snapshot), snapshot, binding)) begin
+                `uvm_fatal("COMMON_DATA", $sformatf("missing RM permission binding uid=%0d epoch=%0d sample=%0d",
+                    uid, status.dynamic_epoch, current_sample))
+                return 0;
+            end
+            status.rm_permission_issue = binding;
         end
         if (record_needs_commit) begin
             commit_uid_tlb_record_context_prechecked(uid, planned_record);
@@ -11087,7 +11500,13 @@ class common_data_transaction extends uvm_object;
         input int unsigned dynamic_epoch,
         output pma_pmp_uid_context_t context_view
     );
+        bit [63:0] context_key;
         context_view = '{default:'0};
+        context_key={uid,dynamic_epoch};
+        if (vector_access_context_by_instance.exists(context_key)) begin
+            context_view=vector_access_context_by_instance[context_key].permission_context;
+            return context_view.valid;
+        end
         return pma_pmp_model != null &&
                pma_pmp_model.read_uid_context_for_epoch(uid, dynamic_epoch,
                                                         context_view);
@@ -11120,7 +11539,12 @@ class common_data_transaction extends uvm_object;
         input pma_pmp_cmd_e cmd,
         output pma_pmp_eval_t result
     );
+        bit [63:0] context_key;
         result = '{default:'0};
+        context_key={uid,dynamic_epoch};
+        if (vector_access_context_by_instance.exists(context_key))
+            return evaluate_vector_access_for_epoch(uid,dynamic_epoch,translation_success,
+                                                     paddr,size_bytes,cmd,result);
         return pma_pmp_model != null &&
                pma_pmp_model.evaluate_for_uid_epoch(uid, dynamic_epoch,
                                                     translation_success, paddr,
@@ -12113,6 +12537,9 @@ class common_data_transaction extends uvm_object;
             `uvm_fatal("COMMIT_OBSERVER","notification precedes approved rob_commit")
             return;
         end
+        if (memblock_sync_pkg::common_enabled)
+            memblock_sync_pkg::common_emit($sformatf("COMMIT %0d %0d %0d %0d %0d",
+                uid,status_v.dynamic_epoch,status_v.robIdx_flag,status_v.robIdx_value,kind));
         event_item.uid=uid;event_item.rob_key=status_v.get_rob_key();
         event_item.dynamic_epoch=status_v.dynamic_epoch;
         event_item.reset_epoch=memblock_sync_pkg::get_l2tlb_current_reset_epoch();
@@ -12126,6 +12553,13 @@ class common_data_transaction extends uvm_object;
             event_item.checkpoint==null || !event_item.checkpoint.complete)) begin
             `uvm_fatal("STORE_CHECKPOINT","CHECK_STORE commit requires complete actual checkpoint")
             return;
+        end
+        // 向量参考内存必须看到中间标量写入和无写控制项；原标量observer仍原样调用。
+        if (vector_rm_observer != null) begin
+            vector_rm_commit_capture_event = event_item;
+            vector_rm_commit_capture_active = 1;
+            vector_rm_observer.on_commit(vector_rm_table_generation, event_item);
+            vector_rm_commit_capture_active = 0;
         end
         commit_observer.on_commit(event_item);
         if (event_item.checkpoint!=null) begin
@@ -12617,6 +13051,7 @@ class common_data_transaction extends uvm_object;
         last_sb_is_empty = 1'b0;
         flushsb_timeout_warned = 1'b0;
         memblock_sync_pkg::dispatch_flushsb_waiting_empty = 1'b1;
+        note_vector_terminal_sendover(req);
         `uvm_info("COMMON_DATA",
                   $sformatf("flushSb driver sendover: req_id=%0d source=%0d owner=%0d uid=%0d baseline_obs=%0d",
                             active_flushsb_req.req_id, active_flushsb_req.source,
@@ -12635,7 +13070,8 @@ class common_data_transaction extends uvm_object;
         last_sb_is_empty = raw.sb_is_empty;
         if (flushsb_waiting_empty && raw.sb_is_empty &&
             raw.sb_is_empty_observation_seq >
-                active_flushsb_req.sb_is_empty_observation_seq_at_sendover) begin
+                active_flushsb_req.sb_is_empty_observation_seq_at_sendover &&
+            vector_terminal_raw_can_complete(raw)) begin
             `uvm_info("COMMON_DATA",
                       $sformatf("flushSb request completed: req_id=%0d source=%0d start_cycle=%0d done_cycle=%0d",
                                 active_flushsb_req.req_id,
@@ -12643,6 +13079,7 @@ class common_data_transaction extends uvm_object;
                                 flushsb_start_cycle,
                                 memblock_sync_pkg::get_dispatch_service_cycle()),
                       UVM_LOW)
+            note_vector_terminal_flush_complete(active_flushsb_req,raw);
             if (active_flushsb_req.owner_valid) begin
                 if (flushsb_completed.valid) begin
                     `uvm_fatal("CONTROL_FLUSHSB",
@@ -12891,6 +13328,10 @@ class common_data_transaction extends uvm_object;
                                  pending_lq_cancel_count, pending_sq_cancel_count,
                                  redirect_anchor_history_q.size(),
                                  cancel_snapshot_history_q.size()))
+        end
+        if (vec_runtime_table.num()!=0 || vector_access_context_by_instance.num()!=0) begin
+            `uvm_error("VEC_FINAL_AUDIT",$sformatf("vector runtime/context leaked at final audit: %0d/%0d",
+                vec_runtime_table.num(),vector_access_context_by_instance.num()))
         end
         if (!runtime_drain_complete()) begin
             `uvm_error("COMMON_DATA", "runtime drain predicate is not complete at end_test_check")
@@ -13173,6 +13614,10 @@ class common_data_transaction extends uvm_object;
         int record_idx;
 
         status = status_by_uid[uid];
+        if (vec_runtime_table.exists(uid)) begin
+            preserve_vector_fault_during_redirect(uid, redirect);
+            return;
+        end
         behavior = memblock_op_behavior_util::derive_op_behavior(main_table_by_uid[uid]);
         record_idx = find_cancel_record_index_by_id(active_cancel_record_id);
         commit_quiesce_fault_uid_for_redirect_range(uid);
@@ -13180,9 +13625,16 @@ class common_data_transaction extends uvm_object;
         // barrier.  Only their remaining queued pieces are quiesced here; the
         // AMO terminal/recovery path releases the owner after common recovery.
         if (behavior.is_atomic) begin
+            status.lsq_cancel_accounted_epoch = cancel_record_q[record_idx].redirect_epoch;
+            status.lsq_reservation_state = MEMBLOCK_LSQ_RESERVATION_CANCEL_ACCOUNTED;
             status.redirect_pending = 1'b0;
             status.flushed = 1'b0;
             status.issue_killed = 1'b0;
+            `uvm_info("ATOMIC_FAULT_REDIRECT",
+                      $sformatf("sampled atomic fault scan uid=%0d epoch=%0d rob=%0d/%0d redirect_epoch=%0d anchor=%0d",
+                                uid, status.dynamic_epoch, status.robIdx_flag,
+                                status.robIdx_value, status.lsq_cancel_accounted_epoch,
+                                cancel_record_q[record_idx].redirect_lsq_sample_seq), UVM_LOW)
         end
         if (status.active_lq_mapped) begin
             commit_capture_redirect_deleted_owner_for_redirect_range(uid, record_idx);
@@ -13439,6 +13891,13 @@ class common_data_transaction extends uvm_object;
         int record_idx;
 
         status = status_by_uid[uid];
+        if (memblock_sync_pkg::common_enabled)
+            memblock_sync_pkg::common_emit($sformatf("CANCEL %0d %0d %0d %0d %0d",
+                uid,status.dynamic_epoch,status.robIdx_flag,status.robIdx_value,status.active));
+        if (vec_runtime_table.exists(uid) && status.active) begin
+            prepare_vector_redirect_reissue(uid, active_redirect);
+            return;
+        end
         old_rob_key = status.get_rob_key();
         old_dynamic_epoch = status.dynamic_epoch;
         record_idx = find_cancel_record_index_by_id(active_cancel_record_id);
@@ -14143,6 +14602,10 @@ class common_data_transaction extends uvm_object;
         end
         status = status_by_uid[uid];
         main_tr = main_table_by_uid[uid];
+        if (main_tr.op_class inside {MEMBLOCK_OP_CLASS_V_LOAD, MEMBLOCK_OP_CLASS_V_STORE}) begin
+            int unsigned lq_count, sq_count;
+            return precheck_vector_redirect_range(uid, redirect, require_fault_head, lq_count, sq_count);
+        end
         behavior = memblock_op_behavior_util::derive_op_behavior(main_tr);
         allow_fired_atomic_fault_redirect = fired_atomic_redirect_is_self_fault(
             status, behavior, redirect, require_fault_head);
@@ -14194,6 +14657,11 @@ class common_data_transaction extends uvm_object;
                 memblock_sync_pkg::dispatch_flush_epoch) begin
             `uvm_fatal("LSQ_CANCEL",
                        $sformatf("%s uid=%0d has no open active cancel record", caller, uid))
+            return 1'b0;
+        end
+        if (allow_fired_atomic_fault_redirect &&
+            !cancel_record_q[record_idx].redirect_drive_done_valid) begin
+            `uvm_fatal("ATOMIC_REDIRECT", "atomic fault scan lacks sampled redirect drive completion")
             return 1'b0;
         end
         if (status.lsq_cancel_accounted_epoch == cancel_record_q[record_idx].redirect_epoch) begin
@@ -14417,5 +14885,31 @@ class common_data_transaction extends uvm_object;
     endfunction:remove_uid_from_issue_queues_for_redirect_range_checked
 
 endclass:common_data_transaction
+
+// 抽象职责：让被动observer读取已存在的归属，不创建singleton或更新标量状态。
+class memblock_vector_scalar_cache_owner_reader extends vector_merge_observer_pkg::vector_scalar_cache_owner_reader;
+    virtual function bit read_mab_owner(input bit rob_flag,input bit [7:0] rob_value,
+        input bit [63:0] original_vaddr,input int unsigned sample_flush_epoch,
+        output memblock_sync_pkg::vector_scalar_cache_owner_t owner);
+        owner='0;
+        if(common_data_transaction::m_inst==null) return 0;
+        return common_data_transaction::m_inst.probe_vector_scalar_mab_owner(
+            rob_flag,rob_value,original_vaddr,sample_flush_epoch,owner);
+    endfunction
+    virtual function bit read_owner(input bit rob_flag,input bit [7:0] rob_value,
+        input bit lq_flag,input bit [6:0] lq_value,input int unsigned sample_flush_epoch,
+        output memblock_sync_pkg::vector_scalar_cache_owner_t owner);
+        owner='0;
+        if(common_data_transaction::m_inst==null) return 0;
+        return common_data_transaction::m_inst.probe_vector_scalar_cache_owner(
+            rob_flag,rob_value,lq_flag,lq_value,sample_flush_epoch,owner);
+    endfunction
+    virtual function void note_publication(input longint unsigned sample_seq);
+        if(common_data_transaction::m_inst!=null) begin
+            common_data_transaction::m_inst.observe_vector_scalar_replay_bindings(sample_seq);
+            common_data_transaction::m_inst.observe_vector_scalar_mab_binding(sample_seq);
+        end
+    endfunction
+endclass
 
 `endif

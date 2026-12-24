@@ -84,7 +84,10 @@ class memblock_dispatch_base_sequence extends uvm_sequence;
     extern virtual task post_body();
     extern virtual task ensure_dispatch_runtime_helpers();
     extern virtual task build_main_table();
-    extern virtual task build_random_main_table(input int unsigned main_trans_num_i);
+    // 中文注释：static_only=1 仅建第三章主表，不初始化 status 或发布 runtime ready。
+    // 默认 0 完全保留原标量调用；向量尚未实现运行期，必须显式使用静态入口。
+    extern virtual task build_random_main_table(input int unsigned main_trans_num_i,
+                                               input bit static_only = 1'b0);
     extern virtual task build_control_auto_main_table(input int unsigned normal_main_trans_num);
     extern virtual task import_manual_main_table();
     extern virtual task route_all_issue_queues();
@@ -242,6 +245,12 @@ class memblock_dispatch_base_sequence extends uvm_sequence;
                                                          input memblock_uid_t cur_uid,
                                                          ref memblock_uid_t recent_load_uid_q[$],
                                                          ref memblock_uid_t recent_store_uid_q[$]);
+    extern virtual function bit try_mixed_addr_reuse(
+        input main_control_transaction tr, input memblock_uid_t cur_uid,
+        ref memblock_uid_t recent_load_uid_q[$], ref memblock_uid_t recent_store_uid_q[$]);
+    extern virtual function void apply_mixed_addr_reuse(
+        input main_control_transaction tr, input main_control_transaction ref_tr,
+        input memblock_addr_reuse_kind_e kind, output bit success);
     extern virtual function void sync_boundary_profile_after_addr_reuse(input main_control_transaction tr,
                                                                         input string caller);
     extern virtual function void push_recent_uid(input main_control_transaction tr,
@@ -279,7 +288,8 @@ class memblock_dispatch_base_sequence extends uvm_sequence;
     extern virtual function bit is_prefetch_fuoptype(input bit [8:0] fuOpType);
     extern virtual function bit is_amo_fuoptype(input bit [8:0] fuOpType);
     extern virtual function memblock_op_behavior_t derive_op_behavior(input main_control_transaction tr);
-    extern virtual function void init_status_for_main_table();
+    // 中文注释：显式 status_only 仅允许第四章初始化空壳，不开放真实向量 dispatch。
+    extern virtual function void init_status_for_main_table(input bit vector_status_only = 1'b0);
     extern virtual function void validate_main_table_entry(input main_control_transaction tr,
                                                            input string caller);
 
@@ -396,7 +406,8 @@ task memblock_dispatch_base_sequence::build_main_table();
     end
 endtask:build_main_table
 
-task memblock_dispatch_base_sequence::build_random_main_table(input int unsigned main_trans_num_i);
+task memblock_dispatch_base_sequence::build_random_main_table(input int unsigned main_trans_num_i,
+                                                            input bit static_only = 1'b0);
     memblock_rob_key_t rob_key;
     memblock_uid_t recent_load_uid_q[$];
     memblock_uid_t recent_store_uid_q[$];
@@ -412,7 +423,9 @@ task memblock_dispatch_base_sequence::build_random_main_table(input int unsigned
     cas_prefill_group_audit_q.delete();
     rob_key = choose_rob_start_key();
     addr_ref_window = choose_addr_ref_window();
-    if (seq_csr_common::get_boundary_profile_gen_en()) begin
+    // 中文注释：向量启用时，标量 boundary 候选由首次标量构造按需建立；
+    // 纯向量配置不应因标量类别全零而提前构建一个必然为空的标量缓存。
+    if (seq_csr_common::get_boundary_profile_gen_en() && !seq_csr_common::vector_generation_enabled()) begin
         build_boundary_candidate_cache();
     end else begin
         boundary_candidate_cache_built = 1'b0;
@@ -426,7 +439,29 @@ task memblock_dispatch_base_sequence::build_random_main_table(input int unsigned
 
         uid = data.alloc_uid();
         void'(uid_reserved_for_companion(uid, 0, 0, 0, 0, main_trans_num_i));
-        if (cas_prefill_store_high_by_uid.exists(uid)) begin
+        // 前缀与后继通过真实的主表事务拉开距离，保留原有 ROB 和 LSQ 校验。
+        if (seq_csr_common::get_common_segment_gap() != 0 &&
+            (uid < 2 || uid == seq_csr_common::get_common_segment_gap())) begin
+            tr = main_control_transaction::type_id::create($sformatf("common_anchor_%0d", uid));
+            tr.uid = uid;
+            tr.op_class = uid == 1 ? MEMBLOCK_OP_CLASS_INT_LOAD : MEMBLOCK_OP_CLASS_STORE;
+            apply_op_class_template(tr, uid == 1 ? MEMBLOCK_LSUOP_LD : MEMBLOCK_LSUOP_SD);
+            tr.robIdx_flag = rob_key.flag;
+            tr.robIdx_value = rob_key.value;
+            tr.src_0 = seq_csr_common::get_main_vaddr_base();
+            tr.imm = 0;
+            tr.update_vaddr();
+            if (uid != 1) begin
+                tr.std_data_override_valid[0] = 1;
+                tr.std_data_override[0] = uid == 0 ? 64'h0102030405060708 : 64'h1112131415161718;
+            end
+            tr.send_pri = randomize_send_pri_value(1'b0);
+            tr.send_pri_std = randomize_send_pri_value(1'b1);
+            tr.delay = randomize_delay_value();
+            if (memblock_sync_pkg::common_enabled)
+                memblock_sync_pkg::common_emit($sformatf("ANCHOR %0d %0d %0d %0d %0h",
+                    uid, rob_key.flag, rob_key.value, tr.op_class, tr.src_0));
+        end else if (cas_prefill_store_high_by_uid.exists(uid)) begin
             tr = consume_cas_prefill_reservation(uid, rob_key, 1'b1);
         end else if (cas_prefill_owner_by_uid.exists(uid)) begin
             tr = consume_cas_prefill_reservation(uid, rob_key, 1'b0);
@@ -440,7 +475,8 @@ task memblock_dispatch_base_sequence::build_random_main_table(input int unsigned
             prune_recent_uid_q(recent_load_uid_q, uid, addr_ref_window);
             prune_recent_uid_q(recent_store_uid_q, uid, addr_ref_window);
             apply_addr_reuse_window(tr, uid, recent_load_uid_q, recent_store_uid_q);
-            if (seq_csr_common::get_boundary_profile_gen_en()) begin
+            if (is_vector_ls_main_tr(tr)) validate_main_table_entry(tr,"final vector main entry");
+            if (seq_csr_common::get_boundary_profile_gen_en() && !is_vector_ls_main_tr(tr)) begin
                 sync_boundary_profile_after_addr_reuse(tr,
                     $sformatf("random uid=%0d boundary after addr reuse", uid));
             end
@@ -458,8 +494,10 @@ task memblock_dispatch_base_sequence::build_random_main_table(input int unsigned
         rob_key = rob_order_util::rob_advance(rob_key, 1);
     end
 
-    init_status_for_main_table();
-    data.check_main_table_complete();
+    if (!static_only) begin
+        init_status_for_main_table();
+        data.check_main_table_complete();
+    end
     check_all_cas_prefill_groups(main_trans_num_i);
 endtask:build_random_main_table
 
@@ -797,7 +835,11 @@ function void memblock_dispatch_base_sequence::randomize_main_transaction(input 
     tr.pmaAF        = 1'b0;
     tr.corrupt      = 1'b0;
     tr.denied       = 1'b0;
-    if (seq_csr_common::get_boundary_profile_gen_en()) begin
+    tr.op_class = MEMBLOCK_OP_CLASS_UNKNOWN;
+    if (seq_csr_common::vector_generation_enabled()) tr.op_class = select_op_class_by_weight();
+    if (tr.op_class inside {MEMBLOCK_OP_CLASS_V_LOAD,MEMBLOCK_OP_CLASS_V_STORE}) begin
+        memblock_vector_static_builder::build(tr);
+    end else if (seq_csr_common::get_boundary_profile_gen_en()) begin
         if (!boundary_candidate_cache_built) begin
             build_boundary_candidate_cache();
         end
@@ -805,7 +847,7 @@ function void memblock_dispatch_base_sequence::randomize_main_transaction(input 
         apply_boundary_addr_template(tr, tr.boundary_profile, tr.boundary_size_bytes);
         check_boundary_profile(tr, $sformatf("random uid=%0d boundary", uid));
     end else begin
-        tr.op_class = select_op_class_by_weight();
+        if (!seq_csr_common::vector_generation_enabled()) tr.op_class = select_op_class_by_weight();
         apply_minimal_op_template(tr);
         apply_legal_addr_template(tr);
     end
@@ -1431,6 +1473,20 @@ endfunction:make_control_main_transaction
 
 function memblock_op_class_e memblock_dispatch_base_sequence::select_op_class_by_weight();
     int unsigned sel;
+    memblock_vector_gen_cfg_t cfg;
+    memblock_op_class_e classes[8];
+    memblock_vector_static_builder::weight_t weights[$];
+    if (seq_csr_common::vector_generation_enabled()) begin
+        cfg = seq_csr_common::get_vector_gen_cfg();
+        weights = '{seq_csr_common::get_op_class_int_load_wt(),seq_csr_common::get_op_class_fp_load_wt(),
+                    seq_csr_common::get_op_class_store_wt(),seq_csr_common::get_op_class_prefetch_wt(),
+                    seq_csr_common::get_op_class_amo_wt(),seq_csr_common::get_op_class_cbo_wt(),
+                    cfg.op_class_vec_load_wt,cfg.op_class_vec_store_wt};
+        classes = '{MEMBLOCK_OP_CLASS_INT_LOAD,MEMBLOCK_OP_CLASS_FP_LOAD,MEMBLOCK_OP_CLASS_STORE,
+                    MEMBLOCK_OP_CLASS_PREFETCH,MEMBLOCK_OP_CLASS_AMO,MEMBLOCK_OP_CLASS_CBO,
+                    MEMBLOCK_OP_CLASS_V_LOAD,MEMBLOCK_OP_CLASS_V_STORE};
+        return classes[memblock_vector_static_builder::pick(weights)];
+    end
 
     sel = rand_weighted6(seq_csr_common::get_op_class_int_load_wt(),
                          seq_csr_common::get_op_class_fp_load_wt(),
@@ -2151,10 +2207,12 @@ function memblock_boundary_profile_e memblock_dispatch_base_sequence::classify_b
     if ((vaddr >> 6) != (end_vaddr >> 6)) begin
         return MEMBLOCK_BOUNDARY_PROFILE_CROSS_CACHELINE_SAME_4K;
     end
-    // 64B accesses are classified at cache-line granularity.  A line-aligned
-    // 64B access necessarily spans 16B/8B sub-boundaries, but it is still the
-    // aligned profile unless it crossed a page or cache line above.
-    if (size_bytes >= 64 && (vaddr % 64) == 0) begin
+    // Accesses wider than 8B naturally span one or more 8B chunks even when
+    // aligned. Classify naturally aligned wide accesses before the smaller
+    // sub-boundary checks; otherwise (for example) AMOCAS.Q's 16B aligned
+    // operand is incorrectly reported as CROSS_8B_WITHIN_16B. Page/cacheline
+    // crossings remain higher-priority profiles above.
+    if (size_bytes > 8 && (vaddr % size_bytes) == 0) begin
         return MEMBLOCK_BOUNDARY_PROFILE_ALIGNED;
     end
     if ((vaddr >> 4) != (end_vaddr >> 4)) begin
@@ -2850,7 +2908,9 @@ function bit memblock_dispatch_base_sequence::random_pick_recent_uid(ref membloc
     end
     idx = $urandom_range(uid_q.size() - 1, 0);
     ref_uid = uid_q[idx];
-    if (delete_after_pick) begin
+    // 中文注释：旧向量的有效元素可能配对失败，延迟到成功后消费；旧标量行为不变。
+    if (delete_after_pick && (!seq_csr_common::vector_generation_enabled() ||
+                              !is_vector_ls_main_tr(data.get_main_transaction(ref_uid)))) begin
         uid_q.delete(idx);
     end
     return 1'b1;
@@ -3048,6 +3108,8 @@ function void memblock_dispatch_base_sequence::apply_addr_reuse_window(input mai
     bit delete_after_pick;
     bit keep_ref_size;
 
+    if (seq_csr_common::vector_generation_enabled() &&
+        try_mixed_addr_reuse(tr,cur_uid,recent_load_uid_q,recent_store_uid_q)) return;
     case (tr.op_class)
         MEMBLOCK_OP_CLASS_INT_LOAD,
         MEMBLOCK_OP_CLASS_FP_LOAD,
@@ -3139,6 +3201,22 @@ function void memblock_dispatch_base_sequence::apply_addr_reuse_window(input mai
 
     ref_tr = data.get_main_transaction(ref_uid);
     reuse_caller = $sformatf("%s uid=%0d ref_uid=%0d", caller_prefix, cur_uid, ref_uid);
+    if (is_vector_ls_main_tr(ref_tr)) begin
+        bit mixed_success;
+        apply_mixed_addr_reuse(tr,ref_tr,kind,mixed_success);
+        if (mixed_success && delete_after_pick) begin
+            if (kind == MEMBLOCK_ADDR_REUSE_LOAD_AFTER_LOAD) begin
+                foreach (recent_load_uid_q[i]) if (recent_load_uid_q[i] == ref_uid) begin
+                    recent_load_uid_q.delete(i); break;
+                end
+            end else begin
+                foreach (recent_store_uid_q[i]) if (recent_store_uid_q[i] == ref_uid) begin
+                    recent_store_uid_q.delete(i); break;
+                end
+            end
+        end
+        return;
+    end
     keep_ref_size = rand_weighted2(seq_csr_common::get_addr_reuse_keep_ref_size_en_1_wt(),
                                    seq_csr_common::get_addr_reuse_keep_ref_size_en_0_wt()) == 0;
 
@@ -3203,9 +3281,9 @@ function void memblock_dispatch_base_sequence::push_recent_uid(input main_contro
                                                                input memblock_uid_t uid,
                                                                ref memblock_uid_t recent_load_uid_q[$],
                                                                ref memblock_uid_t recent_store_uid_q[$]);
-    if (is_load_main_tr(tr)) begin
+    if (is_load_main_tr(tr) || tr.op_class == MEMBLOCK_OP_CLASS_V_LOAD) begin
         recent_load_uid_q.push_back(uid);
-    end else if (is_store_main_tr(tr)) begin
+    end else if (is_store_main_tr(tr) || tr.op_class == MEMBLOCK_OP_CLASS_V_STORE) begin
         recent_store_uid_q.push_back(uid);
     end
 endfunction:push_recent_uid
@@ -3441,16 +3519,23 @@ function memblock_op_behavior_t memblock_dispatch_base_sequence::derive_op_behav
     return lsq_ctrl_model::derive_op_behavior(tr);
 endfunction:derive_op_behavior
 
-function void memblock_dispatch_base_sequence::init_status_for_main_table();
+function void memblock_dispatch_base_sequence::init_status_for_main_table(input bit vector_status_only = 1'b0);
     if (data == null || data.main_trans_num == 0) begin
         `uvm_fatal(get_type_name(), "init_status_for_main_table called before main table build")
     end
+    if (vector_status_only && data.main_table_ready)
+        `uvm_fatal("VEC_STATIC_ONLY", "status-only initialization requires an unpublished main table")
     for (int unsigned uid = 0; uid < data.main_trans_num; uid++) begin
         status_transaction status;
         main_control_transaction tr;
 
-        status = data.init_status_for_uid(uid);
         tr = data.get_main_transaction(uid);
+        if (is_vector_ls_main_tr(tr)) begin
+            // 向量仅建立自身运行期空壳，ROB/LSQ仍由真实admission激活；标量分支不变。
+            status = data.init_vector_status_for_uid(uid);
+        end else begin
+            status = data.init_status_for_uid(uid);
+        end
         if (is_control_op_class(tr.op_class)) begin
             // 中文注释：状态表在建表期保存静态控制种类和同一 ROB key；运行期状态仍保持
             // NONE，直到 control admission 建立 WAIT_OLDER_ROB_COMMIT 屏障。
@@ -3469,6 +3554,21 @@ function void memblock_dispatch_base_sequence::validate_main_table_entry(input m
     end
     if (is_control_op_class(tr.op_class)) begin
         validate_control_main_table_entry(tr, caller);
+        return;
+    end
+    if (tr.op_class inside {MEMBLOCK_OP_CLASS_V_LOAD,MEMBLOCK_OP_CLASS_V_STORE}) begin
+        if (tr.vec_table == null)
+            `uvm_fatal("VEC_MAIN", $sformatf("%s missing vector table uid=%0d",caller,tr.uid))
+        if (tr.robIdx_value >= MEMBLOCK_ROB_SIZE || tr.imm != 0 || tr.vaddr != tr.src_0 ||
+            !tr.validate_main_transaction() ||
+            tr.numLsElem != tr.vec_table.layout.data_uop_numLsElem ||
+            tr.fuOpType != memblock_vector_static_builder::opcode(tr) ||
+            tr.fuType != (tr.op_class == MEMBLOCK_OP_CLASS_V_LOAD ? MEMBLOCK_FUTYPE_VLDU : MEMBLOCK_FUTYPE_VSTU) ||
+            tr.lsq_flow != (tr.op_class == MEMBLOCK_OP_CLASS_V_LOAD ? MEMBLOCK_LSQ_FLOW_LOAD : MEMBLOCK_LSQ_FLOW_STORE) ||
+            !tr.vec_table.check_structure(tr.op_class == MEMBLOCK_OP_CLASS_V_LOAD,tr.uid) ||
+            !tr.vec_table.check_base(tr.src_0,seq_csr_common::get_main_vaddr_base(),
+                seq_csr_common::get_main_vaddr_base()+seq_csr_common::get_main_vaddr_range()-1))
+            `uvm_fatal("VEC_MAIN", $sformatf("%s invalid vector static entry uid=%0d",caller,tr.uid))
         return;
     end
     if (!tr.validate_main_transaction()) begin
@@ -3660,5 +3760,7 @@ function void memblock_dispatch_base_sequence::check_control_auto_main_table_str
         expected_rob_key = rob_order_util::rob_advance(expected_rob_key, 1);
     end
 endfunction:check_control_auto_main_table_structure
+
+`include "memblock_vector_addr_reuse.svh"
 
 `endif

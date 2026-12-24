@@ -75,6 +75,14 @@ class rob_order_util;
         return (effective_flush_itself && same_rob) || rob_is_after(uop_rob, redirect.rob_key);
     endfunction:rob_need_flush
 
+    // 抽象职责：向量执行/LQ使用原始VLS覆盖；SQ专用flush-after不改变标量既有helper。
+    static function bit vector_need_flush(input memblock_rob_key_t rob,
+                                           input memblock_redirect_payload_t redirect);
+        if (!redirect.valid) return 0;
+        return rob_is_after(rob,redirect.rob_key) ||
+               ((redirect.is_vls_exception ? redirect.level : redirect.flush_itself) && rob == redirect.rob_key);
+    endfunction
+
 endclass:rob_order_util
 
 `endif

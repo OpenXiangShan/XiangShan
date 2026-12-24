@@ -52,7 +52,13 @@ CMP_OPTIONS += +define+SYNTHESIS
 #如果只需要下载波形文件，使用-debug_access即可
 #CMP_OPTIONS += -full64 +vpi -sverilog +v2k -lca -debug_access+all -kdb +libext+.v -LDFLAGS -Wl,--no-as-needed
 #CMP_OPTIONS += -full64 +vpi -sverilog +v2k -lca -debug_access+all +libext+.v -LDFLAGS -Wl,--no-as-needed
-CMP_OPTIONS += -full64 +vpi -sverilog +v2k -debug_access+all +libext+.v -LDFLAGS -Wl,--no-as-needed
+# 无波形编译仅保留uvm_hdl_read所需只读访问；显式手动波形编译保留完整能力。
+ifeq ($(wave),on)
+CMP_OPTIONS += -debug_access+all
+else
+CMP_OPTIONS += -debug_access+r
+endif
+CMP_OPTIONS += -full64 +vpi -sverilog +v2k +libext+.v -LDFLAGS -Wl,--no-as-needed
 CMP_OPTIONS +=+vcs+lic+wait
 ifeq ($(wave),on)
 CMP_OPTIONS += -kdb -lca

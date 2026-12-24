@@ -116,21 +116,43 @@ task io_mem_to_ooo_iq_feedback_agent_agent_monitor::mon_data();
 
         end
         if(this.vif.rst_n==1'b1 && memblock_sync_pkg::reset_backend_done==1'b1) begin
-            // V2 本轮只支持 scalar STA IQ feedback。X/Z 只用于诊断，不按 scalar
-            // 解释；已知 VSTU valid=1 仍不能在 raw queue 中留下无法完成的 vector event。
-            if (memblock_sync_pkg::is_hard_xz_check_en() &&
-                $isunknown({io_mem_to_ooo_vstuIqFeedback_0_feedbackSlow_valid,
-                            io_mem_to_ooo_vstuIqFeedback_1_feedbackSlow_valid})) begin
-                memblock_sync_pkg::report_hard_xz_error(
-                    "IQ_FEEDBACK_MON",
-                    $sformatf("scalar-only V2 flow observed VSTU IQ feedback X/Z valid: port0=%b port1=%b",
-                              io_mem_to_ooo_vstuIqFeedback_0_feedbackSlow_valid,
-                              io_mem_to_ooo_vstuIqFeedback_1_feedbackSlow_valid));
-            end
-            if (io_mem_to_ooo_vstuIqFeedback_0_feedbackSlow_valid === 1'b1 ||
-                io_mem_to_ooo_vstuIqFeedback_1_feedbackSlow_valid === 1'b1) begin
-                `uvm_fatal("IQ_FEEDBACK_MON",
-                           "VSTU IQ feedback is outside the scalar-only V2 flow")
+            // 向量反馈只采事实；与标量共用raw服务，在adapter前分域，禁止monitor改状态。
+            if (!memblock_sync_pkg::l2tlb_reset_active()) begin
+                for (int unsigned lane=0;lane<2;lane++) begin
+                    logic vec_valid;
+                    vec_valid=(lane==0) ? io_mem_to_ooo_vstuIqFeedback_0_feedbackSlow_valid : io_mem_to_ooo_vstuIqFeedback_1_feedbackSlow_valid;
+                    if (memblock_sync_pkg::is_hard_xz_check_en() && $isunknown(vec_valid))
+                        memblock_sync_pkg::report_hard_xz_error("IQ_FEEDBACK_MON","vector feedback valid is X/Z");
+                    if (vec_valid===1'b1) begin
+                        raw_iq_feedback=memblock_sync_pkg::make_empty_raw_iq_feedback();
+                        raw_iq_feedback.valid=1; raw_iq_feedback.vector_feedback=1;
+                        raw_iq_feedback.port_id=lane; raw_iq_feedback.sq_valid=1;
+                        raw_iq_feedback.cycle=$time;
+                        raw_iq_feedback.sample_flush_epoch=memblock_sync_pkg::dispatch_flush_epoch;
+                        if (lane==0) begin
+                            raw_iq_feedback.hit=io_mem_to_ooo_vstuIqFeedback_0_feedbackSlow_bits_hit;
+                            raw_iq_feedback.sq_flag=io_mem_to_ooo_vstuIqFeedback_0_feedbackSlow_bits_sqIdx_flag;
+                            raw_iq_feedback.sq_value=io_mem_to_ooo_vstuIqFeedback_0_feedbackSlow_bits_sqIdx_value;
+                            raw_iq_feedback.lq_flag=io_mem_to_ooo_vstuIqFeedback_0_feedbackSlow_bits_lqIdx_flag;
+                            raw_iq_feedback.lq_value=io_mem_to_ooo_vstuIqFeedback_0_feedbackSlow_bits_lqIdx_value;
+                            raw_iq_feedback.is_vec_part_replay=io_mem_to_ooo_vstuIqFeedback_0_feedbackSlow_bits_isVecPartReplay;
+                            raw_iq_feedback.vec_replay_mask=io_mem_to_ooo_vstuIqFeedback_0_feedbackSlow_bits_vecReplayMask;
+                            raw_iq_feedback.vec_replay_mb_idx=io_mem_to_ooo_vstuIqFeedback_0_feedbackSlow_bits_vecReplayMbIdx;
+                        end else begin
+                            raw_iq_feedback.hit=io_mem_to_ooo_vstuIqFeedback_1_feedbackSlow_bits_hit;
+                            raw_iq_feedback.sq_flag=io_mem_to_ooo_vstuIqFeedback_1_feedbackSlow_bits_sqIdx_flag;
+                            raw_iq_feedback.sq_value=io_mem_to_ooo_vstuIqFeedback_1_feedbackSlow_bits_sqIdx_value;
+                            raw_iq_feedback.lq_flag=io_mem_to_ooo_vstuIqFeedback_1_feedbackSlow_bits_lqIdx_flag;
+                            raw_iq_feedback.lq_value=io_mem_to_ooo_vstuIqFeedback_1_feedbackSlow_bits_lqIdx_value;
+                            raw_iq_feedback.is_vec_part_replay=io_mem_to_ooo_vstuIqFeedback_1_feedbackSlow_bits_isVecPartReplay;
+                            raw_iq_feedback.vec_replay_mask=io_mem_to_ooo_vstuIqFeedback_1_feedbackSlow_bits_vecReplayMask;
+                            raw_iq_feedback.vec_replay_mb_idx=io_mem_to_ooo_vstuIqFeedback_1_feedbackSlow_bits_vecReplayMbIdx;
+                        end
+                        memblock_sync_pkg::wait_for_l2tlb_sample_anchor($time,raw_iq_feedback.sample_seq);
+                        memblock_sync_pkg::push_raw_iq_feedback(raw_iq_feedback);
+                    end
+                end
+                memblock_sync_pkg::wait_for_l2tlb_sample_anchor($time,memblock_sync_pkg::vector_feedback_capture_sample);
             end
             if (io_mem_to_ooo_staIqFeedback_0_feedbackSlow_valid) begin
                 raw_iq_feedback = memblock_sync_pkg::make_empty_raw_iq_feedback();

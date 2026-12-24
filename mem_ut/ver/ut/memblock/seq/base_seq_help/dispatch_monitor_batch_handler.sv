@@ -12,6 +12,7 @@ class dispatch_monitor_batch_handler extends uvm_object;
 
     common_data_transaction data;
     writeback_status_handler writeback_handler;
+    memblock_vector_writeback_handler vector_writeback_handler;
 
     `uvm_object_utils(dispatch_monitor_batch_handler)
 
@@ -19,6 +20,7 @@ class dispatch_monitor_batch_handler extends uvm_object;
         super.new(name);
         data = common_data_transaction::get();
         writeback_handler = null;
+        vector_writeback_handler=memblock_vector_writeback_handler::type_id::create("vector_writeback_handler");
     endfunction:new
 
     function void bind_writeback_handler(input writeback_status_handler handler);
@@ -148,6 +150,7 @@ class dispatch_monitor_batch_handler extends uvm_object;
         if (!wb_event.valid || !wb_event.has_rob) begin
             return 1'b0;
         end
+        if (wb_event.vector_ls) return rob_order_util::vector_need_flush(wb_event.rob_key,redirect);
         return rob_order_util::rob_need_flush(wb_event.rob_key, redirect);
     endfunction:event_covered_by_redirect
 
@@ -175,6 +178,13 @@ class dispatch_monitor_batch_handler extends uvm_object;
             if (!events[idx].valid) begin
                 continue;
             end
+            // vector转换已冻结实例身份，必须在scalar normalization之前分域。
+            if(events[idx].vector_ls) begin
+                if(!(events[idx].source inside {MEMBLOCK_WB_EVENT_SOURCE_VECTOR_WB,MEMBLOCK_WB_EVENT_SOURCE_VECTOR_FEEDBACK}) || !events[idx].has_dynamic_epoch)
+                    `uvm_fatal("DISP_MON_BATCH","unconverted vector event cannot enter semantic batch")
+                normalized_events.push_back(events[idx]);
+                continue;
+            end
             if (!data.normalize_feedback_event(events[idx], normalized_event)) begin
                 `uvm_warning("DISP_MON_BATCH",
                              $sformatf("drop monitor event source=%0d target=%0d rob_valid=%0d rob=%0d/%0d because uid/rob_key cannot be resolved",
@@ -193,6 +203,11 @@ class dispatch_monitor_batch_handler extends uvm_object;
     function bit process_allowed_non_redirect_event(input memblock_wb_event_t wb_event);
         if (event_is_redirect(wb_event)) begin
             `uvm_fatal("DISP_MON_BATCH", "process_allowed_non_redirect_event got redirect event")
+        end
+        if(wb_event.vector_ls) begin
+            if(wb_event.source==MEMBLOCK_WB_EVENT_SOURCE_VECTOR_FEEDBACK)
+                return vector_writeback_handler.handle_feedback(wb_event);
+            return vector_writeback_handler.handle(wb_event);
         end
         case (wb_event.source)
             MEMBLOCK_WB_EVENT_SOURCE_LOAD_WB,
@@ -293,6 +308,10 @@ class dispatch_monitor_batch_handler extends uvm_object;
                     continue;
                 end
                 if (event_is_redirect(normalized_events[idx])) begin
+                    // 已发生且未被冲刷的 CBO STA0 写回必须先落表，恢复意图仍按原次序等待。
+                    if (!process_redirect_owner_completion(normalized_events[idx])) begin
+                        continue;
+                    end
                     data.push_feedback_event(normalized_events[idx]);
                 end else begin
                     void'(process_allowed_non_redirect_event(normalized_events[idx]));
@@ -389,6 +408,9 @@ class dispatch_monitor_batch_handler extends uvm_object;
                     continue;
                 end
                 if (event_is_redirect(normalized_events[idx])) begin
+                    if (!process_redirect_owner_completion(normalized_events[idx])) begin
+                        continue;
+                    end
                     `uvm_info("DISP_MON_BATCH",
                               $sformatf("defer same-batch redirect not covered by selected redirect uid=%0d rob=%0d/%0d",
                                         normalized_events[idx].uid,

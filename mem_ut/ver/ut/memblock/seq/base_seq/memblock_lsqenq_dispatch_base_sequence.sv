@@ -19,6 +19,9 @@ class memblock_lsqenq_dispatch_base_sequence extends lsqenq_agent_agent_default_
     int unsigned no_progress_warn_cycles;
     // 已launch并预留资源、但尚未跨过下一driver采样边界的单深度batch；confirm写入，sample helper清理。
     bit          pending_sample_valid;
+    // 与标量 token 队列互斥；真实 launch 设置，原 sample 边界结算后清除，不另扣资源。
+    bit          vector_sample_pending;
+    memblock_vec_issue_item_t vector_sample_item;
     memblock_lsq_reservation_token_t pending_sample_tokens[$];
     int unsigned pending_sample_flush_epoch;
     longint unsigned pending_sample_launch_cycle;
@@ -51,6 +54,7 @@ class memblock_lsqenq_dispatch_base_sequence extends lsqenq_agent_agent_default_
     extern virtual task send_idle_lsqenq_boundary(input int unsigned cycle_idx,
                                                   input string reason,
                                                   inout bit has_progress);
+    extern task send_vector_lsqenq_cycle(input int unsigned cycle_idx, inout bit has_progress);
     extern task wait_or_cancel_pending_sample();
     extern function void configure_from_plus();
     extern function void ensure_helpers();
@@ -122,6 +126,7 @@ function memblock_lsqenq_dispatch_base_sequence::new(string name = "memblock_lsq
     enable = 1'b0;
     no_progress_warn_cycles = 10000;
     pending_sample_valid = 1'b0;
+    vector_sample_pending = 0;
     pending_sample_flush_epoch = 0;
     pending_sample_launch_cycle = 0;
     pending_sample_target_sample_seq = 0;
@@ -249,6 +254,11 @@ task memblock_lsqenq_dispatch_base_sequence::send_lsqenq_cycle(input int unsigne
     wait_or_cancel_pending_sample();
     if (pending_sample_valid) complete_v2_pending_sample(has_progress);
     apply_pending_lsq_cancels();
+    if (data.get_next_new_admit_uid() < data.main_trans_num &&
+        lsq_ctrl_model::is_vector_main(data.get_main_transaction(data.get_next_new_admit_uid()))) begin
+        send_vector_lsqenq_cycle(cycle_idx,has_progress);
+        return;
+    end
     admission_progress = 1'b0;
     if (admit_control_marker_if_ready(admission_progress)) begin
         has_progress |= admission_progress;
@@ -523,7 +533,9 @@ function bit memblock_lsqenq_dispatch_base_sequence::next_uid_needs_lsq_admissio
             return 1'b0;
         end
         status = data.get_status(uid);
-        behavior = lsq_ctrl_model::derive_op_behavior(main_tr);
+        if (lsq_ctrl_model::is_vector_main(main_tr))
+            behavior = lsq_ctrl_model::derive_vector_behavior(main_tr);
+        else behavior = lsq_ctrl_model::derive_op_behavior(main_tr);
         if (status.terminal_done || status.active || status.enq ||
             status.exception_pending || status.replay_pending) begin
             return 1'b0;
@@ -700,6 +712,7 @@ function bit memblock_lsqenq_dispatch_base_sequence::collect_lsq_candidates(outp
             if (is_control_op_class(main_tr.op_class)) begin
                 break;
             end
+            if (lsq_ctrl_model::is_vector_main(main_tr)) break;
             status = data.get_status(uid);
             behavior = lsq_ctrl_model::derive_op_behavior(main_tr);
             check_cbo_lsq_behavior(main_tr, behavior, "collect_lsq_candidates_d");
@@ -808,29 +821,43 @@ function void memblock_lsqenq_dispatch_base_sequence::set_req_fields(input lsqen
         if (main_tr == null) begin
             `uvm_fatal(get_type_name(), $sformatf("active LSQ slot=%0d got null main transaction", slot))
         end
-        if (behavior.num_ls_elem != memblock_num_ls_elem_t'(1) ||
-            main_tr.numLsElem != memblock_num_ls_elem_t'(1) ||
-            !(behavior.need_alloc inside {2'b01, 2'b10}) ||
-            (behavior.need_alloc == 2'b01 && (!behavior.uses_lq || behavior.uses_sq)) ||
-            (behavior.need_alloc == 2'b10 && (behavior.uses_lq || !behavior.uses_sq))) begin
-            `uvm_fatal(get_type_name(),
-                       $sformatf("slot=%0d violates scalar LSQ behavior: needAlloc=%0b uses_lq/sq=%0b/%0b main/behavior numLsElem=%0d/%0d",
-                                 slot,
-                                 behavior.need_alloc,
-                                 behavior.uses_lq,
-                                 behavior.uses_sq,
-                                 main_tr.numLsElem,
-                                 behavior.num_ls_elem))
+        if (lsq_ctrl_model::is_vector_main(main_tr)) begin
+            int unsigned idx;
+            idx=data.get_status(main_tr.uid).active ? data.vec_runtime_table[main_tr.uid].enqueued_count : 0;
+            if (slot != 0 || idx >= main_tr.vec_table.uop.size() ||
+                behavior != lsq_ctrl_model::derive_vector_behavior(main_tr) ||
+                (main_tr.fuType >> MEMBLOCK_DUT_FUTYPE_W) != 0 ||
+                main_tr.fuType != (behavior.uses_lq ? MEMBLOCK_FUTYPE_VLDU : MEMBLOCK_FUTYPE_VSTU))
+                `uvm_fatal("VEC_LSQ", "vector payload does not match static member or direction")
+            dut_futype=main_tr.fuType[MEMBLOCK_DUT_FUTYPE_W-1:0];
+            rob_key=main_tr.get_rob_key(); uop_idx=main_tr.vec_table.uop[idx].vuopIdx;
+            num_ls_elem=behavior.num_ls_elem; fu_op_type=main_tr.fuOpType;
+            last_uop=main_tr.vec_table.uop[idx].lastUop;
+        end else begin
+            check_cbo_lsq_behavior(main_tr, behavior, "set_req_fields");
+            if (behavior.num_ls_elem != memblock_num_ls_elem_t'(1) ||
+                main_tr.numLsElem != memblock_num_ls_elem_t'(1) ||
+                !(behavior.need_alloc inside {2'b01, 2'b10}) ||
+                (behavior.need_alloc == 2'b01 && (!behavior.uses_lq || behavior.uses_sq)) ||
+                (behavior.need_alloc == 2'b10 && (behavior.uses_lq || !behavior.uses_sq))) begin
+                `uvm_fatal(get_type_name(),
+                           $sformatf("slot=%0d violates scalar LSQ behavior: needAlloc=%0b uses_lq/sq=%0b/%0b main/behavior numLsElem=%0d/%0d",
+                                     slot,
+                                     behavior.need_alloc,
+                                     behavior.uses_lq,
+                                     behavior.uses_sq,
+                                     main_tr.numLsElem,
+                                     behavior.num_ls_elem))
+            end
+            dut_futype = encode_and_fit_dut_futype(
+                main_tr.fuType,
+                $sformatf("%s::set_req_fields(slot=%0d)", get_type_name(), slot));
+            rob_key = main_tr.get_rob_key();
+            uop_idx = '0;
+            num_ls_elem = behavior.num_ls_elem;
+            fu_op_type = main_tr.fuOpType;
+            last_uop = 1'b1;
         end
-        check_cbo_lsq_behavior(main_tr, behavior, "set_req_fields");
-        dut_futype = encode_and_fit_dut_futype(
-            main_tr.fuType,
-            $sformatf("%s::set_req_fields(slot=%0d)", get_type_name(), slot));
-        rob_key = main_tr.get_rob_key();
-        uop_idx = '0;
-        num_ls_elem = behavior.num_ls_elem;
-        fu_op_type = main_tr.fuOpType;
-        last_uop = 1'b1;
     end else begin
         if (main_tr != null || behavior != default_behavior ||
             lq_key.flag || lq_key.value != '0 ||
@@ -1046,6 +1073,15 @@ function void memblock_lsqenq_dispatch_base_sequence::complete_v2_pending_sample
                              sample_seq,
                              lsq_ctrl.shadow_last_sample_seq))
     end
+    if (vector_sample_pending) begin
+        // 即使 flush 已开始，也先结算采样；只禁止旧路由，不在此退资源。
+        data.sample_vector_allocation(vector_sample_item.uid,vector_sample_item.dynamic_epoch,
+            vector_sample_item.vuopIdx,sample_seq,
+            !admission_blocked_by_flush() && pending_sample_flush_epoch == memblock_sync_pkg::dispatch_flush_epoch);
+        has_progress=1;
+        clear_v2_pending_sample();
+        return;
+    end
     foreach (pending_sample_tokens[idx]) begin
         if (!pending_sample_tokens[idx].valid) begin
             `uvm_fatal(get_type_name(), "pending LSQ reservation token is invalid")
@@ -1073,6 +1109,7 @@ endfunction:complete_v2_pending_sample
 
 function void memblock_lsqenq_dispatch_base_sequence::clear_v2_pending_sample();
     pending_sample_tokens.delete();
+    vector_sample_pending=0; vector_sample_item='{default:'0};
     pending_sample_valid = 1'b0;
     pending_sample_flush_epoch = 0;
     pending_sample_launch_cycle = 0;
@@ -1152,6 +1189,7 @@ function bit memblock_lsqenq_dispatch_base_sequence::admit_non_lsq_if_ready(outp
     return 1'b1;
 endfunction:admit_non_lsq_if_ready
 
+`include "memblock_vector_lsqenq_sequence.svh"
 function void memblock_lsqenq_dispatch_base_sequence::configure_source_offer_metadata(
     input lsqenq_agent_agent_xaction tr,
     input bit [MEMBLOCK_DUT_LSQ_ENQ_SLOT_NUM-1:0] fire_mask,

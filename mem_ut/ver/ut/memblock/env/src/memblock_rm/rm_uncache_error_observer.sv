@@ -86,7 +86,8 @@ class rm_uncache_error_observer extends uvm_object;
         next_segment=1;
     endfunction
     // 抽象职责：在真实SQ enqueue时冻结owner，NC提交后ROB映射消失仍使用该接受身份。
-    function bit capture_sq_owner(input cmo_path_probe_t e, output owner_t owner);
+    function bit capture_sq_owner(input cmo_path_probe_t e, input longint unsigned sample_seq,
+                                  output owner_t owner, output int unsigned span);
         memblock_rm_readonly_api ro;
         memblock_rm_readonly_api::main_transaction_view_t main_v;
         memblock_rm_readonly_api::status_view_t status_v;
@@ -94,8 +95,15 @@ class rm_uncache_error_observer extends uvm_object;
         owner='0; ro=memblock_rm_readonly_api::get();
         if(!e.owner_valid || !ro.try_read_uid_by_rob_for_rm('{flag:e.rob[8],value:e.rob[7:0]},uid) ||
            !ro.read_main_transaction_for_rm(uid,main_v) || !ro.read_status_for_rm(uid,status_v)) return 0;
-        if({main_v.rob_idx_flag,main_v.rob_idx_value}!=e.rob ||
-           {main_v.sq_idx_flag,main_v.sq_idx_value}!=e.sq) return 0;
+        span=1;
+        if ({main_v.rob_idx_flag,main_v.rob_idx_value}!=e.rob) return 0;
+        if (main_v.op_class==MEMBLOCK_OP_CLASS_V_STORE) begin
+            if (e.op!==main_v.fu_op_type || !ro.validate_vector_sq_enqueue(uid,
+                status_v.dynamic_epoch,e.rob,e.sq,e.idx,e.aux,sample_seq)) return 0;
+            span=e.aux;
+            `uvm_info("RM_SQ_ID",$sformatf("uid=%0d epoch=%0d port=%0d ROB=%h SQ=%h op=%h DATA=%0d count=%0d sample=%0d",
+                uid,status_v.dynamic_epoch,e.port_id,e.rob,e.sq,e.op,e.idx,e.aux,sample_seq),UVM_LOW)
+        end else if ({main_v.sq_idx_flag,main_v.sq_idx_value}!=e.sq) return 0;
         owner='{valid:1,uid:uid,epoch:status_v.dynamic_epoch,rob:e.rob,sq:e.sq,op:main_v.fu_op_type};
         return 1;
     endfunction
@@ -153,6 +161,7 @@ class rm_uncache_error_observer extends uvm_object;
     function void observe_batch(input cmo_path_agent_xaction tr);
         owner_t owner;
         owner_t enqueue_owner[6];
+        int unsigned enqueue_count[6];
         bit [5:0] enqueue_valid;
         segment_t segment;
         segment_id_t id_v;
@@ -167,9 +176,16 @@ class rm_uncache_error_observer extends uvm_object;
         path_reset_active=0; reset_generation=tr.reset_generation;
         enqueue_valid=0;
         foreach(tr.events[i]) if(tr.events[i].kind==CMO_PATH_SQ_ENQUEUE) begin
-            if(tr.events[i].port_id>=6 || !capture_sq_owner(tr.events[i],owner))
-                fail("SQ enqueue缺少可冻结的完整owner或物理port越界");
-            else begin enqueue_owner[tr.events[i].port_id]=owner; enqueue_valid[tr.events[i].port_id]=1; end
+            int unsigned span;
+            if(tr.events[i].port_id>=6 || !capture_sq_owner(tr.events[i],tr.sample_seq,owner,span))
+                fail($sformatf("SQ enqueue归属错误 port=%0d ROB=%h SQ=%h op=%h DATA=%0d count=%0d",
+                    tr.events[i].port_id,tr.events[i].rob,tr.events[i].sq,tr.events[i].op,
+                    tr.events[i].idx,tr.events[i].aux));
+            else begin
+                enqueue_owner[tr.events[i].port_id]=owner;
+                enqueue_count[tr.events[i].port_id]=span;
+                enqueue_valid[tr.events[i].port_id]=1;
+            end
         end
         // 中文注释：本拍旧请求先消费上一代SQ快照；当前enqueue在下方原子替换同value旧flag。
         // 后续slot/TL只保存已复制owner，不依赖已复用SQ历史。
@@ -196,8 +212,14 @@ class rm_uncache_error_observer extends uvm_object;
             segments_by_owner[key].push_back(id_v); waiting_sq_ids.push_back(id_v);
         end
         foreach(enqueue_owner[i]) if(enqueue_valid[i]) begin
-            sq_owner[enqueue_owner[i].sq ^ 7'h40]='0;
-            sq_owner[enqueue_owner[i].sq]=enqueue_owner[i];
+            memblock_sq_key_t start_key;
+            start_key=memblock_sq_key_t'(enqueue_owner[i].sq);
+            for (int unsigned j=0; j<enqueue_count[i]; j++) begin
+                owner=enqueue_owner[i];
+                owner.sq=lsq_ctrl_model::advance_sq_key(start_key,j);
+                sq_owner[owner.sq ^ 7'h40]='0;
+                sq_owner[owner.sq]=owner;
+            end
         end
         foreach(tr.events[i]) if(tr.events[i].kind==CMO_PATH_UNCACHE_ALLOC && tr.events[i].op==9'd1) begin
             int match_idx;

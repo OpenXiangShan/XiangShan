@@ -276,6 +276,9 @@ class tlb_map_builder extends uvm_object;
                 `uvm_fatal("L2TLB_PAYLOAD_PPN", "configured paddr range has no page")
             end
             page_offset = {26'b0, vpn} % page_count;
+            // 互素步长保留页池内的一一映射和页内偏移。
+            if (seq_csr_common::get_common_page_permute_en())
+                page_offset = (page_offset * 3) % page_count;
             ppn = (seq_csr_common::get_paddr_base() >> 12) + page_offset;
         end
         else begin
@@ -480,7 +483,7 @@ class tlb_map_builder extends uvm_object;
 
     // Abstract responsibility: create raw fault history once and collapse it
     // to the single response-visible fault allowed by the current s2xlate.
-    function void fill_faults(input bit [1:0] s2xlate,
+    virtual function void fill_faults(input bit [1:0] s2xlate,
                               ref memblock_tlb_entry entry);
         bit raw_s1_pf, raw_s1_af, raw_s2_gpf, raw_s2_gaf;
         int unsigned selected;
@@ -1155,6 +1158,10 @@ class tlb_map_builder extends uvm_object;
                                   selected_bucket.s2_pte_n : 1'b0;
         s2_request_in_range = 1'b1;
 
+        if (seq_csr_common::get_common_page_permute_en() &&
+            (!prepared_entry.s1_stage_active || prepared_entry.s2_stage_active ||
+             prepared_entry.s1_level != 0 || prepared_entry.s1_pte_n))
+            `uvm_fatal("COMMON_PAGE", "page permutation requires only S1 4K leaves")
         if (prepared_entry.s1_stage_active) begin
             prepared_entry.s1_addr_low = key.vpn[2:0];
             prepared_entry.s1_tag = key.vpn[37:3];
@@ -1177,6 +1184,9 @@ class tlb_map_builder extends uvm_object;
                     `uvm_fatal("L2TLB_ROUTED_PPN", "no legal physical mapping for selected S1 shape/window")
                 forced_4k |= address_fallback;
             end
+            if (memblock_sync_pkg::common_enabled)
+                memblock_sync_pkg::common_emit($sformatf("MAP %0h %0h %0d %0d",
+                    key.vpn, s1_canonical_ppn, prepared_entry.s1_level, prepared_entry.has_effective_fault()));
             build_s1_sector_payload(s1_canonical_ppn, prepared_entry);
             if (!prepared_entry.has_effective_fault()) begin
                 reject_unsupported_valid_s1_nonleaf(prepared_entry);

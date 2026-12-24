@@ -31,7 +31,17 @@ class dispatch_monitor_event_adapter extends uvm_object;
 
     common_data_transaction data;
     lsq_commit_handler      monitor_commit_handler;
+    memblock_vector_writeback_handler vector_wb_converter;
 
+    // 仅诊断的物理槽→捕获分配身份绑定；版本切换清空，FLOW必须引用同一ALLOC。
+    typedef struct {
+        bit valid;
+        memblock_uid_t uid;
+        int unsigned dynamic_epoch;
+        memblock_sync_pkg::dispatch_raw_vec_flow_t allocation;
+    } vector_flow_binding_t;
+    vector_flow_binding_t vector_flow_binding[16];
+    longint unsigned vector_flow_observed_version;
     longint unsigned adapter_reset_serviced_epoch;
     // 每个 dispatch service sample 只允许一次 destructive raw-fence service。
     // C4 pending work 的唯一真源在 common_data_transaction，adapter 不再维护镜像队列。
@@ -57,6 +67,7 @@ class dispatch_monitor_event_adapter extends uvm_object;
         super.new(name);
         data = common_data_transaction::get();
         monitor_commit_handler = null;
+        vector_wb_converter=memblock_vector_writeback_handler::type_id::create("vector_wb_converter");
         adapter_reset_serviced_epoch = 0;
         last_l2tlb_sfence_service_sample_seq = 0;
         reset_cbo_store_mmio_level_context();
@@ -128,6 +139,7 @@ class dispatch_monitor_event_adapter extends uvm_object;
             reset_epoch = memblock_sync_pkg::get_l2tlb_current_reset_epoch();
             data.assert_nonphysical_reset_safe_for_atomic("L2TLB/runtime reset");
             if (adapter_reset_serviced_epoch != reset_epoch) begin
+                if (data.vector_terminal_required) data.notify_vector_rm(VECTOR_RM_RESET);
                 memblock_sync_pkg::reset_l2tlb_adapter_runtime_state(reset_epoch);
                 data.clear_dispatch_l2tlb_live_entries();
                 data.clear_l2tlb_ppn_history();
@@ -1139,7 +1151,11 @@ class dispatch_monitor_event_adapter extends uvm_object;
                 !raw.debug_is_mmio && !raw.debug_is_ncio &&
                 !(data.uid_is_mmio_store(wb_event.uid) &&
                   status.mmio_tag_source == MEMBLOCK_MMIO_TAG_MONITOR)) begin
-                `uvm_fatal("INT_WB_STA0_TRIGGER_PROVENANCE", "STA0 trigger=0 without breakpoint needs uncache/CBO provenance")
+                `uvm_fatal("INT_WB_STA0_TRIGGER_PROVENANCE",
+                    $sformatf("STA0 trigger=0 without breakpoint needs uncache/CBO provenance uid=%0d epoch=%0d rob=%0d/%0d sq=%0d/%0d class=%0d fuOp=0x%0h va=0x%0h exception=0x%0h mmio=%0b ncio=%0b",
+                        wb_event.uid, status.dynamic_epoch, wb_event.rob_key.flag, wb_event.rob_key.value,
+                        wb_event.sq_key.flag, wb_event.sq_key.value, main_tr.op_class, main_tr.fuOpType,
+                        main_tr.vaddr, raw.exception_vec, raw.debug_is_mmio, raw.debug_is_ncio))
             end
         end
     endfunction:check_attached_int_wb_metadata
@@ -1553,11 +1569,7 @@ class dispatch_monitor_event_adapter extends uvm_object;
         if (!raw.valid) begin
             return 1'b0;
         end
-        if (raw.vector_feedback) begin
-            `uvm_fatal("DISP_MON_ADAPT",
-                       $sformatf("vector IQ feedback is unsupported port=%0d source_type=0x%0h",
-                                 raw.port_id, raw.source_type))
-        end
+        if (raw.vector_feedback) return vector_wb_converter.convert_feedback(raw,wb_event);
         if (!raw.is_sta && !raw.is_std) begin
             `uvm_fatal("DISP_MON_ADAPT", "IQ feedback has no supported scalar target")
         end
@@ -2151,6 +2163,8 @@ class dispatch_monitor_event_adapter extends uvm_object;
     function void service_lsq_timing_reconcile();
         ensure_handles();
         data.service_cancel_reconcile();
+        service_vector_flow_progress();
+        service_vector_fof_events();
     endfunction:service_lsq_timing_reconcile
 
     task check_raw_sample_cycle(input longint unsigned raw_cycle,
@@ -2167,10 +2181,130 @@ class dispatch_monitor_event_adapter extends uvm_object;
         end
     endtask:check_raw_sample_cycle
 
+    // 抽象职责：将有分配凭据的内部load完成转换为有限诊断进展，不写WB/资源/提交。
+    function void apply_vector_flow_progress_raw(input memblock_sync_pkg::dispatch_raw_vec_flow_t raw);
+        memblock_uid_t uid;
+        memblock_rob_key_t rob;
+        memblock_vector_runtime rt;
+        main_control_transaction tr;
+        vector_flow_binding_t binding;
+        string key;
+        if(vector_flow_observed_version!=memblock_sync_pkg::vector_flow_observation_version) begin
+            foreach(vector_flow_binding[i]) vector_flow_binding[i].valid=0;
+            vector_flow_observed_version=memblock_sync_pkg::vector_flow_observation_version;
+        end
+        if(raw.observation_version!=vector_flow_observed_version || raw.slot>=16) return;
+        rob='{flag:raw.rob_flag,value:raw.rob_value};
+        if(raw.allocation) vector_flow_binding[raw.slot].valid=0;
+        if(!data.lookup_active_uid_by_rob(rob,uid) || !data.vector_runtime_is_live(uid)) return;
+        rt=data.vec_runtime_table[uid];tr=data.get_main_transaction(uid);
+        if(rt.is_store || raw.uop_idx>=rt.data_uop_num ||
+           raw.sample_flush_epoch<rt.activation_flush_epoch ||
+           raw.pdest!=tr.vec_table.uop[raw.uop_idx].pdest ||
+           rt.uop[raw.uop_idx].fire_count==0 ||
+           raw.allocation_sample<rt.uop[raw.uop_idx].last_fire_sample_seq) return;
+        // 同冻结组已知ALLOC被未知身份覆盖：只撤该活跃实例的诊断，不要求先建立被撤ALLOC的binding。
+        if(raw.invalid_observation && raw.invalid_allocation) begin
+            if(raw.sample_seq==raw.allocation_sample && raw.generation!=0 && raw.flow_budget<=31)
+                rt.poison_load_request_diagnostic(raw.uop_idx);
+            return;
+        end
+        if(raw.allocation) begin
+            if(raw.sample_seq!=raw.allocation_sample || raw.generation==0 || raw.flow_budget>31) return;
+            rt.clear_load_request_receipts(raw.uop_idx);
+            binding.valid=1;binding.uid=uid;binding.dynamic_epoch=rt.dynamic_epoch;binding.allocation=raw;
+            vector_flow_binding[raw.slot]=binding;
+            rt.load_flow_allocation[raw.uop_idx].valid=1;
+            rt.load_flow_allocation[raw.uop_idx].uid=binding.uid;
+            rt.load_flow_allocation[raw.uop_idx].dynamic_epoch=binding.dynamic_epoch;
+            rt.load_flow_allocation[raw.uop_idx].allocation=raw;
+            if(!rt.load_flow_budget_valid[raw.uop_idx]) begin
+                rt.load_flow_budget_valid[raw.uop_idx]=1;
+                rt.load_flow_budget[raw.uop_idx]=raw.flow_budget;
+            end
+            return;
+        end
+        binding=vector_flow_binding[raw.slot];
+        if(!binding.valid || binding.uid!=uid || binding.dynamic_epoch!=rt.dynamic_epoch ||
+           binding.allocation.generation!=raw.generation ||
+           binding.allocation.allocation_sample!=raw.allocation_sample ||
+           binding.allocation.rob_flag!=raw.rob_flag || binding.allocation.rob_value!=raw.rob_value ||
+           binding.allocation.uop_idx!=raw.uop_idx || binding.allocation.pdest!=raw.pdest ||
+           raw.sample_seq<=raw.allocation_sample || !rt.load_flow_budget_valid[raw.uop_idx]) return;
+        // 撤资格和真实输入凭据均不算FLOW；失效必须同步撤诊断缓存。
+        if(raw.invalid_observation) begin rt.poison_load_request_diagnostic(raw.uop_idx);return;end
+        if(raw.request_receipt) begin rt.register_load_request_receipt(raw);return;end
+        // 真实请求是完整VA的唯一权威，禁止用反馈残值或静态主表地址补造身份。
+        if(raw.external_miss && !raw.handled_by_mshr) return;
+        if(!rt.bind_load_request_address(raw)) return;
+        // 在原WB/预算提前返回之前核验联合键域，超预算新键必须使本epoch持续失效。
+        rt.observe_external_dependency(raw);
+        if(raw.external_miss) return;
+        if(rt.uop[raw.uop_idx].written_back || rt.uop[raw.uop_idx].fault ||
+           rt.load_flow_completed[raw.uop_idx]>=rt.load_flow_budget[raw.uop_idx]) return;
+        key=$sformatf("%0d:%0h:%0h:%0h:%0h:%0h:%0h",raw.uop_idx,raw.vaddr,
+            raw.elem_idx,raw.elem_inside,raw.mask,raw.reg_offset,raw.aligned_type);
+        if(rt.completed_load_flow_keys.exists(key)) return;
+        rt.completed_load_flow_keys[key]=1;
+        rt.load_flow_completed[raw.uop_idx]++;rt.completed_load_flow_count++;
+        rt.last_completed_load_flow[raw.uop_idx]=raw;
+        if(rt.external_completed_count[raw.uop_idx]!=rt.load_flow_completed[raw.uop_idx]) begin
+            rt.external_diagnostic_invalid[raw.uop_idx]=1;rt.external_diagnostic_version++;
+        end
+        `uvm_info("VEC_FLOW_PROGRESS",$sformatf("uid=%0d epoch=%0d uop=%0d slot=%0d generation=%0d elem=%0d count=%0d budget=%0d",
+            uid,rt.dynamic_epoch,raw.uop_idx,raw.slot,raw.generation,raw.elem_idx,
+            rt.completed_load_flow_count,rt.load_flow_budget[raw.uop_idx]),UVM_HIGH)
+    endfunction
+
+    // 抽象职责：按FIFO排空观测队列；单事件身份及去重由正式共用入口负责。
+    function void service_vector_flow_progress();
+        while(memblock_sync_pkg::raw_vec_flow_q.size()!=0) begin
+            memblock_sync_pkg::dispatch_raw_vec_flow_t raw;
+            raw=memblock_sync_pkg::raw_vec_flow_q.pop_front();
+            apply_vector_flow_progress_raw(raw);
+        end
+    endfunction
+
+    // 抽象职责：消费真实内部汇总，再以已结算LQ head开放唯一FOF的tail；不按WB数猜汇总。
+    function void service_vector_fof_events();
+        memblock_sync_pkg::dispatch_raw_vec_merge_t raw;
+        memblock_vector_runtime rt;
+        memblock_uid_t uid;
+        memblock_rob_key_t rob;
+        bit merged;
+        while(memblock_sync_pkg::raw_vec_merge_q.size()!=0) begin
+            raw=memblock_sync_pkg::raw_vec_merge_q.pop_front();
+            rob='{flag:raw.rob_flag,value:raw.rob_value};
+            if(!data.lookup_active_uid_by_rob(rob,uid)) begin
+                if(data.vector_old_raw_protected(rob,raw.sample_seq,raw.sample_flush_epoch)) continue;
+                `uvm_fatal("VEC_MERGE_OWNER","merge event has no protected active ROB owner")
+            end
+            if(!data.vec_runtime_table.exists(uid)) continue;
+            rt=data.vec_runtime_table[uid];
+            if(!rt.is_fof) continue;
+            if(raw.sample_flush_epoch<rt.activation_flush_epoch || rt.canceled ||
+               (data.active_redirect.valid && rob_order_util::rob_need_flush(rob,data.active_redirect))) continue;
+            if(raw.uop_idx>=rt.data_uop_num || rt.uop[raw.uop_idx].fof_merge_seen ||
+               rt.uop[raw.uop_idx].fire_count==0 || raw.sample_seq<rt.uop[raw.uop_idx].last_fire_sample_seq)
+                `uvm_fatal("VEC_MERGE_EVENT","duplicate or unaccepted FOF merge result")
+            rt.uop[raw.uop_idx].fof_merge_seen=1;
+            rt.uop[raw.uop_idx].fof_merge_sample=raw.sample_seq;
+            rt.uop[raw.uop_idx].fof_merge_vl=raw.vl;
+            rt.uop[raw.uop_idx].fof_merge_exception=raw.exception_vec;
+            `uvm_info("VEC_FOF_MERGE",$sformatf("uid=%0d uop=%0d vl=%0d exception=0x%0h sample=%0d",uid,raw.uop_idx,raw.vl,raw.exception_vec,raw.sample_seq),UVM_LOW)
+        end
+        if(!data.vector_fof_owner_valid) return;
+        uid=data.vector_fof_uid; rt=data.vec_runtime_table[uid]; merged=1;
+        foreach(rt.uop[i])
+            if(!rt.uop[i].fof_merge_seen || rt.uop[i].fof_merge_sample>=memblock_sync_pkg::peek_current_dut_global_sample()) merged=0;
+        void'(data.refresh_vector_tail_eligibility(uid,lsq_ctrl_model::get().lq_deq_ptr,1,merged));
+    endfunction
+
     task collect_writeback_events_batch(ref memblock_wb_event_t events[$],
                                         ref longint unsigned sample_cycle,
                                         ref bit sample_cycle_valid);
         memblock_sync_pkg::dispatch_raw_int_wb_t raw_int_wb;
+        memblock_sync_pkg::dispatch_raw_vec_wb_t raw_vec_wb;
         memblock_sync_pkg::dispatch_raw_iq_feedback_t raw_iq;
         memblock_wb_event_t wb_event;
 
@@ -2187,6 +2321,10 @@ class dispatch_monitor_event_adapter extends uvm_object;
             if (convert_raw_int_wb(raw_int_wb, wb_event)) begin
                 events.push_back(wb_event);
             end
+        end
+        while (memblock_sync_pkg::pop_raw_vec_wb(raw_vec_wb)) begin
+            check_raw_sample_cycle(raw_vec_wb.cycle,sample_cycle,sample_cycle_valid,"vector_wb");
+            if(vector_wb_converter.convert(raw_vec_wb,wb_event)) events.push_back(wb_event);
         end
     endtask:collect_writeback_events_batch
 

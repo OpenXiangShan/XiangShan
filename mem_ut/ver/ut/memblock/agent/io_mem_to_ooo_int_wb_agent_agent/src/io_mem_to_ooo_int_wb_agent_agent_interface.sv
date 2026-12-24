@@ -20,22 +20,34 @@ interface io_mem_to_ooo_int_wb_agent_agent_interface  (input bit clk,input bit r
 
     logic io_mem_to_ooo_writebackLda_0_valid;
     logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_3;
-    // 中文注释：新增物理异常位由DUT产生，monitor在LDA0有效写回时完整采入raw 24位向量；
-    // 不做归零过滤，沿既有adapter/handler异常路径处理，复位/无效写回不创建raw事件。
-    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_0;
-    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_1;
-    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_2;
-    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_8;
-    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_9;
-    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_10;
-    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_11;
-    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_12;
-    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_14;
-    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_16;
-    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_17;
-    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_18;
-    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_20;
+    // 最新RTL新增的LDA0异常位；采样后并入同位exception_vec，沿用原异常处理。
     logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_22;
+    // 最新RTL新增的LDA0异常位；采样后并入同位exception_vec，沿用原异常处理。
+    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_20;
+    // 最新RTL新增的LDA0异常位；采样后并入同位exception_vec，沿用原异常处理。
+    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_18;
+    // 最新RTL新增的LDA0异常位；采样后并入同位exception_vec，沿用原异常处理。
+    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_17;
+    // 最新RTL新增的LDA0异常位；采样后并入同位exception_vec，沿用原异常处理。
+    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_16;
+    // 最新RTL新增的LDA0异常位；采样后并入同位exception_vec，沿用原异常处理。
+    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_14;
+    // 最新RTL新增的LDA0异常位；采样后并入同位exception_vec，沿用原异常处理。
+    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_12;
+    // 最新RTL新增的LDA0异常位；采样后并入同位exception_vec，沿用原异常处理。
+    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_11;
+    // 最新RTL新增的LDA0异常位；采样后并入同位exception_vec，沿用原异常处理。
+    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_10;
+    // 最新RTL新增的LDA0异常位；采样后并入同位exception_vec，沿用原异常处理。
+    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_9;
+    // 最新RTL新增的LDA0异常位；采样后并入同位exception_vec，沿用原异常处理。
+    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_8;
+    // 最新RTL新增的LDA0异常位；采样后并入同位exception_vec，沿用原异常处理。
+    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_2;
+    // 最新RTL新增的LDA0异常位；采样后并入同位exception_vec，沿用原异常处理。
+    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_1;
+    // 最新RTL新增的LDA0异常位；采样后并入同位exception_vec，沿用原异常处理。
+    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_0;
     logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_4;
     logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_5;
     logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_6;
@@ -150,20 +162,20 @@ interface io_mem_to_ooo_int_wb_agent_agent_interface  (input bit clk,input bit r
         `endif
         input  io_mem_to_ooo_writebackLda_0_valid;
         input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_3;
-        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_0;
-        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_1;
-        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_2;
-        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_8;
-        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_9;
-        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_10;
-        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_11;
-        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_12;
-        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_14;
-        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_16;
-        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_17;
-        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_18;
-        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_20;
         input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_22;
+        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_20;
+        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_18;
+        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_17;
+        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_16;
+        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_14;
+        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_12;
+        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_11;
+        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_10;
+        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_9;
+        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_8;
+        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_2;
+        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_1;
+        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_0;
         input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_4;
         input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_5;
         input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_6;
@@ -279,20 +291,20 @@ interface io_mem_to_ooo_int_wb_agent_agent_interface  (input bit clk,input bit r
         `endif
         input  io_mem_to_ooo_writebackLda_0_valid;
         input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_3;
-        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_0;
-        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_1;
-        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_2;
-        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_8;
-        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_9;
-        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_10;
-        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_11;
-        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_12;
-        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_14;
-        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_16;
-        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_17;
-        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_18;
-        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_20;
         input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_22;
+        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_20;
+        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_18;
+        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_17;
+        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_16;
+        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_14;
+        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_12;
+        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_11;
+        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_10;
+        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_9;
+        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_8;
+        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_2;
+        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_1;
+        input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_0;
         input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_4;
         input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_5;
         input  io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_6;

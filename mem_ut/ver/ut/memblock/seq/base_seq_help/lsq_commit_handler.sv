@@ -21,11 +21,8 @@ class lsq_commit_handler extends uvm_object;
     memblock_rob_key_t modeled_rob_deq_ptr;
     bit                modeled_rob_deq_ptr_initialized;
     bit                modeled_head_valid;
-    // 中文注释：没有下一软件head时保持最后实际出队边界；reset清零，正常/控制
-    // 提交设置后继，fault终态保存异常head本身，避免token回收后退回旧watermark/零。
-    memblock_rob_key_t idle_rob_deq_ptr;
-    // 中文注释：最后一个已成功提交batch/control的key；只记录正常提交位置。
-    // 不表示fault终态，也不直接作为空闲ROB head；空闲边界由idle_rob_deq_ptr保存。
+    // 中文注释：最后一个已成功提交 batch 的 tail key 只作为 DUT 的保守
+    // pendingPtr watermark。它不是新的 ROB head，也不参与 pending* 判定。
     memblock_rob_key_t committed_rob_watermark;
     bit                committed_rob_watermark_valid;
     bit                fault_head_waiting;
@@ -47,7 +44,6 @@ class lsq_commit_handler extends uvm_object;
         lsq_ctrl          = null;
         commit_cursor_uid = 0;
         modeled_rob_deq_ptr = '{default:'0};
-        idle_rob_deq_ptr = '{default:'0};
         modeled_rob_deq_ptr_initialized = 1'b0;
         modeled_head_valid = 1'b0;
         committed_rob_watermark = '{default:'0};
@@ -96,7 +92,6 @@ class lsq_commit_handler extends uvm_object;
         end
         commit_cursor_uid = 0;
         modeled_rob_deq_ptr = '{default:'0};
-        idle_rob_deq_ptr = '{default:'0};
         modeled_rob_deq_ptr_initialized = 1'b0;
         modeled_head_valid = 1'b0;
         committed_rob_watermark = '{default:'0};
@@ -208,7 +203,7 @@ class lsq_commit_handler extends uvm_object;
         redirect.rob_key = fault_head_rob_key;
         redirect.flush_itself = 1'b1;
         redirect.level = 1'b1;
-        redirect.is_vls_exception = 1'b0;
+        redirect.is_vls_exception = uid_is_vector(fault_head_uid);
         if (!data.submit_redirect_intent(fault_head_uid, redirect, intent_id)) begin
             return 1'b0;
         end
@@ -232,8 +227,15 @@ class lsq_commit_handler extends uvm_object;
 
         if (!data.backend_fault_address_ready(fault_head_uid)) return;
         atomic_fault = data.is_atomic_uid(fault_head_uid);
+        // Deferred control application still owns its raw item until returning.
+        // Finish on the next service pass after the adapter has popped it.
         if (atomic_fault && memblock_sync_pkg::dispatch_real_smoke_active &&
-            !data.redirect_recovery_complete()) begin
+            memblock_sync_pkg::raw_monitor_queue_size() != 0) begin
+            return;
+        end
+        if (atomic_fault && memblock_sync_pkg::dispatch_real_smoke_active &&
+            (!fault_head_redirect_covered ||
+             !data.atomic_fault_redirect_recovered(fault_head_uid))) begin
             `uvm_fatal("ATOMIC_REDIRECT",
                        $sformatf("fault atomic uid=%0d released before redirect recovery completed",
                                  fault_head_uid))
@@ -242,11 +244,9 @@ class lsq_commit_handler extends uvm_object;
                                                  fault_head_dynamic_epoch)) begin
             data.complete_fault_redirect_resource(fault_head_uid);
         end
-        // 异常token的软件终态不是正常ROB提交；最终空闲保持fault key，不取后继。
-        idle_rob_deq_ptr = fault_head_rob_key;
         set_commit_cursor_uid(fault_head_uid + 1, "finish_fault_head_terminal");
         if (atomic_fault) begin
-            data.release_atomic_barrier_after_terminal(fault_head_uid);
+            data.release_atomic_barrier_after_terminal(fault_head_uid, fault_head_redirect_covered);
         end
         clear_fault_head_token();
         modeled_head_valid = 1'b0;
@@ -270,6 +270,11 @@ class lsq_commit_handler extends uvm_object;
             return 1'b0;
         end
         if (data.fault_redirect_resource_blocks_retire(fault_head_uid)) begin
+            return 1'b0;
+        end
+        if (data.is_atomic_uid(fault_head_uid) &&
+            memblock_sync_pkg::dispatch_real_smoke_active &&
+            !data.atomic_fault_redirect_recovered(fault_head_uid)) begin
             return 1'b0;
         end
         data.quiesce_fault_uid_pending_work(fault_head_uid, 1'b0);
@@ -309,6 +314,11 @@ class lsq_commit_handler extends uvm_object;
         end
     endfunction:report_deq_mismatch
 
+    // 抽象职责：公共提交器只在向量UID增加局部分派，标量分类和连续批次语义不变。
+    function bit uid_is_vector(input memblock_uid_t uid);
+        return data.get_main_transaction(uid).op_class inside {MEMBLOCK_OP_CLASS_V_LOAD,MEMBLOCK_OP_CLASS_V_STORE};
+    endfunction
+
     function bit uid_is_normal_commit_candidate(input memblock_uid_t uid);
         status_transaction status;
 
@@ -316,6 +326,7 @@ class lsq_commit_handler extends uvm_object;
         if (is_control_op_class(data.get_main_transaction(uid).op_class)) begin
             return 1'b0;
         end
+        if (uid_is_vector(uid)) return data.vector_normal_commit_ready(uid);
         status = data.get_status(uid);
         if (data.is_atomic_uid(uid) && !data.atomic_feedback_complete(uid)) begin
             return 1'b0;
@@ -340,6 +351,7 @@ class lsq_commit_handler extends uvm_object;
         if (is_control_op_class(data.get_main_transaction(uid).op_class)) begin
             return 1'b0;
         end
+        if (uid_is_vector(uid)) return data.vector_fault_commit_ready(uid);
         status = data.get_status(uid);
         if (!status.active || status.rob_commit ||
             status.replay_pending || status.redirect_pending ||
@@ -353,7 +365,11 @@ class lsq_commit_handler extends uvm_object;
         if (data.store_fault_real_wb_pending(uid)) begin
             return 1'b0;
         end
-        if (data.is_atomic_uid(uid) && !data.atomic_feedback_complete(uid)) begin
+        if (data.is_atomic_uid(uid) &&
+            (!status.atomic_finalized || !status.atomic_pending_fault ||
+             status.atomic_final_wb_expected_count == 0 ||
+             status.atomic_final_wb_seen_count != status.atomic_final_wb_expected_count ||
+             !data.atomic_fault_pieces_resolved(uid))) begin
             return 1'b0;
         end
         return status.fault ||
@@ -419,7 +435,7 @@ class lsq_commit_handler extends uvm_object;
         end
         if (commit_cursor_uid == data.main_trans_num) begin
             modeled_head_valid = 1'b0;
-            modeled_rob_deq_ptr = idle_rob_deq_ptr;
+            modeled_rob_deq_ptr = '{default:'0};
             return;
         end
         status = data.get_status(commit_cursor_uid);
@@ -487,7 +503,10 @@ class lsq_commit_handler extends uvm_object;
                 `uvm_fatal("LSQ_COMMIT", "normal commit selector saw terminal uid before head rebase")
             end
             if (uid_is_normal_commit_candidate(uid)) begin
+                // 首版向量宏单独一批；标量连续批次在向量边界停下，cursor不越过未就绪宏。
+                if (uid_is_vector(uid) && uids.size() != 0) break;
                 uids.push_back(uid);
+                if (uid_is_vector(uid)) break;
                 uid++;
                 continue;
             end
@@ -612,6 +631,7 @@ class lsq_commit_handler extends uvm_object;
         if (is_control_op_class(main_tr.op_class)) begin
             return 1'b0;
         end
+        if (uid_is_vector(uid)) return main_tr.op_class == MEMBLOCK_OP_CLASS_V_STORE;
         behavior = lsq_ctrl_model::derive_op_behavior(main_tr);
         return memblock_op_behavior_util::is_scalar_rob_store_commit(behavior);
     endfunction:fault_uid_is_store_exception
@@ -626,24 +646,6 @@ class lsq_commit_handler extends uvm_object;
         return data.store_fault_blocks_pending_ptr(uid);
     endfunction:head_pending_ptr_blocked
 
-    // 抽象职责：从最终允许提交的列表计算RegNext(next_out)对应的ROB head；
-    // 普通/控制提交推进，fault与无提交保持。只读status，不修改提交游标/资格。
-    function memblock_rob_key_t project_pending_ptr_next(
-            input memblock_uid_t commit_uids[$],
-            input bit has_control = 0,
-            input memblock_uid_t control_uid = 0);
-        memblock_rob_key_t next_key;
-        ensure_modeled_rob_deq_ptr_initialized();
-        next_key = modeled_rob_deq_ptr;
-        if (!modeled_head_valid) next_key = idle_rob_deq_ptr;
-        if (commit_uids.size() != 0)
-            next_key = rob_order_util::rob_advance(
-                data.get_status(commit_uids[commit_uids.size()-1]).get_rob_key(), 1);
-        else if (has_control)
-            next_key = rob_order_util::rob_advance(data.get_status(control_uid).get_rob_key(), 1);
-        return next_key;
-    endfunction:project_pending_ptr_next
-
     function void clear_lsqcommit_xaction(input lsqcommit_agent_agent_xaction tr);
         if (tr == null) begin
             `uvm_fatal("LSQ_COMMIT", "clear_lsqcommit_xaction got null transaction")
@@ -651,13 +653,13 @@ class lsq_commit_handler extends uvm_object;
         ensure_modeled_rob_deq_ptr_initialized();
         // 中文注释：modeled head 有效时无条件发布其完整 key；active-map 命中只由
         // build_lsqcommit_xaction() 用于 pendingst/pendingMMIOld，不能反向决定 pendingPtr。
-        // modeled head无效时发布idle_rob_deq_ptr；该边界区分正常提交后继与fault保持。
+        // modeled head 无效时才允许发布 final committed watermark。
         if (modeled_head_valid && !head_pending_ptr_blocked(commit_cursor_uid)) begin
             tr.io_ooo_to_mem_lsqio_pendingPtr_flag  = modeled_rob_deq_ptr.flag;
             tr.io_ooo_to_mem_lsqio_pendingPtr_value = modeled_rob_deq_ptr.value;
-        end else if (!modeled_head_valid) begin
-            tr.io_ooo_to_mem_lsqio_pendingPtr_flag  = idle_rob_deq_ptr.flag;
-            tr.io_ooo_to_mem_lsqio_pendingPtr_value = idle_rob_deq_ptr.value;
+        end else if (committed_watermark_publishable()) begin
+            tr.io_ooo_to_mem_lsqio_pendingPtr_flag  = committed_rob_watermark.flag;
+            tr.io_ooo_to_mem_lsqio_pendingPtr_value = committed_rob_watermark.value;
         end else if (modeled_head_valid) begin
             // 中文注释：没有已提交 watermark 的初始 pending fault 使用当前 head 的
             // 前一 ROB key，确保 StoreQueue 的 isNotAfter 比较不会把 fault SQ entry
@@ -683,15 +685,9 @@ class lsq_commit_handler extends uvm_object;
             tr.io_ooo_to_mem_lsqio_pendingPtr_flag  = 1'b0;
             tr.io_ooo_to_mem_lsqio_pendingPtr_value = '0;
         end
-        // 中文注释：next使用真实modeled head；历史store-fault的pendingPtr阻塞替代值
-        // 不代表ROB已提交，不得传播到next。最终空闲使用区分正常后继与fault保持的idle_rob_deq_ptr。
-        if (modeled_head_valid) begin
-            tr.io_ooo_to_mem_lsqio_pendingPtrNext_flag = modeled_rob_deq_ptr.flag;
-            tr.io_ooo_to_mem_lsqio_pendingPtrNext_value = modeled_rob_deq_ptr.value;
-        end else begin
-            tr.io_ooo_to_mem_lsqio_pendingPtrNext_flag = idle_rob_deq_ptr.flag;
-            tr.io_ooo_to_mem_lsqio_pendingPtrNext_value = idle_rob_deq_ptr.value;
-        end
+        // 当前头可因 SQ 异常屏障暂退一槽，LoadQueueRAW 和 VirtualLoadQueue 独立使用真实 ROB 头。
+        {tr.io_ooo_to_mem_lsqio_pendingPtrNext_flag, tr.io_ooo_to_mem_lsqio_pendingPtrNext_value} =
+            held_next_head();
         tr.io_ooo_to_mem_lsqio_pendingst        = 1'b0;
         tr.io_ooo_to_mem_lsqio_pendingMMIOld    = 1'b0;
         tr.io_ooo_to_mem_lsqio_scommit          = '0;
@@ -699,13 +695,32 @@ class lsq_commit_handler extends uvm_object;
         tr.io_ooo_to_mem_isStoreException       = latched_is_store_exception;
     endfunction:clear_lsqcommit_xaction
 
+    // 无提交时保留 ROB 游标。末笔提交后只有 SQ 水位停在末槽，Next 仍指向其后一槽。
+    function memblock_rob_key_t held_next_head();
+        if (modeled_head_valid) return modeled_rob_deq_ptr;
+        if (committed_watermark_publishable())
+            return rob_order_util::rob_advance(committed_rob_watermark, 1);
+        return '{default:'0};
+    endfunction:held_next_head
+
+    // 从最终保留的 ROB 前缀末项推导下一槽。每条向量宏指令占一个 ROB 槽，
+    // 标量 Store 数只用于 scommit。控制指令独占一次推进，异常头等待恢复。
+    function memblock_rob_key_t projected_next_head(const ref memblock_uid_t commit_uids[$],
+                                                    input bit has_control,
+                                                    input memblock_uid_t control_uid);
+        if (commit_uids.size() != 0)
+            return rob_order_util::rob_advance(data.get_status(commit_uids[$]).get_rob_key(), 1);
+        if (has_control)
+            return rob_order_util::rob_advance(data.get_status(control_uid).get_rob_key(), 1);
+        return held_next_head();
+    endfunction:projected_next_head
+
     function void build_lsqcommit_xaction(output lsqcommit_agent_agent_xaction tr,
                                           output memblock_uid_t commit_uids[$],
                                           output bit has_commit,
                                           output bit has_fault_head,
                                           output memblock_uid_t fault_uid);
         memblock_uid_t head_uid;
-        memblock_rob_key_t next_key;
         bit has_head;
 
         ensure_handles();
@@ -735,20 +750,26 @@ class lsq_commit_handler extends uvm_object;
             !is_control_op_class(data.get_main_transaction(head_uid).op_class)) begin
             memblock_op_behavior_t head_behavior;
 
-            head_behavior = lsq_ctrl_model::derive_op_behavior(data.get_main_transaction(head_uid));
-            tr.io_ooo_to_mem_lsqio_pendingst =
-                memblock_op_behavior_util::is_scalar_rob_store_commit(head_behavior);
-            tr.io_ooo_to_mem_lsqio_pendingMMIOld =
-                head_behavior.commit_is_load && data.uid_is_mmio_load(head_uid);
+            if (uid_is_vector(head_uid)) begin
+                tr.io_ooo_to_mem_lsqio_pendingst =
+                    data.get_main_transaction(head_uid).op_class == MEMBLOCK_OP_CLASS_V_STORE;
+            end else begin
+                head_behavior = lsq_ctrl_model::derive_op_behavior(data.get_main_transaction(head_uid));
+                tr.io_ooo_to_mem_lsqio_pendingst =
+                    memblock_op_behavior_util::is_scalar_rob_store_commit(head_behavior);
+                tr.io_ooo_to_mem_lsqio_pendingMMIOld =
+                    head_behavior.commit_is_load && data.uid_is_mmio_load(head_uid);
             if (data.get_main_transaction(head_uid).op_class == MEMBLOCK_OP_CLASS_CBO &&
                 !tr.io_ooo_to_mem_lsqio_pendingst) begin
                 `uvm_fatal("CBO_COMMIT_INVARIANT",
                            $sformatf("modeled CBO head uid=%0d did not publish pendingst", head_uid))
             end
         end
+            end
         foreach (commit_uids[idx]) begin
             memblock_op_behavior_t behavior;
 
+            if (uid_is_vector(commit_uids[idx])) continue; // vector store不贡献scalar scommit。
             behavior = lsq_ctrl_model::derive_op_behavior(data.get_main_transaction(commit_uids[idx]));
             if (data.get_main_transaction(commit_uids[idx]).op_class == MEMBLOCK_OP_CLASS_CBO &&
                 !memblock_op_behavior_util::is_scalar_rob_store_commit(behavior)) begin
@@ -760,9 +781,6 @@ class lsq_commit_handler extends uvm_object;
                 tr.io_ooo_to_mem_lsqio_scommit++;
             end
         end
-        next_key = project_pending_ptr_next(commit_uids);
-        tr.io_ooo_to_mem_lsqio_pendingPtrNext_flag = next_key.flag;
-        tr.io_ooo_to_mem_lsqio_pendingPtrNext_value = next_key.value;
         // Diagnostic-only publication.  The uncache monitor consumes this
         // snapshot with the DUT sample token to distinguish a head allocation
         // failure from an already-owned younger entry.
@@ -808,7 +826,9 @@ class lsq_commit_handler extends uvm_object;
         status.last_event_cycle = $time;
         data.publish_commit_event(uid, MEMBLOCK_COMMIT_NORMAL);
         void'(data.cancel_waiting_uid_tlb_record_for_uid(uid, "ROB commit observed"));
-        if (!status.active_lq_mapped && !status.active_sq_mapped) begin
+        if (uid_is_vector(uid)) begin
+            status.lsq_deq = data.vec_runtime_table[uid].resources_released();
+        end else if (!status.active_lq_mapped && !status.active_sq_mapped) begin
             status.lsq_deq = 1'b1;
         end
         `uvm_info("LSQ_COMMIT",
@@ -913,9 +933,8 @@ class lsq_commit_handler extends uvm_object;
         end
         // 中文注释：保存已知的 batch tail，而不是算术推导下一个 ROB key。
         // 若后续仍有 active UID，rebase 会以权威 status key 覆盖它；若本批
-        // 是最后一批，则发布该key的环形后继作为空队列出队边界。
+        // 是最后一批，则该 key 作为 pendingPtr watermark 继续发布。
         batch_tail_rob_key = data.get_status(uids[uids.size() - 1]).get_rob_key();
-        idle_rob_deq_ptr = rob_order_util::rob_advance(batch_tail_rob_key, 1);
         committed_rob_watermark = batch_tail_rob_key;
         committed_rob_watermark_valid = 1'b1;
         set_commit_cursor_uid(uids[uids.size() - 1] + 1,
@@ -958,7 +977,6 @@ class lsq_commit_handler extends uvm_object;
             `uvm_fatal("CONTROL_COMMIT",
                        $sformatf("control uid=%0d failed to reach terminal_done after commit", uid))
         end
-        idle_rob_deq_ptr = rob_order_util::rob_advance(control_rob_key, 1);
         committed_rob_watermark = control_rob_key;
         committed_rob_watermark_valid = 1'b1;
         set_commit_cursor_uid(uid + 1, "mark_control_rob_commit_uid");
@@ -995,6 +1013,17 @@ class lsq_commit_handler extends uvm_object;
         end
         fault_is_store_exception = fault_uid_is_store_exception(uid);
         status = data.get_status(uid);
+        if (uid_is_vector(uid)) begin
+            // 沿用唯一fault token；记录异常协调开始，不伪装正常提交/RM通过。
+            status.rob_commit=1;
+            data.publish_commit_event(uid, MEMBLOCK_COMMIT_FAULT);
+            fault_head_waiting=1; fault_head_uid=uid;
+            fault_head_dynamic_epoch=status.dynamic_epoch;
+            fault_head_rob_key=status.get_rob_key(); fault_head_redirect_covered=0;
+            latched_is_store_exception=fault_is_store_exception;
+            void'(sync_vector_fault_head());
+            return 1;
+        end
         status.rob_commit = 1'b1;
         status.last_event_cycle = $time;
         data.publish_commit_event(uid, MEMBLOCK_COMMIT_FAULT);
@@ -1025,6 +1054,7 @@ class lsq_commit_handler extends uvm_object;
             end
             return 1'b0;
         end
+        if (uid_is_vector(fault_head_uid)) return sync_vector_fault_head();
         status = data.get_status(fault_head_uid);
         if (status.dynamic_epoch != fault_head_dynamic_epoch ||
             status.flushed || status.issue_killed ||
@@ -1147,6 +1177,32 @@ class lsq_commit_handler extends uvm_object;
         return 1'b0;
     endfunction:sync_modeled_head_after_fault_terminal
 
+    // 抽象职责：向量复用公共fault token/redirect owner，等待真实覆盖与多range drain后推进cursor。
+    function bit sync_vector_fault_head();
+        status_transaction status;
+        status=data.get_status(fault_head_uid);
+        if (status.dynamic_epoch != fault_head_dynamic_epoch || status.flushed || !status.rob_commit) begin
+            clear_fault_head_token(); modeled_head_valid=0;
+            rebase_framework_head_from_commit_cursor(); return 0;
+        end
+        if (data.active_redirect.valid) begin
+            if (rob_order_util::vector_need_flush(fault_head_rob_key,data.active_redirect))
+                fault_head_redirect_covered=1;
+            return 0;
+        end
+        if (data.issue_blocked_by_global_flush() || has_pending_monitor_redirect()) return 0;
+        if (!fault_head_redirect_covered) begin
+            if (!request_fault_head_redirect()) return 0;
+            fault_head_redirect_covered=1;
+            return 0;
+        end
+        data.try_retire_committed_uid(fault_head_uid);
+        status=data.get_status(fault_head_uid);
+        if (!status.terminal_done || status.active) return 0;
+        committed_rob_watermark=fault_head_rob_key; committed_rob_watermark_valid=1;
+        finish_fault_head_terminal(); return 1;
+    endfunction:sync_vector_fault_head
+
     // 抽象职责：最终发布前只读检查冻结的UID/ROB/代次及原真实完成资格。
     function bit check_backend_cycle_commit_eligibility(input memblock_backend_cycle_frame_t frame);
         if (frame.transport.reset_epoch != memblock_sync_pkg::get_l2tlb_current_reset_epoch()) return 0;
@@ -1204,13 +1260,14 @@ class lsq_commit_handler extends uvm_object;
             status.last_event_cycle = $time;
             data.publish_commit_event(uid, MEMBLOCK_COMMIT_NORMAL);
             void'(data.cancel_waiting_uid_tlb_record_for_uid(uid, "ROB commit observed"));
-            if (!status.active_lq_mapped && !status.active_sq_mapped) status.lsq_deq = 1;
+            if (uid_is_vector(uid))
+                status.lsq_deq = data.vec_runtime_table[uid].resources_released();
+            else if (!status.active_lq_mapped && !status.active_sq_mapped) status.lsq_deq = 1;
             data.try_retire_committed_uid(uid);
             if (data.is_atomic_uid(uid) && status.terminal_done && !status.active)
                 data.release_atomic_barrier_after_terminal(uid);
         end
         if (frame.commit_uids.size() != 0) begin
-            idle_rob_deq_ptr = rob_order_util::rob_advance(frame.commit_keys[frame.commit_keys.size()-1], 1);
             committed_rob_watermark = frame.commit_keys[frame.commit_keys.size()-1];
             committed_rob_watermark_valid = 1;
             set_commit_cursor_uid(frame.commit_uids[frame.commit_uids.size()-1]+1, "backend_sample");
@@ -1223,7 +1280,6 @@ class lsq_commit_handler extends uvm_object;
             status.last_event_cycle = $time;
             data.publish_commit_event(frame.uid, MEMBLOCK_COMMIT_CONTROL);
             data.try_retire_control_committed_uid(frame.uid);
-            idle_rob_deq_ptr = rob_order_util::rob_advance(frame.rob_key, 1);
             committed_rob_watermark = frame.rob_key;
             committed_rob_watermark_valid = 1;
             set_commit_cursor_uid(frame.uid+1, "backend_control_sample");
@@ -1238,7 +1294,8 @@ class lsq_commit_handler extends uvm_object;
             status.last_event_cycle = $time;
             data.publish_commit_event(frame.uid, MEMBLOCK_COMMIT_FAULT);
             void'(data.cancel_waiting_uid_tlb_record_for_uid(frame.uid, "fault ROB commit observed"));
-            data.quiesce_fault_uid_pending_work(frame.uid, 0);
+            // 标量待执行项沿主线静默；向量由真实VLS redirect取消及结算。
+            if (!uid_is_vector(frame.uid)) data.quiesce_fault_uid_pending_work(frame.uid, 0);
             fault_head_waiting = 1;
             fault_head_uid = frame.uid;
             fault_head_dynamic_epoch = frame.dynamic_epoch;
@@ -1304,12 +1361,16 @@ class lsq_commit_handler extends uvm_object;
             memblock_lq_deq_apply_item_t item;
             bit active_hit;
             bit deleted_hit;
+            bit vector_hit;
+            memblock_vec_entry_owner_t vector_owner;
+            memblock_vector_runtime rt;
             bit uid_seen;
 
             key = lsq_ctrl_model::advance_lq_key(start_key, idx);
             active_hit = data.lookup_active_uid_by_lq(key, uid);
+            vector_hit=data.vec_range_owner_by_lq.exists(rob_order_util::lq_to_map_key(key));
             deleted_hit = data.lookup_redirect_deleted_lq_owner(key, deleted_owner);
-            if (active_hit && deleted_hit) begin
+            if ((active_hit && vector_hit) || ((active_hit || vector_hit) && deleted_hit)) begin
                 report_deq_mismatch($sformatf("DUT lqDeq key=%0d/%0d has both live and redirect-deleted owners",
                                               key.flag, key.value));
                 items.delete();
@@ -1321,10 +1382,31 @@ class lsq_commit_handler extends uvm_object;
                 uid: '0,
                 old_dynamic_epoch: 0,
                 redirect_epoch: 0,
-                cancel_record_id: 0
+                cancel_record_id: 0,
+                is_vector: 0, vuop_idx: 0, entry_offset: 0
             };
             item.key = key;
-            if (active_hit) begin
+            if(vector_hit) begin
+                vector_owner=data.vec_range_owner_by_lq[rob_order_util::lq_to_map_key(key)];
+                if(!data.vec_runtime_table.exists(vector_owner.uid)) begin
+                    report_deq_mismatch("vector LQ owner has no runtime"); items.delete(); return 0;
+                end
+                rt=data.vec_runtime_table[vector_owner.uid];
+                if(rt.dynamic_epoch!=vector_owner.dynamic_epoch ||
+                   vector_owner.vuopIdx>=rt.data_uop_num ||
+                   vector_owner.offset>=rt.range_size) begin
+                    report_deq_mismatch("vector LQ owner identity/shape mismatch"); items.delete(); return 0;
+                end
+                if(!rt.uop[vector_owner.vuopIdx].allocation_sampled ||
+                   rt.uop[vector_owner.vuopIdx].released_mask[vector_owner.offset] ||
+                   lsq_ctrl_model::advance_lq_key(rt.uop[vector_owner.vuopIdx].lq_start,vector_owner.offset)!=key) begin
+                    report_deq_mismatch("vector LQ release lacks live sampled allocation"); items.delete(); return 0;
+                end
+                item.is_vector=1; item.uid=vector_owner.uid;
+                item.old_dynamic_epoch=vector_owner.dynamic_epoch;
+                item.vuop_idx=vector_owner.vuopIdx; item.entry_offset=vector_owner.offset;
+                items.push_back(item);
+            end else if (active_hit) begin
                 status = data.get_status(uid);
                 uid_seen = 1'b0;
                 foreach (items[seen_idx]) begin
@@ -1390,7 +1472,9 @@ class lsq_commit_handler extends uvm_object;
         lsq_ctrl.release_lq(count);
         foreach (items[idx]) begin
             if (items[idx].owner_kind == MEMBLOCK_DEQ_OWNER_LIVE) begin
-                data.release_uid_lq_mapping(items[idx].uid);
+                if(items[idx].is_vector)
+                    lsq_ctrl.settle_vector_entry(0,items[idx].key,'{default:'0});
+                else data.release_uid_lq_mapping(items[idx].uid);
             end
         end
     endfunction:commit_dut_lq_deq
@@ -1431,12 +1515,16 @@ class lsq_commit_handler extends uvm_object;
             memblock_sq_deq_apply_item_t item;
             bit active_hit;
             bit deleted_hit;
+            bit vector_hit;
+            memblock_vec_entry_owner_t vector_owner;
+            memblock_vector_runtime rt;
             bit uid_seen;
 
             key = lsq_ctrl_model::advance_sq_key(start_key, idx);
             active_hit = data.lookup_active_uid_by_sq(key, uid);
+            vector_hit=data.vec_range_owner_by_sq.exists(rob_order_util::sq_to_map_key(key));
             deleted_hit = data.lookup_redirect_deleted_sq_owner(key, deleted_owner);
-            if (active_hit && deleted_hit) begin
+            if ((active_hit && vector_hit) || ((active_hit || vector_hit) && deleted_hit)) begin
                 report_deq_mismatch($sformatf("DUT sqDeq key=%0d/%0d has both live and redirect-deleted owners",
                                               key.flag, key.value));
                 items.delete();
@@ -1448,10 +1536,31 @@ class lsq_commit_handler extends uvm_object;
                 uid: '0,
                 old_dynamic_epoch: 0,
                 redirect_epoch: 0,
-                cancel_record_id: 0
+                cancel_record_id: 0,
+                is_vector: 0, vuop_idx: 0, entry_offset: 0
             };
             item.key = key;
-            if (active_hit) begin
+            if(vector_hit) begin
+                vector_owner=data.vec_range_owner_by_sq[rob_order_util::sq_to_map_key(key)];
+                if(!data.vec_runtime_table.exists(vector_owner.uid)) begin
+                    report_deq_mismatch("vector SQ owner has no runtime"); items.delete(); return 0;
+                end
+                rt=data.vec_runtime_table[vector_owner.uid];
+                if(!rt.is_store || rt.dynamic_epoch!=vector_owner.dynamic_epoch ||
+                   vector_owner.vuopIdx>=rt.data_uop_num ||
+                   vector_owner.offset>=rt.range_size) begin
+                    report_deq_mismatch("vector SQ owner identity/shape mismatch"); items.delete(); return 0;
+                end
+                if(!rt.uop[vector_owner.vuopIdx].allocation_sampled ||
+                   rt.uop[vector_owner.vuopIdx].released_mask[vector_owner.offset] ||
+                   lsq_ctrl_model::advance_sq_key(rt.uop[vector_owner.vuopIdx].sq_start,vector_owner.offset)!=key) begin
+                    report_deq_mismatch("vector SQ release lacks live sampled allocation"); items.delete(); return 0;
+                end
+                item.is_vector=1; item.uid=vector_owner.uid;
+                item.old_dynamic_epoch=vector_owner.dynamic_epoch;
+                item.vuop_idx=vector_owner.vuopIdx; item.entry_offset=vector_owner.offset;
+                items.push_back(item);
+            end else if (active_hit) begin
                 status = data.get_status(uid);
                 uid_seen = 1'b0;
                 foreach (items[seen_idx]) begin
@@ -1553,7 +1662,9 @@ class lsq_commit_handler extends uvm_object;
         lsq_ctrl.release_sq(count);
         foreach (items[idx]) begin
             if (items[idx].owner_kind == MEMBLOCK_DEQ_OWNER_LIVE) begin
-                data.release_uid_sq_mapping(items[idx].uid);
+                if(items[idx].is_vector)
+                    lsq_ctrl.settle_vector_entry(1,'{default:'0},items[idx].key);
+                else data.release_uid_sq_mapping(items[idx].uid);
             end
         end
     endfunction:commit_dut_sq_deq
@@ -1752,6 +1863,8 @@ class lsq_commit_handler extends uvm_object;
         memblock_sq_key_t sq_ptr;
         int unsigned deleted_lq_count;
         int unsigned deleted_sq_count;
+        memblock_sq_map_key_t sq_head_key;
+        bit vector_sq_head;
 
         ensure_handles();
         data.update_sb_is_empty(raw);
@@ -1780,9 +1893,16 @@ class lsq_commit_handler extends uvm_object;
                 return 1'b0;
             end
         end else begin
-            // 中文注释：full raw 仍先联合预检 LQ/SQ；V2 SQ 侧显式按 count-only
-            // 语义从软件 head 解析 owner，不能调用会立即提交的独立 wrapper。
-            if (!preflight_dut_sq_deq_count_only(raw.sq_deq, sq_items)) begin
+            // 标量保持原count-only软件head路径。只有当前SQ头归属向量（含取消旧owner）
+            // 才核对raw捕获起点；不能因同场景存在向量而改变标量事件的解析方式。
+            sq_head_key=rob_order_util::sq_to_map_key(lsq_ctrl.sq_deq_ptr);
+            vector_sq_head=data.vec_range_owner_by_sq.exists(sq_head_key);
+            if(data.redirect_deleted_sq_owner_by_key.exists(sq_head_key))
+                vector_sq_head=vector_sq_head || data.redirect_deleted_sq_owner_by_key[sq_head_key].is_vector;
+            if(raw.sq_capture_start_valid && vector_sq_head) begin
+                sq_ptr='{flag:raw.sq_capture_start_flag,value:raw.sq_capture_start_value};
+                if(!preflight_dut_sq_deq_from_start(raw.sq_deq,sq_ptr,0,sq_items)) return 0;
+            end else if (!preflight_dut_sq_deq_count_only(raw.sq_deq, sq_items)) begin
                 return 1'b0;
             end
         end

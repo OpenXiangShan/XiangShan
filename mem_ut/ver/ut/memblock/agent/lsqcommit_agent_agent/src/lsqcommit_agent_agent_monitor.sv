@@ -74,6 +74,12 @@ task lsqcommit_agent_agent_monitor::mon_data();
         if (this.vif.rst_n === 1'b1 && memblock_sync_pkg::reset_backend_done === 1'b1 &&
             !memblock_sync_pkg::l2tlb_reset_active()) begin
             memblock_sync_pkg::backend_cycle_input_t raw;
+            // 逐拍核对实际 DUT 输入，覆盖空拍以及尚在等待两路 release 的周期。
+            if ({vif.mon_mp.mon_cb.dut_pendingPtr_flag, vif.mon_mp.mon_cb.dut_pendingPtr_value,
+                 vif.mon_mp.mon_cb.dut_pendingPtrNext_flag, vif.mon_mp.mon_cb.dut_pendingPtrNext_value} !==
+                {io_ooo_to_mem_lsqio_pendingPtr_flag, io_ooo_to_mem_lsqio_pendingPtr_value,
+                 io_ooo_to_mem_lsqio_pendingPtrNext_flag, io_ooo_to_mem_lsqio_pendingPtrNext_value})
+                `uvm_fatal("LSQ_ROB_HEAD_PORT", "ROB current/next head differs between driver and DUT")
             memblock_sync_pkg::wait_for_l2tlb_sample_anchor($time, sample_seq);
             raw = '{default:'0};
             raw.reset_epoch = memblock_sync_pkg::get_l2tlb_current_reset_epoch();

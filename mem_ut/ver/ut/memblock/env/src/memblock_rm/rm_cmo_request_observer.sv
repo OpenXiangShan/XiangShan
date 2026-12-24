@@ -67,18 +67,27 @@ class rm_cmo_request_observer_t;
         `uvm_error("RM_CMO_REQUEST",detail)
     endfunction
     // 抽象职责：请求接受当拍按真实ROB或SQ查询唯一动态owner，并冻结完整身份。
-    virtual function bit resolve_owner(input cmo_path_probe_t event_i, output owner_t owner);
+    virtual function bit resolve_owner(input cmo_path_probe_t event_i, output owner_t owner,
+                                       input longint unsigned sample_seq, output int unsigned span);
         memblock_rm_readonly_api ro;
         memblock_rm_readonly_api::main_transaction_view_t main_v;
         memblock_rm_readonly_api::status_view_t status_v;
         memblock_uid_t uid;
         int match_count;
+        span=1;
         owner='0; ro=memblock_rm_readonly_api::get(); match_count=0;
         if(event_i.owner_valid) begin
             if(!ro.try_read_uid_by_rob_for_rm(
                 '{flag:event_i.rob[8],value:event_i.rob[7:0]},uid) ||
                !ro.read_main_transaction_for_rm(uid,main_v) ||
                !ro.read_status_for_rm(uid,status_v)) return 0;
+            if (event_i.kind==CMO_PATH_SQ_ENQUEUE && main_v.op_class==MEMBLOCK_OP_CLASS_V_STORE) begin
+                if (!ro.validate_vector_sq_enqueue(uid,status_v.dynamic_epoch,event_i.rob,
+                    event_i.sq,event_i.idx,event_i.aux,sample_seq)) return 0;
+                span=event_i.aux;
+                main_v.sq_idx_flag=event_i.sq[6];
+                main_v.sq_idx_value=event_i.sq[5:0];
+            end
             owner='{valid:1,uid:uid,epoch:status_v.dynamic_epoch,rob:event_i.rob,
                     sq:{main_v.sq_idx_flag,main_v.sq_idx_value},op:main_v.fu_op_type,
                     cmo_class:main_v.fu_type==MEMBLOCK_FUTYPE_STU &&
@@ -133,6 +142,7 @@ class rm_cmo_request_observer_t;
     endfunction
     // 抽象职责：按同拍批次的真实因果顺序维护SQ->SB->DCache与SQ->CBO A关联。
     function void observe_batch(input cmo_path_agent_xaction tr);
+        int unsigned span;
         accepted_t next_sb[2];
         accepted_t accepted;
         request_state_t state_v;
@@ -202,7 +212,7 @@ class rm_cmo_request_observer_t;
                     accepted.sample_seq=tr.sample_seq;
                     // 所有真实SQ->SB接受都解析owner：即使DUT错误地漏发wline，
                     // 也必须记录CMO走过该路径，不能让Uncache/front-fault的禁止请求检查漏检。
-                    if(resolve_owner(e,accepted.owner) && is_cmo(accepted.owner)) begin
+                    if(resolve_owner(e,accepted.owner,tr.sample_seq,span) && is_cmo(accepted.owner)) begin
                         note_request(accepted);
                         if(rm_ls_decode_cmo_final_op(accepted.owner.op)!=RM_CMO_OP_ZERO ||
                            !e.qual[0] || !e.qual[1] || e.data!==0 ||
@@ -219,7 +229,7 @@ class rm_cmo_request_observer_t;
                 CMO_PATH_SQ_CMO_REQUEST: begin
                     accepted='0; accepted.valid=1; accepted.request=e;
                     accepted.sample_seq=tr.sample_seq;
-                    if(!resolve_owner(e,accepted.owner) || !is_cmo(accepted.owner) ||
+                    if(!resolve_owner(e,accepted.owner,tr.sample_seq,span) || !is_cmo(accepted.owner) ||
                        rm_ls_decode_cmo_final_op(accepted.owner.op)==RM_CMO_OP_ZERO) begin
                         fail("SQ CMO请求缺少唯一nonzero owner"); continue;
                     end
@@ -300,11 +310,14 @@ class rm_cmo_request_observer_t;
             owner_t enqueue_owner;
             e=tr.events[i];
             if(e.kind!=CMO_PATH_SQ_ENQUEUE) continue;
-            if(!resolve_owner(e,enqueue_owner) || enqueue_owner.sq!=e.sq ||
+            if(e.port_id>=6 || !e.owner_valid || !resolve_owner(e,enqueue_owner,tr.sample_seq,span) || enqueue_owner.sq!=e.sq ||
                enqueue_owner.op!=e.op) begin
                 fail("SQ enqueue身份与只读owner不匹配"); continue;
             end
-            sq_owner_by_value[e.sq[5:0]]=enqueue_owner;
+            for (int unsigned j=0; j<span; j++) begin
+                enqueue_owner.sq=lsq_ctrl_model::advance_sq_key(memblock_sq_key_t'(e.sq),j);
+                sq_owner_by_value[enqueue_owner.sq[5:0]]=enqueue_owner;
+            end
         end
         foreach(sb_input[i]) sb_input[i]=next_sb[i];
         watermark=tr.sample_seq;

@@ -158,6 +158,7 @@ endtask:start_issue_dispatch_sequence
 
 task memblock_dispatch_real_smoke_vseq::start_core_dispatch_flow();
     memblock_lsqenq_dispatch_base_sequence                  lsqenq_seq;
+    memblock_vector_issue_dispatch_base_sequence            vector_issue_seq;
     memblock_lsqcommit_dispatch_base_sequence               lsqcommit_seq;
     memblock_l2tlb_base_sequence                            l2tlb_seq;
     memblock_csr_control_base_sequence                      csr_control_seq;
@@ -177,6 +178,39 @@ task memblock_dispatch_real_smoke_vseq::start_core_dispatch_flow();
                 wait_for_explicit_l2tlb_start_barrier();
             end
             start_issue_dispatch_sequence();
+        end
+        begin : start_vector_issue_sequence
+            common_data_transaction shared_data;
+            bit has_vector;
+            shared_data=common_data_transaction::get();
+            has_vector=0;
+            // 建表发布后只扫描一次实际类别，兼容手工主表；纯标量不启动向量worker。
+            if (seq_csr_common::get_dispatch_issue_seq_en()) begin
+                wait(shared_data.main_table_ready || shared_data.is_global_stop_requested());
+                if (!shared_data.is_global_stop_requested()) begin
+                    foreach(shared_data.main_table_by_uid[uid]) begin
+                        if (lsq_ctrl_model::is_vector_main(shared_data.get_main_transaction(uid))) begin
+                            has_vector=1;
+                            break;
+                        end
+                    end
+                    if (has_vector) begin
+                        memblock_vector_terminal_shared_memory_reader reader;
+                        memblock_vector_external_snapshot_provider external_provider;
+                        process current_process;
+                        string saved_randstate;
+                        // 新的只读对象不能扰动本线程及后续fork的既有随机流。
+                        current_process=process::self();saved_randstate=current_process.get_randstate();
+                        reader=new();shared_data.vector_terminal_memory_reader=reader;
+                        external_provider=new();shared_data.vector_external_provider=external_provider;
+                        current_process.set_randstate(saved_randstate);
+                        if (uses_static_mmu_sv39_csr()) wait_for_explicit_l2tlb_start_barrier();
+                        `uvm_do_on(vector_issue_seq, p_sequencer.vecissue_sqr)
+                    end else begin
+                        `uvm_info("VEC_WORKER_SKIP", "scalar-only main table: vector issue worker is not started", UVM_LOW)
+                    end
+                end
+            end
         end
         begin : start_lsqcommit_sequence
             `uvm_do_on(lsqcommit_seq, p_sequencer.lsqcommit_sqr)

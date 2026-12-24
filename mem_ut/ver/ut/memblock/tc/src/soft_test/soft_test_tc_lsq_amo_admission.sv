@@ -135,6 +135,32 @@ class memblock_amo_rm_core_soft_checker extends uvm_object;
         return result;
     endfunction:independent_amo_result
 
+    // 覆盖非对齐与首地址翻译异常并存，以及对齐访问仍受物理属性约束。
+    function void check_atomic_alignment();
+        rm_ls_program_item_t item;
+        int unsigned bad_byte;
+        item = make_item(0, MEMBLOCK_LSUOP_AMOCAS_D, RM_ATOMIC_CAS, 8,
+                         64'h0000_ffff_ffff_ffff);
+        check_expect(item.set_bare_identity_geometry(bad_byte, 1'b1) &&
+                     item.pa_valid_mask == 16'h0001 &&
+                     item.pa_by_byte[0] == item.computed_vaddr,
+                     "misaligned Bare CAS must resolve only its first byte");
+        check_expect(!item.set_bare_identity_geometry(bad_byte) && bad_byte == 1,
+                     "full Bare geometry accepted a byte beyond the PA domain");
+        check_expect(rm_ls_atomic_exception(1, 1, 0, 0, 0, 1) == 24'h40,
+                     "physical attributes replaced misaligned CAS");
+        check_expect(rm_ls_atomic_exception(0, 1, 0, 0, 0, 1) == 24'h10,
+                     "physical attributes replaced misaligned LR");
+        check_expect(rm_ls_atomic_exception(1, 1, 1, 0, 0, 0) == 24'hc0 &&
+                     rm_ls_atomic_exception(0, 1, 0, 1, 0, 1) == 24'h2010 &&
+                     rm_ls_atomic_exception(1, 1, 0, 0, 1, 1) == 24'h800040,
+                     "misaligned atomic lost first-address translation fault");
+        check_expect(rm_ls_atomic_exception(1, 0, 0, 0, 0, 1) == 24'h80 &&
+                     rm_ls_atomic_exception(0, 0, 0, 0, 0, 1) == 24'h20 &&
+                     rm_ls_atomic_exception(1, 0, 0, 0, 0, 0) == '0,
+                     "aligned atomic physical access check failed");
+    endfunction:check_atomic_alignment
+
     task run();
         rm_ls_model_t model;
         rm_ls_program_item_t item;
@@ -159,8 +185,9 @@ class memblock_amo_rm_core_soft_checker extends uvm_object;
         bit [3:0] snapshot_sta_mask;
         bit [3:0] snapshot_std_mask;
 
+        check_atomic_alignment();
         memblock_sync_pkg::publish_atomic_issue_owner_snapshot(
-            17, 3, 5, 4'b0101, 4'b1111);
+            17, 3, 5, 4'b0101, 4'b1111, 1'b0, `MEMBLOCK_DUT_ROB_VALUE_W'(17));
         memblock_sync_pkg::get_atomic_issue_owner_snapshot(
             snapshot_valid, snapshot_uid, snapshot_dynamic_epoch,
             snapshot_flush_epoch, snapshot_sta_mask, snapshot_std_mask);

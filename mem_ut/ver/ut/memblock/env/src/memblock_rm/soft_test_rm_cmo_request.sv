@@ -5,7 +5,9 @@
 class rm_cmo_request_soft_observer_t extends rm_cmo_request_observer_t;
     owner_t fixture_owner;
     function new(); super.new(); fixture_owner='0; endfunction
-    virtual function bit resolve_owner(input cmo_path_probe_t event_i, output owner_t owner);
+    virtual function bit resolve_owner(input cmo_path_probe_t event_i, output owner_t owner,
+                                       input longint unsigned sample_seq, output int unsigned span);
+        span=1;
         owner=fixture_owner;
         if(event_i.kind==CMO_PATH_SQ_SBUFFER && event_i.port_id==1) owner.cmo_class=0;
         return owner.valid;
@@ -337,6 +339,8 @@ class rm_cmo_request_soft_test_t;
         first_v.owner_valid=1; first_v.owner_uid=0; first_v.owner_dynamic_epoch=4;
         first_v.exception_valid=1; first_v.exception_vec=24'h8000;
         first_v.sample_seq=10; first_v.sample_flush_epoch=6;
+        first_v.cmo_instance_valid=1; first_v.cmo_instance_flush=6;
+        first_v.cmo_sq='{flag:1,value:2}; first_v.owner_issue_epoch=9; first_v.cmo_replay_seq=2;
         memblock_sync_pkg::dispatch_flush_epoch=6;
         observer=new(); observer.publish_sample_watermark(memblock_sync_pkg::peek_current_dut_global_sample());
         observer.cmo_sta_history_by_rob[9'd3].push_back(first_v);
@@ -346,7 +350,32 @@ class rm_cmo_request_soft_test_t;
         expect_true(!observer.read_cmo_sta_by_rob(key,6,1,4,result_v,duplicate),"wrong UID cannot claim CMO final");
         expect_true(!observer.read_cmo_sta_by_rob(key,6,0,5,result_v,duplicate),"wrong dynamic epoch cannot claim final");
         expect_true(!observer.read_cmo_sta_by_rob('{flag:1,value:3},6,0,4,result_v,duplicate),"full ROB flag participates");
-        expect_true(!observer.read_cmo_sta_by_rob(key,7,0,4,result_v,duplicate),"original global-flush selection remains unchanged");
+        expect_true(!observer.read_cmo_sta_by_rob(key,7,0,4,result_v,duplicate),"pre-issue WB rejected");
+        // 复现 UID 954 的发射、年轻 redirect、正常 STA0 完成顺序。
+        memblock_sync_pkg::dispatch_flush_epoch=7;
+        extra_v=first_v; extra_v.lane=0; extra_v.exception_vec=0; extra_v.sample_flush_epoch=7;
+        observer.cmo_sta_history_by_rob[9'd3][0]=extra_v;
+        expect_true(observer.read_cmo_sta_by_rob(key,6,0,4,result_v,duplicate) && result_v===extra_v,
+                    "older CMO survives a younger redirect");
+        observer.cmo_sta_history_by_rob[9'd3][0].sample_flush_epoch=8;
+        expect_true(!observer.read_cmo_sta_by_rob(key,6,0,4,result_v,duplicate),"future sample rejected");
+        observer.cmo_sta_history_by_rob[9'd3][0].sample_flush_epoch=5;
+        expect_true(!observer.read_cmo_sta_by_rob(key,6,0,4,result_v,duplicate),"stale sample rejected");
+        observer.cmo_sta_history_by_rob[9'd3].push_back(extra_v);
+        expect_true(!observer.read_cmo_sta_by_rob(key,6,0,4,result_v,duplicate) && duplicate,
+                    "stale first sample cannot hide duplicate completion");
+        observer.cmo_sta_history_by_rob[9'd3].delete();
+        observer.cmo_sta_history_by_rob[9'd3].push_back(extra_v);
+        observer.cmo_sta_history_by_rob[9'd3][0].owner_issue_epoch=8;
+        expect_true(!observer.read_cmo_sta_by_rob(key,6,0,4,result_v,duplicate),"stale STA issue rejected");
+        observer.cmo_sta_history_by_rob[9'd3][0]=extra_v;
+        observer.cmo_sta_history_by_rob[9'd3][0].cmo_replay_seq=1;
+        expect_true(!observer.read_cmo_sta_by_rob(key,6,0,4,result_v,duplicate),"wrong replay rejected");
+        observer.cmo_sta_history_by_rob[9'd3][0]=extra_v;
+        observer.cmo_sta_history_by_rob[9'd3][0].cmo_sq.flag=0;
+        expect_true(!observer.read_cmo_sta_by_rob(key,6,0,4,result_v,duplicate),"wrong SQ wrap rejected");
+        observer.cmo_sta_history_by_rob[9'd3][0]=first_v;
+        memblock_sync_pkg::dispatch_flush_epoch=6;
         extra_v=first_v; extra_v.lane=0; extra_v.sample_seq=11;
         observer.cmo_sta_history_by_rob[9'd3].push_back(extra_v);
         expect_true(!observer.read_cmo_sta_by_rob(key,6,0,4,result_v,duplicate) && duplicate,

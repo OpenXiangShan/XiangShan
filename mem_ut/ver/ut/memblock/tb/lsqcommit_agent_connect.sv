@@ -10,6 +10,10 @@
 
 `define MEMBLOCK__LSQCOMMIT_AGENT_CONNECT(U_IF_NAME,AGENT_PATH,RTL_PATH) \
     lsqcommit_agent_agent_interface  U_IF_NAME (clk,tc_if.rst_n); \
+    assign U_IF_NAME.dut_pendingPtr_flag = RTL_PATH.io_ooo_to_mem_lsqio_pendingPtr_flag; \
+    assign U_IF_NAME.dut_pendingPtr_value = RTL_PATH.io_ooo_to_mem_lsqio_pendingPtr_value; \
+    assign U_IF_NAME.dut_pendingPtrNext_flag = RTL_PATH.io_ooo_to_mem_lsqio_pendingPtrNext_flag; \
+    assign U_IF_NAME.dut_pendingPtrNext_value = RTL_PATH.io_ooo_to_mem_lsqio_pendingPtrNext_value; \
     initial begin \
         uvm_config_db#(virtual lsqcommit_agent_agent_interface)::set(null,`"*AGENT_PATH*`", "vif", U_IF_NAME); \
     end \

@@ -25,6 +25,13 @@ class memblock_issue_dispatch_base_sequence extends lintsissue_agent_agent_defau
     extern virtual task drive_dispatch_issue_loop();
     extern virtual task send_issue_cycle(input int unsigned cycle_idx,
                                          output bit has_fire);
+    // 中文注释：缺省策略保持标量原有等待方式；显式混合入口可选择既有单拍模式。
+    extern virtual function void configure_issue_policy(input lintsissue_agent_agent_xaction tr);
+    // 中文注释：仅在真实fire记账及合法取消核验后观察结果；缺省无副作用。
+    extern virtual function void observe_issue_result(input lintsissue_agent_agent_xaction tr,
+        input memblock_issue_q_item_t items[$],
+        input bit [MEMBLOCK_DUT_SCALAR_ISSUE_MASK_W-1:0] fired_mask);
+
     extern protected virtual function void select_dispatch_items(
         output memblock_issue_q_item_t load_items[$],
         output memblock_issue_q_item_t sta_items[$],
@@ -32,6 +39,16 @@ class memblock_issue_dispatch_base_sequence extends lintsissue_agent_agent_defau
     extern task wait_for_main_table();
     extern function void configure_from_plus();
     extern function void ensure_helpers();
+    // 中文注释：默认保持原物理端口映射；混合策略在构造 payload 前处理持续背压。
+    extern virtual function void choose_issue_pipes(input memblock_issue_q_item_t items[$],
+                                                    output int unsigned pipes[$]);
+    virtual function void assign_issue_candidates(input lintsissue_agent_agent_xaction tr,
+        input memblock_issue_q_item_t load_items[$], sta_items[$], std_items[$],
+        ref memblock_issue_q_item_t fired_items[$]);
+        assign_issue_items(tr, load_items, fired_items);
+        assign_issue_items(tr, sta_items, fired_items);
+        assign_issue_items(tr, std_items, fired_items);
+    endfunction
     extern function void assign_issue_items(input lintsissue_agent_agent_xaction tr,
                                             input memblock_issue_q_item_t items[$],
                                             ref memblock_issue_q_item_t fired_items[$]);
@@ -175,7 +192,7 @@ task memblock_issue_dispatch_base_sequence::send_issue_cycle(input int unsigned 
     // wait_ready=1 表示 driver 在 send_pkt 后继续等待所有 valid port 被 DUT ready 接收。
     tr.memblock_dispatch_wait_ready = 1'b1;
     // nonblocking_issue=1 表示 driver 只采样一次 ready；未 fire port 不出队，下轮重新参与仲裁。
-    tr.memblock_dispatch_nonblocking_issue = seq_csr_common::get_dispatch_issue_nonblocking_en();
+    configure_issue_policy(tr);
     // ready_timeout 控制等待 ready 的最大周期数，避免 DUT 长时间不 ready 时仿真卡死。
     tr.memblock_dispatch_ready_timeout = seq_csr_common::get_dispatch_ready_timeout();
     // aborted_by_redirect 由 driver 回填；等待 ready 期间遇到 redirect/flush 时置高。
@@ -188,15 +205,30 @@ task memblock_issue_dispatch_base_sequence::send_issue_cycle(input int unsigned 
     if (!data.issue_blocked_by_global_flush()) begin
         select_dispatch_items(load_items, sta_items, std_items);
         if (!data.issue_blocked_by_global_flush()) begin
-            assign_issue_items(tr, load_items, fired_items);
-            assign_issue_items(tr, sta_items, fired_items);
-            assign_issue_items(tr, std_items, fired_items);
+            assign_issue_candidates(tr, load_items, sta_items, std_items, fired_items);
         end
     end
 
     candidate_mask = '0;
     foreach (fired_items[idx]) begin
         candidate_mask[port_idx_for_item(fired_items[idx])] = 1'b1;
+    end
+
+    foreach (fired_items[idx]) begin
+        if (fired_items[idx].target == MEMBLOCK_ISSUE_TARGET_STD &&
+            data.is_atomic_uid(fired_items[idx].uid)) begin
+            status_transaction status;
+            status = data.get_status(fired_items[idx].uid);
+            if (fired_items.size() != 1 || !status.active_instance_flush_epoch_valid)
+                `uvm_fatal("ATOMIC_STD_IDENTITY", "atomic STD must be the sole frozen candidate")
+            tr.memblock_atomic_std_identity_valid = 1'b1;
+            tr.memblock_atomic_std_uid = fired_items[idx].uid;
+            tr.memblock_atomic_std_dynamic_epoch = fired_items[idx].dynamic_epoch;
+            tr.memblock_atomic_std_activation_epoch = status.active_instance_flush_epoch;
+            tr.memblock_atomic_std_slot = fired_items[idx].uop_index;
+            tr.memblock_atomic_std_rob_flag = fired_items[idx].rob_key.flag;
+            tr.memblock_atomic_std_rob_value = fired_items[idx].rob_key.value;
+        end
     end
 
     start_item(tr);
@@ -226,6 +258,7 @@ task memblock_issue_dispatch_base_sequence::send_issue_cycle(input int unsigned 
                              tr.memblock_dispatch_flush_epoch != memblock_sync_pkg::dispatch_flush_epoch;
 
     if (!tr.memblock_dispatch_aborted_by_redirect && !flush_or_epoch_changed &&
+        !tr.memblock_atomic_std_cancelled_never_asserted &&
         !tr.memblock_dispatch_nonblocking_issue &&
         effective_fired_mask != candidate_mask) begin
         `uvm_fatal(get_type_name(),
@@ -242,6 +275,26 @@ task memblock_issue_dispatch_base_sequence::send_issue_cycle(input int unsigned 
     end
     disable dispatch_fire_bookkeeping_watcher;
 
+    if (tr.memblock_atomic_std_cancelled_never_asserted) begin
+        if (!tr.memblock_atomic_std_identity_valid ||
+            tr.memblock_dispatch_aborted_by_redirect || flush_or_epoch_changed ||
+            effective_fired_mask != '0 || fired_items.size() != 1 ||
+            fired_items[0].target != MEMBLOCK_ISSUE_TARGET_STD ||
+            fired_items[0].uid != tr.memblock_atomic_std_uid ||
+            fired_items[0].dynamic_epoch != tr.memblock_atomic_std_dynamic_epoch ||
+            fired_items[0].uop_index != tr.memblock_atomic_std_slot ||
+            fired_items[0].rob_key.flag != tr.memblock_atomic_std_rob_flag ||
+            fired_items[0].rob_key.value != tr.memblock_atomic_std_rob_value)
+            `uvm_fatal("ATOMIC_STD_CANCEL", "driver cancellation did not match the never-fired frozen STD")
+        data.cancel_atomic_unasserted_std(fired_items[0],
+            tr.memblock_atomic_std_activation_epoch,
+            tr.memblock_atomic_std_cancelled_never_asserted,
+            memblock_sync_pkg::get_dispatch_service_cycle());
+        observe_issue_result(tr, fired_items, effective_fired_mask);
+        return;
+    end
+
+    observe_issue_result(tr, fired_items, effective_fired_mask);
     if (tr.memblock_dispatch_aborted_by_redirect) begin
         if (fired_items.size() != 0) begin
             `uvm_info(get_type_name(), "partial issue fire marking after redirect abort", UVM_LOW)
@@ -256,6 +309,17 @@ task memblock_issue_dispatch_base_sequence::send_issue_cycle(input int unsigned 
         return;
     end
 endtask:send_issue_cycle
+
+function void memblock_issue_dispatch_base_sequence::configure_issue_policy(
+    input lintsissue_agent_agent_xaction tr);
+    tr.memblock_dispatch_nonblocking_issue = seq_csr_common::get_dispatch_issue_nonblocking_en();
+endfunction:configure_issue_policy
+
+function void memblock_issue_dispatch_base_sequence::observe_issue_result(
+    input lintsissue_agent_agent_xaction tr,
+    input memblock_issue_q_item_t items[$],
+    input bit [MEMBLOCK_DUT_SCALAR_ISSUE_MASK_W-1:0] fired_mask);
+endfunction:observe_issue_result
 
 // 抽象职责：选择本轮可提交给 lintsissue driver 的候选；普通场景沿用原仲裁。
 function void memblock_issue_dispatch_base_sequence::select_dispatch_items(
@@ -303,18 +367,27 @@ function void memblock_issue_dispatch_base_sequence::ensure_helpers();
     end
 endfunction:ensure_helpers
 
+function void memblock_issue_dispatch_base_sequence::choose_issue_pipes(
+    input memblock_issue_q_item_t items[$], output int unsigned pipes[$]);
+    pipes.delete();
+    foreach (items[idx]) begin
+        memblock_op_behavior_t behavior;
+        behavior = lsq_ctrl_model::derive_op_behavior(
+            data.get_main_transaction(items[idx].uid));
+        pipes.push_back(behavior.is_atomic ? items[idx].issue_pipe_index : idx);
+    end
+endfunction:choose_issue_pipes
+
 function void memblock_issue_dispatch_base_sequence::assign_issue_items(input lintsissue_agent_agent_xaction tr,
                                                                         input memblock_issue_q_item_t items[$],
                                                                         ref memblock_issue_q_item_t fired_items[$]);
+    int unsigned pipes[$];
+    choose_issue_pipes(items, pipes);
     foreach (items[idx]) begin
         int unsigned pipe_idx;
         memblock_issue_q_item_t fired_item;
-        memblock_op_behavior_t behavior;
 
-        behavior = lsq_ctrl_model::derive_op_behavior(
-            data.get_main_transaction(items[idx].uid));
-        pipe_idx = behavior.is_atomic ?
-                   items[idx].issue_pipe_index : idx;
+        pipe_idx = pipes[idx];
         field_assigner.assign_issue_item_fields(tr, items[idx], pipe_idx);
         fired_item = items[idx];
         fired_item.issue_pipe_index = pipe_idx;

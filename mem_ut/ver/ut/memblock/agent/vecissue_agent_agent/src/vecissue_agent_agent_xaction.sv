@@ -13,6 +13,49 @@ class vecissue_agent_agent_xaction  extends tcnt_data_base;
     // stable vtype/index/capacity legality; scenario templates should still
     // refine fuOpType and vpu fields together.
 
+    // 中文注释：仅用于sequence/driver协作，不送DUT。正式worker设置wait_ready；
+    // driver每路真实握手后置持久fired_mask并记录采样序号，sequence watcher立即记账。
+    bit memblock_dispatch_wait_ready;
+    int unsigned memblock_dispatch_ready_timeout;
+    bit [1:0] memblock_dispatch_fired_mask, memblock_dispatch_canceled_mask;
+    longint unsigned memblock_dispatch_fire_sample[2];
+    // 中文注释：仅软件发送协作。driver在本拍未fire、未取消且派生item请求让位时置位；
+    // sample_complete只释放发送保留并清零，不删除候选、不增加DUT replay或fire计数。
+    bit [1:0] memblock_dispatch_yielded_mask;
+    // 默认agent item仍保持原hold；只有正式向量stream覆写，TAIL不参与让位。
+    virtual function bit dispatch_lane_yield(input int unsigned lane); return 0; endfunction
+
+    // 中文注释：只诊断本lane真实阻塞DATA的唯一FLOW进展；默认假保持原ready计数。
+    // 正式派生item维护基线，pending为0时清基线；不改变payload或发送保留。
+    virtual function bit dispatch_lane_blocker_progress(input int unsigned lane,
+        input bit pending,input longint unsigned sample_seq); return 0; endfunction
+
+    // 仅正式向量item可证明当前ordered阻塞元素正在等真实QUEUED响应；默认保持原加龄。
+    // 仅超时分支请求证据，普通 agent 保持空实现。
+    virtual function void report_lane_timeout(input int unsigned failing_lane,
+        input longint unsigned sample_seq); endfunction
+
+    virtual function bit dispatch_lane_blocker_external_wait(input int unsigned lane,
+        input longint unsigned sample_seq); return 0; endfunction
+
+    // 中文注释：上层可按冻结UID/epoch/ROB覆盖结果查询取消，driver不依赖seq_pkg类型。
+    // 默认供agent专项使用；正式派生transaction覆写本函数复用公共范围判断。
+    bit [1:0] memblock_dispatch_cancel_request;
+    virtual function bit dispatch_lane_canceled(input int unsigned lane);
+        return lane>=2 || memblock_dispatch_cancel_request[lane];
+    endfunction
+
+    // 中文注释：正式向量sequence通过派生transaction提供逐拍结算/补充回调。
+    // driver只负责端口采样和驱动，不依赖主表或scheduler类型；普通agent item默认仍按批次结束。
+    // active为1时即使暂时无候选也继续采样，直到上层请求停止；停止后仍结算已有pending。
+    virtual function bit dispatch_refill_active(); return 0; endfunction
+    virtual function void dispatch_sample_complete(); endfunction
+    // 默认空；正式向量诊断在lane年龄结算前同时间步有界等待当前拍producer发布。
+    virtual task dispatch_wait_producers(input longint unsigned sample_seq); endtask
+    // 默认空；正式混合向量item仅在原驱动完成后结算同拍标量MAB诊断。
+    virtual task dispatch_finish_sample_diagnostic(); endtask
+    virtual function void dispatch_refill(); endfunction
+
     rand bit [4:0] io_ooo_to_mem_issueVldu_0_bits_flowNum;
     rand bit io_ooo_to_mem_issueVldu_0_bits_isVecPartReplay;
     rand bit [127:0] io_ooo_to_mem_issueVldu_0_bits_src_0;

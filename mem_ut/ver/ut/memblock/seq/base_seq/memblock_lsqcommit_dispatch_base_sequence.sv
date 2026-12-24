@@ -113,7 +113,6 @@ task memblock_lsqcommit_dispatch_base_sequence::send_lsqcommit_cycle(input int u
     bit                           has_flushsb_progress;
     bit                           commit_batch_applied;
     bit                           control_commit_applied;
-    memblock_rob_key_t             next_key;
     lsqcommit_agent_agent_xaction  settled_tr;
 
     // 真实DUT必须使用共同帧，在驱动前冻结提交资格；旧路径仅用于软件自测。
@@ -164,11 +163,10 @@ task memblock_lsqcommit_dispatch_base_sequence::send_lsqcommit_cycle(input int u
     if (!has_commit && !has_fault_head) begin
         has_control_head = commit_handler.select_control_head_candidate(control_uid);
     end
-    if (has_control_head) begin
-        next_key = commit_handler.project_pending_ptr_next(commit_uids, 1, control_uid);
-        tr.io_ooo_to_mem_lsqio_pendingPtrNext_flag = next_key.flag;
-        tr.io_ooo_to_mem_lsqio_pendingPtrNext_value = next_key.value;
-    end
+    // 非同步入口也按选定提交批次生成完整的下一头。
+    {tr.io_ooo_to_mem_lsqio_pendingPtrNext_flag, tr.io_ooo_to_mem_lsqio_pendingPtrNext_value} =
+        commit_handler.projected_next_head(
+            commit_uids, has_control_head, control_uid);
     tr.set_name($sformatf("lsqcommit_dispatch_tr_%0d", cycle_idx));
     if (data.try_pop_flushsb_request(flushsb_req)) begin
         tr.io_ooo_to_mem_flushSb = 1'b1;

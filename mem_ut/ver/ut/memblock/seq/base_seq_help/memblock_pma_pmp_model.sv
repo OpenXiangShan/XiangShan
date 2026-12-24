@@ -97,6 +97,15 @@ typedef struct packed {
     longint unsigned     capture_sample;
 } pma_pmp_request_context_t;
 
+// RM 仅绑定真实发射时的权限输入，翻译成功后才补入物理范围和命令。
+// 独立于完整 UID context 的分配序号，寿命跟随标量实例或向量首发记录。
+typedef struct packed {
+    memblock_uid_t uid;
+    int unsigned dynamic_epoch;
+    longint unsigned reset_epoch;
+    pma_pmp_request_context_t request;
+} pma_pmp_rm_issue_t;
+
 typedef struct packed {
     bit                  valid;
     bit                  translation_eligible;

@@ -19,8 +19,7 @@ package memblock_sync_pkg;
     typedef struct packed {
         logic pending_flag;
         logic [`MEMBLOCK_DUT_ROB_VALUE_W-1:0] pending_value;
-        // 中文注释：提交决定后的ROB head（RegNext(next_out)），由唯一scheduler冻结；
-        // reset清零，主/尾帧运输并由LSQ monitor实际采样，不能由pendingPtr盲目别名。
+        // 当前帧生效后的 ROB 头，由提交模型在入队前冻结。取消帧无驱动，尾拍保持。
         logic pending_next_flag;
         logic [`MEMBLOCK_DUT_ROB_VALUE_W-1:0] pending_next_value;
         logic pending_st, pending_mmio, store_exception;
@@ -847,6 +846,15 @@ package memblock_sync_pkg;
     int unsigned atomic_issue_owner_snapshot_activation_flush_epoch = 0;
     bit [3:0] atomic_issue_owner_snapshot_required_sta_mask = '0;
     bit [3:0] atomic_issue_owner_snapshot_required_std_mask = '0;
+    // 中文注释：同实例真实故障观察不代替adapter语义WB；精确边沿凭据只协调同拍线程。
+    bit atomic_issue_owner_snapshot_rob_flag = 1'b0;
+    bit [`MEMBLOCK_DUT_ROB_VALUE_W-1:0] atomic_issue_owner_snapshot_rob_value = '0;
+    longint unsigned atomic_issue_owner_snapshot_reset_epoch = 0;
+    bit atomic_std_fault_observed = 1'b0;
+    bit atomic_wb_observation_valid = 1'b0;
+    bit atomic_wb_observation_running = 1'b0;
+    realtime atomic_wb_observation_edge_time = 0.0;
+    longint unsigned atomic_wb_observation_reset_epoch = 0;
     longint unsigned dispatch_service_cycle = 0;
     int unsigned raw_csr_rearm_epoch = 0;
 
@@ -945,8 +953,14 @@ package memblock_sync_pkg;
         input int unsigned dynamic_epoch,
         input int unsigned activation_flush_epoch,
         input bit [3:0] required_sta_mask,
-        input bit [3:0] required_std_mask
+        input bit [3:0] required_std_mask,
+        input bit rob_flag,
+        input bit [`MEMBLOCK_DUT_ROB_VALUE_W-1:0] rob_value
     );
+        atomic_std_fault_observed = 1'b0;
+        atomic_issue_owner_snapshot_rob_flag = rob_flag;
+        atomic_issue_owner_snapshot_rob_value = rob_value;
+        atomic_issue_owner_snapshot_reset_epoch = l2tlb_current_reset_epoch;
         atomic_issue_owner_snapshot_valid = 1'b1;
         atomic_issue_owner_snapshot_uid = uid;
         atomic_issue_owner_snapshot_dynamic_epoch = dynamic_epoch;
@@ -956,6 +970,10 @@ package memblock_sync_pkg;
     endfunction:publish_atomic_issue_owner_snapshot
 
     function void clear_atomic_issue_owner_snapshot();
+        atomic_std_fault_observed = 1'b0;
+        atomic_issue_owner_snapshot_rob_flag = 1'b0;
+        atomic_issue_owner_snapshot_rob_value = '0;
+        atomic_issue_owner_snapshot_reset_epoch = 0;
         atomic_issue_owner_snapshot_valid = 1'b0;
         atomic_issue_owner_snapshot_uid = 0;
         atomic_issue_owner_snapshot_dynamic_epoch = 0;
@@ -1110,6 +1128,69 @@ package memblock_sync_pkg;
         longint unsigned              cycle;
     } dispatch_raw_int_wb_t;
 
+    // 抽象职责：只认当前唯一原子owner的真实LDA0异常，绝不消费或制造WB事件。
+    function void observe_atomic_std_fault(input dispatch_raw_int_wb_t raw,
+                                           input logic is_from_load);
+        if (atomic_issue_owner_snapshot_valid &&
+            atomic_issue_owner_snapshot_reset_epoch == l2tlb_current_reset_epoch &&
+            !dispatch_flush_in_progress && raw.valid &&
+            raw.source_kind == MEMBLOCK_INT_WB_SOURCE_SCALAR_LDA &&
+            raw.port_id == 0 && is_from_load === 1'b0 &&
+            raw.exception_vec != '0 && raw.rob_valid &&
+            !raw.rob_value_only_without_flag &&
+            raw.rob_flag == atomic_issue_owner_snapshot_rob_flag &&
+            raw.rob_value == atomic_issue_owner_snapshot_rob_value &&
+            raw.sample_flush_epoch == dispatch_flush_epoch &&
+            raw.sample_flush_epoch >= atomic_issue_owner_snapshot_activation_flush_epoch)
+            atomic_std_fault_observed = 1'b1;
+    endfunction:observe_atomic_std_fault
+
+    // 抽象职责：monitor每个物理边沿（含无WB/复位）完成采样后唯一发布；不用整数时间取整。
+    function void publish_atomic_wb_observation_done(input realtime edge_time,
+                                                    input bit running);
+        if (!running) atomic_std_fault_observed = 1'b0;
+        atomic_wb_observation_edge_time = edge_time;
+        atomic_wb_observation_reset_epoch = l2tlb_current_reset_epoch;
+        atomic_wb_observation_running = running;
+        atomic_wb_observation_valid = 1'b1;
+    endfunction:publish_atomic_wb_observation_done
+
+    function bit atomic_std_identity_matches(input int unsigned uid,
+                                             input int unsigned dynamic_epoch,
+                                             input int unsigned activation_epoch,
+                                             input int unsigned slot,
+                                             input bit rob_flag,
+                                             input bit [`MEMBLOCK_DUT_ROB_VALUE_W-1:0] rob_value);
+        return atomic_issue_owner_snapshot_valid && slot < 4 &&
+               atomic_issue_owner_snapshot_required_std_mask[slot] &&
+               atomic_issue_owner_snapshot_uid == uid &&
+               atomic_issue_owner_snapshot_dynamic_epoch == dynamic_epoch &&
+               atomic_issue_owner_snapshot_activation_flush_epoch == activation_epoch &&
+               atomic_issue_owner_snapshot_rob_flag == rob_flag &&
+               atomic_issue_owner_snapshot_rob_value == rob_value &&
+               atomic_issue_owner_snapshot_reset_epoch == l2tlb_current_reset_epoch;
+    endfunction:atomic_std_identity_matches
+
+    // 中文注释：真实向量WB的不可变采样；monitor写入、公共adapter消费，reset清队列。
+    // sample_seq/cycle/flush epoch只描述采样来源，不伪造RTL未返回的UID或执行代际。
+    typedef struct {
+        bit valid;
+        int unsigned port_id, sample_flush_epoch;
+        longint unsigned sample_seq, cycle;
+        bit rob_flag;
+        bit [`MEMBLOCK_DUT_ROB_VALUE_W-1:0] rob_value;
+        bit [6:0] vuop_idx;
+        bit [7:0] pdest, vl, vstart;
+        bit vec_wen, v0_wen, vl_wen, flush_pipe, replay_inst;
+        bit [3:0] trigger;
+        bit [8:0] fuop_type;
+        bit [23:0] exception_vec;
+        bit [`MEMBLOCK_DUT_VLEN-1:0] data;
+        logic [`MEMBLOCK_DUT_VLEN-1:0] vmask;
+        bit vmask_valid;
+        bit [2:0] vd_idx;
+    } dispatch_raw_vec_wb_t;
+
     typedef struct {
         bit               valid;
         int unsigned      port_id;
@@ -1128,6 +1209,12 @@ package memblock_sync_pkg;
         bit               flush_state;
         bit [3:0]         source_type;
         bit               vector_feedback;
+        // 向量feedback保留原采样/恢复代际及真实重发字段；标量默认清零，不改变原STA合同。
+        longint unsigned  sample_seq;
+        int unsigned      sample_flush_epoch;
+        bit               is_vec_part_replay;
+        bit [15:0]        vec_replay_mask;
+        bit [3:0]         vec_replay_mb_idx;
         longint unsigned  cycle;
     } dispatch_raw_iq_feedback_t;
 
@@ -1135,6 +1222,10 @@ package memblock_sync_pkg;
         bit               valid;
         bit [3:0]         lq_deq;
         bit [`MEMBLOCK_SQ_DEQ_COUNT_W-1:0] sq_deq;
+        // 真实deq采样出处；count-only SQ以monitor累计真实deq恢复捕获时起点，延期不得重算。
+        longint unsigned deq_sample_seq;
+        bit sq_capture_start_valid,sq_capture_start_flag;
+        bit [`MEMBLOCK_DUT_SQ_VALUE_W-1:0] sq_capture_start_value;
         bit               lq_deq_ptr_flag;
         bit [`MEMBLOCK_DUT_LQ_VALUE_W-1:0] lq_deq_ptr_value;
         // SQ pointer capability 与 payload 分离。V2 count-only profile 恒为 0；
@@ -1406,6 +1497,467 @@ package memblock_sync_pkg;
         bit [3:0]         hgatp_mode_at_sample;
     } memblock_l2tlb_sfence_csr_context_t;
 
+    // 内部被动monitor采集的真实汇总，adapter只为FOF保留成员证据；reset统一清理。
+    typedef struct {
+        bit valid,rob_flag;
+        bit [`MEMBLOCK_DUT_ROB_VALUE_W-1:0] rob_value;
+        bit [6:0] uop_idx;
+        bit [7:0] vl;
+        bit [23:0] exception_vec;
+        int unsigned port_id,sample_flush_epoch;
+        longint unsigned sample_seq,cycle;
+    } dispatch_raw_vec_merge_t;
+    // 中文注释：只用于向量load停滞诊断；ALLOC冻结分配，FLOW引用同槽同代分配。
+    // monitor采样入队，adapter消费；公共raw清理递增版本，阻止旧等待中样本重新入队。
+    typedef struct {
+        bit allocation,rob_flag;
+        // 仅向量诊断：真实输入fire建立receipt，身份未知产生撤资格通知，均不算FLOW完成。
+        // monitor设置，adapter消费；initialize/观测版本清理阻止旧凭据复用。
+        bit request_receipt,invalid_observation,invalid_allocation,from_mab,mab_identity_valid;
+        // 只在真实 LoadUnit 接收端填写，未记录来源的历史回执不可用于本地计龄。
+        bit request_lane_valid,request_lane;
+        longint unsigned request_sample,mab_incarnation;
+        // 保留原反馈字段；vaddr/offset在唯一真实请求关联后才归一，不能用静态地址代填。
+        bit [63:0] feedback_vaddr;
+        bit [3:0] feedback_reg_offset;
+        // MISS只保存真实handled依赖，不作为完成；A身份由同代MSHR及真实accept sample绑定。
+        bit external_miss,handled_by_mshr;
+        bit [3:0] mshr_id;
+        bit [47:0] miss_paddr;
+        longint unsigned mshr_generation,mshr_allocation_sample;
+        bit [`MEMBLOCK_DUT_ROB_VALUE_W-1:0] rob_value;
+        bit [6:0] uop_idx;
+        bit [7:0] pdest,elem_idx,elem_inside;
+        bit [63:0] vaddr;
+        bit [15:0] mask;
+        bit [3:0] reg_offset;
+        bit [2:0] aligned_type;
+        int unsigned slot,flow_budget,sample_flush_epoch;
+        longint unsigned generation,allocation_sample,sample_seq,observation_version;
+    } dispatch_raw_vec_flow_t;
+    dispatch_raw_vec_flow_t raw_vec_flow_q[$];
+    longint unsigned vector_flow_observation_version=1;
+    // 仅诊断的固定16槽有效性摘要；observer每拍发布，停采/clear/reset撤销，不补建已有槽。
+    typedef struct packed {
+        bit valid,rob_flag;
+        bit [7:0] rob_value,pdest;
+        bit [6:0] uop_idx;
+        longint unsigned generation,allocation_sample;
+    } vector_merge_validity_t;
+    typedef struct packed {
+        bit valid;
+        bit [47:0] line_addr;
+        longint unsigned generation,allocation_sample;
+    } vector_mshr_validity_t;
+    typedef struct packed {
+        bit valid;
+        bit [3:0] source;
+        bit [47:0] line_addr;
+        longint unsigned accept_sample,mshr_generation,mshr_allocation_sample,raw_version;
+    } vector_external_a_t;
+    // 被动观察MissQueue入队侧、实际深度2 L1D->L2 A FIFO及出队头；不驱动RTL。
+    typedef struct packed {
+        bit valid;
+        logic internal_valid,internal_ready;
+        logic [3:0] internal_opcode;
+        logic [5:0] internal_source;
+        logic [2:0] internal_size;
+        logic [1:0] internal_param,internal_alias;
+        logic [47:0] internal_address;
+        logic external_valid,external_ready,fifo_full;
+        logic [2:0] external_opcode,external_size;
+        logic [5:0] external_source;
+        logic [1:0] external_param,external_alias;
+        logic [47:0] external_address;
+        logic [15:0] acquire_pending,acquire_valid;
+        longint unsigned sample_seq,raw_version,reset_epoch,owner_generation;
+    } vector_pre_a_hardware_t;
+    vector_pre_a_hardware_t vector_pre_a_hardware='0;
+    // 只供混合向量watchdog读取的当前标量MAB低分片MISS；无历史表，不改标量context。
+    typedef struct packed {
+        bit valid,has_miss,rob_flag,isvec,cur_ptr,uncache,exception;
+        bit [7:0] rob_value;
+        bit [2:0] state;
+        bit [63:0] original_vaddr,miss_vaddr;
+        bit [47:0] paddr;
+        bit [3:0] mshr_id;
+        longint unsigned mshr_generation,mshr_allocation_sample,sample_seq,raw_version,reset_epoch;
+    } vector_scalar_mab_observation_t;
+    vector_scalar_mab_observation_t vector_scalar_mab;
+    // 仅向量诊断：MISS当时的只读软件归属，reader设置；不拥有ROB/LQ或执行状态。
+    typedef struct packed {
+        bit valid;
+        int unsigned uid,dynamic_epoch,issue_epoch,instance_flush_epoch,activation_flush_epoch;
+    } vector_scalar_cache_owner_t;
+    // 严格采集域门控：真实capture/observe置1，停采及资格撤销不清；全表reset清。
+    // 为1时禁止退回旧瞬态MAB证明，避免poison被旧raw绕过；不代表执行进展。
+    bit vector_scalar_mab_tracking=0;
+    // 唯一标量MAB当前分片占用：observer经真实admission建立，publish复制。
+    // tracked保留占用，poisoned锁拒绝到新admission/reset；pending只由真实request fire建立。
+    // cur_ptr区分低/高段，分片切换清segment-local字段；首MISS固定MSHR身份。
+    typedef struct packed {
+        bit tracked,poisoned,has_miss,pending,request_seen,cur_ptr,rob_flag;
+        bit [7:0] rob_value,pdest;
+        bit [6:0] hw_uop_idx;
+        bit [49:0] original_address,request_vaddr;
+        bit [63:0] original_vaddr,request_fullva;
+        bit [15:0] request_mask;
+        vector_scalar_cache_owner_t owner;
+        int unsigned sample_flush_epoch;
+        longint unsigned incarnation,raw_version,reset_epoch,sample_seq;
+        longint unsigned admission_sample,request_sample,first_miss_sample;
+        bit [3:0] mshr_id;
+        bit [47:0] paddr;
+        longint unsigned mshr_generation,mshr_allocation_sample;
+    } vector_scalar_mab_lifecycle_t;
+    vector_scalar_mab_lifecycle_t vector_scalar_mab_lifecycle;
+    // 真实MISS与连续Replay槽的诊断身份。新MISS建立，锁槽失效/reset/停采撤销。
+    // valid保留真实MISS身份（含待注册），replay_matched才表示本拍严格物理匹配。
+    // 待注册也必须提前封存响应；consumer仍须replay_matched，incarnation不由持续QUEUED刷新。
+    typedef struct packed {
+        bit valid,replay_matched,rob_flag,lq_flag;
+        bit [7:0] rob_value;
+        bit [6:0] lq_value,replay_slot;
+        bit [3:0] mshr_id;
+        bit [47:0] paddr;
+        vector_scalar_cache_owner_t owner;
+        int unsigned sample_flush_epoch;
+        longint unsigned incarnation,miss_sample,mshr_generation,mshr_allocation_sample;
+        longint unsigned sample_seq,raw_version,reset_epoch;
+    } vector_scalar_replay_observation_t;
+    // V2物理Replay容量独立于LQ；只读connect固定72槽，不提供运行期覆盖参数。
+    localparam int VECTOR_SCALAR_REPLAY_SIZE=72;
+    vector_scalar_replay_observation_t vector_scalar_replay[`MEMBLOCK_DUT_LQ_SIZE];
+    longint unsigned vector_scalar_replay_sample=0;
+    bit vector_scalar_lq_head_valid,vector_scalar_lq_head_flag;
+    bit [6:0] vector_scalar_lq_head_value;
+    // 固定两lane因果阻塞摘要：与Merge身份同拍冻结，当前失效覆盖旧值，不保留可回退历史。
+    typedef struct packed {
+        bit valid,held_rob_flag,rob_flag;
+        bit [7:0] held_rob_value,rob_value,pdest;
+        bit [6:0] held_uop_idx,uop_idx;
+        bit [3:0] slot;
+        longint unsigned generation,allocation_sample,sample_seq,raw_version;
+    } vector_lane_blocker_t;
+    vector_lane_blocker_t vector_lane_blocker[2];
+    // 与blocker同组发布的ordered stop2许可，独立于身份比较；离开stop2即撤销。
+    // observer唯一置位，停采/reset/raw clear及新ALLOC清零，不影响原FLOW基线。
+    bit [1:0] vector_lane_ordered_wait;
+
+    // 内部DATA当前仍在ordered stop2的凭据，独立于是否有新请求占据发送端。
+    // observer按两lane冻结/发布；失效、换owner、新ALLOC、停采/reset/raw clear撤销。
+    // 唯一消费者是partial宏诊断；不代表FLOW、WB、释放或其它执行进展。
+    typedef struct packed {
+        bit valid,rob_flag;
+        bit [7:0] rob_value,pdest;
+        bit [6:0] uop_idx;
+        bit [3:0] slot;
+        longint unsigned generation,allocation_sample,sample_seq,raw_version;
+    } vector_ordered_internal_wait_t;
+    vector_ordered_internal_wait_t vector_ordered_internal_wait[2];
+
+    // 向量MAB物理owner：admission建立，Merge正式分配解释软件DATA下标，不能用硬件uopIdx代替。
+    // incarnation隔离同ROB/同槽复用；raw/reset及分配代次随reset/停采/新分配撤资格。
+    typedef struct packed {
+        bit valid,rob_flag;
+        bit [7:0] rob_value,pdest,elem_idx,elem_inside;
+        bit [6:0] uop_idx,hw_uop_idx;
+        bit [3:0] slot;
+        bit [49:0] vaddr;
+        bit [63:0] fullva;
+        longint unsigned merge_generation,allocation_sample,incarnation,raw_version,reset_epoch;
+    } vector_mab_owner_t;
+    // 仅向量诊断：真实MAB valid1/ready0建立的同占用反压事实；不是admission或执行进展。
+    // observer维护固定16槽，holder释放/换代/reset及waiter Merge重用清除；诊断只读。
+    typedef struct packed {
+        bit valid;
+        // waiter.valid仅表示反压payload可由正式Merge解码；incarnation关联holder，不代表waiter入MAB。
+        vector_mab_owner_t waiter,holder;
+        // blocked_sample只记录首次真实反压；sample_seq仅发布水位，重复反压/刷新不计进展。
+        longint unsigned blocked_sample,sample_seq;
+    } vector_mab_blocked_request_t;
+    vector_mab_blocked_request_t vector_mab_blocked_request[16];
+    // 每lane最后真实ordered元素fire凭据；observer设置/撤销，不产生预算或完成事件。
+    typedef struct packed {
+        bit valid,rob_flag;
+        bit [7:0] rob_value,pdest,elem_idx,elem_inside;
+        bit [6:0] uop_idx,hw_uop_idx;
+        bit [3:0] slot;
+        bit [63:0] vaddr;
+        bit [15:0] mask;
+        longint unsigned merge_generation,allocation_sample,raw_version,sample_seq;
+    } vector_ordered_element_t;
+    vector_ordered_element_t vector_ordered_element[2];
+    // 宏诊断的真实ordered接受历史：observer按原lane/正式Merge槽保存，不能被其他槽握手覆盖。
+    // 同槽新元素、分配失代、取消、停采和raw版本/reset失效均撤销；仅提供事实，不代表FLOW/WB。
+    vector_ordered_element_t vector_ordered_element_by_slot[2][16];
+    // 唯一MAB当前part/attempt/最后handled MISS；同part重试保留证明，不计进展。
+    // poisoned在part生命周期内保持拒绝，part/owner更换后才建新记录；两part独立证明。
+    typedef struct packed {
+        bit valid,has_miss,poisoned,pending,cur_ptr,request_seen;
+        vector_mab_owner_t owner;
+        longint unsigned part_generation,sample_seq,request_sample,first_request_sample;
+        longint unsigned miss_sample,first_miss_sample,mshr_generation,mshr_allocation_sample;
+        bit [49:0] request_vaddr;
+        bit [63:0] request_fullva;
+        bit [15:0] request_mask;
+        bit [47:0] miss_paddr;
+        bit [3:0] mshr_id;
+    } vector_mab_observation_t;
+    vector_mab_observation_t vector_mab;
+    // lane/macro共用首次外部响应封存；observer同context发布不得覆盖，冲突后持续poisoned。
+    // 只供诊断读取，不拥有RTL队列、软件flow或资源；新owner/part/raw/reset才清除。
+    typedef struct packed {
+        bit valid,poisoned;
+        int unsigned uid,dynamic_epoch,replay_seq;
+        longint unsigned incarnation,part_generation,raw_version;
+        bit [3:0] source;
+        bit [47:0] line_addr;
+        longint unsigned mshr_generation,mshr_allocation_sample,a_accept_sample;
+        longint unsigned token,source_generation,reset_epoch,owner_generation;
+    } vector_mab_binding_t;
+    vector_mab_binding_t vector_mab_binding;
+
+    // 只读的全局Merge阈值反压原因；observer冻结/发布，失效、停采及raw clear清除。
+    // valid只代表本lane自身两级空闲但被真实threshold挡住，不代表可跳过超时。
+    typedef struct packed {
+        bit valid,held_rob_flag,head_rob_flag;
+        bit [7:0] held_rob_value,head_rob_value;
+        bit [6:0] held_uop_idx,head_uop_idx;
+        bit [8:0] held_fuop;
+        longint unsigned sample_seq,raw_version;
+    } vector_lane_merge_pressure_t;
+    vector_lane_merge_pressure_t vector_lane_merge_pressure[2];
+    // 同lane splitBuffer被ordered头占用时的内部外部等待摘要；只由observer严格发布。
+    // valid表示pipeline为空且threshold指向同一已知ordered owner，并满足：
+    // skid_blocked=0时skid为空；skid_blocked=1时skid满且输出被该splitBuffer挡住。
+    // 摘要不表示进展，不授予跳过超时的许可；skid身份供consumer做ROB/uop顺序复核。
+    typedef struct packed {
+        bit valid,held_rob_flag,head_rob_flag;
+        bit [7:0] held_rob_value,head_rob_value,pdest;
+        bit [6:0] held_uop_idx,head_uop_idx;
+        bit [8:0] held_fuop;
+        bit [3:0] slot;
+        bit skid_blocked,skid_rob_flag;
+        bit [7:0] skid_rob_value;
+        bit [6:0] skid_uop_idx;
+        longint unsigned generation,allocation_sample,sample_seq,raw_version;
+    } vector_lane_internal_merge_pressure_t;
+    vector_lane_internal_merge_pressure_t vector_lane_internal_merge_pressure[2];
+    // 只读 forward-store 等待快照：只由 observer 在同一 sample anchor 后发布。
+    // 任何字段 X/Z 或身份不完整时保持全零，不授予等待资格。
+    typedef struct packed {
+        bit valid;
+        bit lq_flag;
+        bit [6:0] lq_value;
+        bit rob_flag;
+        bit [7:0] rob_value;
+        bit [6:0] replay_slot;
+        bit block_sq_flag;
+        bit [6:0] block_sq_value;
+        bit block_allocated,block_committed,block_addrvalid,block_datavalid;
+        bit block_completed,block_unaligned,block_isvec,block_vec_mb_commit;
+        bit block_mmio,block_nc,block_cross16,block_has_exception,block_wait_store_s2;
+        bit block_st_data_ready,block_st_data_ready_reg,block_rob_flag;
+        bit [7:0] block_rob_value;
+        bit sq_deq_flag;
+        bit [6:0] sq_deq_value;
+        bit sq_enq_flag;
+        bit [6:0] sq_enq_value;
+        bit sq_data_ready_flag;
+        bit [6:0] sq_data_ready_value;
+        bit deq_allocated,deq_committed,deq_addrvalid,deq_datavalid,deq_completed;
+        bit deq_unaligned,deq_isvec,deq_vec_mb_commit,deq_mmio,deq_nc,deq_cross16;
+        bit deq_has_exception,deq_wait_store_s2,deq_st_data_ready,deq_st_data_ready_reg;
+        bit sb_full,sb_all_blocked,sb_all_mshr_matched;
+        bit [15:0] sb_valid_mask,sb_inflight_mask,sb_sameblock_mask;
+        bit [15:0][41:0] sb_ptag;
+        bit [15:0] mshr_valid_mask,mshr_waiting_grant_mask,mshr_store_mask;
+        bit [15:0] inflight_mshr_mask;
+        bit [15:0][47:0] mshr_line_addr;
+        bit [15:0][63:0] mshr_generation;
+        bit [15:0][63:0] mshr_allocation_sample;
+        longint unsigned sample_seq,raw_version;
+    } vector_forward_store_wait_t;
+    // 唯一 SBuffer/MSHR 逐项匹配实现；monitor decode 调用一次，driver 只消费结果。
+    function bit sb_entries_match_mshrs(
+        input bit [15:0] sb_valid_mask,
+        input bit [15:0] sb_inflight_mask,
+        input bit [15:0] sb_sameblock_mask,
+        input bit [15:0][41:0] sb_ptag,
+        input bit [15:0] mshr_valid_mask,
+        input bit [15:0] mshr_store_mask,
+        input bit [15:0] mshr_waiting_grant_mask,
+        input bit [15:0][47:0] mshr_line_addr,
+        output bit [15:0] inflight_mshr_mask);
+        bit matched;
+        inflight_mshr_mask='0;
+        if(sb_valid_mask!=16'hffff) return 0;
+        for(int unsigned s=0;s<16;s++) begin
+            if(!sb_inflight_mask[s] && !sb_sameblock_mask[s]) return 0;
+            if(sb_inflight_mask[s] && sb_sameblock_mask[s]) return 0;
+        end
+        for(int unsigned s=0;s<16;s++) begin
+            if(!sb_inflight_mask[s]) continue;
+            matched=0;
+            for(int unsigned m=0;m<16;m++) begin
+                if(mshr_valid_mask[m] && mshr_store_mask[m] &&
+                   mshr_waiting_grant_mask[m] &&
+                   mshr_line_addr[m][47:6]==sb_ptag[s]) begin
+                    inflight_mshr_mask[m]=1'b1;
+                    matched=1;
+                end
+            end
+            if(!matched) begin inflight_mshr_mask='0;return 0;end
+        end
+        for(int unsigned s=0;s<16;s++) begin
+            if(!sb_sameblock_mask[s]) continue;
+            matched=0;
+            for(int unsigned j=0;j<16;j++) begin
+                if(!sb_inflight_mask[j] || sb_ptag[j]!=sb_ptag[s]) continue;
+                for(int unsigned m=0;m<16;m++)
+                    if(inflight_mshr_mask[m] && mshr_line_addr[m][47:6]==sb_ptag[s])
+                        matched=1;
+            end
+            if(!matched) begin inflight_mshr_mask='0;return 0;end
+        end
+        if(inflight_mshr_mask==0) return 0;
+        for(int unsigned m=0;m<16;m++) begin
+            if(!inflight_mshr_mask[m]) continue;
+            matched=0;
+            for(int unsigned s=0;s<16;s++)
+                if(sb_inflight_mask[s] && mshr_line_addr[m][47:6]==sb_ptag[s])
+                    matched=1;
+            if(!matched) begin inflight_mshr_mask='0;return 0;end
+        end
+        return 1;
+    endfunction
+    vector_forward_store_wait_t vector_forward_store_wait='0;
+    // 队头 C_FF 的直接 SQ 依赖。仅在相邻采样之间核对实际出队。
+    typedef struct packed {
+        bit valid,lq_flag,rob_flag,block_rob_flag,block_sq_flag,deq_flag,enq_flag;
+        bit block_cross16;
+        bit [6:0] lq_value,replay_slot,block_sq_value,deq_value,enq_value;
+        bit [7:0] rob_value,block_rob_value;
+        bit [1:0] deq_count;
+        longint unsigned sample_seq,raw_version;
+    } vector_forward_sq_t;
+    vector_forward_sq_t vector_forward_sq='0;
+    // 仅新增normal/global和独立Vector MAB诊断读取：冻结即撤旧代，完整新分配发布后才清对应位。
+    // 原ordered/FOF/FLOW资格不读这些标记；不修改执行、资源或标量状态。
+    bit [15:0] vector_diag_merge_revoked='0,vector_diag_mshr_revoked='0;
+    bit vector_diag_freeze_valid=0;
+    realtime vector_diag_freeze_realtime=0.0;
+    longint unsigned vector_diag_freeze_version=0;
+    // 两端都在本包读取realtime，避免调用者timeunit及整数时间舍入差异。
+    function void record_normal_wait_freeze();
+        vector_diag_freeze_realtime=$realtime;
+        vector_diag_freeze_version=vector_flow_observation_version;
+        vector_diag_freeze_valid=1;
+    endfunction
+    function bit normal_wait_freeze_current();
+        return vector_diag_freeze_valid && vector_diag_freeze_realtime==$realtime &&
+            vector_diag_freeze_version==vector_flow_observation_version;
+    endfunction
+
+    // 容量拒绝只作向量诊断：monitor按同边沿真实s2拒绝建立，元素/槽换代或停采撤销。
+    // 不进入raw执行事件；冻结只撤已失效资格，完整发布才授新资格，未知占用不能当满载。
+    typedef struct packed {
+        logic valid,fire,isvec,is_fof,from_mab,tlb_miss,rob_flag;
+        logic [7:0] rob_value,pdest,elem,inside_idx;
+        logic [3:0] slot,offset;
+        logic [63:0] vaddr;
+        logic [15:0] mask;
+        logic [2:0] aligned_type;
+        logic cache_valid,real_miss,no_mshr,ready,cancel,kill,btot,wbq;
+        logic [3:0] tag_errors;
+        logic [47:0] paddr;
+    } vector_capacity_pipe_sample_t;
+    typedef struct packed {
+        bit valid,rob_flag,is_fof;
+        bit [7:0] rob_value,pdest,elem,inside_idx;
+        bit [6:0] uop_idx;
+        bit [3:0] slot,offset;
+        bit [63:0] vaddr;
+        bit [47:0] paddr;
+        bit [15:0] mask;
+        bit [2:0] aligned_type;
+        int unsigned flush_epoch;
+        longint unsigned generation,allocation_sample,raw_version,reject_sample,sample_seq;
+    } vector_capacity_reject_t;
+    vector_capacity_reject_t vector_capacity_reject[16];
+    // 标量重试 s2 的专用冻结字段，仅用于向量 ready 计龄。
+    typedef struct packed {
+        logic is_replay,lq_flag,uncached,exception,misalign,prefetch;
+        logic [6:0] lq_value,slot;
+        logic [3:0] trigger_action;
+    } vector_scalar_capacity_s2_t;
+    // 由 observer 每拍覆盖，只证明本拍队首容量拒绝，跨拍、换代或停采即失效。
+    typedef struct packed {
+        bit valid,rob_flag,lq_flag;
+        bit [7:0] rob_value;
+        bit [6:0] lq_value,replay_slot;
+        bit [47:0] paddr;
+        vector_scalar_cache_owner_t owner;
+        int unsigned flush_epoch;
+        longint unsigned sample_seq,raw_version,reset_epoch;
+    } vector_scalar_capacity_reject_t;
+    vector_scalar_capacity_reject_t vector_scalar_capacity_reject='0;
+    bit vector_capacity_full=0;
+    // 仅混合等待使用，任何非全满采样都撤销本轮的拒绝资格。
+    bit [15:0] vector_mixed_reject_live=0;
+    // 消费者经包函数读取当前发布值；该兼容读法已通过负例，历史观测矛盾原因尚未证实。
+    function bit vector_capacity_is_full();
+        return vector_capacity_full;
+    endfunction
+    bit [15:0] vector_capacity_waiting_grant='0;
+    longint unsigned vector_capacity_sample=0;
+
+    vector_merge_validity_t vector_merge_validity[16];
+    vector_mshr_validity_t vector_mshr_validity[16];
+    vector_external_a_t vector_external_a[16];
+    // 中文注释：MissQueue到A缓冲的真实接受凭据，与外A分域；observer唯一发布。
+    // 同MSHR换代/释放及停采/raw/reset清零；仅宏watchdog消费一次诊断进展，不表示完成。
+    vector_external_a_t vector_internal_a[16];
+    longint unsigned vector_latest_internal_a_sample=0;
+    bit vector_external_capture_valid=0;
+    longint unsigned vector_external_capture_sample=0,vector_external_validity_version=1;
+    // 只撤销诊断资格，不触碰RTL执行事实；即使没有新raw也不能沿用旧证明。
+    function void invalidate_vector_external_observation();
+        vector_external_capture_valid=0;vector_external_validity_version++;
+        vector_pre_a_hardware='0;
+        vector_mixed_reject_live='0;vector_capacity_full=0;vector_capacity_waiting_grant='0;vector_capacity_sample=0;
+        foreach(vector_capacity_reject[i]) vector_capacity_reject[i]='0;
+        vector_scalar_capacity_reject='0;
+        vector_latest_internal_a_sample=0;
+        vector_scalar_mab='0;vector_scalar_mab_lifecycle='0;vector_mab='0;vector_mab_binding='0;
+        foreach(vector_mab_blocked_request[i]) vector_mab_blocked_request[i]='0;
+        foreach(vector_scalar_replay[i]) vector_scalar_replay[i]='0;
+        vector_scalar_replay_sample=0;vector_scalar_lq_head_valid=0;
+        foreach(vector_ordered_element[i]) vector_ordered_element[i]='0;
+        foreach(vector_ordered_element_by_slot[i,j]) vector_ordered_element_by_slot[i][j]='0;
+        vector_lane_ordered_wait='0;
+        vector_diag_merge_revoked='0;vector_diag_mshr_revoked='0;
+        vector_diag_freeze_valid=0;vector_diag_freeze_realtime=0.0;vector_diag_freeze_version=0;
+        foreach(vector_lane_merge_pressure[i]) vector_lane_merge_pressure[i]='0;
+        foreach(vector_lane_internal_merge_pressure[i]) vector_lane_internal_merge_pressure[i]='0;
+        vector_forward_store_wait='0;
+        vector_forward_sq='0;
+        foreach(vector_lane_blocker[i]) vector_lane_blocker[i]='0;
+        foreach(vector_ordered_internal_wait[i]) vector_ordered_internal_wait[i]='0;
+        foreach(vector_merge_validity[i]) begin
+            vector_merge_validity[i]='0;vector_mshr_validity[i]='0;vector_external_a[i]='0;vector_internal_a[i]='0;
+        end
+    endfunction
+    // 中文注释：新lane诊断通过同一包函数读取采集水位，保持跨class消费者一致。
+    function bit vector_lane_capture_current(input longint unsigned sample_seq);
+        return vector_external_capture_valid && vector_external_capture_sample<=sample_seq &&
+            sample_seq-vector_external_capture_sample<=1;
+    endfunction
+    // producer每个真实采样边界发布排空水位，恢复保护只读，不拥有任何执行状态。
+    longint unsigned vector_wb_capture_sample=0,vector_feedback_capture_sample=0,vector_merge_capture_sample=0;
+    dispatch_raw_vec_merge_t raw_vec_merge_q[$];
+    dispatch_raw_vec_wb_t      raw_vec_wb_q[$];
     dispatch_raw_int_wb_t      raw_int_wb_q[$];
     dispatch_raw_iq_feedback_t raw_iq_feedback_q[$];
     dispatch_raw_ctrl_t        raw_ctrl_q[$];
@@ -1512,6 +2064,8 @@ package memblock_sync_pkg;
         item.flush_state     = 1'b0;
         item.source_type     = '0;
         item.vector_feedback = 1'b0;
+        item.sample_seq=0; item.sample_flush_epoch=0;
+        item.is_vec_part_replay=0; item.vec_replay_mask=0; item.vec_replay_mb_idx=0;
         item.cycle           = 0;
         return item;
     endfunction:make_empty_raw_iq_feedback
@@ -1520,6 +2074,8 @@ package memblock_sync_pkg;
         dispatch_raw_ctrl_t item;
         item.valid                      = 1'b0;
         item.lq_deq                     = '0;
+        item.deq_sample_seq=0; item.sq_capture_start_valid=0;
+        item.sq_capture_start_flag=0; item.sq_capture_start_value=0;
         item.sq_deq                     = '0;
         item.lq_deq_ptr_flag            = 1'b0;
         item.lq_deq_ptr_value           = '0;
@@ -3230,6 +3786,17 @@ package memblock_sync_pkg;
         return observation.valid;
     endfunction:get_latest_control_l2_flush_done_observation
 
+    function void push_raw_vec_wb(input dispatch_raw_vec_wb_t item);
+        if (dispatch_monitor_capture_en && item.valid) raw_vec_wb_q.push_back(item);
+    endfunction
+
+    function bit pop_raw_vec_wb(output dispatch_raw_vec_wb_t item);
+        item='{default:'0};
+        if (raw_vec_wb_q.size()==0) return 0;
+        item=raw_vec_wb_q.pop_front();
+        return 1;
+    endfunction
+
     function void push_raw_int_wb(input dispatch_raw_int_wb_t item);
         if (dispatch_monitor_capture_en && item.valid) begin
             raw_int_wb_q.push_back(item);
@@ -4022,6 +4589,9 @@ package memblock_sync_pkg;
     endfunction:initialize_l2tlb_sample_coordinator
 
     function void clear_raw_monitor_queues();
+        raw_vec_wb_q.delete(); raw_vec_merge_q.delete();
+        raw_vec_flow_q.delete(); vector_flow_observation_version++;
+        invalidate_vector_external_observation();
         reset_backend_cycle_transport(1'b0);
         raw_int_wb_q.delete();
         raw_iq_feedback_q.delete();
@@ -4054,7 +4624,7 @@ package memblock_sync_pkg;
     endfunction:get_dispatch_service_cycle
 
     function int unsigned raw_monitor_queue_size();
-        return raw_int_wb_q.size() +
+        return raw_vec_flow_q.size() + raw_vec_merge_q.size() + raw_vec_wb_q.size() + raw_int_wb_q.size() +
                raw_iq_feedback_q.size() +
                raw_ctrl_q.size() +
                deferred_raw_ctrl_q.size() +
@@ -4066,6 +4636,42 @@ package memblock_sync_pkg;
     function int unsigned lsq_timing_sideband_queue_size();
         return raw_cancel_snapshot_q.size() + raw_redirect_anchor_q.size();
     endfunction:lsq_timing_sideband_queue_size
+    // 公共事件流只读取正式状态。序号给出模型调用顺序，硬件相位另带上升沿编号。
+    bit common_enabled = 0;
+    int common_fd = 0;
+    longint unsigned common_serial = 0;
+    int unsigned common_table = 0;
+
+    function automatic void common_open();
+        int unsigned seed;
+        string path;
+        int old_fd;
+        if (common_fd != 0) return;
+        if (!$value$plusargs("ntb_random_seed=%d", seed)) $fatal(1,"common observer needs explicit seed");
+        path = $sformatf("common_%0d.events",seed);
+        old_fd = $fopen(path,"r");
+        if (old_fd) begin
+            $fclose(old_fd);
+            $fatal(1,"archive previous common trace before reusing seed %0d",seed);
+        end
+        common_fd = $fopen(path,"w");
+        if (!common_fd) $fatal(1,"cannot create common trace");
+        $fdisplay(common_fd,"V 1 %0d %0d %0d %0d",seed,`MEMBLOCK_DUT_ROB_SIZE,`MEMBLOCK_DUT_LQ_SIZE,`MEMBLOCK_DUT_SQ_SIZE);
+        common_enabled = 1;
+    endfunction
+
+    function automatic void common_emit(input string payload);
+        if (!common_enabled) return;
+        if (common_serial >= 2000000) begin
+            $fdisplay(common_fd,"TRUNCATED %0d",common_serial);
+            common_enabled = 0;
+            return;
+        end
+        common_serial++;
+        $fdisplay(common_fd,"%0d %0d %0d %0d %0d %s",common_serial,$time,
+            peek_current_dut_global_sample(),get_l2tlb_current_reset_epoch(),common_table,payload);
+    endfunction
+
 endpackage
 
 `endif

@@ -80,9 +80,8 @@
         U_IF_NAME.io_ptw_resp_bits_s2_entry_level = '0; \
         U_IF_NAME.io_ptw_resp_bits_s2_gpf = '0; \
         U_IF_NAME.io_ptw_resp_bits_s2_gaf = '0; \
-        $display("[L2TLB_CONNECT] V2 internal dtlbRepeater/inner_ptw mapping active=%0d MEMBLOCK_L2TLB_CONNECT_TAKEOVER_EN=%0d", \
-                 U_IF_NAME``_l2tlb_active, \
-                 `MEMBLOCK_L2TLB_CONNECT_TAKEOVER_EN); \
+        `uvm_info("L2TLB_CONNECT", $sformatf("V2 internal dtlbRepeater/inner_ptw mapping active=%0d takeover=%0d", \
+                 U_IF_NAME``_l2tlb_active, `MEMBLOCK_L2TLB_CONNECT_TAKEOVER_EN), UVM_HIGH) \
         if(U_IF_NAME``_l2tlb_active) begin \
             force U_IF_NAME.io_ptw_req_0_valid = RTL_PATH._inner_dtlbRepeater_io_ptw_req_0_valid; \
             force U_IF_NAME.io_ptw_req_0_bits_vpn = RTL_PATH._inner_dtlbRepeater_io_ptw_req_0_bits_vpn; \

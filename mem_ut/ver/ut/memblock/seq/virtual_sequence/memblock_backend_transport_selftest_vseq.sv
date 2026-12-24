@@ -210,18 +210,24 @@ class memblock_backend_transport_selftest_vseq extends virtual_base_sequence;
         check_sample(sample_seq, idle, "initial_idle");
 
         head = idle;
-        head.pending_value = 17;
+        // 主帧从末槽跨环，尾拍承接下一头，覆盖两个真实端口及其 flag。
+        head.pending_value = MEMBLOCK_ROB_SIZE - 1;
+        head.pending_next_flag = 1;
+        head.pending_next_value = 0;
         head.store_exception = 1;
         head.redirect_valid = 1;
         head.redirect_value = 17;
         tail = idle;
-        tail.pending_value = 17;
+        tail.pending_flag = 1;
+        tail.pending_next_flag = 1;
         run_transport(head, tail, 1, 0, idle, sample_seq);
 
         // 中文注释：两个独立frame携带相同值；必须仍分别确认各自实际sample，
         // 不能用payload变化充当valid，也不能把上一帧的历史样本当作新完成。
         same_value = tail;
         same_value.pending_value = 23;
+        // 当前头保留前一槽水位，下一头按实际游标保持，覆盖空拍及取消帧。
+        same_value.pending_next_value = 24;
         run_transport(same_value, idle, 0, 0, tail, first_same_sample);
         run_transport(same_value, idle, 0, 0, same_value, second_same_sample);
         check(second_same_sample > first_same_sample,
@@ -231,6 +237,7 @@ class memblock_backend_transport_selftest_vseq extends virtual_base_sequence;
 
         canceled = idle;
         canceled.pending_value = 31;
+        canceled.pending_next_value = 32;
         canceled.store_exception = 1;
         canceled.redirect_valid = 1;
         canceled.redirect_value = 31;

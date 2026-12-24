@@ -131,6 +131,7 @@ class soft_test_memblock_pending_mmio_directed_sequence extends
     extern virtual task run_incompatible_store_mmio_fatal_scenario();
     extern virtual task run_uncache_retry_boost_scenario();
     extern virtual task run_queued_uncache_retry_acceptance_scenario();
+    extern virtual task run_queued_cbo_completion_scenario();
     extern virtual task run_rollback_xmr_path_scenario();
     extern virtual task run_rollback_subtype_decode_scenario();
     extern virtual task run_rollback_cross_sample_cache_scenario();
@@ -235,6 +236,7 @@ task soft_test_memblock_pending_mmio_directed_sequence::body();
     run_directed_tag_scenario();
     run_monitor_raw_scenario();
     run_cbo_store_mmio_consume_scenario();
+    run_queued_cbo_completion_scenario();
     run_cbo_fault_late_sta_scenario();
     run_cbo_fault_observed_redirect_coverage_scenario();
     run_store_post_sqdeq_wb_attach_scenario();
@@ -2009,6 +2011,68 @@ task soft_test_memblock_pending_mmio_directed_sequence::run_queued_uncache_retry
     memblock_sync_pkg::backend_cycle_mode = saved_backend_mode;
     `uvm_info(get_type_name(), "queued older NACK final legacy acceptance checks completed", UVM_LOW)
 endtask:run_queued_uncache_retry_acceptance_scenario
+
+// 两条 CBO 的软件夹具复用生产 monitor、batch 和 recovery handler。
+// 人工 active 仅表示较年轻恢复暂占单飞槽，不模拟 DUT 的冲刷握手。
+task soft_test_memblock_pending_mmio_directed_sequence::run_queued_cbo_completion_scenario();
+    memblock_issue_q_item_t fired_items[$];
+    memblock_wb_event_t events[$], completion;
+    memblock_sync_pkg::dispatch_raw_int_wb_t raw;
+    memblock_redirect_payload_t younger_redirect;
+    status_transaction older_status;
+    bit saved_backend_mode;
+
+    saved_backend_mode = memblock_sync_pkg::backend_cycle_mode;
+    reset_directed_owner_state();
+    build_two_cbo_fault_table();
+    admit_lsq_and_route_issue();
+    fire_all_issue_items(fired_items);
+    memblock_sync_pkg::backend_cycle_mode = 1'b0;
+    older_status = data.get_status(0);
+    if (!data.mark_issue_feedback_success(0, MEMBLOCK_ISSUE_TARGET_STA,
+                                          older_status.sta_issue_epoch,
+                                          older_status.replay_seq, $time)) begin
+        `uvm_fatal(get_type_name(), "CBO fixture could not record STA IQ success")
+    end
+
+    younger_redirect = '{default:'0};
+    younger_redirect.valid = 1'b1;
+    younger_redirect.flush_itself = 1'b1;
+    younger_redirect.level = 1'b1;
+    younger_redirect.rob_key = data.get_status(1).get_rob_key();
+    data.active_redirect = younger_redirect;
+
+    raw = make_sta0_raw(0, '0);
+    raw.flush_pipe = 1'b1;
+    if (!monitor_adapter.convert_raw_int_wb(raw, completion) ||
+        !completion.completion_before_redirect) begin
+        `uvm_fatal(get_type_name(), "CBO fixture did not obtain STA0 flushAfter")
+    end
+    events.push_back(completion);
+    monitor_batch_handler.process_monitor_event_batch(events);
+    if (!older_status.sta_writeback || !older_status.sta_pass ||
+        data.exception_event_q.size() != 1 ||
+        data.active_redirect.rob_key != younger_redirect.rob_key) begin
+        `uvm_fatal("CBO_DEFERRED_WB", "surviving CBO STA0 writeback must be recorded before redirect acceptance")
+    end
+    // 重复提交同一事件不能再登记写回，也不能增加第二个恢复意图。
+    monitor_batch_handler.process_monitor_event_batch(events);
+    if (data.exception_event_q.size() != 1) begin
+        `uvm_fatal("CBO_DEFERRED_WB", "duplicate CBO writeback added another redirect intent")
+    end
+    data.active_redirect = '{default:'0};
+    memblock_sync_pkg::tick_dispatch_service_cycle();
+    exception_handler.process_pending_events();
+    if (!data.active_redirect.valid || data.active_redirect.flush_itself ||
+        data.active_redirect.rob_key != older_status.get_rob_key() ||
+        !older_status.sta_writeback) begin
+        `uvm_fatal("CBO_DEFERRED_WB", "queued CBO flushAfter did not preserve its written-back owner")
+    end
+    reset_directed_owner_state();
+    build_load_table(2);
+    memblock_sync_pkg::backend_cycle_mode = saved_backend_mode;
+    `uvm_info("CBO_DEFERRED_WB", "surviving CBO completion and deferred redirect checks passed", UVM_NONE)
+endtask:run_queued_cbo_completion_scenario
 
 task soft_test_memblock_pending_mmio_directed_sequence::run_uncache_retry_boost_scenario();
     memblock_wb_event_t wb_evt;

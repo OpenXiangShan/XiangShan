@@ -555,7 +555,8 @@ class rm_ls_program_item_t;
         split_high_vpn=source.split_high_vpn; split_s2xlate=source.split_s2xlate; split_generation=source.split_generation;
     endfunction
 
-    function bit set_bare_identity_geometry(output int unsigned bad_byte_index);
+    function bit set_bare_identity_geometry(output int unsigned bad_byte_index,
+                                            input bit first_byte_only = 1'b0);
         bit [63:0] byte_va;
 
         bad_byte_index = 0;
@@ -569,10 +570,26 @@ class rm_ls_program_item_t;
             end
             pa_by_byte[i] = {16'b0, byte_va[47:0]};
             pa_valid_mask[i] = 1'b1;
+            if (first_byte_only) break;
         end
         return 1'b1;
     endfunction
 endclass
+
+// 原子访问在首地址同时判断对齐和翻译异常，只有通过两项检查才使用物理属性。
+function automatic bit [23:0] rm_ls_atomic_exception(
+    input bit store_access, input bit misaligned,
+    input bit translation_af, input bit stage_one_pf, input bit stage_two_gpf,
+    input bit physical_af);
+    bit [23:0] result;
+    result = '0;
+    result[store_access ? 6 : 4] = misaligned;
+    result[store_access ? 15 : 13] = stage_one_pf;
+    result[store_access ? 23 : 21] = stage_two_gpf;
+    result[store_access ? 7 : 5] = translation_af ||
+        (!misaligned && !stage_one_pf && !stage_two_gpf && physical_af);
+    return result;
+endfunction
 
 // 抽象职责：在标量size判零和Store data读取前冻结最终CMO语义。
 function automatic bit rm_ls_assign_cmo_data_semantics(input rm_ls_program_item_t item);
@@ -762,6 +779,7 @@ class rm_ls_history_record_t;
     longint unsigned first_pa;
     bit [63:0]      expected_data;
     logic [63:0]    actual_data;
+    bit [63:0]      atomic_actual_high; // CAS.Q 已按 pdest 排序的高半写回。
     bit [23:0]      expected_exception;
     logic [23:0]    actual_exception;
     bit             compare_pass;
@@ -774,6 +792,9 @@ class rm_ls_history_record_t;
         error_code = RM_LS_ERR_NONE; detail = "";
     endfunction
 endclass
+
+// 按物理字节复制向量参考结果，允许部分覆盖和明确的零写入。
+typedef byte unsigned rm_vector_writes_t[bit [47:0]];
 
 class rm_ls_model_t;
     bit             configured;
@@ -794,6 +815,8 @@ class rm_ls_model_t;
     byte unsigned       backing_byte[longint unsigned];
     bit                 expected_store_valid[longint unsigned];
     byte unsigned       expected_store_byte[longint unsigned];
+    // 双 RM 覆盖记录随最后一次有效写入更新，值比较仍只读 expected_store_byte。
+    memblock_uid_t vector_writer_uid[longint unsigned];
     rm_ls_store_cache_entry_t expected_store_entries[$];
     rm_sc_no_write_obligation_t sc_no_write_obligations[$];
     rm_reservation_state_e reservation_state;
@@ -814,6 +837,7 @@ class rm_ls_model_t;
         pending_cmo_actual = null; last_consumed_cmo_actual = null;
         backing_valid.delete(); backing_byte.delete();
         expected_store_valid.delete(); expected_store_byte.delete();
+        vector_writer_uid.delete();
         expected_store_entries.delete(); sc_no_write_obligations.delete(); history.delete();
         reservation_state = RM_RESV_NONE; reservation_block_addr = '0;
         reservation_size_bytes = 0; reservation_lr_uid = 0;
@@ -1029,6 +1053,19 @@ class rm_ls_model_t;
         end
     endfunction
 
+    // 已核验的向量提交只更新本侧字节视图，旧标量条目的检查点也会回读它。
+    function bit consume_vector_commit(input int unsigned uid, const ref rm_vector_writes_t writes);
+        if (!configured || uid!=current_uid || uid>=main_count) return 0;
+        foreach (writes[pa]) begin
+            expected_store_valid[pa]=1;
+            expected_store_byte[pa]=writes[pa];
+            vector_writer_uid[pa]=uid;
+        end
+        current_uid++;
+        consumed_commit_count++;
+        return 1;
+    endfunction
+
     function bit commit_memory_effect(rm_ls_program_item_t item,
                                       rm_memory_effect_kind_e source_kind,
                                       bit [127:0] data,
@@ -1050,6 +1087,7 @@ class rm_ls_model_t;
         for (int unsigned i = 0; i < item.size_bytes; i++) begin
             expected_store_valid[item.pa_by_byte[i]] = 1'b1;
             expected_store_byte[item.pa_by_byte[i]] = data[(i * 8) +: 8];
+            if (vector_writer_uid.num()!=0) vector_writer_uid.delete(item.pa_by_byte[i]);
         end
         effect_entry = new();
         effect_entry.capture_effect(item, source_kind, data, byte_mask);
@@ -1686,6 +1724,7 @@ class rm_ls_model_t;
         end
         rec.expected_data = expected_wb[63:0];
         rec.actual_data = actual_wb[63:0];
+        rec.atomic_actual_high = actual_wb[127:64];
         history.push_back(rec);
         return rec.compare_pass;
     endfunction

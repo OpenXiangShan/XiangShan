@@ -35,6 +35,7 @@ module top_tb;
     `RST_GEN(tc_if.rst_n,100)
 
     `include "../tb/dut_inst.sv"
+    `include "../tb/vector_merge_observer_connect.sv"
     `include "../env/fcov/vector_unit_stride/memblock_rtl_fcov_bind.sv"
     `include "../env/fcov/load_unit/memblock_ldu_scalar_fcov_bind.sv"
     `include "../env/fcov/store_unit/memblock_storeunit_scalar_fcov_bind.sv"
@@ -58,6 +59,8 @@ module top_tb;
         repeat (2) @(posedge clk);
         memblock_sync_pkg::reset_backend_done = 1'b1;
     end
+
+    `include "../tb/common_observer.svh"
 
     initial begin
        run_test();

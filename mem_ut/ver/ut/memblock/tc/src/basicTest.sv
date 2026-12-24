@@ -19,7 +19,10 @@ class basicTest extends tcnt_test_base ;
       endfunction:new
 
       function bit vseq_starts_l2tlb(input string vseq_name);
-          return vseq_name == "memblock_l2tlb_routed_ppn_vseq" ||
+          return (vseq_name inside {"memblock_vector_rm_actual_directed_vseq","memblock_vector_rm_redirect_compare_vseq",
+                  "memblock_vector_writeback_smoke_vseq","memblock_vector_fof_truncate_vseq",
+                  "memblock_vector_redirect_smoke_vseq","memblock_vector_redirect_self_smoke_vseq","memblock_vector_redirect_partial_smoke_vseq"}) ||
+                  vseq_name == "memblock_l2tlb_routed_ppn_vseq" ||
                  vseq_name == "memblock_dispatch_real_smoke_vseq" ||
                  vseq_name == "memblock_dispatch_real_cbo_directed_vseq" ||
                  vseq_name == "memblock_lsq_addr_wait_line_vseq" ||
@@ -87,6 +90,8 @@ class basicTest extends tcnt_test_base ;
       function bit vseq_supports_control_worker_topology(input string vseq_name);
           return vseq_name == "memblock_virtualization_framework_selftest_vseq" ||
                  vseq_name == "memblock_csr_mapping_transport_negative_vseq" ||
+                 vseq_name == "memblock_vector_rm_actual_directed_vseq" ||
+                 vseq_name == "memblock_vector_rm_redirect_compare_vseq" ||
                  vseq_name == "memblock_dispatch_real_smoke_vseq" ||
                  vseq_name == "memblock_dispatch_real_cbo_directed_vseq" ||
                  vseq_name == "memblock_dispatch_real_cbo_fault_cold_vseq" ||
@@ -109,7 +114,10 @@ class basicTest extends tcnt_test_base ;
       // CSR/Fence agent 的 main_phase default sequence 必须换成无 producer 基类，
       // 否则旧 default sequence 会在同一个 sequencer 上插入随机 CSR 或 SFence。
       function bit vseq_owns_static_mmu_csr(input string vseq_name);
-          return (vseq_name == "memblock_l2tlb_routed_ppn_vseq" ||
+          return ((vseq_name inside {"memblock_vector_rm_actual_directed_vseq","memblock_vector_rm_redirect_compare_vseq",
+                  "memblock_vector_writeback_smoke_vseq","memblock_vector_fof_truncate_vseq",
+                  "memblock_vector_redirect_smoke_vseq","memblock_vector_redirect_self_smoke_vseq","memblock_vector_redirect_partial_smoke_vseq"}) ||
+                  vseq_name == "memblock_l2tlb_routed_ppn_vseq" ||
                   vseq_name == "memblock_dispatch_real_smoke_vseq" ||
                   vseq_name == "memblock_dispatch_real_cbo_directed_vseq" ||
                   vseq_name == "memblock_lsq_addr_wait_line_vseq" ||
@@ -258,6 +266,73 @@ class basicTest extends tcnt_test_base ;
                     "default_sequence",
                     tcnt_default_sequence_base#(fence_agent_agent_xaction)::type_id::get());
             end
+            if (get_type_name()=="basicTest" && main_vseq_name=="memblock_dispatch_real_smoke_vseq" &&
+                seq_csr_common::vector_generation_enabled()) begin
+                // 双 RM 混合入口复用主回归的 STA 保持、重发选路和逐请求等待检查。
+                if (seq_csr_common::get_op_class_int_load_wt() != 0 ||
+                    seq_csr_common::get_op_class_fp_load_wt() != 0 ||
+                    seq_csr_common::get_op_class_store_wt() != 0 ||
+                    seq_csr_common::get_op_class_prefetch_wt() != 0 ||
+                    seq_csr_common::get_op_class_amo_wt() != 0 ||
+                    seq_csr_common::get_op_class_cbo_wt() != 0)
+                    uvm_factory::get().set_type_override_by_type(
+                        memblock_issue_dispatch_base_sequence::get_type(),
+                        memblock_mixed_issue_dispatch_base_sequence::get_type());
+                uvm_config_db#(bit)::set(this,"env.u_vector_merge_observer","capture_enabled",1);
+                real_smoke_cfg.u_io_mem_to_ooo_vec_wb_agent_agent_cfg.mon_sw=tcnt_dec_base::ON;
+            end
+            if(main_vseq_name inside {"memblock_vector_rm_actual_directed_vseq","memblock_vector_rm_redirect_compare_vseq",
+                "memblock_vector_writeback_smoke_vseq","memblock_vector_fof_truncate_vseq",
+                "memblock_vector_redirect_smoke_vseq","memblock_vector_redirect_self_smoke_vseq","memblock_vector_redirect_partial_smoke_vseq"}) begin
+                uvm_config_db#(bit)::set(this,"env.u_vector_merge_observer","capture_enabled",1);
+                // 这些向量专项不运行标量 RM；只影响当前 test 工厂。
+                uvm_factory::get().set_type_override_by_name("memblock_rm","memblock_vector_port_rm");
+                real_smoke_cfg.u_io_mem_to_ooo_ctrl_agent_agent_cfg.mon_sw=tcnt_dec_base::ON;
+                real_smoke_cfg.u_io_mem_to_ooo_vec_wb_agent_agent_cfg.mon_sw=tcnt_dec_base::ON;
+                real_smoke_cfg.u_io_mem_to_ooo_int_wb_agent_agent_cfg.mon_sw=tcnt_dec_base::OFF;
+                real_smoke_cfg.u_io_mem_to_ooo_iq_feedback_agent_agent_cfg.mon_sw=tcnt_dec_base::ON;
+                real_smoke_cfg.u_io_mem_to_ooo_wakeup_agent_agent_cfg.mon_sw=tcnt_dec_base::OFF;
+                uvm_config_db#(uvm_object_wrapper)::set(this,"env.u_backendToTopBypass_agent_agent.sqr.main_phase",
+                    "default_sequence",tcnt_default_sequence_base#(backendToTopBypass_agent_agent_xaction)::type_id::get());
+                uvm_config_db#(uvm_object_wrapper)::set(this,"env.u_fence_agent_agent.sqr.main_phase",
+                    "default_sequence",tcnt_default_sequence_base#(fence_agent_agent_xaction)::type_id::get());
+                uvm_config_db#(uvm_object_wrapper)::set(this,"env.u_csr_ctrl_agent_agent.sqr.main_phase",
+                    "default_sequence",tcnt_default_sequence_base#(csr_ctrl_agent_agent_xaction)::type_id::get());
+                uvm_config_db#(uvm_object_wrapper)::set(this,"env.u_lsqcommit_agent_agent.sqr.main_phase",
+                    "default_sequence",tcnt_default_sequence_base#(lsqcommit_agent_agent_xaction)::type_id::get());
+                uvm_config_db#(uvm_object_wrapper)::set(this,"env.u_lsqenq_agent_agent.sqr.main_phase",
+                    "default_sequence",tcnt_default_sequence_base#(lsqenq_agent_agent_xaction)::type_id::get());
+                uvm_config_db#(uvm_object_wrapper)::set(this,"env.u_lintsissue_agent_agent.sqr.main_phase",
+                    "default_sequence",tcnt_default_sequence_base#(lintsissue_agent_agent_xaction)::type_id::get());
+                uvm_config_db#(uvm_object_wrapper)::set(this,"env.u_vecissue_agent_agent.sqr.main_phase",
+                    "default_sequence",tcnt_default_sequence_base#(vecissue_agent_agent_xaction)::type_id::get());
+                uvm_config_db#(uvm_object_wrapper)::set(this,"env.u_redirect_agent_agent.sqr.main_phase",
+                    "default_sequence",tcnt_default_sequence_base#(redirect_agent_agent_xaction)::type_id::get());
+                uvm_config_db#(uvm_object_wrapper)::set(this,"env.u_sbuffer_agent_agent.sqr.main_phase",
+                    "default_sequence",tcnt_default_sequence_base#(sbuffer_agent_agent_xaction)::type_id::get());
+                uvm_config_db#(uvm_object_wrapper)::set(this,"env.u_dcache_agent_agent.sqr.main_phase",
+                    "default_sequence",tcnt_default_sequence_base#(dcache_agent_agent_xaction)::type_id::get());
+                uvm_config_db#(uvm_object_wrapper)::set(this,"env.u_int_sink_agent_agent.sqr.main_phase",
+                    "default_sequence",tcnt_default_sequence_base#(int_sink_agent_agent_xaction)::type_id::get());
+                uvm_config_db#(uvm_object_wrapper)::set(this,"env.u_L2tlb_agent_agent.sqr.main_phase",
+                    "default_sequence",tcnt_default_sequence_base#(L2tlb_agent_agent_xaction)::type_id::get());
+                uvm_config_db#(uvm_object_wrapper)::set(this,"env.u_itlb_agent_agent.sqr.main_phase",
+                    "default_sequence",tcnt_default_sequence_base#(itlb_agent_agent_xaction)::type_id::get());
+                uvm_config_db#(uvm_object_wrapper)::set(this,"env.u_prefetch_agent_agent.sqr.main_phase",
+                    "default_sequence",tcnt_default_sequence_base#(prefetch_agent_agent_xaction)::type_id::get());
+                uvm_config_db#(uvm_object_wrapper)::set(this,"env.u_io_mem_to_ooo_ctrl_agent_agent.sqr.main_phase",
+                    "default_sequence",tcnt_default_sequence_base#(io_mem_to_ooo_ctrl_agent_agent_xaction)::type_id::get());
+                uvm_config_db#(uvm_object_wrapper)::set(this,"env.u_io_mem_to_ooo_int_wb_agent_agent.sqr.main_phase",
+                    "default_sequence",tcnt_default_sequence_base#(io_mem_to_ooo_int_wb_agent_agent_xaction)::type_id::get());
+                uvm_config_db#(uvm_object_wrapper)::set(this,"env.u_io_mem_to_ooo_vec_wb_agent_agent.sqr.main_phase",
+                    "default_sequence",tcnt_default_sequence_base#(io_mem_to_ooo_vec_wb_agent_agent_xaction)::type_id::get());
+                uvm_config_db#(uvm_object_wrapper)::set(this,"env.u_io_mem_to_ooo_wakeup_agent_agent.sqr.main_phase",
+                    "default_sequence",tcnt_default_sequence_base#(io_mem_to_ooo_wakeup_agent_agent_xaction)::type_id::get());
+                uvm_config_db#(uvm_object_wrapper)::set(this,"env.u_io_mem_to_ooo_iq_feedback_agent_agent.sqr.main_phase",
+                    "default_sequence",tcnt_default_sequence_base#(io_mem_to_ooo_iq_feedback_agent_agent_xaction)::type_id::get());
+                uvm_config_db#(uvm_object_wrapper)::set(this,"env.u_other_ctrl_agent_agent.sqr.main_phase",
+                    "default_sequence",tcnt_default_sequence_base#(other_ctrl_agent_agent_xaction)::type_id::get());
+            end
             `uvm_info(get_type_name(),$sformatf("usr_test_vseq_name:%0s",main_vseq_name),UVM_LOW)
             main_vseq_wrapper = uvm_factory::get().find_wrapper_by_name(main_vseq_name);
             if (main_vseq_wrapper == null) begin
@@ -310,6 +385,9 @@ class basicTest extends tcnt_test_base ;
               "VSEQ_BODY",
               $sformatf("starting body on %0s", env.vsqr.get_full_name()),
               UVM_LOW);
+          if (get_type_name()=="basicTest" && main_vseq_name=="memblock_dispatch_real_smoke_vseq" &&
+              seq_csr_common::vector_generation_enabled())
+              env.vector_rm.enable_dual_comparison(env.rm);
           main_vseq.start(env.vsqr);
           main_vseq.uvm_report_info("VSEQ_BODY", "body completed", UVM_LOW);
           phase.drop_objection(this, "main virtual sequence completed");
@@ -366,7 +444,8 @@ class basicTest extends tcnt_test_base ;
 
       virtual function void connect_phase(uvm_phase phase);
          super.connect_phase(phase);
-         check_config_usage()      ;
+         // 此UVM方法只打印未读资源，不进行功能校验；常规回归不展开整张资源表。
+         if (uvm_top.get_report_verbosity_level() >= UVM_HIGH) check_config_usage();
       endfunction:connect_phase
 
       virtual task reset_phase(uvm_phase phase) ;
@@ -451,6 +530,7 @@ class basicTest extends tcnt_test_base ;
             rs = uvm_report_server::get_server();
             if(rs.get_severity_count(UVM_FATAL)+rs.get_severity_count(UVM_ERROR)== 0) begin
                  $display("--------------------TEST_PASS---------------------");
+                 if (uvm_top.get_report_verbosity_level() >= UVM_HIGH) begin
                  $display("          ||                  ||      ||          ");
                  $display("      ||||||||      |       |||||   |||||         ");
                  $display("        ||  ||     |||     |||  || |||  ||        ");
@@ -462,9 +542,11 @@ class basicTest extends tcnt_test_base ;
                  $display("        ||       |    ||   ||    | ||    |        ");
                  $display("        ||       |    ||   ||||||| |||||||        ");
                  $display("       ||||    ||||  ||||| ||||||  ||||||         ");
+                 end
             end
             else begin
                 $display("------------------ TSET_FAULT----------------------");
+                 if (uvm_top.get_report_verbosity_level() >= UVM_HIGH) begin
                 $display("       ++++++     ++     ++  ++   ++       ++++++  ");
                 $display("       ++++++     ++     ++  ++   ++       ++++++  ");
                 $display("       ++        ++++    ++  ++   ++         ++    ");
@@ -476,6 +558,7 @@ class basicTest extends tcnt_test_base ;
                 $display("       ++       ++  ++   ++  ++   ++         ++    ");
                 $display("       ++      ++    ++  ++++++   ++++++     ++    ");
                 $display("       ++      ++    ++   ++++    ++++++     ++    ");
+                 end
             end
       endfunction:report_phase
 endclass

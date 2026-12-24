@@ -44,6 +44,11 @@ typedef struct packed {
     memblock_uid_t       owner_uid;
     int unsigned         owner_dynamic_epoch;
     int unsigned         owner_issue_epoch;
+    // CMO 记录采样时可见的 STA owner，迟到故障的原发射归属由框架墓碑核验。
+    bit                  cmo_instance_valid;
+    memblock_sq_key_t    cmo_sq;
+    int unsigned         cmo_replay_seq;
+    int unsigned         cmo_instance_flush;
     int unsigned         sample_flush_epoch;
     longint unsigned     sample_seq;
     longint unsigned     sample_cycle;
@@ -628,6 +633,22 @@ class memblock_rm_dut_writeback_observer extends uvm_object;
                         record.owner_issue_epoch=owner_data.status_by_uid[owner_uid].load_issue_epoch;
                 end
             end
+            if (source_kind == RM_WB_SOURCE_STA && record.owner_valid) begin
+                owner_main=owner_data.get_main_transaction(record.owner_uid);
+                if (owner_main!=null && owner_main.op_class==MEMBLOCK_OP_CLASS_CBO) begin
+                    status_transaction owner;
+                    owner=owner_data.status_by_uid[record.owner_uid];
+                    record.owner_issue_epoch=owner.sta_issue_epoch;
+                    record.cmo_replay_seq=owner.replay_seq;
+                    record.cmo_sq='{flag:owner.sqIdx_flag,value:owner.sqIdx_value};
+                    record.cmo_instance_valid=owner.get_target_instance_flush_epoch(
+                        MEMBLOCK_ISSUE_TARGET_STA,record.cmo_instance_flush);
+                    if (!record.cmo_instance_valid && owner.active_instance_flush_epoch_valid) begin
+                        record.cmo_instance_valid=1;
+                        record.cmo_instance_flush=owner.active_instance_flush_epoch;
+                    end
+                end
+            end
             audit_cmo_sta0(record);
             audit_mmio_sta0(record);
             writeback_history_q.push_back(record);
@@ -637,7 +658,6 @@ class memblock_rm_dut_writeback_observer extends uvm_object;
                 if(record.lane==0) sta0_history_by_rob[{record.rob_flag, record.rob_value}].push_back(record);
                 // 新owner不能删掉RM尚未消费的旧owner证据；查询仍只遍历一个物理ROB的局部历史。
                 // 已消费记录由终态摘要承担后续审计，登记后从局部队列释放。
-                if(record.owner_valid) owner_main=owner_data.get_main_transaction(record.owner_uid);
                 if(record.owner_valid && owner_main!=null && owner_main.op_class==MEMBLOCK_OP_CLASS_CBO) begin
                     bit [MEMBLOCK_ROB_VALUE_W:0] cmo_key;
                     cmo_key={record.rob_flag,record.rob_value};
@@ -692,7 +712,7 @@ class memblock_rm_dut_writeback_observer extends uvm_object;
     // LDA record with the requested ROB key. Payload X values are retained so
     // the RM reports a value mismatch rather than a missing writeback.
     // 抽象职责：选择CMO原始最终STA；两lane共同查重，只有独立前置fault才可用STA1。
-    // 保留原flush相等选择；其后唯一有完整终态来源的STA0 normal是尾拍，不是第二次提交。
+    // 先对同一动态实例的两路写回查重，再核对发射身份与全局代区间。
     function bit read_cmo_sta_by_rob(input memblock_rob_key_t rob_key,
         input int unsigned flush_epoch,input memblock_uid_t uid,input int unsigned dynamic_epoch,
         output writeback_record_t record,output bit duplicate);
@@ -721,15 +741,20 @@ class memblock_rm_dut_writeback_observer extends uvm_object;
                 tail_count++; if(tail_count>1) duplicate=1; continue;
             end
             if(!candidate.owner_valid) continue; // 无归属且不合法的尾拍在终态登记时由原审计报错。
-            if(match_count==0) begin
-                if(candidate.sample_flush_epoch!=flush_epoch) continue;
-                record=candidate;
-            end
+            if(match_count==0) record=candidate;
             // 已选到最终记录后，其他同owner写回不能凭不同全局标签逃过重复检查。
             match_count++;
         end
         duplicate |= match_count>1;
         if(duplicate || match_count!=1) return 0;
+        // 年轻 redirect 可推进全局代。存活的老 CMO 仍须匹配当拍冻结的发射身份。
+        if(!record.cmo_instance_valid || record.cmo_instance_flush!=flush_epoch ||
+           record.sample_flush_epoch<flush_epoch ||
+           record.sample_flush_epoch>memblock_sync_pkg::dispatch_flush_epoch ||
+           record.owner_issue_epoch!=status_v.sta_issue_epoch ||
+           record.cmo_replay_seq!=status_v.replay_seq ||
+           record.cmo_sq!=memblock_sq_key_t'{flag:status_v.sqIdx_flag,value:status_v.sqIdx_value})
+            return 0;
         // 错lane仍作为actual交核心报错，不从候选集合删掉以掩盖重复。
         // 独立preaccess资格由调用者及核心校验，查询不按期望异常修改actual。
         return 1;

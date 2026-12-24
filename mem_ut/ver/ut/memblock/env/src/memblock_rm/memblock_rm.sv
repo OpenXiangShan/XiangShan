@@ -33,6 +33,11 @@ class rm_commit_reference;
     memblock_commit_event_t event_item;
     memblock_rm_readonly_api::main_transaction_view_t main_view;
     memblock_rm_readonly_api::status_view_t status_view;
+    // 两侧进度独立，提交记录持有已核对的向量最终字节直到标量游标消费。
+    longint unsigned table_generation, memory_generation;
+    typedef enum bit [1:0] { VECTOR_WAIT, VECTOR_READY, VECTOR_FAILED } vector_state_e;
+    vector_state_e vector_state = VECTOR_WAIT;
+    rm_vector_writes_t vector_writes;
     rm_ls_program_item_t full_item;
     rm_ls_program_item_t prefix_item;
     bit full_valid, prefix_valid;
@@ -55,6 +60,40 @@ class memblock_rm  extends tcnt_rm_base #(.seq_item_t(memblock_common_xaction));
     // 提供事实；RM 不持有、修改或推进任一框架 owner。
     rm_ls_model_t ls_model;
     rm_commit_reference commit_reference_by_uid[memblock_uid_t];
+    // 联合入口在第一笔提交前启用，按表代次和执行实例逐笔对账。
+    bit dual_enabled;
+    int unsigned vector_pending, vector_consumed, vector_bytes, scalar_compared;
+
+    // 参考计算与实际比较分开。只有完整、同代的参考结果才能更新标量侧。
+    function void publish_vector_reference(input memblock_rm_readonly_api::vector_instance_view_t inst,
+        input longint unsigned reset_epoch, memory_generation, commit_sample,
+        input bit is_store, success, const ref rm_vector_writes_t writes);
+        rm_commit_reference reference;
+        if (!dual_enabled || !inst.valid || !commit_reference_by_uid.exists(inst.uid)) begin
+            `uvm_fatal("RM_DUAL", $sformatf("向量参考结果缺少提交记录 uid=%0d",inst.uid))
+            return;
+        end
+        reference=commit_reference_by_uid[inst.uid];
+        if (reference.vector_state!=rm_commit_reference::VECTOR_WAIT || !reference.full_valid ||
+            reference.main_view.op_class!=(is_store ? MEMBLOCK_OP_CLASS_V_STORE : MEMBLOCK_OP_CLASS_V_LOAD) ||
+            reference.table_generation!=inst.table_generation ||
+            reference.memory_generation!=memory_generation ||
+            reference.event_item.reset_epoch!=reset_epoch ||
+            reference.event_item.commit_sample!=commit_sample ||
+            reference.event_item.dynamic_epoch!=inst.dynamic_epoch ||
+            reference.event_item.rob_key!=inst.rob_key ||
+            ((!is_store || !success) && writes.num()!=0)) begin
+            `uvm_fatal("RM_DUAL",$sformatf("重复发布或提交身份不符 uid=%0d",inst.uid))
+            return;
+        end
+        if (!success) begin
+            reference.vector_state=rm_commit_reference::VECTOR_FAILED;
+            return;
+        end
+        reference.vector_writes=writes;
+        reference.vector_state=rm_commit_reference::VECTOR_READY;
+    endfunction
+
     // 中文注释：仅当前提交比较暂存已选MMIO原始记录和冻结C/reset；
     // capture在独立异常比较通过后写入，成功登记只读此值，消费/初始化reset后删除，不重选status WB。
     typedef struct packed {
@@ -67,7 +106,7 @@ class memblock_rm  extends tcnt_rm_base #(.seq_item_t(memblock_common_xaction));
     longint unsigned observer_program_reset_epoch;
     int unsigned observer_check_store_dynamic_epoch;
     extern function bit observer_ensure_program_initialized();
-    extern function void observer_on_commit(input memblock_commit_event_t event_item);
+    extern virtual function void observer_on_commit(input memblock_commit_event_t event_item);
     extern function bit observer_capture_reference_candidate(
         memblock_rm_readonly_api::main_transaction_view_t main_view,
         memblock_rm_readonly_api::status_view_t status_view,
@@ -141,6 +180,9 @@ class memblock_rm  extends tcnt_rm_base #(.seq_item_t(memblock_common_xaction));
 
     extern         function      new(string name , uvm_component parent);
     extern         function void build_phase(uvm_phase phase);
+    `include "rm_dual_coverage.svh"
+    `include "rm_dual_uncache.svh"
+    `include "rm_dual_special.svh"
     extern function void check_phase(uvm_phase phase);
     extern virtual task run_phase(uvm_phase phase);
     extern virtual task main_phase(uvm_phase phase);
@@ -314,6 +356,11 @@ function void memblock_rm::observer_on_commit(input memblock_commit_event_t even
     end
     if (commit_reference_by_uid.exists(event_item.uid)) begin
         reference=commit_reference_by_uid[event_item.uid];
+        if (dual_enabled && reference.main_view.op_class inside
+            {MEMBLOCK_OP_CLASS_V_LOAD,MEMBLOCK_OP_CLASS_V_STORE}) begin
+            `uvm_error("RM_DUAL",$sformatf("向量提交重复通知 uid=%0d",event_item.uid))
+            return;
+        end
         if (reference.event_item.rob_key!=event_item.rob_key ||
             reference.event_item.dynamic_epoch!=event_item.dynamic_epoch ||
             reference.event_item.reset_epoch!=event_item.reset_epoch)
@@ -334,6 +381,7 @@ function void memblock_rm::observer_on_commit(input memblock_commit_event_t even
         reference.full_error_text="提交事件与当前主表/执行身份不一致";
         commit_reference_by_uid[event_item.uid]=reference;return;
     end
+    if (dual_enabled) dual_capture_identity(event_item, reference.main_view.op_class);
     if (reference.main_view.check_store &&
         (event_item.checkpoint==null || !event_item.checkpoint.complete ||
          event_item.checkpoint.uid!=event_item.uid || event_item.checkpoint.rob_key!=event_item.rob_key ||
@@ -344,6 +392,25 @@ function void memblock_rm::observer_on_commit(input memblock_commit_event_t even
         reference.full_error=RM_LS_ERR_MAIN_NOT_READY;
         reference.full_error_text="CHECK_STORE提交事件快照身份不一致";
         commit_reference_by_uid[event_item.uid]=reference;return;
+    end
+    if (dual_enabled && reference.main_view.op_class inside
+        {MEMBLOCK_OP_CLASS_V_LOAD,MEMBLOCK_OP_CLASS_V_STORE}) begin
+        memblock_rm_readonly_api::vector_catalog_view_t catalog;
+        if (event_item.uid<ls_model.current_uid) begin
+            `uvm_error("RM_DUAL",$sformatf("已消费的向量再次提交 uid=%0d",event_item.uid))
+            return;
+        end
+        if (!ro.try_read_vector_catalog_for_rm(catalog) || !catalog.published ||
+            event_item.kind==MEMBLOCK_COMMIT_CONTROL || vector_pending>=256) begin
+            `uvm_fatal("RM_DUAL","向量提交缺少有效主表、类型错误或待消费记录超限")
+            return;
+        end
+        reference.table_generation=catalog.generation;
+        reference.memory_generation=mem_access_base_sequence::shared_mem_generation;
+        reference.full_valid=1;
+        commit_reference_by_uid[event_item.uid]=reference;
+        vector_pending++;
+        return;
     end
     saved_error=ls_model.last_error;saved_text=ls_model.last_error_text;
     saved_error_count=ls_model.error_count;
@@ -374,6 +441,11 @@ function void memblock_rm::observer_on_commit(input memblock_commit_event_t even
     end
     ls_model.last_error=saved_error;ls_model.last_error_text=saved_text;
     ls_model.error_count=saved_error_count;
+    if (dual_enabled) begin
+        if (reference.main_view.op_class inside {MEMBLOCK_OP_CLASS_AMO,MEMBLOCK_OP_CLASS_CBO})
+            register_dual_special(reference);
+        else dual_register_uncache(reference);
+    end
     commit_reference_by_uid[event_item.uid]=reference;
 endfunction
 
@@ -623,6 +695,7 @@ function bit memblock_rm::observer_capture_cmo_actual(
     rm_cmo_completion_actual_t actual;
     string detail;
     bit duplicate;
+    rm_commit_reference reference;
     ro=memblock_rm_readonly_api::get();
     if(!ro.read_dut_cmo_writeback_for_rm(item.uid,
         '{flag:main_view.rob_idx_flag,value:main_view.rob_idx_value},
@@ -634,7 +707,22 @@ function bit memblock_rm::observer_capture_cmo_actual(
             $sformatf("uid=%0d 缺少当前owner/epoch唯一最终STA",item.uid));
         observer_pending_evidence=1; return 0;
     end
-    // STA接口没有replayInst字段；最终性由实际STA0与owner/终态证明。
+    // 用提交当拍的冻结证据核对第一笔完成。RM 消费延迟不能移动提交边界。
+    if(commit_reference_by_uid.exists(item.uid)) reference=commit_reference_by_uid[item.uid];
+    if(reference==null || reference.event_item.uid!=item.uid ||
+       reference.event_item.rob_key!=memblock_rob_key_t'{flag:wb.rob_flag,value:wb.rob_value} ||
+       reference.event_item.dynamic_epoch!=item.dynamic_epoch ||
+       reference.event_item.sta_issue_epoch!=wb.owner_issue_epoch ||
+       reference.event_item.replay_seq!=wb.cmo_replay_seq ||
+       reference.event_item.reset_epoch!=observer_program_reset_epoch ||
+       reference.event_item.reset_epoch!=memblock_sync_pkg::get_l2tlb_current_reset_epoch() ||
+       wb.cmo_sq!=memblock_sq_key_t'{flag:item.sq_flag,value:item.sq_value} ||
+       wb.sample_seq==0 || wb.sample_seq>reference.event_item.commit_sample) begin
+        ls_model.set_error(RM_LS_ERR_EXCEPTION_MISMATCH,
+            $sformatf("uid=%0d CMO最终STA与冻结提交身份或采样边界不符，WB=%0d",item.uid,wb.sample_seq));
+        return 0;
+    end
+    // STA接口没有replayInst字段；最终性由实际STA与owner/终态证明。
     if(!ro.read_status_for_rm(item.uid,status_v) || !wb.exception_valid) begin
         ls_model.set_error(RM_LS_ERR_CMO_ACTUAL_NOT_READY,"CMO STA最终属性不完整"); return 0;
     end
@@ -678,6 +766,12 @@ function void memblock_rm::check_phase(uvm_phase phase);
     dcachectrl.final_check();
 `endif
     void'(cmo_requests.check_drained());
+    if (dual_enabled) begin
+        if (vector_pending!=0 || !ls_model.configured || ls_model.consumed_commit_count!=observer_main_count)
+            `uvm_error("RM_DUAL","联合提交仍有未消费记录")
+        `uvm_info("RM_DUAL_SUMMARY",$sformatf("scalar_compared=%0d vector_consumed=%0d vector_bytes=%0d pending=%0d cursor=%0d/%0d",
+            scalar_compared,vector_consumed,vector_bytes,vector_pending,ls_model.current_uid,observer_main_count),UVM_NONE)
+    end
     if(ls_model.configured && ls_model.current_uid!=observer_main_count)
         `uvm_error("RM_PROGRAM_NOT_DRAINED",
             $sformatf("RM仍有未比较指令 current=%0d count=%0d",ls_model.current_uid,observer_main_count))
@@ -723,7 +817,8 @@ function void memblock_rm::observer_check_pmm_arch_reference(rm_ls_program_item_
         if(item.expected_dcache_denied) implementation_exception[5]=0;
     end
     cmd=store_access ? PMA_PMP_CMD_WRITE : item.hlvx ? PMA_PMP_CMD_READ_EXEC : PMA_PMP_CMD_READ;
-    model_enabled=seq_csr_common::get_pma_pmp_model_en();
+    model_enabled=seq_csr_common::get_pma_pmp_model_en() ||
+                  item.kind inside {RM_LS_KIND_LOAD, RM_LS_KIND_STORE};
     reference_exception=0;reference_cacheable=1;reference_mmio=model_enabled;
     reference_uncache=0;all_pbmt_pma=1;first_pbmt=0;first_pa=0;
     pma_fault=0;first_mmio=0;first_pma_fault=0;pa_mismatch=0;reference_loaded=0;
@@ -1235,9 +1330,11 @@ function bit memblock_rm::observer_capture_reference_candidate(
     bit [1:0] first_effective_pbmt;
     bit first_effective_pbmt_valid;
     bit misaligned;
+    bit atomic_misaligned;
     bit misaligned_maps_to_access_fault;
     bit all_bytes_pma_pbmt;
     bit all_bytes_pma_mmio;
+    bit check_physical_permissions;
     bit all_bytes_normal_cacheable;
     memblock_rm_readonly_api::pma_pmp_af_view_for_rm_t byte_pma_pmp_view;
     bit store_access;
@@ -1513,7 +1610,13 @@ function bit memblock_rm::observer_capture_reference_candidate(
                    (item.kind == RM_LS_KIND_ATOMIC &&
                     item.atomic_kind != RM_ATOMIC_LR);
     exception_store_access = cmo_access || store_access;
+    // 双 RM 的 AMO/CBO 与普通标量共用首发绑定的物理权限表。
+    check_physical_permissions = seq_csr_common::get_pma_pmp_model_en() ||
+                                 item.kind inside {RM_LS_KIND_LOAD, RM_LS_KIND_STORE} ||
+                                 (dual_enabled && item.kind inside {RM_LS_KIND_ATOMIC, RM_LS_KIND_CMO});
     misaligned = (item.computed_vaddr & (item.size_bytes - 1)) != 0;
+    // 非对齐原子访问在首地址终止，分页与 Bare 共用同一判断。
+    atomic_misaligned = item.kind == RM_LS_KIND_ATOMIC && misaligned;
     if (item.kind == RM_LS_KIND_ATOMIC) begin
         pma_pmp_cmd = item.atomic_kind == RM_ATOMIC_LR ?
                       PMA_PMP_CMD_ATOM_READ : PMA_PMP_CMD_ATOM_WRITE;
@@ -1543,7 +1646,7 @@ function bit memblock_rm::observer_capture_reference_candidate(
     first_vpn = item.request_vaddr[63:12];
     cached_vpn=first_vpn;cached_page=!bare_identity;
     if (bare_identity) begin
-        if (!item.set_bare_identity_geometry(bad_byte_index)) begin
+        if (!item.set_bare_identity_geometry(bad_byte_index, atomic_misaligned)) begin
             ls_model.set_error(RM_LS_ERR_BARE_PA_OUT_OF_RANGE,
                                $sformatf("uid %0d Bare identity byte %0d VA 0x%0h exceeds 48-bit PA domain or wraps",
                                          item.uid, bad_byte_index,
@@ -1625,7 +1728,7 @@ function bit memblock_rm::observer_capture_reference_candidate(
                 misaligned_maps_to_access_fault =
                     misaligned && effective_pbmt == 2'd2;
                 dut_stops_after_first_page =
-                    (item.kind == RM_LS_KIND_ATOMIC && misaligned) ||
+                    atomic_misaligned ||
                     observer_should_expect_addr_misaligned(
                         misaligned, store_access, tlb_context,
                         all_bytes_pma_pbmt);
@@ -1695,8 +1798,8 @@ function bit memblock_rm::observer_capture_reference_candidate(
                 item.pa_by_byte[byte_index] = {final_ppn, byte_va[11:0]};
                 item.pa_valid_mask[byte_index] = 1'b1;
             end
-            if (byte_index == 0 && misaligned &&
-                seq_csr_common::get_pma_pmp_model_en() &&
+            if (byte_index == 0 && misaligned && !atomic_misaligned &&
+                check_physical_permissions &&
                 !stage_one_fault && !stage_two_fault &&
                 !translation_access_fault && item.pa_valid_mask[0]) begin
                 byte_pma_pmp_view = '{default:'0};
@@ -1758,7 +1861,7 @@ function bit memblock_rm::observer_capture_reference_candidate(
     // fault 后 DUT 的后续 PMP/PMA response 不具备架构确定性，不能从模型补写 AF。
     if (!translation_access_fault && !stage_one_fault && !stage_two_fault &&
         item.pa_valid_mask == required_pa_mask &&
-        seq_csr_common::get_pma_pmp_model_en()) begin
+        check_physical_permissions && !atomic_misaligned) begin
         if (!ro.read_pma_pmp_af_for_rm(
                 item.uid,
                 item.dynamic_epoch,
@@ -1782,7 +1885,7 @@ function bit memblock_rm::observer_capture_reference_candidate(
         item.expected_pma_cache_path_fault = pma_pmp_view.pma_cache_path_fault;
         pma_pmp_access_fault = store_access ? pma_pmp_view.st_access_fault :
                                                (pma_pmp_view.ld_access_fault || (item.hlvx && pma_pmp_view.instr_access_fault));
-        // 只有 model 开启、完整尺寸 view 已决且当前 command 无基础 AF 时，
+        // 只有完整尺寸 view 已决且当前 command 无基础 AF 时，
         // 才允许逐 byte 证明整笔 PMA MMIO。READ command 下 st_access_fault
         // 固定为 0，不代表额外要求 Load 具备写权限。
         all_bytes_pma_mmio = all_bytes_pma_pbmt &&
@@ -1839,7 +1942,7 @@ function bit memblock_rm::observer_capture_reference_candidate(
         // 此处不把 C=0/MMIO 分类或未知 fact 猜测成异常，保留模型诊断字段即可。
     end
     if (prefix_only && item.split_prefix_bytes!=0 &&
-        seq_csr_common::get_pma_pmp_model_en()) begin
+        check_physical_permissions) begin
         all_bytes_normal_cacheable=1;
         for (int unsigned prefix_index=0;prefix_index<item.split_prefix_bytes;prefix_index++) begin
             byte_pma_pmp_view='0;
@@ -1875,27 +1978,14 @@ function bit memblock_rm::observer_capture_reference_candidate(
             end
         end
     if (item.kind == RM_LS_KIND_ATOMIC) begin
-        bit [23:0] atomic_exception;
-        atomic_exception = '0;
-        if (translation_access_fault)
-            atomic_exception[store_access ? 7 : 5] = 1'b1;
-        if (stage_one_fault)
-            atomic_exception[store_access ? 15 : 13] = 1'b1;
-        if (stage_two_fault)
-            atomic_exception[store_access ? 23 : 21] = 1'b1;
-        if (!translation_access_fault && !stage_one_fault && !stage_two_fault) begin
-            if (pma_pmp_access_fault || item.expected_pma_atomic_fault ||
-                !all_bytes_pma_pbmt || all_bytes_pma_mmio ||
-                first_byte_is_pma_mmio || misaligned_maps_to_access_fault) begin
-                atomic_exception[store_access ? 7 : 5] = 1'b1;
-            end else if (misaligned) begin
-                atomic_exception[store_access ? 6 : 4] = 1'b1;
-            end else if (seq_csr_common::get_pma_pmp_model_en() &&
-                         !all_bytes_normal_cacheable) begin
-                atomic_exception[store_access ? 7 : 5] = 1'b1;
-            end
-        end
-        item.expected_exception = atomic_exception;
+        bit physical_af;
+        physical_af = pma_pmp_access_fault || item.expected_pma_atomic_fault ||
+                      !all_bytes_pma_pbmt || all_bytes_pma_mmio ||
+                      first_byte_is_pma_mmio || misaligned_maps_to_access_fault ||
+                      (check_physical_permissions && !all_bytes_normal_cacheable);
+        item.expected_exception = rm_ls_atomic_exception(
+            store_access, misaligned, translation_access_fault,
+            stage_one_fault, stage_two_fault, physical_af);
     end
     if (!prefix_only && item.expected_exception == '0 &&
         item.pa_valid_mask != required_pa_mask) begin
@@ -1908,7 +1998,7 @@ function bit memblock_rm::observer_capture_reference_candidate(
         observer_compute_guest_fault_address(item,tlb_context,fault_entry,fault_request_va);
     item.translation_valid = 1'b1;
     item.all_pma_mmio = all_bytes_pma_mmio;
-    if (!seq_csr_common::get_pma_pmp_model_en())
+    if (!check_physical_permissions)
         all_bytes_normal_cacheable = all_bytes_pma_pbmt;
     // PMA normal-cacheable只描述底层物理区域；PBMT-NC/IO会覆盖该属性并把
     // 实际访问路由到Uncache。这里冻结最终有效路径，避免合法NC Load同时
@@ -2091,6 +2181,16 @@ function bit memblock_rm::observer_apply_load_d_error_expectation(
         if (!proven) begin
             ls_model.set_error(RM_LS_ERR_D_ERROR_NOT_READY,
                 $sformatf("uid=%0d DCache消费来源缺失：%s",item.uid,detail)); return 0;
+        end
+        if (expected_af || expected_he) begin
+            bit [63:0] fault_va;
+            if (!dcache_errors.resolve_split_fault_va(item,access_sample,fault_va)) begin
+                ls_model.set_error(RM_LS_ERR_D_ERROR_NOT_READY,
+                    $sformatf("uid=%0d epoch=%0d 同页Load分段异常地址证据不完整 VA=%h size=%0d sample=%0d",
+                              item.uid,item.dynamic_epoch,item.effective_fullva,item.size_bytes,access_sample));
+                return 0;
+            end
+            item.expected_vaddr=fault_va;
         end
         // Load各独立输入分别denied优先后合并，允许不同来源的AF与HE同时存在。
         item.expected_dcache_denied=expected_af;
@@ -2677,7 +2777,7 @@ function bit memblock_rm::observer_process_current_commit();
     memblock_rm_readonly_api::main_transaction_view_t main_view;
     rm_ls_program_item_t item;
     rm_ls_rob_key_t commit_rob;
-    int unsigned uid_before;
+    int unsigned uid_before, store_count_before;
     bit compare_result;
     bit check_complete;
     bit check_result;
@@ -2747,6 +2847,38 @@ function bit memblock_rm::observer_process_current_commit();
             observer_mismatch_reported = 1'b1;
         end
         return 1'b0;
+    end
+    // 向量异常由向量端正式检查。标量游标等同一实例的结果，再一次性应用有效字节。
+    if (dual_enabled && main_view.op_class inside {MEMBLOCK_OP_CLASS_V_LOAD,MEMBLOCK_OP_CLASS_V_STORE}) begin
+        rm_commit_reference reference;
+        memblock_rm_readonly_api::vector_catalog_view_t catalog;
+        reference=commit_reference_by_uid[main_view.uid];
+        if (!reference.full_valid || !ro.try_read_vector_catalog_for_rm(catalog) ||
+            !catalog.published || reference.table_generation!=catalog.generation ||
+            reference.memory_generation!=mem_access_base_sequence::shared_mem_generation ||
+            reference.event_item.dynamic_epoch!=status_view.dynamic_epoch ||
+            reference.event_item.reset_epoch!=observer_program_reset_epoch ||
+            reference.event_item.rob_key!={main_view.rob_idx_flag,main_view.rob_idx_value}) begin
+            observer_mismatch_reported=1;
+            `uvm_error("RM_DUAL",$sformatf("向量提交身份失效 uid=%0d",main_view.uid))
+            return 0;
+        end
+        if (reference.vector_state==rm_commit_reference::VECTOR_FAILED) begin
+            observer_mismatch_reported=1;
+            `uvm_error("RM_DUAL",$sformatf("向量参考计算失败，停止消费 uid=%0d",main_view.uid))
+            return 0;
+        end
+        if (reference.vector_state!=rm_commit_reference::VECTOR_READY) return 0;
+        if (!ls_model.consume_vector_commit(main_view.uid,reference.vector_writes)) begin
+            `uvm_fatal("RM_DUAL","标量参考游标与向量记录顺序冲突")
+            return 0;
+        end
+        vector_consumed++;
+        vector_pending--;
+        vector_bytes+=reference.vector_writes.num();
+        commit_reference_by_uid.delete(main_view.uid);
+        dcache_errors.release_completed_owner(main_view.uid,status_view.dynamic_epoch);
+        return 1;
     end
     if (!observer_trace_main_emitted.exists(main_view.uid)) begin
         `uvm_info("RM_LS_TRACE_MAIN",
@@ -2884,6 +3016,8 @@ function bit memblock_rm::observer_process_current_commit();
     commit_rob.flag = status_view.rob_idx_flag;
     commit_rob.value = status_view.rob_idx_value;
     uid_before = ls_model.current_uid;
+    if (dual_enabled && item.kind inside {RM_LS_KIND_STORE,RM_LS_KIND_ATOMIC,RM_LS_KIND_CMO})
+        store_count_before=ls_model.expected_store_entry_count();
     compare_result = ls_model.commit(commit_rob, status_view.exception_vec);
     if (!compare_result && ls_model.current_uid == uid_before) begin
         if (!observer_mismatch_reported) begin
@@ -2929,6 +3063,16 @@ function bit memblock_rm::observer_process_current_commit();
         if(item.kind==RM_LS_KIND_CMO && item.cmo_pre_access_exception==0 &&
            item.cmo_path!=RM_CMO_PATH_UNCACHE_ZERO)
             cmo_requests.mark_consumed(item);
+    end
+    if (dual_enabled && compare_result && item.kind inside {RM_LS_KIND_ATOMIC,RM_LS_KIND_CMO}) begin
+        if (!publish_dual_special(item,store_count_before)) begin
+            `uvm_error("RM_DUAL_SPECIAL",$sformatf("AMO/CBO 参考效果与提交材料冲突 uid=%0d",item.uid))
+            return 0;
+        end
+    end else if (dual_enabled && compare_result && item.kind inside {RM_LS_KIND_LOAD,RM_LS_KIND_STORE}) begin
+        scalar_compared++;
+        dual_scalar_result(item, main_view);
+        dual_publish_uncache(item,store_count_before);
     end
     observer_trace_commit_result(item, status_view, compare_result);
     if (!compare_result) `uvm_error("RM_LS_COMPARE", ls_model.last_error_text)
@@ -3084,6 +3228,18 @@ function bit memblock_rm::observer_check_final_store(
         end
         checked_obligation_count++;
         obligation_pass = 1'b1;
+        // 标量写在提交时登记覆盖。向量写按最终来源逐字节核实，较老写仍需验值。
+        if (dual_enabled) begin
+            for (int b=0; b<obligation.size_bytes; b++) begin
+                longint unsigned pa;
+                pa = obligation.pa_by_byte[b];
+                if (obligation.byte_mask[b] && !obligation.shadowed_mask[b] &&
+                    ls_model.vector_writer_uid.exists(pa) && ls_model.vector_writer_uid[pa]>obligation.uid) begin
+                    obligation.shadowed_mask[b] = 1;
+                    failed_sc_shadow_bytes++;
+                end
+            end
+        end
         required_unshadowed_mask = obligation.byte_mask & ~obligation.shadowed_mask;
         for (int unsigned byte_index = 0;
              byte_index < obligation.size_bytes; byte_index++) begin
@@ -3122,7 +3278,10 @@ function bit memblock_rm::observer_check_final_store(
                 // before touching DCache need not initialize a backing line.
                 byte_pass = 1'b0;
             end
-            if (byte_pass) obligation.checked_mask[byte_index] = 1'b1;
+            if (byte_pass) begin
+                if (dual_enabled && !obligation.checked_mask[byte_index]) failed_sc_checked_bytes++;
+                obligation.checked_mask[byte_index] = 1'b1;
+            end
             else obligation_pass = 1'b0;
         end
         obligation.resolved =

@@ -60,6 +60,7 @@ package memblock_env_pkg;
     import io_mem_to_ooo_iq_feedback_agent_agent_pkg::*;
     import other_ctrl_agent_agent_dec::*;
     import other_ctrl_agent_agent_pkg::*;
+    import vector_merge_observer_pkg::*;
     import cmo_path_agent_dec::*;
     import cmo_path_agent_pkg::*;
     import frontend_bridge_agent_pkg::*;
@@ -73,6 +74,7 @@ package memblock_env_pkg;
     `include "user_cfg.sv"
     `include "memblock_env_cfg.sv"
     `include "memblock_rm.sv"
+    `include "memblock_vector_rm.sv"
     `include "memblock_env.sv"
 
 endpackage

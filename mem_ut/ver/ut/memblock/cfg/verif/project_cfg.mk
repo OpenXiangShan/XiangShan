@@ -37,9 +37,10 @@ SCR_PATH = ${CURR_DIR}/../cfg/verif
 seed     := 666666
 tc       := basicTest
 ts       := virtual_base_sequence
-pl       := UVM_MEDIUM
+pl       := UVM_NONE
 mode     := base_fun
-wave     := on
+# 默认不采波形；只有独立、显式的手动波形流程可覆盖。
+wave     := off
 timing   := rtl
 ccov     := off
 fcov     := off

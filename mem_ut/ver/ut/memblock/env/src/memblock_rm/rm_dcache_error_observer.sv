@@ -59,6 +59,9 @@ class rm_dcache_error_observer;
         bit expected_load_af;
         bit expected_load_he;
         bit is_prefetch;
+        // 仅标量异常地址查询使用。记录真实末段及合并前两段的地址证据。
+        bit final_split;
+        bit split_address_proven;
         bit [63:0] paddr;
         bit [15:0] byte_mask;
         // 对原子：state6消费sample与其前2拍顶层CSR输入sample分开保存。
@@ -607,6 +610,11 @@ class rm_dcache_error_observer;
         return result;
     endfunction
 
+    virtual function bit split_fault_overrides_replay(input cmo_path_probe_t probe,
+        input consumption_t source, input longint unsigned sample);
+        return 0;
+    endfunction
+
     // 抽象职责：按全局sample消费一份内部被动批次，冻结独立来源并发布owner-bound终态事实。
     // 每阶段先读取本拍前状态，再更新下一拍状态；不依赖events入队顺序。
     function void observe_batch(input cmo_path_agent_xaction tr);
@@ -629,7 +637,7 @@ class rm_dcache_error_observer;
         cmo_path_probe_t s1_event[CMO_PATH_LOAD_PORTS],s2_event[CMO_PATH_LOAD_PORTS];
         owner_t s1_owner[CMO_PATH_LOAD_PORTS],s2_owner[CMO_PATH_LOAD_PORTS],s3_owner[CMO_PATH_LOAD_PORTS];
         consumption_t combined,base;
-        bit forward_matches,completed;
+        bit forward_matches,completed,cacheable_split,split_fault;
         owner_t owner;
         origin_t selected;
         consumption_t accumulated;
@@ -905,8 +913,19 @@ class rm_dcache_error_observer;
                     if(matches_load(load_s2_pending[int'(event_item.port_id)],event_item,owner))
                         base=load_s2_pending[int'(event_item.port_id)];
                     // 实际S3停顿时保留旧来源；出队/取消/空级清旧，新S2入队始终优先。
+                    cacheable_split=event_item.qual[6]&&event_item.qual[7]&&event_item.qual[9];
+                    split_fault=0;
+                    combined=base;
+                    if(cacheable_split && !event_item.qual[8] && !event_item.qual[13] &&
+                        event_item.qual[0] && event_item.qual[1] && event_item.qual[2] &&
+                        base.proven && base.paddr==event_item.addr && base.byte_mask==event_item.mask[15:0] &&
+                        (!event_item.qual[5] || base.data_sample+1==tr.sample_seq)) begin
+                        selected=event_item.qual[5] ? hit_delay2[int'(event_item.port_id)] : clean_origin(tr.sample_seq);
+                        combined=merge_load_origin(base,selected);
+                        split_fault=split_fault_overrides_replay(event_item,combined,tr.sample_seq);
+                    end
                     completed=(event_item.qual[3]&&event_item.qual[4]) ||
-                        (event_item.qual[6]&&event_item.qual[7]&&event_item.qual[8]&&event_item.qual[9]);
+                        (cacheable_split && (event_item.qual[8] || split_fault));
                     if(!event_item.qual[12] && !event_item.qual[13] && !completed && !event_item.qual[11] &&
                         matches_load(load_s2_pending[int'(event_item.port_id)],event_item,owner) &&
                         !next_load_s2[int'(event_item.port_id)].valid)
@@ -918,10 +937,10 @@ class rm_dcache_error_observer;
                         next_fast_s1[int'(event_item.port_id)]=base;
                     end
                     if(event_item.qual[13] || !completed) continue;
-                    combined=base;
+                    if(!split_fault) combined=base;
                     if(event_item.qual[0]&&event_item.qual[1]&&event_item.qual[2]) begin
                         selected=event_item.qual[5] ? hit_delay2[int'(event_item.port_id)] : clean_origin(tr.sample_seq);
-                        combined=merge_load_origin(combined,selected);
+                        if(!split_fault) combined=merge_load_origin(combined,selected);
                         check_raw("Load.S3.hit",selected,event_item.raw);
                     end
                     combined.valid=1;
@@ -930,15 +949,29 @@ class rm_dcache_error_observer;
                     combined.paddr=event_item.addr;
                     combined.byte_mask=event_item.mask[15:0];
                     if(combined.owner.valid) begin
-                        if(event_item.qual[6]&&event_item.qual[7]&&event_item.qual[8]&&event_item.qual[9]) begin
+                        if(cacheable_split && (event_item.qual[8] || split_fault)) begin
                             split_key=owner_key(combined.owner.uid,combined.owner.epoch);
+                            combined.final_split=event_item.qual[10];
+                            combined.split_address_proven=base.proven && base.paddr==event_item.addr &&
+                                base.byte_mask==event_item.mask[15:0] && event_item.qual[0] &&
+                                event_item.qual[1] && event_item.qual[2];
                             // 首段与后段消费事实分别由真实mabuf返回驱动，未发出的段不会被模型补造。
                             if(!event_item.qual[10]) begin
                                 first_split_fact_by_owner[split_key]=combined;
                                 split_accumulator_by_owner[split_key]=combined;
                             end else begin
-                                if(split_accumulator_by_owner.exists(split_key)) begin
+                                if(split_accumulator_by_owner.exists(split_key) && (!split_fault ||
+                                    (first_split_fact_by_owner.exists(split_key) &&
+                                     split_accumulator_by_owner[split_key]==first_split_fact_by_owner[split_key] &&
+                                     !split_accumulator_by_owner[split_key].expected_load_af &&
+                                     !split_accumulator_by_owner[split_key].expected_load_he &&
+                                     split_accumulator_by_owner[split_key].sample < combined.sample))) begin
                                     accumulated=split_accumulator_by_owner[split_key];
+                                    // 首段须已成功，合并后的异常才可唯一归于本次末段。
+                                    combined.split_address_proven &= !accumulated.final_split &&
+                                        accumulated.split_address_proven &&
+                                        !accumulated.expected_load_af && !accumulated.expected_load_he &&
+                                        (combined.expected_load_af || combined.expected_load_he);
                                     combined.proven&=accumulated.proven;
                                     combined.raw|=accumulated.raw;
                                     combined.expected_load_af|=accumulated.expected_load_af;
@@ -1175,6 +1208,56 @@ class rm_dcache_error_observer;
         return 1;
     endfunction
 
+    // 同页跨16B的标量Load只按独立翻译和消费证据定位故障字节。
+    // 低段可向下对齐、两段可扩大读宽，逐字节核对本指令需要的范围。
+    function bit resolve_split_fault_va(input rm_ls_program_item_t item,
+        input longint unsigned access_sample, output bit [63:0] fault_va);
+        owner_key_t key;
+        consumption_t first,last,part;
+        int unsigned prefix,checked_bytes;
+        bit [63:0] pa;
+        fault_va=item.expected_vaddr;
+        prefix=16-int'(item.effective_fullva[3:0]);
+        if (prefix>=item.size_bytes || int'(item.effective_fullva[11:0])+item.size_bytes>4096)
+            return 1;
+        key=owner_key(item.uid,item.dynamic_epoch);
+        if (watermark<access_sample || !load_fact_by_owner.exists(key) ||
+            !first_split_fact_by_owner.exists(key) || !split_accumulator_by_owner.exists(key))
+            return 0;
+        last=load_fact_by_owner[key];
+        first=first_split_fact_by_owner[key];
+        if (!first.valid || !first.proven || !last.valid || !last.proven ||
+            first.is_prefetch || last.is_prefetch ||
+            first.final_split || !first.split_address_proven || !last.split_address_proven ||
+            !(last.expected_load_af || last.expected_load_he) ||
+            !same_load_owner(first.owner,last.owner) || first.uop!=last.uop ||
+            last.owner.uid!=item.uid || last.owner.epoch!=item.dynamic_epoch ||
+            last.owner.rob!={item.rob.flag,item.rob.value[7:0]} ||
+            last.owner.lq!={item.lq_flag,item.lq_value} || split_accumulator_by_owner[key]!=last ||
+            first.data_sample==0 || first.data_sample>=first.sample ||
+            last.data_sample>=last.sample || last.sample>access_sample) return 0;
+        // 首段故障即终止，需要首段、累计及终态三份记录一致，只核对已发出的字节。
+        if (last.final_split) begin
+            if (first.expected_load_af || first.expected_load_he || first.sample>=last.data_sample)
+                return 0;
+            checked_bytes=item.size_bytes;
+        end else begin
+            if (first!=last) return 0;
+            checked_bytes=prefix;
+        end
+        if (!item.expected_address_valid || !(item.size_bytes inside {2,4,8}) ||
+            item.expected_vaddr[11:0]!=item.effective_fullva[11:0]) return 0;
+        for (int unsigned i=0;i<checked_bytes;i++) begin
+            part=i<prefix ? first : last;
+            pa=item.pa_by_byte[i];
+            if (!item.pa_valid_mask[i] || pa!=item.pa_by_byte[0]+64'(i) ||
+                pa[11:0]!=item.effective_fullva[11:0]+12'(i) ||
+                part.paddr[63:4]!=pa[63:4] || !part.byte_mask[pa[3:0]]) return 0;
+        end
+        if (last.final_split) fault_va=item.expected_vaddr+64'(prefix);
+        return 1;
+    endfunction
+
     // Load异常按每个实际有效贡献独立映射后OR；不能对总raw统一执行denied优先。
     function bit query_load_exception_bits(
         input memblock_uid_t uid,input int unsigned epoch,input bit [8:0] rob,
@@ -1185,6 +1268,8 @@ class rm_dcache_error_observer;
         owner_key_t key;
         expected_access_fault=0;
         expected_hardware_error=0;
+        // 旧attempt可能已发布终态，等消费采样覆盖本次写回再读取。
+        if(watermark<access_sample) return 0;
         if(!query(uid,epoch,rob,lq,access_sample,0,raw,control_sample,proven,detail)) return 0;
         key=owner_key(uid,epoch);
         if(!load_fact_by_owner.exists(key)) return 1;
@@ -1378,6 +1463,67 @@ class rm_dcache_error_observer_soft_test;
         endcase
         return result;
     endfunction
+    // 通过真实S3消费入口检查同页跨行Load的后段故障、错误掩码与首段优先级。
+    static function bit test_split_fault_va(output string detail);
+        rm_dcache_error_observer_soft_fixture obs;
+        rm_dcache_error_observer::owner_t owner;
+        rm_ls_program_item_t item;
+        cmo_path_agent_xaction tr;
+        cmo_path_probe_t event_item;
+        bit [63:0] va;
+        bit [1:0] raw;
+        bit resolved,first_fault;
+        longint unsigned access_sample;
+        owner=load_owner(2);
+        item=new(owner.uid);
+        item.kind=RM_LS_KIND_LOAD;
+        item.dynamic_epoch=owner.epoch;
+        item.rob.flag=owner.rob[8];
+        item.rob.value=16'(owner.rob[7:0]);
+        {item.lq_flag,item.lq_value}=owner.lq;
+        item.size_bytes=8;
+        item.expected_address_valid=1;
+        item.effective_fullva=64'h8000_013b;
+        item.expected_vaddr=item.effective_fullva;
+        item.pa_valid_mask=16'hff;
+        for(int i=0;i<8;i++) item.pa_by_byte[i]=64'h9000_013b+64'(i);
+        // 0/1 后段AF/HE，2 首段AF，3 掩码缺字节，4 写回早于末段。
+        // 5 普通返回，6 首段掩码不足，7 水位滞后，8 重复末段，9 S2/S3物理地址冲突。
+        for(int mode=0;mode<10;mode++) begin
+            obs=new();
+            obs.owner_by_rob[owner.rob]=owner;
+            obs.watermark=99;
+            first_fault=mode inside {2,5,6,7};
+            for(int seg=0;seg<(first_fault ? 1 : (mode==8 ? 3 : 2));seg++) begin
+                tr=batch(100+2*64'(seg));
+                event_item=load_probe(3,owner,seg==0 ? 16'h03c7 : 16'h07c7);
+                if(mode==5) event_item.qual=16'h001f;
+                event_item.addr=seg==0 ? 64'h9000_0138 : 64'h9000_0140;
+                event_item.mask=seg==0 ? 64'hff00 : (mode==3 ? 64'h3 : 64'hf);
+                if(mode==6) event_item.mask=64'hf000;
+                raw=seg==0 ? (first_fault ? 2'b10 : 2'b00) : (mode==1 ? 2'b01 : 2'b10);
+                obs.load_s2_pending[0]=load_contribution(owner,raw);
+                obs.load_s2_pending[0].paddr=event_item.addr;
+                if(mode==9 && seg==0) obs.load_s2_pending[0].paddr+=16;
+                obs.load_s2_pending[0].byte_mask=event_item.mask[15:0];
+                obs.load_s2_pending[0].data_sample=tr.sample_seq-1;
+                tr.events.push_back(event_item);
+                obs.observe_batch(tr);
+                if(!first_fault && (seg==0 || (mode==8 && seg==1)))
+                    obs.observe_batch(batch(tr.sample_seq+1));
+            end
+            access_sample=obs.watermark;
+            if(mode==4) access_sample--;
+            if(mode==7) access_sample++;
+            resolved=obs.resolve_split_fault_va(item,access_sample,va);
+            if (resolved!=(mode<3) || (resolved && va!=(mode==2 ? item.expected_vaddr : 64'h8000_0140))) begin
+                detail=$sformatf("同页分段故障地址 mode=%0d resolved=%0d VA=%h",mode,resolved,va);
+                return 0;
+            end
+        end
+        return 1;
+    endfunction
+
     // 抽象职责：建立一份已独立证明的前拍forward快照，单独测试继承与新增贡献的资格相交。
     static function void seed_forward(input rm_dcache_error_observer observer,
         input rm_dcache_error_observer::owner_t owner,input longint unsigned sample,
@@ -2193,6 +2339,7 @@ class rm_dcache_error_observer_soft_test;
         if(!observer.query(99,3,0,0,46,0,raw,control_sample,proven,query_detail)||proven) begin
             detail="水位覆盖后的缺证据未明确失败"; return 0;
         end
+        if(!test_split_fault_va(query_detail)) begin detail=query_detail;return 0;end
         if(!test_fast_continuous(query_detail)) begin detail=query_detail;return 0;end
         if(!test_fast_base_lifetime(query_detail)) begin detail=query_detail;return 0;end
         if(!test_fast_stall_kill(query_detail)) begin detail=query_detail;return 0;end

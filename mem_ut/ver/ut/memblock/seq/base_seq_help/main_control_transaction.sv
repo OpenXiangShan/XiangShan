@@ -11,6 +11,12 @@
 class main_control_transaction extends uvm_object;
 
     memblock_uid_t uid;
+    // 中文注释：仅向量 builder 分配；标量为 null，静态信息随 UID 保持稳定。
+    // 不保存逐 flow 状态、LSQ 物理指针或动态实例。
+    memblock_vector_table vec_table;
+    // 中文注释：跨类型建表关系诊断，成功后冻结；不作为执行违例或 RM 通过依据。
+    memblock_vec_reuse_record_t addr_reuse_record;
+
     // 中文注释：SFENCE_CONTROL主表原始目标；自动构造全范围，手工配置保留到owner结束。
     // 通配只由scope决定；addr/id为0仍可作为合法指定目标，GVMA的addr已是GPA>>2。
     memblock_sfence_scope_e sfence_scope;
@@ -70,6 +76,7 @@ class main_control_transaction extends uvm_object;
 
     function new(string name = "main_control_transaction");
         super.new(name);
+        addr_reuse_record = '{kind:MEMBLOCK_ADDR_REUSE_LOAD_AFTER_STORE,reason:"",default:0};
         uid          = 0;
         sfence_scope = MEMBLOCK_SFENCE_SCOPE_ALL_ADDR_ALL_ID;
         sfence_addr = '0;

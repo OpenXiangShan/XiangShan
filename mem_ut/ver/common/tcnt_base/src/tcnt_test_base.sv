@@ -48,7 +48,7 @@ task tcnt_test_base::run_phase(uvm_phase phase);
         while(1) begin
             heatbeat_cnt++;
             #100us;
-            `uvm_info(get_type_name(),$sformatf(">>>>>>>>heartbeat[%0d*100us]<<<<<<<<<",heatbeat_cnt),UVM_NONE)
+            `uvm_info(get_type_name(),$sformatf(">>>>>>>>heartbeat[%0d*100us]<<<<<<<<<",heatbeat_cnt),UVM_HIGH)
         end
     join_none
     //starting_phase.drop_objection(this);

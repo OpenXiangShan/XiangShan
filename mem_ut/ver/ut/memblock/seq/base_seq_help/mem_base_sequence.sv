@@ -218,6 +218,8 @@ class mem_access_base_sequence extends uvm_sequence;
     // 设置：real-smoke virtual sequence 在 fork responder 前完成初始化后置位；清零：下一次
     // initialize_shared_memory_state() 先清空旧状态。legacy default topology 仅在该位为 0 时兜底初始化。
     static bit                      shared_mem_lifecycle_initialized = 1'b0;
+    // 仅在物理软件内存清空时前进；供只读消费者识别旧缓存，不改变原内存行为。
+    static longint unsigned         shared_mem_generation = 0;
 
     // 中文注释：DCache aggregate 是给 RM API 的值型旁路快照，不是 DCache 私有 map 的
     // 第二份真源。resident/pending/assembly/corrupt 均由既有动作完成后的 observer 更新；
@@ -554,6 +556,7 @@ function void mem_access_base_sequence::ensure_write_overlay_line(input mem_line
 endfunction:ensure_write_overlay_line
 
 function void mem_access_base_sequence::clear_shared_memory_state();
+    shared_mem_generation++;
     main_mem.delete();
     write_overlay_mem.delete();
     write_overlay_byte_valid.delete();
@@ -1914,10 +1917,15 @@ class dcache_mem__access_base_sequence extends mem_access_base_sequence;
     longint unsigned last_drive_cycle;
     dcache_agent_agent_xaction last_cycle_xact;
     bit last_cycle_valid;
+    // 向量ordered等待诊断专用，记录真实can_accept拒绝，不影响原准入/驱动结果。
+    memblock_vector_a_admission_t vector_pre_a_next,vector_pre_a_sent;
 
     // 中文注释：A/C request 在当前拍看到 valid 时先保存 payload，并在下一驱动边沿确认真实 fire。
     // 设置：当拍 arm ready 前保存 sampled request；清零：fire 成功、valid 撤销或 reset。
     // 作用：避免还没真正经过 driver clocking edge 就提前宣称 A/C 已被接受。
+    // 仅向量最终候选阶段使用的只读map审计缓存；真实协议活动或reset失效。
+    bit vector_terminal_map_cached,vector_terminal_map_clean;
+    int unsigned vector_terminal_map_scan_count;
     bit a_accept_armed;
     bit c_accept_armed;
     dcache_agent_agent_xaction armed_a_req_xact;
@@ -2031,6 +2039,7 @@ class dcache_mem__access_base_sequence extends mem_access_base_sequence;
     dcache_probe_token_t        pending_cbo_probe_token;
     bit                         pending_cbo_ack_denied;
     bit                         pending_cbo_ack_corrupt;
+    bit                         pending_cbo_echo_isKeyword;
     longint unsigned            pending_cbo_response_token;
 
     // 中文注释：轻量 L2 flush 只拥有 request level、snapshot 和 Probe 调度状态。
@@ -2097,6 +2106,19 @@ class dcache_mem__access_base_sequence extends mem_access_base_sequence;
     bit                          dcache_stop_prepare_state_valid;
     dcache_stop_prepare_state_t dcache_stop_prepare_state;
 
+    // 中文注释：纯DEBUG快照；只读当前部分入队向量的原有界response队列，不参与任何选择。
+    extern virtual function void dump_vector_partial_response_evidence(
+        input common_data_transaction data,input longint unsigned sample_seq,
+        input int unsigned visible_count,input bit blocked);
+    extern virtual function void publish_vector_external_snapshot(
+        input common_data_transaction data,input longint unsigned sample_seq,input bit blocked);
+    extern virtual function bit vector_terminal_protocol_idle(
+        input bit sampled_a_valid,input bit sampled_c_valid,input bit sampled_e_valid,
+        input bit sampled_l2_flush_en);
+    extern virtual function void publish_vector_terminal_snapshot(
+        input common_data_transaction data,input longint unsigned sample_seq,
+        input bit sampled_a_valid,input bit sampled_c_valid,input bit sampled_e_valid,
+        input bit sampled_l2_flush_en,input bit channel_fire);
     `uvm_object_utils(dcache_mem__access_base_sequence)
 
     extern function new(string name = "dcache_mem__access_base_sequence");
@@ -2223,6 +2245,11 @@ class dcache_mem__access_base_sequence extends mem_access_base_sequence;
     extern virtual function bit can_accept_dcache_a_request(
         input dcache_agent_agent_xaction req_xact
     );
+    extern virtual function void record_vector_a_admission(
+        input common_data_transaction data,input dcache_agent_agent_xaction req_xact,
+        input bit accepted,input longint unsigned sample_seq);
+    extern virtual function void publish_vector_pre_a_root(
+        input common_data_transaction data,input longint unsigned sample_seq,input bit blocked);
     extern virtual function bit can_accept_dcache_release_c_request(
         input dcache_agent_agent_xaction req_xact
     );
@@ -2323,10 +2350,13 @@ function void dcache_mem__access_base_sequence::clear_cbo_context();
     pending_cbo_probe_token  = '0;
     pending_cbo_ack_denied   = 1'b0;
     pending_cbo_ack_corrupt  = 1'b0;
+    pending_cbo_echo_isKeyword = 1'b0;
     pending_cbo_response_token = 0;
 endfunction:clear_cbo_context
 
 function void dcache_mem__access_base_sequence::clear_runtime_state(bit clear_cache_map = 1'b1);
+    vector_pre_a_next='0;vector_pre_a_sent='0;
+    vector_terminal_map_cached=0;vector_terminal_map_clean=0;vector_terminal_map_scan_count=0;
     dcache_history_sample_watermark = 0;
     dcache_history_reset_epoch = 0;
     abort_l2_response_pending();
@@ -3044,6 +3074,48 @@ function bit dcache_mem__access_base_sequence::can_accept_dcache_a_request(
     return 1'b0;
 endfunction:can_accept_dcache_a_request
 
+// 抽象职责：保留原A准入调用的实际结果及拒绝原因，供向量pre-A watchdog只读。
+function void dcache_mem__access_base_sequence::record_vector_a_admission(
+    input common_data_transaction data,input dcache_agent_agent_xaction req_xact,
+    input bit accepted,input longint unsigned sample_seq);
+    memblock_vector_a_admission_t record;
+    dcache_cached_line_record_t line_record;
+    bit line_blocked,alias_blocked;
+    record='0;
+    if(accepted || sample_seq==0 || data==null || data.vector_external_provider==null ||
+       data.is_global_stop_requested() || data.is_global_stop_prepare_requested() ||
+       l2_flush_state!=DCACHE_L2_FLUSH_IDLE ||
+       req_xact.auto_inner_dcache_client_out_a_valid!==1'b1 ||
+       !(req_xact.auto_inner_dcache_client_out_a_bits_opcode inside {TL_A_OPCODE_ACQUIRE_BLOCK,TL_A_OPCODE_ACQUIRE_PERM})) begin
+        vector_pre_a_next='0;return;
+    end
+    line_blocked=0;alias_blocked=0;
+    if(cached_line_by_addr.exists(line_addr64(req_xact.auto_inner_dcache_client_out_a_bits_address))) begin
+        line_record=cached_line_by_addr[line_addr64(req_xact.auto_inner_dcache_client_out_a_bits_address)];
+        line_blocked=line_record.deferred_acquire_valid || line_record.lifecycle_state!=DCACHE_LINE_ACTIVE;
+    end
+    alias_blocked=is_alias_conflict_request(req_xact) &&
+        (has_probe_for_line(line_addr64(req_xact.auto_inner_dcache_client_out_a_bits_address)) ||
+         probe_record_q.size()>=DCACHE_MAX_PROBE_RECORDS);
+    // only the response pool, rather than sink/line/alias/probe constraints, may explain rejection.
+    if(!has_dcache_response_capacity() || line_blocked || alias_blocked || !has_free_grant_sink()) begin
+        if(!has_dcache_response_capacity() && !line_blocked && !alias_blocked && has_free_grant_sink()) begin
+            record.valid=1;record.capacity_only=1;record.sample_seq=sample_seq;
+            record.raw_version=memblock_sync_pkg::vector_flow_observation_version;
+            record.reset_epoch=l2_response_reset_epoch;record.owner_generation=dcache_owner_generation;
+            record.drive_cycle=service_cycle;record.opcode=req_xact.auto_inner_dcache_client_out_a_bits_opcode;
+            record.source=req_xact.auto_inner_dcache_client_out_a_bits_source;
+            record.address=req_xact.auto_inner_dcache_client_out_a_bits_address;
+            record.alias_bits=req_xact.auto_inner_dcache_client_out_a_bits_user_alias;
+            record.param=req_xact.auto_inner_dcache_client_out_a_bits_param;
+            record.size=req_xact.auto_inner_dcache_client_out_a_bits_size;
+            record.pool_count=get_dcache_response_count();record.pool_limit=MEMBLOCK_DUT_DCACHE_A_MAX_OUTSTANDING;
+        end
+        vector_pre_a_next=record;return;
+    end
+    vector_pre_a_next='0;
+endfunction
+
 function bit dcache_mem__access_base_sequence::can_accept_dcache_release_c_request(
     input dcache_agent_agent_xaction req_xact
 );
@@ -3409,6 +3481,7 @@ task dcache_mem__access_base_sequence::enqueue_pending_cbo_ack(input longint uns
     response_record.cbo_opcode     = pending_cbo_probe_opcode;
     response_record.denied         = pending_cbo_ack_denied;
     response_record.corrupt        = pending_cbo_ack_corrupt;
+    response_record.echo_isKeyword = pending_cbo_echo_isKeyword;
     response_record.response_token = pending_cbo_response_token;
 
     // 将 CBO A.fire 时已经占用的一笔容量原子转换为可调度的 D response record。
@@ -3575,6 +3648,17 @@ function void dcache_mem__access_base_sequence::service_dcache_response_schedule
             return;
         end
         response_delay = sample_dcache_response_delay();
+        // 只在新服务窗口取一次压力快照，沿用原调度器的合法候选和到期选择。
+        if (visible_count >= 2 && seq_csr_common::get_common_pressure_delay() != 0) begin
+            int unsigned extra;
+            extra = seq_csr_common::get_common_pressure_delay();
+            if (response_delay >= 1000) extra = 0;
+            else if (extra > 1000-response_delay) extra = 1000-response_delay;
+            if (memblock_sync_pkg::common_enabled)
+                memblock_sync_pkg::common_emit($sformatf("WAIT %0d %0d %0d %0d %0d",
+                    current_cycle, visible_count, response_delay, extra, dcache_rsp_q[selected_index].response_token));
+            response_delay += extra;
+        end
         dcache_rsp_timer_active    = 1'b1;
         dcache_rsp_timer_due_cycle = current_cycle + response_delay;
     end
@@ -3588,6 +3672,9 @@ function void dcache_mem__access_base_sequence::service_dcache_response_schedule
         return;
     end
     selected_record = dcache_rsp_q[selected_index];
+    if (memblock_sync_pkg::common_enabled)
+        memblock_sync_pkg::common_emit($sformatf("SELECT %0d %0d %0d %0d %0d",
+            current_cycle, visible_count, selected_record.response_token, selected_record.source, selected_record.kind));
     dcache_rsp_q.delete(selected_index);
     current_d_record       = selected_record;
     current_d_valid        = 1'b1;
@@ -3950,6 +4037,7 @@ task dcache_mem__access_base_sequence::accept_dcache_a_request(
             response_record.kind       = DCACHE_PENDING_D_GRANT;
             response_record.beat_count = 1;
             response_record.sink       = grant_sink;
+            response_record.echo_isKeyword = req_xact.auto_inner_dcache_client_out_a_bits_echo_isKeyword;
             response_record.line_alias = req_xact.auto_inner_dcache_client_out_a_bits_user_alias;
         end
         TL_A_OPCODE_CBO_CLEAN,
@@ -3980,6 +4068,7 @@ task dcache_mem__access_base_sequence::accept_dcache_a_request(
             pending_cbo_probe_source = req_xact.auto_inner_dcache_client_out_a_bits_source;
             pending_cbo_ack_denied = response_history.denied;
             pending_cbo_ack_corrupt = response_history.corrupt;
+            pending_cbo_echo_isKeyword = req_xact.auto_inner_dcache_client_out_a_bits_echo_isKeyword;
             pending_cbo_response_token = response_token;
 
             if (!cached_line_by_addr.exists(line_addr)) begin
@@ -4081,6 +4170,9 @@ function void dcache_mem__access_base_sequence::process_d_fire();
     if (!current_d_valid) begin
         `uvm_fatal(get_type_name(), "D.fire observed without a current DCache response record")
     end
+    if (memblock_sync_pkg::common_enabled)
+        memblock_sync_pkg::common_emit($sformatf("DFIRE %0d %0d %0d %0d",
+            current_d_record.response_token, current_d_record.source, current_d_record.beat_idx, current_d_record.beat_count));
     publish_l2_response_beat_history(current_d_record.response_token,
         current_d_record.beat_idx, current_l2_d_error_sample("D.fire"));
     if ((current_d_record.kind == DCACHE_PENDING_D_GRANT_DATA) &&
@@ -4644,6 +4736,244 @@ function void dcache_mem__access_base_sequence::service_hint(
     end
 endfunction:service_hint
 
+// 抽象职责：从原已结算queue/currentD复制A GrantData凭据；不创建对象或改变随机/调度。
+function void dcache_mem__access_base_sequence::publish_vector_external_snapshot(
+    input common_data_transaction data,input longint unsigned sample_seq,input bit blocked);
+    memblock_vector_external_response_t records[16],record;
+    memblock_vector_service_window_t window;
+    bit [15:0] rank_valid;
+    bit [15:0][4:0] ranks;
+    l2_response_history_t history;
+    dcache_response_record_t pending;
+    foreach(records[i]) records[i]='0;
+    rank_valid='0;ranks='0;
+    // 只扫描原有界response queue及唯一currentD，不扫描历史map或主表。
+    for(int unsigned i=0;i<=dcache_rsp_q.size();i++) begin
+        if(i==dcache_rsp_q.size()) begin
+            if(!current_d_valid) continue;
+            pending=current_d_record;
+        end else pending=dcache_rsp_q[i];
+        if(pending.kind!=DCACHE_PENDING_D_GRANT_DATA || pending.source>=16 ||
+           !l2_response_history_by_token.exists(pending.response_token)) continue;
+        history=l2_response_history_by_token[pending.response_token];
+        if(!history.valid || history.is_release || history.opcode!=TL_A_OPCODE_ACQUIRE_BLOCK ||
+           history.kind!=2 || history.full_complete || history.reset_epoch!=l2_response_reset_epoch ||
+           history.source!=pending.source || history.line_addr[47:6]!=pending.line_addr[47:6] ||
+           l2_active_response_token[0][pending.source]!=pending.response_token) continue;
+        record='0;record.valid=1;
+        record.phase=(i==dcache_rsp_q.size())?MEMBLOCK_EXTERNAL_DRIVEN:MEMBLOCK_EXTERNAL_QUEUED;
+        record.source=4'(pending.source);record.line_addr=history.line_addr;
+        record.accept_sample=history.accept_sample;record.token=history.token;
+        record.source_generation=history.source_generation;record.reset_epoch=history.reset_epoch;
+        record.owner_generation=dcache_owner_generation;records[pending.source]=record;
+        rank_valid[pending.source]=1'b1;
+        ranks[pending.source]=(i==dcache_rsp_q.size())?5'd16:5'(i);
+    end
+    data.vector_external_provider.publish(this,records,sample_seq,
+        memblock_sync_pkg::vector_flow_observation_version,l2_response_reset_epoch,
+        dcache_owner_generation,blocked);
+    data.vector_external_provider.publish_queue_ranks(this,rank_valid,ranks,sample_seq,
+        memblock_sync_pkg::vector_flow_observation_version,l2_response_reset_epoch,
+        dcache_owner_generation);
+    // 新增向量只读分支：全局timer无token归属；不调用selector或改变排期/随机。
+    window='0;
+    if(other_ctrl_vif!=null && dcache_rsp_timer_active && !current_d_valid && !blocked &&
+       !data.is_global_stop_requested() && !data.is_global_stop_prepare_requested() &&
+       l2_flush_state==DCACHE_L2_FLUSH_IDLE && (other_ctrl_vif.mon_mp.mon_cb.io_outer_l2_flush_en===1'b0) &&
+       dcache_rsp_timer_due_cycle>service_cycle &&
+       dcache_rsp_timer_due_cycle-service_cycle<=1000) begin
+        window.valid=1;window.sample_seq=sample_seq;
+        window.raw_version=memblock_sync_pkg::vector_flow_observation_version;
+        window.reset_epoch=l2_response_reset_epoch;window.owner_generation=dcache_owner_generation;
+        window.service_cycle=service_cycle;window.due_cycle=dcache_rsp_timer_due_cycle;
+    end
+    data.vector_external_provider.publish_service_window(this,window);
+endfunction
+
+// 抽象职责：原响应账本发布后，原子发布同拍pre-A共享池等待根；不选择D、不改timer/RNG。
+function void dcache_mem__access_base_sequence::publish_vector_pre_a_root(
+    input common_data_transaction data,input longint unsigned sample_seq,input bit blocked);
+    memblock_vector_pre_a_root_t root;
+    memblock_vector_service_window_t window;
+    memblock_sync_pkg::vector_pre_a_hardware_t hw;
+    dcache_response_record_t response;
+    int unsigned eligible;
+    root='0;root.complete=1;root.sample_seq=sample_seq;
+    root.raw_version=memblock_sync_pkg::vector_flow_observation_version;
+    root.reset_epoch=l2_response_reset_epoch;root.owner_generation=dcache_owner_generation;
+    root.previous=vector_pre_a_sent;root.current=vector_pre_a_next;
+    hw=memblock_sync_pkg::vector_pre_a_hardware;
+    if(data==null || data.vector_external_provider==null || blocked ||
+       data.is_global_stop_requested() || data.is_global_stop_prepare_requested() ||
+       data.flush_in_progress || data.active_redirect.valid || data.has_pending_redirect_drive() ||
+       l2_flush_state!=DCACHE_L2_FLUSH_IDLE || other_ctrl_vif==null ||
+       other_ctrl_vif.mon_mp.mon_cb.io_outer_l2_flush_en!==1'b0 ||
+       !root.previous.valid || !root.previous.capacity_only ||
+       !root.current.valid || !root.current.capacity_only ||
+       root.previous.raw_version!=root.raw_version || root.current.raw_version!=root.raw_version ||
+       root.previous.reset_epoch!=root.reset_epoch || root.current.reset_epoch!=root.reset_epoch ||
+       root.previous.owner_generation!=root.owner_generation || root.current.owner_generation!=root.owner_generation ||
+       root.previous.sample_seq+1!=sample_seq || root.current.sample_seq!=sample_seq ||
+       root.previous.pool_count!=root.previous.pool_limit || root.current.pool_count!=root.current.pool_limit ||
+       root.previous.pool_limit!=MEMBLOCK_DUT_DCACHE_A_MAX_OUTSTANDING ||
+       root.current.pool_limit!=MEMBLOCK_DUT_DCACHE_A_MAX_OUTSTANDING ||
+       root.previous.drive_cycle!=last_drive_cycle || root.previous.drive_cycle+1!=service_cycle ||
+       root.current.drive_cycle!=service_cycle || !last_cycle_valid || last_cycle_xact==null ||
+       root.previous.opcode!=root.current.opcode || root.previous.source!=root.current.source ||
+       root.previous.address!=root.current.address || root.previous.alias_bits!=root.current.alias_bits ||
+       root.previous.param!=root.current.param || root.previous.size!=root.current.size ||
+       last_cycle_xact.auto_inner_dcache_client_out_a_ready!==1'b0 ||
+       get_dcache_response_count()!=MEMBLOCK_DUT_DCACHE_A_MAX_OUTSTANDING || current_d_valid ||
+       dcache_rsp_q.size()==0 || !dcache_rsp_timer_active ||
+       !data.vector_external_provider.read_service_window(window) || !window.valid ||
+       window.sample_seq!=sample_seq || window.raw_version!=root.raw_version ||
+       window.reset_epoch!=root.reset_epoch || window.owner_generation!=root.owner_generation ||
+       window.service_cycle!=service_cycle || window.due_cycle<=service_cycle ||
+       window.due_cycle-service_cycle>1000 || !hw.valid || hw.sample_seq!=sample_seq ||
+       // Hardware sample carries monitor/raw identity only; reset/owner epoch
+       // belongs to the responder's same-sample root and is checked above via
+       // previous/current admission records. The monitor must not invent it.
+       hw.raw_version!=root.raw_version ||
+       hw.internal_ready!==1'b0 || hw.fifo_full!==1'b1 ||
+       hw.external_valid!==1'b1 || hw.external_ready!==1'b0 ||
+       $isunknown({hw.internal_valid,hw.acquire_pending,hw.external_opcode,hw.external_source,
+          hw.external_size,hw.external_param,hw.external_alias,hw.external_address}) ||
+       hw.external_opcode!=root.current.opcode[2:0] || hw.external_source!=root.current.source ||
+       hw.external_size!=root.current.size || hw.external_param!=root.current.param ||
+       hw.external_alias!=root.current.alias_bits || hw.external_address!=root.current.address ||
+       hw.acquire_pending=='0) begin
+        data.vector_external_provider.publish_pre_a_root(this,root);return;
+    end
+    eligible=0;
+    foreach(dcache_rsp_q[i]) if(dcache_rsp_q[i].eligible_cycle<=service_cycle) eligible++;
+    if(eligible==0) begin data.vector_external_provider.publish_pre_a_root(this,root);return;end
+    root.valid=1;root.eligible_now_count=eligible;root.service_cycle=service_cycle;root.due_cycle=window.due_cycle;
+    data.vector_external_provider.publish_pre_a_root(this,root);
+endfunction
+
+// 抽象职责：在原scheduler之后输出完整排队事实；空队列也有HEADER，未过滤记录不会被误当作不存在。
+// 仅显式DEBUG与最老普通ordered部分入队时运行；不调用随机selector/delay，不消费或更新任何记录。
+function void dcache_mem__access_base_sequence::dump_vector_partial_response_evidence(
+    input common_data_transaction data,input longint unsigned sample_seq,
+    input int unsigned visible_count,input bit blocked);
+    memblock_uid_t uid;
+    memblock_vector_runtime rt;
+    dcache_response_record_t pending;
+    // 中文注释：本段只输出P4长等待的原responder状态；不选择/消费记录、不随机、不驱动信号。
+    // 固定采样间隔及最多16个协议owner，原有ordered DEBUG路径保持原样。
+    if(data!=null && data.vector_external_provider!=null && sample_seq>=1540000 &&
+       sample_seq%1000==0 && uvm_report_enabled(UVM_HIGH,UVM_INFO,"VEC_RESOURCE_WAIT_EVIDENCE")) begin
+        uid=data.dispatch_progress.terminal_done_uid;
+        if(data.vec_runtime_table.exists(uid) && data.vec_runtime_table[uid]!=null) begin
+            rt=data.vec_runtime_table[uid];
+            // 中文注释：新故障的terminal为store，窗口内仍只读输出同一原资源日志。
+            if((!rt.is_store && !rt.is_ordered && !rt.is_fof && !rt.canceled) || sample_seq>=2156500) begin
+                `uvm_info("VEC_RESOURCE_WAIT_EVIDENCE",$sformatf("HEADER sample=%0d uid=%0d epoch=%0d service=%0d queue=%0d visible=%0d count=%0d capacity=%0b free_sink=%0b timer=%0b due=%0d currentD=%0b blocked=%0b ack=%0d probe=%0d probe_hold=%0b c_owner=%0d c_resv=%0b cbo=%0b cbo_resv=%0b defer_resv=%0d l2_flush=%0d a_armed=%0b c_armed=%0b Avalid=%0b Asource=%0d Aaddr=%0h Aarmed_next=%0b Cvalid=%0b Evalid=%0b",
+                    sample_seq,uid,rt.dynamic_epoch,service_cycle,dcache_rsp_q.size(),visible_count,
+                    get_dcache_response_count(),has_dcache_response_capacity(),has_free_grant_sink(),
+                    dcache_rsp_timer_active,dcache_rsp_timer_due_cycle,current_d_valid,blocked,
+                    grant_ack_wait_q.size(),probe_record_q.size(),probe_b_hold_valid,c_assembly_owner,
+                    c_assembly_response_reserved,cbo_context_valid,cbo_response_reserved,
+                    deferred_response_reservation_count,l2_flush_state,a_accept_armed,c_accept_armed,
+                    dcache_vif.drv_cb.auto_inner_dcache_client_out_a_valid,
+                    dcache_vif.drv_cb.auto_inner_dcache_client_out_a_bits_source,
+                    dcache_vif.drv_cb.auto_inner_dcache_client_out_a_bits_address,a_accept_armed,
+                    dcache_vif.drv_cb.auto_inner_dcache_client_out_c_valid,
+                    dcache_vif.drv_cb.auto_inner_dcache_client_out_e_valid),UVM_HIGH)
+                for(int unsigned debug_index=0;debug_index<=dcache_rsp_q.size();debug_index++) begin
+                    if(debug_index==dcache_rsp_q.size()) begin
+                        if(!current_d_valid) continue;
+                        pending=current_d_record;
+                    end else pending=dcache_rsp_q[debug_index];
+                    `uvm_info("VEC_RESOURCE_WAIT_EVIDENCE",$sformatf("RESPONSE sample=%0d uid=%0d current=%0b index=%0d source=%0d token=%0d line=%0h kind=%0d sink=%0d eligible=%0d beat=%0d/%0d denied=%0b corrupt=%0b",
+                        sample_seq,uid,debug_index==dcache_rsp_q.size(),debug_index,pending.source,
+                        pending.response_token,pending.line_addr,pending.kind,pending.sink,
+                        pending.eligible_cycle,pending.beat_idx,pending.beat_count,
+                        pending.denied,pending.corrupt),UVM_HIGH)
+                end
+                foreach(grant_ack_wait_q[debug_index]) begin
+                    `uvm_info("VEC_RESOURCE_WAIT_EVIDENCE",$sformatf("ACK sample=%0d uid=%0d index=%0d record=%p",
+                        sample_seq,uid,debug_index,grant_ack_wait_q[debug_index]),UVM_HIGH)
+                end
+                foreach(probe_record_q[debug_index]) begin
+                    `uvm_info("VEC_RESOURCE_WAIT_EVIDENCE",$sformatf("PROBE sample=%0d uid=%0d index=%0d record=%p",
+                        sample_seq,uid,debug_index,probe_record_q[debug_index]),UVM_HIGH)
+                end
+                if(dcache_vif.drv_cb.auto_inner_dcache_client_out_a_valid===1'b1) begin
+                    if(cached_line_by_addr.exists(line_addr64(dcache_vif.drv_cb.auto_inner_dcache_client_out_a_bits_address))) begin
+                        `uvm_info("VEC_RESOURCE_WAIT_EVIDENCE",$sformatf("ALINE sample=%0d uid=%0d present=1 record=%p",
+                            sample_seq,uid,cached_line_by_addr[line_addr64(dcache_vif.drv_cb.auto_inner_dcache_client_out_a_bits_address)]),UVM_HIGH)
+                    end else begin
+                        `uvm_info("VEC_RESOURCE_WAIT_EVIDENCE",$sformatf("ALINE sample=%0d uid=%0d present=0",sample_seq,uid),UVM_HIGH)
+                    end
+                end
+                for(int unsigned debug_index=0;debug_index<16;debug_index++) begin
+                    `uvm_info("VEC_RESOURCE_WAIT_EVIDENCE",$sformatf("SINK sample=%0d uid=%0d index=%0d reserved=%0b",
+                        sample_seq,uid,debug_index,grant_sink_reserved[debug_index]),UVM_HIGH)
+                end
+            end
+        end
+    end
+    if(!uvm_report_enabled(UVM_DEBUG,UVM_INFO,"VEC_PARTIAL_WAIT_EVIDENCE") || data==null) return;
+    uid=data.dispatch_progress.terminal_done_uid;
+    if(!data.vec_runtime_table.exists(uid) || data.vec_runtime_table[uid]==null) return;
+    rt=data.vec_runtime_table[uid];
+    if(!rt.is_ordered || rt.is_store || rt.is_fof || rt.canceled || rt.initial_route_done ||
+       rt.enqueued_count==0 || rt.enqueued_count>=rt.data_uop_num) return;
+    `uvm_info("VEC_PARTIAL_WAIT_EVIDENCE",$sformatf("HEADER stage=POST_SCHEDULER sample=%0d uid=%0d epoch=%0d service_cycle=%0d scheduler_input_visible=%0d queue_size=%0d timer_active=%0b timer_due=%0d reorder=%0b currentD_valid=%0b currentD_source=%0d currentD_token=%0d currentD_beat=%0d previous_driven_D_blocked=%0b",
+        sample_seq,uid,rt.dynamic_epoch,service_cycle,visible_count,dcache_rsp_q.size(),
+        dcache_rsp_timer_active,dcache_rsp_timer_due_cycle,seq_csr_common::get_l2_rsp_reorder_en(),
+        current_d_valid,current_d_valid?current_d_record.source:0,
+        current_d_valid?current_d_record.response_token:0,current_d_valid?current_d_record.beat_idx:0,blocked),UVM_DEBUG)
+    // 原response队列有固定outstanding上界；此完整扫描只用于显式DEBUG，不扫主表或history。
+    foreach(dcache_rsp_q[i]) begin
+        pending=dcache_rsp_q[i];
+        `uvm_info("VEC_PARTIAL_WAIT_EVIDENCE",$sformatf("QUEUED stage=POST_SCHEDULER sample=%0d uid=%0d epoch=%0d index=%0d source=%0d token=%0d line=%0h kind=%0d eligible_cycle=%0d eligible_now=%0b beat=%0d/%0d",
+            sample_seq,uid,rt.dynamic_epoch,i,pending.source,pending.response_token,pending.line_addr,
+            pending.kind,pending.eligible_cycle,pending.eligible_cycle<=service_cycle,
+            pending.beat_idx,pending.beat_count),UVM_DEBUG)
+    end
+endfunction
+
+// 抽象职责：只读核对固定协议owner是否已归零，不清缓存resident历史，不发送请求。
+function bit dcache_mem__access_base_sequence::vector_terminal_protocol_idle(
+    input bit sampled_a_valid,input bit sampled_c_valid,input bit sampled_e_valid,
+    input bit sampled_l2_flush_en);
+    bit sink_busy;
+    sink_busy=0;
+    foreach(grant_sink_reserved[i]) sink_busy|=grant_sink_reserved[i];
+    return !sampled_a_valid && !sampled_c_valid && !sampled_e_valid && !sampled_l2_flush_en &&
+        l2_flush_state==DCACHE_L2_FLUSH_IDLE && l2_flush_snapshot_line_q.size()==0 &&
+        !a_accept_armed && armed_a_req_xact==null && !c_accept_armed && armed_c_req_xact==null &&
+        !pre_stop_a_snapshot_valid && pre_stop_a_snapshot==null && !current_d_valid &&
+        dcache_rsp_q.size()==0 && !dcache_rsp_timer_active && grant_ack_wait_q.size()==0 &&
+        dcache_hint_q.size()==0 && !probe_b_hold_valid && probe_record_q.size()==0 &&
+        c_assembly_owner==DCACHE_C_OWNER_NONE && !c_assembly_response_reserved &&
+        !cbo_context_valid && !cbo_response_reserved && !pending_cbo_probe_valid &&
+        deferred_response_reservation_count==0 && !sink_busy &&
+        dcache_write_batch.size()==0 && uncache_write_batch.size()==0;
+endfunction
+
+// 抽象职责：本sample所有结算和arm结束后发布向量末尾快照；全map审计限最终成熟候选一次。
+function void dcache_mem__access_base_sequence::publish_vector_terminal_snapshot(
+    input common_data_transaction data,input longint unsigned sample_seq,
+    input bit sampled_a_valid,input bit sampled_c_valid,input bit sampled_e_valid,
+    input bit sampled_l2_flush_en,input bit channel_fire);
+    bit protocol_idle,ready;
+    if(!data.is_vector_terminal_drain_active()) return;
+    protocol_idle=vector_terminal_protocol_idle(sampled_a_valid,sampled_c_valid,
+                                               sampled_e_valid,sampled_l2_flush_en);
+    if(!protocol_idle || channel_fire) vector_terminal_map_cached=0;
+    if(protocol_idle && !vector_terminal_map_cached && data.vector_terminal_map_check_requested()) begin
+        vector_terminal_map_clean=dcache_transient_drain_complete();
+        vector_terminal_map_cached=1;vector_terminal_map_scan_count++;
+        `uvm_info("VEC_TERMINAL_DRAIN",$sformatf("final map audit scans=%0d clean=%0b resident_lines=%0d sample=%0d",
+            vector_terminal_map_scan_count,vector_terminal_map_clean,cached_line_by_addr.num(),sample_seq),UVM_LOW)
+    end
+    ready=protocol_idle && vector_terminal_map_cached && vector_terminal_map_clean;
+    data.publish_vector_terminal_dcache_snapshot(ready,sample_seq);
+endfunction
+
 task dcache_mem__access_base_sequence::body();
     dcache_agent_agent_xaction cycle_xact;
     dcache_agent_agent_xaction sampled_req_xact;
@@ -4668,6 +4998,7 @@ task dcache_mem__access_base_sequence::body();
     bit                        c_fire;
     bit                        d_fire;
     bit                        e_fire;
+    bit                        a_admission_accepted;
     int unsigned               stop_wait_cycles;
     int unsigned               response_visible_count;
     dcache_stop_prepare_state_t current_stop_prepare_state;
@@ -4735,6 +5066,7 @@ task dcache_mem__access_base_sequence::body();
         sampled_e_valid = (sampled_e_valid_raw === 1'b1);
         sampled_l2_flush_en = (sampled_l2_flush_en_raw === 1'b1);
         sampled_c_xact = null;
+        vector_pre_a_next='0;
         a_fire          = 1'b0;
         b_fire          = 1'b0;
         c_fire          = 1'b0;
@@ -4759,6 +5091,9 @@ task dcache_mem__access_base_sequence::body();
         build_dcache_idle_xaction(cycle_xact);
 
         if (reset_active) begin
+            if(data.vector_external_provider!=null) data.vector_external_provider.invalidate(this);
+            if(data.is_vector_terminal_drain_active())
+                data.invalidate_vector_terminal_drain("physical DCache reset");
             clear_runtime_state(1'b1);
             on_dcache_runtime_reset();
             invalidate_dcache_runtime_observer();
@@ -4943,6 +5278,8 @@ task dcache_mem__access_base_sequence::body();
                                                "terminal idle published"));
             memblock_sync_pkg::dcache_responder_done = 1'b1;
             release_dcache_observer_owner();
+            if(data.vector_external_provider!=null) data.vector_external_provider.invalidate(this);
+            if(data.is_vector_terminal_drain_active()) data.vector_terminal_snapshot_valid=0;
             `uvm_info(get_type_name(), "DCache responder published terminal idle and stopped", UVM_LOW)
             break;
         end
@@ -5075,7 +5412,9 @@ task dcache_mem__access_base_sequence::body();
                 TL_A_OPCODE_CBO_CLEAN,
                 TL_A_OPCODE_CBO_FLUSH,
                 TL_A_OPCODE_CBO_INVAL: begin
-                    if (can_accept_dcache_a_request(sampled_req_xact)) begin
+                    a_admission_accepted=can_accept_dcache_a_request(sampled_req_xact);
+                    record_vector_a_admission(data,sampled_req_xact,a_admission_accepted,edge_sample);
+                    if (a_admission_accepted) begin
                         cycle_xact.auto_inner_dcache_client_out_a_ready = 1'b1;
                         a_accept_armed = 1'b1;
                         armed_a_req_xact = sampled_req_xact;
@@ -5091,6 +5430,7 @@ task dcache_mem__access_base_sequence::body();
         else begin
             try_start_probe(!data.is_global_stop_requested() &&
                             !data.is_global_stop_prepare_requested() &&
+                            !data.is_vector_terminal_drain_active() &&
                             (l2_flush_state == DCACHE_L2_FLUSH_IDLE) &&
                             !sampled_l2_flush_en);
             if (probe_b_hold_valid) begin
@@ -5101,10 +5441,29 @@ task dcache_mem__access_base_sequence::body();
         service_hint(service_cycle, cycle_xact);
         cycle_xact.io_l2_flush_done = (l2_flush_state == DCACHE_L2_FLUSH_DONE);
         adjust_dcache_cycle_xaction(sampled_c_xact, sampled_c_valid, sampled_b_ready, cycle_xact);
+        if(data.vector_external_provider!=null)
+            publish_vector_external_snapshot(data,edge_sample,last_cycle_valid &&
+                last_cycle_xact.auto_inner_dcache_client_out_d_valid && !sampled_d_ready);
+        if(data.vector_external_provider!=null) begin
+            data.wait_vector_pre_a_hardware(edge_sample);
+            publish_vector_pre_a_root(data,edge_sample,last_cycle_valid &&
+                last_cycle_xact.auto_inner_dcache_client_out_d_valid && !sampled_d_ready);
+        end
+        if(data.vector_external_provider!=null)
+            dump_vector_partial_response_evidence(data,edge_sample,response_visible_count,last_cycle_valid &&
+                last_cycle_xact.auto_inner_dcache_client_out_d_valid && !sampled_d_ready);
+        if(data.is_vector_terminal_drain_active())
+            publish_vector_terminal_snapshot(data,edge_sample,sampled_a_valid,sampled_c_valid,
+                sampled_e_valid,sampled_l2_flush_en,a_fire||b_fire||c_fire||d_fire||e_fire);
         send_dcache_xaction(cycle_xact);
         last_cycle_xact  = cycle_xact;
         last_cycle_valid = 1'b1;
         last_drive_cycle = service_cycle;
+        if(!data.is_global_stop_requested() && !data.is_global_stop_prepare_requested() &&
+           l2_flush_state==DCACHE_L2_FLUSH_IDLE && !sampled_l2_flush_en &&
+           !data.flush_in_progress && !data.active_redirect.valid && !data.has_pending_redirect_drive())
+            vector_pre_a_sent=vector_pre_a_next;
+        else begin vector_pre_a_next='0;vector_pre_a_sent='0;end
         service_cycle++;
     end
 endtask:body

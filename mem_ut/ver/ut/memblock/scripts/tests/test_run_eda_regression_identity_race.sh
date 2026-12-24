@@ -34,6 +34,11 @@ prepare_simv() {
     mkdir -p "$SIM_DIR/$mode/exec"
     printf '#!/usr/bin/env bash\nexit 0\n' >"$SIM_DIR/$mode/exec/simv"
     chmod +x "$SIM_DIR/$mode/exec/simv"
+    {
+        printf 'wave=off\ndebug_access=r\nfcov=off\n'
+        printf 'sha256=%s\n' "$(sha256sum "$SIM_DIR/$mode/exec/simv" | awk '{print $1}')"
+        printf 'identity=%s\n' "$(stat -Lc '%d:%i:%s:%Y:%Z' "$SIM_DIR/$mode/exec/simv")"
+    } >"$SIM_DIR/$mode/exec/.eda_compile_fingerprint"
 }
 
 run_case() {

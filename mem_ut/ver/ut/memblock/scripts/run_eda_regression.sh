@@ -271,6 +271,8 @@ remote_worker() {
         log_error "remote worker is missing required arguments"
         exit 2
     fi
+    # 远端再次拒绝波形，不能绕过本地参数解析直接启动采集。
+    [[ "$wave" == off ]] || { log_error "waveform generation is forbidden in regression worker"; exit 2; }
     valid_job_id "$job_id" && valid_token "$token" || exit 2
     [[ "$operation" == "compile" || "$operation" == "batch_run" ]] || exit 2
     [[ "${EDA_REGRESSION_RUN_TOKEN:-}" == "$token" ]] || exit 2
@@ -385,14 +387,14 @@ Execution:
   --min-free-gib <n>          Stop new dispatch below free space (default: 0, disabled).
   --jobs <n>                  Maximum parallel simulations (default: 20).
   --compile / --no-compile    Compile once before simulation (default: no).
-  --wave / --no-wave          Enable FSDB waveform (default: no).
+  --no-wave                  Waveform is always disabled; --wave is rejected.
   --coverage / --no-coverage  Enable VCS code coverage (default: no).
   --fcov / --no-fcov          Enable SV functional coverage (default: no).
                               Select modules in cfg/user_compile_cfg.local.svh.
   --verbosity <level>         UVM_NONE/LOW/MEDIUM/HIGH/FULL/DEBUG
-                              (default: UVM_LOW).
-  --debug                     Defaults wave=on and verbosity=UVM_DEBUG unless
-                              explicitly overridden.
+                              (default: UVM_NONE).
+  --debug                     Defaults verbosity=UVM_DEBUG unless overridden;
+                              waveform remains disabled.
   --timeout-ns <n>            UVM timeout (default: 100000000).
 
 Monitoring and records:
@@ -514,6 +516,10 @@ validate_cfg_plusargs() {
             log_error "duplicate cfg plusarg key '$key' at $file:$line_no"
             return 2
         }
+        # cfg也不能注入波形plusarg；仅检查user override不足以覆盖冻结cfg。
+        case "$key" in
+            wave_type|gen_wave) log_error "waveform cfg key '$key' is forbidden at $file:$line_no"; return 2 ;;
+        esac
         cfg_seen[$key]=1
     done <"$file"
 }
@@ -549,8 +555,8 @@ POLL_INTERVAL="1"; LAUNCH_TIMEOUT="30"; PROBE_INTERVAL="5"; SSH_RETRIES="3"
 DO_COMPILE=0; WAVE_ON=0; COVERAGE_ON=0; MONITOR_ON=1; RECORD_ON=1
 # 功能覆盖率编译总开关默认关闭，具体模块由本地编译头选择。
 FCOV_ON=0
-DEBUG_ON=0; DRY_RUN=0; VERBOSITY="UVM_LOW"; REMOTE_HOST="$DEFAULT_REMOTE_HOST"
-OUTPUT_DIR=""; WAVE_EXPLICIT=0; VERBOSITY_EXPLICIT=0; COUNT_EXPLICIT=0
+DEBUG_ON=0; DRY_RUN=0; VERBOSITY="UVM_NONE"; REMOTE_HOST="$DEFAULT_REMOTE_HOST"
+OUTPUT_DIR=""; VERBOSITY_EXPLICIT=0; COUNT_EXPLICIT=0
 PLUS_FILE_INPUT="$SIM_DIR/../seq/plus_cfg"
 EXPLICIT_SEED_MODE=0
 declare -a RAW_SEEDS=()
@@ -595,8 +601,8 @@ while [[ $# -gt 0 ]]; do
             ;;
         --compile) DO_COMPILE=1; shift ;;
         --no-compile) DO_COMPILE=0; shift ;;
-        --wave) WAVE_ON=1; WAVE_EXPLICIT=1; shift ;;
-        --no-wave) WAVE_ON=0; WAVE_EXPLICIT=1; shift ;;
+        --wave) log_error "waveform generation is forbidden in regression; --wave is not allowed"; exit 2 ;;
+        --no-wave) WAVE_ON=0; shift ;;
         --coverage) COVERAGE_ON=1; shift ;;
         --no-coverage) COVERAGE_ON=0; shift ;;
         --fcov) FCOV_ON=1; shift ;;
@@ -612,7 +618,8 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-[[ "$DEBUG_ON" -eq 0 || "$WAVE_EXPLICIT" -eq 1 ]] || WAVE_ON=1
+# 回归硬约束：debug只增加诊断打印，永远不派生波形。
+WAVE_ON=0
 [[ "$DEBUG_ON" -eq 0 || "$VERBOSITY_EXPLICIT" -eq 1 ]] || VERBOSITY="UVM_DEBUG"
 if [[ -n "$TASK_MANIFEST" ]]; then
     [[ "$SELECTION_EXPLICIT" -eq 0 ]] || { log_error "--task-manifest conflicts with testcase/seed/plusarg selection options"; exit 2; }
@@ -627,6 +634,15 @@ fi
 for value in "$TC" "$CFG" "$TS" "$MODE"; do
     valid_name "$value" || { log_error "invalid name '$value'"; exit 2; }
 done
+ROLLING=0
+if [[ "$MODE" == rm_dev_20261202_roll_* ]]; then
+    ROLLING=1
+    [[ -n "$SOURCE_MANIFEST" && -n "$TASK_MANIFEST" && -f "${MB_ROLL_DB:-}" && -f "${MB_ROLL_TOOL:-}" ]] || {
+        log_error "rolling mode requires frozen sources, tasks and campaign ledger"; exit 2; }
+    [[ "${MB_ROLL_ROLE:-}" =~ ^(pool|repair|blind)$ ]] || exit 2
+elif [[ -n "${MB_ROLL_DB:-}" ]]; then
+    log_error "rolling ledger requires explicit rolling mode"; exit 2
+fi
 case "$VERBOSITY" in
     UVM_NONE|UVM_LOW|UVM_MEDIUM|UVM_HIGH|UVM_FULL|UVM_DEBUG) ;;
     *) log_error "invalid --verbosity '$VERBOSITY'"; exit 2 ;;
@@ -764,6 +780,24 @@ freeze_task_configs() {
     printf '%s\n' "$EFFECTIVE_PLUSARGS" >"$OUTPUT_DIR/effective_plusargs.txt" || return 2
 }
 freeze_task_configs || exit 2
+# 仅读取本次已核对的队列排列，不改变全局任务表和报告顺序。
+if [[ "$MODE" == "rm_dev_20261202_depth100m_1224mix" ]]; then
+    order_path="$(dirname "$TASK_MANIFEST")/dispatch_order.txt"
+    cp -- "$order_path" "$OUTPUT_DIR/dispatch_order.txt" || exit 2
+    python3 - "$OUTPUT_DIR/seeds.txt" "$OUTPUT_DIR/dispatch_order.txt" <<'PYORDER' || exit 2
+import sys,hashlib
+from pathlib import Path
+a,b=map(Path,sys.argv[1:])
+frozen=b.read_bytes()
+if hashlib.sha256(frozen).hexdigest()!='22f629297cebcbd9aa63c82d0f1899065cbbe46e2eb3f369a63f9809da345757':
+    raise SystemExit('投放顺序摘要不符')
+seeds=a.read_text().splitlines()
+mixed=frozen.decode('ascii').splitlines()
+if len(seeds)!=len(set(seeds)) or sorted(seeds)!=sorted(mixed) or seeds[-20:]!=mixed[-20:]:
+    raise SystemExit('投放种子与原任务或盲测不符')
+PYORDER
+    mapfile -t MIXED_DISPATCH < "$OUTPUT_DIR/dispatch_order.txt" || exit 2
+fi
 
 WAVE_VALUE="off"; CCOV_VALUE="off"; FCOV_VALUE="off"
 [[ "$WAVE_ON" -eq 0 ]] || WAVE_VALUE="on"
@@ -1219,6 +1253,12 @@ for seed in "${SEEDS[@]}"; do
     printf 'state=PENDING\nreason=\n' | atomic_write "$STATUS_DIR/$seed.state" || INITIAL_STATE_FAILURE=1
 done
 
+if [[ "$MODE" == "rm_dev_20261202_depth100m_1224mix" ]]; then
+    SEED_JOB_ORDER=()
+    for seed in "${MIXED_DISPATCH[@]}"; do SEED_JOB_ORDER+=("seed:$seed"); done
+    unset MIXED_DISPATCH
+fi
+
 set_seed_state() {
     local job="$1" state="$2" reason="${3:-}" seed
     seed="${JOB_SEED[$job]}"
@@ -1385,7 +1425,7 @@ stop_watcher() {
 handle_monitor_triggers() {
     [[ "$MONITOR_ON" -eq 1 ]] || return 0
     local job seed trigger trigger_seed trigger_token count line triggered_at found=0 commit_failed=0
-    local -a candidates=()
+    local -a candidates=() new_errors=()
     service_candidates; candidates=("${SERVICE_JOBS[@]}")
     for job in "${candidates[@]}"; do
         [[ "$job" == seed:* ]] || continue
@@ -1398,6 +1438,7 @@ handle_monitor_triggers() {
         fi
         [[ -n "$FIRST_ERROR_JOB" ]] || FIRST_ERROR_JOB="$job"
         TRIGGER_HANDLED[$job]=1; TRIGGER_COUNT[$job]="$count"; TRIGGER_LINE[$job]="$line"; TRIGGER_TIME[$job]="$triggered_at"
+        new_errors+=("$job")
         UVM_COUNT[$job]="$count"
         if ! set_seed_state "$job" FAIL "UVM error/fatal threshold $ERROR_LIMIT reached"; then
             RECORD_INFRA_FAILURE=1
@@ -1427,6 +1468,15 @@ handle_monitor_triggers() {
         return 1
     fi
     MONITOR_COMMIT="COMMITTED"
+    if (( ROLLING )); then
+        for job in "${new_errors[@]}"; do
+            log_error "rolling single failure $job: ${TRIGGER_LINE[$job]}"
+            rolling_call trigger "$RUN_ID" "${JOB_SEED[$job]}" "${TRIGGER_LINE[$job]}" >/dev/null || {
+                RECORD_INFRA_FAILURE=1; STOP_REQUESTED=1; return 1; }
+            ROLLING_FAILED[$job]=$SECONDS
+        done
+        return 0
+    fi
     for job in "${JOB_ORDER[@]}"; do
         [[ -n "${TRIGGER_COUNT[$job]:-}" ]] || continue
         log_error "seed ${JOB_SEED[$job]} reached UVM error/fatal threshold: count=${TRIGGER_COUNT[$job]} line=${TRIGGER_LINE[$job]}"
@@ -1769,6 +1819,12 @@ finalize_exited_job() {
         mark_finalization_failure "$job" "owner removal publish failed"
         return 1
     fi
+    if (( ROLLING )); then
+        unset 'ROLLING_FAILED[$job]'
+        if ! rolling_call finish "$RUN_ID" "${JOB_SEED[$job]}" >/dev/null; then
+            RECORD_INFRA_FAILURE=1; STOP_REQUESTED=1; STOP_REASON="rolling receipt unconfirmed: $job"; return 1
+        fi
+    fi
     log_info "finalized $job result=${RESULT_STATE[$job]} rc=${RC[$job]:-unknown}"
 }
 
@@ -1850,9 +1906,50 @@ active_seed_count() {
         active_jobs | awk '$0 ~ /^seed:/ {n++} END {print n+0}'
     fi
 }
+# 已持久化首错后，仅向仍归本控制器所有的出错进程组发送信号。
+declare -A ROLLING_FAILED=()
+rolling_call() {
+    python3 -B "$MB_ROLL_TOOL" "$MB_ROLL_DB" "$@"
+}
+rolling_service() {
+    local job reply
+    for job in "${!ROLLING_FAILED[@]}"; do
+        [[ "${OWNER_ACTIVE[$job]:-0}" == 1 && "${REMOTE_PHASE[$job]:-}" == OWNED ]] || continue
+        if [[ "${SIGNAL_DISPOSITION[$job]}" == NEVER ]]; then
+            signal_active_jobs SIGNAL_TERM TERM_SENT "$job" || return 1
+            if [[ "${OWNER_ACTIVE[$job]:-0}" == 1 ]]; then ROLLING_FAILED[$job]=$SECONDS; fi
+        elif [[ "${SIGNAL_DISPOSITION[$job]}" == TERM_SENT ]] && (( SECONDS - ROLLING_FAILED[$job] >= 5 )); then
+            signal_active_jobs SIGNAL_KILL KILL_SENT "$job" || return 1
+        fi
+    done
+    reply="$(rolling_call tick "$RUN_ID")" || return 1
+    case "$reply" in
+        STOP) STOP_REQUESTED=1; STOP_REASON="rolling global stop" ;;
+        DRAIN) DISPATCH_CLOSED=1 ;;
+        OK) : ;;
+        *) return 1 ;;
+    esac
+}
 pending_seed_exists() { (( NEXT_PENDING_INDEX < ${#SEED_JOB_ORDER[@]} )); }
 next_pending_job() {
     next_job=""
+    if (( ROLLING )); then
+        local choice
+        if ! choice="$(rolling_call next "$RUN_ID")"; then
+            RECORD_INFRA_FAILURE=1; STOP_REQUESTED=1; STOP_REASON="rolling reservation failed"; return 1
+        fi
+        case "$choice" in
+            WAIT) return 1 ;;
+            DRAIN) DISPATCH_CLOSED=1; return 1 ;;
+            STOP) STOP_REQUESTED=1; STOP_REASON="rolling global stop"; return 1 ;;
+        esac
+        if [[ ! "$choice" =~ ^[0-9]+$ || "${RESULT_STATE[seed:$choice]:-}" != PENDING || "${REMOTE_PHASE[seed:$choice]:-}" != PENDING ]]; then
+            RECORD_INFRA_FAILURE=1; STOP_REQUESTED=1; STOP_REASON="unknown or repeated reservation"; return 1
+        fi
+        next_job="seed:$choice"
+        NEXT_PENDING_INDEX=$((NEXT_PENDING_INDEX+1))
+        return 0
+    fi
     while (( NEXT_PENDING_INDEX < ${#SEED_JOB_ORDER[@]} )); do
         next_job="${SEED_JOB_ORDER[$NEXT_PENDING_INDEX]}"
         NEXT_PENDING_INDEX=$((NEXT_PENDING_INDEX+1))
@@ -1881,7 +1978,12 @@ PYDISK
     fi
     if [[ "$DISPATCH_CLOSED" -eq 1 ]]; then
         printf 'reason=%s\navailable_bytes=%s\nminimum_gib=%s\n' "$STOP_REASON" "$free_bytes" "$MIN_FREE_GIB" | atomic_write "$OUTPUT_DIR/dispatch_closed" || RECORD_INFRA_FAILURE=1
-        log_warn "$STOP_REASON: stop filling slots; active jobs will drain"
+        if (( ROLLING )) && [[ "$STOP_REASON" == DISK_LOW ]]; then
+            STOP_REQUESTED=1
+            rolling_call stop DISK_LOW >/dev/null || RECORD_INFRA_FAILURE=1
+        else
+            log_warn "$STOP_REASON: stop filling slots; active jobs will drain"
+        fi
     fi
 }
 
@@ -1914,10 +2016,18 @@ write_fingerprint() {
         mock_fcov="$(read_key "$mock_meta" fcov)"
         [[ "${mock_fcov:-off}" == "$FCOV_VALUE" ]] || return 1
     fi
+    # 真实编译命令必须证明只读debug且没有波形数据库；不为旧产物补造能力。
+    if [[ -z "${EDA_REGRESSION_REMOTE_ENTRY:-}" ]]; then
+        local compile_command
+        compile_command="$(head -n 20 "$SIM_DIR/$MODE/log/vcs_compile_rtl.log")" || return 1
+        [[ "$compile_command" == *-debug_access+r* && "$compile_command" != *-debug_access+all* &&
+           "$compile_command" != *-kdb* ]] || return 1
+    fi
     hash="$(simv_hash)" || return 1
     identity="$(simv_identity)" || return 1
     {
         printf 'mode=%s\ntiming=rtl\nwave=%s\nccov=%s\n' "$MODE" "$WAVE_VALUE" "$CCOV_VALUE"
+        printf 'debug_access=r\n'
         printf 'fcov=%s\nuser_compile_cfg_sha256=%s\n' "$FCOV_VALUE" "$USER_COMPILE_CFG_HASH"
         printf 'simv=%s\nsha256=%s\nidentity=%s\n' "$SIMV_PATH" "$hash" "$identity"
         printf 'git_commit=%s\ncreated_at=%s\n' "$(git -C "$SIM_DIR" rev-parse HEAD 2>/dev/null || echo unknown)" "$(date '+%F %T %Z')"
@@ -1926,13 +2036,12 @@ write_fingerprint() {
 verify_fingerprint() {
     local fp_wave fp_ccov fp_fcov fp_hash fp_identity current_hash current_identity
     if [[ ! -f "$FINGERPRINT_PATH" ]]; then
-        [[ "$WAVE_ON" -eq 0 && "$COVERAGE_ON" -eq 0 && "$FCOV_ON" -eq 0 ]] || return 1
-        log_warn "using legacy simv without fingerprint; wave, code coverage and functional coverage are disabled"
-        return 0
+        log_error "unverified legacy simv cannot guarantee no-wave/read-only regression; use --compile"
+        return 1
     fi
     fp_wave="$(read_key "$FINGERPRINT_PATH" wave)"; fp_ccov="$(read_key "$FINGERPRINT_PATH" ccov)"
     fp_hash="$(read_key "$FINGERPRINT_PATH" sha256)"; fp_identity="$(read_key "$FINGERPRINT_PATH" identity)"
-    [[ "$WAVE_ON" -eq 0 || "$fp_wave" == on ]] || return 1
+    [[ "$fp_wave" == off && "$(read_key "$FINGERPRINT_PATH" debug_access)" == r ]] || return 1
     [[ "$COVERAGE_ON" -eq 0 || "$fp_ccov" == on ]] || return 1
     fp_fcov="$(read_key "$FINGERPRINT_PATH" fcov)"
     [[ "${fp_fcov:-off}" == "$FCOV_VALUE" ]] || return 1
@@ -2117,7 +2226,7 @@ if [[ "$DO_COMPILE" -eq 1 ]]; then
     fi
 else
     simv_exists || { log_error "simv is missing on $FINAL_REMOTE_HOST; use --compile: $SIMV_PATH"; STOP_REASON="simv missing"; cleanup_controller; trap - EXIT INT TERM; exit 5; }
-    verify_fingerprint || { log_error "simv fingerprint does not satisfy requested wave/coverage/fcov or local compile configuration; use --compile"; STOP_REASON="fingerprint mismatch"; cleanup_controller; trap - EXIT INT TERM; exit 5; }
+    verify_fingerprint || { log_error "simv fingerprint does not satisfy mandatory no-wave/read-only build or requested coverage/fcov; use --compile"; STOP_REASON="fingerprint mismatch"; cleanup_controller; trap - EXIT INT TERM; exit 5; }
 fi
 SIMV_BASELINE="$(simv_identity)"
 if [[ -n "$SOURCE_MANIFEST" ]]; then
@@ -2133,6 +2242,12 @@ if [[ -n "$SOURCE_MANIFEST" ]]; then
     fi
 fi
 
+if (( ROLLING )); then
+    if ! rolling_call attach "$RUN_ID" "$OUTPUT_DIR" "$MB_ROLL_ROLE" >/dev/null; then
+        RECORD_INFRA_FAILURE=1; STOP_REASON="rolling identity or gate rejected"
+        cleanup_controller; trap - EXIT INT TERM; exit 5
+    fi
+fi
 PHASE="SIMULATION"
 refresh_active_jobs
 write_progress_records 2 || RECORD_INFRA_FAILURE=1
@@ -2141,6 +2256,9 @@ while :; do
     observe_rc
     refresh_active_jobs
     check_pool_disk_budget
+    if (( ROLLING )) && ! rolling_service; then
+        RECORD_INFRA_FAILURE=1; STOP_REQUESTED=1; STOP_REASON="rolling service failed"
+    fi
     now=$SECONDS
     if (( now - LAST_PROBE_AT >= PROBE_INTERVAL )); then probe_active_jobs || true; LAST_PROBE_AT=$now; fi
     handle_monitor_triggers || true
@@ -2156,6 +2274,9 @@ while :; do
         seed="${JOB_SEED[$next_job]}"
         task="${JOB_TASK[$next_job]}"
         log="$SIM_DIR/$MODE/log/tc=${TASK_TC[$task]}_ts=${TASK_TS[$task]}_cfg=${TASK_CFG[$task]}_seed=${seed}_rtl_${NOTE}.log"
+        if (( ROLLING )) && [[ -e "$log" ]]; then
+            RECORD_INFRA_FAILURE=1; STOP_REQUESTED=1; STOP_REASON="existing log for $next_job"; break
+        fi
         if [[ -e "$log" ]]; then set_seed_state "$next_job" INFRA "unique simulation log already exists"; REMOTE_PHASE[$next_job]="EXIT_CONFIRMED"; continue; fi
         if create_managed_job "$next_job" batch_run "$seed" "$log"; then
             [[ "$MONITOR_ON" -eq 0 ]] || start_watcher "$next_job"
@@ -2173,6 +2294,7 @@ while :; do
     sleep "$POLL_INTERVAL"
 done
 
+if (( ROLLING )); then rolling_call drain "$RUN_ID" >/dev/null || RECORD_INFRA_FAILURE=1; fi
 cleanup_controller
 trap - EXIT INT TERM
 log_info "summary: $OUTPUT_DIR/summary.log"

@@ -62,6 +62,8 @@ class status_transaction extends uvm_object;
     bit [3:0] atomic_required_std_mask;
     bit [3:0] atomic_sta_fired_mask;
     bit [3:0] atomic_std_fired_mask;
+    // 中文注释：真实故障后从未上端口的数据片取消；不能算fire或成功。
+    bit [3:0] atomic_std_canceled_mask;
     bit [3:0] atomic_sta_issue_epoch_valid;
     bit [3:0] atomic_std_issue_epoch_valid;
     int unsigned atomic_sta_issue_epoch_by_slot[4];
@@ -212,6 +214,7 @@ class status_transaction extends uvm_object;
     int unsigned        std_instance_flush_epoch;
     // 同一uid被redirect reissue后产生新动态实例；递增后可区分旧实例事件。
     int unsigned        dynamic_epoch;
+    pma_pmp_rm_issue_t  rm_permission_issue;
     // 中文注释：UNCACHE_NACK 最终 selected 后的独立重试优先级；不改 main_tr.send_pri。
     // 设置：dispatch_monitor_batch_handler 在最终 selected 且身份匹配时置位；
     // 清除：terminal/retire/reset。redirect reissue 只在同 UID/ROB 的紧邻 E+1 保留。
@@ -256,6 +259,7 @@ class status_transaction extends uvm_object;
         atomic_required_std_mask = '0;
         atomic_sta_fired_mask = '0;
         atomic_std_fired_mask = '0;
+        atomic_std_canceled_mask = '0;
         atomic_sta_issue_epoch_valid = '0;
         atomic_std_issue_epoch_valid = '0;
         foreach (atomic_sta_issue_epoch_by_slot[idx]) begin
@@ -378,6 +382,7 @@ class status_transaction extends uvm_object;
         sta_instance_flush_epoch          = 0;
         std_instance_flush_epoch          = 0;
         dynamic_epoch     = 0;
+        rm_permission_issue = '0;
         uncache_retry_boost = 1'b0;
         uncache_retry_count = 0;
         uncache_retry_identity_valid = 1'b0;

@@ -10,7 +10,7 @@ initial begin
         $bits(U_MEMBLOCK.inner_dcache.dcache.errorArray.io_write_0_bits_way_en)>16)
         $fatal(1,"cmo_path观察记录容量小于当前errorArray物理端口");
 end
-// SQ接受身份：真实enqueue且未被redirect取消。
+// 入队探针的 idx 和 aux 分别保存真实 DATA 编号和分配长度。
 assign cmo_path_if.probes[0] = '{
     valid: 1'(U_MEMBLOCK.inner_lsq.storeQueue.io_enq_req_0_valid && !U_MEMBLOCK.inner_lsq.storeQueue.enqCancel_0),
     kind: cmo_path_agent_dec::CMO_PATH_SQ_ENQUEUE,
@@ -19,6 +19,8 @@ assign cmo_path_if.probes[0] = '{
     rob: 9'({U_MEMBLOCK.inner_lsq.storeQueue.io_enq_req_0_bits_robIdx_flag,U_MEMBLOCK.inner_lsq.storeQueue.io_enq_req_0_bits_robIdx_value}),
     sq: 7'({U_MEMBLOCK.inner_lsq.storeQueue.io_enq_req_0_bits_sqIdx_flag,U_MEMBLOCK.inner_lsq.storeQueue.io_enq_req_0_bits_sqIdx_value}),
     op: 9'(U_MEMBLOCK.inner_lsq.storeQueue.io_enq_req_0_bits_fuOpType),
+    idx: 16'(U_MEMBLOCK.inner_lsq.storeQueue.io_enq_req_0_bits_uopIdx),
+    aux: 32'(U_MEMBLOCK.inner_lsq.storeQueue.io_enq_req_0_bits_numLsElem),
     default: '0
 };
 // SQ接受身份：真实enqueue且未被redirect取消。
@@ -30,6 +32,8 @@ assign cmo_path_if.probes[1] = '{
     rob: 9'({U_MEMBLOCK.inner_lsq.storeQueue.io_enq_req_1_bits_robIdx_flag,U_MEMBLOCK.inner_lsq.storeQueue.io_enq_req_1_bits_robIdx_value}),
     sq: 7'({U_MEMBLOCK.inner_lsq.storeQueue.io_enq_req_1_bits_sqIdx_flag,U_MEMBLOCK.inner_lsq.storeQueue.io_enq_req_1_bits_sqIdx_value}),
     op: 9'(U_MEMBLOCK.inner_lsq.storeQueue.io_enq_req_1_bits_fuOpType),
+    idx: 16'(U_MEMBLOCK.inner_lsq.storeQueue.io_enq_req_1_bits_uopIdx),
+    aux: 32'(U_MEMBLOCK.inner_lsq.storeQueue.io_enq_req_1_bits_numLsElem),
     default: '0
 };
 // SQ接受身份：真实enqueue且未被redirect取消。
@@ -41,6 +45,8 @@ assign cmo_path_if.probes[2] = '{
     rob: 9'({U_MEMBLOCK.inner_lsq.storeQueue.io_enq_req_2_bits_robIdx_flag,U_MEMBLOCK.inner_lsq.storeQueue.io_enq_req_2_bits_robIdx_value}),
     sq: 7'({U_MEMBLOCK.inner_lsq.storeQueue.io_enq_req_2_bits_sqIdx_flag,U_MEMBLOCK.inner_lsq.storeQueue.io_enq_req_2_bits_sqIdx_value}),
     op: 9'(U_MEMBLOCK.inner_lsq.storeQueue.io_enq_req_2_bits_fuOpType),
+    idx: 16'(U_MEMBLOCK.inner_lsq.storeQueue.io_enq_req_2_bits_uopIdx),
+    aux: 32'(U_MEMBLOCK.inner_lsq.storeQueue.io_enq_req_2_bits_numLsElem),
     default: '0
 };
 // SQ接受身份：真实enqueue且未被redirect取消。
@@ -52,6 +58,8 @@ assign cmo_path_if.probes[3] = '{
     rob: 9'({U_MEMBLOCK.inner_lsq.storeQueue.io_enq_req_3_bits_robIdx_flag,U_MEMBLOCK.inner_lsq.storeQueue.io_enq_req_3_bits_robIdx_value}),
     sq: 7'({U_MEMBLOCK.inner_lsq.storeQueue.io_enq_req_3_bits_sqIdx_flag,U_MEMBLOCK.inner_lsq.storeQueue.io_enq_req_3_bits_sqIdx_value}),
     op: 9'(U_MEMBLOCK.inner_lsq.storeQueue.io_enq_req_3_bits_fuOpType),
+    idx: 16'(U_MEMBLOCK.inner_lsq.storeQueue.io_enq_req_3_bits_uopIdx),
+    aux: 32'(U_MEMBLOCK.inner_lsq.storeQueue.io_enq_req_3_bits_numLsElem),
     default: '0
 };
 // SQ接受身份：真实enqueue且未被redirect取消。
@@ -63,6 +71,8 @@ assign cmo_path_if.probes[4] = '{
     rob: 9'({U_MEMBLOCK.inner_lsq.storeQueue.io_enq_req_4_bits_robIdx_flag,U_MEMBLOCK.inner_lsq.storeQueue.io_enq_req_4_bits_robIdx_value}),
     sq: 7'({U_MEMBLOCK.inner_lsq.storeQueue.io_enq_req_4_bits_sqIdx_flag,U_MEMBLOCK.inner_lsq.storeQueue.io_enq_req_4_bits_sqIdx_value}),
     op: 9'(U_MEMBLOCK.inner_lsq.storeQueue.io_enq_req_4_bits_fuOpType),
+    idx: 16'(U_MEMBLOCK.inner_lsq.storeQueue.io_enq_req_4_bits_uopIdx),
+    aux: 32'(U_MEMBLOCK.inner_lsq.storeQueue.io_enq_req_4_bits_numLsElem),
     default: '0
 };
 // SQ接受身份：真实enqueue且未被redirect取消。
@@ -74,6 +84,8 @@ assign cmo_path_if.probes[5] = '{
     rob: 9'({U_MEMBLOCK.inner_lsq.storeQueue.io_enq_req_5_bits_robIdx_flag,U_MEMBLOCK.inner_lsq.storeQueue.io_enq_req_5_bits_robIdx_value}),
     sq: 7'({U_MEMBLOCK.inner_lsq.storeQueue.io_enq_req_5_bits_sqIdx_flag,U_MEMBLOCK.inner_lsq.storeQueue.io_enq_req_5_bits_sqIdx_value}),
     op: 9'(U_MEMBLOCK.inner_lsq.storeQueue.io_enq_req_5_bits_fuOpType),
+    idx: 16'(U_MEMBLOCK.inner_lsq.storeQueue.io_enq_req_5_bits_uopIdx),
+    aux: 32'(U_MEMBLOCK.inner_lsq.storeQueue.io_enq_req_5_bits_numLsElem),
     default: '0
 };
 // SQ->SB真实fire，sq仅低位value有效；qual[0]=wline，[1]=vecValid，[2]=接受拍canMerge。
@@ -82,6 +94,8 @@ assign cmo_path_if.probes[6] = '{
     kind: cmo_path_agent_dec::CMO_PATH_SQ_SBUFFER,
     port_id: 8'(0),
     sq: 7'(U_MEMBLOCK.inner_lsq.storeQueue._dataBuffer_io_deq_0_bits_sqPtr_value),
+    // For vector attribution, also sample the physical ring head. Keep legacy sq low-only.
+    state: 32'({U_MEMBLOCK.inner_lsq.storeQueue.deqPtrExt_0_flag,U_MEMBLOCK.inner_lsq.storeQueue.deqPtrExt_0_value}),
     addr: 64'(U_MEMBLOCK.inner_lsq.storeQueue.io_sbuffer_0_bits_addr),
     data: 512'(U_MEMBLOCK.inner_lsq.storeQueue.io_sbuffer_0_bits_data),
     mask: 64'(U_MEMBLOCK.inner_lsq.storeQueue.io_sbuffer_0_bits_mask),
@@ -102,6 +116,7 @@ assign cmo_path_if.probes[8] = '{
     kind: cmo_path_agent_dec::CMO_PATH_SQ_SBUFFER,
     port_id: 8'(1),
     sq: 7'(U_MEMBLOCK.inner_lsq.storeQueue._dataBuffer_io_deq_1_bits_sqPtr_value),
+    state: 32'({U_MEMBLOCK.inner_lsq.storeQueue.deqPtrExt_0_flag,U_MEMBLOCK.inner_lsq.storeQueue.deqPtrExt_0_value}),
     addr: 64'(U_MEMBLOCK.inner_lsq.storeQueue.io_sbuffer_1_bits_addr),
     data: 512'(U_MEMBLOCK.inner_lsq.storeQueue.io_sbuffer_1_bits_data),
     mask: 64'(U_MEMBLOCK.inner_lsq.storeQueue.io_sbuffer_1_bits_mask),
@@ -324,6 +339,11 @@ assign cmo_path_if.probes[24] = '{
         U_MEMBLOCK.inner_LoadUnit_0.s3_vecActive
     }),
     aux: 32'(U_MEMBLOCK.inner_LoadUnit_0.s3_in_vaddr),
+    vec_va: U_MEMBLOCK.inner_LoadUnit_0.s3_in_vaddr,
+    vec_elem: U_MEMBLOCK.inner_LoadUnit_0.s3_in_elemIdx,
+    vec_inside: U_MEMBLOCK.inner_LoadUnit_0.s3_in_elemIdxInsideVd,
+    vec_access: U_MEMBLOCK.inner_LoadUnit_0.s3_in_isvec,
+    vec_retry: U_MEMBLOCK.inner_LoadUnit_0.s3_in_isLoadReplay,
     default: '0
 };
 // LoadPipe S1真实命中way，qual[0]=s1_kill；raw由实际extra_meta输入按way选出。
@@ -412,6 +432,11 @@ assign cmo_path_if.probes[28] = '{
         U_MEMBLOCK.inner_LoadUnit_1.s3_vecActive
     }),
     aux: 32'(U_MEMBLOCK.inner_LoadUnit_1.s3_in_vaddr),
+    vec_va: U_MEMBLOCK.inner_LoadUnit_1.s3_in_vaddr,
+    vec_elem: U_MEMBLOCK.inner_LoadUnit_1.s3_in_elemIdx,
+    vec_inside: U_MEMBLOCK.inner_LoadUnit_1.s3_in_elemIdxInsideVd,
+    vec_access: U_MEMBLOCK.inner_LoadUnit_1.s3_in_isvec,
+    vec_retry: U_MEMBLOCK.inner_LoadUnit_1.s3_in_isLoadReplay,
     default: '0
 };
 // LoadPipe S1真实命中way，qual[0]=s1_kill；raw由实际extra_meta输入按way选出。
@@ -500,6 +525,11 @@ assign cmo_path_if.probes[32] = '{
         U_MEMBLOCK.inner_LoadUnit_2.s3_vecActive
     }),
     aux: 32'(U_MEMBLOCK.inner_LoadUnit_2.s3_in_vaddr),
+    vec_va: U_MEMBLOCK.inner_LoadUnit_2.s3_in_vaddr,
+    vec_elem: U_MEMBLOCK.inner_LoadUnit_2.s3_in_elemIdx,
+    vec_inside: U_MEMBLOCK.inner_LoadUnit_2.s3_in_elemIdxInsideVd,
+    vec_access: U_MEMBLOCK.inner_LoadUnit_2.s3_in_isvec,
+    vec_retry: U_MEMBLOCK.inner_LoadUnit_2.s3_in_isLoadReplay,
     default: '0
 };
 // MainPipe S1候选命中way；qual[0]=首S1（s1_extra_meta_last_REG），[1]=s1_fire；需首拍冻结并跨stall保持。

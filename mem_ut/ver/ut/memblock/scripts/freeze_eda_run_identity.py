@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """在首个seed启动前校验输入与编译指纹，冻结可审计运行身份。"""
 import argparse
+import errno
 import hashlib
 import json
 import os
@@ -53,6 +54,20 @@ def no_seed(output):
                         for p in status.iterdir()), 'seed已经启动，不允许事后冻结身份')
 
 
+def remove_staging_directory(directory):
+    # NFS 可能暂时保留已关闭文件的 .nfs 目录项。只处理本次私有目录，
+    # 等待该目录项由客户端释放；持久失败仍拒绝启动种子。
+    deadline = time.monotonic() + 5
+    while True:
+        try:
+            directory.rmdir()
+            return
+        except OSError as exc:
+            if exc.errno != errno.ENOTEMPTY or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.1)
+
+
 def freeze(source_manifest, sim, output, mode):
     """校验外层提供的完整源码清单和现有simv，将原字节清单及身份一次新建。"""
     require(re.fullmatch(r'[A-Za-z0-9_.-]+', mode) and mode not in ('.', '..'), 'mode不合法')
@@ -94,22 +109,30 @@ def freeze(source_manifest, sim, output, mode):
                  frozen_epoch_ns=time.time_ns())
     encoded = (json.dumps(value, ensure_ascii=False, indent=2)+'\n').encode()
     published = []
-    with tempfile.TemporaryDirectory(prefix='.run_identity.', dir=str(output)) as directory:
-        for name, content in (('run_source_manifest.json', raw), ('run_identity.json', encoded)):
-            staged = Path(directory)/name
-            with staged.open('xb') as stream:
-                stream.write(content); stream.flush(); os.fsync(stream.fileno())
-            staged.chmod(0o444)
-        # 即将发布时再拒绝已启动seed；正式调用方还须持有controller的mode锁。
-        no_seed(output)
+    directory = Path(tempfile.mkdtemp(prefix='.run_identity.', dir=output))
+    records = (('run_source_manifest.json', raw), ('run_identity.json', encoded))
+    try:
         try:
-            for name in ('run_source_manifest.json', 'run_identity.json'):
-                os.link(str(Path(directory)/name), str(output/name))
+            for name, content in records:
+                staged = directory/name
+                with staged.open('xb') as stream:
+                    stream.write(content)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                staged.chmod(0o444)
+            # 即将发布时再拒绝已启动seed；正式调用方还须持有controller的mode锁。
+            no_seed(output)
+            for name, _ in records:
+                os.link(directory/name, output/name)
                 published.append(output/name)
-        except Exception:
-            for path in reversed(published):
-                path.unlink()
-            raise
+        finally:
+            for name, _ in records:
+                (directory/name).unlink(missing_ok=True)
+            remove_staging_directory(directory)
+    except Exception:
+        for path in reversed(published):
+            path.unlink()
+        raise
     return hashlib.sha256(encoded).hexdigest()
 
 

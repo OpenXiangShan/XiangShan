@@ -29,7 +29,8 @@ class memblock_main_dispatch_routed_ppn_sequence extends
 
     // 抽象职责：均衡随机目标窗口，独立 VPN 配合目标 PA 的合法低 12 位，登记全部
     // intent 后才初始化 status 并发布 ready；不调用会提前发布 ready 的父构造函数。
-    virtual task build_random_main_table(input int unsigned main_trans_num_i);
+    virtual task build_random_main_table(input int unsigned main_trans_num_i,
+                                         input bit static_only=0);
         memblock_rob_key_t rob_key;
         int unsigned order[$];
         bit [63:0] va_base;
@@ -96,8 +97,10 @@ class memblock_main_dispatch_routed_ppn_sequence extends
             `uvm_info("ROUTED_PPN_NARROW_INPUT", $sformatf("uid=%0d window=%s va=0x%0h pa=0x%0h allowed_offsets=0x%0h..0x%0h", uid, label, tr.vaddr, pa, intent.first_offset, intent.last_offset), UVM_LOW)
             rob_key = rob_order_util::rob_advance(rob_key, 1);
         end
-        init_status_for_main_table();
-        data.check_main_table_complete();
+        if (!static_only) begin
+            init_status_for_main_table();
+            data.check_main_table_complete();
+        end
     endtask
 endclass
 `endif

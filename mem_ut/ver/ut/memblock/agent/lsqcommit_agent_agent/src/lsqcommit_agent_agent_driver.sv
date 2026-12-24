@@ -12,10 +12,9 @@ class lsqcommit_agent_agent_driver  extends tcnt_driver_base#(virtual lsqcommit_
 
     bit cached_sideband_valid;
     bit cached_pending_ptr_flag;
-    // 中文注释：next独立电平缓存；send_pkt更新，reset清零，等待/取消/无item时保持。
-    bit cached_pending_ptr_next_flag;
+    bit cached_next_ptr_flag;
     bit [`MEMBLOCK_DUT_ROB_VALUE_W-1:0] cached_pending_ptr_value;
-    bit [`MEMBLOCK_DUT_ROB_VALUE_W-1:0] cached_pending_ptr_next_value;
+    bit [`MEMBLOCK_DUT_ROB_VALUE_W-1:0] cached_next_ptr_value;
     bit cached_pending_st;
     bit cached_pending_mmio_ld;
     bit cached_is_store_exception;
@@ -36,9 +35,9 @@ function lsqcommit_agent_agent_driver::new(string name, uvm_component parent);
     super.new(name,parent);
     cached_sideband_valid = 1'b0;
     cached_pending_ptr_flag = 1'b0;
-    cached_pending_ptr_next_flag = 1'b0;
+    cached_next_ptr_flag = 1'b0;
     cached_pending_ptr_value = '0;
-    cached_pending_ptr_next_value = '0;
+    cached_next_ptr_value = '0;
     cached_pending_st = 1'b0;
     cached_pending_mmio_ld = 1'b0;
     cached_is_store_exception = 1'b0;
@@ -54,9 +53,9 @@ task lsqcommit_agent_agent_driver::reset_phase(uvm_phase phase);
     phase.raise_objection(this);
     cached_sideband_valid = 1'b0;
     cached_pending_ptr_flag = 1'b0;
-    cached_pending_ptr_next_flag = 1'b0;
+    cached_next_ptr_flag = 1'b0;
     cached_pending_ptr_value = '0;
-    cached_pending_ptr_next_value = '0;
+    cached_next_ptr_value = '0;
     cached_pending_st = 1'b0;
     cached_pending_mmio_ld = 1'b0;
     cached_is_store_exception = 1'b0;
@@ -130,10 +129,12 @@ task lsqcommit_agent_agent_driver::send_pkt(lsqcommit_agent_agent_xaction tr);
     vif.drv_mp.drv_cb.io_ooo_to_mem_lsqio_scommit <= tr.io_ooo_to_mem_lsqio_scommit;
     vif.drv_mp.drv_cb.io_ooo_to_mem_isStoreException <= tr.io_ooo_to_mem_isStoreException;
     cached_sideband_valid = 1'b1;
+    // 当前头和 pendingst/MMIO 保留同一帧的异常屏障。下一头只供 LoadQueueRAW 和 VirtualLoadQueue 使用，
+    // 空拍独立保持，取消帧沿用最后一次实际驱动的完整指针对。
     cached_pending_ptr_flag = tr.io_ooo_to_mem_lsqio_pendingPtr_flag;
-    cached_pending_ptr_next_flag = tr.io_ooo_to_mem_lsqio_pendingPtrNext_flag;
     cached_pending_ptr_value = tr.io_ooo_to_mem_lsqio_pendingPtr_value;
-    cached_pending_ptr_next_value = tr.io_ooo_to_mem_lsqio_pendingPtrNext_value;
+    cached_next_ptr_flag = tr.io_ooo_to_mem_lsqio_pendingPtrNext_flag;
+    cached_next_ptr_value = tr.io_ooo_to_mem_lsqio_pendingPtrNext_value;
     cached_pending_st = tr.io_ooo_to_mem_lsqio_pendingst;
     cached_pending_mmio_ld = tr.io_ooo_to_mem_lsqio_pendingMMIOld;
     cached_is_store_exception = tr.io_ooo_to_mem_isStoreException;
@@ -146,9 +147,9 @@ task lsqcommit_agent_agent_driver::drive_active_idle();
     if (vif.rst_n !== 1'b1 || memblock_sync_pkg::l2tlb_reset_active()) begin
         cached_sideband_valid = 0;
         cached_pending_ptr_flag = 0;
-        cached_pending_ptr_next_flag = 0;
+        cached_next_ptr_flag = 0;
         cached_pending_ptr_value = '0;
-        cached_pending_ptr_next_value = '0;
+        cached_next_ptr_value = '0;
         cached_pending_st = 0;
         cached_pending_mmio_ld = 0;
         cached_is_store_exception = 0;
@@ -162,11 +163,11 @@ task lsqcommit_agent_agent_driver::drive_active_idle();
     vif.drv_mp.drv_cb.io_ooo_to_mem_lsqio_pendingPtr_flag <=
         cached_sideband_valid ? cached_pending_ptr_flag : 1'b0;
     vif.drv_mp.drv_cb.io_ooo_to_mem_lsqio_pendingPtrNext_flag <=
-        cached_sideband_valid ? cached_pending_ptr_next_flag : 1'b0;
+        cached_sideband_valid ? cached_next_ptr_flag : 1'b0;
     vif.drv_mp.drv_cb.io_ooo_to_mem_lsqio_pendingPtr_value <=
         cached_sideband_valid ? cached_pending_ptr_value : '0;
     vif.drv_mp.drv_cb.io_ooo_to_mem_lsqio_pendingPtrNext_value <=
-        cached_sideband_valid ? cached_pending_ptr_next_value : '0;
+        cached_sideband_valid ? cached_next_ptr_value : '0;
     vif.drv_mp.drv_cb.io_ooo_to_mem_isStoreException <=
         cached_sideband_valid ? cached_is_store_exception : 1'b0;
     vif.drv_mp.drv_cb.io_ooo_to_mem_lsqio_scommit <= '0;
@@ -190,11 +191,11 @@ task lsqcommit_agent_agent_driver::drive_idle(tcnt_dec_base::drv_mode_e drv_mode
         vif.drv_mp.drv_cb.io_ooo_to_mem_lsqio_pendingPtr_flag <=
             cached_sideband_valid ? cached_pending_ptr_flag : 1'b0;
         vif.drv_mp.drv_cb.io_ooo_to_mem_lsqio_pendingPtrNext_flag <=
-            cached_sideband_valid ? cached_pending_ptr_next_flag : 1'b0;
+            cached_sideband_valid ? cached_next_ptr_flag : 1'b0;
         vif.drv_mp.drv_cb.io_ooo_to_mem_lsqio_pendingPtr_value <=
             cached_sideband_valid ? cached_pending_ptr_value : '0;
         vif.drv_mp.drv_cb.io_ooo_to_mem_lsqio_pendingPtrNext_value <=
-            cached_sideband_valid ? cached_pending_ptr_next_value : '0;
+            cached_sideband_valid ? cached_next_ptr_value : '0;
         vif.drv_mp.drv_cb.io_ooo_to_mem_isStoreException <=
             cached_sideband_valid ? cached_is_store_exception : 1'b0;
         vif.drv_mp.drv_cb.io_ooo_to_mem_flushSb <= '0;
@@ -257,9 +258,9 @@ task lsqcommit_agent_agent_driver::drive_backend_item(lsqcommit_agent_agent_xact
         if (vif.rst_n !== 1'b1 || memblock_sync_pkg::l2tlb_reset_active()) begin
             cached_sideband_valid = 0;
             cached_pending_ptr_flag = 0;
-            cached_pending_ptr_next_flag = 0;
+            cached_next_ptr_flag = 0;
             cached_pending_ptr_value = '0;
-            cached_pending_ptr_next_value = '0;
+            cached_next_ptr_value = '0;
             cached_pending_st = 0;
             cached_pending_mmio_ld = 0;
             cached_is_store_exception = 0;

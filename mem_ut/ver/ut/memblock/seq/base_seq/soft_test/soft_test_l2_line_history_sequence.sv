@@ -42,10 +42,13 @@ class soft_test_l2_line_history_sequence extends dcache_mem__access_base_sequenc
         int unsigned saved_denied, saved_corrupt, saved_cbo_denied, saved_cbo_corrupt;
         longint unsigned token, old_token, found_token;
         longint unsigned sample;
+        longint unsigned response_token;
         l2_response_history_t record;
         l2_d_error_line_record_t choice;
         l2_response_owner_t owner;
         memblock_rm_readonly_api::l2_d_error_view_t view;
+        dcache_agent_agent_xaction request;
+        dcache_agent_agent_xaction cycle_xact;
         bit needs_candidate;
         bit available;
         seq_csr_common::init();
@@ -156,6 +159,62 @@ class soft_test_l2_line_history_sequence extends dcache_mem__access_base_sequenc
         reset_l2_line_history();
         expect_true(query_l2_line_history_at_sample(48'h80001040, sample, choice) && !choice.valid,
             "new testcase did not clear history");
+
+        // 中文注释：验证 responder 在 D Grant/CBOAck 上保留 A 的 echo 字段。
+        clear_dcache_response_state();
+        clear_cbo_context();
+        request = dcache_agent_agent_xaction::type_id::create("echo_acquire_perm_a");
+        request.auto_inner_dcache_client_out_a_bits_opcode = TL_A_OPCODE_ACQUIRE_PERM;
+        request.auto_inner_dcache_client_out_a_bits_param = TL_GROW_NTOT;
+        request.auto_inner_dcache_client_out_a_bits_size = TL_LINE_SIZE;
+        request.auto_inner_dcache_client_out_a_bits_source = 6'd0;
+        request.auto_inner_dcache_client_out_a_bits_address = 48'h80001200;
+        request.auto_inner_dcache_client_out_a_bits_user_reqSource = MEMBLOCK_REQ_CPU_STORE;
+        request.auto_inner_dcache_client_out_a_bits_echo_isKeyword = 1'b1;
+        accept_dcache_a_request(request, sample, 0);
+        expect_true(dcache_rsp_q.size() == 1, "AcquirePerm did not enqueue one response");
+        expect_true(dcache_rsp_q[0].kind == DCACHE_PENDING_D_GRANT &&
+            dcache_rsp_q[0].echo_isKeyword,
+            "AcquirePerm response lost A echo");
+        response_token = dcache_rsp_q[0].response_token;
+        current_d_record = dcache_rsp_q.pop_front();
+        current_d_valid = 1'b1;
+        cycle_xact = dcache_agent_agent_xaction::type_id::create("echo_acquire_perm_d");
+        build_current_d_xaction(cycle_xact);
+        expect_true(cycle_xact.auto_inner_dcache_client_out_d_bits_opcode == TL_D_OPCODE_GRANT &&
+            cycle_xact.auto_inner_dcache_client_out_d_bits_echo_isKeyword,
+            "AcquirePerm D Grant lost A echo");
+        clear_current_d_state();
+        finish_case(response_token, 0);
+
+        clear_dcache_response_state();
+        clear_cbo_context();
+        request = dcache_agent_agent_xaction::type_id::create("echo_cbo_a");
+        request.auto_inner_dcache_client_out_a_bits_opcode = TL_A_OPCODE_CBO_CLEAN;
+        request.auto_inner_dcache_client_out_a_bits_param = 3'd0;
+        request.auto_inner_dcache_client_out_a_bits_size = TL_LINE_SIZE;
+        request.auto_inner_dcache_client_out_a_bits_source = TL_CBO_SOURCE;
+        request.auto_inner_dcache_client_out_a_bits_address = 48'h80001300;
+        request.auto_inner_dcache_client_out_a_bits_user_reqSource = MEMBLOCK_REQ_CPU_STORE;
+        request.auto_inner_dcache_client_out_a_bits_echo_isKeyword = 1'b1;
+        accept_dcache_a_request(request, sample, 0);
+        expect_true(dcache_rsp_q.size() == 1, "CBO did not enqueue one response");
+        expect_true(dcache_rsp_q[0].kind == DCACHE_PENDING_D_CBO_ACK &&
+            dcache_rsp_q[0].echo_isKeyword,
+            "CBOAck response lost A echo");
+        response_token = dcache_rsp_q[0].response_token;
+        current_d_record = dcache_rsp_q.pop_front();
+        current_d_valid = 1'b1;
+        cycle_xact = dcache_agent_agent_xaction::type_id::create("echo_cbo_d");
+        build_current_d_xaction(cycle_xact);
+        expect_true(cycle_xact.auto_inner_dcache_client_out_d_bits_opcode == TL_D_OPCODE_CBO_ACK &&
+            cycle_xact.auto_inner_dcache_client_out_d_bits_echo_isKeyword,
+            "CBOAck D lost A echo");
+        clear_current_d_state();
+        clear_cbo_context();
+        finish_case(response_token, 0);
+        reset_l2_line_history();
+
         seq_csr_common::l2_grantdata_denied_wt = saved_denied;
         seq_csr_common::l2_grantdata_corrupt_wt = saved_corrupt;
         seq_csr_common::l2_cbo_ack_denied_wt = saved_cbo_denied;

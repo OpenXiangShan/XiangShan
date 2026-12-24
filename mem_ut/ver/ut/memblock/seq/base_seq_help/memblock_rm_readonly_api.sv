@@ -97,6 +97,250 @@ class memblock_rm_readonly_api extends uvm_object;
         int unsigned         send_pri_std;
     } main_transaction_view_t;
 
+    // 中文注释：这里只分类静态输入查询，不表示计算完成或检查通过。
+    typedef enum {
+        VECTOR_INPUT_WAIT,        // owner或主表尚未发布，可稍后重试。
+        VECTOR_INPUT_READY,       // 本次返回的静态值完整，可交给后续语义计算。
+        VECTOR_INPUT_NOT_VECTOR,  // 已发布的标量表项，向量RM不接管。
+        VECTOR_INPUT_ERROR        // 已发布输入缺失或结构矛盾，已报告错误。
+    } vector_input_result_e;
+
+    // 中文注释：一次查询交付一条宏指令的静态输入；不保存动态ROB/epoch或内部对象。
+    // API填充，调用者拥有返回值及DATA数组；修改副本不回写主表，失败时清空输出。
+    typedef struct {
+        memblock_uid_t uid;
+        int unsigned op_class;
+        bit [MEMBLOCK_INTERNAL_FUTYPE_W-1:0] fu_type;
+        bit [8:0] fu_op_type;
+        bit [63:0] base_addr;             // 最终src_0，不采用标量src_0+imm。
+        memblock_vec_static_cfg_t cfg;    // 形式、模式、VTYPE、mask及stride的值副本。
+        int unsigned lmul_x8, emul_x8, vlmax; // 直接读取建表期公共派生参数，不重算。
+        int unsigned data_uop_num;
+        int unsigned lsq_flow_reservation; // 每个DATA的F预留量，不是有效flow数。
+        memblock_vec_uop_t data_uops[];   // 只含DATA的操作数与标签，FOF TAIL不在此数组。
+    } vector_static_view_t;
+
+    // 中文注释：发现任务所需的发布快照；generation仅表示主表批次，不是redirect代次。
+    typedef struct packed {
+        longint unsigned generation; // reset_all_tables更新，跨owner重建也不复用编号。
+        bit published;               // check_main_table_complete置位；为0时不得发现表项。
+        int unsigned main_count;     // 当前主表大小，只有published时才用于发现。
+    } vector_catalog_view_t;
+
+    // 中文注释：动态输入查询分类；WAIT仅表示尚未激活/首发，STALE不借用新实例。
+    typedef enum {
+        VECTOR_DYNAMIC_WAIT,   // 合法依赖未成立，调用者可稍后查询。
+        VECTOR_DYNAMIC_READY,  // 本次查询所需身份或上下文已齐备，不表示参考结果正确。
+        VECTOR_DYNAMIC_STALE,  // 表批次或执行代次已变化，交第四部分处理失效及重入。
+        VECTOR_DYNAMIC_ERROR   // 已发布材料/实例身份矛盾，或已首发却丢失上下文。
+    } vector_dynamic_result_e;
+
+    // 中文注释：由公共runtime提供的身份值；RM绑定后不自行改epoch或只比较ROB value。
+    typedef struct packed {
+        bit valid;
+        longint unsigned table_generation;
+        memblock_uid_t uid;
+        int unsigned dynamic_epoch;
+        memblock_rob_key_t rob_key;
+    } vector_instance_view_t;
+
+    // 中文注释：冻结CSR的全部值字段；无可写对象句柄，也不包含页面翻译结果。
+    typedef struct packed {
+        bit [3:0] satp_mode, vsatp_mode, hgatp_mode;
+        bit [15:0] satp_asid, vsatp_asid, hgatp_vmid;
+        bit [43:0] satp_ppn, vsatp_ppn, hgatp_ppn;
+        bit priv_virt, priv_spvp;
+        bit [1:0] priv_imode, priv_dmode;
+        bit priv_mxr, priv_sum, priv_vmxr, priv_vsum;
+        bit [1:0] pmm_mseccfg, pmm_menvcfg, pmm_henvcfg, pmm_hstatus, pmm_senvcfg;
+        bit m_pbmt_en, h_pbmt_en;
+        bit hd_misalign_ld_enable, hd_misalign_st_enable, priv_debug;
+        int unsigned update_seq;
+    } vector_csr_view_t;
+
+    // 中文注释：只读查询成功后保存到RM任务；权限代数引用公共历史，不复制权限算法。
+    // first_fire_sample属于该宏首次DATA接受；permission_model_enabled=0不要求权限模型上下文。
+    typedef struct packed {
+        bit valid;
+        vector_instance_view_t instance;
+        longint unsigned first_fire_sample;
+        bit [1:0] s2xlate;
+        vector_csr_view_t csr;
+        bit permission_model_enabled;
+        pma_pmp_uid_context_t permission;
+    } vector_context_view_t;
+
+    // 仅在真实retire删除前复制；动态数组元素均为值，不共享runtime/CSR对象。
+    // 后续9.5.6消费原始WB/反馈事实，本节只留存已有事实，不推导期望或执行比较。
+    typedef struct {
+        bit valid, fault, success, canceled;
+        vector_instance_view_t instance;
+        vector_static_view_t static_input;
+        vector_context_view_t context_input;
+        memblock_vec_uop_runtime_t uops[];
+        int unsigned written_back_count, fault_count, released_count;
+        longint unsigned retire_sample;
+        bit [23:0] exception_vec;
+        bit fof_tail_written_back;
+        bit fof_tail_canceled;
+        bit [7:0] fof_final_vl;
+        memblock_sync_pkg::dispatch_raw_vec_wb_t fof_tail_wb_snapshot;
+    } vector_retained_view_t;
+
+    // 注册不创建common owner，也不暴露内部表；env只能注册一个同步观察者。
+    function void attach_vector_observer(input memblock_vector_rm_observer observer);
+        if (observer == null || (common_data_transaction::vector_rm_observer != null &&
+            common_data_transaction::vector_rm_observer != observer)) begin
+            `uvm_fatal("VEC_RM_LIFECYCLE", "vector RM requires one nonnull observer")
+            return;
+        end
+        common_data_transaction::vector_rm_observer = observer;
+    endfunction
+
+    extern function vector_dynamic_result_e read_vector_retirement_for_rm(
+        input memblock_uid_t uid, input longint unsigned generation,
+        output vector_retained_view_t view, output string reason);
+
+    extern function vector_dynamic_result_e read_vector_commit_for_rm(
+        input longint unsigned generation, input memblock_commit_event_t event_item,
+        output vector_context_view_t view, output string reason);
+
+    // 错误来源探针只用真实ROB/LQ/DATA身份定位，最多核对本宏8个成员的分配范围。
+    function bit read_vector_error_owner_for_rm(input bit [8:0] rob,
+        input bit [7:0] lq, input bit [8:0] uop,
+        output vector_instance_view_t instance);
+        common_data_transaction data;
+        memblock_uid_t uid;
+        memblock_vector_runtime runtime;
+        memblock_lq_key_t lq_key, lq_start;
+        int signed offset;
+        instance = '0;
+        if (!try_get_common_data(data) || !try_read_uid_by_rob_for_rm(memblock_rob_key_t'(rob), uid) ||
+            !data.vec_runtime_table.exists(uid)) return 0;
+        runtime = data.vec_runtime_table[uid];
+        if (runtime == null || runtime.is_store || runtime.canceled || uop >= runtime.uop.size() ||
+            !runtime.uop[uop].allocation_valid) return 0;
+        lq_key = memblock_lq_key_t'(lq);
+        lq_start = runtime.uop[uop].lq_start;
+        if (lq_key.value >= MEMBLOCK_LQ_SIZE || lq_start.value >= MEMBLOCK_LQ_SIZE) return 0;
+        // The flag flips at the physical LQ depth, not at the packed value width.
+        offset = int'(lq_key.value) - int'(lq_start.value);
+        if (lq_key.flag != lq_start.flag) offset += int'(MEMBLOCK_LQ_SIZE);
+        if (offset < 0 || offset >= int'(runtime.range_size)) return 0;
+        instance = '{valid:1, table_generation:data.vector_rm_table_generation, uid:uid,
+            dynamic_epoch:runtime.dynamic_epoch, rob_key:runtime.rob_key};
+        return 1;
+    endfunction
+
+    // 入队时只核对本 DATA 已分配的范围，发射和出队发生在后续拍。
+    function bit validate_vector_sq_enqueue(input memblock_uid_t uid, input int unsigned epoch,
+        input logic [8:0] rob, input logic [6:0] sq, input logic [15:0] idx,
+        input logic [31:0] count, input longint unsigned sample_seq);
+        common_data_transaction data;
+        memblock_vector_runtime rt;
+        memblock_sq_map_key_t key;
+        memblock_vec_entry_owner_t entry;
+        if ($isunknown({rob,sq,idx,count}) || !try_get_common_data(data) ||
+            !data.vec_runtime_table.exists(uid)) return 0;
+        rt=data.vec_runtime_table[uid];
+        // redirect 先停止发射，已被 SQ 接受的 DATA 在取消结算前仍持有完整分配。
+        if (rt==null || !rt.is_store || rt.dynamic_epoch!=epoch ||
+            rt.rob_key!=memblock_rob_key_t'(rob) || idx>=rt.uop.size() ||
+            !rt.uop[idx].allocation_valid || rt.uop[idx].sq_start!=memblock_sq_key_t'(sq) ||
+            count==0 || count!=rt.range_size || count>MEMBLOCK_SQ_SIZE) return 0;
+        if (sample_seq==0 || rt.uop[idx].allocation_target_sample!=sample_seq ||
+            (rt.uop[idx].allocation_sampled && rt.uop[idx].allocation_sample_seq!=sample_seq)) begin
+            `uvm_error("RM_SQ_SAMPLE",$sformatf("uid=%0d epoch=%0d DATA=%0d target=%0d observed=%0d settled=%0d",
+                uid,epoch,idx,rt.uop[idx].allocation_target_sample,sample_seq,rt.uop[idx].allocation_sample_seq))
+            return 0;
+        end
+        for (int unsigned offset=0; offset<count; offset++) begin
+            key=rob_order_util::sq_to_map_key(lsq_ctrl_model::advance_sq_key(rt.uop[idx].sq_start,offset));
+            if (!data.vec_range_owner_by_sq.exists(key)) return 0;
+            entry=data.vec_range_owner_by_sq[key];
+            if (entry.uid!=uid || entry.dynamic_epoch!=epoch ||
+                entry.vuopIdx!=idx || entry.offset!=offset) return 0;
+        end
+        return 1;
+    endfunction
+
+    // Resolve the real SQ transfer before the service loop removes its owner.
+    // A dataBuffer entry is still allocated at fire. Its low index and the
+    // contemporaneous physical dequeue head select its unique ring generation.
+    function bit read_vector_sq_effect_owner(input logic [6:0] low,
+        input logic [6:0] head, input longint unsigned sample,
+        output vector_instance_view_t instance, output memblock_sq_key_t sq,
+        output int unsigned uop_idx, entry_offset, attempt, output bit known_nonvector);
+        common_data_transaction data;
+        memblock_sq_key_t head_key;
+        memblock_sq_map_key_t key;
+        memblock_vec_entry_owner_t entry;
+        memblock_redirect_deleted_owner_t old_entry;
+        memblock_vector_runtime rt;
+        memblock_uid_t uid;
+        instance='0; sq='0; uop_idx=0; entry_offset=0; attempt=0; known_nonvector=0;
+        if ($isunknown({low,head}) || low >= MEMBLOCK_SQ_SIZE ||
+            !try_get_common_data(data)) return 0;
+        head_key = memblock_sq_key_t'(head);
+        if (head_key.value >= MEMBLOCK_SQ_SIZE) return 0;
+        sq.value = low[MEMBLOCK_SQ_VALUE_W-1:0];
+        sq.flag = head_key.flag ^ (sq.value < head_key.value);
+        key = rob_order_util::sq_to_map_key(sq);
+        if (data.vec_range_owner_by_sq.exists(key)) begin
+            entry = data.vec_range_owner_by_sq[key];
+        end else if (data.redirect_deleted_sq_owner_by_key.exists(key)) begin
+            old_entry = data.redirect_deleted_sq_owner_by_key[key];
+            if (!old_entry.is_vector) begin known_nonvector=1; return 0; end
+            entry.uid=old_entry.uid; entry.dynamic_epoch=old_entry.old_dynamic_epoch;
+            entry.vuopIdx=old_entry.vuop_idx; entry.offset=old_entry.entry_offset;
+        end else begin
+            known_nonvector = data.lookup_active_uid_by_sq(sq,uid);
+            return 0;
+        end
+        if (!data.vec_runtime_table.exists(entry.uid)) return 0;
+        rt = data.vec_runtime_table[entry.uid];
+        if (rt == null || !rt.is_store || rt.dynamic_epoch != entry.dynamic_epoch ||
+            entry.vuopIdx >= rt.uop.size() || entry.offset >= rt.range_size ||
+            !rt.uop[entry.vuopIdx].allocation_valid ||
+            lsq_ctrl_model::advance_sq_key(rt.uop[entry.vuopIdx].sq_start,entry.offset) != sq ||
+            rt.uop[entry.vuopIdx].last_fire_sample_seq == 0 ||
+            sample < rt.uop[entry.vuopIdx].last_fire_sample_seq) return 0;
+        instance = '{valid:1, table_generation:data.vector_rm_table_generation, uid:entry.uid,
+            dynamic_epoch:rt.dynamic_epoch, rob_key:rt.rob_key};
+        uop_idx=entry.vuopIdx; entry_offset=entry.offset; attempt=rt.uop[uop_idx].replay_seq;
+        return 1;
+    endfunction
+
+    function bit read_vector_uncache_effect_owner(input logic [8:0] rob,
+        output vector_instance_view_t instance);
+        common_data_transaction data;
+        memblock_uid_t uid;
+        memblock_vector_runtime rt;
+        instance='0;
+        if ($isunknown(rob) || !try_get_common_data(data) ||
+            !try_read_uid_by_rob_for_rm(memblock_rob_key_t'(rob),uid) ||
+            !data.vec_runtime_table.exists(uid)) return 0;
+        rt=data.vec_runtime_table[uid];
+        if (rt == null || !rt.is_store || rt.rob_key != memblock_rob_key_t'(rob)) return 0;
+        instance = '{valid:1, table_generation:data.vector_rm_table_generation, uid:uid,
+            dynamic_epoch:rt.dynamic_epoch, rob_key:rt.rob_key};
+        return 1;
+    endfunction
+
+    extern local function bit vector_commit_capture_matches(input common_data_transaction data,
+        input memblock_uid_t uid, input longint unsigned generation);
+
+    // 抽象职责：正常缺owner时安静返回0；只复制发布信息，不触发建表。
+    function bit try_read_vector_catalog_for_rm(output vector_catalog_view_t view);
+        common_data_transaction data;
+        view = '0;
+        if (!try_get_common_data(data)) return 0;
+        view.generation = data.vector_rm_table_generation;
+        view.published = data.main_table_ready;
+        view.main_count = data.main_trans_num;
+        return 1;
+    endfunction
+
     typedef struct packed {
         bit                  valid;
         memblock_uid_t       uid;
@@ -423,6 +667,25 @@ class memblock_rm_readonly_api extends uvm_object;
     static memblock_rm_observer_cache m_observer;
     static memblock_rm_dut_writeback_observer m_dut_writeback_observer;
 
+    // 第四节标量写入桥只读捕获提交窗口；不借标量RM私有参考状态。
+    function bit read_memory_commit_for_rm(input longint unsigned generation,
+        input memblock_commit_event_t ev, output main_transaction_view_t main_view,
+        output status_view_t status, output tlb_request_context_view_t context_view);
+        common_data_transaction data;
+        main_view = '0; status = '0; context_view = '0;
+        if (!try_get_common_data(data) || !data.vector_rm_commit_capture_active ||
+            generation != data.vector_rm_table_generation || !data.is_valid_uid(ev.uid) ||
+            data.vector_rm_commit_capture_event.uid != ev.uid ||
+            data.vector_rm_commit_capture_event.dynamic_epoch != ev.dynamic_epoch ||
+            data.vector_rm_commit_capture_event.rob_key != ev.rob_key ||
+            ev.reset_epoch != memblock_sync_pkg::get_l2tlb_current_reset_epoch()) return 0;
+        if (!read_main_transaction_for_rm(ev.uid, main_view) || !read_status_for_rm(ev.uid, status) ||
+            !status.rob_commit || status.dynamic_epoch != ev.dynamic_epoch ||
+            {status.rob_idx_flag,status.rob_idx_value} != ev.rob_key) return 0;
+        if (main_view.op_class != MEMBLOCK_OP_CLASS_STORE) return 1;
+        return read_shared_mmu_context_for_rm(0, context_view);
+    endfunction
+
     `uvm_object_utils(memblock_rm_readonly_api)
 
     extern function new(string name = "memblock_rm_readonly_api");
@@ -508,6 +771,33 @@ class memblock_rm_readonly_api extends uvm_object;
         input  memblock_uid_t uid,
         output main_transaction_view_t view
     );
+    extern function vector_input_result_e read_vector_static_for_rm(
+        input  memblock_uid_t uid,
+        output vector_static_view_t view,
+        output string reason
+    );
+    extern function vector_dynamic_result_e read_vector_instance_for_rm(
+        input memblock_uid_t uid,
+        input longint unsigned table_generation,
+        output vector_instance_view_t view,
+        output string reason,
+        input bit require_epoch = 0,
+        input int unsigned expected_epoch = 0,
+        input bit allow_terminal = 0,
+        input bit commit_capture = 0
+    );
+    extern function vector_dynamic_result_e read_vector_context_for_rm(
+        input vector_instance_view_t instance,
+        output vector_context_view_t view,
+        output string reason,
+        input bit allow_terminal = 0,
+        input bit commit_capture = 0
+    );
+    // 抽象职责：动态输入错误统一报告；合法WAIT/STALE不走此入口，避免后台重复刷错。
+    local function vector_dynamic_result_e vector_dynamic_error(input string reason);
+        `uvm_error("VEC_RM_CONTEXT", reason)
+        return VECTOR_DYNAMIC_ERROR;
+    endfunction
     extern function bit read_status_for_rm(
         input  memblock_uid_t uid,
         output status_view_t view
@@ -545,6 +835,13 @@ class memblock_rm_readonly_api extends uvm_object;
         input  memblock_tlb_lookup_key_t key,
         output tlb_entry_view_t view
     );
+    // 中文注释：向量既有调用保留显式epoch冻结输入；标量继续采用主线shared-context服务。
+    extern function bit read_tlb_request_context_for_rm(
+        input memblock_uid_t uid, input bit [51:0] request_vpn,
+        output tlb_request_context_view_t view, input int unsigned dynamic_epoch = '1);
+    extern function bit resolve_tlb_entry_key_for_rm(
+        input memblock_uid_t uid, input bit [51:0] request_vpn,
+        output tlb_request_context_view_t view, input int unsigned dynamic_epoch = '1);
     extern function bit try_read_completed_later_split_provenance_for_rm(
         input memblock_uid_t uid,input int unsigned dynamic_epoch,input memblock_rob_key_t rob_key,
         input bit [51:0] request_vpn,input bit [1:0] request_s2xlate,
@@ -1182,6 +1479,300 @@ function void memblock_rm_readonly_api::copy_uid_tlb_record(
     end
 endfunction:copy_uid_tlb_record
 
+// 抽象职责：只读绑定已激活的向量身份；不把建表期预置ROB或尚未激活状态当执行实例。
+function bit memblock_rm_readonly_api::vector_commit_capture_matches(
+    input common_data_transaction data, input memblock_uid_t uid,
+    input longint unsigned generation);
+    status_transaction status;
+    memblock_commit_event_t ev;
+    if (data == null || !data.vector_rm_commit_capture_active ||
+        data.vector_rm_table_generation != generation || !data.is_valid_uid(uid)) return 0;
+    ev = data.vector_rm_commit_capture_event;
+    status = data.get_status(uid);
+    return ev.uid == uid && status.active && status.rob_commit && !status.terminal_done &&
+        ev.dynamic_epoch == status.dynamic_epoch && ev.rob_key == status.get_rob_key() &&
+        ev.reset_epoch == memblock_sync_pkg::get_l2tlb_current_reset_epoch() &&
+        ev.commit_sample == memblock_sync_pkg::peek_current_dut_global_sample() &&
+        ev.kind inside {MEMBLOCK_COMMIT_NORMAL, MEMBLOCK_COMMIT_FAULT} &&
+        (ev.kind != MEMBLOCK_COMMIT_FAULT || status.fault);
+endfunction
+
+function memblock_rm_readonly_api::vector_dynamic_result_e
+memblock_rm_readonly_api::read_vector_commit_for_rm(
+    input longint unsigned generation, input memblock_commit_event_t event_item,
+    output vector_context_view_t view, output string reason);
+    common_data_transaction data;
+    vector_instance_view_t instance;
+    view = '0;
+    reason = "";
+    if (!try_get_common_data(data) || !vector_commit_capture_matches(data, event_item.uid, generation) ||
+        event_item.dynamic_epoch != data.vector_rm_commit_capture_event.dynamic_epoch ||
+        event_item.rob_key != data.vector_rm_commit_capture_event.rob_key ||
+        event_item.reset_epoch != data.vector_rm_commit_capture_event.reset_epoch ||
+        event_item.commit_sample != data.vector_rm_commit_capture_event.commit_sample ||
+        event_item.kind != data.vector_rm_commit_capture_event.kind) begin
+        reason = "vector commit query is outside its matching synchronous notification";
+        return vector_dynamic_error(reason);
+    end
+    instance = '{valid:1, table_generation:generation, uid:event_item.uid,
+        dynamic_epoch:event_item.dynamic_epoch, rob_key:event_item.rob_key};
+    return read_vector_context_for_rm(instance, view, reason, 0, 1);
+endfunction
+
+function memblock_rm_readonly_api::vector_dynamic_result_e
+memblock_rm_readonly_api::read_vector_instance_for_rm(
+    input memblock_uid_t uid,
+    input longint unsigned table_generation,
+    output vector_instance_view_t view,
+    output string reason,
+    input bit require_epoch,
+    input int unsigned expected_epoch,
+    input bit allow_terminal,
+    input bit commit_capture
+);
+    common_data_transaction data;
+    main_control_transaction tr;
+    status_transaction status;
+    memblock_vector_runtime runtime;
+    view = '0;
+    reason = "";
+    if (!try_get_common_data(data)) begin
+        reason = "common data owner is not initialized";
+        return VECTOR_DYNAMIC_WAIT;
+    end
+    if (commit_capture && !vector_commit_capture_matches(data, uid, table_generation)) begin
+        reason = "vector commit capture has no approved matching event";
+        return vector_dynamic_error(reason);
+    end
+    if (data.vector_rm_table_generation != table_generation) begin
+        reason = "main table generation changed";
+        return VECTOR_DYNAMIC_STALE;
+    end
+    if (!data.main_table_ready) begin
+        reason = "main table is not published";
+        return VECTOR_DYNAMIC_WAIT;
+    end
+    if (uid >= data.main_trans_num || uid >= data.main_table_by_uid.size() ||
+        uid >= data.status_by_uid.size()) begin
+        reason = $sformatf("dynamic input uid=%0d is outside the published table", uid);
+        return vector_dynamic_error(reason);
+    end
+    tr = data.main_table_by_uid[uid];
+    status = data.status_by_uid[uid];
+    if (tr == null || status == null) begin
+        reason = $sformatf("published vector main/status entry is missing uid=%0d", uid);
+        return vector_dynamic_error(reason);
+    end
+    if (tr.uid != uid || status.uid != uid ||
+        !(tr.op_class inside {MEMBLOCK_OP_CLASS_V_LOAD, MEMBLOCK_OP_CLASS_V_STORE})) begin
+        reason = $sformatf("vector main/status identity mismatch uid=%0d", uid);
+        return vector_dynamic_error(reason);
+    end
+    if (allow_terminal && !status.terminal_done) begin
+        reason = "terminal context query requires a real terminal fact";
+        return vector_dynamic_error(reason);
+    end
+    // 已绑定查询必须先按可信status判旧代，再看可能已清理的runtime；首次绑定不指定epoch。
+    if (require_epoch && status.dynamic_epoch > expected_epoch) begin
+        reason = "bound vector epoch was superseded";
+        return VECTOR_DYNAMIC_STALE;
+    end
+    if (require_epoch && status.dynamic_epoch < expected_epoch) begin
+        reason = $sformatf("bound vector epoch is ahead of status uid=%0d epoch=%0d", uid, expected_epoch);
+        return vector_dynamic_error(reason);
+    end
+    if (!data.vec_runtime_table.exists(uid)) begin
+        if (status.active || status.terminal_done) begin
+            reason = $sformatf("vector runtime unavailable after activation or retirement uid=%0d", uid);
+            return vector_dynamic_error(reason);
+        end
+        reason = "vector instance is not activated";
+        return VECTOR_DYNAMIC_WAIT;
+    end
+    runtime = data.vec_runtime_table[uid];
+    if (runtime == null) begin
+        reason = $sformatf("vector runtime entry is null uid=%0d", uid);
+        return vector_dynamic_error(reason);
+    end
+    if ((runtime.canceled && !allow_terminal && !(commit_capture &&
+         data.vector_rm_commit_capture_event.kind == MEMBLOCK_COMMIT_FAULT)) ||
+        runtime.dynamic_epoch < status.dynamic_epoch) begin
+        reason = "vector instance was canceled or superseded";
+        return VECTOR_DYNAMIC_STALE;
+    end
+    if (!status.active || runtime.uid != uid || runtime.dynamic_epoch != status.dynamic_epoch ||
+        runtime.rob_key != status.get_rob_key() || runtime.rob_key != tr.get_rob_key() ||
+        runtime.is_store != (tr.op_class == MEMBLOCK_OP_CLASS_V_STORE)) begin
+        reason = $sformatf("vector runtime/status/ROB identity mismatch uid=%0d epoch=%0d", uid, status.dynamic_epoch);
+        return vector_dynamic_error(reason);
+    end
+    view.valid = 1;
+    view.table_generation = table_generation;
+    view.uid = uid;
+    view.dynamic_epoch = runtime.dynamic_epoch;
+    view.rob_key = runtime.rob_key;
+    return VECTOR_DYNAMIC_READY;
+endfunction:read_vector_instance_for_rm
+
+// 抽象职责：按已绑定身份读取首发历史配置的纯值；不读取latest CSR，不创建映射或权限上下文。
+function memblock_rm_readonly_api::vector_dynamic_result_e
+memblock_rm_readonly_api::read_vector_context_for_rm(
+    input vector_instance_view_t instance,
+    output vector_context_view_t view,
+    output string reason,
+    input bit allow_terminal,
+    input bit commit_capture
+);
+    common_data_transaction data;
+    vector_instance_view_t current_instance;
+    vector_dynamic_result_e result;
+    memblock_vector_runtime runtime;
+    memblock_vector_access_context context_record;
+    mmu_csr_runtime_state csr;
+    bit [63:0] key;
+    view = '0;
+    reason = "";
+    if (!instance.valid) begin
+        reason = "vector context query requires a bound instance";
+        return vector_dynamic_error(reason);
+    end
+    result = read_vector_instance_for_rm(instance.uid, instance.table_generation, current_instance, reason,
+                                          1, instance.dynamic_epoch, allow_terminal, commit_capture);
+    if (result != VECTOR_DYNAMIC_READY) return result;
+    if (current_instance != instance) begin
+        reason = "bound vector instance no longer matches current epoch/ROB";
+        return VECTOR_DYNAMIC_STALE;
+    end
+    if (!try_get_common_data(data)) begin
+        reason = "common data owner is not initialized";
+        return VECTOR_DYNAMIC_WAIT;
+    end
+    runtime = data.vec_runtime_table[instance.uid];
+    key = {instance.uid, instance.dynamic_epoch};
+    if (!data.vector_access_context_by_instance.exists(key)) begin
+        // DATA数由已发布形状限定；只在缺上下文时检查本宏成员，不扫描主表。
+        foreach (runtime.uop[i]) begin
+            // cancel也会将未发射成员置terminal，只有fire/issue事实才能证明上下文丢失。
+            if (runtime.uop[i].fire_count != 0 || runtime.uop[i].issue_accepted) begin
+                reason = $sformatf("issued vector context is missing uid=%0d epoch=%0d", instance.uid, instance.dynamic_epoch);
+                return vector_dynamic_error(reason);
+            end
+        end
+        reason = "waiting for first DATA fire context";
+        return VECTOR_DYNAMIC_WAIT;
+    end
+    context_record = data.vector_access_context_by_instance[key];
+    if (context_record == null || context_record.csr_snapshot == null) begin
+        reason = $sformatf("vector context/CSR snapshot is missing uid=%0d epoch=%0d", instance.uid, instance.dynamic_epoch);
+        return vector_dynamic_error(reason);
+    end
+    if (context_record.uid != instance.uid || context_record.dynamic_epoch != instance.dynamic_epoch ||
+        context_record.rob_key != instance.rob_key || context_record.first_fire_sample == 0) begin
+        reason = $sformatf("vector context identity/sample mismatch uid=%0d epoch=%0d", instance.uid, instance.dynamic_epoch);
+        return vector_dynamic_error(reason);
+    end
+    if (!context_record.active && !allow_terminal && !(commit_capture &&
+        data.vector_rm_commit_capture_event.kind == MEMBLOCK_COMMIT_FAULT)) begin
+        reason = "vector access context is closed";
+        return VECTOR_DYNAMIC_STALE;
+    end
+    csr = context_record.csr_snapshot;
+    if (context_record.s2xlate != csr.expected_s2xlate(0)) begin
+        reason = $sformatf("vector translation context mismatch uid=%0d epoch=%0d", instance.uid, instance.dynamic_epoch);
+        return vector_dynamic_error(reason);
+    end
+    if (seq_csr_common::get_pma_pmp_model_en() &&
+        (!context_record.permission_context.valid || context_record.permission_context.uid != instance.uid ||
+         context_record.permission_context.dynamic_epoch != instance.dynamic_epoch ||
+         context_record.permission_context.access_seq == 0 ||
+         context_record.permission_context.csr_update_seq != csr.update_seq ||
+         context_record.permission_context.capture_sample != context_record.first_fire_sample ||
+         context_record.permission_context.priv_mode != csr.priv_dmode ||
+         context_record.permission_context.debug != csr.priv_debug)) begin
+        reason = $sformatf("vector permission context mismatch uid=%0d epoch=%0d", instance.uid, instance.dynamic_epoch);
+        return vector_dynamic_error(reason);
+    end
+    view.instance = instance;
+    view.first_fire_sample = context_record.first_fire_sample;
+    view.s2xlate = context_record.s2xlate;
+    view.permission_model_enabled = seq_csr_common::get_pma_pmp_model_en();
+    view.permission = context_record.permission_context;
+    view.csr.satp_mode = csr.satp_mode;
+    view.csr.satp_asid = csr.satp_asid;
+    view.csr.satp_ppn = csr.satp_ppn;
+    view.csr.vsatp_mode = csr.vsatp_mode;
+    view.csr.vsatp_asid = csr.vsatp_asid;
+    view.csr.vsatp_ppn = csr.vsatp_ppn;
+    view.csr.hgatp_mode = csr.hgatp_mode;
+    view.csr.hgatp_vmid = csr.hgatp_vmid;
+    view.csr.hgatp_ppn = csr.hgatp_ppn;
+    view.csr.priv_virt = csr.priv_virt;
+    view.csr.priv_spvp = csr.priv_spvp;
+    view.csr.priv_imode = csr.priv_imode;
+    view.csr.priv_dmode = csr.priv_dmode;
+    view.csr.priv_mxr = csr.priv_mxr;
+    view.csr.priv_sum = csr.priv_sum;
+    view.csr.priv_vmxr = csr.priv_vmxr;
+    view.csr.priv_vsum = csr.priv_vsum;
+    view.csr.pmm_mseccfg = csr.pmm_mseccfg;
+    view.csr.pmm_menvcfg = csr.pmm_menvcfg;
+    view.csr.pmm_henvcfg = csr.pmm_henvcfg;
+    view.csr.pmm_hstatus = csr.pmm_hstatus;
+    view.csr.pmm_senvcfg = csr.pmm_senvcfg;
+    view.csr.m_pbmt_en = csr.m_pbmt_en;
+    view.csr.h_pbmt_en = csr.h_pbmt_en;
+    view.csr.hd_misalign_ld_enable = csr.hd_misalign_ld_enable;
+    view.csr.hd_misalign_st_enable = csr.hd_misalign_st_enable;
+    view.csr.priv_debug = csr.priv_debug;
+    view.csr.update_seq = csr.update_seq;
+    view.valid = 1;
+    return VECTOR_DYNAMIC_READY;
+endfunction:read_vector_context_for_rm
+
+// 抽象职责：retire同步通知内可靠读取即将删除的值；不要求RM事先轮询过，也不延迟回收。
+function memblock_rm_readonly_api::vector_dynamic_result_e
+memblock_rm_readonly_api::read_vector_retirement_for_rm(
+    input memblock_uid_t uid, input longint unsigned generation,
+    output vector_retained_view_t view, output string reason
+);
+    common_data_transaction data;
+    memblock_vector_runtime runtime;
+    status_transaction status;
+    vector_retained_view_t empty_view, candidate;
+    vector_dynamic_result_e result;
+    view = empty_view;
+    result = read_vector_instance_for_rm(uid, generation, candidate.instance, reason, 0, 0, 1);
+    if (result != VECTOR_DYNAMIC_READY) return result;
+    if (read_vector_static_for_rm(uid, candidate.static_input, reason) != VECTOR_INPUT_READY)
+        return VECTOR_DYNAMIC_ERROR;
+    result = read_vector_context_for_rm(candidate.instance, candidate.context_input, reason, 1);
+    if (result != VECTOR_DYNAMIC_READY) return result;
+    if (!try_get_common_data(data)) return VECTOR_DYNAMIC_WAIT;
+    runtime = data.vec_runtime_table[uid];
+    status = data.status_by_uid[uid];
+    if (!status.rob_commit || !runtime.resources_released() ||
+        (!status.fault && !runtime.execution_done())) begin
+        reason = "retirement snapshot lacks final execution/resource facts";
+        return vector_dynamic_error(reason);
+    end
+    candidate.uops = runtime.uop;
+    candidate.retire_sample = memblock_sync_pkg::peek_current_dut_global_sample();
+    candidate.fault = status.fault;
+    candidate.success = status.success;
+    candidate.canceled = runtime.canceled;
+    candidate.written_back_count = runtime.written_back_count;
+    candidate.fault_count = runtime.fault_count;
+    candidate.released_count = runtime.released_count;
+    candidate.exception_vec = status.exception_vec;
+    candidate.fof_tail_written_back = runtime.fof_tail_written_back;
+    candidate.fof_tail_canceled = runtime.fof_tail_canceled;
+    candidate.fof_final_vl = runtime.fof_final_vl;
+    candidate.fof_tail_wb_snapshot = runtime.fof_tail_wb_snapshot;
+    candidate.valid = 1;
+    view = candidate;
+    return VECTOR_DYNAMIC_READY;
+endfunction:read_vector_retirement_for_rm
+
 function bit memblock_rm_readonly_api::read_main_transaction_for_rm(
     input  memblock_uid_t uid,
     output main_transaction_view_t view
@@ -1200,6 +1791,80 @@ function bit memblock_rm_readonly_api::read_main_transaction_for_rm(
     copy_main_transaction(data.main_table_by_uid[uid], view);
     return 1'b1;
 endfunction:read_main_transaction_for_rm
+
+// 抽象职责：按UID提供已发布向量宏的静态值；不触发建表、参数派生或执行状态更新。
+// 等待只用于发布前；已发布材料缺失必须报错，不能伪造空指令或预期异常。
+function memblock_rm_readonly_api::vector_input_result_e
+memblock_rm_readonly_api::read_vector_static_for_rm(
+    input memblock_uid_t uid,
+    output vector_static_view_t view,
+    output string reason
+);
+    common_data_transaction data;
+    main_transaction_view_t main_view;
+    memblock_vector_table vec;
+    vector_static_view_t empty_view;
+
+    // 默认值包含空动态数组，失败查询不得遗留上一次成功输出。
+    view = empty_view;
+    reason = "";
+    if (!try_get_common_data(data)) begin
+        reason = "common data owner is not initialized";
+        return VECTOR_INPUT_WAIT;
+    end
+    if (!data.main_table_ready) begin
+        reason = "main table is not published";
+        return VECTOR_INPUT_WAIT;
+    end
+    if (!read_main_transaction_for_rm(uid, main_view)) begin
+        reason = $sformatf("published main entry is missing uid=%0d", uid);
+        return VECTOR_INPUT_ERROR;
+    end
+    if (main_view.uid != uid) begin
+        reason = $sformatf("main entry identity mismatch uid=%0d entry_uid=%0d", uid, main_view.uid);
+    end else if (!(main_view.op_class inside {MEMBLOCK_OP_CLASS_V_LOAD, MEMBLOCK_OP_CLASS_V_STORE})) begin
+        reason = "main entry belongs to the scalar path";
+        return VECTOR_INPUT_NOT_VECTOR;
+    end else begin
+        // 内部对象仅在API内读取，绝不经view返回；本函数无耗时操作。
+        vec = data.main_table_by_uid[uid].vec_table;
+        if (vec == null) begin
+            reason = $sformatf("published vector table is missing uid=%0d", uid);
+        end else if (vec.static_cfg.v_form == MEMBLOCK_VEC_FORM_NONE ||
+                     !(vec.layout.data_uop_num inside {[1:8]}) ||
+                     !(vec.layout.data_uop_numLsElem inside {[1:MEMBLOCK_DUT_MAX_LS_ELEM]}) ||
+                     vec.uop.size() != vec.layout.data_uop_num ||
+                     vec.layout.lmul_x8 == 0 || vec.layout.emul_x8 == 0 || vec.layout.vlmax == 0) begin
+            reason = $sformatf("incomplete vector static structure uid=%0d", uid);
+        end else begin
+            foreach (vec.uop[i]) begin
+                if (vec.uop[i].vuopIdx != i) begin
+                    reason = $sformatf("DATA identity mismatch uid=%0d index=%0d", uid, i);
+                    break;
+                end
+            end
+        end
+    end
+    if (reason != "") begin
+        `uvm_error("VEC_RM_INPUT", reason)
+        return VECTOR_INPUT_ERROR;
+    end
+
+    view.uid = main_view.uid;
+    view.op_class = main_view.op_class;
+    view.fu_type = main_view.fu_type;
+    view.fu_op_type = main_view.fu_op_type;
+    view.base_addr = main_view.src_0;
+    view.cfg = vec.static_cfg;
+    view.lmul_x8 = vec.layout.lmul_x8;
+    view.emul_x8 = vec.layout.emul_x8;
+    view.vlmax = vec.layout.vlmax;
+    view.data_uop_num = vec.layout.data_uop_num;
+    view.lsq_flow_reservation = vec.layout.data_uop_numLsElem;
+    view.data_uops = new[vec.uop.size()];
+    foreach (vec.uop[i]) view.data_uops[i] = vec.uop[i];
+    return VECTOR_INPUT_READY;
+endfunction:read_vector_static_for_rm
 
 function bit memblock_rm_readonly_api::read_status_for_rm(
     input  memblock_uid_t uid,
@@ -1490,6 +2155,92 @@ function bit memblock_rm_readonly_api::resolve_shared_tlb_entry_for_rm(
         page_context.request_s2_resolved_ppn,page_context.request_gvpn);
     return 1;
 endfunction:resolve_shared_tlb_entry_for_rm
+
+function bit memblock_rm_readonly_api::read_tlb_request_context_for_rm(
+    input  memblock_uid_t uid,
+    input  bit [51:0] request_vpn,
+    output tlb_request_context_view_t view,
+    input int unsigned dynamic_epoch
+);
+    common_data_transaction data;
+    mmu_csr_runtime_state csr;
+    pma_pmp_uid_context_t permission_context;
+    bit [1:0] s2xlate;
+    bit context_active, is_hypervisor_inst;
+
+    view = '{default:'0};
+    if (!try_get_common_data(data)) begin
+        return report_query_miss("tlb_request_context", "common data owner is not initialized");
+    end
+    // 中文注释：向量按显式epoch读取实例上下文；省略epoch的既有调用只读当前代。
+    // 标量仍使用原UID记录，不把向量加入标量WAITING索引。
+    if (data.is_valid_uid(uid) && data.main_table_by_uid[uid]!=null &&
+        data.get_main_transaction(uid).op_class inside
+        {MEMBLOCK_OP_CLASS_V_LOAD,MEMBLOCK_OP_CLASS_V_STORE}) begin
+        if (dynamic_epoch == '1) dynamic_epoch=data.get_status(uid).dynamic_epoch;
+        if (!data.read_vector_access_context(uid,dynamic_epoch,csr,s2xlate,
+                                             permission_context,context_active))
+            return report_query_miss("vector_tlb_context", "vector issue context is unavailable");
+        is_hypervisor_inst=0;
+    end else begin
+        if (!read_shared_mmu_context_for_rm(
+                memblock_op_behavior_util::is_guest_memory(
+                    data.get_main_transaction(uid).fuType, data.get_main_transaction(uid).fuOpType), view)) return 0;
+        view.uid = uid;
+        view.request_vpn = request_vpn;
+        return 1;
+    end
+    if (csr==null) return report_query_miss("tlb_request_context", "CSR snapshot is unavailable");
+
+    view.valid            = 1'b1;
+    view.uid              = uid;
+    view.request_vpn      = request_vpn;
+    view.s2xlate          = s2xlate;
+    view.is_hypervisor_inst = is_hypervisor_inst;
+    view.request_key      = csr.make_lookup_key(request_vpn, s2xlate);
+    view.entry_key        = view.request_key;
+    view.satp_mode        = csr.satp_mode;
+    view.satp_asid        = csr.satp_asid;
+    view.satp_ppn         = csr.satp_ppn;
+    view.vsatp_mode       = csr.vsatp_mode;
+    view.vsatp_asid       = csr.vsatp_asid;
+    view.vsatp_ppn        = csr.vsatp_ppn;
+    view.hgatp_mode       = csr.hgatp_mode;
+    view.hgatp_vmid       = csr.hgatp_vmid;
+    view.hgatp_ppn        = csr.hgatp_ppn;
+    view.priv_virt        = csr.priv_virt;
+    view.priv_spvp        = csr.priv_spvp;
+    view.pmm_mseccfg = csr.pmm_mseccfg;
+    view.pmm_menvcfg = csr.pmm_menvcfg;
+    view.pmm_henvcfg = csr.pmm_henvcfg;
+    view.pmm_hstatus = csr.pmm_hstatus;
+    view.pmm_senvcfg = csr.pmm_senvcfg;
+    view.priv_imode       = csr.priv_imode;
+    view.priv_dmode       = csr.priv_dmode;
+    view.priv_mxr         = csr.priv_mxr;
+    view.priv_sum         = csr.priv_sum;
+    view.priv_vmxr        = csr.priv_vmxr;
+    view.priv_vsum        = csr.priv_vsum;
+    view.m_pbmt_en        = csr.m_pbmt_en;
+    view.h_pbmt_en        = csr.h_pbmt_en;
+    view.hd_misalign_ld_enable = csr.hd_misalign_ld_enable;
+    view.hd_misalign_st_enable = csr.hd_misalign_st_enable;
+    view.priv_debug       = csr.priv_debug;
+    view.csr_update_seq   = csr.update_seq;
+    return 1'b1;
+endfunction:read_tlb_request_context_for_rm
+
+// 中文注释：保留向量冻结上下文查询入口，映射解析复用最新主线只读服务。
+function bit memblock_rm_readonly_api::resolve_tlb_entry_key_for_rm(
+    input memblock_uid_t uid, input bit [51:0] request_vpn,
+    output tlb_request_context_view_t view, input int unsigned dynamic_epoch
+);
+    tlb_request_context_view_t context_view;
+    tlb_entry_view_t entry_view;
+    view = '0;
+    if (!read_tlb_request_context_for_rm(uid, request_vpn, context_view, dynamic_epoch)) return 0;
+    return resolve_shared_tlb_entry_for_rm(request_vpn, context_view, entry_view, view);
+endfunction:resolve_tlb_entry_key_for_rm
 
 // 抽象职责：只复制当前执行的标量身份和地址几何，不复制CSR/PTE或历史页。
 function bit memblock_rm_readonly_api::read_access_identity_for_rm(
@@ -1933,14 +2684,6 @@ function bit memblock_rm_readonly_api::read_pma_pmp_af_for_rm(
     pma_pmp_eval_t          result;
 
     view = '{default:'0};
-    // 中文注释：模型关闭时保持既有兼容语义；模型开启后 context 或 generation
-    // 缺失必须报告 query miss，不能静默把访问当作允许。
-    if (!seq_csr_common::get_pma_pmp_model_en()) begin
-        view.valid = translation_success;
-        view.translation_eligible = translation_success;
-        view.af_decided = translation_success;
-        return 1'b1;
-    end
     if (!translation_success) begin
         // 翻译失败时 PMA/PMP 结果未定义，调用者不得把它解释为 fault 或 allow。
         return 1'b1;
@@ -1948,9 +2691,45 @@ function bit memblock_rm_readonly_api::read_pma_pmp_af_for_rm(
     if (!try_get_common_data(data) || data == null) begin
         return report_query_miss("pma_pmp", "common data owner is not initialized");
     end
-    if (!data.evaluate_pma_pmp_for_uid_epoch(uid, dynamic_epoch,
-                                             translation_success, paddr,
-                                             size_bytes, cmd, result)) begin
+    // 生产 RM 在两种配置下都需要物理权限。完整模型使用原 UID context，
+    // 其余普通访存使用首发绑定，按实际 PA、访问宽度和命令查询同一历史表。
+    if (!seq_csr_common::get_pma_pmp_model_en()) begin
+        pma_pmp_rm_issue_t binding;
+        pma_pmp_request_context_t request;
+        memblock_vector_access_context vector_ctx;
+        bit [63:0] key;
+        key = {uid, dynamic_epoch};
+        if (!data.is_valid_uid(uid) || data.main_table_by_uid[uid] == null ||
+            data.pma_pmp_model == null)
+            return report_query_miss("pma_pmp", $sformatf("missing model or instruction uid=%0d", uid));
+        if (data.main_table_by_uid[uid].op_class inside {MEMBLOCK_OP_CLASS_V_LOAD, MEMBLOCK_OP_CLASS_V_STORE}) begin
+            if (!data.vector_access_context_by_instance.exists(key))
+                return report_query_miss("pma_pmp", $sformatf("missing vector issue uid=%0d epoch=%0d", uid, dynamic_epoch));
+            vector_ctx = data.vector_access_context_by_instance[key];
+            if (vector_ctx == null || vector_ctx.uid != uid || vector_ctx.dynamic_epoch != dynamic_epoch ||
+                vector_ctx.first_fire_sample != vector_ctx.rm_permission_issue.request.capture_sample)
+                return report_query_miss("pma_pmp", $sformatf("invalid vector issue uid=%0d epoch=%0d", uid, dynamic_epoch));
+            binding = vector_ctx.rm_permission_issue;
+        end else begin
+            if (data.status_by_uid[uid] == null || data.status_by_uid[uid].dynamic_epoch != dynamic_epoch)
+                return report_query_miss("pma_pmp", $sformatf("invalid scalar issue uid=%0d epoch=%0d", uid, dynamic_epoch));
+            binding = data.status_by_uid[uid].rm_permission_issue;
+        end
+        request = binding.request;
+        if (!request.valid || request.capture_sample == 0 || binding.uid != uid ||
+            binding.dynamic_epoch != dynamic_epoch || binding.reset_epoch != data.pma_pmp_csr_replay_reset_epoch ||
+            !memblock_sync_pkg::pma_pmp_csr_epoch_is_current(binding.reset_epoch))
+            return report_query_miss("pma_pmp", $sformatf("invalid issue binding uid=%0d epoch=%0d", uid, dynamic_epoch));
+        request.translation_success = translation_success;
+        request.paddr = paddr;
+        request.size_bytes = size_bytes;
+        request.cmd = cmd;
+        if (!data.pma_pmp_model.evaluate(request, result))
+            return report_query_miss("pma_pmp", $sformatf("missing tables uid=%0d epoch=%0d pmp=%0d pma=%0d",
+                uid, dynamic_epoch, request.pmp_generation, request.pma_generation));
+    end else if (!data.evaluate_pma_pmp_for_uid_epoch(uid, dynamic_epoch,
+                                                      translation_success, paddr,
+                                                      size_bytes, cmd, result)) begin
         return report_query_miss(
             "pma_pmp",
             $sformatf("uid=%0d dynamic_epoch=%0d has no frozen PMA/PMP context or generation snapshot",

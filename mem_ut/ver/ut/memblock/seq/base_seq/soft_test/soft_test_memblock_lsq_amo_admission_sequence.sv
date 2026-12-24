@@ -580,10 +580,34 @@ class soft_test_memblock_lsq_amo_admission_sequence extends memblock_dispatch_ba
                "partial-hole conserveFlowTotal recompute is incorrect");
     endtask:check_fixed_lane_prefix_and_partial
 
+    // 每组 offer 用独立的主表，保证影子队列按真实 UID 判定操作类型。
+    task import_offer_table(input memblock_op_class_e second_class);
+        main_control_transaction amo;
+
+        clear_manual_main_table();
+        set_manual_main_transaction(0, make_scalar("offer_load", MEMBLOCK_OP_CLASS_INT_LOAD, 0));
+        set_manual_main_transaction(1, make_scalar("offer_second", second_class, 1));
+        amo = make_prefill_cas(2, MEMBLOCK_LSUOP_AMOADD_D);
+        amo.robIdx_value = MEMBLOCK_ROB_VALUE_W'(2);
+        set_manual_main_transaction(2, amo);
+        import_manual_main_table();
+    endtask:import_offer_table
+
+    function void load_offer_lane(input memblock_uid_t uid);
+        main_control_transaction tr;
+        tr = data.get_main_transaction(uid);
+        lsq_ctrl.shadow_q_uid[0] = tr.uid;
+        lsq_ctrl.shadow_q_is_load[0] = tr.op_class == MEMBLOCK_OP_CLASS_INT_LOAD;
+        lsq_ctrl.shadow_q_is_store[0] = tr.op_class == MEMBLOCK_OP_CLASS_STORE;
+        lsq_ctrl.shadow_q_is_atomic[0] = tr.op_class == MEMBLOCK_OP_CLASS_AMO;
+        lsq_ctrl.shadow_q_valid[0] = 1'b1;
+    endfunction:load_offer_lane
+
     task check_source_offer_target_sample();
         memblock_sync_pkg::dispatch_raw_cancel_snapshot_t snapshot;
         bit [MEMBLOCK_DUT_LSQ_ENQ_SLOT_NUM-1:0] fire_mask;
 
+        import_offer_table(MEMBLOCK_OP_CLASS_INT_LOAD);
         lsq_ctrl.reset_rtl_shadow();
         sample_seq = 0;
         snapshot = next_snapshot();
@@ -602,9 +626,7 @@ class soft_test_memblock_lsq_amo_admission_sequence extends memblock_dispatch_ba
 
         // 连续真实 driver 周期必须逐拍冻结并逐拍消费，不能因为上一 offer
         // 刚清除就漏记下一 active 或下一 idle 周期。
-        lsq_ctrl.shadow_q_valid[0] = 1'b1;
-        lsq_ctrl.shadow_q_uid[0] = 3;
-        lsq_ctrl.shadow_q_is_load[0] = 1'b1;
+        load_offer_lane(0);
         fire_mask = '0;
         fire_mask[0] = 1'b1;
         lsq_ctrl.note_source_offer(fire_mask, 1'b1, 1, 0, sample_seq + 1);
@@ -613,9 +635,7 @@ class soft_test_memblock_lsq_amo_admission_sequence extends memblock_dispatch_ba
         check_expect(!lsq_ctrl.shadow_source_offer_valid && !lsq_ctrl.shadow_q_valid[0],
                "first active offer did not settle on its target sample");
 
-        lsq_ctrl.shadow_q_valid[0] = 1'b1;
-        lsq_ctrl.shadow_q_uid[0] = 4;
-        lsq_ctrl.shadow_q_is_load[0] = 1'b1;
+        load_offer_lane(1);
         lsq_ctrl.note_source_offer(fire_mask, 1'b1, 1, 0, sample_seq + 1);
         snapshot = next_snapshot();
         lsq_ctrl.advance_rtl_admission_sample(snapshot, 1'b0);
@@ -629,11 +649,7 @@ class soft_test_memblock_lsq_amo_admission_sequence extends memblock_dispatch_ba
         check_expect(!lsq_ctrl.shadow_source_offer_valid,
                "active-to-idle source offer was skipped");
 
-        lsq_ctrl.shadow_q_valid[0] = 1'b1;
-        lsq_ctrl.shadow_q_uid[0] = 5;
-        lsq_ctrl.shadow_q_is_load[0] = 1'b0;
-        lsq_ctrl.shadow_q_is_store[0] = 1'b0;
-        lsq_ctrl.shadow_q_is_atomic[0] = 1'b1;
+        load_offer_lane(2);
         fire_mask[0] = 1'b1;
         lsq_ctrl.note_source_offer(fire_mask, 1'b0, 0, 0, sample_seq + 1);
         snapshot = next_snapshot();
@@ -652,6 +668,7 @@ class soft_test_memblock_lsq_amo_admission_sequence extends memblock_dispatch_ba
         memblock_sq_key_t sq_before;
 
         memblock_sync_pkg::clear_lsq_source_offers();
+        import_offer_table(MEMBLOCK_OP_CLASS_STORE);
         lsq_ctrl.reset_rtl_shadow();
         sample_seq = 0;
         lsq_ctrl.advance_driver_bound_admission_sample(next_snapshot(), 1'b0);
@@ -689,10 +706,7 @@ class soft_test_memblock_lsq_amo_admission_sequence extends memblock_dispatch_ba
         offer.fire_mask = fire_mask;
         memblock_sync_pkg::push_lsq_source_offer(offer);
 
-        lsq_ctrl.shadow_q_valid[0] = 1'b1;
-        lsq_ctrl.shadow_q_is_load[0] = 1'b1;
-        lsq_ctrl.shadow_q_is_store[0] = 1'b0;
-        lsq_ctrl.shadow_q_is_atomic[0] = 1'b0;
+        load_offer_lane(0);
         repeat (2) begin
             snapshot = next_snapshot();
             lsq_ctrl.advance_driver_bound_admission_sample(snapshot, 1'b0);
@@ -706,17 +720,13 @@ class soft_test_memblock_lsq_amo_admission_sequence extends memblock_dispatch_ba
                lsq_ctrl.shadow_lq_credit == MEMBLOCK_LQ_SIZE - 1 &&
                memblock_sync_pkg::lsq_source_offer_queue_size() == 3,
                "active driver offer was not consumed exactly at its launch/source edge");
-        lsq_ctrl.shadow_q_valid[0] = 1'b1;
-        lsq_ctrl.shadow_q_is_load[0] = 1'b0;
-        lsq_ctrl.shadow_q_is_store[0] = 1'b1;
+        load_offer_lane(1);
         lsq_ctrl.advance_driver_bound_admission_sample(next_snapshot(), 1'b0);
         check_expect(!lsq_ctrl.shadow_q_valid[0] &&
                lsq_ctrl.shadow_sq_credit == MEMBLOCK_SQ_SIZE - 1 &&
                memblock_sync_pkg::lsq_source_offer_queue_size() == 2,
                "consecutive active-to-active driver offer was lost");
-        lsq_ctrl.shadow_q_valid[0] = 1'b1;
-        lsq_ctrl.shadow_q_is_store[0] = 1'b0;
-        lsq_ctrl.shadow_q_is_atomic[0] = 1'b1;
+        load_offer_lane(2);
         lq_before = lsq_ctrl.shadow_lq_enq_ptr;
         sq_before = lsq_ctrl.shadow_sq_enq_ptr;
         lsq_ctrl.advance_driver_bound_admission_sample(next_snapshot(), 1'b0);
@@ -1038,6 +1048,8 @@ class soft_test_memblock_lsq_amo_admission_sequence extends memblock_dispatch_ba
         int unsigned saved_op_class_prefetch_wt;
         int unsigned saved_op_class_amo_wt;
         int unsigned saved_op_class_cbo_wt;
+        int unsigned saved_op_class_vec_store_wt;
+        int unsigned saved_op_class_vec_load_wt;
         int unsigned saved_addr_reuse_en_1_wt;
         int unsigned saved_addr_reuse_en_0_wt;
         int unsigned saved_addr_reuse_load_after_store_wt;
@@ -1055,6 +1067,8 @@ class soft_test_memblock_lsq_amo_admission_sequence extends memblock_dispatch_ba
         saved_op_class_prefetch_wt = seq_csr_common::op_class_prefetch_wt;
         saved_op_class_amo_wt = seq_csr_common::op_class_amo_wt;
         saved_op_class_cbo_wt = seq_csr_common::op_class_cbo_wt;
+        saved_op_class_vec_store_wt = seq_csr_common::vector_gen_cfg.op_class_vec_store_wt;
+        saved_op_class_vec_load_wt = seq_csr_common::vector_gen_cfg.op_class_vec_load_wt;
         saved_addr_reuse_en_1_wt = seq_csr_common::addr_reuse_en_1_wt;
         saved_addr_reuse_en_0_wt = seq_csr_common::addr_reuse_en_0_wt;
         saved_addr_reuse_load_after_store_wt =
@@ -1073,6 +1087,8 @@ class soft_test_memblock_lsq_amo_admission_sequence extends memblock_dispatch_ba
         seq_csr_common::op_class_prefetch_wt = 0;
         seq_csr_common::op_class_amo_wt = 1;
         seq_csr_common::op_class_cbo_wt = 0;
+        seq_csr_common::vector_gen_cfg.op_class_vec_store_wt = 0;
+        seq_csr_common::vector_gen_cfg.op_class_vec_load_wt = 0;
         seq_csr_common::addr_reuse_en_1_wt = 1;
         seq_csr_common::addr_reuse_en_0_wt = 0;
         seq_csr_common::addr_reuse_load_after_store_wt = 1;
@@ -1113,6 +1129,8 @@ class soft_test_memblock_lsq_amo_admission_sequence extends memblock_dispatch_ba
         seq_csr_common::op_class_prefetch_wt = saved_op_class_prefetch_wt;
         seq_csr_common::op_class_amo_wt = saved_op_class_amo_wt;
         seq_csr_common::op_class_cbo_wt = saved_op_class_cbo_wt;
+        seq_csr_common::vector_gen_cfg.op_class_vec_store_wt = saved_op_class_vec_store_wt;
+        seq_csr_common::vector_gen_cfg.op_class_vec_load_wt = saved_op_class_vec_load_wt;
         seq_csr_common::addr_reuse_en_1_wt = saved_addr_reuse_en_1_wt;
         seq_csr_common::addr_reuse_en_0_wt = saved_addr_reuse_en_0_wt;
         seq_csr_common::addr_reuse_load_after_store_wt =

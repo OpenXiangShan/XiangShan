@@ -1,6 +1,7 @@
 +incdir+./base_seq_help/soft_test
 
 +incdir+./base_seq_help
++incdir+./base_seq_help/soft_test
 +incdir+./base_seq
 +incdir+./base_seq/soft_test
 +incdir+./virtual_sequence
@@ -70,6 +71,8 @@ seq_pkg.sv
 // ./base_seq/memblock_l2tlb_base_sequence.sv
 // ./base_seq/soft_test/soft_test_l2tlb_ppn_reuse_sequence.sv
 // ./base_seq/memblock_main_dispatch_auto_build_main_table_base_sequence.sv
+// ./base_seq/memblock_known_sta0_exclusion_build_sequence.sv
+// ./base_seq/memblock_miss_pressure_build_sequence.sv
 // ./base_seq/memblock_main_dispatch_cbo_directed_sequence.sv
 // ./base_seq/memblock_lsq_addr_wait_line_main_sequence.sv
 // ./base_seq/memblock_dcache_release_queue_line_main_sequence.sv
@@ -129,6 +132,18 @@ seq_pkg.sv
 // ./virtual_sequence/memblock_dispatch_real_cancel_reconcile_vseq.sv
 // ./virtual_sequence/memblock_l2tlb_pbmt_response_fault_vseq.sv
 
+// ./base_seq_help/memblock_vector_issue_scheduler.sv
+// ./base_seq_help/memblock_vector_issue_payload.sv
+// ./base_seq/memblock_vector_issue_dispatch_base_sequence.sv
+
+// ./base_seq_help/soft_test/soft_test_vector_issue_sequence.sv
+
+// ./virtual_sequence/memblock_vector_port_smoke_vseq.sv
+
+// ./base_seq_help/memblock_vector_access_context.sv
+// ./base_seq_help/memblock_vector_access_api.svh
+// ./virtual_sequence/memblock_vector_context_smoke_vseq.sv
+// ./virtual_sequence/memblock_vector_service_smoke_vseq.sv
 // Routed PPN sources are included by seq_pkg.sv; do not compile twice.
 // ./base_seq_help/memblock_routed_ppn_intent.svh
 // ./base_seq_help/memblock_routed_ppn_policy.sv
@@ -138,7 +153,33 @@ seq_pkg.sv
 // ./virtual_sequence/soft_test/memblock_l2tlb_routed_ppn_soft_vseq.sv
 // ./virtual_sequence/memblock_l2tlb_routed_ppn_vseq.sv
 
+// ./base_seq/memblock_wave_learning_main_sequence.sv
+// ./virtual_sequence/memblock_wave_learning_vseq.sv
+
+// ./virtual_sequence/soft_test/memblock_vector_yield_soft_vseq.sv
+
+// ./virtual_sequence/soft_test/memblock_vector_flow_progress_soft_vseq.sv
+
+// ./base_seq_help/memblock_vector_terminal_drain_api.svh
+// ./base_seq_help/memblock_vector_terminal_memory_reader.sv
+// ./virtual_sequence/soft_test/memblock_vector_terminal_drain_soft_vseq.sv
+
+// memblock_vector_external_provider.sv由seq_pkg在mem_base_sequence之后include
+
+// memblock_scalar_mab_wait_soft_vseq由seq_pkg接入
+
+// memblock_vector_lane_ready_soft_vseq由seq_pkg接入
+// memblock_vector_lane_wait_soft_vseq由seq_pkg接入
+// memblock_vector_ordered_macro_wait_soft_vseq由seq_pkg接入
+
+// memblock_lane_wait_diagnostic_vseq由seq_pkg接入；仅显式factory override补证
+
+// memblock_vector_lane_wait_api.svh在mem_base_sequence之后由seq_pkg接入
 // soft_test_memblock_backend_cycle_sequence.sv and memblock_backend_cycle_selftest_vseq.sv are included by seq_pkg.sv.
 
 // Test-only PMM real-DUT classes included by seq_pkg.sv.
 // ./virtual_sequence/memblock_pmm_real_vseq.sv
+
+// memblock_miss_pressure_responder_trace由seq_pkg接入，仅显式短test安装
+
+// 混合发射策略由seq_pkg包含；复用base_seq与virtual_sequence/soft_test搜索路径。

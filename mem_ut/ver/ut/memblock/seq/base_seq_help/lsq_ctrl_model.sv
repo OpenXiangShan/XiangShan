@@ -180,6 +180,11 @@ class lsq_ctrl_model extends uvm_object;
                                          uids[idx], behaviors[idx].need_alloc,
                                          behaviors[idx].uses_lq, behaviors[idx].uses_sq))
                 end
+            end else if (is_vector_main(data.get_main_transaction(uids[idx]))) begin
+                if (uids.size()!=1 || idx!=0 ||
+                    behaviors[idx]!=derive_vector_behavior(data.get_main_transaction(uids[idx]))) begin
+                    `uvm_fatal("LSQ_SHADOW", "vector D bundle must contain one exact lane0 member")
+                end
             end else if (behaviors[idx].is_atomic ||
                          behaviors[idx].num_ls_elem != memblock_num_ls_elem_t'(1) ||
                          !(behaviors[idx].need_alloc inside {2'b01, 2'b10})) begin
@@ -216,7 +221,17 @@ class lsq_ctrl_model extends uvm_object;
         if (shadow_source_offer_valid) begin
             `uvm_fatal("LSQ_SHADOW", "source offer overwritten before its DUT sample was serviced")
         end
-        if (lq_alloc > MEMBLOCK_DUT_LSQ_LD_ENQ_WIDTH ||
+        // 向量 lane0 的宽度表示成员 entry 数，不是标量 request 个数。
+        if (shadow_q_valid[0] && fire_mask[0] &&
+            is_vector_main(data.get_main_transaction(shadow_q_uid[0]))) begin
+            memblock_op_behavior_t vector_behavior;
+            vector_behavior=derive_vector_behavior(data.get_main_transaction(shadow_q_uid[0]));
+            if (fire_mask!='d1 || !need_alloc_nonzero ||
+                lq_alloc!=(vector_behavior.uses_lq ? vector_behavior.num_ls_elem : 0) ||
+                sq_alloc!=(vector_behavior.uses_sq ? vector_behavior.num_ls_elem : 0)) begin
+                `uvm_fatal("LSQ_SHADOW", "vector source offer differs from retained lane0 range")
+            end
+        end else if (lq_alloc > MEMBLOCK_DUT_LSQ_LD_ENQ_WIDTH ||
             sq_alloc > MEMBLOCK_DUT_LSQ_ST_ENQ_WIDTH) begin
             `uvm_fatal("LSQ_SHADOW",
                        $sformatf("source launch exceeds width lq=%0d/%0d sq=%0d/%0d",
@@ -450,11 +465,17 @@ class lsq_ctrl_model extends uvm_object;
         rename_prefix = 0;
         dispatch_prefix = 0;
         foreach (shadow_conserve_flow_total[idx]) begin
-            if ((shadow_r_valid[idx] && shadow_r_is_load[idx]) ||
+            if (shadow_r_valid[idx] && is_vector_main(data.get_main_transaction(shadow_r_uid[idx]))) begin
+                rename_prefix += data.get_main_transaction(shadow_r_uid[idx]).vec_table.static_cfg.v_mode ==
+                    MEMBLOCK_VEC_MODE_UNIT_STRIDE ? 2 : 16;
+            end else if ((shadow_r_valid[idx] && shadow_r_is_load[idx]) ||
                 shadow_r_is_store[idx]) begin
                 rename_prefix++;
             end
-            if (shadow_q_valid[idx] &&
+            if (shadow_q_valid[idx] && is_vector_main(data.get_main_transaction(shadow_q_uid[idx]))) begin
+                dispatch_prefix += data.get_main_transaction(shadow_q_uid[idx]).vec_table.static_cfg.v_mode ==
+                    MEMBLOCK_VEC_MODE_UNIT_STRIDE ? 2 : 16;
+            end else if (shadow_q_valid[idx] &&
                 (shadow_q_is_load[idx] || shadow_q_is_store[idx])) begin
                 dispatch_prefix++;
             end
@@ -704,10 +725,16 @@ class lsq_ctrl_model extends uvm_object;
         data.set_status_field(uid, MEMBLOCK_STATUS_ENQ, 1'b1);
 
         if (behavior.uses_lq) begin
+            if (memblock_sync_pkg::common_enabled)
+                memblock_sync_pkg::common_emit($sformatf("ALLOC L %0d %0d 0 %0d %0d %0d 0",
+                    uid,data.get_status(uid).dynamic_epoch,lq_key.flag,lq_key.value,behavior.num_ls_elem));
             lq_enq_ptr = advance_lq_key(lq_enq_ptr, behavior.num_ls_elem);
             lq_free_count -= behavior.num_ls_elem;
         end
         if (behavior.uses_sq) begin
+            if (memblock_sync_pkg::common_enabled)
+                memblock_sync_pkg::common_emit($sformatf("ALLOC S %0d %0d 0 %0d %0d %0d 0",
+                    uid,data.get_status(uid).dynamic_epoch,sq_key.flag,sq_key.value,behavior.num_ls_elem));
             sq_enq_ptr = advance_sq_key(sq_enq_ptr, behavior.num_ls_elem);
             sq_free_count -= behavior.num_ls_elem;
         end
@@ -799,6 +826,8 @@ class lsq_ctrl_model extends uvm_object;
             `uvm_fatal("LSQ_CTRL", $sformatf("release_lq count=%0d exceeds allocated count=%0d",
                                              count, MEMBLOCK_LQ_SIZE - lq_free_count))
         end
+        if (memblock_sync_pkg::common_enabled && count != 0)
+            memblock_sync_pkg::common_emit($sformatf("FREE L %0d %0d %0d", lq_deq_ptr.flag, lq_deq_ptr.value, count));
         lq_deq_ptr = advance_lq_key(lq_deq_ptr, count);
         lq_free_count += count;
     endfunction:release_lq
@@ -808,6 +837,8 @@ class lsq_ctrl_model extends uvm_object;
             `uvm_fatal("LSQ_CTRL", $sformatf("release_sq count=%0d exceeds allocated count=%0d",
                                              count, MEMBLOCK_SQ_SIZE - sq_free_count))
         end
+        if (memblock_sync_pkg::common_enabled && count != 0)
+            memblock_sync_pkg::common_emit($sformatf("FREE S %0d %0d %0d", sq_deq_ptr.flag, sq_deq_ptr.value, count));
         sq_deq_ptr = advance_sq_key(sq_deq_ptr, count);
         sq_free_count += count;
     endfunction:release_sq
@@ -817,6 +848,8 @@ class lsq_ctrl_model extends uvm_object;
             `uvm_fatal("LSQ_CTRL", $sformatf("cancel_lq count=%0d exceeds allocated count=%0d",
                                              count, MEMBLOCK_LQ_SIZE - lq_free_count))
         end
+        if (memblock_sync_pkg::common_enabled && count != 0)
+            memblock_sync_pkg::common_emit($sformatf("REWIND L %0d %0d %0d", lq_enq_ptr.flag, lq_enq_ptr.value, count));
         lq_enq_ptr = rewind_lq_key(lq_enq_ptr, count);
         lq_free_count += count;
     endfunction:cancel_lq
@@ -826,9 +859,13 @@ class lsq_ctrl_model extends uvm_object;
             `uvm_fatal("LSQ_CTRL", $sformatf("cancel_sq count=%0d exceeds allocated count=%0d",
                                              count, MEMBLOCK_SQ_SIZE - sq_free_count))
         end
+        if (memblock_sync_pkg::common_enabled && count != 0)
+            memblock_sync_pkg::common_emit($sformatf("REWIND S %0d %0d %0d", sq_enq_ptr.flag, sq_enq_ptr.value, count));
         sq_enq_ptr = rewind_sq_key(sq_enq_ptr, count);
         sq_free_count += count;
     endfunction:cancel_sq
+
+    `include "memblock_vector_lsq_ctrl.svh"
 
 endclass:lsq_ctrl_model
 

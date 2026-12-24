@@ -372,6 +372,9 @@ typedef struct {
     int unsigned   old_activation_flush_epoch;
     int unsigned   redirect_epoch;
     int unsigned   cancel_record_id;
+    // 向量旧owner保留精确DATA/offset，迟到deq和剩余cancel均更新原分配一次。
+    bit            is_vector;
+    int unsigned   vuop_idx,entry_offset;
 } memblock_redirect_deleted_owner_t;
 
 typedef enum bit {
@@ -390,6 +393,9 @@ typedef struct {
     int unsigned              old_dynamic_epoch;
     int unsigned              redirect_epoch;
     int unsigned              cancel_record_id;
+    // 真实向量owner快照；预检填入，提交更新该DATA的物理entry，不按UID去重。
+    bit                       is_vector;
+    int unsigned              vuop_idx, entry_offset;
 } memblock_lq_deq_apply_item_t;
 
 // 中文注释：SQ deq 预检冻结项；语义与 LQ apply item 相同，但保留
@@ -401,6 +407,9 @@ typedef struct {
     int unsigned              old_dynamic_epoch;
     int unsigned              redirect_epoch;
     int unsigned              cancel_record_id;
+    // 向量SQ的逐entry冻结归属，提交侧不使用标量单entry退休判断。
+    bit                       is_vector;
+    int unsigned              vuop_idx, entry_offset;
 } memblock_sq_deq_apply_item_t;
 
 typedef struct packed {
@@ -609,7 +618,10 @@ typedef enum int unsigned {
     // 中文注释：占用 UID/ROB、先 flushSb 再完成 C0/C4 生命周期的 SFence 控制标记。
     MEMBLOCK_OP_CLASS_SFENCE_CONTROL = 8,
     // 中文注释：自动主表末尾的 L2Cache flush 控制标记；不属于普通 store LSQ 流程。
-    MEMBLOCK_OP_CLASS_CHECK_STORE = 9
+    MEMBLOCK_OP_CLASS_CHECK_STORE = 9,
+    // 中文注释：向量宏指令静态类别；后续 runtime 支持完成前不进入标量 LSQ/issue。
+    MEMBLOCK_OP_CLASS_V_LOAD = 10,
+    MEMBLOCK_OP_CLASS_V_STORE = 11
 } memblock_op_class_e;
 
 typedef enum int unsigned {
@@ -823,7 +835,10 @@ typedef enum int unsigned {
     MEMBLOCK_WB_EVENT_SOURCE_EXCEPTION_INFO   = 7,
     MEMBLOCK_WB_EVENT_SOURCE_MEMORY_VIOLATION = 8,
     MEMBLOCK_WB_EVENT_SOURCE_BACKEND_REPLAY   = 9,
-    MEMBLOCK_WB_EVENT_SOURCE_REDIRECT         = 10
+    MEMBLOCK_WB_EVENT_SOURCE_REDIRECT         = 10,
+    // 向量最终WB走独立handler，不能进入标量target归一化。
+    MEMBLOCK_WB_EVENT_SOURCE_VECTOR_WB        = 11,
+    MEMBLOCK_WB_EVENT_SOURCE_VECTOR_FEEDBACK  = 12
 } memblock_wb_event_source_e;
 
 typedef enum int unsigned {
@@ -1078,6 +1093,7 @@ typedef struct {
     memblock_rollback_subtype_e rollback_subtype;
     // 中文注释：memory violation raw 转换时冻结当前 active owner 的 dynamic identity；
     // selected 阶段必须再次与 UID/ROB/status 比对，迟到旧事件不能更新新实例。
+    // 向量 converter 同样在活动 ROB 和发送记录核验后冻结此 epoch，handler 不得套用当前值。
     bit                         has_dynamic_epoch;
     int unsigned                dynamic_epoch;
     bit                         has_control_seq;
@@ -1085,6 +1101,9 @@ typedef struct {
     longint unsigned            control_reset_epoch;
     int unsigned                redirect_intent_id;
     bit                         ptw_back_replay;
+    memblock_sync_pkg::dispatch_raw_vec_wb_t vector_wb;
+    // 仅VECTOR_FEEDBACK来源消费，converter冻结真实payload及本次已接受尝试。
+    memblock_sync_pkg::dispatch_raw_iq_feedback_t vector_feedback;
     bit                         vector_ls;
     int unsigned                uop_index;
     longint unsigned            cycle;
@@ -1092,7 +1111,7 @@ typedef struct {
 
 //   | uop_index | 拆分后的 micro-op 编号 | 预留给 atomic/vector 或多 uop 操作定位具体子 uop。当前普通标量 load/sta/std 基本都是 0，主流程不依赖它做状态转移。 |
 //   | ptw_back_replay | 由 raw feedback monitor 的 flush_state 派生出来的“PTW-back replay”标志 | 当前逻辑大致是 STA && !hit && flush_state 时置高。wb_event 只保存该语义化字段；它才是真正参与 replay 控制的字段：如果开启等待 PTW/L2TLB 相关流程，会先进入 PTW wait replay，而不是立刻重新入队。 |
-//   | vector_ls | 表示该 writeback/feedback 来自 vector load/store | 当前框架初版不支持 vector LS writeback/replay，检测到会直接 fatal，避免误按 scalar load/store 流程处理。 |
+//   | vector_ls | 表示该 writeback/feedback 来自 vector load/store | 向量 WB 经独立 converter/handler；vector IQ replay 接入仍受单独能力边界保护。 |
 
 typedef enum int unsigned {
     MEMBLOCK_STATUS_ACTIVE             = 0,

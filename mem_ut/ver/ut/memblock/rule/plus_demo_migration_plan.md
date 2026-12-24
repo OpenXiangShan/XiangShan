@@ -440,3 +440,12 @@ make -n batch_run tc=tc_sanity mode=base_fun
 make eda_compile tc=tc_sanity mode=base_fun
 make eda_run tc=tc_sanity mode=base_fun plus_arg="+MEMBLOCK_MAIN_TRANS_NUM=8"
 ```
+
+## 向量静态建表参数接入（2026-10-15）
+
+第三章新增参数同样由 `plus.sv` 解析，经 `seq_csr_common` 校验并冻结为 `memblock_vector_gen_cfg_t`。向量类别权重默认均为 0，不改变现有标量用例的行为。`seq/plus_cfg/default.cfg` 提供全部默认值，`tc_vector_static.cfg` 仅为软件专项覆盖类别和复用权重。D/F 和运行期状态不提供独立 plus 参数；具体字段、实现边界和验证记录见向量测试框架支撑文档第三章各节末尾。
+
+
+## 向量无进展独立诊断参数（2026-12-08）
+
+用户授权向量issue watchdog独立使用 `MEMBLOCK_VEC_ISSUE_NO_PROGRESS_ERROR_CYCLES`，默认60000；0关闭该诊断。参数经plus解析、seq_csr_common非负校验和独立getter进入向量body。公共无进展参数及所有标量consumer不变；本轮公共6000、向量60000。此修改只放宽诊断耐受时间，不改变驱动、随机和执行状态，不能作为6000阈值历史问题已修复的依据。默认cfg和P4命令均显式标注，隔离原例复测进行中。

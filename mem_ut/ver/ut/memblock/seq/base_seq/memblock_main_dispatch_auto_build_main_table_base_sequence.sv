@@ -119,6 +119,9 @@ task memblock_main_dispatch_auto_build_main_table_base_sequence::service_real_di
             // 首次 terminal/drain 会把 reset 前已经经过的 1us 错当作静默窗口。
             memblock_backend_cycle_scheduler::get().reset_runtime();
             data.reset_global_stop_prepare();
+            if (data.vector_terminal_required) data.notify_vector_rm(VECTOR_RM_RESET);
+            if (data.is_vector_terminal_drain_active())
+                data.invalidate_vector_terminal_drain("physical backend reset");
             data.reset_active_atomic_after_physical_reset("MemBlock/backend reset");
             if (monitor_commit_handler != null) begin
                 monitor_commit_handler.reset_lsqcommit_runtime_state();

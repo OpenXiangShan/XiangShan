@@ -83,6 +83,8 @@ class memblock_env  extends tcnt_env_base;
     uvm_tlm_analysis_fifo #(memblock_common_xaction) rm2scb_act_fifo;
 
     memblock_rm  rm;
+    // 与标量RM并列的向量组件；本环只初始化只读API，不接管标量端口或执行流程。
+    memblock_vector_rm vector_rm;
     // 中文注释：单向提交观察者与实际内存边界源；框架不查询RM进度。
     memblock_rm_commit_observer commit_observer;
     memblock_shared_store_checkpoint_source store_checkpoint_source;
@@ -92,6 +94,8 @@ class memblock_env  extends tcnt_env_base;
     `uvm_component_utils(memblock_env)
 
     extern         function      new(string name , uvm_component parent);
+    // 内部汇总采样只入公共raw服务，不接RM/scoreboard，不拥有恢复或状态表。
+    vector_merge_observer u_vector_merge_observer;
     extern virtual function void build_phase(uvm_phase phase);
     extern virtual function void connect_phase(uvm_phase phase);
     extern virtual task run_phase(uvm_phase phase);
@@ -112,6 +116,19 @@ function void memblock_env::build_phase(uvm_phase phase);
         `uvm_info(get_type_name(),$sformatf("build_phase: get_cfg !!!"),UVM_DEBUG);
     end
 
+    begin
+        vector_merge_observer_cfg observer_cfg;
+        memblock_vector_scalar_cache_owner_reader scalar_reader;
+        process reader_creation_process;
+        string reader_creation_randstate;
+        observer_cfg=vector_merge_observer_cfg::type_id::create("vector_merge_cfg");
+        // plain class构造同样消耗parent随机种子；只读桥不能改变标量/向量原随机序列。
+        reader_creation_process=process::self();reader_creation_randstate=reader_creation_process.get_randstate();
+        scalar_reader=new();reader_creation_process.set_randstate(reader_creation_randstate);
+        observer_cfg.scalar_owner_reader=scalar_reader;
+        uvm_config_db#(vector_merge_observer_cfg)::set(this,"u_vector_merge_observer","cfg",observer_cfg);
+        u_vector_merge_observer=vector_merge_observer::type_id::create("u_vector_merge_observer",this);
+    end
     this.cfg.apply_user_cfg();
     this.vsqr = memblock_virtual_sequencer::type_id::create("vsqr", this);
     if (cfg.u_frontend_bridge_agent_cfg.enabled) begin
@@ -213,6 +230,7 @@ function void memblock_env::build_phase(uvm_phase phase);
 
     this.rm = memblock_rm::type_id::create("rm", this);
     uvm_config_db#(memblock_env_cfg)::set(this,"rm","cfg",this.cfg) ;
+    this.vector_rm = memblock_vector_rm::type_id::create("vector_rm", this);
     this.scb = tcnt_scb_base#(memblock_common_xaction)::type_id::create("scb", this);
 
 endfunction
@@ -231,6 +249,16 @@ function void memblock_env::connect_phase(uvm_phase phase);
     common_data_transaction::get().bind_store_checkpoint_source(store_checkpoint_source);
     //rm.reg_model = this.reg_model;
     this.u_cmo_path_agent.mon_item_port.connect(this.cmo_path_agent_mon2rm_fifo.analysis_export);
+    // 独立被动订阅，不与原标量FIFO竞争消费；向量阶段独立维护错误来源归属。
+    // 生产vector RM必构造两个端点；显式no-RM替身保持两者为空，不订阅输入。
+    if(this.vector_rm!=null) begin
+        if(this.vector_rm.memory_path_fifo!=null && this.vector_rm.actual_path_port!=null) begin
+            this.u_cmo_path_agent.mon_item_port.connect(this.vector_rm.memory_path_fifo.analysis_export);
+            this.u_cmo_path_agent.mon_item_port.connect(this.vector_rm.actual_path_port);
+        end else if(this.vector_rm.memory_path_fifo!=null || this.vector_rm.actual_path_port!=null) begin
+            `uvm_fatal("VEC_RM_PATH_ENDPOINTS","vector RM CMO path endpoints must both be constructed or both absent")
+        end
+    end
 
     this.u_backendToTopBypass_agent_agent.mon_item_port.connect(this.backendToTopBypass_agent_mon2rm_fifo.analysis_export);
     this.rm.backendToTopBypass_agent_mon_item_port.connect(this.backendToTopBypass_agent_mon2rm_fifo.blocking_get_export);

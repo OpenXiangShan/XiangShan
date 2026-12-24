@@ -16,6 +16,7 @@ class io_mem_to_ooo_vec_wb_agent_agent_monitor  extends tcnt_monitor_base#(virtu
     extern virtual function void build_phase(uvm_phase phase);
     extern task run_phase(uvm_phase phase);
     extern task mon_data();
+    extern function memblock_sync_pkg::dispatch_raw_vec_wb_t build_raw_vec_wb(input int unsigned lane);
 endclass:io_mem_to_ooo_vec_wb_agent_agent_monitor
 
 function io_mem_to_ooo_vec_wb_agent_agent_monitor::new(string name, uvm_component parent);
@@ -184,25 +185,17 @@ task io_mem_to_ooo_vec_wb_agent_agent_monitor::mon_data();
         if(this.cfg.xz_sw==tcnt_dec_base::ON && this.vif.rst_n==1'b1 && memblock_sync_pkg::reset_backend_done==1'b1) begin
 
         end
-        if(this.vif.rst_n===1'b1 && memblock_sync_pkg::reset_backend_done===1'b1) begin
-            // 中文注释：X/Z 仅受公共硬诊断开关控制；已知的 vector valid=1 仍是标量 flow
-            // 不支持的功能性输入，必须保持原有 fail-fast，不生成伪造 scalar event。
-            if (memblock_sync_pkg::is_hard_xz_check_en() &&
-                $isunknown({io_mem_to_ooo_writebackVldu_0_valid,
-                            io_mem_to_ooo_writebackVldu_1_valid})) begin
-                memblock_sync_pkg::report_hard_xz_error(
-                    "MEMBLOCK_VEC_WB_UNSUPPORTED",
-                    $sformatf("scalar-only flow observed writebackVldu X/Z valid: port0=%b port1=%b",
-                              io_mem_to_ooo_writebackVldu_0_valid,
-                              io_mem_to_ooo_writebackVldu_1_valid));
+        if(this.vif.rst_n===1'b1 && memblock_sync_pkg::reset_backend_done===1'b1 &&
+           !memblock_sync_pkg::l2tlb_reset_active()) begin
+            for(int unsigned lane=0;lane<2;lane++) begin
+                memblock_sync_pkg::dispatch_raw_vec_wb_t raw;
+                raw=build_raw_vec_wb(lane);
+                if(raw.valid) begin
+                    memblock_sync_pkg::wait_for_l2tlb_sample_anchor($time,raw.sample_seq);
+                    memblock_sync_pkg::push_raw_vec_wb(raw);
+                end
             end
-            if (io_mem_to_ooo_writebackVldu_0_valid === 1'b1 ||
-                io_mem_to_ooo_writebackVldu_1_valid === 1'b1) begin
-                `uvm_fatal("MEMBLOCK_VEC_WB_UNSUPPORTED",
-                           $sformatf("scalar-only flow observed writebackVldu valid: port0=%b port1=%b",
-                                     io_mem_to_ooo_writebackVldu_0_valid,
-                                     io_mem_to_ooo_writebackVldu_1_valid))
-            end
+            memblock_sync_pkg::wait_for_l2tlb_sample_anchor($time,memblock_sync_pkg::vector_wb_capture_sample);
         end
         //if(xxxTODOxxx==1'b1) begin
         //    mon_tr = io_mem_to_ooo_vec_wb_agent_agent_xaction::type_id::create("mon_tr");
@@ -213,5 +206,85 @@ task io_mem_to_ooo_vec_wb_agent_agent_monitor::mon_data();
         //end
     end
 endtask:mon_data
+
+// 抽象职责：按当前有效端口捕获完整WB事实，不判断UID、不更新执行状态，也不制造ready。
+function memblock_sync_pkg::dispatch_raw_vec_wb_t
+io_mem_to_ooo_vec_wb_agent_agent_monitor::build_raw_vec_wb(input int unsigned lane);
+    memblock_sync_pkg::dispatch_raw_vec_wb_t raw;
+    logic valid;
+    raw='{default:'0}; raw.port_id=lane; raw.cycle=$time;
+    raw.sample_flush_epoch=memblock_sync_pkg::dispatch_flush_epoch;
+    case(lane)
+        0: begin
+            valid=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_0_valid;
+            if(valid===1'b1) begin
+                raw.rob_flag=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_0_bits_uop_robIdx_flag;
+                raw.rob_value=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_0_bits_uop_robIdx_value;
+                raw.vuop_idx=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_0_bits_uop_vpu_vuopIdx;
+                raw.pdest=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_0_bits_uop_pdest;
+                raw.vl=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_0_bits_uop_vpu_vl;
+                raw.vstart=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_0_bits_uop_vpu_vstart;
+                raw.vmask=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_0_bits_uop_vpu_vmask;
+                raw.vmask_valid=1;
+                raw.vec_wen=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_0_bits_uop_vecWen;
+                raw.v0_wen=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_0_bits_uop_v0Wen;
+                raw.vl_wen=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_0_bits_uop_vlWen;
+                raw.flush_pipe=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_0_bits_uop_flushPipe;
+                raw.replay_inst=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_0_bits_uop_replayInst;
+                raw.trigger=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_0_bits_uop_trigger;
+                raw.fuop_type=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_0_bits_uop_fuOpType;
+                raw.data=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_0_bits_data;
+                raw.vd_idx=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_0_bits_vdIdxInField;
+                raw.exception_vec[3]=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_0_bits_uop_exceptionVec_3;
+                raw.exception_vec[4]=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_0_bits_uop_exceptionVec_4;
+                raw.exception_vec[5]=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_0_bits_uop_exceptionVec_5;
+                raw.exception_vec[6]=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_0_bits_uop_exceptionVec_6;
+                raw.exception_vec[7]=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_0_bits_uop_exceptionVec_7;
+                raw.exception_vec[13]=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_0_bits_uop_exceptionVec_13;
+                raw.exception_vec[15]=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_0_bits_uop_exceptionVec_15;
+                raw.exception_vec[19]=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_0_bits_uop_exceptionVec_19;
+                raw.exception_vec[21]=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_0_bits_uop_exceptionVec_21;
+                raw.exception_vec[23]=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_0_bits_uop_exceptionVec_23;
+            end
+        end
+        1: begin
+            valid=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_1_valid;
+            if(valid===1'b1) begin
+                raw.rob_flag=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_1_bits_uop_robIdx_flag;
+                raw.rob_value=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_1_bits_uop_robIdx_value;
+                raw.vuop_idx=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_1_bits_uop_vpu_vuopIdx;
+                raw.pdest=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_1_bits_uop_pdest;
+                raw.vl=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_1_bits_uop_vpu_vl;
+                raw.vstart=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_1_bits_uop_vpu_vstart;
+                raw.vmask=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_1_bits_uop_vpu_vmask;
+                raw.vmask_valid=1;
+                raw.vec_wen=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_1_bits_uop_vecWen;
+                raw.v0_wen=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_1_bits_uop_v0Wen;
+                raw.vl_wen=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_1_bits_uop_vlWen;
+                raw.flush_pipe=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_1_bits_uop_flushPipe;
+                raw.replay_inst=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_1_bits_uop_replayInst;
+                raw.trigger=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_1_bits_uop_trigger;
+                raw.fuop_type=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_1_bits_uop_fuOpType;
+                raw.data=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_1_bits_data;
+                raw.vd_idx=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_1_bits_vdIdxInField;
+                raw.exception_vec[3]=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_1_bits_uop_exceptionVec_3;
+                raw.exception_vec[4]=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_1_bits_uop_exceptionVec_4;
+                raw.exception_vec[5]=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_1_bits_uop_exceptionVec_5;
+                raw.exception_vec[6]=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_1_bits_uop_exceptionVec_6;
+                raw.exception_vec[7]=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_1_bits_uop_exceptionVec_7;
+                raw.exception_vec[13]=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_1_bits_uop_exceptionVec_13;
+                raw.exception_vec[15]=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_1_bits_uop_exceptionVec_15;
+                raw.exception_vec[19]=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_1_bits_uop_exceptionVec_19;
+                raw.exception_vec[21]=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_1_bits_uop_exceptionVec_21;
+                raw.exception_vec[23]=this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackVldu_1_bits_uop_exceptionVec_23;
+            end
+        end
+        default: `uvm_fatal("VEC_WB_MON","invalid vector WB lane")
+    endcase
+    if(valid!==1'b0 && valid!==1'b1 && memblock_sync_pkg::is_hard_xz_check_en())
+        memblock_sync_pkg::report_hard_xz_error("VEC_WB_MON","vector WB valid is X/Z");
+    raw.valid=(valid===1'b1);
+    return raw;
+endfunction
 
 `endif

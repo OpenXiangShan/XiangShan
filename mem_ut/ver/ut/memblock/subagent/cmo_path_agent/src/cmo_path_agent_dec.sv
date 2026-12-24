@@ -70,6 +70,10 @@ package cmo_path_agent_dec;
         // 状态/附加身份：保存真实miss/replay、首S1或slot分配merge等观察事实。
         logic [31:0] state;
         logic [31:0] aux;
+        // 向量 S3 同拍物理载荷。独立保留高 VA、元素及重放，不能用返回值推断身份。
+        logic [49:0] vec_va;
+        logic [7:0] vec_elem, vec_inside;
+        logic vec_access, vec_retry;
     } cmo_path_probe_t;
 endpackage
 `endif

@@ -109,20 +109,20 @@ io_mem_to_ooo_int_wb_agent_agent_monitor::build_raw_int_wb_from_v2_port(
                     raw.debug_is_mmio = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_debug_isMMIO;
                     raw.debug_is_ncio = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_debug_isNCIO;
                     raw.exception_vec[3] = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_3;
-                    raw.exception_vec[0] = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_0;
-                    raw.exception_vec[1] = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_1;
-                    raw.exception_vec[2] = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_2;
-                    raw.exception_vec[8] = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_8;
-                    raw.exception_vec[9] = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_9;
-                    raw.exception_vec[10] = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_10;
-                    raw.exception_vec[11] = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_11;
-                    raw.exception_vec[12] = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_12;
-                    raw.exception_vec[14] = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_14;
-                    raw.exception_vec[16] = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_16;
-                    raw.exception_vec[17] = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_17;
-                    raw.exception_vec[18] = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_18;
-                    raw.exception_vec[20] = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_20;
                     raw.exception_vec[22] = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_22;
+                    raw.exception_vec[20] = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_20;
+                    raw.exception_vec[18] = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_18;
+                    raw.exception_vec[17] = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_17;
+                    raw.exception_vec[16] = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_16;
+                    raw.exception_vec[14] = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_14;
+                    raw.exception_vec[12] = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_12;
+                    raw.exception_vec[11] = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_11;
+                    raw.exception_vec[10] = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_10;
+                    raw.exception_vec[9] = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_9;
+                    raw.exception_vec[8] = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_8;
+                    raw.exception_vec[2] = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_2;
+                    raw.exception_vec[1] = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_1;
+                    raw.exception_vec[0] = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_0;
                     raw.exception_vec[4] = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_4;
                     raw.exception_vec[5] = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_5;
                     raw.exception_vec[6] = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_6;
@@ -232,20 +232,34 @@ task io_mem_to_ooo_int_wb_agent_agent_monitor::mon_data();
 
     logic io_mem_to_ooo_writebackLda_0_valid;
     logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_3;
-    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_0;
-    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_1;
-    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_2;
-    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_8;
-    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_9;
-    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_10;
-    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_11;
-    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_12;
-    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_14;
-    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_16;
-    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_17;
-    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_18;
-    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_20;
+    // 最新RTL新增的LDA0异常位；采样后并入同位exception_vec，沿用原异常处理。
     logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_22;
+    // 最新RTL新增的LDA0异常位；采样后并入同位exception_vec，沿用原异常处理。
+    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_20;
+    // 最新RTL新增的LDA0异常位；采样后并入同位exception_vec，沿用原异常处理。
+    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_18;
+    // 最新RTL新增的LDA0异常位；采样后并入同位exception_vec，沿用原异常处理。
+    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_17;
+    // 最新RTL新增的LDA0异常位；采样后并入同位exception_vec，沿用原异常处理。
+    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_16;
+    // 最新RTL新增的LDA0异常位；采样后并入同位exception_vec，沿用原异常处理。
+    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_14;
+    // 最新RTL新增的LDA0异常位；采样后并入同位exception_vec，沿用原异常处理。
+    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_12;
+    // 最新RTL新增的LDA0异常位；采样后并入同位exception_vec，沿用原异常处理。
+    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_11;
+    // 最新RTL新增的LDA0异常位；采样后并入同位exception_vec，沿用原异常处理。
+    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_10;
+    // 最新RTL新增的LDA0异常位；采样后并入同位exception_vec，沿用原异常处理。
+    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_9;
+    // 最新RTL新增的LDA0异常位；采样后并入同位exception_vec，沿用原异常处理。
+    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_8;
+    // 最新RTL新增的LDA0异常位；采样后并入同位exception_vec，沿用原异常处理。
+    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_2;
+    // 最新RTL新增的LDA0异常位；采样后并入同位exception_vec，沿用原异常处理。
+    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_1;
+    // 最新RTL新增的LDA0异常位；采样后并入同位exception_vec，沿用原异常处理。
+    logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_0;
     logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_4;
     logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_5;
     logic io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_6;
@@ -358,20 +372,20 @@ task io_mem_to_ooo_int_wb_agent_agent_monitor::mon_data();
         @this.vif.mon_mp.mon_cb;
         io_mem_to_ooo_writebackLda_0_valid = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_valid;
         io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_3 = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_3;
-        io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_0 = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_0;
-        io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_1 = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_1;
-        io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_2 = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_2;
-        io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_8 = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_8;
-        io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_9 = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_9;
-        io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_10 = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_10;
-        io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_11 = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_11;
-        io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_12 = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_12;
-        io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_14 = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_14;
-        io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_16 = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_16;
-        io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_17 = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_17;
-        io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_18 = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_18;
-        io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_20 = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_20;
         io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_22 = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_22;
+        io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_20 = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_20;
+        io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_18 = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_18;
+        io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_17 = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_17;
+        io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_16 = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_16;
+        io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_14 = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_14;
+        io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_12 = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_12;
+        io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_11 = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_11;
+        io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_10 = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_10;
+        io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_9 = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_9;
+        io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_8 = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_8;
+        io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_2 = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_2;
+        io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_1 = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_1;
+        io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_0 = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_0;
         io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_4 = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_4;
         io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_5 = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_5;
         io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_6 = this.vif.mon_mp.mon_cb.io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_6;
@@ -483,20 +497,20 @@ task io_mem_to_ooo_int_wb_agent_agent_monitor::mon_data();
         if(this.cfg.xz_sw==tcnt_dec_base::ON && this.vif.rst_n==1'b1 && memblock_sync_pkg::reset_backend_done==1'b1) begin
             `TCNT_CHECK_SIG_XZ(io_mem_to_ooo_writebackLda_0_valid,io_mem_to_ooo_writebackLda_0_valid,1);
             `TCNT_CHECK_SIG_XZ(io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_3,io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_3,1);
-            `TCNT_CHECK_SIG_XZ(io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_0,io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_0,1);
-            `TCNT_CHECK_SIG_XZ(io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_1,io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_1,1);
-            `TCNT_CHECK_SIG_XZ(io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_2,io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_2,1);
-            `TCNT_CHECK_SIG_XZ(io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_8,io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_8,1);
-            `TCNT_CHECK_SIG_XZ(io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_9,io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_9,1);
-            `TCNT_CHECK_SIG_XZ(io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_10,io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_10,1);
-            `TCNT_CHECK_SIG_XZ(io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_11,io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_11,1);
-            `TCNT_CHECK_SIG_XZ(io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_12,io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_12,1);
-            `TCNT_CHECK_SIG_XZ(io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_14,io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_14,1);
-            `TCNT_CHECK_SIG_XZ(io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_16,io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_16,1);
-            `TCNT_CHECK_SIG_XZ(io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_17,io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_17,1);
-            `TCNT_CHECK_SIG_XZ(io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_18,io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_18,1);
-            `TCNT_CHECK_SIG_XZ(io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_20,io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_20,1);
             `TCNT_CHECK_SIG_XZ(io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_22,io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_22,1);
+            `TCNT_CHECK_SIG_XZ(io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_20,io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_20,1);
+            `TCNT_CHECK_SIG_XZ(io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_18,io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_18,1);
+            `TCNT_CHECK_SIG_XZ(io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_17,io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_17,1);
+            `TCNT_CHECK_SIG_XZ(io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_16,io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_16,1);
+            `TCNT_CHECK_SIG_XZ(io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_14,io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_14,1);
+            `TCNT_CHECK_SIG_XZ(io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_12,io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_12,1);
+            `TCNT_CHECK_SIG_XZ(io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_11,io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_11,1);
+            `TCNT_CHECK_SIG_XZ(io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_10,io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_10,1);
+            `TCNT_CHECK_SIG_XZ(io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_9,io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_9,1);
+            `TCNT_CHECK_SIG_XZ(io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_8,io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_8,1);
+            `TCNT_CHECK_SIG_XZ(io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_2,io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_2,1);
+            `TCNT_CHECK_SIG_XZ(io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_1,io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_1,1);
+            `TCNT_CHECK_SIG_XZ(io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_0,io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_0,1);
             `TCNT_CHECK_SIG_XZ(io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_4,io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_4,1);
             `TCNT_CHECK_SIG_XZ(io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_5,io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_5,1);
             `TCNT_CHECK_SIG_XZ(io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_6,io_mem_to_ooo_writebackLda_0_bits_uop_exceptionVec_6,1);
@@ -612,6 +626,8 @@ task io_mem_to_ooo_int_wb_agent_agent_monitor::mon_data();
                 1'b1: begin
                     raw_int_wb = build_raw_int_wb_from_v2_port(memblock_sync_pkg::MEMBLOCK_INT_WB_SOURCE_SCALAR_LDA, 0);
                     if (!raw_int_wb.valid) `uvm_fatal("INT_WB_MON", "builder dropped valid LDA0 event")
+                    memblock_sync_pkg::observe_atomic_std_fault(
+                        raw_int_wb, io_mem_to_ooo_writebackLda_0_bits_isFromLoadUnit);
                     memblock_sync_pkg::push_raw_int_wb(raw_int_wb);
                 end
                 default: if (memblock_sync_pkg::is_hard_xz_check_en())
@@ -678,6 +694,9 @@ task io_mem_to_ooo_int_wb_agent_agent_monitor::mon_data();
                     memblock_sync_pkg::report_hard_xz_error("INT_WB_MON", "STD1 valid is X/Z");
             endcase
         end
+        memblock_sync_pkg::publish_atomic_wb_observation_done(
+            $realtime, this.vif.rst_n === 1'b1 &&
+                       memblock_sync_pkg::reset_backend_done === 1'b1);
     end
 endtask:mon_data
 

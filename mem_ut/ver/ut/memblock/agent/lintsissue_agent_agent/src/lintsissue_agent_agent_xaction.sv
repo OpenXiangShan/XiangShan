@@ -12,11 +12,23 @@ class lintsissue_agent_agent_xaction  extends tcnt_data_base;
     // issueLda/issueSta/issueStd carry the scalar LSU entry traffic. Base constraints here only
     // capture width/capacity and broad opcode legality; per-port semantics are
     // expected to be tightened by scenario sequences.
+    // 中文注释：非随机原子STD冻结身份；取消结果仅表示从未驱动valid。
+    bit memblock_atomic_std_identity_valid;
+    int unsigned memblock_atomic_std_uid;
+    int unsigned memblock_atomic_std_dynamic_epoch;
+    int unsigned memblock_atomic_std_activation_epoch;
+    int unsigned memblock_atomic_std_slot;
+    bit memblock_atomic_std_rob_flag;
+    bit [`MEMBLOCK_DUT_ROB_VALUE_W-1:0] memblock_atomic_std_rob_value;
+    bit memblock_atomic_std_cancelled_never_asserted;
     bit memblock_dispatch_wait_ready;
     // 中文注释：本次 issue xaction 是否使用非阻塞 ready 采样。
     // 置位：memblock_issue_dispatch_base_sequence 从 seq_csr_common 读取开关后写入。
     // 作用：为 1 时 driver 只采样一次 valid&&ready，未 fire port 不设置 fired_mask，sequence 后续不出队这些 item。
     bit memblock_dispatch_nonblocking_issue;
+    // 普通 STA 受背压时，本轮采样后直接交接到同一时刻的下个 item。
+    bit [`MEMBLOCK_DUT_STA_PIPE_NUM-1:0] memblock_sta_persistent;
+    bit [`MEMBLOCK_DUT_STA_PIPE_NUM-1:0] memblock_sta_release;
     int unsigned memblock_dispatch_ready_timeout;
     bit memblock_dispatch_aborted_by_redirect;
     int unsigned memblock_dispatch_flush_epoch;
@@ -154,8 +166,18 @@ class lintsissue_agent_agent_xaction  extends tcnt_data_base;
     extern function bit compare(uvm_object rhs, uvm_comparer comparer=null);
 
     `uvm_object_utils_begin(lintsissue_agent_agent_xaction)
+        `uvm_field_int(memblock_atomic_std_identity_valid, UVM_ALL_ON);
+        `uvm_field_int(memblock_atomic_std_uid, UVM_ALL_ON);
+        `uvm_field_int(memblock_atomic_std_dynamic_epoch, UVM_ALL_ON);
+        `uvm_field_int(memblock_atomic_std_activation_epoch, UVM_ALL_ON);
+        `uvm_field_int(memblock_atomic_std_slot, UVM_ALL_ON);
+        `uvm_field_int(memblock_atomic_std_rob_flag, UVM_ALL_ON);
+        `uvm_field_int(memblock_atomic_std_rob_value, UVM_ALL_ON);
+        `uvm_field_int(memblock_atomic_std_cancelled_never_asserted, UVM_ALL_ON);
         `uvm_field_int(memblock_dispatch_wait_ready, UVM_ALL_ON);
         `uvm_field_int(memblock_dispatch_nonblocking_issue, UVM_ALL_ON);
+        `uvm_field_int(memblock_sta_persistent, UVM_ALL_ON);
+        `uvm_field_int(memblock_sta_release, UVM_ALL_ON);
         `uvm_field_int(memblock_dispatch_ready_timeout, UVM_ALL_ON);
         `uvm_field_int(memblock_dispatch_aborted_by_redirect, UVM_ALL_ON);
         `uvm_field_int(memblock_dispatch_flush_epoch, UVM_ALL_ON);
@@ -413,6 +435,14 @@ endclass:lintsissue_agent_agent_xaction
 
 function lintsissue_agent_agent_xaction::new(string name = "lintsissue_agent_agent_xaction");
     super.new();
+    memblock_atomic_std_identity_valid = 1'b0;
+    memblock_atomic_std_uid = 0;
+    memblock_atomic_std_dynamic_epoch = 0;
+    memblock_atomic_std_activation_epoch = 0;
+    memblock_atomic_std_slot = 0;
+    memblock_atomic_std_rob_flag = 1'b0;
+    memblock_atomic_std_rob_value = '0;
+    memblock_atomic_std_cancelled_never_asserted = 1'b0;
     memblock_dispatch_wait_ready = 1'b0;
     memblock_dispatch_nonblocking_issue = 1'b0;
     memblock_dispatch_ready_timeout = 1000;

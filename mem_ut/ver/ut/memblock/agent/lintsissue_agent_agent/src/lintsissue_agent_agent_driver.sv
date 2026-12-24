@@ -12,10 +12,13 @@ class lintsissue_agent_agent_driver  extends tcnt_driver_base#(virtual lintsissu
 
     `uvm_component_utils(lintsissue_agent_agent_driver)
 
+    // 前一拍已驱动但尚未握手的普通 STA。新 item 只补充其余空闲端口。
+    lintsissue_agent_agent_xaction held_sta;
     extern function new(string name, uvm_component parent);
     extern virtual function void build_phase(uvm_phase phase);
     extern virtual task reset_phase(uvm_phase phase);
     extern task main_phase(uvm_phase phase);
+    extern task gate_first_atomic_std_assert(lintsissue_agent_agent_xaction tr);
     extern task send_pkt(lintsissue_agent_agent_xaction tr);
     extern task wait_dispatch_issue_ready(lintsissue_agent_agent_xaction tr);
     extern task drive_dispatch_issue_one_cycle(lintsissue_agent_agent_xaction tr);
@@ -66,13 +69,88 @@ task lintsissue_agent_agent_driver::main_phase(uvm_phase phase);
     if(this.cfg.sqr_sw==tcnt_dec_base::ON && this.cfg.drv_sw==tcnt_dec_base::ON) begin
         while(1) begin
             req = null;
-            seq_item_port.try_next_item(req);
+            if (held_sta == null) begin
+                seq_item_port.try_next_item(req);
+            end else begin
+                fork : wait_sta_continuation
+                    seq_item_port.get_next_item(req);
+                    begin
+                        #1ps;
+                        `uvm_fatal("STA_CONTINUATION", "missing same-edge follow-up item")
+                    end
+                join_any
+                disable wait_sta_continuation;
+                if (req.pre_pkt_gap != 0 || !req.memblock_dispatch_nonblocking_issue)
+                    `uvm_fatal("STA_CONTINUATION", "unexpected gap or policy change")
+            end
             if(req!=null) begin
+                if (req.memblock_sta_release != '0) begin
+                    if (held_sta == null)
+                        `uvm_fatal("STA_CONTINUATION", "release without a pending item")
+                    else if ((req.memblock_sta_release[0] && !held_sta.io_ooo_to_mem_issueSta_0_valid) ||
+                             (req.memblock_sta_release[1] && !held_sta.io_ooo_to_mem_issueSta_1_valid))
+                        `uvm_fatal("STA_CONTINUATION", "release on a non-pending lane")
+                end
                 repeat(req.pre_pkt_gap) begin
                     @this.vif.drv_mp.drv_cb;
                     this.drive_idle(this.cfg.drv_mode);
                 end
-                @this.vif.drv_mp.drv_cb;
+                if (held_sta == null) begin
+                    @this.vif.drv_mp.drv_cb;
+                end else if (!memblock_sync_pkg::dispatch_flush_in_progress &&
+                             held_sta.memblock_dispatch_flush_epoch == memblock_sync_pkg::dispatch_flush_epoch) begin
+                    if (held_sta.io_ooo_to_mem_issueSta_0_valid && !req.memblock_sta_release[0] &&
+                        (!req.memblock_sta_persistent[0] ||
+                        {held_sta.io_ooo_to_mem_issueSta_0_valid,
+                         held_sta.io_ooo_to_mem_issueSta_0_bits_src_0,
+                         held_sta.io_ooo_to_mem_issueSta_0_bits_uop_fuOpType,
+                         held_sta.io_ooo_to_mem_issueSta_0_bits_uop_fuType,
+                         held_sta.io_ooo_to_mem_issueSta_0_bits_uop_imm,
+                         held_sta.io_ooo_to_mem_issueSta_0_bits_uop_pdest,
+                         held_sta.io_ooo_to_mem_issueSta_0_bits_uop_rfWen,
+                         held_sta.io_ooo_to_mem_issueSta_0_bits_uop_robIdx_flag,
+                         held_sta.io_ooo_to_mem_issueSta_0_bits_uop_robIdx_value,
+                         held_sta.io_ooo_to_mem_issueSta_0_bits_uop_sqIdx_flag,
+                         held_sta.io_ooo_to_mem_issueSta_0_bits_uop_sqIdx_value} !==
+                        {req.io_ooo_to_mem_issueSta_0_valid,
+                         req.io_ooo_to_mem_issueSta_0_bits_src_0,
+                         req.io_ooo_to_mem_issueSta_0_bits_uop_fuOpType,
+                         req.io_ooo_to_mem_issueSta_0_bits_uop_fuType,
+                         req.io_ooo_to_mem_issueSta_0_bits_uop_imm,
+                         req.io_ooo_to_mem_issueSta_0_bits_uop_pdest,
+                         req.io_ooo_to_mem_issueSta_0_bits_uop_rfWen,
+                         req.io_ooo_to_mem_issueSta_0_bits_uop_robIdx_flag,
+                         req.io_ooo_to_mem_issueSta_0_bits_uop_robIdx_value,
+                         req.io_ooo_to_mem_issueSta_0_bits_uop_sqIdx_flag,
+                         req.io_ooo_to_mem_issueSta_0_bits_uop_sqIdx_value}))
+                        `uvm_fatal("STA_CONTINUATION", "STA0 payload changed under backpressure")
+                    if (held_sta.io_ooo_to_mem_issueSta_1_valid && !req.memblock_sta_release[1] &&
+                        (!req.memblock_sta_persistent[1] ||
+                        {held_sta.io_ooo_to_mem_issueSta_1_valid,
+                         held_sta.io_ooo_to_mem_issueSta_1_bits_src_0,
+                         held_sta.io_ooo_to_mem_issueSta_1_bits_uop_fuOpType,
+                         held_sta.io_ooo_to_mem_issueSta_1_bits_uop_fuType,
+                         held_sta.io_ooo_to_mem_issueSta_1_bits_uop_imm,
+                         held_sta.io_ooo_to_mem_issueSta_1_bits_uop_pdest,
+                         held_sta.io_ooo_to_mem_issueSta_1_bits_uop_rfWen,
+                         held_sta.io_ooo_to_mem_issueSta_1_bits_uop_robIdx_flag,
+                         held_sta.io_ooo_to_mem_issueSta_1_bits_uop_robIdx_value,
+                         held_sta.io_ooo_to_mem_issueSta_1_bits_uop_sqIdx_flag,
+                         held_sta.io_ooo_to_mem_issueSta_1_bits_uop_sqIdx_value} !==
+                        {req.io_ooo_to_mem_issueSta_1_valid,
+                         req.io_ooo_to_mem_issueSta_1_bits_src_0,
+                         req.io_ooo_to_mem_issueSta_1_bits_uop_fuOpType,
+                         req.io_ooo_to_mem_issueSta_1_bits_uop_fuType,
+                         req.io_ooo_to_mem_issueSta_1_bits_uop_imm,
+                         req.io_ooo_to_mem_issueSta_1_bits_uop_pdest,
+                         req.io_ooo_to_mem_issueSta_1_bits_uop_rfWen,
+                         req.io_ooo_to_mem_issueSta_1_bits_uop_robIdx_flag,
+                         req.io_ooo_to_mem_issueSta_1_bits_uop_robIdx_value,
+                         req.io_ooo_to_mem_issueSta_1_bits_uop_sqIdx_flag,
+                         req.io_ooo_to_mem_issueSta_1_bits_uop_sqIdx_value}))
+                        `uvm_fatal("STA_CONTINUATION", "STA1 payload changed under backpressure")
+                end
+                held_sta = null;
                 if (req.memblock_dispatch_wait_ready &&
                     (memblock_sync_pkg::dispatch_flush_in_progress ||
                      req.memblock_dispatch_flush_epoch != memblock_sync_pkg::dispatch_flush_epoch)) begin
@@ -81,12 +159,24 @@ task lintsissue_agent_agent_driver::main_phase(uvm_phase phase);
                     this.send_pkt(req);
                     req.memblock_dispatch_aborted_by_redirect = 1'b1;
                 end else begin
-                    this.send_pkt(req);
-                    if (req.memblock_dispatch_wait_ready) begin
-                        if (req.memblock_dispatch_nonblocking_issue) begin
-                            this.drive_dispatch_issue_one_cycle(req);
-                        end else begin
-                            this.wait_dispatch_issue_ready(req);
+                    gate_first_atomic_std_assert(req);
+                    if (req.memblock_atomic_std_cancelled_never_asserted) begin
+                        clear_dispatch_issue_ports(req);
+                        this.send_pkt(req);
+                    end else if (req.memblock_atomic_std_identity_valid &&
+                                 (memblock_sync_pkg::dispatch_flush_in_progress ||
+                                  req.memblock_dispatch_flush_epoch != memblock_sync_pkg::dispatch_flush_epoch)) begin
+                        clear_dispatch_issue_ports(req);
+                        this.send_pkt(req);
+                        req.memblock_dispatch_aborted_by_redirect = 1'b1;
+                    end else begin
+                        this.send_pkt(req);
+                        if (req.memblock_dispatch_wait_ready) begin
+                            if (req.memblock_dispatch_nonblocking_issue) begin
+                                this.drive_dispatch_issue_one_cycle(req);
+                            end else begin
+                                this.wait_dispatch_issue_ready(req);
+                            end
                         end
                     end
                 end
@@ -110,6 +200,39 @@ task lintsissue_agent_agent_driver::main_phase(uvm_phase phase);
         end
     end
 endtask:main_phase
+
+// 抽象职责：仅在原子STD首次assert前等待同边沿真实WB观察；已上端口者绝不撤销。
+task lintsissue_agent_agent_driver::gate_first_atomic_std_assert(lintsissue_agent_agent_xaction tr);
+    realtime edge_time;
+    if (!tr.memblock_atomic_std_identity_valid) return;
+    edge_time = $realtime;
+    wait (memblock_sync_pkg::atomic_wb_observation_valid &&
+          memblock_sync_pkg::atomic_wb_observation_edge_time == edge_time &&
+          memblock_sync_pkg::atomic_wb_observation_reset_epoch ==
+              memblock_sync_pkg::l2tlb_current_reset_epoch);
+    if (memblock_sync_pkg::dispatch_flush_in_progress ||
+        tr.memblock_dispatch_flush_epoch != memblock_sync_pkg::dispatch_flush_epoch) return;
+    if (!memblock_sync_pkg::atomic_wb_observation_running ||
+        !tr.memblock_dispatch_wait_ready ||
+        !tr.io_ooo_to_mem_issueStd_0_valid ||
+        tr.io_ooo_to_mem_issueStd_1_valid || tr.io_ooo_to_mem_issueSta_0_valid ||
+        tr.io_ooo_to_mem_issueSta_1_valid || tr.io_ooo_to_mem_issueLda_0_valid ||
+        tr.io_ooo_to_mem_issueLda_1_valid || tr.io_ooo_to_mem_issueLda_2_valid ||
+        tr.memblock_dispatch_fired_mask != '0 ||
+        !memblock_sync_pkg::atomic_std_identity_matches(
+            tr.memblock_atomic_std_uid, tr.memblock_atomic_std_dynamic_epoch,
+            tr.memblock_atomic_std_activation_epoch, tr.memblock_atomic_std_slot,
+            tr.memblock_atomic_std_rob_flag, tr.memblock_atomic_std_rob_value)) begin
+        `uvm_fatal("ATOMIC_STD_IDENTITY", "first STD assert has invalid frozen owner or port contract")
+        return;
+    end
+    if (memblock_sync_pkg::atomic_std_fault_observed) begin
+        tr.memblock_atomic_std_cancelled_never_asserted = 1'b1;
+        return;
+    end
+    if (vif.drv_mp.drv_cb.io_ooo_to_mem_issueStd_0_ready !== 1'b1)
+        `uvm_fatal("ATOMIC_STD_TOPOLOGY", "atomic barrier requires quiescent STD ready=1 before first assert")
+endtask:gate_first_atomic_std_assert
 
 task lintsissue_agent_agent_driver::send_pkt(lintsissue_agent_agent_xaction tr);
 
@@ -270,6 +393,15 @@ task lintsissue_agent_agent_driver::drive_dispatch_issue_one_cycle(lintsissue_ag
         return;
     end
 
+    // 其余端口的有效位由同沿新 item 覆盖。每个真实握手仍只归属一个 item。
+    tr.io_ooo_to_mem_issueSta_0_valid &= tr.memblock_sta_persistent[0];
+    tr.io_ooo_to_mem_issueSta_1_valid &= tr.memblock_sta_persistent[1];
+    if (tr.io_ooo_to_mem_issueSta_0_valid || tr.io_ooo_to_mem_issueSta_1_valid) begin
+        if (tr.post_pkt_gap != 0)
+            `uvm_fatal("STA_CONTINUATION", "post gap with pending STA")
+        held_sta = tr;
+        return;
+    end
     clear_dispatch_issue_ports(tr);
     this.send_pkt(tr);
 endtask:drive_dispatch_issue_one_cycle
@@ -360,6 +492,9 @@ function void lintsissue_agent_agent_driver::clear_ready_dispatch_issue_ports(li
         end
     end
     if ((`MEMBLOCK_DUT_STD_PIPE_NUM > 0) && tr.io_ooo_to_mem_issueStd_0_valid) begin
+        if (tr.memblock_atomic_std_identity_valid &&
+            vif.drv_mp.drv_cb.io_ooo_to_mem_issueStd_0_ready !== 1'b1)
+            `uvm_fatal("ATOMIC_STD_TOPOLOGY", "asserted atomic STD must be accepted at the next sample; request retained")
         if (memblock_sync_pkg::is_hard_xz_check_en() &&
             $isunknown(vif.drv_mp.drv_cb.io_ooo_to_mem_issueStd_0_ready)) begin
             memblock_sync_pkg::report_hard_xz_error(get_type_name(),

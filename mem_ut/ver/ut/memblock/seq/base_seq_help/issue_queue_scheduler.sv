@@ -33,6 +33,8 @@ class issue_queue_scheduler extends uvm_object;
         ensure_data();
         status = data.get_status(uid);
         main_tr = data.get_main_transaction(uid);
+        if (lsq_ctrl_model::is_vector_main(main_tr))
+            `uvm_fatal("ISSUE_Q", "vector admission must route by sampled member, not whole UID")
         if (!status.active || !status.enq) begin
             `uvm_fatal("ISSUE_Q", $sformatf("prepare_issue_route_for_uid uid=%0d requires active enqueued status", uid))
         end
@@ -260,7 +262,11 @@ class issue_queue_scheduler extends uvm_object;
                                             input memblock_issue_target_e target,
                                             input memblock_op_behavior_t behavior);
         int unsigned slot_list[$];
+        bit has_pending_slot;
+
         main_control_transaction main_tr;
+
+        has_pending_slot = 1'b0;
 
         main_tr = data.get_main_transaction(uid);
         if (target == MEMBLOCK_ISSUE_TARGET_STA) begin
@@ -280,9 +286,11 @@ class issue_queue_scheduler extends uvm_object;
             if ((target == MEMBLOCK_ISSUE_TARGET_STA &&
                  status.atomic_sta_fired_mask[slot_list[idx]]) ||
                 (target == MEMBLOCK_ISSUE_TARGET_STD &&
-                 status.atomic_std_fired_mask[slot_list[idx]])) begin
+                 (status.atomic_std_fired_mask[slot_list[idx]] ||
+                  status.atomic_std_canceled_mask[slot_list[idx]]))) begin
                 continue;
             end
+            has_pending_slot = 1'b1;
             item = make_issue_item(uid, target, behavior);
             item.uop_index = slot_list[idx];
             // 同一原子的地址片使用同一物理 STA，避免覆盖 DUT 共享原子单元的反馈路由。
@@ -291,7 +299,8 @@ class issue_queue_scheduler extends uvm_object;
                                     seq_csr_common::get_amo_std_pipe_index(main_tr.fuOpType, item.uop_index);
             data.push_issue_queue_item(item);
         end
-        set_target_queued(uid, target, slot_list.size() != 0);
+        set_target_queued(uid, target, target == MEMBLOCK_ISSUE_TARGET_STD ?
+                                      has_pending_slot : slot_list.size() != 0);
     endfunction:route_atomic_target_slots
 
     function void route_uid(input memblock_uid_t uid);
@@ -300,6 +309,8 @@ class issue_queue_scheduler extends uvm_object;
 
         ensure_data();
         main_tr = data.get_main_transaction(uid);
+        // 向量由逐成员 sample 路径路由，绝不创建标量 LOAD/STA/STD 候选。
+        if (lsq_ctrl_model::is_vector_main(main_tr)) return;
         if (is_control_op_class(main_tr.op_class)) begin
             return;
         end
@@ -903,6 +914,9 @@ class issue_queue_scheduler extends uvm_object;
         end
         data.clear_replay_target_after_fire(item.uid, item.target);
         void'(data.consume_uncache_retry_boost_after_issue(item));
+        if (memblock_sync_pkg::common_enabled)
+            memblock_sync_pkg::common_emit($sformatf("ISSUE %0d %0d %0d %0d %0d %0d",
+                item.uid,item.dynamic_epoch,item.target,item.uop_index,item.replay_seq,issue_epoch));
         return 1'b1;
     endfunction:mark_issue_fire
 
@@ -927,6 +941,9 @@ class issue_queue_scheduler extends uvm_object;
         set_target_dispatched(item.uid, item.target, 1'b1);
         data.clear_replay_target_after_fire(item.uid, item.target);
         void'(data.consume_uncache_retry_boost_after_issue(item));
+        if (memblock_sync_pkg::common_enabled)
+            memblock_sync_pkg::common_emit($sformatf("ISSUE %0d %0d %0d %0d %0d %0d",
+                item.uid,item.dynamic_epoch,item.target,item.uop_index,item.replay_seq,issue_epoch));
         return 1'b1;
     endfunction:mark_issue_fire_already_accepted
 
@@ -1012,6 +1029,9 @@ class issue_queue_scheduler extends uvm_object;
                   $sformatf("accepted fault-inflight issue uid=%0d target=%0d dynamic_epoch=%0d issue_epoch=%0d",
                             item.uid, item.target, item.dynamic_epoch, issue_epoch),
                   UVM_HIGH)
+        if (memblock_sync_pkg::common_enabled)
+            memblock_sync_pkg::common_emit($sformatf("ISSUE %0d %0d %0d %0d %0d %0d",
+                item.uid,item.dynamic_epoch,item.target,item.uop_index,item.replay_seq,issue_epoch));
         return 1'b1;
     endfunction:mark_issue_fire_from_frozen_candidate
 

@@ -28,6 +28,7 @@
 -F ../agent/other_ctrl_agent_agent/other_ctrl_agent_agent.f
 -F ../agent/frontend_bridge_agent/frontend_bridge_agent.f
 
+-F ../subagent/vector_merge_observer/vector_merge_observer.f
 -F ../subagent/cmo_path_agent/cmo_path_agent.f
 
 -F ../common/memblock_common/memblock_common.f

@@ -10,6 +10,9 @@
 
 class seq_csr_common;
 
+    // 中文注释：load_from_plus 写入，getter 只返回值拷贝；向量权重为零时不启用新路径。
+    static memblock_vector_gen_cfg_t vector_gen_cfg;
+
     static bit initialized = 1'b0;
     static semaphore init_sem = new(1);
 
@@ -221,6 +224,10 @@ class seq_csr_common;
     // 设置：plus/default cfg 在 load_from_plus() 写入；读取：memory lifecycle owner 初始化 shared store。
     // 作用：为 1 时两个 memory-facing responder 都限制在 PADDR window，为 0 时按 48-bit 地址懒分配；
     // 不改变 tlb_map_builder 的 PPN 生成窗口。
+    static bit common_observe_en = 0;
+    static bit common_page_permute_en = 0;
+    static int unsigned common_segment_gap = 0;
+    static int unsigned common_pressure_delay = 0;
     static bit          main_mem_ranges_en = 1'b1;
     // 中文注释：PMA/PMP AF-only RM 模型开关。默认关闭保持旧回归行为；开启后
     // RM 只消费冻结 request context 的 AF 结论，不读取 main_view 属性字段。
@@ -236,11 +243,15 @@ class seq_csr_common;
     // writeback adapter 通过 getter 读取，不影响 LSQ enqueue 输入 item 的结构合同。
     static bit          trigger_check_en = 1'b1;
     static int unsigned active_seq_no_progress_warn_cycles = 10000;
+    // 中文注释：init从plus冻结，仅向量issue watchdog读取；0关闭本项诊断，不改变执行和标量计数。
+    static int unsigned vec_issue_no_progress_error_cycles = 60000;
     static bit          dispatch_issue_seq_en = 1'b0;
     // 中文注释：lintsissue 非阻塞发射模式开关。
     // 为 1 时 driver 只采样一次 ready，未 fire 的 issue item 不出队，后续重新仲裁。
     static bit          dispatch_issue_nonblocking_en = 1'b0;
     static int unsigned dispatch_ready_timeout = 1000;
+    // 中文注释：0表示向量driver继承公共阈值；非零时仅覆盖向量ready等待。
+    static int unsigned vec_dispatch_ready_timeout = 0;
     static bit          redirect_seq_en = 1'b1;
     static int unsigned redirect_drive_timeout = 1000;
     static int unsigned redirect_freeze_timeout = 1000;
@@ -323,6 +334,7 @@ class seq_csr_common;
         load_from_plus();
         validate_and_clamp();
         initialized = 1'b1;
+        if (get_common_observe_en()) memblock_sync_pkg::common_open();
         init_sem.put();
     endtask:init
 
@@ -331,6 +343,7 @@ class seq_csr_common;
         load_from_plus();
         validate_and_clamp();
         initialized = 1'b1;
+        if (get_common_observe_en()) memblock_sync_pkg::common_open();
     endfunction:reload_from_plus
 
     static function bit is_initialized();
@@ -344,6 +357,64 @@ class seq_csr_common;
     endfunction:check_initialized
 
     static function void load_from_plus();
+        vector_gen_cfg.op_class_vec_load_wt = get_non_negative_int("MEMBLOCK_OP_CLASS_VEC_LOAD_WT", plus::MEMBLOCK_OP_CLASS_VEC_LOAD_WT);
+        vector_gen_cfg.op_class_vec_store_wt = get_non_negative_int("MEMBLOCK_OP_CLASS_VEC_STORE_WT", plus::MEMBLOCK_OP_CLASS_VEC_STORE_WT);
+        vector_gen_cfg.vec_form_normal_wt = get_non_negative_int("MEMBLOCK_VEC_FORM_NORMAL_WT", plus::MEMBLOCK_VEC_FORM_NORMAL_WT);
+        vector_gen_cfg.vec_form_whole_register_wt = get_non_negative_int("MEMBLOCK_VEC_FORM_WHOLE_REGISTER_WT", plus::MEMBLOCK_VEC_FORM_WHOLE_REGISTER_WT);
+        vector_gen_cfg.vec_form_mask_load_wt = get_non_negative_int("MEMBLOCK_VEC_FORM_MASK_LOAD_WT", plus::MEMBLOCK_VEC_FORM_MASK_LOAD_WT);
+        vector_gen_cfg.vec_vl_profile = get_non_negative_int("MEMBLOCK_VEC_VL_PROFILE", plus::MEMBLOCK_VEC_VL_PROFILE);
+        vector_gen_cfg.vec_index_profile = get_non_negative_int("MEMBLOCK_VEC_INDEX_PROFILE", plus::MEMBLOCK_VEC_INDEX_PROFILE);
+        vector_gen_cfg.vec_vstart_profile = get_non_negative_int("MEMBLOCK_VEC_VSTART_PROFILE", plus::MEMBLOCK_VEC_VSTART_PROFILE);
+        vector_gen_cfg.vec_form_mask_store_wt = get_non_negative_int("MEMBLOCK_VEC_FORM_MASK_STORE_WT", plus::MEMBLOCK_VEC_FORM_MASK_STORE_WT);
+        vector_gen_cfg.vec_form_fof_wt = get_non_negative_int("MEMBLOCK_VEC_FORM_FOF_WT", plus::MEMBLOCK_VEC_FORM_FOF_WT);
+        vector_gen_cfg.vec_mode_unit_stride_wt = get_non_negative_int("MEMBLOCK_VEC_MODE_UNIT_STRIDE_WT", plus::MEMBLOCK_VEC_MODE_UNIT_STRIDE_WT);
+        vector_gen_cfg.vec_mode_strided_wt = get_non_negative_int("MEMBLOCK_VEC_MODE_STRIDED_WT", plus::MEMBLOCK_VEC_MODE_STRIDED_WT);
+        vector_gen_cfg.vec_mode_indexed_unordered_wt = get_non_negative_int("MEMBLOCK_VEC_MODE_INDEXED_UNORDERED_WT", plus::MEMBLOCK_VEC_MODE_INDEXED_UNORDERED_WT);
+        vector_gen_cfg.vec_mode_indexed_ordered_wt = get_non_negative_int("MEMBLOCK_VEC_MODE_INDEXED_ORDERED_WT", plus::MEMBLOCK_VEC_MODE_INDEXED_ORDERED_WT);
+        vector_gen_cfg.vec_vsew_e8_wt = get_non_negative_int("MEMBLOCK_VEC_VSEW_E8_WT", plus::MEMBLOCK_VEC_VSEW_E8_WT);
+        vector_gen_cfg.vec_vsew_e16_wt = get_non_negative_int("MEMBLOCK_VEC_VSEW_E16_WT", plus::MEMBLOCK_VEC_VSEW_E16_WT);
+        vector_gen_cfg.vec_vsew_e32_wt = get_non_negative_int("MEMBLOCK_VEC_VSEW_E32_WT", plus::MEMBLOCK_VEC_VSEW_E32_WT);
+        vector_gen_cfg.vec_vsew_e64_wt = get_non_negative_int("MEMBLOCK_VEC_VSEW_E64_WT", plus::MEMBLOCK_VEC_VSEW_E64_WT);
+        vector_gen_cfg.vec_veew_e8_wt = get_non_negative_int("MEMBLOCK_VEC_VEEW_E8_WT", plus::MEMBLOCK_VEC_VEEW_E8_WT);
+        vector_gen_cfg.vec_veew_e16_wt = get_non_negative_int("MEMBLOCK_VEC_VEEW_E16_WT", plus::MEMBLOCK_VEC_VEEW_E16_WT);
+        vector_gen_cfg.vec_veew_e32_wt = get_non_negative_int("MEMBLOCK_VEC_VEEW_E32_WT", plus::MEMBLOCK_VEC_VEEW_E32_WT);
+        vector_gen_cfg.vec_veew_e64_wt = get_non_negative_int("MEMBLOCK_VEC_VEEW_E64_WT", plus::MEMBLOCK_VEC_VEEW_E64_WT);
+        vector_gen_cfg.vec_vlmul_m1_wt = get_non_negative_int("MEMBLOCK_VEC_VLMUL_M1_WT", plus::MEMBLOCK_VEC_VLMUL_M1_WT);
+        vector_gen_cfg.vec_vlmul_m2_wt = get_non_negative_int("MEMBLOCK_VEC_VLMUL_M2_WT", plus::MEMBLOCK_VEC_VLMUL_M2_WT);
+        vector_gen_cfg.vec_vlmul_m4_wt = get_non_negative_int("MEMBLOCK_VEC_VLMUL_M4_WT", plus::MEMBLOCK_VEC_VLMUL_M4_WT);
+        vector_gen_cfg.vec_vlmul_m8_wt = get_non_negative_int("MEMBLOCK_VEC_VLMUL_M8_WT", plus::MEMBLOCK_VEC_VLMUL_M8_WT);
+        vector_gen_cfg.vec_vlmul_mf8_wt = get_non_negative_int("MEMBLOCK_VEC_VLMUL_MF8_WT", plus::MEMBLOCK_VEC_VLMUL_MF8_WT);
+        vector_gen_cfg.vec_vlmul_mf4_wt = get_non_negative_int("MEMBLOCK_VEC_VLMUL_MF4_WT", plus::MEMBLOCK_VEC_VLMUL_MF4_WT);
+        vector_gen_cfg.vec_vlmul_mf2_wt = get_non_negative_int("MEMBLOCK_VEC_VLMUL_MF2_WT", plus::MEMBLOCK_VEC_VLMUL_MF2_WT);
+        vector_gen_cfg.vec_whole_nf_1reg_wt = get_non_negative_int("MEMBLOCK_VEC_WHOLE_NF_1REG_WT", plus::MEMBLOCK_VEC_WHOLE_NF_1REG_WT);
+        vector_gen_cfg.vec_whole_nf_2reg_wt = get_non_negative_int("MEMBLOCK_VEC_WHOLE_NF_2REG_WT", plus::MEMBLOCK_VEC_WHOLE_NF_2REG_WT);
+        vector_gen_cfg.vec_whole_nf_4reg_wt = get_non_negative_int("MEMBLOCK_VEC_WHOLE_NF_4REG_WT", plus::MEMBLOCK_VEC_WHOLE_NF_4REG_WT);
+        vector_gen_cfg.vec_whole_nf_8reg_wt = get_non_negative_int("MEMBLOCK_VEC_WHOLE_NF_8REG_WT", plus::MEMBLOCK_VEC_WHOLE_NF_8REG_WT);
+        vector_gen_cfg.vec_vm_unmasked_wt = get_non_negative_int("MEMBLOCK_VEC_VM_UNMASKED_WT", plus::MEMBLOCK_VEC_VM_UNMASKED_WT);
+        vector_gen_cfg.vec_vm_masked_wt = get_non_negative_int("MEMBLOCK_VEC_VM_MASKED_WT", plus::MEMBLOCK_VEC_VM_MASKED_WT);
+        vector_gen_cfg.vec_mask_all_on_wt = get_non_negative_int("MEMBLOCK_VEC_MASK_ALL_ON_WT", plus::MEMBLOCK_VEC_MASK_ALL_ON_WT);
+        vector_gen_cfg.vec_mask_all_off_wt = get_non_negative_int("MEMBLOCK_VEC_MASK_ALL_OFF_WT", plus::MEMBLOCK_VEC_MASK_ALL_OFF_WT);
+        vector_gen_cfg.vec_mask_dense_wt = get_non_negative_int("MEMBLOCK_VEC_MASK_DENSE_WT", plus::MEMBLOCK_VEC_MASK_DENSE_WT);
+        vector_gen_cfg.vec_mask_sparse_wt = get_non_negative_int("MEMBLOCK_VEC_MASK_SPARSE_WT", plus::MEMBLOCK_VEC_MASK_SPARSE_WT);
+        vector_gen_cfg.vec_mask_random_wt = get_non_negative_int("MEMBLOCK_VEC_MASK_RANDOM_WT", plus::MEMBLOCK_VEC_MASK_RANDOM_WT);
+        vector_gen_cfg.vec_vma_undisturbed_wt = get_non_negative_int("MEMBLOCK_VEC_VMA_UNDISTURBED_WT", plus::MEMBLOCK_VEC_VMA_UNDISTURBED_WT);
+        vector_gen_cfg.vec_vma_agnostic_wt = get_non_negative_int("MEMBLOCK_VEC_VMA_AGNOSTIC_WT", plus::MEMBLOCK_VEC_VMA_AGNOSTIC_WT);
+        vector_gen_cfg.vec_vta_undisturbed_wt = get_non_negative_int("MEMBLOCK_VEC_VTA_UNDISTURBED_WT", plus::MEMBLOCK_VEC_VTA_UNDISTURBED_WT);
+        vector_gen_cfg.vec_vta_agnostic_wt = get_non_negative_int("MEMBLOCK_VEC_VTA_AGNOSTIC_WT", plus::MEMBLOCK_VEC_VTA_AGNOSTIC_WT);
+        vector_gen_cfg.vec_vtype_illegal_0_wt = get_non_negative_int("MEMBLOCK_VEC_VTYPE_ILLEGAL_0_WT", plus::MEMBLOCK_VEC_VTYPE_ILLEGAL_0_WT);
+        vector_gen_cfg.vec_base_aligned_wt = get_non_negative_int("MEMBLOCK_VEC_BASE_ALIGNED_WT", plus::MEMBLOCK_VEC_BASE_ALIGNED_WT);
+        vector_gen_cfg.vec_base_unaligned_wt = get_non_negative_int("MEMBLOCK_VEC_BASE_UNALIGNED_WT", plus::MEMBLOCK_VEC_BASE_UNALIGNED_WT);
+        vector_gen_cfg.vec_addr_guard_bytes = get_non_negative_int("MEMBLOCK_VEC_ADDR_GUARD_BYTES", plus::MEMBLOCK_VEC_ADDR_GUARD_BYTES);
+        vector_gen_cfg.vec_index_aligned_wt = get_non_negative_int("MEMBLOCK_VEC_INDEX_ALIGNED_WT", plus::MEMBLOCK_VEC_INDEX_ALIGNED_WT);
+        vector_gen_cfg.vec_stride_zero_wt = get_non_negative_int("MEMBLOCK_VEC_STRIDE_ZERO_WT", plus::MEMBLOCK_VEC_STRIDE_ZERO_WT);
+        vector_gen_cfg.vec_stride_pos_wt = get_non_negative_int("MEMBLOCK_VEC_STRIDE_POS_WT", plus::MEMBLOCK_VEC_STRIDE_POS_WT);
+        vector_gen_cfg.vec_stride_neg_wt = get_non_negative_int("MEMBLOCK_VEC_STRIDE_NEG_WT", plus::MEMBLOCK_VEC_STRIDE_NEG_WT);
+        vector_gen_cfg.vec_stride_min_eew_mult = get_non_negative_int("MEMBLOCK_VEC_STRIDE_MIN_EEW_MULT", plus::MEMBLOCK_VEC_STRIDE_MIN_EEW_MULT);
+        vector_gen_cfg.vec_stride_max_eew_mult = get_non_negative_int("MEMBLOCK_VEC_STRIDE_MAX_EEW_MULT", plus::MEMBLOCK_VEC_STRIDE_MAX_EEW_MULT);
+        vector_gen_cfg.vec_stride_aligned_wt = get_non_negative_int("MEMBLOCK_VEC_STRIDE_ALIGNED_WT", plus::MEMBLOCK_VEC_STRIDE_ALIGNED_WT);
+        vector_gen_cfg.vec_stride_unaligned_wt = get_non_negative_int("MEMBLOCK_VEC_STRIDE_UNALIGNED_WT", plus::MEMBLOCK_VEC_STRIDE_UNALIGNED_WT);
+        vector_gen_cfg.vec_uop_send_pri_en = get_non_negative_int("MEMBLOCK_VEC_UOP_SEND_PRI_EN", plus::MEMBLOCK_VEC_UOP_SEND_PRI_EN);
+
         main_trans_num              = get_non_negative_int("MEMBLOCK_MAIN_TRANS_NUM", plus::MEMBLOCK_MAIN_TRANS_NUM);
         use_manual_main_table       = plus::MEMBLOCK_USE_MANUAL_MAIN_TABLE;
         control_worker_topology_mode = plus::MEMBLOCK_CONTROL_WORKER_TOPOLOGY_MODE;
@@ -672,6 +743,10 @@ class seq_csr_common;
         main_vaddr_range            = plus::MEMBLOCK_MAIN_VADDR_RANGE;
         paddr_base                  = plus::MEMBLOCK_PADDR_BASE;
         paddr_range                 = plus::MEMBLOCK_PADDR_RANGE;
+        common_observe_en = plus::MEMBLOCK_COMMON_OBSERVE_EN;
+        common_page_permute_en = plus::MEMBLOCK_COMMON_PAGE_PERMUTE_EN;
+        common_segment_gap = get_non_negative_int("MEMBLOCK_COMMON_SEGMENT_GAP", plus::MEMBLOCK_COMMON_SEGMENT_GAP);
+        common_pressure_delay = get_non_negative_int("MEMBLOCK_COMMON_PRESSURE_DELAY", plus::MEMBLOCK_COMMON_PRESSURE_DELAY);
         main_mem_ranges_en          = plus::MEMBLOCK_MAIN_MEM_RANGES_EN;
         pma_pmp_model_en            = plus::MEMBLOCK_PMA_PMP_MODEL_EN;
         pma_pmp_raw_compare_en      = plus::MEMBLOCK_PMA_PMP_RAW_COMPARE_EN;
@@ -682,9 +757,11 @@ class seq_csr_common;
         memblock_sync_pkg::set_hard_xz_check_en(hard_xz_check_en);
         trigger_check_en             = plus::MEMBLOCK_CHECK_TRIGGER_EN;
         active_seq_no_progress_warn_cycles = get_non_negative_int("MEMBLOCK_ACTIVE_SEQ_NO_PROGRESS_WARN_CYCLES", plus::MEMBLOCK_ACTIVE_SEQ_NO_PROGRESS_WARN_CYCLES);
+        vec_issue_no_progress_error_cycles = get_non_negative_int("MEMBLOCK_VEC_ISSUE_NO_PROGRESS_ERROR_CYCLES", plus::MEMBLOCK_VEC_ISSUE_NO_PROGRESS_ERROR_CYCLES);
         dispatch_issue_seq_en       = plus::MEMBLOCK_DISPATCH_ISSUE_SEQ_EN;
         dispatch_issue_nonblocking_en = plus::MEMBLOCK_DISPATCH_ISSUE_NONBLOCKING_EN;
         dispatch_ready_timeout      = get_non_negative_int("MEMBLOCK_DISPATCH_READY_TIMEOUT", plus::MEMBLOCK_DISPATCH_READY_TIMEOUT);
+        vec_dispatch_ready_timeout  = get_non_negative_int("MEMBLOCK_VEC_DISPATCH_READY_TIMEOUT", plus::MEMBLOCK_VEC_DISPATCH_READY_TIMEOUT);
         redirect_seq_en             = plus::MEMBLOCK_REDIRECT_SEQ_EN;
         redirect_drive_timeout      = get_non_negative_int("MEMBLOCK_REDIRECT_DRIVE_TIMEOUT", plus::MEMBLOCK_REDIRECT_DRIVE_TIMEOUT);
         redirect_freeze_timeout     = get_non_negative_int("MEMBLOCK_REDIRECT_FREEZE_TIMEOUT", plus::MEMBLOCK_REDIRECT_FREEZE_TIMEOUT);
@@ -818,6 +895,69 @@ class seq_csr_common;
         end
     endfunction:check_control_interval_config
 
+    // 抽象职责：公开第三章构建期配置快照，不允许调用者修改参数真源。
+    static function memblock_vector_gen_cfg_t get_vector_gen_cfg();
+        check_initialized("get_vector_gen_cfg");
+        return vector_gen_cfg;
+    endfunction
+
+    static function bit vector_generation_enabled();
+        return vector_gen_cfg.op_class_vec_load_wt != 0 || vector_gen_cfg.op_class_vec_store_wt != 0;
+    endfunction
+
+    // 抽象职责：在建表前拒绝非法公共配置；具体形式/VTYPE 无解由合法候选池报告。
+    static function void check_vector_gen_cfg();
+        if (!vector_generation_enabled()) return;
+        if (MEMBLOCK_DUT_VLEN != 128 || MEMBLOCK_DUT_MAX_UOP_SIZE < 8)
+            `uvm_fatal("VEC_CFG", "vector static builder requires current V2 128-bit/8-uop profile")
+        if (vector_gen_cfg.vec_vtype_illegal_0_wt != 100)
+            `uvm_fatal("VEC_CFG", "normal vector generation requires VTYPE_ILLEGAL_0_WT=100")
+        if (vector_gen_cfg.vec_addr_guard_bytes < 1 ||
+            2 * longint'(vector_gen_cfg.vec_addr_guard_bytes) + 16 > main_vaddr_range)
+            `uvm_fatal("VEC_CFG", "MAIN window cannot contain vector SAFE interval and guard")
+        if (vector_gen_cfg.vec_index_aligned_wt > 1 || vector_gen_cfg.vec_uop_send_pri_en > 1)
+            `uvm_fatal("VEC_CFG", "INDEX_ALIGNED_WT and UOP_SEND_PRI_EN must be 0 or 1")
+        if (vector_gen_cfg.vec_form_fof_wt > 100)
+            `uvm_fatal("VEC_CFG", "FOF form weight must be in [0,100]")
+        if (longint'(vector_gen_cfg.vec_base_aligned_wt)+vector_gen_cfg.vec_base_unaligned_wt == 0)
+            `uvm_fatal("VEC_CFG", "vector base alignment weights are all zero")
+        if (vector_gen_cfg.vec_form_whole_register_wt != 0 &&
+            longint'(vector_gen_cfg.vec_whole_nf_1reg_wt)+vector_gen_cfg.vec_whole_nf_2reg_wt+
+            vector_gen_cfg.vec_whole_nf_4reg_wt+vector_gen_cfg.vec_whole_nf_8reg_wt == 0)
+            `uvm_fatal("VEC_CFG", "whole-register NF weights are all zero")
+        if (vector_gen_cfg.vec_form_normal_wt != 0 ||
+            (vector_gen_cfg.op_class_vec_load_wt != 0 && vector_gen_cfg.vec_form_fof_wt != 0)) begin
+            if (longint'(vector_gen_cfg.vec_vm_unmasked_wt)+vector_gen_cfg.vec_vm_masked_wt == 0)
+                `uvm_fatal("VEC_CFG", "vector VM weights are all zero")
+            if (vector_gen_cfg.vec_vm_masked_wt != 0 &&
+                longint'(vector_gen_cfg.vec_mask_all_on_wt)+vector_gen_cfg.vec_mask_all_off_wt+
+                vector_gen_cfg.vec_mask_dense_wt+vector_gen_cfg.vec_mask_sparse_wt+vector_gen_cfg.vec_mask_random_wt == 0)
+                `uvm_fatal("VEC_CFG", "vector mask pattern weights are all zero")
+            if (vector_gen_cfg.op_class_vec_load_wt != 0 &&
+                (longint'(vector_gen_cfg.vec_vma_undisturbed_wt)+vector_gen_cfg.vec_vma_agnostic_wt == 0 ||
+                 longint'(vector_gen_cfg.vec_vta_undisturbed_wt)+vector_gen_cfg.vec_vta_agnostic_wt == 0))
+                `uvm_fatal("VEC_CFG", "vector load VMA/VTA weights are all zero")
+        end
+        if (vector_gen_cfg.vec_form_normal_wt != 0 && vector_gen_cfg.vec_mode_strided_wt != 0) begin
+            if (longint'(vector_gen_cfg.vec_stride_zero_wt)+vector_gen_cfg.vec_stride_pos_wt+
+                vector_gen_cfg.vec_stride_neg_wt == 0)
+                `uvm_fatal("VEC_CFG", "stride zero/positive/negative weights are all zero")
+            // 零步长直接返回，不消费非零步长的对齐候选；混合配置仍须校验非零分支。
+            if (longint'(vector_gen_cfg.vec_stride_pos_wt)+vector_gen_cfg.vec_stride_neg_wt != 0 &&
+                longint'(vector_gen_cfg.vec_stride_aligned_wt)+vector_gen_cfg.vec_stride_unaligned_wt == 0)
+                `uvm_fatal("VEC_CFG", "nonzero stride alignment weights are all zero")
+        end
+        if (addr_reuse_en_1_wt != 0 &&
+            ((vector_gen_cfg.op_class_vec_load_wt != 0 &&
+              longint'(addr_reuse_load_after_load_wt)+addr_reuse_load_after_store_wt == 0) ||
+             (vector_gen_cfg.op_class_vec_store_wt != 0 &&
+              longint'(addr_reuse_store_after_load_wt)+addr_reuse_store_after_store_wt == 0)))
+            `uvm_fatal("VEC_CFG", "enabled vector direction has no positive address relation weight")
+        if (vector_gen_cfg.vec_stride_min_eew_mult < 1 ||
+            vector_gen_cfg.vec_stride_max_eew_mult < vector_gen_cfg.vec_stride_min_eew_mult ||
+            vector_gen_cfg.vec_stride_max_eew_mult > 32'h7fffffff)
+            `uvm_fatal("VEC_CFG", "invalid vector stride multiplier interval")
+    endfunction
     // 抽象职责：检查 CAS 激励配置能否建立无物理别名的虚拟地址保护，不修改运行期状态。
     static function void check_amo_cas_prefill_config();
         if (amo_cas_prefill_en_1_wt > 100)
@@ -835,6 +975,18 @@ class seq_csr_common;
 
         check_compile_param_consistency();
         check_amo_cas_prefill_config();
+        // 公共片段占用三个主表位置，提前拒绝会重新预约这些位置的模式。
+        if (common_segment_gap != 0 &&
+            (common_segment_gap < 2 || common_segment_gap > 320 || common_segment_gap >= main_trans_num ||
+             use_manual_main_table || control_worker_topology_mode != 0 || boundary_profile_gen_en ||
+             op_class_amo_wt != 0 || main_vaddr_range < 8 || main_vaddr_base[2:0] != 0))
+            `uvm_fatal("COMMON_SEGMENT", "requires random table, aligned 8B, no AMO/boundary/control and gap 2..min(320,N-1)")
+        if (common_pressure_delay > 1000)
+            `uvm_fatal("COMMON_PRESSURE", "extra delay exceeds 1000 cycles")
+        if (common_page_permute_en &&
+            (!main_mem_ranges_en || paddr_range < 32768 || (paddr_range & (paddr_range-1)) != 0 ||
+             paddr_base[11:0] != 0 || l2tlb_ppn_reuse_en))
+            `uvm_fatal("COMMON_PAGE", "requires aligned strict power-of-two pool >=8 pages and disabled PPN alias generation")
         check_control_worker_topology_mode();
         check_control_interval_config("CSR",
                                       csr_control_enable,
@@ -999,6 +1151,7 @@ class seq_csr_common;
             fatal_if_all_zero3("send_pri_std weights", send_pri_std_low_wt, send_pri_std_mid_wt, send_pri_std_high_wt);
         end
         fatal_if_all_zero3("delay weights", delay_0_wt, delay_1_20_wt, delay_21_50_wt);
+        if (!vector_generation_enabled()) begin
         fatal_if_all_zero6("op_class weights",
                            op_class_int_load_wt,
                            op_class_fp_load_wt,
@@ -1006,6 +1159,7 @@ class seq_csr_common;
                            op_class_prefetch_wt,
                            op_class_amo_wt,
                            op_class_cbo_wt);
+        end
         check_virtualization_weight_cfg();
         if (!boundary_profile_gen_en) begin
             if (op_class_prefetch_wt != 0 &&
@@ -1038,6 +1192,7 @@ class seq_csr_common;
                                boundary_cross_4k_wt);
         end
 
+        check_vector_gen_cfg();
         check_csr_sequence_cfg();
         check_l2tlb_payload_weight_cfg();
         check_l2tlb_ppn_reuse_cfg();
@@ -1500,6 +1655,14 @@ class seq_csr_common;
         check_initialized("get_use_manual_main_table");
         return use_manual_main_table;
     endfunction:get_use_manual_main_table
+
+    // 只读配置是否允许非零入队，不代表本拍grant；诊断不得重复调用下方随机采样getter。
+    // 初始化后读取既有归一权重，不改变任何随机态、标量采样或admission状态。
+    static function bit enq_config_allows_nonzero();
+        check_initialized("enq_config_allows_nonzero");
+        if (!enq_per_cycle_rand_en) return enq_per_cycle>0;
+        return enq_per_cycle_effective_middle_weight>0 || enq_per_cycle_max_weight>0;
+    endfunction:enq_config_allows_nonzero
 
     static function int unsigned get_enq_per_cycle();
         int unsigned sample_class;
@@ -2158,6 +2321,26 @@ class seq_csr_common;
         return paddr_range;
     endfunction:get_paddr_range
 
+    static function bit get_common_observe_en();
+        check_initialized("get_common_observe_en");
+        return common_observe_en;
+    endfunction:get_common_observe_en
+
+    static function bit get_common_page_permute_en();
+        check_initialized("get_common_page_permute_en");
+        return common_page_permute_en;
+    endfunction:get_common_page_permute_en
+
+    static function int unsigned get_common_segment_gap();
+        check_initialized("get_common_segment_gap");
+        return common_segment_gap;
+    endfunction:get_common_segment_gap
+
+    static function int unsigned get_common_pressure_delay();
+        check_initialized("get_common_pressure_delay");
+        return common_pressure_delay;
+    endfunction:get_common_pressure_delay
+
     static function bit get_main_mem_ranges_en();
         check_initialized("get_main_mem_ranges_en");
         return main_mem_ranges_en;
@@ -2208,10 +2391,21 @@ class seq_csr_common;
         return active_seq_no_progress_warn_cycles;
     endfunction:get_active_seq_no_progress_warn_cycles
 
+    // 抽象职责：返回向量专用无进展报错阈值；公共及标量调用仍走原getter。
+    static function int unsigned get_vec_issue_no_progress_error_cycles();
+        check_initialized("get_vec_issue_no_progress_error_cycles");
+        return vec_issue_no_progress_error_cycles;
+    endfunction:get_vec_issue_no_progress_error_cycles
+
     static function int unsigned get_dispatch_ready_timeout();
         check_initialized("get_dispatch_ready_timeout");
         return dispatch_ready_timeout;
     endfunction:get_dispatch_ready_timeout
+
+    static function int unsigned get_vec_dispatch_ready_timeout();
+        check_initialized("get_vec_dispatch_ready_timeout");
+        return vec_dispatch_ready_timeout == 0 ? dispatch_ready_timeout : vec_dispatch_ready_timeout;
+    endfunction:get_vec_dispatch_ready_timeout
 
     static function bit get_redirect_seq_en();
         check_initialized("get_redirect_seq_en");

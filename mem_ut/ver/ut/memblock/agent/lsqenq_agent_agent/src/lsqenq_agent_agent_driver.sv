@@ -454,6 +454,7 @@ function void lsqenq_agent_agent_driver::validate_v2_scalar_item(lsqenq_agent_ag
     bit last_uop;
     bit [`MEMBLOCK_DUT_FUTYPE_W-1:0] load_fu_type;
     bit [`MEMBLOCK_DUT_FUTYPE_W-1:0] store_fu_type;
+    bit vector_seen;
     int unsigned load_count;
     int unsigned store_count;
 
@@ -462,6 +463,7 @@ function void lsqenq_agent_agent_driver::validate_v2_scalar_item(lsqenq_agent_ag
     end
     load_fu_type = (1 << `MEMBLOCK_DUT_FUTYPE_LDU_BIT);
     store_fu_type = (1 << `MEMBLOCK_DUT_FUTYPE_STU_BIT);
+    vector_seen=0;
     load_count = 0;
     store_count = 0;
 
@@ -590,6 +592,25 @@ function void lsqenq_agent_agent_driver::validate_v2_scalar_item(lsqenq_agent_ag
                 `uvm_fatal(get_type_name(),
                            $sformatf("inactive slot=%0d must have zero qualifier and payload", slot))
             end
+            continue;
+        end
+        // 中文注释：向量首版只能 slot0 单成员，F 是 entry 数而非标量 batch 宽度。
+        // 仅为实际向量 FuType 开放此分支；原标量 uopIdx/numLsElem 校验不放宽。
+        if (vector_seen)
+            `uvm_fatal(get_type_name(), "vector LSQ batch cannot contain another active slot")
+        if (fu_type == (1 << `MEMBLOCK_DUT_FUTYPE_VLDU_BIT) ||
+            fu_type == (1 << `MEMBLOCK_DUT_FUTYPE_VSTU_BIT)) begin
+            vector_seen=1;
+            if (slot != 0 || load_count != 0 || store_count != 0 ||
+                num_ls_elem == 0 || num_ls_elem > `MEMBLOCK_DUT_MAX_LS_ELEM || uop_idx >= 8 ||
+                rob_idx_value >= `MEMBLOCK_DUT_ROB_SIZE ||
+                lq_idx_value >= `MEMBLOCK_DUT_LQ_SIZE || sq_idx_value >= `MEMBLOCK_DUT_SQ_SIZE ||
+                exception_vec != 0 || trigger != 0 || flush_pipe ||
+                (fu_type == (1 << `MEMBLOCK_DUT_FUTYPE_VLDU_BIT) &&
+                 (need_alloc != 2'b01 || fu_op_type[8:7] != 2'b01)) ||
+                (fu_type == (1 << `MEMBLOCK_DUT_FUTYPE_VSTU_BIT) &&
+                 (need_alloc != 2'b10 || fu_op_type[8:7] != 2'b10)))
+                `uvm_fatal(get_type_name(), "invalid first-version vector LSQ slot payload")
             continue;
         end
         case (need_alloc)
