@@ -178,7 +178,6 @@ class PTW()(implicit p: Parameters) extends XSModule with HasPtwConst with HasPe
   val source = RegEnable(io.req.bits.req_info.source, io.req.fire)
 
   val sent_to_pmp = idle === false.B && (s_pmp_check === false.B || mem_addr_update) && !finish && !vs_finish && !first_gvpn_check_fail && !(find_pte && pte_valid)
-  val accessFault = RegEnable(io.pmp.resp.ld || io.pmp.resp.mmio, false.B, sent_to_pmp)
 
   val l3addr = Wire(UInt(ptePaddrLen.W))
   val l2addr = Wire(UInt(ptePaddrLen.W))
@@ -199,6 +198,12 @@ class PTW()(implicit p: Parameters) extends XSModule with HasPtwConst with HasPe
   l1addr := MakeAddr(Mux(l2Hit, ppn, pte.getPPN()), getVpnn(vpn, 1))
   hptw_addr := Mux(af_level === 3.U, l3addr, Mux(af_level === 2.U, l2addr, l1addr))
   mem_addr := hptw_addr(PAddrBits - 1, 0)
+  val paddr_high_af = if (ptePaddrLen > PAddrBits) {
+    !s2xlate && hptw_addr(ptePaddrLen - 1, PAddrBits).orR
+  } else {
+    false.B
+  }
+  val accessFault = RegEnable(io.pmp.resp.ld || io.pmp.resp.mmio || paddr_high_af, false.B, sent_to_pmp)
 
   val hptw_resp = Reg(new HptwResp)
 
