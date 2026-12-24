@@ -83,6 +83,15 @@ def test_pmp_pma_entry_writes_preserve_other_cfg_bytes_in_mirror() -> None:
     assert env.csr_write_log[-2]["data"] == 0x1D | (0x1F << 8)
     assert env._pmp_pma_cfg_words["pmp"][PMP_CFG_BASE] == 0x1D | (0x1F << 8)
 
+    # A partial CFG write after reset must not restore another entry's lock bit.
+    locked = PmpPmaConfig(match="tor", locked=True)
+    env.write_pmp_entry(1, locked, 0x80002000)
+    env.write_pma_entry(1, locked, 0x80002000)
+    env.reset()
+    for write in (env.write_pmp_entry, env.write_pma_entry):
+        write(0, PmpPmaConfig(match="off"), 0x80001000)
+        assert env.csr_write_log[-2]["data"] == 0
+
 
 def test_locked_pmp_entry_writes_address_before_locking_config() -> None:
     env, _events = _env_with_events()

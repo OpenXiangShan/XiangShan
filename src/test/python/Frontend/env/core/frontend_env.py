@@ -820,6 +820,8 @@ class FrontendEnv:
     def reset(self, cycles: int = 20, *, before_release: Optional[Callable[[], None]] = None) -> None:
         self.logger.info("reset dut: cycles=%d", int(cycles))
         self._emit_event("control.reset", {"cycles": int(cycles)})
+        for words in self._pmp_pma_cfg_words.values():
+            words.clear()
         self._pma_napot_entries.clear()
         self._write(self.clock_reset.reset, 1)
         self.step(cycles)
