@@ -7,6 +7,13 @@ on:
   pull_request:
     branches: [ kunminghu-v2 ]
 
+env:
+  NOOP_HOME: ${{ github.workspace }}
+  NEMU_HOME: /nfs/home/share/ci-workloads/NEMU
+  AM_HOME: /nfs/home/share/ci-workloads/nexus-am
+  PERF_HOME: /nfs/home/ci-runner/emu-misc/${{ github.run_id }}
+  GCPT_RESTORE_BIN: /nfs/home/share/ci-workloads/fix-gcpt/gcpt.bin
+
 jobs:
   changes: # Changes Detection
     name: Changes Detection
@@ -38,11 +45,9 @@ jobs:
           fetch-depth: 0
       - name: set env
         run: |
-          export HEAD_SHA=${{ github.run_number }}
-          echo "NOOP_HOME=$GITHUB_WORKSPACE" >> $GITHUB_ENV
-          echo "NEMU_HOME=/nfs/home/share/ci-workloads/NEMU" >> $GITHUB_ENV
-          echo "WAVE_HOME=/nfs/home/ci-runner/xs-wave/${HEAD_SHA}" >> $GITHUB_ENV
-          mkdir -p /nfs/home/ci-runner/xs-wave/${HEAD_SHA}
+          PERF_HOME="${PERF_HOME}/${GITHUB_JOB}"
+          echo "PERF_HOME=${PERF_HOME}" >> "$GITHUB_ENV"
+          mkdir -p "$PERF_HOME"
       - name: Initialize submodules
         run: |
           make init-force || {
@@ -92,7 +97,7 @@ jobs:
             --threads 8 --config MinimalConfig --release --trace-fst
       - name: run MinimalConfig - Linux
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --threads 8 --numa --ci linux-hello-opensbi 2> perf.log
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --threads 8 --numa --ci linux-hello-opensbi 2> perf.log
           cat perf.log | sort
       - name: generate NOC XiangShan
         run: |
@@ -125,15 +130,9 @@ jobs:
           fetch-depth: 0
       - name: set env
         run: |
-          export HEAD_SHA=${{ github.run_number }}
-          echo "NOOP_HOME=$GITHUB_WORKSPACE" >> $GITHUB_ENV
-          echo "NEMU_HOME=/nfs/home/share/ci-workloads/NEMU" >> $GITHUB_ENV
-          echo "AM_HOME=/nfs/home/share/ci-workloads/nexus-am" >> $GITHUB_ENV
-          echo "PERF_HOME=/nfs/home/ci-runner/xs-perf/${HEAD_SHA}" >> $GITHUB_ENV
-          echo "WAVE_HOME=/nfs/home/ci-runner/xs-wave/${HEAD_SHA}" >> $GITHUB_ENV
-          echo "GCPT_RESTORE_BIN=/nfs/home/share/ci-workloads/fix-gcpt/gcpt.bin" >> $GITHUB_ENV
-          mkdir -p /nfs/home/ci-runner/xs-perf/${HEAD_SHA}
-          mkdir -p /nfs/home/ci-runner/xs-wave/${HEAD_SHA}
+          PERF_HOME="${PERF_HOME}/${GITHUB_JOB}"
+          echo "PERF_HOME=${PERF_HOME}" >> "$GITHUB_ENV"
+          mkdir -p "$PERF_HOME"
       - name: Initialize submodules
         run: |
           make init-force || {
@@ -144,42 +143,49 @@ jobs:
           python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --clean
       - name: Build EMU
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --build --threads 8 \
-            --pgo $GITHUB_WORKSPACE/ready-to-run/coremark-2-iteration.bin --llvm-profdata llvm-profdata --trace-fst
+          if [ -f ${PERF_HOME}/emu ]; then
+            echo "EMU already built, skip build"
+            mkdir -p ${GITHUB_WORKSPACE}/build
+            cp ${PERF_HOME}/emu ${GITHUB_WORKSPACE}/build/emu
+          else
+            python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --build --threads 8 \
+              --pgo $GITHUB_WORKSPACE/ready-to-run/coremark-2-iteration.bin --llvm-profdata llvm-profdata --trace-fst
+            cp ${GITHUB_WORKSPACE}/build/emu ${PERF_HOME}/emu
+          fi
       - name: Basic Test - cputest
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --threads 8 --ci cputest 2> /dev/zero
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --threads 8 --ci cputest 2> /dev/zero
       - name: Basic Test - riscv-tests
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --threads 8 --rvtest /nfs/home/share/ci-workloads/riscv-tests --ci riscv-tests 2> /dev/zero
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --threads 8 --rvtest /nfs/home/share/ci-workloads/riscv-tests --ci riscv-tests 2> /dev/zero
       - name: Basic Test - misc-tests
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --threads 8 --numa --ci misc-tests 2> /dev/zero
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --threads 8 --numa --ci misc-tests 2> /dev/zero
       - name: Extension Test - hypervisor
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --threads 8 --numa --ci rvh-tests 2> /dev/zero
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --threads 8 --numa --ci rvh-tests 2> /dev/zero
       - name: Simple Test - microbench
         id: microbench
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --threads 8 --ci microbench 2> perf.log | tee stdout.log
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --threads 8 --ci microbench 2> perf.log | tee stdout.log
           cat perf.log | sort | tee $PERF_HOME/microbench.log
           echo "IPC=$(grep -oP 'IPC = \K\d+\.\d+' stdout.log)" >> $GITHUB_OUTPUT
       - name: Simple Test - CoreMark
         id: coremark
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --threads 8 --numa --ci coremark 2> perf.log | tee stdout.log
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --threads 8 --numa --ci coremark 2> perf.log | tee stdout.log
           cat perf.log | sort | tee $PERF_HOME/coremark.log
           echo "IPC=$(grep -oP 'IPC = \K\d+\.\d+' stdout.log)" >> $GITHUB_OUTPUT
       - name: System Test - Linux
         id: linux
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --threads 8 --numa --ci linux-hello-opensbi 2> perf.log | tee stdout.log
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --threads 8 --numa --ci linux-hello-opensbi 2> perf.log | tee stdout.log
           cat perf.log | sort | tee $PERF_HOME/linux.log
           echo "IPC=$(grep -oP 'IPC = \K\d+\.\d+' stdout.log)" >> $GITHUB_OUTPUT
       - name: Floating-point Test - povray
         id: povray
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --threads 8 --numa --max-instr 5000000 --ci povray --gcpt-restore-bin $GCPT_RESTORE_BIN 2> perf.log | tee stdout.log
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --threads 8 --numa --max-instr 5000000 --ci povray --gcpt-restore-bin $GCPT_RESTORE_BIN 2> perf.log | tee stdout.log
           cat perf.log | sort | tee $PERF_HOME/povray.log
           echo "IPC=$(grep -oP 'IPC = \K\d+\.\d+' stdout.log)" >> $GITHUB_OUTPUT
       - name: Uncache Fetch Test - copy and run
@@ -190,13 +196,13 @@ jobs:
           echo "IPC=$(grep -oP 'IPC = \K\d+\.\d+' stdout.log)" >> $GITHUB_OUTPUT
       - name: V Extension Test - rvv-bench
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --threads 8 --numa --ci rvv-bench 2> /dev/zero
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --threads 8 --numa --ci rvv-bench 2> /dev/zero
       - name: F16 Test - f16_test
         run: |
           python3 ./scripts/xiangshan.py --wave-dump ./build --thread 8 --numa --ci f16_test 2> /dev/zero
       - name: Zcb Extension Test - zcb-test
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --threads 8 --numa --ci zcb-test 2> /dev/zero
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --threads 8 --numa --ci zcb-test 2> /dev/zero
       - name: Generate summary
         if: always()
         run: |
@@ -222,11 +228,9 @@ jobs:
           fetch-depth: 0
       - name: set env
         run: |
-          export HEAD_SHA=${{ github.run_number }}
-          echo "NOOP_HOME=$GITHUB_WORKSPACE" >> $GITHUB_ENV
-          echo "NEMU_HOME=/nfs/home/share/ci-workloads/NEMU" >> $GITHUB_ENV
-          echo "WAVE_HOME=/nfs/home/ci-runner/xs-wave/${HEAD_SHA}" >> $GITHUB_ENV
-          mkdir -p /nfs/home/ci-runner/xs-wave/${HEAD_SHA}
+          PERF_HOME="${PERF_HOME}/${GITHUB_JOB}"
+          echo "PERF_HOME=${PERF_HOME}" >> "$GITHUB_ENV"
+          mkdir -p "$PERF_HOME"
       - name: Initialize submodules
         run: |
           make init-force || {
@@ -237,15 +241,22 @@ jobs:
           python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --clean
       - name: build KunminghuV2Config Release emu
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --build \
-            --threads 8 --config KunminghuV2Config --release --trace-fst
+          if [ -f ${PERF_HOME}/emu ]; then
+            echo "EMU already built, skip build"
+            mkdir -p ${GITHUB_WORKSPACE}/build
+            cp ${PERF_HOME}/emu ${GITHUB_WORKSPACE}/build/emu
+          else
+            python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --build \
+              --threads 8 --config KunminghuV2Config --release --trace-fst
+            cp ${GITHUB_WORKSPACE}/build/emu ${PERF_HOME}/emu
+          fi
       - name: run KunminghuV2Config - nommu Linux UART16550
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --threads 8 --numa --ci linux-hello-nommu-uart16550 2> perf.log
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --threads 8 --numa --ci linux-hello-nommu-uart16550 2> perf.log
           cat perf.log | sort
       - name: run KunminghuV2Config - Linux
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --threads 8 --numa --ci linux-hello-opensbi 2> perf.log
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --threads 8 --numa --ci linux-hello-opensbi 2> perf.log
           cat perf.log | sort
 
   docker-build:
@@ -277,15 +288,9 @@ jobs:
           fetch-depth: 0
       - name: set env
         run: |
-          export HEAD_SHA=${{ github.run_number }}
-          echo "NOOP_HOME=$GITHUB_WORKSPACE" >> $GITHUB_ENV
-          echo "NEMU_HOME=/nfs/home/share/ci-workloads/NEMU" >> $GITHUB_ENV
-          echo "AM_HOME=/nfs/home/share/ci-workloads/nexus-am" >> $GITHUB_ENV
-          echo "PERF_HOME=/nfs/home/ci-runner/xs-perf/${HEAD_SHA}" >> $GITHUB_ENV
-          echo "WAVE_HOME=/nfs/home/ci-runner/xs-wave/${HEAD_SHA}" >> $GITHUB_ENV
-          echo "GCPT_RESTORE_BIN=/nfs/home/share/ci-workloads/fix-gcpt/gcpt.bin" >> $GITHUB_ENV
-          mkdir -p /nfs/home/ci-runner/xs-perf/${HEAD_SHA}
-          mkdir -p /nfs/home/ci-runner/xs-wave/${HEAD_SHA}
+          PERF_HOME="${PERF_HOME}/${GITHUB_JOB}"
+          echo "PERF_HOME=${PERF_HOME}" >> "$GITHUB_ENV"
+          mkdir -p "$PERF_HOME"
       - name: Initialize submodules
         run: |
           make init-force || {
@@ -296,68 +301,75 @@ jobs:
           python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --clean
       - name: Build EMU
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --build \
-            --yaml-config $GITHUB_WORKSPACE/src/main/resources/config/Default.yml \
-            --dramsim3 /nfs/home/share/ci-workloads/DRAMsim3 --with-dramsim3 --threads 8 \
-            --pgo $GITHUB_WORKSPACE/ready-to-run/coremark-2-iteration.bin --llvm-profdata llvm-profdata --trace-fst
+          if [ -f ${PERF_HOME}/emu ]; then
+            echo "EMU already built, skip build"
+            mkdir -p ${GITHUB_WORKSPACE}/build
+            cp ${PERF_HOME}/emu ${GITHUB_WORKSPACE}/build/emu
+          else
+            python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --build \
+              --yaml-config $GITHUB_WORKSPACE/src/main/resources/config/Default.yml \
+              --dramsim3 /nfs/home/share/ci-workloads/DRAMsim3 --with-dramsim3 --threads 8 \
+              --pgo $GITHUB_WORKSPACE/ready-to-run/coremark-2-iteration.bin --llvm-profdata llvm-profdata --trace-fst
+            cp ${GITHUB_WORKSPACE}/build/emu ${PERF_HOME}/emu
+          fi
       - name: SPEC06 Test - hmmer-Vector
         id: hmmer_vector
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --threads 8 --max-instr 5000000 --numa --ci hmmer-Vector 2> perf.log | tee stdout.log
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --threads 8 --max-instr 5000000 --numa --ci hmmer-Vector 2> perf.log | tee stdout.log
           cat perf.log | sort | tee $PERF_HOME/hmmer-Vector.log
           echo "IPC=$(grep -oP 'IPC = \K\d+\.\d+' stdout.log)" >> $GITHUB_OUTPUT
       - name: SPEC06 Test - mcf
         id: mcf
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --threads 8 --max-instr 5000000 --numa --ci mcf --gcpt-restore-bin $GCPT_RESTORE_BIN 2> perf.log | tee stdout.log
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --threads 8 --max-instr 5000000 --numa --ci mcf --gcpt-restore-bin $GCPT_RESTORE_BIN 2> perf.log | tee stdout.log
           cat perf.log | sort | tee $PERF_HOME/mcf.log
           echo "IPC=$(grep -oP 'IPC = \K\d+\.\d+' stdout.log)" >> $GITHUB_OUTPUT
       - name: SPEC06 Test - xalancbmk
         id: xalancbmk
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --threads 8 --max-instr 5000000 --numa --ci xalancbmk --gcpt-restore-bin $GCPT_RESTORE_BIN 2> perf.log | tee stdout.log
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --threads 8 --max-instr 5000000 --numa --ci xalancbmk --gcpt-restore-bin $GCPT_RESTORE_BIN 2> perf.log | tee stdout.log
           cat perf.log | sort | tee $PERF_HOME/xalancbmk.log
           echo "IPC=$(grep -oP 'IPC = \K\d+\.\d+' stdout.log)" >> $GITHUB_OUTPUT
       - name: SPEC06 Test - gcc
         id: gcc
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --threads 8 --max-instr 5000000 --numa --ci gcc --gcpt-restore-bin $GCPT_RESTORE_BIN 2> perf.log | tee stdout.log
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --threads 8 --max-instr 5000000 --numa --ci gcc --gcpt-restore-bin $GCPT_RESTORE_BIN 2> perf.log | tee stdout.log
           cat perf.log | sort | tee $PERF_HOME/gcc.log
           echo "IPC=$(grep -oP 'IPC = \K\d+\.\d+' stdout.log)" >> $GITHUB_OUTPUT
       - name: SPEC06 Test - namd
         id: namd
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --threads 8 --max-instr 5000000 --numa --ci namd --gcpt-restore-bin $GCPT_RESTORE_BIN 2> perf.log | tee stdout.log
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --threads 8 --max-instr 5000000 --numa --ci namd --gcpt-restore-bin $GCPT_RESTORE_BIN 2> perf.log | tee stdout.log
           cat perf.log | sort | tee $PERF_HOME/namd.log
           echo "IPC=$(grep -oP 'IPC = \K\d+\.\d+' stdout.log)" >> $GITHUB_OUTPUT
       - name: SPEC06 Test - milc
         id: milc
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --threads 8 --max-instr 5000000 --numa --ci milc --gcpt-restore-bin $GCPT_RESTORE_BIN 2> perf.log | tee stdout.log
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --threads 8 --max-instr 5000000 --numa --ci milc --gcpt-restore-bin $GCPT_RESTORE_BIN 2> perf.log | tee stdout.log
           cat perf.log | sort | tee $PERF_HOME/milc.log
           echo "IPC=$(grep -oP 'IPC = \K\d+\.\d+' stdout.log)" >> $GITHUB_OUTPUT
       - name: SPEC06 Test - lbm
         id: lbm
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --threads 8 --max-instr 5000000 --numa --ci lbm --gcpt-restore-bin $GCPT_RESTORE_BIN 2> perf.log | tee stdout.log
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --threads 8 --max-instr 5000000 --numa --ci lbm --gcpt-restore-bin $GCPT_RESTORE_BIN 2> perf.log | tee stdout.log
           cat perf.log | sort | tee $PERF_HOME/lbm.log
           echo "IPC=$(grep -oP 'IPC = \K\d+\.\d+' stdout.log)" >> $GITHUB_OUTPUT
       - name: SPEC06 Test - gromacs
         id: gromacs
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --threads 8 --max-instr 5000000 --numa --ci gromacs --gcpt-restore-bin $GCPT_RESTORE_BIN 2> perf.log | tee stdout.log
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --threads 8 --max-instr 5000000 --numa --ci gromacs --gcpt-restore-bin $GCPT_RESTORE_BIN 2> perf.log | tee stdout.log
           cat perf.log | sort | tee $PERF_HOME/gromacs.log
           echo "IPC=$(grep -oP 'IPC = \K\d+\.\d+' stdout.log)" >> $GITHUB_OUTPUT
       - name: SPEC06 Test - wrf
         id: wrf
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --threads 8 --max-instr 5000000 --numa --ci wrf --gcpt-restore-bin $GCPT_RESTORE_BIN 2> perf.log | tee stdout.log
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --threads 8 --max-instr 5000000 --numa --ci wrf --gcpt-restore-bin $GCPT_RESTORE_BIN 2> perf.log | tee stdout.log
           cat perf.log | sort | tee $PERF_HOME/wrf.log
           echo "IPC=$(grep -oP 'IPC = \K\d+\.\d+' stdout.log)" >> $GITHUB_OUTPUT
       - name: SPEC06 Test - astar
         id: astar
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --threads 8 --max-instr 5000000 --numa --ci astar --gcpt-restore-bin $GCPT_RESTORE_BIN 2> perf.log | tee stdout.log
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --threads 8 --max-instr 5000000 --numa --ci astar --gcpt-restore-bin $GCPT_RESTORE_BIN 2> perf.log | tee stdout.log
           cat perf.log | sort | tee $PERF_HOME/astar.log
           echo "IPC=$(grep -oP 'IPC = \K\d+\.\d+' stdout.log)" >> $GITHUB_OUTPUT
       - name: Generate summary
@@ -390,14 +402,9 @@ jobs:
           fetch-depth: 0
       - name: set env
         run: |
-          export HEAD_SHA=${{ github.run_number }}
-          echo "NOOP_HOME=$GITHUB_WORKSPACE" >> $GITHUB_ENV
-          echo "NEMU_HOME=/nfs/home/share/ci-workloads/NEMU" >> $GITHUB_ENV
-          echo "AM_HOME=/nfs/home/share/ci-workloads/nexus-am" >> $GITHUB_ENV
-          echo "PERF_HOME=/nfs/home/ci-runner/xs-perf/${HEAD_SHA}" >> $GITHUB_ENV
-          echo "WAVE_HOME=/nfs/home/ci-runner/xs-wave/${HEAD_SHA}" >> $GITHUB_ENV
-          mkdir -p /nfs/home/ci-runner/xs-perf/${HEAD_SHA}
-          mkdir -p /nfs/home/ci-runner/xs-wave/${HEAD_SHA}
+          PERF_HOME="${PERF_HOME}/${GITHUB_JOB}"
+          echo "PERF_HOME=${PERF_HOME}" >> "$GITHUB_ENV"
+          mkdir -p "$PERF_HOME"
           # determine emulation threads, verilator 5.050+ has refactored multi-threading,
           # with which 8-thread can achieve better performance then 16-thread in verilator 5.048
           VERILATOR_VERSION=$(verilator --version | grep -oP 'Verilator \K\d+\.\d+')
@@ -418,17 +425,24 @@ jobs:
           python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --clean
       - name: Build MC EMU
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --build \
-            --num-cores 2 --emu-optimize "" \
-            --dramsim3 /nfs/home/share/ci-workloads/DRAMsim3 --with-dramsim3 --threads ${EMU_THREADS} \
-            --pgo /nfs/home/share/ci-workloads/linux-hello-smp-new/bbl.bin --llvm-profdata llvm-profdata \
-            --trace-fst --trace-all
+          if [ -f ${PERF_HOME}/emu ]; then
+            echo "EMU already built, skip build"
+            mkdir -p ${GITHUB_WORKSPACE}/build
+            cp ${PERF_HOME}/emu ${GITHUB_WORKSPACE}/build/emu
+          else
+            python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --build \
+              --num-cores 2 --emu-optimize "" \
+              --dramsim3 /nfs/home/share/ci-workloads/DRAMsim3 --with-dramsim3 --threads ${EMU_THREADS} \
+              --pgo /nfs/home/share/ci-workloads/linux-hello-smp-new/bbl.bin --llvm-profdata llvm-profdata \
+              --trace-fst --trace-all
+            cp ${GITHUB_WORKSPACE}/build/emu ${PERF_HOME}/emu
+          fi
       - name: MC Test
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --threads ${EMU_THREADS} --numa --diff ./ready-to-run/riscv64-nemu-interpreter-dual-so --ci mc-tests 2> /dev/zero
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --threads ${EMU_THREADS} --numa --diff ./ready-to-run/riscv64-nemu-interpreter-dual-so --ci mc-tests 2> /dev/zero
       - name: SMP Linux
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --threads ${EMU_THREADS} --numa --diff ./ready-to-run/riscv64-nemu-interpreter-dual-so --ci linux-hello-smp-new 2> /dev/null
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --threads ${EMU_THREADS} --numa --diff ./ready-to-run/riscv64-nemu-interpreter-dual-so --ci linux-hello-smp-new 2> /dev/null
 
   simv-basics:
     runs-on: eda
@@ -443,14 +457,9 @@ jobs:
           fetch-depth: 0
       - name: set env
         run: |
-          export HEAD_SHA=${{ github.run_number }}
-          echo "NOOP_HOME=$GITHUB_WORKSPACE" >> $GITHUB_ENV
-          echo "NEMU_HOME=/nfs/home/share/ci-workloads/NEMU" >> $GITHUB_ENV
-          echo "AM_HOME=/nfs/home/share/ci-workloads/nexus-am" >> $GITHUB_ENV
-          echo "PERF_HOME=/nfs/home/ci-runner/xs-perf/${HEAD_SHA}" >> $GITHUB_ENV
-          echo "WAVE_HOME=/nfs/home/ci-runner/xs-wave/${HEAD_SHA}" >> $GITHUB_ENV
-          mkdir -p /nfs/home/ci-runner/xs-perf/${HEAD_SHA}
-          mkdir -p /nfs/home/ci-runner/xs-wave/${HEAD_SHA}
+          PERF_HOME="${PERF_HOME}/${GITHUB_JOB}"
+          echo "PERF_HOME=${PERF_HOME}" >> "$GITHUB_ENV"
+          mkdir -p "$PERF_HOME"
       - name: Initialize submodules
         run: |
           make init-force || {
@@ -470,13 +479,13 @@ jobs:
           ssh -tt eda01 "python3 `echo $GITHUB_WORKSPACE`/scripts/xiangshan.py --vcs-build --no-db --xprop"
       - name: V Extension Test - rvv-test
         run: |
-          ssh -tt eda01 "python3 `echo $GITHUB_WORKSPACE`/scripts/xiangshan.py --wave-dump `echo $WAVE_HOME` --ci-vcs rvv-test"
+          ssh -tt eda01 "python3 `echo $GITHUB_WORKSPACE`/scripts/xiangshan.py --wave-dump `echo $PERF_HOME` --ci-vcs rvv-test"
       - name: Simple Test - CoreMark 1 iteration
         run: |
-          ssh -tt eda01 "python3 `echo $GITHUB_WORKSPACE`/scripts/xiangshan.py --wave-dump `echo $WAVE_HOME` --ci-vcs coremark-1-iteration"
+          ssh -tt eda01 "python3 `echo $GITHUB_WORKSPACE`/scripts/xiangshan.py --wave-dump `echo $PERF_HOME` --ci-vcs coremark-1-iteration"
       # - name: Simple Test - MicroBench
       #   run: |
-      #     ssh -tt eda01 "python3 `echo $GITHUB_WORKSPACE`/scripts/xiangshan.py --wave-dump `echo $WAVE_HOME` --ci-vcs microbench --am=/nfs/home/share/ci-workloads/nexus-am/"
+      #     ssh -tt eda01 "python3 `echo $GITHUB_WORKSPACE`/scripts/xiangshan.py --wave-dump `echo $PERF_HOME` --ci-vcs microbench --am=/nfs/home/share/ci-workloads/nexus-am/"
       # - name: Basic Test - cputest
       #   run: |
       #     ssh -tt eda01 "python3 `echo $GITHUB_WORKSPACE`/scripts/xiangshan.py --ci-vcs cputest --am=/nfs/home/share/ci-workloads/nexus-am/" 2> /dev/zero
