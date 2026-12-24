@@ -24,8 +24,8 @@ case class TageParameters(
     TableInfos: Seq[TageTableInfo] = Seq(
       // TageTableInfo(Size, NumWays, HistoryLength)
       // Size = NumSets * NumWays * NumBanks
-      new TageTableInfo(4096, 2, 4),
-      new TageTableInfo(5120, 5, 9),
+      new TageTableInfo(2048, 2, 4),
+      new TageTableInfo(2560, 5, 9),
       new TageTableInfo(3072, 6, 17),
       new TageTableInfo(3072, 6, 29),
       new TageTableInfo(3072, 6, 56),
