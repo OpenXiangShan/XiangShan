@@ -103,7 +103,11 @@ pytestmark = [
 ]
 
 
-@pytest.mark.parametrize("pattern", tuple(P02_TP_IDS))
+@pytest.mark.parametrize(
+    "pattern",
+    [pytest.param(pattern, id=pattern, marks=pytest.mark.funcov_tps(tp_id))
+     for pattern, tp_id in P02_TP_IDS.items()],
+)
 def test_prefetchpipe_p02_single_block_cross_line(env, pattern: str, record_property) -> None:
     case = DirectedDutCase(env)
     pc = _TARGET_PC

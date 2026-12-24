@@ -80,9 +80,11 @@ def _run_p01(env, *, hit: bool, seed: int, record_property) -> None:
     case.assert_clean()
 
 
+@pytest.mark.funcov_tps(P01_TP_IDS[True])
 def test_prefetchpipe_p01_h_single_block_single_line_cache_hit(env, record_property) -> None:
     _run_p01(env, hit=True, seed=0x501, record_property=record_property)
 
 
+@pytest.mark.funcov_tps(P01_TP_IDS[False])
 def test_prefetchpipe_p01_m_single_block_single_line_cache_miss(env, record_property) -> None:
     _run_p01(env, hit=False, seed=0x502, record_property=record_property)

@@ -269,7 +269,11 @@ pytestmark = [
 ]
 
 
-@pytest.mark.parametrize("pattern", tuple(P03_TP_IDS), ids=P03_TP_IDS.__getitem__)
+@pytest.mark.parametrize(
+    "pattern",
+    [pytest.param(pattern, id=tp_id, marks=pytest.mark.funcov_tps(tp_id))
+     for pattern, tp_id in P03_TP_IDS.items()],
+)
 @pytest.mark.parametrize("case_ordinal", range(_RANDOM_COUNT), ids=lambda value: f"n{value}")
 def test_prefetchpipe_p03_dual_block_same_line_single_single_random(env, pattern, case_ordinal, record_property):
     case = RandomDutCase(

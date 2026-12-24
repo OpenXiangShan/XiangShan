@@ -181,7 +181,11 @@ pytestmark = [
 ]
 
 
-@pytest.mark.parametrize("pattern", tuple(P04_TP_IDS), ids=P04_TP_IDS.__getitem__)
+@pytest.mark.parametrize(
+    "pattern",
+    [pytest.param(pattern, id=tp_id, marks=pytest.mark.funcov_tps(tp_id))
+     for pattern, tp_id in P04_TP_IDS.items()],
+)
 def test_prefetchpipe_p04_dual_block_same_line_single_cross(env, pattern, record_property):
     case = DirectedDutCase(env)
     loop = _DualFdipLoop()

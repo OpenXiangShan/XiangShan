@@ -264,7 +264,11 @@ pytestmark = [
 ]
 
 
-@pytest.mark.parametrize("pattern", tuple(P03_TP_IDS), ids=P03_TP_IDS.__getitem__)
+@pytest.mark.parametrize(
+    "pattern",
+    [pytest.param(pattern, id=tp_id, marks=pytest.mark.funcov_tps(tp_id))
+     for pattern, tp_id in P03_TP_IDS.items()],
+)
 @pytest.mark.parametrize(
     "loop, overlap",
     [

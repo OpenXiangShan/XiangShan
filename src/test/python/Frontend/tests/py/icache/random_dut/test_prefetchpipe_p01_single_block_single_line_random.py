@@ -134,10 +134,12 @@ def _run_random_p01(env, *, ordinal: int, hit: bool, record_property) -> None:
 
 
 @pytest.mark.parametrize("case_ordinal", _RANDOM_CASE_ORDINALS, ids=lambda value: f"n{value}")
+@pytest.mark.funcov_tps(P01_TP_IDS[True])
 def test_prefetchpipe_p01_h_single_block_single_line_cache_hit_random(env, case_ordinal: int, record_property) -> None:
     _run_random_p01(env, ordinal=case_ordinal, hit=True, record_property=record_property)
 
 
 @pytest.mark.parametrize("case_ordinal", _RANDOM_CASE_ORDINALS, ids=lambda value: f"n{value}")
+@pytest.mark.funcov_tps(P01_TP_IDS[False])
 def test_prefetchpipe_p01_m_single_block_single_line_cache_miss_random(env, case_ordinal: int, record_property) -> None:
     _run_random_p01(env, ordinal=case_ordinal, hit=False, record_property=record_property)

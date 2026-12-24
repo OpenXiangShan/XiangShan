@@ -123,7 +123,11 @@ def _random_p02_parameters(case: RandomDutCase, pattern: str) -> dict[str, int |
     }
 
 
-@pytest.mark.parametrize("pattern", tuple(P02_TP_IDS))
+@pytest.mark.parametrize(
+    "pattern",
+    [pytest.param(pattern, id=pattern, marks=pytest.mark.funcov_tps(tp_id))
+     for pattern, tp_id in P02_TP_IDS.items()],
+)
 @pytest.mark.parametrize("case_ordinal", range(_RANDOM_COUNT), ids=lambda value: f"n{value}")
 def test_prefetchpipe_p02_single_block_cross_line_random(env, pattern: str, case_ordinal: int, record_property) -> None:
     case = RandomDutCase(

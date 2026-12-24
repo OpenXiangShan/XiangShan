@@ -1,4 +1,4 @@
-"""ICache startup, runtime controls, and shared PrefetchPipe observations."""
+"""ICache startup, runtime controls, and shared pipeline observations."""
 
 from __future__ import annotations
 
@@ -405,3 +405,151 @@ def sample_dual_fdip(cycle, env):
     sample = sample_dual_prefetchpipe_cycle(cycle, env)
     sample.update(_read_signals(env, _SECOND_TAIL))
     return sample
+
+
+_PREFETCHPIPE_FLOW_SIGNALS = {
+    "meta_mask0": _prefetchpipe_aliases("s1_metaInfo_0_waymask"),
+    "meta_mask1": _prefetchpipe_aliases("s1_metaInfo_1_waymask"),
+    "itlb_pbmt": _prefetchpipe_aliases("s1_itlbPbmt"),
+    "s2_exception": _prefetchpipe_aliases("s2_exception_value"),
+    "s2_mmio": _prefetchpipe_aliases("s2_isMmio"),
+}
+
+
+def sample_prefetchpipe_flow(cycle, env):
+    sample = sample_dual_fdip(cycle, env)
+    sample.update(_read_signals(env, _PREFETCHPIPE_FLOW_SIGNALS))
+    return sample
+
+
+def sample_mixed_prefetchpipe_flow(cycle, env):
+    sample = sample_prefetchpipe_flow(cycle, env)
+    prefix = "Frontend_top.Frontend.inner_ftq."
+    for key, signal in (
+        ("ftq_enqueue", "entryEnqueue"),
+        ("enqueue_pc", "io_fromBpu_prediction_bits_blocks_0_bits_startPc_addr"),
+    ):
+        path = prefix + signal
+        sample[key] = read_dut_signal(env, (path, f"TOP.{path}"), required=True)
+    return sample
+
+
+# MainPipe cycle observations.
+
+
+_MAIN_PREFIX = "Frontend_top.Frontend.inner_icache.mainPipe."
+
+
+def _mainpipe_aliases(name):
+    path = _MAIN_PREFIX + name
+    return path, f"TOP.{path}", f"inner_icache.mainPipe.{name}"
+
+
+_MAINPIPE_SIGNALS = {
+    "ftq_valid": _mainpipe_aliases("io_fromFtq_valid"),
+    "ftq_ready": _mainpipe_aliases("io_fromFtq_ready"),
+    "way_valid": _mainpipe_aliases("io_fromWayLookup_valid"),
+    "way_ready": _mainpipe_aliases("io_fromWayLookup_ready"),
+    "req1_valid": _mainpipe_aliases("io_fromFtq_bits_req_1_valid"),
+    "req0_pc": _mainpipe_aliases("io_fromFtq_bits_req_0_vAddr_0_addr"),
+    "req1_pc": _mainpipe_aliases("io_fromFtq_bits_req_1_vAddr_0_addr"),
+    "req0_end": _mainpipe_aliases("io_fromFtq_bits_req_0_endPosition"),
+    "req1_end": _mainpipe_aliases("io_fromFtq_bits_req_1_endPosition"),
+    "req0_flag": _mainpipe_aliases("io_fromFtq_bits_req_0_ftqIdx_flag"),
+    "req0_value": _mainpipe_aliases("io_fromFtq_bits_req_0_ftqIdx_value"),
+    "req1_flag": _mainpipe_aliases("io_fromFtq_bits_req_1_ftqIdx_flag"),
+    "req1_value": _mainpipe_aliases("io_fromFtq_bits_req_1_ftqIdx_value"),
+    "way1_info_valid": _mainpipe_aliases("io_fromWayLookup_bits_wayLookupInfo_1_valid"),
+    "way0_exception": _mainpipe_aliases("io_fromWayLookup_bits_wayLookupInfo_0_bits_exceptionEntry_itlbException_value"),
+    "way0_pbmt": _mainpipe_aliases("io_fromWayLookup_bits_wayLookupInfo_0_bits_entry_itlbPbmt"),
+    "way0_mmio": _mainpipe_aliases("io_fromWayLookup_bits_wayLookupInfo_0_bits_entry_isMmio"),
+    "way1_exception": _mainpipe_aliases("io_fromWayLookup_bits_wayLookupInfo_1_bits_exceptionEntry_itlbException_value"),
+    "way1_mmio": _mainpipe_aliases("io_fromWayLookup_bits_wayLookupInfo_1_bits_entry_isMmio"),
+    "way0_ptag": _mainpipe_aliases("io_fromWayLookup_bits_wayLookupInfo_0_bits_entry_pTag"),
+    "way0_set0": _mainpipe_aliases("io_fromWayLookup_bits_wayLookupInfo_0_bits_entry_vSetIdx_0"),
+    "way0_set1": _mainpipe_aliases("io_fromWayLookup_bits_wayLookupInfo_0_bits_entry_vSetIdx_1"),
+    "way0_mask0": _mainpipe_aliases("io_fromWayLookup_bits_wayLookupInfo_0_bits_entry_waymask_0"),
+    "way0_mask1": _mainpipe_aliases("io_fromWayLookup_bits_wayLookupInfo_0_bits_entry_waymask_1"),
+    "way1_set0": _mainpipe_aliases("io_fromWayLookup_bits_wayLookupInfo_1_bits_entry_vSetIdx_0"),
+    "way1_set1": _mainpipe_aliases("io_fromWayLookup_bits_wayLookupInfo_1_bits_entry_vSetIdx_1"),
+    "way1_mask0": _mainpipe_aliases("io_fromWayLookup_bits_wayLookupInfo_1_bits_entry_waymask_0"),
+    "way1_mask1": _mainpipe_aliases("io_fromWayLookup_bits_wayLookupInfo_1_bits_entry_waymask_1"),
+    "real_two": _mainpipe_aliases("io_toFtq_realTwoFetchValid"),
+    "way_real_two": _mainpipe_aliases("io_toWayLookup_realTwoFetchValid"),
+    "data_read_ready": _mainpipe_aliases("io_dataRead_req_ready"),
+    "data1_valid": _mainpipe_aliases("io_dataRead_req_bits_1_valid"),
+    "data_read_valid": _mainpipe_aliases("io_dataRead_req_valid"),
+    "data0_set0": _mainpipe_aliases("io_dataRead_req_bits_0_bits_vSetIdx_0"),
+    "data0_set1": _mainpipe_aliases("io_dataRead_req_bits_0_bits_vSetIdx_1"),
+    "data0_mask0": _mainpipe_aliases("io_dataRead_req_bits_0_bits_waymask_0"),
+    "data0_mask1": _mainpipe_aliases("io_dataRead_req_bits_0_bits_waymask_1"),
+    "data0_bank0": _mainpipe_aliases("io_dataRead_req_bits_0_bits_bankSel_0"),
+    "data0_bank1": _mainpipe_aliases("io_dataRead_req_bits_0_bits_bankSel_1"),
+    "data1_set0": _mainpipe_aliases("io_dataRead_req_bits_1_bits_vSetIdx_0"),
+    "data1_set1": _mainpipe_aliases("io_dataRead_req_bits_1_bits_vSetIdx_1"),
+    "data1_mask0": _mainpipe_aliases("io_dataRead_req_bits_1_bits_waymask_0"),
+    "data1_mask1": _mainpipe_aliases("io_dataRead_req_bits_1_bits_waymask_1"),
+    "data1_bank0": _mainpipe_aliases("io_dataRead_req_bits_1_bits_bankSel_0"),
+    "data1_bank1": _mainpipe_aliases("io_dataRead_req_bits_1_bits_bankSel_1"),
+    "s1_valid": _mainpipe_aliases("s1_valid"),
+    "s1_req1_valid": _mainpipe_aliases("s1_req_1_valid"),
+    "s1_req0_pc": _mainpipe_aliases("s1_req_0_vAddr_0_addr"),
+    "s1_req1_pc": _mainpipe_aliases("s1_req_1_vAddr_0_addr"),
+    "s1_req0_flag": _mainpipe_aliases("s1_req_0_ftqIdx_flag"),
+    "s1_req0_value": _mainpipe_aliases("s1_req_0_ftqIdx_value"),
+    "s1_req1_flag": _mainpipe_aliases("s1_req_1_ftqIdx_flag"),
+    "s1_req1_value": _mainpipe_aliases("s1_req_1_ftqIdx_value"),
+    "s1_fire": _mainpipe_aliases("s1_fire"),
+    "s1_flush": _mainpipe_aliases("s1_flush"),
+    "toifu_valid": _mainpipe_aliases("io_toIfu_req_valid"),
+    "toifu_ready": _mainpipe_aliases("io_toIfu_req_ready"),
+    "toifu_req0_pc": _mainpipe_aliases("io_toIfu_req_bits_info_0_startVAddr_addr"),
+    "toifu_req0_flag": _mainpipe_aliases("io_toIfu_req_bits_info_0_ftqIdx_flag"),
+    "toifu_req0_value": _mainpipe_aliases("io_toIfu_req_bits_info_0_ftqIdx_value"),
+    "toifu_req1_valid": _mainpipe_aliases("io_toIfu_req_bits_info_1_valid"),
+    "toifu_req1_pc": _mainpipe_aliases("io_toIfu_req_bits_info_1_startVAddr_addr"),
+    "toifu_req1_flag": _mainpipe_aliases("io_toIfu_req_bits_info_1_ftqIdx_flag"),
+    "toifu_req1_value": _mainpipe_aliases("io_toIfu_req_bits_info_1_ftqIdx_value"),
+    "miss_valid": _mainpipe_aliases("io_missReq_valid"),
+    "miss_ready": _mainpipe_aliases("io_missReq_ready"),
+    "miss_block": _mainpipe_aliases("io_missReq_bits_blkPAddr"),
+    "miss_set": _mainpipe_aliases("io_missReq_bits_vSetIdx"),
+    "refill_valid": _mainpipe_aliases("io_missResp_valid"),
+    "refill_block": _mainpipe_aliases("io_missResp_bits_blkPAddr"),
+    "refill_set": _mainpipe_aliases("io_missResp_bits_vSetIdx"),
+    "refill_corrupt": _mainpipe_aliases("io_missResp_bits_corrupt"),
+    "refill_denied": _mainpipe_aliases("io_missResp_bits_denied"),
+    "first_range": _mainpipe_aliases("io_toIfu_req_bits_firstRange"),
+    "total_range": _mainpipe_aliases("io_toIfu_req_bits_totalRange"),
+    "rvc_map": _mainpipe_aliases("io_toIfu_req_bits_maybeRvcMap"),
+    # The flattened IFU interface retains the cacheable attributes for slot 0.
+    "out0_cross_line": _mainpipe_aliases("io_toIfu_req_bits_info_0_perf_isCrossLine"),
+    "out1_cross_line": _mainpipe_aliases("s1_isCrossLine_1"),
+    "out0_paddr": _mainpipe_aliases("io_toIfu_req_bits_info_0_icacheMeta_pAddr_addr"),
+    "out0_pbmt": _mainpipe_aliases("io_toIfu_req_bits_info_0_icacheMeta_itlbPbmt"),
+    "out0_mmio": _mainpipe_aliases("io_toIfu_req_bits_info_0_icacheMeta_pmpMmio"),
+    **{
+        f"out{slot}_{key}": _mainpipe_aliases(f"io_toIfu_req_bits_info_{slot}_{signal}")
+        for slot in range(2)
+        for key, signal in (
+            ("data", "data"), ("size", "size"), ("cfi_valid", "takenCfiOffset_valid"),
+            ("cfi_offset", "takenCfiOffset_bits"), ("exception", "icacheMeta_exception_value"),
+        )
+    },
+    **{
+        f"corrupt{slot}_{port}": _mainpipe_aliases(f"io_toIfu_corrupt_{slot}_{port}")
+        for slot in range(2) for port in range(2)
+    },
+    **{
+        f"miss_slot{slot}_{key}": _mainpipe_aliases(f"toMissArbiter.io_in_{slot}_{key}")
+        for slot in range(4) for key in ("valid", "ready")
+    },
+}
+
+
+def sample_mainpipe_cycle(cycle, env):
+    values = {
+        name: read_dut_signal(env, aliases, required=True, wide=name in ("out0_data", "out1_data"))
+        for name, aliases in _MAINPIPE_SIGNALS.items()
+    }
+    return {"cycle": int(cycle), **{name: int(value) for name, value in values.items()}}
