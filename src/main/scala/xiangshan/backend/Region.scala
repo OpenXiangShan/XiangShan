@@ -552,6 +552,19 @@ class Region(val params: SchdBlockParams)(implicit p: Parameters) extends XSModu
     lrqCreditManager.io.canceledHeldCount := PopCount(canceledHeldCredit)
 
     val loadInputs = bypassNetwork.io.toExus.int.flatten.filter(_.bits.params.hasLoadFu)
+    require(ldAddrIQs.size == LoadPipelineWidth)
+    ldAddrIQs.zip(loadInputs).foreach { case (iq, loadIn) =>
+      require(iq.param.allExuParams.contains(loadIn.bits.params))
+    }
+    // Replicate ROB head pointer and LRQ permit per load IQ to isolate fanout and OG1 timing.
+    val robHeadPtrCopyRegVec = VecInit(Seq.tabulate(ldAddrIQs.size)(_ =>
+      RegNext(io.robHeadPtr.get, RobPtr(false.B, 0.U))
+    ))
+    val lrqPermitCopyRegVec = VecInit(lrqCreditManager.io.permit.map(RegNext(_, true.B)))
+    ldAddrIQs.zipWithIndex.foreach { case (iq, i) =>
+      iq.io.robHeadPtr.get := robHeadPtrCopyRegVec(i)
+      iq.io.lrqPermit.get := lrqPermitCopyRegVec(i)
+    }
     for (i <- toMem.indices) {
       for (j <- toMem(i).indices) {
         val toMemExuInput = bypassNetwork.io.toExus.int(firstMemExu + i)(j)
