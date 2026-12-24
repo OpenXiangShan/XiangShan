@@ -7,7 +7,7 @@ import org.chipsalliance.cde.config.Parameters
 import utility.ZeroExt
 import xiangshan.backend.fu.NewCSR.CSRBundles._
 import xiangshan.backend.fu.NewCSR.CSRConfig._
-import xiangshan.backend.fu.NewCSR.CSRDefines.{CSRROField => RO, CSRRWField => RW, _}
+import xiangshan.backend.fu.NewCSR.CSRDefines.{CSRROField => RO, CSRRWField => RW, CSRWARLField => WARL, _}
 import xiangshan.backend.fu.NewCSR.CSREnumTypeImplicitCast._
 import xiangshan.backend.fu.NewCSR.CSREvents.{SretEventSinkBundle, TrapEntryHSEventSinkBundle}
 import xiangshan.backend.fu.NewCSR.CSRFunc._
@@ -82,7 +82,7 @@ trait HypervisorLevel { self: NewCSR =>
     }
   }).setAddr(CSRs.henvcfg)
 
-  val htval = Module(new CSRModule("Htval", new XtvalBundle) with TrapEntryHSEventSinkBundle)
+  val htval = Module(new CSRModule("Htval", new HtvalBundle) with TrapEntryHSEventSinkBundle)
     .setAddr(CSRs.htval)
 
   val hip = Module(new CSRModule("Hip", new HipBundle)
@@ -371,6 +371,13 @@ class HEnvCfg extends EnvCfg {
     // set 0 to pass ci
     this.DTE.setRW().withReset(0.U)
   }
+}
+
+class HtvalBundle extends CSRBundle {
+  // Bits 63:62 are read-only zero because a 2-bit-shifted 64-bit guest physical address uses at most bits 61:0.
+  val ALL = WARL(61, 0, wNoFilter).withReset(0.U)
+    .withDescription("2-bit-shifted guest physical address captured on a guest-page-fault trap.")
+    .withWarlConstraint("Bits 63:62 are read-only zero; bits 61:0 hold a 2-bit-shifted guest physical address or zero.")
 }
 
 class Htimedelta extends FieldInitBundle(Some("Delta applied to virtual time for VS-mode timer interrupts."))

@@ -20,7 +20,7 @@ class TrapEntryHSEventOutput extends Bundle with EventUpdatePrivStateOutput with
   val sepc    = ValidIO((new Epc           ).addInEvent(_.epc))
   val scause  = ValidIO((new CauseBundle   ).addInEvent(_.Interrupt, _.ExceptionCode))
   val stval   = ValidIO((new OneFieldBundle).addInEvent(_.ALL))
-  val htval   = ValidIO((new OneFieldBundle).addInEvent(_.ALL))
+  val htval   = ValidIO((new HtvalBundle   ).addInEvent(_.ALL))
   val htinst  = ValidIO((new OneFieldBundle).addInEvent(_.ALL))
   val targetPc  = ValidIO(new TargetPCBundle)
 }
@@ -151,8 +151,8 @@ class TrapEntryHSEventModule(implicit val p: Parameters) extends Module with CSR
   out.scause.bits.ExceptionCode := highPrioTrapNO
   out.stval.bits.ALL            := Mux(satpFlushFirstFetchFault, tval, Mux(isFetchMalAddrExcp, in.fetchMalTval, tval))
   out.htval.bits.ALL            := Mux(satpFlushFirstFetchFault && vsatp.MODE === SatpMode.Bare,
-                                    tval2FromSatpFlush >> 2,
-                                    tval2 >> 2)
+                                    tval2FromSatpFlush(63, 2),
+                                    tval2(63, 2))
   out.htinst.bits.ALL           := Mux(isFetchGuestExcp && in.trapIsForVSnonLeafPTE || isLSGuestExcp && in.memExceptionIsForVSnonLeafPTE, 0x3000.U, 0.U)
   out.targetPc.bits.pc          := in.pcFromXtvec
   out.targetPc.bits.raiseIPF    := instrAddrTransType.checkPageFault(in.pcFromXtvec)
