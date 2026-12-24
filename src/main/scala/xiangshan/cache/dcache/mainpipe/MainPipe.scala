@@ -620,6 +620,10 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   s3_sc_fail  := s3_sc && (!s3_lrsc_addr_match || !s3_hit)
   val s3_cas_fail = s3_cas && (FillInterleaved(8, s3_req.amo_mask) & (s3_req.amo_cmp ^ s3_data_quad_word)) =/= 0.U
 
+  // TL error reported to AtomicsUnit for this atomic op (see atomic_hit_resp.tl_error):
+  // refill error from L2, or error flag of the resident line. Such an op traps
+  // (hardware error / access fault), so its result must not be written to the line.
+  val s3_amo_tl_error = s3_l2_error_wb.asUInt.orR || s3_flag_error_beu.asUInt.orR
   val s3_can_do_amo = (s3_req.miss && !s3_req.probe && s3_req.isAMO) || s3_amo_hit
   val s3_can_do_amo_write = s3_can_do_amo && isWrite(s3_req.cmd) && !s3_sc_fail && !s3_cas_fail
 
@@ -700,16 +704,16 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
     val old_data = s3_store_data_merged(i)
     val new_data = amoalu.io.out
     val wmask = Mux(
-      s3_req.word_idx === i.U,
+      s3_req.word_idx === i.U && !s3_amo_tl_error,
       ~0.U(wordBytes.W),
       0.U(wordBytes.W)
     )
     s3_amo_data_merged(i) := mergePutData(old_data, new_data, wmask)
     s3_sc_data_merged(i) := mergePutData(old_data, s3_req.amo_data,
-      Mux(s3_req.word_idx === i.U && !s3_sc_fail, s3_req.amo_mask, 0.U(wordBytes.W))
+      Mux(s3_req.word_idx === i.U && !s3_sc_fail && !s3_amo_tl_error, s3_req.amo_mask, 0.U(wordBytes.W))
     )
-    val l_select = !s3_cas_fail && s3_req.word_idx === i.U
-    val h_select = !s3_cas_fail && s3_req.cmd === M_XA_CASQ &&
+    val l_select = !s3_cas_fail && !s3_amo_tl_error && s3_req.word_idx === i.U
+    val h_select = !s3_cas_fail && !s3_amo_tl_error && s3_req.cmd === M_XA_CASQ &&
       (if (i % 2 == 1) s3_req.word_idx === (i - 1).U else false.B)
     s3_cas_data_merged(i) := mergePutData(
       old_data = old_data,
@@ -798,7 +802,7 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
     val old_data = s3_store_data_merged(i)
     s3_sc_data_merged(i) := mergePutData(old_data, s3_req.amo_data,
       Mux(
-        s3_req.word_idx === i.U && !s3_sc_fail,
+        s3_req.word_idx === i.U && !s3_sc_fail && !s3_amo_tl_error,
         s3_req.amo_mask,
         0.U(wordBytes.W)
       )
