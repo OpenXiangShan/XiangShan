@@ -5178,6 +5178,324 @@ bind Frontend frontend_mmio_v3_direct_funcov u_mmio_v3_direct_funcov (
     u_ifu_cfvec_funcov.delivered_first_page_iaf_with_executable_successor)
 );
 
+// ICache transaction-level coverage. Each module owns its sampling state.
+bind ICachePrefetchPipe frontend_icache_prefetchpipe_funcov
+  u_icache_prefetchpipe_funcov (
+    .clock(clock),
+    .reset(reset),
+    .flush(io_flush),
+    .s1_flush(s1_flush),
+    .accept(s0_fire),
+    .s1_fire(s1_fire),
+    .s2_accept(s1_realFire),
+    .s2_complete(s2_fire),
+    .enabled(io_csrPfEnable),
+    .candidate_cross_line({io_fromFtq_bits_req_1_isCrossLine,
+       io_fromFtq_bits_req_0_isCrossLine}),
+    .layout(s1_twoPrefetchCase_value),
+    .software({s1_req_1_source_value, s1_req_0_source_value}),
+    .start0(s1_req_0_startVAddr_addr),
+    .start1(s1_req_1_startVAddr_addr),
+    .pbmt(s1_itlbPbmt),
+    .s2_exception(s2_exception_value),
+    .s2_mmio(s2_isMmio),
+    .double_line(s1_readDoubleLine),
+    .waymask0(s1_metaInfo_0_waymask),
+    .waymask1(s1_metaInfo_1_waymask),
+    .line0({s2_pTag, s2_readMetaVAddr_0_addr[10:5]}),
+    .line1({s2_pTag, s2_readMetaVAddr_1_addr[10:5]}),
+    .miss_block(io_missReq_bits_blkPAddr),
+    .set0(s2_readMetaSetIdx_0),
+    .set1(s2_readMetaSetIdx_1),
+    .miss_set(io_missReq_bits_vSetIdx),
+    .way_write(io_wayLookupWrite_valid && io_wayLookupWrite_ready),
+    .way_write_two(io_wayLookupWrite_bits_blocks_1_valid),
+    .way_write_matches(
+      {io_wayLookupWrite_bits_blocks_0_bits_ftqIdx_flag,
+       io_wayLookupWrite_bits_blocks_0_bits_ftqIdx_value} ==
+      {s1_req_0_ftqIdx_flag, s1_req_0_ftqIdx_value} &&
+      io_wayLookupWrite_bits_blocks_0_bits_entry_pTag == s1_pTag &&
+      (!io_wayLookupWrite_bits_blocks_1_valid ||
+        {io_wayLookupWrite_bits_blocks_1_bits_ftqIdx_flag,
+         io_wayLookupWrite_bits_blocks_1_bits_ftqIdx_value} ==
+        {s1_req_1_ftqIdx_flag, s1_req_1_ftqIdx_value})),
+    .miss_fire(io_missReq_valid && io_missReq_ready),
+    .refill(io_missResp_valid),
+    .tlb_wait(s1_valid && s1_waitItlb),
+    .tlb_retry(s1_needItlb),
+    .meta_retry(s1_needMeta),
+    .meta_ready(io_metaRead_req_ready)
+  );
+
+bind ICacheMainPipe frontend_icache_mainpipe_funcov
+  u_icache_mainpipe_funcov (
+    .clock(clock),
+    .reset(reset),
+    .accept(s0_fire && io_fromWayLookup_valid && io_fromWayLookup_ready),
+    .flush(s1_flush),
+    .data_read(io_dataRead_req_valid && io_dataRead_req_ready),
+    .second_candidate(io_fromFtq_bits_req_1_valid),
+    .second_metadata(io_fromWayLookup_bits_wayLookupInfo_1_valid),
+    .second_accepted(io_toWayLookup_realTwoFetchValid),
+    .bank_conflict(((|(io_fromFtq_bits_req_0_bankSel_0 & io_fromFtq_bits_req_1_bankSel_0)) &&
+       io_fromWayLookup_bits_wayLookupInfo_0_bits_entry_waymask_0 == io_fromWayLookup_bits_wayLookupInfo_1_bits_entry_waymask_0 &&
+       io_fromWayLookup_bits_wayLookupInfo_0_bits_entry_vSetIdx_0 != io_fromWayLookup_bits_wayLookupInfo_1_bits_entry_vSetIdx_0) ||
+      ((|(io_fromFtq_bits_req_0_bankSel_0 & io_fromFtq_bits_req_1_bankSel_1)) &&
+       io_fromWayLookup_bits_wayLookupInfo_0_bits_entry_waymask_0 == io_fromWayLookup_bits_wayLookupInfo_1_bits_entry_waymask_1 &&
+       io_fromWayLookup_bits_wayLookupInfo_0_bits_entry_vSetIdx_0 != io_fromWayLookup_bits_wayLookupInfo_1_bits_entry_vSetIdx_1) ||
+      ((|(io_fromFtq_bits_req_0_bankSel_1 & io_fromFtq_bits_req_1_bankSel_0)) &&
+       io_fromWayLookup_bits_wayLookupInfo_0_bits_entry_waymask_1 == io_fromWayLookup_bits_wayLookupInfo_1_bits_entry_waymask_0 &&
+       io_fromWayLookup_bits_wayLookupInfo_0_bits_entry_vSetIdx_1 != io_fromWayLookup_bits_wayLookupInfo_1_bits_entry_vSetIdx_0) ||
+      ((|(io_fromFtq_bits_req_0_bankSel_1 & io_fromFtq_bits_req_1_bankSel_1)) &&
+       io_fromWayLookup_bits_wayLookupInfo_0_bits_entry_waymask_1 == io_fromWayLookup_bits_wayLookupInfo_1_bits_entry_waymask_1 &&
+       io_fromWayLookup_bits_wayLookupInfo_0_bits_entry_vSetIdx_1 != io_fromWayLookup_bits_wayLookupInfo_1_bits_entry_vSetIdx_1)),
+    .blocked_by_attribute(io_fromWayLookup_bits_wayLookupInfo_0_bits_entry_isMmio ||
+      io_fromWayLookup_bits_wayLookupInfo_1_bits_entry_isMmio),
+    .blocked_by_exception((|io_fromWayLookup_bits_wayLookupInfo_0_bits_exceptionEntry_itlbException_value) ||
+      (|io_fromWayLookup_bits_wayLookupInfo_1_bits_exceptionEntry_itlbException_value)),
+    .cross_line({io_fromFtq_bits_req_1_vAddr_0_addr[4] && io_fromFtq_bits_req_1_endPosition[4],
+       io_fromFtq_bits_req_0_vAddr_0_addr[4] && io_fromFtq_bits_req_0_endPosition[4]}),
+    .sets({io_fromWayLookup_bits_wayLookupInfo_1_bits_entry_vSetIdx_1,
+       io_fromWayLookup_bits_wayLookupInfo_1_bits_entry_vSetIdx_0,
+       io_fromWayLookup_bits_wayLookupInfo_0_bits_entry_vSetIdx_1,
+       io_fromWayLookup_bits_wayLookupInfo_0_bits_entry_vSetIdx_0}),
+    .ways({io_fromWayLookup_bits_wayLookupInfo_1_bits_entry_waymask_1,
+       io_fromWayLookup_bits_wayLookupInfo_1_bits_entry_waymask_0,
+       io_fromWayLookup_bits_wayLookupInfo_0_bits_entry_waymask_1,
+       io_fromWayLookup_bits_wayLookupInfo_0_bits_entry_waymask_0}),
+    .clean_refill({s1_mshrValid_1_1,
+       s1_mshrValid_1_0,
+       s1_mshrValid_0_1,
+       s1_mshrValid_0_0} &
+      {4{!io_missResp_bits_corrupt && !io_missResp_bits_denied}}),
+    .out_valid(io_toIfu_req_valid),
+    .out_ready(io_toIfu_req_ready),
+    .out_second(io_toIfu_req_bits_info_1_valid),
+    .out_cacheable(!s1_isMmio && !io_toIfu_req_bits_info_0_icacheMeta_isBackendException &&
+      io_toIfu_req_bits_info_0_icacheMeta_exception_value == 0 &&
+      (!io_toIfu_req_bits_info_1_valid || io_toIfu_req_bits_info_1_icacheMeta_exception_value == 0)),
+    .request0({io_fromFtq_bits_req_0_ftqIdx_flag, io_fromFtq_bits_req_0_ftqIdx_value,
+       io_fromFtq_bits_req_0_vAddr_0_addr}),
+    .request1({io_fromFtq_bits_req_1_ftqIdx_flag, io_fromFtq_bits_req_1_ftqIdx_value,
+       io_fromFtq_bits_req_1_vAddr_0_addr}),
+    .delivery0({io_toIfu_req_bits_info_0_ftqIdx_flag, io_toIfu_req_bits_info_0_ftqIdx_value,
+       io_toIfu_req_bits_info_0_startVAddr_addr}),
+    .delivery1({io_toIfu_req_bits_info_1_ftqIdx_flag, io_toIfu_req_bits_info_1_ftqIdx_value,
+       io_toIfu_req_bits_info_1_startVAddr_addr}),
+    .data0(io_toIfu_req_bits_info_0_data),
+    .data1(io_toIfu_req_bits_info_1_data),
+    .size0(io_toIfu_req_bits_info_0_size),
+    .size1(io_toIfu_req_bits_info_1_size),
+    .delivery_ranges({io_toIfu_req_bits_firstRange, io_toIfu_req_bits_totalRange,
+      io_toIfu_req_bits_maybeRvcMap})
+  );
+
+bind ICacheWayLookup frontend_icache_waylookup_funcov #(
+  .PTR_WIDTH($bits(numValidEntries))
+)
+  u_icache_waylookup_funcov (
+    .clock(clock),
+    .reset(reset),
+    .redirect_flush(io_flush),
+    .bpu_flush(bpuS3FlushValid),
+    .exception_valid(exceptionEntry_valid),
+    .occupancy(numValidEntries),
+    .read_ptr({readPtr_flag, readPtr_value}),
+    .write_ptr({writePtr_flag, writePtr_value}),
+    .write_valid(io_write_valid),
+    .write_ready(io_write_ready),
+    .write_two(io_write_bits_blocks_1_valid),
+    .write_exception(|io_write_bits_exceptionEntry_itlbException_value),
+    .read_valid(io_toMainPipe_valid),
+    .read_ready(io_toMainPipe_ready),
+    .read_two(io_fromMainPipe_realTwoFetchValid),
+    .second_visible(io_toMainPipe_bits_wayLookupInfo_1_valid),
+    .refill(io_update_valid),
+    .refill_corrupt(io_update_bits_corrupt),
+    .refill_tag(io_update_bits_blkPAddr[41:6]),
+    .refill_set(io_update_bits_vSetIdx),
+    .refill_way(io_update_bits_waymask),
+    .head_tag(io_toMainPipe_bits_wayLookupInfo_0_bits_entry_pTag),
+    .entry_set({io_toMainPipe_bits_wayLookupInfo_1_bits_entry_vSetIdx_1,
+      io_toMainPipe_bits_wayLookupInfo_1_bits_entry_vSetIdx_0,
+      io_toMainPipe_bits_wayLookupInfo_0_bits_entry_vSetIdx_1,
+      io_toMainPipe_bits_wayLookupInfo_0_bits_entry_vSetIdx_0}),
+    .entry_way({io_toMainPipe_bits_wayLookupInfo_1_bits_entry_waymask_1,
+      io_toMainPipe_bits_wayLookupInfo_1_bits_entry_waymask_0,
+      io_toMainPipe_bits_wayLookupInfo_0_bits_entry_waymask_1,
+      io_toMainPipe_bits_wayLookupInfo_0_bits_entry_waymask_0})
+  );
+
+bind ICacheMissUnit frontend_icache_missunit_funcov #(
+  .SOURCE_WIDTH($bits(io_memAcquire_bits_source))
+)
+  u_icache_missunit_funcov (
+    .clock(clock),
+    .reset(reset),
+    .fetch_valid(io_fetchReq_valid),
+    .fetch_ready(io_fetchReq_ready),
+    .fetch_merge(fetchHit),
+    .prefetch_valid(io_prefetchReq_valid),
+    .prefetch_ready(io_prefetchReq_ready),
+    .prefetch_merge(prefetchHit),
+    .acquire_valid(io_memAcquire_valid),
+    .acquire_ready(io_memAcquire_ready),
+    .victim_selected(io_victim_req_valid),
+    .acquire_source(io_memAcquire_bits_source),
+    .grant_source(io_memGrant_bits_source),
+    .response_source(idNext),
+    .acquire_address(io_memAcquire_bits_address),
+    .acquire_alias(io_memAcquire_bits_user_alias),
+    .grant_data(grantDataFire),
+    .grant_last(lastFire),
+    .grant_corrupt(io_memGrant_bits_corrupt),
+    .grant_denied(io_memGrant_bits_denied),
+    .response_valid(io_resp_valid),
+    .response_corrupt(io_resp_bits_corrupt),
+    .response_denied(io_resp_bits_denied),
+    .response_block(io_resp_bits_blkPAddr),
+    .meta_write(io_metaWrite_req_valid),
+    .data_write(io_dataWrite_req_valid)
+  );
+
+bind ICache frontend_icache_sram_funcov
+  u_icache_sram_funcov (
+    .clock(clock),
+    .reset(reset),
+    .meta_valid(metaArray.io_read_req_valid),
+    .meta_ready(metaArray.io_read_req_ready),
+    .meta_double(metaArray.io_read_req_bits_isDoubleLine),
+    .meta_set0(metaArray.io_read_req_bits_vSetIdx_0),
+    .meta_set1(metaArray.io_read_req_bits_vSetIdx_1),
+    .data_valid(dataArray.io_read_req_valid),
+    .data_ready(dataArray.io_read_req_ready),
+    .data_dual(dataArray.io_read_req_bits_1_valid),
+    .data_sets({dataArray.io_read_req_bits_1_bits_vSetIdx_1,
+       dataArray.io_read_req_bits_1_bits_vSetIdx_0,
+       dataArray.io_read_req_bits_0_bits_vSetIdx_1,
+       dataArray.io_read_req_bits_0_bits_vSetIdx_0}),
+    .data_banks({dataArray.io_read_req_bits_1_bits_bankSel_1,
+       dataArray.io_read_req_bits_1_bits_bankSel_0,
+       dataArray.io_read_req_bits_0_bits_bankSel_1,
+       dataArray.io_read_req_bits_0_bits_bankSel_0}),
+    .refill(missUnit.io_resp_valid),
+    .corrupt(missUnit.io_resp_bits_corrupt),
+    .fencei(io_fencei),
+    .refill_set(missUnit.io_resp_bits_vSetIdx),
+    .meta_write_set(metaArray.io_write_req_bits_vSetIdx),
+    .data_write_set(dataArray.io_write_req_bits_vSetIdx),
+    .refill_way(missUnit.io_resp_bits_waymask),
+    .meta_write_way(metaArray.io_write_req_bits_waymask),
+    .data_write_way(dataArray.io_write_req_bits_waymask),
+    .meta_write_valid(metaArray.io_write_req_valid),
+    .meta_write_ready(metaArray.io_write_req_ready),
+    .data_write_valid(dataArray.io_write_req_valid),
+    .data_write_ready(dataArray.io_write_req_ready)
+  );
+
+bind ICacheMainPipe frontend_icache_ecc_funcov
+  u_icache_ecc_funcov (
+    .clock(clock),
+    .reset(reset),
+    .delivered(s2_fire),
+    .enabled(io_eccEnable),
+    .sram_hit({s2_sramHits_1_1,
+       s2_sramHits_1_0,
+       s2_sramHits_0_1,
+       s2_sramHits_0_0}),
+    .meta_mismatch({
+      (!$onehot0(s2_wayMask_1_1) || ($onehot(s2_wayMask_1_1) &&
+       ^{s2_pTag, s2_wayLookupEntry_1_maybeRvcMap_1} != s2_wayLookupEntry_1_metaCodes_1)),
+      (!$onehot0(s2_wayMask_1_0) || ($onehot(s2_wayMask_1_0) &&
+       ^{s2_pTag, s2_wayLookupEntry_1_maybeRvcMap_0} != s2_wayLookupEntry_1_metaCodes_0)),
+      (!$onehot0(s2_wayMask_0_1) || ($onehot(s2_wayMask_0_1) &&
+       ^{s2_pTag, s2_wayLookupEntry_0_maybeRvcMap_1} != s2_wayLookupEntry_0_metaCodes_1)),
+      (!$onehot0(s2_wayMask_0_0) || ($onehot(s2_wayMask_0_0) &&
+       ^{s2_pTag, s2_wayLookupEntry_0_maybeRvcMap_0} != s2_wayLookupEntry_0_metaCodes_0))}),
+    .reported_lines({io_toIfu_corrupt_1_1, io_toIfu_corrupt_1_0, io_toIfu_corrupt_0_1, io_toIfu_corrupt_0_0}),
+    .data_corrupt_bank({
+      (^s2_sramDatas_1_7 != s2_sramCodes_1_7),
+      (^s2_sramDatas_1_6 != s2_sramCodes_1_6),
+      (^s2_sramDatas_1_5 != s2_sramCodes_1_5),
+      (^s2_sramDatas_1_4 != s2_sramCodes_1_4),
+      (^s2_sramDatas_1_3 != s2_sramCodes_1_3),
+      (^s2_sramDatas_1_2 != s2_sramCodes_1_2),
+      (^s2_sramDatas_1_1 != s2_sramCodes_1_1),
+      (^s2_sramDatas_1_0 != s2_sramCodes_1_0),
+      (^s2_sramDatas_0_7 != s2_sramCodes_0_7),
+      (^s2_sramDatas_0_6 != s2_sramCodes_0_6),
+      (^s2_sramDatas_0_5 != s2_sramCodes_0_5),
+      (^s2_sramDatas_0_4 != s2_sramCodes_0_4),
+      (^s2_sramDatas_0_3 != s2_sramCodes_0_3),
+      (^s2_sramDatas_0_2 != s2_sramCodes_0_2),
+      (^s2_sramDatas_0_1 != s2_sramCodes_0_1),
+      (^s2_sramDatas_0_0 != s2_sramCodes_0_0)}),
+    .sram_bank({s2_bankSramValid_1_7, s2_bankSramValid_1_6, s2_bankSramValid_1_5, s2_bankSramValid_1_4, s2_bankSramValid_1_3, s2_bankSramValid_1_2, s2_bankSramValid_1_1, s2_bankSramValid_1_0,
+       s2_bankSramValid_0_7, s2_bankSramValid_0_6, s2_bankSramValid_0_5, s2_bankSramValid_0_4, s2_bankSramValid_0_3, s2_bankSramValid_0_2, s2_bankSramValid_0_1, s2_bankSramValid_0_0}),
+    .first_bank({s2_offset_1[5:3],
+       s2_offset_0[5:3]}),
+    .last_bank({s2_blkEndOffset_1[5:3],
+       s2_blkEndOffset_0[5:3]}),
+    .cross_line({s2_isCrossLine_1, s2_isCrossLine_0}),
+    .physical_lines({{s2_pTag, s2_vAddr_1_1_addr[10:5]},
+       {s2_pTag, s2_vAddr_1_0_addr[10:5]},
+       {s2_pTag, s2_vAddr_0_1_addr[10:5]},
+       {s2_pTag, s2_vAddr_0_0_addr[10:5]}}),
+    .error_valid(io_error_valid),
+    .reported_block(io_error_bits_errorPaddr[47:6])
+  );
+
+bind ICache frontend_icache_flush_funcov
+  u_icache_flush_funcov (
+    .clock(clock),
+    .reset(reset),
+    .bpu_s2(io_fromFtq_flushFromBpu_s2_valid),
+    .bpu_s3(io_fromFtq_flushFromBpu_s3_valid),
+    .redirect(io_fromFtq_redirectFlush),
+    .fencei(io_fencei),
+    .prefetch_input(prefetcher.io_fromFtq_valid),
+    .prefetch_accept(prefetcher.s0_fire),
+    .prefetch_pending(prefetcher.s1_valid),
+    .prefetch_flush(prefetcher.s1_flush),
+    .main_input(mainPipe.io_fromFtq_valid),
+    .main_accept(mainPipe.s0_fire),
+    .main_pending(mainPipe.s1_valid),
+    .main_flush(mainPipe.s1_flush),
+    .prefetch_entry_cancel(!prefetcher.io_fromFtq_bits_req_0_source_value &&
+      (io_fromFtq_flushFromBpu_s2_bits_flag ^ prefetcher.io_fromFtq_bits_req_0_ftqIdx_flag ^
+       (io_fromFtq_flushFromBpu_s2_bits_value <= prefetcher.io_fromFtq_bits_req_0_ftqIdx_value))),
+    .main_entry_cancel(mainPipe.s0_flush),
+    .queue_tail_drop(wayLookup.bpuS3FlushValid && wayLookup.numValidEntries != 0),
+    .final_grant(missUnit.lastFire),
+    .refill_valid(missUnit.io_resp_valid),
+    .refill_corrupt(missUnit.io_resp_bits_corrupt),
+    .refill_prefetch(missUnit.idNext >= 4),
+    .meta_write_valid(metaArray.io_write_req_valid),
+    .data_write_valid(dataArray.io_write_req_valid),
+    .waylookup_valid(wayLookup.numValidEntries != 0)
+  );
+
+bind ICacheMainPipe frontend_icache_permission_funcov
+  u_icache_permission_funcov (
+    .clock(clock),
+    .reset(reset),
+    .accept(s0_fire),
+    .flush(s1_flush),
+    .deliver(s1_fire),
+    .demand_miss_fire(io_missReq_valid && io_missReq_ready),
+    .backend_exception(io_toIfu_req_bits_info_0_icacheMeta_isBackendException),
+    .itlb_exception(s1_exceptionInfo_0_itlbException_value),
+    .delivered_exception(io_toIfu_req_bits_info_0_icacheMeta_exception_value),
+    .pmp_fault(io_pmp_resp_instr),
+    .pmp_mmio(io_toIfu_req_bits_info_0_icacheMeta_pmpMmio),
+    .pbmt(io_toIfu_req_bits_info_0_icacheMeta_itlbPbmt),
+    .first_line_hit(|s1_wayLookupEntry_0_waymask_0),
+    .request_identity({io_fromFtq_bits_req_0_ftqIdx_flag, io_fromFtq_bits_req_0_ftqIdx_value,
+       io_fromFtq_bits_req_0_vAddr_0_addr}),
+    .delivered_identity({io_toIfu_req_bits_info_0_ftqIdx_flag, io_toIfu_req_bits_info_0_ftqIdx_value,
+       io_toIfu_req_bits_info_0_startVAddr_addr})
+  );
+
 `undef FRONTEND_FUNCOV_CTRL_DEBUG
 `undef FRONTEND_FUNCOV_MEM_DEBUG
 `undef FRONTEND_FUNCOV_TOPDOWN_REASON

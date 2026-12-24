@@ -19,6 +19,11 @@ Exclude legacy Toffee results from reporting, merging and sign-off.
 
 ## Implementation map
 
+The [ICache SV partition](icache_sv_partition.md) assigns every level-5 ICache
+testpoint under `cacheable取指` to one of the eight installed SV models and its
+covergroup. The [assignment CSV](icache_sv_partition.csv) uses the canonical
+`TP_ID` as its key. Per-scenario bin mappings use the canonical testpoint table.
+
 `sv/address_translation_permission_funcov.sv` extends the existing
 `frontend_atp_funcov_cg` with 19 address-boundary points. Its `boundary_*`
 inputs pass through the existing hub/bind in `zz_frontend_funcov_bind.sv`.
