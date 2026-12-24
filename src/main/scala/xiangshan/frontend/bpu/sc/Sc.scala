@@ -312,9 +312,10 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
         (predValid && tageConfLow)  -> s2_sumAboveThresholdShift3(i)
       )
     )
-    // Use the high-confidence TAGE margin for table training at all confidence levels.
+    // Train with Shift1 for high/mid TAGE confidence and Shift2 for low confidence.
+    val trainAboveThres = Mux(tageConfLow, s2_sumAboveThresholdShift2(i), s2_sumAboveThresholdShift1(i))
     s2_useScPred(i)     := conf && io.enable
-    s2_sumAboveThres(i) := Mux(predValid, s2_sumAboveThresholdShift1(i), true.B)
+    s2_sumAboveThres(i) := Mux(predValid, trainAboveThres, true.B)
     dontTouch(tageConfHigh)
     dontTouch(tageConfMid)
     dontTouch(tageConfLow)
