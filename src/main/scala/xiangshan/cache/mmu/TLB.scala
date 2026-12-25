@@ -483,7 +483,8 @@ class TLB(Width: Int, nRespDups: Int = 1, Block: Seq[Boolean], q: TLBParameters)
     // noS2xlate || onlyS1 -> perm.af
     // onlyS2 -> g_perm.af
     // allS2xlate -> perm.af || g_perm.af
-    val af = (!onlyS2 && perm.af) || ((onlyS2 || allS2xlate) && g_perm.af)
+    val s1_af = !onlyS2 && perm.af
+    val af = s1_af || ((onlyS2 || allS2xlate) && g_perm.af)
 
     // Stage 1 perm check
     val pf = perm.pf
@@ -520,7 +521,10 @@ class TLB(Width: Int, nRespDups: Int = 1, Block: Seq[Boolean], q: TLBParameters)
     val fault_valid = s1_valid || s2_valid
 
     // when pf and gpf can't happens simultaneously
-    val hasPf = (ldPf || ldUpdate || stPf || stUpdate || instrPf || instrUpdate) && s1_valid && !af && !isFakePte && !isNonLeaf
+    // A VS-stage page fault is encountered before the G-stage translation of the
+    // final GPA, so it takes priority over g_perm.af. Only a stage-1 access fault
+    // (perm.af, where the PTE itself could not be fetched) suppresses the page fault.
+    val hasPf = (ldPf || ldUpdate || stPf || stUpdate || instrPf || instrUpdate) && s1_valid && !s1_af && !isFakePte && !isNonLeaf
     when (RegNext(prepf || pregpf || preaf)) {
       resp(idx).bits.isForVSnonLeafPTE := false.B
       resp(idx).bits.excp(nDups).pf.ld := RegNext(prepf) && isLd
@@ -551,20 +555,22 @@ class TLB(Width: Int, nRespDups: Int = 1, Block: Seq[Boolean], q: TLBParameters)
       // Ref: The RISC-V Instruction Set Manual: Volume II: Privileged Architecture - 19.6.3. Transformed Instruction or Pseudoinstruction for mtinst or htinst
       val isForVSnonLeafPTE = isNonLeaf || isFakePte
       resp(idx).bits.isForVSnonLeafPTE := isForVSnonLeafPTE
-      resp(idx).bits.excp(nDups).pf.ld := (ldPf || ldUpdate) && s1_valid && !af && !isFakePte && !isNonLeaf
-      resp(idx).bits.excp(nDups).pf.st := (stPf || stUpdate) && s1_valid && !af && !isFakePte && !isNonLeaf
-      resp(idx).bits.excp(nDups).pf.instr := (instrPf || instrUpdate) && s1_valid && !af && !isFakePte && !isNonLeaf
-      // NOTE: pf need && with !af, page fault has higher priority than access fault
+      resp(idx).bits.excp(nDups).pf.ld := (ldPf || ldUpdate) && s1_valid && !s1_af && !isFakePte && !isNonLeaf
+      resp(idx).bits.excp(nDups).pf.st := (stPf || stUpdate) && s1_valid && !s1_af && !isFakePte && !isNonLeaf
+      resp(idx).bits.excp(nDups).pf.instr := (instrPf || instrUpdate) && s1_valid && !s1_af && !isFakePte && !isNonLeaf
+      // NOTE: pf need && with !s1_af, page fault has higher priority than access fault
       // but ptw may also have access fault, then af happens, the translation is wrong.
-      // In this case, pf has lower priority than af
+      // In this case, pf has lower priority than af. A G-stage access fault on the
+      // final GPA (g_perm.af) is encountered after the VS-stage checks, so a VS-stage
+      // page fault still wins over it (see hasPf above).
 
       resp(idx).bits.excp(nDups).gpf.ld := (ldGpf || g_ldUpdate) && s2_valid && !af && !hasPf
       resp(idx).bits.excp(nDups).gpf.st := (stGpf || g_stUpdate) && s2_valid && !af && !hasPf
       resp(idx).bits.excp(nDups).gpf.instr := (instrGpf || g_instrUpdate) && s2_valid && !af && !hasPf
 
-      resp(idx).bits.excp(nDups).af.ld    := af && TlbCmd.isRead(cmd) && fault_valid
-      resp(idx).bits.excp(nDups).af.st    := af && TlbCmd.isWrite(cmd) && fault_valid
-      resp(idx).bits.excp(nDups).af.instr := af && TlbCmd.isExec(cmd) && fault_valid
+      resp(idx).bits.excp(nDups).af.ld    := af && !hasPf && TlbCmd.isRead(cmd) && fault_valid
+      resp(idx).bits.excp(nDups).af.st    := af && !hasPf && TlbCmd.isWrite(cmd) && fault_valid
+      resp(idx).bits.excp(nDups).af.instr := af && !hasPf && TlbCmd.isExec(cmd) && fault_valid
 
       resp(idx).bits.excp(nDups).vaNeedExt := true.B
     }
