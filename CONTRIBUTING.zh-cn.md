@@ -9,9 +9,11 @@
   - [贡献前须知](#贡献前须知)
   - [Bug 报告](#bug-报告)
     - [部分已知问题说明](#部分已知问题说明)
+      - [低优先级问题](#低优先级问题)
+      - [不会修复的问题](#不会修复的问题)
   - [功能请求](#功能请求)
   - [Pull Request](#pull-request)
-    - [提交前](#提交前)
+    - [开始前](#开始前)
     - [提交信息](#提交信息)
     - [Review/CI 流程](#reviewci-流程)
   - [编译与使用问题](#编译与使用问题)
@@ -23,7 +25,10 @@
 首先，感谢您对 XiangShan 的关注和支持！在提交 issue 或 pull request 之前，建议您先完成以下检查：
 
 - 阅读相关文档和手册，例如 [XiangShan 设计文档](https://docs.xiangshan.cc/projects/design/zh-cn) 及 [RISC-V 指令集手册](https://github.com/riscv/riscv-isa-manual)。
-- 关于香山维护的多个分支，请参考 [README](README.zh-cn.md#版本) 了解分支维护和开发状态。
+- 请阅读 [版本](README.zh-cn.md#版本) 章节，了解香山各分支的维护和开发状态。
+  - 对于“维护”为 `basic` 的分支，我们仅处理无法编译或运行基本仿真等严重问题，其他 Bug 修复和新功能不在支持范围内。
+  - 对于“维护”为 `✅` 的分支，我们接受 Bug 修复。
+  - 对于“开发”为 `✅` 的分支，我们接受功能请求和 Bug 修复。请同时阅读 [部分已知问题说明](#部分已知问题说明)，了解该分支当前的优先级。
 - 搜索已有 issue，尤其是[标签为 `type: example`](https://github.com/OpenXiangShan/XiangShan/issues?q=sort%3Aupdated-desc%20state%3Aclosed%20label%3A%22type%3A%20example%22) 的 FAQ 与示例问题。
 - 我们接受中文或英文反馈；出于国际协作的考虑，建议使用英文。
 - 我们接受 AI 工具辅助的内容，但存在前提条件，请务必阅读 [AI 使用](#ai-使用) 章节。
@@ -31,7 +36,7 @@
 
 ## Bug 报告
 
-如果您发现了 **XiangShan RTL 中的缺陷**（例如 difftest 失败），请使用 [`Bug report` 模板](https://github.com/OpenXiangShan/XiangShan/issues/new?template=1-bug_report.yml)。
+如果您发现了 **XiangShan RTL 中的缺陷**（例如 difftest 失败），请使用 [`Bug report` 模板](https://github.com/OpenXiangShan/XiangShan/issues/new?template=1-bug_report.yaml)。
 
 请尽可能完整、准确地填写 issue 模板要求的内容，包括分支、commit、现象、环境、测试用例等，帮助我们更快地定位问题和提供反馈。
 
@@ -43,17 +48,23 @@
 
 ### 部分已知问题说明
 
+#### 低优先级问题
+
 目前 `kunminghu-v3` 主线分支正处于快速迭代阶段，我们当前主要关注 RVA23 profile 的功能正确性和性能表现。以下方向在现阶段暂不是最高优先级；您仍然可以提交相关问题，但我们可能无法立即处理，敬请理解。
 
 - 侧信道安全（如计时攻击等）。建议作为 [功能请求](#功能请求) 提出，而不是作为 Bug 报告提交。
 - 可配置性。我们无法保证所有参数组合都能稳定编译或运行，请尽量使用 `DefaultConfig` 进行测试。
 - 向量单元正确性。`kunminghu-v3` 的向量单元经历了完整重构，当前以提升性能为主要目标，在部分边界情况下可能仍存在功能问题。若您遇到相关问题，请先确认其在最新主线上是否仍可复现，并检查是否已有待合入 PR 可解决该问题。
 
-另外，对于模糊测试，请注意程序自修改行为可能引起 difftest 失败。这是因为香山 RTL 的 ICache 采用软件一致性，需要通过 `fence.i` 指令显式同步；而 NEMU 没有实现 cache 结构，存数与取指都会直接访问内存。因此，所有自动生成的 store 类指令都需要满足以下条件之一：1）不修改代码段；或 2）在修改代码段后执行 `fence.i`。否则，出现 difftest 失败属于符合预期的行为，请不要将其作为 Bug 提交。
+#### 不会修复的问题
+
+- 编译器自身问题。我们观察到 Clang 19 和 21 偶发内部编译器错误（ICE），Clang 19 在部分情况下还会误编译，导致程序行为异常。请尝试使用 `-O0` 关闭优化，或使用 `-fno-slp-vectorize` 关闭 SLP 向量化，也可以考虑将问题提交到编译器社区。另请参考 [OpenXiangShan/difftest#968](https://github.com/OpenXiangShan/difftest/pull/968)。
+- 未使用 `fence.i` 同步的自修改代码。修改代码后未执行所需同步，可能引起符合预期的 difftest 失败。这是因为香山 RTL 的 ICache 采用软件一致性，需要通过 `fence.i` 指令显式同步；而 NEMU 没有实现 cache 结构，存数与取指都会直接访问内存。此类 difftest 失败属于符合预期的行为，请不要将其作为 Bug 提交。
+  - 类似地，修改当前指令页的页表项，即使随后执行 `sfence.vma`，也可能导致 difftest 失败。RTL 保证后续指令使用更新后的映射。从修改页表到 `sfence.vma` 执行完成之间的指令（包括 `sfence.vma` 本身），可能像 NEMU 一样使用新映射，也可能使用旧映射。由此差异导致的 difftest 失败属于符合预期的行为，请不要将其作为 Bug 提交。
 
 本节内容时效性较强，如果您认为内容可能过时，欢迎在 issue 中提出，我们会尽快更新。
 
-更新日期：2026/06/30
+更新日期：2026/12/16
 
 ## 功能请求
 
@@ -63,24 +74,29 @@
 
 ## Pull Request
 
-### 提交前
+### 开始前
 
-1. 在正式提交 PR 之前，请先提交一个 issue 与我们和社区讨论，以避免重复工作。
-   1. 修复 bug 的 PR -> [Bug 报告 issue](#bug-报告)
-   2. 实现新特性的 PR -> [功能请求 issue](#功能请求)
-2. 和 issue 的要求类似，请搜索确认是否已有 PR 解决了或正在解决相同的问题。如果有，请在现有 PR 中补充信息，而不要新开一个 PR。重复的 PR 将会被关闭，恕不另作说明。
-   1. 例外情况：如果您认为现有 PR 并未以合适的方式解决问题，您可以在与社区讨论后提交自己的 PR。同时，请在新 PR 中附上现有 PR 的编号（单起一行 `Supersede #123456`），并说明为什么新方案更好。
-3. 请在 commit 前运行 `make reformat` 自动格式化代码。
-4. 请将每个 commit / PR 的改动控制在单一主题内，避免把多个不相关的功能修改混在同一个 PR 中。
+1. 请搜索已有 PR，确认是否已有人解决或正在解决相同的问题。
+   1. 如果有，请在现有 PR 中补充信息。
+   2. 例外情况：如果您认为现有 PR 并未以合适的方式解决问题，您可以在与社区讨论后提交自己的 PR。同时，请在新 PR 中附上现有 PR 的编号（单起一行 `Supersede #123456`），并说明为什么新方案更好。
+2. 开始工作前，请在相关 issue 中与我们和社区讨论，以避免重复工作。
+   1. 如果已有 issue 且暂未分配，请在其下评论以告知您正在处理该问题。
+   2. 如果该 issue 已分配给其他人，请先与他们讨论并达成一致，再提交 PR。
+   3. 否则，请自行创建一个 issue，并勾选模板中的“我计划提交 PR 解决此问题”选项。
+      1. 修复 Bug 时，请使用 [Bug 报告 issue](#bug-报告)。
+      2. 实现新功能时，请使用 [功能请求 issue](#功能请求)。
+3. 不符合上述条件的重复 PR 将会被关闭，恕不另作说明。反复违反要求可能导致进一步措施，包括拉黑贡献者。
+4. 请在 commit 前运行 `make reformat` 自动格式化代码。
+5. 请将每个 commit / PR 的改动控制在单一主题内，避免把多个不相关的功能修改混在同一个 PR 中。
    1. 单个 PR 可以包含功能修复/改进及其必要的前置重构（如整理端口结构），但请将它们拆分到不同的 commit 中以便 review。
-5. 请将您的 git `user.name` 和 `user.email` 配置为您在 GitHub 上的用户名和邮箱（使用 GitHub 匿名邮箱也可以）。
+6. 请将您的 git `user.name` 和 `user.email` 配置为您在 GitHub 上的用户名和邮箱（使用 GitHub 匿名邮箱也可以）。
    1. 请参考 [官方文档](https://docs.github.com/en/account-and-profile/how-tos/email-preferences/setting-your-commit-email-address)。
    2. 运行 `git config user.{name,email}` 检查当前配置。
    3. 如果需要修改配置，请运行 `git config user.name "Your Name"` 和 `git config user.email "your.email@example.com"`。
 
 ### 提交信息
 
-本仓库基本采用[约定式提交](https://www.conventionalcommits.org/zh-hans/v1.0.0/)。commit 与 PR 标题应遵循 `type(scope): description` 的格式。
+本仓库基本采用[约定式提交](https://www.conventionalcommits.org/zh-hans/v1.0.0/)。commit 信息与 PR 标题应遵循 `type(scope): description` 的格式，描述应清楚说明改动内容和原因。
 
 常见的 `type` 包括但不限于：
 
@@ -100,7 +116,7 @@
 此外，请在 commit message 和 PR 描述中对改动进行充分说明：
 
 - 包括改动原因和预期效果等。
-- 如果 PR 有相关 issues，请单起一行 `Fixes #ISSUE_NUMBER`，以便 GitHub 自动关联。
+- 如果 PR 有相关 issues，请单起一行 `Fixes #ISSUE_NUMBER`，以便 GitHub 自动关联并关闭相应 issue。
 - 如果有其它附加信息（例如在线讨论、技术报告、论文等外部链接），请在尾部使用 `Link:` 标签说明。
 - 如果有 AI 工具辅助生成内容，请参考 [AI 使用](#ai-使用) 章节的要求，在尾部使用 `Assisted-by:` 标签说明。
 - 亦可以按您的实际情况在尾部使用 `Signed-off-by`、`Co-authored-by` 等标签。
@@ -129,6 +145,8 @@ Co-authored-by: Another Author <another.author@example.com>
 
 PR 进入 ready 状态后，我们会开始 review；在此之前，您仍可继续完善内容。
 
+如果 review 期间因其他 PR 合入而出现冲突，请在本地使用 `git rebase` 解决冲突，重新运行必要的测试，再使用 `git push --force-with-lease` 更新 PR。请避免通过 `git merge` 或 GitHub 网页冲突解决器引入 merge commit。
+
 ## 编译与使用问题
 
 如果您遇到的是 **编译失败、EMU 运行问题、环境配置问题或使用流程问题**，请使用 [`Problem` 模板](https://github.com/OpenXiangShan/XiangShan/issues/new?template=3-problem.yaml)。
@@ -142,7 +160,7 @@ PR 进入 ready 状态后，我们会开始 review；在此之前，您仍可继
 
 ## 其余疑问
 
-如果您有其他不属于上述类别的问题，欢迎使用 [`Other Question` 模板](https://github.com/OpenXiangShan/XiangShan/issues/new?template=4-other_question.yml)。
+如果您有其他不属于上述类别的问题，欢迎使用 [`Other Question` 模板](https://github.com/OpenXiangShan/XiangShan/issues/new?template=4-other_question.yaml)。
 
 ## AI 使用
 
@@ -160,6 +178,7 @@ PR 进入 ready 状态后，我们会开始 review；在此之前，您仍可继
   - `AGENT_NAME`：AI 工具/框架/agent 名称，如 Claude、Copilot。
   - `MODEL_VERSION`：AI 模型及版本，如 GPT-4、GPT-3.5。
   - `[TOOL]`：额外使用的工具（例如 MCP，skills），如未使用则留空。
-    - 上面的`[]`符号表示此项可选，不应该实际出现在 commit message 中。
-    - 注意，不应该包括 Agent 框架的内置功能或工具如 `exec_command`、`apply_patch` 或 `web_search` 等，也不应该包括构建工具链如 `make`、`mill`、`clang` 或 `verilator` 等。
+    - 方括号表示可选项，请在 commit message 中省略方括号。
+    - 仅列出额外使用的工具，省略 `exec_command`、`apply_patch`、`web_search` 等 Agent 内置工具，以及 `make`、`mill`、`clang`、`verilator` 等构建工具。
   - 例：`Assisted-by: Codex:GPT-6.1-Sol-xhigh github-mcp-server`。
+- AI 代理不得出现在 `Co-authored-by` 或 `Signed-off-by` 标签中。
