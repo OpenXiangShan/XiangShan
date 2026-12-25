@@ -144,6 +144,7 @@ class LoadPipeBundle(
   val rrBankConflictFastReplay = Option.when(param.hasS3PreProcess)(Bool())
   val rrBankConflictFastReplayGrant = Option.when(param.hasS3PreProcess)(Bool())
   val matchInvalid = Option.when(param.hasS3PreProcess)(Bool())
+  val ncRarViolation = Option.when(param.hasS3PreProcess)(Bool())
   val shouldWakeup = Option.when(param.hasS3PreProcess)(Bool())
   val shouldWriteback = Option.when(param.hasS3PreProcess)(Bool())
   val sqSbufferForwarded = Option.when(param.hasS3PreProcess)(Bool())

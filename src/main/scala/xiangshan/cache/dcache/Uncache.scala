@@ -389,6 +389,9 @@ class UncacheImp(outer: Uncache)extends LazyModuleImp(outer)
   io.lsq.idResp.bits.sid := RegEnable(e0_sid, e0_fire)
   io.lsq.idResp.bits.is2lq := RegEnable(!isStore(e0_req.cmd), e0_fire)
   io.lsq.idResp.bits.nc := RegEnable(e0_req.nc, e0_fire)
+  io.lsq.idResp.bits.robIdx := RegEnable(e0_req.robIdx, e0_fire)
+  io.lsq.idResp.bits.addr := RegEnable(e0_req.addr, e0_fire)
+  io.lsq.idResp.bits.mask := RegEnable(e0_req.mask, e0_fire)
 
   /******************************************************************
    * Uncache Req

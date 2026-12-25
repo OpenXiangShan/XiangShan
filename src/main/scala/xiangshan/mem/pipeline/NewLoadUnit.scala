@@ -517,6 +517,8 @@ class LoadUnitS1(param: ExeUnitParams)(
     val specialMode = Input(Bool())
     val lqHeadPtr = Input(new LqPtr)
 
+    val rarReserve = ValidIO(new RarReserveReq)
+
     // Tlb response
     val tlbResp = Flipped(DecoupledIO(new TlbResp(2))) // TODO: parameterize 2
     val tlbReqKill = Output(Bool())
@@ -773,6 +775,11 @@ class LoadUnitS1(param: ExeUnitParams)(
   io.uncacheForwardKill := kill
   io.mshrForwardKill := killDCache
   io.tldForwardKill := killDCache
+
+  io.rarReserve.valid := pipeIn.fire && !kill && !accessType.isPrefetch() && !in.isMMIOReplay()
+  io.rarReserve.bits.robIdx := robIdx
+  io.rarReserve.bits.lqIdx := uop.lqIdx
+  XSError(io.rarReserve.valid && !pipeOut.ready, "RAR: S1 reservation requires an unstalled load pipeline")
 
   io.dataPathMeta.valid := pipeIn.valid && !kill
   io.dataPathMeta.bits.bankOffset := paddr.take(DCacheVWordOffset)
@@ -1210,6 +1217,7 @@ class LoadUnitS2(param: ExeUnitParams)(
   stageInfo.rrBankConflictFastReplayGrant.get := io.rrBankConflictFastReplayGrant
   stageInfo.shouldFastReplay.get := in.shouldFastReplay.get || fastReplay && !exception
   stageInfo.matchInvalid.get := matchInvalid && troubleMaker
+  stageInfo.ncRarViolation.get := io.uncacheBypassResp.valid && io.uncacheBypassResp.bits.ncRarViolation
   stageInfo.shouldWakeup.get := shouldWakeup
   stageInfo.shouldWriteback.get := shouldWriteback
   stageInfo.sqSbufferForwarded.get := sqSbufferForwarded
@@ -1534,7 +1542,8 @@ class LoadUnitS3(param: ExeUnitParams)(
     */
   // RAR violation
   val rarResp = io.rarNukeQueryResp
-  val s3RarViolation = rarResp.valid && rarResp.bits.nuke && io.csrCtrl.ldldVioCheckEnable && !s3Exception
+  val s3RarViolation = rarResp.valid && (rarResp.bits.nuke || in.ncRarViolation.get) &&
+    io.csrCtrl.ldldVioCheckEnable && !s3Exception
   val rarViolation = s3RarViolation || s4HeadValid && s4HeadShouldRARViolation
   // vaddr / paddr mismatch in STLF
   val s3MatchInvalid = in.matchInvalid.get && !s3Exception
@@ -2201,6 +2210,7 @@ class NewLoadUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSMo
   s2.io.tldForwardResp := tldForwardRespMerged
   s2.io.uncacheBypassResp := io.uncacheBypass.s2Resp
   s2.io.staNukeQueryReq := io.staNukeQueryReq
+  io.rarNukeQuery.s1Reserve := s1.io.rarReserve
   io.rarNukeQuery.req <> s2.io.rarNukeQueryReq
   io.rawNukeQuery.req <> s2.io.rawNukeQueryReq
   io.prefetchTrainHintS2 := s2.io.prefetchTrain.valid

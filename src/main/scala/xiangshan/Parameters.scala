@@ -100,13 +100,13 @@ case class XSCoreParameters
   Vl_IDX: Int = 0,
   NRPhyRegs: Int = 192,
   VirtualLoadQueueSize: Int = 120,
-  LoadQueueRARSize: Int = 96,
+  LoadQueueRARSize: Int = 64,
   LoadQueueRAWSize: Int = 56, // NOTE: make sure that LoadQueueRAWSize is power of 2.
   RollbackGroupSize: Int = 8,
   LoadQueueReplaySize: Int = 36,
   LoadDependenceScoreBoardWidth: Int = 4,
   LoadUncacheBufferSize: Int = 16,
-  LoadQueueNWriteBanks: Int = 8, // NOTE: make sure that LoadQueueRARSize/LoadQueueRAWSize is divided by LoadQueueNWriteBanks
+  LoadQueueNWriteBanks: Int = 8, // LoadQueueRAWSize must be divisible by the number of write banks.
   StoreQueuePhysicalSize: Int = 64, // preferably a power of 2
   StoreQueueMultiple: Int = 2, // preferably a power of 2
   StoreQueueSnapshotInterval: Int = 1, // must a power of 2

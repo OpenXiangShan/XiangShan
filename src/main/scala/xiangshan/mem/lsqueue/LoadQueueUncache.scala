@@ -34,6 +34,7 @@ import xiangshan.cache._
 class UncacheEntry(entryIndex: Int)(implicit p: Parameters) extends XSModule
   with HasCircularQueuePtrHelper
   with HasLoadHelper
+  with HasUncacheBufferParameters
 {
   val io = IO(new Bundle() {
     /* control */
@@ -47,6 +48,8 @@ class UncacheEntry(entryIndex: Int)(implicit p: Parameters) extends XSModule
     val mmioSelect = Output(Bool())
     // slaveId
     val slaveId = ValidIO(UInt(UncacheBufferIndexWidth.W))
+    val ncRarMatch = Output(Bool())
+    val ncRarHit = Input(Bool())
 
     /* transaction */
     // from ldu
@@ -77,7 +80,8 @@ class UncacheEntry(entryIndex: Int)(implicit p: Parameters) extends XSModule
   val respAccept = RegInit(false.B)
 
   val writeback = Mux(req.nc, io.ncOut.fire, io.mmioOut.fire)
-  val slaveAck = req_valid && io.uncache.idResp.valid && io.uncache.idResp.bits.mid === entryIndex.U
+  val idResp = io.uncache.idResp
+  val slaveAck = req_valid && idResp.valid && idResp.bits.mid === entryIndex.U
 
   /**
     * Flush
@@ -106,7 +110,7 @@ class UncacheEntry(entryIndex: Int)(implicit p: Parameters) extends XSModule
     derr := false.B
   } .elsewhen(slaveAck) {
     slaveAccept := true.B
-    slaveId := io.uncache.idResp.bits.sid
+    slaveId := idResp.bits.sid
   } .elsewhen (writeback) {
     req_valid := false.B
     slaveAccept := false.B
@@ -178,7 +182,7 @@ class UncacheEntry(entryIndex: Int)(implicit p: Parameters) extends XSModule
   io.slaveId.valid := slaveAccept
   io.slaveId.bits := slaveId
 
-  /* uncahce req */
+  /* uncache req */
   io.uncache.req.valid     := uncacheState === s_req && !needFlush
   io.uncache.req.bits      := DontCare
   io.uncache.req.bits.cmd  := MemoryOpConstants.M_XRD
@@ -192,6 +196,18 @@ class UncacheEntry(entryIndex: Int)(implicit p: Parameters) extends XSModule
   io.uncache.req.bits.memBackTypeMM := req.memBackTypeMM
 
   io.uncache.resp.ready := true.B
+
+  // Compare each live load against the acknowledged load. A returned SID can be reused for another Get.
+  val load = io.uncache.req.bits
+  val query = idResp.bits
+  val differentGet = respAccept || slaveId =/= query.sid
+  val ncRarMatch = slaveAccept && req.nc && !needFlushReg && !needFlush && differentGet &&
+    load.robIdx.isAfterSlot(query.robIdx) && getBlockAddr(load.addr) === getBlockAddr(query.addr) &&
+    (load.mask & query.mask).orR
+
+  // Register matches before reduction. Only the acknowledged load records the result.
+  io.ncRarMatch := RegEnable(ncRarMatch, idResp.valid && query.nc)
+  val ncRarViolation = RegEnable(io.ncRarHit, RegNext(slaveAck && req.nc, false.B))
 
   /* uncache resp */
   when (io.uncache.resp.fire && !respAccept) {
@@ -222,6 +238,7 @@ class UncacheEntry(entryIndex: Int)(implicit p: Parameters) extends XSModule
     io.ncOut.bits.uop.exceptionVec(hardwareError) := derr
     io.ncOut.bits.data := uncacheData
     io.ncOut.bits.paddr := req.paddr
+    io.ncOut.bits.ncRarViolation := ncRarViolation
   }.otherwise{
     io.mmioOut.valid := (uncacheState === s_wait) // we will be flush in loadUnit s1, don't need to flush in s0.
     io.mmioOut.bits := DontCare
@@ -320,8 +337,6 @@ class LoadQueueUncache(implicit p: Parameters) extends XSModule
       e.io.req.valid := false.B
       e.io.req.bits := DontCare
       e.io.uncache.req.ready := false.B
-      e.io.uncache.idResp.valid := false.B
-      e.io.uncache.idResp.bits := DontCare
       e.io.uncache.resp.valid := false.B
       e.io.uncache.resp.bits := DontCare
       e.io.ncOut.ready := false.B
@@ -430,10 +445,7 @@ class LoadQueueUncache(implicit p: Parameters) extends XSModule
         e.io.uncache.req.ready := ncReqArb.io.in(i).ready
       }
 
-      // uncache idResp
-      when(i.U === io.uncache.idResp.bits.mid) {
-        e.io.uncache.idResp <> io.uncache.idResp
-      }
+      e.io.uncache.idResp := io.uncache.idResp
 
       // uncache resp
       when (e.io.slaveId.valid && e.io.slaveId.bits === io.uncache.resp.bits.id) {
@@ -452,6 +464,9 @@ class LoadQueueUncache(implicit p: Parameters) extends XSModule
 
   // uncache Request
   AddPipelineReg(uncacheReq, io.uncache.req, false.B)
+
+  val ncRarHit = ParallelORR(entries.map(_.io.ncRarMatch))
+  entries.foreach(_.io.ncRarHit := ncRarHit)
 
   // uncache Wakeup & Writeback
   val mmioWakeup = Wire(DecoupledIO(new LqPtr()))
@@ -541,6 +556,8 @@ class LoadQueueUncache(implicit p: Parameters) extends XSModule
     io.bypass(w).s2Resp.bits.data := RegEnable(Fill(VLEN / XLEN, s1RespData), s1RespValid)
     io.bypass(w).s2Resp.bits.nderr := RegEnable(s1RespNderr, s1RespValid)
     io.bypass(w).s2Resp.bits.derr := RegEnable(s1RespDerr, s1RespValid)
+    val s1NcViolation = RegNext(respNCMatch && respMatchNCOut.ncRarViolation)
+    io.bypass(w).s2Resp.bits.ncRarViolation := RegNext(s1NcViolation)
   }
 
   entries.zipWithIndex.foreach {
