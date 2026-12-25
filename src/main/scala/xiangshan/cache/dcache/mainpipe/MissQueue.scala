@@ -259,7 +259,8 @@ class MissReqPipeRegBundle(edge: TLEdgeOut)(implicit p: Parameters) extends DCac
   }
 
   def block_and_alias_match(releaseReq: MissQueueBlockReqBundle): Bool = {
-    reg_valid() && get_block(req.addr) === get_block(releaseReq.addr) && req.vaddrAlias === get_alias(releaseReq.vaddr)
+    reg_valid() && !req.isOffload && get_block(req.addr) === get_block(releaseReq.addr) &&
+      req.vaddrAlias === get_alias(releaseReq.vaddr)
   }
 
   def evict_set_match(evict_set: UInt): Bool = {
@@ -903,11 +904,14 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   io.main_pipe_req.bits.occupy_way := req.occupy_way
   io.main_pipe_req.bits.miss_fail_cause_evict_btot := evict_BtoT_way
 
-  io.probe.block := req_valid && w_grantfirst &&
+  when(offload) {
+    assert(!io.mem_acquire.valid && !io.mem_grant.valid && !io.mem_finish.valid && !io.main_pipe_req.valid)
+  }
+  io.probe.block := req_valid && !offload && w_grantfirst &&
     get_block_addr(req.addr) === get_block_addr(io.probe.req.bits.addr) &&
     req.vaddrAlias === get_alias(io.probe.req.bits.vaddr)
 
-  io.replace.block := req_valid &&
+  io.replace.block := req_valid && !offload &&
     get_block_addr(req.addr) === get_block_addr(io.replace.req.bits.addr) &&
     req.vaddrAlias === get_alias(io.replace.req.bits.vaddr)
 
