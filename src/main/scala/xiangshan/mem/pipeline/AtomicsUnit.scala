@@ -607,7 +607,7 @@ class AtomicsUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSMo
     val difftestFuOp = LSUOpType.formDifftestOpcode(uop.fuOpType)
 
     difftest.coreid := io.hartId
-    difftest.valid  := state === s_cache_resp_latch
+    difftest.valid  := state === s_cache_resp_latch && !atomicFault
     difftest.addr   := RegEnable(paddr, en)
     difftest.data   := RegEnable(io.dcache.req.bits.amo_data.asTypeOf(difftest.data), en)
     difftest.mask   := RegEnable(io.dcache.req.bits.amo_mask, en)
@@ -619,7 +619,7 @@ class AtomicsUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSMo
   if (env.EnableDifftest || env.AlwaysBasicDiff) {
     val difftest = DifftestModule(new DiffLrScEvent)
     difftest.coreid := io.hartId
-    difftest.valid := io.out.toRob.fire && state === s_finish && isSc
+    difftest.valid := io.out.toRob.fire && state === s_finish && isSc && scResultValid
     difftest.success := success
   }
 }
