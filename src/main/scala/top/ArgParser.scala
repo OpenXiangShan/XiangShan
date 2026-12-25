@@ -59,6 +59,7 @@ object ArgParser {
       |--imsic-bus-type <NONE|TL|AXI>
       |--dump-csr
       |--trace-rtl
+      |--trace-ext-difftest
       |""".stripMargin
 
   def getConfigByName(confString: String): Parameters = {
@@ -188,6 +189,10 @@ object ArgParser {
         case "--trace-rtl" :: tail =>
           nextOption(config.alter((site, here, up) => {
             case DebugOptionsKey => up(DebugOptionsKey).copy(TraceRTLMode = true)
+          }), tail)
+        case "--trace-ext-difftest" :: tail =>
+          nextOption(config.alter((site, here, up) => {
+            case DebugOptionsKey => up(DebugOptionsKey).copy(TraceExtDifftest = true)
           }), tail)
         case "--xstop-prefix" :: value :: tail =>
           nextOption(config.alter((site, here, up) => {
