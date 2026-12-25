@@ -185,6 +185,7 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
     // write-back queue
     val wb = DecoupledIO(new WritebackReq)
     val evict_done = Output(Valid(Bool()))
+    val evict_retry = Output(Bool())
     val wb_ready_dup = Vec(nDupWbReady, Input(Bool()))
     // hardware prefetch
     val prefetch_req = Flipped(Decoupled(new L1PrefetchReq()))
@@ -758,9 +759,19 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
     s3_tag_ce && !s3_tag_uec
   val s3_repair_probe_tag = offloadCaps.enabled.B && s3_req.probe && s3_tag_ce_recovery
   val miss_update_meta = s3_req.miss
-  val probe_update_meta = s3_req.probe && s3_tag_match && s3_coh =/= probe_new_coh
-  val s3_data_ce_recovery = s3_valid && s3_data_ecc_actionable && s3_data_ce &&
+  val evictAddress = get_block_addr(Cat(s3_tag, get_untag(s3_req.vaddr)))
+  val staleRepair = offloadCaps.enabled.B && s3_req.local_evict && !s3_tag_uec && Mux(
+    s3_req.local_evict_tag, !s3_tag_ce,
+    evictAddress =/= get_block_addr(s3_req.addr) || !(s3_data_ce || s3_data_uncorrectable.orR))
+  val deferRepair = s3_req.local_evict && s3_tag_match && !staleRepair &&
+    io.offload_line.valid && io.offload_line.bits === evictAddress
+  val skipEviction = deferRepair || staleRepair
+  val probe_update_meta = s3_req.probe && s3_tag_match && !skipEviction && s3_coh =/= probe_new_coh
+  val s3_data_ce_action = s3_valid && s3_data_ecc_actionable && s3_data_ce &&
     !s3_tag_uec && !s3_tag_ce_recovery && !s3_flag_error_wb.asUInt.orR
+  val s3_probe_corrected = offloadCaps.enabled.B && s3_data_ce_action && s3_req.probe && s3_tag_match
+  val s3_repair_probe_data = s3_probe_corrected && probe_new_coh.isValid()
+  val s3_data_ce_recovery = s3_data_ce_action && !s3_probe_corrected
   val s3_ecc_recovery = s3_tag_ce_recovery || s3_data_ce_recovery
   val s3_ecc_replay = s3_ecc_recovery && !s3_req.miss && !s3_req.probe &&
     (s3_req.source === STORE_SOURCE.U || s3_req.isAMO)
@@ -955,7 +966,7 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
   }
   val s3_amo_data_merged_reg = RegEnable(s3_amo_data_merged, do_amoalu)
   val miss_wb = s3_req.miss && s3_need_replacement && s3_coh.state =/= ClientStates.Nothing
-  val probe_wb = s3_req.probe && (!s3_req.local_evict || s3_coh.state =/= ClientStates.Nothing)
+  val probe_wb = s3_req.probe && !skipEviction && (!s3_req.local_evict || s3_coh.state =/= ClientStates.Nothing)
   val replace_wb = s3_req.replace
   val need_wb = (miss_wb || probe_wb || replace_wb) && !s3_amo_uec
 
@@ -1263,7 +1274,7 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
   io.misstrack_install.bits.way := s3_way_en
 
   // The registered s2 intent is released on the original s3 commit cycle.
-  io.misstrack_invalidate.valid := s3_misstrack_invalidate_intent
+  io.misstrack_invalidate.valid := s3_misstrack_invalidate_intent && !skipEviction
   io.misstrack_invalidate.bits.idx := s3_idx
   io.misstrack_invalidate.bits.way := s3_way_en
 
@@ -1318,10 +1329,11 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
         io.tag_write.ready
     ) && need_wb && !s3_ecc_recovery
 
-  io.wb.bits.addr := get_block_addr(Cat(s3_tag, get_untag(s3_req.vaddr)))
+  io.wb.bits.addr := evictAddress
   // WBQ owns the eviction once the request fires. The recovery entry can be
   // released at that point; waiting for its ReleaseAck unnecessarily serializes recovery.
   io.evict_done.valid := s3_normal_fire && s3_req.local_evict
+  io.evict_retry := io.evict_done.valid && deferRepair
   io.evict_done.bits := s3_req.local_evict_tag
   io.wb.bits.param := writeback_param
   io.wb.bits.voluntary := s3_req.miss || s3_req.replace || s3_req.local_evict
