@@ -980,9 +980,9 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
     s3_terminal_tag_uec && s3_req.isPrefetch
   val s3_amo_can_go = (s3_amo_hit && !s3_amo_uec &&
     (io.meta_write.ready || !amo_update_meta) && (io.data_write.ready || !update_data) &&
-    (s3_s_amoalu || !amo_wait_amoalu)) || s3_amo_uec || s3_sc_fail
+    (s3_s_amoalu || !amo_wait_amoalu)) || s3_amo_uec || (s3_sc_fail && !s3_req.miss)
   val s3_miss_can_go = s3_req.miss &&
-    (io.meta_write.ready || !amo_update_meta) &&
+    io.meta_write.ready &&
     (io.data_write.ready || !update_data) &&
     (s3_s_amoalu || !amo_wait_amoalu) &&
     io.tag_write.ready &&
@@ -1305,7 +1305,7 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
     s3_req.probe && (io.meta_write.ready || !probe_update_meta) ||
       // amo miss can go to wbq
       s3_req.miss &&
-        (io.meta_write.ready || !amo_update_meta) &&
+        io.meta_write.ready &&
         (io.data_write.ready || !update_data) &&
         (s3_s_amoalu || !amo_wait_amoalu) &&
         io.tag_write.ready
