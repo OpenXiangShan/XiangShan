@@ -40,3 +40,23 @@ case class AtomicOffloadCaps(amo: Boolean = false, lrsc: Boolean = false) {
     }
   }
 }
+
+object AtomicBeat extends MemoryOpConstants {
+  def exclusive(cmd: UInt): Bool = cmd === M_XLR || cmd === M_XSC || isAMOCAS(cmd)
+
+  def opcode(cmd: UInt): UInt = Mux(cmd === M_XLR, TLMessages.Get,
+    Mux(cmd === M_XSC, TLMessages.PutFullData,
+      Mux(isAMOArithmetic(cmd), TLMessages.ArithmeticData, TLMessages.LogicalData)))
+
+  def param(cmd: UInt): UInt = MuxLookup(cmd, Mux(isAMOCAS(cmd), TLAtomics.SWAP, 0.U))(Seq(
+    M_XA_ADD -> TLAtomics.ADD,
+    M_XA_MIN -> TLAtomics.MIN,
+    M_XA_MAX -> TLAtomics.MAX,
+    M_XA_MINU -> TLAtomics.MINU,
+    M_XA_MAXU -> TLAtomics.MAXU,
+    M_XA_XOR -> TLAtomics.XOR,
+    M_XA_OR -> TLAtomics.OR,
+    M_XA_AND -> TLAtomics.AND,
+    M_XA_SWAP -> TLAtomics.SWAP
+  ))
+}
