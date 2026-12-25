@@ -1673,6 +1673,13 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
   missQueue.io.evict_set := mainPipe.io.evict_set
   missQueue.io.btot_ways_for_set <> mainPipe.io.btot_ways_for_set
   missQueue.io.replace <> mainPipe.io.replace
+  mainPipe.io.offload_line := missQueue.io.offload_line
+  val issuingOffload = mainPipe.io.miss_req.valid && mainPipe.io.miss_req.bits.isOffload
+  ldu.foreach { load =>
+    load.io.offload_line.valid := missQueue.io.offload_line.valid || issuingOffload
+    load.io.offload_line.bits := Mux(missQueue.io.offload_line.valid,
+      missQueue.io.offload_line.bits, mainPipe.io.miss_req.bits.addr)
+  }
   missQueue.io.store_block <> mainPipe.io.store_block
   val probeArb = Wire(Decoupled(new TLBundleB(edge.bundle)))
   TLArbiter.lowest(edge, probeArb, buses.map(_.b):_*)
