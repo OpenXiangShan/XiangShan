@@ -1203,6 +1203,12 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
     table.io.lost.bits := Mux(s3_req.probe && !s3_req.local_evict, s3_req.addr, evictAddress)
     table.io.external := s3_probe_response && s3_req.externalInvalidate && probe_new_coh.state === Nothing &&
       !s3_data_error_wb && !s3_tag_error_wb && !s3_flag_error_wb.asUInt.orR
+    XSPerfAccumulate("act_local_amo", local && isAMO(s3_req.cmd))
+    XSPerfAccumulate("act_local_lr", local && s3_lr)
+    XSPerfAccumulate("act_local_sc", local && s3_sc)
+    XSPerfAccumulate("act_narrow_amo", remote && isAMO(remoteCmd))
+    XSPerfAccumulate("act_narrow_lr", remote && remoteCmd === M_XLR)
+    XSPerfAccumulate("act_narrow_sc", remote && remoteCmd === M_XSC)
   }
 
   io.atomic_resp.valid := atomic_replay_resp_valid || s3_atomic_replay || atomic_hit_resp_valid
