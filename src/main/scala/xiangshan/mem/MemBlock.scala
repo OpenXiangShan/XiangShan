@@ -383,6 +383,7 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
 
     // misc
     val dcacheError = Output(Valid(new RERIErrorInfo()))
+    val clearL2RS = Output(Bool())
     val uncacheError = Output(Valid(new RERIErrorInfo()))
     val debug_ls = new DebugLSIO
     val l2_hint = Input(Vec(numMemChannelsFromDcache, Valid(new L2ToL1Hint())))
@@ -494,6 +495,7 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   val csrCtrl = DelayN(io.ooo_to_mem.csrCtrl, 2)
   dcache.io.l2_pf_store_only := RegNext(io.ooo_to_mem.csrCtrl.pfCtrl.l2_pf_store_only, false.B)
   io.dcacheError := DelayN(dcache.io.error, 2)
+  io.clearL2RS := dcache.io.clearL2RS
   io.uncacheError := DelayN(uncache.io.reriError, 2)
   when(!csrCtrl.cacheErrorEnable){
     io.dcacheError.valid := false.B
