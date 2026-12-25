@@ -374,14 +374,14 @@ class L2TopWrapperInlined()(implicit p: Parameters) extends LazyModule
             "Oceanus L1 hint TxnID must identify an L1 MissQueue entry")
         }
 
-        val due = ShiftRegister(from.valid, 3, false.B, true.B)
-        val dueTxnId = ShiftRegister(from.bits.txnId, 3)
+        val due = ShiftRegister(from.valid, 2, false.B, true.B)
+        val dueTxnId = ShiftRegister(from.bits.txnId, 2)
         val secondBeatDue = RegNext(due, false.B)
         val secondBeatTxnId = RegEnable(dueTxnId, due)
         val dnDat = io.dcache_cchi(ch).dnDAT
         when (due) {
           assert(dnDat.fire && dnDat.bits.DataID === 0.U && dnDat.bits.TxnID === dueTxnId,
-            "Oceanus L1 hint must precede lower CompData by three cycles")
+            "Oceanus L1 hint must precede lower CompData by two cycles")
         }
         when (secondBeatDue) {
           assert(dnDat.fire && dnDat.bits.DataID === 1.U && dnDat.bits.TxnID === secondBeatTxnId,
