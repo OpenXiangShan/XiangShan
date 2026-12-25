@@ -1055,6 +1055,8 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
   // Channel 0 aliases for backward compatibility with existing non-channel-specific code
   val bus  = buses(0)
   val edge = edges(0)
+  val offloadCaps = outer.offloadCaps
+  offloadCaps.requireSupported(edges)
 
   require(bus.d.bits.data.getWidth == l1BusDataWidth, "DCache: tilelink width does not match")
 
