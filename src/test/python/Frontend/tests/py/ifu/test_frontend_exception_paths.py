@@ -8,11 +8,12 @@ from env.runtime.frontend_init import FrontendInitConfig, initialize_frontend
 
 from env.support import record_scenario, scenario_rng
 from tests.py.support.cfvec import iter_valid_cfvec_slots, read_cfvec_exception_bits
-from tests.py.support.dut_support import run_until
+from tests.py.support.dut_support import read_dut_signal, run_until
 from tests.py.support.icache_mainpipe import (
     initialize_cacheable_stream,
     register_mainpipe_observer,
 )
+from tests.py.support.translation_faults import _capture_cfvec_deliveries
 from tests.py.ifu.support import exception_entry
 
 
@@ -217,6 +218,56 @@ def test_cacheable_cross64_refill_fault_delivery(
     assert int(stats["corrupt_resp_count"]) == 1
     assert int(stats["denied_resp_count"]) == expected_denied
     assert env.monitor.exception_mark_count > 0
+    assert not env.monitor.get_errors()
+    assert not env.get_errors()
+    if fault_line == "second":
+        _check_refill_over_illegal_rvc(env, first_line, fault, expected_denied)
+
+
+def _check_refill_over_illegal_rvc(env, line, fault, expected_denied):
+    # Start a new fetch with an illegal halfword in the clean bank.
+    label = "cross64/second/illegal-rvc"
+    base_seed, seed, rng = scenario_rng(label)
+    pc = line + 0x36
+    latency = rng.randint(8, 20)
+    record_scenario(env, label, base_seed=base_seed, seed=seed, parameters={
+        "pc": pc, "latency": latency, "fault": fault, "fault_address": line + 64,
+    })
+    start = len(env.icache_agent.response_records)
+    env.load_program(bytes(2) + _ADDI_X0_X0_0.to_bytes(4, "little") * 128, pc)
+    env.icache_agent.configure(hit_latency=latency, miss_latency=latency, miss_rate=1.0, seed=seed)
+    env.icache_agent.inject_response_fault_at(line + 64, **fault)
+    env.initialize(reset_vector=pc, bare_mode=True)
+    env.monitor.clear()
+    env.monitor.set_expected_pc(pc)
+    conflicts = []
+
+    def observe(cycle, active):
+        def read(name):
+            return read_dut_signal(active, f"Frontend_top.Frontend.inner_ifu.{name}", required=True, wide=True)
+
+        if not (read("io_toIBuffer_valid") and read("io_toIBuffer_ready")):
+            return
+        if read("s2_fetchBlock_0_startVAddr_addr") << 1 == pc:
+            assert read("s2_icacheMeta_0_exception_value") == (3 if expected_denied else 5)
+            assert read("s2_rvcExceptionMask") & (1 << read("s2_alignShiftNum"))
+            conflicts.append(cycle)
+
+    env.register_pre_drive_cycle_observer(observe)
+    accepted = _capture_cfvec_deliveries(env, accepted_only=True)
+    assert run_until(env, lambda: bool(accepted), max_cycles=6000), env.icache_agent.get_stats()
+    assert len(conflicts) == 1, (conflicts, accepted)
+    first = accepted[0]
+    bit = _INSTRUCTION_ACCESS_FAULT_BIT if expected_denied else _HARDWARE_ERROR_BIT
+    assert first["pc"] == pc and first["exception_bits"] == (bit,), first
+    assert not first["cross_page"]
+    assert len(accepted) == 1, accepted
+    responses = env.icache_agent.get_stats()["response_records"][start:]
+    for address in (line, line + 64):
+        beats = [beat for beat in responses if beat["address"] == address]
+        assert {beat["beat_idx"] for beat in beats} == {0, 1}, beats
+        assert all(beat["corrupt"] == int(address != line) for beat in beats), beats
+        assert all(beat["denied"] == (expected_denied if address != line else 0) for beat in beats), beats
     assert not env.monitor.get_errors()
     assert not env.get_errors()
 

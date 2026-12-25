@@ -31,6 +31,7 @@ from tests.py.support.dut_support import (
     _wait_for_req_count,
     _wait_for_req_delta,
     _wait_for_resp_delta,
+    read_dut_signal,
     run_until,
 )
 from tests.py.support import uncache_scenarios as uncache
@@ -1187,127 +1188,101 @@ def test_nc_pending_backend_can_accept_fall_holds_then_releases_response(env):
 
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_nc_response_and_redirect_same_cycle_recover_on_cacheable_path(env):
-    """Flush an outstanding NC response and recover through a cacheable page."""
-    scenario_label = "stimulus"
-    base_seed, seed, rng = scenario_rng(scenario_label)
+    """Cancel both incoming and registered NC results, then check cacheable recovery."""
+    base_seed, seed, rng = scenario_rng("stimulus")
     uncache_latency = rng.randint(40, 64)
     icache_latency = rng.randint(4, 12)
-    entry = sv39_layout_entry(scenario_rng(f"{scenario_label}/pc")[2])
-    nc_expected, cacheable_pcs = prepare_sv39_dual_stream(env, entry)
-    cacheable_target = int(cacheable_pcs[0])
-    expected_instr = int(nc_expected[0][1])
-    expected_is_rvc = bool(nc_expected[0][2])
+    entry = sv39_layout_entry(scenario_rng("stimulus/pc")[2])
+    expected, cacheable_pcs = prepare_sv39_dual_stream(env, entry)
+    target = cacheable_pcs[0]
+    # Registered results: single-beat RVC, split RVI within a line, split RVI across lines.
+    offsets = [rng.choice((56, 58, 60)), rng.randrange(22, 55, 8), 62]
+    rng.shuffle(offsets)
     env.uncache_agent.configure(latency=uncache_latency, mmio_latency=uncache_latency)
-    env.icache_agent.configure(
-        hit_latency=icache_latency,
-        miss_latency=icache_latency,
-        miss_rate=0.0,
-        seed=seed,
-    )
-    record_scenario(
-        env,
-        scenario_label,
-        base_seed=base_seed,
-        seed=seed,
-        parameters={
-            "source_pc": entry.va,
-            "target_pc": cacheable_target,
-            "uncache_latency": uncache_latency,
-            "icache_latency": icache_latency,
-            "expected_path": "coincident_response_redirect_to_cacheable",
-        },
-    )
-    uncache._initialize_sv39_fetch(env, reset_vector=entry.va)
-    uncache._configure_exec_attrs_16k(env, base_addr=entry.pa & ~0x3FFF)
-    timing_samples = _register_nc_timing_observer(env)
-    uncache._force_redirect_to(env, entry.va)
+    env.icache_agent.configure(hit_latency=icache_latency, miss_latency=icache_latency, miss_rate=0.0, seed=seed)
+    timing = _register_nc_timing_observer(env)
+    accepted = translation_faults._capture_cfvec_deliveries(env, accepted_only=True)
+    results = []
 
-    assert uncache._wait_for_request_addr(
-        env, entry.pa, max_cycles=6000
-    ), env.uncache_agent.get_stats()
-    assert env.uncache_agent.pending
-    ready_cycle = int(env.uncache_agent.pending[0].ready_cycle)
-    redirect_delay = ready_cycle - int(env.current_cycle)
-    assert redirect_delay > 0
-    observations_before_redirect = len(env.monitor.observations)
-    env.backend_model.inject_redirect(
-        cacheable_target,
-        "ctrl_redirect",
-        delay_cycles=redirect_delay,
-    )
+    def observe(cycle, active):
+        def read(name):
+            return read_dut_signal(active, f"Frontend_top.Frontend.inner_ifu.{name}", required=True, wide=True)
 
-    assert _wait_for_resp_delta(env, env.uncache_agent, max_cycles=6000) > 0
-    # Both agents drive after the ready-cycle rising-edge callback. Step() is
-    # measured in half-cycles, so advance through the next rising edge where
-    # the DUT consumes the response and redirect together.
-    env.step(2)
-    coincident_inputs = [
-        sample
-        for sample in timing_samples
-        if sample["backend_redirect_drive"] == 1
-        and sample["tl_d_valid"] == 1
-    ]
-    coincident = [
-        sample
-        for sample in timing_samples
-        if sample["backend_redirect"] == 1
-        and sample["ifu_flush"] == 1
-        and sample["instr_uncache_resp_valid"] == 1
-        and sample["uncache_resp_valid"] == 0
-    ]
-    timing_window = [
-        {
-            key: sample[key]
-            for key in (
-                "cycle",
-                "backend_redirect",
-                "ifu_flush",
-                "uncache_resp_valid",
-                "instr_uncache_resp_valid",
-                "uncache_state",
-                "nc_pending",
-            )
-        }
-        for sample in timing_samples
-        if ready_cycle - 2 <= sample["cycle"] <= ready_cycle + 2
-    ]
-    assert coincident_inputs, {
-        "ready_cycle": ready_cycle,
-        "redirect_delay": redirect_delay,
-        "timing_window": timing_window,
-    }
-    assert coincident, {
-        "ready_cycle": ready_cycle,
-        "redirect_delay": redirect_delay,
-        "timing_window": timing_window,
-    }
-    assert _wait_for_req_delta(env, env.icache_agent, max_cycles=6000) > 0
-    assert any(
-        sample["backend_redirect"] == 1 and sample["ifu_flush"] == 1
-        for sample in timing_samples
-    ), timing_samples[-64:]
-    assert not any(
-        sample["uncache_resp_valid"] == 1 for sample in timing_samples
-    ), timing_samples[-64:]
-    assert uncache._wait_for_observed_pc(env, cacheable_target, max_cycles=12000), {
-        "cacheable_target": hex(cacheable_target),
-        "icache": env.icache_agent.get_stats(),
-        "uncache": env.uncache_agent.get_stats(),
-        "observed": [hex(int(obs.pc)) for obs in env.monitor.observations[-16:]],
-    }
+        if read("uncacheUnit.io_resp_valid"):
+            assert not read("uncacheUnit.io_resp_bits_needResend")
+            assert read("s2_flush") and not read("io_toIBuffer_valid")
+            assert not read("io_toFtq_wbRedirect_valid")
+            results.append((cycle, read("s2_fetchBlock_0_startVAddr_addr") << 1, read("s2_uncacheData")))
 
-    observed = next(
-        obs for obs in env.monitor.observations if int(obs.pc) == cacheable_target
-    )
-    assert int(observed.instr) == expected_instr
-    assert bool(observed.is_rvc) is expected_is_rvc
-    assert not any(
-        int(obs.pc) == entry.va
-        for obs in env.monitor.observations[observations_before_redirect:]
-    )
-    assert int(env.uncache_agent.get_stats().get("resp_count", 0)) > 0
-    assert int(env.icache_agent.get_stats().get("req_count", 0)) > 0
-    assert not env.monitor.get_errors()
+    env.register_pre_drive_cycle_observer(observe)
+    for ordinal, offset in enumerate([0, *offsets]):
+        registered = offset != 0
+        split = offset % 8 == 6
+        pc = entry.va + offset
+        instr = uncache._CNOP
+        if split:
+            # A dropped second beat would otherwise leave an indistinguishable zero high half.
+            instr = (rng.randint(1, 2047) << 20) | uncache._ADDI_X0_X0_0
+            env.memory.write_u32(entry.pa + offset, instr)
+        record_scenario(
+            env, "stimulus", base_seed=base_seed, seed=seed, ordinal=ordinal,
+            parameters={
+                "source_pc": pc, "target_pc": target, "instr": instr,
+                "uncache_latency": uncache_latency, "icache_latency": icache_latency,
+                "redirect_delay_from_d": int(registered),
+                "expected_path": "registered_result_cancel" if registered else "coincident_response_redirect_to_cacheable",
+            },
+        )
+        # Fetch from reset_vector directly; there is no live redirect source before the first request.
+        uncache._initialize_sv39_fetch(env, reset_vector=pc)
+        uncache._configure_exec_attrs_16k(env, base_addr=entry.pa & ~0x3FFF)
+        timing.clear()
+        accepted.clear()
+        results.clear()
+        agent = env.uncache_agent
+        req_start, resp_start = agent.req_count, agent.resp_count
+        beats = [entry.pa + (offset & ~7)]
+        if split:
+            beats.append(beats[0] + 8)
+        assert run_until(env, lambda: agent.req_count >= req_start + len(beats), max_cycles=6000), agent.get_stats()
+        assert agent.request_addrs[req_start:] == beats
+        assert len(agent.pending) == 1, agent.pending
+        delay = int(agent.pending[0].ready_cycle) + int(registered) - int(env.current_cycle)
+        assert delay > 0
+        env.backend_model.inject_redirect(target, "ctrl_redirect", delay_cycles=delay)
+        assert _wait_for_resp_delta(env, agent, max_cycles=6000) > 0
+        env.step(2 + int(registered))
+
+        # InstrUncacheImp ties D.ready high. Sample D.valid and redirect
+        # before either agent drives the next cycle, independent of ready_cycle.
+        transfers = [s["cycle"] for s in timing if s["tl_d_valid"]]
+        assert len(transfers) == len(beats), transfers
+        redirect_cycle = transfers[-1] + int(registered)
+        window = {s["cycle"]: s for s in timing[-5:]}
+        assert window[redirect_cycle]["backend_redirect_drive"], window
+        assert window[transfers[-1] + 1]["instr_uncache_resp_valid"], window
+        flush = window[redirect_cycle + 1]
+        assert flush["backend_redirect"] and flush["ifu_flush"], window
+        assert flush["uncache_resp_valid"] == int(registered), window
+        assert _wait_for_req_delta(env, env.icache_agent, max_cycles=6000) > 0, (window, env.ptw_agent.get_stats())
+        assert run_until(env, lambda: bool(accepted), max_cycles=12000), (window, env.monitor.observations[-4:])
+        assert agent.response_addrs[resp_start:] == beats
+        if registered:
+            assert len(results) == 1, results
+            cycle, result_pc, data = results[0]
+            assert (cycle, result_pc) == (redirect_cycle + 1, pc), results
+            assert data & (0xFFFFFFFF if split else 0xFFFF) == instr, results
+        else:
+            assert not results and not any(s["uncache_resp_valid"] for s in timing), timing[-16:]
+        first = accepted[0]
+        assert (first["pc"], first["instr"], first["is_rvc"]) == (target, *expected[0][1:]), first
+        assert not first["exception_bits"] and all(item["pc"] != pc for item in accepted)
+        assert uncache._wait_for_observed_pc(env, target, max_cycles=12000)
+        observed = next(obs for obs in env.monitor.observations if int(obs.pc) == target)
+        assert (int(observed.instr), bool(observed.is_rvc)) == expected[0][1:]
+        assert not any(int(obs.pc) == pc for obs in env.monitor.observations)
+        assert not env.monitor.get_errors()
+        assert not env.get_errors()
 
 
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
