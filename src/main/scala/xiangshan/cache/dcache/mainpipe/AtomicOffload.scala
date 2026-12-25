@@ -137,4 +137,16 @@ class AtomicOffloadCodec(link: TLBundleParameters)(implicit p: Parameters) exten
   io.channel := selectChannel(packet.address, packet.source)
   io.request.valid := io.entry.valid && !io.sent
   io.request.bits := packet
+  val waiting = io.entry.valid && io.sent && !io.received
+  val sc = cmd === M_XSC
+  val expected = Mux(sc, TLMessages.AccessAck, TLMessages.AccessAckData)
+  for ((port, channel) <- io.ack.zipWithIndex) {
+    val matches = io.channel === channel.U && port.bits.source === packet.source &&
+      port.bits.opcode === expected && port.bits.size === packet.size && port.bits.param === 0.U
+    port.ready := waiting && matches
+    when(port.valid) { assert(matches && (waiting || io.request.fire)) }
+  }
+  val accepted = VecInit(io.ack.map(_.fire))
+  assert(PopCount(accepted) <= 1.U)
+  val reply = Mux1H(accepted, io.ack.map(_.bits))
 }
