@@ -31,9 +31,13 @@ class MicroBtbReplacer(implicit p: Parameters) extends MicroBtbModule {
     val victim: UInt = Output(UInt(log2Up(NumEntries).W))
 
     val perf: ReplacerPerfInfo = Output(new ReplacerPerfInfo)
+
+    val contextFlush: Option[Bool] = Option.when(HasBpuFlush)(Input(Bool()))
   }
 
   val io: MicroBtbReplacerIO = IO(new MicroBtbReplacerIO)
+
+  private val contextFlush = if (HasBpuFlush) io.contextFlush.get else false.B
 
   private val replacer = ReplacementPolicy.fromString(Replacer, NumEntries)
 
@@ -46,7 +50,23 @@ class MicroBtbReplacer(implicit p: Parameters) extends MicroBtbModule {
   io.victim := Mux(notUseful, notUsefulIdx, replacer.way)
 
   // touch Plru
-  replacer.access(Seq(io.predTouch, io.trainTouch))
+  if (HasBpuFlush) {
+    // ascending access to every way: the result is independent of prior history for any policy
+    val flushTouches = (0 until NumEntries).map { i =>
+      val v = Wire(Valid(UInt(log2Up(NumEntries).W)))
+      v.valid := true.B
+      v.bits  := i.U
+      v
+    }
+
+    when(contextFlush) {
+      replacer.access(flushTouches)
+    }.otherwise {
+      replacer.access(Seq(io.predTouch, io.trainTouch))
+    }
+  } else {
+    replacer.access(Seq(io.predTouch, io.trainTouch))
+  }
 
   /* *** perf *** */
   io.perf.replaceNotUseful := notUseful

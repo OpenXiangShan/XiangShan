@@ -612,6 +612,19 @@ class CVMTestConfig(n: Int = 1) extends Config(
     ++ new DefaultConfig(n)
 ) with DeprecatedConfigWarning
 
+// BPU flush hardware compiled in, BPU_FLUSH_EN is hardwired to 1 after reset
+class BPUFlushCompile extends Config((site, here, up) => {
+  case XSTileKey => up(XSTileKey).map(_.copy(
+    HasBpuFlush = true,
+    HasBpuFlushDefault = true
+  ))
+})
+
+class BPUFlushConfig(n: Int = 1) extends Config(
+  new BPUFlushCompile
+    ++ new DefaultConfig(n)
+) with DeprecatedConfigWarning
+
 class XSNoCTopConfig(n: Int = 1) extends Config(
   (new DefaultConfig(n)).alter((site, here, up) => {
     case SoCParamsKey => up(SoCParamsKey).copy(UseXSNoCTop = true)

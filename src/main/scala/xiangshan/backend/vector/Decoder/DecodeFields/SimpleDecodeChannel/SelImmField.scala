@@ -36,6 +36,7 @@ object SelImmField extends DecodeField[InstPattern, ValidIO[UInt]] {
           case _: CboInstPattern => DecodeSelImm.S
           case FenceInstPattern() => null
           case FenceiInstPattern() => null
+          case FencetimeInstPattern() => DecodeSelImm.I
           case CustomTrapPattern() => null
         }
         case intS: IntSTypePattern => intS match {

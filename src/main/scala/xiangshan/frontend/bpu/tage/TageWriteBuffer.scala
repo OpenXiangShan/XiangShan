@@ -36,6 +36,8 @@ class TageWriteBuffer(numEntries: Int)(implicit p: Parameters, info: TageTableIn
     val resetUseful: Bool = Input(Bool())
 
     val overwrite: Bool = Output(Bool())
+
+    val contextFlush: Option[Bool] = Option.when(HasBpuFlush)(Input(Bool()))
   }
   val io: TageWriteBufferIO = IO(new TageWriteBufferIO)
 
@@ -176,6 +178,16 @@ class TageWriteBuffer(numEntries: Int)(implicit p: Parameters, info: TageTableIn
   usefulValid := nextUsefulValid
   entryDirty  := nextEntryDirty
   usefulDirty := nextUsefulDirty
+
+  if (HasBpuFlush) {
+    when(io.contextFlush.get) {
+      valid       := 0.U.asTypeOf(valid)
+      entryValid  := 0.U.asTypeOf(entryValid)
+      usefulValid := 0.U.asTypeOf(usefulValid)
+      entryDirty  := 0.U.asTypeOf(entryDirty)
+      usefulDirty := 0.U.asTypeOf(usefulDirty)
+    }
+  }
 
   io.overwrite := writeValid && full && !hit && !(io.drain.fire && victim === drainIdx)
 

@@ -41,18 +41,20 @@ import xiangshan.XSModule
  * used to update the entry's wayMask and wayData when hit the same entry
  * @param hasFlush Whether the write buffer has a flush signal, used to reset the write buffer
  * @param hasInvalidate Whether external SRAM writes can invalidate clean shadows by set index
+ * @param hasContextFlush Whether the write buffer has a context flush signal
  * @param nameSuffix Suffix of name, used for clearer logging
 */
 class WriteBuffer[T <: WriteReqBundle](
-    gen:           T,
-    numEntries:    Int = 1,
-    numPorts:      Int = 1,
-    numWays:       Int = 1,
-    hasCnt:        Boolean = false,
-    hasWayMask:    Boolean = false,
-    hasFlush:      Boolean = false,
-    hasInvalidate: Boolean = false,
-    nameSuffix:    String = ""
+    gen:            T,
+    numEntries:     Int = 1,
+    numPorts:       Int = 1,
+    numWays:        Int = 1,
+    hasCnt:         Boolean = false,
+    hasWayMask:     Boolean = false,
+    hasFlush:       Boolean = false,
+    hasInvalidate:  Boolean = false,
+    hasContextFlush: Boolean = false,
+    nameSuffix:     String = ""
 )(implicit p: Parameters) extends XSModule {
   require(numEntries >= 0)
   require(numPorts >= 1)
@@ -66,6 +68,7 @@ class WriteBuffer[T <: WriteReqBundle](
     val takenMask:  Option[Vec[Bool]]     = Option.when(hasCnt)(Vec(numPorts, Input(Bool())))
     val flush:      Option[Bool]          = Option.when(hasFlush)(Input(Bool()))
     val invalidate: Option[ValidIO[UInt]] = Option.when(hasInvalidate)(Flipped(Valid(UInt(gen.setIdx.getWidth.W))))
+    val contextFlush: Option[Bool]        = Option.when(hasContextFlush)(Input(Bool()))
   }
   val io: WriteBufferIO = IO(new WriteBufferIO)
 
@@ -73,6 +76,7 @@ class WriteBuffer[T <: WriteReqBundle](
 
   // clean write buffer when flush is true
   private val flush = io.flush.getOrElse(false.B)
+  private val contextFlush = if (hasContextFlush) io.contextFlush.get else false.B
 
   private def mergeSameWay(entry: T, writeGen: T): T = {
     val merged = WireInit(entry)
@@ -295,10 +299,25 @@ class WriteBuffer[T <: WriteReqBundle](
     }
     replacerWay(nRows) := replacer.way
     replacer.access(touchWays)
-    when(flush) {
-      // Discard all pending SRAM writes while retaining the shadow entries.
-      for (i <- 0 until numEntries) {
-        nextDirty(nRows)(i) := false.B
+    if (hasContextFlush) {
+      // flush discards pending SRAM writes (shadow entries retained);
+      // contextFlush additionally invalidates shadow entries since SRAM is cleared.
+      when(flush || contextFlush) {
+        for (i <- 0 until numEntries) {
+          nextDirty(nRows)(i) := false.B
+        }
+      }
+      when(contextFlush) {
+        for (i <- 0 until numEntries) {
+          nextShadowValid(nRows)(i) := false.B
+        }
+      }
+    } else {
+      when(flush) {
+        // Discard all pending SRAM writes while retaining the shadow entries.
+        for (i <- 0 until numEntries) {
+          nextDirty(nRows)(i) := false.B
+        }
       }
     }
     XSPerfAccumulate(f"${namePrefix}_port${nRows}_is_full", writePortValid(nRows) && fullVec(nRows))

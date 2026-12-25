@@ -607,7 +607,9 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
     }
     // Todo: move these shit in decode stage
     // dirty code for fence. The lsrc is passed by imm.
-    when (io.out(i).bits.fuType === FuType.fence.U) {
+    // FENCE.TIME / FENCE.HPD carry flush flags in imm, do not overwrite
+    when (io.out(i).bits.fuType === FuType.fence.U &&
+          (if (HasBpuFlush) io.out(i).bits.fuOpType =/= FenceOpType.fencetime else true.B)) {
       io.out(i).bits.imm := Cat(io.in(i).bits.lsrc(1), io.in(i).bits.lsrc(0))
     }
 

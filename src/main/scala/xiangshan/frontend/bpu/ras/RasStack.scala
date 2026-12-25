@@ -61,6 +61,8 @@ class RasStack(implicit p: Parameters) extends RasModule
 
     val specNearOverflow: Bool     = Output(Bool())
     val debug:            RasDebug = new RasDebug
+
+    val contextFlush: Option[Bool] = Option.when(HasBpuFlush)(Input(Bool()))
   }
   val io: RasStackIO = IO(new RasStackIO)
 
@@ -417,6 +419,21 @@ class RasStack(implicit p: Parameters) extends RasModule
     specNearOverflowed := true.B
   }.otherwise {
     specNearOverflowed := false.B
+  }
+
+  if (HasBpuFlush) {
+    when(io.contextFlush.get) {
+      commitStack.foreach(_ := RasEntry(GuardedPcInit(0.U(GuardedVAddrBits.W)), 0.U))
+      specQueue.foreach(_ := RasEntry(GuardedPcInit(0.U(GuardedVAddrBits.W)), 0.U))
+      specNos.foreach(_ := RasPtr(false.B, 0.U))
+      nsp       := 0.U
+      ssp       := 0.U
+      sctr      := 0.U
+      tosr      := RasPtr(true.B, (SpecQueueSize - 1).U)
+      tosw      := RasPtr(false.B, 0.U)
+      bos       := RasPtr(false.B, 0.U)
+      timingTop := 0.U.asTypeOf(new RasEntry)
+    }
   }
 
   io.specNearOverflow := specNearOverflowed

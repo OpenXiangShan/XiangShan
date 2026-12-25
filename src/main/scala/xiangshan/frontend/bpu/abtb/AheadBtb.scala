@@ -51,7 +51,17 @@ class AheadBtb(implicit p: Parameters) extends BasePredictor with Helpers {
   private val banks     = Seq.tabulate(NumBanks)(i => Module(new AheadBtbBank(i)))
   private val replacers = Seq.fill(NumBanks)(Module(new AheadBtbReplacer))
 
+  private val contextFlush = if (HasBpuFlush) io.contextFlush.get else false.B
+
+  if (HasBpuFlush) {
+    banks.foreach(_.io.contextFlush.get := io.contextFlush.get)
+    replacers.foreach(_.io.contextFlush.get := io.contextFlush.get)
+  }
+
   io.sramResetDone := banks.map(_.io.sramResetDone).reduce(_ && _)
+  if (HasBpuFlush) {
+    io.resetDone.get := io.sramResetDone && !contextFlush
+  }
 
   io.trainReady := true.B
 
@@ -335,6 +345,16 @@ class AheadBtb(implicit p: Parameters) extends BasePredictor with Helpers {
     cleanMultiHitValid := true.B
   }.elsewhen(cleanMultiHitApplied.asUInt.orR) {
     cleanMultiHitValid := false.B
+  }
+
+  if (HasBpuFlush) {
+    when(contextFlush) {
+      s1_bankMask           := 0.U
+      s2_state              := 0.U.asTypeOf(new PipelineState)
+      bpuS3ReplayState.bits := 0.U.asTypeOf(new PipelineState)
+      t2_fire               := false.B
+      cleanMultiHitValid    := false.B
+    }
   }
 
   banks.zipWithIndex.foreach { case (b, i) =>

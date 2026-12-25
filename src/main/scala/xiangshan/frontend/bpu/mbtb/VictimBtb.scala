@@ -76,8 +76,12 @@ class VictimBtb(implicit p: Parameters) extends MainBtbModule with Helpers {
     val read:       Read       = new Read
     val snapshot:   Snapshot   = new Snapshot
     val trainEntry: TrainEntry = new TrainEntry
+
+    val contextFlush: Option[Bool] = Option.when(HasBpuFlush)(Input(Bool()))
   }
   val io: VictimBtbIO = IO(new VictimBtbIO)
+
+  private val contextFlush = if (HasBpuFlush) io.contextFlush.get else false.B
 
   private val read       = io.read
   private val snapshot   = io.snapshot
@@ -88,6 +92,9 @@ class VictimBtb(implicit p: Parameters) extends MainBtbModule with Helpers {
 
   private val replacer = Module(new VictimBtbReplacer)
   replacer.io.valids := VecInit(entries.map(_.entry.valid))
+  if (HasBpuFlush) {
+    replacer.io.contextFlush.get := contextFlush
+  }
 
   private val s1_readRawHitMask    = getVictimBtbRawHitMask(entries, read.req.startPc)
   private val s1_readAlignedOffset = getAlignedInstOffset(read.req.startPc)
@@ -127,6 +134,13 @@ class VictimBtb(implicit p: Parameters) extends MainBtbModule with Helpers {
   private val s2_selectOH    = RegEnable(s1_selectOH, s1_fire)
   private val s2_selectEntry = RegEnable(s1_selectEntry, s1_fire)
   private val s2_prediction  = RegEnable(s1_prediction, s1_fire)
+  if (HasBpuFlush) {
+    when(contextFlush) {
+      s2_selectOH    := 0.U.asTypeOf(s2_selectOH)
+      s2_selectEntry := 0.U.asTypeOf(s2_selectEntry)
+      s2_prediction  := 0.U.asTypeOf(s2_prediction)
+    }
+  }
 
   read.resp.s2_prediction     := s2_prediction
   read.resp.s2_meta.rawHit    := s2_selectOH.orR
@@ -236,4 +250,9 @@ class VictimBtb(implicit p: Parameters) extends MainBtbModule with Helpers {
     }
   }
 
+  if (HasBpuFlush) {
+    when(contextFlush) {
+      entries.foreach(_ := 0.U.asTypeOf(new VictimBtbEntry))
+    }
+  }
 }

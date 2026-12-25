@@ -76,9 +76,13 @@ class IttageTable(
     val update:    Update      = Input(new Update)
 
     val sramResetDone: Bool = Output(Bool())
+
+    val contextFlush: Option[Bool] = Option.when(HasBpuFlush)(Input(Bool()))
   }
 
   val io: IttageTableIO = IO(new IttageTableIO)
+
+  private val contextFlush = if (HasBpuFlush) io.contextFlush.get else false.B
 
   // Banked organization: split rows evenly across banks to allow predict/read and update on different banks.
   private val foldedWidth = if (NumSetsPerBank >= TableSramSize) NumSetsPerBank / TableSramSize else 1
@@ -156,6 +160,7 @@ class IttageTable(
       set = NumSetsPerBank,
       width = foldedWidth,
       shouldReset = true,
+      extraReset = HasBpuFlush,
       holdRead = false, // Prediction s2 and training t1 consume responses without stalling.
       singlePort = true,
       useBitmask = true,
@@ -164,6 +169,9 @@ class IttageTable(
       hasSramCtl = hasSramCtl,
       suffix = Option(s"bpu_ittage_bank$bankIdx")
     )).suggestName(s"ittage_table_bank$bankIdx")
+  }
+  if (HasBpuFlush) {
+    tables.foreach(_.extra_reset.get := io.contextFlush.get)
   }
 
   io.sramResetDone := tables.map(_.io.resetDone).reduce(_ && _)
@@ -225,8 +233,12 @@ class IttageTable(
       numEntries = TableWriteBufferSize,
       numPorts = 1,
       nameSuffix = s"ittageTable${tableIdx}_bank$bankIdx",
-      hasInvalidate = true
+      hasInvalidate = true,
+      hasContextFlush = HasBpuFlush
     )).suggestName(s"ittage_write_buffer_bank$bankIdx")
+  }
+  if (HasBpuFlush) {
+    writeBuffers.foreach(_.io.contextFlush.get := io.contextFlush.get)
   }
 
   // write to per-bank write buffers
@@ -252,6 +264,12 @@ class IttageTable(
       usefulResetActive := true.B
     }.elsewhen(usefulResetFinish) {
       usefulResetActive := false.B
+    }
+    if (HasBpuFlush) {
+      when(contextFlush) {
+        usefulResetActive := false.B
+        usefulResetSet    := 0.U
+      }
     }
 
     val writeValid = !bank.io.r.req.valid && bufferRead.valid

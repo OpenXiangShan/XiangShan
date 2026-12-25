@@ -56,6 +56,7 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
     val toFtq:       BpuToFtqIO = new BpuToFtqIO
 
     val topdownOverride: Valid[TopdownOverrideBundle] = Flipped(Valid(new TopdownOverrideBundle))
+    val flush: Option[Bool] = Option.when(HasBpuFlush)(Input(Bool()))
   }
 
   val io: BpuIO = IO(new BpuIO)
@@ -100,16 +101,19 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
     else
       csrCtrl
 
+  // high from s_waiting to the end of s_flushing; driven by BpuFlushCtrl below
+  private val flushStall: Bool = if (HasBpuFlush) Wire(Bool()) else false.B
+
   fallThrough.io.enable := true.B // fallThrough is always enabled
-  utage.io.enable       := ctrl.abtbEnable
-  uras.io.enable        := ctrl.rasEnable && ctrl.mbtbEnable
-  ubtb.io.enable        := ctrl.ubtbEnable
-  abtb.io.enable        := ctrl.abtbEnable
-  mbtb.io.enable        := ctrl.mbtbEnable
-  tage.io.enable        := ctrl.tageEnable && ctrl.mbtbEnable
-  sc.io.enable          := ctrl.scEnable && ctrl.mbtbEnable
-  ittage.io.enable      := ctrl.ittageEnable && ctrl.mbtbEnable
-  ras.io.enable         := ctrl.rasEnable && ctrl.mbtbEnable
+  utage.io.enable       := ctrl.abtbEnable && !flushStall
+  uras.io.enable        := ctrl.rasEnable && ctrl.mbtbEnable && !flushStall
+  ubtb.io.enable        := ctrl.ubtbEnable && !flushStall
+  abtb.io.enable        := ctrl.abtbEnable && !flushStall
+  mbtb.io.enable        := ctrl.mbtbEnable && !flushStall
+  tage.io.enable        := ctrl.tageEnable && ctrl.mbtbEnable && !flushStall
+  sc.io.enable          := ctrl.scEnable && ctrl.mbtbEnable && !flushStall
+  ittage.io.enable      := ctrl.ittageEnable && ctrl.mbtbEnable && !flushStall
+  ras.io.enable         := ctrl.rasEnable && ctrl.mbtbEnable && !flushStall
   // For some reason s0 stalled, usually FTQ Full
   private val s0_stall = Wire(Bool())
 
@@ -149,6 +153,14 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
       predictions.head.bits  := firstBlock
       predictions.tail.foreach(_ := 0.U.asTypeOf(predictions.head))
   }
+
+  // flush tag: request issued while flushStall, carried down the pipeline
+  private val s1_flushTag: Bool = if (HasBpuFlush) RegEnable(flushStall, false.B, s0_fire) else false.B
+  private val s2_flushTag: Bool = if (HasBpuFlush) RegEnable(s1_flushTag, false.B, s1_fire) else false.B
+  private val s3_flushTag: Bool = if (HasBpuFlush) RegEnable(s2_flushTag, false.B, s2_fire) else false.B
+  private val s1_forceFt:  Bool = flushStall || s1_flushTag
+  private val s2_forceFt:  Bool = flushStall || s2_flushTag
+  private val s3_forceFt:  Bool = flushStall || s3_flushTag
 
   private val debug_bpId = RegInit(0.U(XLEN.W))
 
@@ -213,6 +225,55 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   }
 
   io.fromFtq.train.ready := predictors.map(_.io.trainReady).reduce(_ && _)
+
+  /* *** BPU context flush *** */
+  if (HasBpuFlush) {
+    // fails at elaboration on an unknown predictor type
+    def getSubFlushEnable(p: BasePredictor): Bool = p match {
+      case _: MicroBtb => ctrl.ubtbFlushEnable.get
+      case _: AheadBtb => ctrl.abtbFlushEnable.get
+      case _: MainBtb  => ctrl.mbtbFlushEnable.get
+      case _: Tage     => ctrl.tageFlushEnable.get
+      case _: Sc       => ctrl.scFlushEnable.get
+      case _: Ittage   => ctrl.ittageFlushEnable.get
+      case _: Ras      => ctrl.rasFlushEnable.get
+      case _: FallThroughPredictor => true.B
+      case _: MicroTage            => true.B
+      case _: MicroRas             => true.B
+      case other => throw new IllegalArgumentException(
+          s"missing BPU flush-mask mapping for ${other.getClass.getName}"
+        )
+    }
+
+    val bpuFlushMinWindow = 256
+    val fc                = Module(new BpuFlushCtrl(predictors.length, bpuFlushMinWindow))
+    fc.io.flush      := io.flush.get
+    fc.io.redirectEn := io.fromFtq.redirect.valid
+    fc.io.bpuFlushEn := ctrl.bpuFlushEn.get
+    flushStall       := fc.io.stall
+
+    // flush mask in predictors order
+    val currentFlushMask = VecInit(predictors.map(p => getSubFlushEnable(p))).asUInt
+    fc.io.flushMask := currentFlushMask
+
+    // wait only for predictors selected by the latched mask
+    val predictorsDone = predictors.zipWithIndex.map { case (p, i) =>
+      !fc.io.activeFlushMask(i) || p.io.resetDone.get
+    }.reduce(_ && _)
+    // PHR and CommonHR are always included
+    fc.io.resetDone := predictorsDone && phr.io.resetDone.get && commonHR.io.resetDone.get
+
+    predictors.zipWithIndex.foreach { case (p, i) =>
+      p.io.contextFlush.get := fc.io.contextFlush && fc.io.activeFlushMask(i)
+      p.io.bpuFlushing.get  := fc.io.bpuFlushing && fc.io.activeFlushMask(i)
+    }
+
+    // PHR and CommonHR are not masked
+    phr.io.contextFlush.get      := fc.io.contextFlush
+    phr.io.bpuFlushing.get       := fc.io.bpuFlushing
+    commonHR.io.contextFlush.get := fc.io.contextFlush
+    commonHR.io.bpuFlushing.get  := fc.io.bpuFlushing
+  }
 
   /* *** predictor specific inputs *** */
   abtb.io.normalPathHist := phr.io.oldFoldedPhr
@@ -344,6 +405,9 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
     Mux(s1_abtbResult.taken, s1_abtbResult, fallThrough.io.prediction),
     Mux(s1_ubtbPrediction.taken, s1_ubtbPrediction, fallThrough.io.prediction)
   )
+  if (HasBpuFlush) {
+    when(s1_forceFt) { s1_firstBlock := fallThrough.io.prediction }
+  }
 
   private val s1_taken = s1_firstBlock.taken
   private val useAbtb  = s1_abtbValid && s1_abtbResult.taken
@@ -391,6 +455,9 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
 
     Mux(tageTaken, candidateIfTageTaken, candidateIfTageNotTaken)
   })
+  if (HasBpuFlush) {
+    when(s2_forceFt) { s2_takenMask.foreach(_ := false.B) }
+  }
   private val s2_taken = s2_takenMask.reduce(_ || _)
   // If s2_takenMask is all zero, s2_firstTakenBranchOH is also all zero.
   private val s2_firstTakenBranchOH = s2_compareMatrix.getLeastElementOH(s2_takenMask)
@@ -452,6 +519,9 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
         )
       ))
   })
+  if (HasBpuFlush) {
+    when(s3_forceFt) { s3_takenMask.foreach(_ := false.B) }
+  }
   private val s3_taken = s3_takenMask.reduce(_ || _)
 
   private val s3_firstTakenBranchOH = s3_compareMatrix.getLeastElementOH(s3_takenMask)

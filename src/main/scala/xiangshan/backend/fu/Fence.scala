@@ -26,6 +26,7 @@ class FenceIO(implicit p: Parameters) extends XSBundle {
   val sfence = Output(new SfenceBundle)
   val fencei = Output(Bool())
   val sbuffer = new FenceToSbuffer
+  val bpuFlush: Option[Bool] = Option.when(HasBpuFlush)(Output(Bool()))
 }
 
 class FenceToSbuffer extends Bundle {
@@ -43,7 +44,7 @@ class Fence(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg) {
     io.in.bits.data.src(0)
   )
 
-  val s_idle :: s_wait :: s_tlb :: s_icache :: s_fence :: s_nofence :: Nil = Enum(6)
+  val s_idle :: s_wait :: s_tlb :: s_icache :: s_fence :: s_nofence :: s_bpu_flush :: Nil = Enum(7)
 
   val state = RegInit(s_idle)
   /* fsm
@@ -59,6 +60,15 @@ class Fence(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg) {
   val sbEmpty = toSbuffer.sbIsEmpty
   val uop = RegEnable(io.in.bits, io.in.fire)
   val func = uop.ctrl.fuOpType
+
+  if (HasBpuFlush) {
+    val fenceTimeFlags = uop.data.imm(3, 0)
+    val vmChange   = fenceTimeFlags(3) // inst[23]
+    val sdChange   = fenceTimeFlags(2) // inst[22]
+    val asChange   = fenceTimeFlags(1) // inst[21]
+    val privChange = fenceTimeFlags(0) // inst[20], does not trigger a flush
+    io.fenceio.get.bpuFlush.get := state === s_bpu_flush && io.bpuFlushEn.get && (asChange || sdChange || vmChange)
+  }
 
   // NOTE: icache & tlb & sbuffer must receive flush signal at any time
   sbuffer      := state === s_wait
@@ -79,7 +89,14 @@ class Fence(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg) {
     sfence.bits.mfence.get := func === FenceOpType.mfence
   } // TODO:implement remaining mfence functionality, not yet finished!!!
 
-  when (state === s_idle && io.in.valid) { state := s_wait }
+  when (state === s_idle && io.in.valid) {
+    if (HasBpuFlush) {
+      when (io.in.bits.ctrl.fuOpType === FenceOpType.fencetime) { state := s_bpu_flush }
+        .otherwise { state := s_wait }
+    } else {
+      state := s_wait
+    }
+  }
   when (state === s_wait && func === FenceOpType.fencei && sbEmpty) { state := s_icache }
   when (state === s_wait && ((func === FenceOpType.sfence || func === FenceOpType.hfence_g || func === FenceOpType.hfence_v || (if (HasMptCheck) (func === FenceOpType.mfence) else false.B)) && sbEmpty)) { state := s_tlb }
   when (state === s_wait && func === FenceOpType.fence  && sbEmpty) { state := s_fence }
@@ -92,6 +109,10 @@ class Fence(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg) {
   io.out.bits.ctrl.robIdx := uop.ctrl.robIdx
   io.out.bits.ctrl.pdest := uop.ctrl.pdest
   io.out.bits.ctrl.flushPipe.get := uop.ctrl.flushPipe.get
+  io.out.bits.ctrl.exceptionVec.zeroInit()
+  if (HasBpuFlush) {
+    io.out.bits.ctrl.exceptionVec(ExceptionNO.illegalInstr) := state === s_bpu_flush && !io.bpuFlushEn.get
+  }
   io.out.bits.perfDebugInfo.foreach(_ := io.in.bits.perfDebugInfo.get)
   io.out.bits.debug_seqNum.foreach(_ := io.in.bits.debug_seqNum.get)
 

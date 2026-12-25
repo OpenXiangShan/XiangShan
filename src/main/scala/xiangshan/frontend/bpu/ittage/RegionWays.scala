@@ -40,6 +40,8 @@ class RegionWays(implicit p: Parameters) extends IttageModule {
     val writeValid:   Bool = Input(Bool())
     val writeRegion:  UInt = Input(UInt(RegionBits.W))
     val writePointer: UInt = Output(UInt(log2Ceil(RegionNums).W))
+
+    val contextFlush: Option[Bool] = Option.when(HasBpuFlush)(Input(Bool()))
   }
 
   val io: RegionWaysIO = IO(new RegionWaysIO)
@@ -98,4 +100,10 @@ class RegionWays(implicit p: Parameters) extends IttageModule {
   replacerTouchWays(0).valid := io.writeValid
   replacerTouchWays(0).bits  := writePointer
   replacer.access(replacerTouchWays)
+
+  if (HasBpuFlush) {
+    when(io.contextFlush.get) {
+      regions.foreach(_.valid := false.B)
+    }
+  }
 }

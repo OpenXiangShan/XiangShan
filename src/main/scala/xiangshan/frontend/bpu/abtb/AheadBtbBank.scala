@@ -33,6 +33,7 @@ class AheadBtbBank(bandIdx: Int)(implicit p: Parameters) extends AheadBtbModule 
     val writeResp: Valid[BankWriteResp]     = Valid(new BankWriteResp)
 
     val sramResetDone: Bool = Output(Bool())
+    val contextFlush: Option[Bool] = Option.when(HasBpuFlush)(Input(Bool()))
   }
   val io: BankIO = IO(new BankIO)
 
@@ -43,6 +44,7 @@ class AheadBtbBank(bandIdx: Int)(implicit p: Parameters) extends AheadBtbModule 
     waySplit = NumWays / 2,
     dataSplit = 1,
     shouldReset = true,
+    extraReset = HasBpuFlush,
     singlePort = true,
     withClockGate = true,
     holdRead = true,
@@ -50,6 +52,9 @@ class AheadBtbBank(bandIdx: Int)(implicit p: Parameters) extends AheadBtbModule 
     hasSramCtl = hasSramCtl,
     suffix = Option("bpu_abtb")
   ))
+  if (HasBpuFlush) {
+    sram.extra_reset.get := io.contextFlush.get
+  }
   /* --------------------------------------------------------------------------------------------------------------
      read
      -------------------------------------------------------------------------------------------------------------- */
@@ -75,8 +80,12 @@ class AheadBtbBank(bandIdx: Int)(implicit p: Parameters) extends AheadBtbModule 
     new BankWriteReq,
     WriteBufferSize,
     numPorts = 1,
+    hasContextFlush = HasBpuFlush,
     nameSuffix = s"abtbBank$bandIdx"
   ))
+  if (HasBpuFlush) {
+    writeBuffer.io.contextFlush.get := io.contextFlush.get
+  }
 
   // WriteBuffer accepts every pulse; a full miss overwrites an older dirty entry.
   writeBuffer.io.write.head.valid := io.writeReq.valid

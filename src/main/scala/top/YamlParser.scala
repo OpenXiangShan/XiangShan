@@ -63,6 +63,8 @@ case class YamlConfig(
   CHIAddrWidth: Option[Int],
   CVMParams: Option[CVMParameters],
   EnableBitmapCheck: Option[Boolean],
+  EnableBpuFlush: Option[Boolean],
+  EnableBpuFlushDefault: Option[Boolean],
   EnableResetMtvec: Option[Boolean],
 )
 
@@ -223,6 +225,16 @@ object YamlParser {
     yamlConfig.EnableBitmapCheck.foreach { enable =>
       newConfig = newConfig.alter((site, here, up) => {
         case XSTileKey => up(XSTileKey).map(_.copy(HasBitmapCheck = enable))
+      })
+    }
+    yamlConfig.EnableBpuFlush.foreach { enable =>
+      newConfig = newConfig.alter((site, here, up) => {
+        case XSTileKey => up(XSTileKey).map(_.copy(HasBpuFlush = enable))
+      })
+    }
+    yamlConfig.EnableBpuFlushDefault.foreach { enable =>
+      newConfig = newConfig.alter((site, here, up) => {
+        case XSTileKey => up(XSTileKey).map(_.copy(HasBpuFlushDefault = enable))
       })
     }
     newConfig

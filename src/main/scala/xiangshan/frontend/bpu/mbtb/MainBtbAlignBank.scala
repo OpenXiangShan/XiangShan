@@ -86,9 +86,13 @@ class MainBtbAlignBank(
 
     // fast path of train pc, used to read replacer in advance for better timing
     val t0_startPc: Pc = Input(new Pc)
+
+    val contextFlush: Option[Bool] = Option.when(HasBpuFlush)(Input(Bool()))
   }
 
   val io: MainBtbAlignBankIO = IO(new MainBtbAlignBankIO)
+
+  private val contextFlush = if (HasBpuFlush) io.contextFlush.get else false.B
 
   // alias
   private val r = io.read
@@ -109,6 +113,11 @@ class MainBtbAlignBank(
   victimBtb.io.enable       := io.enable
   victimBtb.io.stageCtrl    := io.stageCtrl
   victimBtb.io.s3_vbtbTaken := io.s3_vbtbTaken
+  if (HasBpuFlush) {
+    internalBanks.foreach(_.io.contextFlush.get := io.contextFlush.get)
+    replacer.io.contextFlush.get  := io.contextFlush.get
+    victimBtb.io.contextFlush.get := io.contextFlush.get
+  }
 
   io.sramResetDone := internalBanks.map(_.io.sramResetDone).reduce(_ && _)
 
@@ -203,6 +212,15 @@ class MainBtbAlignBank(
   private val s2_rawCounters    = RegEnable(s1_rawCounters, s1_fire)
   private val s2_rawHitMask     = RegEnable(s1_rawHitMask, s1_fire)
   private val s2_predictions    = RegEnable(s1_predictions, s1_fire)
+  if (HasBpuFlush) {
+    when(contextFlush) {
+      s1_internalBankMask := 0.U
+      s1_posHigherBits    := 0.U
+      s2_rawHitMask       := 0.U.asTypeOf(s2_rawHitMask)
+      s2_rawCounters      := 0.U.asTypeOf(s2_rawCounters)
+      s2_predictions      := 0.U.asTypeOf(s2_predictions)
+    }
+  }
   private val s2_vbtbPrediction = victimBtb.io.read.resp.s2_prediction
   private val s2_vbtbMeta       = victimBtb.io.read.resp.s2_meta
   private val s2_vbtbSelected   = s2_vbtbMeta.rawHit

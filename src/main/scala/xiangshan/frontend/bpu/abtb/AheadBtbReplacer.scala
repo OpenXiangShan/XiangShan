@@ -29,7 +29,12 @@ class AheadBtbReplacer(implicit p: Parameters) extends AheadBtbModule {
   val io: ReplacerIO = IO(new ReplacerIO)
 
   // use PlruStateGen calculate next state and replace way
-  private val states           = Module(new ReplacerState(NumSets, NumWays - 1, NumExtraReadPort = 1))
+  private val states           = Module(new ReplacerState(
+    NumSets,
+    NumWays - 1,
+    NumExtraReadPort = 1,
+    hasContextFlush = HasBpuFlush
+  ))
   private val predReplacerGen  = Module(new PlruStateGen(NumWays, AccessSize = NumWays))
   private val writeReplacerGen = Module(new PlruStateGen(NumWays))
   private val writeTouch       = Wire(Valid(UInt(WayIdxWidth.W)))
@@ -56,6 +61,9 @@ class AheadBtbReplacer(implicit p: Parameters) extends AheadBtbModule {
   predReplacerGen.io.touches         := touchWays
 
   states.io.extraRead.head.setIdx := io.replaceSetIdx
+  if (HasBpuFlush) {
+    states.io.contextFlush.get := io.contextFlush.get
+  }
   private val replacerState = states.io.extraRead.head.state
 
   private val genReplaceWay = writeReplacerGen.getVictim(replacerState)
@@ -79,6 +87,21 @@ class AheadBtbReplacer(implicit p: Parameters) extends AheadBtbModule {
           t.bits  := i.U
         }
         replacer.access(touchSets, touchWays)
+      }
+    }
+    if (HasBpuFlush) {
+      // 4-way PLRU: touching way 1 then way 3 converges every set to all-zero, matching the cleared states
+      val flushSets = (0 until NumSets).flatMap(s => Seq(s.U, s.U))
+      val flushTouches = (0 until NumSets).flatMap { _ =>
+        Seq(1.U, 3.U).map { w =>
+          val v = Wire(Valid(UInt(WayIdxWidth.W)))
+          v.valid := true.B
+          v.bits  := w
+          v
+        }
+      }
+      when(io.contextFlush.get) {
+        replacer.access(flushSets, flushTouches)
       }
     }
     val replacerWay  = replacer.way(io.replaceSetIdx)

@@ -36,13 +36,22 @@ class MainBtbReplacer(implicit p: Parameters) extends MainBtbModule {
     }
 
     val train: Train = new Train
+
+    val contextFlush: Option[Bool] = Option.when(HasBpuFlush)(Input(Bool()))
   }
 
   val io: MainBtbReplacerIO = IO(new MainBtbReplacerIO)
 
   private val trainStateGen  = Module(ReplacerStateGen(Replacer, NumWay))
   private val victimStateGen = Module(ReplacerStateGen(Replacer, NumWay))
-  private val stateBank      = Module(new ReplacerState(NumSets, trainStateGen.StateWidth))
+  private val stateBank = Module(new ReplacerState(
+    NumSets,
+    trainStateGen.StateWidth,
+    hasContextFlush = HasBpuFlush
+  ))
+  if (HasBpuFlush) {
+    stateBank.io.contextFlush.get := io.contextFlush.get
+  }
 
   // Shared class, fields zeroed out (interface unused here)
   stateBank.io.predictRead.setIdx       := 0.U
