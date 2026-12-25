@@ -103,6 +103,9 @@ class AtomicContentionTable(params: AtomicContentionParams)(implicit p: Paramete
         }.otherwise {
           entry.valid := false.B
         }
+      }.elsewhen(tick && entry.valid) {
+        entry.age := entry.age + 1.U
+        when(entry.age.andR) { entry.valid := false.B }
       }
     }
   }
