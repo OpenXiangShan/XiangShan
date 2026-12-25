@@ -153,7 +153,8 @@ class MainPipeInfoToMQ(implicit p:Parameters) extends DCacheBundle {
   val s3_replay_to_mq = Bool()
 }
 
-class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents with HasL1PrefetchSourceParameter {
+class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p: Parameters)
+  extends DCacheModule with HasPerfEvents with HasL1PrefetchSourceParameter {
   val io = IO(new Bundle() {
     // probe queue
     val probe_req = Flipped(DecoupledIO(new MainPipeReq))
@@ -174,6 +175,8 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
     // atmoics
     val atomic_req = Flipped(DecoupledIO(new MainPipeReq))
     val atomic_resp = ValidIO(new MainPipeResp)
+    val remote_completion = Flipped(Valid(new AtomicOffloadResult))
+    val local_sc_done = Output(Bool())
     // find matched refill data in missentry
     val mainpipe_info = Output(new MainPipeInfoToMQ)
     // missqueue refill data
@@ -229,6 +232,7 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
 
     // writeback addr to be replaced
     val replace = new MissQueueBlockIO
+    val offload_line = Flipped(Valid(UInt(PAddrBits.W)))
     val store_block = new MissQueueBlockIO
 
     // sms prefetch
