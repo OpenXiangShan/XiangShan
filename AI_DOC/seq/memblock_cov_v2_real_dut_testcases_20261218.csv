@@ -1,0 +1,41 @@
+test_type,testcase_name,entry,cfg,purpose,expected_result,status,family,priority,reference,dependency
+real_dut,cov_v2_A1,basicTest / memblock_dispatch_real_smoke_vseq（拟用）,tc_wave_learning4（基底）,多元素向量Load已提交且VLQ仍占用时较年轻redirect跨ROB一圈,已提交项不被取消且正常释放,待验证可达性，未执行,提交与回绕,P0,#7183,ROB推进和VLQ生命周期监视
+real_dut,cov_v2_A2,basicTest / memblock_dispatch_real_smoke_vseq（拟用）,tc_wave_learning4（基底）,老Store地址就绪指针滞后且Load到ROB头后跨圈遇同PA重叠Store,旧Load已退出RAW候选且无指向已提交项的回滚,待验证可达性，未执行,提交与回绕,P0,#7174,与RAW实现独立的年龄及地址记账
+real_dut,cov_v2_A3,basicTest / memblock_dispatch_real_smoke_vseq（拟用）,tc_wave_learning4（基底）,同地址年轻Load在未到ROB头时遇老Store迟到且满足违例条件,符合协议的回滚或重放且数据正确,待验证可达性，未执行,提交与回绕,P1,#7174,STA调度及合法违例判定
+real_dut,cov_v2_A4,basicTest / memblock_dispatch_real_smoke_vseq（拟用）,tc_wave_learning4（基底）,未提交的在途向量Load落在redirect取消范围内,目标被取消且新代不受旧反馈影响,待验证可达性，未执行,提交与回绕,P1,#7183,VLQ代际追踪
+real_dut,cov_v2_A5,basicTest / memblock_dispatch_real_smoke_vseq（拟用）,tc_wave_learning4（基底）,跨圈后同一行不同字节且无掩码重叠的Store遇历史Load,无指向已提交Load的回滚且最终字节正确,待验证可达性，未执行,提交与回绕,P1,#7174,PA与字节掩码关联
+real_dut,cov_v2_B1,basicTest / memblock_dispatch_real_smoke_vseq（拟用）,tc_wave_learning4（基底）,跨4K标量Store两页PA不相邻且提交后上页地址未消费时遇跨圈redirect,上页地址保留且两页有效字节正确并检查错误相邻页未被写,待验证可达性，未执行,边界与拆分,P0,#7055,独立翻译映射和SMB消费事件
+real_dut,cov_v2_B2,basicTest / memblock_dispatch_real_smoke_vseq（拟用）,tc_wave_learning4（基底）,跨4K标量Store未提交且redirect覆盖该项,被取消的旧代没有可见写且新代独立,待验证可达性，未执行,边界与拆分,P1,#7055,取消代际和写端监视
+real_dut,cov_v2_B3,basicTest / memblock_dispatch_real_smoke_vseq（拟用）,tc_wave_learning4（基底）,跨16B的标量Store异常后self-flush丢弃待发STD,SQ最终排空且两半均无写,待验证可达性，未执行,边界与拆分,P0,#7064,STA与STD错开及SQ排空观测
+real_dut,cov_v2_B4,basicTest / memblock_dispatch_real_smoke_vseq（拟用）,tc_wave_learning4（基底）,拆分Load在允许查询的拍进入违例检测,RAW和RAR执行规定查询且不重复分配,待验证可达性，未执行,边界与拆分,P0,#7065,拆分查询被动监视
+real_dut,cov_v2_B5,basicTest / memblock_dispatch_real_smoke_vseq（拟用）,tc_wave_learning4（基底）,拆分Load最后一段重放时存在同址年轻Load,无提前释放导致的漏检且重试后数据及顺序正确,待验证可达性，未执行,边界与拆分,P0,#7078,重放和RAR指针观测
+real_dut,cov_v2_C1,basicTest / memblock_dispatch_real_smoke_vseq（拟用）,tc_wave_learning4（基底）,异常向量Store旧流仍在SQ且trap恢复后新标量Store复用完整ROB标签,新Store不被旧异常抑制且有效字节可见,待验证可达性，未执行,异常与复用,P0,#7061,完整ROB标签及独立UID世代
+real_dut,cov_v2_C2,basicTest / memblock_dispatch_real_smoke_vseq（拟用）,tc_wave_learning4（基底）,异常向量Store旧流仍在SQ且恢复后新向量Store复用完整ROB标签,新向量Store各有效元素正确且不继承异常,待验证可达性，未执行,异常与复用,P0,#7061,末流和拆分节拍区分
+real_dut,cov_v2_C3,basicTest / memblock_dispatch_real_smoke_vseq（拟用）,tc_wave_learning4（基底）,一条异常指令末流退出和下一条异常开始同拍,异常归属正确且超时计数彼此独立,待验证可达性，未执行,异常与复用,P1,#7061,异常标志的设清事件
+real_dut,cov_v2_C4,basicTest / memblock_dispatch_real_smoke_vseq（拟用）,tc_wave_learning4（基底）,NC向量Store非末流发生异常且存在后续元素,故障流不错误外发且受抑制的后续元素无写,待验证可达性，未执行,异常与复用,P0,#7141,先核对合法NC向量路径和实际外发
+real_dut,cov_v2_C5,basicTest / memblock_dispatch_real_smoke_vseq（拟用）,tc_wave_learning4（基底）,NC向量Store末流异常后接正常访存,标志清除且后续访存可进展,待验证可达性，未执行,异常与复用,P1,#7141,NC末流观测
+real_dut,cov_v2_D1,basicTest / memblock_dispatch_real_smoke_vseq（拟用）,tc_wave_learning4（基底）,转发的refill为denied且同一Load在S2同拍nuke,异常与快速重放互斥且无重复写回,待验证可达性，未执行,重放与返回,P0,#7179,GrantData注错和流水级监视
+real_dut,cov_v2_D2,basicTest / memblock_dispatch_real_smoke_vseq（拟用）,tc_wave_learning4（基底）,转发的refill为corrupt且同一Load在S2同拍nuke,异常类型正确且无重复快速重放或写回,待验证可达性，未执行,重放与返回,P0,#7179,GrantData注错和流水级监视
+real_dut,cov_v2_D3,basicTest / memblock_dispatch_real_smoke_vseq（拟用）,tc_wave_learning4（基底）,合法正常refill转发且同拍满足快速重放条件,合规重放后唯一终态且数据正确,待验证可达性，未执行,重放与返回,P1,#7179,无错误对照
+real_dut,cov_v2_D4,basicTest / memblock_dispatch_real_smoke_vseq（拟用）,tc_wave_learning4（基底）,快速重放跳过翻译且请求的高位地址可区分,后续使用保留的fullva,待验证可达性，未执行,重放与返回,P1,cabe55f63,独立地址预期与重放地址对照
+real_dut,cov_v2_D5,basicTest / memblock_dispatch_real_smoke_vseq（拟用）,tc_wave_learning4（基底）,向量Store部分重放且部分STD已经接收,已接受的STD不重复且没有漏写,待验证可达性，未执行,重放与返回,P1,1b6917554,流级STD记账
+real_dut,cov_v2_E1,basicTest / memblock_dispatch_real_smoke_vseq（拟用）,tc_wave_learning4（基底）,NC Load发出后返回延迟并出现后续分配压力,返回或合法取消前VLQ不被提前释放,待验证可达性，未执行,非缓存与属性,P0,#7048,VLQ和未完成Uncache请求关联
+real_dut,cov_v2_E2,basicTest / memblock_dispatch_real_smoke_vseq（拟用）,tc_wave_learning4（基底）,NC响应已收但待写回时SID复用且两次数据或错误不同,首个响应不被后一个覆盖,待验证可达性，未执行,非缓存与属性,P0,b823a307b,SID代际和写回延迟控制
+real_dut,cov_v2_E3,basicTest / memblock_dispatch_real_smoke_vseq（拟用）,tc_wave_learning4（基底）,携带异常元数据的NC Load进入返回路径,应保留的异常信息和地址正确,待验证可达性，未执行,非缓存与属性,P1,#7072,NC返回元数据比对
+real_dut,cov_v2_E4,basicTest / memblock_dispatch_real_smoke_vseq（拟用）,tc_wave_learning4（基底）,NC或IO Load遇不属于本请求的迟到DCache错误,不混入无关异常,待验证可达性，未执行,非缓存与属性,P1,#7047,错误来源和事务归属监视
+real_dut,cov_v2_E5,basicTest / memblock_dispatch_real_smoke_vseq（拟用）,tc_wave_learning4（基底）,NC或IO的CBO.ZERO完成后停止新请求并等待排空,无遗留pending且适用的空闲状态恢复,待验证可达性，未执行,非缓存与属性,P1,#6976,实际响应与排空监视
+real_dut,cov_v2_F1,basicTest / memblock_dispatch_real_smoke_vseq（拟用）,tc_wave_learning4（基底）,FOF后续元素先缩短VL后元素0迟到报错,异常及原始VL正确并按真实元素号判定,待验证可达性，未执行,向量与数据,P0,#7020,元素级乱序和VL观测
+real_dut,cov_v2_F2,basicTest / memblock_dispatch_real_smoke_vseq（拟用）,tc_wave_learning4（基底）,FOF元素0成功且后续有效元素报错,按最早故障元素截短VL且抑制不应提交的后续结果,待验证可达性，未执行,向量与数据,P1,#7020,FOF正常截断对照
+real_dut,cov_v2_F3,basicTest / memblock_dispatch_real_smoke_vseq（拟用）,tc_wave_learning4（基底）,标量写向量读再向量写标量读落在同一物理字节且两次值可区分,两次读均与独立预期一致,待验证可达性，未执行,向量与数据,P1,双RM,复用RM_DUAL_CHAIN
+real_dut,cov_v2_F4,basicTest / memblock_dispatch_real_smoke_vseq（拟用）,tc_wave_learning4（基底）,稀疏mask向量Store与标量Store部分重叠后读回,有效字节来自最后合法写者且未使能字节不变,待验证可达性，未执行,向量与数据,P1,双RM,字节写者历史与读回
+real_dut,cov_v2_F5,basicTest / memblock_dispatch_real_smoke_vseq（拟用）,tc_wave_learning4（基底）,有序索引Store重复命中同一地址后标量读回,终值符合架构顺序且逐元素顺序另有观测,待验证可达性，未执行,向量与数据,P1,双RM,有序索引顺序检查需补
+real_dut,cov_v2_G1,basicTest / memblock_dispatch_real_smoke_vseq（拟用）,tc_wave_learning4（基底）,老标量Store与反复重放的年轻向量Store竞争同一地址管线,外部阻塞解除后老请求取得服务且可排空,待验证可达性，未执行,进展与控制,P1,#6992同类,按年龄持续记录等待原因
+real_dut,cov_v2_G2,basicTest / memblock_dispatch_real_smoke_vseq（拟用）,tc_wave_learning4（基底）,重放队列高水位时同时有新入队与重试返回,接受记录守恒且没有丢失或重复完成,待验证可达性，未执行,进展与控制,P1,#7007同类,重放队列收支计数
+real_dut,cov_v2_G3,basicTest / memblock_dispatch_real_smoke_vseq（拟用）,tc_wave_learning4（基底）,两个请求方竞争DTLB时其中一方取消,只取消对应请求且另一方继续,待验证可达性，未执行,进展与控制,P1,d58ad4d92,请求源和kill关联
+real_dut,cov_v2_G4,basicTest / memblock_dispatch_real_smoke_vseq（拟用）,tc_wave_learning4（基底）,同VA翻译填充后执行SFENCE再重访且新旧映射可区分,屏障后使用预期新映射且无迟到旧译入账,待验证可达性，未执行,进展与控制,P1,控制路径,动态映射及SFENCE接入验证
+real_dut,cov_v2_G5,basicTest / memblock_dispatch_real_smoke_vseq（拟用）,tc_wave_learning4（基底）,连续两个不同地址release与RAR分配相遇,有效位与对应拍地址配对并完成必要查询,待验证可达性，未执行,进展与控制,P1,080d88438,可控release来源与RAR监视
+real_dut,cov_v2_H1,basicTest / memblock_dispatch_real_smoke_vseq（拟用）,tc_wave_learning4（基底）,CMO请求已接受且收到denied或corrupt,不重复进入发送状态且异常正确,待验证可达性，未执行,原子与维护,P0,#6976,请求响应唯一性记账
+real_dut,cov_v2_H2,basicTest / memblock_dispatch_real_smoke_vseq（拟用）,tc_wave_learning4（基底）,非对齐或不允许原子操作的PMA区域发生AMO,符合该配置的异常类型且无非法内存更新,待验证可达性，未执行,原子与维护,P1,#7155,独立PMA及原子检查
+real_dut,cov_v2_H3,basicTest / memblock_dispatch_real_smoke_vseq（拟用）,tc_wave_learning4（基底）,带cache错误的AMO后接正常AMO,错误不残留且后一条结果正确,待验证可达性，未执行,原子与维护,P1,#7155,独立错误注入和结果比对
+real_dut,cov_v2_H4,basicTest / memblock_dispatch_real_smoke_vseq（拟用）,tc_wave_learning4（基底）,LR和SC之间插入会破坏保留的合法同址写,按适用保留规则检查SC和最终内存,待验证可达性，未执行,原子与维护,P1,原子与向量,核对保留集和SC允许结果
+real_dut,cov_v2_H5,basicTest / memblock_dispatch_real_smoke_vseq（拟用）,tc_wave_learning4（基底）,CAS预填后插入向量改写比较字节并由标量读回,比较结果和最终数据与实际顺序一致,待验证可达性，未执行,原子与维护,P1,原子与向量,CAS预填保护约束核查及合法模板
