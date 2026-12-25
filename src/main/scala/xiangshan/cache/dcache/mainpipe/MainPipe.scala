@@ -516,7 +516,7 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
   val s2_hit_coh = RegEnable(s1_hit_coh, s1_fire)
   val s2_has_permission = RegEnable(s1_has_permission, s1_fire)
   val s2_new_hit_coh = RegEnable(s1_new_hit_coh, s1_fire)
-  val s2_grow_perm = RegEnable(s1_grow_perm, s1_fire) && s2_tag_match
+  val s2_needs_grow = RegEnable(s1_grow_perm, s1_fire) && s2_tag_match
   val s2_hit_prefetch = RegEnable(s1_hit_prefetch, s1_fire)
 
   val s2_repl_tag = RegEnable(s1_repl_tag, s1_fire)
@@ -587,6 +587,9 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
   val s2_offload_cas = isAMOCAS(s2_req.cmd) && !s2_has_permission &&
     offloadCaps.cas.containsLg(s2_atomic_size)
   val s2_offload_lr = offloadCaps.lrsc.B && s2_req.cmd === M_XLR && !s2_tag_match
+  val s2_offload = s2_first_atomic && s2_can_go_to_mq &&
+    (s2_offload_sc || s2_allow_offload && (s2_offload_amo || s2_offload_cas || s2_offload_lr))
+  val s2_grow_perm = s2_needs_grow && s2_can_go_to_mq && !s2_offload
 
   val s2_may_report_data_error = s2_need_data && s2_coh.state =/= ClientStates.Nothing
   val s2_data_ecc_actionable = !s2_can_go_to_mq && !s2_req.local_evict
@@ -1069,6 +1072,7 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
   miss_req.store_data := s2_req.store_data
   miss_req.store_mask := s2_req.store_mask
   miss_req.word_idx := s2_req.word_idx
+  miss_req.atomicOffload := s2_offload
   miss_req.amo_data := s2_req.amo_data
   miss_req.amo_mask := s2_req.amo_mask
   miss_req.amo_cmp  := s2_req.amo_cmp
@@ -1079,7 +1083,7 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
   miss_req.pc := 0.U // MainPipe requests (Store Buffer writeback) don't have a single corresponding PC
   miss_req.full_overwrite := s2_req.isStore && s2_req.store_mask.andR
   miss_req.isBtoT := s2_grow_perm
-  miss_req.occupy_way := s2_tag_match_way
+  miss_req.occupy_way := Mux(s2_offload, 0.U, s2_tag_match_way)
 
   io.wbq_conflict_check.valid := s2_valid && s2_can_go_to_mq
   io.wbq_conflict_check.bits := s2_req.addr
