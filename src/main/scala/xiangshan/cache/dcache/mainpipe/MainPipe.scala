@@ -586,6 +586,7 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
     isAMOLogical(s2_req.cmd) && offloadCaps.logical.containsLg(s2_atomic_size))
   val s2_offload_cas = isAMOCAS(s2_req.cmd) && !s2_has_permission &&
     offloadCaps.cas.containsLg(s2_atomic_size)
+  val s2_offload_lr = offloadCaps.lrsc.B && s2_req.cmd === M_XLR && !s2_tag_match
 
   val s2_may_report_data_error = s2_need_data && s2_coh.state =/= ClientStates.Nothing
   val s2_data_ecc_actionable = !s2_can_go_to_mq && !s2_req.local_evict
