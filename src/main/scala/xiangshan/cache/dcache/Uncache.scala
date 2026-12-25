@@ -523,7 +523,12 @@ class UncacheImp(outer: Uncache)extends LazyModuleImp(outer)
     // vaddr match
     val f0_vtagMatches = sizeMap(w => addrMatch(entries(w).vaddr, forward.vaddr))
     val f0_flyTagMatches = sizeMap(w => f0_vtagMatches(w) && f0_validMask(w) && f0_fwdValid && states(w).isFwdOld())
-    val f0_idleTagMatches = sizeMap(w => f0_vtagMatches(w) && f0_validMask(w) && f0_fwdValid && states(w).isFwdNew())
+    // The SQ may already have released an NC store. Keep forwarding it after
+    // waitSame clears, even if the bus stalls before the store becomes inflight.
+    val f0_idleTagMatches = sizeMap(w =>
+      f0_vtagMatches(w) && f0_validMask(w) && f0_fwdValid &&
+        (states(w).isFwdNew() || (states(w).can2Bus() && entries(w).nc))
+    )
     // ONLY for fast use to get better timing
     val f0_flyMaskFast = shiftMaskToHigh(
       forward.vaddr,
