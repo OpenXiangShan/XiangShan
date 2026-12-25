@@ -1534,13 +1534,29 @@ class NewCSR(implicit val p: Parameters) extends Module
     case _ =>
   }
 
+  // Smcntrpmf: xRET retires and increments minstret only if its originating privilege mode is not inhibited.
+  // xRET updates PRVM/V on execution while its ROB retirement pulse arrives cycles later; because xRET is
+  // serialized (NoSpec + BlockBack), latch its originating privState until that retirement pulse arrives.
+  val xretRetirePending   = RegInit(false.B)
+  val xretOriginPrivState = RegInit(0.U.asTypeOf(new PrivState))
+  val minstretCommitFire  = io.fromRob.commit.instNum.valid && io.fromRob.commit.instNum.bits.orR
+  when(minstretCommitFire) {
+    xretRetirePending := false.B
+  }
+  when(xret) {
+    xretRetirePending   := true.B
+    xretOriginPrivState := privState
+  }
+
+  val minstretPrivState = Mux(xretRetirePending, xretOriginPrivState, privState)
+
   minstret match {
     case m: SmcntrpmfBundle =>
-      m.countingEn := (privState.isModeM && !minstretcfg.regOut.MINH) ||
-        (privState.isModeHS && !minstretcfg.regOut.SINH)  ||
-        (privState.isModeHU && !minstretcfg.regOut.UINH)  ||
-        (privState.isModeVS && !minstretcfg.regOut.VSINH) ||
-        (privState.isModeVU && !minstretcfg.regOut.VUINH)
+      m.countingEn := (minstretPrivState.isModeM && !minstretcfg.regOut.MINH) ||
+        (minstretPrivState.isModeHS && !minstretcfg.regOut.SINH)  ||
+        (minstretPrivState.isModeHU && !minstretcfg.regOut.UINH)  ||
+        (minstretPrivState.isModeVS && !minstretcfg.regOut.VSINH) ||
+        (minstretPrivState.isModeVU && !minstretcfg.regOut.VUINH)
     case _ =>
   }
   /**
