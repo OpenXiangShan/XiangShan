@@ -624,8 +624,8 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
       (s2_req.isStore || s2_req.isAMO || s2_req.isPrefetch) && s2_hit && !s2_store_hit_block
     ) || s2_atomic_error || s2_terminal_tag_uec ||
     (s2_tag_ce_recovery && !s2_req.miss)
-  ) && s3_ready
-  assert(RegNext(!(s2_valid && s2_can_go_to_s3 && s2_can_go_to_mq && s2_can_go_to_mq_replay)))
+  ) && s3_ready && !s2_can_go_to_mq
+  assert(!(s2_valid && s2_can_go_to_mq && (s2_can_go_to_s3 || s2_can_go_to_mq_replay)))
   val s2_can_go = s2_can_go_to_s3 || s2_can_go_to_mq || s2_can_go_to_mq_replay || s2_store_hit_block
   val s2_fire = s2_valid && s2_can_go
   val s2_fire_to_s3 = s2_valid && s2_can_go_to_s3
