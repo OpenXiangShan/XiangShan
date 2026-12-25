@@ -251,7 +251,7 @@ def _completed_response(sample, completion, address):
     return completion["block"] == address >> 6
 
 
-def _observe_refill(env):
+def _observe_refill(env, *, extra_probes=None):
     samples = []
     drives = deque()
     capture = _RefillCapture()
@@ -302,6 +302,9 @@ def _observe_refill(env):
             drives.append({**record, "data": int(interface.d_bits_data.value)})
             record_index += 1
         sample = _sample_mainpipe(active, cycle)
+        if extra_probes:
+            for name, path in extra_probes.items():
+                sample[name] = _require_read(active, (path,))
         if not active.clock_reset.reset.value:
             assert not sample["miss_resp_valid"] or completion is not None, sample
             if completion is not None:
@@ -1033,6 +1036,36 @@ def test_icache_trained_two_fetch_asymmetric_line_refill(
     assert not env.monitor.get_errors()
 
 
+_HELD_PIPE = "Frontend_top.Frontend.inner_icache.mainPipe."
+_TL_EXCEPTION = _HELD_PIPE + "s1_tlException_reg_value"
+_HELD_IFU = "Frontend_top.Frontend.inner_ifu."
+
+
+def _check_fault_delivery(samples, *, denied, expected_exception):
+    # The aligned first fetch owns line 0. An exception on a later FTQ entry
+    # must not satisfy the check for this refill.
+    position, line = _find_registered_refill(samples, _BASE)
+    assert line == 0 and position + 1 < len(samples), (line, samples[position:])
+    response, delivery = samples[position:position + 2]
+    assert response["miss_resp_corrupt"] == 1
+    assert response["miss_resp_denied"] == int(denied)
+    assert response["should_fetch_0"] == 1
+    assert response["mshr_valid_reg_0"] == 0
+    assert response["to_ifu_valid"] == 0
+    assert delivery["cycle"] == response["cycle"] + 1
+    assert delivery["mshr_valid_reg_0"] == 1
+    for stage in (response, delivery):
+        assert stage["s1_valid"] == 1 and stage["s1_flush"] == 0, stage
+        assert stage["s1_mmio"] == stage["s1_exception"] == 0, stage
+        assert stage["s1_req0_addr"] == _BASE >> 1, stage
+    for field in ("s1_ftq0_flag", "s1_ftq0_value"):
+        assert response[field] == delivery[field], (response, delivery)
+    assert delivery["to_ifu_valid"] == 1
+    assert response["tl_exception"] == 0, response
+    assert delivery["tl_exception"] == delivery["to_ifu_exception"] == expected_exception, delivery
+
+
+@pytest.mark.funcov_bins("BIN-636")
 @pytest.mark.parametrize(
     "fault,expected_exception",
     [
@@ -1042,7 +1075,7 @@ def test_icache_trained_two_fetch_asymmetric_line_refill(
 )
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_icache_refill_fault_reaches_ifu_exception(env, fault, expected_exception) -> None:
-    samples = _observe_refill(env)
+    samples = _observe_refill(env, extra_probes={"tl_exception": _TL_EXCEPTION})
     env.icache_agent.inject_response_fault_at(_BASE, **fault)
     _initialize_cacheable_stream(env, _BASE, latency=12, samples=samples)
 
@@ -1064,17 +1097,104 @@ def test_icache_refill_fault_reaches_ifu_exception(env, fault, expected_exceptio
         max_cycles=1000,
     )
 
-    fault_responses = [
-        sample
-        for sample in samples
-        if _completed_response(sample, sample["refill_completion"], _BASE)
-        and sample["miss_resp_corrupt"] == 1
-        and sample["miss_resp_denied"] == (1 if fault.get("denied") else 0)
-    ]
-    assert fault_responses
+    _check_fault_delivery(
+        samples, denied=bool(fault.get("denied")), expected_exception=expected_exception,
+    )
     stats = env.icache_agent.get_stats()
     assert int(stats["corrupt_resp_count"]) == 1
     assert int(stats["denied_resp_count"]) == (1 if fault.get("denied") else 0)
+    assert not env.monitor.get_errors()
+
+
+_HELD_PROBES = {
+    "s0_fire": _HELD_PIPE + "s0_fire",
+    "next_addr": _HELD_PIPE + "s1_req_0_vAddr_1_addr",
+    "next_set": _HELD_PIPE + "s1_req_0_vSetIdx_1",
+    "ptag": _HELD_PIPE + "s1_wayLookupEntry_0_pTag",
+    "tl_exception": _TL_EXCEPTION,
+    "ifu_fire": _HELD_IFU + "s0_fire",
+    "ifu_valid": _HELD_IFU + "s1_valid",
+    "ifu_flush": _HELD_IFU + "s1_flush",
+    "ifu_pc": _HELD_IFU + "s1_fetchBlock_0_startVAddr_addr",
+    "ifu_flag": _HELD_IFU + "s1_fetchBlock_0_ftqIdx_flag",
+    "ifu_index": _HELD_IFU + "s1_fetchBlock_0_ftqIdx_value",
+    "ifu_input": _HELD_IFU + "s1_icacheMetaIn_0_exception_value",
+    "ifu_exception": _HELD_IFU + "s1_icacheMeta_0_exception_value",
+    "ready": _HELD_PIPE + "io_toIfu_req_ready",
+    "response_set": _REFILL_MISS + "mshrInfo_vSetIdx",
+}
+
+
+def _check_held_refill(samples, line, denied):
+    # The first aligned fetch misses. Its clean refill is already registered
+    # when a fault for the *unused* adjacent line returns under IFU pressure.
+    start, port = _find_registered_refill(samples, line)
+    assert port == 0 and line % 64 == 0
+    first = samples[start]
+    assert first["miss_resp_corrupt"] == first["miss_resp_denied"] == 0, first
+    assert first["should_fetch_0"] == first["mshr_valid_0"] == 1, first
+    next_line = line + 64
+    fault_cycle = None
+    for offset, row in enumerate(samples[start:]):
+        assert row["cycle"] == first["cycle"] + offset, row
+        assert row["s1_valid"] == 1 and row["s1_req1_valid"] == row["s1_flush"] == 0, row
+        assert row["s1_req0_addr"] << 1 == line and row["next_addr"] << 1 == next_line, row
+        assert _dual_tag(row)[0] == _dual_tag(first)[0], row
+        assert row["ptag"] == line >> 12 == next_line >> 12, row
+        assert row["next_set"] == ((next_line >> 6) & 0xFF), row
+        assert row["s1_mmio"] == row["s1_exception"] == row["tl_exception"] == 0, row
+        for i in (1, 2, 3):
+            assert row[f"should_fetch_{i}"] == row[f"mshr_valid_{i}"] == row[f"mshr_valid_reg_{i}"] == 0, row
+        assert row["mshr_valid_reg_0"] == int(offset == 1), row
+        assert row["to_ifu_valid"] == int(offset > 0), row
+        assert row["s1_fire"] == row["ifu_fire"] == (row["to_ifu_valid"] & row["ready"]), row
+        assert row["s1_fire"] or not row["s0_fire"], row
+        if offset:
+            assert row["should_fetch_0"] == row["mshr_valid_0"] == row["to_ifu_exception"] == 0, row
+        if _completed_response(row, row["refill_completion"], next_line):
+            # Two D beats per line on the same port, no interleaving.
+            assert fault_cycle is None and offset >= 2 and row["ready"] == 0, row
+            assert row["response_set"] == row["next_set"], row
+            assert row["miss_resp_corrupt"] == 1 and row["miss_resp_denied"] == denied, row
+            fault_cycle = row["cycle"]
+        elif row["miss_resp_valid"]:
+            assert row["miss_resp_corrupt"] == row["miss_resp_denied"] == 0, row
+        if row["s1_fire"]:
+            assert fault_cycle is not None and row["cycle"] > fault_cycle, row
+            assert start + offset + 1 < len(samples), "missing IFU handoff"
+            after = samples[start + offset + 1]
+            assert after["cycle"] == row["cycle"] + 1, after
+            assert after["ifu_valid"] == 1 and after["ifu_flush"] == 0, after
+            assert (after["ifu_flag"], after["ifu_index"]) == _dual_tag(first)[0], after
+            assert after["ifu_pc"] << 1 == line, after
+            assert after["ifu_input"] == after["ifu_exception"] == 0, after
+            return
+    raise AssertionError(("held refill never delivered", samples[-4:]))
+
+
+@pytest.mark.funcov_bins("BIN-636")
+@pytest.mark.parametrize("denied", [0, 1], ids=["corrupt", "denied"])
+@pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
+def test_icache_held_fetch_ignores_fault_on_unused_line(env, denied) -> None:
+    line = 0x8000_0300
+    samples = _observe_refill(env, extra_probes=_HELD_PROBES)
+    env.icache_agent.inject_response_fault_at(line + 64, corrupt=1, denied=denied)
+    _load_nops(env, 0x8000_0000, words=512)
+    env.step(1)
+    commits = env.backend_model.wait_for_commits(4, 3000)
+    assert commits >= 4
+    env.backend_model.set_can_accept(0)
+    env.step(16)
+    env.backend_model.set_can_accept(1)
+    assert _run_until(
+        env,
+        lambda: samples[-1]["s1_fire"] and samples[-1]["s1_req0_addr"] << 1 == line,
+        max_cycles=128,
+    ), samples[-4:]
+    env.step(1)
+    _check_held_refill(samples, line, denied)
+    assert env.icache_agent.corrupt_resp_count == 1 and env.icache_agent.denied_resp_count == denied
+    assert env.monitor.exception_mark_count == 0
     assert not env.monitor.get_errors()
 
 
