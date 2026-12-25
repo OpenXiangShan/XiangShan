@@ -437,7 +437,16 @@ class StoreUnitS1(param: ExeUnitParams)(
     Cat(addr(addr.getWidth - 1, DCacheVWordOffset), 0.U(DCacheVWordOffset.W))
   }
   toSqAddr.paddr := Mux(isCbo, alignVWordAddr(paddr), paddr)
+  // cbo.* SQ entries keep the raw 16B-aligned vaddr: load forwarding queries
+  // the SQ/sbuffer virtual CAM with the raw (unmasked) load address, so a
+  // pointer-masked entry vaddr would miss the virtual CAM while hitting the
+  // physical CAM and force matchInvalid replays under PMLEN16. The exact
+  // pointer-masked effective address for post-commit xtval is rebuilt in
+  // DeqModule from cboOffset plus the masked tag bits above bit 47, the only
+  // bits pointer masking can change.
   toSqAddr.vaddr := Mux(isCbo, alignVWordAddr(vaddr), vaddr)
+  toSqAddr.cboOffset := fullva(DCacheVWordOffset - 1, 0)
+  toSqAddr.cboVaTag := (if (VAddrBits > 48) fullva(VAddrBits - 1, 48) else 0.U)
   toSqAddr.tlbMiss := !feedBackHit
   toSqAddr.mask := mask
   toSqAddr.size := Mux(isCbo, MemorySize.QB.U, size)
@@ -687,6 +696,8 @@ class StoreUnitS2(param: ExeUnitParams)(
   io.toSqAddrRe.cross16Byte := cross16Byte
   io.toSqAddrRe.isUnalign := !align
   io.toSqAddrRe.wlineflag := DontCare
+  io.toSqAddrRe.cboOffset := DontCare
+  io.toSqAddrRe.cboVaTag := DontCare
   io.toSqAddrRe.paddr := DontCare
   io.toSqAddrRe.vaddr := DontCare
   io.toSqAddrRe.tlbMiss := DontCare
