@@ -7,6 +7,18 @@ on:
   pull_request:
     branches: [ kunminghu-v2 ]
 
+# Keep only the latest run for a PR; push runs remain independent.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  NOOP_HOME: ${{ github.workspace }}
+  NEMU_HOME: /nfs/home/share/ci-workloads/NEMU
+  AM_HOME: /nfs/home/share/ci-workloads/nexus-am
+  PERF_HOME: /nfs/home/ci-runner/emu-misc/${{ github.run_id }}
+  GCPT_RESTORE_BIN: /nfs/home/share/ci-workloads/fix-gcpt/gcpt.bin
+
 jobs:
   changes: # Changes Detection
     name: Changes Detection
@@ -16,19 +28,24 @@ jobs:
       pull-requests: read
     # Set job outputs to values from filter step
     outputs:
-      core: ${{ steps.filter.outputs.core }}
+      emu: ${{ steps.filter.outputs.emu }}
+      check_verilog: ${{ steps.filter.outputs.check_verilog }}
+      check_docker: ${{ steps.filter.outputs.check_docker }}
+      check_submodules: ${{ steps.filter.outputs.check_submodules }}
+      check_format: ${{ steps.filter.outputs.check_format }}
+      upload_artifacts: ${{ steps.filter.outputs.upload_artifacts }}
     steps:
     - uses: actions/checkout@v7
     - uses: dorny/paths-filter@v4
       id: filter
       with:
-        predicate-quantifier: 'every'
+        predicate-quantifier: 'some'
         filters: .github/filters.yaml
 
   generate-verilog:
     runs-on: bosc
     needs: changes
-    if: ${{ needs.changes.outputs.core == 'true' }}
+    if: ${{ needs.changes.outputs.check_verilog == 'true' }}
     continue-on-error: false
     timeout-minutes: 900
     name: Generate Verilog
@@ -38,11 +55,9 @@ jobs:
           fetch-depth: 0
       - name: set env
         run: |
-          export HEAD_SHA=${{ github.run_number }}
-          echo "NOOP_HOME=$GITHUB_WORKSPACE" >> $GITHUB_ENV
-          echo "NEMU_HOME=/nfs/home/share/ci-workloads/NEMU" >> $GITHUB_ENV
-          echo "WAVE_HOME=/nfs/home/ci-runner/xs-wave/${HEAD_SHA}" >> $GITHUB_ENV
-          mkdir -p /nfs/home/ci-runner/xs-wave/${HEAD_SHA}
+          PERF_HOME="${PERF_HOME}/${GITHUB_JOB}"
+          echo "PERF_HOME=${PERF_HOME}" >> "$GITHUB_ENV"
+          mkdir -p "$PERF_HOME"
       - name: Initialize submodules
         run: |
           make init-force || {
@@ -92,7 +107,7 @@ jobs:
             --threads 8 --config MinimalConfig --release --trace-fst
       - name: run MinimalConfig - Linux
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --threads 8 --numa --ci linux-hello-opensbi 2> perf.log
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --threads 8 --numa --ci linux-hello-opensbi 2> perf.log
           cat perf.log | sort
       - name: generate NOC XiangShan
         run: |
@@ -115,7 +130,7 @@ jobs:
   emu-basics:
     runs-on: bosc
     needs: changes
-    if: ${{ needs.changes.outputs.core == 'true' }}
+    if: ${{ needs.changes.outputs.emu == 'true' }}
     continue-on-error: false
     timeout-minutes: 900
     name: EMU - Basics
@@ -125,15 +140,9 @@ jobs:
           fetch-depth: 0
       - name: set env
         run: |
-          export HEAD_SHA=${{ github.run_number }}
-          echo "NOOP_HOME=$GITHUB_WORKSPACE" >> $GITHUB_ENV
-          echo "NEMU_HOME=/nfs/home/share/ci-workloads/NEMU" >> $GITHUB_ENV
-          echo "AM_HOME=/nfs/home/share/ci-workloads/nexus-am" >> $GITHUB_ENV
-          echo "PERF_HOME=/nfs/home/ci-runner/xs-perf/${HEAD_SHA}" >> $GITHUB_ENV
-          echo "WAVE_HOME=/nfs/home/ci-runner/xs-wave/${HEAD_SHA}" >> $GITHUB_ENV
-          echo "GCPT_RESTORE_BIN=/nfs/home/share/ci-workloads/fix-gcpt/gcpt.bin" >> $GITHUB_ENV
-          mkdir -p /nfs/home/ci-runner/xs-perf/${HEAD_SHA}
-          mkdir -p /nfs/home/ci-runner/xs-wave/${HEAD_SHA}
+          PERF_HOME="${PERF_HOME}/${GITHUB_JOB}"
+          echo "PERF_HOME=${PERF_HOME}" >> "$GITHUB_ENV"
+          mkdir -p "$PERF_HOME"
       - name: Initialize submodules
         run: |
           make init-force || {
@@ -144,59 +153,71 @@ jobs:
           python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --clean
       - name: Build EMU
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --build --threads 8 \
-            --pgo $GITHUB_WORKSPACE/ready-to-run/coremark-2-iteration.bin --llvm-profdata llvm-profdata --trace-fst
+          if [ -f ${PERF_HOME}/emu ]; then
+            echo "EMU already built, skip build"
+            mkdir -p ${GITHUB_WORKSPACE}/build
+            cp ${PERF_HOME}/emu ${GITHUB_WORKSPACE}/build/emu
+          else
+            python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --build --threads 8 \
+              --pgo $GITHUB_WORKSPACE/ready-to-run/coremark-2-iteration.bin --llvm-profdata llvm-profdata --trace-fst
+            cp ${GITHUB_WORKSPACE}/build/emu ${PERF_HOME}/emu
+          fi
       - name: Basic Test - cputest
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --threads 8 --ci cputest 2> /dev/zero
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --threads 8 --ci cputest 2> /dev/zero
       - name: Basic Test - riscv-tests
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --threads 8 --rvtest /nfs/home/share/ci-workloads/riscv-tests --ci riscv-tests 2> /dev/zero
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --threads 8 --rvtest /nfs/home/share/ci-workloads/riscv-tests --ci riscv-tests 2> /dev/zero
       - name: Basic Test - misc-tests
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --threads 8 --numa --ci misc-tests 2> /dev/zero
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --threads 8 --numa --ci misc-tests 2> /dev/zero
       - name: Extension Test - hypervisor
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --threads 8 --numa --ci rvh-tests 2> /dev/zero
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --threads 8 --numa --ci rvh-tests 2> /dev/zero
       - name: Simple Test - microbench
         id: microbench
+        shell: bash
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --threads 8 --ci microbench 2> perf.log | tee stdout.log
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --threads 8 --ci microbench 2> perf.log | tee stdout.log
           cat perf.log | sort | tee $PERF_HOME/microbench.log
           echo "IPC=$(grep -oP 'IPC = \K\d+\.\d+' stdout.log)" >> $GITHUB_OUTPUT
       - name: Simple Test - CoreMark
         id: coremark
+        shell: bash
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --threads 8 --numa --ci coremark 2> perf.log | tee stdout.log
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --threads 8 --numa --ci coremark 2> perf.log | tee stdout.log
           cat perf.log | sort | tee $PERF_HOME/coremark.log
           echo "IPC=$(grep -oP 'IPC = \K\d+\.\d+' stdout.log)" >> $GITHUB_OUTPUT
       - name: System Test - Linux
         id: linux
+        shell: bash
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --threads 8 --numa --ci linux-hello-opensbi 2> perf.log | tee stdout.log
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --threads 8 --numa --ci linux-hello-opensbi 2> perf.log | tee stdout.log
           cat perf.log | sort | tee $PERF_HOME/linux.log
           echo "IPC=$(grep -oP 'IPC = \K\d+\.\d+' stdout.log)" >> $GITHUB_OUTPUT
       - name: Floating-point Test - povray
         id: povray
+        shell: bash
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --threads 8 --numa --max-instr 5000000 --ci povray --gcpt-restore-bin $GCPT_RESTORE_BIN 2> perf.log | tee stdout.log
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --threads 8 --numa --max-instr 5000000 --ci povray --gcpt-restore-bin $GCPT_RESTORE_BIN 2> perf.log | tee stdout.log
           cat perf.log | sort | tee $PERF_HOME/povray.log
           echo "IPC=$(grep -oP 'IPC = \K\d+\.\d+' stdout.log)" >> $GITHUB_OUTPUT
       - name: Uncache Fetch Test - copy and run
         id: copy_and_run
+        shell: bash
         run: |
           $GITHUB_WORKSPACE/build/emu  -F $GITHUB_WORKSPACE/ready-to-run/copy_and_run.bin -i $GITHUB_WORKSPACE/ready-to-run/microbench.bin --diff $GITHUB_WORKSPACE/ready-to-run/riscv64-nemu-interpreter-so --enable-fork 2> perf.log | tee stdout.log
           cat perf.log | sort | tee $PERF_HOME/copy_and_run.log
           echo "IPC=$(grep -oP 'IPC = \K\d+\.\d+' stdout.log)" >> $GITHUB_OUTPUT
       - name: V Extension Test - rvv-bench
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --threads 8 --numa --ci rvv-bench 2> /dev/zero
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --threads 8 --numa --ci rvv-bench 2> /dev/zero
       - name: F16 Test - f16_test
         run: |
           python3 ./scripts/xiangshan.py --wave-dump ./build --thread 8 --numa --ci f16_test 2> /dev/zero
       - name: Zcb Extension Test - zcb-test
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --threads 8 --numa --ci zcb-test 2> /dev/zero
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --threads 8 --numa --ci zcb-test 2> /dev/zero
       - name: Generate summary
         if: always()
         run: |
@@ -212,7 +233,7 @@ jobs:
   emu-chi:
     runs-on: bosc
     needs: changes
-    if: ${{ needs.changes.outputs.core == 'true' }}
+    if: ${{ needs.changes.outputs.emu == 'true' }}
     continue-on-error: false
     timeout-minutes: 900
     name: EMU - CHI
@@ -222,11 +243,9 @@ jobs:
           fetch-depth: 0
       - name: set env
         run: |
-          export HEAD_SHA=${{ github.run_number }}
-          echo "NOOP_HOME=$GITHUB_WORKSPACE" >> $GITHUB_ENV
-          echo "NEMU_HOME=/nfs/home/share/ci-workloads/NEMU" >> $GITHUB_ENV
-          echo "WAVE_HOME=/nfs/home/ci-runner/xs-wave/${HEAD_SHA}" >> $GITHUB_ENV
-          mkdir -p /nfs/home/ci-runner/xs-wave/${HEAD_SHA}
+          PERF_HOME="${PERF_HOME}/${GITHUB_JOB}"
+          echo "PERF_HOME=${PERF_HOME}" >> "$GITHUB_ENV"
+          mkdir -p "$PERF_HOME"
       - name: Initialize submodules
         run: |
           make init-force || {
@@ -237,21 +256,29 @@ jobs:
           python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --clean
       - name: build KunminghuV2Config Release emu
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --build \
-            --threads 8 --config KunminghuV2Config --release --trace-fst
+          if [ -f ${PERF_HOME}/emu ]; then
+            echo "EMU already built, skip build"
+            mkdir -p ${GITHUB_WORKSPACE}/build
+            cp ${PERF_HOME}/emu ${GITHUB_WORKSPACE}/build/emu
+          else
+            python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --build \
+              --threads 8 --config KunminghuV2Config --release --trace-fst
+            cp ${GITHUB_WORKSPACE}/build/emu ${PERF_HOME}/emu
+          fi
       - name: run KunminghuV2Config - nommu Linux UART16550
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --threads 8 --numa --ci linux-hello-nommu-uart16550 2> perf.log
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --threads 8 --numa --ci linux-hello-nommu-uart16550 2> perf.log
           cat perf.log | sort
       - name: run KunminghuV2Config - Linux
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --threads 8 --numa --ci linux-hello-opensbi 2> perf.log
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --threads 8 --numa --ci linux-hello-opensbi 2> perf.log
           cat perf.log | sort
 
   docker-build:
     name: Docker Build
     runs-on: ubuntu-latest
     needs: changes
+    if: ${{ needs.changes.outputs.check_docker == 'true' }}
     continue-on-error: true
     timeout-minutes: 30
     steps:
@@ -267,7 +294,7 @@ jobs:
   emu-performance:
     runs-on: bosc
     needs: changes
-    if: ${{ needs.changes.outputs.core == 'true' }}
+    if: ${{ needs.changes.outputs.emu == 'true' }}
     continue-on-error: false
     timeout-minutes: 900
     name: EMU - Performance
@@ -277,15 +304,9 @@ jobs:
           fetch-depth: 0
       - name: set env
         run: |
-          export HEAD_SHA=${{ github.run_number }}
-          echo "NOOP_HOME=$GITHUB_WORKSPACE" >> $GITHUB_ENV
-          echo "NEMU_HOME=/nfs/home/share/ci-workloads/NEMU" >> $GITHUB_ENV
-          echo "AM_HOME=/nfs/home/share/ci-workloads/nexus-am" >> $GITHUB_ENV
-          echo "PERF_HOME=/nfs/home/ci-runner/xs-perf/${HEAD_SHA}" >> $GITHUB_ENV
-          echo "WAVE_HOME=/nfs/home/ci-runner/xs-wave/${HEAD_SHA}" >> $GITHUB_ENV
-          echo "GCPT_RESTORE_BIN=/nfs/home/share/ci-workloads/fix-gcpt/gcpt.bin" >> $GITHUB_ENV
-          mkdir -p /nfs/home/ci-runner/xs-perf/${HEAD_SHA}
-          mkdir -p /nfs/home/ci-runner/xs-wave/${HEAD_SHA}
+          PERF_HOME="${PERF_HOME}/${GITHUB_JOB}"
+          echo "PERF_HOME=${PERF_HOME}" >> "$GITHUB_ENV"
+          mkdir -p "$PERF_HOME"
       - name: Initialize submodules
         run: |
           make init-force || {
@@ -296,68 +317,85 @@ jobs:
           python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --clean
       - name: Build EMU
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --build \
-            --yaml-config $GITHUB_WORKSPACE/src/main/resources/config/Default.yml \
-            --dramsim3 /nfs/home/share/ci-workloads/DRAMsim3 --with-dramsim3 --threads 8 \
-            --pgo $GITHUB_WORKSPACE/ready-to-run/coremark-2-iteration.bin --llvm-profdata llvm-profdata --trace-fst
+          if [ -f ${PERF_HOME}/emu ]; then
+            echo "EMU already built, skip build"
+            mkdir -p ${GITHUB_WORKSPACE}/build
+            cp ${PERF_HOME}/emu ${GITHUB_WORKSPACE}/build/emu
+          else
+            python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --build \
+              --yaml-config $GITHUB_WORKSPACE/src/main/resources/config/Default.yml \
+              --dramsim3 /nfs/home/share/ci-workloads/DRAMsim3 --with-dramsim3 --threads 8 \
+              --pgo $GITHUB_WORKSPACE/ready-to-run/coremark-2-iteration.bin --llvm-profdata llvm-profdata --trace-fst
+            cp ${GITHUB_WORKSPACE}/build/emu ${PERF_HOME}/emu
+          fi
       - name: SPEC06 Test - hmmer-Vector
         id: hmmer_vector
+        shell: bash
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --threads 8 --max-instr 5000000 --numa --ci hmmer-Vector 2> perf.log | tee stdout.log
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --threads 8 --max-instr 5000000 --numa --ci hmmer-Vector 2> perf.log | tee stdout.log
           cat perf.log | sort | tee $PERF_HOME/hmmer-Vector.log
           echo "IPC=$(grep -oP 'IPC = \K\d+\.\d+' stdout.log)" >> $GITHUB_OUTPUT
       - name: SPEC06 Test - mcf
         id: mcf
+        shell: bash
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --threads 8 --max-instr 5000000 --numa --ci mcf --gcpt-restore-bin $GCPT_RESTORE_BIN 2> perf.log | tee stdout.log
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --threads 8 --max-instr 5000000 --numa --ci mcf --gcpt-restore-bin $GCPT_RESTORE_BIN 2> perf.log | tee stdout.log
           cat perf.log | sort | tee $PERF_HOME/mcf.log
           echo "IPC=$(grep -oP 'IPC = \K\d+\.\d+' stdout.log)" >> $GITHUB_OUTPUT
       - name: SPEC06 Test - xalancbmk
         id: xalancbmk
+        shell: bash
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --threads 8 --max-instr 5000000 --numa --ci xalancbmk --gcpt-restore-bin $GCPT_RESTORE_BIN 2> perf.log | tee stdout.log
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --threads 8 --max-instr 5000000 --numa --ci xalancbmk --gcpt-restore-bin $GCPT_RESTORE_BIN 2> perf.log | tee stdout.log
           cat perf.log | sort | tee $PERF_HOME/xalancbmk.log
           echo "IPC=$(grep -oP 'IPC = \K\d+\.\d+' stdout.log)" >> $GITHUB_OUTPUT
       - name: SPEC06 Test - gcc
         id: gcc
+        shell: bash
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --threads 8 --max-instr 5000000 --numa --ci gcc --gcpt-restore-bin $GCPT_RESTORE_BIN 2> perf.log | tee stdout.log
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --threads 8 --max-instr 5000000 --numa --ci gcc --gcpt-restore-bin $GCPT_RESTORE_BIN 2> perf.log | tee stdout.log
           cat perf.log | sort | tee $PERF_HOME/gcc.log
           echo "IPC=$(grep -oP 'IPC = \K\d+\.\d+' stdout.log)" >> $GITHUB_OUTPUT
       - name: SPEC06 Test - namd
         id: namd
+        shell: bash
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --threads 8 --max-instr 5000000 --numa --ci namd --gcpt-restore-bin $GCPT_RESTORE_BIN 2> perf.log | tee stdout.log
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --threads 8 --max-instr 5000000 --numa --ci namd --gcpt-restore-bin $GCPT_RESTORE_BIN 2> perf.log | tee stdout.log
           cat perf.log | sort | tee $PERF_HOME/namd.log
           echo "IPC=$(grep -oP 'IPC = \K\d+\.\d+' stdout.log)" >> $GITHUB_OUTPUT
       - name: SPEC06 Test - milc
         id: milc
+        shell: bash
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --threads 8 --max-instr 5000000 --numa --ci milc --gcpt-restore-bin $GCPT_RESTORE_BIN 2> perf.log | tee stdout.log
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --threads 8 --max-instr 5000000 --numa --ci milc --gcpt-restore-bin $GCPT_RESTORE_BIN 2> perf.log | tee stdout.log
           cat perf.log | sort | tee $PERF_HOME/milc.log
           echo "IPC=$(grep -oP 'IPC = \K\d+\.\d+' stdout.log)" >> $GITHUB_OUTPUT
       - name: SPEC06 Test - lbm
         id: lbm
+        shell: bash
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --threads 8 --max-instr 5000000 --numa --ci lbm --gcpt-restore-bin $GCPT_RESTORE_BIN 2> perf.log | tee stdout.log
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --threads 8 --max-instr 5000000 --numa --ci lbm --gcpt-restore-bin $GCPT_RESTORE_BIN 2> perf.log | tee stdout.log
           cat perf.log | sort | tee $PERF_HOME/lbm.log
           echo "IPC=$(grep -oP 'IPC = \K\d+\.\d+' stdout.log)" >> $GITHUB_OUTPUT
       - name: SPEC06 Test - gromacs
         id: gromacs
+        shell: bash
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --threads 8 --max-instr 5000000 --numa --ci gromacs --gcpt-restore-bin $GCPT_RESTORE_BIN 2> perf.log | tee stdout.log
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --threads 8 --max-instr 5000000 --numa --ci gromacs --gcpt-restore-bin $GCPT_RESTORE_BIN 2> perf.log | tee stdout.log
           cat perf.log | sort | tee $PERF_HOME/gromacs.log
           echo "IPC=$(grep -oP 'IPC = \K\d+\.\d+' stdout.log)" >> $GITHUB_OUTPUT
       - name: SPEC06 Test - wrf
         id: wrf
+        shell: bash
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --threads 8 --max-instr 5000000 --numa --ci wrf --gcpt-restore-bin $GCPT_RESTORE_BIN 2> perf.log | tee stdout.log
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --threads 8 --max-instr 5000000 --numa --ci wrf --gcpt-restore-bin $GCPT_RESTORE_BIN 2> perf.log | tee stdout.log
           cat perf.log | sort | tee $PERF_HOME/wrf.log
           echo "IPC=$(grep -oP 'IPC = \K\d+\.\d+' stdout.log)" >> $GITHUB_OUTPUT
       - name: SPEC06 Test - astar
         id: astar
+        shell: bash
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --threads 8 --max-instr 5000000 --numa --ci astar --gcpt-restore-bin $GCPT_RESTORE_BIN 2> perf.log | tee stdout.log
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --threads 8 --max-instr 5000000 --numa --ci astar --gcpt-restore-bin $GCPT_RESTORE_BIN 2> perf.log | tee stdout.log
           cat perf.log | sort | tee $PERF_HOME/astar.log
           echo "IPC=$(grep -oP 'IPC = \K\d+\.\d+' stdout.log)" >> $GITHUB_OUTPUT
       - name: Generate summary
@@ -380,7 +418,7 @@ jobs:
   emu-mc:
     runs-on: bosc
     needs: changes
-    if: ${{ needs.changes.outputs.core == 'true' }}
+    if: ${{ needs.changes.outputs.emu == 'true' }}
     continue-on-error: false
     timeout-minutes: 900
     name: EMU - MC
@@ -390,14 +428,9 @@ jobs:
           fetch-depth: 0
       - name: set env
         run: |
-          export HEAD_SHA=${{ github.run_number }}
-          echo "NOOP_HOME=$GITHUB_WORKSPACE" >> $GITHUB_ENV
-          echo "NEMU_HOME=/nfs/home/share/ci-workloads/NEMU" >> $GITHUB_ENV
-          echo "AM_HOME=/nfs/home/share/ci-workloads/nexus-am" >> $GITHUB_ENV
-          echo "PERF_HOME=/nfs/home/ci-runner/xs-perf/${HEAD_SHA}" >> $GITHUB_ENV
-          echo "WAVE_HOME=/nfs/home/ci-runner/xs-wave/${HEAD_SHA}" >> $GITHUB_ENV
-          mkdir -p /nfs/home/ci-runner/xs-perf/${HEAD_SHA}
-          mkdir -p /nfs/home/ci-runner/xs-wave/${HEAD_SHA}
+          PERF_HOME="${PERF_HOME}/${GITHUB_JOB}"
+          echo "PERF_HOME=${PERF_HOME}" >> "$GITHUB_ENV"
+          mkdir -p "$PERF_HOME"
           # determine emulation threads, verilator 5.050+ has refactored multi-threading,
           # with which 8-thread can achieve better performance then 16-thread in verilator 5.048
           VERILATOR_VERSION=$(verilator --version | grep -oP 'Verilator \K\d+\.\d+')
@@ -418,22 +451,29 @@ jobs:
           python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --clean
       - name: Build MC EMU
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --build \
-            --num-cores 2 --emu-optimize "" \
-            --dramsim3 /nfs/home/share/ci-workloads/DRAMsim3 --with-dramsim3 --threads ${EMU_THREADS} \
-            --pgo /nfs/home/share/ci-workloads/linux-hello-smp-new/bbl.bin --llvm-profdata llvm-profdata \
-            --trace-fst --trace-all
+          if [ -f ${PERF_HOME}/emu ]; then
+            echo "EMU already built, skip build"
+            mkdir -p ${GITHUB_WORKSPACE}/build
+            cp ${PERF_HOME}/emu ${GITHUB_WORKSPACE}/build/emu
+          else
+            python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --build \
+              --num-cores 2 --emu-optimize "" \
+              --dramsim3 /nfs/home/share/ci-workloads/DRAMsim3 --with-dramsim3 --threads ${EMU_THREADS} \
+              --pgo /nfs/home/share/ci-workloads/linux-hello-smp-new/bbl.bin --llvm-profdata llvm-profdata \
+              --trace-fst --trace-all
+            cp ${GITHUB_WORKSPACE}/build/emu ${PERF_HOME}/emu
+          fi
       - name: MC Test
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --threads ${EMU_THREADS} --numa --diff ./ready-to-run/riscv64-nemu-interpreter-dual-so --ci mc-tests 2> /dev/zero
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --threads ${EMU_THREADS} --numa --diff ./ready-to-run/riscv64-nemu-interpreter-dual-so --ci mc-tests 2> /dev/zero
       - name: SMP Linux
         run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $WAVE_HOME --threads ${EMU_THREADS} --numa --diff ./ready-to-run/riscv64-nemu-interpreter-dual-so --ci linux-hello-smp-new 2> /dev/null
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --wave-dump $PERF_HOME --threads ${EMU_THREADS} --numa --diff ./ready-to-run/riscv64-nemu-interpreter-dual-so --ci linux-hello-smp-new 2> /dev/null
 
   simv-basics:
     runs-on: eda
     needs: changes
-    if: ${{ needs.changes.outputs.core == 'true' }}
+    if: ${{ needs.changes.outputs.emu == 'true' }}
     continue-on-error: false
     timeout-minutes: 900
     name: SIMV - Basics
@@ -443,14 +483,9 @@ jobs:
           fetch-depth: 0
       - name: set env
         run: |
-          export HEAD_SHA=${{ github.run_number }}
-          echo "NOOP_HOME=$GITHUB_WORKSPACE" >> $GITHUB_ENV
-          echo "NEMU_HOME=/nfs/home/share/ci-workloads/NEMU" >> $GITHUB_ENV
-          echo "AM_HOME=/nfs/home/share/ci-workloads/nexus-am" >> $GITHUB_ENV
-          echo "PERF_HOME=/nfs/home/ci-runner/xs-perf/${HEAD_SHA}" >> $GITHUB_ENV
-          echo "WAVE_HOME=/nfs/home/ci-runner/xs-wave/${HEAD_SHA}" >> $GITHUB_ENV
-          mkdir -p /nfs/home/ci-runner/xs-perf/${HEAD_SHA}
-          mkdir -p /nfs/home/ci-runner/xs-wave/${HEAD_SHA}
+          PERF_HOME="${PERF_HOME}/${GITHUB_JOB}"
+          echo "PERF_HOME=${PERF_HOME}" >> "$GITHUB_ENV"
+          mkdir -p "$PERF_HOME"
       - name: Initialize submodules
         run: |
           make init-force || {
@@ -470,13 +505,13 @@ jobs:
           ssh -tt eda01 "python3 `echo $GITHUB_WORKSPACE`/scripts/xiangshan.py --vcs-build --no-db --xprop"
       - name: V Extension Test - rvv-test
         run: |
-          ssh -tt eda01 "python3 `echo $GITHUB_WORKSPACE`/scripts/xiangshan.py --wave-dump `echo $WAVE_HOME` --ci-vcs rvv-test"
+          ssh -tt eda01 "python3 `echo $GITHUB_WORKSPACE`/scripts/xiangshan.py --wave-dump `echo $PERF_HOME` --ci-vcs rvv-test"
       - name: Simple Test - CoreMark 1 iteration
         run: |
-          ssh -tt eda01 "python3 `echo $GITHUB_WORKSPACE`/scripts/xiangshan.py --wave-dump `echo $WAVE_HOME` --ci-vcs coremark-1-iteration"
+          ssh -tt eda01 "python3 `echo $GITHUB_WORKSPACE`/scripts/xiangshan.py --wave-dump `echo $PERF_HOME` --ci-vcs coremark-1-iteration"
       # - name: Simple Test - MicroBench
       #   run: |
-      #     ssh -tt eda01 "python3 `echo $GITHUB_WORKSPACE`/scripts/xiangshan.py --wave-dump `echo $WAVE_HOME` --ci-vcs microbench --am=/nfs/home/share/ci-workloads/nexus-am/"
+      #     ssh -tt eda01 "python3 `echo $GITHUB_WORKSPACE`/scripts/xiangshan.py --wave-dump `echo $PERF_HOME` --ci-vcs microbench --am=/nfs/home/share/ci-workloads/nexus-am/"
       # - name: Basic Test - cputest
       #   run: |
       #     ssh -tt eda01 "python3 `echo $GITHUB_WORKSPACE`/scripts/xiangshan.py --ci-vcs cputest --am=/nfs/home/share/ci-workloads/nexus-am/" 2> /dev/zero
@@ -487,29 +522,104 @@ jobs:
       #   run: |
       #     ssh -tt eda01 "python3 `echo $GITHUB_WORKSPACE`/scripts/xiangshan.py --ci-vcs linux-hello-opensbi --timeout 7200" 2> /dev/zero
 
-  artifacts-uploading:
+  build-standalone-devices:
+    name: Build Standalone Devices
+    needs: changes
+    if: ${{ needs.changes.outputs.upload_artifacts == 'true' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     container:
       image: ghcr.io/openxiangshan/xs-env:ubuntu-24.04
-      volumes:
-        - /mnt:/mnt
-      options: --privileged # for swapon
-    needs: changes
-    if: ${{ needs.changes.outputs.core == 'true' }}
-    continue-on-error: false
-    timeout-minutes: 60
-    name: Upload Artifacts
+    env:
+      COURSIER_CACHE: /github/home/.cache/coursier/v1
     steps:
-      - uses: actions/checkout@v7
-      - name: Initialize submodules
+      - name: Checkout code
+        uses: actions/checkout@v7
+      - name: Cache Coursier dependencies
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.COURSIER_CACHE }}
+          key: artifacts-uploading-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.mill-version', 'build.sc') }}
+          restore-keys: |
+            artifacts-uploading-deps-${{ runner.os }}-${{ runner.arch }}-
+      - name: Init submodules
         run: |
           git config --global --add safe.directory ${GITHUB_WORKSPACE}
           make init-force || {
             cd rocket-chip && git fetch --unshallow && cd .. && make init-force
           }
           # also override NOOP_HOME to the current workspace (in container)
-          echo "NOOP_HOME=$GITHUB_WORKSPACE" >> $GITHUB_ENV
-      - name: swapfile
+          echo NOOP_HOME=${GITHUB_WORKSPACE} >> $GITHUB_ENV
+      - name: Generate standalone devices for AXI4
+        run: |
+          make StandAloneCLINT DEVICE_BASE_ADDR=0x38000000 DEVICE_ADDR_WIDTH=32 DEVICE_DATA_WIDTH=64 DEVICE_TL=0 DEVICE_PREFIX=CLINT_
+          make StandAloneSYSCNT DEVICE_BASE_ADDR=0x38040000 DEVICE_ADDR_WIDTH=32 DEVICE_DATA_WIDTH=64 DEVICE_TL=0 DEVICE_PREFIX=CLINT_
+          make StandAloneDebugModule DEVICE_BASE_ADDR=0x38020000 DEVICE_ADDR_WIDTH=32 DEVICE_DATA_WIDTH=64 DEVICE_TL=0 DEVICE_PREFIX=DM_
+          make StandAlonePLIC DEVICE_BASE_ADDR=0x3C000000 DEVICE_ADDR_WIDTH=32 DEVICE_DATA_WIDTH=64 DEVICE_TL=0 DEVICE_PREFIX=PLIC_
+      - name: Remove standalone FIRRTL intermediates
+        run: find "$GITHUB_WORKSPACE/build/rtl" -type f -name '*.fir' -delete
+      - name: Archive standalone devices
+        uses: actions/upload-artifact@v7
+        with:
+          name: xs-standalone-devices
+          path: |
+            build/rtl/StandAloneCLINT/**
+            build/rtl/StandAloneSYSCNT/**
+            build/rtl/StandAloneDebugModule/**
+            build/rtl/StandAlonePLIC/**
+          if-no-files-found: error
+
+  build-verilog:
+    name: Build Verilog - ${{ matrix.name }}
+    needs:
+      - changes
+      - build-standalone-devices
+    if: ${{ needs.changes.outputs.upload_artifacts == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: CHI Issue B
+            issue: B
+            yaml_config: ''
+            artifact_name: xs-issue-b-difftest-verilog
+          - name: CHI Issue E.b
+            issue: E.b
+            yaml_config: ''
+            artifact_name: xs-issue-e-b-difftest-verilog
+          - name: CHI Issue E.b lowpower
+            issue: E.b
+            yaml_config: src/main/resources/config/Poweroff.yml
+            artifact_name: xs-issue-e-b-lowpower-difftest-verilog
+    env:
+      LOW_MEM: '1'
+      COURSIER_CACHE: /github/home/.cache/coursier/v1
+    container:
+      image: ghcr.io/openxiangshan/xs-env:ubuntu-24.04
+      volumes:
+        - /mnt:/mnt
+      options: --privileged # for swapon
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+      - name: Cache Coursier dependencies
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.COURSIER_CACHE }}
+          key: artifacts-uploading-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.mill-version', 'build.sc') }}
+          restore-keys: |
+            artifacts-uploading-deps-${{ runner.os }}-${{ runner.arch }}-
+      - name: Init submodules
+        run: |
+          git config --global --add safe.directory ${GITHUB_WORKSPACE}
+          make init-force || {
+            cd rocket-chip && git fetch --unshallow && cd .. && make init-force
+          }
+          # also override NOOP_HOME to the current workspace (in container)
+          echo NOOP_HOME=${GITHUB_WORKSPACE} >> $GITHUB_ENV
+      - name: Init swapfile
         run: |
           if [ -f /mnt/swapfile ]; then
             sudo swapoff /mnt/swapfile || true
@@ -519,74 +629,89 @@ jobs:
           sudo chmod 600 /mnt/xs-swapfile
           sudo mkswap /mnt/xs-swapfile
           sudo swapon /mnt/xs-swapfile
-      - name: Clean up
-        run: python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --clean
-      - name: generate standalone devices for AXI4
+      - name: Download standalone devices
+        uses: actions/download-artifact@v7
+        with:
+          name: xs-standalone-devices
+          path: build/rtl
+      - name: Generate XSNoCTop verilog with difftest and filelist
+        env:
+          ISSUE: ${{ matrix.issue }}
+          YAML_CONFIG: ${{ matrix.yaml_config }}
         run: |
-          make StandAloneCLINT DEVICE_BASE_ADDR=0x38000000 DEVICE_ADDR_WIDTH=32 DEVICE_DATA_WIDTH=64 DEVICE_TL=0 DEVICE_PREFIX=CLINT_
-          make StandAloneSYSCNT DEVICE_BASE_ADDR=0x38040000 DEVICE_ADDR_WIDTH=32 DEVICE_DATA_WIDTH=64 DEVICE_TL=0 DEVICE_PREFIX=CLINT_
-          make StandAloneDebugModule DEVICE_BASE_ADDR=0x38020000 DEVICE_ADDR_WIDTH=32 DEVICE_DATA_WIDTH=64 DEVICE_TL=0 DEVICE_PREFIX=DM_
-          make StandAlonePLIC DEVICE_BASE_ADDR=0x3C000000 DEVICE_ADDR_WIDTH=32 DEVICE_DATA_WIDTH=64 DEVICE_TL=0 DEVICE_PREFIX=PLIC_
-      - name: generate CHI Issue B XSNoCTop verilog with difftest and filelist
-        run: |
-          make verilog WITH_CONSTANTIN=0 WITH_CHISELDB=0 CONFIG='XSNoCTopConfig --enable-difftest' ISSUE=B XSTOP_PREFIX=bosc_ JVM_XMX=16g
-          rm `find $GITHUB_WORKSPACE/build -name "*.fir"`
-          cd $GITHUB_WORKSPACE/build/rtl && find . -name "*.*v" > filelist.f
-      - name: acrhive issue B verilog artifacts
+          make verilog WITH_CONSTANTIN=0 WITH_CHISELDB=0 CONFIG='XSNoCTopConfig --enable-difftest' ISSUE="$ISSUE" XSTOP_PREFIX=bosc_ YAML_CONFIG="$YAML_CONFIG"
+          find "$GITHUB_WORKSPACE/build" -type f -name '*.fir' -delete
+          cd "$GITHUB_WORKSPACE/build/rtl" && find . -name '*.*v' > filelist.f
+      - name: Archive Verilog artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: xs-issue-b-difftest-verilog
+          name: ${{ matrix.artifact_name }}
           path: build
-      - name: clean up
-        run: python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --clean
-      - name: generate standalone devices for AXI4
-        run: |
-          make StandAloneCLINT DEVICE_BASE_ADDR=0x38000000 DEVICE_ADDR_WIDTH=32 DEVICE_DATA_WIDTH=64 DEVICE_TL=0 DEVICE_PREFIX=CLINT_
-          make StandAloneSYSCNT DEVICE_BASE_ADDR=0x38040000 DEVICE_ADDR_WIDTH=32 DEVICE_DATA_WIDTH=64 DEVICE_TL=0 DEVICE_PREFIX=CLINT_
-          make StandAloneDebugModule DEVICE_BASE_ADDR=0x38020000 DEVICE_ADDR_WIDTH=32 DEVICE_DATA_WIDTH=64 DEVICE_TL=0 DEVICE_PREFIX=DM_
-          make StandAlonePLIC DEVICE_BASE_ADDR=0x3C000000 DEVICE_ADDR_WIDTH=32 DEVICE_DATA_WIDTH=64 DEVICE_TL=0 DEVICE_PREFIX=PLIC_
-      - name: generate CHI Issue E.b XSNoCTop verilog with difftest and filelist
-        run: |
-          make verilog WITH_CONSTANTIN=0 WITH_CHISELDB=0 CONFIG='XSNoCTopConfig --enable-difftest' ISSUE=E.b XSTOP_PREFIX=bosc_ JVM_XMX=16g
-          rm `find $GITHUB_WORKSPACE/build -name "*.fir"`
-          cd $GITHUB_WORKSPACE/build/rtl && find . -name "*.*v" > filelist.f
-      - name: acrhive issue E.b verilog artifacts
-        uses: actions/upload-artifact@v7
+
+  build-jar:
+    name: Build Test JAR
+    needs: changes
+    if: ${{ needs.changes.outputs.upload_artifacts == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container:
+      image: ghcr.io/openxiangshan/xs-env:ubuntu-24.04
+    env:
+      COURSIER_CACHE: /github/home/.cache/coursier/v1
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+      - name: Cache Coursier dependencies
+        uses: actions/cache@v6
         with:
-          name: xs-issue-e-b-difftest-verilog
-          path: build
-      - name: clean up
-        run: python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --clean
-      - name: generate standalone devices for AXI4
+          path: ${{ env.COURSIER_CACHE }}
+          key: artifacts-uploading-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.mill-version', 'build.sc') }}
+          restore-keys: |
+            artifacts-uploading-deps-${{ runner.os }}-${{ runner.arch }}-
+      - name: Init submodules
         run: |
-          make StandAloneCLINT DEVICE_BASE_ADDR=0x38000000 DEVICE_ADDR_WIDTH=32 DEVICE_DATA_WIDTH=64 DEVICE_TL=0 DEVICE_PREFIX=CLINT_
-          make StandAloneSYSCNT DEVICE_BASE_ADDR=0x38040000 DEVICE_ADDR_WIDTH=32 DEVICE_DATA_WIDTH=64 DEVICE_TL=0 DEVICE_PREFIX=CLINT_
-          make StandAloneDebugModule DEVICE_BASE_ADDR=0x38020000 DEVICE_ADDR_WIDTH=32 DEVICE_DATA_WIDTH=64 DEVICE_TL=0 DEVICE_PREFIX=DM_
-          make StandAlonePLIC DEVICE_BASE_ADDR=0x3C000000 DEVICE_ADDR_WIDTH=32 DEVICE_DATA_WIDTH=64 DEVICE_TL=0 DEVICE_PREFIX=PLIC_
-      - name: generate CHI Issue E.b lowpower XSNoCTop verilog with difftest and filelist
-        run: |
-          make verilog WITH_CONSTANTIN=0 WITH_CHISELDB=0 CONFIG='XSNoCTopConfig --enable-difftest' ISSUE=E.b XSTOP_PREFIX=bosc_ JVM_XMX=16g YAML_CONFIG=$NOOP_HOME/src/main/resources/config/Poweroff.yml
-          rm `find $GITHUB_WORKSPACE/build -name "*.fir"`
-          cd $GITHUB_WORKSPACE/build/rtl && find . -name "*.*v" > filelist.f
-      - name: acrhive issue E.b lowpower verilog artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: xs-issue-e-b-lowpower-difftest-verilog
-          path: build
-      - name: generate test-jar
-        run: |
-          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --clean
-          make test-jar
-      - name: acrhive test jar artifacts
+          git config --global --add safe.directory ${GITHUB_WORKSPACE}
+          make init-force || {
+            cd rocket-chip && git fetch --unshallow && cd .. && make init-force
+          }
+          # also override NOOP_HOME to the current workspace (in container)
+          echo NOOP_HOME=${GITHUB_WORKSPACE} >> $GITHUB_ENV
+      - name: Generate test-jar
+        run: make test-jar
+      - name: Archive test jar
         uses: actions/upload-artifact@v7
         with:
           name: xsgen
           path: out/xiangshan/test/assembly.dest/out.jar
 
+  artifacts-uploading:
+    name: Upload Artifacts
+    needs:
+      - changes
+      - build-standalone-devices
+      - build-verilog
+      - build-jar
+    if: ${{ always() && needs.changes.outputs.upload_artifacts == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check artifact builds
+        env:
+          DEVICES_RESULT: ${{ needs.build-standalone-devices.result }}
+          VERILOG_RESULT: ${{ needs.build-verilog.result }}
+          JAR_RESULT: ${{ needs.build-jar.result }}
+        run: |
+          for result in "$DEVICES_RESULT" "$VERILOG_RESULT" "$JAR_RESULT"; do
+            if [ "$result" != 'success' ]; then
+              echo "Artifact build did not succeed: $result"
+              exit 1
+            fi
+          done
+
   check-submodules:
     runs-on: ubuntu-latest
     needs: changes
-    if: ${{ needs.changes.outputs.core == 'true' }}
+    if: ${{ needs.changes.outputs.check_submodules == 'true' }}
     continue-on-error: false
     timeout-minutes: 5
     name: Check Submodules
@@ -620,13 +745,22 @@ jobs:
     runs-on: ubuntu-latest
     container: ghcr.io/openxiangshan/xs-env:ubuntu-24.04
     needs: changes
-    if: ${{ needs.changes.outputs.core == 'true' }}
+    if: ${{ needs.changes.outputs.check_format == 'true' }}
     continue-on-error: true
     timeout-minutes: 900
     name: Check Format
+    env:
+      COURSIER_CACHE: /github/home/.cache/coursier/v1
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           submodules: 'recursive'
+      - name: Cache Coursier dependencies
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.COURSIER_CACHE }}
+          key: check-format-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.mill-version', 'build.sc', '.scalafmt.conf') }}
+          restore-keys: |
+            check-format-deps-${{ runner.os }}-${{ runner.arch }}-
       - run: make check-format
