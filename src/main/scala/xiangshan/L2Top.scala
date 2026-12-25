@@ -211,6 +211,7 @@ class L2TopInlined()(implicit p: Parameters) extends LazyModule
         val l2MissMatch = Output(Bool())
       }
       val l2Miss = Output(Bool())
+      val clearL2RS = Option.when(coreParams.L2CacheParamsOpt.exists(_.enableExclusive))(Input(Bool()))
       val l3Miss = new Bundle {
         val fromTile = Input(Bool())
         val toCore = Output(Bool())
@@ -308,6 +309,7 @@ class L2TopInlined()(implicit p: Parameters) extends LazyModule
       val l2 = l2cache.get.module
 
       l2.io.pfCtrlFromCore := io.pfCtrlFromCore
+      l2.io.clearL2RS.foreach(_ := io.clearL2RS.get)
       l2.io.dft.zip(io.dft).foreach({ case(a, b) => a := b })
       l2.io.dft_reset.zip(io.dft_reset).foreach({ case(a, b) => a := b })
       io.l2_hint := l2.io.l2_hint
