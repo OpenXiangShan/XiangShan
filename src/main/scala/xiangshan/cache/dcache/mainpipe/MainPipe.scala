@@ -479,7 +479,10 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
   XSPerfAccumulate("store_has_invalid_way_but_select_valid_way", io.replace_way.set.valid && wayMap(w => !meta_resp(w).asTypeOf(new Meta).coh.isValid()).asUInt.orR && s1_need_replacement && s1_repl_coh.isValid())
   XSPerfAccumulate("store_using_replacement", io.replace_way.set.valid && s1_need_replacement)
 
-  val (s1_has_permission, s1_shrink_perm, s1_new_hit_coh) = s1_hit_coh.onAccess(s1_req.cmd)
+  val s1_read_lr = offloadCaps.lrsc.B && s1_req.isAMO && s1_req.cmd === M_XLR &&
+    !s1_req.miss && !s1_req.probe && !s1_req.replace
+  val (s1_has_permission, s1_shrink_perm, s1_new_hit_coh) =
+    s1_hit_coh.onAccess(Mux(s1_read_lr, M_XRD, s1_req.cmd))
   val s1_hit = s1_tag_match && s1_has_permission
   val s1_isStore = !s1_req.replace && !s1_req.probe && !s1_req.miss && s1_req.isStore
   val s1_isAMO = !s1_req.replace && !s1_req.probe && !s1_req.miss && s1_req.isAMO && s1_req.cmd =/= M_XSC
