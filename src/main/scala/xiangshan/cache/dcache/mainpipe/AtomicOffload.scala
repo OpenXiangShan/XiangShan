@@ -60,6 +60,15 @@ object AtomicBeat extends MemoryOpConstants {
     M_XA_SWAP -> TLAtomics.SWAP
   ))
 
+  def operand(data: UInt, mask: UInt): UInt = Fill(2, data) & FillInterleaved(8, mask)
+
+  def payload(cmd: UInt, data: UInt, compare: UInt, lane: UInt, lgSize: UInt): UInt = {
+    val target = operand(data, byteMask(lane, lgSize))
+    val partner = lane ^ UIntToOH(lgSize, 5)
+    val expected = operand(compare, byteMask(partner, lgSize))
+    Mux(isAMOCAS(cmd), target | expected, target)
+  }
+
   def size(mask: UInt): UInt = OHToUInt(PopCount(mask))
 
   def offset(wordIndex: UInt, mask: UInt): UInt = Cat(wordIndex, PriorityEncoder(mask(7, 0)))
