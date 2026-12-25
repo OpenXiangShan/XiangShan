@@ -32,6 +32,14 @@ class PredictionUpdate(implicit p: Parameters) extends CommonHRBundle {
   val prediction: Prediction = new Prediction()
 }
 
+class S1Update(implicit p: Parameters) extends PredictionUpdate {
+  val abtbCondHitMask:  Vec[Bool] = Vec(NumAheadBtbPredictionEntries, Bool())
+  val abtbPositions:    Vec[UInt] = Vec(NumAheadBtbPredictionEntries, UInt(CfiPositionWidth.W))
+  val abtbFirstTakenOH: Vec[Bool] = Vec(NumAheadBtbPredictionEntries, Bool())
+  val useAbtb:          Bool      = Bool()
+  val ubtbNumNotTaken:  UInt      = UInt(NumNotTakenBeforeWidth.W)
+}
+
 class BlockUpdate(implicit p: Parameters) extends PredictionUpdate {
   val condHitMask: Vec[Bool] = Vec(NumBtbResultEntries, Bool())
   val positions:   Vec[UInt] = Vec(NumBtbResultEntries, UInt(CfiPositionWidth.W))

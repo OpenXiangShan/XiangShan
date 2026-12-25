@@ -174,6 +174,7 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   fastTrain.valid        := s3_valid
   fastTrain.bits.startPc := s3_startPc.get.unGuard
   fastTrain.bits.branch.fromPrediction(s3_prediction, s3_override)
+  fastTrain.bits.numNotTakenBefore := commonHR.io.s3NumNotTakenBefore
   fastTrain.bits.abtbMeta  := s3_abtbMeta
   fastTrain.bits.utageMeta := s3_utageMeta
 
@@ -632,13 +633,17 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
 
   dontTouch(phrBits)
 
-  // S1 supplies the block boundary. Count conditional hits from the same
-  // MainBtb/VictimBtb entries S2 will use, even when all branches fall through.
+  // An ABTB hit owns the block even if all its branches fall through.
   commonHR.io.stageCtrl            := stageCtrl
   commonHR.io.s1Update.startPc     := s1_startPc.get.unGuard
   commonHR.io.s1Update.prediction  := s1_prediction
-  commonHR.io.s1Update.condHitMask := mbtb.io.s1_condHitMask
-  commonHR.io.s1Update.positions   := mbtb.io.s1_positions
+  commonHR.io.s1Update.useAbtb     := s1_abtbValid
+  commonHR.io.s1Update.abtbPositions    := s1_abtbPosition
+  commonHR.io.s1Update.abtbFirstTakenOH := s1_abtbFirstTakenBrOH
+  commonHR.io.s1Update.abtbCondHitMask := VecInit(abtb.io.result.entries.map { entry =>
+    entry.valid && entry.bits.attribute.isConditional
+  })
+  commonHR.io.s1Update.ubtbNumNotTaken := Mux(ubtb.io.prediction.valid, ubtb.io.numNotTakenBefore, 0.U)
   commonHR.io.s2Override           := s2_override
   commonHR.io.s2Update.startPc     := s2_startPc.get.unGuard
   commonHR.io.s2Update.prediction  := s2_prediction

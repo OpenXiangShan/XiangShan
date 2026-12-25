@@ -34,8 +34,7 @@ class MainBtb(implicit p: Parameters) extends BasePredictor with HasMainBtbParam
     val meta:   MainBtbMeta            = Output(new MainBtbMeta)
 
     // timing optimization: send positions earlier to TAGE
-    val s1_positions:   Vec[UInt] = Output(Vec(NumBtbResultEntries, UInt(CfiPositionWidth.W)))
-    val s1_condHitMask: Vec[Bool] = Output(Vec(NumBtbResultEntries, Bool()))
+    val s1_positions: Vec[UInt] = Output(Vec(NumBtbResultEntries, UInt(CfiPositionWidth.W)))
 
     // final s3_takenMask (mbtb + tage + sc), used to touch replacer accurately
     val s3_takenMask: Vec[Bool] = Input(Vec(NumBtbResultEntries, Bool()))
@@ -93,8 +92,7 @@ class MainBtb(implicit p: Parameters) extends BasePredictor with HasMainBtbParam
   /* *** s1 ***
    * just wait alignBanks
    */
-  io.s1_positions   := VecInit(alignBanks.flatMap(_.io.read.s1_positions))
-  io.s1_condHitMask := VecInit(alignBanks.flatMap(_.io.read.s1_condHitMask))
+  io.s1_positions := VecInit(alignBanks.flatMap(_.io.read.s1_positions))
 
   // we don't care about the order of alignBanks' responses,
   // (as s0_posHigherBitsVec is already computed and concatenated to each entry's posLowerBits)

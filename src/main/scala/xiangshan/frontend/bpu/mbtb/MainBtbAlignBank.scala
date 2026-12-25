@@ -52,8 +52,7 @@ class MainBtbAlignBank(
 
       val resp: Resp = Output(new Resp)
 
-      val s1_positions:   Vec[UInt] = Output(Vec(NumWay + 1, UInt(CfiPositionWidth.W)))
-      val s1_condHitMask: Vec[Bool] = Output(Vec(NumWay + 1, Bool()))
+      val s1_positions: Vec[UInt] = Output(Vec(NumWay + 1, UInt(CfiPositionWidth.W)))
     }
 
     class Write extends Bundle {
@@ -196,10 +195,6 @@ class MainBtbAlignBank(
   private val s2_valid = ValidHold(s1_fire, s2_fire, !io.enable)
   s1_fire := io.stageCtrl.s1_fire && s1_valid
   s2_fire := io.stageCtrl.s2_fire && s2_valid
-
-  // Expose the same filtered entries one cycle early for speculative SC history.
-  private val s1_condHits = s1_predictions.map(p => p.valid && p.bits.attribute.isConditional)
-  r.s1_condHitMask := VecInit((s1_condHits :+ victimBtb.io.read.resp.s1_condHit).map(_ && s1_valid && io.enable))
 
   private val s2_startPc          = RegEnable(s1_startPc, s1_fire)
   private val s2_internalBankMask = RegEnable(s1_internalBankMask, s1_fire)

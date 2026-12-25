@@ -31,6 +31,7 @@ class MicroBtb(implicit p: Parameters) extends BasePredictor with HasMicroBtbPar
   class MicroBtbIO(implicit p: Parameters) extends BasePredictorIO with HasFastTrainIO {
     // predict
     val prediction: Valid[Prediction] = Output(Valid(new Prediction))
+    val numNotTakenBefore: UInt = Output(UInt(NumNotTakenBeforeWidth.W))
   }
 
   val io: MicroBtbIO = IO(new MicroBtbIO)
@@ -95,6 +96,7 @@ class MicroBtb(implicit p: Parameters) extends BasePredictor with HasMicroBtbPar
   io.prediction.bits.cfiPosition := s1_hitEntry.slot1.position
   io.prediction.bits.target      := getFullTarget(s1_startPc, s1_hitEntry.slot1.target, s1_hitEntry.slot1.targetCarry)
   io.prediction.bits.attribute   := s1_hitEntry.slot1.attribute
+  io.numNotTakenBefore           := s1_hitEntry.slot1.numNotTakenBefore
 
   // update replacer
   replacer.io.predTouch.valid := s1_hit && s1_fire
@@ -134,6 +136,9 @@ class MicroBtb(implicit p: Parameters) extends BasePredictor with HasMicroBtbPar
   private val t1_target      = RegEnable(t0_target, t0_fire)
   private val t1_attribute   = RegEnable(t0_attribute, t0_fire)
   private val t1_targetCarry = t0_targetCarry.map(w => RegEnable(w, t0_fire)) // if (EnableTargetFix)
+  // A resolve may win over an unrelated FastTrain in the same cycle.
+  private val t1_fromFast = RegEnable(!t0_useResolve, t0_fire)
+  private val t1_numNotTakenBefore = RegEnable(io.fastTrain.get.bits.numNotTakenBefore, t0_fire)
 
   private val t1_hitOH    = VecInit(entries.map(e => e.valid && e.tag === t1_tag)).asUInt
   private val t1_hit      = t1_hitOH.orR
@@ -153,6 +158,7 @@ class MicroBtb(implicit p: Parameters) extends BasePredictor with HasMicroBtbPar
       t1_updatedEntry.tag := t1_tag
       t1_updatedEntry.usefulCnt.resetSaturatePositive() // usefulCnt inits at strong positive, in/decrease by policy
       // slot1
+      t1_updatedEntry.slot1.numNotTakenBefore := Mux(t1_fromFast, t1_numNotTakenBefore, 0.U)
       t1_updatedEntry.slot1.position       := t1_position
       t1_updatedEntry.slot1.attribute      := t1_attribute
       t1_updatedEntry.slot1.target         := t1_target
@@ -179,6 +185,9 @@ class MicroBtb(implicit p: Parameters) extends BasePredictor with HasMicroBtbPar
       }
     }.otherwise {
       // everything matches, and actually taken
+      when(t1_fromFast) {
+        t1_updatedEntry.slot1.numNotTakenBefore := t1_numNotTakenBefore
+      }
       // increase usefulCnt
       t1_updatedEntry.usefulCnt := t1_hitEntry.usefulCnt.getIncrease()
     }

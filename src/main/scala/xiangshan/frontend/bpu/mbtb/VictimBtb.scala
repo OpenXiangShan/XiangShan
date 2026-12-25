@@ -37,7 +37,6 @@ class VictimBtb(implicit p: Parameters) extends MainBtbModule with Helpers {
 
       class Resp extends Bundle {
         val s1_position: UInt = UInt(CfiPositionWidth.W)
-        val s1_condHit:  Bool = Bool()
 
         val s2_prediction: Valid[Prediction] = Valid(new Prediction)
         val s2_meta:       MainBtbMetaEntry  = new MainBtbMetaEntry
@@ -119,7 +118,6 @@ class VictimBtb(implicit p: Parameters) extends MainBtbModule with Helpers {
   s1_prediction.bits.taken     := s1_selectEntry.counter.isPositive
 
   read.resp.s1_position := s1_prediction.bits.cfiPosition
-  read.resp.s1_condHit  := s1_prediction.valid && s1_prediction.bits.attribute.isConditional
 
   private val s1_fire = io.stageCtrl.s1_fire && io.enable
   private val s2_fire = io.stageCtrl.s2_fire

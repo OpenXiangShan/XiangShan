@@ -19,12 +19,13 @@ import chisel3._
 import chisel3.util._
 import org.chipsalliance.cde.config.Parameters
 import utility.XSError
+import xiangshan.frontend.bpu.Prediction
 import xiangshan.frontend.bpu.StageCtrl
 
 class CommonHR(implicit p: Parameters) extends CommonHRModule with Helpers {
   class CommonHRIO extends CommonHRBundle {
     val stageCtrl:      StageCtrl           = Input(new StageCtrl)
-    val s1Update:       BlockUpdate         = Input(new BlockUpdate)
+    val s1Update:       S1Update            = Input(new S1Update)
     val s2Override:     Bool                = Input(Bool())
     val s2Update:       BlockUpdate         = Input(new BlockUpdate)
     val s3Override:     Bool                = Input(Bool())
@@ -33,116 +34,138 @@ class CommonHR(implicit p: Parameters) extends CommonHRModule with Helpers {
     val s0_imli:        UInt                = Output(UInt(ImliHistoryLength.W))
     val s0_commonHR:    CommonHREntry       = Output(new CommonHREntry)
     val s3DedupHitMask: Vec[Bool]           = Output(Vec(NumBtbResultEntries, Bool()))
+    val s3NumNotTakenBefore: UInt = Output(UInt(NumNotTakenBeforeWidth.W))
     val s3ResolveMeta:  CommonHRResolveMeta = Output(new CommonHRResolveMeta)
   }
   val io = IO(new CommonHRIO)
 
-  // Snapshot exactly what SC read. An override replaces the younger lookup
-  // using the overriding block's pre-history, never the speculative tail.
   private val s0_fire = io.stageCtrl.s0_fire
   private val s1_fire = io.stageCtrl.s1_fire
   private val s2_fire = io.stageCtrl.s2_fire
-  private val s0      = Wire(new CommonHRResolveMeta)
-  private val s1      = RegEnable(s0, s0_fire)
-  private val s2      = RegEnable(s1, s1_fire)
-  private val s3      = RegEnable(s2, s2_fire)
   private val initial = WireInit(0.U.asTypeOf(new CommonHRResolveMeta))
   initial.valid := true.B
   private val history = RegInit(initial)
 
-  private def advance(
-      ghr:        UInt,
-      bw:         UInt,
-      imli:       UInt,
-      numEarlier: UInt,
-      include:    Bool,
-      taken:      Bool,
-      backward:   Bool,
-      imliTaken:  Bool
-  ): CommonHRResolveMeta = {
-    val next = Wire(new CommonHRResolveMeta)
+  // Carry the pre-history of each lookup to both override and FTQ training.
+  private val s0 = Wire(new CommonHRResolveMeta)
+  private val s1 = RegEnable(s0, s0_fire)
+  private val s2 = RegEnable(s1, s1_fire)
+  private val s3 = RegEnable(s2, s2_fire)
+
+  private def nextImli(old: UInt, takenBackward: Bool): UInt =
+    Mux(takenBackward, Mux(old.andR, old, old + 1.U), 0.U)
+
+  private def predict(old: CommonHRResolveMeta, update: PredictionUpdate, numEarlier: UInt): CommonHRResolveMeta = {
+    val pred     = update.prediction
+    val include  = pred.taken && pred.attribute.isConditional
+    val backward = isBackwardBranch(getCfiPcFromPosition(update.startPc, pred.cfiPosition), pred.target.unGuard)
+    val next     = Wire(new CommonHRResolveMeta)
     next.valid := true.B
-    next.ghr   := appendHistory(ghr, numEarlier, include, taken)
-    next.bw    := appendHistory(bw, numEarlier, include, taken && backward)
-    next.imli  := Mux(imliTaken, Mux(imli.andR, imli, imli + 1.U), 0.U)
+    next.ghr   := appendHistory(old.ghr, numEarlier, include, true.B)
+    next.bw    := appendHistory(old.bw, numEarlier, include, backward)
+    next.imli  := nextImli(old.imli, include && backward)
     next
   }
 
-  private def predict(
-      old:       CommonHRResolveMeta,
-      update:    PredictionUpdate,
-      positions: Vec[UInt],
-      hits:      Vec[Bool]
-  ): CommonHRResolveMeta = {
-    val pred = update.prediction
-    // A fall-through consumes every conditional hit. A taken jump consumes
-    // only earlier hits. A taken conditional also appends itself (even on a BTB miss).
-    val earlier  = positions.zip(hits).map { case (pos, hit) => hit && (!pred.taken || pos < pred.cfiPosition) }
-    val include  = pred.taken && pred.attribute.isConditional
-    val backward = isBackwardBranch(getCfiPcFromPosition(update.startPc, pred.cfiPosition), pred.target.unGuard)
-    advance(old.ghr, old.bw, old.imli, PopCount(earlier), include, pred.taken, backward, include && backward)
+  // Compute the ABTB prefixes in parallel with first-taken selection, including fall-through.
+  private val early = io.s1Update
+  private val abtbHits = dedupHitPositions(early.abtbCondHitMask, early.abtbPositions)
+  private val abtbPrefixes = early.abtbPositions.map { boundary =>
+    PopCount(early.abtbPositions.zip(abtbHits).map { case (pos, hit) => hit && pos < boundary })
   }
+  private val abtbCount = Mux1H(
+    early.abtbFirstTakenOH.toSeq :+ !early.prediction.taken,
+    abtbPrefixes :+ PopCount(abtbHits)
+  )
+  private val s1_count = Mux(early.useAbtb, abtbCount, early.ubtbNumNotTaken)
 
-  private val s1_hits      = dedupHitPositions(io.s1Update.condHitMask, io.s1Update.positions)
+  // Only an actual override replaces the S1 estimate with the MBTB/VBTB prefix.
+  private def countEarlier(pred: Prediction, positions: Vec[UInt], hits: Vec[Bool]): UInt =
+    PopCount(positions.zip(hits).map { case (pos, hit) => hit && (!pred.taken || pos < pred.cfiPosition) })
+
   private val s2_hits      = dedupHitPositions(io.s2Update.condHitMask, io.s2Update.positions)
   private val s3_hits      = RegEnable(s2_hits, s2_fire)
   private val s3_positions = RegEnable(io.s2Update.positions, s2_fire)
-  private val s1_next      = predict(s1, io.s1Update, io.s1Update.positions, s1_hits)
-  private val s2_next      = predict(s2, io.s2Update, io.s2Update.positions, s2_hits)
-  private val s3_next      = predict(s3, io.s3Update, s3_positions, s3_hits)
+  private val s2_count     = countEarlier(io.s2Update.prediction, io.s2Update.positions, s2_hits)
+  private val s3_count     = countEarlier(io.s3Update.prediction, s3_positions, s3_hits)
+  private val s1_next      = predict(s1, early, s1_count)
+  private val s2_next      = predict(s2, io.s2Update, s2_count)
+  private val s3_next      = predict(s3, io.s3Update, s3_count)
 
-  // Rebuild the surviving prefix in R0, including a previously unseen CFI
-  // only if it survives. Keep IMLI's existing redirect semantics.
+  // R0 keeps IMLI on its original path. Global/BW lookups are skipped in both R0 and R1.
   private val redirect = io.redirect
-  private val meta     = redirect.meta
-  private val earlier  = meta.position.zip(meta.hitMask).map { case (pos, hit) => hit && pos < redirect.cfiPosition }
-  private val include  = redirect.attribute.isConditional && !redirect.flushItself
-  private val backward = isBackwardBranch(redirect.cfiPc, redirect.target)
-  private val recovered = advance(
-    meta.ghr,
-    meta.bw,
-    meta.imli,
-    PopCount(earlier),
-    include,
-    redirect.taken,
-    backward,
-    redirect.taken && backward && redirect.attribute.isConditional
+  private val r0 = WireInit(0.U.asTypeOf(new CommonHRResolveMeta))
+  r0.imli := nextImli(
+    redirect.meta.imli,
+    redirect.taken && redirect.attribute.isConditional && isBackwardBranch(redirect.cfiPc, redirect.target)
   )
+  private val r1_valid = RegNext(redirect.valid, false.B)
+  private val r1       = RegEnable(redirect, redirect.valid)
+  private val earlier  = r1.meta.position.zip(r1.meta.hitMask).map { case (pos, hit) => hit && pos < r1.cfiPosition }
+  private val include  = r1.attribute.isConditional && !r1.flushItself
+  private val backward = isBackwardBranch(r1.cfiPc, r1.target)
+  private val recovered = WireInit(s1)
+  recovered.ghr := appendHistory(r1.meta.ghr, PopCount(earlier), include, r1.taken)
+  recovered.bw  := appendHistory(r1.meta.bw, PopCount(earlier), include, r1.taken && backward)
 
-  // Match the next-PC priority. A stalled S1 cannot shift history twice.
+  // Match the next-PC priority. Keep the R1 recovery cone off the SC SRAM address path.
   s0 := MuxCase(
     history,
     Seq(
-      redirect.valid -> recovered,
+      redirect.valid -> r0,
       io.s3Override  -> s3_next,
       io.s2Override  -> s2_next,
       s1_fire        -> s1_next
     )
   )
-  history              := s0
-  io.s0_commonHR.valid := s0.valid
-  io.s0_commonHR.ghr   := s0.ghr
-  io.s0_commonHR.bw    := s0.bw
-  io.s0_imli           := s0.imli
-  io.s3ResolveMeta     := s3
-  io.s3DedupHitMask    := s3_hits
+  s0.valid := !redirect.valid && !r1_valid
+  history := s0
+
+  // Repair A (the R0 lookup) and advance past A exactly once for B (the R1 lookup).
+  // Both snapshots retain valid=false for training. A stall keeps A in S1 until it fires.
+  when(r1_valid && !redirect.valid) {
+    val afterFirst = predict(recovered, early, s1_count)
+    history := Mux(s1_fire, afterFirst, recovered)
+    when(s1_fire) {
+      s2 := recovered
+      s1 := afterFirst
+      s1.valid := false.B
+    }.otherwise {
+      s1 := recovered
+    }
+  }
+
+  io.s0_commonHR.valid   := s0.valid
+  io.s0_commonHR.ghr     := s0.ghr
+  io.s0_commonHR.bw      := s0.bw
+  io.s0_imli             := s0.imli
+  io.s3ResolveMeta       := s3
+  io.s3DedupHitMask      := s3_hits
+  io.s3NumNotTakenBefore := s3_count
 
   if (EnableCommitGHistDiff) {
-    // Replay only surviving blocks at S3, independently of S1/S2 speculation.
+    // Replay surviving blocks with the prefix chosen by the last stage that redirected the PC.
+    val s2_prefix = RegEnable(s1_count, s1_fire)
+    val s3_prefix = RegEnable(Mux(io.s2Override, s2_count, s2_prefix), s2_fire)
+    val count     = Mux(io.s3Override, s3_count, s3_prefix)
     val expectedGhr = RegInit(0.U(GhrHistoryLength.W))
     val expectedBw  = RegInit(0.U(BWHistoryLength.W))
-    val shift       = PopCount(earlier :+ include)
-    val taken       = include && redirect.taken
     XSError(
-      io.stageCtrl.s3_fire && !redirect.valid && (!s3.valid || s3.ghr =/= expectedGhr || s3.bw =/= expectedBw),
+      io.stageCtrl.s3_fire && !redirect.valid && (s3.ghr =/= expectedGhr || s3.bw =/= expectedBw),
       "SC speculative history mismatch"
     )
-    when(redirect.valid) {
-      expectedGhr := (meta.ghr << shift) | taken
-      expectedBw  := (meta.bw << shift) | (taken && backward)
-    }.elsewhen(io.stageCtrl.s3_fire) {
-      expectedGhr := s3_next.ghr
-      expectedBw  := s3_next.bw
+    when(r1_valid && !redirect.valid) {
+      val shift = PopCount(earlier :+ include)
+      val taken = include && r1.taken
+      expectedGhr := (r1.meta.ghr << shift) | taken
+      expectedBw  := (r1.meta.bw << shift) | (taken && backward)
+    }.elsewhen(io.stageCtrl.s3_fire && !redirect.valid) {
+      val pred = io.s3Update.prediction
+      val taken = pred.taken && pred.attribute.isConditional
+      val pc = getCfiPcFromPosition(io.s3Update.startPc, pred.cfiPosition)
+      val shift = count +& taken
+      expectedGhr := (expectedGhr << shift) | taken
+      expectedBw  := (expectedBw << shift) | (taken && isBackwardBranch(pc, pred.target.unGuard))
     }
   }
 }

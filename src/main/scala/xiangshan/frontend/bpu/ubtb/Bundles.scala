@@ -43,6 +43,8 @@ class MicroBtbEntry(implicit p: Parameters) extends MicroBtbBundle {
   }
 
   class Slot1 extends SlotBase {
+    // Number of earlier conditional positions in the last matching S3 prediction.
+    val numNotTakenBefore: UInt = UInt(NumNotTakenBeforeWidth.W)
     // whether branch in slot 1 has a static target
     val isStaticTarget: Bool = Bool()
   }
