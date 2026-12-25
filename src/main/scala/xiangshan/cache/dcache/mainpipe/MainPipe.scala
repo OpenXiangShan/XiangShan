@@ -391,6 +391,12 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
   val s1_need_tag = RegEnable(s0_need_tag, s0_fire)
   val s1_can_go = s2_ready && (io.data_readline.ready || !s1_need_data)
   val s1_fire = s1_valid && s1_can_go
+  val contention = cfg.atomicContention.filter(_ => offloadCaps.enabled).map { params =>
+    val table = Module(new AtomicContentionTable(params))
+    table.io.query := s1_req.addr
+    table
+  }
+  val s2_allow_offload = contention.map(table => RegEnable(table.io.offload, s1_fire)).getOrElse(true.B)
   val s1_idx = get_dcache_idx(s1_req.vaddr)
   val s1_dmWay = RegEnable(get_direct_map_way(s0_req.vaddr), s0_fire)
   val s1_isPrefetch = !s1_req.replace && !s1_req.probe && !s1_req.miss && s1_req.isPrefetch
