@@ -18,7 +18,7 @@ class TrapEntryMEventOutput extends Bundle with EventUpdatePrivStateOutput with 
   val mepc      = ValidIO((new Epc           ).addInEvent(_.epc))
   val mcause    = ValidIO((new CauseBundle   ).addInEvent(_.Interrupt, _.ExceptionCode))
   val mtval     = ValidIO((new OneFieldBundle).addInEvent(_.ALL))
-  val mtval2    = ValidIO((new OneFieldBundle).addInEvent(_.ALL))
+  val mtval2    = ValidIO((new Mtval2Bundle  ).addInEvent(_.Interrupt, _.ALL))
   val mtinst    = ValidIO((new OneFieldBundle).addInEvent(_.ALL))
 }
 
@@ -141,11 +141,12 @@ class TrapEntryMEventModule(implicit val p: Parameters) extends Module with CSRE
   out.mtval.bits.ALL            := Mux(isOtherBkpt, 0.U,
                                     Mux(satpFlushFirstFetchFault, tval,
                                       Mux(isFetchMalAddrExcp, in.fetchMalTval, tval)))
+  out.mtval2.bits.Interrupt     := Mux(isDTExcp, precause(63), 0.U)
   out.mtval2.bits.ALL           := Mux(isDTExcp,
-                                    precause,
+                                    precause(61, 0),
                                     Mux(satpFlushFirstFetchFault && vsatp.MODE === SatpMode.Bare,
-                                      tval2FromSatpFlush >> 2,
-                                      tval2 >> 2))
+                                      tval2FromSatpFlush(63, 2),
+                                      tval2(63, 2)))
   out.mtinst.bits.ALL           := Mux(isFetchGuestExcp && in.trapIsForVSnonLeafPTE || isLSGuestExcp && in.memExceptionIsForVSnonLeafPTE, 0x3000.U, 0.U)
 
   dontTouch(isLSGuestExcp)
