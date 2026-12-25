@@ -26,6 +26,7 @@ class FuTypeField(uopIdx: Int, extensions: Seq[ExtBase]) extends DecodeField[Ins
     val res: UInt =
       try
         uop.factory match {
+          case _: Opcode.ExtProxyOpcodes => FuType.extProxy.U
           case _: Opcode.AluOpcodes.type => FuType.alu.U
           case _: Opcode.BruOpcodes.type => FuType.brh.U
           case _: Opcode.LinkOpcodes.type => FuType.link.U

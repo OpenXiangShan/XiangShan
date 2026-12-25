@@ -21,6 +21,7 @@ object SelImmField extends DecodeField[InstPattern, ValidIO[UInt]] {
   override def genTable(inst: InstPattern): BitPat = {
     val imm = inst match {
       case int: IntInstPattern => int match {
+        case _: CoreExtPattern => DecodeSelImm.LUI32
         case _: IntRTypePattern => null
         case intI: IntITypePattern => intI match {
           case _: IntImmInstPattern => DecodeSelImm.I

@@ -309,6 +309,7 @@ object VecFuConfig {
   val FcmpCfg = VecFuConfig.fromFuConfig(FuConfig.FcmpCfg, (p: Parameters, cfg: VecFuConfig) => Module(new FCMPFlt(cfg)(p).suggestName("Fcmp")))
   val FdivCfg = VecFuConfig.fromFuConfig(FuConfig.FdivCfg, (p: Parameters, cfg: VecFuConfig) => Module(new FDivSqrtFlt(cfg)(p).suggestName("Fdiv")))
   val VStdCfg = VecFuConfig.fromFuConfig(FuConfig.VStdCfg, (p: Parameters, cfg: VecFuConfig) => Module(new VStdWrapper(cfg)(p).suggestName("Vstd")))
+  val ExtProxyCfg = VecFuConfig.fromFuConfig(FuConfig.ExtProxyCfg)
 
   def allConfigs = Seq(
     NJmpCfg,
@@ -349,6 +350,7 @@ object VecFuConfig {
     FdivCfg,
     FcvtCfg,
     VStdCfg,
+    ExtProxyCfg,
   )
 
   trait VecVectorV2Config { self: VecFuConfig =>
