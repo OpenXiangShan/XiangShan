@@ -1670,18 +1670,20 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int, offloadCaps: AtomicOffloadCaps = A
     val demuxedEntryAcquires = entries.map(e => demuxByChannel(e.io.mem_acquire, e.io.channel_sel, numMemChannels))
     val demuxedEntryFinishes = entries.map(e => demuxByChannel(e.io.mem_finish, e.io.channel_sel, numMemChannels))
     val demuxedCmoAcquire    = demuxByChannel(cmo_unit.io.req_chanA, cmo_unit.io.channel_sel, numMemChannels)
+    val atomicRequests = offload.map(unit => demuxByChannel(unit.io.request, unit.io.channel, numMemChannels))
 
     for (ch <- 0 until numMemChannels) {
       val pipeAcquires  = demuxedPipeAcquires.map(_(ch))
       val entryAcquires = demuxedEntryAcquires.map(_(ch))
       val finishes      = demuxedEntryFinishes.map(_(ch))
       val cmoAcquire    = demuxedCmoAcquire(ch)
-      val acquireSources = Seq(cmoAcquire) ++ pipeAcquires ++ entryAcquires
+      val acquireSources = atomicRequests.map(_(ch)).toSeq ++ Seq(cmoAcquire) ++ pipeAcquires ++ entryAcquires
       TLArbiter.lowest(edge, io.mem_acquire(ch), acquireSources:_*)
       TLArbiter.lowest(edge, io.mem_finish(ch), finishes:_*)
     }
   } else {
-    val acquire_sources = Seq(cmo_unit.io.req_chanA) ++ acquire_from_pipereg_vec ++ entries.map(_.io.mem_acquire)
+    val acquire_sources = offload.map(_.io.request).toSeq ++ Seq(cmo_unit.io.req_chanA) ++
+      acquire_from_pipereg_vec ++ entries.map(_.io.mem_acquire)
     TLArbiter.lowest(edge, io.mem_acquire(0), acquire_sources:_*)
     TLArbiter.lowest(edge, io.mem_finish(0), entries.map(_.io.mem_finish):_*)
   }
