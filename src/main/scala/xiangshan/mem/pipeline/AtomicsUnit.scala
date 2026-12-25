@@ -123,6 +123,7 @@ class AtomicsUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSMo
   val resp_data = Reg(UInt())
   val resp_data_wire = WireInit(0.U)
   val success = Reg(Bool())
+  val scResultValid = RegInit(false.B)
   // sbuffer is empty or not
   val sbuffer_empty = io.flush_sbuffer.empty
 
@@ -393,12 +394,17 @@ class AtomicsUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSMo
   }
 
   when (state === s_cache_resp_latch) {
-    success := dcache_resp_id
+    val scSuccess = dcache_resp_id(0) && !cacheRespError
+    scResultValid := isSc && !atomicFault
+    success := scSuccess
+    when (isSc && !cacheRespError) {
+      assert(dcache_resp_data === !scSuccess)
+    }
     val rdataSel = dcache_resp_data >> (paddr(2, 0) << 3)
 
     resp_data_wire := Mux(
       isSc,
-      dcache_resp_data,
+      !scSuccess,
       LookupTree(amoSize, List(
         LSUOpType.AMOSize.B.U -> SignExt(rdataSel(7, 0), QuadWordBits),
         LSUOpType.AMOSize.H.U -> SignExt(rdataSel(15, 0), QuadWordBits),
@@ -465,6 +471,7 @@ class AtomicsUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSMo
     pdest1Valid := false.B
     pdest2Valid := false.B
     exceptionVec := ExceptSparseVec.zeros(param.exceptionOut)
+    scResultValid := false.B
   }
 
   /**
@@ -524,7 +531,7 @@ class AtomicsUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSMo
   io.out.toRob.valid := out_valid && Mux(state === s_finish2, pdest2Valid, pdest1Valid)
   assert(!out_valid || state_sta_wb || state_std_wb, "out_valid reg error\n")
   io.out.toIntRf.foreach{case port =>
-    port.valid := state_sta_wb
+    port.valid := state_sta_wb && (!isSc || scResultValid)
     port.bits.data := Mux(state === s_finish2, resp_data >> XLEN, resp_data)
     port.bits.pdest := Mux(state === s_finish2, pdest2, pdest1)
     port.bits.isFromLoadUnit.get  := false.B
