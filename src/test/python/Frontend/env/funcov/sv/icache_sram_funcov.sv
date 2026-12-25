@@ -14,6 +14,9 @@ module frontend_icache_sram_funcov (
   input logic final_grant_clean, redirect,
   input logic [56:0] meta_request_id, meta_lookup_id, data_request_id, data_delivery_id,
   input logic meta_retry, meta_translated, meta_lookup_checked, data_delivery_checked,
+  input logic prefetch_flush, final_grant, final_grant_live,
+  input logic [7:0] meta_lookup_set,
+  input logic [3:0] meta_lookup_ways,
   input logic [35:0] meta_read_tag, data_read_tag, refill_tag,
   input logic refill, corrupt, fencei,
   input logic [7:0] refill_set, meta_write_set, data_write_set,
@@ -64,6 +67,104 @@ module frontend_icache_sram_funcov (
       check_global_clear <= fencei && !refill && resident_sets != 0;
       if (fencei)
         clear_layout <= resident_sets > 1 ? 2'd3 : valid_ways > 1 ? 2'd2 : 2'd1;
+    end
+  end
+
+  // The S0 request has not been translated. Use a previous checked query of
+  // the same virtual line, then confirm its physical tag again at completion.
+  logic [255:0] warmed_meta;
+  logic [43:0] warmed_meta_line [256];
+  logic [35:0] warmed_meta_tag [256];
+  logic [3:0] warmed_meta_way [256];
+  logic fence_seen, prior_final_grant, prior_clean_live_grant;
+  typedef enum logic [1:0] {META_FENCE_IDLE, META_FENCE_CLEAR,
+    META_FENCE_ACCEPT, META_FENCE_LOOKUP} meta_fence_state_t;
+  meta_fence_state_t meta_fence_state;
+  logic fence_meta_refill;
+  logic [56:0] fence_meta_owner;
+  logic [7:0] fence_meta_set;
+  logic [35:0] fence_meta_tag;
+  wire fence_meta_candidate = fencei && !fence_seen && !redirect && !prefetch_flush &&
+    meta_valid && !meta_ready && !meta_retry && !meta_double && prefetch_layout == 0 &&
+    !data_valid && write_blocked && !final_grant && warmed_meta[meta_set0] &&
+    warmed_meta_line[meta_set0] == meta_request_id[49:6] &&
+    (resident_ways[meta_set0] & warmed_meta_way[meta_set0]) != 0;
+  wire fence_meta_no_refill = !prior_final_grant && !refill;
+  // fence.i masks the normal response valid. Use the prior clean live final
+  // D handshake to identify the write candidate before the fence gate.
+  wire clean_refill_at_fence = fencei && !fence_seen && !redirect && !prefetch_flush &&
+    prior_clean_live_grant && !final_grant && !refill && write_blocked &&
+    meta_write_ready && data_write_ready;
+  wire fence_meta_other_refill = clean_refill_at_fence && refill_set != meta_set0;
+  logic check_fence_refill_no_reader;
+  wire fence_refill_no_reader_completed = check_fence_refill_no_reader &&
+    !reset && !redirect && !prefetch_flush && resident_sets == 0 && !refill && write_blocked;
+  wire fence_meta_same_request = meta_valid && !meta_retry && !meta_double &&
+    meta_request_id == fence_meta_owner && meta_set0 == fence_meta_set;
+  wire fence_meta_accept = fence_meta_same_request && meta_ready && prefetch_accept;
+  wire fence_meta_recovery_context = !reset && !redirect && !prefetch_flush &&
+    !refill && !final_grant && write_blocked;
+  wire fence_meta_completed = meta_fence_state == META_FENCE_LOOKUP &&
+    fence_meta_recovery_context && !fencei && meta_lookup_checked &&
+    meta_lookup_id == fence_meta_owner && meta_lookup_set == fence_meta_set &&
+    meta_read_tag == fence_meta_tag && meta_lookup_ways == 0 &&
+    !(meta_valid && meta_request_id == fence_meta_owner);
+
+  always_ff @(posedge clock) begin
+    check_fence_refill_no_reader <= !reset && clean_refill_at_fence && !meta_valid && !data_valid;
+    if (reset) begin
+      fence_seen <= 1'b0;
+      prior_final_grant <= 1'b0;
+      prior_clean_live_grant <= 1'b0;
+    end else begin
+      fence_seen <= fencei;
+      prior_final_grant <= final_grant;
+      prior_clean_live_grant <= final_grant_clean && final_grant_live;
+    end
+    if (reset || fencei) begin
+      warmed_meta <= '0;
+    end else begin
+      if (meta_lookup_checked && $onehot(meta_lookup_ways)) begin
+        warmed_meta[meta_lookup_set] <= 1'b1;
+        warmed_meta_line[meta_lookup_set] <= meta_lookup_id[49:6];
+        warmed_meta_tag[meta_lookup_set] <= meta_read_tag;
+        warmed_meta_way[meta_lookup_set] <= meta_lookup_ways;
+      end
+      if (meta_write_valid && meta_write_ready)
+        warmed_meta[meta_write_set] <= 1'b0;
+    end
+
+    if (reset || redirect || prefetch_flush) begin
+      meta_fence_state <= META_FENCE_IDLE;
+    end else if (fencei && !fence_seen) begin
+      meta_fence_state <= META_FENCE_IDLE;
+      if (fence_meta_candidate && (fence_meta_no_refill || fence_meta_other_refill)) begin
+        fence_meta_owner <= meta_request_id;
+        fence_meta_set <= meta_set0;
+        fence_meta_tag <= warmed_meta_tag[meta_set0];
+        fence_meta_refill <= fence_meta_other_refill;
+        meta_fence_state <= META_FENCE_CLEAR;
+      end
+    end else if (!fence_meta_recovery_context) begin
+      meta_fence_state <= META_FENCE_IDLE;
+    end else begin
+      case (meta_fence_state)
+        META_FENCE_CLEAR, META_FENCE_ACCEPT: begin
+          if ((meta_fence_state == META_FENCE_CLEAR && resident_sets != 0) ||
+              !fence_meta_same_request || (meta_ready && !fence_meta_accept))
+            meta_fence_state <= META_FENCE_IDLE;
+          else if (fence_meta_accept && !fencei)
+            meta_fence_state <= META_FENCE_LOOKUP;
+          else
+            meta_fence_state <= META_FENCE_ACCEPT;
+        end
+        META_FENCE_LOOKUP: begin
+          if (fencei || (meta_valid && meta_request_id == fence_meta_owner) ||
+              meta_lookup_checked)
+            meta_fence_state <= META_FENCE_IDLE;
+        end
+        default: meta_fence_state <= META_FENCE_IDLE;
+      endcase
     end
   end
 
@@ -247,6 +348,13 @@ module frontend_icache_sram_funcov (
       wildcard bins refill_with_data_read = {5'b101??};
       wildcard bins no_refill_meta_blocked = {5'b0100?};
       wildcard bins no_refill_with_data_read = {5'b001??};
+    }
+    fence_meta_read_recovery_cp: coverpoint fence_meta_refill iff (fence_meta_completed) {
+      bins without_refill = {0};
+      bins with_unrelated_refill = {1};
+    }
+    fence_refill_no_reader_cp: coverpoint fence_refill_no_reader_completed {
+      bins valid_bits_cleared_without_writeback = {1};
     }
     last_grant_fencei_cp: coverpoint final_grant_clean
       iff (!reset && fencei && !refill && !meta_valid && !data_valid) {

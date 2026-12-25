@@ -2,9 +2,10 @@ module frontend_icache_waylookup_funcov #(
   parameter int PTR_WIDTH = 6
 ) (
   input logic clock, reset,
-  input logic redirect_flush, bpu_flush, bpu_s2, bpu_s3, exception_valid,
+  input logic redirect_flush, bpu_flush, bpu_s2, bpu_s3, fencei, exception_valid,
   input logic [PTR_WIDTH-1:0] exception_ptr,
   input logic [PTR_WIDTH-1:0] occupancy, read_ptr, write_ptr,
+  input logic [6:0] tail_ftq_idx,
   input logic write_valid, write_ready, write_two, write_exception,
   input logic read_valid, read_ready, read_two, second_visible,
   input logic refill, refill_corrupt,
@@ -263,6 +264,37 @@ module frontend_icache_waylookup_funcov #(
     end
   end
   wire correct_movement = read_ptr == expected_read && write_ptr == expected_write;
+
+  // Classify the old live interval before redirect resets the pointers.
+  wire live_entries_wrap = int'(head_index) + int'(occupancy) > CAPACITY;
+  logic redirect_normal_check, redirect_normal_recovery;
+  logic redirect_old_empty, redirect_old_multiple, redirect_old_dual;
+  logic redirect_old_full, redirect_old_wrap;
+  wire redirect_normal_drained = occupancy == 0 && read_ptr == 0 && write_ptr == 0 &&
+    tail_ftq_idx == 0 && !exception_valid && !read_valid;
+  always_ff @(posedge clock) begin
+    if (reset || bpu_flush || bpu_s2 || bpu_s3 || fencei || refill) begin
+      redirect_normal_check <= 1'b0;
+      redirect_normal_recovery <= 1'b0;
+    end else begin
+      redirect_normal_check <= redirect_flush && !exception_valid && !enqueue && !read_valid;
+      if (redirect_flush) begin
+        redirect_old_empty <= occupancy == 0;
+        redirect_old_multiple <= occupancy > 1;
+        redirect_old_dual <= |(live_mask & (opened_dual | paired_second));
+        redirect_old_full <= occupancy == PTR_WIDTH'(CAPACITY);
+        redirect_old_wrap <= live_entries_wrap;
+        redirect_normal_recovery <= 1'b0;
+      end else if (redirect_normal_check) begin
+        redirect_normal_recovery <= redirect_normal_drained;
+      end else if (dequeue) begin
+        redirect_normal_recovery <= 1'b0;
+      end
+    end
+  end
+  wire new_path_consumed = redirect_normal_recovery && head_consumed &&
+    (!read_two || pair_consumed) && !bpu_s2 && !bpu_s3 && !fencei;
+
   logic cold_entry_matches_refill;
   logic cold_refill_owner_valid;
   logic [56:0] cold_refill_owner;
@@ -486,6 +518,20 @@ module frontend_icache_waylookup_funcov #(
       bins unread_exception = {4'b0100};
       bins consumed_exception = {4'b0010};
       bins already_empty = {4'b0001};
+    }
+    redirect_multi_recovery_cp: coverpoint {redirect_old_full, redirect_old_wrap}
+      iff (new_path_consumed && redirect_old_multiple) {
+      bins multiple_entries = {2'b00};
+      bins wrapped_entries = {2'b01};
+      bins full_at_zero = {2'b10};
+      bins full_and_wrapped = {2'b11};
+    }
+    redirect_normal_recovery_cp: coverpoint {redirect_old_empty, redirect_old_multiple, redirect_old_dual}
+      iff (new_path_consumed) {
+      wildcard bins single_entry = {3'b00?};
+      bins multiple_single_writes = {3'b010};
+      bins multiple_with_dual_write = {3'b011};
+      bins already_empty = {3'b100};
     }
     bpu_resolution_cp: coverpoint {bpu_prior_match, bpu_prior_empty, bpu_prior_exception,
       bpu_prior_pending, exception_valid}

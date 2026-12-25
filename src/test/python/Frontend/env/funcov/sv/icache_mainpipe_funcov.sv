@@ -1,3 +1,13 @@
+package frontend_icache_mainpipe_funcov_types;
+  typedef enum logic [4:0] {
+    INVALID_LAYOUT, SINGLE_LINE, SINGLE_CROSS_LINE, SAME_LINE_SINGLE_SINGLE,
+    SAME_LINE_SINGLE_CROSS, SAME_LINE_CROSS_SINGLE, SAME_LINE_CROSS_CROSS,
+    FIRST_TAIL_SHARED, SECOND_TAIL_SHARED, ADJACENT_LINES, ODD_DISTANCE,
+    SAME_META_BANK, BOTH_CROSS_FIRST_TAIL_SHARED, BOTH_CROSS_SECOND_TAIL_SHARED,
+    SEPARATE_SINGLE_CROSS, SEPARATE_CROSS_SINGLE, SEPARATE_CROSS_CROSS
+  } main_layout_t;
+endpackage
+
 module frontend_icache_mainpipe_funcov (
   input logic clock, reset,
   input logic accept, flush, data_read,
@@ -15,6 +25,7 @@ module frontend_icache_mainpipe_funcov (
   input logic miss_fire, reads_match, prefetch_enabled, fencei,
   input logic out_valid, out_ready, out_second, out_cacheable,
   input logic [56:0] request0, request1, delivery0, delivery1,
+  input logic [46:0] delivery_paddr,
   input logic [511:0] data0, data1,
   input logic [5:0] size0, size1,
   input logic [95:0] delivery_ranges,
@@ -41,13 +52,7 @@ module frontend_icache_mainpipe_funcov (
   input logic [3:0][7:0] touch_sets,
   input logic [3:0][1:0] touch_ways
 );
-  typedef enum logic [4:0] {
-    INVALID_LAYOUT, SINGLE_LINE, SINGLE_CROSS_LINE, SAME_LINE_SINGLE_SINGLE,
-    SAME_LINE_SINGLE_CROSS, SAME_LINE_CROSS_SINGLE, SAME_LINE_CROSS_CROSS,
-    FIRST_TAIL_SHARED, SECOND_TAIL_SHARED, ADJACENT_LINES, ODD_DISTANCE,
-    SAME_META_BANK, BOTH_CROSS_FIRST_TAIL_SHARED, BOTH_CROSS_SECOND_TAIL_SHARED,
-    SEPARATE_SINGLE_CROSS, SEPARATE_CROSS_SINGLE, SEPARATE_CROSS_CROSS
-  } main_layout_t;
+  import frontend_icache_mainpipe_funcov_types::*;
 
   // Classification uses the accepted fetch blocks and the two-halfword-address line bits.
   wire [44:0] first_line = request0[49:5];
@@ -209,8 +214,21 @@ module frontend_icache_mainpipe_funcov (
   logic [95:0] held_ranges;
   wire correctly_owned = delivery0 == first_identity && out_second == dual &&
     (!dual || delivery1 == second_identity);
-  wire held_payload_matches = correctly_owned && data0 == held_data0 && size0 == held_size0 &&
-    delivery_ranges == held_ranges && (!dual || (data1 == held_data1 && size1 == held_size1));
+  // The generated IFU interface retains the first block's physical address.
+  wire delivery_paddr_matches = delivery_paddr == {accepted_blocks[0][41:6], first_identity[10:0]};
+  logic held_data_matches;
+  wire held_payload_matches = correctly_owned && delivery_paddr_matches && held_data_matches &&
+    size0 == held_size0 && delivery_ranges == held_ranges && (!dual || size1 == held_size1);
+  always_comb begin
+    held_data_matches = 1'b1;
+    for (int slot = 0; slot < 2; slot++)
+      for (int offset = 0; offset < 32; offset++)
+        if (offset < int'(expected_size[slot])) begin
+          automatic int index = (int'(accepted_offset[slot]) + offset) % 32;
+          held_data_matches &= slot == 0 ? data0[16 * index +: 16] == held_data0[16 * index +: 16] :
+            data1[16 * index +: 16] == held_data1[16 * index +: 16];
+        end
+  end
   wire clean_delivery = !reset && !flush && observed && out_valid && out_ready &&
     out_cacheable && correctly_owned &&
     ((refilled | clean_refill) & missing_lines) == missing_lines;
@@ -407,7 +425,7 @@ module frontend_icache_mainpipe_funcov (
           held_size0 <= size0;
           held_size1 <= size1;
           held_ranges <= delivery_ranges;
-          stable_during_hold <= correctly_owned && payload_matches;
+          stable_during_hold <= correctly_owned && delivery_paddr_matches && payload_matches;
         end else begin
           stable_during_hold <= stable_during_hold && held_payload_matches && payload_matches;
         end
@@ -935,9 +953,55 @@ module frontend_icache_mainpipe_funcov (
     }
   endgroup
 
+  icache_mainpipe_single_flow_cg single_flow = new;
+  icache_mainpipe_dual_flow_cg dual_flow = new;
+  icache_mainpipe_dual_degrade_cg dual_degrade = new;
+endmodule
+
+// Carry the checked MainPipe stall through the actual IFU pipeline. A flush
+// invalidates only the affected stage. An enqueue consumes the witness once.
+module frontend_icache_mainpipe_ifu_backpressure_funcov (
+  input logic clock, reset,
+  input logic stall_release, ifu_accept, ifu_advance, s1_flush, s2_flush,
+  input logic [56:0] source0, source1, ibuffer0, ibuffer1,
+  input logic [4:0] layout,
+  input logic [3:0] hits,
+  input logic [7:0] held,
+  input logic dual, ibuffer_dual,
+  input logic ibuffer_fire, ibuffer_checked
+);
+  import frontend_icache_mainpipe_funcov_types::*;
+  typedef struct packed {
+    logic valid, dual;
+    main_layout_t layout;
+    logic [3:0] hits;
+    logic [7:0] held;
+    logic [56:0] owner0, owner1;
+  } stall_sample_t;
+  stall_sample_t s1_sample, s2_sample;
+  wire matched_delivery = !reset && !s2_flush && s2_sample.valid && ibuffer_fire && ibuffer_checked &&
+    s2_sample.owner0 == ibuffer0 && s2_sample.dual == ibuffer_dual &&
+    (!s2_sample.dual || s2_sample.owner1 == ibuffer1);
+
+  always_ff @(posedge clock) begin
+    if (reset || s1_flush)
+      s1_sample.valid <= 1'b0;
+    else if (ifu_accept)
+      s1_sample <= '{stall_release, dual, main_layout_t'(layout), hits, held, source0, source1};
+    else if (ifu_advance)
+      s1_sample.valid <= 1'b0;
+
+    if (reset || s2_flush)
+      s2_sample.valid <= 1'b0;
+    else if (ifu_advance && !s1_flush)
+      s2_sample <= s1_sample;
+    else if (ibuffer_fire)
+      s2_sample.valid <= 1'b0;
+  end
+
   covergroup icache_mainpipe_ifu_backpressure_cg @(posedge clock);
     option.per_instance = 1;
-    dual_sources_cp: coverpoint {active_layout, scenario_hits} iff (stable_delivery && dual) {
+    dual_sources_cp: coverpoint {s2_sample.layout, s2_sample.hits} iff (matched_delivery && s2_sample.dual) {
       bins same_line_single_single_s = {{SAME_LINE_SINGLE_SINGLE, 4'b0001}};
       bins same_line_single_single_r = {{SAME_LINE_SINGLE_SINGLE, 4'b0000}};
       bins same_line_single_cross_ss = {{SAME_LINE_SINGLE_CROSS, 4'b0011}};
@@ -1008,7 +1072,7 @@ module frontend_icache_mainpipe_funcov (
       bins separate_cross_cross_rssr = {{SEPARATE_CROSS_CROSS, 4'b0110}};
       bins separate_cross_cross_rrss = {{SEPARATE_CROSS_CROSS, 4'b1100}};
     }
-    single_sources_cp: coverpoint {active_layout, scenario_hits} iff (stable_delivery && !dual) {
+    single_sources_cp: coverpoint {s2_sample.layout, s2_sample.hits} iff (matched_delivery && !s2_sample.dual) {
       bins single_line_s = {{SINGLE_LINE, 4'b0001}};
       bins single_line_r = {{SINGLE_LINE, 4'b0000}};
       bins single_cross_line_ss = {{SINGLE_CROSS_LINE, 4'b0011}};
@@ -1016,17 +1080,13 @@ module frontend_icache_mainpipe_funcov (
       bins single_cross_line_rs = {{SINGLE_CROSS_LINE, 4'b0010}};
       bins single_cross_line_rr = {{SINGLE_CROSS_LINE, 4'b0000}};
     }
-    stable_delivery_cp: coverpoint {dual, saved_cross_line[0], |missing_lines}
-      iff (clean_delivery && held_cycles > 1 && stable_during_hold && held_payload_matches) {
-      bins single_line[] = {3'b000, 3'b001};
-      bins single_cross_line[] = {3'b010, 3'b011};
-      bins dual_sram[] = {3'b100, 3'b110};
-      bins dual_with_refill[] = {3'b101, 3'b111};
+    duration_cp: coverpoint s2_sample.held iff (matched_delivery) {
+      bins two_cycles = {2};
+      bins three_cycles = {3};
+      bins four_or_more_cycles = {[4:255]};
     }
+    single_duration_cross: cross single_sources_cp, duration_cp;
+    dual_duration_cross: cross dual_sources_cp, duration_cp;
   endgroup
-
-  icache_mainpipe_single_flow_cg single_flow = new;
-  icache_mainpipe_dual_flow_cg dual_flow = new;
-  icache_mainpipe_dual_degrade_cg dual_degrade = new;
   icache_mainpipe_ifu_backpressure_cg ifu_backpressure = new;
 endmodule

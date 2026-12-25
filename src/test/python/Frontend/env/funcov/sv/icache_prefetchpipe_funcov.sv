@@ -17,6 +17,8 @@ module frontend_icache_prefetchpipe_funcov (
   input logic [41:0] line0, line1, miss_block,
   input logic [7:0] set0, set1, miss_set,
   input logic way_write, way_write_two, way_write_matches, miss_fire,
+  input logic way_queue_ready, way_queue_read, way_queue_flush,
+  input logic [18:0] way_queue_position,
   input logic refill, same_page, different_meta_banks,
   input logic tlb_wait, tlb_retry, meta_retry, meta_ready,
   input logic [56:0] lookup_owner,
@@ -49,6 +51,8 @@ module frontend_icache_prefetchpipe_funcov (
   logic way_written, wrote_two, wrote_matching, refill_during_lookup;
   logic translated_retry, meta_blocked, meta_reissued;
   logic metadata_observed, query_matches;
+  logic [1:0][7:0] last_query_set;
+  logic last_query_double;
   logic [1:0] first_hits;
   logic [1:0] remaining_miss, submitted;
   logic unexpected_miss, recurring_refill;
@@ -91,7 +95,8 @@ module frontend_icache_prefetchpipe_funcov (
           if (software == 2'b10) lookup_layout = MIXED_FIRST_OVERLAP;
         end
         OVERLAP_SECOND: if (software == 2'b00 && cross_line_q == 2'b10 &&
-                            second_line + 45'd1 == first_line)
+                            second_line + 45'd1 == first_line && double_line &&
+                            lookup_set == {start0[12:5], start1[12:5]})
           lookup_layout = HARDWARE_SECOND_OVERLAP;
         INTERLEAVE: if (cross_line_q == 0 && different_meta_banks &&
                        first_line != second_line) begin
@@ -115,7 +120,9 @@ module frontend_icache_prefetchpipe_funcov (
   wire valid_lookup_snapshot = metadata_valid && translation_ready && protection_clean &&
     $onehot0(waymask0) && (!double_line || $onehot0(waymask1));
   wire lookup_matches_request = query_matches && (metadata_observed || valid_lookup_snapshot) &&
-    (!metadata_observed || initial_hits == first_hits);
+    (!metadata_observed || initial_hits == first_hits) &&
+    (lookup_layout != HARDWARE_SECOND_OVERLAP ||
+      (last_query_double && last_query_set == {start0[12:5], start1[12:5]}));
 
   logic s1_started_disabled, s2_single_software, s2_hardware_only;
   always_ff @(posedge clock) begin
@@ -144,7 +151,7 @@ module frontend_icache_prefetchpipe_funcov (
   };
   wire invalid_submission = miss_fire &&
     (!$onehot(fired_lines) || |(fired_lines & (~remaining_miss | submitted)));
-  wire clean_complete = !reset && !fencei && s2_complete && completed_lookup && completed_write_ok &&
+  wire clean_complete = !reset && !flush && !fencei && s2_complete && completed_lookup && completed_write_ok &&
     s2_exception == 0 && !s2_mmio && !unexpected_miss && !invalid_submission &&
     !recurring_refill && !refill && (submitted | fired_lines) == remaining_miss;
 
@@ -191,6 +198,10 @@ module frontend_icache_prefetchpipe_funcov (
       end else if (meta_query && meta_retry) begin
         query_matches <= queried_double == double_line && queried_set[0] == lookup_set[0] &&
           (!double_line || queried_set[1] == lookup_set[1]);
+      end
+      if (meta_query && (accept || meta_retry)) begin
+        last_query_set <= queried_set;
+        last_query_double <= queried_double;
       end
     end
 
@@ -243,6 +254,33 @@ module frontend_icache_prefetchpipe_funcov (
     (completed_layout == 0 || completed_software[1]);
   wire mixed_complete = clean_complete && completed_layout != 0 &&
     completed_software[0] != completed_software[1];
+
+  logic quiet_queue_s1, quiet_queue_s2;
+  logic [18:0] s1_queue_position, s2_queue_position;
+  wire queue_idle = way_queue_ready && !way_queue_read && !way_write && !way_queue_flush;
+  // WAY-044 excludes unrelated queue activity throughout the software query.
+  always_ff @(posedge clock) begin
+    if (reset || s1_flush || fencei) begin
+      quiet_queue_s1 <= 1'b0;
+    end else if (accept) begin
+      quiet_queue_s1 <= queue_idle;
+      s1_queue_position <= way_queue_position;
+    end else if (s1_fire || !queue_idle || way_queue_position != s1_queue_position) begin
+      quiet_queue_s1 <= 1'b0;
+    end
+
+    if (reset || flush || fencei) begin
+      quiet_queue_s2 <= 1'b0;
+    end else if (s2_accept) begin
+      quiet_queue_s2 <= software_only && quiet_queue_s1 && queue_idle &&
+        way_queue_position == s1_queue_position;
+      s2_queue_position <= s1_queue_position;
+    end else if (s2_complete || !queue_idle || way_queue_position != s2_queue_position) begin
+      quiet_queue_s2 <= 1'b0;
+    end
+  end
+  wire software_preserves_queue = software_complete && quiet_queue_s2 && queue_idle &&
+    way_queue_position == s2_queue_position;
 
   logic [1:0] update_pending, replaced_pending;
   logic [56:0] updated_owner;
@@ -396,6 +434,12 @@ module frontend_icache_prefetchpipe_funcov (
       bins software_nonadjacent_hm = {{SOFTWARE_NONADJACENT, 2'b01}};
       bins software_nonadjacent_mh = {{SOFTWARE_NONADJACENT, 2'b10}};
       bins software_nonadjacent_mm = {{SOFTWARE_NONADJACENT, 2'b00}};
+    }
+    no_waylookup_enqueue_cp: coverpoint scenario_layout iff (software_preserves_queue) {
+      bins single_request = {SOFTWARE_SINGLE};
+      bins same_line_pair = {SOFTWARE_SAME_LINE};
+      bins adjacent_pair = {SOFTWARE_ADJACENT};
+      bins nonadjacent_pair = {SOFTWARE_NONADJACENT};
     }
     first_target_cp: coverpoint {completed_start_parity[0], completed_start_offset[0]}
       iff (software_complete) {

@@ -5220,6 +5220,11 @@ bind ICache frontend_icache_prefetchpipe_funcov
     .set1(prefetcher.s2_readMetaSetIdx_1),
     .miss_set(prefetcher.io_missReq_bits_vSetIdx),
     .way_write(prefetcher.io_wayLookupWrite_valid && prefetcher.io_wayLookupWrite_ready),
+    .way_queue_ready(wayLookup.io_write_ready),
+    .way_queue_read(wayLookup.io_toMainPipe_valid && wayLookup.io_toMainPipe_ready),
+    .way_queue_flush(wayLookup.io_flush || wayLookup.bpuS3FlushValid),
+    .way_queue_position({wayLookup.readPtr_flag, wayLookup.readPtr_value,
+      wayLookup.writePtr_flag, wayLookup.writePtr_value, wayLookup.tailFtqIdx_flag, wayLookup.tailFtqIdx_value}),
     .way_write_two(prefetcher.io_wayLookupWrite_bits_blocks_1_valid),
     .way_write_matches(
        {prefetcher.io_wayLookupWrite_bits_blocks_0_bits_ftqIdx_flag, prefetcher.io_wayLookupWrite_bits_blocks_0_bits_ftqIdx_value} ==
@@ -5376,6 +5381,7 @@ bind ICache frontend_icache_mainpipe_funcov
        mainPipe.io_toIfu_req_bits_info_0_startVAddr_addr}),
     .delivery1({mainPipe.io_toIfu_req_bits_info_1_ftqIdx_flag, mainPipe.io_toIfu_req_bits_info_1_ftqIdx_value,
        mainPipe.io_toIfu_req_bits_info_1_startVAddr_addr}),
+    .delivery_paddr(mainPipe.io_toIfu_req_bits_info_0_icacheMeta_pAddr_addr),
     .data0(mainPipe.io_toIfu_req_bits_info_0_data),
     .data1(mainPipe.io_toIfu_req_bits_info_1_data),
     .size0(mainPipe.io_toIfu_req_bits_info_0_size),
@@ -5442,6 +5448,31 @@ bind ICache frontend_icache_mainpipe_funcov
       mainPipe.io_replacerTouch_req_0_0_bits_way})
   );
 
+bind Frontend frontend_icache_mainpipe_ifu_backpressure_funcov
+  u_icache_mainpipe_ifu_backpressure_funcov (
+    .clock(clock),
+    .reset(_resetGen_o_reset),
+    .stall_release(inner_icache.u_icache_mainpipe_funcov.stable_delivery),
+    .ifu_accept(inner_ifu.s0_fire),
+    .ifu_advance(inner_ifu.s1_fire),
+    .s1_flush(inner_ifu.s1_flush),
+    .s2_flush(inner_ifu.s2_flush || inner_needFlush),
+    .source0(inner_icache.u_icache_mainpipe_funcov.delivery0),
+    .source1(inner_icache.u_icache_mainpipe_funcov.delivery1),
+    .layout(inner_icache.u_icache_mainpipe_funcov.active_layout),
+    .hits(inner_icache.u_icache_mainpipe_funcov.scenario_hits),
+    .held(inner_icache.u_icache_mainpipe_funcov.held_cycles),
+    .dual(inner_icache.u_icache_mainpipe_funcov.dual),
+    .ibuffer0({inner_ifu.s2_fetchBlock_0_ftqIdx_flag, inner_ifu.s2_fetchBlock_0_ftqIdx_value,
+      inner_ifu.s2_fetchBlock_0_startVAddr_addr}),
+    .ibuffer1({inner_ifu.s2_fetchBlock_1_ftqIdx_flag, inner_ifu.s2_fetchBlock_1_ftqIdx_value,
+      inner_ifu.s2_fetchBlock_1_startVAddr_addr}),
+    .ibuffer_dual(inner_ifu.s2_fetchBlock_1_valid),
+    .ibuffer_fire(inner_ibuffer.io_in_valid && inner_ibuffer.io_in_ready),
+    .ibuffer_checked(inner_ifu.u_ifu_compact_funcov.verified_full_compact_delivery &&
+      (!inner_ifu.s2_fetchBlock_1_valid || inner_ifu.u_ifu_compact_funcov.ordered_dual_accept))
+  );
+
 bind ICache frontend_icache_waylookup_funcov #(
   .PTR_WIDTH($bits(wayLookup.numValidEntries))
 )
@@ -5450,10 +5481,12 @@ bind ICache frontend_icache_waylookup_funcov #(
     .reset(reset),
     .redirect_flush(wayLookup.io_flush),
     .bpu_flush(wayLookup.bpuS3FlushValid),
+    .fencei(io_fencei),
     .exception_valid(wayLookup.exceptionEntry_valid),
     .occupancy(wayLookup.numValidEntries),
     .read_ptr({wayLookup.readPtr_flag, wayLookup.readPtr_value}),
     .write_ptr({wayLookup.writePtr_flag, wayLookup.writePtr_value}),
+    .tail_ftq_idx({wayLookup.tailFtqIdx_flag, wayLookup.tailFtqIdx_value}),
     .write_valid(wayLookup.io_write_valid),
     .write_ready(wayLookup.io_write_ready),
     .write_two(wayLookup.io_write_bits_blocks_1_valid),
@@ -5697,6 +5730,9 @@ bind ICache frontend_icache_missunit_funcov #(
     .prefetch_fifo_pop(missUnit.priorityFIFO.io_deq_ready &&
       {missUnit.priorityFIFO.enqPtr_flag, missUnit.priorityFIFO.enqPtr_value} !=
       {missUnit.priorityFIFO.deqPtr_flag, missUnit.priorityFIFO.deqPtr_value}),
+    .prefetch_fifo_empty(
+      {missUnit.priorityFIFO.enqPtr_flag, missUnit.priorityFIFO.enqPtr_value} ==
+      {missUnit.priorityFIFO.deqPtr_flag, missUnit.priorityFIFO.deqPtr_value}),
     .grant_data(missUnit.grantDataFire),
     .grant_last(missUnit.lastFire),
     .grant_corrupt(missUnit.io_memGrant_bits_corrupt),
@@ -5799,6 +5835,15 @@ bind ICache frontend_icache_sram_funcov
     .meta_lookup_checked(u_icache_prefetchpipe_funcov.s1_fire &&
       u_icache_prefetchpipe_funcov.valid_lookup_snapshot &&
       u_icache_prefetchpipe_funcov.write_ok),
+    .meta_lookup_set(prefetcher.s1_readMetaSetIdx_0),
+    .meta_lookup_ways(u_icache_prefetchpipe_funcov.waymask0),
+    .prefetch_flush(prefetcher.s1_flush || io_fromFtq_flushFromBpu_s2_valid ||
+      io_fromFtq_flushFromBpu_s3_valid),
+    .final_grant(missUnit.lastFire),
+    .final_grant_live(
+      int'(u_icache_missunit_funcov.grant_source) < u_icache_missunit_funcov.NUM_MSHRS &&
+      u_icache_missunit_funcov.acquired[u_icache_missunit_funcov.grant_source] &&
+      u_icache_missunit_funcov.slot_live[u_icache_missunit_funcov.grant_source]),
     .data_delivery_checked(u_icache_mainpipe_funcov.checked_delivery),
     .meta_read_tag(prefetcher.s1_pTag),
     .data_read_tag(mainPipe.io_fromWayLookup_bits_wayLookupInfo_0_bits_entry_pTag),

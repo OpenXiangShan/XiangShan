@@ -51,7 +51,7 @@ module frontend_icache_missunit_funcov #(
   input logic main_delivery_valid, main_delivery_fire,
   input logic [511:0] main_delivery_data,
   input logic [95:0] main_delivery_ranges,
-  input logic prefetch_fifo_pop
+  input logic prefetch_fifo_pop, prefetch_fifo_empty
 );
   typedef enum logic [1:0] {NO_ERROR, HARDWARE_ERROR, ACCESS_FAULT} response_kind_t;
   typedef enum logic [2:0] {NO_REQUEST, ALLOCATE, MERGE, WAIT_FOR_SLOT,
@@ -61,14 +61,13 @@ module frontend_icache_missunit_funcov #(
   logic [NUM_MSHRS-1:0][7:0] acquired_set;
   logic [NUM_MSHRS-1:0][3:0] acquired_way;
   logic [NUM_MSHRS-1:0][255:0] first_beat_payload;
-  response_kind_t previous_response [NUM_MSHRS], follows_error [NUM_MSHRS];
   logic [511:0] expected_response;
   logic [31:0] expected_rvc;
   logic [7:0] expected_codes;
   logic [3:0] completed_errors;
   logic response_sample, completed_first_error, completed_last_error, completed_denied;
+  logic [SOURCE_WIDTH-1:0] response_sample_source;
   logic completed_prefetch;
-  response_kind_t completed_reuse;
   logic acquire_held, acquire_stable;
   logic [7:0] hold_cycles;
   logic [NUM_MSHRS-1:0] stalled_sources;
@@ -89,7 +88,7 @@ module frontend_icache_missunit_funcov #(
   wire fetch_fire = fetch_valid && fetch_ready;
   wire prefetch_fire = prefetch_valid && prefetch_ready;
   wire response_matches = response_sample && response_valid &&
-    int'(response_source) < NUM_MSHRS &&
+    int'(response_source) < NUM_MSHRS && response_source == response_sample_source &&
     response_block == acquired_block[response_source] &&
     response_set == acquired_set[response_source] && response_way == acquired_way[response_source];
   wire clean_writeback = response_matches && !response_corrupt && !response_denied &&
@@ -258,8 +257,6 @@ module frontend_icache_missunit_funcov #(
       saw_first_beat <= '0;
       first_error <= '0;
       first_denied <= '0;
-      previous_response <= '{default: NO_ERROR};
-      follows_error <= '{default: NO_ERROR};
       response_sample <= 1'b0;
       acquire_held <= 1'b0;
       acquire_stable <= 1'b0;
@@ -278,6 +275,7 @@ module frontend_icache_missunit_funcov #(
         acquired[grant_source] && saw_first_beat[grant_source];
       if (grant_data && int'(grant_source) < NUM_MSHRS && acquired[grant_source]) begin
         if (grant_last) begin
+          response_sample_source <= grant_source;
           completed_first_error <= first_error[grant_source];
           completed_last_error <= grant_corrupt;
           completed_denied <= first_denied[grant_source] || grant_denied;
@@ -291,7 +289,6 @@ module frontend_icache_missunit_funcov #(
             slot_key[grant_source] == {acquired_block[grant_source], acquired_set[grant_source]} &&
             acquired_way[grant_source] == (4'b0001 << latched_slot_way[grant_source]);
           completed_prefetch <= int'(grant_source) >= FETCH_MSHRS;
-          completed_reuse <= follows_error[grant_source];
           acquired[grant_source] <= 1'b0;
           saw_first_beat[grant_source] <= 1'b0;
           stalled_sources[grant_source] <= 1'b0;
@@ -325,11 +322,8 @@ module frontend_icache_missunit_funcov #(
         released_prefetch <= completed_prefetch;
         released_errors <= completed_errors;
         released_gap <= completed_with_gap;
-        released_reuse <= completed_reuse;
+        released_reuse <= current_error_reuse;
       end
-      if (response_matches)
-        previous_response[response_source] <= response_denied ? ACCESS_FAULT :
-          (response_corrupt ? HARDWARE_ERROR : NO_ERROR);
       if (acquire_fire && int'(acquire_source) < NUM_MSHRS) begin
         acquired[acquire_source] <= 1'b1;
         acquired_block[acquire_source] <= acquire_address[47:6];
@@ -340,8 +334,6 @@ module frontend_icache_missunit_funcov #(
         acquired_way[acquire_source] <= victim_selected &&
           victim_set == slot_key[acquire_source][7:0] ? (4'b0001 << victim_way) : '0;
         saw_first_beat[acquire_source] <= 1'b0;
-        follows_error[acquire_source] <= previous_response[acquire_source];
-        previous_response[acquire_source] <= NO_ERROR;
         stalled_sources[acquire_source] <= acquire_held && hold_cycles > 1 && acquire_stable &&
           saved_acquire == acquire_payload && $onehot(slot_valid) &&
           (!(int'(acquire_source) >= FETCH_MSHRS) || prefetch_fifo_pop);
@@ -577,6 +569,64 @@ module frontend_icache_missunit_funcov #(
   wire cancelled_slots_released = !reset && cancelled_unsent != 0 &&
     !(|(slot_valid & cancelled_unsent)) && !(|(slot_finish & cancelled_unsent)) &&
     (!acquire_fire || !cancelled_unsent[acquire_source]);
+
+  // Observe the full backpressure-to-ready window. A source belongs to the
+  // cancelled generation until a real allocation starts a new one.
+  typedef enum logic [1:0] {FENCE_STALL_IDLE, FENCE_STALL_CLEAR, FENCE_STALL_WAIT_READY}
+    fence_stall_state_t;
+  fence_stall_state_t fence_stall_state;
+  logic prior_acquire_stall;
+  logic fence_stall_fetch, fence_stall_prefetch;
+  logic fence_stall_fetch_full, fence_stall_prefetch_full;
+  logic [NUM_MSHRS-1:0] fence_stall_unsent, fence_stall_sent;
+  wire [NUM_MSHRS-1:0] prefetch_sources = ~FETCH_SOURCES;
+  wire cancelling_stalled_fetch = |(unsent_slots & FETCH_SOURCES);
+  wire cancelling_stalled_prefetch = |(unsent_slots & prefetch_sources) && !prefetch_fifo_empty;
+  wire [NUM_MSHRS-1:0] cancelling_pools =
+    ({NUM_MSHRS{cancelling_stalled_fetch}} & FETCH_SOURCES) |
+    ({NUM_MSHRS{cancelling_stalled_prefetch}} & prefetch_sources);
+  wire fence_stall_stale_acquire = acquire_valid && int'(acquire_source) < NUM_MSHRS &&
+    fence_stall_unsent[acquire_source];
+  wire fence_stall_observation = !reset && !redirect && !bpu_flush && !wfi &&
+    !last_beat_now && !(|slot_finish);
+  wire fence_stall_retained_sent = (slot_valid & fence_stall_sent) == fence_stall_sent &&
+    !(|(slot_live & fence_stall_sent)) && !(|(slot_alloc & fence_stall_sent));
+  wire fence_stall_no_old_revival = !(|(fence_stall_unsent & slot_valid & ~slot_alloc)) &&
+    !fence_stall_stale_acquire;
+  wire fence_stall_clear_ok = fence_stall_state != FENCE_STALL_CLEAR ||
+    (!(|slot_alloc) && (!fence_stall_prefetch || prefetch_fifo_empty));
+  wire fence_stall_ready = fence_stall_state != FENCE_STALL_IDLE &&
+    fence_stall_observation && fence_stall_retained_sent && fence_stall_no_old_revival &&
+    fence_stall_clear_ok && !fencei && acquire_ready;
+
+  always_ff @(posedge clock) begin
+    prior_acquire_stall <= fence_stall_observation && !fencei && !acquire_ready;
+    if (!fence_stall_observation) begin
+      fence_stall_state <= FENCE_STALL_IDLE;
+      fence_stall_unsent <= '0;
+      fence_stall_sent <= '0;
+    end else if (fencei && !fence_seen) begin
+      fence_stall_state <= FENCE_STALL_IDLE;
+      if (prior_acquire_stall && !acquire_ready && !acquire_valid &&
+          !(|slot_alloc) && cancelling_pools != 0) begin
+        fence_stall_fetch <= cancelling_stalled_fetch;
+        fence_stall_prefetch <= cancelling_stalled_prefetch;
+        fence_stall_fetch_full <= (slot_valid & FETCH_SOURCES) == FETCH_SOURCES;
+        fence_stall_prefetch_full <= (slot_valid & prefetch_sources) == prefetch_sources;
+        fence_stall_unsent <= unsent_slots & cancelling_pools;
+        fence_stall_sent <= slot_live & acquired & cancelling_pools;
+        fence_stall_state <= FENCE_STALL_CLEAR;
+      end
+    end else if (fence_stall_state != FENCE_STALL_IDLE) begin
+      fence_stall_unsent <= fence_stall_unsent & ~slot_alloc;
+      if (!fence_stall_retained_sent || !fence_stall_no_old_revival ||
+          !fence_stall_clear_ok || fence_stall_ready)
+        fence_stall_state <= FENCE_STALL_IDLE;
+      else
+        fence_stall_state <= FENCE_STALL_WAIT_READY;
+    end
+  end
+
   wire unsent_fetch_reissued = tracked_unsent_fetch && acquire_fire &&
     acquire_source == tracked_fetch_source && acquire_payload == tracked_fetch_payload && !redirect;
 
@@ -584,18 +634,61 @@ module frontend_icache_missunit_funcov #(
   logic [NUM_MSHRS-1:0][1:0] released_idle, reuse_gap;
   logic [NUM_MSHRS-1:0][49:0] finished_key;
   logic [NUM_MSHRS-1:0][3:0] finished_way;
-  logic reused_changed_way, completed_reused_source;
+  logic [NUM_MSHRS-1:0][511:0] finished_payload;
+  response_kind_t released_error [NUM_MSHRS], reallocated_after_error [NUM_MSHRS];
+  logic [NUM_MSHRS-1:0][49:0] finished_error_key;
+  logic checked_bad_predecessor;
+  logic [NUM_MSHRS-1:0] previous_alloc, reused_immediate;
+  logic reused_changed_way, completed_reused_source, reused_distinct_data, reused_sent_immediately;
   logic [1:0] completed_reuse_gap;
   logic held_fence_fetch, held_fence_prefetch;
   logic [49:0] held_fence_fetch_key, held_fence_prefetch_key;
+  function automatic logic distinct_payloads(input logic [511:0] old_line, new_line);
+    return old_line[255:0] != old_line[511:256] && new_line[255:0] != new_line[511:256] &&
+      old_line[255:0] != new_line[255:0] && old_line[255:0] != new_line[511:256] &&
+      old_line[511:256] != new_line[255:0] && old_line[511:256] != new_line[511:256];
+  endfunction
+
+  // Count only a newly allocated generation following a checked error
+  // release. A recurring source ID by itself cannot establish this sequence.
+  wire response_kind_t current_error_reuse =
+    normal_context && !bpu_flush && clean_writeback &&
+    finished_error_key[response_source] != {response_block, response_set} &&
+    distinct_payloads(finished_payload[response_source], expected_response)
+      ? reallocated_after_error[response_source] : NO_ERROR;
+
   always_ff @(posedge clock) begin
-    if (reset || !normal_context) begin
+    if (reset || !normal_context || bpu_flush) begin
       reusable_source <= '0;
+      released_error <= '{default: NO_ERROR};
+      reallocated_after_error <= '{default: NO_ERROR};
       observed_reuse <= '0;
+      previous_alloc <= '0;
+      reused_immediate <= '0;
       completed_reused_source <= 1'b0;
+      checked_bad_predecessor <= 1'b0;
     end else begin
       completed_reused_source <= 1'b0;
+      previous_alloc <= slot_alloc;
+      checked_bad_predecessor <= checked_response && response_corrupt &&
+        uniform_response(completed_errors);
+      if (acquire_fire && int'(acquire_source) < NUM_MSHRS)
+        reused_immediate[acquire_source] <= previous_alloc[acquire_source] &&
+          $onehot(slot_valid) && (int'(acquire_source) < FETCH_MSHRS || prefetch_fifo_pop);
       for (int source = 0; source < NUM_MSHRS; source++) begin
+        if (released && int'(release_source) == source && checked_bad_predecessor) begin
+          finished_error_key[source] <= {acquired_block[source], acquired_set[source]};
+          if (slot_alloc[source]) begin
+            reallocated_after_error[source] <= response_kind(released_errors);
+            released_error[source] <= NO_ERROR;
+          end else begin
+            released_error[source] <= response_kind(released_errors);
+          end
+        end else if (slot_alloc[source]) begin
+          reallocated_after_error[source] <= released_error[source];
+          released_error[source] <= NO_ERROR;
+        end
+
         if (released && int'(release_source) == source && completed_clean) begin
           reusable_source[source] <= !slot_alloc[source];
           released_idle[source] <= 1;
@@ -618,6 +711,9 @@ module frontend_icache_missunit_funcov #(
           finished_key[response_source] != {response_block, response_set};
         completed_reuse_gap <= reuse_gap[response_source];
         reused_changed_way <= finished_way[response_source] != response_way;
+        reused_sent_immediately <= reused_immediate[response_source];
+        reused_distinct_data <= distinct_payloads(finished_payload[response_source], expected_response);
+        finished_payload[response_source] <= expected_response;
       end
     end
     if (reset || redirect || bpu_flush || wfi) begin
@@ -878,6 +974,16 @@ module frontend_icache_missunit_funcov #(
       bins nonfull = {0};
       bins full = {1};
     }
+    fence_fetch_backpressure_recovery_cp: coverpoint fence_stall_fetch_full
+      iff (fence_stall_ready && fence_stall_fetch) {
+      bins nonfull = {0};
+      bins full = {1};
+    }
+    fence_prefetch_backpressure_recovery_cp: coverpoint fence_stall_prefetch_full
+      iff (fence_stall_ready && fence_stall_prefetch) {
+      bins nonfull = {0};
+      bins full = {1};
+    }
     unsent_selected_cancel_cp: coverpoint {unsent_cancel_redirect, unsent_a_ready, unsent_selected_prefetch}
       iff (cancelled_slots_released && unsent_selected) {
       bins fetch_fence_at_ready = {3'b010};
@@ -916,14 +1022,31 @@ module frontend_icache_missunit_funcov #(
       bins prefetch_write_suppressed = {{IN_REFILL_WINDOW, 2'b10}};
       bins fetch_write_suppressed = {{IN_REFILL_WINDOW, 2'b00}};
     }
-    reused_source_writeback_cp: coverpoint {released_prefetch, completed_reuse_gap, reused_changed_way}
-      iff (released && completed_clean && completed_reused_source && completed_latched_victim) {
-      bins fetch_d0[] = {4'b0000, 4'b0001};
-      bins fetch_d1[] = {4'b0010, 4'b0011};
-      bins fetch_d2[] = {4'b0100, 4'b0101};
-      bins prefetch_d0[] = {4'b1000, 4'b1001};
-      bins prefetch_d1[] = {4'b1010, 4'b1011};
-      bins prefetch_d2[] = {4'b1100, 4'b1101};
+    reused_source_victim_cp: coverpoint {released_prefetch, completed_reuse_gap, completed_stall}
+      iff (released && completed_clean && completed_reused_source && completed_latched_victim &&
+        reused_changed_way && (reused_sent_immediately || completed_stall)) {
+      bins fetch_d0_immediate = {4'b0000};
+      bins fetch_d0_stalled = {4'b0001};
+      bins fetch_d1_immediate = {4'b0010};
+      bins fetch_d1_stalled = {4'b0011};
+      bins fetch_d2_immediate = {4'b0100};
+      bins fetch_d2_stalled = {4'b0101};
+      bins prefetch_d0_immediate = {4'b1000};
+      bins prefetch_d0_stalled = {4'b1001};
+      bins prefetch_d1_immediate = {4'b1010};
+      bins prefetch_d1_stalled = {4'b1011};
+      bins prefetch_d2_immediate = {4'b1100};
+      bins prefetch_d2_stalled = {4'b1101};
+    }
+    reused_source_writeback_cp: coverpoint {released_prefetch, completed_reuse_gap}
+      iff (released && completed_clean && completed_reused_source && reused_changed_way &&
+        reused_distinct_data) {
+      bins fetch_d0 = {3'b000};
+      bins fetch_d1 = {3'b001};
+      bins fetch_d2 = {3'b010};
+      bins prefetch_d0 = {3'b100};
+      bins prefetch_d1 = {3'b101};
+      bins prefetch_d2 = {3'b110};
     }
     retained_victim_cp: coverpoint released_prefetch
       iff (released && completed_clean && completed_latched_victim) {
@@ -993,8 +1116,8 @@ module frontend_icache_missunit_funcov #(
       bins both_beats = {3'b110};
       bins access_fault[] = {3'b011, 3'b101, 3'b111};
     }
-    clean_reuse_cp: coverpoint {completed_reuse, completed_prefetch}
-      iff (!reset && response_matches && completed_reuse != NO_ERROR && !response_corrupt &&
+    clean_reuse_cp: coverpoint {current_error_reuse, completed_prefetch}
+      iff (!reset && response_matches && current_error_reuse != NO_ERROR && !response_corrupt &&
            !response_denied && meta_write && data_write) {
       bins fetch_after_hardware_error = {{HARDWARE_ERROR, 1'b0}};
       bins prefetch_after_hardware_error = {{HARDWARE_ERROR, 1'b1}};
