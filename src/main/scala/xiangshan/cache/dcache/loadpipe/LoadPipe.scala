@@ -70,6 +70,7 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
     // send miss request to miss queue
     val miss_req    = DecoupledIO(new MissReq)
     val miss_resp   = Input(new MissResp)
+    val offload_line = Flipped(Valid(UInt(PAddrBits.W)))
 
     // send miss request to wbq
     val wbq_conflict_check = Valid(UInt())
@@ -387,7 +388,8 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   // lsu side tag match
   val s2_hit_dup_lsu = RegNext(s1_tag_match_dup_lsu)
 
-  io.lsu.s2_hit := s2_hit_dup_lsu && !s2_wpu_pred_fail
+  val offloadConflict = io.offload_line.valid && get_block(s2_paddr) === get_block(io.offload_line.bits)
+  io.lsu.s2_hit := s2_hit_dup_lsu && !s2_wpu_pred_fail && !offloadConflict
 
   val s2_hit_meta = RegEnable(s1_hit_meta, s1_fire)
   val s2_hit_coh = RegEnable(s1_hit_coh, s1_fire)
@@ -501,10 +503,11 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   resp.bits.real_miss := real_miss
   resp.bits.miss := real_miss
   resp.bits.data := s2_resp_data
-  io.lsu.s2_first_hit := s2_req.isFirstIssue && s2_hit
+  io.lsu.s2_first_hit := s2_req.isFirstIssue && s2_hit && !offloadConflict
   // load pipe need replay when there is a bank conflict or wpu predict fail
-  resp.bits.replay := (resp.bits.miss && (s2_nack || s2_request_cancel)) || io.bank_conflict_slow || s2_wpu_pred_fail || s2_btot_occupy_fail
-  resp.bits.replayCarry.valid := (resp.bits.miss && (s2_nack || s2_request_cancel)) || io.bank_conflict_slow || s2_wpu_pred_fail || s2_btot_occupy_fail
+  resp.bits.replay := (resp.bits.miss && (s2_nack || s2_request_cancel)) || io.bank_conflict_slow ||
+    s2_wpu_pred_fail || s2_btot_occupy_fail || offloadConflict
+  resp.bits.replayCarry.valid := resp.bits.replay
   resp.bits.replayCarry.real_way_en := s2_real_way_en
   resp.bits.meta_prefetch := s2_hit_prefetch
   resp.bits.meta_access := s2_hit_access
@@ -567,7 +570,8 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   io.lsu.s2_bank_conflict := io.bank_conflict_slow
   io.lsu.s2_rr_bank_conflict := io.rr_bank_conflict_slow
   io.lsu.s2_wpu_pred_fail := s2_wpu_pred_fail_and_real_hit
-  io.lsu.s2_mq_nack       := (resp.bits.miss && (s2_nack_no_mshr || s2_request_cancel || io.wbq_block_miss_req ) || s2_btot_occupy_fail)
+  io.lsu.s2_mq_nack := (resp.bits.miss && (s2_nack_no_mshr || s2_request_cancel || io.wbq_block_miss_req)) ||
+    s2_btot_occupy_fail || offloadConflict
   assert(RegNext(s1_ready && s2_ready), "load pipeline should never be blocked")
 
   // --------------------------------------------------------------------------------
