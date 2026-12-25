@@ -290,8 +290,11 @@ class TlbSectorEntry(pageNormal: Boolean, pageSuper: Boolean)(implicit p: Parame
           Cat(item.s1.entry.ppn(sectorppnLen - 1, pteNapotBits- sectortlbwidth), item.s1.entry.tag(pteNapotBits - 1 - sectortlbwidth, 0)))
         ))
       )
-    val s1ppn_low = if (!HasMptCheck) (item.s1.ppn_low) else (Mux((item.s1.entry.level.getOrElse(0.U) > 0.U) 
-      || item.s1.entry.n.getOrElse(0.U) > 0.U, VecInit(Seq.fill(tlbcontiguous)(item.s1.addr_low)), item.s1.ppn_low))
+    val s1ppn_low = if (HasMptCheck) {
+      // MPT can split a superpage or NAPOT mapping into a sector. Each slot keeps its own VPN low bits.
+      val useVpnLow = item.s1.entry.level.getOrElse(0.U) =/= 0.U || item.s1.entry.n.getOrElse(0.U) =/= 0.U
+      Mux(useVpnLow, VecInit((0 until tlbcontiguous).map(i => i.U(sectortlbwidth.W))), item.s1.ppn_low)
+    } else item.s1.ppn_low
 
     val s2ppn = MuxLookup(item.s2.entry.level.getOrElse(0.U), item.s2.entry.ppn(ppnLen - 1, sectortlbwidth))(Seq(
       3.U -> Cat(item.s2.entry.ppn(ppnLen - 1, vpnnLen * 3), item.s2.entry.tag(vpnnLen * 3 - 1, sectortlbwidth)),
