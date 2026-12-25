@@ -12,8 +12,7 @@ from env.funcov.py.ifu.cacheable_pipeline_funcov import (
     _decode_branch_type,
     _req_signal_names,
 )
-from env.funcov.runtime_context import FrontendFuncovSampleHub, default_pilot_csv_path
-from env.funcov.toffee_bridge import ToffeeCoverageSink
+from tests.py.jiabowen.offline_funcov import make_offline_recorder
 
 
 _ICACHE_PREFIX = "Frontend_top.Frontend.inner_icache."
@@ -39,18 +38,8 @@ class _FakeDut:
 def _make_recorder(tmp_path):
     dut = _FakeDut()
     env = SimpleNamespace(dut=dut)
-    recorder = FrontendFuncovSampleHub.from_pilot_csv(
-        default_pilot_csv_path(),
-        testcase_name="ifu_cacheable_pipeline_unit",
-        artifact_tag="ifu_cacheable_pipeline_unit",
-        output_dir=tmp_path,
-    )
-    # Fake-DUT units have no compiled inventory; generated-ABI gates below
-    # independently require the published inventory and every native parent.
+    recorder = make_offline_recorder(env, tmp_path, "ifu_cacheable_pipeline_unit")
     recorder._registered_internal_signals = None
-    recorder.attach(env)
-    sink = ToffeeCoverageSink.from_registry(default_pilot_csv_path())
-    recorder.attach_toffee_sink(sink)
     for candidates in _SIGNALS.values():
         dut.set(candidates[0], 0)
     for candidates in _UPSTREAM_SIGNALS.values():

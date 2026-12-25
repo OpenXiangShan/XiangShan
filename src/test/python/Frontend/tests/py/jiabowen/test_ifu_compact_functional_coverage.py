@@ -3,8 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from env.funcov.runtime_context import FrontendFuncovSampleHub, default_pilot_csv_path
-from env.funcov.toffee_bridge import ToffeeCoverageSink
+from tests.py.jiabowen.offline_funcov import make_offline_recorder
 from env.support.pc_utils import fold_pc
 from env.support.rvc_decoder import expand_rvc
 
@@ -56,18 +55,8 @@ def _make_recorder(tmp_path):
     dut = _FakeDut()
     memory = _Memory()
     env = SimpleNamespace(dut=dut, memory=memory)
-    recorder = FrontendFuncovSampleHub.from_pilot_csv(
-        default_pilot_csv_path(),
-        testcase_name="ifu_compact_unit",
-        artifact_tag="ifu_compact_unit",
-        output_dir=tmp_path,
-    )
-    # Fake-DUT units have no compiled inventory; generated-ABI gates below
-    # independently require the published inventory and every native parent.
+    recorder = make_offline_recorder(env, tmp_path, "ifu_compact_unit")
     recorder._registered_internal_signals = None
-    recorder.attach(env)
-    sink = ToffeeCoverageSink.from_registry(default_pilot_csv_path())
-    recorder.attach_toffee_sink(sink)
     return recorder, env, dut, memory
 
 
