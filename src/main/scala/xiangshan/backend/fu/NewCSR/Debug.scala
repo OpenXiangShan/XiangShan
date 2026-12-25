@@ -290,7 +290,30 @@ abstract class BaseTrigger()(implicit val p: Parameters) extends Module with Has
     breakPointExp -> fireBreakpointExpVec,
   ))
   val triggerFireOH = PriorityEncoderOH(triggerFireVec)
-  val triggerVaddr  = Mux(triggerFireVec.asUInt.orR, PriorityMux(triggerFireOH, VecInit(tdataVec.map(_.tdata2))).asUInt, 0.U(VAddrBits.W))
+  // For a cbo.* cache-block match, report the first accessed byte that
+  // satisfies the match, not raw tdata2 (which may lie outside the block).
+  val cacheLineBase = Cat(vaddr(VAddrBits - 1, DCacheLineOffset), 0.U(DCacheLineOffset.W))
+  val matchAddrVec = VecInit(tdataVec.zipWithIndex.map { case (tdata, i) =>
+    val tdata2 = tdata.tdata2(VAddrBits - 1, 0)
+    // A chained trigger only fires when its predecessor also matches, so the
+    // reported byte must satisfy both predicates: a GE (or EQ, for an LT
+    // terminal) predecessor raises the lower bound above cacheLineBase.
+    val prevTdata     = if (i > 0) tdataVec(i - 1) else tdata
+    val prevIsChained = if (i > 0) triggerChainVec(i - 1) else false.B
+    val prevBound = Mux(
+      prevIsChained &&
+        (prevTdata.matchType === TrigMatchEnum.GE ||
+          (prevTdata.matchType === TrigMatchEnum.EQ && tdata.matchType === TrigMatchEnum.LT)),
+      prevTdata.tdata2(VAddrBits - 1, 0),
+      cacheLineBase
+    )
+    val lowerBound = Mux(cacheLineBase > prevBound, cacheLineBase, prevBound)
+    Mux(isCacheLine, MuxLookup(tdata.matchType, tdata2)(Seq(
+      TrigMatchEnum.GE -> Mux(lowerBound > tdata2, lowerBound, tdata2),
+      TrigMatchEnum.LT -> lowerBound
+    )), tdata2)
+  })
+  val triggerVaddr  = Mux(triggerFireVec.asUInt.orR, PriorityMux(triggerFireOH, matchAddrVec).asUInt, 0.U(VAddrBits.W))
   val triggerMask   = Mux(triggerFireVec.asUInt.orR, PriorityMux(triggerFireOH, VecInit(tdataVec.map(x => UIntToOH(x.tdata2(lowBitWidth-1, 0))))).asUInt, 0.U((VLEN/8).W))
 
   io.toLoadStore.triggerAction := triggerAction
