@@ -196,6 +196,7 @@
 | IBUF-004 | Flush | 流水线冲刷IBuffer清空 | io.flush |
 | IBUF-005 | 多端口读 | DecodeWidth端口并发读 | io.out(i) |
 | IBUF-006 | 暂停跟踪 | 暂停原因跟踪(stallReason) | io.stallReason |
+| IBUF-007 | 部分输出反压与恢复 | 区分旧有效前缀、排队余量和同拍输入，检查补槽与一次性交付 | decodeCanAccept、resumingVType、io.in、cfVec、读写指针 |
 
 **接口交互**：
 - 与IFU：接收指令(DecoupledIO[FetchToIBuffer])
@@ -309,7 +310,13 @@ endOffset、enable/select/debug、action 和断点许可。必要字段按测试
 BPU 已接入模型的范围见 [参考模型说明](../../rm/README.md)，具体 predictor
 的 counter/provider/replacement 细节按专项需求建模。
 
-### 3.2 激励与预期
+### 3.2 测试点评审与激励设计
+
+以[测试点主表](../02_testpoint/Frontend_testpoint_v1.0.csv)为用例设计入口。缺少权威设计说明时，先按 V3 的接口职责、事务归属和架构可见行为列预期，再对照版本化 RTL、历史修复和设计评审反查。实现细节用于找边界、定相位和选探针。设计意图有争议时列为待核，禁止用同一段实现同时生成激励和预期。
+
+1. 从行为查漏。逐项检查正常、空满与跨界、并发优先级、停顿与恢复、取消和异常。说明哪些组合可达、哪些缺设计确认或环境支持。再从叶子反查依据、触发条件、身份、检查时刻和禁止行为。相同文字先核对层级与观察边界。
+2. 从风险组织场景。对共享程序、驱动和判据的多个叶子复用一个真实 DUT 节点。用约束保证关键状态可达，随机化指令组合、地址、延迟、反压相位和持续时间。将缺口反馈给下一批约束，禁止依赖本次覆盖计数调整激励、重试、跳过或判定通过。
+3. 先证明实际进入目标窗口，再从独立程序、逐拍握手记录或参考模型检查行为和恢复。触发不足单列，保留失败种子。只有检查目标、必需配置或诊断边界独立时才拆用例。环境自检和模型单测独立管理，不计设计实测增量。
 
 - 汇编与 bin-trace 使用真实指令布局、NEMU trace 和 DUT 连续交付比较。
 - Python 定向用例通过现有 agent 配置反压、延迟、异常、权限、上下文和恢复。
@@ -319,15 +326,13 @@ BPU 已接入模型的范围见 [参考模型说明](../../rm/README.md)，具�
 
 ### 3.3 覆盖率与验收
 
-测试点区分 Condition、Checkpoint 和 Object，并唯一映射到 canonical
-coverage point/bin。SampleHub 与 Toffee 记录有效 Condition，checker、
-assertion 和 trace/reference 比较检查 Checkpoint。
+主表的 Condition 定义场景，Checkpoint 定义预期，Object 标明观察边界。
+按[功能覆盖说明](../../env/funcov/README.md)核对 SV covergroup 的触发条件、绑定及采样相位。
+正式功能覆盖采用对应 VCS 构建的 `Frontend.vdb`，旧 Toffee 结果不合并。
+用例标记仅表示意图。实际到达、检查通过、正式 HIT、人工 CLOSED 分别报告。
+同次有效运行、场景归属和检查结果经审核后方可反标。场景或采样语义改变时重新审查历史命中。
 
-有效 Condition 可形成 HIT。DUT Checkpoint 失败需单独记录，CLOSED 要求正确性
-证据与人工语义验收。采样、协议激励或事务归属错误会使 Condition 证据失效。
-代码覆盖率按 line/branch/expr/toggle 独立统计。
-规则见 [闭环规范](../03_funcov_model/skills.md)，实现见
-[funcov README](../../env/funcov/README.md)。
+代码覆盖分别列 line、branch、expr、toggle 的新增项及分母。仅在设计、DUT、插桩和范围一致时计算相对留档并集的净增量。另列尚未达到的子场景、未建模项与待设计确认项。新 seed 不增加用例数。
 
 ## 四、执行与交付
 
