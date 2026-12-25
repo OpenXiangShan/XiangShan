@@ -29,7 +29,8 @@ import time
 import shlex
 import psutil
 import pathlib
-from typing import List, Tuple, Set
+from collections import Counter
+from typing import Tuple, Set
 
 def find_files_with_suffix(root_dir, suffixes):
     matching_files = []
@@ -542,6 +543,14 @@ class XiangShan(object):
         f16_test = map(lambda x: os.path.join(base_dir, x), workloads)
         return f16_test
 
+    def __get_ci_reritest(self, name=None):
+        base_dir = "/nfs/home/share/ci-workloads/reri_test"
+        workloads = [
+            "reri_test-riscv64-xs.bin"
+        ]
+        reri_test = map(lambda x: os.path.join(base_dir, x), workloads)
+        return reri_test
+
     def __get_ci_iopmptest(self, name=None):
         base_dir = "/nfs/home/share/ci-workloads/iopmp"
         workloads = [
@@ -675,6 +684,7 @@ class XiangShan(object):
             # "rvv-bench": self.__get_ci_rvvbench,
             # "rvv-test": self.__get_ci_rvvtest,
             "f16_test": self.__get_ci_F16test,
+            "reri-test": self.__get_ci_reritest,
             "iopmp-test": self.__get_ci_iopmptest,
             "frontend-misc-test": self.__get_ci_frontend_misc_test,
             "tracertl-tests": self.__get_ci_tracertl,
@@ -708,6 +718,7 @@ class XiangShan(object):
             # "rvv-bench": self.__get_ci_rvvbench,
             # "rvv-test": self.__get_ci_rvvtest,
             "f16_test": self.__get_ci_F16test,
+            "reri-test": self.__get_ci_reritest,
             "iopmp-test": self.__get_ci_iopmptest,
             "frontend-misc-test": self.__get_ci_frontend_misc_test,
         }
@@ -724,16 +735,30 @@ class XiangShan(object):
                 return ret
         return 0
 
-def get_free_cores(n: int, max_retry: int = 60) -> Tuple[int, int, int]:
+def get_free_cores(n: int, max_retry: int = 120) -> Tuple[int, int, int]:
     '''get contiguous free N cores that numactl can bind to, return (numa_node, start_core, end_core)'''
+    # Keep the affinity-based selection in sync with env-scripts/perf_trigger/modules/get_free_cores.py.
+    MEMORY_RESERVED_ABS = 20 * 1024 * 1024 * 1024
+    MEMORY_RESERVED_RATIO = 0.1
+    MAX_BOUND_CORES = 16
+    RESERVATION_SECONDS = 60
+    RESERVATION_NAME = "get-free-cores-reservation"
+    BOUND_TASK_STATUSES = (
+        psutil.STATUS_RUNNING,
+        psutil.STATUS_DISK_SLEEP,
+        psutil.STATUS_WAKING,
+        psutil.STATUS_WAITING,
+    )
+
+    def check_memory() -> bool:
+        memory = psutil.virtual_memory()
+        reserved = max(memory.total * MEMORY_RESERVED_RATIO, MEMORY_RESERVED_ABS)
+        return memory.available > reserved
+
     def get_numa_count() -> int:
         '''get numa node count'''
         node_dir = pathlib.Path("/sys/devices/system/node/")
         return len(list(node_dir.glob("node*")))
-
-    def get_cpu_usage() -> List[float]:
-        '''get cpu usage of all cores'''
-        return psutil.cpu_percent(interval=0.5, percpu=True)
 
     def get_physical_cores() -> Set[int]:
         '''get all physical cores'''
@@ -746,65 +771,80 @@ def get_free_cores(n: int, max_retry: int = 60) -> Tuple[int, int, int]:
         '''get all cores current process can bind to'''
         return os.sched_getaffinity(0)
 
-    def get_bound_cores() -> Set[int]:
-        '''get all cores that are already bound by other processes'''
-        valid_list = ["running", "disk-sleep", "waking", "waiting"]
-        cores = set()
-        for proc in psutil.process_iter(["pid", "name", "cpu_affinity", "status"]):
+    def iter_bound_processes():
+        for proc in psutil.process_iter(["cpu_affinity", "status", "name"]):
             try:
-                # our script usually bind <= 16 cores for verilator, only consider these processes, so skip if len > 16
-                if not proc.info["status"] in valid_list or len(proc.info["cpu_affinity"]) > 16:
+                affinity = proc.info["cpu_affinity"]
+                if not affinity or len(affinity) > MAX_BOUND_CORES:
                     continue
-                cores |= set(proc.info["cpu_affinity"])
+                if proc.info["status"] not in BOUND_TASK_STATUSES and not (
+                    proc.info["status"] == psutil.STATUS_SLEEPING
+                    and proc.name() == "sleep"
+                    and proc.cmdline()[:1] == [RESERVATION_NAME]
+                ):
+                    continue
+                yield proc
             except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
                 pass
 
-        return cores
+    def get_bound_core_counts() -> Counter:
+        counts = Counter()
+        for proc in iter_bound_processes():
+            counts.update(proc.info["cpu_affinity"])
+        return counts
 
     def detect(n: int) -> Tuple[bool, int, int, int]:
+        if n <= 0 or n > MAX_BOUND_CORES:
+            raise ValueError(f"Requested core count must be between 1 and {MAX_BOUND_CORES}")
+        if not check_memory():
+            return (False, 0, 0, 0)
+
         numa_count = get_numa_count()
         phy_cores = get_physical_cores() # invariant, get once
         num_core = len(phy_cores)
         num_window = num_core // n
-
-        def check(i) -> bool:
-            window = range(i * n, i * n + n)
-            # may change during execution (other processes may taskset this process), get in loop
-            candidates = phy_cores & get_usable_cores()
-            if not set(window).issubset(candidates): # fail-fast
-                return False
-
-            # then get unused cores in phy_cores & usable_cores
-            candidates -= get_bound_cores()
-            if not set(window).issubset(candidates): # fail-fast
-                return False
-
-            core_usage = get_cpu_usage()
-            window_usage = core_usage[i * n : i * n + n]
-
-            return (
-                # average usage of window_cores less than percpu_use_thres
-                sum(window_usage) < 30 * n and
-                # less than 1 core has high usage in window_cores
-                sum(map(lambda x: x > 80, window_usage)) < 1
-            )
-
+        candidates = phy_cores & get_usable_cores()
+        bound_counts = get_bound_core_counts()
         for i in random.sample(range(num_window), num_window):
-            if not check(i):
+            window = range(i * n, i * n + n)
+            if not set(window).issubset(candidates):
+                continue
+            if any(bound_counts[core] for core in window):
                 continue
 
-            # sleep random time to avoid contention, then re-check
-            time.sleep(random.uniform(0, 10))
-            if not check(i):
-                continue
-
-            # return (Success?, memory node, start_core, end_core)
-            return (
-                True,
-                (int)(((i * n) % num_core) // (num_core // numa_count)),
-                (int)(i * n),
-                (int)(i * n + n - 1),
+            success = False
+            proc = subprocess.Popen(
+                [RESERVATION_NAME, str(RESERVATION_SECONDS)],
+                executable="sleep",
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
             )
+            try:
+                os.sched_setaffinity(proc.pid, window)
+
+                time.sleep(random.uniform(0, 10))
+                bound_counts = get_bound_core_counts()
+                if proc.poll() is not None:
+                    continue
+                if any(bound_counts[core] != 1 for core in window):
+                    continue
+
+                # Do not kill reservation here, let it expire naturally.
+                result = (
+                    True,
+                    (int)(((i * n) % num_core) // (num_core // numa_count)),
+                    (int)(i * n),
+                    (int)(i * n + n - 1),
+                )
+                success = True
+                return result
+            finally:
+                # Kill reservation if collision detected or reservation expired.
+                if not success:
+                    proc.terminate()
+                    proc.wait()
 
         return (False, 0, 0, 0)
 
@@ -863,7 +903,7 @@ if __name__ == "__main__":
     parser.add_argument('--tracertl', action='store_true', help='build the TraceRTL emu, or run it on traces')
     # emu arguments
     parser.add_argument('--numa', action='store_true', help='use numactl')
-    parser.add_argument('--numa-max-retry', type=int, default=60, help='max retry to find free numa cores')
+    parser.add_argument('--numa-max-retry', type=int, default=120, help='max retry to find free numa cores')
     parser.add_argument('--diff', nargs='?', default="./ready-to-run/riscv64-nemu-interpreter-so", type=str, help='nemu so')
     parser.add_argument('--max-instr', nargs='?', type=int, help='max instr')
     parser.add_argument('--disable-fork', action='store_true', help='disable lightSSS')

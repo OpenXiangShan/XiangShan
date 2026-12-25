@@ -414,13 +414,17 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
   isMove zip io.in.map(_.bits) foreach {
     case (move, in) => move := Mux(in.exceptionVec.orR, false.B, in.isMove)
   }
+  val isNtlHint = Wire(Vec(RenameWidth, Bool()))
+  isNtlHint zip io.in.map(_.bits) foreach {
+    case (hint, in) => hint := Mux(in.exceptionVec.orR, false.B, in.isNtlHint)
+  }
   val isSoftPrefetch = Wire(Vec(RenameWidth, Bool()))
   isSoftPrefetch zip io.in.map(_.bits) foreach {
     case (prefetch, in) => prefetch := Mux(in.exceptionVec.orR, false.B, in.isSoftPrefetch)
   }
-  // Move elimination and software prefetches do not produce a writeback.
+  // Move elimination, NTL hints, and software prefetches do not produce a writeback.
   // Keep them in the ROB without adding to the expected writeback counts.
-  val noWriteback = VecInit(isMove.zip(isSoftPrefetch).map { case (move, prefetch) => move || prefetch })
+  val noWriteback = VecInit((0 until RenameWidth).map(i => isMove(i) || isSoftPrefetch(i) || isNtlHint(i)))
   val noWritebackMask = Cat(noWriteback.reverse)
   val dropMask = noWritebackMask | Cat(fusionValidVec.reverse)
   val numWBIs2Mask = Cat(io.in.map(_.bits.numWB === 2.U).reverse)

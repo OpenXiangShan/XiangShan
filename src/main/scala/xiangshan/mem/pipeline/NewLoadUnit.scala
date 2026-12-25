@@ -71,6 +71,7 @@ class LoadUnitS0(param: ExeUnitParams)(
     val is128Req = Bool()
     val replacementUpdated = Bool()
     val pfSource = Output(UInt(L1PfSourceBits.W))
+    val ntlSource = Output(Bool())
 
     /**
       * Data forward request, including:
@@ -164,6 +165,7 @@ class LoadUnitS0(param: ExeUnitParams)(
   prefetch.accessType.pftType := PrefetchType.hwData
   prefetch.accessType.pftCoh := Mux(io.prefetchReq.bits.is_store, PrefetchCoh.write, PrefetchCoh.read)
   prefetch.uop := DontCare
+  prefetch.uop.ntl := false.B
   prefetch.vaddr := io.prefetchReq.bits.vaddr
   prefetch.fullva := io.prefetchReq.bits.vaddr
   prefetch.size := DontCare
@@ -419,10 +421,7 @@ class LoadUnitS0(param: ExeUnitParams)(
   io.tlbReq.bits.hlvx := tlbHlvx
   io.tlbReq.bits.size := DontCare
   io.tlbReq.bits.kill := noQuery
-  io.tlbReq.bits.memidx.is_ld := true.B
-  io.tlbReq.bits.memidx.is_st := false.B
-  io.tlbReq.bits.memidx.idx := uop.lqIdx.value
-  io.tlbReq.bits.isPrefetch := isPrefetch
+  io.tlbReq.bits.fromHwPrefetch := isHwPrefetch
   io.tlbReq.bits.no_translate := noQuery
   io.tlbReq.bits.pmp_addr := DontCare // TODO: move this outside of TlbReq
   // TODO: Should be fixed later; see https://github.com/OpenXiangShan/XiangShan/pull/5610
@@ -446,6 +445,7 @@ class LoadUnitS0(param: ExeUnitParams)(
   io.is128Req := readWholeBank
   io.replacementUpdated := DontCare
   io.pfSource := Mux(isHwPrefetch, io.prefetchReq.bits.pf_source.value, L1_HW_PREFETCH_NULL)
+  io.ntlSource := uop.ntl
 
   io.sqSbForwardReq.valid := sink.valid
   io.sqSbForwardReq.bits := storeForwardReq
@@ -550,6 +550,7 @@ class LoadUnitS1(param: ExeUnitParams)(
 
     // Nuke check with StoreUnit
     val staNukeQueryReq = Flipped(Vec(StorePipelineWidth, ValidIO(new StoreNukeQueryReq)))
+    val staS2HeadNukeQueryReq = Flipped(Vec(StorePipelineWidth, ValidIO(new StoreNukeQueryReq)))
 
     // prefetch train hint
     val prefetchTrainHint = Output(Bool())
@@ -614,6 +615,8 @@ class LoadUnitS1(param: ExeUnitParams)(
   val noQuery = in.noQuery.get
   val tlbHit = tlbResp.valid && !tlbResp.bits.miss && !noQuery
   val tlbMiss = tlbResp.valid && tlbResp.bits.miss
+  val tlbFastMiss = pipeIn.valid && tlbResp.valid && tlbResp.bits.fastMiss
+  val swPrefetchGpaKill = accessType.isSwPrefetch() && !tlbFastMiss
   val specialModeReplay = io.specialMode && uop.lqIdx =/= io.lqHeadPtr
   val paddrEffective = tlbHit || noQuery // hit or noQuery
   val pbmt = Mux(tlbHit, tlbResp.bits.pbmt.head, Pbmt.pma)
@@ -686,8 +689,9 @@ class LoadUnitS1(param: ExeUnitParams)(
   /**
     * Nuke check with StoreUnit
     */
-  val nukeQueryValids = io.staNukeQueryReq.map(_.valid)
-  val nukeQueryReqs = io.staNukeQueryReq.map(_.bits)
+  val allNukeReqs = io.staNukeQueryReq ++ io.staS2HeadNukeQueryReq
+  val nukeQueryValids = allNukeReqs.map(_.valid)
+  val nukeQueryReqs = allNukeReqs.map(_.bits)
   val nukePAddrMatches = nukeQueryReqs.map(req => nukePAddrMatch(req.paddr, req.matchType, paddr))
   val nukeStoreOlders = nukeQueryReqs.map(req => robIdx.isAfterSlot(req.robIdx))
   val nukeMaskMatches = nukeQueryReqs.map(req => (req.mask & in.mask).orR)
@@ -754,7 +758,7 @@ class LoadUnitS1(param: ExeUnitParams)(
   io_pipeIn.get.ready := !pipeOutValid || kill || pipeOut.ready
 
   io.tlbResp.ready := true.B
-  io.tlbReqKill := kill || specialModeReplay
+  io.tlbReqKill := kill || specialModeReplay || swPrefetchGpaKill
   io.tlbPAddr := noQueryPAddr
 
   io.dcachePAddr := paddrDCache
@@ -947,10 +951,9 @@ class LoadUnitS2(param: ExeUnitParams)(
   val afUnaccessable = uop.exceptionVec(loadAccessFault) || pmpUnaccessable
   val afVectorUncache = accessType.isVector() && isUncache
   val afUnalignMMIO = !in.align.get && isMMIO
-  val afTagError = io.dcacheResp.bits.tag_error && tlbHit && io.csrCtrl.cacheErrorEnable
   val afForwardDenied = Wire(Bool())
   val afBypassDenied = Wire(Bool())
-  val af = afUnaccessable || afVectorUncache || afUnalignMMIO || afTagError || afForwardDenied || afBypassDenied
+  val af = afUnaccessable || afVectorUncache || afUnalignMMIO || afForwardDenied || afBypassDenied
   // load address misaligned
   val am = !in.align.get && accessType.isScalar() && isNC && !pmpUnaccessable
   // hardware error
@@ -1312,6 +1315,9 @@ class LoadUnitS3(param: ExeUnitParams)(
 
     // DCache response
     val dcacheError = Input(Bool())
+    val dcacheDenied = Input(Bool())
+    val dcacheCorrupt = Input(Bool())
+    val dcacheReplay = Input(Bool())
 
     // Unalign head from S4
     val unalignConcat = Flipped(ValidIO(new LoadStageIO))
@@ -1384,9 +1390,7 @@ class LoadUnitS3(param: ExeUnitParams)(
   val isUnalignHead = in.unalignHead.get
   val isUnalignTail = LoadEntrance.isUnalignTail(entrance)
   val troubleMaker = in.troubleMaker.get
-  val cause = in.cause.get
-  val causeOrR = in.causeOrR.get
-  val shouldReplay = causeOrR || in.shouldFastReplay.get
+  val dcacheReplay = troubleMaker && io.dcacheReplay
 
   assert(!pipeIn.valid || !accessType.isPrefetch(), "Prefetch should be killed in S2")
 
@@ -1445,7 +1449,12 @@ class LoadUnitS3(param: ExeUnitParams)(
     *
     * Noted that exception can affect control signals for wakeup and writeback
     */
-  val dcacheError = EnableAccurateLoadError.B && io.csrCtrl.cacheErrorEnable && troubleMaker && io.dcacheError
+  // Denied and corrupt terminate the load differently, but both must suppress
+  // wakeup and complete through ROB. Denied has priority over corrupt/ECC.
+  val dcacheDenied = io.csrCtrl.cacheErrorEnable && troubleMaker && io.dcacheDenied
+  val dcacheCorrupt = io.csrCtrl.cacheErrorEnable && troubleMaker &&
+    (io.dcacheCorrupt || io.dcacheError)
+  val dcacheFault = dcacheDenied || dcacheCorrupt
   val s3ExceptionVec = WireInit(TraceRTLDontCareValue(uop.exceptionVec.selectByFu(LduCfg)))
   val s3Exception = s3ExceptionVec.orR
   val exceptionVec = ExceptSparseVec.mux2(
@@ -1455,6 +1464,13 @@ class LoadUnitS3(param: ExeUnitParams)(
   )
   val triggerAction = Mux(s4HeadValid && s4HeadHasException, s4Head.uop.trigger, uop.trigger)
   val exception = s4HeadValid && s4HeadHasException || s3Exception
+  // An architectural exception owns the completion; ECC replay cannot also
+  // request the same uop be replayed.
+  val eccReplay = dcacheReplay && !exception
+  val cause = WireInit(in.cause.get)
+  cause(C_DR) := in.cause.get(C_DR) || eccReplay
+  val causeOrR = in.causeOrR.get || eccReplay
+  val shouldReplay = causeOrR || in.shouldFastReplay.get
   val exceptionFullva = Mux(s4HeadValid && s4HeadHasException, s4Head.fullva, in.fullva)
   val exceptionGpaddr = Mux(s4HeadValid && s4HeadHasException, s4Head.gpaddr.get, in.gpaddr.get)
   val exceptionIsForVSnonLeafPTE = Mux(
@@ -1468,8 +1484,8 @@ class LoadUnitS3(param: ExeUnitParams)(
     in.tlbException.get.vaNeedExt
   )
 
-  val s3ShouldWakeup = in.shouldWakeup.get && !dcacheError
-  val s3ShouldWriteback = in.shouldWriteback.get || dcacheError
+  val s3ShouldWakeup = in.shouldWakeup.get && !dcacheFault && !eccReplay
+  val s3ShouldWriteback = (in.shouldWriteback.get || dcacheFault) && !eccReplay
   val shouldWakeup = s3ShouldWakeup && (!s4HeadValid || s4HeadShouldWakeup)
   val shouldWriteback = Mux(
     s4HeadValid,
@@ -1477,7 +1493,10 @@ class LoadUnitS3(param: ExeUnitParams)(
     s3ShouldWriteback
   )
 
-  s3ExceptionVec(hardwareError) := TraceRTLDontCareValue(uop.exceptionVec(hardwareError) || dcacheError)
+  s3ExceptionVec(loadAccessFault) := TraceRTLDontCareValue(uop.exceptionVec(loadAccessFault) || dcacheDenied)
+  s3ExceptionVec(hardwareError) := TraceRTLDontCareValue(
+    (uop.exceptionVec(hardwareError) || dcacheCorrupt) && !dcacheDenied
+  )
 
   /**
     * Fast replay
@@ -1493,7 +1512,7 @@ class LoadUnitS3(param: ExeUnitParams)(
   )
   val allowRRBankConflictFastReplay = !rrBankConflictFastReplayCandidate || rrBankConflictFastReplayGrant
   val allowFastReplay = io.fastReplay.ready && allowRRBankConflictFastReplay
-  val doFastReplay = shouldFastReplay && allowFastReplay
+  val doFastReplay = !exception && shouldFastReplay && allowFastReplay && !eccReplay
   val fastReplay = Wire(new FastReplayIO)
   connectSamePort(fastReplay, in)
   fastReplay.cause.get := 0.U.asTypeOf(fastReplay.cause.get)
@@ -1724,6 +1743,8 @@ class LoadUnitS3(param: ExeUnitParams)(
   // Consider only unalign head
   val stageInfo = Wire(pipeOut.bits.cloneType)
   connectSamePort(stageInfo, in)
+  stageInfo.cause.get := cause
+  stageInfo.causeOrR.get := causeOrR
   stageInfo.uop.exceptionVec extendFrom s3ExceptionVec
   stageInfo.matchInvalid.get := s3MatchInvalid
   stageInfo.shouldWakeup.get := s3ShouldWakeup
@@ -1751,7 +1772,8 @@ class LoadUnitS3(param: ExeUnitParams)(
   io.vldS3WakeUp.pdest := vldout.pdest
   io.vldS3WakeUp.delay := BypassDelay.delay0
 
-  io.fastReplay.valid := pipeIn.valid && !kill && shouldFastReplay && allowRRBankConflictFastReplay
+  io.fastReplay.valid := pipeIn.valid && !kill && !exception && shouldFastReplay &&
+    allowRRBankConflictFastReplay && !eccReplay
   io.fastReplay.bits := fastReplay
   io.rrBankConflictFastReplayCandidate := rrBankConflictFastReplayCandidate
   io.rrBankConflictFastReplayGrant := rrBankConflictFastReplayCandidate && rrBankConflictFastReplayGrant
@@ -2056,6 +2078,7 @@ class LoadUnitIO(val param: ExeUnitParams)(implicit p: Parameters) extends XSBun
   val uncacheBypass = new UncacheBypass
   // Nuke check with StoreUnit
   val staNukeQueryReq = Flipped(Vec(StorePipelineWidth, ValidIO(new StoreNukeQueryReq)))
+  val staS2HeadNukeQueryReq = Flipped(Vec(StorePipelineWidth, ValidIO(new StoreNukeQueryReq)))
   // Nuke check with RAR / RAW
   val rarNukeQuery = new LoadRARNukeQuery
   val rawNukeQuery = new LoadRAWNukeQuery
@@ -2122,6 +2145,7 @@ class NewLoadUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSMo
   io.dcache.is128Req := s0.io.is128Req
   io.dcache.replacementUpdated := s0.io.replacementUpdated
   io.dcache.pf_source := s0.io.pfSource
+  io.dcache.ntl := s0.io.ntlSource
   io.sqForward.s0Req := s0.io.sqSbForwardReq
   io.sbufferForward.s0Req := s0.io.sqSbForwardReq
   io.uncacheForward.s0Req := s0.io.uncacheForwardReq
@@ -2155,6 +2179,7 @@ class NewLoadUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSMo
   }
   s1.io.uncacheBypassResp := io.uncacheBypass.s1Resp
   s1.io.staNukeQueryReq := io.staNukeQueryReq
+  s1.io.staS2HeadNukeQueryReq := io.staS2HeadNukeQueryReq
   io.prefetchTrainHintS1 := s1.io.prefetchTrainHint
   io.swInstrPrefetch := s1.io.swInstrPrefetch
   s1.io.csrTrigger := io.csrTrigger
@@ -2187,6 +2212,9 @@ class NewLoadUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSMo
   // S3
   s3.io.redirect := io.redirect
   s3.io.dcacheError := io.dcache.resp.bits.error_delayed
+  s3.io.dcacheDenied := io.dcache.resp.bits.tl_error_delayed.tl_denied
+  s3.io.dcacheCorrupt := io.dcache.resp.bits.tl_error_delayed.tl_corrupt
+  s3.io.dcacheReplay := io.dcache.resp.bits.ecc_replay_delayed
   io.ldout <> s3.io.ldout
   io.vldout := s3.io.vldout
   io.lqWrite <> s3.io.lqWrite

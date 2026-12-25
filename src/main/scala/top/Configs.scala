@@ -24,7 +24,7 @@ import utils._
 import utility._
 import system._
 import org.chipsalliance.cde.config._
-import freechips.rocketchip.tile.{BusErrorUnit, BusErrorUnitParams, MaxHartIdBits, XLen}
+import freechips.rocketchip.tile.{MaxHartIdBits, XLen}
 import xiangshan.frontend.FrontendParameters
 import xiangshan.frontend.bpu.BpuParameters
 import xiangshan.frontend.bpu.TageTableInfo
@@ -211,8 +211,7 @@ class MinimalConfig(n: Int = 1) extends Config(
             nReleaseEntries = 8,
             nMaxPrefetchEntry = 2,
             enableTagEcc = true,
-            enableDataEcc = true,
-            cacheCtrlAddressOpt = Some(AddressSet(0x38022000, 0x7f))
+            enableDataEcc = true
           )),
           itlbParameters = TLBParameters(
             name = "itlb",
@@ -305,8 +304,7 @@ case class WithNKBL1D(n: Int, ways: Int = 8, numMemChannels: Int = 1) extends Co
         nMaxPrefetchEntry = 6,
         numMemChannels = numMemChannels,
         enableTagEcc = true,
-        enableDataEcc = true,
-        cacheCtrlAddressOpt = Some(AddressSet(0x38022000, 0x7f))
+        enableDataEcc = true
       ))
     ))
 })
@@ -638,7 +636,7 @@ class XSNoCDiffTopMinimalConfig(n: Int = 1) extends Config(
 class FpgaDefaultConfig(n: Int = 1) extends Config(
   (OpenLLCConfig("3MB", banks = 1, ways = 6)
     ++ L2CacheConfig("1MB", inclusive = true, banks = 4)
-    ++ WithNKBL1D(64, ways = 4)
+    ++ WithNKBL1D(64, ways = 4, numMemChannels = 2)
     ++ new BaseConfig(n)).alter((site, here, up) => {
     case DebugOptionsKey => up(DebugOptionsKey).copy(
       AlwaysBasicDiff = false,
@@ -650,7 +648,7 @@ class FpgaDefaultConfig(n: Int = 1) extends Config(
 class FpgaDiffDefaultConfig(n: Int = 1) extends Config(
   (OpenLLCConfig("3MB", banks = 1, ways = 6)
     ++ L2CacheConfig("1MB", inclusive = true, banks = 4, tp = false)
-    ++ WithNKBL1D(64, ways = 4)
+    ++ WithNKBL1D(64, ways = 4, numMemChannels = 2)
     ++ new BaseConfig(n)).alter((site, here, up) => {
     case DebugOptionsKey => up(DebugOptionsKey).copy(
       AlwaysBasicDiff = true,
