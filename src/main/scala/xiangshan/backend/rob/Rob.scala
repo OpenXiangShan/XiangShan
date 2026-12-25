@@ -578,9 +578,10 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   val deqHitExceptionGenState = exceptionDataRead.valid && exceptionDataRead.bits.robIdx === deqPtr
   val deqNeedFlushAndHitExceptionGenState = deqNeedFlush && deqHitExceptionGenState
   val exceptionGenStateIsException = exceptionDataRead.bits.exceptionVec.asUInt.orR || exceptionDataRead.bits.singleStep || TriggerAction.isDmode(exceptionDataRead.bits.trigger)
-  val commit_w_delay = RegNext(deqPtrEntry.commit_w)
-  val deqHasException = deqNeedFlushAndHitExceptionGenState && exceptionGenStateIsException && commit_w_delay
-  val deqHasFlushPipe = deqNeedFlushAndHitExceptionGenState && exceptionDataRead.bits.flushPipe && !deqHasException && commit_w_delay
+  val robIsIdle = state === s_idle
+  val commit_w_delay = RegNext(deqPtrEntry.commit_w && robIsIdle, false.B)
+  val deqHasException = deqNeedFlushAndHitExceptionGenState && exceptionGenStateIsException && commit_w_delay && robIsIdle
+  val deqHasFlushPipe = deqNeedFlushAndHitExceptionGenState && exceptionDataRead.bits.flushPipe && !deqHasException && commit_w_delay && robIsIdle
   val deqHasReplayInst = deqNeedFlushAndHitExceptionGenState && exceptionDataRead.bits.replayInst
   val deqIsVlsException = deqHasException && deqPtrEntry.isVls && !exceptionDataRead.bits.isEnqExcp
   val deqIsVlsFlushPipe = deqHasFlushPipe && deqPtrEntry.isVls
@@ -588,7 +589,10 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   val deqCanFlushPipe = deqHasFlushPipe && (!deqIsVlsFlushPipe || deqVlsCanCommit)
   // delay 2 cycle wait exceptionGen out
   // vls exception can be committed only when RAB commit all its reg pairs
-  deqVlsCanCommit := RegNext(RegNext((deqIsVlsException || deqIsVlsFlushPipe) && deqPtrEntry.commit_w)) && rab.io.status.commitEnd
+  // gate and clear the delay chain outside s_idle because robDeqGroup holds walked rows during s_walk
+  val deqVlsCanCommitStage0 = RegNext((deqIsVlsException || deqIsVlsFlushPipe) && deqPtrEntry.commit_w && robIsIdle, false.B)
+  val deqVlsCanCommitStage1 = RegNext(deqVlsCanCommitStage0 && robIsIdle, false.B)
+  deqVlsCanCommit := deqVlsCanCommitStage1 && robIsIdle && rab.io.status.commitEnd
 
   // lock at assertion of deqVlsExceptionNeedCommit until condition not assert
   val deqVlsExcpLock = RegInit(false.B)
