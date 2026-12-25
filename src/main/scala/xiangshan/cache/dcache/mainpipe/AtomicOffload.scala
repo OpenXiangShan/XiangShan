@@ -90,3 +90,42 @@ class AtomicOffloadResult(implicit p: Parameters) extends DCacheBundle {
   val cmd = UInt(M_SZ.W)
   val addr = UInt(PAddrBits.W)
 }
+
+class AtomicOffloadCodec(link: TLBundleParameters)(implicit p: Parameters) extends DCacheModule {
+  require(link.dataBits == 256 && wordBytes == 8 && blockBytes == 64)
+  val io = IO(new Bundle {
+    val entry = Flipped(Valid(new MissReqWoStoreData))
+    val source = Input(UInt(log2Up(cfg.nMissEntries).W))
+    val sent = Input(Bool())
+    val received = Input(Bool())
+    val request = Decoupled(new TLBundleA(link))
+    val channel = Output(UInt(memChannelBits.W))
+    val ack = Vec(numMemChannels, Flipped(Decoupled(new TLBundleD(link))))
+    val result = Decoupled(new AtomicOffloadResult)
+  })
+
+  val req = io.entry.bits
+  val offset = AtomicBeat.offset(req.word_idx, req.amo_mask)
+  val lane = offset(4, 0)
+  val lgSize = AtomicBeat.size(req.amo_mask)
+  val packet = WireDefault(0.U.asTypeOf(new TLBundleA(link)))
+  packet.source := io.source
+  packet.address := get_block_addr(req.addr) | offset
+  packet.size := lgSize
+  packet.opcode := AtomicBeat.opcode(req.cmd)
+  packet.param := AtomicBeat.param(req.cmd)
+  packet.mask := AtomicBeat.byteMask(lane, lgSize)
+  packet.data := Mux(req.cmd === M_XLR, 0.U, AtomicBeat.payload(req.cmd, req.amo_data, req.amo_cmp, lane, lgSize))
+  packet.user(ExclusiveKey) := AtomicBeat.exclusive(req.cmd)
+  packet.user.lift(ReqSourceKey).foreach(_ := MemReqSource.CPUAtomicData.id.U)
+  packet.user.lift(AliasKey).foreach(_ := req.vaddrAlias)
+  packet.user.lift(VaddrKey).foreach(_ := req.vaddr(VAddrBits - 1, blockOffBits))
+  packet.user.lift(PCKey).foreach(_ := req.pc)
+  packet.user.lift(MemBackTypeMM).foreach(_ := true.B)
+
+
+  val cmd = req.cmd
+  io.channel := selectChannel(packet.address, packet.source)
+  io.request.valid := io.entry.valid && !io.sent
+  io.request.bits := packet
+}
