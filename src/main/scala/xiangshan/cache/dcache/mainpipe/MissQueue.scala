@@ -1029,7 +1029,8 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   XSPerfHistogram("a_to_d_penalty", a_to_d_penalty, a_to_d_penalty_sample, 1000, 5000, 200, true, false)
 }
 
-class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DCacheModule
+class MissQueue(edge: TLEdgeOut, reqNum: Int, offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())
+  (implicit p: Parameters) extends DCacheModule
   with HasPerfEvents
   with HasMissReqFunction
   {
@@ -1057,6 +1058,8 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
 
     val main_pipe_req = DecoupledIO(new MainPipeReq)
     val main_pipe_resp = Flipped(ValidIO(new MainPipeResp))
+    val atomic_result = Decoupled(new AtomicOffloadResult)
+    val offload_line = Output(Valid(UInt(PAddrBits.W)))
 
     val mainpipe_info = Input(new MainPipeInfoToMQ)
     val refill_info = ValidIO(new MissQueueRefillInfo)
@@ -1114,6 +1117,26 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     (new MissReqPipeRegBundle(edge)).Lit(_.alloc -> false.B, _.merge -> false.B)
   ))
   val parallel_regs_channel = Wire(Vec(reqNum, UInt(memChannelBits.W)))
+
+  val offload = Option.when(offloadCaps.enabled)(Module(new AtomicOffloadCodec(edge.bundle)))
+  val owner = parallel_pipe_regs.head
+  val allocateOffload = owner.alloc && owner.req.isOffload
+  io.atomic_result.valid := false.B
+  io.atomic_result.bits := 0.U.asTypeOf(new AtomicOffloadResult)
+  io.offload_line.valid := false.B
+  io.offload_line.bits := 0.U
+  offload.foreach { unit =>
+    val owners = entries.map(_.io.narrow.valid)
+    assert(PopCount(owners) +& allocateOffload <= 1.U)
+    unit.io.entry.valid := VecInit(owners).asUInt.orR
+    unit.io.entry.bits := Mux1H(owners, entries.map(_.io.narrow.bits))
+    unit.io.source := OHToUInt(VecInit(owners))
+    unit.io.sent := VecInit(entries.map(_.io.narrow_sent)).asUInt.orR
+    unit.io.received := VecInit(entries.map(_.io.narrow_received)).asUInt.orR
+    io.atomic_result <> unit.io.result
+    io.offload_line.valid := allocateOffload || unit.io.entry.valid
+    io.offload_line.bits := Mux(allocateOffload, get_block_addr(owner.req.addr), unit.io.entry.bits.addr)
+  }
 
   val acquire_from_pipereg_vec = Wire(Vec(reqNum, chiselTypeOf(io.mem_acquire(0))))
   val acquire_owned_by_fabric = RegInit(VecInit(Seq.fill(reqNum)(false.B)))
