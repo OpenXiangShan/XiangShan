@@ -47,4 +47,18 @@ class AtomicContentionTable(params: AtomicContentionParams)(implicit p: Paramete
   val lookup = rows(index(io.query))
   io.offload := lookup.map(entry => entry.valid && entry.tag === tag(io.query) &&
     entry.policy === AtomicPolicy.offload).reduce(_ || _)
+
+  assert(!(io.localUse.valid && io.remoteUse.valid))
+  val addr = Mux(io.localUse.valid, io.localUse.bits, io.remoteUse.bits)
+  val bank = index(addr)
+  val ways = rows(bank)
+  val hits = VecInit(ways.map(entry => entry.valid && entry.tag === tag(addr)))
+  val hit = hits.asUInt.orR
+  val way = Mux(hit, hits(1), ways(0).valid && (!ways(1).valid || victim(bank)))
+  val update = io.localUse.valid || io.remoteUse.valid && hit
+  val previous = Mux(hit, ways(way), empty)
+  val next = WireDefault(previous)
+  next.valid := true.B
+  next.tag := tag(addr)
+  next.age := 0.U
 }
