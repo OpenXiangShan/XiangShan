@@ -273,14 +273,104 @@ def test_baremode_backend_igpf_redirect_pilot(env):
     assert not env.monitor.get_errors()
 
 
+def _check_nop_backpressure(env, cycles: int) -> None:
+    """Check the single-block NOP stream through a full-width output stall."""
+    probes = DutSignals(env)
+
+    def read(name):
+        value = probes._try_read_dut_signal(env.dut, name)
+        assert value is not None, (env.current_cycle, name)
+        return int(value)
+
+    def ib(name):
+        return read("inner_ibuffer.io_" + name)
+
+    def predict(count, incoming, num_out):
+        following = count + incoming - num_out
+        assert 0 <= following <= 48
+        return following, int(ib("in_bits_prevInstrCount") < 48 - following)
+
+    head = held_input = None
+    expected_count, expected_ready = predict(
+        read("Frontend_top.Frontend.inner_ibuffer.numValid"),
+        ib("in_bits_enqEnable").bit_count() if ib("in_valid") and ib("in_ready") else 0,
+        read("Frontend_top.Frontend.inner_ibuffer.numOut"),
+    )
+    blocked = received = accepted = 0
+    env.backend_model.set_can_accept(0)
+    try:
+        # One drive can be pending. Count the native input, not the command.
+        for tick in range(cycles + 9):
+            if tick == cycles:
+                env.backend_model.set_can_accept(1)
+            env.step(1)
+            decode = read("Frontend_top.io_backend_toIBuf_decodeCanAccept")
+            assert not ib("flush") and not read("Frontend_top.io_backend_toIBuf_resumingVType")
+            count = read("Frontend_top.Frontend.inner_ibuffer.numValid")
+            num_out = read("Frontend_top.Frontend.inner_ibuffer.numOut")
+            ready = ib("in_ready")
+            assert (count, ready) == (expected_count, expected_ready), (tick, count, ready)
+            if tick == 0 and decode:
+                incoming = ib("in_bits_enqEnable").bit_count() if ib("in_valid") and ready else 0
+                expected_count, expected_ready = predict(count, incoming, num_out)
+                continue
+            if head is None:
+                head = env.observed_cfvec_pc(0)
+                assert head >= _BASE and (head - _BASE) % 4 == 0
+            if decode:
+                assert blocked == cycles and num_out == 8, (tick, blocked, num_out)
+            else:
+                assert not accepted and num_out == 0
+                blocked += 1
+
+            for i in range(8):
+                lane = f"io_backend_cfVec_{i}_"
+                assert read(lane + "valid") == 1
+                pc = env.observed_cfvec_pc(i)
+                assert pc == head + 4 * i, (tick, i, hex(pc), hex(head))
+                assert read(lane + "bits_instr") == _NOP and not read(lane + "bits_isRvc")
+
+            # Eight entries are already in the output registers. The next
+            # offered block must follow both those and the queued entries.
+            incoming = 0
+            offered = ib("in_valid")
+            assert offered == read("Frontend_top.Frontend.inner_ifu.s2_valid_valid")
+            assert read("Frontend_top.Frontend.inner_ifu.s2_fire") == (offered & ready)
+            if offered:
+                assert ib("in_bits_prevInstrCount") == 16
+                assert ib("in_bits_valid") == ib("in_bits_enqEnable") == 0xFFFF
+                block = head + 4 * (8 + count)
+                assert held_input is None or block == held_input
+                for i in range(16):
+                    addr = read(f"Frontend_top.Frontend.inner_ifu.s2_alignedInstrPcVec_{i}_addr")
+                    assert addr << 1 == block + 4 * i, (tick, i, hex(addr << 1), hex(block))
+                if ready:
+                    incoming = 16
+                    received += int(not decode)
+                    held_input = None
+                else:
+                    held_input = block
+            else:
+                assert held_input is None, "blocked input disappeared before acceptance"
+
+            if not decode and blocked == cycles:
+                assert received >= 2 and count == 40 and not ready and held_input is not None
+            expected_count, expected_ready = predict(count, incoming, num_out)
+            if decode:
+                head += 32
+                accepted += 1
+        assert blocked == cycles and accepted >= 8
+    finally:
+        env.backend_model.set_can_accept(1)
+
+
+@pytest.mark.funcov_tps("DLV-IB-FLOW-014", "DLV-IB-FLOW-015", "DLV-IB-FLOW-016")
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_baremode_backend_short_backpressure_pilot(env):
     _load_nop_program(env, words=512)
     commits_before = _warmup_commits(env, target_count=4)
 
-    env.backend_model.set_can_accept(0)
-    env.step(16)
-    env.backend_model.set_can_accept(1)
+    _check_nop_backpressure(env, 16)
 
     commits_after = _warmup_commits(env, target_count=4)
 
@@ -289,15 +379,13 @@ def test_baremode_backend_short_backpressure_pilot(env):
     assert not env.monitor.get_errors()
 
 
+@pytest.mark.funcov_tps("DLV-IB-FLOW-014", "DLV-IB-FLOW-015", "DLV-IB-FLOW-016")
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_baremode_queue_near_full_backpressure_pilot(env):
     _load_nop_program(env, words=2048)
     commits_before = _warmup_commits(env, target_count=4)
 
-    env.backend_model.set_can_accept(0)
-    # Backend all-block pressure fills IBuffer; FTQ near/full is covered by redirect/fault scenarios.
-    env.step(192)
-    env.backend_model.set_can_accept(1)
+    _check_nop_backpressure(env, 192)
     commits_after = _warmup_commits(env, target_count=4, max_cycles=6000)
 
     assert commits_before >= 4
