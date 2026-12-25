@@ -859,6 +859,7 @@ class DCacheTopDownIO(implicit p: Parameters) extends DCacheBundle {
 }
 
 class DCacheIO(implicit p: Parameters) extends DCacheBundle {
+  val clearL2RS = Output(Bool())
   val hartId = Input(UInt(hartIdLen.W))
   val l2_pf_store_only = Input(Bool())
   val lsu = new DCacheToLsuIO
@@ -1588,6 +1589,7 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
   io.lsu.atomics.resp.valid := RegNext(atomicRespValid, false.B)
   io.lsu.atomics.resp.bits := RegEnable(atomicResp, atomicRespValid)
   io.lsu.atomics.block_lr := mainPipe.io.block_lr
+  io.clearL2RS := RegNext(mainPipe.io.local_sc_done, false.B)
 
   // Request
   // seperately generating miss queue enq ready for better timeing
@@ -1716,7 +1718,8 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
   mainPipe.io.invalid_resv_set := RegNext(
     wb.io.req.fire &&
     wb.io.req.bits.addr === mainPipe.io.lrsc_locked_block.bits &&
-    mainPipe.io.lrsc_locked_block.valid
+    mainPipe.io.lrsc_locked_block.valid,
+    false.B
   )
 
   //----------------------------------------
