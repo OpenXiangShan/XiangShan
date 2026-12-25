@@ -1658,7 +1658,9 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int, offloadCaps: AtomicOffloadCaps = A
       cmo_unit.io.resp_chanD <> io.mem_grant(ch)
     }
   }
-  io.wfi.wfiSafe := (Seq(cmo_unit.io.wfi.wfiSafe) ++ entries.map(_.io.wfi.wfiSafe)).reduce(_&&_)
+  val newOffload = query_fire.head && io.queryMQ.head.req.bits.isOffload
+  io.wfi.wfiSafe := (Seq(cmo_unit.io.wfi.wfiSafe) ++ entries.map(_.io.wfi.wfiSafe)).reduce(_&&_) &&
+    !io.offload_line.valid && !newOffload
 
   io.refill_info.valid := VecInit(entries.zipWithIndex.map{ case(e,i) => e.io.refill_info.valid && io.mainpipe_info.s2_valid && io.mainpipe_info.s2_miss_id === i.U}).asUInt.orR
   io.refill_info.bits := Mux1H(entries.zipWithIndex.map{ case(e,i) => (io.mainpipe_info.s2_miss_id === i.U) -> e.io.refill_info.bits })
