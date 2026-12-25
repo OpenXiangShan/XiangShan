@@ -595,7 +595,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   val handleVlsExcp = deqIsVlsException && deqVlsCanCommit && !deqVlsExcpLock && state === s_idle
   when(handleVlsExcp) {
     deqVlsExcpLock := true.B
-  }.elsewhen(deqPtrVec.head =/= deqPtrVec_next.head) {
+  }.elsewhen(deqPtrVec.head =/= deqPtrVec_next.head || state === s_walk) {
     deqVlsExcpLock := false.B
   }
 
