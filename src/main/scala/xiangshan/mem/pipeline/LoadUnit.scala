@@ -865,11 +865,14 @@ class LoadUnit(implicit p: Parameters) extends XSModule
 
   // load wakeup
   // TODO: vector load wakeup? frm_mabuf wakeup?
+  val s0_mmio_has_exception = ExceptionNO.selectByFu(io.lsq.uncache.bits.uop.exceptionVec,
+    LduCfg).asUInt.orR
+  val s0_mmio_wakeup_fire = s0_mmio_fire && !s0_mmio_has_exception
   val s0_wakeup_selector = Seq(
     s0_misalign_wakeup_fire,
     s0_src_valid_vec(super_rep_idx),
     s0_src_valid_vec(fast_rep_idx),
-    s0_mmio_fire,
+    s0_mmio_wakeup_fire,
     s0_nc_fire,
     s0_src_valid_vec(lsq_rep_idx),
     s0_src_valid_vec(int_iss_idx)
@@ -890,7 +893,7 @@ class LoadUnit(implicit p: Parameters) extends XSModule
     s0_src_valid_vec(lsq_rep_idx) ||
     (s0_src_valid_vec(int_iss_idx) && !s0_sel_src.prf &&
     !s0_src_valid_vec(vec_iss_idx) && !s0_src_valid_vec(high_pf_idx))
-  ) || s0_mmio_fire || s0_nc_fire || s0_misalign_wakeup_fire
+  ) || s0_mmio_wakeup_fire || s0_nc_fire || s0_misalign_wakeup_fire
   io.wakeup.bits := s0_wakeup_uop
 
   // prefetch.i(Zicbop)
