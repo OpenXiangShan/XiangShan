@@ -1150,6 +1150,7 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
   probeQueue.io.tag_evict <> tagEvictArb.io.out
   probeQueue.io.data_evict <> dataEvictArb.io.out
   probeQueue.io.evict_done <> mainPipe.io.evict_done
+  probeQueue.io.evict_retry := mainPipe.io.evict_retry
 
   missQueue.io.lqEmpty := io.lqEmpty
   missQueue.io.hartId := io.hartId
@@ -1330,7 +1331,7 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
   tagArray.io.write <> tag_write_arb.io.out
 
   ldu.map(m => {
-    m.io.vtag_update.valid := tagArray.io.write.valid
+    m.io.vtag_update.valid := tagArray.io.write.valid && !mainPipe.io.probe_resp.bits.repaired
     m.io.vtag_update.bits := tagArray.io.write.bits
   })
 
