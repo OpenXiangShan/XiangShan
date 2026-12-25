@@ -246,18 +246,11 @@ class LoadQueueReplay(implicit p: Parameters) extends XSModule
   val tlbWaitRob = RegInit(VecInit(List.fill(LoadQueueReplaySize)(false.B)))
   val strict = RegInit(VecInit(List.fill(LoadQueueReplaySize)(false.B)))
 
-  // freeliset: store valid entries index.
-  // +---+---+--------------+-----+-----+
-  // | 0 | 1 |      ......  | n-2 | n-1 |
-  // +---+---+--------------+-----+-----+
-  val freeList = Module(new FreeList(
-    size = LoadQueueReplaySize,
-    allocWidth = LoadPipelineWidth,
-    freeWidth = 4,
-    enablePreAlloc = true,
-    moduleName = "LoadQueueReplay freelist"
-  ))
-  freeList.io := DontCare
+  // All releases update the bitmap together. Use the registered allocation state so
+  // a slot cannot be reused while its previous owner is being removed from AgeDetector.
+  val freeList = Module(new BitMapFreeList(LoadQueueReplaySize, LoadPipelineWidth))
+  freeList.io.freeBitmap := ~allocated.asUInt
+
   /**
    * used for re-select control
    */
@@ -284,14 +277,11 @@ class LoadQueueReplay(implicit p: Parameters) extends XSModule
   val needEnqueue = VecInit((0 until LoadPipelineWidth).map(w => {
     canEnqueue(w) && !cancelEnq(w) && needReplay(w)
   }))
-  val newEnqueue = Wire(Vec(LoadPipelineWidth, Bool()))
-  val canFreeVec = VecInit((0 until LoadPipelineWidth).map(w => {
-    canEnqueue(w) && loadReplay(w) && !needReplay(w)
-  }))
-
-  // select LoadPipelineWidth valid index.
-  val lqFull = freeList.io.empty
-  val lqFreeNums = freeList.io.validCount
+  // Only fresh requests that actually need replay consume the packed candidate prefix.
+  val newEnqueue = VecInit(needEnqueue.zip(loadReplay).map { case (need, replay) =>
+    need && !replay
+  })
+  freeList.io.allocateCount := PopCount(newEnqueue)
 
   // replay logic
   // release logic generation
@@ -614,39 +604,20 @@ class LoadQueueReplay(implicit p: Parameters) extends XSModule
   // init
   freeMaskVec.map(e => e := false.B)
 
-  // LoadQueueReplay can't backpressure.
-  // We think LoadQueueReplay can always enter, as long as it is the same size as VirtualLoadQueue.
-  val enqNewRequest = io.enq.map{ case enq =>
-    enq.valid && !enq.bits.isLoadReplay
-  }
-  XSError(!freeList.io.canAllocate.reduce(_ || _) && enqNewRequest.reduce(_ || _), s"LoadQueueReplay Overflow")
-
-  // Allocate logic
-  needEnqueue.zip(newEnqueue).zip(io.enq).map {
-    case ((needEnq, newEnq), enq) =>
-      newEnq := needEnq && !enq.bits.isLoadReplay
-  }
-
+  // LoadQueueReplay cannot backpressure. Each new request needs its own valid candidate.
   for ((enq, w) <- io.enq.zipWithIndex) {
     vaddrModule.io.wen(w) := false.B
-    freeList.io.doAllocate(w) := false.B
 
-    freeList.io.allocateReq(w) := true.B
-
-    //  Allocated ready
     val offset = PopCount(newEnqueue.take(w))
     val enqIndex = Mux(enq.bits.isLoadReplay, enq.bits.schedIndex, freeList.io.allocateSlot(offset))
     enqIndexOH(w) := UIntToOH(enqIndex)
     enq.ready := true.B
 
     val debug_robIdx = enq.bits.uop.robIdx.asUInt
-    XSError(
-      needEnqueue(w) && enq.ready &&
-      allocated(enqIndex) && !enq.bits.isLoadReplay,
-      p"LoadQueueReplay: can not accept more load, check: ldu $w, robIdx $debug_robIdx!")
+    XSError(newEnqueue(w) && (!freeList.io.canAllocate(offset) || allocated(enqIndex)),
+      p"LoadQueueReplay Overflow: ldu $w, robIdx $debug_robIdx, rank $offset, index $enqIndex!")
 
     when (needEnqueue(w) && enq.ready) {
-      freeList.io.doAllocate(w) := !enq.bits.isLoadReplay
 
       //  Allocate new entry
       allocated(enqIndex) := true.B
@@ -770,9 +741,7 @@ class LoadQueueReplay(implicit p: Parameters) extends XSModule
     }
   }
 
-  freeList.io.free := freeMaskVec.asUInt
-
-  io.lqFull := lqFull
+  io.lqFull := allocated.asUInt.andR
 
   // Topdown
   val robHeadVaddr = io.debugTopDown.robHeadVaddr
