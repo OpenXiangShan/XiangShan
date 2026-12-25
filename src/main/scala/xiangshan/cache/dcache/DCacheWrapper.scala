@@ -75,7 +75,8 @@ case class DCacheParameters
   // ========== MissTrack / SpecMiss ==========
   enMissTrack: Boolean = true,
   missTrackEntries: Int = 16,
-  missTrackHashBits: Int = 5
+  missTrackHashBits: Int = 5,
+  atomicContention: Option[AtomicContentionParams] = None
 ) extends L1CacheParameters {
   require(missTrackEntries >= 2, "MissTrack needs at least two entries")
   require(missTrackHashBits > 0, "MissTrack hash must be nonempty")
