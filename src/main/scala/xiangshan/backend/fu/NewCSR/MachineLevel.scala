@@ -8,7 +8,7 @@ import freechips.rocketchip.rocket.CSRs
 import utility.{SignExt, PerfEvent}
 import xiangshan.backend.fu.NewCSR.CSRBundles._
 import xiangshan.backend.fu.NewCSR.CSRDefines._
-import xiangshan.backend.fu.NewCSR.CSRDefines.{CSRROField => RO, CSRRWField => RW, _}
+import xiangshan.backend.fu.NewCSR.CSRDefines.{CSRROField => RO, CSRRWField => RW, CSRWARLField => WARL, _}
 import xiangshan.backend.fu.NewCSR.CSREvents._
 import xiangshan.backend.fu.NewCSR.CSREnumTypeImplicitCast._
 import xiangshan.backend.fu.NewCSR.ChiselRecordForField._
@@ -721,7 +721,20 @@ class McountinhibitBundle extends CSRBundle {
   val HPM3 = RW(31, 3).withReset(0.U).withDescription("Inhibit mhpmcounter3 through mhpmcounter31 when set.")
 }
 
-class Mtval2Bundle extends FieldInitBundle(Some("Guest physical address or additional trap value captured on trap entry."))
+class Mtval2Bundle extends CSRBundle {
+  // Bit 62 is read-only zero: neither a 2-bit-shifted 64-bit GPA nor any supported mcause value sets bit 62.
+  // Bit 63 is writable when Ssdbltrp is supported to hold the interrupt bit of an unexpected trap cause.
+  val Interrupt = RO(63).withReset(0.U)
+    .withDescription("Interrupt indicator of the unexpected trap cause captured on an Ssdbltrp double trap.")
+  val ALL = WARL(61, 0, wNoFilter).withReset(0.U)
+    .withDescription("2-bit-shifted guest physical address or unexpected trap cause code captured on trap entry.")
+    .withWarlConstraint("Bit 62 is read-only zero; bits 61:0 hold a 2-bit-shifted guest physical address or unexpected trap cause code.")
+
+  if (CSRConfig.EXT_DBLTRP) {
+    this.Interrupt.setWARL(wNoFilter).withReset(0.U)
+      .withWarlConstraint("Writable to hold the interrupt bit of an unexpected trap cause when Ssdbltrp is supported.")
+  }
+}
 
 class MhpmcounterBundle extends FieldInitBundle(Some("Hardware performance-monitoring counter value."))
 
