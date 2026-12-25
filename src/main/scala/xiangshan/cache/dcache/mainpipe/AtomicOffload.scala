@@ -84,3 +84,9 @@ object AtomicBeat extends MemoryOpConstants {
     Mux(quad, pairs(lane(4)), words(lane(4, 3)))
   }
 }
+
+class AtomicOffloadResult(implicit p: Parameters) extends DCacheBundle {
+  val resp = new MainPipeResp
+  val cmd = UInt(M_SZ.W)
+  val addr = UInt(PAddrBits.W)
+}
