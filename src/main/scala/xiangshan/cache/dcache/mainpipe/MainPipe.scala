@@ -826,18 +826,27 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
   s3_sc_fail := s3_sc && (!s3_lrsc_addr_match || !scWritePermission || atomicError)
 
   val s3_can_do_amo = ((s3_req.miss && !s3_req.probe && s3_req.isAMO) || s3_amo_hit) && !s3_amo_uec
-  val s3_can_do_amo_write = s3_can_do_amo && isWrite(s3_req.cmd) && !s3_sc_fail && !s3_cas_fail
+  val s3_can_do_amo_write = s3_can_do_amo && isWrite(s3_req.cmd) && !s3_sc_fail && !s3_cas_fail && !atomicError
 
-  when (s3_valid && (s3_lr || s3_sc)) {
-    when (s3_can_do_amo && s3_lr) {
-      lrsc_count := (LRSCCycles - 1).U
-      lrsc_addr := get_block_addr(s3_req.addr)
-    } .otherwise {
-      lrsc_count := 0.U
-    }
+  val localLrDone = Wire(Bool())
+  val localScTerminal = Wire(Bool())
+  val localScDone = localScTerminal && !atomicError
+  io.local_sc_done := localScTerminal && offloadCaps.lrsc.B
+  val remoteLrDone = io.remote_completion.valid && !io.remote_completion.bits.resp.error &&
+    io.remote_completion.bits.cmd === M_XLR
+  val remoteScTerminal = io.remote_completion.valid && io.remote_completion.bits.cmd === M_XSC
+  when (remoteLrDone) {
+    remoteReservation := true.B
+    lrsc_addr := get_block_addr(io.remote_completion.bits.addr)
+    lrsc_count := 0.U
+  }.elsewhen (localLrDone) {
+    remoteReservation := false.B
+    lrsc_count := (LRSCCycles - 1).U
+    lrsc_addr := get_block_addr(s3_req.addr)
+  }.elsewhen (localScTerminal || remoteScTerminal) {
+    remoteReservation := false.B
+    lrsc_count := 0.U
   }.elsewhen (io.invalid_resv_set) {
-    // when we release this block,
-    // we invalidate this reservation set
     lrsc_count := 0.U
   }.elsewhen (lrsc_count > 0.U) {
     lrsc_count := lrsc_count - 1.U
@@ -845,15 +854,17 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
 
 
   io.lrsc_locked_block.valid := lrsc_valid
+  assert(!(remoteReservation && lrsc_valid))
+  assert(!(io.remote_completion.valid && (localLrDone || localScTerminal)))
   io.lrsc_locked_block.bits  := lrsc_addr
   io.block_lr := GatedValidRegNext(lrsc_count > 0.U)
 
   // When we update update_resv_set, block all probe req in the next cycle
   // It should give Probe reservation set addr compare an independent cycle,
   // which will lead to better timing
-  io.update_resv_set := s3_valid && s3_lr && s3_can_do_amo
+  io.update_resv_set := localLrDone
 
-  when (s3_valid) {
+  when (localScDone) {
     when (s3_req.addr === debug_sc_fail_addr) {
       when (s3_sc_fail) {
         debug_sc_fail_cnt := debug_sc_fail_cnt + 1.U
@@ -869,7 +880,7 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
   }
   XSWarn(debug_sc_fail_cnt > 100.U, "L1DCache failed too many SCs in a row")
 
-  when (s3_valid) {
+  when (localScDone) {
     when (s3_req.addr === debug_sc_fail_addr) {
       when (debug_s3_sc_fail_addr_match) {
         debug_sc_addr_match_fail_cnt := debug_sc_addr_match_fail_cnt + 1.U
@@ -989,6 +1000,8 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
     !s3_ecc_recovery // used to speed up data_write gen
   val s3_fire = s3_valid && s3_can_go
   val s3_normal_fire = s3_fire && !s3_ecc_recovery
+  localLrDone := s3_normal_fire && s3_lr && s3_can_do_amo && !atomicError
+  localScTerminal := s3_normal_fire && s3_sc
   when (s2_fire_to_s3) {
     s3_valid := true.B
   }.elsewhen (s3_fire) {
