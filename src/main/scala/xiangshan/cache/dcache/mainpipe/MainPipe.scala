@@ -592,7 +592,6 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
   val s2_data_ecc_actionable = !s2_can_go_to_mq && !s2_req.local_evict
 
   val s2_hit = s2_tag_match && s2_has_permission && !s2_tag_uec
-  val s2_sc = s2_req.cmd === M_XSC
   val s2_amo_hit = s2_hit && !s2_req.probe && !s2_req.miss && s2_req.isAMO
   val s2_store_hit = s2_hit && !s2_req.probe && !s2_req.miss && s2_req.isStore
   val s2_should_not_report_ecc_error = !s2_req.probe && !s2_req.miss && s2_req.isAMO
@@ -609,17 +608,19 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
 
   // Store misses enter MissQueue immediately; conflicting hits replay before reaching s3.
   val s2_replace_block = io.replace.block && io.replace.req.valid
+  val s2_offload_victim = io.replace.req.valid && io.offload_line.valid &&
+    io.replace.req.bits.addr === io.offload_line.bits
   // A younger store must not bypass an outstanding miss to the same physical line.
   // Replay the hit so probes and refills can still make progress through MainPipe.
   val s2_store_hit_block = io.store_block.req.valid && io.store_block.block
   val s2_req_miss_without_data = Mux(s2_valid, s2_req.miss && !io.refill_info.valid, false.B)
   val s2_can_go_to_mq_no_data = (s2_req_miss_without_data && RegEnable(s2_req_miss_without_data && !io.mainpipe_info.s2_replay_to_mq, false.B, s2_valid)) // miss_req in s2 but refill data is invalid, can block 1 cycle
   val s2_can_go_to_mq_evict_fail = s2_replace_block // refill eviction conflicts with in-flight MSHR (BtoT); replay to MQ for another evict way
-  val s2_can_go_to_mq_replay = s2_can_go_to_mq_no_data || s2_can_go_to_mq_evict_fail
-  val s2_can_go_to_s3 = (s2_sc || s2_req.replace || s2_req.probe ||
+  val s2_can_go_to_mq_replay = s2_can_go_to_mq_no_data || s2_can_go_to_mq_evict_fail || s2_offload_victim
+  val s2_can_go_to_s3 = (s2_first_sc || s2_req.replace || s2_req.probe ||
     Mux(
       s2_req.miss,
-      io.refill_info.valid && !s2_replace_block,
+      io.refill_info.valid && !s2_replace_block && !s2_offload_victim,
       (s2_req.isStore || s2_req.isAMO || s2_req.isPrefetch) && s2_hit && !s2_store_hit_block
     ) || s2_atomic_error || s2_terminal_tag_uec ||
     (s2_tag_ce_recovery && !s2_req.miss)
@@ -1348,8 +1349,8 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
 
   io.mainpipe_info.s2_valid := s2_valid && s2_req.miss
   io.mainpipe_info.s2_miss_id := s2_req.miss_id
-  io.mainpipe_info.s2_replay_to_mq := s2_can_go_to_mq_no_data
-  io.mainpipe_info.s2_evict_BtoT_way := s2_can_go_to_mq_evict_fail && !s2_tag_ce_recovery
+  io.mainpipe_info.s2_replay_to_mq := s2_can_go_to_mq_no_data || s2_offload_victim
+  io.mainpipe_info.s2_evict_BtoT_way := s2_can_go_to_mq_evict_fail && !s2_tag_ce_recovery && !s2_offload_victim
   io.mainpipe_info.s2_next_evict_way := PriorityEncoderOH(~io.btot_ways_for_set)
   io.mainpipe_info.s3_valid := s3_valid
   io.mainpipe_info.s3_miss_id := s3_req.miss_id
