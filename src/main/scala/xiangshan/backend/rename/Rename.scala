@@ -90,7 +90,7 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
     val ratOldPdest      = Output(new RatToVecExcpMod)
     val diffRatCommitRobIdx = Option.when(backendParams.basicDebugEn)(Input(Valid(new RobPtr)))
     val diffRatCommitRobIdxVec =
-      Option.when(backendParams.basicDebugEn)(Input(Vec(CommitWidth, Valid(new RobPtr))))
+      Option.when(backendParams.basicDebugEn)(Input(Vec(RobCommitWidth, Valid(new RobPtr))))
     val diff_vl_rat      = Option.when(backendParams.basicDebugEn)(Output(Vec(VlLogicRegs, UInt(PhyRegIdxWidth.W))))
     val ratSnpt = Input(new SnapshotPort)
     // perf only
@@ -819,7 +819,7 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
   val genSnapshot = Cat(io.out.map(out => out.fire && out.bits.snapshot)).orR
   val lastCycleCreateSnpt = RegInit(false.B)
   lastCycleCreateSnpt := genSnapshot && !io.snptIsFull
-  val sameSnptDistance = (RobCommitWidth * 4).U
+  val sameSnptDistance = (RobCommitWidth * 8).U
   // notInSameSnpt: 1.robidxHead - snapLastEnq >= sameSnptDistance 2.no snap
   // robIdxHead already registers robIdxHeadNext. Register the other operand
   // alongside it so the distance check does not extend the compression path.

@@ -117,7 +117,6 @@ class RobCommitEntryBundle(implicit p: Parameters) extends XSBundle {
   val commitType = OptionWrapper(backendParams.debugEn, CommitType())
   val debug_pc = OptionWrapper(backendParams.debugEn, UInt(VAddrBits.W))
   val basicDebug = OptionWrapper(backendParams.basicDebugEn, new BasicDebugInfo)
-  val debug_otherPdest = OptionWrapper(backendParams.basicDebugEn, Vec(7, UInt(PhyRegIdxWidth.W)))
   val debug_fuType = OptionWrapper(backendParams.debugEn, FuType())
   // debug_end
 
