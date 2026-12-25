@@ -1577,10 +1577,15 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
 
   //----------------------------------------
   // atomics
-  // atomics not finished yet
-  val atomic_resp_valid = mainPipe.io.atomic_resp.valid && mainPipe.io.atomic_resp.bits.isAMO
-  io.lsu.atomics.resp.valid := RegNext(atomic_resp_valid)
-  io.lsu.atomics.resp.bits := RegEnable(mainPipe.io.atomic_resp.bits, atomic_resp_valid)
+  val localAtomic = mainPipe.io.atomic_resp.valid && mainPipe.io.atomic_resp.bits.isAMO
+  val remoteAtomic = missQueue.io.atomic_result
+  remoteAtomic.ready := !localAtomic
+  mainPipe.io.remote_completion.valid := remoteAtomic.fire
+  mainPipe.io.remote_completion.bits := remoteAtomic.bits
+  val atomicRespValid = localAtomic || remoteAtomic.fire
+  val atomicResp = Mux(localAtomic, mainPipe.io.atomic_resp.bits, remoteAtomic.bits.resp)
+  io.lsu.atomics.resp.valid := RegNext(atomicRespValid, false.B)
+  io.lsu.atomics.resp.bits := RegEnable(atomicResp, atomicRespValid)
   io.lsu.atomics.block_lr := mainPipe.io.block_lr
 
   // Request
