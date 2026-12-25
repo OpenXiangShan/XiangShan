@@ -14,4 +14,29 @@ case class AtomicOffloadCaps(amo: Boolean = false, lrsc: Boolean = false) {
   val arithmetic = if (amo) TransferSizes(1, 8) else TransferSizes.none
   val logical = arithmetic
   val cas = if (amo) TransferSizes(1, 16) else TransferSizes.none
+
+  def requireSupported(edges: Seq[TLEdgeOut]): Unit = if (enabled) {
+    require(edges.nonEmpty, "DCache atomic offload requires a private L2 link")
+    for ((edge, channel) <- edges.zipWithIndex) {
+      val link = s"DCache atomic offload channel $channel"
+      val manager = edge.manager
+      require(edge.bundle.dataBits == 256, s"$link requires 256-bit data, got ${edge.bundle.dataBits}")
+      require(edge.bundle.requestFields.exists(_.key == ExclusiveKey), s"$link requires ExclusiveKey")
+      if (amo) {
+        require(manager.allSupportArithmetic.contains(arithmetic),
+          s"$link requires ArithmeticData $arithmetic, got ${manager.allSupportArithmetic}")
+        require(manager.allSupportLogical.contains(cas),
+          s"$link requires LogicalData $cas for AMO/CAS, got ${manager.allSupportLogical}")
+      }
+      if (lrsc) {
+        val keys = edge.bundle.responseFields.map(_.key)
+        val sizes = TransferSizes(4, 8)
+        require(keys.contains(ScSuccessKey), s"$link requires ScSuccessKey")
+        require(keys.contains(ScHwErrorKey), s"$link requires ScHwErrorKey")
+        require(manager.allSupportGet.contains(sizes), s"$link requires Get $sizes, got ${manager.allSupportGet}")
+        require(manager.allSupportPutFull.contains(sizes),
+          s"$link requires PutFullData $sizes, got ${manager.allSupportPutFull}")
+      }
+    }
+  }
 }
