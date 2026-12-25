@@ -28,7 +28,7 @@ class VIDiv(cfg: VecFuConfig)(implicit p: Parameters) extends VecNonFixedLatFunc
   }
   latchNonFixedLatOutCtrl(divInFire)
 
-  private val divFlush = nonFixedLatOutCtrl.robIdx.needFlush(in.flush)
+  private val divFlush = Mux(divInFire, ex0ctrl.robIdx, nonFixedLatOutCtrl.robIdx).needFlush(in.flush)
 
   vidiv.in.ex0.valid := ex(0).valid
   vidiv.in.ex0.bits.ctrl.sign := isSigned.ex0
