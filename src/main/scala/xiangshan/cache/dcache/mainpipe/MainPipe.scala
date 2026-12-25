@@ -776,7 +776,8 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
   val s3_ecc_replay = s3_ecc_recovery && !s3_req.miss && !s3_req.probe &&
     (s3_req.source === STORE_SOURCE.U || s3_req.isAMO)
   val s3_probe_ecc_retry = s3_req.probe &&
-    (s3_tag_ce_recovery && s3_tag_evict_blocked || s3_data_ce_recovery && !io.data_evict.ready)
+    (s3_tag_ce_recovery && Mux(s3_repair_probe_tag, io.tag_write.ready, s3_tag_evict_blocked) ||
+      s3_data_ce_recovery && !io.data_evict.ready)
   val s3_amo_uec = s3_valid && s3_req.isAMO && !s3_req.probe && !s3_req.miss &&
     (s3_data_uncorrectable.orR || s3_tag_uec || s3_flag_error_wb.asUInt.orR)
   val store_update_meta = s3_req.isStore && !s3_req.probe && s3_hit_coh =/= s3_new_hit_coh
@@ -912,7 +913,7 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
   XSError(debug_sc_addr_match_fail_cnt > 100.U, "L1DCache failed too many SCs in a row, resv set addr always match")
 
 
-  val update_data = (s3_req.miss || s3_store_hit || s3_can_do_amo_write) &&
+  val update_data = (s3_req.miss || s3_store_hit || s3_can_do_amo_write || s3_repair_probe_data) &&
     !s3_amo_uec
 
   // generate write data
@@ -986,8 +987,9 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
     s3_tag_match && s3_req.probe && s3_req.probe_need_data || s3_coh === ClientStates.Dirty
   }) || writeback_poison && s3_coh.state =/= ClientStates.Nothing)
 
-  val s3_probe_can_go = s3_req.probe &&
-    (io.wb.ready || s3_req.local_evict && !probe_wb) && (io.meta_write.ready || !probe_update_meta)
+  val probePortsReady = (io.meta_write.ready || !probe_update_meta) &&
+    (io.data_write.ready || !s3_repair_probe_data)
+  val s3_probe_can_go = s3_req.probe && (io.wb.ready || s3_req.local_evict && !probe_wb) && probePortsReady
   val s3_store_can_go = (s3_req.source === STORE_SOURCE.U && !s3_req.probe &&
     (io.meta_write.ready || !store_update_meta) && (io.data_write.ready || !update_data) &&
     !s3_req.miss)
@@ -1009,10 +1011,11 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
     s3_miss_can_go || s3_replace_can_go || s3_prefetch_can_go
   // Drain retries so a busy repair entry can issue its own local eviction.
   // A prefetch may be dropped when no repair entry is available.
-  val s3_ecc_can_go = s3_tag_ce_recovery || s3_data_ce_recovery &&
+  val s3_ecc_can_go = s3_tag_ce_recovery && (!s3_repair_probe_tag || io.tag_write.ready) || s3_data_ce_recovery &&
     (s3_req.probe || s3_req.miss || s3_ecc_replay || s3_req.isPrefetch || io.data_evict.ready)
   val s3_can_go = s3_normal_can_go && !s3_ecc_recovery || s3_ecc_can_go
-  val s3_update_data_cango = (s3_store_can_go || s3_amo_can_go || s3_miss_can_go) &&
+  val s3_update_data_cango = (s3_store_can_go || s3_amo_can_go || s3_miss_can_go ||
+    s3_repair_probe_data && s3_probe_can_go) &&
     !s3_ecc_recovery // used to speed up data_write gen
   val s3_fire = s3_valid && s3_can_go
   val s3_normal_fire = s3_fire && !s3_ecc_recovery
@@ -1297,7 +1300,7 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
   io.data_write.valid := s3_valid && s3_update_data_cango && update_data
   io.data_write.bits.way_en := s3_way_en
   io.data_write.bits.addr := s3_req.vaddr
-  io.data_write.bits.wmask := banked_wmask
+  io.data_write.bits.wmask := Mux(s3_repair_probe_data, s3_data_correctable, banked_wmask)
   io.data_write.bits.data := Mux(
     amo_wait_amoalu,
     s3_amo_data_merged_reg,
@@ -1313,6 +1316,7 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
   )
   //assert(RegNext(!io.meta_write.valid || !s3_req.replace))
   when(atomicRefillError) { io.data_write.bits.data := s3_store_data_merged }
+  when(s3_repair_probe_data) { io.data_write.bits.data := s3_data }
   assert(RegNext(!io.tag_write.valid || !s3_req.replace))
   assert(RegNext(!io.data_write.valid || !s3_req.replace))
 
@@ -1320,7 +1324,7 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
     // replace
     s3_req.replace && !s3_replace_nothing ||
     // probe can go to wbq
-    s3_req.probe && (io.meta_write.ready || !probe_update_meta) ||
+    s3_req.probe && probePortsReady ||
       // amo miss can go to wbq
       s3_req.miss &&
         io.meta_write.ready &&
