@@ -123,6 +123,15 @@ class AtomicOffloadCodec(link: TLBundleParameters)(implicit p: Parameters) exten
   packet.user.lift(PCKey).foreach(_ := req.pc)
   packet.user.lift(MemBackTypeMM).foreach(_ := true.B)
 
+  when(io.request.valid) {
+    assert(req.isOffload)
+    assert(isAMO(req.cmd) || req.cmd === M_XLR || req.cmd === M_XSC)
+    assert(req.amo_mask.orR && PopCount(req.amo_mask) === UIntToOH(lgSize, 5))
+    assert((lane & (UIntToOH(lgSize, 5) - 1.U)) === 0.U)
+    assert(req.amo_mask === AtomicBeat.byteMask(offset(2, 0), lgSize))
+    assert((lgSize === 4.U) === isAMOCASQ(req.cmd))
+    when(req.cmd === M_XLR || req.cmd === M_XSC) { assert(lgSize === 2.U || lgSize === 3.U) }
+  }
 
   val cmd = req.cmd
   io.channel := selectChannel(packet.address, packet.source)
