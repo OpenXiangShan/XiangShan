@@ -361,6 +361,10 @@ class AtomicsUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSMo
   val dcache_resp_id    = Reg(UInt())
   val dcache_resp_tl_error = Reg(new TLError())
   val dcache_resp_error = Reg(Bool())
+  val dcacheRespOffloaded = Reg(Bool())
+  val cacheRespError = dcache_resp_error || dcache_resp_tl_error.asUInt.orR
+  val forceFault = Mux(isSc, dcache_resp_tl_error.tl_denied, dcacheRespOffloaded)
+  val atomicFault = cacheRespError && (io.csrCtrl.cacheErrorEnable || forceFault)
 
   when (state === s_cache_resp) {
     // when not miss
@@ -382,6 +386,7 @@ class AtomicsUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSMo
         dcache_resp_id := io.dcache.resp.bits.id
         dcache_resp_tl_error := io.dcache.resp.bits.tl_error
         dcache_resp_error := io.dcache.resp.bits.error
+        dcacheRespOffloaded := io.dcache.resp.bits.offloaded
         state := s_cache_resp_latch
       }
     }
@@ -403,14 +408,10 @@ class AtomicsUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSMo
       ))
     )
 
-    val canTriggerCacheError =
-      (dcache_resp_error || dcache_resp_tl_error.asUInt.orR) && io.csrCtrl.cacheErrorEnable
-
-    exceptionVec(loadAccessFault)  := canTriggerCacheError && isLr && dcache_resp_tl_error.tl_denied
-    exceptionVec(storeAccessFault) := canTriggerCacheError && !isLr && dcache_resp_tl_error.tl_denied
-    exceptionVec(hardwareError) :=
-      canTriggerCacheError && (dcache_resp_error || dcache_resp_tl_error.tl_corrupt) &&
-        !dcache_resp_tl_error.tl_denied
+    exceptionVec(loadAccessFault) := atomicFault && isLr && dcache_resp_tl_error.tl_denied
+    exceptionVec(storeAccessFault) := atomicFault && !isLr && dcache_resp_tl_error.tl_denied
+    exceptionVec(hardwareError) := atomicFault && !dcache_resp_tl_error.tl_denied
+    when(atomicFault) { atom_override_xtval := true.B }
 
     resp_data := resp_data_wire
     state := s_finish
