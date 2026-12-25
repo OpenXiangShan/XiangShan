@@ -387,7 +387,7 @@ class PTWNewFilter(Width: Int, Size: Int, FenceDelay: Int)(implicit p: Parameter
   filter.map(_.debugTopDown.robHeadVaddr := io.debugTopDown.robHeadVaddr)
 
   io.tlb.req.map(_.ready := true.B)
-  io.tlb.resp.valid := ptwResp_valid
+  io.tlb.resp.valid := ptwResp_valid && !flush
   io.tlb.resp.bits.data.s2xlate := ptwResp.s2xlate
   io.tlb.resp.bits.data.getGpa := DontCare // not used
   io.tlb.resp.bits.data.s1 := ptwResp.s1
