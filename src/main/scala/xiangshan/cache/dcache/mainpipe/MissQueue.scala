@@ -416,6 +416,12 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
 
     // whether the pipeline reg has send out an acquire
     val acquire_fired_by_pipe_reg = Input(Bool())
+    val offload_delivered = Input(Bool())
+    val narrow = Valid(new MissReqWoStoreData)
+    val narrow_sent = Output(Bool())
+    val narrow_received = Output(Bool())
+    val narrow_issue = Input(Bool())
+    val narrow_ack = Input(Bool())
 
     val perf_pending_prefetch = Output(Bool())
     val perf_pending_normal   = Output(Bool())
@@ -491,7 +497,24 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
 
   val mainpipe_req_fired = RegInit(true.B)
 
-  val release_entry = s_grantack && w_mainpipe_resp && w_refill_resp
+  val offload = req_valid && req.isOffload
+  io.narrow.valid := offload
+  io.narrow.bits := req
+  io.narrow_sent := offload && s_acquire
+  io.narrow_received := offload && w_grantfirst
+  when(io.narrow_issue) {
+    assert(offload && !s_acquire)
+    s_acquire := true.B
+  }
+  when(io.narrow_ack) {
+    assert(offload && s_acquire && !w_grantfirst)
+    w_grantfirst := true.B
+  }
+  val release_entry = Mux(offload, io.offload_delivered, s_grantack && w_mainpipe_resp && w_refill_resp)
+  when(io.offload_delivered) {
+    assert(offload && w_grantfirst)
+    w_mainpipe_resp := true.B
+  }
 
   val acquire_not_sent = !s_acquire && !io.mem_acquire.ready
   val data_not_refilled = !w_grantfirst
