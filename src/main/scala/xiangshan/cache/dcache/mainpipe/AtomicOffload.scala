@@ -161,6 +161,14 @@ class AtomicOffloadCodec(link: TLBundleParameters)(implicit p: Parameters) exten
     result.resp.tl_error.tl_denied := reply.denied
     result.resp.tl_error.tl_corrupt := reply.corrupt
     result.resp.error := reply.denied || reply.corrupt
+    when(sc) {
+      val hardwareError = reply.user.lift(ScHwErrorKey).getOrElse(false.B)
+      val success = reply.user.lift(ScSuccessKey).getOrElse(false.B) && !reply.denied && !hardwareError
+      assert(!reply.corrupt && !(reply.denied && hardwareError))
+      result.resp.error := hardwareError || reply.denied
+      result.resp.data := !success
+      result.resp.id := success
+    }
   }
   io.result.valid := io.entry.valid && io.received
   io.result.bits := result
