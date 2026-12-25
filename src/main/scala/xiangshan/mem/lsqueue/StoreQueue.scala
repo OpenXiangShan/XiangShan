@@ -672,7 +672,7 @@ class StoreQueue(implicit p: Parameters) extends XSModule
     // vector store will consider all inactive || secondInvalid flows as valid
     val addrValidVec = WireInit(VecInit((0 until StoreQueueSize).map(j => addrvalid(j) && allocated(j))))
     val dataValidVec = WireInit(VecInit((0 until StoreQueueSize).map(j => datavalid(j))))
-    val allValidVec  = WireInit(VecInit((0 until StoreQueueSize).map(j => addrvalid(j) && datavalid(j) && allocated(j))))
+    val allValidVec  = WireInit(VecInit((0 until StoreQueueSize).map(j => addrvalid(j) && datavalid(j) && allocated(j) && !hasException(j))))
 
     val lfstEnable = Constantin.createRecord("LFSTEnable", LFSTEnable)
     val storeSetHitVec = Mux(lfstEnable,
