@@ -31,7 +31,7 @@ _TILE_BYTES = 8 * LINE_BYTES
 _PATTERNS = {
     "M01": ("H", "M"),
     "M02": ("HH", "HM", "MH", "MM"),
-    "M03": ("HH", "MM"),
+    "M03": ("H", "M"),
     **{f"M{number:02d}": ("HH", "HM", "MH", "MM") for number in range(4, 12)},
     "M12": ("HHH", "HHM", "HMH", "MHH", "MHM"),
     "M13": ("HHH", "HHM", "HMH", "MHH", "MHM"),
@@ -163,8 +163,7 @@ def _state_map(point, blocks):
     rows = _rows(blocks)
     if point.group == "M03":
         assert len(rows) == 1
-        assert point.pattern[0] == point.pattern[1]
-        return {rows[0]: point.pattern[0]}
+        return {rows[0]: point.pattern}
     assert len(rows) == len(point.pattern), {"tp_id": point.tp_id, "rows": rows, "pattern": point.pattern}
     return dict(zip(rows, point.pattern))
 
@@ -226,8 +225,10 @@ def _prepare_residency(env, point, blocks):
     states = _state_map(point, blocks)
     # For the shared-line layouts, put the shared line in a different way
     # from its two neighbors. Other layouts separate the second block's ways.
-    if point.group in ("M12", "M13"):
+    if point.group == "M12":
         other_way = set(blocks[0].lines) & set(blocks[1].lines)
+    elif point.group == "M13":
+        other_way = set(blocks[0].lines) ^ set(blocks[1].lines)
     elif len(blocks) == 2:
         other_way = set(blocks[1].lines) - set(blocks[0].lines)
     else:
