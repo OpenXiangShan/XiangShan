@@ -58,6 +58,7 @@ class MissReqWoStoreData(implicit p: Parameters) extends DCacheBundle {
   val full_overwrite = Bool()
 
   // amo
+  val atomicOffload = Bool()
   val word_idx = UInt(log2Up(blockWords).W)
   val amo_data   = UInt(QuadWordBits.W)
   val amo_mask   = UInt(QuadWordBytes.W)
@@ -96,6 +97,7 @@ class MissReqWoStoreData(implicit p: Parameters) extends DCacheBundle {
   def isFromLoad = source === LOAD_SOURCE.U || isFromSoftwarePrefetch
   def isFromStore = source === STORE_SOURCE.U
   def isFromAMO = source === AMO_SOURCE.U
+  def isOffload = isFromAMO && atomicOffload
   def isFromPrefetch = source >= DCACHE_PREFETCH_SOURCE.U && !isFromSoftwarePrefetch
   def isPrefetchWrite = source === DCACHE_PREFETCH_SOURCE.U && cmd === MemoryOpConstants.M_PFW
   def isPrefetchRead = source === DCACHE_PREFETCH_SOURCE.U && cmd === MemoryOpConstants.M_PFR
