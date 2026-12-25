@@ -1573,6 +1573,10 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int, offloadCaps: AtomicOffloadCaps = A
       }
 
       e.io.id := i.U
+      e.io.narrow_issue := offload.map(_.io.request.fire).getOrElse(false.B) && e.io.narrow.valid
+      e.io.narrow_ack := offload.map(unit => VecInit(unit.io.ack.map(_.fire)).asUInt.orR).getOrElse(false.B) &&
+        e.io.narrow.valid
+      e.io.offload_delivered := io.atomic_result.fire && io.atomic_result.bits.resp.miss_id === i.U
       e.io.l2_pf_store_only := io.l2_pf_store_only
       e.io.wbq_block_miss_req := io.wbq_block_miss_req
 
