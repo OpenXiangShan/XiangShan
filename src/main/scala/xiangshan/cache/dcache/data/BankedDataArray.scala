@@ -754,17 +754,34 @@ class BankedDataArray(implicit p: Parameters) extends AbstractBankedDataArray {
   }
   ))
 
+  private def readConflictLosers(conflicts: Seq[Bool]): Seq[Bool] = {
+    // Compare S1 LQ pointers in parallel with bank conflict detection. On a tie
+    // the lower port wins, as in the original left-biased reduction.
+    val hasPriority = Wire(Vec(LoadPipelineWidth, Vec(LoadPipelineWidth, Bool())))
+    for (i <- conflicts.indices) {
+      hasPriority(i)(i) := false.B
+      for (j <- 0 until i) {
+        hasPriority(i)(j) := io.read(j).bits.lqIdx > io.read(i).bits.lqIdx
+        hasPriority(j)(i) := !hasPriority(i)(j)
+      }
+    }
+
+    // Keep the same reduction order, carrying only a one-hot winner per subtree.
+    // Port indices are elaboration-time constants, so no LQ pointer is muxed.
+    type Candidates = Seq[(Int, Bool)]
+    def advance(ports: Candidates, opponents: Candidates): Candidates = ports.map { case (i, active) =>
+      val beaten = opponents.map { case (j, valid) => valid && hasPriority(j)(i) }.reduce(_ || _)
+      i -> (active && !beaten)
+    }
+    val winners = ParallelOperation[Candidates](
+      conflicts.indices.map(i => Seq(i -> conflicts(i))),
+      (left, right) => advance(left, right) ++ advance(right, left)
+    )
+    winners.map { case (i, won) => conflicts(i) && !won }
+  }
+
   val load_req_with_bank_conflict = rr_bank_conflict.map(_.reduce(_ || _))
-  val load_req_valid = io.read.map(_.valid)
-  val load_req_lqIdx = io.read.map(_.bits.lqIdx)
-  val load_req_index = (0 until LoadPipelineWidth).map(_.asUInt)
-
-  val load_req_bank_conflict_selcet = selcetOldestPort(load_req_with_bank_conflict, load_req_lqIdx, load_req_index)
-  val load_req_bank_select_port  = UIntToOH(load_req_bank_conflict_selcet._2).asBools
-
-  val rr_bank_conflict_oldest = (0 until LoadPipelineWidth).map(i =>
-    !load_req_bank_select_port(i) && load_req_with_bank_conflict(i)
-  )
+  val rr_bank_conflict_loser = readConflictLosers(load_req_with_bank_conflict)
 
   val rrl_bank_conflict = Wire(Vec(LoadPipelineWidth, Bool()))
   val rrl_bank_conflict_intend = Wire(Vec(LoadPipelineWidth, Bool()))
@@ -800,7 +817,7 @@ class BankedDataArray(implicit p: Parameters) extends AbstractBankedDataArray {
     // remove fake rr_bank_conflict situation in s2
     val real_wr_bank_conflict_reg = RegNext(wr_bank_conflict(i))
     val real_rrl_bank_conflict_reg = RegNext(rrl_bank_conflict(i))
-    val real_rr_bank_conflict_reg = RegNext(rr_bank_conflict_oldest(i))
+    val real_rr_bank_conflict_reg = RegNext(rr_bank_conflict_loser(i))
     io.bank_conflict_slow(i) :=
       real_wr_bank_conflict_reg || real_rrl_bank_conflict_reg || real_rr_bank_conflict_reg
     io.rr_bank_conflict_slow(i) := real_rr_bank_conflict_reg
@@ -847,11 +864,11 @@ class BankedDataArray(implicit p: Parameters) extends AbstractBankedDataArray {
       //     +-----------------+
       val bank_addr_matchs = WireInit(VecInit(List.tabulate(LoadPipelineWidth)(i => {
         io.read(i).valid && div_addrs(i) === div_index.U &&
-          io.read(i).bits.bankMask(bank_index) && !rr_bank_conflict_oldest(i)
+          io.read(i).bits.bankMask(bank_index) && !rr_bank_conflict_loser(i)
       })))
       val bank_addr_matchs_dup = WireInit(VecInit(List.tabulate(LoadPipelineWidth)(i => {
         io.read(i).valid && div_addrs_dup(i) === div_index.U &&
-          io.read(i).bits.bankMask(bank_index) && !rr_bank_conflict_oldest(i)
+          io.read(i).bits.bankMask(bank_index) && !rr_bank_conflict_loser(i)
       })))
       val readline_match = Wire(Bool())
       if (ReduceReadlineConflict) {
