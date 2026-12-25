@@ -62,6 +62,7 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
   private val isDret   = CSROpType.isSystemOp(func) && addr === privDret
   private val isWfi    = CSROpType.isWfi(func)
   private val isCSRAcc = CSROpType.isCsrAccess(func)
+  val isXRet = valid && func === CSROpType.jmp && !isEcall && !isEbreak
 
   val csrMod = Module(new NewCSR)
   val trapInstMod = Module(new TrapInstMod)
@@ -95,17 +96,20 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
   private val wdataReg = RegEnable(wdata, 0.U(64.W), io.in.fire)
 
   private val robIdxReg = RegEnable(io.in.bits.ctrl.robIdx, io.in.fire)
-  private val thisRobIdx = Wire(new RobPtr)
-  when (io.in.valid) {
-    thisRobIdx := io.in.bits.ctrl.robIdx
-  }.otherwise {
-    thisRobIdx := robIdxReg
-  }
-  private val redirectFlush = thisRobIdx.needFlush(io.flush)
+  private val inputRedirectFlush = io.in.bits.ctrl.robIdx.needFlush(io.flush)
+  private val inflightRedirectFlush = robIdxReg.needFlush(io.flush)
+  private val redirectFlush = Mux(csrMod.io.in.ready, inputRedirectFlush, inflightRedirectFlush)
+
+  // Match MemBlock's one-cycle delay. Only suppress new requests, not in-flight responses.
+  private val interruptBlocked = RegNext(csrIn.interruptBlockSideEffects, false.B)
+  // Serializing writes and returns must not reach the FU before the registered block.
+  private val acceptedSideEffect = csrMod.io.in.fire && !redirectFlush && (csrWen || isXRet)
+  assert(!(interruptBlocked && RegNext(acceptedSideEffect, false.B)),
+    "CSR side effect accepted on the interrupt reservation edge")
 
   csrMod.io.in match {
     case in =>
-      in.valid := valid
+      in.valid := valid && !interruptBlocked
       in.bits.wen := csrWen
       in.bits.ren := csrRen
       in.bits.op  := CSROpType.getCSROp(func)
@@ -243,12 +247,12 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
   csrMod.fromAIA.rdata.valid        := imsic.toCSR.rdata.valid
   csrMod.fromAIA.rdata.bits.data    := imsic.toCSR.rdata.bits
   csrMod.fromAIA.rdata.bits.illegal := imsic.toCSR.illegal
-  csrMod.fromAIA.meip    := imsic.toCSR.pendings(0)
-  csrMod.fromAIA.seip    := imsic.toCSR.pendings(1)
-  csrMod.fromAIA.vseip   := imsic.toCSR.pendings(soc.IMSICParams.intFilesNum - 1, 2)
-  csrMod.fromAIA.mtopei  := imsic.toCSR.topeis(0)
-  csrMod.fromAIA.stopei  := imsic.toCSR.topeis(1)
-  csrMod.fromAIA.vstopei := imsic.toCSR.topeis(2)
+  csrMod.fromAIA.meip    := RegNext(imsic.toCSR.pendings(0))
+  csrMod.fromAIA.seip    := RegNext(imsic.toCSR.pendings(1))
+  csrMod.fromAIA.vseip   := RegNext(imsic.toCSR.pendings(soc.IMSICParams.intFilesNum - 1, 2))
+  csrMod.fromAIA.mtopei  := RegNext(imsic.toCSR.topeis(0))
+  csrMod.fromAIA.stopei  := RegNext(imsic.toCSR.topeis(1))
+  csrMod.fromAIA.vstopei := RegNext(imsic.toCSR.topeis(2))
 
   imsic.msiio.vld_req := io.csrin.get.msiInfo.valid
   imsic.msiio.data := io.csrin.get.msiInfo.bits
@@ -274,8 +278,6 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
   exceptionVec(EX_UCALL ) := DataHoldBypass(isEcall && privState.isModeHUorVU, false.B, io.in.fire)
   exceptionVec(EX_II    ) := csrMod.io.out.bits.EX_II
   exceptionVec(EX_VI    ) := csrMod.io.out.bits.EX_VI
-
-  val isXRet = valid && func === CSROpType.jmp && !isEcall && !isEbreak
 
   flushPipe := csrMod.io.out.bits.flushPipe
   satpFlush := csrMod.io.status.satp.valid || csrMod.io.status.vsatp.valid

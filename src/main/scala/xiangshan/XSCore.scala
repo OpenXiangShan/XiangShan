@@ -214,6 +214,7 @@ class XSCoreImp(outer: XSCoreBase) extends LazyModuleImp(outer)
   memBlock.io.ooo_to_mem.lsqio.pendingPtr       := backend.io.mem.robLsqIO.pendingPtr
   memBlock.io.ooo_to_mem.lsqio.pendingPtrNext   := backend.io.mem.robLsqIO.pendingPtrNext
   memBlock.io.ooo_to_mem.lsqio.headIsLoad       := backend.io.mem.robLsqIO.headIsLoad
+  memBlock.io.ooo_to_mem.lsqio.interruptBlockSideEffects := backend.io.mem.robLsqIO.interruptBlockSideEffects
   backend.io.mem.lrqCreditUpdate := memBlock.io.mem_to_ooo.lrqCreditUpdate
   memBlock.io.ooo_to_mem.isVlsException         := backend.io.mem.isVlsException
 

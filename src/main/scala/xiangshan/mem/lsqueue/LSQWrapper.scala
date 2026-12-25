@@ -213,6 +213,7 @@ class LsqWrapper(implicit p: Parameters) extends XSModule
   storeQueue.io.writeToSbuffer                <> io.sbuffer
   storeQueue.io.writeBack                     <> io.mmioStout
   storeQueue.io.fromRob.robHeadPtr            := io.rob.pendingPtr
+  storeQueue.io.fromRob.interruptBlockSideEffects := io.rob.interruptBlockSideEffects
   storeQueue.io.exceptionInfo                 <> io.stExceptionInfo
   storeQueue.io.sqEmpty                       <> io.sqEmpty
   storeQueue.io.sqFull                        <> io.sqFull
@@ -239,6 +240,7 @@ class LsqWrapper(implicit p: Parameters) extends XSModule
   loadQueue.io.rob.pendingPtr      := io.rob.pendingPtr
   loadQueue.io.rob.pendingPtrNext  := io.rob.pendingPtrNext
   loadQueue.io.rob.headIsLoad      := io.rob.headIsLoad
+  loadQueue.io.rob.interruptBlockSideEffects := io.rob.interruptBlockSideEffects
   loadQueue.io.lrqAlloc            <> io.lrqAlloc
   io.lrqAllocIndex                := loadQueue.io.lrqAllocIndex
   io.lrqCreditUpdate              := loadQueue.io.lrqCreditUpdate
