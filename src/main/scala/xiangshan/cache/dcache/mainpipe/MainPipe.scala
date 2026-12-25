@@ -45,6 +45,7 @@ class MainPipeReq(implicit p: Parameters) extends DCacheBundle {
   val local_evict_way_en = UInt(nWays.W)
   val probe_param = UInt(TLPermissions.bdWidth.W)
   val probe_need_data = Bool()
+  val externalInvalidate = Bool()
 
   // request info
   // reqs from Store, AMO use this
