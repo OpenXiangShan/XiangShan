@@ -357,6 +357,98 @@ def _s2_fetch_block_values(recorder, index: int) -> dict:
     }
 
 
+def _expect_cross_block_fault(env, instruction: int, *, max_cycles: int = 2048) -> None:
+    """Bind the trained request's first fault to its registered FTQ writeback."""
+    recorder = DutSignals(env)
+    pc = _BASE + _CROSS_TRAIN_RVI_OFFSET
+    second = _BASE + _CROSS_TRAIN_SECOND_START_OFFSET
+    long_target = _BASE + _CROSS_TRAIN_LONG_BLOCK_OFFSET
+    branch, target = {
+        _jal_x0(long_target - pc): (2, long_target),
+        _JALR_X0_X0_0: (3, pc + 4),
+        _ADDI_X0_X0_0: (0, pc + 4),
+    }[instruction]
+    not_cfi = int(branch == 0)
+
+    def read(stem):
+        return _read_required(recorder, _IFU_PREFIX + stem)
+
+    for _ in range(max_cycles):
+        env.step(1)
+        if not read("s2_valid_valid") or read("s2_flush") or read("s2_useUncacheFetch"):
+            continue
+        first = _s2_fetch_block_values(recorder, 0)
+        if not first["valid"] or first["start"] != _BASE + _CROSS_TRAIN_LOOP_OFFSET:
+            continue
+        last = _s2_fetch_block_values(recorder, 1)
+        if not last["valid"] or last["start"] != second:
+            continue
+        valid = [i for i in range(_OBSERVABLE_S2_SLOTS) if read(f"s2_alignedInstrVec_{i}_valid")]
+        slots = [i for i in valid if read(f"s2_alignedInstrPcVec_{i}_addr") << 1 == pc]
+        if not slots:
+            continue
+        assert len(slots) == 1, slots
+        slot = slots[0]
+        instr = f"s2_alignedInstrVec_{slot}_"
+        assert read(instr + "data") == instruction, (pc, slot, instruction)
+        # These three directed windows have no backpressure or pending redirect.
+        # Reject stimulus overlap rather than attributing a prior WB to this PC.
+        assert read("s2_fire") == 1, "target window stalled"
+        assert read("predChecker.io_resp_stage2Out_checkerRedirect_valid") == 0
+        assert _read_required(
+            recorder, _IFU_PREFIX + "io_toFtq_wbRedirect_valid",
+            "Frontend_top.Frontend._inner_ifu_io_toFtq_wbRedirect_valid",
+        ) == 0
+        if branch == 2:
+            jump_offset = read(f"s2_alignedJumpOffsetVec_{slot}_addr")
+            assert pc + (jump_offset << 1) == long_target
+        assert (first["size"], first["taken_valid"], first["taken_bits"]) == (17, 0, 16)
+        assert (last["size"], last["taken_valid"], last["taken_bits"]) == (
+            (1, 1, 0) if not_cfi else (11, 1, 10)
+        )
+        assert (first["ftq"][0] * 64 + first["ftq"][1] + 1) % 128 == (
+            last["ftq"][0] * 64 + last["ftq"][1]
+        )
+        # Sixteen C.NOPs, followed by the RVI straddling the block boundary.
+        assert 16 <= slot <= 19 and valid[:17] == list(range(slot - 16, slot + 1))
+        assert read(instr + "blockSel") == 0 and read(instr + "isCrossBlockInstr") == 1
+        assert read(instr + "endOffset") == read(instr + "isRvc") == 0
+        assert read(instr + "invalidTaken") == 0 and read(instr + "isPredTaken") == not_cfi
+        attr = f"s2_alignedPdInfoVec_{slot}_brAttribute_"
+        assert read(attr + "branchType") == branch and read(attr + "rasAction") == 0
+        assert [read(f"predChecker.stage1Fault_{i}") for i in range(slot + 1)] == [0] * slot + [1]
+        assert read("s2_fixedInstrValid") == ((1 << 17) - 1) << (slot - 16)
+        break
+    else:
+        pytest.fail(f"missing cross-block fault at {pc:#x} for {instruction:#x}")
+
+    # PredChecker retains the raw block selector. FTQ owns the ending halfword.
+    env.step(1)
+    redirect = "predChecker.io_resp_stage2Out_checkerRedirect_"
+    assert read(redirect + "valid") == read("wbValid") == 1
+    fields = {
+        "blockSel": 0, "isCrossBlockInstr": 1, "endOffset": 0, "isRVC": 0,
+        "invalidTaken": 0, "notCfiTaken": not_cfi, "taken": 1 - not_cfi,
+        "attribute_branchType": branch, "attribute_rasAction": 0, "target_addr": target >> 1,
+    }
+    for field, expected in fields.items():
+        assert read(redirect + "bits_" + field) == expected, field
+    expected_wb = {
+        "valid": 1, "bits_ftqIdx_flag": last["ftq"][0], "bits_ftqIdx_value": last["ftq"][1],
+        "bits_pc": second, "bits_target": target, "bits_ftqOffset": 0,
+        "bits_isRVC": 0, "bits_canTrain": int(branch != 3),
+        "bits_attribute_branchType": branch, "bits_attribute_rasAction": 0,
+        "bits_taken": 1 - not_cfi, "bits_isMisPred": 1,
+    }
+    for field, expected in expected_wb.items():
+        stem = "io_toFtq_wbRedirect_" + field
+        actual = _read_required(
+            recorder, _IFU_PREFIX + stem, "Frontend_top.Frontend._inner_ifu_" + stem,
+        )
+        assert actual == expected, (field, actual, expected)
+    env.step(2)
+
+
 def _s2_has_second_start_taken_training_prediction(recorder) -> bool:
     """Observe BPU's trained 0x60@0 prediction before modifying 0x5e.
 
@@ -1109,10 +1201,7 @@ def test_fe_ifu_predchecker_cfi_width_and_position_faults(env) -> None:
         transaction_id="ifu_predchecker_v3_rvi_not_cfi_pos15",
     )
     assert not env.monitor.get_errors()
-    run_until_redirect(env, max_cycles=2048)
-    # Keep the waveform open through the registered checkerRedirect edge and
-    # the following cycle so the independent FST postgate can replay it.
-    env.step(2)
+    _expect_cross_block_fault(env, _ADDI_X0_X0_0)
 
     assert not env.monitor.get_errors()
 
@@ -1200,10 +1289,7 @@ def test_fe_ifu_predchecker_rvi_jal_cross_block_not_taken(env) -> None:
         transaction_id="ifu_predchecker_v3_rvi_jal_cross_block",
     )
     assert not env.monitor.get_errors()
-    run_until_redirect(env, max_cycles=2048)
-    # Keep the waveform open through the registered checkerRedirect edge and
-    # the following cycle so the independent FST postgate can replay it.
-    env.step(2)
+    _expect_cross_block_fault(env, static_jal)
     assert not env.monitor.get_errors()
 
 
@@ -1228,8 +1314,5 @@ def test_fe_ifu_predchecker_rvi_jalr_cross_block_not_taken(env) -> None:
         transaction_id="ifu_predchecker_v3_rvi_jalr_cross_block",
     )
     assert not env.monitor.get_errors()
-    run_until_redirect(env, max_cycles=2048)
-    # Keep the waveform open through the registered checkerRedirect edge and
-    # the following cycle so the independent FST postgate can replay it.
-    env.step(2)
+    _expect_cross_block_fault(env, _JALR_X0_X0_0)
     assert not env.monitor.get_errors()
