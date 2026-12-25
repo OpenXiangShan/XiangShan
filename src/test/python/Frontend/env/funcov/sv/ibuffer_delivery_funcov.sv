@@ -15,25 +15,21 @@ module frontend_ibuffer_funcov (
   input logic             in_exception_cross_page,
   input logic             ibuffer_empty,
   input logic             use_bypass,
+  input logic [5:0]       queued_count,
+  input logic [1:0]       write_bank,
+  input logic             resuming_vtype,
   input logic             flush,
   input logic             backend_can_accept,
   input logic [7:0]       cfvec_valid,
-  input logic [7:0][9:0]  cfvec_foldpc,
-  input logic [7:0][5:0]  cfvec_ftq_value,
-  input logic [7:0][4:0]  cfvec_ftq_offset,
-  input logic [7:0]       cfvec_is_rvc,
-  input logic             from_ftq_wen,
-  input logic [5:0]       from_ftq_idx,
-  input logic [49:0]      from_ftq_start_pc_addr
+  input logic [3:0][1:0]  lane_pc_halfword_lsb,
+  input logic [5:0]       prev_instr_count
 );
 
-  logic        empty_last;
+  logic        stall_last;
+  logic [5:0]  predicted_count_last;
   logic        in_fire_last;
-  logic        bypass_last;
   logic [2:0]  backpressure_cycles;
   logic [6:0]  enqueued_since_flush;
-  logic [49:0] ftq_start_pc [0:63];
-  logic [63:0] ftq_start_pc_valid;
   int unsigned exception_mask_checked_count;
   int unsigned exception_mask_outside_enqueue_count;
   int unsigned idle_exception_mask_checked_count;
@@ -47,16 +43,17 @@ module frontend_ibuffer_funcov (
   logic inactive_exception_pending;
   logic [5:0] pending_inactive_exception_index;
 
-  function automatic logic [9:0] fold_pc(input logic [49:0] pc);
-    logic [48:0] half_pc;
-    begin
-      half_pc = pc[49:1];
-      fold_pc = half_pc[9:0] ^ half_pc[19:10] ^ half_pc[29:20] ^
-        half_pc[39:30] ^ {1'b0, half_pc[48:40]};
-    end
-  endfunction
-
   wire in_fire = in_valid && in_ready;
+
+  // DLV-IB-FLOW-027 samples pre-edge supply. Newly accepted instructions
+  // cannot fill the registered tail until a later edge. No checker result
+  // (numOut, pointer delta or next valid mask) qualifies these bins.
+  wire partial_stall = !reset && !flush && !resuming_vtype && !backend_can_accept &&
+    !$isunknown({cfvec_valid, queued_count, in_fire}) &&
+    (cfvec_valid inside {8'h01, 8'h03, 8'h07, 8'h0f, 8'h1f, 8'h3f, 8'h7f});
+  wire [5:0] free_slots = 6'd8 - 6'($unsigned($countones(cfvec_valid)));
+  wire queue_empty = queued_count == 0;
+  wire queue_can_fill = queued_count >= free_slots;
   wire [35:0] exception_mask_outside_enqueue = in_exception_mask & ~in_enq_enable;
   wire [35:0] active_input_lanes = in_valid_lanes & in_enq_enable;
   wire accepted_masks_known = flush === 1'b0 && in_fire === 1'b1 &&
@@ -70,21 +67,32 @@ module frontend_ibuffer_funcov (
     (!use_bypass || any_bypass_exception === 1'b0) &&
     queued_exception_index < 6'd36 && invalid_accepted_exception_mask[queued_exception_index];
   wire [5:0] input_count = $countones(active_input_lanes);
+  // Sample stimulus at acceptance. Neither the bypassed exception mask
+  // nor the next firstException/cfVec values qualify a boundary hit.
+  wire bypass_input = !reset && accepted_masks_known && use_bypass && backend_can_accept &&
+    !resuming_vtype && queued_count == 0 && !$isunknown(write_bank) && input_count != 0;
+  wire [35:0] selected_exception = in_exception_mask & active_input_lanes;
+  wire [35:0] aligned_exception = selected_exception >> write_bank;
+  wire exception_boundary = bypass_input && !first_exception_valid && input_count > 6'd8 &&
+    in_exception_type != 0 && $onehot(selected_exception) && (|aligned_exception[8:7]);
   wire [35:0] active_rvc = in_is_rvc & active_input_lanes;
   wire [3:0] tail_delivery_count = backend_can_accept && cfvec_valid != '0 ?
     $countones(cfvec_valid) : '0;
-  wire [49:0] cfvec_0_pc = ftq_start_pc[cfvec_ftq_value[0]] +
-    {44'd0, cfvec_ftq_offset[0], 1'b0} - (cfvec_is_rvc[0] ? 50'd0 : 50'd2);
-  wire cfvec_0_pc_valid = ftq_start_pc_valid[cfvec_ftq_value[0]] &&
-    fold_pc(cfvec_0_pc) == cfvec_foldpc[0];
+  // The leading alignment holes occupy at most lanes 0..2. A queued
+  // input need not appear in slot 0 on the next cycle. Sample its PC now.
+  wire [1:0] first_lane = active_input_lanes[0] ? 2'd0 :
+    active_input_lanes[1] ? 2'd1 : active_input_lanes[2] ? 2'd2 : 2'd3;
+  wire [1:0] first_halfword = lane_pc_halfword_lsb[first_lane];
+  wire have_pc = accepted_masks_known && (|active_input_lanes[3:0]) &&
+    !$isunknown(first_halfword) && !resuming_vtype;
   wire [2:0] queued_input_pc_offset = {
-    !empty_last && backend_can_accept && cfvec_valid[0] && cfvec_0_pc_valid,
-    cfvec_0_pc[2:1]
+    have_pc && queued_count != 0 && !use_bypass, first_halfword
   };
-  wire [2:0] bypass_pc_offset = {
-    bypass_last && !flush && backend_can_accept && cfvec_valid[0] && cfvec_0_pc_valid,
-    cfvec_0_pc[2:1]
-  };
+  wire [2:0] bypass_pc_offset = {have_pc && bypass_input, first_halfword};
+
+  // The count only describes a real offer if the following input is valid.
+  // Classify the capacity without qualifying it by the resulting ready bit.
+  wire [5:0] space_now = 6'd48 - queued_count;
 
   always_ff @(posedge clock) begin
     if (reset) begin
@@ -99,12 +107,11 @@ module frontend_ibuffer_funcov (
       last_accepted_invalid_enqueue_mask <= '0;
       last_registered_inactive_exception_index <= '0;
       inactive_exception_pending <= 1'b0;
-      empty_last <= 1'b1;
+      stall_last <= 1'b0;
+      predicted_count_last <= '0;
       in_fire_last <= 1'b0;
-      bypass_last <= 1'b0;
       backpressure_cycles <= '0;
       enqueued_since_flush <= '0;
-      ftq_start_pc_valid <= '0;
     end else begin
       if (!flush && !$isunknown({in_valid, in_enq_enable, in_exception_mask})) begin
         if (in_valid) begin
@@ -132,14 +139,9 @@ module frontend_ibuffer_funcov (
         registered_exception_on_inactive_lane_count <= registered_exception_on_inactive_lane_count + 1'b1;
         last_registered_inactive_exception_index <= pending_inactive_exception_index;
       end
-      empty_last <= ibuffer_empty;
       in_fire_last <= in_fire;
-      // Bypass writes outputEntries at this edge; cfVec is visible next cycle.
-      bypass_last <= in_fire && use_bypass && !flush;
-      if (from_ftq_wen) begin
-        ftq_start_pc[from_ftq_idx] <= {from_ftq_start_pc_addr[48:0], 1'b0};
-        ftq_start_pc_valid[from_ftq_idx] <= 1'b1;
-      end
+      stall_last <= !flush && !resuming_vtype && !backend_can_accept;
+      predicted_count_last <= prev_instr_count;
 
       if (backend_can_accept) begin
         backpressure_cycles <= '0;
@@ -196,13 +198,36 @@ module frontend_ibuffer_funcov (
       bins offset_3 = {3'b111};
     }
 
-    IBUF_bypass_up_to_8_cp: coverpoint (empty_last &&
-      in_fire && backend_can_accept && input_count inside {[1:8]}) iff (!reset) {
+    IBUF_bypass_up_to_8_cp: coverpoint (in_fire && use_bypass &&
+      !flush && input_count inside {[1:8]}) iff (!reset) {
       bins up_to_8 = {1'b1};
     }
-    IBUF_bypass_over_8_cp: coverpoint (empty_last &&
-      in_fire && backend_can_accept && input_count > 6'd8) iff (!reset) {
+    IBUF_bypass_over_8_cp: coverpoint (in_fire && use_bypass &&
+      !flush && input_count > 6'd8) iff (!reset) {
       bins over_8 = {1'b1};
+    }
+    IBUF_write_bank_cp: coverpoint write_bank iff (bypass_input) {
+      bins bank[] = {[0:3]};
+    }
+    IBUF_input_size_cp: coverpoint input_count iff (bypass_input) {
+      bins short_input = {[1:7]};
+      bins full_input = {8};
+      bins with_remainder = {[9:32]};
+    }
+    IBUF_bank_x_size: cross IBUF_write_bank_cp, IBUF_input_size_cp iff (bypass_input);
+    IBUF_boundary_bank_cp: coverpoint write_bank iff (exception_boundary) {
+      bins bank[] = {[0:3]};
+    }
+    IBUF_exception_position_cp: coverpoint aligned_exception[8:7] iff (exception_boundary) {
+      bins last_bypassed = {2'b01};
+      bins first_queued = {2'b10};
+    }
+    IBUF_bank_x_boundary: cross IBUF_boundary_bank_cp, IBUF_exception_position_cp
+      iff (exception_boundary);
+    IBUF_pruned_exception_cp: coverpoint (in_exception_type != 0 && in_exception_mask != 0 &&
+      (in_exception_mask & in_enq_enable) == 0) iff (!reset && accepted_masks_known &&
+      !first_exception_valid && input_count != 0) {
+      bins nonempty_disjoint = {1'b1};
     }
     IBUF_bypass_pc_offset_cp: coverpoint bypass_pc_offset iff (!reset) {
       bins offset_0 = {3'b100};
@@ -223,6 +248,25 @@ module frontend_ibuffer_funcov (
     }
     IBUF_backpressure_with_cfvec_cp: coverpoint (!backend_can_accept && cfvec_valid != '0) iff (!reset) {
       bins cfvec_present = {1'b1};
+    }
+    IBUF_partial_stall_supply_cp: coverpoint {queue_empty, queue_can_fill} iff (partial_stall) {
+      bins no_queued_instructions = {2'b10};
+      bins fewer_than_free_slots = {2'b00};
+      bins enough_to_fill = {2'b01};
+    }
+    IBUF_partial_stall_input_cp: coverpoint in_fire iff (partial_stall) {
+      bins without_input = {1'b0};
+      bins with_input = {1'b1};
+    }
+    IBUF_partial_stall_supply_x_input: cross IBUF_partial_stall_supply_cp,
+      IBUF_partial_stall_input_cp iff (partial_stall);
+    IBUF_stall_capacity_cp: coverpoint
+      {space_now > predicted_count_last, space_now == predicted_count_last}
+      iff (!reset && stall_last && !flush && !resuming_vtype && in_valid &&
+           !$isunknown({queued_count, predicted_count_last})) {
+      bins space_gt = {2'b10};
+      bins space_eq = {2'b01};
+      bins space_lt = {2'b00};
     }
     IBUF_upstream_backpressure_cp: coverpoint (!backend_can_accept && !in_ready) iff (!reset) {
       bins input_ready_low = {1'b1};
@@ -249,9 +293,20 @@ module frontend_ibuffer_funcov (
       in_exception_type == 3'd3) iff (!reset) {
       bins instruction_access_fault = {1'b1};
     }
-    IBUF_illegal_instruction_cp: coverpoint (in_fire &&
-      in_exception_type == 3'd4) iff (!reset) {
+    IBUF_illegal_instruction_cp: coverpoint (in_exception_type == 3'd4 &&
+      (|selected_exception)) iff (!reset && accepted_masks_known) {
       bins illegal_instruction = {1'b1};
+    }
+    // DLV-IB-FLOW-022 distinguishes direct and queued ownership using
+    // the accepted mask in logical instruction order.
+    IBUF_illegal_ownership_cp: coverpoint {
+      |aligned_exception[7:0], |aligned_exception[35:8], $countones(aligned_exception) > 1
+    } iff (bypass_input && in_exception_type == 3'd4 && !first_exception_valid) {
+      bins direct_single = {3'b100};
+      bins direct_multiple = {3'b101};
+      bins queued_single = {3'b010};
+      bins queued_multiple = {3'b011};
+      bins direct_and_queued = {3'b111};
     }
     IBUF_hardware_error_cp: coverpoint (in_fire &&
       in_exception_type == 3'd5) iff (!reset) {
