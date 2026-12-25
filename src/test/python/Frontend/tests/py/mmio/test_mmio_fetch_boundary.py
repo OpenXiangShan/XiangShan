@@ -409,10 +409,11 @@ def test_mmio_page_tail_first_beat_fault_preserves_resend_contract(
     base_seed, seed, rng = scenario_rng(scenario_label, ordinal=ordinal)
     pc = prepare_mmio_page_tail_stream(env, scenario_rng(f"{scenario_label}/pc", ordinal=ordinal)[2])
     latency = configure_random_mmio_latency(env, rng)
+    handler = (pc & ~7) - 8 * rng.randint(4, 32)
     first_beat = pc & ~(uncache._UNCACHE_BEAT_BYTES - 1)
     next_page = pc + 2
     prev_half_samples = uncache._register_prev_half_rvi_observer(env)
-    cfvec_records = _capture_cfvec_deliveries(env)
+    cfvec_records = _capture_cfvec_deliveries(env, accepted_only=True)
     env.uncache_agent.inject_response_fault_at(first_beat, **fault)
     record_scenario(
         env,
@@ -427,10 +428,14 @@ def test_mmio_page_tail_first_beat_fault_preserves_resend_contract(
             "fault": fault,
             "latency": latency,
             "expect_page_recheck": expect_page_recheck,
+            "handler": handler,
             "expected_path": "first_beat_fault_resend_contract",
         },
     )
     uncache._initialize_mmio_fetch(env, reset_vector=pc)
+    if not expect_page_recheck:
+        # Keep the faulting FTQ entry live through the 32-cycle no-resend window.
+        env.backend_model.commit_min_delay = env.backend_model.commit_max_delay = 64
 
     assert uncache._wait_for_request_addr(env, first_beat, max_cycles=8000)
     assert _wait_for_resp_delta(env, env.uncache_agent)
@@ -445,25 +450,36 @@ def test_mmio_page_tail_first_beat_fault_preserves_resend_contract(
         assert uncache._wait_for_monitor_exception(env)
         assert next_page not in env.uncache_agent.get_stats().get("request_addrs", [])
         env.step(32)
+        assert env.uncache_agent.request_addrs == [first_beat]
+        redirect_requests = []
+
+        def observe_redirect(cycle, active):
+            sample = owner_funcov._snapshot(None, active.dut)
+            if sample["backend_redirect"] == sample["to_uncache_valid"] == sample["to_uncache_ready"] == 1:
+                # InstrUncache takes a halfword address; TL A carries the byte-aligned beat.
+                redirect_requests.append((sample["to_uncache_addr"] << 1) & ~7)
+
+        env.register_cycle_observer(observe_redirect)
+        uncache._check_page_tail_trap_recovery(
+            env, cfvec_records, pc=pc, handler=handler,
+            exception_bit=_INSTRUCTION_ACCESS_FAULT_BIT if fault.get("denied") else _HARDWARE_ERROR_BIT,
+        )
+        # A sequential request accepted on redirect must drain without reaching decode.
         stats = env.uncache_agent.get_stats()
+        addresses = stats["request_addrs"]
+        assert redirect_requests in ([], [next_page]), redirect_requests
+        assert addresses == [first_beat, *redirect_requests, handler], stats
+        assert stats["response_addrs"] == addresses, stats
         fault_response_samples = [
             sample for sample in prev_half_samples
             if sample["last_response_addr"] == first_beat
         ]
-        assert stats.get("request_addrs", []).count(first_beat) == 1
         assert env.monitor.exception_mark_count > 0
         assert fault_response_samples
         assert not any(int(sample["need_resend"]) for sample in fault_response_samples)
         assert not any(
             int(sample["s0"]) or int(sample["s1"]) or int(sample["s2"])
             for sample in fault_response_samples
-        )
-        _assert_target_exception(
-            cfvec_records,
-            pc=pc,
-            expected_bit=(
-                _INSTRUCTION_ACCESS_FAULT_BIT if fault.get("denied") else _HARDWARE_ERROR_BIT
-            ),
         )
     assert not env.monitor.get_errors()
     assert not env.get_errors()

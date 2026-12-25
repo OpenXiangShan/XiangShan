@@ -5,6 +5,7 @@ from dataclasses import replace
 
 import pytest
 
+from env.core.transactions import BackendRedirectClass
 from env.sequences import (
     TranslationPmpPmaEntry,
     TranslationPte,
@@ -14,7 +15,8 @@ from env.sequences import (
 )
 from env.support import PmpPmaConfig, fold_pc, record_scenario, scenario_rng
 from tests.py.support import translation_faults
-from tests.py.support.dut_support import _wait_for_resp_delta
+from tests.py.support.dut_support import _wait_for_resp_count, run_until
+from tests.py.support.instructions import encode_jal_x0
 from tests.py.support import uncache_scenarios as uncache
 
 from tests.py.mmio.support import (
@@ -260,6 +262,9 @@ def test_mmio_page_tail_first_page_pmp_execute_fault_reports_iaf(env):
     cross_page_va, cross_page_pa, payload = prepare_sv39_mmio_page_tail(
         env, scenario_rng("pc/page-tail-first-pmp")[2],
     )
+    handler = cross_page_va + 4
+    retry_jump = encode_jal_x0(cross_page_va - handler)
+    payload = payload[:4] + retry_jump.to_bytes(4, "little") + payload[8:]
     first_page_pa = cross_page_pa & ~(uncache._SV39_PAGE_SIZE - 1)
     scenario = TranslationScenario(
         scenario_id="mmio-page-tail-first-page-pmp-execute-fault",
@@ -317,6 +322,7 @@ def test_mmio_page_tail_first_page_pmp_execute_fault_reports_iaf(env):
     env.monitor.clear()
     env.monitor.set_expected_pc(cross_page_va)
     env.arm_translation_scenario(state)
+    accepted = translation_faults._capture_cfvec_deliveries(env, accepted_only=True)
     uncache._force_redirect_to(env, cross_page_va)
 
     for _ in range(12000):
@@ -357,9 +363,27 @@ def test_mmio_page_tail_first_page_pmp_execute_fault_reports_iaf(env):
         and int(record["folded_pc"]) == fold_pc(cross_page_va)
         for record in env.translation_oracle.get_stats()["records"]
     )
-    assert _wait_for_resp_delta(env, env.ptw_agent, max_cycles=6000) >= 2
+    assert _wait_for_resp_count(env, env.ptw_agent, 2, max_cycles=6000), env.ptw_agent.get_stats()
     assert env.assert_translation_scenario()["error_count"] == 0
     assert not env.monitor.get_errors()
+    env.translation_oracle.disarm()
+
+    # Execute on page two before retrying the denied PC, without changing PMP or SATP.
+    uncache._check_page_tail_trap_recovery(
+        env, accepted, pc=cross_page_va, handler=handler, exception_bit=1, handler_instr=retry_jump,
+    )
+    source = accepted[1]
+    env.backend_model.inject_redirect_from_cfvec(
+        source_pc=handler, source_ftq_flag=source["ftq_flag"], source_ftq_value=source["ftq_value"],
+        source_ftq_offset=source["ftq_offset"], target_pc=cross_page_va, reason="mmio_pmp_page_tail_retry",
+        redirect_class=BackendRedirectClass.CONTROL_FLOW, delay_cycles=0,
+    )
+    assert run_until(env, lambda: len(accepted) >= 3, max_cycles=2000), accepted
+    retry = accepted[2]
+    assert retry["pc"] == cross_page_va and retry["exception_bits"] == (1,) and not retry["cross_page"], retry
+    assert env.uncache_agent.request_addrs == [first_page_pa + uncache._SV39_PAGE_SIZE]
+    assert not env.monitor.get_errors()
+    assert not env.get_errors()
 
 
 @pytest.mark.funcov_bins("BIN-1126")

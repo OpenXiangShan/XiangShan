@@ -11,6 +11,7 @@ from env.funcov.py.ifu.mmio_nc_owner_funcov import (
     derive_nc_pending,
     read_nc_timing_runtime_snapshot,
 )
+from env.model.golden_trace import GoldenTrace, TraceEntry
 from env.sequences import (
     TranslationPmpPmaEntry,
     TranslationPte,
@@ -30,6 +31,7 @@ from tests.py.support.instructions import encode_jal_x0 as _encode_jal_x0
 from tests.py.support.dut_support import (
     _wait_for_req_count,
     _wait_for_req_delta,
+    _wait_for_resp_count,
     _wait_for_resp_delta,
     read_dut_signal,
     run_until,
@@ -549,12 +551,18 @@ def test_nc_8b_tail_delivery_uses_correct_second_beat_policy(env, tmp_path, is_r
 )
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_nc_cfi_instruction_is_delivered_with_control_flow_type(env, tmp_path, instruction, branch_kind):
-    """Exercise NC branch/jump delivery without relying on a Python coverage key."""
+    """Follow an NC fallthrough with a taken CFI and verify the recovered instruction."""
     scenario_label = "stimulus"
     ordinal = {"branch": 0, "jump": 1}[branch_kind]
     base_seed, seed, rng = scenario_rng(scenario_label, ordinal=ordinal)
-    payload = bytearray(int(instruction).to_bytes(4, "little"))
-    payload.extend(int(uncache._CNOP).to_bytes(2, "little") * 128)
+    distance = rng.choice((8, 12, 16, 20, 24, 28))
+    # BEQ x0,x0 uses only imm[4:1] for these short forward branches.
+    taken = 0x63 | ((distance >> 1) << 8) if branch_kind == "branch" else _encode_jal_x0(distance)
+    marker = (rng.randint(1, 2047) << 20) | uncache._ADDI_X0_X0_0
+    payload = bytearray(uncache._ADDI_X0_X0_0.to_bytes(4, "little") * 64)
+    payload[:4] = instruction.to_bytes(4, "little")
+    payload[4:8] = taken.to_bytes(4, "little")
+    payload[4 + distance:8 + distance] = marker.to_bytes(4, "little")
     bin_path = tmp_path / f"nc_{branch_kind}.bin"
     bin_path.write_bytes(bytes(payload))
 
@@ -577,12 +585,43 @@ def test_nc_cfi_instruction_is_delivered_with_control_flow_type(env, tmp_path, i
         parameters={
             "branch_kind": branch_kind,
             "instruction": int(instruction),
+            "taken_instruction": taken,
+            "target_offset": 4 + distance,
+            "marker": marker,
             "latency": latency,
         },
     )
-    uncache._initialize_sv39_fetch(env, reset_vector=mapping.vaddr)
+    pc = mapping.vaddr
+    source = pc + 4
+    target = source + distance
+    uncache._initialize_sv39_fetch(env, reset_vector=pc)
     uncache._configure_exec_attrs_for_mapping(env, mapping)
-    uncache._force_redirect_to(env, mapping.vaddr)
+    env.backend_model.set_golden_trace(GoldenTrace([
+        TraceEntry(0, pc, instruction, 4, branch_kind, branch_kind == "jump", source),
+        TraceEntry(1, source, taken, 4, branch_kind, True, target),
+        TraceEntry(2, target, marker, 4),
+        TraceEntry(3, target + 4, uncache._ADDI_X0_X0_0, 4),
+    ]))
+    accepted = translation_faults._capture_cfvec_deliveries(env, accepted_only=True)
+    feedback = []
+    redirects = []
+
+    def observe(cycle, active):
+        port = active.backend_to_ftq_if
+        for i, valid in enumerate(port.resolve_valid):
+            if valid.value:
+                feedback.append((
+                    port.resolve_bits_ftq_idx_flag[i].value, port.resolve_bits_ftq_idx_value[i].value,
+                    port.resolve_bits_ftq_offset[i].value, port.resolve_bits_target_addr[i].value << 1,
+                    port.resolve_bits_taken[i].value, port.resolve_bits_mispredict[i].value,
+                ))
+        if port.redirect_valid.value:
+            redirects.append((
+                cycle, port.redirect_bits_ftq_idx_flag.value, port.redirect_bits_ftq_idx_value.value,
+                port.redirect_bits_ftq_offset.value, port.redirect_bits_pc.value, port.redirect_bits_target.value,
+            ))
+
+    env.register_cycle_observer(observe)
 
     assert _wait_for_resp_delta(env, env.ptw_agent, max_cycles=6000), env.ptw_agent.get_stats()
     assert uncache._wait_for_request_addr(env, mapping.paddr, max_cycles=6000), {
@@ -600,9 +639,27 @@ def test_nc_cfi_instruction_is_delivered_with_control_flow_type(env, tmp_path, i
     observed = next(obs for obs in env.monitor.observations if int(obs.pc) == int(mapping.vaddr))
     assert int(observed.instr) == int(instruction)
     assert not bool(observed.is_rvc)
-    assert env.branch_checker.get_stats()["by_type"][branch_kind] >= 1
+    assert run_until(env, lambda: redirects and accepted and accepted[-1]["cycle"] > redirects[0][0], max_cycles=2000), (
+        accepted[-8:], feedback, redirects,
+    )
+    assert env.branch_checker.get_stats()["by_type"][branch_kind] >= 2
+    assert [(item["pc"], item["instr"]) for item in accepted[:2]] == [(pc, instruction), (source, taken)]
+    first, second = accepted[:2]
+    owner = (second["ftq_flag"], second["ftq_value"], second["ftq_offset"])
+    assert len(feedback) == 2, feedback
+    # NC starts with a not-taken prediction. JAL +4 changes direction but not the next PC.
+    first_taken = branch_kind == "jump"
+    assert (first["ftq_flag"], first["ftq_value"], first["ftq_offset"], source, first_taken, first_taken) in feedback
+    assert (*owner, target, 1, 1) in feedback, feedback
+    assert [event[1:] for event in redirects] == [(*owner, source, target)], redirects
+    recovered = next(item for item in accepted if item["cycle"] > redirects[0][0])
+    assert (recovered["pc"], recovered["instr"]) == (target, marker), recovered
+    wrap, index = divmod(owner[1] + 1, env.backend_model.ftq_size)
+    assert (recovered["ftq_flag"], recovered["ftq_value"]) == (owner[0] ^ wrap, index), recovered
+    assert all(not item["exception_bits"] and not item["is_rvc"] for item in (first, second, recovered))
     assert not env.memory.is_mmio(mapping.paddr)
     assert not env.monitor.get_errors()
+    assert not env.get_errors()
 
 
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
@@ -698,10 +755,11 @@ def test_nc_page_tail_delivery_uses_correct_next_page_policy(env, tmp_path, is_r
         int(uncache._CNOP).to_bytes(2, "little")
         * (uncache._SV39_PAGE_SIZE // 2 + 128)
     )
+    instruction = uncache._CNOP
     if not is_rvc:
-        payload[uncache._SV39_PAGE_SIZE - 2 : uncache._SV39_PAGE_SIZE + 2] = int(
-            uncache._ADDI_X0_X0_0
-        ).to_bytes(4, "little")
+        # A nonzero upper half distinguishes a real stitch from a dropped second response.
+        instruction = (rng.randint(1, 2047) << 20) | uncache._ADDI_X0_X0_0
+        payload[uncache._SV39_PAGE_SIZE - 2 : uncache._SV39_PAGE_SIZE + 2] = instruction.to_bytes(4, "little")
     bin_path = tmp_path / ("nc_page_tail_rvc.bin" if is_rvc else "nc_page_tail_rvi.bin")
     bin_path.write_bytes(bytes(payload))
 
@@ -739,6 +797,7 @@ def test_nc_page_tail_delivery_uses_correct_next_page_policy(env, tmp_path, is_r
             "is_rvc": bool(is_rvc),
             "latency": latency,
             "expected_path": "next_page_cacheable" if is_rvc else "cross_page_resend",
+            "instruction": instruction,
         },
     )
     uncache._initialize_sv39_fetch(env, reset_vector=tail_vaddr)
@@ -792,7 +851,7 @@ def test_nc_page_tail_delivery_uses_correct_next_page_policy(env, tmp_path, is_r
     else:
         assert next_page in stats_at_delivery.get("request_addrs", [])
         assert stats_at_delivery.get("request_addrs", []).count(next_page) == 1
-        assert int(observed.instr) == int(uncache._ADDI_X0_X0_0)
+        assert int(observed.instr) == instruction
         resumed = [
             sample
             for sample in timing_samples
@@ -812,7 +871,7 @@ def test_nc_page_tail_delivery_uses_correct_next_page_policy(env, tmp_path, is_r
 @pytest.mark.funcov_bins("BIN-1128")
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_nc_page_tail_denied_response_reports_exact_instruction_access_fault(env, tmp_path):
-    """Reject a denied first-page tail response without an illegal resend."""
+    """Check both first-beat fault causes, no resend and the trap handler delivery."""
     scenario_label = "stimulus"
     base_seed, seed, rng = scenario_rng(scenario_label)
     latency = rng.randint(8, 24)
@@ -842,50 +901,41 @@ def test_nc_page_tail_denied_response_reports_exact_instruction_access_fault(env
     first_beat = tail_paddr & ~(uncache._UNCACHE_BEAT_BYTES - 1)
     next_page = mapping.paddr_pages[1]
 
-    env.uncache_agent.configure(latency=latency, mmio_latency=latency)
-    _record_nc_scenario(
-        env,
-        scenario_label,
-        base_seed=base_seed,
-        seed=seed,
-        mapping=mapping,
-        payload=payload,
-        parameters={
-            "tail_vaddr": tail_vaddr,
-            "tail_paddr": tail_paddr,
-            "latency": latency,
-            "fault": "corrupt_and_denied",
-            "expected_path": "page_tail_exact_instruction_access_fault",
-        },
-    )
-    uncache._initialize_sv39_fetch(env, reset_vector=tail_vaddr)
-    _configure_exec_attrs_for_pages(env, mapping.paddr_pages)
-    env.uncache_agent.inject_response_fault_at(first_beat, corrupt=1, denied=1)
-    exception_records = _register_cfvec_exception_observer(env)
-    uncache._force_redirect_to(env, tail_vaddr)
-
-    assert _wait_for_resp_delta(env, env.ptw_agent, max_cycles=6000), env.ptw_agent.get_stats()
-    assert uncache._wait_for_request_addr(env, first_beat, max_cycles=6000), {
-        "mapping": mapping,
-        "uncache": env.uncache_agent.get_stats(),
-    }
-    assert _wait_for_resp_delta(env, env.uncache_agent, max_cycles=6000) > 0
-    assert uncache._wait_for_monitor_exception(env, max_cycles=6000)
-
-    stats = env.uncache_agent.get_stats()
-    assert int(stats.get("corrupt_resp_count", 0)) == 1
-    assert int(stats.get("denied_resp_count", 0)) == 1
-    assert next_page not in stats.get("request_addrs", [])
-    assert any(
-        record["pc"] == int(tail_vaddr) and record["bits"] == (1,)
-        for record in exception_records
-    ), {
-        "expected_pc": hex(int(tail_vaddr)),
-        "exception_records": exception_records,
-    }
-    assert all(record["pc"] != 0 for record in exception_records)
-    assert not env.memory.is_mmio(first_beat)
-    assert not env.monitor.get_errors()
+    agent = env.uncache_agent
+    accepted = translation_faults._capture_cfvec_deliveries(env, accepted_only=True)
+    for ordinal, denied in enumerate(rng.sample([0, 1], 2)):
+        handler_offset = rng.randrange(0, 2048, 8)
+        handler = mapping.vaddr + handler_offset
+        _record_nc_scenario(
+            env, scenario_label, base_seed=base_seed, seed=seed, ordinal=ordinal, mapping=mapping, payload=payload,
+            parameters={
+                "tail_vaddr": tail_vaddr, "tail_paddr": tail_paddr, "latency": latency, "handler": handler,
+                "fault": "corrupt_and_denied" if denied else "corrupt",
+                "expected_path": "page_tail_exact_instruction_access_fault" if denied else "page_tail_hardware_error",
+            },
+        )
+        agent.configure(latency=latency, mmio_latency=latency)
+        uncache._initialize_sv39_fetch(env, reset_vector=tail_vaddr)
+        _configure_exec_attrs_for_pages(env, mapping.paddr_pages)
+        accepted.clear()
+        before = agent.get_stats()
+        ptw_before = env.ptw_agent.resp_count
+        agent.inject_response_fault_at(first_beat, corrupt=1, denied=denied)
+        assert _wait_for_resp_count(env, env.ptw_agent, ptw_before + 1, max_cycles=6000), env.ptw_agent.get_stats()
+        assert _wait_for_resp_count(env, agent, before["resp_count"] + 1, max_cycles=6000), agent.get_stats()
+        assert uncache._wait_for_monitor_exception(env, max_cycles=6000)
+        stats = agent.get_stats()
+        assert stats["corrupt_resp_count"] - before["corrupt_resp_count"] == 1
+        assert stats["denied_resp_count"] - before["denied_resp_count"] == denied
+        assert stats["request_addrs"][before["req_count"]:] == [first_beat], stats
+        assert next_page not in stats["request_addrs"]
+        assert not env.memory.is_mmio(first_beat)
+        uncache._check_page_tail_trap_recovery(
+            env, accepted, pc=tail_vaddr, handler=handler, exception_bit=1 if denied else 19,
+        )
+        assert agent.request_addrs[before["req_count"]:] == [first_beat, mapping.paddr + handler_offset]
+        assert not env.monitor.get_errors()
+        assert not env.get_errors()
 
 
 @pytest.mark.funcov_bins("BIN-1127")

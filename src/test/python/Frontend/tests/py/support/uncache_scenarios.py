@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Sequence
 
 from env.sequences import LoadProgramSequence
-from env.core.transactions import ProgramImage
+from env.core.transactions import BackendRedirectClass, ProgramImage
 from env.support import PmpPmaConfig
 from env.support.signal_utils import read_first_signal, try_read_signal
 from tests.py.support.dut_support import (
@@ -533,6 +533,31 @@ def _hold_uncache_a_request(env, addr: int, *, hold_cycles: int) -> None:
 
 def _force_redirect_to(env, target_pc: int) -> None:
     env.backend_model.inject_redirect(int(target_pc), "ctrl_redirect", delay_cycles=0)
+
+
+def _check_page_tail_trap_recovery(
+    env, accepted, *, pc: int, handler: int, exception_bit: int, handler_instr: int = _CNOP,
+) -> None:
+    """Flush the accepted fault and check the first instruction of the handler."""
+    assert len(accepted) == 1, accepted
+    fault = accepted[0]
+    assert fault["pc"] == pc and fault["exception_bits"] == (exception_bit,), fault
+    assert not fault["cross_page"] and not fault["is_rvc"], fault
+    env.backend_model.inject_redirect_from_cfvec(
+        source_pc=pc, source_ftq_flag=fault["ftq_flag"], source_ftq_value=fault["ftq_value"],
+        source_ftq_offset=fault["ftq_offset"], target_pc=handler, reason="page_tail_trap",
+        redirect_class=BackendRedirectClass.TRAP_HANDLER, level=1, delay_cycles=0,
+    )
+    port = env.backend_to_ftq_if
+    assert run_until(env, lambda: port.redirect_valid.value, max_cycles=32), env.backend_model.get_stats()
+    assert (port.redirect_bits_pc.value, port.redirect_bits_target.value) == (pc, handler)
+    assert (port.redirect_bits_ftq_idx_flag.value, port.redirect_bits_ftq_idx_value.value,
+            port.redirect_bits_ftq_offset.value) == (fault["ftq_flag"], fault["ftq_value"], fault["ftq_offset"])
+    assert run_until(env, lambda: len(accepted) >= 2, max_cycles=2000), env.uncache_agent.get_stats()
+    recovered = accepted[1]
+    expected = (_ADDI_X0_X0_0, True) if handler_instr == _CNOP else (handler_instr, False)
+    assert recovered["pc"] == handler and (recovered["instr"], recovered["is_rvc"]) == expected, recovered
+    assert not recovered["exception_bits"] and not recovered["cross_page"], recovered
 
 
 def _replace_u32_after_redirect_flush(
