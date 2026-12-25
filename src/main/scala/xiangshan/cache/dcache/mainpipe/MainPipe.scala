@@ -1094,6 +1094,7 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
   io.store_hit_resp.bits.id := Mux(mshr_handled_store_miss_s3, mshr_handled_store_miss_id_s3, s3_req.id)
 
   val atomic_hit_resp = Wire(new MainPipeResp)
+  atomic_hit_resp.offloaded := false.B
   atomic_hit_resp.source := s3_req.source
   atomic_hit_resp.data := Mux(s3_sc, s3_sc_fail.asUInt, s3_amo_resp_data)
   atomic_hit_resp.miss := false.B
@@ -1106,6 +1107,7 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
   atomic_hit_resp.id := lrsc_valid
   val s3_atomic_replay = s3_ecc_replay && s3_req.isAMO
   val atomic_replay_resp = Wire(new MainPipeResp)
+  atomic_replay_resp.offloaded := false.B
   atomic_replay_resp.source := Mux(s3_atomic_replay, s3_req.source, s2_req.source)
   atomic_replay_resp.data := DontCare
   atomic_replay_resp.miss := true.B
