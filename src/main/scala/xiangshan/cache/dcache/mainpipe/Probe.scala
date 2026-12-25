@@ -31,6 +31,7 @@ class ProbeReq(implicit p: Parameters) extends DCacheBundle
   val vaddr  = UInt(VAddrBits.W) // l2 uses vaddr index to probe l1
   val param  = UInt(TLPermissions.bdWidth.W)
   val needData = Bool()
+  val externalInvalidate = Bool()
 
   // probe queue entry ID
   val id = UInt(log2Up(cfg.nProbeEntries).W)
@@ -94,6 +95,7 @@ class EccEvictEntry(isTag: Boolean)(implicit p: Parameters) extends DCacheModule
   io.pipe_req.bits.local_evict_clean_only := req.clean_only
   io.pipe_req.bits.probe_param := TLPermissions.toN
   io.pipe_req.bits.probe_need_data := true.B
+  io.pipe_req.bits.externalInvalidate := false.B
   io.pipe_req.bits.replace := false.B
   io.pipe_req.bits.source := LOAD_SOURCE.U
   io.pipe_req.bits.cmd := M_FLUSH
@@ -178,6 +180,7 @@ class ProbeEntry(implicit p: Parameters) extends DCacheModule {
     pipe_req.addr   := req.addr
     pipe_req.vaddr  := req.vaddr
     pipe_req.probe_need_data := req.needData
+    pipe_req.externalInvalidate := req.externalInvalidate
     pipe_req.error := false.B
     pipe_req.id := io.id
     pipe_req.miss_fail_cause_evict_btot := false.B
@@ -241,6 +244,7 @@ class ProbeQueue(edge: TLEdgeOut)(implicit p: Parameters) extends DCacheModule w
   }
   req.param := io.mem_probe.bits.param
   req.needData := io.mem_probe.bits.data(0)
+  req.externalInvalidate := io.mem_probe.bits.data(3)
   req.id := DontCare
 
   io.mem_probe.ready := allocate
