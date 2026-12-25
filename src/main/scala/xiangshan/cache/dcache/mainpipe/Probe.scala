@@ -64,6 +64,7 @@ class EccEvictEntry(isTag: Boolean)(implicit p: Parameters) extends DCacheModule
     val req = Flipped(Decoupled(new EccEvictReq))
     val pipe_req = DecoupledIO(new MainPipeReq)
     val pipe_done = Input(Bool())
+    val pipe_retry = Input(Bool())
     // A snoop that triggered this repair must be retried after the local evict.
     val done_resp = Decoupled(new ProbeResp)
   })
@@ -113,7 +114,7 @@ class EccEvictEntry(isTag: Boolean)(implicit p: Parameters) extends DCacheModule
   }
   when(io.pipe_req.fire) { state := State.waitResp }
   when(state === State.waitResp && io.pipe_done) {
-    state := Mux(req.probe, State.waitRetry, State.empty)
+    state := Mux(io.pipe_retry, State.issue, Mux(req.probe, State.waitRetry, State.empty))
   }
   when(state === State.waitRetry && io.done_resp.fire) { state := State.empty }
 }
@@ -217,6 +218,7 @@ class ProbeQueue(edge: TLEdgeOut)(implicit p: Parameters) extends DCacheModule w
     val lrsc_locked_block = Input(Valid(UInt()))
     val update_resv_set = Input(Bool())
     val evict_done = Input(Valid(Bool()))
+    val evict_retry = Input(Bool())
   })
 
   val pipe_req_arb = Module(new RRArbiter(new MainPipeReq, cfg.nProbeEntries + 2))
@@ -281,6 +283,8 @@ class ProbeQueue(edge: TLEdgeOut)(implicit p: Parameters) extends DCacheModule w
   pipe_req_arb.io.in(cfg.nProbeEntries + 1) <> dataEvict.io.pipe_req
   tagEvict.io.pipe_done := io.evict_done.valid && io.evict_done.bits
   dataEvict.io.pipe_done := io.evict_done.valid && !io.evict_done.bits
+  tagEvict.io.pipe_retry := io.evict_retry
+  dataEvict.io.pipe_retry := io.evict_retry
   evictRespArb.io.in(0) <> tagEvict.io.done_resp
   evictRespArb.io.in(1) <> dataEvict.io.done_resp
   evictRespArb.io.out.ready := !io.pipe_resp.valid
