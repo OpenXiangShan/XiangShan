@@ -571,7 +571,14 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
 
   // MissQueue consumes the request, not the old DataArray contents. Keep its
   // enqueue and WBQ query independent of the late s2 data ECC result.
-  val s2_can_go_to_mq = RegEnable(s1_pregen_can_go_to_mq, s1_fire) && !(s2_req.isAMO && s2_tag_error) &&
+  val s2_first_atomic = s2_req.isAMO && !s2_req.probe && !s2_req.replace && !s2_req.miss
+  val s2_atomic_error = s2_first_atomic && (s2_tag_error || s2_flag_error.asUInt.orR)
+  val s2_first_sc = s2_first_atomic && s2_req.cmd === M_XSC
+  val s2_reservation_match = lrsc_addr === get_block_addr(s2_req.addr)
+  val s2_offload_sc = offloadCaps.lrsc.B && s2_first_sc && remoteReservation && s2_reservation_match
+  val s2_upgrade_sc = offloadCaps.lrsc.B && s2_first_sc && lrsc_valid && s2_reservation_match && s2_needs_grow
+  val s2_needs_mq = RegEnable(s1_pregen_can_go_to_mq, s1_fire) || s2_offload_sc || s2_upgrade_sc
+  val s2_can_go_to_mq = s2_needs_mq && !s2_atomic_error &&
     !s2_tag_ce_recovery && !s2_terminal_tag_uec
 
   val s2_may_report_data_error = s2_need_data && s2_coh.state =/= ClientStates.Nothing
@@ -607,7 +614,7 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
       s2_req.miss,
       io.refill_info.valid && !s2_replace_block,
       (s2_req.isStore || s2_req.isAMO || s2_req.isPrefetch) && s2_hit && !s2_store_hit_block
-    ) || (s2_req.isAMO && s2_tag_error) || s2_terminal_tag_uec ||
+    ) || s2_atomic_error || s2_terminal_tag_uec ||
     (s2_tag_ce_recovery && !s2_req.miss)
   ) && s3_ready
   assert(RegNext(!(s2_valid && s2_can_go_to_s3 && s2_can_go_to_mq && s2_can_go_to_mq_replay)))
