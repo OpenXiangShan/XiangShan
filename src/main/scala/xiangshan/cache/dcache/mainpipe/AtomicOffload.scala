@@ -149,4 +149,20 @@ class AtomicOffloadCodec(link: TLBundleParameters)(implicit p: Parameters) exten
   val accepted = VecInit(io.ack.map(_.fire))
   assert(PopCount(accepted) <= 1.U)
   val reply = Mux1H(accepted, io.ack.map(_.bits))
+  val result = Reg(new AtomicOffloadResult)
+  when(accepted.asUInt.orR) {
+    result.cmd := cmd
+    result.addr := get_block_addr(req.addr)
+    result.resp := 0.U.asTypeOf(new MainPipeResp)
+    result.resp.source := AMO_SOURCE.U
+    result.resp.offloaded := true.B
+    result.resp.miss_id := packet.source
+    result.resp.data := AtomicBeat.window(reply.data, packet.address(4, 0), isAMOCASQ(cmd))
+    result.resp.tl_error.tl_denied := reply.denied
+    result.resp.tl_error.tl_corrupt := reply.corrupt
+    result.resp.error := reply.denied || reply.corrupt
+  }
+  io.result.valid := io.entry.valid && io.received
+  io.result.bits := result
+  assert(!io.received || io.sent)
 }
