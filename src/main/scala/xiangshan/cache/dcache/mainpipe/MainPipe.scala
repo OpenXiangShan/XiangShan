@@ -1423,13 +1423,16 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
     !s3_l2_error_beu
   val s3_uec_event = s3_error_beu && GatedValidRegNext(s2_fire_to_s3 &&
     !s2_should_not_report_ecc_error) && !suppress_clean_only_uec
-  val errorValid = s3_uec_event || s3_local_ce_event
+  val repairedTag = s3_repair_probe_tag && io.tag_write.fire
+  val repairedData = s3_probe_corrected && s3_probe_response
+  val corrected = s3_local_ce_event || repairedTag || repairedData
+  val errorValid = s3_uec_event || corrected
   io.error.valid := errorValid
   io.error.bits.errorPaddr := Mux(s3_uec_event, s3_error_paddr_beu,
-    get_block_addr(Cat(s3_tag, get_untag(s3_req.vaddr))))
+    get_block_addr(Cat(Mux(repairedTag, s3_repair_tag, s3_tag), get_untag(s3_req.vaddr))))
   io.error.bits.severity := Mux(s3_uec_event, SeverityLevel.UEC,
-    Mux(s3_local_ce_event, SeverityLevel.CE, SeverityLevel.NONE))
-  val s3_address_error = Mux(s3_uec_event, s3_tag_uec_event, s3_local_tag_ce)
+    Mux(corrected, SeverityLevel.CE, SeverityLevel.NONE))
+  val s3_address_error = Mux(s3_uec_event, s3_tag_uec_event, repairedTag || s3_local_tag_ce)
   io.error.bits.errorSource := Mux(s3_address_error,
     ErrorSource.addressError, ErrorSource.dataError)
 
