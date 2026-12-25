@@ -493,6 +493,10 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
 
   // s2: select data, return resp if this is a store miss
   val s2_valid = RegInit(false.B)
+  val lrsc_count = RegInit(0.U(log2Ceil(LRSCCycles).W))
+  val lrsc_valid = lrsc_count > LRSCBackOff.U && !io.invalid_resv_set
+  val lrsc_addr = Reg(UInt(PAddrBits.W))
+  val remoteReservation = RegInit(false.B)
   val s2_req = RegEnable(s1_req, s1_fire)
   val s2_vaddr_alias = RegEnable(get_alias(s1_req.vaddr), s1_fire)
   val s2_vaddr_set = RegEnable(addr_to_dcache_set(s1_req.vaddr), s1_fire)
@@ -778,10 +782,6 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
   val debug_sc_fail_addr = RegInit(0.U)
   val debug_sc_fail_cnt  = RegInit(0.U(8.W))
   val debug_sc_addr_match_fail_cnt  = RegInit(0.U(8.W))
-
-  val lrsc_count = RegInit(0.U(log2Ceil(LRSCCycles).W))
-  val lrsc_valid = lrsc_count > LRSCBackOff.U
-  val lrsc_addr = Reg(UInt())
 
   val s3_s_amoalu = RegInit(false.B)
   val s3_lr = !s3_req.probe && s3_req.isAMO && s3_req.cmd === M_XLR
