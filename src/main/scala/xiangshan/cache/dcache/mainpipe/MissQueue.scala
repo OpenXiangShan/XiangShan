@@ -28,6 +28,7 @@ import chisel3.experimental.BundleLiterals._
 import chisel3.experimental.dataview._
 import chisel3.util._
 import xscache.coupledL2.{IsKeywordKey, MemBackTypeMM, MemPageTypeNC, PCKey, VaddrKey}
+import xscache.coupledL2.ExclusiveKey
 import difftest._
 import freechips.rocketchip.tilelink._
 import xscache.common.{AliasKey, DirtyKey, PrefetchKey}
@@ -225,6 +226,7 @@ class MissReqPipeRegBundle(edge: TLEdgeOut)(implicit p: Parameters) extends DCac
       growPermissions = grow_param
     )._2
     acquire := Mux(req.full_overwrite, acquirePerm, acquireBlock)
+    acquire.user.lift(ExclusiveKey).foreach(_ := false.B)
     // resolve cache alias by L2
     acquire.user.lift(AliasKey).foreach(_ := req.vaddrAlias)
     // pass vaddr to l2
@@ -334,6 +336,7 @@ class CMOUnit(edge: TLEdgeOut)(implicit p: Parameters) extends DCacheModule
     lgSize = (log2Up(cfg.blockBytes)).U,
     opcode = req.opcode
   )._2
+  io.req_chanA.bits.user.lift(ExclusiveKey).foreach(_ := false.B)
 
   io.resp_chanD.ready := state === s_wresp
   io.wfi.wfiSafe := GatedValidRegNext(no_pending && io.wfi.wfiReq)
@@ -810,6 +813,7 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     growPermissions = grow_param
   )._2
   io.mem_acquire.bits := Mux(full_overwrite, acquirePerm, acquireBlock)
+  io.mem_acquire.bits.user.lift(ExclusiveKey).foreach(_ := false.B)
   // resolve cache alias by L2
   io.mem_acquire.bits.user.lift(AliasKey).foreach(_ := req.vaddrAlias)
   // pass vaddr to l2
