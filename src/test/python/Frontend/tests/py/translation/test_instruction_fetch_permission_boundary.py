@@ -641,13 +641,14 @@ def _mixed_permission_plan(rng, base):
         cfg = replace(
             allow, match="tor" if tor else "napot", execute=rng.choice((True, False)), locked=kind == locked_kind,
         )
-        # Entry 1 competes with the fallback on page two. Entry 0 is the TOR lower bound.
+        # Keep the TOR lower bound, competing entry and fallback in priority order.
+        first = rng.randrange(PMP_PMA_ENTRY_COUNT - 2)
         start, moved = rng.sample((target, target + _PAGE_SIZE), 2)
         span = 2 * _PAGE_SIZE if kind == "pma" or rng.getrandbits(1) else _PAGE_SIZE
         banks[kind] = [
-            _entry(kind, 0, PmpPmaConfig(), start),
-            _entry(kind, 1, cfg, target + 2 * _PAGE_SIZE if tor else start, None if tor else _PAGE_SIZE),
-            _entry(kind, 2, allow, base, span),
+            _entry(kind, first, PmpPmaConfig(), start),
+            _entry(kind, first + 1, cfg, target + 2 * _PAGE_SIZE if tor else start, None if tor else _PAGE_SIZE),
+            _entry(kind, first + 2, allow, base, span),
         ]
         address = banks[kind][0 if tor else 1]
         entry = banks[kind][1]
@@ -661,18 +662,18 @@ def _mixed_permission_plan(rng, base):
     return banks, writes
 
 
-def _cfg_word(entries):
-    return sum(encode_pmp_pma_cfg(e.config) << (8 * e.index) for e in entries)
+def _cfg_word(entries, group):
+    return sum(encode_pmp_pma_cfg(e.config) << (8 * (e.index % 8)) for e in entries if e.index // 8 == group)
 
 
 def _apply_permission_write(env, entries, field, write):
-    index = write.index
+    index = write.index - entries[0].index
     current = entries[index]
-    cfg, addr, _ = csr_addresses_for_entry(write.kind, index)
+    cfg, addr, _ = csr_addresses_for_entry(write.kind, write.index)
     if field == "cfg":
         attempted = entries.copy()
         attempted[index] = write
-        env.write_distributed_csr(cfg, _cfg_word(attempted), settle_cycles=5)
+        env.write_distributed_csr(cfg, _cfg_word(attempted, write.index // 8), settle_cycles=5)
         if not current.config.locked:
             entries[index] = replace(current, config=write.config)
     else:
@@ -683,7 +684,9 @@ def _apply_permission_write(env, entries, field, write):
             entries[index] = replace(current, addr=write.addr)
 
     prefix = f"Frontend_top.Frontend.inner_pmp.{write.kind}Mapping"
-    assert read_dut_signal(env, f"{prefix}_cfgMerged_0", required=True, wide=True) == _cfg_word(entries)
+    for group in sorted({entry.index // 8 for entry in entries}):
+        actual = read_dut_signal(env, f"{prefix}_cfgMerged_{group}", required=True, wide=True)
+        assert actual == _cfg_word(entries, group)
     for entry in entries:
         expected = encode_pmp_pma_addr(entry.addr, entry.config, size=entry.size)
         assert read_dut_signal(env, f"{prefix}_addr_{entry.index}", required=True, wide=True) == expected
@@ -741,6 +744,12 @@ def _run_mixed_permission_scenario(env, priv_imode, ordinal):
     outcome = builder._expected_page_outcome(updated, target)
     state = replace(state, scenario=updated, expected_page_outcomes=(state.expected_outcome, outcome))
     env.arm_translation_scenario(state, page_indexes=(1,))
+    pipe = "Frontend_top.Frontend.inner_icache.prefetcher."
+    wait_until(env, lambda: read_dut_signal(env, pipe + "s1_fire", required=True)
+               and read_dut_signal(env, pipe + "io_pmp_req_bits_addr", required=True, wide=True) == target,
+               description="second page prefetch permission check")
+    assert read_dut_signal(env, pipe + "io_pmp_resp_instr", required=True) == int(not outcome["ok"])
+    assert read_dut_signal(env, pipe + "io_pmp_resp_mmio", required=True) == outcome["permission"]["pma_mmio"]
     wait_until(env, lambda: env.monitor.exception_mark_count or any(
         obs.pc == target for obs in env.monitor.observations
     ), description="second page delivery or access fault")

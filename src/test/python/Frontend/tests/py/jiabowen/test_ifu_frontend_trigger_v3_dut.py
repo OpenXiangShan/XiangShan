@@ -8,6 +8,7 @@ import pytest
 
 from env.core.transactions import ProgramImage
 from env.sequences import LoadProgramSequence
+from env.support import record_scenario, scenario_rng
 from tests.py.support.dut_support import DutSignals
 from tests.py.support.uncache_scenarios import _force_redirect_to
 
@@ -314,15 +315,19 @@ def test_frontend_trigger_redirect_flush_drops_held_identity(env) -> None:
 @pytest.mark.parametrize("chain", [0, 1], ids=["debug-priority", "chain-terminal"])
 def test_frontend_trigger_adjacent_pc_slots(env, chain):
     """Check two PC comparators and their actions without assuming a timing field."""
+    base_seed, seed, rng = scenario_rng()
+    first = rng.randrange(3)
+    enable_mask = 0b11 << first
+    record_scenario(env, base_seed=base_seed, seed=seed, parameters={"first": first, "chain": chain})
     payload = _CNOP.to_bytes(2, "little") * 8192
     LoadProgramSequence(image=ProgramImage(payload=payload, base_addr=_BASE), step_cycles=0).run(env)
     env.initialize(reset_vector=_BASE, bare_mode=True, reset_cycles=20)
     env.monitor.clear()
     env.monitor.set_expected_pc(_BASE)
     _set_enable_mask(env, 0)
-    _configure_trigger(env, 0, match_type=2, tdata2=_BASE, action=0, chain=chain)
-    _configure_trigger(env, 1, match_type=0, tdata2=_TARGET, action=1)
-    _set_enable_mask(env, 0b0011)
+    _configure_trigger(env, first, match_type=2, tdata2=_BASE, action=0, chain=chain)
+    _configure_trigger(env, first + 1, match_type=0, tdata2=_TARGET, action=1)
+    _set_enable_mask(env, enable_mask)
     _redirect_to_target(env)
 
     read = _trigger_reader(env, {})
@@ -342,8 +347,14 @@ def test_frontend_trigger_adjacent_pc_slots(env, chain):
                 continue
             hit = int(pc == _TARGET)
             fire = "triggerCanFireVec" if lane == 0 else f"triggerCanFireVec_{lane}"
-            assert [read(f"triggerHitVec_{lane}_{i}", True) for i in range(2)] == [1, hit]
-            assert [read(f"{fire}_{i}", True) for i in range(2)] == [1 - chain, hit]
+            assert sum(read(f"triggerEnableVec_{i}", True) << i for i in range(4)) == enable_mask
+            # The RTL folds slot 3's hit directly into its fire signal.
+            hits = [0] * 4
+            hits[first:first + 2] = [1, hit]
+            assert [read(f"triggerHitVec_{lane}_{i}", True) for i in range(3)] == hits[:3]
+            fires = hits.copy()
+            fires[first] = 1 - chain
+            assert [read(f"{fire}_{i}", True) for i in range(4)] == fires
             expected_action = 1 if hit else (15 if chain else 0)
             assert read(f"io_toIBuffer_bits_triggered_{lane}") == expected_action
             seen.add(pc)

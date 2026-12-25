@@ -41,7 +41,9 @@ def _sfence_retranslation_complete(env) -> bool:
     active = env.translation_oracle.get_active()
     if active is None:
         return False
-    return ptw_responses_complete(active) and bool(active["observed_normal_cfvec_pages"])
+    return ptw_responses_complete(active) and set(active["selected_pages"]).issubset(
+        active["observed_normal_cfvec_pages"]
+    )
 
 
 def _all_stage_scenario(scenario_id: str) -> TranslationScenario:
@@ -260,14 +262,25 @@ def _run_sfence_retranslation(
     env.monitor.clear()
     env.monitor.set_expected_pc(scenario.va)
     env.arm_translation_scenario(state)
+    if retranslation_page_indexes is None:
+        # Hold the redirect source live while both pages complete their initial walks.
+        env.backend_model.set_can_accept(0)
+        _wait_until(
+            env,
+            lambda: ptw_responses_complete(env.translation_oracle.get_active()),
+            description=f"{scenario.scenario_id} initial PTW responses",
+        )
+        env.backend_model.set_can_accept(1)
     _wait_until(
         env,
         lambda: any(int(observation.pc) == scenario.va for observation in env.monitor.observations)
+        and any(entry["inst_pc"] == scenario.va for entry in env.backend_model.live_ftq_identities())
         and int(env.ptw_agent.get_stats()["resp_count"]) > 0,
         description=f"{scenario.scenario_id} live refill",
     )
 
     prepared_sfence = env.prepare_sfence(**sfence_fields)
+    assert env.translation_epoch == state.translation_epoch + 1
     retranslated = replace(state, translation_epoch=env.translation_epoch)
     env.monitor.clear()
     env.monitor.set_expected_pc(scenario.va)

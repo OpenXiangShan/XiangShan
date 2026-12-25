@@ -282,6 +282,16 @@ def test_sfence_scope_after_refill(
     ident,
     retranslation_page_indexes,
 ) -> None:
+    if not rs2:
+        label = "sfence-selected-asid-scope"
+        base_seed, seed, rng = scenario_rng(label)
+        rs1 = rng.getrandbits(1)
+        if rs1:
+            scenario_id = "translation-sfence-all-address-single-id"
+            retranslation_page_indexes = None
+        record_scenario(env, label, base_seed=base_seed, seed=seed, parameters={
+            "rs1": rs1, "rs2": rs2, "asid": ident, "scenario_id": scenario_id,
+        })
     return _run_sfence_scope_after_refill(
         env,
         scenario_id=scenario_id,

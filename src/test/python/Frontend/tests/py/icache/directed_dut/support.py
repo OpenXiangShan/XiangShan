@@ -335,10 +335,12 @@ def clear_soft_prefetch(env) -> None:
             address.value = 0
 
 
-def set_soft_prefetch(env, addresses: Iterable[int]) -> None:
-    """Present up to three soft-prefetch inputs without advancing the DUT."""
+def set_soft_prefetch(env, addresses: Iterable[int | None]) -> None:
+    """Present up to three soft-prefetch inputs, leaving None ports idle."""
     clear_soft_prefetch(env)
     for slot, address in enumerate(tuple(addresses)[:3]):
+        if address is None:
+            continue
         valid = getattr(env.dut, f"io_softPrefetch_{slot}_valid", None)
         value = getattr(env.dut, f"io_softPrefetch_{slot}_bits_vaddr", None)
         assert valid is not None and value is not None, {
@@ -348,7 +350,7 @@ def set_soft_prefetch(env, addresses: Iterable[int]) -> None:
         value.value = int(address)
 
 
-def drive_soft_prefetch(env, addresses: Iterable[int]) -> None:
+def drive_soft_prefetch(env, addresses: Iterable[int | None]) -> None:
     """Present soft-prefetch inputs for one cycle and then clear them."""
     set_soft_prefetch(env, addresses)
     env.step(1)
