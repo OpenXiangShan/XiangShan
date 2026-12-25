@@ -925,7 +925,7 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
 
   io.occupy_way := req.occupy_way
 
-  io.refill_info.valid := req_valid && w_grantlast
+  io.refill_info.valid := req_valid && !offload && w_grantlast
   io.refill_info.bits.store_data := refill_and_store_data.asUInt
   io.refill_info.bits.store_mask := ~0.U(blockBytes.W)
   io.refill_info.bits.miss_param := grant_param
@@ -938,7 +938,7 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     0.U
   )
 
-  io.refill_train.valid := req_valid && w_grantlast
+  io.refill_train.valid := req_valid && !offload && w_grantlast
   io.refill_train.bits.pc := req.pc
   io.refill_train.bits.paddr := req.addr
   io.refill_train.bits.vaddr := req.vaddr
@@ -957,7 +957,7 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
 
   val w_grantfirst_forward_info = Mux(isKeyword, w_grantlast, w_grantfirst)
   val w_grantlast_forward_info = Mux(isKeyword, w_grantfirst, w_grantlast)
-  io.forwardInfo.inflight := req_valid
+  io.forwardInfo.inflight := req_valid && !offload
   io.forwardInfo.paddr := req.addr
   io.forwardInfo.raw_data := refill_and_store_data
   io.forwardInfo.isFromStore := req.isFromStore
