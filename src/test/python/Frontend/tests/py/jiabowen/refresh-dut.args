@@ -1,0 +1,7 @@
+-x
+--frontend-dut-only
+src/test/python/Frontend/tests/py/jiabowen/test_ifu_reset_state_v3_dut.py::test_ifu_reset_release_clears_pipeline_and_half_state
+src/test/python/Frontend/tests/py/jiabowen/test_functional_coverage_baremode.py::test_baremode_seq_icache_basic_pilot
+src/test/python/Frontend/tests/py/jiabowen/test_two_fetch_directed_flow_dut.py::test_two_fetch_ibuffer_backpressure_holds_full_payload_until_single_fire
+src/test/python/Frontend/tests/py/jiabowen/test_ifu_predchecker_v3_dut.py::test_fe_ifu_predchecker_false_taken
+src/test/python/Frontend/tests/py/jiabowen/test_ifu_owner_path_transition_v3_dut.py::test_ifu_owner_sequential_cacheable_nc_mmio_transitions

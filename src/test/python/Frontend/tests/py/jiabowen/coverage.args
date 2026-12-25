@@ -1,0 +1,4 @@
+--frontend-dut-only
+-m
+(funcov_bins or funcov_tps) and not funcov_closure_pending and not skip
+src/test/python/Frontend/tests/py/jiabowen
