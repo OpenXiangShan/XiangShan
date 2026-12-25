@@ -47,6 +47,9 @@ class VirtualLoadQueue(implicit p: Parameters) extends XSModule
     val ldin        = Vec(LoadPipelineWidth, Flipped(DecoupledIO(new LqWriteBundle)))
     // to LoadQueueReplay and LoadQueueRAR
     val ldWbPtr     = Output(new LqPtr)
+    // to LoadQueueReplay
+    val replayOldestPtr = Output(new LqPtr)
+    val scanHold        = Input(Bool())
     // global
     val lqFull      = Output(Bool())
     val lqEmpty     = Output(Bool())
@@ -163,6 +166,39 @@ class VirtualLoadQueue(implicit p: Parameters) extends XSModule
 
   io.lqDeqRobIdx := robIdx(deqPtr.value)
   io.lqDeqUopIdx := uopIdx(deqPtr.value)
+
+  // Poll consecutive flows of a stalled ROB head after a timeout.
+  val StallTimeoutWidth = 12
+  val stallCounter = RegInit(0.U(StallTimeoutWidth.W))
+  val robHeadChanged = io.robHeadPtr =/= robHeadPtr
+  val lqHeadValid = allocated(deqPtr.value) && !robHeadPtr.needFlush(io.redirect)
+  val lqHeadMatchesRob = robIdx(deqPtr.value) === io.robHeadPtr
+  val robHeadStalled = !robHeadChanged && lqHeadValid && lqHeadMatchesRob
+
+  when (!robHeadStalled) {
+    stallCounter := 0.U
+  }.elsewhen (!stallCounter.andR) {
+    stallCounter := stallCounter + 1.U
+  }
+  val scanTimeout = stallCounter.andR
+
+  val scanPtr = RegInit(0.U.asTypeOf(new LqPtr))
+  val scanPtrNext = scanPtr + 1.U
+  val scanAtTail = scanPtrNext === enqPtrExt(0)
+  val scanNextValid = !scanAtTail && allocated(scanPtrNext.value) &&
+    robIdx(scanPtrNext.value) === io.robHeadPtr
+
+  when (deqPtrUpdateEna || !scanTimeout || !robHeadStalled) {
+    scanPtr := deqPtrNext
+  }.elsewhen (io.scanHold) {
+    // Hold an exact schedulable match until LRQ marks it scheduled; no fire wait is needed.
+    scanPtr := scanPtr
+  }.elsewhen (!scanNextValid) {
+    scanPtr := deqPtr
+  }.otherwise {
+    scanPtr := scanPtrNext
+  }
+  io.replayOldestPtr := scanPtr
 
   /**
    * Enqueue at dispatch

@@ -203,6 +203,8 @@ class LoadQueueReplay(implicit p: Parameters) extends XSModule
     val sqEmpty = Input(Bool())
     val lqFull  = Output(Bool())
     val ldWbPtr = Input(new LqPtr)
+    val replayOldestPtr = Input(new LqPtr)
+    val scanHold = Output(Bool())
     val robDeqPtr = Input(new RobPtr)
     val rarFull = Input(Bool())
     val rawFull = Input(Bool())
@@ -451,13 +453,17 @@ class LoadQueueReplay(implicit p: Parameters) extends XSModule
    ******************************************************************************************************
    */
   val OldestSelectStride = 4
-  val oldestPtrExt = (0 until OldestSelectStride).map(i => io.ldWbPtr + i.U)
+  val oldestPtrExt = (0 until OldestSelectStride).map(i => io.replayOldestPtr + i.U)
   val s0_oldestMatchMaskVec = (0 until LoadQueueReplaySize).map(i => (0 until OldestSelectStride).map(j => s0_loadNormalReplaySelMask(i) && uop(i).lqIdx === oldestPtrExt(j)))
   val s0_remOldsetMatchMaskVec = (0 until LoadPipelineWidth).map(rem => getRemSeq(s0_oldestMatchMaskVec.map(_.take(1)))(rem))
   val s0_remOlderMatchMaskVec = (0 until LoadPipelineWidth).map(rem => getRemSeq(s0_oldestMatchMaskVec.map(_.drop(1)))(rem))
+  val s0_remOldestMatchVec = VecInit((0 until LoadPipelineWidth).map(rem =>
+    ParallelORR(s0_remOldsetMatchMaskVec(rem).map(_(0)))
+  )).asUInt
+  io.scanHold := ParallelORR(s0_remOldestMatchVec)
   val s0_remOldestSelVec = VecInit(Seq.tabulate(LoadPipelineWidth)(rem => {
     VecInit((0 until LoadQueueReplaySize / LoadPipelineWidth).map(i => {
-      Mux(ParallelORR(s0_remOldsetMatchMaskVec(rem).map(_(0))), s0_remOldsetMatchMaskVec(rem)(i)(0), s0_remOlderMatchMaskVec(rem)(i).reduce(_|_))
+      Mux(s0_remOldestMatchVec(rem), s0_remOldsetMatchMaskVec(rem)(i)(0), s0_remOlderMatchMaskVec(rem)(i).reduce(_|_))
     })).asUInt
   }))
   val s0_remOldestHintSelVec = s0_remOldestSelVec.zip(s0_remLoadHintSelMask).map {
