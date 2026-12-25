@@ -739,6 +739,8 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
     }
   }))(s3_req.word_idx)
   val s3_amo_resp_data = s3_data_quad_word
+  val s3_cas = !s3_req.probe && s3_req.isAMO && isAMOCAS(s3_req.cmd)
+  val s3_cas_fail = s3_cas && (FillInterleaved(8, s3_req.amo_mask) & (s3_req.amo_cmp ^ s3_amo_resp_data)) =/= 0.U
   val s3_data_line = Cat((0 until DCacheBanks).reverse.map(i => s3_data(i)))
 
   val s3_refill_latency = RegEnable(s2_refill_latency, s2_fire_to_s3)
@@ -760,9 +762,10 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
   val s3_probe_ecc_retry = s3_req.probe &&
     (s3_tag_ce_recovery && s3_tag_evict_blocked || s3_data_ce_recovery && !io.data_evict.ready)
   val s3_amo_uec = s3_valid && s3_req.isAMO && !s3_req.probe && !s3_req.miss &&
-    (s3_data_uncorrectable.orR || s3_tag_uec)
+    (s3_data_uncorrectable.orR || s3_tag_uec || s3_flag_error_wb.asUInt.orR)
   val store_update_meta = s3_req.isStore && !s3_req.probe && s3_hit_coh =/= s3_new_hit_coh
-  val amo_update_meta = s3_req.isAMO && !s3_req.probe && s3_hit_coh =/= s3_new_hit_coh && !s3_sc_fail
+  val amo_update_meta = s3_req.isAMO && !s3_req.probe && s3_hit_coh =/= s3_new_hit_coh &&
+    !s3_sc_fail && !s3_cas_fail
   val amo_wait_amoalu = s3_req.isAMO && s3_req.cmd =/= M_XLR && s3_req.cmd =/= M_XSC && !isAMOCAS(s3_req.cmd)
   val update_meta = (miss_update_meta || probe_update_meta || store_update_meta || amo_update_meta) &&
     !s3_req.replace && !s3_amo_uec && !s3_terminal_tag_uec
@@ -801,6 +804,7 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
   // Flag/L2 errors are already reported by L2 and remain local correctness bits.
   val s3_error_beu = s3_tag_uec_event || s3_data_uec_event
   val s3_error_wb = RegEnable(s2_error, 0.U.asTypeOf(s2_error), s2_fire_to_s3) || s3_data_error_wb
+  val atomicError = Mux(s3_req.miss && s3_need_replacement, s3_l2_error_wb.asUInt.orR, s3_error_wb)
   // Tag UEC uses the best-effort request address. Data UEC belongs to the
   // selected resident line, which may be a refill victim.
   val s3_error_paddr_beu = RegEnable(Mux(s2_tag_uec,
@@ -814,12 +818,11 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
   val s3_s_amoalu = RegInit(false.B)
   val s3_lr = !s3_req.probe && s3_req.isAMO && s3_req.cmd === M_XLR
   val s3_sc = !s3_req.probe && s3_req.isAMO && s3_req.cmd === M_XSC
-  val s3_cas = !s3_req.probe && s3_req.isAMO && isAMOCAS(s3_req.cmd)
   val s3_lrsc_addr_match = lrsc_valid && lrsc_addr === get_block_addr(s3_req.addr)
   val debug_s3_sc_fail_addr_match = s3_sc && lrsc_addr === get_block_addr(s3_req.addr) && !lrsc_valid
 
-  s3_sc_fail  := s3_sc && (!s3_lrsc_addr_match || !s3_hit)
-  val s3_cas_fail = s3_cas && (FillInterleaved(8, s3_req.amo_mask) & (s3_req.amo_cmp ^ s3_amo_resp_data)) =/= 0.U
+  val scWritePermission = Mux(s3_req.miss, s3_miss_param === toT, s3_hit)
+  s3_sc_fail := s3_sc && (!s3_lrsc_addr_match || !scWritePermission || atomicError)
 
   val s3_can_do_amo = ((s3_req.miss && !s3_req.probe && s3_req.isAMO) || s3_amo_hit) && !s3_amo_uec
   val s3_can_do_amo_write = s3_can_do_amo && isWrite(s3_req.cmd) && !s3_sc_fail && !s3_cas_fail
