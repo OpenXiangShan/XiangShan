@@ -32,7 +32,7 @@ class bitmapReqBundle(implicit p: Parameters) extends XSBundle with HasPtwConst 
     val bmppn = UInt(ppnLen.W)
     val id = UInt(log2Up(l2tlbParams.llptwsize+2).W)
     val vpn = UInt(vpnLen.W)
-    val level = UInt(log2Up(Level).W)
+    val level = UInt(log2Up(Level + 1).W)
     val way_info = UInt(l2tlbParams.l0nWays.W)
     val hptw_bypassed = Bool()
     val s2xlate = UInt(2.W)
@@ -64,7 +64,7 @@ class bitmapEntry(implicit p: Parameters) extends XSBundle with HasPtwConst {
   val cf = Bool()
   val hit = Bool()
   val cfs = Vec(tlbcontiguous,Bool())
-  val level = UInt(log2Up(Level).W)
+  val level = UInt(log2Up(Level + 1).W)
   val way_info = UInt(l2tlbParams.l0nWays.W)
   val hptw_bypassed = Bool()
   val n = Bool() // Napot

@@ -39,7 +39,7 @@ import utility.mbist.MbistPipeline
 class PageCachePerPespBundle(implicit p: Parameters) extends PtwBundle {
   val hit = Bool()
   val pre = Bool()
-  val ppn = UInt(gvpnLen.W)
+  val ppn = UInt(ptwPPNLen.W)
   val pbmt = UInt(ptePbmtLen.W)
   val perm = new PtePermBundle()
   val n = UInt(pteNLen.W)
@@ -75,7 +75,7 @@ class PageCacheMergePespBundle(implicit p: Parameters) extends PtwBundle {
   assert(tlbcontiguous == 8, "Only support tlbcontiguous = 8!")
   val hit = Bool()
   val pre = Bool()
-  val ppn = Vec(tlbcontiguous, UInt(gvpnLen.W))
+  val ppn = Vec(tlbcontiguous, UInt(ptwPPNLen.W))
   val pbmt = Vec(tlbcontiguous, UInt(ptePbmtLen.W))
   val perm = Vec(tlbcontiguous, new PtePermBundle())
   val ecc = Bool()
@@ -138,7 +138,7 @@ class PtwCacheIO()(implicit p: Parameters) extends MMUIOBaseBundle with HasPtwCo
       val l3Hit = if (EnableSv48) Some(Bool()) else None
       val l2Hit = Bool()
       val l1Hit = Bool()
-      val ppn = UInt(gvpnLen.W)
+      val ppn = UInt(ptwPPNLen.W)
       val stage1Hit = Bool() // find stage 1 pte in cache, but need to search stage 2 pte in cache at PTW
       val bitmapCheck = Option.when(HasBitmapCheck)(new Bundle {
         val jmp_bitmap_check = Bool() // find pte in l0 or sp, but need bitmap check
@@ -147,7 +147,7 @@ class PtwCacheIO()(implicit p: Parameters) extends MMUIOBaseBundle with HasPtwCo
         val pte = UInt(XLEN.W) // Page Table Entry
         val ptes = Vec(tlbcontiguous, UInt(XLEN.W)) // Page Table Entry Vector
         val cfs = Vec(tlbcontiguous, Bool()) // Bitmap Check Failed Vector
-        val SPlevel = UInt(log2Up(Level).W)
+        val SPlevel = UInt(log2Up(Level + 1).W)
       })
     }
     val stage1 = new PtwMergeResp()
@@ -167,7 +167,7 @@ class PtwCacheIO()(implicit p: Parameters) extends MMUIOBaseBundle with HasPtwCo
         val ptes = Vec(tlbcontiguous, UInt(XLEN.W)) // Page Table Entry Vector
         val cfs = Vec(tlbcontiguous, Bool()) // Bitmap Check Failed Vector
         val fromSP = Bool()
-        val SPlevel = UInt(log2Up(Level).W)
+        val SPlevel = UInt(log2Up(Level + 1).W)
       })
     }
   })
@@ -205,7 +205,18 @@ class PtwCache()(implicit p: Parameters) extends XSModule with HasPtwConst with 
   val io = IO(new PtwCacheIO)
   val ecc = Code.fromString(l2tlbParams.ecc)
   val l1EntryType = new PTWEntriesWithEcc(ecc, num = PtwL1SectorSize, tagLen = PtwL1TagLen, level = 1, hasPerm = false, ReservedBits = l2tlbParams.l1ReservedBits)
-  val l0EntryType = new PTWEntriesWithEcc(ecc, num = PtwL0SectorSize, tagLen = PtwL0TagLen, level = 0, hasPerm = true, ReservedBits = l2tlbParams.l0ReservedBits)
+  // Sv39 needs one extra bit to keep the wider PPN entry divisible by the L0 data split.
+  private val l0EntryReservedBits = l2tlbParams.l0ReservedBits + (if (EnableSv48) 0 else 1)
+  val l0EntryType = new PTWEntriesWithEcc(
+    ecc,
+    num = PtwL0SectorSize,
+    tagLen = PtwL0TagLen,
+    level = 0,
+    hasPerm = true,
+    ReservedBits = l0EntryReservedBits
+  )
+  private val l0DataSplit = 8
+  require(l0EntryType.getWidth % l0DataSplit == 0, "PTW L0 payload must be divisible by data split")
 
   // use two additional regs to record corresponding cache entry whether via bitmap check
   // 32（l0nSets）* 8 (l0nWays) * 8 (tlbcontiguous)
@@ -307,7 +318,7 @@ class PtwCache()(implicit p: Parameters) extends XSModule with HasPtwConst with 
     set = l2tlbParams.l0nSets,
     way = l2tlbParams.l0nWays,
     waySplit = 2,
-    dataSplit = 8,
+    dataSplit = l0DataSplit,
     singlePort = sramSinglePort,
     readMCP2 = false,
     hasMbist = hasMbist,
@@ -384,7 +395,7 @@ class PtwCache()(implicit p: Parameters) extends XSModule with HasPtwConst with 
 
   // l3
   val l3Hit = if(EnableSv48) Some(Wire(Bool())) else None
-  val l3HitPPN = if(EnableSv48) Some(Wire(UInt(gvpnLen.W))) else None
+  val l3HitPPN = if(EnableSv48) Some(Wire(UInt(ptwPPNLen.W))) else None
   val l3HitPbmt = if(EnableSv48) Some(Wire(UInt(ptePbmtLen.W))) else None
   val l3Pre = if(EnableSv48) Some(Wire(Bool())) else None
   val ptwl3replace = if(EnableSv48) Some(ReplacementPolicy.fromString(l2tlbParams.l3Replacer, l2tlbParams.l3Size)) else None
@@ -606,7 +617,16 @@ class PtwCache()(implicit p: Parameters) extends XSModule with HasPtwConst with 
   if (HasBitmapCheck) {
     for (i <- 0 until tlbcontiguous) {
       // in l0 "n" is always false
-      l0Ptes(i) := Cat(0.U(pteNLen.W), l0HitData.pbmts(i).asUInt, 0.U(pteResLen.W), 0.U((ppnHignLen+ppnLen-gvpnLen).W), l0HitPPN(i), 0.U(pteRswLen.W),l0HitPerm(i).asUInt,l0SectorValid(i).asUInt)
+      l0Ptes(i) := Cat(
+        0.U(pteNLen.W),
+        l0HitData.pbmts(i).asUInt,
+        0.U(pteResLen.W),
+        0.U((ptePPNLen - ptwPPNLen).W),
+        l0HitPPN(i),
+        0.U(pteRswLen.W),
+        l0HitPerm(i).asUInt,
+        l0SectorValid(i).asUInt
+      )
       l0cfs(i) := !l0BitmapCheckResult(i)
     }
 
@@ -683,7 +703,17 @@ class PtwCache()(implicit p: Parameters) extends XSModule with HasPtwConst with 
   }
   val spHitPerm = spHitData.perm.getOrElse(0.U.asTypeOf(new PtePermBundle))
   val spHitLevel = spHitData.level.getOrElse(0.U)
-  val spPte = Cat(spHitData.n.getOrElse(0.U), spHitData.pbmt.asUInt, 0.U(pteResLen.W), 0.U((ppnHignLen+ppnLen-gvpnLen).W) ,spHitData.ppn, 0.U(pteRswLen.W), spHitPerm.asUInt,spHitData.v.asUInt) // Super-page Page Table Entry
+  // Super-page Page Table Entry
+  val spPte = Cat(
+    spHitData.n.getOrElse(0.U),
+    spHitData.pbmt.asUInt,
+    0.U(pteResLen.W),
+    0.U((ptePPNLen - ptwPPNLen).W),
+    spHitData.ppn,
+    0.U(pteRswLen.W),
+    spHitPerm.asUInt,
+    spHitData.v.asUInt
+  )
 
   val check_res = Wire(new PageCacheRespBundle)
   check_res.l3.map(_.apply(l3Hit.get, l3Pre.get, l3HitPPN.get, l3HitPbmt.get))
@@ -791,11 +821,11 @@ class PtwCache()(implicit p: Parameters) extends XSModule with HasPtwConst with 
   io.resp.bits.stage1.entry.map(_.prefetch := from_pre(stageResp.bits.req_info.source))
   for (i <- 0 until tlbcontiguous) {
     if (EnableSv48) {
-      io.resp.bits.stage1.entry(i).ppn := Mux(resp_res.l0.hit, resp_res.l0.ppn(i)(gvpnLen - 1, sectortlbwidth),
-        Mux(resp_res.sp.hit, resp_res.sp.ppn(gvpnLen - 1, sectortlbwidth),
-          Mux(resp_res.l1.hit, resp_res.l1.ppn(gvpnLen - 1, sectortlbwidth),
-            Mux(resp_res.l2.hit, resp_res.l2.ppn(gvpnLen - 1, sectortlbwidth),
-              resp_res.l3.get.ppn(gvpnLen - 1, sectortlbwidth)))))
+      io.resp.bits.stage1.entry(i).ppn := Mux(resp_res.l0.hit, resp_res.l0.ppn(i)(ptwPPNLen - 1, sectortlbwidth),
+        Mux(resp_res.sp.hit, resp_res.sp.ppn(ptwPPNLen - 1, sectortlbwidth),
+          Mux(resp_res.l1.hit, resp_res.l1.ppn(ptwPPNLen - 1, sectortlbwidth),
+            Mux(resp_res.l2.hit, resp_res.l2.ppn(ptwPPNLen - 1, sectortlbwidth),
+              resp_res.l3.get.ppn(ptwPPNLen - 1, sectortlbwidth)))))
       io.resp.bits.stage1.entry(i).ppn_low := Mux(resp_res.l0.hit, resp_res.l0.ppn(i)(sectortlbwidth - 1, 0),
         Mux(resp_res.sp.hit, resp_res.sp.ppn(sectortlbwidth - 1, 0),
           Mux(resp_res.l1.hit, resp_res.l1.ppn(sectortlbwidth - 1, 0),
@@ -807,10 +837,10 @@ class PtwCache()(implicit p: Parameters) extends XSModule with HasPtwConst with 
             Mux(resp_res.l2.hit, resp_res.l2.v,
               resp_res.l3.get.v))))
     } else {
-      io.resp.bits.stage1.entry(i).ppn := Mux(resp_res.l0.hit, resp_res.l0.ppn(i)(gvpnLen - 1, sectortlbwidth),
-        Mux(resp_res.sp.hit, resp_res.sp.ppn(gvpnLen - 1, sectortlbwidth),
-          Mux(resp_res.l1.hit, resp_res.l1.ppn(gvpnLen - 1, sectortlbwidth),
-            resp_res.l2.ppn(gvpnLen - 1, sectortlbwidth))))
+      io.resp.bits.stage1.entry(i).ppn := Mux(resp_res.l0.hit, resp_res.l0.ppn(i)(ptwPPNLen - 1, sectortlbwidth),
+        Mux(resp_res.sp.hit, resp_res.sp.ppn(ptwPPNLen - 1, sectortlbwidth),
+          Mux(resp_res.l1.hit, resp_res.l1.ppn(ptwPPNLen - 1, sectortlbwidth),
+            resp_res.l2.ppn(ptwPPNLen - 1, sectortlbwidth))))
       io.resp.bits.stage1.entry(i).ppn_low := Mux(resp_res.l0.hit, resp_res.l0.ppn(i)(sectortlbwidth - 1, 0),
         Mux(resp_res.sp.hit, resp_res.sp.ppn(sectortlbwidth - 1, 0),
           Mux(resp_res.l1.hit, resp_res.l1.ppn(sectortlbwidth - 1, 0),
