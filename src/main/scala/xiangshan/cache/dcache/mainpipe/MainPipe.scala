@@ -1145,12 +1145,11 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
   atomic_hit_resp.data := Mux(s3_sc, s3_sc_fail.asUInt, s3_amo_resp_data)
   atomic_hit_resp.miss := false.B
   atomic_hit_resp.miss_id := s3_req.miss_id
-  atomic_hit_resp.error := Mux(s3_req.miss && s3_need_replacement,
-    s3_l2_error_wb.asUInt.orR, s3_error_wb)
-  atomic_hit_resp.tl_error := s3_l2_error_wb
+  atomic_hit_resp.error := atomicError
+  atomic_hit_resp.tl_error := Mux(s3_req.miss, s3_l2_error_wb, s3_flag_error_wb)
   atomic_hit_resp.replay := false.B
   atomic_hit_resp.ack_miss_queue := s3_req.miss
-  atomic_hit_resp.id := lrsc_valid
+  atomic_hit_resp.id := localScDone && !s3_sc_fail
   val s3_atomic_replay = s3_ecc_replay && s3_req.isAMO
   val atomic_replay_resp = Wire(new MainPipeResp)
   atomic_replay_resp.offloaded := false.B
