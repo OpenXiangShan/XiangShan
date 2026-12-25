@@ -20,6 +20,7 @@ import chisel3._
 import chisel3.experimental.ExtModule
 import chisel3.util._
 import xscache.coupledL2.{IsKeywordKey, IsKeywordField, MemBackTypeMMField, MemPageTypeNCField, PCField, VaddrField}
+import xscache.coupledL2.{ExclusiveField, ScHwErrorKey, ScSuccessKey}
 import freechips.rocketchip.diplomacy._
 import freechips.rocketchip.tilelink._
 import freechips.rocketchip.util.BundleFieldBase
@@ -990,6 +991,11 @@ class MissReadyGen(val n: Int)(implicit p: Parameters) extends XSModule {
 class DCache()(implicit p: Parameters) extends LazyModule with HasDCacheParameters {
   override def shouldBeInlined: Boolean = false
 
+  val offloadCaps = AtomicOffloadCaps(
+    amo = coreParams.L2CacheParamsOpt.exists(_.enableAtomicOffload),
+    lrsc = coreParams.L2CacheParamsOpt.exists(_.enableExclusive)
+  )
+
   val specFabricSource = Option.when(cfg.enMissTrack)(
     BundleBridgeSource(() => new SpecMissFabricIO)
   )
@@ -1001,7 +1007,8 @@ class DCache()(implicit p: Parameters) extends LazyModule with HasDCacheParamete
     MemBackTypeMMField(),
     MemPageTypeNCField()
   //  IsKeywordField()
-  ) ++ l2ClientPcBitsOpt.map(PCField(_)).toSeq ++ cacheParams.aliasBitsOpt.map(AliasField)
+  ) ++ l2ClientPcBitsOpt.map(PCField(_)).toSeq ++ cacheParams.aliasBitsOpt.map(AliasField) ++
+    Option.when(offloadCaps.enabled)(ExclusiveField())
   val echoFields: Seq[BundleFieldBase] = Seq(
     IsKeywordField()
   )
@@ -1027,6 +1034,7 @@ class DCache()(implicit p: Parameters) extends LazyModule with HasDCacheParamete
         supportsProbe = TransferSizes(cfg.blockBytes)
       )),
       requestFields = reqFields,
+      responseKeys = if (offloadCaps.lrsc) Seq(ScSuccessKey, ScHwErrorKey) else Nil,
       echoFields = echoFields
     )))
   }
