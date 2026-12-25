@@ -451,6 +451,7 @@ class ScenarioCoordinator:
         timing_plan: TimingPlan,
         program_map: dict[str, Any],
         maximum_timeline_events: int = 20000,
+        compact_ftq_writes: bool = False,
     ) -> None:
         timing_plan.validate()
         if not scenario_id.strip():
@@ -481,6 +482,10 @@ class ScenarioCoordinator:
         self._event_cycles: dict[str, list[int]] = defaultdict(list)
         self._timeline: list[dict[str, Any]] = []
         self._dropped_timeline_events = 0
+        self._compact_ftq_writes = compact_ftq_writes
+        self._pending_ftq_writes: dict[int, tuple[int, int, dict[str, Any]]] = {}
+        self._ftq_start_writes: list[tuple[int, int, dict[str, Any]]] = []
+        self._awaiting_ftq_end: set[int] = set()
         self._actions: list[dict[str, Any]] = []
         self._observations: list[dict[str, Any]] = []
         self._realized_counts: Counter[str] = Counter()
@@ -548,10 +553,39 @@ class ScenarioCoordinator:
         )
 
     def _append_timeline(self, item: dict[str, Any]) -> None:
-        if len(self._timeline) < self.maximum_timeline_events:
+        if self._compact_ftq_writes and item["type"] == "audit.native_ftq_write":
+            slot = item["payload"]["ftq_idx_raw"]
+            if slot not in self._awaiting_ftq_end:
+                # Only the last write before an exception can start its FTQ generation.
+                self._pending_ftq_writes[slot] = (
+                    len(self._timeline), self._event_counts[item["type"]], item,
+                )
+                return
+            # Keep the first overwrite as the exclusive end of the commit check.
+            # It also serves as the next generation's start if another fault follows.
+            self._awaiting_ftq_end.remove(slot)
+        elif self._compact_ftq_writes and item["type"] == "audit.native_cfvec_exception":
+            slot = item["payload"]["ftq_value"]
+            start = self._pending_ftq_writes.pop(slot, None)
+            if start is not None:
+                if len(self._timeline) + len(self._ftq_start_writes) < self.maximum_timeline_events:
+                    self._ftq_start_writes.append(start)
+                else:
+                    self._dropped_timeline_events += 1
+            self._awaiting_ftq_end.add(slot)
+
+        if len(self._timeline) + len(self._ftq_start_writes) < self.maximum_timeline_events:
             self._timeline.append(item)
         else:
             self._dropped_timeline_events += 1
+
+    def _timeline_records(self) -> list[dict[str, Any]]:
+        # Restore original observation order even for same-cycle events and
+        # exceptions that reference FTQ slots in reverse write order.
+        records = self._timeline.copy()
+        for position, _, write in sorted(self._ftq_start_writes, reverse=True):
+            records.insert(position, write)
+        return records
 
     def _observe_realized(self, event: str, cycle: int, *, details: dict[str, Any] | None = None) -> None:
         self._realized_counts[event] += 1
@@ -1479,13 +1513,14 @@ class ScenarioCoordinator:
                 "runtime_probe_policy": "getter-alias and __Vtogcov__ probes require raw FST confirmation",
             },
             "relative_event_observations": self._relation_summary(),
-            "timeline": self._timeline,
+            "timeline": self._timeline_records(),
             "maximum_timeline_events": self.maximum_timeline_events,
             "dropped_timeline_events": self._dropped_timeline_events,
             "details": dict(details or {}),
             "evidence_policy": {
                 "program_events": "NEMU committed trace",
                 "timing_events": "DUT-facing top-level handshakes and inputs",
+                "native_ftq_writes": "exception_generation_boundaries" if self._compact_ftq_writes else "all",
                 "internal_dut_force": False,
                 "configured_intent_is_not_realization": True,
             },

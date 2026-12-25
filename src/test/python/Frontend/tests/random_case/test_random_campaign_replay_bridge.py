@@ -7,7 +7,20 @@ import pytest
 
 from . import run_random_campaign as campaign_runner
 from .scenario_contract import ScenarioSpec
-from .test_random_bin_trace_dut import _timeline_event_limit
+from .test_random_bin_trace_dut import _compact_ftq_writes, _timeline_event_limit
+
+
+def test_only_nightly_compacts_ftq_writes_unless_debugging(monkeypatch):
+    monkeypatch.delenv("TB_RANDOM_FULL_TIMELINE", raising=False)
+    monkeypatch.setenv("TB_RANDOM_CAMPAIGN_MODE", "dut")
+    assert not _compact_ftq_writes()
+    monkeypatch.setenv("TB_RANDOM_CAMPAIGN_MODE", "nightly")
+    assert _compact_ftq_writes()
+    monkeypatch.setenv("TB_RANDOM_FULL_TIMELINE", "1")
+    assert not _compact_ftq_writes()
+    monkeypatch.setenv("TB_RANDOM_FULL_TIMELINE", "2")
+    with pytest.raises(AssertionError, match="must be 0 or 1"):
+        _compact_ftq_writes()
 
 
 def test_timeline_event_limit_scales_with_trace_and_allows_override(

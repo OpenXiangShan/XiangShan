@@ -45,6 +45,13 @@ def _trace_cycle_limit() -> int:
     return value
 
 
+def _compact_ftq_writes() -> bool:
+    full = os.getenv("TB_RANDOM_FULL_TIMELINE", "0")
+    if full not in {"0", "1"}:
+        raise AssertionError("TB_RANDOM_FULL_TIMELINE must be 0 or 1")
+    return os.getenv("TB_RANDOM_CAMPAIGN_MODE") == "nightly" and full == "0"
+
+
 def _timeline_event_limit(trace_entries: int) -> int:
     configured = _parse_int(os.getenv("TB_RANDOM_MAX_TIMELINE_EVENTS", "0"))
     if configured < 0:
@@ -124,6 +131,7 @@ def test_random_bin_trace(env, frontend_init_config):
         timing_plan=timing_plan,
         program_map=program_map,
         maximum_timeline_events=_timeline_event_limit(len(golden_trace_entries)),
+        compact_ftq_writes=_compact_ftq_writes(),
     )
     native_pin = None
     if os.getenv("TB_RANDOM_CAMPAIGN_MODE") != "nightly":

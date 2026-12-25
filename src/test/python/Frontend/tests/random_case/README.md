@@ -47,6 +47,12 @@ HIT. Missing or inconsistent evidence remains ineligible.
 The nightly suite uses `--mode nightly` for local DUT replay. It checks the
 NEMU trace, ProgramMap, DUT timeline and required events, and collects RTL
 coverage. It runs without a coord contract and makes no native HIT claims.
+Nightly counts all native FTQ writes but records only the last write to the
+faulting slot at or before each CFVec exception and its first subsequent
+overwrite. These bound the commit interval checked by the translation audit.
+Other event types and online checks are unchanged. For full debug recording,
+set `TB_RANDOM_FULL_TIMELINE=1` and size `TB_RANDOM_MAX_TIMELINE_EVENTS`
+for the replay. Overflow still invalidates the timeline in either mode.
 
 `--mode dut` also verifies the published runtime contract and its SHA256.
 Individual cases qualify on execution, configuration, ProgramMap and timeline
