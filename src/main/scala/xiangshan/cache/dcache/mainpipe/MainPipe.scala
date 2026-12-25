@@ -1095,7 +1095,9 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
   miss_req.amo_cmp  := s2_req.amo_cmp
   miss_req.req_coh := s2_hit_coh
   miss_req.id := s2_req.id
-  miss_req.cancel := s2_grow_perm_fail
+  val olderRelease = s3_valid && need_wb && (s3_req.miss || s3_req.replace || s3_req.local_evict) &&
+    get_block(Cat(s3_tag, get_untag(s3_req.vaddr))) === get_block(s2_req.addr)
+  miss_req.cancel := s2_grow_perm_fail || (s2_offload && olderRelease)
   miss_req.isSpecMiss := false.B
   miss_req.pc := 0.U // MainPipe requests (Store Buffer writeback) don't have a single corresponding PC
   miss_req.full_overwrite := s2_req.isStore && s2_req.store_mask.andR
