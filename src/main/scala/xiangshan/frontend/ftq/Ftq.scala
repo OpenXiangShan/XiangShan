@@ -445,8 +445,11 @@ class Ftq(implicit p: Parameters) extends FtqModule
       )),
     "Redirect position outside fetch block"
   )
+  XSError(
+    redirect.valid && redirect.bits.attribute.isConditional && redirect.bits.flushItself(),
+    "Conditional branch redirect must use flushAfter"
+  )
   io.toBpu.redirect.bits.cfiPosition := redirectPosition
-  io.toBpu.redirect.bits.flushItself := redirect.bits.flushItself()
   io.toBpu.redirect.valid            := redirect.valid
   io.toBpu.redirect.bits.cfiPc       := getCfiPcFromOffset(GuardedPcInit(redirect.bits.pc), redirect.bits.ftqOffset)
   io.toBpu.redirect.bits.target      := redirect.bits.target

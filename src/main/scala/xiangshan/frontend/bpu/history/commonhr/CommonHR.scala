@@ -187,7 +187,7 @@ class CommonHR(implicit p: Parameters) extends CommonHRModule with Helpers with 
     case (pos, hit) => hit && pos < r1_redirect.cfiPosition
   }
   private val r1_numLess = PopCount(r1_lessThanPc)
-  private val r1_include = r1_redirect.attribute.isConditional && !r1_redirect.flushItself
+  private val r1_include = r1_redirect.attribute.isConditional
   private val r1_bwTaken = r1_redirect.taken && isBackwardBranch(r1_redirect.cfiPc, r1_redirect.target)
 
   r1_commonHR.valid           := false.B
@@ -213,7 +213,7 @@ class CommonHR(implicit p: Parameters) extends CommonHRModule with Helpers with 
   private val debug_earlier = debug_oldPositions.zip(debug_oldHits).map {
     case (pos, hit) => hit && pos < io.redirect.cfiPosition
   }
-  private val debug_include  = io.redirect.attribute.isConditional && !io.redirect.flushItself
+  private val debug_include  = io.redirect.attribute.isConditional
   private val debug_shift    = PopCount(debug_earlier :+ debug_include)
   private val debug_taken    = debug_include && io.redirect.taken
   private val debug_bwTaken  = debug_taken && isBackwardBranch(io.redirect.cfiPc, io.redirect.target)

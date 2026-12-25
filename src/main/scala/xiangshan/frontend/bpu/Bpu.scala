@@ -654,7 +654,6 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   commonHR.io.s3Update.firstTakenBranchOH := s3_firstTakenBranchOH
   commonHR.io.redirect.valid              := redirect.valid
   commonHR.io.redirect.cfiPosition        := redirect.bits.cfiPosition
-  commonHR.io.redirect.flushItself        := redirect.bits.flushItself
   commonHR.io.redirect.cfiPc              := redirect.bits.cfiPc.unGuard
   commonHR.io.redirect.target             := redirect.bits.target.unGuard
   commonHR.io.redirect.taken              := redirect.bits.taken
