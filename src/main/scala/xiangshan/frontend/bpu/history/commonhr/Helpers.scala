@@ -22,16 +22,11 @@ import xiangshan.frontend.bpu.HalfAlignHelper
 
 trait Helpers extends HasCommonHRParameters with HalfAlignHelper {
 
-  def getNewHR(
-      oldGhr:  UInt,
-      numLess: UInt,
-      numHit:  UInt,
-      taken:   Bool,
-      isCond:  Bool,
-      histBit: Option[Bool] = None
-  )(histLen: Int): UInt = {
-    val numShift = Mux(taken, numLess, numHit)
-    Mux(isCond && taken, Cat(oldGhr << numShift, histBit.getOrElse(taken)), oldGhr << numShift)(histLen - 1, 0)
+  // Earlier conditional branches fell through. Append the current outcome only
+  // if this conditional instruction survives the redirect.
+  def appendHistory(old: UInt, numEarlier: UInt, includeCurrent: Bool, outcome: Bool): UInt = {
+    val prefix = old << numEarlier
+    Mux(includeCurrent, Cat(prefix, outcome), prefix)(old.getWidth - 1, 0)
   }
 
   def dedupHitPositions(hitMask: Vec[Bool], posVec: Vec[UInt]): Vec[Bool] = {

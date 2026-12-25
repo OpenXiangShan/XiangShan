@@ -65,12 +65,13 @@ class CommonHRMeta(implicit p: Parameters) extends CommonHRBundle {
 }
 
 class CommonHRRedirect(implicit p: Parameters) extends CommonHRBundle {
-  val valid:     Bool            = Bool()
-  val cfiPc:     Pc              = Pc()
-  val taken:     Bool            = Bool()
-  val attribute: BranchAttribute = new BranchAttribute
-  val target:    Pc              = Pc()
-  val meta:      CommonHRMeta    = new CommonHRMeta
+  val valid:       Bool            = Bool()
+  val cfiPosition: UInt            = UInt(CfiPositionWidth.W)
+  val cfiPc:       Pc              = Pc()
+  val taken:       Bool            = Bool()
+  val attribute:   BranchAttribute = new BranchAttribute
+  val target:      Pc              = Pc()
+  val meta:        CommonHRMeta    = new CommonHRMeta
 }
 
 class HistPtr(entries: Int) extends CircularQueuePtr[HistPtr](entries) {
