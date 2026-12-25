@@ -586,8 +586,8 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     isKeyword := false.B
 
     s_acquire := io.acquire_fired_by_pipe_reg
-    s_grantack := false.B
-    s_mainpipe_req := false.B
+    s_grantack := miss_req_pipe_reg_bits.isOffload
+    s_mainpipe_req := miss_req_pipe_reg_bits.isOffload
 
     w_grantfirst := false.B
     w_grantlast := false.B
@@ -819,7 +819,7 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
 
   // if the entry has a pending merge req, wait for it
   // Note: now, only wait for store, because store may acquire T
-  io.mem_acquire.valid := !s_acquire &&
+  io.mem_acquire.valid := !s_acquire && !offload &&
     !(io.miss_req_pipe_reg.merge && miss_req_pipe_reg_bits.isFromStore) &&
     !io.wfi.wfiReq
   val grow_param = req.req_coh.onAccess(req.cmd)._2
@@ -1618,7 +1618,8 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   io.refill_train.bits := Mux1H(entries.zipWithIndex.map{ case(e,i) => (io.mainpipe_info.s2_miss_id === i.U) -> e.io.refill_train.bits })
 
   for(i <- 0 until reqNum) {
-    acquire_from_pipereg_vec(i).valid := parallel_pipe_regs(i).alloc && !acquire_owned_by_fabric(i) && !io.wfi.wfiReq
+    acquire_from_pipereg_vec(i).valid := parallel_pipe_regs(i).alloc && !parallel_pipe_regs(i).req.isOffload &&
+      !acquire_owned_by_fabric(i) && !io.wfi.wfiReq
     acquire_from_pipereg_vec(i).bits := parallel_pipe_regs(i).get_acquire(io.l2_pf_store_only)
 
     XSPerfAccumulate(s"acquire_fire_from_pipereg_$i", acquire_from_pipereg_vec(i).fire)
