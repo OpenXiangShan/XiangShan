@@ -367,13 +367,19 @@ class ICacheMainPipe(implicit p: Parameters) extends ICacheModule
   })
 
   private val s1_tlException = VecInit((0 until MaxFetchReqNum).map { reqIdx =>
-    val reg = Reg(new ExceptionType)
-    when(s1_mshrValid(reqIdx).reduce(_ || _)) {
-      reg := reg || ExceptionType.fromTileLink(fromMiss.bits.corrupt, fromMiss.bits.denied, canAssert = fromMiss.valid)
-    }.elsewhen(s0_fire) {
-      reg := ExceptionType.None
-    }
-    reg
+    VecInit((0 until PortNumber).map { portIdx =>
+      val reg = RegInit(0.U.asTypeOf(new ExceptionType))
+      when(s1_mshrValid(reqIdx)(portIdx)) {
+        reg := reg || ExceptionType.fromTileLink(
+          fromMiss.bits.corrupt,
+          fromMiss.bits.denied,
+          canAssert = fromMiss.valid
+        )
+      }.elsewhen(s0_fire) {
+        reg := ExceptionType.None
+      }
+      reg
+    })
   })
 
   /* *** Update replacer on a hit (miss will be handled in MissUnit) *** */
@@ -438,10 +444,6 @@ class ICacheMainPipe(implicit p: Parameters) extends ICacheModule
 
   private val s1_fetchFinish = !s1_shouldFetch.reduce(_ || _)
 
-  // merge all exceptions, itlb/pmp has the highest priority, then from bus
-  // parity check is deferred to s2 stage and sent to ifu via a separate port, not included here
-  private val s1_exceptionOut = VecInit((s1_exception zip s1_tlException).map { case (e, tl) => e || tl })
-
   io.toIfu.req.valid := s1_valid && s1_fetchFinish && !s1_flush
   io.toIfu.req.bits.maybeRvcMap :=
     s1_alignedMaybeRvcMapVec.flatten.zip(s1_alignedMaybeRvcMaskVec.flatten).map { case (a, b) => a & b }.reduce(_ | _)
@@ -457,7 +459,8 @@ class ICacheMainPipe(implicit p: Parameters) extends ICacheModule
     req.data                 := s1_data(i)
     req.perf_isCrossLine     := s1_isCrossLine(i)
 
-    req.icacheMeta.exception          := s1_exceptionOut(i)
+    req.icacheMeta.exception          := s1_exception(i)
+    req.lineException                 := s1_tlException(i)
     req.icacheMeta.pmpMmio            := s1_pmpMmio
     req.icacheMeta.isBackendException := s1_req(i).hasBackendException
     req.icacheMeta.hasSatpFlush       := s1_req(i).hasSatpFlush
@@ -662,7 +665,7 @@ class ICacheMainPipe(implicit p: Parameters) extends ICacheModule
     accessTrace.wayMask    := s1_wayMask(i)
     accessTrace.crossLine  := s1_isCrossLine(i)
     accessTrace.waitRefill := perf_waitRefill
-    accessTrace.exception  := s1_exceptionOut(i)
+    accessTrace.exception  := s1_exception(i) || s1_tlException(i).reduce(_ || _)
     accessTrace.pmpMmio    := s1_pmpMmio
     accessTrace.itlbPbmt   := s1_wayLookupEntry(i).itlbPbmt
     accessTrace.rawHits    := s1_sramHits(i)

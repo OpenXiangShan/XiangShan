@@ -235,30 +235,51 @@ class Ifu(implicit p: Parameters) extends IfuModule
   private val s1_rawFirstData     = cutICacheData(s1_firstICacheData)
   private val s1_rawSecondData    = cutICacheData(s1_secondICacheData)
 
-  private val s1_icacheMetaIn = RegEnable(s0_icacheMeta, s0_fire)
-  private val s1_instrVec     = s1_compactedInstrVec
+  private val s1_icacheMetaIn          = RegEnable(s0_icacheMeta, s0_fire)
+  private val s1_icacheLineExceptionIn = RegEnable(VecInit(io.fromICache.req.bits.info.map(_.lineException)), s0_fire)
+  private val s1_instrVec              = s1_compactedInstrVec
 
-  // ICache mainPipe send parity check result 1 cycle after io.fromICache.req.fire, here merge into icacheMeta.
-  // for better timing.
-  private val s1_icacheMeta = WireDefault(s1_icacheMetaIn)
+  private val s1_firstInstrCount = PopCount(s1_firstRawInstrEndMask)
+
+  // A line-1 fault belongs to the first instruction whose last halfword is
+  // beyond the line boundary. This also selects a 32-bit instruction that
+  // starts in clean line 0 and ends in line 1.
+  private val s1_icacheFaultIndex        = Wire(Vec(FetchPorts, UInt(log2Ceil(FetchBlockInstNum + 1).W)))
+  private val s1_icacheLineCrossingFault = Wire(Vec(FetchPorts, Bool()))
+  private val s1_icacheMeta              = WireDefault(s1_icacheMetaIn)
   s1_icacheMeta.zipWithIndex.foreach { case (meta, i) =>
-    meta.exception := s1_icacheMetaIn(i).exception || ExceptionType.fromEcc(
-      io.fromICache.corrupt(i).reduce(_ || _), // FIXME: how to distinguish between Ecc failures in different cachelines
-      s1_valid
-    )
+    val firstIndex = if (i == 0) 0.U else s1_firstInstrCount
+    val endIndex   = if (i == 0) s1_firstInstrCount else s1_specInstrCount
+    val line1Offset = (ICacheLineBytes / instBytes).U -
+      s1_fetchBlock(i).startVAddr(log2Ceil(ICacheLineBytes) - 1, instOffsetBits)
+    val line1Start = if (i == 0) line1Offset else s1_fetchBlock(0).size +& line1Offset
+    val line1Index = PopCount(s1_instrEndMask.asUInt & s1_totalRange & UIntToMask(line1Start, FetchBlockInstNum))
+
+    val line0Exception = s1_icacheLineExceptionIn(i)(0) ||
+      ExceptionType.fromEcc(io.fromICache.corrupt(i)(0), s1_valid)
+    val line1Exception = s1_icacheLineExceptionIn(i)(1) ||
+      ExceptionType.fromEcc(io.fromICache.corrupt(i)(1), s1_valid)
+    val line0Fault = s1_fetchBlock(i).valid && line0Exception.hasException
+    val line1Fault = s1_fetchBlock(i).valid && line1Exception.hasException && line1Index < endIndex
+
+    meta.exception := s1_icacheMetaIn(i).exception ||
+      Mux(line0Fault, line0Exception, Mux(line1Fault, line1Exception, ExceptionType.None))
+    s1_icacheFaultIndex(i) := Mux(s1_icacheMetaIn(i).exception.hasException || line0Fault, firstIndex, line1Index)
+    s1_icacheLineCrossingFault(i) := !s1_icacheMetaIn(i).exception.hasException && !line0Fault &&
+      line1Fault && (line1Start =/= 0.U) &&
+      !(s1_instrEndMask.asUInt & UIntToOH(line1Start - 1.U, FetchBlockInstNum)).orR
   }
 
   private val s1_exception = (s1_icacheMeta zip s1_fetchBlock).map { case (meta, fb) =>
     meta.exception.hasException && fb.valid
   }
 
-  private val s1_firstInstrCount = PopCount(s1_firstRawInstrEndMask)
   private val s1_instrCount = MuxCase(
     s1_specInstrCount,
     Seq(
-      s1_exception(0)    -> 1.U((log2Ceil(FetchBlockInstNum) + 1).W),
+      s1_exception(0)    -> (s1_icacheFaultIndex(0) +& 1.U),
       s1_invalidTaken(0) -> s1_firstInstrCount,
-      s1_exception(1)    -> (s1_firstInstrCount +& 1.U)
+      s1_exception(1)    -> (s1_icacheFaultIndex(1) +& 1.U)
     )
   )
   require(isPow2(FetchBlockInstNum), s"FetchBlockInstNum ($FetchBlockInstNum) must be a power of two")
@@ -297,11 +318,8 @@ class Ifu(implicit p: Parameters) extends IfuModule
   private val s1_alignedPredTakenMask  = (s1_mergedPredTakenMask << s1_alignShiftValidNum).pad(IBufferEnqueueWidth)
   private val s1_alignedInvalidTakenMask = (s1_mergedInvalidTakenMask << s1_alignShiftValidNum).pad(IBufferEnqueueWidth)
 
-  private val s1_icacheExceptionIdx = Mux(
-    s1_icacheMeta(0).exception.hasException,
-    s1_alignShiftInstrNum,
-    s1_alignShiftInstrNum +& s1_firstInstrCount
-  )
+  private val s1_icacheExceptionIdx = s1_alignShiftInstrNum +&
+    Mux(s1_icacheMeta(0).exception.hasException, s1_icacheFaultIndex(0), s1_icacheFaultIndex(1))
 
   private val s1_firstEndPos     = s1_fetchBlock(0).takenCfiOffset.bits
   private val s1_firstEndHalfRvi = Wire(Valid(new EndHalfRviInfo))
@@ -587,6 +605,11 @@ class Ifu(implicit p: Parameters) extends IfuModule
   private val s2_rvcException     = ExceptionType.fromRvcExpander(s2_rvcExceptionMask.orR, s2_valid)
 
   private val s2_icacheExceptionMask = UIntToOH(s2_icacheExceptionIdx, IBufferEnqueueWidth)
+  private val s2_icacheFaultAtBlockStart = RegEnable(
+    VecInit(s1_icacheFaultIndex(0) === 0.U, s1_icacheFaultIndex(1) === s1_firstInstrCount),
+    s1_fire
+  )
+  private val s2_icacheLineCrossingFault = RegEnable(s1_icacheLineCrossingFault, s1_fire)
 
   io.toIBuffer.bits.isLastInFtqEntry := (0 until IBufferEnqueueWidth).map { i =>
     if (i == IBufferEnqueueWidth - 1) enq(i)
@@ -614,10 +637,10 @@ class Ifu(implicit p: Parameters) extends IfuModule
   // if we have a rvi crossing page, with previous half normal and latter half has exception,
   // we need to tell backend to calculate the correct xepc
   io.toIBuffer.bits.exceptionCrossPage :=
-    // if first block has exception and has a half rvi (implies that previous request does not have exception),
-    s2_icacheMeta(0).exception.hasException && s2_prevEndIsHalfRviInfo.valid ||
-      // or, the second block has exception while the first block does not, and the first block ends with a half rvi
-      !s2_icacheMeta(0).exception.hasException && s2_icacheMeta(1).exception.hasException && s2_firstEndHalfRvi.valid
+    s2_icacheMeta(0).exception.hasException &&
+      (s2_icacheFaultAtBlockStart(0) && s2_prevEndIsHalfRviInfo.valid || s2_icacheLineCrossingFault(0)) ||
+      !s2_icacheMeta(0).exception.hasException && s2_icacheMeta(1).exception.hasException &&
+      (s2_icacheFaultAtBlockStart(1) && s2_firstEndHalfRvi.valid || s2_icacheLineCrossingFault(1))
   // if any fetch block has an exception found by icache, use exceptionIdx calculated in s1, otherwise use rvcExpander
   io.toIBuffer.bits.exceptionMask := MuxCase(
     s2_rvcExceptionMask,
