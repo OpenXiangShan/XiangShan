@@ -43,6 +43,7 @@ class ProbeReq(implicit p: Parameters) extends DCacheBundle
 }
 
 class ProbeResp(implicit p: Parameters) extends DCacheBundle {
+  val repaired = Bool()
   // probe queue entry ID
   val id = UInt(log2Up(cfg.nProbeEntries).W)
   val replay = Bool()
@@ -85,6 +86,7 @@ class EccEvictEntry(isTag: Boolean)(implicit p: Parameters) extends DCacheModule
   io.done_resp.valid := state === State.waitRetry
   io.done_resp.bits.id := req.probe_id
   io.done_resp.bits.replay := true.B
+  io.done_resp.bits.repaired := false.B
   io.pipe_req.valid := state === State.issue
   io.pipe_req.bits := DontCare
   io.pipe_req.bits.miss := false.B
@@ -193,7 +195,7 @@ class ProbeEntry(implicit p: Parameters) extends DCacheModule {
   when (state === s_wait_resp) {
     when (io.pipe_resp.valid && io.id === io.pipe_resp.bits.id) {
       state := Mux(io.pipe_resp.bits.replay, s_pipe_req, s_invalid)
-      replaying := io.pipe_resp.bits.replay
+      replaying := io.pipe_resp.bits.replay && !io.pipe_resp.bits.repaired
     }
   }
 
