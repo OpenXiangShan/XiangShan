@@ -642,6 +642,7 @@ class UncacheWordIO(implicit p: Parameters) extends DCacheBundle
 }
 
 class MainPipeResp(implicit p: Parameters) extends DCacheBundle {
+  val offloaded = Bool()
   //distinguish amo
   val source  = UInt(sourceTypeWidth.W)
   val data    = UInt(QuadWordBits.W)
