@@ -1749,8 +1749,10 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
     wb.io.mem_grant(ch).valid := false.B
     wb.io.mem_grant(ch).bits  := DontCare
 
-    val busGrant = buses(ch).d.valid && (buses(ch).d.bits.opcode === TLMessages.Grant ||
-      buses(ch).d.bits.opcode === TLMessages.GrantData || buses(ch).d.bits.opcode === TLMessages.CBOAck)
+    val opcode = buses(ch).d.bits.opcode
+    val atomicAck = offloadCaps.enabled.B && (opcode === TLMessages.AccessAck || opcode === TLMessages.AccessAckData)
+    val busGrant = buses(ch).d.valid && (opcode === TLMessages.Grant ||
+      opcode === TLMessages.GrantData || opcode === TLMessages.CBOAck || atomicAck)
     val busReleaseAck = buses(ch).d.valid && buses(ch).d.bits.opcode === TLMessages.ReleaseAck
 
     missQueue.io.mem_grant(ch).valid := busGrant
