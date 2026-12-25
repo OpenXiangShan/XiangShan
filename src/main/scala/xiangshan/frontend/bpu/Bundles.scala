@@ -25,6 +25,7 @@ import xiangshan.backend.decode.isa.predecode.PreDecodeInst
 import xiangshan.frontend.GuardedPc
 import xiangshan.frontend.Pc
 import xiangshan.frontend.bpu.abtb.AheadBtbMeta
+import xiangshan.frontend.bpu.history.CshSnapshot
 import xiangshan.frontend.bpu.history.commonhr.CommonHRMeta
 import xiangshan.frontend.bpu.history.commonhr.CommonHRResolveMeta
 import xiangshan.frontend.bpu.history.phr.PhrMeta
@@ -249,11 +250,13 @@ class BpuPrediction(implicit p: Parameters) extends BpuBundle {
 // Backend & Ftq -> Bpu
 class BpuRedirect(implicit p: Parameters) extends BpuBundle {
   // BpuRedirect need the virtual address of the control flow instruction (cfiPc) instead of startPc in other bundles
-  val cfiPc:     GuardedPc       = GuardedPc()
-  val target:    GuardedPc       = GuardedPc()
-  val taken:     Bool            = Bool()
-  val attribute: BranchAttribute = new BranchAttribute
-  val meta:      BpuRedirectMeta = new BpuRedirectMeta
+  val cfiPosition: UInt            = UInt(CfiPositionWidth.W)
+  val flushItself: Bool            = Bool()
+  val cfiPc:       GuardedPc       = GuardedPc()
+  val target:      GuardedPc       = GuardedPc()
+  val taken:       Bool            = Bool()
+  val attribute:   BranchAttribute = new BranchAttribute
+  val meta:        BpuRedirectMeta = new BpuRedirectMeta
 }
 
 class BranchInfo(implicit p: Parameters) extends BpuBundle with HalfAlignHelper {
@@ -347,9 +350,10 @@ class BpuCommit(implicit p: Parameters) extends BpuBundle with HalfAlignHelper {
 
 // metadata for redirect (e.g. speculative state recovery) & training (e.g. rasPtr, phr)
 class BpuRedirectMeta(implicit p: Parameters) extends BpuBundle {
-  val phr:          PhrMeta         = new PhrMeta
-  val commonHRMeta: CommonHRMeta    = new CommonHRMeta
-  val ras:          RasRedirectMeta = new RasRedirectMeta
+  val phr:          PhrMeta             = new PhrMeta
+  val csh:          Option[CshSnapshot] = Option.when(bpuParameters.scParameters.CshEnable)(new CshSnapshot)
+  val commonHRMeta: CommonHRMeta        = new CommonHRMeta
+  val ras:          RasRedirectMeta     = new RasRedirectMeta
 }
 
 // metadata for resolve training (e.g. tage, mainBtb)

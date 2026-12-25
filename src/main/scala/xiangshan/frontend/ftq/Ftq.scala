@@ -433,13 +433,27 @@ class Ftq(implicit p: Parameters) extends FtqModule
   // TraceRTL rewinds the trace to the redirecting instruction.
   if (env.TraceRTLMode) io.toIfu.redirect.bits := backendRedirect.bits
 
-  io.toBpu.redirect.valid          := redirect.valid
-  io.toBpu.redirect.bits.cfiPc     := getCfiPcFromOffset(GuardedPcInit(redirect.bits.pc), redirect.bits.ftqOffset)
-  io.toBpu.redirect.bits.target    := redirect.bits.target
-  io.toBpu.redirect.bits.taken     := redirect.bits.taken
-  io.toBpu.redirect.bits.attribute := redirect.bits.attribute
-  io.toBpu.redirect.bits.meta      := RegNext(metaQueueRedirect(redirectFtqIdxInAdvance.value))
-  io.toBpu.redirectFromIFU         := ifuRedirect.valid
+  // Replay and trap redirects need not carry the block start in redirect.pc.
+  // Read it with the redirect meta so a bank-1 start wraps to bank 0 correctly.
+  private val redirectStartPc                   = RegNext(entryQueue(redirectFtqIdxInAdvance.value).startPc)
+  private val (redirectPosition, redirectCarry) = getAlignedPosition(redirectStartPc, redirect.bits.ftqOffset)
+  XSError(
+    redirect.valid && (redirectCarry ||
+      getCfiPcFromPosition(redirectStartPc, redirectPosition) =/= getCfiPcFromOffset(
+        redirectStartPc,
+        redirect.bits.ftqOffset
+      )),
+    "Redirect position outside fetch block"
+  )
+  io.toBpu.redirect.bits.cfiPosition := redirectPosition
+  io.toBpu.redirect.bits.flushItself := redirect.bits.flushItself()
+  io.toBpu.redirect.valid            := redirect.valid
+  io.toBpu.redirect.bits.cfiPc       := getCfiPcFromOffset(GuardedPcInit(redirect.bits.pc), redirect.bits.ftqOffset)
+  io.toBpu.redirect.bits.target      := redirect.bits.target
+  io.toBpu.redirect.bits.taken       := redirect.bits.taken
+  io.toBpu.redirect.bits.attribute   := redirect.bits.attribute
+  io.toBpu.redirect.bits.meta        := RegNext(metaQueueRedirect(redirectFtqIdxInAdvance.value))
+  io.toBpu.redirectFromIFU           := ifuRedirect.valid
 
   resolveQueue.io.backendRedirect    := backendRedirect.valid
   resolveQueue.io.backendRedirectPtr := backendRedirect.bits.ftqIdx
