@@ -1138,6 +1138,9 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int, offloadCaps: AtomicOffloadCaps = A
     io.atomic_result <> unit.io.result
     io.offload_line.valid := allocateOffload || unit.io.entry.valid
     io.offload_line.bits := Mux(allocateOffload, get_block_addr(owner.req.addr), unit.io.entry.bits.addr)
+    XSPerfAccumulate("narrow_wait_a", unit.io.request.valid && !unit.io.request.ready)
+    XSPerfAccumulate("narrow_wait_d", unit.io.sent && !unit.io.received)
+    XSPerfAccumulate("narrow_wait_result", unit.io.result.valid && !unit.io.result.ready)
   }
 
   val acquire_from_pipereg_vec = Wire(Vec(reqNum, chiselTypeOf(io.mem_acquire(0))))
