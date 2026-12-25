@@ -236,26 +236,16 @@ class UncacheImp(outer: Uncache)extends LazyModuleImp(outer)
   val uState = RegInit(s_idle)
   val noPending = RegInit(VecInit(Seq.fill(UncacheBufferSize)(true.B)))
 
-  // drain buffer
   val entriesEmpty = Wire(Bool())
   val empty = Wire(Bool())
-  val do_uarch_drain = RegInit(false.B)
-  when(io.flush.valid && !empty){
-    do_uarch_drain := true.B
-  }.elsewhen(empty){
-    do_uarch_drain := false.B
-  }.otherwise{
-    do_uarch_drain := false.B
-  }
-
-  // Flush and uarch drain stop new requests at the skid input. Requests already
-  // accepted by the skid must still reach e0 so that the uncache buffer drains.
+  // MemBlock blocks new LSQ requests during flush.
+  // Keep accepting requests already in the pipeline and NC stores draining from Sbuffer.
   val skidOccupied = skidBuffer(
     io.lsq.req,
     req,
     false.B,
     "UncacheSkidBuffer",
-    !(io.flush.valid || do_uarch_drain)
+    enqEnable = true.B
   )
 
   val q0_entry = Wire(new UncacheEntry)
@@ -347,10 +337,7 @@ class UncacheImp(outer: Uncache)extends LazyModuleImp(outer)
   val (e0_allocIdx, e0_canAlloc) = PriorityEncoderWithFlag(e0_invalidVec)
   val e0_allocWaitSame = e0_allocWaitSameVec.reduce(_ || _)
   val e0_sid = Mux(e0_canMerge, e0_mergeIdx, e0_allocIdx)
-  // During a drain, only the request already captured by the skid buffer may
-  // enter e0. New LSQ requests are stopped at the skid input.
-  val e0_reject = (do_uarch_drain && !skidOccupied) ||
-    (!e0_canMerge && !e0_invalidVec.asUInt.orR) || e0_rejectVec.reduce(_ || _)
+  val e0_reject = (!e0_canMerge && !e0_invalidVec.asUInt.orR) || e0_rejectVec.reduce(_ || _)
   req_ready := !e0_reject
 
   // e0_fire is used to guarantee that it will not be rejected
@@ -503,7 +490,7 @@ class UncacheImp(outer: Uncache)extends LazyModuleImp(outer)
 
   /******************************************************************
    * Buffer Flush
-   * 1. when io.flush.valid is true: drain store queue and ubuffer
+   * MemBlock blocks new LSQ requests and waits for the entries and skid buffer to drain.
    ******************************************************************/
   entriesEmpty := !VecInit(states.map(_.isValid())).asUInt.orR
   empty := entriesEmpty && !skidOccupied

@@ -1132,8 +1132,10 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   val dataShift = Cat(wordLane, 0.U(6.W)) // wordLane * 64 bit
   val maskShift = Cat(wordLane, 0.U(3.W)) // wordLane * 8 bit
 
-  lsq32BReq.valid := lsqReq.valid
-  lsqReq.ready := lsq32BReq.ready
+  // Block new LSQ requests before arbitration so Sbuffer can still drain NC stores.
+  val blockLsqReq = sbuffer.io.flush.valid
+  lsq32BReq.valid := lsqReq.valid && !blockLsqReq
+  lsqReq.ready := lsq32BReq.ready && !blockLsqReq
 
   lsq32BReq.bits := lsqReq.bits
   lsq32BReq.bits.data := lsqReq.bits.data.pad(CacheLineSize / 2) << dataShift
