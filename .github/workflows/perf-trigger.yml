@@ -1,6 +1,6 @@
 name: Performance Regression Trigger
 
-run-name: "${{ github.event.inputs.note }} - ${{ github.event.inputs.test_branch }} - ${{ github.event.inputs.benchmark_type }} - ${{ github.event.inputs.xs_config }}"
+run-name: "${{ github.event.inputs.note }} - ${{ github.event.inputs.test_branch }} - ${{ github.event.inputs.benchmark_type }} - ${{ github.event.inputs.xs_config }} - ${{ github.event.inputs.memory_controller }}"
 
 on:
   workflow_dispatch:
@@ -23,6 +23,14 @@ on:
           - gsim
           - verilator
         default: gsim
+      memory_controller:
+        description: Memory controller to use
+        required: false
+        type: choice
+        options:
+          - dramsim3
+          - yuquan
+        default: dramsim3
       xs_config:
         description: Config for XiangShan core
         required: false
@@ -102,6 +110,7 @@ jobs:
     with:
         test_branch: ${{ github.event.inputs.test_branch }}
         emulator: ${{ github.event.inputs.emulator }}
+        memory_controller: ${{ inputs.memory_controller }}
         xs_config: ${{ github.event.inputs.xs_config }}
         cst_file: ${{ github.event.inputs.cst_file }}
         disable_diff: ${{ fromJSON(github.event.inputs.disable_diff) }}
