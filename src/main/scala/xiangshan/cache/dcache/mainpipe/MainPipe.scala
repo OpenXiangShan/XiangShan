@@ -580,6 +580,10 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
   val s2_needs_mq = RegEnable(s1_pregen_can_go_to_mq, s1_fire) || s2_offload_sc || s2_upgrade_sc
   val s2_can_go_to_mq = s2_needs_mq && !s2_atomic_error &&
     !s2_tag_ce_recovery && !s2_terminal_tag_uec
+  val s2_atomic_size = AtomicBeat.size(s2_req.amo_mask)
+  val s2_offload_amo = !s2_tag_match && (
+    isAMOArithmetic(s2_req.cmd) && offloadCaps.arithmetic.containsLg(s2_atomic_size) ||
+    isAMOLogical(s2_req.cmd) && offloadCaps.logical.containsLg(s2_atomic_size))
 
   val s2_may_report_data_error = s2_need_data && s2_coh.state =/= ClientStates.Nothing
   val s2_data_ecc_actionable = !s2_can_go_to_mq && !s2_req.local_evict
