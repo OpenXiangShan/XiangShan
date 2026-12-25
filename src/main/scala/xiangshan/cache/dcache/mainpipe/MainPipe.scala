@@ -499,7 +499,7 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
   // Local evicts correct tags in s2; probe-path data is corrected in s3.
   eccCorrector.io.tag := VecInit(tag_resp)
   eccCorrector.io.tagErrorMask := VecInit(s1_tag_decoders.map(_.io.errorMask))
-  eccCorrector.io.tagEnable := s1_fire && s1_req.local_evict
+  eccCorrector.io.tagEnable := s1_fire && (s1_req.local_evict || offloadCaps.enabled.B && s1_req.probe)
 
   // s2: select data, return resp if this is a store miss
   val s2_valid = RegInit(false.B)
@@ -642,7 +642,8 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
   val replay = !io.miss_req.ready || io.wbq_block_miss_req
 
   // Allocate once, only when the request can carry its outcome into s3.
-  io.tag_evict.valid := s2_tag_ce_recovery && s2_fire_to_s3
+  val s2_repair_probe_tag = offloadCaps.enabled.B && s2_req.probe && s2_tag_ce_recovery
+  io.tag_evict.valid := s2_tag_ce_recovery && s2_fire_to_s3 && !s2_repair_probe_tag
   io.tag_evict.bits.addr := get_block_addr(s2_req.addr)
   io.tag_evict.bits.vaddr := get_block_addr(s2_req.vaddr)
   io.tag_evict.bits.way_en := s2_tag_repair_way
@@ -698,6 +699,9 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
   val s3_tag_ce = RegEnable(s2_tag_ce, false.B, s2_fire_to_s3)
   val s3_tag_uec = RegEnable(s2_tag_uec, false.B, s2_fire_to_s3)
   val s3_tag_evict_blocked = RegEnable(!io.tag_evict.ready, s2_fire_to_s3)
+  val s3_repair_way = RegEnable(s2_tag_repair_way, s2_fire_to_s3 && s2_repair_probe_tag)
+  val correctedTag = Mux1H(s2_tag_repair_way.asBools, eccCorrector.io.correctedTag)
+  val s3_repair_tag = RegEnable(correctedTag, s2_fire_to_s3 && s2_repair_probe_tag)
   val s3_flag_error_wb = RegEnable(s2_flag_error, 0.U.asTypeOf(new TLError()), s2_fire_to_s3)
   val s3_isPrefetch = !s3_req.replace && !s3_req.probe && !s3_req.miss && s3_req.isPrefetch
   val s3_data_error_mask = RegEnable(Mux(s2_may_report_data_error, s2_banked_rmask, 0.U), s2_fire_to_s3)
@@ -752,6 +756,7 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
 
   val s3_tag_ce_recovery = s3_valid && !s3_req.local_evict &&
     s3_tag_ce && !s3_tag_uec
+  val s3_repair_probe_tag = offloadCaps.enabled.B && s3_req.probe && s3_tag_ce_recovery
   val miss_update_meta = s3_req.miss
   val probe_update_meta = s3_req.probe && s3_tag_match && s3_coh =/= probe_new_coh
   val s3_data_ce_recovery = s3_valid && s3_data_ecc_actionable && s3_data_ce &&
@@ -1016,6 +1021,7 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
   io.probe_resp.valid := s3_probe_response || s3_probe_ecc_retry
   io.probe_resp.bits.id := s3_req.id
   io.probe_resp.bits.replay := s3_probe_ecc_retry
+  io.probe_resp.bits.repaired := s3_repair_probe_tag
 
   io.data_evict.bits.vaddr := get_block_addr(s3_req.vaddr)
   io.data_evict.bits.way_en := s3_way_en
@@ -1243,10 +1249,10 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
   // io.access_flag_write.bits.flag := true.B
   io.access_flag_write.bits.flag :=Mux(s3_req.miss, s3_req.access, true.B)
 
-  io.tag_write.valid := s3_normal_fire && s3_req.miss
+  io.tag_write.valid := s3_normal_fire && s3_req.miss || s3_repair_probe_tag
   io.tag_write.bits.idx := s3_idx
-  io.tag_write.bits.way_en := s3_way_en
-  io.tag_write.bits.tag := get_tag(s3_req.addr)
+  io.tag_write.bits.way_en := Mux(s3_repair_probe_tag, s3_repair_way, s3_way_en)
+  io.tag_write.bits.tag := Mux(s3_repair_probe_tag, s3_repair_tag, get_tag(s3_req.addr))
   io.tag_write.bits.ecc := DontCare // generate ecc code in tagArray
   io.tag_write.bits.vaddr := s3_req.vaddr
 
@@ -1261,7 +1267,7 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
   io.misstrack_invalidate.bits.idx := s3_idx
   io.misstrack_invalidate.bits.way := s3_way_en
 
-  io.tag_write_intend := s3_req.miss && s3_valid
+  io.tag_write_intend := s3_req.miss && s3_valid || s3_repair_probe_tag
   XSPerfAccumulate("fake_tag_write_intend", io.tag_write_intend && !io.tag_write.valid)
   XSPerfAccumulate("mainpipe_tag_write", io.tag_write.valid)
 
