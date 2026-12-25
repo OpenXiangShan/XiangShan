@@ -16,12 +16,13 @@ on:
         type: string
         default: kunminghu-v3
       emulator:
-        description: emulator to use
+        description: Emulator to use
         required: false
         type: choice
         options:
           - gsim
           - verilator
+          - grhsim
         default: gsim
       xs_config:
         description: Config for XiangShan core

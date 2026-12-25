@@ -95,10 +95,10 @@ jobs:
           SPEC_DIR="${{ inputs.spec_dir }}"
           echo "SPEC_DIR=${SPEC_DIR}" >> "$GITHUB_ENV"
           if [[ -z "${{ inputs.servers }}" ]]; then
-            if [[ "${{ inputs.emulator }}" == "gsim" ]]; then
-              echo "SERVER_LIST=node" >> "$GITHUB_ENV"
-            else
+            if [[ "${{ inputs.emulator }}" == "verilator" ]]; then
               echo "SERVER_LIST=open" >> "$GITHUB_ENV"
+            else
+              echo "SERVER_LIST=node" >> "$GITHUB_ENV"
             fi
           else
             echo "SERVER_LIST=${{ inputs.servers }}" >> "$GITHUB_ENV"
@@ -217,7 +217,7 @@ jobs:
             --result-path "$SPEC_DIR" \
             --benchmarks "${{ inputs.benchmarks }}" \
             --emu-path "$SPEC_DIR/emu-${{ inputs.emulator }}" \
-            --threads $([ "${{ inputs.emulator }}" = "gsim" ] && echo 1 || echo 8) \
+            --threads ${{ inputs.emulator == 'verilator' && 8 || 1 }} \
             --server-list "$SERVER_LIST" \
             ${{ !inputs.disable_diff && '--nemu-so-path $SPEC_DIR/riscv64-nemu-interpreter-so' || '' }} \
             --log-level ${{ runner.debug && 'DEBUG' || 'INFO' }} \
