@@ -784,8 +784,6 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
       Cat(wr, toT, true.B)   -> Dirty))
   }
 
-  val miss_new_coh = ClientMetadata(missCohGen(s3_req.cmd, s3_miss_param, s3_miss_dirty))
-
   // S2 scopes an observed hit to its selected way; without a hit, any tag UEC
   // can still hide the requested line. Keep the decision through S3 reporting.
   val s3_tag_uec_event = RegEnable(s2_tag_uec, s2_fire)
@@ -805,6 +803,9 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
   val s3_error_beu = s3_tag_uec_event || s3_data_uec_event
   val s3_error_wb = RegEnable(s2_error, 0.U.asTypeOf(s2_error), s2_fire_to_s3) || s3_data_error_wb
   val atomicError = Mux(s3_req.miss && s3_need_replacement, s3_l2_error_wb.asUInt.orR, s3_error_wb)
+  val atomicRefillError = s3_req.miss && s3_req.isAMO && atomicError
+  val refillCmd = Mux(s3_sc_fail || s3_cas_fail || atomicRefillError, M_XRD, s3_req.cmd)
+  val miss_new_coh = ClientMetadata(missCohGen(refillCmd, s3_miss_param, s3_miss_dirty))
   // Tag UEC uses the best-effort request address. Data UEC belongs to the
   // selected resident line, which may be a refill victim.
   val s3_error_paddr_beu = RegEnable(Mux(s2_tag_uec,
@@ -1270,7 +1271,7 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
     amo_wait_amoalu,
     s3_amo_data_merged_reg,
     Mux(
-      s3_sc,
+      s3_sc && !s3_sc_fail,
       s3_sc_data_merged,
       Mux(
         s3_cas,
@@ -1280,6 +1281,7 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
     )
   )
   //assert(RegNext(!io.meta_write.valid || !s3_req.replace))
+  when(atomicRefillError) { io.data_write.bits.data := s3_store_data_merged }
   assert(RegNext(!io.tag_write.valid || !s3_req.replace))
   assert(RegNext(!io.data_write.valid || !s3_req.replace))
 
