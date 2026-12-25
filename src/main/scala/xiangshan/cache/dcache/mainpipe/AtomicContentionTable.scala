@@ -109,4 +109,9 @@ class AtomicContentionTable(params: AtomicContentionParams)(implicit p: Paramete
       }
     }
   }
+
+  XSPerfAccumulate("act_external_loss", io.lost.valid && io.external)
+  XSPerfAccumulate("act_trial", io.localUse.valid && trial && previous.uses === 0.U)
+  XSPerfAccumulate("act_reuse", io.localUse.valid && previous.uses =/= 0.U)
+  XSPerfAccumulate("act_victim", io.localUse.valid && !hit && ways(way).valid)
 }
