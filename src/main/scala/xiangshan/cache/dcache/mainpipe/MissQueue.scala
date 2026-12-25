@@ -277,11 +277,13 @@ class CMOUnit(edge: TLEdgeOut)(implicit p: Parameters) extends DCacheModule
     val resp_to_lsq = DecoupledIO(new CMOResp)
     val wfi = Flipped(new WfiReqBundle)
     val channel_sel = Output(UInt(memChannelBits.W))  // Channel selection for dual-channel support
+    val busy = Output(Bool())
   })
 
   val s_idle :: s_sreq :: s_wresp :: s_lsq_resp :: Nil = Enum(4)
   val state = RegInit(s_idle)
   val state_next = WireInit(state)
+  io.busy := state =/= s_idle
   val req = RegEnable(io.req.bits, io.req.fire)
   val nderr = RegInit(false.B)
   val denied = RegInit(false.B)
@@ -1187,7 +1189,11 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int, offloadCaps: AtomicOffloadCaps = A
   val targetAcceptsLoad = Wire(Vec(reqNum, Bool()))
   val query_valid = VecInit(io.queryMQ.map(_.req.valid))
   val query_fire = Wire(Vec(reqNum, Bool()))
-  val notCancel = (0 until reqNum).map(i => !io.queryMQ(i).req.bits.cancel && !io.wbq_block_miss_req(i))
+  val notCancel = (0 until reqNum).map { port =>
+    val cmoConflict = if (port == 0) io.queryMQ(port).req.bits.isOffload &&
+      (cmo_unit.io.busy || io.cmo_req.valid || io.offload_line.valid) else false.B
+    !io.queryMQ(port).req.bits.cancel && !io.wbq_block_miss_req(port) && !cmoConflict
+  }
   val spec_candidate_fire = Wire(Vec(LoadPipelineWidth, Bool()))
   val spec_candidate_id = Wire(Vec(LoadPipelineWidth, UInt(log2Up(cfg.nMissEntries).W)))
   // One-cycle candidate.fire to S2 grant handoff; payloads are overwritten every cycle.
@@ -1641,7 +1647,9 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int, offloadCaps: AtomicOffloadCaps = A
   }
 
   cmo_unit.io.wfi.wfiReq := io.wfi.wfiReq
-  cmo_unit.io.req <> io.cmo_req
+  cmo_unit.io.req.valid := io.cmo_req.valid && !io.offload_line.valid
+  cmo_unit.io.req.bits := io.cmo_req.bits
+  io.cmo_req.ready := cmo_unit.io.req.ready && !io.offload_line.valid
   io.cmo_resp <> cmo_unit.io.resp_to_lsq
   cmo_unit.io.resp_chanD.valid := false.B
   cmo_unit.io.resp_chanD.bits := DontCare
