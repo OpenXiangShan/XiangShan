@@ -312,7 +312,7 @@ class PTWFilterEntry(Width: Int, Size: Int, hasHint: Boolean = false)(implicit p
 
   // Perf Counter
   val counter = PopCount(v)
-  val inflight_counter = RegInit(0.U(log2Up(Size).W))
+  val inflight_counter = RegInit(0.U(log2Up(Size + 1).W))
   val inflight_full = inflight_counter === Size.U
   when (io.ptw.req(0).fire =/= io.ptw.resp.fire) {
     inflight_counter := Mux(io.ptw.req(0).fire, inflight_counter + 1.U, inflight_counter - 1.U)
