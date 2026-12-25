@@ -178,20 +178,28 @@ class ICacheMissUnit(edge: TLEdgeOut)(implicit p: Parameters) extends ICacheModu
 
   private val (_, _, refillDone, _) = edge.addr_inc(io.memGrant)
   assert(!(refillDone ^ lastFire), "refill not done!")
-  io.memGrant.ready := true.B
+  // Keep the completed refill until its SRAM writes have been accepted. A later
+  // grant may arrive in the cycle in which this refill completes.
+  private val refillComplete = Wire(Bool())
+  private val pendingResp    = RegInit(false.B)
+  when(lastFire) {
+    pendingResp := true.B
+  }.elsewhen(refillComplete) {
+    pendingResp := false.B
+  }
+  io.memGrant.ready := !pendingResp || refillComplete
 
-  private val lastFireNext = RegNext(lastFire)
-  private val idNext       = RegNext(io.memGrant.bits.source)
+  private val idNext = RegEnable(io.memGrant.bits.source, lastFire)
 
-  private val corruptReg = ValidHold(grantDataFire && io.memGrant.bits.corrupt, lastFireNext)
-  private val deniedReg  = ValidHold(grantDataFire && io.memGrant.bits.denied, lastFireNext)
+  private val corruptReg = ValidHold(grantDataFire && io.memGrant.bits.corrupt, refillComplete)
+  private val deniedReg  = ValidHold(grantDataFire && io.memGrant.bits.denied, refillComplete)
 
   /**
     ******************************************************************************
     * invalid mshr when finish transition
     ******************************************************************************
     */
-  allMshr.foreach(mshr => mshr.io.finish := lastFireNext && idNext === mshr.id.U)
+  allMshr.foreach(mshr => mshr.io.finish := refillComplete && idNext === mshr.id.U)
 
   /* *****************************************************************************
    * respond to fetch and write SRAM
@@ -215,10 +223,14 @@ class ICacheMissUnit(edge: TLEdgeOut)(implicit p: Parameters) extends ICacheModu
   // NOTE: when flush/fencei, missUnit will still send response to mainPipe/prefetchPipe
   //       this is intentional to fix timing (io.flush -> mainPipe/prefetchPipe s2_miss -> s2_ready -> ftq ready)
   //       unnecessary response will be dropped by mainPipe/prefetchPipe/wayLookup since their sx_valid is set to false
-  private val respValid = mshrValid && lastFireNext
+  private val respValid = mshrValid && refillComplete
   // NOTE: but we should not write meta/dataArray when flush/fencei
   // NOTE: tilelink spec asks corrupt to be set when denied is set, so we don't need to check deniedReg here
-  private val writeSramValid = respValid && !corruptReg && !io.flush && !io.fencei
+  private val writeSramValid = pendingResp && mshrValid && !corruptReg && !io.flush && !io.fencei
+  // The tag must not become visible before its data (or vice versa). Both SRAM
+  // ports accept this refill in the same cycle, after any CtrlUnit injection.
+  private val writeSramFire = writeSramValid && io.metaWrite.req.ready && io.dataWrite.req.ready
+  refillComplete := pendingResp && (!writeSramValid || writeSramFire)
 
   // write SRAM
   io.metaWrite.req.bits.generate(
@@ -235,8 +247,9 @@ class ICacheMissUnit(edge: TLEdgeOut)(implicit p: Parameters) extends ICacheModu
     poison = false.B
   )
 
-  io.metaWrite.req.valid := writeSramValid
-  io.dataWrite.req.valid := writeSramValid
+  io.metaWrite.req.valid := writeSramFire
+  io.dataWrite.req.valid := writeSramFire
+  assert(io.metaWrite.req.fire === io.dataWrite.req.fire, "ICache refill tag/data writes must fire together")
 
   // response fetch
   io.resp.valid            := respValid
@@ -284,7 +297,7 @@ class ICacheMissUnit(edge: TLEdgeOut)(implicit p: Parameters) extends ICacheModu
   XSPerfHistogram(
     "responseLatency",
     MuxCase(0.U, allMshr.map(mshr => (idNext === mshr.id.U) -> mshr.io.perf_latency)),
-    lastFireNext,
+    refillComplete,
     0,
     200,
     10
@@ -357,7 +370,7 @@ class ICacheMissUnit(edge: TLEdgeOut)(implicit p: Parameters) extends ICacheModu
   respTrace.canceled := !mshrValid // fence.i or flushed
   respTable.log(
     data = respTrace,
-    en = lastFireNext,
+    en = refillComplete,
     clock = clock,
     reset = reset
   )
@@ -371,7 +384,7 @@ class ICacheMissUnit(edge: TLEdgeOut)(implicit p: Parameters) extends ICacheModu
     val difftest = DifftestModule(new DiffRefillEvent, dontCare = true)
     difftest.coreid := io.hartId
     difftest.index  := 0.U
-    difftest.valid  := writeSramValid
+    difftest.valid  := writeSramFire
     difftest.addr   := Cat(mshrInfo.blkPAddr, 0.U(blockOffBits.W))
     difftest.data   := respDataReg.asTypeOf(difftest.data)
     difftest.mask   := VecInit.fill(difftest.mask.getWidth)(true.B).asUInt
