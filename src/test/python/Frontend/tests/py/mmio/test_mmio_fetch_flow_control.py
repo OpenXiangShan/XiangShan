@@ -11,7 +11,7 @@ from env.support import record_scenario, scenario_rng
 from env.runtime.frontend_init import FrontendInitConfig
 from env.funcov.py.ifu import mmio_nc_owner_funcov as owner_funcov
 from env.support.signal_utils import read_first_signal
-from tests.py.support.dut_support import _wait_for_resp_delta, run_until
+from tests.py.support.dut_support import _wait_for_resp_delta, read_dut_signal, run_until
 from tests.py.support import uncache_scenarios as uncache
 from tests.py.support.translation_faults import _capture_cfvec_deliveries
 from tests.py.mmio.support import (
@@ -295,13 +295,17 @@ def test_mmio_commit_gate_stream(env, initial_gate):
         }, indent=2) + "\n", encoding="utf-8")
 
 
+@pytest.mark.parametrize("tail_width", [2, 4], ids=["rvc", "rvi"])
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
-def test_mmio_send_req_ibuffer_stall_suppresses_tl_a(env):
+def test_mmio_send_req_ibuffer_stall_suppresses_tl_a(env, tail_width):
     """Use a legal PBMT.NC request to hold SEND_REQ under IBuffer stall."""
     scenario_label = "stimulus"
     base_seed, seed, rng = scenario_rng(scenario_label)
     latency = configure_random_mmio_latency(env, rng)
     expected, mapping = prepare_sv39_cfi_stream(env, rng, instr_count=4096)
+    if tail_width == 4:
+        for offset in range(uncache._FETCH_BLOCK_SIZE, 512, 4):
+            env.memory.write_u32(mapping.paddr + offset, uncache._ADDI_X0_X0_0)
     hold_cycles = rng.randint(8, 24)
     record_scenario(
         env,
@@ -328,10 +332,39 @@ def test_mmio_send_req_ibuffer_stall_suppresses_tl_a(env):
         and snapshots[-1]["ifu_stall"] == 1 and snapshots[-1]["tl_a_valid"] == 0,
         max_cycles=4000,
     ), {"snapshots": snapshots[-64:]}
+
+    def ifu(name):
+        return read_dut_signal(env, f"Frontend_top.Frontend.inner_ifu.{name}", required=True, wide=True)
+
+    def stalled_owner():
+        return (
+            ifu("s2_fetchBlock_0_startVAddr_addr") << 1,
+            ifu("s2_fetchBlock_0_ftqIdx_flag"),
+            ifu("s2_fetchBlock_0_ftqIdx_value"),
+        )
+
+    owner = stalled_owner()
+    assert uncache._FETCH_BLOCK_SIZE <= owner[0] - mapping.vaddr < 512, owner
+    writebacks = []
+
+    def observe_writeback(cycle, active_env):
+        if ifu("io_toFtq_wbRedirect_valid") and not ifu("wbValid"):
+            writebacks.append((
+                ifu("io_toFtq_wbRedirect_bits_pc"),
+                ifu("io_toFtq_wbRedirect_bits_ftqIdx_flag"),
+                ifu("io_toFtq_wbRedirect_bits_ftqIdx_value"),
+                ifu("io_toFtq_wbRedirect_bits_target"),
+            ))
+
+    env.register_cycle_observer(observe_writeback)
     accepted = _capture_cfvec_deliveries(env, accepted_only=True)
     request_count = env.uncache_agent.req_count
     hold_cursor = len(snapshots)
-    env.step(hold_cycles)
+    for _ in range(hold_cycles):
+        env.step(1)
+        assert stalled_owner() == owner
+        assert not ifu("io_toUncache_req_valid")
+    assert not writebacks
     held = snapshots[hold_cursor:]
     assert len(held) == hold_cycles and all(
         sample["uncache_state"] == _SEND_REQ and sample["ifu_stall"] == 1
@@ -350,10 +383,20 @@ def test_mmio_send_req_ibuffer_stall_suppresses_tl_a(env):
     delivered = accepted[:len(expected)]
     assert [(item["pc"], item["instr"], item["is_rvc"]) for item in delivered] == expected, delivered
     assert all(item["cycle"] > release_cycle and not item["exception_bits"] for item in delivered), delivered
+    # Older buffered instructions can drain before the blocked request even issues.
+    assert run_until(env, lambda: any(item["pc"] == owner[0] for item in accepted), max_cycles=2000), owner
+    matches = [item for item in accepted if item["pc"] == owner[0]]
+    assert len(matches) == 1, matches
+    result = matches[0]
+    assert (result["ftq_flag"], result["ftq_value"]) == owner[1:], result
+    assert result["is_rvc"] == (tail_width == 2) and not result["exception_bits"], result
+    assert result["instr"] == uncache._ADDI_X0_X0_0, result
+    assert [wb for wb in writebacks if wb[:3] == owner] == [(*owner, owner[0] + tail_width)], writebacks
     assert not env.monitor.get_errors()
     assert not env.get_errors()
     Path(env.waveform_path).with_suffix(".send-req-stall.json").write_text(json.dumps({
         "completed": True, "hold_cycles": hold_cycles, "held": held,
         "request_count_before_hold": request_count, "release_cycle": release_cycle,
+        "stalled_delivery": result, "writebacks": writebacks,
         "checked_instructions": len(delivered), "accepted": delivered,
     }, indent=2) + "\n", encoding="utf-8")

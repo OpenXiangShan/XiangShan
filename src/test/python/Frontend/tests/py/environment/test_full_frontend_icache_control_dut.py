@@ -7,6 +7,8 @@ import pytest
 from Frontend_api import api_Frontend_inject_icache_ecc_ctrl
 from env.runtime.frontend_init import FrontendInitConfig, initialize_frontend
 from tests.py.icache.directed_dut.support import make_cacheable_init_config
+from tests.py.support.dut_support import run_until
+from tests.py.support.translation_faults import _capture_cfvec_deliveries
 
 
 _RUN_DUT = os.getenv("TB_ENABLE_DUT_TESTS") == "1"
@@ -65,3 +67,14 @@ def test_public_ctrlunit_injection_poisons_resident_line(env, target) -> None:
         assert agent.read_resident_meta(base) == clean_meta
         for bank in range(8):
             assert agent.read_resident_bank(base, bank=bank) == 0x2
+
+    # Drop the prefetched clean copy without invalidating the poisoned line.
+    env.backend_model.inject_redirect(base, "ctrl_redirect", delay_cycles=0)
+    env.step(3)
+    deliveries = _capture_cfvec_deliveries(env, accepted_only=True)
+    env.backend_model.set_can_accept(1)
+    assert run_until(env, lambda: bool(deliveries), max_cycles=2000), env.icache_agent.get_stats()
+    first = deliveries[0]
+    assert first["pc"] == base and not first["cross_page"], first
+    assert first["exception_bits"] == (19,), first
+    assert not env.get_errors()
