@@ -947,7 +947,10 @@ class L2TLBImp(outer: L2TLB)(implicit p: Parameters) extends PtwModule(outer) wi
     val hasS2xlate = s2xlate =/= noS2xlate
     val pbmte = Mux(s2xlate === onlyStage1 || s2xlate === allStage, hPBMTE, mPBMTE)
     for (i <- 0 until tlbcontiguous) {
-      val pte_in = pte(64 * i + 63, 64 * i).asTypeOf(new PteBundle())
+      // When LLPTW reports an access fault (af), no PTE was fetched for this walk:
+      // the sector data still holds PTEs from a previous walk. Do not let stale
+      // perm (e.g. G=1), NAPOT or PPN bits leak into the af entry refilled to L1TLB.
+      val pte_in = Mux(af, 0.U(64.W), pte(64 * i + 63, 64 * i)).asTypeOf(new PteBundle())
       val ptw_resp = Wire(new PtwMergeEntry(tagLen = sectorvpnLen, hasPerm = true, hasLevel = true, hasNapot = true))
       ptw_resp.ppn := pte_in.getPPN()(ptePPNLen - 1, sectortlbwidth)
       ptw_resp.ppn_low := pte_in.getPPN()(sectortlbwidth - 1, 0)
