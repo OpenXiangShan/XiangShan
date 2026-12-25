@@ -1131,9 +1131,9 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
   // core modules
   val ldu = Seq.tabulate(LoadPipelineWidth)({ i => Module(new LoadPipe(i))})
   val stu = Seq.tabulate(StorePipelineWidth)({ i => Module(new StorePipe(i))})
-  val mainPipe     = Module(new MainPipe)
+  val mainPipe     = Module(new MainPipe(offloadCaps))
   // val refillPipe   = Module(new RefillPipe)
-  val missQueue    = Module(new MissQueue(edge, MissReqPortCount))
+  val missQueue    = Module(new MissQueue(edge, MissReqPortCount, offloadCaps))
   val probeQueue   = Module(new ProbeQueue(edge))
   val wb           = Module(new WritebackQueue(edge))
 
