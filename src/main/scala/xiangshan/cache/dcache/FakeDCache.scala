@@ -63,7 +63,11 @@ class FakeDCache()(implicit p: Parameters) extends XSModule with HasDCacheParame
   io.lsu.atomics.req.ready := true.B
   io.lsu.atomics.resp.valid := RegNext(io.lsu.atomics.req.valid)
   // assert(!io.lsu.atomics.resp.valid || io.lsu.atomics.resp.ready)
+  io.lsu.atomics.resp.bits := 0.U.asTypeOf(new MainPipeResp)
   io.lsu.atomics.resp.bits.data := amoHelper.rdata
-  io.lsu.atomics.resp.bits.replay := false.B
-  io.lsu.atomics.resp.bits.id := 1.U
+  val scResponse = RegNext(io.lsu.atomics.req.fire && amoHelper.cmd === MemoryOpConstants.M_XSC, false.B)
+  when(scResponse) {
+    io.lsu.atomics.resp.bits.data := amoHelper.rdata.orR
+    io.lsu.atomics.resp.bits.id := !amoHelper.rdata.orR
+  }
 }
