@@ -61,4 +61,23 @@ class AtomicContentionTable(params: AtomicContentionParams)(implicit p: Paramete
   next.valid := true.B
   next.tag := tag(addr)
   next.age := 0.U
+  val limit = MuxLookup(previous.backoff, 31.U)(Seq(0.U -> 7.U, 1.U -> 15.U))
+  val trial = previous.policy === AtomicPolicy.trial
+  when(io.localUse.valid) {
+    when(previous.uses === 0.U) {
+      next.uses := 1.U
+    }.otherwise {
+      next.uses := 2.U
+      next.conflict := false.B
+      next.policy := AtomicPolicy.local
+      next.completed := 0.U
+      next.backoff := 0.U
+    }
+  }.elsewhen(previous.policy === AtomicPolicy.offload) {
+    next.completed := previous.completed + 1.U
+    when(previous.completed === limit) {
+      next.policy := AtomicPolicy.trial
+      next.completed := 0.U
+    }
+  }
 }
