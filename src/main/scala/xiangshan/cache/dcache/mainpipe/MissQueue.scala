@@ -1562,8 +1562,15 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int, offloadCaps: AtomicOffloadCaps = A
   }
 
   // Default grant ready for all channels
-  for (ch <- 0 until numMemChannels) {
-    io.mem_grant(ch).ready := false.B
+  for ((port, channel) <- io.mem_grant.zipWithIndex) {
+    port.ready := false.B
+    offload.foreach { unit =>
+      val ack = unit.io.ack(channel)
+      ack.valid := port.valid && (port.bits.opcode === TLMessages.AccessAck ||
+        port.bits.opcode === TLMessages.AccessAckData)
+      ack.bits := port.bits
+      when(ack.valid) { port.ready := ack.ready }
+    }
   }
 
   entries.zipWithIndex.foreach {
@@ -1583,7 +1590,9 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int, offloadCaps: AtomicOffloadCaps = A
       e.io.mem_grant.valid := false.B
       e.io.mem_grant.bits := DontCare
       for (ch <- 0 until numMemChannels) {
-        when ((io.mem_grant(ch).bits.source === i.U) && io.mem_grant(ch).valid) {
+        val opcode = io.mem_grant(ch).bits.opcode
+        val grant = opcode === TLMessages.Grant || opcode === TLMessages.GrantData
+        when (grant && io.mem_grant(ch).bits.source === i.U && io.mem_grant(ch).valid) {
           e.io.mem_grant <> io.mem_grant(ch)
         }
       }
