@@ -1189,6 +1189,22 @@ class MainPipe(offloadCaps: AtomicOffloadCaps = AtomicOffloadCaps())(implicit p:
     s2_grow_perm_fail && !s2_tag_ce_recovery) && s2_req.isAMO && !s2_req.miss && !s2_req.probe
   val atomic_hit_resp_valid = s3_normal_fire && (s3_amo_can_go || s3_miss_can_go && s3_req.isAMO)
 
+  contention.foreach { table =>
+    val local = atomic_hit_resp_valid && !atomicError
+    val remote = io.remote_completion.valid && !io.remote_completion.bits.resp.error
+    val remoteCmd = io.remote_completion.bits.cmd
+    val writable = s3_coh.state === Trunk || s3_coh.state === Dirty
+    val probeLoss = probe_update_meta && (probe_new_coh.state === Nothing || probe_new_coh.state === Branch)
+    table.io.localUse.valid := local && (isAMO(s3_req.cmd) || s3_sc && !s3_sc_fail)
+    table.io.localUse.bits := s3_req.addr
+    table.io.remoteUse.valid := remote && remoteCmd =/= M_XSC
+    table.io.remoteUse.bits := io.remote_completion.bits.addr
+    table.io.lost.valid := s3_normal_fire && writable && (probeLoss || miss_wb || replace_wb)
+    table.io.lost.bits := Mux(s3_req.probe && !s3_req.local_evict, s3_req.addr, evictAddress)
+    table.io.external := s3_probe_response && s3_req.externalInvalidate && probe_new_coh.state === Nothing &&
+      !s3_data_error_wb && !s3_tag_error_wb && !s3_flag_error_wb.asUInt.orR
+  }
+
   io.atomic_resp.valid := atomic_replay_resp_valid || s3_atomic_replay || atomic_hit_resp_valid
   io.atomic_resp.bits := Mux(atomic_replay_resp_valid || s3_atomic_replay, atomic_replay_resp, atomic_hit_resp)
 
