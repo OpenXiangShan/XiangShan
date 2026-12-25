@@ -1267,7 +1267,20 @@ class NewCSR(implicit val p: Parameters) extends Module
   tdata1Selected := tdata1.rdata
   val dmodeInSelectedTrigger = tdata1Selected.DMODE.asBool
   val triggerCanWrite = dmodeInSelectedTrigger && debugMode || !dmodeInSelectedTrigger
-  val tdata1Update  = tdata1.w.wen && triggerCanWrite
+  // Sdtrig: ignore a Debug-Mode tdata1 write that sets DMODE=1 when the
+  // previous trigger is mcontrol6 with DMODE=0 and CHAIN=1, instead of
+  // committing it with DMODE/ACTION cleared.
+  val tdata1Wdata = Wire(new Tdata1Bundle)
+  tdata1Wdata := wdata
+  val prevTdata1 = Wire(new Tdata1Bundle)
+  prevTdata1 := VecInit(tdata1RegVec.map(_.rdata.asUInt))(
+    Mux(tselect.rdata === 0.U, 0.U, tselect.rdata - 1.U))
+  val prevMcontrol6 = Wire(new Mcontrol6)
+  prevMcontrol6 := prevTdata1.DATA.asUInt
+  val ignoreTdata1Write = debugMode && tselect.rdata =/= 0.U &&
+    prevTdata1.isMcontrol6 && !prevTdata1.DMODE.asBool &&
+    prevMcontrol6.CHAIN.asBool && tdata1Wdata.DMODE.asBool
+  val tdata1Update  = tdata1.w.wen && triggerCanWrite && !ignoreTdata1Write
   val tdata2Update  = tdata2.w.wen && triggerCanWrite
   val tdata3Update  = tdata3.w.wen && triggerCanWrite
   val tdata1Vec = tdata1RegVec.map{ mod => {
@@ -1398,7 +1411,7 @@ class NewCSR(implicit val p: Parameters) extends Module
     val tdata1Next = Wire(new Tdata1Bundle)
     tdata1Next := (if (idx < TriggerNum - 1) tdata1RegVec(idx + 1) else tdata1RegVec(idx)).rdata.asUInt
     val dmodeNextTrigger = WireInit(false.B)
-    dmodeNextTrigger := (if (idx < TriggerNum - 1) tdata1Next.TYPE.isLegal && tdata1Next.DMODE.asBool else false.B)
+    dmodeNextTrigger := (if (idx < TriggerNum - 1) (tdata1Next.TYPE =/= Tdata1Type.None) && tdata1Next.DMODE.asBool else false.B)
 
     tdata1RegVec(idx) match {
       case m: HasTriggerBundle =>
