@@ -59,4 +59,19 @@ object AtomicBeat extends MemoryOpConstants {
     M_XA_AND -> TLAtomics.AND,
     M_XA_SWAP -> TLAtomics.SWAP
   ))
+
+  def size(mask: UInt): UInt = OHToUInt(PopCount(mask))
+
+  def offset(wordIndex: UInt, mask: UInt): UInt = Cat(wordIndex, PriorityEncoder(mask(7, 0)))
+
+  def byteMask(lane: UInt, lgSize: UInt): UInt = {
+    val masks = VecInit((0 to 4).map(size => ((BigInt(1) << (1 << size)) - 1).U(32.W)))
+    (masks(lgSize) << lane)(31, 0)
+  }
+
+  def window(data: UInt, lane: UInt, quad: Bool): UInt = {
+    val words = data.asTypeOf(Vec(4, UInt(64.W)))
+    val pairs = data.asTypeOf(Vec(2, UInt(128.W)))
+    Mux(quad, pairs(lane(4)), words(lane(4, 3)))
+  }
 }
