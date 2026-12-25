@@ -25,6 +25,8 @@ class VictimBtbReplacer(implicit p: Parameters) extends MainBtbModule {
     val trainTouch: Valid[UInt] = Flipped(Valid(UInt(log2Up(NumVictimBtbWays).W)))
     val valids:     Vec[Bool]   = Input(Vec(NumVictimBtbWays, Bool()))
     val victimMask: UInt        = Output(UInt(NumVictimBtbWays.W))
+
+    val contextFlush: Option[Bool] = Option.when(HasBpuFlush)(Input(Bool()))
   }
 
   val io: VictimBtbReplacerIO = IO(new VictimBtbReplacerIO)
@@ -34,7 +36,23 @@ class VictimBtbReplacer(implicit p: Parameters) extends MainBtbModule {
   // used by the existing uBTB replacer for simultaneous accesses.
   private val replacer = ReplacementPolicy.fromString(VictimBtbReplacerPolicy, NumVictimBtbWays)
 
-  replacer.access(Seq(io.predTouch, io.trainTouch))
+  if (HasBpuFlush) {
+    // ascending access to every way: the result is independent of prior history for any policy
+    val flushTouches = (0 until NumVictimBtbWays).map { i =>
+      val v = Wire(Valid(UInt(log2Up(NumVictimBtbWays).W)))
+      v.valid := true.B
+      v.bits  := i.U
+      v
+    }
+
+    when(io.contextFlush.get) {
+      replacer.access(flushTouches)
+    }.otherwise {
+      replacer.access(Seq(io.predTouch, io.trainTouch))
+    }
+  } else {
+    replacer.access(Seq(io.predTouch, io.trainTouch))
+  }
 
   private val invalidMask = VecInit(io.valids.map(!_)).asUInt
 

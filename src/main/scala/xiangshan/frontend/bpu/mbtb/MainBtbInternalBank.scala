@@ -78,6 +78,7 @@ class MainBtbInternalBank(
     }
 
     val sramResetDone: Bool = Output(Bool())
+    val contextFlush: Option[Bool] = Option.when(HasBpuFlush)(Input(Bool()))
 
     val read:         Read         = new Read
     val writeEntry:   WriteEntry   = new WriteEntry
@@ -87,6 +88,8 @@ class MainBtbInternalBank(
   }
 
   val io: MainBtbInternalBankIO = IO(new MainBtbInternalBankIO)
+
+  private val contextFlush = if (HasBpuFlush) io.contextFlush.get else false.B
 
   // alias
   private val read         = io.read
@@ -105,6 +108,7 @@ class MainBtbInternalBank(
         shouldReset = true,
         holdRead = true,
         withClockGate = true,
+        extraReset = HasBpuFlush,
         hasMbist = hasMbist,
         hasSramCtl = hasSramCtl,
         suffix = Option("bpu_mbtb_entry")
@@ -121,24 +125,36 @@ class MainBtbInternalBank(
     shouldReset = true,
     holdRead = true,
     withClockGate = true,
+    extraReset = HasBpuFlush,
     hasMbist = hasMbist,
     hasSramCtl = hasSramCtl,
     suffix = Option("bpu_mbtb_counter")
   )).suggestName(s"mbtb_sram_counter_align${alignIdx}_bank${bankIdx}")
+  if (HasBpuFlush) {
+    (entrySrams :+ counterSram).foreach(_.extra_reset.get := contextFlush)
+  }
 
   private val entryWriteBuffer = Module(new WriteBuffer(
     new MainBtbEntrySramWriteReq,
     numEntries = WriteBufferSize,
     numPorts = NumWay,
+    hasContextFlush = HasBpuFlush,
     nameSuffix = s"mbtbEntryAlign${alignIdx}_Bank${bankIdx}"
   ))
+  if (HasBpuFlush) {
+    entryWriteBuffer.io.contextFlush.get := contextFlush
+  }
 
   private val counterWriteBuffer = Module(new Queue(
     new MainBtbCounterSramWriteReq,
     WriteBufferSize,
     pipe = true,
-    flow = true
+    flow = true,
+    hasFlush = HasBpuFlush
   ))
+  if (HasBpuFlush) {
+    counterWriteBuffer.io.flush.get := contextFlush
+  }
 
   io.sramResetDone := entrySrams.map(_.io.resetDone).reduce(_ && _) && counterSram.io.resetDone
 
@@ -185,6 +201,12 @@ class MainBtbInternalBank(
           state := SnapshotState.Idle
         }
       }
+    }
+  }
+
+  if (HasBpuFlush) {
+    when(contextFlush) {
+      snapshotState.foreach(_ := SnapshotState.Idle)
     }
   }
 
@@ -240,7 +262,7 @@ class MainBtbInternalBank(
     val writeValid = writeEntry.req.valid && writeEntry.req.bits.wayMask(i)
     val flushValid = flush.req.valid && flush.req.bits.wayMask(i) && !conflict
     val valid      = writeValid || flushValid
-    bufWrite.valid := RegNext(valid, false.B)
+    bufWrite.valid := RegNext(valid && !contextFlush, false.B)
     // Treat a flush write as a hit write because it only clears the MainBtb entry and does
     // not evict a live entry that needs to be captured and inserted into VictimBtb.
     bufWrite.bits.hit := RegEnable(
@@ -265,7 +287,7 @@ class MainBtbInternalBank(
     )
   }
   // counter, dont care flush (`hit` is controlled by entry)
-  counterWriteBuffer.io.enq.valid         := writeCounter.req.valid
+  counterWriteBuffer.io.enq.valid         := writeCounter.req.valid && !contextFlush
   counterWriteBuffer.io.enq.bits.setIdx   := writeCounter.req.bits.setIdx
   counterWriteBuffer.io.enq.bits.wayMask  := writeCounter.req.bits.wayMask
   counterWriteBuffer.io.enq.bits.counters := writeCounter.req.bits.counters

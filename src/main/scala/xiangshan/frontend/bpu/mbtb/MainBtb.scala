@@ -51,7 +51,16 @@ class MainBtb(implicit p: Parameters) extends BasePredictor with HasMainBtbParam
   /* *** submodules *** */
   private val alignBanks = Seq.tabulate(NumAlignBanks)(alignIdx => Module(new MainBtbAlignBank(alignIdx)))
 
+  private val contextFlush = if (HasBpuFlush) io.contextFlush.get else false.B
+
+  if (HasBpuFlush) {
+    alignBanks.foreach(_.io.contextFlush.get := io.contextFlush.get)
+  }
+
   io.sramResetDone := alignBanks.map(_.io.sramResetDone).reduce(_ && _)
+  if (HasBpuFlush) {
+    io.resetDone.get := io.sramResetDone && !contextFlush
+  }
 
   io.trainReady := true.B
 

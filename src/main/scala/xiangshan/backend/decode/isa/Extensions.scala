@@ -123,6 +123,7 @@ object Extensions {
   case object Zicsr extends UnprivExt(Seq(ZICSRType), tableZicsr)
 
   case object Zifencei extends UnprivExt(Seq(ZIFENCEIType), tableZifencei)
+  case object Zifencetime extends UnprivExt(Seq(ZIFENCETIMEType), tableZifencetime)
 
   case object Zknd extends UnprivExt(Seq(ZKND64Type), tableZknd)
 
@@ -173,7 +174,7 @@ object Extensions {
     Zifencei, Zknd, Zkne, Zknh, Zksed, Zksh,
     // Zcb, Zcmop,
     ZfaF, ZfaD, ZfaZfh, Zfh, Zfhmin, ZfhminD,
-  ) ++ Option.when(p(XSCoreParamsKey).HasMptCheck && !p(XSCoreParamsKey).HasBitmapCheck)(Smmtt).toSeq ++ Option.when(p(XSCoreParamsKey).HasShadowStack)(Zicfiss).toSeq
+  ) ++ Option.when(p(XSCoreParamsKey).HasMptCheck && !p(XSCoreParamsKey).HasBitmapCheck)(Smmtt).toSeq ++ Option.when(p(XSCoreParamsKey).HasShadowStack)(Zicfiss).toSeq ++ Option.when(p(XSCoreParamsKey).HasBpuFlush)(Zifencetime).toSeq
 
   trait HasInst { self: ExtBase =>
     val types: Seq[InstType]

@@ -58,6 +58,8 @@ case class XSCoreParameters
   HasEpmp: Boolean = false,
   HasMptCheck: Boolean = false, //enable mpt
   HasBitmapCheck: Boolean = true,
+  HasBpuFlush: Boolean = true,
+  HasBpuFlushDefault: Boolean = true,
   HasMExtension: Boolean = true,
   HasCExtension: Boolean = true,
   // H_EXT_CTRL(hasHext): [CONFIG] 此处已有参数同时控制地址位宽、VMID 字段和仲裁端口；后续 HPTW 开关与位宽裁剪需区分处理。
@@ -700,6 +702,8 @@ trait HasXSParameter {
   def HasShadowStack = coreParams.HasShadowStack
   def HasMptCheck = coreParams.HasMptCheck && !coreParams.HasBitmapCheck
   def HasBitmapCheck = coreParams.HasBitmapCheck
+  def HasBpuFlush: Boolean = coreParams.HasBpuFlush
+  def HasBpuFlushDefault: Boolean = coreParams.HasBpuFlushDefault
   def HasEpmp = coreParams.HasEpmp
 
   /** prefetch config */

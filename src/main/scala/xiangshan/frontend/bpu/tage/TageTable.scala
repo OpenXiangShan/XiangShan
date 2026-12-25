@@ -37,9 +37,13 @@ class TageTable(
     val usefulResetInFlight: Bool = Output(Bool())
 
     val sramResetDone: Bool = Output(Bool())
+
+    val contextFlush: Option[Bool] = Option.when(HasBpuFlush)(Input(Bool()))
   }
 
   val io: TageTableIO = IO(new TageTableIO)
+
+  private val contextFlush = if (HasBpuFlush) io.contextFlush.get else false.B
 
   println(f"TageTable[$tableIdx]:")
   println(f"  Size(set, bank, way): $NumSets * $NumBanks * $NumWays = ${info.Size}")
@@ -55,12 +59,16 @@ class TageTable(
         way = 1,
         singlePort = true,
         shouldReset = true,
+        extraReset = HasBpuFlush,
         withClockGate = true,
         hasMbist = hasMbist,
         hasSramCtl = hasSramCtl,
         suffix = Option("bpu_tage_entry")
       )).suggestName(s"tage_entry_sram_bank${bankIdx}_way${wayIdx}")
     }
+  if (HasBpuFlush) {
+    entrySram.flatten.foreach(_.extra_reset.get := io.contextFlush.get)
+  }
 
   // Folding multiple ways of an SRAM with too small a data width together results in better area efficiency.
   private val usefulCtrSram =
@@ -94,6 +102,9 @@ class TageTable(
       Module(new TageWriteBuffer(WriteBufferSize))
         .suggestName(s"writeBuffers_bank${bankIdx}_way${wayIdx}")
     }
+  if (HasBpuFlush) {
+    writeBuffers.flatten.foreach(_.io.contextFlush.get := io.contextFlush.get)
+  }
 
   // read
   entrySram.zip(usefulCtrSram).zipWithIndex.foreach { case ((entryBank, usefulBank), bankIdx) =>
@@ -119,7 +130,7 @@ class TageTable(
   }
 
   // delay one cycle for better timing
-  private val writeReqValid = VecInit(io.writeReq.map(req => RegNext(req.valid, init = false.B)))
+  private val writeReqValid = VecInit(io.writeReq.map(req => RegNext(req.valid && !contextFlush, init = false.B)))
   private val writeReq      = VecInit(io.writeReq.map(req => RegEnable(req.bits, req.valid)))
 
   // write to write buffer

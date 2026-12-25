@@ -21,6 +21,7 @@ object NoSpecField extends BoolDecodeField[InstPattern] {
           case AmoLrInstPattern() => y
           case FenceInstPattern() => y
           case FenceiInstPattern() => y
+          case FencetimeInstPattern() => y
           case _ => n
         }
         case _ => n

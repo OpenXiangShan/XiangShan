@@ -56,6 +56,8 @@ class Ittage(implicit p: Parameters) extends BasePredictor with HasIttageParamet
 
   val io: IttageIO = IO(new IttageIO)
 
+  private val contextFlush = if (HasBpuFlush) io.contextFlush.get else false.B
+
   private val s0_startPc = io.startPc
   private val s0_fire    = io.stageCtrl.s0_fire && io.enable
   private val s1_fire    = io.stageCtrl.s1_fire && io.enable
@@ -73,11 +75,18 @@ class Ittage(implicit p: Parameters) extends BasePredictor with HasIttageParamet
   }
 
   io.sramResetDone := tables.map(_.io.sramResetDone).reduce(_ && _)
+  if (HasBpuFlush) {
+    tables.foreach(_.io.contextFlush.get := io.contextFlush.get)
+    io.resetDone.get := io.sramResetDone && !contextFlush
+  }
 
   private val useAltOnNa = RegInit((1 << (UseAltOnNaWidth - 1)).U(UseAltOnNaWidth.W))
   private val tickCnt    = RegInit(TickCounter.Zero)
 
   private val rTable = Module(new RegionWays)
+  if (HasBpuFlush) {
+    rTable.io.contextFlush.get := io.contextFlush.get
+  }
 
   // uftb miss or hasIndirect
   // TODO: for low power: use ubtb&abtb and remove this
@@ -441,6 +450,14 @@ class Ittage(implicit p: Parameters) extends BasePredictor with HasIttageParamet
   when(tickCnt.isSaturatePositive) {
     tickCnt.resetZero()
     t2_updateResetUsefulCnt := true.B
+  }
+
+  if (HasBpuFlush) {
+    when(contextFlush) {
+      s3_provided := false.B
+      t2_fire     := false.B
+      tickCnt.resetZero()
+    }
   }
 
   for (i <- 0 until NumTables) {

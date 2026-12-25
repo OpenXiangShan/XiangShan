@@ -53,6 +53,8 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   }
   val io: ScIO = IO(new ScIO)
 
+  private val contextFlush = if (HasBpuFlush) io.contextFlush.get else false.B
+
   /*
    * stage control signals
    */
@@ -98,6 +100,12 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
       imliTable.io.sramResetDone :+
       biasTable.io.sramResetDone
   ).reduce(_ && _)
+  if (HasBpuFlush) {
+    (pathTable ++ globalTable ++ bwTable ++ Seq(imliTable, biasTable)).foreach { table =>
+      table.io.contextFlush.get := io.contextFlush.get
+    }
+    io.resetDone.get := io.sramResetDone && !contextFlush
+  }
 
   /*
    * ghr stage ctrl signals
@@ -223,12 +231,12 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
    */
   private val s2_startPc = RegEnable(s1_startPc, s1_fire)
 
-  private val s2_biasPercsum = VecInit(s1_biasPercsum.map(RegEnable(_, s1_fire)))
+  private val s2_biasPercsum = RegEnable(s1_biasPercsum, s1_fire)
 
-  private val s2_bwPercsum     = VecInit(s1_bwPercsum.map(RegEnable(_, s1_fire)))
-  private val s2_imliPercsum   = VecInit(s1_imliPercsum.map(RegEnable(_, s1_fire)))
-  private val s2_pathPercsum   = VecInit(s1_pathPercsum.map(RegEnable(_, s1_fire)))
-  private val s2_globalPercsum = VecInit(s1_globalPercsum.map(RegEnable(_, s1_fire)))
+  private val s2_bwPercsum     = RegEnable(s1_bwPercsum, s1_fire)
+  private val s2_imliPercsum   = RegEnable(s1_imliPercsum, s1_fire)
+  private val s2_pathPercsum   = RegEnable(s1_pathPercsum, s1_fire)
+  private val s2_globalPercsum = RegEnable(s1_globalPercsum, s1_fire)
 
   private val s2_mergePercsum = Seq(s2_pathPercsum, s2_globalPercsum, s2_bwPercsum, s2_imliPercsum)
   private val s2_sumPercsum   = VecInit.tabulate(NumWays)(j => ParallelSingedExpandingAdd(s2_mergePercsum.map(_(j))))
@@ -327,10 +335,15 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
     XSError(s2_fire && use && !valid, "SC useScPred is true but tage provider is invalid!\n")
   }
 
-  io.meta.scPred        := RegEnable(s2_scPred, s2_fire)
-  io.meta.tagePredValid := RegEnable(s2_providerValid, s2_fire)
-  io.meta.useScPred     := RegEnable(s2_useScPred, s2_fire)
-  io.meta.sumAboveThres := RegEnable(s2_sumAboveThres, s2_fire)
+  private val s3_scPred        = RegEnable(s2_scPred, s2_fire)
+  private val s3_tagePredValid = RegEnable(s2_providerValid, s2_fire)
+  private val s3_useScPred     = RegEnable(s2_useScPred, s2_fire)
+  private val s3_sumAboveThres = RegEnable(s2_sumAboveThres, s2_fire)
+
+  io.meta.scPred        := s3_scPred
+  io.meta.tagePredValid := s3_tagePredValid
+  io.meta.useScPred     := s3_useScPred
+  io.meta.sumAboveThres := s3_sumAboveThres
 
   io.meta.debug_scPathTakenVec.get   := VecInit(s2_pathPred.map(RegEnable(_, s2_fire))) // for performance counter
   io.meta.debug_scGlobalTakenVec.get := VecInit(s2_globalPred.map(RegEnable(_, s2_fire)))
@@ -632,6 +645,23 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   private val t2_writeBWEntryVec     = RegEnable(t1_writeBWEntryVec, t1_fire)
   private val t2_writeBiasEntryVec   = RegEnable(t1_writeBiasEntryVec, t1_fire)
   private val t2_writeImliEntryVec   = RegEnable(t1_writeImliEntryVec, t1_fire)
+
+  if (HasBpuFlush) {
+    when(contextFlush) {
+      s2_biasPercsum   := 0.U.asTypeOf(s2_biasPercsum)
+      s2_bwPercsum     := 0.U.asTypeOf(s2_bwPercsum)
+      s2_imliPercsum   := 0.U.asTypeOf(s2_imliPercsum)
+      s2_pathPercsum   := 0.U.asTypeOf(s2_pathPercsum)
+      s2_globalPercsum := 0.U.asTypeOf(s2_globalPercsum)
+      s3_scPred        := 0.U.asTypeOf(s3_scPred)
+      s3_tagePredValid := 0.U.asTypeOf(s3_tagePredValid)
+      s3_useScPred     := 0.U.asTypeOf(s3_useScPred)
+      s3_sumAboveThres := 0.U.asTypeOf(s3_sumAboveThres)
+      scThreshold      := VecInit.tabulate(NumWays)(_ => ThresholdCounter.Init)
+      t2_writeValid    := false.B
+    }
+  }
+
   private val t2_writePathWayMaskVec =
     t2_oldPathEntries.zip(t2_writePathEntryVec).map { case (oldEntries, newEntries) =>
       updateWayMask(oldEntries, newEntries)

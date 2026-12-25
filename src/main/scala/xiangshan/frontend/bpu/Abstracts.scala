@@ -44,6 +44,11 @@ abstract class BasePredictorIO(implicit p: Parameters) extends BpuBundle {
   val fastTrain: Option[Valid[FastTrain]] = None
 
   val sramResetDone: Bool = Output(Bool())
+
+  // context flush
+  val contextFlush: Option[Bool] = Option.when(HasBpuFlush)(Input(Bool()))
+  val bpuFlushing:  Option[Bool] = Option.when(HasBpuFlush)(Input(Bool()))
+  val resetDone:    Option[Bool] = Option.when(HasBpuFlush)(Output(Bool()))
 }
 
 trait HasAheadPredictorIO extends BasePredictorIO {

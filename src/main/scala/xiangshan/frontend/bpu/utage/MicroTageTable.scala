@@ -47,10 +47,14 @@ class MicroTageTable(
     val train:         MicroTageTrain      = new MicroTageTrain(numSets)
     val usefulReset:   Bool                = Input(Bool())
     val sramResetDone: Bool                = Output(Bool())
+    val contextFlush:  Option[Bool]        = Option.when(HasBpuFlush)(Input(Bool()))
   }
   val io = IO(new MicroTageTableIO)
   // Write buffer to handle write conflicts
   private val wbuffer = Module(new BypassShadowBuffer(numSets, tableId, numBanks))
+  if (HasBpuFlush) {
+    wbuffer.io.contextFlush.get := io.contextFlush.get
+  }
 
   // Banked SRAM for storing MicroTage entries
   private val entrySram = Seq.tabulate(numBanks) { bankIdx =>
@@ -60,11 +64,15 @@ class MicroTageTable(
       way = 1,
       singlePort = true,
       shouldReset = true,
+      extraReset = HasBpuFlush,
       withClockGate = true,
       hasMbist = hasMbist,
       hasSramCtl = hasSramCtl,
       suffix = Option("bpu_utage")
     )).suggestName(s"utage_entry_sram_bank${bankIdx}")
+  }
+  if (HasBpuFlush) {
+    entrySram.foreach(_.extra_reset.get := io.contextFlush.get)
   }
 
   // Calculate bank selection for read access

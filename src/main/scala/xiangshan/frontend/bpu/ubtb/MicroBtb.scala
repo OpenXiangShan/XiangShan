@@ -41,7 +41,12 @@ class MicroBtb(implicit p: Parameters) extends BasePredictor with HasMicroBtbPar
   println(f"  Address fields:")
   addrFields.show(indent = 4)
 
+  private val contextFlush = if (HasBpuFlush) io.contextFlush.get else false.B
+
   io.sramResetDone := true.B
+  if (HasBpuFlush) {
+    io.resetDone.get := !contextFlush
+  }
   io.trainReady    := true.B
 
   /* *** submodules *** */
@@ -49,6 +54,9 @@ class MicroBtb(implicit p: Parameters) extends BasePredictor with HasMicroBtbPar
 
   private val replacer = Module(new MicroBtbReplacer)
   replacer.io.usefulCnt := VecInit(entries.map(_.usefulCnt))
+  if (HasBpuFlush) {
+    replacer.io.contextFlush.get := io.contextFlush.get
+  }
 
   /* *** predict stage 0 ***
    * - io.startPc timing might be bad, simply cache it
@@ -79,6 +87,11 @@ class MicroBtb(implicit p: Parameters) extends BasePredictor with HasMicroBtbPar
   private val s1_startPc = RegEnable(s0_startPc, s0_fire)
 
   private val s1_hitOH       = RegEnable(s0_hitOH, s0_fire)
+  if (HasBpuFlush) {
+    when(contextFlush) {
+      s1_hitOH := 0.U(NumEntries.W)
+    }
+  }
   private val s1_hitT1Victim = RegEnable(s0_hitT1Victim, s0_fire)
 
   // if hit t1 victim, the original entry pointed by s1_hitOH is overwritten in this cycle, treat as a miss
@@ -188,8 +201,16 @@ class MicroBtb(implicit p: Parameters) extends BasePredictor with HasMicroBtbPar
   t1_allocate := !t1_hit && t1_actualTaken
   private val t1_updateIdx = Mux(t1_hit, t1_hitIdx, replacer.io.victim)
   // and write back the updated entry
-  when(t1_fire && (t1_hit || t1_allocate)) { // update entry if hit, or alloc entry only for taken branches
-    entries(t1_updateIdx) := t1_updatedEntry
+  if (HasBpuFlush) {
+    when(contextFlush) {
+      entries.foreach(_ := 0.U.asTypeOf(new MicroBtbEntry))
+    }.elsewhen(t1_fire && (t1_hit || t1_allocate)) { // update entry if hit, or alloc entry only for taken branches
+      entries(t1_updateIdx) := t1_updatedEntry
+    }
+  } else {
+    when(t1_fire && (t1_hit || t1_allocate)) { // update entry if hit, or alloc entry only for taken branches
+      entries(t1_updateIdx) := t1_updatedEntry
+    }
   }
 
   // update replacer

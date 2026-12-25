@@ -14,8 +14,18 @@ import scala.collection.immutable.SeqMap
 
 trait CSRCustom { self: NewCSR =>
   // Supervisor Custom Read/Write
-  val sbpctl = Module(new CSRModule("Sbpctl", new SbpctlBundle))
-    .setAddr(0x5C0)
+  val sbpctl = Module(new CSRModule("Sbpctl", new SbpctlBundle) {
+    if (HasBpuFlush) {
+      val bpuFlushLock = reg.BPU_FLUSH_EN.get.asBool
+      if (!HasBpuFlushDefault) {
+        // software may write 1 once, then it is locked
+        reg.BPU_FLUSH_EN.get := Mux(wen && !bpuFlushLock, wdata.BPU_FLUSH_EN.get, reg.BPU_FLUSH_EN.get)
+      } else {
+        // HasBpuFlushDefault: hardwired to 1, software cannot clear it
+        reg.BPU_FLUSH_EN.get := 1.U
+      }
+    }
+  }).setAddr(0x5C0)
 
   val spfctl = Module(new CSRModule("Spfctl", new SpfctlBundle))
     .setAddr(0x5C1)
@@ -67,7 +77,15 @@ trait CSRCustom { self: NewCSR =>
   )
 }
 
-class SbpctlBundle extends CSRBundle {
+class SbpctlBundle(implicit val p: Parameters) extends CSRBundle with HasXSParameter {
+  val RAS_FLUSH_ENABLE    = Option.when(HasBpuFlush)(RW(14).withReset(true.B).withDescription("Enable RAS flush on BPU context flush."))
+  val ITTAGE_FLUSH_ENABLE = Option.when(HasBpuFlush)(RW(13).withReset(true.B).withDescription("Enable ITTAGE flush on BPU context flush."))
+  val SC_FLUSH_ENABLE     = Option.when(HasBpuFlush)(RW(12).withReset(true.B).withDescription("Enable SC flush on BPU context flush."))
+  val TAGE_FLUSH_ENABLE   = Option.when(HasBpuFlush)(RW(11).withReset(true.B).withDescription("Enable TAGE flush on BPU context flush."))
+  val MBTB_FLUSH_ENABLE   = Option.when(HasBpuFlush)(RW(10).withReset(true.B).withDescription("Enable mBTB flush on BPU context flush."))
+  val ABTB_FLUSH_ENABLE   = Option.when(HasBpuFlush)(RW(9).withReset(true.B).withDescription("Enable aBTB flush on BPU context flush."))
+  val UBTB_FLUSH_ENABLE   = Option.when(HasBpuFlush)(RW(8).withReset(true.B).withDescription("Enable uBTB flush on BPU context flush."))
+  val BPU_FLUSH_EN        = Option.when(HasBpuFlush)(RW(7).withReset(false.B).withDescription("Enable BPU context flush. Once set, it remains set until reset."))
   val RAS_ENABLE    = RW(6).withReset(true.B).withDescription("Enable the return-address stack predictor.")
   val ITTAGE_ENABLE = RW(5).withReset(true.B).withDescription("Enable the indirect-target TAGE predictor.")
   val SC_ENABLE     = RW(4).withReset(true.B).withDescription("Enable the statistical corrector.")

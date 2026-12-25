@@ -45,8 +45,13 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
   }
   val io: TageIO = IO(new TageIO)
 
+  private val contextFlush = if (HasBpuFlush) io.contextFlush.get else false.B
+
   /* *** submodules *** */
   private val tables = TableInfos.zipWithIndex.map { case (info, i) => Module(new TageTable(i, info)) }
+  if (HasBpuFlush) {
+    tables.foreach(_.io.contextFlush.get := io.contextFlush.get)
+  }
 
   // reset all usefulCtr when usefulResetCtr saturated
   private val usefulResetCtr      = RegInit(UsefulResetCounter.Zero)
@@ -57,6 +62,10 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
 
   /* *** reset *** */
   io.sramResetDone := tables.map(_.io.sramResetDone).reduce(_ && _)
+  if (HasBpuFlush) {
+    val usefulResetDone = !tables.map(_.io.usefulResetInFlight).reduce(_ || _)
+    io.resetDone.get := io.sramResetDone && usefulResetDone && !contextFlush
+  }
 
   /* --------------------------------------------------------------------------------------------------------------
      predict pipeline stage 0
@@ -92,7 +101,15 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
   private val s1_startPc    = RegEnable(s0_startPc, s0_fire)
   private val s1_foldedHist = RegEnable(s0_foldedHist, s0_fire)
 
-  private val s1_readResp = DataHoldBypass(VecInit(tables.map(_.io.readResp(0))), RegNext(s0_fire))
+  private val s1_rawReadResp   = VecInit(tables.map(_.io.readResp(0)))
+  private val s1_readRespValid = RegNext(s0_fire)
+  // the hold register is inside DataHoldBypass, so load zero into it one cycle after contextFlush
+  private val s1_readResp = if (HasBpuFlush) {
+    val flushed = RegNext(contextFlush, init = false.B)
+    DataHoldBypass(Mux(flushed, 0.U.asTypeOf(s1_rawReadResp), s1_rawReadResp), s1_readRespValid || flushed)
+  } else {
+    DataHoldBypass(s1_rawReadResp, s1_readRespValid)
+  }
 
   private val s1_tags = VecInit(io.fromMainBtb.s1_positions.map { position =>
     VecInit(tables.zip(s1_foldedHist).map { case (table, hist) =>
@@ -640,7 +657,7 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
       }
     }
 
-    table.io.usefulResetStart := t3_usefulResetStart
+    table.io.usefulResetStart := t3_usefulResetStart || contextFlush
   }
 
   when(t3_usefulResetStart) {
@@ -675,6 +692,16 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
 
     when(t3_fire) {
       ctr := updatedCtr
+    }
+  }
+
+  if (HasBpuFlush) {
+    when(contextFlush) {
+      s2_hits := 0.U.asTypeOf(s2_hits)
+      t2_fire := false.B
+      t3_fire := false.B
+      usefulResetCtr.resetZero()
+      useAltOnNaVec.foreach(_.resetWeakPositive())
     }
   }
 
