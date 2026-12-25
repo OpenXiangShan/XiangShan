@@ -80,4 +80,30 @@ class AtomicContentionTable(params: AtomicContentionParams)(implicit p: Paramete
       next.completed := 0.U
     }
   }
+
+  when(update) { victim(bank) := !way }
+  for ((row, setId) <- rows.zipWithIndex) {
+    for ((entry, wayId) <- row.zipWithIndex) {
+      val loss = io.lost.valid && index(io.lost.bits) === setId.U && entry.valid && entry.tag === tag(io.lost.bits)
+      val write = update && bank === setId.U && way === wayId.U
+      when(write && !(hit && loss)) {
+        entry := next
+      }.elsewhen(loss) {
+        when(io.external && entry.uses === 1.U) {
+          entry.age := 0.U
+          entry.uses := 0.U
+          entry.conflict := true.B
+          entry.completed := 0.U
+          when(entry.conflict) {
+            entry.policy := AtomicPolicy.offload
+            when(entry.policy === AtomicPolicy.trial && entry.backoff < 2.U) {
+              entry.backoff := entry.backoff + 1.U
+            }
+          }
+        }.otherwise {
+          entry.valid := false.B
+        }
+      }
+    }
+  }
 }
