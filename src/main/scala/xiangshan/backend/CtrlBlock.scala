@@ -199,6 +199,9 @@ class CtrlBlockImp(
   loadReplay.valid := GatedValidRegNext(memViolation.valid)
   loadReplay.bits := RegEnable(memViolation.bits, memViolation.valid)
   loadReplay.bits.isFromLoad := true.B
+  loadReplay.bits.taken := false.B
+  loadReplay.bits.attribute := BranchAttribute.None
+  loadReplay.bits.isMisPred := false.B
   loadReplay.bits.debugIsCtrl := false.B
   loadReplay.bits.debugIsMemVio := true.B
 
@@ -360,9 +363,10 @@ class CtrlBlockImp(
     val nextPcOffset = memViolation.bits.getNextPcOffset()
     loadRedirectPcOffset := Mux(memViolation.bits.flushItself(), thisPcOffset, nextPcOffset)
   }
-  val loadRedirectStartPcRead = pcMem.io.rdata(pcMemRdIndexes("redirect").head).toUInt + loadRedirectPcOffset
+  // FTQ applies ftqOffset to the block start. Only the refetch target needs the replay offset here.
+  val loadRedirectStartPcRead = pcMem.io.rdata(pcMemRdIndexes("redirect").head).toUInt
   redirectGen.io.loadReplay.bits.pc := loadRedirectStartPcRead
-  redirectGen.io.loadReplay.bits.target := loadRedirectStartPcRead // not typo, target is the same as pc for loadReplay
+  redirectGen.io.loadReplay.bits.target := loadRedirectStartPcRead + loadRedirectPcOffset
 
   redirectGen.io.robFlush := s1_robFlushRedirect
   redirectGen.io.robFlush.bits.isFromLoad := false.B
