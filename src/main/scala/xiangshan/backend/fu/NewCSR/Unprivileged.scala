@@ -149,17 +149,22 @@ trait Unprivileged { self: NewCSR with MachineLevel with SupervisorLevel =>
     val stimeTmp  = mHPM.time.bits
     val vstimeTmp = mHPM.time.bits + htimedelta
 
-    // Update when rtc clock tick and not dcsr.STOPTIME
+    // Update when rtc clock tick and not dcsr.STOPTIME,
+    // when dcsr.STOPTIME clears (leaving Debug Mode or clearing
+    // dcsr.STOPTIME) so time resynchronizes with the latest mtime
+    // instead of staying frozen until the next rtc tick,
     // or virtual mode changed
     // Note: we delay a cycle and use `v` for better timing
     val virtModeChanged = RegNext(nextV =/= v, false.B)
-    when(mHPM.time.valid && !debugModeStopTime || virtModeChanged) {
+    val stopTimeLast    = RegNext(debugModeStopTime, false.B)
+    val timeTickEn      = !debugModeStopTime && (mHPM.time.valid || stopTimeLast)
+    when(timeTickEn || virtModeChanged) {
       reg.time := Mux(v, vstimeTmp, stimeTmp)
     }.otherwise {
       reg := reg
     }
 
-    updated := GatedValidRegNext(mHPM.time.valid && !debugModeStopTime)
+    updated := GatedValidRegNext(timeTickEn)
     stime  := stimeTmp
     vstime := vstimeTmp
   })
