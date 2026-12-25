@@ -917,6 +917,7 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
     private object CboState extends ChiselEnum {
       val idle      = Value
       val writeZero = Value
+      val waitWrite = Value
       val flushSb   = Value
       val sendReq   = Value
       val waitResp  = Value
@@ -974,15 +975,11 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
     private val hasAccessFault   = RegInit(false.B)
     /*================================================================================================================*/
     /*================================================= CBO.FSM ======================================================*/
-    /*                                           zero
-    *                           + ----------------------------------- +
-    *                           |                                     |
-    *       clean/flush/inval   |                                     v
-    *  idle ----------------> flushSb --> sednReq --> waitResp --> writeback
-    *   |                       ^
-    *   |   zero                |
-    *   + -------> writeZero -- +
-    * */
+    /*
+     * clean/flush/inval: idle -> flushSb -> sendReq -> waitResp -> writeback
+     * zero:              idle -> writeZero -> waitWrite -> writeback
+     *
+     */
     /*================================================================================================================*/
 
     private val cboState: CboState.Type = RegInit(CboState.idle)
@@ -999,12 +996,17 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
       }
       is(CboState.writeZero) {
         when(dataQueue.io.fromDeqModule.head.fire) {
-          cboStateNext := CboState.flushSb
+          cboStateNext := CboState.waitWrite
+        }
+      }
+      is(CboState.waitWrite) {
+        when(dataQueue.io.empty) {
+          cboStateNext := CboState.writeback
         }
       }
       is(CboState.flushSb) {
         when(io.sbufferCtrl.resp.empty && dataQueue.io.empty) { // Ensure there are no in-flight request.
-          cboStateNext := Mux(isCboZero(headDataEntry.cboType), CboState.writeback, CboState.sendReq)
+          cboStateNext := CboState.sendReq
         }
       }
       is(CboState.sendReq) {
@@ -1334,8 +1336,8 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
      * remaining ordinary Stores; a count is sufficient and no SQ index needs to be stored in the FIFO.
      *
      * dataQueue.io.deqPtrMove marks complete Stores, not individual fragments: a cross-16B Store produces
-     * a credit only when its tail is accepted. CBO.zero produces no credit; its completion still requires
-     * the CBO writeback after draining both the FIFO and Sbuffer.
+     * a credit only when its tail is accepted. CBO.zero produces no credit. It becomes eligible for
+     * dequeue after CBO writeback, which waits for Sbuffer to accept the zero line.
      *
      * Unconsumed credits persist until the corresponding ordinary Stores dequeue. They can accumulate
      * beyond the FIFO depth, so the counter covers the physical SQ size. Redirects must not discard these
