@@ -50,7 +50,7 @@ class BranchUnit(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg) {
   io.out.bits.res.data := 0.U
   io.out.bits.res.redirect.get match {
     case redirect =>
-      redirect.valid := io.out.valid && dataModule.io.mispredict
+      redirect.valid := io.out.valid && (dataModule.io.mispredict || redirect.bits.cfiUpdate.hasBackendFault)
       redirect.bits := 0.U.asTypeOf(io.out.bits.res.redirect.get.bits)
       redirect.bits.level := RedirectLevel.flushAfter
       redirect.bits.robIdx := io.in.bits.ctrl.robIdx
@@ -62,9 +62,9 @@ class BranchUnit(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg) {
       redirect.bits.cfiUpdate.predTaken := dataModule.io.pred_taken
       redirect.bits.cfiUpdate.target := addModule.io.target
       redirect.bits.cfiUpdate.pc := pcExtend(VAddrBits, 0)
-      redirect.bits.cfiUpdate.backendIAF := false.B
-      redirect.bits.cfiUpdate.backendIPF := false.B
-      redirect.bits.cfiUpdate.backendIGPF := false.B
+      redirect.bits.cfiUpdate.backendIAF := io.instrAddrTransType.get.checkAccessFault(addModule.io.target)
+      redirect.bits.cfiUpdate.backendIPF := io.instrAddrTransType.get.checkPageFault(addModule.io.target)
+      redirect.bits.cfiUpdate.backendIGPF := io.instrAddrTransType.get.checkGuestPageFault(addModule.io.target)
   }
   connect0LatencyCtrlSingal
 }
