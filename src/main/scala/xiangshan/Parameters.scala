@@ -45,6 +45,24 @@ case object XSTileKey extends Field[Seq[XSCoreParameters]]
 
 case object XSCoreParamsKey extends Field[XSCoreParameters]
 
+case class CtrParams(
+  maxDepth: Int = 16,
+  commitQueueSize: Int = 32,
+  writeWidth: Int = 2,
+  hasType: Boolean = true,
+  hasMisp: Boolean = false,
+  hasCycleCount: Boolean = false
+) {
+  require(Seq(16, 32).contains(maxDepth))
+  require(commitQueueSize >= 16 && isPow2(commitQueueSize))
+  require(Seq(1, 2, 4).contains(writeWidth))
+  require(!hasMisp && !hasCycleCount, "CTR MISP and cycle counting are reserved for future implementation")
+
+  val ptrWidth: Int = log2Ceil(maxDepth)
+  val maxDepthCode: Int = ptrWidth - 4
+  val bankNum: Int = writeWidth
+}
+
 case class XSCoreParameters
 (
   HasPrefetch: Boolean = false,
@@ -287,6 +305,7 @@ case class XSCoreParameters
   wfiResume: Boolean = true,
   hartIDDmodeWidth: Int = -1, // only for Customization
   enableResetMtvec: Boolean = false, // only for Customization
+  ctrParams: CtrParams = CtrParams(),
 ){
   def ISABase = "rv64i"
   def ISAExtensions = Seq(
@@ -294,8 +313,8 @@ case class XSCoreParameters
     "i", "m", "a", "f", "d", "c", "b", "v", "h",
     // multi-letter extensions, sorted alphanumerically
     "sdext", "sdtrig", "sha", "shcounterenw", "shgatpa", "shlcofideleg", "shtvala", "shvsatpa", "shvstvala",
-    "shvstvecd", "smaia", "smcdeleg", "smcntrpmf", "smcsrind", "smdbltrp", "smmpm", "smnpm", "smrnmi", "smstateen",
-    "ss1p13", "ssaia", "ssccfg", "ssccptr", "sscofpmf", "sscounterenw", "sscsrind", "ssdbltrp", "ssnpm",
+    "shvstvecd", "smaia", "smcdeleg", "smcntrpmf", "smcsrind", "smctr", "smdbltrp", "smmpm", "smnpm", "smrnmi", "smstateen",
+    "ss1p13", "ssaia", "ssccfg", "ssccptr", "sscofpmf", "sscounterenw", "sscsrind", "ssctr", "ssdbltrp", "ssnpm",
     "sspm", "ssstateen", "ssstrict", "sstc", "sstvala", "sstvecd", "ssu64xl", "supm", "sv39",
     "sv48", "svade", "svbare", "svinval", "svnapot", "svpbmt", "za64rs", "zabha", "zacas", "zama16b", "zawrs", "zba",
     "zbb", "zbc", "zbkb", "zbkc", "zbkx", "zbs", "zcb", "zcmop", "zfa", "zfh", "zfhmin", "zic64b",
@@ -661,6 +680,7 @@ trait HasXSParameter {
   def env = p(DebugOptionsKey)
 
   def ISABase = coreParams.ISABase
+  def ctrParams: CtrParams = coreParams.ctrParams
   def ISAExtensions = coreParams.ISAExtensions
   def XLEN = coreParams.XLEN
   def VLEN = coreParams.VLEN

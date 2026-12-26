@@ -158,9 +158,9 @@ case class FuConfig (
   // predict info
   def needPdInfo: Boolean = Seq(FuType.jmp, FuType.brh).contains(fuType)
 
-  def needPc: Boolean = Seq(FuType.jmp, FuType.link, FuType.brh, FuType.ldu).contains(fuType)
+  def needPc: Boolean = Seq(FuType.jmp, FuType.link, FuType.brh, FuType.csr, FuType.ldu).contains(fuType)
 
-  def aluBjuNeedPc: Boolean = Seq(FuType.jmp, FuType.link, FuType.brh).contains(fuType)
+  def aluBjuNeedPc: Boolean = Seq(FuType.jmp, FuType.link, FuType.brh, FuType.csr).contains(fuType)
 
   def needVecCtrl: Boolean = {
     import FuType._

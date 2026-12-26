@@ -133,6 +133,8 @@ case class MfenceInstPattern()(implicit rawInst: BitPat) extends SystemInstPatte
 
 case class WaitForInterruptInstPattern()(implicit rawInst: BitPat) extends SystemInstPattern
 
+case class SctrclrInstPattern()(implicit rawInst: BitPat) extends SystemInstPattern
+
 case class ZawrsNtoPattern()(implicit rawInst: BitPat) extends SystemInstPattern
 
 case class HyperLoadInstPattern()(implicit rawInst: BitPat) extends IntITypePattern
@@ -458,6 +460,7 @@ object InstPattern {
           case "000" =>
             imm12.rawString match {
               case "000000001101" => ZawrsNtoPattern()
+              case "000100000100" => SctrclrInstPattern()
               case "000100000101" => WaitForInterruptInstPattern()
               case s if rawStringMatches(s, "00011???????") => SfenceOtherInstPattern()
               case s if rawStringMatches(s, "0001001?????") || rawStringMatches(s, "0001011?????") => SfenceVMAInstPattern()

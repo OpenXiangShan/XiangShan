@@ -211,6 +211,8 @@ class BackendInlinedImp(override val wrapper: BackendInlined)(implicit p: Parame
   ctrlBlock.io.fromCSR.debugMode := csrio.debugMode
   ctrlBlock.io.frontend <> io.frontend
   ctrlBlock.io.fromBJUResolve := intRegion.io.toFrontendBJUResolve.get
+  csrio.fromCtrCommit := ctrlBlock.io.toCtrCsr
+  ctrlBlock.io.fromCSR.ctr := csrio.toCtrCommit
   ctrlBlock.io.fromCSR.toDecode := intRegion.io.csrToDecode.get
   ctrlBlock.io.fromCSR.traceCSR := intRegion.io.csrio.get.traceCSR
   ctrlBlock.io.fromCSR.instrAddrTransType := RegNext(intRegion.io.csrio.get.instrAddrTransType)

@@ -15,6 +15,7 @@ import xiangshan.backend.fu.NewCSR.CSREvents.{CSREvents, DretEventSinkBundle, Ev
 import xiangshan.backend.fu.fpu.Bundles.Frm
 import xiangshan.backend.fu.vector.Bundles.{Vl, Vstart, Vxrm, Vxsat}
 import xiangshan.backend.fu.wrapper.CSRToDecode
+import xiangshan.backend.ctr.{CsrToCtrCommitIO, CtrCommitToCsrIO}
 import xiangshan._
 import xiangshan.backend.fu.PerfCounterIO
 import xiangshan.backend.fu.util.CSRConst
@@ -85,6 +86,8 @@ class NewCSRInput(implicit p: Parameters) extends Bundle {
   val mret = Input(Bool())
   val sret = Input(Bool())
   val dret = Input(Bool())
+  val sctrclr = Bool()
+  val xretPC = UInt(CSRConfig.XLEN.W)
   val redirectFlush = Input(Bool())
   val tracertlInfo = TracertlInfo()
 }
@@ -107,6 +110,7 @@ class NewCSR(implicit val p: Parameters) extends Module
   with VirtualSupervisorLevel
   with Unprivileged
   with CSRAIA
+  with CSRCTR
   with CSRIND
   with HasExternalInterruptBundle
   with HasNonMaskableIRPBundle
@@ -132,6 +136,8 @@ class NewCSR(implicit val p: Parameters) extends Module
       val criticalErrorState = Input(Bool())
     })
     val in = Flipped(DecoupledIO(new NewCSRInput))
+    val fromCtrCommit = Input(new CtrCommitToCsrIO)
+    val toCtrCommit = Output(new CsrToCtrCommitIO)
     val trapInst = Input(ValidIO(UInt(InstWidth.W)))
     val fromMem = Input(new Bundle {
       val excpVA  = UInt(XLEN.W)
@@ -251,6 +257,7 @@ class NewCSR(implicit val p: Parameters) extends Module
     val oldPrivState = Input(new PrivState)
 
     val distributedWenLegal = Output(Bool())
+    val distributedWdata = Output(UInt(XLEN.W))
 
     val trapTargetPc = ValidIO(new TargetPCBundle)
     val xretTargetPc = ValidIO(new TargetPCBundle)
@@ -263,19 +270,23 @@ class NewCSR(implicit val p: Parameters) extends Module
   dontTouch(fromAIA)
   dontTouch(io.fromTop.clintTime)
 
-  /* Alias of input valid/ready */
-  val valid = io.in.valid
+  private val s_idle :: s_waitIMSIC :: s_waitCTR :: s_finish :: Nil = Enum(4)
+  private val state = RegInit(s_idle)
+  io.in.ready := state === s_idle
 
-  /* Alias of input signals */
-  val wen   = io.in.bits.wen && valid
-  val addr  = io.in.bits.addr
-  val wdata = io.in.bits.wdata
-
-  val ren   = io.in.bits.ren && valid
-  val raddr = io.in.bits.addr
-
-  // flush
+  val valid = io.in.fire
   val redirectFlush = io.in.bits.redirectFlush
+  // The EXU supplies a single-cycle request. Keep its address selected through
+  // the registered write, IMSIC wait, and any output backpressure.
+  private val heldRequest = RegEnable(io.in.bits, valid)
+  private val request = Mux(state === s_idle, io.in.bits, heldRequest)
+  val addr = request.addr
+  val raddr = addr
+  val wen = io.in.bits.wen && valid && !redirectFlush
+  val ren = io.in.bits.ren && valid
+  // Regular writes come from the wrapper register. CTR RMW uses the CSR value
+  // observed on its execution cycle, after older records have reached storage.
+  val wdata = Wire(UInt(XLEN.W))
 
   val hasTrap = io.fromRob.trap.valid
   val trapVec = io.fromRob.trap.bits.trapVec
@@ -330,6 +341,11 @@ class NewCSR(implicit val p: Parameters) extends Module
   private val (isModeHS, isModeHU) = (privState.isModeHS, privState.isModeHU)
   private val (isModeVS, isModeVU) = (privState.isModeVS, privState.isModeVU)
 
+  private val ctrWindowAccess = connectCtrWindow(addr, isModeVS)
+  io.toCtrCommit.ctrActive := ctrModeEnabled(privState) && !debugMode && !alreadyFrozen
+  io.toCtrCommit.trapCtrPending := trapCtrPending
+  io.toCtrCommit.instrAddrTransType := io.status.instrAddrTransType
+
   val permitMod = Module(new CSRPermitModule)
   val sstcIRGen = Module(new SstcInterruptGen)
   val commidIdMod = Module(new CommitIDModule(40, hartIdLen))
@@ -347,7 +363,22 @@ class NewCSR(implicit val p: Parameters) extends Module
   val legalMNret = permitMod.io.out.hasLegalMNret
   val legalDret  = permitMod.io.out.hasLegalDret
 
-  private val wenLegalReg = GatedValidRegNext(wenLegal)
+  private val ctrDirectAccess = Seq(CSRs.mctrctl, CSRs.sctrctl, CSRs.vsctrctl, CSRs.sctrstatus, CSRs.sctrdepth)
+    .map(_.U === addr).reduce(_ || _)
+  private val legalCtrAccess = (wen || ren) && (ctrDirectAccess || ctrWindowAccess) &&
+    !(permitMod.io.out.EX_II || permitMod.io.out.EX_VI)
+  private val legalCtrClear = valid && request.sctrclr && !io.toDecode.illegalInst.sctrclr &&
+    !io.toDecode.virtualInst.sctrclr
+  private val isCtrRelatedOp = legalCtrAccess || legalCtrClear || legalMret || legalSret || legalMNret
+  private val ctrPipeEmpty = io.fromCtrCommit.pipeDrained && !io.fromCtrCommit.push.map(_.valid).reduce(_ || _)
+  private val ctrReady = ctrPipeEmpty && !trapCtrPending
+  private val ctrExecFire = !redirectFlush && ctrReady && (isCtrRelatedOp || state === s_waitCTR)
+  private val reqHasLegalWen = RegEnable(wenLegal, valid)
+  private val ctrWrite = ctrExecFire && Mux(state === s_waitCTR, reqHasLegalWen, wenLegal)
+  private val ctrWriteback = GatedValidRegNext(ctrWrite)
+  private val wenLegalReg = GatedValidRegNext(wenLegal && !isCtrRelatedOp) || ctrWriteback
+  ctrStorage.io.clear := ctrExecFire && request.sctrclr
+  XSPerfAccumulate("ctr_csr_wait_drain_cycles", state === s_waitCTR)
 
   var csrRwMap: SeqMap[Int, (CSRAddrWriteBundle[_], UInt)] =
     machineLevelCSRMap ++
@@ -358,6 +389,7 @@ class NewCSR(implicit val p: Parameters) extends Module
     debugCSRMap ++
     aiaCSRMap ++
     customCSRMap ++
+    ctrCSRMap ++
     indCSRMap ++
     pmpCSRMap ++
     pmaCSRMap
@@ -370,6 +402,7 @@ class NewCSR(implicit val p: Parameters) extends Module
     unprivilegedCSRMods ++
     debugCSRMods ++
     aiaCSRMods ++
+    ctrCSRMods ++
     indCSRMods ++
     customCSRMods ++
     pmpCSRMods ++
@@ -383,6 +416,7 @@ class NewCSR(implicit val p: Parameters) extends Module
     unprivilegedCSROutMap ++
     debugCSROutMap ++
     aiaCSROutMap ++
+    ctrCSROutMap ++
     indCSROutMap ++
     customCSROutMap ++
     pmpCSROutMap ++
@@ -904,7 +938,7 @@ class NewCSR(implicit val p: Parameters) extends Module
     }
   }
 
-  mnretEvent.valid := legalMNret
+  mnretEvent.valid := ctrExecFire && request.mnret
   mnretEvent.in match {
     case in =>
       in.mstatus := mstatus.regOut
@@ -916,7 +950,7 @@ class NewCSR(implicit val p: Parameters) extends Module
       in.hgatp := hgatp.regOut
   }
 
-  mretEvent.valid := legalMret
+  mretEvent.valid := ctrExecFire && request.mret
   mretEvent.in match {
     case in =>
       in.mstatus := mstatus.regOut
@@ -927,7 +961,7 @@ class NewCSR(implicit val p: Parameters) extends Module
       in.hgatp := hgatp.regOut
   }
 
-  sretEvent.valid := legalSret
+  sretEvent.valid := ctrExecFire && request.sret
   sretEvent.in match {
     case in =>
       in.privState := privState
@@ -941,7 +975,7 @@ class NewCSR(implicit val p: Parameters) extends Module
       in.hgatp := hgatp.regOut
   }
 
-  dretEvent.valid := legalDret
+  dretEvent.valid := legalDret && !redirectFlush
   dretEvent.in match {
     case in =>
       in.dcsr := dcsr.regOut
@@ -991,7 +1025,7 @@ class NewCSR(implicit val p: Parameters) extends Module
   val addrInPerfCnt = (wenLegal || ren) && (
     (addr >= CSRs.mcycle.U) && (addr <= CSRs.mhpmcounter31.U) ||
     (addr >= CSRs.cycle.U) && (addr <= CSRs.hpmcounter31.U) ||
-    (addr === CSRs.sireg.U) && (Iselect.isInSmcdeleg(siselect.rdata))
+    addr === CSRs.sireg.U && !privState.isVirtual && Iselect.isInSmcdeleg(siselect.rdata)
   ) ||
   ren && (
     (addr === CSRs.vstopi.U) || (addr === CSRs.vstopei.U) ||
@@ -1086,14 +1120,17 @@ class NewCSR(implicit val p: Parameters) extends Module
     }
   })
 
+  private val ctrRmwData = MuxLookup(request.op, io.in.bits.wdata)(Seq(
+    1.U -> request.src,
+    2.U -> (regOut | request.src),
+    3.U -> (regOut & ~request.src),
+  ))
+  wdata := Mux(ctrWriteback, RegEnable(ctrRmwData, ctrWrite), io.in.bits.wdata)
+
   private val noCSRIllegal = (ren || wen) && Cat(csrRwMap.keys.toSeq.sorted.map(csrAddr => !(addr === csrAddr.U))).andR
 
   private val noCSRIllegalReg = RegEnable(noCSRIllegal, ren || wen)
 
-  private val s_idle :: s_waitIMSIC :: s_finish :: Nil = Enum(3)
-
-  /** the state machine of newCSR module */
-  private val state = RegInit(s_idle)
   /** the next state of newCSR */
   private val stateNext = WireInit(state)
   state := stateNext
@@ -1113,9 +1150,18 @@ class NewCSR(implicit val p: Parameters) extends Module
     is(s_idle) {
       when(valid && redirectFlush) {
         stateNext := s_idle
+      }.elsewhen(isCtrRelatedOp && !ctrReady) {
+        stateNext := s_waitCTR
       }.elsewhen(valid && asyncAccess) {
         stateNext := s_waitIMSIC
       }.elsewhen(valid) {
+        stateNext := s_finish
+      }
+    }
+    is(s_waitCTR) {
+      when(redirectFlush) {
+        stateNext := s_idle
+      }.elsewhen(ctrExecFire) {
         stateNext := s_finish
       }
     }
@@ -1143,37 +1189,29 @@ class NewCSR(implicit val p: Parameters) extends Module
   private val imsic_EX_II = imsicIllegal && !V.asUInt.asBool
   private val imsic_EX_VI = imsicIllegal && V.asUInt.asBool
 
-  /** Set io.in.ready when state machine is ready to receive a new request synchronously */
-  io.in.ready := (state === s_idle)
-
-  /**
-   * Valid signal of newCSR output.
-   * When in IDLE state, when input_valid is high, we set it.
-   * When in waitIMSIC state, and the next state is IDLE, we set it.
-   **/
-
-  /** Data that have been read before,and should be stored because output not fired */
-  val normalCSRValid = state === s_idle && valid && !asyncAccess
+  val normalCSRValid = valid && !redirectFlush && !asyncAccess && !isCtrRelatedOp
   val waitIMSICValid = state === s_waitIMSIC && fromAIA.rdata.valid
   val claimAIA = mtopei.w.wen | stopei.w.wen | vstopei.w.wen
 
+  private val captureException = normalCSRValid || waitIMSICValid || ctrExecFire
   io.out.valid := (waitIMSICValid || state === s_finish) && !redirectFlush
   io.out.bits.EX_II := DataHoldBypass(Mux1H(Seq(
     normalCSRValid -> (permitMod.io.out.EX_II || noCSRIllegal),
     waitIMSICValid -> imsic_EX_II,
-  )), false.B, normalCSRValid || waitIMSICValid)
+  )), false.B, captureException)
   io.out.bits.EX_VI := DataHoldBypass(Mux1H(Seq(
     normalCSRValid -> permitMod.io.out.EX_VI,
     waitIMSICValid -> imsic_EX_VI,
-  )), false.B, normalCSRValid || waitIMSICValid)
+  )), false.B, captureException)
   io.out.bits.flushPipe := flushPipe
 
   /** Prepare read data for output */
+  private val captureLocalData = valid && !isCtrRelatedOp || ctrExecFire || claimAIA
   io.out.bits.rData := DataHoldBypass(
     Mux1H(Seq(
-      (io.in.fire || claimAIA) -> rdata,
+      captureLocalData -> rdata,
       fromAIA.rdata.valid -> fromAIA.rdata.bits.data
-    )), 0.U(64.W), io.in.fire || fromAIA.rdata.valid || claimAIA)
+    )), 0.U(64.W), captureLocalData || fromAIA.rdata.valid)
   io.out.bits.regOut := regOut
   io.out.bits.isPerfCnt := DataHoldBypass(addrInPerfCnt, false.B, io.in.fire)
 
@@ -1241,6 +1279,8 @@ class NewCSR(implicit val p: Parameters) extends Module
     xretTargetUpdate
   )
 
+  private val ctrTrapTargetPc = WireInit(trapHandleMod.io.out.pcFromXtvec)
+
   // TraceRTL takes trap/xret targets from the trace instead of the modeled CSR state.
   if (env.TraceRTLMode) {
     def traceTargetPc(target: UInt): TargetPCBundle = {
@@ -1248,17 +1288,21 @@ class NewCSR(implicit val p: Parameters) extends Module
       out.pc := SignExt(target, XLEN)
       out
     }
+    val traceTrapTarget = traceTargetPc(io.fromRob.trap.bits.tracertlInfo.get.target)
+    ctrTrapTargetPc := traceTrapTarget.pc
     val traceTrapUpdate = RegNext(io.fromRob.trap.valid, false.B)
     io.trapTargetPc.valid := traceTrapUpdate
     io.trapTargetPc.bits := DataHoldBypass(
-      RegEnable(traceTargetPc(io.fromRob.trap.bits.tracertlInfo.get.target), io.fromRob.trap.valid),
+      RegEnable(traceTrapTarget, io.fromRob.trap.valid),
       traceTrapUpdate
     )
     io.xretTargetPc.bits := DataHoldBypass(
-      Mux(ceReEntryDmode, targetCeReEntryDmode, traceTargetPc(io.in.bits.tracertlInfo.get.target)),
+      Mux(ceReEntryDmode, targetCeReEntryDmode, traceTargetPc(request.tracertlInfo.get.target)),
       xretTargetUpdate
     )
   }
+
+  connectCtrEvents(privState, nonDebugTrapEventValid, ctrPipeEmpty, request.xretPC, ctrTrapTargetPc)
 
   /**
    * debug_begin
@@ -1454,7 +1498,7 @@ class NewCSR(implicit val p: Parameters) extends Module
       Seq(Priv.M,            Priv.HS,            Priv.VS,            Priv.HU,            Priv.VU)
     )
   )
-  val xret = legalDret || legalMNret || legalMret || legalSret
+  val xret = xretTargetUpdate
   val currentPriv = privForTrace
   val lastPriv = RegEnable(privForTrace, Priv.M, (xret || io.fromRob.trap.valid))
   val lastTrapIsMN = RegEnable(trapEntryMNEvent.valid, false.B, io.fromRob.trap.valid)
@@ -1643,8 +1687,8 @@ class NewCSR(implicit val p: Parameters) extends Module
   toAIA.addr.bits.v    := imsicAddrPrivState.V
 
   toAIA.wdata.valid := imsicWdataValid
-  toAIA.wdata.bits.op := RegNext(io.in.bits.op)
-  toAIA.wdata.bits.data := RegNext(io.in.bits.src)
+  toAIA.wdata.bits.op := heldRequest.op
+  toAIA.wdata.bits.data := heldRequest.src
   toAIA.vgein := hstatus.regOut.VGEIN.asUInt
   toAIA.mClaim  := mtopei.w.wen
   toAIA.sClaim  := stopei.w.wen
@@ -1709,6 +1753,8 @@ class NewCSR(implicit val p: Parameters) extends Module
   io.toDecode.illegalInst.vsIsOff    := mstatus.regOut.VS === ContextStatus.Off || (isModeVS || isModeVU) && vsstatus.regOut.VS === ContextStatus.Off
   io.toDecode.illegalInst.wfi        := isModeHU || !isModeM && mstatus.regOut.TW
   io.toDecode.virtualInst.wfi        := isModeVS && !mstatus.regOut.TW && hstatus.regOut.VTW || isModeVU && !mstatus.regOut.TW
+  io.toDecode.illegalInst.sctrclr    := isModeHU || !isModeM && !mstateen0.regOut.CTR.asBool
+  io.toDecode.virtualInst.sctrclr    := mstateen0.regOut.CTR.asBool && (isModeVU || isModeVS && !hstateen0.regOut.CTR.asBool)
   io.toDecode.illegalInst.wrsNto    := !isModeM && mstatus.regOut.TW
   io.toDecode.virtualInst.wrsNto    := privState.V && !mstatus.regOut.TW && hstatus.regOut.VTW
   io.toDecode.illegalInst.frm        := frmIsReserved
@@ -1742,6 +1788,7 @@ class NewCSR(implicit val p: Parameters) extends Module
   io.toDecode.custom.commitStuckCheckEnable := mcorepwr.regOut.COMMIT_STUCK_CHECK_ENABLE.asBool
   io.toDecode.singlestep := io.status.singleStepFlag
 
+  io.distributedWdata := wdata
   io.distributedWenLegal := wenLegalReg && !noCSRIllegalReg
   io.status.criticalErrorState := criticalErrorState && !dcsr.regOut.CETRIG.asBool
 

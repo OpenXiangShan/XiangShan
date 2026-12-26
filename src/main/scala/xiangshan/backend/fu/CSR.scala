@@ -29,6 +29,7 @@ import xiangshan.backend.fu.util._
 import xiangshan.cache._
 import xiangshan.backend.BackendParams
 import xiangshan.backend.Bundles.{ExceptionInfo, TrapInstInfo}
+import xiangshan.backend.ctr.{CsrToCtrCommitIO, CtrCommitToCsrIO}
 import xiangshan.backend.fu.NewCSR.{IcountEvent, IcountResponse}
 import xiangshan.backend.fu.NewCSR.CSREvents.TargetPCBundle
 import xiangshan.backend.fu.NewCSR.CSRNamedConstant.ContextStatus
@@ -70,6 +71,8 @@ class PerfCounterIO(implicit p: Parameters) extends XSBundle {
 }
 
 class CSRFileIO(implicit p: Parameters) extends XSBundle with HasSoCParameter {
+  val fromCtrCommit = Input(new CtrCommitToCsrIO)
+  val toCtrCommit = Output(new CsrToCtrCommitIO)
   val hartId = Input(UInt(hartIdLen.W))
   // output (for func === CSROpType.jmp)
   val perf = Input(new PerfCounterIO)

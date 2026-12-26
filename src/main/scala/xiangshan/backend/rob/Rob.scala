@@ -37,6 +37,7 @@ import xiangshan._
 import xiangshan.PerfDebugInfo
 import xiangshan.backend.{BackendParams, Bundles, GPAMemEntry, RatToVecExcpMod, RegWriteFromRab, VecExcpInfo}
 import xiangshan.backend.Bundles._
+import xiangshan.backend.ctr.{RobCtrTrapGate, RobHeadPeekIO, RobToCtrIO}
 import xiangshan.backend.decode.isa.bitfield.XSInstBitFields
 import xiangshan.backend.fu.FuType
 import xiangshan.backend.fu.NewCSR.CSRBundles.InterruptState
@@ -459,6 +460,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   val traceSuppressFormerPtr = RegInit(0.U.asTypeOf(new RobPtr))
   val traceTrapEmit = traceEnable && traceTrapPending && !traceTrapWaitFormer
   val blockTrapForTrace = traceEnable && (traceTrapPending || out.trace.blockTrap)
+  val blockTrap = blockTrapForTrace || out.ctr.trapCtrPending
   out.trace.trapPending := traceEnable && traceTrapPending
   out.trace.trapFtqIdx := traceTrapBlock.ftqIdx.get
   out.trace.trapFtqOffset := traceTrapBlock.ftqOffset.get
@@ -478,9 +480,12 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   // Interrupt enable/pending signal.
   val intrState = RegNext(in.csr.interruptState, 0.U.asTypeOf(new InterruptState))
   val intrBitSetReg = intrState.interruptVec.valid
+  val survivingFormer = RegInit(false.B)
+  // A former surviving a latter trap has already executed before the trap.
+  // Take an interrupt at the next architectural instruction boundary.
+  val headInterruptSafe = commitHeadEntry.interruptSafe && !survivingFormer
   val intrEnable = Wire(Bool())
-  intrEnable := intrBitSetReg && !hasWaitForward && commitHeadEntry.interruptSafe &&
-    !deqHasFlushed && !blockTrapForTrace
+  intrEnable := intrBitSetReg && !hasWaitForward && headInterruptSafe && !deqHasFlushed
 
   // Exception infomation. Use the dequeue slot's info
   // TODO: move slot uop back to rob but notice the read port.
@@ -519,7 +524,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
 
   // lock at assertion of deqVlsExcpNeedCommit until condition not assert
   val deqVlsExcpLock = RegInit(false.B)
-  val handleVlsExcp = deqIsVlsExcp && deqVlsCanCommit && !deqVlsExcpLock && stateCommit && !blockTrapForTrace
+  val handleVlsExcp = deqIsVlsExcp && deqVlsCanCommit && !deqVlsExcpLock && stateCommit && !blockTrap
   when(handleVlsExcp) {
     deqVlsExcpLock := true.B
   }.elsewhen(deqPtrVec.head =/= deqPtrVecNext.head) {
@@ -545,8 +550,9 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   val deqCanFlushPipe = deqHasFlushPipe && (!deqIsVlsFlushPipe || deqVlsCanCommit)
   val lastCycleFlush = RegNext(out.flushOut.valid)
 
-  out.flushOut.valid := stateCommit && commitHeadValid && (intrEnable || deqCanExcp || deqCanFlushPipe) &&
-    !blockTrapForTrace && !lastCycleFlush
+  out.flushOut.valid := RobCtrTrapGate.flushOutValid(
+    stateCommit, commitHeadValid, intrEnable, deqCanExcp, deqCanFlushPipe, blockTrap, lastCycleFlush
+  )
   out.flushOut.bits := DontCare
   val flushIsFormer = intrEnable || commitHeadEntry.slotNeedFlush(0)
   val flushIsRVC = Mux(flushIsFormer, commitHeadEntry.slotHeadRvcMask(0), commitHeadEntry.slotHeadRvcMask(1))
@@ -572,7 +578,9 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
    * Exception report to csr
    * Collect exception information like gpaddr, pc, exception Num and other details.
    */
-  val excpHappen = stateCommit && commitHeadValid && (intrEnable || deqCanExcp) && !blockTrapForTrace && !lastCycleFlush
+  val excpHappen = RobCtrTrapGate.excpHappen(
+    stateCommit, commitHeadValid, intrEnable, deqCanExcp, blockTrap, lastCycleFlush
+  )
   val excpIsFormer = deqExcpIsFormer
   val trapInterrupt = Mux(intrEnable, intrState, 0.U.asTypeOf(new InterruptState))
   out.exception.valid := RegNext(excpHappen, false.B)
@@ -656,13 +664,29 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     deqHasFlushed := true.B
   }
 
+  // A latter exception flushes itself but preserves the older former slot.
+  // Architecturally the former precedes the trap, although the ROB publishes
+  // its ordinary retirement after walk. CTR samples it here in the old mode.
+  val latterTrap = excpHappen && !excpIsFormer
+  val survivingPtr = RegEnable(deqPtr, latterTrap)
+  val retireSurvivor = survivingFormer && out.commits.isCommit && out.commits.commitValid.head &&
+    deqPtr.isSameEntry(survivingPtr)
+  when(latterTrap) {
+    assert(!survivingFormer, "A surviving former is already pending")
+    survivingFormer := true.B
+  }.elsewhen(retireSurvivor) {
+    survivingFormer := false.B
+  }
+  out.ctr.trapRetiresFormer := latterTrap
+  out.ctr.replayedFormer := retireSurvivor
+
   // Keep the row-wide scan gated by CompressType.isNotNORMAL for slotNeedFlush(1) so a younger
   // downgraded entry never serializes older entries and a just-retired slot does not stall the
   // next cycle. Gate only the current commit head with slotNeedFlush(1) so a surviving former
   // slot after a latter-slot exception/flush always retires alone regardless of difftest config.
   val commitLimitToOne = VecInit(deqEntries.map(x =>
     x.valid && (x.slotNeedFlush(0) || x.slotNeedFlush(1) && CompressType.isNotNORMAL(x.entryPairType))
-  )).asUInt.orR || (commitHeadValid && commitHeadEntry.slotNeedFlush(1)) || intrBitSetReg
+  )).asUInt.orR || (commitHeadValid && commitHeadEntry.slotNeedFlush(1)) || intrBitSetReg || survivingFormer
   val headException = excpState.valid && excpState.bits.not_commit && excpState.bits.robIdx.isSameEntry(deqPtr) &&
     (excpState.bits.robIdx.isFormer || CompressType.isNotNORMAL(commitHeadEntry.entryPairType))
 
@@ -670,7 +694,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   val blockCommit = lastCycleFlush || hasWFI || in.redirect.valid ||
     intrEnable || headException ||
     (deqNeedFlush && !deqHasFlushed) ||
-    in.csr.criticalErrorState || out.trace.blockCommit || traceTrapEmit
+    in.csr.criticalErrorState || out.trace.blockCommit || traceTrapEmit || out.ctr.blockCommit
 
   // Commit state
   out.commits.isCommit := stateCommit && !blockCommit
@@ -694,6 +718,26 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     out.commits.info(i).ftqIdx := entry.ftqIdx - 1.U
     out.commits.robIdx(i) := Mux(stateWalk, walkPtrs(i), deqPtrVec(i))
   }
+
+  // Use the original FTQ position and latterTracePc from RobDeqEntryBundle before
+  // the release adjustment in out.commits.info.
+  for ((lane, i) <- out.ctr.commits.zipWithIndex) {
+    val entry = deqEntries(i)
+    lane.valid := out.commits.isCommit && out.commits.commitValid(i)
+    lane.ftqIdx := entry.ftqIdx
+    lane.ftqOffset := entry.ftqOffset
+    lane.entryPairType := entry.entryPairType
+    lane.slotHeadRvcMask := entry.slotHeadRvcMask
+    lane.formerItype := entry.formerTraceItype
+    lane.latterItype := entry.traceBlockInPipe.itype
+    lane.latterTracePc := entry.latterTracePc
+  }
+  out.ctr.headPeek.canPeek := RobHeadPeekIO.canPeek(
+    stateCommit, commitHeadValid, in.redirect.valid, delayedRedirect, out.flushOut.valid
+  )
+  out.ctr.headPeek.ftqIdx := commitHeadEntry.ftqIdx
+  out.ctr.headPeek.ftqOffset := commitHeadEntry.ftqOffset
+  out.ctr.headPeek.isRVC := commitHeadEntry.slotHeadRvcMask(0)
 
   /**
    * LSQ pending slot
@@ -2056,22 +2100,12 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     }
   }
 
-  // A latter exception flushes itself but preserves its older former slot.
-  // Hold only the difftest observation until that slot really retires after walk.
+  // Difftest publishes the latter trap together with its surviving former.
   if (env.EnableDifftest || env.AlwaysBasicDiff) {
-    val pending = RegInit(false.B)
-    val pendingPtr = Reg(new RobPtr)
-    val release = pending && out.commits.isCommit && out.commits.commitValid.head &&
-      deqPtr.isSameEntry(pendingPtr)
-    when(excpHappen && !excpIsFormer) {
-      assert(!pending, "A latter exception observation is already pending")
+    when(latterTrap) {
       assert(!excpUopInfo.isVectorMemory, "Vector memory instructions must not be compressed")
-      pending := true.B
-      pendingPtr := deqPtr
-    }.elsewhen(release) {
-      pending := false.B
     }
-    when(release) {
+    when(retireSurvivor) {
       assert(CompressType.isNORMAL(out.commits.info.head.entryPairType))
       assert(commitHeadEntry.slotNeedFlush(1), "Downgraded entry must retain slotNeedFlush(1) to retire alone")
       assert(PopCount(out.commits.commitValid) === 1.U)
@@ -2080,7 +2114,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
       assert(in.diffArchEvent.get.valid && in.diffArchEvent.get.bits,
         "The surviving former and its latter exception must be observed together")
     }
-    out.diffCommitForTrap.get := release
+    out.diffCommitForTrap.get := retireSurvivor
   }
 
   val instrCntReg = RegInit(0.U(64.W))
@@ -2437,6 +2471,7 @@ object Rob {
 
     // Instruction trace and backpressure.
     val trace = new RobTraceIO
+    val ctr = new RobToCtrIO
 
     // Difftest commit and trap notifications.
     val diffCommitPc = Option.when(env.EnableDifftest)(Output(Vec(RobCommitWidth, UInt(XLEN.W))))

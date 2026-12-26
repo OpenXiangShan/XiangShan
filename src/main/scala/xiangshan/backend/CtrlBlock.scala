@@ -24,6 +24,7 @@ import utility._
 import utils._
 import xiangshan._
 import xiangshan.backend.Bundles._
+import xiangshan.backend.ctr.{CsrToCtrCommitIO, CtrCommitPipe, CtrCommitToCsrIO}
 import xiangshan.backend.ctrlblock.{
   DebugLSIO, DebugLsInfoBundle, LsTopdownInfo, MemCtrl, RedirectGenerator, WritebackWithRedirectDelayQueue
 }
@@ -427,11 +428,15 @@ class CtrlBlockImp(
     rob.out.commits.commitValid.reverse,
     rob.out.commits.info.map(_.ftqIdx).reverse
   )
-  io.frontend.toFtq.commit := Trace.clampFtqCommit(
-    frontendCommit = frontendCommit,
-    robCommitFtqPtr = robCommitFtqPtr,
-    holds = Seq(trace.io.out.oldestFtqIdx)
-  )
+  val ctr = Module(new CtrCommitPipe)
+  ctr.io.rob <> rob.out.ctr
+  ctr.io.fromFtq := io.frontend.fromFtq
+  ctr.io.fromCsr := io.fromCSR.ctr
+  io.toCtrCsr := ctr.io.toCsr
+  ctr.io.frontendCommit.valid := frontendCommit
+  ctr.io.frontendCommit.bits := robCommitFtqPtr
+  ctr.io.traceOldestFtqIdx := trace.io.out.oldestFtqIdx
+  io.frontend.toFtq.commit := ctr.io.commitToFtq
 
   io.frontend.toFtq.redirect.valid := s5_flushFromRobValid || s3_redirectGen.valid
   io.frontend.toFtq.redirect.bits := Mux(s5_flushFromRobValid, frontendFlushBits, s3_redirectGen.bits)
@@ -809,7 +814,9 @@ class CtrlBlockImp(
   dispatch.io.redirect := s1_s3_redirect
   val enqRob = Wire(chiselTypeOf(rob.in.enq))
   enqRob.canAccept := rob.in.enq.canAccept
-  enqRob.canAcceptForDispatch := rob.in.enq.canAcceptForDispatch
+  // A pending trap must apply its write/freeze before a handler can itself
+  // reach the head and trap. Already admitted enqueues still finish normally.
+  enqRob.canAcceptForDispatch := rob.in.enq.canAcceptForDispatch && !io.fromCSR.ctr.trapCtrPending
   enqRob.isEmpty := rob.in.enq.isEmpty
   enqRob.req.zip(dispatch.io.enqRob.req).map { case (sink, source) =>
     sink.valid := RegNext(source.valid && !rob.in.redirect.valid) && !s1_s3_redirect.valid
@@ -980,8 +987,10 @@ class CtrlBlockIO()(implicit p: Parameters, params: BackendParams) extends XSBun
   }
   val frontend = Flipped(new FrontendToCtrlIO())
   val fromBJUResolve = Flipped(Vec(backendParams.BrhCnt, Valid(new Resolve)))
+  val toCtrCsr = Output(new CtrCommitToCsrIO)
   val fromCSR = new Bundle{
     val debugMode = Input(Bool())
+    val ctr = Input(new CsrToCtrCommitIO)
     val toDecode = Input(new CSRToDecode)
     val traceCSR = Input(new TraceCSR)
     val instrAddrTransType = Input(new AddrTransType)

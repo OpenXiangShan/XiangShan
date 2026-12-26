@@ -373,6 +373,14 @@ object ScalaUopTable {
     )
   }
 
+  val tableSsctr = {
+    import xiangshan.backend.decode.isa.Instructions.SSCTRType
+
+    SSCTRType.mapUopcode(
+      _.SCTRCLR -> sctrclr,
+    )
+  }
+
   val tableSmrnmi = {
     import xiangshan.backend.decode.isa.Instructions.SMRNMIType
 

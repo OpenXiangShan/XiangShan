@@ -263,6 +263,7 @@ trait VirtualSupervisorLevel { self: NewCSR with SupervisorLevel with Hypervisor
     CSRs.sip      -> CSRs.vsip,
     CSRs.stimecmp -> CSRs.vstimecmp,
     CSRs.siselect -> CSRs.vsiselect,
+    CSRs.sctrctl  -> CSRs.vsctrctl,
     CSRs.sireg    -> CSRs.vsireg,
     CSRs.sireg2   -> CSRs.vsireg2,
     CSRs.sireg3   -> CSRs.vsireg3,

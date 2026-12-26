@@ -736,7 +736,7 @@ class DataPath(implicit p: Parameters, params: BackendParams, param: SchdBlockPa
         x => x := s1_v0PregRData(i)(j)
       }
 
-      if (sinkData.exuParams.hasBrhFu || sinkData.exuParams.hasJmpFu || sinkData.exuParams.hasLinkFu || sinkData.exuParams.hasLoadFu) {
+      if (sinkData.exuParams.needPc) {
         val index = pcReadFtqPtrFormIQ.map(_.bits.exuParams).indexOf(sinkData.exuParams)
         sinkData.pc.get := pcRdata(index)
       }

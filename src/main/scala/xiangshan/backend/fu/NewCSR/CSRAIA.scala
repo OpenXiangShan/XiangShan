@@ -178,7 +178,8 @@ object VSISelectField extends ISelectField(
   reserved = Seq(
     Range.inclusive(0x000, 0x02F),
     Range.inclusive(0x040, 0x06F),
-    Range.inclusive(0x100, 0xFFF),
+    Range.inclusive(0x100, 0x1FF),
+    Range.inclusive(0x300, 0xFFF),
   ),
 )
 
@@ -195,13 +196,14 @@ object SISelectField extends ISelectField(
   reserved = Seq(
     Range.inclusive(0x000, 0x02F),
     Range.inclusive(0x040, 0x06F),
-    Range.inclusive(0x100, 0xFFF),
+    Range.inclusive(0x100, 0x1FF),
+    Range.inclusive(0x300, 0xFFF),
   ),
 )
 
 class VSISelectBundle extends CSRBundle {
   val ALL = VSISelectField(log2Up(0xFFF) - 1, 0, null).withReset(0.U)
-    .withDescription("Virtual supervisor interrupt selector for indirect AIA CSR accesses.")
+    .withDescription("Virtual supervisor indirect CSR selector.")
 }
 
 class MISelectBundle extends CSRBundle {
@@ -211,7 +213,7 @@ class MISelectBundle extends CSRBundle {
 
 class SISelectBundle extends CSRBundle {
   val ALL = SISelectField(log2Up(0xFFF) - 1, 0, null).withReset(0.U)
-    .withDescription("Supervisor interrupt selector for indirect AIA CSR accesses.")
+    .withDescription("Supervisor indirect CSR selector.")
 }
 
 class TopIBundle extends CSRBundle {

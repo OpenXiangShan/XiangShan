@@ -152,7 +152,7 @@ case class VecFuConfig (
   // predict info
   def needPdInfo: Boolean = Seq(FuType.jmp, FuType.brh, FuType.csr).contains(fuType)
 
-  def needPc: Boolean = Seq(FuType.jmp, FuType.link, FuType.brh, FuType.ldu).contains(fuType)
+  def needPc: Boolean = Seq(FuType.jmp, FuType.link, FuType.brh, FuType.csr, FuType.ldu).contains(fuType)
 
   def needCriticalErrors: Boolean = Seq(FuType.csr).contains(fuType)
 

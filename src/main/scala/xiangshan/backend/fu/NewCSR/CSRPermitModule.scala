@@ -294,6 +294,10 @@ class MLevelPermitModule extends Module {
 
   // P1P13 bit 56, Read-only 0
 
+  // CTR bit 54
+  private val csrIsCtr = Seq(CSRs.sctrctl, CSRs.sctrstatus, CSRs.sctrdepth, CSRs.vsctrctl).map(_.U === addr).reduce(_ || _)
+  private val accessCtr_EX_II = csrIsCtr && !privState.isModeM && !mstateen0.CTR.asBool
+
   // Custom bit 0
   // csr addr HVS: [0x6c0, 0x6ff], [0xac0, 0xaff], [0xec0, 0xeff]
   private val csrIsHVSCustom = (addr(11, 10) =/= "b00".U) && (addr(9, 8) === "b10".U) && (addr(7, 6) === "b11".U)
@@ -305,7 +309,7 @@ class MLevelPermitModule extends Module {
   private val accessCustom_EX_II = allCustom && !privState.isModeM && !mstateen0.C.asBool
 
   private val xstateControlAccess_EX_II = accessStateen_EX_II || accessEnvcfg_EX_II || accessIND_EX_II || accessAIA_EX_II ||
-    accessTopie_EX_II || accessContext_EX_II || accessCustom_EX_II
+    accessTopie_EX_II || accessContext_EX_II || accessCtr_EX_II || accessCustom_EX_II
   /**
    * Sm/Ssstateen end
    */
@@ -501,6 +505,11 @@ class VirtualLevelPermitModule(implicit val p: Parameters) extends Module with H
 
   // P1P13 bit 56, Read-only 0
 
+  // CTR bit 54. The depth register has no virtual supervisor view.
+  private val csrIsSCtr = addr === CSRs.sctrctl.U || addr === CSRs.sctrstatus.U
+  private val accessCtr_EX_VI = csrIsSCtr && privState.isVirtual && !hstateen0.CTR.asBool ||
+    addr === CSRs.sctrdepth.U && privState.isModeVS
+
   // Custom bit 0
   // [0x5c0, 0x5ff], [0x9c0, 0x9ff], [0xdc0, 0xdff]
   private val csrIsSCustom   = (addr(11, 10) =/= "b00".U) && (addr(9, 8) === "b01".U) && (addr(7, 6) === "b11".U)
@@ -510,7 +519,7 @@ class VirtualLevelPermitModule(implicit val p: Parameters) extends Module with H
     csrIsUCustom && privState.isModeVU && hstateen0.C.asBool && !sstateen0.C.asBool
 
   private val xstateControlAccess_EX_VI = accessStateen_EX_VI || accessEnvcfg_EX_VI || accessIND_EX_VI || accessAIA_EX_VI ||
-    accessTopie_EX_VI || accessContext_EX_VI || accessCustom_EX_VI
+    accessTopie_EX_VI || accessContext_EX_VI || accessCtr_EX_VI || accessCustom_EX_VI
 
   io.out.virtualLevelPermit_EX_II := rwVStopei_EX_II
   io.out.virtualLevelPermit_EX_VI := rwSatp_EX_VI || rwStopei_EX_VI || rwSip_Sie_EX_VI || rwStimecmp_EX_VI ||

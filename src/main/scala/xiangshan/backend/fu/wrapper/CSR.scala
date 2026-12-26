@@ -96,13 +96,17 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
 
   private val robIdxReg = RegEnable(io.in.bits.ctrl.robIdx, io.in.fire)
   private val thisRobIdx = Wire(new RobPtr)
-  when (io.in.valid) {
+  when (io.in.fire) {
     thisRobIdx := io.in.bits.ctrl.robIdx
   }.otherwise {
     thisRobIdx := robIdxReg
   }
   private val redirectFlush = thisRobIdx.needFlush(io.flush)
 
+  val pcOffset = (io.in.bits.ctrl.ftqOffset.get << instOffsetBits) -& Mux(io.in.bits.ctrl.isRVC.get, 0.U, 2.U)
+  val rawPc = io.in.bits.data.pc.get + SignExt(pcOffset, VAddrBits)
+  // NewCSR retains the extended PC on fire for a return waiting on CTR.
+  val xretPC = csrMod.io.status.instrAddrTransType.extend(rawPc, XLEN)
   csrMod.io.in match {
     case in =>
       in.valid := valid
@@ -112,13 +116,17 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
       in.bits.addr := addr
       in.bits.src := src
       in.bits.wdata := wdataReg
+      in.bits.xretPC := xretPC
       in.bits.mret := isMret
       in.bits.mnret := isMNret
       in.bits.sret := isSret
       in.bits.dret := isDret
+      in.bits.sctrclr := CSROpType.isSctrclr(func)
       in.bits.redirectFlush := redirectFlush
       in.bits.tracertlInfo.foreach(_ := io.in.bits.ctrl.tracertlInfo.get)
   }
+  csrMod.io.fromCtrCommit := csrIn.fromCtrCommit
+  csrOut.toCtrCommit := csrMod.io.toCtrCommit
   csrMod.io.trapInst := trapInstMod.io.currentTrapInst
   csrMod.io.fetchMalTval := trapTvalMod.io.tval
   csrMod.io.fromMem.excpVA  := csrIn.memExceptionVAddr
@@ -449,7 +457,7 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
       // write to frontend and memory
       custom.distributeCsr.w.valid := csrMod.io.distributedWenLegal
       custom.distributeCsr.w.bits.addr := waddrReg
-      custom.distributeCsr.w.bits.data := wdataReg
+      custom.distributeCsr.w.bits.data := csrMod.io.distributedWdata
       // trigger
       custom.frontendTrigger := csrMod.io.status.frontendTrigger
       custom.memTrigger      := csrMod.io.status.memTrigger
@@ -531,6 +539,7 @@ class CSRToDecode(implicit p: Parameters) extends XSBundle {
      * raise EX_II when isModeHU || !isModeM && mstatus.TW=1
      */
     val wfi = Bool()
+    val sctrclr = Bool()
 
     /**
      * illegal wrs_nto
@@ -593,6 +602,7 @@ class CSRToDecode(implicit p: Parameters) extends XSBundle {
      * raise EX_VI when isModeVU && mstatus.TW=0 || isModeVS && mstatus.TW=0 && hstatus.VTW=1
      */
     val wfi = Bool()
+    val sctrclr = Bool()
 
     /**
      * illegal wrs_nto

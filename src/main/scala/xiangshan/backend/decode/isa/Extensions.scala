@@ -148,6 +148,8 @@ object Extensions {
   case object Shvsatpa extends PrivExt
   case object Shvstvala extends PrivExt
 
+  case object Ssctr extends PrivExt(Seq(SSCTRType), tableSsctr)
+
   case object Smrnmi extends PrivExt(Seq(SMRNMIType), tableSmrnmi)
 
   case object Svinval extends PrivExt(Seq(SVINVALType, SVINVAL_HType), tableSvinval)
@@ -164,7 +166,7 @@ object Extensions {
 
   def extensions(implicit p: Parameters): Seq[ExtBase] = Seq(
     I, M, A, F, D, Zicsr,
-    Sdext, Smrnmi, System, S, Svinval,
+    Sdext, Smrnmi, Ssctr, System, S, Svinval,
     Za64rs, Zabha, Zacas, ZacasZabha, Zawrs,
     Zba, Zbb, Zbc, Zbs, Zbkb, Zbkc, Zbkx,
     V, H,

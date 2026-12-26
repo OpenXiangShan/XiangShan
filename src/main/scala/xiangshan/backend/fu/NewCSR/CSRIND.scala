@@ -13,6 +13,11 @@ import xiangshan.XSBundle
 
 import scala.collection.immutable.SeqMap
 
+trait HasCtrIreg { self: CSRModule[_] =>
+  val ctrRead = IO(Input(Valid(UInt(XLEN.W))))
+  def readWindow(other: UInt): UInt = Mux(ctrRead.valid, ctrRead.bits, other)
+}
+
 trait CSRIND { self: NewCSR with HypervisorLevel =>
   val miselect = Module(new CSRModule("Miselect", new MISelectBundle) with HasISelectBundle {
     private val value = reg.ALL.asUInt
@@ -66,7 +71,7 @@ trait CSRIND { self: NewCSR with HypervisorLevel =>
   })
     .setAddr(CSRs.siselect)
 
-  val sireg = Module(new CSRModule("Sireg", new ZeroFieldBundle("Supervisor indirect data register selected by siselect.")) with HasIregSink {
+  val sireg = Module(new CSRModule("Sireg", new ZeroFieldBundle("Supervisor indirect data register selected by siselect.")) with HasIregSink with HasCtrIreg {
     val smcdelegSelect = IO(Input(UInt(csrindSelectWidth.W)))
     val fromMcounter = IO(Input(Vec(SmcdelegIreg.selects.length, UInt(XLEN.W))))
     val toMcounter   = IO(Vec(SmcdelegIreg.selects.length, ValidIO(UInt(XLEN.W))))
@@ -76,7 +81,7 @@ trait CSRIND { self: NewCSR with HypervisorLevel =>
     })
 
     private val readData = Mux(Iselect.isInSmcdeleg(smcdelegSelect), smcdelegRData, iregRead.sireg)
-    regOut := readData
+    regOut := readWindow(readData)
 
     SmcdelegIreg.selects.zipWithIndex.foreach { case (select, i) =>
       toMcounter(i).valid := wen && smcdelegSelect === select.U
@@ -85,7 +90,7 @@ trait CSRIND { self: NewCSR with HypervisorLevel =>
   })
     .setAddr(CSRs.sireg)
 
-  val sireg2 = Module(new CSRModule("Sireg2", new ZeroFieldBundle("Supervisor indirect data register2 selected by siselect.")) {
+  val sireg2 = Module(new CSRModule("Sireg2", new ZeroFieldBundle("Supervisor indirect data register2 selected by siselect.")) with HasCtrIreg {
     val smcdelegSelect = IO(Input(UInt(csrindSelectWidth.W)))
     val fromMcfg = IO(Input(Vec(SmcdelegIreg.selects.length, UInt(XLEN.W))))
     val toMcfg   = IO(Vec(SmcdelegIreg.selects.length, ValidIO(UInt(XLEN.W))))
@@ -94,7 +99,7 @@ trait CSRIND { self: NewCSR with HypervisorLevel =>
       (smcdelegSelect === select.U) -> (fromMcfg(i) & SmcdelegIreg.cfgMask)
     })
 
-    regOut := Mux(Iselect.isInSmcdeleg(smcdelegSelect), smcdelegRData, 0.U)
+    regOut := readWindow(Mux(Iselect.isInSmcdeleg(smcdelegSelect), smcdelegRData, 0.U))
 
     SmcdelegIreg.selects.zipWithIndex.foreach { case (select, i) =>
       toMcfg(i).valid := wen && smcdelegSelect === select.U
@@ -103,8 +108,8 @@ trait CSRIND { self: NewCSR with HypervisorLevel =>
   })
     .setAddr(CSRs.sireg2)
 
-  val sireg3 = Module(new CSRModule("Sireg3", new ZeroFieldBundle("Reserved supervisor indirect data register; reads as zero.")) {
-    regOut := 0.U
+  val sireg3 = Module(new CSRModule("Sireg3", new ZeroFieldBundle("Supervisor indirect data register 3 selected by siselect.")) with HasCtrIreg {
+    regOut := readWindow(0.U)
   })
     .setAddr(CSRs.sireg3)
 
@@ -134,18 +139,18 @@ trait CSRIND { self: NewCSR with HypervisorLevel =>
   })
     .setAddr(CSRs.vsiselect)
 
-  val vsireg = Module(new CSRModule("VSireg", new ZeroFieldBundle("Virtual supervisor indirect data register selected by vsiselect.")) with HasIregSink {
-    regOut := iregRead.sireg
+  val vsireg = Module(new CSRModule("VSireg", new ZeroFieldBundle("Virtual supervisor indirect data register selected by vsiselect.")) with HasIregSink with HasCtrIreg {
+    regOut := readWindow(iregRead.vsireg)
   })
     .setAddr(CSRs.vsireg)
 
-  val vsireg2 = Module(new CSRModule("VSireg2", new ZeroFieldBundle("Reserved virtual supervisor indirect data register; reads as zero.")) {
-    regOut := 0.U
+  val vsireg2 = Module(new CSRModule("VSireg2", new ZeroFieldBundle("Virtual supervisor indirect data register 2 selected by vsiselect.")) with HasCtrIreg {
+    regOut := readWindow(0.U)
   })
     .setAddr(CSRs.vsireg2)
 
-  val vsireg3 = Module(new CSRModule("VSireg3", new ZeroFieldBundle("Reserved virtual supervisor indirect data register; reads as zero.")) {
-    regOut := 0.U
+  val vsireg3 = Module(new CSRModule("VSireg3", new ZeroFieldBundle("Virtual supervisor indirect data register 3 selected by vsiselect.")) with HasCtrIreg {
+    regOut := readWindow(0.U)
   })
     .setAddr(CSRs.vsireg3)
 
@@ -163,6 +168,32 @@ trait CSRIND { self: NewCSR with HypervisorLevel =>
     regOut := 0.U
   })
     .setAddr(CSRs.vsireg6)
+
+  // Supervisor and virtual-supervisor CTR windows share one software port.
+  // NewCSR redirects a VS sireg* access to vsireg* before asserting write enable.
+  def connectCtrWindow(addr: UInt, isModeVS: Bool): Bool = {
+    val guest = Ireg.isInVSiregX(addr) || isModeVS && Ireg.isInSiregX(addr)
+    val activeSelect = Mux(guest, vsiselect.rdata, siselect.rdata)
+    ctrStorage.io.index := activeSelect(7, 0)
+    ctrStorage.io.writeData := wdata
+
+    val windows = Seq(
+      siselect.rdata  -> Seq(sireg, sireg2, sireg3),
+      vsiselect.rdata -> Seq(vsireg, vsireg2, vsireg3),
+    )
+    val writeMasks = windows.map { case (select, regs) =>
+      val enabled = Iselect.isInCtr(select)
+      regs.zipWithIndex.foreach { case (reg, field) =>
+        reg.ctrRead.valid := enabled
+        reg.ctrRead.bits := ctrStorage.io.readData(field)
+      }
+      VecInit(regs.map(reg => enabled && reg.w.wen)).asUInt
+    }
+    ctrStorage.io.writeMask := writeMasks.reduce(_ | _)
+
+    val dataReg = windows.flatMap(_._2).map(_.addr.U === addr).reduce(_ || _)
+    dataReg && Iselect.isInCtr(activeSelect)
+  }
 
   val indCSRMods = Seq(
     miselect,
@@ -220,7 +251,9 @@ object Iselect {
   def isInSmcdeleg(iselect: UInt): Bool = iselect >= 0x40.U && iselect <= 0x5f.U
   def isSmcdelegTime(iselect: UInt): Bool = iselect === 0x41.U
   def isInImsic(iselect: UInt): Bool = iselect >= 0x70.U && iselect <= 0xff.U
-  def isInOthers(iselect: UInt): Bool = !(isInAIA(iselect) || isInImsic(iselect) || isInSmcdeleg(iselect))
+  def isInCtr(iselect: UInt): Bool = iselect >= 0x200.U && iselect <= 0x2ff.U
+  def isInOthers(iselect: UInt): Bool =
+    !(isInAIA(iselect) || isInImsic(iselect) || isInSmcdeleg(iselect) || isInCtr(iselect))
   def isOdd(iselect: UInt): Bool = iselect(0) === 1.U
 }
 

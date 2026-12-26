@@ -154,6 +154,19 @@ class IndirectIMSICPermitModule extends IndirectCSRWindowPermitModule {
   io.out.indirectCSR_EX_VI := rwSireg_EX_VI || rwSireg2_6_EX_VI
 }
 
+class IndirectCtrPermitModule extends IndirectCSRWindowPermitModule {
+  // Direct CSR and state-enable checks have already checked access to *ireg itself.
+  // Smctr 1.0 maps CTR entries only to siselect/sireg* and vsiselect/vsireg*
+  // (registers 4..6 are read-only zero views); miselect/mireg* is illegal.
+  private val machineWindow = isMiregX && Iselect.isInCtr(miselect)
+  private val supervisorWindow = isSiregX && Iselect.isInCtr(effectiveSiregSelect)
+  private val explicitVsWindow = isVSiregX && Iselect.isInCtr(vsiselect)
+
+  io.out.indirectCSR_EX_II := machineWindow || !isModeM && !io.in.xstateen.mstateen0.CTR.asBool &&
+    (supervisorWindow || explicitVsWindow)
+  io.out.indirectCSR_EX_VI := isModeVS && !io.in.xstateen.hstateen0.CTR.asBool && supervisorWindow
+}
+
 class IndirectOtherPermitModule extends IndirectCSRWindowPermitModule {
   private val miregInOther = Iselect.isInOthers(miselect)
   private val siregInOther = Iselect.isInOthers(effectiveSiregSelect)
@@ -189,23 +202,27 @@ class IndirectCSRPermitModule extends Module {
   private val smcdelegPermitMod = Module(new IndirectSmcdelegPermitModule)
   private val aiaPermitMod = Module(new IndirectAIAPermitModule)
   private val imsicPermitMod = Module(new IndirectIMSICPermitModule)
+  private val ctrPermitMod = Module(new IndirectCtrPermitModule)
   private val otherPermitMod = Module(new IndirectOtherPermitModule)
 
   smcdelegPermitMod.io.in := io.in
   aiaPermitMod.io.in := io.in
   imsicPermitMod.io.in := io.in
+  ctrPermitMod.io.in := io.in
   otherPermitMod.io.in := io.in
 
   io.out.indirectCSR_EX_II := (
     smcdelegPermitMod.io.out.indirectCSR_EX_II ||
     aiaPermitMod.io.out.indirectCSR_EX_II ||
     imsicPermitMod.io.out.indirectCSR_EX_II ||
+    ctrPermitMod.io.out.indirectCSR_EX_II ||
     otherPermitMod.io.out.indirectCSR_EX_II
   )
   io.out.indirectCSR_EX_VI := (
     smcdelegPermitMod.io.out.indirectCSR_EX_VI ||
     aiaPermitMod.io.out.indirectCSR_EX_VI ||
     imsicPermitMod.io.out.indirectCSR_EX_VI ||
+    ctrPermitMod.io.out.indirectCSR_EX_VI ||
     otherPermitMod.io.out.indirectCSR_EX_VI
   )
 }

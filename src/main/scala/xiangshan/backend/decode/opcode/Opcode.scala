@@ -877,6 +877,7 @@ object Opcode {
     //                        | func3|
     val jmp     = IntIType(bb"010_000") - Src1Gp + BlockBack + NoSpec
     val wfi     = IntIType(bb"100_000") - Src1Gp + BlockBack + NoSpec
+    val sctrclr = IntIType(bb"100_001") - Src1Gp + BlockBack + NoSpec
     val wrs_nto = IntIType(bb"100_010") - Src1Gp + BlockBack + NoSpec
     val wrs_sto = IntIType(bb"100_011") - Src1Gp + BlockBack + NoSpec
     val wrt     = IntIType(bb"001_001")          + BlockBack + NoSpec
@@ -887,7 +888,8 @@ object Opcode {
     val clri    = IntIType(bb"001_111")          + BlockBack + NoSpec
 
     def isSystemOp (op: UInt): Bool = op(4)
-    def isWfi      (op: UInt): Bool = op(5) && !op(1)
+    def isWfi      (op: UInt): Bool = op(5) && op(2, 0) === "b000".U
+    def isSctrclr  (op: UInt): Bool = op(5) && op(2, 0) === "b001".U
     def isWrsNto   (op: UInt): Bool = op(5) && op(1, 0) === "b10".U
     def isWrsSto   (op: UInt): Bool = op(5) && op(1, 0) === "b11".U
     def isCsrAccess(op: UInt): Bool = op(3)

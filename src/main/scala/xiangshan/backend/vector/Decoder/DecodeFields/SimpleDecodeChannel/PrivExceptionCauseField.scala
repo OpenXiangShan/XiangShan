@@ -6,7 +6,7 @@ import xiangshan.backend.vector.Decoder.InstPattern._
 import xiangshan.backend.vector.Decoder.util.DecodeField
 
 object PrivExceptionCause extends ChiselEnum {
-  val none, sfenceVMA, sfencePart, hfenceGVMA, hfenceVVMA, mfence, hlsv, wfi, wrsNto, cboZ, cboCF, cboI = Value
+  val none, sfenceVMA, sfencePart, hfenceGVMA, hfenceVVMA, mfence, hlsv, wfi, wrsNto, cboZ, cboCF, cboI, sctrclr = Value
 }
 
 object PrivExceptionCauseField extends DecodeField[InstPattern, PrivExceptionCause.Type] {
@@ -24,6 +24,7 @@ object PrivExceptionCauseField extends DecodeField[InstPattern, PrivExceptionCau
       case _: HfenceVVMAInstPattern       => PrivExceptionCause.hfenceVVMA
       case _: MfenceInstPattern           => PrivExceptionCause.mfence
       case _: WaitForInterruptInstPattern => PrivExceptionCause.wfi
+      case _: SctrclrInstPattern          => PrivExceptionCause.sctrclr
       case _: ZawrsNtoPattern             => PrivExceptionCause.wrsNto
       case _: HyperLoadInstPattern        => PrivExceptionCause.hlsv
       case _: HyperStoreInstPattern       => PrivExceptionCause.hlsv
