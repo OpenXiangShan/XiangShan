@@ -38,6 +38,7 @@ import xiangshan.frontend.bpu.BasePredictor
 import xiangshan.frontend.bpu.BasePredictorIO
 import xiangshan.frontend.bpu.BpuCommit
 import xiangshan.frontend.bpu.BpuRedirect
+import xiangshan.frontend.bpu.BranchAttribute
 
 class Ras(implicit p: Parameters) extends BasePredictor with HasRasParameters with HasCircularQueuePtrHelper {
   class RasIO(implicit p: Parameters) extends BasePredictorIO {
@@ -102,13 +103,11 @@ class Ras(implicit p: Parameters) extends BasePredictor with HasRasParameters wi
   // Redirected branch PC points to end of instruction.
   stack.redirect.callAddr := redirect.bits.cfiPc + 2.U
 
-  private val commitValid    = RegNext(io.commit.valid && io.enable, init = false.B)
-  private val commitInfo     = RegEnable(io.commit.bits, io.commit.valid && io.enable)
-  private val commitPushAddr = DontCare
+  private val commitValid = RegNext(io.commit.valid && io.enable, init = false.B)
+  private val commitInfo  = RegEnable(io.commit.bits, io.commit.valid && io.enable)
   stack.commit.valid     := commitValid
-  stack.commit.pushValid := commitValid && commitInfo.meta.attribute.isCall
-  stack.commit.popValid  := commitValid && commitInfo.meta.attribute.isReturn
-  stack.commit.pushAddr  := commitPushAddr
+  stack.commit.pushValid := commitValid && commitInfo.meta.rasAction === BranchAttribute.RasAction.Push
+  stack.commit.popValid  := commitValid && commitInfo.meta.rasAction === BranchAttribute.RasAction.Pop
   stack.commit.metaTosw  := commitInfo.meta.ras.tosw
   stack.commit.metaSsp   := commitInfo.meta.ras.ssp
 
