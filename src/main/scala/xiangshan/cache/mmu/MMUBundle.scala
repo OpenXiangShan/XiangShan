@@ -64,11 +64,9 @@ class TlbPermBundle(hasV: Boolean = true)(implicit p: Parameters) extends TlbBun
   val w = Bool()
   val r = Bool()
 
-  def apply(item: PtwSectorResp) = {
-    val ptePerm = item.entry.perm.get.asTypeOf(new PtePermBundle().cloneType)
-    this.pf := item.pf
-    this.af := item.af
-    this.v.foreach(_ := item.entry.v)
+  private def setPerm(ptePerm: PtePermBundle, pf: Bool, af: Bool): Unit = {
+    this.pf := pf
+    this.af := af
     this.d := ptePerm.d
     this.a := ptePerm.a
     this.g := ptePerm.g
@@ -76,22 +74,16 @@ class TlbPermBundle(hasV: Boolean = true)(implicit p: Parameters) extends TlbBun
     this.x := ptePerm.x
     this.w := ptePerm.w
     this.r := ptePerm.r
+  }
 
+  def apply(item: PtwSectorResp): TlbPermBundle = {
+    setPerm(item.entry.perm.get, item.pf, item.af)
+    this.v.foreach(_ := item.entry.v)
     this
   }
 
-  def applyS2(item: HptwResp) = {
-    val ptePerm = item.entry.perm.get.asTypeOf(new PtePermBundle().cloneType)
-    this.pf := item.gpf
-    this.af := item.gaf
-    this.d := ptePerm.d
-    this.a := ptePerm.a
-    this.g := ptePerm.g
-    this.u := ptePerm.u
-    this.x := ptePerm.x
-    this.w := ptePerm.w
-    this.r := ptePerm.r
-
+  def applyS2(item: HptwResp): TlbPermBundle = {
+    setPerm(item.entry.perm.get, item.gpf, item.gaf)
     this
   }
 
@@ -160,20 +152,7 @@ class TlbSectorEntry(pageNormal: Boolean, pageSuper: Boolean)(implicit p: Parame
     val isPageSuper = !(level.getOrElse(0.U) === 0.U)
     val pteidx_hit = Mux(hasS2xlate && !isPageSuper && !onlyS1 && n === 0.U, pteidx(vpn(2, 0)), true.B)
 
-    val tmp_level = level.get
-    val tag_matchs = Wire(Vec(Level + 1, Bool()))
-    tag_matchs(0) := Mux(n === 0.U, tag(vpnnLen - sectortlbwidth - 1, 0) === vpn(vpnnLen - 1, sectortlbwidth), tag(vpnnLen - sectortlbwidth - 1, pteNapotBits - sectortlbwidth) === vpn(vpnnLen - 1, pteNapotBits))
-    for (i <- 1 until Level) {
-      tag_matchs(i) := tag(vpnnLen * (i + 1) - sectortlbwidth - 1, vpnnLen * i - sectortlbwidth) === vpn(vpnnLen * (i + 1) - 1, vpnnLen * i)
-    }
-    tag_matchs(Level) := tag(sectorvpnLen - 1, vpnnLen * Level - sectortlbwidth) === vpn(vpnLen - 1, vpnnLen * Level)
-    val level_matchs = Wire(Vec(Level + 1, Bool()))
-    for (i <- 0 until Level) {
-      level_matchs(i) := tag_matchs(i) || tmp_level >= (i + 1).U
-    }
-    level_matchs(Level) := tag_matchs(Level)
-
-    asid_hit && level_matchs.asUInt.andR && addr_low_hit && vmid_hit && pteidx_hit
+    asid_hit && vpnMatch(vpn, tag, level.get, n =/= 0.U, isSector = true) && addr_low_hit && vmid_hit && pteidx_hit
   }
 
   def wbhit(data: PtwRespS2, asid: UInt, vmid: UInt, nSets: Int = 1, ignoreAsid: Boolean = false, s2xlate: UInt): Bool = {
@@ -185,7 +164,6 @@ class TlbSectorEntry(pageNormal: Boolean, pageSuper: Boolean)(implicit p: Parame
     val onlyS1 = this.s2xlate === onlyStage1
     val onlyS2 = this.s2xlate === onlyStage2
     val asid_hit = Mux(hasS2xlate && onlyS2, true.B, if (ignoreAsid) true.B else (this.asid === asid || data.s1.entry.perm.get.g))
-    val vpn_hit = Wire(Bool())
     val index_hit = Wire(Vec(tlbcontiguous, Bool()))
     val wb_valididx = Wire(Vec(tlbcontiguous, Bool()))
     val vmid_hit = Mux(hasS2xlate, this.vmid === vmid, true.B)
@@ -198,19 +176,7 @@ class TlbSectorEntry(pageNormal: Boolean, pageSuper: Boolean)(implicit p: Parame
       Mux(data.s1.entry.n.getOrElse(0.U) === 0.U, data.s1.valididx,  VecInit(Fill(wb_valididx.getWidth, true.B).asBools)))
     val s2xlate_hit = s2xlate === this.s2xlate
 
-    val tmp_level = level.get
-    val tag_matchs = Wire(Vec(Level + 1, Bool()))
-    tag_matchs(0) := Mux(n === 0.U, tag(vpnnLen - sectortlbwidth - 1, 0) === vpn(vpnnLen - 1, sectortlbwidth), tag(vpnnLen - sectortlbwidth - 1, pteNapotBits - sectortlbwidth) === vpn(vpnnLen - 1, pteNapotBits))
-    for (i <- 1 until Level) {
-      tag_matchs(i) := tag(vpnnLen * (i + 1) - sectortlbwidth - 1, vpnnLen * i - sectortlbwidth) === vpn(vpnnLen * (i + 1) - 1, vpnnLen * i)
-    }
-    tag_matchs(Level) := tag(sectorvpnLen - 1, vpnnLen * Level - sectortlbwidth) === vpn(vpnLen - 1, vpnnLen * Level)
-    val level_matchs = Wire(Vec(Level + 1, Bool()))
-    for (i <- 0 until Level) {
-      level_matchs(i) := tag_matchs(i) || tmp_level >= (i + 1).U
-    }
-    level_matchs(Level) := tag_matchs(Level)
-    vpn_hit := asid_hit && vmid_hit && level_matchs.asUInt.andR
+    val vpn_hit = asid_hit && vmid_hit && vpnMatch(vpn, tag, level.get, n =/= 0.U, isSector = true)
 
     for (i <- 0 until tlbcontiguous) {
       index_hit(i) := wb_valididx(i) && valididx(i)
@@ -227,12 +193,7 @@ class TlbSectorEntry(pageNormal: Boolean, pageSuper: Boolean)(implicit p: Parame
 
   def apply(item: PtwRespS2WithGpa): TlbSectorEntry = {
     this.asid := item.s1.entry.asid
-    val merge_level = MuxLookup(item.s2xlate, 2.U)(Seq(
-      onlyStage1 -> item.s1.entry.level.getOrElse(0.U),
-      onlyStage2 -> item.s2.entry.level.getOrElse(0.U),
-      allStage -> (item.s1.entry.level.getOrElse(0.U) min item.s2.entry.level.getOrElse(0.U)),
-      noS2xlate -> item.s1.entry.level.getOrElse(0.U)
-    ))
+    val merge_level = item.pageLevel
     /* In previous design, the smaller value between the stage1 and stage2 levels was always written back into
     the TLB entry. However, this approach caused issues when exceptions occurred: a larger page could mistakenly
     be treated as a smaller one. During TLB lookups this would only result in performance bugs, for example:
@@ -281,57 +242,32 @@ class TlbSectorEntry(pageNormal: Boolean, pageSuper: Boolean)(implicit p: Parame
     val s2tag = item.s2.entry.tag(gvpnLen - 1, sectortlbwidth)
     this.tag := Mux(item.s2xlate === onlyStage2, s2tag, s1tag)
     // if stage2 page is larger than stage1 page, need to merge s2tag and s2ppn to get a new s2ppn.
-    val s1ppn = if (!HasMptCheck) (item.s1.entry.ppn(sectorppnLen - 1, 0))
-      else(MuxLookup(item.s1.entry.level.getOrElse(0.U),item.s1.entry.ppn(sectorppnLen - 1, 0)) (Seq(
-        3.U -> Cat(item.s1.entry.ppn(sectorppnLen - 1, vpnnLen * 3 - sectortlbwidth), item.s1.entry.tag(vpnnLen * 3 - 1- sectortlbwidth, 0)),
-        2.U -> Cat(item.s1.entry.ppn(sectorppnLen - 1, vpnnLen * 2 - sectortlbwidth), item.s1.entry.tag(vpnnLen * 2 - 1 -sectortlbwidth, 0)),
-        1.U -> Cat(item.s1.entry.ppn(sectorppnLen - 1, vpnnLen - sectortlbwidth), item.s1.entry.tag(vpnnLen - 1 - sectortlbwidth, 0)),
-        0.U -> Mux(item.s1.entry.n.getOrElse(0.U) === 0.U, item.s1.entry.ppn(sectorppnLen - 1, 0), 
-          Cat(item.s1.entry.ppn(sectorppnLen - 1, pteNapotBits- sectortlbwidth), item.s1.entry.tag(pteNapotBits - 1 - sectortlbwidth, 0)))
-        ))
-      )
-    val s1ppn_low = if (!HasMptCheck) (item.s1.ppn_low) else (Mux((item.s1.entry.level.getOrElse(0.U) > 0.U) 
-      || item.s1.entry.n.getOrElse(0.U) > 0.U, VecInit(Seq.fill(tlbcontiguous)(item.s1.addr_low)), item.s1.ppn_low))
+    val rawS1Ppn = item.s1.entry.ppn(sectorppnLen - 1, 0)
+    val s1ppn = if (HasMptCheck) {
+      gen4kPPN(rawS1Ppn, item.s1.entry.tag,
+        item.s1.entry.level.get, item.s1.entry.n.get.asBool, isSector = true)
+    } else rawS1Ppn
+    val s1ppn_low = if (HasMptCheck) {
+      // MPT can limit a superpage or NAPOT mapping to 4 KiB pages
+      val isS1LargePage = item.s1.entry.level.get =/= 0.U || item.s1.entry.n.get.asBool
+      val sectorPpnLow = VecInit((0 until tlbcontiguous).map(i => i.U(sectortlbwidth.W)))
+      Mux(isS1LargePage, sectorPpnLow, item.s1.ppn_low)
+    } else item.s1.ppn_low
 
-    val s2ppn = MuxLookup(item.s2.entry.level.getOrElse(0.U), item.s2.entry.ppn(ppnLen - 1, sectortlbwidth))(Seq(
-      3.U -> Cat(item.s2.entry.ppn(ppnLen - 1, vpnnLen * 3), item.s2.entry.tag(vpnnLen * 3 - 1, sectortlbwidth)),
-      2.U -> Cat(item.s2.entry.ppn(ppnLen - 1, vpnnLen * 2), item.s2.entry.tag(vpnnLen * 2 - 1, sectortlbwidth)),
-      1.U -> Cat(item.s2.entry.ppn(ppnLen - 1, vpnnLen), item.s2.entry.tag(vpnnLen - 1, sectortlbwidth)),
-      0.U -> Mux(item.s2.entry.n.getOrElse(0.U) === 0.U, item.s2.entry.ppn(ppnLen - 1, sectortlbwidth), Cat(item.s2.entry.ppn(ppnLen - 1, pteNapotBits), item.s2.entry.tag(pteNapotBits - 1, sectortlbwidth)))
-    ))
-    val s2ppn_tmp = MuxLookup(item.s2.entry.level.getOrElse(0.U), item.s2.entry.ppn(ppnLen - 1, 0)) (Seq(
-      3.U -> Cat(item.s2.entry.ppn(ppnLen - 1, vpnnLen * 3), item.s2.entry.tag(vpnnLen * 3 - 1, 0)),
-      2.U -> Cat(item.s2.entry.ppn(ppnLen - 1, vpnnLen * 2), item.s2.entry.tag(vpnnLen * 2 - 1, 0)),
-      1.U -> Cat(item.s2.entry.ppn(ppnLen - 1, vpnnLen), item.s2.entry.tag(vpnnLen - 1, 0)),
-      0.U -> Mux(item.s2.entry.n.getOrElse(0.U) === 0.U, item.s2.entry.ppn(ppnLen - 1, 0), Cat(item.s2.entry.ppn(ppnLen - 1, pteNapotBits), item.s2.entry.tag(pteNapotBits - 1, 0)))
-    ))
-    val s2ppn_low = VecInit(Seq.fill(tlbcontiguous)(s2ppn_tmp(sectortlbwidth - 1, 0)))
-    this.ppn := Mux(item.s2xlate === noS2xlate || item.s2xlate === onlyStage1, s1ppn, s2ppn)
+    val s2ppn = item.s2.genPPNS2(item.s2.entry.tag)(ppnLen - 1, 0)
+    val s2ppn_low = VecInit(Seq.fill(tlbcontiguous)(s2ppn(sectortlbwidth - 1, 0)))
+    this.ppn := Mux(item.s2xlate === noS2xlate || item.s2xlate === onlyStage1, s1ppn, s2ppn(ppnLen - 1, sectortlbwidth))
     this.ppn_low := Mux(item.s2xlate === noS2xlate || item.s2xlate === onlyStage1, s1ppn_low, s2ppn_low)
-    // When all stage, the size of the TLB entry is the smaller one of two-stage translation result
-    // n is valid (represents a 64KB page) when:
-    // 1. s1 is napot(64KB) and s2 is superpage(greater than or equal to 2MB)
-    // 2. s2 is napot(64KB) and s1 is superpage(greater than or equal to 2MB)
-    // 3. s1 is napot(64KB) and s2 is also napot(64KB)
-    val allStage_n = (item.s1.entry.n.getOrElse(0.U) =/= 0.U && item.s2.entry.level.getOrElse(0.U) =/= 0.U) ||
-      (item.s2.entry.n.getOrElse(0.U) =/= 0.U && item.s1.entry.level.getOrElse(0.U) =/= 0.U) ||
-      (item.s1.entry.n.getOrElse(0.U) =/= 0.U && item.s2.entry.n.getOrElse(0.U) =/= 0.U)
-    val inner_n = MuxLookup(item.s2xlate, 2.U)(Seq(
-      onlyStage1 -> item.s1.entry.n.getOrElse(0.U),
-      onlyStage2 -> item.s2.entry.n.getOrElse(0.U),
-      allStage -> allStage_n,
-      noS2xlate -> item.s1.entry.n.getOrElse(0.U)
-    ))
-    
-    val inner_n_mpt = Option.when(HasMptCheck)(mpt_merge_n(inner_level,inner_n,item.mpt.get.mptLevel,item.mpt.get.permIsNAPOT)) 
- 
-    if (HasMptCheck) {this.n :=  inner_n_mpt.get} else {this.n :=  inner_n}
+    val inner_n = item.pageNapot
+    val entryNapot = if (HasMptCheck) mergeNapot(inner_level, inner_n, item.mpt.get.mptLevel, item.mpt.get.permIsNAPOT) else inner_n
+    this.n := entryNapot
 
-    val isSuperPage = if (HasMptCheck) (inner_n_mpt.get =/= 0.U || mpt_level.get =/= 0.U) else (inner_level =/= 0.U || inner_n =/= 0.U)
+    val entryLevel = if (HasMptCheck) mpt_level.get else inner_level
+    val isSuperPage = entryLevel =/= 0.U || entryNapot
+    val s2PteIdx = VecInit(UIntToOH(item.s2.entry.tag(sectortlbwidth - 1, 0)).asBools)
     this.valididx := Mux(isSuperPage, VecInit(Seq.fill(tlbcontiguous)(true.B)),
-      Mux(item.s2xlate === onlyStage2, VecInit(UIntToOH(item.s2.entry.tag(sectortlbwidth - 1, 0)).asBools), Mux((if (HasMptCheck) item.mpt.get.contigousPerm else true.B),
-      Mux(if (HasMptCheck) (inner_level === 0.U) else true.B, item.s1.valididx,VecInit(Seq.fill(tlbcontiguous)(true.B))),item.s1.pteidx)))
-    this.pteidx := Mux(item.s2xlate === onlyStage2, VecInit(UIntToOH(item.s2.entry.tag(sectortlbwidth - 1, 0)).asBools), item.s1.pteidx)
+      Mux(item.s2xlate === onlyStage2, s2PteIdx, item.s1ValidIdx(inner_level)))
+    this.pteidx := Mux(item.s2xlate === onlyStage2, s2PteIdx, item.s1.pteidx)
     this.vmid := Mux(item.s2xlate === onlyStage2, item.s2.entry.vmid.getOrElse(0.U), item.s1.entry.vmid.getOrElse(0.U))
     this.g_pbmt := item.s2.entry.pbmt
     this.g_perm.applyS2(item.s2)
@@ -353,10 +289,6 @@ class TlbSectorEntry(pageNormal: Boolean, pageSuper: Boolean)(implicit p: Parame
       RegEnable(ppn_res, valid)
     else
       ppn_res
-  }
-
-  def hasS2xlate(): Bool = {
-    this.s2xlate =/= noS2xlate
   }
 
   override def toPrintable: Printable = {
@@ -922,25 +854,7 @@ class PtwEntry(tagLen: Int, hasPerm: Boolean = false, hasLevel: Boolean = false,
     if (allType) {
       require(hasLevel)
       require(hasPerm)
-      val tag_match = Wire(Vec(4, Bool())) // 512GB, 1GB, 2MB or 4KB(including SVNapot), not parameterized here
-      when (n.getOrElse(0.U) =/= 0.U) {
-        tag_match(0) := tag(vpnnLen - 1, pteNapotBits) === vpn(vpnnLen - 1, pteNapotBits)
-      } .otherwise {
-        tag_match(0) := tag(vpnnLen - 1, 0) === vpn(vpnnLen - 1, 0)
-      }
-      for (i <- 1 until 3) {
-        tag_match(i) := tag(vpnnLen * (i + 1) - 1, vpnnLen * i) === vpn(vpnnLen * (i + 1) - 1, vpnnLen * i)
-      }
-      tag_match(3) := tag(tagLen - 1, vpnnLen * 3) === vpn(tagLen - 1, vpnnLen * 3)
-
-      val level_match = MuxLookup(level.getOrElse(0.U), false.B)(Seq(
-        3.U -> tag_match(3),
-        2.U -> (tag_match(3) && tag_match(2)),
-        1.U -> (tag_match(3) && tag_match(2) && tag_match(1)),
-        0.U -> (tag_match(3) && tag_match(2) && tag_match(1) && tag_match(0)))
-      )
-
-      asid_hit && vmid_hit && level_match
+      asid_hit && vmid_hit && vpnMatch(vpn, tag, level.getOrElse(0.U), n.getOrElse(0.U) =/= 0.U)
     } else {
       asid_hit && vmid_hit && tag === vpn(vpnLen - 1, vpnLen - tagLen)
     }
@@ -1130,9 +1044,6 @@ class PtwReq(implicit p: Parameters) extends PtwBundle {
   def hasS2xlate(): Bool = {
     this.s2xlate =/= noS2xlate
   }
-  def isOnlyStage2: Bool = {
-    this.s2xlate === onlyStage2
-  }
   override def toPrintable: Printable = {
     p"vpn:0x${Hexadecimal(vpn)}"
   }
@@ -1142,29 +1053,6 @@ class PtwReqWithGpa(implicit p: Parameters) extends PtwReq {
   val getGpa = Bool() // this req is to get gpa when having guest page fault
   // True only when this PTW request is sourced solely from hardware prefetch
   val fromHwPrefetch = Bool()
-}
-
-class PtwResp(implicit p: Parameters) extends PtwBundle {
-  val entry = new PtwEntry(tagLen = vpnLen, hasPerm = true, hasLevel = true)
-  val pf = Bool()
-  val af = Bool()
-
-  def apply(pf: Bool, af: Bool, level: UInt, pte: PteBundle, vpn: UInt, asid: UInt) = {
-    this.entry.level.map(_ := level)
-    this.entry.tag := vpn
-    this.entry.perm.map(_ := pte.getPerm())
-    this.entry.ppn := pte.ppn
-    this.entry.pbmt := pte.pbmt
-    this.entry.prefetch := DontCare
-    this.entry.asid := asid
-    this.entry.v := !pf
-    this.pf := pf
-    this.af := af
-  }
-
-  override def toPrintable: Printable = {
-    p"entry:${entry} pf:${pf} af:${af}"
-  }
 }
 
 class HptwResp(implicit p: Parameters) extends PtwBundle {
@@ -1189,40 +1077,7 @@ class HptwResp(implicit p: Parameters) extends PtwBundle {
   }
 
   def genPPNS2(vpn: UInt): UInt = {
-    MuxLookup(entry.level.get, 0.U)(Seq(
-      3.U -> Cat(entry.ppn(entry.ppn.getWidth - 1, vpnnLen * 3), vpn(vpnnLen * 3 - 1, 0)),
-      2.U -> Cat(entry.ppn(entry.ppn.getWidth - 1, vpnnLen * 2), vpn(vpnnLen * 2 - 1, 0)),
-      1.U -> Cat(entry.ppn(entry.ppn.getWidth - 1, vpnnLen), vpn(vpnnLen - 1, 0)),
-      0.U -> Mux(entry.n.getOrElse(0.U) === 0.U, entry.ppn(entry.ppn.getWidth - 1, 0), Cat(entry.ppn(entry.ppn.getWidth - 1, pteNapotBits), vpn(pteNapotBits - 1, 0)))
-    ))
-  }
-
-
-
-  def hit(gvpn: UInt, vmid: UInt, mergeMptLevel: Boolean = false, mptTlbResp:MptTlbRespBundle = 0.U.asTypeOf(new MptTlbRespBundle)): Bool = {
-
-    val vmid_hit = this.entry.vmid.getOrElse(0.U) === vmid
-
-    val mptNapot = Option.when(mergeMptLevel) (mpt_merge_n(this.entry.level.get, this.entry.n.getOrElse(0.U), mptTlbResp.mptLevel, mptTlbResp.permIsNAPOT))
-    val mpt_level = Option.when(mergeMptLevel) (mptTlbResp.mptLevel min this.entry.level.get)
-
-    val tag_match = Wire(Vec(Level + 1, Bool()))
-    tag_match(0) := Mux((if (mergeMptLevel) mptNapot.get else entry.n.getOrElse(0.U)) === 0.U,
-      entry.tag(vpnnLen - 1, 0) === gvpn(vpnnLen - 1, 0),
-      entry.tag(vpnnLen - 1, pteNapotBits) === gvpn(vpnnLen - 1, pteNapotBits))
-    for (i <- 1 until Level) {
-      tag_match(i) := entry.tag(vpnnLen * (i + 1)  - 1, vpnnLen * i) === gvpn(vpnnLen * (i + 1)  - 1, vpnnLen * i)
-    }
-    tag_match(Level) := entry.tag(gvpnLen - 1, vpnnLen * Level) === gvpn(gvpnLen - 1, vpnnLen * Level)
-
-    val level_match = MuxLookup(if(mergeMptLevel) (mpt_level.get) else (entry.level.getOrElse(0.U)), false.B) (Seq(
-      3.U -> tag_match(3),
-      2.U -> (tag_match(3) && tag_match(2)),
-      1.U -> (tag_match(3) && tag_match(2) && tag_match(1)),
-      0.U -> (tag_match(3) && tag_match(2) && tag_match(1) && tag_match(0)))
-    )
-
-    vmid_hit && level_match
+    gen4kPPN(entry.ppn, vpn, entry.level.get, entry.n.getOrElse(0.U) =/= 0.U)
   }
 }
 
@@ -1264,12 +1119,8 @@ class PtwSectorResp(implicit p: Parameters) extends PtwBundle {
   }
 
   def genPPN(vpn: UInt): UInt = {
-    MuxLookup(entry.level.get, 0.U)(Seq(
-      3.U -> Cat(entry.ppn(entry.ppn.getWidth - 1, vpnnLen * 3 - sectortlbwidth), vpn(vpnnLen * 3 - 1, 0)),
-      2.U -> Cat(entry.ppn(entry.ppn.getWidth - 1, vpnnLen * 2 - sectortlbwidth), vpn(vpnnLen * 2 - 1, 0)),
-      1.U -> Cat(entry.ppn(entry.ppn.getWidth - 1, vpnnLen - sectortlbwidth), vpn(vpnnLen - 1, 0)),
-      0.U -> Mux(entry.n.getOrElse(0.U) === 0.U, Cat(entry.ppn(entry.ppn.getWidth - 1, 0), ppn_low(vpn(sectortlbwidth - 1, 0))), Cat(entry.ppn(entry.ppn.getWidth - 1, pteNapotBits - sectortlbwidth), vpn(pteNapotBits - 1, 0))))
-    )
+    val ptePpn = Cat(entry.ppn, ppn_low(vpn(sectortlbwidth - 1, 0)))
+    gen4kPPN(ptePpn, vpn, entry.level.get, entry.n.get.asBool)
   }
 
    def genGVPN(vpn: UInt): UInt = {
@@ -1283,39 +1134,6 @@ class PtwSectorResp(implicit p: Parameters) extends PtwBundle {
 
   def isFakePte() = {
     !pf && !entry.v && !af
-  }
-
-  def hit(vpn: UInt, asid: UInt, vmid: UInt, allType: Boolean = false, ignoreAsid: Boolean = false, mptIgnoreAsid: Bool = false.B,
-    mergeMptLevel: Boolean = false, mptTlbResp:MptTlbRespBundle = 0.U.asTypeOf(new MptTlbRespBundle)): Bool = {
-    require(vpn.getWidth == vpnLen)
-    require(allType)
-    // require(this.asid.getWidth <= asid.getWidth)
-    val asid_hit = if (HasMptCheck) (Mux(mptIgnoreAsid, true.B, if (ignoreAsid) true.B else (this.entry.asid === asid || this.entry.perm.get.g))) else 
-      (if (ignoreAsid) true.B else (this.entry.asid === asid || this.entry.perm.get.g))
-
-    val mptNapot = Option.when(mergeMptLevel) (mpt_merge_n(this.entry.level.get, this.entry.n.getOrElse(0.U), mptTlbResp.mptLevel, mptTlbResp.permIsNAPOT))
-    val mpt_level = Option.when(mergeMptLevel) (mptTlbResp.mptLevel min this.entry.level.get)
-
-    val tag_match = Wire(Vec(Level + 1, Bool()))
-    tag_match(0) := Mux((if(mergeMptLevel) mptNapot.get else entry.n.getOrElse(0.U)) === 0.U,
-      entry.tag(vpnnLen - sectortlbwidth - 1, 0) === vpn(vpnnLen - 1, sectortlbwidth),
-      entry.tag(vpnnLen - sectortlbwidth - 1, pteNapotBits - sectortlbwidth) === vpn(vpnnLen - 1, pteNapotBits))
-    for (i <- 1 until Level) {
-      tag_match(i) := entry.tag(vpnnLen * (i + 1) - sectortlbwidth - 1, vpnnLen * i - sectortlbwidth) === vpn(vpnnLen * (i + 1) - 1, vpnnLen * i)
-    }
-    tag_match(Level) := entry.tag(sectorvpnLen - 1, vpnnLen * Level - sectortlbwidth) === vpn(vpnLen - 1, vpnnLen * Level)
-
-    val level_match = MuxLookup(if(mergeMptLevel) (mpt_level.get) else (entry.level.getOrElse(0.U)), false.B) (Seq(
-      3.U -> tag_match(3),
-      2.U -> (tag_match(3) && tag_match(2)),
-      1.U -> (tag_match(3) && tag_match(2) && tag_match(1)),
-      0.U -> (tag_match(3) && tag_match(2) && tag_match(1) && tag_match(0)))
-    )
-
-    val isSuperPage = if (mergeMptLevel) (mpt_level.get=/= 0.U || mptNapot.get=/= 0.U) else (entry.level.getOrElse(0.U) =/= 0.U || entry.n.getOrElse(0.U) =/= 0.U)
-    val addr_low_hit = Mux(isSuperPage, true.B, valididx(vpn(sectortlbwidth - 1, 0)))
-
-    asid_hit && level_match && addr_low_hit
   }
 }
 
@@ -1354,15 +1172,10 @@ class PtwMergeResp(implicit p: Parameters) extends PtwBundle {
 
   def genPPN(): UInt = {
     val idx = OHToUInt(pteidx)
-    val tag = Cat(entry(idx).tag, idx(sectortlbwidth - 1, 0))
-    MuxLookup(entry(idx).level.get, 0.U)(Seq(
-      3.U -> Cat(entry(idx).ppn(entry(idx).ppn.getWidth - 1, vpnnLen * 3 - sectortlbwidth), tag(vpnnLen * 3 - 1, 0)),
-      2.U -> Cat(entry(idx).ppn(entry(idx).ppn.getWidth - 1, vpnnLen * 2 - sectortlbwidth), tag(vpnnLen * 2 - 1, 0)),
-      1.U -> Cat(entry(idx).ppn(entry(idx).ppn.getWidth - 1, vpnnLen - sectortlbwidth), tag(vpnnLen - 1, 0)),
-      0.U -> Mux(entry(idx).n.getOrElse(0.U) === 0.U,
-        Cat(entry(idx).ppn(entry(idx).ppn.getWidth - 1, 0), entry(idx).ppn_low),
-        Cat(entry(idx).ppn(entry(idx).ppn.getWidth - 1, pteNapotBits - sectortlbwidth), tag(pteNapotBits - 1, 0))))
-    )
+    val selected = entry(idx)
+    val tag = Cat(selected.tag, idx(sectortlbwidth - 1, 0))
+    val ppn = Cat(selected.ppn, selected.ppn_low)
+    gen4kPPN(ppn, tag, selected.level.get, selected.n.getOrElse(0.U) =/= 0.U)
   }
 }
 
@@ -1372,31 +1185,44 @@ class PtwRespS2(implicit p: Parameters) extends PtwBundle {
   val s2 = new HptwResp()
   val mpt = Option.when(HasMptCheck) (new MptTlbRespBundle())
 
-  def hasS2xlate: Bool = {
-    this.s2xlate =/= noS2xlate
+  private def allStageLevel: UInt = s1.entry.level.get min s2.entry.level.get
+
+  // When all stage, the size of the TLB entry is the smaller one of two-stage translation result
+  // n is valid (represents a 64KB page) when:
+  // 1. s1 is napot(64KB) and s2 is superpage(greater than or equal to 2MB)
+  // 2. s2 is napot(64KB) and s1 is superpage(greater than or equal to 2MB)
+  // 3. s1 is napot(64KB) and s2 is also napot(64KB)
+  private def allStageNapot: Bool = {
+    mergeNapot(s1.entry.level.get, s1.entry.n.get.asBool, s2.entry.level.get, s2.entry.n.get.asBool)
   }
 
-  def isOnlyStage2: Bool = {
-    this.s2xlate === onlyStage2
+  def pageLevel: UInt = {
+    MuxLookup(s2xlate, s1.entry.level.get)(Seq(
+      onlyStage2 -> s2.entry.level.get,
+      allStage -> allStageLevel
+    ))
+  }
+
+  def pageNapot: Bool = {
+    MuxLookup(s2xlate, s1.entry.n.get.asBool)(Seq(
+      onlyStage2 -> s2.entry.n.get.asBool,
+      allStage -> allStageNapot
+    ))
+  }
+
+  // Effective S1 4 KiB sector validIdx mask after MPT contiguous-permission check
+  def s1ValidIdx(preMptLevel: UInt = pageLevel): Vec[Bool] = {
+    mpt match {
+      case Some(resp) =>
+        val validIdx = Mux(preMptLevel === 0.U, s1.valididx, VecInit(Seq.fill(tlbcontiguous)(true.B)))
+        Mux(resp.contigousPerm, validIdx, s1.pteidx)
+      case None => s1.valididx
+    }
   }
 
   def getVpn(vpn: UInt): UInt = {
-    val level = MuxLookup(s2xlate, 0.U)(Seq(
-      onlyStage1 -> s1.entry.level.getOrElse(0.U),
-      onlyStage2 -> s2.entry.level.getOrElse(0.U),
-      allStage -> (s1.entry.level.getOrElse(0.U) min s2.entry.level.getOrElse(0.U)),
-      noS2xlate -> s1.entry.level.getOrElse(0.U)
-    ))
-    val allStage_n = (s1.entry.n.getOrElse(0.U) =/= 0.U && s2.entry.level.getOrElse(0.U) =/= 0.U) ||
-      (s2.entry.n.getOrElse(0.U) =/= 0.U && s1.entry.level.getOrElse(0.U) =/= 0.U) ||
-      (s1.entry.n.getOrElse(0.U) =/= 0.U && s2.entry.n.getOrElse(0.U) =/= 0.U)
-    val inner_n = MuxLookup(s2xlate, 2.U)(Seq(
-      onlyStage1 -> s1.entry.n.getOrElse(0.U),
-      onlyStage2 -> s2.entry.n.getOrElse(0.U),
-      allStage -> allStage_n,
-      noS2xlate -> s1.entry.n.getOrElse(0.U)
-    ))
-
+    val level = pageLevel
+    val inner_n = pageNapot
     val s1tag = Cat(s1.entry.tag, OHToUInt(s1.pteidx))
     val s1_vpn = MuxLookup(level, s1tag)(Seq(
       3.U -> Cat(s1.entry.tag(sectorvpnLen - 1, vpnnLen * 3 - sectortlbwidth), vpn(vpnnLen * 3 - 1, 0)),
@@ -1413,56 +1239,41 @@ class PtwRespS2(implicit p: Parameters) extends PtwBundle {
     Mux(s2xlate === onlyStage2, s2_vpn, s1_vpn)
   }
 
-  def hit(vpn: UInt, asid: UInt, vasid: UInt, vmid: UInt, allType: Boolean = false, ignoreAsid: Boolean = false): Bool = {
-    val noS2_hit = s1.hit(vpn, asid, vmid, allType, ignoreAsid, 
-      (if (HasMptCheck) (this.mpt.get.mptOnly) else false.B), HasMptCheck, this.mpt.getOrElse(0.U.asTypeOf(new MptTlbRespBundle)))
-    val onlyS2_hit = s2.hit(vpn, vmid, HasMptCheck, this.mpt.getOrElse(0.U.asTypeOf(new MptTlbRespBundle)))
-    // allstage and onlys1 hit
-    val s1vpn = Cat(s1.entry.tag, s1.addr_low)
-    val level = Mux(this.s2xlate === onlyStage1,
-                  s1.entry.level.getOrElse(0.U),
-                  // when allStage, level is the smaller one of stage1 and stage2
-                  // e.g. stage1 is 1GB page, stage2 is 2MB page，then level is 2MB
-                  s1.entry.level.getOrElse(0.U) min s2.entry.level.getOrElse(0.U))
-    // When all stage, the size of the TLB entry is the smaller one of two-stage translation result
-    // n is valid (represents a 64KB page) when:
-    // 1. s1 is napot(64KB) and s2 is superpage(greater than or equal to 2MB)
-    // 2. s2 is napot(64KB) and s1 is superpage(greater than or equal to 2MB)
-    // 3. s1 is napot(64KB) and s2 is also napot(64KB)
-    val allStage_n = (s1.entry.n.getOrElse(0.U) =/= 0.U && s2.entry.level.getOrElse(0.U) =/= 0.U) ||
-      (s2.entry.n.getOrElse(0.U) =/= 0.U && s1.entry.level.getOrElse(0.U) =/= 0.U) ||
-      (s1.entry.n.getOrElse(0.U) =/= 0.U && s2.entry.n.getOrElse(0.U) =/= 0.U)
-    
-    val mptNapot = Option.when(HasMptCheck) (mpt_merge_n(level, allStage_n, mpt.get.mptLevel, mpt.get.permIsNAPOT))
-    val mptNapot_onlys1 = Option.when(HasMptCheck) (
-      mpt_merge_n(s1.entry.level.getOrElse(0.U), s1.entry.n.getOrElse(0.U), mpt.get.mptLevel, mpt.get.permIsNAPOT)
-    )
-    val mpt_level = Option.when(HasMptCheck) (level min mpt.get.mptLevel)  
-    val n = if (HasMptCheck) (Mux(this.s2xlate === onlyStage1, mptNapot_onlys1.get,mptNapot.get)) else
-      (Mux(this.s2xlate === onlyStage1, s1.entry.n.getOrElse(0.U), allStage_n))
+  def hit(vpn: UInt, requestStage: UInt, asid: UInt, vasid: UInt, vmid: UInt): Bool = {
+    require(vpn.getWidth == vpnLen)
+    require(requestStage.getWidth == s2xlate.getWidth)
 
-    val tag_match = Wire(Vec(Level + 1, Bool()))
-    tag_match(0) := Mux(n === 0.U,
-      vpn(vpnnLen - 1, 0) === s1vpn(vpnnLen - 1, 0),
-      vpn(vpnnLen - 1, pteNapotBits) === s1vpn(vpnnLen - 1, pteNapotBits))
-    for (i <- 1 until Level) {
-      tag_match(i) := vpn(vpnnLen * (i + 1) - 1, vpnnLen * i) === s1vpn(vpnnLen * (i + 1) - 1, vpnnLen * i)
-    }
-    tag_match(Level) := vpn(vpnLen - 1, vpnnLen * Level) === s1vpn(vpnLen - 1, vpnnLen * Level)
+    val stageHit = requestStage === s2xlate
+    val isNoS2 = s2xlate === noS2xlate
+    val isOnlyS2 = s2xlate === onlyStage2
+    val isAllStage = s2xlate === allStage
 
-    val level_match = MuxLookup(if (HasMptCheck) mpt_level.getOrElse(0.U) else level, false.B) (Seq(
-      3.U -> tag_match(3),
-      2.U -> (tag_match(3) && tag_match(2)),
-      1.U -> (tag_match(3) && tag_match(2) && tag_match(1)),
-      0.U -> (tag_match(3) && tag_match(2) && tag_match(1) && tag_match(0)))
-    )
+    val preMptLevel = pageLevel
+    val preMptNapot = pageNapot
+    val level = if (HasMptCheck) preMptLevel min mpt.get.mptLevel else preMptLevel
+    val napot = if (HasMptCheck) mergeNapot(preMptLevel, preMptNapot, mpt.get.mptLevel, mpt.get.permIsNAPOT) else preMptNapot
+    val isSuperPage = level =/= 0.U || napot
 
-    val vpn_hit = level_match
-    val vmid_hit = s1.entry.vmid.getOrElse(0.U) === vmid
-    val vasid_hit = if (ignoreAsid) true.B else (s1.entry.asid === vasid || s1.entry.perm.get.g)
-    val all_onlyS1_hit = vpn_hit && vmid_hit && vasid_hit
-    Mux(this.s2xlate === noS2xlate, noS2_hit,
-      Mux(this.s2xlate === onlyStage2, onlyS2_hit, all_onlyS1_hit))
+    val reqAsid = Mux(isNoS2, asid, vasid)
+    val mptIgnoreAsid = if (HasMptCheck) isNoS2 && mpt.get.mptOnly else false.B
+    val asidHit = isOnlyS2 || mptIgnoreAsid || s1.entry.asid === reqAsid || s1.entry.perm.get.g
+
+    val entryVmid = Mux(isOnlyS2, s2.entry.vmid.getOrElse(0.U), s1.entry.vmid.getOrElse(0.U))
+    val vmidHit = isNoS2 || entryVmid === vmid
+
+    // Pad to gvpnLen so HasHExtension=false shares one tag comparator with G-stage
+    val entryTag = Mux(isOnlyS2, s2.entry.tag(gvpnLen - 1, sectortlbwidth), s1.entry.tag.pad(sectorgvpnLen))
+    val tagHit = vpnMatch(vpn.pad(gvpnLen), entryTag, level, napot, isSector = true)
+
+    // 4 KiB low-3-bit check: onlyStage2/allStage match one page; host/VS-only use the S1 sector mask
+    val vpnLow = vpn(sectortlbwidth - 1, 0)
+    val vpnLowHit = MuxCase(s1ValidIdx()(vpnLow), Seq(
+      isSuperPage -> true.B,
+      isOnlyS2    -> (s2.entry.tag(sectortlbwidth - 1, 0) === vpnLow),
+      isAllStage  -> (s1.addr_low === vpnLow)
+    ))
+
+    stageHit && asidHit && vmidHit && tagHit && vpnLowHit
   }
 }
 

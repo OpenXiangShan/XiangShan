@@ -819,14 +819,18 @@ class L2TLBImp(outer: L2TLB)(implicit p: Parameters) extends PtwModule(outer) wi
     // mptfin and outarb.ready,outArb(i).in(0).fire，ready only high for 1 clk
   }
 
+  // mbmc:bitmap csr
+  val bitmapEnabled = if (HasBitmapCheck) {
+    val mbmc = csr_dup(0).mbmc
+    mbmc.BME === 1.U && mbmc.CMODE === 0.U
+  } else false.B
+
   // connect to the switch box
-   if (HasMptCheck) {
+  if (HasMptCheck) {
     for (i <- 0 until PtwWidth) {
       // connect to the switch box
       MptSwitchBox.get(i).io.mergeArb.valid := mergeArb(i).out.valid
       mergeArb(i).out.ready := MptSwitchBox.get(i).io.mergeArb.ready
-      MptSwitchBox.get(i).io.mergeArb.bits.fault := merge_ptwResp_to_sector_ptwResp(mergeArb(i).out.bits.s1).af || merge_ptwResp_to_sector_ptwResp(mergeArb(i).out.bits.s1).pf ||
-        mergeArb(i).out.bits.s2.gpf || mergeArb(i).out.bits.s2.gaf
 
       mpt_arb.get.io.in(lastMptPort+i).valid := MptSwitchBox.get(i).io.mptIn.valid
       mpt_arb.get.io.in(lastMptPort+i).bits.reqPA := Mux(mergeArb(i).out.bits.s2xlate === onlyStage1 || mergeArb(i).out.bits.s2xlate === noS2xlate,
@@ -845,32 +849,23 @@ class L2TLBImp(outer: L2TLB)(implicit p: Parameters) extends PtwModule(outer) wi
 
   for (i <- 0 until PtwWidth) {
     outArb(i).in(0).valid := mergeArb(i).out.valid
-    outArb(i).in(0).bits.s2xlate := mergeArb(i).out.bits.s2xlate
+    val merged = mergeArb(i).out.bits
+    val resp = outArb(i).in(0).bits
+    val hasS2 = merged.s2xlate === onlyStage2 || merged.s2xlate === allStage
+    val sector = toSectorResp(merged.s1, force4K = bitmapEnabled && !hasS2)
+    resp.s2xlate := merged.s2xlate
+    resp.s1 := sector
+    resp.s2 := merged.s2
     if (HasBitmapCheck) {
-      // mbmc:bitmap csr
-      val mbmc = csr_dup(0).mbmc
-      val bitmap_enable = mbmc.BME === 1.U && mbmc.CMODE === 0.U
-      when (!bitmap_enable) {
-        outArb(i).in(0).bits.s1 := merge_ptwResp_to_sector_ptwResp(mergeArb(i).out.bits.s1)
-        outArb(i).in(0).bits.s2 := mergeArb(i).out.bits.s2
-      } .otherwise {
-        when (mergeArb(i).out.bits.s2xlate === noS2xlate || mergeArb(i).out.bits.s2xlate === onlyStage1) {
-          outArb(i).in(0).bits.s1 := ptwResp_to_sector_4kptwResp(mergeArb(i).out.bits.s1)
-          outArb(i).in(0).bits.s2 := mergeArb(i).out.bits.s2
-        } .otherwise {
-          outArb(i).in(0).bits.s1 := merge_ptwResp_to_sector_ptwResp(mergeArb(i).out.bits.s1)
-          outArb(i).in(0).bits.s2 := mergeArb(i).out.bits.s2
-          outArb(i).in(0).bits.s2.entry.level.map(_ := 0.U(2.W))
-          outArb(i).in(0).bits.s2.entry.ppn := get_4kppn(mergeArb(i).out.bits.s2.entry.ppn, mergeArb(i).out.bits.s2.entry.tag, mergeArb(i).out.bits.s2.entry.level.get, mergeArb(i).out.bits.s2.entry.n.get.asBool)
-          outArb(i).in(0).bits.s2.entry.n.map(_ := false.B)
-        }
+      when (bitmapEnabled && hasS2) {
+        resp.s2.entry.level.get := 0.U
+        resp.s2.entry.ppn := merged.s2.genPPNS2(merged.s2.entry.tag)
+        resp.s2.entry.n.get := false.B
       }
-    } else {
-      outArb(i).in(0).bits.s1 := merge_ptwResp_to_sector_ptwResp(mergeArb(i).out.bits.s1)
-      outArb(i).in(0).bits.s2 := mergeArb(i).out.bits.s2
     }
 
     if (HasMptCheck) {
+      MptSwitchBox.get(i).io.mergeArb.bits.fault := sector.af || sector.pf || merged.s2.gpf || merged.s2.gaf
       MptSwitchBox.get(i).io.l1TLB.ready := outArb(i).in(0).ready
       outArb(i).in(0).valid := MptSwitchBox.get(i).io.l1TLB.valid
       outArb(i).in(0).bits.mpt.get := MptSwitchBox.get(i).io.l1TLB.bits.outData
@@ -908,24 +903,6 @@ class L2TLBImp(outer: L2TLB)(implicit p: Parameters) extends PtwModule(outer) wi
   when (mem_resp_done) {
     waiting_resp(mem.d.bits.source) := false.B
     flush_latch(mem.d.bits.source) := false.B
-  }
-
-  def get_4kppn(ppn: UInt, vpn: UInt, level: UInt, n: Bool): UInt = {
-    MuxLookup(level, 0.U)(Seq(
-      3.U -> Cat(ppn(ppn.getWidth - 1, vpnnLen * 3), vpn(vpnnLen * 3 - 1, 0)),
-      2.U -> Cat(ppn(ppn.getWidth - 1, vpnnLen * 2), vpn(vpnnLen * 2 - 1, 0)),
-      1.U -> Cat(ppn(ppn.getWidth - 1, vpnnLen), vpn(vpnnLen - 1, 0)),
-      0.U -> Mux(n === 0.U, ppn(ppn.getWidth - 1, 0), Cat(ppn(ppn.getWidth - 1, pteNapotBits), vpn(pteNapotBits - 1, 0)))
-    ))
-  }
-
-  def get_4kppn_up(ppn_up: UInt, vpn_up: UInt, level: UInt, n: Bool): UInt = {
-    MuxLookup(level, 0.U)(Seq(
-      3.U -> Cat(ppn_up(ppn_up.getWidth - 1, vpnnLen * 3 - sectortlbwidth), vpn_up(vpnnLen * 3 - 1 - sectortlbwidth, 0)),
-      2.U -> Cat(ppn_up(ppn_up.getWidth - 1, vpnnLen * 2 - sectortlbwidth), vpn_up(vpnnLen * 2 - 1 - sectortlbwidth, 0)),
-      1.U -> Cat(ppn_up(ppn_up.getWidth - 1, vpnnLen - sectortlbwidth), vpn_up(vpnnLen - 1 - sectortlbwidth, 0)),
-      0.U -> Mux(n === 0.U, ppn_up(ppn_up.getWidth - 1, 0), Cat(ppn_up(ppn_up.getWidth - 1, pteNapotBits - sectortlbwidth), vpn_up(pteNapotBits - 1 - sectortlbwidth, 0)))
-    ))
   }
 
   def block_decoupled[T <: Data](source: DecoupledIO[T], sink: DecoupledIO[T], block_signal: Bool) = {
@@ -979,74 +956,43 @@ class L2TLBImp(outer: L2TLB)(implicit p: Parameters) extends PtwModule(outer) wi
     ptw_merge_resp
   }
 
-  def merge_ptwResp_to_sector_ptwResp(pte: PtwMergeResp) : PtwSectorResp = {
+  private def toSectorResp(pte: PtwMergeResp, force4K: Bool): PtwSectorResp = {
     assert(tlbcontiguous == 8, "Only support tlbcontiguous = 8!")
-    val ptw_sector_resp = Wire(new PtwSectorResp)
-    ptw_sector_resp.entry.tag := pte.entry(OHToUInt(pte.pteidx)).tag
-    ptw_sector_resp.entry.asid := pte.entry(OHToUInt(pte.pteidx)).asid
-    ptw_sector_resp.entry.vmid.map(_ := pte.entry(OHToUInt(pte.pteidx)).vmid.getOrElse(0.U))
-    ptw_sector_resp.entry.ppn := pte.entry(OHToUInt(pte.pteidx)).ppn
-    ptw_sector_resp.entry.pbmt := pte.entry(OHToUInt(pte.pteidx)).pbmt
-    ptw_sector_resp.entry.n.map(_ := pte.entry(OHToUInt(pte.pteidx)).n.getOrElse(0.U))
-    ptw_sector_resp.entry.perm.map(_ := pte.entry(OHToUInt(pte.pteidx)).perm.getOrElse(0.U.asTypeOf(new PtePermBundle)))
-    ptw_sector_resp.entry.level.map(_ := pte.entry(OHToUInt(pte.pteidx)).level.getOrElse(0.U(log2Up(Level + 1).W)))
-    ptw_sector_resp.entry.prefetch := pte.entry(OHToUInt(pte.pteidx)).prefetch
-    ptw_sector_resp.entry.v := pte.entry(OHToUInt(pte.pteidx)).v
-    ptw_sector_resp.af := pte.entry(OHToUInt(pte.pteidx)).af
-    ptw_sector_resp.pf := pte.entry(OHToUInt(pte.pteidx)).pf
-    ptw_sector_resp.addr_low := OHToUInt(pte.pteidx)
-    ptw_sector_resp.pteidx := pte.pteidx
-    for (i <- 0 until tlbcontiguous) {
-      val ppn_equal = pte.entry(i).ppn === pte.entry(OHToUInt(pte.pteidx)).ppn
-      val pbmt_equal = pte.entry(i).pbmt === pte.entry(OHToUInt(pte.pteidx)).pbmt
-      val perm_equal = pte.entry(i).perm.getOrElse(0.U.asTypeOf(new PtePermBundle)).asUInt === pte.entry(OHToUInt(pte.pteidx)).perm.getOrElse(0.U.asTypeOf(new PtePermBundle)).asUInt
-      val v_equal = pte.entry(i).v === pte.entry(OHToUInt(pte.pteidx)).v
-      val af_equal = pte.entry(i).af === pte.entry(OHToUInt(pte.pteidx)).af
-      val pf_equal = pte.entry(i).pf === pte.entry(OHToUInt(pte.pteidx)).pf
-      val cf_equal = if (HasBitmapCheck) pte.entry(i).cf === pte.entry(OHToUInt(pte.pteidx)).cf else true.B
-      ptw_sector_resp.valididx(i) := ((ppn_equal && pbmt_equal && perm_equal && v_equal && af_equal && pf_equal && cf_equal) || !pte.not_super) && !pte.not_merge
-      ptw_sector_resp.ppn_low(i) := pte.entry(i).ppn_low
-    }
-    ptw_sector_resp.valididx(OHToUInt(pte.pteidx)) := true.B
-    ptw_sector_resp
-  }
+    val resp = Wire(new PtwSectorResp)
+    val idx = OHToUInt(pte.pteidx)
+    val selected = pte.entry(idx)
+    resp.entry.tag := selected.tag
+    resp.entry.asid := selected.asid
+    resp.entry.vmid.foreach(_ := selected.vmid.get)
+    resp.entry.pbmt := selected.pbmt
+    resp.entry.perm.get := selected.perm.get
+    resp.entry.prefetch := selected.prefetch
+    resp.entry.v := selected.v
+    resp.af := selected.af
+    resp.pf := selected.pf
+    resp.addr_low := idx
+    resp.pteidx := pte.pteidx
 
-  def ptwResp_to_sector_4kptwResp(pte: PtwMergeResp) : PtwSectorResp = {
-    assert(tlbcontiguous == 8, "Only support tlbcontiguous = 8!")
-    val ptw_sector_resp = Wire(new PtwSectorResp)
-    ptw_sector_resp.entry.tag := pte.entry(OHToUInt(pte.pteidx)).tag
-    ptw_sector_resp.entry.asid := pte.entry(OHToUInt(pte.pteidx)).asid
-    ptw_sector_resp.entry.vmid.map(_ := pte.entry(OHToUInt(pte.pteidx)).vmid.getOrElse(0.U))
-    ptw_sector_resp.entry.ppn := get_4kppn_up(pte.entry(OHToUInt(pte.pteidx)).ppn, pte.entry(OHToUInt(pte.pteidx)).tag, pte.entry(OHToUInt(pte.pteidx)).level.getOrElse(0.U(log2Up(Level + 1).W)), pte.entry(OHToUInt(pte.pteidx)).n.getOrElse(0.U).asBool)
-    ptw_sector_resp.entry.pbmt := pte.entry(OHToUInt(pte.pteidx)).pbmt
-    ptw_sector_resp.entry.n.map(_ := false.B)
-    ptw_sector_resp.entry.perm.map(_ := pte.entry(OHToUInt(pte.pteidx)).perm.getOrElse(0.U.asTypeOf(new PtePermBundle)))
-    ptw_sector_resp.entry.level.map(_ := (0.U(log2Up(Level + 1).W)))
-    ptw_sector_resp.entry.prefetch := pte.entry(OHToUInt(pte.pteidx)).prefetch
-    ptw_sector_resp.entry.v := pte.entry(OHToUInt(pte.pteidx)).v
-    ptw_sector_resp.af := pte.entry(OHToUInt(pte.pteidx)).af
-    ptw_sector_resp.pf := pte.entry(OHToUInt(pte.pteidx)).pf
-    ptw_sector_resp.addr_low := OHToUInt(pte.pteidx)
-    ptw_sector_resp.pteidx := pte.pteidx
+    val ppn4K = gen4kPPN(selected.ppn, selected.tag,
+      selected.level.get, selected.n.get.asBool, isSector = true)
+    resp.entry.ppn := Mux(force4K, ppn4K, selected.ppn)
+    resp.entry.n.get := Mux(force4K, false.B, selected.n.get)
+    resp.entry.level.get := Mux(force4K, 0.U, selected.level.get)
+
+    val isSuperpage = !pte.not_super
+    val splitSuperpage = force4K && isSuperpage
     for (i <- 0 until tlbcontiguous) {
-      val ppn_equal = pte.entry(i).ppn === pte.entry(OHToUInt(pte.pteidx)).ppn
-      val pbmt_equal = pte.entry(i).pbmt === pte.entry(OHToUInt(pte.pteidx)).pbmt
-      val perm_equal = pte.entry(i).perm.getOrElse(0.U.asTypeOf(new PtePermBundle)).asUInt === pte.entry(OHToUInt(pte.pteidx)).perm.getOrElse(0.U.asTypeOf(new PtePermBundle)).asUInt
-      val v_equal = pte.entry(i).v === pte.entry(OHToUInt(pte.pteidx)).v
-      val af_equal = pte.entry(i).af === pte.entry(OHToUInt(pte.pteidx)).af
-      val pf_equal = pte.entry(i).pf === pte.entry(OHToUInt(pte.pteidx)).pf
-      val cf_equal = pte.entry(i).cf === pte.entry(OHToUInt(pte.pteidx)).cf
-      ptw_sector_resp.valididx(i) := (ppn_equal && pbmt_equal && perm_equal && v_equal && af_equal && pf_equal && cf_equal) && !pte.not_merge
-      ptw_sector_resp.ppn_low(i) := pte.entry(i).ppn_low
+      val entry = pte.entry(i)
+      val sameCf = if (HasBitmapCheck) entry.cf === selected.cf else true.B
+      val samePage = entry.ppn === selected.ppn && entry.pbmt === selected.pbmt &&
+        entry.perm.get.asUInt === selected.perm.get.asUInt && entry.v === selected.v &&
+        entry.af === selected.af && entry.pf === selected.pf && sameCf
+      // A split superpage covers only the requested 4 KiB page
+      val canMerge = Mux(isSuperpage, !force4K, samePage)
+      resp.valididx(i) := idx === i.U || (canMerge && !pte.not_merge)
+      resp.ppn_low(i) := Mux(splitSuperpage, idx, entry.ppn_low)
     }
-    when (!pte.not_super) {
-      for (i <- 0 until tlbcontiguous) {
-        ptw_sector_resp.valididx(i) := false.B
-        ptw_sector_resp.ppn_low(i) := OHToUInt(pte.pteidx)
-      }
-    }
-    ptw_sector_resp.valididx(OHToUInt(pte.pteidx)) := true.B
-    ptw_sector_resp
+    resp
   }
 
   def outReady(source: UInt, port: Int): Bool = {

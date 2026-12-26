@@ -413,13 +413,17 @@ class TLB(Width: Int, nRespDups: Int = 1, q: TLBParameters)(implicit p: Paramete
 
     val req_need_gpa = hasGpf(idx)
     val req_s2xlate = getS2xlate(virt_out(idx) || req_out(idx).hyperinst, csr.vsatp.mode, csr.hgatp.mode)
+    val req_vpn = get_pn(req_out(idx).vaddr)
 
-    val ptw_just_back = ptw.resp.fire && req_s2xlate === ptw.resp.bits.s2xlate && ptw.resp.bits.hit(get_pn(req_out(idx).vaddr), csr.satp.asid, csr.vsatp.asid, csr.hgatp.vmid, allType = true)
+    val ptw_just_back = ptw.resp.fire && ptw.resp.bits.hit(req_vpn, requestStage = req_s2xlate,
+      asid = csr.satp.asid, vasid = csr.vsatp.asid, vmid = csr.hgatp.vmid)
     // TODO: RegNext enable: ptw.resp.valid ? req.valid
     val ptw_resp_bits_reg = RegEnable(ptw.resp.bits, ptw.resp.valid)
-    val ptw_already_back = GatedValidRegNext(ptw.resp.fire) && req_s2xlate === ptw_resp_bits_reg.s2xlate && ptw_resp_bits_reg.hit(get_pn(req_out(idx).vaddr), csr.satp.asid, csr.vsatp.asid, csr.hgatp.vmid, allType = true)
+    val ptw_already_back = GatedValidRegNext(ptw.resp.fire) &&
+      ptw_resp_bits_reg.hit(req_vpn, requestStage = req_s2xlate,
+        asid = csr.satp.asid, vasid = csr.vsatp.asid, vmid = csr.hgatp.vmid)
     val ptw_getGpa = req_need_gpa && hitVec(idx)
-    val need_gpa_req_match = need_gpa_vpn === get_pn(req_out(idx).vaddr) && need_gpa_s2xlate === req_s2xlate
+    val need_gpa_req_match = need_gpa_vpn === req_vpn && need_gpa_s2xlate === req_s2xlate
 
     io.ptw.req(idx).valid := false.B;
     io.tlbreplay(idx) := false.B;
@@ -441,7 +445,7 @@ class TLB(Width: Int, nRespDups: Int = 1, q: TLBParameters)(implicit p: Paramete
       io.tlbreplay(idx) := true.B
     }
 
-    io.ptw.req(idx).bits.vpn := get_pn(req_out(idx).vaddr)
+    io.ptw.req(idx).bits.vpn := req_vpn
     io.ptw.req(idx).bits.s2xlate := req_s2xlate
     io.ptw.req(idx).bits.getGpa := ptw_getGpa
     io.ptw.req(idx).bits.fromHwPrefetch := req_out(idx).fromHwPrefetch
@@ -453,19 +457,20 @@ class TLB(Width: Int, nRespDups: Int = 1, q: TLBParameters)(implicit p: Paramete
     val vpn = query.vpn
     val s2xlate = query.s2xlate
     val onlyS2 = s2xlate === onlyStage2
-    val s2xlate_hit = s2xlate === ptw.resp.bits.s2xlate
-    val resp_hit = ptw.resp.bits.hit(vpn, csr.satp.asid, csr.vsatp.asid, csr.hgatp.vmid, allType = true)
-    result.hitFast := resp_hit && io.ptw.resp.fire && s2xlate_hit
+    result.hitFast := io.ptw.resp.fire && ptw.resp.bits.hit(vpn, requestStage = s2xlate,
+      asid = csr.satp.asid, vasid = csr.vsatp.asid, vmid = csr.hgatp.vmid)
     result.hit := GatedValidRegNext(result.hitFast)
     val ppn_s1 = ptw.resp.bits.s1.genPPN(vpn)(ppnLen - 1, 0)
     val gvpn = Mux(onlyS2, vpn, ppn_s1)
     val ppn_s2 = ptw.resp.bits.s2.genPPNS2(gvpn)(ppnLen - 1, 0)
     result.ppn := RegEnable(Mux(s2xlate === onlyStage2 || s2xlate === allStage, ppn_s2, ppn_s1), io.ptw.resp.fire)
     result.pbmt := RegEnable(ptw.resp.bits.s1.entry.pbmt, io.ptw.resp.fire)
-    result.perm := RegEnable(ptwresp_to_tlbperm(ptw.resp.bits.s1), io.ptw.resp.fire)
+    val perm = Wire(new TlbPermBundle()).apply(ptw.resp.bits.s1)
+    result.perm := RegEnable(perm, io.ptw.resp.fire)
     result.gvpn := RegEnable(Mux(onlyS2, ptw.resp.bits.s2.entry.tag, ptw.resp.bits.s1.genGVPN(vpn)), io.ptw.resp.fire)
     result.gPbmt := RegEnable(ptw.resp.bits.s2.entry.pbmt, io.ptw.resp.fire)
-    result.gPerm := RegEnable(hptwresp_to_tlbperm(ptw.resp.bits.s2), io.ptw.resp.fire)
+    val gPerm = Wire(new TlbPermBundle(hasV = false)).applyS2(ptw.resp.bits.s2)
+    result.gPerm := RegEnable(gPerm, io.ptw.resp.fire)
     result.s2xlate := RegEnable(ptw.resp.bits.s2xlate, io.ptw.resp.fire)
     result.s1Level := RegEnable(ptw.resp.bits.s1.entry.level.get, io.ptw.resp.fire)
     result.s1IsLeaf := RegEnable(ptw.resp.bits.s1.isLeaf(), io.ptw.resp.fire)

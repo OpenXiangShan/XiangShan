@@ -215,11 +215,9 @@ trait HasTlbConst extends HasXSParameter {
   def PMLEN16 = "b11".U
   def MaxMaskedWidth = 16
 
-  def mpt_merge_n(in1_level: UInt, in1_n: UInt, in2_level: UInt, in2_n: Bool): UInt = {
-    val in1_level_0 = (in1_level === 0.U)
-    val in2_level_0 = (in2_level === 0.U)
-    val merge = (in1_n.asBool && !in2_level_0) || (in2_n && !in1_level_0) || (in2_n && in1_n.asBool)
-    merge.asUInt
+  // TODO: unify NAPOT (64 KiB) into page level encoding to remove separate napot merging
+  def mergeNapot(level1: UInt, napot1: Bool, level2: UInt, napot2: Bool): Bool = {
+    (napot1 && level2 =/= 0.U) || (napot2 && level1 =/= 0.U) || (napot1 && napot2)
   }
 
   def get_pn(addr: UInt) = {
@@ -229,6 +227,47 @@ trait HasTlbConst extends HasXSParameter {
   def get_off(addr: UInt) = {
     require(addr.getWidth > offLen)
     addr(offLen-1, 0)
+  }
+
+  // Match vpn against tag at the given page level and NAPOT flag
+  // Sector tags omit the low sectortlbwidth bits
+  def vpnMatch(vpn: UInt, tag: UInt, level: UInt, napot: Bool, isSector: Boolean = false): Bool = {
+    val dropBits = if (isSector) sectortlbwidth else 0
+    val top = vpnnLen * Level
+    require(vpn.getWidth > top && tag.getWidth + dropBits == vpn.getWidth)
+    val matches = Wire(Vec(Level + 1, Bool()))
+    matches(0) := Mux(napot,
+      tag(vpnnLen - dropBits - 1, pteNapotBits - dropBits) === vpn(vpnnLen - 1, pteNapotBits),
+      tag(vpnnLen - dropBits - 1, 0) === vpn(vpnnLen - 1, dropBits)
+    )
+    for (i <- 1 until Level) {
+      val low = vpnnLen * i
+      val high = low + vpnnLen - 1
+      matches(i) := tag(high - dropBits, low - dropBits) === vpn(high, low)
+    }
+    matches(Level) := tag(tag.getWidth - 1, top - dropBits) === vpn(vpn.getWidth - 1, top)
+
+    val levelMatches = Wire(Vec(Level + 1, Bool()))
+    for (i <- 0 until Level) {
+      levelMatches(i) := matches(i) || level >= (i + 1).U
+    }
+    levelMatches(Level) := matches(Level)
+    levelMatches.asUInt.andR
+  }
+
+  // Expand a superpage or NAPOT PPN to 4 KiB granularity using low bits from vpn
+  // When both inputs omit the low sector bits, set isSector = true
+  def gen4kPPN(ppn: UInt, vpn: UInt, level: UInt, napot: Bool, isSector: Boolean = false): UInt = {
+    val dropBits = if (isSector) sectortlbwidth else 0
+    def replaceLowBits(bits: Int): UInt = {
+      val lowBits = bits - dropBits
+      require(lowBits < ppn.getWidth && lowBits <= vpn.getWidth)
+      Cat(ppn(ppn.getWidth - 1, lowBits), vpn(lowBits - 1, 0))
+    }
+
+    val superpages = (1 until Level).reverse.map(i => i.U -> replaceLowBits(vpnnLen * i))
+    val basePage = Mux(napot, replaceLowBits(pteNapotBits), ppn)
+    MuxLookup(level, replaceLowBits(vpnnLen * Level))(superpages :+ (0.U -> basePage))
   }
 
   def getVpnn(vpn: UInt, idx: UInt): UInt = {
@@ -254,16 +293,6 @@ trait HasTlbConst extends HasXSParameter {
 
   def replaceWrapper(v: Seq[Bool], lruIdx: UInt): UInt = {
     replaceWrapper(VecInit(v).asUInt, lruIdx)
-  }
-
-  import scala.language.implicitConversions
-
-  implicit def hptwresp_to_tlbperm(hptwResp: HptwResp): TlbPermBundle = {
-    Wire(new TlbPermBundle(hasV = false)).applyS2(hptwResp)
-  }
-
-  implicit def ptwresp_to_tlbperm(ptwResp: PtwSectorResp): TlbPermBundle = {
-    Wire(new TlbPermBundle()).apply(ptwResp)
   }
 }
 
@@ -313,14 +342,6 @@ trait HasPtwConst extends HasTlbConst with MemoryOpConstants{
   val FsmReqID = l2tlbParams.llptwsize
   val bMemID = log2Up(MemReqWidth)
 
-  def ptwTranVec(flushMask: UInt): Vec[Bool] = {
-    val vec = Wire(Vec(tlbcontiguous, Bool()))
-    for (i <- 0 until tlbcontiguous) {
-      vec(i) := flushMask(i)
-    }
-    vec
-  }
-
   def dupBitmapPPN(ppn1: UInt, ppn2: UInt) : Bool = {
     ppn1(ppnLen-1, log2Up(XLEN)-1) === ppn2(ppnLen-1, log2Up(XLEN)-1)
   }
@@ -339,10 +360,6 @@ trait HasPtwConst extends HasTlbConst with MemoryOpConstants{
 
   def genPtwL0Idx(vpn: UInt) = {
     vpn(PtwL0IdxLen - 1, 0)
-  }
-
-  def genPtwL0SectorIdx(vpn: UInt) = {
-    genPtwL0Idx(vpn)(PtwL0SectorIdxLen - 1, 0)
   }
 
   def dropL0SectorBits(vpn: UInt) = {
@@ -385,10 +402,6 @@ trait HasPtwConst extends HasTlbConst with MemoryOpConstants{
 
   def get_next_line(vpn: UInt) = {
     Cat(dropL0SectorBits(vpn) + 1.U, 0.U(PtwL0SectorIdxLen.W))
-  }
-
-  def same_l1entry(vpn1: UInt, vpn2: UInt) = {
-    vpn1(vpnLen-1, vpnnLen) === vpn2(vpnLen-1, vpnnLen)
   }
 
   def from_pre(source: UInt) = {
