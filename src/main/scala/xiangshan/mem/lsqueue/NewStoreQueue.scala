@@ -131,13 +131,8 @@ class SQDataEntryBundle(implicit p: Parameters) extends MemBlockBundle {
   val isHyper                  = Bool()
 
   // debug signal
-  val debugPaddr               = Option.when(debugEn)(UInt((PAddrBits).W))
-  val debugVaddr               = Option.when(debugEn)(UInt((VAddrBits).W))
-  val debugData                = Option.when(debugEn)(UInt((XLEN).W))
-  // only use for unit-stride difftest
-  val debugVecUnalignedStart   = Option.when(debugEn)(UInt((log2Up(XLEN)).W))
-  val debugVecUnalignedOffset  = Option.when(debugEn)(UInt((log2Up(XLEN)).W))
-  val debugUop                 = Option.when(debugEn)(new DynInst())
+  val debugSeqNum              = Option.when(debugEn)(InstSeqNum())
+  val debugPerfInfo            = Option.when(debugEn)(new PerfDebugInfo)
 
 }
 
@@ -155,9 +150,6 @@ class SQCtrlEntryBundle(implicit p: Parameters) extends MemBlockBundle {
   val handleFinish       = Bool() // this signal is for deqPtr move, true.B indicate NC/MMIO/cbo request can deq
 
   val isCbo              = Bool() // Indicate if is cbo request, true is cbo request
-
-  //debug information
-  val unalignWithin16Byte = Option.when(debugEn)(Bool())
 
   def allValid: Bool     = dataValid && addrValid
 }
@@ -866,9 +858,9 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
     }
   }
 
-  private class DeqModule(val param: ExeUnitParams,
-                          PhysicalQueuePtr: MultiFlagCircularQueuePtr[_]
-                         )(implicit p: Parameters) extends LSQModule {
+  protected class DeqModule(val param: ExeUnitParams,
+                            PhysicalQueuePtr: MultiFlagCircularQueuePtr[_]
+                           )(implicit p: Parameters) extends LSQModule {
     val io = IO(new Bundle {
       val hartId           = Input(UInt(hartIdLen.W))
       //The head request of StoreQueue that will write to sbuffer. The rdataPtr point entries.
@@ -897,8 +889,6 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
         val paddr         = UInt(PAddrBits.W)
         val sqIdx         = new SqPtr
       }))
-      // for debug
-      val diffStore       = Option.when(debugEn)(Flipped(new DiffStoreIO))
       // for perf
       val perfMmioBusy    = Output(Bool())
     })
@@ -1128,11 +1118,10 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
     writeBackToRob.sqIdx.foreach(_ := io.rdataPtrExt.head)
     // for difftest, ref will skip mmio store
     writeBackToRob.debugInfo := DontCare
-    writeBackToRob.debugInfo.vaddr.foreach(_ := dataEntries.head.debugVaddr.get)
-    writeBackToRob.debugInfo.paddr.foreach(_ := dataEntries.head.debugPaddr.get)
+    writeBackToRob.debugInfo.paddr.foreach(_ := dataEntries.head.paddr)
     writeBackToRob.debugInfo.isPerfCnt.foreach(_ := DontCare)
-    writeBackToRob.debugInfo.debug_seqNum.foreach(_ := dataEntries.head.debugUop.get.debug_seqNum)
-    writeBackToRob.debugInfo.perfDebugInfo.foreach(_ := dataEntries.head.debugUop.get.perfDebugInfo)
+    writeBackToRob.debugInfo.debug_seqNum.foreach(_ := dataEntries.head.debugSeqNum.get)
+    writeBackToRob.debugInfo.perfDebugInfo.foreach(_ := dataEntries.head.debugPerfInfo.get)
     writeBackToRob.debugInfo.isMMIO.foreach(_ := isMmio(dataEntries.head.memoryType) || isPbmtIO(dataEntries.head.memoryType))
     writeBackToRob.debugInfo.isNCIO.foreach(_ := isPbmtNC(dataEntries.head.memoryType))
     io.writeBack.valid := writeBackValid
@@ -1191,8 +1180,6 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
 
     for (i <- 0 until EnsbufferWidth) {
       unalignMask(i)         := Fill(VLENB, true.B) << dataEntries(i).vaddr(3, 0)
-      // unalignWithin16Byte is for old unalign framework difftest, will be remove in the future.
-      val unalignWithin16Byte = (if (debugEn) ctrlEntries(i).unalignWithin16Byte.get else false.B)
       if(i == 0) {
         writeSbufferData(i)  := outData(i)
         writeSbufferMask(i)  := outMask(i) & unalignMask(i)
@@ -1415,9 +1402,30 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
     io.toRob.mmioBusy := uncacheState =/= UncacheState.idle
     io.sbufferCtrl.req.physicalStoreQueueFull := valid_cnt === StoreQueuePhysicalSize.U
 
+    val deqDiff = Option.when(debugEn) {
+      utility.VerificationLayers.expose(new Bundle {
+        val headCross16B = Bool()
+        val rdataVaddr = Vec(EnsbufferWidth, UInt(VAddrBits.W))
+        val cacheableStore = Vec(EnsbufferWidth, Valid(new DifftestPmaStoreIO))
+        val ncStore = Valid(chiselTypeOf(io.toUncacheBuffer.req.bits))
+      }) { d =>
+        d.headCross16B := headCross16B
+        (0 until EnsbufferWidth).foreach { i =>
+          d.rdataVaddr(i) := dataEntries(i).vaddr
+          d.cacheableStore(i).valid := writeSbufferWire(i).fire
+          d.cacheableStore(i).bits.addr := writeSbufferWire(i).bits.addr
+          d.cacheableStore(i).bits.data := writeSbufferWire(i).bits.data
+          d.cacheableStore(i).bits.mask := writeSbufferWire(i).bits.mask
+          d.cacheableStore(i).bits.wline := writeSbufferWire(i).bits.wline
+          d.cacheableStore(i).bits.vecValid := writeSbufferWire(i).bits.vecValid
+        }
+        d.ncStore.valid := io.toUncacheBuffer.req.fire && io.toUncacheBuffer.req.bits.nc
+        d.ncStore.bits := io.toUncacheBuffer.req.bits
+      }
+    }
+
     if(debugEn) {
       val deqCanDoCbo = deqCtrlEntries.head.allValid && !deqCtrlEntries.head.hasException && deqCtrlEntries.head.isCbo
-      val diffStore = io.diffStore.get
       utility.VerificationLayers.diff {
         // commit cbo.inval to difftest
         val cmoInvalEvent = DifftestModule(new DiffCMOInvalEvent)
@@ -1429,46 +1437,6 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
           0.U(DCacheLineOffset.W)
         )
       }
-
-      // DiffStoreEvent happens when rdataPtr moves.
-      // That is, pmsStore enter dataBuffer or ncStore enter Ubuffer
-      (0 until EnsbufferWidth).foreach { i =>
-        // when i = 0, the sqPtr is rdataPtr(0), which is rdataPtrExt(0), so it applies to NC as well.
-        val ptr = io.rdataPtrExt(i).value
-          if(i == 1) {
-            val selectedUop = Mux(headCross16B, dataEntries.head.debugUop.get, dataEntries(i).debugUop.get)
-            val selectedVaddr = Mux(headCross16B, dataEntries.head.vaddr, dataEntries(i).vaddr)
-            diffStore.diffInfo(i).uop                     := selectedUop
-            diffStore.diffInfo(i).start                   := Mux(headCross16B, dataEntries.head.debugVecUnalignedStart.get, dataEntries(i).debugVecUnalignedStart.get)
-            val eew = LSUOpType.vecElemSize(selectedUop.fuOpType)
-            diffStore.diffInfo(i).offset                  := MuxLookup(eew, 0.U(log2Up(XLEN).W))(Seq(
-              0.U -> 0.U,
-              1.U -> selectedVaddr(0),
-              2.U -> selectedVaddr(1, 0),
-              3.U -> selectedVaddr(2, 0)
-            ))
-          }
-          else {
-            diffStore.diffInfo(i).uop                     := dataEntries(i).debugUop.get
-            diffStore.diffInfo(i).start                   := dataEntries(i).debugVecUnalignedStart.get
-            val eew = LSUOpType.vecElemSize(dataEntries(i).debugUop.get.fuOpType)
-            diffStore.diffInfo(i).offset                  := MuxLookup(eew, 0.U(log2Up(XLEN).W))(Seq(
-              0.U -> 0.U,
-              1.U -> dataEntries(i).vaddr(0),
-              2.U -> dataEntries(i).vaddr(1, 0),
-              3.U -> dataEntries(i).vaddr(2, 0)
-            ))
-          }
-
-          diffStore.cacheableStore(i).valid               := writeSbufferWire(i).fire
-          diffStore.cacheableStore(i).bits.addr           := writeSbufferWire(i).bits.addr
-          diffStore.cacheableStore(i).bits.data           := writeSbufferWire(i).bits.data
-          diffStore.cacheableStore(i).bits.mask           := writeSbufferWire(i).bits.mask
-          diffStore.cacheableStore(i).bits.wline          := writeSbufferWire(i).bits.wline
-          diffStore.cacheableStore(i).bits.vecValid       := writeSbufferWire(i).bits.vecValid
-      }
-      diffStore.ncStore.valid := io.toUncacheBuffer.req.fire && io.toUncacheBuffer.req.bits.nc
-      diffStore.ncStore.bits := io.toUncacheBuffer.req.bits
 
       XSError(io.toUncacheBuffer.req.fire && io.toUncacheBuffer.req.bits.nc && headCross16B, "NC request should not cross 16B!\n")
       (1 until EnsbufferWidth).foreach(i => when(io.writeToSbuffer.req(i).fire) { assert(io.writeToSbuffer.req(i - 1).fire) })
@@ -1640,15 +1608,15 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
   // use `private` to limit module connection within this module.
 
   private val forwardModule         = Module(new ForwardModule(param))
-  private val deqModule             = Module(new DeqModule(param, new SqPtr))
+  protected val deqModule           = Module(new DeqModule(param, new SqPtr))
   private val unalignQueue          = Module(new UnalignQueue(param))
 
   val deqPtrExtNext = deqModule.io.deqPtrExtNext
   val sqDeqCnt      = deqModule.io.sqDeqCnt
   val mmioBusy      = deqModule.io.perfMmioBusy
-  val diffStore     = deqModule.io.diffStore
   val rdataMoveCnt  = deqModule.io.rdataPtrMoveCnt
   val physicalQueueUpper = RegNext(deqPtrExtNext.head + StoreQueuePhysicalSize.U) // maybe have timing issue.
+  protected val staDiffWrites = scala.collection.mutable.ArrayBuffer.empty[(Int, Bool, UInt, RobPtr)]
 
   // forward connection
   forwardModule.io.query           <> io.forward
@@ -1820,15 +1788,10 @@ class PhysicalStoreQueue(implicit p: Parameters) extends PhysicalStoreQueueBase 
     XSError(ctrlEntries(i).vecInactive && staSetValid, s"inactive vector element allocate! index: ${i}\n")
 
     if(debugEn) {
-      val unalignWithin16BSet = io.fromStoreUnit.storeAddrIn.zipWithIndex.map { case (port, j) =>
-        port.bits.isUnalign && !port.bits.cross16Byte && staValidSetVec(j)
-      }.reduce(_ || _)
-      when(staSetValid) {
-        ctrlEntries(i).unalignWithin16Byte.foreach(_ := unalignWithin16BSet)
-      }
-
+      staDiffWrites += ((i, staSetValid, selectBits.uop.fuOpType, selectBits.uop.robIdx))
       when(staSetValid){
-        dataEntries(i).debugUop.get := selectBits.debugUop.get
+        dataEntries(i).debugSeqNum.foreach(_ := selectBits.uop.debug_seqNum.get)
+        dataEntries(i).debugPerfInfo.foreach(_ := selectBits.uop.debugInfo.get)
       }
     }
 
@@ -2020,11 +1983,6 @@ class PhysicalStoreQueue(implicit p: Parameters) extends PhysicalStoreQueueBase 
         UIntToMask(MemorySize.CalculateSelectMask(byteStart, byteStart +& byteOffset), VLENB)
       )
       dataEntries(stWbIdx).size      := storeAddrIn.bits.size
-
-      // debug singal
-      if(debugEn) {
-        dataEntries(stWbIdx).debugPaddr.get := storeAddrIn.bits.paddr
-      }
     }
     XSError(byteStart +& byteOffset < byteStart && storeAddrIn.fire &&
     (!storeAddrIn.bits.isLastRequest || !storeAddrIn.bits.cross16Byte),
@@ -2037,12 +1995,6 @@ class PhysicalStoreQueue(implicit p: Parameters) extends PhysicalStoreQueueBase 
     when(storeDataIn.fire){
       // if it's a cbo.zero, write zero.
       dataEntries(stWbIdx).data  := Mux(LSUOpType.isCboZero(storeDataIn.bits.fuOpType), 0.U, storeDataIn.bits.data)
-
-      // debug signal
-      if(debugEn) {
-        dataEntries(stWbIdx).debugVecUnalignedStart.get  := io.storeDataIn(i).bits.vecDebug.get.start
-        dataEntries(stWbIdx).debugVecUnalignedOffset.get := io.storeDataIn(i).bits.vecDebug.get.offset
-      }
     }
   }
 
@@ -2132,14 +2084,37 @@ class PhysicalStoreQueue(implicit p: Parameters) extends PhysicalStoreQueueBase 
   }
 
   /************************************************* Difftest *********************************************************/
-  // Initialize when unenabled difftest.
-  io.diffStore.foreach(_ := DontCare) //TODO: FIX ME!!
-  // Consistent with the logic above.
-  // Only the vector store difftest required signal is separated from the rtl code.
-  val deqCanDoCbo = deqCtrlEntries.head.allValid && !deqCtrlEntries.head.hasException && deqCtrlEntries.head.isCbo
-
-  if (debugEn) {
-    io.diffStore.get := diffStore.get
+  val diffStore: Option[DiffStoreSample] = Option.when(debugEn) {
+    utility.VerificationLayers.expose(new DiffStoreSample) { sample =>
+      val sqDiffMeta = Reg(Vec(StoreQueuePhysicalSize, new Bundle {
+        val fuOpType = FuOpType()
+        val robIdx = new RobPtr
+      }))
+      for ((idx, wen, fuOpType, robIdx) <- staDiffWrites) {
+        when(wen) {
+          sqDiffMeta(idx).fuOpType := fuOpType
+          sqDiffMeta(idx).robIdx := robIdx
+        }
+      }
+      val deq = utility.VerificationLayers.sample(deqModule.deqDiff.get)
+      val rdataMeta = rdataPtrExt.map(ptr => sqDiffMeta(ptr.value))
+      sample.sqReset := reset
+      for (i <- 0 until EnsbufferWidth) {
+        val meta = if (i == 1) Mux(deq.headCross16B, rdataMeta.head, rdataMeta(i)) else rdataMeta(i)
+        val vaddr = if (i == 1) Mux(deq.headCross16B, deq.rdataVaddr.head, deq.rdataVaddr(i)) else deq.rdataVaddr(i)
+        val eew = LSUOpType.vecElemSize(meta.fuOpType)
+        sample.diffInfo(i).fuOpType := meta.fuOpType
+        sample.diffInfo(i).robIdx := meta.robIdx
+        sample.diffInfo(i).offset := MuxLookup(eew, 0.U(log2Up(XLEN).W))(Seq(
+          0.U -> 0.U,
+          1.U -> vaddr(0),
+          2.U -> vaddr(1, 0),
+          3.U -> vaddr(2, 0)
+        ))
+      }
+      sample.cacheableStore := deq.cacheableStore
+      sample.ncStore := deq.ncStore
+    }
   }
 
   /*********************************************** perf event *********************************************************/
@@ -2241,7 +2216,6 @@ class StoreQueue(implicit p: Parameters) extends LSQModule with HasPerfEvents {
 
   virtualStoreQueue.io.fromPhysicalQueue.deqPtr := physicalQueue.io.sqDeqPtr
   virtualStoreQueue.io.fromPhysicalQueue.deqCount := physicalQueue.io.sqDeq
-  io.diffStore.foreach(_ := physicalQueue.io.diffStore.get)
   io.toLsqEnqCtrl.sqRedirectPtr.foreach(_ := virtualStoreQueue.io.toPhysicalQueue.redirectPtr)
   io.toLsqEnqCtrl.sqDeq.foreach(_ := physicalQueue.io.sqDeq)
   io.toLsqEnqCtrl.sqRecoverStall.foreach(_ := virtualStoreQueue.io.sqRecoverStall)

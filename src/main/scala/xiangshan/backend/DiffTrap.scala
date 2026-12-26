@@ -8,7 +8,7 @@
 package xiangshan.backend
 
 import chisel3._
-import chisel3.util.Valid
+import chisel3.util.{RegEnable, Valid}
 import difftest.{DiffArchEvent, DiffCriticalErrorEvent, DiffVecCSRState, DifftestModule}
 
 /** Observation only. A surviving former and its latter exception retire together. */
@@ -16,6 +16,7 @@ class DiffRetirement extends Bundle {
   val release = Bool()
   val hasCommit = Bool()
   val headCommit = Bool()
+  val exceptionInst = UInt(32.W)
 
   def check(event: Valid[Bool]): Unit = {
     when(release) {
@@ -42,9 +43,9 @@ class DiffTrapSample extends Bundle {
   val event = new DiffArchEvent
   val vecCSR = new DiffVecCSRState
 
-  def publish(release: Bool): Valid[Bool] = {
+  def publish(retirement: DiffRetirement, includeExceptionInst: Boolean): Valid[Bool] = {
     val pendingTrap = RegInit(false.B)
-    val trapValid = pendingTrap && !busy && (!event.isLatter || release)
+    val trapValid = pendingTrap && !busy && (!event.isLatter || retirement.release)
     when(hasTrap) {
       assert(!pendingTrap || trapValid, "An architectural event observation is already pending")
       pendingTrap := true.B
@@ -53,6 +54,9 @@ class DiffTrapSample extends Bundle {
     }
     val arch = DifftestModule(new DiffArchEvent, delay = 3, dontCare = true)
     arch := event
+    if (includeExceptionInst) {
+      arch.exceptionInst := RegEnable(retirement.exceptionInst, hasTrap)
+    }
     arch.valid := trapValid
     val error = DifftestModule(new DiffCriticalErrorEvent, delay = 4, dontCare = true)
     error.valid := critical && trapValid

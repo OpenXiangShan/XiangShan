@@ -92,9 +92,6 @@ class VTypeBuffer(size: Int)(implicit p: Parameters) extends XSModule with HasCi
   private val walkPtrNext = Wire(new VTypeBufferPtr)
   private val walkPtrVecNext = VecInit((0 until RabCommitWidth).map(x => walkPtrNext + x.U))
 
-  private val diffPtr = RegInit(VTypeBufferPtr())
-  private val diffPtrNext = Wire(chiselTypeOf(diffPtr))
-
   // get enque vtypes in in.req
   private val enqVTypes = VecInit(in.req.map(req => req.bits.oldVType))
   private val enqValids = VecInit(in.req.map(_.valid))
@@ -149,9 +146,6 @@ class VTypeBuffer(size: Int)(implicit p: Parameters) extends XSModule with HasCi
   ))
 
   walkPtr := walkPtrNext
-
-  diffPtr := diffPtrNext
-  diffPtrNext := diffPtr + newCommitSize
 
   private val useSnapshotNext = WireInit(false.B)
 
@@ -311,14 +305,6 @@ class VTypeBuffer(size: Int)(implicit p: Parameters) extends XSModule with HasCi
     out.commits.pdestVl(i) := pdestVlVec(i)
   }
 
-  out.diffCommits.foreach {
-    diffCommits =>
-      for (i <- diffCommits.commitValid.indices) {
-        diffCommits.commitValid(i) := i.U < newCommitSize
-        diffCommits.pdestVl(i) := vtypeBuffer((diffPtr + i.U).value).pdestVl
-      }
-  }
-
   in.status.walkEnd := walkEndNext
   // update vtype in decode when VTypeBuffer resumes from walk state
   // note that VTypeBuffer can still send resuming request in the first cycle of s_idle
@@ -391,9 +377,6 @@ object VTypeBuffer {
   class Out(size: Int)(implicit p: Parameters) extends XSBundle {
     // VL mapping notifications.
     val commits = Output(new VlCommitBundle(RabCommitWidth))
-
-    // Difftest VL mappings.
-    val diffCommits = Option.when(backendParams.basicDebugEn)(Output(new DiffVlCommitBundle(CommitWidth)))
 
     // Decode VTYPE interface.
     val toDecode = Output(new VTypeBufferToDecodeIO)

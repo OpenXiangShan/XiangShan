@@ -61,8 +61,6 @@ class StoreQueueEnqIO(implicit p: Parameters) extends MemBlockBundle {
   class FromDispatchReq(implicit p: Parameters) extends MemBlockBundle {
     val needAlloc       = Bool()
     val uop             = new ReqUopInfo
-    // debug signal
-    val debugUop        = Option.when(debugEn)(new DynInst()) // only for difftest
   }
 
   // to Dispatch
@@ -128,7 +126,6 @@ class StoreAddrIO(implicit p: Parameters) extends MemBlockBundle {
   // ctrl signal
   val isLastRequest      = Bool() /* It's last request to write to storeQueue. if is normal request, it will be true,
                                       if it was unalign splited, first request will be false, second will be true. */
-  val debugUop           = Option.when(debugEn)(new DynInst())
 }
 
 class StoreQueueDataWrite(implicit p: Parameters) extends MemBlockBundle {
@@ -206,7 +203,6 @@ class StoreQueueIO(val param: ExeUnitParams) (implicit p: Parameters) extends Me
   val exceptionInfo      = ValidIO(new MemExceptionInfo)// to exceptionInfoGen, only for mmio/cbo writeback exception gen
   val sqDeq              = ValidIO(UInt(log2Ceil(EnsbufferWidth + 1).W)) // to backend, dispatch
   val sqDeqPtr           = Output(new SqPtr) // to store unit
-  val diffStore          = Option.when(debugEn)(Flipped(new DiffStoreIO)) // for store difftest
   val physicalUpperSqIdx = Output(new SqPtr)
 }
 
@@ -235,8 +231,6 @@ class PhysicalStoreQueueIO(val param: ExeUnitParams) (implicit p: Parameters) ex
   // to store unit
   val sqDeqPtr           = Output(new SqPtr)
   val physicalUpperSqIdx = Output(new SqPtr)
-  // for store difftest
-  val diffStore          = Option.when(debugEn)(Flipped(new DiffStoreIO))
 }
 
 class VirtualStoreQueueEnqIO(PhysicalQueuePtr: MultiFlagCircularQueuePtr[_]) (implicit p: Parameters) extends MemBlockBundle {
@@ -257,8 +251,6 @@ class VirtualStoreQueueEnqIO(PhysicalQueuePtr: MultiFlagCircularQueuePtr[_]) (im
     val uop             = new ReqUopInfo
     val reqEndPtr       = new LSIdx // uop end lqIdx/sqIdx
     val reqStartPtr     = new LSIdx // uop start lqIdx/sqIdx
-    // debug signal
-    val debugUop        = Option.when(debugEn)(new DynInst()) // only for difftest
   }
   class ToDispatchResp(PhysicalQueuePtr: MultiFlagCircularQueuePtr[_]) (implicit p: Parameters) extends MemBlockBundle {
     val physicalQueuePtr = Output(PhysicalQueuePtr.cloneType)

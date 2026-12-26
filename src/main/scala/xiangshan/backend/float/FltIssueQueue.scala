@@ -536,15 +536,21 @@ class FltIssueQueue(
   out.canAccept := PopCount(fastEntries.map(!_.valid)) >= 2.U
   // Todo: optimize it
   out.validNum := PopCount(entries.map(_.valid))
-  out.debugEnqHasIssued.foreach(_ := enqEntries.map(e => e.valid && e.bits.status.issued).reduce(_ && _))
-  out.topdownIQInfoVec.foreach { infoVec =>
-    infoVec.zip(entries).foreach { case (info, entry) =>
-      info.valid := entry.valid
-      info.bits.robIdx := entry.bits.status.robIdx
-      info.bits.fuType := entry.bits.status.fuType
-      info.bits.srcReady := entry.bits.status.srcReady
-      info.bits.issued := entry.bits.status.issued
-      info.bits.cancelSource := entry.bits.debugLastIssueCancelSource.get
+  val topdownEnqHasIssued = Option.when(backendParams.debugEn) {
+    utility.VerificationLayers.expose(Bool(), utility.VerificationLayers.Debug) { enqHasIssued =>
+      enqHasIssued := enqEntries.map(e => e.valid && e.bits.status.issued).reduce(_ && _)
+    }
+  }
+  val topdownIQInfo = Option.when(backendParams.debugEn) {
+    utility.VerificationLayers.expose(Vec(param.numEntry, ValidIO(new TopdownIQInfo())), utility.VerificationLayers.Debug) { infoVec =>
+      infoVec.zip(entries).foreach { case (info, entry) =>
+        info.valid := entry.valid
+        info.bits.robIdx := entry.bits.status.robIdx
+        info.bits.fuType := entry.bits.status.fuType
+        info.bits.srcReady := entry.bits.status.srcReady
+        info.bits.issued := entry.bits.status.issued
+        info.bits.cancelSource := entry.bits.debugLastIssueCancelSource.get
+      }
     }
   }
 
@@ -792,8 +798,6 @@ object FltIssueQueue {
     val canAccept: Bool = Bool()
 
     val validNum: UInt = UInt(log2Ceil(param.numEntry + 1).W)
-    val debugEnqHasIssued = Option.when(backendParams.debugEn)(Bool())
-    val topdownIQInfoVec = Option.when(backendParams.debugEn)(Vec(param.numEntry, ValidIO(new TopdownIQInfo())))
   }
 
   def connectWbFuBusyTableIn(

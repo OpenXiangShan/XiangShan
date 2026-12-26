@@ -819,7 +819,6 @@ class Region(val params: SchdBlockParams)(implicit p: Parameters) extends XSModu
     dataPath.io.fromV0Wb.get := wbDataPath.io.toV0Preg
     dataPath.io.fromVlWb.get := wbDataPath.io.toVlPreg
     dataPath.io.fromBypassNetwork <> bypassNetwork.io.toDataPath
-    dataPath.io.diffVlRat.foreach(_ := io.diffVlRat.get)
 
     dataPath.io.fromVecExcpMod.foreach(_ := io.fromVecExcpMod.get)
     og2ForVector.get.io.flush := flushCopyRegVec.last
@@ -892,7 +891,6 @@ class Region(val params: SchdBlockParams)(implicit p: Parameters) extends XSModu
   }
   io.IQValidNumVec := issueQueues.filter(x => x.param.StdCnt == 0 && x.param.VStdCnt == 0).map(_.io.validCntDeqVec).flatten
   io.og0Cancel := dataPath.io.og0Cancel
-  io.diffVl.foreach(_ := dataPath.io.diffVl.get)
   io.memFpWriteback.foreach(_.flatten.foreach(_.ready := true.B))
   io.fpRfRdataOut.foreach(_ := dataPath.io.fpRfRdataOut.get)
   dataPath.io.fpRfRdataIn.foreach(_ := io.fpRfRdataIn.get)
@@ -902,86 +900,82 @@ class Region(val params: SchdBlockParams)(implicit p: Parameters) extends XSModu
   io.uopTopDown.noStoreIssued := dataPath.io.uopTopDown.noStoreIssued
 
   // perf counter
-  val staValidNum = stAddrIQs.map{ case staIQ =>
-    PopCount(staIQ.io.validVec)
-  }
-  val stdValidNum = stDataIQs.map{ case stdIQ =>
-    PopCount(stdIQ.io.validVec)
-  }
-  def andVec(a: Vec[Bool], b: Vec[Bool]): Vec[Bool] =
-    VecInit(a.zip(b).map { case (x, y) => x && y })
+  val topdownIQStats = Option.when(backendParams.debugEn) {
+    utility.VerificationLayers.expose(new RegionTopdownIQStats(io.IQNum, io.maxIQSize), utility.VerificationLayers.Debug) { stats =>
+      def andVec(a: Vec[Bool], b: Vec[Bool]): Vec[Bool] =
+        VecInit(a.zip(b).map { case (x, y) => x && y })
 
-  val staNumEnq = params.issueBlockParams.filter(iq => iq.StaCnt > 0).map(_.numEnq)
-  val stdNumEnq = params.issueBlockParams.filter(iq => iq.StdCnt > 0).map(_.numEnq)
-  val staEnqHasIssuedVec = stAddrIQs.zip(staNumEnq).map{ case (staIQ, numEnq) =>
-    andVec(staIQ.io.issuedVec, staIQ.io.validVec).take(numEnq).reduce(_ & _)
-  }
-  val stdEnqHasIssuedVec = stDataIQs.zip(stdNumEnq).map{ case (stdIQ, numEnq) =>
-    andVec(stdIQ.io.issuedVec, stdIQ.io.validVec).take(numEnq).reduce(_ & _)
-  }
+      val staValidNum = stAddrIQs.map(staIQ => PopCount(staIQ.io.validVec))
+      val stdValidNum = stDataIQs.map(stdIQ => PopCount(stdIQ.io.validVec))
+      val staNumEnq = params.issueBlockParams.filter(iq => iq.StaCnt > 0).map(_.numEnq)
+      val stdNumEnq = params.issueBlockParams.filter(iq => iq.StdCnt > 0).map(_.numEnq)
+      val staEnqHasIssuedVec = stAddrIQs.zip(staNumEnq).map { case (staIQ, numEnq) =>
+        andVec(staIQ.io.issuedVec, staIQ.io.validVec).take(numEnq).reduce(_ & _)
+      }
+      val stdEnqHasIssuedVec = stDataIQs.zip(stdNumEnq).map { case (stdIQ, numEnq) =>
+        andVec(stdIQ.io.issuedVec, stdIQ.io.validVec).take(numEnq).reduce(_ & _)
+      }
 
+      issueQueues.filter(_.param.StdCnt == 0).zip(stats.validNum).foreach { case (issueQueue, validNum) =>
+        validNum := PopCount(issueQueue.io.validVec)
+      }
+      staIdx.zipWithIndex.foreach { case (sta, i) =>
+        stats.validNum(sta) := Mux(staValidNum(i) > stdValidNum(i), staValidNum(i), stdValidNum(i))
+      }
 
-  val issueQueueValidNumVec: Vec[UInt] = io.debugIQValidNumVec.getOrElse(VecInit(Seq.fill(io.IQNum)(0.U)))
-  issueQueues.filter(_.param.StdCnt == 0).zip(issueQueueValidNumVec).foreach{ case (issueQueue, validNum) =>
-    validNum := PopCount(issueQueue.io.validVec)
-  }
-  staIdx.zipWithIndex.foreach { case (sta, i) =>
-    issueQueueValidNumVec(sta) := Mux(staValidNum(i) > stdValidNum(i), staValidNum(i), stdValidNum(i))
-  }
-
-  val issueQueueEnqHasIssuedVec : Vec[Bool] = io.debugIQEnqHasIssuedVec.getOrElse(VecInit(Seq.fill(io.IQNum)(false.B)))
-  issueQueues.filter(_.param.StdCnt == 0).zip(issueQueueEnqHasIssuedVec).foreach{ case (issueQueue, enqIssued) =>
-    enqIssued := andVec(issueQueue.io.issuedVec, issueQueue.io.validVec).take(issueQueue.param.numEnq).reduce(_ & _)
-  }
-  staIdx.zipWithIndex.foreach { case (sta, i) =>
-    issueQueueEnqHasIssuedVec(sta) := Mux(staValidNum(i) > stdValidNum(i), staEnqHasIssuedVec(i), stdEnqHasIssuedVec(i))
-  }
-
-
-  val srcReadyVec = issueQueues.flatMap(_.io.srcReadyVec)
-  val validVec = issueQueues.flatMap(_.io.validVec)
-  val allIssueParams = backendParams.allIssueParams.filter(_.StdCnt == 0)
-  val allExuParams = allIssueParams.map(_.exuBlockParams).flatten
-  val allFuConfigs = allExuParams.map(_.fuConfigs).flatten.toSet.toSeq
-  val sortedFuConfigs = allFuConfigs.sortBy(_.fuType.id)
-
-  val fuConfigsInIssueParams = allIssueParams.map(_.allExuParams.map(_.fuConfigs).flatten.toSet.toSeq)
-  val fuMapPipelineNum = sortedFuConfigs.map( fu => {
-    val fuInIQIdx = fuConfigsInIssueParams.zipWithIndex.filter { case (f, i) => f.contains(fu) }.map(_._2)
-    var pipeLineNum = fuInIQIdx.length
-    if (fu.fuType == FuType.stu) {
-      pipeLineNum = pipeLineNum * 2
+      issueQueues.filter(_.param.StdCnt == 0).zip(stats.enqHasIssued).foreach { case (issueQueue, enqIssued) =>
+        enqIssued := andVec(issueQueue.io.issuedVec, issueQueue.io.validVec).take(issueQueue.param.numEnq).reduce(_ & _)
+      }
+      staIdx.zipWithIndex.foreach { case (sta, i) =>
+        stats.enqHasIssued(sta) := Mux(staValidNum(i) > stdValidNum(i), staEnqHasIssuedVec(i), stdEnqHasIssuedVec(i))
+      }
     }
-    println(s"fu : ${fu.name} pipelinenum: ${pipeLineNum}")
-    pipeLineNum.asUInt
-  })
+  }
 
-  if(backendParams.debugEn) {
-    val topdownIQInfoVec = issueQueues.flatMap(_.io.topdownIQInfoVec.get)
-    val topdownIQInfoCollect = Module(new TopdownIQInfoCollect(io.iqEntryNum))
-    topdownIQInfoCollect.io.in.zip(topdownIQInfoVec).foreach{ case (sink, source) =>
-      sink.valid := source.valid
-      sink.robIdx := source.bits.robIdx.value
-      sink.robFlag := source.bits.robIdx.flag
-      sink.srcReady := source.bits.srcReady
-      val currentPipelineNum = Mux1H(source.bits.fuType, fuMapPipelineNum)
-      sink.pipeNum := currentPipelineNum
-      sink.cancelSource := source.bits.cancelSource
-      sink.futype := OHToUInt(source.bits.fuType)
-      sink.issued := source.bits.issued
-    }
-    io.topdownIQInfoVec.foreach( _.zip(topdownIQInfoVec).zip(topdownIQInfoCollect.io.out).foreach{
-      case ((sink, source), ideal) =>
+  val topdownIQInfo = Option.when(backendParams.debugEn) {
+    utility.VerificationLayers.expose(Vec(io.iqEntryNum, ValidIO(new TopdownIQExtendedInfo())), utility.VerificationLayers.Debug) { infoOut =>
+      val allIssueParams = backendParams.allIssueParams.filter(_.StdCnt == 0)
+      val allExuParams = allIssueParams.map(_.exuBlockParams).flatten
+      val allFuConfigs = allExuParams.map(_.fuConfigs).flatten.toSet.toSeq
+      val sortedFuConfigs = allFuConfigs.sortBy(_.fuType.id)
+
+      val fuConfigsInIssueParams = allIssueParams.map(_.allExuParams.map(_.fuConfigs).flatten.toSet.toSeq)
+      val fuMapPipelineNum = sortedFuConfigs.map { fu =>
+        val fuInIQIdx = fuConfigsInIssueParams.zipWithIndex.filter { case (f, i) => f.contains(fu) }.map(_._2)
+        var pipeLineNum = fuInIQIdx.length
+        if (fu.fuType == FuType.stu) {
+          pipeLineNum = pipeLineNum * 2
+        }
+        println(s"fu : ${fu.name} pipelinenum: ${pipeLineNum}")
+        pipeLineNum.asUInt
+      }
+
+      val topdownIQInfoVec = issueQueues.flatMap(iq => utility.VerificationLayers.sample(iq.topdownIQInfo.get))
+      val topdownIQInfoCollect = utility.VerificationLayers.elideNestedLayers {
+        Module(new TopdownIQInfoCollect(io.iqEntryNum))
+      }
+      topdownIQInfoCollect.io.in.zip(topdownIQInfoVec).foreach { case (sink, source) =>
         sink.valid := source.valid
-        // connect base info
-        connectSamePort(sink.bits, source.bits)
-        sink.bits.idealIssueTime := ideal.idealIssueTime
-    })
+        sink.robIdx := source.bits.robIdx.value
+        sink.robFlag := source.bits.robIdx.flag
+        sink.srcReady := source.bits.srcReady
+        val currentPipelineNum = Mux1H(source.bits.fuType, fuMapPipelineNum)
+        sink.pipeNum := currentPipelineNum
+        sink.cancelSource := source.bits.cancelSource
+        sink.futype := OHToUInt(source.bits.fuType)
+        sink.issued := source.bits.issued
+      }
+      infoOut.zip(topdownIQInfoVec).zip(topdownIQInfoCollect.io.out).foreach {
+        case ((sink, source), ideal) =>
+          sink.valid := source.valid
+          // connect base info
+          connectSamePort(sink.bits, source.bits)
+          sink.bits.idealIssueTime := ideal.idealIssueTime
+      }
+    }
   }
 
-
-
-  if (params.isIntSchd) {
+  if (params.isIntSchd) utility.VerificationLayers.debug {
     val iqNum = issueQueues.size
     case class FUConfig(filter: UInt => Bool, name: String, paramCheck: IssueBlockParams => Boolean)
     val fuConfigs = Seq(
@@ -1047,8 +1041,6 @@ class RegionIO(val params: SchdBlockParams)(implicit p: Parameters) extends XSBu
   val flush = Flipped(ValidIO(new Redirect))
   val ldCancel = Vec(backendParams.LduCnt, Flipped(new LoadCancelIO))
   val fromPcTargetMem = Option.when(params.isIntSchd)(Flipped(new PcToDataPathIO(backendParams)))
-  val diffVlRat = Option.when(backendParams.basicDebugEn && params.isVecSchd)(Input(Vec(1, UInt(log2Up(VlPhyRegs).W))))
-  val diffVl = Option.when(backendParams.basicDebugEn && params.isVecSchd)(Output(UInt(VlData().dataWidth.W)))
   val vlWriteBackInfoIn = new Bundle {
     val vlFromIntIsZero = Input(Bool())
     val vlFromIntIsVlmax = Input(Bool())
@@ -1178,7 +1170,4 @@ class RegionIO(val params: SchdBlockParams)(implicit p: Parameters) extends XSBu
   val uopTopDown = new UopTopDown
   val iqDeqSum = params.issueBlockParams.map(_.numDeq).sum
   val iqEntryNum = params.issueBlockParams.map(_.numEntries).sum
-  val debugIQValidNumVec = Option.when(backendParams.debugEn)(Vec(IQNum, Output(UInt(maxIQSize.U.getWidth.W))))
-  val debugIQEnqHasIssuedVec = Option.when(backendParams.debugEn)(Vec(IQNum, Output(Bool())))
-  val topdownIQInfoVec = Option.when(backendParams.debugEn)(Output(Vec(iqEntryNum, ValidIO(new TopdownIQExtendedInfo()))))
 }

@@ -462,10 +462,6 @@ class StoreUnitS1(param: ExeUnitParams)(
   toSqAddr.memBackTypeMM := DontCare
   toSqAddr.cacheMiss := false.B
 
-  if(debugEn) {
-    toSqAddr.debugUop.get := uop
-  }
-
   // Pipeline connect
   val pipeOutValid = RegInit(false.B)
   val pipeOutBits = Reg(new StoreStageIO)
@@ -687,10 +683,6 @@ class StoreUnitS2(param: ExeUnitParams)(
   io.toSqAddrRe.size := DontCare
   io.toSqAddrRe.uop := DontCare
   io.toSqAddrRe.isHyper := DontCare
-
-  if(debugEn) {
-    io.toSqAddrRe.debugUop.get := DontCare //TODO: will be remove in the future.
-  }
 
   val prefetchTrainValid = fire && io.dcacheResp.fire && tlbHit && tlbAccessible && !hasException && !isUncache
   io.prefetchTrainHint := prefetchTrainValid

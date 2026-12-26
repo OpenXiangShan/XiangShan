@@ -90,24 +90,23 @@ class VecRegionImp(
   val vpWen   = Wire(Vec(numVpWritePort, Bool()))
   val vpWaddr = Wire(Vec(numVpWritePort, UInt(VfPhyRegIdxWidth.W)))
   val vpWdata = Wire(Vec(numVpWritePort, UInt(VLEN.W)))
-  val vpDiffReadData: Option[Vec[UInt]] = Option.when(basicDebugEn)(Wire(Vec(numVp, UInt(VLEN.W))))
 
   val vlRaddr = Wire(Vec(numVlReadPort, UInt(VlPhyRegIdxWidth.W)))
   val vlRdata = Wire(Vec(numVlReadPort, UInt(vlWidth.W)))
   val vlWen   = Wire(Vec(numVlWritePort, Bool()))
   val vlWaddr = Wire(Vec(numVlWritePort, UInt(VlPhyRegIdxWidth.W)))
   val vlWdata = Wire(Vec(numVlWritePort, UInt(vlWidth.W)))
-  val vlDiffReadData: Option[Vec[UInt]] = Option.when(basicDebugEn)(Wire(Vec(VlPhyRegs, UInt(vlWidth.W))))
 
-  VfRegFile("VfRegFile", VfPhyRegs, 1, vpRaddr, vpRdata, Seq(vpWen), vpWaddr, vpWdata,
-    debugAllRData = vpDiffReadData
+  val vpRfDebug = VfRegFile("VfRegFile", VfPhyRegs, 1, vpRaddr, vpRdata, Seq(vpWen), vpWaddr, vpWdata,
+    exposeDebugAll = env.AlwaysBasicDiff || env.EnableDifftest
   )
 
-  FpRegFile("VlRegFile", VlPhyRegs, vlRaddr, vlRdata, vlWen, vlWaddr, vlWdata,
+  private val vlRfDebug = FpRegFile("VlRegFile", VlPhyRegs, vlRaddr, vlRdata, vlWen, vlWaddr, vlWdata,
     bankNum = 1,
     isVlRegfile = true,
-    debugAllRData = vlDiffReadData,
+    exposeDebugAll = basicDebugEn && (env.AlwaysBasicDiff || env.EnableDifftest),
   )
+  val vlDiffReadData: Option[Vec[UInt]] = vlRfDebug.map(_.parts.head)
 
   // These ids are global regfile writeback port indices from the active backend
   // configuration, not a per-region subset.
@@ -353,9 +352,15 @@ class VecRegionImp(
     .map { case (port, raddrSeq) => raddrSeq.ensuring(_.size == 1).head.addr }
 
   out.toDispatch.IQValidNumVec := issueQueues.filterNot(_.param.hasVStd).map(_.out.validNum)
-  out.toDispatch.topdownIQInfoVec.foreach(x => x := 0.U.asTypeOf(x))
-  out.toDispatch.debug.foreach(_.IQValidNumVec := issueQueues.filterNot(_.param.hasVStd).map(_.out.validNum))
-  out.toDispatch.debug.foreach(_.IQEnqHasIssuedVec.foreach(_ := 0.U) )
+  val topdownIQStats = Option.when(backendParams.debugEn) {
+    utility.VerificationLayers.expose(
+      new xiangshan.backend.RegionTopdownIQStats(out.numIQ, out.numEntry),
+      utility.VerificationLayers.Debug
+    ) { stats =>
+      stats.validNum := issueQueues.filterNot(_.param.hasVStd).map(_.out.validNum)
+      stats.enqHasIssued.foreach(_ := false.B)
+    }
+  }
   for ((iq, i) <- issueQueues.filterNot(_.param.hasVStd).zipWithIndex) {
     out.toDispatch.canAccept(i).foreach(_ := iq.out.canAccept)
   }
@@ -409,18 +414,9 @@ class VecRegionImp(
   if (env.AlwaysBasicDiff || env.EnableDifftest) utility.VerificationLayers.diff {
     val diffNumWidth = 64
     val vecDiffNumPregs = VLEN / diffNumWidth * backendParams.vfPregParams.numEntries
-    val vecDiffReadData: Option[Vec[UInt]] =
-      Option.when(backendParams.basicDebugEn)(Wire(Vec(vecDiffNumPregs, UInt(diffNumWidth.W))))
-
-    vecDiffReadData.foreach(_ :=
-      vpDiffReadData
-        .get
-        .flatMap(x => Seq(x(63, 0), x(127, 64)))
-    )
-
     val difftest = DifftestModule(new DiffPhyVecRegState(vecDiffNumPregs), delay = 2)
     difftest.coreid := in.fromTop.hartId
-    difftest.value := vecDiffReadData.get
+    difftest.value := VecInit(vpRfDebug.get.sample().flatMap(x => Seq(x(63, 0), x(127, 64))))
   }
 
   private def issueQueueWbSources(
@@ -555,13 +551,6 @@ object VecRegionModule {
       val canAccept: MixedVec[Vec[Bool]] = MixedVec(
         param.issueParams.filterNot(_.hasVStd).map(x => Flipped(Vec(x.numEnq, Bool())))
       )
-
-      val topdownIQInfoVec = Option.when(backendParams.debugEn)(Output(Vec(iqEntryNum, ValidIO(new TopdownIQExtendedInfo()))))
-
-      val debug = Option.when(backendParams.debugEn)(new Bundle {
-        val IQValidNumVec = Vec(numIQ, UInt(numEntry.U.getWidth.W))
-        val IQEnqHasIssuedVec = Vec(numIQ, Output(Bool()))
-      })
     }
 
     val toIntRegion = new Bundle {

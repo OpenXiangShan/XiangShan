@@ -126,6 +126,12 @@ class CtrlBlockImp(
   private val pcMem = Module(new SyncDataModuleTemplate(GuardedPc(), FtqSize, numPcMemRead, numPcMemWrite, "BackendPC", hasRen = hasRen))
   private val rob = wrapper.rob.module
   private[backend] def diffRetirement = rob.diffRetirement.get
+  private[backend] def robStoreDiff = rob.storeDiffInfo
+  private[backend] def topdownRobSample = rob.topdownSample
+  private[backend] def topdownRenameSample = rename.topdownSample
+  private[backend] def topdownDispatchSample = dispatch.topdownSample
+  private[backend] def renameModule = rename
+  private[backend] def dispatchModule = dispatch
 
   // Called only in Backend's DiffTest block. Sample the same recovered RAT base as the legacy ports.
   private[backend] def connectDiffRat(in: DiffRatStateBuffer.In): Unit = {
@@ -749,7 +755,6 @@ class CtrlBlockImp(
   rename.io.snpt.flushVec := flushVecNext
   rename.io.snptLastEnq.valid := !isEmpty(snpt.io.enqPtr, snpt.io.deqPtr)
   rename.io.snptLastEnq.bits := snpt.io.snapshots((snpt.io.enqPtr - 1.U).value).robIdx.head
-  rename.io.debugDispatchAllFire.foreach(_ := dispatch.io.toRenameAllFire)
 
   for (i <- 0 until RenameWidth - 1) {
     when (fusionDecoder.io.out(i).valid) {
@@ -774,9 +779,6 @@ class CtrlBlockImp(
 
   // pipeline between rename and dispatch
   PipeGroupConnect(renameOut, dispatch.io.fromRename, s1_s3_redirect.valid, dispatch.io.toRenameAllFire, "renamePipeDispatch")
-
-  rename.io.debugOutValidVec.foreach(_ := dispatch.io.fromRename.map(_.valid))
-
 
   dispatch.io.redirect := s1_s3_redirect
   val enqRob = Wire(chiselTypeOf(rob.in.enq))
@@ -803,7 +805,6 @@ class CtrlBlockImp(
   // RegNext for better timing. So ibuffer empty should have one more cycle 'false'.
   io.frontend.backendEmpty := RegNext(!preRobBusy && rob.in.enq.isEmpty && !redirectPending)
 
-  dispatch.io.stallReason <> rename.io.stallReason.out
   dispatch.io.wakeUpAll.wakeUpInt := io.toDispatch.wakeUpInt
   dispatch.io.wakeUpFp  := io.toDispatch.wakeUpFp
   dispatch.io.wakeUpVec := io.toDispatch.wakeUpVec
@@ -836,11 +837,6 @@ class CtrlBlockImp(
   dispatch.io.fromLsqEnqCtrl.sqStall.foreach(_ := lsqEnqCtrl.io.sqStall.get)
   io.toMem.lsqEnqIO <> lsqEnqCtrl.io.enqLsq
 
-  dispatch.io.debugBlockBackward.foreach(_ := rob.out.debugBlockBackward.get)
-  dispatch.io.debugWaitForward.foreach(_ := rob.out.debugWaitForward.get)
-  dispatch.io.debugIQValidNumVec.foreach(_ := io.toDispatch.debugIQValidNumVec.get)
-  dispatch.io.debugIQEnqHasIssuedVec.foreach(_ := io.toDispatch.debugIQEnqHasIssuedVec.get)
-  dispatch.io.debugRobHeadStall.foreach(_ := rob.out.debugRobHeadStall.get)
   val toIssueBlockUops = Seq(io.toIssueBlock.intUops, io.toIssueBlock.fpUops, io.toIssueBlock.vfUops).flatten
   println(s"[CtrlBlock] toIssueBlockUops.size = ${toIssueBlockUops.size}")
   println(s"[CtrlBlock] io.toIssueBlock.intUops.size = ${io.toIssueBlock.intUops.size}")
@@ -899,11 +895,8 @@ class CtrlBlockImp(
   rob.in.lsTopdownInfo := io.robio.lsTopdownInfo
   rob.in.debugEnqLsq := io.debugEnqLsq
   rob.in.debugInstrAddrTransType := io.fromCSR.instrAddrTransType
-  rob.in.topdownIQInfoVec.foreach(_ := io.robio.topdownIQInfoVec.get)
 
   io.robio.robDeqPtr := rob.out.robDeqPtr
-
-  io.robio.storeDebugInfo <> rob.in.storeDebugInfo
 
   // rob to backend
   io.robio.commitVType := rob.out.toDecode.commitVType
@@ -921,8 +914,6 @@ class CtrlBlockImp(
   io.debugTopDown.fromRob := rob.out.debugTopDown.toCore
   rob.in.debugTopDown.fromCore := io.debugTopDown.fromCore
   io.debugRolling := rob.out.debugRolling
-  dispatch.io.debugRobTrueCommit.foreach(_ := rob.out.debugTopDown.toDispatch.robTrueCommit)
-  rename.io.debugRobHeadStall.foreach(_ := rob.out.debugRobHeadStall.get)
 
   val perfEvents = Seq(decode, rename, dispatch, rob).flatMap(_.getPerfEvents)
   generatePerfEvent()
@@ -986,8 +977,6 @@ class CtrlBlockIO()(implicit p: Parameters, params: BackendParams) extends XSBun
     val vlWriteBackInfo = new Bundle {
       val vlFromIntIsVlmax = Input(Bool())
     }
-    val debugIQValidNumVec = Option.when(backendParams.debugEn)(Vec(IQNum, Input(UInt(maxIQSize.U.getWidth.W))))
-    val debugIQEnqHasIssuedVec = Option.when(backendParams.debugEn)(Vec(IQNum, Input(Bool())))
   }
   val toDataPath = new Bundle {
     val flush = ValidIO(new Redirect)
@@ -1026,14 +1015,6 @@ class CtrlBlockIO()(implicit p: Parameters, params: BackendParams) extends XSBun
       val vtype = Output(ValidIO(VType()))
       val hasVsetvl = Output(Bool())
     }
-    // store event difftest information
-    val storeDebugInfo = Vec(EnsbufferWidth, new Bundle {
-      val robidx = Input(new RobPtr)
-      val pc     = Output(UInt(VAddrBits.W))
-      val storeOffset = Option.when(env.EnableDifftest)(Output(UInt(log2Ceil(RenameWidth + 1).W)))
-      val preCommit = Option.when(env.EnableDifftest)(Output(Bool()))
-    })
-    val topdownIQInfoVec = Option.when(backendParams.debugEn)(Input(Vec(backendParams.iqEntryNum, Flipped(ValidIO(new TopdownIQExtendedInfo())))))
   }
 
   val toDecode = new Bundle {

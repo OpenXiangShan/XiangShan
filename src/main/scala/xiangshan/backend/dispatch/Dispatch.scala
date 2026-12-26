@@ -145,15 +145,6 @@ class Dispatch(implicit p: Parameters) extends XSModule with HasPerfEvents {
     val redirect = Flipped(ValidIO(new Redirect))
     // lfst
     val lfst = new DispatchLFSTIO
-
-    // perf only
-    val stallReason = Flipped(new StallReasonIO(RenameWidth))
-    val debugBlockBackward = Option.when(backendParams.debugEn)(Input(Bool()))
-    val debugWaitForward   = Option.when(backendParams.debugEn)(Input(Bool()))
-    val debugIQValidNumVec = Option.when(backendParams.debugEn)(Vec(issueQueueNum, Input(UInt(maxIQSize.U.getWidth.W))))
-    val debugIQEnqHasIssuedVec = Option.when(backendParams.debugEn)(Vec(issueQueueNum, Input(Bool())))
-    val debugRobHeadStall = Option.when(backendParams.debugEn)(Flipped(Valid(UInt(log2Ceil(TopDownCounters.NumStallReasons.id).W))))
-    val debugRobTrueCommit = Option.when(backendParams.debugEn)(Input(UInt(64.W)))
   })
   // Deq for std's IQ is not assigned in Dispatch2Iq, so add one more src for it.
   val issueBlockParams = backendParams.allIssueParams
@@ -763,17 +754,6 @@ class Dispatch(implicit p: Parameters) extends XSModule with HasPerfEvents {
       fromRename(i).fire && updatedUop(i).exceptionVec(breakPoint) &&
         updatedUop(i).trigger === TriggerAction.SingleStep,
       s"Debug Mode: inst ${i} has single step exception\n")
-    if (env.EnableDifftest) {
-      // debug runahead hint
-      val debug_runahead_checkpoint_id = Wire(checkpoint_id.cloneType)
-      if(i == 0){
-        debug_runahead_checkpoint_id := checkpoint_id
-      } else {
-        debug_runahead_checkpoint_id := checkpoint_id + PopCount((0 until i).map(i =>
-          fromRename(i).fire
-        ))
-      }
-    }
   }
 
   // StoreSet ChiselDB trace
@@ -864,7 +844,6 @@ class Dispatch(implicit p: Parameters) extends XSModule with HasPerfEvents {
   private val canAccept = !hasValidInstr || !hasSpecialInstr && io.enqRob.canAccept
 
   val isWaitForwardOrBlockBackward = isWaitForward.asUInt.orR || isBlockBackward.asUInt.orR
-  val hasSpecialInst = io.debugBlockBackward.getOrElse(false.B) || io.debugWaitForward.getOrElse(false.B)
   val renameFireCnt = PopCount(fromRename.map(_.fire))
 
   val stall_rob = hasValidInstr && !io.enqRob.canAccept
@@ -879,361 +858,68 @@ class Dispatch(implicit p: Parameters) extends XSModule with HasPerfEvents {
   XSPerfAccumulate("stall_cycle_allowDispatch", dispatchBlock && !allowDispatch.asUInt.orR)
   XSPerfAccumulate("stall_cycle_lsqFull", dispatchBlock && !lsqCanAccept)
 
-
-
-  val fusedVec = (0 until RenameWidth).map{ case i =>
-    if (i == 0 || !backendParams.debugEn) false.B
-    else (io.fromRename(i-1).fire && !io.fromRename(i).valid && io.fromRename(i-1).bits.debug.get.fusionNum =/= 0.U)
-  }
-
-  // Topdown collect start
-
-  temp = 0
-  val iqReadyVec = allIssueParams.map{ case issue =>
-    val readyVec = io.toIssueQueues.slice(temp, temp + issue.numEnq).map(_.ready)
-    val ready = PopCount(readyVec)
-    temp += issue.numEnq
-    ready
-  }
-  val issueQueueStallMatrix = allIssueParams.zipWithIndex.map { case (issue, iqidx) => {
-    val result = uopSelIQMatrix.map(_(iqidx)).map(x => (!iqReadyVec(iqidx).orR && x.orR && x <= issue.numEnq.U) || x > issue.numEnq.U)
-    result
-  }}.transpose
-  val issueQueueStallVec = VecInit(issueQueueStallMatrix.zip(fromRename).map{ case (blockList, uop) =>
-    val block = blockList.reduce(_ || _)
-    uop.valid && block
-  })
-
-  val dispatchlsqBubbleVec = VecInit(allowDispatch.map(!_))
-
-  val fuMapIQReadyCntVec = Wire(Vec(FuType.num, UInt(log2Ceil(io.toIssueQueues.length).W)))
-  fuMapIQReadyCntVec := VecInit(Seq.fill(FuType.num)(0.U(log2Ceil(io.toIssueQueues.length).W)))
-  fuMapIQIdx.foreach { case (fu, iqVec) =>
-    fuMapIQReadyCntVec(fu.fuType.id) := iqVec.map(iqidx => iqReadyVec(iqidx)).reduce(_ +& _)
-  }
-  val fuMapIQBandWidthVec = Wire(Vec(FuType.num, UInt(log2Ceil(IQEnqSum).W)))
-  fuMapIQBandWidthVec := VecInit(Seq.fill(FuType.num)(0.U(log2Ceil(IQEnqSum).W)))
-  fuMapIQIdx.foreach { case (fu, iqVec) =>
-    fuMapIQBandWidthVec(fu.fuType.id) := iqVec.map(iqidx => allIssueParams(iqidx).numEnq).sum.asUInt
-  }
-  val issueQueueSizeVec = Wire(Vec(issueQueueNum, UInt(maxIQSize.U.getWidth.W)))
-  issueQueueSizeVec := allIssueParams.map{ param =>
-    // Now only when iq has two clear entry, instruction can enq
-    (param.numEntries - param.numEnq).asUInt
-  }
-
-  val fuTypes = fromRename.map(_.bits.fuType)
-  val firedVec = fromRename.map(_.fire)
-  val inValidVec = fromRename.map(_.valid)
-  val inReadyVec = fromRename.map(_.ready)
-  val issueQueueNumVec = io.debugIQValidNumVec.getOrElse(VecInit(Seq.fill(issueQueueNum)(0.U)))
-  val issueQueueEnqHasIssuedVec = io.debugIQEnqHasIssuedVec.getOrElse(VecInit(Seq.fill(issueQueueNum)(0.U)))
-
-
-  val fromRenameMapIQReadyCntVec = Wire(Vec(RenameWidth, UInt(log2Ceil(io.toIssueQueues.length).W)))
-  val fromRenameMapIQBandWidthVec = Wire(Vec(RenameWidth, UInt(log2Ceil(IQEnqSum).W)))
-  val fromRenameMapIQValidNumVec = Wire(Vec(RenameWidth, UInt(maxIQSize.U.getWidth.W)))
-  val fromRenameMapIQSizeVec = Wire(Vec(RenameWidth, UInt(maxIQSize.U.getWidth.W)))
-  val fromRenameMapIQEnqHasIssuedVec = Wire(Vec(RenameWidth, Bool()))
-
-
-  fromRenameMapIQReadyCntVec := fuTypes.map { fuType =>
-    Mux1H(fuType, fuMapIQReadyCntVec )
-  }
-  fromRenameMapIQBandWidthVec := fuTypes.map { fuType =>
-    Mux1H(fuType, fuMapIQBandWidthVec)
-  }
-  fromRenameMapIQValidNumVec := (0 until RenameWidth).map{ idx => Mux1H(uopSelIQ(idx), issueQueueNumVec)}
-  fromRenameMapIQSizeVec := (0 until RenameWidth).map{ idx => Mux1H(uopSelIQ(idx), issueQueueSizeVec)}
-  fromRenameMapIQEnqHasIssuedVec := VecInit((0 until RenameWidth).map{idx => Mux1H(uopSelIQ(idx), issueQueueEnqHasIssuedVec)})
-
-  val fuTypeCountVec = (0 until RenameWidth).map { i =>
-    (0 until FuType.num).map { fid =>
-      PopCount((0 to i).map { idx =>
-        fromRename(idx).valid && fromRename(idx).bits.fuType(fid)
-      })
-    }
-  }
-
-  val fromRenameSameFuNumVec = Wire(Vec(RenameWidth, UInt(log2Ceil(RenameWidth).W)))
-  val fromRenameFutypeNotOverIQ = Wire(Vec(RenameWidth, Bool()))
-  val fromRenameFutypeOvecIQEnqBandwidth = Wire(Vec(RenameWidth, Bool()))
-  val fromRenameMapIQNotFull = Wire(Vec(RenameWidth, Bool()))
-  val fromRenameMapIQEnqHasIssuedNotFull = Wire(Vec(RenameWidth, Bool()))
-
-  for( i <- 0 until RenameWidth) {
-    fromRenameSameFuNumVec(i) := Mux1H(fuTypes(i), fuTypeCountVec(i))
-  }
-  // compare futype num and port ready count num
-  fromRenameFutypeNotOverIQ := (0 until RenameWidth).map{ idx =>
-    inValidVec(idx) && (fromRenameSameFuNumVec(idx) <= fromRenameMapIQReadyCntVec(idx))
-  }
-
-  fromRenameFutypeOvecIQEnqBandwidth := (0 until RenameWidth).map{ idx =>
-    inValidVec(idx) && (fromRenameSameFuNumVec(idx) > fromRenameMapIQBandWidthVec(idx))
-  }
-
-  fromRenameMapIQNotFull := (0 until RenameWidth).map{ idx =>
-    inValidVec(idx) && (fromRenameMapIQValidNumVec(idx) <= fromRenameMapIQSizeVec(idx))
-  }
-
-  fromRenameMapIQEnqHasIssuedNotFull := (0 until RenameWidth).map{ idx =>
-    fromRenameMapIQNotFull(idx) && fromRenameMapIQEnqHasIssuedVec(idx)
-  }
-  if (backendParams.debugEn) {
-    dontTouch(fromRenameMapIQReadyCntVec)
-    dontTouch(fromRenameSameFuNumVec)
-    dontTouch(fromRenameFutypeNotOverIQ)
-    dontTouch(fromRenameMapIQBandWidthVec)
-    dontTouch(fromRenameFutypeOvecIQEnqBandwidth)
-    dontTouch(fuMapIQBandWidthVec)
-    dontTouch(issueQueueSizeVec)
-    dontTouch(fromRenameMapIQValidNumVec)
-    dontTouch(fromRenameMapIQSizeVec)
-    dontTouch(fromRenameMapIQNotFull)
-    dontTouch(fromRenameMapIQEnqHasIssuedVec)
-    dontTouch(fromRenameMapIQEnqHasIssuedNotFull)
-  }
-
-  // prepipe stall
-  val renameStall  = !inValidVec.reduce(_ || _)
-  val renameBubble = !inValidVec.reduce(_ && _) && !renameStall
-
-
-  // current stall
-  val dispatchStall = !(inReadyVec.reduce(_ || _))
-  val dispatchStallReason = Wire(chiselTypeOf(io.stallReason.reason(0)))
-
-  val robHeadStall = io.debugRobHeadStall.map(_.valid).getOrElse(false.B)
-  val robHeadStallReason = io.debugRobHeadStall.map(_.bits).getOrElse(0.U)
-
-
-  val robStall = !isWaitForwardOrBlockBackward && !hasSpecialInst&& !io.enqRob.canAccept
-  val lsqStall = !lsqCanAccept
-  val roblsqStall = robStall ||  lsqStall
-  val lqStall  = io.fromLsqEnqCtrl.lqStall.getOrElse(false.B)
-  val sqStall  = io.fromLsqEnqCtrl.sqStall.getOrElse(false.B)
-  val roblsqStallReason = MuxCase(BackendOtherCoreStall.id.U, Seq(
-    robHeadStall                         -> robHeadStallReason        ,
-    robStall                             -> RobStall.id.U             ,
-    lqStall                              -> LqStall.id.U              ,
-    sqStall                              -> SqStall.id.U              ,
-  ))
-
-  /** BalanceDispatchStall or Bubble: IQ can enq, but fail to dispatch cause stall/bubble
-   *  - like: Alu IQ now has 4 ready enq port, and dispatch get 3 alu instructions. However,
-   *  some alu instruction fail to dispatch and cause stall
-   *  - TODO: Since the statistics here are collected by the same `FuType`, the accounting may be imprecise for
-   *  instructions that share an IQ. However, such cases are relatively rare for now, and they are currently
-   *  misattributed to `IQFull`.
-   */
-  val issueQueueStall = issueQueueStallVec(0)
-  val issueQueueStallFutype = PriorityMux(issueQueueStallVec, fuTypes)
-  val balanceDispatchStall = PriorityMux(issueQueueStallVec, fromRenameFutypeNotOverIQ)
-  val balanceDispatchStallReason = MuxCase(OtherBalanceDispatchPolicyStall.id.U, Seq(
-    FuType.isAlu(issueQueueStallFutype)         -> BalanceDispatchPolicyStallAlu.id.U   ,
-    FuType.isBJU(issueQueueStallFutype)         -> BalanceDispatchPolicyStallBrh.id.U   ,
-    FuType.isInt(issueQueueStallFutype)         -> BalanceDispatchPolicyStallInt.id.U   ,
-    FuType.isFArith(issueQueueStallFutype)      -> BalanceDispatchPolicyStallFp.id.U    ,
-    FuType.isVArith(issueQueueStallFutype)      -> BalanceDispatchPolicyStallVec.id.U   ,
-    FuType.isLoad(issueQueueStallFutype)   -> BalanceDispatchPolicyStallLoad.id.U  ,
-    FuType.isStore(issueQueueStallFutype) -> BalanceDispatchPolicyStallStore.id.U ,
-  ))
-  val issueQueueStallReason = MuxCase(BackendOtherCoreStall.id.U, Seq(
-    robHeadStall                                -> robHeadStallReason          ,
-    fromRenameMapIQEnqHasIssuedNotFull(0)       -> IQEnqPolicyStallIssued.id.U ,
-    fromRenameMapIQNotFull(0)                   -> IQEnqPolicyStall.id.U       ,
-    fromRenameFutypeNotOverIQ(0)                -> balanceDispatchStallReason  ,
-    FuType.isAlu(issueQueueStallFutype)         -> IntIQFullStallAlu.id.U      ,
-    FuType.isBJU(issueQueueStallFutype)         -> IntIQFullStallBrh.id.U      ,
-    FuType.isInt(issueQueueStallFutype)         -> IntIQFullStallOther.id.U    ,
-    FuType.isFArith(issueQueueStallFutype)      -> FpIQFullStall.id.U          ,
-    FuType.isVArith(issueQueueStallFutype)      -> VecIQFullStall.id.U         ,
-    FuType.isLoad(issueQueueStallFutype)   -> LoadIQFullStall.id.U        ,
-    FuType.isStore(issueQueueStallFutype) -> StoreIQFullStall.id.U       ,
-    issueQueueStall                             -> OtherIQFullStall.id.U       ,
-  ))
-
-  val dispatchlsqStall = dispatchlsqBubbleVec.reduce(_ && _)
-  val dispatchlsqStallFutype = PriorityMux(dispatchlsqBubbleVec , fuTypes)
-  val dispatchlsqStallReason = MuxCase(NoStall.id.U, Seq(
-    robHeadStall                                 -> robHeadStallReason    ,
-    FuType.isLoad(dispatchlsqStallFutype)   -> LqStall.id.U          ,
-    FuType.isStore(dispatchlsqStallFutype) -> SqStall.id.U          ,
-  ))
-
-  // block backward will not stall whole pipe in current cycle
-  val specialInstructionStall = hasSpecialInst || blockedByWaitForward.reduce(_ || _)
-  val specialInstructionStallReason = SpecialInsts.id.U
-
-  dispatchStallReason := MuxCase(BackendOtherCoreStall.id.U, Seq(
-    roblsqStall             -> roblsqStallReason             ,
-    issueQueueStall         -> issueQueueStallReason         ,
-    dispatchlsqStall        -> dispatchlsqStallReason        ,
-    specialInstructionStall -> specialInstructionStallReason ,
-  ))
-
-  /** current pipe bubble : dispatch or after dispatch cause not first instruction stall including:
-   *  - Dispatch Policy bubble: bandwidth, balance
-   *  - issuequeue full: full, not full but cannot enter
-   *  - dispatch lsq cannot enter
-   *  - special instruction: wait forward block backward
-   */
-  val dispatchBubble = !inReadyVec.reduce(_ && _) && !dispatchStall
-  val dispatchBubbleReason       = Wire(chiselTypeOf(io.stallReason.reason(0)))
-  val dispatchBubbleValid        = WireInit(VecInit.fill(renameWidth)(false.B))
-  val dispatchBubbleValidReg     = RegInit(VecInit.fill(renameWidth)(false.B))
-  val dispatchBubbleReasonVecReg = Reg(chiselTypeOf(io.stallReason.reason))
-
-  /** DispatchBandWidthPolicyBubble: For specific futype: dispatch width over IQ enq width cause dispatch bubble
-   *  - like: load IQ only has 6 enq width , 8 loads cause 2 bubble in dispatch
-   */
-  val dispatchBandWidthPolicyBubble = PriorityMux(issueQueueStallVec, fromRenameFutypeOvecIQEnqBandwidth)
-  val dispatchBandWidthPolicyBubbleFutype = PriorityMux(fromRenameFutypeOvecIQEnqBandwidth, fuTypes)
-  val dispatchBandWidthPolicyBubbleReason = MuxCase(BackendOtherCoreStall.id.U, Seq(
-    FuType.isLoad(dispatchBandWidthPolicyBubbleFutype)   -> LoadDispatchPolicyStall.id.U  ,
-    FuType.isStore(dispatchBandWidthPolicyBubbleFutype) -> StoreDispatchPolicyStall.id.U ,
-    dispatchBandWidthPolicyBubble                             -> OtherDispatchPolicyStall.id.U ,
-  ))
-
-  /** IssueQueue Stall has two type:(select iq stall and has no other not stall iq can accept this futype)
-   *  - IQ full : IQ has less then 2 empty entries
-   *  - IQ Not full but cannot enter : IQ has >= 2 empty entries but cannot enter(not trans or enq issued)
-   */
-  val issueQueueEnqPolicyStallIssued = PriorityMux(issueQueueStallVec, fromRenameMapIQEnqHasIssuedNotFull)
-  val issueQueueEnqPolicyStall = PriorityMux(issueQueueStallVec, fromRenameMapIQNotFull)
-
-  val issueQueueBubble = issueQueueStallVec.reduce(_ || _)
-
-  val issueQueueBubbleReason = MuxCase(OtherBalanceDispatchPolicyStall.id.U, Seq(
-    robHeadStall                                -> robHeadStallReason          ,
-    issueQueueEnqPolicyStallIssued              -> IQEnqPolicyStallIssued.id.U ,
-    issueQueueEnqPolicyStall                    -> IQEnqPolicyStall.id.U       ,
-    dispatchBandWidthPolicyBubble               -> dispatchBandWidthPolicyBubbleReason ,
-    balanceDispatchStall                        -> balanceDispatchStallReason  ,
-    FuType.isAlu(issueQueueStallFutype)         -> IntIQFullStallAlu.id.U      ,
-    FuType.isBJU(issueQueueStallFutype)         -> IntIQFullStallBrh.id.U      ,
-    FuType.isInt(issueQueueStallFutype)         -> IntIQFullStallOther.id.U    ,
-    FuType.isFArith(issueQueueStallFutype)      -> FpIQFullStall.id.U          ,
-    FuType.isVArith(issueQueueStallFutype)      -> VecIQFullStall.id.U         ,
-    FuType.isLoad(issueQueueStallFutype)   -> LoadIQFullStall.id.U        ,
-    FuType.isStore(issueQueueStallFutype) -> StoreIQFullStall.id.U       ,
-  ))
-
-  /** Dispatch lsq Bubble : lsq cannot enter caculate by dispatch: allowdispatch*/
-  val dispatchlsqBubble = dispatchlsqBubbleVec.reduce(_ || _)
-  val dispatchlsqBubbleFutype = PriorityMux(dispatchlsqBubbleVec , fuTypes)
-  val dispatchlsqBubbleReason = MuxCase(NoStall.id.U, Seq(
-    robHeadStall                                  -> robHeadStallReason    ,
-    FuType.isLoad(dispatchlsqBubbleFutype)   -> LqStall.id.U  ,
-    FuType.isStore(dispatchlsqBubbleFutype) -> SqStall.id.U ,
-  ))
-
-  /** Special Instruction bubble: wait forward or block backward */
-  val specialInstructionBubbleVec = VecInit((blockedByWaitForward zip notBlockedByPrevious).map{case (a,b) => a | !b })
-  val specialInstructionBubbleReason = SpecialInsts.id.U
-
-  val dispatchBubbleVec = VecInit(inReadyVec.map(!_))
-  val dispatchOtherBubbleReason = BackendOtherCoreStall.id.U
-
-  val allDispatchBubbleMatrix = VecInit(
-    specialInstructionBubbleVec,
-    issueQueueStallVec,
-    dispatchlsqBubbleVec,
-    dispatchBubbleVec
-  )
-  val allDispatchReasonVec = VecInit(
-    specialInstructionBubbleReason          ,
-    issueQueueBubbleReason                  ,
-    dispatchlsqBubbleReason                 ,
-    dispatchOtherBubbleReason               ,
-  )
-
-  val dispatchPriorityBubbleidx = Wire(UInt(log2Up(RenameWidth).W))
-  val dispatchPriorityBubbleReasonidx = Wire(UInt(log2Up(allDispatchReasonVec.length).W))
-  dispatchPriorityBubbleidx := PriorityEncoder(dispatchBubbleVec)
-  val dispatchPriorityBubbleVec = allDispatchBubbleMatrix.map{ bubbleVec => bubbleVec(dispatchPriorityBubbleidx)}
-  dispatchPriorityBubbleReasonidx := PriorityEncoder(dispatchPriorityBubbleVec)
-  dispatchBubbleReason := allDispatchReasonVec(dispatchPriorityBubbleReasonidx)
-
-  if (backendParams.debugEn){
-    dontTouch(dispatchPriorityBubbleidx)
-    dontTouch(dispatchPriorityBubbleReasonidx)
-    dontTouch(dispatchBubbleReason)
-    dontTouch(dispatchStall)
-    dontTouch(issueQueueStallVec)
-  }
-
-  /** next cycle bubble store until all fire
-   * - In later cycles, a bubble may override an earlier bubble once it becomes valid
-   * - however, when `allFire` occurs, any existing bubble must reflect the original cause that first generated it
-   */
-  for (i <- 0 until RenameWidth) {
-    when(io.redirect.valid || io.toRenameAllFire){
-      dispatchBubbleValidReg(i) := false.B
-      dispatchBubbleReasonVecReg(i) := NoStall.id.U
-    }.elsewhen( i.asUInt < dispatchPriorityBubbleidx ) {
-      when (!dispatchBubbleValidReg(i)) {
-        dispatchBubbleValidReg(i) := true.B
-        dispatchBubbleReasonVecReg(i) := dispatchBubbleReason
-      }.otherwise {
-        dispatchBubbleValidReg(i) := dispatchBubbleValidReg(i)
-        dispatchBubbleReasonVecReg(i) := dispatchBubbleReasonVecReg(i)
+  val topdownSample = Option.when(backendParams.debugEn) {
+    utility.VerificationLayers.expose(new xiangshan.backend.TopdownDispatchSample(issueQueueNum), utility.VerificationLayers.Debug) { s =>
+      var iqOffset = 0
+      val iqReadyVec = allIssueParams.map { issue =>
+        val readyVec = io.toIssueQueues.slice(iqOffset, iqOffset + issue.numEnq).map(_.ready)
+        val ready = PopCount(readyVec)
+        iqOffset += issue.numEnq
+        ready
       }
-    }.otherwise {
-      dispatchBubbleValidReg(i) := dispatchBubbleValidReg(i)
-      dispatchBubbleReasonVecReg(i) := dispatchBubbleReasonVecReg(i)
+      val issueQueueStallMatrix = allIssueParams.zipWithIndex.map { case (issue, iqidx) =>
+        uopSelIQMatrix.map(_(iqidx)).map(x => (!iqReadyVec(iqidx).orR && x.orR && x <= issue.numEnq.U) || x > issue.numEnq.U)
+      }.transpose
+      val issueQueueStallVec = VecInit(issueQueueStallMatrix.zip(fromRename).map { case (blockList, uop) =>
+        uop.valid && blockList.reduce(_ || _)
+      })
+
+      val fuMapIQReadyCntVec = Wire(Vec(FuType.num, UInt(log2Ceil(io.toIssueQueues.length).W)))
+      fuMapIQReadyCntVec := VecInit(Seq.fill(FuType.num)(0.U(log2Ceil(io.toIssueQueues.length).W)))
+      fuMapIQIdx.foreach { case (fu, iqVec) =>
+        fuMapIQReadyCntVec(fu.fuType.id) := iqVec.map(iqidx => iqReadyVec(iqidx)).reduce(_ +& _)
+      }
+      val fuMapIQBandWidthVec = Wire(Vec(FuType.num, UInt(log2Ceil(IQEnqSum).W)))
+      fuMapIQBandWidthVec := VecInit(Seq.fill(FuType.num)(0.U(log2Ceil(IQEnqSum).W)))
+      fuMapIQIdx.foreach { case (fu, iqVec) =>
+        fuMapIQBandWidthVec(fu.fuType.id) := iqVec.map(iqidx => allIssueParams(iqidx).numEnq).sum.asUInt
+      }
+
+      val fuTypes = fromRename.map(_.bits.fuType)
+      val inValidVec = fromRename.map(_.valid)
+      val fromRenameMapIQReadyCntVec = VecInit(fuTypes.map(fuType => Mux1H(fuType, fuMapIQReadyCntVec)))
+      val fromRenameMapIQBandWidthVec = VecInit(fuTypes.map(fuType => Mux1H(fuType, fuMapIQBandWidthVec)))
+      val fuTypeCountVec = (0 until RenameWidth).map { i =>
+        (0 until FuType.num).map { fid =>
+          PopCount((0 to i).map(idx => fromRename(idx).valid && fromRename(idx).bits.fuType(fid)))
+        }
+      }
+      val fromRenameSameFuNumVec = VecInit((0 until RenameWidth).map(i => Mux1H(fuTypes(i), fuTypeCountVec(i))))
+
+      s.inValid := inValidVec
+      s.inReady := fromRename.map(_.ready)
+      s.fired := fromRename.map(_.fire)
+      s.fuTypes := fuTypes
+      s.uopSelIQ := uopSelIQ
+      s.issueQueueStallVec := issueQueueStallVec
+      s.dispatchlsqBubbleVec := VecInit(allowDispatch.map(!_))
+      s.fromRenameFutypeNotOverIQ := VecInit((0 until RenameWidth).map { idx =>
+        inValidVec(idx) && (fromRenameSameFuNumVec(idx) <= fromRenameMapIQReadyCntVec(idx))
+      })
+      s.fromRenameFutypeOvecIQEnqBandwidth := VecInit((0 until RenameWidth).map { idx =>
+        inValidVec(idx) && (fromRenameSameFuNumVec(idx) > fromRenameMapIQBandWidthVec(idx))
+      })
+      s.blockedByWaitForward := blockedByWaitForward
+      s.notBlockedByPrevious := notBlockedByPrevious
+      s.isWaitForwardOrBlockBackward := isWaitForwardOrBlockBackward
+      s.enqRobCanAccept := io.enqRob.canAccept
+      s.lsqCanAccept := lsqCanAccept
+      s.lqStall := io.fromLsqEnqCtrl.lqStall.getOrElse(false.B)
+      s.sqStall := io.fromLsqEnqCtrl.sqStall.getOrElse(false.B)
+      s.redirectValid := io.redirect.valid
+      s.toRenameAllFire := io.toRenameAllFire
     }
   }
-
-
-  val stallReason = Wire(chiselTypeOf(io.stallReason.reason))
-
-  stallReason.zip(io.stallReason.reason).zip(firedVec).zipWithIndex.foreach { case (((update, inReason), fire), idx) =>
-    val inValid = inValidVec(idx)
-    val inReady = inReadyVec(idx)
-
-    // TopDown collect pre pipe reason
-    val prePipeStall   = renameStall
-    val prePipeStallReason = inReason
-
-    // TopDown collect current stage stall
-    val currentPipeStall = dispatchStall || dispatchBubble
-    val currentPipeStallReason = MuxCase(BackendOtherCoreStall.id.U, Seq(
-      // current cycle stall
-      (dispatchStall                                       ) -> dispatchStallReason         ,
-      // current cycle bubble
-      (dispatchBubble                                      ) -> dispatchBubbleReason             ,
-    ))
-
-
-    // prepipe bubble release
-    val prePipeBubbleRelease = renameBubble && !inValid && (inReason =/= NoStall.id.U)
-    val prePipeBubbleReason = inReason
-
-    // current pipe bubble release
-    val currentPipeBubbleRelease = !inValid && dispatchBubbleValidReg(idx)
-    val currentPipeBubbleReason = dispatchBubbleReasonVecReg(idx)
-
-
-    update := MuxCase(BackendOtherCoreStall.id.U, Seq(
-      (fire                                                 ) -> NoStall.id.U                  ,
-      (prePipeStall && (prePipeStallReason =/= NoStall.id.U)) -> prePipeStallReason            ,
-      (currentPipeStall                                     ) -> currentPipeStallReason        ,
-      (prePipeBubbleRelease                                 ) -> prePipeBubbleReason           ,
-      (currentPipeBubbleRelease                             ) -> currentPipeBubbleReason       ,
-    ))
-  }
-
-  TopDownCounters.values.foreach(ctr => XSPerfAccumulate(ctr.toString(), PopCount(stallReason.map(_ === ctr.id.U)), XSPerfLevel.CRITICAL))
-
-  val robTrueCommit = io.debugRobTrueCommit.getOrElse(0.U)
-  TopDownCounters.values.foreach(ctr => XSPerfRolling("td_inst_"+ctr.toString(), PopCount(stallReason.map(_ === ctr.id.U)),
-                                                      robTrueCommit, 1000, clock, reset))
-
-  val topDownRollingGranularity = 1000
-  TopDownCounters.values.foreach(ctr => XSPerfRolling("td_cycle_"+ctr.toString(), PopCount(stallReason.map(_ === ctr.id.U)),
-                                                      topDownRollingGranularity, clock, reset))
 
   XSPerfHistogram("slots_fire", PopCount(thisActualOut), true.B, 0, RenameWidth+1, 1)
   // Explaination: when out(0) not fire, PopCount(valid) is not meaningfull

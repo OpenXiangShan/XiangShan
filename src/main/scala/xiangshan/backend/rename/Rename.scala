@@ -89,12 +89,8 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
     val ratOldPdest      = Output(new RatToVecExcpMod)
     val ratSnpt = Input(new SnapshotPort)
     // perf only
-    val debugDispatchAllFire = OptionWrapper(backendParams.debugEn, Input(Bool()))
-    val debugOutValidVec = OptionWrapper(backendParams.debugEn, Vec(RenameWidth, Input(Bool())))
-    val debugRobHeadStall = Option.when(backendParams.debugEn)(Flipped(ValidIO(Input(UInt(log2Ceil(TopDownCounters.NumStallReasons.id).W)))))
     val stallReason = new Bundle {
       val in = Flipped(new StallReasonIO(RenameWidth))
-      val out = new StallReasonIO(RenameWidth)
     }
   })
 
@@ -898,140 +894,21 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
   }
 
 
-  val inValidVec = io.in.map(_.valid)
-  val inReadyVec = io.in.map(_.ready)
-  val outValidVec = io.debugOutValidVec.getOrElse(VecInit.fill(RenameWidth)(false.B))
-  val outReadyVec = io.out.map(_.ready)
-  val outFireVec = outReadyVec.zip(outValidVec).map { case (ready, valid) =>
-    ready && valid
-  }
-  val dispatchAllFire = io.debugDispatchAllFire.getOrElse(false.B)
-
-  // pre pipe stall/bubble
-  val decodeReason = io.stallReason.in.reason
-  val decodeStall  = !inValidVec.reduce(_ || _)
-  val decodeBubble = !inValidVec.reduce(_ && _) && !decodeStall
-  val renameStall = !(inReadyVec.reduce(_ || _))
-  val renameStallReason = Wire(chiselTypeOf(io.stallReason.in.reason(0)))
-
-  val outHasValidAllFire = outValidVec.reduce(_ || _) && dispatchAllFire
-
-
-  val decodeBubbleValidVec = WireInit(VecInit.fill(RenameWidth)(false.B))
-  val decodeBubbleReasonVec = Wire(chiselTypeOf(io.stallReason.in.reason))
-
-  // prepipe bubble
-  for (i <- 0 until RenameWidth) {
-    val decodeBubbleValid = decodeBubble && !inValidVec(i)
-    val bubbleStore = Module(new StoreBubbleReason(log2Ceil(TopDownCounters.NumStallReasons.id)))
-    bubbleStore.io.bubbleValid := decodeBubbleValid
-    bubbleStore.io.bubbleReason := decodeReason(i)
-    bubbleStore.io.redirect := io.redirect.valid
-    bubbleStore.io.reasonFire := outHasValidAllFire && !renameStall
-
-    decodeBubbleValidVec(i) := bubbleStore.io.outReasonValid
-    decodeBubbleReasonVec(i) := bubbleStore.io.outReason
-  }
-
-  // current pipe
-  // current stall
-  // bad speculation (redirect)
-  val redirectStall       = io.redirect.valid
-  val ctrlRedirectStall   = io.redirect.bits.debugIsCtrl
-  val mvioRedirectStall   = io.redirect.bits.debugIsMemVio
-  val otherRedirectStall  = redirectStall && !(ctrlRedirectStall || mvioRedirectStall)
-  val redirectStallReason = MuxCase(BackendOtherCoreStall.id.U, Seq(
-    ctrlRedirectStall  -> ControlRedirectStall.id.U,
-    mvioRedirectStall  -> MemVioRedirectStall.id.U,
-    otherRedirectStall -> OtherRedirectStall.id.U,
-  ))
-
-  // bad pseculation  (rabwalk)
-  val debugRedirect = RegEnable(io.redirect.bits, io.redirect.valid)
-  val recStall      = io.rabCommits.isWalk || io.vlCommits.isWalk
-  val ctrlRecStall  = debugRedirect.debugIsCtrl
-  val mvioRecStall  = debugRedirect.debugIsMemVio
-  val otherRecStall = recStall && !(ctrlRecStall || mvioRecStall)
-  val recStallReason = MuxCase(BackendOtherCoreStall.id.U, Seq(
-    ctrlRecStall  -> ControlRecoveryStall.id.U,
-    mvioRecStall  -> MemVioRecoveryStall.id.U,
-    otherRecStall -> OtherRecoveryStall.id.U,
-  ))
-  XSPerfAccumulate("recovery_stall", recStall)
-  XSPerfAccumulate("control_recovery_stall", ctrlRecStall && recStall)
-  XSPerfAccumulate("mem_violation_recovery_stall", mvioRecStall && recStall)
-  XSPerfAccumulate("other_recovery_stall", otherRecStall && recStall)
-  // freelist stall (we temporarily make the priority: int > fp > vec > v0 > vl)
-  val notRecStall = !io.out.head.valid && !recStall
-  val intFlStall  = !intFreeList.io.canAllocate
-  val fpFlStall   = !fpFreeList.io.canAllocate
-  val vecFlStall  = !vecFreeList.io.canAllocate
-  val vlFlStall   = !vlFreeList.io.canAllocate
-  val lsqStall    = !io.toLsqEnqCtrl.canAccept
-  val multiFlStall = PopCount(Cat(
-    !intFreeList.io.canAllocate,
-    !fpFreeList.io.canAllocate,
-    !vecFreeList.io.canAllocate,
-    !vlFreeList.io.canAllocate,
-  )) > 1.U
-
-  // TODO make all stall reason option to remove getorElse
-  val robHeadStall = io.debugRobHeadStall.map(_.valid).getOrElse(false.B)
-  val robHeadStallReason = io.debugRobHeadStall.map(_.bits).getOrElse(0.U)
-
-  val freelistStall = intFlStall || fpFlStall || vecFlStall || vlFlStall
-  val freelistStallReason = MuxCase(BackendOtherCoreStall.id.U, Seq(
-    robHeadStall   -> robHeadStallReason,
-    multiFlStall   -> MultiFlStall.id.U,
-    intFlStall     -> IntFlStall.id.U,
-    fpFlStall      -> FpFlStall.id.U,
-    vecFlStall     -> VecFlStall.id.U,
-    vlFlStall      -> VlFlStall.id.U,
-  ))
-  renameStallReason := MuxCase(BackendOtherCoreStall.id.U, Seq(
-    redirectStall -> redirectStallReason,
-    recStall      -> recStallReason,
-    freelistStall -> freelistStallReason,
-  ))
-
-  // current pipe bubble
-  /** Attention: Special care is needed if this stage may generate its own bubble in later cases
-   */
-  val renameBubble = false.B
-  val renameBubbleReason = 0.U
-
-
-  io.stallReason.out.reason.zipWithIndex.foreach{ case (stallReason, idx) =>
-    val inValid = inValidVec(idx)
-    val outValid = outValidVec(idx)
-    val inReason = decodeReason(idx)
-    // TopDown collect pre pipe reason
-    val prePipeStall = decodeStall
-    val prePipeBubble = decodeBubbleValidVec(idx)
-    val prePipeStallReason = inReason
-    val prePieBubbleReason = decodeBubbleReasonVec(idx)
-    // TopDown count current stage stall
-    val redirect = redirectStall
-    val redirectReason = redirectStallReason
-
-    // as decode not generate bubble now, Topdown donot collect current stage Bubble
-    // if decode generate bubble later, Topdown should add here
-
-    val stallReasonPipe = Module(new PipelineStallReason(log2Ceil(TopDownCounters.NumStallReasons.id)))
-    stallReasonPipe.io.rightFire := outFireVec(idx)
-    stallReasonPipe.io.rightHasFire := outHasValidAllFire
-    stallReasonPipe.io.prePipeStall := prePipeStall
-    stallReasonPipe.io.prePipeStallReason := prePipeStallReason
-    stallReasonPipe.io.prePipeBubble := prePipeBubble
-    stallReasonPipe.io.prePipeBubbleReason := prePieBubbleReason
-    stallReasonPipe.io.redirect := redirect
-    stallReasonPipe.io.redirectReason := redirectReason
-    stallReasonPipe.io.currentPipeStall := renameStall
-    stallReasonPipe.io.currentPipeStallReason := renameStallReason
-    stallReasonPipe.io.currentPipeBubble := renameBubble
-    stallReasonPipe.io.currentPipeBubbleReason := renameBubbleReason
-
-    stallReason := stallReasonPipe.io.outReason
+  val topdownSample = Option.when(backendParams.debugEn) {
+    utility.VerificationLayers.expose(new xiangshan.backend.TopdownRenameSample, utility.VerificationLayers.Debug) { s =>
+      s.inValid := io.in.map(_.valid)
+      s.inReady := io.in.map(_.ready)
+      s.outReady := io.out.map(_.ready)
+      s.decodeReason := io.stallReason.in.reason
+      s.redirectValid := io.redirect.valid
+      s.redirectIsCtrl := io.redirect.bits.debugIsCtrl
+      s.redirectIsMemVio := io.redirect.bits.debugIsMemVio
+      s.recStall := io.rabCommits.isWalk || io.vlCommits.isWalk
+      s.intFlStall := !intFreeList.io.canAllocate
+      s.fpFlStall := !fpFreeList.io.canAllocate
+      s.vecFlStall := !vecFreeList.io.canAllocate
+      s.vlFlStall := !vlFreeList.io.canAllocate
+    }
   }
 
   XSDebug(io.rabCommits.isWalk, p"Walk Recovery Enabled\n")

@@ -31,9 +31,6 @@ class VirtualStoreQueueDataEntry (implicit p: Parameters) extends MemBlockBundle
   val reqNum   = NumLsElem()
   val robIdx   = new RobPtr
   val uopIdx   = UopIdx()
-
-  // debug info
-  val debugUop = Option.when(debugEn)(new DynInst())
 }
 
 class VirtualStoreQueueCtrlEntry (implicit p: Parameters) extends MemBlockBundle {
@@ -186,13 +183,6 @@ class VirtualStoreQueue[PhysicalQueuePtrType <: MultiFlagCircularQueuePtr[Physic
     // snapshot queue
     when(enqSet && (i % SnapshotInterval == 0).B){
       snapshotQueue(i / SnapshotInterval).entryEndSqIdx := enqBits.reqEndPtr.sqIdx
-    }
-
-    // debug info
-    if(debugEn){
-      when(enqSet) {
-        dataEntries(i).debugUop.get := enqBits.debugUop.get
-      }
     }
   }
 

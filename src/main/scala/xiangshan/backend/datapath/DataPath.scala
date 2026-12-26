@@ -239,32 +239,8 @@ class DataPath(implicit p: Parameters, params: BackendParams, param: SchdBlockPa
   io.fromPcTargetMem.fromDataPathFtqPtr := pcReadFtqPtr
   io.fromPcTargetMem.fromDataPathFtqOffset := pcReadFtqOffset
 
-  private val intDiffReadData: Option[Vec[UInt]] =
-    OptionWrapper(backendParams.basicDebugEn && param.isIntSchd, Wire(Vec(intSchdParams.numPregs, UInt(XLEN.W))))
-  private val fpDiffReadData: Option[Vec[UInt]] =
-    OptionWrapper(backendParams.basicDebugEn && param.isFpSchd, Wire(Vec(fpSchdParams.numPregs, UInt(XLEN.W))))
-  private val vfDiffReadData: Option[Vec[UInt]] =
-    OptionWrapper(backendParams.basicDebugEn && param.isVecSchd, Wire(Vec(vecSchdParams.numPregs, UInt(VLEN.W))))
-  private val vlDiffRead: Option[(Vec[UInt], Vec[UInt])] =
-    OptionWrapper(backendParams.basicDebugEn && param.isVecSchd, (Wire(Vec(1, UInt(log2Up(VlPhyRegs).W))), Wire(Vec(1, UInt(VlData().dataWidth.W)))))
-
   private val diffNumWidth = 64
   private val vecDiffNumPregs = VLEN / diffNumWidth * vecSchdParams.numPregs
-  private val vecDiffReadData: Option[Vec[UInt]] =
-    OptionWrapper(backendParams.basicDebugEn && param.isVecSchd, Wire(Vec(vecDiffNumPregs, UInt(diffNumWidth.W))))
-  private val vlDiffReadData: Option[UInt] =
-    OptionWrapper(backendParams.basicDebugEn && param.isVecSchd, Wire(UInt(VlData().dataWidth.W)))
-
-  vecDiffReadData.foreach(_ :=
-    vfDiffReadData
-      .get
-      .flatMap(x => Seq(x(63, 0), x(127, 64)))
-  )
-  vlDiffReadData.foreach(_ := vlDiffRead
-    .get._2(0)
-  )
-
-  io.diffVl.foreach(_ := vlDiffReadData.get)
 
   io.toWakeupQueueRCIdx := 0.U.asTypeOf(io.toWakeupQueueRCIdx)
   io.toBypassNetworkRCData := 0.U.asTypeOf(io.toBypassNetworkRCData)
@@ -285,20 +261,16 @@ class DataPath(implicit p: Parameters, params: BackendParams, param: SchdBlockPa
     val v0RfWaddr = Wire(Vec(io.fromV0Wb.get.length, UInt(log2Up(V0PhyRegs).W)))
     val v0RfWdata = Wire(Vec(io.fromV0Wb.get.length, UInt(V0Data().dataWidth.W)))
 
-    IntRegFileBank(
+    val intRfDebug = IntRegFileBank(
       "IntRegFile", intSchdParams.numPregs, intPregNumBank,
       intRfRaddr, intRfRdata.get, intRfWen, intRfWaddr, intRfWdata,
-      debugAllRData = intDiffReadData
+      exposeDebugAll = env.AlwaysBasicDiff || env.EnableDifftest
     )
     FpRegFile("VlRegFile", VlPhyRegs, vlRfRaddr, vlRfRdata.get, vlRfWen, vlRfWaddr, vlRfWdata,
       bankNum = 1,
-      isVlRegfile = true,
-      debugReadAddr = vlDiffRead.map(_._1),
-      debugReadData = vlDiffRead.map(_._2)
+      isVlRegfile = true
     )
-    VfRegFile("V0RegFile", V0PhyRegs, v0RfSplitNum, v0RfRaddr, v0RfRdata.get, v0RfWen, v0RfWaddr, v0RfWdata,
-      debugAllRData = None
-    )
+    VfRegFile("V0RegFile", V0PhyRegs, v0RfSplitNum, v0RfRaddr, v0RfRdata.get, v0RfWen, v0RfWaddr, v0RfWdata)
     intRfWaddr := io.fromIntWb.get.map(x => RegEnable(x.pdest, x.wen)).toSeq
     intRfWdata := io.fromIntWb.get.map(x => RegEnable(x.data, x.wen)).toSeq
     intRfWen := RegNext(VecInit(io.fromIntWb.get.map(_.wen).toSeq))
@@ -370,7 +342,7 @@ class DataPath(implicit p: Parameters, params: BackendParams, param: SchdBlockPa
       // Delay of PhyRegFile should be same as RenameTable
       val difftest = DifftestModule(new DiffPhyIntRegState(intSchdParams.numPregs), delay = 2)
       difftest.coreid := io.hartId
-      difftest.value := intDiffReadData.get
+      difftest.value := intRfDebug.get.sample()
     }
   }
   else if (param.isFpSchd) {
@@ -378,9 +350,9 @@ class DataPath(implicit p: Parameters, params: BackendParams, param: SchdBlockPa
     val fpRfWen = Wire(Vec(io.fromFpWb.get.length, Bool()))
     val fpRfWaddr = Wire(Vec(io.fromFpWb.get.length, UInt(fpSchdParams.pregIdxWidth.W)))
     val fpRfWdata = Wire(Vec(io.fromFpWb.get.length, UInt(fpSchdParams.rfDataWidth.W)))
-    FpRegFileSplit("FpRegFile", fpSchdParams.numPregs, splitNum, fpRfRaddr, fpRfRdata.get, fpRfWen, fpRfWaddr, fpRfWdata,
+    val fpRfDebug = FpRegFileSplit("FpRegFile", fpSchdParams.numPregs, splitNum, fpRfRaddr, fpRfRdata.get, fpRfWen, fpRfWaddr, fpRfWdata,
       bankNum = 1,
-      debugAllRData = fpDiffReadData
+      exposeDebugAll = env.AlwaysBasicDiff || env.EnableDifftest
     )
     fpRfWaddr := io.fromFpWb.get.map(x => RegEnable(x.pdest, x.wen)).toSeq
     fpRfWdata := io.fromFpWb.get.map(x => RegEnable(x.data, x.wen)).toSeq
@@ -391,10 +363,10 @@ class DataPath(implicit p: Parameters, params: BackendParams, param: SchdBlockPa
       else
         fpRfRaddr(portIdx) := 0.U
     }
-    if (env.AlwaysBasicDiff || env.EnableDifftest) {
+    if (env.AlwaysBasicDiff || env.EnableDifftest) utility.VerificationLayers.diff {
       val difftest = DifftestModule(new DiffPhyFpRegState(fpSchdParams.numPregs), delay = 2)
       difftest.coreid := io.hartId
-      difftest.value := fpDiffReadData.get
+      difftest.value := fpRfDebug.get.sample()
     }
   }
   else {
@@ -411,17 +383,13 @@ class DataPath(implicit p: Parameters, params: BackendParams, param: SchdBlockPa
     val vlRfWen = Wire(Vec(io.fromVlWb.get.length, Bool()))
     val vlRfWaddr = Wire(Vec(io.fromVlWb.get.length, UInt(log2Up(VlPhyRegs).W)))
     val vlRfWdata = Wire(Vec(io.fromVlWb.get.length, UInt(VlData().dataWidth.W)))
-    VfRegFile("VfRegFile", vecSchdParams.numPregs, splitNum, vfRfRaddr, vfRfRdata.get, vfRfWen, vfRfWaddr, vfRfWdata,
-      debugAllRData = vfDiffReadData
+    val vfRfDebug = VfRegFile("VfRegFile", vecSchdParams.numPregs, splitNum, vfRfRaddr, vfRfRdata.get, vfRfWen, vfRfWaddr, vfRfWdata,
+      exposeDebugAll = env.AlwaysBasicDiff || env.EnableDifftest
     )
-    VfRegFile("V0RegFile", V0PhyRegs, v0RfSplitNum, v0RfRaddr, v0RfRdata.get, v0RfWen, v0RfWaddr, v0RfWdata,
-      debugAllRData = None
-    )
+    VfRegFile("V0RegFile", V0PhyRegs, v0RfSplitNum, v0RfRaddr, v0RfRdata.get, v0RfWen, v0RfWaddr, v0RfWdata)
     FpRegFile("VlRegFile", VlPhyRegs, vlRfRaddr, vlRfRdata.get, vlRfWen, vlRfWaddr, vlRfWdata,
       bankNum = 1,
-      isVlRegfile = true,
-      debugReadAddr = vlDiffRead.map(_._1),
-      debugReadData = vlDiffRead.map(_._2)
+      isVlRegfile = true
     )
     vfRfWaddr := io.fromVfWb.get.map(x => RegEnable(x.pdest, x.wen)).toSeq
     vfRfWdata := io.fromVfWb.get.map(x => RegEnable(x.data, x.wen)).toSeq
@@ -495,24 +463,12 @@ class DataPath(implicit p: Parameters, params: BackendParams, param: SchdBlockPa
       )
     }
 
-    if (env.AlwaysBasicDiff || env.EnableDifftest) {
+    if (env.AlwaysBasicDiff || env.EnableDifftest) utility.VerificationLayers.diff {
       val difftest = DifftestModule(new DiffPhyVecRegState(vecDiffNumPregs), delay = 2)
       difftest.coreid := io.hartId
-      difftest.value := vecDiffReadData.get
+      difftest.value := VecInit(vfRfDebug.get.sample().flatMap(x => Seq(x(63, 0), x(127, 64))))
     }
   }
-
-  vlDiffRead.foreach { case (addr, _) =>
-    addr := io.diffVlRat.get
-  }
-
-  println(
-    s"${param.getName}[DataPath] " +
-    s"has intDiffRead: ${intDiffReadData.nonEmpty}, " +
-    s"has fpDiffRead: ${fpDiffReadData.nonEmpty}, " +
-    s"has vecDiffRead: ${vfDiffReadData.nonEmpty}, " +
-    s"has vlDiffRead: ${vlDiffRead.nonEmpty}"
-  )
 
   val s1_toExuValid: MixedVec[MixedVec[Bool]] = Reg(MixedVec(
     toExu.map(x => MixedVec(x.map(_.valid.cloneType).toSeq)).toSeq
@@ -900,9 +856,6 @@ class DataPathIO()(implicit p: Parameters, params: BackendParams, param: SchdBlo
   )
 
   val toWakeupQueueRCIdx: Vec[UInt] = Vec(params.getExuRCWriteSize, Output(UInt(RegCacheIdxWidth.W)))
-
-  val diffVlRat = Option.when(params.basicDebugEn && param.isVecSchd)(Input(Vec(1, UInt(log2Up(VlPhyRegs).W))))
-  val diffVl = Option.when(params.basicDebugEn && param.isVecSchd)(Output(UInt(VlData().dataWidth.W)))
 
   val uopTopDown = new UopTopDown
 }

@@ -155,8 +155,6 @@ class LsqWrapper(implicit p: Parameters) extends XSModule
     val debugTopDown = new LoadQueueTopDownIO
     val replayAllocate = Output(Bool())
     val specialMode = Output(Bool())
-
-    val diffStore = OptionWrapper(debugEn, Flipped(new DiffStoreIO))
   })
 
   val loadQueue = Module(new LoadQueue)
@@ -194,10 +192,6 @@ class LsqWrapper(implicit p: Parameters) extends XSModule
     storeQueue.io.enq.req(i).valid          := io.enq.needAlloc(i)(1) && io.enq.req(i).valid
     connectSamePort(storeQueue.io.enq.req(i).bits.uop, io.enq.req(i).bits.uop)
     storeQueue.io.enq.req(i).bits.uop.isVec := LSUOpType.isVecMemOp(io.enq.req(i).bits.uop.fuOpType)
-    // only enable difftest, it will be used.
-    if(env.EnableDifftest){
-      storeQueue.io.enq.req(i).bits.debugUop.get := io.enq.req(i).bits.uop
-    }
 //    storeQueue.io.enq.req(i).bits.lqIdx := loadQueue.io.enq.resp(i) // TODO: need it ?
 
     io.enq.resp(i).lqIdx := loadQueue.io.enq.resp(i)
@@ -227,9 +221,6 @@ class LsqWrapper(implicit p: Parameters) extends XSModule
   io.toLsqEnqCtrl.sqRedirectPtr.foreach(_ := storeQueue.io.toLsqEnqCtrl.sqRedirectPtr.get)
   io.toLsqEnqCtrl.sqDeq.foreach(_ := storeQueue.io.toLsqEnqCtrl.sqDeq.get)
   io.toLsqEnqCtrl.sqRecoverStall.foreach(_ := storeQueue.io.toLsqEnqCtrl.sqRecoverStall.get)
-  io.diffStore.foreach{ case sink =>
-    storeQueue.io.diffStore.foreach(sink := _)
-  }
 
   /* <------- DANGEROUS: Don't change sequence here ! -------> */
 

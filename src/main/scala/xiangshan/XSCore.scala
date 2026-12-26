@@ -179,7 +179,75 @@ class XSCoreImp(outer: XSCoreBase) extends LazyModuleImp(outer)
   backend.io.perf.perfEventsBackend := DontCare
   backend.io.perf.retiredInstr := DontCare
 
-  backend.io.mem.storeDebugInfo <> memBlock.io.mem_to_ooo.storeDebugInfo
+  if (env.EnableDifftest) utility.VerificationLayers.diff {
+    import difftest.{DiffStoreEvent, DifftestModule}
+    import utility.VerificationLayers.{sample => observe}
+    val diffStore = observe(memBlock.lsqDiffStore.get)
+    val robStore = observe(backend.robStoreDiff.get)
+    withClockAndReset(clock, diffStore.sqReset) {
+      for (i <- 0 until EnsbufferWidth) {
+        val info = diffStore.diffInfo(i)
+        val robSlot = (!info.robIdx.isFormer).asUInt
+        val pc = robStore.pc(info.robIdx.value)(robSlot)
+        val storeOffset = robStore.storeOffset(info.robIdx.value)
+        val preCommit = info.robIdx.isSameEntry(robStore.deqPtr)
+
+        val isVse = LSUOpType.isUStride(info.fuOpType)
+        val isVsm = LSUOpType.isMasked(info.fuOpType)
+        val isVsr = LSUOpType.isWhole(info.fuOpType)
+        val log2eewM3 = LSUOpType.vecElemSize(info.fuOpType)
+        val EEB = (1.U << log2eewM3).asUInt
+        val isVSLine = isVse || isVsm || isVsr
+        val isWline = diffStore.cacheableStore(i).bits.wline
+
+        val rawData = diffStore.cacheableStore(i).bits.data
+        val rawAddr = diffStore.cacheableStore(i).bits.addr
+        val rawMask = diffStore.cacheableStore(i).bits.mask
+        val storeCommitValid = diffStore.cacheableStore(i).valid && rawMask.orR && diffStore.cacheableStore(i).bits.vecValid
+
+        val difftestCommon = DifftestModule(new DiffStoreEvent, delay = 2, dontCare = true)
+        difftestCommon.coreid := io.hartId
+        difftestCommon.index := i.U
+        difftestCommon.valid := storeCommitValid
+        difftestCommon.wLine := isWline
+        difftestCommon.vecNeedSplit := isVSLine
+        difftestCommon.eew := EEB
+        difftestCommon.offset := info.offset
+        difftestCommon.pc := pc
+        difftestCommon.robidx := info.robIdx.value
+        difftestCommon.storeOffset := storeOffset
+        difftestCommon.preCommit := preCommit
+        difftestCommon.addr := rawAddr
+        difftestCommon.data := rawData(63, 0)
+        difftestCommon.highData := rawData(127, 64)
+        difftestCommon.mask := rawMask
+
+        assert(!storeCommitValid || rawData === 0.U || !isWline, "wline only supports whole zero write now")
+      }
+
+      val ncInfo = diffStore.diffInfo(0)
+      val ncSlot = (!ncInfo.robIdx.isFormer).asUInt
+      val ncmmStoreEvent = DifftestModule(new DiffStoreEvent, delay = 2, dontCare = true)
+      val wordBytes = diffStore.ncStore.bits.mask.getWidth
+      val wordOffset = log2Up(wordBytes)
+      val dataMask = Cat((0 until wordBytes).reverse.map(i => Fill(8, diffStore.ncStore.bits.mask(i))))
+      ncmmStoreEvent.coreid := io.hartId
+      ncmmStoreEvent.index := EnsbufferWidth.U
+      ncmmStoreEvent.valid := diffStore.ncStore.valid && diffStore.ncStore.bits.memBackTypeMM
+      ncmmStoreEvent.addr := Cat(diffStore.ncStore.bits.addr(PAddrBits - 1, wordOffset), 0.U(wordOffset.W))
+      ncmmStoreEvent.data := diffStore.ncStore.bits.data & dataMask
+      ncmmStoreEvent.highData := 0.U
+      ncmmStoreEvent.mask := diffStore.ncStore.bits.mask
+      ncmmStoreEvent.wLine := 0.U
+      ncmmStoreEvent.vecNeedSplit := 0.U
+      ncmmStoreEvent.eew := 0.U
+      ncmmStoreEvent.offset := 0.U
+      ncmmStoreEvent.pc := robStore.pc(ncInfo.robIdx.value)(ncSlot)
+      ncmmStoreEvent.robidx := ncInfo.robIdx.value
+      ncmmStoreEvent.storeOffset := robStore.storeOffset(ncInfo.robIdx.value)
+      ncmmStoreEvent.preCommit := ncInfo.robIdx.isSameEntry(robStore.deqPtr)
+    }
+  }
 
   // top -> memBlock
   memBlock.io.fromTopToBackend.clintTime := io.clintTime

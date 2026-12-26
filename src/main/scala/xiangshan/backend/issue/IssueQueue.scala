@@ -59,8 +59,6 @@ class IssueQueueIO()(implicit p: Parameters, params: IssueBlockParams) extends X
   val fuTypeVec = Output(Vec(params.numEntries, FuType()))
   val canIssueVec = Output(Vec(params.numEntries, Bool()))
   val srcReadyVec = Output(Vec(params.numEntries, Bool()))
-  val topdownIQInfoVec = Option.when(backendParams.debugEn)(Output(Vec(params.numEntries, ValidIO(new TopdownIQInfo()))))
-  val debugRobIdxVec =  Option.when(backendParams.debugEn)(Output(Vec(params.numEntries, new RobPtr())))
 
   val deqDelay: MixedVec[DecoupledIO[Og0InUop]] = params.genIssueDecoupledBundle// = deq.cloneType
   val deqOg1Payload: MixedVec[IssueQueueDeqOg1Payload] = params.genIssueDeqOg1PayloadBundle
@@ -227,20 +225,20 @@ class IssueQueueImp(implicit p: Parameters, params: IssueBlockParams) extends XS
   io.issuedVec := issuedVec
   io.canIssueVec := canIssueVec
   io.srcReadyVec := srcReadyVec
-  io.debugRobIdxVec.foreach(_ := entries.io.debugRobIdxVec.get)
-  io.topdownIQInfoVec.foreach{ case infoVec =>
-    val cancelSourceVec = entries.io.debugCancelSourceVec.get
-    val debugSrcReadyVec = entries.io.debugSrcReadyVec.get
-    val robIdxVec = entries.io.debugRobIdxVec.get
-    infoVec.zip(cancelSourceVec).zip(validVec).zip(robIdxVec)
-      .zip(debugSrcReadyVec).zip(fuTypeVec).zip(issuedVec).foreach{
-      case ((((((sink, cancel),valid),robIdx), srcReady), fuType), issued) =>{
-        sink.valid := valid
-        sink.bits.robIdx := robIdx
-        sink.bits.cancelSource := cancel
-        sink.bits.srcReady := srcReady
-        sink.bits.fuType := fuType
-        sink.bits.issued := issued
+  val topdownIQInfo = Option.when(backendParams.debugEn) {
+    utility.VerificationLayers.expose(Vec(params.numEntries, ValidIO(new TopdownIQInfo())), utility.VerificationLayers.Debug) { infoVec =>
+      val cancelSourceVec = entries.io.debugCancelSourceVec.get
+      val debugSrcReadyVec = entries.io.debugSrcReadyVec.get
+      val robIdxVec = entries.io.debugRobIdxVec.get
+      infoVec.zip(cancelSourceVec).zip(validVec).zip(robIdxVec)
+        .zip(debugSrcReadyVec).zip(fuTypeVec).zip(issuedVec).foreach {
+        case ((((((sink, cancel), valid), robIdx), srcReady), fuType), issued) =>
+          sink.valid := valid
+          sink.bits.robIdx := robIdx
+          sink.bits.cancelSource := cancel
+          sink.bits.srcReady := srcReady
+          sink.bits.fuType := fuType
+          sink.bits.issued := issued
       }
     }
   }

@@ -142,7 +142,6 @@ class NewCSR(implicit val p: Parameters) extends Module
       val trap = ValidIO(new Bundle {
         val pc = UInt((VaddrMaxWidth+1).W)
         val pcGPA = UInt(PAddrBitsMax.W)
-        val instr = Option.when(env.EnableDifftest || (env.AlwaysBasicDiff && env.FullBasicDiff))(UInt(InstWidth.W))
         val trapVec = UInt(64.W)
         val trigger = TriggerAction()
         val crossPageIPFFix = Bool()
@@ -1803,9 +1802,6 @@ class NewCSR(implicit val p: Parameters) extends Module
       diffArchEvent.virtualInterruptIsHvictlInject := RegEnable(trapInterrupt.virtualInterruptIsHvictlInject && interrupt, hasTrap)
       diffArchEvent.irToHS := RegEnable(trapInterrupt.irToHS, hasTrap)
       diffArchEvent.irToVS := RegEnable(trapInterrupt.irToVS, hasTrap)
-      io.fromRob.trap.bits.instr.foreach { instr =>
-        diffArchEvent.exceptionInst := RegEnable(instr, hasTrap)
-      }
     }
   }
   if (env.AlwaysBasicDiff || env.EnableDifftest) utility.VerificationLayers.diff {

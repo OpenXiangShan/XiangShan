@@ -63,6 +63,7 @@ class Backend(val params: BackendParams)(implicit p: Parameters) extends LazyMod
 class BackendImp(wrapper: Backend)(implicit p: Parameters) extends LazyModuleImp(wrapper) {
   val io = IO(new BackendIO()(p, wrapper.params))
   io <> wrapper.inner.module.io
+  private[xiangshan] def robStoreDiff = wrapper.inner.module.robStoreDiff
   if (p(DebugOptionsKey).ResetGen) {
     ResetGen(ResetGenNode(Seq(ModuleNode(wrapper.inner.module))), reset, sim = false, io.dft_reset)
   }
@@ -193,6 +194,7 @@ class BackendInlinedImp(override val wrapper: BackendInlined)(implicit p: Parame
   val io = IO(new BackendIO()(p, wrapper.params))
 
   private val ctrlBlock = wrapper.ctrlBlock.module
+  private[backend] def robStoreDiff = ctrlBlock.robStoreDiff
   private val intRegion = Module(new Region(params.intSchdParams.get))
   private val fpRegion: FltRegionImp = wrapper.fpRegion.module
   private val vecRegion: VecRegionImp = wrapper.vecRegion.module
@@ -248,10 +250,6 @@ class BackendInlinedImp(override val wrapper: BackendInlined)(implicit p: Parame
     s"vec(${vecRegion.out.toDispatch.IQValidNumVec.size})"
   )
   ctrlBlock.io.toDispatch.IQValidNumVec := intRegion.io.IQValidNumVec ++ fpRegion.out.toDispatch.IQValidNumVec ++ vecRegion.out.toDispatch.IQValidNumVec
-  ctrlBlock.io.toDispatch.debugIQValidNumVec.foreach(_ := intRegion.io.debugIQValidNumVec.get ++
-    fpRegion.out.toDispatch.debugIQValidNumVec.get ++ vecRegion.out.toDispatch.debug.get.IQValidNumVec)
-  ctrlBlock.io.toDispatch.debugIQEnqHasIssuedVec.foreach(_ := intRegion.io.debugIQEnqHasIssuedVec.get ++
-    fpRegion.out.toDispatch.debugIQEnqHasIssuedVec.get ++ vecRegion.out.toDispatch.debug.get.IQEnqHasIssuedVec)
   ctrlBlock.io.toDispatch.ldCancel := io.mem.ldCancel
   // Todo: when add cross domain wake up, it is necessary to add assertions that fp and vec do not have 0 lat fu.
   ctrlBlock.io.toDispatch.og0Cancel := intRegion.io.og0Cancel
@@ -584,7 +582,7 @@ class BackendInlinedImp(override val wrapper: BackendInlined)(implicit p: Parame
       val retirement = observe(ctrlBlock.diffRetirement)
       val sample = observe(intRegion.exuBlock.diffCsr.diffTrap.get)
       val event = withClockAndReset(sample.csrClock, sample.csrReset) {
-        sample.publish(retirement.release)
+        sample.publish(retirement, env.EnableDifftest || (env.AlwaysBasicDiff && env.FullBasicDiff))
       }
       withClockAndReset(ctrlBlock.clock, ctrlBlock.reset) {
         retirement.check(event)
@@ -667,15 +665,22 @@ class BackendInlinedImp(override val wrapper: BackendInlined)(implicit p: Parame
   ctrlBlock.io.robio.robHeadLsIssue := io.mem.intIssue.flatten.map(deq =>
     deq.fire && deq.bits.robIdx === ctrlBlock.io.robio.robDeqPtr
   ).reduce(_ || _)
-  ctrlBlock.io.robio.topdownIQInfoVec.foreach { iqInfo =>
-    val source = intRegion.io.topdownIQInfoVec.get ++ fpRegion.out.topdownIQInfoVec.get
-    require(iqInfo.size == source.size, s"ROB TopDown IQ entries: ${iqInfo.size}, Int + FP entries: ${source.size}")
-    iqInfo := source
+
+  if (backendParams.debugEn) utility.VerificationLayers.debug {
+    withClockAndReset(ctrlBlock.clock, ctrlBlock.reset) {
+      BackendTopdown(
+        intRegion = intRegion,
+        fpRegion = fpRegion,
+        vecRegion = vecRegion,
+        ctrlBlock = ctrlBlock,
+        clock = ctrlBlock.clock,
+        reset = ctrlBlock.reset,
+      )
+    }
   }
 
   // mem io
   io.mem.robLsqIO <> ctrlBlock.io.robio.lsq
-  io.mem.storeDebugInfo <> ctrlBlock.io.robio.storeDebugInfo
 
   io.frontendSfence := fenceio.sfence
   io.frontendTlbCsr := csrio.tlb
@@ -855,14 +860,6 @@ class BackendMemIO(implicit p: Parameters, params: BackendParams) extends XSBund
   val wakeupToLRQCancel = Vec(params.StaCnt + params.StdCnt, new IssueQueueLRQWakeUpCancelBundle)
   val vstdStoreData: MixedVec[MixedVec[ValidIO[StoreQueueDataWrite]]] =
     backendParams.getVecRegionParam.genExuBundle(_.hasVStd, ValidIO(new StoreQueueDataWrite))
-
-  // store event difftest information
-  val storeDebugInfo = Vec(EnsbufferWidth, new Bundle {
-    val robidx = Input(new RobPtr)
-    val pc     = Output(UInt(VAddrBits.W))
-    val storeOffset = Option.when(env.EnableDifftest)(Output(UInt(log2Ceil(RenameWidth + 1).W)))
-    val preCommit = Option.when(env.EnableDifftest)(Output(Bool()))
-  })
 }
 
 class TopToBackendBundle(implicit p: Parameters) extends XSBundle with HasSoCParameter {

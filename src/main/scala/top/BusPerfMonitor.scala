@@ -88,75 +88,77 @@ class BusPerfMonitorImp(outer: BusPerfMonitor, name: String, stat_latency: Boole
     }
   }
 
-  for (((in, edgeIn), i) <- outer.node.in.zipWithIndex) {
-    val clientName = s"${name}_${edgeIn.master.masters.head.name}_bank_$i"
-    PERF_CHN(clientName, in.a)
-    PERF_CHN(clientName, in.d)
-    if (in.params.hasBCE) {
-      PERF_CHN(clientName, in.b)
-      PERF_CHN(clientName, in.c)
-      PERF_CHN(clientName, in.e)
-    }
-  }
-
-  if (stat_latency) {
-    val nrEdge = outer.node.in.length.toInt
-    if (outer.node.in.isEmpty) {
-      println(s"name = $name")
-    }
-    val edgeIn = outer.node.in.head._2
-
-    class RecordEntry()(implicit p: Parameters) extends Bundle {
-      val valid = Bool()
-      val timeStamp = UInt(64.W)
-      val reqType = UInt(8.W)
+  utility.VerificationLayers.debug {
+    for (((in, edgeIn), i) <- outer.node.in.zipWithIndex) {
+      val clientName = s"${name}_${edgeIn.master.masters.head.name}_bank_$i"
+      PERF_CHN(clientName, in.a)
+      PERF_CHN(clientName, in.d)
+      if (in.params.hasBCE) {
+        PERF_CHN(clientName, in.b)
+        PERF_CHN(clientName, in.c)
+        PERF_CHN(clientName, in.e)
+      }
     }
 
-    // For simplicity, latency statistic works between nodes with SINGLE edge
-    require(nrEdge == 1)
-    val timer = GTimer()
-    val nrSource = math.pow(2, edgeIn.bundle.sourceBits).toInt
-    val latencyRecord = RegInit(VecInit(Seq.fill(nrSource)(0.U.asTypeOf(new RecordEntry()))))
-    val latencySum = RegInit(0.U(128.W))
-    val nrRecord = RegInit(0.U(128.W))
+    if (stat_latency) {
+      val nrEdge = outer.node.in.length.toInt
+      if (outer.node.in.isEmpty) {
+        println(s"name = $name")
+      }
+      val edgeIn = outer.node.in.head._2
 
-    outer.node.in.zip(outer.node.out).zipWithIndex.foreach {
-      case (((in, edgeIn), (out, edgeOut)), i) =>
-        val channelA = in.a
-        when(channelA.fire &&
-          channelA.bits.opcode =/= Hint &&
-          channelA.bits.opcode =/= PutFullData &&
-          channelA.bits.opcode =/= PutPartialData
-        ) {
-          // Valid channel A fire, record it
-          assert(latencyRecord(channelA.bits.source).valid === false.B)
-          latencyRecord(channelA.bits.source).valid := true.B
-          latencyRecord(channelA.bits.source).timeStamp := timer
-          latencyRecord(channelA.bits.source).reqType := channelA.bits.user.lift(ReqSourceKey).getOrElse(MemReqSource.NoWhere.id.U)
-        }
-        val channelD = in.d
-        val (first, _, _, _) = edgeIn.count(channelD)
-        // Valid channel D fire, resolve it
-        val resolveRecord = channelD.fire && first &&
-          channelD.bits.opcode =/= ReleaseAck &&
-          channelD.bits.opcode =/= AccessAck
-        val latency = WireInit(0.U(64.W))
-        when(resolveRecord) {
-          assert(latencyRecord(channelD.bits.source).valid === true.B)
-          latencyRecord(channelD.bits.source).valid := false.B
-          latency := timer - latencyRecord(channelD.bits.source).timeStamp
-          latencySum := latencySum + timer
-          nrRecord := nrRecord + 1.U
-          // printf("timer: %x\n", latency)
-        }
-        XSPerfAccumulate(name + "_nrRecord_all", resolveRecord)
-        XSPerfAccumulate(name + "_latencySum_all", Mux(resolveRecord, latency, 0.U))
+      class RecordEntry()(implicit p: Parameters) extends Bundle {
+        val valid = Bool()
+        val timeStamp = UInt(64.W)
+        val reqType = UInt(8.W)
+      }
 
-        for (j <- 0 until MemReqSource.ReqSourceCount.id) {
-          val typeMatch = latencyRecord(channelD.bits.source).reqType === j.U
-          XSPerfAccumulate(name + s"_nrRecord_type${j}", resolveRecord && typeMatch)
-          XSPerfAccumulate(name + s"_latencySum_type${j}", Mux(resolveRecord && typeMatch, latency, 0.U))
-        }
+      // For simplicity, latency statistic works between nodes with SINGLE edge
+      require(nrEdge == 1)
+      val timer = GTimer()
+      val nrSource = math.pow(2, edgeIn.bundle.sourceBits).toInt
+      val latencyRecord = RegInit(VecInit(Seq.fill(nrSource)(0.U.asTypeOf(new RecordEntry()))))
+      val latencySum = RegInit(0.U(128.W))
+      val nrRecord = RegInit(0.U(128.W))
+
+      outer.node.in.zip(outer.node.out).zipWithIndex.foreach {
+        case (((in, edgeIn), (out, edgeOut)), i) =>
+          val channelA = in.a
+          when(channelA.fire &&
+            channelA.bits.opcode =/= Hint &&
+            channelA.bits.opcode =/= PutFullData &&
+            channelA.bits.opcode =/= PutPartialData
+          ) {
+            // Valid channel A fire, record it
+            assert(latencyRecord(channelA.bits.source).valid === false.B)
+            latencyRecord(channelA.bits.source).valid := true.B
+            latencyRecord(channelA.bits.source).timeStamp := timer
+            latencyRecord(channelA.bits.source).reqType := channelA.bits.user.lift(ReqSourceKey).getOrElse(MemReqSource.NoWhere.id.U)
+          }
+          val channelD = in.d
+          val (first, _, _, _) = edgeIn.count(channelD)
+          // Valid channel D fire, resolve it
+          val resolveRecord = channelD.fire && first &&
+            channelD.bits.opcode =/= ReleaseAck &&
+            channelD.bits.opcode =/= AccessAck
+          val latency = WireInit(0.U(64.W))
+          when(resolveRecord) {
+            assert(latencyRecord(channelD.bits.source).valid === true.B)
+            latencyRecord(channelD.bits.source).valid := false.B
+            latency := timer - latencyRecord(channelD.bits.source).timeStamp
+            latencySum := latencySum + timer
+            nrRecord := nrRecord + 1.U
+            // printf("timer: %x\n", latency)
+          }
+          XSPerfAccumulate(name + "_nrRecord_all", resolveRecord)
+          XSPerfAccumulate(name + "_latencySum_all", Mux(resolveRecord, latency, 0.U))
+
+          for (j <- 0 until MemReqSource.ReqSourceCount.id) {
+            val typeMatch = latencyRecord(channelD.bits.source).reqType === j.U
+            XSPerfAccumulate(name + s"_nrRecord_type${j}", resolveRecord && typeMatch)
+            XSPerfAccumulate(name + s"_latencySum_type${j}", Mux(resolveRecord && typeMatch, latency, 0.U))
+          }
+      }
     }
   }
 
