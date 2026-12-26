@@ -433,7 +433,7 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
       val toL2Top      = Output(Bool())
     }
     val traceCoreInterfaceBypass = new Bundle{
-      val fromBackend = Flipped(new TraceCoreInterface(hasOffset = true))
+      val fromBackend = Flipped(new TraceCoreInterface)
       val toL2Top     = new TraceCoreInterface
     }
 
@@ -1376,10 +1376,7 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     traceToL2Top.toEncoder.groups(i).bits.iaddr := RegEnable(
       traceFromBackend.toEncoder.groups(i).bits.iaddr,
       traceFromBackend.toEncoder.groups(i).valid
-    ) + (RegEnable(
-      traceFromBackend.toEncoder.groups(i).bits.ftqOffset.getOrElse(0.U),
-      traceFromBackend.toEncoder.groups(i).valid
-    ) << instOffsetBits)
+    )
   }
 
   // top-down info

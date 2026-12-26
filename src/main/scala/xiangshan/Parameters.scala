@@ -943,6 +943,7 @@ trait HasXSParameter {
   def PrivWidth              = coreParams.traceParams.PrivWidth
   def IaddrWidth             = coreParams.traceParams.IaddrWidth
   def ItypeWidth             = coreParams.traceParams.ItypeWidth
+  def TracePcOffsetWidth     = FetchBlockInstOffsetWidth + instOffsetBits + 1
   def IretireWidthEncoded    = ((2 + RenameWidth + 1) * RenameWidth / 2).U.getWidth // 2 + 3 + ... + (RenameWidth + 1)
   def IretireWidthCommited   = (RenameWidth * 2).U.getWidth
   def IretireWidthCompressed = (RenameWidth * CommitWidth * 2).U.getWidth
