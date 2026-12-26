@@ -64,16 +64,21 @@ class MissReqWoStoreData(implicit p: Parameters) extends DCacheBundle {
   val req_coh = new ClientMetadata
   val id = UInt(reqIdWidth.W)
 
-  /**
-    * isBtoT is used to mark whether the current request requires BtoT permission.
-    * If so, other requests for BtoT in the same set are blocked. Otherwise,
-    * they are not blocked.
-    */
+  // Tracks the original way reservation. Acquire permissions come from req_coh.
   val isBtoT = Bool()
   /**
     * The way isBtoT requests to occupy
     */
   val occupy_way = UInt(nWays.W)
+
+  def releaseProbedWay(sourceReq: MissReqWoStoreData, probe: ValidIO[MissQueueBlockReqBundle]): Unit = {
+    when (probe.valid && sourceReq.isBtoT &&
+      get_block_addr(sourceReq.addr) === get_block_addr(probe.bits.addr) &&
+      is_alias_match(sourceReq.vaddr, probe.bits.vaddr)) {
+      isBtoT := false.B
+      occupy_way := 0.U
+    }
+  }
 
   // For now, miss queue entry req is actually valid when req.valid && !cancel
   // * req.valid is fast to generate
@@ -412,6 +417,7 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     val main_pipe_replay = Input(Bool())
     val main_pipe_evict_BtoT_way = Input(Bool())
     val main_pipe_next_evict_way = Input(UInt(nWays.W))
+    val probe_toN = Input(Valid(new MissQueueBlockReqBundle))
 
     // for main pipe s2
     val refill_info = ValidIO(new MissQueueRefillInfo)
@@ -711,6 +717,13 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   } .elsewhen (io.main_pipe_evict_BtoT_way) {
     evict_BtoT_way := true.B
     req.occupy_way := io.main_pipe_next_evict_way
+  }
+  // The outstanding Acquire still completes even if the Probe invalidated its line.
+  when (req_valid) {
+    req.releaseProbedWay(req, io.probe_toN)
+    when (req.isBtoT || evict_BtoT_way) {
+      assert(PopCount(req.occupy_way) === 1.U, "Reserved or redirected way must be one-hot")
+    }
   }
   XSError(req_valid && req.isBtoT && io.main_pipe_evict_BtoT_way, "BtoT request will never evict a way")
 
@@ -1105,6 +1118,7 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
    */
   when(io.req.valid){
     miss_req_pipe_reg.req     := io.req.bits
+    miss_req_pipe_reg.req.releaseProbedWay(io.req.bits, io.mainpipe_info.s3_probe_toN)
   }
   // miss_req_pipe_reg.req     := io.req.bits
   miss_req_pipe_reg.alloc   := alloc && io.req.valid && !io.req.bits.cancel && !io.wbq_block_miss_req
@@ -1193,6 +1207,7 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
 
       when(miss_req_pipe_reg.reg_valid() && miss_req_pipe_reg.mshr_id === i.U) {
         e.io.miss_req_pipe_reg := miss_req_pipe_reg
+        e.io.miss_req_pipe_reg.req.releaseProbedWay(miss_req_pipe_reg.req, io.mainpipe_info.s3_probe_toN)
       }.otherwise {
         e.io.miss_req_pipe_reg       := DontCare
         e.io.miss_req_pipe_reg.merge := false.B
@@ -1200,6 +1215,7 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
       }
 
       e.io.acquire_fired_by_pipe_reg := acquire_from_pipereg.fire
+      e.io.probe_toN := io.mainpipe_info.s3_probe_toN
 
       e.io.main_pipe_resp := io.main_pipe_resp.valid && io.main_pipe_resp.bits.ack_miss_queue && io.main_pipe_resp.bits.miss_id === i.U
       e.io.main_pipe_replay := io.mainpipe_info.s2_valid && io.mainpipe_info.s2_replay_to_mq && io.mainpipe_info.s2_miss_id === i.U
