@@ -141,15 +141,31 @@ class WriteBuffer[T <: WriteReqBundle](
   }
 
   writePortValid.zipWithIndex.foreach { case (writeValid, portIdx) =>
+    // A pending write may only be collapsed into a new write to the same set
+    // when it targets the same way (a replacement, where only the newest data
+    // matters) or when it has already drained (a clean shadow). Collapsing a
+    // dirty entry for a different way would silently drop that way's update,
+    // so such writes allocate another slot instead.
+    def sameWay(entry: T): Bool =
+      (writePortBits(portIdx).writeWayIdx, entry.writeWayIdx) match {
+        case (Some(writeWay), Some(entryWay)) => writeWay === entryWay
+        case _                                => true.B
+      }
     val setIdxHitVec = entries(portIdx).zip(shadowValid(portIdx)).map { case (entry, valid) =>
       writeValid && valid && writePortBits(portIdx).setIdx === entry.setIdx
     }
+    val sameWayVec      = entries(portIdx).zip(setIdxHitVec).map { case (entry, hit) => hit && sameWay(entry) }
+    val cleanSameSetVec = setIdxHitVec.zip(dirty(portIdx)).map { case (hit, isDirty) => hit && !isDirty }
     XSError(
-      writeValid && PopCount(setIdxHitVec) > 1.U,
+      writeValid && PopCount(sameWayVec) > 1.U,
       f"WriteBuffer_$nameSuffix port${portIdx}_hitMask should be no more than 1"
     )
-    victimSameSetIdx(portIdx).valid := setIdxHitVec.reduce(_ || _)
-    victimSameSetIdx(portIdx).bits  := OHToUInt(VecInit(setIdxHitVec))
+    victimSameSetIdx(portIdx).valid := sameWayVec.reduce(_ || _) || cleanSameSetVec.reduce(_ || _)
+    victimSameSetIdx(portIdx).bits := Mux(
+      sameWayVec.reduce(_ || _),
+      PriorityEncoder(VecInit(sameWayVec)),
+      PriorityEncoder(VecInit(cleanSameSetVec))
+    )
   }
 
   // not allowed to write entries with same setIdx and tag
@@ -179,9 +195,14 @@ class WriteBuffer[T <: WriteReqBundle](
     // maintain hitMask for each write port
     val hitMask = VecInit.fill(numPorts)(VecInit.fill(numEntries)(false.B))
     for (p <- 0 until numPorts; e <- 0 until numEntries) {
+      val wayMatch = (writePortBits(portIdx).writeWayIdx, entries(p)(e).writeWayIdx) match {
+        case (Some(writeWay), Some(entryWay)) => writeWay === entryWay
+        case _                                => true.B
+      }
       hitMask(p)(e) := writeValid && shadowValid(p)(e) &&
         writePortBits(portIdx).setIdx === entries(p)(e).setIdx &&
-        writePortBits(portIdx).tag.getOrElse(0.U) === entries(p)(e).tag.getOrElse(0.U)
+        writePortBits(portIdx).tag.getOrElse(0.U) === entries(p)(e).tag.getOrElse(0.U) &&
+        wayMatch
     }
     // each write port can only hit at most one entry
     XSError(
