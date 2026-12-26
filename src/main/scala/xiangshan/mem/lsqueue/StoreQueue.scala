@@ -1497,7 +1497,10 @@ class StoreQueue(implicit p: Parameters) extends XSModule
   // misprediction recovery / exception redirect
   // invalidate sq term using robIdx
   for (i <- 0 until StoreQueueSize) {
-    needCancel(i) := allocated(i) && !committed(i) && uop(i).robIdx.needFlush(io.brqRedirect)
+    // Vector stores can delay SQ commit until after a retired store's ROB slot is reused.
+    val olderThanRobHead = isBefore(uop(i).robIdx, io.rob.pendingPtrNext)
+    needCancel(i) := allocated(i) && !committed(i) && !olderThanRobHead &&
+      uop(i).robIdx.needFlush(io.brqRedirect)
     when (needCancel(i)) {
       allocated(i) := false.B
       completed(i) := false.B
