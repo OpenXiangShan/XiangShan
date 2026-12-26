@@ -78,6 +78,7 @@ class NewIFUIO(implicit p: Parameters) extends XSBundle {
   val frontendTrigger = Flipped(new FrontendTdataDistributeIO)
   val rob_commits     = Flipped(Vec(CommitWidth, Valid(new RobCommitInfo)))
   val iTLBInter       = new TlbRequestIO
+  val itlbFlushPipe   = Output(Bool())
   val pmp             = new ICachePMPBundle
   val mmioCommitRead  = new mmioCommitRead
   val csr_fsIsOff     = Input(Bool())
@@ -848,7 +849,8 @@ class NewIFU(implicit p: Parameters) extends XSModule
 
   // Exception or flush by older branch prediction
   // Condition is from RegNext(fromFtq.redirect), 1 cycle after backend rediect
-  when(f3_ftq_flush_self || f3_ftq_flush_by_older || mmioF3Flush && !f3_need_not_flush) {
+  private val f3_mmio_flush = f3_ftq_flush_self || f3_ftq_flush_by_older || mmioF3Flush && !f3_need_not_flush
+  when(f3_mmio_flush) {
     mmio_state                    := m_idle
     mmio_exception                := ExceptionType.none
     mmio_is_RVC                   := false.B
@@ -861,7 +863,7 @@ class NewIFU(implicit p: Parameters) extends XSModule
 
   toUncache.valid      := ((mmio_state === m_sendReq) || (mmio_state === m_resendReq)) && f3_req_is_mmio
   toUncache.bits.addr  := Mux(mmio_state === m_resendReq, mmio_resend_addr, f3_paddrs(0))
-  toUncache.bits.flush := f3_ftq_flush_self || f3_ftq_flush_by_older || mmioF3Flush && !f3_need_not_flush
+  toUncache.bits.flush := f3_mmio_flush
   // if !pmp_mmio, then we're actually sending a MMIO request to main memory, it must be pbmt.nc/io
   // we need to tell L2 Cache about this to make it work correctly
   toUncache.bits.memBackTypeMM := !f3_pmp_mmio
@@ -891,6 +893,7 @@ class NewIFU(implicit p: Parameters) extends XSModule
   io.iTLBInter.req_kill := false.B
   // wait for itlb response in m_tlbResp state
   io.iTLBInter.resp.ready := (mmio_state === m_tlbResp) && f3_req_is_mmio
+  io.itlbFlushPipe        := f3_mmio_flush
 
   io.pmp.req.valid     := (mmio_state === m_sendPMP) && f3_req_is_mmio
   io.pmp.req.bits.addr := mmio_resend_addr
@@ -1074,7 +1077,11 @@ class NewIFU(implicit p: Parameters) extends XSModule
     io.toIbuffer.bits.crossPageIPFFix(0) := mmio_has_resend && ExceptionType.hasException(mmio_exception)
     io.toIbuffer.bits.illegalInstr(0)    := mmioRVCExpander.io.ill
 
-    io.toIbuffer.bits.enqEnable := f3_mmio_range.asUInt
+    // f3_req_is_mmio && f3_lastHalf.valid only occurs when a fetch block crosses cacheable-uncacheable region,
+    // which is forbidden in kungminghu-v2, and an IAF will be raised. So we shouldn't be needing this Mux here.
+    // However, FTQ states can be corrupted before redirect (either caused by the IAF or a preceding one) (#7374).
+    // So we still do a Mux() here to prevent Ibuf calculates the wrong `numFromFetch` and corrupts FTQ.
+    io.toIbuffer.bits.enqEnable := Mux(f3_lastHalf.valid, 0.U(PredictWidth.W), f3_mmio_range.asUInt)
 
     mmioFlushWb.bits.pd(0).valid  := true.B
     mmioFlushWb.bits.pd(0).isRVC  := mmio_is_RVC

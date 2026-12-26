@@ -180,9 +180,10 @@ class FrontendInlinedImp(outer: FrontendInlined) extends LazyModuleImp(outer)
   itlb.io.requestor.last <> ifu.io.iTLBInter // mmio may need re-tlb, blocked
   itlb.io.hartId := io.hartId
   itlb.io.base_connect(sfence, tlbCsr)
-  itlb.io.flushPipe.foreach(_ := icache.io.itlbFlushPipe)
-  itlb.io.redirect      := DontCare // itlb has flushpipe, don't need redirect signal
-  itlb.io.robPendingPtr := DontCare // only lsu
+  itlb.io.flushPipe.take(PortNumber).foreach(_ := icache.io.itlbFlushPipe)
+  itlb.io.flushPipe.last := ifu.io.itlbFlushPipe
+  itlb.io.redirect       := DontCare // itlb has flushpipe, don't need redirect signal
+  itlb.io.robPendingPtr  := DontCare // only lsu
 
   val itlb_ptw = Wire(new VectorTlbPtwIO(coreParams.itlbPortNum))
   itlb_ptw.connect(itlb.io.ptw)
