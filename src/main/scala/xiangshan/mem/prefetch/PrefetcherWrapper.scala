@@ -101,6 +101,7 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
     val l1_pf_to_l2 = Output(new xscache.coupledL2.PrefetchRecv())
     val l1_pf_to_l3 = Output(new xscache.coupledL2.PrefetchRecv())
     val l2_fdbk_pf_ctrl = Input(new xscache.coupledL2.L2ToL1PfCtrl)
+    val dmp_ld_data = Input(Vec(LD_TRAIN_WIDTH, new DmpLoadDataIn))
     // TODO: l2_pf degree control internally
   })
 
@@ -165,6 +166,28 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
   val modeStrideBerti = Constantin.createRecord(s"pf_modeStrideBerti$hartId", initValue = modeStrideBertiDefault)
   val strideModeEnable = modeStrideBerti =/= bothOff.U && !(modeStrideBerti === strideOffBertiOn.U && HasBerti.B)
   val bertiModeEnable = modeStrideBerti =/= bothOff.U && !(modeStrideBerti === strideOnBertiOff.U && HasStreamStride.B)
+
+  val dmpParamsOpt = prefetcherSeq.collectFirst { case d: DmpParams => d }
+  val IdxDmp = prefetcherSeq.indexWhere(_.isInstanceOf[DmpParams])
+  val dmpOpt: Option[DmpPrefetcher] = dmpParamsOpt.map(d => Module(new DmpPrefetcher(d)))
+  dmpOpt.foreach { pf =>
+    pf.io.enable := l1D_pf_enable
+    pf.io.fdbkDegree := 1.U
+    for (i <- 0 until LD_TRAIN_WIDTH) {
+      val source = io.trainSource.s3_load(i)
+      pf.io.ld_in(i).valid := source.valid && source.bits.isFirstIssue && !source.bits.isHwPrefetch
+      pf.io.ld_in(i).bits := source.bits
+      pf.io.ld_in(i).bits.pc := s3_loadPcVec(i)
+    }
+    pf.io.st_in.foreach { x => x.valid := false.B; x.bits := DontCare }
+    pf.ld_data_in := io.dmp_ld_data
+    pf.l2PfqBusy := io.pfCtrlFromTile.l2PfqBusy
+    io.tlb_req(IdxDmp) <> pf.io.tlb_req
+    pf.io.pmp_resp := io.pmp_resp(IdxDmp)
+    l1_pf_arb.io.in(IdxDmp) <> pf.io.l1_req
+    l2_pf_arb.io.in(IdxDmp) <> pf.io.l2_req
+    pf.io.l3_req.ready := false.B
+  }
 
   val smsOpt: Option[SMSPrefetcher] = if(HasSMS) Some(Module(new SMSPrefetcher())) else None
   smsOpt.foreach (pf => {

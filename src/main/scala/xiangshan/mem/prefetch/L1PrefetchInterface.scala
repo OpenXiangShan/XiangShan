@@ -36,6 +36,7 @@ trait HasL1PrefetchSourceParameter {
   def L1_HW_PREFETCH_STREAM = 3.U
   def L1_HW_PREFETCH_STORE  = 4.U
   def L1_HW_PREFETCH_BERTI = 5.U
+  def L1_HW_PREFETCH_DMP = 6.U // direction D: C-DDP pointer prefetcher
   
   // ------------------------------------------------------------------------------------------------------------------------
   // timeline: L1_HW_PREFETCH_NULL  --(pf by stream)--> L1_HW_PREFETCH_STREAM --(pf hit by load)--> L1_HW_PREFETCH_CLEAR

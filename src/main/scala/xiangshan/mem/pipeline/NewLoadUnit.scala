@@ -1351,6 +1351,7 @@ class LoadUnitS3(param: ExeUnitParams)(
     val perfMdpAddr = Output(new PerfMdpAddr)
     // ROB-head source execute-fail events
     val sourceExecuteFailRobHead = Output(LoadEntrance())
+    val dmpAtRobHead = Output(Bool())
 
     // CSR control signals
     val csrCtrl = Flipped(new CustomCSRCtrlIO)
@@ -1526,6 +1527,7 @@ class LoadUnitS3(param: ExeUnitParams)(
     */
   // Writeback to Backend(int/fp)
   val ldoutValid = pipeIn.valid && shouldWriteback && !uop.vecWen && endPipe
+  io.dmpAtRobHead := perfAtRobHead && ldoutValid
   val ldout = Wire(new MemWriteBack(param))
   ldout.toIntRf.foreach { case port =>
     port.valid := uop.rfWen && pipeIn.valid && endPipe && shouldWakeup
@@ -2038,6 +2040,7 @@ class LoadUnitIO(val param: ExeUnitParams)(implicit p: Parameters) extends XSBun
   val perfLqHeadPtr = Input(new LqPtr)
   val perfLqFull = Input(Bool())
   val perfMdpAddr = Output(new PerfMdpAddr)
+  val dmpAtRobHead = Output(Bool())
   // S2 arbitration and S3 execution status for rr bank-conflict fast replay
   val rrBankConflictFastReplay = new RRBankConflictFastReplayIO
   // Exception info
@@ -2192,6 +2195,7 @@ class NewLoadUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSMo
   io.rollback := s3.io.rollback
   io.cancel := s3.io.cancel
   s3.io.perfRobHeadPtr := io.perfRobHeadPtr
+  io.dmpAtRobHead := s3.io.dmpAtRobHead
   s3.io.perfLqHeadPtr := io.perfLqHeadPtr
   s3.io.perfLqFull := io.perfLqFull
   io.perfMdpAddr := s3.io.perfMdpAddr
