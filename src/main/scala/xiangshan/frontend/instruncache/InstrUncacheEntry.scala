@@ -92,15 +92,17 @@ class InstrUncacheEntry(edge: TLEdgeOut)(implicit p: Parameters) extends InstrUn
   // we are safe to enter wfi if we have no pending response from L2
   io.wfi.wfiSafe := state =/= State.RefillResp
 
-  private val respDataReg    = RegInit(VecInit.fill(2)(0.U(16.W))) // FIXME: 2 * rvc, how to avoid magic number?
-  private val respCorruptReg = RegInit(false.B)
-  private val respDeniedReg  = RegInit(false.B)
+  private val respDataReg           = RegInit(VecInit.fill(2)(0.U(16.W))) // FIXME: 2 * rvc, how to avoid magic number?
+  private val respCorruptReg        = RegInit(false.B)
+  private val respDeniedReg         = RegInit(false.B)
+  private val respUpperHalfFaultReg = RegInit(false.B)
 
   // send response to InstrUncache
-  io.resp.valid        := state === State.SendResp && !needFlush
-  io.resp.bits.data    := respDataReg.asUInt
-  io.resp.bits.corrupt := respCorruptReg
-  io.resp.bits.denied  := respDeniedReg
+  io.resp.valid               := state === State.SendResp && !needFlush
+  io.resp.bits.data           := respDataReg.asUInt
+  io.resp.bits.corrupt        := respCorruptReg
+  io.resp.bits.denied         := respDeniedReg
+  io.resp.bits.upperHalfFault := respUpperHalfFaultReg
   // if crossing page boundary, we need Ifu sending a frontend redirect to Ftq to re-check itlb and pmp
   // NOTE: tile-link asked that if denied=true, corrupt must be true too, so here we don't need check respDeniedReg
   io.resp.bits.needResend := crossPageBoundary && !respCorruptReg && !isRVC(respDataReg.asUInt)
@@ -153,8 +155,9 @@ class InstrUncacheEntry(edge: TLEdgeOut)(implicit p: Parameters) extends InstrUn
           respDataReg(0) := shiftedBusData(15, 0)
           respDataReg(1) := shiftedBusData(31, 16)
         }
-        respCorruptReg := io.mmioGrant.bits.corrupt
-        respDeniedReg  := io.mmioGrant.bits.denied
+        respCorruptReg        := io.mmioGrant.bits.corrupt
+        respDeniedReg         := io.mmioGrant.bits.denied
+        respUpperHalfFaultReg := resending && io.mmioGrant.bits.corrupt
       }
     }
 
