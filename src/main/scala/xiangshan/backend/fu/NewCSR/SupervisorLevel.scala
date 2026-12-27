@@ -167,6 +167,11 @@ trait SupervisorLevel { self: NewCSR with MachineLevel =>
     // CSR that is zero (whether read-only zero or set to zero), the same bit appears as read-only zero in
     // sstateen when accessed in VS-mode.
     regOut := Mux(privState.isVirtual, fromHstateen0.asUInt, fromMstateen0.asUInt) & reg.asUInt
+    when (wen && Mux(privState.isVirtual, fromHstateen0.C.asBool, fromMstateen0.C.asBool)) {
+      reg.C := wdata.C
+    }.otherwise {
+      reg.C := reg.C
+    }
   }).setAddr(CSRs.sstateen0)
 
   // sstateen[1|2|3] read-only zero
