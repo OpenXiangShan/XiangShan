@@ -1373,10 +1373,13 @@ class Ftq(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHelpe
   canCommit := commPtr =/= ifuWbPtr && !may_have_stall_from_bpu &&
     (isAfter(robCommPtr, commPtr) ||
       validInstructions.reduce(_ || _) && lastInstructionStatus === c_committed)
+
+  // A block containing only the second half of a split instruction has no instruction to retire.
+  val commitEntryEmpty = commitStateQueueReg(commPtr.value).map(_ === c_empty).reduce(_ && _)
   val canMoveCommPtr = commPtr =/= ifuWbPtr && !may_have_stall_from_bpu &&
     (isAfter(robCommPtr, commPtr) ||
       validInstructions.reduce(_ || _) && lastInstructionStatus === c_committed ||
-      firstInstructionFlushed)
+      firstInstructionFlushed || commitEntryEmpty)
 
   when(io.fromBackend.rob_commits.map(_.valid).reduce(_ | _)) {
     robCommPtr_write := ParallelPriorityMux(
