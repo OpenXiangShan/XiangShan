@@ -11,7 +11,7 @@ import xiangshan.mem.prefetch.temporal._
   * lines except the LLDT row and its PCs. Each bank has one update per cycle.
   * LLDT replacement and address-space flush take precedence over updates.
   */
-private[prefetch] class LldpTpCooperation(implicit p: Parameters) extends PrefetchModule {
+private[prefetch] class LldpTpCooperation(withPause: Boolean = false)(implicit p: Parameters) extends PrefetchModule {
   import CooperationPolicy._
   require(blockOffBits == 6)
   private val lineBits = PAddrBits - blockOffBits
@@ -21,15 +21,18 @@ private[prefetch] class LldpTpCooperation(implicit p: Parameters) extends Prefet
     val enable = Input(Bool())
     val cache = Input(new CooperationCacheEvents)
     val lldp = Flipped(new LLDPCooperation(VAddrBits, lineBits))
-    val tp = Flipped(new TPJointIO(lineBits, aliasBits, VAddrBits))
+    val tp = Flipped(new TPJointIO(lineBits, aliasBits, VAddrBits, withPause))
   })
   private val ll = io.lldp
   private val tp = io.tp
   private val active = io.enable && !io.cache.clear
+  private val pause = tp.paused.getOrElse(false.B)
+  private val sendWindow = !pause
   private val owners = Module(new CooperationOwners)
   private val events = owners.io
   private val cache = RegNext(io.cache, 0.U.asTypeOf(io.cache))
   events.active := active
+  events.pause := pause
   events.cache := Mux(RegNext(active, false.B), cache, 0.U.asTypeOf(cache))
   events.bind := ll.bind
   ll.grant := events.grant
@@ -45,6 +48,7 @@ private[prefetch] class LldpTpCooperation(implicit p: Parameters) extends Prefet
   private def inc(v: UInt): UInt = v + !v.andR
   private def inRange(line: UInt): Bool = line.zext < lineLimit
   private val q = RegEnable(tp.result.bits, tp.result.valid)
+  private val qEligible = if (withPause) RegEnable(tp.resultEligible.get, tp.result.valid) else true.B
   private val query = RegNext(tp.result.valid && active, false.B) && active && inRange(q.line)
   private val demand = query && !q.peek
   private val producers = VecInit(ll.relations.map(r => r.valid && r.bits.producerPC === q.pc))
@@ -349,9 +353,10 @@ private[prefetch] class LldpTpCooperation(implicit p: Parameters) extends Prefet
   ll.fieldReplay.bits.lane := entry.lane
   ll.fieldReplay.bits.field := entry.code
   ll.fieldReplay.bits.bytes := entry.payload
-  private val deferred = pendingLive && !entry.isField
+  private val deferred = pendingLive && !entry.isField && sendWindow
   private val retire = countPending.orR && (!ll.fieldReplay.valid || ll.fieldReplay.ready)
-  private val reserve = allowSecond || (allowed && fieldEligible)
+  private val querySend = qEligible && sendWindow
+  private val reserve = (allowSecond && querySend) || (allowed && fieldEligible)
   private val enqueue = reserve && (countPending < 4.U || retire)
   private val deferredTarget = entry.payload.asTypeOf(new TPLine(lineBits, aliasBits))
   private val directTarget = Mux(offerEdge, edgeTarget, Mux(hintEligible, hintFirst, shortcutTarget))
@@ -376,7 +381,8 @@ private[prefetch] class LldpTpCooperation(implicit p: Parameters) extends Prefet
     r.valid && r.line === line && time >= r.time && (time - r.time) < 64.U && (!actual || r.sent)
   }
   private val cooldown = RegInit(0.U(2.W))
-  private val attempt = deferred || offerEdge || (allowed && (hintEligible || shortcutEligible))
+  private val attempt = deferred ||
+    (querySend && (offerEdge || (allowed && (hintEligible || shortcutEligible))))
   private val admission = !events.tpSend.valid && (!cooldown.orR || (deferred && entry.sameHint)) &&
     inRange(candidate.line) && !seen(candidate.line, false.B)
   tp.candidate.valid := attempt && admission && events.grant.valid && !ll.bind.valid
@@ -398,6 +404,13 @@ private[prefetch] class LldpTpCooperation(implicit p: Parameters) extends Prefet
   when(!active || time.andR) { recent.foreach(_.valid := false.B) }
   when(!active) { cooldown := 0.U }
 
+  // A pause invalidates deferred hints, while independent LLDP field replays
+  // remain live. New deferred hints are admitted only inside sendWindow.
+  when(pause) {
+    for ((slot, i) <- pending.zipWithIndex) {
+      when(!slot.isField) { canceled(i) := true.B }
+    }
+  }
   for ((slot, i) <- pending.zipWithIndex) {
     when(slot.killed) { canceled(i) := true.B }
   }

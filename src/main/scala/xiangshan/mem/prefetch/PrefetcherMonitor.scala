@@ -9,7 +9,7 @@ import xiangshan._
 import xiangshan.backend.rob.Rob.RobDebugRollingIO
 import xiangshan.mem.L1PrefetchReq
 import xiangshan.mem.HasL1PrefetchSourceParameter
-import xiangshan.mem.prefetch.temporal.{TPMonitor, TPMonitorParam}
+import xiangshan.mem.prefetch.temporal.{TPMonitor, TPMonitorParam, TPResidencyEvents}
 
 class PrefetchControlBundle()(implicit p: Parameters) extends XSBundle with HasStreamPrefetchHelper {
   val dynamic_depth = UInt(DEPTH_BITS.W)
@@ -66,6 +66,7 @@ class PrefetcherMonitorBundle()(implicit p: Parameters) extends XSBundle with Ha
   val maininfo = Input(new PipePrefetchStatBundle)
   val missinfo = Input(new MissPrefetchStatBundle)
   val replinfo = Input(new ReplPrefetchStatBundle)
+  val tpResidencyEvents = Option.when(hasL1TP)(Input(new TPResidencyEvents(LoadPipelineWidth)))
 
   val clear_flag = Input(Vec(LoadPipelineWidth, Bool()))
 
@@ -103,8 +104,9 @@ class PrefetcherMonitor()(implicit p: Parameters) extends XSModule with HasStrea
   val tpCtrl = io.pf_ctrl(L1TemporalCtrl)
   tpCtrl := 0.U.asTypeOf(tpCtrl)
   if (hasL1TP) {
-    val tpMonitor = Module(new TPMonitor(new TPMonitorParam))
+    val tpMonitor = Module(new TPMonitor(new TPMonitorParam, useResidencyEvents = true))
     tpMonitor.io.info := RegNext(prefetch_info, 0.U.asTypeOf(prefetch_info))
+    tpMonitor.io.events.get := RegNext(io.tpResidencyEvents.get, 0.U.asTypeOf(io.tpResidencyEvents.get))
     tpMonitor.io.dynamic := Constantin.createRecord(
       s"TP_enableDynamicPrefetcher${p(XSCoreParamsKey).HartId}", initValue = true)
     tpCtrl.enable := tpMonitor.io.enable

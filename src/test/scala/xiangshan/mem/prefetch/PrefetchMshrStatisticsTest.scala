@@ -39,6 +39,7 @@ private class PrefetchMshrStatisticsHarness(implicit p: Parameters)
   monitor.io.loadinfo := 0.U.asTypeOf(monitor.io.loadinfo)
   monitor.io.maininfo := 0.U.asTypeOf(monitor.io.maininfo)
   monitor.io.missinfo := stats
+  monitor.io.tpResidencyEvents.foreach(events => events := 0.U.asTypeOf(events))
   monitor.io.replinfo := 0.U.asTypeOf(monitor.io.replinfo)
   monitor.io.clear_flag := 0.U.asTypeOf(monitor.io.clear_flag)
   monitor.io.debugRolling := 0.U.asTypeOf(monitor.io.debugRolling)

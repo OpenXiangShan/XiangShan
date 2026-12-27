@@ -36,7 +36,7 @@ class L1TPLoad(implicit p: Parameters) extends PrefetchBundle {
   val missAccepted = Option.when(hasL1LLDP)(Bool())
 }
 
-class L1TPPrefetcher(params: L1TPParams)(implicit p: Parameters) extends PrefetchModule {
+class L1TPPrefetcher(params: L1TPParams, withPause: Boolean = false)(implicit p: Parameters) extends PrefetchModule {
 
   private val lineBits = PAddrBits - blockOffBits
   private val aliasBits = cacheParams.aliasBitsOpt.getOrElse(1)
@@ -49,7 +49,7 @@ class L1TPPrefetcher(params: L1TPParams)(implicit p: Parameters) extends Prefetc
     val allocate = Flipped(Vec(LSQEnqWidth, Valid(new LqPtr)))
     val load = Flipped(Vec(LD_TRAIN_WIDTH, Valid(new L1TPLoad)))
     val dependenceFromLLDP = Flipped(Decoupled(new LLDPDependencePCs(VAddrBits)))
-    val joint = Option.when(hasL1Cooperation)(new TPJointIO(lineBits, aliasBits, VAddrBits))
+    val joint = Option.when(hasL1Cooperation)(new TPJointIO(lineBits, aliasBits, VAddrBits, withPause))
     val feedback = Flipped(Decoupled(new TPFeedback))
     val tlb = new TlbRequestIO(nRespDups = 2)
     val pmp = Flipped(new PMPRespBundle)
@@ -64,6 +64,7 @@ class L1TPPrefetcher(params: L1TPParams)(implicit p: Parameters) extends Prefetc
   engine.io.dependenceFromLLDP <> io.dependenceFromLLDP
   engine.io.feedbackFromL1 <> io.feedback
   engine.io.generationWrap.ready := true.B
+  private val sender = Module(new TPSender)
 
   // Clearing on LQ allocation also covers a redirect that reuses the same wrapped pointer.
   private val seen = RegInit(VecInit.fill(VirtualLoadQueueSize)(false.B))
@@ -86,14 +87,30 @@ class L1TPPrefetcher(params: L1TPParams)(implicit p: Parameters) extends Prefetc
   })
   sample.valid := oldestHeads.asUInt.orR
   sample.bits := Mux1H(oldestHeads, loadLaneQueues.map(_.io.deq.bits.load))
-  // An accepted sequence remains live until the oldest head retires. Its
-  // distance cannot exceed the total FIFO capacity, even across counter wrap.
-  when(loadLaneQueues.map(_.io.enq.fire).reduce(_ || _)) {
-    nextSampleOrder := nextSampleOrder + PopCount(loadLaneQueues.map(_.io.enq.fire))
-  }
+  // Each lane queue has an ordered stale prefix. Only the external pause
+  // boundary poisons queued entries; post-resume sender draining must not
+  // suppress newly admitted loads.
+  private val staleLoads = RegInit(VecInit.fill(LD_TRAIN_WIDTH)(
+    0.U(log2Ceil(loadQueueDepth + 1).W)))
+  private val nextLoadCount = loadLaneQueues.map(queue =>
+    queue.io.count + queue.io.enq.fire - queue.io.deq.fire)
+  private val sampleStale = Mux1H(oldestHeads, staleLoads.map(_.orR))
+  private val enqLoads = loadLaneQueues.map(_.io.enq.fire)
+  private val nextLoadOrder = nextSampleOrder + PopCount(enqLoads)
   when(flushSamples) {
     seen.foreach(_ := false.B)
     nextSampleOrder := 0.U
+    staleLoads.foreach(_ := 0.U)
+  }.otherwise {
+    when(enqLoads.reduce(_ || _)) { nextSampleOrder := nextLoadOrder }
+    for (lane <- 0 until LD_TRAIN_WIDTH) {
+      when(io.pause) {
+        staleLoads(lane) := nextLoadCount(lane)
+      }.elsewhen(loadLaneQueues(lane).io.deq.fire && staleLoads(lane).orR) {
+        staleLoads(lane) := staleLoads(lane) - 1.U
+      }
+      assert(staleLoads(lane) <= loadLaneQueues(lane).io.count)
+    }
   }
 
   for (alloc <- io.allocate) {
@@ -122,6 +139,7 @@ class L1TPPrefetcher(params: L1TPParams)(implicit p: Parameters) extends Prefetc
   engine.io.load.bits.kind := sample.bits.kind
   engine.io.load.bits.target.line := sample.bits.paddr >> blockOffBits
   engine.io.load.bits.target.alias := get_alias(sample.bits.vaddr)
+  engine.io.load.bits.stale := sampleStale
   sample.ready := engine.io.load.ready && !flushSamples
   engine.io.jointEnable := io.joint.map(_.enable).getOrElse(false.B)
   io.joint.foreach { joint =>
@@ -130,8 +148,18 @@ class L1TPPrefetcher(params: L1TPParams)(implicit p: Parameters) extends Prefetc
     demand.fieldValid := sample.bits.field.get.valid
     demand.field := sample.bits.field.get.bits
     demand.tpData := sample.bits.tpData.get
-    engine.io.peek.get <> joint.peek
+    if (withPause) {
+      engine.io.peek.get <> joint.peek
+    } else {
+      engine.io.peek.get.valid := joint.peek.valid
+      engine.io.peek.get.bits.pc := joint.peek.bits.pc
+      engine.io.peek.get.bits.line := joint.peek.bits.line
+      engine.io.peek.get.bits.resident := joint.peek.bits.resident
+      engine.io.peek.get.bits.stale := false.B
+      joint.peek.ready := engine.io.peek.get.ready
+    }
     joint.result := engine.io.result.get
+    joint.resultEligible.foreach(_ := engine.io.resultEligible)
     val stats = engine.io.roleless
     XSPerfAccumulate("tp_roleless_trials", stats.trials)
     XSPerfAccumulate("tp_roleless_protected", stats.protectedHit)
@@ -141,10 +169,10 @@ class L1TPPrefetcher(params: L1TPParams)(implicit p: Parameters) extends Prefetc
   }
 
   engine.io.flush := io.translationFlush || !io.enable
-  private val sender = Module(new TPSender)
   sender.io.flush := engine.io.flush
   sender.io.pause := io.pause
-  engine.io.pause := sender.io.paused
+  engine.io.pause := (if (withPause) io.pause else sender.io.paused)
+  io.joint.foreach(_.paused.foreach(_ := io.pause))
   sender.io.native <> engine.io.candidate
   io.joint.foreach { joint =>
     sender.io.joint.get.candidate <> joint.candidate

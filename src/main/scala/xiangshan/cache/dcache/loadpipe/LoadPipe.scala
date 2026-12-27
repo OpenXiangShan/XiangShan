@@ -37,6 +37,10 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
     val lsu = Flipped(new DCacheLoadIO)
     val dwpu = Flipped(new DwpuBaseIO(nWays = nWays, nPorts = 1))
     val mtrack = Output(new MissTrackLoadIO)
+    // A successful demand load sideband for accuracy accounting.  mtrack.s2
+    // intentionally includes bank/WPU replay observations and excludes 128-bit
+    // accesses, so it cannot be used as the residency settlement signal.
+    val tpMonitorLoad = Output(Valid(new MissTrackResident))
     val specmiss = Input(new MissTrackSpec)
     val mshr_full = Input(Bool())
     val spec_query = new DCacheSpecMissQueryIOBundle
@@ -525,6 +529,17 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   io.mtrack.s2.bits.paddr := s2_paddr
   io.mtrack.s2.bits.way := s2_real_way_en
   io.mtrack.s2.bits.hit := s2_tag_match && s2_has_permission && s2_hit_coh === s2_new_hit_coh
+  // Only a demand that actually completes the S2 lookup may settle a TP
+  // residency. Replays, kills, errors and permission/nack cases are excluded.
+  // Aligned 128-bit loads are included: the pipeline clears their low four
+  // address bits, so they remain within one cache line and can complete S2.
+  io.tpMonitorLoad.valid := s2_valid && s2_hit && !s2_nack_hit && !s2_nack_data &&
+    !io.lsu.s2_kill && !s2_tag_error && !s2_tl_error.asUInt.orR &&
+    !resp.bits.replay &&
+    s2_req.cmd === MemoryOpConstants.M_XRD && s2_req.instrtype === LOAD_SOURCE.U
+  io.tpMonitorLoad.bits.vaddr := s2_vaddr
+  io.tpMonitorLoad.bits.paddr := s2_paddr
+  io.tpMonitorLoad.bits.way := s2_real_way_en
   resp.bits.debug_robIdx := s2_req.debug_robIdx
   // debug info
   io.lsu.s2_first_hit := s2_req.isFirstIssue && s2_hit

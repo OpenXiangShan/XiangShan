@@ -73,10 +73,12 @@ private[xiangshan] class TPL1Feedback(implicit p: Parameters) extends DCacheModu
     val invalidate = Flipped(Valid(new MissTrackInvalidate))
     val storeHit = Flipped(Valid(new MissTrackResident))
     val loads = Flipped(Vec(LoadPipelineWidth, Valid(new MissTrackLoadResult)))
+    val monitorLoad = Flipped(Vec(LoadPipelineWidth, Valid(new MissTrackResident)))
     val loadMiss = Flipped(Vec(LoadPipelineWidth, Valid(UInt(mshrBits.W))))
-    val prefetchOnly = Option.when(hasL1Cooperation)(Input(Bool()))
+    val prefetchOnly = Option.when(hasL1TP)(Input(Bool()))
     val tpResident = Option.when(hasL1Cooperation)(Output(Vec(LoadPipelineWidth, Bool())))
     val feedback = Decoupled(new TPFeedback)
+    val residency = Output(new TPResidencyEvents(LoadPipelineWidth))
   })
 
   private class ResidentOwner extends Bundle {
@@ -97,6 +99,9 @@ private[xiangshan] class TPL1Feedback(implicit p: Parameters) extends DCacheModu
   private val resident = Reg(Vec(residentSlots, new ResidentOwner))
   private val pureFill = Option.when(hasL1Cooperation)(Reg(Vec(residentSlots, Bool())))
   private val residentValid = RegInit(VecInit.fill(residentSlots)(false.B))
+  // Accuracy accounting is deliberately separate from feedback settlement:
+  // cooperative fills and store-first uses must still count as residency outcomes.
+  private val monitorPending = RegInit(VecInit.fill(residentSlots)(false.B))
   private val events = scala.collection.mutable.ArrayBuffer.empty[ValidIO[TPFeedback]]
 
   private def slot(set: UInt, way: UInt): UInt = {
@@ -155,13 +160,23 @@ private[xiangshan] class TPL1Feedback(implicit p: Parameters) extends DCacheModu
   }
 
   private val hitSlots = io.loads.map(load => slot(addr_to_dcache_set(load.bits.vaddr), load.bits.way))
-  private val readHits = io.loads.zip(hitSlots).zipWithIndex.map { case ((load, index), lane) =>
+  private val residentHits = io.loads.zip(hitSlots).zipWithIndex.map { case ((load, index), lane) =>
     val owner = resident(index)
     val hit = load.valid && load.bits.hit && load.bits.way.orR && residentValid(index) &&
       owner.line === (load.bits.paddr >> blockOffBits)
     // TP provenance survives the first load and stores that clear the cache's prefetch bit.
     io.tpResident.foreach(_(lane) := hit && owner.sent && pureFill.get(index) && !io.clear)
-    hit && !owner.readSettled
+    hit
+  }
+  private val monitorSlots = io.monitorLoad.map(load =>
+    slot(addr_to_dcache_set(load.bits.vaddr), load.bits.way))
+  private val monitorHits = io.monitorLoad.zip(monitorSlots).map { case (load, index) =>
+    val owner = resident(index)
+    load.valid && load.bits.way.orR && residentValid(index) &&
+      owner.line === (load.bits.paddr >> blockOffBits)
+  }
+  private val readHits = residentHits.zip(hitSlots).map { case (hit, index) =>
+    hit && !resident(index).readSettled
   }
   private val lateHits = io.loads.zip(io.loadMiss).map { case (load, miss) =>
     val owner = inFlight(miss.bits)
@@ -183,6 +198,73 @@ private[xiangshan] class TPL1Feedback(implicit p: Parameters) extends DCacheModu
   allocLateFeedback.legacyUseful := true.B
   allocLateFeedback.adjustRecord := true.B
   allocLateFeedback.priority := 1.U
+
+  private val storeSlot = slot(addr_to_dcache_set(io.storeHit.bits.vaddr), io.storeHit.bits.way)
+  private val storeOwner = resident(storeSlot)
+  private val storeResidentHit = io.storeHit.valid && io.storeHit.bits.way.orR && residentValid(storeSlot) &&
+    storeOwner.line === (io.storeHit.bits.paddr >> blockOffBits)
+  private val readWithStore = readHits.zip(hitSlots).map { case (hit, index) =>
+    hit && index === storeSlot
+  }.reduce(_ || _)
+  private val store = storeResidentHit && !storeOwner.settled && !readWithStore
+
+  private val evictSlot = slot(io.invalidate.bits.idx, io.invalidate.bits.way)
+  private val evicted = resident(evictSlot)
+  private val readWithEvict = readHits.zip(hitSlots).map { case (hit, index) =>
+    hit && index === evictSlot
+  }.reduce(_ || _)
+  private val evict = io.invalidate.valid && io.invalidate.bits.way.orR && residentValid(evictSlot)
+
+  private val filled = inFlight(io.refill.bits)
+  private val filledSet = addr_to_dcache_set(io.install.bits.vaddr)
+  private val filledSlot = slot(filledSet, io.install.bits.way)
+  private val lateWithFill = lateHits.zip(io.loadMiss).map { case (hit, miss) =>
+    hit && miss.bits === io.refill.bits
+  }.reduce(_ || _)
+  private val fillMatches = io.refill.valid && io.install.valid && inflightValid(io.refill.bits) &&
+    filled.line === (io.install.bits.paddr >> blockOffBits) && filled.set === filledSet
+  // An install normally shares its slot with the invalidate port. Avoid
+  // retiring the same old resident twice if both ports target one slot.
+  private val fillReplaces = fillMatches && residentValid(filledSlot) &&
+    !(evict && evictSlot === filledSlot)
+  private val evictRetire = evict && monitorPending(evictSlot)
+  private val fillRetire = fillReplaces && monitorPending(filledSlot)
+  private def anyMonitorHit(slotIndex: UInt): Bool = monitorHits.zip(monitorSlots).map {
+    case (hit, index) => hit && index === slotIndex
+  }.foldLeft(false.B)(_ || _)
+  private val evictHit = evictRetire && (anyMonitorHit(evictSlot) || (storeResidentHit && storeSlot === evictSlot))
+  private val fillHit = fillRetire && (anyMonitorHit(filledSlot) || (storeResidentHit && storeSlot === filledSlot))
+  private def retiredSlot(slotIndex: UInt): Bool =
+    (evictRetire && evictSlot === slotIndex) || (fillRetire && filledSlot === slotIndex)
+
+  private val monitorEvents = Wire(new TPResidencyEvents(LoadPipelineWidth))
+  monitorEvents.events := 0.U.asTypeOf(monitorEvents.events)
+  monitorEvents.events(0).valid := evictRetire && !io.clear
+  monitorEvents.events(0).bits.unused := !evictHit
+  monitorEvents.events(1).valid := fillRetire && !io.clear
+  monitorEvents.events(1).bits.unused := !fillHit
+
+  for (lane <- 0 until LoadPipelineWidth) {
+    val index = monitorSlots(lane)
+    val earlierMonitor = (0 until lane).map { i =>
+      monitorHits(i) && monitorSlots(i) === index && monitorPending(index) && !retiredSlot(index)
+    }.foldLeft(false.B)(_ || _)
+    val monitorLoad = monitorHits(lane) && monitorPending(index) && !retiredSlot(index) && !earlierMonitor
+    monitorEvents.events(lane + 2).valid := monitorLoad && !io.clear
+    monitorEvents.events(lane + 2).bits.unused := false.B
+    when(monitorLoad) { monitorPending(index) := false.B }
+  }
+  private val storeLoadHit = monitorHits.zip(monitorSlots).map { case (hit, index) =>
+    hit && index === storeSlot
+  }.reduce(_ || _)
+  private val monitorStore = storeResidentHit && monitorPending(storeSlot) &&
+    !retiredSlot(storeSlot) && !storeLoadHit
+  monitorEvents.events(LoadPipelineWidth + 2).valid := monitorStore && !io.clear
+  monitorEvents.events(LoadPipelineWidth + 2).bits.unused := false.B
+  when(monitorStore) { monitorPending(storeSlot) := false.B }
+  when(evictRetire) { monitorPending(evictSlot) := false.B }
+  when(fillRetire) { monitorPending(filledSlot) := false.B }
+  io.residency := monitorEvents
 
   for (lane <- 0 until LoadPipelineWidth) {
     val index = hitSlots(lane)
@@ -219,14 +301,6 @@ private[xiangshan] class TPL1Feedback(implicit p: Parameters) extends DCacheModu
     XSPerfAccumulate(s"tp_demand_merge_$lane", late)
   }
 
-  private val storeSlot = slot(addr_to_dcache_set(io.storeHit.bits.vaddr), io.storeHit.bits.way)
-  private val storeOwner = resident(storeSlot)
-  private val readWithStore = readHits.zip(hitSlots).map { case (hit, index) =>
-    hit && index === storeSlot
-  }.reduce(_ || _)
-  private val store = io.storeHit.valid && io.storeHit.bits.way.orR && residentValid(storeSlot) &&
-    storeOwner.line === (io.storeHit.bits.paddr >> blockOffBits) &&
-    !storeOwner.settled && !readWithStore
   when(store) {
     storeOwner.settled := true.B
   }
@@ -235,14 +309,9 @@ private[xiangshan] class TPL1Feedback(implicit p: Parameters) extends DCacheModu
   storeFeedback.legacyTimely := true.B
   storeFeedback.adjustRecord := true.B
 
-  private val evictSlot = slot(io.invalidate.bits.idx, io.invalidate.bits.way)
-  private val evicted = resident(evictSlot)
-  private val readWithEvict = readHits.zip(hitSlots).map { case (hit, index) =>
-    hit && index === evictSlot
-  }.reduce(_ || _)
-  private val evict = io.invalidate.valid && io.invalidate.bits.way.orR && residentValid(evictSlot)
   when(evict) {
     residentValid(evictSlot) := false.B
+    monitorPending(evictSlot) := false.B
   }
   private val unused = evict && !evicted.readSettled && !readWithEvict
   private val evictFeedback = emit(unused && !evicted.settled && !(store && storeSlot === evictSlot), evicted.id)
@@ -250,18 +319,13 @@ private[xiangshan] class TPL1Feedback(implicit p: Parameters) extends DCacheModu
   evictFeedback.priority := 3.U
   XSPerfAccumulate("tp_unused", unused)
 
-  private val filled = inFlight(io.refill.bits)
-  private val filledSet = addr_to_dcache_set(io.install.bits.vaddr)
-  private val filledSlot = slot(filledSet, io.install.bits.way)
-  private val lateWithFill = lateHits.zip(io.loadMiss).map { case (hit, miss) =>
-    hit && miss.bits === io.refill.bits
-  }.reduce(_ || _)
   when(io.refill.valid) {
     inflightValid(io.refill.bits) := false.B
-    when(io.install.valid && inflightValid(io.refill.bits) &&
-      filled.line === (io.install.bits.paddr >> blockOffBits) && filled.set === filledSet) {
+    when(fillMatches) {
       residentValid(filledSlot) := true.B
       pureFill.foreach(_(filledSlot) := io.prefetchOnly.get && !filled.late && !lateWithFill)
+      val fillPrefetchOnly = io.prefetchOnly.getOrElse(true.B)
+      monitorPending(filledSlot) := fillPrefetchOnly && !filled.late && !lateWithFill
       resident(filledSlot).id := filled.id
       resident(filledSlot).line := filled.line
       resident(filledSlot).sent := filled.sent
@@ -274,6 +338,7 @@ private[xiangshan] class TPL1Feedback(implicit p: Parameters) extends DCacheModu
   when(io.clear) {
     inflightValid.foreach(_ := false.B)
     residentValid.foreach(_ := false.B)
+    monitorPending.foreach(_ := false.B)
   }
 
   private val arb = Module(new RRArbiter(new TPFeedback, events.size))

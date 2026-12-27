@@ -325,6 +325,30 @@ class FrontendBridge()(implicit p: Parameters) extends LazyModule {
   }
 }
 
+/** Detects changes in the effective data-translation context used by prefetching. */
+private[mem] class PrefetcherAddressSpaceFlush(implicit p: Parameters) extends XSModule {
+  val io = IO(new Bundle {
+    val tlbCsr = Input(new TlbCsrBundle)
+    val sfence = Input(Bool())
+    val flush = Output(Bool())
+  })
+
+  private val satpContext = Cat(io.tlbCsr.satp.mode, io.tlbCsr.satp.asid, io.tlbCsr.satp.ppn)
+  private val vsatpContext = Cat(io.tlbCsr.vsatp.mode, io.tlbCsr.vsatp.asid, io.tlbCsr.vsatp.ppn)
+  private val hgatpContext = Cat(io.tlbCsr.hgatp.mode, io.tlbCsr.hgatp.vmid, io.tlbCsr.hgatp.ppn)
+  private val context = Cat(satpContext, vsatpContext, hgatpContext,
+    io.tlbCsr.priv.dmode, io.tlbCsr.priv.virt)
+
+  // MemBlock already registers tlbCsr once. The first post-reset cycle only
+  // initializes the snapshot; there is no multi-cycle suppression window.
+  private val snapshot = RegNext(context)
+  private val snapshotValid = RegNext(true.B, false.B)
+
+  io.flush := io.sfence || io.tlbCsr.satp.changed || io.tlbCsr.vsatp.changed ||
+    io.tlbCsr.hgatp.changed || io.tlbCsr.priv.virtChanged ||
+    (snapshotValid && context =/= snapshot)
+}
+
 class MemBlockInlined()(implicit p: Parameters) extends LazyModule
   with HasXSParameter {
   override def shouldBeInlined: Boolean = true
@@ -804,9 +828,10 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   prefetcher.io.trainSource.s2_loadFireHint := newLoadUnits.map(_.io.prefetchTrainHintS2)
   prefetcher.io.trainSource.s3_load := newLoadUnits.map(_.io.prefetchTrain)
   prefetcher.io.translationFlush.foreach { flush =>
-    val mode = tlbcsr.priv.dmode
-    flush := sfence.valid || tlbcsr.satp.changed || tlbcsr.vsatp.changed ||
-      tlbcsr.hgatp.changed || tlbcsr.priv.virtChanged || mode =/= RegNext(mode)
+    val addressSpaceFlush = Module(new PrefetcherAddressSpaceFlush)
+    addressSpaceFlush.io.tlbCsr := tlbcsr
+    addressSpaceFlush.io.sfence := sfence.valid
+    flush := addressSpaceFlush.io.flush
     dcache.io.prefetchFlush.get := flush
   }
   prefetcher.io.cooperation.foreach(_ := dcache.io.cooperation.get)

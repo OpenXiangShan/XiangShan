@@ -4,7 +4,7 @@ import xiangshan.mem.prefetch.lldp.LLDPPolicy._
 import chisel3._
 import chisel3.util._
 import org.chipsalliance.cde.config.Parameters
-import utility.{MemReqSource, XSPerfAccumulate}
+import utility.{MemReqSource, XSPerfAccumulate, XSPerfHistogram}
 import xiangshan.backend.fu.PMPRespBundle
 import xiangshan.cache.mmu.{Pbmt, TlbCmd, TlbRequestIO}
 import xiangshan.mem.L1PrefetchReq
@@ -12,6 +12,7 @@ import xiangshan.mem.prefetch.{L2PrefetchReq, PrefetchModule}
 import xiangshan.mem.prefetch.temporal.L1TPLoad
 
 private[prefetch] class L1LLDPPrefetcher(implicit p: Parameters) extends PrefetchModule {
+  private val scanDegree = prefetcherSeq.collectFirst { case params: L1LLDPParams => params.scanDegree }.get
 
   val io = IO(new Bundle {
     val enable = Input(Bool())
@@ -32,7 +33,9 @@ private[prefetch] class L1LLDPPrefetcher(implicit p: Parameters) extends Prefetc
   })
 
   private val active = io.enable && !io.translationFlush
-  private val scanDegree = prefetcherSeq.collectFirst { case params: L1LLDPParams => params.scanDegree }.get
+  private val historyLineBits = 64 - blockOffBits
+  private val lldpRowBits = log2Ceil(dependenceRows)
+  private def historyLine(vaddr: UInt): UInt = vaddr(63, blockOffBits)
   private val table = Module(new LLDPTable(VAddrBits, blockOffBits,
     cooperationLineBits = if (hasL1Cooperation) PAddrBits - blockOffBits else 0, scanDegree = scanDegree))
   table.io.flush := !active
@@ -83,28 +86,59 @@ private[prefetch] class L1LLDPPrefetcher(implicit p: Parameters) extends Prefetc
   private val lookupBlock = get_block_addr(Mux(demandLookup, lookup.load.paddr, Mux(chainHit, refill.paddr, prefetch.paddr)))
   private val missForHint = !chainHit && Mux(demandLookup, lookup.load.missAccepted.get, prefetch.allocated)
 
-  private val virtualCandidateQueue = Module(new Queue(
-    chiselTypeOf(table.io.candidate.bits), candidateQueueDepth, hasFlush = true))
-  virtualCandidateQueue.io.flush.get := !active
-  // Scans use spare translation bandwidth and cannot fill the L1 candidate FIFO.
-  private val candidate = if (scanDegree > 0) {
-    val extra = Module(new Queue(chiselTypeOf(table.io.candidate.bits), candidateQueueDepth, hasFlush = true))
-    extra.io.flush.get := !active
-    val scan = table.io.candidate.bits.source === LLDPValueSource.Scan
-    virtualCandidateQueue.io.enq.valid := table.io.candidate.valid && !scan
-    virtualCandidateQueue.io.enq.bits := table.io.candidate.bits
-    extra.io.enq.valid := table.io.candidate.valid && scan
-    extra.io.enq.bits := table.io.candidate.bits
-    table.io.candidate.ready := scan || virtualCandidateQueue.io.enq.ready
-    XSPerfAccumulate("lldp_scan_candidate_drop", extra.io.enq.valid && !extra.io.enq.ready)
-    XSPerfAccumulate("lldp_scan_queued", extra.io.enq.fire)
-    val arb = Module(new Arbiter(chiselTypeOf(table.io.candidate.bits), 2))
-    arb.io.in(0) <> virtualCandidateQueue.io.deq
-    arb.io.in(1) <> extra.io.deq
-    arb.io.out
+  // Keep the original non-flow Queue timing for primaries. With Scan enabled,
+  // the same timing is reproduced by a FIFO whose stored lines form the CAM
+  // used to cancel queued Scan requests.
+  private val primaryQueueDepth = candidateQueueDepth
+  private val primaryCandidate = Wire(Decoupled(chiselTypeOf(table.io.candidate.bits)))
+  private val primaryQueueOccupancy = Wire(UInt(log2Ceil(primaryQueueDepth + 1).W))
+  private val primaryQueueLineHit: UInt => Bool = if (scanDegree > 0) {
+    val ptrBits = log2Ceil(primaryQueueDepth)
+    val entries = Reg(Vec(primaryQueueDepth, chiselTypeOf(table.io.candidate.bits)))
+    val head = RegInit(0.U(ptrBits.W))
+    val tail = RegInit(0.U(ptrBits.W))
+    val count = RegInit(0.U(log2Ceil(primaryQueueDepth + 1).W))
+    primaryCandidate.valid := count =/= 0.U
+    primaryCandidate.bits := entries(head)
+    // Match chisel3.util.Queue(flow = false): ready depends only on occupancy.
+    table.io.candidate.ready := count < primaryQueueDepth.U
+    val enqFire = table.io.candidate.valid && table.io.candidate.ready
+    val deqFire = primaryCandidate.valid && primaryCandidate.ready
+    when(!active) {
+      head := 0.U
+      tail := 0.U
+      count := 0.U
+    }.otherwise {
+      when(enqFire) {
+        entries(tail) := table.io.candidate.bits
+        tail := tail + 1.U
+      }
+      when(deqFire) {
+        head := head + 1.U
+      }
+      count := count + enqFire.asUInt - deqFire.asUInt
+    }
+    assert(count <= primaryQueueDepth.U)
+    primaryQueueOccupancy := count
+    (line: UInt) => {
+      val hits = entries.zipWithIndex.map { case (entry, index) =>
+        val distance = (index.U - head)(ptrBits - 1, 0)
+        distance < count && historyLine(entry.vaddr) === line
+      }
+      VecInit(hits).asUInt.orR
+    }
   } else {
-    virtualCandidateQueue.io.enq <> table.io.candidate
-    virtualCandidateQueue.io.deq
+    val virtualCandidateQueue = Module(new Queue(
+      chiselTypeOf(table.io.candidate.bits), primaryQueueDepth, hasFlush = true))
+    virtualCandidateQueue.io.flush.get := !active
+    virtualCandidateQueue.io.enq.valid := table.io.candidate.valid
+    virtualCandidateQueue.io.enq.bits := table.io.candidate.bits
+    table.io.candidate.ready := virtualCandidateQueue.io.enq.ready
+    primaryCandidate.valid := virtualCandidateQueue.io.deq.valid
+    primaryCandidate.bits := virtualCandidateQueue.io.deq.bits
+    virtualCandidateQueue.io.deq.ready := primaryCandidate.ready
+    primaryQueueOccupancy := virtualCandidateQueue.io.count
+    (_: UInt) => false.B
   }
 
   // One triggering demand per MSHR. The block check prevents a recycled MSHR
@@ -192,29 +226,224 @@ private[prefetch] class L1LLDPPrefetcher(implicit p: Parameters) extends Prefetc
     valid.foreach(_ := false.B)
   }
 
-  private val pending = Reg(chiselTypeOf(candidate.bits))
+  private val pending = Reg(chiselTypeOf(primaryCandidate.bits))
+  private val pausedScan = Reg(chiselTypeOf(primaryCandidate.bits))
+  private val pausedScanValid = RegInit(false.B)
+  private val pausedScanRetries = Reg(UInt(translationRetryBits.W))
   private val paddr = Reg(UInt(PAddrBits.W))
   private val retries = RegInit(0.U(translationRetryBits.W))
-  private val killed = RegInit(false.B)
+  private val pendingCancelled = RegInit(false.B)
   private val idle :: translate :: waitTLB :: waitPmp :: retry :: send :: Nil = Enum(6)
   private val state = RegInit(idle)
-  table.io.pendingBase := pending.baseOwner
-  private val staleBase = state =/= idle && table.io.staleBase
-  private val cancel = killed || !active || staleBase
+
+  private val pendingLine = historyLine(pending.vaddr)
+  private val pausedScanLine = historyLine(pausedScan.vaddr)
+  private val primaryLine = historyLine(primaryCandidate.bits.vaddr)
+  private val pendingIsScan = pending.source === LLDPValueSource.Scan
+  private val activePendingIsScan = state =/= idle && pendingIsScan
+  private val primaryInFsm = state =/= idle && !pendingIsScan
   private val inMemory = PmemRanges.map(_.cover(paddr)).reduce(_ || _)
+  private val denied = io.pmp.ld || io.pmp.mmio || !inMemory
 
-  candidate.ready := state === idle
-  when(candidate.fire && active) {
-    pending := candidate.bits
-    retries := 0.U
-    killed := false.B
-    state := translate
-  }
-  when(state =/= idle && (!active || staleBase)) {
-    killed := true.B
+  table.io.pendingBase.valid := active && Mux(state =/= idle,
+    pending.baseOwner.valid,
+    pausedScanValid && pausedScan.baseOwner.valid)
+  table.io.pendingBase.bits := Mux(state =/= idle,
+    pending.baseOwner.bits, pausedScan.baseOwner.bits)
+  private val staleBase = state =/= idle && table.io.staleBase
+  private val pausedScanStale = state === idle && pausedScanValid && table.io.staleBase
+
+  private def newPrimaryConflict(line: UInt): Bool =
+    table.io.candidate.fire && historyLine(table.io.candidate.bits.vaddr) === line
+  private def primaryQueueConflict(line: UInt): Bool =
+    primaryQueueLineHit(line) || newPrimaryConflict(line) ||
+      (primaryInFsm && pendingLine === line)
+  table.io.scanEnqueueCheck.foreach { check =>
+    check.primaryConflict := primaryQueueConflict(check.line)
   }
 
-  io.tlb.req.valid := state === translate && !cancel
+  private val scanCandidateRawValid = table.io.scanCandidate.map(_.valid).getOrElse(false.B)
+  private val scanCandidate = table.io.scanCandidate
+    .map(_.bits).getOrElse(0.U.asTypeOf(primaryCandidate.bits))
+  private val scanCandidateValid = active && scanCandidateRawValid
+  private val scanCandidateLine = historyLine(scanCandidate.vaddr)
+  private val scanCandidateOwnerValid = scanCandidateValid && scanCandidate.baseOwner.valid
+  private val scanRuleStale = WireDefault(false.B)
+  table.io.scanCheck.foreach { check =>
+    check.owner.valid := scanCandidateOwnerValid
+    check.owner.bits := scanCandidate.baseOwner.bits
+    scanRuleStale := scanCandidateOwnerValid && check.stale
+  }
+
+  // One centralized FIFO of successful primary lines. A single shared
+  // comparison bank filters the primary head first, otherwise the Scan head.
+  // Duplicates do not refresh the FIFO; Scans neither query it as an insertion
+  // nor update it.
+  private val historyTailBits = log2Ceil(recentPrimaryEntries)
+  private val historyState = if (scanDegree > 0) {
+    val lines = Reg(Vec(recentPrimaryEntries, UInt(historyLineBits.W)))
+    val valid = RegInit(0.U(recentPrimaryEntries.W))
+    val tail = RegInit(0.U(historyTailBits.W))
+    Some((lines, valid, tail))
+  } else {
+    None
+  }
+  private val historyLookupHit = WireDefault(false.B)
+  private val primaryHistoryHit = WireDefault(false.B)
+  private val scanHistoryHit = WireDefault(false.B)
+  historyState.foreach { case (lines, valid, _) =>
+    val lookupLine = Mux(primaryCandidate.valid, primaryLine, scanCandidateLine)
+    historyLookupHit := VecInit(lines.zipWithIndex.map { case (line, i) =>
+      valid(i) && line === lookupLine
+    }).asUInt.orR
+    primaryHistoryHit := primaryCandidate.valid && historyLookupHit
+    scanHistoryHit := !primaryCandidate.valid && scanCandidateValid && historyLookupHit
+  }
+
+  private val primaryWillTranslate = active && primaryCandidate.valid && !primaryHistoryHit
+  private val pendingScanConflict = activePendingIsScan && newPrimaryConflict(pendingLine)
+  private val pausedScanPrimaryConflict = pausedScanValid && newPrimaryConflict(pausedScanLine)
+  private val pausedScanInvalid = pausedScanStale || pausedScanPrimaryConflict
+  private val cancel = state =/= idle &&
+    (pendingCancelled || !active || staleBase || (pendingIsScan && pendingScanConflict))
+  private val scanPreempt = if (scanDegree > 0) {
+    active && state =/= idle && pendingIsScan &&
+      (state === translate || state === retry) &&
+      !cancel && primaryWillTranslate
+  } else {
+    false.B
+  }
+  private val primaryPmpSuccess = state === waitPmp && !pendingIsScan && !cancel && !denied
+  historyState.foreach { case (lines, valid, tail) =>
+    when(!active) {
+      valid := 0.U
+      tail := 0.U
+    }.elsewhen(primaryPmpSuccess) {
+      lines(tail) := pendingLine
+      valid := valid | UIntToOH(tail, recentPrimaryEntries)
+      tail := tail + 1.U
+    }
+  }
+
+  private val scanConflictWithPrimary = scanCandidateValid && newPrimaryConflict(scanCandidateLine)
+  private val scanFiltered = scanCandidateValid &&
+    (scanRuleStale || scanHistoryHit || scanConflictWithPrimary)
+
+  // Completed Scan translations wait here, independent of the translation FSM.
+  // The buffered entry carries its LLDT owner so a same-cycle replacement or
+  // flush suppresses an old-rule L2 handshake.
+  private val scanSendValid = RegInit(false.B)
+  private val scanSendAddr = Reg(UInt(PAddrBits.W))
+  private val scanSendLine = Reg(UInt(historyLineBits.W))
+  private val scanSendBaseOwner = Reg(Valid(new LLDPBaseOwner(lldpRowBits)))
+  private val scanSendOwnerValid = active && scanSendValid && scanSendBaseOwner.valid
+  private val scanSendStale = WireDefault(false.B)
+  table.io.scanSendCheck.foreach { check =>
+    check.owner.valid := scanSendOwnerValid
+    check.owner.bits := scanSendBaseOwner.bits
+    scanSendStale := scanSendOwnerValid && check.stale
+  }
+  private val scanSendPrimaryConflict = scanSendValid && newPrimaryConflict(scanSendLine)
+  private val scanSendConflict = scanSendValid && (!active || scanSendStale || scanSendPrimaryConflict)
+  private val l2ScanFire = scanSendValid && active && !scanSendStale &&
+    !scanSendPrimaryConflict && io.l2Request.ready
+  private val scanSendSpace = !scanSendValid || scanSendConflict || l2ScanFire
+  private val scanBufferEnq = state === waitPmp && pendingIsScan && !cancel && !denied && scanSendSpace
+
+  when(!active) {
+    scanSendValid := false.B
+  }.elsewhen(scanBufferEnq) {
+    scanSendValid := true.B
+    scanSendAddr := get_block_addr(paddr)
+    scanSendLine := pendingLine
+    scanSendBaseOwner := pending.baseOwner
+  }.elsewhen(l2ScanFire || scanSendConflict) {
+    scanSendValid := false.B
+  }
+
+  io.l2Request.valid := scanSendValid && !scanSendConflict
+  io.l2Request.bits.addr := scanSendAddr
+  io.l2Request.bits.source := MemReqSource.Prefetch2L2LLDPScan.id.U
+
+  private val response = io.tlb.resp.bits
+  private val excp = response.excp.head
+  private val badPage = excp.pf.ld || excp.af.ld || excp.gpf.ld || Pbmt.isUncache(response.pbmt.head)
+  private val tlbTerminalDrop = state === waitTLB && io.tlb.resp.fire &&
+    Mux(response.miss, retries.andR, badPage)
+
+  private val fsmDropValid = WireDefault(false.B)
+  private val fsmDropBits = WireDefault(0.U(12.W))
+  io.cooperation.foreach { _ =>
+    val tag = pending.coopOwner.get
+    fsmDropValid := tag.valid && active && !pendingCancelled &&
+      (staleBase || tlbTerminalDrop || (state === waitPmp && denied))
+    fsmDropBits := tag.bits
+    io.request.bits.coopOwner.get := tag
+  }
+  private val primaryHasCoop = primaryCandidate.bits.coopOwner.map(_.valid).getOrElse(false.B)
+  private val historyDropBlocked = fsmDropValid && primaryHasCoop
+  private val dropPrimaryHistory = active && primaryCandidate.valid && primaryHistoryHit && !historyDropBlocked
+  io.cooperation.foreach { joint =>
+    val queuedTag = primaryCandidate.bits.coopOwner.get
+    val historyDrop = dropPrimaryHistory && queuedTag.valid
+    joint.drop.valid := active && (fsmDropValid || historyDrop)
+    joint.drop.bits := Mux(fsmDropValid, fsmDropBits, queuedTag.bits)
+  }
+
+  private val canAcceptPrimary = active && state === idle && primaryCandidate.valid && !primaryHistoryHit
+  private val canResumePausedScan = active && state === idle && pausedScanValid &&
+    !pausedScanInvalid && !primaryCandidate.valid && scanSendSpace
+  private val canAcceptScan = active && state === idle && scanCandidateValid && !scanFiltered &&
+    !pausedScanValid && !primaryCandidate.valid && scanSendSpace
+  primaryCandidate.ready := dropPrimaryHistory || canAcceptPrimary
+  private val scanCandidatePop = scanFiltered || canAcceptScan
+  table.io.scanCandidate.foreach(_.ready := scanCandidatePop)
+
+  // Each terminal event has one stage and one priority. A stale rule wins over
+  // a same-line primary conflict, and an already-attributed pending Scan is
+  // not counted again by a later TLB response or PMP cycle.
+  private val scanCandidateHistoryEvent =
+    !scanRuleStale && !scanConflictWithPrimary && scanHistoryHit && scanCandidatePop
+  private val pausedScanStaleEvent =
+    active && pausedScanValid && pausedScanStale
+  private val pausedScanConflictEvent =
+    active && pausedScanValid && !pausedScanStale && pausedScanPrimaryConflict
+  private val pendingScanStaleEvent =
+    active && activePendingIsScan && !pendingCancelled && staleBase
+  private val pendingScanConflictEvent =
+    active && activePendingIsScan && !pendingCancelled && !staleBase && pendingScanConflict
+  private val scanSendStaleEvent =
+    active && scanSendValid && scanSendStale
+  private val scanSendConflictEvent =
+    active && scanSendValid && !scanSendStale && scanSendPrimaryConflict
+  private val scanTlbDropEvent =
+    active && activePendingIsScan && io.tlb.resp.fire && !cancel && tlbTerminalDrop
+  private val scanPmpDropEvent =
+    active && state === waitPmp && pendingIsScan && !cancel && denied
+  private val scanFlushPendingEvent =
+    state =/= idle && pendingIsScan && !active && !pendingCancelled
+  private val scanFlushPausedEvent = pausedScanValid && !active
+  private val scanFlushSendEvent = scanSendValid && !active
+
+  when(!active) {
+    pausedScanValid := false.B
+  }.otherwise {
+    when(pausedScanInvalid) {
+      pausedScanValid := false.B
+    }
+    when(scanPreempt) {
+      assert(!pausedScanValid)
+      pausedScanValid := true.B
+      pausedScan := pending
+      pausedScanRetries := retries
+    }
+  }
+
+  when(state =/= idle && (!active || staleBase || pendingScanConflict)) {
+    pendingCancelled := true.B
+  }
+
+  io.tlb.req.valid := state === translate && !cancel && !scanPreempt
   io.tlb.req.bits := 0.U.asTypeOf(io.tlb.req.bits)
   io.tlb.req.bits.fullva := pending.vaddr
   io.tlb.req.bits.vaddr := pending.vaddr(VAddrBits - 1, 0)
@@ -224,48 +453,82 @@ private[prefetch] class L1LLDPPrefetcher(implicit p: Parameters) extends Prefetc
   io.tlb.req.bits.isPrefetch := true.B
   io.tlb.req_kill := false.B
   io.tlb.resp.ready := true.B
-  when(state === translate) {
-    when(cancel) {
-      state := idle
-    }.elsewhen(io.tlb.req.fire) {
-      state := waitTLB
+
+  switch(state) {
+    is(idle) {
+      when(canAcceptPrimary) {
+        pending := primaryCandidate.bits
+        retries := 0.U
+        pendingCancelled := false.B
+        state := translate
+      }.elsewhen(canResumePausedScan) {
+        pending := pausedScan
+        retries := pausedScanRetries
+        pendingCancelled := false.B
+        pausedScanValid := false.B
+        state := translate
+      }.elsewhen(canAcceptScan) {
+        pending := scanCandidate
+        retries := 0.U
+        pendingCancelled := false.B
+        state := translate
+      }
+    }
+    is(translate) {
+      when(cancel) {
+        state := idle
+      }.elsewhen(scanPreempt) {
+        state := idle
+      }.elsewhen(io.tlb.req.fire) {
+        state := waitTLB
+      }
+    }
+    is(waitTLB) {
+      when(io.tlb.resp.fire) {
+        when(cancel) {
+          state := idle
+        }.elsewhen(response.miss) {
+          when(retries.andR) {
+            state := idle
+          }.otherwise {
+            retries := retries + 1.U
+            state := retry
+          }
+        }.elsewhen(badPage) {
+          state := idle
+        }.otherwise {
+          paddr := response.paddr.head
+          state := waitPmp
+        }
+      }
+    }
+    is(retry) {
+      when(cancel || scanPreempt) {
+        state := idle
+      }.otherwise {
+        state := translate
+      }
+    }
+    is(waitPmp) {
+      when(cancel || denied) {
+        state := idle
+      }.elsewhen(pendingIsScan) {
+        assert(scanSendSpace, "Scan translation completed without a reserved send slot")
+        when(scanSendSpace) {
+          state := idle
+        }
+      }.otherwise {
+        state := send
+      }
+    }
+    is(send) {
+      when(cancel || io.request.fire) {
+        state := idle
+      }
     }
   }
-  private val response = io.tlb.resp.bits
-  private val excp = response.excp.head
-  private val badPage = excp.pf.ld || excp.af.ld || excp.gpf.ld || Pbmt.isUncache(response.pbmt.head)
-  private val denied = io.pmp.ld || io.pmp.mmio || !inMemory
-  when(state === waitTLB && io.tlb.resp.fire) {
-    when(cancel) {
-      state := idle
-    }.elsewhen(response.miss) {
-      state := Mux(retries.andR, idle, retry)
-      retries := retries + 1.U
-    }.elsewhen(badPage) {
-      state := idle
-    }.otherwise {
-      paddr := response.paddr.head
-      state := waitPmp
-    }
-  }
-  when(state === retry) {
-    state := Mux(cancel, idle, translate)
-  }
-  when(state === waitPmp) {
-    state := Mux(denied || cancel, idle, send)
-  }
-  io.cooperation.foreach { joint =>
-    val tag = pending.coopOwner.get
-    val tlbDrop = state === waitTLB && io.tlb.resp.fire && Mux(response.miss, retries.andR, badPage)
-    joint.drop.valid := tag.valid && active && !killed && (staleBase || tlbDrop || (state === waitPmp && denied))
-    joint.drop.bits := tag.bits
-    io.request.bits.coopOwner.get := tag
-  }
-  private val scan = pending.source === LLDPValueSource.Scan
-  io.l2Request.valid := state === send && !cancel && scan
-  io.l2Request.bits.addr := get_block_addr(paddr)
-  io.l2Request.bits.source := MemReqSource.Prefetch2L2LLDPScan.id.U
-  io.request.valid := state === send && !cancel && !scan
+
+  io.request.valid := state === send && !cancel
   io.request.bits.paddr := get_block_addr(paddr)
   io.request.bits.vaddr := get_block_addr(pending.vaddr(VAddrBits - 1, 0))
   io.request.bits.confidence := 0.U
@@ -279,14 +542,12 @@ private[prefetch] class L1LLDPPrefetcher(implicit p: Parameters) extends Prefetc
   nextTrigger.bits.dataType := pending.dataType
   nextTrigger.bits.source := pending.source.asUInt
   nextTrigger.bits.depth := pending.source === LLDPValueSource.Chain
-  when(state === send && (io.request.fire || io.l2Request.fire || cancel)) {
-    state := idle
-  }
 
   XSPerfAccumulate("lldp_dependence", table.io.train.fire)
   XSPerfAccumulate("lldp_shadd_sample", table.io.train.fire && train.bits.descriptor.needsBase && train.bits.base.valid)
   XSPerfAccumulate("lldp_shadd_unpaired", table.io.train.fire && train.bits.descriptor.needsBase && !train.bits.base.valid)
-  XSPerfAccumulate("lldp_shadd_stale", !scan && active && !killed && staleBase)
+  XSPerfAccumulate("lldp_shadd_stale",
+    state =/= idle && !pendingIsScan && active && !pendingCancelled && staleBase)
   XSPerfAccumulate("lldp_shadd_fire", io.request.fire && pending.baseOwner.valid)
   XSPerfAccumulate("lldp_hint", table.io.hint.valid)
   XSPerfAccumulate("lldp_refill_return", refillReturnQueue.io.enq.fire)
@@ -295,16 +556,50 @@ private[prefetch] class L1LLDPPrefetcher(implicit p: Parameters) extends Prefetc
   XSPerfAccumulate("lldp_refill_drop", refillReturnQueue.io.enq.valid && !refillReturnQueue.io.enq.ready)
   XSPerfAccumulate("lldp_tlb_retry", state === waitTLB && io.tlb.resp.fire && io.tlb.resp.bits.miss)
   XSPerfAccumulate("lldp_l1_fire", io.request.fire)
+  XSPerfAccumulate("lldp_primary_history_filtered", dropPrimaryHistory)
+  XSPerfHistogram("lldp_primary_queue_occupancy", primaryQueueOccupancy, active,
+    0, primaryQueueDepth + 1, 1)
   table.io.scan.foreach { stats =>
+    XSPerfAccumulate("lldp_scan_candidate_history", scanCandidateHistoryEvent)
+    XSPerfAccumulate("lldp_scan_candidate_stale", stats.stale)
+    XSPerfAccumulate("lldp_scan_candidate_primary_cancel", stats.primaryCancel)
+    XSPerfAccumulate("lldp_scan_paused_stale", pausedScanStaleEvent)
+    XSPerfAccumulate("lldp_scan_paused_primary_cancel", pausedScanConflictEvent)
+    XSPerfAccumulate("lldp_scan_pending_stale", pendingScanStaleEvent)
+    XSPerfAccumulate("lldp_scan_pending_primary_cancel", pendingScanConflictEvent)
+    XSPerfAccumulate("lldp_scan_send_stale", scanSendStaleEvent)
+    XSPerfAccumulate("lldp_scan_send_primary_cancel", scanSendConflictEvent)
+    XSPerfAccumulate("lldp_scan_flush_pending", scanFlushPendingEvent)
+    XSPerfAccumulate("lldp_scan_flush_paused", scanFlushPausedEvent)
+    XSPerfAccumulate("lldp_scan_flush_send", scanFlushSendEvent)
     XSPerfAccumulate("lldp_scan_batches", stats.start)
     XSPerfAccumulate("lldp_scan_full", stats.full)
     XSPerfAccumulate("lldp_scan_fields", stats.field)
     XSPerfAccumulate("lldp_scan_duplicates", stats.duplicate)
-    XSPerfAccumulate("lldp_scan_stale", scan && active && !killed && staleBase)
-    XSPerfAccumulate("lldp_scan_tlb_drop", scan && state === waitTLB && io.tlb.resp.fire && !cancel &&
-      Mux(response.miss, retries.andR, badPage))
-    XSPerfAccumulate("lldp_scan_pmp_drop", scan && state === waitPmp && !cancel && denied)
+    XSPerfAccumulate("lldp_scan_blocked", stats.blocked)
+    XSPerfAccumulate("lldp_scan_stale_jobs", stats.staleJob)
+    XSPerfAccumulate("lldp_scan_stale_exit", stats.staleExit)
+    XSPerfAccumulate("lldp_scan_batch_exit", stats.batchExit)
+    XSPerfAccumulate("lldp_scan_fields_accepted", stats.acceptedFields)
+    XSPerfAccumulate("lldp_scan_blocked_primary", stats.blockedPrimary)
+    XSPerfAccumulate("lldp_scan_flush_batches", stats.flushBatches)
+    XSPerfAccumulate("lldp_scan_flush_fields", stats.flushFields)
+    XSPerfAccumulate("lldp_scan_flush_unexpanded", stats.flushUnexpanded)
+    XSPerfAccumulate("lldp_scan_flush_reserved", stats.flushReserved)
+    XSPerfAccumulate("lldp_scan_flush_queued", stats.flushQueued)
+    XSPerfAccumulate("lldp_scan_tlb_drop", scanTlbDropEvent)
+    XSPerfAccumulate("lldp_scan_pmp_drop", scanPmpDropEvent)
     XSPerfAccumulate("lldp_scan_l2_fire", io.l2Request.fire)
+    XSPerfHistogram("lldp_scan_batch_occupancy", stats.batchesOccupied, active,
+      0, scanQueueDepth + 1, 1)
+    XSPerfHistogram("lldp_scan_reserved_fields", stats.fieldsReserved, active,
+      0, candidateQueueDepth + 1, 1)
+    XSPerfHistogram("lldp_scan_stale_reserved_fields", stats.staleReserved, active,
+      0, candidateQueueDepth + 1, 1)
+    XSPerfHistogram("lldp_scan_unexpanded_fields", stats.fieldsUnexpanded, active,
+      0, scanQueueDepth * scanDegree + 1, 1)
+    XSPerfHistogram("lldp_scan_output_occupancy", stats.scansQueued, active,
+      0, candidateQueueDepth + 1, 1)
   }
   XSPerfAccumulate("lldp_lookup_contention", demandLookup && prefetchLookup)
   for ((source, name) <- Seq(

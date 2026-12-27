@@ -33,7 +33,7 @@ import xiangshan.backend.rob.Rob.RobDebugRollingIO
 import xiangshan.cache.wpu._
 import xiangshan.mem.prefetch._
 import xiangshan.mem.prefetch.lldp.{LLDPPrefetchResult, LLDPRefill}
-import xiangshan.mem.prefetch.temporal.{CooperationCacheEvents, TPFeedback, TPL1Feedback}
+import xiangshan.mem.prefetch.temporal.{CooperationCacheEvents, TPFeedback, TPL1Feedback, TPResidencyEvents}
 import xiangshan.mem.Bundles.SbufferForwardReq
 import xiangshan.mem.{AddPipelineReg, HasL1PrefetchSourceParameter, HasMemBlockParameters, LqPtr, MemorySize}
 import freechips.rocketchip.tilelink.TLMessages.GrantData
@@ -1132,6 +1132,8 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
   val accessArray = Module(new L1FlagMetaArray(readPorts = AccessArrayReadPort, writePorts = LoadPipelineWidth + 1))
   val tagArray = Module(new DuplicatedTagArray(readPorts = TagReadPort))
   val prefetcherMonitor = Module(new PrefetcherMonitor)
+  val tpResidencyEvents = Option.when(hasL1TP)(Wire(new TPResidencyEvents(LoadPipelineWidth)))
+  prefetcherMonitor.io.tpResidencyEvents.foreach(_ := tpResidencyEvents.get)
   val bloomFilter =  Module(new BloomFilter(BLOOM_FILTER_ENTRY_NUM, true))
   val counterFilter = Module(new CounterFilter)
   bankedDataArray.dump()
@@ -1644,9 +1646,11 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
 
   io.temporalFeedback.foreach { feedback =>
     val tracker = Module(new TPL1Feedback)
+    tpResidencyEvents.foreach(_ := tracker.io.residency)
     val tagWrite = mainPipe.io.tag_write
     val metaWrite = mainPipe.io.meta_write
     tracker.io.clear := io.prefetchFlush.get || mainPipe.io.error.valid || ldu.map(_.io.error.valid).reduce(_ || _)
+    tracker.io.prefetchOnly.foreach(_ := !mainPipe.io.access_flag_write.bits.flag)
     tracker.io.result := mainPipe.io.temporalResult.get
     tracker.io.refill := mainPipe.io.temporalRefill.get
     tracker.io.install := mainPipe.io.misstrack_install
@@ -1666,6 +1670,7 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
     for (lane <- 0 until LoadPipelineWidth) {
       val miss = missQueue.io.resp(lane + 1)
       tracker.io.loads(lane) := ldu(lane).io.mtrack.s2
+      tracker.io.monitorLoad(lane) := ldu(lane).io.tpMonitorLoad
       tracker.io.loadMiss(lane).valid := ldu(lane).io.miss_req.fire && !miss.allocated
       tracker.io.loadMiss(lane).bits := miss.id
       io.lsu.load(lane).resp.bits.tpResident.foreach(_ := tracker.io.tpResident.get(lane))
@@ -1681,7 +1686,6 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
       // MissQueue marks an MSHR accessed when a demand (including a store)
       // merges. Only a pure prefetch fill can carry cooperative provenance.
       val prefetchOnly = !mainPipe.io.access_flag_write.bits.flag
-      tracker.io.prefetchOnly.get := prefetchOnly
       events.install.bits.readable := tracker.io.install.valid && prefetchOnly
       events.install.bits.paddr := tracker.io.install.bits.paddr
       events.install.bits.vaddr := tracker.io.install.bits.vaddr

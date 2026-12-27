@@ -7,6 +7,7 @@ private[prefetch] class TPPeek(lineBits: Int, pcBits: Int) extends Bundle {
   val pc = UInt(pcBits.W)
   val line = UInt(lineBits.W)
   val resident = Bool()
+  val stale = Bool()
 }
 
 private[prefetch] class TPJointDemand extends Bundle {
@@ -43,11 +44,18 @@ private[prefetch] class TPJointSendIO(lineBits: Int, aliasBits: Int) extends Bun
   val drop = Vec(3, Valid(UInt(12.W)))
 }
 
-private[prefetch] class TPJointIO(lineBits: Int, aliasBits: Int, pcBits: Int)
+private[prefetch] class TPJointIO(
+  lineBits: Int,
+  aliasBits: Int,
+  pcBits: Int,
+  withPause: Boolean = false
+)
     extends TPJointSendIO(lineBits, aliasBits) {
   val enable = Input(Bool())
   val peek = Flipped(Decoupled(new TPPeek(lineBits, pcBits)))
   val result = Valid(new TPJointResult(lineBits, aliasBits, pcBits))
+  val resultEligible = Option.when(withPause)(Bool())
+  val paused = Option.when(withPause)(Bool())
 }
 
 private[prefetch] class TPRolelessStats extends Bundle {

@@ -364,7 +364,7 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
     module
   }
   val temporal = temporalParams.map { params =>
-    val module = Module(new L1TPPrefetcher(params))
+    val module = Module(new L1TPPrefetcher(params, withPause = true))
     val source = io.temporal.get
     module.io.enable := l1D_pf_enable && Constantin.createRecord(s"pf_enableL1Temporal$hartId", initValue = true)
     module.io.pause := !io.pfCtrlFromDCache(L1TemporalCtrl).enable
@@ -384,7 +384,7 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
   }
   for (dependence <- lldp; timing <- temporal) {
     io.cooperation.foreach { cache =>
-      val joint = Module(new LldpTpCooperation)
+      val joint = Module(new LldpTpCooperation(withPause = true))
       joint.io.enable := dependence.io.enable && timing.io.enable && !io.translationFlush.get
       joint.io.cache := cache
       joint.io.lldp <> dependence.io.cooperation.get

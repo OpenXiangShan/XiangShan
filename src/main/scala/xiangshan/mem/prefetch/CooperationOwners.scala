@@ -53,6 +53,7 @@ private[prefetch] class CooperationOwners(implicit p: Parameters) extends Prefet
   private val slots = 16
   val io = IO(new Bundle {
     val active = Input(Bool())
+    val pause = Input(Bool())
     val cache = Input(new CooperationCacheEvents)
     val invalidate = Flipped(Valid(UInt(6.W)))
     val kill = Flipped(Valid(UInt(3.W)))
@@ -113,14 +114,30 @@ private[prefetch] class CooperationOwners(implicit p: Parameters) extends Prefet
   private val lookups = (sends.map(s => s.valid && !s.bits.isTP && s.bits.consumer.orR) :+
     (cache.result.valid && resp.cacheHit && !resp.isTP && incoming.consumer.orR))
   private val sources = sends.map(_.bits) :+ incoming
-  private val peeks = Module(new Queue(chiselTypeOf(io.peek.bits), 4, hasFlush = true))
+  private val peekDepth = 4
+  private val peeks = Module(new Queue(chiselTypeOf(io.peek.bits), peekDepth, hasFlush = true))
+  // Peeks already queued or admitted while sending is paused are an ordered
+  // stale prefix. They still reach TPEngine for lookup/cooperation, but must
+  // not acquire post-resume send eligibility.
+  private val stalePeeks = RegInit(0.U(log2Ceil(peekDepth + 1).W))
+  private val nextPeekCount = peeks.io.count + peeks.io.enq.fire - peeks.io.deq.fire
   peeks.io.flush.get := !io.active
   peeks.io.enq.valid := io.active && lookups.reduce(_ || _)
   peeks.io.enq.bits.pc := PriorityMux(lookups, sources.map(_.consumer))
   peeks.io.enq.bits.line := PriorityMux(lookups, sources.map(_.line))
   peeks.io.enq.bits.resident := !lookups.init.reduce(_ || _)
+  peeks.io.enq.bits.stale := io.pause
   io.peek <> peeks.io.deq
   io.peek.valid := peeks.io.deq.valid && io.active
+  io.peek.bits.stale := peeks.io.deq.bits.stale || stalePeeks.orR || io.pause
+  when(!io.active) {
+    stalePeeks := 0.U
+  }.elsewhen(io.pause) {
+    stalePeeks := nextPeekCount
+  }.elsewhen(peeks.io.deq.fire && stalePeeks.orR) {
+    stalePeeks := stalePeeks - 1.U
+  }
+  assert(stalePeeks <= peeks.io.count)
 
   private class Owner extends Bundle {
     val ref = new CooperationRef

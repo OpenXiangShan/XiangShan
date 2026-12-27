@@ -54,11 +54,13 @@ private[prefetch] class TPEngine(
       val pc = UInt(virtualPCBits.W)
       val kind = UInt(kindBits.W)
       val target = new TPLine(lineBits, aliasBits)
+      val stale = Bool()
       val joint = Option.when(cooperation)(new TPJointDemand)
     }))
     val jointEnable = Input(Bool())
     val peek = Option.when(cooperation)(Flipped(Decoupled(new TPPeek(lineBits, virtualPCBits))))
     val result = Option.when(cooperation)(Valid(new TPJointResult(lineBits, aliasBits, virtualPCBits)))
+    val resultEligible = Output(Bool())
     val roleless = Output(new TPRolelessStats)
     val dependenceFromLLDP = Flipped(Decoupled(new LLDPDependencePCs(virtualPCBits)))
     val feedbackFromL1 = Flipped(Decoupled(new TPFeedback))
@@ -81,6 +83,8 @@ private[prefetch] class TPEngine(
     sameCycleMetaCommit, replacementPolicy))
   private val conf = Module(new TPConfidence(confWays))
 
+  private val maxPendingQueries = pendingQueryQueueDepth + metaReqQueueDepth + eventQueueDepth
+
   private class MetaCommand extends Bundle {
     val op = TPMetaOp()
     val record = new TPRecord(lineBits, aliasBits, hashedPCBits)
@@ -89,7 +93,8 @@ private[prefetch] class TPEngine(
     val feedbackEpoch = UInt(wrapEpochBits.W)
     val installConfidence = TPInstallConfidence()
     val lowIssue = Bool()
-    val readForShortcut = Bool()
+    val readForCooperation = Bool()
+    val stale = Bool()
   }
   private class LoadQuery extends Bundle {
     val pc = UInt(hashedPCBits.W)
@@ -98,7 +103,8 @@ private[prefetch] class TPEngine(
     val roles = UInt(roleBits.W)
     val lowIssue = Bool()
     val peek = Bool()
-    val readForShortcut = Bool()
+    val readForCooperation = Bool()
+    val stale = Bool()
   }
   private class MetaPending extends Bundle {
     val op = TPMetaOp()
@@ -106,6 +112,7 @@ private[prefetch] class TPEngine(
     val lowIssue = Bool()
     val allowReplay = Bool()
     val wrapEpoch = UInt(wrapEpochBits.W)
+    val stale = Bool()
   }
   private class Replay extends Bundle {
     val record = new TPRecord(lineBits, aliasBits, hashedPCBits)
@@ -120,8 +127,10 @@ private[prefetch] class TPEngine(
   private val pendingQueryQueue = Module(new Queue(new LoadQuery, pendingQueryQueueDepth, pipe = true))
   private val metaReqQueue = Module(new Queue(new MetaCommand, metaReqQueueDepth, pipe = true))
   private val metaReqSeqRespQueue = Module(new Queue(new MetaPending, eventQueueDepth))
+  // Keep hits draining even during backoff so every hit still touches the
+  // confidence table.  A FIFO watermark invalidates only replay eligibility.
   private val potentialPrefetchQueue = Module(new Queue(new Hit, eventQueueDepth))
-  private val qualifiedPrefetchQueue = Module(new Queue(new Replay, eventQueueDepth))
+  private val qualifiedPrefetchQueue = Module(new Queue(new Replay, eventQueueDepth, hasFlush = true))
   private val trainQueue = Module(new Queue(new TPTrainingLoad(lineBits, aliasBits), eventQueueDepth, pipe = true))
   private val feedbackQueue = Queue(io.feedbackFromL1, eventQueueDepth)
   private val recordToMetaQueue = Queue(recorder.io.recordToEngine, resultQueueDepth)
@@ -136,14 +145,32 @@ private[prefetch] class TPEngine(
   // A flush cancels sending immediately. Wait for the previously accepted
   // queries and replay queues to drain before admitting a new load.
   private val queryResponse = Wire(Bool())
-  private val maxPendingQueries = pendingQueryQueue.entries + metaReqQueue.entries + metaReqSeqRespQueue.entries
-  private val pendingQueries = RegInit(0.U(log2Ceil(maxPendingQueries + 1).W))
   private val queryAccepted = pendingQueryQueue.io.enq.fire
-  when(queryAccepted || queryResponse) {
-    pendingQueries := pendingQueries + queryAccepted - queryResponse
+  private val queryIssued = Wire(Bool())
+  private val pendingQueries = RegInit(0.U(log2Ceil(maxPendingQueries + 1).W))
+  private val unissuedQueries = RegInit(0.U(log2Ceil(maxPendingQueries + 1).W))
+  // Queries and their Meta responses are strictly ordered. Count the prefix
+  // admitted before or during the last pause; per-query stale bits carry that
+  // prefix and any stale upstream queue entries through the pipelines.
+  private val staleResponses = RegInit(0.U(log2Ceil(maxPendingQueries + 1).W))
+  private val staleIssues = RegInit(0.U(log2Ceil(maxPendingQueries + 1).W))
+  private val nextPendingQueries = pendingQueries + queryAccepted - queryResponse
+  private val nextUnissuedQueries = unissuedQueries + queryAccepted - queryIssued
+  when(io.pause) {
+    staleResponses := nextPendingQueries
+    staleIssues := nextUnissuedQueries
+  }.otherwise {
+    when(queryResponse && staleResponses.orR) { staleResponses := staleResponses - 1.U }
+    when(queryIssued && staleIssues.orR) { staleIssues := staleIssues - 1.U }
   }
+  when(queryAccepted || queryResponse) { pendingQueries := nextPendingQueries }
+  when(queryAccepted || queryIssued) { unissuedQueries := nextUnissuedQueries }
   when(queryResponse) { assert(pendingQueries.orR) }
+  when(queryIssued) { assert(unissuedQueries.orR) }
   assert(pendingQueries <= maxPendingQueries.U + 1.U)
+  assert(unissuedQueries <= maxPendingQueries.U + 1.U)
+  assert(staleResponses <= pendingQueries)
+  assert(staleIssues <= unissuedQueries)
   private val draining = RegInit(false.B)
   private val cancelReplay = io.flush || draining
   // Accuracy backoff cancels only sending. Keep accepting loads, training,
@@ -154,6 +181,7 @@ private[prefetch] class TPEngine(
     qualifiedPrefetchQueue.io.count.orR
   when(io.flush) { draining := true.B }
     .elsewhen(!drainOutstanding) { draining := false.B }
+  private val replayWindow = !io.pause && !cancelReplay
 
   // A younger lookup must see a related record produced by an earlier load,
   // including a record evicted from the other way of the same Recorder set.
@@ -245,8 +273,10 @@ private[prefetch] class TPEngine(
   queryInput.bits.roles := loadConfidence.roles
   queryInput.bits.lowIssue := !selectPeek && loadConfidence.issue < initialScore.U
   queryInput.bits.peek := selectPeek
-  queryInput.bits.readForShortcut := jointEnable && !selectPeek &&
+  queryInput.bits.readForCooperation := jointEnable && !selectPeek &&
     io.load.bits.joint.map(demand => demand.miss && demand.fieldValid).getOrElse(false.B)
+  private val peekStale = io.peek.map(_.bits.stale).getOrElse(false.B)
+  queryInput.bits.stale := io.pause || Mux(selectPeek, peekStale, io.load.bits.stale)
   assert((io.load.fire && !skipTraining) === trainInput.fire)
   assert((io.load.fire || selectPeek && queryInput.ready) === queryAccepted)
 
@@ -292,7 +322,8 @@ private[prefetch] class TPEngine(
   queryCommand.bits.record.kind := queuedQuery.bits.kind
   queryCommand.bits.record.roles := queuedQuery.bits.roles
   queryCommand.bits.lowIssue := queuedQuery.bits.lowIssue
-  queryCommand.bits.readForShortcut := queuedQuery.bits.readForShortcut
+  queryCommand.bits.readForCooperation := queuedQuery.bits.readForCooperation
+  queryCommand.bits.stale := queuedQuery.bits.stale
 
   // Count the queries already waiting when this record reaches the head.
   // This orders its own load before installation, even with Meta stalled.
@@ -335,6 +366,7 @@ private[prefetch] class TPEngine(
   // Match Meta replies in order and sample the low-score probe on issue.
   private val command = metaReqQueue.io.deq
   private val query = command.bits.op === TPMetaOp.Query
+  private val commandStale = command.bits.stale || staleIssues.orR || io.pause
   private val staleEpoch = feedbackRRPV.B &&
     command.bits.op === TPMetaOp.Feedback && command.bits.feedbackEpoch =/= wrapEpoch
   private val lowPending = RegInit(false.B)
@@ -348,14 +380,22 @@ private[prefetch] class TPEngine(
   request.bits.ref := command.bits.ref
   request.bits.priority := command.bits.priority
   request.bits.installConfidence := command.bits.installConfidence
-  private val allowReplay = !cancelSend && (!command.bits.lowIssue || issueProbe.andR)
-  request.bits.allowReplay := allowReplay || (!cancelSend && command.bits.readForShortcut)
+  // TPMeta uses allowReplay as permission to fetch the payload. Replay
+  // eligibility is tracked separately so pause never suppresses required
+  // Peek/cooperation reads, while old queries cannot resume sending.
+  private val allowReplay = query && replayWindow && !commandStale &&
+    (!command.bits.lowIssue || issueProbe.andR)
+  private val readPayload = !cancelReplay &&
+    (command.bits.op === TPMetaOp.Peek || command.bits.readForCooperation || allowReplay)
+  request.bits.allowReplay := readPayload
   metaReqSeqRespQueue.io.enq.valid := request.fire
   metaReqSeqRespQueue.io.enq.bits.op := command.bits.op
   metaReqSeqRespQueue.io.enq.bits.pc := command.bits.record.pc
   metaReqSeqRespQueue.io.enq.bits.lowIssue := command.bits.lowIssue
   metaReqSeqRespQueue.io.enq.bits.allowReplay := allowReplay
   metaReqSeqRespQueue.io.enq.bits.wrapEpoch := wrapEpoch
+  metaReqSeqRespQueue.io.enq.bits.stale := commandStale
+  queryIssued := request.fire && TPMetaOp.isRead(command.bits.op)
 
   private val pending = metaReqSeqRespQueue.io.deq
   private val reply = meta.io.responseToEngine
@@ -365,7 +405,11 @@ private[prefetch] class TPEngine(
   reply.ready := pending.valid && canFinish
   pending.ready := reply.valid && canFinish
   queryResponse := reply.fire && TPMetaOp.isRead(pending.bits.op)
-  private val nativeReplay = loadReply && reply.bits.success && pending.bits.allowReplay && !cancelSend
+  private val responseStale = pending.bits.stale || staleResponses.orR || io.pause
+  private val responseReplayEligible = replayWindow && !responseStale
+  private val nativeReplay = loadReply && reply.bits.success && pending.bits.allowReplay &&
+    responseReplayEligible
+  io.resultEligible := queryResponse && jointEnable && responseReplayEligible
   io.result.foreach { result =>
     val ctx = contexts.get
     result.valid := queryResponse && !cancelReplay && jointEnable
@@ -407,18 +451,29 @@ private[prefetch] class TPEngine(
   // Touch every hit. A replayed hit also starts the sender, which charges
   // the number of candidates accepted at its output.
   private val hit = potentialPrefetchQueue.io.deq
-  private val sendHit = hit.bits.replay && !cancelSend
+  private val staleHits = RegInit(0.U(log2Ceil(eventQueueDepth + 1).W))
+  private val nextHitCount = potentialPrefetchQueue.io.count +
+    potentialPrefetchQueue.io.enq.fire - hit.fire
+  when(io.pause || io.flush) {
+    staleHits := nextHitCount
+  }.elsewhen(hit.fire && staleHits.orR) {
+    staleHits := staleHits - 1.U
+  }
+  assert(staleHits <= potentialPrefetchQueue.io.count)
+  private val sendHit = hit.valid && hit.bits.replay && !cancelSend && !staleHits.orR
   hit.ready := !sendHit || qualifiedPrefetchQueue.io.enq.ready
   qualifiedPrefetchQueue.io.enq.valid := hit.valid && sendHit
   qualifiedPrefetchQueue.io.enq.bits := hit.bits.snapshot
+  qualifiedPrefetchQueue.io.flush.get := io.pause || io.flush
 
   private val replay = qualifiedPrefetchQueue.io.deq
   private val sent = RegInit(0.U(log2Ceil(maxRecordLength + 1).W))
   private val index = RegInit(0.U(log2Ceil(maxRecordLength).W))
   private val record = replay.bits.record
   private val target = record.targets(index)
-  private val skip = cancelSend || target.line === record.trigger
-  private val last = cancelSend || (index +& 1.U) === record.length
+  private val replayStale = cancelSend
+  private val skip = replayStale || target.line === record.trigger
+  private val last = replayStale || (index +& 1.U) === record.length
   private val advanceSender = replay.valid && (skip || io.candidate.ready)
   private val accepted = sent + io.candidate.fire
   io.candidate.valid := replay.valid && !skip
@@ -428,7 +483,10 @@ private[prefetch] class TPEngine(
   io.candidate.bits.owner.wrapEpoch := replay.bits.wrapEpoch
   io.candidate.bits.coopOwner.foreach(owner => owner := 0.U.asTypeOf(owner))
   replay.ready := last && (skip || io.candidate.ready)
-  when(advanceSender) {
+  when(io.pause || io.flush) {
+    sent := 0.U
+    index := 0.U
+  }.elsewhen(advanceSender) {
     sent := Mux(last, 0.U, accepted)
     index := Mux(last, 0.U, index + 1.U)
   }
