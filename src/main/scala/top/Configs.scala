@@ -101,7 +101,6 @@ class MinimalConfig(n: Int = 1) extends Config(
         p => p.copy(
           DecodeWidth = 8,
           RenameWidth = 8,
-          RobCommitWidth = 8,
           // FetchWidth = 4, // NOTE: make sure that FTQ SRAM width is not a prime number bigger than 256.
           VirtualLoadQueueSize = 24,
           LoadQueueRARSize = 24,

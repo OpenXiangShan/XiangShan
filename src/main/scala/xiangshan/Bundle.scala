@@ -337,14 +337,14 @@ class RobCommitInfo(implicit p: Parameters) extends RobCommitEntryBundle
 
 class RobCommitIO(implicit p: Parameters) extends XSBundle {
   val isCommit = Bool()
-  val commitValid = Vec(CommitWidth, Bool())
+  val commitValid = Vec(RobCommitWidth, Bool())
 
   val isWalk = Bool()
   // valid bits optimized for walk
-  val walkValid = Vec(CommitWidth, Bool())
+  val walkValid = Vec(RobCommitWidth, Bool())
 
-  val info = Vec(CommitWidth, new RobCommitInfo)
-  val robIdx = Vec(CommitWidth, new RobPtr)
+  val info = Vec(RobCommitWidth, new RobCommitInfo)
+  val robIdx = Vec(RobCommitWidth, new RobPtr)
 
   def hasWalkInstr: Bool = isWalk && walkValid.asUInt.orR
   def hasCommitInstr: Bool = isCommit && commitValid.asUInt.orR
