@@ -142,13 +142,13 @@ private[prefetch] class LLDPTable(
   private val sameConsumer = trainHit && trainOld.dependence.consumer === sample.dependence.consumer
   private val sameOffset = trainOld.dependence.descriptor.displacement === sample.dependence.descriptor.displacement
   private val dep = sample.dependence
-  private val old = trainOld.dependence
-  private val sameRule = sameConsumer && old.descriptor.asUInt === dep.descriptor.asUInt &&
-    old.consumerType.asUInt === dep.consumerType.asUInt
+  private val previousDep = trainOld.dependence
+  private val sameRule = sameConsumer && previousDep.descriptor.asUInt === dep.descriptor.asUInt &&
+    previousDep.consumerType.asUInt === dep.consumerType.asUInt
   private val scaled = dep.descriptor.needsBase
-  private val changedBase = scaled && dep.base.valid && old.base.valid && old.base.bits =/= dep.base.bits
+  private val changedBase = scaled && dep.base.valid && previousDep.base.valid && previousDep.base.bits =/= dep.base.bits
   private val changed = !sameRule || changedBase
-  private val newGeneration = !sameConsumer || (changed && (scaled || old.descriptor.needsBase))
+  private val newGeneration = !sameConsumer || (changed && (scaled || previousDep.descriptor.needsBase))
   private def replacing(row: UInt): Bool = dependenceTrain.fire && newGeneration && trainRow === row
 
   private def qualified(entry: Entry, conf: Confidence): Bool =
@@ -180,9 +180,9 @@ private[prefetch] class LLDPTable(
       Mux(sameOffset, increase(trainConfidence.offsetConf), trainConfidence.offsetConf - trainConfidence.offsetConf.orR))
     // A missing writeback provides no evidence either way. Still train PC roles.
     when(scaled && dep.base.valid) {
-      trainConfidence.baseConf := Mux(changed || !old.base.valid, 1.U, increase(trainConfidence.baseConf))
+      trainConfidence.baseConf := Mux(changed || !previousDep.base.valid, 1.U, increase(trainConfidence.baseConf))
     }.elsewhen(scaled && sameRule) {
-      entry.dependence.base := old.base
+      entry.dependence.base := previousDep.base
     }.otherwise {
       entry.dependence.base.valid := false.B
       trainConfidence.baseConf := 0.U

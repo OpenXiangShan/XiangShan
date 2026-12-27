@@ -46,9 +46,19 @@ class MissPrefetchStatBundle()(implicit p: Parameters) extends XSBundle with Has
   val prefetch_miss = Bool() // from missqueue, pf req allocate a new mshr
   val pf_source = UInt(L1PfSourceBits.W)
 
-  val hit_pf_in_mshr = UInt(MissReqPortCount.W) // from missqueue, demand miss match a existing pf mshr, then clear pf flag
+  val hit_pf_in_mshr = UInt(MissReqPortCount.W) // count of demand ports matching an existing prefetch
+  val hit_pf_in_mshr_valid = Vec(MissReqPortCount, Bool())
   val hit_pf_in_mshr_source = Vec(MissReqPortCount, UInt(L1PfSourceBits.W)) // from missqueue, the pf source of demand miss matched
   val load_miss = UInt(MissReqPortCount.W) // from missqueue, load demand miss allocate a new mshr
+
+  def setUsefulHits(matchesByPort: Seq[Seq[(Bool, UInt)]]): Unit = {
+    require(matchesByPort.size == MissReqPortCount)
+    for ((matches, port) <- matchesByPort.zipWithIndex) {
+      hit_pf_in_mshr_valid(port) := VecInit(matches.map(_._1)).asUInt.orR
+      hit_pf_in_mshr_source(port) := ParallelMux(matches)
+    }
+    hit_pf_in_mshr := PopCount(hit_pf_in_mshr_valid)
+  }
 }
 
 class PrefetcherMonitorBundle()(implicit p: Parameters) extends XSBundle with HasL1PrefetchSourceParameter {
@@ -132,6 +142,50 @@ class PrefetcherMonitor()(implicit p: Parameters) extends XSModule with HasStrea
   XSPerfAccumulate("mshr_count_CPU", load_miss_to_mshr)
   XSPerfAccumulate("cache_pollution", pollution)
 
+  // Keep the existing aggregate counters above unchanged. These counters use
+  // the same events, with source attribution, so one perf dump can be compared
+  // across prefetcher implementations.
+  val matrixSources = Seq(
+    ("stream", L1_HW_PREFETCH_STREAM),
+    ("stride", L1_HW_PREFETCH_STRIDE),
+    ("store", L1_HW_PREFETCH_STORE),
+    ("berti", L1_HW_PREFETCH_BERTI),
+    ("temporal", L1_HW_PREFETCH_TEMPORAL),
+    ("lldp", L1_HW_PREFETCH_LLDP)
+  )
+
+  for ((name, source) <- matrixSources) {
+    val requests = PopCount(io.loadinfo.map(t =>
+      t.total_prefetch && t.pf_source === source
+    ) :+ (io.maininfo.total_prefetch && io.maininfo.pf_source === source))
+    val lateInCache = PopCount(io.loadinfo.map(t =>
+      t.pf_late_in_cache && t.pf_source === source
+    ) :+ (io.maininfo.pf_late_in_cache && io.maininfo.pf_source === source))
+    val lateInMshr = io.missinfo.pf_late_in_mshr && io.missinfo.pf_source === source
+    val allocatedMshr = io.missinfo.prefetch_miss && io.missinfo.pf_source === source
+    val usefulInCache = PopCount(prefetch_info.loadinfo.map(t =>
+      t.hit_pf_in_cache && t.hit_source === source
+    ) :+ (io.replinfo.hit_pf_in_cache && io.replinfo.hit_pf_source_in_cache === source))
+    val usefulInMshr = PopCount((0 until MissReqPortCount).map(i =>
+      io.missinfo.hit_pf_in_mshr_valid(i) && io.missinfo.hit_pf_in_mshr_source(i) === source
+    ))
+    val unusedEviction = io.replinfo.pf_useless && io.replinfo.pf_source_useless === source
+    val nackPrefetchRaw = PopCount(io.loadinfo.map(t =>
+      t.nack_prefetch && t.pf_source === source
+    ) :+ (io.maininfo.nack_prefetch && io.maininfo.pf_source === source))
+    val droppedByNack = Mux(io.missinfo.pf_late_in_mshr, 0.U, nackPrefetchRaw)
+
+    XSPerfAccumulate(s"l1pfMatrix_${name}_requests", requests)
+    XSPerfAccumulate(s"l1pfMatrix_${name}_lateInCache", lateInCache)
+    XSPerfAccumulate(s"l1pfMatrix_${name}_lateInMshr", lateInMshr)
+    XSPerfAccumulate(s"l1pfMatrix_${name}_allocatedMshr", allocatedMshr)
+    XSPerfAccumulate(s"l1pfMatrix_${name}_usefulInCache", usefulInCache)
+    XSPerfAccumulate(s"l1pfMatrix_${name}_usefulInMshr", usefulInMshr)
+    XSPerfAccumulate(s"l1pfMatrix_${name}_unusedEviction", unusedEviction)
+    XSPerfAccumulate(s"l1pfMatrix_${name}_droppedByNack", droppedByNack)
+  }
+  // The pre-existing Bloom-filter event has no prefetch-source tag. Retain it
+  // as a cache-wide pollution proxy instead of assigning it to a source.
   // rolling by instr
   XSPerfRolling(
     "L1PrefetchAccuracyIns",
@@ -214,7 +268,10 @@ class L1PrefetchMonitor(param : PrefetcherMonitorParam)(implicit p: Parameters) 
   val hit_pf_in_cache = PopCount(io.prefetch_info.loadinfo.map(t => t.hit_pf_in_cache && param.isMyType(t.hit_source)) ++ Seq(io.prefetch_info.maininfo.hit_pf_in_cache && param.isMyType(io.prefetch_info.replinfo.hit_pf_source_in_cache)))
   val pf_useless = io.prefetch_info.replinfo.pf_useless && param.isMyType(io.prefetch_info.replinfo.pf_source_useless)
   val prefetch_miss = io.prefetch_info.missinfo.prefetch_miss && param.isMyType(io.prefetch_info.missinfo.pf_source)
-  val hit_pf_in_mshr = PopCount((0 until MissReqPortCount).map(i => io.prefetch_info.missinfo.hit_pf_in_mshr(i) && param.isMyType(io.prefetch_info.missinfo.hit_pf_in_mshr_source(i))))
+  val hit_pf_in_mshr = PopCount((0 until MissReqPortCount).map(i =>
+    io.prefetch_info.missinfo.hit_pf_in_mshr_valid(i) &&
+      param.isMyType(io.prefetch_info.missinfo.hit_pf_in_mshr_source(i))
+  ))
   val hit_pf = hit_pf_in_cache + hit_pf_in_mshr
   val pf_late = pf_late_in_cache.asUInt + pf_late_in_mshr
 
