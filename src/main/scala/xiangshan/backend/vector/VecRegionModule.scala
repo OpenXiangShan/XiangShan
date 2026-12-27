@@ -29,7 +29,6 @@ import xiangshan.backend.datapath.RdConfig.RdConfig
 import xiangshan.backend.fu.fpu.Bundles.Frm
 import xiangshan.backend.fu.vector.Bundles.Vxrm
 import xiangshan.backend.regfile.{FpRegFile, PregParams, VfRegFile}
-import xiangshan.backend.rob.RobPtr
 import xiangshan.backend.vector.VecIssueQueue.{BypassDelay, WakeUpBundle}
 import xiangshan.backend.vector.VecRegionModule._
 import xiangshan.backend.vector.fu.VecFuConfig
@@ -649,22 +648,6 @@ object VecRegionModule {
     val wen = Bool()
     val pdest = UInt(addrWidth.W)
     val data = UInt(dataWidth.W)
-  }
-
-  class RfArbiterBundle(val rdConfig: RdConfig)(implicit p: Parameters) extends XSBundle {
-    val ren = Bool()
-    val addr = UInt(PhyRegIdxWidth.W)
-    val robIdx = new RobPtr()
-  }
-
-  object RfArbiterBundle {
-    def apply(rdConfig: RdConfig)(ren: Bool, addr: UInt, robIdx: RobPtr)(implicit p: Parameters): RfArbiterBundle = {
-      val rfArbiterBundle = Wire(new RfArbiterBundle(rdConfig))
-      rfArbiterBundle.ren := ren
-      rfArbiterBundle.addr := addr
-      rfArbiterBundle.robIdx := robIdx
-      rfArbiterBundle
-    }
   }
 
   class DebugBundle(implicit p: Parameters) extends XSBundle {

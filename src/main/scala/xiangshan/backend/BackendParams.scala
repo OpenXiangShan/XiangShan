@@ -23,7 +23,7 @@ import xiangshan.backend.Bundles._
 import xiangshan.backend.datapath.DataConfig._
 import xiangshan.backend.datapath.RdConfig._
 import xiangshan.backend.datapath.WbConfig._
-import xiangshan.backend.datapath.{WakeUpConfig, WbArbiterParams}
+import xiangshan.backend.datapath.{RFReadPriority, WakeUpConfig, WbArbiterParams}
 import xiangshan.backend.exu.ExeUnitParams
 import xiangshan.backend.issue._
 import xiangshan.backend.regfile._
@@ -574,6 +574,7 @@ case class BackendParams(
   def configChecks = {
     checkReadPortContinuous
     checkWritePortContinuous
+    RFReadPriority.check(this)
     configCheck
   }
 
@@ -614,44 +615,6 @@ case class BackendParams(
       case exuParam => exuParam.wbPortConfigs.collectFirst { case x: VfWB => x }
     }.filter(_.isDefined).groupBy(_.get.port).foreach {
       case (wbPort, priorities) => assert(priorities.size <= maxPortSource, "There has " + priorities.size + " exu's " + "Vf  WBport is " + wbPort + ", but the maximum is " + maxPortSource + ".")
-    }
-
-    // check 1
-    // if some exus share the same wb port and rd ports,
-    // the exu with high priority at wb must also have high priority at rd.
-    val wbTypes = Seq(IntWB(), FpWB(), VfWB())
-    val rdTypes = Seq(IntRD(), FpRD(), VfRD())
-    for(wbType <- wbTypes){
-      for(rdType <- rdTypes){
-        println(s"[BackendParams] wbType: ${wbType}, rdType: ${rdType}")
-        allRealExuParams.map {
-          case exuParam =>
-            val wbPortConfigs = exuParam.wbPortConfigs
-            val wbConfigs = wbType match{
-              case _: IntWB => wbPortConfigs.collectFirst { case x: IntWB => x }
-              case _: FpWB  => wbPortConfigs.collectFirst { case x: FpWB => x }
-              case _: VfWB  => wbPortConfigs.collectFirst { case x: VfWB => x }
-              case _        => None
-            }
-            val rfReadPortConfigs = exuParam.rfrPortConfigs
-            val rdConfigs = rdType match{
-              case _: IntRD => rfReadPortConfigs.flatten.filter(_.isInstanceOf[IntRD])
-              case _: FpRD  => rfReadPortConfigs.flatten.filter(_.isInstanceOf[FpRD])
-              case _: VfRD  => rfReadPortConfigs.flatten.filter(_.isInstanceOf[VfRD])
-              case _        => Seq()
-            }
-            (wbConfigs, rdConfigs)
-        }.filter(_._1.isDefined)
-          .sortBy(_._1.get.priority)
-          .groupBy(_._1.get.port).map { case (wbPort, intWbRdPairs) =>
-            val rdCfgs = intWbRdPairs.map(_._2).flatten
-            println(s"[BackendParams] wb port ${wbPort} rdcfgs: ${rdCfgs}")
-            rdCfgs.groupBy(_.port).foreach { case (p, rdCfg) =>
-              //println(s"[BackendParams] rdport: ${p}, cfgs: ${rdCfg}")
-              rdCfg.zip(rdCfg.drop(1)).foreach { case (cfg0, cfg1) => assert(cfg0.priority <= cfg1.priority, s"an exu has high priority at ${wbType} wb port ${wbPort}, but has low priority at ${rdType} rd port ${p}") }
-            }
-        }
-      }
     }
   }
 }
