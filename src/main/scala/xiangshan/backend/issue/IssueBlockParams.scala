@@ -60,6 +60,8 @@ case class IssueBlockParams(
 
   def isVecMemIQ: Boolean = isVecLduIQ || isVecStuIQ
 
+  def hasStoreAddrGuard: Boolean = inMemSchd && exuBlockParams.exists(x => x.hasStoreAddrExu || x.hasVStoreFu)
+
   def needFeedBackSqIdx: Boolean = isVecMemIQ || isStAddrIQ
 
   def needFeedBackLqIdx: Boolean = isVecMemIQ

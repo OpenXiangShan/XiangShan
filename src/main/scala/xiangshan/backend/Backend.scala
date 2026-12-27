@@ -441,6 +441,7 @@ class BackendInlinedImp(override val wrapper: BackendInlined)(implicit p: Parame
   memScheduler.io.fromSchedulers.wakeupVecDelayed.foreach { wakeup => wakeup := iqWakeUpMappedBundleDelayed(wakeup.bits.exuIdx) }
   memScheduler.io.fromDataPath.og0Cancel := og0Cancel
   memScheduler.io.fromDataPath.og1Cancel := og1Cancel
+  memScheduler.io.fromDataPath.storeHeadGuard.get := dataPath.io.storeHeadGuard
   memScheduler.io.ldCancel := io.mem.ldCancel
   memScheduler.io.fromDataPath.replaceRCIdx.get := dataPath.io.toWakeupQueueRCIdx.takeRight(params.getMemExuRCWriteSize)
   memScheduler.io.vlWriteBackInfo.vlFromIntIsZero := vlFromIntIsZero
@@ -477,7 +478,7 @@ class BackendInlinedImp(override val wrapper: BackendInlined)(implicit p: Parame
   dataPath.io.hartId := io.fromTop.hartId
   dataPath.io.flush := ctrlBlock.io.toDataPath.flush
   dataPath.io.robPendingPtr := io.mem.robLsqIO.pendingPtr
-  dataPath.io.robHeadIsStore := io.mem.robLsqIO.pendingst
+  dataPath.io.robHeadIsStore := ctrlBlock.io.robio.robHeadStoreValid
 
   dataPath.io.fromIntIQ <> intScheduler.io.toDataPathAfterDelay
   dataPath.io.fromFpIQ <> fpScheduler.io.toDataPathAfterDelay

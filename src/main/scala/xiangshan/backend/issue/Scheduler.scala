@@ -15,6 +15,7 @@ import xiangshan.backend.regfile.RfWritePortWithConfig
 import xiangshan.backend.datapath.WbConfig.V0WB
 import xiangshan.backend.regfile.VlPregParams
 import xiangshan.backend.regcache.RegCacheTagTable
+import xiangshan.backend.rob.RobPtr
 import xiangshan.mem.{LsqEnqCtrl, LsqEnqIO, SqPtr, LqPtr}
 import xiangshan.mem.Bundles.MemWaitUpdateReqBundle
 
@@ -113,6 +114,7 @@ class SchedulerIO()(implicit params: SchdBlockParams, p: Parameters) extends XSB
     val og1Cancel = Input(ExuVec())
     // replace RCIdx to Wakeup Queue
     val replaceRCIdx = OptionWrapper(params.needWriteRegCache, Vec(params.numWriteRegCache, Input(UInt(RegCacheIdxWidth.W))))
+    val storeHeadGuard = OptionWrapper(params.isMemSchd, Flipped(ValidIO(new RobPtr)))
     // just be compatible to old code
     def apply(i: Int)(j: Int) = resp(i)(j)
   }
@@ -397,6 +399,10 @@ class SchedulerMemImp(override val wrapper: Scheduler)(implicit params: SchdBloc
   require(memAddrIQs.nonEmpty && stDataIQs.nonEmpty)
 
   io.toMem.get.loadFastMatch := 0.U.asTypeOf(io.toMem.get.loadFastMatch) // TODO: is still needed?
+
+  issueQueues.filter(_.params.hasStoreAddrGuard).foreach { iq =>
+    iq.io.storeHeadGuard.get := io.fromDataPath.storeHeadGuard.get
+  }
 
   private val loadWakeUp = issueQueues.filter(_.params.LdExuCnt > 0).map(_.asInstanceOf[IssueQueueMemAddrImp].io.memIO.get.loadWakeUp).flatten
   require(loadWakeUp.length == io.fromMem.get.wakeup.length)

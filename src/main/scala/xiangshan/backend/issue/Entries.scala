@@ -573,7 +573,7 @@ class EntriesIO(implicit p: Parameters, params: IssueBlockParams) extends XSBund
     val finalIssueResp = Vec(params.numDeq, Flipped(ValidIO(new EntryDeqRespBundle)))
     val resp              = Vec(params.numDeq, Flipped(ValidIO(new EntryDeqRespBundle)))
   })
-  val robIdx = OptionWrapper(params.isVecMemIQ, Output(Vec(params.numEntries, new RobPtr)))
+  val robIdx = OptionWrapper(params.isVecMemIQ || params.hasStoreAddrGuard, Output(Vec(params.numEntries, new RobPtr)))
 
   // trans
   val simpEntryDeqSelVec = OptionWrapper(params.hasCompAndSimp, Vec(params.numEnq, Input(UInt(params.numSimp.W))))

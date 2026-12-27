@@ -82,6 +82,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     val isVsetFlushPipe = Output(Bool())
     val lsq = new RobLsqIO
     val robDeqPtr = Output(new RobPtr)
+    val robHeadStoreValid = Output(Bool())
     val csr = new RobCSRIO
     val snpt = Input(new SnapshotPort)
     val robFull = Output(Bool())
@@ -866,6 +867,15 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   io.lsq.commit := RegNext(io.commits.isCommit && io.commits.commitValid(0))
   io.lsq.pendingPtr := RegNext(deqPtr)
   io.lsq.pendingPtrNext := RegNext(deqPtrVec_next.head)
+  val deqHeadEntry = robEntries(deqPtr.value)
+  val deqHeadFlushed = deqPtr.needFlush(io.redirect)
+  io.robHeadStoreValid := RegNext(
+    deqHeadEntry.valid &&
+      deqHeadEntry.commitType === CommitType.STORE &&
+      !deqHeadFlushed &&
+      !RegNext(deqHeadFlushed, false.B),
+    false.B
+  )
 
   /**
    * state changes

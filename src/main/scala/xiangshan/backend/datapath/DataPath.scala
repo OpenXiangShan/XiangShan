@@ -571,10 +571,11 @@ class DataPathImp(override val wrapper: DataPath)(implicit p: Parameters, params
   // Retries must not replenish younger stores while the ROB head waits for a store port.
   val storeHeadPrev = RegNext(io.robPendingPtr)
   val storeHeadChanged = storeHeadPrev =/= io.robPendingPtr
+  val storeHeadFlushed = storeHeadPrev.needFlush(io.flush) || io.robPendingPtr.needFlush(io.flush)
   // Bound store-head starvation regardless of the translation or replay cause.
   val storeHeadStallCycles = RegInit(0.U(12.W))
   val storeHeadOnly = RegInit(false.B)
-  when (storeHeadChanged || io.flush.valid || !io.robHeadIsStore) {
+  when (storeHeadChanged || storeHeadFlushed || !io.robHeadIsStore) {
     storeHeadStallCycles := 0.U
     storeHeadOnly := false.B
   }.otherwise {
@@ -582,6 +583,8 @@ class DataPathImp(override val wrapper: DataPath)(implicit p: Parameters, params
     when (storeHeadStallCycles.andR) { storeHeadOnly := true.B }
   }
   XSPerfAccumulate("store_head_only_cycles", storeHeadOnly)
+  io.storeHeadGuard.valid := storeHeadOnly
+  io.storeHeadGuard.bits := storeHeadPrev
 
   val s1_storeNotHead = WireInit(VecInit(Seq.fill(toFlattenExu.size)(false.B)))
   for (i <- fromIQ.indices) {
@@ -916,6 +919,7 @@ class DataPathIO()(implicit p: Parameters, params: BackendParams) extends XSBund
 
   val robPendingPtr = Input(new RobPtr)
   val robHeadIsStore = Input(Bool())
+  val storeHeadGuard = ValidIO(new RobPtr)
 
   val wbConfictRead = Input(MixedVec(params.allSchdParams.map(x => MixedVec(x.issueBlockParams.map(x => x.genWbConflictBundle())))))
 
