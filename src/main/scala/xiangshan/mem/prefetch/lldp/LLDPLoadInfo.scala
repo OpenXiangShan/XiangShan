@@ -8,7 +8,7 @@ import xiangshan.{LSUOpType, XSBundle}
 import xiangshan.backend.fu.FuType
 import xiangshan.cache.DCacheBundle
 
-case class L1LLDPParams(scanDegree: Int = 4) extends PrefetcherParams {
+case class L1LLDPParams(scanDegree: Int = 4, learnScan: Boolean = true) extends PrefetcherParams {
   require(scanDegree >= 0 && scanDegree < 64)
   override def name: String = "L1LLDP"
 }

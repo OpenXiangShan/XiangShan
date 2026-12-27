@@ -5,6 +5,7 @@ import chisel3.util._
 import org.chipsalliance.cde.config.Parameters
 import utility.XSPerfAccumulate
 import xiangshan.cache._
+import xiangshan.mem.prefetch.temporal.TPPolicy._
 
 private[xiangshan] class CooperationL1Result(implicit p: Parameters) extends DCacheBundle {
   val owner = Valid(UInt(12.W))
@@ -78,6 +79,7 @@ private[xiangshan] class TPL1Feedback(implicit p: Parameters) extends DCacheModu
     val prefetchOnly = Option.when(hasL1TP)(Input(Bool()))
     val tpResident = Option.when(hasL1Cooperation)(Output(Vec(LoadPipelineWidth, Bool())))
     val feedback = Decoupled(new TPFeedback)
+    val probe = Flipped(new TPProbeL1Ports)
     val residency = Output(new TPResidencyEvents(LoadPipelineWidth))
   })
 
@@ -103,6 +105,8 @@ private[xiangshan] class TPL1Feedback(implicit p: Parameters) extends DCacheModu
   // cooperative fills and store-first uses must still count as residency outcomes.
   private val monitorPending = RegInit(VecInit.fill(residentSlots)(false.B))
   private val events = scala.collection.mutable.ArrayBuffer.empty[ValidIO[TPFeedback]]
+  private val probeTerminalEvents =
+    scala.collection.mutable.ArrayBuffer.empty[ValidIO[TPProbeTerminal]]
 
   private def slot(set: UInt, way: UInt): UInt = {
     val idx = (set * nWays.U) + OHToUInt(way)
@@ -118,7 +122,33 @@ private[xiangshan] class TPL1Feedback(implicit p: Parameters) extends DCacheModu
     event.bits
   }
 
+  // A terminal is reported to the eligibility table before any feedback FIFO.
+  // Keep the short reference live until this exact event reaches writeback.
+  private def emitTerminal(valid: Bool, owner: TPOwner, timely: Bool): TPFeedback = {
+    val terminal = Wire(Valid(new TPProbeTerminal))
+    terminal.valid := valid && !io.clear && owner.probeRef.valid
+    terminal.bits.ref := owner.probeRef
+    terminal.bits.timely := timely
+    probeTerminalEvents += terminal
+    val feedback = emit(valid, owner)
+    feedback.probeTerminal := terminal.valid
+    feedback
+  }
+
+  private val probeReleaseEvents =
+    scala.collection.mutable.ArrayBuffer.empty[ValidIO[TPProbeRef]]
+  private def release(valid: Bool, ref: TPProbeRef): Unit = {
+    val drop = Wire(Valid(new TPProbeRef))
+    drop.valid := valid && ref.valid && !io.clear
+    drop.bits := ref
+    probeReleaseEvents += drop
+  }
+
+  private def reused(id: UInt): Bool =
+    io.alloc.map(a => a.valid && a.bits === id).reduce(_ || _) ||
+      (io.result.valid && io.result.bits.allocated && io.result.bits.mshr === id)
   for (alloc <- io.alloc) {
+    release(alloc.valid && inflightValid(alloc.bits), inFlight(alloc.bits).id.probeRef)
     when(alloc.valid) {
       inflightValid(alloc.bits) := false.B
     }
@@ -139,23 +169,37 @@ private[xiangshan] class TPL1Feedback(implicit p: Parameters) extends DCacheModu
     newOwner.readSettled := cooperative
   }
   private val duplicate = !result.cacheHit && !result.allocated && (result.merged || result.mshrDuplicate)
-  emit(io.result.valid && duplicate && !cooperative, result.owner).legacyUseful := true.B
+  release(io.result.valid && !result.allocated && !duplicate, result.owner.probeRef)
+  release(io.result.valid && result.allocated && inflightValid(result.mshr) &&
+    !io.alloc.map(a => a.valid && a.bits === result.mshr).reduce(_ || _), newOwner.id.probeRef)
+  emitTerminal(io.result.valid && duplicate && !cooperative, result.owner, false.B).legacyUseful := true.B
   XSPerfAccumulate("tp_cache_duplicate", io.result.valid && result.cacheHit)
   XSPerfAccumulate("tp_mshr_allocated", io.result.valid && result.allocated)
   XSPerfAccumulate("tp_mshr_duplicate", io.result.valid && duplicate)
   XSPerfAccumulate("tp_l1_rejected", io.result.valid && !result.cacheHit && !result.allocated && !duplicate)
 
+  for (port <- io.probe.sent) {
+    port.valid := false.B
+    port.bits := 0.U.asTypeOf(new TPProbeRef)
+  }
   for ((sent, channel) <- io.sent.zipWithIndex) {
     val id = sent.bits.mshr
     val owner = inFlight(id)
-    val matches = inflightValid(id) && owner.line === (sent.bits.paddr >> blockOffBits)
-    val bypass = hasL1Cooperation.B && io.result.valid && result.allocated && result.mshr === id &&
+    val matches = inflightValid(id) && !reused(id) && owner.line === (sent.bits.paddr >> blockOffBits)
+    val bypass = io.result.valid && result.allocated && result.mshr === id &&
       (result.paddr >> blockOffBits) === (sent.bits.paddr >> blockOffBits)
-    val first = sent.valid && (bypass || (matches && !owner.sent))
+    val earlier = io.sent.take(channel).map(s => s.valid && s.bits.mshr === id &&
+      (s.bits.paddr >> blockOffBits) === (sent.bits.paddr >> blockOffBits)).foldLeft(false.B)(_ || _)
+    val first = sent.valid && !earlier && (bypass || (matches && !owner.sent))
     when(first) {
       owner.sent := true.B
     }
-    emit(first && !Mux(bypass, cooperative, owner.readSettled), Mux(bypass, result.owner, owner.id)).sent := true.B
+    val sentOwner = Mux(bypass, result.owner, owner.id)
+    when(first) {
+      io.probe.sent(channel).valid := !io.clear && sentOwner.probeRef.valid
+      io.probe.sent(channel).bits := sentOwner.probeRef
+    }
+    emit(first && !Mux(bypass, cooperative, owner.readSettled), sentOwner).sent := true.B
     XSPerfAccumulate(s"tp_l2_sent_$channel", first)
   }
 
@@ -180,7 +224,7 @@ private[xiangshan] class TPL1Feedback(implicit p: Parameters) extends DCacheModu
   }
   private val lateHits = io.loads.zip(io.loadMiss).map { case (load, miss) =>
     val owner = inFlight(miss.bits)
-    load.valid && miss.valid && inflightValid(miss.bits) &&
+    load.valid && miss.valid && inflightValid(miss.bits) && !reused(miss.bits) &&
       owner.line === (load.bits.paddr >> blockOffBits) &&
       owner.set === addr_to_dcache_set(load.bits.vaddr) && !owner.late
   }
@@ -192,9 +236,10 @@ private[xiangshan] class TPL1Feedback(implicit p: Parameters) extends DCacheModu
   private val allocatedLate = io.result.valid && result.allocated && sameCycleLate
   when(allocatedLate) {
     newOwner.settled := true.B
+    newOwner.id.probeRef.valid := false.B
     newOwner.late := true.B
   }
-  private val allocLateFeedback = emit(allocatedLate && !cooperative, result.owner)
+  private val allocLateFeedback = emitTerminal(allocatedLate && !cooperative, result.owner, false.B)
   allocLateFeedback.legacyUseful := true.B
   allocLateFeedback.adjustRecord := true.B
   allocLateFeedback.priority := 1.U
@@ -221,7 +266,7 @@ private[xiangshan] class TPL1Feedback(implicit p: Parameters) extends DCacheModu
   private val lateWithFill = lateHits.zip(io.loadMiss).map { case (hit, miss) =>
     hit && miss.bits === io.refill.bits
   }.reduce(_ || _)
-  private val fillMatches = io.refill.valid && io.install.valid && inflightValid(io.refill.bits) &&
+  private val fillMatches = io.refill.valid && io.install.valid && !reused(io.refill.bits) && inflightValid(io.refill.bits) &&
     filled.line === (io.install.bits.paddr >> blockOffBits) && filled.set === filledSet
   // An install normally shares its slot with the invalidate port. Avoid
   // retiring the same old resident twice if both ports target one slot.
@@ -273,10 +318,11 @@ private[xiangshan] class TPL1Feedback(implicit p: Parameters) extends DCacheModu
     val read = readHits(lane) && !earlierRead
     val timely = !owner.late
     when(read) {
+      owner.id.probeRef.valid := false.B
       owner.readSettled := true.B
       owner.settled := true.B
     }
-    val feedback = emit(read, owner.id)
+    val feedback = emitTerminal(read, owner.id, owner.sent && timely)
     feedback.useful := owner.sent
     feedback.timely := owner.sent && timely
     feedback.legacyUseful := !owner.settled
@@ -291,10 +337,11 @@ private[xiangshan] class TPL1Feedback(implicit p: Parameters) extends DCacheModu
     val earlierLate = (0 until lane).map(i => lateHits(i) && io.loadMiss(i).bits === miss).foldLeft(false.B)(_ || _)
     val late = lateHits(lane) && !earlierLate
     when(late) {
+      missOwner.id.probeRef.valid := false.B
       missOwner.settled := true.B
       missOwner.late := true.B
     }
-    val lateFeedback = emit(late && !missOwner.settled, missOwner.id)
+    val lateFeedback = emitTerminal(late && !missOwner.settled, missOwner.id, false.B)
     lateFeedback.legacyUseful := true.B
     lateFeedback.adjustRecord := true.B
     lateFeedback.priority := 1.U
@@ -302,9 +349,11 @@ private[xiangshan] class TPL1Feedback(implicit p: Parameters) extends DCacheModu
   }
 
   when(store) {
+    storeOwner.id.probeRef.valid := false.B
     storeOwner.settled := true.B
   }
-  private val storeFeedback = emit(store, storeOwner.id)
+  private val storeFeedback = emitTerminal(store, storeOwner.id,
+    storeOwner.sent && !storeOwner.late)
   storeFeedback.legacyUseful := true.B
   storeFeedback.legacyTimely := true.B
   storeFeedback.adjustRecord := true.B
@@ -314,12 +363,20 @@ private[xiangshan] class TPL1Feedback(implicit p: Parameters) extends DCacheModu
     monitorPending(evictSlot) := false.B
   }
   private val unused = evict && !evicted.readSettled && !readWithEvict
-  private val evictFeedback = emit(unused && !evicted.settled && !(store && storeSlot === evictSlot), evicted.id)
+  private val evictFeedback = emitTerminal(
+    unused && !evicted.settled && !(store && storeSlot === evictSlot), evicted.id, false.B)
   evictFeedback.adjustRecord := true.B
   evictFeedback.priority := 3.U
   XSPerfAccumulate("tp_unused", unused)
 
-  when(io.refill.valid) {
+  private val readWithFill = readHits.zip(hitSlots).map { case (hit, index) =>
+    hit && index === filledSlot
+  }.reduce(_ || _)
+  release(fillReplaces && !readWithFill && !(store && storeSlot === filledSlot), resident(filledSlot).id.probeRef)
+  release(io.refill.valid && inflightValid(io.refill.bits) && !fillMatches, filled.id.probeRef)
+  private val sentWithFill = io.sent.map(s => s.valid && s.bits.mshr === io.refill.bits &&
+    (s.bits.paddr >> blockOffBits) === filled.line).reduce(_ || _)
+  when(io.refill.valid && !reused(io.refill.bits)) {
     inflightValid(io.refill.bits) := false.B
     when(fillMatches) {
       residentValid(filledSlot) := true.B
@@ -328,7 +385,8 @@ private[xiangshan] class TPL1Feedback(implicit p: Parameters) extends DCacheModu
       monitorPending(filledSlot) := fillPrefetchOnly && !filled.late && !lateWithFill
       resident(filledSlot).id := filled.id
       resident(filledSlot).line := filled.line
-      resident(filledSlot).sent := filled.sent
+      resident(filledSlot).sent := filled.sent || sentWithFill
+      when(lateWithFill) { resident(filledSlot).id.probeRef.valid := false.B }
       resident(filledSlot).readSettled := filled.readSettled
       resident(filledSlot).late := filled.late || lateWithFill
       resident(filledSlot).settled := filled.settled || lateWithFill
@@ -348,8 +406,32 @@ private[xiangshan] class TPL1Feedback(implicit p: Parameters) extends DCacheModu
     l1FeedbackQueue.io.enq.valid := event.valid
     l1FeedbackQueue.io.enq.bits := event.bits
     output <> l1FeedbackQueue.io.deq
+    release(event.valid && !l1FeedbackQueue.io.enq.ready && event.bits.probeTerminal,
+      event.bits.owner.probeRef)
     XSPerfAccumulate(s"tp_feedback_queue_full_$index", event.valid && !l1FeedbackQueue.io.enq.ready)
   }
   io.feedback <> arb.io.out
   io.feedback.valid := arb.io.out.valid && !io.clear
+
+  require(probeTerminalEvents.size <= probeTerminalPorts,
+    s"TPL1Feedback emitted ${probeTerminalEvents.size} terminal ports")
+  require(probeReleaseEvents.size <= probeFeedbackReleasePorts,
+    s"TPL1Feedback emitted ${probeReleaseEvents.size} release ports")
+  for (port <- 0 until probeTerminalPorts) {
+    if (port < probeTerminalEvents.size) {
+      io.probe.terminal(port) := probeTerminalEvents(port)
+    } else {
+      io.probe.terminal(port).valid := false.B
+      io.probe.terminal(port).bits := 0.U.asTypeOf(new TPProbeTerminal)
+    }
+  }
+  for (port <- 0 until probeFeedbackReleasePorts) {
+    if (port < probeReleaseEvents.size) {
+      io.probe.release(port) := probeReleaseEvents(port)
+    } else {
+      io.probe.release(port).valid := false.B
+      io.probe.release(port).bits := 0.U.asTypeOf(new TPProbeRef)
+    }
+  }
+  io.probe.clear := io.clear
 }

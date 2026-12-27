@@ -839,6 +839,8 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     temporal.redirect := redirect
     temporal.load := newLoadUnits.map(_.io.temporalLoad.get)
     temporal.feedback <> dcache.io.temporalFeedback.get
+    temporal.probe <> dcache.io.temporalProbe.get
+    dcache.io.temporalDisable.get := temporal.trackerDisable
     for (i <- temporal.allocate.indices) {
       val enq = io.ooo_to_mem.enqLsq
       temporal.allocate(i).valid := enq.req(i).valid && enq.needAlloc(i)(0) &&

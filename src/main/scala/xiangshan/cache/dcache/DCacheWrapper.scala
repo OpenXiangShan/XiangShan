@@ -33,7 +33,7 @@ import xiangshan.backend.rob.Rob.RobDebugRollingIO
 import xiangshan.cache.wpu._
 import xiangshan.mem.prefetch._
 import xiangshan.mem.prefetch.lldp.{LLDPPrefetchResult, LLDPRefill}
-import xiangshan.mem.prefetch.temporal.{CooperationCacheEvents, TPFeedback, TPL1Feedback, TPResidencyEvents}
+import xiangshan.mem.prefetch.temporal.{CooperationCacheEvents, TPFeedback, TPL1Feedback, TPProbeL1Ports, TPResidencyEvents}
 import xiangshan.mem.Bundles.SbufferForwardReq
 import xiangshan.mem.{AddPipelineReg, HasL1PrefetchSourceParameter, HasMemBlockParameters, LqPtr, MemorySize}
 import freechips.rocketchip.tilelink.TLMessages.GrantData
@@ -888,6 +888,8 @@ class DCacheIO(implicit p: Parameters) extends DCacheBundle {
   val prefetchForLLDP = Option.when(hasL1LLDP)(Valid(new LLDPPrefetchResult))
   val prefetchFlush = Option.when(hasL1TP || hasL1LLDP)(Input(Bool()))
   val temporalFeedback = Option.when(hasL1TP)(Decoupled(new TPFeedback))
+  val temporalProbe = Option.when(hasL1TP)(Flipped(new TPProbeL1Ports))
+  val temporalDisable = Option.when(hasL1TP)(Input(Bool()))
   val cooperation = Option.when(hasL1Cooperation)(Output(new CooperationCacheEvents))
 }
 
@@ -1649,7 +1651,9 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
     tpResidencyEvents.foreach(_ := tracker.io.residency)
     val tagWrite = mainPipe.io.tag_write
     val metaWrite = mainPipe.io.meta_write
-    tracker.io.clear := io.prefetchFlush.get || mainPipe.io.error.valid || ldu.map(_.io.error.valid).reduce(_ || _)
+    tracker.io.clear := io.prefetchFlush.get || io.temporalDisable.get ||
+      mainPipe.io.error.valid || ldu.map(_.io.error.valid).reduce(_ || _)
+    mainPipe.io.temporalClear.get := tracker.io.clear
     tracker.io.prefetchOnly.foreach(_ := !mainPipe.io.access_flag_write.bits.flag)
     tracker.io.result := mainPipe.io.temporalResult.get
     tracker.io.refill := mainPipe.io.temporalRefill.get
@@ -1658,6 +1662,7 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
     tracker.io.invalidate.valid := tagWrite.fire || (metaWrite.fire && !metaWrite.bits.meta.coh.isValid())
     tracker.io.invalidate.bits.idx := metaWrite.bits.idx
     tracker.io.invalidate.bits.way := metaWrite.bits.way_en
+    io.temporalProbe.get <> tracker.io.probe
     for ((alloc, miss) <- tracker.io.alloc.zip(missQueue.io.resp)) {
       alloc.valid := miss.allocated
       alloc.bits := miss.id

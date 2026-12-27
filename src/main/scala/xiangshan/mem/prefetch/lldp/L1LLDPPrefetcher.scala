@@ -11,10 +11,18 @@ import xiangshan.mem.L1PrefetchReq
 import xiangshan.mem.prefetch.{L2PrefetchReq, PrefetchModule}
 import xiangshan.mem.prefetch.temporal.L1TPLoad
 
-private[prefetch] class L1LLDPPrefetcher(implicit p: Parameters) extends PrefetchModule {
-  private val scanDegree = prefetcherSeq.collectFirst { case params: L1LLDPParams => params.scanDegree }.get
+private[prefetch] class L1LLDPPrefetcher(
+  generationBits: Int = ownerGenerationBits,
+  epochBits: Int = ownerEpochBits,
+  withTier: Boolean = false,
+  l2Available: Boolean = true
+)(implicit p: Parameters) extends PrefetchModule {
+  private val scanDegree = if (l2Available) {
+    prefetcherSeq.collectFirst { case params: L1LLDPParams => params.scanDegree }.get
+  } else 0
 
   val io = IO(new Bundle {
+    val scanTier = Option.when(withTier)(Input(UInt(2.W)))
     val enable = Input(Bool())
     val translationFlush = Input(Bool())
     val train = Flipped(Vec(LD_TRAIN_WIDTH, Valid(new LLDPDependence(VAddrBits))))
@@ -37,8 +45,11 @@ private[prefetch] class L1LLDPPrefetcher(implicit p: Parameters) extends Prefetc
   private val lldpRowBits = log2Ceil(dependenceRows)
   private def historyLine(vaddr: UInt): UInt = vaddr(63, blockOffBits)
   private val table = Module(new LLDPTable(VAddrBits, blockOffBits,
-    cooperationLineBits = if (hasL1Cooperation) PAddrBits - blockOffBits else 0, scanDegree = scanDegree))
+    cooperationLineBits = if (hasL1Cooperation) PAddrBits - blockOffBits else 0, scanDegree = scanDegree,
+    generationBits = generationBits, epochBits = epochBits, withTier = withTier))
+  table.io.scanTier.foreach(_ := io.scanTier.get)
   table.io.flush := !active
+  private val ruleWrap = table.io.ruleWrap
 
   // Core-side training events cannot be retried. Buffer simultaneous lanes
   // before arbitrating, and count only an eligible lane's unsuccessful enqueue.
@@ -74,7 +85,7 @@ private[prefetch] class L1LLDPPrefetcher(implicit p: Parameters) extends Prefetc
   private val prefetchLookup = io.prefetch.valid && !prefetch.dataHit
   private val demandLookup = !chainHit && (demandMisses.asUInt.orR || (demands.asUInt.orR && !prefetchLookup))
   private val trigger = Mux(chainHit, refill.chainHit.bits, prefetch.trigger)
-  table.io.lookup.valid := active && (demandLookup || prefetchLookup || chainHit)
+  table.io.lookup.valid := active && !ruleWrap && (demandLookup || prefetchLookup || chainHit)
   table.io.lookup.bits.pc := Mux(demandLookup, lookup.info.pc, trigger.pc)
   table.io.lookup.bits.dataType := Mux(demandLookup, lookup.info.dataType, trigger.dataType)
   table.io.lookup.bits.offset := Mux(demandLookup, lookup.load.paddr(blockOffBits - 1, 0), trigger.offset)
@@ -98,13 +109,13 @@ private[prefetch] class L1LLDPPrefetcher(implicit p: Parameters) extends Prefetc
     val head = RegInit(0.U(ptrBits.W))
     val tail = RegInit(0.U(ptrBits.W))
     val count = RegInit(0.U(log2Ceil(primaryQueueDepth + 1).W))
-    primaryCandidate.valid := count =/= 0.U
+    primaryCandidate.valid := !ruleWrap && count =/= 0.U
     primaryCandidate.bits := entries(head)
     // Match chisel3.util.Queue(flow = false): ready depends only on occupancy.
     table.io.candidate.ready := count < primaryQueueDepth.U
     val enqFire = table.io.candidate.valid && table.io.candidate.ready
     val deqFire = primaryCandidate.valid && primaryCandidate.ready
-    when(!active) {
+    when(!active || ruleWrap) {
       head := 0.U
       tail := 0.U
       count := 0.U
@@ -130,11 +141,11 @@ private[prefetch] class L1LLDPPrefetcher(implicit p: Parameters) extends Prefetc
   } else {
     val virtualCandidateQueue = Module(new Queue(
       chiselTypeOf(table.io.candidate.bits), primaryQueueDepth, hasFlush = true))
-    virtualCandidateQueue.io.flush.get := !active
+    virtualCandidateQueue.io.flush.get := !active || ruleWrap
     virtualCandidateQueue.io.enq.valid := table.io.candidate.valid
     virtualCandidateQueue.io.enq.bits := table.io.candidate.bits
     table.io.candidate.ready := virtualCandidateQueue.io.enq.ready
-    primaryCandidate.valid := virtualCandidateQueue.io.deq.valid
+    primaryCandidate.valid := virtualCandidateQueue.io.deq.valid && !ruleWrap
     primaryCandidate.bits := virtualCandidateQueue.io.deq.bits
     virtualCandidateQueue.io.deq.ready := primaryCandidate.ready
     primaryQueueOccupancy := virtualCandidateQueue.io.count
@@ -150,14 +161,16 @@ private[prefetch] class L1LLDPPrefetcher(implicit p: Parameters) extends Prefetc
   private val nextHint = RegEnable(table.io.hint.bits, table.io.hint.valid && missForHint)
   private val nextMshr = RegEnable(lookupMSHR, table.io.hint.valid && missForHint)
   private val nextBlock = RegEnable(lookupBlock >> blockOffBits, table.io.hint.valid && missForHint)
-  private val hintEligible = RegNext(table.io.hint.valid && missForHint, false.B) && active && !valid(nextMshr)
+  private val hintEligible = RegNext(table.io.hint.valid && missForHint && !ruleWrap, false.B) &&
+    active && !ruleWrap && !valid(nextMshr)
   private val wroteHint = hintEligible && !(fillValid && nextMshr === refill.mshr)
   private val bypassHint = hintEligible && nextMshr === refill.mshr && nextBlock === (refill.paddr >> blockOffBits)
-  private val refillMatches = bypassHint || (valid(refill.mshr) && blocks(refill.mshr) === (refill.paddr >> blockOffBits))
+  private val refillMatches = !ruleWrap &&
+    (bypassHint || (valid(refill.mshr) && blocks(refill.mshr) === (refill.paddr >> blockOffBits)))
   private val hint = Mux(bypassHint, nextHint, hints(refill.mshr))
   private val refillReturnQueue = Module(new Queue(chiselTypeOf(table.io.returned.bits), eventQueueDepth, hasFlush = true))
-  refillReturnQueue.io.flush.get := !active
-  refillReturnQueue.io.enq.valid := active && fillValid && refill.readable && refillMatches
+  refillReturnQueue.io.flush.get := !active || ruleWrap
+  refillReturnQueue.io.enq.valid := active && !ruleWrap && fillValid && refill.readable && refillMatches
   refillReturnQueue.io.enq.bits.hint := hint
   private val windowBits = refillReturnQueue.io.enq.bits.bytes.getWidth
   refillReturnQueue.io.enq.bits.bytes := (refill.data >> Cat(hint.offset, 0.U(3.W)))(windowBits - 1, 0)
@@ -166,11 +179,12 @@ private[prefetch] class L1LLDPPrefetcher(implicit p: Parameters) extends Prefetc
   refillReturnQueue.io.enq.bits.fieldLane.foreach(lane => lane := 0.U.asTypeOf(lane))
   private val hitLookup = table.io.hint.valid && chainHit
   private val chainHitReturnQueue = Module(new Queue(chiselTypeOf(table.io.returned.bits), eventQueueDepth, hasFlush = true))
-  chainHitReturnQueue.io.flush.get := !active
-  private val s1_hitValid = RegNext(hitLookup && active, false.B)
+  chainHitReturnQueue.io.flush.get := !active || ruleWrap
+  private val s1_hitValid = RegInit(false.B)
+  s1_hitValid := hitLookup && active && !ruleWrap
   private val s1_hitHint = RegEnable(table.io.hint.bits, hitLookup)
   private val s1_hitBytes = RegEnable((refill.data >> Cat(trigger.offset, 0.U(3.W)))(63, 0), hitLookup)
-  chainHitReturnQueue.io.enq.valid := active && s1_hitValid
+  chainHitReturnQueue.io.enq.valid := active && !ruleWrap && s1_hitValid
   chainHitReturnQueue.io.enq.bits.hint := s1_hitHint
   chainHitReturnQueue.io.enq.bits.bytes := s1_hitBytes
   chainHitReturnQueue.io.enq.bits.refill.foreach(_ := false.B)
@@ -184,6 +198,7 @@ private[prefetch] class L1LLDPPrefetcher(implicit p: Parameters) extends Prefetc
     val rules = table.io.cooperation.get
     joint.relations := rules.relations
     joint.invalidate := rules.invalidate
+    joint.wrap := rules.wrap
     joint.bind := rules.bind
     rules.grant := joint.grant
 
@@ -193,11 +208,12 @@ private[prefetch] class L1LLDPPrefetcher(implicit p: Parameters) extends Prefetc
     val port = returnArb.io.in(2)
     val code = field.bits.field
     val fits = (code(5, 0) +& (1.U(8.W) << code(7, 6))) <= 64.U
-    val discard = !active || !fits
+    val discard = !active || !fits || ruleWrap
     field.ready := discard || port.ready
     port.valid := field.valid && !discard
     port.bits.hint.row := field.bits.row
     port.bits.hint.generation := 0.U
+    port.bits.hint.epoch := 0.U
     port.bits.hint.dataType.size := code(7, 6)
     port.bits.hint.dataType.sext := code(8)
     port.bits.hint.dataType.floating := false.B
@@ -222,8 +238,12 @@ private[prefetch] class L1LLDPPrefetcher(implicit p: Parameters) extends Prefetc
     hints(nextMshr) := nextHint
     blocks(nextMshr) := nextBlock
   }
-  when(!active) {
+  when(!active || ruleWrap) {
     valid.foreach(_ := false.B)
+    nextHint := 0.U.asTypeOf(nextHint)
+    nextMshr := 0.U
+    nextBlock := 0.U
+    s1_hitValid := false.B
   }
 
   private val pending = Reg(chiselTypeOf(primaryCandidate.bits))
@@ -245,9 +265,13 @@ private[prefetch] class L1LLDPPrefetcher(implicit p: Parameters) extends Prefetc
   private val inMemory = PmemRanges.map(_.cover(paddr)).reduce(_ || _)
   private val denied = io.pmp.ld || io.pmp.mmio || !inMemory
 
+  private val pendingOwnerChecked =
+    if (scanDegree > 0) state =/= idle else state =/= idle && pending.baseOwner.valid
+  private val pausedScanOwnerChecked =
+    if (scanDegree > 0) pausedScanValid else pausedScanValid && pausedScan.baseOwner.valid
   table.io.pendingBase.valid := active && Mux(state =/= idle,
-    pending.baseOwner.valid,
-    pausedScanValid && pausedScan.baseOwner.valid)
+    pendingOwnerChecked,
+    pausedScanOwnerChecked)
   table.io.pendingBase.bits := Mux(state =/= idle,
     pending.baseOwner.bits, pausedScan.baseOwner.bits)
   private val staleBase = state =/= idle && table.io.staleBase
@@ -265,7 +289,7 @@ private[prefetch] class L1LLDPPrefetcher(implicit p: Parameters) extends Prefetc
   private val scanCandidateRawValid = table.io.scanCandidate.map(_.valid).getOrElse(false.B)
   private val scanCandidate = table.io.scanCandidate
     .map(_.bits).getOrElse(0.U.asTypeOf(primaryCandidate.bits))
-  private val scanCandidateValid = active && scanCandidateRawValid
+  private val scanCandidateValid = active && !ruleWrap && scanCandidateRawValid
   private val scanCandidateLine = historyLine(scanCandidate.vaddr)
   private val scanCandidateOwnerValid = scanCandidateValid && scanCandidate.baseOwner.valid
   private val scanRuleStale = WireDefault(false.B)
@@ -300,12 +324,12 @@ private[prefetch] class L1LLDPPrefetcher(implicit p: Parameters) extends Prefetc
     scanHistoryHit := !primaryCandidate.valid && scanCandidateValid && historyLookupHit
   }
 
-  private val primaryWillTranslate = active && primaryCandidate.valid && !primaryHistoryHit
+  private val primaryWillTranslate = active && !ruleWrap && primaryCandidate.valid && !primaryHistoryHit
   private val pendingScanConflict = activePendingIsScan && newPrimaryConflict(pendingLine)
   private val pausedScanPrimaryConflict = pausedScanValid && newPrimaryConflict(pausedScanLine)
   private val pausedScanInvalid = pausedScanStale || pausedScanPrimaryConflict
   private val cancel = state =/= idle &&
-    (pendingCancelled || !active || staleBase || (pendingIsScan && pendingScanConflict))
+    (pendingCancelled || !active || ruleWrap || staleBase || (pendingIsScan && pendingScanConflict))
   private val scanPreempt = if (scanDegree > 0) {
     active && state =/= idle && pendingIsScan &&
       (state === translate || state === retry) &&
@@ -335,8 +359,8 @@ private[prefetch] class L1LLDPPrefetcher(implicit p: Parameters) extends Prefetc
   private val scanSendValid = RegInit(false.B)
   private val scanSendAddr = Reg(UInt(PAddrBits.W))
   private val scanSendLine = Reg(UInt(historyLineBits.W))
-  private val scanSendBaseOwner = Reg(Valid(new LLDPBaseOwner(lldpRowBits)))
-  private val scanSendOwnerValid = active && scanSendValid && scanSendBaseOwner.valid
+  private val scanSendBaseOwner = Reg(Valid(new LLDPBaseOwner(lldpRowBits, generationBits, epochBits)))
+  private val scanSendOwnerValid = active && !ruleWrap && scanSendValid && scanSendBaseOwner.valid
   private val scanSendStale = WireDefault(false.B)
   table.io.scanSendCheck.foreach { check =>
     check.owner.valid := scanSendOwnerValid
@@ -344,13 +368,13 @@ private[prefetch] class L1LLDPPrefetcher(implicit p: Parameters) extends Prefetc
     scanSendStale := scanSendOwnerValid && check.stale
   }
   private val scanSendPrimaryConflict = scanSendValid && newPrimaryConflict(scanSendLine)
-  private val scanSendConflict = scanSendValid && (!active || scanSendStale || scanSendPrimaryConflict)
-  private val l2ScanFire = scanSendValid && active && !scanSendStale &&
+  private val scanSendConflict = scanSendValid && (!active || ruleWrap || scanSendStale || scanSendPrimaryConflict)
+  private val l2ScanFire = scanSendValid && active && !ruleWrap && !scanSendStale &&
     !scanSendPrimaryConflict && io.l2Request.ready
   private val scanSendSpace = !scanSendValid || scanSendConflict || l2ScanFire
   private val scanBufferEnq = state === waitPmp && pendingIsScan && !cancel && !denied && scanSendSpace
 
-  when(!active) {
+  when(!active || ruleWrap) {
     scanSendValid := false.B
   }.elsewhen(scanBufferEnq) {
     scanSendValid := true.B
@@ -382,7 +406,7 @@ private[prefetch] class L1LLDPPrefetcher(implicit p: Parameters) extends Prefetc
   }
   private val primaryHasCoop = primaryCandidate.bits.coopOwner.map(_.valid).getOrElse(false.B)
   private val historyDropBlocked = fsmDropValid && primaryHasCoop
-  private val dropPrimaryHistory = active && primaryCandidate.valid && primaryHistoryHit && !historyDropBlocked
+  private val dropPrimaryHistory = active && !ruleWrap && primaryCandidate.valid && primaryHistoryHit && !historyDropBlocked
   io.cooperation.foreach { joint =>
     val queuedTag = primaryCandidate.bits.coopOwner.get
     val historyDrop = dropPrimaryHistory && queuedTag.valid
@@ -390,10 +414,10 @@ private[prefetch] class L1LLDPPrefetcher(implicit p: Parameters) extends Prefetc
     joint.drop.bits := Mux(fsmDropValid, fsmDropBits, queuedTag.bits)
   }
 
-  private val canAcceptPrimary = active && state === idle && primaryCandidate.valid && !primaryHistoryHit
-  private val canResumePausedScan = active && state === idle && pausedScanValid &&
+  private val canAcceptPrimary = active && !ruleWrap && state === idle && primaryCandidate.valid && !primaryHistoryHit
+  private val canResumePausedScan = active && !ruleWrap && state === idle && pausedScanValid &&
     !pausedScanInvalid && !primaryCandidate.valid && scanSendSpace
-  private val canAcceptScan = active && state === idle && scanCandidateValid && !scanFiltered &&
+  private val canAcceptScan = active && !ruleWrap && state === idle && scanCandidateValid && !scanFiltered &&
     !pausedScanValid && !primaryCandidate.valid && scanSendSpace
   primaryCandidate.ready := dropPrimaryHistory || canAcceptPrimary
   private val scanCandidatePop = scanFiltered || canAcceptScan
@@ -425,7 +449,7 @@ private[prefetch] class L1LLDPPrefetcher(implicit p: Parameters) extends Prefetc
   private val scanFlushPausedEvent = pausedScanValid && !active
   private val scanFlushSendEvent = scanSendValid && !active
 
-  when(!active) {
+  when(!active || ruleWrap) {
     pausedScanValid := false.B
   }.otherwise {
     when(pausedScanInvalid) {
@@ -439,7 +463,7 @@ private[prefetch] class L1LLDPPrefetcher(implicit p: Parameters) extends Prefetc
     }
   }
 
-  when(state =/= idle && (!active || staleBase || pendingScanConflict)) {
+  when(state =/= idle && (!active || ruleWrap || staleBase || pendingScanConflict)) {
     pendingCancelled := true.B
   }
 

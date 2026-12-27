@@ -1,6 +1,7 @@
 package xiangshan.mem.prefetch.temporal
 
-import chisel3.util.log2Ceil
+import chisel3._
+import chisel3.util._
 
 /** Geometry and fixed-point policy shared by the v3.4.2 training and replay paths. */
 private[xiangshan] object TPPolicy {
@@ -21,6 +22,19 @@ private[xiangshan] object TPPolicy {
   val scoreBits = 6
   val initialScore = 1 << (scoreBits - 1)
   val probeCounterBits = 6
+  val probeEligibilitySlots = 8
+  val probeTokenBits = 16
+  val probeSlotBits = log2Ceil(probeEligibilitySlots)
+  val probeGenerationBits = 16
+  val probeSentPorts = 2
+  val probeTerminalPorts = 12
+  val probeFeedbackReleasePorts = 24
+  val probeSenderReleasePorts = 8
+  val probeReleasePorts = probeFeedbackReleasePorts + probeSenderReleasePorts
+  val confUpdatePorts = 6
+  val confGenerationBits = 16
+  val confWrapEpochBits = 8
+  val confWayBits = 3
   val evidenceBits = 4
   val bypassEvidence = 12
   val bypassUsefulness = 56
@@ -32,6 +46,20 @@ private[xiangshan] object TPPolicy {
   val metaCostNumerator = 2
   val metaCostDivisor = 5
   val usefulReward = 2
+
+  val degreeBits = 4
+  val l1dReplayLimit = 4
+  val l2ReplayLimit = 8
+  val maxReplayDegree = l1dReplayLimit + l2ReplayLimit
+
+  def dynamicReplayDegree(usefulness: UInt, sentEvidence: UInt): UInt = {
+    val degree = Mux(sentEvidence < 4.U, 4.U,
+      Mux(usefulness < 24.U, 2.U,
+        Mux(usefulness < 40.U, 4.U,
+          Mux(usefulness < 52.U, 8.U,
+            Mux(sentEvidence < 8.U, 8.U, 12.U)))))
+    degree.pad(degreeBits)
+  }
 
   val defaultMetaSets = 1536
   val defaultMetaWays = 16

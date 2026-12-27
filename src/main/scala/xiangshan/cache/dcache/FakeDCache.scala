@@ -29,6 +29,9 @@ class FakeDCache()(implicit p: Parameters) extends XSModule with HasDCacheParame
   io.refillForLLDP.foreach(_.valid := false.B)
   io.prefetchForLLDP.foreach(_.valid := false.B)
   io.temporalFeedback.foreach(_.valid := false.B)
+  io.temporalProbe.foreach { events =>
+    events := 0.U.asTypeOf(events)
+  }
   io.pf_ctrl(L1TemporalCtrl).enable := true.B
   io.pf_ctrl(L1TemporalCtrl).flush := false.B
   io.cooperation.foreach(c => c := 0.U.asTypeOf(c))

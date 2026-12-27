@@ -28,6 +28,7 @@ private[prefetch] class LLDPBinding(lineBits: Int) extends Bundle {
 private[prefetch] class LLDPTableCooperation(pcBits: Int, lineBits: Int) extends Bundle {
   val relations = Vec(dependenceRows, Valid(new LLDPRelation(pcBits)))
   val invalidate = Valid(UInt(log2Ceil(dependenceRows).W))
+  val wrap = Bool()
   val bind = Valid(new LLDPBinding(lineBits))
   val grant = Flipped(Valid(UInt(12.W)))
 }

@@ -10,6 +10,7 @@ private[xiangshan] class TPOwner extends Bundle {
   val pc = UInt(TPAddress.hashedPCBits.W)
   val record = new TPRecordRef
   val wrapEpoch = UInt(wrapEpochBits.W)
+  val probeRef = new TPProbeRef
 }
 
 private[xiangshan] class TPFeedback extends Bundle {
@@ -21,11 +22,13 @@ private[xiangshan] class TPFeedback extends Bundle {
   val legacyTimely = Bool()
   val adjustRecord = Bool()
   val priority = UInt(replacementBits.W)
+  val probeTerminal = Bool()
 }
 
 private[prefetch] class TPCandidate(lineBits: Int, aliasBits: Int, cooperation: Boolean = false) extends Bundle {
   val target = new TPLine(lineBits, aliasBits)
   val owner = new TPOwner
+  val toL2 = Bool()
   val coopOwner = Option.when(cooperation)(Valid(UInt(12.W)))
 }
 
@@ -45,11 +48,16 @@ private[prefetch] class TPEngine(
   recorderQueueDepth: Int = 0,
   metaReqQueueDepth: Int = defaultMetaReqQueueDepth,
   replacementPolicy: TPMetaReplacement = TPMetaReplacement.default,
-  cooperation: Boolean = false
+  cooperation: Boolean = false,
+  probeSlots: Int = probeEligibilitySlots,
+  enableProbeCredit: Boolean = true,
+  withTier: Boolean = false,
+  observeTraffic: Boolean = false
 ) extends Module {
   import TPAddress._
 
   val io = IO(new Bundle {
+    val tailTier = Option.when(withTier)(Input(UInt(2.W)))
     val load = Flipped(Decoupled(new Bundle {
       val pc = UInt(virtualPCBits.W)
       val kind = UInt(kindBits.W)
@@ -65,6 +73,13 @@ private[prefetch] class TPEngine(
     val dependenceFromLLDP = Flipped(Decoupled(new LLDPDependencePCs(virtualPCBits)))
     val feedbackFromL1 = Flipped(Decoupled(new TPFeedback))
     val candidate = Decoupled(new TPCandidate(lineBits, aliasBits, cooperation))
+    val candidateRejected = Input(Bool())
+    val probe = new TPProbeL1Ports
+    val senderProbeRelease = Flipped(Vec(probeSenderReleasePorts, Valid(new TPProbeRef)))
+    val probeStats = Output(new TPProbeEligibilityStats)
+    val probeScore = Output(UInt(scoreBits.W))
+    val traffic = Option.when(observeTraffic)(Output(UInt(8.W)))
+    val creditStats = Output(new TPConfProbeStats)
     val flush = Input(Bool())
     val pause = Input(Bool())
     val generationWrap = Decoupled(UInt(directorySlotBits.W))
@@ -82,6 +97,7 @@ private[prefetch] class TPEngine(
   private val meta = Module(new TPMeta(lineBits, aliasBits, metaSets, metaWays, compactSlots, fullSlots,
     sameCycleMetaCommit, replacementPolicy))
   private val conf = Module(new TPConfidence(confWays))
+  private val probeEligibility = Module(new TPProbeEligibility(slots = probeSlots))
 
   private val maxPendingQueries = pendingQueryQueueDepth + metaReqQueueDepth + eventQueueDepth
 
@@ -93,6 +109,8 @@ private[prefetch] class TPEngine(
     val feedbackEpoch = UInt(wrapEpochBits.W)
     val installConfidence = TPInstallConfidence()
     val lowIssue = Bool()
+    val probeConf = new TPConfIdentity
+    val degree = UInt(degreeBits.W)
     val readForCooperation = Bool()
     val stale = Bool()
   }
@@ -102,6 +120,8 @@ private[prefetch] class TPEngine(
     val kind = UInt(kindBits.W)
     val roles = UInt(roleBits.W)
     val lowIssue = Bool()
+    val probeConf = new TPConfIdentity
+    val degree = UInt(degreeBits.W)
     val peek = Bool()
     val readForCooperation = Bool()
     val stale = Bool()
@@ -110,17 +130,16 @@ private[prefetch] class TPEngine(
     val op = TPMetaOp()
     val pc = UInt(hashedPCBits.W)
     val lowIssue = Bool()
+    val probeRequested = Bool()
+    val probeToken = UInt(probeTokenBits.W)
+    val probeConf = new TPConfIdentity
+    val degree = UInt(degreeBits.W)
     val allowReplay = Bool()
     val wrapEpoch = UInt(wrapEpochBits.W)
     val stale = Bool()
   }
-  private class Replay extends Bundle {
-    val record = new TPRecord(lineBits, aliasBits, hashedPCBits)
-    val ref = new TPRecordRef
-    val wrapEpoch = UInt(wrapEpochBits.W)
-  }
   private class Hit extends Bundle {
-    val snapshot = new Replay
+    val snapshot = new TPReplayGroup(lineBits, aliasBits)
     val replay = Bool()
   }
 
@@ -130,17 +149,33 @@ private[prefetch] class TPEngine(
   // Keep hits draining even during backoff so every hit still touches the
   // confidence table.  A FIFO watermark invalidates only replay eligibility.
   private val potentialPrefetchQueue = Module(new Queue(new Hit, eventQueueDepth))
-  private val qualifiedPrefetchQueue = Module(new Queue(new Replay, eventQueueDepth, hasFlush = true))
+  private val qualifiedPrefetchQueue = Module(new Queue(new TPReplayGroup(lineBits, aliasBits),
+    eventQueueDepth, hasFlush = true))
   private val trainQueue = Module(new Queue(new TPTrainingLoad(lineBits, aliasBits), eventQueueDepth, pipe = true))
   private val feedbackQueue = Queue(io.feedbackFromL1, eventQueueDepth)
   private val recordToMetaQueue = Queue(recorder.io.recordToEngine, resultQueueDepth)
   private val feedbackRRPV = replacementPolicy == TPMetaReplacement.FeedbackRRPV
 
-  private val issueProbe = RegInit(0.U(probeCounterBits.W))
+  private val lowHitCount = RegInit(0.U(probeCounterBits.W))
+  private val probeTokenCounter = RegInit(0.U(probeTokenBits.W))
   private val metaProbe = RegInit(0.U(probeCounterBits.W))
   private val wrapEpoch = RegInit(0.U(wrapEpochBits.W))
   io.generationWrap <> meta.io.generationWrapToEngine
   when(io.generationWrap.fire) { wrapEpoch := wrapEpoch + 1.U }
+
+  // Follow each in-flight snapshot across every FIFO boundary, including
+  // same-cycle replacements. The fences invalidate optional credit only.
+  private val recordReplacement = meta.io.installedReplacementToEngine
+  private val allocations = conf.io.allocationEvents
+  private val staleLoadConf = TPProbeFence.conf(pendingQueryQueue, pendingQueryQueue.io.enq.bits.probeConf, allocations)
+  private val staleCommandConf = TPProbeFence.conf(metaReqQueue, metaReqQueue.io.enq.bits.probeConf, allocations)
+  private val stalePendingConf = TPProbeFence.conf(metaReqSeqRespQueue, metaReqSeqRespQueue.io.enq.bits.probeConf, allocations)
+  private val hitSnapshot = potentialPrefetchQueue.io.enq.bits.snapshot
+  private val staleHitConf = TPProbeFence.conf(potentialPrefetchQueue, hitSnapshot.probe.conf, allocations)
+  private val staleHitRecord = TPProbeFence.record(potentialPrefetchQueue, hitSnapshot.ref, recordReplacement)
+  private val replaySnapshot = qualifiedPrefetchQueue.io.enq.bits
+  private val staleReplayConf = TPProbeFence.conf(qualifiedPrefetchQueue, replaySnapshot.probe.conf, allocations)
+  private val staleReplayRecord = TPProbeFence.record(qualifiedPrefetchQueue, replaySnapshot.ref, recordReplacement)
 
   // A flush cancels sending immediately. Wait for the previously accepted
   // queries and replay queues to drain before admitting a new load.
@@ -272,6 +307,8 @@ private[prefetch] class TPEngine(
   queryInput.bits.kind := io.load.bits.kind
   queryInput.bits.roles := loadConfidence.roles
   queryInput.bits.lowIssue := !selectPeek && loadConfidence.issue < initialScore.U
+  queryInput.bits.probeConf := loadConfidence.conf
+  queryInput.bits.degree := Mux(selectPeek, 0.U, loadConfidence.degree)
   queryInput.bits.peek := selectPeek
   queryInput.bits.readForCooperation := jointEnable && !selectPeek &&
     io.load.bits.joint.map(demand => demand.miss && demand.fieldValid).getOrElse(false.B)
@@ -290,6 +327,7 @@ private[prefetch] class TPEngine(
       queryInput.bits.trigger := peek.bits.line
       queryInput.bits.roles := 0.U
       queryInput.bits.kind := 0.U
+      queryInput.bits.probeConf := 0.U.asTypeOf(new TPConfIdentity)
     }
     queue.io.enq.valid := queryAccepted
     queue.io.enq.bits.pc := Mux(selectPeek, peek.bits.pc, io.load.bits.pc)
@@ -322,6 +360,9 @@ private[prefetch] class TPEngine(
   queryCommand.bits.record.kind := queuedQuery.bits.kind
   queryCommand.bits.record.roles := queuedQuery.bits.roles
   queryCommand.bits.lowIssue := queuedQuery.bits.lowIssue
+  queryCommand.bits.probeConf := queuedQuery.bits.probeConf
+  when(staleLoadConf) { queryCommand.bits.probeConf.valid := false.B }
+  queryCommand.bits.degree := queuedQuery.bits.degree
   queryCommand.bits.readForCooperation := queuedQuery.bits.readForCooperation
   queryCommand.bits.stale := queuedQuery.bits.stale
 
@@ -384,7 +425,10 @@ private[prefetch] class TPEngine(
   // eligibility is tracked separately so pause never suppresses required
   // Peek/cooperation reads, while old queries cannot resume sending.
   private val allowReplay = query && replayWindow && !commandStale &&
-    (!command.bits.lowIssue || issueProbe.andR)
+    (!command.bits.lowIssue || lowHitCount.andR)
+  private val probeRequested = query && command.bits.lowIssue && allowReplay
+  private val effectiveDegree = Mux(!allowReplay, 0.U,
+    Mux(command.bits.lowIssue, 1.U, command.bits.degree))
   private val readPayload = !cancelReplay &&
     (command.bits.op === TPMetaOp.Peek || command.bits.readForCooperation || allowReplay)
   request.bits.allowReplay := readPayload
@@ -392,10 +436,18 @@ private[prefetch] class TPEngine(
   metaReqSeqRespQueue.io.enq.bits.op := command.bits.op
   metaReqSeqRespQueue.io.enq.bits.pc := command.bits.record.pc
   metaReqSeqRespQueue.io.enq.bits.lowIssue := command.bits.lowIssue
+  metaReqSeqRespQueue.io.enq.bits.probeRequested := probeRequested
+  metaReqSeqRespQueue.io.enq.bits.probeToken := probeTokenCounter
+  metaReqSeqRespQueue.io.enq.bits.probeConf := command.bits.probeConf
+  when(staleCommandConf) { metaReqSeqRespQueue.io.enq.bits.probeConf.valid := false.B }
+  metaReqSeqRespQueue.io.enq.bits.degree := effectiveDegree
   metaReqSeqRespQueue.io.enq.bits.allowReplay := allowReplay
   metaReqSeqRespQueue.io.enq.bits.wrapEpoch := wrapEpoch
   metaReqSeqRespQueue.io.enq.bits.stale := commandStale
   queryIssued := request.fire && TPMetaOp.isRead(command.bits.op)
+  when(request.fire && probeRequested) {
+    probeTokenCounter := probeTokenCounter + 1.U
+  }
 
   private val pending = metaReqSeqRespQueue.io.deq
   private val reply = meta.io.responseToEngine
@@ -409,6 +461,7 @@ private[prefetch] class TPEngine(
   private val responseReplayEligible = replayWindow && !responseStale
   private val nativeReplay = loadReply && reply.bits.success && pending.bits.allowReplay &&
     responseReplayEligible
+  private val issuedProbe = pending.bits.probeRequested && nativeReplay
   io.resultEligible := queryResponse && jointEnable && responseReplayEligible
   io.result.foreach { result =>
     val ctx = contexts.get
@@ -433,10 +486,16 @@ private[prefetch] class TPEngine(
   potentialPrefetchQueue.io.enq.bits.snapshot.record := reply.bits.record
   potentialPrefetchQueue.io.enq.bits.snapshot.ref := reply.bits.ref
   potentialPrefetchQueue.io.enq.bits.snapshot.wrapEpoch := pending.bits.wrapEpoch
+  potentialPrefetchQueue.io.enq.bits.snapshot.degree := pending.bits.degree
+  potentialPrefetchQueue.io.enq.bits.snapshot.probe.issueProbe := issuedProbe
+  potentialPrefetchQueue.io.enq.bits.snapshot.probe.token := pending.bits.probeToken
+  potentialPrefetchQueue.io.enq.bits.snapshot.probe.conf := pending.bits.probeConf
+  potentialPrefetchQueue.io.enq.bits.snapshot.probe.record := reply.bits.ref
+  when(stalePendingConf || meta.io.responseReplaced) { hitSnapshot.probe.conf.valid := false.B }
 
   when(queryResponse && pending.bits.lowIssue) {
     lowPending := false.B
-    when(reply.bits.hit) { issueProbe := issueProbe + 1.U }
+    when(reply.bits.hit) { lowHitCount := lowHitCount + 1.U }
   }
   when(request.fire && query && command.bits.lowIssue) { lowPending := true.B }
 
@@ -464,32 +523,63 @@ private[prefetch] class TPEngine(
   hit.ready := !sendHit || qualifiedPrefetchQueue.io.enq.ready
   qualifiedPrefetchQueue.io.enq.valid := hit.valid && sendHit
   qualifiedPrefetchQueue.io.enq.bits := hit.bits.snapshot
+  when(staleHitConf || staleHitRecord) { replaySnapshot.probe.conf.valid := false.B }
   qualifiedPrefetchQueue.io.flush.get := io.pause || io.flush
 
-  private val replay = qualifiedPrefetchQueue.io.deq
-  private val sent = RegInit(0.U(log2Ceil(maxRecordLength + 1).W))
-  private val index = RegInit(0.U(log2Ceil(maxRecordLength).W))
-  private val record = replay.bits.record
-  private val target = record.targets(index)
-  private val replayStale = cancelSend
-  private val skip = replayStale || target.line === record.trigger
-  private val last = replayStale || (index +& 1.U) === record.length
-  private val advanceSender = replay.valid && (skip || io.candidate.ready)
-  private val accepted = sent + io.candidate.fire
-  io.candidate.valid := replay.valid && !skip
-  io.candidate.bits.target := target
-  io.candidate.bits.owner.pc := record.pc
-  io.candidate.bits.owner.record := replay.bits.ref
-  io.candidate.bits.owner.wrapEpoch := replay.bits.wrapEpoch
-  io.candidate.bits.coopOwner.foreach(owner => owner := 0.U.asTypeOf(owner))
-  replay.ready := last && (skip || io.candidate.ready)
-  when(io.pause || io.flush) {
-    sent := 0.U
-    index := 0.U
-  }.elsewhen(advanceSender) {
-    sent := Mux(last, 0.U, accepted)
-    index := Mux(last, 0.U, index + 1.U)
+  private val replayRouter = Module(new TPReplayRouter(
+    lineBits, aliasBits, checkWidth = 1, cooperation = cooperation, withTier = withTier))
+  replayRouter.io.tailTier.foreach(_ := io.tailTier.get)
+  replayRouter.io.replay <> qualifiedPrefetchQueue.io.deq
+  private val replayCandidate = replayRouter.io.candidate
+  private val replayProbe = replayRouter.io.probe
+  replayCandidate.ready := io.candidate.ready
+  replayRouter.io.candidateRejected := io.candidateRejected
+  replayRouter.io.pause := io.pause
+  replayRouter.io.flush := io.flush
+  replayRouter.io.stale := cancelSend
+
+  // Native admission is the only point that allocates a bounded eligibility
+  // slot.  A full table drops only the optional extra reward; it never
+  // backpressures the candidate stream.
+  private val admitProbe = replayCandidate.valid && io.candidate.ready &&
+    !io.candidateRejected && !replayCandidate.bits.toL2 && replayProbe.issueProbe &&
+    replayProbe.conf.valid && !staleReplayConf && !staleReplayRecord
+  probeEligibility.io.allocate.valid := admitProbe && enableProbeCredit.B
+  probeEligibility.io.allocate.bits := replayProbe
+  probeEligibility.io.sent <> io.probe.sent
+  probeEligibility.io.terminal <> io.probe.terminal
+  for (port <- 0 until probeFeedbackReleasePorts) {
+    probeEligibility.io.release(port) := io.probe.release(port)
   }
+  for (port <- 0 until probeSenderReleasePorts) {
+    probeEligibility.io.release(probeFeedbackReleasePorts + port) := io.senderProbeRelease(port)
+  }
+  private val terminalRef = feedbackQueue.bits.owner.probeRef
+  probeEligibility.io.lookup.valid := feedbackQueue.fire && feedbackQueue.bits.probeTerminal && terminalRef.valid
+  probeEligibility.io.lookup.bits := terminalRef
+  probeEligibility.io.consume := probeEligibility.io.lookup
+  probeEligibility.io.clear := io.flush || io.probe.clear
+  io.probeStats := probeEligibility.io.stats
+  io.creditStats := conf.io.probeStats
+  io.probeScore := loadConfidence.issue
+  for (port <- 0 until confUpdatePorts) {
+    probeEligibility.io.invalidate(port).valid := conf.io.allocationEvents(port).valid
+    probeEligibility.io.invalidate(port).bits.isRecord := false.B
+    probeEligibility.io.invalidate(port).bits.record := 0.U.asTypeOf(new TPRecordRef)
+    probeEligibility.io.invalidate(port).bits.conf := conf.io.allocationEvents(port).bits
+  }
+  probeEligibility.io.invalidate(confUpdatePorts).valid := recordReplacement.valid
+  probeEligibility.io.invalidate(confUpdatePorts).bits.isRecord := true.B
+  probeEligibility.io.invalidate(confUpdatePorts).bits.record := recordReplacement.bits
+  probeEligibility.io.invalidate(confUpdatePorts).bits.conf :=
+    0.U.asTypeOf(new TPConfIdentity)
+
+  io.candidate.valid := replayCandidate.valid
+  io.candidate.bits := replayCandidate.bits
+  io.candidate.bits.owner.probeRef := probeEligibility.io.allocateRef
+  private val settleGroup = replayRouter.io.settle
+  private val groupL1Charge = replayRouter.io.l1Charge
+  private val replayRecord = qualifiedPrefetchQueue.io.deq.bits.record
 
   // The Conf ports have no shared ready. Fixed port order gives a
   // deterministic update when several events touch the same set.
@@ -511,13 +601,15 @@ private[prefetch] class TPEngine(
   updateConfidence(1, dependence.fire && !sameDependencePC, consumerPC, TPConfOp.Mark).roles := consumerRole.U
   updateConfidence(2, recordToInstall.fire, recordToInstall.bits.pc, TPConfOp.Touch)
   updateConfidence(3, hit.fire, hit.bits.snapshot.record.pc, TPConfOp.Touch)
-  updateConfidence(4, replay.fire && accepted.orR, record.pc, TPConfOp.Issued).issued := accepted
+  updateConfidence(4, settleGroup && groupL1Charge.orR, replayRecord.pc, TPConfOp.Issued).issued := groupL1Charge
   private val feedbackUpdate = updateConfidence(5, feedbackQueue.fire, feedbackPC, TPConfOp.Feedback)
   feedbackUpdate.legacyUseful := feedbackQueue.bits.legacyUseful
   feedbackUpdate.legacyTimely := feedbackQueue.bits.legacyTimely
   feedbackUpdate.sent := feedbackQueue.bits.sent
   feedbackUpdate.useful := feedbackQueue.bits.useful
   feedbackUpdate.timely := feedbackQueue.bits.timely
+  feedbackUpdate.probeBonus := probeEligibility.io.lookupEligible && !io.flush && !io.probe.clear
+  feedbackUpdate.expectedConf := probeEligibility.io.lookupOwner.conf
   io.issuedMiss := conf.io.issuedMissToEngine
 
   // Close the Recorder fence when a load finishes without a record or
@@ -560,6 +652,10 @@ private[prefetch] class TPEngine(
     history(historyIndex).lineHash := loadHash
   }
 
+  io.traffic.foreach(_ := Cat(io.candidate.valid && !io.candidate.ready,
+    hit.valid && !hit.ready, request.valid && !request.ready, training.io.loadFromEngine.fire,
+    loadEligible && trainReady && queryInput.ready && selectPeek, io.querySpaceBlocked,
+    loadEligible && !trainReady, io.load.valid && trainingPending && !canOverlap))
   io.trainPair := training.io.pairToRecorder.fire
   io.bypass := training.io.bypassToEngine
   io.metaHit := reply.fire && needsHit

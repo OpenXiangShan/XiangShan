@@ -41,7 +41,9 @@ private[prefetch] class TPJointCandidate(lineBits: Int, aliasBits: Int) extends 
 
 private[prefetch] class TPJointSendIO(lineBits: Int, aliasBits: Int) extends Bundle {
   val candidate = Flipped(Decoupled(new TPJointCandidate(lineBits, aliasBits)))
-  val drop = Vec(3, Valid(UInt(12.W)))
+  // Candidate queue, L1 send queue, TLB stage, PMP stage, and an input reject
+  // can all release distinct cooperative owners in the same cycle.
+  val drop = Vec(5, Valid(UInt(12.W)))
 }
 
 private[prefetch] class TPJointIO(

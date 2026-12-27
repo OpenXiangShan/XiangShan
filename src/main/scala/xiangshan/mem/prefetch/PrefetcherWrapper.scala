@@ -13,7 +13,7 @@ import xiangshan.cache.mmu._
 import xiangshan.cache.{HasDCacheParameters, LoadPfDbBundle}
 import xiangshan.mem._
 import xiangshan.mem.prefetch.lldp.{L1LLDPParams, L1LLDPPrefetcher, LLDPDependence, LLDPLoadInfo, LLDPPrefetchResult, LLDPRefill}
-import xiangshan.mem.prefetch.temporal.{CooperationCacheEvents, L1TPLoad, L1TPParams, L1TPPrefetcher, TPFeedback}
+import xiangshan.mem.prefetch.temporal.{CooperationCacheEvents, L1TPLoad, L1TPParams, L1TPPrefetcher, TPFeedback, TPProbeL1Ports}
 import xiangshan.mem.trace._
 
 object TLBPlace extends Enumeration{
@@ -84,6 +84,8 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
   private val temporalParams = prefetcherSeq.collectFirst { case params: L1TPParams => params }
   private val temporalIndex = prefetcherSeq.indexWhere(_.isInstanceOf[L1TPParams])
   private val indexForLLDP = prefetcherSeq.indexWhere(_.isInstanceOf[L1LLDPParams])
+  private val hasL2Receiver = coreParams.L2CacheParamsOpt.exists(_.prefetch.exists(
+    _.isInstanceOf[xscache.coupledL2.prefetch.PrefetchReceiverParams]))
   println(s"PrefetcherWrapper:")
   prefetcherSeq.zipWithIndex.foreach { case (pf, idx) =>
     println(f"  Prefetcher #$idx%-2d => ${pf.name}")
@@ -105,6 +107,8 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
         val allocate = Vec(LSQEnqWidth, Valid(new LqPtr))
         val load = Vec(LD_TRAIN_WIDTH, Valid(new L1TPLoad))
         val feedback = Decoupled(new TPFeedback)
+        val probe = Flipped(new TPProbeL1Ports)
+        val trackerDisable = Input(Bool())
       })
     }
     val translationFlush = Option.when(temporalParams.nonEmpty || hasL1LLDP)(Input(Bool()))
@@ -146,7 +150,7 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
   /* prefetch arbiter */
   val l1_pf_arb = Module(new Arbiter(new L1PrefetchReq, prefetcherNum))
   val l2_pf_req = Wire(Decoupled(new L2PrefetchReq()))
-  val l2_pf_arb = Module(new Arbiter(new L2PrefetchReq, prefetcherNum))
+  val l2_pf_arb = Module(new RRArbiter(new L2PrefetchReq, prefetcherNum))
   val l3_pf_req = Wire(Decoupled(new L3PrefetchReq()))
   val l3_pf_arb = Module(new Arbiter(new L3PrefetchReq, prefetcherNum))
 
@@ -350,7 +354,9 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
     out
   }
   val lldp = io.lldp.map { source =>
-    val module = Module(new L1LLDPPrefetcher)
+    val learn = hasL2Receiver && prefetcherSeq.collectFirst { case p: L1LLDPParams => p.learnScan }.get
+    val module = Module(new L1LLDPPrefetcher(withTier = learn, l2Available = hasL2Receiver))
+    module.io.scanTier.foreach(_ := io.l2_fdbk_pf_ctrl.scanTier)
     module.io.enable := l1D_pf_enable && Constantin.createRecord(s"pf_enableL1Lldp$hartId", initValue = true)
     module.io.translationFlush := io.translationFlush.get
     module.io.train := source.train
@@ -364,7 +370,9 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
     module
   }
   val temporal = temporalParams.map { params =>
-    val module = Module(new L1TPPrefetcher(params, withPause = true))
+    val module = Module(new L1TPPrefetcher(params, withPause = true, l2Available = hasL2Receiver,
+      withTier = hasL2Receiver && params.learnTail))
+    module.io.tailTier.foreach(_ := io.l2_fdbk_pf_ctrl.tpl2Tier)
     val source = io.temporal.get
     module.io.enable := l1D_pf_enable && Constantin.createRecord(s"pf_enableL1Temporal$hartId", initValue = true)
     module.io.pause := !io.pfCtrlFromDCache(L1TemporalCtrl).enable
@@ -373,9 +381,14 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
     module.io.allocate := source.allocate
     module.io.load := source.load
     module.io.feedback <> source.feedback
+    module.io.probe <> source.probe
+    // Backoff leaves in-flight probes alive. A CSR disable, like a translation
+    // flush, ends the lifetime of cache-side short references as well.
+    source.trackerDisable := !module.io.enable
     module.io.dependenceFromLLDP.valid := false.B
     module.io.dependenceFromLLDP.bits := 0.U.asTypeOf(module.io.dependenceFromLLDP.bits)
     lldp.foreach(pf => module.io.dependenceFromLLDP <> pf.io.dependenceToTP)
+    l2_pf_arb.io.in(temporalIndex) <> module.io.l2Request
     if (!hasL1LLDP) {
       io.tlb_req(temporalIndex) <> module.io.tlb
       module.io.pmp := io.pmp_resp(temporalIndex)
@@ -462,15 +475,24 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
     l2_trace_table.log(l2_trace, l2_pf_req.valid, "L2SMS", clock, reset)
   }.elsewhen(l2_pf_req.bits.source === MemReqSource.Prefetch2L2LLDPScan.id.U) {
     l2_trace_table.log(l2_trace, l2_pf_req.valid, "L2LLDPScan", clock, reset)
+  }.elsewhen(l2_pf_req.bits.source === MemReqSource.Prefetch2L2TPL2.id.U) {
+    l2_trace_table.log(l2_trace, l2_pf_req.valid, "L2TPL2", clock, reset)
   }.otherwise {
     l2_trace_table.log(l2_trace, l2_pf_req.valid, "L2Unknown", clock, reset)
   }
 
-  val arb_seq = Seq(l1_pf_arb, l2_pf_arb, l3_pf_arb)
-  arb_seq.zipWithIndex.foreach { case (arb, level) =>
-    prefetcherSeq.zipWithIndex.foreach { case (pf, idx) =>
-      XSPerfAccumulate(s"${pf.name}_fire_l${level+1}", arb.io.in(idx).fire)
-      XSPerfAccumulate(s"${pf.name}_block_l${level+1}", arb.io.in(idx).valid && !arb.io.in(idx).ready)
+  val arbStatus = Seq(
+    (0 until prefetcherNum).map(i => (l1_pf_arb.io.in(i).fire,
+      l1_pf_arb.io.in(i).valid && !l1_pf_arb.io.in(i).ready)),
+    (0 until prefetcherNum).map(i => (l2_pf_arb.io.in(i).fire,
+      l2_pf_arb.io.in(i).valid && !l2_pf_arb.io.in(i).ready)),
+    (0 until prefetcherNum).map(i => (l3_pf_arb.io.in(i).fire,
+      l3_pf_arb.io.in(i).valid && !l3_pf_arb.io.in(i).ready))
+  )
+  arbStatus.zipWithIndex.foreach { case (inputs, level) =>
+    prefetcherSeq.zip(inputs).foreach { case (pf, (fire, block)) =>
+      XSPerfAccumulate(s"${pf.name}_fire_l${level+1}", fire)
+      XSPerfAccumulate(s"${pf.name}_block_l${level+1}", block)
     }
   }
 

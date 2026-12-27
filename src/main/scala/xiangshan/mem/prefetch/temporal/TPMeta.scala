@@ -39,11 +39,13 @@ private[prefetch] class TPMeta(
   compactSlots: Int = defaultCompactSlots,
   fullSlots: Int = defaultFullSlots,
   sameCycleCommit: Boolean = true,
-  replacementPolicy: TPMetaReplacement = TPMetaReplacement.default
+  replacementPolicy: TPMetaReplacement = TPMetaReplacement.default,
+  recordGenerationBits: Int = generationBits
 ) extends Module {
   import TPAddress._
   import TPMetaOp._
 
+  require(recordGenerationBits > 0 && recordGenerationBits <= generationBits)
   require(sets > 1 && ways > 1 && isPow2(ways) && sets * ways <= (1 << directorySlotBits))
   private val setBits = log2Ceil(sets)
   private val wayBits = log2Ceil(ways)
@@ -69,6 +71,11 @@ private[prefetch] class TPMeta(
       val ref = new TPRecordRef
     })
     val generationWrapToEngine = Decoupled(UInt(directorySlotBits.W))
+    // Emitted only when an install actually changes the directory entry.
+    // In-place payload reuse keeps the generation and must not invalidate a
+    // probe that still refers to the same record.
+    val responseReplaced = Output(Bool())
+    val installedReplacementToEngine = Output(Valid(new TPRecordRef))
   })
 
   private class Entry extends Bundle {
@@ -87,6 +94,8 @@ private[prefetch] class TPMeta(
   private val treeReplacement = Option.when(treePLRU)(ReplacementPolicy.fromString("setplru", ways, sets))
   private val responseQueue = Module(new Queue(chiselTypeOf(io.responseToEngine.bits), resultQueueDepth))
   io.responseToEngine <> responseQueue.io.deq
+  io.responseReplaced := TPProbeFence.record(responseQueue, responseQueue.io.enq.bits.ref,
+    io.installedReplacementToEngine)
 
   private class DirectoryRead extends Bundle {
     val request = chiselTypeOf(io.requestFromEngine.bits)
@@ -264,7 +273,7 @@ private[prefetch] class TPMeta(
     s2_nextPrepared := s2_allocationReturned || (s2_prepared && !s2_retireAllocation)
     (s2_prepared, s2_savedSuccess, s2_savedAllocation)
   }
-  private val s2_needsWrap = s2_allocationReady && s2_allocationOK && !s2_sameRecord && s2_entry.generation.andR
+  private val s2_needsWrap = s2_allocationReady && s2_allocationOK && !s2_sameRecord && s2_entry.generation(recordGenerationBits - 1, 0).andR
   private val s2_nextWrapReported = Wire(Bool())
   private val s2_wrapReported = RegNext(s2_nextWrapReported, false.B)
   private val s2_wrapReady = !s2_needsWrap || s2_wrapReported || io.generationWrapToEngine.fire
@@ -301,6 +310,10 @@ private[prefetch] class TPMeta(
   // Deliver a wrap before or on the installation edge.
   io.generationWrapToEngine.valid := s2_valid && s2_install && s2_needsWrap && !s2_wrapReported
   io.generationWrapToEngine.bits := s2_result.ref.slot
+  io.installedReplacementToEngine.valid := s2_retire && s2_install &&
+    s2_allocationOK && !s2_sameRecord
+  io.installedReplacementToEngine.bits.slot := s2_result.ref.slot
+  io.installedReplacementToEngine.bits.generation := (s2_entry.generation + 1.U)(recordGenerationBits - 1, 0)
   when(s2_install && s2_allocationReady && s2_allocationOK) {
     val entry = s2_writeRow(s2_way)
     entry.pc := s2_request.record.pc
@@ -309,7 +322,7 @@ private[prefetch] class TPMeta(
     entry.kind := s2_request.record.kind
     entry.payload := s2_allocation
     when(!s2_sameRecord) {
-      entry.generation := s2_entry.generation + 1.U
+      entry.generation := (s2_entry.generation + 1.U)(recordGenerationBits - 1, 0)
     }
     if (feedbackRRPV) {
       when(!s2_sameRecord) { entry.rrpv.get := insertionPriority.U }
@@ -350,7 +363,7 @@ private[prefetch] class TPMeta(
   when(s2_finish && s2_install) {
     responseQueue.io.enq.bits.success := s2_allocationOK
     when(s2_allocationOK && !s2_sameRecord) {
-      responseQueue.io.enq.bits.ref.generation := s2_entry.generation + 1.U
+      responseQueue.io.enq.bits.ref.generation := (s2_entry.generation + 1.U)(recordGenerationBits - 1, 0)
     }
   }
 }

@@ -26,17 +26,27 @@ private[prefetch] class LldpTpCooperation(withPause: Boolean = false)(implicit p
   private val ll = io.lldp
   private val tp = io.tp
   private val active = io.enable && !io.cache.clear
+  private val wrap = ll.wrap
   private val pause = tp.paused.getOrElse(false.B)
-  private val sendWindow = !pause
+  private val sendWindow = !pause && !wrap
   private val owners = Module(new CooperationOwners)
   private val events = owners.io
+  private val hintControl = Module(new HintControl(settleSlots = ownerSlots))
+  hintControl.io.clear := !io.enable || io.cache.clear
+  private val hintInvalidate = Wire(Valid(UInt(6.W)))
+  hintInvalidate.valid := ll.invalidate.valid || wrap
+  hintInvalidate.bits := ll.invalidate.bits
+  hintControl.io.invalidate := hintInvalidate
+  hintControl.io.settle := events.hintRewards
   private val cache = RegNext(io.cache, 0.U.asTypeOf(io.cache))
   events.active := active
+  events.wrap := wrap
   events.pause := pause
   events.cache := Mux(RegNext(active, false.B), cache, 0.U.asTypeOf(cache))
-  events.bind := ll.bind
+  events.bind.valid := ll.bind.valid && !wrap
+  events.bind.bits := ll.bind.bits
   ll.grant := events.grant
-  events.invalidate := ll.invalidate
+  events.invalidate := hintInvalidate
   events.drop(0) := ll.drop
   for (i <- tp.drop.indices) { events.drop(i + 1) := tp.drop(i) }
   tp.enable := active
@@ -44,12 +54,13 @@ private[prefetch] class LldpTpCooperation(withPause: Boolean = false)(implicit p
 
   private val time = RegInit(0.U(16.W))
   time := time + 1.U
-  private def invalid(row: UInt): Bool = ll.invalidate.valid && ll.invalidate.bits === row
+  private def invalid(row: UInt): Bool = (ll.invalidate.valid || wrap) && ll.invalidate.bits === row
   private def inc(v: UInt): UInt = v + !v.andR
   private def inRange(line: UInt): Bool = line.zext < lineLimit
   private val q = RegEnable(tp.result.bits, tp.result.valid)
   private val qEligible = if (withPause) RegEnable(tp.resultEligible.get, tp.result.valid) else true.B
-  private val query = RegNext(tp.result.valid && active, false.B) && active && inRange(q.line)
+  private val query = RegNext(tp.result.valid && active && !wrap, false.B) &&
+    active && !wrap && inRange(q.line)
   private val demand = query && !q.peek
   private val producers = VecInit(ll.relations.map(r => r.valid && r.bits.producerPC === q.pc))
   private val consumers = VecInit(ll.relations.map(r => r.valid && r.bits.consumerPC === q.pc))
@@ -97,7 +108,7 @@ private[prefetch] class LldpTpCooperation(withPause: Boolean = false)(implicit p
     c.reverse := d
     c
   }
-  private val fb = events.feedback.bits
+  private val fb = events.sharedFeedback.bits
   private val ref = fb.ref
   private val relation = ll.relations(ref.row)
   private val expected = Mux(ref.reverse, relation.bits.producerPC, relation.bits.consumerPC)
@@ -109,10 +120,12 @@ private[prefetch] class LldpTpCooperation(withPause: Boolean = false)(implicit p
   private val score = oldScore.score(scoreLane)
   update.score(scoreLane) := Mux(fb.timely, Mux(score >= 1.S, 3.S, score + 2.S),
     Mux(score === (-4).S, score, score - 1.S))
-  private val reward = events.feedback.valid && correct &&
+  private val reward = events.sharedFeedback.valid && correct &&
     oldScore.matches(ref.row, Mux(ref.kind === shortcut, field, ref.kind), ref.reverse)
   private val rewarded = write(reward, fbIndex, update, false.B)
   private val edgeRead = rewarded && fb.timely && ref.kind === edge
+
+  private val hintFb = events.hintFeedback.bits
 
   private val t = events.train.bits
   private val train = events.train.valid && inRange(t.origin) && inRange(t.target.line)
@@ -275,8 +288,16 @@ private[prefetch] class LldpTpCooperation(withPause: Boolean = false)(implicit p
   private val hintFirst = q.targets(7)
   private val hintSecond = Mux(q.resident, q.targets(11), q.targets(4))
   private val hintEligible = query && q.peek && q.hit && unique && q.length > 7.U && hintFirst.line =/= q.line
-  private val secondEligible = hintEligible && Mux(q.resident, q.length > 11.U, q.length > 4.U) &&
+  private val hintSecondEligible = hintEligible &&
+    hintControl.io.decision0.bits.tier =/= 0.U &&
+    Mux(q.resident, q.length > 11.U, q.length > 4.U) &&
     hintSecond.line =/= q.line && hintSecond.line =/= hintFirst.line && inRange(hintSecond.line)
+  hintControl.io.choose0.valid := hintEligible
+  hintControl.io.choose0.bits.row := consumerRow
+  hintControl.io.choose0.bits.lane := false.B
+  hintControl.io.choose1.valid := hintSecondEligible
+  hintControl.io.choose1.bits.row := consumerRow
+  hintControl.io.choose1.bits.lane := true.B
   private val descriptor = controls(control(producerRow, field))
   private val strict = descriptor.strict >= 2.U && descriptor.code === q.field
   private val fieldEligible = demand && !q.miss && q.producer && current && q.tpData.valid &&
@@ -284,31 +305,31 @@ private[prefetch] class LldpTpCooperation(withPause: Boolean = false)(implicit p
     (strict || descriptor.relaxed >= 2.U)
   private val shortcutEligible = demand && q.miss && current && shortcutHit && !native(shortcutTarget.line)
 
-  // Only one of these three decisions can come from a given query. The
-  // second hint position has its own probe and is deferred by one cycle.
-  private val choose = hintEligible || fieldEligible || shortcutEligible
-  private val choiceRow = Mux(q.peek, consumerRow, producerRow)
-  private val choiceKind = Mux(q.peek, hint, field)
-  private val choiceLane = Mux(q.peek, false.B, Mux(q.miss, shortcutLane, !strict))
+  // Hint decisions use the independent 64-row table. Field and shortcut keep
+  // the original shared descriptor and eight-entry control semantics.
+  private val chooseShared = fieldEligible || shortcutEligible
+  private val choiceRow = producerRow
+  private val choiceKind = field
+  private val choiceLane = Mux(q.miss, shortcutLane, !strict)
   private val ci = control(choiceRow, choiceKind)
   private val priorChoice = controls(ci)
   private val choiceHit = priorChoice.matches(choiceRow, choiceKind, false.B) && !oldRef(ci)
   private val newControl = fresh(choiceRow, choiceKind, false.B)
-  private val create = write(choose && !fieldEligible && !choiceHit, ci, newControl, priorChoice.valid)
-  private val available = choose && (choiceHit || create)
+  private val create = write(chooseShared && !fieldEligible && !choiceHit, ci, newControl, priorChoice.valid)
+  private val available = chooseShared && (choiceHit || create)
   private val choice = Mux(choiceHit, priorChoice, newControl)
   private val lowUtility = Mux(shortcutEligible, choice.score(2), choice.score(0)) < (-1).S
   private val highUtility = Mux(shortcutEligible, choice.score(3) >= 0.S, choice.score(1) >= 2.S)
   private val eligible = !lowUtility && (!choiceLane || highUtility)
-  private val second = available && secondEligible && !lowUtility
-  private val probeSecond = second && !highUtility
-  private val lane = Cat(shortcutEligible, choiceLane || probeSecond)
+  private val lane = Cat(shortcutEligible, choiceLane)
   private val probed = WireDefault(choice)
   probed.probe(lane) := choice.probe(lane) + 1.U
-  private val probe = write(available && (!eligible || probeSecond), ci, probed, false.B)
+  private val probe = write(available && !eligible, ci, probed, false.B)
   private val sampled = probe && choice.probe(lane).andR
-  private val allowed = available && (eligible || (sampled && !probeSecond))
-  private val allowSecond = second && (highUtility || sampled)
+  private val sharedAllowed = available && (eligible || sampled)
+  private val hintFirstAllowed = hintEligible && hintControl.io.decision0.bits.allowed
+  private val allowSecond = hintSecondEligible && hintControl.io.decision1.bits.allowed
+  private val allowed = Mux(hintEligible, hintFirstAllowed, sharedAllowed)
 
   private val writeValid = writes.map(_.granted).reduce(_ || _)
   private val writeIndex = PriorityMux(writes.map(w => w.granted -> w.index).toSeq)
@@ -336,9 +357,12 @@ private[prefetch] class LldpTpCooperation(withPause: Boolean = false)(implicit p
     val lane = Bool()
     val code = UInt(9.W)
     val payload = UInt(64.W)
+    val hintGeneration = UInt(15.W)
     val sameHint = Bool()
-    def index: UInt = control(row, Mux(isField, field, hint))
-    def killed: Bool = invalid(row) || (kill.valid && kill.bits === index)
+    def index: UInt = control(row, field)
+    // Shared control collisions may only cancel shared pending work. Hint
+    // state has its own row generation and is cancelled by LLDT invalidation.
+    def killed: Bool = invalid(row) || (isField && kill.valid && kill.bits === index)
   }
   private val pending = Reg(Vec(4, new Pending))
   private val canceled = RegInit(VecInit.fill(4)(false.B))
@@ -346,7 +370,7 @@ private[prefetch] class LldpTpCooperation(withPause: Boolean = false)(implicit p
   private val tail = RegInit(0.U(2.W))
   private val countPending = RegInit(0.U(3.W))
   private val entry = pending(head)
-  private val pendingLive = active && countPending.orR && !canceled(head) && !entry.killed &&
+  private val pendingLive = active && !wrap && countPending.orR && !canceled(head) && !entry.killed &&
     ll.relations(entry.row).valid
   ll.fieldReplay.valid := pendingLive && entry.isField
   ll.fieldReplay.bits.row := entry.row
@@ -354,18 +378,22 @@ private[prefetch] class LldpTpCooperation(withPause: Boolean = false)(implicit p
   ll.fieldReplay.bits.field := entry.code
   ll.fieldReplay.bits.bytes := entry.payload
   private val deferred = pendingLive && !entry.isField && sendWindow
-  private val retire = countPending.orR && (!ll.fieldReplay.valid || ll.fieldReplay.ready)
+  private val retire = !wrap && countPending.orR && (!ll.fieldReplay.valid || ll.fieldReplay.ready)
   private val querySend = qEligible && sendWindow
-  private val reserve = (allowSecond && querySend) || (allowed && fieldEligible)
+  private val reserve = !wrap && ((allowSecond && querySend) || (allowed && fieldEligible))
   private val enqueue = reserve && (countPending < 4.U || retire)
   private val deferredTarget = entry.payload.asTypeOf(new TPLine(lineBits, aliasBits))
   private val directTarget = Mux(offerEdge, edgeTarget, Mux(hintEligible, hintFirst, shortcutTarget))
   private val candidate = Mux(deferred, deferredTarget, directTarget)
   private val issue = Wire(new CooperationRef)
   issue.kind := Mux(deferred || hintEligible, hint, Mux(offerEdge, edge, shortcut))
-  issue.row := Mux(deferred, entry.row, Mux(offerEdge, row, choiceRow))
-  issue.lane := deferred || Mux(offerEdge, edgeLane, choiceLane)
+  issue.row := Mux(deferred, entry.row,
+    Mux(offerEdge, row, Mux(hintEligible, consumerRow, choiceRow)))
+  issue.lane := Mux(deferred, true.B,
+    Mux(offerEdge, edgeLane, Mux(hintEligible, false.B, choiceLane)))
   issue.reverse := !deferred && offerEdge && reverse
+  issue.hintGeneration := Mux(deferred, entry.hintGeneration,
+    Mux(hintEligible, hintControl.io.decision0.bits.generation, 0.U))
 
   // TP sends (including native TP) own the recent-line write port first.
   private class Recent extends Bundle {
@@ -381,25 +409,32 @@ private[prefetch] class LldpTpCooperation(withPause: Boolean = false)(implicit p
     r.valid && r.line === line && time >= r.time && (time - r.time) < 64.U && (!actual || r.sent)
   }
   private val cooldown = RegInit(0.U(2.W))
-  private val attempt = deferred ||
+  private val attempt = !wrap && (deferred ||
     (querySend && (offerEdge || (allowed && (hintEligible || shortcutEligible))))
+  )
   private val admission = !events.tpSend.valid && (!cooldown.orR || (deferred && entry.sameHint)) &&
     inRange(candidate.line) && !seen(candidate.line, false.B)
-  tp.candidate.valid := attempt && admission && events.grant.valid && !ll.bind.valid
+  tp.candidate.valid := !wrap && attempt && admission && events.grant.valid && !ll.bind.valid
   tp.candidate.bits.id := events.grant.bits
   tp.candidate.bits.target := candidate
-  events.issue.valid := tp.candidate.fire
+  // TPSender consumes a permanently rejected candidate through the same
+  // ready/fire handshake, but reports the rejection on its drop port.  Do not
+  // install a newly granted owner in that case; otherwise the drop compares
+  // against the old generation of an invalid slot and the owner leaks.
+  private val candidateDropped = tp.drop.map(d => d.valid && d.bits === events.grant.bits).reduce(_ || _)
+  private val candidateAccepted = tp.candidate.fire && !candidateDropped
+  events.issue.valid := candidateAccepted
   events.issue.bits := issue
   private val send = events.tpSend.valid && inRange(events.tpSend.bits)
   private val recentLine = Mux(send, events.tpSend.bits, candidate.line)
-  when(send || tp.candidate.fire) {
+  when(send || candidateAccepted) {
     val r = recent(recentIndex(recentLine))
     r.valid := true.B
     r.line := recentLine
     r.time := time
     r.sent := send
   }
-  when(tp.candidate.fire) { cooldown := 3.U }
+  when(candidateAccepted) { cooldown := 3.U }
     .elsewhen(cooldown.orR) { cooldown := cooldown - 1.U }
   when(!active || time.andR) { recent.foreach(_.valid := false.B) }
   when(!active) { cooldown := 0.U }
@@ -419,27 +454,35 @@ private[prefetch] class LldpTpCooperation(withPause: Boolean = false)(implicit p
   private val push = enqueue && !(allowSecond && secondRecent)
   when(push) {
     val slot = pending(tail)
-    slot.row := choiceRow
-    slot.isField := fieldEligible
+    val newRow = Mux(fieldEligible, choiceRow, consumerRow)
+    val newIsField = fieldEligible
+    val newKilled = invalid(newRow) ||
+      (newIsField && kill.valid && kill.bits === control(newRow, field))
+    slot.row := newRow
+    slot.isField := newIsField
     slot.lane := Mux(fieldEligible, choiceLane, true.B)
     slot.code := q.field
     slot.payload := Mux(fieldEligible, q.tpData.bits, hintSecond.asUInt)
-    slot.sameHint := tp.candidate.fire && !deferred && hintEligible
-    canceled(tail) := false.B
+    slot.hintGeneration := Mux(fieldEligible, 0.U,
+      Mux(allowSecond, hintControl.io.decision1.bits.generation, 0.U))
+    slot.sameHint := candidateAccepted && !deferred && hintEligible
+    canceled(tail) := newKilled
     tail := tail + 1.U
   }
   when(retire) { head := head + 1.U }
-  countPending := countPending + push - retire
-  when(!active) {
+  when(!active || wrap) {
     countPending := 0.U
     head := 0.U
     tail := 0.U
+    canceled.foreach(_ := false.B)
+  }.otherwise {
+    countPending := countPending + push - retire
   }
 
   XSPerfAccumulate("coop_hint_lookup", tp.peek.fire)
   XSPerfAccumulate("coop_hint_hit", query && q.peek && q.hit)
   XSPerfAccumulate("coop_hint_eligible", hintEligible)
-  XSPerfAccumulate("coop_hint_second_queued", deferred && tp.candidate.fire)
+  XSPerfAccumulate("coop_hint_second_queued", deferred && candidateAccepted)
   XSPerfAccumulate("coop_field_eligible", fieldEligible)
   XSPerfAccumulate("coop_shortcut_eligible", shortcutEligible)
   XSPerfAccumulate("coop_edge_eligible", propose)
@@ -448,18 +491,33 @@ private[prefetch] class LldpTpCooperation(withPause: Boolean = false)(implicit p
   XSPerfAccumulate("coop_field_deferred", push && fieldEligible)
   XSPerfAccumulate("coop_edge_train", learnEdge && !learnShortcut && (admit || retainedHistory.probe.andR))
   XSPerfAccumulate("coop_edge_sample_window", nextWindow && sampleNow)
-  XSPerfAccumulate("coop_edge_wrong_reader", events.feedback.valid && !correct)
+  XSPerfAccumulate("coop_edge_wrong_reader", events.sharedFeedback.valid && !correct)
   XSPerfAccumulate("coop_shortcut_train", learnShortcut)
   XSPerfAccumulate("coop_port_conflict", (train && !trainedField) || (learnShortcut && learnEdge))
   XSPerfAccumulate("coop_control_replaced", kill.valid)
   XSPerfAccumulate("coop_replay_full", reserve && !enqueue)
-  XSPerfAccumulate("coop_probe", sampled)
+  XSPerfAccumulate("coop_probe", sampled || hintControl.io.decision0.bits.probe ||
+    hintControl.io.decision1.bits.probe)
   XSPerfAccumulate("coop_admission_drop", attempt && !tp.candidate.fire)
+  XSPerfAccumulate("coop_hint_feedback_collision", events.hintFeedbackCollision)
+  XSPerfAccumulate("coop_hint_feedback_dropped", events.hintFeedbackDropped)
+  XSPerfAccumulate("coop_shared_feedback_collision", events.sharedFeedbackCollision)
+  XSPerfAccumulate("coop_shared_feedback_dropped", events.sharedFeedbackDropped)
+  XSPerfAccumulate("coop_hint_probe_port_reject", hintControl.io.decision0.bits.portRejected ||
+    hintControl.io.decision1.bits.portRejected)
+  XSPerfAccumulate("coop_hint_feedback_stale", hintControl.io.settleResult.bits.stale)
+  XSPerfAccumulate("coop_hint_feedback_written", hintControl.io.settleResult.bits.written)
+  XSPerfAccumulate("coop_hint_feedback_saturated", hintControl.io.settleResult.bits.saturated)
+  XSPerfAccumulate("coop_hint_feedback_port_reject", hintControl.io.settleResult.bits.portRejected)
   for ((k, name) <- Seq(hint -> "hint", field -> "field", edge -> "edge", shortcut -> "shortcut")) {
     val issued = if (name == "field") ll.bind.valid && !ll.bind.bits.training && ll.grant.valid
-      else tp.candidate.fire && issue.kind === k
+      else candidateAccepted && issue.kind === k
+    val timely = if (k == hint) events.hintFeedback.valid && hintFb.timely
+      else rewarded && fb.timely && ref.kind === k
+    val negative = if (k == hint) events.hintFeedback.valid && !hintFb.timely
+      else rewarded && !fb.timely && ref.kind === k
     XSPerfAccumulate(s"coop_${name}_queued", issued)
-    XSPerfAccumulate(s"coop_${name}_timely", rewarded && fb.timely && ref.kind === k)
-    XSPerfAccumulate(s"coop_${name}_negative", rewarded && !fb.timely && ref.kind === k)
+    XSPerfAccumulate(s"coop_${name}_timely", timely)
+    XSPerfAccumulate(s"coop_${name}_negative", negative)
   }
 }

@@ -8,6 +8,7 @@ import xiangshan.mem.prefetch.lldp._
 import xiangshan.mem.prefetch.temporal._
 
 private[prefetch] object CooperationPolicy {
+  val ownerSlots = 16
   val hint = 0.U(3.W)
   val field = 1.U(3.W)
   val edge = 2.U(3.W)
@@ -26,6 +27,10 @@ private[prefetch] class CooperationRef extends Bundle {
   val row = UInt(6.W)
   val reverse = Bool()
   val lane = Bool()
+  // Only meaningful for Hint. The shared controls keep their original 3-bit
+  // index and never compare against this field.
+  val hintGeneration = UInt(15.W)
+  def isHint: Bool = kind === CooperationPolicy.hint
   def index: UInt = CooperationPolicy.control(row, kind, reverse)
 }
 
@@ -50,9 +55,10 @@ private[prefetch] class CooperationOwners(implicit p: Parameters) extends Prefet
   import CooperationPolicy._
   private val lineBits = PAddrBits - blockOffBits
   private val aliasBits = cacheParams.aliasBitsOpt.getOrElse(1)
-  private val slots = 16
+  private val slots = ownerSlots
   val io = IO(new Bundle {
     val active = Input(Bool())
+    val wrap = Input(Bool())
     val pause = Input(Bool())
     val cache = Input(new CooperationCacheEvents)
     val invalidate = Flipped(Valid(UInt(6.W)))
@@ -60,9 +66,19 @@ private[prefetch] class CooperationOwners(implicit p: Parameters) extends Prefet
     val bind = Flipped(Valid(new LLDPBinding(lineBits)))
     val grant = Valid(UInt(12.W))
     val issue = Flipped(Valid(new CooperationRef))
-    val drop = Flipped(Vec(4, Valid(UInt(12.W))))
+    // One LLDP drop port plus the five TP sender release ports.
+    val drop = Flipped(Vec(6, Valid(UInt(12.W))))
     val train = Valid(new CooperationTraining(lineBits, aliasBits))
-    val feedback = Valid(new CooperationFeedback(VAddrBits))
+    // Hint and shared controls have independent write ports and therefore
+    // independent feedback channels. Same-table collisions are reported
+    // separately and the losing owner is still settled and released.
+    val hintFeedback = Valid(new CooperationFeedback(VAddrBits))
+    val hintRewards = Output(Vec(slots, Valid(new HintSettleRequest)))
+    val sharedFeedback = Valid(new CooperationFeedback(VAddrBits))
+    val hintFeedbackCollision = Output(Bool())
+    val hintFeedbackDropped = Output(UInt(log2Ceil(slots + 1).W))
+    val sharedFeedbackCollision = Output(Bool())
+    val sharedFeedbackDropped = Output(UInt(log2Ceil(slots + 1).W))
     val peek = Decoupled(new TPPeek(lineBits, VAddrBits))
     val tpSend = Valid(UInt(lineBits.W))
     val edgeSent = Output(UInt(log2Ceil(cfg.numMemChannels + 1).W))
@@ -111,7 +127,7 @@ private[prefetch] class CooperationOwners(implicit p: Parameters) extends Prefet
   private val tpSends = sends.map(s => s.valid && s.bits.isTP)
   io.tpSend.valid := tpSends.reduce(_ || _)
   io.tpSend.bits := PriorityMux(tpSends, sends.map(_.bits.line))
-  private val lookups = (sends.map(s => s.valid && !s.bits.isTP && s.bits.consumer.orR) :+
+  private val lookups = (sends.map(s => s.valid && !io.wrap && !s.bits.isTP && s.bits.consumer.orR) :+
     (cache.result.valid && resp.cacheHit && !resp.isTP && incoming.consumer.orR))
   private val sources = sends.map(_.bits) :+ incoming
   private val peekDepth = 4
@@ -121,16 +137,16 @@ private[prefetch] class CooperationOwners(implicit p: Parameters) extends Prefet
   // not acquire post-resume send eligibility.
   private val stalePeeks = RegInit(0.U(log2Ceil(peekDepth + 1).W))
   private val nextPeekCount = peeks.io.count + peeks.io.enq.fire - peeks.io.deq.fire
-  peeks.io.flush.get := !io.active
-  peeks.io.enq.valid := io.active && lookups.reduce(_ || _)
+  peeks.io.flush.get := !io.active || io.wrap
+  peeks.io.enq.valid := io.active && !io.wrap && lookups.reduce(_ || _)
   peeks.io.enq.bits.pc := PriorityMux(lookups, sources.map(_.consumer))
   peeks.io.enq.bits.line := PriorityMux(lookups, sources.map(_.line))
   peeks.io.enq.bits.resident := !lookups.init.reduce(_ || _)
   peeks.io.enq.bits.stale := io.pause
   io.peek <> peeks.io.deq
-  io.peek.valid := peeks.io.deq.valid && io.active
+  io.peek.valid := peeks.io.deq.valid && io.active && !io.wrap
   io.peek.bits.stale := peeks.io.deq.bits.stale || stalePeeks.orR || io.pause
-  when(!io.active) {
+  when(!io.active || io.wrap) {
     stalePeeks := 0.U
   }.elsewhen(io.pause) {
     stalePeeks := nextPeekCount
@@ -159,11 +175,21 @@ private[prefetch] class CooperationOwners(implicit p: Parameters) extends Prefet
   private val free = PriorityEncoder(~valid.asUInt)
   private val generation = RegInit(VecInit.fill(slots)(0.U(8.W)))
   private val nextGeneration = generation(free) + 1.U
-  io.grant.valid := io.active && !valid.asUInt.andR
+  io.grant.valid := io.active && !io.wrap && !valid.asUInt.andR
   io.grant.bits := Cat(nextGeneration, free)
   private val binding = io.bind.valid && io.grant.valid
+  // A TP candidate can be permanently rejected by the shared sender on the
+  // same cycle that this free slot is granted.  The drop carries the newly
+  // granted tag, which is not yet present in `valid`, so match it explicitly
+  // instead of leaking the slot until the table fills.  A binding owns the
+  // same grant and must not be suppressed by a stale drop carrying that tag.
+  private val grantDropHit = io.drop.map(d => d.valid && d.bits === io.grant.bits).reduce(_ || _)
+  private val grantDropped = io.active && io.grant.valid && !io.bind.valid && grantDropHit
+  // Burn the rejected tag as well as leaving the slot free.  This keeps a
+  // delayed stale drop from matching a later allocation with the same tag.
+  when(grantDropped) { generation(free) := nextGeneration }
   when(binding || io.issue.valid) {
-    assert(io.grant.valid && !(binding && io.issue.valid))
+    assert(io.grant.valid && !(binding && io.issue.valid) && !grantDropped)
     val entry = owners(free)
     valid(free) := true.B
     entry := 0.U.asTypeOf(entry)
@@ -181,7 +207,7 @@ private[prefetch] class CooperationOwners(implicit p: Parameters) extends Prefet
   }
 
   private val trains = Wire(Vec(slots, Valid(chiselTypeOf(io.train.bits))))
-  private val rewards = Wire(Vec(slots, Valid(chiselTypeOf(io.feedback.bits))))
+  private val rewards = Wire(Vec(slots, Valid(chiselTypeOf(io.sharedFeedback.bits))))
   private val edgeSends = Wire(Vec(slots, Bool()))
   private val otherSends = Wire(Vec(slots, Bool()))
   private val late = Wire(Vec(slots, Bool()))
@@ -217,17 +243,17 @@ private[prefetch] class CooperationOwners(implicit p: Parameters) extends Prefet
     val duplicate = accepted && !resp.allocated && resp.duplicate
     val drop = io.drop.map(d => d.valid && d.bits === tag).reduce(_ || _)
     val lost = o.inFlight && reallocated(o.mshr)
-    val live = io.active && valid(i) && !rowGone
+    val live = io.active && !io.wrap && valid(i) && !rowGone
     trains(i).valid := send && learn && live
     trains(i).bits.row := o.ref.row
     trains(i).bits.field := o.fieldCode
     trains(i).bits.origin := o.line
     trains(i).bits.target.line := PriorityMux(sentHere, sends.map(_.bits.line))
     trains(i).bits.target.alias := aliasFromSet(set)
-    edgeSends(i) := send && o.ref.kind === edge
-    otherSends(i) := send && (o.ref.kind === hint || o.ref.kind === shortcut)
+    edgeSends(i) := send && !io.wrap && o.ref.kind === edge
+    otherSends(i) := send && !io.wrap && (o.ref.kind === hint || o.ref.kind === shortcut)
     late(i) := !learn && flight && sent && !o.settled && (merge || o.waiting)
-    issued(i) := send && !learn
+    issued(i) := send && !learn && !io.wrap
     filled(i) := fill && !learn && sent && readable
     duplicates(i) := duplicate && !learn
     unused(i) := evicted && !read
@@ -237,7 +263,9 @@ private[prefetch] class CooperationOwners(implicit p: Parameters) extends Prefet
     rewards(i).bits.reader := PriorityMux(hits, cache.loads.map(_.bits.pc))
 
     when(valid(i)) {
-      when(rowGone || (io.kill.valid && o.ref.index === io.kill.bits)) { o.live := false.B }
+      when(rowGone || (!o.ref.isHint && io.kill.valid && o.ref.index === io.kill.bits)) {
+        o.live := false.B
+      }
       when(alloc) {
         o.inFlight := true.B
         o.mshr := resp.mshr
@@ -263,13 +291,30 @@ private[prefetch] class CooperationOwners(implicit p: Parameters) extends Prefet
 
   private val trainMask = trains.map(_.valid)
   private val scoreMask = rewards.map(_.valid)
+  private val hintScoreMask = rewards.map(r => r.valid && r.bits.ref.isHint)
+  private val sharedScoreMask = rewards.map(r => r.valid && !r.bits.ref.isHint)
+  private val hintRewardCount = PopCount(hintScoreMask)
+  private val sharedRewardCount = PopCount(sharedScoreMask)
   io.train.valid := trainMask.reduce(_ || _)
   io.train.bits := PriorityMux(trainMask, trains.map(_.bits))
-  io.feedback.valid := scoreMask.reduce(_ || _)
-  io.feedback.bits := PriorityMux(scoreMask, rewards.map(_.bits))
+  io.hintFeedback.valid := hintScoreMask.reduce(_ || _)
+  io.hintFeedback.bits := PriorityMux(hintScoreMask, rewards.map(_.bits))
+  for (i <- 0 until slots) {
+    io.hintRewards(i).valid := hintScoreMask(i)
+    io.hintRewards(i).bits.row := rewards(i).bits.ref.row
+    io.hintRewards(i).bits.lane := rewards(i).bits.ref.lane
+    io.hintRewards(i).bits.generation := rewards(i).bits.ref.hintGeneration
+    io.hintRewards(i).bits.reward := Mux(rewards(i).bits.timely, 2.S, (-1).S)
+  }
+  io.sharedFeedback.valid := sharedScoreMask.reduce(_ || _)
+  io.sharedFeedback.bits := PriorityMux(sharedScoreMask, rewards.map(_.bits))
+  io.hintFeedbackCollision := hintRewardCount > 1.U
+  io.hintFeedbackDropped := hintRewardCount - io.hintFeedback.valid.asUInt
+  io.sharedFeedbackCollision := sharedRewardCount > 1.U
+  io.sharedFeedbackDropped := sharedRewardCount - io.sharedFeedback.valid.asUInt
   io.edgeSent := PopCount(edgeSends)
   io.otherSent := otherSends.asUInt.orR
-  when(!io.active) {
+  when(!io.active || io.wrap) {
     valid.foreach(_ := false.B)
     present.foreach(_ := false.B)
   }
@@ -277,6 +322,10 @@ private[prefetch] class CooperationOwners(implicit p: Parameters) extends Prefet
   XSPerfAccumulate("coop_hint_drop", PopCount(lookups) > 1.U || (peeks.io.enq.valid && !peeks.io.enq.ready))
   XSPerfAccumulate("coop_training_collision", PopCount(trainMask) > 1.U)
   XSPerfAccumulate("coop_feedback_collision", PopCount(scoreMask) > 1.U)
+  XSPerfAccumulate("coop_hint_feedback_collision", io.hintFeedbackCollision)
+  XSPerfAccumulate("coop_hint_feedback_dropped", io.hintFeedbackDropped)
+  XSPerfAccumulate("coop_shared_feedback_collision", io.sharedFeedbackCollision)
+  XSPerfAccumulate("coop_shared_feedback_dropped", io.sharedFeedbackDropped)
   XSPerfAccumulate("coop_sent", PopCount(issued))
   XSPerfAccumulate("coop_filled", PopCount(filled))
   XSPerfAccumulate("coop_duplicate", PopCount(duplicates))

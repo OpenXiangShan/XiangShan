@@ -179,6 +179,7 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
     val refillForLLDP = Option.when(hasL1LLDP)(Valid(new LLDPRefill))
     val prefetchForLLDP = Option.when(hasL1LLDP)(Valid(new LLDPPrefetchResult))
     val temporalResult = Option.when(hasL1TP)(Valid(new TPL1Result))
+    val temporalClear = Option.when(hasL1TP)(Input(Bool()))
     val cooperationResult = Option.when(hasL1Cooperation)(Valid(new CooperationL1Result))
     val temporalRefill = Option.when(hasL1TP)(Valid(UInt(log2Up(cfg.nMissEntries).W)))
     val temporalStoreHit = Option.when(hasL1TP)(Valid(new MissTrackResident))
@@ -988,6 +989,15 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
     result.bits.merged := prefetchMerged
     result.bits.mshrDuplicate := io.prefetchMshrDuplicate
     result.bits.owner := s2_req.temporalOwner.get
+    // Discard pre-clear TP provenance even across a stalled skid buffer.
+    // Keep normal LLDP feedback live when only the temporal unit is disabled.
+    val clear = io.temporalClear.get
+    val s0_stale = RegInit(false.B)
+    when(s0_fire) { s0_stale := false.B }
+      .elsewhen(req.valid && clear) { s0_stale := true.B }
+    val s1_stale = RegEnable(clear || s0_stale, false.B, clear || s0_fire)
+    val s2_stale = RegEnable(clear || s1_stale, false.B, clear || s1_fire)
+    when(clear || s2_stale) { result.valid := false.B }
     result.bits.cooperative.foreach(_ := s2_req.coopOwner.get.valid)
   }
   io.cooperationResult.foreach { result =>
