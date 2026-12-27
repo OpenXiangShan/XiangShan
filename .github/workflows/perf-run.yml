@@ -85,108 +85,100 @@ jobs:
     runs-on: perf
     timeout-minutes: 7200
     name: Run checkpoints and report
+    env:
+      SCRIPTS_HOME: /nfs/home/share/ci-workloads/env-scripts
+      SPEC_DIR: ${{ inputs.spec_dir }}
+      BENCHMARK_TYPE: ${{ inputs.benchmark_type }}
+      CHECKPOINT_PATH: ${{ inputs.checkpoint_path }}
+      EMULATOR: ${{ inputs.emulator }}
+      CST_FILE: ${{ inputs.cst_file }}
+      SCORE_FILE: ${{ inputs.spec_dir }}/score-${{ inputs.benchmark_type }}.txt
     outputs:
-      SCORE_FILE: ${{ steps.set_env.outputs.SCORE_FILE }}
+      SCORE_FILE: ${{ env.SCORE_FILE }}
     steps:
-      - name: Set env
-        id: set_env
+      - name: Resolve checkpoint paths
+        id: checkpoints
+        env:
+          JSON_PATH: ${{ inputs.json_path }}
         run: |
-          echo "SCRIPTS_HOME=/nfs/home/share/ci-workloads/env-scripts" >> "$GITHUB_ENV"
-          SPEC_DIR="${{ inputs.spec_dir }}"
-          echo "SPEC_DIR=${SPEC_DIR}" >> "$GITHUB_ENV"
-          if [[ -z "${{ inputs.servers }}" ]]; then
-            if [[ "${{ inputs.emulator }}" == "gsim" ]]; then
-              echo "SERVER_LIST=node" >> "$GITHUB_ENV"
-            else
-              echo "SERVER_LIST=open" >> "$GITHUB_ENV"
-            fi
-          else
-            echo "SERVER_LIST=${{ inputs.servers }}" >> "$GITHUB_ENV"
-          fi
-          if [[ -n "${{ inputs.cst_file }}" ]]; then
-            if [[ ! -f "${{ inputs.cst_file }}" ]]; then
-              echo "Error: cst_file does not exist: ${{ inputs.cst_file }}"
-              exit 1
-            fi
-            echo "CST_FILE=${{ inputs.cst_file }}" >> "$GITHUB_ENV"
+          if [[ -n "$CST_FILE" && ! -f "$CST_FILE" ]]; then
+            echo "Error: cst_file does not exist: $CST_FILE"
+            exit 1
           fi
 
           # set CKPT_HOME
-          case "${{ inputs.benchmark_type }}" in
+          case "$BENCHMARK_TYPE" in
             spec06-rva23-novec-gcc16*)
-              echo "CKPT_HOME=/nfs/home/share/checkpoints_profiles/spec06_gcc16_rva23_novec_260820/checkpoint" >> $GITHUB_ENV
+              CKPT_HOME=/nfs/home/share/checkpoints_profiles/spec06_gcc16_rva23_novec_260820/checkpoint
               ;;
             spec06-rv64gcb-xscc*)
-              echo "CKPT_HOME=/nfs/home/share/checkpoints_profiles/spec06_xscc_rv64gcb_261013/checkpoint-0-0-0" >> $GITHUB_ENV
+              CKPT_HOME=/nfs/home/share/checkpoints_profiles/spec06_xscc_rv64gcb_261013/checkpoint-0-0-0
               ;;
             spec17-rva23-novec-gcc16*)
-              echo "CKPT_HOME=/nfs/home/share/checkpoints_profiles/spec17_rate_gcc16_rva23_novec_260904/checkpoint" >> $GITHUB_ENV
+              CKPT_HOME=/nfs/home/share/checkpoints_profiles/spec17_rate_gcc16_rva23_novec_260904/checkpoint
               ;;
             spec17-rva23-novec-xscc*)
-              echo "CKPT_HOME=/nfs/home/share/checkpoints_profiles/spec17_rate_xscc_rva23_novec_261011/checkpoint" >> $GITHUB_ENV
+              CKPT_HOME=/nfs/home/share/checkpoints_profiles/spec17_rate_xscc_rva23_novec_261011/checkpoint
               ;;
             spec26-gcc15*)
-              echo "CKPT_HOME=/nfs/home/share/checkpoints_profiles/spec26_rate_gcc15_rv64gcb_260718/checkpoint" >> $GITHUB_ENV
+              CKPT_HOME=/nfs/home/share/checkpoints_profiles/spec26_rate_gcc15_rv64gcb_260718/checkpoint
               ;;
             custom)
-              echo "CKPT_HOME=${{ inputs.checkpoint_path }}" >> $GITHUB_ENV
+              CKPT_HOME="$CHECKPOINT_PATH"
               ;;
           esac
 
           # set CKPT_JSON_PATH
-          case "${{ inputs.benchmark_type }}" in
+          case "$BENCHMARK_TYPE" in
             spec06-rva23-novec-gcc16-0.3c)
-              echo "CKPT_JSON_PATH=/nfs/home/share/checkpoints_profiles/spec06_gcc16_rva23_novec_260820/json/checkpoints_cov0.3.json" >> $GITHUB_ENV
+              CKPT_JSON_PATH=/nfs/home/share/checkpoints_profiles/spec06_gcc16_rva23_novec_260820/json/checkpoints_cov0.3.json
               ;;
             spec06-rva23-novec-gcc16-1.0c)
-              echo "CKPT_JSON_PATH=/nfs/home/share/checkpoints_profiles/spec06_gcc16_rva23_novec_260820/json/checkpoints_all.json" >> $GITHUB_ENV
+              CKPT_JSON_PATH=/nfs/home/share/checkpoints_profiles/spec06_gcc16_rva23_novec_260820/json/checkpoints_all.json
               ;;
             spec06-rv64gcb-xscc-1.0c)
-              echo "CKPT_JSON_PATH=/nfs/home/share/checkpoints_profiles/spec06_xscc_rv64gcb_261013/checkpoint-0-0-0/cluster-0-0.json" >> $GITHUB_ENV
+              CKPT_JSON_PATH=/nfs/home/share/checkpoints_profiles/spec06_xscc_rv64gcb_261013/checkpoint-0-0-0/cluster-0-0.json
               ;;
             spec17-rva23-novec-gcc16-0.3c)
-              echo "CKPT_JSON_PATH=/nfs/home/share/checkpoints_profiles/spec17_rate_gcc16_rva23_novec_260904/json/checkpoints_cov0.3.json" >> $GITHUB_ENV
+              CKPT_JSON_PATH=/nfs/home/share/checkpoints_profiles/spec17_rate_gcc16_rva23_novec_260904/json/checkpoints_cov0.3.json
               ;;
             spec17-rva23-novec-gcc16-1.0c)
-              echo "CKPT_JSON_PATH=/nfs/home/share/checkpoints_profiles/spec17_rate_gcc16_rva23_novec_260904/json/checkpoints_all.json" >> $GITHUB_ENV
+              CKPT_JSON_PATH=/nfs/home/share/checkpoints_profiles/spec17_rate_gcc16_rva23_novec_260904/json/checkpoints_all.json
               ;;
             spec17-rva23-novec-xscc-0.3c)
-              echo "CKPT_JSON_PATH=/nfs/home/share/checkpoints_profiles/spec17_rate_xscc_rva23_novec_261011/json/checkpoints_cov0.3.json" >> $GITHUB_ENV
+              CKPT_JSON_PATH=/nfs/home/share/checkpoints_profiles/spec17_rate_xscc_rva23_novec_261011/json/checkpoints_cov0.3.json
               ;;
             spec17-rva23-novec-xscc-1.0c)
-              echo "CKPT_JSON_PATH=/nfs/home/share/checkpoints_profiles/spec17_rate_xscc_rva23_novec_261011/json/checkpoints_all.json" >> $GITHUB_ENV
+              CKPT_JSON_PATH=/nfs/home/share/checkpoints_profiles/spec17_rate_xscc_rva23_novec_261011/json/checkpoints_all.json
               ;;
             spec26-gcc15-0.3c)
-              echo "CKPT_JSON_PATH=/nfs/home/share/checkpoints_profiles/spec26_rate_gcc15_rv64gcb_260718/json/checkpoints_cov0.3.json" >> $GITHUB_ENV
+              CKPT_JSON_PATH=/nfs/home/share/checkpoints_profiles/spec26_rate_gcc15_rv64gcb_260718/json/checkpoints_cov0.3.json
               ;;
             spec26-gcc15-1.0c)
-              echo "CKPT_JSON_PATH=/nfs/home/share/checkpoints_profiles/spec26_rate_gcc15_rv64gcb_260718/json/checkpoints_all.json" >> $GITHUB_ENV
+              CKPT_JSON_PATH=/nfs/home/share/checkpoints_profiles/spec26_rate_gcc15_rv64gcb_260718/json/checkpoints_all.json
               ;;
             custom)
-              if [[ -z "${{ inputs.json_path }}" ]]; then
+              if [[ -z "$JSON_PATH" ]]; then
                 echo "Error: json_path is required when benchmark_type is custom"
                 exit 1
               fi
-              if [[ ! -f "${{ inputs.json_path }}" ]]; then
-                echo "Error: json_path does not exist: ${{ inputs.json_path }}"
+              if [[ ! -f "$JSON_PATH" ]]; then
+                echo "Error: json_path does not exist: $JSON_PATH"
                 exit 1
               fi
-              if [[ -n "${{ inputs.checkpoint_path }}" && ! -d "${{ inputs.checkpoint_path }}" ]]; then
-                echo "Error: checkpoint_path is not a directory: ${{ inputs.checkpoint_path }}"
+              if [[ -n "$CHECKPOINT_PATH" && ! -d "$CHECKPOINT_PATH" ]]; then
+                echo "Error: checkpoint_path is not a directory: $CHECKPOINT_PATH"
                 exit 1
               fi
-              echo "CKPT_JSON_PATH=${{ inputs.json_path }}" >> $GITHUB_ENV
+              CKPT_JSON_PATH="$JSON_PATH"
               ;;
             *)
-              echo "Error: Invalid benchmark_type: ${{ inputs.benchmark_type }}"
+              echo "Error: Invalid benchmark_type: $BENCHMARK_TYPE"
               exit 1
               ;;
           esac
 
-          SCORE_FILE="${SPEC_DIR}/score-${{ inputs.benchmark_type }}.txt"
-          echo "SCORE_FILE=${SCORE_FILE}" >> "$GITHUB_ENV"
-          echo "SCORE_FILE=${SCORE_FILE}" >> "$GITHUB_OUTPUT"
-          if [[ ! -f "${SPEC_DIR}/emu-${{ inputs.emulator }}" ]]; then
+          if [[ ! -f "$SPEC_DIR/emu-$EMULATOR" ]]; then
             echo "Error: built emulator not found in ${SPEC_DIR}"
             exit 1
           fi
@@ -194,10 +186,22 @@ jobs:
             echo "Error: NEMU library not found in ${SPEC_DIR}"
             exit 1
           fi
+          printf 'CKPT_HOME=%s\nCKPT_JSON_PATH=%s\n' "$CKPT_HOME" "$CKPT_JSON_PATH" >> "$GITHUB_OUTPUT"
 
       - name: Run SPEC CPU checkpoints
+        env:
+          CKPT_HOME: ${{ steps.checkpoints.outputs.CKPT_HOME }}
+          CKPT_JSON_PATH: ${{ steps.checkpoints.outputs.CKPT_JSON_PATH }}
+          SERVER_LIST: ${{ inputs.servers }}
         run: |
-          cd $SCRIPTS_HOME/perf_trigger
+          cd "$SCRIPTS_HOME/perf_trigger"
+          if [[ "$EMULATOR" == gsim ]]; then
+            EMU_THREADS=1
+            SERVER_LIST=${SERVER_LIST:-node}
+          else
+            EMU_THREADS=8
+            SERVER_LIST=${SERVER_LIST:-open}
+          fi
           EXTRA_OPTS=()
           if [[ -n "${{ inputs.warmup }}" ]]; then
             EXTRA_OPTS+=(--warmup "${{ inputs.warmup }}")
@@ -208,7 +212,7 @@ jobs:
           if [[ -n "${{ inputs.max_cycles }}" ]]; then
             EXTRA_OPTS+=(--max-cycles "${{ inputs.max_cycles }}")
           fi
-          if [[ -n "${CST_FILE:-}" ]]; then
+          if [[ -n "$CST_FILE" ]]; then
             EXTRA_OPTS+=(--cst-file "$CST_FILE")
           fi
           python3 main.py \
@@ -216,18 +220,21 @@ jobs:
             --json-path "$CKPT_JSON_PATH" \
             --result-path "$SPEC_DIR" \
             --benchmarks "${{ inputs.benchmarks }}" \
-            --emu-path "$SPEC_DIR/emu-${{ inputs.emulator }}" \
-            --threads $([ "${{ inputs.emulator }}" = "gsim" ] && echo 1 || echo 8) \
+            --emu-path "$SPEC_DIR/emu-$EMULATOR" \
+            --threads "$EMU_THREADS" \
             --server-list "$SERVER_LIST" \
-            ${{ !inputs.disable_diff && '--nemu-so-path $SPEC_DIR/riscv64-nemu-interpreter-so' || '' }} \
+            ${{ !inputs.disable_diff && '--nemu-so-path "$SPEC_DIR/riscv64-nemu-interpreter-so"' || '' }} \
             --log-level ${{ runner.debug && 'DEBUG' || 'INFO' }} \
             ${{ ( inputs.enable_db || inputs.enable_rolling ) && '--dump-db' || '' }} \
             --run \
             "${EXTRA_OPTS[@]}"
 
       - name: Generate report
+        env:
+          CKPT_HOME: ${{ steps.checkpoints.outputs.CKPT_HOME }}
+          CKPT_JSON_PATH: ${{ steps.checkpoints.outputs.CKPT_JSON_PATH }}
         run: |
-          cd $SCRIPTS_HOME/perf_trigger
+          cd "$SCRIPTS_HOME/perf_trigger"
           python3 main.py \
             --gcpt-path "$CKPT_HOME" \
             --json-path "$CKPT_JSON_PATH" \
@@ -246,7 +253,7 @@ jobs:
           echo '```' >> $GITHUB_STEP_SUMMARY
 
           # if is custom and checkpoint_path is empty, then the benchmark is a workload list, which does not have a score, so we don't show the key indicators
-          if [[ "${{ inputs.benchmark_type }}" != "custom" || -n "${{ inputs.checkpoint_path }}" ]]; then
+          if [[ "$BENCHMARK_TYPE" != custom || -n "$CHECKPOINT_PATH" ]]; then
             echo "### :rainbow: Key Indicators" >> $GITHUB_STEP_SUMMARY
             echo "Estimated SPEC CPU Score per GHz: " >> $GITHUB_STEP_SUMMARY
             TOTAL_SCORE=$(grep "SPEC\(rate\)\?[0-9]\+/GHz:" "$SCORE_FILE" | awk '{print $NF}')
@@ -261,4 +268,4 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: ${{ inputs.artifact_name }}
-          path: ${{ steps.set_env.outputs.SCORE_FILE }}
+          path: ${{ env.SCORE_FILE }}
