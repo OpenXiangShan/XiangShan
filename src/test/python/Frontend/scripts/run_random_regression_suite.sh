@@ -26,8 +26,9 @@ Backend derives its default from the round seed.
 TB_TRANSLATION_RANDOM_COUNT defaults to 6. TB_FRONTEND_SIM defaults to verilator.
 For nightly, TB_RANDOM_NIGHTLY_SEEDS supplies an explicit list of distinct
 seeds instead of --rounds. Set TB_INCLUDE_FUNCOV_CLOSURE_PENDING=1 for pending tests.
-For VCS, TB_VCS_PYTEST_RUNNER can supply a pytest wrapper. Set TB_VCS_MERGE_VDB
-and TB_VCS_UPDATE_VDB together to merge and publish nightly coverage.
+For VCS, TB_VCS_PYTEST_RUNNER can supply a pytest wrapper. TB_VCS_MERGE_CAMPAIGN_VDB
+receives the campaign directory on completion, including failed campaigns.
+Otherwise set TB_VCS_MERGE_VDB and TB_VCS_UPDATE_VDB together for passing campaigns.
 
 Examples:
   TB_SEED=100 run_random_regression_suite.sh --rounds 5
@@ -120,6 +121,7 @@ fi
 
 runner="${SCRIPT_DIR}/run_pytest_with_log.sh"
 merge_coverage=0
+campaign_merger=
 if [[ "${TB_FRONTEND_SIM,,}" == vcs ]]; then
   if [[ -n "${TB_VCS_PYTEST_RUNNER:-}" ]]; then
     runner="${TB_VCS_PYTEST_RUNNER}"
@@ -128,10 +130,15 @@ if [[ "${TB_FRONTEND_SIM,,}" == vcs ]]; then
       pytest_args+=(-m "not funcov_closure_pending")
     fi
   fi
-  if [[ "${mode}" == nightly && "${TB_ENABLE_DUT_COVERAGE}" != 0 && -n "${TB_VCS_MERGE_VDB:-}${TB_VCS_UPDATE_VDB:-}" ]]; then
-    [[ -x "${TB_VCS_MERGE_VDB:-}" && -x "${TB_VCS_UPDATE_VDB:-}" ]] ||
-      fail "set both TB_VCS_MERGE_VDB and TB_VCS_UPDATE_VDB to executable paths"
-    merge_coverage=1
+  if [[ "$mode" == nightly && "$TB_ENABLE_DUT_COVERAGE" != 0 ]]; then
+    campaign_merger=${TB_VCS_MERGE_CAMPAIGN_VDB:-}
+    if [[ -n "$campaign_merger" ]]; then
+      [[ -x "$campaign_merger" ]] || fail "invalid TB_VCS_MERGE_CAMPAIGN_VDB: $campaign_merger"
+    elif [[ -n "${TB_VCS_MERGE_VDB:-}${TB_VCS_UPDATE_VDB:-}" ]]; then
+      [[ -x "${TB_VCS_MERGE_VDB:-}" && -x "${TB_VCS_UPDATE_VDB:-}" ]] ||
+        fail "set both TB_VCS_MERGE_VDB and TB_VCS_UPDATE_VDB to executable paths"
+      merge_coverage=1
+    fi
   fi
 fi
 
@@ -144,7 +151,18 @@ run_campaign() {
     export TB_SKIP_DUT_FINISH=1
     campaign=(flock -s "${NOOP_HOME}/build-frontend/.frontend-build.lock" "${campaign[@]}")
   fi
-  echo "[frontend-random-suite] campaign=${root}"
+  echo "[frontend-random-suite] campaign=${root} programs_per_family=${TB_RANDOM_PROGRAMS_PER_FAMILY}"
+  if [[ -n "$campaign_merger" ]]; then
+    local status=0
+    if [[ -e "$root" ]]; then
+      echo "[frontend-random-suite][error] refusing to reuse campaign root: ${root}" >&2
+      return 1
+    fi
+    "${campaign[@]}" || status=$?
+    (( status <= 1 )) && [[ -f "${root}/campaign.json" ]] || return 1
+    "$campaign_merger" "$root" || return 1
+    return "$status"
+  fi
   "${campaign[@]}" || return 1
   if (( merge_coverage )); then
     local expected

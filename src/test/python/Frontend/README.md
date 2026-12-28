@@ -409,7 +409,10 @@ bin、trace、时序和覆盖率。`--collect-only` 仅收集 pytest 用例。
 运行 VCS 前先加载仿真环境。可通过以下环境变量传入外部可执行文件的路径：
 
 - `TB_VCS_PYTEST_RUNNER` 接收 pytest 参数，默认使用仓库的 `run_pytest_with_log.sh`。
-- `TB_VCS_MERGE_VDB` 和 `TB_VCS_UPDATE_VDB` 配套使用。随机程序全部通过后，前者接收
+- `TB_VCS_MERGE_CAMPAIGN_VDB` 指定外部合并程序，接收本轮 `random_campaign` 目录。启用 VCS 覆盖率时，
+  nightly 随机汇编回放结束并生成 `campaign.json` 后，退出码为 0 或 1 都会调用它，由它筛选和合并有效 VDB。
+  回放或合并任一失败，本轮仍记为失败。
+- 未指定上述程序时，`TB_VCS_MERGE_VDB` 和 `TB_VCS_UPDATE_VDB` 配套使用。随机程序全部通过后，前者接收
   `--no-report --output-vdb <输出路径> <输入 VDB 列表>`，后者接收合并后的 `random_campaign/Frontend.vdb` 路径。
 
 地址翻译随机回归入口为 `tests/py/translation/test_translation_random_regression_dut.py`，

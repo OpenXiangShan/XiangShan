@@ -164,6 +164,43 @@ sleep 15
     assert not (tmp_path / "started-44").exists()
 
 
+@pytest.mark.parametrize("campaign_status,merge_status,expected", [(0, 0, 0), (1, 0, 1), (0, 1, 1), (2, 0, 1)])
+def test_nightly_campaign_merger(tmp_path, campaign_status, merge_status, expected):
+    scripts = Path(__file__).resolve().parents[3] / "scripts"
+    suite = tmp_path / "scripts" / "run_random_regression_suite.sh"
+    suite.parent.mkdir()
+    shutil.copy(scripts / suite.name, suite)
+    shutil.copy(scripts / "frontend_pylib.sh", suite.parent)
+    shutil.copy(scripts.parent / "frontend_config.py", tmp_path)
+    (tmp_path / "config").mkdir()
+    shutil.copy(scripts.parent / "config/frontend.ini", tmp_path / "config")
+    (tmp_path / "build-frontend").mkdir()
+    campaign = tmp_path / "tests/random_case/run_random_campaign.sh"
+    campaign.parent.mkdir(parents=True)
+    campaign.write_text(
+        'mkdir random_campaign\ntouch random_campaign/campaign.json\n'
+        f'exit {campaign_status}\n'
+    )
+    merger = tmp_path / "merge"
+    merger.write_text('#!/bin/sh\necho "$1" > calls\n' + f'exit {merge_status}\n')
+    merger.chmod(0o755)
+    result = subprocess.run(
+        ["bash", str(suite), "nightly", "--rounds", "1"], cwd=tmp_path,
+        env={
+            "PATH": os.environ["PATH"],
+            "TB_FRONTEND_SIM": "vcs",
+            "TB_ARTIFACT_DIR": str(tmp_path),
+            "TB_VCS_PYTEST_RUNNER": "/bin/true",
+            "TB_VCS_MERGE_CAMPAIGN_VDB": str(merger),
+        },
+    )
+    assert result.returncode == expected
+    if campaign_status in (0, 1):
+        assert (tmp_path / "calls").read_text().strip() == str(tmp_path / "random_campaign")
+    else:
+        assert not (tmp_path / "calls").exists()
+
+
 @pytest.mark.parametrize("path", ("cacheable", "uncache"))
 def test_scenario_rng_uses_pytest_identity(path) -> None:
     env = SimpleNamespace()
