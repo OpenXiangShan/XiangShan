@@ -153,6 +153,7 @@ class MainPipeInfoToMQ(implicit p:Parameters) extends DCacheBundle {
   val s3_valid = Bool()
   val s3_miss_id = UInt(log2Up(cfg.nMissEntries).W) // For mshr release
   val s3_refill_resp = Bool()
+  val s3_probe_toN = Valid(new MissQueueBlockReqBundle)
   val s3_replay_to_mq = Bool()
 }
 
@@ -1335,6 +1336,10 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   when (s2_fire_to_s3 && s2_req.miss) {
     assert(PopCount(s2_way_en) === 1.U, "Refill must select exactly one way")
   }
+  io.mainpipe_info.s3_probe_toN.valid := io.meta_write.fire && probe_update_meta && !probe_new_coh.isValid()
+  // Local ECC evictions use the corrected victim tag on the writeback path.
+  io.mainpipe_info.s3_probe_toN.bits.addr := io.wb.bits.addr
+  io.mainpipe_info.s3_probe_toN.bits.vaddr := s3_req.vaddr
   io.mainpipe_info.s3_valid := s3_valid
   io.mainpipe_info.s3_miss_id := s3_req.miss_id
   // Refill ownership transfers on entry to s3 unless ECC requires a retry.
