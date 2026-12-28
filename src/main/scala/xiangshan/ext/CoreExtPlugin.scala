@@ -88,7 +88,7 @@ class ExtRobCommitIO(implicit p: Parameters) extends XSBundle {
   val isCommit    = Bool()
   val commitValid = Vec(RobCommitWidth, Bool())
   val robIdx      = Vec(RobCommitWidth, new RobPtr)
-  val debug_pc    = Option.when(env.EnableDifftest)(Vec(RobCommitWidth, UInt(VAddrBits.W)))
+  val debug_pc    = Option.when(env.EnableDifftest)(Vec(RobCommitWidth, UInt(XLEN.W)))
 }
 
 /**

@@ -2197,6 +2197,9 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
         }
         val pcTransType = dt_pcTransType.get(ptr)(j)
         difftest.pc := pcTransType.extend(uopDebug.pc, XLEN)
+        if (j == 0) {
+          out.diffCommitPc.foreach(_(i) := difftest.pc)
+        }
         difftest.instr := uopDebug.instr
         difftest.robIdx := ZeroExt(ptr, 10)
         difftest.lqIdx := ZeroExt(debug_lqIdx(ptr)(j).value, 7)
@@ -2441,7 +2444,8 @@ object Rob {
     // Instruction trace and backpressure.
     val trace = new RobTraceIO
 
-    // Difftest trap notifications.
+    // Difftest commit and trap notifications.
+    val diffCommitPc = Option.when(env.EnableDifftest)(Output(Vec(RobCommitWidth, UInt(XLEN.W))))
     val diffCommitForTrap = Option.when(env.EnableDifftest || env.AlwaysBasicDiff)(Output(Bool()))
 
     // Difftest RAT selection.

@@ -920,7 +920,7 @@ class CtrlBlockImp(
     c.isCommit    := rob.out.commits.isCommit
     c.commitValid := rob.out.commits.commitValid
     c.robIdx      := rob.out.commits.robIdx
-    c.debug_pc.foreach(_ := VecInit(rob.out.commits.info.map(_.debug_pc.get)))
+    c.debug_pc.foreach(_ := rob.out.diffCommitPc.get)
   }
 }
 
