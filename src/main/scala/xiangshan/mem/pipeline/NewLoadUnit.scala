@@ -190,28 +190,17 @@ class LoadUnitS0(param: ExeUnitParams)(
   val ldinSize = LSUOpType.size(ldin.fuOpType) // B, H, W, D, excluding of Q
   scalarIssue.valid := io.ldin.valid
   scalarIssue.bits.entrance := LoadEntrance.scalarIssue.U
-  scalarIssue.bits.accessType.instrType := Mux(
-    LSUOpType.isPrefetch(ldin.fuOpType),
-    InstrType.prefetch.U, // software prefetch
-    InstrType.scalar.U
-  )
-  scalarIssue.bits.accessType.pftType := Mux( // valid only when instrType is prefetch
-    ldin.fuOpType === LSUOpType.prefetch_i,
-    PrefetchType.swInstr,
-    PrefetchType.swData
-  )
-  scalarIssue.bits.accessType.pftCoh := Mux( // valid only when pftType is not swInstr
-    ldin.fuOpType === LSUOpType.prefetch_w,
-    PrefetchCoh.write,
-    PrefetchCoh.read
-  )
+  val isInstrPrefetch = ldin.fuOpType === LSUOpType.prefetch_i
+  scalarIssue.bits.accessType.instrType := Mux(isInstrPrefetch, InstrType.prefetch.U, InstrType.scalar.U)
+  scalarIssue.bits.accessType.pftType := PrefetchType.swInstr
+  scalarIssue.bits.accessType.pftCoh := PrefetchCoh.read
   scalarIssue.bits.uop := ldin.toDynInst()
   scalarIssue.bits.vaddr := ldinVAddr
   scalarIssue.bits.fullva := ldinFullva
   scalarIssue.bits.size := ldinSize
-  scalarIssue.bits.mask := Mux(LSUOpType.isPrefetch(ldin.fuOpType), 0.U, genVWmask128(ldinVAddr, ldinSize))
+  scalarIssue.bits.mask := Mux(isInstrPrefetch, 0.U, genVWmask128(ldinVAddr, ldinSize))
   scalarIssue.bits.DontCarePAddr()
-  scalarIssue.bits.noQuery.get := ldin.fuOpType === LSUOpType.prefetch_i // swInstr
+  scalarIssue.bits.noQuery.get := isInstrPrefetch
   scalarIssue.bits.DontCareUnalign() // assign later in sink
   scalarIssue.bits.DontCareReplayFromLRQFields(Some(io.lrqAllocIndex))
   scalarIssue.bits.DontCareVectorFields()
