@@ -54,6 +54,7 @@ class XSArgs(object):
     nemu_home = os.path.join(noop_home, "../NEMU")
     am_home = os.path.join(noop_home, "../nexus-am")
     dramsim3_home = os.path.join(noop_home, "../DRAMsim3")
+    mcsim_home = os.path.join(noop_home, "../MCSim")
     default_wave_home = os.path.join(noop_home, "build")
     wave_home   = default_wave_home
 
@@ -65,6 +66,7 @@ class XSArgs(object):
             (args.nemu, "NEMU_HOME", self.nemu_home, self.set_nemu_home),
             (args.am, "AM_HOME", self.am_home, self.set_am_home),
             (args.dramsim3, "DRAMSIM3_HOME", self.dramsim3_home, self.set_dramsim3_home),
+            (args.mcsim, "MCSIM_HOME", self.mcsim_home, self.set_mcsim_home),
         ]
         for (arg_in, env, default, set_func) in all_path:
             set_func(self.__extract_path(arg_in, env, default))
@@ -76,6 +78,8 @@ class XSArgs(object):
         self.make_threads = args.make_threads
         self.with_constantin = 1 if args.with_constantin else None
         self.with_dramsim3 = 1 if args.with_dramsim3 else None
+        self.with_mcsim = 1 if args.with_mcsim else None
+        self.with_yuquan = 1 if args.with_yuquan else None
         self.is_release = 1 if args.release else None
         self.is_spike = "Spike" if args.spike else None
         self.trace = 1 if args.trace or not args.disable_fork and not args.trace_fst else None
@@ -125,6 +129,7 @@ class XSArgs(object):
             "WAVE_HOME"    : self.wave_home,
             "AM_HOME"      : self.am_home,
             "DRAMSIM3_HOME": self.dramsim3_home,
+            "MCSIM_HOME"   : self.mcsim_home,
             "MODULEPATH": "/usr/share/Modules/modulefiles:/etc/modulefiles"
         }
         return all_env
@@ -142,6 +147,8 @@ class XSArgs(object):
         makefile_args = [
             (self.threads,       "EMU_THREADS"),
             (self.with_dramsim3, "WITH_DRAMSIM3"),
+            (self.with_mcsim,    "WITH_MCSIM"),
+            (self.with_yuquan,   "WITH_YUQUAN"),
             (self.with_constantin, "WITH_CONSTANTIN"),
             (self.is_release,    "RELEASE"),
             (self.is_spike,      "REF"),
@@ -215,6 +222,9 @@ class XSArgs(object):
 
     def set_dramsim3_home(self, path):
         self.dramsim3_home = path
+
+    def set_mcsim_home(self, path):
+        self.mcsim_home = path
 
     def set_wave_home(self, path):
         print(f"set wave home to {path}")
@@ -879,6 +889,7 @@ if __name__ == "__main__":
     parser.add_argument('--nemu', nargs='?', type=str, help='path to nemu')
     parser.add_argument('--am', nargs='?', type=str, help='path to nexus-am')
     parser.add_argument('--dramsim3', nargs='?', type=str, help='path to dramsim3')
+    parser.add_argument('--mcsim', nargs='?', type=str, help='path to MCSim (overrides MCSIM_HOME)')
     parser.add_argument('--wave-dump', nargs='?', type=str , help='path to dump wave')
     # chisel arguments
     parser.add_argument('--enable-log', action='store_true', help='enable log')
@@ -887,7 +898,10 @@ if __name__ == "__main__":
     parser.add_argument('--release', action='store_true', help='enable release')
     parser.add_argument('--spike', action='store_true', help='enable spike diff')
     parser.add_argument('--with-constantin', action='store_true', help='enable constantin')
-    parser.add_argument('--with-dramsim3', action='store_true', help='enable dramsim3')
+    memory_controller = parser.add_mutually_exclusive_group()
+    memory_controller.add_argument('--with-dramsim3', action='store_true', help='enable dramsim3')
+    memory_controller.add_argument('--with-mcsim', action='store_true', help='enable MCSim')
+    memory_controller.add_argument('--with-yuquan', action='store_true', help='enable YuQuan DDR4 memory controller')
     parser.add_argument('--threads', nargs='?', type=int, help='number of emu threads')
     parser.add_argument('--make-threads', nargs='?', type=int, help='number of make threads', default=200)
     parser.add_argument('--trace', action='store_true', help='enable vcd waveform')
