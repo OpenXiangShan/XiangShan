@@ -384,11 +384,14 @@ TB_ENABLE_DUT_TESTS=1 TB_INCLUDE_FUNCOV_CLOSURE_PENDING=1 \
   默认跑一轮，`nightly` 的 `TB_RANDOM_NIGHTLY_ROUNDS` 默认 3 轮，每轮在 DUT 用例后追加
   四类随机汇编程序，`TB_RANDOM_PROGRAMS_PER_FAMILY` 默认每类 4 个。两项均为正整数。
   `smoke` 跑快速子集。各模式均可用 `--rounds N` 指定轮数。
+  `--jobs N` 限制同时执行的轮数，优先于环境变量和 `[regression]` 的 `TB_RANDOM_JOBS`，默认 1。
+  并发时每轮仍先跑 pytest 再跑随机汇编，完整输出保存到该轮产物目录的 `round.log`。
+  终端显示各轮起止和结果，每 5 分钟列出仍在运行的轮次。VCS 多轮并发需开启 DUT 覆盖率以隔离 VDB。
 
 ```bash
 TB_SEED=100 src/test/python/Frontend/scripts/run_random_regression_suite.sh --rounds 5
 src/test/python/Frontend/scripts/run_random_regression_suite.sh smoke
-TB_FRONTEND_SIM=vcs src/test/python/Frontend/scripts/run_random_regression_suite.sh nightly
+TB_FRONTEND_SIM=vcs src/test/python/Frontend/scripts/run_random_regression_suite.sh nightly --rounds 10 --jobs 4
 ```
 
 示例的五轮 seed 依次为 100 到 104。每轮单独保存产物，某轮失败后继续执行剩余轮次，

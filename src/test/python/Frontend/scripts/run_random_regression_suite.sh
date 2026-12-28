@@ -8,13 +8,15 @@ export NOOP_HOME="${NOOP_HOME:-$PWD}"
 
 usage() {
   cat <<'EOF'
-Usage: run_random_regression_suite.sh [smoke|nightly] [--rounds N]
+Usage: run_random_regression_suite.sh [smoke|nightly] [--rounds N] [--jobs N]
 
   Default    All Frontend DUT tests, one round.
   nightly    All Frontend DUT tests plus random programs in each round.
              TB_RANDOM_NIGHTLY_ROUNDS defaults to 3; --rounds overrides it.
              TB_RANDOM_PROGRAMS_PER_FAMILY defaults to 4 (16 programs per round).
   smoke      Quick subset, one round by default.
+  --jobs N   Run up to N rounds concurrently (overrides TB_RANDOM_JOBS, default 1).
+             Parallel rounds save their full output in each artifact directory's round.log.
 
 TB_SEED starts the sequence. Each round adds one. Without an explicit seed,
 default and nightly draw a new starting seed per invocation. Smoke starts at 42.
@@ -59,17 +61,27 @@ if [[ "$mode" == nightly ]]; then
   [[ "$TB_RANDOM_PROGRAMS_PER_FAMILY" =~ ^[1-9][0-9]*$ ]] ||
     fail "TB_RANDOM_PROGRAMS_PER_FAMILY must be a positive integer"
 fi
-case "${1:-}" in
-  -h|--help) usage; exit 0 ;;
-  --rounds)
-    [[ $# -eq 2 ]] || fail "expected --rounds N"
-    [[ ${#seed_list[@]} -eq 0 ]] || fail "choose --rounds or TB_RANDOM_NIGHTLY_SEEDS"
-    rounds=$2
-    shift 2
-    ;;
-esac
-[[ $# -eq 0 ]] || fail "unexpected argument: $1"
+jobs=$TB_RANDOM_JOBS
+while (( $# )); do
+  case "$1" in
+    -h|--help) usage; exit 0 ;;
+    --rounds)
+      (( $# >= 2 )) || fail "expected --rounds N"
+      [[ ${#seed_list[@]} -eq 0 ]] || fail "choose --rounds or TB_RANDOM_NIGHTLY_SEEDS"
+      rounds=$2 ;;
+    --jobs)
+      (( $# >= 2 )) || fail "expected --jobs N"
+      jobs=$2 ;;
+    *) fail "unexpected argument: $1" ;;
+  esac
+  shift 2
+done
 [[ "${rounds}" =~ ^[1-9][0-9]*$ && "${rounds}" -gt 0 && "$((rounds))" == "$rounds" ]] || fail "rounds must be a positive integer"
+[[ "$jobs" =~ ^[1-9][0-9]*$ && "$jobs" -gt 0 && "$((jobs))" == "$jobs" ]] || fail "jobs must be a positive integer"
+export TB_RANDOM_JOBS=$jobs
+if (( jobs > 1 && rounds > 1 )) && [[ ${TB_FRONTEND_SIM,,} == vcs && "$TB_ENABLE_DUT_COVERAGE" != 1 ]]; then
+  fail "parallel VCS rounds require TB_ENABLE_DUT_COVERAGE=1 for isolated VDBs"
+fi
 
 base_seed="${TB_SEED:-42}"
 if [[ "$mode" != smoke && -z "${TB_SEED:-}" && ${#seed_list[@]} -eq 0 ]]; then
@@ -153,7 +165,8 @@ export TB_ENABLE_DUT_TESTS=1
 [[ -n "${TB_TRANSLATION_RANDOM_COUNT:-}" ]] || unset TB_TRANSLATION_RANDOM_COUNT
 suite_id="${TB_RUN_ID:-frontend_random_$(date +%Y%m%d_%H%M%S_%N)_$$}"
 failed=0
-for ((i = 0; i < rounds; i++)); do
+select_round() {
+  local i=$1
   seed="${seed_list[i]:-$((base_seed + i))}"
   backend_seed=derived
   translation_seed=$seed
@@ -164,59 +177,162 @@ for ((i = 0; i < rounds; i++)); do
     translation_seed=$((TB_TRANSLATION_RANDOM_SEED + i))
   fi
   suffix="round_$((i + 1))_seed_${seed}"
-  echo "[frontend-random-suite] mode=${mode} round=$((i + 1))/${rounds} seed=${seed} backend=${backend_seed} translation=${translation_seed}"
-  if ! (
-    export TB_RUN_ID="${suite_id}_${suffix}"
-    export TB_SEED="${seed}" TB_TRANSLATION_RANDOM_SEED="${translation_seed}"
-    if [[ "${backend_seed}" != derived ]]; then
-      export TB_BACKEND_RANDOM_SEED="${backend_seed}"
-    fi
-    if (( rounds > 1 )); then
-      for var in TB_ARTIFACT_DIR TB_COVERAGE_DIR TB_WAVEFORM_DIR TB_FUNCOV_DIR TB_CASE_LOG_DIR; do
-        if [[ -n "${!var:-}" ]]; then
-          export "${var}=${!var}/${suffix}"
-        fi
-      done
-      for var in TB_REG_LOG_FILE TB_FAILURE_LOG; do
-        if [[ -n "${!var:-}" ]]; then
-          export "${var}=${!var}.${suffix}"
-        fi
-      done
-    fi
-    round_status=0
-    "${runner}" "${pytest_args[@]}" || round_status=1
-    if [[ "${mode}" == nightly && ! " ${PYTEST_ADDOPTS:-} " =~ [[:space:]](--collect-only|--co)[[:space:]] ]]; then
-      run_campaign || round_status=1
-    fi
-    exit "${round_status}"
-  ); then
-    failed=1
-    echo "[frontend-random-suite][error] failed seed=${seed}" >&2
-    replay=("TB_FRONTEND_SIM=$TB_FRONTEND_SIM")
-    if [[ "$mode" == nightly ]]; then
-      replay+=("TB_RANDOM_NIGHTLY_SEEDS=$seed" "TB_RANDOM_PROGRAMS_PER_FAMILY=$TB_RANDOM_PROGRAMS_PER_FAMILY")
-    else
-      replay+=("TB_SEED=$seed")
-    fi
-    if [[ "$backend_seed" != derived ]]; then
-      replay+=("TB_BACKEND_RANDOM_SEED=$backend_seed")
-    fi
-    if [[ -n "${TB_TRANSLATION_RANDOM_SEED:-}" ]]; then
-      replay+=("TB_TRANSLATION_RANDOM_SEED=$translation_seed")
-    fi
-    replay+=("${TB_REGRESSION_ENTRY:-$0}")
-    if [[ "$mode" != full ]]; then
-      replay+=("$mode")
-    fi
-    printf -v command '%q ' "${replay[@]}"
-    echo "[frontend-random-suite] replay: ${command% }" >&2
+  round_root="${TB_ARTIFACT_DIR:-$NOOP_HOME/build-frontend/artifacts/${suite_id}_${suffix}}"
+  if (( rounds > 1 )) && [[ -n "${TB_ARTIFACT_DIR:-}" ]]; then
+    round_root+="/$suffix"
+  fi
+}
+
+run_round() {
+  local var round_status=0
+  export TB_RUN_ID="${suite_id}_${suffix}"
+  if (( jobs > 1 )) || [[ -n "${TB_ARTIFACT_DIR:-}" ]]; then
+    export TB_ARTIFACT_DIR="$round_root"
+  fi
+  export TB_SEED="${seed}" TB_TRANSLATION_RANDOM_SEED="${translation_seed}"
+  if [[ "${backend_seed}" != derived ]]; then
+    export TB_BACKEND_RANDOM_SEED="${backend_seed}"
+  fi
+  if (( rounds > 1 )); then
+    for var in TB_COVERAGE_DIR TB_WAVEFORM_DIR TB_FUNCOV_DIR TB_CASE_LOG_DIR; do
+      if [[ -n "${!var:-}" ]]; then
+        export "${var}=${!var}/${suffix}"
+      fi
+    done
+    for var in TB_REG_LOG_FILE TB_FAILURE_LOG TB_PYTEST_EXIT_STATUS_FILE; do
+      if [[ -n "${!var:-}" ]]; then
+        export "${var}=${!var}.${suffix}"
+      fi
+    done
+  fi
+  if (( jobs > 1 )); then
+    export TB_REG_LOG_FILE="${TB_REG_LOG_FILE:-$round_root/pytest.log}"
     if [[ -n "${TB_VCS_SUMMARY:-}" ]]; then
-      echo "replay=${command% }" >> "$TB_VCS_SUMMARY"
+      export TB_VCS_SUMMARY="$round_root/round.summary"
+      : > "$TB_VCS_SUMMARY"
     fi
   fi
-done
+  "${runner}" "${pytest_args[@]}" || round_status=1
+  if [[ "${mode}" == nightly && ! " ${PYTEST_ADDOPTS:-} " =~ [[:space:]](--collect-only|--co)[[:space:]] ]]; then
+    run_campaign || round_status=1
+  fi
+  return "$round_status"
+}
 
-if (( failed )); then
-  exit 1
+report_failure() {
+  local command replay
+  replay=("TB_FRONTEND_SIM=$TB_FRONTEND_SIM")
+  if [[ "$mode" == nightly ]]; then
+    replay+=("TB_RANDOM_NIGHTLY_SEEDS=$seed" "TB_RANDOM_PROGRAMS_PER_FAMILY=$TB_RANDOM_PROGRAMS_PER_FAMILY")
+  else
+    replay+=("TB_SEED=$seed")
+  fi
+  if [[ "$backend_seed" != derived ]]; then
+    replay+=("TB_BACKEND_RANDOM_SEED=$backend_seed")
+  fi
+  if [[ -n "${TB_TRANSLATION_RANDOM_SEED:-}" ]]; then
+    replay+=("TB_TRANSLATION_RANDOM_SEED=$translation_seed")
+  fi
+  replay+=("${TB_REGRESSION_ENTRY:-$0}")
+  if [[ "$mode" != full ]]; then
+    replay+=("$mode")
+  fi
+  printf -v command '%q ' "${replay[@]}"
+  echo "[frontend-random-suite] replay: ${command% }" >&2
+  if [[ -n "${TB_VCS_SUMMARY:-}" ]]; then
+    echo "replay=${command% }" >> "$TB_VCS_SUMMARY"
+  fi
+}
+
+# Parse dispatch and final reporting together before any long-running round.
+# Exit inside the block so Bash never resumes reading an edited script by offset.
+{
+if (( jobs == 1 )); then
+  for ((i = 0; i < rounds; i++)); do
+    select_round "$i"
+    echo "[frontend-random-suite] mode=${mode} round=$((i + 1))/${rounds} seed=${seed} backend=${backend_seed} translation=${translation_seed}"
+    if ! (run_round); then
+      failed=1
+      echo "[frontend-random-suite][error] failed seed=${seed}" >&2
+      report_failure
+    fi
+  done
+  (( failed == 0 )) || exit 1
+  echo "[frontend-random-suite] regression passed for ${rounds} round(s)"
+  exit 0
 fi
-echo "[frontend-random-suite] regression passed for ${rounds} round(s)"
+
+# Each background round leads a process group. Disable job control inside it
+# so pytest, flock and the campaign stay in that group during cancellation.
+declare -a pids=() started=() failures=()
+stop_rounds() {
+  local pid
+  trap '' INT TERM HUP
+  for pid in "${pids[@]}"; do
+    kill -TERM -- "-$pid" 2>/dev/null || :
+  done
+  wait || :
+  echo "[frontend-random-suite] stopped: completed=$completed/$rounds" >&2
+}
+next=0
+completed=0
+start=$SECONDS
+heartbeat=$((start + 300))
+trap stop_rounds EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+echo "[frontend-random-suite] mode=$mode rounds=$rounds jobs=$jobs"
+while (( completed < rounds )); do
+  while (( next < rounds && next - completed < jobs )); do
+    select_round "$next"
+    mkdir -p "$round_root"
+    started[next]=$SECONDS
+    echo "[START] round=$((next + 1)) seed=$seed log=$round_root/round.log"
+    set -m
+    (set +m; run_round) > "$round_root/round.log" 2>&1 &
+    pids[next]=$!
+    set +m
+    ((next += 1))
+  done
+
+  for i in "${!pids[@]}"; do
+    pid=${pids[i]}
+    kill -0 "$pid" 2>/dev/null && continue
+    select_round "$i"
+    status=PASS
+    if ! wait "$pid"; then
+      status=FAIL
+      failures+=("$i")
+      ((failed += 1))
+    fi
+    unset 'pids[i]'
+    ((completed += 1))
+    echo "[$status] round=$((i + 1)) seed=$seed elapsed=$((SECONDS - started[i]))s log=$round_root/round.log"
+    if [[ -n "${TB_VCS_SUMMARY:-}" ]]; then
+      echo "round=$((i + 1)) seed=$seed status=$status log=$round_root/round.log" >> "$TB_VCS_SUMMARY"
+      if [[ -f "$round_root/round.summary" ]]; then
+        cat "$round_root/round.summary" >> "$TB_VCS_SUMMARY"
+      fi
+    fi
+    echo "[PROGRESS] completed=$completed/$rounds running=$((next - completed)) passed=$((completed - failed)) failed=$failed"
+  done
+  if (( SECONDS >= heartbeat )); then
+    for i in "${!pids[@]}"; do
+      select_round "$i"
+      echo "[RUNNING] round=$((i + 1)) seed=$seed elapsed=$((SECONDS - started[i]))s"
+    done
+    heartbeat=$((SECONDS + 300))
+  fi
+  if (( next == rounds || next - completed == jobs )) && (( completed < rounds )); then
+    sleep 1
+  fi
+done
+trap - EXIT INT TERM HUP
+echo "[SUMMARY] rounds=$rounds passed=$((completed - failed)) failed=$failed elapsed=$((SECONDS - start))s"
+for i in "${failures[@]}"; do
+  select_round "$i"
+  echo "[FAILED] round=$((i + 1)) seed=$seed log=$round_root/round.log" >&2
+  report_failure
+done
+exit "$((failed != 0))"
+}

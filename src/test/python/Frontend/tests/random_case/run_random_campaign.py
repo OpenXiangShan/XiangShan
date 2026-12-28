@@ -140,14 +140,17 @@ def _run_with_timeout(command: list[str], env: dict[str, str], timeout_seconds: 
     process = subprocess.Popen(command, env=env, cwd=REPO_ROOT, start_new_session=True)
     try:
         return "completed", process.wait(timeout=timeout_seconds)
-    except subprocess.TimeoutExpired:
+    except (subprocess.TimeoutExpired, KeyboardInterrupt, SystemExit) as exc:
+        # The replay has its own session, so a round's process-group signal misses it.
         os.killpg(process.pid, signal.SIGTERM)
         try:
             process.wait(timeout=10)
         except subprocess.TimeoutExpired:
             os.killpg(process.pid, signal.SIGKILL)
             process.wait()
-        return "timeout", 124
+        if isinstance(exc, subprocess.TimeoutExpired):
+            return "timeout", 124
+        raise
 
 
 def _trace_details(case_root: Path) -> tuple[str, int, str]:
@@ -1419,4 +1422,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(128 + signum))
     raise SystemExit(main())

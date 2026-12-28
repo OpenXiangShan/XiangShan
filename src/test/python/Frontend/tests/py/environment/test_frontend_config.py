@@ -120,7 +120,7 @@ def test_nightly_rounds(tmp_path, args, overrides, rounds):
     assert result.stdout.count("mode=nightly round=") == rounds
 
 
-@pytest.mark.parametrize("key", ["TB_RANDOM_NIGHTLY_ROUNDS", "TB_RANDOM_PROGRAMS_PER_FAMILY"])
+@pytest.mark.parametrize("key", ["TB_RANDOM_NIGHTLY_ROUNDS", "TB_RANDOM_PROGRAMS_PER_FAMILY", "TB_RANDOM_JOBS"])
 def test_invalid_nightly_size_stops_before_dut(key):
     result = subprocess.run(
         ["bash", SUITE, "nightly"], capture_output=True, text=True,
@@ -128,6 +128,15 @@ def test_invalid_nightly_size_stops_before_dut(key):
     )
     assert result.returncode == 2 and "positive integer" in result.stderr
     assert "round=" not in result.stdout
+
+
+def test_parallel_vcs_requires_isolated_coverage():
+    result = subprocess.run(
+        ["bash", SUITE, "--rounds", "2", "--jobs", "2"], capture_output=True, text=True,
+        env={"PATH": os.environ["PATH"], "TB_FRONTEND_SIM": "vcs", "TB_ENABLE_DUT_COVERAGE": "0"},
+    )
+    assert result.returncode == 2 and "TB_ENABLE_DUT_COVERAGE=1" in result.stderr
+    assert "[START]" not in result.stdout
 
 
 @pytest.mark.parametrize("content", [
@@ -150,6 +159,7 @@ def test_run_config_round_replay(monkeypatch, tmp_path):
     monkeypatch.setenv("TB_SEED", "9")
     monkeypatch.setenv("TB_RANDOM_NIGHTLY_SEEDS", "9 2")
     monkeypatch.setenv("TB_RANDOM_NIGHTLY_ROUNDS", "2")
+    monkeypatch.setenv("TB_RANDOM_JOBS", "2")
     monkeypatch.setenv("TB_RANDOM_PROGRAMS_PER_FAMILY", "6")
     monkeypatch.setenv("TB_TRANSLATION_RANDOM_SEED", "19")
     monkeypatch.setenv("TB_BACKEND_RANDOM_SEED", "0")
@@ -163,5 +173,6 @@ def test_run_config_round_replay(monkeypatch, tmp_path):
     assert int(replay["TB_ICACHE_RANDOM_SEED"]) == derive_seed(9, "icache") & 0xFFFFFFFF
     assert "TB_RANDOM_NIGHTLY_SEEDS" not in replay
     assert replay["TB_RANDOM_NIGHTLY_ROUNDS"] == "1"
+    assert replay["TB_RANDOM_JOBS"] == "1"
     assert replay["TB_RANDOM_PROGRAMS_PER_FAMILY"] == "6"
     assert "TB_RUN_COMMAND" not in replay

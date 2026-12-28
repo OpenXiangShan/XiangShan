@@ -3,7 +3,10 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
+import signal
 import subprocess
+import time
 from contextvars import Context
 from pathlib import Path
 from types import SimpleNamespace
@@ -57,6 +60,108 @@ def test_regression_suite_seeds(tmp_path, args, overrides, expected) -> None:
         check=True, capture_output=True, text=True,
     )
     assert seed_log.read_text().splitlines() == [f"{seed} {seed}" for seed in expected]
+
+
+def test_parallel_rounds_refill_failed_slot_and_isolate_results(tmp_path):
+    suite = Path(__file__).resolve().parents[3] / "scripts/run_random_regression_suite.sh"
+    runner = tmp_path / "runner"
+    # Round one needs round three to start. Round two must release its slot first.
+    runner.write_text("""#!/bin/bash
+echo "detail $TB_SEED $TB_BACKEND_RANDOM_SEED $TB_TRANSLATION_RANDOM_SEED"
+echo "root=$TB_ARTIFACT_DIR" >> "$TB_VCS_SUMMARY"
+touch "started-$TB_SEED"
+await_start() {
+  until test -f "started-$1"; do
+    (( SECONDS < 8 )) || exit 2
+    sleep .05
+  done
+}
+case "$TB_SEED" in
+  9) await_start 7 ;;
+  2) await_start 9
+     touch finished-2
+     exit 1 ;;
+  7) test -f finished-2 || exit 2 ;;
+esac
+""")
+    runner.chmod(0o755)
+    summary = tmp_path / "summary"
+    result = subprocess.run(
+        ["bash", suite, "nightly", "--jobs", "2"], cwd=tmp_path, capture_output=True, text=True, timeout=15,
+        env={
+            "PATH": os.environ["PATH"], "PYTEST_ADDOPTS": "--collect-only", "TB_FRONTEND_SIM": "vcs",
+            "TB_VCS_PYTEST_RUNNER": str(runner), "TB_VCS_SUMMARY": str(summary),
+            "TB_ARTIFACT_DIR": str(tmp_path), "TB_RANDOM_NIGHTLY_SEEDS": "9 2 7", "TB_RANDOM_JOBS": "1",
+            "TB_BACKEND_RANDOM_SEED": "20", "TB_TRANSLATION_RANDOM_SEED": "30",
+        },
+    )
+    assert result.returncode == 1, result
+    assert "[SUMMARY] rounds=3 passed=2 failed=1" in result.stdout
+    assert "detail" not in result.stdout + result.stderr
+    assert "TB_RANDOM_NIGHTLY_SEEDS=2 " in result.stderr
+    assert "TB_BACKEND_RANDOM_SEED=21 TB_TRANSLATION_RANDOM_SEED=31" in result.stderr
+    for i, seed in enumerate((9, 2, 7)):
+        root = tmp_path / f"round_{i + 1}_seed_{seed}"
+        assert (root / "round.log").read_text().strip() == f"detail {seed} {20 + i} {30 + i}"
+        assert summary.read_text().splitlines().count(f"root={root}") == 1
+
+
+def test_parallel_summary_survives_in_place_script_edit(tmp_path):
+    scripts = Path(__file__).resolve().parents[3] / "scripts"
+    suite = tmp_path / "scripts/run_random_regression_suite.sh"
+    suite.parent.mkdir()
+    shutil.copy(scripts / suite.name, suite)
+    (suite.parent / "frontend_pylib.sh").symlink_to(scripts / "frontend_pylib.sh")
+    (tmp_path / "frontend_config.py").symlink_to(scripts.parent / "frontend_config.py")
+    runner = tmp_path / "runner"
+    # Append an invalid command after the scheduler has launched the first worker.
+    runner.write_text("""#!/bin/bash
+if [[ $TB_SEED == 42 ]]; then
+  echo 'unexpected )' >> scripts/run_random_regression_suite.sh
+fi
+""")
+    runner.chmod(0o755)
+    result = subprocess.run(
+        ["bash", suite, "smoke", "--rounds", "2", "--jobs", "2"], cwd=tmp_path,
+        env={"PATH": os.environ["PATH"], "TB_FRONTEND_SIM": "vcs", "TB_VCS_PYTEST_RUNNER": str(runner)},
+        capture_output=True, text=True, timeout=10, check=True,
+    )
+    assert suite.read_text().endswith("unexpected )\n")
+    assert "[SUMMARY] rounds=2 passed=2 failed=0" in result.stdout
+
+
+def test_parallel_interrupt_stops_running_rounds(tmp_path):
+    suite = Path(__file__).resolve().parents[3] / "scripts/run_random_regression_suite.sh"
+    profile = tmp_path / "jobs.ini"
+    profile.write_text("[regression]\nTB_RANDOM_JOBS=2\n")
+    runner = tmp_path / "runner"
+    runner.write_text("""#!/bin/bash
+trap 'touch "stopped-$TB_SEED"; exit 143' TERM
+touch "started-$TB_SEED"
+sleep 15
+""")
+    runner.chmod(0o755)
+    with subprocess.Popen(
+        ["bash", suite, "smoke", "--rounds", "3"], cwd=tmp_path, start_new_session=True,
+        env={
+            "PATH": os.environ["PATH"], "TB_FRONTEND_SIM": "vcs", "TB_CONFIG": str(profile),
+            "TB_VCS_PYTEST_RUNNER": str(runner), "TB_ARTIFACT_DIR": str(tmp_path),
+        },
+    ) as process:
+        try:
+            for _ in range(100):
+                if len(list(tmp_path.glob("started-*"))) >= 2:
+                    break
+                time.sleep(.05)
+        finally:
+            process.send_signal(signal.SIGINT)
+        assert process.wait(timeout=5) == 130
+    for _ in range(40):
+        if len(list(tmp_path.glob("stopped-*"))) == 2:
+            break
+        time.sleep(.05)
+    assert {path.name for path in tmp_path.glob("stopped-*")} == {"stopped-42", "stopped-43"}
+    assert not (tmp_path / "started-44").exists()
 
 
 @pytest.mark.parametrize("path", ("cacheable", "uncache"))
