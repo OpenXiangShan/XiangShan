@@ -97,23 +97,24 @@ class ICacheMissUnit(edge: TLEdgeOut)(implicit p: Parameters) extends ICacheModu
   private val allMshr = (0 until NumAllMshr).map { i =>
     val mshr = Module(new ICacheMshr(edge, i))
     mshr.io.fencei               := io.fencei
+    mshr.io.flush                := io.flush
     mshr.io.wfi.wfiReq           := io.wfi.wfiReq
     mshr.io.lookUps(0).req.valid := io.fetchReq.valid
     mshr.io.lookUps(0).req.bits  := io.fetchReq.bits
     mshr.io.lookUps(1).req.valid := io.prefetchReq.valid
     mshr.io.lookUps(1).req.bits  := io.prefetchReq.bits
     mshr.io.victimWay            := io.victim.resp.way
-    if (mshr.isFetch) {
-      mshr.io.flush := false.B
+    if (i < NumFetchMshr) {
       mshr.io.req <> fetchDemux.io.out(i)
       acquireArb.io.in(i) <> mshr.io.acquire
     } else {
-      mshr.io.flush := io.flush
       mshr.io.req <> prefetchDemux.io.out(i - NumFetchMshr)
       prefetchArb.io.in(i - NumFetchMshr) <> mshr.io.acquire
     }
     mshr
   }
+  private def fetchMshr    = allMshr.take(NumFetchMshr)
+  private def prefetchMshr = allMshr.drop(NumFetchMshr)
 
   acquireArb.io.in.last <> prefetchArb.io.out
 
@@ -140,7 +141,6 @@ class ICacheMissUnit(edge: TLEdgeOut)(implicit p: Parameters) extends ICacheModu
     */
   // When the FIFO is full, enqueue and dequeue operations do not occur at the same cycle.
   // So the depth of the FIFO is set to match the number of MSHRs.
-  // val priorityFIFO = Module(new Queue(UInt(log2Ceil(nPrefetchMshr).W), nPrefetchMshr, hasFlush=true))
   private val priorityFIFO = Module(new FIFOReg(UInt(log2Ceil(NumPrefetchMshr).W), NumPrefetchMshr, hasFlush = true))
   priorityFIFO.io.flush.get := io.flush || io.fencei
   priorityFIFO.io.enq.valid := prefetchDemux.io.in.fire
@@ -202,7 +202,7 @@ class ICacheMissUnit(edge: TLEdgeOut)(implicit p: Parameters) extends ICacheModu
   private val mshrInfo =
     RegEnable(allMshrInfo(io.memGrant.bits.source).bits, 0.U.asTypeOf(allMshrInfo(0).bits), lastFire)
   // we can latch mshr.io.resp.bits since they are set on req.fire or acquire.fire, and keeps unchanged during response
-  // however, we should not latch mshr.io.resp.valid, since io.flush/fencei may clear it at any time
+  // however, we should not latch mshr.io.resp.valid, since io.fencei may clear it at any time
   private val mshrValid = allMshrInfo(idNext).valid
 
   // get waymask from replacer when acquire fire
@@ -212,13 +212,13 @@ class ICacheMissUnit(edge: TLEdgeOut)(implicit p: Parameters) extends ICacheModu
   // maybeRvcMap: whether lower 2 bits of each 2 bytes is not 0b11
   private val maybeRvcMap =
     VecInit(respDataReg.asTypeOf(Vec(MaxInstNumPerBlock, UInt((instBytes * 8).W))).map(_(1, 0) =/= 3.U)).asUInt
-  // NOTE: when flush/fencei, missUnit will still send response to mainPipe/prefetchPipe
-  //       this is intentional to fix timing (io.flush -> mainPipe/prefetchPipe s2_miss -> s2_ready -> ftq ready)
+  // NOTE: when doing fencei, missUnit will still send response to mainPipe/prefetchPipe
+  //       this is intentional to fix timing (io.fencei -> mainPipe/prefetchPipe s2_miss -> s2_ready -> ftq ready)
   //       unnecessary response will be dropped by mainPipe/prefetchPipe/wayLookup since their sx_valid is set to false
   private val respValid = mshrValid && lastFireNext
-  // NOTE: but we should not write meta/dataArray when flush/fencei
+  // NOTE: but we should not write meta/dataArray when fencei
   // NOTE: tilelink spec asks corrupt to be set when denied is set, so we don't need to check deniedReg here
-  private val writeSramValid = respValid && !corruptReg && !io.flush && !io.fencei
+  private val writeSramValid = respValid && !corruptReg && !io.fencei
 
   // write SRAM
   io.metaWrite.req.bits.generate(
@@ -267,15 +267,15 @@ class ICacheMissUnit(edge: TLEdgeOut)(implicit p: Parameters) extends ICacheModu
 
   // Mshr occupancy
   XSPerfHistogram(
-    "fetchMshrEmptyCnt",
-    PopCount(fetchDemux.io.out.map(_.ready)),
+    "fetchMshrValidCnt",
+    PopCount(fetchMshr.map(_.io.perf_valid)),
     true.B,
     0,
-    NumFetchMshr + 1 // emptyCnt can be [0, NumMshr], but XSPerfHistogram accepts [start, end), so +1 here
+    NumFetchMshr + 1 // validCnt can be [0, NumMshr], but XSPerfHistogram accepts [start, end), so +1 here
   )
   XSPerfHistogram(
-    "prefetchMshrEmptyCnt",
-    PopCount(prefetchDemux.io.out.map(_.ready)),
+    "prefetchMshrValidCnt",
+    PopCount(prefetchMshr.map(_.io.perf_valid)),
     true.B,
     0,
     NumPrefetchMshr + 1 // same +1 here
@@ -354,7 +354,7 @@ class ICacheMissUnit(edge: TLEdgeOut)(implicit p: Parameters) extends ICacheModu
   respTrace.latency  := VecInit(allMshr.map(_.io.perf_latency))(idNext)
   respTrace.corrupt  := corruptReg
   respTrace.denied   := deniedReg
-  respTrace.canceled := !mshrValid // fence.i or flushed
+  respTrace.canceled := !mshrValid // fence.i
   respTable.log(
     data = respTrace,
     en = lastFireNext,
