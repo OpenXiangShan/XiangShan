@@ -21,6 +21,7 @@ from tests.py.icache.directed_dut.support import (
     sample_prefetchpipe_flow,
     stall_backend,
 )
+from tests.py.support.dut_support import read_dut_signal
 
 pytestmark = [
     pytest.mark.skipif(os.getenv("TB_ENABLE_DUT_TESTS") != "1", reason="requires Frontend DUT"),
@@ -876,10 +877,17 @@ def test_miss_refill_dual_prefetch_full(env, reuse_fetch, same_set, record_prope
     chase = tuple(gate + i * LINE_BYTES for i in range(1, 4))
     fetch_pc = chase[-1] + LINE_BYTES
     prefetch_pc = fetch_pc + SET_STRIDE + (0 if same_set else LINE_BYTES)
+    fetch_key = (fetch_pc >> 6, (fetch_pc >> 6) % SETS)
+    prefetch_key = (prefetch_pc >> 6, (prefetch_pc >> 6) % SETS)
     followers = tuple(fetch_pc + i * LINE_BYTES for i in range(1, 29))
-    fill_pc = tuple(prefetch_pc + i * LINE_BYTES for i in range(32, 32 + PREFETCH_MSHRS - int(reuse_fetch)))
+    # Adjacent cold lines on the fetch page permit paired software prefetches.
+    fill_start = followers[-1] + LINE_BYTES
+    fill_count = PREFETCH_MSHRS - int(reuse_fetch)
+    fill_pc = tuple(fill_start + i * LINE_BYTES for i in range(fill_count))
     if reuse_fetch:
         fill_pc += (fetch_pc,)
+    fill_keys = {(pc >> 6, (pc >> 6) % SETS) for pc in fill_pc}
+    prefetch_sources = tuple(range(FETCH_MSHRS, FETCH_MSHRS + PREFETCH_MSHRS))
     nop_line = b"\x13\x00\x00\x00" * (LINE_BYTES // 4)
     images = (
         ProgramImage(build_idle_loop_program(), PARK_PC),
@@ -896,8 +904,53 @@ def test_miss_refill_dual_prefetch_full(env, reuse_fetch, same_set, record_prope
     agent = env.icache_agent
     env.icache_ecc_agent.wait_resident(PARK_PC)
 
+    # DefaultConfig has an eight-entry circular PrefetchQueue with one reserved slot.
+    queue_depth = 8
+
+    def pq_read(name):
+        path = "Frontend_top.Frontend.inner_ftq.prefetchQueue." + name
+        return read_dut_signal(env, (path, f"TOP.{path}"), required=True)
+
+    def queue_pointer(name):
+        return queue_depth * pq_read(name + "Ptr_flag") + pq_read(name + "Ptr_value")
+
+    def queue_available():
+        occupied = (queue_pointer("enq") - queue_pointer("deq")) % (2 * queue_depth)
+        return queue_depth - 1 - occupied
+
     def sample(cycle, active_env):
-        return _sample(cycle, active_env, target_addresses=(gate, fetch_pc, prefetch_pc))
+        row = _sample(cycle, active_env, target_addresses=(gate, fetch_pc, prefetch_pc))
+
+        row["pq_ptrs"] = tuple(pq_read(name) for name in (
+            "enqPtr_flag", "enqPtr_value", "deqPtr_flag", "deqPtr_value",
+        ))
+        row["pq_deq"] = tuple(pq_read(name) for name in (
+            "io_deq_valid", "io_deq_ready", "io_deq_bits_req_0_source_value",
+            "io_deq_bits_req_0_startVAddr_addr", "io_deq_bits_req_1_source_value",
+            "io_deq_bits_req_1_startVAddr_addr",
+        ))
+        row["pf_state"] = tuple(_icache_probe(active_env, "prefetcher." + name) for name in (
+            "s1_state", "s1_valid", "s1_req_0_source_value", "s1_req_0_startVAddr_addr",
+            "s2_valid", "s2_ready", "s1_ready", "s2_miss_0", "s2_miss_1",
+        ))
+        row["way"] = tuple(_icache_probe(active_env, "wayLookup." + name) for name in (
+            "numValidEntries", "io_write_ready",
+        ))
+        row["live_prefetch"] = tuple(i for i in prefetch_sources
+                                     if _icache_probe(active_env, f"missUnit.allMshr_{i}.io_info_valid"))
+        return row
+
+    def enqueue_software(addresses):
+        for start in range(0, len(addresses), 2):
+            batch = addresses[start:start + 2]
+            case.wait_until(samples, lambda _: queue_available() >= len(batch),
+                            max_cycles=96, label="software prefetch queue space")
+            before = queue_pointer("enq")
+            drive_soft_prefetch(env, batch)
+            # The next cycle exposes the enqueue pointer update after the valid pulse.
+            env.step(1)
+            accepted = (queue_pointer("enq") - before) % (2 * queue_depth)
+            assert accepted == len(batch), {"batch": batch, "accepted": accepted, "last_samples": samples[-4:]}
 
     with case.capture(sample) as samples:
         with stall_backend(env, cycles=96):
@@ -910,30 +963,28 @@ def test_miss_refill_dual_prefetch_full(env, reuse_fetch, same_set, record_prope
                         seed=0x6211, back_to_back_rate=0.0)
         redirect_from_live_cfi(env, gate, "dual-ingress-while-prefetch-pool-full", source_pc=PARK_PC)
         case.wait_until(samples, lambda _: any(p.addr == gate for p in agent.pending),
-                        max_cycles=96, label="demand gate sent with prefetch pool full")
+                        max_cycles=96, label="demand gate sent before prefetch pool fill")
         gate_pending = next(p for p in agent.pending if p.addr == gate)
         # A backend redirect invalidates old prefetch MSHRs even when their A
         # requests remain outstanding. Populate the pool on the new path.
         SetIcachePrefetch(True).run(env)
         env.step(4)
-        for address in fill_pc:
-            drive_soft_prefetch(env, (address,))
-            case.wait_until(samples, lambda _: any(p.addr == address for p in agent.pending),
-                            max_cycles=24, label=f"prefetch fill request {address:#x} issued")
-        SetIcachePrefetch(False).run(env)
-        env.step(8)
+        # Pipeline the fill requests before the gated demand stalls WayLookup.
+        # Queue the target last so the tenth fill enters before the overflow request.
+        enqueue_software(fill_pc + (prefetch_pc,))
+        case.wait_until(samples, lambda _: set(fill_pc) <= {p.addr for p in agent.pending},
+                        max_cycles=96, label="all prefetch fill requests issued")
         release_pending = next(p for p in agent.pending if p.addr == fill_pc[0])
         assert all(p.beat_idx == 0 for p in agent.pending)
+        case.wait_until(samples, lambda rows: rows[-1].get("prefetch") == (*prefetch_key, 0),
+                        max_cycles=64, label="target prefetch blocked by the full pool")
+        blocked = samples[-1]
+        assert blocked["live_prefetch"] == prefetch_sources
+        assert {blocked["keys"][i] for i in prefetch_sources} == fill_keys
+        # Keep the new prefetch waiting while the gate response enables the demand path.
         agent.pending.remove(gate_pending)
         agent.pending.appendleft(gate_pending)
-        gate_pending.ready_cycle = env.current_cycle + 20
-        drive_at = gate_pending.ready_cycle - 4
-        env.step(drive_at - env.current_cycle - 4)
-        SetIcachePrefetch(True).run(env)
-        env.step(4)
-        drive_soft_prefetch(env, (prefetch_pc,))
-        fetch_key = (fetch_pc >> 6, (fetch_pc >> 6) % SETS)
-        prefetch_key = (prefetch_pc >> 6, (prefetch_pc >> 6) % SETS)
+        gate_pending.ready_cycle = env.current_cycle
         case.wait_until(samples, lambda rows: rows[-1].get("fetch", ())[:2] == fetch_key
                         and rows[-1].get("prefetch", ())[:2] == prefetch_key,
                         max_cycles=24, label="both target ingress requests with a full prefetch pool")
@@ -966,6 +1017,8 @@ def test_miss_refill_dual_prefetch_full(env, reuse_fetch, same_set, record_prope
 
     cycle = arrival["cycle"]
     assert arrival["fetch"] == (*fetch_key, 1) and arrival["prefetch"] == (*prefetch_key, 0)
+    assert arrival["live_prefetch"] == prefetch_sources
+    assert {arrival["keys"][i] for i in prefetch_sources} == fill_keys
     assert arrival["ready"] and all(i < FETCH_MSHRS for i in arrival["ready"])
     assert "resp" not in arrival and "enq" not in arrival and prefetch_key not in arrival["keys"].values()
     original = [i for i, key in arrival["keys"].items() if key == fetch_key]
@@ -1009,6 +1062,7 @@ def test_miss_refill_dual_prefetch_full(env, reuse_fetch, same_set, record_prope
     assert (transactions[0]["send"] < cycle) == reuse_fetch
     case.assert_clean()
     record_property("icache_mshr_dual_prefetch_full",
-                    dict(config=GEOMETRY, cycle=cycle, ready=arrival["ready"], release=release,
+                    dict(config=GEOMETRY, cycle=cycle, ready=arrival["ready"], blocked=blocked["cycle"],
+                         live_prefetch=arrival["live_prefetch"], fill_keys=sorted(fill_keys), release=release,
                          recovered=recovered["cycle"], prefetch_full=True, fetch_reused=reuse_fetch,
                          transactions=transactions))
