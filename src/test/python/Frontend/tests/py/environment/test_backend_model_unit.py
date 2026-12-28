@@ -968,6 +968,77 @@ def test_flush_itself_recovery_ftq_matches_redirect_new_ftq_idx(
     ) == expected
 
 
+@pytest.mark.parametrize("fault_bit", (1, 12, 20))
+def test_fallback_commit_stops_at_fetch_fault_until_trap(fault_bit) -> None:
+    model = BackendModel()
+    model.commit_count = 1
+    model.commit_ptr_value = 62
+    older = FtqEntry(0, 63, dispatch_complete=True)
+    model.ftq_entries.extend([older, FtqEntry(1, 0, dispatch_complete=True)])
+    model._append_cfvec_queue_instr(
+        slot=0, pc=0x80000ff8, instr=0, is_rvc=False, pred_taken=False,
+        ftq_flag=1, ftq_value=0, ftq_offset=0, is_last=True, exception_bits=1 << fault_bit,
+    )
+    assert model._plan_commit_entry_for_cycle() == older
+    assert model._plan_commit_entry_for_cycle() is None
+    assert model.commit_count == 2
+    assert not model.pending_events
+    assert not model.backend_empty_for_dut()
+
+    model.inject_redirect_from_cfvec(
+        source_pc=0x80000ff8, source_ftq_flag=1, source_ftq_value=0, source_ftq_offset=0,
+        target_pc=0x80002000, reason="page_tail_trap", level=1,
+        redirect_class=BackendRedirectClass.TRAP_HANDLER,
+    )
+    model.current_cycle = model.pending_events[0].ready_cycle
+    actions = model.plan_cycle_actions()
+    assert actions.redirect_payload["target_pc"] == 0x80002000
+    assert actions.commit_entry is None and not actions.backend_empty
+    assert not model._cfvec_queue
+    model.note_dut_redirect_observed(model.current_cycle + 1)
+    model.current_cycle += 2
+    assert not model.backend_empty_for_dut()
+    model.current_cycle += 1
+    assert model.backend_empty_for_dut()
+
+
+def test_older_redirect_squashes_younger_fetch_fault() -> None:
+    model = BackendModel()
+    for value in (0, 1):
+        model._append_cfvec_queue_instr(
+            slot=value, pc=0x80000000 + value * 4, instr=0x13, is_rvc=False, pred_taken=False,
+            ftq_flag=0, ftq_value=value, ftq_offset=0, is_last=True, exception_bits=value << 1,
+        )
+    assert not model.backend_empty_for_dut()
+    model.inject_redirect_from_cfvec(
+        source_pc=0x80000000, source_ftq_flag=0, source_ftq_value=0, source_ftq_offset=0,
+        target_pc=0x80001000, reason="older-redirect", level=1,
+        redirect_class=BackendRedirectClass.OTHER,
+    )
+    model.current_cycle = model.pending_events[0].ready_cycle
+    actions = model.plan_cycle_actions()
+    assert actions.redirect_payload["target_pc"] == 0x80001000
+    assert not actions.backend_empty
+    assert not model._cfvec_queue
+    model.current_cycle += 3
+    assert model.backend_empty_for_dut()
+
+
+def test_fallback_cannot_skip_fault_even_without_its_ftq_record() -> None:
+    model = BackendModel()
+    model._append_cfvec_queue_instr(
+        slot=0, pc=0x80000ff8, instr=0, is_rvc=False, pred_taken=False,
+        ftq_flag=0, ftq_value=0, ftq_offset=0, is_last=True, exception_bits=2,
+    )
+    assert not model.backend_empty_for_dut()
+    younger = FtqEntry(0, 1, dispatch_complete=True)
+    model.ftq_entries.append(younger)
+    assert model._plan_commit_entry_for_cycle() is None
+    model._cfvec_queue[0].path_state = PATH_STATE_WRONG
+    assert model._plan_commit_entry_for_cycle() == younger
+    assert model.backend_empty_for_dut()
+
+
 def test_backend_fault_redirect_suppresses_same_cycle_ftq_commit(monkeypatch) -> None:
     model = BackendModel()
     candidate = FtqEntry(ftq_flag=0, ftq_value=4)

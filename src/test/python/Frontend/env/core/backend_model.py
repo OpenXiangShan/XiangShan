@@ -52,6 +52,7 @@ _MIN_BACKEND_DELAY = 3
 _GOLDEN_TRACE_RESOLVE_MIN_DELAY = 3
 _GOLDEN_TRACE_RESOLVE_MAX_DELAY = 5
 _FETCH_FAULT_BITS = ((1, "backend_iaf"), (12, "backend_ipf"), (20, "backend_igpf"))
+_FETCH_FAULT_MASK = sum(1 << bit for bit, _ in _FETCH_FAULT_BITS)
 
 # BackendModel owns backend-side semantic planning for FTQ, golden-trace,
 # resolve, redirect, and commit behavior.
@@ -2728,6 +2729,15 @@ class BackendModel:
             keep_cycle,
         )
 
+    def _pending_python_fetch_fault(self) -> Optional[QueueInstr]:
+        # Without a trace, the testcase owns trap recovery. Source-bound
+        # flushes and reset remove the fault from the accepted cfVec queue.
+        if self.golden_trace is None:
+            for entry in self._cfvec_queue:
+                if entry.exception_bits & _FETCH_FAULT_MASK and entry.path_state == PATH_STATE_CORRECT:
+                    return entry
+        return None
+
     def _find_next_commitable_entry(self) -> Optional[FtqEntry]:
         if self.golden_trace is not None and self._cfvec_queue:
             return None
@@ -4701,6 +4711,11 @@ class BackendModel:
         head = self._find_next_commitable_entry()
         if head is None:
             return None
+        fault = self._pending_python_fetch_fault()
+        if fault is not None and self._ftq_ptr_rank_after_commit(
+            head.ftq_flag, head.ftq_value
+        ) >= self._ftq_ptr_rank_after_commit(fault.ftq_flag, fault.ftq_value):
+            return None
         if self._pending_target_redirect_blocks_commit(int(head.ftq_flag), int(head.ftq_value)):
             return None
         if self._recovery_commit_block_matches(int(head.ftq_flag), int(head.ftq_value)):
@@ -5516,7 +5531,7 @@ class BackendModel:
             )
         return BackendCycleActions(
             can_accept=self.can_accept,
-            backend_empty=self.backend_empty_for_dut(),
+            backend_empty=0 if redirect_payload is not None else self.backend_empty_for_dut(),
             wfi_req=self.wfi_req,
             commit_entry=commit_entry,
             resolve_entries=resolve_entries,
@@ -5603,7 +5618,9 @@ class BackendModel:
             + len(self.pending_events)
             + (1 if self._current_ftq_entry is not None else 0)
         )
-        return 0 if pending_work > 0 else 1
+        if self._skip_cfvec_until_cycle is not None and self.current_cycle <= self._skip_cfvec_until_cycle:
+            return 0
+        return int(not pending_work and self._pending_python_fetch_fault() is None)
 
     def golden_completion_pending_work_count(self) -> int:
         matched_queue_indices = {
