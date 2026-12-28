@@ -115,7 +115,8 @@ module frontend_icache_permission_funcov (
       bins hit_af = {4'b1011};
     }
     backend_and_itlb_cp: coverpoint {first_line_hit, delivered_exception, accepted_translation.tlb_fault}
-      iff (expected_fault && backend_exception && accepted_translation.tlb_fault != NONE && !pmp_fault) {
+      iff (expected_fault && backend_exception && accepted_translation.tlb_fault != NONE &&
+        !pmp_fault && !uncache_attribute) {
       bins miss_backend_pf[] = {[7'b0001001:7'b0001011]};
       bins miss_backend_gpf[] = {[7'b0010001:7'b0010011]};
       bins miss_backend_af[] = {[7'b0011001:7'b0011011]};

@@ -32,6 +32,7 @@ module frontend_icache_ecc_funcov (
   input logic [3:0] probe_ways, resident_probe_ways,
   input logic single_probe,
   input logic clean_refill_writeback, delivery_payload_ok,
+  input logic [31:0] coverage_cycle, refill_issue_cycle, refill_first_grant_cycle,
   input logic [255:0][3:0] prior_resident_ways,
   input logic [3:0][68:0] raw_meta,
   input logic [3:0][7:0][65:0] raw_data,
@@ -54,6 +55,19 @@ module frontend_icache_ecc_funcov (
   logic [1:0] stall_cycles;
   logic [3:0] refill_history, delivered_refill;
   logic delivered_after_stall;
+  logic [2:0] sram_response_age, delivered_sram_age;
+  logic stall_started_at_read, delivered_read_stall;
+  logic [31:0] sram_cycle;
+  logic sram_cycle_valid;
+  logic [1:0] delayed_refill_kind, delivered_delayed_refill;
+  wire [31:0] first_beat_after_issue = refill_first_grant_cycle - refill_issue_cycle;
+  wire [31:0] first_beat_after_sram = refill_first_grant_cycle - sram_cycle;
+  // The later of the two prerequisites has the smaller forward distance.
+  wire [31:0] refill_delay_after_prerequisites = first_beat_after_issue < first_beat_after_sram ?
+    first_beat_after_issue : first_beat_after_sram;
+  wire ordered_refill = sram_cycle_valid && clean_refill_writeback &&
+    first_beat_after_sram < coverage_cycle - sram_cycle &&
+    first_beat_after_issue < coverage_cycle - refill_issue_cycle;
   always_ff @(posedge clock) begin
     if (reset) begin
       known <= '0;
@@ -72,7 +86,34 @@ module frontend_icache_ecc_funcov (
       refill_history <= '0;
       delivered_refill <= '0;
       delivered_after_stall <= 1'b0;
+      sram_response_age <= '0;
+      stall_started_at_read <= 1'b0;
+      delivered_read_stall <= 1'b0;
+      sram_cycle_valid <= 1'b0;
+      delayed_refill_kind <= '0;
+      delivered_delayed_refill <= '0;
     end else begin
+      if (new_read || delivery_fire) begin
+        sram_cycle_valid <= 1'b0;
+        delayed_refill_kind <= '0;
+      end
+      if (read_return && !delivery_fire) begin
+        sram_cycle <= coverage_cycle;
+        sram_cycle_valid <= 1'b1;
+      end
+      if (ordered_refill && !new_read && !delivery_fire) begin
+        if (matched_refill == 4'b0010 && refill_delay_after_prerequisites == 4)
+          delayed_refill_kind <= 2'd1;
+        else if (matched_refill == 4'b0001 && refill_delay_after_prerequisites == 8)
+          delayed_refill_kind <= 2'd2;
+      end
+      if (new_read || read_return || delivery_fire) begin
+        sram_response_age <= '0;
+        stall_started_at_read <= read_return && !delivery_fire && ifu_stall;
+      end else if (stall_started_at_read) begin
+        if (!ifu_stall) stall_started_at_read <= 1'b0;
+        if (sram_response_age != 7) sram_response_age <= sram_response_age + 1'b1;
+      end
       if (read_return) begin
         for (int line = 0; line < 4; line++) begin
           reference_valid[line] <= 1'b0;
@@ -88,6 +129,9 @@ module frontend_icache_ecc_funcov (
       if (delivery_fire) begin
         delivered_after_stall <= stall_cycles >= 2;
         delivered_refill <= refill_history;
+        delivered_sram_age <= sram_response_age == 7 ? 3'd7 : sram_response_age + 1'b1;
+        delivered_read_stall <= !read_return && stall_started_at_read;
+        delivered_delayed_refill <= delayed_refill_kind;
       end
       if (new_read || delivery_fire) begin
         stall_cycles <= '0;
@@ -155,11 +199,14 @@ module frontend_icache_ecc_funcov (
   logic [7:0] raw_code_flip, raw_data_flip;
   logic raw_other_change;
   logic [4:0] residual_fault, delivered_residual;
+  logic [7:0] residual_code_banks, residual_data_banks;
+  logic [7:0] delivered_residual_code, delivered_residual_data;
   logic [56:0] residual_owner;
   logic [43:0] residual_key;
   logic recovery_write_seen, delivered_recovery;
   logic coexist_faults, delivered_coexist;
   logic inactive_bank_fault, delivered_inactive_bank_fault;
+  logic [1:0] raw_code_selection, delivered_code_selection;
   wire [7:0] raw_changed_banks = raw_code_flip | raw_data_flip;
 
   // The raw SRAM view observes unselected banks and the invalidated ways before
@@ -204,11 +251,19 @@ module frontend_icache_ecc_funcov (
       delivered_coexist <= 1'b0;
       inactive_bank_fault <= 1'b0;
       delivered_inactive_bank_fault <= 1'b0;
+      raw_code_selection <= '0;
+      delivered_code_selection <= '0;
+      residual_code_banks <= '0;
+      residual_data_banks <= '0;
+      delivered_residual_code <= '0;
+      delivered_residual_data <= '0;
     end else begin
       if (new_read) begin
         residual_fault <= '0;
         residual_owner <= probe_owner;
         residual_key <= {probe_tag, probe_set};
+        residual_code_banks <= raw_code_flip;
+        residual_data_banks <= raw_data_flip;
         recovery_write_seen <= 1'b0;
         if (single_probe && probe_ways == 0 && resident_probe_ways == 0 &&
             raw_matches != 0 && !raw_other_change)
@@ -218,6 +273,9 @@ module frontend_icache_ecc_funcov (
         inactive_bank_fault <= single_probe && $onehot(probe_ways) && !raw_other_change &&
           (|(raw_changed_banks & ~selected_probe_banks)) &&
           (raw_changed_banks & selected_probe_banks) == 0;
+        raw_code_selection <= single_probe && $onehot(probe_ways) && !raw_other_change &&
+          raw_data_flip == 0 ? {(|(raw_code_flip & ~selected_probe_banks)),
+          (|(raw_code_flip & selected_probe_banks))} : 2'b00;
       end else if (residual_fault != 0 && matched_refill[0]) begin
         // The clean return must write both arrays for the very same miss whose
         // invalidated SRAM payload was observed at acceptance.
@@ -229,6 +287,9 @@ module frontend_icache_ecc_funcov (
           delivery_payload_ok;
         delivered_coexist <= coexist_faults;
         delivered_inactive_bank_fault <= inactive_bank_fault;
+        delivered_code_selection <= raw_code_selection;
+        delivered_residual_code <= residual_code_banks;
+        delivered_residual_data <= residual_data_banks;
       end
     end
   end
@@ -411,6 +472,50 @@ module frontend_icache_ecc_funcov (
     |code_flips,|data_flips,|multiple_ways};
   wire valid_report = local_pass && enabled && |expected_fault;
   wire no_report = local_pass && !error_valid && reported_lines == 0;
+  wire [7:0] meta_case = {captured_lines, predicted_meta};
+  wire separate_heads = physical_address[0][47:6] != physical_address[2][47:6];
+  wire distinct_representative = !captured_lines[2] || separate_heads;
+  wire same_line_representative = distinct_representative && predicted_meta == predicted_data &&
+    only_data_codes_changed;
+  wire edge_data_fault = |(code_flips[0] & 8'h81);
+  wire verified_residue = enabled && no_report && residue_checked && delivered_recovery &&
+    delivered_refill[0] && !sram_hit[0];
+  wire [3:0] ineligible_meta_faults = meta_mismatch & ~effective_lines;
+  wire [3:0] ineligible_multi = multiple_ways & ineligible_meta_faults;
+  wire isolated_second_meta = !effective_lines[2] && (|ineligible_meta_faults[3:2]) &&
+    !ineligible_meta_faults[1];
+  wire isolated_tail_meta = !effective_lines[1] && ineligible_meta_faults == 4'b0010;
+  wire lower_banks_adjacent = |(data_flips[0] & (data_flips[0] << 1));
+  wire upper_banks_adjacent = |(data_flips[1] & (data_flips[1] << 1));
+  wire single_data_bit_per_block = valid_report && predicted_meta == 0 && code_flips == 0 &&
+    other_data_changes == 0 && predicted_data == data_lines_changed &&
+    captured_lines inside {4'b0001, 4'b0101} && distinct_representative &&
+    $countones(data_flips[0]) <= 1 && $countones(data_flips[1]) <= 1;
+  logic [1:0] shared_bank_use;
+  always_comb begin
+    shared_bank_use = '0;
+    for (int bank = 0; bank < 8; bank++) begin
+      automatic int first_line = int'(bank < int'(captured_first[0]));
+      automatic int second_line = 2 + int'(bank < int'(captured_first[1]));
+      automatic logic [7:0] first_mask = '0, second_mask = '0;
+      if (captured_lines[first_line] && captured_lines[second_line] &&
+          captured_sets[first_line] == captured_sets[second_line] &&
+          physical_address[first_line][47:6] == physical_address[second_line][47:6] &&
+          captured_ways[first_line] == captured_ways[second_line] &&
+          $onehot(captured_ways[first_line])) begin
+        for (int b = 0; b < 8; b++) begin
+          first_mask[b] = captured_mask[0][b] &&
+            ((b < int'(captured_first[0])) == (first_line == 1));
+          second_mask[b] = captured_mask[1][b] &&
+            ((b < int'(captured_first[1])) == (second_line == 3));
+        end
+        if ((|(first_mask & second_mask)) && first_mask != second_mask &&
+            (code_flips[0] | code_flips[1]) == (8'b1 << bank) &&
+            code_flips[0][bank] == first_mask[bank] && code_flips[1][bank] == second_mask[bank])
+          shared_bank_use = {second_mask[bank], first_mask[bank]};
+      end
+    end
+  end
   // Keep line topology and bank location joint. Use separate masks for
   // faults that cancel and faults which should be observable.
   covergroup icache_ecc_snapshot_cg @(posedge clock);
@@ -426,6 +531,38 @@ module frontend_icache_ecc_funcov (
 
   covergroup icache_ecc_meta_cg @(posedge clock);
     option.per_instance = 1;
+    single_meta_location_cp: coverpoint meta_case
+      iff (valid_report && clean_readback && predicted_data == 0 && captured_multi == 0 &&
+        distinct_representative) {
+      bins first_block_only = {8'h11};
+      bins first_block_tail = {8'h32};
+      bins second_block_head = {8'h54};
+    }
+    multiple_way_location_cp: coverpoint meta_case
+      iff (valid_report && clean_readback && predicted_data == 0 &&
+        predicted_meta == captured_multi && distinct_representative &&
+        (meta_case == 8'h11 ? $countones(captured_ways[0]) == 2 :
+          meta_case == 8'h54 ? (&captured_ways[2]) :
+          $countones(captured_ways[0]) == 2 && $countones(captured_ways[2]) == 2)) {
+      bins single_two_ways = {8'h11};
+      bins second_block_all_ways = {8'h54};
+      bins both_blocks_two_ways = {8'h55};
+    }
+    coexist_location_cp: coverpoint meta_case
+      iff (valid_report && clean_readback && predicted_data == 0 &&
+        predicted_meta == captured_multi && distinct_representative &&
+        (!predicted_meta[0] || ^{captured_tag,captured_map[0],captured_meta_code[0]}) &&
+        (!predicted_meta[2] || ^{captured_tag,captured_map[2],captured_meta_code[2]})) {
+      bins first_block_only = {8'h11};
+      bins second_block_only = {8'h54};
+      bins both_blocks = {8'h55};
+    }
+    ordered_meta_reports_cp: coverpoint meta_case
+      iff (valid_report && clean_readback && predicted_data == 0 && captured_multi == 0 &&
+        distinct_representative) {
+      bins single_cross_line = {8'h33};
+      bins first_tail_and_second_head = {8'h76};
+    }
     parity_and_multiple_way_cp: coverpoint delivered_coexist
       iff (valid_report && multihit[0] && data_corrupt == 0) {
       bins both_faults_in_first_line = {1};
@@ -436,6 +573,23 @@ module frontend_icache_ecc_funcov (
       wildcard bins ineligible_second_block = {2'b?1};
       wildcard bins ineligible_second_line = {2'b1?};
     }
+    invalid_meta_form_cp: coverpoint {isolated_second_meta, (|ineligible_multi)}
+      iff (enabled && no_report && predicted_meta == 0 && predicted_data == 0 &&
+        (isolated_second_meta || isolated_tail_meta)) {
+      bins inactive_tail_parity = {2'b00};
+      bins inactive_tail_multi = {2'b01};
+      bins inactive_second_parity = {2'b10};
+      bins inactive_second_multi = {2'b11};
+    }
+    active_meta_control_cp: coverpoint {captured_lines[2], (|captured_multi)}
+      iff (valid_report && clean_readback && predicted_data == 0 &&
+        (captured_lines == 4'b0011 && predicted_meta == 4'b0010 ||
+         captured_lines == 4'b0101 && predicted_meta == 4'b0100)) {
+      bins active_tail_parity = {2'b00};
+      bins active_tail_multi = {2'b01};
+      bins active_second_parity = {2'b10};
+      bins active_second_multi = {2'b11};
+    }
     meta_fault_form_cp: coverpoint {(|multihit), $onehot(meta_error)}
       iff (valid_report && clean_readback && meta_error != 0 && data_corrupt == 0) {
       bins single_meta_parity = {2'b01};
@@ -443,7 +597,8 @@ module frontend_icache_ecc_funcov (
       bins ordered_parity_reports = {2'b00};
     }
     shared_meta_fault_cp: coverpoint shared_error_line
-      iff (valid_report && meta_error != 0 && multihit == 0 && data_corrupt == 0) {
+      iff (valid_report && clean_readback && captured_lines == 4'b0101 && predicted_meta == 4'b0101 &&
+        captured_multi == 0 && predicted_data == 0 && physical_address[0][5:0] != physical_address[2][5:0]) {
       bins both_blocks_report_same_line = {1};
     }
     isolated_meta_error_cp: coverpoint meta_error iff (valid_report && data_corrupt == 0) {
@@ -457,6 +612,47 @@ module frontend_icache_ecc_funcov (
 
   covergroup icache_ecc_data_cg @(posedge clock);
     option.per_instance = 1;
+    single_data_flip_layout_cp: coverpoint {captured_lines[2], (|data_flips[1]), (|data_flips[0])}
+      iff (single_data_bit_per_block) {
+      bins first_block_only = {3'b001};
+      bins second_block_only = {3'b110};
+      bins both_blocks = {3'b111};
+    }
+    multi_data_flip_layout_cp: coverpoint {captured_lines[2], (|data_flips[0]),
+      lower_banks_adjacent, upper_banks_adjacent}
+      iff (valid_report && predicted_meta == 0 && code_flips == 0 && other_data_changes == 0 &&
+        predicted_data == data_lines_changed && captured_lines inside {4'b0001, 4'b0101} &&
+        distinct_representative && (!captured_lines[2] || (|data_flips[1])) &&
+        ($countones(data_flips[0]) == 0 || $countones(data_flips[0]) == 2) &&
+        ($countones(data_flips[1]) == 0 || $countones(data_flips[1]) == 2)) {
+      bins single_adjacent = {4'b0110};
+      bins second_nonadjacent = {4'b1000};
+      bins dual_mixed_adjacency = {4'b1101, 4'b1110};
+    }
+    selected_bank_control_cp: coverpoint delivered_code_selection
+      iff (enabled && predicted_meta == 0 && captured_lines == 4'b0001 &&
+        (delivered_code_selection[0] ? valid_report && only_data_codes_changed : no_report)) {
+      bins inactive_only = {2'b10};
+      bins active_only = {2'b01};
+      bins active_and_inactive = {2'b11};
+    }
+    data_code_location_cp: coverpoint {captured_lines, predicted_data}
+      iff (valid_report && only_data_codes_changed && predicted_meta == 0 &&
+        $countones(code_flips) == (predicted_data == 4'b1000 ? 2 : 1)) {
+      bins first_block_only = {8'h11};
+      bins first_block_tail = {8'h32};
+      bins second_block_head = {8'h54};
+      bins second_block_tail = {8'hd8};
+    }
+    mixed_bank_fault_cp: coverpoint {(|data_flips[1]), (|data_flips[0])}
+      iff (valid_report && captured_lines == 4'b0101 && separate_heads && predicted_meta == 0 &&
+        other_data_changes == 0 && !(|(code_flips & data_flips)) &&
+        $countones(code_flips[1]) == 1 && $countones(data_flips[1]) == 1 &&
+        $countones(code_flips[0]) == $countones(data_flips[0]) &&
+        $countones(data_flips[0]) <= 1) {
+      bins second_block_only = {2'b10};
+      bins both_blocks = {2'b11};
+    }
     invalid_data_payload_cp: coverpoint {
       (|(data_corrupt_bank[0] & ((8'b1 << first_bank[0]) - 1'b1))) && !cross_line[0],
       (|data_corrupt_bank[1]) && !effective_lines[2]}
@@ -472,6 +668,12 @@ module frontend_icache_ecc_funcov (
       iff (valid_report && meta_error == 0 && only_data_codes_changed && !shared_error_line) {
       bins first_block_head_reported = {4'b0101};
       bins first_block_tail_reported = {4'b0110};
+    }
+    ordered_data_locations_cp: coverpoint {captured_lines, predicted_data}
+      iff (valid_report && predicted_meta == 0 && only_data_codes_changed &&
+        $countones(code_flips) == 2 && distinct_representative && !shared_error_line) {
+      bins single_cross_line = {8'h33};
+      bins first_tail_and_second_head = {8'h76};
     }
     selected_bank_bit_changes_cp: coverpoint {(|code_flips), (|data_flips), $onehot(data_flips)}
       iff (valid_report && data_corrupt != 0 && meta_error == 0 && other_data_changes == 0 &&
@@ -492,6 +694,33 @@ module frontend_icache_ecc_funcov (
       bins after_other_line_refill = {2'b01};
       bins both = {2'b11};
     }
+    one_line_ifu_hold_cp: coverpoint delivered_sram_age
+      iff (valid_report && delivered_read_stall && captured_lines == 4'b0001 &&
+        predicted_meta == 0 && delivered_refill == 0 &&
+        only_data_codes_changed && $onehot(code_flips)) {
+      bins one_cycle = {1};
+      bins four_cycles = {4};
+    }
+    cross_line_delayed_refill_cp: coverpoint delivered_delayed_refill
+      iff (valid_report && captured_lines == 4'b0011 && predicted_meta == 0 &&
+        only_data_codes_changed && $onehot(code_flips) &&
+        {predicted_data[1:0],delivered_refill[1:0]} inside {4'b0110,4'b1001}) {
+      bins head_fault_tail_refills_after_four = {1};
+      bins tail_fault_head_refills_after_eight = {2};
+    }
+    held_code_bank_class_cp: coverpoint edge_data_fault
+      iff (valid_report && delivered_read_stall && captured_lines == 4'b0001 &&
+        predicted_meta == 0 && delivered_refill == 0 && delivered_sram_age inside {1, 4} &&
+        only_data_codes_changed && $onehot(code_flips)) {
+      bins middle_bank = {0};
+      bins boundary_bank = {1};
+    }
+    shared_code_bank_users_cp: coverpoint shared_bank_use
+      iff (valid_report && predicted_meta == 0 && only_data_codes_changed) {
+      bins first_only = {2'b01};
+      bins second_only = {2'b10};
+      bins both_blocks = {2'b11};
+    }
     shared_data_code_cp: coverpoint shared_error_line
       iff (valid_report && meta_error == 0 && only_data_codes_changed) {
       bins both_blocks_report_same_line = {1};
@@ -505,8 +734,54 @@ module frontend_icache_ecc_funcov (
     }
   endgroup
 
+  covergroup icache_ecc_data_bit_cg with function sample(
+    int bank, bit first_bit, bit last_bit, bit rising);
+    option.per_instance = 1;
+    bank_cp: coverpoint bank {
+      bins first = {0};
+      bins middle = {[1:6]};
+      bins last = {7};
+    }
+    bit_cp: coverpoint {last_bit, first_bit} {
+      bins first = {2'b01};
+      bins middle = {2'b00};
+      bins last = {2'b10};
+    }
+    direction_cp: coverpoint rising {
+      bins zero_to_one = {1};
+      bins one_to_zero = {0};
+    }
+  endgroup
+  icache_ecc_data_bit_cg data_bit_flip = new;
+  always @(posedge clock) begin
+    if (single_data_bit_per_block) begin
+      for (int block = 0; block < 2; block++) begin
+        for (int bank = 0; bank < 8; bank++) begin
+          if (data_flips[block][bank]) begin
+            // The gated representatives are single-line per participating block.
+            automatic logic [63:0] changed = sram_data[block][bank] ^
+              reference_data[2 * block][64 * bank +: 64];
+            data_bit_flip.sample(bank, changed[0], changed[63], |(sram_data[block][bank] & changed));
+          end
+        end
+      end
+    end
+  end
+
   covergroup icache_ecc_error_isolation_cg @(posedge clock);
     option.per_instance = 1;
+    same_line_meta_data_cp: coverpoint meta_case
+      iff (valid_report && same_line_representative && captured_multi == 0) {
+      bins first_block_only = {8'h11};
+      bins second_block_only = {8'h54};
+      bins both_blocks = {8'h55};
+    }
+    same_line_multi_data_cp: coverpoint meta_case
+      iff (valid_report && same_line_representative && predicted_meta == captured_multi) {
+      bins first_block_only = {8'h11};
+      bins second_block_only = {8'h54};
+      bins both_blocks = {8'h55};
+    }
     shared_line_distinct_bank_use_cp: coverpoint (data_corrupt[3:2] == meta_error[3:2])
       iff (valid_report && shared_error_line && only_data_codes_changed &&
         meta_error[1:0] != 0 && meta_error[3:2] != 0 &&
@@ -529,6 +804,17 @@ module frontend_icache_ecc_funcov (
       bins data_single_bit = {5'b00011};
       bins meta_and_data_faults[] = {5'b10101, 5'b10011, 5'b10111};
     }
+    invalidated_data_bank_count_cp: coverpoint {
+      2'($countones(delivered_residual_code)),
+      2'($countones(delivered_residual_data))}
+      iff (verified_residue && !delivered_residual[4] && !delivered_residual[3] &&
+        delivered_residual[0] && $countones(delivered_residual_code) <= 2 &&
+        $countones(delivered_residual_data) <= 2) {
+      bins one_code_bank = {4'b0100};
+      bins two_code_banks = {4'b1000};
+      bins one_data_bank = {4'b0001};
+      bins two_data_banks = {4'b0010};
+    }
     mixed_priority_cp: coverpoint {priority_data_source, effective_lines[2],
                                      both_on_same_line, |multihit}
       iff (valid_report && meta_error != 0 && only_data_codes_changed) {
@@ -544,6 +830,17 @@ module frontend_icache_ecc_funcov (
       bins meta_parity = {3'b100};
       bins multiple_way = {3'b110};
       bins data_code = {3'b001};
+    }
+    ecc_enable_control_cp: coverpoint {enabled, (|captured_multi), (|predicted_data)}
+      iff ((enabled ? valid_report : no_report) && $onehot(expected_fault) &&
+        (predicted_data == 0 ? clean_readback && predicted_meta != 0 && !delivered_coexist :
+          only_data_codes_changed && $onehot(code_flips) && predicted_meta == 0)) {
+      bins disabled_meta_code = {3'b000};
+      bins disabled_multi_way = {3'b010};
+      bins disabled_data_code = {3'b001};
+      bins enabled_meta_code = {3'b100};
+      bins enabled_multi_way = {3'b110};
+      bins enabled_data_code = {3'b101};
     }
     simultaneous_errors_cp: coverpoint both_on_same_line
       iff (valid_report && meta_error != 0 && data_corrupt != 0) {

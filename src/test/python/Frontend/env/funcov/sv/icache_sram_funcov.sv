@@ -452,7 +452,7 @@ module frontend_icache_sram_funcov #(
   typedef struct packed {
     logic [4:0] shape;
     logic [2:0] slots;
-    logic two_candidates, conflict, dual, same_bank;
+    logic two_candidates, conflict, dual, same_bank, adjacent;
     logic [56:0] owner0, owner1;
     logic [1:0][7:0] banks;
     logic [1:0][7:0][63:0] words;
@@ -469,6 +469,8 @@ module frontend_icache_sram_funcov #(
     candidate.conflict = candidate_conflict;
     candidate.dual = data_dual;
     candidate.same_bank = data_sets[0][0] == data_sets[2][0];
+    candidate.adjacent = candidate_sets[0] + 8'd1 == candidate_sets[2] ||
+      candidate_sets[2] + 8'd1 == candidate_sets[0];
     candidate.owner0 = data_request_id;
     candidate.owner1 = second_request_id;
     for (int i = 0; i < 4; i++) begin
@@ -679,6 +681,11 @@ module frontend_icache_sram_funcov #(
       bins second_overlap = {5'b01001};
       bins interleave = {5'b10001};
     }
+    same_line_meta_width_cp: coverpoint saved_double
+      iff (completed_meta && saved_layout == 4'b0001) {
+      bins both_single_line = {0};
+      bins includes_cross_line = {1};
+    }
     query_cp: coverpoint {saved_double,saved_odd}
       iff (completed_meta) {
       bins single_even = {2'b00};
@@ -708,6 +715,12 @@ module frontend_icache_sram_funcov #(
       iff (completed_data && inflight.slots == 4 && inflight.shape == 0) {
       bins interleaved = {0};
       bins same_meta_bank = {1};
+    }
+    interleave_distance_cp: coverpoint inflight.adjacent
+      iff (completed_data && inflight.slots == 4 && inflight.shape == 0 &&
+        !inflight.same_bank && inflight.owner0[49:11] == inflight.owner1[49:11]) {
+      bins same_page_nonadjacent = {0};
+      bins same_page_adjacent = {1};
     }
     bank_result_cp: coverpoint {inflight.conflict,inflight.dual}
       iff (completed_data && inflight.two_candidates) {

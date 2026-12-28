@@ -13,6 +13,7 @@ module frontend_icache_waylookup_funcov #(
   input logic read_valid, read_ready, read_two, second_visible,
   input logic refill, refill_corrupt,
   input logic ftq_valid, ftq_pair, second_ftq_crosses, data_read_ready,
+  input logic main_data_conflict, main_attribute_block, main_bpu_cancels, write_backend_fault,
   input logic mainpipe_stalled, prefetch_waits_to_write, mixed_write,
   input logic prefetch_pair_has_itlb_fault,
   input logic [1:0][56:0] enqueue_id, dequeue_id,
@@ -73,14 +74,18 @@ module frontend_icache_waylookup_funcov #(
   logic update_expected_at_first, update_expected_at_second, refill_matches_head;
   logic [1:0] refill_consumer_width;
   logic refill_with_enqueue, refill_with_redirect, refill_with_bpu, refill_bpu_matches;
+  logic refill_hits_tail, refill_hits_retained, refill_main_cancelled;
   logic [CAPACITY-1:0] checked_indices;
   logic correct_metadata;
   wire [PTR_WIDTH-2:0] head_index = read_ptr[PTR_WIDTH-2:0];
   wire [PTR_WIDTH-2:0] second_index = head_index + 1'b1;
   wire [PTR_WIDTH-2:0] tail_index = write_ptr[PTR_WIDTH-2:0];
+  wire [PTR_WIDTH-2:0] last_live_index = tail_index - 1'b1;
   wire [PTR_WIDTH-2:0] next_tail_index = tail_index + 1'b1;
   logic [CAPACITY-1:0] original_present, opened_dual, paired_second, started_empty, mixed_owner;
   logic [CAPACITY-1:0] first_after_reset, originally_exceptional;
+  logic [CAPACITY-1:0] original_backend_fault;
+  logic [1:0] original_fault_position [CAPACITY];
   logic [56:0] original_identity [CAPACITY];
   logic [128:0] original_payload [CAPACITY];
   logic [58:0] original_exception [CAPACITY];
@@ -89,13 +94,45 @@ module frontend_icache_waylookup_funcov #(
   logic reset_exception_present, reset_exception_unread;
   logic reset_observed;
   logic corrupt_at_second, corrupt_at_later;
-  logic saved_refill_corrupt;
+  logic saved_refill_corrupt, saved_refill_matches, saved_refill_matches_resident;
+  logic [PTR_WIDTH-1:0] prior_write_ptr;
+  logic bpu_prior_multiple, bpu_exception_at_tail;
+  logic redirect_old_exception_at_head, redirect_old_exception_empty;
+  logic [2:0] redirect_old_exception_kind;
   wire queue_context = !reset && !redirect_flush && !bpu_flush && !refill;
   wire [1:0] original_read_matches;
   wire head_consumed = queue_context && dequeued != 0 && original_read_matches[0];
   wire pair_consumed = head_consumed && dequeued == 2 && original_read_matches[1];
+  wire [3:0][7:0] paired_sets = {dequeue_payload[1][44:37], dequeue_payload[1][92:85],
+    dequeue_payload[0][44:37], dequeue_payload[0][92:85]};
+  wire [3:0] paired_hits = {(|dequeue_payload[1][36:33]), (|dequeue_payload[1][81:78]),
+    (|dequeue_payload[0][36:33]), (|dequeue_payload[0][81:78])};
+  logic [2:0] paired_layout;
+  logic [1:0] distinct_line_hits;
+  always_comb begin
+    paired_layout = 0;
+    distinct_line_hits = '0;
+    if (paired_sets[0] == paired_sets[2]) begin
+      paired_layout = 3'd1 + 3'(dequeue_crosses);
+      distinct_line_hits = {dequeue_crosses[0] ? paired_hits[1] :
+        dequeue_crosses[1] && paired_hits[3], paired_hits[0]};
+    end else if (dequeue_crosses == 2'b01 && paired_sets[1] == paired_sets[2]) begin
+      paired_layout = 5;
+      distinct_line_hits = paired_hits[1:0];
+    end else if (dequeue_crosses == 2'b10 && paired_sets[0] == paired_sets[3]) begin
+      paired_layout = 6;
+      distinct_line_hits = {paired_hits[0], paired_hits[2]};
+    end else if (dequeue_crosses == 0 && paired_sets[0][0] != paired_sets[2][0]) begin
+      paired_layout = 7;
+      distinct_line_hits = {paired_hits[2], paired_hits[0]};
+    end
+  end
   logic split_first, split_had_exception;
   logic [PTR_WIDTH-1:0] split_second_ptr;
+  logic [1:0] split_reason;
+  logic [PTR_WIDTH-1:0] split_wait_ptr;
+  wire normal_split = head_consumed && !read_two && second_visible && !exception_valid &&
+    original_present[second_index];
   wire [PTR_WIDTH-2:0] live_second = second_index;
   wire pending_clean_write = prefetch_waits_to_write && !write_valid && refill &&
     occupancy <= PTR_WIDTH'(CAPACITY-2) && !exception_valid;
@@ -200,6 +237,7 @@ module frontend_icache_waylookup_funcov #(
       original_present <= '0;
       fresh_reset <= reset;
       split_first <= 1'b0;
+      split_reason <= '0;
       waited_on_ifu <= 1'b0;
       waited_on_ftq <= 1'b0;
     end else begin
@@ -215,6 +253,9 @@ module frontend_icache_waylookup_funcov #(
         original_payload[tail_index] <= enqueue_payload[0];
         original_exception[tail_index] <= write_fault;
         originally_exceptional[tail_index] <= write_exception;
+        original_backend_fault[tail_index] <= write_backend_fault;
+        original_fault_position[tail_index] <= occupancy == PTR_WIDTH'(dequeued) ? 2'd0 :
+          occupancy == PTR_WIDTH'(dequeued) + 1'b1 ? 2'd1 : 2'd2;
         opened_dual[tail_index] <= write_two;
         paired_second[tail_index] <= 1'b0;
         started_empty[tail_index] <= occupancy == 0 && !dequeue;
@@ -249,6 +290,14 @@ module frontend_icache_waylookup_funcov #(
         split_second_ptr <= read_ptr + 1'b1;
       end else if (dequeue || refill) begin
         split_first <= 1'b0;
+      end
+      if (normal_split) begin
+        split_wait_ptr <= read_ptr + 1'b1;
+        split_reason <= !ftq_pair ? 2'd1 :
+          (main_data_conflict && !main_attribute_block) ? 2'd2 :
+          (!main_data_conflict && main_attribute_block) ? 2'd3 : 2'd0;
+      end else if (dequeue || refill) begin
+        split_reason <= '0;
       end
     end
   end
@@ -328,6 +377,7 @@ module frontend_icache_waylookup_funcov #(
     end else begin
       prior_enqueue <= enqueued;
       prior_dequeue <= dequeued;
+      prior_write_ptr <= write_ptr;
       prior_exception_write <= enqueue && write_exception;
       check_movement <= !redirect_flush && !bpu_flush && (enqueue || dequeue);
       check_redirect <= redirect_flush && (occupancy != 0 || exception_valid);
@@ -342,6 +392,8 @@ module frontend_icache_waylookup_funcov #(
       bpu_prior_empty <= occupancy == 0;
       bpu_prior_exception <= exception_valid;
       bpu_prior_pending <= exception_pending;
+      bpu_prior_multiple <= occupancy > 1;
+      bpu_exception_at_tail <= exception_ptr == write_ptr - 1'b1;
       bpu_expected_exception <= !redirect_flush && exception_valid &&
         !(tail_in_range && exception_ptr == write_ptr - 1'b1);
 
@@ -362,6 +414,9 @@ module frontend_icache_waylookup_funcov #(
       refill_with_redirect <= redirect_flush;
       refill_with_bpu <= !redirect_flush && bpu_s3;
       refill_bpu_matches <= !redirect_flush && tail_in_range;
+      refill_hits_tail <= active_update[last_live_index];
+      refill_hits_retained <= |(active_update & ~(CAPACITY'(1) << last_live_index));
+      refill_main_cancelled <= main_bpu_cancels;
       checked_indices <= live_mask;
       expected_tags <= tags;
       expected_mmio <= entry_mmio;
@@ -457,6 +512,12 @@ module frontend_icache_waylookup_funcov #(
     end
     return result;
   endfunction
+  function automatic logic refill_matches_write(input logic [128:0] payload);
+    return (refill_set == payload[92:85] &&
+      (refill_tag == payload[128:93] || refill_way == payload[81:78])) ||
+      (refill_set == payload[44:37] &&
+      (refill_tag == payload[128:93] || refill_way == payload[36:33]));
+  endfunction
   wire same_write = held_ids[0] == enqueue_id[0] && refill_payload(held_payload[0]) == enqueue_payload[0] &&
     was_dual == write_two && (!was_dual || (held_ids[1] == enqueue_id[1] &&
     refill_payload(held_payload[1]) == enqueue_payload[1])) &&
@@ -496,6 +557,9 @@ module frontend_icache_waylookup_funcov #(
           capacity_case <= !refill;
           refill_case <= refill;
           saved_refill_corrupt <= refill_corrupt;
+          saved_refill_matches <= refill_matches_write(enqueue_payload[0]) ||
+            (write_two && refill_matches_write(enqueue_payload[1]));
+          saved_refill_matches_resident <= |active_update;
           was_dual <= write_two;
           held_ids <= enqueue_id;
           held_payload <= enqueue_payload;
@@ -515,8 +579,12 @@ module frontend_icache_waylookup_funcov #(
         checking_write <= enqueue;
       end
       if (redirect_flush) begin
-        redirect_recover <= !enqueue && !dequeue && exception_valid;
+        redirect_recover <= !enqueue && !dequeue && !read_valid && exception_valid &&
+          !refill && !bpu_s2 && !bpu_s3 && !fencei && !write_ready;
         old_pending <= exception_pending;
+        redirect_old_exception_at_head <= exception_ptr == read_ptr;
+        redirect_old_exception_empty <= occupancy == 0;
+        redirect_old_exception_kind <= exception_context[58:56];
         fault_recover <= fault_wait && !enqueue && !dequeue && exception_valid && !write_ready &&
           prior_context == exception_context && prior_fault_ptr == exception_ptr;
         fault_wait <= 0;
@@ -555,10 +623,18 @@ module frontend_icache_waylookup_funcov #(
 
   logic [CAPACITY-1:0] tracked;
   logic [CAPACITY-1:0][2:0] position_kind;
+  logic [CAPACITY-1:0] updated_first, updated_multiple, updated_tail;
   logic [CAPACITY-1:0][56:0] tracked_id;
   logic [CAPACITY-1:0][PTR_WIDTH-1:0] tracked_ptr;
   logic [CAPACITY-1:0][128:0] updated_payload;
+  typedef enum logic [2:0] {CLEAN_OTHER_SET, CLEAN_WRONG_TAG_WAY, CORRUPT_OTHER_SET,
+    CORRUPT_WRONG_TAG_WAY, CORRUPT_MATCH_COLD, CORRUPT_MATCH_HOT, CORRUPT_MATCH_WAY} retention_kind_t;
+  retention_kind_t retention_kind [CAPACITY];
+  logic [CAPACITY-1:0] retained;
+  logic [CAPACITY-1:0][1:0] retention_position;
+  logic [CAPACITY-1:0][PTR_WIDTH-1:0] retention_pointer;
   wire [1:0] consumed_update;
+  wire [1:0] consumed_retained;
   for (genvar b = 0; b < 2; b++) begin : g_delivery
     wire [PTR_WIDTH-2:0] idx = head_index + (PTR_WIDTH-1)'(b);
     assign consumed_update[b] = !reset && dequeue && (b == 0 || read_two) &&
@@ -566,6 +642,9 @@ module frontend_icache_waylookup_funcov #(
       dequeue_id[b] == tracked_id[idx] && dequeue_payload[b][128:45] == updated_payload[idx][128:45] &&
       (!dequeue_crosses[b] || dequeue_payload[b][44:0] == updated_payload[idx][44:0]) &&
       !redirect_flush && !bpu_flush && !updating[idx] && correct_metadata;
+    assign consumed_retained[b] = head_consumed && (b == 0 || pair_consumed) &&
+      retained[idx] && read_ptr + PTR_WIDTH'(b) == retention_pointer[idx] &&
+      !exception_valid && correct_metadata && correct_movement;
   end
   always_ff @(posedge clock) begin
     for (int i = 0; i < CAPACITY; i++) begin
@@ -592,7 +671,75 @@ module frontend_icache_waylookup_funcov #(
         updated_payload[i] <= payload;
         position_kind[i] <= {!match_tag, i == int'(head_index) ? 2'd0 :
           i == int'(second_index) ? 2'd1 : 2'd2};
+        updated_first[i] <= first;
+        updated_multiple[i] <= !$onehot(active_update);
+        updated_tail[i] <= i == int'(last_live_index) && occupancy > 2;
       end else if (!correct_metadata || !correct_movement) tracked[i] <= 0;
+    end
+  end
+
+  always_ff @(posedge clock) begin
+    for (int i = 0; i < CAPACITY; i++) begin
+      if (reset || redirect_flush || bpu_flush || fencei || exception_valid ||
+          !live_mask[i] || (dequeue && (i == int'(head_index) ||
+          (read_two && i == int'(second_index))))) begin
+        retained[i] <= 1'b0;
+      end else if (refill) begin
+        automatic logic set0 = refill_set == entry_set0[i];
+        automatic logic set1 = refill_set == entry_set1[i];
+        automatic logic same_set = set0 || set1;
+        automatic logic same_tag = refill_tag == tags[i];
+        automatic logic hit = (set0 && entry_way0[i] != 0) || (set1 && entry_way1[i] != 0);
+        retained[i] <= original_present[i] && read_gate_ok &&
+          (refill_corrupt || !active_update[i]);
+        retention_pointer[i] <= read_ptr + PTR_WIDTH'((i - int'(head_index) + CAPACITY) % CAPACITY);
+        retention_position[i] <= i == int'(head_index) ? 2'd0 :
+          i == int'(second_index) ? 2'd1 : 2'd2;
+        if (refill_corrupt)
+          retention_kind[i] <= !same_set ? CORRUPT_OTHER_SET :
+            same_tag ? (hit ? CORRUPT_MATCH_HOT : CORRUPT_MATCH_COLD) :
+            active_update[i] ? CORRUPT_MATCH_WAY : CORRUPT_WRONG_TAG_WAY;
+        else
+          retention_kind[i] <= same_set ? CLEAN_WRONG_TAG_WAY : CLEAN_OTHER_SET;
+      end else if (!correct_metadata || !correct_movement) begin
+        retained[i] <= 1'b0;
+      end
+    end
+  end
+
+  covergroup icache_waylookup_refill_retention_cg
+    with function sample(retention_kind_t kind, logic [1:0] position);
+    option.per_instance = 1;
+    intact_record_cp: coverpoint {kind,position} {
+      bins clean_other_set[] = {[0:2]};
+      bins clean_wrong_tag_and_way[] = {[4:6]};
+      bins corrupt_other_set[] = {[8:10]};
+      bins corrupt_wrong_tag_and_way[] = {[12:14]};
+      bins corrupt_matching_miss[] = {[16:18]};
+      bins corrupt_matching_hit[] = {[20:22]};
+      bins corrupt_matching_victim_way[] = {[24:26]};
+    }
+  endgroup
+  icache_waylookup_refill_retention_cg refill_retention = new;
+  always @(posedge clock) begin
+    if (consumed_retained[0])
+      refill_retention.sample(retention_kind[head_index], retention_position[head_index]);
+    if (consumed_retained[1])
+      refill_retention.sample(retention_kind[second_index], retention_position[second_index]);
+  end
+
+  logic [1:0] read_wraps, write_wraps;
+  wire checked_read_wrap = head_consumed && (&head_index) && (!read_two || pair_consumed);
+  wire checked_write_wrap = queue_context && check_movement && correct_movement &&
+    prior_enqueue != 0 && (&prior_write_ptr[PTR_WIDTH-2:0]);
+  always_ff @(posedge clock) begin
+    if (reset || redirect_flush || bpu_flush || fencei || refill || exception_valid ||
+        !correct_movement) begin
+      read_wraps <= '0;
+      write_wraps <= '0;
+    end else begin
+      if (checked_read_wrap && read_wraps != 3) read_wraps <= read_wraps + 1'b1;
+      if (checked_write_wrap && write_wraps != 3) write_wraps <= write_wraps + 1'b1;
     end
   end
 
@@ -607,11 +754,60 @@ module frontend_icache_waylookup_funcov #(
       wildcard bins exceptional_single = {4'b010?};
       wildcard bins shared_exception_head = {4'b110?};
     }
+    single_record_contents_cp: coverpoint {
+      dequeue_crosses[0], dequeue_payload[0][92], dequeue_payload[0][91:90],
+      dequeue_crosses[0] && paired_hits[1], paired_hits[0]}
+      iff (head_consumed && !read_two && !opened_dual[head_index] &&
+        started_empty[head_index] && occupancy == 1 && !exception_valid) {
+      bins single_line[] = {6'd0, 6'd1, 6'd4, 6'd5, 6'd8, 6'd9,
+        6'd16, 6'd17, 6'd20, 6'd21, 6'd24, 6'd25};
+      bins cross_line[] = {[6'd32:6'd43], [6'd48:6'd59]};
+    }
+    paired_record_contents_cp: coverpoint {paired_layout, distinct_line_hits}
+      iff (pair_consumed && occupancy == 2 && !exception_valid && started_empty[head_index] &&
+        opened_dual[head_index] && paired_second[second_index] &&
+        dequeue_id[0][49:11] == dequeue_id[1][49:11] &&
+        dequeue_payload[0][128:93] == dequeue_payload[1][128:93]) {
+      bins same_line_single[] = {[4:5]};
+      bins same_line_cross_single[] = {[8:11]};
+      bins same_line_single_cross[] = {[12:15]};
+      bins same_line_both_cross[] = {[16:19]};
+      bins first_tail_shared[] = {[20:23]};
+      bins second_tail_shared[] = {[24:27]};
+      bins interleave[] = {[28:31]};
+    }
+    consumed_fault_position_cp: coverpoint original_fault_position[head_index]
+      iff (head_consumed && !read_two && originally_exceptional[head_index] &&
+        exception_pending && exception_ptr == read_ptr && !write_ready) {
+      bins first_candidate = {0};
+      bins second_candidate = {1};
+      bins later_entry = {2};
+    }
     split_original_pair_cp: coverpoint split_had_exception iff (
       head_consumed && split_first && read_ptr == split_second_ptr && !read_two &&
       !originally_exceptional[head_index]) {
       bins normal_second_preserved = {0};
       bins exception_not_copied_to_second = {1};
+    }
+    split_reason_cp: coverpoint split_reason
+      iff (head_consumed && split_reason != 0 && read_ptr == split_wait_ptr &&
+        (!read_two || pair_consumed) && correct_movement && !exception_valid) {
+      bins only_first_ftq_request = {1};
+      bins data_bank_conflict = {2};
+      bins uncacheable_attribute = {3};
+    }
+    single_fault_source_cp: coverpoint {original_backend_fault[head_index],
+      read_fault[0][58:56], read_fault[0][0]}
+      iff (head_consumed && !read_two && !opened_dual[head_index] &&
+        originally_exceptional[head_index] && started_empty[head_index] &&
+        exception_pending && exception_ptr == read_ptr && !write_ready) {
+      wildcard bins itlb_pf = {5'b0001?};
+      bins itlb_target_gpf = {5'b00100};
+      bins itlb_walk_gpf = {5'b00101};
+      wildcard bins itlb_af = {5'b0011?};
+      wildcard bins backend_pf = {5'b1001?};
+      wildcard bins backend_gpf = {5'b1010?};
+      wildcard bins backend_af = {5'b1011?};
     }
     mixed_flow_queue_cp: coverpoint mixed_owner[head_index] iff (head_consumed && !read_two) {
       bins only_ftq_owner_consumed = {1};
@@ -632,6 +828,22 @@ module frontend_icache_waylookup_funcov #(
       bins corrupt_single = {2'b10};
       bins corrupt_dual = {2'b11};
     }
+    refill_write_relation_cp: coverpoint {saved_refill_corrupt, saved_refill_matches, was_dual}
+      iff (committed && refill_case && !held_exception) {
+      bins clean_unrelated_single = {3'b000};
+      bins clean_unrelated_dual = {3'b001};
+      bins clean_matching_single = {3'b010};
+      bins clean_matching_dual = {3'b011};
+      wildcard bins corrupt_single = {3'b1?0};
+      wildcard bins corrupt_dual = {3'b1?1};
+    }
+    refill_resident_relation_cp: coverpoint {saved_refill_corrupt, saved_refill_matches_resident}
+      iff (committed && refill_case && !held_exception) {
+      bins clean_unrelated = {2'b00};
+      bins clean_matches_resident = {2'b01};
+      bins corrupt_unrelated = {2'b10};
+      bins corrupt_matches_resident = {2'b11};
+    }
     exception_blocks_write_cp: coverpoint was_pending
       iff (fault_recover && enqueue && enqueue_id[0] != blocked_id && !exception_valid && !reset) {
       bins record_not_read = {1};
@@ -649,6 +861,16 @@ module frontend_icache_waylookup_funcov #(
       bins exception_consumed_before_reset = {0};
     }
     wrap_read_cp: coverpoint read_two iff (head_consumed && (&head_index) && (!read_two || pair_consumed)) {
+      bins single = {0};
+      bins dual = {1};
+    }
+    wrap_write_cp: coverpoint prior_enqueue
+      iff (checked_write_wrap) {
+      bins single = {1};
+      bins dual = {2};
+    }
+    reused_slots_read_wrap_cp: coverpoint read_two
+      iff (checked_read_wrap && correct_movement && read_wraps >= 1 && write_wraps >= 2) {
       bins single = {0};
       bins dual = {1};
     }
@@ -688,6 +910,15 @@ module frontend_icache_waylookup_funcov #(
       bins consumed_exception = {4'b0010};
       bins already_empty = {4'b0001};
     }
+    redirect_unread_fault_cp: coverpoint {redirect_old_exception_at_head, redirect_old_exception_kind}
+      iff (recovery_read && redirect_recover && old_pending) {
+      bins queued_behind_normal[] = {[1:3]};
+      bins queue_head[] = {[9:11]};
+    }
+    redirect_consumed_empty_fault_cp: coverpoint redirect_old_exception_empty
+      iff (recovery_read && redirect_recover && !old_pending) {
+      bins empty = {1};
+    }
     redirect_multi_recovery_cp: coverpoint {redirect_old_full, redirect_old_wrap}
       iff (new_path_consumed && redirect_old_multiple) {
       bins multiple_entries = {2'b00};
@@ -722,6 +953,17 @@ module frontend_icache_waylookup_funcov #(
       bins preserved_pending_exception = {5'b00111};
       bins preserved_consumed_exception[] = {5'b00101, 5'b01101};
     }
+    bpu_normal_occupancy_cp: coverpoint {bpu_prior_multiple, prior_relation}
+      iff (state_ok && check_bpu_resolution && !bpu_prior_empty && !bpu_prior_exception) {
+      bins single_entry[] = {[0:4]};
+      bins multiple_entries[] = {[8:12]};
+    }
+    bpu_exception_tail_cp: coverpoint {bpu_prior_pending, prior_relation}
+      iff (state_ok && check_bpu_resolution && bpu_prior_exception && bpu_exception_at_tail &&
+        (bpu_prior_empty != bpu_prior_pending)) {
+      bins consumed_tail[] = {[0:4]};
+      bins unread_tail[] = {[8:12]};
+    }
     redirect_clear_cp: coverpoint occupancy iff (!reset && check_redirect && !exception_valid) {
       bins empty = {0};
     }
@@ -751,6 +993,16 @@ module frontend_icache_waylookup_funcov #(
       bins evicted_second = {5};
       bins evicted_later = {6};
     }
+    later_delivery_position_cp: coverpoint {
+      position_kind[consumed_update[0] ? head_index : second_index][2],
+      updated_tail[consumed_update[0] ? head_index : second_index]}
+      iff ((|consumed_update) &&
+        position_kind[consumed_update[0] ? head_index : second_index][1:0] == 2'd2) {
+      bins fill_before_tail = {2'b00};
+      bins fill_at_tail = {2'b01};
+      bins replace_before_tail = {2'b10};
+      bins replace_at_tail = {2'b11};
+    }
     metadata_after_response_cp: coverpoint (|consumed_update ?
       (position_kind[consumed_update[0] ? head_index : second_index][2] ? 4'b0010 : 4'b0100) :
       {refill_was_corrupt,refill_matched,refill_evicted,refill_matches_head})
@@ -761,6 +1013,26 @@ module frontend_icache_waylookup_funcov #(
       bins unrelated_clean_return = {4'b0000};
       bins corrupt_matching_head = {4'b1001};
       bins corrupt_unrelated_to_head = {4'b1000};
+    }
+    fill_scope_cp: coverpoint {
+      position_kind[consumed_update[0] ? head_index : second_index][1:0],
+      updated_first[consumed_update[0] ? head_index : second_index],
+      updated_multiple[consumed_update[0] ? head_index : second_index]}
+      iff ((|consumed_update) &&
+        !position_kind[consumed_update[0] ? head_index : second_index][2]) {
+      bins queue_head[] = {[0:3]};
+      bins second_candidate[] = {[4:7]};
+      bins later_entry[] = {[8:11]};
+    }
+    replacement_scope_cp: coverpoint {
+      position_kind[consumed_update[0] ? head_index : second_index][1:0],
+      updated_first[consumed_update[0] ? head_index : second_index],
+      updated_multiple[consumed_update[0] ? head_index : second_index]}
+      iff ((|consumed_update) &&
+        position_kind[consumed_update[0] ? head_index : second_index][2]) {
+      bins queue_head[] = {[0:3]};
+      bins second_candidate[] = {[4:7]};
+      bins later_entry[] = {[8:11]};
     }
     update_position_cp: coverpoint {update_expected_at_first, update_expected_at_second,
       refill_late_entry, refill_consumer_width != 0}
@@ -780,6 +1052,21 @@ module frontend_icache_waylookup_funcov #(
       wildcard bins corrupt_with_bpu_miss = {5'b1?010};
       bins clean_during_entry_write = {5'b01000};
       bins corrupt_during_entry_write = {5'b11000};
+    }
+    refill_matches_cancelled_tail_cp: coverpoint {refill_was_corrupt,
+      refill_hits_tail, refill_hits_retained}
+      iff (state_ok && check_refill && refill_with_bpu && refill_bpu_matches) {
+      bins clean_tail = {3'b010};
+      bins clean_retained = {3'b001};
+      bins corrupt_tail = {3'b110};
+      bins corrupt_retained = {3'b101};
+    }
+    refill_without_tail_cancel_cp: coverpoint {refill_was_corrupt, refill_main_cancelled}
+      iff (state_ok && check_refill && refill_with_bpu && !refill_bpu_matches) {
+      bins clean_main_not_cancelled = {2'b00};
+      bins clean_main_cancelled = {2'b01};
+      bins corrupt_main_not_cancelled = {2'b10};
+      bins corrupt_main_cancelled = {2'b11};
     }
     head_update_cp: coverpoint !consumed_update[0]
       iff (consumed_update[0] && position_kind[head_index][1:0] == 0) {
@@ -809,6 +1096,15 @@ module frontend_icache_waylookup_funcov #(
       wildcard bins matching_head = {5'b1????};
       wildcard bins matching_second = {5'b01???};
       wildcard bins matching_later = {5'b001??};
+    }
+    corrupt_later_consume_width_cp: coverpoint {corrupt_at_second, refill_consumer_width}
+      iff (!reset && check_refill && refill_was_corrupt && correct_metadata && correct_movement &&
+        !refill_matches_head && (corrupt_at_second || corrupt_at_later) &&
+        !refill_with_redirect && !refill_with_bpu) {
+      bins second_single = {3'b101};
+      bins second_dual = {3'b110};
+      bins later_single = {3'b001};
+      bins later_dual = {3'b010};
     }
     corrupt_update_cp: coverpoint {read_valid, second_visible}
       iff (!reset && !redirect_flush && refill && refill_corrupt &&

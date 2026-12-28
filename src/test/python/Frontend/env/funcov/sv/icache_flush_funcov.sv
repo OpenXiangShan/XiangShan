@@ -19,6 +19,7 @@ module frontend_icache_flush_funcov (
   input logic prefetch_waits_itlb, prefetch_visits_meta, prefetch_enqueue, prefetch_s2_entry,
   input logic prefetch_s2_valid, prefetch_software_s2, prefetch_unsent_miss, prefetch_miss_accepted,
   input logic main_unsent_miss, main_miss_accepted, main_ready_to_deliver, main_delivers,
+  input logic main_target_fresh, prefetch_target_fresh, main_miss_valid,
   input logic [5:0] queue_count,
   input logic queue_exception, queue_enqueue, queue_dequeue,
   input logic [5:0] queue_read_ptr, queue_write_ptr, queue_exception_ptr,
@@ -104,6 +105,8 @@ module frontend_icache_flush_funcov (
       check_s2_exception_retention <= 1'b0;
     end else begin
       if (isolated_s3) begin
+        kept_main_s3 <= 1'b0;
+        kept_prefetch_s3 <= 1'b0;
         if (main_pending && main_phase != NO_STAGE) begin
           observed_main_owner <= main_s1_owner;
           observed_main_phase <= main_phase;
@@ -144,6 +147,7 @@ module frontend_icache_flush_funcov (
   wire main_drop = main_relation inside {0,1,3};
   wire pf_drop = pf_relation inside {0,1,3};
   logic [2:0] previous_main_relation, previous_pf_relation, main_s3_relation, pf_s3_relation;
+  logic [2:0] kept_main_relation, kept_pf_relation;
   logic [56:0] previous_main, previous_pf, old_main, old_pf, s2_owner;
   logic [1:0] main_entry, pf_entry, old_entry;
   logic entry_is_s2, main_entry_valid, pf_entry_valid, sw_denied;
@@ -177,6 +181,7 @@ module frontend_icache_flush_funcov (
   wire queue_restored = !reset && !redirect && queue_dequeue && new_head_ok &&
     !queue_exception && queue_read_ptr == 0 && !queue_tail_drop;
   logic queue_waiting, fault_waiting;
+  logic fence_same_cycle_as_queue_flush;
   logic [5:0] old_count;
   main_state_t old_main_phase;
   prefetch_state_t old_pf_phase;
@@ -213,6 +218,8 @@ module frontend_icache_flush_funcov (
       if (isolated_s3) begin
         main_s3_relation <= distance_class(main_s1_owner[56:50],boundary);
         pf_s3_relation <= distance_class(prefetch_s1_owner[56:50],boundary);
+        kept_main_relation <= distance_class(main_s1_owner[56:50],boundary);
+        kept_pf_relation <= distance_class(prefetch_s1_owner[56:50],boundary);
       end
       check_s2_queue <= bpu_s2 && !bpu_s3 && !redirect && !fencei && queue_exception &&
         !queue_enqueue && !queue_dequeue && !queue_ready && !queue_tail_drop;
@@ -230,17 +237,22 @@ module frontend_icache_flush_funcov (
           prefetch_pending ? prefetch_s1_owner : pf_candidate;
         watch_main <= {3'b000,isolated_redirect && main_input && !main_accept && !main_pending &&
           !data_issued && !queue_dequeue} |
-          {1'b0,isolated_redirect && main_pending && main_unsent_miss && !main_miss_accepted,
+          {1'b0,isolated_redirect && main_pending && main_unsent_miss && main_target_fresh &&
+           !main_miss_valid && !main_miss_accepted && !allocation,
            isolated_redirect && main_pending && main_ready_to_deliver && !main_delivers,1'b0};
         watch_pf <= {isolated_redirect && prefetch_s2_valid && prefetch_unsent_miss &&
-          !prefetch_miss_accepted,isolated_redirect && prefetch_pending && prefetch_software_s1 &&
+          prefetch_target_fresh && !prefetch_miss_accepted && !allocation,
+          isolated_redirect && prefetch_pending && prefetch_software_s1 &&
           !prefetch_enqueue && !prefetch_s2_entry && prefetch_visits_meta,
           isolated_redirect && prefetch_pending && prefetch_software_s1 && !prefetch_enqueue &&
           !prefetch_s2_entry && prefetch_waits_itlb,
           isolated_redirect && prefetch_input && !prefetch_accept && !prefetch_pending && !prefetch_enqueue};
         saved_software <= prefetch_software_s2;
-        queue_waiting <= !queue_enqueue && !queue_dequeue && (fence_in_sequence || fencei) && queue_count != 0 && !queue_exception;
-        fault_waiting <= !queue_enqueue && !queue_dequeue && (fence_in_sequence || fencei) && queue_exception;
+        queue_waiting <= !queue_enqueue && !queue_dequeue && !bpu_s2 && !bpu_s3 &&
+          (fence_in_sequence || fencei) && queue_count != 0 && !queue_exception;
+        fault_waiting <= !queue_enqueue && !queue_dequeue && !bpu_s2 && !bpu_s3 &&
+          (fence_in_sequence || fencei) && queue_exception;
+        fence_same_cycle_as_queue_flush <= fencei && !fence_in_sequence;
         old_count <= queue_count;
       end else begin
         if (main_recovered && watch_main[0]) first_main_recovery <= 1;
@@ -280,9 +292,35 @@ module frontend_icache_flush_funcov (
       bins s3_relations[] = {[0:4]};
     }
     main_pending_range_cp: coverpoint {main_s3_relation,old_main_phase}
-      iff (main_recovered && watch_main[3]);
+      iff (main_recovered && watch_main[3]) {
+      bins equal_pointer[] = {[1:3]};
+      bins younger[] = {[5:7]};
+      bins wrap_in_range[] = {[13:15]};
+    }
     prefetch_pending_range_cp: coverpoint {pf_s3_relation,old_pf_phase}
-      iff (pf_recovered && watch_pf[2] && !watch_pf[3] && sw_cancel_reason == 0);
+      iff (pf_recovered && watch_pf[2] && !watch_pf[3] && sw_cancel_reason == 0) {
+      bins equal_pointer[] = {[1:3]};
+      bins younger[] = {[5:7]};
+      bins wrap_in_range[] = {[13:15]};
+    }
+    main_survival_range_cp: coverpoint {
+      (isolated_s3 ? distance_class(main_s1_owner[56:50], bpu_s3_ftq) : kept_main_relation),
+      (isolated_s3 ? main_phase : observed_main_phase)}
+      iff (!reset && !redirect && !fencei && main_delivery_fire && !main_flush &&
+        (isolated_s3 ? !in_s3_window(main_s1_owner) :
+          kept_main_s3 && main_s1_owner == observed_main_owner)) {
+      bins older[] = {[9:11]};
+      bins wrap_outside[] = {[17:19]};
+    }
+    prefetch_survival_range_cp: coverpoint {
+      (isolated_s3 ? distance_class(prefetch_s1_owner[56:50], bpu_s3_ftq) : kept_pf_relation),
+      (isolated_s3 ? prefetch_phase : observed_prefetch_phase)}
+      iff (!reset && !redirect && !fencei && prefetch_s2_entry && !prefetch_flush &&
+        (isolated_s3 ? !prefetch_software_s1 && !in_s3_window(prefetch_s1_owner) :
+          kept_prefetch_s3 && prefetch_s1_owner == observed_prefetch_owner)) {
+      bins older[] = {[9:11]};
+      bins wrap_outside[] = {[17:19]};
+    }
     s2_main_cp: coverpoint main_entry
       iff (main_entry_ok && entry_is_s2) {
       bins preserved_and_accepted = {2'b01};
@@ -397,6 +435,16 @@ module frontend_icache_flush_funcov (
     associated_exception_flush_cp: coverpoint queue_restored
       iff (fault_waiting && queue_restored) {
       bins exception_context_removed = {1};
+    }
+    fence_queue_order_cp: coverpoint fence_same_cycle_as_queue_flush
+      iff (queue_restored && queue_waiting) {
+      bins earlier_invalidation = {0};
+      bins same_cycle = {1};
+    }
+    fence_exception_order_cp: coverpoint fence_same_cycle_as_queue_flush
+      iff (queue_restored && fault_waiting) {
+      bins earlier_invalidation = {0};
+      bins same_cycle = {1};
     }
     fence_preserves_exception_until_redirect_cp: coverpoint queue_exception
       iff (!reset && fence_only_exception && !redirect) {

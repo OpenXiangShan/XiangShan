@@ -259,7 +259,7 @@ module frontend_icache_mainpipe_funcov (
   logic [56:0] deferred_identity;
   main_layout_t deferred_layout;
   logic [3:0] deferred_conflicts, deferred_hits;
-  logic deferred_head_ways_equal;
+  logic deferred_head_ways_equal, deferred_other_ways_ok;
   wire matched_replacement_and_consume = sram_result ? touches_match : replacement_checked;
   wire first_degraded_delivery = conflict_degrade && checked_delivery && degraded &&
     matched_replacement_and_consume;
@@ -268,6 +268,30 @@ module frontend_icache_mainpipe_funcov (
   wire [1:0] selected_range_shape = {candidate_banks[0][7] && candidate_banks[2][7],
                                      candidate_banks[0][0] && candidate_banks[2][0]};
   logic [2:0] deferred_bank_shape;
+
+  logic other_conflict_ways_ok;
+  always_comb begin
+    other_conflict_ways_ok = 1'b1;
+    if ($onehot(conflict_pairs) && candidate_layout inside {
+        BOTH_CROSS_FIRST_TAIL_SHARED, BOTH_CROSS_SECOND_TAIL_SHARED,
+        SEPARATE_SINGLE_CROSS, SEPARATE_CROSS_SINGLE, SEPARATE_CROSS_CROSS}) begin
+      for (int a = 0; a < 2; a++) begin
+        for (int b = 0; b < 2; b++) begin
+          if (conflict_pairs[2*a+b]) begin
+            if (candidate_layout == SEPARATE_CROSS_CROSS) begin
+              other_conflict_ways_ok &= $onehot(ways[1-a]) && $onehot(ways[3-b]) &&
+                ways[1-a] != ways[3-b];
+            end else begin
+              for (int line = 0; line < 4; line++) begin
+                if (candidate_lines[line] && sets[line] != sets[a] && sets[line] != sets[2+b])
+                  other_conflict_ways_ok &= $onehot(ways[line]) && ways[line] != ways[a];
+              end
+            end
+          end
+        end
+      end
+    end
+  end
 
   wire [3:0] candidate_way_hits = {(|ways[3]), (|ways[2]), (|ways[1]), (|ways[0])};
   logic [3:0] candidate_hits;
@@ -462,6 +486,7 @@ module frontend_icache_mainpipe_funcov (
           deferred_conflicts <= conflict_pairs;
           deferred_hits <= candidate_hits;
           deferred_head_ways_equal <= ways[0] == ways[1];
+          deferred_other_ways_ok <= other_conflict_ways_ok;
           deferred_bank_shape <= {request0[4:2] == request1[4:2], selected_range_shape};
         end
       end else if (out_valid && out_ready) begin
@@ -871,7 +896,7 @@ module frontend_icache_mainpipe_funcov (
     option.per_instance = 1;
     // Bits of the conflict mask are C11, C10, C01, C00, in that order.
     conflict_replay_cp: coverpoint {deferred_layout, deferred_conflicts, deferred_hits}
-      iff (replay_delivery) {
+      iff (replay_delivery && deferred_other_ways_ok) {
       bins same_line_single_cross_c01_hh = {{SAME_LINE_SINGLE_CROSS, 4'b0010, 4'b0011}};
       bins same_line_single_cross_c01_mm = {{SAME_LINE_SINGLE_CROSS, 4'b0010, 4'b0000}};
       bins same_line_cross_single_c10_hh = {{SAME_LINE_CROSS_SINGLE, 4'b0100, 4'b0011}};

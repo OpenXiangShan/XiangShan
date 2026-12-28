@@ -5517,6 +5517,10 @@ bind ICache frontend_icache_waylookup_funcov #(
     .ftq_valid(mainPipe.io_fromFtq_valid),
     .data_read_ready(mainPipe.io_dataRead_req_ready),
     .ftq_pair(mainPipe.io_fromFtq_bits_req_1_valid),
+    .main_data_conflict(u_icache_mainpipe_funcov.bank_conflict),
+    .main_attribute_block(u_icache_mainpipe_funcov.blocked_by_attribute),
+    .main_bpu_cancels(mainPipe.io_fromFtq_valid && mainPipe.s0_flush),
+    .write_backend_fault(|prefetcher.s1_backendException_value),
     .second_ftq_crosses(mainPipe.io_fromFtq_bits_req_1_vAddr_0_addr[4] &&
       mainPipe.io_fromFtq_bits_req_1_endPosition[4]),
     .mainpipe_stalled(mainPipe.io_toIfu_req_valid && !mainPipe.io_toIfu_req_ready),
@@ -6160,6 +6164,9 @@ bind ICache frontend_icache_ecc_funcov
     .new_read(mainPipe.s0_fire),
     .ifu_stall(mainPipe.io_toIfu_req_valid && !mainPipe.io_toIfu_req_ready),
     .delivery_fire(mainPipe.s1_fire),
+    .coverage_cycle(u_icache_missunit_funcov.coverage_cycle),
+    .refill_issue_cycle(u_icache_missunit_funcov.response_issue_cycle),
+    .refill_first_grant_cycle(u_icache_missunit_funcov.response_first_grant_cycle),
     .matched_refill({mainPipe.s1_mshrValid_1_1, mainPipe.s1_mshrValid_1_0,
        mainPipe.s1_mshrValid_0_1, mainPipe.s1_mshrValid_0_0} &
        {4{!mainPipe.io_missResp_bits_corrupt && !mainPipe.io_missResp_bits_denied}}),
@@ -6380,11 +6387,22 @@ bind ICache frontend_icache_flush_funcov
     .prefetch_unsent_miss(prefetcher.toMissArbiter_io_in_0_valid ||
       prefetcher.toMissArbiter_io_in_1_valid),
     .prefetch_miss_accepted(missUnit.io_prefetchReq_valid && missUnit.io_prefetchReq_ready),
+    .prefetch_target_fresh(u_icache_missunit_funcov.key_unallocated(
+      {missUnit.io_prefetchReq_bits_blkPAddr, missUnit.io_prefetchReq_bits_vSetIdx})),
     .main_unsent_miss((mainPipe.s1_shouldFetch_0 && !mainPipe.s1_hasSend_valid) ||
       (mainPipe.s1_shouldFetch_1 && !mainPipe.s1_hasSend_valid_1) ||
       (mainPipe.s1_shouldFetch_2 && !mainPipe.s1_hasSend_valid_2) ||
       (mainPipe.s1_shouldFetch_3 && !mainPipe.s1_hasSend_valid_3)),
     .main_miss_accepted(missUnit.io_fetchReq_valid && missUnit.io_fetchReq_ready),
+    .main_miss_valid(missUnit.io_fetchReq_valid),
+    .main_target_fresh(u_icache_missunit_funcov.key_unallocated(
+      mainPipe.s1_shouldFetch_0 && !mainPipe.s1_hasSend_valid ?
+        {mainPipe.s1_wayLookupEntry_0_pTag, mainPipe.s1_req_0_vAddr_0_addr[10:5], mainPipe.s1_req_0_vSetIdx_0} :
+      mainPipe.s1_shouldFetch_1 && !mainPipe.s1_hasSend_valid_1 ?
+        {mainPipe.s1_wayLookupEntry_0_pTag, mainPipe.s1_req_0_vAddr_1_addr[10:5], mainPipe.s1_req_0_vSetIdx_1} :
+      mainPipe.s1_shouldFetch_2 && !mainPipe.s1_hasSend_valid_2 ?
+        {mainPipe.s1_wayLookupEntry_0_pTag, mainPipe.s1_req_1_vAddr_0_addr[10:5], mainPipe.s1_req_1_vSetIdx_0} :
+        {mainPipe.s1_wayLookupEntry_0_pTag, mainPipe.s1_req_1_vAddr_1_addr[10:5], mainPipe.s1_req_1_vSetIdx_1})),
     .main_ready_to_deliver(mainPipe._s1_fire_T),
     .main_delivers(mainPipe.io_toIfu_req_valid),
     .queue_count(wayLookup.numValidEntries),
