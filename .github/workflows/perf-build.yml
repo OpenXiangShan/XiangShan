@@ -118,7 +118,7 @@ jobs:
             python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --build \
               --config "${{ inputs.xs_config }}" \
               --dramsim3 /nfs/home/share/ci-workloads/DRAMsim3 --with-dramsim3 \
-              --threads $([ "${{ inputs.emulator }}" = "gsim" ] && echo 1 || echo 8) \
+              --threads ${{ inputs.emulator == 'verilator' && 8 || 1 }} \
               --pgo $GITHUB_WORKSPACE/ready-to-run/coremark-2-iteration.bin \
               --llvm-profdata llvm-profdata --trace-fst \
               --emulator ${{ inputs.emulator }} \
