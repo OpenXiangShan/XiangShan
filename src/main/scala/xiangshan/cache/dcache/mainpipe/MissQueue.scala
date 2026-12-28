@@ -1663,7 +1663,14 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     val occupy_ways = occupy_set_hits.zip(btot_occupy_ways).map {
       case (hit, way) => Fill(nWays, hit) & way
     }.reduce(_|_)
-    io.occupy_fail(i) := PopCount(occupy_ways) > (nWays-2).U
+    // MainPipe has priority, followed by LoadPipes in port order. Count candidates
+    // before cancellation to keep the ready and cancel paths out of this check.
+    val earlierWays = io.queryMQ.take(i + 1).map { port =>
+      val req = port.req.bits
+      val sameSet = req.vaddrSet === io.occupy_set(i)
+      Fill(nWays, port.req.valid && req.isBtoT && sameSet) & req.occupy_way
+    }.reduce(_ | _)
+    io.occupy_fail(i) := PopCount(occupy_ways | earlierWays) > (nWays-2).U
   }
 
   io.full := !initial_free.asUInt.orR
