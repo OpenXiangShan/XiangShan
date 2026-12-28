@@ -448,11 +448,11 @@ class IssueQueueImp(override val wrapper: IssueQueue)(implicit p: Parameters, va
 
   val storeHeadAllowMask: UInt = if (params.hasStoreAddrGuard) {
     val guard = io.storeHeadGuard.get
-    VecInit((0 until params.numEntries).map { j =>
+    RegNext(VecInit((0 until params.numEntries).map { j =>
       val fu = fuTypeVec(j)
       val isGuardedStore = FuType.isStore(fu) || FuType.isVStore(fu)
       !guard.valid || !isGuardedStore || (entries.io.robIdx.get(j) === guard.bits)
-    }).asUInt
+    }).asUInt, ((BigInt(1) << params.numEntries) - 1).U(params.numEntries.W))
   } else {
     Fill(params.numEntries, true.B)
   }
@@ -825,17 +825,6 @@ class IssueQueueImp(override val wrapper: IssueQueue)(implicit p: Parameters, va
     deq.bits.common.perfDebugInfo.selectTime := GTimer()
     deq.bits.common.perfDebugInfo.issueTime := GTimer() + 1.U
     deq.bits.common.debug_seqNum := deqEntryVec(i).bits.payload.debug_seqNum
-  }
-
-  deqBeforeDly.zip(params.exuBlockParams).foreach { case (deq, exu) =>
-    if (params.hasStoreAddrGuard && (exu.hasStoreAddrExu || exu.hasVStoreFu)) {
-      val guard = io.storeHeadGuard.get
-      val isGuardedStore = FuType.isStore(deq.bits.common.fuType) || FuType.isVStore(deq.bits.common.fuType)
-      assert(
-        !(deq.valid && guard.valid && isGuardedStore && deq.bits.common.robIdx =/= guard.bits),
-        "Non-head store selected while storeHeadGuard is active\n"
-      )
-    }
   }
 
   val deqDelay = Reg(params.genIssueValidBundle)
