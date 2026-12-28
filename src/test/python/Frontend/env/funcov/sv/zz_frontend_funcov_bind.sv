@@ -5101,6 +5101,18 @@ bind InstrUncacheEntry frontend_instr_uncache_entry_protocol_funcov u_instr_unca
   .resp_need_resend(io_resp_bits_needResend)
 );
 
+`define VTYPE_RESUME_DEQ(I) { \
+  inner_ibuffer.deqEntries_``I``_bits_ftqPtr_flag, inner_ibuffer.deqEntries_``I``_bits_ftqPtr_value, \
+  inner_ibuffer.deqEntries_``I``_bits_instrEndOffset, inner_ibuffer.deqEntries_``I``_bits_foldpc, \
+  inner_ibuffer.deqEntries_``I``_bits_isRvc, inner_ibuffer.deqEntries_``I``_bits_inst }
+`define VTYPE_RESUME_META(I) { \
+  io_backend_cfVec_``I``_bits_vtype_illegal, io_backend_cfVec_``I``_bits_vtype_vma, \
+  io_backend_cfVec_``I``_bits_vtype_vta, io_backend_cfVec_``I``_bits_vtype_vsew, \
+  io_backend_cfVec_``I``_bits_vtype_vlmul, io_backend_cfVec_``I``_bits_specvtype_illegal, \
+  io_backend_cfVec_``I``_bits_specvtype_vma, io_backend_cfVec_``I``_bits_specvtype_vta, \
+  io_backend_cfVec_``I``_bits_specvtype_vsew, io_backend_cfVec_``I``_bits_specvtype_vlmul, \
+  io_backend_cfVec_``I``_bits_trigger, io_backend_cfVec_``I``_bits_predTaken }
+
 bind Frontend frontend_vtype_funcov u_frontend_vtype_funcov (
   .clock(clock), .reset(reset),
   .decode_can_accept(io_backend_toIBuf_decodeCanAccept),
@@ -5121,6 +5133,26 @@ bind Frontend frontend_vtype_funcov u_frontend_vtype_funcov (
   .vsetvl_type({io_backend_toIBuf_vsetvlVType_illegal,
     io_backend_toIBuf_vsetvlVType_vma, io_backend_toIBuf_vsetvlVType_vta,
     io_backend_toIBuf_vsetvlVType_vsew, io_backend_toIBuf_vsetvlVType_vlmul}),
+  .s0_flush_from_bpu(inner_ifu.s0_flushFromBpu),
+  .resume_boundary(inner_ibuffer.reset || inner_ibuffer.io_flush ||
+    inner_ifu.io_fromFtq_redirect_valid || inner_ifu.io_toFtq_wbRedirect_valid || inner_ifu.uncacheNeedResend),
+  .use_bypass(inner_ibuffer.useBypass),
+  .deq_valid({inner_ibuffer.deqEntries_7_valid, inner_ibuffer.deqEntries_6_valid,
+    inner_ibuffer.deqEntries_5_valid, inner_ibuffer.deqEntries_4_valid,
+    inner_ibuffer.deqEntries_3_valid, inner_ibuffer.deqEntries_2_valid,
+    inner_ibuffer.deqEntries_1_valid, inner_ibuffer.deqEntries_0_valid}),
+  .deq_id({`VTYPE_RESUME_DEQ(7), `VTYPE_RESUME_DEQ(6), `VTYPE_RESUME_DEQ(5), `VTYPE_RESUME_DEQ(4),
+    `VTYPE_RESUME_DEQ(3), `VTYPE_RESUME_DEQ(2), `VTYPE_RESUME_DEQ(1), `VTYPE_RESUME_DEQ(0)}),
+  .cf_metadata({`VTYPE_RESUME_META(7), `VTYPE_RESUME_META(6), `VTYPE_RESUME_META(5), `VTYPE_RESUME_META(4),
+    `VTYPE_RESUME_META(3), `VTYPE_RESUME_META(2), `VTYPE_RESUME_META(1), `VTYPE_RESUME_META(0)}),
+  .cf_exception(u_ifu_exception_metadata_funcov.backend_exception_metadata),
+  .cf_ftq(u_ifu_cfvec_funcov.lane_ftq),
+  .cf_offset(u_ifu_cfvec_funcov.lane_offset),
+  .cf_foldpc(u_ifu_cfvec_funcov.lane_foldpc),
+  .cf_rvc(u_ifu_cfvec_funcov.lane_rvc),
+  .ftq_pc_valid(u_ifu_cfvec_funcov.ftq_pc_valid),
+  .ftq_flag(u_ifu_cfvec_funcov.ftq_flag),
+  .ftq_half_pc(u_ifu_cfvec_funcov.ftq_half_pc),
   .queued(inner_ibuffer.numValid),
   .dequeued(inner_ibuffer.numOut),
   .enq_fire(inner_ibuffer.io_in_valid && inner_ibuffer.io_in_ready),
@@ -5140,6 +5172,8 @@ bind Frontend frontend_vtype_funcov u_frontend_vtype_funcov (
     `VTYPE_FETCH_FAULT(3), `VTYPE_FETCH_FAULT(2),
     `VTYPE_FETCH_FAULT(1), `VTYPE_FETCH_FAULT(0)})
 );
+`undef VTYPE_RESUME_DEQ
+`undef VTYPE_RESUME_META
 `undef VTYPE_FETCH_FAULT
 
 bind Frontend frontend_uncache_path_event_funcov u_uncache_path_event_funcov (

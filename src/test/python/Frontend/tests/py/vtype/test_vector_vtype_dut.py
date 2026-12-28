@@ -14,6 +14,7 @@ from env.sequences import LoadProgramSequence
 from env.runtime.frontend_init import FrontendInitConfig, initialize_frontend
 from env.support import fold_pc, record_scenario, scenario_rng
 from tests.py.support.bin_trace import run_bin_trace
+from tests.py.vtype.resuming import check_resume_window, resume_sampler
 from tests.py.vtype.support import (
     FocusAcceptTracker,
     make_vtype_followup_program,
@@ -1257,35 +1258,51 @@ def test_vector_vtype_resuming_stalls_and_releases_ibuffer_output(env) -> None:
     env.backend_model.set_can_accept(0)
     to_ibuf.resuming_vtype.value = 0
 
-    held_slots = None
-    for _ in range(1200):
-        env.step(1)
-        slots = env.monitor.cycle_snapshot.cfvec.slots
-        if any(slot.valid for slot in slots):
-            held_slots = slots
-            break
-    assert held_slots is not None, "no pending IBuffer output was observed"
-
-    env.backend_model.set_can_accept(1)
+    # Prime a post-rise monitor snapshot after _load_vtype_program cleared it.
     env.step(1)
-    assert env.monitor.cycle_snapshot.cfvec.slots == held_slots
-    to_ibuf.resuming_vtype.value = 1
-    for _ in range(3):
-        env.step(1)
-        assert env.monitor.cycle_snapshot.cfvec.slots == held_slots, (
-            "resumingVType changed cfVec while IBuffer output was paused"
-        )
+    step = resume_sampler(env)
+    try:
+        for _ in range(20):
+            pre = step()
+            if pre.boundary != "inner_ibuffer.reset":
+                break
+        assert not pre.boundary and not pre.pcs and not pre.num_out, pre
 
-    to_ibuf.resuming_vtype.value = 0
-    advanced = False
-    for _ in range(16):
-        env.step(1)
-        slots = env.monitor.cycle_snapshot.cfvec.slots
-        if slots != held_slots:
-            advanced = True
-            assert all(not slot.valid or slot.instr == nop for slot in slots)
-            break
-    assert advanced, "IBuffer did not resume output after resumingVType was lowered"
+        # First queue instructions behind an empty cfVec. Its release output
+        # becomes the stalled prefix for the second window in this same node.
+        for empty in (True, False):
+            env.backend_model.set_can_accept(1)
+            to_ibuf.decode_can_accept.value = 1
+            to_ibuf.resuming_vtype.value = 1
+            high = []
+            for _ in range(1200):
+                beat = step()
+                high.append(beat)
+                assert not beat.boundary and beat.resuming and beat.accept, beat
+                assert not beat.num_out and not beat.bypass and not beat.deq, beat
+                assert bool(beat.pcs) != empty, beat
+                if len(high) >= 2 and beat.queued and high[-2].queued:
+                    break
+            else:
+                raise AssertionError("no queued instructions during resume")
+
+            to_ibuf.resuming_vtype.value = 0
+            # The backend drive is applied after t. At t itself accept must still be high.
+            env.backend_model.set_can_accept(int(not empty))
+            release, after = step(), step()
+            witnessed = check_resume_window(pre, high, release, after)
+            if empty:
+                assert witnessed == {"019"}, "empty held needs input and must not qualify 018"
+                assert not after.accept, "t+1 must retain the new prefix for 018"
+                pre = after
+            else:
+                assert "018" in witnessed, "no stalled prefix at resume assertion"
+            for pc, slot in after.prefix():
+                assert base <= pc < base + 64 * 4 and slot.instr == nop and not slot.is_rvc
+                assert _slot_vtype(slot, "vtype") == _slot_vtype(slot, "specvtype") == VTypeState.initial()
+    finally:
+        to_ibuf.resuming_vtype.value = 0
+        env.backend_model.set_can_accept(1)
     finish_stress()
     assert not env.get_errors()
 

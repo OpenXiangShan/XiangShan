@@ -460,6 +460,116 @@ module frontend_ibuffer_invalid_taken_fault_funcov (
   frontend_ibuffer_invalid_taken_fault_cg fault_cov = new;
 endmodule
 
+// An edge contains the current registered prefix and the transfers at this
+// rise. Only the following edge can witness the result of those transfers.
+package frontend_vtype_resume_pkg;
+  typedef struct packed {
+    logic [6:0] owner;
+    logic [4:0] offset;
+    logic [9:0] foldpc;
+    logic rvc;
+    logic [31:0] instr;
+  } identity_t;
+
+  typedef struct packed {
+    identity_t id;
+    logic [49:0] half_pc;
+    logic [30:0] payload; // both VTypes, exceptions, trigger and prediction
+  } lane_t;
+
+  typedef struct packed {
+    logic clean, s0_flush_from_bpu, resume, accept, bypass, enqueued;
+    logic [5:0] queued;
+    logic [3:0] moved;
+    logic [7:0] valid, owner_ok, deq_valid;
+    lane_t [7:0] lanes;
+    identity_t [7:0] deq;
+  } beat_t;
+
+  typedef struct packed {
+    beat_t prev;
+    logic tracking, two_high, stalled_prefix, saw_input, pending;
+    logic hold_hit, release_hit;
+  } window_t;
+
+  function automatic logic ordered(input lane_t a, b);
+    return b.half_pc == a.half_pc + (a.id.rvc ? 50'd1 : 50'd2) &&
+      (a.id.owner == b.id.owner ?
+        {1'b0, b.id.offset} == {1'b0, a.id.offset} + (b.id.rvc ? 6'd1 : 6'd2) :
+        b.id.owner == a.id.owner + 7'd1);
+  endfunction
+
+  function automatic window_t advance(input window_t s, input beat_t b);
+    window_t n;
+    logic stable, retained, sequential, from_queue, blocked, reloaded;
+    int old_count, refill_count;
+    lane_t tail;
+    n = '0;
+    if (b.clean !== 1'b1 || b.s0_flush_from_bpu !== 1'b0 ||
+        $isunknown({b.resume, b.accept, b.valid}) ||
+        (b.valid & (b.valid + 8'd1)) != 0) return n;
+
+    stable = s.prev.valid == b.valid;
+    // Backpressure keeps the old prefix and appends deq[0..moved-1] in order.
+    old_count = $countones(s.prev.valid);
+    refill_count = 8 - old_count;
+    if (int'(s.prev.queued) < refill_count) refill_count = int'(s.prev.queued);
+    retained = !s.prev.bypass && !$isunknown(s.prev.queued) && int'(s.prev.moved) == refill_count &&
+      s.prev.deq_valid == (8'hff >> (8 - refill_count)) &&
+      $countones(b.valid) == old_count + refill_count;
+    sequential = 1;
+    from_queue = b.valid == s.prev.deq_valid;
+    tail = '0;
+    for (int i = 0; i < 8; i++) begin
+      if (s.prev.valid[i]) begin
+        if (i > 0) sequential &= ordered(tail, s.prev.lanes[i]);
+        tail = s.prev.lanes[i];
+        retained &= b.valid[i] && b.lanes[i] == s.prev.lanes[i];
+        stable &= b.lanes[i] == s.prev.lanes[i];
+      end
+      if (b.valid[i]) begin
+        if (b.owner_ok[i] !== 1'b1 || $isunknown(b.lanes[i])) return n;
+        from_queue &= b.lanes[i].id == s.prev.deq[i];
+        if (i >= old_count) retained &= b.lanes[i].id == s.prev.deq[i-old_count];
+        if (i > 0) begin
+          retained &= ordered(b.lanes[i-1], b.lanes[i]);
+          sequential &= ordered(b.lanes[i-1], b.lanes[i]);
+        end
+      end
+    end
+    if (|s.prev.valid && |b.valid) sequential &= ordered(tail, b.lanes[0]);
+
+    // A ready pre-edge already consumed its old prefix.
+    reloaded = $countones(b.valid) == int'(s.prev.moved) && sequential &&
+      (s.prev.bypass || from_queue);
+    n.prev = b;
+    blocked = b.moved == 0 && b.deq_valid == 0 && !b.bypass;
+    // A broken high interval cannot restart until a fresh low is observed.
+    if (b.resume && blocked && s.prev.clean) begin
+      if (!s.prev.resume && (s.prev.accept ? reloaded : retained)) begin
+        n.tracking = 1;
+        n.stalled_prefix = !s.prev.accept && b.accept && |s.prev.valid;
+        n.saw_input = b.enqueued;
+      end else if (s.tracking && stable) begin
+        n.tracking = 1;
+        n.two_high = 1;
+        n.stalled_prefix = s.stalled_prefix && b.accept;
+        n.saw_input = s.saw_input || b.enqueued;
+      end
+    end
+    // The second high rise must also have preserved its output. 018 has
+    // no queue requirement and does not depend on a successful release.
+    n.hold_hit = s.two_high && s.stalled_prefix && stable && (!b.resume || blocked);
+    if (!b.resume && s.two_high && s.saw_input && stable && b.accept &&
+        !b.bypass && b.queued != 0 && b.moved == (b.queued >= 8 ? 4'd8 : b.queued[3:0]) &&
+        b.deq_valid == (8'hff >> (8 - b.moved)))
+      n.pending = 1;
+    // pending lasts exactly one cycle. An empty held prefix has no tail.
+    n.release_hit = s.pending && !b.resume && |b.valid && from_queue && sequential;
+    return n;
+  endfunction
+endpackage
+
 module frontend_vtype_funcov (
   input logic clock, reset,
   input logic decode_can_accept, redirect, resuming_vtype,
@@ -469,6 +579,16 @@ module frontend_vtype_funcov (
   input logic [8:0] commit_type, vsetvl_type,
   input logic [5:0] queued,
   input logic [3:0] dequeued,
+  input logic resume_boundary, s0_flush_from_bpu, use_bypass,
+  input logic [7:0] deq_valid, cf_rvc,
+  input logic [7:0][54:0] deq_id,
+  input logic [7:0][6:0] cf_ftq,
+  input logic [7:0][4:0] cf_offset,
+  input logic [7:0][9:0] cf_foldpc,
+  input logic [7:0][22:0] cf_metadata,
+  input logic [7:0][7:0] cf_exception,
+  input logic [63:0] ftq_pc_valid, ftq_flag,
+  input logic [49:0] ftq_half_pc [0:63],
   input logic enq_fire, enq_has_vset, enq_has_instruction,
   input logic [7:0] cf_valid,
   input logic [7:0][31:0] cf_instr,
@@ -560,9 +680,6 @@ module frontend_vtype_funcov (
   logic [1:0] reserved_followup, reserved_followup_next;
   logic unsupported_followup, unsupported_followup_next;
   logic legal_after_illegal, legal_after_illegal_next;
-  logic resume_prev;
-  logic [1:0] quiet_resume_count;
-  logic resume_rise_with_queue;
   logic backpressure_prev;
   logic [1:0] backpressure_count;
   logic backpressure_vset;
@@ -582,6 +699,40 @@ module frontend_vtype_funcov (
   logic [2:0] pair_sample;
   logic [8:0] prior_vsetvl_type;
   logic prior_vsetvl_type_valid;
+
+  import frontend_vtype_resume_pkg::*;
+  window_t resume_state, resume_next;
+
+  always_comb begin : sample_resume
+    beat_t b;
+    logic [5:0] idx;
+    logic [49:0] pc;
+    b = '0;
+    b.clean = !reset && !resume_boundary && !redirect && !walk_valid &&
+      !walk_to_arch && !commit_valid && !commit_vsetvl;
+    b.s0_flush_from_bpu = s0_flush_from_bpu;
+    b.resume = resuming_vtype;
+    b.accept = decode_can_accept;
+    b.bypass = use_bypass;
+    b.enqueued = enq_fire && enq_has_instruction;
+    b.queued = queued;
+    b.moved = dequeued;
+    b.valid = cf_valid;
+    b.deq_valid = deq_valid;
+    b.deq = deq_id;
+    // Reuse the IFU enqueue owner's start PC, including its wrap flag.
+    for (int i = 0; i < 8; i++) begin
+      idx = cf_ftq[i][5:0];
+      pc = ftq_half_pc[idx] + {45'd0, cf_offset[i]} - {49'd0, !cf_rvc[i]};
+      b.owner_ok[i] = ftq_pc_valid[idx] && ftq_flag[idx] == cf_ftq[i][6] &&
+        cf_foldpc[i] == (pc[9:0] ^ pc[19:10] ^ pc[29:20] ^ pc[39:30] ^ {1'b0, pc[48:40]});
+      b.lanes[i].id = {cf_ftq[i], cf_offset[i], cf_foldpc[i], cf_rvc[i], cf_instr[i]};
+      b.lanes[i].half_pc = pc;
+      b.lanes[i].payload = {cf_metadata[i], cf_exception[i]};
+    end
+    resume_next = advance(resume_state, b);
+  end
+  always_ff @(posedge clock) resume_state <= resume_next;
 
   assign quiet = !redirect && !resuming_vtype && !walk_valid &&
     !walk_to_arch && !commit_valid && !commit_vsetvl;
@@ -724,8 +875,6 @@ module frontend_vtype_funcov (
       last_vset_kind <= 0; pair_pending_kind <= 0;
       reserved_followup <= 0;
       unsupported_followup <= 0; legal_after_illegal <= 0;
-      resume_prev <= 0;
-      quiet_resume_count <= 0; resume_rise_with_queue <= 0;
       backpressure_prev <= 0; backpressure_count <= 0;
       backpressure_vset <= 0; backpressure_released <= 0;
       backpressure_output_vset <= 0;
@@ -738,16 +887,6 @@ module frontend_vtype_funcov (
       followup_pending <= 0;
       prior_vsetvl_type <= 0; prior_vsetvl_type_valid <= 0;
     end else begin
-      resume_prev <= resuming_vtype;
-      if (!resuming_vtype || redirect || walk_valid || walk_to_arch ||
-          commit_valid || commit_vsetvl) quiet_resume_count <= 0;
-      else if (quiet_resume_count != 3)
-        quiet_resume_count <= quiet_resume_count + 1'b1;
-      if (!resume_prev && resuming_vtype)
-        resume_rise_with_queue <= queued != 0 && decode_can_accept &&
-          !redirect && !walk_valid && !walk_to_arch && !commit_valid && !commit_vsetvl;
-      if (!resuming_vtype || redirect || walk_valid || walk_to_arch ||
-          commit_valid || commit_vsetvl) resume_rise_with_queue <= 0;
       backpressure_prev <= !decode_can_accept;
       if (quiet && backpressure_vset && backpressure_count >= 2 &&
           backpressure_prev && decode_can_accept)
@@ -989,15 +1128,9 @@ module frontend_vtype_funcov (
       coverpoint (|(cf_active & cf_legal & cf_fault & before_a))
         iff (!reset) { bins observed = {1'b1}; }
     VTYPE_resuming_assert_cp:
-      coverpoint (!redirect && !walk_valid && !walk_to_arch &&
-        !commit_valid && !commit_vsetvl && resume_prev && resuming_vtype &&
-        resume_rise_with_queue && queued != 0 && dequeued == 0)
-        iff (!reset) { bins observed = {1'b1}; }
+      coverpoint resume_next.hold_hit iff (!reset) { bins observed = {1'b1}; }
     VTYPE_resuming_release_cp:
-      coverpoint (!redirect && !walk_valid && !walk_to_arch &&
-        !commit_valid && !commit_vsetvl && resume_prev && !resuming_vtype &&
-        quiet_resume_count >= 2 && queued != 0 && decode_can_accept)
-        iff (!reset) { bins observed = {1'b1}; }
+      coverpoint resume_next.release_hit iff (!reset) { bins observed = {1'b1}; }
     VTYPE_walk_restore_cp:
       coverpoint (walk_recovery_pending &&
         output_vset_except(recovery_type, '0, 1'b0))
