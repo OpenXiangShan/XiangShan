@@ -255,6 +255,7 @@ class MainBtbInternalBank(
       ),
       valid
     )
+    bufWrite.bits.wayIdx := i.U
     bufWrite.bits.entry := RegEnable(
       Mux(
         writeValid,
