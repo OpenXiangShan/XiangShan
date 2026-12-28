@@ -45,7 +45,7 @@ def exploration(measured):
         action.update(duration_cycles=1200, end_cycle_inclusive=1209,
                       completion_cycle=1209, confirmed_low_cycles=1200)
         timeline.update(logs)
-        plan = replace(TimingPlan.from_seed(34, 'ibuffer_pressure_cross'),
+        plan = replace(TimingPlan.from_seed(case['timing_seed'], 'ibuffer_pressure_cross'),
                        maximum_backpressure_windows=1, backpressure_durations=(1200,)).to_dict()
         timeline['timing_plan'] = plan
         timeline['details']['cycles_run'] = 2000
@@ -53,7 +53,7 @@ def exploration(measured):
         pm.update(binary_text_verified=True, binary_sha256=case['bin_sha256'],
                   source_sha256=case['source_sha256'])
         scenario = {'scenario_id': name, 'family': 'ibuffer_pressure_cross',
-                    'program_seed': case['spec']['seed'], 'timing_seed': 34,
+                    'program_seed': case['spec']['seed'], 'timing_seed': case['timing_seed'],
                     'parameters': {'timing_plan': plan}}
         realization = {'scenario_id': name, 'status': 'REALIZED', 'missing_events': []}
         for kind, payload in [('program_map', pm), ('scenario_spec', scenario), ('scenario_realization', realization)]:
