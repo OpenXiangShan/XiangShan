@@ -185,28 +185,13 @@ def test_subscenario_restart_preserves_errors_coverage_and_clock_callbacks():
     initialize_frontend(
         env, FrontendInitConfig(reset_vector=0x80000000, reset_cycles=1)
     )
-    restart_vector = 0x80001000
-    edges = []
-    env.register_cycle_observer(
-        lambda _, tb: edges.append((int(tb.dut.reset.value), tb.memory.read_u32(restart_vector)))
+    initialize_frontend(
+        env, FrontendInitConfig(reset_vector=0x80001000, reset_cycles=1)
     )
-    result = initialize_frontend(
-        env,
-        FrontendInitConfig(
-            reset_vector=restart_vector,
-            reset_cycles=2,
-            before_reset=(
-                LoadProgram(ProgramImage(b"\x13\0\0\0", restart_vector), step_cycles=1),
-            ),
-        ),
-    )
-    assert edges == [(0, 0x13), (1, 0x13), (1, 0x13), (0, 0x13)]
-    assert result.program_bytes == 4
-    assert result.end_cycle - result.start_cycle == 4
     assert env.get_errors() == [error]
     assert env.functional_coverage == {"existing_hit": True}
     assert len(env.dut._step_ris_callbacks) == callbacks
-    assert [item.reset_vector for item in env.init_history] == [0x80000000, restart_vector]
+    assert [item.reset_vector for item in env.init_history] == [0x80000000, 0x80001000]
 
 
 def test_initialization_failure_preserves_original_exception_and_partial_result(
@@ -525,3 +510,30 @@ def test_invalid_startup_settings_fail_before_clocking(config):
     with pytest.raises(ValueError):
         initialize_frontend(env, config)
     assert env.current_cycle == 0
+
+
+def test_subscenario_restart_loads_program_before_reset():
+    env = _env()
+    initialize_frontend(
+        env, FrontendInitConfig(reset_vector=0x80000000, reset_cycles=1)
+    )
+    restart_vector = 0x80001000
+    edges = []
+    env.register_cycle_observer(
+        lambda _, tb: edges.append(
+            (int(tb.dut.reset.value), tb.memory.read_u32(restart_vector))
+        )
+    )
+    result = initialize_frontend(
+        env,
+        FrontendInitConfig(
+            reset_vector=restart_vector,
+            reset_cycles=2,
+            before_reset=(
+                LoadProgram(ProgramImage(b"\x13\0\0\0", restart_vector), step_cycles=1),
+            ),
+        ),
+    )
+    assert edges == [(0, 0x13), (1, 0x13), (1, 0x13), (0, 0x13)]
+    assert result.program_bytes == 4
+    assert result.end_cycle - result.start_cycle == 4

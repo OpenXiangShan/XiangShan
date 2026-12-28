@@ -141,10 +141,11 @@ module frontend_icache_waylookup_funcov #(
   logic captured_fault_pair;
   logic [PTR_WIDTH-1:0] fault_pair_entry;
   logic [56:0] excluded_second_identity;
-  wire certified_fault_without_second_entry = !reset && !redirect_flush && !bpu_flush &&
-    !refill && captured_fault_pair && read_valid && occupancy == 1 && exception_pending &&
+  wire fault_pair_is_queue_head = queue_context && captured_fault_pair &&
+    read_valid && occupancy == 1 && exception_pending &&
     exception_ptr == fault_pair_entry && read_ptr == fault_pair_entry &&
-    write_ptr == fault_pair_entry + 1'b1 && !write_ready && !second_visible &&
+    write_ptr == fault_pair_entry + 1'b1 && !write_ready && !second_visible;
+  wire certified_fault_without_second_entry = fault_pair_is_queue_head &&
     original_read_matches[0] && dequeue_id[1] == excluded_second_identity;
   always_ff @(posedge clock) begin
     if (reset || redirect_flush || bpu_flush) begin
@@ -157,6 +158,33 @@ module frontend_icache_waylookup_funcov #(
       captured_fault_pair <= 1'b0;
     end
   end
+
+  // Follow a dual FDIP request from an empty queue through its single dequeue.
+  // The second block was dropped before enqueue, so its MainPipe payload is not used.
+  logic fault_pair_opened_empty, fault_pair_head_dequeued;
+  wire fault_pair_sample_context = queue_context && !bpu_s2 && !bpu_s3 && !fencei;
+  wire [PTR_WIDTH-2:0] fault_pair_index = fault_pair_entry[PTR_WIDTH-2:0];
+  wire [58:0] fault_pair_exception = original_exception[fault_pair_index];
+  wire [6:0] fault_pair_owner = original_identity[fault_pair_index][56:50];
+  wire fault_pair_is_intact = fault_pair_is_queue_head && !enqueue &&
+    tail_ftq_idx == fault_pair_owner && exception_context == fault_pair_exception;
+  always_ff @(posedge clock) begin
+    if (!fault_pair_sample_context) begin
+      fault_pair_opened_empty <= 1'b0;
+    end else if (enqueue) begin
+      fault_pair_opened_empty <= prefetch_pair_has_itlb_fault && write_exception &&
+        !write_two && !exception_valid && occupancy == 0 && read_ptr == write_ptr && !dequeue;
+    end else if (!fault_pair_is_intact || dequeue || (ftq_valid && !read_ready)) begin
+      fault_pair_opened_empty <= 1'b0;
+    end
+    fault_pair_head_dequeued <= fault_pair_sample_context && fault_pair_opened_empty &&
+      fault_pair_is_intact && ftq_valid && head_consumed && !read_two;
+  end
+  wire fault_pair_queue_drained = fault_pair_sample_context && fault_pair_head_dequeued &&
+    read_ptr == fault_pair_entry + 1'b1 && write_ptr == read_ptr &&
+    occupancy == 0 && !read_valid && !second_visible && !write_ready && exception_valid &&
+    tail_ftq_idx == fault_pair_owner && exception_ptr == fault_pair_entry &&
+    exception_context == fault_pair_exception;
 
   logic second_miss_fills, second_hit_replaced;
   logic [1:0] changed_line;
@@ -752,7 +780,13 @@ module frontend_icache_waylookup_funcov #(
       bins single_cross_line = {4'b0001};
       wildcard bins dual = {4'b101?};
       wildcard bins exceptional_single = {4'b010?};
-      wildcard bins shared_exception_head = {4'b110?};
+    }
+    shared_itlb_fault_drops_second_cp: coverpoint {fault_pair_exception[58:56], fault_pair_exception[0]}
+      iff (fault_pair_queue_drained) {
+      wildcard bins pf = {4'b001?};
+      bins target_gpf = {4'b0100};
+      bins walk_gpf = {4'b0101};
+      wildcard bins af = {4'b011?};
     }
     single_record_contents_cp: coverpoint {
       dequeue_crosses[0], dequeue_payload[0][92], dequeue_payload[0][91:90],
