@@ -63,8 +63,8 @@ class ExtExecIO(implicit p: Parameters) extends XSBundle {
 /** ROB commit observation bundle for core-level extension units */
 class ExtRobCommitIO(implicit p: Parameters) extends XSBundle {
   val isCommit    = Bool()
-  val commitValid = Vec(CommitWidth, Bool())
-  val robIdx      = Vec(CommitWidth, new RobPtr)
+  val commitValid = Vec(RobCommitWidth, Bool())
+  val robIdx      = Vec(RobCommitWidth, new RobPtr)
 }
 
 /**
