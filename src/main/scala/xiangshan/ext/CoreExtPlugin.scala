@@ -36,11 +36,7 @@ class ExtExecReq(implicit p: Parameters) extends XSBundle {
   val seqId    = UInt(2.W)
 }
 
-/** Report at most one exception per response. For a memory fault, isStore selects the cause
- * and faultVAddr is the XLEN-wide trap value, already extended by the plugin. For a guest
- * page fault, supply the unshifted GPA (CSR shifts by two) and indicate an implicit VS
- * non-leaf PTE access. Address fields are ignored on successful responses.
- */
+/** Response from core-level extension decoupled unit to in-core ExtProxyFu */
 class ExtExecResp(implicit p: Parameters) extends XSBundle {
   val rdData                 = UInt(XLEN.W)
   val seqId                  = UInt(2.W)
@@ -68,8 +64,6 @@ class ExtExecResp(implicit p: Parameters) extends XSBundle {
 
 /**
  * Execution-stage interface between in-core ExtProxyFu (initiator) and extension decoupled unit (responder).
- * Only one request may be outstanding. Respond at most once, including on req.fire.
- * Discard aborted requests without a later response, since seqId can wrap.
  * For asynchronous extension ops, `resp` indicates the core-side execution stage can complete
  * (e.g., enqueued into a pre-commit queue), while engine execution occurs after ROB commit.
  */
