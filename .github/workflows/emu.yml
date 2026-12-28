@@ -47,57 +47,6 @@ jobs:
   #       and these tests uses 8-16 threads verlator, while 'runner' label is designed to be used with single-thread gsim,
   #       so we just run them on 'builder' to ensure enough resource.
 
-  # GSIM functional test
-  # TODO: maybe didn't need this as we're using gsim for EMU Performance Test
-  # TODO: maybe move to gsim repo?
-  emu-gsim:
-    name: EMU - GSIM
-    needs: changes
-    if: ${{ needs.changes.outputs.emu_misc == 'true' }}
-    runs-on:
-      - builder
-      - node # Run on node servers for the moment, as gsim is having performance issue on open servers
-    timeout-minutes: 900
-    continue-on-error: false
-    steps:
-      - name: Cleanup orphan EMU
-        run: |
-          pkill -9 -e -f ${GITHUB_WORKSPACE}/build/emu || true
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-          submodules: true
-      - name: Init
-        run: |
-          PERF_HOME=${PERF_HOME}/gsim
-          echo "PERF_HOME=${PERF_HOME}" >> $GITHUB_ENV
-          mkdir -p ${PERF_HOME}
-          make init-force
-          python3 ${GITHUB_WORKSPACE}/scripts/xiangshan.py --clean
-      - name: Build GSIM emu
-        run: |
-          if [ -f ${PERF_HOME}/emu ]; then
-            echo "EMU already built, skip build"
-            mkdir -p ${GITHUB_WORKSPACE}/build
-            cp ${PERF_HOME}/emu ${GITHUB_WORKSPACE}/build/emu
-          else
-            python3 ${GITHUB_WORKSPACE}/scripts/xiangshan.py --build \
-              --emulator gsim \
-              --yaml-config ${GITHUB_WORKSPACE}/src/main/resources/config/Default.yml \
-              --with-dramsim3 --dramsim3 /nfs/home/share/ci-workloads/DRAMsim3 \
-              --pgo ${GITHUB_WORKSPACE}/ready-to-run/coremark-2-iteration.bin --llvm-profdata llvm-profdata \
-              --trace-fst
-            cp ${GITHUB_WORKSPACE}/build/emu ${PERF_HOME}/emu
-          fi
-      - name: GSIM Test - Linux
-        run: |
-          python3 ${GITHUB_WORKSPACE}/scripts/xiangshan.py \
-            --wave-dump ${PERF_HOME} \
-            --numa --threads 1 \
-            --ci linux-hello-opensbi \
-            2> stderr.log
-          cat stderr.log | sort
-
   # Simfrontend test
   emu-simfrontend:
     name: EMU - SimFrontend
@@ -325,7 +274,7 @@ jobs:
     if: ${{ needs.changes.outputs.emu_misc_tracertl == 'true' }}
     runs-on:
       - builder
-      - node # same as EMU - GSIM, as gsim is having performance issue on open servers
+      - node # as gsim is having performance issue on open servers
     timeout-minutes: 900
     continue-on-error: false
     steps:
