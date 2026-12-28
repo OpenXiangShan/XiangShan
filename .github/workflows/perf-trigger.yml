@@ -23,7 +23,7 @@ on:
           - gsim
           - verilator
           - grhsim
-        default: gsim
+        default: grhsim
       xs_config:
         description: Config for XiangShan core
         required: false
