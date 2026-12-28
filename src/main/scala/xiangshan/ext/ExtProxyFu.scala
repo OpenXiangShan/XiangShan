@@ -135,9 +135,5 @@ class ExtProxyFu(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg) {
   if (cfg.exceptionOut.contains(virtualInstr)) {
     io.out.bits.ctrl.exceptionVec(virtualInstr) := respReg.virtualInstr
   }
-  respReg.memoryExceptions.foreach { case (cause, raised) =>
-    if (cfg.exceptionOut.contains(cause)) {
-      io.out.bits.ctrl.exceptionVec(cause) := raised
-    }
-  }
+  respReg.connectMemoryExceptions(io.out.bits.ctrl.exceptionVec)
 }

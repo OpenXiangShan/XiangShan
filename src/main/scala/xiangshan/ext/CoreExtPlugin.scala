@@ -19,7 +19,7 @@ package xiangshan.ext
 import chisel3._
 import chisel3.util.{DecoupledIO, RegEnable, ValidIO}
 import org.chipsalliance.cde.config.{Config, Field, Parameters}
-import xiangshan.{FuOpType, Redirect, TlbCsrBundle, XSBundle, XSCoreBase, XSCoreImp, XSTile, XSTileKey}
+import xiangshan.{ExceptSparseVec, FuOpType, Redirect, TlbCsrBundle, XSBundle, XSCoreBase, XSCoreImp, XSTile, XSTileKey}
 import xiangshan.backend.decode.isa.Extensions.CustomExt
 import xiangshan.backend.rob.RobPtr
 import xiangshan.cache.mmu.TlbPtwIO
@@ -52,14 +52,18 @@ class ExtExecResp(implicit p: Parameters) extends XSBundle {
 
   def hasMemoryFault: Bool = accessFault || pageFault || guestPageFault
 
-  def memoryExceptions: Seq[(Int, Bool)] = Seq(
+  def connectMemoryExceptions(vec: ExceptSparseVec): Unit = Seq(
     loadAccessFault     -> (accessFault && !isStore),
     storeAccessFault    -> (accessFault && isStore),
     loadPageFault       -> (pageFault && !isStore),
     storePageFault      -> (pageFault && isStore),
     loadGuestPageFault  -> (guestPageFault && !isStore),
     storeGuestPageFault -> (guestPageFault && isStore),
-  )
+  ).foreach { case (cause, raised) =>
+    if (vec.indices.contains(cause)) {
+      vec(cause) := raised
+    }
+  }
 }
 
 /**
@@ -177,7 +181,7 @@ object ExtCoreHelper {
     out.bits.vaddr             := resp.faultVAddr
     out.bits.gpaddr            := resp.faultGPAddr
     out.bits.isForVSnonLeafPTE := resp.faultIsForVSnonLeafPTE
-    resp.memoryExceptions.foreach { case (cause, raised) => out.bits.exceptionVec(cause) := raised }
+    resp.connectMemoryExceptions(out.bits.exceptionVec)
   }
 
   def elaborate(core: XSCoreImp, extFlushSbs: Seq[Bool])(implicit p: Parameters): Unit = {
