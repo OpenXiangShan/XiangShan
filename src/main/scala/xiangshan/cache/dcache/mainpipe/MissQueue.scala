@@ -82,7 +82,7 @@ class MissReqWoStoreData(implicit p: Parameters) extends DCacheBundle {
   //
   // cancel is usually ready later than req.valid and is driven by whoever builds the MissReq:
   // - LoadPipe: io.lsu.s2_kill (dcacheKill: flush, exceptions incl. PMP-related faults, uncache, ...),
-  //   plus s2_tag_error and s2_btot_occupy_fail
+  //   plus s2_tag_error
   // - StorePipe: io.lsu.s2_kill
   // - MainPipe (miss): s2_grow_perm_fail
   val cancel = Bool()
@@ -1054,10 +1054,6 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     val evict_set = Input(UInt())
     val btot_ways_for_set = Output(UInt(nWays.W))
 
-    // occupy set check
-    val occupy_set = Input(Vec(LoadPipelineWidth, UInt()))
-    val occupy_fail = Output(Vec(LoadPipelineWidth, Bool()))
-
     // req blocked by wbq
     val wbq_block_miss_req = Input(Vec(reqNum, Bool()))
 
@@ -1666,24 +1662,6 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   io.btot_ways_for_set := btot_evict_set_hit.zip(btot_occupy_ways).map {
     case (hit, way) => Fill(nWays, hit) & way
   }.reduce(_|_)
-
-  // LoadPipe occupy check
-  for (i <- 0 until LoadPipelineWidth) {
-    val occupy_set_hits = entries.map(
-      e => e.io.req_isBtoT && e.io.req_vaddr.valid && addr_to_dcache_set(e.io.req_vaddr.bits) === io.occupy_set(i)
-    ) ++ parallel_pipe_regs.map(_.evict_set_match(io.occupy_set(i)))
-    val occupy_ways = occupy_set_hits.zip(btot_occupy_ways).map {
-      case (hit, way) => Fill(nWays, hit) & way
-    }.reduce(_|_)
-    // MainPipe has priority, followed by LoadPipes in port order. Count candidates
-    // before cancellation to keep the ready and cancel paths out of this check.
-    val earlierWays = io.queryMQ.take(i + 1).map { port =>
-      val req = port.req.bits
-      val sameSet = req.vaddrSet === io.occupy_set(i)
-      Fill(nWays, port.req.valid && req.isBtoT && sameSet) & req.occupy_way
-    }.reduce(_ | _)
-    io.occupy_fail(i) := PopCount(occupy_ways | earlierWays) > (nWays-2).U
-  }
 
   io.full := !initial_free.asUInt.orR
 

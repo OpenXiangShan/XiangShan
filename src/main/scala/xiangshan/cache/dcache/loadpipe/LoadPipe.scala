@@ -80,10 +80,6 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
     // find the way to be replaced
     val replace_way = new ReplacementWayReqIO
 
-    // BtoT grow check
-    val occupy_set = Output(UInt())
-    val occupy_fail = Input(Bool())
-
     // load fast wakeup should be disabled when data read is not ready
     val disable_ld_fast_wakeup = Input(Bool())
 
@@ -302,7 +298,7 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   io.bloom_filter_query.query.bits.addr := io.bloom_filter_query.query.bits.get_addr(s1_paddr_dup_dcache)
 
   // get s1_will_send_miss_req in lpad_s1
-  val (s1_has_permission, s1_shrink_perm, s1_new_hit_coh) = s1_hit_coh.onAccess(s1_req.cmd)
+  val (s1_has_permission, _, s1_new_hit_coh) = s1_hit_coh.onAccess(s1_req.cmd)
   // SpecMiss can commit only after S2 confirms that no tag matched. Its
   // permissions therefore start at Nothing, independently of the late SRAM
   // response. Keep the command decode: a write prefetch needs NtoT, not NtoB.
@@ -349,9 +345,6 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   val s2_spec_id = io.spec_query.grant.bits
   val s2_spec_grow = RegEnable(io.spec_query.req.bits.grow, s1_fire)
 
-  // occupy set check, it will fail if the number of BtoT at same set great equal nWays - 1
-  io.occupy_set := addr_to_dcache_set(s2_vaddr)
-
   s2_ready := true.B
 
   val s2_fire = s2_valid
@@ -396,23 +389,16 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   val s2_hit_coh = RegEnable(s1_hit_coh, s1_fire)
   val s2_has_permission = RegEnable(s1_has_permission, s1_fire)
   val s2_new_hit_coh = RegEnable(s1_new_hit_coh, s1_fire)
-  val s2_grow_perm_btot = RegEnable(
-    s1_shrink_perm === TLPermissions.BtoT && !s1_has_permission && s1_tag_match_dup_lsu,
-    s1_fire
-  )
-  // BtoT occupy fail
-  val s2_btot_occupy_fail = io.occupy_fail && s2_grow_perm_btot
-
-  //
   val s2_can_send_miss_req = RegEnable(s1_will_send_miss_req, s1_fire)
   val s2_can_send_miss_req_dup = RegEnable(s1_will_send_miss_req, s1_fire)
   val s2_specmiss_confirm = s2_valid && s2_spec_reserved && !s2_tag_match &&
-    !s2_tl_error.asUInt.orR && !s2_tag_error && !s2_btot_occupy_fail && !io.lsu.s2_kill
+    !s2_tl_error.asUInt.orR && !s2_tag_error && !io.lsu.s2_kill
+  val s2_grow_param = s2_hit_coh.onAccess(s2_req.cmd)._2
   when (s2_specmiss_confirm) {
-    assert(s2_spec_grow === s2_hit_coh.onAccess(s2_req.cmd)._2,
+    assert(s2_spec_grow === s2_grow_param,
       "SpecMiss permissions must match the accurately confirmed miss")
   }
-  val s2_request_cancel = io.lsu.s2_kill || s2_tag_error || s2_btot_occupy_fail
+  val s2_request_cancel = io.lsu.s2_kill || s2_tag_error
   val s2_miss_req_valid     = s2_valid && s2_can_send_miss_req
   val s2_miss_req_valid_dup = s2_valid_dup && s2_can_send_miss_req_dup
   val s2_miss_req_fire = io.miss_req.fire
@@ -472,11 +458,15 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   io.miss_req.bits.id := s2_spec_id
   io.miss_req.bits.pc := io.lsu.s2_pc
   io.miss_req.bits.lqIdx := s2_req.lqIdx
-  io.miss_req.bits.isBtoT := s2_grow_perm_btot
-  io.miss_req.bits.occupy_way := s2_tag_match_way
+  io.miss_req.bits.isBtoT := false.B
+  io.miss_req.bits.occupy_way := 0.U
+  // onAccess returns a grow parameter only when permission is missing.
+  when (io.miss_req.valid && !s2_request_cancel && !s2_has_permission) {
+    assert(s2_grow_param =/= TLPermissions.BtoT, "LoadPipe must never request a BtoT upgrade")
+  }
   when(io.miss_req.valid && io.miss_req.bits.isSpecMiss) {
     assert(s2_spec_reserved && !s2_tag_match && !s2_tl_error.asUInt.orR &&
-      !s2_tag_error && !s2_btot_occupy_fail && !io.lsu.s2_kill,
+      !s2_tag_error && !io.lsu.s2_kill,
       "SpecMiss commit candidate must be an accurately confirmed S2 miss")
   }
   when(io.spec_query.grant.valid) {
@@ -507,8 +497,8 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   resp.bits.data := s2_resp_data
   io.lsu.s2_first_hit := s2_req.isFirstIssue && s2_hit
   // load pipe need replay when there is a bank conflict or wpu predict fail
-  resp.bits.replay := (resp.bits.miss && (s2_nack || s2_request_cancel)) || io.bank_conflict_slow || s2_wpu_pred_fail || s2_btot_occupy_fail
-  resp.bits.replayCarry.valid := (resp.bits.miss && (s2_nack || s2_request_cancel)) || io.bank_conflict_slow || s2_wpu_pred_fail || s2_btot_occupy_fail
+  resp.bits.replay := (resp.bits.miss && (s2_nack || s2_request_cancel)) || io.bank_conflict_slow || s2_wpu_pred_fail
+  resp.bits.replayCarry.valid := (resp.bits.miss && (s2_nack || s2_request_cancel)) || io.bank_conflict_slow || s2_wpu_pred_fail
   resp.bits.replayCarry.real_way_en := s2_real_way_en
   resp.bits.meta_prefetch := s2_hit_prefetch
   resp.bits.meta_access := s2_hit_access
@@ -571,7 +561,7 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   io.lsu.s2_bank_conflict := io.bank_conflict_slow
   io.lsu.s2_rr_bank_conflict := io.rr_bank_conflict_slow
   io.lsu.s2_wpu_pred_fail := s2_wpu_pred_fail_and_real_hit
-  io.lsu.s2_mq_nack       := (resp.bits.miss && (s2_nack_no_mshr || s2_request_cancel || io.wbq_block_miss_req ) || s2_btot_occupy_fail)
+  io.lsu.s2_mq_nack       := resp.bits.miss && (s2_nack_no_mshr || s2_request_cancel || io.wbq_block_miss_req)
   assert(RegNext(s1_ready && s2_ready), "load pipeline should never be blocked")
 
   // --------------------------------------------------------------------------------
