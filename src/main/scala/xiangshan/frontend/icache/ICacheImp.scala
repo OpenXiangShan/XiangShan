@@ -112,7 +112,7 @@ class ICacheImp(outer: ICache) extends LazyModuleImp(outer) with HasICacheParame
   // Keep the response to mainPipe so a waiting fetch can still complete.
   private val cacheMissResp = Wire(Valid(new MissRespBundle))
   cacheMissResp       := missUnit.io.resp
-  cacheMissResp.valid := missUnit.io.resp.valid && !(injecting && missUnit.io.metaWrite.req.valid)
+  cacheMissResp.valid := missUnit.io.resp.valid && !injecting
 
   // dataArray io
   if (EnableCtrlUnit) {
