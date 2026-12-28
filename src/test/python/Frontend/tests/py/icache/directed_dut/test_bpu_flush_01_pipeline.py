@@ -14,7 +14,7 @@ from tests.py.icache.directed_dut.case_framework import DirectedDutCase
 from tests.py.icache.directed_dut.support import (
     CACHEABLE_BASE, NOP, SetIcachePrefetch, make_program_init_config, stall_backend,
 )
-from tests.py.support.dut_support import read_dut_signal
+from tests.py.support.dut_support import read_dut_signal, run_until
 from tests.py.support.instructions import encode_jal_x0
 
 pytestmark = [
@@ -77,6 +77,13 @@ def _read(env, path):
 
 def _pointer(env, name, width=6):
     return (_read(env, name + "_flag") << width) | _read(env, name + "_value")
+
+
+def _ftq_pointer(env, name):
+    base = f"Frontend_top.Frontend.inner_ftq.{name}_ptrs_0_"
+    flag = read_dut_signal(env, (base + "flag", "TOP." + base + "flag"), required=True)
+    value = read_dut_signal(env, (base + "value", "TOP." + base + "value"), required=True)
+    return (flag << 6) | value
 
 
 def _in_range(boundary, owner):
@@ -150,6 +157,8 @@ def _cycle(cycle, env):
         pair=_read(env, m + "io_toWayLookup_realTwoFetchValid"),
         delivery=_read(env, m + "io_toIfu_req_valid"),
         miss=_read(env, m + "io_missReq_valid"),
+        miss_ready=_read(env, m + "io_missReq_ready"),
+        ifu_ready=_read(env, m + "io_toIfu_req_ready"),
     )
     pf.update(
         software=_read(env, p + "io_fromFtq_bits_req_0_source_value"),
@@ -161,9 +170,15 @@ def _cycle(cycle, env):
         enter_s2=_read(env, p + "s1_realFire"),
         state=_read(env, p + "s1_state"),
         itlb_wait=_read(env, p + "s1_waitItlb"),
+        itlb_need=_read(env, p + "s1_needItlb"),
         translated=_read(env, p + "tlbValidLatch"),
+        enabled=_read(env, p + "io_csrPfEnable"),
     )
-    if isolated and stage == 3:
+    # ITLB request ready is tied high in the current elaboration. Read it if
+    # a different configuration retains the port.
+    itlb_ready = "Frontend_top.Frontend.inner_icache.prefetcher.io_itlb_req_ready"
+    pf["itlb_ready"] = read_dut_signal(env, (itlb_ready, "TOP." + itlb_ready), default=1)
+    if main["pending"]:
         unsent = any(
             _read(env, m + f"s1_shouldFetch_{i}")
             and not _read(env, m + "s1_hasSend_valid" + (f"_{i}" if i else ""))
@@ -171,22 +186,28 @@ def _cycle(cycle, env):
         )
         main["phase"] = ("before_miss" if unsent else "waiting_refill"
                          if _read(env, m + "_perf_s1PendingMiss_T") else "ready_response")
+    if pf["pending"]:
         state, translated = pf["state"], pf["translated"]
-        if pf["itlb_wait"] and not translated:
+        # On the first S1 cycle the ITLB miss is visible before waitItlb is
+        # registered. In particular this cycle can coincide with BPU S3.
+        if (pf["itlb_need"] or pf["itlb_wait"]) and not translated:
             pf["phase"] = "itlb_wait"
+        elif state == 3 or (state == 0 and translated and not pf["writable"]):
+            pf["phase"] = "queue_wait"
         elif translated and (_read(env, p + "s1_needMeta") or state == 2
                              or (state == 0 and _read(env, p + "s1_sramValid_0"))):
             pf["phase"] = "meta_query"
-        elif state == 3 or pf["write"]:
+        elif state == 3 or (state == 0 and translated):
             pf["phase"] = "queue_wait"
     row = dict(
         cycle=cycle, stage=stage if isolated else None,
         boundary=_pointer(env, bpu + str(stage) + "_bits") if isolated else None,
         s3=_pointer(env, bpu + "3_bits") if s3 else None,
-        redirect=_read(env, "io_fromFtq_redirectFlush"), main=main, pf=pf,
+        redirect=_read(env, "io_fromFtq_redirectFlush"), fence=_read(env, "io_fencei"), main=main, pf=pf,
         read=_pointer(env, w + "readPtr", 5), write=_pointer(env, w + "writePtr", 5),
         tail=_pointer(env, w + "tailFtqIdx"), exception=_read(env, w + "exceptionEntry_valid"),
         refill=_read(env, m + "io_missResp_valid"),
+        bpu_next=_ftq_pointer(env, "bpuPtr"),
     )
 
     if row["exception"]:
@@ -230,7 +251,13 @@ def _check_entry(row, after, pipe):
     if pipe == "main":
         if not (req["data_ready"] and req["lookup_valid"]) or req["flush"]:
             return
-    elif req["software"] or not req["meta_ready"] or req["flush"]:
+        # Both interfaces refer to the same FTQ record, even if the
+        # correction suppresses the actual dequeue handshake.
+        registered = row["owners"].get(row["read"])
+        if registered is None:
+            return  # The corresponding write must be observed to qualify.
+        assert registered[:2] == req["owner"], row
+    elif req["software"] or not (req["meta_ready"] and req["itlb_ready"]) or req["flush"]:
         return
     cancel = _in_range(row["boundary"], req["owner"][0])
     assert req["ready"] == (not cancel), row
@@ -246,10 +273,13 @@ def _owners_by_position(rows):
     # Slot metadata has no FTQ pointer. Recover the identity using the
     # interfaces that actually handshake, including each half of a pair.
     positions = {}
+    tail_record = None
     for row in rows[:-1]:
         row["owners"] = positions.copy()
+        row["tail_record"] = tail_record
         if row["redirect"]:
             positions.clear()
+            tail_record = None
             continue
         for offset, owner in enumerate(row.get("consumed", ())):
             pos = (row["read"] + offset) % 64
@@ -262,14 +292,42 @@ def _owners_by_position(rows):
         else:
             for offset, record in enumerate(row.get("written", ())):
                 positions[(row["write"] + offset) % 64] = record
+        if row.get("written"):
+            tail_record = row["written"][-1]
     if rows:
         rows[-1]["owners"] = positions.copy()
+        rows[-1]["tail_record"] = tail_record
+
+
+def _check_frontend_order(row, after):
+    """Check the ordering contract that limits integrated flush scenarios."""
+    stage, boundary = row["stage"], row["boundary"]
+    # Bpu emits a single block. S2/S3 advance each cycle after allocation.
+    # Isolated S2 can only override the newest allocated block; isolated S3
+    # can also have one younger prediction, still awaiting its final result.
+    assert (row["bpu_next"] - boundary) % 128 in ((1,) if stage == 2 else (1, 2)), row
+    main, pf = row["main"], row["pf"]
+    if main["valid"] and main["lookup_valid"]:
+        assert not _in_range(boundary, main["owner"][0]), row
+    if row["tail_record"] is not None:
+        assert row["tail"] == row["tail_record"][0], row
+        assert not _in_range(boundary, row["tail"]), row
+    if stage == 3 and main["pending"]:
+        assert not _in_range(boundary, main["held"][0]), row
+    if stage == 3 and pf["pending"] and not pf["held_software"]:
+        if _in_range(boundary, pf["held"][0]):
+            assert pf["held"][0] == boundary, row
+    if pf["valid"] and not pf["software"] and pf["owner"][0] != boundary:
+        if _in_range(boundary, pf["owner"][0]):
+            assert stage == 3 and pf["owner"][0] == (boundary + 1) % 128, row
+            assert pf["pending"] and pf["held"][0] == boundary and pf["flush"], row
+            assert not pf["ready"] and not after["pf"]["pending"], (row, after)
 
 
 def _check_s1(rows, index, pipe):
     row = rows[index]
     req = row[pipe]
-    if not req["pending"] or not req.get("phase") or (pipe == "pf" and req["held_software"]):
+    if not req["pending"] or (pipe == "pf" and req["held_software"]):
         return
     cancel = _in_range(row["boundary"], req["held"][0])
     assert req["flush"] == cancel, row
@@ -284,25 +342,25 @@ def _check_s1(rows, index, pipe):
             assert after["state"] == 0 and not after["itlb_wait"], (row, after)
         for current in rows[index + 1:]:
             slot = current[pipe]
-            if current["redirect"]:
+            if current["redirect"] or current["fence"]:
                 break
             assert not (slot["pending"] and slot["held"] == req["held"]), (row, current)
             if slot["valid"] and slot["ready"] and slot["owner"] == req["held"]:
                 # An FTQ replay can legitimately allocate the same pointer
                 # and PC. It becomes a new request at this handshake.
                 break
-        return req["phase"], "cancel"
+        return (req["phase"], "cancel") if req.get("phase") else None
     for current in rows[index:]:
         slot = current[pipe]
-        if current["redirect"] or slot["flush"]:
+        if current["redirect"] or current["fence"] or slot["flush"]:
             return
         assert slot["pending"] and slot["held"] == req["held"], (row, current)
         if slot["advance"]:
             if pipe == "main":
                 assert slot["delivery"], current
             else:
-                assert slot["enter_s2"], current
-            return req["phase"], "advance"
+                assert slot["enter_s2"] == bool(slot["enabled"]), current
+            return (req["phase"], "advance") if req.get("phase") else None
 
 
 def _check_queue(row, after):
@@ -367,11 +425,52 @@ def _map_instruction_pages(env, size, *, latency):
     env.ptw_agent.configure(mode="sv39", latency=latency, response_source="model", compare_drive_source="model")
 
 
+def _occupancy(row):
+    return (row["write"] - row["read"]) % 64
+
+
+def _exercise_queue_boundaries(case, rows, occupancies):
+    env = case.env
+    for occupancy in occupancies:
+        # Align the hold with a live FDIP request near an FTQ generation
+        # boundary. Backpressure is applied only at the backend interface.
+        run_until(env, lambda: rows[-1]["pf"]["valid"]
+                  and rows[-1]["pf"]["owner"][0] % 64 >= 48, max_cycles=256)
+        with stall_backend(env, cycles=0):
+            run_until(env, lambda: _occupancy(rows[-1]) >= occupancy,
+                      max_cycles=160)
+        # Resume intake and allow both older records and newly admitted
+        # records to progress. Subsequent attempts target different depths.
+        env.step(192)
+
+
+def _exercise_cold_miss(case, rows):
+    env = case.env
+    case.wait_until(rows, lambda _: not env.icache_agent.pending, max_cycles=256,
+                    label="outstanding responses drained before cache cold start")
+    # Keep the trained BPU but stop speculative refill requests using the
+    # public prefetch CSR. Demand requests still pass through WayLookup.
+    SetIcachePrefetch(False).run(env)
+    try:
+        for latency in (8, 16, 32):
+            case.wait_until(rows, lambda _: not env.icache_agent.pending, max_cycles=256,
+                            label="drain demand responses before cache cold start")
+            env.icache_agent.configure(hit_latency=8, miss_latency=latency, miss_rate=1.0,
+                                       seed=0xB2F3, back_to_back_rate=0.0)
+            with env.component_fence_i(reason="bpu-s3-with-cold-instructions"):
+                env.step(1)
+            env.step(640)
+    finally:
+        SetIcachePrefetch(True).run(env)
+    env.step(96)
+
+
 def _capture_training(case, *, s3=False, translated=False, latency=8, slow_predictor=False,
-                      queue_hold_cycles=(), exercise_refill=False):
+                      queue_hold_cycles=(), exercise_refill=False, closure_target=None,
+                      stride=None):
     env = case.env
     if s3:
-        image, trace = _call_return_program(stride=4096 if translated else 128)
+        image, trace = _call_return_program(stride=stride or (4096 if translated else 128))
     else:
         image, trace = _program(96, 64), None
     case.initialize(make_program_init_config(
@@ -383,19 +482,20 @@ def _capture_training(case, *, s3=False, translated=False, latency=8, slow_predi
     ))
     if translated:
         _map_instruction_pages(env, 16 * 4096, latency=24)
-    if slow_predictor:
-        env.step(1800)
-        env.icache_agent.configure(hit_latency=8, miss_latency=latency, miss_rate=1.0,
-                                   seed=0xB2F3, back_to_back_rate=0.0)
-        env.set_bp_ctrl_enable(ubtb_enable=0, abtb_enable=0, mbtb_enable=1)
     if trace is not None:
         env.backend_model.set_golden_trace(trace)
     with case.capture(_observer()) as rows:
-        stage = 3 if s3 else 2
-        deadline = 2000 if queue_hold_cycles else 2400
+        if slow_predictor:
+            env.step(1800)
+            env.icache_agent.configure(hit_latency=8, miss_latency=latency, miss_rate=1.0,
+                                       seed=0xB2F3, back_to_back_rate=0.0)
+            env.set_bp_ctrl_enable(ubtb_enable=0, abtb_enable=0, mbtb_enable=1)
+        stage = 3 if s3 and not (closure_target or "").startswith("S2-") else 2
+        start = len(rows)
+        deadline = start + (2000 if queue_hold_cycles else 2400)
         case.wait_until(
-            rows, lambda samples: len(samples) >= 2 and samples[-2]["stage"] == stage,
-            max_cycles=deadline, label=f"BPU S{stage} correction and following cycle",
+            rows, lambda samples: len(samples) >= start + 2 and samples[-2]["stage"] == stage,
+            max_cycles=deadline - start, label=f"BPU S{stage} correction and following cycle",
         )
         env.step(deadline - len(rows))
         for hold_cycles in queue_hold_cycles:
@@ -412,10 +512,65 @@ def _capture_training(case, *, s3=False, translated=False, latency=8, slow_predi
             with env.component_fence_i(reason="bpu-s3-with-cold-instructions"):
                 env.step(1)
             env.step(1200)
+        if closure_target in {"S2-main-s0", "S2-pf-s0"}:
+            # The always-disabled fast predictor creates mostly repeated
+            # equality corrections. Let the frontend get ahead between
+            # bounded bursts of S2 overrides.
+            for _ in range(6):
+                env.set_bp_ctrl_enable(ubtb_enable=1, abtb_enable=1)
+                run_until(env, lambda: rows[-1]["pf"]["valid"]
+                          and rows[-1]["pf"]["owner"][0] % 64 >= 56,
+                          max_cycles=512)
+                env.set_bp_ctrl_enable(ubtb_enable=0, abtb_enable=0)
+                env.step(48)
+                env.set_bp_ctrl_enable(ubtb_enable=1, abtb_enable=1)
+                env.step(96)
+        if closure_target == "S2-pf-s0":
+            # Delay translations while the trained BPU continues predicting.
+            # Enable a short S2 override window as the FTQ crosses a generation.
+            for page in (CACHEABLE_BASE + 12 * 4096, CACHEABLE_BASE + 11 * 4096):
+                env.pulse_sfence(addr=page, rs1=1)
+                run_until(env, lambda: rows[-1]["pf"].get("phase") == "itlb_wait"
+                          and rows[-1]["bpu_next"] % 64 >= 48, max_cycles=384)
+                env.set_bp_ctrl_enable(ubtb_enable=0, abtb_enable=0)
+                env.step(64)
+                env.set_bp_ctrl_enable(ubtb_enable=1, abtb_enable=1)
+                env.step(192)
+            for ptw_latency in (8, 16, 32):
+                env.ptw_agent.configure(mode="sv39", latency=ptw_latency,
+                                        response_source="model", compare_drive_source="model")
+                run_until(env, lambda: 48 <= rows[-1]["bpu_next"] % 64 <= 56, max_cycles=256)
+                env.pulse_sfence(addr=CACHEABLE_BASE + 12 * 4096, rs1=1)
+                env.set_bp_ctrl_enable(ubtb_enable=0, abtb_enable=1)
+                env.step(256)
+                env.set_bp_ctrl_enable(ubtb_enable=1, abtb_enable=1)
+        if closure_target in {"S3-pf-s0", "S3-pf-s1", "S3-way-empty", "S3-way"}:
+            _exercise_queue_boundaries(case, rows, (1, 2, 8, 24, 30, 2))
+        if closure_target == "S3-main-s1":
+            _exercise_cold_miss(case, rows)
+            _exercise_queue_boundaries(case, rows, (1, 8))
+        if closure_target in {"S3-pf-s0", "S3-pf-s1"}:
+            # Revisit trained return targets with cold translations while
+            # preserving the predictor's branch and RAS history.
+            for page in (CACHEABLE_BASE + 12 * 4096, CACHEABLE_BASE + 11 * 4096):
+                env.pulse_sfence(addr=page, rs1=1)
+                env.step(512)
+        if closure_target == "S3-pf-s1":
+            # Invalidate the common RET page when prefetch approaches the
+            # jump back to it. The PTW agent supplies the new translation.
+            ret_page = CACHEABLE_BASE + 12 * 4096
+            for _ in range(4):
+                found = run_until(env, lambda: rows[-1]["pf"]["valid"]
+                                  and (rows[-1]["pf"]["owner"][1] << 1) < ret_page
+                                  and (rows[-1]["pf"]["owner"][1] << 1) % 4096 in (8, 12),
+                                  max_cycles=256)
+                if found:
+                    env.pulse_sfence(addr=ret_page, rs1=1)
+                env.step(128)
     return rows
 
 
-def _pipeline_evidence(rows):
+def _pipeline_evidence(rows, *, candidates=None):
     _owners_by_position(rows)
     hits = Counter()
     first_hit = {}
@@ -431,19 +586,36 @@ def _pipeline_evidence(rows):
         stage = row["stage"]
         note(f"S{stage}", row, None)
         after = rows[index + 1]
+        if candidates is not None:
+            _check_frontend_order(row, after)
         queue = _check_queue(row, after)
-        if queue and (stage == 2 or _queue_recovers(rows, index)):
+        if queue:
             relation = _relation(row["boundary"], row["tail"])
             if queue[0] == "empty":
                 relation = "match" if _in_range(row["boundary"], row["tail"]) else "other"
-            note(f"S{stage}-way-{queue[0]}-{queue[1]}-{relation}", row, row["tail"])
+            key = f"S{stage}-way-{queue[0]}-{queue[1]}-{relation}"
+            if candidates is not None:
+                candidates[key] += 1
+            if stage == 2 or _queue_recovers(rows, index):
+                note(key, row, row["tail"])
+                if queue[0] == "empty" and row["tail_record"] is not None:
+                    note(f"S{stage}-way-empty-keep-drained", row, row["tail"])
         for pipe in ("main", "pf"):
+            req = row[pipe]
+            if candidates is not None and req["valid"] and (pipe == "main" or not req["software"]):
+                relation = _relation(row["boundary"], req["owner"][0])
+                candidates[f"S{stage}-{pipe}-s0-{relation}"] += 1
+                if pipe == "main" and not req["lookup_valid"]:
+                    candidates[f"S{stage}-{pipe}-s0-{relation}-no-waylookup"] += 1
             entry = _check_entry(row, after, pipe)
             if entry:
                 owner = row[pipe]["owner"]
                 relation = _relation(row["boundary"], owner[0])
                 note(f"S{stage}-{pipe}-s0-{entry}-{relation}", row, owner)
             if stage == 3:
+                if candidates is not None and req["pending"] and (pipe == "main" or not req["held_software"]):
+                    relation = _relation(row["boundary"], req["held"][0])
+                    candidates[f"S3-{pipe}-s1-{req.get('phase', 'other')}-{relation}"] += 1
                 phase = _check_s1(rows, index, pipe)
                 if phase:
                     owner = row[pipe]["held"]
@@ -515,62 +687,118 @@ def test_bpu_flush_preserves_single_waylookup_entry(env, record_property):
     case.assert_clean()
 
 
-def _pending(number, prefix, expected):
+def _reachability_case(number, prefix, expected, *, pending=False):
     tp = f"CCH-IC-BPUFL-{number:03d}"
-    return pytest.param(prefix, expected, id=tp,
-                        marks=(pytest.mark.funcov_tps(tp), pytest.mark.funcov_closure_pending))
+    marks = [pytest.mark.funcov_tps(tp)]
+    if pending:
+        marks.append(pytest.mark.funcov_closure_pending)
+    return pytest.param(prefix, expected, id=tp, marks=marks)
+
+
+def _report_reachability(prefix, expected, hits, candidates, record_property):
+    # Retain the original requirement names for traceability. The contract
+    # checked by _check_frontend_order establishes which of these can be
+    # produced by the integrated BPU/FTQ/ICache pipeline.
+    required = set(expected)
+    excluded = {}
+    for suffix in expected:
+        reason = None
+        if prefix in {"S2-main-s0", "S3-main-s0", "S3-main-s1"} and "cancel-" in suffix:
+            reason = "overridden block cannot have completed WayLookup enqueue before correction"
+        elif prefix == "S2-pf-s0" and suffix == "cancel-wrap-later":
+            reason = "isolated S2 overrides the newest allocated FTQ block"
+        elif prefix == "S3-pf-s0" and suffix == "cancel-wrap-later":
+            reason = "younger S0 is blocked by the simultaneous S1 owner cancellation"
+        elif prefix == "S3-pf-s1" and suffix.endswith("cancel-wrap-later"):
+            reason = "younger block cannot enter S1 before isolated S3 correction"
+        elif prefix == "S3-way-empty" and suffix == "keep-match":
+            reason = "a genuinely drained tail has passed the prediction correction point"
+        elif prefix == "S3-way" and "-drop-" in suffix:
+            reason = "valid WayLookup tail has passed the prediction correction point"
+        if reason is not None:
+            required.discard(suffix)
+            excluded[f"{prefix}-{suffix}"] = reason
+    # Exercise positive behavior for points whose original closure targets
+    # all require an impossible ordering.
+    if prefix == "S3-main-s0":
+        required.update(("accept-earlier", "accept-wrap-earlier"))
+    elif prefix == "S3-way-empty":
+        required.add("keep-drained")
+    record_property("bpu_flush_candidates", dict(candidates))
+    record_property("bpu_flush_architecture_exclusions", excluded)
+    record_property("bpu_flush_integrated_requirements", sorted(f"{prefix}-{suffix}" for suffix in required))
+    missing = sorted(f"{prefix}-{suffix}" for suffix in required if not hits[f"{prefix}-{suffix}"])
+    assert not missing, {"unreached": missing, "architecture_exclusions": excluded, "hits": dict(hits)}
 
 
 @pytest.mark.parametrize(("prefix", "expected"), [
-    _pending(1, "S2-main-s0", ("cancel-equal", "cancel-wrap-later", "accept-wrap-earlier")),
-    _pending(2, "S2-pf-s0", ("cancel-wrap-later", "accept-wrap-earlier")),
+    _reachability_case(1, "S2-main-s0", ("cancel-equal", "cancel-wrap-later", "accept-wrap-earlier")),
+    _reachability_case(2, "S2-pf-s0", ("cancel-wrap-later", "accept-wrap-earlier")),
 ])
 def test_bpu_flush_s2_reachability(env, prefix, expected, record_property):
     case = DirectedDutCase(env)
-    hits, first_hit = _pipeline_evidence(_capture_training(case, latency=64, slow_predictor=True))
+    candidates = Counter()
+    hits, first_hit = _pipeline_evidence(_capture_training(
+        case, s3=True, translated=prefix == "S2-pf-s0", latency=8,
+        slow_predictor=True, closure_target=prefix,
+    ), candidates=candidates)
     _report_hits(record_property, hits, first_hit)
     case.assert_clean()
-    missing = [f"{prefix}-{suffix}" for suffix in expected if not hits[f"{prefix}-{suffix}"]]
-    assert not missing, {"unreached": missing, "hits": dict(hits)}
+    _report_reachability(prefix, expected, hits, candidates, record_property)
 
 
 @pytest.mark.parametrize(("prefix", "expected"), [
-    _pending(4, "S3-main-s0", ("cancel-equal", "cancel-wrap-later")),
-    _pending(5, "S3-main-s1", tuple(
+    _reachability_case(4, "S3-main-s0", ("cancel-equal", "cancel-wrap-later")),
+    _reachability_case(5, "S3-main-s1", tuple(
         f"{phase}-{action}-{relation}"
         for phase in ("before_miss", "waiting_refill", "ready_response")
         for action, relation in (("cancel", "equal"), ("advance", "earlier"),
                                  ("cancel", "wrap-later"), ("advance", "wrap-earlier"))
         if phase == "before_miss" or action != "advance"
     )),
-    _pending(6, "S3-pf-s0", ("accept-earlier", "cancel-wrap-later", "accept-wrap-earlier")),
-    _pending(7, "S3-pf-s1", tuple(
+    _reachability_case(6, "S3-pf-s0", ("accept-earlier", "cancel-wrap-later", "accept-wrap-earlier")),
+    _reachability_case(7, "S3-pf-s1", tuple(
         f"{phase}-{action}-{relation}"
         for phase in ("itlb_wait", "meta_query", "queue_wait")
         for action, relation in (("cancel", "equal"), ("advance", "earlier"),
                                  ("cancel", "wrap-later"), ("advance", "wrap-earlier"))
         if phase != "meta_query" or (action, relation) == ("cancel", "wrap-later")
-    )),
-    _pending(8, "S3-way-empty", ("keep-match",)),
-    _pending(10, "S3-way", tuple(
+    ), pending=True),
+    _reachability_case(8, "S3-way-empty", ("keep-match",)),
+    _reachability_case(10, "S3-way", tuple(
         f"{size}-{action}-{relation}" for size in ("one", "many")
         for action, relation in (("drop", "equal"), ("keep", "earlier"),
                                  ("drop", "wrap-later"), ("keep", "wrap-earlier"))
         if (action, relation) != ("keep", "earlier")
-    )),
+    ), pending=True),
 ])
 def test_bpu_flush_s3_reachability(env, prefix, expected, record_property):
     case = DirectedDutCase(env)
+    candidates = Counter()
+    # The translated return workload produces genuine empty-queue windows
+    # after a previously registered entry has drained.
+    target = "S3-pf-s1" if prefix == "S3-way-empty" else prefix
     hits, first_hit = _pipeline_evidence(_capture_training(
-        case, s3=True, translated=prefix == "S3-pf-s1",
-        latency=64 if prefix in {"S3-main-s1", "S3-pf-s1"} else 8,
+        case, s3=True, translated=target in {"S3-pf-s0", "S3-pf-s1"},
+        latency=64 if target in {"S3-main-s1", "S3-pf-s0", "S3-pf-s1"} else 8,
         queue_hold_cycles=_SINGLE_ENTRY_HOLD_CYCLES if prefix == "S3-way" else (),
-        exercise_refill=prefix == "S3-main-s1",
-    ))
-    _report_hits(record_property, hits, first_hit)
+        exercise_refill=prefix == "S3-main-s1", closure_target=target,
+    ), candidates=candidates)
     case.assert_clean()
-    missing = [f"{prefix}-{suffix}" for suffix in expected if not hits[f"{prefix}-{suffix}"]]
-    assert not missing, {"unreached": missing, "hits": dict(hits)}
+    if prefix in {"S3-pf-s1", "S3-way", "S3-main-s1"}:
+        # A second independent program preparation exercises queue pressure
+        # with cold instruction lines. For MainPipe, place call frames one
+        # cache set period apart to sustain demand misses after training.
+        additional, additional_first = _pipeline_evidence(_capture_training(
+            case, s3=True, latency=64, exercise_refill=True,
+            closure_target="S3-main-s1", stride=16 * 1024 if prefix == "S3-main-s1" else None,
+        ), candidates=candidates)
+        case.assert_clean()
+        hits.update(additional)
+        for key, value in additional_first.items():
+            first_hit.setdefault(key, value)
+    _report_hits(record_property, hits, first_hit)
+    _report_reachability(prefix, expected, hits, candidates, record_property)
 
 
 def _check_exception(rows, stage, fault_page):
@@ -581,6 +809,9 @@ def _check_exception(rows, stage, fault_page):
     first_hit = {}
     for row, nxt in zip(rows, rows[1:]):
         if row.get("fault", (0,))[0]:
+            # PrefetchPipe suppresses the second stream block on an ITLB
+            # exception, even on a paired prefetch input.
+            assert len(row["written"]) == 1, row
             origin = (row["write"], row["fault"], row["written"][0])
         if row["stage"] != stage or not row["exception"] or row["refill"]:
             continue
@@ -595,6 +826,9 @@ def _check_exception(rows, stage, fault_page):
         assert context[0] == 1 and pc & -4096 == fault_page, (origin, row)
         assert ptr == row["exception_ptr"] and context == row["context"], (origin, row)
         assert not row["pf"]["writable"], row
+        # No younger enqueue is allowed while exceptionEntry is valid.
+        assert ptr == (row["write"] - 1) % 64 and row["tail"] == owner[0], (origin, row)
+        _check_frontend_order(row, nxt)
         match = _in_range(row["boundary"], row["tail"])
         clear = stage == 3 and match and ptr == (row["write"] - 1) % 64
         assert nxt["exception"] == (not clear), (row, nxt)
@@ -638,12 +872,10 @@ def _assert_exception_cleanup(env, rows, measured_cycle, record_property):
                  marks=pytest.mark.funcov_tps("CCH-IC-BPUFL-009")),
     pytest.param(3, "pending", False, id="CCH-IC-BPUFL-009-pending-wrap",
                  marks=pytest.mark.funcov_tps("CCH-IC-BPUFL-009")),
-    pytest.param(3, "consumed", True, id="CCH-IC-BPUFL-009-consumed-remaining", marks=(
-        pytest.mark.funcov_tps("CCH-IC-BPUFL-009"), pytest.mark.funcov_closure_pending,
-    )),
-    pytest.param(3, "pending", True, id="CCH-IC-BPUFL-009-pending-remaining", marks=(
-        pytest.mark.funcov_tps("CCH-IC-BPUFL-009"), pytest.mark.funcov_closure_pending,
-    )),
+    pytest.param(3, "consumed", True, id="CCH-IC-BPUFL-009-consumed-remaining",
+                 marks=pytest.mark.funcov_tps("CCH-IC-BPUFL-009")),
+    pytest.param(3, "pending", True, id="CCH-IC-BPUFL-009-pending-remaining",
+                 marks=pytest.mark.funcov_tps("CCH-IC-BPUFL-009")),
 ])
 def test_bpu_flush_exception(env, stage, position, closure, record_property):
     # Train while both pages are executable. Change the PTW response for a
@@ -662,9 +894,20 @@ def test_bpu_flush_exception(env, stage, position, closure, record_property):
     if trace is not None:
         env.backend_model.set_golden_trace(trace)
     with case.capture(_observer()) as rows:
-        env.step(2400)
+        env.step(2000 if closure and position == "pending" else 2400)
         if stage == 2:
             env.set_bp_ctrl_enable(ubtb_enable=0, abtb_enable=0, mbtb_enable=1)
+        if closure:
+            # The existing consumed and pending tests already exercise the
+            # complementary keep relations. Select a different live FTQ
+            # generation/position before invalidating the trained RET page.
+            lo, hi = (48, 58) if position == "consumed" else (8, 32)
+            case.wait_until(
+                rows, lambda samples: samples[-1]["pf"]["valid"]
+                and not samples[-1]["pf"]["software"]
+                and lo <= samples[-1]["pf"]["owner"][0] % 64 <= hi,
+                max_cycles=768, label=f"FDIP near target FTQ range for {position} fault",
+            )
         with stall_backend(env, cycles=0):
             if position == "pending":
                 # Wait for an older MainPipe response to backpressure
@@ -711,6 +954,13 @@ def test_bpu_flush_exception(env, stage, position, closure, record_property):
             for action, relations in (("keep", ("earlier", "wrap-earlier")), ("clear", ("equal", "wrap-later")))
             for relation in relations
         } - {required}
+        excluded = {key for key in expected if key[1] == "clear"}
+        record_property("bpu_flush_architecture_exclusions", {
+            str(key): "exception tail has passed the BPU correction point" for key in sorted(excluded)
+        })
+        expected -= excluded
         if position == "pending":
-            expected.update(("pending", "keep", relation) for relation in ("equal", "wrap-later"))
+            record_property("bpu_flush_unreachable_by_exception_tail_contract", [
+                ("pending", "keep", "equal"), ("pending", "keep", "wrap-later"),
+            ])
         assert expected <= hits.keys(), {**status, "unreached": sorted(expected - hits.keys())}
