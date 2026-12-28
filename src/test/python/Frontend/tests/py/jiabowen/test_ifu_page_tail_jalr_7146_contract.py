@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import copy
+from types import SimpleNamespace
 
 import pytest
 
+from tests.py.jiabowen import test_ifu_page_tail_jalr_7146_dut as jalr
 from tests.py.jiabowen.test_ifu_page_tail_jalr_7146_dut import (
     _LOW_HALF,
     _P,
@@ -803,3 +805,71 @@ def test_no_invisible_empty_handshake(case, valid, enq):
     }
     _observe_7146(raw["responses"][1]["cycle"] + 1, lambda key: pins.get(key, 0), lambda _: 0, raw)
     _fail(plan, raw, "empty_delivery_mask")
+
+
+@pytest.fixture
+def probe_build(monkeypatch):
+    monkeypatch.setenv("TB_FRONTEND_SIM", "verilator")
+    hashes = {
+        jalr.frontend_build_manifest_path(jalr.frontend_build_root_path()): jalr._MANIFEST_78BB,
+        jalr.frontend_offset_path(): jalr._OFFSETS_78BB,
+    }
+    monkeypatch.setattr(jalr, "file_sha256", hashes.get)
+    return hashes
+
+
+@pytest.mark.parametrize("drift", ["manifest", "offsets", "simulator"])
+def test_generated_names_are_build_local(probe_build, monkeypatch, drift):
+    if drift == "simulator":
+        monkeypatch.setenv("TB_FRONTEND_SIM", "vcs")
+    elif drift == "manifest":
+        probe_build[jalr.frontend_build_manifest_path(jalr.frontend_build_root_path())] = "other"
+    else:
+        probe_build[jalr.frontend_offset_path()] = "other"
+    assert not jalr._redirect_sources_7146()
+
+
+def test_redirect_native_nets_preserve_phase_and_units(probe_build):
+    ftq, bpu, ras = jalr._FTQ_PREFIX, jalr._BPU_PREFIX, jalr._RAS_PREFIX
+    values = {
+        ftq + "redirect_1_valid": 1,
+        ftq + "_GEN_7": (1 << 50) | 0x136,
+        "Frontend_top.Frontend._inner_ftq_io_toBpu_redirect_bits_target_addr": (1 << 49) | 0x123,
+        ftq + "redirect_1_bits_attribute_rasAction": 2,
+        ras + "RasStack.timingTop_retAddr_addr": (1 << 49) | 0xAB,
+        ftq + "ifuRedirect_valid": 0,
+        ftq + "ifuRedirect_bits_pc": 0xABC,
+        ras + "RasStack.io_redirect_valid": 0,
+        ras + "redirect_next_bits_r_cfiPc_addr": 0xDEF,
+    }
+    pins = {key: SimpleNamespace(value=value) for key, value in values.items()}
+    missing = set()
+    named = jalr._make_named_reader_7146(
+        SimpleNamespace(GetInternalSignal=pins.get), missing, jalr._redirect_sources_7146()
+    )
+    for prefix in (ftq + "io_toBpu_redirect_", bpu + "io_fromFtq_redirect_"):
+        assert named(prefix + "valid") == 1
+        assert named(prefix + "bits_cfiPc_addr") == (1 << 49) | 0x9B
+        assert named(prefix + "bits_target_addr") == (1 << 49) | 0x123
+    assert named(ras + "io_redirect_valid") == 1
+    assert named(ras + "io_redirect_bits_cfiPc_addr") == (1 << 49) | 0x9B
+    assert named(ras + "io_redirect_bits_attribute_rasAction") == 2
+    assert named(ras + "io_topRetAddr_addr") == (1 << 49) | 0xAB
+    assert named(ftq + "ifuRedirect_bits_pc") == 0xABC
+    pins[ftq + "redirect_1_valid"].value = 0
+    pins[ras + "RasStack.io_redirect_valid"].value = 1
+    assert named(ras + "io_redirect_valid") == 0
+    assert not missing
+
+
+@pytest.mark.parametrize("bug", [True, False])
+def test_missing_redirect_source_blocks_both_verdicts(case, bug, probe_build):
+    plan, raw = _fixture(case, bug=bug)
+    missing = set()
+    sources = jalr._redirect_sources_7146()
+    named = jalr._make_named_reader_7146(SimpleNamespace(), missing, sources)
+    for path in sources:
+        named(path)
+    assert len(missing) == 10 and missing == set(sources)
+    raw["missing_probes"] = sorted(missing)
+    _fail(plan, raw, "missing_probes")

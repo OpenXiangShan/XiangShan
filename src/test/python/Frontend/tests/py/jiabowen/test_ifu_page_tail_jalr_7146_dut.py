@@ -17,8 +17,9 @@ import pytest
 from env.core.transactions import ProgramImage
 from env.funcov.py.ifu.compact_funcov import _read_ifu_internal_with_path
 from env.model.golden_trace import GoldenTrace, TraceEntry
+from env.runtime.artifact_provenance import file_sha256, frontend_build_manifest_path
 from env.runtime.fixtures import run_artifact_path
-from env.runtime.pylib import frontend_build_root_path
+from env.runtime.pylib import frontend_build_root_path, frontend_offset_path
 from env.sequences import LoadProgramSequence
 from env.support import PmpPmaConfig
 from env.support.signal_utils import read_first_signal
@@ -45,6 +46,61 @@ _FTQ_PREFIX = "Frontend_top.Frontend.inner_ftq."
 _BPU_PREFIX = "Frontend_top.Frontend.inner_bpu."
 _RAS_PREFIX = _BPU_PREFIX + "ras."
 _PRED_PREFIX = "Frontend_top.Frontend.inner_ifu.predChecker."
+
+
+# The generated _GEN_7 name is local to this Verilator build. Other builds
+# keep the original logical port lookup and missing-probe checks.
+_MANIFEST_78BB = "6645ffc869faffd3de2f4a68552669561d61d44b8946e53d3f4f00f1de642922"
+_OFFSETS_78BB = "7caefb706d795dff99853a6a3ec0463f3a7a1d16528eaa13a3b64cf0a3fea933"
+
+
+def _redirect_sources_7146() -> dict[str, tuple[str, int]]:
+    """Map logical ports to same-cycle native nets and right shifts."""
+    if (
+        os.getenv("TB_FRONTEND_SIM", "verilator").strip().lower() != "verilator"
+        or file_sha256(frontend_build_manifest_path(frontend_build_root_path())) != _MANIFEST_78BB
+        or file_sha256(frontend_offset_path()) != _OFFSETS_78BB
+    ):
+        return {}
+
+    # Ftq.sv drives the arbitrated bus, including the offset in _GEN_7[50:1].
+    # Frontend.sv wires it directly into Bpu. The target is already [49:0].
+    valid = (_FTQ_PREFIX + "redirect_1_valid", 0)
+    cfi_pc = (_FTQ_PREFIX + "_GEN_7", 1)
+    target = ("Frontend_top.Frontend._inner_ftq_io_toBpu_redirect_bits_target_addr", 0)
+    # Bpu.sv passes these inputs straight into Ras. RasStack.io_redirect_valid
+    # is a later, gated operation. Only the top address comes from RasStack.
+    sources = {
+        _RAS_PREFIX + "io_redirect_valid": valid,
+        _RAS_PREFIX + "io_redirect_bits_cfiPc_addr": cfi_pc,
+        _RAS_PREFIX + "io_redirect_bits_attribute_rasAction": (
+            _FTQ_PREFIX + "redirect_1_bits_attribute_rasAction",
+            0,
+        ),
+        _RAS_PREFIX + "io_topRetAddr_addr": (_RAS_PREFIX + "RasStack.timingTop_retAddr_addr", 0),
+    }
+    for prefix in (_FTQ_PREFIX + "io_toBpu_redirect_", _BPU_PREFIX + "io_fromFtq_redirect_"):
+        sources[prefix + "valid"] = valid
+        sources[prefix + "bits_cfiPc_addr"] = cfi_pc
+        sources[prefix + "bits_target_addr"] = target
+    return sources
+
+
+def _make_named_reader_7146(dut, missing_probes, sources):
+    pin_cache: dict[tuple[str, ...], object] = {}
+
+    def read_named(path: str) -> int:
+        source, shift = sources.get(path, (path, 0))
+        aliases = (source,)
+        if path not in sources and path.startswith("Frontend_top.Frontend."):
+            aliases = (path, "TOP." + path, path.removeprefix("Frontend_top.Frontend."))
+        value = read_first_signal(dut, aliases, wide=True, cache=pin_cache)
+        if value is None:
+            missing_probes.add(path)
+            return 0  # missing_probes always prevents PASS and XFAIL
+        return int(value) >> shift
+
+    return read_named
 
 
 def _jal(rd: int, offset: int) -> int:
@@ -953,8 +1009,9 @@ def test_ifu_page_tail_jalr_7146(env, case):
 
     recorder = DutSignals(env)
     paths: dict[str, str] = {}
-    pin_cache: dict[tuple[str, ...], object] = {}
     missing_probes: set[str] = set()
+    sources = _redirect_sources_7146()
+    read_named = _make_named_reader_7146(env.dut, missing_probes, sources)
 
     def read(stem: str) -> int:
         path = paths.get(stem)
@@ -966,16 +1023,6 @@ def test_ifu_page_tail_jalr_7146(env, case):
         if value is None or path is None:
             return read_named("Frontend_top.Frontend.inner_ifu." + stem)
         paths[stem] = path
-        return int(value)
-
-    def read_named(path: str) -> int:
-        aliases = (path,)
-        if path.startswith("Frontend_top.Frontend."):
-            aliases = (path, "TOP." + path, path.removeprefix("Frontend_top.Frontend."))
-        value = read_first_signal(env.dut, aliases, wide=True, cache=pin_cache)
-        if value is None:
-            missing_probes.add(path)
-            return 0  # missing_probes always prevents PASS and XFAIL
         return int(value)
 
     raw = _new_evidence()
@@ -1002,6 +1049,7 @@ def test_ifu_page_tail_jalr_7146(env, case):
         env_errors=list(env.get_errors()),
         missing_probes=sorted(missing_probes),
         ifu_signal_paths=paths,
+        redirect_probe_sources=sources,
         uncache_stats={key: stats.get(key) for key in ("req_count", "resp_count", "pending")},
     )
     analysis = _analyze_7146(plan, raw)
