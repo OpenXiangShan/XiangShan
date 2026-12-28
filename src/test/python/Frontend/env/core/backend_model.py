@@ -4995,8 +4995,11 @@ class BackendModel:
             )
             self._pending_resolves.clear()
             self._clear_cfvec_queue_state()
+            # A truncated pre-fence span can never receive its last packet now.
+            self.ftq_entries = deque(entry for entry in self.ftq_entries if entry.dispatch_complete)
             self._current_ftq_entry = None
             self._current_ftq_seen_packets.clear()
+            self._current_ftq_max_offset = -1
             redirect_payload = self._plan_redirect_payload(top.payload)
             transaction = top.payload.get("fence_i_transaction")
             if not isinstance(transaction, FenceITransaction):

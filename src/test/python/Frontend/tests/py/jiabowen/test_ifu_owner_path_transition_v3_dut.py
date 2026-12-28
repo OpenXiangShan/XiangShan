@@ -164,6 +164,7 @@ def _initialize_path_stream(env, trace):
 
 def _capture_path_evidence(env, phases):
     deliveries, gates = {}, []
+    candidates = {}
     by_pc = {phase["pc"]: phase for phase in phases}
     falling_cycle = None
     falling_gate = None
@@ -247,7 +248,7 @@ def _capture_path_evidence(env, phases):
             if not ((valid & enq) >> lane) & 1:
                 continue
             pc = read(f"s2_alignedInstrPcVec_{lane}_addr") << 1
-            if pc not in by_pc or pc in deliveries:
+            if pc not in by_pc:
                 continue
             phase = by_pc[pc]
             pbmt, mmio = read("s2_icacheMeta_0_itlbPbmt"), read("s2_icacheMeta_0_pmpMmio")
@@ -256,11 +257,24 @@ def _capture_path_evidence(env, phases):
             assert read(f"io_toIBuffer_bits_instrs_{lane}") == _NOP
             assert read(f"io_toIBuffer_bits_foldpc_{lane}") == fold_pc(pc)
             assert (read("io_toIBuffer_bits_exceptionMask") & valid & enq) == 0 or read("io_toIBuffer_bits_exceptionType_value") == 0
-            deliveries[pc] = {"cycle": int(cycle), "pc": pc, "path": phase["path"],
-                              "pbmt": pbmt, "pmp_mmio": mmio, "lane": lane,
-                              "ftq": [read(f"io_toIBuffer_bits_ftqPtr_{lane}_{f}")
-                                      for f in ("flag", "value")]}
+            ftq = [read(f"io_toIBuffer_bits_ftqPtr_{lane}_{f}") for f in ("flag", "value")]
+            candidates[pc, *ftq] = {"cycle": int(cycle), "pc": pc, "path": phase["path"],
+                                    "pbmt": pbmt, "pmp_mmio": mmio, "lane": lane, "ftq": ftq}
+
+    def match_deliveries(cycle, active_env):
+        # Sequential speculation can reach a later phase before its JALR redirects.
+        for entry in active_env.backend_model._cfvec_queue:
+            if entry.pc not in by_pc or entry.pc in deliveries:
+                continue
+            if entry.path_state != "correct" or entry.golden_match_state != "matched":
+                continue
+            key = (entry.pc, entry.ftq_flag, entry.ftq_value)
+            delivery = candidates.get(key)
+            assert delivery is not None and delivery["cycle"] <= entry.cycle, (entry, candidates)
+            deliveries[entry.pc] = delivery
+
     env.register_cycle_observer(capture)
+    env.register_cycle_observer(match_deliveries)
     return deliveries, gates, capture_gate
 
 

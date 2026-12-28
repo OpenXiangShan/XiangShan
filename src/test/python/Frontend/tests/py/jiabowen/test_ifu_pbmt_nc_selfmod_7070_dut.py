@@ -1257,6 +1257,8 @@ def _transition_after_selfmod(
 ) -> None:
     """Drive a real fence.i, patch backing memory before redirect, retarget ISA trace."""
 
+    # Once canAccept falls, no new cfVec source can enter the backend.
+    fence_source_ftq = _live_fence_source_ftq(env) if bind_live_source_ftq else None
     env.backend_model.set_can_accept(0)
     env.step(2)
     assert not env.monitor.get_errors(), env.monitor.get_errors()
@@ -1273,8 +1275,7 @@ def _transition_after_selfmod(
         assert not env.monitor.get_errors(), env.monitor.get_errors()
 
     fence_kwargs = {}
-    if bind_live_source_ftq:
-        fence_source_ftq = _live_fence_source_ftq(env)
+    if fence_source_ftq is not None:
         fence_kwargs = {
             "source_ftq_flag": int(fence_source_ftq["ftq_flag"]),
             "source_ftq_value": int(fence_source_ftq["ftq_value"]),
@@ -2572,6 +2573,7 @@ def _finish_return_test(
             else ("lt" if scenario_id.endswith("_7102") else "gt")
         ),
         remap_pbmt=remap_pbmt,
+        bind_live_source_ftq=True,
     )
     chain.clear_arch_matches(min_cycle=env.current_cycle + 1)
 

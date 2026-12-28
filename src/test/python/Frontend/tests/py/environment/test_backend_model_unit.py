@@ -1285,9 +1285,13 @@ def test_backend_model_queue_fence_i_binds_event_and_completion() -> None:
     assert record["state"] == "fencei_driven"
     assert record["fencei_driven_cycle"] == 11
 
+    complete = FtqEntry(ftq_flag=0, ftq_value=1, dispatch_complete=True)
+    partial = FtqEntry(ftq_flag=0, ftq_value=2, dispatch_complete=False)
+    model.ftq_entries.extend([complete, partial])
     model.current_cycle = 12
     payload = model._ready_redirect_for_cycle()
     assert payload is not None
+    assert list(model.ftq_entries) == [complete]
     assert payload["target_pc"] == 0x80000100
     assert payload["fence_i_transaction"] == transaction
     assert model.fence_i_record("fence-model")["redirect_driven_cycle"] == 12

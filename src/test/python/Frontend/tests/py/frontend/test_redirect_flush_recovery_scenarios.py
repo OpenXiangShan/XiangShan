@@ -251,8 +251,7 @@ def _run_late_uncache_response_after_redirect(
     )
     uncache._initialize_sv39_fetch(env, reset_vector=entry.va)
     uncache._configure_exec_attrs_16k(env, base_addr=entry.pa & ~0x3FFF)
-    uncache._force_redirect_to(env, entry.va)
-
+    # The reset vector already selects the NC stream. Only redirect once its request is pending.
     assert uncache._wait_for_request_addr(
         env, entry.pa, max_cycles=6000
     ), env.uncache_agent.get_stats()
@@ -261,7 +260,8 @@ def _run_late_uncache_response_after_redirect(
     env.backend_model.set_can_accept(0)
     env.backend_model.inject_redirect(target_pc, "rfr-late-uncache", delay_cycles=1)
 
-    for _ in range(32):
+    old_response = env.uncache_agent.pending[0]
+    while env.current_cycle + 1 < old_response.ready_cycle:
         env.step(1)
         redirect_cycles = [
             sample["cycle"]
@@ -281,9 +281,9 @@ def _run_late_uncache_response_after_redirect(
             }
         )
 
-    assert env.uncache_agent.pending
+    assert env.uncache_agent.pending and env.uncache_agent.pending[0] is old_response
     response_count = int(env.uncache_agent.get_stats().get("resp_count", 0))
-    env.uncache_agent.pending[0].ready_cycle = int(env.current_cycle) + 1
+    old_response.ready_cycle = int(env.current_cycle) + 1
     env.step(1)
     assert int(env.uncache_agent.get_stats().get("resp_count", 0)) == response_count + 1
     env.backend_model.set_can_accept(1)
@@ -435,7 +435,6 @@ def _run_rfr_s03_case(env, *, is_rvc: bool, ftq_offset: int, level: int) -> None
     assert bool(source.is_rvc) is bool(is_rvc)
     assert int(source.ftq_offset) == int(ftq_offset)
     target_pc = int(source.pc) + 0x100
-    before = len(env.monitor.observations)
     InjectRedirectSequence(
         RedirectTxn(
             source_pc=int(source.pc),
@@ -454,7 +453,16 @@ def _run_rfr_s03_case(env, *, is_rvc: bool, ftq_offset: int, level: int) -> None
             ftq_idx_ahead_value=int(source.ftq_value),
         )
     ).inject(env)
-    _wait_for_pc(env, target_pc)
+    # The cfVec sampled on the drive cycle still belongs to the pre-flush stream.
+    ftq = env.backend_to_ftq_if
+    assert poll_until(env, lambda: bool(ftq.redirect_valid.value), max_cycles=8000)
+    assert int(ftq.redirect_bits_target.value) == target_pc
+    before = len(env.monitor.observations)
+    assert poll_until(
+        env,
+        lambda: any(obs.pc == target_pc for obs in env.monitor.observations[before:]),
+        max_cycles=8000,
+    ), {"target_pc": hex(target_pc), "observed_tail": env.monitor.observations[-16:]}
     assert not any(
         int(observation.pc) == int(source.pc)
         for observation in env.monitor.observations[before:]

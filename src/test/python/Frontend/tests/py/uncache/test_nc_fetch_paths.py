@@ -1164,7 +1164,7 @@ def test_nc_pending_backend_can_accept_fall_holds_then_releases_response(env):
     scenario_label = "stimulus"
     base_seed, seed, rng = scenario_rng(scenario_label)
     latency = rng.randint(24, 48)
-    hold_cycles = rng.randint(latency + 4, latency + 24)
+    hold_cycles = rng.randint(4, 24)
     _expected_block, mapping = prepare_sv39_cfi_stream(env, rng, instr_count=64)
     env.uncache_agent.configure(latency=latency, mmio_latency=latency)
     _record_nc_scenario(
@@ -1192,9 +1192,13 @@ def test_nc_pending_backend_can_accept_fall_holds_then_releases_response(env):
     observations_before_fall = len(env.monitor.observations)
     commits_before_fall = int(env.backend_model.commit_count)
     env.backend_model.set_can_accept(0)
+    assert run_until(
+        env, lambda: len(env.monitor.observations) > observations_before_fall, max_cycles=6000,
+    ), env.uncache_agent.get_stats()
+    first_valid = int(env.current_cycle)
     env.step(hold_cycles)
     held_observations = env.monitor.observations[observations_before_fall:]
-    assert held_observations
+    assert [obs.cycle for obs in held_observations] == list(range(first_valid, first_valid + hold_cycles + 1))
     assert {
         (int(obs.pc), int(obs.instr), bool(obs.is_rvc))
         for obs in held_observations
