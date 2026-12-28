@@ -241,7 +241,7 @@ def test_address_translation_fault(env, frontend_init_config, scenario: Translat
 
     def fault_or_error() -> bool:
         active = env.translation_oracle.get_active()
-        if active is not None and active["fault_seen"] and ptw_responses_complete(active):
+        if active is not None and active["fault_seen"] and ptw_responses_complete(active, required_only=True):
             return True
         return bool(env.get_errors())
 

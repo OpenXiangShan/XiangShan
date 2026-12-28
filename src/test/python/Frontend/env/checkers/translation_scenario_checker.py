@@ -130,6 +130,14 @@ class TranslationScenarioChecker:
                 for page in selected_pages[1:]
                 if ((base_vpn + page) & 0x7) in invalid_lanes
             )
+        elif (
+            selected_pages == (0,) and first_fault_page == 0
+            and len(all_page_outcomes) > 1
+            and (int(state.scenario.va) & 0xFFF) + len(state.scenario.payload) > 0x1000
+        ):
+            # The next walk can start before cfVec reports the first fault.
+            # Keep fetch and fault attribution limited to the selected page.
+            ptw_pages = (0, 1)
         else:
             ptw_pages = selected_pages
         expected_ptw_requests = [] if not expect_ptw or (

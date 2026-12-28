@@ -1028,13 +1028,25 @@ def test_oracle_accepts_known_fetch_from_unselected_page(first_page_exec: bool) 
     active = env.arm_translation_scenario(state, page_indexes=(0,))
     assert (active["expected_fault"] is None) == first_page_exec
     _observe_matching_ptw(env, state)
+    if not first_page_exec:
+        request = dict(vpn=(state.scenario.va >> 12) + 1, s2xlate=0, get_gpa=0)
+        env.translation_oracle.observe_ptw_request(12, **request)
+        env.translation_oracle.observe_ptw_response(13, **request, response=env.page_table.build_ptw_resp(**request))
+        assert active["selected_pages"] == [0]
+        assert len(active["required_ptw_request_keys"]) == 1
     second_page = state.expected_page_outcomes[1]
     second_page_line = int(second_page["pa"]) & ~0x3F
-    env.translation_oracle.observe_fetch_request(10, path="icache", pa=second_page_line)
+    env.translation_oracle.observe_fetch_request(14, path="icache", pa=second_page_line)
 
     assert active["allowed_out_of_scope_fetches"]
     assert env.translation_oracle.errors == []
     assert env.translation_oracle.get_active()["observed_out_of_scope_fetch_pas"] == [second_page_line]
+    if not first_page_exec:
+        env.translation_oracle.observe_cfvec(15, pc=state.scenario.va, exception_bits={1: 1})
+        assert env.assert_translation_scenario()["error_count"] == 0
+        env.translation_oracle.observe_ptw_request(16, **request)
+        with pytest.raises(AssertionError, match="unexpected_followup_ptw_request"):
+            env.assert_translation_scenario()
 
 
 def test_oracle_rejects_second_page_fetch_with_the_wrong_pma_path() -> None:

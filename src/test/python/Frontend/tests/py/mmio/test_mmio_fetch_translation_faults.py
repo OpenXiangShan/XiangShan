@@ -189,7 +189,6 @@ def _run_mmio_cross_page_second_page_translation_fault(
     env.monitor.set_expected_pc(cross_page_va)
     env.arm_translation_scenario(state)
     env.uncache_agent.set_a_ready(0)
-    uncache._force_redirect_to(env, cross_page_va)
 
     uncache._hold_uncache_a_request(
         env, cross_page_pa & ~(uncache._UNCACHE_BEAT_BYTES - 1),
@@ -323,7 +322,6 @@ def test_mmio_page_tail_first_page_pmp_execute_fault_reports_iaf(env):
     env.monitor.set_expected_pc(cross_page_va)
     env.arm_translation_scenario(state)
     accepted = translation_faults._capture_cfvec_deliveries(env, accepted_only=True)
-    uncache._force_redirect_to(env, cross_page_va)
 
     for _ in range(12000):
         if any(
@@ -356,7 +354,6 @@ def test_mmio_page_tail_first_page_pmp_execute_fault_reports_iaf(env):
     active = env.translation_oracle.get_active()
     assert active is not None and active.get("fault_seen")
     assert active["expected_fault"] == "instruction_access_fault"
-    assert env.monitor.get_stats()["foldpc_recovery_count"] == 1
     assert any(
         record["kind"] == "cfvec_exception"
         and int(record["pc"]) == int(cross_page_va)
@@ -381,6 +378,11 @@ def test_mmio_page_tail_first_page_pmp_execute_fault_reports_iaf(env):
     assert run_until(env, lambda: len(accepted) >= 3, max_cycles=2000), accepted
     retry = accepted[2]
     assert retry["pc"] == cross_page_va and retry["exception_bits"] == (1,) and not retry["cross_page"], retry
+    assert env.monitor.get_stats()["foldpc_recovery_count"] == 1
+    assert any(
+        obs.cycle == retry["cycle"] and obs.pc == retry["pc"] and obs.foldpc == fold_pc(cross_page_va)
+        for obs in env.monitor.observations
+    ), retry
     assert env.uncache_agent.request_addrs == [first_page_pa + uncache._SV39_PAGE_SIZE]
     assert not env.monitor.get_errors()
     assert not env.get_errors()
@@ -450,7 +452,6 @@ def test_mmio_cross_page_second_page_pmp_execute_fault_keeps_original_pc(env):
     env.monitor.clear()
     env.monitor.set_expected_pc(cross_page_va)
     env.arm_translation_scenario(state)
-    uncache._force_redirect_to(env, cross_page_va)
 
     first_beat = cross_page_pa & ~(uncache._UNCACHE_BEAT_BYTES - 1)
     assert uncache._wait_for_request_addr(env, first_beat, max_cycles=12000)
