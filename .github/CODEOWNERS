@@ -29,6 +29,8 @@ src/main/scala/xiangshan/cache/ @Ruomio @jlong299 @linjuanZ
 src/main/scala/xiangshan/cache/dcache/ @Ruomio @jlong299 @linjuanZ
 src/main/scala/xiangshan/cache/mmu/ @fuhuakai @good-circle @linjuanZ
 
+src/main/scala/xiangshan/ext/ @wakafa1
+
 src/main/scala/xiangshan/mem/ @weidingliu @linjuanZ
 src/main/scala/xiangshan/mem/lsqueue/ @weidingliu @linjuanZ
 src/main/scala/xiangshan/mem/mdp/ @weidingliu @linjuanZ
