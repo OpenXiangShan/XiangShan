@@ -27,7 +27,8 @@ import difftest.fpga.DifftestMemCtrl
 import freechips.rocketchip.amba.axi4.AXI4Bundle
 import freechips.rocketchip.diplomacy.{DisableMonitors, LazyModule}
 import freechips.rocketchip.util.HeterogeneousBag
-import utility.{ChiselDB, Constantin, FileRegisters, GTimer, XSLog}
+import utility.{ChiselDB, Constantin, FileRegisters, GTimer, PldmTrace, PldmTraceIO, XSLog}
+import utils.XSAIPldmTrace
 import xiangshan.{DebugOptionsKey, MatAcc, MatAccKey}
 import system.SoCParamsKey
 
@@ -41,8 +42,19 @@ class XiangShanSim(implicit p: Parameters) extends Module with HasDiffTestInterf
     DifftestModule.addCppMacro("CONFIG_HAS_ACCELERATOR_CLOCK", BigInt(1))
   }
 
+  if (PldmTrace.enabled) {
+    require(p(xiangshan.XSTileKey).size == 1, "pldm trace requires one core")
+    XSAIPldmTrace.start()
+  }
   val l_soc = LazyModule(new XSTop())
   val soc = Module(l_soc.module)
+  val pldmTraceClock = Option.when(PldmTrace.enabled)(IO(Input(Clock())))
+  val pldmTrace = Option.when(PldmTrace.enabled) {
+    require(!hasAcceleratorClock, "pldm trace requires synchronous CUTE")
+    val port = IO(new PldmTraceIO)
+    PldmTrace.connect(port, pldmTraceClock)
+    port
+  }
   // Don't allow the top-level signals to be optimized out,
   // so that we can re-use this XiangShanSim for any generated Verilog RTL.
   dontTouch(soc.io)
@@ -135,6 +147,7 @@ object XiangShanSim extends App {
   val enableConstantin = config(DebugOptionsKey).EnableConstantin
   Constantin.init(enableConstantin && !envInFPGA)
   ChiselDB.init(enableChiselDB && !envInFPGA)
+  XSAIPldmTrace.init(envInFPGA)
 
   Generator.execute(
     firrtlOpts,
